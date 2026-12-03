@@ -143,3 +143,52 @@ export function queuedAttachments(botId: string, item: { content?: unknown }): T
   // A queued thumbnail whose file the GC took away must not render as a broken image.
   return visibleAttachments(found);
 }
+
+/**
+ * Full attachment list (images + text/document files) of a queued input, used when pulling a queued message
+ * into the main composer for editing without losing non-image attachments.
+ */
+export function queuedAllAttachments(
+  botId: string,
+  item: { content?: unknown; entry?: { data?: { attachments?: unknown } } },
+): ThreadAttachment[] | undefined {
+  if (!botId) return undefined;
+  const raw = item.entry?.data?.attachments;
+  if (Array.isArray(raw) && raw.length > 0) {
+    const normalized: ThreadAttachment[] = [];
+    for (const att of raw) {
+      if (!att || typeof att !== 'object') continue;
+      const rec = att as { name?: unknown; kind?: unknown; url?: unknown };
+      if (typeof rec.url !== 'string' || !rec.url) continue;
+      const kind: ThreadAttachment['kind'] =
+        rec.kind === 'image' || rec.kind === 'video' || rec.kind === 'text' || rec.kind === 'file'
+          ? rec.kind
+          : 'file';
+      normalized.push({
+        name: typeof rec.name === 'string' && rec.name ? rec.name : path.basename(rec.url),
+        kind,
+        url: rec.url,
+      });
+    }
+    return visibleAttachments(normalized);
+  }
+  const full = contentText(item.content);
+  const at = full.indexOf(ATTACHMENT_NOTE_MARK);
+  if (at < 0) return undefined;
+  const found: ThreadAttachment[] = [];
+  for (const line of full.slice(at).split('\n')) {
+    const match = QUEUED_FILE_LINE.exec(line.trim());
+    if (!match) continue;
+    const storedName = storedNameOf(match[5] ?? '');
+    if (!storedName) continue;
+    const mime = (match[3] ?? '').trim().toLowerCase();
+    const kind: ThreadAttachment['kind'] =
+      match[1] === '图片' ? 'image' : mime.startsWith('text/') ? 'text' : 'file';
+    found.push({
+      name: (match[2] ?? '').trim() || storedName,
+      kind,
+      url: `/api/bots/${encodeURIComponent(botId)}/uploads/${encodeURIComponent(storedName)}`,
+    });
+  }
+  return visibleAttachments(found);
+}

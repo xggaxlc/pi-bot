@@ -2,20 +2,27 @@ import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
-import { InboxDoc } from '@earendil-works/pi-durable';
+import { ConversationIdle, InboxDoc } from '@earendil-works/pi-durable';
 import type {
   Conversation,
   Harness,
+  Submission,
   SubmissionId,
 } from '@earendil-works/pi-durable';
 import { ATTACHMENT_GUIDE_TEXT, ATTACHMENT_NOTE_MARK, displayMessage } from '../media/inbound-attachments.js';
 import type { UserContent } from '../media/inbound-attachments.js';
 import type { BoardTask } from '../domain/types.js';
 import { conversationIdOf } from './ids.js';
-import { QUEUED_FILE_LINE } from './live-view.js';
+import { isHiddenInternalEntry, QUEUED_FILE_LINE, queuedAllAttachments } from './live-view.js';
+import { queuedText } from './live-view-tombstones.js';
 import type { LiveStateView, ThreadAttachment } from './live-view.js';
 import { replyContext } from './message-reply.js';
-import type { MessageReply } from '../contracts/thread.js';
+import type {
+  BeginEditQueueItemResult,
+  MessageReply,
+  QueuedEditAnchor,
+  ReinsertQueueItemResult,
+} from '../contracts/thread.js';
 import { isHandoffRequest } from './work-ids.js';
 import { createLogger } from '../log.js';
 
@@ -550,6 +557,186 @@ export class ConversationQueue {
         return true;
       }, ctx)) ?? false
     );
+  }
+
+  /**
+   * 原子把排队中的用户消息撤出队列并返回完整可编辑载荷（文本、全部附件、引用回复、原队列前后锚点）。
+   * 若已被放行或不存在，则原样拒绝，绝不覆盖前端输入框。
+   */
+  async beginEditQueueItem(
+    conversationId: string,
+    submissionId: string,
+    botId: string,
+  ): Promise<BeginEditQueueItemResult> {
+    return await this.promoteMutex.run(conversationId, async () => {
+      const cid = conversationIdOf(conversationId);
+      const inbox = await this.deps.harness().snapshot(InboxDoc, cid, ctx);
+      const visibleItems = (inbox?.items ?? []).filter(
+        (entry) =>
+          entry &&
+          typeof entry === 'object' &&
+          'content' in entry &&
+          !isHiddenInternalEntry(entry.entry as { kind?: unknown; data?: { wake?: unknown } } | undefined),
+      );
+      const idx = visibleItems.findIndex((entry) => String(entry.id) === String(submissionId));
+      const numericId = Number(submissionId);
+      if (idx < 0) {
+        if (Number.isSafeInteger(numericId) && numericId > 0) {
+          const handle = await this.deps.harness().submission(numericId as SubmissionId, ctx);
+          const record = await handle?.status(ctx);
+          if (record && (record.status === 'placed' || record.status === 'done')) {
+            return { ok: false, reason: 'already_placed' };
+          }
+        }
+        return { ok: false, reason: 'not_found' };
+      }
+
+      const target = visibleItems[idx]!;
+      const kind = target.entry?.kind ?? 'app.chat';
+      if (kind !== 'app.chat') {
+        return { ok: false, reason: 'not_editable' };
+      }
+
+      const leadingIds = visibleItems.slice(0, idx).map((entry) => String(entry.id));
+      const trailingIds = visibleItems.slice(idx + 1).map((entry) => String(entry.id));
+      const text = queuedText(target as { content?: unknown; entry?: { data?: { text?: unknown } } });
+      const attachments = queuedAllAttachments(
+        botId,
+        target as { content?: unknown; entry?: { data?: { attachments?: unknown } } },
+      );
+      const rawReply = (target.entry?.data as { reply?: unknown } | undefined)?.reply;
+      const reply: MessageReply | undefined =
+        rawReply &&
+        typeof rawReply === 'object' &&
+        typeof (rawReply as { entryId?: unknown }).entryId === 'string' &&
+        typeof (rawReply as { preview?: unknown }).preview === 'string'
+          ? {
+              entryId: (rawReply as { entryId: string }).entryId,
+              preview: (rawReply as { preview: string }).preview,
+            }
+          : undefined;
+      const mode: 'steer' | 'followUp' = target.mode === 'steer' ? 'steer' : 'followUp';
+
+      const withdrawn = await this.cancelQueueItem(conversationId, submissionId);
+      if (!withdrawn) {
+        if (Number.isSafeInteger(numericId) && numericId > 0) {
+          const handle = await this.deps.harness().submission(numericId as SubmissionId, ctx);
+          const record = await handle?.status(ctx);
+          if (record && (record.status === 'placed' || record.status === 'done')) {
+            return { ok: false, reason: 'already_placed' };
+          }
+        }
+        return { ok: false, reason: 'not_found' };
+      }
+
+      return {
+        ok: true,
+        item: {
+          submissionId: String(submissionId),
+          conversationId,
+          text,
+          mode,
+          ...(attachments && attachments.length > 0 ? { attachments } : {}),
+          ...(reply ? { reply } : {}),
+          anchor: { leadingIds, trailingIds },
+        },
+      };
+    });
+  }
+
+  /**
+   * 编辑完成后将消息按原队列锚点插回原位（把仍存活的后继条目暂时撤下并重放到后面）；
+   * 若会话在编辑期间已变空闲且 `onlyIfBusy !== true`，则直接作为新消息开始运行。
+   */
+  async reinsertQueueItem(
+    conversation: Conversation,
+    conversationId: string,
+    draft: {
+      content: UserContent;
+      entry: JsonValue;
+      mode: 'steer' | 'followUp';
+    },
+    options: {
+      anchor?: QueuedEditAnchor;
+      onlyIfBusy?: boolean;
+    } = {},
+  ): Promise<ReinsertQueueItemResult> {
+    return await this.promoteMutex.run(conversationId, async () => {
+      const queued = await this.snapshotQueuedInputs(conversationId);
+      if (options.onlyIfBusy) {
+        const live = await this.deps.liveState(conversationId);
+        if (!live.running && queued.length === 0) {
+          return { ok: true, state: 'idle_rejected', conversationId };
+        }
+      }
+
+      let splitIdx = -1;
+      const anchor = options.anchor;
+      if (anchor && anchor.trailingIds.length > 0) {
+        const trailingSet = new Set(anchor.trailingIds);
+        splitIdx = queued.findIndex((item) => trailingSet.has(item.id));
+        if (splitIdx < 0 && anchor.leadingIds.length > 0) {
+          const leadingSet = new Set(anchor.leadingIds);
+          for (let i = queued.length - 1; i >= 0; i -= 1) {
+            if (leadingSet.has(queued[i]!.id)) {
+              splitIdx = i + 1;
+              break;
+            }
+          }
+        }
+      }
+
+      const toMove =
+        splitIdx >= 0 && splitIdx < queued.length
+          ? queued
+              .slice(splitIdx)
+              .filter(
+                (item) =>
+                  !isHandoffRequest(item.requestId) &&
+                  !isPriorityAnswerItem(item) &&
+                  item.entry?.kind !== 'app.approval-resume',
+              )
+          : [];
+
+      const leftover =
+        toMove.length > 0 ? await this.withdrawCurrentInbox(conversation, conversationId, toMove) : [];
+
+      let submission: Submission;
+      try {
+        submission = await conversation.submit(
+          {
+            type: 'input',
+            content: draft.content,
+            whenBusy: draft.mode,
+            ...(options.onlyIfBusy ? { whenIdle: 'reject' as const } : {}),
+            entry: { kind: 'app.chat', data: draft.entry },
+          },
+          ctx,
+        );
+      } catch (error) {
+        if (leftover.length > 0) {
+          await this.requeueWithdrawnTracked(conversation, leftover, ctx);
+        }
+        if (error instanceof ConversationIdle) {
+          return { ok: true, state: 'idle_rejected', conversationId };
+        }
+        throw error;
+      }
+
+      const statusRecord = await submission.status(ctx);
+      const state: 'queued' | 'started' = statusRecord.status === 'queued' ? 'queued' : 'started';
+      if (leftover.length > 0) {
+        await this.requeueWithdrawnTracked(conversation, leftover, ctx);
+      }
+
+      return {
+        ok: true,
+        state,
+        conversationId,
+        submissionId: String(submission.id),
+        mode: draft.mode,
+      };
+    });
   }
 
   async cancelQueueItem(conversationId: string, submissionId: string): Promise<boolean> {

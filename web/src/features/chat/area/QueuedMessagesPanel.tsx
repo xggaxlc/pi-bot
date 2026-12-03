@@ -26,6 +26,8 @@ export interface QueuedMessagesPanelProps {
   onSteerQueue?: (submissionId: string) => Promise<void>;
   onInterruptQueue?: (submissionId: string) => Promise<void>;
   onCancelQueue?: (submissionId: string) => Promise<void>;
+  onStartEditQueue?: (submissionId: string) => Promise<void>;
+  editQueueDisabled?: boolean;
   onEditQueue?: (
     submissionId: string,
     text: string,
@@ -45,6 +47,8 @@ export const QueuedMessagesPanel: React.FC<QueuedMessagesPanelProps> = ({
   onSteerQueue,
   onInterruptQueue,
   onCancelQueue,
+  onStartEditQueue,
+  editQueueDisabled = false,
   onEditQueue,
   onOpenLightbox,
   onPreviewFullText,
@@ -109,6 +113,8 @@ export const QueuedMessagesPanel: React.FC<QueuedMessagesPanelProps> = ({
               onSteerQueue={onSteerQueue}
               onInterruptQueue={onInterruptQueue}
               onCancelQueue={onCancelQueue}
+              onStartEdit={onStartEditQueue}
+              editDisabled={editQueueDisabled}
               onSaveEdit={onEditQueue}
               onOpenLightbox={onOpenLightbox}
               onPreviewFullText={onPreviewFullText}

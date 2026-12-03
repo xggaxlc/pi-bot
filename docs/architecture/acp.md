@@ -65,8 +65,8 @@ proxy 或外部推理后端、共享或转售个人 entitlement。对应到代�
     前端主对话与执行控制台对 ACP Bot 隐藏「干预」按钮（保留「编辑 / 打断 / 取消」）。
   - ACP 直连排队项保存在 `AcpDirectChatRunner` 内存队列（id 为 `acp-*`），但用户的 `app.chat` 与插话的 `app.bot-message`
     不会在入队时提前写进转录，而是在 `drainLoop` 真正出队开跑那一轮前才落盘；因此取消（`DELETE /queue/:id`）可彻底撤回、
-    不会在下一轮复活或留下幽灵气泡。`ConversationService` 将 `acp-*` 的取消 / 编辑 / 打断路由到 `AcpDirectChatRunner`，
-    前端 `useThreadActions` 校验响应 `ok === true` 后再更新本地排队状态。
+    不会在下一轮复活或留下幽灵气泡。`ConversationService` 将 `acp-*` 的取消 / 编辑（含 `beginEditQueueItem` 与 `reinsertEditedMessage`）/ 打断路由到 `AcpDirectChatRunner`，
+    前端 `useThreadActions` 校验响应 `ok === true` 后再更新本地排队状态。主对话点「编辑」时先原子撤回主输入框（支持带图/文件及既有附件混排），编辑完按前后锚点插回原位；若期间智能体已空闲，保存时直接发送，取消时弹窗由用户决定保留草稿或放弃。
 
 ## 相关代码
 

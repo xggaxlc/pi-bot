@@ -154,7 +154,7 @@
 - **ACP 直连队列绕过 `InboxDoc` + 提前写入 `app.chat`（取消后下一轮复活 / 重复气泡）**：
   - **现象**：在 ACP Bot 生成中发送下一条消息，聊天记录里立刻出现用户气泡且下方同时挂着「排队中」；点「干预」只能排队，点「×」取消后在下一轮或下次 `live` 推送时又重新出现并被执行。
   - **原因**：ACP v1（`agy acp`）不支持回合中 `steer`，且 `AcpDirectChatRunner` 把排队消息放在内存 `run.queue`（`acp-*`）而非 `pi-durable` 的 `InboxDoc`，同时在 `sendMessage()` 入口就提前 `write` 了 `app.chat`；而 `ConversationService` 的 `cancel/edit/interrupt/steerQueueItem` 只查 `InboxDoc`，返回 `200 { ok: false }`，前端 `useThreadActions` 乐观删除后未校验 `ok`。
-  - **正确做法**：`AcpDirectChatRunner` 实现 `cancelQueueItem` / `editQueueItem` / `interruptQueueItem`（`steerQueueItem` 返回 `false`），并将 `app.chat` / `app.bot-message` 延后到 `drainLoop` 真正出队开跑前写入；`ConversationService` 按 `acp-*` / `hasQueueItem` 分流；前端检查 `res?.ok` 且对 ACP Bot 隐藏「干预」按钮。详见 [外部智能体（ACP）](acp.md)。
+  - **正确做法**：`AcpDirectChatRunner` 实现 `cancelQueueItem` / `editQueueItem` / `beginEditQueueItem` / `reinsertEditedMessage` / `interruptQueueItem`（`steerQueueItem` 返回 `false`），并将 `app.chat` / `app.bot-message` 延后到 `drainLoop` 真正出队开跑前写入；`ConversationService` 按 `acp-*` / `hasQueueItem` 分流；前端检查 `res?.ok` 且对 ACP Bot 隐藏「干预」按钮。详见 [外部智能体（ACP）](acp.md)。
 
 - **ACP 桥接 `remote_bash` 不能无上限同步等满 5–10 分钟（外部客户端 3m0s 硬断联 + stdio 串行互相堵死）**：
   - **现象**：外部 ACP 客户端（如 `agy`）调平台 MCP `remote_bash` 时，单次工具调用超过 **3 分钟（`3m0s: context deadline exceeded`）** 会被客户端强行报错掐断；而服务端的命令默认超时（`600s`）与人工审批等待（`5m`）都远大于 3 分钟。此外 `src/runtime/acp-mcp-stdio.mjs` 曾用 `chain = chain.then(...)` 串行转发请求，慢命令会把同会话其它轻量 MCP 工具一起拖到超时。

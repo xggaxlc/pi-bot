@@ -519,6 +519,8 @@ export class Platform {
   async stopAllWork(botId: string, options: Parameters<StopAll['stopAllWork']>[1]) { return await this.stopAll.stopAllWork(botId, options); }
   async steerQueueItem(conversationId: string, submissionId: string): Promise<boolean> { return await this.conversations.steerQueueItem(conversationId, submissionId); }
   async interruptQueueItem(conversationId: string, submissionId: string): Promise<boolean> { return await this.conversations.interruptQueueItem(conversationId, submissionId); }
+  async beginEditQueueItem(conversationId: string, submissionId: string) { return await this.conversations.beginEditQueueItem(conversationId, submissionId); }
+  async reinsertQueueItem(input: Parameters<ConversationService['reinsertQueueItem']>[0]) { return await this.conversations.reinsertQueueItem(input); }
   async editQueueItem(conversationId: string, submissionId: string, text: string, options?: Parameters<ConversationService['editQueueItem']>[3]): Promise<boolean> { return await this.conversations.editQueueItem(conversationId, submissionId, text, options); }
   async cancelQueueItem(conversationId: string, submissionId: string): Promise<boolean> { return await this.conversations.cancelQueueItem(conversationId, submissionId); }
   async transcript(conversationId: string, limit = TRANSCRIPT_LIMIT): Promise<ThreadEntry[]> { return await this.conversations.transcript(conversationId, limit); }

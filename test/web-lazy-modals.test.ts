@@ -472,6 +472,21 @@ const MODAL_CASES: ModalCase[] = [
     landmarks: ['全部工作？', '停掉这个 Bot 发起的全部工作'],
   },
   {
+    // 队列消息撤回主输入框编辑期间 Bot 空闲、点「取消编辑」的去留确认弹窗。
+    module: 'features/dialogs/QueueEditIdleDialog',
+    exportName: 'QueueEditIdleDialog',
+    props: {
+      open: true,
+      onOpenChange: noop,
+      previewText: '等待编辑的原消息',
+      attachmentCount: 1,
+      hasSavedDraft: true,
+      onKeepInComposer: noop,
+      onDiscard: noop,
+    },
+    landmarks: ['智能体已空闲', '继续编辑', '放弃并恢复原草稿', '保留在输入框'],
+  },
+  {
     // 内置远程电脑桌面面板按需懒加载。
     module: 'features/desktop/DesktopPanel',
     exportName: 'DesktopPanel',

@@ -303,6 +303,35 @@ export interface QueuedSubmission {
   attachments?: ThreadAttachment[];
 }
 
+/** 排队消息撤回编辑前在原队列中的前后邻居 ID（用于编辑完插回原位）。 */
+export interface QueuedEditAnchor {
+  leadingIds: string[];
+  trailingIds: string[];
+}
+
+/** 从队列撤回主输入框编辑的完整消息载荷。 */
+export interface EditableQueuedMessage {
+  submissionId: string;
+  conversationId: string;
+  text: string;
+  mode: 'steer' | 'followUp';
+  attachments?: ThreadAttachment[];
+  reply?: MessageReply;
+  anchor: QueuedEditAnchor;
+}
+
+export type BeginEditQueueItemResult =
+  | { ok: true; item: EditableQueuedMessage }
+  | { ok: false; reason: 'not_found' | 'already_placed' | 'not_editable' };
+
+export interface ReinsertQueueItemResult {
+  ok: true;
+  state: 'queued' | 'started' | 'idle_rejected';
+  conversationId: string;
+  submissionId?: string;
+  mode?: 'steer' | 'followUp';
+}
+
 /** One compaction the runtime is running, shaped from pi-durable's `CompactionStatus`. */
 export interface CompactionView {
   /** The compaction task's id. */

@@ -128,10 +128,12 @@ export async function postMessage(
     mode?: string;
     threadId?: string;
     stagedUploads?: string[];
+    existingAttachments?: Array<{ name: string; kind: 'image' | 'video' | 'text' | 'file'; url: string }>;
     replyToEntryId?: string;
   },
 ): Promise<{ conversationId?: string; submissionId?: string }> {
   const stagedUploads = input.stagedUploads ?? [];
+  const existingAttachments = input.existingAttachments ?? [];
   return api(`/api/bots/${encodeURIComponent(botId)}/messages`, {
     method: 'POST',
     body: {
@@ -140,6 +142,7 @@ export async function postMessage(
       threadId: input.threadId,
       replyToEntryId: input.replyToEntryId,
       ...(stagedUploads.length > 0 ? { stagedUploads } : {}),
+      ...(existingAttachments.length > 0 ? { existingAttachments } : {}),
     },
   });
 }

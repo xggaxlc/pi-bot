@@ -45,12 +45,34 @@ const resetThreadSchema = obj({
   handoff: opt(str()),
 });
 
+const existingAttachmentSchema = obj({
+  name: str(),
+  kind: oneOf(['image', 'video', 'text', 'file'] as const),
+  url: str(),
+});
+
+const queueEditAnchorSchema = obj({
+  leadingIds: arr(str()),
+  trailingIds: arr(str()),
+});
+
+const reinsertQueueItemSchema = obj({
+  text: opt(str()),
+  mode: opt(oneOf(['steer', 'followUp'] as const)),
+  existingAttachments: opt(arr(existingAttachmentSchema)),
+  stagedUploads: opt(arr(str())),
+  replyToEntryId: opt(str()),
+  anchor: opt(queueEditAnchorSchema),
+  onlyIfBusy: opt(bool()),
+});
+
 const sendMessageSchema = obj({
   text: opt(str()),
   mode: opt(oneOf(['steer', 'followUp', 'interrupt'] as const)),
   threadId: opt(str()),
   replyToEntryId: opt(str()),
   stagedUploads: opt(arr(str())),
+  existingAttachments: opt(arr(existingAttachmentSchema)),
 });
 
 const markReadSchema = obj({
@@ -414,6 +436,44 @@ export function registerThreads(app: Hono, platform: Platform): void {
     return c.json({ ok: success });
   });
 
+  app.post('/api/threads/:conversationId/queue/:submissionId/begin-edit', async (c) => {
+    const conversationId = c.req.param('conversationId');
+    const submissionId = c.req.param('submissionId');
+    const result = await platform.beginEditQueueItem(conversationId, submissionId);
+    return c.json(result);
+  });
+
+  app.post('/api/threads/:conversationId/queue/reinsert', async (c) => {
+    const conversationId = c.req.param('conversationId');
+    try {
+      const body = await parseJsonBody(c, reinsertQueueItemSchema);
+      const text = body.text ?? '';
+      const existingAttachments = body.existingAttachments ?? [];
+      const stagedUploads = body.stagedUploads ?? [];
+      if (!text.trim() && existingAttachments.length === 0 && stagedUploads.length === 0) {
+        return c.json({ error: '请输入文字或添加文件' }, 400);
+      }
+      const result = await platform.reinsertQueueItem({
+        conversationId,
+        text,
+        mode: body.mode,
+        existingAttachments,
+        stagedUploads,
+        replyToEntryId: body.replyToEntryId,
+        anchor: body.anchor,
+        onlyIfBusy: body.onlyIfBusy,
+      });
+      return c.json(result);
+    } catch (error) {
+      if (error instanceof HTTPException) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      if (error instanceof InvalidMessageReplyError) return c.json({ error: message, code: 'invalid_reply' }, 400);
+      if (error instanceof NoModelConfiguredError) return c.json({ error: message, code: error.code }, 400);
+      if (error instanceof SubscriptionUnavailableError) return c.json({ error: message, code: error.code }, 409);
+      return c.json({ error: message }, error instanceof AttachmentError ? 400 : 500);
+    }
+  });
+
   app.patch('/api/threads/:conversationId/queue/:submissionId', async (c) => {
     const body = await parseJsonBody(c, editQueueItemSchema);
     if (!body.text?.trim()) return c.json({ error: 'text 不能为空' }, 400);
@@ -735,7 +795,8 @@ export function registerThreads(app: Hono, platform: Platform): void {
       const body = await parseJsonBody(c, sendMessageSchema);
       const text = body.text ?? '';
       const stagedUploads = body.stagedUploads ?? [];
-      if (!text.trim() && stagedUploads.length === 0) {
+      const existingAttachments = body.existingAttachments ?? [];
+      if (!text.trim() && stagedUploads.length === 0 && existingAttachments.length === 0) {
         return c.json({ error: '请输入文字或添加文件' }, 400);
       }
       const result = await platform.sendUserMessage({
@@ -744,6 +805,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
         mode: body.mode,
         threadId: body.threadId,
         stagedUploads,
+        existingAttachments,
         replyToEntryId: body.replyToEntryId,
       });
       // D239：用户自己发了消息时关决定卡；D259：若正在等待答复，则优先处理这句新消息。

@@ -1,0 +1,75 @@
+import React from 'react';
+import { Pencil, X } from 'lucide-react';
+
+export interface QueueEditBannerProps {
+  mode: 'steer' | 'followUp';
+  busy: boolean;
+  waitingForUser?: boolean;
+  cancelling?: boolean;
+  error?: string | null;
+  onCancel: () => void;
+  onDismissError?: () => void;
+}
+
+/**
+ * 输入框上方「正在编辑原排队消息」提示条：
+ * - Bot 仍在忙（或卡片 hold 等待中）：提示保存后将放回原队列位置；
+ * - Bot 已变空闲：实时切换文案提示「发送将直接开始处理」，绝不替用户自动发出半成品。
+ */
+export const QueueEditBanner: React.FC<QueueEditBannerProps> = ({
+  mode,
+  busy,
+  waitingForUser = false,
+  cancelling = false,
+  error = null,
+  onCancel,
+  onDismissError,
+}) => {
+  const modeLabel = mode === 'steer' ? '干预' : '排队';
+  return (
+    <div className="mb-1.5 space-y-1">
+      <div
+        className={`flex items-center justify-between gap-2 rounded-md border px-3 py-1.5 text-xs ${
+          busy
+            ? 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+            : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Pencil className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">
+            {busy
+              ? `正在编辑原${modeLabel}消息 · ${waitingForUser ? '等待卡片处理中，保存将放回原队列' : '保存后将放回原队列位置'}`
+              : '正在编辑原排队消息 · 智能体已空闲，发送将直接开始处理'}
+          </span>
+        </div>
+        <button
+          type="button"
+          disabled={cancelling}
+          onClick={onCancel}
+          className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+        >
+          {cancelling ? '放回中...' : '取消编辑'}
+        </button>
+      </div>
+      {error && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-1 text-[11px] text-rose-700 dark:text-rose-300"
+        >
+          <span className="min-w-0 break-words">{error}</span>
+          {onDismissError && (
+            <button
+              type="button"
+              aria-label="关闭编辑错误提示"
+              onClick={onDismissError}
+              className="shrink-0 rounded p-0.5 hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

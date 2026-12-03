@@ -3,11 +3,15 @@ import {
   ApprovalRequest,
   BoardTask,
   BotConfig,
+  EditableQueuedMessage,
   LiveStateView,
   MessageReply,
   ModelInfo,
+  QueuedEditAnchor,
+  ReinsertQueueItemResult,
   ScheduledTask,
   SendMode,
+  ThreadAttachment,
   ThreadEntry,
 } from '../../types';
 import { runExtensionCommand, type ScheduleDraftPayload, type TodoMutationAction } from '../../lib/api';
@@ -32,7 +36,7 @@ import { patchExtCardInEntries, patchExtState } from '../../app/appStore';
 import { totalUnread } from '../../lib/unread';
 import { formatScrollBottomLabel } from '../../lib/unreadAnchor';
 import { useSlice } from '../../store/useStore';
-import { ChatInputBar } from './ChatInputBar';
+import { ChatInputBar, type ChatInputBarHandle } from './ChatInputBar';
 import type { TopicsPanelData } from '../sidebar/TopicList';
 import { Hint } from '../../components/Tooltip';
 import { InspectorSkeleton } from '../../ui/InspectorSkeleton';
@@ -46,6 +50,7 @@ import { useInspectorPanel } from './area/useInspectorPanel';
 import { useChatAreaController } from './area/useChatAreaController';
 import { ChatHeaderBar, OtherApprovalsBanner } from './area/ChatHeaderBar';
 import { FollowUpPanel } from './area/FollowUpPanel';
+import { QueueEditBanner } from './area/QueueEditBanner';
 import { QueuedMessagesPanel } from './area/QueuedMessagesPanel';
 import { ChatAreaModals } from './area/ChatAreaModals';
 import { useDecisionAnswers } from './useDecisionAnswers';
@@ -121,6 +126,7 @@ export interface ChatAreaProps {
     files?: File[],
     reply?: MessageReply,
     stagedUploads?: string[],
+    existingAttachments?: ThreadAttachment[],
   ) => Promise<void>;
   onResetThread: () => Promise<void>;
   onAbortThread?: () => Promise<void>;
@@ -134,6 +140,17 @@ export interface ChatAreaProps {
   onSteerQueue?: (submissionId: string) => Promise<void>;
   onInterruptQueue?: (submissionId: string) => Promise<void>;
   onCancelQueue?: (submissionId: string) => Promise<void>;
+  onBeginEditQueue?: (submissionId: string) => Promise<EditableQueuedMessage>;
+  onReinsertQueue?: (input: {
+    conversationId?: string;
+    text: string;
+    mode?: 'steer' | 'followUp';
+    existingAttachments?: ThreadAttachment[];
+    stagedUploads?: string[];
+    replyToEntryId?: string;
+    anchor?: QueuedEditAnchor;
+    onlyIfBusy?: boolean;
+  }) => Promise<ReinsertQueueItemResult>;
   onEditQueue?: (
     submissionId: string,
     text: string,
@@ -191,6 +208,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onSteerQueue,
   onInterruptQueue,
   onCancelQueue,
+  onBeginEditQueue,
+  onReinsertQueue,
   onEditQueue,
   onDecideApproval,
   onUpdateTodos,
@@ -314,34 +333,205 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   });
   const retryTranscriptView = markdownRuntimeError ? markdownRuntime.retry : onRetryTranscript;
   const activeConversationId = conversationId || liveState?.conversationId || entries[0]?.conversationId || null;
+  interface QueueEditSession {
+    submissionId: string;
+    conversationId: string;
+    botId: string;
+    mode: 'steer' | 'followUp';
+    original: {
+      text: string;
+      attachments?: ThreadAttachment[];
+      reply?: MessageReply;
+    };
+    editingReply: MessageReply | null;
+    anchor: QueuedEditAnchor;
+    hasSavedDraft: boolean;
+    savedDraftReply: { id: string; conversationId: string; text: string } | null;
+  }
+
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
-  const [replyTarget, setReplyTarget] = useState<ThreadEntry | null>(null);
+  const inputBarHandleRef = useRef<ChatInputBarHandle | null>(null);
+  const [replyTarget, setReplyTarget] = useState<{ id: string; conversationId: string; text: string } | null>(null);
   const [historyTarget, setHistoryTarget] = useState<{ conversationId: string; entryId: string } | null>(null);
-  const reply = replyTarget && replyTarget.conversationId === activeConversationId
-    ? { entryId: replyTarget.id, preview: replyTarget.text.trim().slice(0, 2000) }
-    : undefined;
+  const [editingSessions, setEditingSessions] = useState<Record<string, QueueEditSession>>({});
+  const [cancellingQueueEdit, setCancellingQueueEdit] = useState(false);
+  const [queueEditError, setQueueEditError] = useState<string | null>(null);
+  const [queueEditIdleOpen, setQueueEditIdleOpen] = useState(false);
+
+  const activeEditSession = activeConversationId ? (editingSessions[activeConversationId] ?? null) : null;
+  const activeEditSessionRef = useRef(activeEditSession);
+  activeEditSessionRef.current = activeEditSession;
+  const replyTargetRef = useRef(replyTarget);
+  replyTargetRef.current = replyTarget;
+  const activeBotRef = useRef(activeBot);
+  activeBotRef.current = activeBot;
+
+  const reply = activeEditSession
+    ? (activeEditSession.editingReply ?? undefined)
+    : replyTarget && replyTarget.conversationId === activeConversationId
+      ? { entryId: replyTarget.id, preview: replyTarget.text.trim().slice(0, 2000) }
+      : undefined;
   const replyPresence = usePresenceValue(reply, 120);
   const scrollToBottomPresence = usePresence(scroll.showScrollToBottom, 130);
   useEffect(() => {
     setReplyTarget(null);
     setHistoryTarget(null);
+    setQueueEditError(null);
+    setQueueEditIdleOpen(false);
   }, [activeConversationId]);
   const handleReply = useCallback((entry: ThreadEntry) => {
-    setReplyTarget(entry);
+    const editing = activeEditSessionRef.current;
+    if (editing && editing.conversationId === entry.conversationId) {
+      const nextReply: MessageReply = { entryId: entry.id, preview: entry.text.trim().slice(0, 2000) };
+      setEditingSessions((prev) => {
+        const cur = prev[editing.conversationId];
+        if (!cur) return prev;
+        return { ...prev, [editing.conversationId]: { ...cur, editingReply: nextReply } };
+      });
+    } else {
+      setReplyTarget(entry);
+    }
     composerInputRef.current?.focus({ preventScroll: true });
   }, []);
+
+  const clearEditSession = useCallback((cid: string) => {
+    setEditingSessions((prev) => {
+      if (!(cid in prev)) return prev;
+      const next = { ...prev };
+      delete next[cid];
+      return next;
+    });
+  }, []);
+
+  const handleStartEditQueue = useCallback(async (submissionId: string) => {
+    const bot = activeBotRef.current;
+    if (!onBeginEditQueue || !bot) return;
+    setQueueEditError(null);
+    const item = await onBeginEditQueue(submissionId);
+    const swap = inputBarHandleRef.current?.swapForQueueEdit(bot.id, {
+      text: item.text,
+      attachments: item.attachments,
+    }) ?? { hadSavedDraft: false };
+    const currentReply = replyTargetRef.current;
+    const savedDraftReply =
+      currentReply && currentReply.conversationId === item.conversationId
+        ? { id: currentReply.id, conversationId: currentReply.conversationId, text: currentReply.text }
+        : null;
+    setReplyTarget(null);
+    setEditingSessions((prev) => ({
+      ...prev,
+      [item.conversationId]: {
+        submissionId: item.submissionId,
+        conversationId: item.conversationId,
+        botId: bot.id,
+        mode: item.mode,
+        original: {
+          text: item.text,
+          attachments: item.attachments,
+          reply: item.reply,
+        },
+        editingReply: item.reply ?? null,
+        anchor: item.anchor,
+        hasSavedDraft: swap.hadSavedDraft || Boolean(savedDraftReply),
+        savedDraftReply,
+      },
+    }));
+  }, [onBeginEditQueue]);
+
+  const handleCancelQueueEdit = useCallback(async () => {
+    const session = activeEditSessionRef.current;
+    if (!session || cancellingQueueEdit) return;
+    setQueueEditError(null);
+
+    if (!liveState?.running || !onReinsertQueue) {
+      setQueueEditIdleOpen(true);
+      return;
+    }
+
+    setCancellingQueueEdit(true);
+    try {
+      const res = await onReinsertQueue({
+        conversationId: session.conversationId,
+        text: session.original.text,
+        mode: session.mode,
+        existingAttachments: session.original.attachments,
+        replyToEntryId: session.original.reply?.entryId,
+        anchor: session.anchor,
+        onlyIfBusy: true,
+      });
+      if (res.state === 'idle_rejected') {
+        setQueueEditIdleOpen(true);
+        return;
+      }
+      inputBarHandleRef.current?.finishQueueEdit(session.botId, {
+        mode: 'restore',
+        cleanupCurrentStaged: true,
+      });
+      setReplyTarget(session.savedDraftReply);
+      clearEditSession(session.conversationId);
+    } catch (err) {
+      setQueueEditError(`取消编辑并放回队列失败: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setCancellingQueueEdit(false);
+    }
+  }, [cancellingQueueEdit, clearEditSession, liveState?.running, onReinsertQueue]);
+
+  const handleQueueEditIdleKeep = useCallback(() => {
+    const session = activeEditSessionRef.current;
+    if (!session) return;
+    inputBarHandleRef.current?.finishQueueEdit(session.botId, { mode: 'keep-current' });
+    setReplyTarget(
+      session.editingReply
+        ? { id: session.editingReply.entryId, conversationId: session.conversationId, text: session.editingReply.preview }
+        : null,
+    );
+    clearEditSession(session.conversationId);
+  }, [clearEditSession]);
+
+  const handleQueueEditIdleDiscard = useCallback(() => {
+    const session = activeEditSessionRef.current;
+    if (!session) return;
+    inputBarHandleRef.current?.finishQueueEdit(session.botId, {
+      mode: 'restore',
+      cleanupCurrentStaged: true,
+    });
+    setReplyTarget(session.savedDraftReply);
+    clearEditSession(session.conversationId);
+  }, [clearEditSession]);
+
   const handleSendReply = useCallback(async (
     text: string,
     mode?: SendMode,
     files?: File[],
     submittedReply?: MessageReply,
     stagedUploads?: string[],
+    existingAttachments?: ThreadAttachment[],
   ) => {
-    await ctrl.handleSendMessage(text, mode, files, submittedReply, stagedUploads);
+    const session = activeEditSessionRef.current;
+    if (session && onReinsertQueue) {
+      setQueueEditError(null);
+      await onReinsertQueue({
+        conversationId: session.conversationId,
+        text,
+        mode: session.mode,
+        existingAttachments,
+        stagedUploads,
+        replyToEntryId: submittedReply?.entryId,
+        anchor: session.anchor,
+      });
+      inputBarHandleRef.current?.finishQueueEdit(session.botId, {
+        mode: 'restore',
+        cleanupCurrentStaged: false,
+      });
+      setReplyTarget(session.savedDraftReply);
+      clearEditSession(session.conversationId);
+      return;
+    }
+    await ctrl.handleSendMessage(text, mode, files, submittedReply, stagedUploads, existingAttachments);
     if (submittedReply) {
       setReplyTarget((current) => current?.id === submittedReply.entryId ? null : current);
     }
-  }, [ctrl.handleSendMessage]);
+  }, [clearEditSession, ctrl.handleSendMessage, onReinsertQueue]);
 
   const extensionCommands = useMemo(
     () => resolveExtensionCommands(extensions, activeBot?.id),
@@ -613,9 +803,23 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   onSteerQueue={activeBot?.acpAgentId ? undefined : onSteerQueue}
                   onInterruptQueue={onInterruptQueue}
                   onCancelQueue={onCancelQueue}
-                  onEditQueue={onEditQueue}
+                  onStartEditQueue={onBeginEditQueue ? handleStartEditQueue : undefined}
+                  editQueueDisabled={Boolean(activeEditSession)}
+                  onEditQueue={onBeginEditQueue ? undefined : onEditQueue}
                   onOpenLightbox={(images, index) => ctrl.setLightbox({ images, index })}
                   onPreviewFullText={(queueItem) => ctrl.setPreviewQueueId(queueItem.id)}
+                />
+              )}
+
+              {activeEditSession && (
+                <QueueEditBanner
+                  mode={activeEditSession.mode}
+                  busy={Boolean(liveState?.running)}
+                  waitingForUser={Boolean(liveState?.waitingForUser)}
+                  cancelling={cancellingQueueEdit}
+                  error={queueEditError}
+                  onCancel={() => void handleCancelQueueEdit()}
+                  onDismissError={() => setQueueEditError(null)}
                 />
               )}
 
@@ -636,7 +840,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   <button
                     type="button"
                     aria-label="取消回复"
-                    onClick={() => setReplyTarget(null)}
+                    onClick={() => {
+                      if (activeEditSession) {
+                        setEditingSessions((prev) => {
+                          const cur = prev[activeEditSession.conversationId];
+                          if (!cur) return prev;
+                          return { ...prev, [activeEditSession.conversationId]: { ...cur, editingReply: null } };
+                        });
+                      } else {
+                        setReplyTarget(null);
+                      }
+                    }}
                     className="shrink-0 rounded p-1 hover:bg-[var(--bg-hover)] cursor-pointer"
                   >
                     <X className="h-3.5 w-3.5" />
@@ -685,6 +899,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 extensionCommands={extensionCommands}
                 onRunExtensionCommand={handleRunExtensionCommand}
                 prefillRequest={composerPrefill}
+                inputBarHandleRef={inputBarHandleRef}
+                queueEditMode={
+                  activeEditSession
+                    ? { busy: Boolean(liveState?.running), busyAction: cancellingQueueEdit }
+                    : null
+                }
               />
             </div>
           </div>
@@ -797,6 +1017,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         onConfirmReset={ctrl.handleConfirmReset}
         stopAllOpen={ctrl.stopAllOpen}
         onStopAllOpenChange={ctrl.setStopAllOpen}
+        queueEditIdlePrompt={
+          activeEditSession && queueEditIdleOpen
+            ? {
+                open: true,
+                previewText: activeEditSession.original.text,
+                attachmentCount: activeEditSession.original.attachments?.length ?? 0,
+                hasSavedDraft: activeEditSession.hasSavedDraft,
+              }
+            : null
+        }
+        onQueueEditIdleOpenChange={setQueueEditIdleOpen}
+        onQueueEditIdleKeep={handleQueueEditIdleKeep}
+        onQueueEditIdleDiscard={handleQueueEditIdleDiscard}
         lightbox={ctrl.lightbox}
         lightboxImages={ctrl.lightboxImages}
         onLightboxIndexChange={(nextIndex) => {
