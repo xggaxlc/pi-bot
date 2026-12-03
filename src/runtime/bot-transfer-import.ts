@@ -262,13 +262,21 @@ export function sanitizeEntryUrls(input: unknown): { value: unknown; removed: nu
   return { value: walk(input), removed };
 }
 
+/**
+ * 一条 `replace` 里每条消息的最小形状：对象且 `role` 是字符串。
+ * 形状不对的 message 一旦入库，得尔得（pi-durable）在 `context()` 里会直接抛 `reading 'role'`：
+ * 这只 Bot 从此每次发消息都失败，而且导入报告里一句提示都没有（R3-S2）。宁可丢掉这条 edits 并计数。
+ */
+function isContextMessage(value: unknown): boolean {
+  return isRecord(value) && typeof value.role === 'string' && value.role !== '';}
+
 /** 包内一条 `edits`：形状不对返回 `undefined`（调用方按「丢一条」计数，不静默）。 */
 function parseContextEdit(raw: unknown): BotTransferEntryEdit | undefined {
   if (!isRecord(raw)) return undefined;
   if (typeof raw.target !== 'string' || !raw.target) return undefined;
   if (raw.action === 'omit') return { target: raw.target, action: 'omit' };
   // `replace` 必须带 messages（pi-durable 的 `ContextEdit` 就是这个形状）：缺了没法重建这一段上下文。
-  if (raw.action === 'replace' && Array.isArray(raw.messages)) {
+  if (raw.action === 'replace' && Array.isArray(raw.messages) && raw.messages.every(isContextMessage)) {
     return { target: raw.target, action: 'replace', messages: raw.messages };
   }
   return undefined;

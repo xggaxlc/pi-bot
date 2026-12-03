@@ -1471,3 +1471,71 @@ test('ACP Bot：目标实例有这个智能体就一并迁移，没有就降级�
   assert.ok(ghost);
   assert.equal(ghost!.acpAgentId, undefined, '指向不存在的智能体也写进去了：这只 Bot 每次发消息都会失败');
 });
+
+test('edits.replace 的 messages 形状不合法：丢这一条并入 warnings，不把 null 落库（R3-S2）', async () => {
+  // 手改包塞进来的 `messages: [null]`：一旦入库，pi-durable 的 `context()` 会抛 `reading 'role'`，
+  // 这只 Bot 从此每次发消息都失败，而且报告里一句提示都没有。正确做法是丢这条 edits 并计数。
+  const entries = [
+    { kind: 'app.chat', ref: 'e1', data: { text: '第一句', author: 'user' } },
+    { kind: 'app.chat', ref: 'e2', model: [{ role: 'assistant', content: [{ type: 'text', text: '回答' }] }] },
+    {
+      kind: 'pi.compaction',
+      ref: 'e3',
+      head: 'e2',
+      edits: [
+        { target: 'e1', action: 'omit' },
+        { target: 'e2', action: 'replace', messages: [null] },
+      ],
+      model: [{ role: 'user', content: [{ type: 'text', text: '摘要' }] }],
+      data: { reason: 'manual' },
+    },
+  ];
+  const zip = zipPackage(
+    [
+      simpleBot('badmsg', {
+        conversations: [
+          {
+            id: '9',
+            title: '主对话',
+            entries: entries.length,
+            path: 'bots/badmsg/conversations/9.json',
+            dropped: { attachments: 0, head: 1, edits: 2 },
+          },
+        ],
+      }),
+    ],
+    [
+      { path: 'bots/badmsg/SOUL.md', data: '# 坏消息\n' },
+      { path: 'bots/badmsg/conversations/9.json', data: JSON.stringify({ id: '9', entries }) },
+    ],
+  );
+
+  const preview = await previewZip(zip);
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  assert.ok(
+    preview.body.bots[0].warnings.some((line: string) => /1 条编辑记录/.test(line)),
+    `形状不合法的 edits 没进告警：${preview.body.bots[0].warnings.join(' / ')}`,
+  );
+  const committed = await commitToken(preview.body.token);
+  assert.equal(committed.status, 200, JSON.stringify(committed.body));
+  assert.deepEqual(committed.body.failed, []);
+
+  const imported = platform.store.getBot('badmsg');
+  assert.ok(imported, '导入后的 Bot 不存在');
+  const dm = await platform.ensureDmThread(imported!.id);
+  const rows = await readEntries(String(dm.id));
+  const compaction = rows.find((row) => row.kind === 'pi.compaction');
+  assert.ok(compaction, '压缩 entry 没重建');
+  const edits = compaction!.edits as { target: unknown; action: string; messages?: unknown[] }[];
+  assert.equal(edits.length, 1, '形状不对的 replace 没被丢掉');
+  assert.equal(edits[0]!.action, 'omit', '留下的是坏的那条 edits');
+  assert.equal(edits[0]!.messages, undefined, 'null 被写进了 edits.messages');
+
+  // 真正的判据：活动上下文算得出来（旧行为在这里抛 `Cannot read properties of null (reading 'role')`）。
+  const handle = await platform.harnessInstance.conversation(
+    conversationIdOf(String(dm.id)),
+    BACKGROUND_CONTEXT,
+  );
+  const view = await handle!.context(BACKGROUND_CONTEXT);
+  assert.ok(view.entries.length > 0, '活动上下文是空的');
+});
