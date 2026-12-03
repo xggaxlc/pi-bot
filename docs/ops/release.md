@@ -51,7 +51,7 @@ bash scripts/release-prepare.sh --version 0.40.25 --notes /tmp/notes-0.40.25.md
 6. 把 `package.json` / `web/package.json` 的 `version` 改成目标版本。
 7. 在 `CHANGELOG.md` 的第一条 `## v…` 之前插入 `## v<version> — <当天日期>` + notes 三段。
 8. `flock /tmp/pi-gate.lock` 串行跑三条门禁（别和别的 worktree 抢）：
-   `npm run check`、`npm run test:empty-home`、`npm run prompt:snapshot`。
+   `npm run check`、`npm run test:empty-home:all`、`npm run prompt:snapshot`。
    日志落 `/tmp/release-gate-<version>-{check,empty-home,prompt}.log`。
 9. 从日志里**正则抽真实数字**（tests / pass / fail / skipped、`prompt:snapshot` 的场景数），
    回填 CHANGELOG 的「发版门禁」行；抽不到数字就报错，绝不退化成 0 或空。fail 不为 0 直接退出。
@@ -114,13 +114,13 @@ notes 只写三段正文，**不含** `## v<version> — 日期` 标题行（脚
 | 占位符 | 回填成什么 |
 | --- | --- |
 | `{{COMMIT}}` | 门禁所跑的**基线提交**短 sha（`origin/master` 的头，8 位） |
-| `{{GATE}}` | 真实门禁数字整句，例如：`` `npm run check` 3347 tests / 3335 pass / 0 fail / 12 skipped；`test:empty-home` 同数；`prompt:snapshot` 5 个场景与快照一致。`` |
+| `{{GATE}}` | 真实门禁数字整句，例如：`` `npm run check` 3347 tests / 3335 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。`` |
 
 规则：
 
 - 任何位置都**不许残留占位符**（`{{GATE}}`、`{{COMMIT}}` 之外的 `{{…}}` 也直接报错），
   prepare 回填后会再查一遍，publish 也会对 release commit 里的 CHANGELOG 再查一遍。
-- 门禁数字**禁止手填**、禁止留 `TODO`／`…`／`0`。`test:empty-home` 数字与 `npm run check` 完全相同时写成「同数」。
+- 门禁数字**禁止手填**、禁止留 `TODO`／`…`／`0`。`test:empty-home:all` 数字与 `npm run check` 完全相同时写成「同数」。
 - 写完 notes，prepare 拷进去；之后不要手改 CHANGELOG 再让人猜——重跑一遍 prepare 更省事。
 
 ---

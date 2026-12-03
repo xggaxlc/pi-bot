@@ -171,7 +171,7 @@ $(sed -e 's/{{COMMIT}}/'"$base_short"'/g' -e 's/{{GATE}}/<门禁真实数字>/g'
 
   5) flock /tmp/pi-gate.lock 串行跑（日志落 $log_check 等）：
        npm run check
-       npm run test:empty-home
+       npm run test:empty-home:all
        npm run prompt:snapshot
   6) 从日志抽取 tests / pass / fail / skipped 与 prompt:snapshot 场景数，
      把 {{COMMIT}} → $base_short、{{GATE}} → 真实数字回填进 CHANGELOG
@@ -271,7 +271,7 @@ else
     echo 'set -uo pipefail'
     printf 'cd %q\n' "$wt_path"
     printf 'npm run check > %q 2>&1 || exit 10\n' "$log_check"
-    printf 'npm run test:empty-home > %q 2>&1 || exit 11\n' "$log_empty"
+    printf 'npm run test:empty-home:all > %q 2>&1 || exit 11\n' "$log_empty"
     printf 'npm run prompt:snapshot > %q 2>&1 || exit 12\n' "$log_prompt"
   } > "$gate_runner"
 
@@ -280,7 +280,7 @@ else
   case "$gate_status" in
     0) : ;;
     10) die "门禁 npm run check 失败：$log_check" ;;
-    11) die "门禁 npm run test:empty-home 失败：$log_empty" ;;
+    11) die "门禁 npm run test:empty-home:all 失败：$log_empty" ;;
     12) die "门禁 npm run prompt:snapshot 失败：$log_prompt" ;;
     *) die "门禁异常退出（exit $gate_status），日志见 $log_prefix-*.log" ;;
   esac
@@ -296,7 +296,7 @@ else
   gscenes="$(sed -n 's/.*✓ \([0-9][0-9]*\) 个场景与快照一致.*/\1/p' "$log_prompt" | tail -1)"
   [[ "${gscenes:-}" =~ ^[0-9]+$ ]] || die "prompt:snapshot 日志里找不到「N 个场景与快照一致」：$log_prompt"
   [ "$gf" = "0" ] || die "npm run check 有 $gf 条失败（$log_check）"
-  [ "$ef" = "0" ] || die "npm run test:empty-home 有 $ef 条失败（$log_empty）"
+  [ "$ef" = "0" ] || die "npm run test:empty-home:all 有 $ef 条失败（$log_empty）"
   gate_str="$(build_gate_string "$gt" "$gp" "$gf" "$gs" "$et" "$ep" "$ef" "$es" "$gscenes")"
   say "门禁数字：$gate_str"
 fi
