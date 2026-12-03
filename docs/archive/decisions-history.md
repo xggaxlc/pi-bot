@@ -5386,3 +5386,18 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不导附件文件；不导权限与 `defaultEnv`；不导群聊 / 任务会话；不做跨版本转换；不做「一键回滚」（用导入前备份恢复）；不把迁移包当通用备份格式。
 - **验证**：`test/bot-transfer-export.test.ts`（含单 Bot 单文件超限降级、累计超限整只跳过）、`test/bot-transfer-import.test.ts`（含恶意附件 / 扩展卡片 URL 白名单、ACP 迁移与降级）、`test/bot-transfer-e2e.test.ts`（双实例往返、冲突改名、恶意 zip、目录项、对抗密钥、部分失败、备份 `integrity_check`）、`test/web-transfer-*.test.ts`（SSR + 真实 Chromium 375px / 点击反馈、导入后侧栏刷新接线）、`test/uploads-gc.test.ts` / `test/web-attachments.test.ts`（可执行 scheme 不当附件、href 闸门）、`test/server-write-guard.test.ts`；`npm run typecheck`、`npm run check`、`npm run test:empty-home`、`node scripts/decisions-index.mjs --check`。
 - **回滚**：revert 对应提交即可；无数据库 schema 变更与数据迁移。已导入的 Bot 与导入备份仍在数据目录里，由用户自行删除。
+
+### D271. SSE 重连 `?sinceSeq=` 多页增量上限与回退 `snapshot (delta: false)` 权威替换（消除长后台恢复断层）
+
+- **日期**：2026-12-04
+- **状态**：已落地
+- **背景**：停留在某个聊天会话较长时间置于后台再切回前台恢复时，会出现「消息追上了最新几条，但中间缺了一整批；切到别的 Bot 再切回来（整窗重建）才完整」的断层。根因有三条耦合：
+  1. D264 将服务端 `/api/events?sinceSeq=` 与 `GET /api/threads/:cid?sinceSeq=` 的增量门槛卡在 **1 页（200 条原始记录）**，一旦后台期间超过 200 条（含隐藏内部记录）就回退成只包含最新 **100 条** 的 `snapshot`；
+  2. 服务端 SSE 回退发送 `snapshot` 时未携带 `delta: false`，客户端 `applySnapshotEntries` 仍按同话题 `applyTranscriptTopicWindow` 把旧本地缓存（如 `1..50`）与最新 100 条窗口（如 `201..300`）直接并集，把中间 `51..200` 永久漏掉；
+  3. 当 SSE 未断而是通过 `catchUpTranscript` 在线补拉时：若某一页全是隐藏记录（`incoming.length === 0`）却仍有 `prevCursor` 会提前 `return` 中止，且跑满 `CATCH_UP_MAX_PAGES`（5 页）仍有后续记录时直接停止，后续实时 SSE 直接追加到断层后面。
+- **决定**：
+  1. **统一服务端多页安全增量**：在 `src/runtime/since-seq-safety.ts` 抽出 `readSafeSinceSeqDelta` 与 `SINCE_SEQ_DELTA_MAX_PAGES = 5`（最多顺读 5 页 × 200 = 1,000 条原始记录，与前端 `CATCH_UP_MAX_PAGES = 5` 对齐），沿用 `latestId >= sinceSeq`、无 `pi.reset` / `app.bot-file-removed` 检查，并返回含尾部隐藏记录在内的 `maxScannedSeq`。`/api/events?sinceSeq=`（`src/server.ts`）与 `GET /api/threads/:cid?sinceSeq=`（`src/routes/threads.ts`）共用此逻辑，且 SSE 初始化期间用 `maxScannedSeq` 推进 `maxSentSeq`，确保缓冲队列 `pendingEntries` 不会漏发或重发。
+  2. **SSE 回退快照带 `delta: false` 走权威窗口替换**：当 `sinceSeq > 0` 回退到 `snapshot` 时，服务端在载荷中携带 `delta: false`；在 `web/src/lib/transcriptSync.ts` 抽出公共 `applyTranscriptFallbackWindow` 供 `applyTranscriptLoad(delta=false)`、`applySnapshotEntries(delta=false)`（`web/src/app/appEventHelpers.ts`）与 `catchUpTranscript` 复用——保留未实化的乐观气泡和严格 `> loadMax` 的在途实时条，清掉可能制造断层的更早本地缓存并重设 `entriesCursor` / `truncated`（常规 `sinceSeq = 0` 快照保持 D264 / W-q 并集行为不变）。
+  3. **前端 `catchUpTranscript` 补全页与超限整窗回退**：`web/src/app/useAppEvents.ts` 在 `incoming.length === 0` 但 `prevCursor` 非空（且不与上一游标重复）时不提前终止，继续翻下一页；当 5 页上限耗尽仍有 `prevCursor` 时，拉取 `GET /api/threads/:cid` 完整最新窗口并走 `applyTranscriptFallbackWindow` 收口。
+- **验证**：`test/sse-incremental-and-ondemand.test.ts`（新增 260 条跨页含尾部隐藏记录的 SSE/HTTP 增量测试及 1,010 条超限回退 `snapshot (delta: false)` 测试，原有陈旧水位/墓碑/reset 快照一并断言 `delta: false`）、`test/web-transcript-topic-boundary.test.ts`（`applyTranscriptFallbackWindow` 与 `applySnapshotEntries(delta=false)` 去断层实跑校验，及 `useAppEvents.ts` 空页续翻 / 超上限整窗回退 / `delta` 透传校验）；全量 `npm run check`。
+- **回滚**：revert 对应提交。无数据库 schema 变更；仅恢复单页 `sinceSeq` 阈值与并集行为（建议届时同时切 `reload`）。

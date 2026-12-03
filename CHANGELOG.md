@@ -22,6 +22,51 @@
 
 - `src/domain/provider-refresh.ts`：目录发现改用 `fetchCatalogDocument()`（`redirect: 'error'` + `AbortSignal` 超时 + 读流上限），不再复用 `guardedFetch`。`guardedFetch` 的 SSRF 判定与 `PI_BOT_ALLOW_PRIVATE_FETCH` 口径不变，继续服务 `web_fetch` 与扩展网络访问；`test/provider-refresh.test.ts` 把「loopback 必须能刷新」锁成回归用例。
 
+## v0.40.27 — 2026-12-04
+
+### 更新内容
+
+- **长时间挂后台回来，对话不再出现"中间断一段"**：手机切走或合盖几小时再回来，前端会补拉断线期间的新消息。此前补拉遇到一整页都是内部记录（工具调用、推理过程这类聊天里看不见的条目）就会提前收手，屏幕上留下前面一段、后面一段、中间空着的情况。现在会继续往后翻，翻到上限仍有下一页时改为重拉整窗，用服务端的权威窗口替换本地缓存，旧缓存里可能拼出断层的条目会被丢弃。
+- **断线重连的增量上限放宽**：服务端一次最多顺着读 5 页（每页 200 条原始记录）。注意这是**上限不是固定开销**，断几分钟只有几条新消息时就只读一页，扫到没有下一页立即停。超过这个量则回退成完整窗口。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 前后端一起改，升级请刷新一次页面；浏览器里停留着旧前端连新服务端会自动回退到完整窗口，不会出错，只是拿不到增量优化。
+- 不涉及数据结构、配置或依赖变化，回退到 0.40.26 不需要恢复备份。
+
+### 技术细节
+
+- `src/runtime/since-seq-safety.ts` 新增 `readSafeSinceSeqDelta()` 与 `SINCE_SEQ_DELTA_MAX_PAGES = 5`，把原先"只读一页、有下一页就回退"的判断改成最多 5 页；`inspectSinceSeqSafety()` 保留并增加 `maxPages` 参数（默认 1），调用方语义不变。`/api/events?sinceSeq=` 与 `GET /api/threads/:cid?sinceSeq=` 都改用新函数。
+- SSE 初始化用 `maxScannedSeq`（含被隐藏的内部记录水位）推进 `maxSentSeq`，避免隐藏记录占满一页时后续实时条目被误判为已发送；`/api/events` 回退完整窗口时显式带 `delta: false`。原两处重复的快照发送逻辑收进 `emitSnapshot()`。
+- 前端抽出共享的 `applyTranscriptFallbackWindow()`：收到 `delta: false` 时做权威窗口替换，丢弃可能拼出断层的更早缓存与旧附件版本，只保留严格晚于新窗口末尾的在途条目和未实化乐观条，并重设游标与截断标志。常规同话题快照仍走 `applyTranscriptTopicWindow()` 并集（D264 / W-q）。
+- `catchUpTranscript` 遇整页隐藏记录（`incoming.length === 0` 且仍有 `prevCursor`）继续翻页；翻满 `CATCH_UP_MAX_PAGES = 5`（× 200 = 1000）仍有下一页时，回拉 `/api/threads/:cid` 走同一权威替换收口。前后端上限 5 页 × 200 条对齐。
+- 决策记录 D271，补充 `docs/architecture/pitfalls.md`。新增回归在 `test/sse-incremental-and-ondemand.test.ts` 与 `test/web-transcript-topic-boundary.test.ts`。
+- 发版门禁（7c9fc16c）：`npm run check` 3360 tests / 3348 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
+
+## v0.40.26 — 2026-12-04
+
+### 更新内容
+
+- **底座 SDK 升到 1.8.0**：`@earendil-works/*` 全家桶从 1.5.2 对齐到 1.8.0。这一版是纯底座对齐，业务语义、界面与提示词都没有变化（`prompt:snapshot` 五个场景逐字一致）。新特性（图片限额压缩、审批流重构、MCP 按服务拆注册）留到后续小版本逐个接。
+- **网络抖动时更耐心**：底座现在把 `ECONNRESET`、`EPIPE`、`ETIMEDOUT` 这类传输层错误也算进可重试，遇到连接被重置会先自动退避重试几次再判定失败并切换备用模型，而不是一次失败就走。代价是这类故障的切换会慢几秒。
+- **Windows 控制台中文输出照旧**：底座的 Windows 传统代码页解码补丁按 1.8.0 重做了一遍，GBK/CP936 输出仍然正常，不会变成乱码。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- **降级回 0.40.25 及更早版本时，必须同时恢复升级前的 `runtime.db` 备份**，只回退代码会打不开库：这一版把运行时库升到 `durable_schema` v3，旧版本会以「schema version 3 is newer than supported version 2」拒绝启动。升级过程会自动备份，请确认备份还在。
+- 升级时库会自动迁移（本机实测 1.1GB 库约 1 秒），无配置迁移、无前端改动。
+
+### 技术细节
+
+- 依赖与补丁：#606。`@earendil-works/*` 七个包升到 `1.8.0`（`pi-durable` 精确锁 `"1.8.0"`）；Windows 解码补丁按 98% 相似度机械重做（只有行号偏移与上游 `readFile`→`stat` 导入变化），`check-pi-durable-patch.mjs` 的期望版本同步。`sharp` 与单 `mcp` 扩展架构不变。
+- 四处上游 API 断点：`card-hold.ts` 的 `runEndTask` → `hookTask`；`memory.ts` 的 `beforeCompact` 拒绝值改为 `{ kind: 'decline' }`；`shell.ts` / `plugins/index.ts` / `coding/file-tools.ts` 显式判别并透传 `ToolPark`；`codemode.ts` 上游删掉了 `CodemodeNamespace` 与 `createCodemodeExtension({ namespaces })`，改为本地保留最小描述类型 + 包一层虚拟 `Extension`，保住提示词里 MCP 工具的分组渲染。
+- 工具挂起（park）的透传判别收进 `src/plugins/coding/tool-park.ts` 的 `isToolPark()`，`file-tools.ts` 与 `legacy-text.ts` 两处诊断包装共用同一判据。判据是「`kind` 有值」而不是「对象里有 `kind` 键」：展开一个 park 会做出同时带 `kind` 与 `diagnostics` 的对象，底座会以「a park has no result field」当场拒绝。新增 `test/tool-park-passthrough.test.ts` 守着这两条路径。
+- Schema v3 适配：`tasks.kind`、`submissions.request_id`、`documents.kind`、`documents.key_value` 从 JSON 字符串字面量改为纯文本，直读 `runtime.db` 的八个测试夹具同步改口径；`upgrade-guard.test.ts` 新增「v2 的 `"app.routine"` 经 v3 迁移成纯文本后仍不拦升级」的回归。生产代码里读 `tasks.kind` 只有升级检查两处、都过 `normalizeTaskKind()`，`submissions.request_id` 在 `src/` 没有等值查询。
+- 两条不再成立的测试假设：`ECONNRESET` 进了底座重试名单（改用 `ENETUNREACH`，它在本项目的可切换名单里但不在底座重试正则里）；`gpt-6.2-astra/sol` 已被底座内置收录（改用 `gpt-99-*-test`）。
+- 发版门禁（e11dc23f）：`npm run check` 3357 tests / 3345 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
+
 ## v0.40.25 — 2026-12-03
 
 ### 更新内容
