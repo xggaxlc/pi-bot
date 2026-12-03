@@ -8,6 +8,27 @@
 > 记录规则：发版前把本版本的三段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级按版本区间把对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.24 — 2026-12-03
+
+### 更新内容
+
+- **设置页「VS Code 远程连接」独立成卡片**：原来混在「模型与默认行为」里的两个 Remote-SSH 参数（本机 SSH 目标、远程机器别名）拆成单独一块，标题旁直接标「全局生效」，不再每行重复那句提示。
+- **窄屏不再把说明挤成竖条**：文本类设置项改成上下通栏，下拉框在手机上占满一行、桌面端仍靠右对齐，左侧说明完整可读。
+- **SSH 别名可以一行一条地写**：改成 3 行多行输入框，支持每行一条「环境ID=别名」，原来的逗号/分号写法继续兼容。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无配置迁移。
+- 前端有改动，升级后请强制刷新页面（Ctrl/Cmd+Shift+R）再用。
+
+### 技术细节
+
+- #603：`web/src/features/settings/modal/GeneralTab.tsx` 按 `editor.` 前缀把设置项筛进独立的 `aria-label="VS Code 远程连接"` 卡片（无 editor 项时整块不渲染）；`editor.localSshTarget` 用通栏 `h-9` 等宽输入，`editor.sshAliases` 用 `rows={3}` 的 `<textarea>`（关闭自动大写/纠错，占位示例带换行），解析侧 `parseSshAliases` 本来就按换行/逗号/分号切分，无需改动。
+- 同一 PR 把 `SettingControl` 的 `string` 分支改成通栏上下布局、`enum` 分支改成 `flex-col sm:flex-row` + `w-full sm:w-44`，标签行抽成 `SettingLabelRow`；`int` / `boolean` 渲染未变。
+- 测试：新增 `test/web-render-general-tab.test.ts` 3 条 SSR 断言（独立卡片拆分、通栏 `<input>`/`<textarea>`、`SettingControl` 两种布局）；负对照已验（回退两份 web 改动后其中 2 条转红）。
+- 发版门禁（c55e18a0）：`npm run check` 3347 tests / 3335 pass / 0 fail / 12 skipped；`test:empty-home` 同数；`prompt:snapshot` 5 个场景与快照一致。
+
 ## v0.40.23 — 2026-12-03
 
 ### 更新内容
