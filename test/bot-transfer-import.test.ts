@@ -256,6 +256,10 @@ test('往返：预览 → 提交 → 新 id、记忆 / 技能 / DM 会话齐全�
   assert.deepEqual(planned.counts, { memoryFiles: 2, skills: 1, conversations: 1, entries: 3 });
   assert.ok(planned.warnings.some((line: string) => line.includes('权限设置未导入')));
   assert.ok(planned.warnings.some((line: string) => line.includes('附件 2 个未导入')));
+  assert.ok(
+    !planned.warnings.some((line: string) => line.includes('上下文覆盖')),
+    `head / edits 都能重映射，不该报丢弃：${planned.warnings.join(' / ')}`,
+  );
   assert.ok(typeof preview.body.token === 'string' && preview.body.token.length >= 32);
   assert.ok(preview.body.expiresAt > Date.now());
   assert.ok(preview.body.warnings.some((line: string) => line.includes('USER.md')));
@@ -310,7 +314,7 @@ test('往返：预览 → 提交 → 新 id、记忆 / 技能 / DM 会话齐全�
   // USER.md 原样：不覆盖、不合并。
   assert.equal(fs.readFileSync(path.join(data, 'USER.md'), 'utf-8'), USER_PROFILE);
 
-  // DM 会话：条数一致、kind 保留、head / edits 已丢弃。
+  // DM 会话：条数一致、kind 保留；head / edits 按包内 ref 重映射到目标实例的新 entry id。
   const importedDm = await platform.ensureDmThread(imported!.id);
   const entries = await readEntries(String(importedDm.id));
   assert.equal(entries.length, 3);
@@ -318,11 +322,14 @@ test('往返：预览 → 提交 → 新 id、记忆 / 技能 / DM 会话齐全�
     entries.map((entry) => entry.kind),
     ['app.chat', 'app.chat', 'app.chat'],
   );
-  for (const entry of entries) {
-    assert.equal(entry.head, undefined, 'head 引用旧 entry id，应丢弃');
-    assert.equal(entry.edits, undefined, 'edits 引用旧 entry id，应丢弃');
-  }
   assert.equal((entries[0]!.data as { text: string }).text, '第一条：你好');
+  // 第 3 条是 `head: 'self'`（ResetEntry 的形状）：pi-durable 会把它落成它自己的新 id。
+  assert.equal(entries[2]!.head, entries[2]!.id, "head: 'self' 必须保留（指向自己），不能换成源 id 或丢掉");
+  const edits = entries[2]!.edits as { target: unknown; action: string }[];
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0]!.action, 'omit');
+  assert.equal(edits[0]!.target, entries[0]!.id, 'edits.target 没重映射到目标实例对应 entry 的新 id');
+  assert.notEqual(edits[0]!.target, firstEntry, 'edits.target 还是源实例的 id');
   const rows = threadIndexRows(platform.db.db, { botId: imported!.id, kind: 'dm' });
   assert.equal(rows.length, 1);
   assert.equal(rows[0]!.conversationId, String(importedDm.id));
@@ -330,6 +337,202 @@ test('往返：预览 → 提交 → 新 id、记忆 / 技能 / DM 会话齐全�
   // 原 Bot 一行不动。
   assert.equal(platform.store.readSoul(source.id), '# 往返源\n\n只回答一句话。\n');
   assert.equal((await readEntries(String(sourceDm.id))).length, 3);
+});
+
+test('会话重建：compaction 的 head 与 edits.target 重映射到目标实例的新 entry id（不是源 id）', async () => {
+  const entries = [
+    { kind: 'app.chat', ref: 'e1', data: { text: '第一句', author: 'user' } },
+    // ResetEntry 固定 `head: 'self'`：必须原样保留。
+    { kind: 'pi.reset', ref: 'e2', head: 'self' },
+    { kind: 'app.chat', ref: 'e3', data: { text: '第三句', author: 'assistant' } },
+    { kind: 'app.chat', ref: 'e4', data: { text: '第四句', author: 'user' } },
+    // 压缩保留的第一条是 e3（第 3 条 entry）：head 丢了或被写成源 id，被压掉的历史就会重新进入模型上下文。
+    {
+      kind: 'pi.compaction',
+      ref: 'e5',
+      head: 'e3',
+      edits: [
+        { target: 'e1', action: 'omit' },
+        { target: 'e4', action: 'replace', messages: [{ role: 'user', content: [{ type: 'text', text: '摘要替代' }] }] },
+      ],
+      model: [{ role: 'user', content: [{ type: 'text', text: '压缩摘要' }] }],
+      data: { reason: 'manual' },
+    },
+  ];
+  const zip = zipPackage(
+    [
+      simpleBot('rehead', {
+        conversations: [
+          {
+            id: '7',
+            title: '主对话',
+            entries: entries.length,
+            path: 'bots/rehead/conversations/7.json',
+            dropped: { attachments: 0, head: 2, edits: 2 },
+          },
+        ],
+      }),
+    ],
+    [
+      { path: 'bots/rehead/SOUL.md', data: '# 重映射\n' },
+      { path: 'bots/rehead/conversations/7.json', data: JSON.stringify({ id: '7', entries }) },
+    ],
+  );
+
+  const preview = await previewZip(zip);
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  assert.ok(
+    !preview.body.bots[0].warnings.some((line: string) => line.includes('上下文覆盖')),
+    `全部能重映射时不该报丢弃：${preview.body.bots[0].warnings.join(' / ')}`,
+  );
+  const committed = await commitToken(preview.body.token);
+  assert.equal(committed.status, 200, JSON.stringify(committed.body));
+  assert.deepEqual(committed.body.failed, []);
+
+  const imported = platform.store.getBot('rehead');
+  assert.ok(imported, '导入后的 Bot 不存在');
+  const importedDm = await platform.ensureDmThread(imported!.id);
+  const rows = await readEntries(String(importedDm.id));
+  assert.equal(rows.length, 5);
+  const [first, reset, third, fourth, compaction] = rows;
+  assert.equal(reset!.head, reset!.id, "ResetEntry 的 head: 'self' 必须原样保留（指向自己）");
+  assert.equal(compaction!.kind, 'pi.compaction');
+  assert.equal(compaction!.head, third!.id, 'compaction.head 没指向目标实例里对应 entry 的新 id');
+  assert.equal(typeof compaction!.head, 'number', 'head 落库应该是 pi-durable 的数字 id');
+  const edits = compaction!.edits as { target: unknown; action: string; messages?: unknown[] }[];
+  assert.equal(edits.length, 2);
+  assert.equal(edits[0]!.target, first!.id, 'edits.target 没重映射到新 id');
+  assert.equal(edits[0]!.action, 'omit');
+  assert.equal(edits[1]!.target, fourth!.id);
+  assert.equal(edits[1]!.action, 'replace');
+  assert.deepEqual(
+    edits[1]!.messages,
+    [{ role: 'user', content: [{ type: 'text', text: '摘要替代' }] }],
+    'edits.replace 的 messages 不该在重映射时丢掉',
+  );
+
+  // 真正的判据：压缩边界在目标实例里生效 —— 活动上下文从 head 指向的 entry 开始，
+  // 被压掉的前两条（e1 / e2）不再回到模型上下文（旧缺陷就是这里退化成全量历史）。
+  const handle = await platform.harnessInstance.conversation(
+    conversationIdOf(String(importedDm.id)),
+    BACKGROUND_CONTEXT,
+  );
+  const view = await handle!.context(BACKGROUND_CONTEXT);
+  assert.equal(view.head?.id, compaction!.id, '活动上下文里没有压缩 head 标记');
+  assert.deepEqual(
+    view.entries.map((entry) => entry.id),
+    [compaction!.id, third!.id, fourth!.id],
+    '活动上下文不是「压缩摘要 + 保留的 entry」：被压掉的历史又回到上下文里了',
+  );
+});
+
+test('head / edits 引用的 entry 不在包里：逐条丢弃并计入 warnings（预览与结果都要说）', async () => {
+  const zip = zipPackage(
+    [
+      simpleBot('lostref', {
+        conversations: [
+          {
+            id: '5',
+            title: '主对话',
+            entries: 4,
+            path: 'bots/lostref/conversations/5.json',
+            // 新格式包里这两个计数只是「待重映射条数」：真正的丢弃数要按包内容算（2 条 head / 1 条 edits）。
+            dropped: { attachments: 0, head: 1, edits: 2 },
+          },
+        ],
+      }),
+    ],
+    [
+      { path: 'bots/lostref/SOUL.md', data: '# 引用丢了\n' },
+      {
+        path: 'bots/lostref/conversations/5.json',
+        data: JSON.stringify({
+          id: '5',
+          entries: [
+            { kind: 'app.chat', ref: 'a', data: { text: '一' } },
+            {
+              kind: 'pi.compaction',
+              ref: 'b',
+              // head 指向包里没有的 entry（比如被截断的旧历史）：丢这条 head 并计数。
+              head: 'missing',
+              edits: [
+                { target: 'missing', action: 'omit' },
+                { target: 'a', action: 'omit' },
+              ],
+              data: { reason: 'manual' },
+            },
+            // 指向后面 entry 的 head 同样映射不到：顺序重建不回头看。
+            { kind: 'app.chat', ref: 'c', head: 'd', data: { text: '三' } },
+            { kind: 'app.chat', ref: 'd', data: { text: '四' } },
+          ],
+        }),
+      },
+    ],
+  );
+
+  const preview = await previewZip(zip);
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  const perBot = preview.body.bots[0].warnings.join('\n');
+  assert.match(perBot, /丢弃 2 条上下文覆盖（head）与 1 条编辑记录（edits）/, `逐只警告不对：${perBot}`);
+  const committed = await commitToken(preview.body.token);
+  assert.equal(committed.status, 200, JSON.stringify(committed.body));
+  assert.ok(
+    committed.body.warnings.some((line: string) => line.includes('丢弃 2 条上下文覆盖（head）与 1 条编辑记录（edits）')),
+    `结果里没说丢了多少：${committed.body.warnings.join(' / ')}`,
+  );
+
+  const imported = platform.store.getBot('lostref');
+  assert.ok(imported, '导入后的 Bot 不存在');
+  const rows = await readEntries(String((await platform.ensureDmThread(imported!.id)).id));
+  assert.equal(rows[1]!.head, undefined, '映射不到的 head 必须省略（不能把源 ref 写进新库）');
+  const kept = rows[1]!.edits as { target: unknown }[];
+  assert.equal(kept.length, 1, '映射不到的 edits 应逐条丢，能映射的要保留');
+  assert.equal(kept[0]!.target, rows[0]!.id, '能映射的 edits.target 没重映射');
+  assert.equal(rows[2]!.head, undefined, '指向后面 entry 的 head 同样映射不到');
+});
+
+test('老包（没有 ref / head / edits）仍然照常导入，条目内容一字不差', async () => {
+  const entries = [
+    { kind: 'app.chat', data: { text: '老包一' } },
+    { kind: 'pi.compaction', data: { reason: 'threshold' } },
+    { kind: 'pi.reset' },
+  ];
+  const zip = zipPackage(
+    [
+      simpleBot('oldpkg', {
+        conversations: [
+          {
+            id: '3',
+            title: '旧',
+            entries: 3,
+            path: 'bots/oldpkg/conversations/3.json',
+            dropped: { attachments: 0, head: 0, edits: 0 },
+          },
+        ],
+      }),
+    ],
+    [
+      { path: 'bots/oldpkg/SOUL.md', data: '# 老包\n' },
+      { path: 'bots/oldpkg/conversations/3.json', data: JSON.stringify({ id: '3', entries }) },
+    ],
+  );
+  const preview = await previewZip(zip);
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  const committed = await commitToken(preview.body.token);
+  assert.equal(committed.status, 200, JSON.stringify(committed.body));
+  assert.deepEqual(committed.body.failed, []);
+
+  const imported = platform.store.getBot('oldpkg');
+  assert.ok(imported, '导入后的 Bot 不存在');
+  const rows = await readEntries(String((await platform.ensureDmThread(imported!.id)).id));
+  assert.deepEqual(
+    rows.map((row) => ({ kind: row.kind, data: row.data })),
+    entries.map((entry) => ({ kind: entry.kind, data: entry.data })),
+  );
+  for (const row of rows) {
+    assert.equal(row.head, undefined, '老包不该凭空多出 head');
+    assert.equal(row.edits, undefined, '老包不该凭空多出 edits');
+  }
 });
 
 test('workspace 已下线（D268）不导入；group 不存在降级为 null 并逐只 warning', async () => {
@@ -1267,4 +1470,72 @@ test('ACP Bot：目标实例有这个智能体就一并迁移，没有就降级�
   const ghost = platform.store.getBot('ghost-acp');
   assert.ok(ghost);
   assert.equal(ghost!.acpAgentId, undefined, '指向不存在的智能体也写进去了：这只 Bot 每次发消息都会失败');
+});
+
+test('edits.replace 的 messages 形状不合法：丢这一条并入 warnings，不把 null 落库（R3-S2）', async () => {
+  // 手改包塞进来的 `messages: [null]`：一旦入库，pi-durable 的 `context()` 会抛 `reading 'role'`，
+  // 这只 Bot 从此每次发消息都失败，而且报告里一句提示都没有。正确做法是丢这条 edits 并计数。
+  const entries = [
+    { kind: 'app.chat', ref: 'e1', data: { text: '第一句', author: 'user' } },
+    { kind: 'app.chat', ref: 'e2', model: [{ role: 'assistant', content: [{ type: 'text', text: '回答' }] }] },
+    {
+      kind: 'pi.compaction',
+      ref: 'e3',
+      head: 'e2',
+      edits: [
+        { target: 'e1', action: 'omit' },
+        { target: 'e2', action: 'replace', messages: [null] },
+      ],
+      model: [{ role: 'user', content: [{ type: 'text', text: '摘要' }] }],
+      data: { reason: 'manual' },
+    },
+  ];
+  const zip = zipPackage(
+    [
+      simpleBot('badmsg', {
+        conversations: [
+          {
+            id: '9',
+            title: '主对话',
+            entries: entries.length,
+            path: 'bots/badmsg/conversations/9.json',
+            dropped: { attachments: 0, head: 1, edits: 2 },
+          },
+        ],
+      }),
+    ],
+    [
+      { path: 'bots/badmsg/SOUL.md', data: '# 坏消息\n' },
+      { path: 'bots/badmsg/conversations/9.json', data: JSON.stringify({ id: '9', entries }) },
+    ],
+  );
+
+  const preview = await previewZip(zip);
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  assert.ok(
+    preview.body.bots[0].warnings.some((line: string) => /1 条编辑记录/.test(line)),
+    `形状不合法的 edits 没进告警：${preview.body.bots[0].warnings.join(' / ')}`,
+  );
+  const committed = await commitToken(preview.body.token);
+  assert.equal(committed.status, 200, JSON.stringify(committed.body));
+  assert.deepEqual(committed.body.failed, []);
+
+  const imported = platform.store.getBot('badmsg');
+  assert.ok(imported, '导入后的 Bot 不存在');
+  const dm = await platform.ensureDmThread(imported!.id);
+  const rows = await readEntries(String(dm.id));
+  const compaction = rows.find((row) => row.kind === 'pi.compaction');
+  assert.ok(compaction, '压缩 entry 没重建');
+  const edits = compaction!.edits as { target: unknown; action: string; messages?: unknown[] }[];
+  assert.equal(edits.length, 1, '形状不对的 replace 没被丢掉');
+  assert.equal(edits[0]!.action, 'omit', '留下的是坏的那条 edits');
+  assert.equal(edits[0]!.messages, undefined, 'null 被写进了 edits.messages');
+
+  // 真正的判据：活动上下文算得出来（旧行为在这里抛 `Cannot read properties of null (reading 'role')`）。
+  const handle = await platform.harnessInstance.conversation(
+    conversationIdOf(String(dm.id)),
+    BACKGROUND_CONTEXT,
+  );
+  const view = await handle!.context(BACKGROUND_CONTEXT);
+  assert.ok(view.entries.length > 0, '活动上下文是空的');
 });

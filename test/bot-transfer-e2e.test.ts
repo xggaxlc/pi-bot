@@ -675,15 +675,23 @@ test('往返 A→B：设置 / 记忆 / 技能 / DM 会话齐全，entry 数一�
   const sourceEntries = JSON.parse(zipFiles(zip).get(meta.conversations[0].path)!.toString('utf8')).entries;
   assert.equal(meta.conversations[0].entries, sourceEntries.length, 'bundle 里的 entries 数与会话文件不符');
   assert.ok(sourceEntries.length >= 5, `会话只有 ${sourceEntries.length} 条，太少了`);
-  // `head` / `edits` 引用旧 entry id，v1 丢弃并计数（规格 §2）；会话文件里不能残留这两个字段。
+  // `head` / `edits` 不再丢：包里的计数是「导入时要重映射多少条」，条目自带包内引用键 `ref`（源 entry id）。
   assert.equal(meta.conversations[0].dropped.attachments, 0);
   assert.equal(meta.conversations[0].dropped.edits, 0);
   assert.ok(meta.conversations[0].dropped.head >= 1, '带 head 的条目没有被计数');
+  const allowedEntryKeys = ['kind', 'model', 'data', 'ref', 'head', 'edits'];
   for (const entry of sourceEntries) {
-    assert.equal('head' in entry, false, '会话文件里残留了 head 引用');
-    assert.equal('edits' in entry, false, '会话文件里残留了 edits 引用');
-    assert.deepEqual(Object.keys(entry).sort(), Object.keys(entry).filter((key) => ['kind', 'model', 'data'].includes(key)).sort());
+    assert.equal(typeof entry.ref, 'string', '会话文件里的 entry 没有包内引用键 ref');
+    assert.deepEqual(
+      Object.keys(entry).filter((key: string) => !allowedEntryKeys.includes(key)),
+      [],
+      '会话文件里出现多余字段',
+    );
   }
+  // 话题重置（`pi.reset` / ResetEntry）的 `head: 'self'` 必须原样带走。
+  const resetEntry = sourceEntries.find((entry: any) => entry.kind === 'pi.reset');
+  assert.ok(resetEntry, 'A 的会话里没有 pi.reset');
+  assert.equal(resetEntry.head, 'self', 'ResetEntry 的 head 不是 self');
 
   // 预览**不建 Bot、不写库**（规格 §3.2）：先单独预览一次，目标实例的 Bot 列表与磁盘都不变。
   const botsBefore = ((await ok(B, '/api/bots')).json as { id: string }[]).map((item) => item.id).sort();
@@ -755,11 +763,42 @@ test('往返 A→B：设置 / 记忆 / 技能 / DM 会话齐全，entry 数一�
   assert.equal(reMeta.conversations[0].entries, meta.conversations[0].entries, '导入后的 entry 数与导出时不符');
   const sourceConv = JSON.parse(zipFiles(zip).get(meta.conversations[0].path)!.toString('utf8'));
   const importedConv = JSON.parse(zipFiles(reexport).get(reMeta.conversations[0].path)!.toString('utf8'));
-  assert.deepEqual(
-    importedConv.entries,
-    sourceConv.entries,
-    '导入后的条目内容与导出时不符（kind / model / data 必须逐条一致）',
-  );
+  assert.equal(importedConv.entries.length, sourceConv.entries.length, '导入后的 entry 条数不对劲');
+  // 内容（kind / model / data）逐条一致。`ref` / `head` / `edits` 是目标实例重新分配的 entry id，
+  // 这里断言**指向关系**：源 head / edits.target 对应的位置，在导入后指向该位置的新 ref。
+  const sourceRefs = sourceConv.entries.map((entry: any) => entry.ref);
+  const importedRefs = importedConv.entries.map((entry: any) => entry.ref);
+  for (let index = 0; index < sourceConv.entries.length; index += 1) {
+    const source = sourceConv.entries[index];
+    const importedEntry = importedConv.entries[index];
+    for (const key of ['kind', 'model', 'data']) {
+      assert.deepEqual(importedEntry[key], source[key], `第 ${index} 条 entry 的 ${key} 变了`);
+    }
+    if (source.head === 'self') {
+      assert.equal(importedEntry.head, 'self', `第 ${index} 条的 head: self 丢了`);
+    } else if (source.head !== undefined) {
+      const target = sourceRefs.indexOf(source.head);
+      assert.ok(target >= 0, `第 ${index} 条的 head 指向包内不存在的 entry`);
+      assert.equal(
+        importedEntry.head,
+        importedRefs[target],
+        `第 ${index} 条的 head 没重映射到目标实例的对应 entry`,
+      );
+    } else {
+      assert.equal('head' in importedEntry, false, `第 ${index} 条不该有 head`);
+    }
+    if (source.edits) {
+      for (const edit of source.edits) {
+        const target = sourceRefs.indexOf(edit.target);
+        assert.ok(target >= 0, `第 ${index} 条的 edits.target 指向包内不存在的 entry`);
+        const remapped = importedEntry.edits.find((item: any) => item.target === importedRefs[target]);
+        assert.ok(remapped, `第 ${index} 条的 edits 没重映射到目标实例的对应 entry`);
+        assert.equal(remapped.action, edit.action);
+      }
+    } else {
+      assert.equal('edits' in importedEntry, false, `第 ${index} 条不该有 edits`);
+    }
+  }
   assert.ok(sourceConv.entries.some((entry: any) => entry.kind === 'pi.reset'), 'A 的会话里本来就没有 pi.reset');
 
   // 继续聊：B 的模型连不上，但线程必须能追加（不报 thread / 索引错）。
@@ -1420,30 +1459,51 @@ test('导出端跳过技能里的 .env：包内没有该文件、bundle 与 prev
 
 // ------------------------------------------------------------------ 13. head / edits 丢弃计数（M4）
 
-test('head / edits 丢弃计数：预览逐只 warnings 说清楚，commit 报告也带上（M4）', async () => {
+test('head / edits 丢弃计数：老包声明的损失进预览逐只 warnings，commit 报告也带上（M4）', async () => {
   const bot = await createBot(A, { id: 'dropped', name: '迁移丢弃', soul: '# 丢弃\n' });
   const conversationId = await say(A, bot.id, '丢弃计数的一条消息');
-  // 两次话题重置：真实导出里 `pi.reset` 会写 head 标记（`dropped.head` 因此不是 0）。
+  // 两次话题重置：真实导出里 `pi.reset` 会带 `head: 'self'`（`dropped.head` 因此不是 0）。
   await ok(A, `/api/threads/${conversationId}/reset`, { json: {} });
   await ok(A, `/api/threads/${conversationId}/reset`, { json: {} });
   const zip = await exportZip(A, [bot.id]);
-  const realDropped = bundleOf(zip).bots[0].conversations[0].dropped;
+  const bundle = bundleOf(zip);
+  const conversationPath = bundle.bots[0].conversations[0].path;
+  // 新包：`head` / `edits` 随条目带走，`dropped` 只是「待重映射条数」。
+  const realDropped = bundle.bots[0].conversations[0].dropped;
   assert.ok(realDropped.head >= 1, `真实导出没有 head 计数：${JSON.stringify(realDropped)}`);
+  const newEntries = JSON.parse(zipFiles(zip).get(conversationPath)!.toString('utf8')).entries;
+  assert.ok(
+    newEntries.every((entry: any) => typeof entry.ref === 'string'),
+    '新包里的 entry 缺包内引用键 ref',
+  );
 
+  // 老包（v1 导出器的形状）：条目里没有 ref / head / edits，`bundle.json` 只有丢弃计数，
+  // 导入端补不回来，只能把「源包丢了什么」原样说出来（M4）。
   // edits 走 API 造不出来（没有编辑历史的路由），按规格 §2 的包字段构造成 2 / 3。
-  const tampered = tamperBundle(zip, (bundle) => {
-    bundle.bots[0].conversations[0].dropped = { attachments: 0, head: 2, edits: 3 };
+  const legacy = repack(zip, (files) => {
+    const parsed = JSON.parse(files.get('bundle.json')!.toString('utf8'));
+    parsed.bots[0].conversations[0].dropped = { attachments: 0, head: 2, edits: 3 };
+    files.set('bundle.json', Buffer.from(JSON.stringify(parsed, null, 2)));
+    const conversation = JSON.parse(files.get(conversationPath)!.toString('utf8'));
+    conversation.entries = conversation.entries.map(({ kind, model, data }: any) => ({
+      kind,
+      ...(model !== undefined ? { model } : {}),
+      ...(data !== undefined ? { data } : {}),
+    }));
+    files.set(conversationPath, Buffer.from(JSON.stringify(conversation)));
   });
 
-  const preview = await previewZip(B, tampered);
+  const preview = await previewZip(B, legacy);
   assert.equal(preview.status, 200, preview.text);
   const warnings = preview.json.bots[0].warnings.join('\n');
-  assert.match(warnings, /丢弃 2 条上下文覆盖（head）与 3 条编辑记录（edits）/);
+  assert.match(warnings, /源包导出时丢弃了 2 条上下文覆盖（head）与 3 条编辑记录（edits）/, warnings);
 
   const commit = await commitToken(B, preview.json.token);
   assert.equal(commit.status, 200, commit.text);
   assert.ok(
-    commit.json.warnings.some((line: string) => /2 条上下文覆盖（head）与 3 条编辑记录（edits）/.test(line)),
+    commit.json.warnings.some((line: string) =>
+      /源包导出时丢弃了 2 条上下文覆盖（head）与 3 条编辑记录（edits）/.test(line),
+    ),
     `commit 报告没带 head / edits 的丢弃说明：${commit.json.warnings.join(' / ')}`,
   );
 });

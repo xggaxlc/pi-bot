@@ -8,6 +8,21 @@
 > 记录规则：发版前把本版本的三段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级按版本区间把对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## 未发布
+
+### 更新内容
+
+- **长会话迁移后不再一发消息就超限**：Bot 批量导出 / 导入（v0.40.13）在导入时丢弃了会话压缩的「保留起点」，压缩摘要退化成普通消息、被压掉的历史重新进入模型上下文——一份万条级、带几十次压缩的长对话导入后每次发消息都 `context_length_exceeded`。现在 `head` / `edits` 随包带出并按目标实例的新 entry id 重映射，只有引用的 entry 不在包里时才丢并在预览 / 结果里计数；`reset` 的重置语义同样恢复。
+
+### 升级须知
+
+- 无数据库结构变更；已经导入坏掉的长会话需要重新导出 → 重新导入（包里没有源 id，无法就地补）。
+
+### 技术细节
+
+- 包内每条 entry 增 `ref`（源 entry id，只作包内引用键）/ `head` / `edits`；导入顺序 `tx.appendEntry` 并用返回值建 `ref → 新 EntryId` 映射，`head: 'self'` 原样保留。老包（无这三个字段）照常导入。`edits.replace.messages` 与 `model` 同口径剔密钥；形状不合法的 message（缺 `role`）会被丢掉并计数，不再落库后让 `context()` 抛错。
+- 决策记录 D272（修正 D270 决定 1）；回归在 `test/bot-transfer-import.test.ts`（基线 `6c236c67` 上前三条为红）。
+
 ## v0.40.27 — 2026-12-04
 
 ### 更新内容
@@ -355,7 +370,7 @@
 ### 技术细节
 
 - 新增 `src/contracts/bot-transfer.ts`（包格式、错误码、上限、密钥/path 判定）、`src/util/zip-read.ts`（内存 zip 校验）、`src/runtime/bot-transfer-export.ts`、`src/runtime/bot-transfer-import.ts`、`src/routes/bot-transfer.ts`。
-- 会话只重建 `kind` / `model` / `data`，经 `platform.threads.ensureDmThread` + 单个 pi-durable `tx.appendEntry` 事务；`head` / `edits` 引用旧 entry id 丢弃并计数；不直接开 `runtime.db`。
+- 会话经 `platform.threads.ensureDmThread` + 单个 pi-durable `tx.appendEntry` 事务重建；每条 entry 带包内引用键 `ref`（源 entry id），`head` / `edits` 在导入时按 `appendEntry` 返回的新 id 重映射（映射不到才丢并写 warning）；不直接开 `runtime.db`。
 - 预览路由登记 `MULTIPART_ROUTES`；上传先按 `Content-Length` 拦截，chunked 边读边数；CRC 优先用 Node 原生 `zlib.crc32`。导入临时包 0600、备份目录 0700。
 - 前端设置新增 `transfer` 页签（`web/src/features/transfer/**`），错误码 / 上限 / DTO 从 `src/contracts/bot-transfer.ts` 单向引用；导入成功后刷新 Bot 列表。
 - ACP 直连配置（`acpAgentId` / `acpModel` / `acpThinkingLevel`）随包迁移；目标实例没有该智能体时降级为普通 Bot 并写明确 warning（不静默丢配置）。
