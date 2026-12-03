@@ -15,13 +15,21 @@
 //
 // 计算规则刻意**宽松**（纯文字匹配，命中任一即收）：
 //   1. 测试文件自身出现读 home 的信号（os.homedir / process.env.HOME / '~/.pi …）；
-//   2. 测试文件里出现「调用期会读 HOME 的模块」的路径片段（domain/providers、cli/doctor …）。
+//   2. 测试文件里出现「会读 HOME 的模块」的路径片段。这个集合**每次从源码动态算**：
+//      扫 src/**（以及 web/src/**）里直接读 HOME 的文件，取它们的模块路径片段；再并上
+//      HOME_MODULE_HINTS 里那份人工补充清单（那些模块自身不直接读 HOME，但调用期会读，
+//      例如 src/server.ts 的启动路径）。
+//
+// 为什么规则 2 要从源码动态算：硬编码一份模块名单会**静默腐烂**。`src/domain/store.ts`
+// 今天不读 HOME，哪天有人在里面写一句 `os.homedir()`，所有经它间接触达的测试就都变成
+// HOME 敏感，但没有任何测试文件文本会变——硬编码名单不响、清单不悄悄过期是不可能发现的。
+// 动态扫源码之后，这种改动当场就会把相关测试拉进清单（src 侧多一个读取者 → 命中它片段的
+// 全部测试进清单）。`REQUIRED_HOME_MODULES` 守着扫描逻辑本身：连这几个已知读取者都扫不到，
+// 说明是扫描坏了，而不是源码变了。
+//
 // 取舍：**多收一个文件只多花几秒；漏收意味着一个读 HOME 的测试只在 CI 上红——那才是真风险。**
 // 所以宁可误收（例如 test/cli-doctor.test.ts 只是注释里写了 `~/.pi-bot` 的错误文案），
 // 也不做语义分析去精确判定。收窄的目标是「砍掉明显的浪费」，不是「零误收」。
-//
-// `npm test` 里的 test/empty-home-manifest.test.ts 会复用本文件导出的计算函数做同样的断言，
-// 所以清单过期在普通测试里就会变红，不用等到合并点。
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -48,7 +56,23 @@ export const SOURCE_SIGNALS = [
   'expandTilde',
 ];
 
-// 规则 2：调用期会读 HOME 的模块路径片段。测试里只要引用了它们，就必须在空 HOME 下验证。
+// 规则 2 的动态部分：源码里直接读 HOME 的文字信号。比测试侧多认 `'~/.` / `"~/.` 字面量
+// （源码里常见 `path.join(home, '~/.pi')` 之类的兜底分支）。
+export const SRC_SIGNALS = [
+  'os.homedir',
+  'homedir(',
+  'process.env.HOME',
+  "env['HOME']",
+  'env["HOME"]',
+  'env.HOME',
+  "'~/.",
+  '"~/.',
+  'os.userInfo',
+  'expandTilde',
+];
+
+// 规则 2 的静态补充：自身不直接读 HOME、但调用期会读的模块（动态扫描抓不到）。
+// 改动这里等于放宽/收紧「间接 HOME 敏感」的口径，务必带上原因。
 export const HOME_MODULE_HINTS = [
   'domain/providers',
   'domain/skills',
@@ -63,6 +87,18 @@ export const HOME_MODULE_HINTS = [
   'cli/index',
   'src/server',
   'routes/editor',
+];
+
+// 扫描逻辑的自检名单：这几个模块**已知**直接读 HOME。少扫到一个就说明扫描坏了
+// （不是源码变了），守卫必须报错而不是安静地算出一个小清单。
+export const REQUIRED_HOME_MODULES = [
+  'src/config.ts',
+  'src/domain/providers.ts',
+  'src/cli/upgrade-backup.ts',
+  'src/domain/path-normalize.ts',
+  'src/runtime/shell-isolation.ts',
+  'src/domain/environments.ts',
+  'src/domain/skills.ts',
 ];
 
 export const MANIFEST_HEADER = [
@@ -86,10 +122,82 @@ export function listTestFiles(rootDir = DEFAULT_ROOT) {
 }
 
 /**
+ * 模块路径片段（与 scripts/select-affected-tests.mjs 的 moduleFragments 同口径）：
+ * `src/domain/store.ts` → ['domain/store']，`src/domain/x/index.ts` → ['domain/x/index', 'domain/x']。
+ * 顶层文件保留 `src/` 前缀：`src/config.ts` → ['src/config']——去掉前缀会变成 `config` 这种
+ * 通用词，纯文字匹配会把半个测试套误收进来，而测试里的真实引用长这样：`../src/config.js`。
+ */
+export function moduleFragments(file) {
+  const withoutExt = file.replace(/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/, '');
+  const fragments = [];
+  const push = (candidate) => {
+    const stripped = candidate.replace(/^(src|web\/src)\//, '');
+    const fragment = stripped.includes('/') ? stripped : `src/${stripped}`;
+    if (fragment && !fragments.includes(fragment)) fragments.push(fragment);
+  };
+  push(withoutExt);
+  push(withoutExt.replace(/\/index$/, ''));
+  return fragments;
+}
+
+function* walkTsFiles(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === 'node_modules') continue;
+      yield* walkTsFiles(full);
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    if (!/\.(ts|tsx)$/.test(entry.name)) continue;
+    if (entry.name.endsWith('.d.ts')) continue;
+    yield full;
+  }
+}
+
+/**
+ * 从 src/**（以及 web/src/**）扫描「直接读 HOME」的源码模块。
+ * @returns {{ file: string, fragments: string[], signal: string }[]} 按 file 排序
+ */
+export function computeHomeReadingModules(rootDir = DEFAULT_ROOT) {
+  const modules = [];
+  for (const relativeBase of ['src', 'web/src']) {
+    const base = path.join(rootDir, relativeBase);
+    if (!fs.existsSync(base)) continue;
+    for (const absolute of walkTsFiles(base)) {
+      const file = path.relative(rootDir, absolute).split(path.sep).join('/');
+      const source = fs.readFileSync(absolute, 'utf8');
+      const signal = SRC_SIGNALS.find((entry) => source.includes(entry));
+      if (!signal) continue;
+      modules.push({ file, fragments: moduleFragments(file), signal });
+    }
+  }
+  return modules.sort((a, b) => a.file.localeCompare(b.file));
+}
+
+/** 规则 2 的完整匹配集合 = 动态扫到的读取者片段 ∪ 人工补充清单。 */
+export function homeModuleHints(rootDir = DEFAULT_ROOT) {
+  const dynamic = computeHomeReadingModules(rootDir).flatMap((entry) => entry.fragments);
+  return [...new Set([...HOME_MODULE_HINTS, ...dynamic])];
+}
+
+/** 扫描逻辑自检：已知读取者必须全部扫得到。 */
+export function validateHomeModuleScan(modules) {
+  const found = new Set(modules.map((entry) => entry.file));
+  const missing = REQUIRED_HOME_MODULES.filter((file) => !found.has(file));
+  if (missing.length === 0) return [];
+  return [
+    `扫描源码没发现 ${missing.length} 个已知读 HOME 的模块，说明扫描逻辑坏了（不是源码变了）：\n` +
+      missing.map((file) => ` - ${file}`).join('\n'),
+  ];
+}
+
+/**
  * 从源码计算「需要空 HOME 覆盖」的测试文件。
  * @returns {{ file: string, reason: string }[]} 按 file 排序
  */
 export function computeHomeSensitiveTests(rootDir = DEFAULT_ROOT) {
+  const hints = homeModuleHints(rootDir);
   const results = [];
   for (const file of listTestFiles(rootDir)) {
     const source = fs.readFileSync(path.join(rootDir, file), 'utf8');
@@ -98,7 +206,7 @@ export function computeHomeSensitiveTests(rootDir = DEFAULT_ROOT) {
       results.push({ file, reason: `命中源码信号 \`${signal}\`` });
       continue;
     }
-    const hint = HOME_MODULE_HINTS.find((entry) => source.includes(entry));
+    const hint = hints.find((entry) => source.includes(entry));
     if (hint) results.push({ file, reason: `引用读 home 的模块 \`${hint}\`` });
   }
   return results;
@@ -187,16 +295,20 @@ function main(argv) {
     return 0;
   }
 
+  const modules = computeHomeReadingModules(rootDir);
+  const scanProblems = validateHomeModuleScan(modules);
+  if (scanProblems.length > 0) {
+    for (const problem of scanProblems) console.error(problem);
+    return 1;
+  }
+
   const computed = computeHomeSensitiveTests(rootDir);
   const manifest = readManifest(rootDir);
 
   if (mode === 'update') {
     const onDisk = manifest.filter((file) => !TEST_FILE_RE.test(file) || fs.existsSync(path.join(rootDir, file)));
     const before = new Set(manifest);
-    const merged = writeManifest(
-      [...onDisk, ...computed.map((entry) => entry.file)],
-      rootDir,
-    );
+    const merged = writeManifest([...onDisk, ...computed.map((entry) => entry.file)], rootDir);
     const added = merged.filter((file) => !before.has(file));
     const removed = manifest.filter((file) => !merged.includes(file));
     console.log(
@@ -216,7 +328,8 @@ function main(argv) {
     return 1;
   }
   console.log(
-    `check-empty-home-manifest: ok（清单 ${manifest.length} 个文件，计算集 ${computed.length} 个）`,
+    `check-empty-home-manifest: ok（清单 ${manifest.length} 个文件，计算集 ${computed.length} 个，` +
+      `源码读取者 ${modules.length} 个）`,
   );
   return 0;
 }

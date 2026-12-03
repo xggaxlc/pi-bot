@@ -5,6 +5,7 @@
 #
 # 取舍：多收一个文件只是多花几秒；漏收意味着一个读 HOME 的测试
 # 在开发机上绿、CI 上红——那才是真风险。所以宁可多收。
+test/about-changelog.test.ts
 test/acp-cwd-boundary.test.ts
 test/acp-first-class.test.ts
 test/acp-platform-security.test.ts
@@ -12,8 +13,11 @@ test/acp-queue-actions.test.ts
 test/acp-remote-bash-async.test.ts
 test/acp-routes-and-plugin.test.ts
 test/acp-routine-subagent.test.ts
+test/acp-run-wallclock.test.ts
+test/approvals.test.ts
 test/assignment-reconcile.test.ts
 test/auth-password-change.test.ts
+test/backup-vacuum-child.test.ts
 test/bash-timeout.test.ts
 test/board-abort-progress.test.ts
 test/bot-approval-mode.test.ts
@@ -25,6 +29,7 @@ test/bot-pin.test.ts
 test/bot-status-live.test.ts
 test/bot-transfer-export.test.ts
 test/bot-transfer-import.test.ts
+test/bots-tar-args.test.ts
 test/builtin-skills.test.ts
 test/cancel-queued-phase.test.ts
 test/cancel-queued.test.ts
@@ -33,8 +38,11 @@ test/card-hold-promote.test.ts
 test/card-turn-terminate.test.ts
 test/catalog-capability.test.ts
 test/change-fold.test.ts
+test/changelog-sections.test.ts
 test/chat-load-first-paint.test.ts
+test/cli-bot.test.ts
 test/cli-doctor.test.ts
+test/cli-update.test.ts
 test/codemode.test.ts
 test/coding-search-tools.test.ts
 test/collab-session-ban.test.ts
@@ -43,6 +51,7 @@ test/compaction-gate.test.ts
 test/daemon-import.test.ts
 test/daemon-win32.test.ts
 test/daemon.test.ts
+test/daily-backup.test.ts
 test/deferred-approval.test.ts
 test/delete-bot-cascade.test.ts
 test/desktop-service-and-routes.test.ts
@@ -58,12 +67,14 @@ test/environments-hostkey.test.ts
 test/environments.test.ts
 test/extensions-authoring.test.ts
 test/extensions-foundation.test.ts
+test/extensions-phase3.test.ts
 test/external-content.test.ts
 test/fallback-model.test.ts
 test/followup-timer.test.ts
 test/global-events.test.ts
 test/handoff-queue-ui.test.ts
 test/handoff-topic-identity.test.ts
+test/health-probe-busy.test.ts
 test/immediate-work-receipt.test.ts
 test/interrupt-handoff.test.ts
 test/legacy-task-kinds.test.ts
@@ -84,6 +95,7 @@ test/memory-session-read.test.ts
 test/memory-since.test.ts
 test/memory-snapshot-dispatch.test.ts
 test/memory-tool-params.test.ts
+test/migrations.test.ts
 test/model-visibility.test.ts
 test/model-vision-input.test.ts
 test/models-hermetic.test.ts
@@ -91,6 +103,7 @@ test/models-thinking.test.ts
 test/no-model-guidance.test.ts
 test/p0-tool-ergonomics.test.ts
 test/p0-tool-tiering.test.ts
+test/path-normalize.test.ts
 test/platform-tool.test.ts
 test/production-readonly-guard.test.ts
 test/prompt-dedup.test.ts
@@ -121,6 +134,8 @@ test/rollback-check.test.ts
 test/route-validation.test.ts
 test/routine-durable.test.ts
 test/routine-notify.test.ts
+test/routine-settle.test.ts
+test/routine-timeout-restart.test.ts
 test/runtime-hardening.test.ts
 test/schedule-context.test.ts
 test/scheduler-alarm-health.test.ts
@@ -128,6 +143,8 @@ test/scheduler-cards.test.ts
 test/scheduler-concurrency.test.ts
 test/scheduler-runs-retention.test.ts
 test/scheduler.test.ts
+test/secrets-guard-scope.test.ts
+test/secrets-ui.test.ts
 test/secrets.test.ts
 test/security.test.ts
 test/server-auth.test.ts
@@ -146,7 +163,9 @@ test/skills-cache.test.ts
 test/skills-snapshot.test.ts
 test/skills.test.ts
 test/slash-skill-command.test.ts
+test/spawn-command.test.ts
 test/sse-incremental-and-ondemand.test.ts
+test/startup-perf-fixes.test.ts
 test/startup-reindex-and-probe-timeout.test.ts
 test/static-cache.test.ts
 test/stop-all-scheduled.test.ts
@@ -166,6 +185,7 @@ test/task-runtime-meta.test.ts
 test/tasks-route-gaps.test.ts
 test/tasks-subagents-slim.test.ts
 test/template-api.test.ts
+test/templates.test.ts
 test/thinking-levels-precision.test.ts
 test/thread-agent-model.test.ts
 test/todo-plugin.test.ts
@@ -179,24 +199,34 @@ test/transcript-compaction.test.ts
 test/trash.test.ts
 test/turn-limit.test.ts
 test/unread-activity.test.ts
+test/update-git-locale.test.ts
+test/update-status-cache.test.ts
 test/update-target.test.ts
+test/upgrade-by-release-tag.test.ts
 test/upgrade-guard.test.ts
+test/upgrade-readiness-and-copy.test.ts
 test/uploads-delete.test.ts
 test/uploads-gc.test.ts
 test/uploads-settings.test.ts
+test/uploads-trash-origin.test.ts
 test/usage-api.test.ts
 test/usage-wiring.test.ts
 test/user-message-time.test.ts
 test/user-vs-bot-interjection.test.ts
 test/watch-check.test.ts
 test/watch-gate-race.test.ts
+test/web-inspector-ux.test.ts
 test/web-precompressed.test.ts
+test/web-render-acp-tab.test.ts
 test/web-tool-labels.test.ts
 test/webhook-inbox.test.ts
 test/work-decisions-answered-by-text.test.ts
 test/work-decisions-dm.test.ts
+test/work-items-mutate.test.ts
+test/work-items-read.test.ts
 test/work-progress-truncated-marker.test.ts
 test/work-progress.test.ts
+test/work-task.test.ts
 test/work-transitions.test.ts
 test/work-wire.test.ts
 test/worker-conversation.test.ts
@@ -204,3 +234,4 @@ test/worker-trace-pages.test.ts
 test/workspace-own-dir.test.ts
 test/workspace-share-platform.test.ts
 test/workspace-share.test.ts
+test/workspace-unbind.test.ts

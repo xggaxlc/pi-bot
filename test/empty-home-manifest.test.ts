@@ -15,10 +15,13 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  computeHomeReadingModules,
   computeHomeSensitiveTests,
   MANIFEST_REL,
   readManifest,
+  REQUIRED_HOME_MODULES,
   TEST_FILE_RE,
+  validateHomeModuleScan,
 } from '../scripts/check-empty-home-manifest.mjs';
 import { repoRoot } from './helpers/web.js';
 
@@ -45,6 +48,17 @@ test('清单里每个路径都真实存在且形如 test/*.test.ts', () => {
       `清单里的文件已不存在，请从 ${MANIFEST_REL} 删除：${file}`,
     );
   }
+});
+
+test('扫描逻辑能发现已知读 HOME 的源码模块（扫描坏了要报错，不能安静地算出小清单）', () => {
+  // 「读 HOME 的模块」是每次从 src/** 源码动态算的（不是硬编码清单），所以扫描逻辑本身
+  // 必须有东西守着：新模块开始读 HOME 会自动拉进相关测试；反过来说，如果扫描哪天傻了，
+  // 计算集会无声变小、清单跟着腐坏。这条断言要求它至少覆盖这几个已知读取者。
+  const modules = computeHomeReadingModules(repoRoot);
+  assert.deepEqual(validateHomeModuleScan(modules), []);
+  const found = new Set(modules.map((entry) => entry.file));
+  for (const file of REQUIRED_HOME_MODULES) assert.equal(found.has(file), true, `扫描没发现 ${file}`);
+  assert.ok(modules.length >= REQUIRED_HOME_MODULES.length);
 });
 
 test('清单非空且足够大（防止有人把清单清空当成「优化」）', () => {

@@ -133,6 +133,8 @@ HOME=/tmp/emptyhome-test PI_BOT_TEST=1 npx tsx --test test/<name>.test.ts       
 **为什么不再整套重跑**：原来 `test:empty-home` 和 `npm test` 共用 `test/*.test.ts` 整套 glob，等于把全部测试跑第二遍，而其中一大批文件根本不读 HOME（`test/receipt-state-exhaustive.test.ts` 的序列穷举单文件就要一百多秒）。现在它只跑 `test/empty-home-files.txt` 里列出的文件，清单由 `scripts/check-empty-home-manifest.mjs` 从源码重新计算并守卫：
 
 - **判据**（命中任一即进清单）：测试文件里出现读 home 的信号（`os.homedir`、`process.env.HOME`、`'~/.pi`、`os.userInfo`、`expandTilde` 等），或出现「调用期读 HOME 的模块」的路径片段（`domain/providers`、`domain/skills`、`domain/environments`、`runtime/shell-isolation`、`runtime/desktop/env`、`cli/doctor`、`cli/daemon`、`cli/logs`、`cli/rollback-check`、`cli/upgrade-backup`、`cli/index`、`src/server`、`routes/editor`）。
+- **「读 HOME 的模块」不是写死的名单，是每次运行时从源码动态算出来的**：扫 `src/**`（以及 `web/src/**`）里直接读 HOME 的文件（`os.homedir`、`process.env.HOME`、`~/.` 字面量…），把它们的模块路径片段并进匹配集合。所以**新模块开始读 HOME 会自动把引用它的测试拉进清单**，不需要有人记得去改脚本里的名单——这正是「模块名单会静默腐烂」的解法。上面那串人工片段只是补充：它们自身不直接读 HOME，但调用期会读（例如 `src/server.ts` 的启动路径）。
+- **扫描逻辑自带自检**：`validateHomeModuleScan()` 要求至少扫到 `src/config.ts`、`src/domain/providers.ts`、`src/cli/upgrade-backup.ts`、`src/domain/path-normalize.ts`、`src/runtime/shell-isolation.ts`、`src/domain/environments.ts`、`src/domain/skills.ts`，少一个就报错——那说明是扫描坏了，不是源码变了（否则计算集会无声变小、清单跟着腐坏）。
 - **新增测试时不用自己判断**：`npm test` 里的 `test/empty-home-manifest.test.ts` 会在清单过期时变红，照报错跑 `node scripts/check-empty-home-manifest.mjs --update` 把文件补进清单即可；`--print` 只打印清单路径（`npm run test:empty-home` 用它拼文件列表）。
 - **取舍：多收只花时间，漏收是真风险。** 计算规则刻意宽松（纯文字匹配、宁可误收），因为漏掉一个读 HOME 的测试意味着它在开发机上绿、CI 上红；多收一个文件只是多跑几秒。所以像 `test/cli-doctor.test.ts` 那种「只是注释里写了 `~/.pi-bot` 文案」的文件也留在清单里。
 - 清单只在增删测试文件时才需要动；删了文件留了残行，守卫会报「文件已不存在，请删除」。
