@@ -70,7 +70,7 @@ npm test                                           # PI_BOT_TEST=1 tsx --test te
 
 **单 PR 门禁 = `check:deploy-facts` + `check:rg` + `typecheck` + `check:web` + `lint` + `npm test`**（D224、D244）。
 
-- `npm run test:empty-home` 与 `npm run prompt:snapshot`（**不带** `--update`）**不再「每单必跑」**，改成**合并到 `master` 前由 PM 跑一次**（有夜间门禁的机器上顺带每天跑）。理由是两条都慢（empty-home 会整套重跑一遍测试），而它们防的是「测试偷偷依赖了本机状态」和「提示词快照漂了」——这两类问题在合并点拦一次就够，没必要每个 PR 都付一遍时间。合并人发现红了照常打回，只是不再由单个 PR 的门禁兜。
+- `npm run test:empty-home` 与 `npm run prompt:snapshot`（**不带** `--update`）**不再「每单必跑」**，改成**合并到 `master` 前由 PM 跑一次**（有夜间门禁的机器上顺带每天跑）。理由是两条都慢（`test:empty-home` 已经收窄到只跑「会读 HOME」的文件，仍比单个 PR 自己改的那几个文件慢得多），而它们防的是「测试偷偷依赖了本机状态」和「提示词快照漂了」——这两类问题在合并点拦一次就够，没必要每个 PR 都付一遍时间。合并人发现红了照常打回，只是不再由单个 PR 的门禁兜。
 - 提示词改动仍然要 `npm run prompt:snapshot -- --update` 并提交快照 diff（见下），这条没变。
 
 **改 `web/` 必须跑 `npm run check:web`**：根目录 `npm run typecheck` 不覆盖 `web/`，前端类型检查只能靠这条。`check:web` 的实现是 `web/scripts/check-web.mjs`：每次用 `mkdtemp` 拿一个**唯一**临时目录（`/tmp/pi-bot-web-check-XXXXXX`），成功即删、失败保留并打印路径（`--keep` 强制保留）。构建产物只落 `/tmp`，**不碰仓库的 `public/`**，同机多个 worktree / Bot 同时跑也互不干扰（以前是固定的 `/tmp/pi-bot-web-check`，后启动的会把前一个的产物删掉，QA 验收时被别的 gate 清空过）。
@@ -110,9 +110,17 @@ CI 的 `ubuntu-latest` runner 上 `HOME` 是个干净目录，开发机上却不
 **什么时候跑**（D224 从「每单必跑」降级）：合并到 `master` 前由 PM 跑一次，另在有夜间门禁的机器上每天跑；单个 PR 不再强制。改过 `test/` 或 `src/runtime/models.ts` / `src/domain/providers.ts` 的 PR，作者建议自己先跑一遍，省得在合并点才发现：
 
 ```bash
-npm run test:empty-home                                                         # 全量，等价于 CI 的 HOME（每次 mkdtemp）
+npm run test:empty-home                                                         # 只跑清单里「会读 HOME」的文件，空 HOME 每次 mkdtemp
+npm run test:empty-home:all                                                     # 全量，等价于 CI 的 HOME（夜间门禁 / 怀疑清单漏了东西时跑）
 HOME=/tmp/emptyhome-test PI_BOT_TEST=1 npx tsx --test test/<name>.test.ts        # 单文件
 ```
+
+**为什么不再整套重跑**：原来 `test:empty-home` 和 `npm test` 共用 `test/*.test.ts` 整套 glob，等于把全部测试跑第二遍，而其中一大批文件根本不读 HOME（`test/receipt-state-exhaustive.test.ts` 的序列穷举单文件就要一百多秒）。现在它只跑 `test/empty-home-files.txt` 里列出的文件，清单由 `scripts/check-empty-home-manifest.mjs` 从源码重新计算并守卫：
+
+- **判据**（命中任一即进清单）：测试文件里出现读 home 的信号（`os.homedir`、`process.env.HOME`、`'~/.pi`、`os.userInfo`、`expandTilde` 等），或出现「调用期读 HOME 的模块」的路径片段（`domain/providers`、`domain/skills`、`domain/environments`、`runtime/shell-isolation`、`runtime/desktop/env`、`cli/doctor`、`cli/daemon`、`cli/logs`、`cli/rollback-check`、`cli/upgrade-backup`、`cli/index`、`src/server`、`routes/editor`）。
+- **新增测试时不用自己判断**：`npm test` 里的 `test/empty-home-manifest.test.ts` 会在清单过期时变红，照报错跑 `node scripts/check-empty-home-manifest.mjs --update` 把文件补进清单即可；`--print` 只打印清单路径（`npm run test:empty-home` 用它拼文件列表）。
+- **取舍：多收只花时间，漏收是真风险。** 计算规则刻意宽松（纯文字匹配、宁可误收），因为漏掉一个读 HOME 的测试意味着它在开发机上绿、CI 上红；多收一个文件只是多跑几秒。所以像 `test/cli-doctor.test.ts` 那种「只是注释里写了 `~/.pi-bot` 文案」的文件也留在清单里。
+- 清单只在增删测试文件时才需要动；删了文件留了残行，守卫会报「文件已不存在，请删除」。
 
 - **不要**把这个 `HOME` 写进 `npm test` 的默认值：那会掩盖「测试依赖了机器状态」这条信息。依赖得由**测试自己声明**，而不是门禁统一喂一个空 HOME。
 - 依赖模型目录的测试写法：在 `await import('../src/server.js')` **之前**加一行 `import './helpers/hermetic-models.js'`——它把 `PI_MODELS_PATH` 钉到 `test/fixtures/models.json` 的**进程私有副本**（纯本地假厂商，不可达 baseUrl；副本是为了让 pi-coding-agent 的 `models-store.json` 落在临时目录而不是仓库里）；已经自己设置 `PI_MODELS_PATH` 的用例（`no-model-guidance` / `providers-api` / `trash` 等）不受影响，因为夹具只填**默认值**。
