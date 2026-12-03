@@ -3,11 +3,14 @@ import test from 'node:test';
 import { importWeb, readWebSource } from './helpers/web.js';
 
 const {
+  applyTranscriptFallbackWindow,
   applyTranscriptTopicWindow,
   applyEarlierTranscriptPage,
   applyTranscriptLoad,
   nextTopicSeqAfterLocalReset,
 } = await importWeb<any>('lib/transcriptSync');
+const { applySnapshotEntries } = await importWeb<any>('app/appEventHelpers');
+const { actions: storeActions, store: webStore } = await importWeb<any>('store/state');
 
 const { mergeEntries } = await importWeb<any>('lib/entryOrder');
 
@@ -427,4 +430,108 @@ test('useLoadEarlierMessages：随 [conversationId, topicSeq] 复位 exhausted�
   const awaitAt = src.indexOf('await api<');
   const preserveAt = src.indexOf('preserveRef.current = container');
   assert.ok(awaitAt > 0 && preserveAt > awaitAt, 'preserveRef 必须在 await 返回并确认落盘前采样');
+});
+
+test('applyTranscriptFallbackWindow 与 applySnapshotEntries(delta=false)：丢弃断层旧缓存，只保在途更大 SSE 与乐观条', () => {
+  const cachedEntries = [
+    entry({ id: '10', seq: 10, text: '后台前旧消息-1' }),
+    entry({ id: '50', seq: 50, text: '后台前旧消息-2' }),
+    entry({ id: '1201', seq: 1201, text: '在途刚到 SSE' }),
+    entry({ id: 'temp-1', seq: Number.MAX_SAFE_INTEGER, text: '刚发送的乐观条' }),
+  ];
+  const current = {
+    entries: cachedEntries,
+    truncated: true,
+    live: null,
+    entriesCursor: 'cur-stale',
+    topicSeq: 0,
+  };
+  const fallbackIncoming = [
+    entry({ id: '1101', seq: 1101, text: '最新窗口起点' }),
+    entry({ id: '1200', seq: 1200, text: '最新窗口末尾' }),
+  ];
+  const res = applyTranscriptFallbackWindow(
+    current,
+    {
+      entries: fallbackIncoming,
+      truncated: true,
+      entriesCursor: 'cur-1101',
+      topicSeq: 0,
+    },
+    6000,
+  );
+  assert.equal(res.stale, false);
+  // 10 和 50 必须丢弃，不得与 1101..1200 拼出 [51..1100] 中间断层
+  assert.deepEqual(ids(res.window), ['1101', '1200', '1201', 'temp-1']);
+  assert.equal(res.window.entriesCursor, 'cur-1101');
+  assert.equal(res.window.truncated, true);
+  assert.deepEqual(
+    res.dropped.map((e: { id: string }) => e.id),
+    ['10', '50'],
+  );
+
+  // 迟到的旧话题回退整份丢弃
+  const staleRes = applyTranscriptFallbackWindow(
+    { ...current, topicSeq: 200 },
+    { entries: [entry({ id: '100', seq: 100, text: '旧话题' })], truncated: false, entriesCursor: null, topicSeq: 0 },
+    7000,
+  );
+  assert.equal(staleRes.stale, true);
+  assert.deepEqual(ids(staleRes.window), ['10', '50', '1201', 'temp-1']);
+
+  // 端到端验证 applySnapshotEntries 对 delta=false 走权威替换，而不传 delta 时保持原有并集语义
+  const prevThreads = webStore.get().threads;
+  try {
+    storeActions.threads(() => ({
+      conversationId: DM,
+      entries: [entry({ id: '10', seq: 10, text: '旧消息' })],
+      truncated: true,
+      live: null,
+      entriesCursor: 'cur-old',
+      topicSeq: 0,
+    }));
+    applySnapshotEntries(fallbackIncoming, true, null, {
+      entriesCursor: 'cur-1101',
+      topicSeq: 0,
+      delta: false,
+    });
+    const afterFallback = webStore.get().threads;
+    assert.deepEqual(
+      afterFallback.entries.map((e: { id: string }) => e.id),
+      ['1101', '1200'],
+      'SSE snapshot 带 delta=false 时必须替换旧缓存，消除中间消息断层',
+    );
+    assert.equal(afterFallback.entriesCursor, 'cur-1101');
+    assert.equal(afterFallback.truncated, true);
+  } finally {
+    storeActions.threads(() => prevThreads);
+  }
+});
+
+test('useAppEvents：catch-up 遇到空可见页继续向后翻页、超上限回退整窗，且 snapshot 透传 delta 字段', () => {
+  const eventsSrc = readWebSource('app/useAppEvents.ts');
+  const catchAt = eventsSrc.indexOf('const catchUpTranscript');
+  assert.ok(catchAt >= 0);
+  const catchBlock = eventsSrc.slice(catchAt, eventsSrc.indexOf('const catchUpTranscriptRef'));
+  assert.equal(
+    catchBlock.includes('!result?.prevCursor || incoming.length === 0'),
+    false,
+    '隐藏记录占满整页时 incoming 为空但仍有 prevCursor，不得提前中止 catch-up',
+  );
+  assert.ok(
+    catchBlock.includes('exhaustedMaxPages'),
+    'catch-up 触达页数上限仍有下一页时必须触发整窗回退',
+  );
+  assert.ok(
+    catchBlock.includes('applyTranscriptFallbackWindow'),
+    'catch-up 超页回退必须走 applyTranscriptFallbackWindow，避免旧缓存与新窗口拼出断层',
+  );
+
+  const snapshotAt = eventsSrc.indexOf("es.addEventListener('snapshot'");
+  assert.ok(snapshotAt >= 0);
+  const snapshotBlock = eventsSrc.slice(snapshotAt, snapshotAt + 700);
+  assert.ok(
+    snapshotBlock.includes('Boolean(data.delta)'),
+    'snapshot 监听必须把服务端的 delta 字段透传给 applySnapshotEntries',
+  );
 });

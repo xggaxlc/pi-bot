@@ -132,28 +132,10 @@ export function applyTranscriptLoad(
   // `?sinceSeq=` 被服务端因墓碑 / 跨 reset / 超页明确回退成权威完整窗口（`delta === false`）时，
   // 不得继续保留比新窗口更早的缓存条目或旧附件版本，只保留请求在途期间到达的更大 seq 新消息与乐观占位。
   if (load.delta === false) {
-    const decision = resolveIncomingTopic(current, load);
-    if (decision.kind === 'stale') return current;
-    const topicSeq = decision.topicSeq ?? normalizeTopicSeq(load.topicSeq) ?? null;
-    const croppedIncoming = cropToTopic(load.entries, topicSeq);
-    const loadMax = croppedIncoming.reduce<number | null>(
-      (max, entry) => (isRealSeq(entry.seq) && (max === null || entry.seq > max) ? entry.seq : max),
-      null,
-    );
-    const keptFromCurrent = current.entries.filter(
-      (entry) =>
-        !isRealSeq(entry.seq) ||
-        (loadMax !== null && entry.seq > loadMax && (topicSeq === null || entry.seq >= topicSeq)),
-    );
-    const merged =
-      croppedIncoming.length === 0
-        ? keptFromCurrent
-        : mergeThreadEntries(keptFromCurrent, croppedIncoming, now).entries;
+    const fallback = applyTranscriptFallbackWindow(current, load, now);
+    if (fallback.stale) return current;
     return {
-      entries: merged,
-      truncated: Boolean(load.truncated),
-      entriesCursor: load.entriesCursor ?? null,
-      topicSeq,
+      ...fallback.window,
       live: nextLive,
     };
   }
@@ -280,6 +262,50 @@ export function resolveIncomingTopic(
   }
   if (loadedReset !== null) return { kind: 'apply', topicSeq: loadedReset };
   return { kind: 'apply', topicSeq: null };
+}
+
+/**
+ * 权威完整窗口回退（`?sinceSeq=` 超页 / 跨 reset / 墓碑 回退、SSE `snapshot (delta: false)`、
+ * 或 catch-up 达到页数上限后整窗重拉）：丢弃可能制造中间断层的更早本地缓存条与旧附件版本，
+ * 只保留尚未实化的乐观条以及严格晚于新窗口末尾（`> loadMax`）的在途增量条，并用新窗口重置游标与截断状态。
+ */
+export function applyTranscriptFallbackWindow(
+  current: TranscriptWindow,
+  incoming: TranscriptIncomingWindow,
+  now: number,
+): { window: TranscriptWindow; dropped: ThreadEntry[]; stale: boolean } {
+  const decision = resolveIncomingTopic(current, incoming);
+  if (decision.kind === 'stale') {
+    return { window: current, dropped: [], stale: true };
+  }
+  const topicSeq = decision.topicSeq ?? normalizeTopicSeq(incoming.topicSeq) ?? null;
+  const croppedIncoming = cropToTopic(incoming.entries, topicSeq);
+  const loadMax = croppedIncoming.reduce<number | null>(
+    (max, entry) => (isRealSeq(entry.seq) && (max === null || entry.seq > max) ? entry.seq : max),
+    null,
+  );
+  const keptFromCurrent = current.entries.filter(
+    (entry) =>
+      !isRealSeq(entry.seq) ||
+      (loadMax !== null && entry.seq > loadMax && (topicSeq === null || entry.seq >= topicSeq)),
+  );
+  const keptIds = new Set(keptFromCurrent.map((entry) => entry.id));
+  const pruned = current.entries.filter((entry) => !keptIds.has(entry.id));
+  const mergeResult =
+    croppedIncoming.length === 0
+      ? { entries: keptFromCurrent, dropped: [] as ThreadEntry[] }
+      : mergeThreadEntries(keptFromCurrent, croppedIncoming, now);
+  return {
+    window: {
+      entries: mergeResult.entries,
+      truncated: Boolean(incoming.truncated),
+      entriesCursor: incoming.entriesCursor ?? null,
+      topicSeq,
+      live: current.live,
+    },
+    dropped: [...pruned, ...mergeResult.dropped],
+    stale: false,
+  };
 }
 
 /**

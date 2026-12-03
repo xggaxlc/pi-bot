@@ -14,6 +14,7 @@ import {
 } from '../lib/sseHealth';
 import {
   CATCH_UP_MAX_PAGES,
+  applyTranscriptFallbackWindow,
   applyTranscriptTopicWindow,
   catchUpPath,
   transcriptWatermark,
@@ -172,6 +173,8 @@ export function useAppEvents({
     const sync = beginBackgroundSync(cid);
     let syncFailed = false;
     try {
+      let exhaustedMaxPages = false;
+      let lastCursor: string | null = null;
       for (let page = 0; page < CATCH_UP_MAX_PAGES; page += 1) {
         const result = await api<{ entries: ThreadEntry[]; prevCursor?: string | null }>(path);
         if (store.get().threads.conversationId !== cid || store.get().session.activeBotId !== botId) return;
@@ -194,8 +197,53 @@ export function useAppEvents({
             };
           });
         }
-        if (!result?.prevCursor || incoming.length === 0) return;
-        path = catchUpPath(cid, 0, result.prevCursor);
+        const nextCursor = result?.prevCursor ?? null;
+        // 本页即使全是隐藏内部记录（incoming.length === 0），只要还有 prevCursor 就必须继续向后翻页，不能提前中止补拉。
+        if (!nextCursor || nextCursor === lastCursor) return;
+        lastCursor = nextCursor;
+        if (page === CATCH_UP_MAX_PAGES - 1) {
+          exhaustedMaxPages = true;
+          break;
+        }
+        path = catchUpPath(cid, 0, nextCursor);
+      }
+      if (exhaustedMaxPages) {
+        const detail = await api<{
+          entries: ThreadEntry[];
+          truncated?: boolean;
+          live?: LiveStateView | null;
+          entriesCursor?: string | null;
+          topicSeq?: number | null;
+        }>(`/api/threads/${encodeURIComponent(cid)}`);
+        if (store.get().threads.conversationId !== cid || store.get().session.activeBotId !== botId) return;
+        const fallbackEntries = detail?.entries ?? [];
+        seedSeenEntries(fallbackEntries);
+        actions.threads((current) => {
+          if (current.conversationId !== cid) return current;
+          const absorbed = applyTranscriptFallbackWindow(
+            current,
+            {
+              entries: fallbackEntries,
+              truncated: Boolean(detail?.truncated),
+              entriesCursor: detail?.entriesCursor ?? null,
+              topicSeq: detail?.topicSeq,
+            },
+            Date.now(),
+          );
+          for (const item of absorbed.dropped) releaseTempMedia(item);
+          if (absorbed.stale) return current;
+          const nextEntries = entriesEquivalent(current.entries, absorbed.window.entries)
+            ? current.entries
+            : absorbed.window.entries;
+          return {
+            ...current,
+            entries: nextEntries,
+            truncated: absorbed.window.truncated,
+            entriesCursor: absorbed.window.entriesCursor ?? null,
+            topicSeq: absorbed.window.topicSeq ?? current.topicSeq,
+            live: mergeLiveState(current.live, detail?.live ?? null),
+          };
+        });
       }
     } catch (err) {
       syncFailed = true;
@@ -391,6 +439,7 @@ export function useAppEvents({
             applySnapshotEntries(incoming, Boolean(data.truncated), data.live, {
               entriesCursor: data.entriesCursor,
               topicSeq: data.topicSeq,
+              ...(data.delta !== undefined ? { delta: Boolean(data.delta) } : {}),
             });
           }
         } catch (err) {

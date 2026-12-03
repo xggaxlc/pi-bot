@@ -6,7 +6,7 @@ import {
   type NotificationPayload,
 } from '../lib/notifications';
 import { toolArgsEqual } from '../lib/toolArgsJson';
-import { applyTranscriptTopicWindow } from '../lib/transcriptSync';
+import { applyTranscriptFallbackWindow, applyTranscriptTopicWindow } from '../lib/transcriptSync';
 import type { UnreadRow } from '../lib/unread';
 import { normalizeForCompare } from '../store/reducers';
 import { actions, store } from '../store/state';
@@ -115,21 +115,28 @@ export function applySnapshotEntries(
   incoming: ThreadEntry[],
   truncated: boolean,
   live: LiveStateView | null | undefined,
-  meta?: { entriesCursor?: string | null; topicSeq?: number | null },
+  meta?: { entriesCursor?: string | null; topicSeq?: number | null; delta?: boolean },
 ): void {
   actions.threads((threads) => {
-    // 同一话题内并集（D264 / W-q），换话题时按 topicSeq / pi.reset 裁掉上一话题。
-    const absorbed = applyTranscriptTopicWindow(
-      threads,
-      {
-        entries: incoming,
-        truncated,
-        ...(meta && 'entriesCursor' in meta ? { entriesCursor: meta.entriesCursor ?? null } : {}),
-        topicSeq: meta?.topicSeq,
-      },
-      Date.now(),
-    );
+    const incomingWindow = {
+      entries: incoming,
+      truncated,
+      ...(meta && 'entriesCursor' in meta ? { entriesCursor: meta.entriesCursor ?? null } : {}),
+      topicSeq: meta?.topicSeq,
+    };
+    const isFallback = meta?.delta === false;
+    // `?sinceSeq=` 服务端回退成完整窗口（`delta: false`）时走权威窗口替换，不得与过期旧缓存做并集导致中间断层；
+    // 常规同话题快照仍走 `applyTranscriptTopicWindow` 并集（D264 / W-q），换话题时按 topicSeq / pi.reset 裁剪。
+    const absorbed = isFallback
+      ? applyTranscriptFallbackWindow(threads, incomingWindow, Date.now())
+      : applyTranscriptTopicWindow(threads, incomingWindow, Date.now());
     for (const item of absorbed.dropped) releaseTempMedia(item);
+    if (isFallback && 'stale' in absorbed && absorbed.stale) {
+      return {
+        ...threads,
+        live: mergeLiveState(threads.live, live || null),
+      };
+    }
     const nextEntries = entriesEquivalent(threads.entries, absorbed.window.entries)
       ? threads.entries
       : absorbed.window.entries;
