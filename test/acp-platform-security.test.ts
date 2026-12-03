@@ -398,22 +398,27 @@ test('6. 桥 token：坏 token 401、撤销后 401、到期轮换后旧 token �
   const bot = await createAcpBot('安全-token');
   const dm = await platform.ensureDmThread(bot.id);
   const conversationId = String(dm.id);
-  const bridge = new AcpPlatformBridge(() => (platform as any).services, { tokenTtlMs: 120 });
+  // `tokenTtlMs` 不是随便写的小数：热会话的**复用窗口**是 `tokenTtlMs / 2`（`tokenRotateAfterMs`），
+  // 原值 120ms 把这个窗口压到了 60ms——两边的断言中间夹着 HTTP 往返，在慢机器上（jp-arm 4 vCPU +
+  // 8 路并发）会跨过轮换点，于是「不该换 token 却换了」红掉。取 800ms 后窗口 400ms、有效期 800ms，
+  // 仍然远短于真实 TTL（`BRIDGE_TOKEN_TTL_MS`），断言本身一条没放松。
+  const bridge = new AcpPlatformBridge(() => (platform as any).services, { tokenTtlMs: 800 });
   try {
     const first = bridgeEndpoint(await bridge.getOrCreateSessionServer({ botId: bot.id, conversationId, sessionKind: 'dm' }));
     assert.equal((await listTools(first)).status, 200);
     assert.equal((await listTools(first, 'not-a-real-token')).status, 401);
 
     // 没到轮换点：热会话复用同一枚 token（MCP 子进程的 env 不会被换掉）。
+    // 紧挨着取第二次、中间不插 HTTP：这一对调用是进程内操作，不能拿网络往返去赌时间窗。
     const second = bridgeEndpoint(await bridge.getOrCreateSessionServer({ botId: bot.id, conversationId, sessionKind: 'dm' }));
-    assert.equal(second.token, first.token);
+    assert.equal(second.token, first.token, '还没到轮换点却换了 token');
 
-    // 过了轮换点：发新 token，旧 token 到期即失效。
-    await new Promise((resolve) => setTimeout(resolve, 90));
+    // 过了轮换点：发新 token，旧 token 到期即失效。等待时间明显长于轮换点（400ms），不靠「前面几个请求足够慢」。
+    await new Promise((resolve) => setTimeout(resolve, 500));
     const rotated = bridgeEndpoint(await bridge.getOrCreateSessionServer({ botId: bot.id, conversationId, sessionKind: 'dm' }));
     assert.notEqual(rotated.token, first.token, '到期后应换一枚');
     assert.equal((await listTools(rotated)).status, 200);
-    await new Promise((resolve) => setTimeout(resolve, 140));
+    await new Promise((resolve) => setTimeout(resolve, 900));
     assert.equal((await listTools(rotated)).status, 401, '到期即失效');
     assert.equal((await listTools(first)).status, 401);
 
