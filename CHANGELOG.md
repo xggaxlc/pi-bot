@@ -8,6 +8,30 @@
 > 记录规则：发版前把本版本的三段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级按版本区间把对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.25 — 2026-12-03
+
+### 更新内容
+
+- **提交时的检查变快了**：以前每次 `git commit` 都要把整仓库几千条测试跑一遍（几百秒），现在只跑类型检查、静态检查与**这次改动会影响到的测试**；纯文档改动只跑静态检查。改动共享根节点（`package.json`、`src/config.ts`、`src/db.ts`、`test/helpers/**` 等）或选不出相关测试时，仍然自动回退全量。
+- **全量测试仍然拦在合并与发版**：`npm run check` 保持原样；「空 HOME 跑一遍」从「整套跑第二遍」收窄成只跑**会读 `$HOME` 的测试**（由 `scripts/check-empty-home-manifest.mjs` 从源码算出清单，目前 230/439 个文件），全量口径保留为新的 `npm run test:empty-home:all`。
+- **清单不会悄悄过期**：读 `HOME` 的源码模块名单每次从 `src/**` 现场扫描，不是硬编码；某个模块哪天开始读 `HOME`，引用它的测试当场被拉进清单。`npm test` 里有一条用例守着清单与源码一致。
+- **发版从八步手工变成两条命令**：`scripts/release-prepare.sh` 一次做完「bump 版本 → 插 CHANGELOG → 跑三道门禁 → 从日志抽真实数字回填 → commit → 建 `release-v<版本>` 分支」；`scripts/release-publish.sh` 校验纯快进后推 master、打 annotated tag、抽 CHANGELOG 当 Release notes、创建 Release。非快进、占位符未回填、版本没 bump 一律红着退出，脚本不支持 `--force`。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 无数据库结构变更、无配置迁移、无前端改动。
+- 行为变化：`npm run test:empty-home` 现在跑的是「会读 `$HOME` 的测试子集」，不再是全量；要原来的全量口径请用 `npm run test:empty-home:all`。CI 或本地脚本里若引用过前者，请按需改成后者。
+
+### 技术细节
+
+- #604：`scripts/check-empty-home-manifest.mjs`（清单计算 + 守卫 + `--update` / `--print`）、`scripts/run-empty-home.sh`（同一个空 `HOME` 既给守卫也给测试）、`test/empty-home-files.txt`（230 个文件）、`test/empty-home-manifest.test.ts`（守卫用例）。规则刻意宽松：纯文字匹配命中即收，多收只花几秒，漏收才会出现「本机绿、CI 红」。
+- 模块片段口径：嵌套文件取 `domain/store`，顶层文件保留 `src/` 前缀（`src/config`），否则 `config` 这种通用词会把半个测试套误收。`REQUIRED_HOME_MODULES` + `validateHomeModuleScan()` 守着扫描逻辑本身：已知的 7 个读取者少扫到一个就报错，说明是扫描坏了而不是源码变了。
+- pre-commit：`.githooks/pre-commit` 降级为薄壳，逻辑在 `scripts/precommit-check.sh` + `scripts/select-affected-tests.mjs`（`docs` / `full` / `subset` 三档，选测 = 反向引用 ∪ 名字相近，选不出就回退全量并打印原因）。原来的 `GIT_DIR` 系列变量清理与 `/tmp/pi-gate.lock` 串行都保留（前者不清理会让测试夹具的提交打进真实 worktree）。
+- 发版脚本：`docs/ops/release.md` 有完整用法、notes 三段格式、两个占位符（基线短 sha 与门禁数字整句）的说明、失败恢复表与紧急手动回退的 15 步清单。「先 bump + 写 CHANGELOG 再跑门禁」是硬约束——`test/upgrade-guard.test.ts` 的 G-10a 会拿 `package.json` 版本去 CHANGELOG 找对应段落。
+- 测试：新增 `test/empty-home-manifest.test.ts`（清单完整性 + 「至少 30 个文件」的下限，防止有人把清单清空当优化）。负对照均真跑：新建读 `HOME` 的测试文件 → 守卫红；新建 import `domain/providers` 的测试文件 → 守卫红；给 `src/runtime/live-view.ts` 加一句 `os.homedir()` → 守卫红并列出 14 个清单外测试，还原后清单字节未变；清单内文件改成真依赖本机 `HOME` → 空 `HOME` 下单跑转红。
+- 发版门禁（e1f0e5b3）：`npm run check` 3351 tests / 3339 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
+
 ## v0.40.24 — 2026-12-03
 
 ### 更新内容
