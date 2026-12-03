@@ -6,9 +6,10 @@
  *
  * 1. **只导 DM 主对话**（`thread_index.kind = 'dm'`）。工单 / 分身 / 定时会话不导——它们的 owner 是别的东西，
  *    搬过去也接不回来（用户已拍板，规格 §0.1）。
- * 2. **会话是可重建的结构化 JSON，不是 Markdown**：每条 entry 只留 `kind` / `model` / `data`，
- *    `id` / `conversationId` / `byTaskId` 由 pi-durable 在目标实例重建时分配。`head` / `edits` 引用旧 entry id，
- *    跨实例不可信，v1 丢弃并计数。
+ * 2. **会话是可重建的结构化 JSON，不是 Markdown**：每条 entry 写 `kind` / `model` / `data`，外加包内引用键
+ *    `ref`（源 entry id）与 `head` / `edits`；`id` / `conversationId` / `byTaskId` 由 pi-durable 在目标实例
+ *    重建时分配。`head` / `edits` 指向的是源 `ref`，导入端按新 id 逐条重映射，映射不到才丢并写 warning ——
+ *    丢掉它们会让压缩摘要退化成普通消息，被压掉的历史重新进入模型上下文。
  * 3. **附件不打包**（规格 §0.2）：只统计 `data` / `model` 里的附件引用数，写进 `dropped.attachments`。
  *
  * 包里**没有密钥**：`bot.yaml` 不复制，`bundle.json` 的字段是白名单（人格 + 显示 + 包内路径），
@@ -30,6 +31,7 @@ import type {
   BotTransferConversationFile,
   BotTransferConversationMeta,
   BotTransferDropped,
+  BotTransferEntryEdit,
   BotTransferInclude,
   BotTransferModelRef,
 } from '../contracts/bot-transfer.js';
@@ -495,15 +497,30 @@ export async function buildTransferBundle(input: TransferExportInput): Promise<T
         /** 这条会话里被剔除的密钥键名（每层命中一个算一处）；警告里要能点名。 */
         const stripped: string[] = [];
         for (const record of records) {
+          // `head` / `edits` 不再丢：这两个计数改成「导入时要重映射多少条」（真正丢的是映射失败的那些，导入端报）。
           if (record.head !== undefined) dropped.head += 1;
           dropped.edits += record.edits?.length ?? 0;
           dropped.attachments += countAttachmentRefs(record.data) + countAttachmentRefs(record.model);
           // `data` / `model` 会原样进包：深拷贝后剔掉密钥类键（MJ-1）。导出是只读快照，**不能原地删**。
           const model = record.model !== undefined ? stripSecretKeys(record.model) : undefined;
           const data = record.data !== undefined ? stripSecretKeys(record.data) : undefined;
-          stripped.push(...(model?.removed ?? []), ...(data?.removed ?? []));
+          // `edits.replace` 的 `messages` 也是消息内容（可能有 `headers.authorization`）：同一口径剔掉。
+          // 不剔的话导入端的全包扫描会把自家导出的包整包拒掉（MJ-1 的同一条理由）。
+          const editsRemoved: string[] = [];
+          const edits = record.edits?.map((edit): BotTransferEntryEdit => {
+            if (edit.action !== 'replace') return { target: String(edit.target), action: 'omit' };
+            const messages = stripSecretKeys(edit.messages);
+            editsRemoved.push(...messages.removed);
+            return { target: String(edit.target), action: 'replace', messages: messages.value as unknown[] };
+          });
+          stripped.push(...(model?.removed ?? []), ...(data?.removed ?? []), ...editsRemoved);
           entries.push({
             kind: record.kind,
+            // 源 entry id 只作包内引用键（目标 id 由 pi-durable 重新分配）；边界上用字符串（见 `runtime/ids.ts`）。
+            ref: String(record.id),
+            // pi-durable 落库时把 `head: 'self'` 存成这条 entry 自己的 id；包里的契约是字面量 `'self'`。
+            ...(record.head !== undefined ? { head: record.head === record.id ? 'self' : String(record.head) } : {}),
+            ...(edits && edits.length > 0 ? { edits } : {}),
             ...(model ? { model: model.value } : {}),
             ...(data ? { data: data.value } : {}),
           });

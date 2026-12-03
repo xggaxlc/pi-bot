@@ -220,17 +220,29 @@ test('导出包：bundle.json + SOUL / 记忆 / 技能 / DM 会话，计数与�
   assert.equal(files.has(`${root}/conversations/${String(taskConversation.id)}.json`), false);
   assert.equal(files.has(`${root}/conversations/${String(subagentConversation.id)}.json`), false);
 
-  // 会话文件只留 kind / model / data 三样。
+  // 会话文件：内容（kind / model / data）+ 包内引用键 ref + 上下文引用（head / edits）。
   const conversationFile = JSON.parse(files.get(conversation.path)!.toString('utf8')) as {
     id: string;
     entries: Record<string, unknown>[];
   };
   assert.equal(conversationFile.id, String(dm.id));
   assert.equal(conversationFile.entries.length, 3);
+  const allowedKeys = ['kind', 'model', 'data', 'ref', 'head', 'edits'];
   for (const entry of conversationFile.entries) {
-    assert.deepEqual(Object.keys(entry).sort(), ['data', 'kind', 'model']);
+    assert.equal(typeof entry.ref, 'string', `entry 缺包内引用键 ref：${JSON.stringify(entry)}`);
+    assert.deepEqual(
+      Object.keys(entry).filter((key) => !allowedKeys.includes(key)),
+      [],
+      '会话文件里出现多余字段',
+    );
   }
+  // `ref` 就是源实例的 entry id（边界上用字符串，`runtime/ids.ts` 的口径），不重新编号。
+  assert.equal(conversationFile.entries[0]!.ref, String(firstEntryId));
   assert.equal(conversationFile.entries[0]!.kind, 'app.chat');
+  // `head` / `edits` 原样带出：`head: 'self'` 保持 `'self'`，`edits.target` 是源 ref（导入端才重映射）。
+  assert.equal(conversationFile.entries[0]!.head, undefined);
+  assert.equal(conversationFile.entries[2]!.head, 'self');
+  assert.deepEqual(conversationFile.entries[2]!.edits, [{ target: String(firstEntryId), action: 'omit' }]);
 
   // 没有附件文件、没有 bot.yaml、没有 USER.md。
   assert.equal(paths.some((entry) => entry.endsWith('bot.yaml')), false, 'bot.yaml 不该进包');
@@ -263,6 +275,60 @@ test('反控：bot.yaml 里的假 apiKey / security / plugins / defaultEnv 不�
     assert.equal(forbidden in meta, false, `bundle.json 里不该有 ${forbidden}`);
   }
   assert.doesNotMatch(files.get('bundle.json')!.toString('utf8'), /api[_-]?key|password|secret/i);
+});
+
+test('edits.replace 的 messages 也剔密钥键：自家包能过导入端的整包扫描（MJ-1）', async () => {
+  const secretBot = platform.store.createBot({ name: '迁移上下文密钥', soul: '# 上下文里的密钥\n' });
+  const thread = await platform.ensureDmThread(secretBot.id);
+  const first = await appendEntry(thread.id, {
+    kind: 'app.chat',
+    model: [{ role: 'user', content: [{ type: 'text', text: '早' }] }],
+    data: { text: '早', author: 'user' },
+  });
+  await appendEntry(thread.id, {
+    kind: 'pi.compaction',
+    head: first,
+    edits: [
+      {
+        target: first,
+        action: 'replace',
+        messages: [
+          {
+            role: 'user',
+            content: [{ type: 'text', text: '摘要' }],
+            request: { headers: { authorization: `Bearer ${FAKE_KEY}`, accept: 'application/json' } },
+          },
+        ],
+      },
+    ],
+    model: [{ role: 'user', content: [{ type: 'text', text: '摘要' }] }],
+    data: { reason: 'manual' },
+  });
+
+  const response = await exportBots({ ids: [secretBot.id] });
+  assert.equal(response.status, 200);
+  const zip = Buffer.from(await response.arrayBuffer());
+  const files = new Map(readBundleZip(zip).map((entry) => [entry.path, entry.data]));
+  const conversationPath = [...files.keys()].find(
+    (key) => key.startsWith(`bots/${secretBot.id}/conversations/`) && key.endsWith('.json'),
+  )!;
+  const conversationFile = JSON.parse(files.get(conversationPath)!.toString('utf8')) as {
+    entries: Record<string, any>[];
+  };
+  const compaction = conversationFile.entries.find((entry) => entry.kind === 'pi.compaction')!;
+  assert.equal(compaction.edits[0].action, 'replace');
+  // 容器保留、内层密钥键删除（与 `data` / `model` 同一口径）：导入端扫的是键名，留着它自家包会被整包拒绝。
+  assert.equal(compaction.edits[0].messages[0].request.headers.accept, 'application/json');
+  assert.equal('authorization' in compaction.edits[0].messages[0].request.headers, false);
+  assert.equal(files.get(conversationPath)!.toString('utf8').includes(FAKE_KEY), false);
+
+  const { findSecretKey } = await import('../src/contracts/bot-transfer.js');
+  assert.equal(findSecretKey(conversationFile), undefined, '包内还残留密钥类键名，导入端会整包拒绝');
+  const bundle = JSON.parse(files.get('bundle.json')!.toString('utf8')) as Record<string, any>;
+  assert.ok(
+    bundle.warnings.some((line: string) => line.includes('authorization')),
+    `导出警告没点名 authorization：${JSON.stringify(bundle.warnings)}`,
+  );
 });
 
 test('include 关掉记忆 / 技能：bundle 里是 null，包里也没有那些文件', async () => {

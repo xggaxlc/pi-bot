@@ -66,8 +66,9 @@
 
 设置 → 迁移（`web/src/features/transfer/**`）走另一条链路：`POST /api/bots/export`（多选，JSON）→
 `POST /api/bots/transfer/preview`（multipart，返回 token + 逐只预览）→ `POST /api/bots/transfer/commit`
-（`{token, confirm:true}`）。与单只导出不同：只导 DM 主对话、entry 只留 `kind/model/data`、附件不打包只计数，
-`head` / `edits` 丢弃并计数，权限字段不写；提交前先 `VACUUM INTO` 备份，单只失败只清这一只。
+（`{token, confirm:true}`）。与单只导出不同：只导 DM 主对话、entry 带包内引用键 `ref`（源 entry id）与
+`head` / `edits`（导入时重映射成目标实例的新 id，映射不到才丢并写 warning）、附件不打包只计数，权限字段不写；
+提交前先 `VACUUM INTO` 备份，单只失败只清这一只。
 包格式、上限与安全口径见 [bot-transfer.md](../bot-transfer.md)。
 
 ### 删除级联（R-17 段 2，D204）

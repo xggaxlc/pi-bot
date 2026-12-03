@@ -13,6 +13,7 @@
 - **导入前自动备份、单只失败不连累其它**：提交前把 `bot.db` / `runtime.db` 备份到 `backups/import-<时间>/`；某只失败只清它自己新建的目录与会话，结果页给出 created / failed / skipped 与备份路径。
 - **迁移包不含密钥与权限**：`security` / `approvalMode` / `plugins` / `defaultEnv` 用目标实例默认；技能里的 `.env` 与含密钥字段的 JSON 不打包；会话记录里的 `authorization` / `cookie` 等密钥键导出时移除并提示。
 - **附件不随包迁移**：历史里只保留引用并计数，文件本身需要另行拷贝；包里指向本实例之外的链接（`javascript:` / `data:` / 外部地址）在导入时丢弃并在警告里计数，不会变成可点链接。
+- **迁移后压缩 / 重置的上下文语义不再失效**：DM 会话的 `head`（压缩保留的第一条 entry）与 `edits`（上下文覆盖）以前在导入时被丢弃，压缩摘要退化成普通消息、被压掉的历史重新进入模型上下文（长对话导入后发消息直接 `context_length_exceeded`）；现在按包内引用键重映射到目标实例的新 entry id，只有引用的 entry 不在包里时才丢并在预览 / 结果里计数。
 
 ### 升级须知
 
@@ -24,7 +25,7 @@
 ### 内部
 
 - 新增 `src/contracts/bot-transfer.ts`（包格式、错误码、上限、密钥/path 判定）、`src/util/zip-read.ts`（内存 zip 校验）、`src/runtime/bot-transfer-export.ts`、`src/runtime/bot-transfer-import.ts`、`src/routes/bot-transfer.ts`。
-- 会话只重建 `kind` / `model` / `data`，经 `platform.threads.ensureDmThread` + 单个 pi-durable `tx.appendEntry` 事务；`head` / `edits` 引用旧 entry id 丢弃并计数；不直接开 `runtime.db`。
+- 会话经 `platform.threads.ensureDmThread` + 单个 pi-durable `tx.appendEntry` 事务重建；每条 entry 带包内引用键 `ref`（源 entry id），`head` / `edits` 在导入时按 `appendEntry` 返回的新 id 重映射（映射不到才丢并写 warning）；不直接开 `runtime.db`。
 - 预览路由登记 `MULTIPART_ROUTES`；上传先按 `Content-Length` 拦截，chunked 边读边数；CRC 优先用 Node 原生 `zlib.crc32`。导入临时包 0600、备份目录 0700。
 - 前端设置新增 `transfer` 页签（`web/src/features/transfer/**`），错误码 / 上限 / DTO 从 `src/contracts/bot-transfer.ts` 单向引用；导入成功后刷新 Bot 列表。
 - ACP 直连配置（`acpAgentId` / `acpModel` / `acpThinkingLevel`）随包迁移；目标实例没有该智能体时降级为普通 Bot 并写明确 warning（不静默丢配置）。

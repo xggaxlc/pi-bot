@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
-import type { Conversation, EntryDraft, Harness } from '@earendil-works/pi-durable';
+import type { Conversation, EntryDraft, EntryId, Harness } from '@earendil-works/pi-durable';
 import type { DatabaseSync } from 'node:sqlite';
 import { vacuumIntoInChild } from '../cli/upgrade-backup.js';
 import { botDir, botMemoryDir, botSkillsDir, ensureDir, PATHS } from '../config.js';
@@ -34,6 +34,7 @@ import type {
   BotTransferCommitResponse,
   BotTransferConversationMeta,
   BotTransferEntry,
+  BotTransferEntryEdit,
   BotTransferErrorCode,
   BotTransferPreviewBot,
   BotTransferPreviewResponse,
@@ -151,6 +152,35 @@ function scanPackageSecrets(files: Map<string, BundleZipEntry>): void {
 interface ParsedConversation {
   meta: BotTransferConversationMeta;
   entries: BotTransferEntry[];
+  /** 引用的 entry 不在包里（或形状不对）而被丢掉的 head / edits 条数：预览与结果里必须说出来。 */
+  unresolved: { head: number; edits: number };
+  /** 老包（导出端就把 head / edits 丢了）在 `bundle.json` 里声明的丢弃数：不是这次丢的，但同样是损失。 */
+  legacyDropped: { head: number; edits: number };
+}
+
+/**
+ * 会话重建的损失说明：本次导入真丢掉的（引用的 entry 不在包里）+ 老包导出时就丢掉的，分开说清。
+ * 预览的逐只警告与提交结果共用这一份文案（M4/D1：丢了多少必须说）。
+ */
+function conversationLossWarnings(conversations: readonly ParsedConversation[]): string[] {
+  const sum = (pick: (conversation: ParsedConversation) => number): number =>
+    conversations.reduce((total, conversation) => total + pick(conversation), 0);
+  const missingHead = sum((item) => item.unresolved.head);
+  const missingEdits = sum((item) => item.unresolved.edits);
+  const legacyHead = sum((item) => item.legacyDropped.head);
+  const legacyEdits = sum((item) => item.legacyDropped.edits);
+  const lines: string[] = [];
+  if (missingHead > 0 || missingEdits > 0) {
+    lines.push(
+      `丢弃 ${missingHead} 条上下文覆盖（head）与 ${missingEdits} 条编辑记录（edits）：引用的 entry 不在包里；能对上的已按新 entry id 重映射`,
+    );
+  }
+  if (legacyHead > 0 || legacyEdits > 0) {
+    lines.push(
+      `源包导出时丢弃了 ${legacyHead} 条上下文覆盖（head）与 ${legacyEdits} 条编辑记录（edits）：旧格式只计数、不带引用，导入端补不回来`,
+    );
+  }
+  return lines;
 }
 
 interface ParsedBot {
@@ -230,6 +260,18 @@ export function sanitizeEntryUrls(input: unknown): { value: unknown; removed: nu
     return out;
   };
   return { value: walk(input), removed };
+}
+
+/** 包内一条 `edits`：形状不对返回 `undefined`（调用方按「丢一条」计数，不静默）。 */
+function parseContextEdit(raw: unknown): BotTransferEntryEdit | undefined {
+  if (!isRecord(raw)) return undefined;
+  if (typeof raw.target !== 'string' || !raw.target) return undefined;
+  if (raw.action === 'omit') return { target: raw.target, action: 'omit' };
+  // `replace` 必须带 messages（pi-durable 的 `ContextEdit` 就是这个形状）：缺了没法重建这一段上下文。
+  if (raw.action === 'replace' && Array.isArray(raw.messages)) {
+    return { target: raw.target, action: 'replace', messages: raw.messages };
+  }
+  return undefined;
 }
 
 /** 版本门：`schemaVersion === 1` 且 `piBotVersion === 当前实例版本`，否则 400 且**不转换**（D24）。 */
@@ -438,6 +480,12 @@ function parseBotContent(meta: BotTransferBotMeta, files: Map<string, BundleZipE
     }
     const entries: BotTransferEntry[] = [];
     let removedUrls = 0;
+    /** 包内引用键。`head` / `edits.target` 只认**已经出现过的** entry（head 永远指向更早的条目）。 */
+    const refs = new Set<string>();
+    let unresolvedHead = 0;
+    let unresolvedEdits = 0;
+    /** 包里的条目声明过 head / edits（哪怕重映射失败）：用来区分「新格式但引用坏了」与「老包」。 */
+    let sawContextField = false;
     for (const raw of parsed.entries) {
       if (!isRecord(raw) || typeof raw.kind !== 'string' || !raw.kind) {
         problems.push(`会话 ${conversation.id} 有一条 entry 缺 kind`);
@@ -458,8 +506,39 @@ function parseBotContent(meta: BotTransferBotMeta, files: Map<string, BundleZipE
       const model = raw.model !== undefined ? sanitizeEntryUrls(raw.model) : undefined;
       const data = raw.data !== undefined ? sanitizeEntryUrls(raw.data) : undefined;
       removedUrls += (model?.removed ?? 0) + (data?.removed ?? 0);
+      const ref = typeof raw.ref === 'string' && raw.ref ? raw.ref : undefined;
+      // 重复的引用键让重映射有歧义（head 该指向哪一条？）：整条会话当坏包，不猜。
+      if (ref && refs.has(ref)) {
+        problems.push(`会话 ${conversation.id} 的 entry ref 重复（${ref}），无法确定 head / edits 指向哪一条`);
+        break;
+      }
+      if (raw.head !== undefined || raw.edits !== undefined) sawContextField = true;
+      // `head` 只能是 `"self"` 或**先出现过**的 `ref`；映射不到就丢这条 head 并计数（不静默，也不写源 id）。
+      let head: string | undefined;
+      if (raw.head === 'self') head = 'self';
+      // pi-durable 落库后 `ResetEntry` 的 head 等于它自己的 id（不是字面量 `'self'`）：等价于 self。
+      else if (typeof raw.head === 'string' && raw.head && raw.head === ref) head = 'self';
+      else if (typeof raw.head === 'string' && raw.head && refs.has(raw.head)) head = raw.head;
+      else if (raw.head !== undefined) unresolvedHead += 1;
+      let edits: BotTransferEntryEdit[] | undefined;
+      if (raw.edits !== undefined) {
+        const kept: BotTransferEntryEdit[] = [];
+        for (const rawEdit of Array.isArray(raw.edits) ? raw.edits : [undefined]) {
+          const edit = parseContextEdit(rawEdit);
+          if (!edit || !refs.has(edit.target)) {
+            unresolvedEdits += 1;
+            continue;
+          }
+          kept.push(edit);
+        }
+        if (kept.length > 0) edits = kept;
+      }
+      if (ref) refs.add(ref);
       entries.push({
         kind: raw.kind,
+        ...(ref ? { ref } : {}),
+        ...(head !== undefined ? { head } : {}),
+        ...(edits ? { edits } : {}),
         ...(model ? { model: model.value } : {}),
         ...(data ? { data: data.value } : {}),
       });
@@ -471,7 +550,16 @@ function parseBotContent(meta: BotTransferBotMeta, files: Map<string, BundleZipE
       );
       continue;
     }
-    conversations.push({ meta: conversation, entries });
+    conversations.push({
+      meta: conversation,
+      entries,
+      unresolved: { head: unresolvedHead, edits: unresolvedEdits },
+      // 老包：条目里既没有 ref 也没有 head/edits，`bundle.json` 的计数就是导出端当时丢掉的数量。
+      legacyDropped:
+        refs.size === 0 && !sawContextField
+          ? { head: conversation.dropped.head, edits: conversation.dropped.edits }
+          : { head: 0, edits: 0 },
+    });
     totalRemovedUrls += removedUrls;
   }
 
@@ -741,14 +829,9 @@ export class TransferSessions {
         `有 ${bot.removedUrls} 处链接指向本实例之外（附件 / 扩展卡片里的 URL），已丢弃：不会渲染成可点链接`,
       );
     }
-    // `head` / `edits` 引用旧 entry id，跨实例不可信，v1 丢弃（规格 §2）——「丢了多少」必须说出来（M4）。
-    const droppedHead = bot.meta.conversations.reduce((sum, item) => sum + item.dropped.head, 0);
-    const droppedEdits = bot.meta.conversations.reduce((sum, item) => sum + item.dropped.edits, 0);
-    if (droppedHead > 0 || droppedEdits > 0) {
-      warnings.push(
-        `丢弃 ${droppedHead} 条上下文覆盖（head）与 ${droppedEdits} 条编辑记录（edits）：它们引用旧 entry id，跨实例不迁移`,
-      );
-    }
+    // `head` / `edits` 现在按包内 `ref` 重映射到新 entry id；只有「引用不在包里」的才真丢，
+    // 老包（导出端就丢了）的计数也要说（M4：丢了多少必须说出来）。
+    warnings.push(...conversationLossWarnings(bot.conversations));
     const group = resolveGroup(this.deps.store, bot.meta.group);
     if (group.warning) warnings.push(group.warning);
     const acp = resolveAcp(bot.meta);
@@ -855,15 +938,8 @@ export class TransferSessions {
         }
       }
 
-      // 与 preview 的逐只说明对齐（M4/D1）：commit 的报告也要说清 head/edits 丢了多少。
-      const droppedHead = parsed.bots.reduce(
-        (sum, bot) => sum + bot.meta.conversations.reduce((n, item) => n + item.dropped.head, 0),
-        0,
-      );
-      const droppedEdits = parsed.bots.reduce(
-        (sum, bot) => sum + bot.meta.conversations.reduce((n, item) => n + item.dropped.edits, 0),
-        0,
-      );
+      // 与 preview 的逐只说明对齐（M4/D1）：commit 的报告也要说清 head/edits 重映射失败 / 老包丢掉多少。
+      const lossWarnings = conversationLossWarnings(parsed.bots.flatMap((bot) => bot.conversations));
       // B1：出口与 preview 对齐 —— 被丢掉的外部链接数必须出现在提交报告里。
       const removedUrls = parsed.bots.reduce((sum, bot) => sum + bot.removedUrls, 0);
       // M2：ACP 配置降级也要在提交报告里出现一次（逐只的说明在 preview 里）。
@@ -881,11 +957,7 @@ export class TransferSessions {
           ...(removedUrls > 0
             ? [`有 ${removedUrls} 处链接指向本实例之外（附件 / 扩展卡片里的 URL），已丢弃：不会渲染成可点链接`]
             : []),
-          ...(droppedHead > 0 || droppedEdits > 0
-            ? [
-                `丢弃 ${droppedHead} 条上下文覆盖（head）与 ${droppedEdits} 条编辑记录（edits）：它们引用旧 entry id，跨实例不迁移`,
-              ]
-            : []),
+          ...lossWarnings,
           '目标实例的 USER.md 已保留（不覆盖、不合并）',
           '权限设置未导入（用目标实例默认）',
         ],
@@ -1035,12 +1107,53 @@ export class TransferSessions {
     if (!conversation) return candidate;
     const thread = await this.deps.ensureDmThread(candidate);
     let written = 0;
+    /** 源 `ref` → 目标实例的新 entry id（`appendEntry` 的返回值）。顺序重建，`head` 只会指向更早的条目。 */
+    const remapped = new Map<string, EntryId>();
+    let staleHead = 0;
+    let staleEdits = 0;
     await this.deps.harness.commit(async (tx) => {
       for (const entry of conversation.entries) {
-        await tx.appendEntry(thread.id, entry as EntryDraft);
+        const { kind, model, data, ref, head, edits } = entry;
+        const draft: Record<string, unknown> = {
+          kind,
+          ...(model !== undefined ? { model } : {}),
+          ...(data !== undefined ? { data } : {}),
+        };
+        if (head === 'self') draft.head = 'self';
+        else if (head !== undefined) {
+          const target = remapped.get(head);
+          // 解析阶段已经按「引用不在包里」计过数；这里只保证绝不把源 id 写进新库。
+          if (target !== undefined) draft.head = target;
+          else staleHead += 1;
+        }
+        if (edits && edits.length > 0) {
+          const kept: { target: EntryId; action: 'omit' | 'replace'; messages?: unknown[] }[] = [];
+          for (const edit of edits) {
+            const target = remapped.get(edit.target);
+            if (target === undefined) {
+              staleEdits += 1;
+              continue;
+            }
+            kept.push(
+              edit.action === 'replace'
+                ? { target, action: 'replace', messages: edit.messages }
+                : { target, action: 'omit' },
+            );
+          }
+          if (kept.length > 0) draft.edits = kept;
+        }
+        const record = await tx.appendEntry(thread.id, draft as EntryDraft);
+        // `ref` 只作包内引用键：记下本次分配的新 id，后面的 head / edits 用它替换。
+        if (ref !== undefined) remapped.set(ref, record.id);
         written += 1;
       }
     }, ctx);
+    if (staleHead > 0 || staleEdits > 0) {
+      // 解析阶段把「引用不在包里」的都剔掉了：走到这里说明包被手改过或 ref 顺序不对（前瞻引用）。
+      log.warn(
+        `导入会话 ${conversation.meta.id} 时又丢了 ${staleHead} 条 head / ${staleEdits} 条 edits：引用的 entry 不在已重建的前文里`,
+      );
+    }
     if (written !== conversation.meta.entries) {
       throw new BotTransferError(
         'import_failed',
