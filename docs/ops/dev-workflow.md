@@ -95,7 +95,22 @@ npm test                                           # PI_BOT_TEST=1 tsx --test te
 cd <worktree-root>/<slug> && git config core.hooksPath .githooks
 ```
 
-**这一条配置同时启用两个钩子**：`pre-commit`（提交前跑 `typecheck` + `lint` + 全量 `test`）与 `pre-push`（下面的 push 前检查）。
+**这一条配置同时启用两个钩子**：`pre-commit`（提交前跑 `typecheck` + `lint` + **与改动相关的测试**，通常 10–40 秒）与 `pre-push`（下面的 push 前检查）。
+
+pre-commit 是**快检**，不是全量门禁：全量已经交给合并 / 发版前的 mac 门禁（`npm run check` + `npm run test:empty-home`）。单次 commit 只兜「我改的这坨没炸」——每次提交都付 4–8 分钟收益太低（D224 的取舍：并发和选测才是时间口子）。
+
+选测逻辑在 `scripts/select-affected-tests.mjs`，`.githooks/pre-commit` 只是 `exec bash scripts/precommit-check.sh` 的薄壳：
+
+| 改动 | 跑什么 |
+| --- | --- |
+| 全是文档 / 非代码（`*.md`、`docs/**`、`*.txt`、图片、`LICENSE`、`.gitignore`） | 只跑 `lint`，打印「纯文档改动，跳过 typecheck 与测试」 |
+| 命中**热点文件**（下表） | 回退全量 `npm test`，打印是哪个文件 |
+| 其它 | 相关测试子集：① **反向引用**——改动的 `src/**`、`web/src/**` 模块路径片段（`src/domain/scheduler.ts` → `domain/scheduler`）出现在哪些测试文件里；② **名字相近**——改动文件主干以词边界出现在测试文件名里（`scheduler.ts` → `scheduler*.test.ts`）。两条取并集，宁可多选 |
+| 选不出任何测试 | 打印「未匹配到相关测试，回退全量」，然后**真的跑全量**（不默默放过） |
+
+**热点文件清单**（改它们谁都可能受影响，局部选测没意义）：`src/config.ts`、`src/db.ts`、`src/contracts/**`、`src/domain/types.ts`、`src/domain/settings.ts`、`package.json`、`package-lock.json`、`web/package*.json`、`tsconfig*.json`、`test/helpers/**`、`.githooks/**`、`scripts/**`。要加新的热点改 `scripts/select-affected-tests.mjs` 的 `isHotspotFile()`。
+
+**全量交给谁**：合并 / 发版前由 mac 门禁跑 `npm run check`（`check:deploy-facts` + `check:rg` + `typecheck` + `check:web` + `lint` + 全量 `test`）与 `npm run test:empty-home`；CI 跑同一套。所以本地 commit 快、合并点严。
 
 - `core.hooksPath` 写在共享的 `.git/config` 里，对同一个仓库的所有 worktree 生效；配之前确认这个工作区已经 `npm ci && (cd web && npm ci)`，否则钩子会以「web/ 依赖没装」阻断 push。
 - 缺 `npm` / 缺 `web/node_modules` 时钩子只打印安装提示并退出 1，不会崩。
