@@ -63,11 +63,11 @@ const OAUTH = {
   clientId: 'fixture-client',
 };
 
-/** What the pi.dev catalog says about `gpt-6.2-astra`: reasoning, with `minimal` unsupported. */
+/** What the pi.dev catalog says about `gpt-99-astra-test`: reasoning, with `minimal` unsupported. */
 const THINKING_MAP = { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' };
 const CATALOG_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const KNOWN_MODEL = {
-  id: 'gpt-6.2-astra',
+  id: 'gpt-99-astra-test',
   name: 'GPT 6.2 Astra',
   type: 'chat',
   provider: 'openai',
@@ -183,19 +183,19 @@ test('the same refresh still heals an ID-only card and backfills a user entry', 
     // `catalogBaseline`; catalog-capability.test.ts owns that half of the rule).
     { id: KNOWN_MODEL.id, name: KNOWN_MODEL.id, catalogMetadata: 'unknown' },
     // Carries user fields: kept, only the capability is backfilled.
-    { id: 'gpt-6.2-astra-mini', name: 'My label', input: ['text', 'image'], catalogMetadata: 'unknown' },
+    { id: 'gpt-99-astra-mini-test', name: 'My label', input: ['text', 'image'], catalogMetadata: 'unknown' },
   ]);
   const manager = new ModelManager();
   await manager.init();
 
-  writeCatalog([KNOWN_MODEL, { ...KNOWN_MODEL, id: 'gpt-6.2-astra-mini', name: 'GPT 6.2 Astra Mini' }]);
+  writeCatalog([KNOWN_MODEL, { ...KNOWN_MODEL, id: 'gpt-99-astra-mini-test', name: 'GPT 6.2 Astra Mini' }]);
   await manager.syncRemoteCatalogs();
 
   assert.deepEqual(configuredModels(), [
     { id: KNOWN_MODEL.id, name: KNOWN_MODEL.id, reasoning: true, thinkingLevelMap: THINKING_MAP },
-    { id: 'gpt-6.2-astra-mini', name: 'My label', input: ['text', 'image'], reasoning: true, thinkingLevelMap: THINKING_MAP },
+    { id: 'gpt-99-astra-mini-test', name: 'My label', input: ['text', 'image'], reasoning: true, thinkingLevelMap: THINKING_MAP },
   ]);
   // The rebuilt runtime reads the healed file, not the one it was built from.
   assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: KNOWN_MODEL.id }), CATALOG_LEVELS);
-  assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-6.2-astra-mini' }), CATALOG_LEVELS);
+  assert.deepEqual(manager.supportedThinkingLevels({ provider: 'openai', modelId: 'gpt-99-astra-mini-test' }), CATALOG_LEVELS);
 });

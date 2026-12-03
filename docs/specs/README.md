@@ -4,6 +4,7 @@
 
 | 文件 | 内容 | 状态 |
 | --- | --- | --- |
+| [`pi-durable-upgrade.md`](pi-durable-upgrade.md) | `@earendil-works/pi-durable` 1.5.2 → 1.8.0 升级方案（两阶段解耦、Windows 补丁重做、API 适配与 Schema v3 迁移边界） | 现行方案（Phase 1 实施中） |
 | [`feature-extensions.md`](feature-extensions.md) | 应用内功能插件系统（Feature Extensions）架构规格 V2.1（5 原语、零进程/子进程双模式、UiBlock 声明式引擎、安全对齐与三期路线） | 设计规格（开发中） |
 | [`refactor-v2-plan.md`](refactor-v2-plan.md) | v2 架构模块化重构方案（M1–M4：运行时清理、域/库/媒体整合、插件模块化、前端与 API 模块化） | 现行方案 |
 | [`g4-g6-review.md`](g4-g6-review.md) | G-4（外部内容隔离）/ G-5（每日备份与回收站）/ G-6（进程崩溃与 `/health`）现状复核（D184） | 已结项（截至 v0.21.2）：三项原缺口均已有实现，维持不做新增 |

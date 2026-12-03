@@ -133,6 +133,7 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
       ),
       async execute(rawArgs, api, context) {
         const result = await tool.execute(rawArgs as never, api, context);
+        if ('kind' in result) return result;
         const loaded = (result.details as { loaded?: string[] } | undefined)?.loaded;
         if (loaded && loaded.length > 0) return result;
 

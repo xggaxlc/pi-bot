@@ -78,7 +78,7 @@ async function caseVariantWarning(
 
 /** Add a diagnostic to a tool result; `write` reports them through the same field `read` uses. */
 function withDiagnostic<T>(result: T, diagnostic: { severity: 'info' | 'warn'; code?: string; message: string }): T {
-  if (!result || typeof result !== 'object') return result;
+  if (!result || typeof result !== 'object' || 'kind' in result) return result;
   const current = (result as { diagnostics?: unknown }).diagnostics;
   return {
     ...(result as object),

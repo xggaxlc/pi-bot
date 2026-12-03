@@ -287,7 +287,7 @@ curl -s http://localhost:<qa-port>/health   # 期望 {"status":"ok",...}
 
 失败即中止，不会留下半更新状态。**`pi-bot update` 现在会自动回滚**（D138 / P-h）：在途检查不过就不动手；探活失败时自动退回升级前的 commit、恢复 `VACUUM INTO` 备份、重启并再探一次活，回滚没成功时给出可照做的手动步骤。手动步骤（自动回滚也失败时）：`git log --oneline -5` 定位、回到上一个已知良好的 tag、再跑一次 `pi-bot update`（或按 `AGENTS.local.md` 重启服务）并复核 `/health`。
 
-**回滚/降级有额外前置**：手工退回旧版本时，`runtime.db` 里 `status <> 'terminal'` 必须为空（含 `waiting`/`sleeping`），否则旧版本会把在途分身判失败并丢掉结果（G-29/G-30）。**怎么查**（与升级 preflight 共用同一个判据，不另写一套）：
+**回滚/降级有额外前置**：手工退回旧版本时，`runtime.db` 里 `status <> 'terminal'` 必须为空（含 `waiting`/`sleeping`），否则旧版本会把在途分身判失败并丢掉结果（G-29/G-30）；若跨过 `@earendil-works/pi-durable@1.8.0`（`durable_schema` v3 / `pi.tool` v4 / `pi.generation` v3）降级回 `1.5.x`，旧版本拒绝打开 v3 库，还**必须同时恢复升级前备份的 `runtime.db`**。**怎么查**（与升级 preflight 共用同一个判据，不另写一套）：
 
 ```bash
 npm run upgrade:rollback-check                 # 数据目录默认 PI_BOT_DATA，再默认 ~/.pi-bot

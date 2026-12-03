@@ -80,7 +80,7 @@ const insertSubmission = (taskId: string, status: 'queued' | 'placed', requestId
     db.prepare('INSERT INTO submissions (id, conversation_id, request_id, status, record) VALUES (?, ?, ?, ?, ?)').run(
       nextId,
       workerConversationId,
-      requestId === null ? null : JSON.stringify(requestId),
+      requestId,
       status,
       JSON.stringify({
         id: nextId,

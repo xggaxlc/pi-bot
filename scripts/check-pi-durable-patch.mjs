@@ -1,7 +1,7 @@
 /**
  * The patch in `patches/@earendil-works+pi-durable+1.5.2.patch` is what keeps Windows console output decodable (P1).
  *
- * `patch-package` matches a patch by package version: on `1.5.3` it does not fail, it simply does not apply — the
+ * `patch-package` matches a patch by package version: on a newer version it does not fail, it simply does not apply — the
  * platform would ship without the decoder and Windows output would silently fall back to U+FFFD. This script is the
  * build-time assertion that the patch was applied to the version it was written for. `postinstall` runs it right
  * after `patch-package`, so `npm ci` (or a plain `npm install`) fails loudly instead of degrading silently.
@@ -16,7 +16,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const EXPECTED_VERSION = '1.5.2';
+const EXPECTED_VERSION = '1.8.0';
 const root = process.argv[2] ?? process.cwd();
 const failures = [];
 

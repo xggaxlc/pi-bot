@@ -217,7 +217,7 @@ index a36c59e..c8a749f 100644
  //# sourceMappingURL=decode.js.map
 \ No newline at end of file
 diff --git a/node_modules/@earendil-works/pi-durable/dist/env/node.js b/node_modules/@earendil-works/pi-durable/dist/env/node.js
-index 120ff20..1d561f8 100644
+index 118ab7a..6dc0c89 100644
 --- a/node_modules/@earendil-works/pi-durable/dist/env/node.js
 +++ b/node_modules/@earendil-works/pi-durable/dist/env/node.js
 @@ -1,14 +1,44 @@
@@ -225,7 +225,7 @@ index 120ff20..1d561f8 100644
 +import { spawn, spawnSync } from "node:child_process";
  import { randomUUID } from "node:crypto";
  import { constants, createWriteStream } from "node:fs";
- import { access, appendFile, lstat, mkdir, mkdtemp, opendir, open as openFile, readdir, readFile, realpath, rename, rm, writeFile, } from "node:fs/promises";
+ import { access, appendFile, lstat, mkdir, mkdtemp, opendir, open as openFile, readdir, readFile, realpath, rename, rm, stat, writeFile, } from "node:fs/promises";
  import { homedir, constants as osConstants, tmpdir } from "node:os";
  import { basename, isAbsolute, join, resolve, win32 } from "node:path";
  import { fileURLToPath } from "node:url";
@@ -267,7 +267,7 @@ index 120ff20..1d561f8 100644
  const MAX_TIMEOUT_MS = 2_147_483_647;
  const MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000;
  const EXIT_STDIO_GRACE_MS = 100;
-@@ -327,7 +357,7 @@ function waitForChildProcess(child, spillIsDraining) {
+@@ -372,7 +402,7 @@ function waitForChildProcess(child, spillIsDraining) {
  class NodeTextLineReader {
      file;
      path;
@@ -276,7 +276,7 @@ index 120ff20..1d561f8 100644
      chunk = new Uint8Array(64 * 1024);
      byteOffset = 0;
      buffered = "";
-@@ -646,8 +676,8 @@ export class NodeExecutionEnv {
+@@ -691,8 +721,8 @@ export class NodeExecutionEnv {
                  onAbort();
              };
              // One decoder per stream, so a character split across chunks of one stream survives interleaving.
