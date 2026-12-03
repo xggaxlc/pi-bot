@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronDown, Palette } from 'lucide-react';
+import { ChevronDown, FolderGit2, Palette } from 'lucide-react';
 import type { SettingSpec, SettingsPayload } from '../../../types';
 import { SettingsModelPicker, type SettingsModelOption } from '../../../components/SettingsModelPicker';
 import { ThemePresetPicker, ThemeSwitcher } from '../../../ui/ThemeSwitcher';
@@ -32,6 +32,9 @@ const FALLBACK_TIMEZONES = [
   'Australia/Sydney',
 ];
 
+const EDITOR_INPUT_BASE =
+  'w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none transition-colors hover:border-[var(--border-strong)] focus:border-[var(--border-strong)] disabled:opacity-60';
+
 function getTimezoneOptions(): string[] {
   try {
     const intl = Intl as unknown as { supportedValuesOf?: (key: string) => string[] };
@@ -54,6 +57,8 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   onDraftChange,
 }) => {
   const timezoneOptions = React.useMemo(() => getTimezoneOptions(), []);
+  const behaviorSpecs = specs.filter((spec) => !spec.key.startsWith('editor.'));
+  const editorSpecs = specs.filter((spec) => spec.key.startsWith('editor.'));
 
   const renderTimezone = (spec: SettingSpec) => {
     const value = String(drafts[spec.key] ?? '');
@@ -85,6 +90,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
       </div>
     );
   };
+
   const renderModelDefault = (spec: SettingSpec) => {
     const value = String(drafts[spec.key] ?? '');
     return (
@@ -98,6 +104,69 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
         {sources?.[spec.key] === 'global' && (
           <p className="text-[10.5px] text-[var(--text-muted)]">当前：{value || '自动'}</p>
         )}
+      </div>
+    );
+  };
+
+  const renderEditorField = (spec: SettingSpec) => {
+    const id = `setting-${spec.key.replace(/[^\w-]/g, '-')}`;
+    const value = String(drafts[spec.key] ?? displayValue(spec, spec.default));
+    const overridden = sources?.[spec.key] === 'global';
+
+    if (spec.key !== 'editor.localSshTarget' && spec.key !== 'editor.sshAliases') {
+      return (
+        <SettingControl
+          key={spec.key}
+          spec={spec}
+          draft={drafts[spec.key] ?? displayValue(spec, spec.default)}
+          overridden={overridden}
+          disabled={disabled}
+          onChange={(next) => onDraftChange(spec.key, next)}
+        />
+      );
+    }
+
+    const isAliases = spec.key === 'editor.sshAliases';
+    return (
+      <div key={spec.key} className="space-y-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <label htmlFor={id} className="text-xs font-medium text-[var(--text-primary)]">
+            {spec.label}
+          </label>
+          {overridden && (
+            <span className="rounded bg-[var(--accent-brand-soft)] px-1.5 py-0.5 text-[10px] text-[var(--accent-brand-fill,var(--accent-brand))] font-medium">
+              已自定义
+            </span>
+          )}
+        </div>
+        {isAliases ? (
+          <textarea
+            id={id}
+            rows={3}
+            value={value}
+            disabled={disabled}
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            placeholder={'每行一条「环境ID=别名」，例如：\nbuild-box=my-build\ngpu-node=gpu-dev'}
+            onChange={(e) => onDraftChange(spec.key, e.target.value)}
+            className={`${EDITOR_INPUT_BASE} min-h-[4.75rem] px-3 py-2 leading-relaxed resize-y`}
+          />
+        ) : (
+          <input
+            id={id}
+            type="text"
+            value={value}
+            disabled={disabled}
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            placeholder="留空自动推断，例如 user@192.168.1.10"
+            onChange={(e) => onDraftChange(spec.key, e.target.value)}
+            className={`${EDITOR_INPUT_BASE} h-9 px-3 py-1.5`}
+          />
+        )}
+        {spec.hint && <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">{spec.hint}</p>}
       </div>
     );
   };
@@ -144,7 +213,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           </p>
         </div>
         <div className="space-y-4">
-          {specs.map((spec) =>
+          {behaviorSpecs.map((spec) =>
             spec.key === 'model.default' ? (
               renderModelDefault(spec)
             ) : spec.key === 'locale.timezone' ? (
@@ -161,10 +230,39 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
             ),
           )}
         </div>
-        {specs.length === 0 && (
+        {behaviorSpecs.length === 0 && (
           <p className="text-[11px] text-[var(--text-muted)]">暂无可用的通用设置项。</p>
         )}
       </section>
+
+      {/* VS Code Remote-SSH */}
+      {editorSpecs.length > 0 && (
+        <section
+          aria-label="VS Code 远程连接"
+          className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-[var(--shadow-xs)] space-y-4"
+        >
+          <div className="flex items-start gap-2.5">
+            <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand-fill,var(--accent-brand))] flex items-center justify-center shrink-0">
+              <FolderGit2 className="w-4 h-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-xs font-semibold text-[var(--text-primary)]">VS Code 远程连接</h3>
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-subtle)] text-[var(--text-secondary)] border border-[var(--border-subtle)]">
+                  全局生效
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
+                配置「在 VS Code 中打开」工作区时使用的 SSH 连接目标与别名（Remote-SSH），对所有智能体统一生效。
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-4 pt-1">
+            {editorSpecs.map(renderEditorField)}
+          </div>
+        </section>
+      )}
     </div>
   );
 };
