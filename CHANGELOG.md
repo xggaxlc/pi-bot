@@ -8,6 +8,28 @@
 > 记录规则：发版前把本版本的三段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级按版本区间把对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.27 — 2026-12-04
+
+### 更新内容
+
+- **长时间挂后台回来，对话不再出现"中间断一段"**：手机切走或合盖几小时再回来，前端会补拉断线期间的新消息。此前补拉遇到一整页都是内部记录（工具调用、推理过程这类聊天里看不见的条目）就会提前收手，屏幕上留下前面一段、后面一段、中间空着的情况。现在会继续往后翻，翻到上限仍有下一页时改为重拉整窗，用服务端的权威窗口替换本地缓存，旧缓存里可能拼出断层的条目会被丢弃。
+- **断线重连的增量上限放宽**：服务端一次最多顺着读 5 页（每页 200 条原始记录）。注意这是**上限不是固定开销**，断几分钟只有几条新消息时就只读一页，扫到没有下一页立即停。超过这个量则回退成完整窗口。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 前后端一起改，升级请刷新一次页面；浏览器里停留着旧前端连新服务端会自动回退到完整窗口，不会出错，只是拿不到增量优化。
+- 不涉及数据结构、配置或依赖变化，回退到 0.40.26 不需要恢复备份。
+
+### 技术细节
+
+- `src/runtime/since-seq-safety.ts` 新增 `readSafeSinceSeqDelta()` 与 `SINCE_SEQ_DELTA_MAX_PAGES = 5`，把原先"只读一页、有下一页就回退"的判断改成最多 5 页；`inspectSinceSeqSafety()` 保留并增加 `maxPages` 参数（默认 1），调用方语义不变。`/api/events?sinceSeq=` 与 `GET /api/threads/:cid?sinceSeq=` 都改用新函数。
+- SSE 初始化用 `maxScannedSeq`（含被隐藏的内部记录水位）推进 `maxSentSeq`，避免隐藏记录占满一页时后续实时条目被误判为已发送；`/api/events` 回退完整窗口时显式带 `delta: false`。原两处重复的快照发送逻辑收进 `emitSnapshot()`。
+- 前端抽出共享的 `applyTranscriptFallbackWindow()`：收到 `delta: false` 时做权威窗口替换，丢弃可能拼出断层的更早缓存与旧附件版本，只保留严格晚于新窗口末尾的在途条目和未实化乐观条，并重设游标与截断标志。常规同话题快照仍走 `applyTranscriptTopicWindow()` 并集（D264 / W-q）。
+- `catchUpTranscript` 遇整页隐藏记录（`incoming.length === 0` 且仍有 `prevCursor`）继续翻页；翻满 `CATCH_UP_MAX_PAGES = 5`（× 200 = 1000）仍有下一页时，回拉 `/api/threads/:cid` 走同一权威替换收口。前后端上限 5 页 × 200 条对齐。
+- 决策记录 D271，补充 `docs/architecture/pitfalls.md`。新增回归在 `test/sse-incremental-and-ondemand.test.ts` 与 `test/web-transcript-topic-boundary.test.ts`。
+- 发版门禁（7c9fc16c）：`npm run check` 3360 tests / 3348 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
+
 ## v0.40.26 — 2026-12-04
 
 ### 更新内容
