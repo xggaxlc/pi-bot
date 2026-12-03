@@ -121,11 +121,14 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
     seed(); mode = 'delete'; assert.equal((await refresh()).status, 502);
     assert.deepEqual(readModelsJson(file), { providers: {} });
     assert.equal((await refresh()).status, 404);
+    // 用户自己保存的局域网端点（Ollama / vLLM / magpie 这类）必须能刷新，不再要求打开
+    // PI_BOT_ALLOW_PRIVATE_FETCH —— 那是 web_fetch 的口子，不该变成「刷新模型」的前提。
     seed(); mode = 'ok';
     delete process.env.PI_BOT_ALLOW_PRIVATE_FETCH;
     const requests = calls;
-    await assert.rejects(refreshProviderCatalog('fixture', file));
-    assert.equal(calls, requests, 'SSRF rejects loopback before sending credentialed request');
+    const loopback = await refreshProviderCatalog('fixture', file);
+    assert.ok(loopback.discovered > 0, '局域网模型目录端点必须能直连发现');
+    assert.ok(calls > requests, '局域网端点没有真的发出请求');
 
     process.env.PI_BOT_ALLOW_PRIVATE_FETCH = '1';
     writeModelsJson({ providers: { openai: {
