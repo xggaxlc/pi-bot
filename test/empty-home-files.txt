@@ -228,6 +228,7 @@ test/web-precompressed.test.ts
 test/web-render-acp-tab.test.ts
 test/web-tool-labels.test.ts
 test/webhook-inbox.test.ts
+test/win32-console-window.test.ts
 test/work-decisions-answered-by-text.test.ts
 test/work-decisions-dm.test.ts
 test/work-items-mutate.test.ts
