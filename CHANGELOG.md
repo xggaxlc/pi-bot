@@ -8,6 +8,30 @@
 > 记录规则：发版前把本版本的三段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级按版本区间把对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.34 — 2026-12-04
+
+### 更新内容
+
+- **聊天里的斜杠指令不再显示成一长串原始命令**：发 `/skill:<技能名> 帮我看看`、`/acp:<智能体> 任务` 这类快捷指令时，用户气泡里只显示指令徽章（技能名 / 智能体显示名）和真正的正文，原始 `/skill:...` 不再混在正文里；排队中的消息行也显示紧凑徽章，撤回编辑时仍保留原文。`/etc/hosts` 这类普通文本、未识别的 `/foo`、以及不存在或没展开的技能/智能体都不会被误判。
+- **「锐利石墨」换成无彩石墨**：「锐利石墨」这套配色整体重做——浅色画布换成中性灰 `#eef0f3`、侧栏 `#e5e8ed`，主按钮从钴蓝变成近黑 `#181b20`，深色主题的主按钮变成铂银 `#ebedf0`，整体去掉彩色倾向。
+- **新增「工作室白」主题，检查器同步精简**：更亮的画布配上更克制的分隔线；右侧检查器的计划任务区重新排布、空状态收敛，长列表看起来更安静。
+- **桌面端分栏去掉立体感**：左右分栏之间不再有嵌进去的阴影和描边，侧栏、检查器、设置弹窗、表单控件改成同一套扁平外观，悬停与选中态更清楚。
+- **圆角与设置页细节统一**：弹窗、按钮、输入框、分栏标题栏的圆角统一成一个尺度，设置页各标签页（供应商、扩展、MCP、环境）的边框与间距对齐；计划任务没有内容时显示正式的空状态，不再是空白块。
+
+### 升级须知
+
+- 前端有改动，升级后请强制刷新页面（`Ctrl/Cmd+Shift+R`）再用。
+- **选过「锐利石墨」预设的用户，升级后会直接看到新的无彩石墨配色**（画布、侧栏、主按钮都变了），不需要重新选择。
+- **有在途工作不能升级**：升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 这一版不涉及数据库结构、依赖版本或配置变化；回退只需 revert 对应提交。
+
+### 技术细节
+
+- 斜杠指令：新增 `UserSlashCommand` 契约（`src/contracts/thread.ts`），用 `parseExplicitUserSlashCommand` / `normalizeStoredUserSlashCommand` / `stripStoredUserSlashCommand` 三个纯函数区分「存储层已归一化的指令」与「模型侧展开文本」；`live-view-entries.ts` 的 `resolveUserDisplay` 只在拿到 `<skill name="...">` 或 ACP 展开前缀时才把裸 `/<id>` 认成指令，`/etc/hosts` 一类别名不会被误判；用户消息落库时写入结构化 `data.slashCommand`，气泡与排队项共用这一结构，前端 `MessageBubbleRow` / `QueuedMessageRow` 渲染徽章，`reducers` 保留编辑用原文（#634，回归 `test/slash-skill-command.test.ts`、`test/web-store.test.ts`）。
+- 主题：`web/src/lib/theme.ts` 的预设定义与 `web/src/index.css` 的颜色 token 同步更新，`DESIGN.md` 记录新配色（#633、#636，`test/web-theme.test.ts` 覆盖 token 一致性）。
+- 布局：`web/src/index.css` 与 `web/tailwind.config.js` 统一圆角/描边 token，检查器与设置弹窗改用共享的分区外观；计划任务区重排并补空状态（#635、#637，`test/web-inspector-ux.test.ts` 覆盖）。
+- 发版门禁（master `a7dfc2a1`）：`npm run check` 3459 tests / 3447 pass / 0 fail / 12 skipped；`test:empty-home` 1709 / 1708 pass / 0 fail / 1 skipped；`prompt:snapshot` 5 个场景与快照一致。
+
 ## v0.40.33 — 2026-12-04
 
 ### 更新内容
