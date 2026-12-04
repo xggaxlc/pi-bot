@@ -12,15 +12,17 @@ export const UPGRADE_RELOAD_DELAY_MS = 1500;
 
 /**
  * 判「卡住了」的三个窗口。**不是**一个总的挂钟上限：升级本身就要好几分钟（npm ci、类型检查、前端编译、
- * 重启后 180 秒探活窗口、再 300 秒探活），以前那个 120 秒的硬上限会在后台还在正常干活时把弹窗判成失败。
+ * 重启后 180 秒探活窗口、再 300 秒探活）。
  *
- * - `STALL`：读得到升级报告，但 `current` / `steps` 一直不动。报告每推进一步都会变，5 分钟不动就是真卡住了。
- * - `OFFLINE`：连续读不到报告。重启 + 探活窗口里服务本来就不在，最长约 8 分钟，留到 12 分钟。
+ * - `STALL`：读得到升级报告，但 `current` / `steps` 一直不动。报告只在步骤边界写，`deps` 里的 `npm ci`
+ *   在 Windows 上可能超过十分钟，所以给到 10 分钟；这时提示「先看日志、不要中断」而不是叫人杀进程。
+ * - `OFFLINE`：连续读不到报告。重启 + 探活（300s）+ 回滚里再 build:web（1–3 分钟）+ 再探活（300s）
+ *   实测可到 14 分钟，留到 15 分钟。
  * - `MAX`：绝对上限，再慢也不该让弹窗一直转。
  */
-export const UPGRADE_POLL_STALL_TIMEOUT_MS = 5 * 60_000;
-export const UPGRADE_POLL_OFFLINE_TIMEOUT_MS = 12 * 60_000;
-export const UPGRADE_POLL_MAX_MS = 30 * 60_000;
+export const UPGRADE_POLL_STALL_TIMEOUT_MS = 10 * 60_000;
+export const UPGRADE_POLL_OFFLINE_TIMEOUT_MS = 15 * 60_000;
+export const UPGRADE_POLL_MAX_MS = 40 * 60_000;
 
 export const UPGRADE_PHASE_LABELS: Record<string, string> = {
   preflight: '正在检查当前是否有正在进行的任务…',
@@ -243,7 +245,7 @@ export function evaluateUpgradePollTimeout(clock: UpgradePollClock): UpgradePoll
       reason: 'stalled',
       message:
         `升级进度已经 ${Math.round(UPGRADE_POLL_STALL_TIMEOUT_MS / 60_000)} 分钟没有任何变化：` +
-        '后台可能卡在依赖安装或编译上。请查看升级日志；确认卡死后先结束升级进程再重试。',
+        '后台可能仍在安装依赖或编译，**不要中断升级**。先看升级日志；若日志也确实没有新输出，再考虑重启服务。',
     };
   }
   return { giveUp: false };

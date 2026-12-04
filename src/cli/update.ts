@@ -161,6 +161,14 @@ function isProcessAlive(pid: number): boolean {
 }
 
 /**
+ * 超过这个年龄的 unfinished 报告不再算「上一次还在跑」。
+ *
+ * 报告可能因为断电 / 强杀留在 `finished:false`，而它记的 pid 已经被系统分配给无关进程——光靠
+ * `kill(pid,0)` 会把升级入口永久锁死（网页上也没有清除入口）。四十五分钟足够覆盖任何一次真升级。
+ */
+export const STALE_UPGRADE_REPORT_MS = 45 * 60_000;
+
+/**
  * Resolve the post-restart health probe window: `--probe-timeout` > `PI_BOT_UPGRADE_PROBE_TIMEOUT` > 300s.
  *
  * The env var is only consulted when the CLI did **not** give a value, and a malformed env var degrades to the
@@ -303,6 +311,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       previous.finished === false &&
       typeof previous.pid === 'number' &&
       previous.pid !== process.pid &&
+      now() - previous.startedAt <= STALE_UPGRADE_REPORT_MS &&
       isProcessAlive(previous.pid)
     ) {
       // 不调 `finish()`：那会把 `upgrade-status.json` 改成 finished:true，把正在跑的那次升级的进度盖掉。
@@ -556,9 +565,16 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       if (park.parked) parkedDirs[path.resolve(dir)] = park.parked;
       const ciRes = await command('npm', ['ci'], dir);
       if (ciRes.code !== 0) {
-        // npm ci 失败时树可能已经被删了一半：把挪走的那棵原样挪回，不联网、不重装，旧服务全程没被碰过。
+        // npm ci 失败时树可能已经被删了一半：把挪走的那棵原样挪回，不联网、不重装（旧服务没有重启，
+        // 它自己映射着的那几个文件从头到尾没被删过）。
         const restored = park.parked ? restoreParkedNodeModules(dir, stamp, park.parked) : undefined;
         if (restored?.ok) delete parkedDirs[path.resolve(dir)];
+        // 旧树挪不回来（rename 失败、目录被移走）：回滚不能只退代码——把这个目录记进依赖清单并让
+        // 回滚走 `npm ci` 兜底，否则会留下一棵没有依赖的 node_modules。
+        if (park.parked && !restored?.ok) {
+          report.dependencies.dirs.push(lock.startsWith('web/') ? 'web' : '');
+          report.dependencies.reinstalled = true;
+        }
         const failure = await rollback(`npm ci 失败 (${label}): ${ciRes.stderr || ciRes.stdout}`, {
           restoreDatabases: false,
           restart: false,

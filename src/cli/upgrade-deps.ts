@@ -76,7 +76,7 @@ export function listParkedDirs(dir: string): string[] {
     .reverse();
 }
 
-/** 最新的一棵挪出来的依赖目录（没有则 `undefined`）。回滚不依赖调用方记住 stamp。 */
+/** 最新的一棵挪出来的依赖目录（没有则 `undefined`）。只给诊断与测试用：回滚一律用调用方记录的路径。 */
 export function newestParkedNodeModules(dir: string): string | undefined {
   for (const container of listParkedDirs(dir)) {
     const candidate = path.join(container, 'node_modules');
@@ -116,32 +116,55 @@ export function parkNodeModules(dir: string, stamp: string): ParkResult {
 /**
  * 把挪走的那棵挪回 `dir/node_modules`。
  *
- * 新装的那棵先处理：直接删（没有进程占着它）；删不掉（杀毒软件 / 别的进程）就改名挪到
- * `.tmp-pibot-discarded-<stamp>/`，绝不挡住恢复。恢复成功后再由 `cleanupParkedNodeModules()` 收尾。
+ * `parked` 必填：只恢复调用方记录的「本次升级挪走的那一棵」。历史残留的 `.tmp-pibot-parked-*` 不是
+ * 这次升级前的树，拿它覆盖现役 node_modules 会换上一套与当前 lockfile 无关的依赖。
+ *
+ * 全程可逆：新装的那棵先改名到 `.tmp-pibot-discarded-<stamp>/`，再把旧树改名回来；旧树改名失败时
+ * 把新树改回原位，不会留下一个空的 `node_modules`。旧树就位后再 best-effort 删 discarded。
  */
-export function restoreParkedNodeModules(dir: string, stamp: string, parked?: string): RestoreResult {
-  const source = parked ?? newestParkedNodeModules(dir);
-  if (!source || !fs.existsSync(source)) {
-    return { ok: false, message: '没有找到挪出来的旧依赖目录，无法原样恢复' };
+export function restoreParkedNodeModules(dir: string, stamp: string, parked: string): RestoreResult {
+  const source = parked;
+  if (!fs.existsSync(source)) {
+    return { ok: false, message: `记录的旧依赖目录已不存在，无法原样恢复：${source}` };
   }
   const live = path.join(dir, 'node_modules');
+  const discarded = path.join(dir, `.tmp-pibot-discarded-${stamp}`);
+  let movedAside: string | undefined;
   if (fs.existsSync(live)) {
+    // 先把新树改名挪开（不删）：后面旧树改不回来时，它还能改回原位。
     try {
-      fs.rmSync(live, { recursive: true, force: true });
-    } catch {
-      const discarded = path.join(dir, `.tmp-pibot-discarded-${stamp}`);
-      try {
-        fs.mkdirSync(discarded, { recursive: true });
-        fs.renameSync(live, path.join(discarded, 'node_modules'));
-      } catch (error) {
-        return { ok: false, message: `新装的 node_modules 既删不掉也挪不开：${messageOf(error)}` };
-      }
+      fs.mkdirSync(discarded, { recursive: true });
+      movedAside = path.join(discarded, 'node_modules');
+      fs.renameSync(live, movedAside);
+    } catch (error) {
+      return { ok: false, message: `新装的 node_modules 既删不掉也挪不开，旧依赖未恢复：${messageOf(error)}` };
     }
   }
   try {
     fs.renameSync(source, live);
   } catch (error) {
+    // 旧树没挪回来：把刚挪开的新树改回原位，别留下一个空的 node_modules。
+    if (movedAside) {
+      try {
+        fs.renameSync(movedAside, live);
+      } catch (restoreError) {
+        return {
+          ok: false,
+          message:
+            `把旧依赖挪回失败（${messageOf(error)}），新依赖也改不回去（${messageOf(restoreError)}）：` +
+            `新树留在 ${discarded}，需要手工换回`,
+        };
+      }
+    }
     return { ok: false, message: `把旧依赖目录挪回 node_modules 失败：${messageOf(error)}` };
+  }
+  // 旧树已就位：挪开的新树 best-effort 删掉（删不掉由 `cleanupParkedNodeModules()` 收尾）。
+  if (movedAside) {
+    try {
+      fs.rmSync(path.dirname(movedAside), { recursive: true, force: true });
+    } catch {
+      // best effort
+    }
   }
   // 容器目录此时应该空了：删掉它（`rmdir` 只删空目录，里面还有东西就留着，交给 cleanup）。
   try {

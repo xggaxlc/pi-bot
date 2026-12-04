@@ -5424,10 +5424,11 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **决定**：
   1. **改名而不是删除**：`deps` 步骤前把整棵 `node_modules` 改名到同目录的 `.tmp-pibot-parked-<stamp>/node_modules`（实测：占用时 unlink 是 EPERM、rename 整个目录成功）。容器名以 `.tmp-` 开头，命中已有 `.gitignore` 的 `.tmp-*/`，不会被当成脏工作树。
   2. **只在 win32 启用**：POSIX 仍就地 `npm ci`（`RunUpgradeOptions.platform` 注入供测试跑 win32 分支）。`npm ci` 失败 → 立刻把旧树改名挪回，不联网、不重装；成功 → 旧树留到新实例探活通过后再删，删不掉（进程还占着）就记 `kept`，下一次升级开始时清理 6 小时以上的残留。
-  3. **回滚只恢复本次 park 的目录**：`runUpgrade` 记录本次 `dir → parked`，经 `ExecuteRollbackParams.parked` 交给 `executeUpgradeRollback`。历史残留的 `.tmp-pibot-parked-*` 不是「这次升级前的树」，拿它覆盖 `node_modules` 会换上一套与当前 lockfile 无关的依赖（已用临时脚本复现：lockfile 未变、typecheck 失败的回滚会把残留旧树换回原位）。
+  3. **回滚只恢复本次 park 的目录**：`runUpgrade` 记录本次 `dir → parked`，经 `ExecuteRollbackParams.parked` 交给 `executeUpgradeRollback`；`restoreParkedNodeModules` 的第三个参数必填，不再回落到「最新残留」。历史残留的 `.tmp-pibot-parked-*` 不是「这次升级前的树」，拿它覆盖 `node_modules` 会换上一套与当前 lockfile 无关的依赖（已用临时脚本复现：lockfile 未变、typecheck 失败的回滚会把残留旧树换回原位）。恢复过程可逆：新树先改名到 `.tmp-pibot-discarded-<stamp>/`（不删），旧树改名失败时把新树改回原位——不会出现「两棵树都没了，只剩空目录」。旧树挪不回来时，该目录被记进 `dependencies.dirs` 并让回滚走 `npm ci` 兜底。
   4. **重启前失败不再停服务**：`deps` / `typecheck` / `build` 失败时旧服务一直在跑旧代码，回滚只退代码与依赖（`restoreDatabases: false`、`restart: false`），不制造无人应答窗口。`build` 跑过之后失败则 `rebuildWeb: true`，用旧代码重新生成 `public/`。
-  5. **并发升级拦截**：`upgrade-status.json` 增 `pid`；detach 请求发现「上一次 `finished:false` 且 pid 还活着」就拒绝启动第二个升级，死 pid 放行。
-  6. **前端不再用 120 秒硬超时**：改为三个窗口——报告进度指纹 5 分钟不变（stalled）、连续读不到报告 12 分钟（offline）、总时长 30 分钟（max）；指纹 = `current` + `steps.length` + `finished`。
+  5. **并发升级拦截**：`upgrade-status.json` 增 `pid`；detach 请求发现「上一次 `finished:false` 且 pid 还活着」就拒绝启动第二个升级，死 pid 放行。拒绝时**不写盘**（不调 `finish()`），否则会把正在跑的那次升级的进度改成 `finished`。报告超过 45 分钟（`STALE_UPGRADE_REPORT_MS`）一律按「上一次已死」放行——断电残留的 pid 可能被系统复用，光看 `kill(pid,0)` 会把升级入口永久锁死。
+  6. **前端不再用 120 秒硬超时**：改为三个窗口——报告进度指纹 10 分钟不变（stalled）、连续读不到报告 15 分钟（offline，覆盖「重启 + 探活 300s + 回滚里 build:web + 再探活 300s」）、总时长 40 分钟（max）；指纹 = `current` + `steps.length` + `finished`。stalled 的提示只叫用户看日志、不要中断，**不**引导结束进程——`npm ci` 本身就能超过十分钟，照做正好落进「park 之后被杀」的 node_modules 缺失现场。
 - **不做**：不为断电 / 强杀提供自动恢复（手工步骤见 `docs/ops/win-upgrade-win32.md` §8）；不改变 Linux / macOS 的安装方式；不把 `.tmp-pibot-parked-*` 当缓存复用。
-- **验证**：`test/upgrade-deps.test.ts` 9 条（挪走 / 撞车不破坏已有树 / 挪回 / 清理重试 / kept / stamp）、`test/upgrade-poll-timeout.test.ts` 6 条（三个窗口与进度指纹）、`test/upgrade-guard.test.ts` f-①~f-⑤ 5 条（win32 `npm ci` 失败、typecheck 失败、成功清理、非 Windows 不挪、并发 pid）；Windows 真机 46 条单测全绿；Linux 侧 `typecheck`、`check:web`、`lint` 与三个测试文件 47 条全绿。
+- **验证**：`test/upgrade-deps.test.ts` 10 条（挪走 / 撞车不破坏已有树 / 挪回 / 旧树改名失败时新树改回原位 / 记录的目录不存在 / 清理重试 / kept / stamp）、`test/upgrade-poll-timeout.test.ts` 6 条（三个窗口与进度指纹）、`test/upgrade-guard.test.ts` f-①~f-⑤ 5 条（win32 `npm ci` 失败、typecheck 失败、成功清理、非 Windows 不挪、并发 pid + 拒绝不覆盖在跑报告 + 超龄残留放行）；Windows 真机 46 条单测全绿；Linux 侧 `typecheck`、`check:web`、`lint` 与三个测试文件 48 条全绿。
+- **残余风险（不阻塞）**：POSIX 就地 `npm ci` 中途失败仍会留半棵树且不重装（原有行为，本决策未改）；park 之后、`npm ci` 结束前被强杀仍需手工改名恢复（§8）；并发检查是 TOCTOU（两个请求同时到达仍可能都通过）；`restart: false` 的回滚只保证「没重启」，不证明旧进程在依赖目录被挪开的窗口里没有懒加载失败。
 - **回滚**：revert 对应提交；无数据库 schema 变更。残留的 `.tmp-pibot-parked-*` 可直接删除（`node_modules` 已在原位时它们只是旧副本）。

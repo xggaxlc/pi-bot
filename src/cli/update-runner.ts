@@ -393,7 +393,10 @@ export async function executeUpgradeRollback(params: ExecuteRollbackParams): Pro
   if (params.restart === false) {
     // The service was never stopped, so there is nothing to start and nothing to probe: the process in memory
     // is still the version that was running before this upgrade attempt.
-    notes.push('服务全程没有被停过：运行中的进程仍是升级前的版本，磁盘上的代码与依赖已退回，无需重启');
+    notes.push(
+      '没有重启服务：磁盘上的代码与依赖已退回，运行中的进程仍是升级前的版本。' +
+        '（依赖目录在安装窗口内被挪开过，进程若在那段时间懒加载新模块会缺文件——需要重启一次确认）',
+    );
   } else {
     const restartRes = await restartService({ dataDir });
     if (!restartRes.ok) problems.push(`回滚后重启失败: ${restartRes.message}`);
@@ -422,7 +425,7 @@ export async function executeUpgradeRollback(params: ExecuteRollbackParams): Pro
           '；';
     const serviceStep =
       params.restart === false
-        ? '③ 确认服务仍在运行（本次回滚没有停过服务）。'
+        ? '③ 确认服务仍在运行（本次回滚没有重启它，但依赖目录在安装窗口内被挪开过）。'
         : '③ 重启服务并确认 /health 恢复。';
     result.message =
       `自动回滚未完全成功，需要手动处理：${problems.join('；')}。\n` +

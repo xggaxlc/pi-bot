@@ -100,13 +100,40 @@ test('挪回: 新装的那棵被清掉，旧的那棵原样回到 node_modules�
   assert.equal(newestParkedNodeModules(dir), undefined);
 });
 
-test('挪回: 没有任何挪出来的目录时如实报失败', () => {
+test('挪回: 记录的目录不存在时如实报失败，现役依赖不能被动到', () => {
   const dir = tempDir();
   seed(dir, '现有依赖');
-  const restored = restoreParkedNodeModules(dir, 'stamp-1');
+  const restored = restoreParkedNodeModules(dir, 'stamp-1', path.join(dir, '.tmp-pibot-parked-gone', 'node_modules'));
   assert.equal(restored.ok, false);
-  assert.match(restored.message, /没有找到挪出来的旧依赖目录/);
+  assert.match(restored.message, /记录的旧依赖目录已不存在/);
   assert.equal(markerOf(dir), '现有依赖', '现有依赖不能被动到');
+});
+
+test('挪回: 旧树改名失败时把新树改回原位，不留一个空 node_modules', () => {
+  const dir = tempDir();
+  seed(dir, '旧依赖');
+  const parked = parkNodeModules(dir, 'stamp-1');
+  assert.ok(parked.parked, `应该挪成功: ${parked.note}`);
+  seed(dir, '新依赖');
+
+  const realRenameSync = fs.renameSync;
+  let calls = 0;
+  // 第 1 次是「新树 → discarded」，第 2 次是「旧树 → live」：让后者失败，看新树能不能改回来。
+  (fs as { renameSync: typeof fs.renameSync }).renameSync = ((...args: Parameters<typeof fs.renameSync>) => {
+    calls += 1;
+    if (calls === 2) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    return realRenameSync(...args);
+  }) as typeof fs.renameSync;
+
+  try {
+    const restored = restoreParkedNodeModules(dir, 'stamp-2', parked.parked!);
+    assert.equal(restored.ok, false);
+    assert.match(restored.message, /把旧依赖目录挪回 node_modules 失败/);
+    assert.equal(markerOf(dir), '新依赖', '新树必须被改回原位，不能留下空目录');
+    assert.equal(fs.existsSync(parked.parked!), true, '旧树还在原地，没有丢');
+  } finally {
+    (fs as { renameSync: typeof fs.renameSync }).renameSync = realRenameSync;
+  }
 });
 
 test('清理: 默认全删；带 minAgeMs 时只删足够老的（别误删另一次正在进行的升级）', async () => {

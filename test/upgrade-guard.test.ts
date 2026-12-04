@@ -1475,7 +1475,7 @@ test('f-④ 非 Windows: 不挪依赖目录（Linux / macOS 就地 npm ci 的行
 });
 
 test('f-⑤ 上一次升级还在跑时拒绝再启动一个（活着的 pid 拦下，死了的 pid 放行）', async () => {
-  const { writeUpgradeReport } = await import('../src/cli/upgrade-guard.js');
+  const { readUpgradeReport, writeUpgradeReport } = await import('../src/cli/upgrade-guard.js');
   const dataDir = await makeDataDir({ withoutBotDb: true, withoutRuntimeDb: true });
   const targetDir = makePlainDir();
   const unfinished = (pid: number): UpgradeReport => ({
@@ -1491,9 +1491,13 @@ test('f-⑤ 上一次升级还在跑时拒绝再启动一个（活着的 pid 拦
   const alive = child_process.spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20_000)'], { stdio: 'ignore' });
   try {
     writeUpgradeReport(dataDir, unfinished(alive.pid ?? 0));
-    const refused = await runUpgrade({ targetDir, dataDir, detach: true, skipPreflight: true, writeStatus: false });
+    // `writeStatus: true`：拒绝时**不能**把盘上的报告改成 finished——否则正在跑的那次升级的进度会被盖掉。
+    const refused = await runUpgrade({ targetDir, dataDir, detach: true, skipPreflight: true, writeStatus: true });
     assert.equal(refused.ok, false);
     assert.match(refused.message, /上一次升级还在进行中/);
+    const onDisk = readUpgradeReport(dataDir);
+    assert.equal(onDisk?.finished, false, '拒绝不能把正在跑的那次报告改成 finished');
+    assert.equal(onDisk?.pid, alive.pid, '盘上的 pid 必须还是正在跑的那次');
   } finally {
     alive.kill();
   }
@@ -1504,4 +1508,16 @@ test('f-⑤ 上一次升级还在跑时拒绝再启动一个（活着的 pid 拦
   const allowed = await runUpgrade({ targetDir, dataDir, detach: true, skipPreflight: true, writeStatus: false });
   assert.equal(allowed.ok, true, allowed.message);
   assert.doesNotMatch(allowed.message, /上一次升级还在进行中/);
+
+  // ③ 残留的旧报告：pid 已经被系统分配给无关进程时，`kill(pid,0)` 会一直为真。超过 45 分钟按
+  // 「上一次已经死了」放行，否则网页上的升级入口会被永久锁死（界面上没有清除入口）。
+  const stale = child_process.spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20_000)'], { stdio: 'ignore' });
+  try {
+    writeUpgradeReport(dataDir, { ...unfinished(stale.pid ?? 0), startedAt: Date.now() - 2 * 60 * 60 * 1000 });
+    const staleAllowed = await runUpgrade({ targetDir, dataDir, detach: true, skipPreflight: true, writeStatus: false });
+    assert.equal(staleAllowed.ok, true, staleAllowed.message);
+    assert.doesNotMatch(staleAllowed.message, /上一次升级还在进行中/);
+  } finally {
+    stale.kill();
+  }
 });
