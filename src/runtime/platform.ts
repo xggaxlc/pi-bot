@@ -192,6 +192,9 @@ export class Platform {
     this.db = new BotDbImpl();
     this.memoryDb = new MemoryDb();
     this.memory = new MemoryStore(this.memoryDb, null, (bot) => resolveMemoryConfig(bot).limits);
+    // 记忆只有一个写路径（`MemoryStore`），所以事件也只有一个发布点：谁写到盘上，谁就在这里被看见。
+    // 前端据此重取用量（工作台「记忆与能力」卡片），不需要关掉侧栏再打开，也不需要轮询。
+    this.memory.setWriteListener((notice) => this.events.publish({ type: 'memory', data: notice }));
     this.extensionHost = new ExtensionHostService({
       builtinExtensionsDir: builtinExtensionsDir(),
       events: this.events,

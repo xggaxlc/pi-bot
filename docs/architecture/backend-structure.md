@@ -118,6 +118,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | `notice` | 运行时错误提示 | `{ level, message }` |
 | `global` | 别处改了 app 级数据（`bots` / `groups` / `settings`），客户端只需重拉 bootstrap | `{ what, revision }` |
 | `activity` | **侧栏未读可能变了**（R-07 段 1 / D198） | 见下 |
+| `memory` | 记忆落盘成功：L1 条目 add/replace/remove/整篇保存、主题文件增删、撤销（被拒绝的写不发） | `{ scope: 'user' }` 或 `{ scope: 'bot', botId }` |
 
 ### `activity`（R-07 / D198）
 

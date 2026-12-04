@@ -1,4 +1,5 @@
 import { actions } from '../store/state';
+import { reduceMemoryRev } from '../store/reducers';
 import type { SettingsTab } from '../store/route';
 import type { TranscriptState } from '../lib/transcriptLoad';
 import { extStateCacheKey } from '../lib/extExpr';
@@ -62,6 +63,16 @@ export const setTemplates = (next: BotTemplateSummary[]) =>
   actions.session((session) => ({ ...session, templates: next }));
 
 const MAX_EXT_STATE_KEYS = 200;
+
+/**
+ * 收到一条 `memory` 事件：把对应 Bot（或共享记忆的全局键）的版本号 +1。
+ * 只有面板自己在看时才发请求 —— 这里只记账，不取数。
+ */
+export const noteMemoryWrite = (payload: unknown) =>
+  actions.session((session) => {
+    const next = reduceMemoryRev(session.memoryRev, payload);
+    return next === session.memoryRev ? session : { ...session, memoryRev: next };
+  });
 
 export const bumpSseReconnectSeq = () =>
   actions.session((session) => ({ ...session, sseReconnectSeq: session.sseReconnectSeq + 1 }));
