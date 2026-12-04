@@ -162,7 +162,7 @@ export const InspectorSection: React.FC<InspectorSectionProps> = ({
           aria-hidden={!visible || undefined}
         >
           <div className="pibot-collapse-inner">
-            <div className="px-3.5 pb-3 pt-0.5">
+            <div className="px-3.5 py-2.5">
               {children}
             </div>
           </div>

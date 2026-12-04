@@ -272,7 +272,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
       <div
         key={task.id}
         onClick={() => onSelectTask(task)}
-        className={`group p-2.5 rounded-[var(--radius-md)] border transition-colors cursor-pointer space-y-1.5 ${
+        className={`group p-2 rounded-[var(--radius-sm)] border transition-colors cursor-pointer space-y-1.5 ${
           isArchive
             ? 'bg-transparent border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
             : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]'
@@ -366,7 +366,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
       collapsedSummary={collapsedSummaryNode}
       badge={
         activeCount > 0 ? (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0">
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
             <span>{activeCount} 进行中</span>
           </span>
@@ -410,8 +410,8 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
             {activeTasks.map((task) => renderSubagentCard(task, false))}
           </div>
         ) : !(loadError && runs.length === 0) ? (
-          <div className="py-2 px-2.5 flex items-center gap-2 rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-dashed border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)]">
-            <Sparkles className="w-3.5 h-3.5 text-[var(--text-muted)] opacity-60 shrink-0" />
+          <div className="py-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+            <Sparkles className="w-3 h-3 text-[var(--text-muted)] opacity-60 shrink-0" />
             <span className="truncate">当前没有进行中的后台分身</span>
           </div>
         ) : null}

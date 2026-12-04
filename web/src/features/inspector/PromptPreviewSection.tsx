@@ -82,7 +82,7 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
       {systemPrompt ? (
         <details
           data-ui="system-prompt-preview"
-          className="group rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden"
+          className="group rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden"
         >
           <summary className="flex items-center justify-between gap-2 px-2 py-1.5 text-[11px] cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden hover:bg-[var(--bg-hover)] transition-colors">
             <span className="flex items-center gap-1.5 text-[var(--text-secondary)] font-medium shrink-0">
@@ -140,7 +140,7 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
       ) : text ? (
         <details
           data-ui="turn-prompt-preview"
-          className="group rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden"
+          className="group rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden"
         >
           <summary className="flex items-center justify-between gap-2 px-2 py-1.5 text-[11px] cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden hover:bg-[var(--bg-hover)] transition-colors">
             <span className="flex items-center gap-1.5 text-[var(--text-secondary)] font-medium shrink-0">
@@ -191,13 +191,13 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
           {loading ? (
             <div className="text-[10.5px] text-[var(--text-muted)] px-0.5">读取中…</div>
           ) : preview?.empty === 'unavailable' ? (
-            <div className="p-2 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-[var(--radius-md)] text-[10.5px] text-[var(--text-muted)]">
+            <p className="py-0.5 text-[11px] text-[var(--text-muted)]">
               读不到这一轮的提示词（会话不可读）。
-            </div>
+            </p>
           ) : (
-            <div className="p-2 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-[var(--radius-md)] text-[10.5px] text-[var(--text-muted)]">
+            <p className="py-0.5 text-[11px] text-[var(--text-muted)]">
               这个会话还没有跑过任何一轮。
-            </div>
+            </p>
           )}
         </div>
       )}

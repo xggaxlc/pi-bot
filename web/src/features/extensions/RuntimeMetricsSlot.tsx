@@ -45,7 +45,7 @@ export const RuntimeMetricsSlot: React.FC<RuntimeMetricsSlotProps> = ({ cards })
               data-ext-id={card.extId}
               data-span-full={card.spanFullOnTwoCol ? 'true' : undefined}
               title={card.label}
-              className="runtime-metric-card rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-1.5 py-1.5 space-y-0.5 min-w-0"
+              className="runtime-metric-card rounded-[var(--radius-sm)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-1.5 py-1.5 space-y-0.5 min-w-0"
             >
               <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)] min-w-0">
                 <span className="inline-flex items-center gap-1 min-w-0">
