@@ -79,6 +79,7 @@ test/handoff-queue-ui.test.ts
 test/handoff-topic-identity.test.ts
 test/health-probe-busy.test.ts
 test/immediate-work-receipt.test.ts
+test/init-window-board-catchup.test.ts
 test/interrupt-handoff.test.ts
 test/legacy-task-kinds.test.ts
 test/legacy-task-threads.test.ts

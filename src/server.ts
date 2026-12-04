@@ -491,9 +491,15 @@ app.get('/api/events', async (c) => {
           // `followup` / `memory` are like that: the client updates that piece of state from the frame alone
           // (`memory` → the workbench "记忆与能力" card's usage, #646), so a frame lost in the init window leaves
           // the UI stuck on a stale value until the next unrelated refresh.
-          // Everything else (`task` / `subagent` / `approval` / …) has its own catch-up path (loadTasksAndApprovals
-          // on connect / mount, transcript catch-up on `connected`); buffering those too would only reorder them
-          // against those refetches without fixing anything.
+          // Everything else (`task` / `subagent` / `approval` / …) is reconciled in bulk instead:
+          // `loadTasksAndApprovals()` + `refreshActiveSubagents()` + `refreshActiveCollaborations()` run on
+          // **every** `connected` (`useAppEvents.ts`), and transcript catch-up runs there too. Buffering those
+          // frames as well would only reorder them against those refetches without adding coverage.
+          //
+          // #649: that bulk reconcile used to be skipped on the **first** `connected` (non-reconnect), which
+          // relied on the mount-time `useAppBootstrap` fetch instead — and that fetch always finishes *before*
+          // this window closes, so approvals / work orders created meanwhile were dropped on both paths. The
+          // first connect now reconciles too; keep it that way before shrinking this buffer rule.
           if (
             event.type === 'ext_card' ||
             event.type === 'ext_state' ||
