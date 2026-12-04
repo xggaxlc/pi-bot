@@ -20,6 +20,7 @@ import {
   type MemoryResult,
   type MemoryScope,
   type MemoryView,
+  type MemoryWriteNotice,
 } from '../contracts/memory.js';
 
 export {
@@ -35,6 +36,7 @@ export {
   type MemoryResult,
   type MemoryScope,
   type MemoryView,
+  type MemoryWriteNotice,
 };
 
 /**
@@ -96,12 +98,24 @@ export class MemoryStore {
     private resolveLimits: (bot: BotConfig) => MemoryLimits = () => MEMORY_LIMITS,
   ) {}
 
+  /** Injected by `Platform`; absent in bare `new MemoryStore(db)` constructions (tests, reindex tools). */
+  private writeListener: ((notice: MemoryWriteNotice) => void) | null = null;
+
   setProvider(provider: MemoryProvider | null): void {
     this.providerImpl = provider;
   }
 
   setLimitResolver(resolveLimits: (bot: BotConfig) => MemoryLimits): void {
     this.resolveLimits = resolveLimits;
+  }
+
+  /**
+   * 一次**成功**写入之后回调一次（注入方是 `Platform`，它把回调变成 SSE 上的 `memory` 事件）。
+   * 失败 / 超上限 / 重复 add 都不回调 —— 那些写入没有落盘，读侧重取也只会拿到同一份。
+   * 未注入时是 no-op（`new MemoryStore(db)` 的裸用法不受影响），回调里抛错也不会让写入失败。
+   */
+  setWriteListener(listener: ((notice: MemoryWriteNotice) => void) | null): void {
+    this.writeListener = listener;
   }
 
   limitsFor(bot: BotConfig): MemoryLimits {
@@ -307,6 +321,23 @@ export class MemoryStore {
     // M-d: the journal line rides on a *successful* L1 write — never on a rejected one, never a second time for an
     // "already exists" add (that path returns before `persist`). A failed append logs and changes nothing here.
     if (note) appendJournalLine({ botId: bot.id, text: note, src: actor.source });
+    this.notifyWrite(scope, scope === 'bot' ? bot.id : undefined);
+  }
+
+  /**
+   * Tell whoever listens (SSE) that this scope's memory moved. Never lets a listener break the write itself.
+   * `botId` is only passed for `bot` scope: shared memory (`owner === 'global'`) concerns every connection.
+   */
+  private notifyWrite(scope: MemoryScope, botId?: string): void {
+    const listener = this.writeListener;
+    if (!listener) return;
+    const notice: MemoryWriteNotice = scope === 'user' ? { scope } : { scope, botId: botId ?? '' };
+    if (notice.scope === 'bot' && !notice.botId) return;
+    try {
+      listener(notice);
+    } catch {
+      /* a broken listener must not turn a successful write into a failed one */
+    }
   }
 
   history(scope: MemoryScope, bot: BotConfig, limit = 30): MemoryEvent[] {
@@ -345,6 +376,7 @@ export class MemoryStore {
         conversationId: actor.conversationId ?? null,
       });
       this.syncTopicIndexByOwner(event.scope, event.owner);
+      this.notifyWrite(event.scope, event.scope === 'bot' ? event.owner : undefined);
       return { ok: true, message: `已撤销变更 #${eventId}` };
     }
 
@@ -363,6 +395,7 @@ export class MemoryStore {
       conversationId: actor.conversationId ?? null,
     });
     this.syncTopicIndexByOwner(event.scope, event.owner);
+    this.notifyWrite(event.scope, event.scope === 'bot' ? event.owner : undefined);
     return { ok: true, message: `已撤销变更 #${eventId}` };
   }
 
@@ -429,6 +462,7 @@ export class MemoryStore {
       conversationId: actor.conversationId ?? null,
     });
     this.syncTopicIndexByOwner(scope, owner);
+    this.notifyWrite(scope, scope === 'bot' ? bot.id : undefined);
     return { ok: true, message: `已写入 ${target}（${text.length} 字符）` };
   }
 
@@ -451,6 +485,7 @@ export class MemoryStore {
       conversationId: actor.conversationId ?? null,
     });
     this.syncTopicIndexByOwner(scope, owner);
+    this.notifyWrite(scope, scope === 'bot' ? bot.id : undefined);
     return { ok: true, message: `已删除 ${target}` };
   }
 

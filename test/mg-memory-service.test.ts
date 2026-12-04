@@ -119,12 +119,16 @@ const PLATFORM_PUBLIC = [
   'updateTaskProgress', 'updateTodos', 'uploadsUsage', 'whoIs',
 ];
 
-/** `MemoryStore` 一个字没动（规格 §3）：清单是搬移前的。 */
+/**
+ * `MemoryStore` 的业务方法一个没动（规格 §3）。唯一新增的是 `setWriteListener`：记忆落盘之后要能让
+ * SSE 推一条 `memory` 事件（工作台记忆卡片据此自动刷新），而 store 是唯一写路径、又不该知道 EventBus，
+ * 所以由 `Platform` 注入一个回调（`test/memory-events.test.ts` 钉的就是这条链）。
+ */
 const MEMORY_STORE_PUBLIC = [
   'apply', 'deleteTopic', 'entriesRaw', 'fileFor',
   'history', 'limitsFor', 'listTopicFiles', 'ownerFor',
   'read', 'readTopic', 'reindex', 'replaceAll',
-  'setLimitResolver', 'setProvider', 'snapshot', 'undo',
+  'setLimitResolver', 'setProvider', 'setWriteListener', 'snapshot', 'undo',
   'writeTopic',
 ];
 

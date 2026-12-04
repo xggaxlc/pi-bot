@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { ApprovalRequest } from '../db.js';
 import type { ExtensionCardEventPayload, ExtensionStateEventPayload } from '../contracts/extensions.js';
 import type { FollowUpEventPayload } from '../contracts/followup.js';
+import type { MemoryWriteNotice } from '../contracts/memory.js';
 import type { SecretRequestStatus } from '../contracts/secrets.js';
 import type {
   BoardTask,
@@ -92,7 +93,14 @@ export type PlatformEvent =
   /** Feature extension interactive card projection update pushed to clients. */
   | { type: 'ext_card'; data: ExtensionCardEventPayload }
   /** Pending follow-up timers changed for a conversation (set, cancelled, fired, or failed). */
-  | { type: 'followup'; data: FollowUpEventPayload };
+  | { type: 'followup'; data: FollowUpEventPayload }
+  /**
+   * 记忆落盘成功（L1 条目 add/replace/remove/edit、主题文件增删、撤销各发一次；被拒绝的写不发）。
+   *
+   * `bot` scope 带 `botId`（声明了 `?botId=` 的连接会按它过滤），`user` scope 不带 —— 共享记忆影响所有 Bot，
+   * 不带 `botId` 的事件不会被 `server.ts` 的过滤规则丢掉。
+   */
+  | { type: 'memory'; data: MemoryWriteNotice };
 
 /** Fan-out for SSE. Nothing here is durable: the transcript is, events are just the fast path. */
 export class EventBus {

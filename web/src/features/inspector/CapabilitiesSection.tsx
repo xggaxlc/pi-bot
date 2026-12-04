@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, BookOpen, Brain, ChevronRight, FolderGit2, Sparkles } from 'lucide-react';
 import type { BotConfig, SkillCatalog, SkillEntry } from '../../types';
 import { api } from '../../lib/api';
@@ -7,6 +7,8 @@ import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
 import { SKILL_INDEX_NAME_ONLY_ABOVE } from '../settings/SkillRow';
 import type { SkillsFilter } from '../dialogs/BotSkillsModal';
+import { memoryRevFor } from '../../store/reducers';
+import { useSlice } from '../../store/useStore';
 import { InspectorSection } from './InspectorSection';
 
 // 拆包（W-b）：记忆弹窗 1034 行，是 `web/src` 里最大的文件，只在用户点开时才下载。
@@ -16,6 +18,12 @@ const MemoryManagerModal = lazy(() =>
 const BotSkillsModal = lazy(() =>
   import('../dialogs/BotSkillsModal').then((m) => ({ default: m.BotSkillsModal })),
 );
+
+/**
+ * 记忆写入事件 → 重取的合并窗口。整理记忆（`memory.distill`）一次会连续写好几次（写主题文件、删旧条目、
+ * 加摘要），一条事件一个请求就是拿一串注定过期的中间态；200ms 足够把一波合并成一次。
+ */
+export const MEMORY_REFRESH_DEBOUNCE_MS = 200;
 
 interface CapabilitiesSectionProps {
   activeBot?: BotConfig | null;
@@ -109,7 +117,30 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
     };
   }, [conversationId]);
 
-  useEffect(() => reloadMemory(), [reloadMemory, activeBot?.id]);
+  // 记忆被写入（模型用 `memory` 工具 / 整理记忆 / 弹窗保存 / 撤销）时，`session.memoryRev` 里的标量自增
+  const memoryRev = useSlice((state) => memoryRevFor(state.session.memoryRev, activeBot?.id));
+  const identity = `${activeBot?.id ?? ''}|${conversationId ?? ''}`;
+  const lastIdentityRef = useRef(identity);
+  const handledRevRef = useRef(memoryRev);
+
+  useEffect(() => {
+    // 挂载 / 换 Bot / 换会话：立刻取一次（`memoryRev` 只是顺手记下已处理到哪一版）
+    if (lastIdentityRef.current !== identity || handledRevRef.current === memoryRev) {
+      lastIdentityRef.current = identity;
+      handledRevRef.current = memoryRev;
+      return reloadMemory();
+    }
+    // 事件驱动：合并同一波写入，卸载时定时器与在途请求一起撤掉（面板关着就不会请求）
+    handledRevRef.current = memoryRev;
+    let cleanup: (() => void) | undefined;
+    const timer = setTimeout(() => {
+      cleanup = reloadMemory();
+    }, MEMORY_REFRESH_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      cleanup?.();
+    };
+  }, [identity, memoryRev, reloadMemory]);
 
   if (!activeBot) return null;
 
@@ -305,6 +336,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
               activeBot={activeBot}
               conversationId={conversationId ?? null}
               onChanged={() => {
+                // 弹窗自己写完一条：立刻取，不等事件合并窗口（事件也会到，但那是同一次写入）
                 reloadMemory();
               }}
             />

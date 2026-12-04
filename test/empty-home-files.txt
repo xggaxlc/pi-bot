@@ -91,6 +91,7 @@ test/memory-capacity.test.ts
 test/memory-closing-audit.test.ts
 test/memory-distill.test.ts
 test/memory-entry-meta.test.ts
+test/memory-events.test.ts
 test/memory-journal-route.test.ts
 test/memory-journal-timezone.test.ts
 test/memory-journal.test.ts
