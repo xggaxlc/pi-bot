@@ -83,7 +83,7 @@ export const CustomEndpointSection: React.FC<CustomEndpointSectionProps> = ({
           disabled={!isCreate}
           onChange={(e) => onIdChange(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''))}
           placeholder="例如：my-vllm、ollama"
-          className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-[var(--border-strong)] disabled:bg-[var(--bg-surface-2)] disabled:text-[var(--text-muted)] font-mono"
+          className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-[var(--border-strong)] disabled:bg-[var(--bg-surface-2)] disabled:text-[var(--text-muted)] font-mono"
         />
         <p className="text-[10px] text-[var(--text-muted)] mt-0.5">小写字母、数字、下划线及连字符</p>
       </div>
@@ -101,7 +101,7 @@ export const CustomEndpointSection: React.FC<CustomEndpointSectionProps> = ({
           value={name}
           onChange={(e) => onNameChange(e.target.value)}
           placeholder="例如：本地 Ollama 服务"
-          className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)]"
+          className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)]"
         />
         <p className="text-[10px] text-[var(--text-muted)] mt-0.5">在界面展示的厂商别名</p>
       </div>
@@ -118,7 +118,7 @@ export const CustomEndpointSection: React.FC<CustomEndpointSectionProps> = ({
             name="provider-api-protocol"
             value={apiProtocol}
             onChange={(e) => onApiProtocolChange(e.target.value)}
-            className="w-full h-8 appearance-none px-2.5 py-1.5 pr-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
+            className="w-full h-8 appearance-none px-2.5 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
           >
             {COMMON_APIS.map((item) => (
               <option key={item.value} value={item.value}>
@@ -143,7 +143,7 @@ export const CustomEndpointSection: React.FC<CustomEndpointSectionProps> = ({
           value={baseUrl}
           onChange={(e) => onBaseUrlChange(e.target.value)}
           placeholder="例如：http://localhost:11434/v1"
-          className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-[var(--border-strong)] font-mono"
+          className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-[var(--border-strong)] font-mono"
         />
       </div>
     </div>

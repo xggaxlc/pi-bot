@@ -286,7 +286,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({
         tabIndex={-1}
         data-decision-surface=""
         onKeyDown={handleKeyDown}
-        className="w-full max-w-xl min-w-0 overflow-hidden rounded-lg border border-amber-500/35 dark:border-amber-400/30 bg-[var(--bg-elevated)] shadow-md ring-1 ring-amber-500/10 transition-shadow focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 data-[located=true]:ring-2 data-[located=true]:ring-amber-500/60"
+        className="w-full max-w-xl min-w-0 overflow-hidden rounded-[var(--radius-lg)] border border-amber-500/35 dark:border-amber-400/30 bg-[var(--bg-elevated)] shadow-md ring-1 ring-amber-500/10 transition-shadow focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 data-[located=true]:ring-2 data-[located=true]:ring-amber-500/60"
       >
         <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-amber-500/20 dark:border-amber-400/15 bg-amber-500/[0.09] dark:bg-amber-400/[0.08]">
           <div className="flex items-center gap-2 min-w-0">

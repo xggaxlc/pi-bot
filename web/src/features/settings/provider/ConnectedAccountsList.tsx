@@ -49,7 +49,7 @@ export function ConnectedProviderAccountsList({
       {direct?.connected && (
         <div
           aria-label="ChatGPT 订阅"
-          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 shadow-[var(--shadow-xs)] space-y-2.5"
+          className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 shadow-[var(--shadow-xs)] space-y-2.5"
         >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="min-w-0 space-y-1">
@@ -159,7 +159,7 @@ export function ConnectedProviderAccountsList({
         return (
           <div
             key={provider.providerId}
-            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 shadow-[var(--shadow-xs)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+            className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 shadow-[var(--shadow-xs)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
           >
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
@@ -216,7 +216,7 @@ export function ConnectedProviderAccountsList({
 
       {/* Legacy extra API key credentials stored in auth.json */}
       {extraKeys.length > 0 && (
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <span className="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
             <KeyRound className="w-3 h-3" />
             <span>实例 auth.json 中的其他凭据：</span>
@@ -225,7 +225,7 @@ export function ConnectedProviderAccountsList({
             {extraKeys.map((provider) => (
               <span
                 key={provider.providerId}
-                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]"
+                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[var(--radius-sm)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]"
               >
                 <span className="font-mono text-[var(--text-primary)]">{provider.providerId}</span>
                 <button

@@ -10,10 +10,10 @@ import {
 import type { AuthEvent, AuthStep, ProviderAuthMethod } from '../../../lib/providerAuth';
 
 export const providerActionBtn =
-  'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap';
+  'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap';
 
 export const providerPrimaryBtn =
-  'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap';
+  'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap';
 
 /** Kept separate so each server-issued step remounts and clears all previous answers. */
 export function ProviderAuthPrompt({
@@ -75,7 +75,7 @@ export function ProviderAuthPrompt({
           toggleLabel="输入内容"
           wrapperClassName="relative flex-1 flex items-center min-w-0"
           toggleClassName="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-          className="w-full h-8 rounded-lg pl-2.5 pr-8 border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+          className="w-full h-8 rounded-[var(--radius-md)] pl-2.5 pr-8 border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
         />
         <button type="submit" className={providerPrimaryBtn} disabled={disabled || !value}>
           提交
@@ -98,7 +98,7 @@ export function ProviderAuthEvent({ event }: { event: AuthEvent }) {
             target="_blank"
             rel="noopener noreferrer"
             referrerPolicy="no-referrer"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity"
           >
             <span>打开官方授权页面</span>
             <ExternalLink className="w-3.5 h-3.5" />
@@ -125,7 +125,7 @@ export function ProviderAuthEvent({ event }: { event: AuthEvent }) {
       }
     };
     return (
-      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-2">
+      <div className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span className="text-[11px] text-[var(--text-muted)]">用户验证码：</span>
@@ -192,7 +192,7 @@ export function SubscriptionAuthGrid({
         className="grid grid-cols-1 sm:grid-cols-2 gap-2"
       >
         {directAvailable && (
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 flex items-center justify-between gap-2 min-w-0">
+          <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 flex items-center justify-between gap-2 min-w-0">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="font-semibold text-xs text-[var(--text-primary)] truncate">
@@ -229,7 +229,7 @@ export function SubscriptionAuthGrid({
           return (
             <div
               key={provider.providerId}
-              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 flex items-center justify-between gap-2 min-w-0"
+              className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 flex items-center justify-between gap-2 min-w-0"
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 flex-wrap">
@@ -290,13 +290,13 @@ export function SubscriptionAuthGrid({
       </div>
 
       {extraKeys.length > 0 && (
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <span className="text-[var(--text-muted)]">其他实例授权凭据：</span>
           <div className="flex flex-wrap items-center gap-2">
             {extraKeys.map((provider) => (
               <span
                 key={provider.providerId}
-                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]"
+                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[var(--radius-sm)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]"
               >
                 <span className="font-mono text-[var(--text-primary)]">{provider.providerId}</span>
                 <button

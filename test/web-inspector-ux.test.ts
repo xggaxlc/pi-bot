@@ -279,3 +279,46 @@ test('4. RuntimeMetricsSlot 保持 1 排 3 列并提供窄容器缩写标签', a
     'span 规则不得按指标 id 硬编码',
   );
 });
+
+test('5. ScheduledTasksSection 空态去掉冗余引导语并保持新建按钮单行对齐', async () => {
+  const { ScheduledTasksSection } = await importWeb<{ ScheduledTasksSection: any }>(
+    'features/inspector/ScheduledTasksSection',
+  );
+
+  const collapsedHtml = await renderUi(
+    h(ScheduledTasksSection, {
+      schedules: [],
+      activeBot: BOT,
+      defaultOpen: false,
+      onCreateClick: noop,
+      onViewClick: noop,
+      onEditClick: noop,
+      onOpenRuns: noop,
+      onToggleEnabled: asyncNoop,
+      onRunNow: asyncNoop,
+      onCancelRun: asyncNoop,
+      onDelete: asyncNoop,
+    }),
+  );
+  assert.ok(collapsedHtml.includes('暂无定时计划'));
+  assert.equal(collapsedHtml.includes('支持 Cron'), false, '折叠态不应再包含「支持 Cron ...」引导语');
+
+  const emptyOpenHtml = await renderUi(
+    h(ScheduledTasksSection, {
+      schedules: [],
+      activeBot: BOT,
+      defaultOpen: true,
+      onCreateClick: noop,
+      onViewClick: noop,
+      onEditClick: noop,
+      onOpenRuns: noop,
+      onToggleEnabled: asyncNoop,
+      onRunNow: asyncNoop,
+      onCancelRun: asyncNoop,
+      onDelete: asyncNoop,
+    }),
+  );
+  assert.equal(emptyOpenHtml.includes('支持 Cron、固定间隔、单次提醒'), false, '展开空态不应再出现「支持 Cron、固定间隔、单次提醒」');
+  assert.ok(emptyOpenHtml.includes('暂无定时任务'));
+  assert.ok(emptyOpenHtml.includes('新建'));
+});

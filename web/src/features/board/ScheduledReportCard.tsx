@@ -113,7 +113,7 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
   return (
     <div className="my-2 pl-11 max-w-xl" data-scheduled-report="">
       <div
-        className={`rounded-2xl border border-[var(--border-subtle)] ${accentBar} bg-[var(--bg-elevated)] overflow-hidden text-xs shadow-2xs`}
+        className={`rounded-[var(--radius-lg)] border border-[var(--border-subtle)] ${accentBar} bg-[var(--bg-elevated)] overflow-hidden text-xs shadow-2xs`}
       >
         <div className="flex items-center justify-between gap-2 px-3 py-2">
           <div className="flex items-center gap-2 min-w-0 flex-1 text-left">

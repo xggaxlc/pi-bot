@@ -45,17 +45,17 @@ export const PersonaMemoryTab: React.FC<PersonaMemoryTabProps> = ({
         value={soul}
         onChange={(e) => onSoulChange(e.target.value)}
         rows={7}
-        className="box-border w-full p-3 pb-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] leading-relaxed outline-none min-h-[10rem] h-48 sm:h-56 resize-y focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] transition-colors"
+        className="box-border w-full p-3 pb-5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] leading-relaxed outline-none min-h-[10rem] h-48 sm:h-56 resize-y focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] transition-colors"
       />
     </div>
 
     <div
       id="edit-bot-memory-summary"
-      className="rounded-xl border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_60%,transparent)] p-3.5 space-y-2.5"
+      className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_60%,transparent)] p-3.5 space-y-2.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="w-6 h-6 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-secondary)] shrink-0">
+          <span className="w-6 h-6 rounded-[var(--radius-sm)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-secondary)] shrink-0">
             <Brain className="w-3.5 h-3.5" />
           </span>
           <div className="min-w-0">

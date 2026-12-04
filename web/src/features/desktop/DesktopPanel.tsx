@@ -197,7 +197,7 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
         {paused ? (
           <div className="flex-1 flex flex-col items-center justify-center p-6 text-center bg-[var(--bg-surface)]">
             <div className="max-w-sm w-full rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 space-y-4 shadow-[var(--shadow-sm)]">
-              <div className="w-11 h-11 mx-auto rounded-2xl bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+              <div className="w-11 h-11 mx-auto rounded-[var(--radius-md)] bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center">
                 <Pause className="w-5 h-5" />
               </div>
               <div className="space-y-1.5">
@@ -248,7 +248,7 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
         ) : !connection.canInteractStream ? (
           <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
             <div className="max-w-md w-full rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 space-y-4 shadow-[var(--shadow-xs)]">
-              <div className="w-11 h-11 mx-auto rounded-2xl bg-[var(--bg-surface-2)] text-[var(--text-secondary)] flex items-center justify-center">
+              <div className="w-11 h-11 mx-auto rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] flex items-center justify-center">
                 <Monitor className="w-5 h-5" />
               </div>
               <div className="space-y-1.5">

@@ -145,8 +145,19 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
     ) : botSchedules.length > 0 ? (
       <span>全部已暂停 · 共 {botSchedules.length} 项</span>
     ) : (
-      <span>暂无定时计划 · 支持 Cron / 间隔 / 单次</span>
+      <span>暂无定时计划</span>
     );
+
+  const createScheduleButton = activeBot ? (
+    <button
+      type="button"
+      onClick={onCreateClick}
+      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] text-[11px] font-medium bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] hover:brightness-110 transition-[filter] shrink-0 whitespace-nowrap cursor-pointer"
+    >
+      <Plus className="w-3 h-3 shrink-0" />
+      <span>新建</span>
+    </button>
+  ) : null;
 
   return (
     <>
@@ -180,34 +191,26 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
         }
       >
         <div className="space-y-2">
-          {/* 顶栏：最近触发提示 + 新建按钮 */}
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-[10.5px] text-[var(--text-muted)] truncate tabular-nums">
-              {earliestNext
-                ? `最近触发：${formatRelativeCountdown(earliestNext, nowMs)}（${formatShortScheduleTime(earliestNext)}）`
-                : botSchedules.length > 0
-                  ? '当前全部已暂停或已结束'
-                  : '支持 Cron、固定间隔、单次提醒'}
-            </div>
-            {activeBot && (
-              <button
-                type="button"
-                onClick={onCreateClick}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] text-[11px] font-medium bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] hover:brightness-110 transition-[filter] shrink-0 whitespace-nowrap cursor-pointer"
-              >
-                <Plus className="w-3 h-3 shrink-0" />
-                <span>新建</span>
-              </button>
-            )}
-          </div>
-
           {botSchedules.length === 0 ? (
-            <div className="py-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-              <CalendarClock className="w-3 h-3 text-[var(--text-muted)] opacity-60 shrink-0" />
-              <span className="truncate">暂无定时任务 · 点右上角「新建」或在对话中创建</span>
+            <div className="flex items-center justify-between gap-2 py-0.5">
+              <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-[var(--text-muted)]">
+                <CalendarClock className="w-3 h-3 text-[var(--text-muted)] opacity-60 shrink-0" />
+                <span className="truncate">暂无定时任务</span>
+              </div>
+              {createScheduleButton}
             </div>
           ) : (
-            <div className="space-y-1.5">
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[10.5px] text-[var(--text-muted)] truncate tabular-nums">
+                  {earliestNext
+                    ? `最近触发：${formatRelativeCountdown(earliestNext, nowMs)}（${formatShortScheduleTime(earliestNext)}）`
+                    : '当前全部已暂停或已结束'}
+                </div>
+                {createScheduleButton}
+              </div>
+
+              <div className="space-y-1.5">
               {botSchedules.map((schedule) => {
                 const { state, label: statusLabel } = resolveScheduleVisualState(schedule);
                 const isRunning = state === 'running';
@@ -418,7 +421,8 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                   </div>
                 );
               })}
-            </div>
+              </div>
+            </>
           )}
         </div>
       </InspectorSection>

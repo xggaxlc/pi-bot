@@ -72,12 +72,12 @@ const FALLBACK_LIGHT_VARS: Record<string, string> = {
   '--accent-brand-fill': '#047857',
   '--accent-brand-fg': '#ffffff',
   '--accent-brand-soft': 'rgba(5, 150, 105, 0.11)',
-  '--radius-xs': '6px',
-  '--radius-sm': '8px',
-  '--radius-md': '12px',
-  '--radius-lg': '16px',
-  '--radius-xl': '20px',
-  '--radius-2xl': '20px',
+  '--radius-xs': '4px',
+  '--radius-sm': '6px',
+  '--radius-md': '8px',
+  '--radius-lg': '10px',
+  '--radius-xl': '12px',
+  '--radius-2xl': '12px',
 };
 
 const FALLBACK_DARK_VARS: Record<string, string> = {
@@ -102,12 +102,12 @@ const FALLBACK_DARK_VARS: Record<string, string> = {
   '--accent-brand-fill': '#10b981',
   '--accent-brand-fg': '#051b11',
   '--accent-brand-soft': 'rgba(16, 185, 129, 0.15)',
-  '--radius-xs': '6px',
-  '--radius-sm': '8px',
-  '--radius-md': '12px',
-  '--radius-lg': '16px',
-  '--radius-xl': '20px',
-  '--radius-2xl': '20px',
+  '--radius-xs': '4px',
+  '--radius-sm': '6px',
+  '--radius-md': '8px',
+  '--radius-lg': '10px',
+  '--radius-xl': '12px',
+  '--radius-2xl': '12px',
 };
 
 const HEAD_PREFIX_RE = /^\s*(?:<!doctype\b[^>]*>\s*)?(?:<html\b(?:[^>"']|"[^"]*"|'[^']*')*>\s*)?<head\b(?:[^>"']|"[^"]*"|'[^']*')*>/i;

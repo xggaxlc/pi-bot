@@ -19,7 +19,7 @@ export const ProbeStatusBanner: React.FC<ProbeStatusBannerProps> = ({
   onFetchModels,
 }) => (
   <div
-    className={`flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium animate-in fade-in ${
+    className={`flex items-center justify-between px-2.5 py-2 rounded-[var(--radius-md)] text-xs font-medium animate-in fade-in ${
       probeResult.ok
         ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60'
         : 'bg-red-50 text-red-800 border border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-900/60'
@@ -77,7 +77,7 @@ export const ProviderModalFooter: React.FC<ProviderModalFooterProps> = ({
       type="button"
       onClick={onProbe}
       disabled={probing || saving || !canProbe}
-      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
       title="测试与该厂商端点的连通性"
     >
       {probing ? (
@@ -97,14 +97,14 @@ export const ProviderModalFooter: React.FC<ProviderModalFooterProps> = ({
       <button
         type="button"
         onClick={onCancel}
-        className="px-3 py-1.5 rounded-lg text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        className="px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
       >
         取消
       </button>
       <button
         type="submit"
         disabled={saving || probing}
-        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity shadow-[var(--shadow-xs)] whitespace-nowrap shrink-0 cursor-pointer"
+        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity shadow-[var(--shadow-xs)] whitespace-nowrap shrink-0 cursor-pointer"
       >
         {saving && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
         <span>{isCreate ? '添加厂商' : '保存设置'}</span>

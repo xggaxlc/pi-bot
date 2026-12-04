@@ -49,7 +49,7 @@ export function SettingsModelPicker({ id, label, value, models, disabled, onChan
    * 「自动选择」正好是 key 与 value 不同的一行：key 是 `__auto__`，值必须是空串。
    */
   const option = (optionKey: string, title: string, detail?: string, optionValue: string = optionKey) => (
-    <label key={optionKey} className="flex items-center gap-3 rounded-xl px-3 py-3 cursor-pointer hover:bg-[var(--bg-hover)] transition-colors duration-75 focus-within:ring-2 focus-within:ring-[var(--border-strong)]">
+    <label key={optionKey} className="flex items-center gap-3 rounded-[var(--radius-md)] px-3 py-3 cursor-pointer hover:bg-[var(--bg-hover)] transition-colors duration-75 focus-within:ring-2 focus-within:ring-[var(--border-strong)]">
       <input type="radio" name={radioName} value={optionValue} checked={value === optionValue}
         onChange={() => select(optionValue)} className="shrink-0 accent-[var(--accent-brand)]" />
       <span className="min-w-0 flex-1"><span className="block text-xs font-medium break-words">{title}</span>
@@ -74,17 +74,17 @@ export function SettingsModelPicker({ id, label, value, models, disabled, onChan
         <Dialog.Content
           forceMount
           onOpenAutoFocus={(event) => { event.preventDefault(); searchRef.current?.focus(); }}
-          className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-24px)] max-w-lg max-h-[calc(100dvh-32px)] flex flex-col rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[var(--shadow-lg)] z-[101] p-4 outline-none data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
+          className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-24px)] max-w-lg max-h-[calc(100dvh-32px)] flex flex-col rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[var(--shadow-lg)] z-[101] p-4 outline-none data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
         >
           <div className="flex items-center justify-between gap-3">
             <Dialog.Title className="text-sm font-semibold">{label}</Dialog.Title>
-            <Dialog.Close aria-label="关闭模型选择" className="p-2 rounded-lg hover:bg-[var(--bg-hover)]"><X className="w-4 h-4" /></Dialog.Close>
+            <Dialog.Close aria-label="关闭模型选择" className="p-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)]"><X className="w-4 h-4" /></Dialog.Close>
           </div>
           <Dialog.Description className="text-xs text-[var(--text-muted)] mt-1 mb-3">按厂商浏览，或搜索模型名称、ID。包含聊天菜单中隐藏的模型。</Dialog.Description>
           <div className="relative mb-3 shrink-0">
             <Search aria-hidden="true" className="absolute left-3 top-3 w-4 h-4 text-[var(--text-muted)]" />
             <input ref={searchRef} type="search" aria-label="搜索模型或厂商" placeholder="搜索模型或厂商…" value={query} onChange={(e) => setQuery(e.target.value)}
-              className="w-full h-10 pl-9 pr-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs outline-none focus:border-[var(--border-strong)]" />
+              className="w-full h-10 pl-9 pr-3 rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs outline-none focus:border-[var(--border-strong)]" />
           </div>
           <div role="radiogroup" aria-label={label} className="overflow-y-auto overscroll-contain min-h-0 max-h-[55dvh] space-y-2">
             {option(AUTO_MODEL_OPTION_KEY, '自动选择（推荐）', '留空，由系统选择可用模型', AUTO_MODEL_OPTION_VALUE)}

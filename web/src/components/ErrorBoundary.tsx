@@ -53,9 +53,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             this.props.className ?? ''
           }`}
         >
-          <div className="w-full max-w-md p-5 rounded-2xl border border-rose-500/25 bg-[var(--bg-elevated)] text-left space-y-3 shadow-sm">
+          <div className="w-full max-w-md p-5 rounded-[var(--radius-xl)] border border-rose-500/25 bg-[var(--bg-elevated)] text-left space-y-3 shadow-sm">
             <div className="flex items-center gap-2.5 text-rose-700 dark:text-rose-300">
-              <div className="w-8 h-8 rounded-xl bg-rose-500/12 flex items-center justify-center flex-shrink-0 text-rose-600 dark:text-rose-400">
+              <div className="w-8 h-8 rounded-[var(--radius-md)] bg-rose-500/12 flex items-center justify-center flex-shrink-0 text-rose-600 dark:text-rose-400">
                 <AlertCircle className="w-4 h-4" />
               </div>
               <div className="min-w-0 flex-1">
@@ -66,7 +66,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               </div>
             </div>
 
-            <div className="p-3 bg-rose-500/5 dark:bg-rose-500/10 rounded-xl border border-rose-500/20 text-[11px] font-mono text-rose-800 dark:text-rose-200 break-all leading-relaxed">
+            <div className="p-3 bg-rose-500/5 dark:bg-rose-500/10 rounded-[var(--radius-md)] border border-rose-500/20 text-[11px] font-mono text-rose-800 dark:text-rose-200 break-all leading-relaxed">
               {errorMessage}
             </div>
 
@@ -80,7 +80,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                   <ChevronDown className="w-3 h-3 transition-transform group-open:rotate-180" />
                   <span>错误调用栈详情</span>
                 </summary>
-                <pre className="mt-2 p-2.5 bg-[var(--bg-code,#191816)] text-[var(--text-code,#e7e5e4)] border border-[var(--border-code,var(--border-subtle))] rounded-lg overflow-x-auto text-[10px] leading-relaxed max-h-36">
+                <pre className="mt-2 p-2.5 bg-[var(--bg-code,#191816)] text-[var(--text-code,#e7e5e4)] border border-[var(--border-code,var(--border-subtle))] rounded-[var(--radius-md)] overflow-x-auto text-[10px] leading-relaxed max-h-36">
                   {errorStack}
                 </pre>
               </details>
@@ -90,7 +90,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               <button
                 type="button"
                 onClick={this.reset}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-[var(--text-primary)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] shadow-xs transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium text-[var(--text-primary)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] shadow-xs transition-colors cursor-pointer"
               >
                 <RefreshCw className="w-3 h-3" />
                 <span>重试加载</span>

@@ -59,7 +59,7 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
           type="button"
           disabled={fetchingModels}
           onClick={onFetchModels}
-          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[var(--accent-brand-fill,var(--accent-brand))] bg-[var(--accent-brand-soft)] hover:bg-[var(--accent-brand-fill,var(--accent-brand))] hover:text-[var(--accent-brand-fg)] border border-[color-mix(in_srgb,var(--accent-brand)_28%,transparent)] rounded-lg transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[var(--accent-brand-fill,var(--accent-brand))] bg-[var(--accent-brand-soft)] hover:bg-[var(--accent-brand-fill,var(--accent-brand))] hover:text-[var(--accent-brand-fg)] border border-[color-mix(in_srgb,var(--accent-brand)_28%,transparent)] rounded-[var(--radius-sm)] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
           title="向上游 Base URL 请求 /models 自动提取模型、上下文、最大输出与深度思考能力"
         >
           <Sparkles className={`w-3 h-3 ${fetchingModels ? 'animate-spin' : ''} shrink-0`} />
@@ -68,7 +68,7 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
         <button
           type="button"
           onClick={onAddModel}
-          className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[var(--text-secondary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)] rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[var(--text-secondary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)] rounded-[var(--radius-sm)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
           <Plus className="w-3 h-3 shrink-0" />
           <span>添加模型</span>
@@ -77,14 +77,14 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
     </div>
 
     {fetchSuccess && (
-      <div className="mb-2 p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300 text-xs flex items-center gap-1.5 animate-in fade-in">
+      <div className="mb-2 p-2 rounded-[var(--radius-md)] bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300 text-xs flex items-center gap-1.5 animate-in fade-in">
         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
         <span>{fetchSuccess}</span>
       </div>
     )}
 
     {fetchError && (
-      <div className="mb-2 p-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-300 text-xs flex items-center gap-1.5 animate-in fade-in">
+      <div className="mb-2 p-2 rounded-[var(--radius-md)] bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-300 text-xs flex items-center gap-1.5 animate-in fade-in">
         <AlertCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
         <span className="break-all">{fetchError}</span>
       </div>
@@ -96,7 +96,7 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
         return (
           <div
             key={model.key}
-            className="p-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] space-y-1.5"
+            className="p-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] space-y-1.5"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 min-w-0 flex-wrap">

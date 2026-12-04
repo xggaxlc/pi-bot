@@ -25,7 +25,7 @@ export const AvatarColorPicker: React.FC<AvatarColorPickerProps> = ({
 }) => {
   return (
     <div
-      className={`flex flex-row items-start gap-3 p-2.5 sm:p-3 rounded-xl border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_60%,transparent)] ${className}`}
+      className={`flex flex-row items-start gap-3 p-2.5 sm:p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_60%,transparent)] ${className}`}
     >
       {/* 实时头像预览 */}
       <div className="flex flex-col items-center gap-1 flex-shrink-0 pt-0.5">
@@ -59,7 +59,7 @@ export const AvatarColorPicker: React.FC<AvatarColorPickerProps> = ({
                   aria-label={item.label}
                   aria-checked={selected}
                   role="radio"
-                  className={`w-8 h-8 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center transition-all cursor-pointer ${
+                  className={`w-8 h-8 sm:w-7 sm:h-7 rounded-[7px] flex items-center justify-center transition-all cursor-pointer ${
                     selected
                       ? 'bg-[var(--text-primary)] text-[var(--bg-elevated)] shadow-xs scale-105 ring-2 ring-[var(--border-strong)]'
                       : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'

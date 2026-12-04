@@ -13,11 +13,11 @@ export const ProviderModeTabs: React.FC<ProviderModeTabsProps> = ({
   onSelectPresetMode,
   onSelectCustomMode,
 }) => (
-  <div className="flex items-center p-1 bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] rounded-xl">
+  <div className="flex items-center p-1 bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] rounded-[var(--radius-md)]">
     <button
       type="button"
       onClick={onSelectPresetMode}
-      className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-medium transition-all flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+      className={`flex-1 py-1.5 px-3 rounded-[var(--radius-sm)] text-xs font-medium transition-all flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
         mode === 'preset' ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-xs)]' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
       }`}
     >
@@ -27,7 +27,7 @@ export const ProviderModeTabs: React.FC<ProviderModeTabsProps> = ({
     <button
       type="button"
       onClick={onSelectCustomMode}
-      className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-medium transition-all flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+      className={`flex-1 py-1.5 px-3 rounded-[var(--radius-sm)] text-xs font-medium transition-all flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
         mode === 'custom' ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-xs)]' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
       }`}
     >
@@ -71,7 +71,7 @@ export const PresetProviderSelector: React.FC<PresetProviderSelectorProps> = ({
         value={searchQuery}
         onChange={(e) => onSearchChange(e.target.value)}
         placeholder="即时搜索厂商（如 DeepSeek, Claude, Gemini, 通义千问, Groq）..."
-        className="w-full h-8 pl-8 pr-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all [&::-webkit-search-cancel-button]:appearance-none"
+        className="w-full h-8 pl-8 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all [&::-webkit-search-cancel-button]:appearance-none"
       />
       {searchQuery && (
         <button
@@ -86,7 +86,7 @@ export const PresetProviderSelector: React.FC<PresetProviderSelectorProps> = ({
     </search>
 
     {filteredPresets.length > 0 ? (
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto p-1 border border-[var(--border-subtle)] rounded-xl bg-[var(--bg-surface-2)]">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto p-1 border border-[var(--border-subtle)] rounded-[var(--radius-md)] bg-[var(--bg-surface-2)]">
         {filteredPresets.map((preset) => {
           const isSelected = selectedPreset?.id === preset.id;
           return (
@@ -94,7 +94,7 @@ export const PresetProviderSelector: React.FC<PresetProviderSelectorProps> = ({
               key={preset.id}
               type="button"
               onClick={() => onSelectPreset(preset)}
-              className={`text-left p-2 rounded-lg border transition-all flex flex-col justify-between cursor-pointer ${
+              className={`text-left p-2 rounded-[var(--radius-sm)] border transition-all flex flex-col justify-between cursor-pointer ${
                 isSelected
                   ? 'bg-[var(--bg-surface)] border-[var(--accent-brand)] ring-1 ring-[var(--accent-brand)] shadow-[var(--shadow-xs)]'
                   : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
@@ -128,14 +128,14 @@ export const PresetProviderSelector: React.FC<PresetProviderSelectorProps> = ({
         })}
       </div>
     ) : (
-      <div className="p-4 rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-center space-y-2">
+      <div className="p-4 rounded-[var(--radius-md)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-center space-y-2">
         <p className="text-[var(--text-muted)] text-xs">
           未找到与「<span className="text-[var(--text-primary)] font-medium">{searchQuery}</span>」匹配的预设厂商
         </p>
         <button
           type="button"
           onClick={() => onSwitchToCustom(searchQuery)}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity shadow-[var(--shadow-xs)] whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity shadow-[var(--shadow-xs)] whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5 shrink-0" />
           <span>切换为「自定义端点 / Ollama」接入</span>
@@ -144,7 +144,7 @@ export const PresetProviderSelector: React.FC<PresetProviderSelectorProps> = ({
     )}
 
     {selectedPreset && (
-      <div className="px-3 py-2 rounded-xl bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] flex items-center justify-between gap-2">
+      <div className="px-3 py-2 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] flex items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
             <span className="font-semibold text-[var(--text-primary)] text-xs whitespace-nowrap">

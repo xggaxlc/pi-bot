@@ -272,7 +272,7 @@ const ChoiceBlockView: React.FC<{
               disabled={effectiveDisabled}
               aria-pressed={isSelected}
               onClick={() => toggleOption(opt.id)}
-              className={`w-full text-left px-3 py-2 rounded-xl border text-xs transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed ${
+              className={`w-full text-left px-3 py-2 rounded-[var(--radius-md)] border text-xs transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed ${
                 isSelected
                   ? 'border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand)_10%,transparent)] text-[var(--text-primary)]'
                   : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -297,7 +297,7 @@ const ChoiceBlockView: React.FC<{
           disabled={effectiveDisabled}
           onChange={(e) => setCustomText(e.target.value)}
           placeholder={block.customPlaceholder || '或输入其他选项…'}
-          className="w-full px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] disabled:opacity-55 disabled:cursor-not-allowed"
+          className="w-full px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] disabled:opacity-55 disabled:cursor-not-allowed"
         />
       ) : null}
 
@@ -306,7 +306,7 @@ const ChoiceBlockView: React.FC<{
           <button
             type="submit"
             disabled={effectiveDisabled || !canSubmit}
-            className="px-3 py-1 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity cursor-pointer"
+            className="px-3 py-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity cursor-pointer"
           >
             确认选择
           </button>
@@ -470,7 +470,7 @@ const FormBlockView: React.FC<{
                 value={String(raw ?? '')}
                 placeholder={field.placeholder}
                 onChange={(e) => setValues((prev) => ({ ...prev, [field.name]: e.target.value }))}
-                className="w-full px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] resize-y disabled:opacity-55 disabled:cursor-not-allowed"
+                className="w-full px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] resize-y disabled:opacity-55 disabled:cursor-not-allowed"
               />
             ) : field.type === 'select' ? (
               <select
@@ -478,7 +478,7 @@ const FormBlockView: React.FC<{
                 disabled={effectiveDisabled}
                 value={String(raw ?? '')}
                 onChange={(e) => setValues((prev) => ({ ...prev, [field.name]: e.target.value }))}
-                className="w-full px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] disabled:opacity-55 disabled:cursor-not-allowed"
+                className="w-full px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] disabled:opacity-55 disabled:cursor-not-allowed"
               >
                 {(Array.isArray(field.options) ? field.options : []).map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -500,7 +500,7 @@ const FormBlockView: React.FC<{
               </label>
             ) : isSecret && !allowSecretFields ? (
               <div
-                className="px-2.5 py-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-200"
+                className="px-2.5 py-1.5 rounded-[var(--radius-md)] border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-200"
                 data-secret-field-blocked=""
               >
                 敏感凭据字段仅支持在对话卡片内安全输入
@@ -517,7 +517,7 @@ const FormBlockView: React.FC<{
                 onRevealedChange={(next) =>
                   setRevealedSecrets((prev) => ({ ...prev, [field.name]: next }))
                 }
-                className="w-full px-3 py-1.5 pr-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] disabled:opacity-55 disabled:cursor-not-allowed"
+                className="w-full px-3 py-1.5 pr-9 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] disabled:opacity-55 disabled:cursor-not-allowed"
               />
             ) : (
               <input
@@ -527,7 +527,7 @@ const FormBlockView: React.FC<{
                 value={String(raw ?? '')}
                 placeholder={field.placeholder}
                 onChange={(e) => setValues((prev) => ({ ...prev, [field.name]: e.target.value }))}
-                className="w-full px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] disabled:opacity-55 disabled:cursor-not-allowed"
+                className="w-full px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] disabled:opacity-55 disabled:cursor-not-allowed"
               />
             )}
           </div>
@@ -546,7 +546,7 @@ const FormBlockView: React.FC<{
             type="button"
             disabled={effectiveDisabled}
             onClick={handleCancel}
-            className="px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+            className="px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
             {block.cancelLabel}
           </button>
@@ -554,7 +554,7 @@ const FormBlockView: React.FC<{
         <button
           type="submit"
           disabled={effectiveDisabled || hasBlockedSecret}
-          className="px-3 py-1 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+          className="px-3 py-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
         >
           {block.submitLabel || '提交'}
         </button>
@@ -650,12 +650,12 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
                             onClick={() =>
                               void onAction?.({ actionId: item.actionId!, values: { itemId: item.id } })
                             }
-                            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-left transition-colors cursor-pointer"
+                            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-left transition-colors cursor-pointer"
                           >
                             {content}
                           </button>
                         ) : (
-                          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
                             {content}
                           </div>
                         )}
@@ -704,12 +704,12 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
                                 values: { itemId: item.id, status: item.status },
                               })
                             }
-                            className="w-full flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-[var(--bg-hover)] text-left transition-colors cursor-pointer"
+                            className="w-full flex items-center gap-2 px-2 py-1 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-left transition-colors cursor-pointer"
                           >
                             {rowInner}
                           </button>
                         ) : (
-                          <div className="flex items-center gap-2 px-2 py-1 rounded-lg">{rowInner}</div>
+                          <div className="flex items-center gap-2 px-2 py-1 rounded-[var(--radius-sm)]">{rowInner}</div>
                         )}
                       </li>
                     );
@@ -785,7 +785,7 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
             return (
               <div
                 key={`callout-${index}`}
-                className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${CALLOUT_CLASS[tone]}`}
+                className={`flex items-start gap-2 rounded-[var(--radius-md)] border px-3 py-2 text-xs ${CALLOUT_CLASS[tone]}`}
                 data-ui-block="callout"
               >
                 {renderCalloutIcon(tone)}
@@ -820,7 +820,7 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
                       type="button"
                       disabled={disabled || item.disabled || !onAction}
                       onClick={() => void onAction?.({ actionId: item.id })}
-                      className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${btnClass}`}
+                      className={`px-2.5 py-1 rounded-[var(--radius-sm)] border text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${btnClass}`}
                     >
                       {item.label}
                     </button>
@@ -873,7 +873,7 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
         <div
           role="status"
           data-ui-blocks-truncated={droppedTotal}
-          className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-300"
+          className="rounded-[var(--radius-md)] border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-300"
         >
           已省略 {droppedTotal} 个超出上限的 UI 块（最多 {MAX_RENDERED_UI_BLOCKS} 块、{MAX_RENDERED_IFRAME_BLOCKS} 个内嵌视图）。
         </div>

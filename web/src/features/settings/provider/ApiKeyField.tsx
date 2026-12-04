@@ -47,7 +47,7 @@ export const ApiKeyField: React.FC<ApiKeyFieldProps> = ({
         toggleLabel=" API Key"
         revealed={showApiKey}
         onRevealedChange={onToggleShowApiKey}
-        className="w-full h-8 pl-2.5 pr-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-[var(--border-strong)] transition-all font-mono"
+        className="w-full h-8 pl-2.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-[var(--border-strong)] transition-all font-mono"
       />
     </div>
   );

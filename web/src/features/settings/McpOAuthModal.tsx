@@ -42,7 +42,7 @@ export const McpOAuthAuthorizationAction: React.FC<{ authorizationUrl?: string }
         target="_blank"
         rel="noopener noreferrer"
         referrerPolicy="no-referrer"
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] font-medium text-xs hover:opacity-90 transition-opacity"
+        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] font-medium text-xs hover:opacity-90 transition-opacity"
       >
         <ExternalLink className="w-3.5 h-3.5" />
         <span>打开授权页面</span>
@@ -230,11 +230,11 @@ export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
         />
         <Dialog.Content
           forceMount
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-2rem)] sm:w-full max-w-md bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-2xl shadow-[var(--shadow-lg)] border border-[var(--border-subtle)] z-50 flex flex-col max-h-[85vh] overflow-hidden outline-none data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-2rem)] sm:w-full max-w-md bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] border border-[var(--border-subtle)] z-50 flex flex-col max-h-[85vh] overflow-hidden outline-none data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
         >
           <div className="p-4 border-b border-[var(--border-subtle)] flex items-center justify-between shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-xl bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] flex items-center justify-center shrink-0">
+              <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] flex items-center justify-center shrink-0">
                 <KeyRound className="w-4 h-4" />
               </div>
               <div className="min-w-0">
@@ -262,7 +262,7 @@ export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
             {error && (
               <div
                 role="alert"
-                className="p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl flex items-start gap-2 text-red-700 dark:text-red-300"
+                className="p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-[var(--radius-md)] flex items-start gap-2 text-red-700 dark:text-red-300"
               >
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
                 <span className="text-[11px] leading-relaxed break-all">{error}</span>
@@ -277,7 +277,7 @@ export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
             )}
 
             {phase === 'authorized' && (
-              <div className="py-4 px-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200 flex items-center gap-2.5">
+              <div className="py-4 px-3 rounded-[var(--radius-md)] bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200 flex items-center gap-2.5">
                 <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <span>OAuth 授权已完成，MCP 服务连接已同步刷新。</span>
               </div>
@@ -285,7 +285,7 @@ export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
 
             {(phase === 'pending' || phase === 'completing') && (
               <div className="space-y-3">
-                <div className="p-3 rounded-xl bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] space-y-2">
+                <div className="p-3 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] space-y-2">
                   <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
                     1. 点击下方按钮在新标签页完成登录授权；授权完成后页面会自动检测并连接服务。
                   </p>
@@ -311,12 +311,12 @@ export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
                       value={pastedRedirectUrl}
                       onChange={(e) => setPastedRedirectUrl(e.target.value)}
                       placeholder="http://127.0.0.1:.../callback?code=...&state=..."
-                      className="flex-1 h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
+                      className="flex-1 h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)]"
                     />
                     <button
                       type="submit"
                       disabled={phase === 'completing' || !pastedRedirectUrl.trim()}
-                      className="px-3 h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 font-medium whitespace-nowrap cursor-pointer"
+                      className="px-3 h-8 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 font-medium whitespace-nowrap cursor-pointer"
                     >
                       {phase === 'completing' ? '提交中…' : '完成授权'}
                     </button>
@@ -330,7 +330,7 @@ export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
             <button
               type="button"
               onClick={() => onOpenChange(false)}
-              className="px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] rounded-lg transition-colors cursor-pointer"
+              className="px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] rounded-[var(--radius-sm)] transition-colors cursor-pointer"
             >
               {phase === 'authorized' ? '完成' : '关闭'}
             </button>

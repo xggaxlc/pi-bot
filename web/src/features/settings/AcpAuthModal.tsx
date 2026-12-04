@@ -120,11 +120,11 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
         />
         <Dialog.Content
           forceMount
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-2rem)] sm:w-full max-w-md bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-2xl shadow-[var(--shadow-lg)] border border-[var(--border-subtle)] z-50 flex flex-col max-h-[85vh] overflow-hidden outline-none data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-2rem)] sm:w-full max-w-md bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] border border-[var(--border-subtle)] z-50 flex flex-col max-h-[85vh] overflow-hidden outline-none data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
         >
       <div className="p-4 border-b border-[var(--border-subtle)] flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-xl bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] flex items-center justify-center shrink-0">
+          <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] flex items-center justify-center shrink-0">
             <KeyRound className="w-4 h-4" />
           </div>
           <div className="min-w-0">
@@ -152,7 +152,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
         {error && (
           <div
             role="alert"
-            className="p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl flex items-start gap-2 text-red-700 dark:text-red-300"
+            className="p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-[var(--radius-md)] flex items-start gap-2 text-red-700 dark:text-red-300"
           >
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
             <span className="text-[11px] leading-relaxed break-all">{error}</span>
@@ -186,7 +186,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
                       key={method.id}
                       type="button"
                       onClick={() => onSelectMethod(method.id)}
-                      className={`w-full text-left p-3 rounded-xl border transition-colors cursor-pointer ${
+                      className={`w-full text-left p-3 rounded-[var(--radius-md)] border transition-colors cursor-pointer ${
                         isRecommended
                           ? 'border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand)_6%,transparent)] hover:bg-[color-mix(in_srgb,var(--accent-brand)_10%,transparent)]'
                           : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)]'
@@ -228,7 +228,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
             <button
               type="button"
               onClick={onRetry}
-              className="mt-1 px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              className="mt-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
               取消并切换其他登录方式
             </button>
@@ -237,7 +237,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
 
         {attempt?.status === 'waiting_code' && (
           <div className="space-y-3">
-            <div className="p-3 rounded-xl bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] space-y-2">
+            <div className="p-3 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] space-y-2">
               <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
                 1. 点击下方按钮打开 Google 官方授权页面并登录您的账号：
               </p>
@@ -247,7 +247,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
                   target="_blank"
                   rel="noopener noreferrer"
                   referrerPolicy="no-referrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] font-medium text-xs hover:opacity-90 transition-opacity"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] font-medium text-xs hover:opacity-90 transition-opacity"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   <span>打开官方授权页面</span>
@@ -277,12 +277,12 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
                   maxLength={4096}
                   wrapperClassName="relative flex-1 flex items-center min-w-0"
                   toggleClassName="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                  className="w-full h-8 pl-2.5 pr-8 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
+                  className="w-full h-8 pl-2.5 pr-8 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)]"
                 />
                 <button
                   type="submit"
                   disabled={submittingCode || !code.trim()}
-                  className="px-3 h-8 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] hover:opacity-90 disabled:opacity-50 font-medium whitespace-nowrap cursor-pointer"
+                  className="px-3 h-8 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] hover:opacity-90 disabled:opacity-50 font-medium whitespace-nowrap cursor-pointer"
                 >
                   {submittingCode ? '提交中…' : '提交授权码'}
                 </button>
@@ -292,7 +292,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
         )}
 
         {attempt?.status === 'authorized' && (
-          <div className="py-4 px-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200 flex items-center gap-2.5">
+          <div className="py-4 px-3 rounded-[var(--radius-md)] bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200 flex items-center gap-2.5">
             <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span>{attempt.promptMessage || '授权已完成，ACP 智能体已就绪。'}</span>
           </div>
@@ -306,7 +306,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
             <button
               type="button"
               onClick={onRetry}
-              className="px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              className="px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
               重新选择授权方式
             </button>
@@ -318,7 +318,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
         <button
           type="button"
           onClick={onClose}
-          className="px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] rounded-lg transition-colors cursor-pointer"
+          className="px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] rounded-[var(--radius-sm)] transition-colors cursor-pointer"
         >
           {attempt?.status === 'authorized' ? '完成' : '关闭'}
         </button>

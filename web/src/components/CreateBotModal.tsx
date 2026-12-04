@@ -161,7 +161,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
       open={open}
       onOpenChange={onOpenChange}
       maxWidthClassName="max-w-[480px]"
-      contentClassName="max-h-[90dvh] flex flex-col overflow-hidden overscroll-contain max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-t-2xl max-sm:rounded-b-none max-sm:animate-sheet-bottom"
+      contentClassName="max-h-[90dvh] flex flex-col overflow-hidden overscroll-contain max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-t-[var(--radius-xl)] max-sm:rounded-b-none max-sm:animate-sheet-bottom"
       title={
         <span className="flex items-center gap-2">
           <Bot className="w-5 h-5 text-[var(--accent-brand)]" />
@@ -193,11 +193,11 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
     >
       <form id="create-bot-form" onSubmit={handleSubmit} className="space-y-4 text-xs pb-4">
         {enabledAcpAgents.length > 0 && (
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]">
             <button
               type="button"
               onClick={() => handleSwitchMode('standard')}
-              className={`py-1.5 px-2.5 rounded-lg text-[11.5px] font-medium transition-colors cursor-pointer ${
+              className={`py-1.5 px-2.5 rounded-[var(--radius-sm)] text-[11.5px] font-medium transition-colors cursor-pointer ${
                 mode === 'standard'
                   ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs border border-[var(--border-subtle)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -208,7 +208,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
             <button
               type="button"
               onClick={() => handleSwitchMode('acp')}
-              className={`py-1.5 px-2.5 rounded-lg text-[11.5px] font-medium transition-colors cursor-pointer ${
+              className={`py-1.5 px-2.5 rounded-[var(--radius-sm)] text-[11.5px] font-medium transition-colors cursor-pointer ${
                 mode === 'acp'
                   ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs border border-[var(--border-subtle)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -229,7 +229,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
                 id="create-bot-acp-select"
                 value={selectedAcpId}
                 onChange={(e) => handleSelectAcpAgent(e.target.value)}
-                className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
+                className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
               >
                 {enabledAcpAgents.map((agent) => (
                   <option key={agent.id} value={agent.id}>
@@ -251,7 +251,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
             <select
               value={templateId}
               onChange={(e) => void handleSelectTemplate(e.target.value)}
-              className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
+              className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
             >
               <option value="">空白 Bot</option>
               {templates.map((template) => (
@@ -275,7 +275,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="例如：VPS、运维助手、代码评审员…"
-            className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:border-[var(--border-strong)] focus:ring-2 focus:ring-[var(--border-subtle)] outline-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors"
+            className="w-full px-3 py-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:border-[var(--border-strong)] focus:ring-2 focus:ring-[var(--border-subtle)] outline-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors"
           />
         </div>
 
@@ -285,7 +285,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
             <select
               value={group}
               onChange={(e) => setGroup(e.target.value)}
-              className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
+              className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
             >
               <option value="">未分组</option>
               {groups.map((g) => (
@@ -321,12 +321,12 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
             onChange={(e) => setSoul(e.target.value)}
             rows={5}
             placeholder="定义 Bot 的人设、目标与行为准则（留空则生成默认介绍）"
-            className="box-border w-full p-3 pb-6 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:border-[var(--border-strong)] focus:ring-2 focus:ring-[var(--border-subtle)] outline-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)] text-xs leading-relaxed h-44 sm:h-52 resize-none transition-colors"
+            className="box-border w-full p-3 pb-6 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:border-[var(--border-strong)] focus:ring-2 focus:ring-[var(--border-subtle)] outline-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)] text-xs leading-relaxed h-44 sm:h-52 resize-none transition-colors"
           />
         </div>
 
         {error && (
-          <p role="alert" className="flex items-start gap-1.5 rounded-xl bg-rose-500/10 border border-rose-500/20 px-3 py-2 text-[11.5px] text-rose-600 dark:text-rose-400">
+          <p role="alert" className="flex items-start gap-1.5 rounded-[var(--radius-md)] bg-rose-500/10 border border-rose-500/20 px-3 py-2 text-[11.5px] text-rose-600 dark:text-rose-400">
             <AlertCircle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
             <span>{error}</span>
           </p>

@@ -280,7 +280,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
             disabled={submitting}
             onChange={(e) => setCwd(e.target.value)}
             placeholder="/path/to/repo"
-            className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+            className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
           />
         </div>
         <div>
@@ -292,7 +292,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
             value={permissionMode}
             disabled={submitting}
             onChange={(e) => setPermissionMode(e.target.value as AcpPermissionMode)}
-            className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+            className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
           >
             <option value="auto_allow">自动允许（auto_allow）</option>
             <option value="read_only">仅允许只读操作（read_only）</option>
@@ -319,7 +319,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
               value={defaultModel}
               disabled={submitting}
               onChange={(e) => setDefaultModel(e.target.value)}
-              className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+              className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
             >
               <option value="">留空用账号默认</option>
               {defaultModel && !agent.models.some((m) => m.id === defaultModel) && (
@@ -339,7 +339,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
               disabled={submitting}
               onChange={(e) => setDefaultModel(e.target.value)}
               placeholder="留空用账号默认"
-              className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+              className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
             />
           )}
         </div>
@@ -353,7 +353,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
               value={defaultThinkingLevel}
               disabled={submitting}
               onChange={(e) => setDefaultThinkingLevel(e.target.value)}
-              className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+              className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
             >
               <option value="">留空用默认</option>
               {defaultThinkingLevel &&
@@ -376,7 +376,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
               disabled={submitting}
               onChange={(e) => setDefaultThinkingLevel(e.target.value)}
               placeholder="high / medium"
-              className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+              className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
             />
           )}
         </div>
@@ -392,7 +392,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
             value={timeoutSec}
             disabled={submitting}
             onChange={(e) => setTimeoutSec(e.target.value)}
-            className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+            className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
           />
           <p className="mt-1 text-[10px] text-[var(--text-secondary)]">
             连续无输出或工具进展时触发超时；单轮总耗时上限 4 小时
@@ -448,7 +448,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
               disabled={submitting}
               onChange={(e) => handleUpdateEnvRow(index, { key: e.target.value })}
               placeholder="变量名（如 API_KEY）"
-              className="w-2/5 h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+              className="w-2/5 h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
             />
             <SecretInput
               value={row.value}
@@ -459,13 +459,13 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
               toggleLabel="环境变量值"
               wrapperClassName="relative flex-1 flex items-center min-w-0"
               toggleClassName="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-              className="w-full h-8 pl-2.5 pr-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+              className="w-full h-8 pl-2.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
             />
             <button
               type="button"
               onClick={() => handleRemoveEnvRow(index)}
               aria-label="删除行"
-              className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-600 hover:bg-[var(--bg-hover)] cursor-pointer"
+              className="p-1.5 rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:text-rose-600 hover:bg-[var(--bg-hover)] cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
@@ -484,11 +484,11 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
         />
         <Dialog.Content
           forceMount
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-2rem)] sm:w-full max-w-lg bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-2xl shadow-[var(--shadow-lg)] border border-[var(--border-subtle)] z-50 flex flex-col max-h-[85vh] sm:max-h-[90vh] overflow-hidden outline-none data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-2rem)] sm:w-full max-w-lg bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] border border-[var(--border-subtle)] z-50 flex flex-col max-h-[85vh] sm:max-h-[90vh] overflow-hidden outline-none data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
         >
           <div className="p-4 sm:p-5 border-b border-[var(--border-subtle)] flex items-center justify-between shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-xl bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] flex items-center justify-center shrink-0 shadow-[var(--shadow-xs)]">
+              <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] flex items-center justify-center shrink-0 shadow-[var(--shadow-xs)]">
                 <Bot className="w-4 h-4" />
               </div>
               <div className="min-w-0">
@@ -528,7 +528,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                         type="button"
                         disabled={alreadyAdded || submitting}
                         onClick={() => applyPreset(preset)}
-                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                        className={`px-2.5 py-1 rounded-[var(--radius-sm)] border text-[11px] font-medium transition-colors ${
                           alreadyAdded
                             ? 'border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-muted)] opacity-60 cursor-not-allowed'
                             : active
@@ -545,7 +545,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                     type="button"
                     disabled={submitting}
                     onClick={switchToCustom}
-                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-[var(--radius-sm)] border text-[11px] font-medium transition-colors cursor-pointer ${
                       mode === 'custom'
                         ? 'border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand)_10%,transparent)] text-[var(--text-primary)]'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
@@ -560,7 +560,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
             {error && (
               <div
                 role="alert"
-                className="p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl flex items-start gap-2 text-red-700 dark:text-red-300"
+                className="p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-[var(--radius-md)] flex items-start gap-2 text-red-700 dark:text-red-300"
               >
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
                 <span className="text-[11px] leading-relaxed break-all">{error}</span>
@@ -569,7 +569,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
 
             {isCreate && mode === 'preset' && selectedPreset && (
               <>
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-3 space-y-1.5">
+                <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-3 space-y-1.5">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="font-semibold text-xs text-[var(--text-primary)]">
                       {selectedPreset.name}
@@ -596,7 +596,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                     disabled={submitting}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Google Antigravity"
-                    className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                    className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                   />
                 </div>
               </>
@@ -616,7 +616,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                       disabled={submitting}
                       onChange={(e) => setId(e.target.value)}
                       placeholder="my-agent"
-                      className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                      className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                     />
                   </div>
                   <div>
@@ -630,7 +630,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                       disabled={submitting}
                       onChange={(e) => setName(e.target.value)}
                       placeholder="例如：我的编码智能体"
-                      className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                      className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                     />
                   </div>
                 </div>
@@ -647,7 +647,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                       disabled={submitting}
                       onChange={(e) => setCommand(e.target.value)}
                       placeholder="agy"
-                      className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                      className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                     />
                   </div>
                   <div>
@@ -661,7 +661,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                       disabled={submitting}
                       onChange={(e) => setArgsText(e.target.value)}
                       placeholder="acp"
-                      className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                      className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                     />
                   </div>
                 </div>
@@ -677,7 +677,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                     disabled={submitting}
                     onChange={(e) => setDescription(e.target.value)}
                     placeholder="例如：擅长复杂代码库排查、多文件重构与端到端编程任务"
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                    className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                   />
                 </div>
               </>
@@ -685,7 +685,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
 
             {!isCreate && (
               <>
-                <div className="flex items-center justify-between gap-2 flex-wrap px-2.5 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[11px]">
+                <div className="flex items-center justify-between gap-2 flex-wrap px-2.5 py-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[11px]">
                   <span className="font-mono text-[var(--text-secondary)]">ID: {agent.id}</span>
                   <span className="font-mono text-[var(--text-muted)] truncate">{cmdPreview}</span>
                 </div>
@@ -701,7 +701,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                     disabled={submitting}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Google Antigravity"
-                    className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                    className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                   />
                 </div>
 
@@ -716,13 +716,13 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                     disabled={submitting}
                     onChange={(e) => setDescription(e.target.value)}
                     placeholder="例如：擅长复杂代码库排查、多文件重构与端到端编程任务"
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                    className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                   />
                 </div>
               </>
             )}
 
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
+            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
               <button
                 type="button"
                 aria-expanded={advancedOpen}
@@ -762,7 +762,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                           disabled={submitting}
                           onChange={(e) => setId(e.target.value)}
                           placeholder="antigravity"
-                          className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                          className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                         />
                       </div>
                       <div className="hidden sm:block" />
@@ -779,7 +779,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                         disabled={submitting}
                         onChange={(e) => setDescription(e.target.value)}
                         placeholder="例如：擅长复杂代码库排查、多文件重构与端到端编程任务"
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                        className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                       />
                     </div>
                   </>
@@ -798,7 +798,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                         disabled={submitting}
                         onChange={(e) => setCommand(e.target.value)}
                         placeholder="agy"
-                        className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                        className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                       />
                     </div>
                     <div>
@@ -812,7 +812,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                         disabled={submitting}
                         onChange={(e) => setArgsText(e.target.value)}
                         placeholder="acp"
-                        className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
+                        className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                       />
                     </div>
                   </div>
@@ -827,14 +827,14 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                 type="button"
                 onClick={() => onOpenChange(false)}
                 disabled={submitting}
-                className="px-3.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                className="px-3.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
               >
                 取消
               </button>
               <button
                 type="submit"
                 disabled={submitting}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
               >
                 {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>{submitting ? '保存中…' : isCreate ? '保存并接入' : '保存'}</span>

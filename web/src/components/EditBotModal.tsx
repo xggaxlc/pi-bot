@@ -41,13 +41,13 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
       open={open}
       onOpenChange={onOpenChange}
       maxWidthClassName="max-w-[44rem]"
-      contentClassName="sm:w-[min(92vw,44rem)] sm:h-[min(86dvh,600px)] flex flex-col overflow-hidden overscroll-contain max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:h-[88dvh] max-sm:max-h-[92dvh] max-sm:rounded-t-2xl max-sm:rounded-b-none max-sm:animate-sheet-bottom"
+      contentClassName="sm:w-[min(92vw,44rem)] sm:h-[min(86dvh,600px)] flex flex-col overflow-hidden overscroll-contain max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:h-[88dvh] max-sm:max-h-[92dvh] max-sm:rounded-t-[var(--radius-xl)] max-sm:rounded-b-none max-sm:animate-sheet-bottom"
       headerClassName="max-sm:px-4 max-sm:py-3"
       bodyClassName="max-sm:px-4 max-sm:py-3.5"
       footerClassName="max-sm:px-4 max-sm:py-3 max-sm:rounded-b-none max-sm:pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))]"
       title={
         <span className="flex items-center gap-2.5">
-          <span className="w-7 h-7 rounded-xl bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-primary)]">
+          <span className="w-7 h-7 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-primary)]">
             <Pencil className="w-3.5 h-3.5" />
           </span>
           <span>编辑智能体</span>
@@ -59,7 +59,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
           <div
             role="tablist"
             aria-label="编辑智能体分区"
-            className="grid grid-cols-4 gap-1 p-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]"
+            className="grid grid-cols-4 gap-1 p-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]"
           >
             {EDIT_BOT_TABS.map((item, idx) => {
               const Icon = item.icon;

@@ -139,7 +139,7 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
       data-secret-request-card=""
       data-secret-request-status="pending"
     >
-      <div className="w-full max-w-xl min-w-0 overflow-hidden rounded-lg border border-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] bg-[var(--bg-elevated)] shadow-md ring-1 ring-[color-mix(in_srgb,var(--accent-brand)_14%,transparent)]">
+      <div className="w-full max-w-xl min-w-0 overflow-hidden rounded-[var(--radius-lg)] border border-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] bg-[var(--bg-elevated)] shadow-md ring-1 ring-[color-mix(in_srgb,var(--accent-brand)_14%,transparent)]">
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-[color-mix(in_srgb,var(--accent-brand)_18%,transparent)] bg-[var(--accent-brand-soft)]">
           <div className="flex items-center gap-2 min-w-0">
             <span className="inline-flex h-5 w-5 items-center justify-center rounded-xs bg-[var(--accent-brand-soft)] text-[var(--accent-brand-fill,var(--accent-brand))] shrink-0">

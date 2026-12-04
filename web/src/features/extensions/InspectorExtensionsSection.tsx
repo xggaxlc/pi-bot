@@ -259,7 +259,7 @@ const SingleExtensionPanel: React.FC<SinglePanelProps> = React.memo(({
               onAction={conversationId ? handleAction : undefined}
             />
           ) : value !== null && value !== undefined && !blocks ? (
-            <pre className="text-[11px] font-mono text-[var(--text-secondary)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-lg p-2 overflow-x-auto whitespace-pre-wrap break-words">
+            <pre className="text-[11px] font-mono text-[var(--text-secondary)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-[var(--radius-md)] p-2 overflow-x-auto whitespace-pre-wrap break-words">
               {typeof value === 'string' ? value : JSON.stringify(value, null, 2)}
             </pre>
           ) : (

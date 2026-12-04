@@ -88,7 +88,7 @@ export const PresetCredentialsSection: React.FC<PresetCredentialsSectionProps> =
             value={baseUrl}
             onChange={(e) => onBaseUrlChange(e.target.value)}
             placeholder={selectedPreset?.defaultBaseUrl || 'https://...'}
-            className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-[var(--border-strong)] font-mono"
+            className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-[var(--border-strong)] font-mono"
           />
         </div>
       )}

@@ -94,9 +94,9 @@ export const DesktopToolbar: React.FC<DesktopToolbarProps> = ({
   return (
     <div
       data-desktop-toolbar=""
-      className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex-shrink-0 pt-[env(safe-area-inset-top,0px)]"
+      className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex-shrink-0 pt-[env(safe-area-inset-top,0px)]"
     >
-      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2.5 py-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 min-h-12 px-3 py-1.5 md:py-1">
         {/* 左侧：标识、状态、带宽与分辨率 */}
         <div className="flex items-center gap-1.5 min-w-0">
           <div className="w-5 h-5 rounded-[var(--radius-sm)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] flex items-center justify-center shrink-0">

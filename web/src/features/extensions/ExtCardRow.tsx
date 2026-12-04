@@ -130,7 +130,7 @@ export const ExtCardRow: React.FC<ExtCardRowProps> = ({
       data-ext-card-id={effective.cardId}
       data-ext-card-status="active"
     >
-      <div className="border border-[var(--border-subtle)] border-l-[3px] border-l-[var(--accent-brand)] bg-[var(--bg-elevated)] shadow-2xs overflow-hidden max-w-xl w-full min-w-0 rounded-2xl">
+      <div className="border border-[var(--border-subtle)] border-l-[3px] border-l-[var(--accent-brand)] bg-[var(--bg-elevated)] shadow-2xs overflow-hidden max-w-xl w-full min-w-0 rounded-[var(--radius-lg)]">
         <div className="p-3.5 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)] min-w-0">

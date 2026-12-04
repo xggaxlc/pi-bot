@@ -117,7 +117,7 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
           type="button"
           onClick={() => setReloadSeq((n) => n + 1)}
           disabled={loading}
-          className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
         >
           <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
           刷新
@@ -140,15 +140,15 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
       {loading && secrets.length === 0 ? (
         <div className="space-y-1.5">
           {[0, 1].map((row) => (
-            <div key={row} className="h-9 rounded-xl bg-[var(--bg-surface-2)] animate-pulse" />
+            <div key={row} className="h-9 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] animate-pulse" />
           ))}
         </div>
       ) : secrets.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-[var(--border-subtle)] px-3 py-3 text-center text-[10.5px] text-[var(--text-muted)]">
+        <p className="rounded-[var(--radius-md)] border border-dashed border-[var(--border-subtle)] px-3 py-3 text-center text-[10.5px] text-[var(--text-muted)]">
           尚未保存任何隔离凭据。可通过下方表单预配置，或在对话中由 Bot 发起输入卡片收集。
         </p>
       ) : (
-        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
           {secrets.map((secret) => (
             <div key={secret.name} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
               <div className="min-w-0 space-y-0.5">
@@ -172,7 +172,7 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
                     setNotice('');
                     setError('');
                   }}
-                  className="px-2 py-1 rounded-lg border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  className="px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                 >
                   轮换
                 </button>
@@ -181,7 +181,7 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
                   onClick={() => handleDelete(secret.name)}
                   disabled={deletingName === secret.name}
                   aria-label={`吊销凭据 ${secret.name}`}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[var(--border-subtle)] text-[11px] text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11px] text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 disabled:opacity-50 cursor-pointer"
                 >
                   <Trash2 className="w-3 h-3" />
                   吊销
@@ -192,7 +192,7 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
         </div>
       )}
 
-      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-2">
+      <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-2">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <input
             type="text"
@@ -201,7 +201,7 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
             placeholder="变量名（如 GITHUB_TOKEN）"
             aria-label="凭据变量名"
             spellCheck={false}
-            className="px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)]"
+            className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)]"
           />
           <input
             type="text"
@@ -209,7 +209,7 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
             onChange={(e) => setLabelDraft(e.target.value)}
             placeholder="用途说明（可选）"
             aria-label="凭据用途说明"
-            className="px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)]"
+            className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)]"
           />
         </div>
         <div className="flex items-center gap-2">
@@ -223,13 +223,13 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
             onRevealedChange={setShowValue}
             wrapperClassName="relative flex-1 flex items-center"
             toggleClassName="absolute right-1.5 p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-            className="w-full px-2.5 py-1.5 pr-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)]"
+            className="w-full px-2.5 py-1.5 pr-8 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)]"
           />
           <button
             type="button"
             onClick={handleSave}
             disabled={saving || !nameDraft.trim() || !valueDraft.trim()}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 shrink-0 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             {saving ? '保存中…' : '保存凭据'}

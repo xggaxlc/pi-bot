@@ -577,7 +577,7 @@ export default function App() {
               className="absolute inset-0 -m-2 rounded-full bg-[var(--accent-brand-soft)] animate-ping"
               style={{ animationDuration: '2s' }}
             />
-            <div className="relative flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-sm)]">
+            <div className="relative flex h-12 w-12 items-center justify-center rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-sm)]">
               <PiBotLogo size={26} />
             </div>
           </div>
@@ -600,7 +600,7 @@ export default function App() {
     return (
       <div className="flex h-full h-[100dvh] w-full items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] font-sans px-6">
         <div className="flex max-w-sm flex-col items-center gap-3 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 text-center shadow-[var(--shadow-sm)]">
-          <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]">
+          <div className="flex h-11 w-11 items-center justify-center rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]">
             <PiBotLogo size={24} />
           </div>
           <div className="space-y-1">

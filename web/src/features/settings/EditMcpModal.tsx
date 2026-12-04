@@ -304,12 +304,12 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
         />
         <Dialog.Content
           forceMount
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-2rem)] sm:w-full max-w-lg bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-2xl shadow-[var(--shadow-lg)] border border-[var(--border-subtle)] z-50 flex flex-col max-h-[85vh] sm:max-h-[90vh] overflow-hidden outline-none data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-2rem)] sm:w-full max-w-lg bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] border border-[var(--border-subtle)] z-50 flex flex-col max-h-[85vh] sm:max-h-[90vh] overflow-hidden outline-none data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
         >
           {/* Header */}
           <div className="p-4 sm:p-5 border-b border-[var(--border-subtle)] flex items-center justify-between shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-xl bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] flex items-center justify-center shrink-0 shadow-[var(--shadow-xs)]">
+              <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] flex items-center justify-center shrink-0 shadow-[var(--shadow-xs)]">
                 <Wrench className="w-4 h-4" />
               </div>
               <div className="min-w-0">
@@ -335,7 +335,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
 
           {/* Mode Switcher */}
           <div className="px-4 sm:px-5 pt-3 pb-0 shrink-0">
-            <div className="flex gap-1 p-0.5 bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] rounded-lg text-xs font-medium">
+            <div className="flex gap-1 p-0.5 bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] rounded-[var(--radius-sm)] text-xs font-medium">
               <button
                 type="button"
                 onClick={() => handleSwitchMode('form')}
@@ -362,7 +362,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
           {/* Body */}
           <form id="mcp-form" onSubmit={handleSubmit} autoComplete="off" className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4 text-xs">
             {error && (
-              <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl flex items-start gap-2 text-red-700 dark:text-red-300">
+              <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-[var(--radius-md)] flex items-start gap-2 text-red-700 dark:text-red-300">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-500 dark:text-red-400" />
                 <div className="flex-1 text-[11px] leading-relaxed break-all">{error}</div>
               </div>
@@ -379,7 +379,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                   onChange={(e) => handleJsonChange(e.target.value)}
                   placeholder={`例如:\n{\n  "sqlite": {\n    "command": "uvx",\n    "args": ["mcp-server-sqlite", "--db-path", "test.db"]\n  }\n}`}
                   rows={10}
-                  className="w-full px-3 py-2.5 font-mono text-xs border border-[var(--border-subtle)] rounded-xl bg-[var(--bg-surface-2)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--border-strong)] transition-colors leading-relaxed resize-y"
+                  className="w-full px-3 py-2.5 font-mono text-xs border border-[var(--border-subtle)] rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--border-strong)] transition-colors leading-relaxed resize-y"
                 />
                 {jsonError && <p className="text-[11px] text-red-600 dark:text-red-400">{jsonError}</p>}
                 <p className="text-[11px] text-[var(--text-muted)] leading-normal">
@@ -404,7 +404,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                     onChange={(e) => setName(e.target.value)}
                     disabled={!isCreate}
                     placeholder="例如: filesystem, sqlite, github"
-                    className="w-full h-8 px-2.5 text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)] disabled:bg-[var(--bg-surface-2)] disabled:text-[var(--text-muted)] transition-colors"
+                    className="w-full h-8 px-2.5 text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)] disabled:bg-[var(--bg-surface-2)] disabled:text-[var(--text-muted)] transition-colors"
                   />
                   <p className="text-[11px] text-[var(--text-muted)]">
                     工具名称将加上此前缀，如 <code className="text-[var(--text-primary)] bg-[var(--bg-surface-2)] px-1 py-0.5 rounded">mcp_{name || 'name'}_tool</code>
@@ -451,7 +451,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                         value={command}
                         onChange={(e) => setCommand(e.target.value)}
                         placeholder="例如: npx, uvx, node, python"
-                        className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)] transition-colors"
+                        className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)] transition-colors"
                       />
                     </div>
 
@@ -465,7 +465,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                         value={argsStr}
                         onChange={(e) => setArgsStr(e.target.value)}
                         placeholder='例如: -y @modelcontextprotocol/server-filesystem "/path/to/dir"'
-                        className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)] transition-colors"
+                        className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)] transition-colors"
                       />
                       <p className="text-[11px] text-[var(--text-muted)]">空格分隔；带空格路径请用双引号包裹</p>
                     </div>
@@ -480,7 +480,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                         value={cwd}
                         onChange={(e) => setCwd(e.target.value)}
                         placeholder="留空则使用默认工作目录"
-                        className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)] transition-colors"
+                        className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)] transition-colors"
                       />
                     </div>
 
@@ -494,7 +494,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                         onChange={(e) => setEnvStr(e.target.value)}
                         placeholder="KEY=VALUE（每行一个）&#10;DEBUG=1&#10;API_TOKEN=${MY_API_TOKEN}"
                         rows={3}
-                        className="w-full px-2.5 py-2 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)] transition-colors resize-y leading-tight"
+                        className="w-full px-2.5 py-2 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)] transition-colors resize-y leading-tight"
                       />
                       <p className="text-[11px] text-[var(--text-muted)]">
                         支持 <code className="text-[var(--text-primary)] bg-[var(--bg-surface-2)] px-1 py-0.5 rounded">{'${变量名}'}</code> 引用「MCP 凭据变量」或进程环境变量，避免明文写入 mcp.json。
@@ -513,7 +513,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                         value={url}
                         onChange={(e) => setUrl(e.target.value)}
                         placeholder="例如: https://mcp.example.com/mcp"
-                        className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)] transition-colors"
+                        className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)] transition-colors"
                       />
                     </div>
 
@@ -527,7 +527,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                         onChange={(e) => setHeadersStr(e.target.value)}
                         placeholder="Header: Value（每行一个）&#10;x-api-key: ${EXA_API_KEY}"
                         rows={3}
-                        className="w-full px-2.5 py-2 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)] transition-colors resize-y leading-tight"
+                        className="w-full px-2.5 py-2 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)] transition-colors resize-y leading-tight"
                       />
                       <p className="text-[11px] text-[var(--text-muted)]">
                         支持 <code className="text-[var(--text-primary)] bg-[var(--bg-surface-2)] px-1 py-0.5 rounded">{'${变量名}'}</code> 引用「MCP 凭据变量」或进程环境变量，避免明文写入 mcp.json。
@@ -571,7 +571,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                     value={callTimeoutMs}
                     onChange={(e) => setCallTimeoutMs(e.target.value)}
                     placeholder="默认 30000（范围 1000–600000 ms）"
-                    className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)] transition-colors"
+                    className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)] transition-colors"
                   />
                   <p className="text-[11px] text-[var(--text-muted)]">
                     留空使用默认 30000 ms；执行耗时较长的工具可调大（最高 600000 ms）。
@@ -579,7 +579,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                 </div>
 
                 {showPlaintextWarning && (
-                  <div className="p-2.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2 text-amber-800 dark:text-amber-200 text-[11px] leading-relaxed">
+                  <div className="p-2.5 rounded-[var(--radius-md)] bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2 text-amber-800 dark:text-amber-200 text-[11px] leading-relaxed">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
                     <span>
                       检测到可能包含明文密钥；建议在「MCP 凭据变量」中保存后改用 <code className="px-1 py-0.5 rounded bg-amber-100/80 dark:bg-amber-900/50">{'${变量名}'}</code> 引用，防止 Bot 直接读取配置文件明文。
@@ -596,7 +596,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
               type="button"
               onClick={() => onOpenChange(false)}
               disabled={submitting}
-              className="px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] rounded-[var(--radius-sm)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               取消
             </button>
@@ -604,7 +604,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
               type="submit"
               form="mcp-form"
               disabled={submitting}
-              className="px-4 py-1.5 text-xs font-medium bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] hover:opacity-90 disabled:opacity-50 rounded-lg shadow-[var(--shadow-xs)] flex items-center gap-1.5 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-4 py-1.5 text-xs font-medium bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] hover:opacity-90 disabled:opacity-50 rounded-[var(--radius-sm)] shadow-[var(--shadow-xs)] flex items-center gap-1.5 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
             >
               {submitting ? (
                 <>

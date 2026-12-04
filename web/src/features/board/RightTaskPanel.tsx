@@ -175,7 +175,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
         </div>
 
         {/* 顶部标题与关闭按钮 */}
-        <div className="min-h-10 md:h-10 flex items-center justify-between px-3.5 py-2 pt-[calc(0.5rem_+_env(safe-area-inset-top,0px))] md:py-0 md:pt-0 border-b border-[var(--border-subtle)] flex-shrink-0">
+        <div className="min-h-12 md:h-12 flex items-center justify-between px-3.5 py-2 pt-[calc(0.5rem_+_env(safe-area-inset-top,0px))] md:py-0 md:pt-0 border-b border-[var(--border-subtle)] flex-shrink-0">
           <h3 className="text-[13px] font-semibold text-[var(--text-primary)] leading-none truncate">
             工作台
           </h3>
@@ -185,7 +185,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
               aria-label="折叠面板"
               type="button"
               onClick={onClose}
-              className="w-6 h-6 rounded-[var(--radius-sm)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer shrink-0"
+              className="w-7 h-7 rounded-[var(--radius-sm)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer shrink-0"
             >
               <PanelRightClose className="w-3.5 h-3.5" />
             </button>

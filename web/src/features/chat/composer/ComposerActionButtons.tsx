@@ -5,7 +5,7 @@ import { Hint } from '../../../components/Tooltip';
 export const NoModelGuideCard: React.FC<{ onOpenProviders?: () => void }> = ({ onOpenProviders }) => (
   <div
     data-testid="no-model-guide"
-    className="rounded-2xl border border-amber-300/70 dark:border-amber-700/60 bg-amber-50/80 dark:bg-amber-950/40 px-3.5 py-2.5 text-amber-900 dark:text-amber-100"
+    className="rounded-[var(--radius-lg)] border border-amber-300/70 dark:border-amber-700/60 bg-amber-50/80 dark:bg-amber-950/40 px-3.5 py-2.5 text-amber-900 dark:text-amber-100"
   >
     <div className="flex items-start justify-between gap-3">
       <div className="min-w-0">
@@ -18,7 +18,7 @@ export const NoModelGuideCard: React.FC<{ onOpenProviders?: () => void }> = ({ o
         <button
           type="button"
           onClick={onOpenProviders}
-          className="shrink-0 rounded-lg border border-amber-300 dark:border-amber-700 bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-amber-900 dark:text-amber-100 hover:bg-amber-100/70 dark:hover:bg-amber-900/40 transition-colors cursor-pointer"
+          className="shrink-0 rounded-[var(--radius-sm)] border border-amber-300 dark:border-amber-700 bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-amber-900 dark:text-amber-100 hover:bg-amber-100/70 dark:hover:bg-amber-900/40 transition-colors cursor-pointer"
         >
           去设置
         </button>

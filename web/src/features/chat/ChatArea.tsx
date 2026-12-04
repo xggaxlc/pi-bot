@@ -682,42 +682,40 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             }
           : undefined
       }
-      className="flex-1 h-full bg-[var(--bg-surface)] text-[var(--text-primary)] flex flex-col overflow-hidden relative"
+      className="flex-1 h-full bg-[var(--bg-surface)] text-[var(--text-primary)] flex overflow-hidden min-w-0 relative"
     >
-      <ChatHeaderBar
-        activeBot={activeBot}
-        unreadTotal={unreadTotal}
-        turns={ctrl.turns}
-        maxTurns={ctrl.maxTurns}
-        turnBudgetTight={ctrl.turnBudgetTight}
-        contextTokens={ctrl.contextTokens}
-        contextWindow={ctrl.contextWindow}
-        enabledBotSchedulesCount={ctrl.enabledBotSchedulesCount}
-        runningBotSchedulesCount={ctrl.runningBotSchedulesCount}
-        stoppableCount={ctrl.stoppableCount}
-        desktopOpen={desktopOpenRaw}
-        rightPanelOpen={rightPanelOpenRaw}
-        hasRunningTasks={tasks.some((t) => t.status === 'running')}
-        transcriptSyncing={transcriptView.kind === 'chat' && transcriptSyncing}
-        transcriptSyncStartedAt={transcriptSyncStartedAt}
-        transcriptSyncError={transcriptView.kind === 'chat' ? transcriptSyncError : null}
-        onOpenMobileMenu={onOpenMobileMenu}
-        onOpenCommandPalette={onOpenCommandPalette}
-        onOpenSchedulesInspector={openSchedulesInspector}
-        onOpenStopAll={() => ctrl.setStopAllOpen(true)}
-        onOpenConfirmReset={() => ctrl.setConfirmResetOpen(true)}
-        onToggleDesktop={() => updateDesktopOpen(!desktopOpenRaw)}
-        onToggleRightPanel={() => updateRightPanelOpen(!rightPanelOpenRaw)}
-      />
+      <div className="flex-1 flex flex-col min-w-0 h-full">
+        <ChatHeaderBar
+          activeBot={activeBot}
+          unreadTotal={unreadTotal}
+          turns={ctrl.turns}
+          maxTurns={ctrl.maxTurns}
+          turnBudgetTight={ctrl.turnBudgetTight}
+          contextTokens={ctrl.contextTokens}
+          contextWindow={ctrl.contextWindow}
+          enabledBotSchedulesCount={ctrl.enabledBotSchedulesCount}
+          runningBotSchedulesCount={ctrl.runningBotSchedulesCount}
+          stoppableCount={ctrl.stoppableCount}
+          desktopOpen={desktopOpenRaw}
+          rightPanelOpen={rightPanelOpenRaw}
+          hasRunningTasks={tasks.some((t) => t.status === 'running')}
+          transcriptSyncing={transcriptView.kind === 'chat' && transcriptSyncing}
+          transcriptSyncStartedAt={transcriptSyncStartedAt}
+          transcriptSyncError={transcriptView.kind === 'chat' ? transcriptSyncError : null}
+          onOpenMobileMenu={onOpenMobileMenu}
+          onOpenCommandPalette={onOpenCommandPalette}
+          onOpenSchedulesInspector={openSchedulesInspector}
+          onOpenStopAll={() => ctrl.setStopAllOpen(true)}
+          onOpenConfirmReset={() => ctrl.setConfirmResetOpen(true)}
+          onToggleDesktop={() => updateDesktopOpen(!desktopOpenRaw)}
+          onToggleRightPanel={() => updateRightPanelOpen(!rightPanelOpenRaw)}
+        />
 
-      <OtherApprovalsBanner
-        otherPendingApprovals={otherPendingApprovals}
-        allBots={allBots}
-        onSelectBot={onSelectBot}
-      />
-
-      <div className="flex-1 flex overflow-hidden min-h-0 relative">
-        <div className="flex-1 flex flex-col min-w-0 h-full">
+        <OtherApprovalsBanner
+          otherPendingApprovals={otherPendingApprovals}
+          allBots={allBots}
+          onSelectBot={onSelectBot}
+        />
           <div className="relative flex-1 min-w-0 min-h-0 flex flex-col">
             {/* 后台补拉失败时：顶栏下方全宽细条，有明确边界、不遮消息、不挡输入框。 */}
             {transcriptView.kind === 'chat' ? (
@@ -963,51 +961,50 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           </ErrorBoundary>
         ) : null}
 
-        {/* 右侧折叠面板 (按需懒加载) */}
-        {rightPanelOpen ? (
-          <ErrorBoundary title="工作台面板加载异常">
-            <Suspense fallback={<InspectorSkeleton />}>
-              <RightTaskPanel
-                open={rightPanelPresence.visible}
-                onClose={() => updateRightPanelOpen(false)}
-                tasks={tasks}
-                allBots={allBots}
-                activeBot={activeBot}
-                liveState={liveState}
-                availableModels={availableModels}
-                developerMode={showTools}
-                conversationId={activeConversationId}
-                extensions={extensions}
-                onPatchExtState={patchExtState}
-                onSelectTask={(task) => {
-                  openWork(task);
-                }}
-                schedules={schedules}
-                onCreateSchedule={() => {
-                  setEditingSchedule(null);
-                  setScheduleModalOpen(true);
-                }}
-                onViewSchedule={(schedule: ScheduledTask) => {
-                  setDetailScheduleId(schedule.id);
-                }}
-                onEditSchedule={(schedule: ScheduledTask) => {
-                  setEditingSchedule(schedule);
-                  setScheduleModalOpen(true);
-                }}
-                onOpenScheduleRuns={(schedule: ScheduledTask) => {
-                  setRunsDialogTarget({ scheduleId: schedule.id });
-                }}
-                onToggleScheduleEnabled={onToggleScheduleEnabled}
-                onRunScheduleNow={onRunScheduleNow}
-                onCancelScheduleRun={onCancelScheduleRun}
-                onDeleteSchedule={onDeleteSchedule}
-                onCancelFollowUp={onCancelFollowUp}
-                topicsPanel={ctrl.effectiveTopicsPanel}
-              />
-            </Suspense>
-          </ErrorBoundary>
-        ) : null}
-      </div>
+      {/* 右侧折叠面板 (按需懒加载) */}
+      {rightPanelOpen ? (
+        <ErrorBoundary title="工作台面板加载异常">
+          <Suspense fallback={<InspectorSkeleton />}>
+            <RightTaskPanel
+              open={rightPanelPresence.visible}
+              onClose={() => updateRightPanelOpen(false)}
+              tasks={tasks}
+              allBots={allBots}
+              activeBot={activeBot}
+              liveState={liveState}
+              availableModels={availableModels}
+              developerMode={showTools}
+              conversationId={activeConversationId}
+              extensions={extensions}
+              onPatchExtState={patchExtState}
+              onSelectTask={(task) => {
+                openWork(task);
+              }}
+              schedules={schedules}
+              onCreateSchedule={() => {
+                setEditingSchedule(null);
+                setScheduleModalOpen(true);
+              }}
+              onViewSchedule={(schedule: ScheduledTask) => {
+                setDetailScheduleId(schedule.id);
+              }}
+              onEditSchedule={(schedule: ScheduledTask) => {
+                setEditingSchedule(schedule);
+                setScheduleModalOpen(true);
+              }}
+              onOpenScheduleRuns={(schedule: ScheduledTask) => {
+                setRunsDialogTarget({ scheduleId: schedule.id });
+              }}
+              onToggleScheduleEnabled={onToggleScheduleEnabled}
+              onRunScheduleNow={onRunScheduleNow}
+              onCancelScheduleRun={onCancelScheduleRun}
+              onDeleteSchedule={onDeleteSchedule}
+              onCancelFollowUp={onCancelFollowUp}
+              topicsPanel={ctrl.effectiveTopicsPanel}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      ) : null}
 
       <ChatAreaModals
         activeBot={activeBot}
