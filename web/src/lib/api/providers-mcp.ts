@@ -1,5 +1,7 @@
 import type {
   BuiltinProviderPreset,
+  FetchModelsInput,
+  FetchModelsResult,
   McpOAuthAttemptView,
   McpOAuthStartResult,
   McpServerInput,
@@ -54,27 +56,9 @@ export function probeProvider(
   });
 }
 
-export interface FetchProviderModelsInput {
-  providerId?: string;
-  baseUrl?: string;
-  apiKey?: string;
-  api?: string;
-  headers?: Record<string, string>;
-}
+export type FetchProviderModelsInput = FetchModelsInput;
 
-export interface FetchProviderModelsResult {
-  ok: boolean;
-  models?: Array<{
-    id: string;
-    name: string;
-    contextWindow?: number;
-    reasoning: boolean;
-    input?: ('text' | 'image')[];
-    thinkingLevels?: string[];
-    thinkingLevelMap?: Record<string, string | null>;
-  }>;
-  error?: string;
-}
+export type FetchProviderModelsResult = FetchModelsResult;
 
 export function fetchProviderModels(
   input: FetchProviderModelsInput,

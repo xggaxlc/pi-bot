@@ -47,6 +47,7 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
       { id: 'future-unlisted-model' },
       { id: 'future-unlisted-model' },
       { id: 'declared-levels', reasoning_levels: ['low', 'high'] },
+      { id: 'with-output-limit', context_window: 1000000, max_output_tokens: 384000, reasoning_levels: ['low', 'high', 'max'] },
     ] }));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -75,7 +76,7 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
     assert.equal(auth, `Bearer ${secret}`);
     assert.equal(reloads, 1);
     const response = JSON.parse(text);
-    assert.equal(response.added, 2);
+    assert.equal(response.added, 3);
     assert.deepEqual(Object.keys(response).sort(), ['added', 'discovered', 'unknown']);
     // Exercise the actual runtime parser/catalog too, not just a fake reload hook.
     const { ModelManager } = await import('../src/runtime/models.js');
@@ -101,6 +102,15 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
     const known = models.find((m) => m.id === 'declared-levels');
     assert.deepEqual(known.thinkingLevels, ['low', 'high']);
     assert.equal(known.thinkingLevelMap.max, null);
+    const withOutput = models.find((m) => m.id === 'with-output-limit');
+    assert.equal(withOutput.contextWindow, 1000000);
+    assert.equal(withOutput.maxTokens, 384000);
+    assert.deepEqual(withOutput.catalogBaseline, {
+      name: 'with-output-limit',
+      contextWindow: 1000000,
+      maxTokens: 384000,
+    });
+    assert.equal(manager.models.getModel('fixture', 'with-output-limit')?.maxTokens, 384000);
     const again = await refresh();
     assert.equal((await again.json() as any).added, 0);
     assert.equal(calls, 2);
@@ -129,7 +139,7 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
     assert.equal(readModelsJson(file).providers!.fixture.apiKey, 'changed-fake-key');
     seed(); mode = 'ok';
     const parallel = await Promise.all([refresh(), refresh()]);
-    assert.deepEqual((await Promise.all(parallel.map(async (r) => (await r.json() as any).added))).sort(), [0, 2]);
+    assert.deepEqual((await Promise.all(parallel.map(async (r) => (await r.json() as any).added))).sort(), [0, 3]);
     seed(); mode = 'delete'; assert.equal((await refresh()).status, 502);
     assert.deepEqual(readModelsJson(file), { providers: {} });
     assert.equal((await refresh()).status, 404);

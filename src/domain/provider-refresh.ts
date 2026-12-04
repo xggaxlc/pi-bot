@@ -65,6 +65,7 @@ export async function refreshProviderCatalog(id: string, customPath?: string): P
     // extractor fallback values or runtime default context/cost as vendor facts.
     const entry: Record<string, unknown> = { id: model.id, name: model.name };
     if (model.contextWindow !== undefined) entry.contextWindow = model.contextWindow;
+    if (model.maxTokens !== undefined) entry.maxTokens = model.maxTokens;
     const levels = [...new Set((model.thinkingLevels ?? []).map((l) => l.trim().toLowerCase()))]
       .filter((l) => (STANDARD_THINKING_LEVELS as readonly string[]).includes(l));
     if (levels.length) {
@@ -79,6 +80,7 @@ export async function refreshProviderCatalog(id: string, customPath?: string): P
     entry.catalogBaseline = {
       name: entry.name,
       ...(entry.contextWindow === undefined ? {} : { contextWindow: entry.contextWindow }),
+      ...(entry.maxTokens === undefined ? {} : { maxTokens: entry.maxTokens }),
     };
     models.push(entry);
     ids.add(model.id);

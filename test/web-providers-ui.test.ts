@@ -5,6 +5,7 @@ import { h, importWeb, renderUi } from './helpers/web.js';
 const {
   COMMON_APIS,
   modelDraftsFromFetched,
+  modelDraftsFromSummary,
   validateAndBuildProviderPayload,
 } = await importWeb('features/settings/provider/providerFormHelpers');
 const { ModelListEditor } = await importWeb('features/settings/provider/ModelListEditor');
@@ -31,6 +32,7 @@ test('ModelListEditor renders only model ID input without a separate display-nam
       id: 'opencode-go/deepseek-v4.1-flash',
       name: 'DeepSeek V4.1 Flash 1017',
       contextWindow: 1000000,
+      maxTokens: 384000,
       reasoning: true,
       input: ['text', 'image'],
     },
@@ -38,6 +40,7 @@ test('ModelListEditor renders only model ID input without a separate display-nam
 
   assert.equal(fetched.length, 1);
   assert.equal(fetched[0].id, 'opencode-go/deepseek-v4.1-flash');
+  assert.equal(fetched[0].maxTokens, '384000');
   assert.equal(fetched[0].vision, true);
   assert.equal('name' in fetched[0], false);
 
@@ -55,6 +58,7 @@ test('ModelListEditor renders only model ID input without a separate display-nam
   );
 
   assert.match(html, /value="opencode-go\/deepseek-v4\.1-flash"/);
+  assert.match(html, /输出 384k/);
   assert.doesNotMatch(html, /显示名称/);
   assert.doesNotMatch(html, /DeepSeek V4\.1 Flash 1017/);
 
@@ -75,6 +79,7 @@ test('ModelListEditor renders only model ID input without a separate display-nam
     assert.equal(built.payload.models?.length, 1);
     assert.equal(built.payload.models?.[0].id, 'opencode-go/deepseek-v4.1-flash');
     assert.equal(built.payload.models?.[0].name, '');
+    assert.equal(built.payload.models?.[0].maxTokens, 384000);
     assert.deepEqual(built.payload.models?.[0].input, ['text', 'image']);
   }
 });
@@ -137,5 +142,51 @@ test('verifying an unknown-capability model clears catalogMetadata via null mark
   if (built.ok) {
     assert.equal(built.payload.models?.length, 1);
     assert.equal(built.payload.models?.[0].catalogMetadata, null);
+  }
+});
+
+
+test('provider form helpers round-trip, clear, and validate maxTokens', () => {
+  const drafts = modelDraftsFromSummary([
+    { id: 'm1', name: 'm1', contextWindow: 1000000, maxTokens: 384000, reasoning: true },
+  ]);
+  assert.equal(drafts[0].maxTokens, '384000');
+
+  // Clearing maxTokens on an existing model emits null so backend removes it.
+  const cleared = validateAndBuildProviderPayload({
+    id: 'magpie-local',
+    name: 'Magpie',
+    apiProtocol: 'openai-responses',
+    baseUrl: 'http://127.0.0.1:3425/v1',
+    apiKey: '',
+    mode: 'custom',
+    models: [{ ...drafts[0], maxTokens: '' }],
+    provider: {
+      id: 'magpie-local',
+      name: 'Magpie',
+      hasKey: true,
+      models: [{ id: 'm1', name: 'm1', contextWindow: 1000000, maxTokens: 384000, reasoning: true }],
+    },
+    selectedPreset: null,
+  });
+  assert.equal(cleared.ok, true);
+  if (cleared.ok) {
+    assert.equal(cleared.payload.models?.[0].maxTokens, null);
+  }
+
+  // Non-positive maxTokens fails client-side validation.
+  const invalid = validateAndBuildProviderPayload({
+    id: 'magpie-local',
+    name: 'Magpie',
+    apiProtocol: 'openai-responses',
+    baseUrl: 'http://127.0.0.1:3425/v1',
+    apiKey: '',
+    mode: 'custom',
+    models: [{ ...drafts[0], maxTokens: '0' }],
+    selectedPreset: null,
+  });
+  assert.equal(invalid.ok, false);
+  if (!invalid.ok) {
+    assert.match(invalid.error, /最大输出长度必须为正整数/);
   }
 });

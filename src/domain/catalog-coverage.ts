@@ -125,13 +125,13 @@ export function providerCatalog(
  * `catalogBaseline` is bookkeeping, not user data: it records the values the writer itself put into an
  * entry, which is the only thing that can prove a thin entry is still untouched (issue #494).
  */
-const THIN_ENTRY_KEYS = new Set(['id', 'name', 'contextWindow', 'catalogMetadata', 'catalogBaseline']);
+const THIN_ENTRY_KEYS = new Set(['id', 'name', 'contextWindow', 'maxTokens', 'catalogMetadata', 'catalogBaseline']);
 
 /** Capability declarations a user can make. These always win over the catalog. */
 const CAPABILITY_KEYS = ['reasoning', 'thinkingLevels', 'thinkingLevelMap'] as const;
 
 /** Fields of a thin entry a user can set. Their system-written values are kept in `catalogBaseline`. */
-const USER_VALUE_KEYS = ['name', 'contextWindow'] as const;
+const USER_VALUE_KEYS = ['name', 'contextWindow', 'maxTokens'] as const;
 
 /**
  * Whether every user-settable value still is the one `refreshProviderCatalog` wrote.

@@ -418,3 +418,40 @@ test('a connection speaking another API keeps its own entry instead of trusting 
     await provider.close();
   }
 });
+
+
+test('issue #494 baseline protects user-edited maxTokens while dropping untouched discovery maxTokens', async () => {
+  const provider = await seededProvider([{ id: 'gpt-99-astra-test', context_window: 128_000, max_output_tokens: 64_000 }], []);
+  try {
+    writeCatalog([], 0);
+    assert.deepEqual(await provider.refresh(), { added: 1, discovered: 1, unknown: 1 });
+    assert.deepEqual(modelEntries(), [
+      {
+        id: 'gpt-99-astra-test',
+        name: 'gpt-99-astra-test',
+        contextWindow: 128_000,
+        maxTokens: 64_000,
+        catalogMetadata: 'unknown',
+        catalogBaseline: { name: 'gpt-99-astra-test', contextWindow: 128_000, maxTokens: 64_000 },
+      },
+    ]);
+
+    // Untouched entry is dropped once the catalog learns the id.
+    writeCatalog([astra], Date.now());
+    assert.deepEqual(pruneCatalogBackedModels({ modelsPath: modelsFile }), { removed: 1, filled: 0 });
+    assert.deepEqual(modelEntries(), []);
+
+    // Re-seed from discovery, then user edits maxTokens -> preserved and backfilled.
+    writeCatalog([], 0);
+    await provider.refresh();
+    patchEntry('gpt-99-astra-test', { maxTokens: 384_000 });
+    writeCatalog([astra], Date.now());
+    assert.deepEqual(pruneCatalogBackedModels({ modelsPath: modelsFile }), { removed: 0, filled: 1 });
+    const [entry] = modelEntries();
+    assert.equal(entry!.maxTokens, 384_000);
+    assert.equal(entry!.reasoning, true);
+    assert.deepEqual(entry!.thinkingLevelMap, { ...THINKING_MAP });
+  } finally {
+    await provider.close();
+  }
+});
