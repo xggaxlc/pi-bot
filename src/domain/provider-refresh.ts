@@ -1,51 +1,8 @@
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
+import { guardedFetch } from '../plugins/net-guard.js';
 import { apiCompatible, healCatalogModels, providerCatalog } from './catalog-coverage.js';
 import { resolveProviderModelsRequest } from './provider-probe.js';
 import { buildThinkingLevelMap, extractModelsFromResponse, readModelsJson, STANDARD_THINKING_LEVELS, writeModelsJson } from './providers.js';
-
-/** 目录发现请求的上限：与 `web_fetch` 同量级，只是不做 SSRF 判定。 */
-const DISCOVERY_TIMEOUT_MS = 30_000;
-const DISCOVERY_MAX_BYTES = 4 * 1024 * 1024;
-
-/**
- * 取「用户自己配置的」模型目录端点。
- *
- * **不走 `guardedFetch`**：那套 SSRF 防护是为 `web_fetch` 设计的（模型可能被诱导去抓内网），而这里的 URL
- * 来自管理员自己保存的厂商配置 —— 把 Ollama / vLLM / OneAPI / magpie 这类局域网网关判成「拒绝抓取内网地址」，
- * 会让「刷新模型」永远失败；而「测试连接」走另一条探测路径，照样显示 HTTP 200，看起来像网络问题。
- *
- * 仍然保留防护里真正有用的部分：**不跟重定向**（目标由配置决定，不交给对端）、超时、响应体上限、
- * 失败时不把上游正文 / URL / 凭据带出去。
- */
-async function fetchCatalogDocument(url: string, headers: Record<string, string>): Promise<string> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), DISCOVERY_TIMEOUT_MS);
-  try {
-    const response = await fetch(url, {
-      headers: { Accept: 'application/json', ...headers },
-      redirect: 'error',
-      signal: controller.signal,
-    });
-    if (!response.ok) throw new Error(`远端模型目录请求失败（HTTP ${response.status}）`);
-    const reader = response.body?.getReader();
-    if (!reader) return await response.text();
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > DISCOVERY_MAX_BYTES) {
-        await reader.cancel();
-        throw new Error(`模型目录响应超过 ${Math.round(DISCOVERY_MAX_BYTES / 1024 / 1024)} MB`);
-      }
-      chunks.push(Buffer.from(value));
-    }
-    return Buffer.concat(chunks).toString('utf8');
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 // Network requests may overlap; merge against the latest file only AFTER discovery.
 // No await between the final read and atomic write: edits/deletes cannot be resurrected.
@@ -56,11 +13,14 @@ export async function refreshProviderCatalog(id: string, customPath?: string): P
   if (!before) throw new Error('厂商不存在');
   const target = resolveProviderModelsRequest({ providerId: id, saved: before });
   if (!target) throw new Error('未配置可用的模型目录端点');
-  // 目标是用户保存的端点，不是模型给的 URL（详见 `fetchCatalogDocument`）：不套 `web_fetch` 的 SSRF 判定。
-  // 重定向一律不跟，凭据不出第一条请求。
-  const body = await fetchCatalogDocument(target.url, target.headers);
+  // 端点是管理员自己保存的（不是模型给的地址），逐次放开私网判定即可：不设环境变量也能刷新内网网关。
+  // `allowPrivate` 只影响这一次调用，`web_fetch` / 订阅目录仍受原守卫约束（D273）。
+  // 其余防护照旧：DNS pinning、禁止重定向（凭据不出第一条请求）、30 秒超时、4 MB 上限。
+  const result = await guardedFetch(target.url, { headers: target.headers, maxHops: 0, allowPrivate: true });
+  // 不向用户回显远端正文、URL 或传输层错误（可能含凭据）。
+  if (!result.ok) throw new Error('远端模型目录请求失败，请检查端点、凭据及出站访问限制');
   let raw: unknown;
-  try { raw = JSON.parse(body); } catch { throw new Error('远端模型目录不是有效 JSON'); }
+  try { raw = JSON.parse(result.body); } catch { throw new Error('远端模型目录不是有效 JSON'); }
   const envelope = raw as { data?: unknown; models?: unknown } | null;
   if (!Array.isArray(raw) && !Array.isArray(envelope?.data) && !Array.isArray(envelope?.models)) {
     throw new Error('远端模型目录格式无效');
