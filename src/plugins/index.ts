@@ -1,10 +1,12 @@
 import type { Extension, ToolRegistration } from '@earendil-works/pi-durable';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search';
+import { createFitImagesExtension } from '@earendil-works/pi-durable/images/fit';
 import type { PluginMeta } from '../domain/plugins.js';
 import type { PluginServices } from '../runtime/services.js';
 import { createIdentityPlugin } from './identity.js';
 import { createCodingPlugin } from './coding.js';
+import { sharpImageProcessor } from './coding/image-read.js';
 import { createShellPlugin } from './shell.js';
 import { createWebPlugin } from './web.js';
 import { createTodoPlugin } from './todo.js';
@@ -62,6 +64,9 @@ export const PLUGIN_META: PluginMeta[] = [
   { id: 'mcp', alwaysOn: true },
   { id: 'acp', alwaysOn: true },
   { id: 'codemode' },
+  // 放在末尾：先跑的扩展 `afterTool` 仍能看到原始图片，由 `fit-images` 在落库前按当前模型限额压缩/剔除损坏图
+  // （覆盖 MCP / 外部扩展 / codemode `image()` 等非 `read` 路径；无工具也无提示词段，不改快照）。
+  { id: 'fit-images', alwaysOn: true },
 ];
 
 const WEB_SEARCH_QUERY_RE = /\bweb[_\s-]?search\b|搜索网页|联网搜索/i;
@@ -194,6 +199,7 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   add(createMcpPlugin());
   add(createAcpPlugin(services));
   add(createCodemodePlugin({ namespaces: codemodeMcpNamespaces }));
+  add(createFitImagesExtension(sharpImageProcessor));
   // D220：不在 `PLUGIN_META`（不是可开关的插件），只挂到 `sched:` 会话上（`threads.ts` 的 `agentChangeFor`）。
   add(createRoutineWorkerPlugin());
 
