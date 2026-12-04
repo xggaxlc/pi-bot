@@ -160,6 +160,15 @@ notes 只写三段正文，**不含** `## v<version> — 日期` 标题行（脚
   prepare 回填后会再查一遍，publish 也会对 release commit 里的 CHANGELOG 再查一遍。
 - 门禁数字**禁止手填**、禁止留 `TODO`／`…`／`0`。`test:empty-home:all` 数字与 `npm run check` 完全相同时写成「同数」。
 - 写完 notes，prepare 拷进去；之后不要手改 CHANGELOG 再让人猜——重跑一遍 prepare 更省事。
+- **说明里的界面名词要对着最终代码核，别把中间 commit 当交付**：这一批里同一个东西被改过几次时（改名的主题预设、
+  重做两轮的配色、先加后删的按钮），notes 要写**合并到 `master` 后的最终形态**，不要写某个中间提交的样子。
+  具体的坑 v0.40.34 踩过（issue #640）：`cool-slate` 这个预设先被重做成无彩石墨（#633）、又被改名「极简纯白」并重做
+  配色（#636），发版说明却写成「新增『工作室白』主题」，并把 #633 那版中间色值当成交付描述——用户升级后在主题列表里
+  根本找不到这个名字。写完 notes 至少核一遍：
+  1. 提到的主题 / 预设名能在 `web/src/lib/theme.ts` 的 `THEME_PRESETS[].label` 里找到（改名就写成「旧名 → 新名」）；
+  2. 提到的颜色能在 `web/src` 里 `grep` 到；
+  3. 拿 `git log <上个 tag>..origin/master --oneline` 一条条对：每条提交要么在说明里有一句，要么能说清为什么不用写。
+  `test/changelog-theme-labels.test.ts` 会自动咬住第 1、2 条（只看最新版本段），第 3 条只能人工对。
 
 ---
 
