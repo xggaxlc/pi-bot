@@ -571,3 +571,29 @@ test('PUT/GET /api/providers round-trips maxTokens, preserves/clears safely, and
   assert.equal(cleared.models[0].maxTokens, undefined);
   assert.equal('maxTokens' in (readModelsJson(modelsJsonPath).providers?.['max-tokens-probe'] as any).models[0], false);
 });
+
+// The extractor must survive a broken upstream: a field that is present but unusable (`""`, `0`, `-1`) used
+// to win the old `??` chain and then parse to `undefined`, hiding the valid value behind it — and, when that
+// field was a context window, letting `max_tokens` (the window) be persisted as the output budget.
+test('extractModelsFromResponse validates every candidate instead of trusting the first non-null one', async () => {
+  const { extractModelsFromResponse } = await import('../src/domain/providers.js');
+  const extract = (entry: Record<string, unknown>): { contextWindow: number | undefined; maxTokens: number | undefined } => {
+    const [model] = extractModelsFromResponse([{ id: 'probe-model', ...entry }]);
+    assert.ok(model, `entry ${JSON.stringify(entry)} must still produce a model`);
+    return { contextWindow: model.contextWindow, maxTokens: model.maxTokens };
+  };
+
+  // Empty / zero / negative explicit window: skipped, the legacy `max_tokens` answers for the window and
+  // must NOT also become the output limit.
+  assert.deepEqual(extract({ context_window: '', max_tokens: 200_000 }), { contextWindow: 200_000, maxTokens: undefined });
+  assert.deepEqual(extract({ context_window: 0, max_tokens: 200_000 }), { contextWindow: 200_000, maxTokens: undefined });
+  assert.deepEqual(extract({ context_window: -1, max_tokens: 200_000 }), { contextWindow: 200_000, maxTokens: undefined });
+  // Legacy endpoint: `max_tokens` is the window and there is no output limit to report.
+  assert.deepEqual(extract({ max_tokens: 200_000 }), { contextWindow: 200_000, maxTokens: undefined });
+  // A bad output candidate no longer shadows a good one, and a fractional value is floored, not rounded.
+  assert.deepEqual(extract({ max_output_tokens: 0, max_completion_tokens: 32_000 }), { contextWindow: undefined, maxTokens: 32_000 });
+  assert.deepEqual(extract({ max_output_tokens: 0, max_completion_tokens: 32_000.9 }), { contextWindow: undefined, maxTokens: 32_000 });
+  // Real explicit window plus a legacy `max_tokens` that is really the output limit.
+  assert.deepEqual(extract({ context_window: 1_000_000, max_tokens: 384_000 }), { contextWindow: 1_000_000, maxTokens: 384_000 });
+  assert.deepEqual(extract({ context_window: 1_000_000, max_output_tokens: 384_000 }), { contextWindow: 1_000_000, maxTokens: 384_000 });
+});

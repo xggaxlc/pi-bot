@@ -520,11 +520,28 @@ export function resolveBuiltinModelVision(modelId: string): boolean {
 
 function parsePositiveInt(raw: unknown): number | undefined {
   if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
-    return Math.round(raw);
+    // `floor` matches `saveProvider` and the settings form: one value must not become 1000 in one place
+    // and 1001 in another depending on which path parsed it.
+    return Math.floor(raw);
   }
   if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) {
     const n = parseInt(raw.trim(), 10);
     return n > 0 ? n : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Runs every candidate through `parsePositiveInt` and keeps the first one that survives.
+ *
+ * A `??` chain cannot do this: `??` only skips `null` / `undefined`, so a broken upstream reporting `""`,
+ * `0` or `-1` in an earlier field would win the chain and then parse to `undefined` — swallowing the
+ * perfectly good value later down the list. Per-candidate parsing moves past those instead.
+ */
+function firstPositiveInt(candidates: readonly unknown[]): number | undefined {
+  for (const raw of candidates) {
+    const value = parsePositiveInt(raw);
+    if (value !== undefined) return value;
   }
   return undefined;
 }
@@ -558,24 +575,33 @@ export function extractModelsFromResponse(raw: unknown): FetchedModel[] {
     const name = nameStr || id;
 
     // context window & max output tokens
-    const explicitCwRaw =
-      m.context_window ?? m.context_length ?? m.max_context_length ?? m.inputTokenLimit ?? m.max_input_tokens;
-    const contextWindow = parsePositiveInt(explicitCwRaw ?? m.max_tokens);
+    // Both are picked per candidate, not with one `??` chain: an upstream that reports `""` or `0` for its
+    // preferred field must not shadow the valid value it reports in the next one.
+    const explicitContextWindow = firstPositiveInt([
+      m.context_window,
+      m.context_length,
+      m.max_context_length,
+      m.inputTokenLimit,
+      m.max_input_tokens,
+    ]);
+    const contextWindow = explicitContextWindow ?? firstPositiveInt([m.max_tokens]);
 
     const topProvider =
       m.top_provider && typeof m.top_provider === 'object' ? (m.top_provider as Record<string, unknown>) : undefined;
-    const maxTokensRaw =
-      m.max_output_tokens ??
-      m.maxOutputTokens ??
-      m.max_completion_tokens ??
-      m.maxCompletionTokens ??
-      topProvider?.max_completion_tokens ??
-      topProvider?.max_output_tokens ??
-      m.outputTokenLimit ??
-      m.output_token_limit ??
-      m.maxTokens ??
-      (explicitCwRaw !== undefined ? m.max_tokens : undefined);
-    const maxTokens = parsePositiveInt(maxTokensRaw);
+    const maxTokens = firstPositiveInt([
+      m.max_output_tokens,
+      m.maxOutputTokens,
+      m.max_completion_tokens,
+      m.maxCompletionTokens,
+      topProvider?.max_completion_tokens,
+      topProvider?.max_output_tokens,
+      m.outputTokenLimit,
+      m.output_token_limit,
+      m.maxTokens,
+      // Legacy endpoints report the context window as `max_tokens`; read it as an output limit only when a
+      // valid explicit context value really exists, otherwise it would cap output at the window size.
+      ...(explicitContextWindow === undefined ? [] : [m.max_tokens]),
+    ]);
 
     // reasoning
     const reasoningLevels = Array.isArray(m.reasoning_levels)
