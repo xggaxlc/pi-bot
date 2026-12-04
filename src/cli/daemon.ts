@@ -86,7 +86,7 @@ export async function waitForLockRelease(
 
 function execCommand(cmd: string, args: string[]): { code: number; stdout: string; stderr: string } {
   try {
-    const res = child_process.spawnSync(cmd, args, { encoding: 'utf8' });
+    const res = child_process.spawnSync(cmd, args, { encoding: 'utf8', windowsHide: true });
     return {
       code: res.status ?? (res.error ? 1 : 0),
       stdout: res.stdout || '',

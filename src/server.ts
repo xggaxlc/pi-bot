@@ -257,6 +257,7 @@ function resolveServerCommit(): string {
       cwd: repoRoot,
       encoding: 'utf8',
       timeout: 2000,
+      windowsHide: true,
     });
     if (out.status === 0 && out.stdout.trim()) {
       commit = out.stdout.trim();

@@ -170,6 +170,9 @@ export function launchDetachedUpgradeProcess(input: DetachedUpgradeLaunchInput):
       cwd: input.targetDir,
       detached: true,
       stdio: ['ignore', logFd, logFd],
+      // detached 的 console 进程在 Windows 上会自己开一个新控制台，windowsHide 对它不保证生效；
+      // 这里仍然传上，能隐藏的情况就隐藏（升级本身只在点「立即更新」时跑一次）。
+      windowsHide: true,
       env: {
         ...process.env,
         ...(input.isSingleDir ? {} : { PI_BOT_LIVE_DIR: input.liveDir }),

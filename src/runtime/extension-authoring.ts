@@ -501,6 +501,8 @@ function runCommandWithTimeout(
       cwd: options.cwd,
       env: options.extraEnv ? { ...baseEnv, ...options.extraEnv } : baseEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
+      // 扩展的构建 / 测试命令：Windows 上不加这个，每跑一次就弹一个控制台窗口。
+      windowsHide: true,
     });
     let stdout = '';
     let stderr = '';
