@@ -187,6 +187,8 @@ export interface UpgradeReport {
   ok: boolean;
   message: string;
   version?: string;
+  /** The process running this pipeline; the next request uses it to tell「还在跑」from「已经死了」. */
+  pid?: number;
   /** Set while the pipeline runs; the web dialog polls `GET /api/system/upgrade-status` to show progress. */
   current?: string;
   finished: boolean;

@@ -12,16 +12,28 @@
 
 ### 更新内容
 
+- **Windows 上点「立即更新」不再在依赖安装阶段失败**：Windows 不允许删除正被进程加载的文件，而升级要装的 `sharp` 原生库（`libvips-42.dll`）恰好被正在运行的服务映射着——`npm ci` 第一步清空 `node_modules`，删到一半就报 `EPERM`，依赖树坏了、服务却没停，回滚再一停一换库就变成停机。现在升级前先把整棵 `node_modules` **改名挪到一旁**（Windows 允许改名、只禁止删除），`npm ci` 装进一个空目录；装失败就把旧依赖原样挪回，装成功等新实例探活通过后再删旧目录。
+- **升级失败不再制造额外停机**：依赖安装、类型检查、前端编译失败时，旧服务一直在跑旧代码，回滚只退回代码与依赖，不再停服务、换数据库、重启。前端编译跑过之后才失败的情况，会用旧代码重新生成一次 `public/`。
+- **升级弹窗不再 120 秒就报超时**：升级本身（依赖安装 + 类型检查 + 前端编译 + 重启 + 探活）经常超过两分钟。现在按「有没有进展」判断：进度 5 分钟没有任何变化、连续 12 分钟连不上服务、总时长超过 30 分钟才提示失败。
+- **两个升级不会同时改同一棵树**：上一次升级还在跑时再点更新会被拒绝，并提示先等它结束或结束卡死的进程。
 - **长会话迁移后不再一发消息就超限**：Bot 批量导出 / 导入（v0.40.13）在导入时丢弃了会话压缩的「保留起点」，压缩摘要退化成普通消息、被压掉的历史重新进入模型上下文——一份万条级、带几十次压缩的长对话导入后每次发消息都 `context_length_exceeded`。现在 `head` / `edits` 随包带出并按目标实例的新 entry id 重映射，只有引用的 entry 不在包里时才丢并在预览 / 结果里计数；`reset` 的重置语义同样恢复。
 
 ### 升级须知
 
 - 无数据库结构变更；已经导入坏掉的长会话需要重新导出 → 重新导入（包里没有源 id，无法就地补）。
+- 以上依赖挪开逻辑只在 Windows 生效；Linux / macOS 仍是就地 `npm ci`，行为不变。
+- 升级中途断电或强杀进程，可能把 `node_modules` 留在 `.tmp-pibot-parked-*` 目录里，服务会起不来；手工恢复步骤见 `docs/ops/win-upgrade-win32.md` §8。
+- 不涉及数据库结构、配置或依赖版本变化；回退只需 revert 对应提交。
 
 ### 技术细节
 
 - 包内每条 entry 增 `ref`（源 entry id，只作包内引用键）/ `head` / `edits`；导入顺序 `tx.appendEntry` 并用返回值建 `ref → 新 EntryId` 映射，`head: 'self'` 原样保留。老包（无这三个字段）照常导入。`edits.replace.messages` 与 `model` 同口径剔密钥；形状不合法的 message（缺 `role`）会被丢掉并计数，不再落库后让 `context()` 抛错。
 - 决策记录 D272（修正 D270 决定 1）；回归在 `test/bot-transfer-import.test.ts`（基线 `6c236c67` 上前三条为红）。
+- 新增 `src/cli/upgrade-deps.ts`（`parkNodeModules` / `restoreParkedNodeModules` / `cleanupParkedNodeModules`）：`deps` 步骤前把 `node_modules` 改名到 `.tmp-pibot-parked-<stamp>/node_modules`，失败挪回、成功在探活后清理；`npm ci` 失败且旧树已挪回时不再重装。
+- `src/cli/update.ts`：win32 才 park；记录本次 `dir → parked` 并交给回滚（历史残留不参与恢复）；`deps` / `typecheck` / `build` 失败回滚时 `restoreDatabases:false`、`restart:false`；build 之后失败 `rebuildWeb:true`；detach 前用 `upgrade-status.json` 的 `pid` + `kill(pid,0)` 拦并发升级。
+- `src/cli/update-runner.ts`：`executeUpgradeRollback` 新增 `restart` / `rebuildWeb` / `parked`；只有 `parked` 记录且 `restore.ok` 的目录才跳过 `npm ci` 兜底。
+- 前端 `web/src/features/settings/about/upgradePoll.ts`：`UPGRADE_POLL_STALL_TIMEOUT_MS=5min` / `UPGRADE_POLL_OFFLINE_TIMEOUT_MS=12min` / `UPGRADE_POLL_MAX_MS=30min`，`upgradeProgressKey()` 做进度指纹；`AboutTab.tsx` 用三个游标判定。
+- 决策记录 D274；回归 `test/upgrade-deps.test.ts`（9）、`test/upgrade-poll-timeout.test.ts`（6）、`test/upgrade-guard.test.ts` f-①~f-⑤（5）。
 
 ## v0.40.28 — 2026-12-04
 

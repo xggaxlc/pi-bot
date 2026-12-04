@@ -15,9 +15,13 @@ import { VersionStatusCard, type UpdateStatusKind } from './about/VersionStatusC
 import {
   UPGRADE_PHASE_LABELS,
   UPGRADE_POLL_INTERVAL_MS,
-  UPGRADE_POLL_TIMEOUT_MS,
+  UPGRADE_POLL_MAX_MS,
+  UPGRADE_POLL_OFFLINE_KEY,
+  UPGRADE_POLL_OFFLINE_TIMEOUT_MS,
+  UPGRADE_POLL_STALL_TIMEOUT_MS,
   UPGRADE_RELOAD_DELAY_MS,
   evaluateUpgradePoll,
+  evaluateUpgradePollTimeout,
   getUpgradePhaseText,
   isNewServerIdentity,
   type ServerIdentity,
@@ -42,9 +46,13 @@ import type {
 export {
   UPGRADE_PHASE_LABELS,
   UPGRADE_POLL_INTERVAL_MS,
-  UPGRADE_POLL_TIMEOUT_MS,
+  UPGRADE_POLL_MAX_MS,
+  UPGRADE_POLL_OFFLINE_KEY,
+  UPGRADE_POLL_OFFLINE_TIMEOUT_MS,
+  UPGRADE_POLL_STALL_TIMEOUT_MS,
   UPGRADE_RELOAD_DELAY_MS,
   evaluateUpgradePoll,
+  evaluateUpgradePollTimeout,
   getUpgradePhaseText,
   isNewServerIdentity,
   type ServerIdentity,
@@ -223,6 +231,10 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
         typeof res.startedAt === 'number' ? res.startedAt : localTriggeredAt;
       const pollBeginAt = Date.now();
       let pollState: UpgradePollState = { sawRestart: false };
+      // 判「卡住了」用的两个游标：进度指纹最近一次变化的时刻、连续读不到报告的起点。
+      let lastProgressKey = '';
+      let lastProgressAt = pollBeginAt;
+      let offlineSince: number | null = null;
 
       const pollDeps: UpgradePollDeps = {
         preIdentity,
@@ -270,9 +282,18 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
         pollState = { sawRestart: outcome.sawRestart };
         setUpgradePhaseText(outcome.phaseText);
 
-        if (Date.now() - pollBeginAt >= UPGRADE_POLL_TIMEOUT_MS) {
+        // 指纹变了就算有进展；离线↔在线也算（重启窗口里本来就读不到报告）。
+        const now = Date.now();
+        if (outcome.progressKey !== lastProgressKey) {
+          lastProgressKey = outcome.progressKey;
+          lastProgressAt = now;
+        }
+        offlineSince = outcome.progressKey === UPGRADE_POLL_OFFLINE_KEY ? (offlineSince ?? now) : null;
+
+        const verdict = evaluateUpgradePollTimeout({ now, pollBeginAt, lastProgressAt, offlineSince });
+        if (verdict.giveUp) {
           setUpgrading(false);
-          setUpgradeError('服务更新超时（120 秒未确认恢复），请检查后台服务状态或手动刷新页面。');
+          setUpgradeError(verdict.message);
           return;
         }
 

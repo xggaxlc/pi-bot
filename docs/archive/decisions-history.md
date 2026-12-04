@@ -5415,3 +5415,19 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不做跨版本转换；不为老包猜 `head`；不引入「导入后自动补一次压缩」的兜底（`reset` 语义仍会丢，而且只是把问题往后推）。
 - **验证**：`test/bot-transfer-import.test.ts` 新增 5 条（`head` / `edits` 重映射到新 id、引用不在包内逐条丢弃并告警、老包回归、`edits.replace` 密钥剔除、老包损失计数进 warnings）；在基线 `6c236c67` 的 worktree 上 import 用例前三条为红，改后全绿；全量 3107 条（3102 通过 / 4 条 root 与负载相关 / 1 skip）；`typecheck`、`check:rg`、`check:web`、`lint`、`check:deploy-facts`、`decisions-index --check`、docs 链接全过。
 - **回滚**：revert 对应提交；用新格式导出的包在旧代码上仍能导入（旧代码忽略 `ref` / `head` / `edits`，退化回 D270 的行为）；无 schema 变更与数据迁移。
+
+### D274. Windows 网页升级：`node_modules` 改名挪开后 `npm ci`；重启前失败的回滚不再停服务
+
+- **日期**：2026-12-04
+- **状态**：已落地
+- **背景**：Windows 上点「立即更新」，只要 lockfile 变了就会在 `deps` 步骤必炸：服务进程（`src/media/image-process.ts`、`src/plugins/coding/file-tools.ts`、`src/runtime/desktop/rfb.ts` 都 `import sharp`）映射着 `node_modules/@img/sharp-win32-x64/lib/libvips-42.dll`，Windows 不允许 unlink 被映射的文件（EPERM）；`npm ci` 第一步就是清空 `node_modules`，于是删到一半失败。旧回滚随后停服务、恢复数据库、重启，而依赖树已经不完整，服务起不来——一次失败的升级变成一次停机（2026-12-04 两次网页升级都是这个现场）。同一天还发生两次升级相隔 17 分钟叠在一起，彼此的 `node_modules` 与 git 状态互相搅乱。
+- **决定**：
+  1. **改名而不是删除**：`deps` 步骤前把整棵 `node_modules` 改名到同目录的 `.tmp-pibot-parked-<stamp>/node_modules`（实测：占用时 unlink 是 EPERM、rename 整个目录成功）。容器名以 `.tmp-` 开头，命中已有 `.gitignore` 的 `.tmp-*/`，不会被当成脏工作树。
+  2. **只在 win32 启用**：POSIX 仍就地 `npm ci`（`RunUpgradeOptions.platform` 注入供测试跑 win32 分支）。`npm ci` 失败 → 立刻把旧树改名挪回，不联网、不重装；成功 → 旧树留到新实例探活通过后再删，删不掉（进程还占着）就记 `kept`，下一次升级开始时清理 6 小时以上的残留。
+  3. **回滚只恢复本次 park 的目录**：`runUpgrade` 记录本次 `dir → parked`，经 `ExecuteRollbackParams.parked` 交给 `executeUpgradeRollback`。历史残留的 `.tmp-pibot-parked-*` 不是「这次升级前的树」，拿它覆盖 `node_modules` 会换上一套与当前 lockfile 无关的依赖（已用临时脚本复现：lockfile 未变、typecheck 失败的回滚会把残留旧树换回原位）。
+  4. **重启前失败不再停服务**：`deps` / `typecheck` / `build` 失败时旧服务一直在跑旧代码，回滚只退代码与依赖（`restoreDatabases: false`、`restart: false`），不制造无人应答窗口。`build` 跑过之后失败则 `rebuildWeb: true`，用旧代码重新生成 `public/`。
+  5. **并发升级拦截**：`upgrade-status.json` 增 `pid`；detach 请求发现「上一次 `finished:false` 且 pid 还活着」就拒绝启动第二个升级，死 pid 放行。
+  6. **前端不再用 120 秒硬超时**：改为三个窗口——报告进度指纹 5 分钟不变（stalled）、连续读不到报告 12 分钟（offline）、总时长 30 分钟（max）；指纹 = `current` + `steps.length` + `finished`。
+- **不做**：不为断电 / 强杀提供自动恢复（手工步骤见 `docs/ops/win-upgrade-win32.md` §8）；不改变 Linux / macOS 的安装方式；不把 `.tmp-pibot-parked-*` 当缓存复用。
+- **验证**：`test/upgrade-deps.test.ts` 9 条（挪走 / 撞车不破坏已有树 / 挪回 / 清理重试 / kept / stamp）、`test/upgrade-poll-timeout.test.ts` 6 条（三个窗口与进度指纹）、`test/upgrade-guard.test.ts` f-①~f-⑤ 5 条（win32 `npm ci` 失败、typecheck 失败、成功清理、非 Windows 不挪、并发 pid）；Windows 真机 46 条单测全绿；Linux 侧 `typecheck`、`check:web`、`lint` 与三个测试文件 47 条全绿。
+- **回滚**：revert 对应提交；无数据库 schema 变更。残留的 `.tmp-pibot-parked-*` 可直接删除（`node_modules` 已在原位时它们只是旧副本）。

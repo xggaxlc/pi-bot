@@ -204,6 +204,7 @@ test/update-git-locale.test.ts
 test/update-status-cache.test.ts
 test/update-target.test.ts
 test/upgrade-by-release-tag.test.ts
+test/upgrade-deps.test.ts
 test/upgrade-guard.test.ts
 test/upgrade-readiness-and-copy.test.ts
 test/uploads-delete.test.ts
