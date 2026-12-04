@@ -35,13 +35,34 @@ import {
  */
 export const TOPIC_PAGE_SIZE = 50;
 
+/**
+ * 看板刷新的「只认最新一发」序号。
+ *
+ * 为什么必须是**模块级**而不是调用方的 `useRef`：`refreshTasksAndApprovals()` 的调用方横跨好几个互不相干的
+ * hook 实例 —— `useAppBootstrap` 的挂载 effect、`useAppEvents` 的 `connected`、以及切回标签页时的
+ * `action === 'sync'` 路径。组件级 ref 只能管住自己那个实例，**管不住两发之间的先后**。
+ *
+ * 后果：`writeTasks` / `writeApprovals` 是**无条件整表替换**（`appStore.ts`），谁后到谁赢。
+ * 首连（#649 的修法）现在**必然**双发 —— 挂载 effect 与 `connected` 各一发 —— 而 HTTP/1.1 下两发走
+ * 不同连接、完成顺序不保证。慢的那发后到时会把「已经含新审批的列表」盖回「窗口期之前的旧列表」，
+ * #649 的症状原样复发，看起来像没修好。
+ *
+ * 与 `features/chat/area/useLoadEarlierMessages.ts` 的 `requestSeqRef` 同一模式，只是提升到模块级。
+ */
+let boardRefreshSeq = 0;
+
 export async function refreshTasksAndApprovals(): Promise<void> {
+  const seq = ++boardRefreshSeq;
   const [tasksResult, approvalsResult] = await Promise.allSettled([
     api<BoardTask[]>('/api/tasks'),
     api<ApprovalRequest[]>('/api/approvals'),
   ]);
   // 删光 Bot 之后，在途请求的响应不再写回（状态已被 handleDeleteBot 清空）。
   if (store.get().session.bots.length === 0) return;
+  // 守卫放在 `allSettled` 之后、任何 `write*` / `markAuthRequired` 之前：tasks 与 approvals 是同一次刷新的
+  // 两份结果，必须一起丢（一个写一个不写会让看板与审批队列停在两个时刻）；过期那发的**失败**同样丢，
+  // 否则它会把新结果的成功状态盖成 `tasksError`。
+  if (seq !== boardRefreshSeq) return;
 
   if (tasksResult.status === 'fulfilled') {
     writeTasks(tasksResult.value);

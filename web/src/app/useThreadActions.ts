@@ -30,6 +30,7 @@ import {
   setTranscriptTruncated,
   writeApprovals,
 } from './appStore';
+import { refreshTasksAndApprovals } from './useAppBootstrap';
 
 export function useThreadActions(params: {
   activeBotId: string | null;
@@ -389,9 +390,9 @@ export function useThreadActions(params: {
       if (updated?.id) writeApprovals((prev) => upsertApproval(prev, updated));
     } catch (err: unknown) {
       if ((err as { status?: number })?.status === 409) {
-        api<ApprovalRequest[]>('/api/approvals')
-          .then((rows) => writeApprovals(rows))
-          .catch(() => {});
+        // 409 = 这条审批已被别处处理：重读一遍队列与看板。走 `refreshTasksAndApprovals`（带「只认最新一发」
+        // 序号守卫）而不是裸 `writeApprovals(rows)` —— 后者是一次无条件整表替换，和任何在途刷新互相盖。
+        void refreshTasksAndApprovals().catch(() => {});
       }
       console.error(`审批操作失败:`, err);
     }
