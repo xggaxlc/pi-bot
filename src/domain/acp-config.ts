@@ -8,6 +8,7 @@ import type {
   AcpConfigFile,
   AcpPermissionMode,
 } from '../contracts/acp.js';
+import type { UserSlashCommand } from '../contracts/thread.js';
 import { createLogger } from '../log.js';
 
 const log = createLogger('acp-config');
@@ -242,25 +243,45 @@ export function filterSafeTerminalAuthEnv(
 }
 
 const ACP_SLASH_RE =
-  /^(?:\/acp:([a-zA-Z0-9][a-zA-Z0-9._-]{0,63})|\/([a-zA-Z0-9][a-zA-Z0-9._-]{0,63}))\s+([\s\S]+)$/;
+  /^(\/acp:([a-zA-Z0-9][a-zA-Z0-9._-]{0,63})|\/([a-zA-Z0-9][a-zA-Z0-9._-]{0,63}))\s+([\s\S]+)$/;
+
+/**
+ * 将聊天输入开头的 `/<agentId> ...` 或 `/acp:<agentId> ...` 展开为清晰的外部 ACP 委派指令，
+ * 并附带结构化 `slashCommand` 元信息；仅在命中已启用的 ACP 智能体时展开，其余保持原文不变。
+ */
+export function expandAcpSlashCommandWithMeta(
+  text: string,
+  customPath?: string,
+): { expanded: string; slashCommand?: UserSlashCommand } {
+  const trimmed = text.trim();
+  const match = ACP_SLASH_RE.exec(trimmed);
+  if (!match) return { expanded: text };
+  const rawToken = match[1]!;
+  const agentId = (match[2] ?? match[3] ?? '').trim();
+  const body = (match[4] ?? '').trim();
+  if (!agentId || !body) return { expanded: text };
+  const cfg = loadAcpConfig(customPath).acpAgents?.[agentId];
+  if (!cfg || cfg.enabled === false) return { expanded: text };
+  const displayName = cfg.name?.trim() || agentId;
+  const expanded =
+    `用户通过快捷指令要求将以下任务委派给外部 ACP 智能体 "${agentId}"（${displayName}）执行。` +
+    `请先通过 tool_search 获取并调用 acp_run（参数 agent="${agentId}"），将任务完整委派给它执行，然后整理返回结果：\n\n` +
+    body;
+  return {
+    expanded,
+    slashCommand: {
+      kind: 'acp',
+      name: agentId,
+      ...(displayName !== agentId ? { label: displayName } : {}),
+      raw: rawToken,
+    },
+  };
+}
 
 /**
  * 将聊天输入开头的 `/<agentId> ...` 或 `/acp:<agentId> ...` 展开为清晰的外部 ACP 委派指令；
  * 仅在命中已启用的 ACP 智能体时展开，其余保持原文不变（含 `/skill:...` 与普通文本）。
  */
 export function expandAcpSlashCommand(text: string, customPath?: string): string {
-  const trimmed = text.trim();
-  const match = ACP_SLASH_RE.exec(trimmed);
-  if (!match) return text;
-  const agentId = (match[1] ?? match[2] ?? '').trim();
-  const body = (match[3] ?? '').trim();
-  if (!agentId || !body) return text;
-  const cfg = loadAcpConfig(customPath).acpAgents?.[agentId];
-  if (!cfg || cfg.enabled === false) return text;
-  const displayName = cfg.name?.trim() || agentId;
-  return (
-    `用户通过快捷指令要求将以下任务委派给外部 ACP 智能体 "${agentId}"（${displayName}）执行。` +
-    `请先通过 tool_search 获取并调用 acp_run（参数 agent="${agentId}"），将任务完整委派给它执行，然后整理返回结果：\n\n` +
-    body
-  );
+  return expandAcpSlashCommandWithMeta(text, customPath).expanded;
 }

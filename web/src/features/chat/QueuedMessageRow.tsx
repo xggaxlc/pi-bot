@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { BotConfig, QueuedSubmission, ThreadAttachment } from '../../types';
-import { Clock, Pencil, X, Zap } from 'lucide-react';
+import { Bot, Clock, Pencil, Sparkles, X, Zap } from 'lucide-react';
+import { stripStoredUserSlashCommand } from '../../../../src/contracts/thread.js';
 import { Hint } from '../../components/Tooltip';
 import { queuedRowLead } from '../../lib/botMessageKind';
 
@@ -265,9 +266,31 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
             aria-label="查看完整内容"
             type="button"
             onClick={() => onPreviewFullText?.(item)}
-            className="flex-1 min-w-0 -mx-1 px-1 py-0.5 rounded-[var(--radius-xs)] text-left text-xs text-[var(--text-primary)] leading-relaxed truncate cursor-pointer hover:bg-[var(--bg-hover)] transition-colors"
+            className="flex-1 min-w-0 -mx-1 px-1 py-0.5 rounded-[var(--radius-xs)] text-left text-xs text-[var(--text-primary)] leading-relaxed truncate cursor-pointer hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-1.5"
           >
-            {item.text}
+            {(() => {
+              const slashCommand = item.slashCommand;
+              const stripped = slashCommand ? stripStoredUserSlashCommand(item.text, slashCommand) : null;
+              if (!slashCommand || !stripped) {
+                return <span className="truncate">{item.text}</span>;
+              }
+              return (
+                <>
+                  <span
+                    data-queued-slash-command={slashCommand.kind}
+                    className="inline-flex items-center gap-1 shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+                  >
+                    {slashCommand.kind === 'acp' ? (
+                      <Bot className="w-3 h-3 shrink-0 text-[var(--accent-brand)]" aria-hidden="true" />
+                    ) : (
+                      <Sparkles className="w-3 h-3 shrink-0 text-[var(--accent-brand)]" aria-hidden="true" />
+                    )}
+                    <span>{slashCommand.label || slashCommand.name}</span>
+                  </span>
+                  {stripped.body ? <span className="truncate">{stripped.body}</span> : null}
+                </>
+              );
+            })()}
           </button>
         </Hint>
       )}

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { botSkillsDir, PATHS } from '../config.js';
+import type { UserSlashCommand } from '../contracts/thread.js';
 import { isPathInside, realpathOf } from './path-normalize.js';
 
 /**
@@ -401,7 +402,7 @@ export function stripFrontmatter(text: string): string {
   return match ? text.slice(match[0].length) : text;
 }
 
-const SKILL_COMMAND_PATTERN = /^\/skill:([^\s]+)(?:\s+([\s\S]*))?$/i;
+const SKILL_COMMAND_PATTERN = /^(\/skill:([^\s]+))(?:\s+([\s\S]*))?$/i;
 
 /**
  * Parse an explicit `/skill:<name> [args]` user message. Returns `null` when the message is not a `/skill:` command.
@@ -410,7 +411,7 @@ export function parseSkillCommand(text: string): { name: string; args: string } 
   const trimmed = text.trim();
   const match = SKILL_COMMAND_PATTERN.exec(trimmed);
   if (!match) return null;
-  return { name: match[1], args: (match[2] ?? '').trim() };
+  return { name: match[2]!, args: (match[3] ?? '').trim() };
 }
 
 function escapeXmlAttr(value: string): string {
@@ -422,14 +423,22 @@ function neutralizeSkillTag(text: string): string {
 }
 
 /**
- * Expand `/skill:<name> [args]` to the skill's full content (and helper file listing) for model consumption.
+ * Expand `/skill:<name> [args]` to the skill's full content (and helper file listing) for model consumption,
+ * returning both the expanded prompt text and structured command metadata when a valid skill matched.
  * Unknown or invalid skill names pass through unchanged so ordinary text is never dropped or errored.
  */
-export function expandSkillCommand(skills: readonly Skill[], text: string): string {
-  const parsed = parseSkillCommand(text);
-  if (!parsed) return text;
-  const result = readSkill(skills, parsed.name);
-  if (result.ok === false) return text;
+export function expandSkillCommandWithMeta(
+  skills: readonly Skill[],
+  text: string,
+): { expanded: string; slashCommand?: UserSlashCommand } {
+  const trimmed = text.trim();
+  const match = SKILL_COMMAND_PATTERN.exec(trimmed);
+  if (!match) return { expanded: text };
+  const rawToken = match[1]!;
+  const name = match[2]!;
+  const args = (match[3] ?? '').trim();
+  const result = readSkill(skills, name);
+  if (result.ok === false) return { expanded: text };
 
   const body = neutralizeSkillTag(stripFrontmatter(result.text).trim());
   const listing = skillFileListing(result.skill);
@@ -453,7 +462,23 @@ export function expandSkillCommand(skills: readonly Skill[], text: string): stri
     '</skill>',
   ].join('\n');
   // `args` 是用户手打的内容，直接拼在块外会让 `<skill ...>` 在块外再开一个；与正文一样中和。
-  return parsed.args ? `${block}\n\n${neutralizeSkillTag(parsed.args)}` : block;
+  const expanded = args ? `${block}\n\n${neutralizeSkillTag(args)}` : block;
+  return {
+    expanded,
+    slashCommand: {
+      kind: 'skill',
+      name: result.skill.name,
+      raw: rawToken,
+    },
+  };
+}
+
+/**
+ * Expand `/skill:<name> [args]` to the skill's full content (and helper file listing) for model consumption.
+ * Unknown or invalid skill names pass through unchanged so ordinary text is never dropped or errored.
+ */
+export function expandSkillCommand(skills: readonly Skill[], text: string): string {
+  return expandSkillCommandWithMeta(skills, text).expanded;
 }
 
 /**

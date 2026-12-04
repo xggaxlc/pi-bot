@@ -513,11 +513,12 @@ export function shouldRenderChatEntry(
   const isAssistantError = !isUser && Boolean(entry.error);
   // 只有空白的正文不算正文（D220）：定时叫醒后主对话什么都没说时，不能留下一个空气泡。用户自己发的空白照旧。
   const displayText = isUser ? entry.text ?? '' : (entry.text ?? '').trim();
+  const hasSlashCommand = isUser && Boolean(entry.slashCommand);
   const hasThinking = !isUser && Boolean(options.showThinking && entryHasThinking(entry));
   const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
   const hasError = isAssistantError;
 
-  return Boolean(displayText || hasThinking || hasAttachments || hasError);
+  return Boolean(displayText || hasSlashCommand || hasThinking || hasAttachments || hasError);
 }
 
 /** 时间线的时钟：60 秒内「刚刚」，当天「今天 HH:mm」，更早「M月D日 HH:mm」。 */

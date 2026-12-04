@@ -141,8 +141,13 @@ export function foldRecordsIntoDmTopics(
       if (current.startedAt === null && entry.ts > 0) {
         current.startedAt = entry.ts;
       }
-      if (entry.role !== 'divider' && entry.text.trim()) {
-        const clipped = clipPreview(entry.text);
+      const topicText = entry.text.trim()
+        ? entry.text
+        : entry.slashCommand
+          ? entry.slashCommand.label || entry.slashCommand.name
+          : '';
+      if (entry.role !== 'divider' && topicText.trim()) {
+        const clipped = clipPreview(topicText);
         if (entry.role === 'user' && current.previewSource !== 'user') {
           current.preview = clipped;
           current.previewSource = 'user';
@@ -151,7 +156,7 @@ export function foldRecordsIntoDmTopics(
           current.previewSource = 'any';
         }
         if (SEARCHABLE_ROLES.has(entry.role) && current.searchText.length < DM_TOPIC_SEARCH_TEXT_LIMIT) {
-          const flat = entry.text.replace(/\s+/g, ' ').trim();
+          const flat = topicText.replace(/\s+/g, ' ').trim();
           const joined = current.searchText ? `${current.searchText} ${flat}` : flat;
           current.searchText = joined.slice(0, DM_TOPIC_SEARCH_TEXT_LIMIT);
         }

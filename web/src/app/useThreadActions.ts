@@ -1,10 +1,11 @@
 import { useCallback } from 'react';
+import { parseExplicitUserSlashCommand } from '../../../src/contracts/thread.js';
 import { api, cancelThreadFollowUp, postMessage, updateThreadTodos, type TodoMutationAction } from '../lib/api';
 import { classifyFile, displayMessage } from '../lib/attachments';
 import { upsertApproval } from '../lib/boardUpsert';
 import { nextTopicSeqAfterLocalReset, transcriptWatermark } from '../lib/transcriptSync';
 import { evictCachedTranscript } from '../lib/transcriptCache';
-import { normalizeForCompare } from '../store/reducers';
+import { normalizeForCompare, userEntryRawText } from '../store/reducers';
 import { store } from '../store/state';
 import type {
   ApprovalRequest,
@@ -65,6 +66,8 @@ export function useThreadActions(params: {
         ],
       );
 
+      const parsedSlash = parseExplicitUserSlashCommand(shown);
+
       if (isRunning && chosenMode !== 'interrupt') {
         const tempQueueId = `temp-queue-${Date.now()}`;
         setLiveState((prev) => {
@@ -72,7 +75,15 @@ export function useThreadActions(params: {
           const currentQueue = prev.queue || [];
           return {
             ...prev,
-            queue: [...currentQueue, { id: tempQueueId, text: shown, mode: chosenMode === 'steer' ? 'steer' : 'followUp' }],
+            queue: [
+              ...currentQueue,
+              {
+                id: tempQueueId,
+                text: shown,
+                mode: chosenMode === 'steer' ? 'steer' : 'followUp',
+                ...(parsedSlash ? { slashCommand: parsedSlash.command } : {}),
+              },
+            ],
           };
         });
       } else {
@@ -91,7 +102,8 @@ export function useThreadActions(params: {
           conversationId: conversationId || '',
           kind: 'text',
           role: 'user',
-          text: shown,
+          text: parsedSlash ? parsedSlash.body : shown,
+          ...(parsedSlash ? { slashCommand: parsedSlash.command } : {}),
           reply,
           ts: Date.now(),
           seq: Number.MAX_SAFE_INTEGER,
@@ -119,7 +131,9 @@ export function useThreadActions(params: {
       } catch (err: unknown) {
         setEntries((prev) =>
           prev.filter((item) => {
-            const drop = item.id.startsWith('temp-') && normalizeForCompare(item.text) === normalizeForCompare(shown);
+            const drop =
+              item.id.startsWith('temp-') &&
+              normalizeForCompare(userEntryRawText(item)) === normalizeForCompare(shown);
             if (drop) releaseTempMedia(item);
             return !drop;
           }),

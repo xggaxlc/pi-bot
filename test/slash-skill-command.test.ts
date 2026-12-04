@@ -20,8 +20,19 @@ const { InboxDoc, LiveDoc } = await import('@earendil-works/pi-durable');
 const { app, platform } = await import('../src/server.js');
 const { botSkillsDir, PATHS } = await import('../src/config.js');
 const { expandSkillCommand, parseSkillCommand, stripFrontmatter } = await import('../src/domain/skills.js');
+const {
+  normalizeStoredUserSlashCommand,
+  parseExplicitUserSlashCommand,
+  stripStoredUserSlashCommand,
+} = await import('../src/contracts/thread.js');
 const { skillIndexCache } = await import('../src/domain/skills-cache.js');
 const { buildUserModelText } = await import('../src/runtime/conversation-service.js');
+
+const { ChatMessageList } = await importWeb<{ ChatMessageList: any }>('features/chat/ChatMessageList');
+const { shouldRenderChatEntry } = await importWeb<{
+  shouldRenderChatEntry: (entry: any, options?: { showThinking?: boolean }) => boolean;
+}>('features/chat/ChatMessageList');
+const { QueuedMessageRow } = await importWeb<{ QueuedMessageRow: any }>('features/chat/QueuedMessageRow');
 
 const {
   activeSkillsFromCatalog,
@@ -283,6 +294,11 @@ test('POST /api/bots/:id/messages：模型侧展开 /skill:<name>，聊天条目
     assert.ok(modelText.includes('Use npx skills find.'));
     assert.ok(modelText.includes('react hooks'));
     assert.equal(item.entry?.data?.text, '/skill:find-skills react hooks');
+    assert.deepEqual(item.entry?.data?.slashCommand, {
+      kind: 'skill',
+      name: 'find-skills',
+      raw: '/skill:find-skills',
+    });
 
     // stagedUploads 附带文件 + `/skill:<name>` 同样展开模型正文并保留原始展示文本
     const stageRes = await app.request(`/api/bots/${encodeURIComponent(bot.id)}/uploads/stage`, {
@@ -318,6 +334,23 @@ test('POST /api/bots/:id/messages：模型侧展开 /skill:<name>，聊天条目
     assert.ok(multiModelText.includes('<skill name="code-review" source="bot"'));
     assert.ok(multiModelText.includes('check attachment'));
     assert.equal(multiItem.entry?.data?.text, '/SKILL:code-review check attachment');
+    assert.deepEqual(multiItem.entry?.data?.slashCommand, {
+      kind: 'skill',
+      name: 'code-review',
+      raw: '/SKILL:code-review',
+    });
+
+    // 未知技能不写入 slashCommand，避免误把普通文本剥成徽章
+    const unknownRes = await app.request(`/api/bots/${encodeURIComponent(bot.id)}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '/skill:not-exists foo', mode: 'followUp' }),
+    });
+    assert.equal(unknownRes.status, 200);
+    const afterUnknown = (await platform.harnessInstance.snapshot(InboxDoc, cid, ctx))?.items ?? [];
+    assert.equal(afterUnknown.length, 3);
+    assert.equal((afterUnknown[2] as any).entry?.data?.slashCommand, undefined);
+    assert.equal((afterUnknown[2] as any).entry?.data?.text, '/skill:not-exists foo');
   } finally {
     await platform.harnessInstance.commit(async (tx) => {
       const live = await tx.doc(LiveDoc, cid);
@@ -538,4 +571,276 @@ test('Composer 与 ChatInputBar：SSR 安全渲染并完成技能获取、去重
   assert.ok(composerSrc.includes('scrollIntoView'), 'Composer 键盘上下选择技能时应滚动可见');
   assert.ok(composerSrc.includes('aria-activedescendant'), 'Composer 应向 textarea 提供 combobox 无障碍属性');
   assert.ok(composerSrc.includes("pickSlashItem(picked, e.key === 'Tab' ? 'tab' : 'enter')"), 'Composer 应区分 Tab 填入与 Enter 发送');
+  assert.ok(
+    composerSrc.includes('slashActionItems.find((item) => item.command === lower)'),
+    'Composer submit() 应拦截精确的内建斜杠命令（点击发送或带尾部空格提交时也不直发进聊天流）',
+  );
+});
+
+test('contracts/thread 斜杠指令解析与剥离：支持显式命令并拒绝路径/未知形态/过期元信息', () => {
+  assert.deepEqual(parseExplicitUserSlashCommand('/skill:gemini-frontend-design 你帮我给这套主题出一个新设计的方案'), {
+    command: { kind: 'skill', name: 'gemini-frontend-design', raw: '/skill:gemini-frontend-design' },
+    body: '你帮我给这套主题出一个新设计的方案',
+  });
+  assert.deepEqual(parseExplicitUserSlashCommand('  /SKILL:code-review\n第一行\n第二行  '), {
+    command: { kind: 'skill', name: 'code-review', raw: '/SKILL:code-review' },
+    body: '第一行\n第二行',
+  });
+  assert.deepEqual(parseExplicitUserSlashCommand('/skill:secret-skill'), {
+    command: { kind: 'skill', name: 'secret-skill', raw: '/skill:secret-skill' },
+    body: '',
+  });
+  assert.deepEqual(parseExplicitUserSlashCommand('/acp:claude-code 修复报错'), {
+    command: { kind: 'acp', name: 'claude-code', raw: '/acp:claude-code' },
+    body: '修复报错',
+  });
+
+  // 负对照：不完整前缀、路径穿越、普通目录或裸命令不误认
+  assert.equal(parseExplicitUserSlashCommand('/skill:'), null);
+  assert.equal(parseExplicitUserSlashCommand('/skill:../etc/passwd'), null);
+  assert.equal(parseExplicitUserSlashCommand('/etc/hosts 看看'), null);
+  assert.equal(parseExplicitUserSlashCommand('/foo bar'), null);
+  assert.equal(parseExplicitUserSlashCommand('/acp:claude-code'), null);
+
+  const normalized = normalizeStoredUserSlashCommand({
+    kind: 'acp',
+    name: 'claude-code',
+    label: 'Claude Code',
+    raw: '/claude-code',
+  });
+  assert.deepEqual(normalized, {
+    kind: 'acp',
+    name: 'claude-code',
+    label: 'Claude Code',
+    raw: '/claude-code',
+  });
+  assert.equal(normalizeStoredUserSlashCommand({ kind: 'other', name: 'x', raw: '/x' }), undefined);
+  assert.equal(normalizeStoredUserSlashCommand({ kind: 'skill', name: 'x', raw: 'skill:x' }), undefined);
+
+  assert.deepEqual(
+    stripStoredUserSlashCommand('/claude-code 修一下 test', normalized!),
+    { command: normalized!, body: '修一下 test' },
+  );
+  // 编辑后已移除指令或黏连其他前缀字符时拒绝剥离
+  assert.equal(stripStoredUserSlashCommand('普通消息', normalized!), null);
+  assert.equal(stripStoredUserSlashCommand('/claude-coder 修一下', normalized!), null);
+});
+
+test('toThreadEntry：剥离斜杠指令并投影 slashCommand（覆盖新格式、历史技能/裸 ACP 展开、未知指令与直连会话）', () => {
+  const makeRecord = (over: { id: string; kind?: string; data?: Record<string, unknown>; model?: unknown[] }) =>
+    ({
+      id: over.id,
+      conversationId: '1',
+      kind: over.kind ?? 'app.chat',
+      data: over.data,
+      model: over.model,
+    }) as any;
+
+  // 1. 新格式：data.slashCommand 直接引导剥离
+  const withStored = platform.toThreadEntry(
+    makeRecord({
+      id: '101',
+      data: {
+        author: 'user',
+        text: '/skill:gemini-frontend-design 你帮我给这套主题出一个新设计的方案',
+        slashCommand: {
+          kind: 'skill',
+          name: 'gemini-frontend-design',
+          raw: '/skill:gemini-frontend-design',
+        },
+        at: 1_700_000_000_000,
+      },
+      model: [{ role: 'user', content: [{ type: 'text', text: '<skill name="gemini-frontend-design">...</skill>' }] }],
+    }),
+  );
+  assert.equal(withStored?.role, 'user');
+  assert.equal(withStored?.text, '你帮我给这套主题出一个新设计的方案');
+  assert.deepEqual(withStored?.slashCommand, {
+    kind: 'skill',
+    name: 'gemini-frontend-design',
+    raw: '/skill:gemini-frontend-design',
+  });
+
+  // 2. 历史 app.chat（无 data.slashCommand，model 中有 <skill name="..."> 展开块）
+  const legacySkill = platform.toThreadEntry(
+    makeRecord({
+      id: '102',
+      data: { author: 'user', text: '/skill:dir-alias 帮我看下', at: 1_700_000_000_100 },
+      model: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: '[来自系统真实用户本人]：\n<event kind="user_message" ts="1">\n<skill name="alias-frontmatter-name" source="bot" location="/x">\nbody\n</skill>\n\n帮我看下\n</event>',
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  assert.equal(legacySkill?.text, '帮我看下');
+  assert.deepEqual(legacySkill?.slashCommand, {
+    kind: 'skill',
+    name: 'alias-frontmatter-name',
+    raw: '/skill:dir-alias',
+  });
+
+  // 3. 历史未知技能（model 中无 <skill name="...">）：保持原样
+  const unknownLegacy = platform.toThreadEntry(
+    makeRecord({
+      id: '103',
+      data: { author: 'user', text: '/skill:not-exists foo', at: 1_700_000_000_200 },
+      model: [
+        {
+          role: 'user',
+          content: [{ type: 'text', text: '<event kind="user_message" ts="1">/skill:not-exists foo</event>' }],
+        },
+      ],
+    }),
+  );
+  assert.equal(unknownLegacy?.text, '/skill:not-exists foo');
+  assert.equal(unknownLegacy?.slashCommand, undefined);
+
+  // 4. 历史裸 /<acpAgentId> 展开（无 data.slashCommand，model 中带委派头）
+  const legacyBareAcp = platform.toThreadEntry(
+    makeRecord({
+      id: '104',
+      data: { author: 'user', text: '/claude-code 检查测试', at: 1_700_000_000_300 },
+      model: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: '用户通过快捷指令要求将以下任务委派给外部 ACP 智能体 "claude-code"（Claude Code）执行。请先通过 tool_search 获取并调用 acp_run（参数 agent="claude-code"），将任务完整委派给它执行，然后整理返回结果：\n\n检查测试',
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  assert.equal(legacyBareAcp?.text, '检查测试');
+  assert.deepEqual(legacyBareAcp?.slashCommand, {
+    kind: 'acp',
+    name: 'claude-code',
+    label: 'Claude Code',
+    raw: '/claude-code',
+  });
+
+  // 5. ACP 直连纯文本 entry（无 model）：显式 /skill: 仍剥离
+  const acpDirect = platform.toThreadEntry(
+    makeRecord({
+      id: '105',
+      data: { author: 'user', text: '/skill:code-review 看下 diff', at: 1_700_000_000_400 },
+    }),
+  );
+  assert.equal(acpDirect?.text, '看下 diff');
+  assert.deepEqual(acpDirect?.slashCommand, {
+    kind: 'skill',
+    name: 'code-review',
+    raw: '/skill:code-review',
+  });
+});
+
+test('MessageBubbleRow / QueuedMessageRow：将 slashCommand 渲染为结构化徽章，正文不再露出原始 /skill: 命令', async () => {
+  const entryWithBody = {
+    id: 'm1',
+    conversationId: 'c1',
+    kind: 'app.chat',
+    role: 'user',
+    text: '你帮我给这套主题出一个新设计的方案',
+    slashCommand: {
+      kind: 'skill',
+      name: 'gemini-frontend-design',
+      raw: '/skill:gemini-frontend-design',
+    },
+    ts: 1_700_000_000_000,
+    seq: 1,
+  };
+  assert.equal(shouldRenderChatEntry(entryWithBody), true);
+
+  const html = await renderUi(
+    h(
+      TooltipProvider,
+      null,
+      h(ChatMessageList, {
+        entries: [entryWithBody],
+        activeBot: bot,
+        allBots: [bot],
+        tasks: [],
+        liveState: null,
+        showTools: true,
+        onSelectBot: () => {},
+      }),
+    ),
+  );
+  assert.ok(html.includes('data-user-slash-command="skill"'));
+  assert.ok(html.includes('>gemini-frontend-design<'));
+  assert.ok(html.includes('你帮我给这套主题出一个新设计的方案'));
+  // 仅 tooltip title 保留原指令，正文中不再直接出现 `/skill:gemini-frontend-design`
+  assert.equal(html.includes('>/skill:gemini-frontend-design'), false);
+  assert.equal(html.includes('title="调用技能：/skill:gemini-frontend-design"'), true);
+
+  // 独立 `/skill:<name>`（无附加文本）：依然可见且不渲染空气泡
+  const standalone = {
+    id: 'm2',
+    conversationId: 'c1',
+    kind: 'app.chat',
+    role: 'user',
+    text: '',
+    slashCommand: {
+      kind: 'skill',
+      name: 'secret-skill',
+      raw: '/skill:secret-skill',
+    },
+    ts: 1_700_000_001_000,
+    seq: 2,
+  };
+  assert.equal(shouldRenderChatEntry(standalone), true);
+  const standaloneHtml = await renderUi(
+    h(
+      TooltipProvider,
+      null,
+      h(ChatMessageList, {
+        entries: [standalone],
+        activeBot: bot,
+        allBots: [bot],
+        tasks: [],
+        liveState: null,
+        showTools: true,
+        onSelectBot: () => {},
+      }),
+    ),
+  );
+  assert.ok(standaloneHtml.includes('data-user-slash-command="skill"'));
+  assert.ok(standaloneHtml.includes('>secret-skill<'));
+  assert.equal(standaloneHtml.includes('bg-[var(--bg-user-bubble)]'), false);
+
+  // 排队行渲染徽章 + 正文
+  const queueHtml = await renderUi(
+    h(
+      TooltipProvider,
+      null,
+      h(QueuedMessageRow, {
+        item: {
+          id: 'q1',
+          text: '/claude-code 修复报错',
+          mode: 'followUp',
+          origin: 'user',
+          slashCommand: {
+            kind: 'acp',
+            name: 'claude-code',
+            label: 'Claude Code',
+            raw: '/claude-code',
+          },
+        },
+        allBots: [bot],
+      }),
+    ),
+  );
+  assert.ok(queueHtml.includes('data-queued-slash-command="acp"'));
+  assert.ok(queueHtml.includes('>Claude Code<'));
+  assert.ok(queueHtml.includes('>修复报错<'));
+  assert.equal(queueHtml.includes('/claude-code'), false);
 });

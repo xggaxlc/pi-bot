@@ -161,6 +161,7 @@ export type {
   Topic,
   TopicsPage,
   TopicsPayload,
+  UserSlashCommand,
   TrashEntryPayload,
   TrashPayload,
   UiActionItem,
