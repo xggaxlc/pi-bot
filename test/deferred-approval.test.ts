@@ -115,6 +115,11 @@ const provider = http.createServer((req, res) => {
       const last = messages.at(-1);
 
       if (last?.role === 'tool') {
+        const toolText = messageText(last);
+        if (toolText.includes('用户已拒绝工具调用审批')) {
+          writeSseText(res, '用户已拒绝，操作未执行。');
+          return;
+        }
         const text = messageText(last);
         if (nestedCodemodeRun && text.includes('已挂起等待确认')) {
           writeSseToolCalls(res, [{ id: `tc_${++callCounter}`, name: 'bash', args: { command: 'printf nested-round2' } }]);
@@ -122,8 +127,12 @@ const provider = http.createServer((req, res) => {
         }
         const busyMixedUser = [...messages]
           .reverse()
-          .find((m) => m.role === 'user' && messageText(m).includes('BUSY_MIXED_BASH:'));
-        if (busyMixedUser && text.includes('操作需要用户审批，已挂起等待确认') && activeBusyGate) {
+          .find(
+            (m) =>
+              m.role === 'user' &&
+              (messageText(m).includes('BUSY_MIXED_BASH:') || messageText(m).includes('NESTED_CAUGHT_CODEMODE_BASH:')),
+          );
+        if (busyMixedUser && (text.includes('操作需要用户审批，已挂起等待确认') || text.includes('caught:')) && activeBusyGate) {
           const gate = activeBusyGate;
           let closed = false;
           res.on('close', () => {
@@ -188,6 +197,7 @@ const provider = http.createServer((req, res) => {
               (messageText(m).includes('RUN_BASH:') ||
                 messageText(m).includes('PARALLEL_BASH:') ||
                 messageText(m).includes('BUSY_MIXED_BASH:') ||
+                messageText(m).includes('NESTED_CAUGHT_CODEMODE_BASH:') ||
                 messageText(m).includes('RUNAWAY_MIXED_BASH:')),
           );
         const priorText = priorRunMsg ? messageText(priorRunMsg) : '';
@@ -206,7 +216,7 @@ const provider = http.createServer((req, res) => {
             return;
           }
         }
-        const cmdMatch = priorText.match(/(?:RUN_BASH|BUSY_MIXED_BASH):([^\n]+)/);
+        const cmdMatch = priorText.match(/(?:RUN_BASH|BUSY_MIXED_BASH|NESTED_CAUGHT_CODEMODE_BASH):([^\n]+)/);
         if (cmdMatch) {
           writeSseToolCalls(res, [{ id: `tc_${++callCounter}`, name: 'bash', args: { command: cmdMatch[1].trim() } }]);
           return;
@@ -221,6 +231,20 @@ const provider = http.createServer((req, res) => {
       if (userText.includes('NEW_TURN_LIST_DIR')) {
         answeredUserTurns.push(userText);
         writeSseToolCalls(res, [{ id: `tc_${++callCounter}`, name: 'list_dir', args: { path: '.' } }]);
+        return;
+      }
+
+      const nestedCaughtMatch = userText.match(/NESTED_CAUGHT_CODEMODE_BASH:([^\n]+)/);
+      if (nestedCaughtMatch) {
+        writeSseToolCalls(res, [
+          {
+            id: `tc_${++callCounter}`,
+            name: 'codemode',
+            args: {
+              code: `try { await tools.bash({ command: ${JSON.stringify(nestedCaughtMatch[1].trim())} }); return "ok"; } catch (err) { return "caught:" + String(err && err.message ? err.message : err); }`,
+            },
+          },
+        ]);
         return;
       }
 
@@ -323,7 +347,7 @@ async function waitFor<T>(fn: () => Promise<T | undefined | false> | T | undefin
   throw new Error(`Timed out waiting for: ${label}`);
 }
 
-/** D259：弹审批卡后会话仍 busy（waitingForUser），不再等到 running=false。 */
+/** D259：afterRun card-hold（如 codemode 嵌套审批或决定卡/凭据卡）进入 waitingForUser。 */
 async function waitUntilWaitingForUser(
   platform: InstanceType<typeof Platform>,
   convId: string,
@@ -332,6 +356,20 @@ async function waitUntilWaitingForUser(
   await waitFor(async () => {
     const live = await platform.liveState(convId);
     return live.waitingForUser && live.running ? live : false;
+  }, label);
+}
+
+/** 顶层工具调用经 beforeTool sleep 挂起审批：工具槽进入 sleeping，不进入 afterRun card-hold。 */
+async function waitUntilToolSleeping(
+  platform: InstanceType<typeof Platform>,
+  convId: string,
+  label: string,
+  expectedCount = 1,
+): Promise<void> {
+  await waitFor(async () => {
+    const live = await platform.liveState(convId);
+    const sleepingCount = live.tools.filter((t) => t.status === 'sleeping').length;
+    return live.running && !live.waitingForUser && sleepingCount >= expectedCount ? live : false;
   }, label);
 }
 
@@ -350,7 +388,7 @@ function createAskShellBot(platform: InstanceType<typeof Platform>, name: string
   return platform.store.saveBot({ ...created, security: askShellSecurity });
 }
 
-test('deferred approval: suspend turn via control.terminate, resume on allow, single-use grant, and 200/409 duplicate rules', async () => {
+test('deferred approval: park ToolTask via beforeTool sleep, resume directly on allow without extra LLM turn, single-use grant, and 200/409 rules', async () => {
   const platform = await startFreshPlatform();
   const bot = createAskShellBot(platform, 'DeferBot');
   const dm = await platform.ensureDmThread(bot.id);
@@ -370,12 +408,13 @@ test('deferred approval: suspend turn via control.terminate, resume on allow, si
     return list[0];
   }, 'pending approval created');
 
-  await waitUntilWaitingForUser(platform, convId, 'approval card held for user after control.terminate');
-  assert.equal(llmRequests - reqBefore, 1, 'deferred single tool must end turn with only 1 LLM request');
+  await waitUntilToolSleeping(platform, convId, 'tool task parked sleeping on ToolApprovalSignal');
+  assert.equal(llmRequests - reqBefore, 1, 'parked tool must issue only 1 LLM request while waiting');
   assert.equal(fs.existsSync(marker), false, 'blocked command must not execute before approval');
   assert.equal(pending.tool, 'bash');
   assert.equal(pending.capability, 'shell');
   assert.ok(pending.callId, 'pending approval persists tool callId');
+  assert.equal(platform.botStatuses()[bot.id], 'waiting', 'sidebar bot status must show waiting while tool sleeps on approval');
 
   // Verify GET /api/approvals returns the pending item
   const getRes = await hono.request('/api/approvals?status=pending');
@@ -383,11 +422,9 @@ test('deferred approval: suspend turn via control.terminate, resume on allow, si
   const listed = (await getRes.json()) as Array<{ id: string }>;
   assert.ok(listed.some((item) => item.id === pending.id));
 
-  // Verify tool entry recorded cleanly (non-error deferred state)
+  // Parked tool has not finished yet, so no toolResult entry is committed before decision
   const beforeEntries = await platform.transcript(convId);
-  const deferredToolEntry = beforeEntries.find((e) => e.role === 'tool' && e.toolName === 'bash');
-  assert.ok(deferredToolEntry, 'tool entry should appear in timeline');
-  assert.equal(Boolean(deferredToolEntry.failed), false, 'deferred approval tool entry should not show failed=true');
+  assert.equal(beforeEntries.some((e) => e.role === 'tool' && e.toolName === 'bash'), false);
 
   // Decide allow via HTTP route
   const decideRes = await hono.request(`/api/approvals/${pending.id}/decide`, {
@@ -417,23 +454,24 @@ test('deferred approval: suspend turn via control.terminate, resume on allow, si
   });
   assert.equal(conflictRes.status, 409);
 
-  // Wait for resumed turn to execute tool and finish
-  await waitFor(() => fs.existsSync(marker), 'approved tool executed after resume');
+  // Wait for woken ToolTask to execute directly and finish in 1 extra LLM turn (2 total, not 3)
+  await waitFor(() => fs.existsSync(marker), 'approved tool executed after signal wake');
   await waitFor(async () => !(await platform.liveState(convId)).running, 'resumed turn returned idle');
   assert.equal(fs.readFileSync(marker, 'utf8'), 'allowed');
+  assert.equal(llmRequests - reqBefore, 2, 'signal wake must execute tool directly without extra model re-inference');
 
   // Single-use grant must be consumed now
   const afterGrant = platform.db.getApproval(pending.id);
   assert.ok(afterGrant?.consumedAt, 'single-use grant must record consumedAt');
 
-  // Internal resume entry must not appear as a visible user chat bubble
+  // No internal app.approval-resume prompt needed or present
   const afterEntries = await platform.transcript(convId);
   assert.equal(
     afterEntries.some((e) => String(e.text ?? '').includes('用户已批准工具调用审批')),
     false,
   );
 
-  // Second run with the same command must ask again (grant was single-use)
+  // Second run with the same command must ask again (allow is single-use)
   fs.rmSync(marker, { force: true });
   await platform.sendUserMessage({ botId: bot.id, text: `RUN_BASH:${cmd}` });
   const secondPending = await waitFor(() => {
@@ -454,7 +492,7 @@ test('deferred approval: suspend turn via control.terminate, resume on allow, si
   assert.equal(releasedConflict.status, 409);
 });
 
-test('deferred approval survives process restart and resumes in new Platform instance', async () => {
+test('deferred approval survives process restart and wakes sleeping ToolTask in new Platform instance', async () => {
   const platform1 = activePlatform!;
   const bot = createAskShellBot(platform1, 'RestartBot');
   const dm = await platform1.ensureDmThread(bot.id);
@@ -467,7 +505,7 @@ test('deferred approval survives process restart and resumes in new Platform ins
   const pending = await waitFor(() => {
     return platform1.listApprovals('pending').find((a) => a.conversationId === convId);
   }, 'pending approval created before restart');
-  await waitUntilWaitingForUser(platform1, convId, 'approval card held for user before restart');
+  await waitUntilToolSleeping(platform1, convId, 'tool sleeping before restart');
   assert.equal(fs.existsSync(marker), false);
 
   // Simulate process restart
@@ -487,29 +525,33 @@ test('deferred approval survives process restart and resumes in new Platform ins
   assert.equal(fs.readFileSync(marker, 'utf8'), 'restarted');
 });
 
-test('deferred approval: deny skips execution, always remembers rule, and parallel calls batch resume', async () => {
+test('deferred approval: deny blocks in-place without extra resume prompt, always remembers rule, and parallel sleeping calls wait together', async () => {
   const platform = activePlatform!;
   const bot = createAskShellBot(platform, 'DenyAlwaysBot');
   const dm = await platform.ensureDmThread(bot.id);
   const convId = String(dm.id);
 
-  // 1) Deny flow
+  // 1) Deny flow: wakes sleeping ToolTask with block, model replies directly in same run
   const deniedMarker = path.join(data, 'marker-deny.txt');
+  const reqBeforeDeny = llmRequests;
   await platform.sendUserMessage({ botId: bot.id, text: `RUN_BASH:printf nope > ${JSON.stringify(deniedMarker)}` });
   const denyPending = await waitFor(
     () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
     'deny pending approval',
   );
-  await waitUntilWaitingForUser(platform, convId, 'deny approval card held for user');
+  await waitUntilToolSleeping(platform, convId, 'deny tool sleeping');
 
   await platform.decideApproval(denyPending.id, 'deny');
   await waitFor(async () => {
+    const live = await platform.liveState(convId);
+    if (live.running) return false;
     const entries = await platform.transcript(convId);
     return entries.some((e) => e.role === 'assistant' && String(e.text ?? '').includes('用户已拒绝'));
   }, 'assistant acknowledged denial');
   assert.equal(fs.existsSync(deniedMarker), false, 'denied tool must never execute');
+  assert.equal(llmRequests - reqBeforeDeny, 2, 'deny settles directly in the same run');
 
-  // 2) Parallel tool calls wait for all sibling approvals before waking once
+  // 2) Parallel tool calls sleep independently and only resume the model once all finish
   const p1 = path.join(data, 'parallel-1.txt');
   const p2 = path.join(data, 'parallel-2.txt');
   await platform.sendUserMessage({
@@ -520,15 +562,16 @@ test('deferred approval: deny skips execution, always remembers rule, and parall
     const rows = platform.listApprovals('pending').filter((a) => a.conversationId === convId);
     return rows.length === 2 ? rows : undefined;
   }, 'two parallel pending approvals');
-  await waitUntilWaitingForUser(platform, convId, 'parallel approval cards held for user');
+  await waitUntilToolSleeping(platform, convId, 'both parallel tools sleeping', 2);
 
   const reqsBeforeBatch = llmRequests;
   await platform.decideApproval(siblingApprovals[0].id, 'allow');
+  await waitFor(() => fs.existsSync(p1), 'first parallel tool executed immediately when approved');
   await new Promise((r) => setTimeout(r, 80));
-  assert.equal(llmRequests, reqsBeforeBatch, 'must wait for sibling approval before waking conversation');
+  assert.equal(llmRequests, reqsBeforeBatch, 'must wait for sibling sleeping tool before calling model again');
 
   await platform.decideApproval(siblingApprovals[1].id, 'always');
-  await waitFor(() => fs.existsSync(p1) && fs.existsSync(p2), 'both parallel tools executed after final decision');
+  await waitFor(() => fs.existsSync(p2), 'second parallel tool executed after always');
   await waitFor(async () => !(await platform.liveState(convId)).running, 'parallel resumed turn idle');
 
   // 3) Because 'always' was chosen, next bash call passes immediately without asking
@@ -542,31 +585,28 @@ test('deferred approval: deny skips execution, always remembers rule, and parall
   );
 });
 
-test('mixed tool round (allowed + ask) terminates cleanly after model explains suspension', async () => {
+test('mixed tool round (allowed + ask) parks only the ask tool with zero extra suspension inference and releases on abort', async () => {
   const platform = activePlatform!;
   const bot = createAskShellBot(platform, 'MixedBot');
   const dm = await platform.ensureDmThread(bot.id);
   const convId = String(dm.id);
 
   const marker = path.join(data, 'marker-mixed.txt');
+  const reqBefore = llmRequests;
   await platform.sendUserMessage({ botId: bot.id, text: `MIXED_BASH:printf mixed > ${JSON.stringify(marker)}` });
 
   const pending = await waitFor(
     () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
     'mixed round pending approval',
   );
-  await waitUntilWaitingForUser(platform, convId, 'mixed-round approval card held for user');
+  await waitUntilToolSleeping(platform, convId, 'mixed-round ask tool sleeping');
   assert.equal(fs.existsSync(marker), false);
+  assert.equal(llmRequests - reqBefore, 1, 'mixed round must not spend an extra model request while tool sleeps');
 
-  const entries = await platform.transcript(convId);
-  assert.ok(
-    entries.some((e) => e.role === 'assistant' && String(e.text ?? '').includes('操作已挂起等待您的审批')),
-    'mixed round lets model report deferred status before going idle',
-  );
   await platform.abortThread(convId);
   assert.equal(platform.db.getApproval(pending.id)?.status, 'denied');
+  assert.equal(platform.db.getApproval(pending.id)?.decidedBy, 'released');
 });
-
 
 function queueHas(live: { queue?: Array<{ text?: string }> }, snippet: string): boolean {
   return Boolean(live.queue?.some((item) => (item.text ?? '').includes(snippet)));
@@ -577,7 +617,7 @@ async function queueFollowUpWhileRunning(platform: InstanceType<typeof Platform>
   await platform.sendUserMessage({ botId, text, mode: 'followUp' });
 }
 
-test('DM approval card holds a pre-queued follow-up until the approval resume runs first (D259)', async () => {
+test('sleeping tool approval holds pre-queued follow-up until approved turn completes', async () => {
   const platform = activePlatform!;
   const bot = createAskShellBot(platform, 'ApprovalHoldQueueBot');
   const dm = await platform.ensureDmThread(bot.id);
@@ -592,57 +632,62 @@ test('DM approval card holds a pre-queued follow-up until the approval resume ru
   const pending = await waitFor(() => {
     return platform.listApprovals('pending').find((a) => a.conversationId === convId);
   }, 'pending approval with queued follow-up');
-  await waitUntilWaitingForUser(platform, convId, 'approval card held with queue');
-  await waitFor(async () => queueHas(await platform.liveState(convId), 'QUEUED_FOLLOWUP'), 'follow-up still queued while approval is pending');
+  await waitUntilToolSleeping(platform, convId, 'tool sleeping with queued follow-up');
+  await waitFor(async () => queueHas(await platform.liveState(convId), 'QUEUED_FOLLOWUP'), 'follow-up still queued while tool sleeps');
   assert.equal(
     answeredUserTurns.some((text) => text.includes('QUEUED_FOLLOWUP')),
     false,
-    'queued follow-up must not start while the approval card is waiting',
+    'queued follow-up must not start while tool is sleeping on approval',
   );
 
   const decided = await platform.decideApproval(pending.id, 'allow');
   assert.equal(decided?.status, 'allowed');
-  await waitFor(() => fs.existsSync(marker), 'approved tool executed after resume');
+  await waitFor(() => fs.existsSync(marker), 'approved tool executed after signal wake');
   await waitFor(async () => {
     const live = await platform.liveState(convId);
     if (live.running) return false;
     return answeredUserTurns.some((text) => text.includes('QUEUED_FOLLOWUP')) ? live : false;
-  }, 'queued follow-up ran after approval resume');
+  }, 'queued follow-up ran after approved turn finished');
 
-  const resumeIdx = answeredUserTurns.findIndex((text) => text.includes('用户已批准工具调用审批') || text.includes('用户已处理挂起的工具调用审批'));
-  const queueIdx = answeredUserTurns.findIndex((text) => text.includes('QUEUED_FOLLOWUP'));
-  assert.ok(resumeIdx >= 0 && queueIdx > resumeIdx, 'approval resume must run before the pre-card queued message');
+  const entries = await platform.transcript(convId);
+  const toolDoneIdx = entries.findIndex((e) => e.role === 'assistant' && String(e.text ?? '').includes('工具执行完毕：'));
+  const queueIdx = entries.findIndex((e) => e.role === 'assistant' && String(e.text ?? '').includes('开始处理排队对话'));
+  assert.ok(toolDoneIdx >= 0 && queueIdx > toolDoneIdx, 'approved tool turn must finish before pre-queued follow-up');
 });
 
-test('new message releases an approval hold but never grants the pending approval', async () => {
+test('interrupting a sleeping approval turn runs the new message immediately without executing the parked tool', async () => {
   const platform = activePlatform!;
-  const bot = createAskShellBot(platform, 'ApprovalContinueBot');
+  const bot = createAskShellBot(platform, 'ApprovalInterruptBot');
   const convId = String((await platform.ensureDmThread(bot.id)).id);
-  const marker = path.join(data, 'marker-approval-continue.txt');
+  const marker = path.join(data, 'marker-approval-interrupt.txt');
   await platform.sendUserMessage({ botId: bot.id, text: `RUN_BASH:printf allowed > ${JSON.stringify(marker)}` });
-  await waitUntilWaitingForUser(platform, convId, 'approval held');
+  await waitUntilToolSleeping(platform, convId, 'approval tool sleeping');
   const pending = platform.listApprovals('pending').find((a) => a.conversationId === convId);
   assert.ok(pending);
   answeredUserTurns.length = 0;
+
   const hono = new Hono();
   registerThreads(hono, platform);
   const startedAt = performance.now();
   const posted = await hono.request(`/api/bots/${bot.id}/messages`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text: 'QUEUED_FOLLOWUP unrelated work' }),
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'QUEUED_FOLLOWUP unrelated work', mode: 'interrupt' }),
   });
   assert.equal(posted.status, 200);
-  await waitFor(() => answeredUserTurns.some((text) => text.includes('QUEUED_FOLLOWUP')), 'new model request despite pending approval', Math.max(0, 2000 - (performance.now() - startedAt)));
-  assert.ok(performance.now() - startedAt < 2000, 'POST must start the new turn in under 2 seconds');
-  await waitFor(async () => !(await platform.liveState(convId)).running, 'new user message finishes');
-  assert.ok(platform.listApprovals('pending').some((a) => a.id === pending.id));
+  await waitFor(
+    () => answeredUserTurns.some((text) => text.includes('QUEUED_FOLLOWUP')),
+    'interrupting message starts immediately',
+    2000,
+  );
+  assert.ok(performance.now() - startedAt < 2000, 'interrupt must start the new turn in under 2 seconds');
+  await waitFor(async () => !(await platform.liveState(convId)).running, 'interrupt turn finishes');
   assert.equal(fs.existsSync(marker), false);
-  assert.equal((await platform.decideApproval(pending.id, 'deny'))?.status, 'denied');
-  await waitFor(async () => !(await platform.liveState(convId)).running && answeredUserTurns.some((text) => text.includes('用户已拒绝')), 'late denial finishes');
-  assert.equal(fs.existsSync(marker), false);
+  assert.equal(platform.db.getApproval(pending.id)?.status, 'denied');
+  assert.equal(platform.db.getApproval(pending.id)?.decidedBy, 'released');
 });
 
-test('deferred approval: restart with a pre-card queued follow-up still runs the answer first (D259)', async () => {
+test('deferred approval: restart with a pre-card queued follow-up still finishes the approved turn before the queued follow-up', async () => {
   const platform1 = activePlatform!;
   const bot = createAskShellBot(platform1, 'RestartQueueBot');
   const dm = await platform1.ensureDmThread(bot.id);
@@ -657,7 +702,7 @@ test('deferred approval: restart with a pre-card queued follow-up still runs the
   const pending = await waitFor(() => {
     return platform1.listApprovals('pending').find((a) => a.conversationId === convId);
   }, 'pending approval before restart with queue');
-  await waitUntilWaitingForUser(platform1, convId, 'approval held before restart with queue');
+  await waitUntilToolSleeping(platform1, convId, 'tool sleeping before restart with queue');
   await waitFor(async () => queueHas(await platform1.liveState(convId), 'QUEUED_FOLLOWUP'), 'follow-up still queued before restart');
 
   await platform1.stop();
@@ -676,11 +721,11 @@ test('deferred approval: restart with a pre-card queued follow-up still runs the
     return answeredUserTurns.some((text) => text.includes('QUEUED_FOLLOWUP')) ? live : false;
   }, 'queued follow-up ran after restart resume');
 
-  const resumeIdx = answeredUserTurns.findIndex((text) => text.includes('用户已批准工具调用审批') || text.includes('用户已处理挂起的工具调用审批'));
-  const queueIdx = answeredUserTurns.findIndex((text) => text.includes('QUEUED_FOLLOWUP'));
-  assert.ok(resumeIdx >= 0 && queueIdx > resumeIdx, 'after restart the approval resume must still run before the pre-card queued message');
+  const entries = await platform2.transcript(convId);
+  const toolDoneIdx = entries.findIndex((e) => e.role === 'assistant' && String(e.text ?? '').includes('工具执行完毕：'));
+  const queueIdx = entries.findIndex((e) => e.role === 'assistant' && String(e.text ?? '').includes('开始处理排队对话'));
+  assert.ok(toolDoneIdx >= 0 && queueIdx > toolDoneIdx, 'after restart, approved tool turn must finish before old queued follow-up');
 });
-
 
 test('subagent deferred approval holds work item in drain until user decides and then completes', async () => {
   const platform = activePlatform!;
@@ -689,9 +734,6 @@ test('subagent deferred approval holds work item in drain until user decides and
   const dmConvId = String(dm.id);
 
   const subMarker = path.join(data, 'marker-subagent.txt');
-  const sub = await platform.assignTask; // check subagent via tool or services
-  void sub;
-  // Spawn subagent directly via Platform's buildServices-equivalent work service or send a task via assignTask to another bot
   const worker = createAskShellBot(platform, 'WorkerExecBot');
   await platform.ensureDmThread(worker.id);
   const assigned = await platform.assignTask({
@@ -707,7 +749,7 @@ test('subagent deferred approval holds work item in drain until user decides and
     return platform.listApprovals('pending').find((a) => a.botId === worker.id);
   }, 'worker task pending approval');
 
-  // Give work-task a beat to settle its first turn and confirm it stays 'running' (drain) while approval is pending
+  // Tool sleeps in beforeTool while approval is pending; work item must remain running until user decides
   await new Promise((r) => setTimeout(r, 200));
   const midTask = platform.db.getTask(task.id);
   assert.equal(midTask?.status, 'running', 'work item must remain running while awaiting deferred approval');
@@ -722,9 +764,10 @@ test('subagent deferred approval holds work item in drain until user decides and
   assert.equal(doneTask.status, 'completed');
 });
 
-test('busy mixed tool round delivers approval resume via steer at next postTools boundary and hides it from live.queue', async () => {
+test('busy codemode caught nested approval still delivers fallback app.approval-resume via steer and hides it from live.queue', async () => {
   const platform = activePlatform!;
-  const bot = createAskShellBot(platform, 'BusySteerBot');
+  const created = createAskShellBot(platform, 'BusySteerBot');
+  const bot = platform.store.saveBot({ ...created, plugins: { add: ['codemode'] } });
   const dm = await platform.ensureDmThread(bot.id);
   const convId = String(dm.id);
 
@@ -732,11 +775,14 @@ test('busy mixed tool round delivers approval resume via steer at next postTools
   const gate = createBusyMixedGate();
   activeBusyGate = gate;
   try {
-    await platform.sendUserMessage({ botId: bot.id, text: `BUSY_MIXED_BASH:printf busy-steered > ${JSON.stringify(marker)}` });
+    await platform.sendUserMessage({
+      botId: bot.id,
+      text: `NESTED_CAUGHT_CODEMODE_BASH:printf busy-steered > ${JSON.stringify(marker)}`,
+    });
 
     const pending = await waitFor(
       () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
-      'busy mixed round pending approval',
+      'busy codemode nested round pending approval',
     );
     await gate.entered;
 
@@ -752,7 +798,7 @@ test('busy mixed tool round delivers approval resume via steer at next postTools
 
     const inbox = await platform.harnessInstance.snapshot(InboxDoc, conversationIdOf(convId), BACKGROUND_CONTEXT);
     const resumeItem = inbox?.items.find((item) => item.entry?.kind === 'app.approval-resume');
-    assert.ok(resumeItem, 'raw InboxDoc should hold queued app.approval-resume while turn is busy');
+    assert.ok(resumeItem, 'raw InboxDoc should hold queued app.approval-resume for already-settled nested tool');
     assert.equal(resumeItem.mode, 'steer', 'active turn approval resume must use steer mode');
 
     gate.release();
@@ -775,7 +821,8 @@ test('busy mixed tool round delivers approval resume via steer at next postTools
 
 test('aborting a busy conversation does not replay queued app.approval-resume while keeping user queued app.chat', async () => {
   const platform = activePlatform!;
-  const bot = createAskShellBot(platform, 'BusyAbortBot');
+  const created = createAskShellBot(platform, 'BusyAbortBot');
+  const bot = platform.store.saveBot({ ...created, plugins: { add: ['codemode'] } });
   const dm = await platform.ensureDmThread(bot.id);
   const convId = String(dm.id);
 
@@ -784,7 +831,10 @@ test('aborting a busy conversation does not replay queued app.approval-resume wh
   activeBusyGate = gate;
   answeredUserTurns.length = 0;
   try {
-    await platform.sendUserMessage({ botId: bot.id, text: `BUSY_MIXED_BASH:printf never-run > ${JSON.stringify(marker)}` });
+    await platform.sendUserMessage({
+      botId: bot.id,
+      text: `NESTED_CAUGHT_CODEMODE_BASH:printf never-run > ${JSON.stringify(marker)}`,
+    });
 
     const pending = await waitFor(
       () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
@@ -830,7 +880,7 @@ test('aborting a busy conversation does not replay queued app.approval-resume wh
   }
 });
 
-test('mixed round with unresolved pending approval hard-brakes subsequent tool rounds without duplicate approvals', async () => {
+test('mixed round with sleeping approval prevents subsequent tool rounds without duplicate approvals', async () => {
   const platform = activePlatform!;
   const bot = createAskShellBot(platform, 'RunawayHardBrakeBot');
   const dm = await platform.ensureDmThread(bot.id);
@@ -849,48 +899,54 @@ test('mixed round with unresolved pending approval hard-brakes subsequent tool r
     () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
     'runaway mixed round pending approval',
   );
-  await waitUntilWaitingForUser(platform, convId, 'hard brake terminates runaway tool round into card hold');
+  await waitUntilToolSleeping(platform, convId, 'mixed round ask tool sleeping');
 
   assert.equal(
     platform.listApprovals('pending').filter((a) => a.conversationId === convId).length,
     1,
-    'blocked subsequent round must not create duplicate approval cards',
+    'parked round must not trigger Round 2 or create duplicate approval cards',
   );
   assert.equal(fs.existsSync(marker1), false);
   assert.equal(fs.existsSync(marker2), false);
   assert.equal(
     llmRequests - reqBefore,
-    2,
-    'run must stop after Round 1 + intercepted Round 2 without entering Round 3',
+    1,
+    'round stays parked in tools phase at 1 LLM request until approved',
   );
 
   const decided = await platform.decideApproval(pending.id, 'allow');
   assert.equal(decided?.status, 'allowed');
-  await waitFor(() => fs.existsSync(marker1), 'approved primary command executed after hard-brake release');
-  await waitFor(async () => !(await platform.liveState(convId)).running, 'resumed run idle after hard-brake');
+  await waitFor(() => fs.existsSync(marker1), 'approved primary command executed after signal wake');
+  await waitFor(async () => !(await platform.liveState(convId)).running, 'resumed run idle after signal wake');
   assert.equal(fs.readFileSync(marker1, 'utf8'), 'primary');
-  assert.equal(fs.existsSync(marker2), false, 'disobedient Round 2 command must remain unexecuted');
+  assert.equal(fs.existsSync(marker2), false, 'Round 2 runaway command must never have been issued');
 });
 
-test('new user message after hard brake starts a fresh run and executes tools normally while leaving old approval pending', async () => {
+test('new user message after codemode approval card hold starts a fresh run while leaving old approval pending', async () => {
   const platform = activePlatform!;
-  const bot = createAskShellBot(platform, 'NewTurnAfterBrakeBot');
+  const created = createAskShellBot(platform, 'NewTurnAfterBrakeBot');
+  const bot = platform.store.saveBot({ ...created, plugins: { add: ['codemode'] } });
   const dm = await platform.ensureDmThread(bot.id);
   const convId = String(dm.id);
 
   const markerHeld = path.join(data, 'marker-brake-held.txt');
-  const markerBlocked = path.join(data, 'marker-brake-blocked.txt');
-  await platform.sendUserMessage({
-    botId: bot.id,
-    text: `RUNAWAY_MIXED_BASH:printf held > ${JSON.stringify(markerHeld)}|printf blocked > ${JSON.stringify(markerBlocked)}`,
-  });
+  nestedCodemodeRun = true;
+  try {
+    await platform.sendUserMessage({
+      botId: bot.id,
+      text: `NESTED_CODEMODE_BASH:printf held > ${JSON.stringify(markerHeld)}`,
+    });
 
-  const pending = await waitFor(
-    () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
-    'held pending approval before new user turn',
-  );
-  await waitUntilWaitingForUser(platform, convId, 'hard-braked turn parked in waitingForUser');
+    const pending = await waitFor(
+      () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
+      'held pending approval before new user turn',
+    );
+    await waitUntilWaitingForUser(platform, convId, 'nested approval pause parked in afterRun card hold');
+  } finally {
+    nestedCodemodeRun = false;
+  }
 
+  const pending = platform.listApprovals('pending').find((a) => a.conversationId === convId)!;
   const hono = new Hono();
   registerThreads(hono, platform);
   answeredUserTurns.length = 0;
@@ -913,7 +969,6 @@ test('new user message after hard brake starts a fresh run and executes tools no
 
   assert.ok(platform.listApprovals('pending').some((a) => a.id === pending.id));
   assert.equal(fs.existsSync(markerHeld), false);
-  assert.equal(fs.existsSync(markerBlocked), false);
 
   await platform.abortThread(convId);
   assert.equal(platform.db.getApproval(pending.id)?.status, 'denied');

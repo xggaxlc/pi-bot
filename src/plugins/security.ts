@@ -1,10 +1,18 @@
 import { GenerationTask, LiveDoc, ToolTask, defineExtension, hook, type JsonObject, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import type { ApprovalRequest } from '../contracts/work.js';
 import { createLogger } from '../log.js';
-import { deferApprovalForPlatform } from '../runtime/approvals.js';
+import { ToolApprovalSignal, deferApprovalForPlatform } from '../runtime/approvals.js';
 import type { PluginServices } from '../runtime/services.js';
 
 const log = createLogger('security');
+const APPROVAL_MEMO_KEY = 'pi-bot.security.approval';
+
+function formatApprovalDeniedMessage(approvalId: string, tool: string, reason?: string): string {
+  return (
+    `用户已拒绝工具调用审批（审批编号：${approvalId}，工具：${tool}` +
+    `${reason ? `，原因：${reason}` : ''}）。请尊重用户决定，不要再尝试执行或绕过该操作。`
+  );
+}
 
 function approvalPauseResult(
   call: { parent?: unknown },
@@ -90,9 +98,9 @@ export function createSecurityPlugin(services: PluginServices) {
   /** Approval IDs deferred during the current tool round, drained at `GenerationTask.afterTools`. */
   const roundDeferrals = new Map<string, Set<string>>();
   /**
-   * Run-scoped hard brake: once a tool round ends with unresolved pending approvals, any subsequent tool round
-   * within the SAME run (`live.run.first === runFirst`, the round count ahead of `pausedAtTurn`) is blocked and
-   * terminated until those approvals leave `pending` (decided/released) or a new run starts (e.g. D259 user message).
+   * Run-scoped hard brake: once a tool round ends with unresolved pending approvals (e.g. caught nested codemode calls),
+   * any subsequent tool round within the SAME run is blocked and terminated until those approvals leave `pending`
+   * or a new run starts.
    */
   const pausedRuns = new Map<string, PausedRun>();
   /** Calls blocked by `pausedRuns` in `beforeTool`, so `afterTool` sets `control: { terminate: true }`. */
@@ -132,6 +140,15 @@ export function createSecurityPlugin(services: PluginServices) {
     nestedDeferrals.set(key, new Set(ids));
   };
 
+  const resolvePendingByPolicy = (approvalId: string, status: 'allowed' | 'denied'): void => {
+    const now = Date.now();
+    const existing = services.db?.getApproval?.(approvalId);
+    if (!existing || existing.status !== 'pending') return;
+    services.db?.decideApproval?.(approvalId, status, 'policy');
+    services.db?.markApprovalSignaled?.(approvalId, now, status === 'allowed');
+    services.events?.publish?.({ type: 'approval_resolved', data: { id: approvalId, status } });
+  };
+
   return defineExtension({
     name: 'security',
     hooks: [
@@ -168,8 +185,52 @@ export function createSecurityPlugin(services: PluginServices) {
               pausedRuns.delete(conversationId);
             }
           }
+
           const taskId = String(api.taskId);
           const args = (call.arguments ?? {}) as Record<string, unknown>;
+          const parentCallId = parentCallIdOf(call);
+          const supportsGateSleep =
+            !parentCallId && typeof api.memo === 'function' && typeof api.readSignal === 'function';
+
+          // 顶层调用从 beforeTool sleep 醒来（信号送达或注册表变动）：先读信号与既有审批单，不重复弹卡。
+          if (supportsGateSleep) {
+            const memo = await api.memo<{ approvalId?: string }>(APPROVAL_MEMO_KEY, context);
+            if (memo?.approvalId) {
+              const sig = await api.readSignal(ToolApprovalSignal, memo.approvalId, context);
+              if (sig?.kind === 'value') {
+                if (sig.value.decision === 'allow') {
+                  services.db?.markApprovalSignaled?.(memo.approvalId, Date.now(), true);
+                  return undefined;
+                }
+                return { block: formatApprovalDeniedMessage(memo.approvalId, call.name, sig.value.reason) };
+              }
+              const existing = services.db?.getApproval?.(memo.approvalId);
+              if (existing?.status === 'allowed') {
+                services.db?.markApprovalSignaled?.(memo.approvalId, Date.now(), true);
+                return undefined;
+              }
+              if (existing?.status === 'denied' || existing?.status === 'expired') {
+                return { block: formatApprovalDeniedMessage(memo.approvalId, call.name) };
+              }
+              const reEvaluated = await services.evaluateCall({
+                conversationId,
+                taskId,
+                tool: call.name,
+                args,
+              });
+              if (reEvaluated.decision === 'allow') {
+                resolvePendingByPolicy(memo.approvalId, 'allowed');
+                return undefined;
+              }
+              if (reEvaluated.decision === 'deny') {
+                resolvePendingByPolicy(memo.approvalId, 'denied');
+                if (reEvaluated.refused) return { block: reEvaluated.refused };
+                return { block: `策略禁止该操作（${reEvaluated.capability}）：${reEvaluated.reason}` };
+              }
+              return { sleep: { signals: [ToolApprovalSignal.key(memo.approvalId)] } };
+            }
+          }
+
           const verdict = await services.evaluateCall({
             conversationId,
             taskId,
@@ -195,6 +256,15 @@ export function createSecurityPlugin(services: PluginServices) {
             : await deferApprovalForPlatform(services, input);
           if (outcome.status === 'approved') return undefined;
 
+          // 顶层直调走 beforeTool sleep + ToolApprovalSignal：挂起工具任务本身，批准后原地直接执行，
+          // 拒绝后原地返回 blocked，消除审批后的额外模型重推理与硬刹车复杂度。
+          if (supportsGateSleep) {
+            await api.memo(APPROVAL_MEMO_KEY, { approvalId: outcome.approval.id }, context);
+            return { sleep: { signals: [ToolApprovalSignal.key(outcome.approval.id)] } };
+          }
+
+          // codemode 嵌套调用（或未提供 memo/readSignal 的测试桩）保持同步 reject：沙盒脚本可 try/catch，
+          // 未接住则由父调用的 afterTool 冒泡 terminate 本轮。
           pendingDeferrals.set(deferKey(api.conversationId, api.taskId, call.id), outcome.approval);
           let roundIds = roundDeferrals.get(conversationId);
           if (!roundIds) {
@@ -202,8 +272,6 @@ export function createSecurityPlugin(services: PluginServices) {
             roundDeferrals.set(conversationId, roundIds);
           }
           roundIds.add(outcome.approval.id);
-          // 嵌套调用（codemode 脚本）自己带不了 `control`：记在父调用名下，由父调用的 `afterTool` 结束本轮。
-          const parentCallId = parentCallIdOf(call);
           if (parentCallId) addNestedDeferrals(api.conversationId, parentCallId, [outcome.approval.id]);
           return {
             block: `等待用户审批（${outcome.approval.id}，${outcome.approval.capability}）：${outcome.approval.reason}`,
@@ -265,7 +333,7 @@ export function createSecurityPlugin(services: PluginServices) {
         afterTools: async (_assistant, _results, api, context) => {
           const conversationId = String(api.conversationId);
           // 本轮结束：任何还没被父调用取走的嵌套归档都是没人会再来接的（父调用被中断等），直接丢掉。
-          for (const key of [...nestedDeferrals.keys()]) {
+          for (const key of nestedDeferrals.keys()) {
             if (key.startsWith(`${conversationId}:`)) nestedDeferrals.delete(key);
           }
           const deferredIds = roundDeferrals.get(conversationId);

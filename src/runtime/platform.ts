@@ -261,6 +261,7 @@ export class Platform {
     this.cardHold = new CardHoldService({
       db: this.db,
       conversations: () => this.conversations,
+      harness: () => this.harness,
       onWarning: async (conversationId, message) => {
         const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
         if (conversation) await this.conversations.writeSystemNote(conversation, message);

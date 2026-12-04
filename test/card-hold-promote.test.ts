@@ -329,21 +329,21 @@ test('card hold cannot auto-complete at TTL while delivering a card reply', asyn
     await started;
     now += CARD_HOLD_TTL_MS;
     assert.equal(svc.shouldHold('c1'), false, 'the card has reached TTL');
-    t.mock.timers.enable({ apis: ['setTimeout'] });
+    void t;
     let completed = false;
-    let slept = false;
+    let sleptState: { status?: string; signals?: Array<{ signal: string; key: string }>; until?: number } | undefined;
     const task = { input: { conversationId: 'c1' }, state: { checkpoint: { phase: 'wait' } } } as never;
     const runtime = {
-      commit: async () => { completed = true; },
-      sleepUntil: async () => { slept = true; },
+      commit: async (fn: () => unknown) => {
+        const next = (await fn()) as typeof sleptState;
+        if (next?.status === 'terminal') completed = true;
+        if (next?.status === 'sleeping') sleptState = next;
+      },
     } as never;
-    const polling = svc.task.definition.phases.wait(task, runtime, ctx);
-    // Let the hold phase register its timer before advancing the controlled poll interval.
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    t.mock.timers.tick(2000);
-    await polling;
+    await svc.task.definition.phases.wait(task, runtime, ctx);
     assert.equal(completed, false, 'TTL must not terminate a hold during delivery');
-    assert.equal(slept, true, 'hold must wait for another poll');
+    assert.equal(sleptState?.status, 'sleeping', 'hold must sleep waiting for wake signal during delivery');
+    assert.equal(sleptState?.signals?.[0]?.signal, 'app.card_hold.wake');
     assert.equal(svc.isHolding('c1'), true);
     assert.equal(db.cardHoldReleasedAt('c1'), -1);
     assert.deepEqual(warnings, []);
