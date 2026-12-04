@@ -1,5 +1,5 @@
-import React, { useEffect } from 'react';
-import { AlertCircle, ChevronDown, History, RefreshCw } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { AlertCircle, ChevronDown, History, RefreshCw, Search, X } from 'lucide-react';
 import type { Topic } from '../../types';
 import type { TopicsPanelData } from '../sidebar/TopicList';
 import { InspectorSection, readInspectorSectionOpen } from './InspectorSection';
@@ -40,13 +40,45 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
     hasMore = false,
     loadingMore = false,
     onLoadMore,
+    query = '',
+    onSearch,
   } = topicsPanel;
+  const [draftQuery, setDraftQuery] = useState(query);
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setDraftQuery(query);
+  }, [query]);
+
+  useEffect(
+    () => () => {
+      if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    },
+    [],
+  );
+
+  const scheduleSearch = (nextValue: string) => {
+    setDraftQuery(nextValue);
+    if (!onSearch) return;
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    searchTimerRef.current = setTimeout(() => {
+      onSearch(nextValue);
+    }, 200);
+  };
+
+  const clearSearch = () => {
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    setDraftQuery('');
+    onSearch?.('');
+  };
+
   const currentTopic = topics.find((t) => t.isCurrent);
   const collapsedSummaryText = currentTopic
     ? `当前 #${currentTopic.index}${currentTopic.preview ? ` · ${currentTopic.preview}` : ''}`
     : '按「新话题」分段归档';
   // 角标显示服务端扫到的**真实总数**，不是已加载条数：分页之后 `topics.length` 只是翻到哪儿了。
   const totalCount = total > 0 ? total : topics.length;
+  const hasSearchQuery = Boolean(query.trim() || draftQuery.trim());
 
   return (
     <InspectorSection
@@ -67,7 +99,39 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
         if (next) onOpen?.();
       }}
     >
-      <div className="space-y-1">
+      <div className="space-y-1.5">
+        {onSearch && (
+          <div className="relative flex items-center">
+            <Search className="pointer-events-none absolute left-2 h-3 w-3 text-[var(--text-muted)]" />
+            <input
+              type="text"
+              value={draftQuery}
+              onChange={(e) => scheduleSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+                  onSearch(draftQuery);
+                } else if (e.key === 'Escape' && draftQuery) {
+                  clearSearch();
+                }
+              }}
+              placeholder="搜索话题或 #序号"
+              aria-label="搜索历史话题"
+              data-testid="topics-search-input"
+              className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1 pl-6 pr-6 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:outline-none"
+            />
+            {draftQuery && (
+              <button
+                type="button"
+                onClick={clearSearch}
+                aria-label="清空话题搜索"
+                className="absolute right-1.5 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+        )}
         {loading && topics.length === 0 ? (
           <div className="space-y-1 py-1">
             {[0, 1, 2].map((row) => (
@@ -90,7 +154,9 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
             </button>
           </div>
         ) : topics.length === 0 ? (
-          <p className="py-3 text-center text-xs text-[var(--text-muted)]">还没有历史话题分段</p>
+          <p className="py-3 text-center text-xs text-[var(--text-muted)]">
+            {hasSearchQuery ? '没有匹配的历史话题' : '还没有历史话题分段'}
+          </p>
         ) : (
           <div className="space-y-1 max-h-64 overflow-y-auto pr-0.5">
             {topics.map((topic) => {

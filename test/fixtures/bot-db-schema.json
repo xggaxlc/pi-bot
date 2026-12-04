@@ -1,5 +1,5 @@
 {
-  "version": 10,
+  "version": 11,
   "history": {
     "1": "84e17be5383ff2a41f7b017049055b3468dc0afa7ce0c1be17e7c9e23486fba3",
     "2": "81c177e47c1832b12e00a8eff0855832923f46d40d4f309e8972d862664cb39e",
@@ -10,7 +10,8 @@
     "7": "560d6c54eb48da6cb06f5b920096043035271e70beeb959f35547645bfd511c5",
     "8": "3d2fd7125ec31713ec4f339799922a42620557614149f9870615039177e78daf",
     "9": "f2f376ce6e7d0b486519dc488c7ff24d2009b5c67820163b741ec5aec4944ba4",
-    "10": "a2c6481451308998851de082415c1d88d906b5458f40eeab51c1e4e9b072f864"
+    "10": "a2c6481451308998851de082415c1d88d906b5458f40eeab51c1e4e9b072f864",
+    "11": "659582ea9c2d37bb013be2057c882082f735b55ce8252a81959b165ddb6ccf51"
   },
   "shape": [
     {
@@ -305,6 +306,127 @@
         }
       ],
       "indexes": []
+    },
+    {
+      "name": "dm_topic_state",
+      "columns": [
+        {
+          "name": "conversation_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "scanned_seq",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "name": "dm_topics",
+      "columns": [
+        {
+          "name": "conversation_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "entry_count",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "first_entry_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "first_seq",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "has_content",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "last_seq",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "preview",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "preview_source",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "search_text",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "topic_index",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 2
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_dm_topics_conv_index",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "conversation_id",
+            "topic_index"
+          ],
+          "where": null
+        }
+      ]
     },
     {
       "name": "follow_ups",

@@ -300,6 +300,10 @@ export interface BotTransferInclude {
   memory: boolean;
   skills: boolean;
   conversations: boolean;
+  /** 可选：只导最近 N 个话题（按 `pi.reset` 边界切；缺省 = 全部历史）。 */
+  recentTopics?: number;
+  /** 可选：只导最近 M 天的记录（按 `data.at` 过滤；缺省 = 全部历史）。 */
+  recentDays?: number;
 }
 
 /**

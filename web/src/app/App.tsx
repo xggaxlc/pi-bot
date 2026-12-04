@@ -105,6 +105,7 @@ export default function App() {
   const topicsCursor = useSlice((state) => state.threads.topicsCursor);
   const topicsTotal = useSlice((state) => state.threads.topicsTotal);
   const topicsLoadingMore = useSlice((state) => state.threads.topicsLoadingMore);
+  const topicsQuery = useSlice((state) => state.threads.topicsQuery);
   const entries = useSlice((state) => state.threads.entries);
   const transcriptTruncated = useSlice((state) => state.threads.truncated);
   const entriesCursor = useSlice((state) => state.threads.entriesCursor);
@@ -171,6 +172,7 @@ export default function App() {
     loadTasksAndApprovals,
     loadTopics,
     loadMoreTopics,
+    searchTopics,
     ensureTopicsLoaded,
     refreshTopicsIfLoaded,
     topicsLoaded,
@@ -495,9 +497,11 @@ export default function App() {
       total: topicsTotal,
       hasMore: topicsCursor !== null,
       loadingMore: topicsLoadingMore,
+      query: topicsQuery,
       onOpen: handleOpenTopics,
       onReload: handleReloadTopics,
       onLoadMore: handleLoadMoreTopics,
+      onSearch: searchTopics,
       onOpenTopic: handleNoopOpenTopic,
     }),
     [
@@ -509,9 +513,11 @@ export default function App() {
       topicsTotal,
       topicsCursor,
       topicsLoadingMore,
+      topicsQuery,
       handleOpenTopics,
       handleReloadTopics,
       handleLoadMoreTopics,
+      searchTopics,
       handleNoopOpenTopic,
     ],
   );

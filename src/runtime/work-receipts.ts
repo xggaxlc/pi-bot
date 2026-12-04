@@ -7,19 +7,23 @@
  * 3. 按统一单条 / 批量模板提交回执（`submit`）；
  * 4. 在回执最终 `exhausted` 时写入唯一一条人类可读 `app.note`（`writeExhaustedNote`）。
  */
+import type { DatabaseSync } from 'node:sqlite';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
-import type { Conversation, Harness, SubmissionDraft } from '@earendil-works/pi-durable';
+import type { Conversation, EntryRecord, Harness, SubmissionDraft } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
 import { describeSchedule } from '../domain/cron.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import { createLogger } from '../log.js';
+import { isUnknownConversation } from './delete-cascade.js';
 import type { ReceiptRecord } from './delivery-confirm.js';
 import {
   type BatchFlushRow,
   batchReceiptInput,
+  formatCrossResetContext,
   singleReceiptInput,
 } from './delivery-batch-flush.js';
+import { getTailDmTopic } from './dm-topics-index.js';
 import { loadWorkRowsForReceipt, toReceiptRecord } from './delivery-ledger.js';
 import { conversationIdOf } from './ids.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
@@ -32,6 +36,80 @@ import { reportExhaustedRequestId } from './work-ids.js';
 
 const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
+
+function recordMentionsWorkId(record: EntryRecord, workId: string): boolean {
+  const data = record.data as { taskId?: unknown; workId?: unknown } | undefined;
+  if (
+    (record.kind === 'app.task-card' || record.kind === 'app.bot-message') &&
+    data?.taskId === workId
+  ) {
+    return true;
+  }
+  if (record.kind === 'app.work-progress' && data?.workId === workId) {
+    return true;
+  }
+  if (record.kind === 'pi.tool-result' && record.model) {
+    return JSON.stringify(record.model).includes(workId);
+  }
+  return false;
+}
+
+/**
+ * 判断哪些待投递的 `workId` 是在当前 `pi.reset` 话题之前派发的：
+ * - 从最新往回扫最多 200 条记录：若遇到 `pi.reset`，此前未在本话题出现过的 `workId` 均为跨话题；
+ * - 若未遇到 `pi.reset` 且已扫到会话起点，说明从未重置，返回空集合；
+ * - 若当前话题超过 200 条未触底，借助 `dm_topics` 尾段 `startedAt` 比对 `row.createdAt`。
+ */
+export async function detectCrossResetWorkIds(
+  conversation: Conversation,
+  rows: readonly BatchFlushRow[],
+  db?: DatabaseSync,
+): Promise<Set<string>> {
+  if (rows.length === 0) return new Set();
+  let chunk: Awaited<ReturnType<Conversation['entries']>>;
+  try {
+    chunk = await conversation.entries({ order: 'descending' }, 200, undefined, ctx);
+  } catch (error) {
+    if (isUnknownConversation(error)) return new Set();
+    throw error;
+  }
+  const seenInCurrentTopic = new Set<string>();
+  let hitReset = false;
+  for (const record of chunk.items) {
+    if (record.kind === 'pi.reset') {
+      hitReset = true;
+      break;
+    }
+    for (const row of rows) {
+      if (!seenInCurrentTopic.has(row.workId) && recordMentionsWorkId(record, row.workId)) {
+        seenInCurrentTopic.add(row.workId);
+      }
+    }
+  }
+  if (hitReset) {
+    return new Set(rows.filter((row) => !seenInCurrentTopic.has(row.workId)).map((row) => row.workId));
+  }
+  if (!chunk.next) {
+    return new Set();
+  }
+  if (db) {
+    const tail = getTailDmTopic(db, String(conversation.id));
+    if (tail && tail.topicIndex > 1 && tail.startedAt !== null) {
+      return new Set(
+        rows
+          .filter(
+            (row) =>
+              !seenInCurrentTopic.has(row.workId) &&
+              typeof row.createdAt === 'number' &&
+              row.createdAt > 0 &&
+              row.createdAt < tail.startedAt!,
+          )
+          .map((row) => row.workId),
+      );
+    }
+  }
+  return new Set();
+}
 
 /**
  * `work_items.status` 的终态（回执只对终态行有意义）。
@@ -183,6 +261,13 @@ export class WorkReceipts {
       throw new Error(`回执交付：来源会话 ${target.conversationId} 不在，发不了 ${requestId}`);
     }
     const now = Date.now();
+    const crossResetIds = await detectCrossResetWorkIds(conversation, rows, this.deps.db.db);
+    const crossResetByWorkId = new Map<string, string>();
+    for (const item of rows) {
+      if (crossResetIds.has(item.workId)) {
+        crossResetByWorkId.set(item.workId, formatCrossResetContext(item.spec, item.title));
+      }
+    }
     const input =
       rows.length >= 2 || row.kind === 'batch'
         ? batchReceiptInput({
@@ -190,12 +275,16 @@ export class WorkReceipts {
             texts: rows.map((item) => this.receiptCopyOfRow(item)),
             requestId,
             flushAt: rows[0]?.completedAt ?? now,
+            ...(crossResetByWorkId.size > 0 ? { crossResetByWorkId } : {}),
           })
         : singleReceiptInput({
             row: rows[0]!,
             text: this.receiptCopyOfRow(rows[0]!),
             requestId,
             now,
+            ...(crossResetByWorkId.has(rows[0]!.workId)
+              ? { crossResetContext: crossResetByWorkId.get(rows[0]!.workId) }
+              : {}),
           });
     const ownerBotId = rows[0]?.ownerBotId;
     const ownerBot = ownerBotId ? this.deps.store.getBot(ownerBotId) : undefined;

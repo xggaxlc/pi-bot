@@ -48,6 +48,7 @@ test/coding-search-tools.test.ts
 test/collab-session-ban.test.ts
 test/collaboration-v2.test.ts
 test/compaction-gate.test.ts
+test/cross-reset-receipt.test.ts
 test/daemon-import.test.ts
 test/daemon-win32.test.ts
 test/daemon.test.ts
@@ -60,6 +61,7 @@ test/dialog-batch3-cli.test.ts
 test/dialog-batch3-cron.test.ts
 test/dialog-send-message.test.ts
 test/direct-http.test.ts
+test/dm-topics-index.test.ts
 test/editor-route.test.ts
 test/entries-page.test.ts
 test/env-routing.test.ts

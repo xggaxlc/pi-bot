@@ -12,9 +12,22 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import type { Conversation, Cursor, EntryId, EntryRecord, Harness } from '@earendil-works/pi-durable';
+import type { DatabaseSync } from 'node:sqlite';
 import { createLogger } from '../log.js';
 import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
 import { isUnknownConversation } from './delete-cascade.js';
+import {
+  applyDmTopicUpdates,
+  decodeTopicsCursor,
+  encodeTopicsCursor,
+  filterAndPageMemoryTopics,
+  foldRecordsIntoDmTopics,
+  getDmTopicState,
+  getTailDmTopic,
+  listAllDmTopics,
+  queryDmTopicsPage,
+  type DmTopicRow,
+} from './dm-topics-index.js';
 import type { createLiveView } from './live-view.js';
 import type { ThreadEntry } from './live-view.js';
 
@@ -130,6 +143,8 @@ export type Topic = {
   preview: string;
   /** The last segment: everything after the most recent `pi.reset`. */
   isCurrent: boolean;
+  /** Next chronological topic's first entry id, or `null` for the current topic. */
+  nextTopicId?: string | null;
 };
 
 export type TopicsResult =
@@ -187,10 +202,12 @@ type TopicMark = { readonly scannedTo: number; readonly floor: number; readonly 
 export class ThreadQuery {
   private readonly harness: () => Harness;
   private readonly live: ReturnType<typeof createLiveView>;
+  private readonly db?: DatabaseSync;
 
-  constructor(deps: { harness: () => Harness; live: ReturnType<typeof createLiveView> }) {
+  constructor(deps: { harness: () => Harness; live: ReturnType<typeof createLiveView>; db?: DatabaseSync }) {
     this.harness = deps.harness;
     this.live = deps.live;
+    this.db = deps.db;
   }
 
   /**
@@ -207,16 +224,10 @@ export class ThreadQuery {
   private readonly topicMarks = new Map<string, TopicMark>();
   private static readonly TOPIC_MARK_MAX = 512;
 
-  /**
-   * {@link topicsSnapshot} 的缓存：`<conversationId>\u0000<newestEntryId>\u0000<maxRecords>` → 整个话题表。
-   *
-   * `entries` 只追加，所以**任何**能改变话题表的写入（新消息、`pi.reset`、压缩摘要）都会把「最新 entry id」
-   * 推走，旧键再也命中不了——这就是不需要写钩子、不需要在 `pi.reset` / 切会话时手动失效的原因。
-   * 实测依据（生产库 14.9 万条 entry）：最大会话 16,686 条、350 ms（热）/ 1.8 s（冷），而翻页是用户
-   * 连点几次的动作，每页重扫一遍就是好几次全扫。
-   */
-  private readonly topicLists = new Map<string, { topics: Topic[]; truncated: boolean }>();
-  private static readonly TOPIC_LIST_CACHE_MAX = 64;
+  /** 同会话并发话题索引同步去重：同一时刻只允许一条增量扫描写 `dm_topics`。 */
+  private readonly topicSyncInflight = new Map<string, Promise<boolean>>();
+  /** 未注入 `db` 时的内存兜底话题索引。 */
+  private readonly memTopicState = new Map<string, { scannedSeq: number; rows: DmTopicRow[] }>();
 
   /**
    * 读一页 entries；**会话已经不在库里**时给 `undefined`（R-17 段 2 / D204），别的错误照旧抛。
@@ -796,109 +807,214 @@ export class ThreadQuery {
   /**
    * Split the raw history into topics at `pi.reset` boundaries (PRD §14.6 / §14.5 M5, D25/D27).
    *
-   * Raw history, not `context()`: a reset is exactly what ends a topic, so the view that lists topics has
-   * to see what the context no longer does. Read-only; nothing here changes what the model sees.
-   *
-   * Rules (D27):
-   * - a reset entry **starts** the segment it opens — it is that segment's first entry, never the tail of
-   *   the previous one;
-   * - a segment holding nothing but resets is merged into the newer one it directly precedes, so
-   *   consecutive resets do not produce empty topics;
-   * - the segment before the first reset is returned too (`index` 1);
-   * - the scan reads **newest first** and stops at `TOPIC_MAX_RECORDS`: what falls off is the oldest
-   *   history, never the tail the user is looking at, so `isCurrent` stays correct when `truncated`.
-   *
-   * Returns **oldest first** (`index` 1..N, `isCurrent` last) — the shape every existing caller and test
-   * pins. {@link topicsPage} is the newest-first, paged read the sidebar uses; both come from
-   * {@link topicsSnapshot}, so they can never disagree about what a topic is.
+   * 默认走 `bot.db` 持久化增量索引（`dm_topics` + `dm_topic_state`）：每次只从上次 `scanned_seq + 1` 增量续扫，
+   * 零写入时仅 seek 最新 1 条 entry。显式传了 `maxRecords` 时（如测试扫描上限），保留受限降序扫路径。
    */
-  async topics(conversationId: string, maxRecords = TOPIC_MAX_RECORDS): Promise<TopicsResult> {
-    const snapshot = await this.topicsSnapshot(conversationId, maxRecords);
-    if (snapshot === undefined) return { ok: false, reason: 'conversation' };
-    return { ok: true, topics: snapshot.topics, truncated: snapshot.truncated };
-  }
-
-  /**
-   * One page of the topic list, **newest first** ({@link TopicsPage}).
-   *
-   * The order is decided here, not in the browser, because a page is a window over a sorted sequence: paging
-   * an ascending list and reversing each page in the client gives "the newest of the oldest batch" first and
-   * an older batch below it. `cursor` therefore names a position on this same order (`index < before`), which
-   * also survives new topics appearing: a new topic only ever takes a *higher* `index`, so the topics a page
-   * already handed out keep their numbers and a cursor cannot skip or repeat one.
-   */
-  async topicsPage(
-    conversationId: string,
-    options: { limit?: number; cursor?: string; maxRecords?: number } = {},
-  ): Promise<TopicsPageResult> {
-    const snapshot = await this.topicsSnapshot(conversationId, options.maxRecords ?? TOPIC_MAX_RECORDS);
-    if (snapshot === undefined) return { ok: false, reason: 'conversation' };
-
-    const all = snapshot.topics;
-    // Newest first: `index` is the topic's chronological position, so descending `index` is newest → oldest.
-    const newestFirst = [...all].reverse();
-    const before = decodeTopicsCursor(options.cursor);
-    const start = before === undefined ? newestFirst : newestFirst.filter((topic) => topic.index < before);
-    const limit = Math.min(Math.max(options.limit ?? TOPIC_LIST_DEFAULT, 1), TOPIC_LIST_MAX);
-    const page = start.slice(0, limit);
-    const tail = start.length > page.length ? page[page.length - 1] : undefined;
-
+  async topics(conversationId: string, maxRecords?: number): Promise<TopicsResult> {
+    if (maxRecords !== undefined) {
+      const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
+      if (!conversation) return { ok: false, reason: 'conversation' };
+      const built = await this.scanTopics(conversation, conversationId, maxRecords);
+      if (built === undefined) return { ok: false, reason: 'conversation' };
+      return { ok: true, topics: built.topics, truncated: built.truncated };
+    }
+    const synced = await this.syncDmTopics(conversationId);
+    if (!synced) return { ok: false, reason: 'conversation' };
+    if (this.db) {
+      return { ok: true, topics: listAllDmTopics(this.db, conversationId), truncated: false };
+    }
+    const rows = this.memTopicState.get(conversationId)?.rows ?? [];
+    const maxIndex = rows.length > 0 ? rows[rows.length - 1]!.topicIndex : 0;
     return {
       ok: true,
-      page: {
-        topics: page,
-        // A cursor only when something is actually left; the oldest page ends the list.
-        nextCursor: tail === undefined ? null : encodeTopicsCursor(tail.index),
-        total: all.length,
-        truncated: snapshot.truncated,
-      },
+      truncated: false,
+      topics: rows.map((row, offset) => ({
+        id: row.firstEntryId,
+        index: row.topicIndex,
+        startedAt: row.startedAt,
+        entryCount: row.entryCount,
+        preview: row.preview,
+        isCurrent: row.topicIndex === maxIndex,
+        nextTopicId: rows[offset + 1]?.firstEntryId ?? null,
+      })),
     };
   }
 
   /**
-   * The whole topic list of one conversation (oldest first), memoised against **the newest entry id**.
-   *
-   * Why a cache rather than "rescan on every page request": a page request is user-triggered, but the sidebar
-   * loads page 1 and then page 2 from the same state, and paging is worthless if every page costs a full scan
-   * of a 16k-entry conversation (measured 350 ms warm, 1.8 s cold on the biggest one).
-   *
-   * Why that key is safe without any write hook: `entries` is append-only, so **every** change that can alter
-   * the topic list — a new message, a `pi.reset`, a compaction summary — appends an entry and therefore moves
-   * the newest id. A stale entry is simply never hit again, so there is nothing to invalidate on write, on
-   * reset, or on conversation switch (the conversation id is part of nothing: the key is the pair). Only the
-   * oldest topic's `entryCount` can grow without a new entry id changing… and it cannot: more entries is more
-   * ids. Deletions (`delete-cascade`) remove a conversation outright, which changes / drops its newest id.
+   * One page of the topic list, **newest first** ({@link TopicsPage}), optionally filtered by keyword or `#index`.
    */
-  private async topicsSnapshot(
+  async topicsPage(
     conversationId: string,
-    maxRecords: number,
-  ): Promise<{ topics: Topic[]; truncated: boolean } | undefined> {
-    const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
-    if (!conversation) return undefined;
-
-    // One entry off the head: an index seek, not a scan, and the freshness key for everything below.
-    const newest = await this.entriesPage(conversation, { order: 'descending' }, 1, undefined);
-    if (!newest) return undefined;
-    const key = `${conversationId}\u0000${String(newest.items[0]?.id ?? '')}\u0000${maxRecords}`;
-    const cached = this.topicLists.get(key);
-    if (cached) {
-      // Refresh LRU position: the conversation the user is looking at stays resident.
-      this.topicLists.delete(key);
-      this.topicLists.set(key, cached);
-      return cached;
+    options: { limit?: number; cursor?: string; maxRecords?: number; q?: string } = {},
+  ): Promise<TopicsPageResult> {
+    const limit = Math.min(Math.max(options.limit ?? TOPIC_LIST_DEFAULT, 1), TOPIC_LIST_MAX);
+    const before = decodeTopicsCursor(options.cursor);
+    if (options.maxRecords !== undefined) {
+      const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
+      if (!conversation) return { ok: false, reason: 'conversation' };
+      const built = await this.scanTopics(conversation, conversationId, options.maxRecords);
+      if (built === undefined) return { ok: false, reason: 'conversation' };
+      const needle = options.q?.trim().toLowerCase() ?? '';
+      const idxMatch = needle && /^#?(\d+)$/.test(needle) ? Number.parseInt(needle.replace(/^#/, ''), 10) : null;
+      const filtered = needle
+        ? built.topics.filter(
+            (topic) =>
+              topic.preview.toLowerCase().includes(needle) ||
+              (idxMatch !== null && topic.index === idxMatch),
+          )
+        : built.topics;
+      const newestFirst = [...filtered].reverse();
+      const start = before === undefined ? newestFirst : newestFirst.filter((topic) => topic.index < before);
+      const page = start.slice(0, limit);
+      const tail = start.length > page.length ? page[page.length - 1] : undefined;
+      return {
+        ok: true,
+        page: {
+          topics: page,
+          nextCursor: tail === undefined ? null : encodeTopicsCursor(tail.index),
+          total: filtered.length,
+          truncated: built.truncated,
+        },
+      };
     }
 
-    const built = await this.scanTopics(conversation, conversationId, maxRecords);
-    if (built === undefined) return undefined;
-    this.topicLists.set(key, built);
-    if (this.topicLists.size > ThreadQuery.TOPIC_LIST_CACHE_MAX) {
-      const oldest = this.topicLists.keys().next().value;
-      if (oldest !== undefined) this.topicLists.delete(oldest);
+    const synced = await this.syncDmTopics(conversationId);
+    if (!synced) return { ok: false, reason: 'conversation' };
+    if (this.db) {
+      return {
+        ok: true,
+        page: queryDmTopicsPage(this.db, {
+          conversationId,
+          limit,
+          beforeIndex: before,
+          query: options.q,
+        }),
+      };
     }
-    return built;
+    const rows = this.memTopicState.get(conversationId)?.rows ?? [];
+    return {
+      ok: true,
+      page: filterAndPageMemoryTopics(rows, {
+        limit,
+        beforeIndex: before,
+        query: options.q,
+      }),
+    };
   }
 
-  /** The scan itself: walk the raw history newest-first and cut it at `pi.reset` (see {@link topics}). */
+  /**
+   * 增量同步单个会话的 `dm_topics` 索引到最新 entry：
+   * - 无新增记录时只 seek 头部 1 条即返回；
+   * - 有新增记录时仅正序扫描 `(scannedSeq, 最新]` 并原地折叠更新尾段与新增段。
+   */
+  async syncDmTopics(conversationId: string): Promise<boolean> {
+    const inflight = this.topicSyncInflight.get(conversationId);
+    if (inflight) return inflight;
+    const job = this.runSyncDmTopics(conversationId).finally(() => {
+      if (this.topicSyncInflight.get(conversationId) === job) {
+        this.topicSyncInflight.delete(conversationId);
+      }
+    });
+    this.topicSyncInflight.set(conversationId, job);
+    return job;
+  }
+
+  private async runSyncDmTopics(conversationId: string): Promise<boolean> {
+    const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) return false;
+
+    const head = await this.entriesPage(conversation, { order: 'descending' }, 1, undefined);
+    if (!head) return false;
+    const headSeq = Number(head.items[0]?.id) || 0;
+
+    let scannedSeq = this.db
+      ? (getDmTopicState(this.db, conversationId)?.scannedSeq ?? 0)
+      : (this.memTopicState.get(conversationId)?.scannedSeq ?? 0);
+
+    if (headSeq === 0) {
+      if (scannedSeq > 0) {
+        if (this.db) {
+          applyDmTopicUpdates(this.db, {
+            conversationId,
+            scannedSeq: 0,
+            rows: [],
+            resetAll: true,
+            now: Date.now(),
+          });
+        } else {
+          this.memTopicState.set(conversationId, { scannedSeq: 0, rows: [] });
+        }
+      }
+      return true;
+    }
+
+    if (headSeq === scannedSeq) return true;
+
+    let resetAll = false;
+    let tail: DmTopicRow | undefined;
+    if (headSeq < scannedSeq) {
+      resetAll = true;
+      scannedSeq = 0;
+    } else if (scannedSeq > 0) {
+      if (this.db) {
+        tail = getTailDmTopic(this.db, conversationId);
+      } else {
+        const memRows = this.memTopicState.get(conversationId)?.rows;
+        tail = memRows && memRows.length > 0 ? memRows[memRows.length - 1] : undefined;
+      }
+    }
+
+    let cursor: Cursor | undefined;
+    let currentTail = tail;
+    let maxSeq = scannedSeq;
+    const touchedByIndex = new Map<number, DmTopicRow>();
+
+    for (;;) {
+      const query =
+        cursor === undefined && scannedSeq > 0
+          ? { order: 'ascending' as const, minEntryId: entryIdOf(String(scannedSeq + 1)) }
+          : { order: 'ascending' as const };
+      const chunk = await this.entriesPage(conversation, query, TOPIC_PAGE, cursor);
+      if (!chunk) return false;
+      if (chunk.items.length > 0) {
+        const folded = foldRecordsIntoDmTopics(
+          currentTail,
+          chunk.items,
+          (record) => this.live.toThreadEntry(record),
+        );
+        currentTail = folded.tail;
+        if (folded.maxSeq > maxSeq) maxSeq = folded.maxSeq;
+        for (const row of folded.touched) {
+          touchedByIndex.set(row.topicIndex, row);
+        }
+      }
+      cursor = chunk.next;
+      if (!cursor) break;
+    }
+
+    const touched = [...touchedByIndex.values()].sort((a, b) => a.topicIndex - b.topicIndex);
+    const nextScannedSeq = Math.max(maxSeq, headSeq);
+    if (this.db) {
+      applyDmTopicUpdates(this.db, {
+        conversationId,
+        scannedSeq: nextScannedSeq,
+        rows: touched,
+        resetAll,
+        now: Date.now(),
+      });
+    } else {
+      const prevRows = resetAll ? [] : [...(this.memTopicState.get(conversationId)?.rows ?? [])];
+      const byIndex = new Map<number, DmTopicRow>(prevRows.map((row) => [row.topicIndex, row]));
+      for (const row of touched) byIndex.set(row.topicIndex, row);
+      this.memTopicState.set(conversationId, {
+        scannedSeq: nextScannedSeq,
+        rows: [...byIndex.values()].sort((a, b) => a.topicIndex - b.topicIndex),
+      });
+    }
+    return true;
+  }
+
+  /** The scan itself: walk the raw history newest-first and cut it at `pi.reset` (used when `maxRecords` is pinned). */
   private async scanTopics(
     conversation: Conversation,
     conversationId: string,
@@ -994,24 +1110,8 @@ export class ThreadQuery {
         entryCount: draft.entryCount,
         preview: clipPreview(draft.fromUser ?? draft.fromAny ?? ''),
         isCurrent: offset === merged.length - 1,
+        nextTopicId: merged[offset + 1]?.firstId ?? null,
       })),
     };
-  }
-}
-
-/** `?cursor=` for the topic list: `{"v":1,"before":<index>}` base64url, opaque to the client. */
-function encodeTopicsCursor(before: number): string {
-  return Buffer.from(JSON.stringify({ v: 1, before }), 'utf8').toString('base64url');
-}
-
-/** A cursor we cannot read is treated as "no cursor" (first page) rather than an error: it is a view hint. */
-function decodeTopicsCursor(raw: string | undefined): number | undefined {
-  if (!raw) return undefined;
-  try {
-    const value = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as { v?: unknown; before?: unknown };
-    if (value?.v !== 1 || typeof value.before !== 'number' || !Number.isSafeInteger(value.before)) return undefined;
-    return value.before;
-  } catch {
-    return undefined;
   }
 }

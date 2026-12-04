@@ -130,6 +130,13 @@
 - [回执生命周期](../../src/runtime/receipt-lifecycle.ts) 区分待投递、迁移待观察、观察中、观察已关闭、已送达与免投递。收窗同时消费观察标记，不清除待撤回 ID；启动时只为待投递或正在做迁移观察的回执保留一个在途请求，其余全部撤回。仅供清理的副本不会触发送达或重开已关闭的窗口。终态回执无法解析目标会话时，在创建后 24 小时内继续对账；超期仍无目标则告警并在原 JSON 标记 `orphaned`，保留副本 ID，不再自动扫描。补回 `receipts.conversation_id` 后下次启动继续清理。
 - **`receipt_work_items`**：联合主键 `(receipt_id, work_id)` 与辅助索引 `idx_receipt_work_items_work(work_id)`；所有批量 `IN (...)` 查询按 500 条分块，`markReceiptDelivered()` 在同一个 `SAVEPOINT` 内同步补全全部关联 `work_items.delivered_at`。
 
+### `dm_topics` 与 `dm_topic_state`（历史话题增量派生索引，Schema v11，D273）
+
+[`src/runtime/dm-topics-index.ts`](../../src/runtime/dm-topics-index.ts) 为「1 Bot = 1 长期主 DM + `pi.reset` 分话题」模型维护跨重启持久化的只读派生索引（`runtime.db` 仍是唯一真相，与 `thread_index` 同口径）：
+
+- **`dm_topic_state`**：主键 `conversation_id`，记录 `scanned_seq`（已连续折叠到的最新 entry id 水位）与 `updated_at`。无新写入时 `ThreadQuery.syncDmTopics()` 仅 seek 最新 1 条即可返回；`headSeq < scanned_seq`（重建/裁剪）时自动清空重扫。
+- **`dm_topics`**：联合主键 `(conversation_id, topic_index)` 与倒序索引 `idx_dm_topics_conv_index(conversation_id, topic_index DESC)`，存储段首 `first_entry_id` / `first_seq`、`last_seq`、`started_at`、`entry_count`、`has_content`、`preview`（40 字）与 `search_text`（512 字，供 `?q=` 关键词与 `#序号` 搜索）。删 Bot 连同对话清理时（`RetentionService.purgeBotConversations`）同步按 `conversation_id` 清除两张表。
+
 ## `memory.db` 表
 
 `memory_docs`、`memory_events`、`chunks`、`index_state`。写入、提炼、召回的规则不在这里，在 [`../memory-system.md`](../memory-system.md)。
