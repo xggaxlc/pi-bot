@@ -20,9 +20,8 @@ import { getToolInputSummary } from '../../lib/toolDisplay';
 import type { BotConfig, HistoryPage, ThreadEntry, Topic } from '../../types';
 import { Button } from '../../ui/Button';
 import { MessageBubbleRow } from '../chat/entry/MessageBubbleRow';
-import { formatEntryTimestamp } from '../chat/entry/rowModel';
+import { formatEntryTimestamp, isTopicHistoryVisible } from '../chat/entry/rowModel';
 import { ProcessStepGroup } from '../chat/ProcessStepGroup';
-import { entryHasThinking } from '../../lib/entryThinking';
 
 interface TopicHistoryDialogProps {
   open: boolean;
@@ -166,30 +165,10 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
     }
   };
 
+  // 判据统一在 `isTopicHistoryVisible`（= 主窗口那份 `shouldRenderChatEntry` + 本弹窗的两条差异）：
+  // 独立斜杠指令（`entry.text` 为空、只有 `slashCommand`）在历史里同样要出徽章（#638）。
   const visible = useMemo(
-    () =>
-      alignSendFileEntries(
-        entries.filter((entry) => {
-          if (entry.role === 'divider') return false;
-          // 当 !showTools 时，彻底过滤/不渲染工具调用条目
-          if (!showTools && entry.role === 'tool') return false;
-          if (entry.role === 'assistant') {
-            const hasText = Boolean(entry.text?.trim());
-            const hasThinking = Boolean(showThinking && entryHasThinking(entry));
-            const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
-            const hasError = Boolean(entry.error);
-            return hasText || hasThinking || hasAttachments || hasError;
-          }
-          if (entry.role === 'user') {
-            return Boolean(entry.text?.trim() || (entry.attachments && entry.attachments.length > 0));
-          }
-          // Bot 主动投递的文件：历史里也要看得到，不能当空条目过滤掉。
-          if (entry.role === 'bot-file') {
-            return Boolean(entry.text?.trim() || (entry.attachments && entry.attachments.length > 0));
-          }
-          return true;
-        }),
-      ),
+    () => alignSendFileEntries(entries.filter((entry) => isTopicHistoryVisible(entry, { showThinking, showTools }))),
     [entries, showTools, showThinking],
   );
   const startedAt = stampOf(topic?.startedAt);
