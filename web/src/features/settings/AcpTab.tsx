@@ -56,7 +56,7 @@ const AcpCardUsageButton: React.FC<{ agentId: string }> = ({ agentId }) => {
       disabled={loading}
       aria-label="查看订阅额度"
       title="查看订阅额度"
-      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
+      className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
     >
       {loading ? (
         <Loader2 className="w-3 h-3 animate-spin" />
@@ -126,7 +126,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
           type="button"
           onClick={onRefresh}
           disabled={refreshing || loading}
-          className="p-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           title="刷新智能体列表"
           aria-label="刷新智能体列表"
         >
@@ -135,7 +135,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
         <button
           type="button"
           onClick={() => onAdd()}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
           <span>添加智能体</span>
@@ -146,7 +146,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
     {error && (
       <div
         role="alert"
-        className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 flex items-start gap-2 text-rose-700 dark:text-rose-300 text-xs"
+        className="p-2.5 rounded-[var(--radius-md)] bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 flex items-start gap-2 text-rose-700 dark:text-rose-300 text-xs"
       >
         <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-500" />
         <span>{error}</span>
@@ -157,7 +157,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
       信任模型：ACP 委派不是沙箱。外部 CLI 以当前用户身份跑，读写与联网都绕过平台的 fs/shell 与凭据隔离，所以在入口
       就把话说清楚；真正的门是每次委派都要用户审批（`acp.delegate` 永远 ask）。
     */}
-    <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/50 flex items-start gap-2 text-amber-800 dark:text-amber-300 text-[11px] leading-relaxed">
+    <div className="p-2.5 rounded-[var(--radius-md)] bg-amber-50 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/50 flex items-start gap-2 text-amber-800 dark:text-amber-300 text-[11px] leading-relaxed">
       <Shield className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
       <span>
         委派是高信任操作：外部智能体以<strong className="font-semibold">当前用户身份</strong>在本机运行，能读写文件、执行命令、访问网络，不受平台沙箱与凭据隔离保护；每次委派都需要你审批。请不要把密钥、令牌或私密数据写进委派内容；一份 Antigravity 授权只供一个用户使用，不要多人共享或转作通用模型代理。
@@ -170,7 +170,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
         <span>读取外部 ACP 智能体配置…</span>
       </div>
     ) : agents.length === 0 ? (
-      <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-4 space-y-3">
+      <div className="rounded-[var(--radius-lg)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-4 space-y-3">
         <div className="text-center space-y-1">
           <p className="text-xs font-medium text-[var(--text-primary)]">尚未接入外部 ACP 智能体</p>
           <p className="text-[11px] text-[var(--text-muted)]">
@@ -184,7 +184,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
             return (
               <div
                 key={preset.id}
-                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-1.5 flex-wrap">
@@ -209,7 +209,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                   type="button"
                   disabled={Boolean(addingPresetId)}
                   onClick={() => (onQuickAdd ? onQuickAdd(preset) : onAdd(preset))}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-[11px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-[11px] font-medium hover:opacity-90 disabled:opacity-50 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {isAdding ? (
                     <Loader2 className="w-3 h-3 animate-spin" />
@@ -360,8 +360,8 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                       onClick={() => onAuthLogin(agent)}
                       className={
                         agent.needsAuth
-                          ? 'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-[11px] font-medium hover:opacity-90 cursor-pointer'
-                          : 'inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer'
+                          ? 'inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-[11px] font-medium hover:opacity-90 cursor-pointer'
+                          : 'inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer'
                       }
                     >
                       <KeyRound className="w-3 h-3" />
@@ -379,7 +379,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                       type="button"
                       onClick={() => onAuthLogout(agent)}
                       disabled={isLoggingOut}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
                       title="退出登录"
                     >
                       {isLoggingOut ? (
@@ -394,7 +394,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                     type="button"
                     onClick={() => onTest(agent)}
                     disabled={!enabled || isTesting}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
                   >
                     {isTesting ? (
                       <Loader2 className="w-3 h-3 animate-spin" />
@@ -408,7 +408,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                     type="button"
                     onClick={() => onEdit(agent)}
                     aria-label={`编辑 ${agent.name}`}
-                    className="p-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                    className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
                     <Pencil className="w-3 h-3" />
                   </button>
@@ -416,7 +416,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                     type="button"
                     onClick={() => onDelete(agent)}
                     aria-label={`删除 ${agent.name}`}
-                    className="p-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-rose-600 hover:bg-[var(--bg-hover)] cursor-pointer"
+                    className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-rose-600 hover:bg-[var(--bg-hover)] cursor-pointer"
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>

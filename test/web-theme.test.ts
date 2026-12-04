@@ -926,3 +926,67 @@ test('Switch 原语与全站开关、表单勾选框及非状态交互控件统�
   assert.equal(readWebSource('components/ErrorBoundary.tsx').includes('#181816'), false);
   assert.equal(readWebSource('features/desktop/DesktopSetupGuide.tsx').includes('#181816'), false);
 });
+
+test('UI 圆角尺度收紧、组件禁用大号硬编码圆角且三栏/设置弹窗顶栏对齐', () => {
+  const blocks = readThemeBlocks();
+  for (const id of ['warm-neutral', 'cool-slate', 'ocean-indigo', 'plum-violet'] as const) {
+    const vars = blockOf(blocks, id, 'light').vars;
+    assert.ok(
+      parseCssPixels(vars['--radius-xl']!) <= 14,
+      `${id} 的 --radius-xl 应保持紧凑（<= 14px，实为 ${vars['--radius-xl']}）`,
+    );
+  }
+
+  // 业务组件不得再遗留绕开克制尺度的大圆角类名
+  const walkTsx = (dir: string): string[] => {
+    const out: string[] = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walkTsx(full));
+      else if (entry.name.endsWith('.tsx')) out.push(full);
+    }
+    return out;
+  };
+  for (const file of walkTsx(path.join(webRoot, 'src'))) {
+    const src = fs.readFileSync(file, 'utf8');
+    const rel = path.relative(path.join(webRoot, 'src'), file);
+    assert.equal(
+      /\brounded-(?:[tblr]-)?(?:lg|xl|2xl|3xl)\b/.test(src),
+      false,
+      `${rel} 仍残留未收敛的 rounded-lg/xl/2xl 类名，请改用 rounded-[var(--radius-*)]`,
+    );
+  }
+
+  // BotAvatarIcon 的 md 头像使用明确 7px squircle，避免被 Tailwind 映射成正圆
+  const avatarSrc = readWebSource('components/BotAvatarIcon.tsx');
+  assert.ok(avatarSrc.includes("md: 'w-7 h-7 rounded-[7px]'"), 'BotAvatarIcon md 应保持 7px squircle');
+
+  // 三栏与分栏顶栏对齐：ChatHeaderBar 仅包住中栏对话区，RightTaskPanel / InspectorSkeleton 使用 h-12 对齐顶栏
+  const chatAreaSrc = readWebSource('features/chat/ChatArea.tsx');
+  const chatHeaderAt = chatAreaSrc.indexOf('<ChatHeaderBar');
+  const centerColAt = chatAreaSrc.indexOf('<div className="flex-1 flex flex-col min-w-0 h-full">');
+  const rightPanelAt = chatAreaSrc.indexOf('<RightTaskPanel');
+  assert.ok(
+    centerColAt >= 0 && chatHeaderAt > centerColAt && rightPanelAt > chatHeaderAt,
+    'ChatHeaderBar 必须位于中栏垂直容器内，避免白条压在右侧工作台上方',
+  );
+  assert.ok(
+    readWebSource('features/board/RightTaskPanel.tsx').includes('min-h-12 md:h-12'),
+    'RightTaskPanel 顶栏应与 Sidebar/ChatHeaderBar 同高（h-12）',
+  );
+  assert.ok(
+    readWebSource('ui/InspectorSkeleton.tsx').includes('min-h-12 md:h-12'),
+    'InspectorSkeleton 顶栏高度应与 RightTaskPanel 一致（h-12）',
+  );
+
+  // 设置弹窗：左侧 224px --bg-sidebar 导航列与右侧 --bg-surface 内容区各自贯通到顶并用 h-12 对齐
+  const settingsSrc = readWebSource('features/settings/SettingsModal.tsx');
+  assert.ok(
+    settingsSrc.includes('sm:w-[224px] sm:flex sm:flex-col sm:border-r sm:border-[var(--border-subtle)] sm:bg-[var(--bg-sidebar,var(--bg-surface))]'),
+    'SettingsModal 左侧分类列应贯通顶底并使用 --bg-sidebar 底色',
+  );
+  assert.ok(
+    settingsSrc.includes('hidden sm:flex items-center justify-between h-12 px-7 border-b'),
+    'SettingsModal 右侧内容区应具备对齐的 h-12 顶栏',
+  );
+});

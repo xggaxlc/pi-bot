@@ -89,12 +89,12 @@ const GroupNameForm: React.FC<GroupNameFormProps> = ({
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder={copy.placeholder}
-          className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:border-[var(--border-strong)] focus:ring-2 focus:ring-[var(--border-subtle)] outline-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors"
+          className="w-full px-3 py-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:border-[var(--border-strong)] focus:ring-2 focus:ring-[var(--border-subtle)] outline-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors"
         />
       </div>
 
       {error && (
-        <div role="alert" className="px-3 py-2 rounded-xl border border-rose-500/20 bg-rose-500/10 text-rose-600 dark:text-rose-400">
+        <div role="alert" className="px-3 py-2 rounded-[var(--radius-md)] border border-rose-500/20 bg-rose-500/10 text-rose-600 dark:text-rose-400">
           {error}
         </div>
       )}
@@ -143,7 +143,7 @@ export const GroupNameModal: React.FC<GroupNameModalProps> = ({
         />
         <Dialog.Content
           forceMount
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[380px] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] z-50 border border-[var(--border-subtle)] outline-none overflow-hidden data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-t-2xl max-sm:rounded-b-none max-sm:data-[state=open]:animate-sheet-bottom max-sm:data-[state=closed]:animate-sheet-bottom-out"
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[380px] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] z-50 border border-[var(--border-subtle)] outline-none overflow-hidden data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-t-[var(--radius-xl)] max-sm:rounded-b-none max-sm:data-[state=open]:animate-sheet-bottom max-sm:data-[state=closed]:animate-sheet-bottom-out"
           onOpenAutoFocus={(event) => {
             // 打开即聚焦并全选，便于直接覆盖输入
             event.preventDefault();

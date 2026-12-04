@@ -92,7 +92,7 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
           type="button"
           onClick={onRefresh}
           disabled={refreshing || loading}
-          className="p-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           title="刷新服务列表"
           aria-label="刷新服务列表"
         >
@@ -101,7 +101,7 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
         <button
           type="button"
           onClick={onAdd}
-          className="px-3 py-1.5 rounded-lg bg-[var(--accent-brand)] hover:opacity-90 text-[var(--accent-brand-fg)] text-xs font-medium flex items-center gap-1.5 shadow-[var(--shadow-xs)] transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+          className="px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] hover:opacity-90 text-[var(--accent-brand-fg)] text-xs font-medium flex items-center gap-1.5 shadow-[var(--shadow-xs)] transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
           <span>添加 MCP 服务</span>
@@ -138,7 +138,7 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
     ) : servers.length === 0 ? (
       /* Empty State */
       <div className="py-8 px-4 border border-dashed border-[var(--border-subtle)] rounded-[var(--radius-lg)] flex flex-col items-center justify-center text-center bg-[var(--bg-surface-2)]">
-        <div className="w-9 h-9 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-muted)] mb-2.5">
+        <div className="w-9 h-9 rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-muted)] mb-2.5">
           <Boxes className="w-4 h-4" />
         </div>
         <h3 className="text-xs font-medium text-[var(--text-primary)]">暂未配置 MCP 服务</h3>
@@ -152,7 +152,7 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
         <button
           type="button"
           onClick={onAdd}
-          className="px-3.5 py-1.5 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity shadow-[var(--shadow-xs)] cursor-pointer"
+          className="px-3.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity shadow-[var(--shadow-xs)] cursor-pointer"
         >
           立即添加
         </button>

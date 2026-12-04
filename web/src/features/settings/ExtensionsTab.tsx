@@ -889,7 +889,7 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
           type="button"
           onClick={onReload}
           disabled={reloading || loading}
-          className="p-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           title="重新扫描扩展目录"
           aria-label="重新扫描扩展目录"
         >
@@ -901,7 +901,7 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
             onClick={onToggleGitImport}
             disabled={anyImporting}
             aria-expanded={gitImportOpen}
-            className="px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
           >
             {importingGit ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <GitBranch className="w-3.5 h-3.5" />}
             <span>{importingGit ? '导入中…' : '从 Git 导入'}</span>
@@ -911,7 +911,7 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
           type="button"
           onClick={onTriggerImport}
           disabled={anyImporting}
-          className="px-3 py-1.5 rounded-lg bg-[var(--accent-brand)] hover:opacity-90 text-[var(--accent-brand-fg)] text-xs font-medium flex items-center gap-1.5 shadow-[var(--shadow-xs)] transition-opacity disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+          className="px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] hover:opacity-90 text-[var(--accent-brand-fg)] text-xs font-medium flex items-center gap-1.5 shadow-[var(--shadow-xs)] transition-opacity disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
         >
           {importingZip ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
           <span>{importingZip ? '导入中…' : '导入 .zip'}</span>

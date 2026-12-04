@@ -43,13 +43,13 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
         />
         <Dialog.Content
           forceMount
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95vw] sm:w-[90vw] max-w-[620px] max-h-[90vh] max-h-[90dvh] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-2xl shadow-[var(--shadow-lg)] z-50 flex flex-col overflow-hidden border border-[var(--border-subtle)] outline-none overscroll-contain text-xs data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95vw] sm:w-[90vw] max-w-[620px] max-h-[90vh] max-h-[90dvh] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] z-50 flex flex-col overflow-hidden border border-[var(--border-subtle)] outline-none overscroll-contain text-xs data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
           aria-describedby="edit-provider-description"
         >
           {/* Header */}
           <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-[var(--border-subtle)] flex-shrink-0">
             <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-[var(--bg-surface-2)] flex items-center justify-center text-[var(--text-secondary)]">
+              <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] flex items-center justify-center text-[var(--text-secondary)]">
                 {isCreate ? <Plus className="w-4 h-4" /> : <Pencil className="w-4 h-4" />}
               </div>
               <div>
@@ -66,7 +66,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
             <Dialog.Close asChild>
               <button
                 type="button"
-                className="w-7 h-7 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                className="w-7 h-7 rounded-[var(--radius-sm)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                 aria-label="关闭"
               >
                 <X className="w-4 h-4" />
@@ -77,7 +77,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
           {/* Body + Form */}
           <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-3.5 space-y-3.5">
             {form.error && (
-              <div className="flex items-start gap-2 p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200/80 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs leading-relaxed animate-in fade-in">
+              <div className="flex items-start gap-2 p-2.5 rounded-[var(--radius-md)] bg-red-50 dark:bg-red-950/40 border border-red-200/80 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs leading-relaxed animate-in fade-in">
                 <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
                 <div className="flex-1 break-all">{form.error}</div>
               </div>
@@ -128,7 +128,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                 {!isCreate && form.models.length > 0 && (
                   <details
                     open={form.models.some((m) => m.unknownMetadata)}
-                    className="rounded-xl border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_50%,transparent)] p-2.5"
+                    className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_50%,transparent)] p-2.5"
                   >
                     <summary className="cursor-pointer text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] select-none">
                       已保存的模型定义 ({form.models.length})

@@ -66,7 +66,7 @@ export const LimitsTab: React.FC<LimitsTabProps> = ({
               value={codemodeScope}
               disabled={disabled || pluginsDisabled}
               onChange={(e) => onCodemodeScopeChange(e.target.value as 'global' | 'selected' | 'off')}
-              className="w-full h-8 appearance-none px-3 pr-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none transition-colors hover:border-[var(--border-strong)] focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              className="w-full h-8 appearance-none px-3 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none transition-colors hover:border-[var(--border-strong)] focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               <option value="off">全局关闭（默认）</option>
               <option value="global">全局开启</option>

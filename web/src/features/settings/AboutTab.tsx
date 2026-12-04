@@ -469,7 +469,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
         {inFlightWarning && (
           <div
             role="status"
-            className="flex items-start gap-3 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 dark:bg-amber-950/40 dark:border-amber-800/60 dark:text-amber-200"
+            className="flex items-start gap-3 p-3.5 rounded-[var(--radius-md)] bg-amber-50 border border-amber-200 text-amber-900 dark:bg-amber-950/40 dark:border-amber-800/60 dark:text-amber-200"
           >
             <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <div className="min-w-0">
@@ -485,7 +485,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
 
         {upgradeError && (
           <div
-            className={`p-3 rounded-lg border text-xs flex items-start gap-2 ${
+            className={`p-3 rounded-[var(--radius-md)] border text-xs flex items-start gap-2 ${
               upgradeBlocked === null
                 ? 'bg-rose-500/10 border-rose-500/25 text-rose-700 dark:text-rose-300'
                 : 'bg-amber-50 border-amber-200 text-amber-900 dark:bg-amber-950/40 dark:border-amber-800/60 dark:text-amber-200'

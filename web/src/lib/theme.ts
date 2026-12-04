@@ -40,7 +40,7 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     id: 'warm-neutral',
     label: '暖调纸墨',
     description: '暖米灰纸感画布与克制翡翠绿强调',
-    radii: { sm: 8, md: 12, lg: 16 },
+    radii: { sm: 6, md: 8, lg: 10 },
     light: {
       canvas: '#f5f3ee',
       sidebar: '#edeae2',
@@ -92,7 +92,7 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     id: 'ocean-indigo',
     label: '深海蔚蓝',
     description: '清澈蔚蓝浅底与深潜海蓝夜色调',
-    radii: { sm: 10, md: 14, lg: 18 },
+    radii: { sm: 7, md: 9, lg: 12 },
     light: {
       canvas: '#d8e6f8',
       sidebar: '#e4eefb',
@@ -118,7 +118,7 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     id: 'plum-violet',
     label: '暮光紫韵',
     description: '淡紫雾感浅底与黑曜梅紫高对比层次',
-    radii: { sm: 8, md: 12, lg: 15 },
+    radii: { sm: 5, md: 7, lg: 9 },
     light: {
       canvas: '#ece4f8',
       sidebar: '#e5daf6',

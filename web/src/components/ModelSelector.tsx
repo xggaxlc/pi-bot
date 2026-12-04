@@ -225,7 +225,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           : undefined,
         thinkingWarning:
           isSelected && thinkingUnsupported && requestedThinking ? (
-            <div className="mb-2 rounded-lg bg-amber-500/10 border border-amber-500/25 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
+            <div className="mb-2 rounded-[var(--radius-md)] bg-amber-500/10 border border-amber-500/25 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
               当前模型不支持 <span className="font-semibold">{formatThinkingLabel(requestedThinking)}</span>，实际使用{' '}
               <span className="font-semibold">{formatThinkingLabel(currentThinking)}</span>
             </div>
@@ -288,7 +288,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
               handleOpenChange(false);
               onManageModels();
             }}
-            className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-[var(--text-secondary)] cursor-pointer outline-none transition-colors data-[highlighted]:bg-[var(--bg-hover)] data-[highlighted]:text-[var(--text-primary)]"
+            className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2.5 py-2 text-xs font-medium text-[var(--text-secondary)] cursor-pointer outline-none transition-colors data-[highlighted]:bg-[var(--bg-hover)] data-[highlighted]:text-[var(--text-primary)]"
           >
             <span className="flex items-center gap-2 min-w-0">
               <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />

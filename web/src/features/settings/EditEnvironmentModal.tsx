@@ -261,12 +261,12 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
         />
         <Dialog.Content
           forceMount
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[560px] max-h-[88vh] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-2xl shadow-[var(--shadow-lg)] z-50 flex flex-col border border-[var(--border-subtle)] outline-none overscroll-contain p-4 sm:p-5 data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[560px] max-h-[88vh] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] z-50 flex flex-col border border-[var(--border-subtle)] outline-none overscroll-contain p-4 sm:p-5 data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
         >
           {/* Header */}
           <div className="flex items-start justify-between pb-3 border-b border-[var(--border-subtle)] shrink-0">
             <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-[var(--bg-surface-2)] flex items-center justify-center text-[var(--text-secondary)] shrink-0">
+              <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] flex items-center justify-center text-[var(--text-secondary)] shrink-0">
                 <Server className="w-4 h-4" />
               </div>
               <div>
@@ -295,11 +295,11 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
           {/* 新增模式下的顶部 Tab 切换（仅当本机有配置时展示） */}
           {isCreate && sshHosts.length > 0 && (
             <div className="pt-3 shrink-0">
-              <div className="p-1 bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] rounded-xl flex items-center gap-1 text-xs">
+              <div className="p-1 bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] rounded-[var(--radius-md)] flex items-center gap-1 text-xs">
                 <button
                   type="button"
                   onClick={() => setActiveTab('ssh-config')}
-                  className={`flex-1 py-1.5 px-3 rounded-lg font-medium transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  className={`flex-1 py-1.5 px-3 rounded-[var(--radius-sm)] font-medium transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
                     activeTab === 'ssh-config'
                       ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-xs)] font-semibold'
                       : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -314,7 +314,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveTab('manual')}
-                  className={`flex-1 py-1.5 px-3 rounded-lg font-medium transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  className={`flex-1 py-1.5 px-3 rounded-[var(--radius-sm)] font-medium transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
                     activeTab === 'manual'
                       ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-xs)] font-semibold'
                       : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -338,7 +338,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="按别名、Host 或用户名即时搜索..."
-                  className="w-full h-8 pl-8 pr-7 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
+                  className="w-full h-8 pl-8 pr-7 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
                 />
                 {searchQuery && (
                   <button
@@ -359,7 +359,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                     <span>正在读取本机 ~/.ssh/config...</span>
                   </div>
                 ) : filteredHosts.length === 0 ? (
-                  <div className="py-10 text-center text-[var(--text-muted)] border border-dashed border-[var(--border-subtle)] rounded-xl bg-[var(--bg-surface-2)]">
+                  <div className="py-10 text-center text-[var(--text-muted)] border border-dashed border-[var(--border-subtle)] rounded-[var(--radius-md)] bg-[var(--bg-surface-2)]">
                     <p className="text-xs">未找到匹配的机器配置</p>
                     <button
                       type="button"
@@ -381,7 +381,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                       <div
                         key={h.alias}
                         onClick={() => handleSelectHost(h)}
-                        className="group p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] transition-all cursor-pointer flex items-center justify-between gap-3 shadow-[var(--shadow-xs)]"
+                        className="group p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] transition-all cursor-pointer flex items-center justify-between gap-3 shadow-[var(--shadow-xs)]"
                       >
                         <div className="min-w-0 space-y-1">
                           <div className="flex items-center gap-2 flex-wrap">
@@ -422,7 +422,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenChange(false)}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                  className="px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
                 >
                   取消
                 </button>
@@ -434,7 +434,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
               <div className="flex-1 overflow-y-auto min-h-0 space-y-3.5 py-3 pr-1 text-xs">
                 {/* 导入成功提示 */}
                 {importedNotice && (
-                  <div className="flex items-center gap-2 p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300 text-xs animate-in fade-in">
+                  <div className="flex items-center gap-2 p-2.5 rounded-[var(--radius-md)] bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300 text-xs animate-in fade-in">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                     <div className="flex-1">{importedNotice}</div>
                     <button
@@ -449,7 +449,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
 
                 {/* Error notice */}
                 {error && (
-                  <div className="flex items-start gap-2 p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs animate-in fade-in">
+                  <div className="flex items-start gap-2 p-2.5 rounded-[var(--radius-md)] bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs animate-in fade-in">
                     <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
                     <div className="flex-1 leading-snug">{error}</div>
                   </div>
@@ -467,7 +467,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                       onChange={(e) => setId(e.target.value.toLowerCase())}
                       disabled={!isCreate}
                       placeholder="如 dev-vps 或 build-node"
-                      className={`w-full h-8 px-2.5 rounded-lg border text-xs font-mono transition-all ${
+                      className={`w-full h-8 px-2.5 rounded-[var(--radius-md)] border text-xs font-mono transition-all ${
                         isCreate
                           ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)]'
                           : 'border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-muted)] cursor-not-allowed select-none'
@@ -487,7 +487,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       placeholder="如 开发测试机 / 生产构建节点"
-                      className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
+                      className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
                     />
                     <span className="text-[10px] text-[var(--text-muted)] mt-0.5 block">界面的友好展示名</span>
                   </div>
@@ -503,7 +503,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
                     placeholder="如 用于部署 Node.js 后端与运行 Docker 容器（注入系统提示，引导模型选择合适机器）"
-                    className="w-full p-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all resize-none leading-relaxed"
+                    className="w-full p-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all resize-none leading-relaxed"
                   />
                 </div>
 
@@ -518,7 +518,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                       value={host}
                       onChange={(e) => setHost(e.target.value)}
                       placeholder="如 192.168.1.100 或 dev.example.com"
-                      className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
+                      className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
                     />
                   </div>
 
@@ -533,7 +533,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                       value={port}
                       onChange={(e) => setPort(Number(e.target.value))}
                       placeholder="22"
-                      className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
+                      className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
                     />
                   </div>
                 </div>
@@ -551,7 +551,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                         value={user}
                         onChange={(e) => setUser(e.target.value)}
                         placeholder="如 ubuntu 或 root"
-                        className="w-full h-8 pl-8 pr-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
+                        className="w-full h-8 pl-8 pr-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
                       />
                     </div>
                   </div>
@@ -567,7 +567,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                         value={cwd}
                         onChange={(e) => setCwd(e.target.value)}
                         placeholder="如 /home/ubuntu 或 /opt/app"
-                        className="w-full h-8 pl-8 pr-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
+                        className="w-full h-8 pl-8 pr-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
                       />
                     </div>
                   </div>
@@ -589,7 +589,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                           ? '已配置私钥（留空保持不变，填写新路径覆盖）'
                           : '可选，支持 ~/.ssh/id_rsa 或绝对路径'
                       }
-                      className="w-full h-8 pl-8 pr-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
+                      className="w-full h-8 pl-8 pr-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
                     />
                   </div>
                   <span className="text-[10px] text-[var(--text-muted)] mt-1 block">
@@ -603,14 +603,14 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenChange(false)}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   取消
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity shadow-[var(--shadow-xs)] whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity shadow-[var(--shadow-xs)] whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {saving && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
                   <span>{isCreate ? '保存并添加' : '保存设置'}</span>

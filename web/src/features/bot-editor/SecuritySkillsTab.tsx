@@ -41,7 +41,7 @@ export const SecuritySkillsTab: React.FC<SecuritySkillsTabProps> = ({
       <legend className="font-medium text-[var(--text-primary)] mb-1">审批</legend>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         <label
-          className={`flex items-start gap-2 rounded-xl border p-3 cursor-pointer transition-colors ${
+          className={`flex items-start gap-2 rounded-[var(--radius-md)] border p-3 cursor-pointer transition-colors ${
             approvalMode === 'inherit'
               ? 'border-[color-mix(in_srgb,var(--accent-brand)_50%,transparent)] bg-[color-mix(in_srgb,var(--accent-brand-soft)_50%,transparent)]'
               : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
@@ -76,7 +76,7 @@ export const SecuritySkillsTab: React.FC<SecuritySkillsTabProps> = ({
         </label>
 
         <label
-          className={`flex items-start gap-2 rounded-xl border p-3 cursor-pointer transition-colors ${
+          className={`flex items-start gap-2 rounded-[var(--radius-md)] border p-3 cursor-pointer transition-colors ${
             approvalMode === 'off'
               ? 'border-[color-mix(in_srgb,var(--accent-brand)_50%,transparent)] bg-[color-mix(in_srgb,var(--accent-brand-soft)_50%,transparent)]'
               : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
@@ -126,7 +126,7 @@ export const SecuritySkillsTab: React.FC<SecuritySkillsTabProps> = ({
       {skills && skills.counts.indexVisible > SKILL_INDEX_NAME_ONLY_ABOVE && (
         <div
           role="status"
-          className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-800 dark:text-amber-200"
+          className="flex items-start gap-2 rounded-[var(--radius-md)] border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-800 dark:text-amber-200"
         >
           <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
           <span>
@@ -140,7 +140,7 @@ export const SecuritySkillsTab: React.FC<SecuritySkillsTabProps> = ({
       {skillsLoading && !skills ? (
         <div className="space-y-1.5">
           {[0, 1].map((row) => (
-            <div key={row} className="h-8 rounded-xl bg-[var(--bg-surface-2)] animate-pulse" />
+            <div key={row} className="h-8 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] animate-pulse" />
           ))}
         </div>
       ) : skillsError ? (
@@ -149,20 +149,20 @@ export const SecuritySkillsTab: React.FC<SecuritySkillsTabProps> = ({
           <button
             type="button"
             onClick={onRetrySkills}
-            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
           >
             <RefreshCw className="w-3 h-3" />
             重试
           </button>
         </p>
       ) : (skills?.private.length ?? 0) === 0 ? (
-        <p className="rounded-xl border border-dashed border-[var(--border-subtle)] px-3 py-3.5 text-center text-[10.5px] leading-relaxed text-[var(--text-muted)]">
+        <p className="rounded-[var(--radius-md)] border border-dashed border-[var(--border-subtle)] px-3 py-3.5 text-center text-[10.5px] leading-relaxed text-[var(--text-muted)]">
           这个 Bot 还没有私有技能。把{' '}
           <span className="font-mono break-all">{skills?.roots.private ?? '~/.pi-bot/bots/<id>/skills'}/&lt;name&gt;/SKILL.md</span>{' '}
           放进去即可，下次对话自动生效。
         </p>
       ) : (
-        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
           {skills?.private.map((skill) => (
             <SkillRow key={skill.name} skill={skill} />
           ))}

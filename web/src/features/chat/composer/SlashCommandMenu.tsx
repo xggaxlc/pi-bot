@@ -64,7 +64,7 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
       aria-hidden={!visible || undefined}
       data-side="top"
       data-testid="slash-command-menu"
-      className={`absolute left-0 right-0 bottom-full mb-2 z-30 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-lg p-1.5 max-h-72 overflow-y-auto ${
+      className={`absolute left-0 right-0 bottom-full mb-2 z-30 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-lg p-1.5 max-h-72 overflow-y-auto ${
         visible ? 'animate-popover-in' : 'animate-popover-out pointer-events-none'
       }`}
     >
@@ -113,13 +113,13 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
                 e.preventDefault();
               }}
               onClick={() => onPickItem(item, 'click')}
-              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition-colors duration-75 cursor-pointer ${
+              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[var(--radius-md)] text-left transition-colors duration-75 cursor-pointer ${
                 active
                   ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                   : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
               }`}
             >
-              <span className="w-6 h-6 rounded-lg bg-[var(--bg-surface-2)] text-[var(--text-secondary)] flex items-center justify-center shrink-0">
+              <span className="w-6 h-6 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] flex items-center justify-center shrink-0">
                 {icon}
               </span>
               <span className="font-mono text-xs font-medium text-[var(--text-primary)] shrink-0">

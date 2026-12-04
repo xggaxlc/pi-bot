@@ -221,7 +221,7 @@ export const SandboxedIframeBlock: React.FC<SandboxedIframeBlockProps> = ({
       <div
         role="alert"
         data-ext-iframe-error={id}
-        className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300"
+        className="rounded-[var(--radius-md)] border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300"
       >
         自定义 HTML 视图为空或超过 128 KiB 上限，已拦截加载。
       </div>
@@ -233,7 +233,7 @@ export const SandboxedIframeBlock: React.FC<SandboxedIframeBlockProps> = ({
       <div
         role="alert"
         data-ext-iframe-error={id}
-        className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-700 dark:text-rose-300"
+        className="rounded-[var(--radius-md)] border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-700 dark:text-rose-300"
       >
         自定义 HTML 视图尝试发生非预期页面跳转，已自动隔离并停止通信。
       </div>
@@ -243,7 +243,7 @@ export const SandboxedIframeBlock: React.FC<SandboxedIframeBlockProps> = ({
   return (
     <div
       data-ext-iframe-wrap={id}
-      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden"
+      className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden"
     >
       <iframe
         ref={iframeRef}

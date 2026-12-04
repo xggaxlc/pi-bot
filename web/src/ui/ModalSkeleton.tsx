@@ -15,7 +15,7 @@ export const ModalSkeleton: React.FC<{ label: string }> = ({ label }) => (
     role="status"
     aria-live="polite"
   >
-    <div className="flex w-[min(22rem,90vw)] flex-col gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 shadow-lg animate-dialog-in">
+    <div className="flex w-[min(22rem,90vw)] flex-col gap-3 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 shadow-lg animate-dialog-in">
       <div className="flex items-center gap-2.5">
         <span
           className="size-4 shrink-0 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--text-secondary)]"

@@ -79,7 +79,7 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({
           align="start"
           sideOffset={8}
           collisionPadding={12}
-          className="w-80 max-w-[calc(100vw-24px)] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-2xl shadow-[var(--shadow-lg)] border border-[var(--border-subtle)] p-2 z-50 text-xs data-[state=open]:animate-popover-in data-[state=closed]:animate-popover-out data-[state=closed]:pointer-events-none outline-none select-none flex flex-col"
+          className="w-80 max-w-[calc(100vw-24px)] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-lg)] shadow-[var(--shadow-lg)] border border-[var(--border-subtle)] p-2 z-50 text-xs data-[state=open]:animate-popover-in data-[state=closed]:animate-popover-out data-[state=closed]:pointer-events-none outline-none select-none flex flex-col"
         >
           {/* 搜索框 */}
           {showSearch && onSearchQueryChange && (
@@ -90,7 +90,7 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({
                 value={searchQuery}
                 onChange={(e) => onSearchQueryChange(e.target.value)}
                 placeholder={searchPlaceholder}
-                className="w-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-xl pl-8 pr-7 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)] transition-colors"
+                className="w-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-[var(--radius-md)] pl-8 pr-7 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)] transition-colors"
                 onClick={(e) => e.stopPropagation()}
                 onKeyDown={(e) => {
                   if (e.key !== 'Escape') e.stopPropagation();
@@ -112,7 +112,7 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({
           {errorMessage && (
             <div
               role="alert"
-              className="mb-1.5 shrink-0 rounded-xl border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-rose-700 dark:text-rose-300"
+              className="mb-1.5 shrink-0 rounded-[var(--radius-md)] border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-rose-700 dark:text-rose-300"
             >
               {errorMessage}
             </div>
@@ -170,7 +170,7 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({
                     return (
                       <div
                         key={item.key}
-                        className={`rounded-xl border transition-all duration-150 overflow-hidden ${
+                        className={`rounded-[var(--radius-md)] border transition-all duration-150 overflow-hidden ${
                           isSelected
                             ? 'bg-[var(--bg-active)] border-[var(--border-strong)]'
                             : isExpanded
@@ -205,7 +205,7 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({
                               <button
                                 type="button"
                                 onClick={(e) => onToggleExpand(e, item)}
-                                className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-2)] transition-colors cursor-pointer"
+                                className="p-1 rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-2)] transition-colors cursor-pointer"
                                 title={isExpanded ? '收起思考深度' : '展开思考深度'}
                               >
                                 <ChevronDown
@@ -247,7 +247,7 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({
                                       onSelectThinking(item, opt.value);
                                     }}
                                     title={opt.title ?? opt.label}
-                                    className={`px-2.5 py-1 rounded-lg text-[11px] whitespace-nowrap shrink-0 cursor-pointer transition-all duration-150 ${
+                                    className={`px-2.5 py-1 rounded-[var(--radius-sm)] text-[11px] whitespace-nowrap shrink-0 cursor-pointer transition-all duration-150 ${
                                       isLevelActive
                                         ? 'bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] shadow-xs font-semibold'
                                         : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:bg-[var(--bg-active)]'

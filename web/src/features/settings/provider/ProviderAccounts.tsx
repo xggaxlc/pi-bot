@@ -276,7 +276,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
       {!canManageAuth ? (
         <div
           role="status"
-          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3.5 py-2.5 text-[11.5px] text-[var(--text-secondary)]"
+          className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3.5 py-2.5 text-[11.5px] text-[var(--text-secondary)]"
         >
           需要启用访问密码并用当前浏览器登录后才可管理订阅与 OAuth 账号；无密码局域网与 Bearer 模式不能管理账号（普通聊天仍可用）。
         </div>
@@ -285,7 +285,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
           {/* Active / Recent Interactive Authorization Panel */}
           {(running || (snapshot && snapshot.state !== 'running')) && (
             <div
-              className={`rounded-xl border p-3.5 space-y-2.5 ${
+              className={`rounded-[var(--radius-md)] border p-3.5 space-y-2.5 ${
                 running
                   ? 'border-[color-mix(in_srgb,var(--accent-brand)_50%,transparent)] bg-[var(--bg-surface-2)]'
                   : snapshot?.state === 'succeeded'
@@ -347,20 +347,20 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
           )}
 
           {statusNotice && (
-            <div role="status" className="rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-3 py-2 text-[11.5px] text-emerald-700 dark:text-emerald-300 break-words">
+            <div role="status" className="rounded-[var(--radius-md)] border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-3 py-2 text-[11.5px] text-emerald-700 dark:text-emerald-300 break-words">
               {statusNotice}
             </div>
           )}
 
           {error && (
-            <div role="alert" className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 px-3 py-2 text-[11.5px] text-red-700 dark:text-red-300 break-words">
+            <div role="alert" className="rounded-[var(--radius-md)] border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 px-3 py-2 text-[11.5px] text-red-700 dark:text-red-300 break-words">
               {error}
             </div>
           )}
 
           {/* Expandable Picker: shown only on user click */}
           {pickerOpen && (
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_70%,transparent)] p-3 space-y-2.5">
+            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_70%,transparent)] p-3 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-[var(--text-secondary)]">
                   选择要授权连接的订阅或 OAuth 账号：
@@ -386,7 +386,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
           {/* Connected Accounts List (only connected items!) */}
           {connectedCount === 0 && extraKeys.length === 0 ? (
             !pickerOpen && (
-              <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_60%,transparent)] px-3.5 py-3 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="rounded-[var(--radius-md)] border border-dashed border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_60%,transparent)] px-3.5 py-3 flex flex-wrap items-center justify-between gap-2.5">
                 <div className="min-w-0">
                   <p className="text-xs font-medium text-[var(--text-secondary)]">尚未连接订阅账号</p>
                   <p className="text-[11px] text-[var(--text-muted)] mt-0.5">

@@ -234,7 +234,7 @@ typography:
 
 ## Layout
 
-整体采用 `100dvh` + `overscroll-behavior: none` 视口锁定的三栏自适应桌面壳层（`@web/src/app/App.tsx`），桌面端以 `h-12`（`48px`）顶部导航栏对齐贯穿三栏、1px `--border-subtle` 分割线衔接齐边分栏；右侧工作台启用 `.inspector-pane` 紧凑方正圆角（`3–6px`）与 `py-2.5` 对称展开留白，精简定时任务行概览并将长指令正文收进只读详情弹窗；工作台与设置弹窗内部统一采用发丝分割线层级（避免卡片套卡片）。移动端通过抽屉（`Sheet` / 滑动侧栏）与 `env(safe-area-inset-*)` 安全区适配全屏操作；正文消息滚动区使用 `.chat-scroll-pane`（`scrollbar-gutter: stable`）与 CSS 标准细滚动条（`scrollbar-width: thin` + `scrollbar-color`，带 `@supports not` WebKit 兜底）。
+整体采用 `100dvh` + `overscroll-behavior: none` 视口锁定的三栏自适应桌面壳层（`@web/src/app/App.tsx`），桌面端左栏（`Sidebar`）、中栏对话区（`ChatHeaderBar`）、远程桌面栏（`DesktopToolbar`）与右侧工作台（`RightTaskPanel`）各自保持独立满高底色并用对齐的 `h-12`（`48px`）顶栏与 1px `--border-subtle` 分割线衔接；设置弹窗（`SettingsModal`）同步采用左 `--bg-sidebar`（`224px` 满高导航列）、右 `--bg-surface` 的分栏顶栏对齐设计。右侧工作台启用 `.inspector-pane` 紧凑圆角（`3–6px`）与 `py-2.5` 对称展开留白，精简定时任务空态行与长指令详情；工作台与设置弹窗内部统一采用发丝分割线层级（避免卡片套卡片）。移动端通过抽屉（`Sheet` / 滑动侧栏）与 `env(safe-area-inset-*)` 安全区适配全屏操作；正文消息滚动区使用 `.chat-scroll-pane`（`scrollbar-gutter: stable`）与 CSS 标准细滚动条（`scrollbar-width: thin` + `scrollbar-color`，带 `@supports not` WebKit 兜底）。
 
 ```yaml
 spacing:
@@ -289,24 +289,24 @@ spacing:
 
 ```yaml
 rounded:
-  xs: 6px
-  sm: 8px
-  md: 12px
-  lg: 16px
-  xl: 20px
+  xs: 4px
+  sm: 6px
+  md: 8px
+  lg: 10px
+  xl: 12px
   full: 9999px
 ```
 
 ### 形状规则
 
 - **四套预设圆角尺度对照（`xs / sm / md / lg / xl / 2xl`）**：
-  - `warm-neutral`（均衡纸墨）：`6px / 8px / 12px / 16px / 20px / 20px`（`--radius: 12px`）
+  - `warm-neutral`（均衡纸墨）：`4px / 6px / 8px / 10px / 12px / 12px`（`--radius: 8px`，与 `.inspector-pane` 锐利度协调统一）
   - `cool-slate`（极简纯白）：`2px / 4px / 6px / 8px / 10px / 10px`（`--radius: 6px`，利落平直轮廓）
-  - `ocean-indigo`（深海蔚蓝）：`8px / 10px / 14px / 18px / 24px / 24px`（`--radius: 14px`，大弧度海湾柔角）
-  - `plum-violet`（暮光紫韵）：`6px / 8px / 12px / 15px / 18px / 18px`（`--radius: 12px`，适中丰润曲线）
-- **智能体头像（Squircle）**：所有 Bot 统一采用圆角方形容器（`xs: 5px`、`sm: 6px`、`md: 8px`、`lg: 12px`、`xl: 16px`），只通过图标与背景色区分职能，不做圆形/方形混用。
+  - `ocean-indigo`（深海蔚蓝）：`5px / 7px / 9px / 12px / 14px / 14px`（`--radius: 9px`，柔和海湾圆角）
+  - `plum-violet`（暮光紫韵）：`3px / 5px / 7px / 9px / 11px / 11px`（`--radius: 7px`，克制匀称曲线）
+- **智能体头像（Squircle）**：所有 Bot 统一采用比例锁定的圆角方形容器（`xs: 4px`、`sm: 5px`、`md: 7px`、`lg: 9px`、`xl: 14px`），不因主题预设切换退化成正圆，只通过图标与背景色区分职能。
 - **用户消息气泡**：左下/左上/右下使用 `--radius-xl`，右上角收紧为 `--radius-xs`，形成清晰的右对齐对话方向感。
-- **工作卡与代码块**：工作卡外框使用 `rounded-[var(--radius-lg)]`（左侧附加 `3px` 状态色强调条），附件卡使用 `--radius-lg`（Bot 交付）/ `--radius-md`（普通附件），输入框使用 `rounded-2xl`（`--radius-2xl`），代码块使用 `--radius-lg`。
+- **工作卡、输入框与弹窗**：按钮/标签用 `--radius-sm`，表单控件/列表行用 `--radius-md`，对话输入框、浮层菜单、工作卡与代码块外框统一使用 `rounded-[var(--radius-lg)]`（工作卡左侧附加 `3px` 状态色强调条），附件卡使用 `--radius-lg`（Bot 交付）/ `--radius-md`（普通附件），所有弹窗与抽屉壳层统一使用 `rounded-[var(--radius-xl)]`。
 
 ## Motion & Micro-interaction
 
@@ -578,7 +578,7 @@ components:
 
 ## Do's and Don'ts
 
-- **Do** 优先复用 `web/src/ui/` 原语（`Button`、`DialogShell`、`Sheet`、`SegmentedControl`、`StatusBadge`、`Surface`（含 `variant="sidebar"`）、`ThemePresetPicker`）和 CSS 变量 Token，侧边栏/工作台使用 `--bg-sidebar`、代码块与工具输出使用 `--bg-code` / `--bg-code-header` / `--border-code`，卡片轮廓使用 `rounded-[var(--radius-*)]` 或 `rounded-2xl`（`--radius-2xl`），不要在业务组件里散落裸写的 `bg-[#...]` 或重复状态样式。
+- **Do** 优先复用 `web/src/ui/` 原语（`Button`、`DialogShell`、`Sheet`、`SegmentedControl`、`StatusBadge`、`Surface`（含 `variant="sidebar"`）、`ThemePresetPicker`）和 CSS 变量 Token，侧边栏/工作台使用 `--bg-sidebar`、代码块与工具输出使用 `--bg-code` / `--bg-code-header` / `--border-code`，控件与卡片轮廓按层级显式使用 `rounded-[var(--radius-sm / md / lg / xl)]`（不在新组件里散落裸写大圆角 `rounded-xl` / `rounded-2xl`），不要在业务组件里散落裸写的 `bg-[#...]` 或重复状态样式。
 - **Do** 实心品牌按钮统一使用 `bg-[var(--accent-brand-fill,var(--accent-brand))]` + `text-[var(--accent-brand-fg)]`，交付附件下载胶囊静置用 `bg-[var(--accent-brand-soft)] text-[var(--accent-brand-fill)]`、悬停反色用 `--accent-brand-fill` + `--accent-brand-fg`，实心危险按钮统一使用 `bg-[var(--danger-fill,#e11d48)]` + `text-white`（悬停 `hover:bg-[var(--danger-fill-hover,#be123c)]`），确保全预设浅/深模式下均满足 WCAG AA（`>= 4.5:1`）；图标、边框、细进度条与链接继续使用 `--accent-brand`。
 - **Do** 压在半透明品牌底上的文字（`--accent-brand-soft`，或 `color-mix(in_srgb,var(--accent-brand)_N%,transparent)`）用 `text-[var(--text-primary)]`，不要用 `--accent-brand-fill`：后者叠在侧栏底色上时 warm 浅色只有 4.05:1、plum 浅色 4.58:1，过不了 AA；徽标仍保持 `bg-[var(--accent-brand-fill)] text-[var(--accent-brand-fg)]`。同理，落在侧栏里的描边/落点线 ring 用 `ring-[var(--bg-sidebar,var(--bg-surface))]`（侧栏底色已独立于 `--bg-surface`），否则浅色预设会出现表面色描边晕。
 - **Do** 新增主题预设时同步维护 `@web/src/index.css`（8 个 `:root[data-theme-preset=...]` / `.dark` 规则须保持完全一致的 Token 键集，含 `--bg-sidebar`、`--bg-code*` 与 `--radius*`）、`@web/src/lib/theme.ts`（`THEME_PRESETS` 与 `themeColorLight` / `themeColorDark`）、`@web/index.html`（首屏防闪烁映射）与 `@web/src/lib/sandboxedIframe.ts`（`SYNCED_THEME_CSS_VARS`），确保宿主页面、浏览器顶栏与沙盒微件一致切换。

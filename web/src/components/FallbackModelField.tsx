@@ -31,7 +31,7 @@ export const FallbackModelField: React.FC<FallbackModelFieldProps> = ({ value, e
       autoComplete="off"
       aria-invalid={error ? true : undefined}
       aria-describedby="edit-bot-fallback-model-hint"
-      className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] placeholder:text-[var(--text-muted)] transition-colors"
+      className="w-full px-3 py-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] placeholder:text-[var(--text-muted)] transition-colors"
     />
     <ul id="edit-bot-fallback-model-hint" className="mt-1 space-y-0.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
       {FALLBACK_MODEL_HINTS.map((hint) => (

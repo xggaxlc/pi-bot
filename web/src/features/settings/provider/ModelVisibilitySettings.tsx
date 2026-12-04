@@ -110,7 +110,7 @@ export function ModelVisibilitySettings() {
   }
 
   return (
-    <details className="group rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-xs sm:p-4">
+    <details className="group rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-xs sm:p-4">
       <summary className="flex cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
         <span className="text-sm font-semibold text-[var(--text-primary)]">聊天菜单显示模型</span>
         <span className="ml-auto text-[var(--text-muted)]">显示 {count} / {modelKeys.length}</span>
@@ -131,7 +131,7 @@ export function ModelVisibilitySettings() {
             enterKeyHint="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[var(--text-primary)]"
+            className="h-8 w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-[var(--text-primary)]"
           />
         </search>
         <div className="flex flex-wrap gap-2">
@@ -144,7 +144,7 @@ export function ModelVisibilitySettings() {
           />
           <Button size="xs" variant="ghost" disabled={saving} onClick={() => edit(null)}>显示全部（含新模型）</Button>
         </div>
-        <div className="max-h-64 space-y-2 overflow-y-auto rounded-lg border border-[var(--border-subtle)] p-2">
+        <div className="max-h-64 space-y-2 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border-subtle)] p-2">
           {groups.length === 0 && (
             <p className="px-2 py-1 text-[var(--text-muted)]">{models.length ? '未找到匹配的模型' : '暂时没有可勾选的模型'}</p>
           )}

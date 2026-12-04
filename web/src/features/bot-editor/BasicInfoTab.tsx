@@ -48,7 +48,7 @@ export const BasicInfoTab: React.FC<BasicInfoTabProps> = ({
           aria-required="true"
           autoFocus
           autoComplete="off"
-          className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] transition-colors"
+          className="w-full px-3 py-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] transition-colors"
         />
       </div>
 
@@ -63,7 +63,7 @@ export const BasicInfoTab: React.FC<BasicInfoTabProps> = ({
           readOnly
           spellCheck={false}
           autoCapitalize="off"
-          className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-xs font-mono text-[var(--text-muted)]"
+          className="w-full px-3 py-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-xs font-mono text-[var(--text-muted)]"
         />
       </div>
     </div>
@@ -88,7 +88,7 @@ export const BasicInfoTab: React.FC<BasicInfoTabProps> = ({
       {effectiveCwd && (
         <div
           data-ui="bot-workspace-readonly"
-          className="flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] min-w-0"
+          className="flex items-center justify-between gap-2 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] min-w-0"
         >
           <span className="min-w-0 flex-1 truncate text-[var(--text-secondary)]">
             当前生效：<code className="font-mono text-[var(--text-primary)]">{effectiveCwd}</code>

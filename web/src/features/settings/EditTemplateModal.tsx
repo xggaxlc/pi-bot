@@ -126,12 +126,12 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
         />
         <Dialog.Content
           forceMount
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[520px] max-h-[90vh] max-h-[90dvh] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-2xl shadow-[var(--shadow-lg)] z-50 flex flex-col overflow-hidden border border-[var(--border-subtle)] outline-none overscroll-contain data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[520px] max-h-[90vh] max-h-[90dvh] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] z-50 flex flex-col overflow-hidden border border-[var(--border-subtle)] outline-none overscroll-contain data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
           aria-describedby="edit-template-description"
         >
           <div className="flex items-center justify-between px-4 sm:px-6 pt-4 sm:pt-5 pb-3 sm:pb-4 border-b border-[var(--border-subtle)] flex-shrink-0">
             <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-[var(--bg-surface-2)] flex items-center justify-center text-[var(--text-secondary)]">
+              <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] flex items-center justify-center text-[var(--text-secondary)]">
                 {isCreate ? <Plus className="w-4 h-4" /> : <Pencil className="w-4 h-4" />}
               </div>
               <div>
@@ -173,7 +173,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
                       required
                       autoFocus
                       placeholder="例如：助理、开发工程师、VPS 助手…"
-                      className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)]"
+                      className="w-full px-3 py-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)]"
                     />
                   </div>
 
@@ -203,7 +203,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
                       rows={8}
                       required
                       placeholder="编写该模板的人设指令与工作风格说明"
-                      className="box-border w-full p-3 pb-6 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] leading-relaxed outline-none h-48 sm:h-56 resize-none focus-visible:border-[var(--border-strong)]"
+                      className="box-border w-full p-3 pb-6 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] leading-relaxed outline-none h-48 sm:h-56 resize-none focus-visible:border-[var(--border-strong)]"
                     />
                   </div>
                 </>
@@ -220,7 +220,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
               <Dialog.Close asChild>
                 <button
                   type="button"
-                  className="px-3 py-1.5 rounded-xl text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                  className="px-3 py-1.5 rounded-[var(--radius-sm)] text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
                 >
                   取消
                 </button>
@@ -228,7 +228,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
               <button
                 type="submit"
                 disabled={loading || saving}
-                className="px-4 py-1.5 rounded-xl bg-[var(--accent-brand)] hover:opacity-90 disabled:opacity-40 text-[var(--accent-brand-fg)] text-xs font-medium transition-opacity cursor-pointer"
+                className="px-4 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] hover:opacity-90 disabled:opacity-40 text-[var(--accent-brand-fg)] text-xs font-medium transition-opacity cursor-pointer"
               >
                 {saving ? (isCreate ? '创建中…' : '保存中…') : isCreate ? '创建' : '保存'}
               </button>

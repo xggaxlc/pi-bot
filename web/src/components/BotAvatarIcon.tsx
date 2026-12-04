@@ -26,11 +26,11 @@ export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
   const IconComponent = getBotIcon(avatar?.icon);
 
   const containerSizes = {
-    xs: 'w-4 h-4 rounded-[5px]',
-    sm: 'w-5 h-5 rounded-[6px]',
-    md: 'w-7 h-7 rounded-lg',
-    lg: 'w-9 h-9 rounded-xl',
-    xl: 'w-16 h-16 rounded-2xl',
+    xs: 'w-4 h-4 rounded-[4px]',
+    sm: 'w-5 h-5 rounded-[5px]',
+    md: 'w-7 h-7 rounded-[7px]',
+    lg: 'w-9 h-9 rounded-[9px]',
+    xl: 'w-16 h-16 rounded-[14px]',
   }[size];
 
   const iconSizes = {

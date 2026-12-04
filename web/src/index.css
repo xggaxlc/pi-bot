@@ -52,13 +52,13 @@
     --shadow-lg: 0 20px 48px -12px rgba(24, 23, 21, 0.16), 0 4px 12px rgba(24, 23, 21, 0.06);
 
     /* Radii (Balanced paper curves) */
-    --radius: 12px;
-    --radius-xs: 6px;
-    --radius-sm: 8px;
-    --radius-md: 12px;
-    --radius-lg: 16px;
-    --radius-xl: 20px;
-    --radius-2xl: 20px;
+    --radius: 8px;
+    --radius-xs: 4px;
+    --radius-sm: 6px;
+    --radius-md: 8px;
+    --radius-lg: 10px;
+    --radius-xl: 12px;
+    --radius-2xl: 12px;
     --radius-pill: 9999px;
 
     /* Tailwind / Radix HSL tokens aligned to Warm Neutral */
@@ -132,13 +132,13 @@
     --shadow-lg: 0 24px 56px -12px rgba(0, 0, 0, 0.65), 0 6px 16px rgba(0, 0, 0, 0.4);
 
     /* Radii (Balanced paper curves) */
-    --radius: 12px;
-    --radius-xs: 6px;
-    --radius-sm: 8px;
-    --radius-md: 12px;
-    --radius-lg: 16px;
-    --radius-xl: 20px;
-    --radius-2xl: 20px;
+    --radius: 8px;
+    --radius-xs: 4px;
+    --radius-sm: 6px;
+    --radius-md: 8px;
+    --radius-lg: 10px;
+    --radius-xl: 12px;
+    --radius-2xl: 12px;
     --radius-pill: 9999px;
 
     /* Tailwind / Radix HSL tokens aligned to Warm Neutral Dark */
@@ -370,13 +370,13 @@
     --shadow-lg: 0 24px 54px -10px rgba(14, 48, 110, 0.22), 0 6px 16px rgba(14, 48, 110, 0.09);
 
     /* Radii (Generous soft oceanic curves) */
-    --radius: 14px;
-    --radius-xs: 8px;
-    --radius-sm: 10px;
-    --radius-md: 14px;
-    --radius-lg: 18px;
-    --radius-xl: 24px;
-    --radius-2xl: 24px;
+    --radius: 9px;
+    --radius-xs: 5px;
+    --radius-sm: 7px;
+    --radius-md: 9px;
+    --radius-lg: 12px;
+    --radius-xl: 14px;
+    --radius-2xl: 14px;
     --radius-pill: 9999px;
 
     /* Tailwind / Radix HSL tokens aligned to Ocean Indigo */
@@ -450,13 +450,13 @@
     --shadow-lg: 0 26px 60px -10px rgba(2, 10, 28, 0.78), 0 6px 18px rgba(56, 189, 248, 0.1);
 
     /* Radii (Generous soft oceanic curves) */
-    --radius: 14px;
-    --radius-xs: 8px;
-    --radius-sm: 10px;
-    --radius-md: 14px;
-    --radius-lg: 18px;
-    --radius-xl: 24px;
-    --radius-2xl: 24px;
+    --radius: 9px;
+    --radius-xs: 5px;
+    --radius-sm: 7px;
+    --radius-md: 9px;
+    --radius-lg: 12px;
+    --radius-xl: 14px;
+    --radius-2xl: 14px;
     --radius-pill: 9999px;
 
     /* Tailwind / Radix HSL tokens aligned to Ocean Indigo Dark */
@@ -529,13 +529,13 @@
     --shadow-lg: 0 20px 48px -10px rgba(68, 22, 130, 0.24), 0 4px 14px rgba(68, 22, 130, 0.1);
 
     /* Radii (Medium-plush tailored violet curves) */
-    --radius: 12px;
-    --radius-xs: 6px;
-    --radius-sm: 8px;
-    --radius-md: 12px;
-    --radius-lg: 15px;
-    --radius-xl: 18px;
-    --radius-2xl: 18px;
+    --radius: 7px;
+    --radius-xs: 3px;
+    --radius-sm: 5px;
+    --radius-md: 7px;
+    --radius-lg: 9px;
+    --radius-xl: 11px;
+    --radius-2xl: 11px;
     --radius-pill: 9999px;
 
     /* Tailwind / Radix HSL tokens aligned to Plum Violet */
@@ -609,13 +609,13 @@
     --shadow-lg: 0 24px 56px -10px rgba(5, 2, 14, 0.8), 0 6px 18px rgba(167, 139, 250, 0.12);
 
     /* Radii (Medium-plush tailored violet curves) */
-    --radius: 12px;
-    --radius-xs: 6px;
-    --radius-sm: 8px;
-    --radius-md: 12px;
-    --radius-lg: 15px;
-    --radius-xl: 18px;
-    --radius-2xl: 18px;
+    --radius: 7px;
+    --radius-xs: 3px;
+    --radius-sm: 5px;
+    --radius-md: 7px;
+    --radius-lg: 9px;
+    --radius-xl: 11px;
+    --radius-2xl: 11px;
     --radius-pill: 9999px;
 
     /* Tailwind / Radix HSL tokens aligned to Plum Violet Dark */
@@ -1486,6 +1486,7 @@ textarea::placeholder {
   --radius-md: 6px;
   --radius-lg: 6px;
   --radius-xl: 6px;
+  --radius-2xl: 6px;
 }
 
 .chat-stream > :not([hidden]) ~ [data-turn-continuation="true"],

@@ -49,7 +49,7 @@ const ClientSecretField: React.FC<{
         : '${OAUTH_CLIENT_SECRET}'
     }
     toggleClassName="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-    className="w-full h-8 pl-2.5 pr-8 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
+    className="w-full h-8 pl-2.5 pr-8 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)]"
   />
 );
 
@@ -73,7 +73,7 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
   oauthAuthServerMetadataUrl,
   onOAuthAuthServerMetadataUrlChange,
 }) => (
-  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-3 space-y-2.5">
+  <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-3 space-y-2.5">
     <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
       <div className="flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
         <KeyRound className="w-3.5 h-3.5 text-[var(--text-muted)]" />
@@ -102,7 +102,7 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
               value={oauthClientId}
               onChange={(e) => onOAuthClientIdChange(e.target.value)}
               placeholder="留空则尝试动态客户端注册"
-              className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
+              className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)]"
             />
           </div>
           <div className="space-y-1">
@@ -123,7 +123,7 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
             value={oauthScope}
             onChange={(e) => onOAuthScopeChange(e.target.value)}
             placeholder="例如: https://www.googleapis.com/auth/colaboratory"
-            className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
+            className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)]"
           />
         </div>
 
@@ -135,7 +135,7 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
               value={oauthCallbackUrl}
               onChange={(e) => onOAuthCallbackUrlChange(e.target.value)}
               placeholder="http://127.0.0.1/callback 或 https://.../api/mcp/oauth/callback"
-              className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
+              className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)]"
             />
           </div>
           <div className="space-y-1">
@@ -147,7 +147,7 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
               value={oauthCallbackPort}
               onChange={(e) => onOAuthCallbackPortChange(e.target.value)}
               placeholder="自动"
-              className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
+              className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)]"
             />
           </div>
         </div>
@@ -158,7 +158,7 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
             <select
               value={oauthClientRegistration}
               onChange={(e) => onOAuthClientRegistrationChange(e.target.value as McpOAuthClientRegistration)}
-              className="w-full h-8 px-2 text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
+              className="w-full h-8 px-2 text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)]"
             >
               <option value="auto">auto（自动）</option>
               <option value="dcr">dcr（动态客户端注册）</option>
@@ -172,7 +172,7 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
               value={oauthAuthServerMetadataUrl}
               onChange={(e) => onOAuthAuthServerMetadataUrlChange(e.target.value)}
               placeholder="https://accounts.google.com/.well-known/openid-configuration"
-              className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-lg focus:outline-none focus:border-[var(--border-strong)]"
+              className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)]"
             />
           </div>
         </div>

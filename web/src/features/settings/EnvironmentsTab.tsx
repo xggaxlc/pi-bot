@@ -296,7 +296,7 @@ export const EnvironmentsTab: React.FC = () => {
             type="button"
             onClick={() => void loadEnvironmentsList(true)}
             disabled={loading || refreshing}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
             title="刷新机器列表"
           >
             <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${refreshing ? 'animate-spin' : ''}`} />
@@ -309,7 +309,7 @@ export const EnvironmentsTab: React.FC = () => {
               setEditingEnv(null);
               setEditModalOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity shadow-[var(--shadow-xs)] cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity shadow-[var(--shadow-xs)] cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5 shrink-0" />
             <span>添加远程机器</span>
@@ -319,7 +319,7 @@ export const EnvironmentsTab: React.FC = () => {
 
       {/* 错误提示 */}
       {error && (
-        <div className="flex items-start gap-2 p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs">
+        <div className="flex items-start gap-2 p-3 rounded-[var(--radius-md)] bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs">
           <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
           <div className="flex-1">{error}</div>
         </div>
@@ -333,8 +333,8 @@ export const EnvironmentsTab: React.FC = () => {
         </div>
       ) : environments.length === 0 ? (
         /* 空状态卡片 */
-        <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface-2)] py-12 px-6 text-center">
-          <div className="w-12 h-12 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-[var(--shadow-xs)] flex items-center justify-center mx-auto mb-3 text-[var(--text-muted)]">
+        <div className="rounded-[var(--radius-lg)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface-2)] py-12 px-6 text-center">
+          <div className="w-12 h-12 rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-[var(--shadow-xs)] flex items-center justify-center mx-auto mb-3 text-[var(--text-muted)]">
             <Server className="w-6 h-6 text-[var(--text-secondary)]" />
           </div>
           <h4 className="text-sm font-semibold text-[var(--text-primary)]">尚未登记任何远程机器</h4>
@@ -348,7 +348,7 @@ export const EnvironmentsTab: React.FC = () => {
                 setEditingEnv(null);
                 setEditModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity shadow-[var(--shadow-xs)] cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity shadow-[var(--shadow-xs)] cursor-pointer whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4 shrink-0" />
               <span>添加首台远程机器</span>
@@ -513,7 +513,7 @@ export const EnvironmentsTab: React.FC = () => {
 
                 {/* 未知主机：展示指纹等人工核对（D139）。未确认前不显示“已连接”。 */}
                 {isHostKeyPending && (
-                  <div className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 p-3 space-y-2">
+                  <div className="rounded-[var(--radius-md)] border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 p-3 space-y-2">
                     <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
                       <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
                       <span>首次连接：请先核对这台机器的主机指纹</span>
@@ -537,7 +537,7 @@ export const EnvironmentsTab: React.FC = () => {
                         type="button"
                         onClick={() => void handleAcceptHostKey(env)}
                         disabled={acceptingId === env.id}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 text-white text-[11px] font-medium hover:bg-amber-700 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-amber-600 text-white text-[11px] font-medium hover:bg-amber-700 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         {acceptingId === env.id ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />

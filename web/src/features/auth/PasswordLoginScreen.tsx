@@ -42,7 +42,7 @@ export const PasswordLoginScreen: React.FC<PasswordLoginScreenProps> = ({ onAuth
     <div className="flex h-full h-[100dvh] w-full items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] font-sans px-5">
       <div className="w-full max-w-sm rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 shadow-[var(--shadow-sm)] space-y-5 animate-in fade-in">
         <div className="flex flex-col items-center text-center space-y-2">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] shadow-[var(--shadow-xs)]">
+          <div className="flex h-12 w-12 items-center justify-center rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] shadow-[var(--shadow-xs)]">
             <PiBotLogo size={26} />
           </div>
           <div className="space-y-1">

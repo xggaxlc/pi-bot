@@ -68,62 +68,62 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               event.preventDefault();
             }
           }}
-          className="fixed inset-0 sm:inset-auto sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 w-full h-[100dvh] sm:w-[min(96vw,1080px)] sm:h-[min(92dvh,840px)] bg-[var(--bg-elevated)] text-[var(--text-primary)] sm:rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] z-50 flex flex-col overflow-hidden sm:border sm:border-[var(--border-subtle)] outline-none overscroll-contain data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
+          className="fixed inset-0 sm:inset-auto sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 w-full h-[100dvh] sm:w-[min(96vw,1080px)] sm:h-[min(92dvh,840px)] bg-[var(--bg-surface)] text-[var(--text-primary)] sm:rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] z-50 flex flex-col sm:flex-row overflow-hidden sm:border sm:border-[var(--border-subtle)] outline-none overscroll-contain data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
         >
-          {/* Unified top workspace header */}
-          <div className="flex items-center justify-between h-auto sm:h-12 px-4 sm:px-5 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] sm:pt-0 pb-3 sm:pb-0 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar,var(--bg-surface))] flex-shrink-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <Dialog.Title className="text-[13.5px] font-semibold text-[var(--text-primary)] tracking-tight leading-none flex items-center gap-2 min-w-0">
-                <span className="shrink-0">平台设置</span>
-                <span className="hidden sm:inline text-[var(--text-muted)] font-normal truncate">/ {activeTabLabel}</span>
-              </Dialog.Title>
-              <Dialog.Description className="sr-only">
-                全局工作区配置 · Bot 级覆盖在对应 Bot 编辑中设置
-              </Dialog.Description>
+          {/* Left rail (mobile: compact top bar; desktop: full-height tinted sidebar aligned at h-12) */}
+          <div className="flex-shrink-0 sm:w-[224px] sm:flex sm:flex-col sm:border-r sm:border-[var(--border-subtle)] sm:bg-[var(--bg-sidebar,var(--bg-surface))]">
+            <div className="flex items-center justify-between h-auto sm:h-12 px-4 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] sm:pt-0 pb-3 sm:pb-0 border-b border-[var(--border-subtle)] max-sm:bg-[var(--bg-surface)] flex-shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Dialog.Title className="text-[13.5px] font-semibold text-[var(--text-primary)] tracking-tight leading-none flex items-center gap-2 min-w-0">
+                  <span className="shrink-0">平台设置</span>
+                  <span className="sm:hidden text-[var(--text-muted)] font-normal truncate">/ {activeTabLabel}</span>
+                </Dialog.Title>
+                <Dialog.Description className="sr-only">
+                  全局工作区配置 · Bot 级覆盖在对应 Bot 编辑中设置
+                </Dialog.Description>
+              </div>
+
+              <Dialog.Close asChild>
+                <button
+                  type="button"
+                  className="sm:hidden rounded-[var(--radius-sm)] p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                  aria-label="关闭"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </Dialog.Close>
             </div>
 
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                className="rounded-[var(--radius-sm)] p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                aria-label="关闭"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </Dialog.Close>
-          </div>
+            {/* Mobile horizontal scrollable tab bar */}
+            <nav
+              aria-label="设置页签"
+              className="flex sm:hidden items-center gap-1.5 px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-x-auto select-none flex-shrink-0"
+            >
+              {TABS.map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTab(item.id)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] shadow-[var(--shadow-xs)]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
 
-          {/* Mobile horizontal scrollable tab bar */}
-          <nav
-            aria-label="设置页签"
-            className="flex sm:hidden items-center gap-1.5 px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-x-auto select-none flex-shrink-0"
-          >
-            {TABS.map((item) => {
-              const Icon = item.icon;
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTab(item.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] shadow-[var(--shadow-xs)]'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
-
-          <div className="flex-1 flex flex-col sm:flex-row min-h-0">
             {/* Desktop categorized sidebar */}
             <nav
               aria-label="设置分类导航"
-              className="hidden sm:flex flex-col w-[224px] flex-shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] py-3 px-2.5 overflow-y-auto space-y-4 select-none"
+              className="hidden sm:flex flex-1 min-h-0 flex-col py-3 px-2.5 overflow-y-auto space-y-4 select-none"
             >
               {TAB_GROUPS.map((group) => (
                 <div key={group.title} className="space-y-1">
@@ -142,7 +142,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() => setTab(item.id)}
                         className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[var(--radius-md)] text-[12px] font-medium text-left transition-colors cursor-pointer ${
                           active
-                            ? 'bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[var(--shadow-xs)]'
+                            ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[var(--shadow-xs)]'
                             : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                         }`}
                       >
@@ -158,9 +158,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               ))}
             </nav>
+          </div>
 
-            {/* Right main content pane + sticky save footer */}
-            <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-[var(--bg-surface)]">
+          {/* Right main content pane + matching h-12 header + sticky save footer */}
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-[var(--bg-surface)]">
+            <div className="hidden sm:flex items-center justify-between h-12 px-7 border-b border-[var(--border-subtle)] flex-shrink-0">
+              <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
+                {activeTabLabel}
+              </span>
+              <Dialog.Close asChild>
+                <button
+                  type="button"
+                  className="rounded-[var(--radius-sm)] p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                  aria-label="关闭"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </Dialog.Close>
+            </div>
               <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-7 py-5 text-[13px]">
                 <div className="max-w-3xl mx-auto">
                   <ErrorBoundary key={tab} title={`${activeTabLabel}模块加载异常`}>
@@ -193,7 +208,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onSave={(confirm) => void form.handleSave(confirm)}
                 />
               )}
-            </div>
           </div>
         </Dialog.Content>
       </Dialog.Portal>

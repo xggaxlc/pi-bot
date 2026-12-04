@@ -50,7 +50,7 @@ export const DesktopSetupGuide: React.FC<DesktopSetupGuideProps> = ({
       <div className="max-w-xl mx-auto space-y-4">
         <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 space-y-4 shadow-[var(--shadow-xs)]">
           <div className="flex items-start gap-3">
-            <div className="w-9 h-9 rounded-xl bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-[var(--radius-md)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] flex items-center justify-center shrink-0">
               <Terminal className="w-4 h-4" />
             </div>
             <div className="space-y-1 min-w-0">

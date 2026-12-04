@@ -112,7 +112,7 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
             value={concurrencyDraft}
             onChange={(e) => onConcurrencyChange(e.target.value)}
             placeholder={`跟随全局（默认 ${globalConcurrency}）`}
-            className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] placeholder:text-[var(--text-muted)] transition-colors"
+            className="w-full px-3 py-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] placeholder:text-[var(--text-muted)] transition-colors"
           />
           <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
             该 Bot 同时执行的任务上限（1–10），留空跟随全局（当前：{globalConcurrency}）。
@@ -141,7 +141,7 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
               id="edit-bot-show-thinking"
               value={showThinkingDraft}
               onChange={(e) => onShowThinkingChange(e.target.value as 'inherit' | 'show' | 'hide')}
-              className="w-full min-h-9 appearance-none px-3 py-1.5 pr-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
+              className="w-full min-h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
             >
               <option value="inherit">跟随全局（默认：{globalShowThinking ? '展示' : '隐藏'}）</option>
               <option value="show">强制展示思考过程</option>
@@ -174,7 +174,7 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
               id="edit-bot-show-tools"
               value={showToolsDraft}
               onChange={(e) => onShowToolsChange(e.target.value as 'inherit' | 'show' | 'hide')}
-              className="w-full min-h-9 appearance-none px-3 py-1.5 pr-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
+              className="w-full min-h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
             >
               <option value="inherit">跟随全局（默认：{globalShowTools ? '展示' : '隐藏'}）</option>
               <option value="show">强制展示工具调用</option>
@@ -209,7 +209,7 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
               id="edit-bot-codemode"
               value={codemodeDraft}
               onChange={(e) => onCodemodeChange(e.target.value as BotCodemodeChoice)}
-              className="w-full min-h-9 appearance-none px-3 py-1.5 pr-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
+              className="w-full min-h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
             >
               <option value="inherit">跟随全局（默认：{globalCodemodeEnabled ? '开启' : '关闭'}）</option>
               <option value="enable">强制开启</option>
