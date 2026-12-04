@@ -13,23 +13,28 @@
 ### 更新内容
 
 - **聊天里的斜杠指令不再显示成一长串原始命令**：发 `/skill:<技能名> 帮我看看`、`/acp:<智能体> 任务` 这类快捷指令时，用户气泡里只显示指令徽章（技能名 / 智能体显示名）和真正的正文，原始 `/skill:...` 不再混在正文里；排队中的消息行也显示紧凑徽章，撤回编辑时仍保留原文。`/etc/hosts` 这类普通文本、未识别的 `/foo`、以及不存在或没展开的技能/智能体都不会被误判。
-- **「锐利石墨」换成无彩石墨**：「锐利石墨」这套配色整体重做——浅色画布换成中性灰 `#eef0f3`、侧栏 `#e5e8ed`，主按钮从钴蓝变成近黑 `#181b20`，深色主题的主按钮变成铂银 `#ebedf0`，整体去掉彩色倾向。
-- **新增「工作室白」主题，检查器同步精简**：更亮的画布配上更克制的分隔线；右侧检查器的计划任务区重新排布、空状态收敛，长列表看起来更安静。
-- **桌面端分栏去掉立体感**：左右分栏之间不再有嵌进去的阴影和描边，侧栏、检查器、设置弹窗、表单控件改成同一套扁平外观，悬停与选中态更清楚。
-- **圆角与设置页细节统一**：弹窗、按钮、输入框、分栏标题栏的圆角统一成一个尺度，设置页各标签页（供应商、扩展、MCP、环境）的边框与间距对齐；计划任务没有内容时显示正式的空状态，不再是空白块。
+- **Windows 上升级失败时，回滚不再谎报「已恢复」**：根目录和 `web/` 的依赖一起要更新时，如果根目录装完、`web/` 那一步失败，以前的回滚只看「`web/` 的旧依赖挪回来了没有」，就判定整段恢复完毕——根目录其实还留在**新版**依赖上，升级报告却写着回滚成功。现在两个目录分别记录「动过没有、恢复没有」，只要有一处没回到升级前那套，就直接报失败并说明是哪一处。这条只在 Windows 生效；Linux / macOS 是就地重装依赖，行为不变。
+- **「锐利石墨」预设改名「极简纯白」，配色整体重做**：这套配色（预设 id 仍是 `cool-slate`）重做成炭黑单色的极简风——浅色画布换成纯净雪白 `#fafafa`、侧栏 `#f6f7f9`、内容面纯白 `#ffffff`，主按钮从原来的 GitHub 钴蓝变成近黑 `#181a20`，深色主题的主按钮是铂银 `#ebedf0`，整体去掉彩色倾向，接近 Antigravity 那种通透的桌面质感。**这是同一个预设换了名字与配色，不是新增预设**——主题列表里还是四个。
+- **右侧检查器精简**：计划任务、子代理、协作等区块去掉小胶囊与卡片外框，靠间距和分隔线分组；没有内容时只说一句「暂无定时任务」，不再占一块带框的文案。
+- **桌面端分栏去掉立体感**：左右分栏之间不再有嵌进去的阴影和描边，侧栏、检查器、设置弹窗、表单控件改成同一套扁平外观，悬停与选中态更清楚；滚动条改用系统细样式，聊天区滚动时不再左右跳一下，输入框与未发送文本也统一了中英文混排的字体栈。
+- **圆角与设置页细节统一**：弹窗、按钮、输入框、分栏标题栏的圆角统一成一个尺度，设置页各标签页（供应商、扩展、MCP、环境）的边框与间距对齐；检查器里「支持 Cron、固定间隔、单次」「点右上角『新建』」这类重复的引导语也删了，空状态就是一句「暂无定时任务」。
 
 ### 升级须知
 
 - 前端有改动，升级后请强制刷新页面（`Ctrl/Cmd+Shift+R`）再用。
-- **选过「锐利石墨」预设的用户，升级后会直接看到新的无彩石墨配色**（画布、侧栏、主按钮都变了），不需要重新选择。
+- **选过「锐利石墨」的用户不需要重新选择**：它现在叫「极简纯白」，预设 id 没变，你原来选中的就是它，升级后直接看到新的配色（画布、侧栏、主按钮都变了）。
+- **Windows 用户**：这一版修的是升级失败后回滚的判断（原来会一边报「已恢复」一边把新版依赖留在根目录）。Linux / macOS 的就地重装流程没变。
 - **有在途工作不能升级**：升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
 - 这一版不涉及数据库结构、依赖版本或配置变化；回退只需 revert 对应提交。
 
 ### 技术细节
 
 - 斜杠指令：新增 `UserSlashCommand` 契约（`src/contracts/thread.ts`），用 `parseExplicitUserSlashCommand` / `normalizeStoredUserSlashCommand` / `stripStoredUserSlashCommand` 三个纯函数区分「存储层已归一化的指令」与「模型侧展开文本」；`live-view-entries.ts` 的 `resolveUserDisplay` 只在拿到 `<skill name="...">` 或 ACP 展开前缀时才把裸 `/<id>` 认成指令，`/etc/hosts` 一类别名不会被误判；用户消息落库时写入结构化 `data.slashCommand`，气泡与排队项共用这一结构，前端 `MessageBubbleRow` / `QueuedMessageRow` 渲染徽章，`reducers` 保留编辑用原文（#634，回归 `test/slash-skill-command.test.ts`、`test/web-store.test.ts`）。
-- 主题：`web/src/lib/theme.ts` 的预设定义与 `web/src/index.css` 的颜色 token 同步更新，`DESIGN.md` 记录新配色（#633、#636，`test/web-theme.test.ts` 覆盖 token 一致性）。
-- 布局：`web/src/index.css` 与 `web/tailwind.config.js` 统一圆角/描边 token，检查器与设置弹窗改用共享的分区外观；计划任务区重排并补空状态（#635、#637，`test/web-inspector-ux.test.ts` 覆盖）。
+- 升级回滚：`src/cli/upgrade-deps.ts` 引入 `ParkedDep { parked, restored }`——记录「本轮的旧树挪到哪」，以及「是否已经被挪回原位」；`src/cli/update.ts` 把 `report.dependencies.reinstalled` 的语义改成「这一步真要动依赖」（lockfile 有变化即为真，不再是「装完了」），`dirs` 一进循环就记账（失败的那个目录同样被动过），`npm ci` 失败后旧树挪回成功也不再删记录、只置 `restored`；`src/cli/update-runner.ts` 按 `recorded.restored` 跳过兜底重装（树已在位，Windows 上就地重装还会再撞一次 `EPERM`），旧树被外力移走时照旧按升级前的 lockfile 重装，重装也失败就明确报 `ok: false`（#632，修 #630；回归 `test/upgrade-guard.test.ts` f-⑨ / f-⑩）。
+- 主题：`cool-slate` 这一个预设经过两次改动——#633 先重做成无彩石墨（标签还是「锐利石墨」），`#636` 再定稿为「极简纯白」并改名。所以发版说明里写的是**最终**状态：浅色 `canvas #fafafa` / `sidebar #f6f7f9` / `surface #ffffff` / `accent #181a20`，深色 `accent #ebedf0`。#633 那版中间色值没有留在代码里。`web/src/lib/theme.ts` 与 `web/src/index.css` 的颜色 token 同步更新，`DESIGN.md` 记录新配色（#633、#636，`test/web-theme.test.ts` 覆盖 token 一致性；`test/changelog-theme-labels.test.ts` 钉住「说明里的主题名与色值必须是最终代码里的真值」）。
+- 布局：`web/src/index.css` 与 `web/tailwind.config.js` 统一圆角/描边 token，检查器与设置弹窗改用共享的分区外观；分栏去掉内阴影与描边，滚动条改成标准 `scrollbar-width` / `scrollbar-color`（WebKit 走 `@supports` 回退），聊天区加 `scrollbar-gutter: stable` 免得滚动时横向抖一下；输入框字体栈补上中文字体（#635、#637）。
+- 空状态：`ScheduledTasksSection` 重排，折叠态与展开态都去掉「支持 Cron、固定间隔、单次」「点右上角新建」这类引导语，只留一句「暂无定时任务」，卡片外框改成分隔线分组（#636、#637，`test/web-inspector-ux.test.ts` 覆盖空态文案与单行对齐）。
+- 文档：`docs/ops/release.md` 写明发版节奏（默认一天最多一版、哪些可以攒哪些必须立刻发），并澄清「PR 不要求改 CHANGELOG」（#631）。
 - 发版门禁（master `a7dfc2a1`）：`npm run check` 3459 tests / 3447 pass / 0 fail / 12 skipped；`test:empty-home` 1709 / 1708 pass / 0 fail / 1 skipped；`prompt:snapshot` 5 个场景与快照一致。
 
 ## v0.40.33 — 2026-12-04
