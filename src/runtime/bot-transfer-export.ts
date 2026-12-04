@@ -392,6 +392,108 @@ export function enforceImportBudget(
   return true;
 }
 
+function entryTimestampMs(record: EntryRecord): number | null {
+  const at = (record.data as { at?: unknown } | undefined)?.at;
+  if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) return null;
+  return at;
+}
+
+function normalizePositiveInt(value: unknown, max: number): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  const int = Math.floor(value);
+  if (int < 1) return undefined;
+  return Math.min(int, max);
+}
+
+/**
+ * 按可选的 `recentTopics`（最近 N 个话题）或 `recentDays`（最近 M 天）裁剪导出会话记录：
+ * - `recentTopics` 与 D27 同口径：按 `pi.reset` 分段，连续空 reset 保留最早那条；
+ * - `recentDays` 命中首条 `data.at >= cutoff`（若前一条紧邻 `pi.reset` 则一并带上该 reset 边界）；
+ * - D272 `compaction.head` 保护：若切点之后存在 `pi.compaction` 的 `head` 指向切点之前，将切点回退到
+ *   那个 `head`，避免导入后压缩摘要失头、把被压掉的历史重新灌回上下文。
+ */
+export function sliceRecordsForTransfer(
+  records: readonly EntryRecord[],
+  options: { recentTopics?: number; recentDays?: number; nowMs: number },
+): { records: EntryRecord[]; trimmedCount: number; reason?: string } {
+  const recentTopics = normalizePositiveInt(options.recentTopics, 1000);
+  const recentDays = normalizePositiveInt(options.recentDays, 3650);
+  if (recentTopics === undefined && recentDays === undefined) {
+    return { records: [...records], trimmedCount: 0 };
+  }
+  if (records.length === 0) {
+    return { records: [], trimmedCount: 0 };
+  }
+
+  let topicCut = 0;
+  if (recentTopics !== undefined) {
+    const starts: number[] = [];
+    let hasContent = false;
+    for (let i = 0; i < records.length; i += 1) {
+      const record = records[i]!;
+      if (record.kind === 'pi.reset') {
+        if (starts.length === 0 || hasContent) {
+          starts.push(i);
+          hasContent = false;
+        }
+      } else {
+        if (starts.length === 0) starts.push(i);
+        hasContent = true;
+      }
+    }
+    if (starts.length > recentTopics) {
+      topicCut = starts[starts.length - recentTopics]!;
+    }
+  }
+
+  let dayCut = 0;
+  if (recentDays !== undefined) {
+    const cutoff = options.nowMs - recentDays * 86_400_000;
+    const found = records.findIndex((record) => {
+      const ts = entryTimestampMs(record);
+      return ts !== null && ts >= cutoff;
+    });
+    if (found === -1) {
+      dayCut = records.length;
+    } else {
+      dayCut = found;
+      while (dayCut > 0 && records[dayCut - 1]?.kind === 'pi.reset') {
+        dayCut -= 1;
+      }
+    }
+  }
+
+  let cut = Math.max(topicCut, dayCut);
+  if (cut > 0 && cut < records.length) {
+    const idToIndex = new Map<string, number>();
+    for (let i = 0; i < records.length; i += 1) {
+      idToIndex.set(String(records[i]!.id), i);
+    }
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (let i = cut; i < records.length; i += 1) {
+        const record = records[i]!;
+        if (record.kind !== 'pi.compaction' || record.head === undefined || record.head === record.id) continue;
+        const headIdx = idToIndex.get(String(record.head));
+        if (headIdx !== undefined && headIdx < cut) {
+          cut = headIdx;
+          changed = true;
+        }
+      }
+    }
+  }
+
+  const parts: string[] = [];
+  if (recentTopics !== undefined) parts.push(`最近 ${recentTopics} 个话题`);
+  if (recentDays !== undefined) parts.push(`最近 ${recentDays} 天`);
+  const reason = parts.join('且');
+  return {
+    records: records.slice(cut),
+    trimmedCount: cut,
+    ...(cut > 0 ? { reason } : {}),
+  };
+}
+
 // ------------------------------------------------------------------ 主入口
 
 /**
@@ -401,7 +503,16 @@ export function enforceImportBudget(
 export async function buildTransferBundle(input: TransferExportInput): Promise<TransferExportResult> {
   const { bots, db, harness } = input;
   const at = input.now ? input.now() : Date.now();
-  const include: BotTransferInclude = { ...DEFAULT_TRANSFER_INCLUDE, ...input.include };
+  const conversations = input.include?.conversations ?? DEFAULT_TRANSFER_INCLUDE.conversations;
+  const recentTopics = conversations ? normalizePositiveInt(input.include?.recentTopics, 1000) : undefined;
+  const recentDays = conversations ? normalizePositiveInt(input.include?.recentDays, 3650) : undefined;
+  const include: BotTransferInclude = {
+    memory: input.include?.memory ?? DEFAULT_TRANSFER_INCLUDE.memory,
+    skills: input.include?.skills ?? DEFAULT_TRANSFER_INCLUDE.skills,
+    conversations,
+    ...(recentTopics !== undefined ? { recentTopics } : {}),
+    ...(recentDays !== undefined ? { recentDays } : {}),
+  };
   const files: ZipEntry[] = [];
   const warnings: string[] = [];
   const metas: BotTransferBotMeta[] = [];
@@ -486,12 +597,23 @@ export async function buildTransferBundle(input: TransferExportInput): Promise<T
           log.warn(`导出：Bot ${bot.id} 的会话 id ${conversation.conversationId} 不安全，整条跳过`);
           continue;
         }
-        const records = await readEntries(harness, conversation.conversationId);
-        if (!records) {
+        const rawRecords = await readEntries(harness, conversation.conversationId);
+        if (!rawRecords) {
           warnings.push(`Bot ${bot.id} 的会话 ${conversation.conversationId} 读不到，未导出`);
           log.warn(`导出：Bot ${bot.id} 的会话 ${conversation.conversationId} 在索引里但读不到，跳过`);
           continue;
         }
+        const sliced = sliceRecordsForTransfer(rawRecords, {
+          recentTopics: include.recentTopics,
+          recentDays: include.recentDays,
+          nowMs: at,
+        });
+        if (sliced.trimmedCount > 0) {
+          warnings.push(
+            `Bot ${bot.id} 的会话 ${conversation.conversationId} 已按「${sliced.reason}」裁剪，仅导出 ${sliced.records.length}/${rawRecords.length} 条记录`,
+          );
+        }
+        const records = sliced.records;
         const dropped: BotTransferDropped = { attachments: 0, head: 0, edits: 0 };
         const entries: BotTransferConversationFile['entries'] = [];
         /** 这条会话里被剔除的密钥键名（每层命中一个算一处）；警告里要能点名。 */

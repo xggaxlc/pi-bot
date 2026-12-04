@@ -18,9 +18,12 @@ export interface TopicsPanelData {
   hasMore?: boolean;
   /** 「加载更多」在途。 */
   loadingMore?: boolean;
+  /** 搜索关键词（空串 = 全部）。 */
+  query?: string;
   onOpen?: () => void;
   onReload: () => void;
   onLoadMore?: () => void;
+  onSearch?: (query: string) => void;
   onOpenTopic: (topic: Topic) => void;
 }
 

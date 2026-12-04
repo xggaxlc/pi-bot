@@ -534,8 +534,8 @@ export class Platform {
   async specEntry(conversationId: string, boardTaskId?: string, requestedConversationId?: string): Promise<ThreadEntry | null> { return await this.conversations.specEntry(conversationId, boardTaskId, requestedConversationId); }
   async cursorBefore(conversationId: string, entryId: string): Promise<Cursor | null> { return await this.conversations.cursorBefore(conversationId, entryId); }
   async historyPage(conversationId: string, options: { limit: number; cursor?: Cursor; around?: string }) { return await this.conversations.historyPage(conversationId, options); }
-  async topics(conversationId: string, maxRecords = TOPIC_MAX_RECORDS) { return await this.conversations.topics(conversationId, maxRecords); }
-  async topicsPage(conversationId: string, options: { limit?: number; cursor?: string; maxRecords?: number } = {}) { return await this.conversations.topicsPage(conversationId, options); }
+  async topics(conversationId: string, maxRecords?: number) { return await this.conversations.topics(conversationId, maxRecords); }
+  async topicsPage(conversationId: string, options: { limit?: number; cursor?: string; maxRecords?: number; q?: string } = {}) { return await this.conversations.topicsPage(conversationId, options); }
   async liveState(conversationId: string): Promise<LiveStateView> { return await this.conversations.liveState(conversationId); }
   unsubscribe(conversationId: string): void { this.conversations.unsubscribe(conversationId); }
   subscribe(conversationId: string, listener?: ThreadListener): () => void { return this.conversations.subscribe(conversationId, listener); }

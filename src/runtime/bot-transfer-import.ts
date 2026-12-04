@@ -402,6 +402,14 @@ export function parseTransferPackage(zip: Buffer): ParsedPackage {
   }
 
   const options = isRecord(bundleRaw.options) ? bundleRaw.options : {};
+  const recentTopics =
+    typeof options.recentTopics === 'number' && Number.isFinite(options.recentTopics) && options.recentTopics >= 1
+      ? Math.floor(options.recentTopics)
+      : undefined;
+  const recentDays =
+    typeof options.recentDays === 'number' && Number.isFinite(options.recentDays) && options.recentDays >= 1
+      ? Math.floor(options.recentDays)
+      : undefined;
   const bundle: BotTransferBundle = {
     schemaVersion: BOT_TRANSFER_SCHEMA_VERSION,
     piBotVersion: requireString(bundleRaw.piBotVersion, 'piBotVersion'),
@@ -410,6 +418,8 @@ export function parseTransferPackage(zip: Buffer): ParsedPackage {
       memory: options.memory !== false,
       skills: options.skills !== false,
       conversations: options.conversations !== false,
+      ...(recentTopics !== undefined ? { recentTopics } : {}),
+      ...(recentDays !== undefined ? { recentDays } : {}),
     },
     bots: bundleRaw.bots.map(parseBotMeta),
     ...(Array.isArray(bundleRaw.warnings)

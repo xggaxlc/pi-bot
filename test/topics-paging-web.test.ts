@@ -13,7 +13,10 @@ import test from 'node:test';
 
 import { importWeb, readWebSource } from './helpers/web.js';
 
-const { appendTopics } = await importWeb<typeof import('../web/src/app/appStore.js')>('app/appStore');
+const { appendTopics, setTopicsQuery } = await importWeb<typeof import('../web/src/app/appStore.js')>('app/appStore');
+const { resolveNextTopicId, cutTopicEntries } = await importWeb<
+  typeof import('../web/src/lib/topicBoundary.js')
+>('lib/topicBoundary');
 const bootstrapSource = readWebSource('app/useAppBootstrap.ts');
 
 // `appendTopics` 写的是真 store；这里注入一个最小 seam，让测试跑**真实实现**而不是复刻一份逻辑。
@@ -49,8 +52,8 @@ const topic = (index: number): Topic => ({
 test('the first page is requested with paged=1 and the 50-row page size', () => {
   assert.match(
     bootstrapSource,
-    /\/api\/threads\/\$\{encodeURIComponent\(cid\)\}\/topics\?paged=1&limit=\$\{TOPIC_PAGE_SIZE\}/,
-    '首屏必须走分页接口，且带上页大小 —— 不带 paged 就是旧的「一次拿全量」',
+    /\/api\/threads\/\$\{encodeURIComponent\(cid\)\}\/topics\?paged=1&limit=\$\{TOPIC_PAGE_SIZE\}\$\{qParam\}/,
+    '首屏必须走分页接口，且带上页大小与可选搜索词 —— 不带 paged 就是旧的「一次拿全量」',
   );
   assert.match(bootstrapSource, /export const TOPIC_PAGE_SIZE = 50;/, '首页 50 条');
 });
@@ -107,12 +110,64 @@ test('the section shows the server total and a load-more affordance, not the loa
   assert.match(topicsSectionSource, /onLoadMore\?\.\(\)/, '按钮真的接到加载更多');
 });
 
-test('the topic cache key includes the newest entry, so a write cannot serve a stale list', () => {
+test('topic queries sync incrementally via dm_topics and support search wiring', () => {
   // 服务端源码在 web/src 之外，`readWebSource` 只放行前端模块，所以这里直接读。
   const source = fs.readFileSync(path.join(import.meta.dirname, '..', 'src', 'runtime', 'thread-query.ts'), 'utf8');
-  assert.match(
-    source,
-    /const key = `\$\{conversationId\}\\u0000\$\{String\(newest\.items\[0\]\?\.id \?\? ''\)\}\\u0000\$\{maxRecords\}`;/,
-    '缓存键 = 会话 + 最新 entry id + 上限：entries 只追加，任何写入都会推走这个键',
+  assert.match(source, /syncDmTopics\(/, '使用基于 scanned_seq 水位的增量同步');
+  assert.match(source, /queryDmTopicsPage\(/, '分页与搜索走持久化派生表 SQL 查询');
+  assert.match(topicsSectionSource, /data-testid="topics-search-input"/, '历史话题面板提供搜索框');
+  setTopicsQuery('测试');
+  assert.equal(store.get().threads.topicsQuery, '测试');
+  setTopicsQuery('');
+});
+
+test('resolveNextTopicId picks the chronologically newer topic even when topics are sorted newest-first', () => {
+  // PR #612 将前端数组反转为新→旧（[#3, #2, #1]），旧实现 `topics[idx + 1]` 会错拿到更老的 #1。
+  const newestFirst: Topic[] = [
+    { id: 'e30', index: 3, startedAt: null, entryCount: 4, preview: 't3', isCurrent: true },
+    { id: 'e20', index: 2, startedAt: null, entryCount: 3, preview: 't2', isCurrent: false },
+    { id: 'e10', index: 1, startedAt: null, entryCount: 2, preview: 't1', isCurrent: false },
+  ];
+  assert.equal(resolveNextTopicId(newestFirst[1]!, newestFirst), 'e30', '回退逻辑按 index+1 找更新话题');
+  assert.equal(resolveNextTopicId(newestFirst[0]!, newestFirst), null, '当前话题没有下一段');
+
+  const withServerNext: Topic & { nextTopicId?: string | null } = {
+    ...newestFirst[2]!,
+    nextTopicId: 'e20',
+  };
+  assert.equal(resolveNextTopicId(withServerNext, [withServerNext]), 'e20', '即使未加载全表也优先使用服务端 nextTopicId');
+
+  const controllerSource = readWebSource('features/chat/area/useChatAreaController.ts');
+  assert.match(controllerSource, /resolveNextTopicId\(openTopic,\s*topicsPanel\?\.topics\)/);
+});
+
+test('cutTopicEntries stops at nextTopicId or a subsequent pi.reset after content, keeping leading empty resets merged', () => {
+  const mixed = [
+    { id: '10', kind: 'pi.reset' },
+    { id: '11', kind: 'pi.reset' },
+    { id: '12', kind: 'app.chat' },
+    { id: '13', kind: 'pi.assistant' },
+    { id: '20', kind: 'pi.reset' },
+    { id: '21', kind: 'app.chat' },
+  ];
+  const cutById = cutTopicEntries(mixed, '20', false);
+  assert.equal(cutById.stopped, true);
+  assert.deepEqual(
+    cutById.entries.map((e) => e.id),
+    ['10', '11', '12', '13'],
+    '段首连续空 reset 保留，遇到 nextTopicId 截断',
   );
+
+  // 即使没有 nextTopicId，内容之后再次遇到 pi.reset 也应防串台截断；但第二页全是后续内容时已 seenContent=true。
+  const cutFallback = cutTopicEntries(mixed, null, false);
+  assert.equal(cutFallback.stopped, true);
+  assert.deepEqual(
+    cutFallback.entries.map((e) => e.id),
+    ['10', '11', '12', '13'],
+  );
+
+  const page2 = [{ id: '14', kind: 'pi.assistant' }, { id: '20', kind: 'pi.reset' }];
+  const cutPage2 = cutTopicEntries(page2, null, true);
+  assert.equal(cutPage2.stopped, true);
+  assert.deepEqual(cutPage2.entries.map((e) => e.id), ['14']);
 });

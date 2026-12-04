@@ -324,3 +324,41 @@ test('选包预判（导出侧复用）：非 zip 与超大包都能给出可照
   // 正好等于契约上限：前端不拦（真正的判定在后端）。
   assert.equal(logic.zipRejectView({ name: 'exact.zip', size: BOT_TRANSFER_LIMITS.zipMaxBytes }), null);
 });
+
+test('会话历史范围预设：默认全部，选择裁剪范围后随 exportRequestBody 发送、关闭会话时不带范围参数', async () => {
+  assert.equal(logic.conversationRangeOf(logic.DEFAULT_INCLUDE), 'all');
+
+  const withTopics10 = logic.applyConversationRange(logic.DEFAULT_INCLUDE, 'topics_10');
+  assert.equal(logic.conversationRangeOf(withTopics10), 'topics_10');
+  assert.deepEqual(logic.exportRequestBody(['pi-bot'], withTopics10), {
+    ids: ['pi-bot'],
+    include: { memory: true, skills: true, conversations: true, recentTopics: 10 },
+  });
+
+  const withDays7 = logic.applyConversationRange(logic.DEFAULT_INCLUDE, 'days_7');
+  assert.equal(logic.conversationRangeOf(withDays7), 'days_7');
+  assert.deepEqual(logic.exportRequestBody(['pi-bot'], withDays7), {
+    ids: ['pi-bot'],
+    include: { memory: true, skills: true, conversations: true, recentDays: 7 },
+  });
+
+  // 取消勾选「会话」后，body 不再带 recentTopics / recentDays
+  assert.deepEqual(logic.exportRequestBody(['pi-bot'], { ...withTopics10, conversations: false }), {
+    ids: ['pi-bot'],
+    include: { memory: true, skills: true, conversations: false },
+  });
+
+  const html = await renderUi(
+    h(ExportPanelView, {
+      bots: BOTS,
+      state: { ...logic.initialExportState(), selectedIds: ['pi-bot'] },
+      onToggleBot: () => {},
+      onToggleAll: () => {},
+      onInvert: () => {},
+      onToggleInclude: () => {},
+      onChangeConversationRange: () => {},
+      onExport: () => {},
+    }),
+  );
+  assert.match(html, /data-testid="transfer-conversation-range"/, '勾选会话时展示范围下拉框');
+});

@@ -54,6 +54,8 @@ export function flushRowOf(row: Record<string, unknown>): BatchFlushRow {
     ownerBotId: String(row.owner_bot_id ?? ''),
     executorBotId: String(row.executor_bot_id ?? ''),
     title: String(row.title ?? ''),
+    ...(typeof row.spec === 'string' && row.spec !== '' ? { spec: row.spec } : {}),
+    ...(typeof row.created_at === 'number' ? { createdAt: row.created_at } : {}),
     result: String(row.result ?? ''),
     error: String(row.error ?? ''),
     ...(typeof row.turns === 'number' ? { turns: row.turns } : {}),
@@ -71,7 +73,7 @@ export function loadWorkRowsForReceipt(db: DatabaseSync, workIds: readonly strin
     const rawRows = db
       .prepare(
         `SELECT id, kind, status, failure_reason, completed_at, origin_conversation_id,
-                owner_bot_id, executor_bot_id, title, result, error, turns, resume_round
+                owner_bot_id, executor_bot_id, title, spec, created_at, result, error, turns, resume_round
            FROM work_items
           WHERE id IN (${marks})
           ORDER BY completed_at ASC, id ASC`,

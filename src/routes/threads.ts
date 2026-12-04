@@ -424,10 +424,12 @@ export function registerThreads(app: Hono, platform: Platform): void {
       if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) {
         return c.json({ error: `limit 必须是正整数（上限 ${TOPIC_LIST_MAX}）`, code: 'invalid_limit' }, 400);
       }
+      const q = c.req.query('q')?.trim() || undefined;
       const result = await platform.topicsPage(conversationId, {
         limit,
         cursor: c.req.query('cursor') || undefined,
         maxRecords: maxRecordsValue,
+        q,
       });
       // `ok === false` rather than `!result.ok`: `strict: false` does not narrow the negated form.
       if (result.ok === false) {

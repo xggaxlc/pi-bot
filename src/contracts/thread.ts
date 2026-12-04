@@ -461,6 +461,8 @@ export interface Topic {
   /** 段内第一条非空文本（优先用户消息）的摘要。 */
   preview: string;
   isCurrent: boolean;
+  /** 按时间序紧邻的下一段（更新话题）段首 entry id；当前话题为 null。 */
+  nextTopicId?: string | null;
 }
 
 export interface TopicsPayload {

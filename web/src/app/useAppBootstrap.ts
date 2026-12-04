@@ -21,6 +21,7 @@ import {
   setTopicsLoading,
   setTopicsLoadingMore,
   setTopicsPage,
+  setTopicsQuery,
   setTopicsTruncated,
   writeApprovals,
   writeSchedules,
@@ -131,7 +132,7 @@ export function useAppBootstrap(conversationId: string | null) {
    * 以前这里拉全量：一个 1.6 万条的会话要扫完才能切出十几个话题。现在服务端按新→旧分好页，首屏只取
    * `TOPIC_PAGE_SIZE` 条，剩下的由「加载更多」按游标接着取（`loadMoreTopics`）。
    */
-  const loadTopics = useCallback(async () => {
+  const loadTopics = useCallback(async (queryOverride?: string) => {
     const cid = conversationId;
     const seq = ++topicsReqSeqRef.current;
     if (!cid) {
@@ -145,12 +146,14 @@ export function useAppBootstrap(conversationId: string | null) {
       setTopicsLoading(false);
       return;
     }
+    const q = (queryOverride ?? store.get().threads.topicsQuery).trim();
     topicsLoadingCidRef.current = cid;
     setTopicsLoading(true);
     setTopicsError('');
     try {
+      const qParam = q ? `&q=${encodeURIComponent(q)}` : '';
       const data = await api<TopicsPage>(
-        `/api/threads/${encodeURIComponent(cid)}/topics?paged=1&limit=${TOPIC_PAGE_SIZE}`,
+        `/api/threads/${encodeURIComponent(cid)}/topics?paged=1&limit=${TOPIC_PAGE_SIZE}${qParam}`,
       );
       if (seq !== topicsReqSeqRef.current || store.get().threads.conversationId !== cid) return;
       setTopics(data.topics ?? []);
@@ -185,11 +188,13 @@ export function useAppBootstrap(conversationId: string | null) {
     const cursor = current.topicsCursor;
     if (!cursor || current.topicsLoadingMore) return;
     const seq = topicsReqSeqRef.current;
+    const q = current.topicsQuery.trim();
+    const qParam = q ? `&q=${encodeURIComponent(q)}` : '';
     setTopicsLoadingMore(true);
     setTopicsError('');
     try {
       const data = await api<TopicsPage>(
-        `/api/threads/${encodeURIComponent(cid)}/topics?paged=1&limit=${TOPIC_PAGE_SIZE}&cursor=${encodeURIComponent(cursor)}`,
+        `/api/threads/${encodeURIComponent(cid)}/topics?paged=1&limit=${TOPIC_PAGE_SIZE}&cursor=${encodeURIComponent(cursor)}${qParam}`,
       );
       if (seq !== topicsReqSeqRef.current || store.get().threads.conversationId !== cid) return;
       appendTopics(data.topics ?? []);
@@ -202,6 +207,14 @@ export function useAppBootstrap(conversationId: string | null) {
       if (seq === topicsReqSeqRef.current) setTopicsLoadingMore(false);
     }
   }, [conversationId]);
+
+  const searchTopics = useCallback(
+    (nextQuery: string) => {
+      setTopicsQuery(nextQuery);
+      void loadTopics(nextQuery);
+    },
+    [loadTopics],
+  );
 
   const ensureTopicsLoaded = useCallback(() => {
     if (!conversationId) return;
@@ -226,6 +239,7 @@ export function useAppBootstrap(conversationId: string | null) {
     setTopicsTruncated(false);
     setTopicsPage({ cursor: null, total: 0 });
     setTopicsLoadingMore(false);
+    setTopicsQuery('');
     setTopicsError('');
     setTopicsLoading(false);
   }, [conversationId]);
@@ -236,6 +250,7 @@ export function useAppBootstrap(conversationId: string | null) {
     loadTasksAndApprovals,
     loadTopics,
     loadMoreTopics,
+    searchTopics,
     ensureTopicsLoaded,
     refreshTopicsIfLoaded,
     topicsLoaded,

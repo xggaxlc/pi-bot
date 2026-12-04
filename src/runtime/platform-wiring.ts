@@ -165,7 +165,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     pendingFollowUpsOf: (conversationId) =>
       host.db.listFollowUps({ conversationId, status: 'pending', limit: 50 }).map(toFollowUpView),
   });
-  const threadQuery = new ThreadQuery({ harness: host.harness, live });
+  const threadQuery = new ThreadQuery({ harness: host.harness, live, db: host.db.db });
 
   let collab!: CollabService;
   let activityFeed!: ActivityFeed;

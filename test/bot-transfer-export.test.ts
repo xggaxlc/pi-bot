@@ -672,3 +672,58 @@ test('累计体量超过导入上限：整只 Bot 跳过并写 warning（M1）',
     `没有写清这只 Bot 为什么没进包：${warnings.join(' / ')}`,
   );
 });
+
+test('sliceRecordsForTransfer supports recentTopics, recentDays, and preserves D272 compaction.head', async () => {
+  const { sliceRecordsForTransfer, buildTransferBundle } = await import('../src/runtime/bot-transfer-export.js');
+  const { parseTransferPackage } = await import('../src/runtime/bot-transfer-import.js');
+  const { createZip } = await import('../src/util/zip.js');
+
+  const dayMs = 86_400_000;
+  const nowMs = Date.UTC(2026, 11, 4, 0, 0, 0);
+  const mk = (id: number, kind: string, extra: Record<string, unknown> = {}) =>
+    ({ id, kind, ...extra }) as never;
+
+  const records = [
+    mk(1, 'app.chat', { data: { text: 't1-old', at: nowMs - 20 * dayMs } }),
+    mk(2, 'pi.assistant'),
+    mk(3, 'pi.reset'),
+    mk(4, 'app.chat', { data: { text: 't2-mid', at: nowMs - 10 * dayMs } }),
+    mk(5, 'pi.reset'),
+    mk(6, 'pi.reset'), // 连续空 reset 与第 3 话题合并
+    mk(7, 'app.chat', { data: { text: 't3-recent', at: nowMs - 2 * dayMs } }),
+    mk(8, 'pi.assistant'),
+  ];
+
+  // 最近 1 个话题：保留合并后的第 3 话题（从 id=5 的最早 reset 起）
+  const byTopics = sliceRecordsForTransfer(records, { recentTopics: 1, nowMs });
+  assert.deepEqual(byTopics.records.map((r) => r.id), [5, 6, 7, 8]);
+  assert.equal(byTopics.trimmedCount, 4);
+
+  // 最近 5 天：命中 id=7（2 天前），向前带出紧邻的连续 pi.reset（5, 6）
+  const byDays = sliceRecordsForTransfer(records, { recentDays: 5, nowMs });
+  assert.deepEqual(byDays.records.map((r) => r.id), [5, 6, 7, 8]);
+
+  // D272 compaction.head 保护：若最近 1 个话题里有一条 compaction 的 head 指向更早 entry（id=2），切点回退到 id=2
+  const withCompaction = [
+    mk(1, 'app.chat', { data: { text: 'old-1', at: nowMs - 20 * dayMs } }),
+    mk(2, 'app.chat', { data: { text: 'kept-head', at: nowMs - 15 * dayMs } }),
+    mk(3, 'pi.reset'),
+    mk(4, 'app.chat', { data: { text: 'new-1', at: nowMs - 1 * dayMs } }),
+    mk(5, 'pi.compaction', { head: 2 }),
+  ];
+  const safeSlice = sliceRecordsForTransfer(withCompaction, { recentTopics: 1, nowMs });
+  assert.deepEqual(safeSlice.records.map((r) => r.id), [2, 3, 4, 5], '不能切断 compaction.head 依赖');
+
+  // 端到端 buildTransferBundle + parseBundleZip 校验裁剪后的包合法且保留 options
+  const exported = await buildTransferBundle({
+    bots: [bot],
+    db: platform.db.db,
+    harness: platform.harnessInstance,
+    include: { memory: false, skills: false, conversations: true, recentTopics: 1 },
+    now: () => nowMs,
+  });
+  assert.equal(exported.bundle.options.recentTopics, 1);
+  const zip = await createZip(exported.files);
+  const parsed = parseTransferPackage(Buffer.from(zip));
+  assert.equal(parsed.bundle.options.recentTopics, 1);
+});

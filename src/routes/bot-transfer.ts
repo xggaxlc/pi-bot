@@ -98,11 +98,31 @@ async function readUploadForm(c: Context, maxBytes = BOT_TRANSFER_LIMITS.zipMaxB
   return await new Response(new Uint8Array(buffer), { headers }).formData();
 }
 
-/** `include` 的三个开关：只认布尔值，缺省 / 其它值都按 `true`（UI 的默认也是全开）。 */
-function parseInclude(raw: unknown): { memory: boolean; skills: boolean; conversations: boolean } {
+/** `include` 的开关与可选裁剪范围：只认布尔值与正整数范围，缺省时保持经典三件套形状。 */
+function parseInclude(raw: unknown): {
+  memory: boolean;
+  skills: boolean;
+  conversations: boolean;
+  recentTopics?: number;
+  recentDays?: number;
+} {
   const value = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   const flag = (key: string): boolean => value[key] !== false;
-  return { memory: flag('memory'), skills: flag('skills'), conversations: flag('conversations') };
+  const conversations = flag('conversations');
+  const positiveInt = (v: unknown, max: number): number | undefined => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) return undefined;
+    const n = Math.floor(v);
+    return n >= 1 ? Math.min(n, max) : undefined;
+  };
+  const recentTopics = conversations ? positiveInt(value.recentTopics, 1000) : undefined;
+  const recentDays = conversations ? positiveInt(value.recentDays, 3650) : undefined;
+  return {
+    memory: flag('memory'),
+    skills: flag('skills'),
+    conversations,
+    ...(recentTopics !== undefined ? { recentTopics } : {}),
+    ...(recentDays !== undefined ? { recentDays } : {}),
+  };
 }
 
 export function registerBotTransfer(app: Hono, platform: Platform): void {

@@ -15,6 +15,9 @@ import type {
 /** 导出三件套（`bundle.json.options`），默认全开（规格 §5）。 */
 export type TransferInclude = BotTransferInclude;
 
+/** 导出会话时的历史范围预设。 */
+export type ConversationRangePreset = 'all' | 'topics_10' | 'topics_30' | 'days_7' | 'days_30';
+
 /** 预览里每只 Bot 的计数（规格 §3.2）。 */
 export type TransferCounts = BotTransferPreviewBot['counts'];
 

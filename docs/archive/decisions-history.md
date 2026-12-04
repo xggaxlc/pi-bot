@@ -5428,3 +5428,20 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不动 `guardedFetch` 的默认口径、不加全局开关、不另写一条原生 `fetch` 路径（会丢 DNS pinning）；不放宽重定向（仍 `maxHops: 0`）。
 - **验证**：`test/provider-refresh.test.ts` 把「loopback 端点在不设 `PI_BOT_ALLOW_PRIVATE_FETCH` 时也能刷新」锁成回归（在 `origin/master` 上报错正是用户看到的那句）；并补「重定向只发 1 次请求」「>4 MB 中止且原文件不动」「同进程内 `guardedFetch()` 默认调用仍拒绝私网且没发出请求」；非 JSON / 空目录 / 401 等失败路径语义不变。
 - **回滚**：revert 对应提交即可，无 schema 变更；回滚后内网端点重新无法刷新。
+
+### D274. 单 DM「同事模型」四项演进：修复话题查看器边界、持久化增量 `dm_topics` 索引与搜索、跨 `reset` 回执语境衔接、迁移范围可选裁剪
+
+- **日期**：2026-12-04
+- **状态**：已落地
+- **背景**：确立「一个 Bot 像一个同事」的产品心智，坚持 D1「1 Bot = 1 长期主 DM + `pi.reset` 分话题」，不拆成多 Session；同时针对长期单 DM 的四个具体痛点一次性收口：
+  1. PR #612 将前端话题列表改为新→旧后，`useChatAreaController.ts` 仍用 `topics[openTopicIndex + 1]` 算 `nextTopicId`，导致点开历史话题时错取更老一段 id，查看器 `around` 正序扫不到边界而把更新话题的内容串进来；
+  2. `ThreadQuery.topicsSnapshot` 绑定 `newestEntryId` 整表失效，同事 Bot 每次对话/定时推送都会重扫全会话且受 `50000` 条截断上限约束，也无法按关键词检索历史话题；
+  3. 上一话题派出的工单/分身在主对话 `pi.reset` 之后才投递回执时，主对话模型上下文已没有派单前情；
+  4. 长寿命同事 Bot 跨实例迁移时，只支持导出全量 DM 历史。
+- **决定**：
+  1. **修复查看器边界（`nextTopicId` + `cutTopicEntries`）**：服务端 `Topic` 可选带出 `nextTopicId`（紧邻更新一段首 entry id，当前话题为 `null`）；前端 `web/src/lib/topicBoundary.ts` 优先读 `openTopic.nextTopicId`、回退按 `index + 1` 查找（与排序无关），并在 `cutTopicEntries` 中补充「非 `pi.reset` 内容之后再次遇到 `pi.reset` 即截断」的防御性边界。
+  2. **持久化增量 `dm_topics` + 搜索（Schema v11）**：`bot.db` 新增 `dm_topics` 与 `dm_topic_state`（[`src/runtime/dm-topics-index.ts`](../../src/runtime/dm-topics-index.ts)），`ThreadQuery.syncDmTopics` 每次只读最新 1 条校验 `scanned_seq`，有增量时正序续扫并折叠尾段（完全复用 D27 规则）；常规读解除 5 万条截断，`GET /api/threads/:cid/topics?paged=1&q=` 支持按 `preview` / `search_text` / `#序号` SQL 分页检索；前端 `TopicsSection` 增设 200ms 防抖搜索框；显式传 `maxRecords` 的边界扫描路径与 `TOPIC_MAX_RECORDS = 50000` 保留；删 Bot 清理（`RetentionService.purgeBotConversations`）同步删除两张表对应记录。
+  3. **跨 `reset` 回执背景提示**：`WorkReceipts.submit`（[`src/runtime/work-receipts.ts`](../../src/runtime/work-receipts.ts)）经 `detectCrossResetWorkIds` 判断哪些 `workId` 是在最近一次 `pi.reset` 之前派发的，通过 `formatCrossResetContext`（[`src/runtime/delivery-batch-flush.ts`](../../src/runtime/delivery-batch-flush.ts)）将经过 `neutralizeIdentityPrefixes` 清洗且截断至 200 字的原始 `spec` 摘要仅拼入模型提示 `content`（不改动 UI 展示的 `entry.data.text` 与 `prompts/events/work-receipt.md` 模板）。
+  4. **迁移包可选裁剪（`recentTopics` / `recentDays`）**：`BotTransferInclude` 增可选 `recentTopics` / `recentDays`（`schemaVersion` 仍为 1）；`sliceRecordsForTransfer`（[`src/runtime/bot-transfer-export.ts`](../../src/runtime/bot-transfer-export.ts)）按 D27 边界或 `data.at` 裁剪，并在存在 `pi.compaction.head` 指向切点之前时自动将切点回退至 `head`，确保 D272 重映射不断链；默认 `include` 与前端不选范围时保持三件套 `{ memory, skills, conversations }` 原样不变。
+- **验证**：`npm run check`、`node scripts/check-docs-links.mjs`、`node scripts/decisions-index.mjs --check` 全过；覆盖 `test/dm-topics-index.test.ts`、`test/cross-reset-receipt.test.ts`、`test/topics-paging-web.test.ts`、`test/bot-transfer-export.test.ts`、`test/web-transfer-export.test.ts`、`test/db-schema-version.test.ts`。
+- **回滚**：`dm_topics` 与 `dm_topic_state` 为纯增量派生表，revert 代码后旧版本不读它们（不 `DROP TABLE`）；迁移包不传 `recentTopics` / `recentDays` 与旧格式完全一致。
