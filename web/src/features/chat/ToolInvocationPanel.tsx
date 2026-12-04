@@ -39,7 +39,15 @@ export function ToolStepIcon({ toolName }: { toolName?: string }) {
   }
 }
 
-export function StatusTag({ failed, status }: { failed?: boolean; status?: ProcessGroupItem['status'] }) {
+export function StatusTag({
+  failed,
+  status,
+  subtle = false,
+}: {
+  failed?: boolean;
+  status?: ProcessGroupItem['status'];
+  subtle?: boolean;
+}) {
   if (status === 'running') {
     return (
       <span className="inline-flex items-center text-[10px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0 animate-pulse">
@@ -62,7 +70,13 @@ export function StatusTag({ failed, status }: { failed?: boolean; status?: Proce
     );
   }
   return (
-    <span className="inline-flex items-center text-[10px] text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0">
+    <span
+      className={
+        subtle
+          ? 'inline-flex items-center text-[10px] text-[var(--text-muted)] bg-[color-mix(in_srgb,var(--bg-surface-2)_85%,transparent)] border border-[var(--border-subtle)] px-1.5 py-0.5 rounded-[var(--radius-xs)] font-normal leading-none flex-shrink-0'
+          : 'inline-flex items-center text-[10px] text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0'
+      }
+    >
       完成
     </span>
   );

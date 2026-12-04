@@ -704,9 +704,9 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
       return <ToolStepIcon toolName={singleItem.toolName} />;
     }
     if (group.toolCount > 0) {
-      return <Wrench className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
+      return <Wrench className="w-3.5 h-3.5 text-[var(--text-muted)] opacity-80 flex-shrink-0" />;
     }
-    return <Sparkles className="w-3.5 h-3.5 text-amber-500/90 flex-shrink-0" />;
+    return <Sparkles className="w-3.5 h-3.5 text-amber-500/75 flex-shrink-0" />;
   };
 
   const toolPreview =
@@ -748,23 +748,29 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
           </>
         ) : (
           <>
-            <span className="font-medium text-[var(--text-secondary)] shrink-0">
+            <span
+              className={
+                singleItem.failed
+                  ? 'font-medium text-[var(--text-secondary)] shrink-0'
+                  : 'font-normal text-[var(--text-muted)] group-hover/step:text-[var(--text-secondary)] transition-colors shrink-0'
+              }
+            >
               {getToolLabel(singleItem.toolName, singleLabelArgs)}
               {singleItem.nestedTools && singleItem.nestedTools.length > 0 && (
-                <span className="font-normal text-[var(--text-muted)]">
+                <span className="opacity-80">
                   {' '}
                   · {singleItem.nestedTools.length} 步
                 </span>
               )}
             </span>
-            <StatusTag failed={singleItem.failed} status={singleItem.status} />
+            <StatusTag failed={singleItem.failed} status={singleItem.status} subtle />
             {singleInputSummary && (
-              <span className="font-mono text-[11px] text-[var(--text-muted)] truncate min-w-0">
+              <span className="font-mono text-[10.5px] text-[color-mix(in_srgb,var(--text-muted)_80%,transparent)] truncate min-w-0">
                 {singleInputSummary}
               </span>
             )}
             {groupDuration && (
-              <span className="text-[11px] font-normal text-[var(--text-muted)] tabular-nums flex-shrink-0">
+              <span className="text-[10.5px] font-normal text-[color-mix(in_srgb,var(--text-muted)_80%,transparent)] tabular-nums flex-shrink-0">
                 {groupDuration}
               </span>
             )}
@@ -772,25 +778,37 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
         )
       ) : isSingleThinking ? (
         <>
-          <span className="font-medium text-[var(--text-secondary)] truncate">
+          <span
+            className={
+              singleItem.status === 'running'
+                ? 'font-medium text-[var(--text-secondary)] truncate'
+                : 'font-normal text-[var(--text-muted)] group-hover/step:text-[var(--text-secondary)] transition-colors truncate'
+            }
+          >
             {singleItem.status === 'running' ? '正在深度思考…' : '已完成深度思考'}
           </span>
           {groupDuration && (
-            <span className="text-[11px] font-normal text-[var(--text-muted)] tabular-nums flex-shrink-0">
+            <span className="text-[10.5px] font-normal text-[color-mix(in_srgb,var(--text-muted)_80%,transparent)] tabular-nums flex-shrink-0">
               · {groupDuration}
             </span>
           )}
         </>
       ) : (
         <>
-          <span className="font-medium text-[var(--text-secondary)] truncate">
+          <span
+            className={
+              stats.hasActive || group.failedCount > 0
+                ? 'font-medium text-[var(--text-secondary)] truncate'
+                : 'font-normal text-[var(--text-muted)] group-hover/step:text-[var(--text-secondary)] transition-colors truncate'
+            }
+          >
             {summary?.text}
             {toolPreview && (
-              <span className="font-normal text-[var(--text-muted)]">{toolPreview}</span>
+              <span className="font-normal opacity-80">{toolPreview}</span>
             )}
           </span>
           {groupDuration && (
-            <span className="text-[11px] font-normal text-[var(--text-muted)] tabular-nums flex-shrink-0">
+            <span className="text-[10.5px] font-normal text-[color-mix(in_srgb,var(--text-muted)_80%,transparent)] tabular-nums flex-shrink-0">
               · {groupDuration}
             </span>
           )}
@@ -824,18 +842,18 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
       className={turnHeader || flush ? 'min-w-0 select-none' : 'pl-11 pr-2 my-0.5 min-w-0 select-none'}
       data-process-group=""
     >
-      <div className="inline-flex items-center gap-1 max-w-full">
+      <div className="group/step-row inline-flex items-center gap-1 max-w-full">
         {singleHasExpandableBody ? (
           <button
             type="button"
             onClick={() => setOpen((prev) => !prev)}
-            className={`inline-flex items-center gap-1.5 max-w-full min-w-0 py-1 px-2.5 ${flush ? '' : '-ml-2'} rounded-[var(--radius-sm)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left`}
+            className={`group/step inline-flex items-center gap-1.5 max-w-full min-w-0 py-0.5 px-2 ${flush ? '' : '-ml-2'} rounded-[var(--radius-sm)] text-[11.5px] text-[var(--text-muted)] bg-[color-mix(in_srgb,var(--bg-surface-2)_52%,transparent)] hover:text-[var(--text-secondary)] hover:bg-[color-mix(in_srgb,var(--bg-surface-2)_90%,transparent)] transition-colors cursor-pointer text-left`}
           >
             {headerInner}
           </button>
         ) : (
           <div
-            className={`inline-flex items-center gap-1.5 max-w-full min-w-0 py-1 px-2.5 ${flush ? '' : '-ml-2'} rounded-[var(--radius-sm)] text-xs text-[var(--text-secondary)] text-left`}
+            className={`inline-flex items-center gap-1.5 max-w-full min-w-0 py-0.5 px-2 ${flush ? '' : '-ml-2'} rounded-[var(--radius-sm)] text-[11.5px] text-[var(--text-muted)] bg-[color-mix(in_srgb,var(--bg-surface-2)_52%,transparent)] text-left`}
           >
             {headerInner}
           </div>
@@ -846,7 +864,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
             onClick={() => setZoomIndex(0)}
             title="放大查看"
             aria-label="放大查看"
-            className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer flex-shrink-0"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)] text-[var(--text-muted)] opacity-50 group-hover/step-row:opacity-90 hover:!opacity-100 hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-[color,background-color,opacity] cursor-pointer flex-shrink-0"
           >
             <Maximize2 className="w-3 h-3" />
           </button>

@@ -82,7 +82,7 @@ export const LiveBubble = React.memo(function LiveBubble({
 
   return (
     <div
-      className="space-y-1.5 sm:space-y-2"
+      className="space-y-2"
       data-live-bubble=""
       data-turn-continuation={hideHeader ? 'true' : undefined}
     >

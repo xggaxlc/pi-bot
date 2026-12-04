@@ -165,7 +165,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
     <div
       data-chat-entry={entry.id}
       data-turn-continuation={hideHeader ? 'true' : undefined}
-      className={`group msg-row-hover relative -mx-2 flex items-start min-w-0 rounded-md px-2 transition-[box-shadow,background-color] duration-200 data-[located=true]:ring-2 data-[located=true]:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)] ${hideHeader ? 'py-0.5 pl-[3.25rem]' : 'py-1 gap-3'}`}
+      className={`group msg-row-hover relative flex items-start min-w-0 rounded-md transition-[box-shadow,background-color] duration-200 data-[located=true]:ring-2 data-[located=true]:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)] ${hideHeader ? 'ml-9 -mr-2 px-2 py-0.5' : '-mx-2 px-2 py-1 gap-3'}`}
     >
       {!hideHeader && (
         <div className="mt-0.5 select-none shrink-0">
