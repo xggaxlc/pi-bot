@@ -5415,3 +5415,16 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不做跨版本转换；不为老包猜 `head`；不引入「导入后自动补一次压缩」的兜底（`reset` 语义仍会丢，而且只是把问题往后推）。
 - **验证**：`test/bot-transfer-import.test.ts` 新增 5 条（`head` / `edits` 重映射到新 id、引用不在包内逐条丢弃并告警、老包回归、`edits.replace` 密钥剔除、老包损失计数进 warnings）；在基线 `6c236c67` 的 worktree 上 import 用例前三条为红，改后全绿；全量 3107 条（3102 通过 / 4 条 root 与负载相关 / 1 skip）；`typecheck`、`check:rg`、`check:web`、`lint`、`check:deploy-facts`、`decisions-index --check`、docs 链接全过。
 - **回滚**：revert 对应提交；用新格式导出的包在旧代码上仍能导入（旧代码忽略 `ref` / `head` / `edits`，退化回 D270 的行为）；无 schema 变更与数据迁移。
+
+### D273. 「刷新模型」按单次调用放行私网：用户配置的目录端点可访问内网
+
+- **日期**：2026-12-04
+- **状态**：已落地
+- **背景**：厂商卡「刷新模型」复用 `guardedFetch` 抓远端目录，而它按 D150 的设计拒绝一切私网 / `.local` / 回环地址。结果 Ollama / vLLM / OneAPI / `*.local` 内网网关这类局域网端点**永远刷新不出来**，路由还把具体原因吞成一句「请检查连接后重试」；同一张卡上的「测试」走 `provider-probe`（不经该守卫），显示 HTTP 200，于是看起来像网络问题。实测 `magpie` 因此看不到上游新增的 minimax 模型。
+- **决定**：
+  1. **威胁模型不同**：`web_fetch` 的目标可能由模型或网页内容诱导（提示注入 → 读本机 API / 云元数据），必须挡；`refreshProviderCatalog` 的目标来自管理员自己保存的厂商配置，SSRF 前提不成立。所以**只对这一次刷新**放行私网，守卫本身不改。
+  2. **用 `guardedFetch` 的逐次参数放行，而不是绕过它**：`GuardedFetchOptions.allowPrivate` 本来就是单次调用开关，`guardedFetch(target.url, { headers, maxHops: 0, allowPrivate: true })` 一处改动即可——比另写一条原生 `fetch` 路径好：`createGuardedLookup` 的 DNS pinning（防 rebinding）保留，4 MB 上限与 30 秒超时也保留，失败文案回归仓库统一的那句。
+  3. **`guardedFetch` 与 `PI_BOT_ALLOW_PRIVATE_FETCH` 口径不变**：`web_fetch`、扩展网络访问、`direct-models` 的订阅目录**仍受原守卫约束**；不为了刷新长期打开全局开关（那会一并关掉 `web_fetch` 的内网防护）。
+- **不做**：不动 `guardedFetch` 的默认口径、不加全局开关、不另写一条原生 `fetch` 路径（会丢 DNS pinning）；不放宽重定向（仍 `maxHops: 0`）。
+- **验证**：`test/provider-refresh.test.ts` 把「loopback 端点在不设 `PI_BOT_ALLOW_PRIVATE_FETCH` 时也能刷新」锁成回归（在 `origin/master` 上报错正是用户看到的那句）；并补「重定向只发 1 次请求」「>4 MB 中止且原文件不动」「同进程内 `guardedFetch()` 默认调用仍拒绝私网且没发出请求」；非 JSON / 空目录 / 401 等失败路径语义不变。
+- **回滚**：revert 对应提交即可，无 schema 变更；回滚后内网端点重新无法刷新。

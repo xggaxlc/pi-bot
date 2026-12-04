@@ -13,6 +13,7 @@
 ### 更新内容
 
 - **长会话迁移后不再一发消息就超限**：Bot 批量导出 / 导入（v0.40.13）在导入时丢弃了会话压缩的「保留起点」，压缩摘要退化成普通消息、被压掉的历史重新进入模型上下文——一份万条级、带几十次压缩的长对话导入后每次发消息都 `context_length_exceeded`。现在 `head` / `edits` 随包带出并按目标实例的新 entry id 重映射，只有引用的 entry 不在包里时才丢并在预览 / 结果里计数；`reset` 的重置语义同样恢复。
+- **「刷新模型」不再拒绝局域网端点**：Ollama / vLLM / OneAPI / 自建网关这类内网地址，以前在刷新模型目录时会被 `web_fetch` 的出站防护当成「内网地址」直接拦掉，页面上只显示一句通用的「请检查连接后重试」（同一张卡上的「测试」却显示 HTTP 200 连通）。现在刷新按「你自己配置的端点」对待，直连发现模型；防护里真正有用的部分保留：不跟随重定向、30 秒超时、响应体上限 4 MB、失败不回显上游正文。
 
 ### 升级须知
 
@@ -22,6 +23,7 @@
 
 - 包内每条 entry 增 `ref`（源 entry id，只作包内引用键）/ `head` / `edits`；导入顺序 `tx.appendEntry` 并用返回值建 `ref → 新 EntryId` 映射，`head: 'self'` 原样保留。老包（无这三个字段）照常导入。`edits.replace.messages` 与 `model` 同口径剔密钥；形状不合法的 message（缺 `role`）会被丢掉并计数，不再落库后让 `context()` 抛错。
 - 决策记录 D272（修正 D270 决定 1）；回归在 `test/bot-transfer-import.test.ts`（基线 `6c236c67` 上前三条为红）。
+- `src/domain/provider-refresh.ts`：目录发现改为 `guardedFetch(target.url, { headers, maxHops: 0, allowPrivate: true })` —— 私网判定按**单次调用**放行（不设 `PI_BOT_ALLOW_PRIVATE_FETCH` 也能刷内网网关），DNS pinning、禁止重定向、30 秒超时、4 MB 上限全部照旧；`web_fetch`、扩展网络访问与订阅目录仍受原守卫约束。决策记录 D273，`docs/architecture/backend-structure.md` 同步；回归见 `test/provider-refresh.test.ts`（内网端点可刷新、重定向只发 1 次请求、>4 MB 中止且原文件不动、同进程内默认调用仍拒绝私网）。
 
 ## v0.40.28 — 2026-12-04
 
