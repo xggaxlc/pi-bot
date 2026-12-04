@@ -8,6 +8,31 @@
 > 记录规则：发版前把本版本的三段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级按版本区间把对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.32 — 2026-12-04
+
+### 更新内容
+
+- **修掉「更新说明」顶上那五个空标题**：v0.40.31 修 CHANGELOG 重复时只把「未发布」段清成空壳，留下了标题加三个空小标题。这一版改成整段删除，并在展示逻辑里加了一道过滤——即使以后有人再写回去，也不会渲染出来。
+- **连续回复行的悬停框不再往左伸出**：同一轮回复里后续的正文（没有头像行的那种），鼠标移上去的高亮底色原本会向左伸出 52px、铺满空着的头像列。现在左边从 36px 开始，与上方正文列和过程条按钮左缘像素对齐。实测三个左边缘分别是 76 / 76 / 84px，互相对得上。
+- **工具调用过程条更安静**：折叠摘要条从 12px 收到 11.5px、字重从半粗改常规、颜色降到 muted，加一层很淡的胶囊底色；「完成」状态从绿色边框芯片换成柔和中性芯片（避免每一行绿色框都把注意力从正文抢走），「执行中」和「失败」仍保持高辨识度。放大按钮默认半透明，鼠标移到这一行才显出来。同一轮内过程条与正文的段距从 6px 调到 8px。
+
+### 升级须知
+
+- 前端有改动，升级后请强制刷新页面（`Ctrl/Cmd+Shift+R`）再用。
+- **有在途工作不能升级**：升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 这一版没有数据结构变化，无需备份或手工迁移。
+
+### 技术细节
+
+- `extractAllChangelogText` / `mergeChangelogForDisplay` 过滤 `version === null` 的段落（`## 未发布` 这类非版本标题），`remainingLocal` 不再保留它们；pending 全是非版本标题时回退成 `pendingMissing: true` + 本地全量，不把本地版本段落整个丢掉。
+- `scripts/changelog-reset-unreleased.mjs` 的 `resetUnreleased` 从「清成空壳」改为「整段删除」；`--check` 只要该段存在即 exit 1（不看条目数——空壳同样有害）。`release-prepare.sh` 插入新版本段落前调用、插入后用 `--check` 当门禁。
+- `MessageBubbleRow` 的 `hideHeader` 分支由 `-mx-2 px-2 pl-[3.25rem]` 改为 `ml-9 -mr-2 px-2`，与 `ProcessStepGroup` 按钮的 `-ml-2` 对齐。
+- `ProcessStepGroup` 折叠摘要条：`text-xs` → `text-[11.5px]`、`font-medium` → `font-normal`（失败/进行中仍为 medium）、`text-[var(--text-secondary)]` → `text-[var(--text-muted)]` + `group-hover/step` 提亮；新增 `group/step-row` 用于放大按钮的 `opacity-50 → group-hover:opacity-90`。输入摘要与时长降到 `10.5px` 并用 `color-mix` 把 muted 压到 80%。
+- `StatusTag` 新增 `subtle` 选项：只在折叠摘要行用于「完成」，改用 `var(--bg-surface-2)` 混合底 + `border-subtle`；`running` 与 `failed` 两个分支不变。
+- `.chat-stream` 内 `[data-turn-continuation="true"]` / `[data-process-group]` 的段距 `0.375rem` → `0.5rem`，`LiveBubble` 的 `space-y-1.5 sm:space-y-2` 同步改成 `space-y-2`。
+- 回归见 `test/changelog-unreleased.test.ts`、`test/about-changelog.test.ts`、`test/web-chat-message-spacing.test.ts`。
+- 发版门禁（67711c73）：`npm run check` 3423 tests / 3411 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
+
 ## v0.40.31 — 2026-12-04
 
 ### 更新内容
