@@ -8,7 +8,7 @@
 - **ACP 直连配置**：`acpAgentId` / `acpModel` / `acpThinkingLevel` 一并带走。目标实例**没有这个智能体**时降级为普通 Bot，并在逐只 warning 里写明「ACP 配置未迁移」——绝不静默。
 - **记忆**：`memory/` 下的文件（`MEMORY.md`、`topics/`、`journal/`）。
 - **私有技能**：`SKILL.md` 与脚本、资源；`.env`、含密钥字段的 JSON、文件名带反斜杠的文件会跳过并在包里写 warning。
-- **DM 主对话**：每条 entry 只保留 `kind` / `model` / `data`；`head` / `edits` 引用旧 entry id，丢弃并计数。
+- **DM 主对话**：每条 entry 带 `kind` / `model` / `data`，外加包内引用键 `ref`（源 entry id）。`head`（压缩保留的第一条 entry）与 `edits`（上下文覆盖）指向的是 `ref`，导入时**重映射成目标实例的新 entry id**；只有引用的 entry 不在包里时才丢那一条，并在预览 / 结果的 warnings 里计数。老包没有 `ref` / `head` / `edits`，照常导入。
 - **不带**：附件文件（只统计引用数）、`security` / `approvalMode` / `plugins` / `defaultEnv` / `overrides`、目标实例的 `USER.md`、群聊与任务会话。
 
 ## 怎么用

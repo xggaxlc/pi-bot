@@ -16,6 +16,14 @@
  */
 
 import { mergeSubagentRuns, upsertSubagentRun } from '../lib/boardUpsert';
+import {
+  appendWorkPage,
+  mergeWorkPage1,
+  metaEqual,
+  upsertPagedWorkRow,
+  type PagedWorkItemLike,
+  type WorkPaginationMeta,
+} from '../lib/workPaging';
 import { INITIAL_TRANSCRIPT_STATE, type TranscriptState } from '../lib/transcriptLoad';
 import {
   applyReadMark,
@@ -38,6 +46,7 @@ import type {
   ExtensionView,
   LiveStateView,
   ModelInfo,
+  PagedWorkList,
   ScheduledTask,
   SubagentRun,
   ThreadEntry,
@@ -86,11 +95,21 @@ export interface ThreadsSlice {
   topicsTruncated: boolean;
   topicsLoading: boolean;
   topicsError: string;
+  /**
+   * 服务端分页状态（`GET /api/threads/:cid/topics?paged=1`）。`topics` 是**已经加载**的页，新→旧顺序；
+   * `topicsCursor` 是下一页的游标（`null` = 已到最老一页），`topicsTotal` 是服务端扫到的全部话题数。
+   */
+  topicsCursor: string | null;
+  topicsTotal: number;
+  /** 「加载更多」在途：与首屏 `topicsLoading` 分开，否则按钮会把整块列表变骨架。 */
+  topicsLoadingMore: boolean;
 }
 
 export interface BoardSlice {
   tasks: BoardTask[];
   tasksError: string | null;
+  collaborationsByBotId: Record<string, BoardTask[]>;
+  collaborationMetaByBotId: Record<string, WorkPaginationMeta>;
   schedules: ScheduledTask[];
   defaultTimezone: string;
 }
@@ -102,6 +121,8 @@ export interface ApprovalsSlice {
 export interface SubagentsSlice {
   /** 一个 Bot 一份「最后已知」的分身列表；切 Bot 不会串号（键不同），重新展开会立刻拉一次。 */
   runsByBotId: Record<string, SubagentRun[]>;
+  /** 按 Bot 记录分身分页游标与服务端真实统计（active / archived / total）。 */
+  metaByBotId: Record<string, WorkPaginationMeta>;
 }
 
 /**
@@ -162,10 +183,20 @@ export const INITIAL_STATE: AppState = {
     topicsTruncated: false,
     topicsLoading: false,
     topicsError: '',
+    topicsCursor: null,
+    topicsTotal: 0,
+    topicsLoadingMore: false,
   },
-  board: { tasks: [], tasksError: null, schedules: [], defaultTimezone: '' },
+  board: {
+    tasks: [],
+    tasksError: null,
+    collaborationsByBotId: {},
+    collaborationMetaByBotId: {},
+    schedules: [],
+    defaultTimezone: '',
+  },
   approvals: { rows: [] },
-  subagents: { runsByBotId: {} },
+  subagents: { runsByBotId: {}, metaByBotId: {} },
   unread: { rows: {}, marks: {}, byBotId: {} },
   ui: { settingsTab: null, work: null, mobileMenuOpen: false, focusSchedulesSeq: 0 },
 };
@@ -214,27 +245,227 @@ export const actions = {
 /** 分身轮询器写回（`subagents.byBotId`）。轮询规则仍在 `lib/pollSchedule.ts`，这里只存结果。 */
 export function setSubagentRuns(botId: string, runs: SubagentRun[]): void {
   patch('subagents', (slice) =>
-    slice.runsByBotId[botId] === runs ? slice : { runsByBotId: { ...slice.runsByBotId, [botId]: runs } },
+    slice.runsByBotId[botId] === runs ? slice : { ...slice, runsByBotId: { ...slice.runsByBotId, [botId]: runs } },
   );
 }
 
-/** 收到 SSE `subagent` 事件时原地合并单条分身记录（新行插最前、按 `updatedAt` 乱序保护）。 */
+function applyPagedSyncToBuckets<T extends PagedWorkItemLike>(
+  rowsByBotId: Record<string, T[]>,
+  metaByBotId: Record<string, WorkPaginationMeta>,
+  botId: string,
+  page: PagedWorkList<T>,
+  requestStartedAt: number,
+): { rowsByBotId: Record<string, T[]>; metaByBotId: Record<string, WorkPaginationMeta> } | null {
+  const existingRows = rowsByBotId[botId];
+  const existingMeta = metaByBotId[botId];
+  const merged = mergeWorkPage1(existingRows, existingMeta, page, requestStartedAt);
+  if (existingRows !== undefined && merged.rows === existingRows && merged.meta === existingMeta) {
+    return null;
+  }
+  return {
+    rowsByBotId: merged.rows === existingRows ? rowsByBotId : { ...rowsByBotId, [botId]: merged.rows },
+    metaByBotId: merged.meta === existingMeta ? metaByBotId : { ...metaByBotId, [botId]: merged.meta },
+  };
+}
+
+function applyPagedAppendToBuckets<T extends PagedWorkItemLike>(
+  rowsByBotId: Record<string, T[]>,
+  metaByBotId: Record<string, WorkPaginationMeta>,
+  botId: string,
+  page: PagedWorkList<T>,
+): { rowsByBotId: Record<string, T[]>; metaByBotId: Record<string, WorkPaginationMeta> } | null {
+  const existingRows = rowsByBotId[botId];
+  const existingMeta = metaByBotId[botId];
+  const appended = appendWorkPage(existingRows, existingMeta, page);
+  if (existingRows !== undefined && appended.rows === existingRows && appended.meta === existingMeta) {
+    return null;
+  }
+  return {
+    rowsByBotId: appended.rows === existingRows ? rowsByBotId : { ...rowsByBotId, [botId]: appended.rows },
+    metaByBotId: appended.meta === existingMeta ? metaByBotId : { ...metaByBotId, [botId]: appended.meta },
+  };
+}
+
+function patchMetaBucket(
+  metaByBotId: Record<string, WorkPaginationMeta>,
+  botId: string,
+  patchFields: Partial<Pick<WorkPaginationMeta, 'loadingMore' | 'error' | 'loadMoreError'>>,
+): Record<string, WorkPaginationMeta> | null {
+  const current = metaByBotId[botId];
+  if (!current && patchFields.error === undefined && patchFields.loadMoreError === undefined) return null;
+  const base: WorkPaginationMeta = current ?? {
+    counts: { total: 0, active: 0, archived: 0 },
+    nextCursor: null,
+    hasMorePagesLoaded: false,
+    loadingMore: false,
+    error: null,
+    loadMoreError: null,
+  };
+  const next: WorkPaginationMeta = { ...base, ...patchFields };
+  if (metaEqual(current, next)) return null;
+  return { ...metaByBotId, [botId]: next };
+}
+
+/** 收到 SSE `subagent` 事件时原地合并单条分身记录并同步维护真实计数。 */
 export function upsertSubagent(run: SubagentRun): void {
   patch('subagents', (slice) => {
-    const current = slice.runsByBotId[run.botId] ?? [];
-    const next = upsertSubagentRun(current, run);
-    if (next === slice.runsByBotId[run.botId]) return slice;
-    return { runsByBotId: { ...slice.runsByBotId, [run.botId]: next } };
+    const existingMeta = slice.metaByBotId[run.botId];
+    if (!existingMeta) {
+      const current = slice.runsByBotId[run.botId] ?? [];
+      const next = upsertSubagentRun(current, run);
+      if (next === slice.runsByBotId[run.botId]) return slice;
+      return { ...slice, runsByBotId: { ...slice.runsByBotId, [run.botId]: next } };
+    }
+    const updated = upsertPagedWorkRow(slice.runsByBotId[run.botId], existingMeta, run);
+    if (updated.rows === slice.runsByBotId[run.botId] && updated.meta === existingMeta) return slice;
+    return {
+      runsByBotId: updated.rows === slice.runsByBotId[run.botId]
+        ? slice.runsByBotId
+        : { ...slice.runsByBotId, [run.botId]: updated.rows },
+      metaByBotId: updated.meta === existingMeta || !updated.meta
+        ? slice.metaByBotId
+        : { ...slice.metaByBotId, [run.botId]: updated.meta },
+    };
   });
 }
 
-/** 将 `/api/subagents` 响应与内存状态合并，保留在途期间到达的更新 SSE 事件。 */
+/** 将 `/api/subagents` 非分页数组响应与内存状态合并，保留在途期间到达的更新 SSE 事件。 */
 export function syncSubagentRuns(botId: string, fetched: SubagentRun[], requestStartedAt = 0): void {
   patch('subagents', (slice) => {
     const existing = slice.runsByBotId[botId];
     const next = mergeSubagentRuns(existing, fetched, requestStartedAt);
     if (existing !== undefined && next === existing) return slice;
-    return { runsByBotId: { ...slice.runsByBotId, [botId]: next } };
+    return { ...slice, runsByBotId: { ...slice.runsByBotId, [botId]: next } };
+  });
+}
+
+/** 将 `/api/subagents?paged=1` 首页响应与真实计数合并写入 store。 */
+export function syncSubagentPage(botId: string, page: PagedWorkList<SubagentRun>, requestStartedAt = 0): void {
+  patch('subagents', (slice) => {
+    const next = applyPagedSyncToBuckets(slice.runsByBotId, slice.metaByBotId, botId, page, requestStartedAt);
+    return next ? { runsByBotId: next.rowsByBotId, metaByBotId: next.metaByBotId } : slice;
+  });
+}
+
+/** 追加点击「加载更多」拿到的更早一页分身记录。 */
+export function appendSubagentPage(botId: string, page: PagedWorkList<SubagentRun>): void {
+  patch('subagents', (slice) => {
+    const next = applyPagedAppendToBuckets(slice.runsByBotId, slice.metaByBotId, botId, page);
+    return next ? { runsByBotId: next.rowsByBotId, metaByBotId: next.metaByBotId } : slice;
+  });
+}
+
+export function setSubagentPageLoadingMore(botId: string, loadingMore: boolean): void {
+  patch('subagents', (slice) => {
+    const nextMeta = patchMetaBucket(slice.metaByBotId, botId, {
+      loadingMore,
+      ...(loadingMore ? { loadMoreError: null } : {}),
+    });
+    return nextMeta ? { ...slice, metaByBotId: nextMeta } : slice;
+  });
+}
+
+export function setSubagentPageError(botId: string, error: string | null, isMore = false): void {
+  patch('subagents', (slice) => {
+    const nextMeta = patchMetaBucket(
+      slice.metaByBotId,
+      botId,
+      isMore ? { loadingMore: false, loadMoreError: error } : { error },
+    );
+    return nextMeta ? { ...slice, metaByBotId: nextMeta } : slice;
+  });
+}
+
+/** 将 `/api/tasks?crossBot=1&paged=1` 首页响应与真实计数合并写入 store。 */
+export function syncCollaborationPage(botId: string, page: PagedWorkList<BoardTask>, requestStartedAt = 0): void {
+  patch('board', (slice) => {
+    const next = applyPagedSyncToBuckets(
+      slice.collaborationsByBotId,
+      slice.collaborationMetaByBotId,
+      botId,
+      page,
+      requestStartedAt,
+    );
+    return next
+      ? { ...slice, collaborationsByBotId: next.rowsByBotId, collaborationMetaByBotId: next.metaByBotId }
+      : slice;
+  });
+}
+
+/** 追加点击「加载更多」拿到的更早一页跨 Bot 协作记录。 */
+export function appendCollaborationPage(botId: string, page: PagedWorkList<BoardTask>): void {
+  patch('board', (slice) => {
+    const next = applyPagedAppendToBuckets(slice.collaborationsByBotId, slice.collaborationMetaByBotId, botId, page);
+    return next
+      ? { ...slice, collaborationsByBotId: next.rowsByBotId, collaborationMetaByBotId: next.metaByBotId }
+      : slice;
+  });
+}
+
+export function setCollaborationPageLoadingMore(botId: string, loadingMore: boolean): void {
+  patch('board', (slice) => {
+    const nextMeta = patchMetaBucket(slice.collaborationMetaByBotId, botId, {
+      loadingMore,
+      ...(loadingMore ? { loadMoreError: null } : {}),
+    });
+    return nextMeta ? { ...slice, collaborationMetaByBotId: nextMeta } : slice;
+  });
+}
+
+export function setCollaborationPageError(botId: string, error: string | null, isMore = false): void {
+  patch('board', (slice) => {
+    const nextMeta = patchMetaBucket(
+      slice.collaborationMetaByBotId,
+      botId,
+      isMore ? { loadingMore: false, loadMoreError: error } : { error },
+    );
+    return nextMeta ? { ...slice, collaborationMetaByBotId: nextMeta } : slice;
+  });
+}
+
+/** 收到 SSE `task` 事件时同步更新已加载的跨 Bot 协作分桶与真实计数。 */
+export function upsertCollaborationTask(task: BoardTask): void {
+  if (!task.id || task.fromBotId === task.toBotId) return;
+  const targets = new Set<string>();
+  if (task.fromBotId) targets.add(task.fromBotId);
+  if (task.toBotId) targets.add(task.toBotId);
+  if (targets.size === 0) return;
+
+  patch('board', (slice) => {
+    let nextRowsByBot = slice.collaborationsByBotId;
+    let nextMetaByBot = slice.collaborationMetaByBotId;
+    let changed = false;
+
+    for (const botId of targets) {
+      const existingRows = nextRowsByBot[botId];
+      const existingMeta = nextMetaByBot[botId];
+      if (existingRows === undefined && existingMeta === undefined) continue;
+      const updated = upsertPagedWorkRow(existingRows, existingMeta, task);
+      if (updated.rows !== existingRows) {
+        nextRowsByBot = { ...nextRowsByBot, [botId]: updated.rows };
+        changed = true;
+      }
+      if (updated.meta && updated.meta !== existingMeta) {
+        nextMetaByBot = { ...nextMetaByBot, [botId]: updated.meta };
+        changed = true;
+      }
+    }
+
+    return changed
+      ? { ...slice, collaborationsByBotId: nextRowsByBot, collaborationMetaByBotId: nextMetaByBot }
+      : slice;
+  });
+}
+
+export function clearBoardCollaborations(): void {
+  patch('board', (slice) => {
+    if (
+      Object.keys(slice.collaborationsByBotId).length === 0 &&
+      Object.keys(slice.collaborationMetaByBotId).length === 0
+    ) {
+      return slice;
+    }
+    return { ...slice, collaborationsByBotId: {}, collaborationMetaByBotId: {} };
   });
 }
 

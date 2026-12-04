@@ -303,23 +303,45 @@ export interface BotTransferInclude {
 }
 
 /**
- * 一条 entry 在会话文件里的最小形状：**只有这三样**。
- * `id` / `conversationId` / `byTaskId` 由 pi-durable 重建时分配；`head` / `edits` 引用旧 entry id，
- * 跨实例无法保证，v1 丢弃并计数。
+ * 一条 entry 在会话文件里的形状。
+ *
+ * `kind` / `model` / `data` 是内容；`ref` 是**源实例的 entry id，只作包内引用键**——它不代表目标实例里的身份，
+ * 目标 id 由 pi-durable 在 `tx.appendEntry` 时重新分配。`head` / `edits` 里的 id 都是源 `ref`，导入端按
+ * 本次重建分配的新 id 逐条重写（`runtime/bot-transfer-import.ts`）。老包没有这三个字段，照常导入。
+ *
+ * pi-durable 的 `EntryId` 是数字，而仓库口径是「运行时用数字、边界用字符串」（`runtime/ids.ts`）：
+ * 所以包里的 `ref` / `head` / `target` 一律是字符串，只有 `head` 允许字面量 `"self"`（`ResetEntry` 固定用它）。
  */
 export interface BotTransferEntry {
   kind: string;
   model?: unknown;
   data?: unknown;
+  /** 源实例的 entry id，只作包内引用键：导入端用它把 `head` / `edits.target` 换成新 id。 */
+  ref?: string;
+  /** 本次压缩保留的第一条 entry（`CompactionEntry`）：某个 entry 的 `ref`，或字面量 `"self"`。 */
+  head?: string;
+  /** 对更早 entry 的上下文覆盖（`ContextEdit`）：`target` 是源 `ref`，导入时重映射成新 id。 */
+  edits?: BotTransferEntryEdit[];
 }
 
-/** 被丢弃的东西各有多少（预览与结果里都要能说清楚「降级了什么」）。 */
+/** 一条上下文覆盖（对应 pi-durable 的 `ContextEdit` 去掉运行时身份）：`target` 是源 `ref`，不是目标 id。 */
+export interface BotTransferEntryEdit {
+  target: string;
+  action: 'omit' | 'replace';
+  /** `action: 'replace'` 时替代目标 entry 的消息；和 `model` 一样会剔掉密钥类键。 */
+  messages?: unknown[];
+}
+
+/** 降级统计（预览与结果里都要能说清楚「损失了什么」）。 */
 export interface BotTransferDropped {
   /** 附件引用数（文件本身不打包，目标实例没有这些文件）。 */
   attachments: number;
-  /** 带 `head` 的 entry 数（跨实例的 entry id 不可信，整条丢弃）。 */
+  /**
+   * 带 `head` 的 entry 数。导出端**不丢**，这里只是「导入时需要重映射的条数」；
+   * 导入端映射不到源 entry 的条数写进 warnings（预览的逐只警告与提交结果都有）。
+   */
   head: number;
-  /** 被丢掉的 `edits` 条数。 */
+  /** `edits` 条数。同上：导出端不丢，导入时逐条重映射 `target`，映射不到的才丢并计入 warning。 */
   edits: number;
 }
 

@@ -193,6 +193,7 @@ test/tool-call-ux.test.ts
 test/tool-description-norm.test.ts
 test/tool-entry.test.ts
 test/tool-search-deferred.test.ts
+test/topics-paging.test.ts
 test/topics.test.ts
 test/transcript-anchor.test.ts
 test/transcript-compaction.test.ts
@@ -224,6 +225,7 @@ test/work-decisions-answered-by-text.test.ts
 test/work-decisions-dm.test.ts
 test/work-items-mutate.test.ts
 test/work-items-read.test.ts
+test/work-pagination-counts.test.ts
 test/work-progress-truncated-marker.test.ts
 test/work-progress.test.ts
 test/work-task.test.ts

@@ -2,7 +2,10 @@
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import type { Hono } from 'hono';
 import { obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import { WORK_HISTORY_PAGE_SIZE } from '../contracts/work.js';
+import type { WorkPageCursor } from '../db.js';
 import type { TaskStatus } from '../domain/types.js';
+import { decodeWorkCursor } from '../runtime/work-items-read.js';
 import { createLogger } from '../log.js';
 import { projectClientBoardTask, projectClientSubagentRun } from '../runtime/client-work.js';
 import type { Platform } from '../runtime/platform.js';
@@ -12,6 +15,7 @@ const log = createLogger('tasks');
 
 const TASKS_LIST_MAX = 500;
 const SUBAGENTS_LIST_MAX = 200;
+const PAGED_WORK_LIST_MAX = 200;
 
 const VALID_TASK_STATUSES: readonly TaskStatus[] = [
   'queued',
@@ -28,6 +32,16 @@ function parseLimitParam(raw: string | undefined, max: number): { ok: true; valu
   const parsed = Number(raw);
   if (!Number.isSafeInteger(parsed) || parsed < 1) return { ok: false };
   return { ok: true, value: Math.min(parsed, max) };
+}
+
+function parseBooleanFlag(raw: string | undefined): boolean {
+  return raw === '1' || raw === 'true';
+}
+
+function parseCursorParam(raw: string | undefined): { ok: true; value?: WorkPageCursor } | { ok: false } {
+  if (raw === undefined || raw === '') return { ok: true };
+  const decoded = decodeWorkCursor(raw);
+  return decoded ? { ok: true, value: decoded } : { ok: false };
 }
 
 const createTaskSchema = obj({
@@ -57,9 +71,12 @@ export function registerTasks(app: Hono, platform: Platform): void {
   app.get('/api/tasks', async (c) => {
     const status = c.req.query('status');
     const botId = c.req.query('botId');
-    const limit = parseLimitParam(c.req.query('limit'), TASKS_LIST_MAX);
+    const crossBot = parseBooleanFlag(c.req.query('crossBot'));
+    const paged = parseBooleanFlag(c.req.query('paged'));
+    const maxLimit = paged ? PAGED_WORK_LIST_MAX : TASKS_LIST_MAX;
+    const limit = parseLimitParam(c.req.query('limit'), maxLimit);
     if (!limit.ok) {
-      return c.json({ error: `limit 必须是正整数（上限 ${TASKS_LIST_MAX}）`, code: 'invalid_limit' }, 400);
+      return c.json({ error: `limit 必须是正整数（上限 ${maxLimit}）`, code: 'invalid_limit' }, 400);
     }
     if (status !== undefined && status !== '' && !VALID_TASK_STATUS_SET.has(status)) {
       return c.json(
@@ -71,10 +88,30 @@ export function registerTasks(app: Hono, platform: Platform): void {
         400,
       );
     }
+    const cursor = parseCursorParam(c.req.query('cursor'));
+    if (!cursor.ok) {
+      return c.json({ error: '非法的 cursor 参数', code: 'invalid_cursor' }, 400);
+    }
     try {
+      if (paged) {
+        const page = platform.db.listTasksPaged({
+          status: status ? (status as TaskStatus) : undefined,
+          botId: botId || undefined,
+          crossBot,
+          cursor: cursor.value,
+          limit: limit.value ?? WORK_HISTORY_PAGE_SIZE,
+        });
+        return c.json({
+          active: page.active.map(projectClientBoardTask),
+          items: page.items.map(projectClientBoardTask),
+          nextCursor: page.nextCursor,
+          counts: page.counts,
+        });
+      }
       const tasks = await platform.tasks({
         status: status ? (status as TaskStatus) : undefined,
         botId: botId || undefined,
+        ...(crossBot ? { crossBot: true } : {}),
         limit: limit.value,
       });
       return c.json(tasks.map(projectClientBoardTask));
@@ -125,9 +162,11 @@ export function registerTasks(app: Hono, platform: Platform): void {
   app.get('/api/subagents', (c) => {
     const botId = c.req.query('botId');
     const rawStatus = c.req.query('status');
-    const limit = parseLimitParam(c.req.query('limit'), SUBAGENTS_LIST_MAX);
+    const paged = parseBooleanFlag(c.req.query('paged'));
+    const maxLimit = paged ? PAGED_WORK_LIST_MAX : SUBAGENTS_LIST_MAX;
+    const limit = parseLimitParam(c.req.query('limit'), maxLimit);
     if (!limit.ok) {
-      return c.json({ error: `limit 必须是正整数（上限 ${SUBAGENTS_LIST_MAX}）`, code: 'invalid_limit' }, 400);
+      return c.json({ error: `limit 必须是正整数（上限 ${maxLimit}）`, code: 'invalid_limit' }, 400);
     }
     let status: TaskStatus | TaskStatus[] | undefined;
     if (rawStatus !== undefined && rawStatus !== '') {
@@ -147,12 +186,35 @@ export function registerTasks(app: Hono, platform: Platform): void {
         );
       }
     }
-    const runs = platform.db.listSubagents({
-      botId: botId || undefined,
-      status,
-      limit: limit.value ?? SUBAGENTS_LIST_MAX,
-    });
-    return c.json(runs.map(projectClientSubagentRun));
+    const cursor = parseCursorParam(c.req.query('cursor'));
+    if (!cursor.ok) {
+      return c.json({ error: '非法的 cursor 参数', code: 'invalid_cursor' }, 400);
+    }
+    try {
+      if (paged) {
+        const page = platform.db.listSubagentsPaged({
+          botId: botId || undefined,
+          status,
+          cursor: cursor.value,
+          limit: limit.value ?? WORK_HISTORY_PAGE_SIZE,
+        });
+        return c.json({
+          active: page.active.map(projectClientSubagentRun),
+          items: page.items.map(projectClientSubagentRun),
+          nextCursor: page.nextCursor,
+          counts: page.counts,
+        });
+      }
+      const runs = platform.db.listSubagents({
+        botId: botId || undefined,
+        status,
+        limit: limit.value ?? SUBAGENTS_LIST_MAX,
+      });
+      return c.json(runs.map(projectClientSubagentRun));
+    } catch (err) {
+      log.error('GET /api/subagents failed', err);
+      return c.json({ error: '分身列表暂时不可用', code: 'subagents_unavailable' }, 500);
+    }
   });
 
   app.get('/api/subagents/:id', (c) => {

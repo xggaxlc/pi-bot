@@ -469,6 +469,26 @@ export interface TopicsPayload {
   truncated: boolean;
 }
 
+/**
+ * `GET /api/threads/:cid/topics?paged=1&limit=&cursor=`：一页话题，**新→旧**。
+ *
+ * 排序在服务端，因为一页是「已排序序列上的一个窗口」：按升序（老→新）切页再在前端把每页倒过来，第 2 页
+ * 仍然比第 1 页更老，整体顺序是乱的。`cursor` 也建在同一套排序上（`index` 比游标小），所以分页之间既不会
+ * 漏项也不会重项。
+ *
+ * `index` 仍然是话题在全会话里的真实序号（1 = 最老），所以「#7」不管怎么分页都指同一个话题。
+ */
+export interface TopicsPage {
+  /** 本页话题，新→旧；`isCurrent` 只可能是本页第一条（且只是第一页时）。 */
+  topics: Topic[];
+  /** 继续往更老的方向翻（`?cursor=`）；`null` = 已经到最老一页。 */
+  nextCursor: string | null;
+  /** 服务端扫到的**全部**话题数（不是本页条数），可直接显示成「50 / 137」。 */
+  total: number;
+  /** 扫描到上限就停了：比本页更老的话题可能缺失。 */
+  truncated: boolean;
+}
+
 /** `GET /api/threads/:cid/entries`：`entries` 恒按时间正序；`nextCursor` 往旧，`prevCursor` 往新。 */
 export interface HistoryPage<TCursor = string> {
   readonly entries: ThreadEntry[];

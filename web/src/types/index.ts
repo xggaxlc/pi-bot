@@ -89,6 +89,7 @@ export type {
   MessageReply,
   ModelInfo,
   ModelRef,
+  PagedWorkList,
   ModelsJsonFile,
   ParsedMemoryEntry,
   PendingQueueEditView,
@@ -158,6 +159,7 @@ export type {
   TodoItemStatus,
   TodoItemView,
   Topic,
+  TopicsPage,
   TopicsPayload,
   TrashEntryPayload,
   TrashPayload,
@@ -185,8 +187,10 @@ export type {
   WorkDecisionOption,
   WorkDecisionQuestion,
   WorkDecisionQuestionAnswer,
+  WorkListCounts,
   WorkProgressKind,
 } from '../../../src/contracts/index.js';
+export { WORK_HISTORY_PAGE_SIZE } from '../../../src/contracts/index.js';
 
 export type {
   DesktopDependencyItem,

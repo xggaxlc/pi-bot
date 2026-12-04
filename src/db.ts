@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { PATHS } from './config.js';
 import { createLogger } from './log.js';
+import type { PagedWorkList } from './contracts/work.js';
 import type { BoardTask, ScheduledTask, ScheduledTaskRun, SubagentRun, WorkDecision } from './domain/types.js';
 import { openDb, type OpenDbOptions } from './util/db.js';
 import { threadIndexRow } from './runtime/thread-index.js';
@@ -43,7 +44,8 @@ export {
 } from './db/health-probe.js';
 export {
   BOARD_PAGE, SUBAGENT_BY_CONVERSATION_SQL, TASK_BY_CONVERSATION_SQL,
-  subagentQuerySql, taskQuerySql, type SqlQuery, type SubagentQuery, type TaskQuery,
+  subagentCountsSql, subagentQuerySql, taskCountsSql, taskQuerySql,
+  type SqlQuery, type SubagentQuery, type TaskQuery, type WorkPageCursor,
 } from './db/work-board.js';
 
 const log = createLogger('db');
@@ -79,6 +81,7 @@ export class BotDb {
   getTask(id: string): BoardTask | undefined { return workBoardRepo.getTask(this.db, id); }
   tasksByRuntimeId(runtimeTaskId: string): BoardTask[] { return workBoardRepo.tasksByRuntimeId(this.db, runtimeTaskId); }
   listTasks(filter: TaskQuery = {}): BoardTask[] { return workBoardRepo.listTasks(this.db, filter); }
+  listTasksPaged(filter: TaskQuery = {}): PagedWorkList<BoardTask> { return workBoardRepo.listTasksPaged(this.db, filter); }
   taskByConversation(conversationId: string): BoardTask | undefined { return workBoardRepo.taskByConversation(this.db, conversationId); }
   countRunning(botId: string): number { return workBoardRepo.countRunning(this.db, botId); }
   recentWorkDigest(botId: string, limit = 5): string { return workBoardRepo.recentWorkDigest(this.db, botId, limit); }
@@ -87,6 +90,7 @@ export class BotDb {
   upsertSubagent(run: SubagentRun): SubagentRun { return workBoardRepo.upsertSubagent(this.db, run); }
   getSubagent(id: string): SubagentRun | undefined { return workBoardRepo.getSubagent(this.db, id); }
   listSubagents(filter: SubagentQuery = {}): SubagentRun[] { return workBoardRepo.listSubagents(this.db, filter); }
+  listSubagentsPaged(filter: SubagentQuery = {}): PagedWorkList<SubagentRun> { return workBoardRepo.listSubagentsPaged(this.db, filter); }
   subagentByConversation(conversationId: string): SubagentRun | undefined { return workBoardRepo.subagentByConversation(this.db, conversationId); }
   subagentContinuedBy(id: string): SubagentRun | undefined { return workBoardRepo.subagentContinuedBy(this.db, id); }
   countRunningSubagents(botId: string): number { return workBoardRepo.countRunningSubagents(this.db, botId); }

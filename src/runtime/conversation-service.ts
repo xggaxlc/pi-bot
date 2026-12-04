@@ -64,7 +64,7 @@ import type { ModelManager } from './models.js';
 import { NoModelConfiguredError } from './models.js';
 import { threadIndexRows } from './thread-index.js';
 import { TOPIC_MAX_RECORDS, TRANSCRIPT_LIMIT } from './thread-query.js';
-import type { HistoryPage, ThreadQuery, TopicsResult, TranscriptPage } from './thread-query.js';
+import type { HistoryPage, ThreadQuery, TopicsPageResult, TopicsResult, TranscriptPage } from './thread-query.js';
 import type { ThreadService, ThreadSummary } from './threads.js';
 import type {
   BeginEditQueueItemResult,
@@ -1258,6 +1258,14 @@ export class ConversationService {
    */
   async topics(conversationId: string, maxRecords = TOPIC_MAX_RECORDS): Promise<TopicsResult> {
     return this.deps.threadQuery.topics(conversationId, maxRecords);
+  }
+
+  /** Newest-first page of {@link topics} — the sidebar's read (see `ThreadQuery.topicsPage`). */
+  async topicsPage(
+    conversationId: string,
+    options: { limit?: number; cursor?: string; maxRecords?: number } = {},
+  ): Promise<TopicsPageResult> {
+    return this.deps.threadQuery.topicsPage(conversationId, options);
   }
 
   async liveState(conversationId: string): Promise<LiveStateView> {
