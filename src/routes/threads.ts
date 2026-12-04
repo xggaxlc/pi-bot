@@ -18,7 +18,7 @@ import {
   uploadContentType,
 } from '../media/inbound-attachments.js';
 import { publishReadWatermark } from '../runtime/activity-feed.js';
-import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TRANSCRIPT_PAGE_MAX, TRANSCRIPT_WINDOW_DEFAULT } from '../runtime/platform.js';
+import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TOPIC_LIST_MAX, TRANSCRIPT_PAGE_MAX, TRANSCRIPT_WINDOW_DEFAULT } from '../runtime/platform.js';
 import type { Platform, ThreadEntry } from '../runtime/platform.js';
 import { TRANSCRIPT_PAGE } from '../runtime/thread-query.js';
 import { projectClientThreadEntries } from '../runtime/client-entry.js';
@@ -29,6 +29,13 @@ import type { FollowUpStatus } from '../contracts/followup.js';
 import { toFollowUpView } from '../runtime/followups.js';
 import { InvalidMessageReplyError, ThreadBotMismatchError } from '../runtime/conversation-service.js';
 import { parseJsonBody } from './http.js';
+
+/** `?paged=` / `?crossBot=` style flags: absent is false, anything but an explicit false is true. */
+function parseBooleanFlag(raw: string | undefined): boolean {
+  if (raw === undefined || raw === '') return false;
+  const value = raw.toLowerCase();
+  return value !== '0' && value !== 'false' && value !== 'no';
+}
 
 const editQueueItemSchema = obj({
   text: opt(str()),
@@ -393,18 +400,42 @@ export function registerThreads(app: Hono, platform: Platform): void {
    * read-back surface as `/entries`, so the topics a reset hid stay listable. Read-back only — what it
    * returns never changes what the model sees.
    *
-   * `truncated: true` means the scan stopped at its cap and older topics may be missing; `topics` is still
-   * chronological and its last item is still `isCurrent`.
+   * Two shapes, one route, chosen by `paged` (same flag the board lists use):
+   *
+   * - **legacy** (no `paged`): the whole list, oldest first, `index` 1..N, `isCurrent` last. Every existing
+   *   caller and test pins this, so it does not change.
+   * - **`paged=1&limit=&cursor=`**: a window of at most `limit` topics ordered **newest first**, plus
+   *   `nextCursor` / `total` / `truncated`.
+   *
+   * The order has to be decided here and not in the browser: sorting one page client-side cannot fix a
+   * paging whose pages were cut from an ascending sequence (page 2 would hold topics older than everything on
+   * page 1), and the cursor is only meaningful against the same order it was taken from.
    */
   app.get('/api/threads/:conversationId/topics', async (c) => {
     const conversationId = c.req.param('conversationId');
     const maxParam = c.req.query('maxRecords');
     const maxRecords = maxParam ? Number(maxParam) : undefined;
-    const result = await platform.topics(
-      conversationId,
-      maxRecords !== undefined && Number.isFinite(maxRecords) && maxRecords > 0 ? maxRecords : undefined,
-    );
-    // `ok === false` rather than `!result.ok`: `strict: false` does not narrow the negated form.
+    const maxRecordsValue =
+      maxRecords !== undefined && Number.isFinite(maxRecords) && maxRecords > 0 ? maxRecords : undefined;
+    const paged = parseBooleanFlag(c.req.query('paged'));
+    if (paged) {
+      const limitParam = c.req.query('limit');
+      const limit = limitParam === undefined || limitParam === '' ? undefined : Number(limitParam);
+      if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) {
+        return c.json({ error: `limit 必须是正整数（上限 ${TOPIC_LIST_MAX}）`, code: 'invalid_limit' }, 400);
+      }
+      const result = await platform.topicsPage(conversationId, {
+        limit,
+        cursor: c.req.query('cursor') || undefined,
+        maxRecords: maxRecordsValue,
+      });
+      // `ok === false` rather than `!result.ok`: `strict: false` does not narrow the negated form.
+      if (result.ok === false) {
+        return c.json({ error: `会话不存在: ${conversationId}`, code: 'conversation_not_found' }, 404);
+      }
+      return c.json(result.page);
+    }
+    const result = await platform.topics(conversationId, maxRecordsValue);
     if (result.ok === false) {
       return c.json({ error: `会话不存在: ${conversationId}`, code: 'conversation_not_found' }, 404);
     }

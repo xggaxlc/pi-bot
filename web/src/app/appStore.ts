@@ -259,6 +259,25 @@ export const setTopicsLoading = (next: boolean) =>
 export const setTopicsError = (next: string) =>
   actions.threads((threads) => ({ ...threads, topicsError: next }));
 
+export const setTopicsPage = (next: { cursor: string | null; total: number }) =>
+  actions.threads((threads) => ({ ...threads, topicsCursor: next.cursor, topicsTotal: next.total }));
+
+export const setTopicsLoadingMore = (next: boolean) =>
+  actions.threads((threads) => ({ ...threads, topicsLoadingMore: next }));
+
+/**
+ * 「加载更多」：把下一页**追加**到已加载列表的尾部（服务端已按新→旧排好，两页之间也是这个顺序）。
+ *
+ * 用 id 去重而不是整段替换：并发点两次「加载更多」、或翻页期间刚好有新话题写进来（`total` 变大、第一页
+ * 被重新拉取）时，重复的话题不能被画两遍。
+ */
+export const appendTopics = (next: Topic[]) =>
+  actions.threads((threads) => {
+    const seen = new Set(threads.topics.map((topic) => topic.id));
+    const appended = next.filter((topic) => !seen.has(topic.id));
+    return appended.length === 0 ? threads : { ...threads, topics: [...threads.topics, ...appended] };
+  });
+
 export const setMobileMenuOpen = (next: boolean) =>
   actions.ui((ui) => (ui.mobileMenuOpen === next ? ui : { ...ui, mobileMenuOpen: next }));
 

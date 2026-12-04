@@ -158,6 +158,7 @@ export type {
   TodoItemStatus,
   TodoItemView,
   Topic,
+  TopicsPage,
   TopicsPayload,
   TrashEntryPayload,
   TrashPayload,

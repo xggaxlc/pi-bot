@@ -86,6 +86,14 @@ export interface ThreadsSlice {
   topicsTruncated: boolean;
   topicsLoading: boolean;
   topicsError: string;
+  /**
+   * 服务端分页状态（`GET /api/threads/:cid/topics?paged=1`）。`topics` 是**已经加载**的页，新→旧顺序；
+   * `topicsCursor` 是下一页的游标（`null` = 已到最老一页），`topicsTotal` 是服务端扫到的全部话题数。
+   */
+  topicsCursor: string | null;
+  topicsTotal: number;
+  /** 「加载更多」在途：与首屏 `topicsLoading` 分开，否则按钮会把整块列表变骨架。 */
+  topicsLoadingMore: boolean;
 }
 
 export interface BoardSlice {
@@ -162,6 +170,9 @@ export const INITIAL_STATE: AppState = {
     topicsTruncated: false,
     topicsLoading: false,
     topicsError: '',
+    topicsCursor: null,
+    topicsTotal: 0,
+    topicsLoadingMore: false,
   },
   board: { tasks: [], tasksError: null, schedules: [], defaultTimezone: '' },
   approvals: { rows: [] },
