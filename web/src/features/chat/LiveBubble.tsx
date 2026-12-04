@@ -81,7 +81,11 @@ export const LiveBubble = React.memo(function LiveBubble({
   const hideReplyHeader = hideHeader || Boolean(unifiedGroup);
 
   return (
-    <div className="space-y-4 sm:space-y-5" data-live-bubble="">
+    <div
+      className="space-y-2"
+      data-live-bubble=""
+      data-turn-continuation={hideHeader ? 'true' : undefined}
+    >
       {unifiedGroup && (
         <ProcessStepGroup
           key="live-process-group"
@@ -91,7 +95,7 @@ export const LiveBubble = React.memo(function LiveBubble({
       )}
 
       {showReplyStream && (
-        <div className={hideReplyHeader ? 'flex items-start pl-11' : 'flex items-start gap-3'}>
+        <div className={hideReplyHeader ? 'flex items-start py-0.5 pl-11' : 'flex items-start py-1 gap-3'}>
           {!hideReplyHeader && (
             <div className="mt-0.5 select-none shrink-0">
               <BotAvatarIcon
@@ -102,7 +106,7 @@ export const LiveBubble = React.memo(function LiveBubble({
             </div>
           )}
 
-          <div className="flex-1 min-w-0 max-w-[760px] space-y-1.5">
+          <div className="flex-1 min-w-0 max-w-[760px] space-y-1">
             {!hideReplyHeader && (
               <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] select-none">
                 <span className="font-semibold text-[var(--text-primary)]">

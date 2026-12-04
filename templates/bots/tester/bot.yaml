@@ -5,7 +5,7 @@ avatar:
   icon: wrench
   color: "#6366f1"
   shape: squircle
-thinkingLevel: low
+thinkingLevel: medium
 plugins:
   add:
     - coding

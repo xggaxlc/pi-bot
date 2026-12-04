@@ -8,14 +8,57 @@
 > 记录规则：发版前把本版本的三段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级按版本区间把对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
-## 未发布
+## v0.40.32 — 2026-12-04
 
 ### 更新内容
 
-- **Windows 上点「立即更新」不再在依赖安装阶段失败**：Windows 不允许删除正被进程加载的文件，而升级要装的 `sharp` 原生库（`libvips-42.dll`）恰好被正在运行的服务映射着——`npm ci` 第一步清空 `node_modules`，删到一半就报 `EPERM`，依赖树坏了、服务却没停，回滚再一停一换库就变成停机。现在升级前先把整棵 `node_modules` **改名挪到一旁**（Windows 允许改名、只禁止删除），`npm ci` 装进一个空目录；装失败就把旧依赖原样挪回，装成功等新实例探活通过后再删旧目录。
-- **升级失败不再制造额外停机**：依赖安装、类型检查、前端编译失败时，旧服务一直在跑旧代码，回滚只退回代码与依赖，不再停服务、换数据库、重启。前端编译跑过之后才失败的情况，会用旧代码重新生成一次 `public/`。
-- **升级弹窗不再 120 秒就报超时**：升级本身（依赖安装 + 类型检查 + 前端编译 + 重启 + 探活）经常超过两分钟。现在按「有没有进展」判断：进度 10 分钟没有任何变化、连续 15 分钟连不上服务、总时长超过 40 分钟才提示失败；判「没进展」时的措辞是「先看日志、不要中断升级」。
-- **两个升级不会同时改同一棵树**：上一次升级还在跑时再点更新会被拒绝，并提示先等它结束或结束卡死的进程。
+- **修掉「更新说明」顶上那五个空标题**：v0.40.31 修 CHANGELOG 重复时只把「未发布」段清成空壳，留下了标题加三个空小标题。这一版改成整段删除，并在展示逻辑里加了一道过滤——即使以后有人再写回去，也不会渲染出来。
+- **连续回复行的悬停框不再往左伸出**：同一轮回复里后续的正文（没有头像行的那种），鼠标移上去的高亮底色原本会向左伸出 52px、铺满空着的头像列。现在左边从 36px 开始，与上方正文列和过程条按钮左缘像素对齐。实测三个左边缘分别是 76 / 76 / 84px，互相对得上。
+- **工具调用过程条更安静**：折叠摘要条从 12px 收到 11.5px、字重从半粗改常规、颜色降到 muted，加一层很淡的胶囊底色；「完成」状态从绿色边框芯片换成柔和中性芯片（避免每一行绿色框都把注意力从正文抢走），「执行中」和「失败」仍保持高辨识度。放大按钮默认半透明，鼠标移到这一行才显出来。同一轮内过程条与正文的段距从 6px 调到 8px。
+
+### 升级须知
+
+- 前端有改动，升级后请强制刷新页面（`Ctrl/Cmd+Shift+R`）再用。
+- **有在途工作不能升级**：升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 这一版没有数据结构变化，无需备份或手工迁移。
+
+### 技术细节
+
+- `extractAllChangelogText` / `mergeChangelogForDisplay` 过滤 `version === null` 的段落（`## 未发布` 这类非版本标题），`remainingLocal` 不再保留它们；pending 全是非版本标题时回退成 `pendingMissing: true` + 本地全量，不把本地版本段落整个丢掉。
+- `scripts/changelog-reset-unreleased.mjs` 的 `resetUnreleased` 从「清成空壳」改为「整段删除」；`--check` 只要该段存在即 exit 1（不看条目数——空壳同样有害）。`release-prepare.sh` 插入新版本段落前调用、插入后用 `--check` 当门禁。
+- `MessageBubbleRow` 的 `hideHeader` 分支由 `-mx-2 px-2 pl-[3.25rem]` 改为 `ml-9 -mr-2 px-2`，与 `ProcessStepGroup` 按钮的 `-ml-2` 对齐。
+- `ProcessStepGroup` 折叠摘要条：`text-xs` → `text-[11.5px]`、`font-medium` → `font-normal`（失败/进行中仍为 medium）、`text-[var(--text-secondary)]` → `text-[var(--text-muted)]` + `group-hover/step` 提亮；新增 `group/step-row` 用于放大按钮的 `opacity-50 → group-hover:opacity-90`。输入摘要与时长降到 `10.5px` 并用 `color-mix` 把 muted 压到 80%。
+- `StatusTag` 新增 `subtle` 选项：只在折叠摘要行用于「完成」，改用 `var(--bg-surface-2)` 混合底 + `border-subtle`；`running` 与 `failed` 两个分支不变。
+- `.chat-stream` 内 `[data-turn-continuation="true"]` / `[data-process-group]` 的段距 `0.375rem` → `0.5rem`，`LiveBubble` 的 `space-y-1.5 sm:space-y-2` 同步改成 `space-y-2`。
+- 回归见 `test/changelog-unreleased.test.ts`、`test/about-changelog.test.ts`、`test/web-chat-message-spacing.test.ts`。
+- 发版门禁（67711c73）：`npm run check` 3423 tests / 3411 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
+
+## v0.40.31 — 2026-12-04
+
+### 更新内容
+
+- **聊天对话更紧凑，复制按钮不再白占一行**：同一轮回复里，过程条与前后正文之间的空隙从原来段上约 30px、段下约 58px 收紧到统一 6px；跨轮次之间仍保持 16px。复制 / 回复按钮以前即使看不见也一直占着约 28px 的一行高度，现在桌面上浮在消息右下角（用户消息在左下侧），有指标徽标时直接并到徽标那一行，鼠标移上去或用键盘聚焦才显现；触屏设备保持常驻可见、可直接点。按钮点击区从 16px 放大到 24px。
+- **预设 Bot 的人设更完整**：内置的 7 个 Bot 模板（通用助理、研发、运维、PM、研究员、审查、测试）都补齐了「边界」段和固定输出格式。比如审查模板明确「只读、不执行命令」，并要求标出哪些判断只是静态阅读；测试模板要求「改前能复现失败、改后能通过」的防回归断言，且不许把「没法跑」说成「通过」。PM 模板删掉了两个并不存在的工具调用写法，改成正确的派活方式。「测试」模板的思考档位从低提到中。
+- **发版不再重复堆叠更新说明**：以前每发一次版，「关于 → 更新说明」里「未发布」段落会被整段复制进新版本，同一件事写两遍（v0.40.30 时已累积 23 条重复）。现在发版前会先清空该段。
+
+### 升级须知
+
+- 前端有改动，升级后请强制刷新页面（`Ctrl/Cmd+Shift+R`）再用。
+- **有在途工作不能升级**：升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 这一版没有数据结构变化，无需备份或手工迁移。
+
+### 技术细节
+
+- `web/src/index.css` 新增 `.chat-stream`：跨轮 `14px`（移动端）/ `16px`（桌面端），同轮内 `[data-turn-continuation="true"]` 与 `[data-process-group]` 收紧为 `6px`；`.msg-actions-float-*` 在 `@media (hover: hover)` 下改为绝对定位浮层（用户消息 `right: 100%` 贴气泡左侧），`:focus-within` 与 `data-copied` 保持可见，`@media (hover: none)` 保留常规流布局。
+- `MessageBubbleRow` 垂直内边距 `p-2` → `py-0.5`（连续块）/ `py-1`（带头像），`MessageFooterSlot` 新增可选 `trailingActions` 让复制/回复与遥测徽标同行；`MessageRenderer` 的代码块 / 引用 / 表格 / 图片 / 列表补 `first:mt-0 last:mb-0` 消除尾部留白。`LiveBubble` 同步对齐，消除流式结束落表时的高度跳变。
+- 模板改动见 `templates/bots/*/SOUL.md` 与 `templates/bots/tester/bot.yaml`（`thinkingLevel: low → medium`）；只影响新建 Bot 时选用的模板，不改动已有 Bot 的人设。
+- **CHANGELOG 未发布段清理**：新增 `scripts/changelog-reset-unreleased.mjs`（`--check` / `--dry-run` / 就地清空），`release-prepare.sh` 插入新版本段落前调用它、插入后用 `--check` 当门禁。原脚本只往第一个 `## v` 前插段落、从不清理「未发布」，导致 v0.40.28 起逐版累积。回归见 `test/changelog-unreleased.test.ts`（含「按旧行为模拟发版会产生重复」的负对照）。
+- 发版门禁（5f6e833f）：`npm run check` 3419 tests / 3407 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
+
+## v0.40.30 — 2026-12-04
+
+### 更新内容
+
 - **长会话迁移后不再一发消息就超限**：Bot 批量导出 / 导入（v0.40.13）在导入时丢弃了会话压缩的「保留起点」，压缩摘要退化成普通消息、被压掉的历史重新进入模型上下文——一份万条级、带几十次压缩的长对话导入后每次发消息都 `context_length_exceeded`。现在 `head` / `edits` 随包带出并按目标实例的新 entry id 重映射，只有引用的 entry 不在包里时才丢并在预览 / 结果里计数；`reset` 的重置语义同样恢复。
 - **「刷新模型」不再拒绝局域网端点**：Ollama / vLLM / OneAPI / 自建网关这类内网地址，以前在刷新模型目录时会被 `web_fetch` 的出站防护当成「内网地址」直接拦掉，页面上只显示一句通用的「请检查连接后重试」（同一张卡上的「测试」却显示 HTTP 200 连通）。现在刷新按「你自己配置的端点」对待，直连发现模型；防护里真正有用的部分保留：不跟随重定向、30 秒超时、响应体上限 4 MB、失败不回显上游正文。
 - **历史话题查看器不再串台，还能搜**：点开较早的一段历史话题时，查看器原本会把后面更新那段的内容也带进来（话题列表改成新话题在前之后取错了一段）。现在每段话题的边界由服务端直接给出，跨过 `pi.reset` 就截断。历史话题列表同时加了搜索框，可按关键词或 `#编号` 查找；检索走新增的派生索引，聊天记录再多也不会每次都重扫整段会话（原来超过 5 万条就截断了）。
@@ -23,15 +66,15 @@
 - **迁移 Bot 时可以只带最近的历史**：导出时可选「最近 N 个话题」或「最近 N 天」，长寿命的同事 Bot 不用每次都搬全量 DM；不选范围时与以前完全一致。
 - **可以给模型单独设「最大输出」，刷新时也会自动带上**：以前没法给单个模型指定输出上限，网关和推理模型在请求里一律收到底座默认的 16384；深度思考档位下这点预算可能在推理阶段就烧完，回复直接是空的。现在厂商卡的高级设置里有「最大输出」输入框，「刷新模型」也会从上游读 `max_output_tokens` / `max_completion_tokens` / `outputTokenLimit` 这类字段并记住。留空仍按底座默认发送。
 - **工具返回的图片会按模型上限自动处理**：MCP、外部协作服务、`codemode` 里生成的图片，以及你自己装的功能扩展返回的图片，在进入对话前按当前模型能吃下的尺寸与大小压缩、转码；坏掉的图片会被省略并附一句说明，不再让一张超大图或坏图把后面的请求拖垮。
+- **审批决定直接唤醒挂起的工具，不再多问模型一轮**：以前工具撞到需要你批准的规则时，这一轮就结束、再为「等待审批」单独发一次模型请求，你点完之后又要从头推理一遍。现在工具就地停在工具边界等你，你点批准，它当场执行；点拒绝，它当场返回拒绝结果。**审批卡挂着时这个会话会一直等你**，这段时间里发的新消息会排队，直到你处理这张卡或者点「全部停止」。
 
 ### 升级须知
 
+- **有在途工作不能升级**：升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
 - 前端有改动，升级后请强制刷新页面（`Ctrl/Cmd+Shift+R`）再用。
+- **审批卡挂着时，会话会一直等**：这时发新消息会进队列，Bot 不会回。要放弃就点「全部停止」（审批会被放掉，排队消息保留并按原顺序重发）。这是有意为之，不是卡住。
 - `bot.db` 会随首次启动建两张**纯增量派生表**（历史话题索引），不改动已有表、不需要备份或手工迁移；回退到旧版本也不会读它们。
 - 已经导入坏掉的长会话需要重新导出 → 重新导入（包里没有源 id，无法就地补）。
-- 以上依赖挪开逻辑只在 Windows 生效；Linux / macOS 仍是就地 `npm ci`，行为不变。
-- 升级中途断电或强杀进程，可能把 `node_modules` 留在 `.tmp-pibot-parked-*` 目录里，服务会起不来；手工恢复步骤见 `docs/ops/win-upgrade-win32.md` §8。
-- 不涉及数据库结构、配置或依赖版本变化；回退只需 revert 对应提交。
 
 ### 技术细节
 
@@ -46,11 +89,7 @@
 - #494 自愈守卫把 `maxTokens` 纳入 `THIN_ENTRY_KEYS` 与 `USER_VALUE_KEYS`，刷新时同时记进 `catalogBaseline`；回归见 `test/providers-api.test.ts`（`streamSimple` 实测 payload `max_output_tokens` 384000 vs 默认 16384）、`test/catalog-capability.test.ts`、`test/provider-refresh.test.ts`、`test/web-providers-ui.test.ts`。
 - `extractModelsFromResponse()` 的候选链改为逐项校验（`firstPositiveInt`，返回第一个有效值）：上游给 `""` / `0` / 负数时不再让整条 `??` 链断在那里，也就不会把上下文窗口当成输出上限写进 `models.json`；`maxTokens` 取整从 `Math.round` 统一成 `Math.floor`（与 `saveProvider`、前端同口径）。回归见 `test/providers-api.test.ts` 的 8 条边界断言。
 - `src/domain/provider-refresh.ts`：目录发现改为 `guardedFetch(target.url, { headers, maxHops: 0, allowPrivate: true })` —— 私网判定按**单次调用**放行（不设 `PI_BOT_ALLOW_PRIVATE_FETCH` 也能刷内网网关），DNS pinning、禁止重定向、30 秒超时、4 MB 上限全部照旧；`web_fetch`、扩展网络访问与订阅目录仍受原守卫约束。决策记录 D273，`docs/architecture/backend-structure.md` 同步；回归见 `test/provider-refresh.test.ts`（内网端点可刷新、重定向只发 1 次请求、>4 MB 中止且原文件不动、同进程内默认调用仍拒绝私网）。
-- 新增 `src/cli/upgrade-deps.ts`（`parkNodeModules` / `restoreParkedNodeModules` / `cleanupParkedNodeModules`）：`deps` 步骤前把 `node_modules` 改名到 `.tmp-pibot-parked-<stamp>/node_modules`，失败挪回、成功在探活后清理；`npm ci` 失败且旧树已挪回时不再重装。
-- `src/cli/update.ts`：win32 才 park；记录本次 `dir → parked` 并交给回滚（历史残留不参与恢复）；`deps` / `typecheck` / `build` 失败回滚时 `restoreDatabases:false`、`restart:false`；build 之后失败 `rebuildWeb:true`；detach 前用 `upgrade-status.json` 的 `pid` + `kill(pid,0)`（超龄 45 分钟放行）拦并发升级。
-- `src/cli/update-runner.ts`：`executeUpgradeRollback` 新增 `restart` / `rebuildWeb` / `parked`；只有 `parked` 记录且 `restore.ok` 的目录才跳过 `npm ci` 兜底；恢复可逆（旧树改名失败时新树改回原位）。
-- 前端 `web/src/features/settings/about/upgradePoll.ts`：`UPGRADE_POLL_STALL_TIMEOUT_MS=10min` / `UPGRADE_POLL_OFFLINE_TIMEOUT_MS=15min` / `UPGRADE_POLL_MAX_MS=40min`，`upgradeProgressKey()` 做进度指纹；`AboutTab.tsx` 用三个游标判定。
-- 决策记录 D275；回归 `test/upgrade-deps.test.ts`（12）、`test/upgrade-poll-timeout.test.ts`（6）、`test/upgrade-guard.test.ts` f-①~f-⑧（8）。
+- 发版门禁（0ecb0356）：`npm run check` 3410 tests / 3398 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
 
 ## v0.40.29 — 2026-12-04
 
@@ -81,6 +120,13 @@
 - **刷新模型私网放行（D273）**：`src/domain/provider-refresh.ts` 的目录发现改为 `guardedFetch(target.url, { headers, maxHops: 0, allowPrivate: true })` —— 私网判定按单次调用放行（不设 `PI_BOT_ALLOW_PRIVATE_FETCH` 也能刷内网网关），DNS pinning、禁止重定向、30 秒超时、4 MB 上限全部照旧；`web_fetch`、扩展网络访问与订阅目录仍受原守卫约束。回归见 `test/provider-refresh.test.ts`（内网端点可刷新、重定向只发 1 次请求、>4 MB 中止且原文件不动、同进程内默认调用仍拒绝私网）。
 - **模型最大输出**：`ProviderModelInput` / `ProviderSummaryModel` / `FetchedModel` 增 `maxTokens`；`extractModelsFromResponse()` 解析 `max_output_tokens` / `maxOutputTokens` / `max_completion_tokens` / `maxCompletionTokens` / `top_provider.max_completion_tokens` / `top_provider.max_output_tokens` / `outputTokenLimit` / `output_token_limit` / `maxTokens`（仅当端点另有显式上下文字段时才认 `max_tokens`，保留纯 `max_tokens` 兜底上下文窗口的旧语义）；`saveProvider()` 校验正整数、未提交时保留原值、`null` 清除；`#494` 自愈守卫把 `maxTokens` 纳入 `THIN_ENTRY_KEYS` 与 `USER_VALUE_KEYS` 并记进 `catalogBaseline`。回归见 `test/providers-api.test.ts`（`streamSimple` 实测 payload `max_output_tokens` 384000 vs 默认 16384）、`test/catalog-capability.test.ts`、`test/web-providers-ui.test.ts`。
 - **候选链逐项校验**：`extractModelsFromResponse()` 改用 `firstPositiveInt` 返回第一个有效值——上游给 `""` / `0` / 负数时不再让整条 `??` 链断在那里，也就不会把上下文窗口当成输出上限写进 `models.json`；`maxTokens` 取整从 `Math.round` 统一成 `Math.floor`。回归见 `test/providers-api.test.ts` 的 8 条边界断言，负对照是把实现换回旧版后该用例变红。
+- **审批与卡片等待改用持久化信号**：顶层工具审批走 `beforeTool` 的 `{ sleep }` +
+  `ToolApprovalSignal`（`app.tool_approval` v1），批准后原地执行，免掉审批后的额外模型重推理；
+  `codemode` VM 内嵌调用与 `harness.signal` 返回 `closed` / `not_found` 时仍走同步 `{ block }` +
+  `app.approval-resume` 兜底。`card-hold` 改用 `CardHoldWakeSignal`（`app.card_hold.wake`）与持久化的
+  `status: 'sleeping'`（含 2 秒兜底检查）替代原来的 50ms `sleepUntil` 轮询；重启恢复改用 `TaskInspection.record.id`。
+  无活跃 `generation` 且活跃工具都在 `sleeping` 时报 `waiting`，前端把 `sleeping` / `waiting` 映射成 `pending`。
+  回归见 `test/deferred-approval.test.ts`、`test/card-hold-promote.test.ts`、`test/web-codemode.test.ts`。
 - **图片适配的挂载位置**：`createFitImagesExtension(sharpImageProcessor)`（pi-durable 1.8.0 的 `./images/fit`）不在 `PLUGIN_META` 里（不可开关），改由 `ThreadService.extensionsFor()` 追加到**所有**扩展之后。`runtime.hooks.each` 按 `agent.extensions` 数组顺序执行 `afterTool`，排在前面的扩展仍看到原始图片；用户功能扩展（`ext_*`）的 `afterTool` 排在内置插件之后，会追加或改写图片，所以 `fit-images` 必须排到它后面才覆盖得到，早先只排在内置插件末尾会漏掉这条路径。嵌套调用（`call.parent` 有值）仍不改写。回归见 `test/fit-images.test.ts`（含 `extensionsFor` 顺序断言；负对照是把 `threads.ts` 换回改动前，该用例变红）。
 - 发版门禁（e8c523a4）：`npm run check` 3406 tests / 3394 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
 

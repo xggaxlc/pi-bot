@@ -8,6 +8,7 @@ import { AlertCircle, ChevronDown, Reply } from 'lucide-react';
 import { Hint } from '../../../components/Tooltip';
 import { EntryTimestamp } from '../../../components/EntryTimestamp';
 import { MessageFooterSlot } from '../../extensions/MessageFooterSlot';
+import { evaluateMessageFooterBadges } from '../../../lib/extExpr';
 import { entryHasThinking } from '../../../lib/entryThinking';
 
 const USER_COLLAPSE_MAX_LINES = 6;
@@ -60,6 +61,10 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   // 只推理、正文为空（或只有 toolCall）的 assistant 条目也要出内容：否则思考卡片没处渲染。
   // showThinking=false 时不为此破例。
   const hasThinking = !isUser && showThinking && entryHasThinking(entry);
+  const hasFooterBadges = React.useMemo(
+    () => (!isUser && !isAssistantError ? evaluateMessageFooterBadges(extensions, activeBot?.id, entry.telemetry).length > 0 : false),
+    [isUser, isAssistantError, extensions, activeBot?.id, entry.telemetry],
+  );
 
   if (isUser) {
     const collapsible = Boolean(displayText && isLongUserText(displayText));
@@ -94,7 +99,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
         )}
 
         {displayText ? (
-          <div className="flex flex-col items-end max-w-[min(85%,600px)]">
+          <div className="relative flex flex-col items-end max-w-[min(85%,600px)]">
             <div className="relative min-w-0 max-w-full rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs overflow-hidden">
               <div
                 className={
@@ -129,7 +134,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
                 </div>
               )}
             </div>
-            <div className="flex items-center pt-1 px-0.5 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity justify-end">
+            <div className="msg-actions-float-user msg-actions-reveal transition-opacity">
               <MessageCopyButton text={displayText} isBot={false} />
             </div>
           </div>
@@ -138,8 +143,30 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
     );
   }
 
+  const assistantActions = displayText ? (
+    <>
+      <MessageCopyButton text={displayText} isBot={true} />
+      {entry.replyable && onReply && (
+        <Hint label="回复消息">
+          <button
+            type="button"
+            aria-label="回复消息"
+            onClick={() => onReply(entry)}
+            className="min-w-6 min-h-6 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded-[var(--radius-xs)] p-1 transition-colors cursor-pointer inline-flex items-center justify-center"
+          >
+            <Reply aria-hidden="true" className="w-3.5 h-3.5" />
+          </button>
+        </Hint>
+      )}
+    </>
+  ) : null;
+
   return (
-    <div data-chat-entry={entry.id} className={`group -mx-2 flex items-start min-w-0 rounded-md p-2 transition-[box-shadow,background-color] duration-300 data-[located=true]:ring-2 data-[located=true]:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)] ${hideHeader ? 'pl-[3.25rem]' : 'gap-3'}`}>
+    <div
+      data-chat-entry={entry.id}
+      data-turn-continuation={hideHeader ? 'true' : undefined}
+      className={`group msg-row-hover relative flex items-start min-w-0 rounded-md transition-[box-shadow,background-color] duration-200 data-[located=true]:ring-2 data-[located=true]:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)] ${hideHeader ? 'ml-9 -mr-2 px-2 py-0.5' : '-mx-2 px-2 py-1 gap-3'}`}
+    >
       {!hideHeader && (
         <div className="mt-0.5 select-none shrink-0">
           <BotAvatarIcon
@@ -150,7 +177,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
         </div>
       )}
 
-      <div className="flex-1 min-w-0 max-w-[760px] space-y-1.5">
+      <div className="flex-1 min-w-0 max-w-[760px] space-y-1">
         {!hideHeader && (
           <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] select-none">
             <span className="font-semibold text-[var(--text-primary)]">
@@ -187,7 +214,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
                 {entry.error || entry.text || '模型响应异常，未返回有效输出'}
               </div>
             </div>
-            <div className="flex items-center pt-1 px-0.5 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity justify-start">
+            <div className="msg-actions-float-bot msg-actions-reveal transition-opacity">
               <MessageCopyButton text={entry.error || entry.text} isBot={true} />
             </div>
           </div>
@@ -212,19 +239,18 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
               extensions={extensions}
               botId={activeBot?.id}
               telemetry={entry.telemetry}
+              trailingActions={
+                assistantActions && hasFooterBadges ? (
+                  <div className="msg-actions-reveal inline-flex items-center gap-0.5 ml-0.5 transition-opacity">
+                    {assistantActions}
+                  </div>
+                ) : undefined
+              }
             />
 
-            {displayText && (
-              <div className="flex items-center pt-1.5 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity justify-start">
-                <MessageCopyButton text={displayText} isBot={true} />
-                {entry.replyable && onReply && (
-                  <Hint label="回复消息">
-                    <button type="button" aria-label="回复消息" onClick={() => onReply(entry)}
-                      className="text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded-[var(--radius-xs)] p-1 cursor-pointer">
-                      <Reply className="w-3.5 h-3.5" />
-                    </button>
-                  </Hint>
-                )}
+            {assistantActions && !hasFooterBadges && (
+              <div className="msg-actions-float-bot msg-actions-reveal transition-opacity">
+                {assistantActions}
               </div>
             )}
           </div>
