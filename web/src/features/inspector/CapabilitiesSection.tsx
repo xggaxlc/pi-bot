@@ -167,7 +167,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
             disabled={!conversationId}
             onClick={() => setMemoryModalOpen(true)}
             className={cn(
-              'w-full text-left rounded-[var(--radius-md)] p-2 -mx-2 space-y-1.5 transition-colors group',
+              'w-full text-left rounded-[var(--radius-sm)] px-1.5 py-1.5 -mx-1.5 space-y-1.5 transition-colors group',
               conversationId ? 'hover:bg-[var(--bg-hover)] cursor-pointer' : 'opacity-60 cursor-default',
             )}
           >
@@ -216,7 +216,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
               type="button"
               onClick={() => openSkillsModal('all')}
               aria-label="查看可用技能列表"
-              className="w-full text-left flex items-center justify-between gap-2 rounded-[var(--radius-md)] px-2 py-1.5 -mx-2 text-[11px] hover:bg-[var(--bg-hover)] transition-colors group cursor-pointer"
+              className="w-full text-left flex items-center justify-between gap-2 rounded-[var(--radius-sm)] px-1.5 py-1.5 -mx-1.5 text-[11px] hover:bg-[var(--bg-hover)] transition-colors group cursor-pointer"
             >
               <span className="flex items-center gap-1 text-[var(--text-secondary)] font-medium">
                 <Sparkles className="size-3 text-[var(--text-muted)]" />
@@ -262,7 +262,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
                     key={`p-${s.name}`}
                     type="button"
                     onClick={() => openSkillsModal('all', { source: s.source, name: s.name })}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-md)] bg-[var(--accent-brand-soft)] border border-[color-mix(in_srgb,var(--accent-brand)_35%,transparent)] text-[10.5px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-brand)] transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand-soft)] border border-[color-mix(in_srgb,var(--accent-brand)_30%,transparent)] text-[10.5px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-brand)] transition-colors cursor-pointer"
                     title={`${s.name} (私有技能 · 点击查看详情)`}
                   >
                     <FolderGit2 className="size-2.5 text-[var(--accent-brand)]" />
@@ -274,7 +274,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
                     key={`s-${s.source}-${s.name}`}
                     type="button"
                     onClick={() => openSkillsModal('all', { source: s.source, name: s.name })}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
                     title={`${s.name} (${s.source === 'builtin' ? '内置技能' : '共享技能'} · 点击查看详情)`}
                   >
                     {s.name}
@@ -284,7 +284,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
                   <button
                     type="button"
                     onClick={() => openSkillsModal('shared')}
-                    className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors tabular-nums cursor-pointer"
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors tabular-nums cursor-pointer"
                   >
                     <span>+{skills!.shared.length - 8} 更多</span>
                     <ChevronRight className="size-2.5" />

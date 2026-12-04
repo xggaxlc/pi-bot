@@ -193,7 +193,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
         </div>
 
         {/* 单面板扁平折叠检查器分区（折叠时在各模块头部突出重点指标） */}
-        <div className="flex-1 overflow-y-auto overflow-x-hidden divide-y divide-[var(--border-subtle)] pb-[env(safe-area-inset-bottom,0px)]">
+        <div className="inspector-pane flex-1 overflow-y-auto overflow-x-hidden divide-y divide-[var(--border-subtle)] pb-[env(safe-area-inset-bottom,0px)]">
           {/* 1. 运行状态（上下文窗口 · 扩展运行指标 · 提示词预览） */}
           <RuntimeSection
             liveState={liveState}

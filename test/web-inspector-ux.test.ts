@@ -88,11 +88,12 @@ test('1. 工作台定时任务卡片突出重点且可点开只读详情弹窗�
   );
 
   assert.ok(sectionHtml.includes('查看定时任务「dw-mini 夜间巡检 (每日 23:30)」详情'));
-  assert.ok(sectionHtml.includes('任务内容'));
   assert.ok(sectionHtml.includes('查看详情'));
   assert.ok(sectionHtml.includes('每天 23:30'));
   assert.ok(sectionHtml.includes('共 22 次'));
-  // 卡片降噪：原始 cron 与时区收进详情弹窗，不再塞满窄卡片
+  // 卡片进一步精简：指令预览、原始 cron 与时区全部收进详情弹窗，点卡查看完整内容
+  assert.equal(sectionHtml.includes('任务内容'), false);
+  assert.equal(sectionHtml.includes('判定标准见'), false);
   assert.equal(sectionHtml.includes('30 23 * * *'), false);
   assert.equal(sectionHtml.includes('Asia/Shanghai'), false);
 

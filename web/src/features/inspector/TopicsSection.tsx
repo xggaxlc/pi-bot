@@ -118,7 +118,7 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
               placeholder="搜索话题或 #序号"
               aria-label="搜索历史话题"
               data-testid="topics-search-input"
-              className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1 pl-6 pr-6 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:outline-none"
+              className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1 pl-6 pr-6 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:outline-none"
             />
             {draftQuery && (
               <button
@@ -170,7 +170,7 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
                     if (!topic.isCurrent) onOpenTopic(topic);
                   }}
                   title={topic.preview || `话题 ${topic.index}`}
-                  className={`flex w-full min-w-0 flex-col gap-0.5 rounded-[var(--radius-md)] p-2 text-left text-xs transition-all ${
+                  className={`flex w-full min-w-0 flex-col gap-0.5 rounded-[var(--radius-sm)] p-2 text-left text-xs transition-colors ${
                     topic.isCurrent
                       ? 'cursor-default bg-[var(--accent-brand-soft)] border border-[var(--border-user-bubble,var(--accent-brand))] text-[var(--text-secondary)]'
                       : 'cursor-pointer border border-transparent hover:border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]'
@@ -186,7 +186,7 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
                         #{topic.index}
                       </span>
                       {topic.isCurrent && (
-                        <span className="rounded-full bg-[var(--accent-brand-fill,var(--accent-brand))] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--accent-brand-fg)] whitespace-nowrap shrink-0">
+                        <span className="text-[10.5px] font-medium text-[var(--accent-brand)] whitespace-nowrap shrink-0">
                           当前话题
                         </span>
                       )}
@@ -212,13 +212,13 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
                 type="button"
                 disabled={loadingMore}
                 onClick={() => onLoadMore?.()}
-                className="mt-0.5 inline-flex w-full items-center justify-center gap-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] px-2 py-1.5 text-[10.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-60 cursor-pointer"
+                className="mt-0.5 inline-flex w-full items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] px-2 py-1.5 text-[10.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-60 cursor-pointer"
               >
                 <ChevronDown className={`h-3 w-3 ${loadingMore ? 'animate-pulse' : ''}`} />
                 {loadingMore ? '加载中…' : `加载更多（已显示 ${topics.length} / ${totalCount}）`}
               </button>
             ) : topics.length > 1 ? (
-              <p className="px-1 pt-1 text-center text-[9.5px] text-[var(--text-muted)]">
+              <p className="px-1 pt-1 text-center text-[10.5px] text-[var(--text-muted)]">
                 共 {totalCount} 个话题
               </p>
             ) : null}

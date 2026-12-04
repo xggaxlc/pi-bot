@@ -3,7 +3,7 @@ version: alpha
 name: Pi-bot Warm Neutral
 description: >
   Pi-bot 多主题设计系统规范（默认主题 Warm Neutral「暖调纸墨」）：以暖调中性色为画布基底、翡翠绿为克制的品牌强调色，
-  配合锐利石墨（cool-slate）、深海蔚蓝（ocean-indigo）、暮光紫韵（plum-violet）四套浅/深协调预设，
+  配合极简纯白（cool-slate）、深海蔚蓝（ocean-indigo）、暮光紫韵（plum-violet）四套浅/深协调预设，
   统一驱动画布、侧边栏、主表面、代码块与圆角轮廓，适配桌面三栏工作台与移动端安全区的聊天、任务编排与设置界面。
 ---
 
@@ -13,7 +13,7 @@ description: >
 
 Pi-bot 是一个面向个人与多智能体协作的对话式工作台（`React 18` + `Tailwind CSS v3` + `Radix UI` 无头原语 + `web/src/ui/` 自建基础组件）。界面默认视觉定位为 **Warm Neutral（暖调纸墨 / `warm-neutral`）**，并在同一语义 Token 体系上提供四套在色相、表面层阶、边框阴影对比度与圆角锐度上鲜明区分的浅/深双模式主题预设：
 
-- **克制、低眩光的阅读底座**：默认预设 `warm-neutral` 舍弃冷峻的纯白与纯黑，采用暖米灰（`#f5f3ee` / `#fcfbf8`）与暖炭黑（`#111110` / `#181816`）分层承托长对话流与密集任务信息；其余三套预设分别呈现建筑曜石纯正单色石墨（`cool-slate`）、深海蔚蓝（`ocean-indigo`）与暮光紫韵（`plum-violet`）。
+- **克制、低眩光的阅读底座**：默认预设 `warm-neutral` 舍弃冷峻的纯白与纯黑，采用暖米灰（`#f5f3ee` / `#fcfbf8`）与暖炭黑（`#111110` / `#181816`）分层承托长对话流与密集任务信息；其余三套预设分别呈现类似 Antigravity 的纯净雪白与炭黑单色极简风（`cool-slate`）、深海蔚蓝（`ocean-indigo`）与暮光紫韵（`plum-violet`）。
 - **信息分层优先**：左侧智能体导航（`--bg-sidebar`）、中间流式对话与卡片时间线（`--bg-surface`）、右侧可调宽工作台（`--bg-sidebar`）在桌面端通过 1px 发丝分割线与专属表面色阶齐边分栏（Flat Split-View Chrome），内部采用分割线分区而非多层盒子嵌套；代码块（`--bg-code`）与实体消息卡各自成层。
 - **单一品牌交互色**：以 `--accent-brand`（图标/边框/轻强调）与 `--accent-brand-fill` / `--accent-brand-fg`（实心主按钮与胶囊交互，确保全预设 WCAG AA `>= 4.5:1`）聚焦主动作与激活态；状态反馈严格区分运行（`sky`）、完成（`emerald`）、警告/等待（`amber`）与错误/未读（`rose`）。
 - **多主题预设架构**：通过 `localStorage` 键 `pibot:theme-preset` 持久化当前风格，并将 `data-theme-preset` 属性写入 `<html>` 根节点（支持 `warm-neutral`、`cool-slate`、`ocean-indigo`、`plum-violet`），由 `@web/index.html` 首屏防闪烁脚本、`@web/src/lib/theme.ts`、`@web/src/index.css`、设置面板 `ThemePresetPicker`（含迷你工作台双栏预览色卡 `data-theme-swatch`）与 `Cmd+K` 命令面板共同驱动。
@@ -139,7 +139,7 @@ colors:
 | 预设 ID（`ThemePresetId`） | 中文名称 | 浅色画布 / 侧栏 / 表面 / 强调 / 实心 / 气泡 / 代码 | 深色画布 / 侧栏 / 表面 / 强调 / 实心 / 气泡 / 代码 | 圆角尺度（`xs..2xl`）与边框阴影性格 |
 | --- | --- | --- | --- | --- |
 | `warm-neutral`（默认） | 暖调纸墨 | `#f5f3ee` / `#edeae2` / `#fcfbf8` / `#059669` / `#047857` / `#e3f2eb` / `#191816` | `#111110` / `#141311` / `#181816` / `#10b981` / `#10b981` / `#162e24` / `#191816` | `6/8/12/16/20/20px`；暖米灰纸感画布、柔纸边框与温润阴影 |
-| `cool-slate` | 锐利石墨 | `#eef0f3` / `#e5e8ed` / `#ffffff` / `#262930` / `#181b20` / `#eaedf2` / `#111317` | `#0a0b0e` / `#121419` / `#181b21` / `#d8dbe0` / `#ebedf0` / `#222730` / `#07080a` | `2/4/6/8/10/10px`；阳极石墨三层阶梯、哑光碳素深色与曜石炭墨/铂银高对比无彩交互 |
+| `cool-slate` | 极简纯白 | `#fafafa` / `#f6f7f9` / `#ffffff` / `#272b33` / `#181a20` / `#f1f3f6` / `#13151a` | `#0a0b0e` / `#111318` / `#17191e` / `#d8dbe0` / `#ebedf0` / `#21252d` / `#08090b` | `2/4/6/8/10/10px`；Antigravity 式纯净雪白画布与极浅灰侧栏、炭黑单色高对比交互 |
 | `ocean-indigo` | 深海蔚蓝 | `#d8e6f8` / `#e4eefb` / `#f4f8fe` / `#1d4ed8` / `#1e40af` / `#cde0fc` / `#081429` | `#060f21` / `#0a1730` / `#0e1e3d` / `#38bdf8` / `#38bdf8` / `#193c7a` / `#050e1f` | `8/10/14/18/24/24px`；清澈蔚蓝浅底与深海藏蓝夜景、蓝调氛围阴影 |
 | `plum-violet` | 暮光紫韵 | `#ece4f8` / `#e5daf6` / `#faf7ff` / `#7c3aed` / `#6d28d9` / `#e7d6ff` / `#160d26` | `#0e0917` / `#140d21` / `#1a112b` / `#a78bfa` / `#a78bfa` / `#36215c` / `#110a1f` | `6/8/12/15/18/18px`；淡紫雾感浅底与黑曜梅紫夜景、高对比紫韵边框与阴影 |
 
@@ -148,8 +148,8 @@ colors:
 - **Tailwind / Radix HSL 桥接变量**：`--background`、`--foreground`、`--card`、`--popover`、`--primary`、`--secondary`、`--muted`、`--accent`、`--destructive`、`--border`、`--input`、`--ring` 在 `@web/src/index.css` 中随各预设浅/深规则同步覆盖；`@web/tailwind.config.js` 新增 `colors.sidebar`（`var(--bg-sidebar)`）与 `borderRadius.2xl`（`var(--radius-2xl)`）。
 - **沙盒微件同步列表**：`SYNCED_THEME_CSS_VARS`（`@web/src/lib/sandboxedIframe.ts`）会在主题明暗或风格变化时将 **27** 个核心 CSS 变量（含 `--bg-sidebar`、`--bg-code*`、`--text-code*`、`--border-code`、`--accent-brand-fill` 与 `--radius-xs`..`--radius-2xl`）推送至扩展 iframe；`SandboxedIframeBlock` 的 `MutationObserver` 同时监听 `class`、`data-theme`、`data-theme-preset` 与 `style`。
 - **WCAG AA 对比度门禁（全 8 组预设/明暗均通过 `>= 4.5:1` 校验）**：
-  - `button-primary`（`--accent-brand-fg` on `--accent-brand-fill`）：`warm-neutral` 浅色 `#ffffff` on `#047857` = `5.48:1`（深色 `#051b11` on `#10b981` = `7.07:1`）；`cool-slate` 为 `17.26:1` / `16.35:1`；`ocean-indigo` 为 `8.72:1` / `8.59:1`；`plum-violet` 为 `7.10:1` / `7.09:1`。
-  - `attachment-download-pill`（`--accent-brand-fill` on `--accent-brand-soft` 压 `--bg-elevated`）：`warm-neutral` 浅色 `4.80:1`、深色 `4.83:1`（压 `--bg-surface` 为 `4.66:1` / `5.57:1`）；`cool-slate` 为 `14.88:1` / `9.17:1`；`ocean-indigo` 为 `7.37:1` / `4.66:1`；`plum-violet` 为 `6.03:1` / `4.60:1`；悬停态反色使用 `--accent-brand-fg` on `--accent-brand-fill`（全预设 `>= 5.48:1`）。
+  - `button-primary`（`--accent-brand-fg` on `--accent-brand-fill`）：`warm-neutral` 浅色 `#ffffff` on `#047857` = `5.48:1`（深色 `#051b11` on `#10b981` = `7.07:1`）；`cool-slate` 为 `17.39:1` / `16.35:1`；`ocean-indigo` 为 `8.72:1` / `8.59:1`；`plum-violet` 为 `7.10:1` / `7.09:1`。
+  - `attachment-download-pill`（`--accent-brand-fill` on `--accent-brand-soft` 压 `--bg-elevated`）：`warm-neutral` 浅色 `4.80:1`、深色 `4.83:1`（压 `--bg-surface` 为 `4.66:1` / `5.57:1`）；`cool-slate` 为 `15.41:1` / `9.30:1`；`ocean-indigo` 为 `7.37:1` / `4.66:1`；`plum-violet` 为 `6.03:1` / `4.60:1`；悬停态反色使用 `--accent-brand-fg` on `--accent-brand-fill`（全预设 `>= 5.48:1`）。
   - `button-danger` / `button-danger-dark`：浅深两色统一使用 `--danger-fill`（`#e11d48`）+ `#ffffff` = `4.70:1`，悬停 `--danger-fill-hover`（`#be123c`）+ `#ffffff` = `6.29:1`。
   - `caption-muted` / `--text-muted`：`warm-neutral` 浅色 `#6c665e` 压 `--bg-surface`（`#fcfbf8`）= `5.48:1`、压 `--bg-canvas`（`#f5f3ee`）= `5.12:1`、压 `--bg-sidebar`（`#edeae2`）= `4.72:1`、压 `--bg-surface-2`（`#efece6`）= `4.81:1`、压 `--bg-elevated`（`#ffffff`）= `5.68:1`；深色 `#958f86` 压 `--bg-surface`（`#181816`）= `5.55:1`、压 `--bg-canvas`（`#111110`）= `5.89:1`、压 `--bg-sidebar`（`#141311`）= `5.79:1`、压 `--bg-surface-2`（`#21201d`）= `5.08:1`、压 `--bg-elevated`（`#252421`）= `4.84:1`。全 8 块的所有正文、次级、辅助、侧栏、气泡、代码块（`>= 14.13:1` / 次要 `>= 6.44:1`）与 Tooltip 组合均 `>= 4.5:1`。
   - `--accent-brand` 只作图标、激活线、进度条与边框用色，不当正文或按钮文字：在 `warm-neutral` 浅色下压 `--bg-canvas` 为 `3.40:1`（压 `--bg-surface` 为 `3.64:1`；其余 7 个组合压 `--bg-canvas` 均 `>= 4.62:1`）。要可读文字请用 `--accent-brand-fill` 或 `--text-*`。
@@ -234,7 +234,7 @@ typography:
 
 ## Layout
 
-整体采用 `100dvh` + `overscroll-behavior: none` 视口锁定的三栏自适应桌面壳层（`@web/src/app/App.tsx`），桌面端以 `h-12`（`48px`）顶部导航栏对齐贯穿三栏、1px `--border-subtle` 分割线衔接齐边分栏；右侧工作台与设置弹窗内部采用发丝分割线层级（避免卡片套卡片）。移动端通过抽屉（`Sheet` / 滑动侧栏）与 `env(safe-area-inset-*)` 安全区适配全屏操作；正文消息滚动区使用 `.chat-scroll-pane`（`scrollbar-gutter: stable`）与 CSS 标准细滚动条（`scrollbar-width: thin` + `scrollbar-color`，带 `@supports not` WebKit 兜底）。
+整体采用 `100dvh` + `overscroll-behavior: none` 视口锁定的三栏自适应桌面壳层（`@web/src/app/App.tsx`），桌面端以 `h-12`（`48px`）顶部导航栏对齐贯穿三栏、1px `--border-subtle` 分割线衔接齐边分栏；右侧工作台启用 `.inspector-pane` 紧凑方正圆角（`3–6px`）与 `py-2.5` 对称展开留白，精简定时任务行概览并将长指令正文收进只读详情弹窗；工作台与设置弹窗内部统一采用发丝分割线层级（避免卡片套卡片）。移动端通过抽屉（`Sheet` / 滑动侧栏）与 `env(safe-area-inset-*)` 安全区适配全屏操作；正文消息滚动区使用 `.chat-scroll-pane`（`scrollbar-gutter: stable`）与 CSS 标准细滚动条（`scrollbar-width: thin` + `scrollbar-color`，带 `@supports not` WebKit 兜底）。
 
 ```yaml
 spacing:
@@ -277,7 +277,7 @@ spacing:
   - `--shadow-md`: `0 8px 24px -4px rgba(24, 23, 21, 0.08), 0 2px 6px rgba(24, 23, 21, 0.04)`（输入框聚焦态、Tooltip、回到底部悬浮胶囊）
   - `--shadow-lg`: `0 20px 48px -12px rgba(24, 23, 21, 0.16), 0 4px 12px rgba(24, 23, 21, 0.06)`（模态弹窗、移动端抽屉）
 - **其他三套预设的边框与阴影性格**：
-  - `cool-slate`：建筑工程制图风格 1px 发丝边框（`--border-subtle` / `--border-strong` 不透明度 `0.105/0.21` 浅、`0.11/0.22` 深），搭配平直利落的无漫散阴影（`--shadow-xs: 0 1px 0 ...`、`--shadow-sm: 0 1px 2px ...`）。
+  - `cool-slate`（极简纯白）：Antigravity 式轻量 1px 发丝边框（`--border-subtle` / `--border-strong` 不透明度 `0.095/0.19` 浅、`0.11/0.22` 深），搭配平直克制的阴影（`--shadow-xs: 0 1px 0 ...`、`--shadow-sm: 0 1px 2px ...`）。
   - `ocean-indigo`：中等对比海蓝边框（浅 `0.13/0.24`、深 `0.15/0.28`），搭配带蔚蓝冷调的环境光阴影（深色带 `rgba(56, 189, 248, 0.06..0.1)` 微光边缘）。
   - `plum-violet`：高对比紫韵边框（浅 `0.16/0.29`、深 `0.18/0.32`），搭配浓郁梅紫调纵深阴影。
 - **深色模式层级**：除阴影加深至 `0.4–0.8` 维持浮层分离感外，表面明度随 `--bg-canvas` → `--bg-sidebar` → `--bg-surface` → `--bg-surface-2` → `--bg-elevated` 逐级抬升。
@@ -301,7 +301,7 @@ rounded:
 
 - **四套预设圆角尺度对照（`xs / sm / md / lg / xl / 2xl`）**：
   - `warm-neutral`（均衡纸墨）：`6px / 8px / 12px / 16px / 20px / 20px`（`--radius: 12px`）
-  - `cool-slate`（锐利石墨）：`2px / 4px / 6px / 8px / 10px / 10px`（`--radius: 6px`，硬朗建筑直角感）
+  - `cool-slate`（极简纯白）：`2px / 4px / 6px / 8px / 10px / 10px`（`--radius: 6px`，利落平直轮廓）
   - `ocean-indigo`（深海蔚蓝）：`8px / 10px / 14px / 18px / 24px / 24px`（`--radius: 14px`，大弧度海湾柔角）
   - `plum-violet`（暮光紫韵）：`6px / 8px / 12px / 15px / 18px / 18px`（`--radius: 12px`，适中丰润曲线）
 - **智能体头像（Squircle）**：所有 Bot 统一采用圆角方形容器（`xs: 5px`、`sm: 6px`、`md: 8px`、`lg: 12px`、`xl: 16px`），只通过图标与背景色区分职能，不做圆形/方形混用。

@@ -138,7 +138,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
       defaultOpen={true}
       badge={
         isRunning ? (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] font-medium bg-sky-500/12 text-sky-700 dark:text-sky-300 whitespace-nowrap shrink-0">
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-700 dark:text-sky-300 whitespace-nowrap shrink-0">
             <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse shrink-0" />
             <span>运行中{!isAcpBot && turns > 0 ? ` · ${turns}轮` : ''}</span>
           </span>
