@@ -188,6 +188,108 @@ test('mergeThreadEntries: 没被认领的临时气泡留在列表尾；超时（
   );
 });
 
+test('mergeThreadEntries: 带 slashCommand 的乐观气泡与服务端条目正确去重（含裸 ACP、独立技能与未知指令）', () => {
+  const now = Date.now();
+  // 1. 显式 /skill: 两端均剥离，正常认领
+  const tempSkill = entry({
+    id: 'temp-skill',
+    text: '帮我改下样式',
+    slashCommand: { kind: 'skill', name: 'gemini-frontend-design', raw: '/skill:gemini-frontend-design' },
+    ts: now,
+    seq: Number.MAX_SAFE_INTEGER,
+  });
+  const mergedSkill = mergeThreadEntries(
+    [tempSkill],
+    [
+      entry({
+        id: 'e10',
+        text: '帮我改下样式',
+        slashCommand: { kind: 'skill', name: 'gemini-frontend-design', raw: '/skill:gemini-frontend-design' },
+        ts: now,
+        seq: 10,
+      }),
+    ],
+    now,
+  );
+  assert.deepEqual(
+    mergedSkill.entries.map((item) => item.id),
+    ['e10'],
+  );
+  assert.deepEqual(
+    mergedSkill.dropped.map((item) => item.id),
+    ['temp-skill'],
+  );
+
+  // 2. 裸 `/<agentId>`：乐观气泡未剥离、服务端剥离并附带 slashCommand，依然按还原全文认领
+  const tempBareAcp = entry({
+    id: 'temp-acp',
+    text: '/claude-code 检查 auth',
+    ts: now,
+    seq: Number.MAX_SAFE_INTEGER,
+  });
+  const mergedAcp = mergeThreadEntries(
+    [tempBareAcp],
+    [
+      entry({
+        id: 'e11',
+        text: '检查 auth',
+        slashCommand: { kind: 'acp', name: 'claude-code', label: 'Claude Code', raw: '/claude-code' },
+        ts: now,
+        seq: 11,
+      }),
+    ],
+    now,
+  );
+  assert.deepEqual(
+    mergedAcp.entries.map((item) => item.id),
+    ['e11'],
+  );
+
+  // 3. 未知技能：乐观气泡剥离、服务端未展开保留原文，也能认领
+  const tempUnknown = entry({
+    id: 'temp-unknown',
+    text: 'foo',
+    slashCommand: { kind: 'skill', name: 'not-exists', raw: '/skill:not-exists' },
+    ts: now,
+    seq: Number.MAX_SAFE_INTEGER,
+  });
+  const mergedUnknown = mergeThreadEntries(
+    [tempUnknown],
+    [entry({ id: 'e12', text: '/skill:not-exists foo', ts: now, seq: 12 })],
+    now,
+  );
+  assert.deepEqual(
+    mergedUnknown.entries.map((item) => item.id),
+    ['e12'],
+  );
+
+  // 4. 独立技能 `/skill:a` 与 `/skill:b`（text 均为空串）不误认领
+  const tempStandaloneA = entry({
+    id: 'temp-sa',
+    text: '',
+    slashCommand: { kind: 'skill', name: 'a', raw: '/skill:a' },
+    ts: now,
+    seq: Number.MAX_SAFE_INTEGER,
+  });
+  const keptStandaloneA = mergeThreadEntries(
+    [tempStandaloneA],
+    [
+      entry({
+        id: 'e13',
+        text: '',
+        slashCommand: { kind: 'skill', name: 'b', raw: '/skill:b' },
+        ts: now,
+        seq: 13,
+      }),
+    ],
+    now,
+  );
+  assert.deepEqual(
+    keptStandaloneA.entries.map((item) => item.id),
+    ['e13', 'temp-sa'],
+  );
+});
+
 test('isForConversation: 对不上当前会话 / 没有当前会话 → 一律丢（切 Bot 过渡期的旧连接事件）', () => {
   assert.equal(isForConversation({ conversationId: 'conv-1' }, 'conv-1'), true);
   assert.equal(isForConversation({ conversationId: 'conv-2' }, 'conv-1'), false);

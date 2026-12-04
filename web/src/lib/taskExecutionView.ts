@@ -131,7 +131,9 @@ export function isTraceEntry(entry: ThreadEntry, options: TraceOptions = {}): bo
     const body = describeMessageBody(entry, options);
     return body.renderer || body.error !== null || hasAttachments;
   }
-  if (entry.role === 'bot-message' || entry.role === 'user') return hasText || hasAttachments;
+  if (entry.role === 'bot-message' || entry.role === 'user') {
+    return hasText || hasAttachments || (entry.role === 'user' && Boolean(entry.slashCommand));
+  }
   // Bot 主动投递的文件（`send_file`）：图 / 文件卡本身就是内容，没有 caption 也要显示。
   if (entry.role === 'bot-file') return hasText || hasAttachments;
   return false;

@@ -14,16 +14,19 @@ import type { ModelManager } from './models.js';
 import type { EntryTelemetry, ExtCardView } from '../contracts/extensions.js';
 import type { FollowUpView } from '../contracts/followup.js';
 import type { SecretRequestView } from '../contracts/secrets.js';
-import type {
-  CompactionFailureView,
-  CompactionView,
-  LiveNestedToolProgress,
-  LiveStateView,
-  PromptPreviewView,
-  QueuedSubmission,
-  ThreadAttachment,
-  ThreadEntry,
-  TodoItemView,
+import {
+  normalizeStoredUserSlashCommand,
+  parseExplicitUserSlashCommand,
+  stripStoredUserSlashCommand,
+  type CompactionFailureView,
+  type CompactionView,
+  type LiveNestedToolProgress,
+  type LiveStateView,
+  type PromptPreviewView,
+  type QueuedSubmission,
+  type ThreadAttachment,
+  type ThreadEntry,
+  type TodoItemView,
 } from '../contracts/thread.js';
 import { normalizeTodoItems } from './todos.js';
 import {
@@ -461,6 +464,18 @@ export function createLiveView(deps: LiveViewDeps) {
           }
           const attachments = queuedAttachments(threadBotId, item);
           if (attachments) queued.attachments = attachments;
+          if (queued.origin === 'user') {
+            const storedSlash = normalizeStoredUserSlashCommand(
+              (item.entry?.data as { slashCommand?: unknown } | undefined)?.slashCommand,
+            );
+            const matchedStored = storedSlash ? stripStoredUserSlashCommand(queued.text, storedSlash) : null;
+            if (matchedStored) {
+              queued.slashCommand = matchedStored.command;
+            } else {
+              const parsedExplicit = parseExplicitUserSlashCommand(queued.text);
+              if (parsedExplicit) queued.slashCommand = parsedExplicit.command;
+            }
+          }
           return queued;
         });
 
@@ -718,7 +733,12 @@ export function createLiveView(deps: LiveViewDeps) {
       if (!entry || entry.role === 'secret-request' || entry.role === 'ext-card') return 'skipped';
       // Design §7.1: tool results are indexed too, truncated to 2,000 characters and tagged `tool`;
       // thinking is never indexed. `toThreadEntry` already dropped the model's reasoning blocks.
-      const text = entry.role === 'tool' ? entry.text.slice(0, 2000) : entry.text;
+      const text =
+        entry.role === 'tool'
+          ? entry.text.slice(0, 2000)
+          : !entry.text.trim() && entry.slashCommand
+            ? entry.slashCommand.raw
+            : entry.text;
       // Only **blank** entries are unindexable. A 1–2 character message used to be dropped here (and inside
       // `MemoryDb.indexChunk`), which permanently removed the most common Chinese acknowledgements — 「好」
       // 「收到」「可以」 — from recall. Short is not empty: a two-character chunk is still reachable through the

@@ -34,8 +34,8 @@ import {
 } from '../domain/types.js';
 import { executionConversationId } from '../domain/types.js';
 import { buildUserModelText } from './user-message-format.js';
-import { expandAcpSlashCommand } from '../domain/acp-config.js';
-import { expandSkillCommand, parseSkillCommand } from '../domain/skills.js';
+import { expandAcpSlashCommandWithMeta } from '../domain/acp-config.js';
+import { expandSkillCommandWithMeta, parseSkillCommand } from '../domain/skills.js';
 import { skillIndexCache } from '../domain/skills-cache.js';
 import { createLogger, runWithLogContext } from '../log.js';
 import type { MemoryStore } from '../memory/store.js';
@@ -825,12 +825,16 @@ export class ConversationService {
     }
     const saved = [...savedExisting, ...savedDirect, ...savedStaged];
     let expandedText = text;
+    let slashCommand: { kind: 'skill' | 'acp'; name: string; label?: string; raw: string } | undefined;
     if (!options.skipModelExpansion) {
-      // `/skill:<name> ...` 与 `/<acpAgentId> ...` 在发给模型前展开；聊天记录里仍保留用户原始输入。
+      // `/skill:<name> ...` 与 `/<acpAgentId> ...` 在发给模型前展开；聊天记录里仍保留用户原始输入，
+      // 同时写入结构化 `slashCommand` 供视图层剥离指令前缀并以徽章展示。
       // 先判前缀再取索引：`indexFor` 会 readdir + 逐条目 stat（几毫秒同步扫盘），普通消息不该付这个钱。
-      expandedText = parseSkillCommand(text)
-        ? expandSkillCommand(skillIndexCache.indexFor(botId), text)
-        : expandAcpSlashCommand(text);
+      const result = parseSkillCommand(text)
+        ? expandSkillCommandWithMeta(skillIndexCache.indexFor(botId), text)
+        : expandAcpSlashCommandWithMeta(text);
+      expandedText = result.expanded;
+      slashCommand = result.slashCommand;
     }
     // 当前时间放在**这条 user 消息的开头**，不进 system 前缀：写进历史后这一段就不再变，缓存只多一条消息；
     // 放进 system 则每分钟都换一次前缀，整段缓存全部失效。
@@ -843,6 +847,7 @@ export class ConversationService {
     }));
     // `at` is the transcript's own clock: storage keeps no timestamp, so the writer has to record one.
     const entry: { [key: string]: JsonValue } = { author: 'user', text: displayMessage(text, saved), at: Date.now() };
+    if (slashCommand) entry.slashCommand = { ...slashCommand };
     if (reply) entry.reply = { ...reply };
     if (attachments.length > 0) {
       entry.attachments = attachments.map((file) => ({ name: file.name, kind: file.kind, url: file.url }));

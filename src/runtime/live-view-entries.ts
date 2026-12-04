@@ -4,7 +4,16 @@ import type { WorkDecisionAnswer, WorkDecisionClosedReason } from '../domain/typ
 import { conversationKey } from './ids.js';
 import type { EntryTelemetry, ExtCardView } from '../contracts/extensions.js';
 import type { SecretRequestView } from '../contracts/secrets.js';
-import type { MessageReply, PromptPreviewView, ThreadAttachment, ThreadEntry } from '../contracts/thread.js';
+import {
+  normalizeStoredUserSlashCommand,
+  parseExplicitUserSlashCommand,
+  stripStoredUserSlashCommand,
+  type MessageReply,
+  type PromptPreviewView,
+  type ThreadAttachment,
+  type ThreadEntry,
+  type UserSlashCommand,
+} from '../contracts/thread.js';
 import {
   extractAssistantToolCalls,
   extractEntryTelemetry,
@@ -171,6 +180,81 @@ export function isHiddenInternalEntry(
     return true;
   }
   return false;
+}
+
+const SKILL_OPEN_TAG_RE = /<skill\s+name="([^"]+)"/i;
+const ACP_EXPANDED_PREFIX_RE = /用户通过快捷指令要求将以下任务委派给外部 ACP 智能体 "([^"]+)"（([^）]+)）执行。/;
+const BARE_ACP_SLASH_RE = /^(\/([a-zA-Z0-9][a-zA-Z0-9._-]{0,63}))\s+([\s\S]+)$/;
+
+function resolveUserDisplay(
+  rawText: string,
+  rawStoredCommand: unknown,
+  options: { kind: string; modelText?: string },
+): { text: string; slashCommand?: UserSlashCommand } {
+  const cleaned = cleanUserMessageText(rawText);
+  const stored = normalizeStoredUserSlashCommand(rawStoredCommand);
+  if (stored) {
+    const stripped = stripStoredUserSlashCommand(cleaned, stored);
+    if (stripped) {
+      return { text: stripped.body, slashCommand: stripped.command };
+    }
+  }
+  if (options.kind === 'app.chat') {
+    if (options.modelText !== undefined) {
+      const parsed = parseExplicitUserSlashCommand(cleaned);
+      if (parsed) {
+        if (parsed.command.kind === 'skill' && options.modelText.includes('<skill name="')) {
+          const tagMatch = SKILL_OPEN_TAG_RE.exec(options.modelText);
+          if (tagMatch) {
+            const canonicalName = tagMatch[1]?.trim() || parsed.command.name;
+            return {
+              text: parsed.body,
+              slashCommand: { ...parsed.command, name: canonicalName },
+            };
+          }
+        } else if (parsed.command.kind === 'acp') {
+          const acpMatch = ACP_EXPANDED_PREFIX_RE.exec(options.modelText);
+          if (acpMatch && acpMatch[1] === parsed.command.name) {
+            const displayName = acpMatch[2]?.trim() || parsed.command.name;
+            return {
+              text: parsed.body,
+              slashCommand: {
+                kind: 'acp',
+                name: parsed.command.name,
+                ...(displayName !== parsed.command.name ? { label: displayName } : {}),
+                raw: parsed.command.raw,
+              },
+            };
+          }
+        }
+      }
+      const bareMatch = BARE_ACP_SLASH_RE.exec(cleaned.trim());
+      if (bareMatch) {
+        const raw = bareMatch[1]!;
+        const agentId = bareMatch[2]!;
+        const body = (bareMatch[3] ?? '').trim();
+        const acpMatch = ACP_EXPANDED_PREFIX_RE.exec(options.modelText);
+        if (acpMatch && acpMatch[1] === agentId && body) {
+          const displayName = acpMatch[2]?.trim() || agentId;
+          return {
+            text: body,
+            slashCommand: {
+              kind: 'acp',
+              name: agentId,
+              ...(displayName !== agentId ? { label: displayName } : {}),
+              raw,
+            },
+          };
+        }
+      }
+    } else {
+      const parsed = parseExplicitUserSlashCommand(cleaned);
+      if (parsed) {
+        return { text: parsed.body, slashCommand: parsed.command };
+      }
+    }
+  }
+  return { text: cleaned };
 }
 
 export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDeps): ThreadEntry | undefined {
@@ -384,12 +468,25 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
     return { ...base, role: 'divider', text: handoff ? `上下文已重置：${handoff}` : '上下文已重置' };
   }
   if (record.kind === 'app.chat' && (!record.model || record.model.length === 0)) {
-    const data = (record.data ?? {}) as { author?: unknown; text?: string; attachments?: unknown; reply?: MessageReply };
+    const data = (record.data ?? {}) as {
+      author?: unknown;
+      text?: string;
+      attachments?: unknown;
+      reply?: MessageReply;
+      slashCommand?: unknown;
+    };
     if (data.author !== 'user') return undefined;
     const attachments = deps.attachmentsFor(base.conversationId, id, data.attachments);
     const rawText = typeof data.text === 'string' ? data.text : '';
-    const text = cleanUserMessageText(rawText);
-    return { ...base, role: 'user', text, attachments, reply: data.reply };
+    const { text, slashCommand } = resolveUserDisplay(rawText, data.slashCommand, { kind: record.kind });
+    return {
+      ...base,
+      role: 'user',
+      text,
+      ...(slashCommand ? { slashCommand } : {}),
+      attachments,
+      reply: data.reply,
+    };
   }
   if (record.kind === 'app.acp-tool') {
     const data = (record.data ?? {}) as {
@@ -480,13 +577,28 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
   const message = record.model?.[0] as { role: string; content?: unknown; toolName?: string } | undefined;
   if (!message) return undefined;
   if (message.role === 'user') {
-    const data = (record.data ?? {}) as { text?: string; attachments?: unknown; reply?: MessageReply };
+    const data = (record.data ?? {}) as {
+      text?: string;
+      attachments?: unknown;
+      reply?: MessageReply;
+      slashCommand?: unknown;
+    };
     // User uploads live in the same directory and expire the same way, so they are filtered by the same rule
     // (the model side is untouched: `data.attachments` is what the UI reads, `model` is what the model saw).
     const attachments = deps.attachmentsFor(base.conversationId, id, data.attachments);
     const rawText = typeof data.text === 'string' ? data.text : extractText(message.content);
-    const text = cleanUserMessageText(rawText);
-    return { ...base, role: 'user', text, attachments, reply: record.kind === 'app.chat' ? data.reply : undefined };
+    const { text, slashCommand } = resolveUserDisplay(rawText, data.slashCommand, {
+      kind: record.kind,
+      modelText: extractText(message.content),
+    });
+    return {
+      ...base,
+      role: 'user',
+      text,
+      ...(slashCommand ? { slashCommand } : {}),
+      attachments,
+      reply: record.kind === 'app.chat' ? data.reply : undefined,
+    };
   }
   if (message.role === 'assistant') {
     const calls = extractAssistantToolCalls(message.content);

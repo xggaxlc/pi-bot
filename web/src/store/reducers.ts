@@ -32,6 +32,23 @@ export function textsMatch(incomingText: string, localText: string): boolean {
   return a === b || a.startsWith(b) || b.startsWith(a);
 }
 
+/** 还原带结构化 `slashCommand` 的用户消息原始文本，用于乐观气泡与服务端条目的对齐比较。 */
+export function userEntryRawText(entry: Pick<ThreadEntry, 'text' | 'slashCommand'>): string {
+  if (!entry.slashCommand) return entry.text;
+  return entry.text ? `${entry.slashCommand.raw} ${entry.text}` : entry.slashCommand.raw;
+}
+
+/** 用户条目乐观去重：任一方剥离了 `slashCommand` 时按还原后的完整输入比较。 */
+export function userEntriesMatch(
+  candidate: Pick<ThreadEntry, 'text' | 'slashCommand'>,
+  local: Pick<ThreadEntry, 'text' | 'slashCommand'>,
+): boolean {
+  if (candidate.slashCommand || local.slashCommand) {
+    return textsMatch(userEntryRawText(candidate), userEntryRawText(local));
+  }
+  return textsMatch(candidate.text, local.text);
+}
+
 /**
  * `entries` 事件 → 时间线。
  *
@@ -56,7 +73,7 @@ export function mergeThreadEntries(
   for (const item of previous) {
     if (!item.id.startsWith(TEMP_ID_PREFIX)) continue;
     const alreadyIncluded = incoming.some(
-      (candidate) => candidate.role === 'user' && textsMatch(candidate.text, item.text),
+      (candidate) => candidate.role === 'user' && userEntriesMatch(candidate, item),
     );
     const expired = !alreadyIncluded && now - item.ts > TEMP_ENTRY_TTL_MS;
     if (alreadyIncluded || expired) dropped.push(item);

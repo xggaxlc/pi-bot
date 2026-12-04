@@ -50,6 +50,14 @@ export interface MessageReply {
   preview: string;
 }
 
+/** 结构化的用户斜杠指令元信息（技能调用 `/skill:<name>` 或外部 ACP `/acp:<id>` / `/<id>`）。 */
+export interface UserSlashCommand {
+  kind: 'skill' | 'acp';
+  name: string;
+  label?: string;
+  raw: string;
+}
+
 export interface ThreadEntry {
   reply?: MessageReply;
   replyable?: true;
@@ -78,6 +86,8 @@ export interface ThreadEntry {
     | 'ext-card'
     | 'workspace-card';
   text: string;
+  /** `user` 气泡：从消息开头剥离的斜杠快捷指令，UI 渲染为独立徽章、不再把原始命令露在气泡正文里。 */
+  slashCommand?: UserSlashCommand;
   toolName?: string;
   /** `tool` only: input arguments from the matching assistant `toolCall` block (`ToolCall.arguments`). */
   toolArgs?: Record<string, unknown>;
@@ -301,6 +311,8 @@ export interface QueuedSubmission {
   notice?: 'worker-round' | 'subagent-done' | 'work-batch';
   /** Image attachments of a queued input, so the UI can show thumbnails before it is placed. */
   attachments?: ThreadAttachment[];
+  /** `user` 排队项：对应条目的结构化斜杠指令，队列行渲染为紧凑徽章（保留 `text` 原文用于编辑）。 */
+  slashCommand?: UserSlashCommand;
 }
 
 /** 排队消息撤回编辑前在原队列中的前后邻居 ID（用于编辑完插回原位）。 */
@@ -520,5 +532,70 @@ export function countsAsUnread(entry: Pick<ThreadEntry, 'role' | 'text'> | undef
     entry.role === 'ext-card' ||
     entry.role === 'workspace-card'
   );
+}
+
+const EXPLICIT_SKILL_SLASH_RE = /^(\/skill:([^\s/\\]+))(?:\s+([\s\S]*))?$/i;
+const EXPLICIT_ACP_SLASH_RE = /^(\/acp:([a-zA-Z0-9][a-zA-Z0-9._-]{0,63}))\s+([\s\S]+)$/i;
+
+/** 校验并规范化存储层传入的 `UserSlashCommand`。 */
+export function normalizeStoredUserSlashCommand(raw: unknown): UserSlashCommand | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as { kind?: unknown; name?: unknown; label?: unknown; raw?: unknown };
+  if (obj.kind !== 'skill' && obj.kind !== 'acp') return undefined;
+  if (typeof obj.name !== 'string' || !obj.name.trim()) return undefined;
+  if (typeof obj.raw !== 'string' || !obj.raw.startsWith('/') || /\s/.test(obj.raw)) return undefined;
+  const label = typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim() : undefined;
+  return {
+    kind: obj.kind,
+    name: obj.name.trim(),
+    ...(label ? { label } : {}),
+    raw: obj.raw,
+  };
+}
+
+/** 按已知 `command.raw` 剥离用户消息开头的斜杠指令；不匹配时返回 `null`（例如编辑后已改掉指令）。 */
+export function stripStoredUserSlashCommand(
+  text: string,
+  command: UserSlashCommand,
+): { command: UserSlashCommand; body: string } | null {
+  const trimmed = text.trim();
+  if (!command.raw || trimmed.length < command.raw.length) return null;
+  if (trimmed.slice(0, command.raw.length).toLowerCase() !== command.raw.toLowerCase()) return null;
+  if (trimmed.length > command.raw.length && !/\s/.test(trimmed[command.raw.length]!)) return null;
+  return {
+    command,
+    body: trimmed.slice(command.raw.length).trim(),
+  };
+}
+
+/**
+ * 解析显式带命名空间的斜杠指令（`/skill:<name>` 或 `/acp:<id>`），与普通文本（如 `/etc/hosts`、未知裸 `/foo`）隔离。
+ */
+export function parseExplicitUserSlashCommand(
+  text: string,
+): { command: UserSlashCommand; body: string } | null {
+  const trimmed = text.trim();
+  const skillMatch = EXPLICIT_SKILL_SLASH_RE.exec(trimmed);
+  if (skillMatch) {
+    const raw = skillMatch[1]!;
+    const name = skillMatch[2]!;
+    if (!name || name === '.' || name === '..' || name.includes('\0')) return null;
+    return {
+      command: { kind: 'skill', name, raw },
+      body: (skillMatch[3] ?? '').trim(),
+    };
+  }
+  const acpMatch = EXPLICIT_ACP_SLASH_RE.exec(trimmed);
+  if (acpMatch) {
+    const raw = acpMatch[1]!;
+    const name = acpMatch[2]!;
+    const body = (acpMatch[3] ?? '').trim();
+    if (!name || !body) return null;
+    return {
+      command: { kind: 'acp', name, raw },
+      body,
+    };
+  }
+  return null;
 }
 

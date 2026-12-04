@@ -465,6 +465,14 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const submit = async (mode?: SendMode, overrideText?: string) => {
     const trimmed = (overrideText ?? text).trim();
+    if (pendingCount === 0) {
+      const lower = trimmed.toLowerCase();
+      const matchedAction = slashActionItems.find((item) => item.command === lower);
+      if (matchedAction) {
+        executeSlashAction(matchedAction);
+        return;
+      }
+    }
     const extMatch = matchExtensionSlashInput(trimmed, extensionCommands);
 
     // 纯后端动作型扩展命令（仅声明 actionId，无 promptTemplate）：不经过模型发送管线，直接调用扩展动作接口（保留待发附件不动）。

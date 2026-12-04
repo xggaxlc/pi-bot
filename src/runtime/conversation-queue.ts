@@ -454,7 +454,7 @@ export class ConversationQueue {
           shouldKeepQueuedImage(name, storedName, url, options);
 
         const data = (item.entry?.data ?? undefined) as
-          | { text?: string; attachments?: ThreadAttachment[]; reply?: MessageReply }
+          | { text?: string; attachments?: ThreadAttachment[]; reply?: MessageReply; slashCommand?: unknown }
           | undefined;
 
         if (Array.isArray(item.content)) {
@@ -550,6 +550,9 @@ export class ConversationQueue {
           if (data && typeof data === 'object') data.text = next;
         } else {
           return false;
+        }
+        if (data && typeof data === 'object' && 'slashCommand' in data) {
+          delete data.slashCommand;
         }
         if (data?.reply) {
           const quote = replyContext(data.reply);
