@@ -8,6 +8,36 @@
 > 记录规则：发版前把本版本的三段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级按版本区间把对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.33 — 2026-12-04
+
+### 更新内容
+
+- **Windows 上点「立即更新」不再在依赖安装阶段失败**（由 tiderjian 贡献，#618）：Windows 不允许删除正被进程加载的文件，而升级要装的 `sharp` 原生库（`libvips-42.dll`）恰好被正在运行的服务映射着——`npm ci` 第一步清空 `node_modules`，删到一半就报 `EPERM`，依赖树坏了、服务却没停，回滚再一停一换库就变成停机。现在升级前先把整棵 `node_modules` **改名挪到一旁**（Windows 允许改名、只禁止删除），`npm ci` 装进一个空目录；装失败就把旧依赖原样挪回，装成功等新实例探活通过后再删旧目录。
+- **升级失败不再制造额外停机**（由 tiderjian 贡献，#618）：依赖安装、类型检查、前端编译失败时，旧服务一直在跑旧代码，回滚只退回代码与依赖，不再停服务、换数据库、重启。前端编译跑过之后才失败的情况，会用旧代码重新生成一次 `public/`。回滚时如果旧依赖目录没能挪回，会按**升级前那份 lockfile** 重装一次兜底。
+- **升级弹窗不再 120 秒就报超时**（由 tiderjian 贡献，#618）：升级本身（依赖安装 + 类型检查 + 前端编译 + 重启 + 探活）经常超过两分钟。现在按「有没有进展」判断：进度 10 分钟没有任何变化、连续 15 分钟连不上服务、总时长超过 40 分钟才提示失败；判「没进展」时的措辞是「先看日志、不要中断升级」。长命令（`npm ci`）执行期间每 60 秒落一次心跳，慢安装不会再被当成卡死。
+- **两个升级不会同时改同一棵树**（由 tiderjian 贡献，#618）：上一次升级还在跑时再点更新会被拒绝，并提示先等它结束或结束卡死的进程。拒绝时不会覆盖正在跑的那次升级的进度。
+- **工具挂起等审批时，侧栏不再显示成「运行中」**：以前有两种情况会读错——一是打开一个正在等你审批的会话，建立实时订阅的那一帧把它顶回「运行中」；二是同一轮里一个工具已跑完、另一个仍在等审批。现在这两种都按「等你」算。修好的是显示，审批本身的行为不变。
+
+### 升级须知
+
+- 前端有改动，升级后请强制刷新页面（`Ctrl/Cmd+Shift+R`）再用。
+- **有在途工作不能升级**：升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 以上依赖挪开逻辑只在 Windows 生效；Linux / macOS 仍是就地 `npm ci`，行为不变。
+- 升级中途断电或强杀进程，可能把 `node_modules` 留在 `.tmp-pibot-parked-*` 目录里，服务会起不来；手工恢复步骤见 `docs/ops/win-upgrade-win32.md` §8。
+- 不涉及数据库结构、配置或依赖版本变化；回退只需 revert 对应提交。
+
+### 技术细节
+
+- 新增 `src/cli/upgrade-deps.ts`（`parkNodeModules` / `restoreParkedNodeModules` / `cleanupParkedNodeModules`）：`deps` 步骤前把 `node_modules` 改名到 `.tmp-pibot-parked-<stamp>/node_modules`，失败挪回、成功在探活后清理；`npm ci` 失败且旧树已挪回时不再重装。
+- `src/cli/update.ts`：win32 才 park；记录本次 `dir → parked` 并交给回滚（历史残留不参与恢复）；`deps` / `typecheck` / `build` 失败回滚时 `restoreDatabases:false`、`restart:false`；build 之后失败 `rebuildWeb:true`；detach 前用 `upgrade-status.json` 的 `pid` + `kill(pid,0)`（超龄 45 分钟放行）拦并发升级。并发守卫现在读盘**早于第一次 `persist()`**，拒绝时一个字节都不写盘（`#618` 评审 P1-1）。
+- `withHeartbeat()`：长命令期间每 `heartbeatMs`（默认 60s）只写 `heartbeatAt`，不动 `current` / `steps`；`writeUpgradeReport` 自带 try/catch，心跳写盘失败不会中断升级（`#618` 评审 P1-2）。
+- `src/cli/update-runner.ts`：`executeUpgradeRollback` 新增 `restart` / `rebuildWeb` / `parked`；只有 `parked` 记录且 `restore.ok` 的目录才跳过 `npm ci` 兜底；恢复可逆（旧树改名失败时新树改回原位）；兜底重装按旧 lockfile 执行，失败时明确报 `ok:false` 而不是谎报成功。
+- 前端 `web/src/features/settings/about/upgradePoll.ts`：`UPGRADE_POLL_STALL_TIMEOUT_MS=10min` / `UPGRADE_POLL_OFFLINE_TIMEOUT_MS=15min` / `UPGRADE_POLL_MAX_MS=40min`，`upgradeProgressKey()` 做进度指纹（已纳入 `heartbeatAt`）；`AboutTab.tsx` 用三个游标判定。
+- `src/runtime/live-view.ts` 新增 `parkedOnSleepingTool()`：本轮未 settle 的工具全部停在 `sleeping` 才算「等你」，已完成的槽（`status:'done'`）不参与判定。`LiveState.tools` 是本轮整套槽，从 tool-calling answer 起、到 generation 的 tools 阶段才清，直接 `every(sleeping)` 会让「done + sleeping」的混合轮永远判成运行中。
+- `src/runtime/conversation-service.ts`：commit observer 与 `reportRunning` 共用 `parkedOnSleepingTool()`；后者从 `lastWatchValue.docs['pi.live']` 取同一份数据。`waitingForUser` 保持原语义（只认 afterRun card-hold），聊天区的输入框、气泡与尾部工具组行为不变。
+- 决策记录 D275；回归 `test/upgrade-deps.test.ts`（12）、`test/upgrade-poll-timeout.test.ts`（6）、`test/upgrade-guard.test.ts` f-①~f-⑧（8）、`test/deferred-approval.test.ts` 的 #623 两条。
+- 发版门禁（87613018）：`npm run check` 3451 tests / 3439 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
+
 ## v0.40.32 — 2026-12-04
 
 ### 更新内容
