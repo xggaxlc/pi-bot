@@ -6,9 +6,10 @@ import { importWeb } from './helpers/web.js';
 /**
  * 升级弹窗的「卡住了没有」判定（`web/src/features/settings/about/upgradePoll.ts`）。
  *
- * 以前是一个 120 秒的硬上限：升级本身（npm ci + 类型检查 + 前端编译 + 重启 180 秒探活窗口 + 300 秒探活）常常
- * 超过它，于是后台还在正常干活，弹窗已经报「更新超时」。现在按「有没有进展」判：报告不动 5 分钟、连续离线
- * 12 分钟、总计 30 分钟。时钟全部注入，不依赖真实时间。
+ * 以前是一个 120 秒的硬上限：升级本身（npm ci + 类型检查 + 前端编译 + 重启 + 300 秒探活）常常超过它，
+ * 于是后台还在正常干活，弹窗已经报「更新超时」。现在按「有没有进展」判：报告不动 10 分钟、连续离线
+ * 15 分钟、总计 40 分钟。长命令期间后端落心跳（`heartbeatAt`），「还在装依赖」不算没有进展。
+ * 时钟全部注入，不依赖真实时间。
  */
 
 const {
@@ -56,7 +57,7 @@ test('进度一直在走就不放弃——哪怕总时长早就超过旧的 120 
   assert.equal(verdict.giveUp, false);
 });
 
-test('报告读得到但一直不动: 5 分钟后判卡住', () => {
+test('报告读得到但一直不动: 10 分钟后判卡住', () => {
   const before = evaluateUpgradePollTimeout({
     now: T0 + UPGRADE_POLL_STALL_TIMEOUT_MS - 1000,
     pollBeginAt: T0,
@@ -76,7 +77,7 @@ test('报告读得到但一直不动: 5 分钟后判卡住', () => {
   assert.match(after.message ?? '', /没有任何变化/);
 });
 
-test('重启窗口里读不到报告: 12 分钟内不放弃，超过才判离线', () => {
+test('重启窗口里读不到报告: 15 分钟内不放弃，超过才判离线', () => {
   const within = evaluateUpgradePollTimeout({
     now: T0 + UPGRADE_POLL_OFFLINE_TIMEOUT_MS - 1000,
     pollBeginAt: T0,
@@ -96,7 +97,7 @@ test('重启窗口里读不到报告: 12 分钟内不放弃，超过才判离线
   assert.match(beyond.message ?? '', /无法连接/);
 });
 
-test('绝对上限 30 分钟', () => {
+test('绝对上限 40 分钟', () => {
   const verdict = evaluateUpgradePollTimeout({
     now: T0 + UPGRADE_POLL_MAX_MS,
     pollBeginAt: T0,
@@ -113,10 +114,14 @@ test('进度指纹: 步骤推进会变，读不到报告是离线键', () => {
   const atRestart = upgradeProgressKey({ ...base, current: 'restart' });
   const moreSteps = upgradeProgressKey({ ...base, current: 'build', steps: [{}, {}] });
   const finished = upgradeProgressKey({ ...base, current: 'build', finished: true });
+  // 心跳：`npm ci` 期间 current / steps 都不动，只有 heartbeatAt 在走——指纹必须跟着变，否则正常的慢安装会被判卡死。
+  const beatEarly = upgradeProgressKey({ ...base, current: 'deps', heartbeatAt: T0 });
+  const beatLate = upgradeProgressKey({ ...base, current: 'deps', heartbeatAt: T0 + 60_000 });
 
   assert.notEqual(atBuild, atRestart);
   assert.notEqual(atBuild, moreSteps);
   assert.notEqual(atBuild, finished);
+  assert.notEqual(beatEarly, beatLate);
   assert.equal(upgradeProgressKey(null), UPGRADE_POLL_OFFLINE_KEY);
 });
 

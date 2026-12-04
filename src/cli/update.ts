@@ -116,9 +116,17 @@ export interface RunUpgradeOptions {
   now?: () => number;
   /** Write `upgrade-status.json` so the web dialog can follow a detached upgrade; on by default. */
   writeStatus?: boolean;
+  /** 长命令（`npm ci`）期间多久落一次心跳；默认 `DEFAULT_UPGRADE_HEARTBEAT_MS`（60s），测试可调小。 */
+  heartbeatMs?: number;
   /** Platform the pipeline believes it runs on; tests inject `win32` to exercise the node_modules parking. */
   platform?: NodeJS.Platform;
 }
+
+/**
+ * 长命令期间的心跳间隔。前端的「按进展判超时」把「报告不动」当卡死，而 `npm ci` 在 Windows 上可以跑十几
+ * 分钟（比 10 分钟的 STALL 窗口更久），所以跑长命令时每 60 秒落一次心跳。
+ */
+export const DEFAULT_UPGRADE_HEARTBEAT_MS = 60_000;
 
 export const DEFAULT_PROBE_TIMEOUT_MS = 300_000;
 export const MIN_PROBE_TIMEOUT_MS = 1_000;
@@ -277,6 +285,57 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
     persist();
     return report;
   };
+  // 长命令期间报告一个字都不写，而前端的「按进展判超时」把「报告不动」当卡死：`npm ci` 在 Windows 上可以
+  // 跑十几分钟，后台明明在装依赖，弹窗已经判失败。所以长命令跑的时候每 `heartbeatMs` 落一次心跳——
+  // 只动 `heartbeatAt`，不改 `current` / `steps`，前端的进度指纹会跟着变。
+  const heartbeatMs = options.heartbeatMs ?? DEFAULT_UPGRADE_HEARTBEAT_MS;
+  const withHeartbeat = async <T>(run: () => Promise<T>): Promise<T> => {
+    if (options.writeStatus === false || heartbeatMs <= 0) return run();
+    const timer = setInterval(() => {
+      report.heartbeatAt = now();
+      persist();
+    }, heartbeatMs);
+    timer.unref();
+    try {
+      return await run();
+    } finally {
+      clearInterval(timer);
+    }
+  };
+
+  // ----------------------------------------------------------------
+  // 并发守卫（必须在第一次 `persist()` 之前）
+  // ----------------------------------------------------------------
+  // 两个升级同时改同一棵树会把彼此的 node_modules、git 状态和数据库搅乱（2026-12-04 两次网页升级隔 17
+  // 分钟叠在一起，后一次在回滚里把前一次刚装的依赖又搅了一遍）。
+  //
+  // 读盘必须早于第一次 `persist()`：`progress('preflight', …)` → `persist()` 会先把 `report.pid =
+  // process.pid` 写到盘上，之后再读盘读到的就是**本次请求自己**，`previous.pid !== process.pid` 永远为假，
+  // 守卫形同虚设。网页升级走的正是这条路径（`src/routes/system-upgrade.ts` 用 `detach`，且不跳过 preflight）。
+  // 拒绝时**一个字节都不写盘**：盘上的 `upgrade-status.json` 属于正在跑的那次升级。
+  if (options.detach) {
+    const running = readUpgradeReport(dataDir);
+    if (
+      running &&
+      running.finished === false &&
+      typeof running.pid === 'number' &&
+      running.pid !== process.pid &&
+      now() - running.startedAt <= STALE_UPGRADE_REPORT_MS &&
+      isProcessAlive(running.pid)
+    ) {
+      // 不调 `finish()`：那也会写盘，把正在跑的那次升级的进度盖成 finished:true。
+      return {
+        ...report,
+        ok: false,
+        finished: true,
+        finishedAt: now(),
+        message:
+          `上一次升级还在进行中（PID ${running.pid}，开始于 ${new Date(running.startedAt).toISOString()}），` +
+          '两个升级同时改同一棵树会把代码、依赖与数据库搅乱，所以本次不启动。' +
+          '请等它结束（进度见「升级进度」）；确认它已经卡死时，先结束那个进程再重试。',
+      };
+    }
+  }
 
   // ----------------------------------------------------------------
   // 步骤 1: 在途工作检查（前置闸门，必须早于 git fetch）
@@ -303,30 +362,6 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   // Handle detached execution request. The gate above already ran, so a refusal never leaves a stray
   // process behind; the child repeats the check (and does the backup) as the process that really merges.
   if (options.detach) {
-    // 上一次升级还在跑就拒绝：两个子进程会同时 merge / npm ci / 重启同一棵树（2026-12-04 的两次网页升级
-    // 隔 17 分钟叠在一起，后一次在回滚里把前一次刚装的依赖又搅了一遍）。
-    const previous = readUpgradeReport(dataDir);
-    if (
-      previous &&
-      previous.finished === false &&
-      typeof previous.pid === 'number' &&
-      previous.pid !== process.pid &&
-      now() - previous.startedAt <= STALE_UPGRADE_REPORT_MS &&
-      isProcessAlive(previous.pid)
-    ) {
-      // 不调 `finish()`：那会把 `upgrade-status.json` 改成 finished:true，把正在跑的那次升级的进度盖掉。
-      // 拒绝只是这次的响应，盘上的报告应该继续属于上一次升级。
-      return {
-        ...report,
-        ok: false,
-        finished: true,
-        finishedAt: now(),
-        message:
-          `上一次升级还在进行中（PID ${previous.pid}，开始于 ${new Date(previous.startedAt).toISOString()}），` +
-          '两个升级同时改同一棵树会把代码、依赖与数据库搅乱，所以本次不启动。' +
-          '请等它结束（进度见「升级进度」）；确认它已经卡死时，先结束那个进程再重试。',
-      };
-    }
     report.version = packageVersion(targetDir);
     try {
       // Pin the selected target across the detached CLI handoff.
@@ -563,7 +598,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       // 先把整棵目录改名挪走，再让 npm ci 装进一个空目录（见 upgrade-deps.ts）。挪不动就照旧就地装，至少不比今天差。
       const park = platform === 'win32' ? parkNodeModules(dir, stamp) : {};
       if (park.parked) parkedDirs[path.resolve(dir)] = park.parked;
-      const ciRes = await command('npm', ['ci'], dir);
+      const ciRes = await withHeartbeat(() => command('npm', ['ci'], dir));
       if (ciRes.code !== 0) {
         // npm ci 失败时树可能已经被删了一半：把挪走的那棵原样挪回，不联网、不重装（旧服务没有重启，
         // 它自己映射着的那几个文件从头到尾没被删过）。

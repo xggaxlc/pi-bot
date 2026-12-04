@@ -1521,3 +1521,83 @@ test('f-⑤ 上一次升级还在跑时拒绝再启动一个（活着的 pid 拦
     stale.kill();
   }
 });
+
+
+test('f-⑤b 生产路径（网页升级 = detach + 跑 preflight）: 并发升级照样拦住，且不覆盖正在跑的那份报告', async () => {
+  const { readUpgradeReport, writeUpgradeReport } = await import('../src/cli/upgrade-guard.js');
+  const dataDir = await makeDataDir({ withoutBotDb: true, withoutRuntimeDb: true });
+  const targetDir = makePlainDir();
+  const running = child_process.spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20_000)'], { stdio: 'ignore' });
+  try {
+    const runningStartedAt = Date.now() - 60_000;
+    writeUpgradeReport(dataDir, {
+      ok: false,
+      message: '正在装依赖',
+      finished: false,
+      startedAt: runningStartedAt,
+      steps: [{ step: 'preflight', ok: true, message: 'ok' }],
+      pid: running.pid ?? 0,
+      current: 'deps',
+      heartbeatAt: runningStartedAt + 30_000,
+    });
+
+    // `src/routes/system-upgrade.ts` 走的就是这条路：`detach: true`，不传 `skipPreflight`。
+    // 以前 preflight 的 `progress()` 会先把本次的 pid 写盘，守卫随后读到的就是自己 → 拦不住（评审 P1-1）。
+    const refused = await runUpgrade({ targetDir, dataDir, detach: true, writeStatus: true });
+    assert.equal(refused.ok, false);
+    assert.match(refused.message, /上一次升级还在进行中/);
+
+    const onDisk = readUpgradeReport(dataDir);
+    assert.equal(onDisk?.pid, running.pid, '盘上的报告必须还属于正在跑的那次升级，不能被本次的 pid 覆盖');
+    assert.equal(onDisk?.current, 'deps', '拒绝时不能把正在跑的进度改写成 preflight');
+    assert.equal(onDisk?.finished, false);
+    assert.equal(onDisk?.heartbeatAt, runningStartedAt + 30_000, '心跳也不能被拒绝请求盖掉');
+  } finally {
+    running.kill();
+  }
+});
+
+test('f-⑥ npm ci 跑得久时落心跳: 报告一直在变，前端不会把「还在装依赖」判成卡死', async () => {
+  const { readUpgradeReport } = await import('../src/cli/upgrade-guard.js');
+  const repo = repoWithLockfileChange();
+  seedDeps(repo.target, '旧依赖');
+  const dataDir = await makeDataDir({ withoutBotDb: true, withoutRuntimeDb: true });
+
+  const seenDuringCi: Array<number | undefined> = [];
+  // `npm ci` 在 Windows 上可能跑十几分钟：这段期间 `current` / `steps` 一个字都不变，只有心跳在动。
+  const runCommand = async (
+    cmd: string,
+    args: string[],
+    cwd: string,
+  ): Promise<{ code: number; stdout: string; stderr: string }> => {
+    void cwd;
+    if (cmd !== 'npm' || args[0] !== 'ci') return { code: 0, stdout: '', stderr: '' };
+    for (let i = 0; i < 6; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      seenDuringCi.push(readUpgradeReport(dataDir)?.heartbeatAt);
+    }
+    return { code: 1, stdout: '', stderr: 'npm error code EPERM' };
+  };
+
+  const res = await runUpgrade({
+    targetDir: repo.target,
+    branch: 'master',
+    dataDir,
+    platform: 'win32',
+    runCommand,
+    restartService: fakeService().fn,
+    stopService: fakeService().fn,
+    skipTypecheck: true,
+    skipBuild: true,
+    skipRestart: true,
+    skipHealthProbe: true,
+    heartbeatMs: 25,
+    writeStatus: true,
+  });
+
+  assert.equal(res.ok, false);
+  const beats = seenDuringCi.filter((value): value is number => typeof value === 'number');
+  assert.ok(beats.length >= 2, `npm ci 期间应该至少落两次心跳，实际: ${JSON.stringify(seenDuringCi)}`);
+  assert.ok(new Set(beats).size >= 2, `心跳时间戳要在往前走，实际: ${JSON.stringify(beats)}`);
+  assert.equal(typeof res.heartbeatAt, 'number', '收尾的报告里也要带着最后一次心跳');
+});

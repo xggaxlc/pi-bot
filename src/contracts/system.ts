@@ -78,6 +78,8 @@ export interface UpgradeResult {
   version?: string;
   /** 运行这条流水线的进程；下一次请求用它区分「还在跑」与「已经死了」。 */
   pid?: number;
+  /** 长命令（`npm ci`）期间的心跳时间戳：前端用它区分「报告不动」与「进程真的卡死了」。 */
+  heartbeatAt?: number;
   current?: string;
   startedAt?: number;
   finishedAt?: number;

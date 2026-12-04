@@ -14,8 +14,9 @@ export const UPGRADE_RELOAD_DELAY_MS = 1500;
  * 判「卡住了」的三个窗口。**不是**一个总的挂钟上限：升级本身就要好几分钟（npm ci、类型检查、前端编译、
  * 重启后 180 秒探活窗口、再 300 秒探活）。
  *
- * - `STALL`：读得到升级报告，但 `current` / `steps` 一直不动。报告只在步骤边界写，`deps` 里的 `npm ci`
- *   在 Windows 上可能超过十分钟，所以给到 10 分钟；这时提示「先看日志、不要中断」而不是叫人杀进程。
+ * - `STALL`：读得到升级报告，但报告**一个字都没写**。步骤边界会写，长命令（`npm ci`，Windows 上可能跑
+ *   十几分钟）期间后端每 60 秒落一次心跳（`heartbeatAt`），所以「还在装依赖」不会被误判；真卡死时 10 分钟
+ *   没有任何写入才放弃，提示「先看日志、不要中断」而不是叫人杀进程。
  * - `OFFLINE`：连续读不到报告。重启 + 探活（300s）+ 回滚里再 build:web（1–3 分钟）+ 再探活（300s）
  *   实测可到 14 分钟，留到 15 分钟。
  * - `MAX`：绝对上限，再慢也不该让弹窗一直转。
@@ -58,10 +59,16 @@ export interface UpgradePollState {
 /** 读不到升级报告（服务正在重启 / 还没起来）时用的进度键。 */
 export const UPGRADE_POLL_OFFLINE_KEY = 'offline';
 
-/** 报告的「进度指纹」：每推进一步（current 变了 / steps 多了一条 / 收尾）都会变。 */
+/**
+ * 报告的「进度指纹」：每推进一步（current 变了 / steps 多了一条 / 心跳 / 收尾）都会变。
+ *
+ * `heartbeatAt` 是后端在长命令（`npm ci`）期间落的「我还在干活」心跳：那段时间 `current` 和 `steps` 都不动，
+ * 没有心跳的话一次正常的慢安装会被判成卡死。
+ */
 export function upgradeProgressKey(report: UpgradeResult | null): string {
   if (!report) return UPGRADE_POLL_OFFLINE_KEY;
-  return `${report.current ?? ''}#${report.steps?.length ?? 0}#${report.finished ? 'done' : 'run'}`;
+  const heartbeat = report.heartbeatAt ?? 0;
+  return `${report.current ?? ''}#${report.steps?.length ?? 0}#${report.finished ? 'done' : 'run'}#${heartbeat}`;
 }
 
 export type UpgradePollOutcome =
