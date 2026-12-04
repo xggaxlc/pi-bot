@@ -225,6 +225,7 @@ test/work-decisions-answered-by-text.test.ts
 test/work-decisions-dm.test.ts
 test/work-items-mutate.test.ts
 test/work-items-read.test.ts
+test/work-pagination-counts.test.ts
 test/work-progress-truncated-marker.test.ts
 test/work-progress.test.ts
 test/work-task.test.ts

@@ -272,3 +272,21 @@ export interface ApprovalRequest {
   resolvedAt?: number | null;
   consumedAt?: number | null;
 }
+
+/** Default page size for paged collaboration tasks and subagent runs in the inspector workbench. */
+export const WORK_HISTORY_PAGE_SIZE = 50;
+
+/** Database-backed counts for a bot's collaboration tasks or subagent runs. */
+export interface WorkListCounts {
+  total: number;
+  active: number;
+  archived: number;
+}
+
+/** Paged payload returned by `GET /api/tasks?paged=1` and `GET /api/subagents?paged=1`. */
+export interface PagedWorkList<T> {
+  active: T[];
+  items: T[];
+  nextCursor: string | null;
+  counts: WorkListCounts;
+}

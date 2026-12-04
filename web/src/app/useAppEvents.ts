@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, type MutableRefObject } from 'react';
 import { api } from '../lib/api';
 import { getAuthState } from '../lib/auth';
 import { patchApprovalStatus, upsertApproval, upsertTask } from '../lib/boardUpsert';
-import { fetchSubagentsForBot } from '../lib/subagentsFetch';
+import { fetchCollaborationsPage, fetchSubagentsPage } from '../lib/subagentsFetch';
 import { attachNotificationClickHandler, dispatchNotification, seedSeenEntries } from '../lib/notifications';
 import {
   SSE_CLOSED,
@@ -21,7 +21,7 @@ import {
 } from '../lib/transcriptSync';
 import { attachUnreadFeed } from '../lib/unreadFeed';
 import { reduceScheduleEvent } from '../store/reducers';
-import { actions, applyUnreadRows, store, upsertSubagent } from '../store/state';
+import { actions, applyUnreadRows, store, upsertCollaborationTask, upsertSubagent } from '../store/state';
 import type {
   ApprovalRequest,
   BoardTask,
@@ -339,7 +339,16 @@ export function useAppEvents({
       const botId = state.session.activeBotId;
       // 只要有活跃 Bot 即允许重连刷新；折叠态即使首拉失败（runsByBotId 尚为 undefined）也在此重试自愈，不再直接 return
       if (!botId) return;
-      await fetchSubagentsForBot(botId, {
+      await fetchSubagentsPage(botId, {
+        shouldSkipSync: () => disposed || store.get().session.activeBotId !== botId || getAuthState().required,
+      });
+    };
+
+    const refreshActiveCollaborations = async () => {
+      const state = store.get();
+      const botId = state.session.activeBotId;
+      if (!botId) return;
+      await fetchCollaborationsPage(botId, {
         shouldSkipSync: () => disposed || store.get().session.activeBotId !== botId || getAuthState().required,
       });
     };
@@ -522,7 +531,10 @@ export function useAppEvents({
         if (disposed || currentEs !== es) return;
         touchActivity();
         const next = parseEventData<BoardTask>(e, 'task');
-        if (next?.id) writeTasks((prev) => upsertTask(prev, next));
+        if (next?.id) {
+          writeTasks((prev) => upsertTask(prev, next));
+          upsertCollaborationTask(next);
+        }
       });
 
       es.addEventListener('subagent', (e: MessageEvent) => {
@@ -676,6 +688,7 @@ export function useAppEvents({
           void loadBootstrapRef.current();
           void loadTasksAndApprovals();
           void refreshActiveSubagents();
+          void refreshActiveCollaborations();
         }
         if (first) return;
         // 浏览器对同一条 EventSource URL 的自动重连：只补增量，不再整窗 refreshTranscript（D264）。
@@ -683,6 +696,7 @@ export function useAppEvents({
         void loadBootstrapRef.current();
         void loadTasksAndApprovals();
         void refreshActiveSubagents();
+        void refreshActiveCollaborations();
       });
 
       es.addEventListener('error', () => {

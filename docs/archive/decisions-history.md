@@ -5401,3 +5401,17 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   3. **前端 `catchUpTranscript` 补全页与超限整窗回退**：`web/src/app/useAppEvents.ts` 在 `incoming.length === 0` 但 `prevCursor` 非空（且不与上一游标重复）时不提前终止，继续翻下一页；当 5 页上限耗尽仍有 `prevCursor` 时，拉取 `GET /api/threads/:cid` 完整最新窗口并走 `applyTranscriptFallbackWindow` 收口。
 - **验证**：`test/sse-incremental-and-ondemand.test.ts`（新增 260 条跨页含尾部隐藏记录的 SSE/HTTP 增量测试及 1,010 条超限回退 `snapshot (delta: false)` 测试，原有陈旧水位/墓碑/reset 快照一并断言 `delta: false`）、`test/web-transcript-topic-boundary.test.ts`（`applyTranscriptFallbackWindow` 与 `applySnapshotEntries(delta=false)` 去断层实跑校验，及 `useAppEvents.ts` 空页续翻 / 超上限整窗回退 / `delta` 透传校验）；全量 `npm run check`。
 - **回滚**：revert 对应提交。无数据库 schema 变更；仅恢复单页 `sinceSeq` 阈值与并集行为（建议届时同时切 `reload`）。
+
+### D272. 迁移包保留会话的 `head` / `edits` 并按新 entry id 重映射（修正 D270 决定 1）
+
+- **日期**：2026-12-04
+- **状态**：已落地
+- **背景**：D270 决定 1 让迁移包的 entry 只留 `kind` / `model` / `data`，把 `head` / `edits` 当成「引用旧 entry id、跨实例不可信」丢掉。实测后果：pi-durable 的 `CompactionEntry.head` 语义是「本次压缩保留的第一条 entry」，丢掉以后压缩摘要退化成普通消息，被压掉的历史重新进入模型上下文——一份带 34 条压缩记录、9967 条 entry 的长 DM 迁移后每次发消息都 `400 context_length_exceeded`（约 499 万 token > 104 万上限）。`ResetEntry` 的 `head`（落库时存成自身 id，语义等价 `'self'`）同样被丢，重置语义一起失效。
+- **决定**：
+  1. **包格式**：每条 entry 增 `ref`（源 entry id，**只作包内引用键**，不代表目标实例的身份）、`head`（某个 `ref`，或字面量 `'self'`）、`edits`（`{target: ref, action: 'omit' | 'replace', messages?}`）。老包没有这三个字段，导入端照常工作；`schemaVersion` 仍为 1，不新增版本门。
+  2. **导出**：`head` / `edits` 不再丢；`edits.replace.messages` 与 `model` 同口径剔密钥键（不剔的话自家产的包会被导入端的整包密钥扫描拒掉）；库里 `head === 自身 id` 的情况还原成 `'self'`。
+  3. **导入**：顺序 `tx.appendEntry`，用返回值建 `ref → 新 EntryId` 映射；`head` 为 `'self'` 原样传、命中映射换新 id、映射不到才丢并计数；`edits.target` 逐条同理。解析阶段要求 `ref` 唯一、`head` / `edits.target` 只允许指向**已出现**的 entry（前瞻引用按映射失败处理），绝不把源 id 写进新库。
+  4. **损失可见**：`dropped.head` / `dropped.edits` 语义从「丢弃数」改成「待重映射数」；导入端真丢的（引用不在包里）与老包导出端就丢的，分别写进预览逐只 warnings 与提交报告（M4 口径不变）。
+- **不做**：不做跨版本转换；不为老包猜 `head`；不引入「导入后自动补一次压缩」的兜底（`reset` 语义仍会丢，而且只是把问题往后推）。
+- **验证**：`test/bot-transfer-import.test.ts` 新增 5 条（`head` / `edits` 重映射到新 id、引用不在包内逐条丢弃并告警、老包回归、`edits.replace` 密钥剔除、老包损失计数进 warnings）；在基线 `6c236c67` 的 worktree 上 import 用例前三条为红，改后全绿；全量 3107 条（3102 通过 / 4 条 root 与负载相关 / 1 skip）；`typecheck`、`check:rg`、`check:web`、`lint`、`check:deploy-facts`、`decisions-index --check`、docs 链接全过。
+- **回滚**：revert 对应提交；用新格式导出的包在旧代码上仍能导入（旧代码忽略 `ref` / `head` / `edits`，退化回 D270 的行为）；无 schema 变更与数据迁移。

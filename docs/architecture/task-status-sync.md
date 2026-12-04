@@ -45,8 +45,8 @@
 | 2 | 增量 | SSE `type:'task'`（`src/runtime/*` 的 `events.publish`）→ `App.tsx:536` 的监听 → `upsertTask`（`web/src/lib/boardUpsert.ts`） | 一行，按 id 合并（`updatedAt` 更旧的丢掉） |
 | 3 | 卡片徽标（工作卡） | `web/src/lib/workCard.ts:268` 的 `status`：**有看板行就以行为准**，否则看时间线 | `WorkCard.tsx:119` 的 `StatusBadge` |
 | 4 | 卡片徽标（旧 task-card 行） | `web/src/features/chat/ChatEntryRow.tsx:588`：`task?.status ?? entry.status` | 没有 `taskId` 的历史数据走这条 |
-| 5 | 看板 / 检查器 | `web/src/features/board/*`、`inspector/*` | 同一份 `tasks` |
-| 6 | 分身增量与首拉 | SSE `type:'subagent'`（经 `useAppEvents` → `upsertSubagent`）与按需 `GET /api/subagents` | 一行 `SubagentRun`，前端按 `run.botId` 分桶、按 id + `updatedAt` 合并落库；折叠态工作台徽标实时响应 |
+| 5 | 工作台「智能体协作」 | `CollaborationsSection` → `GET /api/tasks?botId=…&crossBot=1&paged=1&limit=50` + SSE `type:'task'` | 按 Bot 分桶，首屏返回全部 `active` + 最新 50 条归档 + 真实 `counts`，支持 `cursor` 翻页加载与实时计数更新 |
+| 6 | 分身增量与分页 | SSE `type:'subagent'`（经 `useAppEvents` → `upsertSubagent`）与 `GET /api/subagents?botId=…&paged=1&limit=50` | 按 `run.botId` 分桶，首屏返回全部 `active` + 最新 50 条归档 + 真实 `counts`，支持 `cursor` 翻页加载与折叠态徽标实时更新 |
 
 **分身状态同步（PR #379 / D248）**：前端按 `run.botId` 分桶、经 `useAppEvents` → `upsertSubagent` 落库，折叠态工作台徽标不再依赖周期轮询，分身状态变更通过 `subagent` SSE 实时驱动刷新。
 

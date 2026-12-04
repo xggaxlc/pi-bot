@@ -1,24 +1,25 @@
 /**
- * 按 Bot 拉取分身列表的并发去重器。
+ * 按 Bot 拉取分身 / 跨 Bot 协作列表的并发去重器。
  *
- * 切 Bot 时 `SubagentsSection`（折叠首拉 / 展开轮询）、`ChatMessageList`（卡片元数据补全）与
- * `useAppEvents`（断线重连同步）都会读取 `/api/subagents?botId=...`；同一份请求在途期间复用同一个
- * HTTP 请求并汇总全部并发调用方的订阅，只要仍存在未取消的调用方就执行一次 `syncSubagentRuns`，
- * 避免前一个副作用 cleanup 导致后续活跃调用方错过同步或永久跳过重试。
+ * 切 Bot 时检查器分区、聊天卡片补全与 SSE 重连同步都会读取同一分页接口；同一份请求在途期间复用同一个
+ * HTTP 请求并汇总全部并发调用方的订阅，只要仍存在未取消的调用方就落地一次 store 同步，避免前一个副作用
+ * cleanup 导致后续活跃调用方错过同步或永久跳过重试。
  *
- * 去重键是 **`botId` + 规范化后的 query**，不是光 `botId`（#547 review B2）：
- * 以前 URL 写死在函数里、键只有 `botId`，今天三个调用方参数一致所以安全；将来谁加一个 `?status=active`，
- * 就会拿到另一个调用方的**全量**列表（键相同 → 复用在途请求 → A 的数据被当成 B 的结果写回），
- * 而且是静默的：请求只发一次，谁都看不出错。
- *
- * 因此额外条件走 {@link FetchSubagentsOptions.query}（按键排序后编码成 query 串，进键也进 URL），
- * 而不是让调用方自己拼 URL —— 拼在 `apiImpl` 里的请求拿不到独立键，上面那条静默串数据依然成立。
+ * 去重键是 **资源前缀 + `botId` + 规范化后的 query**，保证不同查询条件与翻页游标互不污染。
  */
 import { api } from './api';
-import { syncSubagentRuns } from '../store/state';
-import type { SubagentRun } from '../types';
+import {
+  appendCollaborationPage,
+  appendSubagentPage,
+  setCollaborationPageError,
+  setSubagentPageError,
+  syncCollaborationPage,
+  syncSubagentPage,
+  syncSubagentRuns,
+} from '../store/state';
+import { WORK_HISTORY_PAGE_SIZE, type BoardTask, type PagedWorkList, type SubagentRun } from '../types';
 
-/** 追加到 `/api/subagents` 上的查询条件。`undefined` / `null` 值等于没传。 */
+/** 追加到查询串上的条件。`undefined` / `null` 值等于没传。 */
 export type SubagentsQuery = Record<string, string | number | boolean | null | undefined>;
 
 export interface FetchSubagentsOptions {
@@ -30,25 +31,32 @@ export interface FetchSubagentsOptions {
   query?: SubagentsQuery;
 }
 
-interface SubagentSubscriber {
-  onSync: (botId: string, runs: SubagentRun[], requestStartedAt: number) => void;
+export interface FetchPagedWorkOptions<T> {
+  apiImpl?: <R>(path: string) => Promise<R>;
+  onSync?: (botId: string, page: PagedWorkList<T>, requestStartedAt: number) => void;
+  onError?: (botId: string, message: string) => void;
+  shouldSkipSync?: () => boolean;
+  cursor?: string | null;
+  limit?: number;
+}
+
+interface InflightSubscriber<Payload> {
+  onSync: (botId: string, payload: Payload, requestStartedAt: number) => void;
+  onError?: (botId: string, message: string) => void;
   shouldSkipSync?: () => boolean;
 }
 
-interface InflightEntry {
+interface InflightEntry<Payload> {
   epoch: number;
-  subscribers: SubagentSubscriber[];
-  promise: Promise<SubagentRun[] | null>;
+  subscribers: InflightSubscriber<Payload>[];
+  promise: Promise<Payload | null>;
 }
 
-const inflightByKey = new Map<string, InflightEntry>();
+const inflightByKey = new Map<string, InflightEntry<any>>();
 let lockEpoch = 0;
 
 /**
  * `query` 的规范化形式：丢掉空值、按键排序、键与值各自 `encodeURIComponent`。
- *
- * 排序是关键 —— `{a,b}` 与 `{b,a}` 是同一个请求，不该各发一次；编码则是为了让键与 URL 用**同一份**
- * 字符串，避免「键相同、URL 不同」这种最难查的错配。
  */
 export function normalizeSubagentsQuery(query?: SubagentsQuery): string {
   if (!query) return '';
@@ -61,9 +69,8 @@ export function normalizeSubagentsQuery(query?: SubagentsQuery): string {
   return pairs.join('&');
 }
 
-function inflightKey(botId: string, normalizedQuery: string): string {
-  // `\u0000` 分隔：botId 与 query 里都不可能出现的字符，`a` + `bc` 与 `ab` + `c` 撞不到一起。
-  return `${botId}\u0000${normalizedQuery}`;
+function inflightKey(scope: string, botId: string, normalizedQuery: string): string {
+  return `${scope}\u0000${botId}\u0000${normalizedQuery}`;
 }
 
 export function clearSubagentInflightCache(): void {
@@ -71,46 +78,62 @@ export function clearSubagentInflightCache(): void {
   inflightByKey.clear();
 }
 
-export async function fetchSubagentsForBot(
-  botId: string,
-  options: FetchSubagentsOptions = {},
-): Promise<SubagentRun[] | null> {
+async function fetchDeduplicated<Payload>(params: {
+  scope: string;
+  botId: string;
+  basePath: string;
+  query?: SubagentsQuery;
+  apiImpl?: <R>(path: string) => Promise<R>;
+  onSync: (botId: string, payload: Payload, requestStartedAt: number) => void;
+  onError?: (botId: string, message: string) => void;
+  shouldSkipSync?: () => boolean;
+  normalizePayload: (raw: unknown) => Payload;
+}): Promise<Payload | null> {
+  const { scope, botId, basePath, query, apiImpl, onSync, onError, shouldSkipSync, normalizePayload } = params;
   if (!botId) return null;
-  const subscriber: SubagentSubscriber = {
-    onSync: options.onSync ?? syncSubagentRuns,
-    shouldSkipSync: options.shouldSkipSync,
+  const subscriber: InflightSubscriber<Payload> = {
+    onSync,
+    onError,
+    shouldSkipSync,
   };
 
-  const normalizedQuery = normalizeSubagentsQuery(options.query);
-  const key = inflightKey(botId, normalizedQuery);
+  const normalizedQuery = normalizeSubagentsQuery(query);
+  const key = inflightKey(scope, botId, normalizedQuery);
 
-  const existing = inflightByKey.get(key);
+  const existing = inflightByKey.get(key) as InflightEntry<Payload> | undefined;
   if (existing) {
     existing.subscribers.push(subscriber);
-    const runs = await existing.promise;
-    return runs && !subscriber.shouldSkipSync?.() ? runs : null;
+    const result = await existing.promise;
+    return result && !subscriber.shouldSkipSync?.() ? result : null;
   }
 
-  const requester = options.apiImpl ?? api;
+  const requester = apiImpl ?? api;
   const startedAt = Date.now();
   const entryEpoch = lockEpoch;
-  const entry: InflightEntry = {
+  const entry: InflightEntry<Payload> = {
     epoch: entryEpoch,
     subscribers: [subscriber],
     promise: Promise.resolve(null),
   };
-  const path = `/api/subagents?botId=${encodeURIComponent(botId)}${normalizedQuery ? `&${normalizedQuery}` : ''}`;
+  const sep = basePath.includes('?') ? '&' : '?';
+  const path = `${basePath}${normalizedQuery ? `${sep}${normalizedQuery}` : ''}`;
 
-  entry.promise = (async (): Promise<SubagentRun[] | null> => {
+  entry.promise = (async (): Promise<Payload | null> => {
     try {
-      const list = await requester<SubagentRun[]>(path);
+      const raw = await requester<Payload>(path);
       if (entryEpoch !== lockEpoch) return null;
-      const normalized = Array.isArray(list) ? list : [];
+      const normalized = normalizePayload(raw);
       const activeSubscribers = entry.subscribers.filter((sub) => !sub.shouldSkipSync?.());
       if (activeSubscribers.length === 0) return null;
       activeSubscribers[0]!.onSync(botId, normalized, startedAt);
       return normalized;
-    } catch {
+    } catch (err) {
+      if (entryEpoch !== lockEpoch) return null;
+      const activeSubscribers = entry.subscribers.filter((sub) => !sub.shouldSkipSync?.());
+      const message = err instanceof Error && err.message ? err.message : '加载失败';
+      for (const sub of activeSubscribers) {
+        sub.onError?.(botId, message);
+      }
       return null;
     } finally {
       if (inflightByKey.get(key) === entry) {
@@ -120,6 +143,94 @@ export async function fetchSubagentsForBot(
   })();
 
   inflightByKey.set(key, entry);
-  const runs = await entry.promise;
-  return runs && !subscriber.shouldSkipSync?.() ? runs : null;
+  const result = await entry.promise;
+  return result && !subscriber.shouldSkipSync?.() ? result : null;
+}
+
+function normalizePagedPayload<T>(raw: unknown): PagedWorkList<T> {
+  const obj = raw && typeof raw === 'object' ? (raw as Partial<PagedWorkList<T>>) : {};
+  const active = Array.isArray(obj.active) ? obj.active : [];
+  const items = Array.isArray(obj.items) ? obj.items : [];
+  const nextCursor = typeof obj.nextCursor === 'string' && obj.nextCursor ? obj.nextCursor : null;
+  const countsObj = obj.counts && typeof obj.counts === 'object' ? obj.counts : undefined;
+  const activeCount = typeof countsObj?.active === 'number' && Number.isFinite(countsObj.active) ? countsObj.active : active.length;
+  const archivedCount =
+    typeof countsObj?.archived === 'number' && Number.isFinite(countsObj.archived) ? countsObj.archived : items.length;
+  const totalCount =
+    typeof countsObj?.total === 'number' && Number.isFinite(countsObj.total)
+      ? countsObj.total
+      : activeCount + archivedCount;
+  return {
+    active,
+    items,
+    nextCursor,
+    counts: {
+      total: totalCount,
+      active: activeCount,
+      archived: archivedCount,
+    },
+  };
+}
+
+export async function fetchSubagentsForBot(
+  botId: string,
+  options: FetchSubagentsOptions = {},
+): Promise<SubagentRun[] | null> {
+  return fetchDeduplicated<SubagentRun[]>({
+    scope: 'subagents',
+    botId,
+    basePath: `/api/subagents?botId=${encodeURIComponent(botId)}`,
+    query: options.query,
+    apiImpl: options.apiImpl,
+    onSync: options.onSync ?? syncSubagentRuns,
+    shouldSkipSync: options.shouldSkipSync,
+    normalizePayload: (raw) => (Array.isArray(raw) ? (raw as SubagentRun[]) : []),
+  });
+}
+
+export async function fetchSubagentsPage(
+  botId: string,
+  options: FetchPagedWorkOptions<SubagentRun> = {},
+): Promise<PagedWorkList<SubagentRun> | null> {
+  const isMore = Boolean(options.cursor);
+  const limit = options.limit ?? WORK_HISTORY_PAGE_SIZE;
+  return fetchDeduplicated<PagedWorkList<SubagentRun>>({
+    scope: 'subagents-page',
+    botId,
+    basePath: `/api/subagents?botId=${encodeURIComponent(botId)}`,
+    query: {
+      paged: 1,
+      limit,
+      cursor: options.cursor ?? undefined,
+    },
+    apiImpl: options.apiImpl,
+    onSync: options.onSync ?? (isMore ? (id, page) => appendSubagentPage(id, page) : syncSubagentPage),
+    onError: options.onError ?? ((id, message) => setSubagentPageError(id, message, isMore)),
+    shouldSkipSync: options.shouldSkipSync,
+    normalizePayload: normalizePagedPayload<SubagentRun>,
+  });
+}
+
+export async function fetchCollaborationsPage(
+  botId: string,
+  options: FetchPagedWorkOptions<BoardTask> = {},
+): Promise<PagedWorkList<BoardTask> | null> {
+  const isMore = Boolean(options.cursor);
+  const limit = options.limit ?? WORK_HISTORY_PAGE_SIZE;
+  return fetchDeduplicated<PagedWorkList<BoardTask>>({
+    scope: 'collaborations-page',
+    botId,
+    basePath: `/api/tasks?botId=${encodeURIComponent(botId)}`,
+    query: {
+      crossBot: 1,
+      paged: 1,
+      limit,
+      cursor: options.cursor ?? undefined,
+    },
+    apiImpl: options.apiImpl,
+    onSync: options.onSync ?? (isMore ? (id, page) => appendCollaborationPage(id, page) : syncCollaborationPage),
+    onError: options.onError ?? ((id, message) => setCollaborationPageError(id, message, isMore)),
+    shouldSkipSync: options.shouldSkipSync,
+    normalizePayload: normalizePagedPayload<BoardTask>,
+  });
 }
