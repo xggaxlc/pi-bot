@@ -19,10 +19,12 @@
 - **迁移 Bot 时可以只带最近的历史**：导出时可选「最近 N 个话题」或「最近 N 天」，长寿命的同事 Bot 不用每次都搬全量 DM；不选范围时与以前完全一致。
 - **可以给模型单独设「最大输出」，刷新时也会自动带上**：以前没法给单个模型指定输出上限，网关和推理模型在请求里一律收到底座默认的 16384；深度思考档位下这点预算可能在推理阶段就烧完，回复直接是空的。现在厂商卡的高级设置里有「最大输出」输入框，「刷新模型」也会从上游读 `max_output_tokens` / `max_completion_tokens` / `outputTokenLimit` 这类字段并记住。留空仍按底座默认发送。
 - **工具返回的图片会按模型上限自动处理**：MCP、外部协作服务、`codemode` 里生成的图片，以及你自己装的功能扩展返回的图片，在进入对话前按当前模型能吃下的尺寸与大小压缩、转码；坏掉的图片会被省略并附一句说明，不再让一张超大图或坏图把后面的请求拖垮。
+- **审批决定直接唤醒挂起的工具，不再多问模型一轮**：以前工具撞到需要你批准的规则时，这一轮就结束、再为「等待审批」单独发一次模型请求，你点完之后又要从头推理一遍。现在工具就地停在工具边界等你，你点批准，它当场执行；点拒绝，它当场返回拒绝结果。**审批卡挂着时这个会话会一直等你**，这段时间里发的新消息会排队，直到你处理这张卡或者点「全部停止」。
 
 ### 升级须知
 
 - 前端有改动，升级后请强制刷新页面（`Ctrl/Cmd+Shift+R`）再用。
+- **审批卡挂着时，会话会一直等**：这时发新消息会进队列，Bot 不会回。要放弃就点「全部停止」（审批会被放掉，排队消息保留并按原顺序重发）。这是有意为之，不是卡住。
 - `bot.db` 会随首次启动建两张**纯增量派生表**（历史话题索引），不改动已有表、不需要备份或手工迁移；回退到旧版本也不会读它们。
 - 已经导入坏掉的长会话需要重新导出 → 重新导入（包里没有源 id，无法就地补）。
 
@@ -69,6 +71,13 @@
 - **刷新模型私网放行（D273）**：`src/domain/provider-refresh.ts` 的目录发现改为 `guardedFetch(target.url, { headers, maxHops: 0, allowPrivate: true })` —— 私网判定按单次调用放行（不设 `PI_BOT_ALLOW_PRIVATE_FETCH` 也能刷内网网关），DNS pinning、禁止重定向、30 秒超时、4 MB 上限全部照旧；`web_fetch`、扩展网络访问与订阅目录仍受原守卫约束。回归见 `test/provider-refresh.test.ts`（内网端点可刷新、重定向只发 1 次请求、>4 MB 中止且原文件不动、同进程内默认调用仍拒绝私网）。
 - **模型最大输出**：`ProviderModelInput` / `ProviderSummaryModel` / `FetchedModel` 增 `maxTokens`；`extractModelsFromResponse()` 解析 `max_output_tokens` / `maxOutputTokens` / `max_completion_tokens` / `maxCompletionTokens` / `top_provider.max_completion_tokens` / `top_provider.max_output_tokens` / `outputTokenLimit` / `output_token_limit` / `maxTokens`（仅当端点另有显式上下文字段时才认 `max_tokens`，保留纯 `max_tokens` 兜底上下文窗口的旧语义）；`saveProvider()` 校验正整数、未提交时保留原值、`null` 清除；`#494` 自愈守卫把 `maxTokens` 纳入 `THIN_ENTRY_KEYS` 与 `USER_VALUE_KEYS` 并记进 `catalogBaseline`。回归见 `test/providers-api.test.ts`（`streamSimple` 实测 payload `max_output_tokens` 384000 vs 默认 16384）、`test/catalog-capability.test.ts`、`test/web-providers-ui.test.ts`。
 - **候选链逐项校验**：`extractModelsFromResponse()` 改用 `firstPositiveInt` 返回第一个有效值——上游给 `""` / `0` / 负数时不再让整条 `??` 链断在那里，也就不会把上下文窗口当成输出上限写进 `models.json`；`maxTokens` 取整从 `Math.round` 统一成 `Math.floor`。回归见 `test/providers-api.test.ts` 的 8 条边界断言，负对照是把实现换回旧版后该用例变红。
+- **审批与卡片等待改用持久化信号**：顶层工具审批走 `beforeTool` 的 `{ sleep }` +
+  `ToolApprovalSignal`（`app.tool_approval` v1），批准后原地执行，免掉审批后的额外模型重推理；
+  `codemode` VM 内嵌调用与 `harness.signal` 返回 `closed` / `not_found` 时仍走同步 `{ block }` +
+  `app.approval-resume` 兜底。`card-hold` 改用 `CardHoldWakeSignal`（`app.card_hold.wake`）与持久化的
+  `status: 'sleeping'`（含 2 秒兜底检查）替代原来的 50ms `sleepUntil` 轮询；重启恢复改用 `TaskInspection.record.id`。
+  无活跃 `generation` 且活跃工具都在 `sleeping` 时报 `waiting`，前端把 `sleeping` / `waiting` 映射成 `pending`。
+  回归见 `test/deferred-approval.test.ts`、`test/card-hold-promote.test.ts`、`test/web-codemode.test.ts`。
 - **图片适配的挂载位置**：`createFitImagesExtension(sharpImageProcessor)`（pi-durable 1.8.0 的 `./images/fit`）不在 `PLUGIN_META` 里（不可开关），改由 `ThreadService.extensionsFor()` 追加到**所有**扩展之后。`runtime.hooks.each` 按 `agent.extensions` 数组顺序执行 `afterTool`，排在前面的扩展仍看到原始图片；用户功能扩展（`ext_*`）的 `afterTool` 排在内置插件之后，会追加或改写图片，所以 `fit-images` 必须排到它后面才覆盖得到，早先只排在内置插件末尾会漏掉这条路径。嵌套调用（`call.parent` 有值）仍不改写。回归见 `test/fit-images.test.ts`（含 `extensionsFor` 顺序断言；负对照是把 `threads.ts` 换回改动前，该用例变红）。
 - 发版门禁（e8c523a4）：`npm run check` 3406 tests / 3394 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
 
