@@ -222,6 +222,13 @@ NODE
 [ "$(node -p "require('$wt_path/web/package.json').version")" = "$VERSION" ] || die "web/package.json bump 后版本不对"
 
 # ---------- 8. 插 CHANGELOG ----------
+# 先清空上一轮遗留的「未发布」段：本步骤只往第一个 `## v` 前插新段落，
+# 若「未发布」里还留着已经发布过的内容，会原样再复制一份进历史
+# （v0.40.28 起逐版累积，v0.40.30 时已有 23 条逐字重复，用户读 CHANGELOG 会看到同一件事写两遍）。
+say "清空 CHANGELOG 的「未发布」段（避免与新版段落重复）"
+node "$wt_path/scripts/changelog-reset-unreleased.mjs" "$wt_path/CHANGELOG.md" \
+  || die "清理 CHANGELOG 未发布段失败"
+
 say "在 CHANGELOG.md 顶部插入 $heading 三段（顺序硬约束：先 bump + 写 CHANGELOG，再跑门禁）"
 REL_VERSION="$VERSION" REL_DATE="$rel_date" REL_NOTES="$NOTES" REL_CHANGELOG="$wt_path/CHANGELOG.md" node <<'NODE'
 const fs = require('node:fs');
@@ -237,6 +244,8 @@ fs.writeFileSync(REL_CHANGELOG, `${head}${heading}\n\n${notes}\n\n${rest}\n`);
 NODE
 grep -q "^## v$VERSION — $rel_date$" "$wt_path/CHANGELOG.md" || die "CHANGELOG 里没写进 $heading"
 say "CHANGELOG 版本段落已就位（$(grep -c '^## v' "$wt_path/CHANGELOG.md") 个版本）"
+node "$wt_path/scripts/changelog-reset-unreleased.mjs" --check "$wt_path/CHANGELOG.md" \
+  || die "CHANGELOG「未发布」段仍有条目，发版后会重复"
 
 # ---------- 9. 门禁 ----------
 build_gate_string() {

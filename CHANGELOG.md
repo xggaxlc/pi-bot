@@ -12,35 +12,9 @@
 
 ### 更新内容
 
-- **长会话迁移后不再一发消息就超限**：Bot 批量导出 / 导入（v0.40.13）在导入时丢弃了会话压缩的「保留起点」，压缩摘要退化成普通消息、被压掉的历史重新进入模型上下文——一份万条级、带几十次压缩的长对话导入后每次发消息都 `context_length_exceeded`。现在 `head` / `edits` 随包带出并按目标实例的新 entry id 重映射，只有引用的 entry 不在包里时才丢并在预览 / 结果里计数；`reset` 的重置语义同样恢复。
-- **「刷新模型」不再拒绝局域网端点**：Ollama / vLLM / OneAPI / 自建网关这类内网地址，以前在刷新模型目录时会被 `web_fetch` 的出站防护当成「内网地址」直接拦掉，页面上只显示一句通用的「请检查连接后重试」（同一张卡上的「测试」却显示 HTTP 200 连通）。现在刷新按「你自己配置的端点」对待，直连发现模型；防护里真正有用的部分保留：不跟随重定向、30 秒超时、响应体上限 4 MB、失败不回显上游正文。
-- **历史话题查看器不再串台，还能搜**：点开较早的一段历史话题时，查看器原本会把后面更新那段的内容也带进来（话题列表改成新话题在前之后取错了一段）。现在每段话题的边界由服务端直接给出，跨过 `pi.reset` 就截断。历史话题列表同时加了搜索框，可按关键词或 `#编号` 查找；检索走新增的派生索引，聊天记录再多也不会每次都重扫整段会话（原来超过 5 万条就截断了）。
-- **跨过「重置」之后收到的工单回执，模型知道自己接的是什么**：上一段话题里派出的工单 / 分身在 `pi.reset` 之后才回来时，提示里会带上当初派单的需求摘要（截断到 200 字），不用再猜前情；界面上显示的回执正文不变。
-- **迁移 Bot 时可以只带最近的历史**：导出时可选「最近 N 个话题」或「最近 N 天」，长寿命的同事 Bot 不用每次都搬全量 DM；不选范围时与以前完全一致。
-- **可以给模型单独设「最大输出」，刷新时也会自动带上**：以前没法给单个模型指定输出上限，网关和推理模型在请求里一律收到底座默认的 16384；深度思考档位下这点预算可能在推理阶段就烧完，回复直接是空的。现在厂商卡的高级设置里有「最大输出」输入框，「刷新模型」也会从上游读 `max_output_tokens` / `max_completion_tokens` / `outputTokenLimit` 这类字段并记住。留空仍按底座默认发送。
-- **工具返回的图片会按模型上限自动处理**：MCP、外部协作服务、`codemode` 里生成的图片，以及你自己装的功能扩展返回的图片，在进入对话前按当前模型能吃下的尺寸与大小压缩、转码；坏掉的图片会被省略并附一句说明，不再让一张超大图或坏图把后面的请求拖垮。
-- **审批决定直接唤醒挂起的工具，不再多问模型一轮**：以前工具撞到需要你批准的规则时，这一轮就结束、再为「等待审批」单独发一次模型请求，你点完之后又要从头推理一遍。现在工具就地停在工具边界等你，你点批准，它当场执行；点拒绝，它当场返回拒绝结果。**审批卡挂着时这个会话会一直等你**，这段时间里发的新消息会排队，直到你处理这张卡或者点「全部停止」。
-
 ### 升级须知
 
-- 前端有改动，升级后请强制刷新页面（`Ctrl/Cmd+Shift+R`）再用。
-- **审批卡挂着时，会话会一直等**：这时发新消息会进队列，Bot 不会回。要放弃就点「全部停止」（审批会被放掉，排队消息保留并按原顺序重发）。这是有意为之，不是卡住。
-- `bot.db` 会随首次启动建两张**纯增量派生表**（历史话题索引），不改动已有表、不需要备份或手工迁移；回退到旧版本也不会读它们。
-- 已经导入坏掉的长会话需要重新导出 → 重新导入（包里没有源 id，无法就地补）。
-
 ### 技术细节
-
-- 包内每条 entry 增 `ref`（源 entry id，只作包内引用键）/ `head` / `edits`；导入顺序 `tx.appendEntry` 并用返回值建 `ref → 新 EntryId` 映射，`head: 'self'` 原样保留。老包（无这三个字段）照常导入。`edits.replace.messages` 与 `model` 同口径剔密钥；形状不合法的 message（缺 `role`）会被丢掉并计数，不再落库后让 `context()` 抛错。
-- 决策记录 D272（修正 D270 决定 1）；回归在 `test/bot-transfer-import.test.ts`（基线 `6c236c67` 上前三条为红）。
-- `bot.db` Schema v11 新增 `dm_topics` / `dm_topic_state`（`src/runtime/dm-topics-index.ts`）：`ThreadQuery.syncDmTopics` 按 `scanned_seq` 水位只续扫新增 entry，无写入时只 seek 最新 1 条；`GET /api/threads/:cid/topics?paged=1&q=` 支持按 `preview` / `search_text` / `#序号` SQL 分页检索，显式 `maxRecords` 的边界扫描与 `TOPIC_MAX_RECORDS = 50000` 保持不变，删 Bot 时同步清理这两张表。
-- 前端新增 `web/src/lib/topicBoundary.ts`（`resolveNextTopicId` / `cutTopicEntries`）：优先读服务端 `Topic.nextTopicId`，回退按 `index + 1`，不再依赖列表排序方向。
-- `WorkReceipts.submit` 经 `detectCrossResetWorkIds` / `formatCrossResetContext` 把 `pi.reset` 前派单的 `spec` 摘要（清洗后截断 200 字）只注入模型上下文，UI 正文与 `prompts/events/work-receipt.md` 逐字不变。
-- `BotTransferInclude` 增可选 `recentTopics` / `recentDays`（`schemaVersion` 仍为 1），`sliceRecordsForTransfer` 按 D27 边界或 `data.at` 裁剪，切点落在 `pi.compaction.head` 之前时自动回退以保 D272 重映射不断链。
-- 决策记录 D274（D273 已被「刷新模型」占用，本 PR 合并时改号）；回归见 `test/dm-topics-index.test.ts`、`test/cross-reset-receipt.test.ts`、`test/topics-paging-web.test.ts`、`test/bot-transfer-export.test.ts`、`test/web-transfer-export.test.ts`。
-- `ProviderModelInput` / `ProviderSummaryModel` / `FetchedModel` 增 `maxTokens`；`extractModelsFromResponse()` 解析 `max_output_tokens` / `maxOutputTokens` / `max_completion_tokens` / `maxCompletionTokens` / `top_provider.max_completion_tokens` / `top_provider.max_output_tokens` / `outputTokenLimit` / `output_token_limit` / `maxTokens`（仅当端点另有显式上下文字段时才认 `max_tokens`，保留纯 `max_tokens` 兜底上下文窗口的旧语义）；`saveProvider()` 校验正整数、未提交时保留原值、`null` 清除。
-- #494 自愈守卫把 `maxTokens` 纳入 `THIN_ENTRY_KEYS` 与 `USER_VALUE_KEYS`，刷新时同时记进 `catalogBaseline`；回归见 `test/providers-api.test.ts`（`streamSimple` 实测 payload `max_output_tokens` 384000 vs 默认 16384）、`test/catalog-capability.test.ts`、`test/provider-refresh.test.ts`、`test/web-providers-ui.test.ts`。
-- `extractModelsFromResponse()` 的候选链改为逐项校验（`firstPositiveInt`，返回第一个有效值）：上游给 `""` / `0` / 负数时不再让整条 `??` 链断在那里，也就不会把上下文窗口当成输出上限写进 `models.json`；`maxTokens` 取整从 `Math.round` 统一成 `Math.floor`（与 `saveProvider`、前端同口径）。回归见 `test/providers-api.test.ts` 的 8 条边界断言。
-- `src/domain/provider-refresh.ts`：目录发现改为 `guardedFetch(target.url, { headers, maxHops: 0, allowPrivate: true })` —— 私网判定按**单次调用**放行（不设 `PI_BOT_ALLOW_PRIVATE_FETCH` 也能刷内网网关），DNS pinning、禁止重定向、30 秒超时、4 MB 上限全部照旧；`web_fetch`、扩展网络访问与订阅目录仍受原守卫约束。决策记录 D273，`docs/architecture/backend-structure.md` 同步；回归见 `test/provider-refresh.test.ts`（内网端点可刷新、重定向只发 1 次请求、>4 MB 中止且原文件不动、同进程内默认调用仍拒绝私网）。
 
 ## v0.40.30 — 2026-12-04
 
