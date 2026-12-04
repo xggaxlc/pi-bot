@@ -167,3 +167,56 @@ test('ChatArea & LiveBubble align turn-continuation markers and chat-stream spac
   assert.match(css, /\.chat-stream > :not\(\[hidden\]\) ~ \[data-turn-continuation="true"\]/);
   assert.match(css, /@media \(hover: hover\)[\s\S]*\.msg-actions-float-bot/);
 });
+
+test('MessageBubbleRow hideHeader aligns hover box with content column, and ProcessStepGroup uses quiet trace styling', async () => {
+  const { ProcessStepGroup } = await importWeb<{ ProcessStepGroup: any }>('features/chat/ProcessStepGroup');
+  const { StatusTag } = await importWeb<{ StatusTag: any }>('features/chat/ToolInvocationPanel');
+
+  const entries = [
+    entry({ role: 'user', text: '测试对齐' }),
+    entry({ role: 'assistant', text: '首段回复。' }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'bash', text: 'ok', durationMs: 25 }),
+    entry({ role: 'assistant', text: '同轮后续回复。' }),
+  ];
+
+  const html = await renderUi(
+    h(ChatMessageList, {
+      entries,
+      activeBot: BOT,
+      allBots: [BOT],
+      tasks: [],
+      liveState: null,
+      showThinking: true,
+      showTools: true,
+      onSelectBot: () => {},
+    }),
+  );
+
+  // hideHeader 行不再使用 -mx-2 + pl-[3.25rem] 把 hover 灰框拉到头像空列
+  assert.match(html, /data-turn-continuation="true"[^>]*class="[^"]*ml-9 -mr-2 px-2 py-0\.5/);
+  assert.equal(html.includes('pl-[3.25rem]'), false);
+
+  // ProcessStepGroup 折叠栏弱化为低对比轨迹条，StatusTag subtle 模式下「完成」使用柔和中性样式
+  const subtleDone = await renderUi(h(StatusTag, { status: 'done', subtle: true }));
+  assert.match(subtleDone, /完成/);
+  assert.equal(subtleDone.includes('text-emerald-700'), false);
+
+  const subtleFailed = await renderUi(h(StatusTag, { status: 'done', failed: true, subtle: true }));
+  assert.match(subtleFailed, /失败/);
+  assert.match(subtleFailed, /text-rose-700/);
+
+  const pgHtml = await renderUi(
+    h(ProcessStepGroup, {
+      group: {
+        id: 'g1',
+        thinkingCount: 0,
+        toolCount: 1,
+        failedCount: 0,
+        toolLabels: ['执行本地命令'],
+        items: [{ key: 't1', kind: 'tool', toolName: 'bash', text: 'ok', status: 'done', durationMs: 25 }],
+      },
+    }),
+  );
+  assert.match(pgHtml, /text-\[11\.5px\] text-\[var\(--text-muted\)\]/);
+  assert.equal(pgHtml.includes('text-emerald-700'), false);
+});
