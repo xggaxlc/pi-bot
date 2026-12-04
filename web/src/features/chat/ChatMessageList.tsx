@@ -18,7 +18,7 @@ import { alignSendFileEntries, buildProcessGroupLayout } from '../../lib/process
 import { applyDecisionPatches } from '../../lib/decisionAnswer';
 import { continueTask } from '../../lib/api';
 import { getAuthState } from '../../lib/auth';
-import { fetchSubagentsForBot } from '../../lib/subagentsFetch';
+import { fetchSubagentsPage } from '../../lib/subagentsFetch';
 import { store } from '../../store/state';
 import { useSlice } from '../../store/useStore';
 import { useDecisionAnswers, type DecisionAnswersController } from './useDecisionAnswers';
@@ -272,7 +272,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
       if (cancelled || store.get().threads.transcript.loading || store.get().session.activeBotId !== activeBotId) {
         return;
       }
-      void fetchSubagentsForBot(activeBotId, {
+      void fetchSubagentsPage(activeBotId, {
         shouldSkipSync: () => cancelled || getAuthState().required,
       }).then((list) => {
         if (!cancelled && list !== null) {

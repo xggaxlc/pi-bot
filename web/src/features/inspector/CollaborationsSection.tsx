@@ -1,20 +1,23 @@
-import React, { useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
   ArrowLeftRight,
   ArrowRight,
   CheckCircle2,
-  ChevronDown,
   Clock,
   Cpu,
   ExternalLink,
   Gauge,
+  RefreshCw,
   Sparkles,
 } from 'lucide-react';
 import type { BoardTask, BotConfig, ModelInfo } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
+import { getAuthState } from '../../lib/auth';
 import { formatThinkingLabel, THINKING_LABELS } from '../../lib/modelThinking';
+import { fetchCollaborationsPage } from '../../lib/subagentsFetch';
+import { setCollaborationPageLoadingMore, store } from '../../store/state';
 import { useSlice } from '../../store/useStore';
 import { StatusBadge } from '../../ui/StatusBadge';
 import {
@@ -25,7 +28,8 @@ import {
   workCardTimeLabel,
   workContextBadgeToneClass,
 } from '../chat/handoff/handoffDescribe';
-import { InspectorSection } from './InspectorSection';
+import { InspectorSection, readInspectorSectionOpen } from './InspectorSection';
+import { WorkHistoryArchive } from './WorkHistoryArchive';
 
 export interface CollaborationsSectionProps {
   tasks: BoardTask[];
@@ -45,18 +49,52 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
   defaultOpen = false,
 }) => {
   const [showArchived, setShowArchived] = useState(false);
+  const [sectionOpen, setSectionOpen] = useState<boolean>(() =>
+    readInspectorSectionOpen('collaborations', defaultOpen),
+  );
+  const activeBotId = activeBot?.id ?? null;
+  const transcriptLoading = useSlice((state) => state.threads.transcript.loading);
+  const collabRows = useSlice((state) => (activeBotId ? state.board.collaborationsByBotId[activeBotId] : undefined));
+  const collabMeta = useSlice((state) => (activeBotId ? state.board.collaborationMetaByBotId[activeBotId] : undefined));
   const tasksError = useSlice((state) => state.board.tasksError);
   const storeModels = useSlice((state) => state.session.models);
   const catalogModels = availableModels ?? storeModels;
+  const fetchedBotIdsRef = useRef<Set<string>>(new Set());
 
-  // 跨 Bot 工单：当前 Bot 是发起方或执行方。私有分身不在这张表里。
+  const handleOpenChange = useCallback((next: boolean) => {
+    setSectionOpen(next);
+  }, []);
+
+  // 首拉与展开同步：等主聊天首屏结束后拉取首页 50 条与真实统计；收起态仅首拉一次，之后由 SSE task 事件实时更新。
+  useEffect(() => {
+    if (!activeBotId || transcriptLoading) return undefined;
+    if (!sectionOpen && fetchedBotIdsRef.current.has(activeBotId)) return undefined;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (cancelled || store.get().threads.transcript.loading) return;
+      void fetchCollaborationsPage(activeBotId, {
+        shouldSkipSync: () => cancelled || getAuthState().required,
+      }).then((page) => {
+        if (!cancelled && page !== null) {
+          fetchedBotIdsRef.current.add(activeBotId);
+        }
+      });
+    }, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [activeBotId, sectionOpen, transcriptLoading]);
+
+  // 优先读取按 Bot 分页拉取的结果；未拉取过（例如纯静态测试直接传 tasks prop）时回落到全局 tasks 过滤。
   const collaborationTasks = useMemo(() => {
     if (!activeBot) return [];
-    return tasks.filter((t) => {
+    const source = collabRows ?? tasks;
+    return source.filter((t) => {
       if (t.fromBotId === t.toBotId) return false;
       return t.fromBotId === activeBot.id || t.toBotId === activeBot.id;
     });
-  }, [tasks, activeBot]);
+  }, [collabRows, tasks, activeBot]);
 
   // 1. 进行中的跨 Bot 协作任务（排队中 或 执行中）
   const activeTasks = useMemo(
@@ -69,6 +107,26 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
     () => collaborationTasks.filter((t) => t.status !== 'running' && t.status !== 'queued'),
     [collaborationTasks],
   );
+
+  const activeCount = collabMeta ? collabMeta.counts.active : activeTasks.length;
+  const archivedCount = collabMeta ? collabMeta.counts.archived : archivedTasks.length;
+  const loadError = collabMeta !== undefined ? collabMeta.error : tasksError;
+
+  const handleRetry = useCallback(() => {
+    if (!activeBotId) return;
+    void fetchCollaborationsPage(activeBotId, {
+      shouldSkipSync: () => getAuthState().required,
+    });
+  }, [activeBotId]);
+
+  const handleLoadMore = useCallback(() => {
+    if (!activeBotId || !collabMeta?.nextCursor || collabMeta.loadingMore) return;
+    setCollaborationPageLoadingMore(activeBotId, true);
+    void fetchCollaborationsPage(activeBotId, {
+      cursor: collabMeta.nextCursor,
+      shouldSkipSync: () => getAuthState().required,
+    });
+  }, [activeBotId, collabMeta?.nextCursor, collabMeta?.loadingMore]);
 
   const renderProgressContent = (task: BoardTask) => {
     const progress = meaningfulProgress(task.progress);
@@ -230,15 +288,15 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
     );
   };
 
-  const collapsedSummaryNode = tasksError ? (
-    <span className="text-rose-600 dark:text-rose-400 font-medium">读取失败：{tasksError}</span>
+  const collapsedSummaryNode = loadError && collaborationTasks.length === 0 ? (
+    <span className="text-rose-600 dark:text-rose-400 font-medium">读取失败：{loadError}</span>
   ) : activeTasks.length > 0 ? (
     <span className="text-sky-700 dark:text-sky-300 font-medium">
       协同中：{activeTasks[0].title}
-      {activeTasks.length > 1 ? ` 等 ${activeTasks.length} 项` : ''}
+      {activeCount > 1 ? ` 等 ${activeCount} 项` : ''}
     </span>
-  ) : archivedTasks.length > 0 ? (
-    <span>空闲 · {archivedTasks.length} 条历史协作</span>
+  ) : archivedCount > 0 ? (
+    <span>空闲 · {archivedCount} 条历史协作</span>
   ) : (
     <span>当前无跨智能体协作</span>
   );
@@ -251,29 +309,41 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
       subtitle={`${activeBot ? activeBot.name + ' 参与的' : ''}跨智能体任务流转`}
       collapsedSummary={collapsedSummaryNode}
       badge={
-        activeTasks.length > 0 ? (
+        activeCount > 0 ? (
           <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/25 whitespace-nowrap shrink-0">
-            {activeTasks.length} 进行中
+            {activeCount} 进行中
           </span>
         ) : (
           <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-muted)] whitespace-nowrap shrink-0">
-            {archivedTasks.length > 0 ? `0 / ${archivedTasks.length}` : '0'}
+            {archivedCount > 0 ? `0 / ${archivedCount}` : '0'}
           </span>
         )
       }
       defaultOpen={defaultOpen}
+      open={sectionOpen}
+      onOpenChange={handleOpenChange}
     >
       <div className="space-y-2">
-        {tasksError && (
+        {loadError && !collabMeta?.loadingMore && (
           <div
             role="alert"
             data-testid="collaborations-load-error"
             className="py-2.5 px-2.5 flex items-start gap-2 rounded-[var(--radius-lg)] bg-rose-500/10 border border-rose-500/20 text-rose-700 dark:text-rose-300"
           >
             <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
-            <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="min-w-0 flex-1 space-y-1">
               <p className="text-xs font-medium">协作任务读取失败</p>
-              <p className="text-[10.5px] text-rose-600 dark:text-rose-400 break-words">{tasksError}</p>
+              <p className="text-[10.5px] text-rose-600 dark:text-rose-400 break-words">{loadError}</p>
+              {activeBotId && (
+                <button
+                  type="button"
+                  onClick={handleRetry}
+                  className="inline-flex items-center gap-1 text-[10.5px] font-medium underline hover:opacity-80 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  重试
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -283,39 +353,27 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
           <div className="space-y-2">
             {activeTasks.map((task) => renderCollabCard(task, false))}
           </div>
-        ) : !tasksError ? (
+        ) : !(loadError && collaborationTasks.length === 0) ? (
           <div className="py-2 px-2.5 flex items-center gap-2 rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-dashed border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)]">
             <Sparkles className="w-3.5 h-3.5 text-[var(--text-muted)] opacity-60 shrink-0" />
             <span className="truncate">当前没有进行中的协作任务</span>
           </div>
         ) : null}
 
-        {/* 历史归档折叠项 */}
-        {archivedTasks.length > 0 && (
-          <div className="pt-1.5 border-t border-[var(--border-subtle)]">
-            <button
-              type="button"
-              onClick={() => setShowArchived((prev) => !prev)}
-              className="flex items-center justify-between w-full text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] py-0.5 transition-colors cursor-pointer select-none"
-            >
-              <span className="flex items-center gap-1 font-medium whitespace-nowrap shrink-0">
-                查看历史协作
-                <span className="text-[var(--text-muted)] font-normal">({archivedTasks.length} 条)</span>
-              </span>
-              <ChevronDown
-                className={`w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 transition-transform ${
-                  showArchived ? 'rotate-180' : ''
-                }`}
-              />
-            </button>
-
-            {showArchived && (
-              <div className="mt-2 space-y-2 max-h-64 overflow-y-auto pr-1 animate-in fade-in duration-150">
-                {archivedTasks.map((task) => renderCollabCard(task, true))}
-              </div>
-            )}
-          </div>
-        )}
+        {/* 历史归档折叠项（支持每页 50 条分页加载 + 真实总数统计） */}
+        <WorkHistoryArchive
+          label="查看历史协作"
+          items={archivedTasks}
+          archivedCount={archivedCount}
+          open={showArchived}
+          onToggle={() => setShowArchived((prev) => !prev)}
+          renderCard={(task) => renderCollabCard(task, true)}
+          hasMore={Boolean(collabMeta?.nextCursor)}
+          loadingMore={Boolean(collabMeta?.loadingMore)}
+          loadMoreError={collabMeta?.loadMoreError ?? null}
+          onLoadMore={handleLoadMore}
+          testIdPrefix="collab"
+        />
       </div>
     </InspectorSection>
   );

@@ -34,7 +34,7 @@
  * `notifiedAt ← delivered_at`、`workerConversationId ← session_conversation_id`，`title` 仍来自
  * `LEFT JOIN scheduled_tasks`（计划表不搬，规格 §2），所以由调用方传进 {@link readRoutineRun}。
  */
-import type { SqlQuery, SubagentQuery, TaskQuery } from '../db/query-types.js';
+import type { SqlQuery, SubagentQuery, TaskQuery, WorkPageCursor } from '../db/query-types.js';
 import type {
   BoardTask,
   ModelRef,
@@ -464,13 +464,35 @@ function statusPredicate(column: string, status: TaskStatus | TaskStatus[], para
  * 同一条「至少」规则，两边不会一个 0 一个 1）。外层 `ORDER BY` 与页的 `ORDER BY` 同一个方向：
  * 页只有 `LIMIT` 条，重排一次很便宜，不依赖 CTE 的物化顺序。
  */
-function assignmentSelectSql(predicate: string, params: (string | number)[], limit: number): SqlQuery {
+export function encodeWorkCursor(cursor: WorkPageCursor): string {
+  return Buffer.from(JSON.stringify({ c: cursor.createdAt, i: cursor.id }), 'utf8').toString('base64url');
+}
+
+export function decodeWorkCursor(raw: string): WorkPageCursor | undefined {
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as { c?: unknown; i?: unknown };
+    if (typeof parsed?.c !== 'number' || !Number.isSafeInteger(parsed.c)) return undefined;
+    if (typeof parsed?.i !== 'string' || parsed.i.length === 0) return undefined;
+    return { createdAt: parsed.c, id: parsed.i };
+  } catch {
+    return undefined;
+  }
+}
+
+function cursorPredicate(cursor: WorkPageCursor, params: (string | number)[]): string {
+  params.push(cursor.createdAt, cursor.createdAt, cursor.id);
+  return '(created_at < ? OR (created_at = ? AND id < ?))';
+}
+
+function assignmentSelectSql(predicate: string, params: (string | number)[], limit: number, tieBreakId = false): SqlQuery {
+  const innerOrder = tieBreakId ? 'created_at DESC, id DESC' : 'created_at DESC';
+  const outerOrder = tieBreakId ? 'page.created_at DESC, page.id DESC' : 'page.created_at DESC';
   return {
     sql: `WITH RECURSIVE
   page AS (
     SELECT * FROM work_items
      WHERE ${predicate}
-     ORDER BY created_at DESC
+     ORDER BY ${innerOrder}
      LIMIT ${limit}
   ),
   up(id, cur, steps) AS (
@@ -483,27 +505,20 @@ function assignmentSelectSql(predicate: string, params: (string | number)[], lim
   walk AS (SELECT id, MAX(steps) AS steps, MAX(cur IS NULL) AS complete FROM up GROUP BY id)
 SELECT page.*, COALESCE(walk.steps + CASE WHEN walk.complete = 1 THEN 1 ELSE 2 END, ${DEPTH_UNRESOLVED}) AS depth
   FROM page LEFT JOIN walk ON walk.id = page.id
- ORDER BY page.created_at DESC`,
+ ORDER BY ${outerOrder}`,
     params,
   };
 }
 
-/**
- * `listTasks()` 要跑的语句（§3.2 第一行）：**所有**过滤条件都下推到 `WHERE`，最后一个 `LIMIT`。
- *
- * 列对应：`botId` 两边都算（`executor_bot_id` / `owner_bot_id`）、`fromBotId` → `owner_bot_id`、
- * `fromConversationId` → `origin_conversation_id`、`executionConversationId` → {@link EXECUTION_CONVERSATION_SQL}、
- * `taskConversationId` → `session_conversation_id`（**只**命中真有工单会话的行；历史「会话等于 DM」的行已经
- * 收成 NULL，按 DM 找要用 `executionConversationId`）。
- *
- * 导出是为了让测试 `EXPLAIN QUERY PLAN` 的跑**同一段文本**：拿手抄的副本去验索引什么也证不了（同 `db.ts`）。
- */
-export function assignmentListSql(filter: TaskQuery = {}): SqlQuery {
+function buildAssignmentWhere(filter: TaskQuery): { predicate: string; params: (string | number)[] } {
   const where: string[] = ["kind = 'assignment'"];
   const params: (string | number)[] = [];
   if (filter.botId) {
     where.push('(executor_bot_id = ? OR owner_bot_id = ?)');
     params.push(filter.botId, filter.botId);
+  }
+  if (filter.crossBot) {
+    where.push('owner_bot_id != executor_bot_id');
   }
   if (filter.fromBotId) {
     where.push('owner_bot_id = ?');
@@ -530,7 +545,39 @@ export function assignmentListSql(filter: TaskQuery = {}): SqlQuery {
     where.push('created_at <= ?');
     params.push(filter.until);
   }
-  return assignmentSelectSql(where.join(' AND '), params, pageSize(filter.limit));
+  if (filter.cursor) {
+    where.push(cursorPredicate(filter.cursor, params));
+  }
+  return { predicate: where.join(' AND '), params };
+}
+
+/**
+ * `listTasks()` 要跑的语句（§3.2 第一行）：**所有**过滤条件都下推到 `WHERE`，最后一个 `LIMIT`。
+ *
+ * 列对应：`botId` 两边都算（`executor_bot_id` / `owner_bot_id`）、`fromBotId` → `owner_bot_id`、
+ * `fromConversationId` → `origin_conversation_id`、`executionConversationId` → {@link EXECUTION_CONVERSATION_SQL}、
+ * `taskConversationId` → `session_conversation_id`（**只**命中真有工单会话的行；历史「会话等于 DM」的行已经
+ * 收成 NULL，按 DM 找要用 `executionConversationId`）。
+ *
+ * 导出是为了让测试 `EXPLAIN QUERY PLAN` 的跑**同一段文本**：拿手抄的副本去验索引什么也证不了（同 `db.ts`）。
+ */
+export function assignmentListSql(filter: TaskQuery = {}): SqlQuery {
+  const { predicate, params } = buildAssignmentWhere(filter);
+  return assignmentSelectSql(predicate, params, pageSize(filter.limit), Boolean(filter.cursor));
+}
+
+export function assignmentPagedListSql(filter: TaskQuery = {}): SqlQuery {
+  const { predicate, params } = buildAssignmentWhere(filter);
+  return assignmentSelectSql(predicate, params, pageSize(filter.limit), true);
+}
+
+/** Real total/active counts for assignments matching `filter` (ignores `status` / `cursor` / `limit`). */
+export function assignmentCountsSql(filter: Omit<TaskQuery, 'status' | 'cursor' | 'limit'> = {}): SqlQuery {
+  const { predicate, params } = buildAssignmentWhere(filter);
+  return {
+    sql: `SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN status IN ('queued', 'running') THEN 1 ELSE 0 END), 0) AS active FROM work_items WHERE ${predicate}`,
+    params,
+  };
 }
 
 /**
@@ -544,14 +591,7 @@ export function assignmentByIdSql(id: string): SqlQuery {
 
 // ---------------------------------------------------------------- SQL（subagent）
 
-/**
- * `listSubagents()` 要跑的语句（§3.2 中表）：同样全部下推。
- *
- * 列对应：`botId` → `executor_bot_id`（= `owner_bot_id`，分身两列同值）、
- * `parentConversationId` → `origin_conversation_id`、`subagentConversationId` → `session_conversation_id`。
- * 分身没有 `depth`（`SubagentRun` 没这个字段），所以不加父链 CTE。
- */
-export function subagentListSql(filter: SubagentQuery = {}): SqlQuery {
+function buildSubagentWhere(filter: SubagentQuery): { predicate: string; params: (string | number)[] } {
   const where: string[] = ["kind = 'subagent'"];
   const params: (string | number)[] = [];
   if (filter.botId) {
@@ -575,8 +615,41 @@ export function subagentListSql(filter: SubagentQuery = {}): SqlQuery {
     where.push('created_at <= ?');
     params.push(filter.until);
   }
+  if (filter.cursor) {
+    where.push(cursorPredicate(filter.cursor, params));
+  }
+  return { predicate: where.join(' AND '), params };
+}
+
+/**
+ * `listSubagents()` 要跑的语句（§3.2 中表）：同样全部下推。
+ *
+ * 列对应：`botId` → `executor_bot_id`（= `owner_bot_id`，分身两列同值）、
+ * `parentConversationId` → `origin_conversation_id`、`subagentConversationId` → `session_conversation_id`。
+ * 分身没有 `depth`（`SubagentRun` 没这个字段），所以不加父链 CTE。
+ */
+export function subagentListSql(filter: SubagentQuery = {}): SqlQuery {
+  const { predicate, params } = buildSubagentWhere(filter);
+  const order = filter.cursor ? 'created_at DESC, id DESC' : 'created_at DESC';
   return {
-    sql: `SELECT * FROM work_items WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ${pageSize(filter.limit)}`,
+    sql: `SELECT * FROM work_items WHERE ${predicate} ORDER BY ${order} LIMIT ${pageSize(filter.limit)}`,
+    params,
+  };
+}
+
+export function subagentPagedListSql(filter: SubagentQuery = {}): SqlQuery {
+  const { predicate, params } = buildSubagentWhere(filter);
+  return {
+    sql: `SELECT * FROM work_items WHERE ${predicate} ORDER BY created_at DESC, id DESC LIMIT ${pageSize(filter.limit)}`,
+    params,
+  };
+}
+
+/** Real total/active counts for subagent runs matching `filter` (ignores `status` / `cursor` / `limit`). */
+export function subagentCountsSql(filter: Omit<SubagentQuery, 'status' | 'cursor' | 'limit'> = {}): SqlQuery {
+  const { predicate, params } = buildSubagentWhere(filter);
+  return {
+    sql: `SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN status IN ('queued', 'running') THEN 1 ELSE 0 END), 0) AS active FROM work_items WHERE ${predicate}`,
     params,
   };
 }
