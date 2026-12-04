@@ -56,6 +56,7 @@ import {
   parkStamp,
   restoreParkedNodeModules,
 } from './upgrade-deps.js';
+import type { ParkedDep } from './upgrade-deps.js';
 
 export {
   checkUpdate,
@@ -440,7 +441,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
 
   // 本次升级挪开的依赖目录（绝对路径 → 挪到哪）。回滚只恢复这里记录的：上一次升级残留的 `.tmp-pibot-parked-*`
   // 不是「这次升级前的树」，拿它覆盖 node_modules 会换上一套与当前 lockfile 无关的依赖。
-  const parkedDirs: Record<string, string> = {};
+  const parkedDirs: Record<string, ParkedDep> = {};
 
   const rollback = (
     reason: string,
@@ -582,7 +583,10 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   // ----------------------------------------------------------------
   const locksAfter = lockfileFingerprints(targetDir);
   const changed = changedLockfiles(locksBefore, locksAfter);
-  report.dependencies = { reinstalled: false, changed, dirs: [] };
+  // `reinstalled` 说的是「依赖可能已经不是升级前那套」，不是「装完了」：只要这一步真要动依赖，回滚就得按
+  // 升级前的 lockfile 兜底。装到一半失败时，前面已经装好的目录已经是新版了——`#630` 就是根装好、web 失败，
+  // 根目录留在新版依赖上、回滚却整段跳过。
+  report.dependencies = { reinstalled: changed.length > 0, changed, dirs: [] };
   progress('deps', changed.length > 0 ? `依赖有变化 (${changed.join(', ')})，执行 npm ci...` : '依赖无变化，跳过 npm ci');
   if (changed.length > 0) {
     // 上一次升级没删掉的旧依赖目录（还被某个进程占着）在这里顺手清一下；只清足够老的，别误删另一次正在进行的升级。
@@ -594,22 +598,26 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
     for (const lock of changed) {
       const dir = lock.startsWith('web/') ? path.join(targetDir, 'web') : targetDir;
       const label = lock.startsWith('web/') ? 'web' : '.';
+      // 一进循环就记账（不是装好之后才记）：这棵树从这一刻起就可能不再是升级前那套，回滚必须知道它被动过。
+      report.dependencies.dirs.push(label === 'web' ? 'web' : '');
       // Windows：服务进程映射着 node_modules 里的原生库（sharp 的 libvips），npm ci 就地删不掉它，必然 EPERM。
       // 先把整棵目录改名挪走，再让 npm ci 装进一个空目录（见 upgrade-deps.ts）。挪不动就照旧就地装，至少不比今天差。
       const park = platform === 'win32' ? parkNodeModules(dir, stamp) : {};
-      if (park.parked) parkedDirs[path.resolve(dir)] = park.parked;
+      if (park.parked) parkedDirs[path.resolve(dir)] = { parked: park.parked, restored: false };
       const ciRes = await withHeartbeat(() => command('npm', ['ci'], dir));
       if (ciRes.code !== 0) {
         // npm ci 失败时树可能已经被删了一半：把挪走的那棵原样挪回，不联网、不重装（旧服务没有重启，
         // 它自己映射着的那几个文件从头到尾没被删过）。
         const restored = park.parked ? restoreParkedNodeModules(dir, stamp, park.parked) : undefined;
-        if (restored?.ok) delete parkedDirs[path.resolve(dir)];
-        // 旧树没挪回原位（没 park、park 失败、或 restore 失败）：树可能已经被删了一半，回滚不能只退代码，
-        // 否则半棵树会一直留到下一次重启才暴露——现在 `restart:false`，不会自己暴露。让回滚按升级前的
-        // lockfile 重装一次（不是重试刚才那条命令，而是用旧 lockfile）。
-        if (!restored?.ok) {
-          report.dependencies.dirs.push(lock.startsWith('web/') ? 'web' : '');
-          report.dependencies.reinstalled = true;
+        // 旧树挪回成功也**不**删这条记录：它是「本轮动过这棵树」的凭据，回滚要靠它决定去哪几个目录兜底
+        // （#630：根目录装成新版、web 失败时，根目录同样被动过）。挪回成功只标记成 `restored`，回滚据此
+        // 跳过那次重装——树已经在位，Windows 上就地重装还会再撞一次 EPERM。
+        // 没挪回（没 park / park 失败 / restore 失败）：树可能已经被删了一半，回滚不能只退代码，否则半棵树
+        // 会一直留到下一次重启才暴露（现在 `restart:false`，不会自己暴露），所以保持 `restored: false`，
+        // 让回滚按升级前的 lockfile 重装一次（不是重试刚才那条命令，而是用旧 lockfile）。
+        if (restored?.ok) {
+          const record = parkedDirs[path.resolve(dir)];
+          if (record) record.restored = true;
         }
         const failure = await rollback(`npm ci 失败 (${label}): ${ciRes.stderr || ciRes.stdout}`, {
           restoreDatabases: false,
@@ -627,7 +635,6 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
             failure.message,
         );
       }
-      report.dependencies.dirs.push(lock.startsWith('web/') ? 'web' : '');
       addStep(
         'deps',
         true,
@@ -636,7 +643,6 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
           (park.note ? `（${park.note}）` : ''),
       );
     }
-    report.dependencies.reinstalled = true;
   } else {
     addStep('deps', true, 'lockfile 与前一份一致，跳过 npm ci');
   }

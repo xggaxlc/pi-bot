@@ -2,6 +2,7 @@ import child_process from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parkStamp, restoreParkedNodeModules } from './upgrade-deps.js';
+import type { ParkedDep } from './upgrade-deps.js';
 import { resolveSpawnCommand } from './spawn-command.js';
 import type { ResolveSpawnOptions } from './spawn-command.js';
 import type { HealthCheckResult } from './status.js';
@@ -233,11 +234,13 @@ export interface ExecuteRollbackParams {
    */
   restoreDatabases?: boolean;
   /**
-   * Node-module trees **this run** parked before `npm ci`, keyed by the directory that owns them (absolute path).
-   * Only these are moved back: a `.tmp-pibot-parked-*` left behind by an earlier upgrade is not "the tree before
-   * this upgrade", and restoring it over a live `node_modules` would swap in dependencies that match no lockfile.
+   * Node-module trees **this run** touched, keyed by the directory that owns them (absolute path). A record means
+   * "the tree here may no longer be the one the old lockfile asked for", which is why the fallback `npm ci` is
+   * driven by it. Only these are moved back: a `.tmp-pibot-parked-*` left behind by an earlier upgrade is not
+   * "the tree before this upgrade", and restoring it over a live `node_modules` would swap in dependencies that
+   * match no lockfile.
    */
-  parked?: Record<string, string>;
+  parked?: Record<string, ParkedDep>;
   /**
    * Whether the rollback restarts the service and probes it. Default `true`.
    *
@@ -325,8 +328,17 @@ export async function executeUpgradeRollback(params: ExecuteRollbackParams): Pro
     [path.join(targetDir, 'web'), 'web'],
   ] as const) {
     const recorded = parkedDirs[path.resolve(dir)];
-    if (!recorded || !fs.existsSync(recorded)) continue;
-    const restored = restoreParkedNodeModules(dir, parkStamp(Date.now()), recorded);
+    if (!recorded) continue;
+    if (recorded.restored) {
+      // 这次升级自己在 deps 步骤里就把旧树挪回原位了（`npm ci` 失败、rename 成功，#630）。现役的就是升级前
+      // 那套：既没有再挪的东西，也没有要装的东西——就地重装只会白跑一轮，Windows 上还会再撞一次 EPERM。
+      notes.push(`依赖已原样挪回 (${label}，未重装)`);
+      restoredDepDirs.add(path.resolve(dir));
+      continue;
+    }
+    // 旧树被外力移走（杀软隔离 / 人工清理）：没法挪回，交给下面的 `npm ci` 兜底。
+    if (!fs.existsSync(recorded.parked)) continue;
+    const restored = restoreParkedNodeModules(dir, parkStamp(Date.now()), recorded.parked);
     if (restored.ok) {
       notes.push(`依赖已原样挪回 (${label}，未重装)`);
       // Only a tree that really came back may skip the `npm ci` fallback below; a failed rename leaves the

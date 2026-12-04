@@ -42,6 +42,21 @@ export interface RestoreResult {
   message: string;
 }
 
+/**
+ * 本**轮**升级动过的一个依赖目录：旧树挪到哪，以及旧树是否已经被挪回原位。
+ *
+ * `restored` 是 #630 加的。`npm ci` 失败后旧树挪回成功，这棵树就是升级前那套了——回滚不该再挪一次（源目录
+ * 已经不在原位了），也不该再按旧 lockfile 重装一遍（树已经在位；Windows 上就地装还会再撞一次 EPERM）。
+ * 但它仍然是「本轮动过的目录」：回滚必须知道它被动过，否则同一个循环里已经装成新版的另一个目录（根目录）
+ * 就会被漏掉，回滚一边报成功一边把新版依赖留在盘上。
+ */
+export interface ParkedDep {
+  /** 挪走的旧树位置（`<dir>/.tmp-pibot-parked-<stamp>/node_modules`）。 */
+  parked: string;
+  /** 旧树已经挪回 `node_modules`：现役的就是升级前那套。 */
+  restored: boolean;
+}
+
 export interface CleanupResult {
   removed: string[];
   /** 删不掉的（还被某个进程占着）：留着，下次升级再清。 */

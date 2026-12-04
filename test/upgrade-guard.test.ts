@@ -1695,3 +1695,130 @@ test('f-⑧ win32 旧依赖树没挪回：回滚按旧 lockfile 重装一次，�
   assert.equal(res.rollback?.ok, true, `回滚应当成功: ${res.rollback?.message}`);
   assert.match(res.rollback?.message ?? '', /已按旧 lockfile 重装/);
 });
+
+// ---------------------------------------------------------------- g. #630：一次升级只回滚了一半
+
+const WEB_LOCKFILE = JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'pi-bot-web' } } });
+
+/** 根与 web 的 lockfile **同时**变了：deps 步骤会连着跑两个目录，先根后 web。 */
+function repoWithBothLockfileChange(): FakeRepo {
+  const repo = makeRepo({
+    'package.json': JSON.stringify({ name: 'pi-bot', version: '0.2.0' }),
+    'package-lock.json': LOCKFILE,
+    'web/package.json': JSON.stringify({ name: 'pi-bot-web', version: '0.1.0' }),
+    'web/package-lock.json': WEB_LOCKFILE,
+    '.gitignore': 'node_modules\n.tmp-*/\n',
+  });
+  pushChange(
+    repo,
+    { 'package-lock.json': `${LOCKFILE}\n`, 'web/package-lock.json': `${WEB_LOCKFILE}\n` },
+    'chore(deps): 根与 web 一起升级依赖',
+  );
+  return repo;
+}
+
+interface PartialDepsRun {
+  res: Awaited<ReturnType<typeof runUpgrade>>;
+  repo: FakeRepo;
+  dataDir: string;
+  headBefore: string;
+  /** 每个目录上 `npm ci` 跑了几次（`'.'` = 仓库根，`'web'` = 前端）。 */
+  ciByDir: Map<string, number>;
+  restart: FakeService;
+  stop: FakeService;
+}
+
+/**
+ * #630 的现场：根与 web 的 lockfile 同时变。
+ *
+ *  - 根目录的旧树挪不走（改名撞上同名容器 = Windows 上 rename 失败的现场）→ 照旧**就地** `npm ci`，装成新版；
+ *  - web 的旧树挪走了 → `npm ci` 失败 → 旧树原样挪回（不联网、不重装）。
+ *
+ * 于是「根目录已经是新版依赖、web 还是旧版」——回滚必须把根目录退回旧 lockfile，否则就是谎报成功。
+ */
+async function runPartialDepsUpgrade(options: { rootReinstallFails: boolean }): Promise<PartialDepsRun> {
+  const { PARKED_DIR_PREFIX, parkStamp } = await import('../src/cli/upgrade-deps.js');
+  const repo = repoWithBothLockfileChange();
+  const headBefore = headOf(repo.target);
+  seedDeps(repo.target, 'old root');
+  seedDeps(path.join(repo.target, 'web'), 'old web');
+
+  // 与本次升级同名的容器已经存在（且非空）：`rename` 挪不进去，`parkNodeModules()` 返回 note。
+  // 时间戳用注入的 `now` 固定，cleanup 的「6 小时内不动」闸门（now 是过去的时间）也不会顺手删掉它。
+  const fixedNow = 1_794_459_600_000;
+  const clashing = path.join(repo.target, `${PARKED_DIR_PREFIX}${parkStamp(fixedNow)}`, 'node_modules');
+  fs.mkdirSync(clashing, { recursive: true });
+  fs.writeFileSync(path.join(clashing, 'stale.txt'), '上一次升级留下的同名容器\n', 'utf8');
+
+  const dataDir = await makeDataDir({ markers: ['升级前的数据'] });
+  const restart = fakeService();
+  const stop = fakeService();
+  const ciByDir = new Map<string, number>();
+  const command = commandWith((cmd, args, cwd) => {
+    if (cmd !== 'npm' || args[0] !== 'ci') return { code: 0, stdout: '', stderr: '' };
+    const key = path.relative(repo.target, cwd) || '.';
+    const count = (ciByDir.get(key) ?? 0) + 1;
+    ciByDir.set(key, count);
+    if (key === 'web') return { code: 1, stdout: '', stderr: 'npm error code EPERM' };
+    // 根目录：第一次是升级就地装新版（树被换成新版）；后来那次是回滚按旧 lockfile 兜底重装。
+    if (count > 1 && options.rootReinstallFails) {
+      return { code: 1, stdout: '', stderr: 'npm error code EAI_AGAIN' };
+    }
+    seedDeps(cwd, count === 1 ? 'new root' : 'old root');
+    return { code: 0, stdout: '', stderr: '' };
+  });
+
+  const res = await runUpgrade({
+    targetDir: repo.target,
+    branch: 'master',
+    dataDir,
+    platform: 'win32',
+    now: () => fixedNow,
+    runCommand: command.fn,
+    restartService: restart.fn,
+    stopService: stop.fn,
+    skipTypecheck: true,
+    skipBuild: true,
+    skipRestart: true,
+    skipHealthProbe: true,
+    writeStatus: false,
+  });
+
+  return { res, repo, dataDir, headBefore, ciByDir, restart, stop };
+}
+
+test('f-⑨ #630 win32 只回滚了一半: 根目录依赖必须退回旧版，不许谎报回滚成功', async () => {
+  const { res, repo, dataDir, headBefore, ciByDir, restart, stop } = await runPartialDepsUpgrade({
+    rootReinstallFails: false,
+  });
+
+  assert.equal(res.ok, false, '升级本身必须失败（前端 npm ci 没通过）');
+  assert.equal(headOf(repo.target), headBefore, '代码退回升级前的 commit');
+  // #630 的核心：根目录在 deps 步骤里被就地换成了新版依赖，回滚就必须把它退回升级前那套。
+  // 修之前这里是 'new root'，而 `rollback.ok` 依然是 true —— 报「回滚成功」，其实根目录是升级后的依赖。
+  assert.equal(depsMarker(repo.target), 'old root', '回滚后根目录必须是升级前那套依赖，不许留着新版');
+  assert.equal(depsMarker(path.join(repo.target, 'web')), 'old web', '前端旧树原样挪回，不该是新树也不该是空的');
+  assert.equal(ciByDir.get('.') ?? 0, 2, '根目录：升级就地装一次 + 回滚按旧 lockfile 兜底重装一次');
+  assert.equal(ciByDir.get('web') ?? 0, 1, '前端旧树已经挪回，回滚不该再装一遍');
+  assert.equal(res.rollback?.ok, true, `回滚应当成功: ${res.rollback?.message}`);
+  assert.match(res.rollback?.message ?? '', /已按旧 lockfile 重装依赖 \(\.\)/, '回滚要把「根目录重装过」说清楚');
+  assert.equal(restart.calls, 0, '失败发生在重启之前：服务没被停过');
+  assert.equal(stop.calls, 0, '不该停服务');
+  assert.deepEqual(readMarkers(dataDir), ['升级前的数据'], '数据库没被换过');
+});
+
+test('f-⑩ #630 兜底重装也失败: 根目录还是新版依赖时，回滚必须报 ok:false（不许报成功）', async () => {
+  const { res, repo, ciByDir, restart, stop } = await runPartialDepsUpgrade({ rootReinstallFails: true });
+
+  assert.equal(res.ok, false);
+  assert.equal(ciByDir.get('.') ?? 0, 2, '回滚确实试过按旧 lockfile 重装');
+  assert.equal(depsMarker(repo.target), 'new root', '重装失败，盘上仍是升级后的那棵树');
+  assert.equal(
+    res.rollback?.ok,
+    false,
+    `根目录没能恢复成升级前的依赖，回滚就不能报成功: ${res.rollback?.message}`,
+  );
+  assert.match(res.rollback?.message ?? '', /重装旧依赖失败 \(\.\)/, '失败原因要落在回滚结论里');
+  assert.equal(restart.calls, 0);
+  assert.equal(stop.calls, 0);
+});
