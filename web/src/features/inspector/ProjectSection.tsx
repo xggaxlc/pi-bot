@@ -1,10 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, Copy, ExternalLink, FolderGit2, FolderOpen, RefreshCw } from 'lucide-react';
+import { Check, Copy, ExternalLink, FolderGit2, FolderOpen, RefreshCw } from 'lucide-react';
 import type { EditorOpenTarget } from '../../types';
 import {
   classifyProjectLoadError,
   copyProjectLink,
-  DEFAULT_ALIAS_HINT,
   fetchEditorTarget,
   openEditorUri,
   projectPathSourceLabel,
@@ -13,9 +12,6 @@ import {
   resolveProjectOpenMode,
 } from '../../lib/api';
 import { InspectorSection } from './InspectorSection';
-
-/** 默认别名提示的文案在 `lib/api/editor.ts`（与聊天里的工作区卡片共用）；这里保留原有导出名。 */
-export { DEFAULT_ALIAS_HINT };
 
 // 失败判定 / 空态抬头 / 打开方式 / 复制都已收进 `lib/api/editor.ts`（与 `App.tsx` 的命令面板共用一份），
 // 这里 re-export 保持既有 import（测试与调用方）不断。
@@ -31,8 +27,8 @@ export {
  * 工作台「工作区」区：当前 Bot 在**当前运行环境**里的工作区目录，一键交给本机 VS Code（Remote-SSH）。
  *
  * 三条纪律：
- * 1. **路径与链接只有一个来源**：`path` / `vscodeUri` / `hint` 全部来自 `GET /api/editor/target`（后端算）。
- *    这里不拼 `vscode://`、不猜 ssh 别名、不按字符串推断「本机还是远程」—— 只看 `env.isLocal`。
+ * 1. **路径与链接只有一个来源**：`path` / `vscodeUri` 全部来自 `GET /api/editor/target`（后端算）。
+ *    这里不拼 `vscode://`、不按字符串推断「本机还是远程」—— 只看 `env.isLocal`。
  * 2. **点一次只发一次请求**：取数只在挂载、`botId` / `conversationId` / `refetchKey` 变、或用户点「重试」时发（重试与首屏
  *    共用带请求序号 + `AbortController` 的那一条路径）；主按钮只做 `window.location.href = vscodeUri`
  *    （不开新标签、不进 iframe），复制只写剪贴板。
@@ -61,14 +57,6 @@ export type ProjectLoadState =
 /** 环境徽标文案：只认 `env.isLocal`，不按 host 字符串猜。 */
 export function projectEnvBadge(env: EditorOpenTarget['env']): '本机' | '远程' {
   return env.isLocal ? '本机' : '远程';
-}
-
-/** 黄色提示条该显示什么：`requiresAlias` 或后端给了 `hint` 才有条；没有 hint 时用默认句。 */
-export function projectAliasHint(target: EditorOpenTarget | null | undefined): string | null {
-  if (!target) return null;
-  const hint = typeof target.hint === 'string' ? target.hint.trim() : '';
-  if (!target.requiresAlias && !hint) return null;
-  return hint || DEFAULT_ALIAS_HINT;
 }
 
 /**
@@ -241,7 +229,6 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
   defaultOpen = true,
 }) => {
   const target = state.status === 'ready' ? state.target : null;
-  const aliasHint = projectAliasHint(target);
   const pathSourceLabel = projectPathSourceLabel(target?.pathSource);
 
   return (
@@ -335,18 +322,7 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
             ) : null}
           </div>
 
-          {/* 2. 配别名的黄色提示（后端 hint 原话优先） */}
-          {aliasHint ? (
-            <div
-              data-ui="project-alias-hint"
-              className="flex items-start gap-1.5 rounded-[var(--radius-md)] border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-amber-800 dark:text-amber-200"
-            >
-              <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5 text-amber-500" />
-              <span className="min-w-0 text-[10.5px] leading-relaxed break-words">{aliasHint}</span>
-            </div>
-          ) : null}
-
-          {/* 3. 按钮：桌面「打开 + 复制」铺满整行，触摸/窄屏全宽「复制链接」 */}
+          {/* 2. 按钮：桌面「打开 + 复制」铺满整行，触摸/窄屏全宽「复制链接」 */}
           <div className="flex items-center gap-1.5">
             {copyOnly ? (
               <button

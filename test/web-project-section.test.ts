@@ -2,8 +2,8 @@
  * 工作台「工作区」区 + 命令面板「在 VS Code 中打开当前工作区」。
  *
  * 这里只钉三件事：
- * 1. 「工作区」区四种形态的**用户可见文案**（就绪两个按钮 / 路径 / 环境徽标 / 别名提示 / 错误重试 / 空态无按钮）；
- * 2. 判定逻辑是纯函数（`resolveProjectOpenMode` / `projectAliasHint` / `classifyProjectLoadError` / `projectEnvBadge`），
+ * 1. 「工作区」区四种形态的**用户可见文案**（就绪两个按钮 / 路径 / 环境徽标 / 错误重试 / 空态无按钮）；
+ * 2. 判定逻辑是纯函数（`resolveProjectOpenMode` / `classifyProjectLoadError` / `projectEnvBadge`），
  *    不靠正则读 DOM 反推；
  * 3. 取数 URL 与跳转只走一个来源：`GET /api/editor/target` 的查询串编码、`openEditorUri` 只改 `location.href`。
  *
@@ -21,14 +21,12 @@ import type { EditorOpenTarget } from '../web/src/types/index.js';
 installSsrDialogPortal();
 
 const {
-  DEFAULT_ALIAS_HINT,
   MOBILE_COPY_HINT,
   PROJECT_UNSUPPORTED_TEXT,
   ProjectSection,
   ProjectSectionView,
   classifyProjectLoadError,
   createProjectLoadGuard,
-  projectAliasHint,
   projectEnvBadge,
   resolveProjectOpenMode,
   runProjectLoad,
@@ -66,8 +64,6 @@ function makeTarget(overrides: Partial<EditorOpenTarget> = {}): EditorOpenTarget
     pathSource: 'bot-home',
     sshTarget: 'root@192.168.9.123',
     vscodeUri: 'vscode://vscode-remote/ssh-remote+root@192.168.9.123/mnt/www/pi-bot',
-    requiresAlias: false,
-    hint: null,
   };
   return { ...base, ...overrides, env: { ...base.env, ...overrides.env } };
 }
@@ -98,19 +94,10 @@ test('就绪态：本机环境显示「本机」徽标', async () => {
   assert.ok(!html.includes('远程</span>'), '本机不该再出远程徽标');
 });
 
-test('requiresAlias / hint：黄色提示条用后端原话，没 hint 时用默认句', async () => {
-  const fromServer = makeTarget({ requiresAlias: true, hint: '请先在 ~/.ssh/config 里加 Host pi-bot' });
-  const hintHtml = await renderUi(h(ProjectSectionView, { state: { status: 'ready', target: fromServer } }));
-  assert.ok(hintHtml.includes('请先在 ~/.ssh/config 里加 Host pi-bot'), '后端 hint 原样显示');
-  assert.ok(hintHtml.includes('data-ui="project-alias-hint"'), '提示条存在');
-
-  const noHint = makeTarget({ requiresAlias: true, hint: null });
-  const defaultHtml = await renderUi(h(ProjectSectionView, { state: { status: 'ready', target: noHint } }));
-  assert.ok(defaultHtml.includes(DEFAULT_ALIAS_HINT), '没有 hint 时用默认句');
-
-  const plain = makeTarget({ requiresAlias: false, hint: null });
-  const plainHtml = await renderUi(h(ProjectSectionView, { state: { status: 'ready', target: plain } }));
-  assert.ok(!plainHtml.includes('data-ui="project-alias-hint"'), '不需要别名时不出提示条');
+test('不再有 SSH 别名的黄色提示条：卡片只交付目录', async () => {
+  const html = await renderUi(h(ProjectSectionView, { state: { status: 'ready', target: makeTarget() } }));
+  assert.equal(html.includes('data-ui="project-alias-hint"'), false);
+  assert.equal(html.includes('ssh config'), false);
 });
 
 test('错误态：显示原因 + 「重试」按钮（不带打开按钮）', async () => {
@@ -158,13 +145,9 @@ test('resolveProjectOpenMode：触摸或宽度 < 640 走复制，桌面直接打
   assert.equal(resolveProjectOpenMode({}), 'open', 'SSR（没有 window）按桌面出');
 });
 
-test('projectEnvBadge 只看 env.isLocal；projectAliasHint 只在需要时给文案', () => {
+test('projectEnvBadge 只看 env.isLocal', () => {
   assert.equal(projectEnvBadge({ id: 'a', name: 'a', isLocal: true }), '本机');
   assert.equal(projectEnvBadge({ id: 'a', name: 'a', isLocal: false }), '远程');
-  assert.equal(projectAliasHint(null), null);
-  assert.equal(projectAliasHint(makeTarget()), null);
-  assert.equal(projectAliasHint(makeTarget({ requiresAlias: true })), DEFAULT_ALIAS_HINT);
-  assert.equal(projectAliasHint(makeTarget({ hint: '  用别名 pi-dev  ' })), '用别名 pi-dev');
 });
 
 test('classifyProjectLoadError：404 是空态，别的都要重试', () => {

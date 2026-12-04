@@ -19,7 +19,6 @@ import { Check, Copy, ExternalLink, FolderGit2 } from 'lucide-react';
 import type { EditorOpenTarget, ThreadEntry } from '../../types';
 import {
   copyProjectLink,
-  DEFAULT_ALIAS_HINT,
   editorTargetErrorMessage,
   fetchEditorTarget,
   openEditorUri,
@@ -94,8 +93,6 @@ function useCopyOnlyMode(forced: boolean): boolean {
  */
 export interface WorkspaceOpenOutcome {
   state: WorkspaceOpenState;
-  /** 后端给的提示（`requiresAlias` 或 `hint`）；没有就不显示。 */
-  hint?: string;
 }
 
 export async function openWorkspaceTarget(
@@ -110,17 +107,8 @@ export async function openWorkspaceTarget(
   } catch (error) {
     return { state: { status: 'error', message: editorTargetErrorMessage(error) } };
   }
-  const hint = workspaceTargetHint(target);
   // 打开失败（浏览器不认协议处理器）也要说清，不能「点了没反应」。
-  return { state: openUri(target.vscodeUri) ? { status: 'idle' } : { status: 'error', message: WORKSPACE_LAUNCH_FAILED }, ...(hint ? { hint } : {}) };
-}
-
-/** 提示条该说什么：与工作台「工作区」区同一条口径（`requiresAlias` 或后端 `hint` 才有条）。 */
-export function workspaceTargetHint(target: EditorOpenTarget | null | undefined): string | null {
-  if (!target) return null;
-  const hint = typeof target.hint === 'string' ? target.hint.trim() : '';
-  if (!target.requiresAlias && !hint) return null;
-  return hint || DEFAULT_ALIAS_HINT;
+  return { state: openUri(target.vscodeUri) ? { status: 'idle' } : { status: 'error', message: WORKSPACE_LAUNCH_FAILED } };
 }
 
 export interface WorkspaceCardViewProps {
@@ -129,8 +117,6 @@ export interface WorkspaceCardViewProps {
   envId?: string;
   /** 环境显示名（远程机器名）；本机 / 缺省时按 `envId` 画「本机」。 */
   envName?: string;
-  /** 后端给的黄色提示条（要配 ssh 别名之类）；容器取到 target 之后才可能有。 */
-  hint?: string;
   /** 打开按钮的状态（容器持有；纯展示只看它画什么）。 */
   openState?: WorkspaceOpenState;
   /** 剪贴板反馈。 */
@@ -152,7 +138,6 @@ export const WorkspaceCardView: React.FC<WorkspaceCardViewProps> = ({
   note,
   envId,
   envName,
-  hint,
   openState = { status: 'idle' },
   copied = false,
   copyFailed = false,
@@ -231,13 +216,6 @@ export const WorkspaceCardView: React.FC<WorkspaceCardViewProps> = ({
             </p>
           ) : null}
 
-          {/* 后端的提示（通常是「这台机器还没配 ssh 别名」）：与工作台「工作区」区同一句话。 */}
-          {hint ? (
-            <p data-ui="workspace-alias-hint" className="text-[10px] text-amber-700 dark:text-amber-300 leading-relaxed break-words">
-              {hint}
-            </p>
-          ) : null}
-
           {/* 失败原话（目录不存在 / 环境停用 / 连不上）：留在卡片里，不写假链接、不弹原生弹窗。 */}
           {errorMessage ? (
             <p data-ui="workspace-open-error" className="text-[10.5px] text-rose-600 dark:text-rose-400 leading-relaxed break-words">
@@ -278,7 +256,6 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
 }) => {
   const workspace = entry.workspace;
   const [openState, setOpenState] = useState<WorkspaceOpenState>({ status: 'idle' });
-  const [hint, setHint] = useState('');
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const copyOnly = useCopyOnlyMode(forceCopyOnly);
@@ -300,7 +277,6 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
       { fetchTarget, openUri },
     ).then((outcome) => {
       setOpenState(outcome.state);
-      setHint(outcome.hint ?? '');
     });
   }, [fetchTarget, openUri, workspace]);
 
@@ -325,7 +301,6 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
       note={workspace.note}
       envId={workspace.envId}
       envName={workspace.envName}
-      hint={hint}
       openState={openState}
       copied={copied}
       copyFailed={copyFailed}

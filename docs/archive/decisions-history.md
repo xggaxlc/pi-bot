@@ -5462,3 +5462,18 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：`test/upgrade-deps.test.ts` 12 条（挪走 / 撞车不破坏已有树 / 改名瞬时 EPERM 重试 / 挪回 / 旧树改名失败时新树改回原位 / 记录的目录不存在 / 清理重试 / kept / stamp / onlyStamps）、`test/upgrade-poll-timeout.test.ts` 6 条（三个窗口与进度指纹）、`test/upgrade-guard.test.ts` f-①~f-⑧ 8 条（win32 `npm ci` 失败、typecheck 失败、成功清理、非 Windows 不挪、并发 pid + 拒绝不覆盖在跑报告 + 超龄残留放行、build 失败重建前端、旧树没挪回时回滚重装）；Windows 真机 46 条单测全绿；Linux 侧 `typecheck`、`check:web`、`lint` 与三个测试文件 54 条全绿。
 - **残余风险（不阻塞）**：POSIX 就地 `npm ci` 中途失败仍会留半棵树且不重装（原有行为，本决策未改）；park 之后、`npm ci` 结束前被强杀仍需手工改名恢复（§8）；并发检查是 TOCTOU（两个请求同时到达仍可能都通过）；`restart: false` 的回滚只保证「没重启」，不证明旧进程在依赖目录被挪开的窗口里没有懒加载失败。
 - **回滚**：revert 对应提交；无数据库 schema 变更。残留的 `.tmp-pibot-parked-*` 可直接删除（`node_modules` 已在原位时它们只是旧副本）。
+
+### D276. 工作区打开只交付目录：删除 SSH 别名 / 本机 SSH 目标两条设置与全部橙色提示
+
+- **日期**：2026-12-05
+- **状态**：已落地
+- **背景**：D267 给「在 VS Code 中打开」加过两样东西：设置项 `editor.localSshTarget`（本机访问时用哪个 `user@host`）与 `editor.sshAliases`（`envId=别名`），以及一套提示——回环地址且没填本机目标、远程非 22 端口、远程带独立密钥时，工作台「工作区」区和聊天里的工作区卡片都显示一条橙色提示，要求用户去 `~/.ssh/config` 配 Host 别名。实际用起来这套东西只有负收益：提示在常见部署（浏览器经端口转发/反代访问）下常驻，用户看到的是「又黄了一条」而不是可执行动作；两个设置项要求用户先把 `ssh config` 的别名规则抄进网页表单，抄错就静默回退 `user@host`，排查成本比直接改 `ssh config` 高。PM 决定删掉：卡片只负责把目录交出去，连哪台机器、用什么端口、哪把密钥，本来就是用户本机 `ssh config` / VS Code 的事。
+- **决定**：
+  1. **契约收缩**：`EditorOpenTarget` 删 `requiresAlias`、`hint`（[`src/contracts/editor.ts`](../../src/contracts/editor.ts)），只剩 `env` / `path` / `pathSource` / `sshTarget` / `vscodeUri`。`pathSource` 仍是 `bot-home` / `env-cwd` / `shared-path`（`workspace` 已随 D267 之后的本机口径废弃）。
+  2. **解析只做两件事**：`src/domain/editor-target.ts` 只解析目录与 `user@host`——本机用 `${currentUsername()}@${Host}`（Host 去端口、IPv6 截到 `]`、缺省回 `localhost`，且仍只认已过 host-guard 的 `Host`，不采信可伪造的 `x-forwarded-host`），远程一律 `${env.user}@${env.host}`；`parseSshAliases`、`resolveLocalSshTarget`、`isLoopbackHost` 全部删除。端口、`identityFile`、回环判断都不再参与决策。
+  3. **设置项删除**：`src/domain/settings.ts` 移除 `editor.localSshTarget` 与 `editor.sshAliases`（含默认值、校验、分组），设置页不再有「VS Code 远程连接」卡片；`GeneralTab` 里对应的 `renderEditorField` / `EDITOR_INPUT_BASE` / 按 `editor.` 前缀拆卡片的逻辑一并删掉。
+  4. **前端不再有提示条**：`web/src/lib/api/editor.ts` 删 `DEFAULT_ALIAS_HINT`；`WorkspaceCard.tsx` 删 `workspaceTargetHint` 与 `data-ui="workspace-alias-hint"`，`ProjectSection.tsx` 删 `projectAliasHint` 与 `data-ui="project-alias-hint"`。唤起失败仍留在卡片内用一句原话说明（`WORKSPACE_LAUNCH_FAILED`），不再附带「去配别名」。
+  5. **保留不变**：`GET /api/editor/target` 的 `path` / `envId` 可选参数、`pathSource` 三种来源、URI 逐段编码（`/` 保留，空格 / 中文 / `#` / `?` / `%` 编码）、Windows 远端路径归一 `/C:/…`、响应里不出现 `identityFile`。聊天工作区卡片与工作台「工作区」区两个入口都保留。
+- **不做**：不做应用内 SSH 配置（端口 / 密钥 / 跳板机一律交用户本机 `ssh config` 与 VS Code Remote-SSH）；不给「检测到端口不是 22」之类的被动提示；不为老设置值做迁移——它们已不生效，留着也不会报错。
+- **验证**：`test/editor-target.test.ts` 12 条（URI 逐段编码 / Windows 归一 / 主机名解析 / 本机与远程形状 / 分享路径 / `identityFile` 不出口）、`test/editor-route.test.ts` 24 条（404/400 分支、会话环境与 `envId` 优先级、分享路径校验、契约只剩 5 个键）、`test/web-project-section.test.ts` + `test/web-workspace-card.test.ts` + `test/web-project-integration.test.ts` + `test/web-render-general-tab.test.ts` 53 条；`npm run typecheck`、`npm run check:web`、`npm run check` 全过。旧测试里对 `requiresAlias` / `hint` / 别名解析 / 设置项的断言同步删除，不留「删了实现但测试还在过」的假绿。
+- **回滚**：revert 对应提交即可；无数据库 schema 变更、无依赖版本变化。回滚后两条设置项与提示条会重新出现（老 `settings.yaml` 里的值仍可读，不影响启动）。
