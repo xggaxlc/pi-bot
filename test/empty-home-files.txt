@@ -98,6 +98,7 @@ test/memory-journal.test.ts
 test/memory-session-read.test.ts
 test/memory-since.test.ts
 test/memory-snapshot-dispatch.test.ts
+test/memory-sse-init-window.test.ts
 test/memory-tool-params.test.ts
 test/migrations.test.ts
 test/model-visibility.test.ts

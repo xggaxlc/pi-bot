@@ -344,14 +344,23 @@ test('useAppEvents 的 `memory` 监听接的就是 applyMemoryEvent（源码兜�
   );
 });
 
-test('CapabilitiesSection 订阅标量并把 memoryRev 放进取数依赖', () => {
+test('CapabilitiesSection 订阅标量并把 memoryRev / sseReconnectSeq 放进取数依赖', () => {
   const sectionSource = readWebSource('features/inspector/CapabilitiesSection.tsx');
   assert.match(
     sectionSource,
     /const memoryRev = useSlice\(\(state\) => memoryRevFor\(state\.session\.memoryRev, activeBot\?\.id\)\)/,
     '卡片订阅的是标量（useSlice 不允许返回新对象）',
   );
-  assert.match(sectionSource, /\}, \[identity, memoryRev, reloadMemory\]\);/, 'memoryRev 必须在取数 effect 的依赖里');
+  assert.match(
+    sectionSource,
+    /\}, \[identity, memoryRev, sseReconnectSeq, reloadMemory\]\);/,
+    'memoryRev 与 sseReconnectSeq 都必须在取数 effect 的依赖里',
+  );
+  assert.match(
+    sectionSource,
+    /const sseReconnectSeq = useSlice\(\(state\) => state\.session\.sseReconnectSeq\)/,
+    'sseReconnectSeq（SSE 重连次数）也必须在依赖里：断线期间的写入没有事件可收（#646）',
+  );
   assert.equal(
     /setInterval|setTimeout\([^)]*refreshMemory/.test(sectionSource),
     false,
