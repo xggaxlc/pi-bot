@@ -58,6 +58,7 @@ const mockServer = http.createServer((req, res) => {
             id: 'mock-model',
             display_name: 'Mock Model Display',
             context_window: 1000000,
+            max_output_tokens: 384000,
             reasoning: true,
             reasoning_levels: ['low', 'high', 'max'],
           },
@@ -346,6 +347,7 @@ test('POST /api/providers/fetch-models pulls models and metadata correctly', asy
   assert.equal(json.models[0].id, 'mock-model');
   assert.equal(json.models[0].name, 'Mock Model Display');
   assert.equal(json.models[0].contextWindow, 1000000);
+  assert.equal(json.models[0].maxTokens, 384000);
   assert.equal(json.models[0].reasoning, true);
   assert.deepEqual(json.models[0].thinkingLevels, ['low', 'high', 'max']);
   assert.deepEqual(json.models[0].thinkingLevelMap, {
@@ -360,6 +362,7 @@ test('POST /api/providers/fetch-models pulls models and metadata correctly', asy
   assert.equal(json.models[1].id, 'mock-simple');
   assert.equal(json.models[1].name, 'Mock Simple');
   assert.equal(json.models[1].contextWindow, 32768);
+  assert.equal(json.models[1].maxTokens, undefined);
   assert.equal(json.models[1].reasoning, false);
 });
 
@@ -475,4 +478,96 @@ test('PUT /api/providers/:id clears the unknown-capability marker only when cata
   // 3) 显式 null = 用户已在编辑弹窗里核实过，删掉标记后模型才可选
   assert.equal((await save([{ id: 'gpt-6-astra', catalogMetadata: null }])).status, 200);
   assert.equal('catalogMetadata' in readModels()[0], false);
+});
+
+
+test('PUT/GET /api/providers round-trips maxTokens, preserves/clears safely, and feeds streamSimple payload', async () => {
+  const createRes = await app.request('/api/providers/max-tokens-probe', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Max Tokens Probe',
+      api: 'openai-responses',
+      baseUrl: 'http://127.0.0.1:1/v1',
+      apiKey: 'dummy',
+      models: [
+        {
+          id: 'openkodo/deepseek-v4.1-flash-1017',
+          contextWindow: 1000000,
+          maxTokens: 384000,
+          reasoning: true,
+        },
+        {
+          id: 'default-cap-model',
+          contextWindow: 1000000,
+          reasoning: true,
+        },
+      ],
+    }),
+  });
+  assert.equal(createRes.status, 200);
+  const created = (await createRes.json()) as any;
+  assert.equal(created.models[0].maxTokens, 384000);
+  assert.equal(created.models[1].maxTokens, undefined);
+
+  // Partial update omitting maxTokens must keep the saved 384000 intact.
+  const partialRes = await app.request('/api/providers/max-tokens-probe', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      models: [
+        { id: 'openkodo/deepseek-v4.1-flash-1017', name: 'DeepSeek OpenKodo' },
+        { id: 'default-cap-model' },
+      ],
+    }),
+  });
+  assert.equal(partialRes.status, 200);
+  const partial = (await partialRes.json()) as any;
+  assert.equal(partial.models[0].maxTokens, 384000);
+
+  // Runtime streamSimple reads model.maxTokens (384000 vs default 16384) and emits max_output_tokens.
+  const captureMaxOutputTokens = async (modelId: string): Promise<unknown> => {
+    const model = platform.models.models.getModel('max-tokens-probe', modelId);
+    assert.ok(model, `missing model ${modelId}`);
+    let captured: unknown;
+    const stream = platform.models.models.streamSimple(
+      model,
+      { messages: [{ role: 'user', content: 'hi', timestamp: Date.now() }] },
+      {
+        reasoning: 'max',
+        onPayload: (payload) => {
+          captured = (payload as Record<string, unknown>).max_output_tokens;
+          throw new Error('ABORT_BEFORE_NETWORK');
+        },
+      },
+    );
+    await stream.result().catch(() => {});
+    return captured;
+  };
+  assert.equal(await captureMaxOutputTokens('openkodo/deepseek-v4.1-flash-1017'), 384000);
+  assert.equal(await captureMaxOutputTokens('default-cap-model'), 16384);
+
+  // Invalid maxTokens fails without overwriting existing models.json.
+  const invalidRes = await app.request('/api/providers/max-tokens-probe', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      models: [{ id: 'openkodo/deepseek-v4.1-flash-1017', maxTokens: 0 }],
+    }),
+  });
+  assert.equal(invalidRes.status, 500);
+  assert.equal((readModelsJson(modelsJsonPath).providers?.['max-tokens-probe'] as any).models[0].maxTokens, 384000);
+
+  // Explicit null clears maxTokens from models.json.
+  const clearRes = await app.request('/api/providers/max-tokens-probe', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      models: [{ id: 'openkodo/deepseek-v4.1-flash-1017', maxTokens: null }],
+    }),
+  });
+  assert.equal(clearRes.status, 200);
+  const cleared = (await clearRes.json()) as any;
+  assert.equal(cleared.models[0].maxTokens, undefined);
+  assert.equal('maxTokens' in (readModelsJson(modelsJsonPath).providers?.['max-tokens-probe'] as any).models[0], false);
 });
