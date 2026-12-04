@@ -213,11 +213,17 @@ export class ConversationService {
                     sub.onTodosChanged(todosDoc);
                   }
                 } else if (change.record?.kind === 'pi.live') {
-                  const run = change.kind === 'change' ? (change.value as LiveState | undefined)?.run : undefined;
+                  const liveVal = change.kind === 'change' ? (change.value as LiveState | undefined) : undefined;
+                  const run = liveVal?.run;
                   const botId = this.deps.live.peekBotId(cid);
                   const prev = this.observedRunning.get(cid);
                   if (run) {
-                    const next = run.afterRun ? 'waiting' : 'running';
+                    const waitingOnTool =
+                      !run.afterRun &&
+                      !liveVal?.generation &&
+                      Boolean(liveVal?.tools?.length) &&
+                      liveVal!.tools!.every((tool) => tool.status === 'sleeping');
+                    const next = run.afterRun || waitingOnTool ? 'waiting' : 'running';
                     if (botId && prev !== next) {
                       this.observedRunning.set(cid, next);
                       this.deps.onLiveRunningChange?.(cid, botId, true, next === 'waiting');

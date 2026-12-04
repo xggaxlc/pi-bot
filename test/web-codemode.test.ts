@@ -85,6 +85,34 @@ test('mergeLiveProcessGroup 按 parentCallId 归集 liveNestedTools 并在 Proce
   assert.ok(!html.includes('写入文件'), '不属于该 callId 的 nested tool 不应混入');
 });
 
+test('mergeLiveProcessGroup 将 sleeping/waiting 工具与嵌套调用映射为 pending（等待中），而非误标成 done', async () => {
+  const merged = mergeLiveProcessGroup({
+    liveTools: [
+      { callId: 'call-sleep', name: 'bash', status: 'sleeping' },
+      { callId: 'call-cm', name: 'codemode', status: 'running' },
+    ],
+    liveNestedTools: [
+      {
+        callId: 'sub-wait',
+        parentCallId: 'call-cm',
+        name: 'write',
+        status: 'waiting',
+      },
+    ],
+    showThinking: true,
+    showTools: true,
+    hasMainContent: false,
+  });
+
+  assert.ok(merged);
+  assert.equal(merged.live, true);
+  assert.equal(merged.items[0].status, 'pending');
+  assert.equal(merged.items[1].nestedTools[0].status, 'pending');
+
+  const html = await renderUi(h(ProcessStepGroup, { group: merged, defaultOpen: true }));
+  assert.ok(html.includes('等待中'));
+});
+
 test('buildProcessGroupLayout 映射落库 entry.nestedCalls 并在多工具 ProcessStepGroup 中渲染嵌套失败与耗时', async () => {
   const entries = [
     {

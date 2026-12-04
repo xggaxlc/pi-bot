@@ -276,6 +276,21 @@ export function claimResolvedBatchForNotification(
   }
 }
 
+export function markApprovalSignaled(
+  db: DatabaseSync,
+  id: string,
+  now = Date.now(),
+  consumed = false,
+): void {
+  if (consumed) {
+    db.prepare(
+      'UPDATE approvals SET notified_at = COALESCE(notified_at, ?), consumed_at = COALESCE(consumed_at, ?) WHERE id = ?',
+    ).run(now, now, id);
+    return;
+  }
+  db.prepare('UPDATE approvals SET notified_at = COALESCE(notified_at, ?) WHERE id = ?').run(now, id);
+}
+
 export function unmarkApprovalsNotified(db: DatabaseSync, ids: string[]): void {
   if (ids.length === 0) return;
   const stmt = db.prepare('UPDATE approvals SET notified_at = NULL WHERE id = ?');
