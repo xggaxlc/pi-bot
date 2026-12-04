@@ -64,9 +64,6 @@ export const PLUGIN_META: PluginMeta[] = [
   { id: 'mcp', alwaysOn: true },
   { id: 'acp', alwaysOn: true },
   { id: 'codemode' },
-  // 放在末尾：先跑的扩展 `afterTool` 仍能看到原始图片，由 `fit-images` 在落库前按当前模型限额压缩/剔除损坏图
-  // （覆盖 MCP / 外部扩展 / codemode `image()` 等非 `read` 路径；无工具也无提示词段，不改快照）。
-  { id: 'fit-images', alwaysOn: true },
 ];
 
 const WEB_SEARCH_QUERY_RE = /\bweb[_\s-]?search\b|搜索网页|联网搜索/i;
@@ -199,6 +196,8 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   add(createMcpPlugin());
   add(createAcpPlugin(services));
   add(createCodemodePlugin({ namespaces: codemodeMcpNamespaces }));
+  // 不在 `PLUGIN_META`（不是可开关的插件）：`ThreadService.extensionsFor()` 把它追加到**所有**扩展之后，
+  // 内置插件与用户功能扩展的 `afterTool` 就地看到的都还是原始图片。
   add(createFitImagesExtension(sharpImageProcessor));
   // D220：不在 `PLUGIN_META`（不是可开关的插件），只挂到 `sched:` 会话上（`threads.ts` 的 `agentChangeFor`）。
   add(createRoutineWorkerPlugin());

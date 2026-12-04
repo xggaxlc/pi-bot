@@ -32,6 +32,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory';
 import { obj, str } from '@earendil-works/pi-schema';
+import { ThreadService } from '../src/runtime/threads.js';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-fit-images-home-'));
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-fit-images-data-'));
@@ -147,18 +148,19 @@ function makeAssistantMessage(partial: Partial<AssistantMessage> & Pick<Assistan
   };
 }
 
-test('PLUGIN_META 注册 fit-images 为 alwaysOn 且位于业务扩展之后', () => {
-  const idx = PLUGIN_META.findIndex((p) => p.id === 'fit-images');
-  assert.ok(idx >= 0, 'PLUGIN_META 必须包含 fit-images');
-  assert.equal(PLUGIN_META[idx]!.alwaysOn, true, 'fit-images 必须为 alwaysOn');
-  assert.equal(idx, PLUGIN_META.length - 1, 'fit-images 应放在 PLUGIN_META 末尾，让业务扩展 hook 先看到原始图片');
-
+test('fit-images 不进 PLUGIN_META（不可开关），由 extensionsFor 追加到所有扩展之后', () => {
+  // 不是可开关的插件：用户 `plugins.json` 写 `off` 或 bot override 都碰不到它。
+  assert.equal(
+    PLUGIN_META.some((p) => p.id === 'fit-images'),
+    false,
+    'fit-images 不该出现在 PLUGIN_META：图片压缩是落库前的最后一道处理，不能关',
+  );
   const ids = resolvePluginIds({
     bot: { id: 'b1', name: 'B1', plugins: { remove: ['fit-images'] } } as never,
     known: PLUGIN_META,
     file: { 'fit-images': { scope: 'off' } },
   });
-  assert.equal(ids.includes('fit-images'), true, 'alwaysOn 插件不能被 plugins.json 或 bot override 关掉');
+  assert.equal(ids.includes('fit-images'), false, 'PLUGIN_META 里没有它，插件选择自然也选不到');
 });
 
 test('fit-images 自动压缩超限大图、转换非内联图、剔除坏图，同时保持早先 hook 与嵌套调用原样', async () => {
@@ -361,3 +363,68 @@ test('fit-images 自动压缩超限大图、转换非内联图、剔除坏图，
   }
 });
 
+
+/**
+ * 用户功能扩展（`ext_*`）的 `afterTool` 排在所有内置插件之后，所以它会追加 / 改写出新的图片。
+ * `fit-images` 只有排在**用户扩展之后**才能覆盖这条路径——这正是它从 `PLUGIN_META` 里移出来、
+ * 改由 `extensionsFor()` 追加到末尾的原因。这里用真实 `ThreadService.extensionsFor()` 验证顺序。
+ */
+test('extensionsFor puts fit-images after user feature extensions', () => {
+  const userExt = defineExtension({ name: 'ext_probe' });
+  const codingExt = defineExtension({ name: 'coding' });
+  const fitExt = defineExtension({ name: 'fit-images' });
+  const searchExt = defineExtension({ name: 'tool-search' });
+
+  const make = (exts: Map<string, Extension>, known: Array<{ id: string; alwaysOn?: boolean }>, user: Extension[]) =>
+    new ThreadService(
+      {} as never,
+      { listBots: () => [], getBot: () => undefined } as never,
+      {} as never,
+      exts,
+      known as never,
+      () => undefined,
+      () => ['off'],
+      (l) => l,
+      () => undefined,
+      () => new Set<string>(),
+      {} as never,
+      { runtimeExtensionsForBot: () => user, renderFrozenPromptForBot: () => '' } as never,
+    );
+
+  const withUser = make(
+    new Map([
+      ['tool-search', searchExt],
+      ['coding', codingExt],
+      ['fit-images', fitExt],
+    ]),
+    [
+      { id: 'tool-search', alwaysOn: true },
+      // 非 `alwaysOn` 的插件要靠 `plugins.json` 打开；这里只验证顺序，所以直接给 bot override。
+      { id: 'coding', alwaysOn: true },
+    ],
+    [userExt],
+  );
+  assert.deepEqual(
+    withUser.extensionsFor({ id: 'b1', name: 'B1', plugins: {} } as never).map((e) => e.name),
+    ['tool-search', 'coding', 'ext_probe', 'fit-images'],
+    'fit-images 必须排在用户功能扩展之后，否则 ext_* 追加的图片不会被压缩',
+  );
+
+  // 没有用户扩展时也仍然追加在最后（不能因为它不在 PLUGIN_META 里就丢掉）。
+  const noUser = make(
+    new Map([
+      ['coding', codingExt],
+      ['fit-images', fitExt],
+    ]),
+    [{ id: 'coding', alwaysOn: true }],
+    [],
+  );
+  assert.deepEqual(noUser.extensionsFor({ id: 'b1', name: 'B1', plugins: {} } as never).map((e) => e.name), [
+    'coding',
+    'fit-images',
+  ]);
+
+  // 没有注册 fit-images 的宿主（测试桩）照常返回，不炸。
+  const bare = make(new Map([['coding', codingExt]]), [{ id: 'coding', alwaysOn: true }], []);
+  assert.deepEqual(bare.extensionsFor({ id: 'b1', name: 'B1', plugins: {} } as never).map((e) => e.name), ['coding']);
+});

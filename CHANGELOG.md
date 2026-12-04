@@ -18,6 +18,7 @@
 - **跨过「重置」之后收到的工单回执，模型知道自己接的是什么**：上一段话题里派出的工单 / 分身在 `pi.reset` 之后才回来时，提示里会带上当初派单的需求摘要（截断到 200 字），不用再猜前情；界面上显示的回执正文不变。
 - **迁移 Bot 时可以只带最近的历史**：导出时可选「最近 N 个话题」或「最近 N 天」，长寿命的同事 Bot 不用每次都搬全量 DM；不选范围时与以前完全一致。
 - **可以给模型单独设「最大输出」，刷新时也会自动带上**：以前没法给单个模型指定输出上限，网关和推理模型在请求里一律收到底座默认的 16384；深度思考档位下这点预算可能在推理阶段就烧完，回复直接是空的。现在厂商卡的高级设置里有「最大输出」输入框，「刷新模型」也会从上游读 `max_output_tokens` / `max_completion_tokens` / `outputTokenLimit` 这类字段并记住。留空仍按底座默认发送。
+- **工具返回的图片会按模型上限自动处理**：MCP、外部协作服务、`codemode` 里生成的图片，以及你自己装的功能扩展返回的图片，在进入对话前按当前模型能吃下的尺寸与大小压缩、转码；坏掉的图片会被省略并附一句说明，不再让一张超大图或坏图把后面的请求拖垮。
 
 ### 升级须知
 
@@ -68,6 +69,7 @@
 - **刷新模型私网放行（D273）**：`src/domain/provider-refresh.ts` 的目录发现改为 `guardedFetch(target.url, { headers, maxHops: 0, allowPrivate: true })` —— 私网判定按单次调用放行（不设 `PI_BOT_ALLOW_PRIVATE_FETCH` 也能刷内网网关），DNS pinning、禁止重定向、30 秒超时、4 MB 上限全部照旧；`web_fetch`、扩展网络访问与订阅目录仍受原守卫约束。回归见 `test/provider-refresh.test.ts`（内网端点可刷新、重定向只发 1 次请求、>4 MB 中止且原文件不动、同进程内默认调用仍拒绝私网）。
 - **模型最大输出**：`ProviderModelInput` / `ProviderSummaryModel` / `FetchedModel` 增 `maxTokens`；`extractModelsFromResponse()` 解析 `max_output_tokens` / `maxOutputTokens` / `max_completion_tokens` / `maxCompletionTokens` / `top_provider.max_completion_tokens` / `top_provider.max_output_tokens` / `outputTokenLimit` / `output_token_limit` / `maxTokens`（仅当端点另有显式上下文字段时才认 `max_tokens`，保留纯 `max_tokens` 兜底上下文窗口的旧语义）；`saveProvider()` 校验正整数、未提交时保留原值、`null` 清除；`#494` 自愈守卫把 `maxTokens` 纳入 `THIN_ENTRY_KEYS` 与 `USER_VALUE_KEYS` 并记进 `catalogBaseline`。回归见 `test/providers-api.test.ts`（`streamSimple` 实测 payload `max_output_tokens` 384000 vs 默认 16384）、`test/catalog-capability.test.ts`、`test/web-providers-ui.test.ts`。
 - **候选链逐项校验**：`extractModelsFromResponse()` 改用 `firstPositiveInt` 返回第一个有效值——上游给 `""` / `0` / 负数时不再让整条 `??` 链断在那里，也就不会把上下文窗口当成输出上限写进 `models.json`；`maxTokens` 取整从 `Math.round` 统一成 `Math.floor`。回归见 `test/providers-api.test.ts` 的 8 条边界断言，负对照是把实现换回旧版后该用例变红。
+- **图片适配的挂载位置**：`createFitImagesExtension(sharpImageProcessor)`（pi-durable 1.8.0 的 `./images/fit`）不在 `PLUGIN_META` 里（不可开关），改由 `ThreadService.extensionsFor()` 追加到**所有**扩展之后。`runtime.hooks.each` 按 `agent.extensions` 数组顺序执行 `afterTool`，排在前面的扩展仍看到原始图片；用户功能扩展（`ext_*`）的 `afterTool` 排在内置插件之后，会追加或改写图片，所以 `fit-images` 必须排到它后面才覆盖得到，早先只排在内置插件末尾会漏掉这条路径。嵌套调用（`call.parent` 有值）仍不改写。回归见 `test/fit-images.test.ts`（含 `extensionsFor` 顺序断言；负对照是把 `threads.ts` 换回改动前，该用例变红）。
 - 发版门禁（e8c523a4）：`npm run check` 3406 tests / 3394 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
 
 ## v0.40.28 — 2026-12-04
