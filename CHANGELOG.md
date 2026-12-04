@@ -16,6 +16,28 @@
 
 ### 技术细节
 
+## v0.40.31 — 2026-12-04
+
+### 更新内容
+
+- **聊天对话更紧凑，复制按钮不再白占一行**：同一轮回复里，过程条与前后正文之间的空隙从原来段上约 30px、段下约 58px 收紧到统一 6px；跨轮次之间仍保持 16px。复制 / 回复按钮以前即使看不见也一直占着约 28px 的一行高度，现在桌面上浮在消息右下角（用户消息在左下侧），有指标徽标时直接并到徽标那一行，鼠标移上去或用键盘聚焦才显现；触屏设备保持常驻可见、可直接点。按钮点击区从 16px 放大到 24px。
+- **预设 Bot 的人设更完整**：内置的 7 个 Bot 模板（通用助理、研发、运维、PM、研究员、审查、测试）都补齐了「边界」段和固定输出格式。比如审查模板明确「只读、不执行命令」，并要求标出哪些判断只是静态阅读；测试模板要求「改前能复现失败、改后能通过」的防回归断言，且不许把「没法跑」说成「通过」。PM 模板删掉了两个并不存在的工具调用写法，改成正确的派活方式。「测试」模板的思考档位从低提到中。
+- **发版不再重复堆叠更新说明**：以前每发一次版，「关于 → 更新说明」里「未发布」段落会被整段复制进新版本，同一件事写两遍（v0.40.30 时已累积 23 条重复）。现在发版前会先清空该段。
+
+### 升级须知
+
+- 前端有改动，升级后请强制刷新页面（`Ctrl/Cmd+Shift+R`）再用。
+- **有在途工作不能升级**：升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 这一版没有数据结构变化，无需备份或手工迁移。
+
+### 技术细节
+
+- `web/src/index.css` 新增 `.chat-stream`：跨轮 `14px`（移动端）/ `16px`（桌面端），同轮内 `[data-turn-continuation="true"]` 与 `[data-process-group]` 收紧为 `6px`；`.msg-actions-float-*` 在 `@media (hover: hover)` 下改为绝对定位浮层（用户消息 `right: 100%` 贴气泡左侧），`:focus-within` 与 `data-copied` 保持可见，`@media (hover: none)` 保留常规流布局。
+- `MessageBubbleRow` 垂直内边距 `p-2` → `py-0.5`（连续块）/ `py-1`（带头像），`MessageFooterSlot` 新增可选 `trailingActions` 让复制/回复与遥测徽标同行；`MessageRenderer` 的代码块 / 引用 / 表格 / 图片 / 列表补 `first:mt-0 last:mb-0` 消除尾部留白。`LiveBubble` 同步对齐，消除流式结束落表时的高度跳变。
+- 模板改动见 `templates/bots/*/SOUL.md` 与 `templates/bots/tester/bot.yaml`（`thinkingLevel: low → medium`）；只影响新建 Bot 时选用的模板，不改动已有 Bot 的人设。
+- **CHANGELOG 未发布段清理**：新增 `scripts/changelog-reset-unreleased.mjs`（`--check` / `--dry-run` / 就地清空），`release-prepare.sh` 插入新版本段落前调用它、插入后用 `--check` 当门禁。原脚本只往第一个 `## v` 前插段落、从不清理「未发布」，导致 v0.40.28 起逐版累积。回归见 `test/changelog-unreleased.test.ts`（含「按旧行为模拟发版会产生重复」的负对照）。
+- 发版门禁（5f6e833f）：`npm run check` 3419 tests / 3407 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
+
 ## v0.40.30 — 2026-12-04
 
 ### 更新内容
