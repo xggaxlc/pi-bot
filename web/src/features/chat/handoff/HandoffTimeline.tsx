@@ -55,7 +55,11 @@ export const HandoffTimeline: React.FC<HandoffTimelineProps> = ({
         if (processGroup) {
           const ts = row.entry.ts;
           return (
-            <div key={processGroup.id} className="min-w-0">
+            <div
+              key={processGroup.id}
+              data-turn-continuation={!itemState?.showTurnHeader ? 'true' : undefined}
+              className="min-w-0"
+            >
               <ProcessStepGroup
                 group={processGroup}
                 turnHeader={

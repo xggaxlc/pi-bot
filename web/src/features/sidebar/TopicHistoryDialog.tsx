@@ -243,7 +243,7 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
             </Dialog.Close>
           </div>
 
-          <div ref={contentRef} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-3 py-3 sm:px-5 sm:py-4 space-y-3">
+          <div ref={contentRef} className="chat-stream min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-3 py-3 sm:px-5 sm:py-4">
             {loading || (!done && entries.length === 0 && !error) ? (
               // 首帧 effect 还没跑：`loading` 尚未置 true，别在这一帧闪一下「没有内容」。
               <div className="space-y-3">

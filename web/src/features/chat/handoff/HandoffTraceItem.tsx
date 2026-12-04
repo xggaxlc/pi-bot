@@ -51,14 +51,14 @@ export const HandoffTraceMessage: React.FC<HandoffTraceMessageProps> = ({
     entry.role === 'bot-file' ? '投递文件' : entry.role !== 'assistant' ? '反馈消息' : '';
 
   return (
-    <div className={`flex items-start min-w-0 ${hideHeader ? 'pl-11' : 'gap-3'}`}>
+    <div data-turn-continuation={hideHeader ? 'true' : undefined} className={`flex items-start min-w-0 ${hideHeader ? 'pl-11' : 'gap-3'}`}>
       {!hideHeader && (
         <div className="mt-0.5 select-none shrink-0">
           <BotAvatarIcon avatar={executorBot?.avatar} name={executorName} size="md" />
         </div>
       )}
 
-      <div className="flex-1 min-w-0 max-w-[760px] space-y-1.5">
+      <div className="flex-1 min-w-0 max-w-[760px] space-y-1">
         {!hideHeader && (
           <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] select-none min-w-0">
             <span className="font-semibold text-[var(--text-primary)] truncate">{displayName}</span>

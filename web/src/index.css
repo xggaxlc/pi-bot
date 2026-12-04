@@ -1452,3 +1452,79 @@ textarea::placeholder {
     }
   }
 }
+
+/* Chat timeline rhythm: clear separation between turns/blocks, tight cohesion inside one assistant turn. */
+.chat-stream > :not([hidden]) ~ :not([hidden]) {
+  margin-top: 0.875rem;
+}
+
+@media (min-width: 640px) {
+  .chat-stream > :not([hidden]) ~ :not([hidden]) {
+    margin-top: 1rem;
+  }
+}
+
+.chat-stream > :not([hidden]) ~ [data-turn-continuation="true"],
+.chat-stream > :not([hidden]) ~ [data-process-group] {
+  margin-top: 0.375rem;
+}
+
+.chat-stream > :not([hidden]) ~ [data-messages-end="true"] {
+  margin-top: 0;
+}
+
+/* Message actions: keep in flow on touch devices (hover: none), float/reveal without reserving dead height on hover-capable devices. */
+.msg-actions-float-bot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.125rem;
+  padding-top: 0.25rem;
+}
+
+.msg-actions-float-user {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-top: 0.25rem;
+}
+
+@media (hover: hover) {
+  .msg-row-hover:hover {
+    background-color: color-mix(in srgb, var(--bg-surface-2) 40%, transparent);
+  }
+
+  .msg-actions-reveal {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .group:hover .msg-actions-reveal,
+  .group:focus-within .msg-actions-reveal,
+  .msg-actions-reveal:has([data-copied]) {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .msg-actions-float-bot {
+    position: absolute;
+    right: 0.375rem;
+    bottom: 0;
+    transform: translateY(50%);
+    z-index: 10;
+    padding: 0.125rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background-color: color-mix(in srgb, var(--bg-elevated) 96%, transparent);
+    box-shadow: var(--shadow-xs);
+    backdrop-filter: blur(6px);
+  }
+
+  .msg-actions-float-user {
+    position: absolute;
+    right: 100%;
+    bottom: 0;
+    padding-top: 0;
+    padding-right: 0.375rem;
+  }
+}

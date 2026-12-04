@@ -442,7 +442,7 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
     // 还原成透明容器。改这里等于改代码块外框，先看 `.prose > pre:has(> [data-code-block])`。
     <div
       data-code-block=""
-      className="relative my-2.5 rounded-[var(--radius-lg)] overflow-hidden border border-[var(--border-code,rgba(255,255,255,0.1))] bg-[var(--bg-code,#191816)] text-[var(--text-code,#e7e5e4)] text-xs shadow-xs"
+      className="relative my-2.5 first:mt-0 last:mb-0 rounded-[var(--radius-lg)] overflow-hidden border border-[var(--border-code,rgba(255,255,255,0.1))] bg-[var(--bg-code,#191816)] text-[var(--text-code,#e7e5e4)] text-xs shadow-xs"
     >
       <div className="flex items-center justify-between px-3.5 py-1.5 bg-[var(--bg-code-header,#22201d)] border-b border-[var(--border-code,rgba(255,255,255,0.1))] text-[var(--text-code-muted,#a8a29e)] select-none">
         <span className="text-[11px] font-mono tracking-wider lowercase text-[var(--text-code-muted,#a8a29e)] flex items-center gap-1.5">
@@ -559,14 +559,14 @@ function buildMarkdownComponents(allBots: BotConfig[], onSelectBot?: (botId: str
     },
     blockquote({ children }) {
       return (
-        <blockquote className="border-l-[2.5px] border-[color-mix(in_srgb,var(--accent-brand)_60%,transparent)] pl-3.5 my-2.5 text-[var(--text-secondary)] bg-[color-mix(in_srgb,var(--bg-surface-2)_50%,transparent)] py-1.5 rounded-r-[var(--radius-sm)]">
+        <blockquote className="border-l-[2.5px] border-[color-mix(in_srgb,var(--accent-brand)_60%,transparent)] pl-3.5 my-2.5 first:mt-0 last:mb-0 text-[var(--text-secondary)] bg-[color-mix(in_srgb,var(--bg-surface-2)_50%,transparent)] py-1.5 rounded-r-[var(--radius-sm)]">
           {children}
         </blockquote>
       );
     },
     table({ children }) {
       return (
-        <div className="my-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] overflow-hidden bg-[var(--bg-surface)]">
+        <div className="my-3 first:mt-0 last:mb-0 rounded-[var(--radius-md)] border border-[var(--border-subtle)] overflow-hidden bg-[var(--bg-surface)]">
           <div className="overflow-x-auto">
             <table className="w-full min-w-max text-left text-xs border-collapse">
               {children}
@@ -615,7 +615,7 @@ function buildMarkdownComponents(allBots: BotConfig[], onSelectBot?: (botId: str
           src={safeSrc}
           alt={typeof alt === 'string' ? alt : ''}
           loading="lazy"
-          className="my-2 h-auto max-w-full rounded-[var(--radius-md)]"
+          className="my-2 first:mt-0 last:mb-0 h-auto max-w-full rounded-[var(--radius-md)]"
         />
       );
     },
@@ -623,10 +623,10 @@ function buildMarkdownComponents(allBots: BotConfig[], onSelectBot?: (botId: str
       return <p className="mb-2.5 last:mb-0 leading-[1.65]">{children}</p>;
     },
     ul({ children }) {
-      return <ul className="list-disc pl-5 mb-2.5 space-y-1">{children}</ul>;
+      return <ul className="list-disc pl-5 mb-2.5 last:mb-0 space-y-1">{children}</ul>;
     },
     ol({ children }) {
-      return <ol className="list-decimal pl-5 mb-2.5 space-y-1">{children}</ol>;
+      return <ol className="list-decimal pl-5 mb-2.5 last:mb-0 space-y-1">{children}</ol>;
     },
   };
 }

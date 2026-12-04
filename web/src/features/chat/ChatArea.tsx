@@ -750,7 +750,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               onScroll={handleChatScroll}
               className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-3 sm:px-6 lg:px-10 py-4 sm:py-6"
             >
-              <div className="max-w-[780px] mx-auto w-full min-h-full space-y-4 sm:space-y-5">
+              <div className="chat-stream max-w-[780px] mx-auto w-full min-h-full">
                 {transcriptView.kind === 'loading' ? (
                   <TranscriptLoadingState />
                 ) : transcriptView.kind === 'error' ? (
@@ -806,7 +806,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     />
                   </>
                 )}
-                <div ref={scroll.messagesEndRef} />
+                <div ref={scroll.messagesEndRef} data-messages-end="true" />
               </div>
             </div>
 
