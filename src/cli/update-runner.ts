@@ -318,6 +318,7 @@ export async function executeUpgradeRollback(params: ExecuteRollbackParams): Pro
   // putting it back is a rename — no network, no reinstall, and it is exactly the set the old lockfile asked
   // for. `npm ci` stays as the fallback for the platforms that install in place and therefore have nothing parked.
   const restoredDepDirs = new Set<string>();
+  const restoreFailures = new Map<string, string>();
   const parkedDirs = params.parked ?? {};
   for (const [dir, label] of [
     [targetDir, '.'],
@@ -332,7 +333,8 @@ export async function executeUpgradeRollback(params: ExecuteRollbackParams): Pro
       // directory short of dependencies, and skipping the reinstall there would turn a bad rollback into a broken one.
       restoredDepDirs.add(path.resolve(dir));
     } else {
-      problems.push(`恢复升级前的依赖失败 (${label}): ${restored.message}`);
+      // 先记下，不直接当 problem：下面 `npm ci` 兜底成功的话，这只是「换了种方式恢复」，不是残留故障。
+      restoreFailures.set(path.resolve(dir), `${label}: ${restored.message}`);
     }
   }
   if (report.dependencies?.reinstalled) {
@@ -340,10 +342,21 @@ export async function executeUpgradeRollback(params: ExecuteRollbackParams): Pro
       const absolute = dir ? path.join(targetDir, dir) : targetDir;
       if (restoredDepDirs.has(path.resolve(absolute))) continue;
       const res = await command('npm', ['ci'], absolute);
-      if (res.code !== 0) problems.push(`重装旧依赖失败 (${dir || '.'}): ${res.stderr || res.stdout}`);
-      else notes.push(`已按旧 lockfile 重装依赖 (${dir || '.'})`);
+      if (res.code !== 0) {
+        problems.push(`重装旧依赖失败 (${dir || '.'}): ${res.stderr || res.stdout}`);
+      } else {
+        const failedRestore = restoreFailures.get(path.resolve(absolute));
+        if (failedRestore) {
+          notes.push(`旧依赖目录没能挪回（${failedRestore}），已按旧 lockfile 重装 (${dir || '.'})`);
+          restoreFailures.delete(path.resolve(absolute));
+        } else {
+          notes.push(`已按旧 lockfile 重装依赖 (${dir || '.'})`);
+        }
+      }
     }
   }
+  // 没有兜底成功的 restore 失败仍然是问题：那棵旧树（或它所在的位置）需要人工确认。
+  for (const [dir, message] of restoreFailures) problems.push(`恢复升级前的依赖失败（${dir}）: ${message}`);
 
   // `public/` holds whatever the last build wrote. Once the code is back on the old commit those assets belong
   // to a version that is no longer installed, and restarting the service does not rebuild them.

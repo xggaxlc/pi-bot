@@ -1601,3 +1601,97 @@ test('f-⑥ npm ci 跑得久时落心跳: 报告一直在变，前端不会把�
   assert.ok(new Set(beats).size >= 2, `心跳时间戳要在往前走，实际: ${JSON.stringify(beats)}`);
   assert.equal(typeof res.heartbeatAt, 'number', '收尾的报告里也要带着最后一次心跳');
 });
+
+test('f-⑦ build 失败回滚：用旧代码重建前端，不停服务、不换数据库', async () => {
+  const repo = makeRepo({
+    'package.json': JSON.stringify({ name: 'pi-bot', version: '0.2.0' }),
+    'package-lock.json': LOCKFILE,
+    '.gitignore': 'node_modules\n.tmp-*/\n',
+    'src/a.ts': 'export const a = 1;\n',
+  });
+  pushChange(repo, { 'src/a.ts': 'export const a = 2;\n' }, 'feat: 改一行源码');
+
+  const dataDir = await makeDataDir({ markers: ['升级前的数据'] });
+  const restart = fakeService();
+  const stop = fakeService();
+  let builds = 0;
+  const command = commandWith((cmd, args) => {
+    if (cmd === 'npm' && args[0] === 'run' && args[1] === 'build:web') {
+      builds += 1;
+      // 第一次是升级自己的 build（失败，可能已经把 public/ 清空）；第二次是回滚里用旧代码重建。
+      return builds === 1
+        ? { code: 1, stdout: '', stderr: 'error during build: Could not resolve entry module' }
+        : { code: 0, stdout: '', stderr: '' };
+    }
+    return { code: 0, stdout: '', stderr: '' };
+  });
+
+  const res = await runUpgrade({
+    targetDir: repo.target,
+    branch: 'master',
+    dataDir,
+    platform: 'linux',
+    runCommand: command.fn,
+    restartService: restart.fn,
+    stopService: stop.fn,
+    skipTypecheck: true,
+    skipRestart: true,
+    skipHealthProbe: true,
+    writeStatus: false,
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(builds, 2, 'build 失败后回滚要用旧代码重新编译一次（public/ 未入 git，reset 恢复不了）');
+  assert.equal(restart.calls, 0, '失败发生在重启之前：不重启');
+  assert.equal(stop.calls, 0, '不停服务');
+  assert.deepEqual(readMarkers(dataDir), ['升级前的数据'], '数据库没被换过');
+  assert.equal(res.rollback?.ok, true, `回滚应当成功: ${res.rollback?.message}`);
+  assert.match(res.rollback?.message ?? '', /重新编译前端/);
+});
+
+test('f-⑧ win32 旧依赖树没挪回：回滚按旧 lockfile 重装一次，不停服务、不换数据库', async () => {
+  const { PARKED_DIR_PREFIX } = await import('../src/cli/upgrade-deps.js');
+  const repo = repoWithLockfileChange();
+  seedDeps(repo.target, '旧依赖');
+  const dataDir = await makeDataDir({ markers: ['升级前的数据'] });
+  const restart = fakeService();
+  const stop = fakeService();
+  let ci = 0;
+  const command = commandWith((cmd, args, cwd) => {
+    if (cmd !== 'npm' || args[0] !== 'ci') return { code: 0, stdout: '', stderr: '' };
+    ci += 1;
+    if (ci === 1) {
+      // npm ci 失败，且挪出来的旧树被外力移走（杀软隔离 / 人工清理）：restore 找不到源，必须走重装兜底。
+      for (const entry of fs.readdirSync(cwd)) {
+        if (entry.startsWith(PARKED_DIR_PREFIX)) fs.rmSync(path.join(cwd, entry), { recursive: true, force: true });
+      }
+      return { code: 1, stdout: '', stderr: 'npm error code EPERM' };
+    }
+    seedDeps(cwd, '重装的旧依赖');
+    return { code: 0, stdout: '', stderr: '' };
+  });
+
+  const res = await runUpgrade({
+    targetDir: repo.target,
+    branch: 'master',
+    dataDir,
+    platform: 'win32',
+    runCommand: command.fn,
+    restartService: restart.fn,
+    stopService: stop.fn,
+    skipTypecheck: true,
+    skipBuild: true,
+    skipRestart: true,
+    skipHealthProbe: true,
+    writeStatus: false,
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(ci, 2, '旧树没挪回来，回滚必须按旧 lockfile 重装一次');
+  assert.equal(depsMarker(repo.target), '重装的旧依赖');
+  assert.equal(restart.calls, 0);
+  assert.equal(stop.calls, 0);
+  assert.deepEqual(readMarkers(dataDir), ['升级前的数据']);
+  assert.equal(res.rollback?.ok, true, `回滚应当成功: ${res.rollback?.message}`);
+  assert.match(res.rollback?.message ?? '', /已按旧 lockfile 重装/);
+});

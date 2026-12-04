@@ -604,9 +604,10 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
         // 它自己映射着的那几个文件从头到尾没被删过）。
         const restored = park.parked ? restoreParkedNodeModules(dir, stamp, park.parked) : undefined;
         if (restored?.ok) delete parkedDirs[path.resolve(dir)];
-        // 旧树挪不回来（rename 失败、目录被移走）：回滚不能只退代码——把这个目录记进依赖清单并让
-        // 回滚走 `npm ci` 兜底，否则会留下一棵没有依赖的 node_modules。
-        if (park.parked && !restored?.ok) {
+        // 旧树没挪回原位（没 park、park 失败、或 restore 失败）：树可能已经被删了一半，回滚不能只退代码，
+        // 否则半棵树会一直留到下一次重启才暴露——现在 `restart:false`，不会自己暴露。让回滚按升级前的
+        // lockfile 重装一次（不是重试刚才那条命令，而是用旧 lockfile）。
+        if (!restored?.ok) {
           report.dependencies.dirs.push(lock.startsWith('web/') ? 'web' : '');
           report.dependencies.reinstalled = true;
         }
@@ -819,9 +820,10 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   const notes = readUpgradeNotes(targetDir, version);
   if (notes.found) report.notes = notes;
   // 旧依赖目录留到此刻才删：新实例已经通过探活、旧进程已经死了，删得掉（进程还活着时删是 EPERM）。
+  // 只删本次 stamp 的容器与 discarded：别的一次升级留下的 `.tmp-pibot-discarded-*` 可能正等人手工换回。
   const keptParked: string[] = [];
   for (const dir of [targetDir, path.join(targetDir, 'web')]) {
-    keptParked.push(...(await cleanupParkedNodeModules(dir)).kept);
+    keptParked.push(...(await cleanupParkedNodeModules(dir, { onlyStamps: [stamp] })).kept);
   }
   const keptNote =
     keptParked.length > 0

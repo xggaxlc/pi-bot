@@ -96,20 +96,30 @@ export function parkNodeModules(dir: string, stamp: string): ParkResult {
   const container = containerDir(dir, stamp);
   const parked = path.join(container, 'node_modules');
   const containerExisted = fs.existsSync(container);
-  try {
+  const move = (): void => {
     fs.mkdirSync(container, { recursive: true });
     fs.renameSync(live, parked);
+  };
+  try {
+    move();
     return { parked };
-  } catch (error) {
-    // 只清自己刚建的空壳：容器里已经有东西（同一个 stamp 撞车）时绝不能连它一起删。
-    if (!containerExisted) {
-      try {
-        fs.rmSync(container, { recursive: true, force: true });
-      } catch {
-        // best effort
+  } catch {
+    // Windows 上杀软扫一眼就可能瞬时 EPERM（cleanup 已经为此重试三次）：这里再试一次，
+    // 成本几乎为零，失败也只是退回就地 `npm ci`，不比今天差。
+    try {
+      move();
+      return { parked };
+    } catch (error) {
+      // 只清自己刚建的空壳：容器里已经有东西（同一个 stamp 撞车）时绝不能连它一起删。
+      if (!containerExisted) {
+        try {
+          fs.rmSync(container, { recursive: true, force: true });
+        } catch {
+          // best effort
+        }
       }
+      return { note: `挪开 node_modules 失败：${messageOf(error)}` };
     }
-    return { note: `挪开 node_modules 失败：${messageOf(error)}` };
   }
 }
 
@@ -156,7 +166,7 @@ export function restoreParkedNodeModules(dir: string, stamp: string, parked: str
         };
       }
     }
-    return { ok: false, message: `把旧依赖目录挪回 node_modules 失败：${messageOf(error)}` };
+    return { ok: false, message: `把旧依赖目录挪回 node_modules 失败（旧树在 ${source}）：${messageOf(error)}` };
   }
   // 旧树已就位：挪开的新树 best-effort 删掉（删不掉由 `cleanupParkedNodeModules()` 收尾）。
   if (movedAside) {
@@ -188,6 +198,13 @@ export interface CleanupOptions {
   /** 删一次删不掉时再试几次。默认 3 次、间隔 400ms。 */
   attempts?: number;
   retryDelayMs?: number;
+  /**
+   * 只清这几个 stamp 的目录（本次 park 的容器 + 本次 restore 产生的 discarded）。
+   *
+   * 成功升级后的收尾用这个，而不是 `minAgeMs`：本次 park 的容器就是几分钟前建的，按年龄筛会把它留下；
+   * 而别的一次升级（更早）留下的 `.tmp-pibot-discarded-*` 可能正等人手工换回，不该被本次顺手删掉。
+   */
+  onlyStamps?: string[];
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -195,6 +212,7 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 export async function cleanupParkedNodeModules(dir: string, options: CleanupOptions = {}): Promise<CleanupResult> {
   const now = options.now ?? Date.now();
   const minAgeMs = options.minAgeMs ?? 0;
+  const onlyStamps = options.onlyStamps;
   const attempts = Math.max(1, options.attempts ?? 3);
   const retryDelayMs = Math.max(0, options.retryDelayMs ?? 400);
   const removed: string[] = [];
@@ -208,6 +226,14 @@ export async function cleanupParkedNodeModules(dir: string, options: CleanupOpti
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     if (!entry.name.startsWith(PARKED_DIR_PREFIX) && !entry.name.startsWith('.tmp-pibot-discarded-')) continue;
+    if (
+      onlyStamps &&
+      !onlyStamps.some(
+        (stamp) => entry.name === `${PARKED_DIR_PREFIX}${stamp}` || entry.name === `.tmp-pibot-discarded-${stamp}`,
+      )
+    ) {
+      continue;
+    }
     const full = path.join(dir, entry.name);
     if (minAgeMs > 0) {
       try {

@@ -209,3 +209,40 @@ test('清理: 一直删不掉就如实记进 kept，不抛', async () => {
 test('stamp: 时间戳不含冒号（Windows 文件名合法）', () => {
   assert.equal(/[:]/.test(parkStamp(1_700_000_000_000)), false);
 });
+
+test('挪走: 第一次改名被瞬时占用（EPERM）时重试一次就能成功', () => {
+  const dir = tempDir();
+  seed(dir, '旧依赖');
+
+  const realRenameSync = fs.renameSync;
+  let calls = 0;
+  (fs as { renameSync: typeof fs.renameSync }).renameSync = ((...args: Parameters<typeof fs.renameSync>) => {
+    calls += 1;
+    if (calls === 1) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+    return realRenameSync(...args);
+  }) as typeof fs.renameSync;
+
+  try {
+    const result = parkNodeModules(dir, 'stamp-1');
+    assert.ok(result.parked, `重试后应当成功: ${result.note}`);
+    assert.equal(calls, 2, '第一次失败后应当重试');
+    assert.equal(markerOf(dir), null);
+  } finally {
+    (fs as { renameSync: typeof fs.renameSync }).renameSync = realRenameSync;
+  }
+});
+
+test('清理: onlyStamps 只删本次的容器与 discarded，别的一次升级的残留不动', async () => {
+  const dir = tempDir();
+  seed(dir, '本次依赖');
+  assert.ok(parkNodeModules(dir, 'mine').parked);
+  seed(dir, '别一次依赖');
+  assert.ok(parkNodeModules(dir, 'other').parked);
+  const foreignDiscarded = path.join(dir, '.tmp-pibot-discarded-other');
+  fs.mkdirSync(foreignDiscarded, { recursive: true });
+
+  const swept = await cleanupParkedNodeModules(dir, { onlyStamps: ['mine'] });
+  assert.deepEqual(swept.removed, [path.join(dir, `${PARKED_DIR_PREFIX}mine`)]);
+  assert.deepEqual(listParkedDirs(dir), [path.join(dir, `${PARKED_DIR_PREFIX}other`)]);
+  assert.equal(fs.existsSync(foreignDiscarded), true, '别的一次升级留下的 discarded 可能正等人手工换回');
+});

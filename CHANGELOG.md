@@ -50,7 +50,7 @@
 - `src/cli/update.ts`：win32 才 park；记录本次 `dir → parked` 并交给回滚（历史残留不参与恢复）；`deps` / `typecheck` / `build` 失败回滚时 `restoreDatabases:false`、`restart:false`；build 之后失败 `rebuildWeb:true`；detach 前用 `upgrade-status.json` 的 `pid` + `kill(pid,0)`（超龄 45 分钟放行）拦并发升级。
 - `src/cli/update-runner.ts`：`executeUpgradeRollback` 新增 `restart` / `rebuildWeb` / `parked`；只有 `parked` 记录且 `restore.ok` 的目录才跳过 `npm ci` 兜底；恢复可逆（旧树改名失败时新树改回原位）。
 - 前端 `web/src/features/settings/about/upgradePoll.ts`：`UPGRADE_POLL_STALL_TIMEOUT_MS=10min` / `UPGRADE_POLL_OFFLINE_TIMEOUT_MS=15min` / `UPGRADE_POLL_MAX_MS=40min`，`upgradeProgressKey()` 做进度指纹；`AboutTab.tsx` 用三个游标判定。
-- 决策记录 D275；回归 `test/upgrade-deps.test.ts`（10）、`test/upgrade-poll-timeout.test.ts`（6）、`test/upgrade-guard.test.ts` f-①~f-⑤（5）。
+- 决策记录 D275；回归 `test/upgrade-deps.test.ts`（12）、`test/upgrade-poll-timeout.test.ts`（6）、`test/upgrade-guard.test.ts` f-①~f-⑧（8）。
 
 ## v0.40.29 — 2026-12-04
 
