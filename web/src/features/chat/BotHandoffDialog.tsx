@@ -289,7 +289,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
           <div
             ref={scrollContainerRef}
             onScroll={handleScroll}
-            className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 px-3.5 sm:px-6 py-4 space-y-4 bg-[color-mix(in_srgb,var(--bg-canvas)_55%,transparent)]"
+            className="chat-stream flex-1 overflow-y-auto overflow-x-hidden min-w-0 px-3.5 sm:px-6 py-4 bg-[color-mix(in_srgb,var(--bg-canvas)_55%,transparent)]"
           >
             {/* 1. 本轮还画不出 Spec（没开始 / 加载中 / 确实没记录）：一行状态，不抢时间线的位置。
                 有 Spec 时它就在时间线上（本轮 opener 那条委派方消息），这里不再重复画一遍。 */}
