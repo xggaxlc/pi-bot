@@ -119,7 +119,7 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({
           )}
 
           {/* 标题 */}
-          <div className="px-2 py-1 text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider flex items-center justify-between gap-2 shrink-0 select-none">
+          <div className="px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] flex items-center justify-between gap-2 shrink-0 select-none">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="truncate">{title}</span>
               {searchQuery && matchCount !== undefined && (
@@ -156,7 +156,7 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({
                   {group.label && (
                     <DropdownMenu.Label
                       title={group.labelTitle ?? group.label}
-                      className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]"
+                      className="px-2.5 pb-1 text-[11px] font-medium text-[var(--text-muted)]"
                     >
                       {group.label}
                     </DropdownMenu.Label>

@@ -124,7 +124,7 @@ export const PasswordLoginScreen: React.FC<PasswordLoginScreenProps> = ({ onAuth
           <button
             type="submit"
             disabled={submitting || !password.trim()}
-            className="w-full inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--accent-brand-fill,var(--accent-brand))] px-4 py-2 text-xs font-medium text-[var(--accent-brand-fg)] hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer"
+            className="w-full inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--accent-brand-fill,var(--accent-brand))] px-4 py-2 text-xs font-medium text-[var(--accent-brand-fg)] hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed transition-[filter,opacity] cursor-pointer"
           >
             {submitting ? '正在验证…' : '进入工作区'}
           </button>

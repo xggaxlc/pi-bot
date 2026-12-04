@@ -462,7 +462,7 @@ const MODAL_CASES: ModalCase[] = [
     exportName: 'RightTaskPanel',
     dialog: false,
     props: { open: true, onClose: noop, tasks: [], allBots: [BOT], activeBot: BOT, onSelectTask: noop },
-    landmarks: ['工作台', '后台任务 · 协作 · 定时 · 运行状态'],
+    landmarks: ['工作台', '运行状态'],
   },
   {
     // Phase 2 首屏瘦身：「全部停止」确认弹窗按需懒加载。

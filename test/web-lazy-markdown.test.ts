@@ -137,7 +137,7 @@ test('检查器：PC 端（≥1024px）默认展开、移动端与未知视口�
   } finally {
     console.error = originalError;
   }
-  assert.equal(chatHtml.includes('后台任务 · 协作 · 定时 · 运行状态'), false, 'SSR 默认收起时首屏不挂载工作台面板');
+  assert.equal(chatHtml.includes('data-inspector-section='), false, 'SSR 默认收起时首屏不挂载工作台面板');
 });
 
 test('工作台单面板折叠布局与运行状态指标：无三分页 Tab，展示缓存命中率与 TPS', async () => {

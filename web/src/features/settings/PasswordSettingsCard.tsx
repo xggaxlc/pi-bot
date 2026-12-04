@@ -85,23 +85,21 @@ export const PasswordSettingsView: React.FC<PasswordSettingsViewProps> = ({
   notice,
 }) => {
   const header = (
-    <div className="flex items-start gap-3">
-      <div className="mt-0.5 size-8 shrink-0 rounded-[var(--radius-md)] flex items-center justify-center bg-[var(--bg-surface-2)] text-[var(--text-secondary)]">
-        <KeyRound className="size-4" />
-      </div>
-      <div>
-        <h3 className="text-sm font-semibold text-[var(--text-primary)]">访问密码</h3>
-        <p className="mt-1 text-xs text-[var(--text-secondary)] leading-relaxed">
-          为 Web UI 与 <code className="text-[11px]">/api/*</code> 开启单密码访问控制；密码以 scrypt 哈希保存在
-          数据目录，不保存明文。
-        </p>
-      </div>
+    <div>
+      <h3 className="text-[13px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+        <KeyRound className="size-4 text-[var(--text-muted)] shrink-0" />
+        <span>访问密码</span>
+      </h3>
+      <p className="mt-1 text-xs text-[var(--text-secondary)] leading-relaxed">
+        为 Web UI 与 <code className="text-[11px]">/api/*</code> 开启单密码访问控制；密码以 scrypt 哈希保存在
+        数据目录，不保存明文。
+      </p>
     </div>
   );
 
   if (state.status === 'loading') {
     return (
-      <section className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 space-y-3">
+      <section className="pt-5 border-t border-[var(--border-subtle)] space-y-3">
         {header}
         <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]" data-testid="password-status-loading">
           <Loader2 className="size-3.5 animate-spin" />
@@ -113,7 +111,7 @@ export const PasswordSettingsView: React.FC<PasswordSettingsViewProps> = ({
 
   if (state.status === 'error') {
     return (
-      <section className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 space-y-3">
+      <section className="pt-5 border-t border-[var(--border-subtle)] space-y-3">
         {header}
         <div className="flex flex-col gap-2 text-xs" data-testid="password-status-error">
           <span className="flex items-center gap-1.5 text-rose-600 dark:text-rose-400">
@@ -139,7 +137,7 @@ export const PasswordSettingsView: React.FC<PasswordSettingsViewProps> = ({
 
   return (
     <section
-      className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 space-y-3"
+      className="pt-5 border-t border-[var(--border-subtle)] space-y-3"
       data-testid="password-settings-card"
       data-mode={mode}
     >

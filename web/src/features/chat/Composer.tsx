@@ -673,7 +673,7 @@ export const Composer: React.FC<ComposerProps> = ({
       />
 
       <div
-        className={`relative flex flex-col bg-[var(--bg-elevated)] rounded-[var(--radius-xl)] border transition-all p-2.5 ${
+        className={`relative flex flex-col bg-[var(--bg-elevated)] rounded-[var(--radius-xl)] border transition-[border-color,box-shadow] p-2.5 ${
           dragging
             ? 'border-[var(--accent-brand)] ring-2 ring-[var(--accent-brand-soft)] shadow-md'
             : 'border-[var(--border-subtle)] shadow-sm focus-within:border-[var(--border-strong)] focus-within:shadow-md'

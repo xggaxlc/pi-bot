@@ -221,7 +221,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
         ) : (displayText || hasThinking) ? (
           <div className="flex flex-col items-start w-full min-w-0">
             {/* Editorial borderless document stream */}
-            <div className="w-full min-w-0 text-[14.5px] leading-[1.65] text-[var(--text-primary)]">
+            <div className="w-full min-w-0 text-[14px] leading-[1.6] text-[var(--text-primary)]">
               <MessageRenderer
                 content={entry.text}
                 thinking={entry.thinking}

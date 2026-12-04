@@ -131,33 +131,32 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
   const renderProgressContent = (task: BoardTask) => {
     const progress = meaningfulProgress(task.progress);
 
-    // 失败与超时：渲染浅红卡片，严禁渲染蓝色 Activity 或通用运行态占位
+    // 失败与超时：简洁行内告警，不套内部边框小盒
     if (task.status === 'failed' || task.status === 'timeout') {
       const errorMsg = task.error || progress || '执行中断或失败';
       return (
-        <div className="text-[11px] text-rose-700 dark:text-rose-300 line-clamp-2 bg-rose-500/10 p-1.5 rounded-[var(--radius-md)] border border-rose-500/20 font-mono flex items-start gap-1.5">
+        <div className="pt-0.5 text-[11px] leading-snug text-rose-700 dark:text-rose-300 line-clamp-2 font-mono flex items-start gap-1.5">
           <AlertCircle className="w-3 h-3 text-rose-500 shrink-0 mt-0.5" />
           <span className="min-w-0 flex-1 break-words">{errorMsg}</span>
         </div>
       );
     }
 
-    // 已完成：若展示进度，渲染浅绿卡片
+    // 已完成：若展示进度，渲染行内完成摘要
     if (task.status === 'completed' && progress) {
       return (
-        <div className="text-[11px] text-emerald-700 dark:text-emerald-300 line-clamp-2 bg-emerald-500/10 p-1.5 rounded-[var(--radius-md)] border border-emerald-500/20 font-mono flex items-start gap-1.5">
+        <div className="pt-0.5 text-[11px] leading-snug text-emerald-700 dark:text-emerald-300 line-clamp-2 font-mono flex items-start gap-1.5">
           <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
           <span className="min-w-0 flex-1 break-words">{progress}</span>
         </div>
       );
     }
 
-    // 运行中：顶部徽标已显示「进行中」，不再展示「执行中」「后台执行中」或兜底占位文案；
-    // 只有真正具体的 progress 才渲染进度行，让卡片保持简洁。
+    // 运行中：顶部徽标已显示「进行中」，只有真正具体的 progress 才渲染进度行
     if (task.status === 'running') {
       if (!progress) return null;
       return (
-        <div className="text-[11px] text-[var(--text-secondary)] line-clamp-2 bg-[var(--bg-surface)] p-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] font-mono flex items-start gap-1.5">
+        <div className="pt-0.5 text-[11px] leading-snug text-[var(--text-secondary)] line-clamp-2 font-mono flex items-start gap-1.5">
           <Activity className="w-3 h-3 text-sky-500 shrink-0 mt-0.5 animate-pulse" />
           <span className="min-w-0 flex-1 break-words">{progress}</span>
         </div>
@@ -167,7 +166,7 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
     // 排队中
     if (task.status === 'queued') {
       return (
-        <div className="text-[11px] text-amber-700 dark:text-amber-300 line-clamp-2 bg-amber-500/10 p-1.5 rounded-[var(--radius-md)] border border-amber-500/20 font-mono flex items-start gap-1.5">
+        <div className="pt-0.5 text-[11px] leading-snug text-amber-700 dark:text-amber-300 line-clamp-2 font-mono flex items-start gap-1.5">
           <Clock className="w-3 h-3 text-amber-500 shrink-0 mt-0.5" />
           <span className="min-w-0 flex-1 break-words">{task.progress || '排队等待协同执行…'}</span>
         </div>
@@ -177,7 +176,7 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
     // 已取消或其它非运行态
     if (progress) {
       return (
-        <div className="text-[11px] text-[var(--text-secondary)] line-clamp-2 bg-[var(--bg-surface)] p-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] font-mono flex items-start gap-1.5">
+        <div className="pt-0.5 text-[11px] leading-snug text-[var(--text-secondary)] line-clamp-2 font-mono flex items-start gap-1.5">
           <span className="min-w-0 flex-1 break-words">{progress}</span>
         </div>
       );
@@ -200,10 +199,10 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
       <div
         key={task.id}
         onClick={() => onSelectTask(task)}
-        className={`group p-2.5 rounded-[var(--radius-lg)] border transition-all cursor-pointer space-y-2 ${
+        className={`group p-2.5 rounded-[var(--radius-md)] border transition-colors cursor-pointer space-y-1.5 ${
           isArchive
-            ? 'bg-[var(--bg-surface)] border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]'
-            : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] shadow-[var(--shadow-xs)]'
+            ? 'bg-transparent border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
+            : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]'
         }`}
       >
         {/* 顶部标题与完成状态 */}
@@ -228,19 +227,19 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
             <span className="truncate">{toBot?.name || task.toBotId}</span>
           </div>
 
-          <span className="text-[var(--text-muted)] ml-auto font-mono text-[9.5px] whitespace-nowrap shrink-0">#{task.id.slice(-4)}</span>
+          <span className="text-[var(--text-muted)] ml-auto font-mono text-[10.5px] whitespace-nowrap shrink-0">#{task.id.slice(-4)}</span>
         </div>
 
         {/* 执行模型、思考等级与上下文用量 */}
         {hasRuntimeMeta && (
-          <div className="flex items-center flex-wrap gap-1.5 text-[10.5px] text-[var(--text-muted)] min-w-0">
+          <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 text-[11px] text-[var(--text-muted)] min-w-0">
             {modelLabel && task.model ? (
               <span
                 data-testid="collab-card-model-badge"
                 title={`${task.model.provider}/${task.model.modelId}`}
-                className="px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] inline-flex items-center gap-1 min-w-0"
+                className="text-[var(--text-secondary)] inline-flex items-center gap-1 min-w-0"
               >
-                <Cpu className="w-2.5 h-2.5 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+                <Cpu className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
                 <span className="truncate">{modelLabel}</span>
               </span>
             ) : null}
@@ -249,9 +248,9 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
               <span
                 data-testid="collab-card-thinking-badge"
                 title={`思考等级：${THINKING_LABELS[task.thinkingLevel] ?? task.thinkingLevel}`}
-                className="px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                className="text-[var(--text-secondary)] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
               >
-                <Sparkles className="w-2.5 h-2.5 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
+                <Sparkles className="w-3 h-3 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
                 <span>{formatThinkingLabel(task.thinkingLevel)}</span>
               </span>
             ) : null}
@@ -260,9 +259,9 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
               <span
                 data-testid="collab-card-context-badge"
                 title={contextView.title}
-                className={`px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[9.5px] font-medium border inline-flex items-center gap-1 whitespace-nowrap tabular-nums shrink-0 ${workContextBadgeToneClass(contextView.tone)}`}
+                className={`inline-flex items-center gap-1 whitespace-nowrap tabular-nums shrink-0 ${workContextBadgeToneClass(contextView.tone)}`}
               >
-                <Gauge className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                <Gauge className="w-3 h-3 shrink-0" aria-hidden="true" />
                 <span>{contextView.label}</span>
               </span>
             ) : null}
@@ -273,10 +272,10 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
         {renderProgressContent(task)}
 
         {/* 底部查看提示与时间：绝对时间（运行中＝开始时刻，归档＝结束时刻），不用「刚刚」 */}
-        <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] group-hover:text-[var(--accent-brand)] transition-colors pt-0.5">
+        <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] group-hover:text-[var(--accent-brand)] transition-colors pt-0.5">
           <span
             data-testid="collab-card-time"
-            className="text-[9.5px] text-[var(--text-muted)] whitespace-nowrap shrink-0 tabular-nums"
+            className="text-[11px] text-[var(--text-muted)] whitespace-nowrap shrink-0 tabular-nums"
           >
             {workCardTimeLabel(task)}
           </span>
@@ -310,11 +309,11 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
       collapsedSummary={collapsedSummaryNode}
       badge={
         activeCount > 0 ? (
-          <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/25 whitespace-nowrap shrink-0">
+          <span className="px-1.5 py-0.5 rounded-full text-[11px] font-medium bg-sky-500/12 text-sky-700 dark:text-sky-300 whitespace-nowrap shrink-0">
             {activeCount} 进行中
           </span>
         ) : (
-          <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-muted)] whitespace-nowrap shrink-0">
+          <span className="text-[11px] font-mono tabular-nums text-[var(--text-muted)] whitespace-nowrap shrink-0">
             {archivedCount > 0 ? `0 / ${archivedCount}` : '0'}
           </span>
         )

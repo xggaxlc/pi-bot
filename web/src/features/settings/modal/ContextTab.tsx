@@ -49,11 +49,11 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   );
 
   return (
-    <div className="space-y-5">
-      <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-[var(--shadow-xs)] space-y-3.5">
+    <div className="divide-y divide-[var(--border-subtle)]">
+      <section className="py-5 first:pt-0 space-y-3.5">
         <div>
-          <h3 className="text-xs font-semibold text-[var(--text-primary)]">对话自动整理</h3>
-          <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
+          <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">对话自动整理</h3>
+          <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
             当对话内容过长时自动总结早期内容，保持流畅响应；修改后将在下次对话时生效，无需重启。
           </p>
         </div>
@@ -82,10 +82,10 @@ export const ContextTab: React.FC<ContextTabProps> = ({
         )}
       </section>
 
-      <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-[var(--shadow-xs)] space-y-3">
+      <section className="py-5 last:pb-0 space-y-3">
         <div>
-          <h3 className="text-xs font-semibold text-[var(--text-primary)]">按模型单独设置</h3>
-          <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
+          <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">按模型单独设置</h3>
+          <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
             留空则使用上方的全局设置；填写后将优先按该模型的数值执行（最高仍不超过模型自身容量的 90%）。
           </p>
         </div>

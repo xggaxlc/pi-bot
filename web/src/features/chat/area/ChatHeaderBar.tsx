@@ -15,6 +15,7 @@ import {
   Search,
   ShieldAlert,
   Square,
+  Zap,
 } from 'lucide-react';
 
 export interface ChatHeaderBarProps {
@@ -131,13 +132,14 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
         {turns !== null && (
           <Hint label={`本次回复已用 ${turns} 个工具轮次${maxTurns !== null ? ` / 上限 ${maxTurns}` : ''}`}>
             <span
-              className={`text-[11px] tabular-nums px-1.5 py-0.5 rounded-[var(--radius-sm)] border truncate ${
+              className={`inline-flex items-center gap-1 text-[11.5px] font-mono tabular-nums px-1.5 py-0.5 rounded-[var(--radius-sm)] truncate ${
                 turnBudgetTight
-                  ? 'text-amber-700 dark:text-amber-300 border-amber-500/30 bg-amber-500/10'
-                  : 'text-[var(--text-secondary)] border-[var(--border-subtle)] bg-[var(--bg-surface-2)]'
+                  ? 'text-amber-700 dark:text-amber-300 bg-amber-500/10'
+                  : 'text-[var(--text-muted)]'
               }`}
             >
-              ⚡ {turns}{maxTurns !== null ? `/${maxTurns}` : ''}
+              <Zap className={`w-3 h-3 shrink-0 ${turnBudgetTight ? 'text-amber-600 dark:text-amber-400' : 'text-[var(--text-muted)]'}`} aria-hidden="true" />
+              <span>{turns}{maxTurns !== null ? `/${maxTurns}` : ''}</span>
             </span>
           </Hint>
         )}
@@ -152,10 +154,10 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
               type="button"
               onClick={onOpenCommandPalette}
               aria-label="打开命令面板"
-              className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_70%,transparent)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+              className="hidden sm:inline-flex items-center gap-1 h-7 px-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
             >
-              <Search className="w-3 h-3 text-[var(--text-muted)]" />
-              <Kbd>⌘K</Kbd>
+              <Search className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+              <Kbd className="border-0 bg-transparent px-0 py-0 shadow-none text-[var(--text-muted)]">⌘K</Kbd>
             </button>
           </Hint>
         )}
@@ -176,9 +178,9 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
               onClick={onOpenSchedulesInspector}
               className={`flex items-center gap-1 h-7 px-2 sm:px-2.5 text-xs rounded-[var(--radius-sm)] transition-colors cursor-pointer tabular-nums ${
                 runningBotSchedulesCount > 0
-                  ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/25'
+                  ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300'
                   : enabledBotSchedulesCount > 0
-                    ? 'bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] border border-[color-mix(in_srgb,var(--accent-brand)_25%,transparent)] hover:brightness-95'
+                    ? 'text-[var(--accent-brand)] hover:bg-[var(--bg-hover)]'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
               }`}
             >
@@ -312,7 +314,7 @@ export const OtherApprovalsBanner: React.FC<{
       <button
         type="button"
         onClick={() => onSelectBot(firstBotId)}
-        className="text-amber-800 dark:text-amber-300 font-semibold hover:underline flex items-center gap-1 cursor-pointer text-xs shrink-0 whitespace-nowrap"
+        className="text-amber-800 dark:text-amber-300 font-semibold hover:opacity-80 flex items-center gap-1 cursor-pointer text-xs shrink-0 whitespace-nowrap"
       >
         处理 →
       </button>

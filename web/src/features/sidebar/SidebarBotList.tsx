@@ -140,7 +140,7 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
                     'bg-[var(--accent-brand-soft)] ring-1 ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)]',
                 )}
               >
-                <div className="px-2 py-1 text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider flex items-center justify-between">
+                <div className="px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] flex items-center justify-between">
                   <span className="flex items-center gap-1.5">
                     <Pin className="w-3 h-3 text-amber-500 fill-amber-500" />
                     <span>置顶</span>
@@ -203,7 +203,7 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
               >
                 <div
                   className={cn(
-                    'px-2 py-1 text-[11px] font-semibold uppercase tracking-wider flex items-center justify-between gap-2',
+                    'px-2 py-1 text-[11px] font-medium flex items-center justify-between gap-2',
                     highlightUngrouped ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]',
                   )}
                 >

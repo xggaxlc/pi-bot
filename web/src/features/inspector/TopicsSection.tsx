@@ -89,7 +89,7 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
       collapsedSummary={collapsedSummaryText}
       badge={
         loaded || topics.length > 0 ? (
-          <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] font-mono whitespace-nowrap shrink-0">
+          <span className="text-[11px] text-[var(--text-muted)] font-mono tabular-nums whitespace-nowrap shrink-0">
             {totalCount}
           </span>
         ) : undefined

@@ -134,7 +134,8 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
             {spec.label}
           </label>
           {overridden && (
-            <span className="rounded bg-[var(--accent-brand-soft)] px-1.5 py-0.5 text-[10px] text-[var(--accent-brand-fill,var(--accent-brand))] font-medium">
+            <span className="inline-flex items-center gap-1 text-[11px] text-[var(--accent-brand-fill,var(--accent-brand))] font-medium">
+              <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)]" aria-hidden="true" />
               已自定义
             </span>
           )}
@@ -172,20 +173,18 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="divide-y divide-[var(--border-subtle)]">
       {/* 外观主题 */}
-      <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-[var(--shadow-xs)] space-y-4">
+      <section className="py-5 first:pt-0 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div className="flex items-start gap-2.5">
-            <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand-fill,var(--accent-brand))] flex items-center justify-center shrink-0">
-              <Palette className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="text-xs font-semibold text-[var(--text-primary)]">外观主题</h3>
-              <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
-                在浅色、深色之间切换，或跟随当前系统外观自动适配。
-              </p>
-            </div>
+          <div>
+            <h3 className="text-[13px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+              <Palette className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+              <span>外观主题</span>
+            </h3>
+            <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
+              在浅色、深色之间切换，或跟随当前系统外观自动适配。
+            </p>
           </div>
           <div className="shrink-0">
             <ThemeSwitcher size="sm" />
@@ -205,10 +204,10 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
       <NotificationSettingsCard />
 
       {/* 模型默认配置 */}
-      <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-[var(--shadow-xs)] space-y-4">
+      <section className="py-5 space-y-4">
         <div>
-          <h3 className="text-xs font-semibold text-[var(--text-primary)]">模型与默认行为</h3>
-          <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
+          <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">模型与默认行为</h3>
+          <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
             新对话将使用以下默认配置；你仍可在具体对话窗口中随时切换模型。
           </p>
         </div>
@@ -239,23 +238,21 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
       {editorSpecs.length > 0 && (
         <section
           aria-label="VS Code 远程连接"
-          className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-[var(--shadow-xs)] space-y-4"
+          className="py-5 last:pb-0 space-y-4"
         >
-          <div className="flex items-start gap-2.5">
-            <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand-fill,var(--accent-brand))] flex items-center justify-center shrink-0">
-              <FolderGit2 className="w-4 h-4" />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="text-[13px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                <FolderGit2 className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+                <span>VS Code 远程连接</span>
+              </h3>
+              <span className="text-[11px] text-[var(--text-muted)] font-medium">
+                全局生效
+              </span>
             </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-xs font-semibold text-[var(--text-primary)]">VS Code 远程连接</h3>
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-subtle)] text-[var(--text-secondary)] border border-[var(--border-subtle)]">
-                  全局生效
-                </span>
-              </div>
-              <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
-                配置「在 VS Code 中打开」工作区时使用的 SSH 连接目标与别名（Remote-SSH），对所有智能体统一生效。
-              </p>
-            </div>
+            <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
+              配置「在 VS Code 中打开」工作区时使用的 SSH 连接目标与别名（Remote-SSH），对所有智能体统一生效。
+            </p>
           </div>
 
           <div className="space-y-4 pt-1">

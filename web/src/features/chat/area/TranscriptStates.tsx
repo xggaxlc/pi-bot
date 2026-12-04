@@ -60,7 +60,7 @@ export const TranscriptErrorState: React.FC<{ message: string; onRetry?: () => v
         type="button"
         onClick={onRetry}
         aria-label="重新加载聊天记录"
-        className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium text-[var(--accent-brand-fg)] bg-[var(--accent-brand)] hover:brightness-110 active:scale-95 transition-all cursor-pointer shadow-xs"
+        className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium text-[var(--accent-brand-fg)] bg-[var(--accent-brand)] hover:brightness-110 active:scale-95 transition-[filter,transform] cursor-pointer shadow-xs"
       >
         <RefreshCw className="w-3.5 h-3.5" />
         <span>重试</span>
@@ -154,7 +154,7 @@ export const TranscriptSyncErrorBanner: React.FC<TranscriptSyncErrorBannerProps>
           type="button"
           onClick={onRetry}
           aria-label="重新同步聊天记录"
-          className="inline-flex items-center gap-1 min-h-6 px-2.5 py-0.5 rounded-[var(--radius-sm)] font-medium text-[var(--accent-brand-fg)] bg-[var(--accent-brand)] hover:brightness-110 active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
+          className="inline-flex items-center gap-1 min-h-6 px-2.5 py-0.5 rounded-[var(--radius-sm)] font-medium text-[var(--accent-brand-fg)] bg-[var(--accent-brand)] hover:brightness-110 active:scale-95 transition-[filter,transform] cursor-pointer shrink-0 whitespace-nowrap"
         >
           <RefreshCw className="w-3 h-3" aria-hidden="true" />
           <span>重试</span>

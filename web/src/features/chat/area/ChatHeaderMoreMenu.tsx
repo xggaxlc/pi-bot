@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { CalendarClock, Monitor, MoreHorizontal, PanelRight, Square } from 'lucide-react';
+import { CalendarClock, Monitor, MoreHorizontal, PanelRight, Square, Zap } from 'lucide-react';
 import { ContextRing, formatTokens } from '../../../components/ContextRing';
 import { usePresence } from '../../../lib/usePresence';
 import { cn } from '../../../lib/utils';
@@ -165,15 +165,13 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
         >
           {turns !== null && (
             <div data-more-info="turns" className={cn(ROW, 'text-[var(--text-secondary)]')}>
-              <span
+              <Zap
                 aria-hidden="true"
                 className={cn(
-                  'w-3.5 shrink-0 text-center',
+                  'w-3.5 h-3.5 shrink-0',
                   turnBudgetTight ? 'text-amber-600 dark:text-amber-400' : 'text-[var(--text-muted)]',
                 )}
-              >
-                ⚡
-              </span>
+              />
               <span>本轮工具轮次</span>
               <span className={cn(VALUE, turnBudgetTight && 'text-amber-700 dark:text-amber-300')}>
                 {turns}

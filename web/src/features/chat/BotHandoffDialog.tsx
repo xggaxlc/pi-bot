@@ -225,12 +225,12 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                   </span>
                   <HandoffStatusBadge status={current.status} />
                   {((workModelLabel && workModel) || workThinking || workContext) && (
-                    <div className="inline-flex items-center gap-1.5 min-w-0 max-w-full flex-wrap">
+                    <div className="inline-flex items-center gap-x-2.5 gap-y-1 min-w-0 max-w-full flex-wrap text-[11px] text-[var(--text-muted)]">
                       {workModelLabel && workModel && (
                         <span
                           data-testid="handoff-model-badge"
                           title={`${workModel.provider}/${workModel.modelId}`}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] max-w-[180px] sm:max-w-[240px]"
+                          className="inline-flex items-center gap-1 text-[var(--text-secondary)] max-w-[180px] sm:max-w-[240px]"
                         >
                           <Cpu className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
                           <span className="truncate">{workModelLabel}</span>
@@ -240,7 +240,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                         <span
                           data-testid="handoff-thinking-badge"
                           title={`思考等级：${THINKING_LABELS[workThinking] ?? workThinking}`}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] shrink-0"
+                          className="inline-flex items-center gap-1 text-[var(--text-secondary)] shrink-0"
                         >
                           <Sparkles className="w-3 h-3 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
                           <span>{formatThinkingLabel(workThinking)}</span>
@@ -250,7 +250,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                         <span
                           data-testid="handoff-context-badge"
                           title={workContext.title}
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium border tabular-nums shrink-0 ${workContextBadgeToneClass(workContext.tone)}`}
+                          className={`inline-flex items-center gap-1 tabular-nums shrink-0 ${workContextBadgeToneClass(workContext.tone)}`}
                         >
                           <Gauge className="w-3 h-3 shrink-0" aria-hidden="true" />
                           <span>{workContext.label}</span>

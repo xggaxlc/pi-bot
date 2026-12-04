@@ -96,10 +96,12 @@ test('桌面端（≥ sm）：顺序与间距没动，收纳只靠 2 个 hidden 
   const html = await renderUi(h(ChatHeaderBar, { ...FULL }));
   const text = textOf(html);
 
+  assert.equal(html.includes('⚡'), false, '顶栏轮次改用 Zap 矢量图标，不使用 emoji');
+
   // 原顺序：未读 → 轮次 → 上下文 → 命令面板 → 定时 → 全部停止 → 新话题 → 桌面 → 工作台
   const markers = [
     'data-unread-total="2"',
-    '⚡ 1/400',
+    '1/400',
     'aria-label="上下文用量',
     'aria-label="打开命令面板"',
     'aria-label="查看当前 Bot 的定时任务"',

@@ -93,36 +93,31 @@ export const NotificationSettingsCard: React.FC = () => {
   return (
     <section
       aria-label="浏览器系统通知"
-      className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-[var(--shadow-xs)] space-y-3"
+      className="py-5 space-y-3"
     >
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div className="flex items-start gap-2.5">
-          <div
-            className={cn(
-              'w-8 h-8 rounded-[var(--radius-md)] flex items-center justify-center shrink-0',
-              state.active
-                ? 'bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]'
-                : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]',
-            )}
-          >
-            {state.active ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h3 className="text-[13px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+              {state.active ? (
+                <Bell className="w-4 h-4 text-[var(--accent-brand)] shrink-0" />
+              ) : (
+                <BellOff className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+              )}
+              <span>浏览器通知</span>
+            </h3>
+            <span
+              className={cn(
+                'inline-flex items-center px-1.5 py-0.5 rounded-full text-[10.5px] font-medium border',
+                badge.tone,
+              )}
+            >
+              {badge.label}
+            </span>
           </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="text-xs font-semibold text-[var(--text-primary)]">浏览器通知</h3>
-              <span
-                className={cn(
-                  'inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium border',
-                  badge.tone,
-                )}
-              >
-                {badge.label}
-              </span>
-            </div>
-            <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
-              页面退到后台或收到其他智能体的新回复、文件、审批请求与定时报告时弹出系统提醒。
-            </p>
-          </div>
+          <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
+            页面退到后台或收到其他智能体的新回复、文件、审批请求与定时报告时弹出系统提醒。
+          </p>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">

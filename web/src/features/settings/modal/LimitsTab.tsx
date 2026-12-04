@@ -24,11 +24,11 @@ export const LimitsTab: React.FC<LimitsTabProps> = ({
   pluginsDisabled = false,
   onCodemodeScopeChange,
 }) => (
-  <div className="space-y-4">
-    <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-[var(--shadow-xs)] space-y-4">
+  <div className="divide-y divide-[var(--border-subtle)]">
+    <div className="py-5 first:pt-0 space-y-4">
       <div>
-        <h3 className="text-xs font-semibold text-[var(--text-primary)]">运行限制</h3>
-        <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
+        <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">运行限制</h3>
+        <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
           用于保护系统稳定运行的安全上限，避免任务卡死或消耗过多资源。
         </p>
       </div>
@@ -50,13 +50,13 @@ export const LimitsTab: React.FC<LimitsTabProps> = ({
     </div>
 
     {onCodemodeScopeChange && (
-      <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-[var(--shadow-xs)] space-y-3">
+      <div className="py-5 last:pb-0 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div>
-            <label htmlFor="settings-codemode-scope" className="text-xs font-semibold text-[var(--text-primary)]">
+            <label htmlFor="settings-codemode-scope" className="text-[13px] font-semibold text-[var(--text-primary)]">
               代码编排插件（Codemode）
             </label>
-            <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
+            <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
               允许 Bot 在轻量沙盒中编写脚本并发或顺序编排工具调用；关闭时也可在单个 Bot 的「模型与运行」设置里单独开启。
             </p>
           </div>

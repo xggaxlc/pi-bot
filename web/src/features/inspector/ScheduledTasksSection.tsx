@@ -165,16 +165,16 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
         collapsedSummary={collapsedSummaryNode}
         badge={
           runningCount > 0 ? (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/25 tabular-nums whitespace-nowrap shrink-0">
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] font-medium bg-sky-500/12 text-sky-700 dark:text-sky-300 tabular-nums whitespace-nowrap shrink-0">
               <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse shrink-0" />
               <span>{runningCount} 执行中</span>
             </span>
           ) : enabledCount > 0 ? (
-            <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 tabular-nums whitespace-nowrap shrink-0">
+            <span className="text-[11px] font-mono font-medium text-emerald-700 dark:text-emerald-300 tabular-nums whitespace-nowrap shrink-0">
               {enabledCount}/{botSchedules.length} 启用
             </span>
           ) : (
-            <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-muted)] tabular-nums whitespace-nowrap shrink-0">
+            <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums whitespace-nowrap shrink-0">
               {botSchedules.length}
             </span>
           )
@@ -194,7 +194,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
               <button
                 type="button"
                 onClick={onCreateClick}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-md)] text-[10.5px] font-medium bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] hover:brightness-110 transition-all shrink-0 whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] text-[11px] font-medium bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] hover:brightness-110 transition-[filter] shrink-0 whitespace-nowrap cursor-pointer"
               >
                 <Plus className="w-3 h-3 shrink-0" />
                 <span>新建</span>
@@ -221,12 +221,12 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                   <div
                     key={schedule.id}
                     data-schedule-card={schedule.id}
-                    className={`rounded-[var(--radius-lg)] border p-2.5 space-y-2 transition-all ${
+                    className={`rounded-[var(--radius-md)] border p-2.5 space-y-2 transition-colors ${
                       isRunning
-                        ? 'bg-sky-500/10 border-sky-500/25 shadow-[var(--shadow-xs)]'
+                        ? 'bg-sky-500/10 border-sky-500/25'
                         : schedule.enabled
-                          ? 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] shadow-[var(--shadow-xs)]'
-                          : 'bg-[var(--bg-surface)] border-[var(--border-subtle)]'
+                          ? 'bg-[var(--bg-surface)] border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]'
+                          : 'bg-transparent border-[var(--border-subtle)]'
                     }`}
                   >
                     {/* 主体可点击区：标题、关键排期、任务指令预览 → 点开只读详情。
@@ -261,8 +261,8 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                             {schedule.title}
                           </h5>
                           {schedule.createdBy === 'bot' && (
-                            <span className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-[var(--bg-surface-2)] text-[var(--text-muted)] text-[9.5px] shrink-0">
-                              <Bot className="w-2.5 h-2.5" />
+                            <span className="inline-flex items-center gap-0.5 text-[var(--text-muted)] text-[10.5px] shrink-0">
+                              <Bot className="w-3 h-3" />
                               <span>自建</span>
                             </span>
                           )}
@@ -290,7 +290,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                       {/* 第二行：重点排期信息（周期 + 下次触发倒计时 + 上次结果） */}
                       <div className="space-y-1 text-[10.5px]">
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
-                          <span className="font-medium text-[var(--text-primary)] bg-[var(--bg-surface-2)] px-1.5 py-0.5 rounded-[var(--radius-sm)]">
+                          <span className="font-medium text-[var(--text-primary)]">
                             {schedule.scheduleSummary}
                           </span>
                           {schedule.enabled && schedule.nextRunAt ? (
@@ -328,8 +328,8 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                         </div>
                       )}
 
-                      <div className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] group-hover:border-[var(--border-strong)] group-hover:bg-[var(--bg-hover)] px-2.5 py-2 space-y-1 transition-colors">
-                        <div className="flex items-center justify-between gap-2 text-[10px]">
+                      <div className="pt-1.5 border-t border-[var(--border-subtle)] space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[10.5px]">
                           <span className="font-medium text-[var(--text-muted)]">任务内容</span>
                           {onViewClick && (
                             <span className="inline-flex items-center gap-0.5 font-medium text-[var(--text-secondary)] group-hover:text-[var(--text-primary)] transition-colors">
@@ -338,7 +338,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                             </span>
                           )}
                         </div>
-                        <p className="text-[11px] text-[var(--text-primary)] line-clamp-3 leading-relaxed break-words">
+                        <p className="text-[11px] text-[var(--text-secondary)] line-clamp-3 leading-relaxed break-words">
                           {schedule.prompt}
                         </p>
                       </div>
