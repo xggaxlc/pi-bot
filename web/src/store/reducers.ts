@@ -13,6 +13,51 @@
 import { mergeEntries } from '../lib/entryOrder';
 import type { BoardTask, ScheduledTask, ThreadEntry } from '../types';
 
+/** 共享记忆（`memory` 事件的 user scope）在 `session.memoryRev` 里的键：所有 Bot 都看得到它。 */
+export const MEMORY_REV_GLOBAL_KEY = '*';
+
+/**
+ * `memory` SSE 事件体 → 计数器键。只认两种形状（与 `src/contracts/memory.ts` 的 `MemoryWriteNotice` 同形）：
+ * `{ scope: 'user' }` → 全局键；`{ scope: 'bot', botId }` → 那个 Bot。其它一律 `null`（坏事件不该让卡片重取）。
+ */
+export function memoryRevKeyOf(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const { scope, botId } = payload as { scope?: unknown; botId?: unknown };
+  if (scope === 'user') return MEMORY_REV_GLOBAL_KEY;
+  if (scope === 'bot' && typeof botId === 'string' && botId.length > 0) return botId;
+  return null;
+}
+
+/**
+ * 事件 → 计数器（纯函数，单测直接测这里）。返回同一个引用表示这条事件不该让任何人重取，
+ * store 的 `patch` 因此连订阅者都不会通知。
+ */
+export function reduceMemoryRev(rev: Record<string, number>, payload: unknown): Record<string, number> {
+  const key = memoryRevKeyOf(payload);
+  if (!key) return rev;
+  return { ...rev, [key]: (rev[key] ?? 0) + 1 };
+}
+
+/**
+ * 某个 Bot 的记忆用量版本号：自己那份 + 共享那份之和（都是标量，`useSlice` 可以安全返回）。
+ * 面板把它放进取数 effect 的依赖里，值一变就重取。
+ */
+export function memoryRevFor(rev: Record<string, number>, botId: string | null | undefined): number {
+  return (botId ? rev[botId] ?? 0 : 0) + (rev[MEMORY_REV_GLOBAL_KEY] ?? 0);
+}
+
+/** `memory` 事件的 `data` 可能是 JSON 字符串（真 SSE）或已解析对象（测试桩）；坏数据返回 `null`。 */
+export function parseMemoryEventData(raw: unknown): unknown {
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  return raw ?? null;
+}
+
 /** 乐观气泡的 id 前缀：`temp-<ts>`（条目）与 `temp-queue-<ts>`（排队项）。 */
 export const TEMP_ID_PREFIX = 'temp-';
 

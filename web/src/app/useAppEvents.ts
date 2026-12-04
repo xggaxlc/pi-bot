@@ -37,6 +37,7 @@ import type {
   WorkDecisionClosedReason,
 } from '../types';
 import {
+  applyMemoryEvent,
   applySnapshotEntries,
   buildApprovalEventNotification,
   collectActivityNotifications,
@@ -652,6 +653,16 @@ export function useAppEvents({
         if (patch?.botId && typeof patch.status === 'string') {
           patchBotStatus(patch.botId, patch.status);
         }
+      });
+
+      // 记忆落盘（模型用 `memory` 工具、整理记忆、UI 保存、撤销都会发一条）：只记账不取数，
+      // 打开着「记忆与能力」卡片的那块自己防抖重取一次（`CapabilitiesSection`）。
+      // 帧 → 计数器的判断在 `applyMemoryEvent`（`./appEventHelpers`），这里只接一行：那条逻辑必须能被
+      // 行为断言（喂真事件体 / 喂坏帧），埋在监听闭包里就只能靠源码 grep 假装测过。
+      es.addEventListener('memory', (e: MessageEvent) => {
+        if (disposed || currentEs !== es) return;
+        touchActivity();
+        applyMemoryEvent(e.data);
       });
 
       es.addEventListener('global', () => {

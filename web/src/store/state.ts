@@ -78,6 +78,13 @@ export interface SessionSlice {
   extStates: Record<string, { value: unknown; updatedAt: number }>;
   acpAgents: AcpAgentStatus[];
   sseReconnectSeq: number;
+  /**
+   * 记忆写入的版本号：SSE 的 `memory` 帧进 `web/src/app/appStore.ts` 的 `noteMemoryWrite`，这里 +1。
+   *
+   * 键是 botId，共享记忆（user scope）用 `MEMORY_REV_GLOBAL_KEY`（`web/src/store/reducers.ts`）；工作台
+   * 「记忆与能力」卡片订阅 `memoryRevFor(...)` 这个标量，值一变就重取一次用量 —— 不轮询，也不用关掉侧栏再打开。
+   */
+  memoryRev: Record<string, number>;
 }
 
 export interface ThreadsSlice {
@@ -172,6 +179,7 @@ export const INITIAL_STATE: AppState = {
     extStates: {},
     acpAgents: [],
     sseReconnectSeq: 0,
+    memoryRev: {},
   },
   threads: {
     conversationId: null,
