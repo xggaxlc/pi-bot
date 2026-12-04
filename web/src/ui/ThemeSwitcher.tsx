@@ -156,17 +156,17 @@ export const ThemePresetPicker: React.FC<ThemePresetPickerProps> = ({ className 
                     }}
                   />
                   <span
-                    className="h-1 flex-1 rounded-full opacity-55"
+                    className="h-1 flex-1 rounded-full opacity-95"
                     style={{ backgroundColor: borderColor }}
                   />
                 </div>
                 <div className="space-y-1">
                   <span
-                    className="block h-1 w-4/5 rounded-full opacity-45"
+                    className="block h-1 w-4/5 rounded-full opacity-80"
                     style={{ backgroundColor: borderColor }}
                   />
                   <span
-                    className="block h-1 w-3/5 rounded-full opacity-35"
+                    className="block h-1 w-3/5 rounded-full opacity-65"
                     style={{ backgroundColor: borderColor }}
                   />
                 </div>
