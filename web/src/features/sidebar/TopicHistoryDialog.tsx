@@ -15,6 +15,7 @@ import { api } from '../../lib/api';
 import { usePresence } from '../../lib/usePresence';
 import { cn } from '../../lib/utils';
 import { alignSendFileEntries, buildFoldedProcessLayout, getToolLabel } from '../../lib/processGroup';
+import { cutTopicEntries } from '../../lib/topicBoundary';
 import { getToolInputSummary } from '../../lib/toolDisplay';
 import type { BotConfig, HistoryPage, ThreadEntry, Topic } from '../../types';
 import { Button } from '../../ui/Button';
@@ -84,15 +85,10 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
   /** 连点「加载更多」时 setState 还没生效，用 ref 同步挡住第二次请求。 */
   const pagingRef = useRef(false);
 
-  /** 读到下一段的第一条就截断：那些条目属于更新的话题。 */
+  /** 读到下一段的第一条（或后续内容后的 `pi.reset`）就截断：那些条目属于更新的话题。 */
   const cutAtNextTopic = useCallback(
-    (list: ThreadEntry[]): { entries: ThreadEntry[]; stopped: boolean } => {
-      if (!nextTopicId) return { entries: list, stopped: false };
-      const boundary = list.findIndex((entry) => entry.id === nextTopicId);
-      return boundary === -1
-        ? { entries: list, stopped: false }
-        : { entries: list.slice(0, boundary), stopped: true };
-    },
+    (list: ThreadEntry[], alreadyHasContent: boolean): { entries: ThreadEntry[]; stopped: boolean } =>
+      cutTopicEntries(list, nextTopicId, alreadyHasContent),
     [nextTopicId],
   );
 
@@ -111,7 +107,7 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
         `/api/threads/${encodeURIComponent(conversationId)}/entries?around=${encodeURIComponent(start)}&limit=${anchor ? 1 : PAGE_SIZE}`,
       );
       if (seq !== requestSeq.current) return;
-      const cut = anchor ? { entries: page.entries, stopped: true } : cutAtNextTopic(page.entries);
+      const cut = anchor ? { entries: page.entries, stopped: true } : cutAtNextTopic(page.entries, false);
       setEntries(cut.entries);
       setPrevCursor(cut.stopped ? null : page.prevCursor);
       setDone(Boolean(anchor) || cut.stopped || !page.prevCursor || cut.entries.length >= (topic?.entryCount ?? 0));
@@ -153,7 +149,8 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
         `/api/threads/${encodeURIComponent(conversationId)}/entries?cursor=${encodeURIComponent(prevCursor)}&limit=${PAGE_SIZE}`,
       );
       if (seq !== requestSeq.current) return;
-      const cut = cutAtNextTopic(page.entries);
+      const alreadyHasContent = entries.some((entry) => entry.kind !== 'pi.reset');
+      const cut = cutAtNextTopic(page.entries, alreadyHasContent);
       // 按 id 去重：翻页边界上偶尔会重复给同一条，宁可少一条也不能重复渲染。
       const seen = new Set(entries.map((entry) => entry.id));
       const merged = [...entries, ...cut.entries.filter((entry) => !seen.has(entry.id))];

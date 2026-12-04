@@ -103,6 +103,8 @@ export interface ThreadsSlice {
   topicsTotal: number;
   /** 「加载更多」在途：与首屏 `topicsLoading` 分开，否则按钮会把整块列表变骨架。 */
   topicsLoadingMore: boolean;
+  /** 历史话题搜索关键词（空串 = 全部）。 */
+  topicsQuery: string;
 }
 
 export interface BoardSlice {
@@ -186,6 +188,7 @@ export const INITIAL_STATE: AppState = {
     topicsCursor: null,
     topicsTotal: 0,
     topicsLoadingMore: false,
+    topicsQuery: '',
   },
   board: {
     tasks: [],

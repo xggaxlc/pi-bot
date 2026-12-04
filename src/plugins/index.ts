@@ -1,10 +1,12 @@
 import type { Extension, ToolRegistration } from '@earendil-works/pi-durable';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search';
+import { createFitImagesExtension } from '@earendil-works/pi-durable/images/fit';
 import type { PluginMeta } from '../domain/plugins.js';
 import type { PluginServices } from '../runtime/services.js';
 import { createIdentityPlugin } from './identity.js';
 import { createCodingPlugin } from './coding.js';
+import { sharpImageProcessor } from './coding/image-read.js';
 import { createShellPlugin } from './shell.js';
 import { createWebPlugin } from './web.js';
 import { createTodoPlugin } from './todo.js';
@@ -194,6 +196,9 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   add(createMcpPlugin());
   add(createAcpPlugin(services));
   add(createCodemodePlugin({ namespaces: codemodeMcpNamespaces }));
+  // 不在 `PLUGIN_META`（不是可开关的插件）：`ThreadService.extensionsFor()` 把它追加到**所有**扩展之后，
+  // 内置插件与用户功能扩展的 `afterTool` 就地看到的都还是原始图片。
+  add(createFitImagesExtension(sharpImageProcessor));
   // D220：不在 `PLUGIN_META`（不是可开关的插件），只挂到 `sched:` 会话上（`threads.ts` 的 `agentChangeFor`）。
   add(createRoutineWorkerPlugin());
 

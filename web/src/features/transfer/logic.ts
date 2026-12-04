@@ -17,6 +17,7 @@ import {
   type BotTransferErrorCode,
 } from '../../../../src/contracts/bot-transfer.js';
 import type {
+  ConversationRangePreset,
   ExportPanelState,
   ImportPanelState,
   TransferCommitResult,
@@ -28,12 +29,14 @@ import type {
 
 // --------------------------------------------------------------------------- 导出三件套
 
+export type TransferIncludeToggleKey = 'memory' | 'skills' | 'conversations';
+
 /**
  * 「记忆 / 技能 / 会话」三项可选项（默认全开）。`hint` 同时写清**不导**什么：会话只导 DM 主对话，
  * 工单 / 分身 / 定时会话不导（规格 §0.1）。
  */
 export const EXPORT_INCLUDE_OPTIONS: ReadonlyArray<{
-  key: keyof TransferInclude;
+  key: TransferIncludeToggleKey;
   label: string;
   hint: string;
 }> = [
@@ -41,6 +44,46 @@ export const EXPORT_INCLUDE_OPTIONS: ReadonlyArray<{
   { key: 'skills', label: '技能', hint: 'Bot 的私有技能目录' },
   { key: 'conversations', label: '会话', hint: '只导 DM 主对话；任务 / 分身 / 定时会话不导' },
 ];
+
+export const CONVERSATION_RANGE_OPTIONS: ReadonlyArray<{
+  value: ConversationRangePreset;
+  label: string;
+}> = [
+  { value: 'all', label: '全部历史（默认）' },
+  { value: 'topics_10', label: '最近 10 个话题' },
+  { value: 'topics_30', label: '最近 30 个话题' },
+  { value: 'days_7', label: '最近 7 天' },
+  { value: 'days_30', label: '最近 30 天' },
+];
+
+export function conversationRangeOf(include: TransferInclude): ConversationRangePreset {
+  if (include.recentTopics === 10) return 'topics_10';
+  if (include.recentTopics === 30) return 'topics_30';
+  if (include.recentDays === 7) return 'days_7';
+  if (include.recentDays === 30) return 'days_30';
+  return 'all';
+}
+
+export function applyConversationRange(include: TransferInclude, range: ConversationRangePreset): TransferInclude {
+  const base: TransferInclude = {
+    memory: include.memory,
+    skills: include.skills,
+    conversations: include.conversations,
+  };
+  switch (range) {
+    case 'topics_10':
+      return { ...base, recentTopics: 10 };
+    case 'topics_30':
+      return { ...base, recentTopics: 30 };
+    case 'days_7':
+      return { ...base, recentDays: 7 };
+    case 'days_30':
+      return { ...base, recentDays: 30 };
+    case 'all':
+    default:
+      return base;
+  }
+}
 
 /** 默认全开（规格 §5）。每次新建状态都展开一份，避免共享可变对象。 */
 export const DEFAULT_INCLUDE: TransferInclude = { memory: true, skills: true, conversations: true };
@@ -114,7 +157,20 @@ export function exportRequestBody(ids: readonly string[], include: TransferInclu
   ids: string[];
   include: TransferInclude;
 } {
-  return { ids: [...ids], include: { ...include } };
+  const normalized: TransferInclude = {
+    memory: include.memory,
+    skills: include.skills,
+    conversations: include.conversations,
+  };
+  if (include.conversations) {
+    if (typeof include.recentTopics === 'number' && include.recentTopics >= 1) {
+      normalized.recentTopics = Math.floor(include.recentTopics);
+    }
+    if (typeof include.recentDays === 'number' && include.recentDays >= 1) {
+      normalized.recentDays = Math.floor(include.recentDays);
+    }
+  }
+  return { ids: [...ids], include: normalized };
 }
 
 // --------------------------------------------------------------------------- 导入：选文件

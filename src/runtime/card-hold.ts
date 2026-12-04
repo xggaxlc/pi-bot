@@ -5,18 +5,26 @@
  *
  * 保留弹卡时的 `control.terminate`（PR #429），只把「本轮结束 = 可以接走队列」这条副作用挡掉。
  * 分身会话不 hold（向上级挂决定卡本来就不 terminate）；同一 inbox 里的回执 / webhook 等系统 followUp 一并挡住。
+ *
+ * 1.8.0 起改为 `defineSignal`（`CardHoldWakeSignal`）+ `status: 'sleeping'` 精确唤醒，去掉 50ms `sleepUntil`
+ * 与 2s `setTimeout` 空转轮询；TTL 到期由 `until` 由底座调度器唤醒兜底。
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import {
   GenerationTask,
+  defineSignal,
   defineTask,
   hook,
   hookTask,
-  type Conversation, type SubmissionDraft,
+  type Conversation,
+  type Harness,
+  type SubmissionDraft,
   type Task,
+  type TaskId,
 } from '@earendil-works/pi-durable';
+import { num, obj } from '@earendil-works/pi-schema';
 import type { BotDb } from '../db.js';
 import { createLogger } from '../log.js';
 import type { ConversationService } from './conversation-service.js';
@@ -31,11 +39,19 @@ const log = createLogger('card-hold');
 const ctx: Context = BACKGROUND_CONTEXT;
 const heldConversations = new AsyncLocalStorage<Set<string>>();
 
-/** afterRun 子任务轮询等待用户的间隔：事件会立刻唤醒，这个只是崩溃恢复和丢事件时的兜底。 */
-const HOLD_POLL_MS = 2_000;
 export const CARD_HOLD_TTL_MS = 15 * 60_000;
+const DELIVERING_SAFETY_POLL_MS = 500;
+/** 兜底唤醒间隔：事件走 CardHoldWakeSignal 毫秒级直达，此上限仅兜底带外直接改库的场景。 */
+const CARD_HOLD_FALLBACK_POLL_MS = 2_000;
 
 export const CARD_HOLD_TASK_NAME = 'app.card_hold';
+
+/** Wakes a sleeping `app.card_hold` task immediately when cards are answered or released. */
+export const CardHoldWakeSignal = defineSignal({
+  name: 'app.card_hold.wake',
+  version: 1,
+  schema: obj({ at: num() }, { open: true }),
+});
 
 export interface CardHoldTaskInput {
   conversationId: string;
@@ -45,6 +61,8 @@ export interface CardHoldTaskCheckpoint {
   phase: 'wait';
   /** 弹卡时 inbox 里已有条目的指纹：后答只撤这些，不把已经提到队前的先答再撤一遍。 */
   background?: string[];
+  /** 每次睡眠递增，确保每次等待使用未消费的新 signal key。 */
+  seq?: number;
 }
 
 export type CardHoldTask = Task<CardHoldTaskInput, CardHoldTaskCheckpoint, object, object>;
@@ -52,6 +70,7 @@ export type CardHoldTask = Task<CardHoldTaskInput, CardHoldTaskCheckpoint, objec
 export interface CardHoldDeps {
   db: BotDb;
   conversations: () => ConversationService;
+  harness?: () => Harness | undefined;
   onWarning?: (conversationId: string, message: string) => Promise<void>;
   now?: () => number;
 }
@@ -97,11 +116,12 @@ export class CardHoldService {
   readonly task: CardHoldTask;
   /** afterRun 已决定 hold、或子任务仍在跑的会话。 */
   private readonly activeHolds = new Set<string>();
+  /** 正在运行的 `app.card_hold` taskId，按会话索引以便收到答复后直接发 Signal。 */
+  private readonly holdTaskIds = new Map<string, TaskId>();
   /** 正在投递答案 / 关卡，禁止 hold 任务因 hasPending 变为 false 而提前结束。 */
   private readonly delivering = new Map<string, number>();
   /** 本轮 withDelivery 开始时已确定需要 promote（重启后内存 set 为空时也要走撤队重交）。 */
   private readonly deliveryPromote = new Map<string, number>();
-  private readonly waiters = new Map<string, Set<() => void>>();
   /** 弹卡时已在 inbox 里的条目指纹。 */
   private readonly background = new Map<string, Set<string>>();
   private readonly mutex = new ConversationMutex();
@@ -168,13 +188,18 @@ export class CardHoldService {
     return this.mutex.run(conversationId, async () => {
       const needsPromote = this.shouldPromote(conversationId);
       this.beginDeliver(conversationId, needsPromote);
+      let shouldWake = false;
       try {
         if (needsPromote) await this.rememberBackground(conversationId);
         const result = await fn();
-        if (!this.pendingAfterRelease(conversationId)) this.release(conversationId);
+        if (!this.pendingAfterRelease(conversationId)) {
+          this.clearHoldState(conversationId);
+          shouldWake = true;
+        }
         return result;
       } finally {
         this.endDeliver(conversationId, needsPromote);
+        if (shouldWake) await this.wakeHoldTask(conversationId);
       }
     });
   }
@@ -229,11 +254,47 @@ export class CardHoldService {
   }
 
   release(conversationId: string): void {
-    const waiters = this.waiters.get(conversationId);
-    this.waiters.delete(conversationId);
+    this.clearHoldState(conversationId);
+    void this.wakeHoldTask(conversationId);
+  }
+
+  private clearHoldState(conversationId: string): void {
     this.background.delete(conversationId);
-    if (waiters) {
-      for (const wake of waiters) wake();
+  }
+
+  private async wakeHoldTask(conversationId: string): Promise<void> {
+    const harness = this.deps.harness?.();
+    if (!harness || typeof harness.signal !== 'function') return;
+    let taskId = this.holdTaskIds.get(conversationId);
+    if (taskId === undefined && typeof harness.inspect === 'function') {
+      const inspection = await harness.inspect(ctx).catch(() => undefined);
+      const match = inspection?.tasks.find(
+        (t) =>
+          t.record.kind === CARD_HOLD_TASK_NAME &&
+          conversationKey(t.record.conversationId) === conversationId &&
+          t.record.state.status !== 'terminal',
+      );
+      if (match) {
+        taskId = match.record.id;
+        this.holdTaskIds.set(conversationId, taskId);
+      }
+    }
+    if (taskId === undefined || typeof harness.getTask !== 'function') return;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const record = await harness.getTask(taskId, ctx).catch(() => undefined);
+      if (!record || record.state.status === 'terminal' || record.abortRequested) {
+        this.holdTaskIds.delete(conversationId);
+        return;
+      }
+      const seq = (record.state.checkpoint as CardHoldTaskCheckpoint | undefined)?.seq ?? 0;
+      const result = await harness
+        .signal(taskId, CardHoldWakeSignal, String(seq), { at: this.now() }, ctx)
+        .catch(() => undefined);
+      if (result === 'delivered') return;
+      if (result === 'closed' || result === 'not_found') {
+        this.holdTaskIds.delete(conversationId);
+        return;
+      }
     }
   }
 
@@ -260,7 +321,8 @@ export class CardHoldService {
     } catch (releaseError) {
       log.warn(`recording card hold release for ${conversationId} failed`, releaseError);
     }
-    this.release(conversationId);
+    this.clearHoldState(conversationId);
+    await this.wakeHoldTask(conversationId);
     try {
       await this.deps.onWarning?.(conversationId, message);
     } catch (noticeError) {
@@ -297,32 +359,31 @@ export class CardHoldService {
     return set.has(queuedItemFingerprint(item));
   }
 
-  private waitForRelease(conversationId: string, timeoutMs: number): Promise<boolean> {
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        cleanup();
-        resolve(false);
-      }, timeoutMs);
-      const wake = (): void => {
-        cleanup();
-        resolve(true);
-      };
-      const cleanup = (): void => {
-        clearTimeout(timer);
-        const set = this.waiters.get(conversationId);
-        if (!set) return;
-        set.delete(wake);
-        if (set.size === 0) this.waiters.delete(conversationId);
-      };
-      const set = this.waiters.get(conversationId) ?? new Set<() => void>();
-      set.add(wake);
-      this.waiters.set(conversationId, set);
-    });
+  private nextSleepUntil(conversationId: string, runtimeNow: number): number {
+    if ((this.delivering.get(conversationId) ?? 0) > 0) {
+      return runtimeNow + DELIVERING_SAFETY_POLL_MS;
+    }
+    const releasedAt = this.deps.db.cardHoldReleasedAt(conversationId);
+    const floor = Math.max(releasedAt, this.now() - CARD_HOLD_TTL_MS);
+    const earliestAt = this.deps.db.earliestPendingInteractiveAt?.(conversationId, floor);
+    const ttlDeadline =
+      earliestAt !== undefined
+        ? Math.max(runtimeNow + 50, earliestAt + CARD_HOLD_TTL_MS)
+        : runtimeNow + CARD_HOLD_TTL_MS;
+    return Math.min(ttlDeadline, runtimeNow + CARD_HOLD_FALLBACK_POLL_MS);
   }
 
-  private holdCheckpoint(conversationId: string, base?: CardHoldTaskCheckpoint): CardHoldTaskCheckpoint {
+  private holdCheckpoint(
+    conversationId: string,
+    base: CardHoldTaskCheckpoint | undefined,
+    seq: number,
+  ): CardHoldTaskCheckpoint {
     const background = [...(this.background.get(conversationId) ?? base?.background ?? [])];
-    return background.length > 0 ? { phase: 'wait', background } : { phase: 'wait' };
+    return {
+      phase: 'wait',
+      ...(background.length > 0 ? { background } : {}),
+      ...(seq > 0 ? { seq } : {}),
+    };
   }
 
   private defineHoldTask(): CardHoldTask {
@@ -333,29 +394,49 @@ export class CardHoldService {
       phases: {
         wait: async (task, runtime, context) => {
           const conversationId = task.input.conversationId;
+          if (runtime.taskId !== undefined) this.holdTaskIds.set(conversationId, runtime.taskId);
           this.activeHolds.add(conversationId);
           this.adoptBackground(conversationId, task.state.checkpoint.background);
           if (!this.background.has(conversationId)) await this.rememberBackground(conversationId);
           if (await this.canAutoComplete(conversationId)) {
             this.activeHolds.delete(conversationId);
+            this.holdTaskIds.delete(conversationId);
             this.background.delete(conversationId);
             await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: {} } }), context);
             return;
           }
-          await this.waitForRelease(conversationId, HOLD_POLL_MS);
-          if (await this.canAutoComplete(conversationId)) {
-            this.activeHolds.delete(conversationId);
-            this.background.delete(conversationId);
-            await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: {} } }), context);
-            return;
+
+          const baseSeq = task.state.checkpoint.seq ?? 0;
+          const wake = (task.state as { wake?: { reason?: string } }).wake;
+          let nextSeq = wake?.reason === 'signal' || wake?.reason === 'expired' ? baseSeq + 1 : baseSeq;
+          if (typeof runtime.readSignal === 'function') {
+            while (true) {
+              const sigState = await runtime.readSignal(CardHoldWakeSignal, String(nextSeq), context);
+              if (sigState === undefined) break;
+              if (sigState.kind === 'value' && wake === undefined) break;
+              nextSeq += 1;
+            }
           }
-          await runtime.sleepUntil(Date.now() + 50, this.holdCheckpoint(conversationId, task.state.checkpoint), context);
+
+          const runtimeNow = typeof runtime.now === 'function' ? runtime.now() : this.now();
+          const until = this.nextSleepUntil(conversationId, runtimeNow);
+          const checkpoint = this.holdCheckpoint(conversationId, task.state.checkpoint, nextSeq);
+          await runtime.commit(
+            () => ({
+              status: 'sleeping',
+              until,
+              signals: [CardHoldWakeSignal.key(String(nextSeq))],
+              checkpoint,
+            }),
+            context,
+          );
         },
       },
       abort: async (_task, runtime, context) => {
         const conversationId = _task.input.conversationId;
         this.activeHolds.delete(conversationId);
-        this.release(conversationId);
+        this.holdTaskIds.delete(conversationId);
+        this.clearHoldState(conversationId);
         await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), context);
       },
     });

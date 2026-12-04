@@ -358,3 +358,50 @@ test('toThreadEntry preserves assistant error messages instead of dropping them'
   } as any);
   assert.equal(emptyEntry, undefined);
 });
+
+
+test('extractModelsFromResponse parses max output token conventions without confusing legacy max_tokens', () => {
+  const models = extractModelsFromResponse({
+    data: [
+      {
+        id: 'magpie-openkodo',
+        context_window: 1000000,
+        max_output_tokens: 384000,
+      },
+      {
+        id: 'openrouter-style',
+        context_length: 200000,
+        top_provider: { max_completion_tokens: 64000 },
+      },
+      {
+        id: 'gemini-style',
+        inputTokenLimit: 1048576,
+        outputTokenLimit: 65536,
+      },
+      {
+        id: 'anthropic-proxy-style',
+        max_input_tokens: 200000,
+        max_tokens: 32000,
+      },
+      {
+        id: 'legacy-max-tokens-as-context',
+        max_tokens: 32768,
+      },
+    ],
+  });
+
+  assert.equal(models[0].contextWindow, 1000000);
+  assert.equal(models[0].maxTokens, 384000);
+
+  assert.equal(models[1].contextWindow, 200000);
+  assert.equal(models[1].maxTokens, 64000);
+
+  assert.equal(models[2].contextWindow, 1048576);
+  assert.equal(models[2].maxTokens, 65536);
+
+  assert.equal(models[3].contextWindow, 200000);
+  assert.equal(models[3].maxTokens, 32000);
+
+  assert.equal(models[4].contextWindow, 32768);
+  assert.equal(models[4].maxTokens, undefined);
+});

@@ -16,6 +16,7 @@ import { api } from '../../../lib/api';
 import { subagentAsTask } from '../handoff/handoffDescribe';
 import { openWork } from '../../../store/state';
 import { stoppableCount as countStoppableWork } from '../../../lib/stoppableCount';
+import { resolveNextTopicId } from '../../../lib/topicBoundary';
 import type { TopicsPanelData } from '../../sidebar/TopicList';
 
 export interface UseChatAreaControllerParams {
@@ -78,14 +79,7 @@ export function useChatAreaController({
   const [stopAllOpen, setStopAllOpen] = useState(false);
   const [openTopic, setOpenTopic] = useState<Topic | null>(null);
 
-  const openTopicIndex =
-    openTopic && topicsPanel?.topics
-      ? topicsPanel.topics.findIndex((item) => item.id === openTopic.id)
-      : -1;
-  const openTopicNextId =
-    openTopicIndex >= 0 && topicsPanel?.topics
-      ? topicsPanel.topics[openTopicIndex + 1]?.id ?? null
-      : null;
+  const openTopicNextId = resolveNextTopicId(openTopic, topicsPanel?.topics);
 
   const effectiveTopicsPanel = useMemo(() => {
     if (!topicsPanel) return undefined;

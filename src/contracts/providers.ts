@@ -2,7 +2,7 @@ export interface ProviderModelInput {
   id: string;
   name?: string | null;
   contextWindow?: number;
-  maxTokens?: number;
+  maxTokens?: number | null;
   reasoning?: boolean;
   input?: ('text' | 'image')[];
   cost?: {
@@ -33,6 +33,7 @@ export interface ProviderSummaryModel {
   id: string;
   name: string;
   contextWindow?: number;
+  maxTokens?: number;
   reasoning?: boolean;
   input?: ('text' | 'image')[];
   thinkingLevels?: string[];
@@ -76,6 +77,7 @@ export interface FetchedModel {
   id: string;
   name: string;
   contextWindow?: number;
+  maxTokens?: number;
   reasoning: boolean;
   input?: ('text' | 'image')[];
   thinkingLevels?: string[];

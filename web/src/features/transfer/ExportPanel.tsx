@@ -5,6 +5,9 @@ import type { BotConfig } from '../../types';
 import { exportBotsZip } from './api';
 import { saveBlob } from './download';
 import {
+  applyConversationRange,
+  CONVERSATION_RANGE_OPTIONS,
+  conversationRangeOf,
   exportBarHint,
   exportButtonLabel,
   exportDisabledReason,
@@ -15,8 +18,9 @@ import {
   selectedCountText,
   toggleSelectedId,
   transferErrorView,
+  type TransferIncludeToggleKey,
 } from './logic';
-import type { ExportPanelState, TransferInclude } from './types';
+import type { ConversationRangePreset, ExportPanelState } from './types';
 
 /**
  * 导出面板（规格 §5）：Bot 多选（全选 / 反选）+ 记忆 / 技能 / 会话三项 + 导出按钮。
@@ -31,7 +35,8 @@ export interface ExportPanelViewProps {
   onToggleBot: (id: string) => void;
   onToggleAll: () => void;
   onInvert: () => void;
-  onToggleInclude: (key: keyof TransferInclude) => void;
+  onToggleInclude: (key: TransferIncludeToggleKey) => void;
+  onChangeConversationRange?: (range: ConversationRangePreset) => void;
   onExport: () => void;
 }
 
@@ -42,6 +47,7 @@ export const ExportPanelView: React.FC<ExportPanelViewProps> = ({
   onToggleAll,
   onInvert,
   onToggleInclude,
+  onChangeConversationRange,
   onExport,
 }) => {
   const botIds = new Set(bots.map((bot) => bot.id));
@@ -130,20 +136,41 @@ export const ExportPanelView: React.FC<ExportPanelViewProps> = ({
 
       <div className="space-y-2 px-4 pt-3 pb-3">
         {EXPORT_INCLUDE_OPTIONS.map((option) => (
-          <label key={option.key} className="flex cursor-pointer items-start gap-2">
-            <input
-              type="checkbox"
-              data-testid={`transfer-include-${option.key}`}
-              checked={state.include[option.key]}
-              disabled={pending}
-              onChange={() => onToggleInclude(option.key)}
-              className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--accent-brand)]"
-            />
-            <span className="min-w-0 leading-snug">
-              <span className="text-[11.5px] text-[var(--text-primary)]">{option.label}</span>
-              <span className="ml-1.5 text-[10.5px] text-[var(--text-muted)]">{option.hint}</span>
-            </span>
-          </label>
+          <div key={option.key} className="space-y-1.5">
+            <label className="flex cursor-pointer items-start gap-2">
+              <input
+                type="checkbox"
+                data-testid={`transfer-include-${option.key}`}
+                checked={state.include[option.key]}
+                disabled={pending}
+                onChange={() => onToggleInclude(option.key)}
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--accent-brand)]"
+              />
+              <span className="min-w-0 leading-snug">
+                <span className="text-[11.5px] text-[var(--text-primary)]">{option.label}</span>
+                <span className="ml-1.5 text-[10.5px] text-[var(--text-muted)]">{option.hint}</span>
+              </span>
+            </label>
+            {option.key === 'conversations' && state.include.conversations && onChangeConversationRange && (
+              <div className="ml-5 flex items-center gap-2">
+                <span className="text-[10.5px] text-[var(--text-muted)]">导出范围</span>
+                <select
+                  data-testid="transfer-conversation-range"
+                  aria-label="会话导出范围"
+                  disabled={pending}
+                  value={conversationRangeOf(state.include)}
+                  onChange={(e) => onChangeConversationRange(e.target.value as ConversationRangePreset)}
+                  className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-brand)] focus:outline-none"
+                >
+                  {CONVERSATION_RANGE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
         ))}
       </div>
 
@@ -212,8 +239,12 @@ export const ExportPanel: React.FC<{ bots: BotConfig[] }> = ({ bots }) => {
     setState((prev) => ({ ...prev, selectedIds: invertSelected(prev.selectedIds, bots.map((bot) => bot.id)), error: null }));
   }, [bots]);
 
-  const toggleInclude = useCallback((key: keyof TransferInclude) => {
+  const toggleInclude = useCallback((key: TransferIncludeToggleKey) => {
     setState((prev) => ({ ...prev, include: { ...prev.include, [key]: !prev.include[key] } }));
+  }, []);
+
+  const changeConversationRange = useCallback((range: ConversationRangePreset) => {
+    setState((prev) => ({ ...prev, include: applyConversationRange(prev.include, range) }));
   }, []);
 
   const runExport = useCallback(async () => {
@@ -244,6 +275,7 @@ export const ExportPanel: React.FC<{ bots: BotConfig[] }> = ({ bots }) => {
       onToggleAll={toggleAll}
       onInvert={invert}
       onToggleInclude={toggleInclude}
+      onChangeConversationRange={changeConversationRange}
       onExport={() => void runExport()}
     />
   );

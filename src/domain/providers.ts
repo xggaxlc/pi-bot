@@ -189,6 +189,9 @@ export function toProviderSummary(
         catalogMetadata: m.catalogMetadata === 'unknown' ? 'unknown' as const : undefined,
         name: m.name ?? m.id,
         contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : undefined,
+        ...(typeof m.maxTokens === 'number' && Number.isFinite(m.maxTokens) && m.maxTokens > 0
+          ? { maxTokens: m.maxTokens }
+          : {}),
         reasoning: typeof m.reasoning === 'boolean' ? m.reasoning : undefined,
         input: Array.isArray(m.input) ? (m.input as ('text' | 'image')[]) : ['text'],
         thinkingLevels: Array.isArray(m.thinkingLevels) ? m.thinkingLevels : undefined,
@@ -202,6 +205,9 @@ export function toProviderSummary(
           id: m.id,
           name: m.name ?? m.id,
           contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : undefined,
+          ...(typeof m.maxTokens === 'number' && Number.isFinite(m.maxTokens) && m.maxTokens > 0
+            ? { maxTokens: m.maxTokens }
+            : {}),
           reasoning: typeof m.reasoning === 'boolean' ? m.reasoning : undefined,
           input: Array.isArray(m.input) ? (m.input as ('text' | 'image')[]) : ['text'],
         }));
@@ -316,6 +322,18 @@ export function saveProvider(
       };
       if (m.name === '' || m.name === null) {
         delete modelObj.name;
+      }
+      if (m.maxTokens === null) {
+        delete modelObj.maxTokens;
+      } else if (m.maxTokens !== undefined) {
+        if (typeof m.maxTokens !== 'number' || !Number.isFinite(m.maxTokens) || m.maxTokens <= 0) {
+          throw new Error(`模型「${m.id}」的最大输出长度必须为正整数`);
+        }
+        modelObj.maxTokens = Math.floor(m.maxTokens);
+      } else if (prev.maxTokens !== undefined) {
+        modelObj.maxTokens = prev.maxTokens;
+      } else {
+        delete modelObj.maxTokens;
       }
       if (m.catalogMetadata === null) {
         delete modelObj.catalogMetadata;
@@ -500,6 +518,34 @@ export function resolveBuiltinModelVision(modelId: string): boolean {
   return false;
 }
 
+function parsePositiveInt(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    // `floor` matches `saveProvider` and the settings form: one value must not become 1000 in one place
+    // and 1001 in another depending on which path parsed it.
+    return Math.floor(raw);
+  }
+  if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) {
+    const n = parseInt(raw.trim(), 10);
+    return n > 0 ? n : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Runs every candidate through `parsePositiveInt` and keeps the first one that survives.
+ *
+ * A `??` chain cannot do this: `??` only skips `null` / `undefined`, so a broken upstream reporting `""`,
+ * `0` or `-1` in an earlier field would win the chain and then parse to `undefined` — swallowing the
+ * perfectly good value later down the list. Per-candidate parsing moves past those instead.
+ */
+function firstPositiveInt(candidates: readonly unknown[]): number | undefined {
+  for (const raw of candidates) {
+    const value = parsePositiveInt(raw);
+    if (value !== undefined) return value;
+  }
+  return undefined;
+}
+
 export function extractModelsFromResponse(raw: unknown): FetchedModel[] {
   if (!raw || typeof raw !== 'object') return [];
   const anyRaw = raw as Record<string, unknown>;
@@ -528,14 +574,34 @@ export function extractModelsFromResponse(raw: unknown): FetchedModel[] {
         : id;
     const name = nameStr || id;
 
-    // context window
-    const cwRaw = m.context_window ?? m.context_length ?? m.max_context_length ?? m.inputTokenLimit ?? m.max_tokens;
-    let contextWindow: number | undefined;
-    if (typeof cwRaw === 'number' && Number.isFinite(cwRaw) && cwRaw > 0) {
-      contextWindow = Math.round(cwRaw);
-    } else if (typeof cwRaw === 'string' && /^\d+$/.test(cwRaw.trim())) {
-      contextWindow = parseInt(cwRaw.trim(), 10);
-    }
+    // context window & max output tokens
+    // Both are picked per candidate, not with one `??` chain: an upstream that reports `""` or `0` for its
+    // preferred field must not shadow the valid value it reports in the next one.
+    const explicitContextWindow = firstPositiveInt([
+      m.context_window,
+      m.context_length,
+      m.max_context_length,
+      m.inputTokenLimit,
+      m.max_input_tokens,
+    ]);
+    const contextWindow = explicitContextWindow ?? firstPositiveInt([m.max_tokens]);
+
+    const topProvider =
+      m.top_provider && typeof m.top_provider === 'object' ? (m.top_provider as Record<string, unknown>) : undefined;
+    const maxTokens = firstPositiveInt([
+      m.max_output_tokens,
+      m.maxOutputTokens,
+      m.max_completion_tokens,
+      m.maxCompletionTokens,
+      topProvider?.max_completion_tokens,
+      topProvider?.max_output_tokens,
+      m.outputTokenLimit,
+      m.output_token_limit,
+      m.maxTokens,
+      // Legacy endpoints report the context window as `max_tokens`; read it as an output limit only when a
+      // valid explicit context value really exists, otherwise it would cap output at the window size.
+      ...(explicitContextWindow === undefined ? [] : [m.max_tokens]),
+    ]);
 
     // reasoning
     const reasoningLevels = Array.isArray(m.reasoning_levels)
@@ -598,6 +664,7 @@ export function extractModelsFromResponse(raw: unknown): FetchedModel[] {
       id,
       name,
       contextWindow,
+      ...(maxTokens !== undefined ? { maxTokens } : {}),
       reasoning,
       input,
       ...(reasoningLevels.length > 0 ? { thinkingLevels: reasoningLevels, thinkingLevelMap } : {}),

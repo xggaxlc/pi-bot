@@ -18,6 +18,7 @@ import type { MemoryDb } from '../memory/db.js';
 import { backupDatabases } from '../cli/upgrade-guard.js';
 import { botConversationIds, markWorkItemsPurged, purgeRuntimeConversationsAsync } from './delete-cascade.js';
 import type { BotPurgeResult } from './delete-cascade.js';
+import { deleteDmTopicsForConversations } from './dm-topics-index.js';
 import {
   LIVE_HARNESS_STATES,
   WORK_ITEM_TRASH_RETENTION_DAYS,
@@ -95,6 +96,7 @@ export class RetentionService {
         this.deps.clearExtensionConversation?.(conversationId);
       }
     }
+    deleteDmTopicsForConversations(this.deps.db.db, runtime.conversationIds);
     this.deps.purgeExtensionBot?.(botId, runtime.conversationIds, {
       purgeBotScope: options.createdBefore === undefined,
     });

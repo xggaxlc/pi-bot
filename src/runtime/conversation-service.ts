@@ -213,11 +213,17 @@ export class ConversationService {
                     sub.onTodosChanged(todosDoc);
                   }
                 } else if (change.record?.kind === 'pi.live') {
-                  const run = change.kind === 'change' ? (change.value as LiveState | undefined)?.run : undefined;
+                  const liveVal = change.kind === 'change' ? (change.value as LiveState | undefined) : undefined;
+                  const run = liveVal?.run;
                   const botId = this.deps.live.peekBotId(cid);
                   const prev = this.observedRunning.get(cid);
                   if (run) {
-                    const next = run.afterRun ? 'waiting' : 'running';
+                    const waitingOnTool =
+                      !run.afterRun &&
+                      !liveVal?.generation &&
+                      Boolean(liveVal?.tools?.length) &&
+                      liveVal!.tools!.every((tool) => tool.status === 'sleeping');
+                    const next = run.afterRun || waitingOnTool ? 'waiting' : 'running';
                     if (botId && prev !== next) {
                       this.observedRunning.set(cid, next);
                       this.deps.onLiveRunningChange?.(cid, botId, true, next === 'waiting');
@@ -1256,14 +1262,14 @@ export class ConversationService {
    * - the scan reads **newest first** and stops at `TOPIC_MAX_RECORDS`: what falls off is the oldest
    *   history, never the tail the user is looking at, so `isCurrent` stays correct when `truncated`.
    */
-  async topics(conversationId: string, maxRecords = TOPIC_MAX_RECORDS): Promise<TopicsResult> {
+  async topics(conversationId: string, maxRecords?: number): Promise<TopicsResult> {
     return this.deps.threadQuery.topics(conversationId, maxRecords);
   }
 
   /** Newest-first page of {@link topics} — the sidebar's read (see `ThreadQuery.topicsPage`). */
   async topicsPage(
     conversationId: string,
-    options: { limit?: number; cursor?: string; maxRecords?: number } = {},
+    options: { limit?: number; cursor?: string; maxRecords?: number; q?: string } = {},
   ): Promise<TopicsPageResult> {
     return this.deps.threadQuery.topicsPage(conversationId, options);
   }

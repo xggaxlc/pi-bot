@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
-import { LiveDoc, type Conversation, type Harness, type SubmissionDraft } from '@earendil-works/pi-durable';
+import { LiveDoc, defineSignal, type Conversation, type Harness, type SubmissionDraft, type TaskId } from '@earendil-works/pi-durable';
+import { obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { PATHS, botUploadsDir } from '../config.js';
 import type { ApprovalRequest, BotDb } from '../db.js';
 import { getEnvironment } from '../domain/environments.js';
@@ -17,6 +18,16 @@ import { conversationIdOf } from './ids.js';
 import { isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
 
 const log = createLogger('approvals');
+
+/** Signal delivered to a parked `ToolTask` in `security.ts` `beforeTool` when the user decides its approval card. */
+export const ToolApprovalSignal = defineSignal({
+  name: 'app.tool_approval',
+  version: 1,
+  schema: obj({
+    decision: oneOf(['allow', 'deny'] as const),
+    reason: opt(str()),
+  }),
+});
 const ctx: Context = BACKGROUND_CONTEXT;
 
 /**
@@ -278,6 +289,35 @@ export function createApprovals(deps: ApprovalsDeps) {
       return { status: 409, error: '该审批请求已处理', approval: claimed.approval };
     }
 
+    let deliveredToSleepingTool = false;
+    if (harness && typeof harness.signal === 'function' && existing.taskId) {
+      const numericTaskId = Number(existing.taskId);
+      if (Number.isSafeInteger(numericTaskId) && numericTaskId > 0) {
+        try {
+          const sigRes = await harness.signal(
+            numericTaskId as TaskId,
+            ToolApprovalSignal,
+            id,
+            { decision: targetStatus === 'allowed' ? 'allow' : 'deny' },
+            ctx,
+          );
+          if (sigRes === 'delivered' || sigRes === 'duplicate') {
+            this.db.markApprovalSignaled(id, now, targetStatus === 'allowed');
+            deliveredToSleepingTool = true;
+          }
+        } catch (error) {
+          log.warn(`approval ${id} signal wake failed`, error);
+          try {
+            this.db.revertApprovalPending(id);
+          } catch (rollbackError) {
+            log.warn(`approval ${id} rollback after signal failure failed`, rollbackError);
+          }
+          return { status: 500, error: '通知对话失败，请稍后重试' };
+        }
+      }
+    }
+
+    void deliveredToSleepingTool;
     const batch = this.db.claimResolvedBatchForNotification(existing.conversationId, now);
     if (batch.length > 0 && conversation) {
       const requestId =

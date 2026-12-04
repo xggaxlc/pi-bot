@@ -730,7 +730,7 @@ export function mergeLiveProcessGroup(params: {
         ? 'error'
         : nested.status === 'running'
           ? 'running'
-          : nested.status === 'pending'
+          : nested.status === 'pending' || nested.status === 'sleeping' || nested.status === 'waiting'
             ? 'pending'
             : 'done';
       list.push({
@@ -752,7 +752,11 @@ export function mergeLiveProcessGroup(params: {
   for (const tool of visibleTools) {
     if (tool.entryId && persistedEntryIds.has(tool.entryId)) continue;
     const status: ProcessGroupItem['status'] =
-      tool.status === 'running' ? 'running' : tool.status === 'pending' ? 'pending' : 'done';
+      tool.status === 'running'
+        ? 'running'
+        : tool.status === 'pending' || tool.status === 'sleeping' || tool.status === 'waiting'
+          ? 'pending'
+          : 'done';
     const nestedTools = nestedByParent.get(tool.callId);
     items.push({
       key: `live-tool-${tool.callId}`,

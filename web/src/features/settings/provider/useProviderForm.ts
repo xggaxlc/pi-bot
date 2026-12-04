@@ -203,7 +203,7 @@ export function useProviderForm({
     setModels((prev) => {
       const copy = [...prev];
       const next = { ...copy[index], [field]: value };
-      if (field === 'contextWindow' || field === 'reasoning' || field === 'vision') {
+      if (field === 'contextWindow' || field === 'maxTokens' || field === 'reasoning' || field === 'vision') {
         next.unknownMetadata = false;
       }
       copy[index] = next;

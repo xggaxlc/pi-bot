@@ -10,6 +10,7 @@ export interface ModelDraftRow {
   key: string;
   id: string;
   contextWindow: string;
+  maxTokens?: string;
   reasoning: boolean;
   vision: boolean;
   thinkingLevels?: string[];
@@ -54,6 +55,7 @@ export function createEmptyModelRow(keyPrefix = 'model'): ModelDraftRow {
         : `${keyPrefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     id: '',
     contextWindow: '131072',
+    maxTokens: '',
     reasoning: false,
     vision: false,
   };
@@ -64,6 +66,7 @@ export function modelDraftsFromSummary(models: ProviderSummaryModel[]): ModelDra
     key: `${m.id}-${idx}`,
     id: m.id,
     contextWindow: m.contextWindow ? String(m.contextWindow) : '',
+    maxTokens: m.maxTokens ? String(m.maxTokens) : '',
     reasoning: Boolean(m.reasoning),
     vision: Array.isArray(m.input) ? m.input.includes('image') : false,
     thinkingLevels: m.thinkingLevels,
@@ -73,12 +76,18 @@ export function modelDraftsFromSummary(models: ProviderSummaryModel[]): ModelDra
   }));
 }
 
-export function modelDraftsFromFetched(models: ProviderModelInput[]): ModelDraftRow[] {
+export function modelDraftsFromFetched(
+  models: readonly Pick<
+    ProviderModelInput,
+    'id' | 'contextWindow' | 'maxTokens' | 'reasoning' | 'input' | 'thinkingLevels' | 'thinkingLevelMap'
+  >[],
+): ModelDraftRow[] {
   const now = Date.now();
   return models.map((m, idx) => ({
     key: `fetched-${m.id}-${idx}-${now}`,
     id: m.id,
     contextWindow: m.contextWindow ? String(m.contextWindow) : '131072',
+    maxTokens: m.maxTokens ? String(m.maxTokens) : '',
     reasoning: Boolean(m.reasoning),
     vision: Array.isArray(m.input) ? m.input.includes('image') : false,
     thinkingLevels: m.thinkingLevels,
@@ -133,10 +142,28 @@ export function validateAndBuildProviderPayload(params: {
         parsedContext = Math.floor(val);
       }
 
+      const rawMaxTokens = (m.maxTokens ?? '').trim();
+      let parsedMaxTokens: number | undefined;
+      if (rawMaxTokens) {
+        const val = Number(rawMaxTokens);
+        if (!Number.isFinite(val) || val <= 0) {
+          return { ok: false, error: `模型「${modelId}」的最大输出长度必须为正整数` };
+        }
+        parsedMaxTokens = Math.floor(val);
+      }
+      const existingModel = params.provider?.models?.find((pm) => pm.id === modelId);
+      const maxTokensPatch =
+        parsedMaxTokens !== undefined
+          ? { maxTokens: parsedMaxTokens }
+          : existingModel?.maxTokens !== undefined
+          ? { maxTokens: null }
+          : {};
+
       validModels.push({
         id: modelId,
         name: '',
         contextWindow: parsedContext,
+        ...maxTokensPatch,
         reasoning: m.reasoning || undefined,
         input: m.vision ? ['text', 'image'] : ['text'],
         thinkingLevels: m.thinkingLevels && m.thinkingLevels.length > 0 ? m.thinkingLevels : undefined,

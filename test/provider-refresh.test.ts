@@ -8,6 +8,7 @@ import { Hono } from 'hono';
 import { registerProviders } from '../src/routes/providers.js';
 import { readModelsJson, writeModelsJson } from '../src/domain/providers.js';
 import { refreshProviderCatalog } from '../src/domain/provider-refresh.js';
+import { guardedFetch } from '../src/plugins/net-guard.js';
 import type { Platform } from '../src/runtime/platform.js';
 
 // Local fake endpoint only: no account, real key, broker, or external request.
@@ -38,6 +39,7 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
     }
     if (mode === 'delete') writeModelsJson({ providers: {} }, file);
     if (mode === 'redirect') { res.writeHead(302, { location: 'http://127.0.0.1:1/steal' }); res.end(); return; }
+    if (mode === 'huge') { res.setHeader('content-type', 'application/json'); res.end(Buffer.alloc(5 * 1024 * 1024, 0x61)); return; }
     if (mode === 'error') { res.writeHead(401); res.end(secret); return; }
     res.setHeader('content-type', 'application/json');
     res.end(mode === 'malformed' ? '{' : JSON.stringify(mode === 'empty' ? { data: [] } : { data: [
@@ -45,6 +47,7 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
       { id: 'future-unlisted-model' },
       { id: 'future-unlisted-model' },
       { id: 'declared-levels', reasoning_levels: ['low', 'high'] },
+      { id: 'with-output-limit', context_window: 1000000, max_output_tokens: 384000, reasoning_levels: ['low', 'high', 'max'] },
     ] }));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -73,7 +76,7 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
     assert.equal(auth, `Bearer ${secret}`);
     assert.equal(reloads, 1);
     const response = JSON.parse(text);
-    assert.equal(response.added, 2);
+    assert.equal(response.added, 3);
     assert.deepEqual(Object.keys(response).sort(), ['added', 'discovered', 'unknown']);
     // Exercise the actual runtime parser/catalog too, not just a fake reload hook.
     const { ModelManager } = await import('../src/runtime/models.js');
@@ -99,6 +102,15 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
     const known = models.find((m) => m.id === 'declared-levels');
     assert.deepEqual(known.thinkingLevels, ['low', 'high']);
     assert.equal(known.thinkingLevelMap.max, null);
+    const withOutput = models.find((m) => m.id === 'with-output-limit');
+    assert.equal(withOutput.contextWindow, 1000000);
+    assert.equal(withOutput.maxTokens, 384000);
+    assert.deepEqual(withOutput.catalogBaseline, {
+      name: 'with-output-limit',
+      contextWindow: 1000000,
+      maxTokens: 384000,
+    });
+    assert.equal(manager.models.getModel('fixture', 'with-output-limit')?.maxTokens, 384000);
     const again = await refresh();
     assert.equal((await again.json() as any).added, 0);
     assert.equal(calls, 2);
@@ -110,6 +122,16 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
       assert.ok(!(await failed.text()).includes(secret));
       assert.equal(fs.readFileSync(file, 'utf8'), snapshot);
     }
+    // 重定向一律不跟：只发 1 次请求，凭据不会跟着跳转走。
+    seed(); mode = 'redirect';
+    let beforeRedirect = calls;
+    assert.equal((await refresh()).status, 502);
+    assert.equal(calls - beforeRedirect, 1, '重定向必须一次都不跟（maxHops: 0）');
+    // 超过 4 MB 的目录响应被中止，原文件不动。
+    seed(); mode = 'huge';
+    const snapshotHuge = fs.readFileSync(file, 'utf8');
+    assert.equal((await refresh()).status, 502);
+    assert.equal(fs.readFileSync(file, 'utf8'), snapshotHuge);
     seed(); mode = 'edit'; await refresh();
     assert.equal((readModelsJson(file).providers!.fixture.models as any[])[0].name, 'Edited during discovery');
     seed(); mode = 'connection'; assert.equal((await refresh()).status, 502);
@@ -117,15 +139,24 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
     assert.equal(readModelsJson(file).providers!.fixture.apiKey, 'changed-fake-key');
     seed(); mode = 'ok';
     const parallel = await Promise.all([refresh(), refresh()]);
-    assert.deepEqual((await Promise.all(parallel.map(async (r) => (await r.json() as any).added))).sort(), [0, 2]);
+    assert.deepEqual((await Promise.all(parallel.map(async (r) => (await r.json() as any).added))).sort(), [0, 3]);
     seed(); mode = 'delete'; assert.equal((await refresh()).status, 502);
     assert.deepEqual(readModelsJson(file), { providers: {} });
     assert.equal((await refresh()).status, 404);
+    // 用户自己保存的局域网端点（Ollama / vLLM / magpie 这类）必须能刷新，不再要求打开
+    // PI_BOT_ALLOW_PRIVATE_FETCH —— 那是 web_fetch 的口子，不该变成「刷新模型」的前提。
     seed(); mode = 'ok';
     delete process.env.PI_BOT_ALLOW_PRIVATE_FETCH;
     const requests = calls;
-    await assert.rejects(refreshProviderCatalog('fixture', file));
-    assert.equal(calls, requests, 'SSRF rejects loopback before sending credentialed request');
+    const loopback = await refreshProviderCatalog('fixture', file);
+    assert.ok(loopback.discovered > 0, '局域网模型目录端点必须能直连发现');
+    assert.ok(calls > requests, '局域网端点没有真的发出请求');
+    // allowPrivate 只对这次调用生效：同一个进程里别的路径（web_fetch / 订阅目录）仍然拒绝私网。
+    const guardedCalls = calls;
+    const stillGuarded = await guardedFetch(`http://127.0.0.1:${port}/v1/models`);
+    assert.equal(stillGuarded.ok, false);
+    assert.equal(stillGuarded.ok ? '' : stillGuarded.kind, 'private', '默认路径的私网判定必须还在');
+    assert.equal(calls, guardedCalls, '被拦下的请求不应发出去');
 
     process.env.PI_BOT_ALLOW_PRIVATE_FETCH = '1';
     writeModelsJson({ providers: { openai: {

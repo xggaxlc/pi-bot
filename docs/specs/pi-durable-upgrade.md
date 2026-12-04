@@ -1,6 +1,6 @@
 # `@earendil-works/pi-durable` 1.5.2 → 1.8.0 升级方案
 
-> 制定日期：2026-12-03｜当前状态：Phase 1 已完成（待平台维护 Review，分支 `chore/pi-durable-1.8.0`）
+> 制定日期：2026-12-03｜最近更新：2026-12-04｜当前状态：Phase 1 已合入（PR #606 / `v0.40.26`）；Phase 2 #1（`feat/fit-images-extension`）与 #2（`feat/signal-approval-card-hold`）已实现待 Review；#3 按需评估
 
 ## 1. 背景与现状
 
@@ -17,8 +17,8 @@
 
 - **Phase 1（纯底座对齐 PR）**：只把 `@earendil-works/*` 全家桶升级至 `1.8.0`（`@earendil-works/pi-durable` 精确锁 `"1.8.0"`），重做 Windows 编码补丁，最小必要修复 4 处编译断点与 `runtime.db` Schema v3 直读测试，保持现有业务语义、扩展结构与提示词快照（`prompt:snapshot`）不变。
 - **Phase 2（底座稳定后分拆独立小 PR 按需接入新特性）**：
-  1. **工具返回图片限额压缩**：复用现有 `sharpImageProcessor` 接入 `@earendil-works/pi-durable/images/fit`（`createFitImagesExtension`），为 MCP / 外部插件 / `codemode` 返回图片加上限保护（不替换原生 `sharp`）。
-  2. **审批与挂起流重构**：评估使用 `beforeTool` sleep + `defineSignal` 改造 `src/plugins/security.ts` 的工具审批阻塞重推理与 `src/runtime/card-hold.ts` 的 50ms 轮询。
+  1. **工具返回图片限额压缩（已实现，分支 `feat/fit-images-extension`）**：复用现有 `sharpImageProcessor` 接入 `@earendil-works/pi-durable/images/fit`（`createFitImagesExtension`），为 MCP / 外部插件 / `codemode` 返回图片加上限保护（不替换原生 `sharp`）。
+  2. **审批与挂起流重构（已实现，分支 `feat/signal-approval-card-hold`）**：使用 `beforeTool` sleep + `defineSignal` 改造 `src/plugins/security.ts` 的顶层工具审批（免除审批后的二次 LLM 重推理）与 `src/runtime/card-hold.ts` 的 50ms 轮询。
   3. **按需能力评估**：若需在 `codemode` 沙箱内按单个 MCP 服务调用 `describeNamespace()`，再单独将 `mcp` 拆分为按 server 注册的扩展；`SubmissionDraft.notify` + `ToolPark` 与无状态 MCP `2026-07-28` 按业务需求启用。
 
 ## 3. Phase 1 实施清单
@@ -48,3 +48,17 @@
 - `1.6.0` 将内置任务版本升至 `pi.tool` v4、`pi.generation` v3；`1.8.0` 将 `runtime.db` 升至 `durable_schema` v3。
 - `1.5.2` 的 `applySqliteMigrations` 遇到高于 v2 的库会拒绝打开（`SQLite schema version 3 is newer than supported version 2`）。
 - **结论**：一旦线上实例升级到包含 `pi-durable 1.8.0` 的版本，若要降级回 `1.5.2` 时代的代码，**必须同时从升级前备份恢复 `runtime.db`**，不能只回退代码而不回退库。
+
+## 5. Phase 2 实施摘要（#1 与 #2）
+
+### 5.1 `#1` 工具返回图片限额压缩（`feat/fit-images-extension`）
+- **`src/plugins/index.ts`**：在 `PLUGIN_META` 最末注册 `{ id: 'fit-images', alwaysOn: true }`，并在 `buildExtensions` 中追加 `createFitImagesExtension(sharpImageProcessor)`。保留原生 `sharp`（`src/media/image-process.ts`）与 `src/plugins/coding/image-read.ts` 不变；其余如 MCP、外部插件、`codemode` `image()` 返回的超大或非标准格式图片统一按当前模型上限自动压缩、转码或省略（见 `test/fit-images.test.ts`）。
+
+### 5.2 `#2` 审批休眠与卡片挂起 Signal 改造（`feat/signal-approval-card-hold`）
+- **顶层工具审批零重推理**：
+  - `src/runtime/approvals.ts` 定义 `ToolApprovalSignal`（`app.tool_approval` v1），`decideApprovalWithStatus()` 通过 `harness.signal(taskId, ToolApprovalSignal.key(id), payload)` 定向唤醒挂起中的 `ToolTask`；仅当 `harness.signal` 返回 `'closed'` 或 `'not_found'`（例如 `codemode` 嵌套调用或历史遗留待批任务）时回退 `claimResolvedBatchForNotification`（`app.approval-resume`）。
+  - `src/plugins/security.ts` 对顶层调用（`!parentCallId`）改用 `api.memo('pi-bot.security.approval')` 保存 `approvalId` 并返回 `{ sleep: { signals: [ToolApprovalSignal.key(approvalId)] } }`；被信号唤醒时在同一次 `beforeTool` 内读取信号与数据库状态并重检策略（单次 `ask` 仅授权当前已批 `approvalId`，避免连带放行未批同工具）。
+  - `codemode` 沙箱嵌套调用（`call.parent` 存在）因运行在内存 VM isolate 内无法跨进程休眠，仍保持同步 `{ block }` + `nestedDeferrals` 与 `afterTool` 终止冒泡，避免长阻塞或死锁。
+- **`card-hold` 事件唤醒与状态映射**：
+  - `src/runtime/card-hold.ts` 定义 `CardHoldWakeSignal`（`app.card_hold.wake`），用持久化的 `runtime.commit({ status: 'sleeping', until, signals, checkpoint })`（外加 `2000ms` 兜底检查以承接带外数据库关闭）替代 `50ms` `sleepUntil` 与内存 `setTimeout` 轮询；进程重启时通过 `TaskInspection.record.id` 还原运行中挂起任务。
+  - `src/runtime/conversation-service.ts` 在无活跃 `generation` 且活跃工具全部处于 `'sleeping'` 时向状态观测上报 `'waiting'`；`web/src/lib/processGroup.ts` 将 `'sleeping'`/`'waiting'`/`'pending'` 统一映射为进行中状态 `'pending'`。

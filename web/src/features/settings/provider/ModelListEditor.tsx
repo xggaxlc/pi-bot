@@ -21,9 +21,9 @@ interface ModelListEditorProps {
   ) => void;
 }
 
-function formatCompactContext(raw: string): string {
+function formatCompactTokens(raw: string, emptyLabel: string): string {
   const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return '默认上下文';
+  if (!Number.isFinite(n) || n <= 0) return emptyLabel;
   if (n >= 1000000) return `${Math.round((n / 1000000) * 10) / 10}M`;
   if (n >= 1000) return `${Math.round(n / 1000)}k`;
   return String(n);
@@ -60,7 +60,7 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
           disabled={fetchingModels}
           onClick={onFetchModels}
           className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[var(--accent-brand-fill,var(--accent-brand))] bg-[var(--accent-brand-soft)] hover:bg-[var(--accent-brand-fill,var(--accent-brand))] hover:text-[var(--accent-brand-fg)] border border-[color-mix(in_srgb,var(--accent-brand)_28%,transparent)] rounded-lg transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-          title="向上游 Base URL 请求 /models 自动提取模型、上下文与深度思考能力"
+          title="向上游 Base URL 请求 /models 自动提取模型、上下文、最大输出与深度思考能力"
         >
           <Sparkles className={`w-3 h-3 ${fetchingModels ? 'animate-spin' : ''} shrink-0`} />
           <span>{fetchingModels ? '拉取中...' : '从接口拉取模型'}</span>
@@ -102,8 +102,16 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
               <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                 <span className="text-[11px] font-semibold text-[var(--text-muted)] shrink-0">#{idx + 1}</span>
                 <span className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] font-mono text-[var(--text-secondary)]">
-                  {formatCompactContext(model.contextWindow)}
+                  {formatCompactTokens(model.contextWindow, '默认上下文')}
                 </span>
+                {Number(model.maxTokens) > 0 && (
+                  <span
+                    className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] font-mono text-[var(--text-secondary)]"
+                    title={`最大输出: ${model.maxTokens} tokens`}
+                  >
+                    输出 {formatCompactTokens(model.maxTokens ?? '', '')}
+                  </span>
+                )}
                 {model.unknownMetadata && (
                   <button
                     type="button"
@@ -212,6 +220,27 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
                       <span className="text-[11px] font-medium text-[var(--text-secondary)]">深度思考模型</span>
                     </label>
                   </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <label
+                    htmlFor={`model-max-tokens-${model.key}`}
+                    className="text-[11px] font-medium text-[var(--text-muted)] whitespace-nowrap shrink-0"
+                  >
+                    最大输出:
+                  </label>
+                  <input
+                    id={`model-max-tokens-${model.key}`}
+                    type="number"
+                    min={1}
+                    value={model.maxTokens ?? ''}
+                    onChange={(e) => onModelChange(idx, 'maxTokens', e.target.value)}
+                    placeholder="16384 (默认)"
+                    className="w-28 h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--border-strong)]"
+                  />
+                  <span className="text-[10px] text-[var(--text-muted)]">
+                    留空将按底座默认 16384 发送，深度思考模型建议按上限填写
+                  </span>
                 </div>
 
                 {model.thinkingLevels && model.thinkingLevels.length > 0 && (

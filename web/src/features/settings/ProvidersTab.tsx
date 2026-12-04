@@ -378,7 +378,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
                             title={
                               m.catalogMetadata === 'unknown'
                                 ? '新发现模型：能力信息未知，请在编辑中核实配置；运行默认值不是厂商能力声明'
-                                : `上下文: ${m.contextWindow || '默认'}, 思考: ${m.reasoning ? '支持' : '不支持'}`
+                                : `上下文: ${m.contextWindow || '默认'}, 最大输出: ${m.maxTokens || '16384 (默认)'}, 思考: ${m.reasoning ? '支持' : '不支持'}`
                             }
                           >
                             <span className="truncate">{m.id}</span>

@@ -265,6 +265,9 @@ export const setTopicsPage = (next: { cursor: string | null; total: number }) =>
 export const setTopicsLoadingMore = (next: boolean) =>
   actions.threads((threads) => ({ ...threads, topicsLoadingMore: next }));
 
+export const setTopicsQuery = (next: string) =>
+  actions.threads((threads) => (threads.topicsQuery === next ? threads : { ...threads, topicsQuery: next }));
+
 /**
  * 「加载更多」：把下一页**追加**到已加载列表的尾部（服务端已按新→旧排好，两页之间也是这个顺序）。
  *
