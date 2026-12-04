@@ -8,6 +8,32 @@
 > 记录规则：发版前把本版本的三段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级按版本区间把对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.35 — 2026-12-05
+
+### 更新内容
+
+- **复制斜杠指令不再丢掉命令本身**：聊天里发过 `/skill:<技能名> 帮我看看` 这类快捷指令后，用「复制全文」拿到的文本现在带着指令前缀，粘回输入框能直接重发；以前前缀会被剥掉，粘回去只剩正文，等于一条普通消息。同一处还修了历史话题查看器：只发了指令、没写正文的那种消息，以前在历史里看不到，现在正常显示。
+- **工作台「记忆与能力」卡片会自己更新了**：模型用记忆工具写了一条、你在记忆弹窗里保存或撤销之后，卡片上的百分比、字符数和条数立刻跟着变，不用关掉侧栏再打开。另外补了两个原来必然停在旧值的场景：刚打开工作台、数据还没读完的那一小段时间里写下的记忆，以及网络断过一会儿、重连之后的记忆——这两种以前都收不到通知，界面会一直显示旧数字，现在会重新取一次。
+- **Windows 上不再满屏弹黑色控制台窗口**：以前每条远程命令、每次在「设置 → 运行环境」里探活机器，都会弹出一个空白的 `ssh.exe` 窗口，关掉下一个又来；首次打开运行环境页会对所有机器并发探活，一次能弹几十个。现在这些子进程都在后台运行，不再抢焦点。
+- **发版说明加了自动检查**：说明里如果写了主题列表里根本不存在的名字，或者写了已经被替换掉的中间配色，发版前就会报错拦下。起因是上一版说明里写了一个用户升级后找不到的主题名；这次把检查做成了自动的，并且刻意只对「说明里真的提到了主题」的内容负责，不会因为某一版没碰主题就误报。
+
+### 升级须知
+
+- **有在途工作不能升级**：升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- **前端有改动**，升级后请强制刷新页面（`Ctrl/Cmd+Shift+R`）再用。
+- **Windows 用户**：这一版修的是「远程命令弹出黑窗口」，靠的是给依赖打一个补丁；升级时依赖会重装一遍并自动应用补丁。如果依赖版本和补丁对不上，安装会直接报错停下（而不是装好但退回弹窗行为），按提示升级或回退依赖即可。
+- 这一版不涉及数据库结构变更、配置迁移或命令行参数变化；回退只需 revert 对应提交。
+
+### 技术细节
+
+- 斜杠指令（#638、#639）：`web/src/features/chat/entry/rowModel.ts` 抽出 `userCopyText(entry)`，复制走「指令徽章 + 正文」的等价文本而不是渲染后的气泡文本；`isTopicHistoryVisible(entry, {showThinking, showTools})` 统一历史查看器与主对话的可见性判据，独立指令条目不再被当成空消息过滤掉。`MessageBubbleRow.tsx`、`TopicHistoryDialog.tsx` 各自改为调用这两个函数（#642）。
+- 记忆实时刷新（#641）：`MemoryStore.setWriteListener` 是唯一发布点，`Platform` 注入后往既有 `/api/events` 通道推 `{type:'memory'}`，user scope 不带 botId、bot scope 带；前端 `applyMemoryEvent(payload)` 只记计数器，卡片 200ms 防抖重取，面板关着不发请求。`src/contracts/memory.ts` 补 `MemoryWriteNotice`，`docs/architecture/backend-structure.md` 的 SSE 事件表加 `memory` 行。
+- 记忆卡片补拉（#646，修 #646）：`src/server.ts` 的 `/api/events` 把 `memory` 纳入初始化窗口的缓冲白名单——判据是「这条连接是它唯一的送达通道」，`task` / `subagent` / `approval` 有自己的 catch-up 路径，不纳入以免和全量 refetch 抢顺序；`CapabilitiesSection.tsx` 订阅 `session.sseReconnectSeq`，重连后**立刻**重取（不防抖：断线期间没有帧可合并），`handledReconnectRef` 初始化为当前序号所以首次挂载不会多取一次。
+- Windows 控制台窗口（#645）：`patches/@earendil-works+pi-env+1.8.0.patch` 给 `dist/ssh.js`（一次性命令、`ssh-keygen`）与 `dist/connection.js`（daemon transport）三处 `spawn()` 加 `windowsHide: true`；`scripts/check-pi-env-patch.mjs` 断言版本为 1.8.0 且三处都带该选项，挂在 `postinstall` 与 `npm run check`，依赖升级导致补丁失效时安装直接失败而不是静默退回；`@earendil-works/pi-env` 由 `^1.8.0` 改为精确 `1.8.0`（lock 里本来就是 1.8.0，安装结果不变）。
+- 发版说明守卫（#644、#647）：`test/changelog-theme-labels.test.ts` 从 `web/src/lib/theme.ts` 的 `THEME_PRESETS[].label` 与 `web/src` 实际色值取真值，只检查最新版本段，且只对紧贴「主题 / 预设 / 配色」的引号内容生效；`docs/ops/release.md` 补了这条检查的适用范围与人工核对步骤。上一版说明把同一个预设的两次中间改动写成了「无彩石墨」和新增「工作室白」两项交付，实际是 `cool-slate` 改名「极简纯白」并重做配色，已按最终代码订正。
+- 测试：新增 `test/web-user-copy-text.test.ts`、`test/web-topic-history-visibility.test.ts`、`test/memory-events.test.ts`、`test/web-memory-live-usage.test.ts`、`test/memory-sse-init-window.test.ts`、`test/web-memory-reconnect-refresh.test.ts`、`test/changelog-theme-labels.test.ts`；服务端那条把快照读卡在手动放行的 Promise 上、真实撑开初始化窗口后再落盘一条记忆，断言帧序列里有且只有一条 `memory` 且位于 `connected` 之前。各条均配负对照（还原修复必须变红）。
+- 发版门禁（ab136de1）：`npm run check` 3506 tests / 3494 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
+
 ## v0.40.34 — 2026-12-04
 
 ### 更新内容
