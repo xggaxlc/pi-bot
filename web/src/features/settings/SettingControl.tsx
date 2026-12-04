@@ -82,7 +82,8 @@ const SettingLabelRow: React.FC<{ id: string; label: string; overridden: boolean
       {label}
     </label>
     {overridden && (
-      <span className="rounded bg-[var(--accent-brand-soft)] px-1.5 py-0.5 text-[10px] text-[var(--accent-brand-fill,var(--accent-brand))] font-medium align-middle">
+      <span className="inline-flex items-center gap-1 text-[11px] text-[var(--accent-brand-fill,var(--accent-brand))] font-medium align-middle">
+        <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)]" aria-hidden="true" />
         已自定义
       </span>
     )}

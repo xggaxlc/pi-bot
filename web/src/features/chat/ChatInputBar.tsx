@@ -925,9 +925,13 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     [activeBot, conversationId, onUpdateBot],
   );
 
-  const placeholder = running
-    ? `给 ${activeBot?.name || '智能体'} 发消息（生成中）...`
-    : `给 ${activeBot?.name || '智能体'} 发消息...`;
+  const placeholder = queueEditMode
+    ? queueEditMode.busy
+      ? '修改排队消息，Enter 保存…'
+      : '修改消息，Enter 发送…'
+    : running
+      ? `给 ${activeBot?.name || '智能体'} 发消息（运行中，Enter 排队 · / 指令）…`
+      : `给 ${activeBot?.name || '智能体'} 发消息（输入 / 调用指令 · Enter 发送）…`;
 
   const acpAgents = useSlice((state) => state.session.acpAgents);
   const enabledAcpAgents = useMemo(
@@ -1047,24 +1051,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         }
       />
 
-      <div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)] px-2 sm:px-3 pt-1.5 select-none">
-        <span className="hidden sm:inline font-mono opacity-80">
-          输入 / 查看快捷指令
-        </span>
-        <span className="ml-auto">
-          <span className="hidden sm:inline">
-            {queueEditMode
-              ? queueEditMode.busy
-                ? 'Enter 保存回原队列，Shift+Enter 换行'
-                : 'Enter 直接发送，Shift+Enter 换行'
-              : running
-                ? 'Enter 排队，Shift+Enter 换行'
-                : 'Enter 发送，Shift+Enter 换行'}
-            <span className="mx-1.5">·</span>
-          </span>
-          <span>长文本粘贴会存成文件</span>
-        </span>
-      </div>
+
     </div>
   );
 });

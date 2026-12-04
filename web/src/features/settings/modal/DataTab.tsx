@@ -62,11 +62,11 @@ export const DataTab: React.FC<DataTabProps> = ({
   onReloadMaintenance,
   onRestoreFromTrash,
 }) => (
-  <div className="space-y-4">
-    <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-[var(--shadow-xs)] space-y-4">
+  <div className="divide-y divide-[var(--border-subtle)]">
+    <div className="py-5 first:pt-0 space-y-4">
       <div>
-        <h3 className="text-xs font-semibold text-[var(--text-primary)]">附件存储</h3>
-        <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
+        <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">附件存储</h3>
+        <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
           Bot 发送的文件和用户上传的附件会保存在本地。超出保留天数或总空间上限后将自动移入回收站，仅清理对应文件，不会影响聊天记录本身。
         </p>
       </div>
@@ -87,9 +87,9 @@ export const DataTab: React.FC<DataTabProps> = ({
       )}
     </div>
 
-    <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3 shadow-[var(--shadow-xs)]">
+    <div className="py-4">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs text-[var(--text-secondary)]">当前占用</span>
+        <span className="text-xs font-medium text-[var(--text-primary)]">当前占用</span>
         <div className="flex items-center gap-2">
           <span className="text-xs font-medium text-[var(--text-primary)] tabular-nums" aria-label="附件当前占用">
             {uploadsUsage ? formatUsageBytes(uploadsUsage.totalBytes) : uploadsUsageError ? '读取失败' : '读取中…'}
@@ -123,9 +123,9 @@ export const DataTab: React.FC<DataTabProps> = ({
     </div>
 
     {/* 每日备份（G-5 / D152）：只显示时间与结果，不显示路径。 */}
-    <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3 shadow-[var(--shadow-xs)]">
+    <div className="py-4">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs text-[var(--text-secondary)]">最近备份</span>
+        <span className="text-xs font-medium text-[var(--text-primary)]">最近备份</span>
         <div className="flex items-center gap-2">
           <span className="text-xs font-medium text-[var(--text-primary)] tabular-nums" data-testid="last-backup">
             {backupState
@@ -173,9 +173,9 @@ export const DataTab: React.FC<DataTabProps> = ({
     </div>
 
     {/* 回收站（G-5 / D152）：只有 id 和删除时间，没有路径；过保留期自动删。 */}
-    <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3 shadow-[var(--shadow-xs)]">
+    <div className="py-4 last:pb-0">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs text-[var(--text-secondary)]">回收站</span>
+        <span className="text-xs font-medium text-[var(--text-primary)]">回收站</span>
         <span className="text-[10.5px] text-[var(--text-muted)]">
           {trash ? `${trash.entries.length} 项 · 保留 ${trash.retentionDays} 天` : '读取中…'}
         </span>

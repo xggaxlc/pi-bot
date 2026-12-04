@@ -170,12 +170,12 @@ export function resolveWorkRuntimeMeta(
 
 export function workContextBadgeToneClass(tone: WorkContextView['tone']): string {
   if (tone === 'danger') {
-    return 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/25';
+    return 'text-rose-700 dark:text-rose-300';
   }
   if (tone === 'warn') {
-    return 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25';
+    return 'text-amber-700 dark:text-amber-300';
   }
-  return 'bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border-[var(--border-subtle)]';
+  return 'text-[var(--text-muted)]';
 }
 
 /** 格式化时间戳 */

@@ -682,7 +682,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             }
           : undefined
       }
-      className="flex-1 h-full md:h-[calc(100%-1rem)] md:my-2 md:mr-2 md:rounded-[var(--radius-xl)] md:border md:border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs flex flex-col overflow-hidden relative"
+      className="flex-1 h-full bg-[var(--bg-surface)] text-[var(--text-primary)] flex flex-col overflow-hidden relative"
     >
       <ChatHeaderBar
         activeBot={activeBot}
@@ -748,7 +748,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             <div
               ref={scroll.scrollContainerRef}
               onScroll={handleChatScroll}
-              className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-3 sm:px-6 lg:px-10 py-4 sm:py-6"
+              className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden chat-scroll-pane px-3 sm:px-6 lg:px-10 py-4 sm:py-6"
             >
               <div className="chat-stream max-w-[780px] mx-auto w-full min-h-full">
                 {transcriptView.kind === 'loading' ? (

@@ -146,7 +146,7 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenRuns(entry.scheduleId as string, entry.runId)}
-                className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline font-medium cursor-pointer"
+                className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-medium cursor-pointer transition-colors"
               >
                 执行记录
               </button>

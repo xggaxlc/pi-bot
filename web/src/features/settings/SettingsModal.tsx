@@ -1,6 +1,6 @@
 import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Cpu, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import type { BotConfig, BotTemplateSummary, CompactionPolicy } from '../../types';
 import { usePresence } from '../../lib/usePresence';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
@@ -49,7 +49,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const { tab, setTab } = form;
   const activeTabMeta = TABS.find((t) => t.id === tab);
   const activeTabLabel = activeTabMeta?.label || '设置';
-  const ActiveTabIcon = activeTabMeta?.icon ?? Cpu;
   const tabById = new Map(TABS.map((item) => [item.id, item]));
 
   if (!present) return null;
@@ -71,26 +70,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           }}
           className="fixed inset-0 sm:inset-auto sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 w-full h-[100dvh] sm:w-[min(96vw,1080px)] sm:h-[min(92dvh,840px)] bg-[var(--bg-elevated)] text-[var(--text-primary)] sm:rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] z-50 flex flex-col overflow-hidden sm:border sm:border-[var(--border-subtle)] outline-none overscroll-contain data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
         >
-          {/* Top workspace header */}
-          <div className="flex items-center justify-between px-4 sm:px-6 pt-[calc(0.875rem_+_env(safe-area-inset-top,0px))] sm:pt-4 pb-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex-shrink-0">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] flex items-center justify-center shadow-[var(--shadow-xs)] shrink-0">
-                <Cpu className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <Dialog.Title className="text-sm font-semibold text-[var(--text-primary)] tracking-tight leading-none">
-                  平台设置
-                </Dialog.Title>
-                <Dialog.Description className="text-[11px] text-[var(--text-muted)] mt-1 truncate">
-                  全局工作区配置 · Bot 级覆盖在对应 Bot 编辑中设置
-                </Dialog.Description>
-              </div>
+          {/* Unified top workspace header */}
+          <div className="flex items-center justify-between h-auto sm:h-12 px-4 sm:px-5 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] sm:pt-0 pb-3 sm:pb-0 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar,var(--bg-surface))] flex-shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <Dialog.Title className="text-[13.5px] font-semibold text-[var(--text-primary)] tracking-tight leading-none flex items-center gap-2 min-w-0">
+                <span className="shrink-0">平台设置</span>
+                <span className="hidden sm:inline text-[var(--text-muted)] font-normal truncate">/ {activeTabLabel}</span>
+              </Dialog.Title>
+              <Dialog.Description className="sr-only">
+                全局工作区配置 · Bot 级覆盖在对应 Bot 编辑中设置
+              </Dialog.Description>
             </div>
 
             <Dialog.Close asChild>
               <button
                 type="button"
-                className="rounded-[var(--radius-md)] p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                className="rounded-[var(--radius-sm)] p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                 aria-label="关闭"
               >
                 <X className="w-4 h-4" />
@@ -132,7 +127,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             >
               {TAB_GROUPS.map((group) => (
                 <div key={group.title} className="space-y-1">
-                  <div className="px-2.5 pb-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  <div className="px-2.5 pb-0.5 text-[11px] font-medium text-[var(--text-muted)]">
                     {group.title}
                   </div>
                   {group.tabIds.map((id) => {
@@ -165,15 +160,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </nav>
 
             {/* Right main content pane + sticky save footer */}
-            <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-[color-mix(in_srgb,var(--bg-canvas)_40%,transparent)]">
-              <div className="hidden sm:flex items-center gap-2 px-7 pt-5 pb-3 border-b border-[var(--border-subtle)] flex-shrink-0">
-                <ActiveTabIcon className="w-4 h-4 text-[var(--accent-brand)] shrink-0" />
-                <h2 className="text-[14px] font-semibold text-[var(--text-primary)] tracking-tight">
-                  {activeTabLabel}
-                </h2>
-              </div>
-
-              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-7 py-5 text-xs">
+            <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-[var(--bg-surface)]">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-7 py-5 text-[13px]">
                 <div className="max-w-3xl mx-auto">
                   <ErrorBoundary key={tab} title={`${activeTabLabel}模块加载异常`}>
                     <div key={tab} className="animate-in fade-in">

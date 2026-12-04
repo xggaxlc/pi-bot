@@ -210,7 +210,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                 onClick={onOpenCard}
                 data-work-open=""
                 title="打开这项工作的详情"
-                className="max-w-full truncate text-left hover:text-[var(--text-secondary)] hover:underline transition-colors cursor-pointer"
+                className="max-w-full truncate text-left hover:text-[var(--text-secondary)] transition-colors cursor-pointer"
               >
                 {card.title}
               </button>
@@ -219,14 +219,14 @@ export const WorkCard: React.FC<WorkCardProps> = ({
             )}
           </div>
           {hasRuntimeMeta ? (
-            <div className="flex items-center flex-wrap gap-1.5 mb-1 min-w-0">
+            <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 mb-1 min-w-0 text-[11px] text-[var(--text-muted)]">
               {modelLabel && runtimeMeta?.model ? (
                 <span
                   data-testid="work-card-model-badge"
                   title={`${runtimeMeta.model.provider}/${runtimeMeta.model.modelId}`}
-                  className="px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] inline-flex items-center gap-1 min-w-0 max-w-[180px]"
+                  className="text-[var(--text-secondary)] inline-flex items-center gap-1 min-w-0 max-w-[180px]"
                 >
-                  <Cpu className="w-2.5 h-2.5 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+                  <Cpu className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
                   <span className="truncate">{modelLabel}</span>
                 </span>
               ) : null}
@@ -234,9 +234,9 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                 <span
                   data-testid="work-card-thinking-badge"
                   title={`思考等级：${THINKING_LABELS[runtimeMeta.thinkingLevel] ?? runtimeMeta.thinkingLevel}`}
-                  className="px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                  className="text-[var(--text-secondary)] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
-                  <Sparkles className="w-2.5 h-2.5 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
+                  <Sparkles className="w-3 h-3 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
                   <span>{formatThinkingLabel(runtimeMeta.thinkingLevel)}</span>
                 </span>
               ) : null}
@@ -244,9 +244,9 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                 <span
                   data-testid="work-card-context-badge"
                   title={contextView.title}
-                  className={`px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[9.5px] font-medium border inline-flex items-center gap-1 whitespace-nowrap tabular-nums shrink-0 ${workContextBadgeToneClass(contextView.tone)}`}
+                  className={`inline-flex items-center gap-1 whitespace-nowrap tabular-nums shrink-0 ${workContextBadgeToneClass(contextView.tone)}`}
                 >
-                  <Gauge className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                  <Gauge className="w-3 h-3 shrink-0" aria-hidden="true" />
                   <span>{contextView.label}</span>
                 </span>
               ) : null}
@@ -327,7 +327,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                 <button
                   type="button"
                   onClick={onOpenDetail}
-                  className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline transition-colors cursor-pointer flex-shrink-0"
+                  className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer flex-shrink-0"
                 >
                   打开详情 →
                 </button>

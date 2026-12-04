@@ -138,12 +138,12 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
       defaultOpen={true}
       badge={
         isRunning ? (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/25 whitespace-nowrap shrink-0">
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] font-medium bg-sky-500/12 text-sky-700 dark:text-sky-300 whitespace-nowrap shrink-0">
             <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse shrink-0" />
             <span>运行中{!isAcpBot && turns > 0 ? ` · ${turns}轮` : ''}</span>
           </span>
         ) : (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-muted)] whitespace-nowrap shrink-0">
+          <span className="text-[11px] font-mono tabular-nums text-[var(--text-muted)] whitespace-nowrap shrink-0">
             {percent !== null ? `${percent}%` : '就绪'}
           </span>
         )
@@ -176,7 +176,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
 
             <div className="h-1.5 w-full bg-[var(--bg-surface-2)] rounded-full overflow-hidden">
               <div
-                className={`h-full transition-all duration-300 rounded-full ${progressColor}`}
+                className={`h-full transition-[width] duration-300 rounded-full ${progressColor}`}
                 style={{ width: `${hasWindow ? Math.max(percent ?? 0, 2) : 2}%` }}
               />
             </div>
@@ -198,7 +198,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
 
               <div className="h-1 w-full bg-[var(--bg-surface-2)] rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-[var(--accent-brand)] transition-all duration-300 rounded-full"
+                  className="h-full bg-[var(--accent-brand)] transition-[width] duration-300 rounded-full"
                   style={{ width: `${Math.max(turnsRatio * 100, 2)}%` }}
                 />
               </div>

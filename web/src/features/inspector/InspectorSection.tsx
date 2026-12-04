@@ -112,26 +112,24 @@ export const InspectorSection: React.FC<InspectorSectionProps> = ({
   return (
     <section
       data-inspector-section={id}
-      className={`rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden shadow-xs transition-all ${className}`}
+      className={`bg-transparent transition-colors ${className}`}
     >
       <button
         type="button"
         onClick={toggle}
         aria-expanded={open}
-        className="flex items-center justify-between gap-2 w-full px-3 py-2 hover:bg-[var(--bg-hover)] transition-colors cursor-pointer select-none text-left"
+        className="flex items-center justify-between gap-2 w-full px-3.5 py-2.5 hover:bg-[var(--bg-hover)] transition-colors cursor-pointer select-none text-left"
       >
         <div className="flex items-center gap-2 min-w-0 flex-1">
-          <div className="w-5 h-5 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] flex items-center justify-center text-[var(--text-secondary)] shrink-0">
-            <Icon className="w-3 h-3" />
-          </div>
+          <Icon className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
           <div className="min-w-0 flex-1 truncate">
             <div className="flex items-center gap-1.5 min-w-0">
-              <h4 className="text-xs font-semibold text-[var(--text-primary)] leading-none truncate">
+              <h4 className="text-[12.5px] font-semibold text-[var(--text-primary)] leading-none truncate">
                 {title}
               </h4>
             </div>
             {effectiveSubtitle && (
-              <div className="text-[10.5px] text-[var(--text-muted)] mt-0.5 truncate leading-tight">
+              <div className="text-[11px] text-[var(--text-muted)] mt-0.5 truncate leading-tight">
                 {effectiveSubtitle}
               </div>
             )}
@@ -151,7 +149,7 @@ export const InspectorSection: React.FC<InspectorSectionProps> = ({
       {showCollapsedBar && (
         <div className="h-[2px] w-full bg-[var(--bg-surface-2)] overflow-hidden">
           <div
-            className={`h-full transition-all duration-300 ${collapsedBarColor}`}
+            className={`h-full transition-[width] duration-300 ${collapsedBarColor}`}
             style={{ width: `${Math.min(100, Math.max(collapsedBarPercent, 2))}%` }}
           />
         </div>
@@ -164,7 +162,7 @@ export const InspectorSection: React.FC<InspectorSectionProps> = ({
           aria-hidden={!visible || undefined}
         >
           <div className="pibot-collapse-inner">
-            <div className="border-t border-[var(--border-subtle)] p-2.5 pt-2">
+            <div className="px-3.5 pb-3 pt-0.5">
               {children}
             </div>
           </div>

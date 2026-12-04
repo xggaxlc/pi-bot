@@ -14,7 +14,7 @@ description: >
 Pi-bot 是一个面向个人与多智能体协作的对话式工作台（`React 18` + `Tailwind CSS v3` + `Radix UI` 无头原语 + `web/src/ui/` 自建基础组件）。界面默认视觉定位为 **Warm Neutral（暖调纸墨 / `warm-neutral`）**，并在同一语义 Token 体系上提供四套在色相、表面层阶、边框阴影对比度与圆角锐度上鲜明区分的浅/深双模式主题预设：
 
 - **克制、低眩光的阅读底座**：默认预设 `warm-neutral` 舍弃冷峻的纯白与纯黑，采用暖米灰（`#f5f3ee` / `#fcfbf8`）与暖炭黑（`#111110` / `#181816`）分层承托长对话流与密集任务信息；其余三套预设分别呈现建筑曜石纯正单色石墨（`cool-slate`）、深海蔚蓝（`ocean-indigo`）与暮光紫韵（`plum-violet`）。
-- **信息分层优先**：左侧智能体导航（`--bg-sidebar`）、中间流式对话与卡片时间线（`--bg-surface`）、右侧可调宽工作台（`--bg-sidebar`）与代码块（`--bg-code`）通过专属表面色阶、圆角轮廓与边框/阴影对比度清晰分隔。
+- **信息分层优先**：左侧智能体导航（`--bg-sidebar`）、中间流式对话与卡片时间线（`--bg-surface`）、右侧可调宽工作台（`--bg-sidebar`）在桌面端通过 1px 发丝分割线与专属表面色阶齐边分栏（Flat Split-View Chrome），内部采用分割线分区而非多层盒子嵌套；代码块（`--bg-code`）与实体消息卡各自成层。
 - **单一品牌交互色**：以 `--accent-brand`（图标/边框/轻强调）与 `--accent-brand-fill` / `--accent-brand-fg`（实心主按钮与胶囊交互，确保全预设 WCAG AA `>= 4.5:1`）聚焦主动作与激活态；状态反馈严格区分运行（`sky`）、完成（`emerald`）、警告/等待（`amber`）与错误/未读（`rose`）。
 - **多主题预设架构**：通过 `localStorage` 键 `pibot:theme-preset` 持久化当前风格，并将 `data-theme-preset` 属性写入 `<html>` 根节点（支持 `warm-neutral`、`cool-slate`、`ocean-indigo`、`plum-violet`），由 `@web/index.html` 首屏防闪烁脚本、`@web/src/lib/theme.ts`、`@web/src/index.css`、设置面板 `ThemePresetPicker`（含迷你工作台双栏预览色卡 `data-theme-swatch`）与 `Cmd+K` 命令面板共同驱动。
 
@@ -157,58 +157,58 @@ colors:
 
 ## Typography
 
-全局采用系统原生无衬线字体族保证中英文混排清晰度与零字体加载延迟；代码、键盘快捷键与数值指标采用等宽字体并配合 `tabular-nums` 防抖动。`body` 启用 OpenType 上下文特性 `font-feature-settings: "cv02", "cv03", "cv04", "cv11"`。
+全局采用中英混排优先的系统原生无衬线字体族（含 `PingFang SC` / `Hiragino Sans GB` / `Microsoft YaHei` / `Noto Sans SC`）保证零加载延迟与清晰排版；代码、键盘快捷键与数值指标采用等宽字体并配合 `tabular-nums` 防抖动。
 
 ```yaml
 typography:
   headline-md:
-    fontFamily: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif
+    fontFamily: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif
     fontSize: 15px
     fontWeight: 600
     lineHeight: 1.35
     letterSpacing: -0.015em
   headline-sm:
-    fontFamily: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif
+    fontFamily: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif
     fontSize: 14px
     fontWeight: 600
     lineHeight: 1.35
     letterSpacing: -0.015em
   title-compact:
-    fontFamily: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif
+    fontFamily: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif
     fontSize: 13px
     fontWeight: 600
     lineHeight: 1.3
     letterSpacing: -0.01em
   body-lg:
-    fontFamily: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif
-    fontSize: 14.5px
+    fontFamily: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif
+    fontSize: 14px
     fontWeight: 400
-    lineHeight: 1.65
+    lineHeight: 1.6
   body-md:
-    fontFamily: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif
+    fontFamily: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif
     fontSize: 14px
     fontWeight: 400
     lineHeight: 1.6
   body-sm:
-    fontFamily: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif
+    fontFamily: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif
     fontSize: 13px
     fontWeight: 400
     lineHeight: 1.45
   label-md:
-    fontFamily: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif
+    fontFamily: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif
     fontSize: 12px
     fontWeight: 500
     lineHeight: 1.4
   label-sm:
-    fontFamily: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif
+    fontFamily: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif
     fontSize: 11px
     fontWeight: 500
     lineHeight: 1.4
   label-xs:
-    fontFamily: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif
-    fontSize: 10px
+    fontFamily: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif
+    fontSize: 11px
     fontWeight: 500
-    lineHeight: 1
+    lineHeight: 1.2
   code-block:
     fontFamily: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace
     fontSize: 12.5px
@@ -234,7 +234,7 @@ typography:
 
 ## Layout
 
-整体采用 `100dvh` 视口锁定的三栏自适应壳层（`@web/src/app/App.tsx`），在桌面端呈现为铺于 `--bg-canvas` 上的圆角表面面板；移动端通过抽屉（`Sheet` / 滑动侧栏）与 `env(safe-area-inset-*)` 安全区适配全屏操作。
+整体采用 `100dvh` + `overscroll-behavior: none` 视口锁定的三栏自适应桌面壳层（`@web/src/app/App.tsx`），桌面端以 `h-12`（`48px`）顶部导航栏对齐贯穿三栏、1px `--border-subtle` 分割线衔接齐边分栏；右侧工作台与设置弹窗内部采用发丝分割线层级（避免卡片套卡片）。移动端通过抽屉（`Sheet` / 滑动侧栏）与 `env(safe-area-inset-*)` 安全区适配全屏操作；正文消息滚动区使用 `.chat-scroll-pane`（`scrollbar-gutter: stable`）与 CSS 标准细滚动条（`scrollbar-width: thin` + `scrollbar-color`，带 `@supports not` WebKit 兜底）。
 
 ```yaml
 spacing:

@@ -149,10 +149,10 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
         badge={
           <span
             className={cn(
-              'px-1.5 py-0.5 rounded-full text-[9.5px] font-medium tabular-nums whitespace-nowrap shrink-0',
+              'text-[11px] font-mono tabular-nums whitespace-nowrap shrink-0',
               memPercent >= 80
-                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25'
-                : 'bg-[var(--bg-surface-2)] text-[var(--text-secondary)]',
+                ? 'font-medium text-amber-700 dark:text-amber-300'
+                : 'text-[var(--text-muted)]',
             )}
           >
             {memPercent}% · {totalSkills} 技能

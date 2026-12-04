@@ -86,7 +86,7 @@ export const FollowUpsSection: React.FC<FollowUpsSectionProps> = ({
         </span>
       }
       badge={
-        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25 tabular-nums whitespace-nowrap shrink-0">
+        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/12 text-amber-700 dark:text-amber-300 tabular-nums whitespace-nowrap shrink-0">
           <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
           <span>{sorted.length} 待触发</span>
         </span>
@@ -110,7 +110,7 @@ export const FollowUpsSection: React.FC<FollowUpsSectionProps> = ({
             <div
               key={item.id}
               data-inspector-followup={item.id}
-              className="rounded-[var(--radius-lg)] border border-amber-500/25 bg-[var(--bg-surface)] p-2.5 space-y-1.5 shadow-[var(--shadow-xs)]"
+              className="border-l-2 border-l-amber-500/70 bg-[var(--bg-surface)] rounded-r-[var(--radius-md)] px-2.5 py-2 space-y-1"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-amber-700 dark:text-amber-300 tabular-nums">

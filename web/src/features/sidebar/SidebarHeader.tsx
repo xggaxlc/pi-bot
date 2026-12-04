@@ -28,7 +28,7 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({
     {/* 顶部品牌栏 */}
     <div
       className={cn(
-        'px-3 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] pb-2.5 flex items-center border-b border-[var(--border-subtle)]',
+        'px-3 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] pb-2.5 md:h-12 md:py-0 flex items-center border-b border-[var(--border-subtle)]',
         desktopCollapsed ? 'md:justify-center md:px-2' : 'justify-between',
       )}
     >
@@ -37,7 +37,7 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({
         <span className="font-semibold text-sm tracking-tight text-[var(--text-primary)] truncate">
           Pi-bot
         </span>
-        <span className="rounded-full bg-[var(--bg-surface-2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)] tabular-nums">
+        <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
           {visibleBotCount}
         </span>
       </div>
@@ -49,9 +49,9 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({
               type="button"
               onClick={onTriggerCommandPalette}
               aria-label="打开命令面板"
-              className="hidden md:inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+              className="hidden md:inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
             >
-              <Kbd className="border-0 bg-transparent px-0 py-0 shadow-none">⌘K</Kbd>
+              <Kbd className="border-0 bg-transparent px-0 py-0 shadow-none text-[var(--text-muted)]">⌘K</Kbd>
             </button>
           </Hint>
         )}

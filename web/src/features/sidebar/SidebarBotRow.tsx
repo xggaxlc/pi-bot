@@ -131,7 +131,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
         setMenuOpen(true);
       }}
       className={cn(
-        'group relative w-full flex items-center justify-between rounded-[var(--radius-md)] text-left transition-all motion-reduce:transition-none cursor-pointer border outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)]',
+        'group relative w-full flex items-center justify-between rounded-[var(--radius-md)] text-left transition-colors motion-reduce:transition-none cursor-pointer border outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)]',
         canDrag ? 'pl-4 pr-2 py-2' : 'px-2.5 py-2',
         isDragging
           ? 'bg-[var(--bg-surface-2)] border-dashed border-[color-mix(in_srgb,var(--accent-brand)_65%,transparent)] text-[var(--text-secondary)] shadow-none'
@@ -185,14 +185,14 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
             <div className="flex min-w-0 items-center gap-1.5">
               <span
                 className={cn(
-                  'min-w-0 truncate text-[12.5px] leading-snug',
+                  'min-w-0 truncate text-[13px] leading-snug',
                   isActive ? 'font-semibold text-[var(--text-primary)]' : 'font-medium text-[var(--text-primary)]',
                 )}
               >
                 {bot.name}
               </span>
               {bot.acpAgentId && (
-                <span className="shrink-0 rounded-full px-1.5 py-0 text-[9.5px] font-medium bg-[color-mix(in_srgb,var(--accent-brand)_12%,transparent)] text-[var(--accent-brand)]">
+                <span className="shrink-0 text-[10.5px] font-mono font-medium text-[var(--accent-brand)] opacity-85">
                   ACP
                 </span>
               )}
@@ -239,7 +239,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
               aria-label="更多操作"
               title="更多操作"
               type="button"
-              className="w-6 h-6 rounded-[var(--radius-xs)] flex items-center justify-center opacity-70 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--bg-active)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-all cursor-pointer"
+              className="w-6 h-6 rounded-[var(--radius-xs)] flex items-center justify-center opacity-70 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--bg-active)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-[opacity,background-color,color] cursor-pointer"
             >
               <MoreVertical className="w-3.5 h-3.5" />
             </button>

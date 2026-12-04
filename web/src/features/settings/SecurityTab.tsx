@@ -115,9 +115,9 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
               type="button"
               disabled={disabled}
               onClick={() => handleSelectPreset(item.id)}
-              className={`relative flex flex-col text-left p-4 rounded-[var(--radius-xl)] border transition-all cursor-pointer select-none ${
+              className={`relative flex flex-col text-left p-4 rounded-[var(--radius-lg)] border transition-colors cursor-pointer select-none ${
                 isSelected
-                  ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)] shadow-[var(--shadow-sm)] ring-1 ring-[var(--accent-brand)]'
+                  ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)] ring-1 ring-[var(--accent-brand)]'
                   : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
               }`}
             >

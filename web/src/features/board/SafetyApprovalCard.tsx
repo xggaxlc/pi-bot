@@ -83,7 +83,7 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
           type="button"
           onClick={() => handleDecision('allow')}
           disabled={loading || Boolean(deciding)}
-          className="flex items-center gap-1.5 px-3.5 py-1.5 bg-[var(--accent-brand-fill,var(--accent-brand))] hover:brightness-95 active:brightness-90 text-[var(--accent-brand-fg)] rounded-[var(--radius-sm)] text-xs font-medium transition-all shadow-xs cursor-pointer disabled:opacity-50"
+          className="flex items-center gap-1.5 px-3.5 py-1.5 bg-[var(--accent-brand-fill,var(--accent-brand))] hover:brightness-95 active:brightness-90 text-[var(--accent-brand-fg)] rounded-[var(--radius-sm)] text-xs font-medium transition-[filter] shadow-xs cursor-pointer disabled:opacity-50"
         >
           <Check className="w-3.5 h-3.5" />
           <span>{deciding === 'allow' ? '允许中…' : '允许'}</span>

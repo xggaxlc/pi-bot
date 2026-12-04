@@ -366,7 +366,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
       <aside
         className={cn(
-          'fixed inset-y-0 left-0 z-50 w-[272px] max-w-[85vw] h-full h-[100dvh] bg-[var(--bg-sidebar,var(--bg-surface))] text-[var(--text-primary)] flex flex-col border-r border-[var(--border-subtle)] shadow-lg transition-all duration-200 ease-out md:static md:h-[calc(100%-1rem)] md:my-2 md:ml-2 md:mr-2 md:rounded-[var(--radius-xl)] md:border md:border-[var(--border-subtle)] md:bg-[var(--bg-sidebar,var(--bg-surface))] md:shadow-xs md:translate-x-0 overflow-hidden select-none',
+          'fixed inset-y-0 left-0 z-50 w-[272px] max-w-[85vw] h-full h-[100dvh] bg-[var(--bg-sidebar,var(--bg-surface))] text-[var(--text-primary)] flex flex-col border-r border-[var(--border-subtle)] shadow-lg transition-[transform,width] duration-200 ease-out md:static md:h-full md:my-0 md:mx-0 md:rounded-none md:border-y-0 md:border-l-0 md:border-r md:border-[var(--border-subtle)] md:bg-[var(--bg-sidebar,var(--bg-surface))] md:shadow-none md:translate-x-0 overflow-hidden select-none',
           desktopCollapsed ? 'md:w-[68px]' : 'md:w-[258px]',
           mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0',
         )}

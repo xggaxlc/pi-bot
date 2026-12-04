@@ -428,7 +428,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           <button
             type="button"
             onClick={() => void onLoadEarlier()}
-            className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:underline transition-colors cursor-pointer py-0.5 px-2"
+            className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer py-0.5 px-2"
           >
             加载更早的消息
           </button>

@@ -23,7 +23,7 @@ export const BotHandoffBanner: React.FC<BotHandoffBannerProps> = ({
         <button
           type="button"
           onClick={onClick}
-          className="group inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-[var(--bg-surface-2)] hover:bg-[var(--bg-active)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] shadow-xs transition-all cursor-pointer"
+          className="group inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-[var(--bg-surface-2)] hover:bg-[var(--bg-active)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] shadow-xs transition-colors cursor-pointer"
         >
           <span className="font-normal text-[11.5px] text-[var(--text-muted)]">
             {displayName ? '已发消息给' : '协作任务'}

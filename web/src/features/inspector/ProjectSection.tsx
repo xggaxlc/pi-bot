@@ -176,8 +176,8 @@ function useCopyOnlyMode(forced: boolean): boolean {
 
 function envBadgeClass(badge: '本机' | '远程'): string {
   return badge === '本机'
-    ? 'inline-flex items-center px-1 py-0 rounded-full text-[9px] font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25'
-    : 'inline-flex items-center px-1 py-0 rounded-full text-[9px] font-medium bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/25';
+    ? 'inline-flex items-center text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300'
+    : 'inline-flex items-center text-[10.5px] font-medium text-sky-700 dark:text-sky-300';
 }
 
 function sectionSubtitle(state: ProjectLoadState): React.ReactNode {
@@ -311,8 +311,8 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
 
       {target ? (
         <div data-ui="project-ready" className="space-y-2">
-          {/* 1. 目录路径与来源槽（收进 --bg-surface 凹槽里统一左对齐，消除缩进孤行） */}
-          <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 space-y-1">
+          {/* 1. 目录路径与来源 */}
+          <div className="space-y-1">
             <div className="flex items-center gap-1.5 min-w-0">
               <FolderOpen className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
               <span
