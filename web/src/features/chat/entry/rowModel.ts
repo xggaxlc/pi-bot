@@ -521,6 +521,50 @@ export function shouldRenderChatEntry(
   return Boolean(displayText || hasSlashCommand || hasThinking || hasAttachments || hasError);
 }
 
+/**
+ * 用户气泡「复制全文」要复制的**原始输入**（#639）。
+ *
+ * 展示层把 `/skill:<name>` / `/acp:<id>` 从正文里剥出去画成徽章（`entry.slashCommand`），`entry.text` 只剩正文。
+ * 复制要给回**可直接重新提交**的那一行：指令 + 一个空格 + 正文；正文为空（或只有空白）时只给指令。
+ * 没有指令的普通消息原样返回正文（连首尾空白都不动，保持既有语义）。
+ */
+export function userCopyText(entry: Pick<ThreadEntry, 'text' | 'slashCommand'>): string {
+  const text = entry.text ?? '';
+  const raw = entry.slashCommand?.raw?.trim();
+  if (!raw) return text;
+  const body = text.trim();
+  return body ? `${raw} ${body}` : raw;
+}
+
+/**
+ * 历史话题查看器（`TopicHistoryDialog`）要不要画这一条 —— **与主窗口同一套判据**（#638）。
+ *
+ * 以前这个弹窗自己写了一份 `entry.text?.trim()` 的判空：`#634` 把斜杠指令从正文里剥进 `entry.slashCommand`
+ * 之后，一条独立的 `/skill:demo`（正文为空）在历史里就整个消失了，而主窗口看得见。
+ * 现在只要这一条会画成气泡（user / assistant / bot-file），判断就交给 {@link shouldRenderChatEntry}，
+ * 两份判据不许再漂。
+ *
+ * 这条弹窗自己还有两条差异，与主窗口的渲染形态有关，必须保留：
+ * - `divider`（压缩摘要线）在历史里没有对应行；
+ * - 关掉工具时历史不画任何工具行（主窗口至少还留派单横幅，历史没有横幅）。
+ * 其余结构化行（note / task-card / bot-message / scheduled-report / 卡片）都是一行摘要，按原样保留。
+ *
+ * 统一的副作用有一个，是**有意**留下的：只有空白的 user 正文（`'   '`）在主窗口本来就会画一个空白气泡
+ * （D220：用户自己发的空白照旧），以前历史用 `text.trim()` 把它藏了。既然判据合一，历史也照主窗口的画 ——
+ * 历史是只读回看，跟主对话一致比「看起来干净」重要，条目数也不会跟话题的 `entryCount` 对不上。
+ */
+export function isTopicHistoryVisible(
+  entry: ThreadEntry,
+  options: { showThinking?: boolean; showTools?: boolean } = {},
+): boolean {
+  if (entry.role === 'divider') return false;
+  if (entry.role === 'tool' && !options.showTools) return false;
+  if (entry.role === 'user' || entry.role === 'assistant' || entry.role === 'bot-file') {
+    return shouldRenderChatEntry(entry, { showThinking: options.showThinking });
+  }
+  return true;
+}
+
 /** 时间线的时钟：60 秒内「刚刚」，当天「今天 HH:mm」，更早「M月D日 HH:mm」。 */
 export function formatEntryTimestamp(ts: number, nowMs: number = Date.now()): string {
   if (!ts || ts <= 0) return '';
