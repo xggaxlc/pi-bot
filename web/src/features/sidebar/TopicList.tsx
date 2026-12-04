@@ -4,6 +4,7 @@ import { cn } from '../../lib/utils';
 import type { Topic } from '../../types';
 
 export interface TopicsPanelData {
+  /** 已加载的话题，服务端分页后是**新→旧**顺序（第一页最新）。 */
   topics: Topic[];
   /** 服务端扫到上限就停了：更早的话题根本没返回。 */
   truncated: boolean;
@@ -11,8 +12,15 @@ export interface TopicsPanelData {
   /** 是否已经拉取过当前会话的话题列表（懒加载前不误显 `0`）。 */
   loaded?: boolean;
   error: string;
+  /** 服务端扫到的**全部**话题数（不是已加载条数）；`0` = 还没拿到。 */
+  total?: number;
+  /** 还有更老的话题可翻（`nextCursor` 不为空）。 */
+  hasMore?: boolean;
+  /** 「加载更多」在途。 */
+  loadingMore?: boolean;
   onOpen?: () => void;
   onReload: () => void;
+  onLoadMore?: () => void;
   onOpenTopic: (topic: Topic) => void;
 }
 

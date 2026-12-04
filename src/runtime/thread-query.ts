@@ -65,6 +65,10 @@ export const TRANSCRIPT_PAGE_MAX = HISTORY_PAGE_MAX;
 export const TOPIC_PAGE = 500;
 export const TOPIC_MAX_RECORDS = 50000;
 
+/** `topicsPage()` bounds: the sidebar asks for a window, never the whole list. */
+export const TOPIC_LIST_DEFAULT = 50;
+export const TOPIC_LIST_MAX = 200;
+
 /** Sidebar preview: one line, at most 40 characters (D27). */
 const clipPreview = (text: string): string => text.replace(/\s+/g, ' ').trim().slice(0, 40);
 
@@ -133,6 +137,29 @@ export type TopicsResult =
   | { ok: false; reason: 'conversation' };
 
 /**
+ * One page of the topic list, **newest first**.
+ *
+ * Why the order lives on the server: a page is a window over a sorted sequence, so whoever sorts has to be the
+ * one who pages. Sorting a page in the browser only reorders *that* page — page 1 (the oldest batch, under the
+ * legacy ascending order) would show its own newest item first while page 2 still held older topics than
+ * everything on page 1. The cursor is taken on the same order, so the two can never disagree.
+ *
+ * `index` stays the topic's true 1-based chronological position, so "#7" still names the seventh topic of the
+ * conversation however the list is paged or displayed.
+ */
+export type TopicsPage = {
+  readonly topics: Topic[];
+  /** Continue toward **older** topics (`?cursor=`); `null` once the page holds the oldest one. */
+  readonly nextCursor: string | null;
+  /** Every topic the scan found, not just this page — the sidebar can say "50 / 137". */
+  readonly total: number;
+  /** The underlying scan stopped at its cap: topics older than the returned window may be missing. */
+  readonly truncated: boolean;
+};
+
+export type TopicsPageResult = { ok: true; page: TopicsPage } | { ok: false; reason: 'conversation' };
+
+/**
  * One page of the raw history. `entries` is always chronological (oldest first), whatever direction the
  * underlying scan ran, because the reader prepends older pages above what it already shows.
  */
@@ -179,6 +206,17 @@ export class ThreadQuery {
   /** {@link topicMark} 的缓存：一个会话的 `pi.reset` 水位，见 `TopicMark`。 */
   private readonly topicMarks = new Map<string, TopicMark>();
   private static readonly TOPIC_MARK_MAX = 512;
+
+  /**
+   * {@link topicsSnapshot} 的缓存：`<conversationId>\u0000<newestEntryId>\u0000<maxRecords>` → 整个话题表。
+   *
+   * `entries` 只追加，所以**任何**能改变话题表的写入（新消息、`pi.reset`、压缩摘要）都会把「最新 entry id」
+   * 推走，旧键再也命中不了——这就是不需要写钩子、不需要在 `pi.reset` / 切会话时手动失效的原因。
+   * 实测依据（生产库 14.9 万条 entry）：最大会话 16,686 条、350 ms（热）/ 1.8 s（冷），而翻页是用户
+   * 连点几次的动作，每页重扫一遍就是好几次全扫。
+   */
+  private readonly topicLists = new Map<string, { topics: Topic[]; truncated: boolean }>();
+  private static readonly TOPIC_LIST_CACHE_MAX = 64;
 
   /**
    * 读一页 entries；**会话已经不在库里**时给 `undefined`（R-17 段 2 / D204），别的错误照旧抛。
@@ -769,11 +807,103 @@ export class ThreadQuery {
    * - the segment before the first reset is returned too (`index` 1);
    * - the scan reads **newest first** and stops at `TOPIC_MAX_RECORDS`: what falls off is the oldest
    *   history, never the tail the user is looking at, so `isCurrent` stays correct when `truncated`.
+   *
+   * Returns **oldest first** (`index` 1..N, `isCurrent` last) — the shape every existing caller and test
+   * pins. {@link topicsPage} is the newest-first, paged read the sidebar uses; both come from
+   * {@link topicsSnapshot}, so they can never disagree about what a topic is.
    */
   async topics(conversationId: string, maxRecords = TOPIC_MAX_RECORDS): Promise<TopicsResult> {
-    const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
-    if (!conversation) return { ok: false, reason: 'conversation' };
+    const snapshot = await this.topicsSnapshot(conversationId, maxRecords);
+    if (snapshot === undefined) return { ok: false, reason: 'conversation' };
+    return { ok: true, topics: snapshot.topics, truncated: snapshot.truncated };
+  }
 
+  /**
+   * One page of the topic list, **newest first** ({@link TopicsPage}).
+   *
+   * The order is decided here, not in the browser, because a page is a window over a sorted sequence: paging
+   * an ascending list and reversing each page in the client gives "the newest of the oldest batch" first and
+   * an older batch below it. `cursor` therefore names a position on this same order (`index < before`), which
+   * also survives new topics appearing: a new topic only ever takes a *higher* `index`, so the topics a page
+   * already handed out keep their numbers and a cursor cannot skip or repeat one.
+   */
+  async topicsPage(
+    conversationId: string,
+    options: { limit?: number; cursor?: string; maxRecords?: number } = {},
+  ): Promise<TopicsPageResult> {
+    const snapshot = await this.topicsSnapshot(conversationId, options.maxRecords ?? TOPIC_MAX_RECORDS);
+    if (snapshot === undefined) return { ok: false, reason: 'conversation' };
+
+    const all = snapshot.topics;
+    // Newest first: `index` is the topic's chronological position, so descending `index` is newest → oldest.
+    const newestFirst = [...all].reverse();
+    const before = decodeTopicsCursor(options.cursor);
+    const start = before === undefined ? newestFirst : newestFirst.filter((topic) => topic.index < before);
+    const limit = Math.min(Math.max(options.limit ?? TOPIC_LIST_DEFAULT, 1), TOPIC_LIST_MAX);
+    const page = start.slice(0, limit);
+    const tail = start.length > page.length ? page[page.length - 1] : undefined;
+
+    return {
+      ok: true,
+      page: {
+        topics: page,
+        // A cursor only when something is actually left; the oldest page ends the list.
+        nextCursor: tail === undefined ? null : encodeTopicsCursor(tail.index),
+        total: all.length,
+        truncated: snapshot.truncated,
+      },
+    };
+  }
+
+  /**
+   * The whole topic list of one conversation (oldest first), memoised against **the newest entry id**.
+   *
+   * Why a cache rather than "rescan on every page request": a page request is user-triggered, but the sidebar
+   * loads page 1 and then page 2 from the same state, and paging is worthless if every page costs a full scan
+   * of a 16k-entry conversation (measured 350 ms warm, 1.8 s cold on the biggest one).
+   *
+   * Why that key is safe without any write hook: `entries` is append-only, so **every** change that can alter
+   * the topic list — a new message, a `pi.reset`, a compaction summary — appends an entry and therefore moves
+   * the newest id. A stale entry is simply never hit again, so there is nothing to invalidate on write, on
+   * reset, or on conversation switch (the conversation id is part of nothing: the key is the pair). Only the
+   * oldest topic's `entryCount` can grow without a new entry id changing… and it cannot: more entries is more
+   * ids. Deletions (`delete-cascade`) remove a conversation outright, which changes / drops its newest id.
+   */
+  private async topicsSnapshot(
+    conversationId: string,
+    maxRecords: number,
+  ): Promise<{ topics: Topic[]; truncated: boolean } | undefined> {
+    const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) return undefined;
+
+    // One entry off the head: an index seek, not a scan, and the freshness key for everything below.
+    const newest = await this.entriesPage(conversation, { order: 'descending' }, 1, undefined);
+    if (!newest) return undefined;
+    const key = `${conversationId}\u0000${String(newest.items[0]?.id ?? '')}\u0000${maxRecords}`;
+    const cached = this.topicLists.get(key);
+    if (cached) {
+      // Refresh LRU position: the conversation the user is looking at stays resident.
+      this.topicLists.delete(key);
+      this.topicLists.set(key, cached);
+      return cached;
+    }
+
+    const built = await this.scanTopics(conversation, conversationId, maxRecords);
+    if (built === undefined) return undefined;
+    this.topicLists.set(key, built);
+    if (this.topicLists.size > ThreadQuery.TOPIC_LIST_CACHE_MAX) {
+      const oldest = this.topicLists.keys().next().value;
+      if (oldest !== undefined) this.topicLists.delete(oldest);
+    }
+    return built;
+  }
+
+  /** The scan itself: walk the raw history newest-first and cut it at `pi.reset` (see {@link topics}). */
+  private async scanTopics(
+    conversation: Conversation,
+    conversationId: string,
+    maxRecords: number,
+  ): Promise<{ topics: Topic[]; truncated: boolean } | undefined> {
     type Draft = {
       /** First entry of the segment: its reset, or the oldest entry of the open-ended first topic. */
       firstId: string;
@@ -796,7 +926,7 @@ export class ThreadQuery {
       const remaining = maxRecords - scanned;
       if (remaining <= 0) break;
       const chunk = await this.entriesPage(conversation, { order: 'descending' }, Math.min(TOPIC_PAGE, remaining), cursor);
-      if (!chunk) return { ok: false, reason: 'conversation' };
+      if (!chunk) return undefined;
       for (const record of chunk.items) {
         scanned += 1;
         const id = String(record.id);
@@ -856,7 +986,6 @@ export class ThreadQuery {
 
     merged.reverse();
     return {
-      ok: true,
       truncated,
       topics: merged.map((draft, offset) => ({
         id: draft.firstId,
@@ -867,5 +996,22 @@ export class ThreadQuery {
         isCurrent: offset === merged.length - 1,
       })),
     };
+  }
+}
+
+/** `?cursor=` for the topic list: `{"v":1,"before":<index>}` base64url, opaque to the client. */
+function encodeTopicsCursor(before: number): string {
+  return Buffer.from(JSON.stringify({ v: 1, before }), 'utf8').toString('base64url');
+}
+
+/** A cursor we cannot read is treated as "no cursor" (first page) rather than an error: it is a view hint. */
+function decodeTopicsCursor(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  try {
+    const value = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as { v?: unknown; before?: unknown };
+    if (value?.v !== 1 || typeof value.before !== 'number' || !Number.isSafeInteger(value.before)) return undefined;
+    return value.before;
+  } catch {
+    return undefined;
   }
 }

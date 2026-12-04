@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { AlertCircle, History, RefreshCw } from 'lucide-react';
+import { AlertCircle, ChevronDown, History, RefreshCw } from 'lucide-react';
 import type { Topic } from '../../types';
 import type { TopicsPanelData } from '../sidebar/TopicList';
 import { InspectorSection, readInspectorSectionOpen } from './InspectorSection';
@@ -29,11 +29,24 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
 
   if (!topicsPanel) return null;
 
-  const { topics, loading, loaded = true, error, onReload } = topicsPanel;
+  const {
+    topics,
+    truncated,
+    loading,
+    loaded = true,
+    error,
+    onReload,
+    total = 0,
+    hasMore = false,
+    loadingMore = false,
+    onLoadMore,
+  } = topicsPanel;
   const currentTopic = topics.find((t) => t.isCurrent);
   const collapsedSummaryText = currentTopic
     ? `当前 #${currentTopic.index}${currentTopic.preview ? ` · ${currentTopic.preview}` : ''}`
     : '按「新话题」分段归档';
+  // 角标显示服务端扫到的**真实总数**，不是已加载条数：分页之后 `topics.length` 只是翻到哪儿了。
+  const totalCount = total > 0 ? total : topics.length;
 
   return (
     <InspectorSection
@@ -45,7 +58,7 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
       badge={
         loaded || topics.length > 0 ? (
           <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] font-mono whitespace-nowrap shrink-0">
-            {topics.length}
+            {totalCount}
           </span>
         ) : undefined
       }
@@ -127,6 +140,26 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
                 </button>
               );
             })}
+
+            {hasMore ? (
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={() => onLoadMore?.()}
+                className="mt-0.5 inline-flex w-full items-center justify-center gap-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] px-2 py-1.5 text-[10.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-60 cursor-pointer"
+              >
+                <ChevronDown className={`h-3 w-3 ${loadingMore ? 'animate-pulse' : ''}`} />
+                {loadingMore ? '加载中…' : `加载更多（已显示 ${topics.length} / ${totalCount}）`}
+              </button>
+            ) : topics.length > 1 ? (
+              <p className="px-1 pt-1 text-center text-[9.5px] text-[var(--text-muted)]">
+                共 {totalCount} 个话题
+              </p>
+            ) : null}
+
+            {truncated && (
+              <p className="px-1 pt-1 text-center text-[9.5px] text-[var(--text-muted)]">更早的话题未列出</p>
+            )}
           </div>
         )}
       </div>

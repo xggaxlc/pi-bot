@@ -110,8 +110,8 @@ export type {
   ThreadEntry,
   ThreadListener,
 } from './live-view.js';
-export { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TOPIC_PAGE, TOPIC_MAX_RECORDS, TRANSCRIPT_LIMIT, TRANSCRIPT_WINDOW_DEFAULT, TRANSCRIPT_PAGE_MAX } from './thread-query.js';
-export type { HistoryPage, Topic, TopicsResult, TranscriptPage } from './thread-query.js';
+export { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TOPIC_PAGE, TOPIC_MAX_RECORDS, TOPIC_LIST_DEFAULT, TOPIC_LIST_MAX, TRANSCRIPT_LIMIT, TRANSCRIPT_WINDOW_DEFAULT, TRANSCRIPT_PAGE_MAX } from './thread-query.js';
+export type { HistoryPage, Topic, TopicsPage, TopicsPageResult, TopicsResult, TranscriptPage } from './thread-query.js';
 export { PROGRESS_WINDOW_MS } from './collab-service.js';
 export type { ReportToUserCode, ReportToUserInput, ReportToUserResult } from './collab-service.js';
 export type { WorkspaceShareCode, WorkspaceShareInput, WorkspaceShareResult } from './workspace-share.js';
@@ -535,6 +535,7 @@ export class Platform {
   async cursorBefore(conversationId: string, entryId: string): Promise<Cursor | null> { return await this.conversations.cursorBefore(conversationId, entryId); }
   async historyPage(conversationId: string, options: { limit: number; cursor?: Cursor; around?: string }) { return await this.conversations.historyPage(conversationId, options); }
   async topics(conversationId: string, maxRecords = TOPIC_MAX_RECORDS) { return await this.conversations.topics(conversationId, maxRecords); }
+  async topicsPage(conversationId: string, options: { limit?: number; cursor?: string; maxRecords?: number } = {}) { return await this.conversations.topicsPage(conversationId, options); }
   async liveState(conversationId: string): Promise<LiveStateView> { return await this.conversations.liveState(conversationId); }
   unsubscribe(conversationId: string): void { this.conversations.unsubscribe(conversationId); }
   subscribe(conversationId: string, listener?: ThreadListener): () => void { return this.conversations.subscribe(conversationId, listener); }

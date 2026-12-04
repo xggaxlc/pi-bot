@@ -3,8 +3,9 @@ import { api } from '../lib/api';
 import { getAuthState, isUnauthorizedError, markAuthAuthenticated, markAuthRequired } from '../lib/auth';
 import { seedDmConversationIds } from '../lib/dmThreadCache';
 import { actions, pruneUnreadBots, store } from '../store/state';
-import type { ApprovalRequest, BoardTask, BootstrapData, TopicsPayload } from '../types';
+import type { ApprovalRequest, BoardTask, BootstrapData, TopicsPage } from '../types';
 import {
+  appendTopics,
   setAcpAgents,
   setAvailableModels,
   setBotStatuses,
@@ -18,12 +19,20 @@ import {
   setTopics,
   setTopicsError,
   setTopicsLoading,
+  setTopicsLoadingMore,
+  setTopicsPage,
   setTopicsTruncated,
   writeApprovals,
   writeSchedules,
   writeTasks,
   writeTasksError,
 } from './appStore';
+
+/**
+ * 「历史话题」每页多少条。与服务端 `TOPIC_LIST_DEFAULT` 对齐：客户端显式传，服务端仍会在 `TOPIC_LIST_MAX`
+ * 处封顶，所以两边不同步也只会被截到上限，不会失败。
+ */
+export const TOPIC_PAGE_SIZE = 50;
 
 export async function refreshTasksAndApprovals(): Promise<void> {
   const [tasksResult, approvalsResult] = await Promise.allSettled([
@@ -116,7 +125,12 @@ export function useAppBootstrap(conversationId: string | null) {
     });
   }, [loadBootstrap, loadTasksAndApprovals]);
 
-  /** 话题列表只在展开「历史话题」或手动刷新时按需拉取，不在每次切 Bot 时全表扫描（最高 5 万条记录）。 */
+  /**
+   * 话题列表只在展开「历史话题」或手动刷新时按需拉取，而且**只拉第一页**（服务端 `paged=1`，默认 50 条）。
+   *
+   * 以前这里拉全量：一个 1.6 万条的会话要扫完才能切出十几个话题。现在服务端按新→旧分好页，首屏只取
+   * `TOPIC_PAGE_SIZE` 条，剩下的由「加载更多」按游标接着取（`loadMoreTopics`）。
+   */
   const loadTopics = useCallback(async () => {
     const cid = conversationId;
     const seq = ++topicsReqSeqRef.current;
@@ -126,6 +140,7 @@ export function useAppBootstrap(conversationId: string | null) {
       setTopicsLoaded(false);
       setTopics([]);
       setTopicsTruncated(false);
+      setTopicsPage({ cursor: null, total: 0 });
       setTopicsError('');
       setTopicsLoading(false);
       return;
@@ -134,21 +149,57 @@ export function useAppBootstrap(conversationId: string | null) {
     setTopicsLoading(true);
     setTopicsError('');
     try {
-      const data = await api<TopicsPayload>(`/api/threads/${encodeURIComponent(cid)}/topics`);
+      const data = await api<TopicsPage>(
+        `/api/threads/${encodeURIComponent(cid)}/topics?paged=1&limit=${TOPIC_PAGE_SIZE}`,
+      );
       if (seq !== topicsReqSeqRef.current || store.get().threads.conversationId !== cid) return;
       setTopics(data.topics ?? []);
       setTopicsTruncated(Boolean(data.truncated));
+      setTopicsPage({ cursor: data.nextCursor ?? null, total: data.total ?? data.topics?.length ?? 0 });
       topicsLoadedCidRef.current = cid;
       setTopicsLoaded(true);
     } catch (err) {
       if (seq !== topicsReqSeqRef.current || store.get().threads.conversationId !== cid) return;
       setTopics([]);
+      setTopicsPage({ cursor: null, total: 0 });
       setTopicsError(err instanceof Error ? err.message : '话题列表加载失败');
     } finally {
       if (seq === topicsReqSeqRef.current) {
         if (topicsLoadingCidRef.current === cid) topicsLoadingCidRef.current = null;
         setTopicsLoading(false);
       }
+    }
+  }, [conversationId]);
+
+  /**
+   * 「加载更多」：按当前游标取下一页并**追加**。
+   *
+   * 三个防重入/防串台的条件：没有游标（已到最老一页）直接返回；同一会话正在加载更多时忽略重复点击；
+   * 响应回来时如果会话已经切走（或首屏被重新拉过，`topicsReqSeqRef` 变了）就整页丢弃 —— 否则会把上一个
+   * 会话的话题追加到当前列表里。
+   */
+  const loadMoreTopics = useCallback(async () => {
+    const cid = conversationId;
+    if (!cid) return;
+    const current = store.get().threads;
+    const cursor = current.topicsCursor;
+    if (!cursor || current.topicsLoadingMore) return;
+    const seq = topicsReqSeqRef.current;
+    setTopicsLoadingMore(true);
+    setTopicsError('');
+    try {
+      const data = await api<TopicsPage>(
+        `/api/threads/${encodeURIComponent(cid)}/topics?paged=1&limit=${TOPIC_PAGE_SIZE}&cursor=${encodeURIComponent(cursor)}`,
+      );
+      if (seq !== topicsReqSeqRef.current || store.get().threads.conversationId !== cid) return;
+      appendTopics(data.topics ?? []);
+      setTopicsPage({ cursor: data.nextCursor ?? null, total: data.total ?? store.get().threads.topicsTotal });
+      setTopicsTruncated(Boolean(data.truncated));
+    } catch (err) {
+      if (seq !== topicsReqSeqRef.current || store.get().threads.conversationId !== cid) return;
+      setTopicsError(err instanceof Error ? err.message : '话题列表加载失败');
+    } finally {
+      if (seq === topicsReqSeqRef.current) setTopicsLoadingMore(false);
     }
   }, [conversationId]);
 
@@ -173,6 +224,8 @@ export function useAppBootstrap(conversationId: string | null) {
     setTopicsLoaded(false);
     setTopics([]);
     setTopicsTruncated(false);
+    setTopicsPage({ cursor: null, total: 0 });
+    setTopicsLoadingMore(false);
     setTopicsError('');
     setTopicsLoading(false);
   }, [conversationId]);
@@ -182,6 +235,7 @@ export function useAppBootstrap(conversationId: string | null) {
     loadBootstrapRef,
     loadTasksAndApprovals,
     loadTopics,
+    loadMoreTopics,
     ensureTopicsLoaded,
     refreshTopicsIfLoaded,
     topicsLoaded,

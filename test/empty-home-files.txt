@@ -193,6 +193,7 @@ test/tool-call-ux.test.ts
 test/tool-description-norm.test.ts
 test/tool-entry.test.ts
 test/tool-search-deferred.test.ts
+test/topics-paging.test.ts
 test/topics.test.ts
 test/transcript-anchor.test.ts
 test/transcript-compaction.test.ts

@@ -102,6 +102,9 @@ export default function App() {
   const topicsTruncated = useSlice((state) => state.threads.topicsTruncated);
   const topicsLoading = useSlice((state) => state.threads.topicsLoading);
   const topicsError = useSlice((state) => state.threads.topicsError);
+  const topicsCursor = useSlice((state) => state.threads.topicsCursor);
+  const topicsTotal = useSlice((state) => state.threads.topicsTotal);
+  const topicsLoadingMore = useSlice((state) => state.threads.topicsLoadingMore);
   const entries = useSlice((state) => state.threads.entries);
   const transcriptTruncated = useSlice((state) => state.threads.truncated);
   const entriesCursor = useSlice((state) => state.threads.entriesCursor);
@@ -167,6 +170,7 @@ export default function App() {
     loadBootstrapRef,
     loadTasksAndApprovals,
     loadTopics,
+    loadMoreTopics,
     ensureTopicsLoaded,
     refreshTopicsIfLoaded,
     topicsLoaded,
@@ -426,6 +430,9 @@ export default function App() {
   const handleReloadTopics = useCallback(() => {
     void loadTopics();
   }, [loadTopics]);
+  const handleLoadMoreTopics = useCallback(() => {
+    void loadMoreTopics();
+  }, [loadMoreTopics]);
 
   /**
    * 命令面板「在 VS Code 中打开当前工作区」：与工作台「工作区」区共用同一个接口（`GET /api/editor/target`），
@@ -484,11 +491,29 @@ export default function App() {
       loading: topicsLoading,
       loaded: topicsLoaded,
       error: topicsError,
+      // 角标用服务端扫到的真实总数；`hasMore` 只看游标，不再拿本地条数猜还有没有下一页。
+      total: topicsTotal,
+      hasMore: topicsCursor !== null,
+      loadingMore: topicsLoadingMore,
       onOpen: handleOpenTopics,
       onReload: handleReloadTopics,
+      onLoadMore: handleLoadMoreTopics,
       onOpenTopic: handleNoopOpenTopic,
     }),
-    [topics, topicsTruncated, topicsLoading, topicsLoaded, topicsError, handleOpenTopics, handleReloadTopics, handleNoopOpenTopic],
+    [
+      topics,
+      topicsTruncated,
+      topicsLoading,
+      topicsLoaded,
+      topicsError,
+      topicsTotal,
+      topicsCursor,
+      topicsLoadingMore,
+      handleOpenTopics,
+      handleReloadTopics,
+      handleLoadMoreTopics,
+      handleNoopOpenTopic,
+    ],
   );
 
   const threadActions = useThreadActions({ activeBotId, conversationId, loadTopics: refreshTopicsIfLoaded });
