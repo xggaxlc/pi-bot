@@ -5462,3 +5462,18 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：`test/upgrade-deps.test.ts` 12 条（挪走 / 撞车不破坏已有树 / 改名瞬时 EPERM 重试 / 挪回 / 旧树改名失败时新树改回原位 / 记录的目录不存在 / 清理重试 / kept / stamp / onlyStamps）、`test/upgrade-poll-timeout.test.ts` 6 条（三个窗口与进度指纹）、`test/upgrade-guard.test.ts` f-①~f-⑧ 8 条（win32 `npm ci` 失败、typecheck 失败、成功清理、非 Windows 不挪、并发 pid + 拒绝不覆盖在跑报告 + 超龄残留放行、build 失败重建前端、旧树没挪回时回滚重装）；Windows 真机 46 条单测全绿；Linux 侧 `typecheck`、`check:web`、`lint` 与三个测试文件 54 条全绿。
 - **残余风险（不阻塞）**：POSIX 就地 `npm ci` 中途失败仍会留半棵树且不重装（原有行为，本决策未改）；park 之后、`npm ci` 结束前被强杀仍需手工改名恢复（§8）；并发检查是 TOCTOU（两个请求同时到达仍可能都通过）；`restart: false` 的回滚只保证「没重启」，不证明旧进程在依赖目录被挪开的窗口里没有懒加载失败。
 - **回滚**：revert 对应提交；无数据库 schema 变更。残留的 `.tmp-pibot-parked-*` 可直接删除（`node_modules` 已在原位时它们只是旧副本）。
+
+### D276. Windows 服务进程找不到 `git` 时：先按注册表 PATH / 默认目录兜底解析，再把 `spawnSync git ENOENT` 翻成人话
+
+- **日期**：2026-12-04
+- **状态**：已落地
+- **背景**：Windows 上「设置 → 关于 → 检查更新」直接显示 `检查更新失败: spawnSync git ENOENT`。这是 Node 的 spawn 失败原文，用户看不出是「没装 Git」「Git 装了但服务进程 PATH 里没有」还是「网络问题」。根因是**服务进程的 PATH 是启动那一刻的快照**：Git 装好之后、或 PATH 被改过之后没有重启服务，登录时被拉起的 pi-bot 就一直看不见 `git.exe`；`execGit()` 写死 `spawnSync('git', …)`，于是每次检查更新都拿 ENOENT，且错误原样泄漏到 UI。
+- **决定**：
+  1. **解析集中在一处**：新增 `src/cli/git-executable.ts` 的 `resolveGitExecutable()`，顺序为 `PI_BOT_GIT`（显式指定，排障与特殊安装用）→ 当前进程 PATH + PATHEXT（复用 `spawn-command.ts` 的 `findExecutableOnPath`，与 cmd.exe 规则一致）→ 注册表 PATH（HKLM 机器级、HKCU 用户级，`reg query` 读，展开 `%VAR%`）→ Git for Windows / Scoop / Chocolatey 默认目录。找不到就返回 `git`，让 spawn 照旧报 ENOENT。
+  2. **只在 win32 生效**：POSIX 一律返回 `git`，不引入任何新行为、不读注册表；win32 命中一次即缓存（git 位置在进程生命周期内不会变），未命中不缓存（装完 Git 下一次检查就能用上）。
+  3. **文案归分类器**：`describeFetchFailure()` 新增 `git-missing` 分支，把 `spawnSync git ENOENT` / `git: command not found` 翻成「这台机器上的 pi-bot 进程找不到 git 命令……安装 Git for Windows 或把 git.exe 所在目录加进 PATH 后重启 pi-bot，也可以设置 `PI_BOT_GIT`」。原始 Node 错误不再出现在用户面前。
+  4. **版本号显示同源**：`server.ts` 的 `resolveServerCommit()` 改用同一个解析结果，PATH 快照过期时「关于」页也能显示真实 commit，而不是 `unknown`。
+  5. **控制台代码页**：`reg.exe` 的输出是控制台代码页（中文 Windows 是 936/GBK），不能 `encoding: 'utf8'` 硬读——`C:\Users\<中文名>\…` 会被解成 U+FFFD，拼出来的路径不存在，注册表兜底静默失效。改为拿 Buffer、先按 UTF-8 解，出现替换字符再按 GBK 重解（`TextDecoder('gbk')`；Node 官方构建带 full-icu，缺 ICU 时退回 UTF-8 且不抛错）。英文系统的 437 / 1252 下纯 ASCII 输出本来就能被 UTF-8 正确解出，不会被误判。
+- **不做**：不在服务启动时把注册表 PATH 整体合并进 `process.env`（影响面远大于本次问题，且会让「用户故意从 PATH 移除某工具」失效）；不做全局 PATH 刷新或自动重启；不猜非标准安装目录（`PI_BOT_GIT` 负责这种场景）；POSIX 不加任何探测。
+- **验证**：`test/git-executable.test.ts` 13 条（POSIX 原样、`PI_BOT_GIT` 优先、PATH 命中、注册表 PATH 兜底、默认目录兜底、都没有时返回 `git`、注册表值折行拼接与 `%VAR%` 展开、`reg` 读失败静默空、文案翻译与 `git-missing` 归类、`decodeConsoleOutput` 纯 ASCII 直通 / GBK 重解 / 缺 GBK 时退回 UTF-8、`readWindowsPathFromRegistry` 的 GBK 字节端到端）；`test/update-git-locale.test.ts`、`test/spawn-command.test.ts`、`test/cli-update.test.ts` 回归全绿（28 条）；`tsc --noEmit` 通过。
+- **回滚**：revert 对应提交即可，无 schema / 配置 / 依赖变化；回滚后 Windows 上找不到 git 时又会显示 `spawnSync git ENOENT` 原文。
