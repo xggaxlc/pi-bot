@@ -56,7 +56,7 @@ import { AppThread, AppTodos } from './docs.js';
 import type { ThreadDoc, TodosDoc } from './docs.js';
 import { isUnknownConversation } from './delete-cascade.js';
 import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
-import { countsAsUnread, lastEntryUsage, promptTokensOf } from './live-view.js';
+import { countsAsUnread, lastEntryUsage, parkedOnSleepingTool, promptTokensOf } from './live-view.js';
 import type { createLiveView } from './live-view.js';
 import type { IndexEntryOutcome, LiveStateView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';
 import type { DmActivity } from './events.js';
@@ -218,11 +218,7 @@ export class ConversationService {
                   const botId = this.deps.live.peekBotId(cid);
                   const prev = this.observedRunning.get(cid);
                   if (run) {
-                    const waitingOnTool =
-                      !run.afterRun &&
-                      !liveVal?.generation &&
-                      Boolean(liveVal?.tools?.length) &&
-                      liveVal!.tools!.every((tool) => tool.status === 'sleeping');
+                    const waitingOnTool = parkedOnSleepingTool(liveVal);
                     const next = run.afterRun || waitingOnTool ? 'waiting' : 'running';
                     if (botId && prev !== next) {
                       this.observedRunning.set(cid, next);
@@ -1368,7 +1364,11 @@ export class ConversationService {
     };
 
     const reportRunning = (running: boolean, view?: ConversationView, waitingForUser = false) => {
-      const next = running ? (waitingForUser ? 'waiting' : 'running') : 'idle';
+      // #623: 工具挂起等审批也是「等你」，和 commit observer 用同一个判据 —— 否则重开会话时这一帧会把侧栏
+      // 从 waiting 顶回 running，而 sleeping 的槽不会再提交，状态就一直卡在 busy。
+      const liveDoc = view?.docs['pi.live'] as unknown as LiveState | undefined;
+      const waiting = waitingForUser || parkedOnSleepingTool(liveDoc);
+      const next = running ? (waiting ? 'waiting' : 'running') : 'idle';
       if (lastRunning === next) return;
       const threadDoc = view?.docs['app.thread'] as ThreadDoc | undefined;
       const docBotId = typeof threadDoc?.botId === 'string' && threadDoc.botId ? threadDoc.botId : undefined;
@@ -1380,7 +1380,7 @@ export class ConversationService {
       if (next !== 'idle') this.observedRunning.set(conversationId, next);
       else this.observedRunning.delete(conversationId);
       if (prevObserved === next && this.commitObserverDetach) return;
-      this.deps.onLiveRunningChange?.(conversationId, ownerBotId, running, waitingForUser);
+      this.deps.onLiveRunningChange?.(conversationId, ownerBotId, running, waiting);
     };
 
     let currentTodos: TodosDoc | undefined;

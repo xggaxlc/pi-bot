@@ -600,12 +600,59 @@ test('mixed tool round (allowed + ask) parks only the ask tool with zero extra s
     'mixed round pending approval',
   );
   await waitUntilToolSleeping(platform, convId, 'mixed-round ask tool sleeping');
+  // #623: 这一轮 list_dir 已经 done、bash 仍 sleeping —— 侧栏必须读成「等你」，不是在跑。
+  await waitFor(async () => {
+    const live = await platform.liveState(convId);
+    return live.tools.some((tool) => tool.status === 'done') && live.tools.some((tool) => tool.status === 'sleeping');
+  }, 'mixed round holds a settled slot beside the sleeping one');
+  assert.equal(
+    platform.botStatuses()[bot.id],
+    'waiting',
+    'a settled tool beside a sleeping one must still read as waiting, not busy (#623)',
+  );
   assert.equal(fs.existsSync(marker), false);
   assert.equal(llmRequests - reqBefore, 1, 'mixed round must not spend an extra model request while tool sleeps');
 
   await platform.abortThread(convId);
   assert.equal(platform.db.getApproval(pending.id)?.status, 'denied');
   assert.equal(platform.db.getApproval(pending.id)?.decidedBy, 'released');
+});
+
+test('reopening a conversation whose tool sleeps on approval keeps the sidebar status waiting (#623)', async () => {
+  const platform = activePlatform!;
+  const bot = createAskShellBot(platform, 'SubscribeWaitingBot');
+  const dm = await platform.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+
+  const marker = path.join(data, 'marker-subscribe-waiting.txt');
+  await platform.sendUserMessage({ botId: bot.id, text: `RUN_BASH:printf subscribe > ${JSON.stringify(marker)}` });
+  const pending = await waitFor(
+    () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
+    'pending approval before subscribing',
+  );
+  await waitUntilToolSleeping(platform, convId, 'tool sleeping before the session is reopened');
+  assert.equal(platform.botStatuses()[bot.id], 'waiting', 'the commit observer already reads the parked tool as waiting');
+
+  // 生产路径：打开会话时前端建立订阅（src/server.ts），订阅里的首帧 live 会重新上报运行状态。
+  const lives: Array<{ running: boolean }> = [];
+  const unsubscribe = platform.subscribe(convId, {
+    onEntries: () => {},
+    onLive: (live) => lives.push({ running: live.running }),
+  });
+  await waitFor(() => lives.length > 0, 'first live frame delivered to the fresh subscription');
+  assert.equal(
+    platform.botStatuses()[bot.id],
+    'waiting',
+    'opening the session must not flip a tool parked on approval back to busy (#623)',
+  );
+  // 订阅的首帧之后还要稳住：旧实现里状态会一直卡在 busy，没有任何 pi.live 提交把它掰回来。
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(platform.botStatuses()[bot.id], 'waiting', 'status must stay waiting once the subscription settled');
+  assert.equal(lives.length > 0, true);
+  unsubscribe();
+
+  await platform.abortThread(convId);
+  assert.equal(platform.db.getApproval(pending.id)?.status, 'denied');
 });
 
 function queueHas(live: { queue?: Array<{ text?: string }> }, snippet: string): boolean {
