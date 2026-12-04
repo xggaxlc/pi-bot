@@ -487,7 +487,19 @@ app.get('/api/events', async (c) => {
         if (botId && 'botId' in event.data && event.data.botId !== botId) return;
         const projected = projectClientWorkEvent(event.type, event.data);
         if (initializing) {
-          if (event.type === 'ext_card' || event.type === 'ext_state' || event.type === 'followup') {
+          // Only buffer events whose **only** delivery path is this connection. `ext_card` / `ext_state` /
+          // `followup` / `memory` are like that: the client updates that piece of state from the frame alone
+          // (`memory` → the workbench "记忆与能力" card's usage, #646), so a frame lost in the init window leaves
+          // the UI stuck on a stale value until the next unrelated refresh.
+          // Everything else (`task` / `subagent` / `approval` / …) has its own catch-up path (loadTasksAndApprovals
+          // on connect / mount, transcript catch-up on `connected`); buffering those too would only reorder them
+          // against those refetches without fixing anything.
+          if (
+            event.type === 'ext_card' ||
+            event.type === 'ext_state' ||
+            event.type === 'followup' ||
+            event.type === 'memory'
+          ) {
             pendingEvents.push({ type: event.type, data: projected });
           }
           return;
