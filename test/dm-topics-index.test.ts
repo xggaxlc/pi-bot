@@ -1,5 +1,5 @@
 /**
- * 持久化增量话题索引（`dm_topics` + `dm_topic_state`，D273）单测与端到端路由测试：
+ * 持久化增量话题索引（`dm_topics` + `dm_topic_state`，D274）单测与端到端路由测试：
  * 1. 冷建表、写入新消息仅增量续扫（水位单调推进，不回扫旧 entry）；
  * 2. 连续空 reset、尾部空 reset、正文前首 reset 与 `ThreadQuery.scanTopics` 完全同口径；
  * 3. 每个话题携带 `nextTopicId`（紧邻更新一段首 entry id，当前话题为 `null`）；

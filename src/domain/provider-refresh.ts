@@ -13,9 +13,11 @@ export async function refreshProviderCatalog(id: string, customPath?: string): P
   if (!before) throw new Error('厂商不存在');
   const target = resolveProviderModelsRequest({ providerId: id, saved: before });
   if (!target) throw new Error('未配置可用的模型目录端点');
-  // Reuse the DNS-pinned SSRF guard. Never forward credentials across redirects.
-  const result = await guardedFetch(target.url, { headers: target.headers, maxHops: 0 });
-  // Do not expose remote bodies, URLs or transport errors (may contain credentials).
+  // 端点是管理员自己保存的（不是模型给的地址），逐次放开私网判定即可：不设环境变量也能刷新内网网关。
+  // `allowPrivate` 只影响这一次调用，`web_fetch` / 订阅目录仍受原守卫约束（D273）。
+  // 其余防护照旧：DNS pinning、禁止重定向（凭据不出第一条请求）、30 秒超时、4 MB 上限。
+  const result = await guardedFetch(target.url, { headers: target.headers, maxHops: 0, allowPrivate: true });
+  // 不向用户回显远端正文、URL 或传输层错误（可能含凭据）。
   if (!result.ok) throw new Error('远端模型目录请求失败，请检查端点、凭据及出站访问限制');
   let raw: unknown;
   try { raw = JSON.parse(result.body); } catch { throw new Error('远端模型目录不是有效 JSON'); }

@@ -34,7 +34,7 @@ const log = createLogger('db');
  * - 9: add `receipts.withdrawn_at` — the durable Stop-withdrawal intent (#512-1) that keeps a receipt from being
  *   given up when the process dies between the withdrawal and `recoverWithdrawn`.
  * - 10: record DM card-hold release watermarks independently of card/authorization state (D259).
- * - 11: add `dm_topics` and `dm_topic_state` derived incremental topic index tables (D273).
+ * - 11: add `dm_topics` and `dm_topic_state` derived incremental topic index tables (D274).
  */
 export const BOT_DB_SCHEMA_VERSION = 11;
 
@@ -305,7 +305,7 @@ export function migrateBotDb(db: DatabaseSync): void {
   // 同一条口径：纯增量表，旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op。表里的行由文档补齐
   // （`ThreadService.reconcileThreadIndex()`，启动时一次）。
   createThreadIndexSchema(db);
-  // 历史话题增量索引（D273）：派生读模型，由 `ThreadQuery.syncDmTopics` 按水位增量维护。
+  // 历史话题增量索引（D274）：派生读模型，由 `ThreadQuery.syncDmTopics` 按水位增量维护。
   createDmTopicsSchema(db);
   // G-7 / R-01 段 1：`usage_daily` + `usage_cursor`（`runtime/usage-ledger.ts`）。同一条纯增量口径：
   // 旧代码不读这两张表，`IF NOT EXISTS` 让每次 open 都是 no-op。
