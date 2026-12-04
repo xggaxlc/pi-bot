@@ -5,10 +5,14 @@
  * 1. **事件 → 计数器**是纯函数（`memoryRevKeyOf` / `reduceMemoryRev` / `memoryRevFor`，`web/src/store/reducers.ts`）；
  * 2. `CapabilitiesSection` 收到计数器变化后**又发了一次** `/api/memory/bot?conversationId=…`，
  *    同一波连续写入合并成一次（200ms 防抖），面板卸载后不再发；
- * 3. 接线在 `useAppEvents` 里：`memory` 帧进 `noteMemoryWrite`（源码断言，因为整条 SSE hook 要 DOM）。
+ * 3. 帧 → 计数器是 `applyMemoryEvent`（`web/src/app/appEventHelpers.ts`）这条**行为**：真事件体 +1、
+ *    坏帧一个字节都不写。`useAppEvents` 里只剩一行 `applyMemoryEvent(e.data)`，另有一条源码断言兜底
+ *    （它只证明「有监听」，证明不了数据没被丢 —— 那是第 3 组的事）。
  *
- * 负对照（已手工跑过 mutation）：把 `useAppEvents` 里的 `memory` 监听删掉，或把 `memoryRev` 从
- * `CapabilitiesSection` 的取数 effect 依赖里拿掉，第 2 组用例会红。
+ * 负对照（已手工跑过 mutation）：① 把 `applyMemoryEvent` 里的 `parseMemoryEventData(payload)` 换成
+ * `parseMemoryEventData(null)`（= review 抓到的那个变异：事件体被丢掉、功能彻底失效）→ 新的行为断言红；
+ * ② 把 `memoryRev` 从 `CapabilitiesSection` 的取数 effect 依赖里拿掉 → 第 2 组用例红；③ 删掉
+ * `useAppEvents` 的监听 → 源码兜底断言红。
  */
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -28,6 +32,9 @@ const { MEMORY_REV_GLOBAL_KEY, memoryRevFor, memoryRevKeyOf, parseMemoryEventDat
 const stateModule = await importWeb<typeof import('../web/src/store/state.js')>('store/state');
 const { INITIAL_STATE, resetStore, store } = stateModule;
 const { noteMemoryWrite } = await importWeb<typeof import('../web/src/app/appStore.js')>('app/appStore');
+const { applyMemoryEvent } = await importWeb<typeof import('../web/src/app/appEventHelpers.js')>(
+  'app/appEventHelpers',
+);
 const { MEMORY_REFRESH_DEBOUNCE_MS, CapabilitiesSection } = await importWeb<
   typeof import('../web/src/features/inspector/CapabilitiesSection.js')
 >('features/inspector/CapabilitiesSection');
@@ -268,13 +275,76 @@ test('store 接线：noteMemoryWrite 只改 session.memoryRev，不动别的片'
   assert.equal(store.get(), unchanged, '坏事件连 state 都不换');
 });
 
-// ------------------------------------------------------- 3. SSE 接线（源码）
+// ------------------------------------------- 3. SSE 接线（行为，不是源码 grep）
 
-test('useAppEvents 把 `memory` 帧接到 noteMemoryWrite 上', () => {
+/**
+ * 这条是 review 抓出来的盲区：原来这里只做源码 grep（`memory` 与 `noteMemoryWrite` 同一段文本里就绿），
+ * 把监听里的 `e.data` 换成 `null`（功能彻底失效：事件体被丢掉、计数器永远不动）也能过。
+ *
+ * 现在断言的是 `applyMemoryEvent(e.data)` 这个**真实入口**的行为：
+ * 真事件体 → 计数器 +1；坏帧 → 一个字节都不写且返回 false。监听本身是否接上另有一条源码断言兜着
+ * （它只能证明「有监听」，数据没被丢由上面那组行为断言证明）。
+ */
+const revOf = (botId: string | null | undefined) => memoryRevFor(store.get().session.memoryRev, botId);
+
+test('applyMemoryEvent：真 bot 事件体让那个 Bot 的版本号 +1', () => {
+  freshStore();
+  assert.equal(revOf('bot-memo'), 0);
+  assert.equal(applyMemoryEvent({ scope: 'bot', botId: 'bot-memo' }), true, '有效帧必须报告记了一笔');
+  assert.equal(revOf('bot-memo'), 1);
+  assert.equal(revOf('bot-other'), 0, '只有被写的那只 Bot 变');
+});
+
+test('applyMemoryEvent：真 JSON 字符串（真 SSE 的 e.data 形状）同样 +1', () => {
+  freshStore();
+  assert.equal(applyMemoryEvent('{"scope":"bot","botId":"bot-memo"}'), true);
+  assert.equal(revOf('bot-memo'), 1);
+});
+
+test('applyMemoryEvent：user scope 让所有 Bot 的版本号都 +1', () => {
+  freshStore();
+  assert.equal(applyMemoryEvent({ scope: 'user' }), true);
+  assert.equal(revOf('bot-memo'), 1, '共享记忆写完，正在看的这只 Bot 要重取');
+  assert.equal(revOf('bot-other'), 1, '别的 Bot 也要重取（共享记忆所有人都看得到）');
+  assert.equal(revOf(null), 1);
+});
+
+test('applyMemoryEvent：坏帧返回 false，计数器一个字节都不变', () => {
+  freshStore();
+  // 先垫一条有效记录，坏帧不能再动它（也验证「不是把所有键清零」这种误伤）
+  assert.equal(applyMemoryEvent({ scope: 'bot', botId: 'bot-memo' }), true);
+  const seeded = store.get();
+  assert.equal(revOf('bot-memo'), 1);
+
+  for (const bad of [null, undefined, 'not-json', '{}', {}, { scope: 'bot' }, { scope: 'bot', botId: '' }, { scope: 'nope' }, 42, []]) {
+    assert.equal(applyMemoryEvent(bad), false, `坏帧必须报告没记：${JSON.stringify(bad) ?? String(bad)}`);
+    assert.equal(store.get(), seeded, `坏帧连 state 都不该换：${JSON.stringify(bad) ?? String(bad)}`);
+    assert.equal(revOf('bot-memo'), 1, `坏帧不能改动已有计数：${JSON.stringify(bad) ?? String(bad)}`);
+  }
+});
+
+test('applyMemoryEvent 连喂两次同一只 Bot：版本号累加（防抖合并发生在订阅侧）', () => {
+  freshStore();
+  applyMemoryEvent({ scope: 'bot', botId: 'bot-memo' });
+  applyMemoryEvent({ scope: 'bot', botId: 'bot-memo' });
+  assert.equal(revOf('bot-memo'), 2, '两次写入 = 两次 +1（订阅侧自己合并请求）');
+});
+
+test('useAppEvents 的 `memory` 监听接的就是 applyMemoryEvent（源码兜底，只证明「有监听」）', () => {
   const eventsSource = readWebSource('app/useAppEvents.ts');
-  assert.match(eventsSource, /es\.addEventListener\('memory',[\s\S]{0,240}?noteMemoryWrite\(/, 'memory 事件必须进计数器');
-  assert.match(eventsSource, /import \{ parseMemoryEventData \} from '\.\.\/store\/reducers';/, '解析走纯函数');
+  assert.match(
+    eventsSource,
+    /es\.addEventListener\('memory',[\s\S]{0,240}?applyMemoryEvent\(e\.data\)/,
+    '帧的 data 必须原样交给 applyMemoryEvent —— 换个 null 进去功能就没了（行为断言在上一组）',
+  );
+  assert.equal(
+    /noteMemoryWrite\(parseMemoryEventData\(/.test(eventsSource),
+    false,
+    '判断逻辑不该再埋在监听闭包里（那样只能靠 grep 测）',
+  );
+});
 
+test('CapabilitiesSection 订阅标量并把 memoryRev 放进取数依赖', () => {
   const sectionSource = readWebSource('features/inspector/CapabilitiesSection.tsx');
   assert.match(
     sectionSource,
