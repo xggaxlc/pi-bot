@@ -15,6 +15,11 @@
  * 适用范围：这两条只对「说明里真的提到了主题」的内容负责，**不要求每个版本都提主题** —— 绝大多数版本不碰
  * 主题，那一段就没有主题名和主题色值可查，守卫在这类版本上什么都不该断言（否则每发一版都会被卡住，然后被注释掉）。
  *
+ * 引号：`「…」` 与 `『…』` **一视同仁**（两种都是四个字，实际有人在用，`『』` 多用于引号里再套一层）。
+ * 这条是补的：守卫第一版只认 `「」`，而 issue #640 的事故原话恰好是 `『工作室白』` —— 把原话逐字写回去
+ * 反而全部通过，等于漏检了自己要防的那个错；当时的「负对照」夹具又写成了 `「」`，制造了「已覆盖」的假象。
+ * 现在两种引号都必须开闭配对（`「X』` 这种混用不算），前缀式（`主题「X」` / `主题『X』`）也认。
+ *
  * 为什么用「紧贴」而不是「段落里出现『主题』二字就整句扫一遍」：这条守卫第一版就是后一种写法，落地当天就在本仓
  * CHANGELOG 上误报——技术细节里有一句「钉住『说明里的主题名与色值必须是最终代码里的真值』」，句子含「主题」，
  * 引号里那句说明就被当成主题名。误报会让人把守卫注释掉，所以取紧贴式：`「X」主题` / `预设「X」` /
@@ -38,14 +43,25 @@ const presetLabels: readonly string[] = presets.map((preset) => preset.label);
 const webHexColors = collectHexColors(path.join(repoRoot, 'web', 'src'));
 
 /**
- * 改名过的预设：旧名字 → 预设 id。旧名只在这一段同时给出该预设**现在**的名字时才算合格。
+ * 改名过的预设：旧名字 → 预设 id。旧名只在这一段**同一行**同时给出该预设**现在**的名字时才算合格。
+ *
+ * 为什么是「同一行」而不是「整段任意位置」：整段的写法太宽 —— 本仓 v0.40.34 的说明里有好几行都写着「极简纯白」，
+ * 那么任何一句「新增『锐利石墨』主题」都会被那几行顺带放行，等于这个白名单能吞掉一整类假绿（和 `『』` 那个洞
+ * 同一家族）。CHANGELOG 的每条 bullet 就是一行，「旧名 → 新名」这种写法本来就写在同一行里，收紧不会误伤。
  *
  * v0.40.33 及更早：`cool-slate` 叫「锐利石墨」；#636 起叫「极简纯白」（同一个 id，用户的选中状态不变）。
  */
 const RENAMED_THEME_LABELS: ReadonlyMap<string, string> = new Map([['锐利石墨', 'cool-slate']]);
 
-/** 引用主题名的写法：引号必须紧贴主题词（前或后）。 */
-const THEME_NAME_REF = /「([^」]+)」(?:主题|预设|配色)|(?:主题|预设|配色|改名|改叫|换成|叫作|名为)「([^」]+)」/g;
+/**
+ * 引用主题名的写法：引号必须**紧贴**主题词（后置 `「X」主题` / 前置 `主题「X」`），且开闭必须配对。
+ *
+ * 三段备选依次是「后置 + 「」」「后置 + 『』」「前置 + 任一引号（必须同种开闭）」，共四个捕获组，取第一个非空的。
+ * 后置式用后置断言 `(?=…)` 而不是把主题词吃进匹配里，是为了同一行里连着出现两处引用时两处都能匹配到
+ * （吃进去后第二处的关键词会被前一处消耗掉）。
+ */
+const THEME_NAME_REF =
+  /「([^」]+)」(?=主题|预设|配色)|『([^』]+)』(?=主题|预设|配色)|(?:主题|预设|配色|改名|改叫|换成|叫作|名为)(?:「([^」』]+)」|『([^」』]+)』)/g;
 
 /** 描述主题的句子：色值守卫只在这些行上生效（名字守卫另按 {@link THEME_NAME_REF} 定位）。 */
 const THEME_LINE = /主题|预设|配色/;
@@ -63,11 +79,32 @@ function themeLines(text: string): string[] {
   return text.split('\n').filter((line) => THEME_LINE.test(line));
 }
 
-/** 紧贴主题词的 `「…」`（重复出现的名字只算一次，报错信息更好读）。 */
+interface ThemeNameRef {
+  /** 引号里包着的名字。 */
+  name: string;
+  /** 这个名字所在的那一行：判「旧名 → 新名」只看同一行（见 {@link RENAMED_THEME_LABELS}）。 */
+  line: string;
+}
+
+/** 紧贴主题词的 `「…」` / `『…』`，连同它所在的那一行；同一个名字在同一行只算一次。 */
+function themeNameRefEntries(text: string): ThemeNameRef[] {
+  const seen = new Set<string>();
+  const entries: ThemeNameRef[] = [];
+  for (const line of text.split('\n')) {
+    for (const match of line.matchAll(THEME_NAME_REF)) {
+      const name = (match[1] ?? match[2] ?? match[3] ?? match[4])!;
+      const key = `${name}\u0000${line}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push({ name, line });
+    }
+  }
+  return entries;
+}
+
+/** 紧贴主题词的 `「…」` / `『…』`（重复出现的名字只算一次，报错信息更好读）。 */
 function themeNameRefs(text: string): string[] {
-  const names = new Set<string>();
-  for (const match of text.matchAll(THEME_NAME_REF)) names.add((match[1] ?? match[2])!);
-  return [...names];
+  return [...new Set(themeNameRefEntries(text).map((entry) => entry.name))];
 }
 
 /** `#rrggbb`（也接受带 alpha 的 `#rrggbbaa`，按前 6 位比较），小写带 `#`。 */
@@ -103,14 +140,19 @@ function unknownThemeNames(
 ): string[] {
   const known = new Set(labels);
   const currentLabelOf = (id: string): string | undefined => catalog.find((preset) => preset.id === id)?.label;
-  return themeNameRefs(section).filter((name) => {
-    if (known.has(name)) return false;
-    const id = renamed.get(name);
-    if (id === undefined) return true;
-    // 旧名：只有这一段把该预设现在的名字也写出来了（「旧名 → 新名」）才放行。
+  const violations: string[] = [];
+  for (const entry of themeNameRefEntries(section)) {
+    if (known.has(entry.name)) continue;
+    const id = renamed.get(entry.name);
+    if (id === undefined) {
+      violations.push(entry.name);
+      continue;
+    }
+    // 旧名：只有**同一行**把该预设现在的名字也写出来了（「旧名 → 新名」）才放行。
     const current = currentLabelOf(id);
-    return current === undefined || !section.includes(`「${current}」`);
-  });
+    if (current === undefined || !entry.line.includes(current)) violations.push(entry.name);
+  }
+  return [...new Set(violations)];
 }
 
 /** 说明里引到、但 `web/src` 里根本不存在的颜色。 */
@@ -138,6 +180,11 @@ test('抽取器自身可靠（抽不到东西时守卫会静默通过，所以�
 
   assert.deepEqual(themeNameRefs(sample).sort(), ['极简纯白', '锐利石墨'], '只有紧贴主题词的引号算主题名');
   assert.equal(themeNameRefs('说明里的「主题名」与色值').length, 0, '与主题词无关的引号不参与对比');
+  // 『』 与 「」 同权；混用开闭（`「X』`）不算引用；紧贴的判定不受引号种类影响。
+  assert.deepEqual(themeNameRefs('新增『工作室白』主题'), ['工作室白'], '『』 后置式也要认');
+  assert.deepEqual(themeNameRefs('主题『工作室白』'), ['工作室白'], '『』 前缀式也要认');
+  assert.deepEqual(themeNameRefs('「工作室白』主题'), [], '开闭引号混用不算引用');
+  assert.equal(themeNameRefs('检查器里「点右上角『新建』」这类引导语').length, 0, '嵌套的 『』 不能误判成主题名');
   assert.deepEqual(hexColors('画布 #FAFAFA、`#fafafa80`').sort(), ['#fafafa'], '大小写归一、带 alpha 按前 6 位');
   assert.ok(presetLabels.length > 0, 'theme.ts 里没读到预设名');
   assert.ok(webHexColors.size > 0, 'web/src 里没读到任何颜色');
@@ -198,17 +245,32 @@ test('最新版本段完全不提主题时不报违规（不要求每个版本�
   assert.deepEqual(unknownThemeColors(noTheme), []);
 });
 
-/** 负对照 ①：把 v0.40.34 事故里的原话写回去，守卫必须报出「工作室白」。 */
+/**
+ * 负对照 ①：把 v0.40.34 事故里的**原话**逐字写回去，守卫必须报出「工作室白」。
+ *
+ * 原话用的是 `『』`（issue #640 正文、以及本文件头引用的事故描述都是这个写法）。守卫第一版只认 `「」`，
+ * 这条夹具当时也照着 `「」` 写，于是「负对照」验的是跟事故不同的写法 —— 原话真的写回去反而全绿。
+ * 现在夹具用原话，并额外证明两种引号报出同一个名字。
+ */
 test('负对照：说明里写「新增『工作室白』主题」时守卫必须报错', () => {
   const regressed = [
     '## v9.9.9 — 2026-12-04',
     '',
     '### 更新内容',
     '',
-    '- **新增「工作室白」主题，检查器同步精简**：更亮的画布配上更克制的分隔线。',
+    '- **新增『工作室白』主题，检查器同步精简**：更亮的画布配上更克制的分隔线。',
     '',
   ].join('\n');
   assert.deepEqual(unknownThemeNames(regressed), ['工作室白']);
+
+  // 两种引号等价：同一句话换个引号，报出来的名字必须一模一样（只修好一种引号会在这里红）。
+  const corner = regressed.replace('『工作室白』', '「工作室白」');
+  assert.deepEqual(unknownThemeNames(corner), unknownThemeNames(regressed));
+  assert.deepEqual(unknownThemeNames(corner), ['工作室白']);
+
+  // 前缀式也要认：`主题『X』` / `主题「X」` 与后置式同权。
+  assert.deepEqual(unknownThemeNames('- 这一版的主题『工作室白』整体重做。'), ['工作室白']);
+  assert.deepEqual(unknownThemeNames('- 这一版的主题「工作室白」整体重做。'), ['工作室白']);
 });
 
 /** 负对照 ②：把 #633 那版中间配色写回说明，色值守卫必须报出来（最终代码里已经没有了）。 */
@@ -252,4 +314,15 @@ test('负对照：预设名在代码里改了，说明里的新名字会跟着�
 
   // 反过来：只写旧名、不写现在名字的「新增旧名」也要红（旧名不能无条件放行）。
   assert.deepEqual(unknownThemeNames('- **新增「锐利石墨」主题**：去掉彩色倾向。\n'), ['锐利石墨']);
+
+  // 旧名与现名分在两行（不同 bullet）不算「旧名 → 新名」：整段任意位置的放行会被一整类假绿吞掉。
+  const splitAcrossLines = [
+    '- **新增「锐利石墨」主题**：去掉彩色倾向。',
+    '- 另外「极简纯白」这个名字也在这份说明里的别处出现。',
+    '',
+  ].join('\n');
+  assert.deepEqual(unknownThemeNames(splitAcrossLines), ['锐利石墨'], '旧名与现名不同行时必须报错');
+
+  // 同一行里写清「旧名 → 新名」才放行：v0.40.34 说明里就是这个写法。
+  assert.deepEqual(unknownThemeNames('- **「锐利石墨」预设改名「极简纯白」**：同一个预设换名字与配色。\n'), []);
 });
