@@ -210,3 +210,16 @@ npx tsx scripts/daemon-win32-smoke.ts        # 成功时打印 ✅ start / resta
 真流水线场景（stage 分流 E / 真 daemon F）用的脚本在本机
 `~/.pi-bot/bots/win-dev/home/scratch/stage-split-scenario.mts`，复用 tester 绿灯轮的 git fixture 与 3405 沙箱
 （跑之前先 `g6-prep.mts`，并 `export PI_BOT_PORT=3405`，否则 restart 会回退默认 3210）。
+
+## 8. `node_modules` 被挪走后没恢复怎么办（升级中断）
+
+Windows 的 `deps` 步骤会先把 `node_modules` 改名到 `.tmp-pibot-parked-<stamp>/node_modules`，再让 `npm ci` 装进空目录。正常路径会自动挪回（装失败）或清理（探活通过后）；只有「升级进程在 park 之后、`npm ci` 结束之前被强杀或断电」会留下现场：
+
+1. 仓库根或 `web/` 下出现 `.tmp-pibot-parked-<stamp>/`，而同级 `node_modules` 缺失或残缺 → 服务起不来；
+2. 手工恢复：停服务后，把最新的 `.tmp-pibot-parked-*/node_modules` 改名回同级 `node_modules`（`web/` 同理），再启动；
+3. 确认新代码已经合并、只是依赖没装好时，也可以直接 `npm ci`（root 与 `web/`）；
+4. 残留的空容器 / 旧副本可以直接删；下一次升级的 `deps` 步骤也会清理 6 小时以上的残留。
+
+判断「文件是否被占用」不要用改名探针：Windows 允许 rename 一个被映射的文件，只禁止删除。权威判据是 `unlink` 得到 `EPERM`（或看进程模块列表）。
+
+**磁盘空间**：park 期间旧树和新树同时存在，`deps` 步骤需要约 **2 倍 `node_modules`** 的空间（实测根 369 MB + `web/` 184 MB，峰值多占约 550 MB）。空间不足时 `npm ci` 会失败，回滚把旧树改名挪回（rename 不需要额外空间），降级是干净的；但升级前最好确认系统盘有足够余量，尤其是 `node_modules` 装在系统盘的小机器。

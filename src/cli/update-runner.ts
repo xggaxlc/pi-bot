@@ -1,6 +1,7 @@
 import child_process from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { parkStamp, restoreParkedNodeModules } from './upgrade-deps.js';
 import { resolveSpawnCommand } from './spawn-command.js';
 import type { ResolveSpawnOptions } from './spawn-command.js';
 import type { HealthCheckResult } from './status.js';
@@ -231,6 +232,29 @@ export interface ExecuteRollbackParams {
    * still goes back — that is what failed.
    */
   restoreDatabases?: boolean;
+  /**
+   * Node-module trees **this run** parked before `npm ci`, keyed by the directory that owns them (absolute path).
+   * Only these are moved back: a `.tmp-pibot-parked-*` left behind by an earlier upgrade is not "the tree before
+   * this upgrade", and restoring it over a live `node_modules` would swap in dependencies that match no lockfile.
+   */
+  parked?: Record<string, string>;
+  /**
+   * Whether the rollback restarts the service and probes it. Default `true`.
+   *
+   * `false` is for failures that happened **before** the pipeline ever touched the service (`npm ci`,
+   * `typecheck`, `build`): the old instance ran the old code the whole time, so stopping it and starting it
+   * again only adds a window where nothing is serving — plus one more way for the rollback itself to fail
+   * (2026-12-04: the rollback restart could not come up on a half-wiped `node_modules`, and the service stayed
+   * down). Disk code and dependencies go back; the running process was never changed.
+   */
+  restart?: boolean;
+  /**
+   * Re-run `npm run build:web` on the restored tree.
+   *
+   * Needed whenever the build step already ran: `public/` holds the **new** bundle while the code is back on
+   * the old commit, and restarting the service does not rebuild static assets.
+   */
+  rebuildWeb?: boolean;
   git: typeof execGit;
   command: typeof runCommand;
   stopService: (config: { dataDir: string }) => Promise<{ ok: boolean; message: string }>;
@@ -290,24 +314,67 @@ export async function executeUpgradeRollback(params: ExecuteRollbackParams): Pro
     if (!isSingleDir) resetTo(liveDir, `生产目录 ${liveDir}`);
   }
 
-  // Dependencies follow the lockfile: the rollback reset it, so the tree needs the old set back.
+  // Dependencies: on Windows the pre-upgrade tree was parked beside the live one (see upgrade-deps.ts), so
+  // putting it back is a rename — no network, no reinstall, and it is exactly the set the old lockfile asked
+  // for. `npm ci` stays as the fallback for the platforms that install in place and therefore have nothing parked.
+  const restoredDepDirs = new Set<string>();
+  const restoreFailures = new Map<string, string>();
+  const parkedDirs = params.parked ?? {};
+  for (const [dir, label] of [
+    [targetDir, '.'],
+    [path.join(targetDir, 'web'), 'web'],
+  ] as const) {
+    const recorded = parkedDirs[path.resolve(dir)];
+    if (!recorded || !fs.existsSync(recorded)) continue;
+    const restored = restoreParkedNodeModules(dir, parkStamp(Date.now()), recorded);
+    if (restored.ok) {
+      notes.push(`依赖已原样挪回 (${label}，未重装)`);
+      // Only a tree that really came back may skip the `npm ci` fallback below; a failed rename leaves the
+      // directory short of dependencies, and skipping the reinstall there would turn a bad rollback into a broken one.
+      restoredDepDirs.add(path.resolve(dir));
+    } else {
+      // 先记下，不直接当 problem：下面 `npm ci` 兜底成功的话，这只是「换了种方式恢复」，不是残留故障。
+      restoreFailures.set(path.resolve(dir), `${label}: ${restored.message}`);
+    }
+  }
   if (report.dependencies?.reinstalled) {
     for (const dir of report.dependencies.dirs) {
       const absolute = dir ? path.join(targetDir, dir) : targetDir;
+      if (restoredDepDirs.has(path.resolve(absolute))) continue;
       const res = await command('npm', ['ci'], absolute);
-      if (res.code !== 0) problems.push(`重装旧依赖失败 (${dir || '.'}): ${res.stderr || res.stdout}`);
-      else notes.push(`已按旧 lockfile 重装依赖 (${dir || '.'})`);
+      if (res.code !== 0) {
+        problems.push(`重装旧依赖失败 (${dir || '.'}): ${res.stderr || res.stdout}`);
+      } else {
+        const failedRestore = restoreFailures.get(path.resolve(absolute));
+        if (failedRestore) {
+          notes.push(`旧依赖目录没能挪回（${failedRestore}），已按旧 lockfile 重装 (${dir || '.'})`);
+          restoreFailures.delete(path.resolve(absolute));
+        } else {
+          notes.push(`已按旧 lockfile 重装依赖 (${dir || '.'})`);
+        }
+      }
     }
+  }
+  // 没有兜底成功的 restore 失败仍然是问题：那棵旧树（或它所在的位置）需要人工确认。
+  for (const [dir, message] of restoreFailures) problems.push(`恢复升级前的依赖失败（${dir}）: ${message}`);
+
+  // `public/` holds whatever the last build wrote. Once the code is back on the old commit those assets belong
+  // to a version that is no longer installed, and restarting the service does not rebuild them.
+  if (params.rebuildWeb) {
+    const res = await command('npm', ['run', 'build:web'], targetDir);
+    if (res.code !== 0) problems.push(`回滚后重新编译前端失败: ${res.stderr || res.stdout}`);
+    else notes.push('已按回滚后的代码重新编译前端静态资源');
   }
 
   // The database files must not be swapped under a live process, and a stale `-wal` next to a
   // restored image is a corrupt database: stop, move the journals aside, then copy.
   if (params.restoreDatabases === false) {
-    // Only `restart` at `start` gets here: the replacement never ran, so the databases are the ones the **old**
-    // service kept writing during the upgrade window. Overwriting them with the pre-upgrade image would throw those
-    // rows away, and there is nothing to undo: the new code never opened a database. Code only, no stop, no copy.
+    // `restart` at `start` and every failure **before** the restart step get here: the replacement never ran, so
+    // the databases are the ones the **old** service kept writing during the upgrade window. Overwriting them with
+    // the pre-upgrade image would throw those rows away, and there is nothing to undo: the new code never opened a
+    // database. Code only, no stop, no copy.
     notes.push(
-      '只回退代码：新实例从未起来过，升级窗口内旧服务仍在往 bot.db / runtime.db 写入，' +
+      '只回退代码：新实例从未起来过（或这次失败发生在重启之前），升级窗口内旧服务仍在往 bot.db / runtime.db 写入，' +
         '所以没有用升级前的备份覆盖它们',
     );
   } else {
@@ -336,31 +403,49 @@ export async function executeUpgradeRollback(params: ExecuteRollbackParams): Pro
     if ((report.backup?.files.length ?? 0) === 0) notes.push('本次升级没有生成备份，数据库未改动');
   }
 
-  const restartRes = await restartService({ dataDir });
-  if (!restartRes.ok) problems.push(`回滚后重启失败: ${restartRes.message}`);
-  else notes.push('已重启服务');
+  if (params.restart === false) {
+    // The service was never stopped, so there is nothing to start and nothing to probe: the process in memory
+    // is still the version that was running before this upgrade attempt.
+    notes.push(
+      '没有重启服务：磁盘上的代码与依赖已退回，运行中的进程仍是升级前的版本。' +
+        '（依赖目录在安装窗口内被挪开过，进程若在那段时间懒加载新模块会缺文件——需要重启一次确认）',
+    );
+  } else {
+    const restartRes = await restartService({ dataDir });
+    if (!restartRes.ok) problems.push(`回滚后重启失败: ${restartRes.message}`);
+    else notes.push('已重启服务');
 
-  const probe = await waitForHealth(probeHealth, port, probeTimeoutMs, probeIntervalMs);
-  // The rollback's own probe lives on the rollback report: `UpgradeReport.probe` keeps the failure that
-  // *caused* the rollback, otherwise the dialog would show 「探活通过」 for a version that never came up.
-  result.probe = probe;
-  if (probe.ok) notes.push('回滚后探活通过');
-  else problems.push(`回滚后探活仍失败: ${probe.error}`);
+    const probe = await waitForHealth(probeHealth, port, probeTimeoutMs, probeIntervalMs);
+    // The rollback's own probe lives on the rollback report: `UpgradeReport.probe` keeps the failure that
+    // *caused* the rollback, otherwise the dialog would show 「探活通过」 for a version that never came up.
+    result.probe = probe;
+    if (probe.ok) notes.push('回滚后探活通过');
+    else problems.push(`回滚后探活仍失败: ${probe.error}`);
+  }
 
   result.ok = problems.length === 0;
   if (result.ok) {
     result.message = `已回滚到 ${headBefore.slice(0, 7)}（原因：${reason}）。${notes.join('；')}`;
   } else {
     const backupPaths = (report.backup?.files ?? []).map((file) => file.file);
+    const dbStep =
+      params.restoreDatabases === false
+        ? '② 数据库没有被改动，不需要恢复；'
+        : `② 停服务后删除 ${dataDir} 下的 *-wal / *-shm，` +
+          (backupPaths.length > 0
+            ? `再用备份覆盖同名文件：${backupPaths.join(', ')}`
+            : '（本次没有备份，无法恢复数据库）') +
+          '；';
+    const serviceStep =
+      params.restart === false
+        ? '③ 确认服务仍在运行（本次回滚没有重启它，但依赖目录在安装窗口内被挪开过）。'
+        : '③ 重启服务并确认 /health 恢复。';
     result.message =
       `自动回滚未完全成功，需要手动处理：${problems.join('；')}。\n` +
       `手动步骤：① 在 ${targetDir} 执行 git reset --hard ${headBefore || '<升级前的 commit>'}` +
       `${isSingleDir ? '' : `，并在 ${liveDir} 做同样的事`}；` +
-      `② 停服务后删除 ${dataDir} 下的 *-wal / *-shm，` +
-      (backupPaths.length > 0
-        ? `再用备份覆盖同名文件：${backupPaths.join(', ')}`
-        : '（本次没有备份，无法恢复数据库）') +
-      `；③ 重启服务并确认 /health 恢复。`;
+      dbStep +
+      serviceStep;
   }
   return result;
 }

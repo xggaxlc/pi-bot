@@ -1261,3 +1261,437 @@ test('在途检查: running 态或无相位的 app.followup 照旧算在途，�
   assert.equal(runningItem.title, '检查发布流水线状态');
   assert.equal(runningItem.status, 'running');
 });
+
+
+// ---------------------------------------------------------------- f. Windows：依赖挪开（EPERM 现场）
+
+/** 造一棵「服务进程正加载着」的依赖树：里面有一个原生库文件。 */
+function seedDeps(dir: string, marker: string): void {
+  fs.mkdirSync(path.join(dir, 'node_modules', '@img', 'sharp-win32-x64', 'lib'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'node_modules', '@img', 'sharp-win32-x64', 'lib', 'libvips-42.dll'), marker, 'utf8');
+  fs.writeFileSync(path.join(dir, 'node_modules', 'marker.txt'), marker, 'utf8');
+}
+
+function depsMarker(dir: string): string | null {
+  const file = path.join(dir, 'node_modules', 'marker.txt');
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+}
+
+/** `fakeCommand()` 的带行为版本：按命令决定成功/失败，并能看到 `npm ci` 跑的那一刻目录长什么样。 */
+function commandWith(
+  handler: (cmd: string, args: string[], cwd: string) => { code: number; stdout: string; stderr: string },
+): FakeCommand {
+  const calls: FakeCommand['calls'] = [];
+  const fn: FakeCommand['fn'] = async (cmd, args, cwd) => {
+    calls.push({ cmd, args, cwd });
+    return handler(cmd, args, cwd);
+  };
+  return { calls, fn };
+}
+
+const LOCKFILE = JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'pi-bot', version: '0.2.0' } } });
+
+/** 一个「lockfile 变了」的仓库：升级会真的走 deps 那一步。 */
+function repoWithLockfileChange(): FakeRepo {
+  const repo = makeRepo({
+    'package.json': JSON.stringify({ name: 'pi-bot', version: '0.2.0' }),
+    'package-lock.json': LOCKFILE,
+    // 真仓库的 .gitignore 忽略这两类目录；没有它，「工作树不干净」闸门会在 pull 之前就把升级拒掉。
+    '.gitignore': 'node_modules\n.tmp-*/\n',
+  });
+  pushChange(repo, { 'package-lock.json': `${LOCKFILE}\n` }, 'chore(deps): 升级依赖');
+  return repo;
+}
+
+test('f-① win32 npm ci 失败: 升级前的依赖原样挪回，不停服务、不换数据库、代码退回旧 commit', async () => {
+  const { listParkedDirs } = await import('../src/cli/upgrade-deps.js');
+  const repo = repoWithLockfileChange();
+  const headBefore = headOf(repo.target);
+  seedDeps(repo.target, '旧依赖');
+
+  const dataDir = await makeDataDir({ markers: ['升级前的数据'] });
+  const restart = fakeService();
+  const stop = fakeService();
+  let liveDuringCi: boolean | null = null;
+  // npm ci 先清空 node_modules，装到一半撞上被进程映射的原生库：树已经删了一半才失败。
+  const command = commandWith((cmd, args, cwd) => {
+    if (cmd !== 'npm' || args[0] !== 'ci') return { code: 0, stdout: '', stderr: '' };
+    liveDuringCi = fs.existsSync(path.join(cwd, 'node_modules'));
+    fs.mkdirSync(path.join(cwd, 'node_modules', 'half-installed'), { recursive: true });
+    return {
+      code: 1,
+      stdout: '',
+      stderr:
+        'npm error code EPERM\nnpm error syscall unlink\n' +
+        'npm error path node_modules/@img/sharp-win32-x64/lib/libvips-42.dll',
+    };
+  });
+
+  const res = await runUpgrade({
+    targetDir: repo.target,
+    branch: 'master',
+    dataDir,
+    platform: 'win32',
+    runCommand: command.fn,
+    restartService: restart.fn,
+    stopService: stop.fn,
+    skipTypecheck: true,
+    skipBuild: true,
+    skipRestart: true,
+    skipHealthProbe: true,
+    writeStatus: false,
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(liveDuringCi, false, 'npm ci 必须装进一个空目录：原地那个正被服务进程占着，删不掉');
+  assert.equal(headOf(repo.target), headBefore, '代码必须退回升级前的 commit');
+  assert.equal(depsMarker(repo.target), '旧依赖', '升级前的依赖树必须原样在位（挪回，不是重装）');
+  assert.equal(
+    fs.existsSync(path.join(repo.target, 'node_modules', 'half-installed')),
+    false,
+    '装了一半的新树不能留在原地',
+  );
+  assert.deepEqual(listParkedDirs(repo.target), [], '挪出来的容器已经挪回并清掉，不该残留');
+  assert.equal(command.calls.filter((call) => call.args[0] === 'ci').length, 1, '只跑一次 npm ci：恢复靠挪回，不靠重装');
+  assert.equal(restart.calls, 0, '服务全程没被碰过');
+  assert.equal(stop.calls, 0, '不该停服务');
+  assert.deepEqual(readMarkers(dataDir), ['升级前的数据'], '数据库没被换过');
+  assert.equal(res.rollback?.ok, true, `回滚应当成功: ${res.rollback?.message}`);
+  assert.match(res.message, /升级前的依赖目录已原样挪回/);
+});
+
+test('f-② win32 依赖装好但 typecheck 未过: 回滚把挪走的依赖挪回，不再跑第二次 npm ci，不停服务', async () => {
+  const { newestParkedNodeModules } = await import('../src/cli/upgrade-deps.js');
+  const repo = repoWithLockfileChange();
+  const headBefore = headOf(repo.target);
+  seedDeps(repo.target, '旧依赖');
+
+  const dataDir = await makeDataDir({ markers: ['升级前的数据'] });
+  const restart = fakeService();
+  const stop = fakeService();
+  const command = commandWith((cmd, args, cwd) => {
+    if (cmd === 'npm' && args[0] === 'ci') {
+      seedDeps(cwd, '新依赖');
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    if (cmd === 'npm' && args[0] === 'run' && args[1] === 'typecheck') {
+      return { code: 1, stdout: '', stderr: 'src/x.ts(1,1): error TS1005' };
+    }
+    return { code: 0, stdout: '', stderr: '' };
+  });
+
+  const res = await runUpgrade({
+    targetDir: repo.target,
+    branch: 'master',
+    dataDir,
+    platform: 'win32',
+    runCommand: command.fn,
+    restartService: restart.fn,
+    stopService: stop.fn,
+    skipBuild: true,
+    skipRestart: true,
+    skipHealthProbe: true,
+    writeStatus: false,
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(headOf(repo.target), headBefore);
+  assert.equal(depsMarker(repo.target), '旧依赖', '回滚后必须是升级前那棵依赖树');
+  assert.equal(newestParkedNodeModules(repo.target), undefined, '挪出来的树已经挪回');
+  assert.equal(command.calls.filter((call) => call.args[0] === 'ci').length, 1, '不该为了回滚再装一遍依赖');
+  assert.equal(restart.calls, 0, '失败发生在重启之前：服务没被停过');
+  assert.equal(stop.calls, 0);
+  assert.deepEqual(readMarkers(dataDir), ['升级前的数据']);
+  assert.equal(res.rollback?.ok, true, `回滚应当成功: ${res.rollback?.message}`);
+  assert.match(res.rollback?.message ?? '', /依赖已原样挪回/);
+});
+
+test('f-③ win32 升级成功: 挪出来的旧依赖目录在探活通过后被清掉', async () => {
+  const { listParkedDirs } = await import('../src/cli/upgrade-deps.js');
+  const repo = repoWithLockfileChange();
+  seedDeps(repo.target, '旧依赖');
+
+  const dataDir = await makeDataDir({ withoutBotDb: true, withoutRuntimeDb: true });
+  const command = commandWith((cmd, args, cwd) => {
+    if (cmd === 'npm' && args[0] === 'ci') {
+      seedDeps(cwd, '新依赖');
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    return { code: 0, stdout: '', stderr: '' };
+  });
+
+  const res = await runUpgrade({
+    targetDir: repo.target,
+    branch: 'master',
+    dataDir,
+    platform: 'win32',
+    runCommand: command.fn,
+    restartService: fakeService().fn,
+    stopService: fakeService().fn,
+    skipTypecheck: true,
+    skipBuild: true,
+    skipRestart: true,
+    skipHealthProbe: true,
+    writeStatus: false,
+  });
+
+  assert.equal(res.ok, true, res.message);
+  assert.equal(depsMarker(repo.target), '新依赖', '新装的依赖在位');
+  assert.deepEqual(listParkedDirs(repo.target), [], '旧依赖目录不能一直留在磁盘上');
+});
+
+test('f-④ 非 Windows: 不挪依赖目录（Linux / macOS 就地 npm ci 的行为不变）', async () => {
+  const { listParkedDirs } = await import('../src/cli/upgrade-deps.js');
+  const repo = repoWithLockfileChange();
+  seedDeps(repo.target, '旧依赖');
+
+  const dataDir = await makeDataDir({ withoutBotDb: true, withoutRuntimeDb: true });
+  let liveDuringCi: boolean | null = null;
+  const command = commandWith((cmd, args, cwd) => {
+    if (cmd !== 'npm' || args[0] !== 'ci') return { code: 0, stdout: '', stderr: '' };
+    liveDuringCi = fs.existsSync(path.join(cwd, 'node_modules'));
+    return { code: 1, stdout: '', stderr: 'npm error code EPERM' };
+  });
+
+  const res = await runUpgrade({
+    targetDir: repo.target,
+    branch: 'master',
+    dataDir,
+    platform: 'linux',
+    runCommand: command.fn,
+    restartService: fakeService().fn,
+    stopService: fakeService().fn,
+    skipTypecheck: true,
+    skipBuild: true,
+    skipRestart: true,
+    skipHealthProbe: true,
+    writeStatus: false,
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(liveDuringCi, true, 'POSIX 上就地装：node_modules 一直在原位');
+  assert.deepEqual(listParkedDirs(repo.target), [], '不该挪走任何东西');
+  assert.equal(depsMarker(repo.target), '旧依赖');
+});
+
+test('f-⑤ 上一次升级还在跑时拒绝再启动一个（活着的 pid 拦下，死了的 pid 放行）', async () => {
+  const { readUpgradeReport, writeUpgradeReport } = await import('../src/cli/upgrade-guard.js');
+  const dataDir = await makeDataDir({ withoutBotDb: true, withoutRuntimeDb: true });
+  const targetDir = makePlainDir();
+  const unfinished = (pid: number): UpgradeReport => ({
+    ok: false,
+    message: '',
+    finished: false,
+    startedAt: Date.now(),
+    steps: [],
+    pid,
+  });
+
+  // ① 另一个还活着的进程：拒绝，且不启动第二个子进程。（不能拿本进程：流水线自己的报告不算「上一次」。）
+  const alive = child_process.spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20_000)'], { stdio: 'ignore' });
+  try {
+    writeUpgradeReport(dataDir, unfinished(alive.pid ?? 0));
+    // `writeStatus: true`：拒绝时**不能**把盘上的报告改成 finished——否则正在跑的那次升级的进度会被盖掉。
+    const refused = await runUpgrade({ targetDir, dataDir, detach: true, skipPreflight: true, writeStatus: true });
+    assert.equal(refused.ok, false);
+    assert.match(refused.message, /上一次升级还在进行中/);
+    const onDisk = readUpgradeReport(dataDir);
+    assert.equal(onDisk?.finished, false, '拒绝不能把正在跑的那次报告改成 finished');
+    assert.equal(onDisk?.pid, alive.pid, '盘上的 pid 必须还是正在跑的那次');
+  } finally {
+    alive.kill();
+  }
+
+  // ② 已经退出的 pid：放行——不然一次崩掉的升级会永远挡住下一次。
+  const dead = child_process.spawnSync(process.execPath, ['-e', 'process.exit(0)']);
+  writeUpgradeReport(dataDir, unfinished(dead.pid ?? 0));
+  const allowed = await runUpgrade({ targetDir, dataDir, detach: true, skipPreflight: true, writeStatus: false });
+  assert.equal(allowed.ok, true, allowed.message);
+  assert.doesNotMatch(allowed.message, /上一次升级还在进行中/);
+
+  // ③ 残留的旧报告：pid 已经被系统分配给无关进程时，`kill(pid,0)` 会一直为真。超过 45 分钟按
+  // 「上一次已经死了」放行，否则网页上的升级入口会被永久锁死（界面上没有清除入口）。
+  const stale = child_process.spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20_000)'], { stdio: 'ignore' });
+  try {
+    writeUpgradeReport(dataDir, { ...unfinished(stale.pid ?? 0), startedAt: Date.now() - 2 * 60 * 60 * 1000 });
+    const staleAllowed = await runUpgrade({ targetDir, dataDir, detach: true, skipPreflight: true, writeStatus: false });
+    assert.equal(staleAllowed.ok, true, staleAllowed.message);
+    assert.doesNotMatch(staleAllowed.message, /上一次升级还在进行中/);
+  } finally {
+    stale.kill();
+  }
+});
+
+
+test('f-⑤b 生产路径（网页升级 = detach + 跑 preflight）: 并发升级照样拦住，且不覆盖正在跑的那份报告', async () => {
+  const { readUpgradeReport, writeUpgradeReport } = await import('../src/cli/upgrade-guard.js');
+  const dataDir = await makeDataDir({ withoutBotDb: true, withoutRuntimeDb: true });
+  const targetDir = makePlainDir();
+  const running = child_process.spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20_000)'], { stdio: 'ignore' });
+  try {
+    const runningStartedAt = Date.now() - 60_000;
+    writeUpgradeReport(dataDir, {
+      ok: false,
+      message: '正在装依赖',
+      finished: false,
+      startedAt: runningStartedAt,
+      steps: [{ step: 'preflight', ok: true, message: 'ok' }],
+      pid: running.pid ?? 0,
+      current: 'deps',
+      heartbeatAt: runningStartedAt + 30_000,
+    });
+
+    // `src/routes/system-upgrade.ts` 走的就是这条路：`detach: true`，不传 `skipPreflight`。
+    // 以前 preflight 的 `progress()` 会先把本次的 pid 写盘，守卫随后读到的就是自己 → 拦不住（评审 P1-1）。
+    const refused = await runUpgrade({ targetDir, dataDir, detach: true, writeStatus: true });
+    assert.equal(refused.ok, false);
+    assert.match(refused.message, /上一次升级还在进行中/);
+
+    const onDisk = readUpgradeReport(dataDir);
+    assert.equal(onDisk?.pid, running.pid, '盘上的报告必须还属于正在跑的那次升级，不能被本次的 pid 覆盖');
+    assert.equal(onDisk?.current, 'deps', '拒绝时不能把正在跑的进度改写成 preflight');
+    assert.equal(onDisk?.finished, false);
+    assert.equal(onDisk?.heartbeatAt, runningStartedAt + 30_000, '心跳也不能被拒绝请求盖掉');
+  } finally {
+    running.kill();
+  }
+});
+
+test('f-⑥ npm ci 跑得久时落心跳: 报告一直在变，前端不会把「还在装依赖」判成卡死', async () => {
+  const { readUpgradeReport } = await import('../src/cli/upgrade-guard.js');
+  const repo = repoWithLockfileChange();
+  seedDeps(repo.target, '旧依赖');
+  const dataDir = await makeDataDir({ withoutBotDb: true, withoutRuntimeDb: true });
+
+  const seenDuringCi: Array<number | undefined> = [];
+  // `npm ci` 在 Windows 上可能跑十几分钟：这段期间 `current` / `steps` 一个字都不变，只有心跳在动。
+  const runCommand = async (
+    cmd: string,
+    args: string[],
+    cwd: string,
+  ): Promise<{ code: number; stdout: string; stderr: string }> => {
+    void cwd;
+    if (cmd !== 'npm' || args[0] !== 'ci') return { code: 0, stdout: '', stderr: '' };
+    for (let i = 0; i < 6; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      seenDuringCi.push(readUpgradeReport(dataDir)?.heartbeatAt);
+    }
+    return { code: 1, stdout: '', stderr: 'npm error code EPERM' };
+  };
+
+  const res = await runUpgrade({
+    targetDir: repo.target,
+    branch: 'master',
+    dataDir,
+    platform: 'win32',
+    runCommand,
+    restartService: fakeService().fn,
+    stopService: fakeService().fn,
+    skipTypecheck: true,
+    skipBuild: true,
+    skipRestart: true,
+    skipHealthProbe: true,
+    heartbeatMs: 25,
+    writeStatus: true,
+  });
+
+  assert.equal(res.ok, false);
+  const beats = seenDuringCi.filter((value): value is number => typeof value === 'number');
+  assert.ok(beats.length >= 2, `npm ci 期间应该至少落两次心跳，实际: ${JSON.stringify(seenDuringCi)}`);
+  assert.ok(new Set(beats).size >= 2, `心跳时间戳要在往前走，实际: ${JSON.stringify(beats)}`);
+  assert.equal(typeof res.heartbeatAt, 'number', '收尾的报告里也要带着最后一次心跳');
+});
+
+test('f-⑦ build 失败回滚：用旧代码重建前端，不停服务、不换数据库', async () => {
+  const repo = makeRepo({
+    'package.json': JSON.stringify({ name: 'pi-bot', version: '0.2.0' }),
+    'package-lock.json': LOCKFILE,
+    '.gitignore': 'node_modules\n.tmp-*/\n',
+    'src/a.ts': 'export const a = 1;\n',
+  });
+  pushChange(repo, { 'src/a.ts': 'export const a = 2;\n' }, 'feat: 改一行源码');
+
+  const dataDir = await makeDataDir({ markers: ['升级前的数据'] });
+  const restart = fakeService();
+  const stop = fakeService();
+  let builds = 0;
+  const command = commandWith((cmd, args) => {
+    if (cmd === 'npm' && args[0] === 'run' && args[1] === 'build:web') {
+      builds += 1;
+      // 第一次是升级自己的 build（失败，可能已经把 public/ 清空）；第二次是回滚里用旧代码重建。
+      return builds === 1
+        ? { code: 1, stdout: '', stderr: 'error during build: Could not resolve entry module' }
+        : { code: 0, stdout: '', stderr: '' };
+    }
+    return { code: 0, stdout: '', stderr: '' };
+  });
+
+  const res = await runUpgrade({
+    targetDir: repo.target,
+    branch: 'master',
+    dataDir,
+    platform: 'linux',
+    runCommand: command.fn,
+    restartService: restart.fn,
+    stopService: stop.fn,
+    skipTypecheck: true,
+    skipRestart: true,
+    skipHealthProbe: true,
+    writeStatus: false,
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(builds, 2, 'build 失败后回滚要用旧代码重新编译一次（public/ 未入 git，reset 恢复不了）');
+  assert.equal(restart.calls, 0, '失败发生在重启之前：不重启');
+  assert.equal(stop.calls, 0, '不停服务');
+  assert.deepEqual(readMarkers(dataDir), ['升级前的数据'], '数据库没被换过');
+  assert.equal(res.rollback?.ok, true, `回滚应当成功: ${res.rollback?.message}`);
+  assert.match(res.rollback?.message ?? '', /重新编译前端/);
+});
+
+test('f-⑧ win32 旧依赖树没挪回：回滚按旧 lockfile 重装一次，不停服务、不换数据库', async () => {
+  const { PARKED_DIR_PREFIX } = await import('../src/cli/upgrade-deps.js');
+  const repo = repoWithLockfileChange();
+  seedDeps(repo.target, '旧依赖');
+  const dataDir = await makeDataDir({ markers: ['升级前的数据'] });
+  const restart = fakeService();
+  const stop = fakeService();
+  let ci = 0;
+  const command = commandWith((cmd, args, cwd) => {
+    if (cmd !== 'npm' || args[0] !== 'ci') return { code: 0, stdout: '', stderr: '' };
+    ci += 1;
+    if (ci === 1) {
+      // npm ci 失败，且挪出来的旧树被外力移走（杀软隔离 / 人工清理）：restore 找不到源，必须走重装兜底。
+      for (const entry of fs.readdirSync(cwd)) {
+        if (entry.startsWith(PARKED_DIR_PREFIX)) fs.rmSync(path.join(cwd, entry), { recursive: true, force: true });
+      }
+      return { code: 1, stdout: '', stderr: 'npm error code EPERM' };
+    }
+    seedDeps(cwd, '重装的旧依赖');
+    return { code: 0, stdout: '', stderr: '' };
+  });
+
+  const res = await runUpgrade({
+    targetDir: repo.target,
+    branch: 'master',
+    dataDir,
+    platform: 'win32',
+    runCommand: command.fn,
+    restartService: restart.fn,
+    stopService: stop.fn,
+    skipTypecheck: true,
+    skipBuild: true,
+    skipRestart: true,
+    skipHealthProbe: true,
+    writeStatus: false,
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(ci, 2, '旧树没挪回来，回滚必须按旧 lockfile 重装一次');
+  assert.equal(depsMarker(repo.target), '重装的旧依赖');
+  assert.equal(restart.calls, 0);
+  assert.equal(stop.calls, 0);
+  assert.deepEqual(readMarkers(dataDir), ['升级前的数据']);
+  assert.equal(res.rollback?.ok, true, `回滚应当成功: ${res.rollback?.message}`);
+  assert.match(res.rollback?.message ?? '', /已按旧 lockfile 重装/);
+});

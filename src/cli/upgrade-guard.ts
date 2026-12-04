@@ -187,6 +187,10 @@ export interface UpgradeReport {
   ok: boolean;
   message: string;
   version?: string;
+  /** The process running this pipeline; the next request uses it to tell「还在跑」from「已经死了」. */
+  pid?: number;
+  /** 长命令（`npm ci`）期间的心跳时间戳：让前端区分「报告不动」与「进程真卡死」。 */
+  heartbeatAt?: number;
   /** Set while the pipeline runs; the web dialog polls `GET /api/system/upgrade-status` to show progress. */
   current?: string;
   finished: boolean;

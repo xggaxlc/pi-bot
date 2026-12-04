@@ -7,9 +7,23 @@ export interface ServerIdentity {
   startedAt: number | null;
 }
 
-export const UPGRADE_POLL_TIMEOUT_MS = 120_000;
 export const UPGRADE_POLL_INTERVAL_MS = 1500;
 export const UPGRADE_RELOAD_DELAY_MS = 1500;
+
+/**
+ * 判「卡住了」的三个窗口。**不是**一个总的挂钟上限：升级本身就要好几分钟（npm ci、类型检查、前端编译、
+ * 重启后 180 秒探活窗口、再 300 秒探活）。
+ *
+ * - `STALL`：读得到升级报告，但报告**一个字都没写**。步骤边界会写，长命令（`npm ci`，Windows 上可能跑
+ *   十几分钟）期间后端每 60 秒落一次心跳（`heartbeatAt`），所以「还在装依赖」不会被误判；真卡死时 10 分钟
+ *   没有任何写入才放弃，提示「先看日志、不要中断」而不是叫人杀进程。
+ * - `OFFLINE`：连续读不到报告。重启 + 探活（300s）+ 回滚里再 build:web（1–3 分钟）+ 再探活（300s）
+ *   实测可到 14 分钟，留到 15 分钟。
+ * - `MAX`：绝对上限，再慢也不该让弹窗一直转。
+ */
+export const UPGRADE_POLL_STALL_TIMEOUT_MS = 10 * 60_000;
+export const UPGRADE_POLL_OFFLINE_TIMEOUT_MS = 15 * 60_000;
+export const UPGRADE_POLL_MAX_MS = 40 * 60_000;
 
 export const UPGRADE_PHASE_LABELS: Record<string, string> = {
   preflight: '正在检查当前是否有正在进行的任务…',
@@ -42,8 +56,23 @@ export interface UpgradePollState {
   sawRestart: boolean;
 }
 
+/** 读不到升级报告（服务正在重启 / 还没起来）时用的进度键。 */
+export const UPGRADE_POLL_OFFLINE_KEY = 'offline';
+
+/**
+ * 报告的「进度指纹」：每推进一步（current 变了 / steps 多了一条 / 心跳 / 收尾）都会变。
+ *
+ * `heartbeatAt` 是后端在长命令（`npm ci`）期间落的「我还在干活」心跳：那段时间 `current` 和 `steps` 都不动，
+ * 没有心跳的话一次正常的慢安装会被判成卡死。
+ */
+export function upgradeProgressKey(report: UpgradeResult | null): string {
+  if (!report) return UPGRADE_POLL_OFFLINE_KEY;
+  const heartbeat = report.heartbeatAt ?? 0;
+  return `${report.current ?? ''}#${report.steps?.length ?? 0}#${report.finished ? 'done' : 'run'}#${heartbeat}`;
+}
+
 export type UpgradePollOutcome =
-  | { status: 'pending'; phaseText: string; sawRestart: boolean }
+  | { status: 'pending'; phaseText: string; sawRestart: boolean; progressKey: string }
   | { status: 'ready' }
   | { status: 'failed'; error: string };
 
@@ -68,6 +97,8 @@ export function isNewServerIdentity(pre: ServerIdentity, next: SystemVersionInfo
  *
  * Never marks upgrade complete purely from `/health` 200 OK while `upgrade-status`
  * still reports `finished === false` (the old bug hit the pre-restart `/health`).
+ *
+ * `progressKey` is what the caller compares between rounds to tell「还在往前走」from「卡住了」.
  */
 export async function evaluateUpgradePoll(
   deps: UpgradePollDeps,
@@ -111,6 +142,7 @@ export async function evaluateUpgradePoll(
         status: 'pending',
         phaseText: getUpgradePhaseText('probe', true),
         sawRestart: true,
+        progressKey: upgradeProgressKey(report),
       };
     }
 
@@ -118,6 +150,7 @@ export async function evaluateUpgradePoll(
       status: 'pending',
       phaseText: getUpgradePhaseText(report.current, false),
       sawRestart,
+      progressKey: upgradeProgressKey(report),
     };
   }
 
@@ -151,6 +184,7 @@ export async function evaluateUpgradePoll(
             status: 'pending',
             phaseText: getUpgradePhaseText(latest.current, false),
             sawRestart,
+            progressKey: upgradeProgressKey(latest),
           };
         }
       } catch {
@@ -166,6 +200,7 @@ export async function evaluateUpgradePoll(
       status: 'pending',
       phaseText: getUpgradePhaseText(null, true),
       sawRestart,
+      progressKey: statusReadOk ? upgradeProgressKey(null) : UPGRADE_POLL_OFFLINE_KEY,
     };
   }
 
@@ -173,5 +208,52 @@ export async function evaluateUpgradePoll(
     status: 'pending',
     phaseText: getUpgradePhaseText('preflight', false),
     sawRestart,
+    progressKey: statusReadOk ? upgradeProgressKey(report) : UPGRADE_POLL_OFFLINE_KEY,
   };
+}
+
+export interface UpgradePollClock {
+  now: number;
+  /** 这次升级开始轮询的时刻。 */
+  pollBeginAt: number;
+  /** 最近一次「进度指纹变了」的时刻。 */
+  lastProgressAt: number;
+  /** 连续读不到升级报告的起点；这一轮读得到就是 `null`。 */
+  offlineSince: number | null;
+}
+
+export type UpgradePollVerdict =
+  | { giveUp: false }
+  | { giveUp: true; reason: 'stalled' | 'offline' | 'max'; message: string };
+
+/**
+ * 该不该放弃等待。三个窗口互相独立，先命中哪个算哪个（纯函数，时钟由调用方给，测试不依赖真实时间）。
+ */
+export function evaluateUpgradePollTimeout(clock: UpgradePollClock): UpgradePollVerdict {
+  if (clock.now - clock.pollBeginAt >= UPGRADE_POLL_MAX_MS) {
+    return {
+      giveUp: true,
+      reason: 'max',
+      message: `更新已经超过 ${Math.round(UPGRADE_POLL_MAX_MS / 60_000)} 分钟仍未确认结果，请检查后台服务状态与升级日志。`,
+    };
+  }
+  if (clock.offlineSince !== null && clock.now - clock.offlineSince >= UPGRADE_POLL_OFFLINE_TIMEOUT_MS) {
+    return {
+      giveUp: true,
+      reason: 'offline',
+      message:
+        `服务已连续 ${Math.round(UPGRADE_POLL_OFFLINE_TIMEOUT_MS / 60_000)} 分钟无法连接：` +
+        '更新可能停在重启或探活阶段。请检查服务状态与升级日志后再决定是否重试。',
+    };
+  }
+  if (clock.offlineSince === null && clock.now - clock.lastProgressAt >= UPGRADE_POLL_STALL_TIMEOUT_MS) {
+    return {
+      giveUp: true,
+      reason: 'stalled',
+      message:
+        `升级进度已经 ${Math.round(UPGRADE_POLL_STALL_TIMEOUT_MS / 60_000)} 分钟没有任何变化：` +
+        '后台可能仍在安装依赖或编译，**不要中断升级**。先看升级日志；若日志也确实没有新输出，再考虑重启服务。',
+    };
+  }
+  return { giveUp: false };
 }

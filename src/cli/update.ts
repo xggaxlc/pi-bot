@@ -11,6 +11,7 @@ import {
   formatInFlightReport,
   lockfileFingerprints,
   readUpgradeNotes,
+  readUpgradeReport,
   resolveDataDir,
   writeUpgradeReport,
 } from './upgrade-guard.js';
@@ -49,6 +50,12 @@ import {
   runCommand,
   waitForHealth,
 } from './update-runner.js';
+import {
+  cleanupParkedNodeModules,
+  parkNodeModules,
+  parkStamp,
+  restoreParkedNodeModules,
+} from './upgrade-deps.js';
 
 export {
   checkUpdate,
@@ -109,7 +116,17 @@ export interface RunUpgradeOptions {
   now?: () => number;
   /** Write `upgrade-status.json` so the web dialog can follow a detached upgrade; on by default. */
   writeStatus?: boolean;
+  /** 长命令（`npm ci`）期间多久落一次心跳；默认 `DEFAULT_UPGRADE_HEARTBEAT_MS`（60s），测试可调小。 */
+  heartbeatMs?: number;
+  /** Platform the pipeline believes it runs on; tests inject `win32` to exercise the node_modules parking. */
+  platform?: NodeJS.Platform;
 }
+
+/**
+ * 长命令期间的心跳间隔。前端的「按进展判超时」把「报告不动」当卡死，而 `npm ci` 在 Windows 上可以跑十几
+ * 分钟（比 10 分钟的 STALL 窗口更久），所以跑长命令时每 60 秒落一次心跳。
+ */
+export const DEFAULT_UPGRADE_HEARTBEAT_MS = 60_000;
 
 export const DEFAULT_PROBE_TIMEOUT_MS = 300_000;
 export const MIN_PROBE_TIMEOUT_MS = 1_000;
@@ -140,6 +157,24 @@ export function parseProbeTimeoutMs(raw: string): number {
 }
 
 const defaultWarn = (message: string): void => console.warn(message);
+
+/** `kill(pid, 0)` only probes: true when the process is still there. `EPERM` means it is there but not ours. */
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
+ * 超过这个年龄的 unfinished 报告不再算「上一次还在跑」。
+ *
+ * 报告可能因为断电 / 强杀留在 `finished:false`，而它记的 pid 已经被系统分配给无关进程——光靠
+ * `kill(pid,0)` 会把升级入口永久锁死（网页上也没有清除入口）。四十五分钟足够覆盖任何一次真升级。
+ */
+export const STALE_UPGRADE_REPORT_MS = 45 * 60_000;
 
 /**
  * Resolve the post-restart health probe window: `--probe-timeout` > `PI_BOT_UPGRADE_PROBE_TIMEOUT` > 300s.
@@ -223,8 +258,12 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   );
   const probeIntervalMs = options.probeIntervalMs ?? 1000;
   const totalSteps = UPGRADE_STEPS.length;
+  const platform = options.platform ?? process.platform;
+  const stamp = parkStamp(now());
 
-  const report: UpgradeReport = { ok: false, message: '', finished: false, startedAt: now(), steps: [] };
+  // `pid` is what lets the next request tell「上一次升级还在跑」from「上一次升级死了」：两个升级同时改同一棵
+  // 树（2026-12-04 两次网页升级隔 17 分钟叠在一起）会把彼此的 node_modules 和 git 状态搅乱。
+  const report: UpgradeReport = { ok: false, message: '', finished: false, startedAt: now(), steps: [], pid: process.pid };
   const persist = (): void => {
     if (options.writeStatus !== false) writeUpgradeReport(dataDir, report);
   };
@@ -246,6 +285,57 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
     persist();
     return report;
   };
+  // 长命令期间报告一个字都不写，而前端的「按进展判超时」把「报告不动」当卡死：`npm ci` 在 Windows 上可以
+  // 跑十几分钟，后台明明在装依赖，弹窗已经判失败。所以长命令跑的时候每 `heartbeatMs` 落一次心跳——
+  // 只动 `heartbeatAt`，不改 `current` / `steps`，前端的进度指纹会跟着变。
+  const heartbeatMs = options.heartbeatMs ?? DEFAULT_UPGRADE_HEARTBEAT_MS;
+  const withHeartbeat = async <T>(run: () => Promise<T>): Promise<T> => {
+    if (options.writeStatus === false || heartbeatMs <= 0) return run();
+    const timer = setInterval(() => {
+      report.heartbeatAt = now();
+      persist();
+    }, heartbeatMs);
+    timer.unref();
+    try {
+      return await run();
+    } finally {
+      clearInterval(timer);
+    }
+  };
+
+  // ----------------------------------------------------------------
+  // 并发守卫（必须在第一次 `persist()` 之前）
+  // ----------------------------------------------------------------
+  // 两个升级同时改同一棵树会把彼此的 node_modules、git 状态和数据库搅乱（2026-12-04 两次网页升级隔 17
+  // 分钟叠在一起，后一次在回滚里把前一次刚装的依赖又搅了一遍）。
+  //
+  // 读盘必须早于第一次 `persist()`：`progress('preflight', …)` → `persist()` 会先把 `report.pid =
+  // process.pid` 写到盘上，之后再读盘读到的就是**本次请求自己**，`previous.pid !== process.pid` 永远为假，
+  // 守卫形同虚设。网页升级走的正是这条路径（`src/routes/system-upgrade.ts` 用 `detach`，且不跳过 preflight）。
+  // 拒绝时**一个字节都不写盘**：盘上的 `upgrade-status.json` 属于正在跑的那次升级。
+  if (options.detach) {
+    const running = readUpgradeReport(dataDir);
+    if (
+      running &&
+      running.finished === false &&
+      typeof running.pid === 'number' &&
+      running.pid !== process.pid &&
+      now() - running.startedAt <= STALE_UPGRADE_REPORT_MS &&
+      isProcessAlive(running.pid)
+    ) {
+      // 不调 `finish()`：那也会写盘，把正在跑的那次升级的进度盖成 finished:true。
+      return {
+        ...report,
+        ok: false,
+        finished: true,
+        finishedAt: now(),
+        message:
+          `上一次升级还在进行中（PID ${running.pid}，开始于 ${new Date(running.startedAt).toISOString()}），` +
+          '两个升级同时改同一棵树会把代码、依赖与数据库搅乱，所以本次不启动。' +
+          '请等它结束（进度见「升级进度」）；确认它已经卡死时，先结束那个进程再重试。',
+      };
+    }
+  }
 
   // ----------------------------------------------------------------
   // 步骤 1: 在途工作检查（前置闸门，必须早于 git fetch）
@@ -288,6 +378,8 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
           : { target: options.target ?? 'latest' }),
         ...(options.probeTimeoutMs !== undefined ? { probeTimeoutMs: options.probeTimeoutMs } : {}),
       });
+
+      report.pid = launched.pid ?? process.pid;
 
       const scopeInfo = launched.usedSystemdScope ? ' (systemd transient scope)' : '';
       const launchMessage =
@@ -346,7 +438,14 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   const headBefore = headCommit(git, targetDir);
   if (headBefore) report.fromCommit = headBefore.slice(0, 7);
 
-  const rollback = (reason: string, options: { restoreDatabases?: boolean } = {}): Promise<RollbackReport> =>
+  // 本次升级挪开的依赖目录（绝对路径 → 挪到哪）。回滚只恢复这里记录的：上一次升级残留的 `.tmp-pibot-parked-*`
+  // 不是「这次升级前的树」，拿它覆盖 node_modules 会换上一套与当前 lockfile 无关的依赖。
+  const parkedDirs: Record<string, string> = {};
+
+  const rollback = (
+    reason: string,
+    options: { restoreDatabases?: boolean; restart?: boolean; rebuildWeb?: boolean } = {},
+  ): Promise<RollbackReport> =>
     executeUpgradeRollback({
       reason,
       headBefore,
@@ -359,6 +458,9 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       probeIntervalMs,
       report,
       restoreDatabases: options.restoreDatabases,
+      restart: options.restart,
+      rebuildWeb: options.rebuildWeb,
+      parked: parkedDirs,
       git,
       command,
       stopService,
@@ -483,21 +585,56 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   report.dependencies = { reinstalled: false, changed, dirs: [] };
   progress('deps', changed.length > 0 ? `依赖有变化 (${changed.join(', ')})，执行 npm ci...` : '依赖无变化，跳过 npm ci');
   if (changed.length > 0) {
+    // 上一次升级没删掉的旧依赖目录（还被某个进程占着）在这里顺手清一下；只清足够老的，别误删另一次正在进行的升级。
+    if (platform === 'win32') {
+      for (const dir of [targetDir, path.join(targetDir, 'web')]) {
+        await cleanupParkedNodeModules(dir, { minAgeMs: 6 * 60 * 60 * 1000, now: now() });
+      }
+    }
     for (const lock of changed) {
       const dir = lock.startsWith('web/') ? path.join(targetDir, 'web') : targetDir;
       const label = lock.startsWith('web/') ? 'web' : '.';
-      const ciRes = await command('npm', ['ci'], dir);
+      // Windows：服务进程映射着 node_modules 里的原生库（sharp 的 libvips），npm ci 就地删不掉它，必然 EPERM。
+      // 先把整棵目录改名挪走，再让 npm ci 装进一个空目录（见 upgrade-deps.ts）。挪不动就照旧就地装，至少不比今天差。
+      const park = platform === 'win32' ? parkNodeModules(dir, stamp) : {};
+      if (park.parked) parkedDirs[path.resolve(dir)] = park.parked;
+      const ciRes = await withHeartbeat(() => command('npm', ['ci'], dir));
       if (ciRes.code !== 0) {
-        const failure = await rollback(`npm ci 失败 (${label}): ${ciRes.stderr || ciRes.stdout}`);
+        // npm ci 失败时树可能已经被删了一半：把挪走的那棵原样挪回，不联网、不重装（旧服务没有重启，
+        // 它自己映射着的那几个文件从头到尾没被删过）。
+        const restored = park.parked ? restoreParkedNodeModules(dir, stamp, park.parked) : undefined;
+        if (restored?.ok) delete parkedDirs[path.resolve(dir)];
+        // 旧树没挪回原位（没 park、park 失败、或 restore 失败）：树可能已经被删了一半，回滚不能只退代码，
+        // 否则半棵树会一直留到下一次重启才暴露——现在 `restart:false`，不会自己暴露。让回滚按升级前的
+        // lockfile 重装一次（不是重试刚才那条命令，而是用旧 lockfile）。
+        if (!restored?.ok) {
+          report.dependencies.dirs.push(lock.startsWith('web/') ? 'web' : '');
+          report.dependencies.reinstalled = true;
+        }
+        const failure = await rollback(`npm ci 失败 (${label}): ${ciRes.stderr || ciRes.stdout}`, {
+          restoreDatabases: false,
+          restart: false,
+        });
         report.rollback = failure;
         return finish(
           false,
           `步骤 deps 依赖安装失败: npm ci 在 ${dir} 未通过，已中止升级并保留原 commit ${headBefore.slice(0, 7)}\n` +
-            `${ciRes.stderr || ciRes.stdout}\n${failure.message}`,
+            `${ciRes.stderr || ciRes.stdout}\n` +
+            (restored
+              ? `${restored.ok ? '升级前的依赖目录已原样挪回（未重装）' : `升级前的依赖目录没能挪回：${restored.message}`}\n`
+              : '') +
+            (park.note ? `（${park.note}）\n` : '') +
+            failure.message,
         );
       }
       report.dependencies.dirs.push(lock.startsWith('web/') ? 'web' : '');
-      addStep('deps', true, `npm ci 完成 (${label})`);
+      addStep(
+        'deps',
+        true,
+        `npm ci 完成 (${label})` +
+          (park.parked ? '（升级前的依赖目录已挪到一旁，新实例探活通过后删除）' : '') +
+          (park.note ? `（${park.note}）` : ''),
+      );
     }
     report.dependencies.reinstalled = true;
   } else {
@@ -513,7 +650,8 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
     if (typecheckRes.code !== 0) {
       // 还没重启：代码退回旧 commit（服务本来就在跑旧代码），不留一棵半升级的树。
       if (!options.skipPull && headBefore) {
-        report.rollback = await rollback('npm run typecheck 未通过');
+        // 还没重启：旧服务一直在跑旧代码，磁盘上的代码退回就够——不停服务、不换库（重启只会多一段没人应答的窗口）。
+        report.rollback = await rollback('npm run typecheck 未通过', { restoreDatabases: false, restart: false });
       }
       return finish(
         false,
@@ -531,7 +669,14 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   if (!options.skipBuild) {
     const buildRes = await command('npm', ['run', 'build:web'], targetDir);
     if (buildRes.code !== 0) {
-      if (!options.skipPull && headBefore) report.rollback = await rollback('npm run build:web 未通过');
+      // 失败的构建可能已经把 public/ 清空或写了一半：退回旧代码后重新编译一次，旧服务才继续有前端可用。
+      if (!options.skipPull && headBefore) {
+        report.rollback = await rollback('npm run build:web 未通过', {
+          restoreDatabases: false,
+          restart: false,
+          rebuildWeb: true,
+        });
+      }
       return finish(
         false,
         `步骤 build 编译前端失败: npm run build:web 未通过\n${buildRes.stderr || buildRes.stdout}` +
@@ -622,7 +767,11 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       if (!options.skipPull && headBefore) {
         const codeOnly = restartRes.stage === 'start';
         progress('rollback', `重启失败，自动回滚到 ${headBefore.slice(0, 7)}...`);
-        const rolled = await rollback(`重启失败: ${restartRes.message}`, { restoreDatabases: !codeOnly });
+        const rolled = await rollback(`重启失败: ${restartRes.message}`, {
+          restoreDatabases: !codeOnly,
+          // 构建跑过才需要重建：public/ 里是新版本的静态资源，而代码已经退回旧 commit。
+          rebuildWeb: !options.skipBuild,
+        });
         report.rollback = rolled;
         addStep('rollback', rolled.ok, rolled.message);
         return finish(
@@ -654,7 +803,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
     if (!probe.ok) {
       addStep('probe', false, `探活失败: ${probe.error}`);
       progress('rollback', `探活失败，自动回滚到 ${headBefore.slice(0, 7)}...`);
-      const rolled = await rollback(probe.error ?? '新版本探活失败');
+      const rolled = await rollback(probe.error ?? '新版本探活失败', { rebuildWeb: !options.skipBuild });
       report.rollback = rolled;
       addStep('rollback', rolled.ok, rolled.message);
       return finish(
@@ -670,5 +819,15 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   report.version = version;
   const notes = readUpgradeNotes(targetDir, version);
   if (notes.found) report.notes = notes;
-  return finish(true, `平滑升级成功并已通过健康探活 (v${version})`);
+  // 旧依赖目录留到此刻才删：新实例已经通过探活、旧进程已经死了，删得掉（进程还活着时删是 EPERM）。
+  // 只删本次 stamp 的容器与 discarded：别的一次升级留下的 `.tmp-pibot-discarded-*` 可能正等人手工换回。
+  const keptParked: string[] = [];
+  for (const dir of [targetDir, path.join(targetDir, 'web')]) {
+    keptParked.push(...(await cleanupParkedNodeModules(dir, { onlyStamps: [stamp] })).kept);
+  }
+  const keptNote =
+    keptParked.length > 0
+      ? `；注意：升级前的依赖目录仍被占用没能删除（${keptParked.join(', ')}），下次升级会再清`
+      : '';
+  return finish(true, `平滑升级成功并已通过健康探活 (v${version})${keptNote}`);
 }
