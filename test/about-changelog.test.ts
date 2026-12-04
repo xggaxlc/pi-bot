@@ -198,3 +198,51 @@ test('ChangelogCard & AboutTab: 无更新时也常驻显示可滚动全量更新
   assert.match(aboutSource, /mergeChangelogForDisplay\(/);
   assert.equal(aboutSource.includes('有更新时会在下方展示对应版本的更新说明'), false);
 });
+
+/**
+ * v0.40.31 实测：发版后 CHANGELOG 顶部残留一段只有三个空 `### ` 标题的 `## 未发布`，
+ * 原样渲染出去，用户在「关于 → 更新说明」最上面看到
+ * 「未发布 / 更新内容 / 升级须知 / 技术细节」五个光秃秃的标题。
+ * 这里钉住：展示用文本里不许出现非版本段落。
+ */
+const WITH_UNRELEASED_SHELL = [
+  "## 未发布",
+  "",
+  "### 更新内容",
+  "",
+  "### 升级须知",
+  "",
+  "### 技术细节",
+  "",
+  "## v1.2.0 — 2026-11-30",
+  "",
+  "### 更新内容",
+  "",
+  "- 新增功能 B",
+  "",
+  "## v1.1.0 — 2026-11-29",
+  "",
+  "### 更新内容",
+  "",
+  "- 新增功能 A",
+  "",
+].join("\n");
+
+test("extractAllChangelogText: 不渲染非版本段落（`## 未发布` 空壳）", () => {
+  const extracted = extractAllChangelogText(WITH_UNRELEASED_SHELL);
+  assert.equal(extracted.includes("## 未发布"), false, "非版本段落不该出现在展示文本里");
+  assert.ok(extracted.startsWith("## v1.2.0"), "第一个渲染出来的应是版本段落");
+  assert.ok(extracted.includes("## v1.1.0"));
+});
+
+test("mergeChangelogForDisplay: 本地含非版本段落时也不渲染它", () => {
+  const merged = mergeChangelogForDisplay({
+    localText: WITH_UNRELEASED_SHELL,
+    pendingText: "## v1.3.0 — 2026-12-01\n\n### 更新内容\n\n- 新增功能 C\n",
+    hasUpdate: true,
+  });
+  assert.equal(merged.pendingMissing, false);
+  assert.equal(merged.text.includes("## 未发布"), false);
+  assert.ok(merged.text.startsWith("## v1.3.0"));
+  assert.ok(merged.text.includes("## v1.2.0"), "本地历史版本不能被丢掉");
+});

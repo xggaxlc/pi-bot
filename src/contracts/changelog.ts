@@ -156,7 +156,11 @@ function joinSections(sections: ChangelogSection[]): string {
 export function extractAllChangelogText(markdown: string): string {
   const sections = splitChangelogSections(markdown);
   if (sections.length === 0) return markdown.trim();
-  return joinSections(sections);
+  // 只展示 `## vX.Y.Z` 版本段落。`## 未发布` 这类没有版本号的标题是发版前的暂存区
+  // （见 scripts/changelog-reset-unreleased.mjs），没有任何版本号可言；原样渲染出去，
+  // 用户会在「关于 → 更新说明」顶部看到一串光秃秃的标题。
+  const versioned = sections.filter((section) => section.version !== null);
+  return joinSections(versioned.length > 0 ? versioned : sections);
 }
 
 export function resolveRawChangelogText(changelogText?: string, changelog: unknown[] = []): string {
@@ -209,7 +213,12 @@ export function mergeChangelogForDisplay(input: {
     return { text: combined, pendingMissing: false };
   }
 
-  const orderedPending = sortSectionsNewestFirst(pendingSections);
+  const versionedPending = pendingSections.filter((section) => section.version !== null);
+  if (versionedPending.length === 0) {
+    // pending 里全是非版本标题：当作没有 pending，别把本地版本段落整个丢掉。
+    return { text: localBody, pendingMissing: true };
+  }
+  const orderedPending = sortSectionsNewestFirst(versionedPending);
   if (!localRaw) {
     return { text: joinSections(orderedPending), pendingMissing: false };
   }
@@ -226,8 +235,9 @@ export function mergeChangelogForDisplay(input: {
       pendingMissing: false,
     };
   }
+  // 同样剔掉非版本段落（`## 未发布`）：留着它会以空标题形式插在合并结果最前面。
   const remainingLocal = localSections.filter(
-    (section) => section.version === null || !seenVersions.has(section.version),
+    (section) => section.version !== null && !seenVersions.has(section.version),
   );
   return {
     text: joinSections([...orderedPending, ...remainingLocal]),
