@@ -23,6 +23,30 @@
 - 包内每条 entry 增 `ref`（源 entry id，只作包内引用键）/ `head` / `edits`；导入顺序 `tx.appendEntry` 并用返回值建 `ref → 新 EntryId` 映射，`head: 'self'` 原样保留。老包（无这三个字段）照常导入。`edits.replace.messages` 与 `model` 同口径剔密钥；形状不合法的 message（缺 `role`）会被丢掉并计数，不再落库后让 `context()` 抛错。
 - 决策记录 D272（修正 D270 决定 1）；回归在 `test/bot-transfer-import.test.ts`（基线 `6c236c67` 上前三条为红）。
 
+## v0.40.28 — 2026-12-04
+
+### 更新内容
+
+- **工作台的分身列表和 Bot 协作任务列表改成翻页加载**：这两个列表原来一次最多取回固定条数，记录多了以后既慢又看不全。现在每页 50 条，展开历史时可以「加载更多」，标题上的数字是数据库里的真实总数（进行中 / 已归档分开统计），不再受「只显示最近若干条」的限制。
+- **历史话题列表改成新话题在前，并支持翻页**：右侧「历史话题」原来是从老到新一路排下来，聊得久的会话要滚到底才能看到当前话题。现在最新话题在第一行，每页 50 条，标题显示「已显示 50 / 137」这样的进度。排序和分页都放在服务端：如果只在前端把一页倒过来，下一页仍然比上一页更老，顺序就乱了。
+- **Bot 迁移不再丢掉压缩边界和编辑记录**：把 Bot 迁移到另一个实例时，原先会丢弃上下文压缩的「保留起点」和消息编辑记录。长会话导入后，被压缩掉的历史会重新回到上下文里，导致超出模型长度上限而报错。现在这些记录会一起迁移并重新映射到新的消息编号。
+
+### 升级须知
+
+- 有在途工作不能升级；升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 前后端都有改动，升级后请刷新一次页面；浏览器里停留着旧前端连新服务端会自动回退到兼容路径，不会出错。
+- 不涉及数据结构、配置或依赖变化，回退到 0.40.27 不需要恢复备份。
+
+### 技术细节
+
+- #611 工作台分页：`GET /api/tasks?crossBot=1&paged=1` 与 `GET /api/subagents?paged=1` 按 `created_at DESC, id DESC` 游标分页，首屏带出进行中记录 + 最新 50 条归档 + 数据库真实计数 `{ total, active, archived }`。不带 `paged=1` 的旧调用保持原数组形状与查询计划不变。`EXPLAIN QUERY PLAN` 确认分页落在 `page` CTE 的 `LIMIT` 上并走 `idx_work_items_created_at`，不是取回内存再切。
+- #611 里 `web/src/lib/subagentsFetch.ts` 的 `inflightKey()` 一度把 `\u0000` 转义写成了真实的 0x00 字节，导致 git 把该文件当二进制（`git diff` 显示 `Bin`、`rg` 默认跳过）。已改回转义写法，并新增 `test/nul-source-guard.test.ts` 扫源码里的裸 NUL，命中时报出文件与字节偏移。
+- #612 历史话题分页：新增 `topicsPage()`，服务端返回新→旧并给游标 `{v:1,before:index}`；新话题只会拿到更大的 `index`，所以翻页途中写入既不漏也不重。`index` 仍是话题的真实时序位置，「#7」永远是第 7 个话题。`topics()` 旧接口保持升序形状不变。
+- #612 为什么不在 SQL 里算 `entryCount`：平台的 `entryCount` 走 `toThreadEntry`，即真正会渲染的条目。用生产库副本实测同一会话 15 段全部不一致（`app.work-answer`、`app.scheduled-report` 的 wake 报告、`app.acp-reply` 在 SQL 里算数但一个都不渲染），`preview` 还要按 `fromUser ?? fromAny` 跳过 divider。在 SQL 复现等于把 `formatThreadEntry` 连同内存里的附件墓碑一起搬进查询，会成为第二份真相。
+- #612 的话题表缓存以「最新 entry id」为 key：`entries` 只追加（全仓与底座都没有 `UPDATE entries`），所以任何能改变话题表的写入都会推走这个 id，不需要写钩子、不需要在 `pi.reset` 或切会话时手动失效。上限 64 条，按 LRU 淘汰。
+- #609 迁移修复：`head`（压缩保留起点）与 `edits`（消息编辑）随包导出，导入时重映射到目标实例的新 entry id；`edits.replace.messages` 增加形状校验，不合法直接丢弃并计数。测试覆盖引用不在包内（含前向引用）、老包回归、密钥剔除、非法 message、压缩边界在目标上下文生效。
+- 发版门禁（aaf89244）：`npm run check` 3391 tests / 3379 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
+
 ## v0.40.27 — 2026-12-04
 
 ### 更新内容
