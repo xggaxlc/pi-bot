@@ -108,6 +108,10 @@ const REGISTRY_PATH_KEYS = [
 /**
  * 读注册表里的 PATH（机器级 + 用户级），展开 `%VAR%` 后按 `;` 拆开。
  *
+ * 两个键都读，不因为机器级非空就收工：机器级 PATH 几乎总是非空（`%SystemRoot%\system32` 之类），
+ * 在它那儿停下等于永远读不到用户级；而「Git 装在用户目录下、只有用户级 PATH 有它」是很常见的情况。
+ * 两段合并后去重，到底哪个目录里有 git.exe 由调用方逐个探。
+ *
  * 用 `reg.exe` 而不是 PowerShell：System32 里一定有，启动快，且不会碰到执行策略。
  * 读失败（键不存在、权限不足、reg 不在）一律当空——这是兜底路径，不能因为它把检查更新弄挂。
  */
@@ -122,7 +126,6 @@ export function readWindowsPathFromRegistry(env: NodeJS.ProcessEnv = process.env
       const directory = entry.trim();
       if (directory && !directories.includes(directory)) directories.push(directory);
     }
-    if (directories.length > 0) break;
   }
   return directories;
 }
