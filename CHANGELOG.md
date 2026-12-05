@@ -8,6 +8,35 @@
 > 记录规则：发版前把本版本的三段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级按版本区间把对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.36 — 2026-12-05
+
+### 更新内容
+
+- **打开工作台时，新来的审批和工单不会再漏掉了**：两个相关问题一起修了。一是刚打开工作台、或者切换 Bot / 话题的那一小段时间里新产生的审批与任务，以前界面收不到，要等下一次刷新才冒出来；二是反过来——界面已经通过实时推送显示了新工单，随后一个更早发出的列表请求返回，会把新工单盖掉、从列表里消失。现在两种情况都不会了：首屏和切会话后会补拉一次，而补拉的结果会先把请求期间实时推过来的改动重放上去，不会用旧列表覆盖新内容。
+- **Windows 上「检查更新」等处不再弹黑色控制台窗口（补完剩下几处）**：上一版修的是远程命令与运行环境探活弹出的 `ssh.exe` 窗口；这次把剩下的几处也覆盖了——检查更新时调用的 git、探测主机名、以及 ACP 智能体相关的子进程。它们现在都在后台运行，不抢焦点。
+- **「在 VS Code 中打开」不再要求你配 SSH 别名**：删掉了两条设置（「本机 SSH 目标」和「环境别名」）以及配套的橙色提示。以前在端口转发 / 反向代理这类常见部署下，这些提示会一直挂着，要求你去 `~/.ssh/config` 里配 Host 别名；而填错了只会静默退回，看不出哪里不对。现在工作区卡片只负责把目录交出去，连接方式统一是 `user@host`，端口、跳板机和密钥交给你的 ssh config 与 VS Code 自己处理——那本来就是它们认的位置。
+- **Windows 上找不到 Git 时，报错能看懂了**：以前「设置 → 关于 → 检查更新」会直接甩出一句 `spawnSync git ENOENT`。根因是服务进程的 PATH 是它启动那一刻的快照——Git 后来装好了，但装完没重启服务，进程里就一直没有它。现在会依次查进程 PATH、系统级与用户级注册表里的 PATH、以及 Git for Windows / Scoop / Chocolatey 的常见安装目录；真找不到时给一句能照着做的中文提示（装 Git、改完 PATH 重启，或者用环境变量直接指定 git 路径），原始报错不再直接丢给用户。
+
+### 升级须知
+
+- **有在途工作不能升级**：升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- **前端有改动**，升级后请强制刷新页面（`Ctrl/Cmd+Shift+R`）再用。
+- **以前填过「本机 SSH 目标」或「环境别名」的用户**：这两条设置已经删掉，填过的值不会再被读取，也不需要手动清理。如果你原来必须靠别名才能从 VS Code 连上远程机器，现在请把端口 / 跳板机 / 密钥写进 `~/.ssh/config`——VS Code 只认这个位置。
+- **Windows 用户**：检查更新现在会在进程 PATH 里找不到 git 时去读注册表里的 PATH，并尝试几个常见安装目录。这些兜底读取失败（键不存在、权限不足、`reg.exe` 不可用）都会静默跳过，不会让检查更新报错；只有在全部落空时才给出「没找到 Git」的提示。
+- 这一版不涉及数据库结构变更、依赖版本变化或配置迁移；回退只需 revert 对应提交。
+
+### 技术细节
+
+- 看板补拉（#653，修 #649）：`web/src/app/useAppEvents.ts` 去掉首连时的早退，每条 `connected` 都补拉一次 `/api/tasks` + `/api/approvals`；切会话 / 切 Bot 也会重新触发，不只是首次连接。同时 `useAppBootstrap.ts` 加了模块级 `boardRefreshSeq` 守卫——首连必然双发（挂载一次、`connected` 一次），而 `writeTasks` / `writeApprovals` 是无条件整表替换，慢的那发后到会把新数据盖回旧的，所以过期响应连同它的失败状态一起丢弃（tasks 与 approvals 必须一起丢，否则看板与审批队列会停在两个时刻）。
+- 看板快照重放（#659，修 #657）：`web/src/app/boardSnapshot.ts` 新增「在途窗口 + 增量记账」。刷新开始时打开窗口（`finally` 里关，任何早退路径都收得住），窗口内实时推送的写入改走 `writeTaskIncrement` / `writeApprovalIncrement`——照旧写 store，再把「这一行写后的样子」按 id 记进缓冲（后到覆盖先到，行没了记墓碑）；快照落地时先摊开快照、再逐条重放，重放走的是与实时帧同一套 `upsertTask` / `upsertApproval` 规则（`updatedAt` 防回退、终态不被 pending 复活），不另立一套。刻意**不**采用「发现有增量就丢快照」——首屏 store 是空的，丢掉快照就只剩实时送来的那一条。审批决定（点允许 / 拒绝后的 upsert）也接到同一入口，否则本地已落终态的审批会被在途快照盖回 pending，变成点了只会 404 的幽灵卡片。`boardRefreshSeq` 的语义原样保留：它管「多份 HTTP 快照之间谁最新」，与这个增量维度是两个问题，都得在。
+- 记忆写入通知收敛（#654，#643）：`MemoryStore` 里 `withWriteNotice` 成为唯一发布点，五个写入口（`apply` / `replaceAll` / `undo` / `writeTopic` / `deleteTopic`）把正文交给它；它问的是 `writeMemoryFile` / `removeMemoryFile` 留下的账（仅有的两个改记忆文件的地方），所以「写了记忆却不通知界面」不再可能靠漏写一句静默发生。按 `(scope, owner)` 去重，嵌套写入共用最外层发布时机；发布在正常返回后而非 `finally`，与重构前「通知是写路径最后一句」逐字同口径。监听器重入写入时先把账本交出去，那次写入自己发布，通知条数与重构前一致。
+- 删除 `/api/user-profile`（#658，修 #655）：这条路由走 `DomainStore.writeUserProfile` 直接 `writeTextAtomic(USER.md)`，绕开了 FTS 索引、`memory_events` 审计、撤销、密钥扫描与长度上限——前端一次都没调用过，但名字比正式入口更直白，留着就是给后来人挖坑。现在 `USER.md` 只剩 `PUT /api/memory/user` 一个写入口，`MemoryService.saveUserProfile`、`Platform` 上的转发、`DomainStore.readUserProfile` / `writeUserProfile` 一并删除；`ensureSeeded()` 的 seed 保留（那是初始化，不是写路径）。D47「改用户档案要重冻所有会话」没有丢——`refreshAfterUiMemoryChange('user')` 做的是同一套遍历。新增 `test/memory-user-single-write-path.test.ts`：剥注释后扫源码，路由层不得出现写 `USER.md`，且路由表里不能有 `/api/user-profile`（配正向对照：唯一写入口必须在）。
+- Windows 子进程窗口（#651）：`src/cli/update-git.ts`、`src/server.ts`、`src/cli/daemon.ts`、`src/routes/host-guard.ts`、`src/runtime/acp-auth.ts`、`src/runtime/acp-manager.ts`、`src/runtime/extension-authoring.ts`、`src/cli/update-runner.ts` 共九处 `spawn` / `spawnSync` / `execFileSync` 补 `windowsHide: true`；新增 `test/win32-console-window.test.ts` 钉住这九个调用点，漏一处就红。
+- Windows git 兜底（#656，D277）：新增 `src/cli/git-executable.ts`，解析顺序是 `PI_BOT_GIT` → 进程 PATH + `PATHEXT`（复用 `findExecutableOnPath`，与 cmd.exe 规则一致，从 `spawn-command.ts` 导出以免两套实现漂移）→ 注册表 PATH（机器级 + 用户级，`reg query` 读并展开 `%VAR%`）→ 常见安装目录；POSIX 一律返回 `git`，行为不变；win32 命中后缓存、未命中不缓存，装完 Git 下一次检查就生效。`reg.exe` 输出按控制台代码页解码：先试 UTF-8，出现替换字符再按 GBK 重解——中文 Windows 的控制台代码页是 936，`C:\Users\<中文名>\…` 按 UTF-8 读会变成替换字符，拼出的路径不存在，兜底会静默失效。`reg.exe` 调用带 2 秒超时并吞掉全部失败。`describeFetchFailure()` 新增 `git-missing` 分支，把 `spawnSync git ENOENT` / `git: command not found` 翻成可照做的中文提示。
+- 工作区设置删减（#652，D276）：「在 VS Code 中打开」只交付目录。删除 `editor.localSshTarget` / `editor.sshAliases` 两条设置、`parseSshAliases` / `resolveLocalSshTarget` / `isLoopbackHost` 三个函数、以及工作区卡片与检查器里的橙色提示条；`EditorOpenTarget` 契约收缩，去掉 `requiresAlias` / `hint`。保留 `GET /api/editor/target` 的路径、环境、路径来源、URI 编码与 Windows 路径归一，本机与远程两条分支折叠成同一个目标形状。
+- 测试：新增 `test/board-refresh-seq-guard.test.ts`、`test/init-window-board-catchup.test.ts`、`test/board-snapshot-sse-merge.test.ts`、`test/memory-write-notices.test.ts`、`test/memory-user-single-write-path.test.ts`、`test/git-executable.test.ts`、`test/win32-console-window.test.ts`、`test/editor-target` 系列改写。各条均配负对照（还原修复必须变红），其中看板重放的负对照是摘掉重放后四条转红、而「窗口外行为不变」那条仍绿，证明变异是外科式的。
+- 发版门禁（678e2e5b）：`npm run check` 3545 tests / 3533 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
+
 ## v0.40.35 — 2026-12-05
 
 ### 更新内容
