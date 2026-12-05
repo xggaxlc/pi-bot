@@ -15,7 +15,6 @@ const {
   WorkspaceCardView,
   WorkspaceCard,
   workspaceEnvLabel,
-  workspaceTargetHint,
   openWorkspaceTarget,
   WORKSPACE_CARD_TITLE,
   WORKSPACE_CARD_MOBILE_HINT,
@@ -24,11 +23,10 @@ const {
   WorkspaceCardView: any;
   WorkspaceCard: any;
   workspaceEnvLabel: (envId?: string, envName?: string | null) => string;
-  workspaceTargetHint: (target: any) => string | null;
   openWorkspaceTarget: (
     request: { botId: string; path: string; envId: string },
     deps?: { fetchTarget?: any; openUri?: (uri: string) => boolean },
-  ) => Promise<{ state: { status: string; message?: string }; hint?: string }>;
+  ) => Promise<{ state: { status: string; message?: string } }>;
   WORKSPACE_CARD_TITLE: string;
   WORKSPACE_CARD_MOBILE_HINT: string;
   WORKSPACE_LAUNCH_FAILED: string;
@@ -112,18 +110,10 @@ test('环境徽标：有环境名就用环境名（裸 id 不给用户看）；l
   });
 });
 
-test('提示条：后端给了 hint / 要求配别名时显示，与工作台「工作区」区同一句话', async () => {
-  assert.equal(workspaceTargetHint(null), null);
-  assert.equal(workspaceTargetHint({ requiresAlias: false, hint: '' }), null);
-  assert.equal(workspaceTargetHint({ requiresAlias: false, hint: '  要配别名  ' }), '要配别名');
-  const fallback = workspaceTargetHint({ requiresAlias: true, hint: '' });
-  assert.ok(fallback && fallback.includes('~/.ssh/config'), '只说「要配别名」时给默认句');
-
-  const html = await render({ hint: '这台机器还没配 SSH 别名' });
-  assert.ok(html.includes('data-ui="workspace-alias-hint"'));
-  assert.ok(html.includes('这台机器还没配 SSH 别名'));
+test('卡片上没有 SSH 别名的提示条（后端已不再给 hint）', async () => {
   const bare = await render({});
-  assert.ok(!bare.includes('data-ui="workspace-alias-hint"'), '没提示时不占位置');
+  assert.equal(bare.includes('data-ui="workspace-alias-hint"'), false);
+  assert.equal(bare.includes('~/.ssh/config'), false);
 });
 
 test('容器层逻辑：一次点击只发一次请求，且带分享时捕获的 envId', async () => {
@@ -134,7 +124,7 @@ test('容器层逻辑：一次点击只发一次请求，且带分享时捕获�
     {
       fetchTarget: async (query: Record<string, unknown>) => {
         calls.push(query);
-        return { vscodeUri: 'vscode://vscode-remote/ssh-remote+jp-arm/srv/app', requiresAlias: false, hint: '' };
+        return { vscodeUri: 'vscode://vscode-remote/ssh-remote+jp-arm/srv/app' };
       },
       openUri: (uri: string) => {
         opened.push(uri);
@@ -147,7 +137,6 @@ test('容器层逻辑：一次点击只发一次请求，且带分享时捕获�
   assert.deepEqual(calls[0], { botId: 'bot-a', path: PATH, envId: 'jp-arm' }, 'envId 用分享时捕获的那个');
   assert.deepEqual(opened, ['vscode://vscode-remote/ssh-remote+jp-arm/srv/app'], '链接原样交给浏览器');
   assert.equal(outcome.state.status, 'idle');
-  assert.equal(outcome.hint, undefined);
 });
 
 test('容器层逻辑：服务端失败 → 服务端原话；唤起失败 → 单独的提示，都不重试', async () => {
@@ -169,13 +158,12 @@ test('容器层逻辑：服务端失败 → 服务端原话；唤起失败 → �
   const launchFailed = await openWorkspaceTarget(
     { botId: 'bot-a', path: PATH, envId: 'local' },
     {
-      fetchTarget: async () => ({ vscodeUri: 'vscode://file/x', requiresAlias: true, hint: '' }),
+      fetchTarget: async () => ({ vscodeUri: 'vscode://file/x' }),
       openUri: () => false,
     },
   );
   assert.equal(launchFailed.state.status, 'error');
   assert.equal(launchFailed.state.message, WORKSPACE_LAUNCH_FAILED);
-  assert.ok(launchFailed.hint && launchFailed.hint.includes('~/.ssh/config'), '唤起失败也要提示要配别名');
 });
 
 test('接线：role=workspace-card 的行画成工作区卡片（不落到普通气泡）', async () => {

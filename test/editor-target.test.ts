@@ -2,11 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildVscodeRemoteUri,
-  isLoopbackHost,
   localEditorTarget,
-  parseSshAliases,
   remoteEditorTarget,
-  resolveLocalSshTarget,
   resolveRequestHostname,
 } from '../src/domain/editor-target.js';
 import type { RemoteEnvironmentConfig } from '../src/contracts/environments.js';
@@ -29,11 +26,6 @@ test('buildVscodeRemoteUri keeps the path separators and leaves the ssh target a
   assert.equal(
     buildVscodeRemoteUri('root@192.168.9.123', '/mnt/rust/monitor'),
     'vscode://vscode-remote/ssh-remote+root@192.168.9.123/mnt/rust/monitor',
-  );
-  // 别名同样是合法 target，`@` 不编码
-  assert.equal(
-    buildVscodeRemoteUri('tider-workspace2', '/root/pi-bot'),
-    'vscode://vscode-remote/ssh-remote+tider-workspace2/root/pi-bot',
   );
   assert.doesNotMatch(buildVscodeRemoteUri('root@192.168.9.123', '/a'), /%40/);
 });
@@ -61,51 +53,6 @@ test('buildVscodeRemoteUri 归一 Windows 绝对路径：反斜杠换 /、补前
   assert.equal(buildVscodeRemoteUri('root@h', ''), 'vscode://vscode-remote/ssh-remote+root@h/');
 });
 
-test('parseSshAliases reads envId=alias lines and ignores blank lines / comments / junk', () => {
-  const raw = [
-    '# 我电脑上的 ssh config 别名',
-    '',
-    '   ',
-    'tider-workspace2=tider-dev',
-    '  build-box = build  ',
-    '',
-    '没有等号的一行',
-    '=只有别名',
-    'no-alias=',
-    '# tider-workspace2=commented-out',
-  ].join('\n');
-  assert.deepEqual(parseSshAliases(raw), {
-    'tider-workspace2': 'tider-dev',
-    'build-box': 'build',
-  });
-});
-
-test('parseSshAliases: later duplicates win, CRLF works, value may contain =', () => {
-  assert.deepEqual(parseSshAliases('a=first\r\na=second\r\n'), { a: 'second' });
-  assert.deepEqual(parseSshAliases('a=user@host:2222'), { a: 'user@host:2222' });
-  assert.deepEqual(parseSshAliases(''), {});
-});
-
-test('parseSshAliases: 单行输入也能写多台（逗号 / 分号分隔）', () => {
-  // 设置页的 string 是单行 `<input>`：用户没法真的敲换行，多台机器只能写在一行里。
-  assert.deepEqual(parseSshAliases('tider-workspace2=tider-dev, build-box=build'), {
-    'tider-workspace2': 'tider-dev',
-    'build-box': 'build',
-  });
-  assert.deepEqual(parseSshAliases('a=x;b=y'), { a: 'x', b: 'y' });
-  assert.deepEqual(parseSshAliases('a=x, , b=y;'), { a: 'x', b: 'y' });
-});
-
-test('parseSshAliases: 含空白 / 斜杠 / # / ? 的别名一律丢弃（拼进 URI 会指错机器或目录）', () => {
-  assert.deepEqual(parseSshAliases('a=my dev'), {});
-  assert.deepEqual(parseSshAliases('a=my/dev'), {});
-  assert.deepEqual(parseSshAliases('a=my#dev'), {});
-  assert.deepEqual(parseSshAliases('a=my?dev'), {});
-  assert.deepEqual(parseSshAliases('a=ok-name_1.2'), { a: 'ok-name_1.2' });
-  // `user@host` / 冒号端口是老用法（Remote-SSH 本身不吃端口，但不能在解析层丢掉）
-  assert.deepEqual(parseSshAliases('a=user@host:2222'), { a: 'user@host:2222' });
-});
-
 test('resolveRequestHostname prefers x-forwarded-host, drops the port, falls back to localhost', () => {
   assert.equal(resolveRequestHostname('pi.example.com:8443', '127.0.0.1:3210'), 'pi.example.com');
   assert.equal(resolveRequestHostname(undefined, '192.168.9.123:3210'), '192.168.9.123');
@@ -115,12 +62,6 @@ test('resolveRequestHostname prefers x-forwarded-host, drops the port, falls bac
   // 代理链取第一个；IPv6 字面量的端口在 `]` 之后
   assert.equal(resolveRequestHostname('a.example.com, b.internal:80', 'x'), 'a.example.com');
   assert.equal(resolveRequestHostname(undefined, '[::1]:3210'), '[::1]');
-});
-
-test('resolveLocalSshTarget uses the setting when set, else system-user@host', () => {
-  assert.equal(resolveLocalSshTarget('  root@192.168.9.123  ', 'pi', 'localhost'), 'root@192.168.9.123');
-  assert.equal(resolveLocalSshTarget('', 'root', '192.168.9.123:3210'), 'root@192.168.9.123:3210');
-  assert.equal(resolveLocalSshTarget('   ', 'root', 'localhost'), 'root@localhost');
 });
 
 test('localEditorTarget: 本机只有 bot-home 一种来源（工作区 = Bot 自己的私有目录）', () => {
@@ -138,8 +79,8 @@ test('localEditorTarget: 本机只有 bot-home 一种来源（工作区 = Bot �
     target.vscodeUri,
     'vscode://vscode-remote/ssh-remote+root@192.168.9.123/root/.pi-bot/bots/pi-bot-backend/home',
   );
-  assert.equal(target.requiresAlias, false);
-  assert.equal(target.hint, null);
+  // 契约里只剩「要打开什么」，不再有别名 / 提示字段
+  assert.deepEqual(Object.keys(target).sort(), ['env', 'path', 'pathSource', 'sshTarget', 'vscodeUri']);
 });
 
 test('localEditorTarget: 老数据传 workspace / workspacePath 也不能再标成 workspace', () => {
@@ -153,74 +94,38 @@ test('localEditorTarget: 老数据传 workspace / workspacePath 也不能再标�
   const target = localEditorTarget({ ...legacy, workspace: 'pi-bot-dev', workspacePath: '/mnt/www/pi-bot-dev' } as never);
   assert.equal(target.pathSource, 'bot-home');
   assert.equal(target.path, '/root/.pi-bot/bots/pi-bot-backend/home');
-  assert.equal(target.hint, null);
 });
 
-test('localEditorTarget: 回环地址访问且没填远程目标 → 给出可操作 hint', () => {
-  const base = {
+test('localEditorTarget: 分享路径优先，pathSource 标成 shared-path', () => {
+  const target = localEditorTarget({
     envId: 'local',
     name: 'tider-workspace',
     cwd: '/root/.pi-bot/bots/pi-bot-backend/home',
-    sshTarget: 'root@localhost',
-  };
-  const hinted = localEditorTarget({ ...base, loopbackHost: true, explicitSshTarget: false });
-  assert.ok(hinted.hint && hinted.hint.includes('VS Code 远程目标'));
-  // 用户显式填了目标就不再提醒
-  assert.equal(localEditorTarget({ ...base, loopbackHost: true, explicitSshTarget: true }).hint, null);
-  // 非回环访问不提醒
-  assert.equal(localEditorTarget({ ...base, loopbackHost: false }).hint, null);
-  // 回环判断本身
-  assert.equal(isLoopbackHost('localhost'), true);
-  assert.equal(isLoopbackHost('127.0.0.1'), true);
-  assert.equal(isLoopbackHost('[::1]'), true);
-  assert.equal(isLoopbackHost('192.168.9.123'), false);
-  assert.equal(isLoopbackHost('127.example.com'), false);
-});
-
-test('remoteEditorTarget: 22 port + no key → plain user@host, no alias required', () => {
-  const target = remoteEditorTarget({ env: remoteEnv() });
-  assert.equal(target.env.id, 'tider-workspace2');
-  assert.equal(target.env.isLocal, false);
-  assert.equal(target.env.port, 22);
-  assert.equal(target.path, '/root');
-  assert.equal(target.pathSource, 'env-cwd');
-  assert.equal(target.sshTarget, 'root@192.168.9.123');
-  assert.equal(target.vscodeUri, 'vscode://vscode-remote/ssh-remote+root@192.168.9.123/root');
-  assert.equal(target.requiresAlias, false);
-  assert.equal(target.hint, null);
-});
-
-test('remoteEditorTarget: non-22 port or identityFile without alias → requiresAlias + actionable hint', () => {
-  for (const env of [
-    remoteEnv({ port: 2222 }),
-    remoteEnv({ identityFile: '/root/.ssh/id_ed25519' }),
-    remoteEnv({ port: 2222, identityFile: '/root/.ssh/id_ed25519' }),
-  ]) {
-    const target = remoteEditorTarget({ env });
-    assert.equal(target.requiresAlias, true, `port=${env.port} identityFile=${String(env.identityFile)}`);
-    assert.ok(target.hint && target.hint.includes('ssh config'), 'requiresAlias 时必须给一句能照做的说明');
-    assert.equal(target.sshTarget, 'root@192.168.9.123');
-  }
-});
-
-test('remoteEditorTarget: a configured alias wins and clears the warning even on a custom port', () => {
-  const target = remoteEditorTarget({
-    env: remoteEnv({ port: 2222, identityFile: '/root/.ssh/id_ed25519' }),
-    alias: '  tider-dev  ',
+    sshTarget: 'root@192.168.9.123',
+    sharedPath: '  /mnt/www/pi-bot-dev  ',
   });
-  assert.equal(target.sshTarget, 'tider-dev');
-  assert.equal(target.vscodeUri, 'vscode://vscode-remote/ssh-remote+tider-dev/root');
-  assert.equal(target.requiresAlias, false);
-  assert.equal(target.hint, null);
+  assert.equal(target.path, '/mnt/www/pi-bot-dev');
+  assert.equal(target.pathSource, 'shared-path');
+  assert.equal(target.vscodeUri, 'vscode://vscode-remote/ssh-remote+root@192.168.9.123/mnt/www/pi-bot-dev');
 });
 
-test('remoteEditorTarget: 非法别名（斜杠 / 空格）回退 user@host，且仍要求配别名', () => {
-  for (const alias of ['my/dev', 'my dev']) {
-    const target = remoteEditorTarget({ env: remoteEnv({ port: 2222 }), alias });
-    assert.equal(target.sshTarget, 'root@192.168.9.123', `alias=${alias}`);
-    assert.equal(target.requiresAlias, true);
-    assert.ok(target.hint);
+test('remoteEditorTarget: 一律 user@host，不再判断端口 / 密钥、也不给提示', () => {
+  for (const env of [remoteEnv(), remoteEnv({ port: 2222 }), remoteEnv({ identityFile: '/root/.ssh/id_ed25519' })]) {
+    const target = remoteEditorTarget({ env });
+    assert.equal(target.env.id, 'tider-workspace2');
+    assert.equal(target.env.isLocal, false);
+    assert.equal(target.path, '/root');
+    assert.equal(target.pathSource, 'env-cwd');
+    assert.equal(target.sshTarget, 'root@192.168.9.123');
+    assert.equal(target.vscodeUri, 'vscode://vscode-remote/ssh-remote+root@192.168.9.123/root');
+    assert.deepEqual(Object.keys(target).sort(), ['env', 'path', 'pathSource', 'sshTarget', 'vscodeUri']);
   }
+});
+
+test('remoteEditorTarget: 分享路径优先，pathSource 标成 shared-path', () => {
+  const target = remoteEditorTarget({ env: remoteEnv(), sharedPath: '/mnt/www/xinhe-proj' });
+  assert.equal(target.path, '/mnt/www/xinhe-proj');
+  assert.equal(target.pathSource, 'shared-path');
 });
 
 test('remoteEditorTarget never leaks identityFile / secrets into the payload', () => {

@@ -83,7 +83,7 @@
 | **外部内容隔离与 SSRF 防护**（D150） | 第三方字节（网页正文、搜索结果、MCP 返回、远端命令输出）原样落进上下文易导致提示注入；`web_fetch` 默认跟随重定向或 DNS 解析到内网易引发 SSRF | 第三方结果一律过 `wrapExternal`；`web_fetch` 走 `guardedFetch`（禁用全局 `fetch`，`node:http(s)` 逐跳校验与单次 lookup）；D150 决定 7：「不新增红线、不改 `SECURITY_PRESETS`」。见 [`backend-structure.md`](backend-structure.md) |
 | **事件 XML 信封闭合性与不可信数据隔离**（P2 / D235） | 外部或同伴传入的内容可能伪造事件标签诱导模型误解上下文边界 | 事件统一改用 `<event name="...">...</event>` 信封，不可信数据包裹在 `<untrusted_data>` 内；正文内假标签降级中和，平台自身报错（如 `Error:` / `抓取失败：…`）留在标签外 |
 | **工单/分身标题协议前缀注入**（P2） | 任务或分身标题直接带 `[来自...]` / `[任务 #...]` 等半角前缀，渲染回父会话时易被模型识别为系统协议指令 | 外部或同伴输入的标题统一经过 `neutralizeIdentityPrefixes` 将半角 `[` 中和为全角 `［`，防止在信封外伪造出「用户消息」指令 |
-| **Windows 服务进程的 PATH 是启动快照**（D276） | Git 装好或 PATH 改过之后没重启服务，`execGit()` 里写死的 `spawnSync('git')` 一直 ENOENT，「检查更新」把 Node 原文 `spawnSync git ENOENT` 直接摊给用户（Windows 上「关于」页实测） | 解析统一走 `src/cli/git-executable.ts` 的 `resolveGitExecutable()`：`PI_BOT_GIT` → 进程 PATH + `PATHEXT`（`findExecutableOnPath`）→ 注册表 PATH（HKLM/HKCU）→ 默认安装目录；POSIX 原样返回 `git`。文案由 `describeFetchFailure()` 的 `git-missing` 分支翻译。不要再在别处写 `spawnSync('git', …)`。`reg.exe` 输出按控制台代码页解（UTF-8 出现替换字符时回退 GBK），否则中文用户名目录会变成 U+FFFD、兜底静默失效 |
+| **Windows 服务进程的 PATH 是启动快照**（D277） | Git 装好或 PATH 改过之后没重启服务，`execGit()` 里写死的 `spawnSync('git')` 一直 ENOENT，「检查更新」把 Node 原文 `spawnSync git ENOENT` 直接摊给用户（Windows 上「关于」页实测） | 解析统一走 `src/cli/git-executable.ts` 的 `resolveGitExecutable()`：`PI_BOT_GIT` → 进程 PATH + `PATHEXT`（`findExecutableOnPath`）→ 注册表 PATH（HKLM/HKCU）→ 默认安装目录；POSIX 原样返回 `git`。文案由 `describeFetchFailure()` 的 `git-missing` 分支翻译。不要再在别处写 `spawnSync('git', …)`。`reg.exe` 输出按控制台代码页解（UTF-8 出现替换字符时回退 GBK），否则中文用户名目录会变成 U+FFFD、兜底静默失效 |
 
 ## 不留兼容层（原 §9 全文）
 

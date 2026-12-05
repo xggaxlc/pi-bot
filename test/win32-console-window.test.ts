@@ -19,7 +19,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** [文件, 调用点起点]。块取起点之后 400 个字符，足够覆盖多行 options。 */
 const SITES: ReadonlyArray<readonly [string, string]> = [
-  // 命令名由 `resolveGitExecutable()` 决定（D276：Windows 上进程 PATH 是启动快照，要兜底注册表 PATH），
+  // 命令名由 `resolveGitExecutable()` 决定（D277：Windows 上进程 PATH 是启动快照，要兜底注册表 PATH），
   // 这里钉住调用点本身，`windowsHide: true` 仍必须在 options 里。
   ['src/cli/update-git.ts', 'child_process.spawnSync(resolveGitExecutable(), args, {'],
   [

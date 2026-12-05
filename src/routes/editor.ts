@@ -11,28 +11,18 @@ import os from 'node:os';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Hono } from 'hono';
 import {
-  isLoopbackHost,
   localEditorTarget,
-  parseSshAliases,
   remoteEditorTarget,
-  resolveLocalSshTarget,
   resolveRequestHostname,
 } from '../domain/editor-target.js';
 import { getEnvironment } from '../domain/environments.js';
-import { resolveSettings } from '../domain/settings.js';
 import { checkSharePath, inspectLocalDirectory } from '../domain/workspace-path.js';
 import { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-env.js';
 import { AppThread } from '../runtime/docs.js';
 import { conversationIdOf } from '../runtime/ids.js';
 import type { Platform } from '../runtime/platform.js';
 
-/** 设置值只可能是 string | number | boolean；不是字符串就当没填。 */
-function stringSetting(key: string): string {
-  const value = resolveSettings().values[key];
-  return typeof value === 'string' ? value : '';
-}
-
-/** 当前系统用户；容器里 uid 没有 passwd 条目时 `os.userInfo()` 会抛，回退到 `$USER` / `root`（与 ssh config 解析器的默认一致）。 */
+/** 当前系统用户；容器里 uid 没有 passwd 条目时 `os.userInfo()` 会抛，回退到 `$USER` / `root`。 */
 function currentUsername(): string {
   try {
     return os.userInfo().username;
@@ -108,9 +98,6 @@ export function registerEditor(app: Hono, platform: Platform): void {
         const failure = checkLocalDirectory(sharedPath);
         if (failure) return c.json({ error: failure.message }, failure.status);
       }
-      const settingTarget = stringSetting('editor.localSshTarget');
-      // 只用已经过 `host-guard` 白名单校验的 `Host` 头：`x-forwarded-host` 是客户端可伪造的，
-      // 反代场景若需要别的名字，用户可在 `editor.localSshTarget` 里显式填。
       const host = resolveRequestHostname(undefined, c.req.header('host'));
       return c.json(
         localEditorTarget({
@@ -119,9 +106,7 @@ export function registerEditor(app: Hono, platform: Platform): void {
           name: os.hostname(),
           // 没给分享路径时，本机只有一种目录来源：Bot 自己的私有工作区（`resolveCwd` 恒为 `bots/<id>/home`）。
           cwd: platform.store.resolveCwd(bot),
-          sshTarget: resolveLocalSshTarget(settingTarget, currentUsername(), host),
-          loopbackHost: isLoopbackHost(host),
-          explicitSshTarget: settingTarget.trim() !== '',
+          sshTarget: `${currentUsername()}@${host}`,
           ...(sharedPath ? { sharedPath } : {}),
         }),
       );
@@ -129,7 +114,6 @@ export function registerEditor(app: Hono, platform: Platform): void {
 
     const env = getEnvironment(envId);
     if (!env || env.enabled === false) return c.json({ error: '运行环境不存在或已停用' }, 404);
-    const aliases = parseSshAliases(stringSetting('editor.sshAliases'));
-    return c.json(remoteEditorTarget({ env, alias: aliases[env.id], ...(sharedPath ? { sharedPath } : {}) }));
+    return c.json(remoteEditorTarget({ env, ...(sharedPath ? { sharedPath } : {}) }));
   });
 }

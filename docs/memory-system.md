@@ -166,7 +166,7 @@ pi-durable 的 tx.createTask 返回 Promise，在 harness.commit 回调内必须
 
 ## 5. 三条写入路径与防污染机制
 
-所有记忆写入统一收敛在 `MemoryStore`（`src/memory/store.ts`），走同一套**原子写盘（`writeTextAtomic`）→ `memory_docs` FTS 同步 → `memory_events` 审计 → 密钥正则拦截**流水线。
+所有记忆写入统一收敛在 `MemoryStore`（`src/memory/store.ts`），走同一套**原子写盘（`writeMemoryFile` → `writeTextAtomic`）→ `memory_docs` FTS 同步 → `memory_events` 审计 → 密钥正则拦截**流水线。
 
 ### 5.1 密钥拦截（硬拒绝）
 
@@ -241,6 +241,25 @@ sequenceDiagram
 
 - `POST /api/memory/:scope/op` 支持在界面对单条 L1 记忆执行结构化 `add | replace | remove`，`PUT /api/memory/:scope` 支持整篇保存；`GET / PUT / DELETE /api/memory/:scope/topics/:name` 支持在界面直接读写删 L3 `topics/*.md` 专题文件；所有修改完成后立即重冻对应会话快照（`user` 作用域广播重冻所有会话）。
 - `POST /api/memory/undo` 按 `eventId` 将目标 L1 文件或 L3 `topics/*.md` 文件回滚到该事件的 `before` 状态并自动同步 `<!-- topics -->` 索引，同时追加一条 `op = 'undo'` 的新审计事件（注：`op = 'search'` 等只读审计行拒绝撤销，防止误把记忆清空，见 D47）。
+
+### 5.6 写入通知（SSE `memory` 事件）只有一个发布点（#643）
+
+工作台「记忆与能力」卡片靠 `/api/events` 上的 `memory` 事件自动重取用量。这条事件**只**在
+`MemoryStore.withWriteNotice()` 里发布，五个写入口（`apply` / `replaceAll` / `undo` / `writeTopic` /
+`deleteTopic`）都把自己的正文交给它 —— 新增第 6 个写路径时不需要（也不应该）记得手写通知：
+
+- **判定依据是「真落盘了没有」**：`writeMemoryFile` / `removeMemoryFile` 是仅有的两个改记忆文件的地方，它们会
+  给正在进行的这次写入记账；被拒绝、早退、幂等短路（重复 `add`、`replace` 内容未变）都不记账 → 不发事件。
+- **一次写入每个 `(scope, owner)` 恰好一条**：嵌套写（`MemoryProvider.onMemoryWrite` 里再写同一份记忆、写主题
+  文件时顺带改 `MEMORY.md` 的 `<!-- topics -->` 索引）算作外层那一条，不会翻倍。不同 scope 各一条。
+- **监听器自己在回调里写记忆，那次写入自己发一条**：`publishWriteNotices()` 遍历前先把在途账本交出去，所以
+  重入写入看到的是「没有在途写入」，自己成为最外层、自己发布。这与重构前一致（通知是每个写路径的最后一句）。
+  今天 `writeListener` 只接 SSE、不会写记忆，但把它接成镜像 / 联动写入时漏发就是静默退化，有用例钉住。
+- **事件体形状不变**：`{ scope: 'bot', botId }` / `{ scope: 'user' }`（共享记忆不带 `botId`，见 `MemoryWriteNotice`）。
+- 未注入 `setWriteListener` 的裸 `new MemoryStore(db)`（测试、reindex 工具）不发布任何东西。
+
+改动若绕过这两个私有入口（直接 `writeTextAtomic` / `fs.rmSync`，或在写入口里手写 `notifyWrite`），
+`test/memory-write-notices.test.ts` 会红：它既有「入口 → 事件条数」的清单用例，也有守形状的源码断言。
 
 ---
 
@@ -356,6 +375,7 @@ SQLite FTS5 `trigram` 分词器天然支持中英文子串匹配，但**对少�
 | `test/memory-capacity.test.ts` | D64 扩容迁移、零配额主题索引与密钥/FTS 清理、`archive_to_topic` 下沉防覆盖、UI 记忆路由回归测试 |
 | `test/memory-snapshot-dispatch.test.ts` | 跨 Bot 派活/发消息/追发指令前重冻快照回归测试 |
 | `test/memory-closing-audit.test.ts` | 收尾提醒、`memory_search` 读取审计与 `undo` 保护回归测试 |
+| `test/memory-events.test.ts` / `test/memory-write-notices.test.ts` | `memory` SSE 事件：事件体作用域、失败不发；以及「每个写入口 → 恰好一条」的清单型守卫（#643） |
 
 ### 8.2 当前有意未接线的预留项
 

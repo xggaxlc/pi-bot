@@ -233,7 +233,7 @@ Windows 的 `deps` 步骤会先把 `node_modules` 改名到 `.tmp-pibot-parked-<
 **处理**（按顺序）：
 1. 先确认 Git 本身可用：`where git` 能打出 `...\Git\cmd\git.exe`。
 2. 重启一次服务（`stop-pi-bot.cmd` → `start-pi-bot.cmd`）让进程拿到新 PATH；这是最直接的办法。
-3. 下一版起代码会自己兜底：`git` 不在进程 PATH 时，再查注册表里的 PATH（HKLM 机器级 + HKCU 用户级）与 Git for Windows / Scoop / Chocolatey 的默认目录，所以「装完 Git 没重启」不再需要手工处理；注册表里的值按控制台代码页解码，中文用户名目录也能正确解析（D276）。
+3. 下一版起代码会自己兜底：`git` 不在进程 PATH 时，再查注册表里的 PATH（HKLM 机器级 + HKCU 用户级）与 Git for Windows / Scoop / Chocolatey 的默认目录，所以「装完 Git 没重启」不再需要手工处理；注册表里的值按控制台代码页解码，中文用户名目录也能正确解析（D277）。
 4. 非标准安装位置（例如装在别的盘符的自定义目录）用环境变量 `PI_BOT_GIT` 指到 `git.exe`，再重启服务。
 5. 真没装 Git：装 Git for Windows 后重启服务。Git 只用于「检查更新 / 升级」，不影响其他功能。
 

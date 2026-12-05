@@ -23,55 +23,21 @@ const { SETTINGS } = await import('../src/domain/settings.js');
 
 const GENERAL_SPECS = SETTINGS.filter((spec) => spec.group === 'general');
 
-test('GeneralTab 将 VS Code 远程连接拆成独立卡片，不再混入「模型与默认行为」', async () => {
+test('GeneralTab 不再渲染「VS Code 远程连接」：SSH 目标一律 user@host，设置项已删除', async () => {
   const html = await renderUi(
     h(GeneralTab, {
       specs: GENERAL_SPECS,
-      drafts: {
-        'editor.localSshTarget': 'user@192.168.1.10',
-        'editor.sshAliases': 'build-box=my-build\ngpu-node=gpu-dev',
-      },
-      sources: {
-        'editor.localSshTarget': 'global',
-        'editor.sshAliases': 'global',
-      },
-      models: [],
-      disabled: false,
-      onDraftChange: () => {},
-    }),
-  );
-
-  const modelSectionStart = html.indexOf('模型与默认行为');
-  const vscodeSectionStart = html.indexOf('aria-label="VS Code 远程连接"');
-  assert.ok(modelSectionStart > 0, '应渲染「模型与默认行为」卡片');
-  assert.ok(vscodeSectionStart > modelSectionStart, '应渲染独立的「VS Code 远程连接」卡片');
-
-  const modelHtml = html.slice(modelSectionStart, vscodeSectionStart);
-  const vscodeHtml = html.slice(vscodeSectionStart);
-
-  assert.equal(modelHtml.includes('setting-editor-localSshTarget'), false, '本机 SSH 目标不应留在「模型与默认行为」卡片里');
-  assert.equal(modelHtml.includes('setting-editor-sshAliases'), false, 'SSH 别名不应留在「模型与默认行为」卡片里');
-
-  assert.match(vscodeHtml, /VS Code 远程连接/);
-  assert.match(vscodeHtml, /全局生效/);
-  assert.match(vscodeHtml, /<input[^>]*id="setting-editor-localSshTarget"[^>]*w-full[^>]*font-mono/);
-  assert.match(vscodeHtml, /<textarea[^>]*id="setting-editor-sshAliases"[^>]*w-full[^>]*font-mono/);
-  assert.ok(vscodeHtml.includes('build-box=my-build\ngpu-node=gpu-dev'), '多行 SSH 别名应原样渲染在 textarea 中');
-  assert.equal(vscodeHtml.includes('不支持按 Bot 单独设置'), false, 'VS Code 卡片顶部已标明全局生效，不应逐行重复挤占说明');
-  assert.equal([...vscodeHtml.matchAll(/已自定义/g)].length, 2, '两项均设为 global 时应各自显示「已自定义」');
-});
-
-test('GeneralTab 在无 editor 设置项时不渲染空的 VS Code 卡片', async () => {
-  const html = await renderUi(
-    h(GeneralTab, {
-      specs: GENERAL_SPECS.filter((spec) => !spec.key.startsWith('editor.')),
       drafts: {},
       models: [],
       disabled: false,
       onDraftChange: () => {},
     }),
   );
-  assert.equal(html.includes('VS Code 远程连接'), false);
+
+  assert.ok(html.includes('模型与默认行为'), '「模型与默认行为」卡片仍在');
+  assert.equal(html.includes('VS Code 远程连接'), false, '不再有独立的 VS Code 配置卡片');
+  assert.equal(html.includes('setting-editor-localSshTarget'), false);
+  assert.equal(html.includes('setting-editor-sshAliases'), false);
 });
 
 test('SettingControl 对 string 使用通栏上下布局，对 enum 使用响应式布局，不再在窄屏挤压左侧文案', async () => {

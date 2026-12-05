@@ -16,12 +16,8 @@ export interface EditorOpenTarget {
    * shared-path = 请求里显式给的分享路径（聊天里的工作区卡片，可以在 Bot 私有目录之外）。
    */
   pathSource: 'bot-home' | 'env-cwd' | 'shared-path';
-  /** 交给 VSCode 的 SSH 目标：user@host 或用户本机 ssh config 别名 */
+  /** 交给 VSCode 的 SSH 目标：`user@host`（本机 / 远程同一口径） */
   sshTarget: string;
   /** 浏览器可直接打开的 URI */
   vscodeUri: string;
-  /** true = 端口非 22 或使用独立密钥，用户本机 ssh config 必须有别名，否则连不上 */
-  requiresAlias: boolean;
-  /** 需要用户处理的说明；正常为 null */
-  hint: string | null;
 }
