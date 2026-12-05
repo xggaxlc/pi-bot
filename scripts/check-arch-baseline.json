@@ -38,7 +38,7 @@
     "src/runtime/bot-transfer-import/sessions.ts -> src/cli/upgrade-backup.ts": [
       "value"
     ],
-    "src/runtime/maintenance.ts -> src/cli/upgrade-guard.ts": [
+    "src/runtime/maintenance/service.ts -> src/cli/upgrade-guard.ts": [
       "type",
       "value"
     ],
@@ -61,7 +61,6 @@
     "src/runtime/collab-service.ts": 862,
     "src/runtime/conversation-queue.ts": 1022,
     "src/runtime/live-view.ts": 1057,
-    "src/runtime/maintenance.ts": 987,
     "src/runtime/mcp-manager.ts": 927,
     "src/runtime/models.ts": 843,
     "src/runtime/threads.ts": 981,
