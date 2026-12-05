@@ -18,6 +18,7 @@ import {
   pruneRoutineRows,
   upsertRoutineRow,
 } from './work-items-mutate.js';
+import { cachedPrepare } from '../util/db.js';
 
 /**
  * How many terminal runs **per pool** one scheduled task keeps (`pruneScheduledTaskRuns`): real runs
@@ -114,13 +115,11 @@ export interface ScheduledTaskRunFilter {
  * `'wake'` + `'fresh'`，与这两列不存在时每一行的含义完全一致。只有 `SchedulerService.create()` 显式传值。
  */
 export function upsertScheduledTask(db: DatabaseSync, task: UpsertScheduledTaskInput): ScheduledTask {
-  db.prepare(
-    `INSERT INTO scheduled_tasks (
+  cachedPrepare(db, `INSERT INTO scheduled_tasks (
        id, bot_id, title, prompt, schedule_kind, cron_expr, every_ms, at_ms, timezone,
        enabled, delete_after_run, deliver, context, running_run_id, runtime_task_id, routine_task_id, check_run_id, next_run_at,
        last_run_at, last_status, last_result, last_error, run_count, consecutive_failures,
-       created_by, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        title = excluded.title,
        prompt = excluded.prompt,
@@ -179,7 +178,7 @@ export function upsertScheduledTask(db: DatabaseSync, task: UpsertScheduledTaskI
 }
 
 export function getScheduledTask(db: DatabaseSync, id: string): ScheduledTask | undefined {
-  const row = db.prepare('SELECT * FROM scheduled_tasks WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  const row = cachedPrepare(db, 'SELECT * FROM scheduled_tasks WHERE id = ?').get(id) as Record<string, unknown> | undefined;
   return row ? toScheduledTask(row) : undefined;
 }
 
@@ -187,8 +186,7 @@ export function listScheduledTasks(
   db: DatabaseSync,
   filter: { botId?: string; enabledOnly?: boolean } = {},
 ): ScheduledTask[] {
-  const rows = db
-    .prepare('SELECT * FROM scheduled_tasks ORDER BY enabled DESC, COALESCE(next_run_at, 9999999999999) ASC, created_at DESC')
+  const rows = cachedPrepare(db, 'SELECT * FROM scheduled_tasks ORDER BY enabled DESC, COALESCE(next_run_at, 9999999999999) ASC, created_at DESC')
     .all() as Record<string, unknown>[];
   return rows.map(toScheduledTask).filter((item) => {
     if (filter.botId && item.botId !== filter.botId) return false;
@@ -198,12 +196,9 @@ export function listScheduledTasks(
 }
 
 export function listDueScheduledTasks(db: DatabaseSync, nowMs: number): ScheduledTask[] {
-  const rows = db
-    .prepare(
-      `SELECT * FROM scheduled_tasks
+  const rows = cachedPrepare(db, `SELECT * FROM scheduled_tasks
        WHERE enabled = 1 AND running_run_id IS NULL AND next_run_at IS NOT NULL AND next_run_at <= ?
-       ORDER BY next_run_at ASC, id ASC`,
-    )
+       ORDER BY next_run_at ASC, id ASC`,)
     .all(nowMs) as Record<string, unknown>[];
   return rows.map(toScheduledTask);
 }
@@ -216,12 +211,9 @@ export function listDueScheduledTasks(db: DatabaseSync, nowMs: number): Schedule
  * silently losing it.
  */
 export function listOverlappingScheduledTasks(db: DatabaseSync, nowMs: number): ScheduledTask[] {
-  const rows = db
-    .prepare(
-      `SELECT * FROM scheduled_tasks
+  const rows = cachedPrepare(db, `SELECT * FROM scheduled_tasks
        WHERE enabled = 1 AND running_run_id IS NOT NULL AND next_run_at IS NOT NULL AND next_run_at <= ?
-       ORDER BY next_run_at ASC, id ASC`,
-    )
+       ORDER BY next_run_at ASC, id ASC`,)
     .all(nowMs) as Record<string, unknown>[];
   return rows.map(toScheduledTask);
 }
@@ -234,9 +226,7 @@ export function listOverlappingScheduledTasks(db: DatabaseSync, nowMs: number): 
  * pushes `next_run_at` past now when it handles an overlap, so this cannot spin.
  */
 export function earliestNextRunAt(db: DatabaseSync): number | null {
-  const row = db
-    .prepare(
-      `SELECT MIN(next_run_at) AS next_at FROM scheduled_tasks
+  const row = cachedPrepare(db, `SELECT MIN(next_run_at) AS next_at FROM scheduled_tasks
        WHERE enabled = 1 AND next_run_at IS NOT NULL`,
     )
     .get() as { next_at: number | null } | undefined;
@@ -244,8 +234,7 @@ export function earliestNextRunAt(db: DatabaseSync): number | null {
 }
 
 export function countRunningSchedules(db: DatabaseSync, botId: string): number {
-  const row = db
-    .prepare('SELECT COUNT(*) AS n FROM scheduled_tasks WHERE bot_id = ? AND running_run_id IS NOT NULL')
+  const row = cachedPrepare(db, 'SELECT COUNT(*) AS n FROM scheduled_tasks WHERE bot_id = ? AND running_run_id IS NOT NULL')
     .get(botId) as { n: number } | undefined;
   return row?.n ?? 0;
 }
@@ -257,8 +246,7 @@ export function countRunningSchedules(db: DatabaseSync, botId: string): number {
  * 同一个计划同时跑主运行 + 检查时只算一个（按计划计，不按模型调用计）——与旧口径同一个粒度。
  */
 export function countRunningScheduledTasks(db: DatabaseSync): number {
-  const row = db
-    .prepare('SELECT COUNT(*) AS n FROM scheduled_tasks WHERE running_run_id IS NOT NULL OR check_run_id IS NOT NULL')
+  const row = cachedPrepare(db, 'SELECT COUNT(*) AS n FROM scheduled_tasks WHERE running_run_id IS NOT NULL OR check_run_id IS NOT NULL')
     .get() as { n: number } | undefined;
   return row?.n ?? 0;
 }
@@ -267,7 +255,7 @@ export function countRunningScheduledTasks(db: DatabaseSync): number {
  * 记下这只计划正在跑的那一次**检查**（S-f / D182）。与 `setRoutineTaskId` 同形：`null` = 放掉名额。
  */
 export function setCheckRunId(db: DatabaseSync, scheduleId: string, checkRunId: string | null): boolean {
-  const res = db.prepare('UPDATE scheduled_tasks SET check_run_id = ? WHERE id = ?').run(checkRunId, scheduleId);
+  const res = cachedPrepare(db, 'UPDATE scheduled_tasks SET check_run_id = ? WHERE id = ?').run(checkRunId, scheduleId);
   return Number(res.changes ?? 0) > 0;
 }
 
@@ -284,19 +272,19 @@ export function setRoutineTaskId(
   const sql = options.claimOnly
     ? "UPDATE scheduled_tasks SET routine_task_id = ? WHERE id = ? AND (routine_task_id IS NULL OR routine_task_id = '')"
     : 'UPDATE scheduled_tasks SET routine_task_id = ? WHERE id = ?';
-  const res = db.prepare(sql).run(routineTaskId, scheduleId);
+  const res = cachedPrepare(db, sql).run(routineTaskId, scheduleId);
   return Number(res.changes ?? 0) > 0;
 }
 
 export function deleteScheduledTask(db: DatabaseSync, id: string): boolean {
   deleteRoutineRowsOfSchedule(db, id);
-  const res = db.prepare('DELETE FROM scheduled_tasks WHERE id = ?').run(id);
+  const res = cachedPrepare(db, 'DELETE FROM scheduled_tasks WHERE id = ?').run(id);
   return Number(res.changes ?? 0) > 0;
 }
 
 export function deleteScheduledTasksByBot(db: DatabaseSync, botId: string): number {
   deleteRoutineRowsOfBot(db, botId);
-  const res = db.prepare('DELETE FROM scheduled_tasks WHERE bot_id = ?').run(botId);
+  const res = cachedPrepare(db, 'DELETE FROM scheduled_tasks WHERE bot_id = ?').run(botId);
   return Number(res.changes ?? 0);
 }
 
@@ -335,8 +323,7 @@ export function scheduledRunBySlot(
   scheduleId: string,
   scheduledAt: number,
 ): ScheduledTaskRun | undefined {
-  const row = db
-    .prepare("SELECT * FROM work_items WHERE kind = 'routine_run' AND schedule_id = ? AND scheduled_at = ?")
+  const row = cachedPrepare(db, "SELECT * FROM work_items WHERE kind = 'routine_run' AND schedule_id = ? AND scheduled_at = ?")
     .get(scheduleId, scheduledAt) as Record<string, unknown> | undefined;
   return row ? readRoutineRun(row as unknown as WorkItemRow, '') : undefined;
 }
@@ -365,11 +352,9 @@ export function claimScheduledRunSlot(
       // The slot is already claimed — by a concurrent tick, or by a process that inserted the run and died before
       // advancing `next_run_at`. Advance the plan **only if it is still pointing at this slot** (the conditional
       // `WHERE`), and never touch `running_run_id`: the winner owns it.
-      db.prepare(
-        `UPDATE scheduled_tasks
+      cachedPrepare(db, `UPDATE scheduled_tasks
          SET next_run_at = ?, enabled = ?, updated_at = ?
-         WHERE id = ? AND next_run_at = ?`,
-      ).run(input.nextRunAt ?? null, input.enabled ? 1 : 0, input.now, input.run.scheduleId, scheduledAt);
+         WHERE id = ? AND next_run_at = ?`,).run(input.nextRunAt ?? null, input.enabled ? 1 : 0, input.now, input.run.scheduleId, scheduledAt);
       db.exec('COMMIT');
       return { claimed: false, run: existing };
     }
@@ -382,13 +367,10 @@ export function claimScheduledRunSlot(
       db.exec('COMMIT');
       return { claimed: false, run: winner ?? input.run };
     }
-    const updated = db
-      .prepare(
-        `UPDATE scheduled_tasks
+    const updated = cachedPrepare(db, `UPDATE scheduled_tasks
          SET next_run_at = ?, enabled = ?, running_run_id = ?, runtime_task_id = NULL,
              last_status = 'running', updated_at = ?
-         WHERE id = ?`,
-      )
+         WHERE id = ?`,)
       .run(input.nextRunAt ?? null, input.enabled ? 1 : 0, input.run.id, input.now, input.run.scheduleId);
     if (Number(updated.changes ?? 0) === 0) {
       // No such plan any more: the run row we just wrote is an orphan, so put it back to the way it was.
@@ -409,8 +391,7 @@ export function claimScheduledRunSlot(
 }
 
 export function getScheduledTaskRun(db: DatabaseSync, id: string): ScheduledTaskRun | undefined {
-  const row = db
-    .prepare("SELECT * FROM work_items WHERE id = ? AND kind = 'routine_run'")
+  const row = cachedPrepare(db, "SELECT * FROM work_items WHERE id = ? AND kind = 'routine_run'")
     .get(id) as Record<string, unknown> | undefined;
   return row ? readRoutineRun(row as unknown as WorkItemRow, '') : undefined;
 }
@@ -489,7 +470,7 @@ export function scheduledRunByWorkerConversation(
   db: DatabaseSync,
   conversationId: string,
 ): ScheduledTaskRun | undefined {
-  const row = db.prepare(SCHEDULED_RUN_BY_WORKER_SQL).get(conversationId) as Record<string, unknown> | undefined;
+  const row = cachedPrepare(db, SCHEDULED_RUN_BY_WORKER_SQL).get(conversationId) as Record<string, unknown> | undefined;
   return row ? readRoutineRun(row as unknown as WorkItemRow, '') : undefined;
 }
 
@@ -527,7 +508,6 @@ export function pruneScheduledTaskRuns(db: DatabaseSync, keepPerSchedule = SCHED
  * 所以 `watch` 的检查行要靠这一个窄写口；主运行的那一份由终态写（`applyWorkStatus` 的 `notify`）一起写。
  */
 export function setScheduledRunNotify(db: DatabaseSync, id: string, notify: boolean): void {
-  db.prepare(
-    "UPDATE work_items SET meta = json_set(COALESCE(meta, '{}'), '$.notify', json(?)) WHERE id = ? AND kind = 'routine_run'",
+  cachedPrepare(db, "UPDATE work_items SET meta = json_set(COALESCE(meta, '{}'), '$.notify', json(?)) WHERE id = ? AND kind = 'routine_run'",
   ).run(notify ? 'true' : 'false', id);
 }
