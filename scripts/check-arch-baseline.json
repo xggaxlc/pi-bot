@@ -33,7 +33,6 @@
     ]
   },
   "fileLines": {
-    "web/src/app/App.tsx": 868,
     "web/src/features/chat/ChatArea.tsx": 1081,
     "web/src/features/chat/area/useChatScrollFollow.ts": 838,
     "web/src/index.css": 1553

@@ -14,7 +14,6 @@ import {
 } from '../lib/transcriptLoad';
 import { applyTranscriptLoad } from '../lib/transcriptSync';
 import { TooltipProvider } from '../components/Tooltip';
-import { PiBotLogo } from '../components/PiBotLogo';
 import { ModalSkeleton } from '../ui/ModalSkeleton';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { PasswordLoginScreen } from '../features/auth/PasswordLoginScreen';
@@ -67,6 +66,8 @@ import { useAppEvents } from './useAppEvents';
 import { useThreadActions } from './useThreadActions';
 import { useBotActions } from './useBotActions';
 import { useScheduleActions } from './useScheduleActions';
+import { BootstrapErrorScreen, BootstrapLoadingScreen } from './AppScreens';
+import { useAppChromeSlices, useAppSessionSlices } from './useAppSlices';
 
 /*
  * 拆包：重的弹窗按需加载（W-b，07-web-perf F3）。
@@ -87,42 +88,19 @@ const MemoryManagerModal = lazy(() =>
 
 export default function App() {
   const bots = useSlice((state) => state.session.bots);
-  const groups = useSlice((state) => state.session.groups);
-  const availableModels = useSlice((state) => state.session.models);
-  const botStatuses = useSlice((state) => state.session.statuses);
-  const activeBotId = useSlice((state) => state.session.activeBotId);
-  const systemVersion = useSlice((state) => state.session.version);
-  const compaction = useSlice((state) => state.session.compaction);
-  const globalSettingsValues = useSlice((state) => state.session.globalSettings);
-  const templates = useSlice((state) => state.session.templates);
-  const extensions = useSlice((state) => state.session.extensions);
-  const acpAgents = useSlice((state) => state.session.acpAgents);
-  const conversationId = useSlice((state) => state.threads.conversationId);
-  const topics = useSlice((state) => state.threads.topics);
-  const topicsTruncated = useSlice((state) => state.threads.topicsTruncated);
-  const topicsLoading = useSlice((state) => state.threads.topicsLoading);
-  const topicsError = useSlice((state) => state.threads.topicsError);
-  const topicsCursor = useSlice((state) => state.threads.topicsCursor);
-  const topicsTotal = useSlice((state) => state.threads.topicsTotal);
-  const topicsLoadingMore = useSlice((state) => state.threads.topicsLoadingMore);
-  const topicsQuery = useSlice((state) => state.threads.topicsQuery);
-  const entries = useSlice((state) => state.threads.entries);
-  const transcriptTruncated = useSlice((state) => state.threads.truncated);
-  const entriesCursor = useSlice((state) => state.threads.entriesCursor);
-  const topicSeq = useSlice((state) => state.threads.topicSeq);
-  const transcript = useSlice((state) => state.threads.transcript);
+  // 只有 `bots` 与粗粒度 `isLiveRunning` 留在 App 里：这两条订阅各被一条接线守卫按源码钉住
+  // （`test/web-transfer-import.test.ts` / `test/web-render-isolation.test.ts`），搬走等于让守卫失效。
+  const {
+    groups, availableModels, botStatuses, activeBotId, systemVersion, compaction, globalSettingsValues,
+    templates, extensions, acpAgents, conversationId, topics, topicsTruncated, topicsLoading,
+    topicsError, topicsCursor, topicsTotal, topicsLoadingMore, topicsQuery, entries,
+    transcriptTruncated, entriesCursor, topicSeq, transcript,
+  } = useAppSessionSlices();
   const isLiveRunning = useSlice((state) => Boolean(state.threads.live?.running && !state.threads.live.waitingForUser));
-  const liveConversationId = useSlice((state) => state.threads.live?.conversationId ?? null);
-  const mobileMenuOpen = useSlice((state) => state.ui.mobileMenuOpen);
-  const focusSchedulesSeq = useSlice((state) => state.ui.focusSchedulesSeq);
-  const settingsTab = useSlice((state) => state.ui.settingsTab);
-  const settingsPresence = usePresenceValue(settingsTab, 160);
-  const settingsOpen = settingsPresence.present;
-  const tasks = useSlice((state) => state.board.tasks);
-  const schedules = useSlice((state) => state.board.schedules);
-  const defaultTimezone = useSlice((state) => state.board.defaultTimezone);
-  const approvals = useSlice((state) => state.approvals.rows);
-  const unreadByBot = useSlice((state) => state.unread.byBotId);
+  const {
+    liveConversationId, mobileMenuOpen, focusSchedulesSeq, settingsPresence, settingsOpen,
+    tasks, schedules, defaultTimezone, approvals, unreadByBot,
+  } = useAppChromeSlices();
 
   useHashRoute();
 
@@ -564,59 +542,11 @@ export default function App() {
   }
 
   if (bootstrapping) {
-    return (
-      <div
-        className="flex h-full h-[100dvh] w-full items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] font-sans select-none"
-        role="status"
-        aria-live="polite"
-      >
-        <div className="flex flex-col items-center gap-4 px-6 text-center animate-in fade-in">
-          <div className="relative flex items-center justify-center">
-            <span
-              aria-hidden="true"
-              className="absolute inset-0 -m-2 rounded-full bg-[var(--accent-brand-soft)] animate-ping"
-              style={{ animationDuration: '2s' }}
-            />
-            <div className="relative flex h-12 w-12 items-center justify-center rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-sm)]">
-              <PiBotLogo size={26} />
-            </div>
-          </div>
-          <div className="space-y-1">
-            <div className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">Pi-bot</div>
-            <div className="flex items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
-              <span
-                aria-hidden="true"
-                className="h-3 w-3 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--accent-brand)]"
-              />
-              <span>正在载入工作区…</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
+    return <BootstrapLoadingScreen />;
   }
 
   if (bootstrapError && bots.length === 0) {
-    return (
-      <div className="flex h-full h-[100dvh] w-full items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] font-sans px-6">
-        <div className="flex max-w-sm flex-col items-center gap-3 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 text-center shadow-[var(--shadow-sm)]">
-          <div className="flex h-11 w-11 items-center justify-center rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]">
-            <PiBotLogo size={24} />
-          </div>
-          <div className="space-y-1">
-            <div className="text-sm font-semibold text-[var(--text-primary)]">连接工作区失败</div>
-            <p className="text-xs text-[var(--text-muted)] leading-relaxed">{bootstrapError}</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => void loadBootstrap()}
-            className="mt-1 inline-flex items-center justify-center rounded-[var(--radius-md)] bg-[var(--accent-brand-fill,var(--accent-brand))] px-4 py-1.5 text-xs font-medium text-[var(--accent-brand-fg)] hover:brightness-110 transition-[filter] cursor-pointer"
-          >
-            重新连接
-          </button>
-        </div>
-      </div>
-    );
+    return <BootstrapErrorScreen error={bootstrapError} onRetry={() => void loadBootstrap()} />;
   }
 
   return (
