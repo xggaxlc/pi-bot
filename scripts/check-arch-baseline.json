@@ -72,7 +72,6 @@
     "src/runtime/conversation-queue.ts": 1022,
     "src/runtime/conversation-service.ts": 1536,
     "src/runtime/extension-authoring.ts": 1678,
-    "src/runtime/extension-host.ts": 2487,
     "src/runtime/live-view.ts": 1057,
     "src/runtime/maintenance.ts": 987,
     "src/runtime/mcp-manager.ts": 927,
