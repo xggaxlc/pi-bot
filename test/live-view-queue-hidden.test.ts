@@ -20,7 +20,7 @@ const view = createLiveView({
   store: { getBot: () => undefined },
   models: { contextWindow: () => undefined, defaultModelRef: () => 'none/none' },
   threads: { botIdOf: () => undefined },
-  memoryDb: { indexChunk: () => {} },
+  memoryDb: { indexChunk: () => {}, indexChunksBatch: () => {} },
   decisionOf: () => undefined,
 } as unknown as Parameters<typeof createLiveView>[0]);
 

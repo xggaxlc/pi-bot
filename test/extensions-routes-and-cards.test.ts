@@ -240,6 +240,9 @@ test('liveView projects EntryTelemetry, persists timing across restarts, formats
       threads: { botIdOf: () => 'bot-1' },
       memoryDb: {
         indexChunk: (chunk) => indexedChunks.push({ entryId: chunk.entryId, kind: chunk.kind }),
+        indexChunksBatch: (chunks) => {
+          for (const chunk of chunks) indexedChunks.push({ entryId: chunk.entryId, kind: chunk.kind });
+        },
       },
       decisionOf: () => undefined,
       extCardOf: (cardId) => extDb.getCard(cardId),

@@ -176,7 +176,7 @@ const view = createLiveView({
   store: { getBot: () => undefined },
   models: { contextWindow: () => undefined, defaultModelRef: () => 'none/none' },
   threads: { botIdOf: () => undefined },
-  memoryDb: { indexChunk: () => {} },
+  memoryDb: { indexChunk: () => {}, indexChunksBatch: () => {} },
 } as unknown as Parameters<typeof createLiveView>[0]);
 
 /** An `entries` row as the harness writes it: `model[0]` is the pi-ai message. */

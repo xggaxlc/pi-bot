@@ -385,7 +385,7 @@ test('7. 只有空白的 assistant 正文不画气泡；流式占位照常画', 
     store: { getBot: () => undefined },
     models: { contextWindow: () => undefined, defaultModelRef: () => 'none/none' },
     threads: { botIdOf: () => undefined },
-    memoryDb: { indexChunk: () => {} },
+    memoryDb: { indexChunk: () => {}, indexChunksBatch: () => {} },
   } as never);
   const entry = view.toThreadEntry({
     id: 1,
