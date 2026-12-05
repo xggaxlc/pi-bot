@@ -28,6 +28,7 @@ import {
   writeTasks,
   writeTasksError,
 } from './appStore';
+import { beginBoardSnapshot, endBoardSnapshot, mergeApprovalSnapshot, mergeTaskSnapshot } from './boardSnapshot';
 
 /**
  * 「历史话题」每页多少条。与服务端 `TOPIC_LIST_DEFAULT` 对齐：客户端显式传，服务端仍会在 `TOPIC_LIST_MAX`
@@ -48,39 +49,49 @@ export const TOPIC_PAGE_SIZE = 50;
  * #649 的症状原样复发，看起来像没修好。
  *
  * 与 `features/chat/area/useLoadEarlierMessages.ts` 的 `requestSeqRef` 同一模式，只是提升到模块级。
+ *
+ * 这个序号只管「**多份 HTTP 快照**之间谁是最新」这一个维度。另一个维度 —— 「快照 vs 请求在途期间 SSE 已经
+ * 写进 store 的增量」—— 由 `boardSnapshot.ts` 的重放缓冲管（#657）。两者是不同的问题，都得在。
  */
 let boardRefreshSeq = 0;
 
 export async function refreshTasksAndApprovals(): Promise<void> {
   const seq = ++boardRefreshSeq;
-  const [tasksResult, approvalsResult] = await Promise.allSettled([
-    api<BoardTask[]>('/api/tasks'),
-    api<ApprovalRequest[]>('/api/approvals'),
-  ]);
-  // 删光 Bot 之后，在途请求的响应不再写回（状态已被 handleDeleteBot 清空）。
-  if (store.get().session.bots.length === 0) return;
-  // 守卫放在 `allSettled` 之后、任何 `write*` / `markAuthRequired` 之前：tasks 与 approvals 是同一次刷新的
-  // 两份结果，必须一起丢（一个写一个不写会让看板与审批队列停在两个时刻）；过期那发的**失败**同样丢，
-  // 否则它会把新结果的成功状态盖成 `tasksError`。
-  if (seq !== boardRefreshSeq) return;
+  // 打开「在途窗口」：这一发落地之前 SSE 改过的行会被记账，写快照时重放上去（#657）。
+  // 不能改成「有增量就丢快照」—— 首屏 store 是空的，丢掉快照就只剩 SSE 送来的那一条，其余要等下一次全量。
+  beginBoardSnapshot();
+  try {
+    const [tasksResult, approvalsResult] = await Promise.allSettled([
+      api<BoardTask[]>('/api/tasks'),
+      api<ApprovalRequest[]>('/api/approvals'),
+    ]);
+    // 删光 Bot 之后，在途请求的响应不再写回（状态已被 handleDeleteBot 清空）。
+    if (store.get().session.bots.length === 0) return;
+    // 守卫放在 `allSettled` 之后、任何 `write*` / `markAuthRequired` 之前：tasks 与 approvals 是同一次刷新的
+    // 两份结果，必须一起丢（一个写一个不写会让看板与审批队列停在两个时刻）；过期那发的**失败**同样丢，
+    // 否则它会把新结果的成功状态盖成 `tasksError`。
+    if (seq !== boardRefreshSeq) return;
 
-  if (tasksResult.status === 'fulfilled') {
-    writeTasks(tasksResult.value);
-    writeTasksError(null);
-  } else if (isUnauthorizedError(tasksResult.reason)) {
-    markAuthRequired();
-  } else {
-    console.error('Failed to load tasks:', tasksResult.reason);
-    const message = tasksResult.reason instanceof Error ? tasksResult.reason.message : '看板读取失败';
-    writeTasksError(message || '看板读取失败');
-  }
+    if (tasksResult.status === 'fulfilled') {
+      writeTasks(mergeTaskSnapshot(tasksResult.value));
+      writeTasksError(null);
+    } else if (isUnauthorizedError(tasksResult.reason)) {
+      markAuthRequired();
+    } else {
+      console.error('Failed to load tasks:', tasksResult.reason);
+      const message = tasksResult.reason instanceof Error ? tasksResult.reason.message : '看板读取失败';
+      writeTasksError(message || '看板读取失败');
+    }
 
-  if (approvalsResult.status === 'fulfilled') {
-    writeApprovals(approvalsResult.value);
-  } else if (isUnauthorizedError(approvalsResult.reason)) {
-    markAuthRequired();
-  } else {
-    console.error('Failed to load approvals:', approvalsResult.reason);
+    if (approvalsResult.status === 'fulfilled') {
+      writeApprovals(mergeApprovalSnapshot(approvalsResult.value));
+    } else if (isUnauthorizedError(approvalsResult.reason)) {
+      markAuthRequired();
+    } else {
+      console.error('Failed to load approvals:', approvalsResult.reason);
+    }
+  } finally {
+    endBoardSnapshot();
   }
 }
 

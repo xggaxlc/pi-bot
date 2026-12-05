@@ -28,8 +28,8 @@ import {
   setLiveState,
   setTopicSeq,
   setTranscriptTruncated,
-  writeApprovals,
 } from './appStore';
+import { writeApprovalIncrement } from './boardSnapshot';
 import { refreshTasksAndApprovals } from './useAppBootstrap';
 
 export function useThreadActions(params: {
@@ -387,7 +387,8 @@ export function useThreadActions(params: {
         method: 'POST',
         body: { decision },
       });
-      if (updated?.id) writeApprovals((prev) => upsertApproval(prev, updated));
+      // 记账入口：审批决定本身也是一条「本地真相」，看板快照在途时不许被旧快照盖回 pending（#657）。
+      if (updated?.id) writeApprovalIncrement(updated.id, (prev) => upsertApproval(prev, updated));
     } catch (err: unknown) {
       if ((err as { status?: number })?.status === 409) {
         // 409 = 这条审批已被别处处理：重读一遍队列与看板。走 `refreshTasksAndApprovals`（带「只认最新一发」
