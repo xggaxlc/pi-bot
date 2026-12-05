@@ -304,7 +304,7 @@ test('every writer of a stamp-cached file invalidates the cache it bypasses', as
       invalidate: /invalidateSettingsCache\(\)/,
     },
     {
-      file: 'src/domain/store.ts',
+      file: 'src/domain/store/domain-store.ts',
       anchor: 'private writeBotConfig(',
       write: 'writeYaml(file',
       invalidate: /this\.botYaml\.invalidate\(file\)/,
