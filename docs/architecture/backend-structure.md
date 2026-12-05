@@ -300,8 +300,10 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 |---|---|---|
 | `thread_index` | `src/db/thread-index.ts` | 整个模块搬走。12 个导出全是「入参 `DatabaseSync` + 常量 SQL」，零模块状态、零 runtime 依赖，是最干净的一张。 |
 | `work_items_trash` | `src/db/retention-trash.ts` | 整个模块搬走。导出全是「入参 `DatabaseSync` + 常量 SQL」，不记忆状态、不调 harness（活着与否的过滤留在 `retention-service.ts`）。和上一张的差别：调用方没传 `now` 时读一次 `Date.now()`，`pruneWorkItemTrash` 打日志并等待注入的备份回调。同一 `db` + 同一 `now` 行为不变，所以不拆。 |
+| `work_items`（读） | `src/db/work-items-read.ts` | 整个模块下沉（含 `src/db/work-items-map.ts` 表枚举）。22 个导出全是常量、类型、纯 SQL 构造器、行映射与游标编解码，零模块状态、零时钟、零 runtime 依赖；`src/runtime/work-items-{read,map}.ts` 保留纯 re-export。 |
+| `work_items`（写） | `src/db/work-items-mutate.ts` | 整个模块下沉。13 个导出全部是「入参 `DatabaseSync` + 常量/参数化 SQL」，`now` 由调用方传入，零模块状态、零 runtime 依赖（`WorkItemRow` 的 `import type` 随读模块同迁 `src/db/`）；`src/runtime/work-items-mutate.ts` 保留纯 re-export。 |
 
-`thread_index` 搬走后 `db -> runtime` 从 9 条降到 8 条；`work_items_trash` 再降到 7 条。每搬一张表都要跑
+`thread_index` 搬走后 `db -> runtime` 从 9 条降到 8 条；`work_items_trash` 再降到 7 条；`work_items`（读写共消 `schedules.ts` 与 `work-board.ts` 的 4 条）降到 3 条。每搬一张表都要跑
 `node scripts/check-arch.mjs --update` 重写基线 —— 守卫会因为「基线条目已不存在」而红，那是它在提醒你：
 这条违规真的没了，把洞划掉。
 

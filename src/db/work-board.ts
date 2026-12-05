@@ -15,12 +15,12 @@ import {
   subagentListSql,
   subagentPagedListSql,
   type WorkItemRow,
-} from '../runtime/work-items-read.js';
+} from './work-items-read.js';
 import {
   setPendingChangeId,
   upsertAssignment,
   upsertSubagentRow,
-} from '../runtime/work-items-mutate.js';
+} from './work-items-mutate.js';
 import { BOARD_PAGE, type SqlQuery, type SubagentQuery, type TaskQuery, type WorkPageCursor } from './query-types.js';
 
 export { BOARD_PAGE, type SqlQuery, type SubagentQuery, type TaskQuery, type WorkPageCursor } from './query-types.js';
