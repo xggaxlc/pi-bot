@@ -296,7 +296,7 @@ function installAppStubs(options: StubOptions): () => void {
 // ------------------------------------------------------------------ 查询
 
 /** 挂载真 `App`，等 bootstrap 落地后返回它的树。 */
-async function mountApp(models: any[]): Promise<{ root: any; toJSON: () => unknown; unmount: () => void }> {
+async function mountApp(): Promise<{ root: any; toJSON: () => unknown; unmount: () => void }> {
   let renderer: any;
   await act(async () => {
     renderer = create(h(App));
@@ -354,7 +354,7 @@ const runAppCase = async (models: any[], body: (tree: any) => Promise<void> | vo
   const restore = installAppStubs({ models });
   let renderer: { root: any; toJSON: () => unknown; unmount: () => void } | undefined;
   try {
-    renderer = await mountApp(models);
+    renderer = await mountApp();
     await body(renderer);
   } finally {
     if (renderer) await act(async () => renderer.unmount());
