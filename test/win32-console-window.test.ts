@@ -31,7 +31,7 @@ const SITES: ReadonlyArray<readonly [string, string]> = [
   ['src/runtime/acp-auth.ts', 'spawn(config.command, args, {'],
   ['src/runtime/acp/process-pool.ts', 'spawn(config.command, config.args ?? [], {'],
   ['src/runtime/acp/process-pool.ts', 'spawn(config.command, usageArgs, {'],
-  ['src/runtime/extension-authoring.ts', 'spawn(cmd, args, {'],
+  ['src/runtime/extension-authoring/fs-ops.ts', 'spawn(cmd, args, {'],
   ['src/cli/update-runner.ts', 'child_process.spawn(cmd, args, {'],
 ];
 
