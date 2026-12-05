@@ -879,7 +879,7 @@ test('T4：贴底滚动不再挂在「父组件为 token 重画」上 —— 提
 
   // 信号必须在 `useLayoutEffect` 里发：store 回调早于提交（读到旧高度），rAF 晚于绘制（用户先看到跳动）。
   const leaf = readWebSource('features/chat/LiveStreamBubble.tsx');
-  assert.match(leaf, /useLayoutEffect\(\(\) => \{/, '叶子在 layout effect 里发信号');
+  assert.match(leaf, /useIsomorphicLayoutEffect\(\(\) => \{/, '叶子在 layout effect（SSR 下退化成 effect）里发信号');
   assert.match(leaf, /notifyStreamContentChanged\(\)/, '叶子真的发信号');
   assert.equal(
     /store\.subscribe\(/.test(scroll),

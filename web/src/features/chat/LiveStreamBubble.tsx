@@ -23,13 +23,19 @@
  * 只有子组件的 `useLayoutEffect` 能准确知道（`lib/streamStick.ts` 的注释讲了为什么不是 store 回调、
  * 也不是 `requestAnimationFrame`）。所以这里在 DOM 更新后发一次信号，`useChatScrollFollow` 收到就滚。
  */
-import React, { useLayoutEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import type { BotConfig, LiveStateView } from '../../types';
 import type { AppState } from '../../store/state';
 import { shallowEqual, useSlice } from '../../store/useStore';
 import { notifyStreamContentChanged } from '../../lib/streamStick';
 import { LiveBubble } from './LiveBubble';
 import type { ProcessGroupView } from '../../lib/processGroup';
+
+/**
+ * SSR 下 `useLayoutEffect` 没有意义（服务端不布局，React 会打印告警）。仓库里
+ * `features/extensions/SandboxedIframeBlock.tsx` 已经是这个写法，沿用同一份约定。
+ */
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 export interface LiveStreamBubbleProps {
   /** 这一轮是否在跑（控制面：由 `ChatArea` 从窄化后的 `running` 传下来）。 */
@@ -106,11 +112,11 @@ export const LiveStreamBubble: React.FC<LiveStreamBubbleProps> = ({
   const stream = liveState === undefined ? subscribed : streamOf(liveState);
 
   // 正文/思考/工具变了 = 这一轮的高度可能变了：告诉滚动 hook「现在滚才是本帧内滚」。
-  // `useLayoutEffect` 里拿到的是**已经提交**的 DOM（`scrollHeight` 是新的），但浏览器还没画。
+  // layout effect 里拿到的是**已经提交**的 DOM（`scrollHeight` 是新的），但浏览器还没画。
   const streamRef = useRef(stream);
   streamRef.current = stream;
   const lastNotifiedRef = useRef<LiveStreamFields | null>(null);
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const previous = lastNotifiedRef.current;
     lastNotifiedRef.current = streamRef.current;
     if (previous === null) return; // 首次挂载由主 effect 负责初始定位，这里不抢
