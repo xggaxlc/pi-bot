@@ -71,7 +71,9 @@ test('web/src 的非注释代码里没有「工单」和工具名', () => {
     for (const { line, text } of codeLines(fs.readFileSync(file, 'utf8'))) {
       if (text.includes('工单')) hits.push(`${rel}:${line} 工单`);
       // 工具名 → 中文标签 / 细化动作映射表的键就是工具名，不是显示文本；字符串字面量本身仍受下方检查。
+      // 这两张表随 `lib/processGroup.ts` 拆进了 `lib/process-group/`，两条路径都算。
       const target = rel === path.join('lib', 'processGroup.ts')
+        || rel === path.join('lib', 'process-group', 'toolLabels.ts')
         ? text.replace(/^\s*[a-z_]+:\s*/, '')
         : text;
       for (const tool of ['spawn_subagent', 'cancel_task', 'message_task', 'cancel_subagent', 'stop_all_work']) {
