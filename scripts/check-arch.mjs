@@ -6,6 +6,10 @@
  *    求值，两者都不参与模块初始化顺序。所以这里真解析 AST，不用正则扫 import 文本 —— `import type` 会被
  *    当成普通 import，动态 import 会整个漏掉，两种错判都让守卫变成安慰剂。这条**没有基线**：现在是 0，就该
  *    永远是 0。
+ *
+ *    **但「0 个环」只有在依赖图闭合时才说明问题**：一条边解析不到真实模块文件，它就从图里消失，环也跟着
+ *    消失 —— 那种「由红转绿」不是修好了，是守卫瞎了。所以解析器只认**文件**（同名目录不是模块，`index.*`
+ *    排在裸路径之前），并且解析不出来的相对 import 一律报错，不静默丢弃。
  * 2. **禁止的跨层导入**（`src/db → src/runtime`、`src/runtime → plugins/{external-content,net-guard}`、
  *    `src/routes|src/runtime → src/cli`）。这三条现在**都有存量违规**，所以走基线登记：基线里有的照旧，
  *    新增一条就红；修掉一条却忘了从基线里划掉，也红（否则守卫留着一个洞，以后可以悄悄还回来）。
@@ -17,6 +21,7 @@
  * ```
  * node scripts/check-arch.mjs                  # 查（CI / pre-commit 用这个）
  * node scripts/check-arch.mjs --update         # 按当前状态重写基线（只在修掉违规时用）
+ *                                              # 有悬空边或值循环时拒绝重写 —— 那两样都不该被「登记」掉
  * node scripts/check-arch.mjs --root <dir>     # 换根目录（测试用真实脚本跑夹具）
  * ```
  *
@@ -163,15 +168,59 @@ function classifyDeclaration(node) {
 }
 
 /**
- * 解析 specifier。返回相对 `<root>` 的已存在文件（`/` 分隔）；相对路径但找不到文件时返回解析后的路径，
- * 好让「import 了一个文件却没有」也在规则里现形；裸模块名（`node:fs`、`react`）返回 undefined。
+ * 非模块资源：样式、图片、字体、音视频、JSON、Markdown。它们确实存在（`.css` 还要数行数），但没有初始化顺序，
+ * 所以不是值图里的节点 —— 也不能被当成「解析失败」。
+ */
+const NON_MODULE = /\.(css|scss|sass|less|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|eot|mp4|webm|json|md)$/i;
+
+/** 是不是一个**文件**。`fs.existsSync` 对同名目录也返回 true —— 那正是这个守卫瞎过的原因。 */
+function isFile(absolute) {
+  try {
+    return fs.statSync(absolute).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 解析一条相对 specifier。三种结果，调用方必须区别对待：
+ *
+ * - `undefined`：裸模块名（`node:fs`、`react`）、绝对路径、非模块资源（样式表 / 图片 / `?raw` 查询串）。
+ *   不是这张图的边，正常跳过。
+ * - 其余返回解析后的相对路径。它**是不是**图里的节点由调用方拿文件集合去判 —— 解析不出来时这里返回的是
+ *   原样的路径（可能是个目录、也可能压根不存在），调用方据此报错，而不是当作没写过。
+ *
+ * 候选顺序是「具体扩展名 → `index.*` → 裸路径（本身是文件才算）」。旧的写法把裸路径排第一、用 `existsSync`
+ * 判定，而 `web/src/lib/api.ts` 与 `web/src/lib/api/` 恰好并存：`import '../lib/api'` 于是被解析成目录，
+ * 桶文件连同它的再导出整桶掉出图外。`web/src` 的相对 import 全是无扩展名写法，这不是边角情况。
+ *
+ * 裸路径放最后还兼顾两种合法写法：已经带扩展名的 `./foo.js`（`stem` 先剥掉扩展名，所以也能命中 `foo.ts`，
+ * 这正是 TS 的 ESM 约定），以及不带扩展名的真实文件。
  */
 function resolveSpecifier(root, fromRelative, specifier) {
   if (!specifier.startsWith('.')) return undefined;
+  // `?raw` / `?url` / `?worker` 之类：Vite 把它变成字符串或构造函数，不是模块求值。
+  if (specifier.includes('?') || specifier.includes('#')) return undefined;
+  if (NON_MODULE.test(specifier)) return undefined;
   const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromRelative), specifier));
   const stem = base.replace(/\.(js|jsx|ts|tsx|mjs|mts)$/, '');
-  const candidates = [base, `${stem}.ts`, `${stem}.tsx`, `${stem}.mts`, `${stem}.js`, `${stem}.jsx`, `${stem}/index.ts`, `${stem}/index.tsx`];
-  return candidates.find((candidate) => fs.existsSync(path.join(root, candidate))) ?? base;
+  const candidates = [
+    `${stem}.ts`,
+    `${stem}.tsx`,
+    `${stem}.mts`,
+    `${stem}.js`,
+    `${stem}.jsx`,
+    `${stem}.mjs`,
+    `${stem}/index.ts`,
+    `${stem}/index.tsx`,
+    `${stem}/index.mts`,
+    `${stem}/index.js`,
+    base,
+  ];
+  for (const candidate of candidates) {
+    if (isFile(path.join(root, candidate))) return candidate;
+  }
+  return base;
 }
 
 /**
@@ -202,14 +251,27 @@ function scan(root) {
       });
     }
   }
-  return { files, edges };
+
+  // 图必须闭合：每条边的目标都得是扫到的模块文件。落到目录（同名目录遮蔽）、落到扫不到的扩展名（`.cjs`、
+  // `.d.ts`）、或者压根不存在，都意味着这条边在图上是个没有出边也没有入边的幽灵 —— 环会从它身上漏过去。
+  // 所以这里不静默丢弃，一律登记下来交给 main 报错。
+  const dangling = edges
+    .filter((edge) => !files.has(edge.to))
+    .map((edge) => ({ ...edge, existsAsFile: isFile(path.join(root, edge.to)) }));
+
+  return { files, edges, dangling };
 }
 
 // ------------------------------------------------------------------ 规则 1：值循环
 
 /**
- * Tarjan。返回所有 size > 1 的强连通分量 —— 那就是「A 求值时可能需要 B，而 B 求值时可能需要 A」的集合。
- * 自环（文件 import 自己）也一并算，那同样会让初始化拿不到东西。
+ * Tarjan。返回「A 求值时可能需要 B，而 B 求值时可能需要 A」的集合：
+ *
+ * - size > 1 的强连通分量；
+ * - size === 1 **且自己有一条指向自己的边**的分量 —— 自环（文件 import 自己），初始化照样拿不到东西。
+ *
+ * 第二类必须显式判断：Tarjan 给自环的也是一个单点分量，和「没环的孤立节点」长得一模一样。旧代码一句
+ * `length > 1` 把它们一起丢了 —— 注释写着算自环，代码不算，说的就是这种洞。
  */
 function stronglyConnectedComponents(graph) {
   let counter = 0;
@@ -250,7 +312,15 @@ function stronglyConnectedComponents(graph) {
   for (const node of graph.keys()) {
     if (!index.has(node)) connect(node);
   }
-  return components.filter((component) => component.length > 1);
+  return components.filter(
+    (component) => component.length > 1 || (graph.get(component[0]) ?? []).includes(component[0]),
+  );
+}
+
+/** 一个循环怎么念：多点是 `A ↕ B`；自环必须点名，否则读起来像个普通文件。 */
+function describeCycle(component, separator) {
+  if (component.length === 1) return `${component[0]}（import 自己）`;
+  return component.join(separator);
 }
 
 function checkValueCycles(edges) {
@@ -364,7 +434,7 @@ function writeBaseline(root, { violations, files }) {
 
 function main() {
   const options = parseArgs(process.argv.slice(2));
-  const { files, edges } = scan(options.root);
+  const { files, edges, dangling } = scan(options.root);
 
   if (files.size === 0) {
     console.error(`check-arch: ${options.root} 下没有扫到源码（${ROOTS.join(' / ')}），不给一个空树发合格证`);
@@ -375,14 +445,22 @@ function main() {
   const violations = collectImportViolations(edges);
 
   if (options.update) {
+    // 图不闭合时**连基线都不写**：少算的边会少算违规，写下去的基线于是比真相小 —— 下次「基线条目已不存在」
+    // 反而变成噪声，最糟的情况下把一条真违规悄悄洗白。先修解析，再重写基线。
+    if (dangling.length > 0) {
+      console.error(`check-arch: ✖ ${dangling.length} 条依赖边解析不到模块文件，拒绝重写基线（会少算违规）：`);
+      for (const { from, specifier, to } of dangling) console.error(`  ${from} → ${specifier}（解析成 ${to}）`);
+      process.exit(1);
+    }
     const written = writeBaseline(options.root, { violations, files });
     console.log(
       `check-arch: 基线已重写（${Object.keys(written.imports).length} 条跨层违规，`
         + `${Object.keys(written.fileLines).length} 个文件超过 ${MAX_LINES} 行）`,
     );
+    // 值循环不是「存量问题」，塞不进基线；重写完照样要红。
     if (cycles.length > 0) {
       console.error(`check-arch: 注意 —— 还有 ${cycles.length} 个值循环，基线救不了它们：`);
-      for (const component of cycles) console.error(`  ${component.join(' ↕ ')}`);
+      for (const component of cycles) console.error(`  ${describeCycle(component, ' ↕ ')}`);
       process.exit(1);
     }
     process.exit(0);
@@ -391,11 +469,21 @@ function main() {
   const baseline = readBaseline(options.root);
   const problems = [];
 
+  // --- 前条件：依赖图必须闭合。解析不出来的边一旦静默丢弃，环就跟着消失，规则 1 就成了安慰剂。
+  if (dangling.length > 0) {
+    problems.push(
+      `${dangling.length} 条依赖边解析不到模块文件（这些边不在图里，环会从它们身上漏掉）：\n`
+        + dangling
+          .map(({ from, specifier, to, existsAsFile }) => `    ${from} → ${specifier}（解析成 ${to}，${existsAsFile ? '是文件但不在扫描范围' : '不是文件'}）`)
+          .join('\n'),
+    );
+  }
+
   // --- 规则 1
   if (cycles.length > 0) {
     problems.push(
       `${cycles.length} 个运行期值循环（初始化顺序会决定拿到完整模块还是 undefined）：\n`
-        + cycles.map((component) => `    ${component.join('\n    ↕ ')}`).join('\n'),
+        + cycles.map((component) => `    ${describeCycle(component, '\n    ↕ ')}`).join('\n'),
     );
   }
 

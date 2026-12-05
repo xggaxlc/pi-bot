@@ -83,6 +83,8 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 2. **禁止的跨层导入**，走基线登记：`src/db → src/runtime`、`src/runtime → plugins/{external-content,net-guard}`、`src/routes|src/runtime → src/cli`（`src/cli/git-executable.ts` 这类纯工具是永久例外）。存量违规在 `scripts/check-arch-baseline.json` 里，**只能变少**：新增一条红；`import type` 升级成运行期依赖红；修掉一条却没从基线划掉也红（否则洞里能悄悄还回来）。
 3. **单文件行数棘轮**。基线里的文件不许再长，不在基线里的文件不许新增超过 800 行。行数条目写成**当前值**而不是阈值 —— 半修的文件（2487 → 2000）会把棘轮收紧到 2000，不会白送回去。
 
+**解析器只认文件，而且图必须闭合。** 相对 import 按「具体扩展名 → `index.*` → 裸路径（本身是文件才算）」的顺序解析，判定用 `statSync().isFile()`：`fs.existsSync` 对同名目录也返回 true，而 `web/src/lib/api.ts` 与 `web/src/lib/api/` 恰好并存 —— 旧写法把 `import '../lib/api'` 解析成目录，桶文件和它的再导出整桶掉出图外。`web/src` 的相对 import 全是无扩展名写法，这不是边角情况。同理，自环（文件 import 自己）必须显式算进强连通分量：Tarjan 给自环的也是单点分量，`length > 1` 会把它和「没有环的孤点」一起丢掉。**图不闭合时「0 个值循环」没有意义**，所以解析不到模块文件的边一律红，不静默丢弃；样式表 / 图片 / `?raw` 这类非模块资源不算边。
+
 修掉违规之后跑 `node scripts/check-arch.mjs --update` 重写基线，并确认 diff 里只有变少的东西。脚本自己的反例在 `test/check-arch.test.ts`：每条规则各一条真脚本夹具，断言的是退出码，不是实现细节。
 
 **交付前 `npm run check` 必须全绿（至少 `typecheck` + `check:web`）。** 不要用 `build:web` 当检查：`emptyOutDir` 会清空 `public/`。
