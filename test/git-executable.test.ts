@@ -108,6 +108,63 @@ test('注册表 PATH 解析：类型标记后整段拼接（值会折行），�
   assert.equal(directories, 'C:\\WINDOWS\\system32;D:\\Programs\\Git\\cmd;C:\\tools');
 });
 
+const HKLM_KEY = 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment';
+const HKCU_KEY = 'HKCU\\Environment';
+
+/** 模拟 `reg query`：按键名返回各自的 Path 值，并记下查过哪些键。 */
+function fakeRegQuery(values: Record<string, string | undefined>): {
+  seen: string[];
+  restore: () => void;
+} {
+  const original = (child_process as any).spawnSync;
+  const seen: string[] = [];
+  (child_process as any).spawnSync = (_cmd: string, args: string[]) => {
+    const key = args[1];
+    seen.push(key);
+    const value = values[key];
+    if (value === undefined) return { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    const stdout = `\r\n${key}\r\n    Path    REG_EXPAND_SZ    ${value}\r\n\r\n`;
+    return { status: 0, stdout: Buffer.from(stdout, 'utf8'), stderr: Buffer.alloc(0) };
+  };
+  return { seen, restore: () => ((child_process as any).spawnSync = original) };
+}
+
+test('注册表：机器级 PATH 非空（但没有 git）时仍要读用户级 PATH，两段合并去重（#661）', () => {
+  const reg = fakeRegQuery({
+    [HKLM_KEY]: '%SystemRoot%\\system32;C:\\tools',
+    [HKCU_KEY]: 'C:\\tools;D:\\Programs\\Git\\cmd',
+  });
+  try {
+    assert.deepEqual(readWindowsPathFromRegistry({ SystemRoot: 'C:\\WINDOWS' }), [
+      'C:\\WINDOWS\\system32',
+      'C:\\tools',
+      'D:\\Programs\\Git\\cmd',
+    ]);
+    assert.deepEqual(reg.seen, [HKLM_KEY, HKCU_KEY], '两个键都要查，不能在机器级有内容时提前收工');
+  } finally {
+    reg.restore();
+  }
+});
+
+test('win32：HKLM 非空但无 git，git 仅在 HKCU → 仍能替代到绝对路径（#661 回归）', () => {
+  resetGitExecutableCache();
+  const reg = fakeRegQuery({
+    [HKLM_KEY]: '%SystemRoot%\\system32;C:\\Windows',
+    [HKCU_KEY]: 'D:\\Programs\\Git\\cmd',
+  });
+  try {
+    const resolved = resolveGitExecutable({
+      platform: 'win32',
+      env: winEnv('C:\\Windows\\System32'),
+      exists: fileSet(['D:\\Programs\\Git\\cmd\\git.exe']),
+    });
+    assert.equal(resolved, 'D:\\Programs\\Git\\cmd\\git.exe');
+  } finally {
+    reg.restore();
+    resetGitExecutableCache();
+  }
+});
+
 test('注册表读取失败时静默返回空列表（兜底路径不能把检查更新弄挂）', () => {
   assert.deepEqual(
     readWindowsPathFromRegistry({ SystemRoot: 'C:\\definitely-missing-root' }),
