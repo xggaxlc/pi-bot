@@ -106,7 +106,7 @@ test('ProcessStepGroup：item 携带 conversationId/entryId/textChars；单思�
   const html = await renderUi(h(ProcessStepGroup, { group, defaultOpen: true }));
   assert.ok(html.includes('已完成深度思考'));
 
-  const src = readWebSource('features/chat/ProcessStepGroup.tsx');
+  const src = readWebSource('features/chat/process-step-group/details.tsx');
   assert.ok(src.includes('SingleThinkingContent'), 'isSingleThinking 必须复用延迟加载组件');
   assert.ok(src.includes('SingleToolContent'), 'isSingleTool 必须复用延迟加载组件');
   assert.ok(src.includes('item.conversationId || store.get().threads.conversationId'), '优先读条目自带 conversationId');
@@ -182,7 +182,7 @@ test('patchEntryThinking / patchEntryText 按 conversationId 隔离，不误写�
 
 test('按需加载失败时提供就地重试交互（思考与工具详情）', () => {
   const mrSrc = readWebSource('features/chat/MessageRenderer.tsx');
-  const pgSrc = readWebSource('features/chat/ProcessStepGroup.tsx');
+  const pgSrc = readWebSource('features/chat/process-step-group/details.tsx');
   const tecSrc = readWebSource('features/chat/ToolExecutionCard.tsx');
   assert.match(mrSrc, /thinkingRetryNonce[\s\S]*?>\s*重试\s*<\/button>/);
   assert.match(pgSrc, /retryNonce[\s\S]*?>\s*重试\s*<\/button>/);

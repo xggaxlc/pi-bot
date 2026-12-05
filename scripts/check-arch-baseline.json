@@ -56,12 +56,9 @@
     "src/cli/update.ts": 839,
     "web/src/app/App.tsx": 868,
     "web/src/features/chat/ChatArea.tsx": 1081,
-    "web/src/features/chat/ProcessStepGroup.tsx": 945,
     "web/src/features/chat/area/useChatScrollFollow.ts": 838,
-    "web/src/features/chat/handoff/useBotHandoff.ts": 1073,
     "web/src/features/extensions/UiBlockRenderer.tsx": 883,
     "web/src/features/settings/EditAcpModal.tsx": 848,
-    "web/src/features/sidebar/useSidebarDrag.ts": 1193,
     "web/src/index.css": 1553,
     "web/src/lib/processGroup.ts": 882
   }
