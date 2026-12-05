@@ -304,8 +304,10 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | `work_items_trash` | `src/db/retention-trash.ts` | 整个模块搬走。导出全是「入参 `DatabaseSync` + 常量 SQL」，不记忆状态、不调 harness（活着与否的过滤留在 `retention-service.ts`）。和上一张的差别：调用方没传 `now` 时读一次 `Date.now()`，`pruneWorkItemTrash` 打日志并等待注入的备份回调。同一 `db` + 同一 `now` 行为不变，所以不拆。 |
 | `work_items`（读） | `src/db/work-items-read.ts` | 整个模块下沉（含 `src/db/work-items-map.ts` 表枚举）。22 个导出全是常量、类型、纯 SQL 构造器、行映射与游标编解码，零模块状态、零时钟、零 runtime 依赖；`src/runtime/work-items-{read,map}.ts` 保留纯 re-export。 |
 | `work_items`（写） | `src/db/work-items-mutate.ts` | 整个模块下沉。13 个导出全部是「入参 `DatabaseSync` + 常量/参数化 SQL」，`now` 由调用方传入，零模块状态、零 runtime 依赖（`WorkItemRow` 的 `import type` 随读模块同迁 `src/db/`）；`src/runtime/work-items-mutate.ts` 保留纯 re-export。 |
+| `dm_topics` | `src/db/dm-topics-index.ts` | 建表与纯 SQL 读写/检索下沉。游标编解码、D27 折叠、`filterAndPageMemoryTopics` 留在 `src/runtime/dm-topics-index.ts`（要读时钟和分页策略）；两文件均无 `let`、无可变 `Map`/`Set`。 |
+| `usage_ledger` | `src/db/usage-ledger.ts` | 建表与纯 SQL 读写/事务批量写下沉。时区切日、entry 统计、负差量/压缩归因、日期窗口派生留在 `src/runtime/usage-ledger.ts`。 |
 
-`thread_index` 搬走后 `db -> runtime` 从 9 条降到 8 条；`work_items_trash` 再降到 7 条；`work_items`（读写共消 `schedules.ts` 与 `work-board.ts` 的 4 条）降到 3 条。每搬一张表都要跑
+`thread_index` 搬走后 `db -> runtime` 从 9 条降到 8 条；`work_items_trash` 再降到 7 条；`work_items`（读写共消 `schedules.ts` 与 `work-board.ts` 的 4 条）降到 3 条；`dm_topics` 与 `usage_ledger`（各消 `schema.ts` 的 1 条导入）再降到 1 条。每搬一张表都要跑
 `node scripts/check-arch.mjs --update` 重写基线 —— 守卫会因为「基线条目已不存在」而红，那是它在提醒你：
 这条违规真的没了，把洞划掉。
 
