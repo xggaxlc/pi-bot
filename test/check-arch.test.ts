@@ -16,6 +16,10 @@
  *    import 自己（自环）→ 红；同名目录不许遮蔽同名文件（`lib/api.ts` 与 `lib/api/` 并存时 `../lib/api`
  *    必须落到 `.ts` 文件，否则边消失、环跟着消失）；解析不出来的相对 import → 红（不静默丢边）。
  *
+ *    最后三条守的是「图里少了一整类边」的另外几种形态：`@/…` 别名写的 import（vite 的 `resolve.alias` /
+ *    tsconfig 的 `paths`）必须进图，否则 `@/` 写法一普及，值循环与跨层规则会同时瞎掉；`.d.ts` 是合法模块，
+ *    `import type … from './types'` 命中 `types.d.ts` 不该被当成悬空边；两者并存时按 TS 的优先级取 `.ts`。
+ *
  * 这几条是补上的洞：守卫曾经用 `existsSync` 解析、按 `length > 1` 取 SCC，于是 `web/src` 上所有
  * `../lib/api` / `../types` 这类无扩展名 import 都被解析成目录，边整个消失 —— 于是「0 个值循环」在
  * 1339 条 import 里有一半根本没进图。守卫本身有洞时，它给出的「通过」比不检查更糟。
@@ -384,4 +388,138 @@ test('--update 遇到悬空边 → 拒绝重写基线（退出 1，文件不落�
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+/**
+ * `@/…` 别名必须先变成图里的边，否则「值循环」和跨层规则都对它免疫 —— 而它正是官方配置推荐的写法
+ * （`web/vite.config.ts` 的 `resolve.alias`、`web/tsconfig.json` 的 `paths` 都指向 `web/src`）。
+ *
+ * 抓法是造一个**只由别名边构成**的真环：解析器若把 `@/` 当裸包名丢掉，两条边一起消失，环也消失，守卫还绿。
+ */
+test('`@/` 别名构成的值循环 → 红（别名边必须进图）', () => {
+  const baseline = writeBaselineFor(cleanTree());
+  const tree = {
+    ...cleanTree(),
+    'web/src/lib/aliasA.ts': ["import { b } from '@/lib/aliasB';", 'export const a = b;'],
+    'web/src/lib/aliasB.ts': ["import { a } from '@/lib/aliasA';", 'export const b = 1;', 'void a;'],
+  };
+  const red = runGuard({ ...tree, 'scripts/check-arch-baseline.json': `${JSON.stringify(baseline, null, 2)}\n` });
+
+  assert.equal(red.status, 1, `@/ 造的值循环必须红：\n${red.output}`);
+  assert.match(red.output, /运行期值循环/);
+  assert.match(red.output, /web\/src\/lib\/aliasA\.ts/);
+  assert.match(red.output, /web\/src\/lib\/aliasB\.ts/);
+});
+
+/**
+ * 反方向：别名**不是**裸包名。`@/lib/target` 必须解析成 `web/src/lib/target.ts` 这条边进图；
+ * 同时 `@radix-ui/react-dialog`、`react`、`node:fs` 这类 npm scope / 裸包名仍然一条边都不进。
+ *
+ * 断言方式用**边的条数**：SQL 式的「没有报错」两件事都满足（丢边不报错，丢包名也不报错），只有数出来才算。
+ */
+test('别名边进图、npm scope 与裸包名不进图（按边数断言，别名读配置不硬编码）', () => {
+  const tree = {
+    ...cleanTree(),
+    // 别名表从配置里读：这里给一个和真实仓库同形状的 `paths`，顺便证明解析器不是把 `@/` 写死在代码里。
+    'web/tsconfig.json': [
+      '{',
+      '  "compilerOptions": { "paths": { "@/*": ["./src/*"], "~/*": ["./src/*"] } },',
+      '  "include": ["src"]',
+      '}',
+    ],
+    'web/src/lib/usesAlias.ts': ["import { target } from '@/lib/target';", 'export const uses = target;'],
+    'web/src/lib/usesTilde.ts': ["import { target } from '~/lib/target';", 'export const tilde = target;'],
+    'web/src/lib/target.ts': ['export const target = 1;'],
+    // 这些在语法上都以 `@` 开头（`@radix-ui` 还带斜杠），但它们是 npm 包，不该变成仓库内的边。
+    'web/src/lib/usesPackages.ts': [
+      "import { Dialog } from '@radix-ui/react-dialog';",
+      "import { useState } from 'react';",
+      "import fs from 'node:fs';",
+      'export const packages = [Dialog, useState, fs];',
+    ],
+  };
+  const ok = runGuard(tree);
+  assert.equal(ok.status, 0, `别名与包名都不该红：\n${ok.output}`);
+  // 别名是项目内的：`src/` 里写 `@/x` 不该被凭空解析成 `web/src/x`（tsc 那边本来就是 TS2307）。
+  const wrongProject = runGuard({
+    ...tree,
+    'src/db/usesWebAlias.ts': ["import { target } from '@/lib/target';", 'export const wrong = target;'],
+  });
+  assert.equal(wrongProject.status, 0, `src/ 里的 @/ 不该被当成 web 的边：\n${wrongProject.output}`);
+  assert.match(wrongProject.output, /3 条依赖边/, `src/ 里的 @/ 不该多出边：\n${wrongProject.output}`);
+
+  // cleanTree 自己有一条边（src/db/thing.ts → src/domain/thing.ts），加上两条别名边，正好 3 条。
+  // 多了说明 npm 包名被当成边，少了说明别名边被丢掉（或没读配置里的第二个前缀）。
+  const edges = /(\d+) 条依赖边/.exec(ok.output)?.[1];
+  assert.equal(edges, '3', `边数必须是 3（1 条相对 + 2 条别名）：\n${ok.output}`);
+
+  // 别名边同样受「图必须闭合」约束：指向不存在模块的 `@/…` 必须红，不能因为「不是相对路径」被静默丢掉。
+  const missing = {
+    ...cleanTree(),
+    'web/src/lib/brokenAlias.ts': ["import { nope } from '@/lib/does-not-exist';", 'export const broken = nope;'],
+  };
+  const red = runGuard(missing);
+  assert.equal(red.status, 1, `解析不到的别名 import 必须红：\n${red.output}`);
+  assert.match(red.output, /解析不到模块文件/);
+  assert.match(red.output, /web\/src\/lib\/brokenAlias\.ts → @\/lib\/does-not-exist/);
+});
+
+/**
+ * 分层的 `to` 侧也要照顾目录根文件。`from` 侧早就写了 `(?:\\.ts$|\\/)`，`to` 侧只写了尾斜杠 —— 于是将来
+ * 有人建一个 `src/runtime.ts` 当 barrel，`src/db/x.ts → ../runtime.js` 这条违规在规则里根本匹配不到。
+ *
+ * 夹具先把 `src/runtime.ts` 造出来：不造的话这条 import 会以「悬空边」变红，红的理由就不是规则了。
+ */
+test('跨层规则的 to 侧覆盖目录根文件：src/db/ → src/runtime.ts → 红', () => {
+  const tree = {
+    ...cleanTree(),
+    'src/runtime.ts': ['export const entry = 1;'],
+  };
+  const baseline = writeBaselineFor(tree);
+  const withRoot = {
+    ...tree,
+    'src/db/probe.ts': ["import { entry } from '../runtime.js';", 'export const probe = entry;'],
+  };
+
+  const red = runGuard({ ...withRoot, 'scripts/check-arch-baseline.json': `${JSON.stringify(baseline, null, 2)}\n` });
+  assert.equal(red.status, 1, `指向 src/runtime.ts 的跨层边必须红：\n${red.output}`);
+  assert.match(red.output, /src\/db\/probe\.ts -> src\/runtime\.ts/);
+  assert.match(red.output, /src\/db 不得依赖 src\/runtime/);
+  // 不能靠悬空边红：那条边必须真的解析到了文件。
+  assert.doesNotMatch(red.output, /解析不到模块文件/);
+});
+
+/**
+ * `.d.ts` 是合法模块。一个纯类型的边界文件（`decls.d.ts` + `import type … from './decls'`）以前会让解析器
+ * 落到裸路径 `web/src/decls`（不是文件）→ 报「悬空边」→ 门禁变红。那不是发现了问题，是假阳性。
+ */
+test('`./decls` 命中 `decls.d.ts` → 不算悬空边', () => {
+  const baseline = writeBaselineFor(cleanTree());
+  const tree = {
+    ...cleanTree(),
+    'web/src/decls.d.ts': ['export type A = number;'],
+    'web/src/usesDecls.ts': ["import type { A } from './decls';", 'export const a = 1 as A;'],
+  };
+  const ok = runGuard({ ...tree, 'scripts/check-arch-baseline.json': `${JSON.stringify(baseline, null, 2)}\n` });
+  assert.equal(ok.status, 0, `.d.ts 不该被当成悬空边：\n${ok.output}`);
+  assert.doesNotMatch(ok.output, /解析不到模块文件/);
+});
+
+/**
+ * 实现文件优先于声明文件（TS 的解析顺序）。断言方式：让 `pick/b.ts` 与 `pick/a.ts` 构成真环，再放一份
+ * `pick/b.d.ts`。解析到 `.ts` 就还是环（红）；解析到 `.d.ts` 环就断了（绿）—— 「绿」才是错的那个。
+ */
+test('同名 `.ts` 与 `.d.ts` 并存 → 解析到 `.ts`', () => {
+  const baseline = writeBaselineFor(cleanTree());
+  const tree = {
+    ...cleanTree(),
+    'web/src/pick/a.ts': ["import { b } from './b';", 'export const a = b;'],
+    'web/src/pick/b.ts': ["import { a } from './a';", 'export const b = 1;', 'void a;'],
+    'web/src/pick/b.d.ts': ['export type B = number;'],
+  };
+  const red = runGuard({ ...tree, 'scripts/check-arch-baseline.json': `${JSON.stringify(baseline, null, 2)}\n` });
+
+  assert.equal(red.status, 1, `解析到 .ts 时这里是个真环，必须红：\n${red.output}`);
+  assert.match(red.output, /web\/src\/pick\/b\.ts/);
+  assert.doesNotMatch(red.output, /pick\/b\.d\.ts/, `边不该落到声明文件上：\n${red.output}`);
 });

@@ -10,6 +10,10 @@
  *    **但「0 个环」只有在依赖图闭合时才说明问题**：一条边解析不到真实模块文件，它就从图里消失，环也跟着
  *    消失 —— 那种「由红转绿」不是修好了，是守卫瞎了。所以解析器只认**文件**（同名目录不是模块，`index.*`
  *    排在裸路径之前），并且解析不出来的相对 import 一律报错，不静默丢弃。
+ *
+ *    完整才叫闭合：`web/src` 里的 `@/…` 别名（`resolve.alias` / `tsconfig.paths`）也必须是图里的边 ——
+ *    按 vite 习惯写 import 的人拿到的环不能因为「不是相对路径」而消失；`.d.ts` 也必须能命中，一个纯类型
+ *    边界文件不该把门禁变红。
  * 2. **禁止的跨层导入**（`src/db → src/runtime`、`src/runtime → plugins/{external-content,net-guard}`、
  *    `src/routes|src/runtime → src/cli`）。这三条现在**都有存量违规**，所以走基线登记：基线里有的照旧，
  *    新增一条就红；修掉一条却忘了从基线里划掉，也红（否则守卫留着一个洞，以后可以悄悄还回来）。
@@ -50,7 +54,8 @@ const IMPORT_EXTENSIONS = ['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs'];
  * 跨层导入规则。
  *
  * `from` matches the barrel file (`src/db.ts`) as well as the directory (`src/db/…`). A pattern that only
- * has the trailing slash misses the file that is easiest to grow a backwards dependency in.
+ * has the trailing slash misses the file that is easiest to grow a backwards dependency in. `to` 侧同理：
+ * 只写 `^src/runtime/` 会漏掉将来可能出现的 `src/runtime.ts` barrel —— 那正是最容易长出反向依赖的地方。
  *
  * `allow` 是**永久的**合法例外（纯工具、装配入口），不是「暂时先这样」的地方 —— 存量违规一律进基线，
  * 这样它们的数量只会减不会增，而 `allow` 里的每一条都要能说清为什么它不破坏分层。
@@ -60,7 +65,7 @@ const IMPORT_RULES = [
     id: 'db-no-runtime',
     title: 'src/db 不得依赖 src/runtime',
     from: [/^src\/db(?:\.ts$|\/)/],
-    to: [/^src\/runtime\//],
+    to: [/^src\/runtime(?:\.ts$|\/)/],
     allow: [],
     why: 'db 是存储层，runtime 是业务层。反过来的依赖会把「表怎么建」和「业务怎么跑」绑在一起，也让 db 无法单独测。',
   },
@@ -79,7 +84,7 @@ const IMPORT_RULES = [
     id: 'no-cli-from-server',
     title: 'src/routes / src/runtime 不得依赖 src/cli',
     from: [/^src\/routes(?:\.ts$|\/)/, /^src\/runtime(?:\.ts$|\/)/],
-    to: [/^src\/cli\//],
+    to: [/^src\/cli(?:\.ts$|\/)/],
     allow: [/^src\/cli\/git-executable\.ts$/],
     why: 'cli 是进程外壳（命令、升级、daemon）。服务端反向依赖它，就没法在不带 CLI 的环境里跑服务。'
       + ' 纯工具（如 git 可执行文件解析）例外。',
@@ -183,12 +188,73 @@ function isFile(absolute) {
 }
 
 /**
- * 解析一条相对 specifier。三种结果，调用方必须区别对待：
+ * 别名表：`[前缀, 目标目录]`，目标目录相对 `<root>`。
  *
- * - `undefined`：裸模块名（`node:fs`、`react`）、绝对路径、非模块资源（样式表 / 图片 / `?raw` 查询串）。
- *   不是这张图的边，正常跳过。
+ * 别名**不进图就等于守卫瞎了**：`@/lib/foo` 是仓库内的一条边，而 `resolveSpecifier` 以前只认 `.` 开头，
+ * 于是所有 `@/…` 写法连同它们构成的环一起从图上消失。所以这里不猜，直接读配置：
+ *
+ * - `web/tsconfig.json` 的 `compilerOptions.paths`（tsc 认的真话，JSON 好解析）；
+ * - `web/vite.config.ts` 的 `resolve.alias`（打包器认的真话，按 `path.resolve(__dirname, './src')` 的形状
+ *   取）。
+ *
+ * 两份取并集：任一侧认下的别名都算边 —— 只有一侧认的话那条 import 本来就在某处坏着，让它进图才会报出来。
+ * 配置都不存在时回落到仓库的既有约定（`@/` → `web/src/`），这样夹具不必为了测别名而复制一份配置。
+ *
+ * 别名是**项目内**的：`resolve.alias` / `paths` 只对 `web/` 里的 import 生效。所以匹配时要求 importer 也在
+ * 目标所在的项目目录下（由目标路径的第一段推出来），否则服务端写一个 `@/x` 会被凭空解析成 `web/src/x`，
+ * 图上多一条根本不存在的边。
+ */
+function readAliases(root) {
+  const aliases = [];
+  const add = (prefix, target) => {
+    if (prefix === '' || target === '') return;
+    // `paths` 的键写成 `@/*`，`vite.config` 的键写成 `@`：两种都归一成「以 / 结尾的前缀」。
+    const strippedPrefix = prefix.replace(/\*$/, '');
+    const normalizedPrefix = strippedPrefix.endsWith('/') ? strippedPrefix : `${strippedPrefix}/`;
+    const normalizedTarget = target.replace(/\*$/, '');
+    if (aliases.some(([existing]) => existing === normalizedPrefix)) return;
+    aliases.push([normalizedPrefix, normalizedTarget]);
+  };
+
+  const tsconfig = path.join(root, 'web', 'tsconfig.json');
+  if (fs.existsSync(tsconfig)) {
+    try {
+      const paths = JSON.parse(fs.readFileSync(tsconfig, 'utf-8')).compilerOptions?.paths ?? {};
+      for (const [key, targets] of Object.entries(paths)) {
+        const target = Array.isArray(targets) ? targets[0] : undefined;
+        if (typeof target === 'string') add(key, path.posix.join('web', target));
+      }
+    } catch {
+      // 配置坏了不在这里报：tsc 自己会红，守卫不该抢它的活。
+    }
+  }
+
+  const viteConfig = path.join(root, 'web', 'vite.config.ts');
+  if (fs.existsSync(viteConfig)) {
+    const text = fs.readFileSync(viteConfig, 'utf-8');
+    // `'@': path.resolve(__dirname, './src')` / `"@": path.resolve(__dirname, "src")`
+    const pattern = /(['"])([^'"]+)\1\s*:\s*path\.resolve\(\s*__dirname\s*,\s*(['"])([^'"]+)\3\s*\)/g;
+    for (const match of text.matchAll(pattern)) add(match[2], path.posix.join('web', match[4]));
+  }
+
+  if (aliases.length === 0) add('@', 'web/src');
+  // 前缀长的排前面：`@foo/` 必须先于 `@/` 之类被匹配（这里同前缀不会重叠，但顺序稳定更省心）。
+  return aliases.sort((a, b) => b[0].length - a[0].length);
+}
+
+/**
+ * 解析一条 specifier。三种结果，调用方必须区别对待：
+ *
+ * - `undefined`：裸模块名（`node:fs`、`react`、`@radix-ui/react-dialog`）、绝对路径、非模块资源（样式表 /
+ *   图片 / `?raw` 查询串）。不是这张图的边，正常跳过。
  * - 其余返回解析后的相对路径。它**是不是**图里的节点由调用方拿文件集合去判 —— 解析不出来时这里返回的是
  *   原样的路径（可能是个目录、也可能压根不存在），调用方据此报错，而不是当作没写过。
+ *
+ * 两种起点：相对路径（`./x`、`../x`）按 importer 的目录展开；别名（`@/x`）按 {@link readAliases} 拿到的
+ * 映射展开，与 `web/vite.config.ts` 的 `resolve.alias` / `web/tsconfig.json` 的 `paths` 同源。别名必须
+ * 进图：`@/lib/foo` 是**仓库内**的一条边，按「不是 `.` 开头就是裸包名」丢掉它，值循环和跨层规则会一起瞎掉
+ * ——那正是 `@/` 写法普及后最容易被忽略的一类漏洞。判据是完整前缀 `@/`，所以 `@radix-ui/react-dialog`
+ * 这种「以 `@` 开头的 npm scope」不会命中。
  *
  * 候选顺序是「具体扩展名 → `index.*` → 裸路径（本身是文件才算）」。旧的写法把裸路径排第一、用 `existsSync`
  * 判定，而 `web/src/lib/api.ts` 与 `web/src/lib/api/` 恰好并存：`import '../lib/api'` 于是被解析成目录，
@@ -196,24 +262,43 @@ function isFile(absolute) {
  *
  * 裸路径放最后还兼顾两种合法写法：已经带扩展名的 `./foo.js`（`stem` 先剥掉扩展名，所以也能命中 `foo.ts`，
  * 这正是 TS 的 ESM 约定），以及不带扩展名的真实文件。
+ *
+ * `.d.ts` 也是一个模块：一个纯类型的边界文件（`types.d.ts` + `import type … from './types'`）突然让门禁
+ * 报「解析不到模块文件」，是把守卫生生做成了假阳性。它排在 `.ts` / `.tsx` / `.mts` 之后（和 TypeScript
+ * 同一个优先级：实现文件比声明文件优先），排在 `.js` 系与 `index.*` 之前 —— 只有实现文件不存在时才轮到它。
  */
-function resolveSpecifier(root, fromRelative, specifier) {
-  if (!specifier.startsWith('.')) return undefined;
+function resolveSpecifier(root, fromRelative, specifier, aliases) {
   // `?raw` / `?url` / `?worker` 之类：Vite 把它变成字符串或构造函数，不是模块求值。
   if (specifier.includes('?') || specifier.includes('#')) return undefined;
   if (NON_MODULE.test(specifier)) return undefined;
-  const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromRelative), specifier));
+
+  let base;
+  if (specifier.startsWith('.')) {
+    base = path.posix.normalize(path.posix.join(path.posix.dirname(fromRelative), specifier));
+  } else {
+    const project = fromRelative.split('/')[0];
+    const alias = aliases.find(
+      ([prefix, target]) => specifier.startsWith(prefix) && target.split('/')[0] === project,
+    );
+    // 裸包名（`react`、`@radix-ui/…`），或别名不属于 importer 所在的项目（`src/` 里写 `@/x`：tsc 自己会报
+    // TS2307，这里不去猜一个跨项目的目标）。
+    if (alias === undefined) return undefined;
+    base = path.posix.normalize(path.posix.join(alias[1], specifier.slice(alias[0].length)));
+  }
+
   const stem = base.replace(/\.(js|jsx|ts|tsx|mjs|mts)$/, '');
   const candidates = [
     `${stem}.ts`,
     `${stem}.tsx`,
     `${stem}.mts`,
+    `${stem}.d.ts`,
     `${stem}.js`,
     `${stem}.jsx`,
     `${stem}.mjs`,
     `${stem}/index.ts`,
     `${stem}/index.tsx`,
     `${stem}/index.mts`,
+    `${stem}/index.d.ts`,
     `${stem}/index.js`,
     base,
   ];
@@ -229,6 +314,7 @@ function resolveSpecifier(root, fromRelative, specifier) {
 function scan(root) {
   const files = new Map(); // 相对路径 → 行数
   const edges = []; // { from, to, kind, specifier }
+  const aliases = readAliases(root);
 
   for (const directory of ROOTS) {
     for (const relative of walkSources(root, SOURCE_EXTENSIONS, directory)) {
@@ -245,7 +331,7 @@ function scan(root) {
         if (kind === undefined) return;
         const specifier = node.source?.value;
         if (typeof specifier !== 'string') return;
-        const to = resolveSpecifier(root, relative, specifier);
+        const to = resolveSpecifier(root, relative, specifier, aliases);
         if (to === undefined) return;
         edges.push({ from: relative, to, kind, specifier });
       });
