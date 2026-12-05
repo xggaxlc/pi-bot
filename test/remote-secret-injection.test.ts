@@ -41,6 +41,7 @@ function fakeRemoteEnv(
     fileInfoFails?: boolean;
     readFails?: boolean;
     writeFails?: boolean;
+    renameFails?: boolean;
     removeFails?: boolean;
     abortOnExec?: AbortController;
     honorAbort?: boolean;
@@ -51,6 +52,7 @@ function fakeRemoteEnv(
     fileInfo: [] as string[],
     readTextFile: [] as string[],
     writeFile: [] as Array<{ path: string; content: string }>,
+    renameFile: [] as Array<{ from: string; to: string }>,
     remove: [] as string[],
     removeContexts: [] as Array<{ path: string; aborted: boolean }>,
   };
@@ -85,6 +87,12 @@ function fakeRemoteEnv(
       calls.writeFile.push({ path: target, content });
       if (isAborted(context)) return abortedError(target);
       if (options.writeFails) return fileError(target);
+      return { ok: true as const, value: undefined };
+    },
+    renameFile: async (sourcePath: string, destinationPath: string, context?: { abortSignal?: AbortSignal }) => {
+      calls.renameFile.push({ from: sourcePath, to: destinationPath });
+      if (isAborted(context)) return abortedError(sourcePath);
+      if (options.renameFails) return fileError(sourcePath);
       return { ok: true as const, value: undefined };
     },
     remove: async (target: string, _options?: unknown, context?: { abortSignal?: AbortSignal }) => {
@@ -168,7 +176,7 @@ test('本机会话行为不变：node:local 仍然注入，且不走远程 spill
   assert.deepEqual(calls.readTextFile, [], '本机 spill 不由远端读写');
 });
 
-test('远程 spill 文件在远端脱敏：readTextFile + writeFile 写回 [REDACTED]，不把路径交给本机 fs', async () => {
+test('远程 spill 文件在远端脱敏：writeFile(tmp)+renameFile 原子写回 [REDACTED]，不把路径交给本机 fs', async () => {
   const { env, calls } = fakeRemoteEnv({ spillPath: SPILL_PATH, content: `before\n${SECRET_VALUE}\nafter\n` });
   const bash = createShellBashTool(services);
   const { api } = apiFor(env);
@@ -180,21 +188,25 @@ test('远程 spill 文件在远端脱敏：readTextFile + writeFile 写回 [REDA
   assert.equal(fs.existsSync(SPILL_PATH), false, '远端路径不能被当成同名的本机路径');
   assert.deepEqual(calls.fileInfo, [SPILL_PATH]);
   assert.deepEqual(calls.readTextFile, [SPILL_PATH]);
-  assert.equal(calls.writeFile.length, 1, '脱敏后要写回同一个远端文件');
-  assert.equal(calls.writeFile[0]?.path, SPILL_PATH);
+  assert.equal(calls.writeFile.length, 1, '脱敏后先写到临时文件');
+  const tmp = calls.writeFile[0]?.path ?? '';
+  assert.ok(tmp.startsWith(`${SPILL_PATH}.redact.`), '临时文件名挂在 spill 旁');
+  assert.ok(tmp.endsWith('.tmp'), '临时文件以 .tmp 结尾');
   assert.ok(calls.writeFile[0]?.content.includes(REDACTED_MARKER), '写回内容要带脱敏标记');
   assert.ok(!calls.writeFile[0]?.content.includes(SECRET_VALUE), '写回内容不能有明文');
+  assert.deepEqual(calls.renameFile, [{ from: tmp, to: SPILL_PATH }], 'rename 覆盖原 spill');
   assert.deepEqual(calls.remove, [], '脱敏成功就不删文件');
   assert.equal(result.structuredOutput?.fullOutputPath, SPILL_PATH, '脱敏成功时路径照常给出');
 });
 
-test('远程 spill 读取失败 / 超大 / 非普通文件 / 写入失败：逐个 remove 并隐藏 fullOutputPath', async () => {
+test('远程 spill 读取失败 / 超大 / 非普通文件 / 写入失败 / rename 失败：逐个 remove 并隐藏 fullOutputPath', async () => {
   const cases = [
-    { name: 'readTextFile 失败', options: { content: SECRET_VALUE, readFails: true } },
-    { name: '超过 8 MiB', options: { content: SECRET_VALUE, size: EIGHT_MIB + 1 } },
-    { name: '不是普通文件', options: { content: SECRET_VALUE, kind: 'symlink' } },
-    { name: 'writeFile 失败', options: { content: SECRET_VALUE, writeFails: true } },
-    { name: 'fileInfo 失败', options: { content: SECRET_VALUE, fileInfoFails: true } },
+    { name: 'readTextFile 失败', options: { content: SECRET_VALUE, readFails: true }, expectRemoveTemp: false },
+    { name: '超过 8 MiB', options: { content: SECRET_VALUE, size: EIGHT_MIB + 1 }, expectRemoveTemp: false },
+    { name: '不是普通文件', options: { content: SECRET_VALUE, kind: 'symlink' }, expectRemoveTemp: false },
+    { name: 'writeFile 失败', options: { content: SECRET_VALUE, writeFails: true }, expectRemoveTemp: false },
+    { name: 'renameFile 失败', options: { content: SECRET_VALUE, renameFails: true }, expectRemoveTemp: true },
+    { name: 'fileInfo 失败', options: { content: SECRET_VALUE, fileInfoFails: true }, expectRemoveTemp: false },
   ];
   for (const item of cases) {
     const { env, calls } = fakeRemoteEnv({ spillPath: SPILL_PATH, ...item.options });
@@ -205,7 +217,14 @@ test('远程 spill 读取失败 / 超大 / 非普通文件 / 写入失败：逐�
       structuredOutput?: { fullOutputPath?: string };
     };
 
-    assert.deepEqual(calls.remove, [SPILL_PATH], `${item.name}：必须删掉远端 spill 文件`);
+    if (item.expectRemoveTemp) {
+      assert.equal(calls.writeFile.length, 1, `${item.name}：应已写出临时文件`);
+      const tmp = calls.writeFile[0]?.path ?? '';
+      assert.deepEqual(calls.renameFile, [{ from: tmp, to: SPILL_PATH }], `${item.name}：应尝试 rename`);
+      assert.deepEqual(calls.remove, [tmp, SPILL_PATH], `${item.name}：先清临时文件再删 spill`);
+    } else {
+      assert.deepEqual(calls.remove, [SPILL_PATH], `${item.name}：必须删掉远端 spill 文件`);
+    }
     assert.equal(result.structuredOutput?.fullOutputPath, undefined, `${item.name}：必须隐藏远端路径`);
     assert.equal(fs.existsSync(SPILL_PATH), false, `${item.name}：本机同名路径不能被触碰`);
   }
@@ -263,6 +282,7 @@ test('中止后远端 spill 仍用独立 context 清理：只删不读，清理�
     assert.deepEqual(calls.fileInfo, [], '中止后只删不读');
     assert.deepEqual(calls.readTextFile, [], '中止后不再读远端文件');
     assert.deepEqual(calls.writeFile, [], '中止后不再写回远端文件');
+    assert.deepEqual(calls.renameFile, [], '中止后不 rename');
     assert.equal(calls.removeContexts.length, 1, '必须尝试删除远端 spill');
     assert.equal(calls.removeContexts[0]?.aborted, false, 'remove 必须拿到未中止的独立 context');
     assert.equal(result.structuredOutput?.fullOutputPath, undefined, '失败时路径必须隐藏');
