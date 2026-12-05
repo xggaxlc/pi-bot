@@ -243,7 +243,7 @@ test('编辑智能体的弹窗本体接了这块：备用模型输入框与三�
     h(EditBotModal, { open: true, onOpenChange: () => {}, bot: BOT, onSaved: async () => {} }),
   );
 
-  assert.ok(html.includes('编辑智能体'), '弹窗本体没渲染出来（这条是地标）');
+  assert.ok(html.includes('编辑 Bot'), '弹窗本体没渲染出来（这条是地标）');
   assert.equal(html.includes('id="edit-bot-workspace"'), false, '弹窗里不该再有工作区目录输入框');
   assert.equal(html.includes('工作区目录（Workspace）'), false, '旧标题也该一起下线（工作区固定为私有目录）');
   assert.ok(html.includes('id="edit-bot-fallback-model"'), '弹窗里没有这个输入框：接线漏了');

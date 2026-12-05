@@ -129,7 +129,7 @@ export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({ templates, onUse
 
       {templates.length === 0 ? (
         <p className="rounded-[var(--radius-lg)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-5 text-center text-[11px] text-[var(--text-muted)]">
-          这里还没有模板。可在智能体详情中将已配置好的 Bot 另存为模板。
+          可在编辑 Bot 中将已配置好的 Bot 另存为模板。
         </p>
       ) : (
         <div className="space-y-2">

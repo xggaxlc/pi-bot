@@ -318,7 +318,7 @@ const MODAL_CASES: ModalCase[] = [
     module: 'components/EditBotModal',
     exportName: 'EditBotModal',
     props: { open: true, onOpenChange: noop, bot: BOT, onSaved: asyncNoop },
-    landmarks: ['编辑智能体', '人设（SOUL）'],
+    landmarks: ['编辑 Bot', '人设（SOUL）'],
   },
   {
     module: 'components/CreateBotModal',
