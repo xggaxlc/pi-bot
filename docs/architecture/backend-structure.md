@@ -284,6 +284,26 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - **反控**：没配（或目录里解析不到）`fallbackModel` 时，`ensureAgentChange` 写回的仍是 `cwd` / `maxTurns` / `instructions`
   三个字段，模型一个字节都不碰 —— 与 D194 之前完全一致。
 
+### `db -> runtime` 清零（T9）
+
+`src/db/` 是存储层，`src/runtime/` 是业务层，反向依赖让「表怎么建」和「业务怎么跑」绑在一起。T9 把纯 SQL 的表
+模块逐个下沉到 `src/db/`，**一表一 PR**，每张表都要说清三件事：哪些函数是纯 SQL（能搬）、哪些带状态（留原地）、
+为什么这么切。
+
+判断标准只有一条：**模块里有没有会话状态**。一个只拿 `DatabaseSync` 当入参、SQL 字符串是模块常量的函数是纯 SQL；
+它不读时钟、不记忆任何东西、不调 runtime 里别的模块，搬过去行为一模一样。反过来，凡是自己持有缓存、订阅、
+定时器，或者要跟会话状态机打交道的，一律留在 `runtime/` —— 硬搬会把状态和存储一起搬乱。
+
+已搬：
+
+| 表 | 位置 | 切法 |
+|---|---|---|
+| `thread_index` | `src/db/thread-index.ts` | 整个模块搬走。12 个导出全是「入参 `DatabaseSync` + 常量 SQL」，零模块状态、零 runtime 依赖，是最干净的一张。 |
+
+`thread_index` 搬走后 `db -> runtime` 从 9 条降到 8 条。每搬一张表都要跑
+`node scripts/check-arch.mjs --update` 重写基线 —— 守卫会因为「基线条目已不存在」而红，那是它在提醒你：
+这条违规真的没了，把洞划掉。
+
 ### 分层归位（T8）
 
 两份安全边界实现从 `src/plugins/` 搬到 **`src/security/`**：`external-content.ts`（进模型的第三方字节打标记）与

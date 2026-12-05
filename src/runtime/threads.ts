@@ -18,7 +18,7 @@ import {
   threadIndexRow,
   threadIndexRows,
   upsertThreadIndexRows,
-} from './thread-index.js';
+} from '../db/thread-index.js';
 import { renderSkillIndex } from '../domain/skills-index.js';
 import { loadAcpConfig } from '../domain/acp-config.js';
 import { loadEnvironments } from '../domain/environments.js';

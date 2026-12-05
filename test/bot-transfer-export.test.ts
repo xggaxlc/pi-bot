@@ -24,7 +24,7 @@ process.env.PI_MODELS_PATH = path.join(data, 'models.json');
 fs.writeFileSync(process.env.PI_MODELS_PATH, JSON.stringify({ providers: {} }));
 
 const { app, platform } = await import('../src/server.js');
-const { upsertThreadIndexRows } = await import('../src/runtime/thread-index.js');
+const { upsertThreadIndexRows } = await import('../src/db/thread-index.js');
 const { readBundleZip } = await import('../src/util/zip-read.js');
 const { currentPiBotVersion } = await import('../src/runtime/bot-transfer-export.js');
 const { botDir } = await import('../src/config.js');
@@ -593,7 +593,7 @@ test('上传超限文案：阈值小于 1 MiB 时不显示「最大 0 MB」（NI
 test('单 Bot 的单文件超过导入上限：导出成功但该会话降级 + warning，其它内容照导（M1）', async () => {
   const { buildTransferBundle } = await import('../src/runtime/bot-transfer-export.js');
   const { BOT_TRANSFER_LIMITS } = await import('../src/contracts/bot-transfer.js');
-  const { threadIndexRows } = await import('../src/runtime/thread-index.js');
+  const { threadIndexRows } = await import('../src/db/thread-index.js');
 
   const dmRow = threadIndexRows(platform.db.db, { botId: bot.id, kind: 'dm', archived: false })[0];
   assert.ok(dmRow, '前置条件：这只 Bot 有 DM 会话');

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { createLogger } from '../log.js';
 import { createWorkItemTrashSchema } from '../runtime/retention-trash.js';
-import { createThreadIndexSchema } from '../runtime/thread-index.js';
+import { createThreadIndexSchema } from '../db/thread-index.js';
 import { createDmTopicsSchema } from '../runtime/dm-topics-index.js';
 import { createUsageSchema } from '../runtime/usage-ledger.js';
 import { createReceiptOutboxSchema } from '../runtime/receipt-outbox-store.js';
@@ -300,7 +300,7 @@ export function migrateBotDb(db: DatabaseSync): void {
   //
   // 纯增量表：旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op。老库第一次启动就在这里补上，不靠另一条迁移。
   createWorkItemTrashSchema(db);
-  // P-b（D178）：线程索引从 `app.thread-index` 文档挪到 `runtime/thread-index.ts` 的 `thread_index` 表。
+  // P-b（D178）：线程索引从 `app.thread-index` 文档挪到 `db/thread-index.ts` 的 `thread_index` 表。
   //
   // 同一条口径：纯增量表，旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op。表里的行由文档补齐
   // （`ThreadService.reconcileThreadIndex()`，启动时一次）。

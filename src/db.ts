@@ -4,7 +4,7 @@ import { createLogger } from './log.js';
 import type { PagedWorkList } from './contracts/work.js';
 import type { BoardTask, ScheduledTask, ScheduledTaskRun, SubagentRun, WorkDecision } from './domain/types.js';
 import { openDb, type OpenDbOptions } from './util/db.js';
-import { threadIndexRow } from './runtime/thread-index.js';
+import { threadIndexRow } from './db/thread-index.js';
 import { migrateBotDb } from './db/schema.js';
 import {
   STALE_RUNNING_LIST_LIMIT, countInFlightWork, listStaleRunningCandidates, probeBotDbHealth,

@@ -22,7 +22,7 @@
  */
 import { DatabaseSync } from 'node:sqlite';
 import { createLogger } from '../log.js';
-import { THREAD_INDEX_TABLE } from './thread-index.js';
+import { THREAD_INDEX_TABLE } from '../db/thread-index.js';
 
 const log = createLogger('delete-cascade');
 
