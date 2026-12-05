@@ -50,6 +50,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const activeTabMeta = TABS.find((t) => t.id === tab);
   const activeTabLabel = activeTabMeta?.label || '设置';
   const tabById = new Map(TABS.map((item) => [item.id, item]));
+  const activeGroup =
+    TAB_GROUPS.find((group) => group.tabIds.includes(tab)) ?? TAB_GROUPS[0];
+  const activeGroupBtnRef = React.useRef<HTMLButtonElement>(null);
+  const activeChipBtnRef = React.useRef<HTMLButtonElement>(null);
+
+  React.useEffect(() => {
+    activeGroupBtnRef.current?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+    activeChipBtnRef.current?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  }, [tab, present, visible]);
 
   if (!present) return null;
 
@@ -94,31 +103,93 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </Dialog.Close>
             </div>
 
-            {/* Mobile horizontal scrollable tab bar */}
-            <nav
-              aria-label="设置页签"
-              className="flex sm:hidden items-center gap-1.5 px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-x-auto select-none flex-shrink-0"
-            >
-              {TABS.map((item) => {
-                const Icon = item.icon;
-                const active = tab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setTab(item.id)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] shadow-[var(--shadow-xs)]'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
+            {/* Mobile: group segments + in-group chips (P1-3) */}
+            <div className="sm:hidden flex-shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] select-none">
+              <nav aria-label="设置分组" className="relative">
+                <div
+                  className="flex items-stretch gap-1 px-3 pt-1.5 overflow-x-auto whitespace-nowrap"
+                >
+                  {TAB_GROUPS.map((group) => {
+                    const current = group.title === activeGroup.title;
+                    return (
+                      <button
+                        key={group.title}
+                        ref={current ? activeGroupBtnRef : undefined}
+                        type="button"
+                        aria-current={current ? 'true' : undefined}
+                        onClick={() => {
+                          if (group.tabIds.includes(tab)) return;
+                          const first = group.tabIds[0];
+                          if (first) setTab(first);
+                        }}
+                        className={`relative min-h-8 px-2.5 text-[11.5px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)] ${
+                          current
+                            ? 'text-[var(--text-primary)]'
+                            : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {group.title}
+                        <span
+                          aria-hidden="true"
+                          className={`absolute left-2.5 right-2.5 bottom-0 h-0.5 rounded-full transition-colors ${
+                            current ? 'bg-[var(--accent-brand)]' : 'bg-transparent'
+                          }`}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 left-0 w-4 bg-gradient-to-r from-[var(--bg-surface)] to-transparent"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 right-0 w-4 bg-gradient-to-l from-[var(--bg-surface)] to-transparent"
+                />
+              </nav>
+
+              <div className="relative">
+                <div
+                  role="tablist"
+                  aria-label="设置页签"
+                  className="flex items-center gap-1.5 px-3 py-2 overflow-x-auto whitespace-nowrap"
+                >
+                  {activeGroup.tabIds.map((id) => {
+                    const item = tabById.get(id);
+                    if (!item) return null;
+                    const Icon = item.icon;
+                    const active = tab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        ref={active ? activeChipBtnRef : undefined}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setTab(item.id)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)] ${
+                          active
+                            ? 'bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] shadow-[var(--shadow-xs)]'
+                            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5 shrink-0" />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 left-0 w-4 bg-gradient-to-r from-[var(--bg-surface)] to-transparent"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 right-0 w-4 bg-gradient-to-l from-[var(--bg-surface)] to-transparent"
+                />
+              </div>
+            </div>
 
             {/* Desktop categorized sidebar */}
             <nav
@@ -176,7 +247,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </Dialog.Close>
             </div>
-              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-7 py-5 text-[13px]">
+              <div
+                role="tabpanel"
+                aria-label={activeTabLabel}
+                className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-7 py-5 text-[13px]"
+              >
                 <div className="max-w-3xl mx-auto">
                   <ErrorBoundary key={tab} title={`${activeTabLabel}模块加载异常`}>
                     <div key={tab} className="animate-in fade-in">
