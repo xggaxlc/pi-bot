@@ -8,12 +8,19 @@
  * 看真退出码。不 mock 解析器、不 import 脚本内部的规则表 —— 那样测的是「我的实现对不对」，不是「门禁会不会
  * 拦住」。
  *
- * 五个用例对应五件事：
+ * 用例分三组：
  * 1. 干净的小树 → 绿（证明红不是因为脚本永远红）；
- * 2. `src/db → src/runtime` 新边 → 红（跨层规则）；
- * 3. 非基线文件长到 801 行 → 红（棘轮下界）；
- * 4. 基线文件比登记值多 1 行 → 红（棘轮不许再长）；
- * 5. 注入一个真值循环 → 红（SCC），且 `import type` 造的同一条边**不**算循环。
+ * 2. `src/db → src/runtime` 新边 → 红（跨层规则）；非基线文件长到 801 行 → 红（棘轮下界）；基线文件比登记值
+ *    多 1 行 → 红（棘轮不许再长）；
+ * 3. 值循环与它的**前条件**：注入一个真值循环 → 红（SCC），`import type` 造的同一条边**不**算循环；单文件
+ *    import 自己（自环）→ 红；同名目录不许遮蔽同名文件（`lib/api.ts` 与 `lib/api/` 并存时 `../lib/api`
+ *    必须落到 `.ts` 文件，否则边消失、环跟着消失）；解析不出来的相对 import → 红（不静默丢边）。
+ *
+ * 这几条是补上的洞：守卫曾经用 `existsSync` 解析、按 `length > 1` 取 SCC，于是 `web/src` 上所有
+ * `../lib/api` / `../types` 这类无扩展名 import 都被解析成目录，边整个消失 —— 于是「0 个值循环」在
+ * 1339 条 import 里有一半根本没进图。守卫本身有洞时，它给出的「通过」比不检查更糟。
+ *
+ * 最后一条守 `--update`：它是唯一会写文件的路径，图不闭合时写下去的基线比真相小，必须拒绝。
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -263,4 +270,118 @@ test('src/routes.ts 与 src/runtime.ts 根文件依赖 src/cli → 红（现在�
   assert.equal(result.status, 1, `根文件的 cli 依赖必须红：\n${result.output}`);
   assert.match(result.output, /src\/routes\.ts -> src\/cli\/upgrade\.ts/);
   assert.match(result.output, /src\/runtime\.ts -> src\/cli\/upgrade\.ts/);
+});
+
+/**
+ * 同名目录遮蔽：`lib/api.ts` 与 `lib/api/`（里面还有 `index.ts`）并存时，`import '../lib/api'` 必须落到
+ * `lib/api.ts`。
+ *
+ * 断言方式是把两个失败模式都变成**看得见的红**：只要边被解析成目录（旧 `existsSync` 的行为），它就从图里
+ * 消失，`api.ts ↔ api/client.ts` 这个真环会报 0 个循环、守卫还绿。所以这里必须红，且报的是「值循环」。
+ */
+test('同名目录不遮蔽同名文件：`../lib/api` 落到 lib/api.ts，由它构成的环必须红', () => {
+  const clean = {
+    ...cleanTree(),
+    'web/src/lib/api.ts': ["import { client } from './api/client';", 'export const api = 1;', 'void client;'],
+    // 目录里也有一份 `index.ts`：它让「裸路径 → 目录」和「index 解析」两条老路都看起来像个合法答案。
+    'web/src/lib/api/index.ts': ['export const fromIndex = 1;'],
+    'web/src/lib/api/client.ts': ['export const client = 1;'],
+  };
+  const baseline = writeBaselineFor(clean);
+
+  const cyclic = {
+    ...clean,
+    'web/src/lib/api/client.ts': ["import { api } from '../api';", 'export const client = api;'],
+  };
+  const red = runGuard({ ...cyclic, 'scripts/check-arch-baseline.json': `${JSON.stringify(baseline, null, 2)}\n` });
+
+  assert.equal(red.status, 1, `../lib/api 指向 lib/api.ts 时这里是个真环，必须红：\n${red.output}`);
+  assert.match(red.output, /运行期值循环/);
+  assert.match(red.output, /web\/src\/lib\/api\.ts/);
+  assert.match(red.output, /web\/src\/lib\/api\/client\.ts/);
+  // 环里只能是那两个文件：`api/index.ts` 借道出现说明解析又滑回目录了。
+  assert.doesNotMatch(red.output, /api\/index\.ts/, `解析不该落到目录里的 index.ts：\n${red.output}`);
+  // 也不是靠「悬空边」这条借口红的 —— 那条边必须真的落在文件上。
+  assert.doesNotMatch(red.output, /解析不到模块文件/, `边必须解析成功：\n${red.output}`);
+});
+
+/**
+ * 自环：一个文件 import 自己。Tarjan 给它的也是一个单点分量，和「没有环的孤立节点」长得一样 —— 所以旧代码
+ * 那句 `filter(component => component.length > 1)` 把它连同注释里的承诺一起丢了。
+ */
+test('单文件 import 自己 → 红（自环也是值循环）', () => {
+  const baseline = writeBaselineFor(cleanTree());
+  const tree = {
+    ...cleanTree(),
+    'web/src/lib/selfish.ts': ["import { me } from './selfish';", 'export const me = 1;'],
+  };
+  const red = runGuard({ ...tree, 'scripts/check-arch-baseline.json': `${JSON.stringify(baseline, null, 2)}\n` });
+
+  assert.equal(red.status, 1, `自环必须红：\n${red.output}`);
+  assert.match(red.output, /运行期值循环/);
+  assert.match(red.output, /web\/src\/lib\/selfish\.ts（import 自己）/);
+});
+
+/**
+ * 图必须闭合。解析不出来的相对 import 一旦被静默丢弃，环就从那条边上漏掉 —— 这正是上面两个 bug 能潜伏这么久的
+ * 原因。所以它本身必须是红，而且要指名道姓。
+ */
+test('解析不出来的相对 import → 红（不许静默丢边）', () => {
+  const baseline = writeBaselineFor(cleanTree());
+  const tree = {
+    ...cleanTree(),
+    'web/src/lib/ghost.ts': ["import { missing } from './does-not-exist';", 'export const ghost = missing;'],
+  };
+  const red = runGuard({ ...tree, 'scripts/check-arch-baseline.json': `${JSON.stringify(baseline, null, 2)}\n` });
+
+  assert.equal(red.status, 1, `悬空边必须红：\n${red.output}`);
+  assert.match(red.output, /解析不到模块文件/);
+  assert.match(red.output, /web\/src\/lib\/ghost\.ts → \.\/does-not-exist/);
+});
+
+test('样式表不是模块：`import "./index.css"` 不算悬空边', () => {
+  const baseline = writeBaselineFor(cleanTree());
+  const tree = {
+    ...cleanTree(),
+    'web/src/index.css': ['body {}'],
+    'web/src/main.tsx': ["import './index.css';", 'export const main = 1;'],
+  };
+  const ok = runGuard({ ...tree, 'scripts/check-arch-baseline.json': `${JSON.stringify(baseline, null, 2)}\n` });
+  assert.equal(ok.status, 0, `样式表 import 不该被当成解析失败：\n${ok.output}`);
+});
+
+/**
+ * `--update` 是唯一会写文件的操作，它的危险在于「把当前状态当成真相」。图不闭合时少算的边会少算违规，
+ * 写下去的基线于是比真相小 —— 所以有悬空边时必须拒绝重写，而不是边报警边把话记进基线。
+ */
+test('--update 遇到悬空边 → 拒绝重写基线（退出 1，文件不落盘）', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'check-arch-update-'));
+  try {
+    fs.mkdirSync(path.join(root, 'src', 'runtime'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'src', 'runtime', 'a.ts'), "import { x } from './nope';\nexport const y = x;\n");
+
+    let status = 0;
+    let output = '';
+    try {
+      output = execFileSync(process.execPath, [scriptPath, '--root', root, '--update'], {
+        cwd: root,
+        encoding: 'utf-8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      const failure = error as { status?: number; stdout?: string; stderr?: string };
+      status = failure.status ?? -1;
+      output = `${failure.stdout ?? ''}${failure.stderr ?? ''}`;
+    }
+
+    assert.equal(status, 1, `有悬空边时 --update 必须拒绝：\n${output}`);
+    assert.match(output, /拒绝重写基线/);
+    assert.equal(
+      fs.existsSync(path.join(root, 'scripts', 'check-arch-baseline.json')),
+      false,
+      '拒绝之后不该留下半份基线',
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
