@@ -35,7 +35,7 @@
       "type",
       "value"
     ],
-    "src/runtime/bot-transfer-import.ts -> src/cli/upgrade-backup.ts": [
+    "src/runtime/bot-transfer-import/sessions.ts -> src/cli/upgrade-backup.ts": [
       "value"
     ],
     "src/runtime/maintenance.ts -> src/cli/upgrade-guard.ts": [
@@ -59,7 +59,6 @@
     "src/routes/threads.ts": 862,
     "src/runtime/acp/direct-chat.ts": 1091,
     "src/runtime/acp/manager.ts": 1089,
-    "src/runtime/bot-transfer-import.ts": 1214,
     "src/runtime/collab-service.ts": 862,
     "src/runtime/conversation-queue.ts": 1022,
     "src/runtime/live-view.ts": 1057,
