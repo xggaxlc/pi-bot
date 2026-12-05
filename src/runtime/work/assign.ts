@@ -1,0 +1,230 @@
+import { DEFAULTS } from '../../config.js';
+import { resolveSettings } from '../../domain/settings.js';
+import { THINKING_LEVELS, type BoardTask, type ModelRef, type ThinkingLevel } from '../../domain/types.js';
+import { renderPrompt } from '../../prompts/render.js';
+import { errorMessage } from '../errors.js';
+import { conversationIdOf } from '../../domain/conversation-id.js';
+import { effectiveThinkingLevel } from '../thread-instructions.js';
+import { configuredInt } from '../work-reconcile.js';
+import { markStarted } from '../work-status.js';
+import type { WorkTaskInput } from '../work-task.js';
+import { taskCardModelMessage } from '../task-card-context.js';
+import { ASSIGNMENT_ASSIGN_REFUSAL, SUBAGENT_ASSIGN_REFUSAL, isAssignmentSession, isRoutineWorkerSession, isSubagentSession } from '../session-kind.js';
+import { log, ctx, positiveNumberSetting } from './shared.js';
+import { ROUTINE_ASSIGN_REFUSAL, TERMINAL_TASK_STATUSES } from './types.js';
+import type { WorkServiceInternal } from './internal.js';
+
+export function markTaskDriver(this: WorkServiceInternal, conversationId: string, taskId: string): void {
+  this.taskDriver.set(conversationId, taskId);
+}
+
+export function clearTaskDriver(this: WorkServiceInternal, conversationId: string, taskId: string): void {
+  if (this.taskDriver.get(conversationId) === taskId) this.taskDriver.delete(conversationId);
+}
+
+/**
+ * 1 + the depth of the task driving `fromConversationId` — the number a child hand-off gets.
+ *
+ * Resolution order (D36): the registered driver task → the newest non-terminal board task whose work-order
+ * session is this conversation → 0, i.e. depth 1 for a user-driven conversation. The lookup is one indexed row
+ * (D136): it runs on every dispatch, and it used to read a 500-row page and filter it in JS.
+ */
+export function dispatchDepth(this: WorkServiceInternal, fromConversationId: string): number {
+  const registered = this.taskDriver.get(fromConversationId);
+  const registeredTask = registered ? this.deps.db.getTask(registered) : undefined;
+  const live = registeredTask && !TERMINAL_TASK_STATUSES.includes(registeredTask.status) ? registeredTask : undefined;
+  const driver =
+    live ??
+    this.deps.db.listTasks({
+      status: ['queued', 'running'],
+      executionConversationId: fromConversationId,
+      limit: 1,
+    })[0];
+  return (driver?.depth ?? 0) + 1;
+}
+
+export async function assignTask(this: WorkServiceInternal, input: {
+  fromConversationId: string;
+  toBotId: string;
+  title: string;
+  spec: string;
+  priority?: BoardTask['priority'];
+  fromTool?: boolean;
+}): Promise<{ ok: boolean; message: string; task?: BoardTask }> {
+  const { bot: fromBot, thread: fromThread } = await this.deps.whoIs(input.fromConversationId);
+  // D230 (supersedes D121's allowance): a routine run's worker session (`sched:` — the main run and the `watch`
+  // check alike) never dispatches. Both routine kinds (D227) must finish inside their own slot; a child task
+  // would outlive the run and overlap the next trigger. Same gate and same wording as `spawnSubagentRun`.
+  // Refused before anything is written. Rows an older version dispatched from a routine already carry the DM as
+  // `fromConversationId`, so their receipts still land there without any routing here.
+  if (isRoutineWorkerSession(fromThread)) {
+    return { ok: false, message: ROUTINE_ASSIGN_REFUSAL };
+  }
+  // D260: a work-order session and a subagent session must finish the work themselves.
+  // Refused before anything is written — no board row, no child session, no concurrency slot.
+  if (isAssignmentSession(fromThread)) {
+    return { ok: false, message: ASSIGNMENT_ASSIGN_REFUSAL };
+  }
+  if (isSubagentSession(fromThread)) {
+    return { ok: false, message: SUBAGENT_ASSIGN_REFUSAL };
+  }
+  const target = this.deps.store.getBot(input.toBotId);
+  if (!target) {
+    const candidates = this.deps.store.listBots().map((bot) => bot.id);
+    return { ok: false, message: `未知 Bot「${input.toBotId}」。可用：${candidates.join(', ')}` };
+  }
+  if (target.id === fromBot.id) return { ok: false, message: '不能把任务派给自己。' };
+  if (!input.title.trim() || !input.spec.trim()) return { ok: false, message: 'title 和 spec 不能为空。' };
+
+  const settings = resolveSettings(target.id).values;
+  const depth = this.dispatchDepth(input.fromConversationId);
+  const maxDepth = configuredInt(
+    settings,
+    'runtime.maxDepth',
+    Math.min(fromBot.maxDepth ?? DEFAULTS.maxDepth, target.maxDepth ?? DEFAULTS.maxDepth),
+    1,
+  );
+  if (depth > maxDepth) {
+    return { ok: false, message: `协作链深度已达上限 ${maxDepth}（当前 depth ${depth}）。请自己完成，或把任务拆小。` };
+  }
+  let executorDmId: string | null = null;
+  try {
+    const targetDm = await this.deps.ensureDmThread(target.id);
+    executorDmId = String(targetDm.id);
+    await this.deps.refreshBeforeDispatch(String(targetDm.id));
+  } catch (error) {
+    log.warn(`refreshing ${target.id}'s memory before dispatch failed`, error);
+  }
+
+  const running = this.deps.db.countRunning(target.id);
+  const limit = configuredInt(settings, 'runtime.concurrency', 2, 1);
+  if (running >= limit) {
+    return { ok: false, message: `${target.id} 已经有 ${running} 个任务在跑（并发上限 ${limit}）。稍后再派，或先取消一个。` };
+  }
+
+  const fromConversationId = input.fromConversationId;
+  const taskId = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+  const now = Date.now();
+  const isAcpTarget = Boolean(target.acpAgentId?.trim());
+  const models = this.deps.models;
+  const effectiveModel = isAcpTarget ? undefined : (target.model ?? models?.defaultModelRef());
+  const supported = models
+    ? (ref: ModelRef | string | undefined) => models.supportedThinkingLevels(ref)
+    : () => [...THINKING_LEVELS];
+  const clamp = models
+    ? (ref: ModelRef | string | undefined, level: ThinkingLevel) => models.clampThinkingLevel(ref, level)
+    : (_ref: ModelRef | string | undefined, level: ThinkingLevel) => level;
+  const thinkingLevel = isAcpTarget ? undefined : effectiveThinkingLevel(target, effectiveModel, supported, clamp);
+  const rawContextWindow = !isAcpTarget && effectiveModel ? models?.contextWindow(effectiveModel) : undefined;
+  const contextWindow =
+    typeof rawContextWindow === 'number' && Number.isFinite(rawContextWindow) && rawContextWindow > 0
+      ? Math.round(rawContextWindow)
+      : undefined;
+  const board: BoardTask = {
+    id: taskId,
+    title: input.title,
+    spec: input.spec,
+    priority: input.priority ?? 'normal',
+    status: 'queued',
+    fromBotId: fromBot.id,
+    fromConversationId,
+    toBotId: target.id,
+    // 执行方 dm 现在就在这里写：G4b-wire 之后 `open` 的 `apply(queued→running)` 只写会话 / 任务 id / 起点，
+    // 没有 `executor_dm_id` 那格（`work-status.ts` 的字段表）。dm 本来在派发前就要建（上面那句）。
+    conversationId: executorDmId,
+    runtimeTaskId: null,
+    depth,
+    progress: '排队中',
+    result: '',
+    error: '',
+    ...(effectiveModel ? { model: effectiveModel } : {}),
+    ...(thinkingLevel ? { thinkingLevel } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+    createdAt: now,
+    updatedAt: now,
+    completedAt: null,
+  };
+  this.deps.db.upsertTask(board);
+  this.deps.events.publish({ type: 'task', data: board });
+
+  // G4b-wire：工单首轮从 `app.assignment` 换到 `app.work`（`open → run → drain → report`）。
+  // 字段对照见 c1g-g4b-plan.md §1.5 第一张表；depth / priority 不进 input（`open` 从行上读）。
+  const workInput: WorkTaskInput = {
+    workId: taskId,
+    kind: 'assignment',
+    title: input.title,
+    spec: input.spec,
+    fromBotId: fromBot.id,
+    originConversationId: fromConversationId,
+    executorBotId: target.id,
+    timeoutMin: positiveNumberSetting(settings, 'runtime.taskTimeoutMin', DEFAULTS.taskTimeoutMin),
+  };
+
+  try {
+    const runtimeTaskId = await this.deps.harness().commit(async (tx) => {
+      const id = await tx.createTask(this.deps.workTask(), workInput, {
+        // Background on purpose: aborting the delegator's dm must not kill the work order (D131).
+        ownership: { kind: 'conversation' },
+        conversationId: conversationIdOf(fromConversationId),
+        background: true,
+      });
+      return String(id);
+    }, ctx);
+    // 不 upsert `status`：`queued→running` 是 `open` 里 `apply` 的活（第二个状态写口会绕过 CAS）。
+    // `runtime_task_id` 得现在写（窄写、只这一列）：`open` 在建会话时抛错的话行还停在 `queued`，
+    // 没有 harness id 就既 abort 不了、`reconcile` 也认不出，只能永远挂着。
+    log.info(`assignment ${taskId}: runtime task ${runtimeTaskId}`);
+    if (!markStarted(this.deps.db.db, taskId, runtimeTaskId, Date.now())) {
+      log.warn(`marking the runtime task ${runtimeTaskId} on ${taskId} failed: the column was already set`);
+    }
+    this.noteProgress(taskId, '已派发，正在开任务会话');
+  } catch (error) {
+    const msg = errorMessage(error);
+    this.failDispatch(taskId, msg);
+    return { ok: false, message: `派发失败：${msg}` };
+  }
+
+  const delegator = await this.deps.harness().conversation(conversationIdOf(fromConversationId), ctx);
+  const cardAt = Date.now();
+  const cardStatus = this.deps.db.getTask(taskId)?.status ?? 'queued';
+  await delegator?.submit(
+    {
+      type: 'write',
+      entry: {
+        kind: 'app.task-card',
+        data: {
+          taskId,
+          from: fromBot.id,
+          to: target.id,
+          title: input.title,
+          status: cardStatus,
+          direction: 'outbound',
+          at: cardAt,
+        },
+        ...(input.fromTool !== true
+          ? {
+              model: taskCardModelMessage({
+                direction: 'outbound',
+                taskId,
+                title: input.title,
+                peerBotId: target.id,
+                peerBotName: target.name,
+                status: cardStatus,
+                at: cardAt,
+              }),
+            }
+          : {}),
+      },
+    },
+    ctx,
+  );
+
+  return {
+    ok: true,
+    message: renderPrompt('events/assign-result', {
+      task: { id: taskId, title: input.title },
+      target: { id: target.id },
+    }),
+    task: this.deps.db.getTask(taskId),
+  };
+}

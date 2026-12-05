@@ -8,8 +8,8 @@
  * 1. `app.work` 的定义仍是 `name='app.work'` / `version=1` / **没有 `migrate()`**（v1 没有旧定义要迁）。
  * 2. 注册表是**追加**：四个旧定义还在 `tasks` 数组里、`app.work` 在最后。它们只服务在途旧任务（在途走完之前
  *    不许从注册表拿掉——harness 会把认不出的 kind 标成 orphaned）。
- * 3. 五个 `createTask` 指向 `app.work`：`work.ts` 三处（工单首轮 / 续跑 / 分身）、`scheduler.ts` 一处（定时），
- *    加上 `work.ts` 里不再出现旧的三个 task getter。
+ * 3. 五个 `createTask` 指向 `app.work`：`src/runtime/work/` 三处（工单首轮 / 续跑 / 分身；
+ *    `work.ts` 只剩 barrel）、`scheduler.ts` 一处（定时），加上这些文件里不再出现旧的三个 task getter。
  * 4. `defineRunTask` 的函数体里**没有** `app.work`：旧的 `app.scheduled_run` 仍按原样收尾在途任务。
  *
  * 第 3、4 条是源码断言，不是行为断言：装配注册表要 `Platform.start()`（锁、启动闸门、harness），单测里跑不动。
@@ -28,6 +28,16 @@ const { defineWorkTask } = await import('../src/runtime/work-task.js');
 
 function source(relative: string): string {
   return fs.readFileSync(new URL(`../${relative}`, import.meta.url), 'utf8');
+}
+
+/** `work.ts` 拆成 barrel 后，三处 `createTask` 在 `src/runtime/work/`。和 barrel 拼起来仍是原来那一份。 */
+function workModuleSource(): string {
+  const dir = new URL('../src/runtime/work/', import.meta.url);
+  const parts = [source('src/runtime/work.ts')];
+  for (const name of fs.readdirSync(dir).filter((file) => file.endsWith('.ts')).sort()) {
+    parts.push(fs.readFileSync(new URL(name, dir), 'utf8'));
+  }
+  return parts.join('\n');
 }
 
 /** 只有 `apply` 有真实现，其余是记录式空口（这里只测定义的形状，不跑相位）。 */
@@ -88,14 +98,14 @@ test('注册表：4 个旧任务定义已退休，只保留蒸馏任务、app.wo
 });
 
 test('G4b-wire 换的四处：work.ts 三处 + routine-service.ts 一处都指向 app.work，scheduler.ts 无 defineRunTask', () => {
-  const work = source('src/runtime/work.ts');
+  const work = workModuleSource();
   const scheduler = source('src/runtime/scheduler.ts');
   const routineService = source('src/runtime/routine-service.ts');
 
   assert.equal(
     (work.match(/tx\.createTask\(this\.deps\.workTask\(\),/g) ?? []).length,
     3,
-    'work.ts 的三处 createTask（工单首轮 / 续跑 / 分身）都要指向 this.deps.workTask()',
+    'work 模块的三处 createTask（工单首轮 / 续跑 / 分身）都要指向 this.deps.workTask()',
   );
   for (const old of ['assignmentTask', 'assignmentResumeTask', 'subagentTask']) {
     assert.equal(work.includes(old), false, `work.ts 不应再包含已退休的 ${old}`);
