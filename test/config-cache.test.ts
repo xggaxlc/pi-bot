@@ -16,6 +16,8 @@ const { resolveSettings, writeGlobalSettings, readGlobalSettings } = await impor
 const { loadSecurityPolicy, saveSecurityPolicy } = await import('../src/domain/security.js');
 const { loadAcpConfig, saveAcpConfig } = await import('../src/domain/acp-config.js');
 const { FileStampCache, fileStamp } = await import('../src/domain/file-cache.js');
+const loadSettingsModule = () => import('../src/domain/settings.js');
+const loadCompactionModule = () => import('../src/domain/compaction.js');
 
 after(() => {
   fs.rmSync(data, { recursive: true, force: true });
@@ -245,4 +247,53 @@ test('FileStampCache: a hit skips the parser, a stamp change re-parses, invalida
   cache.invalidate(file);
   assert.equal(cache.get(file), 'two');
   assert.equal(parses, 3, 'invalidate drops the entry even when nothing on disk moved');
+});
+
+// ------------------------------------------------------------------ cross-module writers
+
+/**
+ * `compaction.ts` writes the same `settings.yaml` from a different module. Before these caches every read re-parsed,
+ * so a foreign writer needed nothing; now **every** writer has to invalidate, or a reader keeps serving the copy it
+ * cached before the write.
+ *
+ * Why a source-level guard instead of a behavioural one: `writeYaml` is `temp + rename`, so the stamp
+ * (`inode:mtimeNs:ctimeNs:size`) always changes and the stamp check alone already catches the write — I verified that
+ * by deleting the `invalidateSettingsCache()` call and watching every behavioural assertion stay green. A test that
+ * passes without the fix proves nothing, so the rule is pinned where it is actually observable: the call site.
+ * The negative control below (dropping the call) turns this red; the behavioural test above it still passes.
+ */
+test('every writer of settings.yaml invalidates the cache it bypasses', async () => {
+  const repoRoot = path.resolve(import.meta.dirname, '..');
+  const stripComments = (source: string) =>
+    source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+
+  /** Files that write `PATHS.settings` and the invalidation each one must carry. */
+  const WRITERS = new Map([
+    ['src/domain/settings.ts', /settingsYaml\.invalidate\(PATHS\.settings\)/],
+    ['src/domain/compaction.ts', /invalidateSettingsCache\(\)/],
+  ]);
+
+  for (const [file, invalidation] of WRITERS) {
+    const code = stripComments(fs.readFileSync(path.join(repoRoot, file), 'utf-8'));
+    assert.ok(
+      code.includes('writeYaml(PATHS.settings'),
+      `${file} was expected to write settings.yaml — if that moved, update this guard instead of deleting it`,
+    );
+    assert.match(code, invalidation, `${file} writes settings.yaml without invalidating the parse cache`);
+  }
+
+  // Negative control for the scanner itself: a writer with the invalidation stripped must not match.
+  const compacted = stripComments(fs.readFileSync(path.join(repoRoot, 'src/domain/compaction.ts'), 'utf-8'));
+  assert.doesNotMatch(compacted.replace('invalidateSettingsCache();', ''), /invalidateSettingsCache\(\)/);
+
+  // The invalidation is also wired into the behaviour: a saved compaction policy is visible to the very next read
+  // through `settings.ts` (it reads the same block through the cache).
+  const settings = await loadSettingsModule();
+  const compaction = await loadCompactionModule();
+  settings.readGlobalSettings(); // warm the cache the foreign write has to bypass
+  compaction.saveCompactionSettings({ ...compaction.DEFAULT_COMPACTION, reserveTokens: 31_000 });
+  assert.equal(settings.readGlobalSettings()['compaction.triggerTokens'], 400_000, 'trigger is derived, not stored');
+  assert.equal(settings.readGlobalSettings()['compaction.keepRecentTokens'], 20_000);
+  compaction.saveCompactionSettings({ ...compaction.DEFAULT_COMPACTION, keepRecentTokens: 12_345 });
+  assert.equal(settings.readGlobalSettings()['compaction.keepRecentTokens'], 12_345, 'the next read sees the save');
 });

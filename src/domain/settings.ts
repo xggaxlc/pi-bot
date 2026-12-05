@@ -106,6 +106,21 @@ function settingsFile(): SettingsFile {
   return settingsYaml.get(PATHS.settings) ?? {};
 }
 
+/**
+ * Drop the cached `settings.yaml`.
+ *
+ * `compaction.ts` writes the same file (its legacy `compaction:` block) from a different module. Before this cache
+ * existed every read re-parsed, so a foreign writer needed nothing; now it must say so, or the next read serves the
+ * pre-write copy until the stamp happens to move. That is a correctness hole, not a performance one — the explicit
+ * invalidation is the rule `file-cache.ts` documents, and every writer has to follow it.
+ *
+ * Exported rather than having `compaction.ts` reach for `settingsYaml`: the cache stays private here, and the one
+ * supported way to write `settings.yaml` outside this module is `saveCompactionSettings()`.
+ */
+export function invalidateSettingsCache(): void {
+  settingsYaml.invalidate(PATHS.settings);
+}
+
 // ------------------------------------------------------------------ schema helpers
 
 export function getSpec(key: string): SettingSpec | undefined {

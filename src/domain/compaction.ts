@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { PATHS } from '../config.js';
 import { readYaml, writeYaml } from '../util/files.js';
+import { invalidateSettingsCache } from './settings.js';
 
 /**
  * Automatic compaction. These match pi-durable's defaults so an unset file behaves as the
@@ -59,8 +60,12 @@ export function saveCompactionSettings(policy: CompactionPolicy): CompactionPoli
     keepRecentTokens: clampInt(policy.keepRecentTokens, DEFAULT_COMPACTION.keepRecentTokens, ...BOUNDS.keepRecentTokens),
     backgroundTokens: clampInt(policy.backgroundTokens, DEFAULT_COMPACTION.backgroundTokens, ...BOUNDS.backgroundTokens),
   };
+  // Read the copy this write replaces straight from disk (never through `settings.ts`' cache): the spread below has
+  // to preserve every other block of the file as it is right now.
   const existing = fs.existsSync(PATHS.settings) ? readYaml<SettingsFile>(PATHS.settings, {}) : {};
   writeYaml(PATHS.settings, { ...existing, compaction: next });
+  // Explicit: `settings.ts` caches the parse, and a write from this module must be visible to its very next read.
+  invalidateSettingsCache();
   return next;
 }
 
