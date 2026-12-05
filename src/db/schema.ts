@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { createLogger } from '../log.js';
-import { createWorkItemTrashSchema } from '../runtime/retention-trash.js';
+import { createWorkItemTrashSchema } from './retention-trash.js';
 import { createThreadIndexSchema } from '../db/thread-index.js';
 import { createDmTopicsSchema } from '../runtime/dm-topics-index.js';
 import { createUsageSchema } from '../runtime/usage-ledger.js';
@@ -296,7 +296,7 @@ export function migrateBotDb(db: DatabaseSync): void {
 
   migrateScheduledDelivery(db);
   migrateDeferredApprovals(db);
-  // P-e 前半（D176）：终态工单 / 分身的回收站（`runtime/retention-trash.ts`）。
+  // P-e 前半（D176）：终态工单 / 分身的回收站（`db/retention-trash.ts`）。
   //
   // 纯增量表：旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op。老库第一次启动就在这里补上，不靠另一条迁移。
   createWorkItemTrashSchema(db);

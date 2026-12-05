@@ -12,9 +12,6 @@
     "src/db/schema.ts -> src/runtime/receipt-outbox-store.ts": [
       "value"
     ],
-    "src/db/schema.ts -> src/runtime/retention-trash.ts": [
-      "value"
-    ],
     "src/db/schema.ts -> src/runtime/usage-ledger.ts": [
       "value"
     ],

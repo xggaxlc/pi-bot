@@ -113,7 +113,7 @@
 
 索引（`idx_work_items_…`）：`(executor_bot_id, status)`、`(owner_bot_id, status)`、`origin_conversation_id`、`session_conversation_id`、`parent_work_id`、`created_at DESC`、`runtime_task_id`、`(schedule_id, started_at DESC)`。`session_conversation_id` 替掉旧的表达式索引 `idx_tasks_execution_conversation`，查询不要再写 `COALESCE`。
 
-**回收站 `work_items_trash`（P-e 前半，D176）。** 终态的工单 / 分身不直接删，先搬进同库这张表：`id`（原主键）、`row_json`（整行，`json_valid` 校验）、`trashed_at`。**没有索引**（表天生有界：只有「每 Bot 终态超过 500 的溢出部分」+ 只活 7 天）。**也没有** `bot_id` / `kind` 影子列：整行 JSON 里有，要按 Bot 数就 `json_extract(row_json, '$.executor_bot_id')`。搬行 = 一行一个 `BEGIN IMMEDIATE` 里「读整行 → 插 trash → 删原表」；物理删只删 `trashed_at` 满 7 天的，删前 `VACUUM INTO` 一份到 `backups/retention/`（失败就不删）。谓词与判据在 [`src/runtime/retention-trash.ts`](../../src/runtime/retention-trash.ts)，触发点是启动 `applyRetention()` 与 24 小时扫（`MaintenanceService.runOnce`），`runUpgrade` 不调。**不删 `runtime.db` 的 entry**（没有 GC 合同），**不碰 uploads**（保留期在全局设置，`UploadsGc` 每日跑）。
+**回收站 `work_items_trash`（P-e 前半，D176）。** 终态的工单 / 分身不直接删，先搬进同库这张表：`id`（原主键）、`row_json`（整行，`json_valid` 校验）、`trashed_at`。**没有索引**（表天生有界：只有「每 Bot 终态超过 500 的溢出部分」+ 只活 7 天）。**也没有** `bot_id` / `kind` 影子列：整行 JSON 里有，要按 Bot 数就 `json_extract(row_json, '$.executor_bot_id')`。搬行 = 一行一个 `BEGIN IMMEDIATE` 里「读整行 → 插 trash → 删原表」；物理删只删 `trashed_at` 满 7 天的，删前 `VACUUM INTO` 一份到 `backups/retention/`（失败就不删）。谓词与判据在 [`src/db/retention-trash.ts`](../../src/db/retention-trash.ts)，触发点是启动 `applyRetention()` 与 24 小时扫（`MaintenanceService.runOnce`），`runUpgrade` 不调。**不删 `runtime.db` 的 entry**（没有 GC 合同），**不碰 uploads**（保留期在全局设置，`UploadsGc` 每日跑）。
 
 `work_ledger_meta` 只有一行（`id = 1`）：`phase`（当前固定写为 `'cleaned'`）、三张旧源表指纹计数（`tasks_n` / `subagent_n` / `routine_n`，新装库全为 0）、`migrated_at`。
 
