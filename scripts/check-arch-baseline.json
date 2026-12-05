@@ -64,7 +64,6 @@
     "src/media/inbound-attachments.ts": 1154,
     "src/media/outbound-files.ts": 1042,
     "src/routes/threads.ts": 862,
-    "src/runtime/acp-platform-bridge.ts": 2036,
     "src/runtime/acp/direct-chat.ts": 1091,
     "src/runtime/acp/manager.ts": 1089,
     "src/runtime/bot-transfer-import.ts": 1214,
