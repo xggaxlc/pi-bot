@@ -1,0 +1,322 @@
+import crypto from 'node:crypto';
+import http from 'node:http';
+import { fileURLToPath } from 'node:url';
+import type { McpServerStdio } from '@agentclientprotocol/sdk';
+import { createLogger } from '../../log.js';
+import type { AcpTurnActivityControl } from '../acp-manager.js';
+import type { PluginServices } from '../services.js';
+import { allowedToolsForKind } from './formatting.js';
+import { readJsonBody, safeEqualToken, writeJson } from './http.js';
+import { buildToolDefinitions } from './tool-definitions/index.js';
+import { dispatchBridgeTool } from './tool-dispatch/index.js';
+import { DEFAULT_REMOTE_SYNC_WAIT_MS, RemoteBashHost } from './tool-dispatch/platform.js';
+import type {
+  AcpBridgeSessionContext,
+  AcpPlatformBridgeOptions,
+  BridgeToolResult,
+} from './types.js';
+
+export type {
+  AcpBridgeSessionContext,
+  AcpBridgeSessionKind,
+  AcpPlatformBridgeOptions,
+} from './types.js';
+
+const log = createLogger('acp-platform-bridge');
+const MAX_BRIDGE_SESSIONS = 512;
+/**
+ * 桥 token 的有效期与轮换点（P2）：老 token 一直用到它自己的 `expiresAt`，新 token 从下一轮起生效。
+ * 会话是热的（`session/load` 会重新下发 mcpServers），但智能体也可能保留旧子进程，所以轮换点留半天余量。
+ */
+const BRIDGE_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface BridgeSession {
+  token: string;
+  context: AcpBridgeSessionContext;
+  issuedAt: number;
+  expiresAt: number;
+}
+
+interface BridgeToken {
+  context: AcpBridgeSessionContext;
+  expiresAt: number;
+}
+
+export class AcpPlatformBridge {
+  private readonly stdioScriptPath = fileURLToPath(new URL('../acp-mcp-stdio.mjs', import.meta.url));
+  private readonly allTools = buildToolDefinitions();
+  private readonly sessionsByConversation = new Map<string, BridgeSession>();
+  private readonly tokensByValue = new Map<string, BridgeToken>();
+  /** 正在进行的那一轮的中止信号：等审批时跟着一起收（否则用户点了停止，卡片还挂着等到超时）。 */
+  private readonly turnAborts = new Map<string, AbortSignal>();
+  private readonly turnAbortListeners = new Map<string, { signal: AbortSignal; listener: () => void }>();
+  /** 当前活跃轮次的空闲超时控制器：桥接调用或等待审批期间暂停外部 CLI 空闲倒计时。 */
+  private readonly turnActivity = new Map<string, AcpTurnActivityControl>();
+  private readonly remoteBash = new RemoteBashHost({
+    getServices: () => this.getServices(),
+    getTurnAbort: (conversationId) => this.turnAborts.get(conversationId),
+    getRemoteSyncWaitMs: () => this.remoteSyncWaitMs,
+    getApprovalWaitMs: () => this.options.approvalWaitMs,
+  });
+  private server: http.Server | undefined;
+  private startPromise: Promise<string> | undefined;
+
+  constructor(
+    private readonly getServices: () => PluginServices | undefined,
+    private readonly options: AcpPlatformBridgeOptions = {},
+  ) {}
+
+  private get tokenTtlMs(): number {
+    return Math.max(50, this.options.tokenTtlMs ?? BRIDGE_TOKEN_TTL_MS);
+  }
+
+  private get tokenRotateAfterMs(): number {
+    return this.tokenTtlMs / 2;
+  }
+
+  private get remoteSyncWaitMs(): number {
+    return Math.max(10, this.options.remoteSyncWaitMs ?? DEFAULT_REMOTE_SYNC_WAIT_MS);
+  }
+
+  private ensureListening(): Promise<string> {
+    if (this.startPromise) return this.startPromise;
+    this.startPromise = new Promise<string>((resolve, reject) => {
+      const server = http.createServer((req, res) => {
+        void this.handleHttpRequest(req, res);
+      });
+      server.once('error', (err) => {
+        if (this.server === server) this.server = undefined;
+        this.startPromise = undefined;
+        reject(err);
+      });
+      server.listen(0, '127.0.0.1', () => {
+        server.unref?.();
+        const addr = server.address();
+        if (!addr || typeof addr === 'string') {
+          this.startPromise = undefined;
+          reject(new Error('Failed to bind ACP platform MCP bridge'));
+          return;
+        }
+        this.server = server;
+        resolve(`http://127.0.0.1:${addr.port}`);
+      });
+    });
+    return this.startPromise;
+  }
+
+  async getOrCreateSessionServer(context: AcpBridgeSessionContext): Promise<McpServerStdio> {
+    const baseUrl = await this.ensureListening();
+    const existing = this.sessionsByConversation.get(context.conversationId);
+    if (existing && Date.now() - existing.issuedAt < this.tokenRotateAfterMs) {
+      this.sessionsByConversation.delete(context.conversationId);
+      existing.context = { ...context };
+      this.sessionsByConversation.set(context.conversationId, existing);
+      // 只刷新上下文，不动 `expiresAt`：老 token 照旧到期，不因热会话续命。
+      this.tokensByValue.set(existing.token, { context: existing.context, expiresAt: existing.expiresAt });
+      return this.sessionServerSpec(baseUrl, existing.token);
+    }
+
+    const session = this.issueToken(context, existing);
+    while (this.sessionsByConversation.size > MAX_BRIDGE_SESSIONS) {
+      const oldest = this.sessionsByConversation.keys().next().value;
+      if (oldest === undefined) break;
+      const evicted = this.sessionsByConversation.get(oldest);
+      this.sessionsByConversation.delete(oldest);
+      if (evicted) this.tokensByValue.delete(evicted.token);
+    }
+
+    return this.sessionServerSpec(baseUrl, session.token);
+  }
+
+  /**
+   * 发一枚新 token。被轮换的旧 token 保留到它自己的 `expiresAt`：热会话里可能还有 MCP 子进程拿着它。
+   */
+  private issueToken(context: AcpBridgeSessionContext, previous?: BridgeSession): BridgeSession {
+    const now = Date.now();
+    const token = crypto.randomBytes(32).toString('hex');
+    const session: BridgeSession = {
+      token,
+      context: { ...context },
+      issuedAt: now,
+      expiresAt: now + this.tokenTtlMs,
+    };
+    if (previous) {
+      this.tokensByValue.set(previous.token, {
+        context: previous.context,
+        expiresAt: Math.min(previous.expiresAt, now + this.tokenTtlMs),
+      });
+    }
+    this.tokensByValue.set(token, { context: session.context, expiresAt: session.expiresAt });
+    this.sessionsByConversation.set(context.conversationId, session);
+    return session;
+  }
+
+  private sessionServerSpec(baseUrl: string, token: string): McpServerStdio {
+    return {
+      name: 'pibot-platform',
+      command: process.execPath,
+      args: [this.stdioScriptPath],
+      env: [
+        { name: 'PI_BOT_ACP_MCP_URL', value: baseUrl },
+        { name: 'PI_BOT_ACP_MCP_TOKEN', value: token },
+      ],
+    };
+  }
+
+  /**
+   * 把这一轮的中止信号登记进来：等审批时用它收尾（`cancel_subagent` / 停止按钮 / 重置会话都会 abort）。
+   * 同一会话同时只有一轮在跑，所以一个槽位就够。
+   */
+  trackTurnAbort(conversationId: string, signal: AbortSignal): void {
+    const prev = this.turnAbortListeners.get(conversationId);
+    if (prev) {
+      prev.signal.removeEventListener('abort', prev.listener);
+      this.turnAbortListeners.delete(conversationId);
+    }
+    this.turnAborts.set(conversationId, signal);
+    const listener = () => {
+      this.remoteBash.cancelForConversation(conversationId);
+    };
+    if (signal.aborted) {
+      listener();
+    } else {
+      signal.addEventListener('abort', listener, { once: true });
+      this.turnAbortListeners.set(conversationId, { signal, listener });
+    }
+  }
+
+  clearTurnAbort(conversationId: string, signal: AbortSignal): void {
+    const prev = this.turnAbortListeners.get(conversationId);
+    if (prev && prev.signal === signal) {
+      signal.removeEventListener('abort', prev.listener);
+      this.turnAbortListeners.delete(conversationId);
+    }
+    if (this.turnAborts.get(conversationId) === signal) this.turnAborts.delete(conversationId);
+  }
+
+  /** Register idle-timeout controls for an active turn so bridge execution pauses the CLI idle clock. */
+  trackTurnActivity(conversationId: string, control: AcpTurnActivityControl): () => void {
+    this.turnActivity.set(conversationId, control);
+    return () => {
+      if (this.turnActivity.get(conversationId) === control) {
+        this.turnActivity.delete(conversationId);
+      }
+    };
+  }
+
+  revokeConversation(conversationId: string): void {
+    const existing = this.sessionsByConversation.get(conversationId);
+    const prev = this.turnAbortListeners.get(conversationId);
+    if (prev) {
+      prev.signal.removeEventListener('abort', prev.listener);
+      this.turnAbortListeners.delete(conversationId);
+    }
+    this.turnAborts.delete(conversationId);
+    this.remoteBash.cancelForConversation(conversationId);
+    this.remoteBash.clearCompletedForConversation(conversationId);
+    this.turnActivity.delete(conversationId);
+    if (!existing) return;
+    this.sessionsByConversation.delete(conversationId);
+    this.tokensByValue.delete(existing.token);
+  }
+
+  async dispose(): Promise<void> {
+    for (const { signal, listener } of this.turnAbortListeners.values()) {
+      signal.removeEventListener('abort', listener);
+    }
+    this.turnAbortListeners.clear();
+    this.sessionsByConversation.clear();
+    this.tokensByValue.clear();
+    this.turnAborts.clear();
+    this.remoteBash.disposeAll();
+    this.turnActivity.clear();
+    this.startPromise = undefined;
+    const server = this.server;
+    this.server = undefined;
+    if (!server) return;
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  }
+
+  private authenticate(req: http.IncomingMessage): AcpBridgeSessionContext | undefined {
+    const auth = req.headers.authorization;
+    if (!auth || !auth.startsWith('Bearer ')) return undefined;
+    const supplied = auth.slice('Bearer '.length).trim();
+    if (!supplied) return undefined;
+    const now = Date.now();
+    for (const [expectedToken, entry] of this.tokensByValue.entries()) {
+      if (entry.expiresAt <= now) {
+        this.tokensByValue.delete(expectedToken);
+        continue;
+      }
+      if (safeEqualToken(supplied, expectedToken)) {
+        return entry.context;
+      }
+    }
+    return undefined;
+  }
+
+  private async handleHttpRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (req.method !== 'POST') {
+      writeJson(res, 405, { error: 'Method Not Allowed' });
+      return;
+    }
+    const context = this.authenticate(req);
+    if (!context) {
+      writeJson(res, 401, { error: 'Unauthorized' });
+      return;
+    }
+
+    try {
+      const body = await readJsonBody(req);
+      const urlPath = (req.url || '').split('?')[0];
+      if (urlPath === '/tools/list') {
+        this.turnActivity.get(context.conversationId)?.touch();
+        const allowed = allowedToolsForKind(context.sessionKind);
+        writeJson(res, 200, {
+          tools: this.allTools.filter((tool) => allowed.has(tool.name)),
+        });
+        return;
+      }
+      if (urlPath === '/tools/call') {
+        const toolName = typeof body.name === 'string' ? body.name : '';
+        const args =
+          body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments)
+            ? (body.arguments as Record<string, unknown>)
+            : {};
+        const activity = this.turnActivity.get(context.conversationId);
+        activity?.beginHold();
+        try {
+          const result = await this.executeTool(context, toolName, args);
+          writeJson(res, 200, result);
+        } finally {
+          activity?.endHold();
+        }
+        return;
+      }
+      writeJson(res, 404, { error: 'Not Found' });
+    } catch (error) {
+      const status = (error as { statusCode?: number }).statusCode === 413 ? 413 : 400;
+      log.warn('ACP MCP bridge request failed:', error);
+      writeJson(res, status, { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  private async executeTool(
+    context: AcpBridgeSessionContext,
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<BridgeToolResult> {
+    return await dispatchBridgeTool(
+      {
+        getServices: () => this.getServices(),
+        options: this.options,
+        remoteBash: this.remoteBash,
+      },
+      context,
+      toolName,
+      args,
+    );
+  }
+}
