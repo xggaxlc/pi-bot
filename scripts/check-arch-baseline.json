@@ -55,7 +55,6 @@
     "src/cli/update-git.ts": 836,
     "src/cli/update.ts": 839,
     "src/domain/store.ts": 807,
-    "src/media/outbound-files.ts": 1042,
     "src/routes/threads.ts": 862,
     "src/runtime/acp/direct-chat.ts": 1091,
     "src/runtime/acp/manager.ts": 1089,
