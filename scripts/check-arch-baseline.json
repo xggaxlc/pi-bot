@@ -51,9 +51,6 @@
     ]
   },
   "fileLines": {
-    "src/cli/daemon.ts": 912,
-    "src/cli/update-git.ts": 836,
-    "src/cli/update.ts": 839,
     "web/src/app/App.tsx": 868,
     "web/src/features/chat/ChatArea.tsx": 1081,
     "web/src/features/chat/area/useChatScrollFollow.ts": 838,
