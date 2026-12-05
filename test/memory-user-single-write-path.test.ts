@@ -58,7 +58,7 @@ const sources = [...sourceFiles(path.join(repoRoot, 'src'))].map((file) => ({
 /** 允许出现 `PATHS.user` 的文件：谁、为什么。新增一个都要在这里显形。 */
 const USER_PATH_OWNERS: ReadonlyMap<string, string> = new Map([
   ['src/memory/store.ts', 'fileFor() / snapshot() / reindex()：记忆正文唯一的读写入口'],
-  ['src/domain/store.ts', 'ensureSeeded()：首次运行建一个空 USER.md，不是写入路径'],
+  ['src/domain/store/domain-store.ts', 'ensureSeeded()：首次运行建一个空 USER.md，不是写入路径'],
   ['src/runtime/bot-export.ts', '导出 Bot 时读 USER.md 的内容，只读'],
 ]);
 
@@ -100,7 +100,7 @@ test('对 PATHS.user 一个写调用都没有；seed 只在 ensureSeeded 里', (
   assert.deepEqual(writes, [], '写 USER.md 必须经 MemoryStore（它自己写索引、写审计并发布通知）');
 
   const seeds = sources.filter((entry) => SEED_CALL.test(entry.code)).map((entry) => entry.file);
-  assert.deepEqual(seeds, ['src/domain/store.ts'], 'seed 只在 ensureSeeded 里跑一次，不在任何写路径上');
+  assert.deepEqual(seeds, ['src/domain/store/domain-store.ts'], 'seed 只在 ensureSeeded 里跑一次，不在任何写路径上');
 });
 
 test('路由表里没有 /api/user-profile，唯一写入口 PUT /api/memory/:scope 还在', () => {
