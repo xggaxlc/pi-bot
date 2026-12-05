@@ -246,11 +246,15 @@ test('EditAcpModal 简化创建与编辑渲染及 SecretInput 防密码管理器
   assert.ok(unprobedEditHtml.includes('<input id="acp-model" type="text"'));
   assert.ok(unprobedEditHtml.includes('<input id="acp-thinking" type="text"'));
 
+  // 环境变量子表单（唯一会在 ACP 弹窗里收凭据的地方）拆到了 acp/EnvRowsEditor.tsx，
+  // 所以「凭据一律走 SecretInput、不许 type=password」这条守卫要跟着它盯两个文件。
   const editSource = readWebSource('features/settings/EditAcpModal.tsx');
+  const envEditorSource = readWebSource('features/settings/acp/EnvRowsEditor.tsx');
   const authSource = readWebSource('features/settings/AcpAuthModal.tsx');
   assert.equal(/type=["']password["']/.test(editSource), false);
+  assert.equal(/type=["']password["']/.test(envEditorSource), false);
   assert.equal(/type=["']password["']/.test(authSource), false);
-  assert.ok(editSource.includes('SecretInput'));
+  assert.ok(envEditorSource.includes('SecretInput'));
   assert.ok(authSource.includes('SecretInput'));
 });
 
