@@ -20,16 +20,28 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { listWebSources, parseWebSource, walk } from './helpers/web-ast.js';
+import { listWebSources, parseText, parseWebSource, walk } from './helpers/web-ast.js';
 import { importWeb, webSrcRoot } from './helpers/web.js';
 
-/** 相对 `web/src` 的说明符 → 归一化后的相对路径（`.js` 写法也能找到 `.ts` / `.tsx`）。 */
-function resolveSpecifier(fromRelPath: string, specifier: string): string | undefined {
+/** 样式表和其他非模块。文件确实存在，但不是值图里的节点。 */
+const NON_MODULE = /\.(css|scss|sass|less|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|eot|mp4|webm|json|md)$/i;
+
+/**
+ * 相对 `root` 的说明符 → 归一化后的相对路径（`.js` 写法也能找到 `.ts` / `.tsx`）。
+ *
+ * 必须是**文件**。`existsSync` 把同名目录也当成命中：`lib/api.ts` 旁边正好有 `lib/api/`，于是
+ * `import './api'` 被解析成目录 `lib/api`，桶文件和它的再导出整桶掉出图外，环就看不见了。
+ * `.css` 这类非模块在这里直接放弃，否则「图必须闭合」会把样式表当成一个没有出边的模块。
+ */
+function resolveSpecifier(root: string, fromRelPath: string, specifier: string): string | undefined {
   if (!specifier.startsWith('.')) return undefined;
+  if (NON_MODULE.test(specifier)) return undefined;
   const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromRelPath), specifier));
+  if (base.startsWith('..') || path.posix.isAbsolute(base)) return undefined;
   const stem = base.replace(/\.(js|jsx|ts|tsx)$/, '');
   const candidates = [
     base,
@@ -40,48 +52,72 @@ function resolveSpecifier(fromRelPath: string, specifier: string): string | unde
     `${stem}/index.ts`,
     `${stem}/index.tsx`,
   ];
-  return candidates.find((candidate) => fs.existsSync(path.join(webSrcRoot, candidate)));
+  return candidates.find((candidate) => {
+    if (candidate.startsWith('..') || path.posix.isAbsolute(candidate)) return false;
+    if (!/\.(js|jsx|ts|tsx)$/.test(candidate)) return false;
+    try {
+      return fs.statSync(path.join(root, candidate)).isFile();
+    } catch {
+      return false;
+    }
+  });
 }
 
+type Program = ReturnType<typeof parseWebSource>;
+
 /**
- * 只收集**运行期值边**的依赖图。
+ * 只收集**运行期值边**。
  *
  * - 整条 `import type …` / `export type … from` → 擦除，跳过；
  * - `import(…)` 是 `ImportExpression`，不是 `ImportDeclaration`，天然不进这里；
  * - 混合写法 `import { A, type B } from './x'` 只取其中的值名（`A` 是值边，`B` 不是）。
  */
+function collectValueEdges(program: Program, fromRelPath: string, root: string): string[] {
+  const edges: string[] = [];
+  walk(program, (node) => {
+    if (
+      node.type !== 'ImportDeclaration' &&
+      node.type !== 'ExportNamedDeclaration' &&
+      node.type !== 'ExportAllDeclaration'
+    ) {
+      return;
+    }
+    const source: { value?: unknown } | undefined = node.source;
+    if (typeof source?.value !== 'string') return;
+    // 整条声明被标成 type（`import type { X }` / `export type { X } from`）→ 擦除，没有值边。
+    if (node.importKind === 'type' || node.exportKind === 'type') return;
+
+    // 混合写法：只要里面还有值名，这条声明在运行期仍然存在（要拿那个值），边成立。
+    const specifiers: Array<{ importKind?: string; exportKind?: string }> = node.specifiers ?? [];
+    const hasValueSpecifier = specifiers.some(
+      (specifier) => specifier.importKind !== 'type' && specifier.exportKind !== 'type',
+    );
+    if (specifiers.length > 0 && !hasValueSpecifier) return;
+
+    const target = resolveSpecifier(root, fromRelPath, source.value);
+    if (target !== undefined) edges.push(target);
+  });
+  return edges;
+}
+
 function valueImportGraph(): Map<string, string[]> {
   const graph = new Map<string, string[]>();
-
   for (const relPath of listWebSources()) {
-    const edges: string[] = [];
-    walk(parseWebSource(relPath), (node) => {
-      if (
-        node.type !== 'ImportDeclaration' &&
-        node.type !== 'ExportNamedDeclaration' &&
-        node.type !== 'ExportAllDeclaration'
-      ) {
-        return;
-      }
-      const source: { value?: unknown } | undefined = node.source;
-      if (typeof source?.value !== 'string') return;
-      // 整条声明被标成 type（`import type { X }` / `export type { X } from`）→ 擦除，没有值边。
-      if (node.importKind === 'type' || node.exportKind === 'type') return;
-
-      // 混合写法：只要里面还有值名，这条声明在运行期仍然存在（要拿那个值），边成立。
-      const specifiers: Array<{ importKind?: string; exportKind?: string }> = node.specifiers ?? [];
-      const hasValueSpecifier = specifiers.some(
-        (specifier) => specifier.importKind !== 'type' && specifier.exportKind !== 'type',
-      );
-      if (specifiers.length > 0 && !hasValueSpecifier) return;
-
-      const target = resolveSpecifier(relPath, source.value);
-      if (target !== undefined) edges.push(target);
-    });
-    graph.set(relPath, edges);
+    graph.set(relPath, collectValueEdges(parseWebSource(relPath), relPath, webSrcRoot));
   }
-
   return graph;
+}
+
+/** 边的两端都必须是图里的真实模块。解析到目录、样式表或图外文件时，这条边就是漏网的。 */
+function danglingEdges(graph: Map<string, string[]>): string[] {
+  const modules = new Set(graph.keys());
+  const dangling: string[] = [];
+  for (const [from, edges] of graph) {
+    for (const to of edges) {
+      if (!modules.has(to)) dangling.push(`${from} → ${to}`);
+    }
+  }
+  return dangling;
 }
 
 /** Tarjan：返回所有 size > 1 的强连通分量。 */
@@ -131,6 +167,13 @@ test('web/src 没有运行期值循环（import type 与动态 import 不算边�
   const graph = valueImportGraph();
   assert.ok(graph.size > 300, `应当扫到整个 web/src（实际 ${graph.size} 个模块）`);
 
+  const dangling = danglingEdges(graph);
+  assert.deepEqual(
+    dangling,
+    [],
+    `依赖图没有闭合（边落到了非模块，环会从这些边上漏掉）：\n${dangling.join('\n')}`,
+  );
+
   const cycles = stronglyConnectedComponents(graph);
   assert.deepEqual(
     cycles,
@@ -144,6 +187,42 @@ test('web/src 没有运行期值循环（import type 与动态 import 不算边�
   const authEdges = graph.get('lib/auth.ts') ?? [];
   for (const forbidden of ['lib/dmThreadCache.ts', 'lib/subagentsFetch.ts', 'lib/transcriptCache.ts']) {
     assert.equal(authEdges.includes(forbidden), false, `lib/auth.ts 不许 import ${forbidden}（会让 13 文件环复活）`);
+  }
+});
+
+test('同名目录不算模块：auth → api → api/client → auth 这种环必须被抓住', () => {
+  // 真实仓库里 `lib/api.ts` 旁边就有 `lib/api/`。旧解析器用 existsSync，`./api` 先命中目录，
+  // 桶文件掉出图外，下面这个环会报 cycles=0。这里把那一幕缩成一个临时目录。
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-value-cycle-'));
+  try {
+    fs.mkdirSync(path.join(root, 'api'));
+    fs.writeFileSync(path.join(root, 'auth.css'), 'body{}\n');
+    fs.writeFileSync(
+      path.join(root, 'auth.ts'),
+      "import { api } from './api';\nimport './auth.css';\nexport const auth = api;\n",
+    );
+    fs.writeFileSync(
+      path.join(root, 'api.ts'),
+      "export { client } from './api/client';\nexport const api = 1;\n",
+    );
+    fs.writeFileSync(
+      path.join(root, 'api/client.ts'),
+      "import { auth } from '../auth';\nexport const client = auth;\n",
+    );
+
+    const files = ['auth.ts', 'api.ts', 'api/client.ts'];
+    const graph = new Map<string, string[]>();
+    for (const relPath of files) {
+      const text = fs.readFileSync(path.join(root, relPath), 'utf8');
+      graph.set(relPath, collectValueEdges(parseText(relPath, text).program, relPath, root));
+    }
+
+    assert.deepEqual(danglingEdges(graph), [], '夹具图的每条边两端都必须是模块文件');
+    assert.deepEqual(graph.get('auth.ts'), ['api.ts'], './api 必须落到 api.ts；auth.css 不是值边');
+    const cycles = stronglyConnectedComponents(graph);
+    assert.deepEqual(cycles, [['api.ts', 'api/client.ts', 'auth.ts']]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 

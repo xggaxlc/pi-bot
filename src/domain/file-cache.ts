@@ -11,8 +11,26 @@ import fs from 'node:fs';
  * is not a guarantee, and `saveBot` twice inside one millisecond must be visible to the very next read.
  *
  * The contract these caches must not weaken: a hand edit of the file is picked up by the next read, without a
- * restart. Only a write that preserves inode, ctime, mtime (to the nanosecond) and size can be missed — that is not
- * something an editor or a `cp`/`mv` does.
+ * restart. That is not an absolute guarantee. A write is missed only when all of these are true together:
+ *
+ * - the inode stays the same, i.e. an in-place rewrite. `sed -i` on macOS does that. `cp` / `mv` do not, and neither
+ *   do this repo's own writers (`writeTextAtomic` is a temp file plus rename, so the inode changes);
+ * - the size stays the same;
+ * - mtime and ctime stay the same. On a filesystem whose timestamp grain is 1s or coarser (HFS+, FAT/exFAT, some
+ *   network mounts, some container bind mounts) that means "rewritten inside the same second".
+ *
+ * APFS, which is what production Macs use, stores nanoseconds, so a same-second in-place edit still moves the stamp
+ * and is seen. The cache does not promise the same on a coarse filesystem: the stale entry stays until a later write
+ * moves the stamp. Waiting a few seconds does not heal it.
+ *
+ * A missing file is not stored. Callers key this map by a path built from a raw id (`GET /api/bots/:id`,
+ * `botId` on the editor route) without checking that the bot exists, and production never calls `clear()`.
+ * Caching `absent` would let an open instance grow the map by one entry per random id. Only a file that was
+ * actually parsed is remembered; a path that has since disappeared drops its stale entry on the next read
+ * instead of being replaced with `absent`.
+ *
+ * No capacity cap on top of that. Once misses are not stored, every key is a config file this process has
+ * parsed — the working set, not attacker-controlled ids. A cap would only evict those hot parses.
  *
  * Deliberately not a module-level singleton: `DomainStore` holds one per instance, so a second store never serves a
  * value it did not read itself. The global files (`settings.yaml` / `security.yaml` / `acp.json`) are read through
@@ -30,13 +48,18 @@ export class FileStampCache<T> {
     const cached = this.entries.get(file);
     if (cached && cached.stamp === stamp) return cached.value;
     if (stamp === 'absent') {
-      this.entries.set(file, { stamp, value: undefined });
+      this.entries.delete(file);
       return undefined;
     }
     this.parses += 1;
     const value = this.parse(file);
     this.entries.set(file, { stamp, value });
     return value;
+  }
+
+  /** How many entries are stored. Tests use it to prove a miss is not cached. */
+  size(): number {
+    return this.entries.size;
   }
 
   /** Drop one entry. Every write method calls this for the file it just wrote (see the class comment). */

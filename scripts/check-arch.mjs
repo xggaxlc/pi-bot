@@ -44,6 +44,9 @@ const IMPORT_EXTENSIONS = ['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs'];
 /**
  * 跨层导入规则。
  *
+ * `from` matches the barrel file (`src/db.ts`) as well as the directory (`src/db/…`). A pattern that only
+ * has the trailing slash misses the file that is easiest to grow a backwards dependency in.
+ *
  * `allow` 是**永久的**合法例外（纯工具、装配入口），不是「暂时先这样」的地方 —— 存量违规一律进基线，
  * 这样它们的数量只会减不会增，而 `allow` 里的每一条都要能说清为什么它不破坏分层。
  */
@@ -51,7 +54,7 @@ const IMPORT_RULES = [
   {
     id: 'db-no-runtime',
     title: 'src/db 不得依赖 src/runtime',
-    from: [/^src\/db\//],
+    from: [/^src\/db(?:\.ts$|\/)/],
     to: [/^src\/runtime\//],
     allow: [],
     why: 'db 是存储层，runtime 是业务层。反过来的依赖会把「表怎么建」和「业务怎么跑」绑在一起，也让 db 无法单独测。',
@@ -70,7 +73,7 @@ const IMPORT_RULES = [
   {
     id: 'no-cli-from-server',
     title: 'src/routes / src/runtime 不得依赖 src/cli',
-    from: [/^src\/routes\//, /^src\/runtime\//],
+    from: [/^src\/routes(?:\.ts$|\/)/, /^src\/runtime(?:\.ts$|\/)/],
     to: [/^src\/cli\//],
     allow: [/^src\/cli\/git-executable\.ts$/],
     why: 'cli 是进程外壳（命令、升级、daemon）。服务端反向依赖它，就没法在不带 CLI 的环境里跑服务。'

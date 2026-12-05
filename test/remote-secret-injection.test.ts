@@ -18,6 +18,7 @@ const { ensureLayout } = await import('../src/config.js');
 const { REDACTED_MARKER, setBotSecret } = await import('../src/domain/secrets.js');
 const { createShellBashTool } = await import('../src/plugins/shell.js');
 const { SecretRequests } = await import('../src/runtime/secret-requests.js');
+const { AppThread } = await import('../src/domain/docs.js');
 
 after(() => {
   fs.rmSync(data, { recursive: true, force: true });
@@ -97,7 +98,11 @@ function fakeRemoteEnv(
   return { env, calls };
 }
 
-function apiFor(env: unknown, conversationId = 424242) {
+function apiFor(
+  env: unknown,
+  conversationId = 424242,
+  snapshot?: (doc: unknown, id: unknown, context: unknown) => Promise<unknown>,
+) {
   const chunks: string[] = [];
   const diagnostics: Array<Record<string, unknown>> = [];
   return {
@@ -110,6 +115,7 @@ function apiFor(env: unknown, conversationId = 424242) {
       output: (chunk: string) => chunks.push(chunk),
       retainedOutput: () => ({ text: chunks.join(''), truncated: false }),
       diagnostic: (diag: Record<string, unknown>) => diagnostics.push(diag),
+      ...(snapshot ? { snapshot } : {}),
     } as never,
   };
 }
@@ -119,6 +125,14 @@ const services = {
   botIdOf: () => BOT_ID,
   store: { getBot: () => ({ id: BOT_ID, defaultEnv: 'dev-vps' }) },
 } as never;
+
+/** 默认执行环境和会话 snapshot 故意不一致，用来证明走的是哪一条路径。 */
+function servicesWithDefault(defaultEnv: string) {
+  return {
+    botIdOf: () => BOT_ID,
+    store: { getBot: () => ({ id: BOT_ID, defaultEnv }) },
+  } as never;
+}
 
 ensureLayout();
 setBotSecret({ botId: BOT_ID, name: 'REMOTE_TOKEN', value: SECRET_VALUE });
@@ -274,4 +288,45 @@ test('远端 spill 路径即使在本机真实存在，也绝不碰本机文件'
   } finally {
     fs.rmSync(sentinel, { force: true });
   }
+});
+
+test('主路径：snapshot 里的会话 env 决定注入，store 的 defaultEnv 对不上也不能挡', async () => {
+  // 没有 snapshot 时会退回 defaultEnv。这里 defaultEnv 是另一台机器，退回路径一份凭据也不会注入。
+  const { env, calls } = fakeRemoteEnv();
+  const bash = createShellBashTool(servicesWithDefault('other-machine'));
+  let sawDoc = false;
+  const { api } = apiFor(env, 424242, async (doc, id) => {
+    sawDoc = doc === AppThread && id === 424242;
+    return { botId: BOT_ID, env: 'dev-vps' };
+  });
+
+  await bash.execute({ command: 'echo hi', timeout: 5 }, api, ctx);
+
+  assert.equal(sawDoc, true, '主路径必须读 AppThread');
+  assert.equal(calls.exec[0]?.options?.env?.REMOTE_TOKEN, SECRET_VALUE, '会话 env 匹配执行环境时要注入');
+});
+
+test('主路径 fail closed：snapshot 的 env 与执行环境不一致就不注入，即使 defaultEnv 对得上', async () => {
+  // 退回路径会注入（defaultEnv 就是 dev-vps）。主路径必须听 snapshot，不能听 store。
+  const { env, calls } = fakeRemoteEnv();
+  const bash = createShellBashTool(services);
+  const { api } = apiFor(env, 424242, async () => ({ botId: BOT_ID, env: 'other-machine' }));
+
+  await bash.execute({ command: 'echo hi', timeout: 5 }, api, ctx);
+
+  assert.equal(calls.exec.length, 1);
+  assert.deepEqual(calls.exec[0]?.options?.env ?? {}, {}, 'snapshot 对不上时不能注入');
+});
+
+test('主路径 fail closed：snapshot 抛错时不退回 defaultEnv', async () => {
+  const { env, calls } = fakeRemoteEnv();
+  const bash = createShellBashTool(services);
+  const { api } = apiFor(env, 424242, async () => {
+    throw new Error('thread snapshot failed');
+  });
+
+  await bash.execute({ command: 'echo hi', timeout: 5 }, api, ctx);
+
+  assert.equal(calls.exec.length, 1);
+  assert.deepEqual(calls.exec[0]?.options?.env ?? {}, {}, '读不到会话时必须 fail closed');
 });

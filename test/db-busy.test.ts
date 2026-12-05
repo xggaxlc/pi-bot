@@ -29,6 +29,7 @@ test('bot.db and memory.db open with WAL, a 5000ms busy timeout and foreign keys
     assert.equal(String(pragma(bot.db, 'journal_mode').journal_mode), 'wal');
     assert.equal(Number(pragma(bot.db, 'busy_timeout').timeout), 5000);
     assert.equal(Number(pragma(bot.db, 'foreign_keys').foreign_keys), 1);
+    assert.equal(Number(pragma(bot.db, 'synchronous').synchronous), 1, 'bot.db stays NORMAL');
   } finally {
     bot.close();
   }
@@ -38,6 +39,7 @@ test('bot.db and memory.db open with WAL, a 5000ms busy timeout and foreign keys
     assert.equal(String(pragma(memory.db, 'journal_mode').journal_mode), 'wal');
     assert.equal(Number(pragma(memory.db, 'busy_timeout').timeout), 5000);
     assert.equal(Number(pragma(memory.db, 'foreign_keys').foreign_keys), 1);
+    assert.equal(Number(pragma(memory.db, 'synchronous').synchronous), 1, 'memory.db stays NORMAL');
   } finally {
     memory.close();
   }
@@ -123,6 +125,29 @@ test('a writer waits for a lock held by another thread and then succeeds instead
     holder.close();
     await worker.terminate();
   }
+});
+
+test('synchronous defaults to NORMAL and can be raised to FULL for one connection', () => {
+  const normal = openDb(path.join(data, 'sync-normal.db'));
+  const explicit = openDb(path.join(data, 'sync-explicit.db'), { synchronous: 'NORMAL' });
+  const full = openDb(path.join(data, 'sync-full.db'), { synchronous: 'FULL' });
+  try {
+    assert.equal(Number(pragma(normal, 'synchronous').synchronous), 1);
+    assert.equal(Number(pragma(explicit, 'synchronous').synchronous), 1);
+    assert.equal(Number(pragma(full, 'synchronous').synchronous), 2);
+  } finally {
+    normal.close();
+    explicit.close();
+    full.close();
+  }
+  assert.throws(
+    () => openDb(path.join(data, 'sync-bad.db'), { synchronous: 'OFF' as 'FULL' }),
+    /synchronous/,
+  );
+
+  // `revoke()` lives on this connection. Dropping the option turns the DELETE back into NORMAL.
+  const sessions = fs.readFileSync(path.join(import.meta.dirname, '../src/runtime/browser-sessions.ts'), 'utf8');
+  assert.match(sessions, /openDb\(file,\s*\{\s*synchronous:\s*'FULL'\s*\}\)/);
 });
 
 test('a read-only connection reads but cannot write, and leaves journal_mode alone', () => {

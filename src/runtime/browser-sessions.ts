@@ -20,7 +20,9 @@ export class BrowserSessions {
   }
 
   constructor(private readonly file: string) {
-    this.db = openDb(file);
+    // FULL: `revoke()` is a DELETE. NORMAL can drop that commit on power loss, and the logged-out owner
+    // becomes valid again. This file is tiny and written on login/logout, so the extra fsync is not the hot path.
+    this.db = openDb(file, { synchronous: 'FULL' });
     this.db.exec('CREATE TABLE IF NOT EXISTS browser_sessions (owner TEXT PRIMARY KEY, expires INTEGER NOT NULL)');
     this.hardenSidecars();
   }

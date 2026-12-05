@@ -272,27 +272,52 @@ test('live-view drainIndexQueue slices timer flushes and flushIndexNow drains ev
       decisionOf: () => undefined,
     });
 
-    for (let i = 1; i <= 60; i += 1) {
-      const text = `chunk drain item ${i}`;
-      const queued = live.indexEntry('99', {
-        id: i as never,
-        conversationId: 99 as never,
-        kind: 'pi.user',
-        model: [{ role: 'user', content: text }],
-        data: { text },
-      } as never);
-      assert.equal(queued, 'queued');
+    // Snapshot the first timer callback as it returns. Sleeping 60ms races the continuation tick:
+    // the first flush is scheduled at 50ms (`INDEX_FLUSH_DELAY_MS`) and the next at +10ms
+    // (`INDEX_FLUSH_CONTINUE_MS`), so a loaded event loop runs both before the sleep resolves and the
+    // assertion used to see 50 (or all 60). The numbers below are those two delays, not a timeout to widen.
+    const realSetTimeout = global.setTimeout;
+    const firstSlice: { indexed: number; pending: number }[] = [];
+    global.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
+      if ((ms === 50 || ms === 10) && typeof fn === 'function') {
+        return realSetTimeout(() => {
+          fn(...rest);
+          if (firstSlice.length === 0) {
+            firstSlice.push({
+              indexed: memDb.indexedEntries('99').size,
+              pending: live.memoryIndexQueue.length,
+            });
+          }
+        }, ms);
+      }
+      return realSetTimeout(fn as never, ms as never, ...(rest as []));
+    }) as typeof setTimeout;
+    try {
+      for (let i = 1; i <= 60; i += 1) {
+        const text = `chunk drain item ${i}`;
+        const queued = live.indexEntry('99', {
+          id: i as never,
+          conversationId: 99 as never,
+          kind: 'pi.user',
+          model: [{ role: 'user', content: text }],
+          data: { text },
+        } as never);
+        assert.equal(queued, 'queued');
+      }
+
+      await waitFor(() => (firstSlice.length > 0 ? true : undefined), 'first timer slice');
+      const afterFirstTick = firstSlice[0]!.indexed;
+      assert.ok(afterFirstTick > 0 && afterFirstTick <= 25, `expected sliced first tick (1..25), got ${afterFirstTick}`);
+      assert.ok(firstSlice[0]!.pending > 0, 'queue should still hold remaining items after first slice');
+
+      await waitFor(
+        () => (memDb.indexedEntries('99').size === 60 ? true : undefined),
+        'all 60 chunks drained across ticks',
+      );
+      assert.equal(live.memoryIndexQueue.length, 0);
+    } finally {
+      global.setTimeout = realSetTimeout;
     }
-
-    // First timer tick (50ms) processes at most 25 items, leaving >0 items for continuation ticks.
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    const afterFirstTick = memDb.indexedEntries('99').size;
-    assert.ok(afterFirstTick > 0 && afterFirstTick <= 25, `expected sliced first tick (1..25), got ${afterFirstTick}`);
-    assert.ok(live.memoryIndexQueue.length > 0, 'queue should still hold remaining items after first slice');
-
-    // Wait for continuation ticks to drain all 60 chunks.
-    await waitFor(() => (memDb.indexedEntries('99').size === 60 ? true : undefined), 'all 60 chunks drained across ticks');
-    assert.equal(live.memoryIndexQueue.length, 0);
 
     // flushIndexNow() drains >25 items synchronously without waiting for timers.
     for (let i = 61; i <= 120; i += 1) {
@@ -683,18 +708,28 @@ test('Platform.stop() is bounded by the index flush deadline instead of a 112s s
     await platform.start();
 
     // Slow chunks: 400 × 20ms is 8s of work, far beyond the 50ms deadline under test.
-    const origIndexChunk = platform.memoryDb.indexChunk.bind(platform.memoryDb);
+    // The drain writes through `indexChunksBatch` (one transaction per slice). `indexChunk` runs only when a
+    // batch fails and is retried row by row, so hooking that leaves `writes` at 0 and `writes < 400` stays
+    // green even if `stop()` is unbounded again.
+    const origIndexChunksBatch = platform.memoryDb.indexChunksBatch.bind(platform.memoryDb);
     let writes = 0;
-    platform.memoryDb.indexChunk = (chunk) => {
-      const until = Date.now() + 20;
-      while (Date.now() < until) {
-        /* simulate an expensive fts5 insert */
+    platform.memoryDb.indexChunksBatch = (chunks) => {
+      for (let i = 0; i < chunks.length; i += 1) {
+        const until = Date.now() + 20;
+        while (Date.now() < until) {
+          /* simulate an expensive fts5 insert */
+        }
+        writes += 1;
       }
-      writes += 1;
-      origIndexChunk(chunk);
+      origIndexChunksBatch(chunks);
     };
 
-    const live = (platform as unknown as { live: { indexEntry(cid: string, record: unknown): string } }).live;
+    const live = (platform as unknown as {
+      live: {
+        indexEntry(cid: string, record: unknown): string;
+        indexQueueStats(): { pending: number };
+      };
+    }).live;
     for (let i = 1; i <= 400; i += 1) {
       const text = `stop deadline chunk ${i}`;
       live.indexEntry('55', {
@@ -706,12 +741,17 @@ test('Platform.stop() is bounded by the index flush deadline instead of a 112s s
       } as never);
     }
 
+    assert.equal(live.indexQueueStats().pending, 400, 'the chunks must actually be queued before stop()');
+
     const started = performance.now();
     await platform.stop();
     const elapsedMs = performance.now() - started;
+    const pending = live.indexQueueStats().pending;
     activePlatform = undefined;
     assert.ok(elapsedMs < 2_000, `stop() must not synchronously flush 400 slow chunks, took ${Math.round(elapsedMs)}ms`);
+    assert.ok(writes > 0, `the flush must go through indexChunksBatch, wrote ${writes}`);
     assert.ok(writes < 400, `expected the flush to be cut short, wrote ${writes}/400`);
+    assert.ok(pending > 0, `the deadline must leave chunks queued, pending=${pending}`);
   } finally {
     if (platform && activePlatform) {
       activePlatform = undefined;
