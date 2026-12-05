@@ -36,7 +36,6 @@
     "web/src/app/App.tsx": 868,
     "web/src/features/chat/ChatArea.tsx": 1081,
     "web/src/features/chat/area/useChatScrollFollow.ts": 838,
-    "web/src/features/extensions/UiBlockRenderer.tsx": 883,
     "web/src/features/settings/EditAcpModal.tsx": 848,
     "web/src/index.css": 1553
   }
