@@ -1,0 +1,36 @@
+import type { AcpSystemInput, AcpWorkerTurnInput, AcpWorkerTurnOutcome } from '../acp-direct-chat.js';
+import type { ConversationServiceInternal } from './internal.js';
+
+export function deliverAcpBotMessage(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'origin' | 'sessionKind'>): void {
+  this.acpDirect.enqueueSystemInput({ ...input, origin: 'bot', sessionKind: 'dm' });
+}
+
+export function deliverAcpReceipt(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
+  this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
+}
+
+export function deliverAcpTaskMessage(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' }): void {
+  this.acpDirect.enqueueSystemInput({ ...input, origin: input.origin ?? 'bot', sessionKind: 'assignment' });
+}
+
+export function deliverAcpSubagentMessage(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' }): void {
+  this.acpDirect.enqueueSystemInput({ ...input, origin: input.origin ?? 'bot', sessionKind: 'subagent' });
+}
+
+export function deliverAcpRoutineWake(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
+  this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
+}
+
+export async function runAcpWorkerTurn(this: ConversationServiceInternal, input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome> {
+  return await this.acpDirect.runWorkerTurn(input);
+}
+
+export async function abortAcpIfActive(this: ConversationServiceInternal, conversationId: string): Promise<void> {
+  if (this.acpDirect.hasActiveRun(conversationId)) {
+    await this.acpDirect.abort(conversationId);
+  }
+}
+
+export function hasActiveAcpRun(this: ConversationServiceInternal, conversationId: string): boolean {
+  return this.acpDirect.hasActiveRun(conversationId);
+}
