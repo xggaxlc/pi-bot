@@ -1,0 +1,286 @@
+import {
+  AGENT_METHODS,
+  type SessionNotification,
+} from '@agentclientprotocol/sdk';
+import type {
+  AcpAgentConfig,
+  AcpAgentInfoView,
+  AcpAgentStatus,
+  AcpAuthMethodView,
+  AcpPermissionMode,
+  AcpUsageView,
+} from '../../../contracts/acp.js';
+import {
+  ACP_AUTH_REQUIRED_MESSAGE,
+  loadAcpConfig,
+} from '../../../domain/acp-config.js';
+import {
+  buildStatusView,
+  flushAcpProbeCache,
+  type ProbeSummary,
+} from '../probe-cache.js';
+import {
+  resolveWorkingDir,
+  runUsageCliCommand,
+  spawnAndInitializeProcess,
+  type SpawnedConnection,
+} from '../process-pool.js';
+import {
+  AcpClientError,
+  errorMessageOf,
+  isAuthRequiredError,
+  mapAuthMethods,
+  parseConfigOptions,
+} from '../protocol-options.js';
+import { runWithTimeout } from '../turn-watchdog.js';
+import type { AcpClientManagerInternal } from './internal.js';
+
+export function getCachedAuthMethods(this: AcpClientManagerInternal, agentId: string): AcpAuthMethodView[] {
+    return this.statusCache.getCachedAuthMethods(agentId);
+  }
+
+export function getCachedTerminalEnv(this: AcpClientManagerInternal, agentId: string, methodId: string): Record<string, string> | undefined {
+    return this.statusCache.getCachedTerminalEnv(agentId, methodId);
+  }
+
+export async function spawnAndInitialize(
+    this: AcpClientManagerInternal,
+    config: AcpAgentConfig,
+    options: {
+      cwd?: string;
+      permissionMode?: AcpPermissionMode;
+      onUpdate?: (notification: SessionNotification) => void;
+      onPermissionRequest?: (sessionId: string) => void;
+      signal?: AbortSignal;
+      timeoutMs?: number;
+    } = {},
+  ): Promise<SpawnedConnection> {
+    return await spawnAndInitializeProcess(config, {
+      ...options,
+      clientVersion: this.clientVersion,
+    });
+  }
+
+export async function discoverAuthMethods(
+    this: AcpClientManagerInternal,
+    id: string,
+    customPath?: string,
+  ): Promise<{ config: AcpAgentConfig; authMethods: AcpAuthMethodView[]; supportsLogout: boolean }> {
+    const file = loadAcpConfig(customPath);
+    const config = file.acpAgents?.[id];
+    if (!config) {
+      throw new AcpClientError('not_found', `ACP 智能体 "${id}" 不存在`);
+    }
+    const spawned = await this.spawnAndInitialize(config, { timeoutMs: this.probeTimeoutMs });
+    try {
+      const mapped = mapAuthMethods(spawned.init.authMethods);
+      const authMethods = mapped.views;
+      const supportsLogout = Boolean(spawned.init.agentCapabilities?.auth?.logout);
+      const prev = this.statusCache.get(id);
+      this.statusCache.set(id, {
+        connected: true,
+        authenticated: prev?.authenticated ?? 'unknown',
+        needsAuth: prev?.needsAuth ?? false,
+        ...(spawned.init.agentInfo
+          ? {
+              agentInfo: {
+                name: spawned.init.agentInfo.name,
+                ...(spawned.init.agentInfo.title ? { title: spawned.init.agentInfo.title } : {}),
+                version: spawned.init.agentInfo.version,
+              },
+            }
+          : {}),
+        authMethods,
+        terminalEnvByMethod: mapped.terminalEnvByMethod,
+        supportsLogout,
+        supportsLoadSession: Boolean(spawned.init.agentCapabilities?.loadSession),
+        supportsCloseSession: Boolean(spawned.init.agentCapabilities?.sessionCapabilities?.close),
+        models: prev?.models ?? [],
+        thinkingLevels: prev?.thinkingLevels ?? [],
+        lastCheckedAt: this.now(),
+      });
+      return { config, authMethods, supportsLogout };
+    } finally {
+      await spawned.close();
+    }
+  }
+
+export async function probeAgent(this: AcpClientManagerInternal, id: string, customPath?: string): Promise<AcpAgentStatus> {
+    const probeKey = `${customPath ?? ''}::${id}`;
+    const existing = this.inFlightProbes.get(probeKey);
+    if (existing) return existing;
+
+    const pending = this.probeAgentOnce(id, customPath).finally(() => {
+      if (this.inFlightProbes.get(probeKey) === pending) {
+        this.inFlightProbes.delete(probeKey);
+      }
+      // An explicit probe is a user-visible action: make its cache write durable before answering, instead of waiting
+      // for the 500ms coalescing window (the chatty in-run updates are what the batching is for).
+      flushAcpProbeCache();
+    });
+    this.inFlightProbes.set(probeKey, pending);
+    return pending;
+  }
+
+export function fetchUsage(this: AcpClientManagerInternal, id: string, customPath?: string): Promise<AcpUsageView> {
+    const usageKey = `${customPath ?? ''}::${id}`;
+    const existing = this.inFlightUsage.get(usageKey);
+    if (existing) return existing;
+
+    const pending = this.fetchUsageOnce(id, customPath).finally(() => {
+      if (this.inFlightUsage.get(usageKey) === pending) {
+        this.inFlightUsage.delete(usageKey);
+      }
+    });
+    this.inFlightUsage.set(usageKey, pending);
+    return pending;
+  }
+
+export async function fetchUsageOnce(this: AcpClientManagerInternal, id: string, customPath?: string): Promise<AcpUsageView> {
+    const file = loadAcpConfig(customPath);
+    const config = file.acpAgents?.[id];
+    if (!config) {
+      throw new AcpClientError('not_found', `ACP 智能体 "${id}" 不存在`);
+    }
+    if (config.enabled === false) {
+      throw new AcpClientError('disabled', `ACP 智能体 "${id}" 已停用`);
+    }
+
+    return await runUsageCliCommand(id, config, this.probeTimeoutMs, this.now);
+  }
+
+export async function probeAgentOnce(this: AcpClientManagerInternal, id: string, customPath?: string): Promise<AcpAgentStatus> {
+    const file = loadAcpConfig(customPath);
+    const config = file.acpAgents?.[id];
+    if (!config) {
+      throw new AcpClientError('not_found', `ACP 智能体 "${id}" 不存在`);
+    }
+    if (config.enabled === false) {
+      const disabledSummary: ProbeSummary = {
+        connected: false,
+        authenticated: 'unknown',
+        needsAuth: false,
+        authMethods: this.statusCache.get(id)?.authMethods ?? [],
+        supportsLogout: this.statusCache.get(id)?.supportsLogout ?? false,
+        supportsLoadSession: this.statusCache.get(id)?.supportsLoadSession ?? false,
+        supportsCloseSession: this.statusCache.get(id)?.supportsCloseSession ?? false,
+        models: [],
+        thinkingLevels: [],
+        lastCheckedAt: this.now(),
+      };
+      this.statusCache.set(id, disabledSummary);
+      return buildStatusView(id, config, disabledSummary);
+    }
+
+    let spawned: SpawnedConnection | undefined;
+    try {
+      spawned = await this.spawnAndInitialize(config, { timeoutMs: this.probeTimeoutMs });
+      const init = spawned.init;
+      const mapped = mapAuthMethods(init.authMethods);
+      const authMethods = mapped.views;
+      const supportsLogout = Boolean(init.agentCapabilities?.auth?.logout);
+      const supportsLoadSession = Boolean(init.agentCapabilities?.loadSession);
+      const supportsCloseSession = Boolean(init.agentCapabilities?.sessionCapabilities?.close);
+      const agentInfo: AcpAgentInfoView | undefined = init.agentInfo
+        ? {
+            name: init.agentInfo.name,
+            ...(init.agentInfo.title ? { title: init.agentInfo.title } : {}),
+            version: init.agentInfo.version,
+          }
+        : undefined;
+
+      const cwd = resolveWorkingDir(config.cwd);
+      try {
+        const sessionRes = await runWithTimeout(this.probeTimeoutMs, (signal) =>
+          spawned!.connection.agent.request(
+            AGENT_METHODS.session_new,
+            { cwd, mcpServers: [] },
+            { cancellationSignal: signal, stopWaitingOnCancel: true },
+          ),
+        );
+        const parsed = parseConfigOptions(sessionRes.configOptions);
+        if (supportsCloseSession) {
+          try {
+            await spawned.connection.agent.request(AGENT_METHODS.session_close, {
+              sessionId: sessionRes.sessionId,
+            });
+          } catch {
+            // ignore close errors on probe
+          }
+        }
+        const summary: ProbeSummary = {
+          connected: true,
+          authenticated: true,
+          needsAuth: false,
+          ...(agentInfo ? { agentInfo } : {}),
+          authMethods,
+          terminalEnvByMethod: mapped.terminalEnvByMethod,
+          supportsLogout,
+          supportsLoadSession,
+          supportsCloseSession,
+          models: parsed.models,
+          thinkingLevels: parsed.thinkingLevels,
+          lastCheckedAt: this.now(),
+        };
+        this.statusCache.setAndPersist(id, summary, customPath);
+        return buildStatusView(id, config, summary);
+      } catch (sessionError) {
+        if (isAuthRequiredError(sessionError)) {
+          const summary: ProbeSummary = {
+            connected: true,
+            authenticated: false,
+            needsAuth: true,
+            ...(agentInfo ? { agentInfo } : {}),
+            authMethods,
+            terminalEnvByMethod: mapped.terminalEnvByMethod,
+            supportsLogout,
+            supportsLoadSession,
+            supportsCloseSession,
+            models: [],
+            thinkingLevels: [],
+            error: ACP_AUTH_REQUIRED_MESSAGE,
+            lastCheckedAt: this.now(),
+          };
+          this.statusCache.setAndPersist(id, summary, customPath);
+          return buildStatusView(id, config, summary);
+        }
+        const summary: ProbeSummary = {
+          connected: false,
+          authenticated: 'unknown',
+          needsAuth: false,
+          ...(agentInfo ? { agentInfo } : {}),
+          authMethods,
+          terminalEnvByMethod: mapped.terminalEnvByMethod,
+          supportsLogout,
+          supportsLoadSession,
+          supportsCloseSession,
+          models: [],
+          thinkingLevels: [],
+          error: errorMessageOf(sessionError),
+          lastCheckedAt: this.now(),
+        };
+        this.statusCache.set(id, summary);
+        return buildStatusView(id, config, summary);
+      }
+    } catch (error) {
+      const summary: ProbeSummary = {
+        connected: false,
+        authenticated: 'unknown',
+        needsAuth: false,
+        authMethods: [],
+        supportsLogout: false,
+        supportsLoadSession: false,
+        supportsCloseSession: false,
+        models: [],
+        thinkingLevels: [],
+        error: errorMessageOf(error),
+        lastCheckedAt: this.now(),
+      };
+      this.statusCache.set(id, summary);
+      return buildStatusView(id, config, summary);
+    } finally {
+      if (spawned) {
+        await spawned.close();
+      }
+    }
+  }
