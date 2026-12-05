@@ -45,6 +45,10 @@ function fakeRemoteEnv(
     removeFails?: boolean;
     abortOnExec?: AbortController;
     honorAbort?: boolean;
+    /** exec 在 abort 之后再等这么久才返回（模拟 CANCEL 应答落在 1s～5s grace 内）。 */
+    execDelayMsAfterAbort?: number;
+    /** exec 最终以 aborted 拒绝，且不带 spillPath（grace 内无应答）。 */
+    execRejectAborted?: boolean;
   } = {},
 ) {
   const calls = {
@@ -66,6 +70,13 @@ function fakeRemoteEnv(
     exec: async (command: string, execOptions?: { env?: Record<string, string>; inheritEnv?: boolean }) => {
       calls.exec.push({ command, options: execOptions });
       options.abortOnExec?.abort();
+      const delayMs = options.execDelayMsAfterAbort ?? 0;
+      if (delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+      if (options.execRejectAborted) {
+        return { ok: false as const, error: { code: 'aborted', message: 'aborted' } };
+      }
       return { ok: true as const, value: { exitCode: 0, ...(options.spillPath ? { spillPath: options.spillPath } : {}) } };
     },
     fileInfo: async (target: string, context?: { abortSignal?: AbortSignal }) => {
@@ -290,6 +301,76 @@ test('中止后远端 spill 仍用独立 context 清理：只删不读，清理�
     assert.equal(Boolean(warning), removeFails, '只有 remove 失败才需要告警');
     if (warning) assert.ok(!JSON.stringify(warning).includes(SPILL_PATH), '告警不能带远端路径');
   }
+});
+
+
+test('pi-env patch：connection.js 的 ABORT_GRACE_MS 必须是 5000（M1）', () => {
+  const source = fs.readFileSync(
+    path.join(process.cwd(), 'node_modules/@earendil-works/pi-env/dist/connection.js'),
+    'utf8',
+  );
+  assert.match(source, /\bABORT_GRACE_MS\s*=\s*5000\b/, 'ABORT_GRACE_MS 必须为 5000，防止 patch 回退到 1000');
+  assert.doesNotMatch(source, /\bABORT_GRACE_MS\s*=\s*1000\b/, '不得残留 1000');
+});
+
+test('CANCEL 应答在 1s～5s grace 内带着 spillPath 回来：仍走远端脱敏/删除，不扫目录', async () => {
+  const ctrl = new AbortController();
+  const { env, calls } = fakeRemoteEnv({
+    spillPath: SPILL_PATH,
+    content: `before\n${SECRET_VALUE}\nafter\n`,
+    abortOnExec: ctrl,
+    honorAbort: true,
+    // 旧 grace 是 1000ms；落在中间证明放大窗口后仍能处理晚到的 spill。
+    execDelayMsAfterAbort: 1500,
+  });
+  const bash = createShellBashTool(services);
+  const { api } = apiFor(env);
+  const started = Date.now();
+  await bash.execute({ command: 'cat big.log', timeout: 30 }, api, { abortSignal: ctrl.signal } as never);
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed >= 1400, `应真正等到晚到的 CANCEL 应答（elapsed=${elapsed}）`);
+  assert.ok(elapsed < 5000, `不应拖到整段 grace（elapsed=${elapsed}）`);
+  assert.equal(calls.removeContexts.length >= 1, true, '必须删除远端 spill');
+  assert.ok(
+    calls.remove.includes(SPILL_PATH) || calls.renameFile.some((item) => item.to === SPILL_PATH),
+    '只碰已知 spillPath：脱敏写回或删除',
+  );
+  assert.equal(
+    calls.remove.every((target) => target === SPILL_PATH || target.startsWith(`${SPILL_PATH}.redact.`)),
+    true,
+    '禁止目录扫描删除：remove 只能是 spill 本身或其临时文件',
+  );
+  assert.deepEqual(
+    calls.remove.filter((target) => target === '/srv/app' || target.endsWith('/')),
+    [],
+    '不得删除父目录',
+  );
+});
+
+test('grace 内仍无 CANCEL 应答：exec 以 aborted 结束，不扫目录删除', async () => {
+  const ctrl = new AbortController();
+  const { env, calls } = fakeRemoteEnv({
+    abortOnExec: ctrl,
+    honorAbort: true,
+    execDelayMsAfterAbort: 20,
+    execRejectAborted: true,
+  });
+  const bash = createShellBashTool(services);
+  const { api } = apiFor(env);
+  await assert.rejects(
+    () => bash.execute({ command: 'sleep 30', timeout: 60 }, api, { abortSignal: ctrl.signal } as never),
+    (error: unknown) => {
+      if (error instanceof Error) return /abort/i.test(error.message);
+      if (error && typeof error === 'object') {
+        const record = error as { code?: unknown; message?: unknown };
+        return record.code === 'aborted' || /abort/i.test(String(record.message ?? ''));
+      }
+      return false;
+    },
+  );
+  assert.deepEqual(calls.remove, [], '没有 spillPath 时不得凭空删文件');
+  assert.deepEqual(calls.fileInfo, [], '无 spill 不得探测远端文件');
+  assert.deepEqual(calls.readTextFile, [], '无 spill 不得读远端文件');
 });
 
 test('远端 spill 路径即使在本机真实存在，也绝不碰本机文件', async () => {
