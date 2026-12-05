@@ -59,10 +59,9 @@ import {
   setLiveState,
   setMobileMenuOpen,
   setTranscript,
-  writeApprovals,
   writeSchedules,
-  writeTasks,
 } from './appStore';
+import { writeApprovalIncrement, writeTaskIncrement } from './boardSnapshot';
 import { TRANSCRIPT_SYNC_ERROR, nextTranscriptState } from '../lib/transcriptLoad';
 
 /**
@@ -533,7 +532,8 @@ export function useAppEvents({
         touchActivity();
         const next = parseEventData<BoardTask>(e, 'task');
         if (next?.id) {
-          writeTasks((prev) => upsertTask(prev, next));
+          // 走记账入口（`boardSnapshot.ts`）：看板快照在途期间被 SSE 改过的行，快照落地时要重放回来（#657）。
+          writeTaskIncrement(next.id, (prev) => upsertTask(prev, next));
           upsertCollaborationTask(next);
         }
       });
@@ -550,7 +550,7 @@ export function useAppEvents({
         touchActivity();
         const next = parseEventData<ApprovalRequest>(e, 'approval');
         if (next?.id) {
-          writeApprovals((prev) => upsertApproval(prev, next));
+          writeApprovalIncrement(next.id, (prev) => upsertApproval(prev, next));
           const payload = buildApprovalEventNotification(next);
           if (payload) void dispatchNotification(payload);
         }
@@ -560,7 +560,7 @@ export function useAppEvents({
         if (disposed || currentEs !== es) return;
         touchActivity();
         const patch = parseEventData<{ id: string; status: ApprovalRequest['status'] }>(e, 'approval_resolved');
-        if (patch?.id) writeApprovals((prev) => patchApprovalStatus(prev, patch));
+        if (patch?.id) writeApprovalIncrement(patch.id, (prev) => patchApprovalStatus(prev, patch));
       });
       es.addEventListener('secret_request_resolved', (e: MessageEvent) => {
         if (disposed || currentEs !== es) return;
