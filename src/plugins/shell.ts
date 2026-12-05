@@ -15,8 +15,8 @@ import {
   resolveBotSecretsForExecution,
 } from '../domain/secrets.js';
 import { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-env.js';
-import { AppThread } from '../runtime/docs.js';
-import { conversationKey } from '../runtime/ids.js';
+import { AppThread } from '../domain/docs.js';
+import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
 import { applyShellIsolation } from '../runtime/shell-isolation.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';

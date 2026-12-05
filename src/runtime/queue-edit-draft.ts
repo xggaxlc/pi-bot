@@ -6,9 +6,9 @@ import type { Harness } from '@earendil-works/pi-durable';
 import { botUploadsDir } from '../config.js';
 import type { MessageReply, PendingQueueEditView, QueuedEditAnchor, ThreadAttachment } from '../contracts/thread.js';
 import { markUploadInFlight, parseUploadUrl } from '../media/uploads-gc.js';
-import { AppQueueEditDraft } from './docs.js';
-import type { QueueEditDraftAttachment, QueueEditDraftDoc } from './docs.js';
-import { conversationIdOf } from './ids.js';
+import { AppQueueEditDraft } from '../domain/docs.js';
+import type { QueueEditDraftAttachment, QueueEditDraftDoc } from '../domain/docs.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 
 /**
  * 队列消息「编辑中」的服务端留底（N1）。

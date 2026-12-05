@@ -16,7 +16,7 @@ import {
   type ScheduledTaskRun,
 } from '../domain/types.js';
 import { renderUsage, type MemoryOp, type MemoryScope } from '../memory/store.js';
-import { wrapExternal } from '../plugins/external-content.js';
+import { wrapExternal } from '../security/external-content.js';
 import { executeRemoteBash, formatEnvListText, resolveRemoteEnvironment } from '../plugins/remote-tools.js';
 import { renderPrompt } from '../prompts/render.js';
 import { createLogger } from '../log.js';

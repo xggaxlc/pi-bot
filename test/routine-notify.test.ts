@@ -115,7 +115,7 @@ fs.writeFileSync(
 );
 
 const { app, platform } = await import('../src/server.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const outcome = await import('../src/runtime/routine-outcome.js');
 const { pumpRoutines } = await import('./helpers/routine.js');
 const { getReceiptForWork } = await import('../src/runtime/receipt-outbox-store.js');

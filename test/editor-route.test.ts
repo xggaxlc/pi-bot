@@ -34,7 +34,7 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_TEST = '1';
 
 const { registerEditor } = await import('../src/routes/editor.js');
-const { AppThread } = await import('../src/runtime/docs.js');
+const { AppThread } = await import('../src/domain/docs.js');
 const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
 const { saveEnvironments } = await import('../src/domain/environments.js');
 

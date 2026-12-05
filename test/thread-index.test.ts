@@ -21,7 +21,7 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { Platform } = await import('../src/runtime/platform.js');
-const { AppThreadIndex } = await import('../src/runtime/docs.js');
+const { AppThreadIndex } = await import('../src/domain/docs.js');
 const { threadIndexRows } = await import('../src/runtime/thread-index.js');
 
 /** No provider call ever happens in this file; a bot still needs a model ref to be created. */

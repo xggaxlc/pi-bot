@@ -29,8 +29,8 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { app, platform } = await import('../src/server.js');
-const { AppThread } = await import('../src/runtime/docs.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { AppThread } = await import('../src/domain/docs.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 
 const ctx = BACKGROUND_CONTEXT;
 const REASONING = { provider: 'pi-test', modelId: 'test-reasoning' };

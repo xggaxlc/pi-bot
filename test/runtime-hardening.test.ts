@@ -12,7 +12,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { defineTask } = await import('@earendil-works/pi-durable');
 const { platform } = await import('../src/server.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 import type { BoardTask } from '../domain/types.js';
 
 const ctx = BACKGROUND_CONTEXT;

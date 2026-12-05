@@ -4,7 +4,7 @@ import { ATTACHMENT_NOTE_MARK } from '../media/inbound-attachments.js';
 import type { ThreadAttachment } from '../contracts/thread.js';
 import { BOT_FILE_REMOVED_KIND, parseBotFileRemoved } from '../media/outbound-files.js';
 import { isAttachmentPresent, visibleAttachments } from '../media/uploads-gc.js';
-import { conversationKey } from './ids.js';
+import { conversationKey } from '../domain/conversation-id.js';
 import { cleanUserMessageText, extractText } from './live-view-text.js';
 
 /** Cap for the per-conversation "attachment was deleted" map: this is a cache, not state. */

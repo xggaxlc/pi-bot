@@ -28,7 +28,7 @@ const { saveEnvironments } = await import('../src/domain/environments.js');
 const { executeRemoteBash, createRemoteOutputCapture, REMOTE_OUTPUT_MAX_BYTES } = await import(
   '../src/plugins/remote-tools.js'
 );
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
 
 const fixturePath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'fixtures/fake-acp-agent.mjs');

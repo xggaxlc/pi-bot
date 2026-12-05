@@ -1,6 +1,6 @@
 import type { JsonValue } from '@earendil-works/chord/json';
 import { defineDoc } from '@earendil-works/pi-durable';
-import type { ThinkingLevel } from '../domain/types.js';
+import type { ThinkingLevel } from './types.js';
 
 /** Plain object alias satisfying `JsonObject` under strict mode (`ModelRef` is an `interface`). */
 export type ThreadModelRef = { provider: string; modelId: string };

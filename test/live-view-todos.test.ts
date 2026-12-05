@@ -11,8 +11,8 @@ process.env.PI_BOT_TEST = '1';
 
 const { createLiveView } = await import('../src/runtime/live-view.js');
 const { Platform } = await import('../src/runtime/platform.js');
-const { AppTodos } = await import('../src/runtime/docs.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { AppTodos } = await import('../src/domain/docs.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 
 let platform: InstanceType<typeof Platform>;
 

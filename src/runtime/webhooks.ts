@@ -14,7 +14,7 @@ import type {
 } from '../contracts/webhooks.js';
 import type { DomainStore } from '../domain/store.js';
 import { createLogger } from '../log.js';
-import { neutralizeIdentityPrefixes, sanitizeXmlAttr, wrapExternal } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes, sanitizeXmlAttr, wrapExternal } from '../security/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
 import { errorMessage } from './errors.js';
 import { webhookBatchRequestId } from './work-ids.js';

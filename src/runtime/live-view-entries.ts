@@ -1,7 +1,7 @@
 import type { EntryRecord } from '@earendil-works/pi-durable';
 import { BOT_FILE_REMOVED_KIND, parseBotFileRemoved } from '../media/outbound-files.js';
 import type { WorkDecisionAnswer, WorkDecisionClosedReason } from '../domain/types.js';
-import { conversationKey } from './ids.js';
+import { conversationKey } from '../domain/conversation-id.js';
 import type { EntryTelemetry, ExtCardView } from '../contracts/extensions.js';
 import type { SecretRequestView } from '../contracts/secrets.js';
 import {

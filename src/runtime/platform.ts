@@ -40,7 +40,7 @@ import { ExtensionHostService } from './extension-host.js';
 import { ExtensionAuthoringService } from './extension-authoring.js';
 import type { FollowUpService } from './followups.js';
 import { CardHoldService } from './card-hold.js';
-import { conversationIdOf, entryIdOf } from './ids.js';
+import { conversationIdOf, entryIdOf } from '../domain/conversation-id.js';
 import type { LiveStateView, PromptPreviewView, ThreadEntry, ThreadListener } from './live-view.js';
 import type { createLiveView } from './live-view.js';
 import type { createMigrations } from './migrations.js';

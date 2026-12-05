@@ -10,7 +10,7 @@ import type { BoardTask, BotConfig, ModelRef, ThinkingLevel } from '../domain/ty
 import { createLogger } from '../log.js';
 import { PLUGIN_META } from '../plugins/index.js';
 import { renderPrompt } from '../prompts/render.js';
-import { conversationIdOf, conversationKey } from '../runtime/ids.js';
+import { conversationIdOf, conversationKey } from '../domain/conversation-id.js';
 import type { ModelManager } from '../runtime/models.js';
 import { resolveMemoryConfig } from './config.js';
 import type { MemoryDb } from './db.js';

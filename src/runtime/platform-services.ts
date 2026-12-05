@@ -15,7 +15,7 @@ import type { MemoryStore } from '../memory/store.js';
 import type { CollabService } from './collab-service.js';
 import type { EnvironmentsPool } from './environments-pool.js';
 import type { EventBus } from './events.js';
-import { conversationIdOf } from './ids.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 import type { LiveStateView } from './live-view.js';
 import type { ModelManager } from './models.js';
 import type { SecretRequests } from './secret-requests.js';

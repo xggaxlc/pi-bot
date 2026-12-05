@@ -6,14 +6,14 @@ import test, { after } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { Harness, createRegistry } from '@earendil-works/pi-durable';
 import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory';
-import type { ThreadDoc } from '../src/runtime/docs.js';
+import type { ThreadDoc } from '../src/domain/docs.js';
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-docs-thread-env-'));
 process.env.PI_BOT_DATA = data;
 
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { resolveConversationEnvId } = await import('../src/runtime/conversation-env.js');
-const { AppThread } = await import('../src/runtime/docs.js');
+const { AppThread } = await import('../src/domain/docs.js');
 
 after(() => {
   fs.rmSync(data, { recursive: true, force: true });

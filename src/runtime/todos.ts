@@ -1,4 +1,4 @@
-import type { TodoItem } from './docs.js';
+import type { TodoItem } from '../domain/docs.js';
 
 /** 会话待办清单保留的最大条目数（与工具提示词共用同一常量）。 */
 export const TODO_MAX_ITEMS = 30;

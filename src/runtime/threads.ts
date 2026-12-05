@@ -9,8 +9,8 @@ import { resolvePluginIds } from '../domain/plugins.js';
 import type { PluginMeta } from '../domain/plugins.js';
 import type { MemoryStore } from '../memory/store.js';
 import type { BotConfig, ModelRef, ThinkingLevel, ThreadKind } from '../domain/types.js';
-import { AppMemory, AppSkills, AppThread, AppThreadIndex, type ThreadModelRef } from './docs.js';
-import { conversationIdOf, conversationKey } from './ids.js';
+import { AppMemory, AppSkills, AppThread, AppThreadIndex, type ThreadModelRef } from '../domain/docs.js';
+import { conversationIdOf, conversationKey } from '../domain/conversation-id.js';
 import {
   deleteThreadIndexRows,
   markThreadIndexPurged,

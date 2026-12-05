@@ -11,8 +11,8 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
-const { AppMemory } = await import('../src/runtime/docs.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { AppMemory } = await import('../src/domain/docs.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 

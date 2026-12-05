@@ -134,8 +134,8 @@ process.env.PI_BOT_NO_SERVE = '1';
 process.env.PI_MODELS_PATH = modelsPath;
 
 const { platform } = await import('../src/server.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
-const { AppThread } = await import('../src/runtime/docs.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
+const { AppThread } = await import('../src/domain/docs.js');
 
 const ctx = BACKGROUND_CONTEXT;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

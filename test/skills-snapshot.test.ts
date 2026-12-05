@@ -25,11 +25,11 @@ process.env.PI_BOT_BUILTIN_SKILLS_DIR = path.join(home, 'empty-builtin-skills');
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { createSkillsPlugin } = await import('../src/plugins/skills.js');
-const { AppSkills } = await import('../src/runtime/docs.js');
+const { AppSkills } = await import('../src/domain/docs.js');
 const { botSkillsDir } = await import('../src/config.js');
 const { skillIndexCache } = await import('../src/domain/skills-cache.js');
 const { renderSkillIndexText, SKILL_INDEX_NAME_ONLY_ABOVE } = await import('../src/domain/skills-index.js');
-const { conversationKey } = await import('../src/runtime/ids.js');
+const { conversationKey } = await import('../src/domain/conversation-id.js');
 const { Platform } = await import('../src/runtime/platform.js');
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

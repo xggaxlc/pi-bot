@@ -26,9 +26,9 @@ import { getEnvironment } from '../domain/environments.js';
 import { WORKSPACE_NOTE_MAX, checkSharePath, clipShareNote, inspectLocalDirectory } from '../domain/workspace-path.js';
 import type { WorkspaceShareEntryData } from '../contracts/workspace-share.js';
 import { isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
-import { AppThread } from './docs.js';
-import type { ThreadDoc } from './docs.js';
-import { conversationIdOf } from './ids.js';
+import { AppThread } from '../domain/docs.js';
+import type { ThreadDoc } from '../domain/docs.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 import { isAssignmentSession, isRoutineWorkerSession, isSubagentSession } from './session-kind.js';
 
 const ctx: Context = BACKGROUND_CONTEXT;

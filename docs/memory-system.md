@@ -147,7 +147,7 @@ pi-durable 的 tx.createTask 返回 Promise，在 harness.commit 回调内必须
 
 ### 4.2 冻结快照（`frozen`）与重冻时机
 
-默认配置 `injection: "frozen"` 下，`user-profile` 与 `bot-memory` 读取会话级文档 `AppMemory`（`src/runtime/docs.ts`），而非每次模型请求重读磁盘文件：
+默认配置 `injection: "frozen"` 下，`user-profile` 与 `bot-memory` 读取会话级文档 `AppMemory`（`src/domain/docs.ts`），而非每次模型请求重读磁盘文件：
 
 | 事件 | 是否重冻 `AppMemory` | 原因与代码位置 |
 |---|---|---|

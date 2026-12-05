@@ -41,75 +41,18 @@
       "type",
       "value"
     ],
-    "src/runtime/acp-platform-bridge.ts -> src/plugins/external-content.ts": [
-      "value"
-    ],
     "src/runtime/bot-transfer-import.ts -> src/cli/upgrade-backup.ts": [
-      "value"
-    ],
-    "src/runtime/collab-service.ts -> src/plugins/external-content.ts": [
-      "value"
-    ],
-    "src/runtime/delivery-batch-flush.ts -> src/plugins/external-content.ts": [
-      "value"
-    ],
-    "src/runtime/direct-models.ts -> src/plugins/net-guard.ts": [
-      "value"
-    ],
-    "src/runtime/extension-authoring.ts -> src/plugins/net-guard.ts": [
-      "value"
-    ],
-    "src/runtime/extension-host.ts -> src/plugins/external-content.ts": [
-      "value"
-    ],
-    "src/runtime/followups.ts -> src/plugins/external-content.ts": [
       "value"
     ],
     "src/runtime/maintenance.ts -> src/cli/upgrade-guard.ts": [
       "type",
       "value"
     ],
-    "src/runtime/mcp-manager.ts -> src/plugins/external-content.ts": [
-      "value"
-    ],
-    "src/runtime/message-reply.ts -> src/plugins/external-content.ts": [
-      "value"
-    ],
     "src/runtime/retention-service.ts -> src/cli/upgrade-guard.ts": [
-      "value"
-    ],
-    "src/runtime/routine-delivery.ts -> src/plugins/external-content.ts": [
-      "value"
-    ],
-    "src/runtime/task-card-context.ts -> src/plugins/external-content.ts": [
       "value"
     ],
     "src/runtime/update-status.ts -> src/cli/update.ts": [
       "type",
-      "value"
-    ],
-    "src/runtime/user-message-format.ts -> src/plugins/external-content.ts": [
-      "value"
-    ],
-    "src/runtime/webhooks.ts -> src/plugins/external-content.ts": [
-      "value"
-    ],
-    "src/runtime/work-delivery.ts -> src/plugins/external-content.ts": [
-      "value"
-    ],
-    "src/runtime/work-phase-routine.ts -> src/plugins/external-content.ts": [
-      "value"
-    ],
-    "src/runtime/work-reconcile.ts -> src/plugins/external-content.ts": [
-      "value"
-    ],
-    "src/runtime/work-subagent.ts -> src/plugins/external-content.ts": [
-      "value"
-    ],
-    "src/runtime/work-task-phases.ts -> src/plugins/external-content.ts": [
-      "value"
-    ],
-    "src/runtime/work.ts -> src/plugins/external-content.ts": [
       "value"
     ]
   },
@@ -121,9 +64,9 @@
     "src/media/inbound-attachments.ts": 1154,
     "src/media/outbound-files.ts": 1042,
     "src/routes/threads.ts": 862,
-    "src/runtime/acp-manager.ts": 2403,
     "src/runtime/acp-platform-bridge.ts": 2036,
     "src/runtime/acp/direct-chat.ts": 1091,
+    "src/runtime/acp/manager.ts": 1089,
     "src/runtime/bot-transfer-import.ts": 1214,
     "src/runtime/collab-service.ts": 862,
     "src/runtime/conversation-queue.ts": 1022,
@@ -144,6 +87,7 @@
     "web/src/features/chat/ChatInputBar.tsx": 1057,
     "web/src/features/chat/Composer.tsx": 805,
     "web/src/features/chat/ProcessStepGroup.tsx": 945,
+    "web/src/features/chat/area/useChatScrollFollow.ts": 838,
     "web/src/features/chat/handoff/useBotHandoff.ts": 1073,
     "web/src/features/extensions/UiBlockRenderer.tsx": 883,
     "web/src/features/settings/EditAcpModal.tsx": 848,

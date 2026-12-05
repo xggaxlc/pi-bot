@@ -34,7 +34,7 @@ const { MEMORY_LIMITS } = await import('../src/memory/store.js');
 const { buildDistillMessages, parseDistillDecision, validateAndApplyDistillDecision } = await import(
   '../src/memory/distill.js'
 );
-const { AppMemory } = await import('../src/runtime/docs.js');
+const { AppMemory } = await import('../src/domain/docs.js');
 
 after(async () => {
   await platform.stop();

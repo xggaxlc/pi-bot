@@ -33,7 +33,7 @@ import {
   queuedItemFingerprint,
   type QueuedInput,
 } from './conversation-queue.js';
-import { conversationKey } from './ids.js';
+import { conversationKey } from '../domain/conversation-id.js';
 
 const log = createLogger('card-hold');
 const ctx: Context = BACKGROUND_CONTEXT;

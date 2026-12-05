@@ -107,7 +107,7 @@ const { app, platform } = await import('../src/server.js');
 const { DomainStore } = await import('../src/domain/store.js');
 const { AgentDoc, LiveDoc } = await import('@earendil-works/pi-durable');
 const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { classifyModelFailure } = await import('../src/runtime/model-fallback.js');
 const ctx = BACKGROUND_CONTEXT;
 

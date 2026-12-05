@@ -17,7 +17,7 @@ import { getSpec, triggerTokensForModel } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import { createLogger } from '../log.js';
-import { conversationIdOf } from './ids.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 import { contextTokensOfEntries } from './live-view.js';
 import type { ModelManager } from './models.js';
 

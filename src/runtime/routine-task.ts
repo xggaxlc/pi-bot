@@ -27,7 +27,7 @@ import { computeNextRunAt, type ScheduleSpec } from '../domain/cron.js';
 import type { DomainStore } from '../domain/store.js';
 import type { ScheduledRunStatus, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
 import { createLogger } from '../log.js';
-import { conversationIdOf } from './ids.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 import type { ScheduledRunDelivery } from './routine-delivery.js';
 import { readFirstAssistantAnswer } from './session-probe.js';
 import { readRoutineCompletion, type RoutineCompletion } from './routine-outcome.js';

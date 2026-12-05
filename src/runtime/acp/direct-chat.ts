@@ -31,9 +31,9 @@ import {
   globalAcpManager,
   registerAcpAuthCleanupHooks,
 } from '../acp-manager.js';
-import { AppThread } from '../docs.js';
+import { AppThread } from '../../domain/docs.js';
 import { shouldKeepQueuedImage, type QueueImageFilterOptions } from '../conversation-queue.js';
-import { conversationIdOf } from '../ids.js';
+import { conversationIdOf } from '../../domain/conversation-id.js';
 import { writeQueueEditDraft } from '../queue-edit-draft.js';
 import { replyContext } from '../message-reply.js';
 import type { PluginServices } from '../services.js';

@@ -14,8 +14,8 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { app, platform } = await import('../src/server.js');
 const { createTodoPlugin, todoReminderHook } = await import('../src/plugins/todo.js');
-const { AppTodos } = await import('../src/runtime/docs.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { AppTodos } = await import('../src/domain/docs.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 
 const ctx = BACKGROUND_CONTEXT;
 

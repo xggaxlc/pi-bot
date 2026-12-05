@@ -126,6 +126,8 @@ test('src/db 新增一条 import ../runtime 的值依赖 → 红', () => {
 test('src/runtime 新增 import plugins/net-guard → 红（第二条跨层规则）', () => {
   const tree = cleanTree();
   const baseline = writeBaselineFor(tree);
+  // 规则盯的是 `plugins/`。`src/security/` 是 T8 之后的正规位置，runtime 依赖它**不**该红 ——
+  // 下一段用例把这一点也钉住，否则「搬家」和「规则放宽到不生效」看起来是一样的。
   const withPluginEdge = {
     ...tree,
     'src/plugins/net-guard.ts': ['export const guardedFetch = 1;'],
@@ -135,6 +137,16 @@ test('src/runtime 新增 import plugins/net-guard → 红（第二条跨层规�
   const result = runGuard({ ...withPluginEdge, 'scripts/check-arch-baseline.json': `${JSON.stringify(baseline, null, 2)}\n` });
   assert.equal(result.status, 1, `runtime → plugins/net-guard 必须红：\n${result.output}`);
   assert.match(result.output, /src\/runtime\/fetcher\.ts -> src\/plugins\/net-guard\.ts/);
+  assert.match(result.output, /src\/runtime 不得依赖 plugins/);
+
+  // 同样的依赖指向 `src/security/` → 绿。这一条是 T8 的核心断言：搬家的意义就是让它变合法。
+  const moved = {
+    ...tree,
+    'src/security/net-guard.ts': ['export const guardedFetch = 1;'],
+    'src/runtime/fetcher.ts': ["import { guardedFetch } from '../security/net-guard.js';", 'export const f = guardedFetch;'],
+  };
+  const ok = runGuard({ ...moved, 'scripts/check-arch-baseline.json': `${JSON.stringify(baseline, null, 2)}\n` });
+  assert.equal(ok.status, 0, `runtime → security 不该红（那是搬家后的正规位置）：\n${ok.output}`);
 });
 
 test('不在基线里的文件长到 801 行 → 红；800 行整 → 绿', () => {

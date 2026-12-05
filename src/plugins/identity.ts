@@ -1,7 +1,7 @@
 import { defineExtension, section } from '@earendil-works/pi-durable';
 import type { PromptSection } from '@earendil-works/pi-durable';
 import { agentsPromptCache } from '../domain/agents-md.js';
-import { AppThread } from '../runtime/docs.js';
+import { AppThread } from '../domain/docs.js';
 import type { PluginServices } from '../runtime/services.js';
 
 /**

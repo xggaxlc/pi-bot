@@ -11,9 +11,9 @@ import {
   listAcpAgentsStatus,
   resolvePromptTimeoutSec,
 } from '../runtime/acp-manager.js';
-import { conversationKey } from '../runtime/ids.js';
+import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
-import { wrapExternal } from './external-content.js';
+import { wrapExternal } from '../security/external-content.js';
 
 function realpathOrResolved(target: string): string {
   const resolved = path.resolve(target);

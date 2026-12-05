@@ -1,4 +1,4 @@
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes } from '../security/external-content.js';
 import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Harness, TaskId } from '@earendil-works/pi-durable';
@@ -7,7 +7,7 @@ import { STALE_RUNNING_LIST_LIMIT } from '../db.js';
 import type { BoardTask } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { errorMessage } from './errors.js';
-import { conversationIdOf } from './ids.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 import { HEALTH_STALE_WORK_ITEMS, STALE_RUNNING_MIN_AGE_MS, classifyStaleRunning } from './stale-work.js';
 import type { HarnessTaskView, StaleRunningReport } from './stale-work.js';
 import { TURN_LIMIT_REASON, turnLimitCopy } from './turn-limit.js';

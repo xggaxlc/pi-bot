@@ -134,7 +134,7 @@ const { platform } = await import('../src/server.js');
  * 从字段上取——测的是**真**收口，不是复制一份。
  */
 const usagePost = (platform as unknown as { usagePost: (conversationId: string) => Promise<unknown> }).usagePost;
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const ctx = BACKGROUND_CONTEXT;
 const PROVIDER = 'scripted';
 const MODEL_ID = 'scripted-1';

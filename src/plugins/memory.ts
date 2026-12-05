@@ -1,11 +1,11 @@
 import { CompactionTask, defineExtension, defineTool, hook, section } from '@earendil-works/pi-durable';
 import { obj, opt, str } from '@earendil-works/pi-schema';
-import { AppMemory, AppThread } from '../runtime/docs.js';
+import { AppMemory, AppThread } from '../domain/docs.js';
 import type { PluginServices } from '../runtime/services.js';
 import { bodyLength, renderUsage, stripEntryMeta } from '../memory/store.js';
 import type { MemoryOp, MemoryScope } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
-import { conversationKey } from '../runtime/ids.js';
+import { conversationKey } from '../domain/conversation-id.js';
 import { renderPrompt } from '../prompts/render.js';
 import { CAPACITY_REPLACE_ONLY_PCT } from '../contracts/memory.js';
 

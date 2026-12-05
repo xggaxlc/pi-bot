@@ -14,7 +14,7 @@ import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { EventBus } from './events.js';
-import { conversationIdOf } from './ids.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 import { isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
 
 const log = createLogger('approvals');

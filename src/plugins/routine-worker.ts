@@ -1,7 +1,7 @@
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { bool, obj, str } from '@earendil-works/pi-schema';
 import { renderPrompt } from '../prompts/render.js';
-import { AppThread } from '../runtime/docs.js';
+import { AppThread } from '../domain/docs.js';
 import { ROUTINE_COMPLETE_TOOL, ROUTINE_WORKER_EXTENSION } from '../runtime/routine-outcome.js';
 import { isRoutineWorkerSession } from '../runtime/session-kind.js';
 

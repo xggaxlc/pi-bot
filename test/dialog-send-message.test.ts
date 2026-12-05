@@ -28,7 +28,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { InboxDoc, LiveDoc } = await import('@earendil-works/pi-durable');
 const { platform } = await import('../src/server.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 
 const ctx = BACKGROUND_CONTEXT;
 const noModel = { provider: 'nope', modelId: 'nope' };

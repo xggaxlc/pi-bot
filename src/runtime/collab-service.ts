@@ -16,9 +16,9 @@ import type {
 import { executionConversationId, WORK_PROGRESS_KINDS } from '../domain/types.js';
 import { createLogger, runWithLogContext } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
-import { AppThread } from './docs.js';
-import type { ThreadDoc } from './docs.js';
-import { conversationIdOf, conversationKey } from './ids.js';
+import { AppThread } from '../domain/docs.js';
+import type { ThreadDoc } from '../domain/docs.js';
+import { conversationIdOf, conversationKey } from '../domain/conversation-id.js';
 import type { StaleRunningReport } from './stale-work.js';
 import type { ThreadService, ThreadSummary } from './threads.js';
 import { assignRequestId } from './work-ids.js';
@@ -29,7 +29,7 @@ import {
   isAssignmentSession,
   isSubagentSession,
 } from './session-kind.js';
-import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../security/external-content.js';
 
 const log = createLogger('collab');
 const ctx: Context = BACKGROUND_CONTEXT;

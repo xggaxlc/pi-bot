@@ -18,7 +18,7 @@ process.env.PI_BOT_DATA = dataDir;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { app, platform } = await import('../src/server.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { closeAllAcpClients } = await import('../src/runtime/acp-manager.js');
 const { sessionAnswer, sessionProviderError, readFirstAssistantAnswer } = await import('../src/runtime/session-probe.js');
 const { AcpPlatformBridge } = await import('../src/runtime/acp-platform-bridge.js');

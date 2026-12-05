@@ -2,8 +2,8 @@ import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import type { FollowUpRecord, FollowUpStatus } from '../contracts/followup.js';
 import { renderPrompt } from '../prompts/render.js';
-import { AppThread } from '../runtime/docs.js';
-import { conversationKey } from '../runtime/ids.js';
+import { AppThread } from '../domain/docs.js';
+import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
 import { isRoutineWorkerSession, isSubagentSession } from '../runtime/session-kind.js';
 

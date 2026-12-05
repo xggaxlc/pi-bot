@@ -14,7 +14,7 @@ import type { Context } from '@earendil-works/chord/context';
 import type { Conversation, Cursor, EntryId, EntryRecord, Harness } from '@earendil-works/pi-durable';
 import type { DatabaseSync } from 'node:sqlite';
 import { createLogger } from '../log.js';
-import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
+import { conversationIdOf, conversationKey, entryIdOf } from '../domain/conversation-id.js';
 import { isUnknownConversation } from './delete-cascade.js';
 import {
   applyDmTopicUpdates,

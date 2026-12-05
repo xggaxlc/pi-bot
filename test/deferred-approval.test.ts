@@ -319,7 +319,7 @@ fs.writeFileSync(
 );
 
 const { Platform } = await import('../src/runtime/platform.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { registerApprovals } = await import('../src/routes/approvals.js');
 const { registerThreads } = await import('../src/routes/threads.js');
 const { saveSecurityPolicy } = await import('../src/domain/security.js');

@@ -25,7 +25,7 @@ import {
 } from './delivery-batch-flush.js';
 import { getTailDmTopic } from './dm-topics-index.js';
 import { loadWorkRowsForReceipt, toReceiptRecord } from './delivery-ledger.js';
-import { conversationIdOf } from './ids.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import type { ReceiptOutboxPorts, ReceiptTarget, SubmitReceiptResult } from './receipt-outbox.js';
 import type { ReceiptOutboxRow } from './receipt-outbox-store.js';

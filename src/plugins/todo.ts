@@ -1,7 +1,7 @@
 import type { Message, TextContent, ToolResultMessage, UserMessage } from '@earendil-works/pi-ai';
 import { GenerationTask, defineExtension, defineTool, hook } from '@earendil-works/pi-durable';
 import { arr, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
-import { AppTodos } from '../runtime/docs.js';
+import { AppTodos } from '../domain/docs.js';
 import { renderPrompt } from '../prompts/render.js';
 import {
   TODO_MAX_ITEMS,

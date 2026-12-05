@@ -313,7 +313,7 @@ export interface BotTransferInclude {
  * 目标 id 由 pi-durable 在 `tx.appendEntry` 时重新分配。`head` / `edits` 里的 id 都是源 `ref`，导入端按
  * 本次重建分配的新 id 逐条重写（`runtime/bot-transfer-import.ts`）。老包没有这三个字段，照常导入。
  *
- * pi-durable 的 `EntryId` 是数字，而仓库口径是「运行时用数字、边界用字符串」（`runtime/ids.ts`）：
+ * pi-durable 的 `EntryId` 是数字，而仓库口径是「运行时用数字、边界用字符串」（`domain/conversation-id.ts`）：
  * 所以包里的 `ref` / `head` / `target` 一律是字符串，只有 `head` 允许字面量 `"self"`（`ResetEntry` 固定用它）。
  */
 export interface BotTransferEntry {

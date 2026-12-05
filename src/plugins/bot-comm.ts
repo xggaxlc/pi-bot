@@ -1,8 +1,8 @@
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { arr, bool, obj, opt, str } from '@earendil-works/pi-schema';
-import { AppThread } from '../runtime/docs.js';
-import { conversationKey } from '../runtime/ids.js';
+import { AppThread } from '../domain/docs.js';
+import { conversationKey } from '../domain/conversation-id.js';
 import { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-env.js';
 import { listBotSecrets } from '../domain/secrets.js';
 import type { PluginServices } from '../runtime/services.js';
