@@ -1,8 +1,8 @@
 // 设置屏路由（D129 Step 3）：原 src/server.ts 的 settings / bot settings / uploads usage 段，
-// 以及文件尾部 plugins 段里的 /api/security 与 /api/user-profile（同属设置屏，一起收进来）。
+// 以及文件尾部 plugins 段里的 /api/security（同属设置屏，一起收进来）。
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import type { Hono } from 'hono';
-import { bool, num, obj, oneOf, opt, str, union, unknown } from '@earendil-works/pi-schema';
+import { bool, num, obj, oneOf, opt, union, unknown } from '@earendil-works/pi-schema';
 import { effectiveCompaction, loadCompactionSettings, parseCompactionOverride } from '../domain/compaction.js';
 import type { CompactionPolicy } from '../domain/compaction.js';
 import { effectiveRules, loadSecurityPolicy, SECURITY_PRESETS } from '../domain/security.js';
@@ -48,10 +48,6 @@ const updateSecuritySchema = obj(
   },
   { open: true },
 );
-
-const updateUserProfileSchema = obj({
-  text: opt(str()),
-});
 
 /**
  * 在 `uploads.retentionDays` 从 `current` 调到 `next` 的那一刻，会**多**移出多少个文件。
@@ -277,10 +273,7 @@ export function registerSettings(app: Hono, platform: Platform): void {
     return c.json(loadSecurityPolicy());
   });
 
-  app.get('/api/user-profile', (c) => c.json({ text: platform.store.readUserProfile() }));
-  app.put('/api/user-profile', async (c) => {
-    const body = await parseJsonBody(c, updateUserProfileSchema);
-    await platform.saveUserProfile(body.text ?? '');
-    return c.json({ ok: true });
-  });
+  // `GET/PUT /api/user-profile` 已随 #655 删除：它绕开 `MemoryStore` 直接写 `USER.md`
+  // （不进 FTS 索引、不写审计、不能 undo、不扫密钥、不查上限），`USER.md` 的写入口只剩
+  // `PUT /api/memory/user`（`src/routes/memory.ts`）。
 }

@@ -68,7 +68,6 @@ export interface PlatformWiringHost {
   enqueueDmDistill(conversationId: string, reason: 'compact' | 'reset'): Promise<void>;
   releaseApprovals(conversationId: string): void;
   handleLiveRunningChange(conversationId: string, botId: string | undefined, running: boolean, waitingForUser?: boolean): void;
-  refreshMemory(conversationId: string): Promise<void>;
   toThreadEntry(record: EntryRecord): ThreadEntry | undefined;
   subscribe(conversationId: string): () => void;
   unsubscribe(conversationId: string): void;
@@ -342,16 +341,13 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     deliverAcpBotMessage: (input) => conversations.deliverAcpBotMessage(input),
   });
   const memoryService = new MemoryServiceImpl({
-    store: host.store,
     memory: host.memory,
     memoryDb: host.memoryDb,
     db: host.db,
     harness: host.harness,
     memoryDistillTask: host.memoryDistillTask,
     whoIs: (conversationId) => conversations.whoIs(conversationId),
-    listThreads: (botId) => conversations.listThreads(botId),
     thread: (conversationId) => host.threads().thread(conversationId),
-    refreshMemory: host.refreshMemory,
     toThreadEntry: host.toThreadEntry,
   });
   const isAcpBot = (botId: string) => Boolean(host.store.getBot(botId)?.acpAgentId?.trim());

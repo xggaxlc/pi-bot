@@ -136,8 +136,8 @@ test('a global settings write announces `settings`', async () => {
     await call('PUT', '/api/settings/model-compaction', { modelCompaction: { 'nope/nope': 12345 } });
     assert.equal(events.at(-1)?.what, 'settings', 'per-model compaction is a settings write as well');
 
-    await call('PUT', '/api/user-profile', { text: '全局画像' });
-    assert.equal(events.at(-1)?.what, 'settings', 'the user profile rides in the same settings family');
+    // `/api/user-profile` 已随 #655 删除：`USER.md` 的写入口只剩 `PUT /api/memory/user`，它走
+    // `MemoryStore` 的写路径、发的是 `memory` 事件（见 test/memory-events.test.ts），不再属于 settings 家族。
 
     // Round-trip the current values instead of writing dummy ones: this test must not corrupt the temp data dir.
     const plugins = await (await call('GET', '/api/plugins')).json();

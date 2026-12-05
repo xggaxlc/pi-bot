@@ -208,7 +208,14 @@ test('editing the user profile re-freezes the snapshot, because nothing else wou
   };
 
   const before = await userSnapshot();
-  await platform.saveUserProfile('新的用户档案 PROFILEMARKER');
+  // 唯一的写入口是 `PUT /api/memory/user`（#655 删掉了绕过 `MemoryStore` 的 `/api/user-profile`），
+  // 所以这里走真路由：重冻必须发生在 UI 保存之后，不是发生在某个服务方法里。
+  const saved = await app.request('/api/memory/user', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ conversationId: String(conversation.id), text: '新的用户档案 PROFILEMARKER' }),
+  });
+  assert.equal(saved.status, 200, await saved.clone().text());
   const after = await userSnapshot();
 
   assert.notEqual(after, before, 'the frozen <user-profile> text changed');

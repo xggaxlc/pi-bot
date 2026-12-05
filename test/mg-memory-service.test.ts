@@ -62,7 +62,10 @@ function publicMembers(relativePath: string): string[] {
 }
 
 /**
- * `platform.ts` 的公开面，搬移前（`232b842`）抽出来的那一份。`saveUserProfile` 这些名字还在，因为转发还在。
+ * `platform.ts` 的公开面，搬移前（`232b842`）抽出来的那一份；搬走的方法在原处留一行转发，所以名字一个不少。
+ *
+ * #655 删掉了 `saveUserProfile`（连带 `MemoryService` 上的同名方法）：写 `USER.md` 只剩
+ * `PUT /api/memory/user` → `MemoryStore.replaceAll` 一条路，那条转发不再需要。删名字同样要改这里。
  *
  * R-18（D207）**加**了 `promptPreview`：开发者视图的一轮提示词读取，M-g 之后新增的公开方法。加名字要改这里，
  * 这是有意的刹车 —— 一次公开面变化必须在改的人眼前显形。
@@ -109,7 +112,7 @@ const PLATFORM_PUBLIC = [
   'reportToUser', 'requestApproval', 'resetThread', 'resumeScheduledTask',
   'runUploadsGcNow', 'saveBotOverrides', 'saveCompactionSettings', 'saveGlobalSettings',
   'saveModelCompaction', 'savePlugins', 'saveSecurity', 'saveSkill',
-  'saveUserProfile', 'scanEnvironmentHostKey', 'scheduleTaskMemoryDistill', 'searchMemory',
+  'scanEnvironmentHostKey', 'scheduleTaskMemoryDistill', 'searchMemory',
   'sendBotMessage', 'sendFile', 'sendUserMessage', 'sessionRead',
   'settleTasksOfDeletedBot', 'shareWorkspace', 'skillCatalog', 'specEntry', 'staleRunningWork', 'start',
   'startUploadsGc', 'steerQueueItem', 'stop', 'stopAllWork', 'submitSecretRequest',
@@ -132,9 +135,13 @@ const MEMORY_STORE_PUBLIC = [
   'writeTopic',
 ];
 
-/** 搬进 `memory/service.ts` 的五个；`searchMemoryDocs` / `searchChunks` 是 private，不在公开面上。 */
+/**
+ * 搬进 `memory/service.ts` 的那几个；`searchMemoryDocs` / `searchChunks` 是 private，不在公开面上。
+ *
+ * 原本是五个（含 `saveUserProfile`），#655 之后是四个：那条写路径绕开了 `MemoryStore`，删掉了。
+ */
 const MEMORY_SERVICE_PUBLIC = [
-  'memoryView', 'saveUserProfile', 'scheduleTaskMemoryDistill', 'searchMemory',
+  'memoryView', 'scheduleTaskMemoryDistill', 'searchMemory',
   'sessionRead',
 ];
 
@@ -146,10 +153,10 @@ test('MemoryStore 的公开方法与搬移前逐名一致（本项不改 store�
   assert.deepEqual(publicMembers('src/memory/store.ts'), MEMORY_STORE_PUBLIC);
 });
 
-test('MemoryService 的公开方法恰好是搬过去的那五个', () => {
+test('MemoryService 的公开方法恰好是搬过去的那几个（#655 删掉 saveUserProfile 后剩四个）', () => {
   const members = publicMembers('src/memory/service.ts');
   assert.deepEqual(members, MEMORY_SERVICE_PUBLIC);
-  assert.equal(members.length, 5);
+  assert.equal(members.length, 4);
 });
 
 test('memory/service.ts 不回指 platform.ts，也不 import 任何会话 / 协作 / 上传服务（成环即失败）', () => {

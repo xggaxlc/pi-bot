@@ -158,7 +158,7 @@ pi-durable 的 tx.createTask 返回 Promise，在 harness.commit 回调内必须
 | 跨 Bot 派活 / 发消息 / 追发任务指令 | **是**（投递前重冻目标会话） | `Platform.refreshBeforeDispatch()`（`assignTask` / `sendBotMessage` / `messageTask`，D37），确保新派任务立刻看到此前沉淀的记忆 |
 | 上下文压缩（Compaction） | **是** | `src/plugins/memory.ts` 的 `CompactionTask.beforeCompact` 钩子（提示词结构本就会变） |
 | 重置上下文（Reset 新话题） | **是** | `Platform.resetThread()`（`POST /api/threads/:id/reset`）先刷快照再 `reset()` |
-| 用户通过 UI 修改记忆 / 撤销变更 / 修改 `USER.md` 或 Bot 配置 | **是** | `PUT /api/memory/:scope`、`POST /api/memory/undo`、`saveUserProfile()`、`PATCH /api/bots/:id` |
+| 用户通过 UI 修改记忆 / 撤销变更 / 修改 `USER.md` 或 Bot 配置 | **是** | `PUT /api/memory/:scope`（`scope = user` 即 `USER.md` 的唯一写入口）、`POST /api/memory/undo`、`PATCH /api/bots/:id` |
 
 > 若某个 Bot 配置了 `injection: "live"`，则每次请求直接读磁盘 `MemoryStore.read()`，写入下一轮立即可见，但代价是每次记忆变化都会使该会话的 Prompt Cache 失效。
 
@@ -241,6 +241,7 @@ sequenceDiagram
 
 - `POST /api/memory/:scope/op` 支持在界面对单条 L1 记忆执行结构化 `add | replace | remove`，`PUT /api/memory/:scope` 支持整篇保存；`GET / PUT / DELETE /api/memory/:scope/topics/:name` 支持在界面直接读写删 L3 `topics/*.md` 专题文件；所有修改完成后立即重冻对应会话快照（`user` 作用域广播重冻所有会话）。
 - `POST /api/memory/undo` 按 `eventId` 将目标 L1 文件或 L3 `topics/*.md` 文件回滚到该事件的 `before` 状态并自动同步 `<!-- topics -->` 索引，同时追加一条 `op = 'undo'` 的新审计事件（注：`op = 'search'` 等只读审计行拒绝撤销，防止误把记忆清空，见 D47）。
+- **`USER.md` 只有这一个写入口**：`PUT /api/memory/user`（内部走 `MemoryStore.replaceAll`）。历史上还有一条 `GET / PUT /api/user-profile`，它直接 `writeTextAtomic(PATHS.user)` + `notify('settings')`，绕开了 FTS 索引、`memory_events` 审计、`undo`、密钥扫描与长度上限（前端一次都没调用过），已随 #655 删除；`test/memory-user-single-write-path.test.ts` 钉住「路由层不碰 `PATHS.user`、对它的写调用一处都没有」。
 
 ### 5.6 写入通知（SSE `memory` 事件）只有一个发布点（#643）
 
@@ -339,11 +340,10 @@ SQLite FTS5 `trigram` 分词器天然支持中英文子串匹配，但**对少�
 | `GET /api/memory/:scope?conversationId=...` | 读取指定会话视角下的 `user` 或 `bot` 记忆详情、用量、主题文件列表与最近变更历史 `history` |
 | `GET /api/memory/:scope/journal?conversationId=...` | 记忆页的 journal 只读面（D216）：按天列出 `journal/*.md`（升序返回，倒序由页面决定），行尾注释已由 `journalHitLine` 剥掉；空目录返回 `days: []`，不建目录 |
 | `POST /api/memory/:scope/op` | UI 对单条 L1 记忆执行结构化 `add \| replace \| remove`（`source = 'ui'`），立即重冻对应会话快照 |
-| `PUT /api/memory/:scope` | UI 整篇编辑保存（`source = 'ui'`），自动同步 `<!-- topics -->` 索引并重冻快照 |
+| `PUT /api/memory/:scope` | UI 整篇编辑保存（`source = 'ui'`），自动同步 `<!-- topics -->` 索引并重冻快照；`scope = user` 时它是 `USER.md` 的**唯一写入口** |
 | `GET / PUT / DELETE /api/memory/:scope/topics/:name` | UI 读取、创建/修改、删除 L3 `topics/*.md` 主题文件，同步 FTS 与 `<!-- topics -->` 索引 |
 | `POST /api/memory/undo` | 按 `eventId` 撤销一次 L1 或 L3 主题文件变更，并重冻会话快照 |
 | `GET /api/memory-search?conversationId=...&query=...` | 前端触发检索（审计标记 `via=http`） |
-| `GET / PUT /api/user-profile` | 读写全局 `USER.md`，保存后遍历重冻所有 Bot 会话快照 |
 | `POST /api/threads/:id/refresh-memory` | 手动强制重冻单个会话的 `AppMemory` 快照 |
 | `web/src/features/inspector/CapabilitiesSection.tsx` | 右侧检查器「记忆与能力」面板，实时展示当前 Bot 的 L1 记忆字符进度条、条目数与 L3 主题数，点击打开管理弹窗 |
 | `web/src/features/dialogs/MemoryManagerModal.tsx` | 长期记忆可视化管理弹窗：支持 `Bot 记忆 / 用户档案` 切换、L1 卡片增删改与整篇编辑、L3 `topics/*.md` 编辑管理、变更历史一键回滚 |
@@ -365,7 +365,7 @@ SQLite FTS5 `trigram` 分词器天然支持中英文子串匹配，但**对少�
 | `src/memory/distill-dm.ts` | `app.memory.distill-dm`：DM 压缩/重置前的后台自动蒸馏（默认写 `journal/`，`PIN_REQUEST` + `<80%` 才写入带 `pin` 的 L1） |
 | `src/memory/distill-trace.ts` | 任务/DM 两条蒸馏流水线共用的门控、轨迹抽取、单飞去重与 `prompts/memory/` 渲染 |
 | `src/memory/provider.ts` | 外部记忆扩展接口 `MemoryProvider` 类型定义 |
-| `src/memory/service.ts` | `MemoryService`：记忆的写路径（`saveUserProfile` 写档案 + 重冻每个 DM）、检索（`searchMemory` 含 `D46` 审计行）、展开（`sessionRead`）、任务后提炼入队（`scheduleTaskMemoryDistill`） |
+| `src/memory/service.ts` | `MemoryService`：检索（`searchMemory` 含 `D46` 审计行）、展开（`sessionRead`）、任务后提炼入队（`scheduleTaskMemoryDistill`）；`USER.md` 的写路径不在这里（只剩 `PUT /api/memory/user` → `MemoryStore.replaceAll`） |
 | `src/plugins/memory.ts` | 4 个记忆工具、3 个系统提示 Section、压缩前自动入队 DM 蒸馏与重冻快照 Hook |
 | `src/runtime/live-view.ts` | `indexEntry` / `flushIndexQueue` / `flushIndexNow`：对话流异步增量写入 `chunks` |
 | `src/runtime/platform.ts` | `refreshBeforeDispatch`、`applyRetention`、`refreshMemory`、`enqueueDmDistill`，以及 `memoryView` / `searchMemory` / `sessionRead` / `scheduleTaskMemoryDistill` 的转发（核心实现在 `src/memory/service.ts` 与 `src/runtime/platform-facets.ts`） |
