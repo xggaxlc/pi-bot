@@ -112,7 +112,7 @@ test('the section shows the server total and a load-more affordance, not the loa
 
 test('topic queries sync incrementally via dm_topics and support search wiring', () => {
   // 服务端源码在 web/src 之外，`readWebSource` 只放行前端模块，所以这里直接读。
-  const source = fs.readFileSync(path.join(import.meta.dirname, '..', 'src', 'runtime', 'thread-query.ts'), 'utf8');
+  const source = fs.readFileSync(path.join(import.meta.dirname, '..', 'src', 'runtime', 'thread-query', 'topics.ts'), 'utf8');
   assert.match(source, /syncDmTopics\(/, '使用基于 scanned_seq 水位的增量同步');
   assert.match(source, /queryDmTopicsPage\(/, '分页与搜索走持久化派生表 SQL 查询');
   assert.match(topicsSectionSource, /data-testid="topics-search-input"/, '历史话题面板提供搜索框');

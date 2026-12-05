@@ -1,0 +1,79 @@
+import type { Cursor, EntryId } from '@earendil-works/pi-durable';
+import { conversationIdOf, entryIdOf } from '../../domain/conversation-id.js';
+import type { ThreadEntry } from '../live-view.js';
+import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX } from './constants.js';
+import { ctx } from './internal.js';
+import type { ThreadQueryInternal } from './internal.js';
+import type { HistoryPage } from './types.js';
+
+/**
+ * One page of the **raw** history, for the topic read-back view (PRD §14.6 M5). `transcript()` reads
+ * `context()`, so a reset or a compaction moves the head and hides everything before it; this reads
+ * `conversation.entries()`, which walks the whole committed history, so the entries a reset hid are
+ * still reachable.
+ *
+ * It is a display-only view: what it returns has no bearing on what the model sees, and nothing here
+ * writes. Changed visibility here never changes the active context.
+ *
+ * Scanning: no cursor and no `around` reads backwards from the newest entry (first page); a cursor
+ * continues in the direction it was issued for (`order` rides in the cursor); `around` scans forward
+ * from that entry, so the page starts at it — the reader lands on the first entry of a topic and reads
+ * on, instead of being shown the tail of the topic before it.
+ */
+export async function historyPage(
+  this: ThreadQueryInternal,
+  conversationId: string,
+  options: { limit: number; cursor?: Cursor; around?: string },
+): Promise<{ ok: true; page: HistoryPage } | { ok: false; reason: 'conversation' | 'entry' }> {
+  const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
+  if (!conversation) return { ok: false, reason: 'conversation' };
+
+  const limit = Math.min(Math.max(1, Math.trunc(options.limit) || HISTORY_PAGE_DEFAULT), HISTORY_PAGE_MAX);
+  let anchor: EntryId | undefined;
+  if (options.around !== undefined) {
+    // Ids are numbers, and storage compares them as numbers: a non-numeric `around` cannot name an
+    // entry, so it must be rejected here rather than handed down as NaN.
+    const parsed = Number(options.around);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) return { ok: false, reason: 'entry' };
+    anchor = entryIdOf(options.around);
+  }
+  // A cursor carries the direction it was issued for, so a continuation never silently flips sides;
+  // an `around` anchor always reads forwards, and a fresh read starts at the newest entry.
+  const order: 'ascending' | 'descending' =
+    anchor !== undefined ? 'ascending' : options.cursor?.order === 'ascending' ? 'ascending' : 'descending';
+  const cursor = anchor === undefined ? options.cursor : undefined;
+
+  const page = await this.entriesPage(
+    conversation,
+    anchor === undefined ? { order } : { order, minEntryId: anchor },
+    limit,
+    cursor,
+  );
+  if (!page) return { ok: false, reason: 'conversation' };
+  const records = page.items;
+  // Bounds are inclusive, so a real anchor is the first record of such a scan. Anything else means that
+  // id is not an entry of this conversation — including an id past the end, which scans to nothing.
+  if (anchor !== undefined && (records.length === 0 || String(records[0].id) !== options.around)) {
+    return { ok: false, reason: 'entry' };
+  }
+  if (records.length === 0) return { ok: true, page: { entries: [], nextCursor: null, prevCursor: null } };
+
+  const chronological = order === 'descending' ? [...records].reverse() : [...records];
+  const oldest = chronological[0];
+  const newest = chronological[chronological.length - 1];
+  this.live.warmAttachmentTombstones(records);
+  this.live.warmToolCalls(chronological);
+  await this.warmPrecedingToolCallsIfNeeded(conversation, chronological);
+  return {
+    ok: true,
+    page: {
+      entries: chronological
+        .map((record) => this.live.toThreadEntry(record))
+        .filter((entry): entry is ThreadEntry => entry !== undefined),
+      // The scan's own `next` points one way; the other side is derived from a one-entry probe on this
+      // page's boundary, so a cursor is never assembled by hand.
+      nextCursor: order === 'descending' ? page.next ?? null : await this.cursorBeyond(conversation, 'descending', oldest.id),
+      prevCursor: order === 'ascending' ? page.next ?? null : await this.cursorBeyond(conversation, 'ascending', newest.id),
+    },
+  };
+}

@@ -67,7 +67,6 @@
     "src/runtime/maintenance.ts": 987,
     "src/runtime/mcp-manager.ts": 927,
     "src/runtime/models.ts": 843,
-    "src/runtime/thread-query.ts": 1117,
     "src/runtime/threads.ts": 981,
     "src/runtime/work-task-phases.ts": 963,
     "src/runtime/work.ts": 1060,
