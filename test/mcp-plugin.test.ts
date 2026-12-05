@@ -837,7 +837,7 @@ test('withMcpServerLock：同名服务串行、不同名并行、前一个失败
 });
 
 test('所有改配置 / 连断的入口都排在同一条 per-server 队列里（源码接线）', async () => {
-  const source = fs.readFileSync(path.join(process.cwd(), 'src/runtime/mcp-manager.ts'), 'utf8');
+  const source = fs.readFileSync(path.join(process.cwd(), 'src/runtime/mcp-manager/service.ts'), 'utf8');
   for (const fn of ['setMcpServerEnabled', 'upsertMcpServer', 'removeMcpServer', 'testMcpServer']) {
     const start = source.indexOf(`export async function ${fn}(`);
     assert.ok(start > 0, `找不到 ${fn} 的导出`);
