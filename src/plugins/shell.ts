@@ -73,6 +73,22 @@ function foreignEnvArgs(args: Record<string, unknown>): Array<{ name: string; va
   return named;
 }
 
+
+/** Abort / RemoteError 上可能只挂着 spill 路径（没有 diagnostic、也没有成功 structured）。 */
+function spillPathFromThrown(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const record = error as { spillPath?: unknown; fields?: { spillPath?: unknown } };
+  if (typeof record.spillPath === 'string') {
+    const path = record.spillPath.trim();
+    if (path) return path;
+  }
+  if (record.fields && typeof record.fields.spillPath === 'string') {
+    const path = record.fields.spillPath.trim();
+    if (path) return path;
+  }
+  return undefined;
+}
+
 function redactValue<T>(value: T, needles: readonly string[]): T {
   if (needles.length === 0) return value;
   if (typeof value === 'string') return redactWithNeedles(value, needles) as T;
@@ -527,24 +543,39 @@ export function createShellBashTool(
         }
         return redacted;
       } catch (error) {
+        // 仅错误对象上有路径时（无 diagnostic / 无成功 structured），仍须收割后再脱敏删除。
+        const harvested = spillPathFromThrown(error);
+        if (harvested) spillPaths.add(harvested);
         const failedSpillPaths = await finalizeSpills();
         if (error instanceof Error && UPSTREAM_TIMEOUT.test(error.message)) {
           throw new Error(timeoutText(seconds));
         }
-        if (error instanceof Error) {
-          let redactedMsg = redactWithNeedles(error.message, needles);
-          for (const spillPath of failedSpillPaths) {
-            redactedMsg = redactedMsg.split(spillPath).join(REDACTED_MARKER);
+        const rawMessage =
+          error instanceof Error
+            ? error.message
+            : error && typeof error === 'object' && 'message' in error
+              ? String((error as { message: unknown }).message ?? '')
+              : String(error ?? '');
+        let redactedMsg = redactWithNeedles(rawMessage, needles);
+        for (const spillPath of failedSpillPaths) {
+          redactedMsg = redactedMsg.split(spillPath).join(REDACTED_MARKER);
+        }
+        if (harvested) {
+          redactedMsg = redactedMsg.split(harvested).join(REDACTED_MARKER);
+        }
+        // 重建 Error：剥掉 spillPath / fields.spillPath，避免原路径回到用户。
+        if (
+          error instanceof Error ||
+          harvested ||
+          failedSpillPaths.size > 0 ||
+          redactedMsg !== rawMessage
+        ) {
+          const safeErr = new Error(redactedMsg || 'aborted');
+          if (error instanceof Error) safeErr.name = error.name;
+          if (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string') {
+            (safeErr as Error & { code?: string }).code = (error as { code: string }).code;
           }
-          // 有 spill 失败时重建 Error：pi-env 的 aborted 错误带 spillPath 字段，只改 message 会把字段原样带走。
-          if (redactedMsg !== error.message || failedSpillPaths.size > 0) {
-            const safeErr = new Error(redactedMsg);
-            safeErr.name = error.name;
-            if ('code' in error && typeof (error as { code?: unknown }).code === 'string') {
-              (safeErr as Error & { code?: string }).code = (error as { code: string }).code;
-            }
-            throw safeErr;
-          }
+          throw safeErr;
         }
         throw error;
       }

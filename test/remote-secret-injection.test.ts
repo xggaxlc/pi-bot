@@ -49,6 +49,13 @@ function fakeRemoteEnv(
     execDelayMsAfterAbort?: number;
     /** exec 最终以 aborted 拒绝，且不带 spillPath（grace 内无应答）。 */
     execRejectAborted?: boolean;
+    /**
+     * exec 直接抛带 spillPath 的 aborted（绕过 bash 的 full_output diagnostic）。
+     * 用来锁「仅错误对象上有路径」的收割洞。
+     */
+    execThrowAbortedWithSpill?: boolean;
+    /** 抛错时把路径挂在 fields.spillPath（RemoteError 形态）而不是顶层 spillPath。 */
+    execSpillOnFields?: boolean;
   } = {},
 ) {
   const calls = {
@@ -73,6 +80,21 @@ function fakeRemoteEnv(
       const delayMs = options.execDelayMsAfterAbort ?? 0;
       if (delayMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+      if (options.execThrowAbortedWithSpill) {
+        const path = options.spillPath ?? SPILL_PATH;
+        const err = new Error('aborted') as Error & {
+          code?: string;
+          spillPath?: string;
+          fields?: { spillPath?: string };
+        };
+        err.code = 'aborted';
+        if (options.execSpillOnFields) {
+          err.fields = { spillPath: path };
+        } else {
+          err.spillPath = path;
+        }
+        throw err;
       }
       if (options.execRejectAborted) {
         return { ok: false as const, error: { code: 'aborted', message: 'aborted' } };
@@ -345,6 +367,52 @@ test('CANCEL 应答在 1s～5s grace 内带着 spillPath 回来：仍走远端�
     [],
     '不得删除父目录',
   );
+});
+
+
+test('aborted 仅 error.spillPath 带路径（无 diagnostic / 无成功 structured）：仍脱敏删除且不泄漏', async () => {
+  for (const onFields of [false, true]) {
+    const ctrl = new AbortController();
+    const { env, calls } = fakeRemoteEnv({
+      spillPath: SPILL_PATH,
+      content: `before\n${SECRET_VALUE}\nafter\n`,
+      abortOnExec: ctrl,
+      honorAbort: true,
+      execThrowAbortedWithSpill: true,
+      execSpillOnFields: onFields,
+    });
+    const bash = createShellBashTool(services);
+    const { api, diagnostics } = apiFor(env);
+
+    const thrown = await bash
+      .execute({ command: 'cat big.log', timeout: 5 }, api, { abortSignal: ctrl.signal } as never)
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    assert.ok(thrown, `必须抛错（onFields=${onFields}）`);
+    assert.equal(
+      diagnostics.some((diag) => diag.code === 'full_output'),
+      false,
+      '本洞不得依赖 full_output diagnostic',
+    );
+    assert.ok(
+      calls.remove.includes(SPILL_PATH) || calls.renameFile.some((item) => item.to === SPILL_PATH),
+      `必须删除/脱敏已知 spillPath（onFields=${onFields}）`,
+    );
+    assert.equal(
+      calls.remove.every((target) => target === SPILL_PATH || target.startsWith(`${SPILL_PATH}.redact.`)),
+      true,
+      '禁止目录扫描删除',
+    );
+    const dump = JSON.stringify(thrown);
+    assert.equal(dump.includes(SPILL_PATH), false, `抛出物不得含原路径（onFields=${onFields}）：${dump}`);
+    if (thrown instanceof Error) {
+      assert.equal('spillPath' in thrown, false, '重建后不得保留 spillPath 字段');
+      assert.equal('fields' in thrown && (thrown as { fields?: unknown }).fields != null, false, '不得保留 fields.spillPath');
+      assert.equal(thrown.message.includes(SPILL_PATH), false, 'message 不得含原路径');
+    }
+  }
 });
 
 test('grace 内仍无 CANCEL 应答：exec 以 aborted 结束，不扫目录删除', async () => {
