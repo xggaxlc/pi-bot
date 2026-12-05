@@ -31,6 +31,7 @@ test/bot-transfer-export.test.ts
 test/bot-transfer-import.test.ts
 test/bots-tar-args.test.ts
 test/builtin-skills.test.ts
+test/cached-prepare.test.ts
 test/cancel-queued-phase.test.ts
 test/cancel-queued.test.ts
 test/capability-prompt.test.ts
@@ -95,6 +96,7 @@ test/memory-closing-audit.test.ts
 test/memory-distill.test.ts
 test/memory-entry-meta.test.ts
 test/memory-events.test.ts
+test/memory-index-batch.test.ts
 test/memory-journal-route.test.ts
 test/memory-journal-timezone.test.ts
 test/memory-journal.test.ts

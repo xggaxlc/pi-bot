@@ -23,6 +23,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { BoardTask, ModelRef, ScheduledTaskRun, SubagentRun, ThinkingLevel } from '../domain/types.js';
 import type { WorkItemRow } from './work-items-read.js';
+import { cachedPrepare } from '../util/db.js';
 
 /**
  * 父链上限：与 `work-items-read.ts` 的 `DEPTH_LIMIT` 同值（规格 §3.1 / 步骤 5 的环上限都是 100）。
@@ -55,9 +56,10 @@ function intOrNull(value: unknown): number | null {
  * `LIMIT 2` 就够判断「唯一 / 多候选」——多候选一个都不挂（不挑最新的一行当父）。
  */
 function parentCandidates(db: DatabaseSync, sessionConversationId: string, excludeId: string): string[] {
-  const rows = db
-    .prepare('SELECT id FROM work_items WHERE session_conversation_id = ? AND id <> ? ORDER BY id LIMIT 2')
-    .all(sessionConversationId, excludeId) as unknown as { id: unknown }[];
+  const rows = cachedPrepare(
+    db,
+    'SELECT id FROM work_items WHERE session_conversation_id = ? AND id <> ? ORDER BY id LIMIT 2',
+  ).all(sessionConversationId, excludeId) as unknown as { id: unknown }[];
   return rows.map((row) => String(row.id));
 }
 
@@ -75,7 +77,7 @@ function chainReturnsTo(db: DatabaseSync, start: string, targetId: string): bool
     if (current === targetId) return true;
     if (seen.has(current)) return true;
     seen.add(current);
-    const row = db.prepare('SELECT origin_conversation_id FROM work_items WHERE id = ?').get(current) as
+    const row = cachedPrepare(db, 'SELECT origin_conversation_id FROM work_items WHERE id = ?').get(current) as
       | Pick<WorkItemRow, 'origin_conversation_id'>
       | undefined;
     const up = textOrNull(row?.origin_conversation_id);
@@ -184,9 +186,11 @@ export function upsertAssignment(db: DatabaseSync, task: BoardTask): void {
  * `now` 由调用方给，不读墙钟（与 `markStarted` 同一条）。
  */
 export function setWorkItemProgress(db: DatabaseSync, workId: string, progress: string, now: number): boolean {
-  const result = db
-    .prepare('UPDATE work_items SET progress = ?, updated_at = ? WHERE id = ?')
-    .run(progress, now, workId);
+  const result = cachedPrepare(db, 'UPDATE work_items SET progress = ?, updated_at = ? WHERE id = ?').run(
+    progress,
+    now,
+    workId,
+  );
   return Number(result.changes ?? 0) > 0;
 }
 
@@ -457,17 +461,17 @@ export function insertRoutineRowIfSlotFree(db: DatabaseSync, run: ScheduledTaskR
  * `kind` 一并限制：同一个 id 不可能是别的 kind。
  */
 export function deleteRoutineRow(db: DatabaseSync, id: string): void {
-  db.prepare("DELETE FROM work_items WHERE id = ? AND kind = 'routine_run'").run(id);
+  cachedPrepare(db, "DELETE FROM work_items WHERE id = ? AND kind = 'routine_run'").run(id);
 }
 
 /** 删一个计划的全部运行行（`BotDb.deleteScheduledTask` 连带删历史的那一句）。 */
 export function deleteRoutineRowsOfSchedule(db: DatabaseSync, scheduleId: string): void {
-  db.prepare("DELETE FROM work_items WHERE kind = 'routine_run' AND schedule_id = ?").run(scheduleId);
+  cachedPrepare(db, "DELETE FROM work_items WHERE kind = 'routine_run' AND schedule_id = ?").run(scheduleId);
 }
 
 /** 删一个 Bot 的全部运行行（`BotDb.deleteScheduledTasksByBot`）。 */
 export function deleteRoutineRowsOfBot(db: DatabaseSync, botId: string): void {
-  db.prepare("DELETE FROM work_items WHERE kind = 'routine_run' AND executor_bot_id = ?").run(botId);
+  cachedPrepare(db, "DELETE FROM work_items WHERE kind = 'routine_run' AND executor_bot_id = ?").run(botId);
 }
 
 /**
@@ -475,7 +479,10 @@ export function deleteRoutineRowsOfBot(db: DatabaseSync, botId: string): void {
  * 否则一次带旧值的状态写入会把用户还没确认的令牌抹掉。
  */
 export function setPendingChangeId(db: DatabaseSync, taskId: string, token: string | null): void {
-  db.prepare("UPDATE work_items SET pending_change_id = ? WHERE id = ? AND kind = 'assignment'").run(token, taskId);
+  cachedPrepare(db, "UPDATE work_items SET pending_change_id = ? WHERE id = ? AND kind = 'assignment'").run(
+    token,
+    taskId,
+  );
 }
 
 /**

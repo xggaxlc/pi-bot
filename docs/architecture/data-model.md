@@ -28,6 +28,10 @@
 
 **打开方式（M-a / D135）。** `openDb()` 统一设 `journal_mode=WAL`、`busy_timeout=5000`（`BUSY_TIMEOUT_MS`）、`foreign_keys=ON`，以及三个热路径设置（T1）：`synchronous=NORMAL`（SQLite 默认是 `FULL`，WAL 下每次提交都 fsync —— 具体丢什么见 `src/util/db.ts` 的 `SYNCHRONOUS_NORMAL`）、`temp_store=MEMORY`、`cache_size=-16000`（16 MiB，默认只有 2 MiB）。三者都是**每连接**属性，只读连接同样设置，只有 `journal_mode` 留给写连接。只读调用传 `readOnly: true` 或 `file:...?mode=ro`，那种连接不碰 `journal_mode`、不建目录。测试要缩短忙等就传 `openDb(file, { busyTimeoutMs: 300 })`。**备份不能 `copyFileSync`**（WAL 下还要 `-wal`/`-shm`，拷一半是一个看起来合法的坏文件），用 `VACUUM INTO` 或 sqlite 的 backup；`VACUUM INTO` + `integrity_check` 在**子进程**里跑（G-36 / D156，否则 164MB 的库会把主线程停 899ms）。`runtime.db` 例外：pi-durable 自己打开，升级备份同样不能按普通文件拷。
 
+**语句缓存（T2）。** `node:sqlite` 没有连接级 statement cache：每次 `db.prepare(sql)` 都重新解析和规划。热表上的同几条 SQL 因此每次调用都重编译一遍——实测 10 000 次 `prepare`+`run` 是「只 prepare 一次」的近两倍。`src/util/db.ts` 的 `cachedPrepare(db, sql)` 按「连接 → SQL 文本」缓存**编译结果**，不缓存结果、不缓存绑定值：参数还是每次 bind，`.run()`/`.get()`/`.all()` 语义不变。
+
+作用域的硬边界：key 是 `DatabaseSync` 对象本身，`close()` 会 finalize 所有语句（缓存里留着的那条再用就抛 `statement has been finalized`），`WeakMap` 让缓存跟着连接一起消失，也不会拖住数据库。**只切了逐次调用的热路径**（`work_items` / `receipts` / `thread_index` / `memory_docs` / `chunks`）；每次拼出不同 SQL 的查询（`SELECT ... ${where.join(' AND ')}`）不要套——文本每次都变，只是往 map 里塞垃圾。DDL 不需要失效：schema cookie 变了 SQLite 下一步会自己重编译（`VACUUM`、`DROP` 后再建同名表都实测过）。
+
 **`/health` 的探针不借应用连接**（G-34 / D156）：`BotDb.probeHealth()` 自己开一条短连接，`busy_timeout = 250ms`、整次预算 300ms，超了归 `busy`。借应用连接就是 5000ms 的忙等，`node:sqlite` 又是同步的 —— 实测写锁被占时 `/health` 要 5028ms，事件循环一起冻住。
 
 ## `bot.db` 表

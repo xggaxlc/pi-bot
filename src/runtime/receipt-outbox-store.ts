@@ -13,6 +13,7 @@
 import { createLogger } from '../log.js';
 import { migrationWatchEligible } from './receipt-lifecycle.js';
 import type { DatabaseSync } from 'node:sqlite';
+import { cachedPrepare } from '../util/db.js';
 import {
   RECEIPT_RETRY_SUFFIX,
   receiptAttemptRequestId,
@@ -248,16 +249,16 @@ function loadWorkIdsByReceiptIds(db: DatabaseSync, receiptIds: readonly string[]
 export function enqueueReceipt(db: DatabaseSync, input: EnqueueReceiptInput): boolean {
   if (input.workIds.length === 0) return false;
   return withSavepoint(db, 'receipt_enqueue', () => {
-    const inserted = db
-      .prepare(
-        `INSERT INTO receipts (
+    const inserted = cachedPrepare(
+      db,
+      `INSERT INTO receipts (
            id, kind, conversation_id, status, attempt_seq, active_request_id,
            active_submission_id, failure_retries, next_check_at, created_at, delivered_at, updated_at, legacy_copies_json
          ) VALUES (?, ?, ?, 'pending', 0, ?, NULL, 0, NULL, ?, NULL, ?, NULL)
          ON CONFLICT(id) DO NOTHING`,
-      )
-      .run(input.id, input.kind, input.conversationId, input.id, input.createdAt, input.now);
-    const linkStmt = db.prepare(
+    ).run(input.id, input.kind, input.conversationId, input.id, input.createdAt, input.now);
+    const linkStmt = cachedPrepare(
+      db,
       'INSERT INTO receipt_work_items (receipt_id, work_id) VALUES (?, ?) ON CONFLICT(receipt_id, work_id) DO NOTHING',
     );
     for (const workId of input.workIds) {
@@ -268,34 +269,35 @@ export function enqueueReceipt(db: DatabaseSync, input: EnqueueReceiptInput): bo
 }
 
 export function getReceipt(db: DatabaseSync, receiptId: string): ReceiptOutboxRow | undefined {
-  const row = db.prepare('SELECT * FROM receipts WHERE id = ?').get(receiptId) as RawReceiptRow | undefined;
+  const row = cachedPrepare(db, 'SELECT * FROM receipts WHERE id = ?').get(receiptId) as RawReceiptRow | undefined;
   if (row === undefined) return undefined;
   const workIds = (
-    db
-      .prepare('SELECT work_id FROM receipt_work_items WHERE receipt_id = ? ORDER BY work_id ASC')
-      .all(receiptId) as unknown as Array<{ work_id: unknown }>
+    cachedPrepare(
+      db,
+      'SELECT work_id FROM receipt_work_items WHERE receipt_id = ? ORDER BY work_id ASC',
+    ).all(receiptId) as unknown as Array<{ work_id: unknown }>
   ).map((item) => String(item.work_id));
   return mapReceiptRow(row, workIds);
 }
 
 /** 按工作项 id 查其对应的回执行（优先返回仍在 `pending` 且最新创建的那一条）。 */
 export function getReceiptForWork(db: DatabaseSync, workId: string): ReceiptOutboxRow | undefined {
-  const row = db
-    .prepare(
-      `SELECT r.*
+  const row = cachedPrepare(
+    db,
+    `SELECT r.*
          FROM receipts r
          JOIN receipt_work_items w ON w.receipt_id = r.id
         WHERE w.work_id = ?
         ORDER BY CASE WHEN r.status = 'pending' THEN 0 ELSE 1 END, r.created_at DESC, r.rowid DESC
         LIMIT 1`,
-    )
-    .get(workId) as RawReceiptRow | undefined;
+  ).get(workId) as RawReceiptRow | undefined;
   if (row === undefined) return undefined;
   const receiptId = String(row.id);
   const workIds = (
-    db
-      .prepare('SELECT work_id FROM receipt_work_items WHERE receipt_id = ? ORDER BY work_id ASC')
-      .all(receiptId) as unknown as Array<{ work_id: unknown }>
+    cachedPrepare(
+      db,
+      'SELECT work_id FROM receipt_work_items WHERE receipt_id = ? ORDER BY work_id ASC',
+    ).all(receiptId) as unknown as Array<{ work_id: unknown }>
   ).map((item) => String(item.work_id));
   return mapReceiptRow(row, workIds);
 }
@@ -305,12 +307,14 @@ export function getReceiptForWork(db: DatabaseSync, workId: string): ReceiptOutb
  * 先走唯一索引 `active_request_id = ?`（含升级收编来的旧 `receipt-copy:`），再剥去 `:re` / `:a<k>` 回查 `id = ?`。
  */
 export function findReceiptIdByRequestId(db: DatabaseSync, requestId: string): string | undefined {
-  const byActive = db.prepare('SELECT id FROM receipts WHERE active_request_id = ?').get(requestId) as
+  const byActive = cachedPrepare(db, 'SELECT id FROM receipts WHERE active_request_id = ?').get(requestId) as
     | { id?: unknown }
     | undefined;
   if (typeof byActive?.id === 'string' && byActive.id !== '') return byActive.id;
   const baseId = receiptBaseIdOf(requestId);
-  const byId = db.prepare('SELECT id FROM receipts WHERE id = ?').get(baseId) as { id?: unknown } | undefined;
+  const byId = cachedPrepare(db, 'SELECT id FROM receipts WHERE id = ?').get(baseId) as
+    | { id?: unknown }
+    | undefined;
   return typeof byId?.id === 'string' && byId.id !== '' ? byId.id : undefined;
 }
 
@@ -512,7 +516,8 @@ export function armLateLandingWatch(
 
 /** 已损坏的 JSON 无法解码为副本 ID。只处理当前行，记录标识而不打印原始载荷。 */
 export function discardMalformedLegacyCopies(db: DatabaseSync, receiptId: string): void {
-  const { changes } = db.prepare(
+  const { changes } = cachedPrepare(
+    db,
     'UPDATE receipts SET legacy_copies_json = NULL WHERE id = ? AND legacy_copies_json IS NOT NULL AND NOT json_valid(legacy_copies_json)',
   ).run(receiptId);
   if (changes) createLogger('receipt-outbox').warn(`回执副本标记 JSON 损坏，已清除：receipt=${receiptId}`);
@@ -591,7 +596,8 @@ export function markReceiptDelivered(
       )
       .run(at, updatedAt, receiptId);
     if (Number(res.changes ?? 0) === 0) return false;
-    db.prepare(
+    cachedPrepare(
+      db,
       `UPDATE work_items
           SET delivered_at = ?
         WHERE id IN (SELECT work_id FROM receipt_work_items WHERE receipt_id = ?)
@@ -776,7 +782,7 @@ export function setLegacyCopies(
   payload: LegacyCopiesPayload,
   now = Date.now(),
 ): void {
-  db.prepare('UPDATE receipts SET legacy_copies_json = ?, updated_at = ? WHERE id = ?').run(
+  cachedPrepare(db, 'UPDATE receipts SET legacy_copies_json = ?, updated_at = ? WHERE id = ?').run(
     JSON.stringify(payload),
     now,
     receiptId,
@@ -784,7 +790,10 @@ export function setLegacyCopies(
 }
 
 export function clearLegacyCopies(db: DatabaseSync, receiptId: string, now = Date.now()): void {
-  db.prepare('UPDATE receipts SET legacy_copies_json = NULL, updated_at = ? WHERE id = ?').run(now, receiptId);
+  cachedPrepare(db, 'UPDATE receipts SET legacy_copies_json = NULL, updated_at = ? WHERE id = ?').run(
+    now,
+    receiptId,
+  );
 }
 
 /**
