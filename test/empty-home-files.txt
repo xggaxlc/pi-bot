@@ -41,6 +41,7 @@ test/catalog-capability.test.ts
 test/change-fold.test.ts
 test/changelog-sections.test.ts
 test/chat-load-first-paint.test.ts
+test/check-arch.test.ts
 test/cli-bot.test.ts
 test/cli-doctor.test.ts
 test/cli-update.test.ts

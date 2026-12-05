@@ -39,6 +39,9 @@ function editInPlace(file: string, from: string, to: string): void {
   assert.ok(before.includes(from), `expected ${from} in ${file}`);
   const stampBefore = fileStamp(file);
   fs.writeFileSync(file, before.replace(from, to));
+  // Coarse filesystems (HFS+ and anything with 1s stamps) can rewrite in place without moving the stamp.
+  // Pushing mtime forward hides that limit so this test stays about "a stamp change is seen". It is not what
+  // production writers do, and it is not a claim that a same-second in-place edit is always visible.
   if (fileStamp(file) === stampBefore) {
     const next = new Date(Date.now() + 2000);
     fs.utimesSync(file, next, next);
@@ -107,6 +110,8 @@ test('listBots caches the bots/ listing but still sees a directory that appeared
 });
 
 test('a save through the store wins over the cached parse in the same millisecond', () => {
+  // `writeYaml` is temp + rename, so the inode moves and this stays green even if `invalidate()` is deleted.
+  // The call itself is locked by the writer table at the bottom of this file.
   const store = new DomainStore();
   const bot = store.createBot({ name: 'FastSaveA' });
   assert.equal(store.getBot(bot.id)?.name, 'FastSaveA');
@@ -165,6 +170,7 @@ test('a hand edit of settings.yaml is visible to the next resolveSettings()', ()
 });
 
 test('a saved global setting is visible immediately, even back-to-back in one millisecond', () => {
+  // Same limit as the bot.yaml save above: rename changes the stamp, so this does not lock `invalidate()`.
   writeGlobalSettings({ 'runtime.concurrency': 3 });
   assert.equal(readGlobalSettings()['runtime.concurrency'], 3);
   writeGlobalSettings({ 'runtime.concurrency': 4 });
@@ -230,8 +236,11 @@ test('FileStampCache: a hit skips the parser, a stamp change re-parses, invalida
     return fs.readFileSync(target, 'utf-8');
   });
 
-  assert.equal(cache.get(file), undefined, 'a missing file is cached as missing, without calling the parser');
+  assert.equal(cache.get(file), undefined, 'a missing file does not call the parser');
   assert.equal(parses, 0);
+  assert.equal(cache.size(), 0, 'a miss is not cached');
+  for (let i = 0; i < 200; i += 1) cache.get(path.join(data, `no-such-${i}.txt`));
+  assert.equal(cache.size(), 0, 'random missing paths must not grow the map');
 
   fs.writeFileSync(file, 'one');
   assert.equal(cache.get(file), 'one');
@@ -247,44 +256,100 @@ test('FileStampCache: a hit skips the parser, a stamp change re-parses, invalida
   cache.invalidate(file);
   assert.equal(cache.get(file), 'two');
   assert.equal(parses, 3, 'invalidate drops the entry even when nothing on disk moved');
+
+  fs.rmSync(file);
+  assert.equal(cache.get(file), undefined);
+  assert.equal(cache.size(), 0, 'a deleted file drops its entry instead of being stored as absent');
 });
 
 // ------------------------------------------------------------------ cross-module writers
 
 /**
- * `compaction.ts` writes the same `settings.yaml` from a different module. Before these caches every read re-parsed,
- * so a foreign writer needed nothing; now **every** writer has to invalidate, or a reader keeps serving the copy it
- * cached before the write.
- *
- * Why a source-level guard instead of a behavioural one: `writeYaml` is `temp + rename`, so the stamp
- * (`inode:mtimeNs:ctimeNs:size`) always changes and the stamp check alone already catches the write — I verified that
- * by deleting the `invalidateSettingsCache()` call and watching every behavioural assertion stay green. A test that
- * passes without the fix proves nothing, so the rule is pinned where it is actually observable: the call site.
- * The negative control below (dropping the call) turns this red; the behavioural test above it still passes.
+ * Every writer of a stamp-cached file has to invalidate in **that function**. A file-level regex is not enough:
+ * `settings.ts` has three writers, and deleting one `invalidate` still left the pattern somewhere in the file.
+ * The behavioural "same millisecond" tests above stay green without the call, because `writeYaml` is temp + rename
+ * and the inode moves — deleting `invalidateSettingsCache()` and watching those assertions stay green is what
+ * showed the hole. The rule is pinned on the call site. Stripping the call (the negative control below) turns
+ * this red; the behavioural tests above it still pass.
  */
-test('every writer of settings.yaml invalidates the cache it bypasses', async () => {
+test('every writer of a stamp-cached file invalidates the cache it bypasses', async () => {
   const repoRoot = path.resolve(import.meta.dirname, '..');
   const stripComments = (source: string) =>
     source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
-  /** Files that write `PATHS.settings` and the invalidation each one must carry. */
-  const WRITERS = new Map([
-    ['src/domain/settings.ts', /settingsYaml\.invalidate\(PATHS\.settings\)/],
-    ['src/domain/compaction.ts', /invalidateSettingsCache\(\)/],
-  ]);
+  /** One function, one invalidation. The anchor is the function's opening, not the file. */
+  const WRITERS: Array<{ file: string; anchor: string; write: string; invalidate: RegExp }> = [
+    {
+      file: 'src/domain/settings.ts',
+      anchor: 'export function writeGlobalSettings',
+      write: 'writeYaml(PATHS.settings',
+      invalidate: /settingsYaml\.invalidate\(PATHS\.settings\)/,
+    },
+    {
+      file: 'src/domain/settings.ts',
+      anchor: 'export function writeModelCompaction',
+      write: 'writeYaml(PATHS.settings',
+      invalidate: /settingsYaml\.invalidate\(PATHS\.settings\)/,
+    },
+    {
+      file: 'src/domain/settings.ts',
+      anchor: 'export function writeBotOverrides',
+      write: 'writeYaml(target',
+      invalidate: /botYamlFile\.invalidate\(target\)/,
+    },
+    {
+      file: 'src/domain/compaction.ts',
+      anchor: 'export function saveCompactionSettings',
+      write: 'writeYaml(PATHS.settings',
+      invalidate: /invalidateSettingsCache\(\)/,
+    },
+    {
+      file: 'src/domain/store.ts',
+      anchor: 'private writeBotConfig(',
+      write: 'writeYaml(file',
+      invalidate: /this\.botYaml\.invalidate\(file\)/,
+    },
+    {
+      file: 'src/domain/security.ts',
+      anchor: 'export function saveSecurityPolicy',
+      write: 'writeYaml(PATHS.security',
+      invalidate: /securityYaml\.invalidate\(PATHS\.security\)/,
+    },
+    {
+      file: 'src/domain/acp-config.ts',
+      anchor: 'export function saveAcpConfig',
+      write: 'fs.renameSync(tmpPath, filePath)',
+      invalidate: /acpConfigCache\.invalidate\(filePath\)/,
+    },
+  ];
 
-  for (const [file, invalidation] of WRITERS) {
-    const code = stripComments(fs.readFileSync(path.join(repoRoot, file), 'utf-8'));
-    assert.ok(
-      code.includes('writeYaml(PATHS.settings'),
-      `${file} was expected to write settings.yaml — if that moved, update this guard instead of deleting it`,
-    );
-    assert.match(code, invalidation, `${file} writes settings.yaml without invalidating the parse cache`);
+  const functionBody = (source: string, anchor: string): string => {
+    const start = source.indexOf(anchor);
+    assert.ok(start >= 0, `writer ${anchor} is gone — point this guard at the function that replaced it`);
+    const open = source.indexOf('{', start);
+    assert.ok(open >= 0, `${anchor} has no body`);
+    let depth = 0;
+    for (let i = open; i < source.length; i += 1) {
+      const ch = source[i];
+      if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) return source.slice(start, i + 1);
+      }
+    }
+    throw new Error(`${anchor} body is not closed`);
+  };
+
+  for (const writer of WRITERS) {
+    const code = stripComments(fs.readFileSync(path.join(repoRoot, writer.file), 'utf-8'));
+    const body = functionBody(code, writer.anchor);
+    assert.ok(body.includes(writer.write), `${writer.file} ${writer.anchor} no longer writes where this guard expects`);
+    assert.match(body, writer.invalidate, `${writer.file} ${writer.anchor} writes a cached file without invalidating it`);
+    // Negative control for the scanner itself: that same body with the call stripped must not match.
+    const call = body.match(writer.invalidate);
+    assert.ok(call, `${writer.anchor} invalidate call not found`);
+    assert.doesNotMatch(body.replace(call[0], ''), writer.invalidate);
   }
-
-  // Negative control for the scanner itself: a writer with the invalidation stripped must not match.
-  const compacted = stripComments(fs.readFileSync(path.join(repoRoot, 'src/domain/compaction.ts'), 'utf-8'));
-  assert.doesNotMatch(compacted.replace('invalidateSettingsCache();', ''), /invalidateSettingsCache\(\)/);
 
   // The invalidation is also wired into the behaviour: a saved compaction policy is visible to the very next read
   // through `settings.ts` (it reads the same block through the cache).

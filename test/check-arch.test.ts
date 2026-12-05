@@ -219,3 +219,48 @@ test('空树不给合格证（扫不到源码时退出 2，不是 0）', () => {
   assert.equal(result.status, 2, `空树必须拒绝：\n${result.output}`);
   assert.match(result.output, /没有扫到源码/);
 });
+
+test('src/db.ts 根文件新增一条 runtime 依赖 → 红（规则不能只盖住 src/db/ 目录）', () => {
+  const tree = cleanTree();
+  const baseline = writeBaselineFor(tree);
+  const withRoot = {
+    ...tree,
+    'src/db.ts': ["import { thing } from './runtime/thing.js';", 'export const root = thing;'],
+  };
+
+  const result = runGuard({ ...withRoot, 'scripts/check-arch-baseline.json': `${JSON.stringify(baseline, null, 2)}\n` });
+  assert.equal(result.status, 1, `src/db.ts 的跨层边必须红：\n${result.output}`);
+  assert.match(result.output, /src\/db\.ts -> src\/runtime\/thing\.ts/);
+  assert.match(result.output, /src\/db 不得依赖 src\/runtime/);
+});
+
+test('src/db/ 目录下的 runtime 依赖仍然红', () => {
+  const tree = cleanTree();
+  const baseline = writeBaselineFor(tree);
+  const withDir = {
+    ...tree,
+    'src/db/nested.ts': ["import { thing } from '../runtime/thing.js';", 'export const nested = thing;'],
+  };
+
+  const result = runGuard({ ...withDir, 'scripts/check-arch-baseline.json': `${JSON.stringify(baseline, null, 2)}\n` });
+  assert.equal(result.status, 1, `src/db/ 的跨层边必须仍然红：\n${result.output}`);
+  assert.match(result.output, /src\/db\/nested\.ts -> src\/runtime\/thing\.ts/);
+});
+
+test('src/routes.ts 与 src/runtime.ts 根文件依赖 src/cli → 红（现在还没有这两个文件，规则要面向未来）', () => {
+  const tree = {
+    ...cleanTree(),
+    'src/cli/upgrade.ts': ['export const upgrade = 1;'],
+  };
+  const baseline = writeBaselineFor(tree);
+  const withRoots = {
+    ...tree,
+    'src/routes.ts': ["import { upgrade } from './cli/upgrade.js';", 'export const route = upgrade;'],
+    'src/runtime.ts': ["import { upgrade } from './cli/upgrade.js';", 'export const entry = upgrade;'],
+  };
+
+  const result = runGuard({ ...withRoots, 'scripts/check-arch-baseline.json': `${JSON.stringify(baseline, null, 2)}\n` });
+  assert.equal(result.status, 1, `根文件的 cli 依赖必须红：\n${result.output}`);
+  assert.match(result.output, /src\/routes\.ts -> src\/cli\/upgrade\.ts/);
+  assert.match(result.output, /src\/runtime\.ts -> src\/cli\/upgrade\.ts/);
+});

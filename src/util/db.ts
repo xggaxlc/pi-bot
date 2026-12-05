@@ -31,11 +31,15 @@ const CACHE_SIZE_KIB = -16_000;
  * stays consistent — no half-written row, no corrupt index. WAL + `NORMAL` is the pairing SQLite's own docs
  * recommend for exactly this reason.
  *
- * This is the one setting in `openDb` that trades durability for throughput, so it is named rather than inlined:
- * anything that ever needs the `FULL` guarantee (an audit trail that must survive a power cut) has to say so
- * explicitly instead of drifting into it.
+ * This is the one setting in `openDb` that trades durability for throughput, so it is named rather than inlined.
+ * The default stays `NORMAL`. A connection that must survive a power cut passes `{ synchronous: 'FULL' }` —
+ * `browser-sessions` does, because `revoke()` is a DELETE and a dropped commit makes a logged-out owner valid
+ * again. It is per connection, not per statement: `bot.db` stays `NORMAL` (audit and approval rows share the hot
+ * connection, and FULL there would fsync every chat write). A caller that needs those rows durable opens its own
+ * connection with `FULL` instead of flipping this default.
  */
 const SYNCHRONOUS_NORMAL = 1;
+const SYNCHRONOUS_FULL = 2;
 
 export interface OpenDbOptions {
   /**
@@ -46,6 +50,11 @@ export interface OpenDbOptions {
   readOnly?: boolean;
   /** Override `PRAGMA busy_timeout`, in milliseconds. Tests pass a smaller value to fail fast. */
   busyTimeoutMs?: number;
+  /**
+   * `PRAGMA synchronous`. Default `NORMAL` (see `SYNCHRONOUS_NORMAL`). `FULL` fsyncs every commit so a power
+   * cut cannot drop it; use it for a connection whose lost commit is a security bug, not for the hot database.
+   */
+  synchronous?: 'NORMAL' | 'FULL';
 }
 
 /** A URI filename that already asks SQLite for a read-only connection: `file:/x.db?mode=ro`. */
@@ -68,14 +77,20 @@ function isReadOnlyUri(file: string): boolean {
  *   - `cache_size = -16000` (16 MiB, see `CACHE_SIZE_KIB`): SQLite's default of 2 MiB makes a full scan of
  *     `chunks` / `work_items` re-read pages it just evicted.
  *
- * `synchronous` is the one setting here that trades durability for throughput — see `SYNCHRONOUS_NORMAL` for
- * exactly what is lost. `runtime.db` is deliberately not ours: pi-durable owns that file and opens it itself.
+ * `synchronous` is the one setting here that trades durability for throughput — see `SYNCHRONOUS_NORMAL`.
+ * Pass `options.synchronous: 'FULL'` for the power-loss guarantee; the default is `NORMAL`. `runtime.db` is
+ * deliberately not ours: pi-durable owns that file and opens it itself.
  */
 export function openDb(file: string, options: OpenDbOptions = {}): DatabaseSync {
   const readOnly = options.readOnly === true || isReadOnlyUri(file);
   const busyTimeoutMs = options.busyTimeoutMs ?? BUSY_TIMEOUT_MS;
   if (!Number.isInteger(busyTimeoutMs) || busyTimeoutMs < 0) {
     throw new Error(`openDb: busyTimeoutMs must be a non-negative integer, got ${String(busyTimeoutMs)}`);
+  }
+  const synchronous = options.synchronous ?? 'NORMAL';
+  const synchronousFlag = synchronous === 'NORMAL' ? SYNCHRONOUS_NORMAL : synchronous === 'FULL' ? SYNCHRONOUS_FULL : undefined;
+  if (synchronousFlag === undefined) {
+    throw new Error(`openDb: synchronous must be 'NORMAL' or 'FULL', got ${String(synchronous)}`);
   }
 
   // Never create a directory for a read-only or URI open: the file is expected to exist already.
@@ -87,7 +102,7 @@ export function openDb(file: string, options: OpenDbOptions = {}): DatabaseSync 
     // b-trees belong in memory just as much as a writer's.
     db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
     db.exec('PRAGMA foreign_keys = ON');
-    db.exec(`PRAGMA synchronous = ${SYNCHRONOUS_NORMAL}`);
+    db.exec(`PRAGMA synchronous = ${synchronousFlag}`);
     db.exec('PRAGMA temp_store = MEMORY');
     db.exec(`PRAGMA cache_size = ${CACHE_SIZE_KIB}`);
     if (!readOnly) {
