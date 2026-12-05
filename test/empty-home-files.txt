@@ -74,6 +74,7 @@ test/external-content.test.ts
 test/fallback-model.test.ts
 test/fit-images.test.ts
 test/followup-timer.test.ts
+test/git-executable.test.ts
 test/global-events.test.ts
 test/handoff-queue-ui.test.ts
 test/handoff-topic-identity.test.ts

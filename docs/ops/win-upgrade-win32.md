@@ -223,3 +223,18 @@ Windows 的 `deps` 步骤会先把 `node_modules` 改名到 `.tmp-pibot-parked-<
 判断「文件是否被占用」不要用改名探针：Windows 允许 rename 一个被映射的文件，只禁止删除。权威判据是 `unlink` 得到 `EPERM`（或看进程模块列表）。
 
 **磁盘空间**：park 期间旧树和新树同时存在，`deps` 步骤需要约 **2 倍 `node_modules`** 的空间（实测根 369 MB + `web/` 184 MB，峰值多占约 550 MB）。空间不足时 `npm ci` 会失败，回滚把旧树改名挪回（rename 不需要额外空间），降级是干净的；但升级前最好确认系统盘有足够余量，尤其是 `node_modules` 装在系统盘的小机器。
+
+## 9. 「检查更新」显示 `spawnSync git ENOENT`
+
+**现象**：设置 → 关于 → 版本状态显示「检查更新失败: spawnSync git ENOENT」；服务本身在跑，`/health` 正常。
+
+**原因**：Windows 进程的环境变量（含 `PATH`）是**启动那一刻**的快照。Git 是装好之后才加进 PATH、或服务在 PATH 改动之前就被登录项拉起时，pi-bot 进程里根本没有 `git.exe` 的目录，`spawnSync('git')` 只能回 ENOENT。
+
+**处理**（按顺序）：
+1. 先确认 Git 本身可用：`where git` 能打出 `...\Git\cmd\git.exe`。
+2. 重启一次服务（`stop-pi-bot.cmd` → `start-pi-bot.cmd`）让进程拿到新 PATH；这是最直接的办法。
+3. 下一版起代码会自己兜底：`git` 不在进程 PATH 时，再查注册表里的 PATH（HKLM 机器级 + HKCU 用户级）与 Git for Windows / Scoop / Chocolatey 的默认目录，所以「装完 Git 没重启」不再需要手工处理；注册表里的值按控制台代码页解码，中文用户名目录也能正确解析（D277）。
+4. 非标准安装位置（例如装在别的盘符的自定义目录）用环境变量 `PI_BOT_GIT` 指到 `git.exe`，再重启服务。
+5. 真没装 Git：装 Git for Windows 后重启服务。Git 只用于「检查更新 / 升级」，不影响其他功能。
+
+**排查时不要再手工 `git` 一下就算完**：`git` 在交互式 shell 里可用、在服务进程里不可用，正是这条坑的典型形态——两边 PATH 不是同一份。

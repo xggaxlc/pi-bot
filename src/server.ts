@@ -14,6 +14,7 @@ import { createHealthRouter, getHealthStatus, schedulesSection, staleWorkSection
 import { startAlarmAuditLoop } from './runtime/alarm-audit.js';
 import type { HealthDbCheck, HealthProbes } from './health.js';
 import { findRepoRoot } from './cli/update.js';
+import { resolveGitExecutable } from './cli/git-executable.js';
 import { formatUptime } from './cli/status.js';
 import { createUpdateStatusHandler, updateStatusCache } from './runtime/update-status.js';
 import { Platform, TRANSCRIPT_WINDOW_DEFAULT } from './runtime/platform.js';
@@ -253,7 +254,7 @@ function resolveServerCommit(): string {
   const repoRoot = findRepoRoot();
   let commit = 'unknown';
   try {
-    const out = child_process.spawnSync('git', ['rev-parse', '--short', 'HEAD'], {
+    const out = child_process.spawnSync(resolveGitExecutable(), ['rev-parse', '--short', 'HEAD'], {
       cwd: repoRoot,
       encoding: 'utf8',
       timeout: 2000,

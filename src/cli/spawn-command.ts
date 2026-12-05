@@ -62,7 +62,7 @@ export function resolveSpawnCommand(
   // `node.exe`, `git.exe`, `C:\tools\thing.vbs`: an explicit extension means the caller already decided.
   if (explicitExtension !== '') return plain;
 
-  const found = findExecutable(command, env, exists);
+  const found = findExecutableOnPath(command, env, exists);
   if (!found) {
     // Not on PATH: let spawn() report the familiar `spawn npm ENOENT` instead of inventing a path.
     return plain;
@@ -71,7 +71,7 @@ export function resolveSpawnCommand(
   return { command: found.file, args: [...args], display: [found.file, ...args].join(' ') };
 }
 
-interface FoundExecutable {
+export interface FoundExecutable {
   file: string;
   extension: string;
 }
@@ -80,8 +80,11 @@ interface FoundExecutable {
  * The executable Windows' own loader would pick for `name`, resolved against `PATH` + `PATHEXT`.
  *
  * A name containing a separator is a path, not a search: only extensions are appended to it.
+ *
+ * Exported because the Windows git lookup (`cli/git-executable.ts`) needs the same rules before it
+ * falls back to the registry PATH; two implementations would drift.
  */
-function findExecutable(
+export function findExecutableOnPath(
   name: string,
   env: NodeJS.ProcessEnv,
   exists: (file: string) => boolean,
