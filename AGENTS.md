@@ -58,7 +58,7 @@
 ## 4. 常用命令
 
 ```bash
-npm run check                  # check:deploy-facts + typecheck + check:web + lint + test；单 PR 门禁，交付前必须绿
+npm run check                  # check:deploy-facts + check:rg + typecheck + check:web + lint + test；单 PR 门禁，交付前必须绿
 npm run check:deploy-facts     # 部署事实防泄漏扫描
 npm run check:web              # 前端 tsc + vite 到 /tmp；不要用 build:web 当检查（会清空 public/）
 npm run lint                   # oxlint 全仓扫描（约 0.2 秒）；warning 只报，error 才非零退出
@@ -67,15 +67,15 @@ npm run prompt:snapshot        # 改提示词/工具描述后用 `-- --update` �
 npm run prompt:eval -- --gate-only   # 真模型工具路径门禁（缺模型配置明确跳过，见 docs/ops/prompt-eval.md）
 ```
 
-**单 PR 门禁 = `check:deploy-facts` + `typecheck` + `check:web` + `lint` + `npm test`**（D224）。`npm run test:empty-home` 与 `npm run prompt:snapshot`（不带 `--update`）改成**合并到 `master` 前由 PM 跑一次**（并在合并后跑一轮 `test:empty-home` 当夜间门禁）。
+**单 PR 门禁 = `check:deploy-facts` + `check:rg` + `typecheck` + `check:web` + `lint` + `npm test`**（D224、D244）。`npm run test:empty-home` 与 `npm run prompt:snapshot`（不带 `--update`）改成**合并到 `master` 前由 PM 跑一次**（并在合并后跑一轮 `test:empty-home` 当夜间门禁）。
 
 一个任务一个 worktree、一个分支、一个 PR。不在 `master` 上改，不在共用工作区切分支或 `npm ci`。谁写谁不合并自己的 PR。生产升级只由运维者按 `AGENTS.local.md` 执行。撞 `turn_limit` 用 continue，不重派。步骤见 `docs/ops/dev-workflow.md`；颗粒度见 `docs/architecture/collab.md`。
 
-**提交门禁（`.githooks/pre-commit`）**：`core.hooksPath` 指向 `.githooks` 后，每次 `git commit` 自动跑 `typecheck` + `lint` + 全量 `npm test`（约 4.5 分钟）。
+**提交门禁（`.githooks/pre-commit`）**：`core.hooksPath` 指向 `.githooks` 后，每次 `git commit` 自动跑 `typecheck` + `lint` + **与改动相关的测试子集**（通常 10–40 秒）。纯文档改动只跑 `lint`；命中热点文件、或一条相关测试都没选出来时回退全量 `npm test`。选测规则见 `scripts/select-affected-tests.mjs`，全量门禁在合并 / 发版前跑（`npm run check`）。
 
-- 钩子跑过之后不要再手动重跑一遍全量。
+- 钩子跑过之后不要再手动重跑一遍；全量门禁（`npm run check`）只在合并 / 发版前跑。
 - review / 合并阶段不重复跑测试；合并不要求 rebase 到最新 `master`，只在 GitHub 报冲突时处理。
-- 发版就是一次 bump 提交，它会自动触发这次全量，所以不需要单独再跑；**发版时不要用 `--no-verify`**。
+- 发版就是一次 bump 提交（动的是 `package.json`，属热点文件，会自动回退全量），所以不需要单独再跑；**发版时不要用 `--no-verify`**。
 
 ## 5. 坑表（速查索引）
 
