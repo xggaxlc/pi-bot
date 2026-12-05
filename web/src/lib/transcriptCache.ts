@@ -5,6 +5,7 @@
  * 不落盘到 IndexedDB / localStorage，锁定工作区或退出登录时立即清空。
  */
 import type { ThreadEntry } from '../types';
+import { onAuthRequired } from './auth';
 
 export const TRANSCRIPT_CACHE_MEMORY_LIMIT = 8;
 export const TRANSCRIPT_CACHE_MEMORY_MAX_ENTRIES = 500;
@@ -82,6 +83,9 @@ export function putMemoryCachedTranscript(window: CachedTranscriptWindow): void 
 export function clearTranscriptMemoryCache(): void {
   memoryLru.clear();
 }
+
+// 锁屏 / 退出登录时清空（由本模块注册，`lib/auth` 不反向 import 这里 —— 依赖方向只留「缓存 → auth」）。
+onAuthRequired(clearTranscriptMemoryCache);
 
 export function evictCachedTranscript(conversationId: string | null | undefined): void {
   if (!conversationId) return;

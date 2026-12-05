@@ -8,6 +8,7 @@
  * 去重键是 **资源前缀 + `botId` + 规范化后的 query**，保证不同查询条件与翻页游标互不污染。
  */
 import { api } from './api';
+import { onAuthRequired } from './auth';
 import {
   appendCollaborationPage,
   appendSubagentPage,
@@ -77,6 +78,9 @@ export function clearSubagentInflightCache(): void {
   lockEpoch += 1;
   inflightByKey.clear();
 }
+
+// 锁屏 / 退出登录时清空在途池（由本模块注册，`lib/auth` 不反向 import 这里 —— 依赖方向只留「缓存 → auth」）。
+onAuthRequired(clearSubagentInflightCache);
 
 async function fetchDeduplicated<Payload>(params: {
   scope: string;

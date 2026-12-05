@@ -5,6 +5,7 @@
  * 只保留当前页面内存，不写入 `localStorage`（锁屏/登出时同步清空）；
  * 若缓存过期（如换库 / 线程被删归档），`loadTranscript` 会自动回退到 `listThreads -> ensureThread` 并刷新。
  */
+import { onAuthRequired } from './auth';
 
 const memoryCache = new Map<string, string>();
 
@@ -38,3 +39,6 @@ export function seedDmConversationIds(map: Record<string, string> | undefined | 
 export function clearDmConversationCache(): void {
   memoryCache.clear();
 }
+
+// 锁屏 / 退出登录时清空（由本模块注册，`lib/auth` 不反向 import 这里 —— 依赖方向只留「缓存 → auth」）。
+onAuthRequired(clearDmConversationCache);
