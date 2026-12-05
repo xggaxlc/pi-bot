@@ -15,7 +15,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { h, importWeb, renderUi } from './helpers/web.js';
+import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 import { findCalls, findAll, listWebSources, parseWebSource, textOf } from './helpers/web-ast.js';
 
 const { Sidebar, botStatusOf, BOT_STATUS_LABEL } = await importWeb<{
@@ -320,7 +320,7 @@ const FEATURE_TIMER_ALLOWLIST: Record<string, string> = {
   'features/desktop/useDesktopConnection.ts': '桌面连接状态轮询 + 带宽采样，随连接生命周期起停',
   'features/inspector/FollowUpsSection.tsx': '提醒面板倒计时：有提醒才排（秒级 / 15 秒档）',
   'features/inspector/ScheduledTasksSection.tsx': '定时任务面板每 30 秒刷新一次倒计时',
-  'features/settings/ExtensionsTab.tsx': '扩展运行日志面板：展开才轮询、收起/后台停（pollSchedule 的可见性契约）',
+  'features/settings/extensions/ExtensionCard.tsx': '扩展运行日志面板：展开才轮询、收起/后台停（pollSchedule 的可见性契约）',
 };
 
 /**
@@ -436,11 +436,14 @@ test('`web/src/app/` 里没有未读轮询了（定时器不许加回来），�
 // ------------------------------------------------------------------ 无数据不渲染空壳
 
 test('useAppEvents 监听 bot_status 与 connected.statuses 以实时同步其他 Bot 状态', () => {
-  const eventsProgram = parseWebSource('app/useAppEvents.ts');
+  const eventsProgram = parseWebSource('app/events/systemHandlers.ts');
   const botStatusCalls = findCalls(eventsProgram, 'patchBotStatus');
-  assert.equal(botStatusCalls.length, 1, 'useAppEvents 必须用 patchBotStatus 消费 SSE bot_status 事件');
+  assert.equal(botStatusCalls.length, 1, 'bot_status 处理必须用 patchBotStatus 消费 SSE 事件');
   const connectedCalls = findCalls(eventsProgram, 'setBotStatuses');
-  assert.equal(connectedCalls.length, 1, 'useAppEvents 的 connected 必须用 setBotStatuses 对齐切换/重连后的状态');
+  assert.equal(connectedCalls.length, 1, 'connected 处理必须用 setBotStatuses 对齐切换/重连后的状态');
+  const wiring = readWebSource('app/useAppEvents.ts');
+  assert.match(wiring, /es\.addEventListener\('bot_status'/);
+  assert.match(wiring, /es\.addEventListener\('connected'/);
 });
 
 test('无数据：没有 Bot 就没有徽标，没有未读就没有标题栏元素', async () => {

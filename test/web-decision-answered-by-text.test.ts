@@ -80,7 +80,7 @@ test('静态渲染：不画按钮、显示「已关闭 · 你已用文字回复�
 });
 
 test('接线：SSE 的 decision_resolved 覆盖「只有关闭原因、没有答案」这一种', () => {
-  const eventsSource = readWebSource('app/useAppEvents.ts');
+  const eventsSource = readWebSource('app/events/entryHandlers.ts') + '\n' + readWebSource('app/useAppEvents.ts');
   assert.match(eventsSource, /decision_resolved/, '仍然消费这个事件');
   assert.match(eventsSource, /closedReason\?: WorkDecisionClosedReason/, '关闭原因进类型');
   assert.match(eventsSource, /patch\.closedReason/, '关闭原因真的打到 entry 上');

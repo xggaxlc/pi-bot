@@ -332,13 +332,19 @@ test('applyMemoryEvent 连喂两次同一只 Bot：版本号累加（防抖合�
 
 test('useAppEvents 的 `memory` 监听接的就是 applyMemoryEvent（源码兜底，只证明「有监听」）', () => {
   const eventsSource = readWebSource('app/useAppEvents.ts');
+  const handlerSource = readWebSource('app/events/systemHandlers.ts');
   assert.match(
     eventsSource,
-    /es\.addEventListener\('memory',[\s\S]{0,240}?applyMemoryEvent\(e\.data\)/,
+    /es\.addEventListener\('memory', \(event: MessageEvent\) => \{\s*handleMemory\(event, ctx, scope\);\s*\}/,
+    'memory 监听必须把事件原样交给 handleMemory',
+  );
+  assert.match(
+    handlerSource,
+    /applyMemoryEvent\(e\.data\)/,
     '帧的 data 必须原样交给 applyMemoryEvent —— 换个 null 进去功能就没了（行为断言在上一组）',
   );
   assert.equal(
-    /noteMemoryWrite\(parseMemoryEventData\(/.test(eventsSource),
+    /noteMemoryWrite\(parseMemoryEventData\(/.test(eventsSource + handlerSource),
     false,
     '判断逻辑不该再埋在监听闭包里（那样只能靠 grep 测）',
   );

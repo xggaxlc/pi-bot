@@ -389,7 +389,7 @@ test('接线守卫：useAppEvents 与 ChatMessageList 已统一接入分页接�
   const eventsSrc = readWebSource('app/useAppEvents.ts');
   assert.match(eventsSrc, /fetchSubagentsPage\(/);
   assert.match(eventsSrc, /fetchCollaborationsPage\(/);
-  assert.match(eventsSrc, /upsertCollaborationTask\(next\)/);
+  assert.match(readWebSource('app/events/boardHandlers.ts'), /upsertCollaborationTask\(next\)/);
 
   const listSrc = readWebSource('features/chat/ChatMessageList.tsx');
   assert.match(listSrc, /fetchSubagentsPage\(/);
