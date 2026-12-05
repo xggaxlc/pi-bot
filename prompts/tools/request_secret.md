@@ -1,1 +1,1 @@
-弹凭据卡收密码或密钥，存隔离库并在本地 bash 注入 $<name>。原因填 reason，弹卡后即止；用 tool_search 查 list_secrets。
+弹凭据卡收密码或密钥，存隔离库并注入本对话 bash（本机或远程执行环境）。原因填 reason，弹卡后即止；查已有用 list_secrets。

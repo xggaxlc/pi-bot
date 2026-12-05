@@ -125,7 +125,7 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
       </div>
 
       <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-        仅在当前 Bot 的本地 bash 执行时注入环境变量，绝不写入数据库、对话上下文或日志；保存后无法再读取原文。
+        在当前 Bot 的 bash 执行时注入环境变量（本机或会话绑定的远程机器），绝不写入数据库、对话上下文或日志；保存后无法再读取原文。
       </p>
 
       {error ? (

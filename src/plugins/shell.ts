@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import { createBashTool } from '@earendil-works/pi-durable/tools';
+import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
+import { withAbortSignal, withoutAbortSignal, type Context } from '@earendil-works/chord/context';
 import { defineExtension } from '@earendil-works/pi-durable';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import {
@@ -28,6 +30,10 @@ import { renderPrompt } from '../prompts/render.js';
 const UPSTREAM_TIMEOUT = /timed out after [\d.]+ seconds?/i;
 const SPILL_CHUNK_BYTES = 256 * 1024;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+/** 远程 spill 文件在远端脱敏时的读回上限：超过就删文件并隐藏路径（fail closed，优先不泄漏）。 */
+const REMOTE_SPILL_MAX_BYTES = 8 * 1024 * 1024;
+/** 中止后清理远端 spill 的独立时限：工具 context 已失效，清理必须换一条命（但也不能无限等）。 */
+const REMOTE_SPILL_CLEANUP_TIMEOUT_MS = 10_000;
 
 export const BASH_OUTPUT_MAX_LINES = 400;
 export const BASH_OUTPUT_MAX_BYTES = 16 * 1024;
@@ -171,6 +177,84 @@ function redactSpillFiles(paths: ReadonlySet<string>, needles: readonly string[]
   return failed;
 }
 
+type RemoteSpillRedaction = {
+  /** 文件是否已按预期处理完（脱敏成功，或已删掉）。 */
+  ok: boolean;
+  /** 连 remove 都没成功：远端可能还留着明文文件，需要让运维看见（路径仍然隐藏）。 */
+  cleanupFailed: boolean;
+};
+
+/**
+ * 远端 spill 文件在**远端**脱敏，一次一个。
+ *
+ * 远端路径绝不交给本机 `fs`：`/tmp/...` 这种路径在本机可能恰好存在，本机读写只会是一个玩笑。
+ * 四步：`fileInfo`（必须是普通文件且 `<= 8 MiB`）→ `readTextFile` → `redactWithNeedles` → `writeFile`；
+ * 任何一步失败、超限或非普通文件 → `remove` 并报 `ok:false`，由 `stripFailedSpillPaths` 隐藏 `fullOutputPath`（优先不泄漏）。
+ *
+ * 清理必须能在工具被中止后继续跑：`context` 的 abortSignal 一旦触发，pi-env 的每个文件操作都会在动手前
+ * 直接返回 aborted（连 remove 都不做）。所以这里用 `withoutAbortSignal` 摘掉调用方取消，再套一个独立的
+ * 10 秒上限；如果进来时已经中止，只删不读（删比脱敏快，优先不泄漏）。
+ */
+async function redactRemoteSpillFile(
+  env: ExecutionEnv,
+  spillPath: string,
+  needles: readonly string[],
+  context: Context,
+): Promise<RemoteSpillRedaction> {
+  // 与本机同口径：没有待脱敏的值就不必碰文件，也不必因 8 MiB 上限去删别人的日志。
+  if (needles.length === 0) return { ok: true, cleanupFailed: false };
+  const cleanupControl = new AbortController();
+  const timer = setTimeout(() => cleanupControl.abort(), REMOTE_SPILL_CLEANUP_TIMEOUT_MS);
+  const cleanupContext = withAbortSignal(cleanupControl.signal, withoutAbortSignal(context));
+  const alreadyAborted = context.abortSignal?.aborted === true;
+  try {
+    if (!alreadyAborted) {
+      try {
+        const info = await env.fileInfo(spillPath, cleanupContext);
+        if (!info.ok) throw info.error;
+        if (info.value.kind !== 'file' || info.value.size > REMOTE_SPILL_MAX_BYTES) {
+          throw new Error('Refusing non-regular or oversized spill file');
+        }
+        const read = await env.readTextFile(spillPath, cleanupContext);
+        if (!read.ok) throw read.error;
+        const redacted = redactWithNeedles(read.value, needles);
+        if (redacted !== read.value) {
+          const written = await env.writeFile(spillPath, redacted, cleanupContext);
+          if (!written.ok) throw written.error;
+        }
+        return { ok: true, cleanupFailed: false };
+      } catch {
+        // 读取 / 写入失败：下面统一删除，路径由调用方隐藏。
+      }
+    }
+    try {
+      const removed = await env.remove(spillPath, { force: true }, cleanupContext);
+      return { ok: false, cleanupFailed: !removed.ok };
+    } catch {
+      return { ok: false, cleanupFailed: true };
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 跑在一台远程机器上的 spill 文件：全部在远端处理，走不通就删。 */
+async function redactRemoteSpillFiles(
+  env: ExecutionEnv,
+  paths: ReadonlySet<string>,
+  needles: readonly string[],
+  context: Context,
+): Promise<{ failed: Set<string>; cleanupFailed: boolean }> {
+  const failed = new Set<string>();
+  let cleanupFailed = false;
+  for (const spillPath of paths) {
+    const result = await redactRemoteSpillFile(env, spillPath, needles, context);
+    if (!result.ok) failed.add(spillPath);
+    cleanupFailed ||= result.cleanupFailed;
+  }
+  return { failed, cleanupFailed };
+}
+
 function stripFailedSpillPaths<T>(value: T, failedPaths: ReadonlySet<string>): T {
   if (failedPaths.size === 0) return value;
   if (typeof value === 'string') {
@@ -196,15 +280,24 @@ function stripFailedSpillPaths<T>(value: T, failedPaths: ReadonlySet<string>): T
   return value;
 }
 
+/**
+ * 一次调用跑在哪台机器上：会话绑定的执行环境（会话 `env` ?? Bot `defaultEnv` ?? `local`），
+ * 以及本次执行环境是否真的是它（`matchesRuntimeEnv`，不匹配就 fail closed，一份凭据也不注入）。
+ */
+type ExecutionScope = {
+  botId?: string;
+  /** local | 远程机器 id */
+  envId: string;
+  isLocal: boolean;
+  /** `api.env.id === (isLocal ? 'node:local' : 'pi-env:' + envId)` */
+  matchesRuntimeEnv: boolean;
+};
+
 async function resolveExecutionScope(
   services: (Pick<PluginServices, 'botIdOf'> & Partial<Pick<PluginServices, 'store'>>) | undefined,
   api: Parameters<ReturnType<typeof createBashTool>['execute']>[1],
   context: Parameters<ReturnType<typeof createBashTool>['execute']>[2],
-): Promise<{ botId?: string; isLocal: boolean }> {
-  // Never forward local secrets if the runtime execution env is not explicitly `node:local`.
-  if (api.env && api.env.id !== 'node:local') {
-    return { botId: undefined, isLocal: false };
-  }
+): Promise<ExecutionScope> {
   let threadEnv: string | undefined;
   let threadBotId: string | undefined;
   const maybeSnapshot = (api as { snapshot?: unknown }).snapshot;
@@ -215,21 +308,26 @@ async function resolveExecutionScope(
       threadBotId = thread?.botId;
     } catch {
       // Fail closed: if thread metadata cannot be read, do not guess whether env is local.
-      return { botId: undefined, isLocal: false };
+      return { botId: undefined, envId: '', isLocal: false, matchesRuntimeEnv: false };
     }
   }
   const botId = threadBotId || services?.botIdOf?.(conversationKey(api.conversationId));
   const botDefaultEnv = botId ? services?.store?.getBot(botId)?.defaultEnv : undefined;
   const envId = resolveConversationEnvId(threadEnv, botDefaultEnv);
-  return { botId, isLocal: isLocalEnvId(envId) };
+  const isLocal = isLocalEnvId(envId);
+  const expectedRuntimeId = isLocal ? 'node:local' : `pi-env:${envId}`;
+  return { botId, envId, isLocal, matchesRuntimeEnv: api.env?.id === expectedRuntimeId };
 }
 
 /**
  * `bash` runs in the conversation's working directory; dangerous commands are gated by `security`.
  *
- * Injects ONLY the active bot's secrets into `execution.env` for local execution (never across bots,
- * never onto remote SSH hosts), and redacts secret values (including multiline, base64, URL-encoded forms)
- * from streaming output, retained output, spill logs, diagnostics, and thrown errors.
+ * Injects the active bot's secrets into `execution.env` for the environment this conversation is bound to — the local
+ * machine, or the remote machine it selected (over the SSH connection, in the command's process environment). Never
+ * across bots, and never onto another host (`remote_bash` does not get them). Fails closed when the runtime environment
+ * is not the one the conversation chose. Redacts secret values (including multiline, base64, URL-encoded forms) from
+ * streaming output, retained output, spill logs, diagnostics, and thrown errors — remote spill files are redacted on
+ * the remote side, never through this server's file system.
  */
 export function createShellBashTool(
   services?: Pick<PluginServices, 'botIdOf'> & Partial<Pick<PluginServices, 'store'>>,
@@ -279,15 +377,24 @@ export function createShellBashTool(
         ? [...collectAllSecretValuesForRedaction(), adminPassword]
         : collectAllSecretValuesForRedaction();
       let needles = buildRedactionNeedles(allSecretValues);
+      // 本次调用真正跑在远程时的执行环境：spill 只能在那儿脱敏，不能过本机 fs。
+      // 在 execute 入口就先按 api.env 初始化，不把「prepare 一定先于 exec」当安全前提。
+      let remoteSpillEnv: ExecutionEnv | undefined =
+        api.env && api.env.id !== 'node:local' ? api.env : undefined;
 
       const base = createBashTool({
         prepare: async (execution, execApi, execContext) => {
           delete execution.env.PI_BOT_PASSWORD;
+          // 远程机器上 spill 也落在那边：记下真实执行环境，finalizeSpills 要用它做远端脱敏。
+          // 判据看 `api.env` 自己（`node:local` 以外都当远程），比「会话是远程」更严：
+          // 两者不一致时宁可把远程路径当远程处理，也绝不让它落到本机 fs 上。
+          if (execApi.env && execApi.env.id !== 'node:local') remoteSpillEnv = execApi.env;
           const scope = await resolveExecutionScope(services, execApi, execContext);
-          if (!scope.botId || !scope.isLocal) return;
-          // P6 (opt-in, `PI_BOT_SHELL_ISOLATION=1`): HOME is the conversation's workspace, not the host profile;
-          // with the switch off this is a no-op and HOME stays the real user profile. See `runtime/shell-isolation.ts`.
-          applyShellIsolation(execution.env, execution.cwd);
+          // 注入当前会话绑定的执行环境（本机或远程机器），不跨 Bot、不发给 `remote_bash` 的其它机器。
+          // `matchesRuntimeEnv` 是硬闸门：执行环境不是会话选的那台时一份凭据也不注入。
+          if (!scope.botId || !scope.matchesRuntimeEnv) return;
+          // 只有本机才碰 HOME；远程机器上的 HOME 归那台机器的用户配置，不替它做主。
+          if (scope.isLocal) applyShellIsolation(execution.env, execution.cwd);
           const { env, values } = resolveBotSecretsForExecution(scope.botId);
           Object.assign(execution.env, env);
           if (values.length > 0) {
@@ -345,9 +452,24 @@ export function createShellBashTool(
         },
       });
 
-      const finalizeSpills = () => {
+      const finalizeSpills = async (): Promise<Set<string>> => {
         getRedactor().flush();
-        const failedSpillPaths = redactSpillFiles(spillPaths, needles);
+        let failedSpillPaths: Set<string>;
+        let remoteCleanupFailed = false;
+        if (remoteSpillEnv) {
+          const outcome = await redactRemoteSpillFiles(remoteSpillEnv, spillPaths, needles, context);
+          failedSpillPaths = outcome.failed;
+          remoteCleanupFailed = outcome.cleanupFailed;
+        } else {
+          failedSpillPaths = redactSpillFiles(spillPaths, needles);
+        }
+        if (remoteCleanupFailed) {
+          api.diagnostic({
+            severity: 'warn',
+            code: 'remote_spill_cleanup_failed',
+            message: '[远端输出文件未能脱敏或删除（' + (remoteSpillEnv?.id ?? 'unknown') + '），路径已隐藏；请检查该远程机器的临时目录]',
+          });
+        }
         for (const item of deferredFullOutputDiags) {
           if (item.spillPath && failedSpillPaths.has(item.spillPath)) continue;
           api.diagnostic(redactValue(item.diag, needles));
@@ -358,14 +480,14 @@ export function createShellBashTool(
       try {
         const res = await base.execute({ ...args, timeout: seconds }, wrappedApi, context);
         if ('kind' in res) {
-          finalizeSpills();
+          await finalizeSpills();
           return res;
         }
         const structured = res.structuredOutput as { fullOutputPath?: unknown } | undefined;
         if (typeof structured?.fullOutputPath === 'string' && structured.fullOutputPath) {
           spillPaths.add(structured.fullOutputPath);
         }
-        const failedSpillPaths = finalizeSpills();
+        const failedSpillPaths = await finalizeSpills();
         const sanitized = stripFailedSpillPaths(res, failedSpillPaths);
         const redacted = redactValue(sanitized, needles);
         const finalStructured = redacted.structuredOutput as
@@ -379,20 +501,27 @@ export function createShellBashTool(
               {
                 severity: 'info' as const,
                 code: 'output_truncated',
-                message: '[输出已截断至最后 400 行 / 16KB；可用管道过滤或重定向到文件后用 read 查看]',
+                message:
+                  failedSpillPaths.size > 0
+                    ? '[输出已截断；完整输出文件未能安全保留（路径已隐藏），请用管道过滤或重定向到新文件后分段查看]'
+                    : '[输出已截断至最后 400 行 / 16KB；可用管道过滤或重定向到文件后用 read 查看]',
               },
             ],
           };
         }
         return redacted;
       } catch (error) {
-        finalizeSpills();
+        const failedSpillPaths = await finalizeSpills();
         if (error instanceof Error && UPSTREAM_TIMEOUT.test(error.message)) {
           throw new Error(timeoutText(seconds));
         }
         if (error instanceof Error) {
-          const redactedMsg = redactWithNeedles(error.message, needles);
-          if (redactedMsg !== error.message) {
+          let redactedMsg = redactWithNeedles(error.message, needles);
+          for (const spillPath of failedSpillPaths) {
+            redactedMsg = redactedMsg.split(spillPath).join(REDACTED_MARKER);
+          }
+          // 有 spill 失败时重建 Error：pi-env 的 aborted 错误带 spillPath 字段，只改 message 会把字段原样带走。
+          if (redactedMsg !== error.message || failedSpillPaths.size > 0) {
             const safeErr = new Error(redactedMsg);
             safeErr.name = error.name;
             if ('code' in error && typeof (error as { code?: unknown }).code === 'string') {

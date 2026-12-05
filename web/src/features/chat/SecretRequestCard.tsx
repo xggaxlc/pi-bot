@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Ban, Check, KeyRound, Lock } from 'lucide-react';
+import { Ban, Check, KeyRound, Laptop, Lock, Server } from 'lucide-react';
 import { SecretInput } from '../../components/SecretInput';
 import { Button } from '../../ui/Button';
 import { submitSecretRequest } from '../../lib/api';
@@ -9,6 +9,36 @@ export interface SecretRequestCardProps {
   request: SecretRequestView;
   showId?: boolean;
   onResolved?: (resolved: SecretRequestView) => void;
+}
+
+/** 卡片上「注入目标」那一段的展示数据。 */
+export interface SecretInjectionTarget {
+  /** `data-secret-request-target` 的值：本机是 `local`，远程是执行环境 id。 */
+  key: string;
+  /** 一整句目标（如「本机 bash」「远程机器 Dev VPS」），卡片直接接在「注入目标：」后面。 */
+  label: string;
+}
+
+/**
+ * 凭据会被注入到哪个执行环境：会话绑定了远程机器就是那台机器（只注入会话绑定的那台，不注入别处），否则本机 bash。
+ *
+ * - `envId` 缺省 / 空串 / `local` 都算本机（与后端 `isLocalEnvId` 同一口径）；
+ * - 远程没拿到显示名时退回 id，卡片上不出现空白目标。
+ */
+export function secretInjectionTarget(request: SecretRequestView): SecretInjectionTarget {
+  const envId = (request.envId ?? '').trim();
+  const envName = (request.envName ?? '').trim();
+  if (!envId || envId === 'local') return { key: 'local', label: '本机 bash' };
+  return { key: envId, label: `远程机器 ${envName || envId}` };
+}
+
+/**
+ * 提交回执是 DB 投影，不带 `envId` / `envName`（库里只存请求元数据）；把这张卡创建时的目标补回去，
+ * 否则远程卡提交成功后会显示成「本机 bash」。SSE 的 `secret_request_resolved` 补丁会保留原字段，不用处理。
+ */
+export function keepInjectionTarget(resolved: SecretRequestView, card: SecretRequestView): SecretRequestView {
+  if (card.envId === undefined && card.envName === undefined) return resolved;
+  return { ...resolved, envId: card.envId, envName: card.envName };
 }
 
 function formatClock(at?: number): string {
@@ -29,6 +59,8 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
   const [localResolved, setLocalResolved] = useState<SecretRequestView | null>(null);
 
   const effective = request.status !== 'pending' ? request : localResolved ?? request;
+  // 目标以这张卡创建时的目标为准（见 keepInjectionTarget），卡片不会在提交后从远程跳回「本机 bash」。
+  const target = secretInjectionTarget(effective);
 
   if (effective.status === 'provided') {
     const time = formatClock(effective.resolvedAt);
@@ -48,6 +80,9 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
               </code>
               {effective.label ? `（${effective.label}）` : ''}
               {time ? <span className="text-[var(--text-muted)]">{` · ${time}`}</span> : null}
+              <span className="text-[var(--text-muted)]" data-secret-request-target={target.key}>
+                {` · 注入目标：${target.label}`}
+              </span>
               {showId ? <span className="ml-1.5 text-[var(--text-muted)] font-mono text-[11px]">#{effective.id}</span> : null}
             </span>
           </p>
@@ -73,6 +108,9 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
                 {effective.keyName}
               </code>
               {time ? <span className="text-[var(--text-muted)]">{` · ${time}`}</span> : null}
+              <span className="text-[var(--text-muted)]" data-secret-request-target={target.key}>
+                {` · 注入目标：${target.label}`}
+              </span>
               {showId ? <span className="ml-1.5 text-[var(--text-muted)] font-mono text-[11px]">#{effective.id}</span> : null}
             </span>
           </p>
@@ -91,15 +129,17 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
       const res = await submitSecretRequest(effective.id, { value: secretPayload });
       setValue('');
       setVisible(false);
-      setLocalResolved(res.request);
-      onResolved?.(res.request);
+      const resolved = keepInjectionTarget(res.request, effective);
+      setLocalResolved(resolved);
+      onResolved?.(resolved);
     } catch (err) {
       setValue('');
       setVisible(false);
       const conflictReq = (err as { request?: SecretRequestView } | null)?.request;
       if (conflictReq && (conflictReq.status === 'provided' || conflictReq.status === 'declined')) {
-        setLocalResolved(conflictReq);
-        onResolved?.(conflictReq);
+        const resolved = keepInjectionTarget(conflictReq, effective);
+        setLocalResolved(resolved);
+        onResolved?.(resolved);
         return;
       }
       setError(err instanceof Error ? err.message : '提交失败，请重试');
@@ -116,15 +156,17 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
       const res = await submitSecretRequest(effective.id, { decline: true });
       setValue('');
       setVisible(false);
-      setLocalResolved(res.request);
-      onResolved?.(res.request);
+      const resolved = keepInjectionTarget(res.request, effective);
+      setLocalResolved(resolved);
+      onResolved?.(resolved);
     } catch (err) {
       setValue('');
       setVisible(false);
       const conflictReq = (err as { request?: SecretRequestView } | null)?.request;
       if (conflictReq && (conflictReq.status === 'provided' || conflictReq.status === 'declined')) {
-        setLocalResolved(conflictReq);
-        onResolved?.(conflictReq);
+        const resolved = keepInjectionTarget(conflictReq, effective);
+        setLocalResolved(resolved);
+        onResolved?.(resolved);
         return;
       }
       setError(err instanceof Error ? err.message : '操作失败，请重试');
@@ -183,6 +225,17 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
                 {effective.reason}
               </p>
             ) : null}
+            <p
+              className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] leading-relaxed text-[var(--text-secondary)] min-w-0"
+              data-secret-request-target={target.key}
+            >
+              {target.key === 'local' ? (
+                <Laptop className="w-3 h-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+              ) : (
+                <Server className="w-3 h-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+              )}
+              <span className="min-w-0 [overflow-wrap:anywhere]">{`注入目标：${target.label}`}</span>
+            </p>
           </div>
 
           <div className="space-y-2">
@@ -200,7 +253,7 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
             />
             <p className="flex items-start gap-1.5 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
               <Lock className="w-3 h-3 mt-0.5 text-[var(--accent-brand)] shrink-0" />
-              <span>提交后仅存于本机隔离凭据库，模型不可见原文，仅用于本地 bash 执行并自动清空输入</span>
+              <span>提交后存于 Bot 隔离凭据库，模型不可见原文；会在该对话的 bash（本机或远程机器）中注入，并自动清空输入</span>
             </p>
           </div>
 

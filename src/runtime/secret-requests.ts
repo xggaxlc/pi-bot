@@ -12,6 +12,7 @@ import {
   validateSecretValue,
 } from '../domain/secrets.js';
 import type { DomainStore } from '../domain/store.js';
+import { getEnvironment } from '../domain/environments.js';
 import type { ThreadKind } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { isLocalEnvId } from './conversation-env.js';
@@ -64,6 +65,8 @@ export class SecretRequests {
     now?: number;
   }): Promise<{ ok: true; id: string; message: string } | { ok: false; error: string }> {
     const now = input.now ?? Date.now();
+    // 远程机器上的目标（本机时为空）：只进卡片 data，不落 DB 列。
+    let target: { envId?: string; envName?: string } = {};
     try {
       assertSafeBotId(input.botId);
     } catch (error) {
@@ -85,10 +88,16 @@ export class SecretRequests {
       };
     }
     if (!isLocalEnvId(input.envId)) {
-      return {
-        ok: false,
-        error: `当前对话绑定了远程执行环境「${input.envId}」：隔离凭据仅用于本机 bash，不会自动发送到远程主机。`,
-      };
+      // 已配置且启用的远程机器也可以弹卡：凭据经 SSH 进到那台机器上 `bash` 的进程环境（D278）。
+      // 未知 / 停用的机器在弹卡前就拒掉，别让用户提交了才发现在没有目标。
+      const cfg = getEnvironment(input.envId);
+      if (!cfg) {
+        return { ok: false, error: `未找到远程机器环境「${input.envId}」，请先在设置里添加或启用该机器。` };
+      }
+      if (cfg.enabled === false) {
+        return { ok: false, error: `远程机器环境「${cfg.name || cfg.id}」已停用，无法接收凭据。` };
+      }
+      target = { envId: cfg.id, envName: cfg.name || cfg.id };
     }
     const keyCheck = validateSecretName(input.name);
     if (!keyCheck.ok) {
@@ -113,6 +122,7 @@ export class SecretRequests {
       label,
       reason,
       at: now,
+      ...target,
     };
     const submission = await conversation.submit(
       { type: 'write', entry: { kind: 'app.secret-request', data } },
@@ -134,10 +144,11 @@ export class SecretRequests {
     });
 
     log.info(`secret request created bot=${input.botId} conversation=${cidKey} id=${requestId} key=${keyCheck.name}`);
+    const targetText = target.envName ? `该对话的 bash（远程机器 ${target.envName}）` : '该对话的 bash（本机）';
     return {
       ok: true,
       id: requestId,
-      message: `已向用户展示凭据输入卡片（变量名：${keyCheck.name}，请求编号：${requestId}）。卡片已直接向用户展示，不要再复述卡片内容或补充「已弹出卡片」之类的说明，请直接结束本轮等待用户通过卡片提交或拒绝；不要要求用户在聊天消息中发送明文密码或密钥。`,
+      message: `已向用户展示凭据输入卡片（变量名：${keyCheck.name}，请求编号：${requestId}）。用户提交后凭据会注入${targetText}，原文不可查看。卡片已直接向用户展示，不要再复述卡片内容或补充「已弹出卡片」之类的说明，请直接结束本轮等待用户通过卡片提交或拒绝；不要要求用户在聊天消息中发送明文密码或密钥。`,
     };
   }
 
@@ -218,7 +229,7 @@ export class SecretRequests {
 
     const noticeText = decline
       ? `用户已拒绝提供凭据 ${keyCheck.name}。请尊重用户决定，不要继续向用户索取该凭据。`
-      : `用户已安全提供凭据 ${keyCheck.name}（已保存至隔离凭据库，可在本地 bash 中直接通过 $${keyCheck.name} 引用，原文不可查看）。`;
+      : `用户已安全提供凭据 ${keyCheck.name}（已保存至隔离凭据库，可在该对话的 bash 中直接通过 $${keyCheck.name} 引用（跟随会话执行环境），原文不可查看）。`;
 
     const draft = {
       type: 'input' as const,

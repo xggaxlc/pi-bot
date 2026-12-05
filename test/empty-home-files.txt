@@ -137,6 +137,7 @@ test/receipt-orphan.test.ts
 test/receipt-outbox-boot-resilience.test.ts
 test/receipt-queue-real-path.test.ts
 test/receipt-state-machine.test.ts
+test/remote-secret-injection.test.ts
 test/remote-tools.test.ts
 test/report-entry.test.ts
 test/resolve-cwd.test.ts
