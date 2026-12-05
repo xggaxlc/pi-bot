@@ -659,7 +659,8 @@ test('流式文案统一为「处理中」，不再使用「输出中」/「正�
 
   for (const rel of [
     'features/chat/LiveBubble.tsx',
-    'features/chat/ProcessStepGroup.tsx',
+    'features/chat/process-step-group/details.tsx',
+    'features/chat/process-step-group/group.tsx',
     'features/chat/MessageRenderer.tsx',
   ]) {
     const src = readWebSource(rel);

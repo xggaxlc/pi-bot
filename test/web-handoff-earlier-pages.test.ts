@@ -210,7 +210,7 @@ test('an empty first screen with a server cursor can still load earlier visible 
 test('the poll path clears the Spec card when the server has no instruction', () => {
   // 首屏写 `res?.specEntry ?? null`，轮询那条读口原先只在有值时才写：服务端说「没有」（会话重置、切 target 之后）
   // 时旧任务的指令会留在卡上。两条读口必须同口径。
-  const source = readFileSync(new URL('../web/src/features/chat/handoff/useBotHandoff.ts', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../web/src/features/chat/handoff/use-bot-handoff/hook.ts', import.meta.url), 'utf8');
   const writes = [...source.matchAll(/setSpecEntry\(([^;]*?)\);/g)].map((match) => match[1]);
   assert.ok(writes.length >= 3, `写 Spec 的地方应当有三处以上，实际 ${writes.length} 处`);
   const fromServer = writes.filter((text) => text.includes('specEntry'));

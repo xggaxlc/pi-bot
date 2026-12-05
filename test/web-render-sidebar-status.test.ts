@@ -316,7 +316,7 @@ const { computeRunningBotIds } = await importWeb<{
  */
 const FEATURE_TIMER_ALLOWLIST: Record<string, string> = {
   'features/chat/area/FollowUpPanel.tsx': '追问面板倒计时：有提醒才排、收起即停，跟的是面板可见性',
-  'features/chat/handoff/useBotHandoff.ts': '交接单未到终态时轮询任务详情（POLL_INTERVAL_MS）：拉数据，不是时间刷新',
+  'features/chat/handoff/use-bot-handoff/hook.ts': '交接单未到终态时轮询任务详情（POLL_INTERVAL_MS）：拉数据，不是时间刷新',
   'features/desktop/useDesktopConnection.ts': '桌面连接状态轮询 + 带宽采样，随连接生命周期起停',
   'features/inspector/FollowUpsSection.tsx': '提醒面板倒计时：有提醒才排（秒级 / 15 秒档）',
   'features/inspector/ScheduledTasksSection.tsx': '定时任务面板每 30 秒刷新一次倒计时',

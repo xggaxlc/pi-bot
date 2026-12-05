@@ -106,7 +106,7 @@ test('终态卡没有快照时，窗口按自己的模型目录算，不从会�
 });
 
 test('口径只有一处：控制台不再自己拼「终态回退到会话当前值」的兜底', () => {
-  const source = readWebSource('features/chat/handoff/useBotHandoff.ts');
+  const source = readWebSource('features/chat/handoff/use-bot-handoff/hook.ts');
   // 兜底一旦被拼回 `work*` 里（`sessionRuntime?.contextTokens ?? current?.contextTokens` 这种），#501 就复发了。
   const inlineFallback = /sessionRuntime\?\.(model|thinkingLevel|contextTokens|contextWindow)\s*\?\?/;
   assert.equal(inlineFallback.test(source), false, 'useBotHandoff 里不应再有逐字段的会话兜底表达式');
