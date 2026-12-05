@@ -1,0 +1,306 @@
+import crypto from 'node:crypto';
+import path from 'node:path';
+import type { JsonValue } from '@earendil-works/chord/json';
+import type { Conversation } from '@earendil-works/pi-durable';
+import type {
+  BeginEditQueueItemResult,
+  LiveStateView,
+  QueuedEditAnchor,
+  ReinsertQueueItemResult,
+  ThreadAttachment,
+} from '../../../contracts/thread.js';
+import { visibleAttachments } from '../../../media/uploads-gc.js';
+import { cleanUserMessageText } from '../../live-view-text.js';
+import { displayMessage } from '../../../media/inbound-attachments.js';
+import type { BotConfig } from '../../../domain/types.js';
+import type { AcpBridgeSessionKind } from '../../acp-platform-bridge.js';
+import {
+  shouldKeepQueuedImage,
+  type QueueImageFilterOptions,
+} from '../../conversation-queue.js';
+import { writeQueueEditDraft } from '../../queue-edit-draft.js';
+import { replyContext } from '../../message-reply.js';
+import {
+  log,
+  sessionKindOfThread,
+} from './shared.js';
+import type {
+  PendingDirectMessage,
+  ActiveDirectConversation,
+  AcpDirectSendInput,
+} from './types.js';
+import type { AcpDirectChatRunnerInternal } from './internal.js';
+
+export function getLiveState(this: AcpDirectChatRunnerInternal, conversationId: string): LiveStateView | undefined {
+    const run = this.runs.get(conversationId);
+    if (!run) return undefined;
+    return this.projector.buildLiveView(conversationId, run);
+  }
+
+export function hasActiveRun(this: AcpDirectChatRunnerInternal, conversationId: string): boolean {
+    return this.runs.has(conversationId);
+  }
+
+export function hasQueueItem(this: AcpDirectChatRunnerInternal, conversationId: string, submissionId: string): boolean {
+    return Boolean(this.runs.get(conversationId)?.queue.some((item) => item.id === submissionId));
+  }
+
+export function queuedUserMessageCount(this: AcpDirectChatRunnerInternal, conversationId: string): number {
+    return (
+      this.runs.get(conversationId)?.queue.filter((item) => item.origin === 'user').length ?? 0
+    );
+  }
+
+export function steerQueueItem(this: AcpDirectChatRunnerInternal, _conversationId: string, _submissionId: string): boolean {
+    return false;
+  }
+
+export async function beginEditQueueItem(this: AcpDirectChatRunnerInternal, conversationId: string, submissionId: string): Promise<BeginEditQueueItemResult> {
+    const run = this.runs.get(conversationId);
+    if (!run) return { ok: false, reason: 'already_placed' };
+    const idx = run.queue.findIndex((item) => item.id === submissionId);
+    if (idx < 0) return { ok: false, reason: 'already_placed' };
+    const target = run.queue[idx]!;
+    if (target.origin !== 'user') return { ok: false, reason: 'not_editable' };
+
+    const leadingIds = run.queue.slice(0, idx).map((item) => item.id);
+    const trailingIds = run.queue.slice(idx + 1).map((item) => item.id);
+    const attachments = visibleAttachments(target.attachments);
+    const text = cleanUserMessageText(target.displayText);
+    // ACP 的排队项只活在内存里，撤出后在页面上同样只靠输入框撑着：先落服务端留底再 splice，
+    // 关页面 / 响应丢失之后还能从 `live.pendingQueueEdit` 恢复（N1）。
+    await writeQueueEditDraft(this.deps.harness, conversationId, {
+      submissionId: target.id,
+      text,
+      mode: 'followUp',
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      ...(target.reply ? { reply: target.reply } : {}),
+      anchor: { leadingIds, trailingIds },
+    });
+    run.queue.splice(idx, 1);
+    this.projector.emitNow(conversationId, run);
+
+    return {
+      ok: true,
+      item: {
+        submissionId: target.id,
+        conversationId,
+        text,
+        mode: 'followUp',
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
+        ...(target.reply ? { reply: target.reply } : {}),
+        anchor: { leadingIds, trailingIds },
+      },
+    };
+  }
+
+export async function reinsertEditedMessage(
+    this: AcpDirectChatRunnerInternal,
+    input: AcpDirectSendInput & { anchor?: QueuedEditAnchor; onlyIfBusy?: boolean },
+  ): Promise<ReinsertQueueItemResult> {
+    const { conversation, conversationId, bot } = input;
+    const existing = this.runs.get(conversationId);
+    if (!existing && input.onlyIfBusy) {
+      return { ok: true, state: 'idle_rejected', conversationId };
+    }
+
+    const submissionId = `acp-${crypto.randomUUID()}`;
+    const item: PendingDirectMessage = {
+      id: submissionId,
+      modelPrompt: input.modelPrompt,
+      mode: 'followUp',
+      displayText: input.displayText,
+      origin: 'user',
+      deferredEntry: { kind: 'app.chat', data: input.displayEntry },
+      ...(input.reply ? { reply: input.reply } : {}),
+      ...(input.savedAttachments ? { savedAttachments: input.savedAttachments } : {}),
+      attachments: input.attachments,
+      images: input.images,
+    };
+
+    if (existing) {
+      let insertAt = existing.queue.length;
+      const anchor = input.anchor;
+      if (anchor) {
+        // 降级顺序与 Pi 队列一致（N3）：原后继之前 → 原前驱之后 → 队尾。
+        if (anchor.trailingIds.length > 0) {
+          const trailingSet = new Set(anchor.trailingIds);
+          const tIdx = existing.queue.findIndex((entry) => trailingSet.has(entry.id));
+          if (tIdx >= 0) insertAt = tIdx;
+        }
+        if (insertAt === existing.queue.length && anchor.leadingIds.length > 0) {
+          const leadingSet = new Set(anchor.leadingIds);
+          for (let i = existing.queue.length - 1; i >= 0; i -= 1) {
+            if (leadingSet.has(existing.queue[i]!.id)) {
+              insertAt = i + 1;
+              break;
+            }
+          }
+        }
+      }
+      existing.queue.splice(insertAt, 0, item);
+      this.projector.emitNow(conversationId, existing);
+      return {
+        ok: true,
+        state: 'queued',
+        conversationId,
+        submissionId,
+        mode: 'followUp',
+      };
+    }
+
+    let sessionKind: AcpBridgeSessionKind = 'dm';
+    let taskId: string | undefined;
+    try {
+      const resolved = await sessionKindOfThread(this.deps.harness, conversationId);
+      sessionKind = resolved.sessionKind;
+      taskId = resolved.taskId;
+    } catch (error) {
+      log.warn(`reading session kind of ${conversationId} failed; falling back to dm:`, error);
+    }
+
+    this.enqueueTurn(conversation, conversationId, bot, item, 'followUp', sessionKind, taskId);
+    return {
+      ok: true,
+      state: 'started',
+      conversationId,
+      submissionId,
+      mode: 'followUp',
+    };
+  }
+
+export function cancelQueueItem(this: AcpDirectChatRunnerInternal, conversationId: string, submissionId: string): boolean {
+    const run = this.runs.get(conversationId);
+    if (!run) return false;
+    const idx = run.queue.findIndex((item) => item.id === submissionId);
+    if (idx < 0) return false;
+    run.queue.splice(idx, 1);
+    this.projector.emitNow(conversationId, run);
+    return true;
+  }
+
+export function editQueueItem(
+    this: AcpDirectChatRunnerInternal,
+    conversationId: string,
+    submissionId: string,
+    text: string,
+    options?: QueueImageFilterOptions,
+  ): boolean {
+    const next = text.trim();
+    if (!next) return false;
+    const run = this.runs.get(conversationId);
+    if (!run) return false;
+    const item = run.queue.find((entry) => entry.id === submissionId);
+    if (!item) return false;
+
+    if (item.savedAttachments) {
+      const kept = item.savedAttachments.filter(
+        (att) => att.kind !== 'image' || shouldKeepQueuedImage(att.name, att.storedName, att.url, options),
+      );
+      item.savedAttachments = kept;
+      const nextAttachments = kept.map(({ name, kind, url }) => ({ name, kind, url }));
+      item.attachments = nextAttachments.length > 0 ? nextAttachments : undefined;
+      const keptImages = kept.flatMap((att) => (att.inlineImage ? [att.inlineImage] : []));
+      item.images = keptImages.length > 0 ? keptImages : undefined;
+      const display = displayMessage(
+        next,
+        kept.map(({ name, kind }) => ({ name, kind })),
+      );
+      const attachmentsNote =
+        kept.length > 0 ? `\n\n附件本地路径：\n${kept.map((att) => `- ${att.path}`).join('\n')}` : '';
+      item.displayText = display;
+      item.modelPrompt = `${item.reply ? replyContext(item.reply) : ''}${next}${attachmentsNote}`;
+      this.syncDeferredEntry(item, display, item.attachments);
+    } else {
+      const keptAttachments = (item.attachments ?? []).filter(
+        (att) => att.kind !== 'image' || shouldKeepQueuedImage(att.name, path.basename(att.url), att.url, options),
+      );
+      item.attachments = keptAttachments.length > 0 ? keptAttachments : undefined;
+      const display = displayMessage(
+        next,
+        keptAttachments.map(({ name, kind }) => ({ name, kind: kind === 'image' ? ('image' as const) : ('file' as const) })),
+      );
+      item.displayText = display;
+      item.modelPrompt = `${item.reply ? replyContext(item.reply) : ''}${next}`;
+      this.syncDeferredEntry(item, display, item.attachments);
+    }
+
+    this.projector.emitNow(conversationId, run);
+    return true;
+  }
+
+export function syncDeferredEntry(
+    this: AcpDirectChatRunnerInternal,
+    item: PendingDirectMessage,
+    text: string,
+    attachments?: ThreadAttachment[],
+  ): void {
+    const raw = item.deferredEntry?.data;
+    if (!item.deferredEntry || !raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const nextData: Record<string, JsonValue> = { ...(raw as Record<string, JsonValue>), text };
+    if (attachments && attachments.length > 0) {
+      nextData.attachments = attachments.map((att) => ({
+        name: att.name,
+        kind: att.kind,
+        url: att.url,
+      })) as unknown as JsonValue;
+    } else {
+      delete nextData.attachments;
+    }
+    item.deferredEntry = { ...item.deferredEntry, data: nextData };
+  }
+
+export async function interruptQueueItem(this: AcpDirectChatRunnerInternal, conversationId: string, submissionId: string): Promise<boolean> {
+    const run = this.runs.get(conversationId);
+    if (!run) return false;
+    const idx = run.queue.findIndex((item) => item.id === submissionId);
+    if (idx < 0) return false;
+    const [target] = run.queue.splice(idx, 1);
+    run.queue.unshift(target!);
+    this.projector.emitNow(conversationId, run);
+    await this.abort(conversationId);
+    return true;
+  }
+
+export function enqueueTurn(
+    this: AcpDirectChatRunnerInternal,
+    conversation: Conversation,
+    conversationId: string,
+    bot: BotConfig,
+    item: PendingDirectMessage,
+    mode: 'steer' | 'followUp' | 'interrupt' | undefined,
+    sessionKind: AcpBridgeSessionKind,
+    taskId?: string,
+  ): ActiveDirectConversation {
+    const existing = this.runs.get(conversationId);
+    if (existing) {
+      if (mode === 'interrupt') {
+        existing.cancelRequested = true;
+        existing.currentAbort?.abort();
+        existing.queue.unshift(item);
+      } else {
+        existing.queue.push(item);
+      }
+      this.projector.emitNow(conversationId, existing);
+      return existing;
+    }
+
+    const active: ActiveDirectConversation = {
+      botId: bot.id,
+      conversation,
+      sessionKind,
+      ...(taskId ? { taskId } : {}),
+      queue: [item],
+      cancelRequested: false,
+      partial: '',
+      partialThinking: '',
+      toolOrder: [],
+      toolsById: new Map(),
+      turnSettledResolvers: [],
+    };
+    this.runs.set(conversationId, active);
+    // Let drainLoop shift the first item and emit live state synchronously before any await,
+    // avoiding a momentary phantom queued badge when the conversation was idle.
+    active.loopPromise = this.drainLoop(conversationId, active);
+    return active;
+  }

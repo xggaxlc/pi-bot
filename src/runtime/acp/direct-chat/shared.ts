@@ -1,0 +1,79 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { Harness } from '@earendil-works/pi-durable';
+import { PATHS } from '../../../config.js';
+import { createLogger } from '../../../log.js';
+import type { AcpBridgeSessionKind } from '../../acp-platform-bridge.js';
+import { AppThread } from '../../../domain/docs.js';
+import { conversationIdOf } from '../../../domain/conversation-id.js';
+import {
+  isAssignmentSession,
+  isRoutineWorkerSession,
+  isSubagentSession,
+  sessionTaskId,
+} from '../../session-kind.js';
+
+export const log = createLogger('acp-direct');
+export const ctx = BACKGROUND_CONTEXT;
+export const ABORT_WAIT_TIMEOUT_MS = 5000;
+
+/**
+ * 会话种类以**会话文档**为准（D230 / D231 / D260）：`thread.taskId` 是 `sched:` → 定时执行会话，`sa` → 分身，
+ * 其他非空 → 工单会话，空 → 主对话。入队时记下的那个只是缓存，每轮开跑前重新看一次——重启后残留的
+ * `running` 行、或者从别的入口（系统投递）塞进来的消息，都不会把工单 / 分身会话提权成主对话。
+ */
+export function sessionKindOfTaskId(taskId: string): AcpBridgeSessionKind {
+  const probe = { taskId };
+  if (isRoutineWorkerSession(probe)) return 'routine';
+  if (isSubagentSession(probe)) return 'subagent';
+  if (isAssignmentSession(probe)) return 'assignment';
+  return 'dm';
+}
+
+/** 会话里新消息该用哪种身份跑：读 `app.thread` 的 `taskId`。 */
+export async function sessionKindOfThread(
+  harness: () => Harness,
+  conversationId: string,
+): Promise<{ sessionKind: AcpBridgeSessionKind; taskId?: string }> {
+  const thread = await harness().snapshot(AppThread, conversationIdOf(conversationId), ctx);
+  const taskId = sessionTaskId(thread).trim();
+  return { sessionKind: sessionKindOfTaskId(taskId), ...(taskId ? { taskId } : {}) };
+}
+
+export function realpathOrResolved(target: string): string {
+  const resolved = path.resolve(target);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+export function isEqualOrChild(candidate: string, root: string): boolean {
+  const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
+  const a = caseInsensitive ? candidate.toLowerCase() : candidate;
+  const b = caseInsensitive ? root.toLowerCase() : root;
+  const withSep = b.endsWith(path.sep) ? b : `${b}${path.sep}`;
+  return a === b || a.startsWith(withSep);
+}
+
+export function isProtectedSecretsCwd(targetCwd: string): boolean {
+  const secretsRoot = realpathOrResolved(PATHS.secrets);
+  const authPassword = realpathOrResolved(path.join(PATHS.data, 'auth.password'));
+  const resolved = realpathOrResolved(targetCwd);
+  return isEqualOrChild(resolved, secretsRoot) || isEqualOrChild(resolved, authPassword);
+}
+
+export function isDirectory(target: string): boolean {
+  try {
+    return fs.statSync(target).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** 平台数据目录（`~/.pi-bot`）：Bot 配置、会话/任务库、凭据都在里面，外部智能体一律不许进。 */
+export function dataRoot(): string {
+  return realpathOrResolved(PATHS.data);
+}

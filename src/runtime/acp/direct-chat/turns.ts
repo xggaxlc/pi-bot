@@ -1,0 +1,485 @@
+import crypto from 'node:crypto';
+import type { JsonValue } from '@earendil-works/chord/json';
+import type { McpServer } from '@agentclientprotocol/sdk';
+import type { AcpBridgeSessionKind } from '../../acp-platform-bridge.js';
+import { buildAcpPlatformSystemPrompt } from '../../acp-platform-prompt.js';
+import { AcpClientError } from '../../acp-manager.js';
+import {
+  log,
+  ctx,
+  sessionKindOfThread,
+} from './shared.js';
+import type {
+  PendingDirectMessage,
+  ActiveDirectConversation,
+  AcpDirectSendInput,
+  AcpSystemInput,
+  AcpWorkerTurnInput,
+  AcpWorkerTurnOutcome,
+} from './types.js';
+import type { AcpDirectChatRunnerInternal } from './internal.js';
+
+export async function sendMessage(
+    this: AcpDirectChatRunnerInternal,
+    input: AcpDirectSendInput,
+  ): Promise<{ conversationId: string; submissionId: string; interruptedTasks: number }> {
+    const { conversation, conversationId, bot } = input;
+    const submissionId = `acp-${crypto.randomUUID()}`;
+
+    const item: PendingDirectMessage = {
+      id: submissionId,
+      modelPrompt: input.modelPrompt,
+      mode: 'followUp',
+      displayText: input.displayText,
+      origin: 'user',
+      deferredEntry: { kind: 'app.chat', data: input.displayEntry },
+      ...(input.reply ? { reply: input.reply } : {}),
+      ...(input.savedAttachments ? { savedAttachments: input.savedAttachments } : {}),
+      attachments: input.attachments,
+      images: input.images,
+    };
+
+    // P0：会话种类不能写死 `dm`——用户在工单 / 分身 / 定时执行会话里插一句话，那条路径以前会把 ACP 工具的
+    // DM 全集（派单、开分身、改定时任务）重新发给模型。按会话文档反查，读不到才退回 `dm`。
+    let sessionKind: AcpBridgeSessionKind = 'dm';
+    let taskId: string | undefined;
+    try {
+      const resolved = await sessionKindOfThread(this.deps.harness, conversationId);
+      sessionKind = resolved.sessionKind;
+      taskId = resolved.taskId;
+    } catch (error) {
+      log.warn(`reading session kind of ${conversationId} failed; falling back to dm:`, error);
+    }
+
+    this.enqueueTurn(conversation, conversationId, bot, item, input.mode, sessionKind, taskId);
+    return { conversationId, submissionId, interruptedTasks: 0 };
+  }
+
+export function enqueueSystemInput(this: AcpDirectChatRunnerInternal, input: AcpSystemInput): { conversationId: string; submissionId: string } {
+    const submissionId = `acp-${crypto.randomUUID()}`;
+    const item: PendingDirectMessage = {
+      id: submissionId,
+      modelPrompt: input.modelPrompt,
+      mode: 'followUp',
+      displayText: input.displayText,
+      origin: input.origin,
+      fromBotId: input.fromBotId,
+      ...(input.deferredEntry ? { deferredEntry: input.deferredEntry } : {}),
+    };
+    this.enqueueTurn(
+      input.conversation,
+      input.conversationId,
+      input.bot,
+      item,
+      input.mode,
+      input.sessionKind ?? 'dm',
+    );
+    return { conversationId: input.conversationId, submissionId };
+  }
+
+export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome> {
+    const submissionId = `acp-work-${crypto.randomUUID()}`;
+    const timeoutMs = Math.max(1000, Math.floor(input.timeoutMs));
+    const item: PendingDirectMessage = {
+      id: submissionId,
+      modelPrompt: input.modelPrompt,
+      mode: 'followUp',
+      displayText: input.displayText,
+      origin: 'bot',
+      fromBotId: input.fromBotId,
+      maxWallClockSec: Math.max(1, Math.ceil(timeoutMs / 1000)) + 1,
+    };
+
+    const active = this.enqueueTurn(
+      input.conversation,
+      input.conversationId,
+      input.bot,
+      item,
+      'followUp',
+      input.sessionKind,
+      input.taskId,
+    );
+
+    let timedOut = false;
+    let externallyAborted = Boolean(input.signal?.aborted);
+
+    const stopRun = () => {
+      active.queue.length = 0;
+      active.cancelRequested = true;
+      active.currentAbort?.abort();
+    };
+
+    const onAbort = () => {
+      externallyAborted = true;
+      stopRun();
+    };
+
+    if (externallyAborted) {
+      stopRun();
+    } else {
+      input.signal?.addEventListener('abort', onAbort, { once: true });
+    }
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stopRun();
+    }, timeoutMs);
+    timer.unref?.();
+
+    try {
+      await active.loopPromise;
+    } finally {
+      clearTimeout(timer);
+      input.signal?.removeEventListener('abort', onAbort);
+    }
+
+    if (timedOut) {
+      return { status: 'timeout', text: '', error: '任务超时，已停止。' };
+    }
+    if (externallyAborted || input.signal?.aborted || active.lastTurnResult?.cancelled) {
+      return { status: 'cancelled', text: active.lastTurnResult?.text ?? '' };
+    }
+    if (active.lastTurnResult?.ok) {
+      return {
+        status: 'completed',
+        text: active.lastTurnResult.text,
+        ...(active.routineCompletion ? { routineCompletion: active.routineCompletion } : {}),
+      };
+    }
+    return {
+      status: 'failed',
+      text: '',
+      error: active.lastTurnResult?.error || 'ACP 任务执行失败',
+    };
+  }
+
+export function resolveTurnWaiters(this: AcpDirectChatRunnerInternal, run: ActiveDirectConversation): void {
+    const waiters = run.turnSettledResolvers.splice(0, run.turnSettledResolvers.length);
+    for (const resolve of waiters) resolve();
+  }
+
+export async function drainLoop(this: AcpDirectChatRunnerInternal, conversationId: string, run: ActiveDirectConversation): Promise<void> {
+    try {
+      while (run.queue.length > 0 && this.runs.get(conversationId) === run) {
+        const nextItem = run.queue.shift()!;
+        run.cancelRequested = false;
+        run.partial = '';
+        run.partialThinking = '';
+        run.toolOrder = [];
+        run.toolsById.clear();
+        run.routineCompletion = undefined;
+        const abortController = new AbortController();
+        run.currentAbort = abortController;
+        this.projector.emitNow(conversationId, run);
+
+        await this.writeDeferredEntry(run, nextItem);
+        if (run.cancelRequested || abortController.signal.aborted) {
+          await this.recordCancelledNote(run);
+          run.currentAbort = undefined;
+          this.resolveTurnWaiters(run);
+          continue;
+        }
+
+        await this.executeOneTurn(conversationId, run, nextItem, abortController);
+
+        run.currentAbort = undefined;
+        this.resolveTurnWaiters(run);
+      }
+    } catch (error) {
+      log.warn(`ACP direct loop error for ${conversationId}:`, error);
+    } finally {
+      this.projector.clearFlushTimer(run);
+      this.resolveTurnWaiters(run);
+      if (this.runs.get(conversationId) === run) {
+        this.runs.delete(conversationId);
+        this.projector.emitNow(conversationId, undefined, run.botId);
+      }
+    }
+  }
+
+export async function writeDeferredEntry(
+    this: AcpDirectChatRunnerInternal,
+    run: ActiveDirectConversation,
+    item: PendingDirectMessage,
+  ): Promise<void> {
+    if (!item.deferredEntry) return;
+    const raw = item.deferredEntry.data;
+    const data =
+      raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? ({ ...(raw as Record<string, JsonValue>), at: Date.now() } as JsonValue)
+        : raw;
+    await run.conversation.submit(
+      {
+        type: 'write',
+        ...(item.deferredEntry.requestId ? { requestId: item.deferredEntry.requestId } : {}),
+        entry: { kind: item.deferredEntry.kind, data },
+      },
+      ctx,
+    );
+  }
+
+export async function recordCancelledNote(this: AcpDirectChatRunnerInternal, run: ActiveDirectConversation): Promise<void> {
+    await run.conversation.submit(
+      {
+        type: 'write',
+        entry: {
+          kind: 'app.note',
+          data: { text: '已停止外部 ACP 智能体执行', level: 'warn', at: Date.now() },
+        },
+      },
+      ctx,
+    );
+    run.lastTurnResult = { ok: false, text: run.partial, cancelled: true };
+  }
+
+export async function executeOneTurn(
+    this: AcpDirectChatRunnerInternal,
+    conversationId: string,
+    run: ActiveDirectConversation,
+    item: PendingDirectMessage,
+    abortController: AbortController,
+  ): Promise<void> {
+    const bot = this.deps.store.getBot(run.botId);
+    const agentId = bot?.acpAgentId?.trim();
+    if (!bot || !agentId) {
+      await run.conversation.submit(
+        {
+          type: 'write',
+          entry: {
+            kind: 'app.acp-reply',
+            data: { text: '', error: '该智能体未绑定有效的外部 ACP 智能体', at: Date.now() },
+          },
+        },
+        ctx,
+      );
+      return;
+    }
+
+    let cwd: string;
+    try {
+      cwd = this.resolveWorkingDir(bot, agentId);
+    } catch (err) {
+      await run.conversation.submit(
+        {
+          type: 'write',
+          entry: {
+            kind: 'app.acp-reply',
+            data: {
+              text: '',
+              error: err instanceof Error ? err.message : String(err),
+              agentId,
+              at: Date.now(),
+            },
+          },
+        },
+        ctx,
+      );
+      return;
+    }
+
+    const startedAt = Date.now();
+    let firstChunkAt: number | undefined;
+    const markFirstChunk = () => {
+      if (firstChunkAt === undefined) firstChunkAt = Date.now();
+    };
+    let storedSessionId = await this.readStoredSessionId(conversationId);
+    // 每一轮都按会话文档重新定身份：入队时那个值只是缓存，它决定了这一轮能看到哪些工具。
+    const session = await sessionKindOfThread(this.deps.harness, conversationId).catch((error) => {
+      log.warn(`reading session kind of ${conversationId} failed; using the queued one:`, error);
+      return { sessionKind: run.sessionKind, ...(run.taskId ? { taskId: run.taskId } : {}) };
+    });
+    run.sessionKind = session.sessionKind;
+    const turnTaskId = session.taskId ?? run.taskId;
+    let mcpServers: McpServer[] | undefined;
+    if (this.bridge && this.deps.services?.()) {
+      try {
+        const server = await this.bridge.getOrCreateSessionServer({
+          botId: bot.id,
+          conversationId,
+          sessionKind: session.sessionKind,
+        });
+        mcpServers = [server];
+        // 等审批的远程命令要跟着这一轮的中止一起收，不能等满 5 分钟。
+        this.bridge.trackTurnAbort(conversationId, abortController.signal);
+      } catch (err) {
+        log.warn(`failed to start ACP platform MCP bridge for ${conversationId}:`, err);
+      }
+    }
+
+    const buildSystemPrompt = () =>
+      buildAcpPlatformSystemPrompt({
+        bot,
+        store: this.deps.store,
+        memory: this.deps.memory,
+        sessionKind: session.sessionKind,
+        taskId: turnTaskId,
+        fromBotId: item.fromBotId,
+      });
+
+    const runWithSession = async (sessionIdToUse?: string) => {
+      return await this.manager.runPrompt({
+        agentId,
+        prompt: item.modelPrompt,
+        cwd,
+        sessionId: sessionIdToUse,
+        sessionScope: conversationId,
+        model: bot.acpModel,
+        thinkingLevel: bot.acpThinkingLevel,
+        ...(item.maxWallClockSec ? { maxWallClockSec: item.maxWallClockSec } : {}),
+        ...(!sessionIdToUse ? { systemPromptAppend: buildSystemPrompt() } : {}),
+        ...(mcpServers ? { mcpServers } : {}),
+        ...(this.bridge
+          ? { bindActivity: (control) => this.bridge!.trackTurnActivity(conversationId, control) }
+          : {}),
+        ...(item.images && item.images.length > 0 ? { images: item.images } : {}),
+        signal: abortController.signal,
+        customPath: this.deps.customAcpPath,
+        onUpdate: (ev) => {
+          this.projector.applyUpdate(conversationId, run, ev, markFirstChunk);
+        },
+      });
+    };
+
+    try {
+      let result;
+      try {
+        result = await runWithSession(storedSessionId);
+      } catch (firstErr) {
+        const canRetryFresh =
+          Boolean(storedSessionId) &&
+          !run.partial &&
+          !run.partialThinking &&
+          run.toolOrder.length === 0 &&
+          firstErr instanceof AcpClientError &&
+          firstErr.code === 'runtime';
+        if (!canRetryFresh) throw firstErr;
+        await this.persistSessionId(conversationId, undefined);
+        storedSessionId = undefined;
+        result = await runWithSession(undefined);
+      }
+
+      if (result.sessionId && result.sessionId !== storedSessionId) {
+        await this.persistSessionId(conversationId, result.sessionId);
+      }
+
+      const settledAt = Date.now();
+      for (const callId of run.toolOrder) {
+        const tool = run.toolsById.get(callId);
+        if (!tool) continue;
+        const durationMs = tool.durationMs ?? Math.max(0, settledAt - tool.startedAt);
+        await run.conversation.submit(
+          {
+            type: 'write',
+            entry: {
+              kind: 'app.acp-tool',
+              data: {
+                callId: tool.callId,
+                toolName: tool.toolName,
+                title: tool.title,
+                output: tool.output ?? '',
+                ...(tool.isError ? { isError: true } : {}),
+                durationMs,
+                ...(tool.inputObj ? { input: tool.inputObj as JsonValue } : {}),
+                at: settledAt,
+              },
+            },
+          },
+          ctx,
+        );
+      }
+
+      const durationMs = Math.max(0, settledAt - startedAt);
+      const ttftMs = firstChunkAt !== undefined ? Math.max(0, firstChunkAt - startedAt) : undefined;
+      const finalText =
+        result.text ||
+        run.routineCompletion?.summary ||
+        (run.toolOrder.length > 0 ? '已完成外部操作。' : '');
+      const usage =
+        result.usage ??
+        (run.contextTokens !== undefined && run.contextWindow !== undefined
+          ? { used: run.contextTokens, size: run.contextWindow }
+          : undefined);
+      if (usage) {
+        this.projector.recordUsage(conversationId, usage.used, usage.size);
+      }
+      await run.conversation.submit(
+        {
+          type: 'write',
+          entry: {
+            kind: 'app.acp-reply',
+            data: {
+              text: finalText,
+              ...(result.thinking ? { thinking: result.thinking } : {}),
+              agentId,
+              sessionId: result.sessionId,
+              ...(bot.acpModel ? { model: bot.acpModel } : {}),
+              stopReason: result.stopReason,
+              durationMs,
+              ...(ttftMs !== undefined ? { ttftMs } : {}),
+              ...(run.toolOrder.length > 0 ? { toolCallCount: run.toolOrder.length } : {}),
+              ...(usage ? { contextTokens: usage.used, contextWindow: usage.size } : {}),
+              at: settledAt,
+            },
+          },
+        },
+        ctx,
+      );
+      run.lastTurnResult = { ok: true, text: finalText };
+    } catch (error) {
+      const isCancelled =
+        run.cancelRequested ||
+        abortController.signal.aborted ||
+        (error instanceof AcpClientError && error.code === 'cancelled');
+
+      if (isCancelled) {
+        const usage =
+          run.contextTokens !== undefined && run.contextWindow !== undefined
+            ? { used: run.contextTokens, size: run.contextWindow }
+            : undefined;
+        if (run.partial.trim()) {
+          await run.conversation.submit(
+            {
+              type: 'write',
+              entry: {
+                kind: 'app.acp-reply',
+                data: {
+                  text: run.partial,
+                  ...(run.partialThinking ? { thinking: run.partialThinking } : {}),
+                  agentId,
+                  stopReason: 'cancelled',
+                  durationMs: Math.max(0, Date.now() - startedAt),
+                  ...(usage ? { contextTokens: usage.used, contextWindow: usage.size } : {}),
+                  at: Date.now(),
+                },
+              },
+            },
+            ctx,
+          );
+          run.lastTurnResult = { ok: false, text: run.partial, cancelled: true };
+        } else {
+          await this.recordCancelledNote(run);
+        }
+        return;
+      }
+
+      const message = error instanceof Error ? error.message : String(error);
+      await run.conversation.submit(
+        {
+          type: 'write',
+          entry: {
+            kind: 'app.acp-reply',
+            data: {
+              text: '',
+              error: message,
+              agentId,
+              at: Date.now(),
+            },
+          },
+        },
+        ctx,
+      );
+      run.lastTurnResult = { ok: false, text: '', error: message };
+    } finally {
+      this.bridge?.clearTurnAbort(conversationId, abortController.signal);
+    }
+  }
