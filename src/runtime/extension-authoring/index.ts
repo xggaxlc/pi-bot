@@ -1,0 +1,25 @@
+export type {
+  ApplyDraftInput,
+  ApplyDraftResult,
+  DnsLookupFn,
+  ExtensionAuthoringOptions,
+  ExtensionBackupInfo,
+  ExtensionInspectDetailResult,
+  ExtensionInspectFileResult,
+  ExtensionInspectListResult,
+  ExtensionInspectResult,
+  ExtensionValidationReport,
+  GitCloneRunner,
+  InstallFromGitInput,
+  ManageExtensionInput,
+  ManageExtensionResult,
+  RollbackResult,
+  SaveDraftInput,
+  SaveDraftResult,
+  TestDraftCardAction,
+  TestDraftInput,
+  TestDraftResult,
+  TestDraftToolCall,
+} from './types.js';
+export { validateGitCloneUrl, validateGitRef, validateGitSubpath } from './git-source.js';
+export { ExtensionAuthoringService } from './installer.js';
