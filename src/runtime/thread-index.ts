@@ -32,6 +32,7 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 import type { ThreadKind } from '../domain/types.js';
+import { cachedPrepare } from '../util/db.js';
 
 /** 表名。同库 `bot.db`：备份 / 恢复是一次 SQLite 事务，不是一次跨文件的搬目录。 */
 export const THREAD_INDEX_TABLE = 'thread_index';
@@ -108,7 +109,10 @@ export function ensureThreadIndexPurgedColumn(db: DatabaseSync): void {
 
 /** `sqlite_master` 里有没有这张表（老库、还没跑 `migrate()` 的夹具按「没有」处理）。 */
 export function threadIndexExists(db: DatabaseSync): boolean {
-  return db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?").get(THREAD_INDEX_TABLE) !== undefined;
+  return (
+    cachedPrepare(db, "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?").get(THREAD_INDEX_TABLE) !==
+    undefined
+  );
 }
 
 function mapRow(row: Record<string, unknown>): ThreadIndexRow {
@@ -153,9 +157,10 @@ export function threadIndexRows(db: DatabaseSync, query: ThreadIndexQuery = {}):
 /** 一条线程（主键点查）——`GET /api/threads/:id` 与 `botIdOf` 的那条路，不再快照整份索引。 */
 export function threadIndexRow(db: DatabaseSync, conversationId: string): ThreadIndexRow | undefined {
   // 标记过的行按「没有」处理：`GET /api/threads/<id>` 之类拿不到它，与侧栏的可见性同一条口径（D204）。
-  const row = db
-    .prepare(`SELECT ${COLUMNS} FROM thread_index WHERE conversation_id = ? AND purged_at = 0`)
-    .get(conversationId) as
+  const row = cachedPrepare(
+    db,
+    `SELECT ${COLUMNS} FROM thread_index WHERE conversation_id = ? AND purged_at = 0`,
+  ).get(conversationId) as
     | Record<string, unknown>
     | undefined;
   return row ? mapRow(row) : undefined;
@@ -163,9 +168,10 @@ export function threadIndexRow(db: DatabaseSync, conversationId: string): Thread
 
 /** 只要 botId 的版本（`chunks.bot_id` 回填用）：少解一半列。 */
 export function threadIndexBotId(db: DatabaseSync, conversationId: string): string | undefined {
-  const row = db
-    .prepare('SELECT bot_id AS botId FROM thread_index WHERE conversation_id = ? AND purged_at = 0')
-    .get(conversationId) as
+  const row = cachedPrepare(
+    db,
+    'SELECT bot_id AS botId FROM thread_index WHERE conversation_id = ? AND purged_at = 0',
+  ).get(conversationId) as
     | { botId?: string | null }
     | undefined;
   return row?.botId ? String(row.botId) : undefined;
@@ -173,7 +179,7 @@ export function threadIndexBotId(db: DatabaseSync, conversationId: string): stri
 
 /** 表里有几行（启动自检 / 测试断言用）。 */
 export function countThreadIndexRows(db: DatabaseSync): number {
-  const row = db.prepare('SELECT COUNT(*) AS n FROM thread_index').get() as { n?: number } | undefined;
+  const row = cachedPrepare(db, 'SELECT COUNT(*) AS n FROM thread_index').get() as { n?: number } | undefined;
   return Number(row?.n ?? 0);
 }
 
@@ -223,15 +229,22 @@ export function upsertThreadIndexRows(db: DatabaseSync, rows: readonly ThreadInd
 }
 
 function runUpsert(db: DatabaseSync, row: ThreadIndexWriteRow): number {
-  const result = db
-    .prepare(UPSERT_SQL)
-    .run(row.conversationId, row.botId, row.kind, row.taskId, row.title, row.depth, row.createdAt, row.archived ? 1 : 0);
+  const result = cachedPrepare(db, UPSERT_SQL).run(
+    row.conversationId,
+    row.botId,
+    row.kind,
+    row.taskId,
+    row.title,
+    row.depth,
+    row.createdAt,
+    row.archived ? 1 : 0,
+  );
   return Number(result.changes ?? 0);
 }
 
 /** 改归档标记（`markArchived` / 重复 DM 清理的第二步）。 */
 export function setThreadIndexArchived(db: DatabaseSync, conversationIds: readonly string[], archived: boolean): number {
-  const stmt = db.prepare('UPDATE thread_index SET archived = ? WHERE conversation_id = ?');
+  const stmt = cachedPrepare(db, 'UPDATE thread_index SET archived = ? WHERE conversation_id = ?');
   let changed = 0;
   for (const conversationId of conversationIds) changed += Number(stmt.run(archived ? 1 : 0, conversationId).changes ?? 0);
   return changed;
@@ -245,7 +258,7 @@ export function setThreadIndexArchived(db: DatabaseSync, conversationIds: readon
  * 已由 `delete-cascade.ts` 那一侧真删。
  */
 export function markThreadIndexPurged(db: DatabaseSync, conversationIds: readonly string[], at: number): number {
-  const stmt = db.prepare('UPDATE thread_index SET purged_at = ? WHERE conversation_id = ? AND purged_at = 0');
+  const stmt = cachedPrepare(db, 'UPDATE thread_index SET purged_at = ? WHERE conversation_id = ? AND purged_at = 0');
   let changed = 0;
   for (const conversationId of conversationIds) changed += Number(stmt.run(at, conversationId).changes ?? 0);
   return changed;
@@ -253,13 +266,15 @@ export function markThreadIndexPurged(db: DatabaseSync, conversationIds: readonl
 
 /** 标记过的行数。正常的读路径看不见它们，所以审计 / 用例只能这么数。 */
 export function countPurgedThreadIndexRows(db: DatabaseSync): number {
-  const row = db.prepare('SELECT COUNT(*) AS n FROM thread_index WHERE purged_at <> 0').get() as { n?: number } | undefined;
+  const row = cachedPrepare(db, 'SELECT COUNT(*) AS n FROM thread_index WHERE purged_at <> 0').get() as
+    | { n?: number }
+    | undefined;
   return Number(row?.n ?? 0);
 }
 
 /** 删行（`hideLegacyTaskThreads` 的第二步：文档里已经删掉的条目，表里也删掉）。 */
 export function deleteThreadIndexRows(db: DatabaseSync, conversationIds: readonly string[]): number {
-  const stmt = db.prepare('DELETE FROM thread_index WHERE conversation_id = ?');
+  const stmt = cachedPrepare(db, 'DELETE FROM thread_index WHERE conversation_id = ?');
   let changed = 0;
   for (const conversationId of conversationIds) changed += Number(stmt.run(conversationId).changes ?? 0);
   return changed;

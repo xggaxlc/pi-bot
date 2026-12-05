@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { PATHS } from '../config.js';
 import { createLogger } from '../log.js';
-import { openDb, type OpenDbOptions } from '../util/db.js';
+import { cachedPrepare, openDb, type OpenDbOptions } from '../util/db.js';
 import type { MemoryEvent, MemoryScope } from './store.js';
 
 const log = createLogger('memory-db');
@@ -145,30 +145,34 @@ export class MemoryDb {
     options?: { skipIfUnchanged?: boolean },
   ): number {
     return this.inTransaction(() => {
-      const existing = this.db
-        .prepare('SELECT rowid AS rid, rev, text FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?')
-        .get(input.scope, input.owner, input.path) as { rid: number; rev: number; text: string } | undefined;
+      const existing = cachedPrepare(
+        this.db,
+        'SELECT rowid AS rid, rev, text FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?',
+      ).get(input.scope, input.owner, input.path) as { rid: number; rev: number; text: string } | undefined;
       if (options?.skipIfUnchanged && existing && existing.text === input.text) {
         return existing.rev;
       }
       const rev = (existing?.rev ?? 0) + 1;
 
-      this.db
-        .prepare(
-          `INSERT INTO memory_docs (scope, owner, path, rev, text, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+      cachedPrepare(
+        this.db,
+        `INSERT INTO memory_docs (scope, owner, path, rev, text, updated_at) VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT(scope, owner, path) DO UPDATE SET rev=excluded.rev, text=excluded.text, updated_at=excluded.updated_at`,
-        )
-        .run(input.scope, input.owner, input.path, rev, input.text, Date.now());
+      ).run(input.scope, input.owner, input.path, rev, input.text, Date.now());
 
       if (existing) {
-        this.db
-          .prepare("INSERT INTO memory_docs_fts (memory_docs_fts, rowid, text) VALUES ('delete', ?, ?)")
-          .run(existing.rid, existing.text);
+        cachedPrepare(
+          this.db,
+          "INSERT INTO memory_docs_fts (memory_docs_fts, rowid, text) VALUES ('delete', ?, ?)",
+        ).run(existing.rid, existing.text);
       }
-      const row = this.db
-        .prepare('SELECT rowid AS rid FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?')
-        .get(input.scope, input.owner, input.path) as { rid: number } | undefined;
-      if (row) this.db.prepare('INSERT INTO memory_docs_fts (rowid, text) VALUES (?, ?)').run(row.rid, input.text);
+      const row = cachedPrepare(
+        this.db,
+        'SELECT rowid AS rid FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?',
+      ).get(input.scope, input.owner, input.path) as { rid: number } | undefined;
+      if (row) {
+        cachedPrepare(this.db, 'INSERT INTO memory_docs_fts (rowid, text) VALUES (?, ?)').run(row.rid, input.text);
+      }
       return rev;
     });
   }
@@ -176,16 +180,20 @@ export class MemoryDb {
   /** Remove one deleted memory file from both `memory_docs_fts` and `memory_docs`. */
   deleteMemoryDoc(input: { scope: MemoryScope; owner: string; path: string }): void {
     this.inTransaction(() => {
-      const existing = this.db
-        .prepare('SELECT rowid AS rid, text FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?')
-        .get(input.scope, input.owner, input.path) as { rid: number; text: string } | undefined;
+      const existing = cachedPrepare(
+        this.db,
+        'SELECT rowid AS rid, text FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?',
+      ).get(input.scope, input.owner, input.path) as { rid: number; text: string } | undefined;
       if (!existing) return;
-      this.db
-        .prepare("INSERT INTO memory_docs_fts (memory_docs_fts, rowid, text) VALUES ('delete', ?, ?)")
-        .run(existing.rid, existing.text);
-      this.db
-        .prepare('DELETE FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?')
-        .run(input.scope, input.owner, input.path);
+      cachedPrepare(
+        this.db,
+        "INSERT INTO memory_docs_fts (memory_docs_fts, rowid, text) VALUES ('delete', ?, ?)",
+      ).run(existing.rid, existing.text);
+      cachedPrepare(this.db, 'DELETE FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?').run(
+        input.scope,
+        input.owner,
+        input.path,
+      );
     });
   }
 
@@ -250,9 +258,10 @@ export class MemoryDb {
   }
 
   docRev(scope: MemoryScope, owner: string, file: string): number {
-    const row = this.db
-      .prepare('SELECT rev FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?')
-      .get(scope, owner, file) as { rev: number } | undefined;
+    const row = cachedPrepare(
+      this.db,
+      'SELECT rev FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?',
+    ).get(scope, owner, file) as { rev: number } | undefined;
     return row?.rev ?? 0;
   }
 
@@ -344,7 +353,9 @@ export class MemoryDb {
   }
 
   event(id: number): MemoryEvent | undefined {
-    const row = this.db.prepare('SELECT * FROM memory_events WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    const row = cachedPrepare(this.db, 'SELECT * FROM memory_events WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
     if (!row) return undefined;
     return {
       id: Number(row.id),
@@ -386,11 +397,12 @@ export class MemoryDb {
       .filter((row) => row.text.length > 0);
     if (rows.length === 0) return;
     this.inTransaction(() => {
-      const existing = this.db.prepare('SELECT id FROM chunks WHERE conversation_id = ? AND entry_id = ?');
-      const insertChunk = this.db.prepare(
+      const existing = cachedPrepare(this.db, 'SELECT id FROM chunks WHERE conversation_id = ? AND entry_id = ?');
+      const insertChunk = cachedPrepare(
+        this.db,
         'INSERT INTO chunks (conversation_id, entry_id, bot_id, kind, ts, text) VALUES (?, ?, ?, ?, ?, ?)',
       );
-      const insertIndex = this.db.prepare('INSERT INTO chunks_fts (rowid, text) VALUES (?, ?)');
+      const insertIndex = cachedPrepare(this.db, 'INSERT INTO chunks_fts (rowid, text) VALUES (?, ?)');
       for (const { chunk, text } of rows) {
         if (existing.get(chunk.conversationId, chunk.entryId)) continue;
         const result = insertChunk.run(chunk.conversationId, chunk.entryId, chunk.botId, chunk.kind, chunk.ts, text);
@@ -409,7 +421,7 @@ export class MemoryDb {
     const rows = this.db
       .prepare("SELECT DISTINCT conversation_id AS conversationId FROM chunks WHERE bot_id = ''")
       .all() as { conversationId: string }[];
-    const update = this.db.prepare("UPDATE chunks SET bot_id = ? WHERE conversation_id = ? AND bot_id = ''");
+    const update = cachedPrepare(this.db, "UPDATE chunks SET bot_id = ? WHERE conversation_id = ? AND bot_id = ''");
     let updated = 0;
     let unresolved = 0;
     for (const row of rows) {
@@ -495,7 +507,10 @@ export class MemoryDb {
   }
 
   indexedEntries(conversationId: string): Set<string> {
-    const rows = this.db.prepare('SELECT entry_id FROM chunks WHERE conversation_id = ?').all(conversationId) as {
+    const rows = cachedPrepare(
+      this.db,
+      'SELECT entry_id FROM chunks WHERE conversation_id = ?',
+    ).all(conversationId) as {
       entry_id: string;
     }[];
     return new Set(rows.map((row) => String(row.entry_id)));
@@ -545,8 +560,11 @@ export class MemoryDb {
    */
   private dropChunkRows(rows: readonly { id: number; text: string }[]): void {
     if (rows.length === 0) return;
-    const dropIndex = this.db.prepare("INSERT INTO chunks_fts (chunks_fts, rowid, text) VALUES ('delete', ?, ?)");
-    const dropRow = this.db.prepare('DELETE FROM chunks WHERE id = ?');
+    const dropIndex = cachedPrepare(
+      this.db,
+      "INSERT INTO chunks_fts (chunks_fts, rowid, text) VALUES ('delete', ?, ?)",
+    );
+    const dropRow = cachedPrepare(this.db, 'DELETE FROM chunks WHERE id = ?');
     for (const row of rows) {
       dropIndex.run(row.id, row.text);
       dropRow.run(row.id);
@@ -556,12 +574,12 @@ export class MemoryDb {
   /** Remove every chunk of a conversation (plus its watermark and index rows); used when a thread is forgotten. */
   private dropConversationChunks(conversationId: string): void {
     this.dropChunkRows(
-      this.db.prepare('SELECT id, text FROM chunks WHERE conversation_id = ?').all(conversationId) as {
+      cachedPrepare(this.db, 'SELECT id, text FROM chunks WHERE conversation_id = ?').all(conversationId) as {
         id: number;
         text: string;
       }[],
     );
-    this.db.prepare('DELETE FROM index_state WHERE key = ?').run(`${RECALL_SEED_HEAD_PREFIX}${conversationId}`);
+    cachedPrepare(this.db, 'DELETE FROM index_state WHERE key = ?').run(`${RECALL_SEED_HEAD_PREFIX}${conversationId}`);
   }
 
   /**
@@ -602,14 +620,17 @@ export class MemoryDb {
   }
 
   state(key: string): string | undefined {
-    const row = this.db.prepare('SELECT value FROM index_state WHERE key = ?').get(key) as { value: string } | undefined;
+    const row = cachedPrepare(this.db, 'SELECT value FROM index_state WHERE key = ?').get(key) as
+      | { value: string }
+      | undefined;
     return row?.value;
   }
 
   setState(key: string, value: string): void {
-    this.db
-      .prepare('INSERT INTO index_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
-      .run(key, value);
+    cachedPrepare(
+      this.db,
+      'INSERT INTO index_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    ).run(key, value);
   }
 }
 

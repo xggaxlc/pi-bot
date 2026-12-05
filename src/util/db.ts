@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { ensureDir } from '../config.js';
 import { createLogger } from '../log.js';
 
@@ -106,4 +106,53 @@ export function openDb(file: string, options: OpenDbOptions = {}): DatabaseSync 
     }
     throw error;
   }
+}
+
+/**
+ * Compiled statements per connection, keyed by SQL text.
+ *
+ * `node:sqlite` has no connection-level statement cache: every `db.prepare(sql)` parses and plans the SQL again.
+ * On the hot tables (`work_items`, `receipts`, `thread_index`, `chunks`) the same few statements are prepared on
+ * every call — measured on this machine, 10 000 × prepare+run costs about twice as long as 10 000 × run on a
+ * statement prepared once (see the T2 report), and the statement object is immutable between calls.
+ *
+ * Scope rules:
+ *
+ * - **Only the compiled statement is cached, never a result.** Parameters are bound per call, exactly as before;
+ *   `.run()` / `.get()` / `.all()` behave as they always did.
+ * - **Scoped to the connection.** The key is the `DatabaseSync` object itself, so a closed connection's statements
+ *   are dropped with it (`close()` finalizes every statement; a cached one would then throw "statement has been
+ *   finalized"). `WeakMap` also means this cache never keeps a database alive.
+ * - **Not a prepared-statement pool.** SQLite statements are re-entrant per connection, and `node:sqlite` is a
+ *   synchronous API, so one statement object per (connection, SQL) is safe: nothing can re-enter a statement while
+ *   it is mid-step on the single JS thread.
+ *
+ * A statement can outlive a schema change (SQLite re-prepares on the next step when the schema cookie moved), which
+ * is why DDL does not need to invalidate this cache.
+ */
+const statementCache = new WeakMap<DatabaseSync, Map<string, StatementSync>>();
+
+/**
+ * `db.prepare(sql)`, reusing the compiled statement for repeat calls. See `statementCache` for the scope rules.
+ *
+ * Use it on paths that run the same SQL over and over (list queries, per-row writes in a loop, point reads on a
+ * hot table). Ad-hoc SQL that is built per call (`SELECT ... ${where.join(' AND ')}`) gains nothing — the SQL text
+ * differs every time, so each variant would just take a slot in the map.
+ */
+export function cachedPrepare(db: DatabaseSync, sql: string): StatementSync {
+  let statements = statementCache.get(db);
+  if (!statements) {
+    statements = new Map();
+    statementCache.set(db, statements);
+  }
+  const cached = statements.get(sql);
+  if (cached) return cached;
+  const prepared = db.prepare(sql);
+  statements.set(sql, prepared);
+  return prepared;
+}
+
+/** How many statements are cached for this connection (tests assert the cache is doing its job). */
+export function cachedStatementCount(db: DatabaseSync): number {
+  return statementCache.get(db)?.size ?? 0;
 }
