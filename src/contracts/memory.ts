@@ -13,6 +13,17 @@ export interface MemoryEvent {
   conversationId: string | null;
 }
 
+/**
+ * 一次**成功**的记忆写入（`MemoryStore` 落盘之后回调一次）。
+ *
+ * `user` 是共享记忆（`owner === 'global'`），所以**不带** `botId`：`server.ts` 的 SSE 转发规则是
+ * 「连接声明了 `?botId=` 且事件的 `botId` 与之不同才丢弃」，不带 `botId` 的事件因此不会被任何连接过滤掉
+ * —— 所有 Bot 的窗口都该重取。`bot` scope 带上写它的 Bot id，供需要按 Bot 过滤的客户端使用（浏览器端的
+ * `web/src/app/useAppEvents.ts` 不声明 `botId`，它靠 `session.memoryRev` 按 Bot 记账，只有正在看的那个 Bot
+ * 会真的重取）。
+ */
+export type MemoryWriteNotice = { scope: 'user' } | { scope: 'bot'; botId: string };
+
 export interface MemoryView {
   scope: MemoryScope;
   owner: string;

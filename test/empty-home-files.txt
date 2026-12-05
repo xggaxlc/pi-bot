@@ -80,6 +80,7 @@ test/handoff-queue-ui.test.ts
 test/handoff-topic-identity.test.ts
 test/health-probe-busy.test.ts
 test/immediate-work-receipt.test.ts
+test/init-window-board-catchup.test.ts
 test/interrupt-handoff.test.ts
 test/legacy-task-kinds.test.ts
 test/legacy-task-threads.test.ts
@@ -92,12 +93,14 @@ test/memory-capacity.test.ts
 test/memory-closing-audit.test.ts
 test/memory-distill.test.ts
 test/memory-entry-meta.test.ts
+test/memory-events.test.ts
 test/memory-journal-route.test.ts
 test/memory-journal-timezone.test.ts
 test/memory-journal.test.ts
 test/memory-session-read.test.ts
 test/memory-since.test.ts
 test/memory-snapshot-dispatch.test.ts
+test/memory-sse-init-window.test.ts
 test/memory-tool-params.test.ts
 test/migrations.test.ts
 test/model-visibility.test.ts
@@ -226,6 +229,7 @@ test/web-precompressed.test.ts
 test/web-render-acp-tab.test.ts
 test/web-tool-labels.test.ts
 test/webhook-inbox.test.ts
+test/win32-console-window.test.ts
 test/work-decisions-answered-by-text.test.ts
 test/work-decisions-dm.test.ts
 test/work-items-mutate.test.ts

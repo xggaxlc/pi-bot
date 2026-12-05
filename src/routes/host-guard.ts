@@ -92,7 +92,12 @@ export function resolveSystemFqdn(hostname: string): string | null {
   const run = (flag: string): string => {
     try {
       return child_process
-        .execFileSync('hostname', [flag], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] })
+        .execFileSync('hostname', [flag], {
+          encoding: 'utf8',
+          timeout: 2000,
+          stdio: ['ignore', 'pipe', 'ignore'],
+          windowsHide: true,
+        })
         .trim();
     } catch {
       return ''; // 没有这个 flag、或系统解析失败：只用短名

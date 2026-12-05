@@ -349,6 +349,8 @@ export class AcpAuthFlow {
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
+      // Windows 上不加这个，每启动一次 ACP 登录命令就弹一个控制台窗口。
+      windowsHide: true,
       // Own process group: `cancel` must take down the wrapper *and* the browser/CLI process it spawned.
       detached: process.platform !== 'win32',
     }) as TerminalChildProcess;

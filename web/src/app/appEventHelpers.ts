@@ -8,10 +8,10 @@ import {
 import { toolArgsEqual } from '../lib/toolArgsJson';
 import { applyTranscriptFallbackWindow, applyTranscriptTopicWindow } from '../lib/transcriptSync';
 import type { UnreadRow } from '../lib/unread';
-import { normalizeForCompare } from '../store/reducers';
+import { normalizeForCompare, parseMemoryEventData } from '../store/reducers';
 import { actions, store } from '../store/state';
 import type { ApprovalRequest, LiveStateView, ThreadEntry, UiBlock } from '../types';
-import { releaseTempMedia } from './appStore';
+import { noteMemoryWrite, releaseTempMedia } from './appStore';
 
 export function mergeLiveState(
   prev: LiveStateView | null,
@@ -100,6 +100,24 @@ export function entriesEquivalent(a: readonly ThreadEntry[], b: readonly ThreadE
     }
   }
   return true;
+}
+
+/**
+ * `memory` SSE 帧 → 记账（`session.memoryRev` 里对应键 +1）。
+ *
+ * 返回**是否真的记了一笔**：坏帧（`null` / 坏 JSON / `{}` / `{scope:'bot'}` 缺 `botId`）返回 `false`
+ * 且一个字节都不写。这一条是这次改动的全部功能，所以它必须能被行为断言 —— 放在这里（而不是埋在
+ * `useAppEvents` 的监听闭包里）就是为了单测能直接喂真事件体，`useAppEvents` 里只剩一行调用。
+ *
+ * 依赖方向：本文件已经在用 `./appStore`（`releaseTempMedia`），`appStore` 不 import 本文件，所以不成环。
+ */
+export function applyMemoryEvent(payload: unknown): boolean {
+  const before = store.get().session.memoryRev;
+  const parsed = parseMemoryEventData(payload);
+  if (parsed === null) return false;
+  noteMemoryWrite(parsed);
+  // store 的 `patch` 在「这一片没变」时连 state 都不换：引用没变 = 一个字节都没记。
+  return store.get().session.memoryRev !== before;
 }
 
 export function parseEventData<T>(event: MessageEvent, name: string): T | null {

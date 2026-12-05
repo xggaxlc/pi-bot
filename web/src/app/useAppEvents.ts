@@ -37,6 +37,7 @@ import type {
   WorkDecisionClosedReason,
 } from '../types';
 import {
+  applyMemoryEvent,
   applySnapshotEntries,
   buildApprovalEventNotification,
   collectActivityNotifications,
@@ -654,6 +655,16 @@ export function useAppEvents({
         }
       });
 
+      // 记忆落盘（模型用 `memory` 工具、整理记忆、UI 保存、撤销都会发一条）：只记账不取数，
+      // 打开着「记忆与能力」卡片的那块自己防抖重取一次（`CapabilitiesSection`）。
+      // 帧 → 计数器的判断在 `applyMemoryEvent`（`./appEventHelpers`），这里只接一行：那条逻辑必须能被
+      // 行为断言（喂真事件体 / 喂坏帧），埋在监听闭包里就只能靠源码 grep 假装测过。
+      es.addEventListener('memory', (e: MessageEvent) => {
+        if (disposed || currentEs !== es) return;
+        touchActivity();
+        applyMemoryEvent(e.data);
+      });
+
       es.addEventListener('global', () => {
         if (disposed || currentEs !== es) return;
         touchActivity();
@@ -683,20 +694,25 @@ export function useAppEvents({
             /* ignore non-JSON test payloads */
           }
         }
-        if (first && isReconnect) {
-          bumpSseReconnectSeq();
-          void loadBootstrapRef.current();
-          void loadTasksAndApprovals();
-          void refreshActiveSubagents();
-          void refreshActiveCollaborations();
-        }
-        if (first) return;
-        // 浏览器对同一条 EventSource URL 的自动重连：只补增量，不再整窗 refreshTranscript（D264）。
-        bumpSseReconnectSeq();
-        void loadBootstrapRef.current();
+        // 看板状态（审批 / 工单 / 分身 / 协作）每一条 `connected` 都要对一遍，**首连不例外**（#649）。
+        //
+        // 首连原先在这里早退（`if (first) return;`），把这件事交给挂载期 `useAppBootstrap` 那一发
+        // `/api/tasks` + `/api/approvals`。但服务端 `/api/events` 的初始化窗口会丢 `task` / `approval` /
+        // `subagent` 帧（`initializing` 期间只缓冲 ext_card / ext_state / followup / memory），而挂载那一发
+        // 必然早于窗口结束 —— 「首屏拉到之后、connected 之前」新建的审批、工单、分身两头都没兜住，
+        // 卡片要等到下一次重连或用户手动刷新才出现。
+        //
+        // 分身 / 协作两条走 `fetchDeduplicated`：挂载期那次请求还在飞时不会真的多打一发。
         void loadTasksAndApprovals();
         void refreshActiveSubagents();
         void refreshActiveCollaborations();
+        // `bootstrap` 不是看板状态，初始化窗口也不影响它（窗口丢的是 `task` / `approval` / `subagent`）：
+        // 只有重连才需要重拉一遍。首连不算重连，别凭空多打一轮 `/api/bootstrap`。
+        // 浏览器对同一条 EventSource URL 的自动重连：只补增量，不再整窗 refreshTranscript（D264）。
+        if (!first || isReconnect) {
+          bumpSseReconnectSeq();
+          void loadBootstrapRef.current();
+        }
       });
 
       es.addEventListener('error', () => {

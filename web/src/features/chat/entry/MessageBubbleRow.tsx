@@ -10,6 +10,7 @@ import { EntryTimestamp } from '../../../components/EntryTimestamp';
 import { MessageFooterSlot } from '../../extensions/MessageFooterSlot';
 import { evaluateMessageFooterBadges } from '../../../lib/extExpr';
 import { entryHasThinking } from '../../../lib/entryThinking';
+import { userCopyText } from './rowModel';
 
 const USER_COLLAPSE_MAX_LINES = 6;
 const USER_COLLAPSE_MAX_CHARS = 280;
@@ -70,6 +71,8 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
     const collapsible = Boolean(displayText && isLongUserText(displayText));
     const isCollapsed = collapsible && !userExpanded;
     const slashCommand = entry.slashCommand;
+    // 「复制全文」复制的是一条**能直接重新提交**的输入：指令 + 正文。带正文的分支以前只复制正文，前缀丢了（#639）。
+    const copyText = userCopyText(entry);
     const slashBadge = slashCommand ? (
       <div
         data-user-slash-command={slashCommand.kind}
@@ -118,7 +121,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
           <div className="relative flex flex-col items-end max-w-[min(85%,600px)]">
             {slashBadge}
             <div className="msg-actions-float-user msg-actions-reveal transition-opacity">
-              <MessageCopyButton text={slashCommand!.raw} isBot={false} />
+              <MessageCopyButton text={copyText} isBot={false} />
             </div>
           </div>
         ) : (
@@ -161,7 +164,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
                   )}
                 </div>
                 <div className="msg-actions-float-user msg-actions-reveal transition-opacity">
-                  <MessageCopyButton text={displayText} isBot={false} />
+                  <MessageCopyButton text={copyText} isBot={false} />
                 </div>
               </div>
             ) : null}

@@ -1100,6 +1100,8 @@ export class AcpClientManager {
       env: buildAcpChildEnv(config.env),
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
+      // Windows 上不加这个，每启动一次 ACP 子进程就弹一个控制台窗口。
+      windowsHide: true,
       // Its own process group, so `terminateProcess` can kill a wrapper together with everything it forked.
       detached: process.platform !== 'win32',
     }) as AcpChildProcess;
@@ -1340,6 +1342,7 @@ export class AcpClientManager {
           env,
           stdio: ['ignore', 'pipe', 'pipe'],
           shell: false,
+          windowsHide: true,
         });
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;

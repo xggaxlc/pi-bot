@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { importWeb } from './helpers/web.js';
 import {
-  appearsBefore,
   findCalls,
   findAll,
   findEventListenerHandler,
@@ -152,7 +151,7 @@ test('水位忽略乐观气泡（seq 是 MAX_SAFE_INTEGER），否则补拉永�
 const EVENTS = 'app/useAppEvents.ts';
 const APP = 'app/App.tsx';
 
-test('App 的 connected 处理器对首连也补拉（不许再当成握手跳过）', () => {
+test('App 的 connected 处理器对首连也补拉看板（不许再当成握手跳过）', () => {
   // D226：调用顺序与「在哪个回调里」都用 AST 看，不再切 900 个字符的源码窗口 —— 那个窗口一挪就切到隔壁处理器。
   const connected = findEventListenerHandler(EVENTS, 'connected');
   assert.ok(connected !== undefined, `${EVENTS} 里找不到 es.addEventListener('connected', …)`);
@@ -166,19 +165,41 @@ test('App 的 connected 处理器对首连也补拉（不许再当成握手跳�
     '补拉要带上当前会话',
   );
 
-  // 补拉必须排在「首连早退」之前：首连漏的那一次最狠（D211 的现场就是首连）。
-  const guard = findFirst(
+  assert.equal(findCalls(parseWebSource(APP), 'useAppEvents').length, 1, 'App.tsx 必须挂载 useAppEvents（且只挂一次）');
+});
+
+/**
+ * #649：**首连不许再早退**。
+ *
+ * 这条替代了原来那个「补拉排在 `if (first) return;` 之前」的断言（那个守卫本身已被删掉）：
+ * 首连早退时看板只能靠挂载期那一发，而服务端 `/api/events` 的初始化窗口会丢 `task` / `approval` 帧，
+ * 而挂载那一发必然早于窗口结束 —— 两条路同时断，审批/工单卡片要等到下一次重连才出现。
+ *
+ * 结构与行为两半都钉着：这里钉「`connected` 处理器里无条件调一次 `loadTasksAndApprovals()`」，
+ * 行为那一半在 `test/init-window-board-catchup.test.ts`（真连一条 SSE，窗口里真落一条审批）。
+ */
+test('#649：connected 处理器不再按「首连」早退，且恰好补拉一次看板', () => {
+  const connected = findEventListenerHandler(EVENTS, 'connected');
+  assert.ok(connected !== undefined, `${EVENTS} 里找不到 es.addEventListener('connected', …)`);
+  const { handler } = connected;
+
+  // 反控：`if (first && isReconnect) {…}` + `if (first) return;` 那一对的形状必须彻底消失。
+  const earlyReturn = findFirst(
     handler,
     'IfStatement',
     (node) => node.consequent?.type === 'ReturnStatement' && textOf(EVENTS, node.test) === 'first',
   );
-  assert.ok(guard !== undefined, 'connected 里 `if (first) return;` 那个早退守卫不见了');
-  assert.ok(
-    appearsBefore(catchUp[0], guard),
-    '补拉必须排在 `if (first) return;` 之前：首连漏的那一次最狠',
-  );
+  assert.equal(earlyReturn, undefined, '`if (first) return;` 是 #649 的病根，不许回来');
 
-  assert.equal(findCalls(parseWebSource(APP), 'useAppEvents').length, 1, 'App.tsx 必须挂载 useAppEvents（且只挂一次）');
+  // 正控：补拉一次，且不在任何 IfStatement 里（= 每条 connected 都会走到它）。
+  const pulls = findCalls(handler, 'loadTasksAndApprovals');
+  assert.equal(pulls.length, 1, `connected 里应当恰好一次 loadTasksAndApprovals()，实际 ${pulls.length} 次`);
+  const guarded = findAll(handler, 'IfStatement').filter((node) => {
+    const start = node.start;
+    const end = node.end;
+    return pulls[0].start >= start && pulls[0].end <= end;
+  });
+  assert.equal(guarded.length, 0, '补拉不许再被 `if (…)` 拦住（首连那一次最狠）');
 });
 
 test('App 的首屏 onLoaded 走 applyTranscriptLoad（不是整表替换）', () => {

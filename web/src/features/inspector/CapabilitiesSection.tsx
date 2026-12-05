@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, BookOpen, Brain, ChevronRight, FolderGit2, Sparkles } from 'lucide-react';
 import type { BotConfig, SkillCatalog, SkillEntry } from '../../types';
 import { api } from '../../lib/api';
@@ -7,6 +7,8 @@ import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
 import { SKILL_INDEX_NAME_ONLY_ABOVE } from '../settings/SkillRow';
 import type { SkillsFilter } from '../dialogs/BotSkillsModal';
+import { memoryRevFor } from '../../store/reducers';
+import { useSlice } from '../../store/useStore';
 import { InspectorSection } from './InspectorSection';
 
 // 拆包（W-b）：记忆弹窗 1034 行，是 `web/src` 里最大的文件，只在用户点开时才下载。
@@ -16,6 +18,12 @@ const MemoryManagerModal = lazy(() =>
 const BotSkillsModal = lazy(() =>
   import('../dialogs/BotSkillsModal').then((m) => ({ default: m.BotSkillsModal })),
 );
+
+/**
+ * 记忆写入事件 → 重取的合并窗口。整理记忆（`memory.distill`）一次会连续写好几次（写主题文件、删旧条目、
+ * 加摘要），一条事件一个请求就是拿一串注定过期的中间态；200ms 足够把一波合并成一次。
+ */
+export const MEMORY_REFRESH_DEBOUNCE_MS = 200;
 
 interface CapabilitiesSectionProps {
   activeBot?: BotConfig | null;
@@ -109,7 +117,43 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
     };
   }, [conversationId]);
 
-  useEffect(() => reloadMemory(), [reloadMemory, activeBot?.id]);
+  // 记忆被写入（模型用 `memory` 工具 / 整理记忆 / 弹窗保存 / 撤销）时，`session.memoryRev` 里的标量自增
+  const memoryRev = useSlice((state) => memoryRevFor(state.session.memoryRev, activeBot?.id));
+  // SSE 重连次数（`useAppEvents` 在每次 `connected` 之后 `bumpSseReconnectSeq()`）。
+  // 断线期间写下的记忆**根本没有帧可收**，`memoryRev` 一直是旧值；只有重连时重取一次才补得回来（issue #646）。
+  const sseReconnectSeq = useSlice((state) => state.session.sseReconnectSeq);
+  const identity = `${activeBot?.id ?? ''}|${conversationId ?? ''}`;
+  const lastIdentityRef = useRef(identity);
+  const handledRevRef = useRef(memoryRev);
+  // 记住已处理到哪一次重连：挂载时的值是 0，所以首次连接（不是重连）不会多取一次。
+  const handledReconnectRef = useRef(sseReconnectSeq);
+
+  useEffect(() => {
+    const switched = lastIdentityRef.current !== identity;
+    const memoryMoved = handledRevRef.current !== memoryRev;
+    const reconnected = handledReconnectRef.current !== sseReconnectSeq;
+    lastIdentityRef.current = identity;
+    handledRevRef.current = memoryRev;
+    handledReconnectRef.current = sseReconnectSeq;
+
+    // 立刻取一次：挂载 / 换 Bot / 换会话 / **重连**。
+    //
+    // 重连为什么必须立刻（不防抖）：断线期间写下的记忆我们**根本没收到帧**，`memoryRev` 一直是旧值，
+    // 没有人会再来通知一次；只有重连时重取才能把那笔漏账补上（#646）。防抖 200ms 只会让用户多盯着旧数字看。
+    // 反过来，挂载时 `reconnected` 一定是 false（ref 初始化为当时的序号），所以首次连接不会被当成重连、
+    // 不会因为这条逻辑多取一次。`!memoryMoved` 是原来的「本 effect 只是因为重跑才进来」那一支。
+    if (switched || reconnected || !memoryMoved) return reloadMemory();
+
+    // 事件驱动：合并同一波写入，卸载时定时器与在途请求一起撤掉（面板关着就不会请求）
+    let cleanup: (() => void) | undefined;
+    const timer = setTimeout(() => {
+      cleanup = reloadMemory();
+    }, MEMORY_REFRESH_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      cleanup?.();
+    };
+  }, [identity, memoryRev, sseReconnectSeq, reloadMemory]);
 
   if (!activeBot) return null;
 
@@ -305,6 +349,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
               activeBot={activeBot}
               conversationId={conversationId ?? null}
               onChanged={() => {
+                // 弹窗自己写完一条：立刻取，不等事件合并窗口（事件也会到，但那是同一次写入）
                 reloadMemory();
               }}
             />

@@ -8,6 +8,61 @@
 > 记录规则：发版前把本版本的三段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。检查更新与升级按版本区间把对应段落的原文展示出来（D262 / G-10a），不做三段拆分或折叠。
 
+## v0.40.35 — 2026-12-05
+
+### 更新内容
+
+- **复制斜杠指令不再丢掉命令本身**：聊天里发过 `/skill:<技能名> 帮我看看` 这类快捷指令后，用「复制全文」拿到的文本现在带着指令前缀，粘回输入框能直接重发；以前前缀会被剥掉，粘回去只剩正文，等于一条普通消息。同一处还修了历史话题查看器：只发了指令、没写正文的那种消息，以前在历史里看不到，现在正常显示。
+- **工作台「记忆与能力」卡片会自己更新了**：模型用记忆工具写了一条、你在记忆弹窗里保存或撤销之后，卡片上的百分比、字符数和条数立刻跟着变，不用关掉侧栏再打开。另外补了两个原来必然停在旧值的场景：刚打开工作台、数据还没读完的那一小段时间里写下的记忆，以及网络断过一会儿、重连之后的记忆——这两种以前都收不到通知，界面会一直显示旧数字，现在会重新取一次。
+- **Windows 上不再满屏弹黑色控制台窗口**：以前每条远程命令、每次在「设置 → 运行环境」里探活机器，都会弹出一个空白的 `ssh.exe` 窗口，关掉下一个又来；首次打开运行环境页会对所有机器并发探活，一次能弹几十个。现在这些子进程都在后台运行，不再抢焦点。
+- **发版说明加了自动检查**：说明里如果写了主题列表里根本不存在的名字，或者写了已经被替换掉的中间配色，发版前就会报错拦下。起因是上一版说明里写了一个用户升级后找不到的主题名；这次把检查做成了自动的，并且刻意只对「说明里真的提到了主题」的内容负责，不会因为某一版没碰主题就误报。
+
+### 升级须知
+
+- **有在途工作不能升级**：升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- **前端有改动**，升级后请强制刷新页面（`Ctrl/Cmd+Shift+R`）再用。
+- **Windows 用户**：这一版修的是「远程命令弹出黑窗口」，靠的是给依赖打一个补丁；升级时依赖会重装一遍并自动应用补丁。如果依赖版本和补丁对不上，安装会直接报错停下（而不是装好但退回弹窗行为），按提示升级或回退依赖即可。
+- 这一版不涉及数据库结构变更、配置迁移或命令行参数变化；回退只需 revert 对应提交。
+
+### 技术细节
+
+- 斜杠指令（#638、#639）：`web/src/features/chat/entry/rowModel.ts` 抽出 `userCopyText(entry)`，复制走「指令徽章 + 正文」的等价文本而不是渲染后的气泡文本；`isTopicHistoryVisible(entry, {showThinking, showTools})` 统一历史查看器与主对话的可见性判据，独立指令条目不再被当成空消息过滤掉。`MessageBubbleRow.tsx`、`TopicHistoryDialog.tsx` 各自改为调用这两个函数（#642）。
+- 记忆实时刷新（#641）：`MemoryStore.setWriteListener` 是唯一发布点，`Platform` 注入后往既有 `/api/events` 通道推 `{type:'memory'}`，user scope 不带 botId、bot scope 带；前端 `applyMemoryEvent(payload)` 只记计数器，卡片 200ms 防抖重取，面板关着不发请求。`src/contracts/memory.ts` 补 `MemoryWriteNotice`，`docs/architecture/backend-structure.md` 的 SSE 事件表加 `memory` 行。
+- 记忆卡片补拉（#646，修 #646）：`src/server.ts` 的 `/api/events` 把 `memory` 纳入初始化窗口的缓冲白名单——判据是「这条连接是它唯一的送达通道」，`task` / `subagent` / `approval` 有自己的 catch-up 路径，不纳入以免和全量 refetch 抢顺序；`CapabilitiesSection.tsx` 订阅 `session.sseReconnectSeq`，重连后**立刻**重取（不防抖：断线期间没有帧可合并），`handledReconnectRef` 初始化为当前序号所以首次挂载不会多取一次。
+- Windows 控制台窗口（#645）：`patches/@earendil-works+pi-env+1.8.0.patch` 给 `dist/ssh.js`（一次性命令、`ssh-keygen`）与 `dist/connection.js`（daemon transport）三处 `spawn()` 加 `windowsHide: true`；`scripts/check-pi-env-patch.mjs` 断言版本为 1.8.0 且三处都带该选项，挂在 `postinstall` 与 `npm run check`，依赖升级导致补丁失效时安装直接失败而不是静默退回；`@earendil-works/pi-env` 由 `^1.8.0` 改为精确 `1.8.0`（lock 里本来就是 1.8.0，安装结果不变）。
+- 发版说明守卫（#644、#647）：`test/changelog-theme-labels.test.ts` 从 `web/src/lib/theme.ts` 的 `THEME_PRESETS[].label` 与 `web/src` 实际色值取真值，只检查最新版本段，且只对紧贴「主题 / 预设 / 配色」的引号内容生效；`docs/ops/release.md` 补了这条检查的适用范围与人工核对步骤。上一版说明把同一个预设的两次中间改动写成了「无彩石墨」和新增「工作室白」两项交付，实际是 `cool-slate` 改名「极简纯白」并重做配色，已按最终代码订正。
+- 测试：新增 `test/web-user-copy-text.test.ts`、`test/web-topic-history-visibility.test.ts`、`test/memory-events.test.ts`、`test/web-memory-live-usage.test.ts`、`test/memory-sse-init-window.test.ts`、`test/web-memory-reconnect-refresh.test.ts`、`test/changelog-theme-labels.test.ts`；服务端那条把快照读卡在手动放行的 Promise 上、真实撑开初始化窗口后再落盘一条记忆，断言帧序列里有且只有一条 `memory` 且位于 `connected` 之前。各条均配负对照（还原修复必须变红）。
+- 发版门禁（ab136de1）：`npm run check` 3506 tests / 3494 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
+
+## v0.40.34 — 2026-12-04
+
+### 更新内容
+
+- **聊天里的斜杠指令不再显示成一长串原始命令**：发 `/skill:<技能名> 帮我看看`、`/acp:<智能体> 任务` 这类快捷指令时，用户气泡里只显示指令徽章（技能名 / 智能体显示名）和真正的正文，原始 `/skill:...` 不再混在正文里；排队中的消息行也显示紧凑徽章，撤回编辑时仍保留原文。`/etc/hosts` 这类普通文本、未识别的 `/foo`、以及不存在或没展开的技能/智能体都不会被误判。
+- **Windows 上升级失败时，回滚不再谎报「已恢复」**：根目录和 `web/` 的依赖一起要更新时，如果根目录装完、`web/` 那一步失败，以前的回滚只看「`web/` 的旧依赖挪回来了没有」，就判定整段恢复完毕——根目录其实还留在**新版**依赖上，升级报告却写着回滚成功。现在两个目录分别记录「动过没有、恢复没有」，只要有一处没回到升级前那套，就直接报失败并说明是哪一处。这条只在 Windows 生效；Linux / macOS 是就地重装依赖，行为不变。
+- **「锐利石墨」预设改名「极简纯白」，配色整体重做**：这套配色（预设 id 仍是 `cool-slate`）重做成炭黑单色的极简风——浅色画布换成纯净雪白 `#fafafa`、侧栏 `#f6f7f9`、内容面纯白 `#ffffff`，主按钮从原来的 GitHub 钴蓝变成近黑 `#181a20`，深色主题的主按钮是铂银 `#ebedf0`，整体去掉彩色倾向，接近 Antigravity 那种通透的桌面质感。**这是同一个预设换了名字与配色，不是新增预设**——主题列表里还是四个。
+- **右侧检查器精简**：计划任务、子代理、协作等区块去掉小胶囊与卡片外框，靠间距和分隔线分组；没有内容时只说一句「暂无定时任务」，不再占一块带框的文案。
+- **桌面端分栏去掉立体感**：左右分栏之间不再有嵌进去的阴影和描边，侧栏、检查器、设置弹窗、表单控件改成同一套扁平外观，悬停与选中态更清楚；滚动条改用系统细样式，聊天区滚动时不再左右跳一下，输入框与未发送文本也统一了中英文混排的字体栈。
+- **圆角与设置页细节统一**：弹窗、按钮、输入框、分栏标题栏的圆角统一成一个尺度，设置页各标签页（供应商、扩展、MCP、环境）的边框与间距对齐；检查器里「支持 Cron、固定间隔、单次」「点右上角『新建』」这类重复的引导语也删了，空状态就是一句「暂无定时任务」。
+
+### 升级须知
+
+- 前端有改动，升级后请强制刷新页面（`Ctrl/Cmd+Shift+R`）再用。
+- **选过「锐利石墨」的用户不需要重新选择**：它现在叫「极简纯白」，预设 id 没变，你原来选中的就是它，升级后直接看到新的配色（画布、侧栏、主按钮都变了）。
+- **Windows 用户**：这一版修的是升级失败后回滚的判断（原来会一边报「已恢复」一边把新版依赖留在根目录）。Linux / macOS 的就地重装流程没变。
+- **有在途工作不能升级**：升级会杀掉在途任务，超过 10 分钟的命令会被杀，在途任务不会自动恢复。
+- 这一版不涉及数据库结构、依赖版本或配置变化；回退只需 revert 对应提交。
+
+### 技术细节
+
+- 斜杠指令：新增 `UserSlashCommand` 契约（`src/contracts/thread.ts`），用 `parseExplicitUserSlashCommand` / `normalizeStoredUserSlashCommand` / `stripStoredUserSlashCommand` 三个纯函数区分「存储层已归一化的指令」与「模型侧展开文本」；`live-view-entries.ts` 的 `resolveUserDisplay` 只在拿到 `<skill name="...">` 或 ACP 展开前缀时才把裸 `/<id>` 认成指令，`/etc/hosts` 一类别名不会被误判；用户消息落库时写入结构化 `data.slashCommand`，气泡与排队项共用这一结构，前端 `MessageBubbleRow` / `QueuedMessageRow` 渲染徽章，`reducers` 保留编辑用原文（#634，回归 `test/slash-skill-command.test.ts`、`test/web-store.test.ts`）。
+- 升级回滚：`src/cli/upgrade-deps.ts` 引入 `ParkedDep { parked, restored }`——记录「本轮的旧树挪到哪」，以及「是否已经被挪回原位」；`src/cli/update.ts` 把 `report.dependencies.reinstalled` 的语义改成「这一步真要动依赖」（lockfile 有变化即为真，不再是「装完了」），`dirs` 一进循环就记账（失败的那个目录同样被动过），`npm ci` 失败后旧树挪回成功也不再删记录、只置 `restored`；`src/cli/update-runner.ts` 按 `recorded.restored` 跳过兜底重装（树已在位，Windows 上就地重装还会再撞一次 `EPERM`），旧树被外力移走时照旧按升级前的 lockfile 重装，重装也失败就明确报 `ok: false`（#632，修 #630；回归 `test/upgrade-guard.test.ts` f-⑨ / f-⑩）。
+- 主题：`cool-slate` 这一个预设经过两次改动——#633 先重做成无彩石墨（标签还是「锐利石墨」），`#636` 再定稿为「极简纯白」并改名。所以发版说明里写的是**最终**状态：浅色 `canvas #fafafa` / `sidebar #f6f7f9` / `surface #ffffff` / `accent #181a20`，深色 `accent #ebedf0`。#633 那版中间色值没有留在代码里。`web/src/lib/theme.ts` 与 `web/src/index.css` 的颜色 token 同步更新，`DESIGN.md` 记录新配色（#633、#636，`test/web-theme.test.ts` 覆盖 token 一致性；`test/changelog-theme-labels.test.ts` 钉住「说明里的主题名与色值必须是最终代码里的真值」）。
+- 布局：`web/src/index.css` 与 `web/tailwind.config.js` 统一圆角/描边 token，检查器与设置弹窗改用共享的分区外观；分栏去掉内阴影与描边，滚动条改成标准 `scrollbar-width` / `scrollbar-color`（WebKit 走 `@supports` 回退），聊天区加 `scrollbar-gutter: stable` 免得滚动时横向抖一下；输入框字体栈补上中文字体（#635、#637）。
+- 空状态：`ScheduledTasksSection` 重排，折叠态与展开态都去掉「支持 Cron、固定间隔、单次」「点右上角新建」这类引导语，只留一句「暂无定时任务」，卡片外框改成分隔线分组（#636、#637，`test/web-inspector-ux.test.ts` 覆盖空态文案与单行对齐）。
+- 文档：`docs/ops/release.md` 写明发版节奏（默认一天最多一版、哪些可以攒哪些必须立刻发），并澄清「PR 不要求改 CHANGELOG」（#631）。
+- 发版门禁（master `a7dfc2a1`）：`npm run check` 3459 tests / 3447 pass / 0 fail / 12 skipped；`test:empty-home` 1709 / 1708 pass / 0 fail / 1 skipped；`prompt:snapshot` 5 个场景与快照一致。
+
 ## v0.40.33 — 2026-12-04
 
 ### 更新内容

@@ -121,6 +121,8 @@ export function execGit(
       cwd: options?.cwd ?? process.cwd(),
       timeout: options?.timeout ?? 10000,
       encoding: 'utf8',
+      // Windows 上不加这个，每条 git 命令都会弹一个控制台窗口：检查更新会连着跑 fetch / rev-parse / tag list。
+      windowsHide: true,
       // git 的 stderr 必须与下面的英文分类表（MISSING_REMOTE_REF_PATTERNS / UNREACHABLE_PATTERNS）解耦：
       // 用户 locale 是 zh_CN 时 git 打印「无法找到远程引用」，英文正则匹配不到，
       // 会把「远端分支被删」误报成网络/笼统失败。固定 C locale 让分类只依赖英文文案。
