@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test, { after } from 'node:test';
+import test, { after, type TestContext } from 'node:test';
 
 // Every config file the platform reads on the request path lives in this throwaway data dir.
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-config-cache-'));
@@ -16,6 +16,7 @@ const { resolveSettings, writeGlobalSettings, readGlobalSettings } = await impor
 const { loadSecurityPolicy, saveSecurityPolicy } = await import('../src/domain/security.js');
 const { loadAcpConfig, saveAcpConfig } = await import('../src/domain/acp-config.js');
 const { FileStampCache, fileStamp } = await import('../src/domain/file-cache.js');
+const { writeTextAtomic } = await import('../src/util/files.js');
 const loadSettingsModule = () => import('../src/domain/settings.js');
 const loadCompactionModule = () => import('../src/domain/compaction.js');
 
@@ -46,6 +47,48 @@ function editInPlace(file: string, from: string, to: string): void {
     const next = new Date(Date.now() + 2000);
     fs.utimesSync(file, next, next);
   }
+}
+
+/**
+ * Put `dir` on a pretend filesystem whose timestamps have a one-second grain (HFS+, FAT/exFAT, some network mounts and
+ * some container bind mounts) and whose clock does not tick between two reads.
+ *
+ * That is the worst case `file-cache.ts` documents: an in-place rewrite that keeps the inode and the size leaves
+ * `inode:mtimeNs:ctimeNs:size` identical, so the cache serves the value it parsed before. Freezing instead of
+ * sleeping keeps it deterministic — a test that "usually lands in the same second" is the flake this file is about.
+ * `tick()` moves the virtual second on, which is how "the stamp moved, so the value is re-read" is tested without
+ * waiting for a clock. Only paths at or under `dir` are affected: everything else keeps the real `fs.statSync`.
+ */
+function coarseGrainFilesystem(t: TestContext, dir: string, options: { pinSize?: boolean } = {}): { tick: () => void } {
+  const realStatSync = fs.statSync.bind(fs);
+  const root = path.resolve(dir);
+  const sizeOf = new Map<string, bigint>();
+  let second = BigInt(Math.floor(Date.now() / 1000));
+  t.mock.method(fs, 'statSync', ((target: unknown, opts?: unknown) => {
+    const stat = (realStatSync as (a: unknown, b?: unknown) => unknown)(target, opts);
+    const resolved = typeof target === 'string' ? path.resolve(target) : '';
+    if (!stat || (resolved !== root && !resolved.startsWith(`${root}${path.sep}`))) return stat;
+    const pinned = Object.create(Object.getPrototypeOf(stat)) as Record<string, unknown>;
+    for (const key of Object.getOwnPropertyNames(stat)) pinned[key] = (stat as Record<string, unknown>)[key];
+    pinned.mtimeNs = second * 1_000_000_000n;
+    pinned.ctimeNs = pinned.mtimeNs;
+    pinned.mtimeMs = Number(second) * 1000;
+    pinned.ctimeMs = pinned.mtimeMs;
+    if (options.pinSize) {
+      // FAT32 keeps a directory's size at a fixed 2048 bytes however many entries it holds; ext4/APFS grow it, and a
+      // grown size is a stamp field that moved. The documented limit is "inode, size, mtime and ctime all stay put",
+      // so the worst case pins all four.
+      const first = sizeOf.get(resolved);
+      if (first === undefined) sizeOf.set(resolved, pinned.size as bigint);
+      else pinned.size = first;
+    }
+    return pinned;
+  }) as unknown as typeof fs.statSync);
+  return {
+    tick: () => {
+      second += 1n;
+    },
+  };
 }
 
 // ------------------------------------------------------------------ bot.yaml
@@ -97,16 +140,48 @@ test('the stamp carries the inode: a rewrite with identical mtime and size is st
 
 test('listBots caches the bots/ listing but still sees a directory that appeared by hand', () => {
   const store = new DomainStore();
+  store.readBotIds();
+  const scans = store.botIdScanCount();
+  store.readBotIds();
+  assert.equal(store.botIdScanCount(), scans, 'the second read is a hit, not another readdir');
   const idBefore = store.readBotIds();
   assert.equal(store.getBot('hand-added'), undefined);
-  const scans = store.botIdScanCount();
 
   fs.mkdirSync(botDir('hand-added'), { recursive: true });
   fs.writeFileSync(botYamlPath('hand-added'), 'name: Hand Added\ncreatedAt: 1\nupdatedAt: 1\n');
+  // The listing is keyed by `bots/`'s own stamp, and `mkdir` moves it on every filesystem whose stamps are finer than
+  // the second. A coarse-grain one can fold the mkdir into the second it already recorded, which is the documented
+  // limit rather than something this test may assume away — the coarse-grain case below pins that down.
+  const future = new Date(Date.now() + 3_600_000);
+  fs.utimesSync(PATHS.bots, future, future);
 
   assert.deepEqual(store.readBotIds().sort(), [...idBefore, 'hand-added'].sort());
   assert.equal(store.getBot('hand-added')?.name, 'Hand Added');
   assert.ok(store.botIdScanCount() > scans, 'the directory listing must be re-read after it changed');
+});
+
+test('listBots on a coarse-grain filesystem: the store invalidates the listing itself, a hand mkdir is the limit', (t) => {
+  const coarse = coarseGrainFilesystem(t, PATHS.bots, { pinSize: true });
+  const store = new DomainStore();
+  store.readBotIds();
+  const scans = store.botIdScanCount();
+
+  // Written through the store: `writeBotConfig` invalidates the listing explicitly, so the mkdir underneath does not
+  // have to be visible through the stamp. This is the production path (D45), and on a coarse-grain filesystem the
+  // explicit call is the only thing carrying it — delete `this.botIds.invalidate(PATHS.bots)` and this goes red.
+  const created = store.createBot({ name: 'CoarseGrain' });
+  assert.ok(store.readBotIds().includes(created.id), 'a bot created through the store is listed even when the stamp froze');
+  assert.ok(store.botIdScanCount() > scans, 'the listing was re-read, not served from the cache');
+
+  coarse.tick();
+  store.deleteBot(created.id);
+  assert.ok(!store.readBotIds().includes(created.id), 'a deleted bot leaves the listing the same way');
+
+  // Hand-made directory (rsync, a second process, an editor creating the folder): with the stamp frozen nothing but a
+  // restart can notice. Recorded here so the limit stays visible, not asserted as desirable behaviour.
+  fs.mkdirSync(botDir('hand-made-coarse'), { recursive: true });
+  assert.ok(!store.readBotIds().includes('hand-made-coarse'), 'documented limit: a frozen stamp hides a hand mkdir');
+  assert.ok(new DomainStore().readBotIds().includes('hand-made-coarse'), 'a restart always sees the new directory');
 });
 
 test('a save through the store wins over the cached parse in the same millisecond', () => {
@@ -228,38 +303,90 @@ test('loadAcpConfig hands out a private copy (callers spread it and swap acpAgen
 
 // ------------------------------------------------------------------ the cache itself
 
-test('FileStampCache: a hit skips the parser, a stamp change re-parses, invalidate forces one', () => {
-  const file = path.join(data, 'stamp-probe.txt');
+const countingCache = () => {
   let parses = 0;
   const cache = new FileStampCache<string>((target) => {
     parses += 1;
     return fs.readFileSync(target, 'utf-8');
   });
+  return { cache, parses: () => parses };
+};
+
+test('FileStampCache: a hit skips the parser, a missing path is not stored', () => {
+  const file = path.join(data, 'stamp-probe.txt');
+  const { cache, parses } = countingCache();
 
   assert.equal(cache.get(file), undefined, 'a missing file does not call the parser');
-  assert.equal(parses, 0);
+  assert.equal(parses(), 0);
   assert.equal(cache.size(), 0, 'a miss is not cached');
   for (let i = 0; i < 200; i += 1) cache.get(path.join(data, `no-such-${i}.txt`));
   assert.equal(cache.size(), 0, 'random missing paths must not grow the map');
 
   fs.writeFileSync(file, 'one');
   assert.equal(cache.get(file), 'one');
-  assert.equal(parses, 1);
+  assert.equal(parses(), 1);
   assert.equal(cache.get(file), 'one');
-  assert.equal(parses, 1, 'the second read is a hit');
+  assert.equal(parses(), 1, 'the second read is a hit');
   assert.equal(cache.parseCount(), 1);
-
-  fs.writeFileSync(file, 'two');
-  assert.equal(cache.get(file), 'two');
-  assert.equal(parses, 2);
-
-  cache.invalidate(file);
-  assert.equal(cache.get(file), 'two');
-  assert.equal(parses, 3, 'invalidate drops the entry even when nothing on disk moved');
+  assert.equal(cache.size(), 1, 'a parsed file is remembered');
 
   fs.rmSync(file);
   assert.equal(cache.get(file), undefined);
   assert.equal(cache.size(), 0, 'a deleted file drops its entry instead of being stored as absent');
+});
+
+test('FileStampCache: the write production uses (temp file + rename) is seen, and invalidate forces a parse', () => {
+  const file = path.join(data, 'stamp-atomic.txt');
+  const { cache, parses } = countingCache();
+
+  fs.writeFileSync(file, 'one');
+  assert.equal(cache.get(file), 'one');
+  assert.equal(parses(), 1);
+
+  // `writeTextAtomic` — what `writeYaml` / `writeJson` / every writer in the guard table below goes through. Same
+  // byte length on purpose: the inode is what has to carry the change, not the size.
+  writeTextAtomic(file, 'two');
+  assert.equal(cache.get(file), 'two');
+  assert.equal(parses(), 2, 'the rename moved the stamp, so the parser ran again');
+
+  cache.invalidate(file);
+  assert.equal(cache.get(file), 'two');
+  assert.equal(parses(), 3, 'invalidate drops the entry even when nothing on disk moved');
+});
+
+test('FileStampCache on a coarse-grain filesystem: atomic writes and invalidate still work, an in-place rewrite is the documented limit', (t) => {
+  const file = path.join(data, 'stamp-coarse.txt');
+  const coarse = coarseGrainFilesystem(t, data);
+  const { cache, parses } = countingCache();
+
+  fs.writeFileSync(file, 'one');
+  assert.equal(cache.get(file), 'one');
+  assert.equal(parses(), 1);
+  const stamp = fileStamp(file);
+
+  // In-place rewrite, same byte length: inode, size, mtime and ctime all stay put. `file-cache.ts` says this is the
+  // one case the cache does not promise to notice, and here it does not — it keeps serving the value it parsed.
+  fs.writeFileSync(file, 'two');
+  assert.equal(fileStamp(file), stamp, 'the coarse stamp cannot tell the two writes apart');
+  assert.equal(fs.readFileSync(file, 'utf-8'), 'two', 'the bytes on disk did move; only the stamp did not');
+  assert.equal(cache.get(file), 'one', 'documented limit: a stale but whole value, never a half-read one');
+  assert.equal(parses(), 1, 'the parser did not run again');
+  assert.equal(cache.size(), 1);
+
+  // The stamp is still what the cache compares: once the grain moves on, the same read is a miss again.
+  coarse.tick();
+  assert.equal(cache.get(file), 'two');
+  assert.equal(parses(), 2, 'a moved stamp re-parses, so the limit is "same second", not "never"');
+
+  // Not a limit at all: the writers this repo has (temp + rename) change the inode, so even a frozen stamp sees them.
+  writeTextAtomic(file, 'tre');
+  assert.equal(cache.get(file), 'tre');
+  assert.equal(parses(), 3, 'the atomic write was seen with the stamp frozen');
+
+  // And a writer that bypasses the cache entirely still has the explicit escape hatch.
+  cache.invalidate(file);
+  assert.equal(cache.get(file), 'tre');
+  assert.equal(parses(), 4, 'invalidate drops the entry even with the stamp frozen');
 });
 
 // ------------------------------------------------------------------ cross-module writers
