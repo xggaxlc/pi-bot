@@ -61,7 +61,8 @@
 AGENTS 只留交付门禁。其余命令原来在同一节：
 
 ```bash
-npm run check                     # 门禁一条龙：check:deploy-facts + typecheck + check:web + lint + test
+npm run check                     # 门禁一条龙：check:arch + check:deploy-facts + typecheck + check:web + lint + test
+npm run check:arch                # 架构守卫：值循环 / 跨层导入 / 单文件行数（约 0.8 秒）
 npm run typecheck                 # 只覆盖 src/ 与 test/，不覆盖 web/
 npm run check:web                 # 前端 tsc --noEmit + vite build 到 mkdtemp 的唯一临时目录 + 预压缩 .gz/.br 校验
 npm run lint                      # oxlint 全仓扫描（约 0.2 秒）
@@ -73,6 +74,16 @@ node bin/pi-bot.mjs status        # 查看运行时 PID 锁状态与探活
 node bin/pi-bot.mjs doctor        # 系统诊断（Node 版本 / sharp 原生包 / 三库 / 端口占用）
 node bin/pi-bot.mjs logs -f       # 追踪服务日志
 ```
+
+### 架构守卫（T7）
+
+`scripts/check-arch.mjs` 是 `npm run check` 的第一条 —— 它最快（约 0.8 秒），也最不该被绕过。三条规则：
+
+1. **运行期值循环必须为 0**（`src/` 与 `web/src/`）。**真解析 AST**，不用正则扫 import：`import type` 编译后擦除、`import()` 调用时才求值，两者都不参与模块初始化顺序，正则会把前者当普通 import、把后者整个漏掉，两种错判都让守卫变成安慰剂。判据是值边的强连通分量（Tarjan），`src/` 与 `web/src/` 现在都是 0，这条**没有基线**。
+2. **禁止的跨层导入**，走基线登记：`src/db → src/runtime`、`src/runtime → plugins/{external-content,net-guard}`、`src/routes|src/runtime → src/cli`（`src/cli/git-executable.ts` 这类纯工具是永久例外）。存量违规在 `scripts/check-arch-baseline.json` 里，**只能变少**：新增一条红；`import type` 升级成运行期依赖红；修掉一条却没从基线划掉也红（否则洞里能悄悄还回来）。
+3. **单文件行数棘轮**。基线里的文件不许再长，不在基线里的文件不许新增超过 800 行。行数条目写成**当前值**而不是阈值 —— 半修的文件（2487 → 2000）会把棘轮收紧到 2000，不会白送回去。
+
+修掉违规之后跑 `node scripts/check-arch.mjs --update` 重写基线，并确认 diff 里只有变少的东西。脚本自己的反例在 `test/check-arch.test.ts`：每条规则各一条真脚本夹具，断言的是退出码，不是实现细节。
 
 **交付前 `npm run check` 必须全绿（至少 `typecheck` + `check:web`）。** 不要用 `build:web` 当检查：`emptyOutDir` 会清空 `public/`。
 
