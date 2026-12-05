@@ -338,8 +338,8 @@ test('提示时长的唯一来源是 `VSCODE_OPEN_NOTICE_MS`：失败 6s、成�
   assert.match(vscodeOpenFailureText(Object.assign(new Error('HTTP 500'), { status: 500 })), /^无法在 VS Code 中打开工作区：HTTP 500$/);
 });
 
-test('「目录来路」一行：bot-home / env-cwd 两种文案，排在路径之后、别名提示之前', async () => {
-  const make = (pathSource: 'bot-home' | 'env-cwd', requiresAlias = false) => ({
+test('「目录来路」一行：bot-home / env-cwd 两种文案，排在路径之后', async () => {
+  const make = (pathSource: 'bot-home' | 'env-cwd') => ({
     state: {
       status: 'ready' as const,
       target: {
@@ -348,23 +348,18 @@ test('「目录来路」一行：bot-home / env-cwd 两种文案，排在路径�
         pathSource,
         sshTarget: 'root@dev',
         vscodeUri: 'vscode://vscode-remote/ssh-remote+root@dev/mnt/x',
-        requiresAlias,
-        hint: requiresAlias ? '先去配别名' : null,
       },
     },
   });
 
-  const homeHtml = await renderUi(h(ProjectSectionView, make('bot-home', true)));
+  const homeHtml = await renderUi(h(ProjectSectionView, make('bot-home')));
   assert.match(homeHtml, /data-ui="project-path-source"/);
   assert.ok(homeHtml.includes(PROJECT_PATH_SOURCE_LABELS['bot-home']), 'bot-home 文案');
   assert.ok(
     homeHtml.indexOf('data-ui="project-path"') < homeHtml.indexOf('data-ui="project-path-source"'),
     '来路一行在路径下面',
   );
-  assert.ok(
-    homeHtml.indexOf('data-ui="project-path-source"') < homeHtml.indexOf('data-ui="project-alias-hint"'),
-    '来路一行在别名提示上面',
-  );
+  assert.equal(homeHtml.includes('data-ui="project-alias-hint"'), false, '别名提示条已删除');
 
   const envHtml = await renderUi(h(ProjectSectionView, make('env-cwd')));
   assert.ok(envHtml.includes(PROJECT_PATH_SOURCE_LABELS['env-cwd']), 'env-cwd 文案');
@@ -510,8 +505,6 @@ test('展示层：SSR 只按 props 画，不读 window / 不自己拼 vscode://'
           pathSource: 'bot-home',
           sshTarget: 'root@dev',
           vscodeUri: 'vscode://vscode-remote/ssh-remote+root@dev/mnt/www/pi-bot-dev',
-          requiresAlias: false,
-          hint: null,
         },
       },
     }),

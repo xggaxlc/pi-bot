@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronDown, FolderGit2, Palette } from 'lucide-react';
+import { ChevronDown, Palette } from 'lucide-react';
 import type { SettingSpec, SettingsPayload } from '../../../types';
 import { SettingsModelPicker, type SettingsModelOption } from '../../../components/SettingsModelPicker';
 import { ThemePresetPicker, ThemeSwitcher } from '../../../ui/ThemeSwitcher';
@@ -32,9 +32,6 @@ const FALLBACK_TIMEZONES = [
   'Australia/Sydney',
 ];
 
-const EDITOR_INPUT_BASE =
-  'w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none transition-colors hover:border-[var(--border-strong)] focus:border-[var(--border-strong)] disabled:opacity-60';
-
 function getTimezoneOptions(): string[] {
   try {
     const intl = Intl as unknown as { supportedValuesOf?: (key: string) => string[] };
@@ -57,8 +54,6 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   onDraftChange,
 }) => {
   const timezoneOptions = React.useMemo(() => getTimezoneOptions(), []);
-  const behaviorSpecs = specs.filter((spec) => !spec.key.startsWith('editor.'));
-  const editorSpecs = specs.filter((spec) => spec.key.startsWith('editor.'));
 
   const renderTimezone = (spec: SettingSpec) => {
     const value = String(drafts[spec.key] ?? '');
@@ -108,70 +103,6 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
     );
   };
 
-  const renderEditorField = (spec: SettingSpec) => {
-    const id = `setting-${spec.key.replace(/[^\w-]/g, '-')}`;
-    const value = String(drafts[spec.key] ?? displayValue(spec, spec.default));
-    const overridden = sources?.[spec.key] === 'global';
-
-    if (spec.key !== 'editor.localSshTarget' && spec.key !== 'editor.sshAliases') {
-      return (
-        <SettingControl
-          key={spec.key}
-          spec={spec}
-          draft={drafts[spec.key] ?? displayValue(spec, spec.default)}
-          overridden={overridden}
-          disabled={disabled}
-          onChange={(next) => onDraftChange(spec.key, next)}
-        />
-      );
-    }
-
-    const isAliases = spec.key === 'editor.sshAliases';
-    return (
-      <div key={spec.key} className="space-y-1.5">
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <label htmlFor={id} className="text-xs font-medium text-[var(--text-primary)]">
-            {spec.label}
-          </label>
-          {overridden && (
-            <span className="inline-flex items-center gap-1 text-[11px] text-[var(--accent-brand-fill,var(--accent-brand))] font-medium">
-              <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)]" aria-hidden="true" />
-              已自定义
-            </span>
-          )}
-        </div>
-        {isAliases ? (
-          <textarea
-            id={id}
-            rows={3}
-            value={value}
-            disabled={disabled}
-            autoCapitalize="off"
-            autoCorrect="off"
-            spellCheck={false}
-            placeholder={'每行一条「环境ID=别名」，例如：\nbuild-box=my-build\ngpu-node=gpu-dev'}
-            onChange={(e) => onDraftChange(spec.key, e.target.value)}
-            className={`${EDITOR_INPUT_BASE} min-h-[4.75rem] px-3 py-2 leading-relaxed resize-y`}
-          />
-        ) : (
-          <input
-            id={id}
-            type="text"
-            value={value}
-            disabled={disabled}
-            autoCapitalize="off"
-            autoCorrect="off"
-            spellCheck={false}
-            placeholder="留空自动推断，例如 user@192.168.1.10"
-            onChange={(e) => onDraftChange(spec.key, e.target.value)}
-            className={`${EDITOR_INPUT_BASE} h-9 px-3 py-1.5`}
-          />
-        )}
-        {spec.hint && <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">{spec.hint}</p>}
-      </div>
-    );
-  };
-
   return (
     <div className="divide-y divide-[var(--border-subtle)]">
       {/* 外观主题 */}
@@ -212,7 +143,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           </p>
         </div>
         <div className="space-y-4">
-          {behaviorSpecs.map((spec) =>
+          {specs.map((spec) =>
             spec.key === 'model.default' ? (
               renderModelDefault(spec)
             ) : spec.key === 'locale.timezone' ? (
@@ -229,37 +160,11 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
             ),
           )}
         </div>
-        {behaviorSpecs.length === 0 && (
+        {specs.length === 0 && (
           <p className="text-[11px] text-[var(--text-muted)]">暂无可用的通用设置项。</p>
         )}
       </section>
 
-      {/* VS Code Remote-SSH */}
-      {editorSpecs.length > 0 && (
-        <section
-          aria-label="VS Code 远程连接"
-          className="py-5 last:pb-0 space-y-4"
-        >
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="text-[13px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-                <FolderGit2 className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-                <span>VS Code 远程连接</span>
-              </h3>
-              <span className="text-[11px] text-[var(--text-muted)] font-medium">
-                全局生效
-              </span>
-            </div>
-            <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
-              配置「在 VS Code 中打开」工作区时使用的 SSH 连接目标与别名（Remote-SSH），对所有智能体统一生效。
-            </p>
-          </div>
-
-          <div className="space-y-4 pt-1">
-            {editorSpecs.map(renderEditorField)}
-          </div>
-        </section>
-      )}
     </div>
   );
 };

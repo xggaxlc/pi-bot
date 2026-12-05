@@ -5,14 +5,11 @@ import { api } from './client';
  * 「工作区」区与命令面板「在 VS Code 中打开当前工作区」的取数与跳转（同目录其它 `api/*` 的写法：薄封装 + JSDoc）。
  *
  * 业务口径全在后端（`GET /api/editor/target`）：路径怎么选（bot-home → env-cwd）、`vscodeUri`
- * 怎么拼、要不要配 ssh 别名，前端都不重算 —— 前端只把 `vscodeUri` 交给浏览器，把 `hint` 原样显示。
+ * 怎么拼，前端都不重算 —— 前端只把 `vscodeUri` 交给浏览器。
  *
  * 这个模块同时是这条链路上**用户可见文案的唯一来源**：目录来源怎么说、失败怎么说、404 算空态还是错误，
  * 工作台「工作区」区与命令面板都从这里取（同一个 404 不许在两处说成两种话）。
  */
-/** 后端只说「要配别名」但没给 `hint` 时的默认句（工作台「工作区」区与聊天工作区卡片共用）。 */
-export const DEFAULT_ALIAS_HINT =
-  '这台机器还没配 SSH 别名：先在 ~/.ssh/config 里给它加一个 Host 别名，VS Code 才能连上。';
 
 export interface EditorTargetQuery {
   botId: string;

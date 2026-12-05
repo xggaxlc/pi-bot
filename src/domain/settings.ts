@@ -63,10 +63,6 @@ export const SETTINGS: SettingSpec[] = [
   { key: 'uploads.quotaMb', group: 'data', label: '附件总存储上限', hint: '所有 Bot 的附件文件总空间上限（MB），超出后将优先清理最早的文件（100–102400 MB）。', type: 'int', unit: 'count', default: 10240, overridable: false, min: 100, max: 102400, outOfRange: 'reject' },
   { key: 'uploads.botMaxFileMb', group: 'data', label: 'Bot 单个附件大小上限（MB）', hint: 'Bot 发送单个附件的最大体积（MB），默认 1024 MB（1 GB），范围 1–102400 MB；建议不超过附件总存储上限，否则可能触发自动清理。', type: 'int', unit: 'count', default: 1024, overridable: false, min: 1, max: 102400, outOfRange: 'reject' },
   { key: 'security.autoMode', group: 'security', label: '风险分类自动模式', hint: '在标准安全级别下启用风险评估器，对需要确认的操作进一步区分低风险与高危调用。', type: 'boolean', default: false, overridable: true },
-  // 「在 VS Code 中打开」的两条参数（只读接口 `GET /api/editor/target` 读它们）：都只在本机环境上生效，
-  // 全局一份即可 —— 一台机器的 ssh 目标与别名表对每个 Bot 都一样，Bot 级覆盖只会给出互相矛盾的连接方式。
-  { key: 'editor.localSshTarget', group: 'general', label: 'VS Code 远程目标（本机）', hint: '本机环境在 VS Code Remote-SSH 里的 SSH 目标，如 user@192.168.1.10；留空时用访问地址和当前系统用户推断。', type: 'string', default: '', overridable: false },
-  { key: 'editor.sshAliases', group: 'general', label: '远程机器的 SSH 别名', hint: '你在自己电脑的 ssh config 里给远程机器起的 Host 别名，每行一条「环境ID=别名」；多台也可写在一行里用逗号分隔。非 22 端口或使用独立密钥的机器必须配置。', type: 'string', default: '', overridable: false },
 ];
 
 const SPEC_BY_KEY = new Map(SETTINGS.map((spec) => [spec.key, spec]));
