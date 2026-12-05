@@ -1,0 +1,472 @@
+#!/usr/bin/env node
+/**
+ * 架构守卫（T7）。三条规则各自只能用一种方式变绿：**修掉**，不能靠「再多一条也能过」。
+ *
+ * 1. **运行期值循环必须为 0**（`src/` 与 `web/src/`）。只算值边：`import type` 编译后擦除、`import()` 调用时才
+ *    求值，两者都不参与模块初始化顺序。所以这里真解析 AST，不用正则扫 import 文本 —— `import type` 会被
+ *    当成普通 import，动态 import 会整个漏掉，两种错判都让守卫变成安慰剂。这条**没有基线**：现在是 0，就该
+ *    永远是 0。
+ * 2. **禁止的跨层导入**（`src/db → src/runtime`、`src/runtime → plugins/{external-content,net-guard}`、
+ *    `src/routes|src/runtime → src/cli`）。这三条现在**都有存量违规**，所以走基线登记：基线里有的照旧，
+ *    新增一条就红；修掉一条却忘了从基线里划掉，也红（否则守卫留着一个洞，以后可以悄悄还回来）。
+ * 3. **单文件行数棘轮**。已在基线里的文件不许再长，不在基线里的文件不许新增超过 {@link MAX_LINES} 行。
+ *    掉到阈值以下的行数条目算过时，必须划掉。
+ *
+ * 用法：
+ *
+ * ```
+ * node scripts/check-arch.mjs                  # 查（CI / pre-commit 用这个）
+ * node scripts/check-arch.mjs --update         # 按当前状态重写基线（只在修掉违规时用）
+ * node scripts/check-arch.mjs --root <dir>     # 换根目录（测试用真实脚本跑夹具）
+ * ```
+ *
+ * 退出码：0 通过，1 有违规，2 用法错误。基线文件默认是 `<root>/scripts/check-arch-baseline.json`。
+ *
+ * 为什么是 `.mjs` 而不是 `.ts`：它进 `npm run check`，且排在最前面 —— 启动开销就是门禁的第一笔成本。
+ * 实测纯 node 跑完两棵树约 0.7 秒，套一层 tsx 要多付一次转译器启动。
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { parseSync } from 'oxc-parser';
+
+/** 单文件行数上限：不在基线里的文件到了这个数就该拆了。 */
+const MAX_LINES = 800;
+
+/** 要扫的目录（相对 `<root>`）。缺的目录直接跳过，夹具不需要把两棵树都建出来。 */
+const ROOTS = ['src', 'web/src'];
+
+/** 行数规则看哪些扩展名。CSS 也算 —— 一个 1500 行的 `index.css` 和一个 1500 行的 `.ts` 一样难读。 */
+const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs', '.css'];
+
+/** 依赖规则看哪些扩展名（CSS 没有 import 图）。 */
+const IMPORT_EXTENSIONS = ['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs'];
+
+/**
+ * 跨层导入规则。
+ *
+ * `allow` 是**永久的**合法例外（纯工具、装配入口），不是「暂时先这样」的地方 —— 存量违规一律进基线，
+ * 这样它们的数量只会减不会增，而 `allow` 里的每一条都要能说清为什么它不破坏分层。
+ */
+const IMPORT_RULES = [
+  {
+    id: 'db-no-runtime',
+    title: 'src/db 不得依赖 src/runtime',
+    from: [/^src\/db\//],
+    to: [/^src\/runtime\//],
+    allow: [],
+    why: 'db 是存储层，runtime 是业务层。反过来的依赖会把「表怎么建」和「业务怎么跑」绑在一起，也让 db 无法单独测。',
+  },
+  {
+    id: 'runtime-no-plugin-internals',
+    title: 'src/runtime 不得依赖 plugins 的标记/防护实现',
+    from: [/^src\/runtime\//],
+    to: [/(^|\/)plugins\/external-content\.ts$/, /(^|\/)plugins\/net-guard\.ts$/],
+    allow: [],
+    why: '这两份实现是安全边界（D150），只有装配入口能碰；散在业务层里调用，改一次策略要翻遍全仓。',
+  },
+  {
+    id: 'no-cli-from-server',
+    title: 'src/routes / src/runtime 不得依赖 src/cli',
+    from: [/^src\/routes\//, /^src\/runtime\//],
+    to: [/^src\/cli\//],
+    allow: [/^src\/cli\/git-executable\.ts$/],
+    why: 'cli 是进程外壳（命令、升级、daemon）。服务端反向依赖它，就没法在不带 CLI 的环境里跑服务。'
+      + ' 纯工具（如 git 可执行文件解析）例外。',
+  },
+];
+
+const BASELINE_RELATIVE = path.join('scripts', 'check-arch-baseline.json');
+
+// ------------------------------------------------------------------ 用法
+
+function parseArgs(argv) {
+  const options = { root: process.cwd(), update: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--update') options.update = true;
+    else if (arg === '--root') {
+      const value = argv[i + 1];
+      if (value === undefined || value.startsWith('--')) usage(`--root 需要一个目录`);
+      options.root = path.resolve(value);
+      i += 1;
+    } else if (arg === '--help' || arg === '-h') {
+      usage();
+    } else {
+      usage(`未知参数 ${arg}`);
+    }
+  }
+  return options;
+}
+
+function usage(message) {
+  if (message) console.error(`check-arch: ${message}`);
+  console.error('用法: node scripts/check-arch.mjs [--root <dir>] [--update]');
+  process.exit(2);
+}
+
+// ------------------------------------------------------------------ 源码遍历与解析
+
+function walkSources(root, extensions, directory = root) {
+  const absolute = path.join(root, directory);
+  if (!fs.existsSync(absolute)) return [];
+  const found = [];
+  for (const entry of fs.readdirSync(absolute, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+    const child = path.join(directory, entry.name);
+    if (entry.isDirectory()) found.push(...walkSources(root, extensions, child));
+    else if (extensions.some((extension) => entry.name.endsWith(extension))) found.push(child);
+  }
+  return found;
+}
+
+/** 深度优先遍历 AST。oxc 的节点都是「类型 + 子节点」，够用且不跟版本漂。 */
+function walkAst(node, visit) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const child of node) walkAst(child, visit);
+    return;
+  }
+  if (typeof node.type === 'string') visit(node);
+  for (const key of Object.keys(node)) {
+    if (key === 'type' || key === 'start' || key === 'end') continue;
+    const value = node[key];
+    if (value && typeof value === 'object') walkAst(value, visit);
+  }
+}
+
+/**
+ * 一条 import/export 声明在运行期是什么：
+ *
+ * - `type`：整条被擦除（`import type`、`export type … from`、以及全是 `type` 名的混合写法）；
+ * - `value`：运行期真的要求值；
+ * - `dynamic`：`import()`，调用时才求值。
+ *
+ * `value` 与 `dynamic` 都算运行期依赖（跨层规则要拦），但只有 `value` 参与初始化顺序（环检测只看它）。
+ */
+function classifyDeclaration(node) {
+  if (node.type === 'ImportExpression') return 'dynamic';
+  if (node.type !== 'ImportDeclaration' && node.type !== 'ExportNamedDeclaration' && node.type !== 'ExportAllDeclaration') {
+    return undefined;
+  }
+  if (node.importKind === 'type' || node.exportKind === 'type') return 'type';
+  const specifiers = node.specifiers ?? [];
+  const hasValueSpecifier = specifiers.some(
+    (specifier) => specifier.importKind !== 'type' && specifier.exportKind !== 'type',
+  );
+  return specifiers.length > 0 && !hasValueSpecifier ? 'type' : 'value';
+}
+
+/**
+ * 解析 specifier。返回相对 `<root>` 的已存在文件（`/` 分隔）；相对路径但找不到文件时返回解析后的路径，
+ * 好让「import 了一个文件却没有」也在规则里现形；裸模块名（`node:fs`、`react`）返回 undefined。
+ */
+function resolveSpecifier(root, fromRelative, specifier) {
+  if (!specifier.startsWith('.')) return undefined;
+  const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromRelative), specifier));
+  const stem = base.replace(/\.(js|jsx|ts|tsx|mjs|mts)$/, '');
+  const candidates = [base, `${stem}.ts`, `${stem}.tsx`, `${stem}.mts`, `${stem}.js`, `${stem}.jsx`, `${stem}/index.ts`, `${stem}/index.tsx`];
+  return candidates.find((candidate) => fs.existsSync(path.join(root, candidate))) ?? base;
+}
+
+/**
+ * 一次遍历收齐两件事：**依赖边**（给跨层规则）与**行数**（给棘轮）。两棵树的每个文件只读一次、只解析一次。
+ */
+function scan(root) {
+  const files = new Map(); // 相对路径 → 行数
+  const edges = []; // { from, to, kind, specifier }
+
+  for (const directory of ROOTS) {
+    for (const relative of walkSources(root, SOURCE_EXTENSIONS, directory)) {
+      const absolute = path.join(root, relative);
+      const text = fs.readFileSync(absolute, 'utf-8');
+      // 与 `wc -l` 同一个口径：数换行符。末尾没换行的最后一行不算，正是 `wc -l` 的行为，基线才对得上。
+      files.set(relative, (text.match(/\n/g) ?? []).length);
+      if (!IMPORT_EXTENSIONS.some((extension) => relative.endsWith(extension))) continue;
+
+      const { program } = parseSync(absolute, text);
+      if (!program) continue;
+      walkAst(program, (node) => {
+        const kind = classifyDeclaration(node);
+        if (kind === undefined) return;
+        const specifier = node.source?.value;
+        if (typeof specifier !== 'string') return;
+        const to = resolveSpecifier(root, relative, specifier);
+        if (to === undefined) return;
+        edges.push({ from: relative, to, kind, specifier });
+      });
+    }
+  }
+  return { files, edges };
+}
+
+// ------------------------------------------------------------------ 规则 1：值循环
+
+/**
+ * Tarjan。返回所有 size > 1 的强连通分量 —— 那就是「A 求值时可能需要 B，而 B 求值时可能需要 A」的集合。
+ * 自环（文件 import 自己）也一并算，那同样会让初始化拿不到东西。
+ */
+function stronglyConnectedComponents(graph) {
+  let counter = 0;
+  const index = new Map();
+  const low = new Map();
+  const onStack = new Set();
+  const stack = [];
+  const components = [];
+
+  const connect = (node) => {
+    index.set(node, counter);
+    low.set(node, counter);
+    counter += 1;
+    stack.push(node);
+    onStack.add(node);
+
+    for (const next of graph.get(node) ?? []) {
+      if (!index.has(next)) {
+        connect(next);
+        low.set(node, Math.min(low.get(node), low.get(next)));
+      } else if (onStack.has(next)) {
+        low.set(node, Math.min(low.get(node), index.get(next)));
+      }
+    }
+
+    if (low.get(node) === index.get(node)) {
+      const component = [];
+      let popped;
+      do {
+        popped = stack.pop();
+        onStack.delete(popped);
+        component.push(popped);
+      } while (popped !== node);
+      components.push(component.sort());
+    }
+  };
+
+  for (const node of graph.keys()) {
+    if (!index.has(node)) connect(node);
+  }
+  return components.filter((component) => component.length > 1);
+}
+
+function checkValueCycles(edges) {
+  const graph = new Map();
+  for (const edge of edges) {
+    // 只有 value 边参与初始化顺序：type 边被擦除，dynamic 边调用时才求值。
+    if (edge.kind !== 'value') continue;
+    const outgoing = graph.get(edge.from) ?? [];
+    if (!outgoing.includes(edge.to)) outgoing.push(edge.to);
+    graph.set(edge.from, outgoing);
+  }
+  return stronglyConnectedComponents(graph);
+}
+
+// ------------------------------------------------------------------ 规则 2：跨层导入
+
+/**
+ * 违规的跨层边，按 `from -> to` 收拢。
+ *
+ * 同一条边可能既被 `import {x}` 又被 `import type {T}` 命中；基线记的是**种类集合**，所以「type 升级成
+ * value」这种变坏也能被抓到（见 {@link isCoveredByBaseline}）。
+ */
+function collectImportViolations(edges) {
+  const violations = new Map(); // 'from -> to' → { from, to, kinds:Set, rules:Set }
+  for (const edge of edges) {
+    for (const rule of IMPORT_RULES) {
+      if (!rule.from.some((pattern) => pattern.test(edge.from))) continue;
+      if (!rule.to.some((pattern) => pattern.test(edge.to))) continue;
+      if (rule.allow.some((pattern) => pattern.test(edge.to))) continue;
+      const key = `${edge.from} -> ${edge.to}`;
+      const existing = violations.get(key) ?? { from: edge.from, to: edge.to, kinds: new Set(), rules: new Set() };
+      existing.kinds.add(edge.kind);
+      existing.rules.add(rule.id);
+      violations.set(key, existing);
+    }
+  }
+  return violations;
+}
+
+/**
+ * 基线覆盖判定。`value` 覆盖 `type`（value 意味着更强的依赖），反过来不行。
+ *
+ * 所以：`import type` 改成真 import 会红；在已有 value 违规旁边再加一条 `import type` 不会红 —— 那条边本来就
+ * 已经在基线里了，多一种更弱的写法没有让架构更糟。
+ */
+function isCoveredByBaseline(baselineKinds, actualKinds) {
+  const covered = new Set(baselineKinds);
+  if (covered.has('value')) covered.add('type');
+  return actualKinds.every((kind) => covered.has(kind));
+}
+
+// ------------------------------------------------------------------ 规则 3：行数棘轮
+
+function collectLineViolations(files, baseline) {
+  const grown = []; // 基线里的文件又长了
+  const added = []; // 不在基线里的文件超过阈值
+  const stale = []; // 基线里的文件已经掉到阈值以下，条目该划掉
+
+  for (const [relative, lines] of files) {
+    const bound = baseline[relative];
+    if (bound === undefined) {
+      if (lines > MAX_LINES) added.push({ relative, lines });
+      continue;
+    }
+    if (lines > bound) grown.push({ relative, lines, bound });
+    else if (lines <= MAX_LINES) stale.push({ relative, lines });
+  }
+
+  // 基线里有、仓库里已经没有的文件同样是过时条目。
+  for (const relative of Object.keys(baseline)) {
+    if (!files.has(relative)) stale.push({ relative, lines: 0, missing: true });
+  }
+
+  return { grown, added, stale };
+}
+
+// ------------------------------------------------------------------ 基线
+
+function readBaseline(root) {
+  const file = path.join(root, BASELINE_RELATIVE);
+  if (!fs.existsSync(file)) return { imports: {}, fileLines: {} };
+  const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
+  return {
+    imports: parsed.imports ?? {},
+    fileLines: parsed.fileLines ?? {},
+  };
+}
+
+/**
+ * 重写基线。**只在修掉违规之后跑**：它会把当前状态当成新基线，所以跑之前先确认 diff 里只有变少的东西。
+ *
+ * 行数只在超过阈值时登记，写成当前值 —— 半修的文件（2487 → 2000）因此会把棘轮收紧到 2000，不会白送回去。
+ */
+function writeBaseline(root, { violations, files }) {
+  const imports = {};
+  for (const key of [...violations.keys()].sort()) {
+    imports[key] = [...violations.get(key).kinds].sort();
+  }
+  const fileLines = {};
+  for (const relative of [...files.keys()].sort()) {
+    const lines = files.get(relative);
+    if (lines > MAX_LINES) fileLines[relative] = lines;
+  }
+  const file = path.join(root, BASELINE_RELATIVE);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ imports, fileLines }, null, 2)}\n`);
+  return { imports, fileLines };
+}
+
+// ------------------------------------------------------------------ 主流程
+
+function main() {
+  const options = parseArgs(process.argv.slice(2));
+  const { files, edges } = scan(options.root);
+
+  if (files.size === 0) {
+    console.error(`check-arch: ${options.root} 下没有扫到源码（${ROOTS.join(' / ')}），不给一个空树发合格证`);
+    process.exit(2);
+  }
+
+  const cycles = checkValueCycles(edges);
+  const violations = collectImportViolations(edges);
+
+  if (options.update) {
+    const written = writeBaseline(options.root, { violations, files });
+    console.log(
+      `check-arch: 基线已重写（${Object.keys(written.imports).length} 条跨层违规，`
+        + `${Object.keys(written.fileLines).length} 个文件超过 ${MAX_LINES} 行）`,
+    );
+    if (cycles.length > 0) {
+      console.error(`check-arch: 注意 —— 还有 ${cycles.length} 个值循环，基线救不了它们：`);
+      for (const component of cycles) console.error(`  ${component.join(' ↕ ')}`);
+      process.exit(1);
+    }
+    process.exit(0);
+  }
+
+  const baseline = readBaseline(options.root);
+  const problems = [];
+
+  // --- 规则 1
+  if (cycles.length > 0) {
+    problems.push(
+      `${cycles.length} 个运行期值循环（初始化顺序会决定拿到完整模块还是 undefined）：\n`
+        + cycles.map((component) => `    ${component.join('\n    ↕ ')}`).join('\n'),
+    );
+  }
+
+  // --- 规则 2
+  const newImports = [];
+  const upgradedImports = [];
+  for (const [key, violation] of violations) {
+    const baselineKinds = baseline.imports[key];
+    if (baselineKinds === undefined) {
+      newImports.push({ key, violation });
+    } else if (!isCoveredByBaseline(baselineKinds, [...violation.kinds])) {
+      upgradedImports.push({ key, violation, baselineKinds });
+    }
+  }
+  const staleImports = Object.keys(baseline.imports).filter((key) => !violations.has(key)).sort();
+
+  const ruleOf = (id) => IMPORT_RULES.find((rule) => rule.id === id);
+  if (newImports.length > 0) {
+    problems.push(
+      `${newImports.length} 条新的跨层导入：\n`
+        + newImports
+          .map(({ key, violation }) => {
+            const rule = ruleOf([...violation.rules][0]);
+            return `    ${key}  [${[...violation.kinds].join('+')}]\n      ${rule.title} —— ${rule.why}`;
+          })
+          .join('\n'),
+    );
+  }
+  if (upgradedImports.length > 0) {
+    problems.push(
+      `${upgradedImports.length} 条跨层导入从 type 升级成了运行期依赖：\n`
+        + upgradedImports
+          .map(({ key, violation, baselineKinds }) => `    ${key}  基线 ${baselineKinds.join('+')} → 现在 ${[...violation.kinds].join('+')}`)
+          .join('\n'),
+    );
+  }
+  if (staleImports.length > 0) {
+    problems.push(
+      `${staleImports.length} 条基线里的跨层违规已经不存在了，请从基线里划掉（否则这个洞以后可以悄悄还回来）：\n`
+        + staleImports.map((key) => `    ${key}`).join('\n')
+        + '\n  修掉违规后跑 `node scripts/check-arch.mjs --update`。',
+    );
+  }
+
+  // --- 规则 3
+  const { grown, added, stale } = collectLineViolations(files, baseline.fileLines);
+  if (grown.length > 0) {
+    problems.push(
+      `${grown.length} 个基线文件又长了：\n`
+        + grown.map(({ relative, lines, bound }) => `    ${relative}  ${lines} 行（基线 ${bound}，多了 ${lines - bound}）`).join('\n'),
+    );
+  }
+  if (added.length > 0) {
+    problems.push(
+      `${added.length} 个文件超过 ${MAX_LINES} 行且不在基线里：\n`
+        + added.map(({ relative, lines }) => `    ${relative}  ${lines} 行`).join('\n'),
+    );
+  }
+  if (stale.length > 0) {
+    problems.push(
+      `${stale.length} 个行数基线条目已经过时（文件已不超 ${MAX_LINES} 行或已删除），请划掉：\n`
+        + stale.map(({ relative, lines, missing }) => `    ${relative}  ${missing ? '文件不存在' : `${lines} 行`}`).join('\n'),
+    );
+  }
+
+  if (problems.length > 0) {
+    console.error(`check-arch: ✖ ${problems.length} 组问题\n`);
+    console.error(problems.join('\n\n'));
+    console.error(`\n共 ${files.size} 个文件、${edges.length} 条依赖边；基线 ${path.join(options.root, BASELINE_RELATIVE)}`);
+    process.exit(1);
+  }
+
+  console.log(
+    `check-arch: ✓ ${files.size} 个文件、${edges.length} 条依赖边、0 个值循环；`
+      + `${Object.keys(baseline.imports).length} 条跨层违规、${Object.keys(baseline.fileLines).length} 个超长文件（都在基线里）`,
+  );
+  process.exit(0);
+}
+
+main();

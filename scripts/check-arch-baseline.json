@@ -1,0 +1,155 @@
+{
+  "imports": {
+    "src/db/schedules.ts -> src/runtime/work-items-mutate.ts": [
+      "value"
+    ],
+    "src/db/schedules.ts -> src/runtime/work-items-read.ts": [
+      "value"
+    ],
+    "src/db/schema.ts -> src/runtime/dm-topics-index.ts": [
+      "value"
+    ],
+    "src/db/schema.ts -> src/runtime/receipt-outbox-store.ts": [
+      "value"
+    ],
+    "src/db/schema.ts -> src/runtime/retention-trash.ts": [
+      "value"
+    ],
+    "src/db/schema.ts -> src/runtime/thread-index.ts": [
+      "value"
+    ],
+    "src/db/schema.ts -> src/runtime/usage-ledger.ts": [
+      "value"
+    ],
+    "src/db/work-board.ts -> src/runtime/work-items-mutate.ts": [
+      "value"
+    ],
+    "src/db/work-board.ts -> src/runtime/work-items-read.ts": [
+      "value"
+    ],
+    "src/routes/system-changelog.ts -> src/cli/changelog-notes.ts": [
+      "value"
+    ],
+    "src/routes/system-changelog.ts -> src/cli/update-git.ts": [
+      "value"
+    ],
+    "src/routes/system-upgrade.ts -> src/cli/update.ts": [
+      "type",
+      "value"
+    ],
+    "src/routes/system-upgrade.ts -> src/cli/upgrade-guard.ts": [
+      "type",
+      "value"
+    ],
+    "src/runtime/acp-platform-bridge.ts -> src/plugins/external-content.ts": [
+      "value"
+    ],
+    "src/runtime/bot-transfer-import.ts -> src/cli/upgrade-backup.ts": [
+      "value"
+    ],
+    "src/runtime/collab-service.ts -> src/plugins/external-content.ts": [
+      "value"
+    ],
+    "src/runtime/delivery-batch-flush.ts -> src/plugins/external-content.ts": [
+      "value"
+    ],
+    "src/runtime/direct-models.ts -> src/plugins/net-guard.ts": [
+      "value"
+    ],
+    "src/runtime/extension-authoring.ts -> src/plugins/net-guard.ts": [
+      "value"
+    ],
+    "src/runtime/extension-host.ts -> src/plugins/external-content.ts": [
+      "value"
+    ],
+    "src/runtime/followups.ts -> src/plugins/external-content.ts": [
+      "value"
+    ],
+    "src/runtime/maintenance.ts -> src/cli/upgrade-guard.ts": [
+      "type",
+      "value"
+    ],
+    "src/runtime/mcp-manager.ts -> src/plugins/external-content.ts": [
+      "value"
+    ],
+    "src/runtime/message-reply.ts -> src/plugins/external-content.ts": [
+      "value"
+    ],
+    "src/runtime/retention-service.ts -> src/cli/upgrade-guard.ts": [
+      "value"
+    ],
+    "src/runtime/routine-delivery.ts -> src/plugins/external-content.ts": [
+      "value"
+    ],
+    "src/runtime/task-card-context.ts -> src/plugins/external-content.ts": [
+      "value"
+    ],
+    "src/runtime/update-status.ts -> src/cli/update.ts": [
+      "type",
+      "value"
+    ],
+    "src/runtime/user-message-format.ts -> src/plugins/external-content.ts": [
+      "value"
+    ],
+    "src/runtime/webhooks.ts -> src/plugins/external-content.ts": [
+      "value"
+    ],
+    "src/runtime/work-delivery.ts -> src/plugins/external-content.ts": [
+      "value"
+    ],
+    "src/runtime/work-phase-routine.ts -> src/plugins/external-content.ts": [
+      "value"
+    ],
+    "src/runtime/work-reconcile.ts -> src/plugins/external-content.ts": [
+      "value"
+    ],
+    "src/runtime/work-subagent.ts -> src/plugins/external-content.ts": [
+      "value"
+    ],
+    "src/runtime/work-task-phases.ts -> src/plugins/external-content.ts": [
+      "value"
+    ],
+    "src/runtime/work.ts -> src/plugins/external-content.ts": [
+      "value"
+    ]
+  },
+  "fileLines": {
+    "src/cli/daemon.ts": 912,
+    "src/cli/update-git.ts": 836,
+    "src/cli/update.ts": 839,
+    "src/domain/store.ts": 807,
+    "src/media/inbound-attachments.ts": 1154,
+    "src/media/outbound-files.ts": 1042,
+    "src/routes/threads.ts": 862,
+    "src/runtime/acp-manager.ts": 2403,
+    "src/runtime/acp-platform-bridge.ts": 2036,
+    "src/runtime/acp/direct-chat.ts": 1091,
+    "src/runtime/bot-transfer-import.ts": 1214,
+    "src/runtime/collab-service.ts": 862,
+    "src/runtime/conversation-queue.ts": 1022,
+    "src/runtime/conversation-service.ts": 1536,
+    "src/runtime/extension-authoring.ts": 1678,
+    "src/runtime/extension-host.ts": 2487,
+    "src/runtime/live-view.ts": 1057,
+    "src/runtime/maintenance.ts": 987,
+    "src/runtime/mcp-manager.ts": 927,
+    "src/runtime/models.ts": 843,
+    "src/runtime/receipt-outbox-store.ts": 1166,
+    "src/runtime/thread-query.ts": 1117,
+    "src/runtime/threads.ts": 981,
+    "src/runtime/work-task-phases.ts": 963,
+    "src/runtime/work.ts": 1060,
+    "web/src/app/App.tsx": 868,
+    "web/src/features/chat/ChatArea.tsx": 1081,
+    "web/src/features/chat/ChatInputBar.tsx": 1057,
+    "web/src/features/chat/Composer.tsx": 805,
+    "web/src/features/chat/ProcessStepGroup.tsx": 945,
+    "web/src/features/chat/handoff/useBotHandoff.ts": 1073,
+    "web/src/features/extensions/UiBlockRenderer.tsx": 883,
+    "web/src/features/settings/EditAcpModal.tsx": 848,
+    "web/src/features/settings/ExtensionsTab.tsx": 1321,
+    "web/src/features/sidebar/useSidebarDrag.ts": 1193,
+    "web/src/index.css": 1553,
+    "web/src/lib/processGroup.ts": 882
+  }
+}
