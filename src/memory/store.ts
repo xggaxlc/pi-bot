@@ -101,6 +101,18 @@ export class MemoryStore {
   /** Injected by `Platform`; absent in bare `new MemoryStore(db)` constructions (tests, reindex tools). */
   private writeListener: ((notice: MemoryWriteNotice) => void) | null = null;
 
+  /**
+   * 正在进行的写入：谁写的（`writeStack` 栈顶），以及这次写入到底动没动过记忆文件（`writeDirty`）。
+   *
+   * #643：`memory` 事件不再由每个写入口手写 `notifyWrite` —— 漏一处不会编译失败，只是那个入口写完记忆后
+   * 界面不刷新（静默退化）。现在 `withWriteNotice` 是唯一的发布点，它问的是 `writeMemoryFile` /
+   * `removeMemoryFile`（仅有的两个改记忆文件的地方）留下的这笔账。
+   */
+  private writeStack: { scope: MemoryScope; owner: string }[] = [];
+
+  /** 只用最外层写入持有它：收敛成「一次调用 = 每个 (scope, owner) 最多一条」。 */
+  private writeDirty: Map<string, { scope: MemoryScope; owner: string }> | null = null;
+
   setProvider(provider: MemoryProvider | null): void {
     this.providerImpl = provider;
   }
@@ -116,6 +128,69 @@ export class MemoryStore {
    */
   setWriteListener(listener: ((notice: MemoryWriteNotice) => void) | null): void {
     this.writeListener = listener;
+  }
+
+  /**
+   * One memory write in flight — and the **only** place a `memory` notice is published (#643).
+   *
+   * 每个写入口（`apply` / `replaceAll` / `undo` / `writeTopic` / `deleteTopic`）都把正文交给它，于是通知不再
+   * 依赖「记得调一下」：`fn` 正常返回时，凡是真的动过记忆文件的 (scope, owner) 各发**恰好一条**；被拒绝、早退、
+   * 抛错都是零条 —— 这与重构前「通知是写路径的最后一句」逐字同口径（没落盘就没有可重取的新内容）。
+   *
+   * 嵌套共用最外层的发布时机、按 (scope, owner) 去重，所以：
+   * - `persist` 的 provider 回调里再写同一份记忆，不会变成两条（外层的写已经算作这条通知）；
+   * - 换个 scope 再写（比如整理记忆时先写 topic 再改 L1）按各自的 scope 各一条，语义与手写时一致。
+   *
+   * `owner` 与 `ownerFor()` 同口径：bot scope 是 bot id，共享记忆是 `'global'`。
+   */
+  private withWriteNotice<T>(scope: MemoryScope, owner: string, fn: () => T): T {
+    const outermost = this.writeDirty === null;
+    if (outermost) this.writeDirty = new Map();
+    this.writeStack.push({ scope, owner });
+    try {
+      const result = fn();
+      // 只在**正常返回**时发布：重构前通知是各个写路径的最后一句，中途抛错就发不出去，这里保持同一口径。
+      if (outermost) this.publishWriteNotices();
+      return result;
+    } finally {
+      this.writeStack.pop();
+      if (outermost) this.writeDirty = null;
+    }
+  }
+
+  /**
+   * 最外层写入收尾：每个真的动过记忆文件的 (scope, owner) 各一条。
+   *
+   * 遍历前先把账本**交出去**（`writeDirty = null`），于是监听器回调里再写记忆时，那次写入会看到「没有在途
+   * 写入」而自己成为最外层、自己发布 —— 这正是重构前的行为（通知是每个写路径的最后一句，重入写入照发一条）。
+   * 本函数继续遍历交出去的这份快照，不会漏发。今天没有这种接法（`writeListener` 只发 SSE），但少了这一步
+   * 重入写入的通知会被静默吞掉，属于重构不该改变的行为。
+   */
+  private publishWriteNotices(): void {
+    const dirty = this.writeDirty;
+    if (!dirty) return;
+    // 交账本：异步回调 / 重入写入从这里开始算「最外层」，自己的写入自己发。
+    this.writeDirty = null;
+    for (const written of dirty.values()) this.notifyWrite(written.scope, written.owner);
+  }
+
+  /** The only way a memory file is written — and it also books the enclosing write as landed. */
+  private writeMemoryFile(file: string, text: string): void {
+    writeTextAtomic(file, text);
+    this.markLanded();
+  }
+
+  /** The only way a memory file is removed (a topic file, and undoing its creation). */
+  private removeMemoryFile(file: string): void {
+    fs.rmSync(file);
+    this.markLanded();
+  }
+
+  private markLanded(): void {
+    if (!this.writeDirty) return;
+    const current = this.writeStack[this.writeStack.length - 1];
+    if (!current) return;
+    this.writeDirty.set(`${current.scope}\u0000${current.owner}`, current);
   }
 
   limitsFor(bot: BotConfig): MemoryLimits {
@@ -176,6 +251,10 @@ export class MemoryStore {
 
   // ------------------------------------------------------------------ write
   apply(scope: MemoryScope, op: MemoryOp, bot: BotConfig, actor: MemoryActor): MemoryResult {
+    return this.withWriteNotice(scope, this.ownerFor(scope, bot), () => this.applyInner(scope, op, bot, actor));
+  }
+
+  private applyInner(scope: MemoryScope, op: MemoryOp, bot: BotConfig, actor: MemoryActor): MemoryResult {
     if (op.action === 'view') {
       const view = this.read(scope, bot);
       return { ok: true, message: renderUsage(view), view };
@@ -261,6 +340,10 @@ export class MemoryStore {
    * edited entries are written as `src:ui pin`, because the person editing is the user.
    */
   replaceAll(scope: MemoryScope, text: string, bot: BotConfig, actor: MemoryActor): MemoryResult {
+    return this.withWriteNotice(scope, this.ownerFor(scope, bot), () => this.replaceAllInner(scope, text, bot, actor));
+  }
+
+  private replaceAllInner(scope: MemoryScope, text: string, bot: BotConfig, actor: MemoryActor): MemoryResult {
     const current = this.read(scope, bot);
     const nextText = composeText(this.carryOverMeta(current.text, text), extractTopicsSection(text));
     const nextUsed = bodyLength(nextText);
@@ -305,7 +388,7 @@ export class MemoryStore {
   ): void {
     const file = this.fileFor(scope, bot);
     const owner = this.ownerFor(scope, bot);
-    writeTextAtomic(file, after);
+    this.writeMemoryFile(file, after);
     this.db.upsertMemoryDoc({ scope, owner, path: file, text: after });
     this.db.recordEvent({
       scope,
@@ -321,17 +404,19 @@ export class MemoryStore {
     // M-d: the journal line rides on a *successful* L1 write — never on a rejected one, never a second time for an
     // "already exists" add (that path returns before `persist`). A failed append logs and changes nothing here.
     if (note) appendJournalLine({ botId: bot.id, text: note, src: actor.source });
-    this.notifyWrite(scope, scope === 'bot' ? bot.id : undefined);
   }
 
   /**
    * Tell whoever listens (SSE) that this scope's memory moved. Never lets a listener break the write itself.
    * `botId` is only passed for `bot` scope: shared memory (`owner === 'global'`) concerns every connection.
+   *
+   * 只有 `withWriteNotice` 调它。写入口里手写一句 `this.notifyWrite(...)` 就是 #643 要防的静默退化：
+   * 漏掉不会编译失败，只是那个入口写完记忆后界面不刷新。
    */
-  private notifyWrite(scope: MemoryScope, botId?: string): void {
+  private notifyWrite(scope: MemoryScope, owner: string): void {
     const listener = this.writeListener;
     if (!listener) return;
-    const notice: MemoryWriteNotice = scope === 'user' ? { scope } : { scope, botId: botId ?? '' };
+    const notice: MemoryWriteNotice = scope === 'user' ? { scope } : { scope, botId: owner };
     if (notice.scope === 'bot' && !notice.botId) return;
     try {
       listener(notice);
@@ -353,16 +438,21 @@ export class MemoryStore {
     if (!isUndoableMemoryOp(event.op)) {
       return { ok: false, message: `#${eventId} 是 ${event.op}，不是可撤销的变更` };
     }
+    return this.withWriteNotice(event.scope, event.owner, () => this.undoInner(eventId, event, actor));
+  }
 
+  private undoInner(eventId: number, event: MemoryEvent, actor: MemoryActor): { ok: boolean; message: string } {
     if (event.op.startsWith('topic:') || event.op.startsWith('topic-delete:')) {
       const target = safeTopicName(event.op.replace(/^topic(?:-delete)?:/, ''));
       const topicDir = path.join(path.dirname(this.scopeFile(event.scope, event.owner)), 'topics');
       const topicFile = path.join(topicDir, target);
       if (event.before === '') {
-        if (fs.existsSync(topicFile)) fs.rmSync(topicFile);
+        if (fs.existsSync(topicFile)) this.removeMemoryFile(topicFile);
+        // 撤销已经成功了：文件被人先删掉也照样发一条（重构前就是如此，重取一次是幂等的）。
+        else this.markLanded();
         this.db.deleteMemoryDoc({ scope: event.scope, owner: event.owner, path: topicFile });
       } else {
-        writeTextAtomic(topicFile, event.before);
+        this.writeMemoryFile(topicFile, event.before);
         this.db.upsertMemoryDoc({ scope: event.scope, owner: event.owner, path: topicFile, text: event.before });
       }
       this.db.recordEvent({
@@ -376,13 +466,12 @@ export class MemoryStore {
         conversationId: actor.conversationId ?? null,
       });
       this.syncTopicIndexByOwner(event.scope, event.owner);
-      this.notifyWrite(event.scope, event.scope === 'bot' ? event.owner : undefined);
       return { ok: true, message: `已撤销变更 #${eventId}` };
     }
 
     const file = this.scopeFile(event.scope, event.owner);
     if (event.before.length > 0 && !fs.existsSync(file)) return { ok: false, message: '目标文件不存在' };
-    writeTextAtomic(file, event.before);
+    this.writeMemoryFile(file, event.before);
     this.db.upsertMemoryDoc({ scope: event.scope, owner: event.owner, path: file, text: event.before });
     this.db.recordEvent({
       scope: event.scope,
@@ -395,7 +484,6 @@ export class MemoryStore {
       conversationId: actor.conversationId ?? null,
     });
     this.syncTopicIndexByOwner(event.scope, event.owner);
-    this.notifyWrite(event.scope, event.scope === 'bot' ? event.owner : undefined);
     return { ok: true, message: `已撤销变更 #${eventId}` };
   }
 
@@ -430,6 +518,18 @@ export class MemoryStore {
     bot: BotConfig,
     actor: MemoryActor,
   ): { ok: boolean; message: string } {
+    return this.withWriteNotice(scope, this.ownerFor(scope, bot), () =>
+      this.writeTopicInner(scope, name, text, bot, actor),
+    );
+  }
+
+  private writeTopicInner(
+    scope: MemoryScope,
+    name: string,
+    text: string,
+    bot: BotConfig,
+    actor: MemoryActor,
+  ): { ok: boolean; message: string } {
     const secret = SECRET_PATTERNS.find(({ pattern }) => pattern.test(text));
     if (secret) {
       return { ok: false, message: `拒绝写入：内容看起来包含 ${secret.name}。密钥不要写进记忆。` };
@@ -449,7 +549,7 @@ export class MemoryStore {
     const owner = this.ownerFor(scope, bot);
     const file = path.join(this.topicsDir(scope, bot), target);
     const before = readText(file);
-    writeTextAtomic(file, text);
+    this.writeMemoryFile(file, text);
     this.db.upsertMemoryDoc({ scope, owner, path: file, text });
     this.db.recordEvent({
       scope,
@@ -462,17 +562,25 @@ export class MemoryStore {
       conversationId: actor.conversationId ?? null,
     });
     this.syncTopicIndexByOwner(scope, owner);
-    this.notifyWrite(scope, scope === 'bot' ? bot.id : undefined);
     return { ok: true, message: `已写入 ${target}（${text.length} 字符）` };
   }
 
   deleteTopic(scope: MemoryScope, name: string, bot: BotConfig, actor: MemoryActor): { ok: boolean; message: string } {
+    return this.withWriteNotice(scope, this.ownerFor(scope, bot), () => this.deleteTopicInner(scope, name, bot, actor));
+  }
+
+  private deleteTopicInner(
+    scope: MemoryScope,
+    name: string,
+    bot: BotConfig,
+    actor: MemoryActor,
+  ): { ok: boolean; message: string } {
     const target = safeTopicName(name);
     const file = path.join(this.topicsDir(scope, bot), target);
     if (!fs.existsSync(file)) return { ok: false, message: '主题文件不存在' };
     const owner = this.ownerFor(scope, bot);
     const before = readText(file);
-    fs.rmSync(file);
+    this.removeMemoryFile(file);
     this.db.deleteMemoryDoc({ scope, owner, path: file });
     this.db.recordEvent({
       scope,
@@ -485,7 +593,6 @@ export class MemoryStore {
       conversationId: actor.conversationId ?? null,
     });
     this.syncTopicIndexByOwner(scope, owner);
-    this.notifyWrite(scope, scope === 'bot' ? bot.id : undefined);
     return { ok: true, message: `已删除 ${target}` };
   }
 
@@ -505,7 +612,7 @@ export class MemoryStore {
     const body = splitEntries(currentText).join(ENTRY_SEPARATOR);
     const next = index ? `${body}${body ? '\n\n' : ''}${index}` : body;
     if (next === currentText) return;
-    writeTextAtomic(file, next);
+    this.writeMemoryFile(file, next);
     this.db.upsertMemoryDoc({ scope, owner, path: file, text: next });
   }
 
