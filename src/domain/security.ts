@@ -1,5 +1,6 @@
 import { PATHS } from '../config.js';
 import { readYaml, writeYaml } from '../util/files.js';
+import { FileStampCache } from './file-cache.js';
 import { shellIsolationEnabled } from './path-normalize.js';
 import type { Capability, Decision, SecurityOverride, SecurityPolicy, SecurityPreset } from '../contracts/settings.js';
 
@@ -105,9 +106,18 @@ export const DEFAULT_SECURITY: SecurityPolicy = {
   preset: 'standard',
 };
 
-/** Global policy, read fresh so a hand edit of `data/security.yaml` takes effect without a restart. */
+/**
+ * `data/security.yaml`, cached by its own stamp (`file-cache.ts`) — it is read on every approval decision.
+ * `saveSecurityPolicy` invalidates the entry it replaced, so the next `loadSecurityPolicy()` is the new value;
+ * a hand edit is caught by the stamp, so it still takes effect without a restart.
+ */
+const securityYaml = new FileStampCache<Partial<SecurityPolicy>>((file) =>
+  readYaml<Partial<SecurityPolicy>>(file, {}),
+);
+
+/** Global policy. A hand edit of `data/security.yaml` takes effect on the next call, without a restart. */
 export function loadSecurityPolicy(): SecurityPolicy {
-  const raw = readYaml<Partial<SecurityPolicy>>(PATHS.security, {});
+  const raw = securityYaml.get(PATHS.security) ?? {};
   return {
     preset: (raw.preset as SecurityPreset) ?? DEFAULT_SECURITY.preset,
   };
@@ -120,6 +130,7 @@ export function saveSecurityPolicy(policy: SecurityPolicy): void {
   writeYaml(PATHS.security, {
     preset,
   });
+  securityYaml.invalidate(PATHS.security);
 }
 
 /**

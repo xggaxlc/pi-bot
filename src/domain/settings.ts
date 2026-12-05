@@ -23,11 +23,11 @@
  * from the model window, not a trigger, and it no longer takes part in the calculation. With nothing in
  * `keys`, the key falls back to its own default (400k); a saved value wins.
  */
-import fs from 'node:fs';
 import path from 'node:path';
 import { PATHS, botDir } from '../config.js';
 import { readYaml, writeYaml } from '../util/files.js';
 import { isValidTimezone, resolveDefaultTimezone } from './cron.js';
+import { FileStampCache } from './file-cache.js';
 import { parseVisibleModels, VISIBLE_MODELS_SETTING } from '../contracts/model-visibility.js';
 import type { SettingSource, SettingSpec, SettingValue, SettingsGroup } from '../contracts/settings.js';
 
@@ -87,6 +87,38 @@ interface SettingsFile {
 interface BotFile {
   overrides?: Record<string, unknown>;
   [key: string]: unknown;
+}
+
+/**
+ * Both files are read on hot paths (every `resolveSettings` call — dispatch, thread instructions, scheduler,
+ * uploads GC). The parse is cached by the file's own stamp (`file-cache.ts`) and the two writers below invalidate
+ * the entry they replaced, so a saved — or hand-edited — `settings.yaml` / `bot.yaml` is visible to the next read
+ * without a restart, exactly as before.
+ *
+ * What is cached is the parsed YAML, never a derived answer: `readGlobalState()` / `readBotOverrides()` still build
+ * a fresh object per call, so no caller gets a shared mutable result.
+ */
+const settingsYaml = new FileStampCache<SettingsFile>((file) => readYaml<SettingsFile>(file, {}));
+const botYamlFile = new FileStampCache<BotFile>((file) => readYaml<BotFile>(file, {}));
+
+/** Only `writeGlobalSettings` / `writeModelCompaction` / `writeBotOverrides` may hand out the parsed object. */
+function settingsFile(): SettingsFile {
+  return settingsYaml.get(PATHS.settings) ?? {};
+}
+
+/**
+ * Drop the cached `settings.yaml`.
+ *
+ * `compaction.ts` writes the same file (its legacy `compaction:` block) from a different module. Before this cache
+ * existed every read re-parsed, so a foreign writer needed nothing; now it must say so, or the next read serves the
+ * pre-write copy until the stamp happens to move. That is a correctness hole, not a performance one — the explicit
+ * invalidation is the rule `file-cache.ts` documents, and every writer has to follow it.
+ *
+ * Exported rather than having `compaction.ts` reach for `settingsYaml`: the cache stays private here, and the one
+ * supported way to write `settings.yaml` outside this module is `saveCompactionSettings()`.
+ */
+export function invalidateSettingsCache(): void {
+  settingsYaml.invalidate(PATHS.settings);
 }
 
 // ------------------------------------------------------------------ schema helpers
@@ -217,7 +249,7 @@ function deletePath(root: Record<string, unknown>, key: string): void {
  * counts as unset: `writeGlobalSettings` never persists those, so the two stay consistent.
  */
 function readGlobalState(): { values: Record<string, SettingValue>; explicit: Record<string, boolean> } {
-  const file = readYaml<SettingsFile>(PATHS.settings, {});
+  const file = settingsFile();
   const keys = file.keys && typeof file.keys === 'object' ? file.keys : {};
   const legacy = file.compaction && typeof file.compaction === 'object' ? file.compaction : {};
   const values: Record<string, SettingValue> = {};
@@ -277,7 +309,7 @@ export function resolveBotMaxAttachmentBytes(): number {
  * The legacy `compaction` block is left alone.
  */
 export function writeGlobalSettings(patch: Record<string, unknown>): Record<string, SettingValue> {
-  const file = readYaml<SettingsFile>(PATHS.settings, {});
+  const file = settingsFile();
   const keys: Record<string, unknown> =
     file.keys && typeof file.keys === 'object' && !Array.isArray(file.keys) ? { ...file.keys } : {};
 
@@ -308,6 +340,7 @@ export function writeGlobalSettings(patch: Record<string, unknown>): Record<stri
   if (Object.keys(keys).length > 0) next.keys = keys;
   else delete next.keys;
   writeYaml(PATHS.settings, next);
+  settingsYaml.invalidate(PATHS.settings);
   return readGlobalSettings();
 }
 
@@ -344,7 +377,7 @@ function checkModelTrigger(value: unknown, modelKey: string): number {
 
 /** The table, cleaned: a hand-edited row that does not parse is dropped instead of breaking compaction. */
 export function readModelCompaction(): Record<string, number> {
-  const file = readYaml<SettingsFile>(PATHS.settings, {});
+  const file = settingsFile();
   const out: Record<string, number> = {};
   for (const [rawKey, value] of Object.entries(modelCompactionTable(file))) {
     const key = rawKey.trim();
@@ -358,7 +391,7 @@ export function readModelCompaction(): Record<string, number> {
 
 /** Patch the table; a `null` value deletes that model's row. Returns the whole table afterwards. */
 export function writeModelCompaction(patch: Record<string, number | null>): Record<string, number> {
-  const file = readYaml<SettingsFile>(PATHS.settings, {});
+  const file = settingsFile();
   const table: Record<string, unknown> = { ...modelCompactionTable(file) };
   for (const [rawKey, value] of Object.entries(patch)) {
     const key = checkModelKey(rawKey);
@@ -372,6 +405,7 @@ export function writeModelCompaction(patch: Record<string, number | null>): Reco
   if (Object.keys(table).length > 0) next.modelCompaction = table;
   else delete next.modelCompaction;
   writeYaml(PATHS.settings, next);
+  settingsYaml.invalidate(PATHS.settings);
   return readModelCompaction();
 }
 
@@ -389,11 +423,14 @@ function botFilePath(botId: string): string {
   return path.join(botDir(botId), 'bot.yaml');
 }
 
-/** Raw `bot.yaml` contents, or `undefined` when the bot does not exist. */
+/**
+ * Raw `bot.yaml` contents, or `undefined` when the bot does not exist.
+ *
+ * A copy, because `writeBotOverrides` edits the `overrides` tree of what it gets back.
+ */
 function readBotFileRaw(botId: string): BotFile | undefined {
-  const file = botFilePath(botId);
-  if (!fs.existsSync(file)) return undefined;
-  return readYaml<BotFile>(file, {});
+  const parsed = botYamlFile.get(botFilePath(botId));
+  return parsed === undefined ? undefined : structuredClone(parsed);
 }
 
 /**
@@ -448,7 +485,11 @@ export function writeBotOverrides(botId: string, patch: Record<string, unknown>)
   const next: BotFile = { ...file };
   if (Object.keys(overrides).length > 0) next.overrides = overrides;
   else delete next.overrides;
-  writeYaml(botFilePath(botId), next);
+  const target = botFilePath(botId);
+  writeYaml(target, next);
+  // Explicit, not just "the stamp moved": `saveBot` (store.ts) is a different module, and a same-millisecond
+  // re-read must never see the version this write replaced.
+  botYamlFile.invalidate(target);
   return readBotOverrides(botId);
 }
 

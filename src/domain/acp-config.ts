@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PATHS } from '../config.js';
+import { FileStampCache } from './file-cache.js';
 import type {
   AcpAgentConfig,
   AcpAgentInput,
@@ -62,14 +63,17 @@ export function resolveAcpConfigPath(): string {
 }
 
 /**
- * Reads and parses `acp.json`.
- * If the file does not exist or is empty/corrupt, safely returns `{ acpAgents: {} }`.
+ * Parsed `acp.json` per path, keyed by the file's own stamp (`file-cache.ts`): the ACP list is read on every
+ * roster render, spawn and route check, and only changes when someone saves it. `saveAcpConfig` invalidates the
+ * path it wrote, so a save is visible to the next read; a hand edit is caught by the stamp.
+ *
+ * The cached object is never handed out directly — `loadAcpConfig` returns a copy, so callers keep getting a fresh
+ * graph per call, exactly like the `JSON.parse` this replaces (several of them spread it and swap `acpAgents`).
  */
-export function loadAcpConfig(customPath?: string): AcpConfigFile {
-  const filePath = customPath || resolveAcpConfigPath();
-  if (!fs.existsSync(filePath)) {
-    return { acpAgents: {} };
-  }
+const acpConfigCache = new FileStampCache<AcpConfigFile>((file) => parseAcpConfig(file));
+
+/** Reads and parses `acp.json`. Missing / empty / corrupt all mean `{ acpAgents: {} }`. */
+function parseAcpConfig(filePath: string): AcpConfigFile {
   try {
     const raw = fs.readFileSync(filePath, 'utf8').trim();
     if (!raw) return { acpAgents: {} };
@@ -86,6 +90,16 @@ export function loadAcpConfig(customPath?: string): AcpConfigFile {
     log.warn(`reading acp.json from ${filePath} failed:`, error);
     return { acpAgents: {} };
   }
+}
+
+/**
+ * Reads and parses `acp.json`.
+ * If the file does not exist or is empty/corrupt, safely returns `{ acpAgents: {} }`.
+ */
+export function loadAcpConfig(customPath?: string): AcpConfigFile {
+  const filePath = customPath || resolveAcpConfigPath();
+  const parsed = acpConfigCache.get(filePath);
+  return parsed ? structuredClone(parsed) : { acpAgents: {} };
 }
 
 /** Atomically writes `acp.json` using a temp file with `0o600` permissions. */
@@ -109,6 +123,8 @@ export function saveAcpConfig(config: AcpConfigFile, customPath?: string): void 
     }
     throw error;
   }
+  // Explicit, not just "the stamp moved": two saves inside the same millisecond must be visible to the next read.
+  acpConfigCache.invalidate(filePath);
 }
 
 function assertNoControlChars(value: string, fieldLabel: string): void {
