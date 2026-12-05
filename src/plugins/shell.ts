@@ -467,7 +467,7 @@ export function createShellBashTool(
           api.diagnostic({
             severity: 'warn',
             code: 'remote_spill_cleanup_failed',
-            message: '[远端输出文件未能脱敏或删除，路径已隐藏；请检查该远程机器的临时目录]',
+            message: '[远端输出文件未能脱敏或删除（' + (remoteSpillEnv?.id ?? 'unknown') + '），路径已隐藏；请检查该远程机器的临时目录]',
           });
         }
         for (const item of deferredFullOutputDiags) {
@@ -501,20 +501,27 @@ export function createShellBashTool(
               {
                 severity: 'info' as const,
                 code: 'output_truncated',
-                message: '[输出已截断至最后 400 行 / 16KB；可用管道过滤或重定向到文件后用 read 查看]',
+                message:
+                  failedSpillPaths.size > 0
+                    ? '[输出已截断；完整输出文件未能安全保留（路径已隐藏），请用管道过滤或重定向到新文件后分段查看]'
+                    : '[输出已截断至最后 400 行 / 16KB；可用管道过滤或重定向到文件后用 read 查看]',
               },
             ],
           };
         }
         return redacted;
       } catch (error) {
-        await finalizeSpills();
+        const failedSpillPaths = await finalizeSpills();
         if (error instanceof Error && UPSTREAM_TIMEOUT.test(error.message)) {
           throw new Error(timeoutText(seconds));
         }
         if (error instanceof Error) {
-          const redactedMsg = redactWithNeedles(error.message, needles);
-          if (redactedMsg !== error.message) {
+          let redactedMsg = redactWithNeedles(error.message, needles);
+          for (const spillPath of failedSpillPaths) {
+            redactedMsg = redactedMsg.split(spillPath).join(REDACTED_MARKER);
+          }
+          // 有 spill 失败时重建 Error：pi-env 的 aborted 错误带 spillPath 字段，只改 message 会把字段原样带走。
+          if (redactedMsg !== error.message || failedSpillPaths.size > 0) {
             const safeErr = new Error(redactedMsg);
             safeErr.name = error.name;
             if ('code' in error && typeof (error as { code?: unknown }).code === 'string') {
