@@ -1,0 +1,189 @@
+const KNOWN_PLATFORM_TOOL_NAMES = new Set([
+  'memory',
+  'memory_files',
+  'memory_search',
+  'send_file',
+  'env_list',
+  'remote_bash',
+  'list_bots',
+  'list_tasks',
+  'send_message',
+  'assign_task',
+  'message_task',
+  'cancel_task',
+  'report_to_user',
+  'spawn_subagent',
+  'cancel_subagent',
+  'routine_list',
+  'routine_create',
+  'routine_update',
+  'routine_pause',
+  'routine_resume',
+  'routine_delete',
+  'routine_run_now',
+  'routine_cancel_run',
+  'routine_history',
+  'routine_complete',
+]);
+
+const BUILTIN_ACP_TOOL_ALIASES: Readonly<Record<string, string>> = {
+  // 计划与步骤更新
+  update_steps: 'acp_plan',
+  update_plan: 'acp_plan',
+  todo_write: 'acp_plan',
+  todo_update: 'acp_plan',
+  write_todos: 'acp_plan',
+  taskcreate: 'acp_plan',
+  taskupdate: 'acp_plan',
+  todo_read: 'todo_read',
+  tasklist: 'todo_read',
+  taskget: 'todo_read',
+  // 提问与子智能体
+  ask_question: 'acp_ask',
+  askuserquestion: 'acp_ask',
+  request_user_input: 'acp_ask',
+  invoke_subagent: 'acp_subagent',
+  delegate_subagent: 'acp_subagent',
+  // 常见读写与检索工具
+  list_dir: 'list_dir',
+  list_directory: 'list_dir',
+  ls: 'list_dir',
+  glob: 'glob',
+  find_by_name: 'glob',
+  find_files: 'glob',
+  grep: 'grep',
+  grep_search: 'grep',
+  search_files: 'grep',
+  ripgrep: 'grep',
+  read: 'read',
+  read_file: 'read',
+  view_file: 'read',
+  write: 'write',
+  write_file: 'write',
+  write_to_file: 'write',
+  create_file: 'write',
+  edit: 'edit',
+  edit_file: 'edit',
+  replace_file_content: 'edit',
+  multi_replace_file_content: 'edit',
+  multiedit: 'edit',
+  web_search: 'web_search',
+  search_web: 'web_search',
+  web_fetch: 'web_fetch',
+  fetch_url: 'web_fetch',
+  read_url_content: 'web_fetch',
+  bash: 'bash',
+  run_command: 'bash',
+  shell: 'bash',
+  command_status: 'bash',
+  skill_list: 'skill_list',
+  skill_read: 'skill_read',
+  skill_save: 'skill_save',
+  tool_search: 'tool_search',
+};
+
+function candidateToolTokens(raw?: string, allowWrapperTitle = false): string[] {
+  if (!raw) return [];
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  const base = allowWrapperTitle
+    ? trimmed.replace(/^(?:Run|Call)\s+/i, '').trim()
+    : trimmed;
+  if (!base || (allowWrapperTitle && /\s/.test(base))) return [];
+  const out: string[] = [base];
+  const segments = base.split(/[/:]/).map((s) => s.trim()).filter(Boolean);
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    out.push(segments[i]!);
+  }
+  return out;
+}
+
+function extractKnownPlatformToolName(raw?: string, allowWrapperTitle = false): string | undefined {
+  for (const token of candidateToolTokens(raw, allowWrapperTitle)) {
+    if (KNOWN_PLATFORM_TOOL_NAMES.has(token)) return token;
+    const stripped = token.replace(/^mcp_+pibot[-_]platform_+/i, '');
+    if (KNOWN_PLATFORM_TOOL_NAMES.has(stripped)) return stripped;
+  }
+  return undefined;
+}
+
+function extractBuiltinOrMcpToolName(raw?: string, allowWrapperTitle = false): string | undefined {
+  for (const token of candidateToolTokens(raw, allowWrapperTitle)) {
+    const lower = token.toLowerCase();
+    const mapped = BUILTIN_ACP_TOOL_ALIASES[lower];
+    if (mapped) return mapped;
+    // 非平台 MCP 工具（如 mcp__playwright__click）：保留 mcp_ 前缀走「外部工具调用」
+    if (/^mcp_+/i.test(token) && !/^mcp_+pibot[-_]platform_+/i.test(token)) {
+      return token.replace(/^mcp_+/i, 'mcp_');
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 将 ACP `ToolKind`、内置工具名或平台 MCP 工具名映射到已在 `TOOL_LABELS` 注册的中文工具名
+ * （直聊外部智能体自身的步骤不再误兜底成 `acp_run`「委派外部智能体」）。
+ */
+export function mapAcpToolKindToRegisteredName(kind?: string, name?: string, title?: string): string {
+  const known = extractKnownPlatformToolName(name) ?? extractKnownPlatformToolName(title, true);
+  if (known) return known;
+  const builtin = extractBuiltinOrMcpToolName(name) ?? extractBuiltinOrMcpToolName(title, true);
+  if (builtin) return builtin;
+  switch (kind) {
+    case 'read':
+      return 'read';
+    case 'edit':
+      return 'edit';
+    case 'delete':
+      return 'acp_delete';
+    case 'move':
+      return 'acp_move';
+    case 'execute':
+      return 'bash';
+    case 'search':
+      return 'grep';
+    case 'fetch':
+      return 'web_fetch';
+    case 'think':
+      return 'acp_plan';
+    case 'switch_mode':
+      return 'acp_switch_mode';
+    default:
+      return 'acp_step';
+  }
+}
+
+export interface PreviewableToolInput {
+  title: string;
+  args?: string;
+  inputObj?: Record<string, unknown>;
+}
+
+export function serializePreviewArgs(rawInput: unknown, title?: string): { args?: string; inputObj?: Record<string, unknown> } {
+  const obj: Record<string, unknown> = {};
+  if (title) obj.title = title;
+  if (rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)) {
+    for (const [k, v] of Object.entries(rawInput as Record<string, unknown>)) {
+      if (v !== undefined) obj[k] = v;
+    }
+  } else if (rawInput !== undefined) {
+    obj.input = rawInput;
+  }
+  if (Object.keys(obj).length === 0) return {};
+  try {
+    const raw = JSON.stringify(obj);
+    return {
+      args: raw.length > 240 ? `${raw.slice(0, 239)}…` : raw,
+      inputObj: obj,
+    };
+  } catch {
+    return {};
+  }
+}
+
+export function mergeTrackedToolInput(existing: PreviewableToolInput, rawInput: unknown): void {
+  const merged = serializePreviewArgs(rawInput, existing.title);
+  if (!merged.inputObj) return;
+  existing.inputObj = { ...existing.inputObj, ...merged.inputObj };
+  existing.args = serializePreviewArgs(existing.inputObj, existing.title).args;
+}

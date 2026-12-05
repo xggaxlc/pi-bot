@@ -1,0 +1,242 @@
+import type { LiveStateView, QueuedSubmission, ThreadAttachment } from '../../contracts/thread.js';
+import type { AcpPromptStreamEvent } from '../acp-manager.js';
+import { sanitizeLiveToolArgs } from '../live-view-entry-helpers.js';
+import {
+  mapAcpToolKindToRegisteredName,
+  mergeTrackedToolInput,
+  serializePreviewArgs,
+} from './tool-mapping.js';
+
+const LIVE_FLUSH_INTERVAL_MS = 60;
+const USAGE_CACHE_MAX = 256;
+
+export interface TrackedDirectTool {
+  callId: string;
+  toolName: string;
+  title: string;
+  status: 'running' | 'done' | 'error';
+  startedAt: number;
+  durationMs?: number;
+  args?: string;
+  inputObj?: Record<string, unknown>;
+  output?: string;
+  isError?: boolean;
+}
+
+export interface ProjectableQueueItem {
+  id: string;
+  displayText: string;
+  mode: 'followUp';
+  origin: 'user' | 'bot' | 'system';
+  fromBotId?: string;
+  attachments?: ThreadAttachment[];
+}
+
+export interface ProjectableDirectRun {
+  botId: string;
+  queue: ReadonlyArray<ProjectableQueueItem>;
+  partial: string;
+  partialThinking: string;
+  toolOrder: string[];
+  toolsById: Map<string, TrackedDirectTool>;
+  contextTokens?: number;
+  contextWindow?: number;
+  flushTimer?: ReturnType<typeof setTimeout>;
+}
+
+export interface AcpStreamProjectorDeps {
+  onLiveUpdate: (conversationId: string, botId: string, live: LiveStateView) => void;
+  onConversationContextTokens?: (conversationId: string, contextTokens: number) => void;
+  isCurrentRun: (conversationId: string, run: ProjectableDirectRun) => boolean;
+}
+
+export class AcpStreamProjector {
+  private readonly lastUsageByConversation = new Map<string, { used: number; size: number }>();
+
+  constructor(private readonly deps: AcpStreamProjectorDeps) {}
+
+  rememberUsage(conversationId: string, used: number, size: number): void {
+    this.lastUsageByConversation.delete(conversationId);
+    this.lastUsageByConversation.set(conversationId, { used, size });
+    if (this.lastUsageByConversation.size > USAGE_CACHE_MAX) {
+      const oldest = this.lastUsageByConversation.keys().next().value;
+      if (oldest !== undefined) this.lastUsageByConversation.delete(oldest);
+    }
+  }
+
+  recordUsage(conversationId: string, used: number, size: number): void {
+    this.rememberUsage(conversationId, used, size);
+    this.deps.onConversationContextTokens?.(conversationId, used);
+  }
+
+  clearUsage(conversationId: string): void {
+    this.lastUsageByConversation.delete(conversationId);
+  }
+
+  buildLiveView(conversationId: string, run?: ProjectableDirectRun): LiveStateView {
+    const cachedUsage = this.lastUsageByConversation.get(conversationId);
+    const contextTokens = run?.contextTokens ?? cachedUsage?.used;
+    const contextWindow = run?.contextWindow ?? cachedUsage?.size;
+    if (!run) {
+      return {
+        conversationId,
+        running: false,
+        partial: '',
+        partialThinking: '',
+        tools: [],
+        ...(contextTokens !== undefined ? { contextTokens } : {}),
+        ...(contextWindow !== undefined ? { contextWindow } : {}),
+        compactions: [],
+        compactionFailure: null,
+      };
+    }
+    const tools: LiveStateView['tools'] = run.toolOrder
+      .map((callId) => run.toolsById.get(callId))
+      .filter((t): t is TrackedDirectTool => Boolean(t))
+      .map((t) => {
+        const preview = sanitizeLiveToolArgs(t.inputObj);
+        return {
+          callId: t.callId,
+          name: t.toolName,
+          status: t.status,
+          ...(preview.args ? { args: preview.args } : {}),
+          ...(preview.truncated ? { argsTruncated: true } : {}),
+          ...(preview.truncated && preview.chars > 0 ? { argsChars: preview.chars } : {}),
+          ...(t.output !== undefined ? { output: t.output } : {}),
+        };
+      });
+    const queue: QueuedSubmission[] = run.queue.map((item) => ({
+      id: item.id,
+      text: item.displayText,
+      mode: item.mode,
+      origin: item.origin,
+      ...(item.origin === 'bot' && item.fromBotId ? { from: item.fromBotId } : {}),
+      ...(item.attachments && item.attachments.length > 0 ? { attachments: item.attachments } : {}),
+    }));
+    return {
+      conversationId,
+      running: true,
+      partial: run.partial,
+      partialThinking: run.partialThinking,
+      tools,
+      ...(contextTokens !== undefined ? { contextTokens } : {}),
+      ...(contextWindow !== undefined ? { contextWindow } : {}),
+      ...(queue.length > 0 ? { queue } : {}),
+      compactions: [],
+      compactionFailure: null,
+    };
+  }
+
+  clearFlushTimer(run: ProjectableDirectRun): void {
+    if (run.flushTimer) {
+      clearTimeout(run.flushTimer);
+      run.flushTimer = undefined;
+    }
+  }
+
+  emitNow(conversationId: string, run?: ProjectableDirectRun, overrideBotId?: string): void {
+    if (run) this.clearFlushTimer(run);
+    const botId = run?.botId ?? overrideBotId ?? '';
+    if (!botId) return;
+    this.deps.onLiveUpdate(conversationId, botId, this.buildLiveView(conversationId, run));
+  }
+
+  scheduleEmit(conversationId: string, run: ProjectableDirectRun): void {
+    if (run.flushTimer) return;
+    run.flushTimer = setTimeout(() => {
+      run.flushTimer = undefined;
+      if (this.deps.isCurrentRun(conversationId, run)) {
+        this.deps.onLiveUpdate(conversationId, run.botId, this.buildLiveView(conversationId, run));
+      }
+    }, LIVE_FLUSH_INTERVAL_MS);
+    run.flushTimer.unref?.();
+  }
+
+  applyUpdate(
+    conversationId: string,
+    run: ProjectableDirectRun,
+    ev: AcpPromptStreamEvent,
+    onFirstChunk?: () => void,
+  ): void {
+    if (!this.deps.isCurrentRun(conversationId, run)) return;
+    if (ev.type === 'text') {
+      onFirstChunk?.();
+      run.partial += ev.text;
+      this.scheduleEmit(conversationId, run);
+    } else if (ev.type === 'thinking') {
+      onFirstChunk?.();
+      run.partialThinking += ev.text;
+      this.scheduleEmit(conversationId, run);
+    } else if (ev.type === 'usage') {
+      run.contextTokens = ev.used;
+      run.contextWindow = ev.size;
+      this.recordUsage(conversationId, ev.used, ev.size);
+      this.scheduleEmit(conversationId, run);
+    } else if (ev.type === 'tool_call') {
+      onFirstChunk?.();
+      const serialized = serializePreviewArgs(ev.rawInput, ev.title);
+      const existing = run.toolsById.get(ev.callId);
+      const mappedName = mapAcpToolKindToRegisteredName(ev.kind, ev.name, ev.title);
+      if (!existing) {
+        run.toolOrder.push(ev.callId);
+        run.toolsById.set(ev.callId, {
+          callId: ev.callId,
+          toolName: mappedName,
+          title: ev.title || ev.name || '外部步骤',
+          status: ev.status === 'failed' ? 'error' : ev.status === 'completed' ? 'done' : 'running',
+          startedAt: Date.now(),
+          args: serialized.args,
+          inputObj: serialized.inputObj,
+        });
+      } else {
+        existing.title = ev.title || existing.title;
+        if (ev.rawInput !== undefined) mergeTrackedToolInput(existing, ev.rawInput);
+        if (ev.status === 'completed') existing.status = 'done';
+        else if (ev.status === 'failed') {
+          existing.status = 'error';
+          existing.isError = true;
+        }
+      }
+      this.emitNow(conversationId, run);
+    } else if (ev.type === 'tool_call_update') {
+      const existing = run.toolsById.get(ev.callId);
+      const mappedName = mapAcpToolKindToRegisteredName(ev.kind, ev.name, ev.title);
+      if (!existing) {
+        run.toolOrder.push(ev.callId);
+        const title = ev.title || ev.name || '外部步骤';
+        const serialized = serializePreviewArgs(ev.rawInput, title);
+        run.toolsById.set(ev.callId, {
+          callId: ev.callId,
+          toolName: mappedName,
+          title,
+          status: ev.status === 'failed' ? 'error' : ev.status === 'completed' ? 'done' : 'running',
+          startedAt: Date.now(),
+          output: ev.output,
+          isError: ev.isError,
+          args: serialized.args,
+          inputObj: serialized.inputObj ?? { title },
+        });
+      } else {
+        if (ev.title) existing.title = ev.title;
+        if (ev.rawInput !== undefined) mergeTrackedToolInput(existing, ev.rawInput); else if (ev.title && existing.inputObj) {
+          existing.inputObj.title = ev.title;
+        }
+        if (ev.kind || ev.name || ev.title) {
+          const updatedName = mapAcpToolKindToRegisteredName(ev.kind, ev.name, ev.title);
+          if (updatedName !== 'acp_step' || ev.kind) existing.toolName = updatedName;
+        }
+        if (ev.output !== undefined) existing.output = ev.output;
+        if (ev.isError) existing.isError = true;
+        if (ev.status === 'failed') {
+          existing.status = 'error';
+          existing.isError = true;
+          existing.durationMs = Math.max(0, Date.now() - existing.startedAt);
+        } else if (ev.status === 'completed') {
+          existing.status = 'done';
+          existing.durationMs = Math.max(0, Date.now() - existing.startedAt);
+        }
+      }
+      this.emitNow(conversationId, run);
+    }
+  }
+}
