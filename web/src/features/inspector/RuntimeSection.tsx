@@ -3,6 +3,7 @@ import { Activity, AlertTriangle, Gauge, RefreshCw, Zap } from 'lucide-react';
 import type { ExtensionView, LiveStateView, PromptPreviewView } from '../../types';
 import { api } from '../../lib/api';
 import { evaluateRuntimeMetricCards } from '../../lib/extExpr';
+import { useSlice } from '../../store/useStore';
 import { formatTokens } from '../../components/ContextRing';
 import { AcpUsageQuota } from '../../components/AcpUsageQuota';
 import { RuntimeMetricsSlot } from '../extensions/RuntimeMetricsSlot';
@@ -31,9 +32,14 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   acpAgentId,
   developerMode = false,
 }) => {
-  const isRunning = Boolean(liveState?.running);
-  const tokens = liveState?.contextTokens ?? 0;
-  const windowTokens = liveState?.contextWindow;
+  // `ChatArea` 用 `liveControlEqual` 订阅，token 帧交回的是上一份对象（#676）：`partial` 等流式字段
+  // 停在旧值，再原样传给这里。自己订阅整份 `threads.live`（默认 `Object.is`），store 里有 live 就以它为准，
+  // 于是 token 只重画这一块，不倒流回 ChatArea。`liveState` prop 留给不灌 store 的 `renderUi` / 组件测试。
+  const storeLive = useSlice((state) => state.threads.live);
+  const live = storeLive != null ? storeLive : (liveState ?? null);
+  const isRunning = Boolean(live?.running);
+  const tokens = live?.contextTokens ?? 0;
+  const windowTokens = live?.contextWindow;
 
   // 上下文用量计算
   const hasWindow = typeof windowTokens === 'number' && windowTokens > 0;
@@ -49,25 +55,25 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
       : 'bg-[var(--accent-brand)]';
 
   // 轮次用量
-  const turns = liveState?.turns ?? 0;
-  const maxTurns = liveState?.maxTurns ?? 200;
+  const turns = live?.turns ?? 0;
+  const maxTurns = live?.maxTurns ?? 200;
   const turnsRatio = Math.min(Math.max(turns / maxTurns, 0), 1);
 
   // 由已启用扩展通过 ui.runtimeMetrics 声明的运行指标卡（例如内置 perf-metrics 扩展）；ACP Bot 拿不到故跳过
   const { cards: metricCards, summaryParts: metricSummaryParts } = useMemo(
-    () => (isAcpBot ? { cards: [], summaryParts: [] } : evaluateRuntimeMetricCards(extensions, botId, liveState)),
-    [isAcpBot, extensions, botId, liveState],
+    () => (isAcpBot ? { cards: [], summaryParts: [] } : evaluateRuntimeMetricCards(extensions, botId, live)),
+    [isAcpBot, extensions, botId, live],
   );
 
   // 压缩状态
-  const activeCompactions = liveState?.compactions ?? [];
-  const compactionFailure = liveState?.compactionFailure;
+  const activeCompactions = live?.compactions ?? [];
+  const compactionFailure = live?.compactionFailure;
 
   // 本轮提示词与系统提示词（T-i / R-18）：只在开发者视图里拉。一轮跑完（`running` 真→假）重拉一次；ACP Bot 跳过。
   const [promptPreview, setPromptPreview] = useState<PromptPreviewView | null>(null);
   const [promptLoading, setPromptLoading] = useState(false);
   const [promptError, setPromptError] = useState<string | null>(null);
-  const conversationId = liveState?.conversationId;
+  const conversationId = live?.conversationId;
   useEffect(() => {
     if (!developerMode || !conversationId || isAcpBot) {
       setPromptPreview(null);

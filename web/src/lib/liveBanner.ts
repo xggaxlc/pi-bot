@@ -89,10 +89,14 @@ export function narrowChatLiveBanner(live: LiveStateView | null | undefined): Ch
  * （那里用 `store/useStore.ts` 的 `shallowEqual`），高频更新锁在那一个叶子节点里 —— 这是 W-c 第一刀
  * （气泡搬出列表）的下一步：当时气泡只是列表的兄弟，现在它连「父组件要跟着 token 重画」都不再需要。
  *
- * 为什么是「比较函数」而不是「窄化成新对象」：`liveState` 还整份传给 `RightTaskPanel` →
- * `RuntimeSection` → 扩展的 `ui.runtimeMetrics` 表达式（`lib/extExpr` 里 `live.*` 可以读任意字段），
- * 窄化对象会让那些表达式读不到字段；而且窄化清单一旦漏一项就是静默的过期值。比较函数保持对象**完整**，
+ * 为什么是「比较函数」而不是「窄化成新对象」：`ChatArea` 自己还要读 `queue` / `todos` /
+ * `followUps` / `contextTokens` 这些控制面字段，窄化清单一旦漏一项就是静默的过期值。比较函数保持对象**完整**，
  * 只是不让 token 级字段触发父组件渲染。
+ *
+ * 这份缓存对象不能再当 `RuntimeSection` 的数据源（#676）：判等时 `useSlice` 交回的是上一帧引用，
+ * `live.partial` 等流式字段停在旧值，扩展的 `ui.runtimeMetrics`（`lib/extExpr` 里 `live.*` 可以读任意字段）就一直画旧的。
+ * 运行指标改由 `RuntimeSection` 自己订阅 `threads.live`（不带这个比较函数），token 只重画那一块。`RightTaskPanel` 里的
+ * `running` / `followUps` 仍用这里的缓存 —— 它们是控制面，变了会判不等。
  *
  * 两个方向不对称，代码只往安全的一边倒：**判等**最多多画一次（内容其实相同），**判不等**会漏更新。
  * 所以字段用**排除法** —— 除了流式四件套，其余字段（含以后新加的）一律算控制面；新字段万一真是 token 级，
