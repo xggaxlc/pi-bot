@@ -465,7 +465,8 @@ export function createBotCommPlugin(services: PluginServices) {
     description: renderPrompt('tools/request_secret'),
     parameters: obj({
       name: str({
-        description: '注入本地 bash 的环境变量名（大写字母开头，仅含大写字母/数字/下划线，长度 2–64，如 GITHUB_TOKEN）。',
+        description:
+          '注入本对话 bash 的环境变量名（跟随会话执行环境：本机或远程机器；大写字母开头，仅含大写字母/数字/下划线，长度 2–64，如 GITHUB_TOKEN）。',
       }),
       label: str({ description: '卡片展示的凭据标题（例如「GitHub Personal Access Token」）。' }),
       reason: str({ description: '向用户说清为什么需要该凭据、用途及落盘等必要影响（≤ 500 字，直接在卡片内展示）。' }),
@@ -526,7 +527,7 @@ export function createBotCommPlugin(services: PluginServices) {
           output: [
             {
               type: 'text' as const,
-              text: `当前 Bot 已保存的凭据（仅元数据，不含明文；本地 bash 可直接引用 $KEY_NAME）：\n${lines.join('\n')}`,
+              text: `当前 Bot 已保存的凭据（仅元数据，不含明文；本对话的 bash（本机或远程机器）可直接引用 $KEY_NAME）：\n${lines.join('\n')}`,
             },
           ],
           details: { secrets },

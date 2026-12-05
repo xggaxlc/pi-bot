@@ -476,24 +476,44 @@ export function formatSecretRequestEntry(
   rawData: unknown,
   secretRequestOf?: (requestId: string) => SecretRequestView | undefined,
 ): ThreadEntry {
-  const data = (rawData ?? {}) as { keyName?: unknown; label?: unknown; reason?: unknown; at?: unknown };
+  const data = (rawData ?? {}) as {
+    keyName?: unknown;
+    label?: unknown;
+    reason?: unknown;
+    at?: unknown;
+    envId?: unknown;
+    envName?: unknown;
+  };
   const projected = secretRequestOf?.(base.id);
   const keyName = projected?.keyName ?? (typeof data.keyName === 'string' ? data.keyName : '');
   const label = projected?.label ?? (typeof data.label === 'string' ? data.label : '');
   const reason = projected?.reason ?? (typeof data.reason === 'string' ? data.reason : '');
   const createdAt = projected?.createdAt ?? (typeof data.at === 'number' ? data.at : base.ts);
+  // 注入目标（远程机器 id / 显示名）只存在 entry data 里，DB 不建列：卡片是创建时的快照，
+  // 环境后来改名或删掉，历史卡片仍显示当时的目标。`projected` 自己带了就以它为准。
+  const dataEnvId = typeof data.envId === 'string' && data.envId ? data.envId : undefined;
+  const dataEnvName = typeof data.envName === 'string' && data.envName ? data.envName : undefined;
+  const envId = projected?.envId ?? dataEnvId;
+  const envName = projected?.envName ?? dataEnvName;
+  const target = {
+    ...(envId !== undefined ? { envId } : {}),
+    ...(envName !== undefined ? { envName } : {}),
+  };
   return {
     ...base,
     role: 'secret-request',
     text: label || keyName,
-    secretRequest: projected ?? {
-      id: base.id,
-      keyName,
-      label,
-      reason,
-      status: 'pending',
-      createdAt,
-    },
+    secretRequest: projected
+      ? { ...projected, ...target }
+      : {
+          id: base.id,
+          keyName,
+          label,
+          reason,
+          status: 'pending',
+          createdAt,
+          ...target,
+        },
   };
 }
 

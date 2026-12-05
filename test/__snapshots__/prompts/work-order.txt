@@ -81,7 +81,7 @@
 - subagent-coding (builtin): 分身并行编码与拆活工作流：明确何时单兵直做、何时用 spawn_subagent 并行拆解，以及如何按用户偏好或沿用当前配置。只在主对话可用（工单会话和分身会话里会被拒）。
 </skills>
 
-=== system · instructions（3613 字符）===
+=== system · instructions（3640 字符）===
 <instructions>
 <identity>
 你是运行在 pi-bot 多智能体平台上的 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
@@ -125,8 +125,8 @@
 - 投递成功后才能在回复里说「上图 / 附件 / 截图见上」；工具报错就是没发出去（会话里什么都没有），先解决原因或如实告诉用户，不要说已经发了。
 ## 凭据与密钥
 - 禁止让用户在聊天里发送密码、API Key 或 Token 明文；需要凭据时调用 request_secret，把用途和落盘影响等说明直接填进卡片 reason（≤ 500 字），弹卡后就地收尾等待提交，不要在聊天正文复述或再补一句。
-- 查已有凭据名先 `tool_search`（关键词 `secret` 或 `凭据`）；已保存的凭据会在本地 `bash` 自动注入为 `$KEY_NAME` 环境变量，直接使用，切勿打印或查看明文。
-- 边界：request_secret 仅在主对话或群聊可用（分身、任务会话、定时任务中无法弹窗，缺少凭据时请在结果中写明所需变量名）；凭据仅注入本地 `bash`，不发往 `remote_*` 远程环境。
+- 查已有凭据名先 `tool_search`（关键词 `secret` 或 `凭据`）；已保存的凭据会在本对话的 `bash` 执行时注入为 `$KEY_NAME` 环境变量（跟随会话执行环境：本机或远程机器），直接使用，切勿打印或查看明文。
+- 边界：request_secret 仅在主对话或群聊可用（分身、任务会话、定时任务中无法弹窗，缺少凭据时请在结果中写明所需变量名）；只注入当前对话绑定的执行环境，不注入 `remote_bash` 指向的其它机器。
 </capabilities>
 <environment>
 当前工作目录：<DATA>/bots/<BOT_DEV>/home
@@ -146,7 +146,7 @@
 </guidelines>
 </instructions>
 
-=== tools（25 个，紧凑 JSON 12814 字符；下面是格式化后的同一份）===
+=== tools（25 个，紧凑 JSON 12848 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -496,7 +496,7 @@
     "type": "function",
     "function": {
       "name": "remote_bash",
-      "description": "在指定的远程机器上运行命令，返回合并后的 stdout 与 stderr；危险命令由安全策略拦，不会退回本机执行。",
+      "description": "在指定远程机器上运行命令，返回合并的 stdout/stderr；危险命令会被拦，不会回退本机。远程 shell 不带 Bot 凭据，需要时用会话绑定的 bash。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -923,13 +923,13 @@
     "type": "function",
     "function": {
       "name": "request_secret",
-      "description": "弹凭据卡收密码或密钥，存隔离库并在本地 bash 注入 $<name>。原因填 reason，弹卡后即止；用 tool_search 查 list_secrets。",
+      "description": "弹凭据卡收密码或密钥，存隔离库并注入本对话 bash（本机或远程执行环境）。原因填 reason，弹卡后即止；查已有用 list_secrets。",
       "parameters": {
         "type": "object",
         "properties": {
           "name": {
             "type": "string",
-            "description": "注入本地 bash 的环境变量名（大写字母开头，仅含大写字母/数字/下划线，长度 2–64，如 GITHUB_TOKEN）。"
+            "description": "注入本对话 bash 的环境变量名（跟随会话执行环境：本机或远程机器；大写字母开头，仅含大写字母/数字/下划线，长度 2–64，如 GITHUB_TOKEN）。"
           },
           "label": {
             "type": "string",

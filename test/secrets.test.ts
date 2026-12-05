@@ -38,6 +38,30 @@ const { createShellBashTool } = await import('../src/plugins/shell.js');
 const { createApprovals } = await import('../src/runtime/approvals.js');
 const { SecretRequests } = await import('../src/runtime/secret-requests.js');
 const { app, platform } = await import('../src/server.js');
+const { saveEnvironments } = await import('../src/domain/environments.js');
+
+// 远程执行环境夹具：`dev-vps` 已启用、`dormant` 已停用。不会真的出网（解析 / 卡片目标只读这份 yaml）。
+saveEnvironments({
+  'dev-vps': {
+    id: 'dev-vps',
+    name: 'Dev VPS',
+    description: '',
+    host: 'dev.example.com',
+    port: 22,
+    user: 'ubuntu',
+    cwd: '/srv/app',
+  },
+  dormant: {
+    id: 'dormant',
+    name: 'Dormant',
+    description: '',
+    host: 'off.example.com',
+    port: 22,
+    user: 'ubuntu',
+    cwd: '/srv/app',
+    enabled: false,
+  },
+} as never);
 
 const noModel = { provider: 'nope', modelId: 'nope' };
 
@@ -251,7 +275,7 @@ test('redaction handles exact, multiline, base64 (+newline), urlencoded, json-es
   assert.equal(joined, `prefix-${REDACTED_MARKER}-suffix`);
 });
 
-test('bash tool injects bot secrets only for local envs, updates lastUsedAt, and redacts stdout/base64/errors/spill', async () => {
+test('bash tool injects bot secrets for the conversation environment, updates lastUsedAt, and redacts stdout/base64/errors/spill', async () => {
   const bot = platform.store.createBot({ name: 'ShellSecretBot', model: noModel });
   const peer = platform.store.createBot({ name: 'ShellPeerBot', model: noModel });
   const dm = await platform.ensureDmThread(bot.id);
@@ -267,9 +291,14 @@ test('bash tool injects bot secrets only for local envs, updates lastUsedAt, and
   const localEnv = new NodeExecutionEnv({ cwd });
 
   const remoteBot = platform.store.createBot({ name: 'RemoteShellBot', model: noModel, defaultEnv: 'ssh:prod' });
+  // 会话绑定已配置且启用的远程机器（environments.yaml 里的 dev-vps）。
+  const vpsBot = platform.store.createBot({ name: 'VpsShellBot', model: noModel, defaultEnv: 'dev-vps' });
+  const vpsSecret = 'VpsSecret_Remote_778899';
+  setBotSecret({ botId: vpsBot.id, name: 'VPS_TOKEN', value: vpsSecret });
 
   const bashTool = createShellBashTool({
-    botIdOf: (conversationId) => (conversationId === String(cidNum) ? bot.id : remoteBot.id),
+    botIdOf: (conversationId) =>
+      conversationId === String(cidNum) ? bot.id : conversationId === '888888' ? vpsBot.id : remoteBot.id,
     store: platform.store,
   });
 
@@ -392,6 +421,58 @@ test('bash tool injects bot secrets only for local envs, updates lastUsedAt, and
     ctx,
   );
   assert.ok(JSON.stringify(resBrokenSnap).includes('SNAP_ERR=MISSING'));
+
+  // 5. 会话绑定已配置的远程机器：凭据随 exec 的 env 下发（inheritEnv 不显式关掉），不只为本机服务
+  const vpsCalls: Array<{ command: string; options?: { env?: Record<string, string>; inheritEnv?: boolean } }> = [];
+  const fakeRemoteEnv = (id: string) => ({
+    id,
+    cwd: '/srv/app',
+    exec: async (command: string, options?: { env?: Record<string, string>; inheritEnv?: boolean }) => {
+      vpsCalls.push({ command, options });
+      return { ok: true, value: { exitCode: 0 } };
+    },
+  });
+  const vpsApi = {
+    conversationId: 888888,
+    env: fakeRemoteEnv('pi-env:dev-vps'),
+    outputWindow: undefined,
+    output: (chunk: string) => chunks.push(chunk),
+    retainedOutput: () => ({ text: chunks.join(''), truncated: false }),
+    diagnostic: () => undefined,
+  } as never;
+  chunks.length = 0;
+  await bashTool.execute({ command: 'echo "VPS=$VPS_TOKEN"' }, vpsApi, ctx);
+  assert.equal(vpsCalls.length, 1, '远程会话的 bash 应该落在远程 env 上');
+  assert.equal(vpsCalls[0]?.options?.env?.VPS_TOKEN, vpsSecret, '远程机器的 bash 必须收到该 Bot 的凭据');
+  assert.notEqual(vpsCalls[0]?.options?.inheritEnv, false, 'inheritEnv 不能被显式关掉');
+
+  // 6. 执行环境与会话绑定的机器不一致（不是 pi-env:<会话 env>）→ fail closed，一份凭据也不下发
+  vpsCalls.length = 0;
+  const mismatchedApi = {
+    conversationId: 888888,
+    env: fakeRemoteEnv('pi-env:other-machine'),
+    outputWindow: undefined,
+    output: (chunk: string) => chunks.push(chunk),
+    retainedOutput: () => ({ text: chunks.join(''), truncated: false }),
+    diagnostic: () => undefined,
+  } as never;
+  await bashTool.execute({ command: 'echo "NOOP=$VPS_TOKEN"' }, mismatchedApi, ctx);
+  assert.equal(vpsCalls.length, 1);
+  assert.deepEqual(vpsCalls[0]?.options?.env ?? {}, {}, 'env id 不匹配时不能注入凭据');
+
+  // 7. 本机会话却跑在远程 env 上（反向不匹配）→ 同样不注入
+  vpsCalls.length = 0;
+  const localThreadRemoteEnvApi = {
+    conversationId: cidNum,
+    env: fakeRemoteEnv('pi-env:dev-vps'),
+    outputWindow: undefined,
+    output: (chunk: string) => chunks.push(chunk),
+    retainedOutput: () => ({ text: chunks.join(''), truncated: false }),
+    diagnostic: () => undefined,
+  } as never;
+  await bashTool.execute({ command: 'echo "NOOP=$MY_DEPLOY_KEY"' }, localThreadRemoteEnvApi, ctx);
+  assert.equal(vpsCalls.length, 1);
+  assert.deepEqual(vpsCalls[0]?.options?.env ?? {}, {}, '本机会话的执行环境不是 node:local 时也不能注入');
 });
 
 test('approvals and outbound-files block reading/writing/listing/sending PATHS.secrets even in open preset', async () => {
@@ -567,16 +648,29 @@ test('request_secret, HTTP vault & submit routes, replay 409, zero DB/SSE/export
       harness: () => platform.harnessInstance,
     });
 
-    // Rejects remote SSH env and scheduled task
-    const remoteReject = await sr.requestSecret({
+    // 远程机器：未配置 / 已停用 → 弹卡前就拒；任务 / 分身 / 定时任务照旧拒
+    const unknownEnvReject = await sr.requestSecret({
       botId: bot.id,
       conversationId: dmId,
       name: 'SSH_KEY_TEST',
       label: 'Test',
       reason: 'Need key',
-      envId: 'ssh:prod',
+      envId: 'no-such-machine',
     });
-    assert.equal(remoteReject.ok, false);
+    assert.equal(unknownEnvReject.ok, false);
+    assert.ok(!unknownEnvReject.ok && unknownEnvReject.error.includes('no-such-machine'));
+
+    const disabledEnvReject = await sr.requestSecret({
+      botId: bot.id,
+      conversationId: dmId,
+      name: 'SSH_KEY_TEST',
+      label: 'Test',
+      reason: 'Need key',
+      envId: 'dormant',
+    });
+    assert.equal(disabledEnvReject.ok, false);
+    assert.ok(!disabledEnvReject.ok && disabledEnvReject.error.includes('Dormant'));
+    assert.ok(!disabledEnvReject.ok && disabledEnvReject.error.includes('已停用'));
 
     const schedReject = await sr.requestSecret({
       botId: bot.id,
@@ -641,6 +735,28 @@ test('request_secret, HTTP vault & submit routes, replay 409, zero DB/SSE/export
     const cardEntry = threadBody1.entries.find((e) => e.role === 'secret-request' && e.id === reqId);
     assert.ok(cardEntry, 'thread entries should include projected secret-request card');
     assert.equal((cardEntry.secretRequest as Record<string, unknown>).status, 'pending');
+    // 本机卡片不带目标字段（缺省 = 本机）
+    assert.equal((cardEntry.secretRequest as Record<string, unknown>).envId, undefined);
+
+    // 远程机器上也能弹卡：卡片 data 带 envId/envName，thread GET 的 secretRequest 一并带目标
+    const remoteReq = await sr.requestSecret({
+      botId: bot.id,
+      conversationId: dmId,
+      name: 'REMOTE_DEPLOY_TOKEN',
+      label: '远程部署令牌',
+      reason: '那台机器上部署需要',
+      envId: 'dev-vps',
+    });
+    assert.equal(remoteReq.ok, true);
+    if (!remoteReq.ok) throw new Error('unreachable');
+    const remoteThreadRes = await app.request(`http://localhost/api/threads/${dmId}`);
+    const remoteThreadBody = (await remoteThreadRes.json()) as { entries: Array<Record<string, unknown>> };
+    const remoteCard = remoteThreadBody.entries.find((e) => e.role === 'secret-request' && e.id === remoteReq.id);
+    assert.ok(remoteCard, '远程机器的凭据卡也要落在 thread 里');
+    const remoteView = remoteCard.secretRequest as Record<string, unknown>;
+    assert.equal(remoteView.status, 'pending');
+    assert.equal(remoteView.envId, 'dev-vps');
+    assert.equal(remoteView.envName, 'Dev VPS');
 
     // Empty value -> 400
     const rEmpty = await jsonReq(`/api/secret-requests/${reqId}/submit`, 'POST', { value: '   ' });

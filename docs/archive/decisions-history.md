@@ -5492,3 +5492,22 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不在服务启动时把注册表 PATH 整体合并进 `process.env`（影响面远大于本次问题，且会让「用户故意从 PATH 移除某工具」失效）；不做全局 PATH 刷新或自动重启；不猜非标准安装目录（`PI_BOT_GIT` 负责这种场景）；POSIX 不加任何探测。
 - **验证**：`test/git-executable.test.ts` 13 条（POSIX 原样、`PI_BOT_GIT` 优先、PATH 命中、注册表 PATH 兜底、默认目录兜底、都没有时返回 `git`、注册表值折行拼接与 `%VAR%` 展开、`reg` 读失败静默空、文案翻译与 `git-missing` 归类、`decodeConsoleOutput` 纯 ASCII 直通 / GBK 重解 / 缺 GBK 时退回 UTF-8、`readWindowsPathFromRegistry` 的 GBK 字节端到端）；`test/update-git-locale.test.ts`、`test/spawn-command.test.ts`、`test/cli-update.test.ts` 回归全绿（28 条）；`tsc --noEmit` 通过。
 - **回滚**：revert 对应提交即可，无 schema / 配置 / 依赖变化；回滚后 Windows 上找不到 git 时又会显示 `spawnSync git ENOENT` 原文。
+
+### D278. 远程执行环境凭据：`request_secret` 随会话执行环境注入，只注入会话绑定的机器，不落远程磁盘
+
+- **日期**：2026-12-05
+- **状态**：已落地
+- **背景**：工作区在远程机器上的 Bot 有两个硬闸门，导致「弹不出凭据卡、拿到了也用不上」：
+  1. `src/runtime/secret-requests.ts` 在 `envId` 不是 local 时直接返回失败，凭据卡在 thread entry 创建前就被拒；
+  2. `src/plugins/shell.ts` 的 `resolveExecutionScope()` 在 `api.env.id !== 'node:local'` 时直接返回 `{ botId: undefined, isLocal: false }`，`prepare` 永远不会调用 `resolveBotSecretsForExecution()`，远程 `bash` 拿不到 Bot 的 vault 凭据。
+  前端 `ChatEntryRow` / `SecretRequestCard` 只按 `entry.role` 渲染，不按 env 过滤，没有第二个卡点。用户拍板：凭据按需注入会话绑定的远程 `bash`，值经 SSH 进入远端进程环境，平台不写远程磁盘；**不加每机器开关**。
+- **决定**：
+  1. **弹卡放开到已配置且启用的远程机器**：`requestSecret()` 对远程 `envId` 用 `getEnvironment()` 校验；未知机器返回「未找到远程机器环境『x』…」，`enabled === false` 返回「…已停用，无法接收凭据」，其余允许创建 pending 卡。任务 / 分身 / 定时任务（`taskId.startsWith('sched:')`、`threadKind === 'task'`）仍在最前面拒绝，行为与文案不变。
+  2. **存储与契约不变，只多两个展示字段**：凭据仍只存服务端 Bot 隔离凭据库（0700/0600，按 Bot 隔离）；卡片 entry 的 `data` 追加可选 `envId` / `envName`，`SecretRequestView` 加同名可选字段；`secret_requests` 表**不加列、不迁移**。`live-view-entry-helpers.ts` 从 entry data 读目标并合并进投影，历史卡片保留创建时的目标；改名或删除机器不影响历史卡片显示。
+  3. **注入闸门改成「执行环境必须等于会话绑定的环境」**：`resolveExecutionScope()` 返回 `envId` / `isLocal` / `matchesRuntimeEnv`；`matchesRuntimeEnv` 要求 `api.env.id === (isLocal ? 'node:local' : 'pi-env:' + envId)`。会话 `env` 缺省时按 Bot `defaultEnv`，再缺省按 local。`prepare` 只在 `botId && matchesRuntimeEnv` 时把该 Bot 的 vault 注入 `execution.env`；`api.env` 缺失、snapshot 抛错、id 不匹配一律 **fail closed**，一份凭据也不下发。`remote_bash` 是另一条工具路径，不经过这段注入，指向任何机器都不带 vault 凭据。
+  4. **远程 spill 在远端脱敏**：`api.env.id !== 'node:local'` 时记下真实执行环境；`finalizeSpills()` 改 async，远程文件用 `env.fileInfo()` → `readTextFile()` → `redactWithNeedles()` → `writeFile()`，**绝不把远端路径交给本机 `fs`**。超过 8 MiB、非普通文件、任一步失败（含读/写/fileInfo）都 `env.remove({ force: true })` 并隐藏 `fullOutputPath`；成功时保留路径，内容已脱敏。清理使用 `withoutAbortSignal(context)` + 独立 10 秒上限：工具被中止后仍会尝试删除，进来时已 abort 则**只删不读**；连 `remove` 都失败时隐藏路径并记一条 `remote_spill_cleanup_failed` 告警（不含路径）。
+  5. **文案与 UI 跟执行环境走**：`prompts/kernel/secrets.md`、`prompts/tools/request_secret.md`、`prompts/tools/remote_bash.md` 与工具参数说明从「本地 bash」改成「本对话的 bash（跟随会话执行环境：本机或远程机器）」，并写明「不注入 `remote_bash` 指向的其它机器」。凭据卡 pending / provided / declined 三态都显示「注入目标：本机 bash」或「注入目标：远程机器 <envName>」，带 `data-secret-request-target="local|<envId>"`；提交回执是 DB 投影、不带目标，前端用卡片创建时的目标补齐，避免提交后掉回「本机 bash」。
+- **边界（重要）**：`shell` 的 botId 来源是 `thread.botId || botIdOf()`，runtime 的 `buildEnv` 是 `botIdOf() || thread.botId`；两者不一致时按不注入处理（fail closed），这是安全方向。凭据仍按 **Bot** 存，不按机器隔离；卡片上的目标只是**创建时的提示**，不是访问控制。同一个 Bot 的其它会话（本机或别的远程机器）只要绑定到某个执行环境，`bash` 仍会拿到这份 vault。用户明确不要每机器开关，因此升级后**已保存的凭据会对新绑定的远程会话立即生效**；不想让某台机器拿到，把会话 / Bot 的执行环境设为 local，或删除该凭据。
+- **不做**：不做 DB schema 迁移；不把凭据写到远程磁盘；不做每机器 / 每凭据的环境绑定（如后续需要按机器隔离，另开决策）；不在远程侧做持久化脱敏代理（`bash` 命令自己落盘 / 打日志的风险与本地同级）。
+- **验证**：`test/secrets.test.ts`（dev-vps / dormant 夹具；未知 / 停用 / 任务 / 分身 / 定时拒绝；远程 pending 卡片 `envId=dev-vps`、`envName=Dev VPS`，本机卡片无该字段；远程 bash 注入 `options.env`、`inheritEnv` 未关；`pi-env:other-machine` 与本机会话跑远程 env 双向 fail closed；零明文与既有脱敏回归）、新增 `test/remote-secret-injection.test.ts`（8 例：远程注入、本机不变、远程 spill 脱敏写回、5 种 spill 失败路径 remove + 隐藏、env 不匹配不注入、任务 / 分身 / 定时拒绝、中止后独立 context 清理 + 清理失败告警、本机真实哨兵不被触碰）、`test/secrets-ui.test.ts`（远程 pending / provided / 长机器名 / 目标保持 / 源码旧文案）；`npm run typecheck`、`npm run check:web`、`npm run prompt:snapshot`、`node scripts/decisions-index.mjs --check`。
+- **回滚**：revert 对应提交即可；无数据库 schema 变更、无数据迁移、无依赖版本变化。回滚后远程工作区 Bot 又会回到「弹不出卡、远程 bash 无凭据」的旧行为；已保存的 vault 数据不受影响。

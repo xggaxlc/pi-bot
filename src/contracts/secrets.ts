@@ -32,4 +32,8 @@ export interface SecretRequestView {
   status: SecretRequestStatus;
   createdAt: number;
   resolvedAt?: number;
+  /** 远程执行环境 id；缺省 = 本机。 */
+  envId?: string;
+  /** 远程执行环境显示名（用于卡片文案）；缺省 = 本机。 */
+  envName?: string;
 }
