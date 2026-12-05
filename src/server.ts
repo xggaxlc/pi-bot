@@ -408,7 +408,7 @@ registerExtensions(app, platform);
 const desktopService = new DesktopService();
 registerDesktop(app, desktopService);
 
-// /api/security 与 /api/user-profile 同属设置屏，随 registerSettings 注册（src/routes/settings.ts）
+// /api/security 属于设置屏，随 registerSettings 注册（src/routes/settings.ts）
 
 // --------------------------------------------------------------------- SSE
 app.get('/api/events', async (c) => {

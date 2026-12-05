@@ -730,16 +730,6 @@ export class DomainStore {
     return botHome(bot.id);
   }
 
-  // -------------------------------------------------------------- user file
-  readUserProfile(): string {
-    return readText(PATHS.user);
-  }
-
-  writeUserProfile(text: string): void {
-    writeTextAtomic(PATHS.user, text);
-    this.notify('settings');
-  }
-
   // ------------------------------------------------------------------ seed
   private ensureSeeded(): void {
     ensureFile(PATHS.user, DEFAULT_USER);

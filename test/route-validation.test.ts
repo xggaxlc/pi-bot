@@ -461,11 +461,12 @@ test('route schemas validate invalid payloads while keeping pinned domain copy, 
   const securityValidOpen = await jsonReq('/api/security', 'PUT', { preset: 'standard', extraField: true });
   assert.equal(securityValidOpen.status, 200);
 
-  const userProfileBad = await jsonReq('/api/user-profile', 'PUT', { text: 123 });
-  assert.equal(userProfileBad.status, 400);
-
-  const userProfileExtra = await jsonReq('/api/user-profile', 'PUT', { text: 'hello', extra: 1 });
-  assert.equal(userProfileExtra.status, 400);
+  // `/api/user-profile` 已随 #655 删除（它绕开 `MemoryStore` 写 `USER.md`），`USER.md` 的写入口只剩
+  // `PUT /api/memory/user`；两条路由都要真的不在，而不是悄悄留个 200。
+  const userProfileGone = await jsonReq('/api/user-profile', 'PUT', { text: 'hello' });
+  assert.equal(userProfileGone.status, 404, 'PUT /api/user-profile 应已删除');
+  const userProfileReadGone = await app.request('http://localhost/api/user-profile');
+  assert.equal(userProfileReadGone.status, 404, 'GET /api/user-profile 应已删除');
 
   // tasks.ts
   const taskBadPriority = await jsonReq('/api/tasks', 'POST', {

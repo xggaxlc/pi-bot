@@ -228,7 +228,6 @@ export class Platform {
       releaseApprovals: (conversationId) => this.releaseApprovals(conversationId),
       handleLiveRunningChange: (conversationId, botId, running, waitingForUser) =>
         this.handleLiveRunningChange(conversationId, botId, running, waitingForUser),
-      refreshMemory: (conversationId) => this.refreshMemory(conversationId),
       toThreadEntry: (record) => this.toThreadEntry(record),
       subscribe: () => { this.conversations.startCommitObserver(); return () => {}; },
       unsubscribe: (conversationId) => this.unsubscribe(conversationId),
@@ -306,7 +305,6 @@ export class Platform {
   saveModelCompaction(patch: Record<string, number | null>): Record<string, number> { const s = writeModelCompaction(patch); this.markGlobal('settings'); return s; }
   savePlugins(file: PluginsFile): PluginsFile { savePluginsFile(file); this.markGlobal('settings'); return file; }
   saveSecurity(policy: SecurityPolicy): void { saveSecurityPolicy(policy); this.markGlobal('settings'); }
-  async saveUserProfile(text: string): Promise<void> { return await this.memoryService.saveUserProfile(text); }
   saveBotOverrides(botId: string, patch: Record<string, unknown>): Record<string, unknown> { const s = writeBotOverrides(botId, patch); this.markGlobal('bots'); return s; }
   async flushReceiptBatches(options?: { readonly now?: number }): Promise<void> { await this.workRuntime.flushReceiptBatches(options); }
   async sweepReceiptsOnce() { return this.workRuntime.sweepReceiptsOnce(); }

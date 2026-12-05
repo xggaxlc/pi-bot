@@ -1,14 +1,15 @@
 /**
- * 记忆的读写门面：`saveUserProfile` / `scheduleTaskMemoryDistill` / `memoryView` / `searchMemory` /
- * `sessionRead`（M-g，纯搬移）。
+ * 记忆的读写门面：`scheduleTaskMemoryDistill` / `memoryView` / `searchMemory` / `sessionRead`（M-g，纯搬移；
+ * `saveUserProfile` 已随 #655 删除 —— 写 `USER.md` 只剩 `PUT /api/memory/user` 一条路径，写正文一律经
+ * `MemoryStore`，不再有绕开索引与审计的第二条路）。
  *
  * `MemoryStore`（`store.ts`）**一行没改**：本文件只是把 `platform.ts` 里那几个方法的正文原样挪过来，
  * 检索句子、命中格式、`bodyLength` 都不动——那些是 M-b 之后的项。
  *
  * 留在 `Platform` 的三样东西：
  *
- * - `refreshMemory`（已转 `threads.ts`）与 `enqueueDmDistill`：它们是「重冻快照」的入口，`saveUserProfile`
- *   只是它的一个调用方，所以以函数字段注入。
+ * - `refreshMemory`（已转 `threads.ts`）与 `enqueueDmDistill`：它们是「重冻快照」的入口；`MemoryService`
+ *   自己不再需要 `refreshMemory` —— #655 之后 `USER.md` 的写入口 `PUT /api/memory/user` 在路由层重冻所有会话。
  * - `searchMemory` 那组插件闭包（`platform.ts` 的 `services` 表）：仍指 `Platform` 的转发，插件调用形状不变。
  * - `lastUserMessage` / `toThreadEntry`：会话侧读取，与 `transcript` 同一口径，注入进来而不是复制一份。
  *
@@ -20,7 +21,6 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import type { EntryRecord, Harness } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
-import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { ThreadDoc } from '../runtime/docs.js';
@@ -40,24 +40,21 @@ const ctx: Context = BACKGROUND_CONTEXT;
  * `MemoryService` 的依赖（M-g）。
  *
  * 只有 `Platform` 会建它：`harness` / `threads` / 蒸馏任务定义都由 `start()` 装上，所以走取值函数（与
- * `WorkService` / `ConversationService` / `CollabService` 同一种写法）。剩下的函数字段分两类：
+ * `WorkService` / `ConversationService` / `CollabService` 同一种写法）。剩下的函数字段是**会话侧**的能力
+ * （`whoIs` / `toThreadEntry` / `thread`）：本文件在 `src/memory/` 下，不 import 任何会话服务的类
+ * （规格 §3 的成环规则），一律以函数字段注入。
  *
- * - `whoIs` / `listThreads` / `toThreadEntry` / `thread`：**会话侧**的能力。本文件在 `src/memory/` 下，不
- *   import 任何会话服务的类（规格 §3 的成环规则），一律以函数字段注入。
- * - `refreshMemory`：`saveUserProfile` 改完 profile 要把每个 Bot 的 DM 重冻一次；实现已转 `threads.ts`，
- *   `Platform` 上那一行是转发，注入转发而不是让本文件去摸 `threads`。
+ * #655 之后这里不再有 `store` / `listThreads` / `refreshMemory`：它们只服务被删掉的 `saveUserProfile`
+ * （一条绕开 `MemoryStore` 写 `USER.md` 的路）。
  */
 export interface MemoryServiceDeps {
-  store: DomainStore;
-  /** `MemoryStore` 本身（`memoryView` 的 `read`）；`store` 是 `DomainStore`，两者不要混。 */
+  /** `MemoryStore` 本身（`memoryView` 的 `read`）。 */
   memory: MemoryStore;
   memoryDb: MemoryDb;
   db: BotDb;
   harness: () => Harness;
   /** `app.memory.distill` 的任务定义：`start()` 里才建，所以是取值函数。 */
   memoryDistillTask: () => ReturnType<typeof createMemoryDistillTask>;
-  listThreads: (botId?: string) => Promise<ThreadSummary[]>;
-  refreshMemory: (conversationId: string) => Promise<void>;
   whoIs: (conversationId: string) => Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }>;
   /** `ThreadService.thread` 的点查（P-b 之后是主键查索引）：`session_read` 判「是不是你的会话」用它。 */
   thread: (conversationId: string) => Promise<ThreadSummary | undefined>;
@@ -68,25 +65,6 @@ export interface MemoryServiceDeps {
 /** 记忆的写路径 / 检索 / 展开（M-g 从 `platform.ts` 原样搬出，函数体逐字未改）。 */
 export class MemoryService {
   constructor(private readonly deps: MemoryServiceDeps) {}
-
-  // ---------------------------------------------------------------- profile
-  async saveUserProfile(text: string): Promise<void> {
-    // `writeUserProfile` already notifies ('settings') from inside the store; this wrapper is the write path the
-    // route calls, and it also pushes the change into the prompt.
-    this.deps.store.writeUserProfile(text);
-    // `<user-profile>` renders `app.memory.user`, a **frozen** snapshot. Before D47 every user message re-froze
-    // it, so an edit reached the next turn by accident; now nothing would. Same loop as a bot change
-    // (`PATCH /api/bots/:id`): re-freeze every thread, warn and carry on when one fails.
-    for (const bot of this.deps.store.listBots()) {
-      for (const thread of await this.deps.listThreads(bot.id)) {
-        try {
-          await this.deps.refreshMemory(thread.conversationId);
-        } catch (error) {
-          log.warn(`refreshing ${thread.conversationId} after a user-profile edit failed`, error);
-        }
-      }
-    }
-  }
 
   // ---------------------------------------------------------------- distill
   /**
