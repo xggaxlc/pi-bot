@@ -38,7 +38,7 @@ const { DEPTH_LIMIT } = await import('../src/runtime/work-items-read.js');
 const T0 = 1_700_000_000_000;
 
 /** 模块源码（去掉注释）：用例 1 扫的是代码，不是文档里提到的 `INSERT INTO tasks`。 */
-const sourceText = fs.readFileSync(new URL('../src/runtime/work-items-mutate.ts', import.meta.url), 'utf8');
+const sourceText = fs.readFileSync(new URL('../src/db/work-items-mutate.ts', import.meta.url), 'utf8');
 const sourceCode = sourceText.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
 /**

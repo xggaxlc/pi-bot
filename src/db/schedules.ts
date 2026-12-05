@@ -9,7 +9,7 @@ import {
   type ScheduledTask,
   type ScheduledTaskRun,
 } from '../domain/types.js';
-import { readRoutineRun, type WorkItemRow } from '../runtime/work-items-read.js';
+import { readRoutineRun, type WorkItemRow } from './work-items-read.js';
 import {
   deleteRoutineRow,
   deleteRoutineRowsOfBot,
@@ -17,7 +17,7 @@ import {
   insertRoutineRowIfSlotFree,
   pruneRoutineRows,
   upsertRoutineRow,
-} from '../runtime/work-items-mutate.js';
+} from './work-items-mutate.js';
 
 /**
  * How many terminal runs **per pool** one scheduled task keeps (`pruneScheduledTaskRuns`): real runs
