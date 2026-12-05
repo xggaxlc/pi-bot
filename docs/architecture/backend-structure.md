@@ -299,8 +299,9 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | 表 | 位置 | 切法 |
 |---|---|---|
 | `thread_index` | `src/db/thread-index.ts` | 整个模块搬走。12 个导出全是「入参 `DatabaseSync` + 常量 SQL」，零模块状态、零 runtime 依赖，是最干净的一张。 |
+| `work_items_trash` | `src/db/retention-trash.ts` | 整个模块搬走。导出全是「入参 `DatabaseSync` + 常量 SQL」，不记忆状态、不调 harness（活着与否的过滤留在 `retention-service.ts`）。和上一张的差别：调用方没传 `now` 时读一次 `Date.now()`，`pruneWorkItemTrash` 打日志并等待注入的备份回调。同一 `db` + 同一 `now` 行为不变，所以不拆。 |
 
-`thread_index` 搬走后 `db -> runtime` 从 9 条降到 8 条。每搬一张表都要跑
+`thread_index` 搬走后 `db -> runtime` 从 9 条降到 8 条；`work_items_trash` 再降到 7 条。每搬一张表都要跑
 `node scripts/check-arch.mjs --update` 重写基线 —— 守卫会因为「基线条目已不存在」而红，那是它在提醒你：
 这条违规真的没了，把洞划掉。
 

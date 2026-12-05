@@ -25,8 +25,8 @@ import {
   moveWorkItemsToTrash,
   pruneWorkItemTrash,
   selectWorkItemTrashCandidates,
-} from './retention-trash.js';
-import type { WorkItemRetentionResult } from './retention-trash.js';
+} from '../db/retention-trash.js';
+import type { WorkItemRetentionResult } from '../db/retention-trash.js';
 import type { ThreadService } from './threads.js';
 import type { UploadsRetentionResult } from './uploads-service.js';
 
