@@ -571,13 +571,19 @@ test('useAppEvents & main.tsx wire SW registration and suppress replay notificat
   assert.match(mainSrc, /registerServiceWorker\(\)/);
 
   const eventsSrc = readWebSource('app/useAppEvents.ts');
+  const seeded = [
+    readWebSource('app/events/transcriptSync.ts'),
+    readWebSource('app/events/transcriptHandlers.ts'),
+  ].join('\n');
   // Seeded on refresh, catchUp, and snapshot; never dispatches notifications in snapshot/catchUp/connected
-  const seedCalls = eventsSrc.match(/seedSeenEntries\(/g) ?? [];
+  const seedCalls = seeded.match(/seedSeenEntries\(/g) ?? [];
   assert.ok(seedCalls.length >= 3, 'seedSeenEntries must be called in refreshTranscript, catchUpTranscript, and snapshot');
   const clickHandlerCalls = eventsSrc.match(/attachNotificationClickHandler\(/g) ?? [];
   assert.equal(clickHandlerCalls.length, 1, 'attachNotificationClickHandler should only be mounted once');
-  assert.match(eventsSrc, /es\.addEventListener\('entries'[\s\S]*?dispatchNotification/);
-  assert.match(eventsSrc, /es\.addEventListener\('approval'[\s\S]*?dispatchNotification/);
+  assert.match(eventsSrc, /es\.addEventListener\('entries'/);
+  assert.match(eventsSrc, /es\.addEventListener\('approval'/);
+  assert.match(readWebSource('app/events/transcriptHandlers.ts'), /function handleEntries[\s\S]*dispatchNotification/);
+  assert.match(readWebSource('app/events/boardHandlers.ts'), /function handleApproval[\s\S]*dispatchNotification/);
   assert.match(eventsSrc, /onActivity:\s*\(rows,\s*reason\)/);
 });
 

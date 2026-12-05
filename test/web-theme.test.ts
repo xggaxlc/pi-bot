@@ -906,8 +906,21 @@ test('Switch 原语与全站开关、表单勾选框及非状态交互控件统�
   // 非状态按钮/标签/表单勾选与 Logo/凭据卡不再写死绿色或默认蓝
   assert.equal(readWebSource('features/board/ScheduleTaskModal.tsx').includes('text-[var(--accent-brand)]'), false, 'checkbox 不能写 text-*（应为 accent-*）');
   assert.ok(readWebSource('features/settings/mcp/McpOAuthFields.tsx').includes('accent-[var(--accent-brand)]'));
-  assert.equal(readWebSource('features/settings/ExtensionsTab.tsx').includes('border-emerald-500/35'), false);
-  assert.equal([...readWebSource('features/settings/ExtensionsTab.tsx').matchAll(/accent-\[var\(--accent-brand\)\]/g)].length >= 4, true);
+  const extensionsSrc = [
+    'features/settings/ExtensionsTab.tsx',
+    'features/settings/extensions/shared.tsx',
+    'features/settings/extensions/ExtensionsTabView.tsx',
+    'features/settings/extensions/ExtensionCard.tsx',
+    'features/settings/extensions/ExtensionScopeEditor.tsx',
+    'features/settings/extensions/ExtensionConfigEditor.tsx',
+    'features/settings/extensions/ExtensionActionBar.tsx',
+    'features/settings/extensions/ExtensionLogsPanel.tsx',
+    'features/settings/extensions/ExtensionBackupsPanel.tsx',
+    'features/settings/extensions/ExtensionToolsList.tsx',
+    'features/settings/extensions/GitImportForm.tsx',
+  ].map((file) => readWebSource(file)).join('\n');
+  assert.equal(extensionsSrc.includes('border-emerald-500/35'), false);
+  assert.equal([...extensionsSrc.matchAll(/accent-\[var\(--accent-brand\)\]/g)].length >= 4, true);
 
   assert.equal(readWebSource('features/settings/about/VersionStatusCard.tsx').includes('bg-emerald-600'), false);
   assert.equal(readWebSource('features/settings/AboutTab.tsx').includes('bg-emerald-600'), false);

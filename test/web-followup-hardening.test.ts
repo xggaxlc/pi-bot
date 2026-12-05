@@ -145,7 +145,7 @@ test('B2：扩展日志面板展开时轮询、收起/后台不排期，组件�
   assert.equal(extensionLogsPollMs({ open: true, visible: false }), 0, '页面在后台 = 不排期');
 
   // 接线：真的排了定时器、真的清了，且收起时不再手动拉那一次。
-  const source = readWebSource('features/settings/ExtensionsTab.tsx');
+  const source = readWebSource('features/settings/extensions/ExtensionCard.tsx');
   assert.ok(source.includes('extensionLogsPollMs({ open: showLogs, visible })'), '用纯函数决定要不要排期');
   assert.ok(source.includes('window.setInterval('), '展开期间要有定时器');
   assert.ok(source.includes('window.clearInterval(timer)'), '收起必须清定时器（别泄漏）');

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { importWeb, readWebSource } from './helpers/web.js';
-import { findCalls, findEventListenerHandler } from './helpers/web-ast.js';
+import { findCalls, findEventListenerHandler, findFirst, parseWebSource } from './helpers/web-ast.js';
 
 const EVENTS = 'app/useAppEvents.ts';
 
@@ -10,9 +10,17 @@ test('useAppEvents 必须注册 es.addEventListener("subagent", ...) 且收到�
   assert.ok(listener !== undefined, `${EVENTS} 必须注册 es.addEventListener('subagent', ...) 监听器`);
   assert.equal(listener.receiver, 'es', '事件监听器接收者应为 es');
 
-  const { handler } = listener;
-  const upsertCalls = findCalls(handler, 'upsertSubagent');
-  assert.ok(upsertCalls.length >= 1, `${EVENTS} 的 subagent 事件监听器必须调用 upsertSubagent 落库`);
+  assert.equal(findCalls(listener.handler, 'handleSubagent').length, 1, 'subagent 监听必须交给 handleSubagent');
+
+  const handlerFile = 'app/events/boardHandlers.ts';
+  const fn = findFirst(
+    parseWebSource(handlerFile),
+    'FunctionDeclaration',
+    (node) => node.id?.name === 'handleSubagent',
+  );
+  assert.ok(fn, 'boardHandlers 里找不到 handleSubagent');
+  const upsertCalls = findCalls(fn, 'upsertSubagent');
+  assert.ok(upsertCalls.length >= 1, 'handleSubagent 必须调用 upsertSubagent 落库');
 
   const source = readWebSource(EVENTS);
   assert.match(
@@ -21,9 +29,9 @@ test('useAppEvents 必须注册 es.addEventListener("subagent", ...) 且收到�
     `${EVENTS} 源码中必须监听字面量 'subagent' 事件`,
   );
   assert.match(
-    source,
+    readWebSource(handlerFile),
     /upsertSubagent\(next\)/,
-    `${EVENTS} 源码中必须调用 upsertSubagent(next)`,
+    'handleSubagent 源码中必须调用 upsertSubagent(next)',
   );
 });
 

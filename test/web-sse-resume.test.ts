@@ -265,17 +265,28 @@ test('resolveSseConnectUrl：同会话且有真实水位时首次建连也带 si
 test('useAppEvents 在 EventSource error 时立刻 close，改由应用侧重连（D264）', () => {
   const eventsSrc = readWebSource('app/useAppEvents.ts');
   assert.ok(eventsSrc.includes("es.addEventListener('error'"), '必须监听 EventSource error');
-  const errorAt = eventsSrc.indexOf("es.addEventListener('error'");
+  assert.ok(eventsSrc.includes('handleError(event, ctx, scope)'), 'error 监听必须交给 handleError');
+  const handlers = readWebSource('app/events/systemHandlers.ts');
+  const errorAt = handlers.indexOf('export function handleError');
   assert.ok(errorAt > 0);
-  const errorBlock = eventsSrc.slice(errorAt, errorAt + 800);
-  assert.ok(errorBlock.includes('es.close()'), 'error 时必须立刻 close，避免浏览器复用旧 URL 自动重连');
+  const errorBlock = handlers.slice(errorAt);
+  assert.ok(errorBlock.includes('.close()'), 'error 时必须立刻 close，避免浏览器复用旧 URL 自动重连');
   assert.ok(errorBlock.includes('scheduleClosedRetry()'), 'close 之后由应用侧 connect(true) 用当前水位重建');
-  const connectedAt = eventsSrc.indexOf("es.addEventListener('connected'");
+  const connectedAt = handlers.indexOf('export function handleConnected');
   assert.ok(connectedAt > 0);
-  const connectedBlock = eventsSrc.slice(connectedAt, eventsSrc.indexOf("es.addEventListener('error'"));
+  const connectedBlock = handlers.slice(connectedAt, errorAt);
   assert.equal(
     connectedBlock.includes('refreshTranscriptRef.current()'),
     false,
     'connected 重复握手不得再整窗 refreshTranscript（无本地窗口时的 sync 路径仍可 refresh）',
+  );
+  const wiringConnected = eventsSrc.slice(
+    eventsSrc.indexOf("es.addEventListener('connected'"),
+    eventsSrc.indexOf("es.addEventListener('error'"),
+  );
+  assert.equal(
+    wiringConnected.includes('refreshTranscriptRef.current()'),
+    false,
+    '注册壳里的 connected 回调也不许整窗 refreshTranscript',
   );
 });

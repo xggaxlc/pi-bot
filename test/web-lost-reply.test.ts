@@ -149,18 +149,34 @@ test('水位忽略乐观气泡（seq 是 MAX_SAFE_INTEGER），否则补拉永�
 // ------------------------------------------------------------------ 接线：规则真的在 App / useAppEvents 里被调用
 
 const EVENTS = 'app/useAppEvents.ts';
+const CONNECTED = 'app/events/systemHandlers.ts';
 const APP = 'app/App.tsx';
+
+function connectedHandler() {
+  const wired = findEventListenerHandler(EVENTS, 'connected');
+  assert.ok(wired !== undefined, `${EVENTS} 里找不到 es.addEventListener('connected', …)`);
+  assert.equal(
+    findCalls(wired.handler, 'handleConnected').length,
+    1,
+    'connected 监听必须把事件交给 handleConnected（注册留在 useAppEvents，逻辑在 events/）',
+  );
+  const fn = findFirst(
+    parseWebSource(CONNECTED),
+    'FunctionDeclaration',
+    (node) => node.id?.name === 'handleConnected',
+  );
+  assert.ok(fn, `${CONNECTED} 里找不到 function handleConnected`);
+  return fn;
+}
 
 test('App 的 connected 处理器对首连也补拉看板（不许再当成握手跳过）', () => {
   // D226：调用顺序与「在哪个回调里」都用 AST 看，不再切 900 个字符的源码窗口 —— 那个窗口一挪就切到隔壁处理器。
-  const connected = findEventListenerHandler(EVENTS, 'connected');
-  assert.ok(connected !== undefined, `${EVENTS} 里找不到 es.addEventListener('connected', …)`);
-  const { handler } = connected;
+  const handler = connectedHandler();
 
   const catchUp = findCalls(handler, 'catchUpTranscriptRef.current');
   assert.equal(catchUp.length, 1, 'connected 里必须恰好补拉一次（catchUpTranscriptRef.current(conversationId)）');
   assert.equal(
-    textOf(EVENTS, catchUp[0].arguments?.[0]).replace(/\s+/g, ''),
+    textOf(CONNECTED, catchUp[0].arguments?.[0]).replace(/\s+/g, ''),
     'conversationId',
     '补拉要带上当前会话',
   );
@@ -179,15 +195,13 @@ test('App 的 connected 处理器对首连也补拉看板（不许再当成握�
  * 行为那一半在 `test/init-window-board-catchup.test.ts`（真连一条 SSE，窗口里真落一条审批）。
  */
 test('#649：connected 处理器不再按「首连」早退，且恰好补拉一次看板', () => {
-  const connected = findEventListenerHandler(EVENTS, 'connected');
-  assert.ok(connected !== undefined, `${EVENTS} 里找不到 es.addEventListener('connected', …)`);
-  const { handler } = connected;
+  const handler = connectedHandler();
 
   // 反控：`if (first && isReconnect) {…}` + `if (first) return;` 那一对的形状必须彻底消失。
   const earlyReturn = findFirst(
     handler,
     'IfStatement',
-    (node) => node.consequent?.type === 'ReturnStatement' && textOf(EVENTS, node.test) === 'first',
+    (node) => node.consequent?.type === 'ReturnStatement' && textOf(CONNECTED, node.test) === 'first',
   );
   assert.equal(earlyReturn, undefined, '`if (first) return;` 是 #649 的病根，不许回来');
 

@@ -866,7 +866,7 @@ test('App.tsx / useAppEvents.ts 接线：水合不算 success，两条后台补�
   assert.match(settleBlock, /type: 'sync-settle'/, '结算走 sync-settle');
   assert.match(settleBlock, /TRANSCRIPT_SYNC_ERROR/, '失败时顶部提示用那句短文案');
 
-  const events = readWebSource('app/useAppEvents.ts');
+  const events = readWebSource('app/events/transcriptSync.ts');
   assert.match(events, /function beginBackgroundSync/, '后台补拉的开始/结算收在两处定义里');
   assert.equal(
     (events.match(/beginBackgroundSync\(cid\)/g) ?? []).length,

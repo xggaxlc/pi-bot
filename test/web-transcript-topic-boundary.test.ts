@@ -258,10 +258,10 @@ test('ingestTranscriptEntries / catchUpTranscript 不得把本地 topicSeq 写�
   );
   assert.ok(ingestBlock.includes('applyTranscriptTopicWindow(threads, { entries: incoming }'), 'ingest 只应传入 entries');
 
-  const events = readWebSource('app/useAppEvents.ts');
+  const events = readWebSource('app/events/transcriptSync.ts');
   const catchAt = events.indexOf('const catchUpTranscript');
   assert.ok(catchAt >= 0);
-  const catchBlock = events.slice(catchAt, events.indexOf('const catchUpTranscriptRef'));
+  const catchBlock = events.slice(catchAt, events.indexOf('export async function refreshTranscript'));
   assert.equal(catchBlock.includes('topicSeq: threads.topicSeq'), false, 'catch-up 不得把本地 topicSeq 写入 incoming');
   assert.ok(
     catchBlock.includes('applyTranscriptTopicWindow(current, { entries: incoming }'),
@@ -305,10 +305,10 @@ test('ingest / catch-up 写回不得用 ?? 把已清空的 entriesCursor 顶回�
   );
 
   const catchBlock = (() => {
-    const src = readWebSource('app/useAppEvents.ts');
+    const src = readWebSource('app/events/transcriptSync.ts');
     const at = src.indexOf('const catchUpTranscript');
     assert.ok(at >= 0, '找不到 catchUpTranscript');
-    return src.slice(at, src.indexOf('const catchUpTranscriptRef'));
+    return src.slice(at, src.indexOf('export async function refreshTranscript'));
   })();
   assert.ok(
     catchBlock.includes('entriesCursor: absorbed.window.entriesCursor ?? null'),
@@ -509,10 +509,10 @@ test('applyTranscriptFallbackWindow 与 applySnapshotEntries(delta=false)：丢�
 });
 
 test('useAppEvents：catch-up 遇到空可见页继续向后翻页、超上限回退整窗，且 snapshot 透传 delta 字段', () => {
-  const eventsSrc = readWebSource('app/useAppEvents.ts');
+  const eventsSrc = readWebSource('app/events/transcriptSync.ts');
   const catchAt = eventsSrc.indexOf('const catchUpTranscript');
   assert.ok(catchAt >= 0);
-  const catchBlock = eventsSrc.slice(catchAt, eventsSrc.indexOf('const catchUpTranscriptRef'));
+  const catchBlock = eventsSrc.slice(catchAt, eventsSrc.indexOf('export async function refreshTranscript'));
   assert.equal(
     catchBlock.includes('!result?.prevCursor || incoming.length === 0'),
     false,
@@ -527,11 +527,17 @@ test('useAppEvents：catch-up 遇到空可见页继续向后翻页、超上限�
     'catch-up 超页回退必须走 applyTranscriptFallbackWindow，避免旧缓存与新窗口拼出断层',
   );
 
-  const snapshotAt = eventsSrc.indexOf("es.addEventListener('snapshot'");
-  assert.ok(snapshotAt >= 0);
-  const snapshotBlock = eventsSrc.slice(snapshotAt, snapshotAt + 700);
+  const snapshotSrc = readWebSource('app/events/transcriptHandlers.ts');
+  const snapshotAt = snapshotSrc.indexOf('export function handleSnapshot');
+  assert.ok(snapshotAt >= 0, 'handleSnapshot 不在 transcriptHandlers');
+  const snapshotBlock = snapshotSrc.slice(snapshotAt, snapshotAt + 1200);
   assert.ok(
     snapshotBlock.includes('Boolean(data.delta)'),
-    'snapshot 监听必须把服务端的 delta 字段透传给 applySnapshotEntries',
+    'snapshot 处理必须把服务端的 delta 字段透传给 applySnapshotEntries',
+  );
+  assert.match(
+    readWebSource('app/useAppEvents.ts'),
+    /es\.addEventListener\('snapshot'/,
+    'useAppEvents 仍要注册 snapshot 监听',
   );
 });
