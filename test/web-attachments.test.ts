@@ -947,12 +947,14 @@ test('Composer and ChatInputBar integrate readability check and drop rejection h
   assert.ok(composerSrc.includes('hasFileDataTransfer'));
   assert.ok(composerSrc.includes('onDropRejected'));
 
+  // 可读性检查跟准备一起搬到 useStagedAttachments；拖放被拒的接线仍在 ChatInputBar。
+  const stagedSrc = readWebSource('features/chat/useStagedAttachments.ts');
+  assert.ok(stagedSrc.includes('classifyAttachmentWithReadCheck'));
+  assert.ok(stagedSrc.includes('materializeReadableFile'));
+  assert.ok(stagedSrc.includes('probeFileReadable'));
+  assert.ok(stagedSrc.includes('prepareAttachments'));
   const inputBarSrc = readWebSource('features/chat/ChatInputBar.tsx');
-  assert.ok(inputBarSrc.includes('classifyAttachmentWithReadCheck'));
-  assert.ok(inputBarSrc.includes('materializeReadableFile'));
-  assert.ok(inputBarSrc.includes('probeFileReadable'));
   assert.ok(inputBarSrc.includes('onDropRejected'));
-  assert.ok(inputBarSrc.includes('prepareAttachments'));
 });
 test('P1: 空壳且无扩展名的微信截图文件给出可操作提示，绝不误判为不支持格式', async () => {
   const ghostWechatScreenshot = {

@@ -763,7 +763,8 @@ test('F4: 兜底路径（准备阶段整体抛错）也不留「处理中」—�
 // ------------------------------------------------------------------ 接线：先入列、再 await 准备
 
 test('A0: ChatInputBar 先同步入列再去 await 准备（不再是「全部准备完才入列」）', () => {
-  const src = readWebSource('features/chat/ChatInputBar.tsx');
+  // 入列 / 准备 / pagehide 清理搬到 useStagedAttachments；发送闸门仍在 ChatInputBar。
+  const src = readWebSource('features/chat/useStagedAttachments.ts');
   const stageAt = src.indexOf('stageIncomingFiles(');
   const prepareAt = src.indexOf('await prepareAttachments(');
   assert.ok(stageAt > 0, '必须先 stageIncomingFiles');
@@ -777,8 +778,9 @@ test('A0: ChatInputBar 先同步入列再去 await 准备（不再是「全部�
   );
   assert.ok(src.includes('setPendingFiles(readAttachments(bucketsRef.current, botId))'), '入列后立刻刷新当前 Bot 的视图');
   assert.ok(src.includes('applyPreparedAttachments('), '准备完成后按 source 回填');
-  assert.ok(src.includes('pendingAttachmentSendError('), '发送闸门与文案只有一处判据');
   assert.ok(src.includes('keepalive: true'), 'staging 清理逻辑不受影响');
+  const barSrc = readWebSource('features/chat/ChatInputBar.tsx');
+  assert.ok(barSrc.includes('pendingAttachmentSendError('), '发送闸门与文案只有一处判据');
 
   const listSrc = readWebSource('features/chat/PendingAttachmentList.tsx');
   assert.ok(listSrc.includes('animate-spin'));

@@ -1,0 +1,246 @@
+import React, { useMemo, useState } from 'react';
+import { Bot, ChevronUp, Cpu, Loader2, RefreshCw } from 'lucide-react';
+import { ModelPickerPanel, type ModelPickerGroup, type ModelPickerItem } from '../../components/ModelPickerPanel';
+import type { AcpAgentStatus, BotConfig } from '../../types';
+
+const ACP_DEFAULT_MODEL_KEY = '__acp_default__';
+
+export interface AcpDirectControlsProps {
+  activeBot: BotConfig;
+  linkedAcpAgent?: AcpAgentStatus;
+  probing?: boolean;
+  onUpdateBot: (botId: string, patch: Partial<BotConfig>) => Promise<void>;
+  onRefreshModels?: () => void;
+  onOpenAcpSettings?: () => void;
+}
+
+export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
+  activeBot,
+  linkedAcpAgent,
+  probing = false,
+  onUpdateBot,
+  onRefreshModels,
+  onOpenAcpSettings,
+}) => {
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+
+  const displayName = linkedAcpAgent?.name || activeBot.acpAgentId || 'ACP';
+  const models = linkedAcpAgent?.models ?? [];
+  const thinkingLevels = linkedAcpAgent?.thinkingLevels ?? [];
+  const currentModel = activeBot.acpModel ?? '';
+  const currentThinking = activeBot.acpThinkingLevel ?? '';
+  const hasAnyOptions =
+    models.length > 0 || thinkingLevels.length > 0 || Boolean(currentModel) || Boolean(currentThinking);
+  const isInitialLoading = probing && !hasAnyOptions;
+
+  const availableModels = useMemo(() => {
+    if (!currentModel || models.some((m) => m.id === currentModel)) return models;
+    return [{ id: currentModel, name: currentModel }, ...models];
+  }, [models, currentModel]);
+
+  const availableThinking = useMemo(() => {
+    if (!currentThinking || thinkingLevels.some((t) => t.id === currentThinking)) return thinkingLevels;
+    return [{ id: currentThinking, name: currentThinking }, ...thinkingLevels];
+  }, [thinkingLevels, currentThinking]);
+
+  const thinkingOptions = useMemo(
+    () =>
+      availableThinking.length > 0
+        ? [
+            { value: '', label: '默认思考' },
+            ...availableThinking.map((t) => ({ value: t.id, label: t.name || t.id })),
+          ]
+        : undefined,
+    [availableThinking],
+  );
+
+  const selectedModelItem = availableModels.find((m) => m.id === currentModel);
+  const selectedModelLabel = selectedModelItem
+    ? selectedModelItem.name || selectedModelItem.id
+    : '账号默认模型';
+  const selectedThinkingObj = availableThinking.find((t) => t.id === currentThinking);
+  const selectedThinkingLabel = currentThinking
+    ? selectedThinkingObj?.name || currentThinking
+    : '';
+
+  const selectedKey = currentModel || ACP_DEFAULT_MODEL_KEY;
+  const hasThinking = Boolean(thinkingOptions && thinkingOptions.length > 1);
+
+  const query = searchQuery.trim().toLowerCase();
+  const filteredModels = query
+    ? availableModels.filter(
+        (m) => m.name.toLowerCase().includes(query) || m.id.toLowerCase().includes(query),
+      )
+    : availableModels;
+
+  const buildItemThinkingProps = (key: string) => {
+    const isSelected = key === selectedKey;
+    return {
+      badge: isSelected && selectedThinkingLabel ? selectedThinkingLabel : undefined,
+      activeThinkingValue: currentThinking,
+      selectedThinkingLabel: isSelected ? selectedThinkingLabel || '默认思考' : undefined,
+      thinkingOptions,
+    };
+  };
+
+  const pickerGroups: ModelPickerGroup[] = [];
+  if (!query || '账号默认模型 default'.includes(query)) {
+    pickerGroups.push({
+      id: 'acp-default',
+      items: [
+        {
+          key: ACP_DEFAULT_MODEL_KEY,
+          label: '账号默认模型',
+          title: '沿用 ACP 账号当前默认模型',
+          ...buildItemThinkingProps(ACP_DEFAULT_MODEL_KEY),
+        },
+      ],
+    });
+  }
+  if (filteredModels.length > 0) {
+    pickerGroups.push({
+      id: 'acp-models',
+      label: displayName,
+      labelTitle: linkedAcpAgent?.id ?? displayName,
+      items: filteredModels.map((m) => ({
+        key: m.id,
+        label: m.name || m.id,
+        title: m.id,
+        ...buildItemThinkingProps(m.id),
+      })),
+    });
+  }
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (nextOpen) {
+      setSearchQuery('');
+      setExpandedKey(hasThinking ? selectedKey : null);
+    }
+    setPickerOpen(nextOpen);
+  };
+
+  const handleItemClick = (item: ModelPickerItem) => {
+    const nextModel = item.key === ACP_DEFAULT_MODEL_KEY ? '' : item.key;
+    if (item.key !== selectedKey) {
+      void onUpdateBot(activeBot.id, { acpModel: nextModel });
+      setExpandedKey(hasThinking ? item.key : null);
+    } else if (hasThinking) {
+      setExpandedKey((prev) => (prev === item.key ? null : item.key));
+    } else {
+      setExpandedKey(null);
+    }
+  };
+
+  const handleToggleExpand = (e: React.MouseEvent, item: ModelPickerItem) => {
+    e.stopPropagation();
+    setExpandedKey((prev) => (prev === item.key ? null : item.key));
+  };
+
+  const handleSelectThinking = (item: ModelPickerItem, thinkingValue: string) => {
+    const nextModel = item.key === ACP_DEFAULT_MODEL_KEY ? '' : item.key;
+    const patch: Partial<BotConfig> = { acpThinkingLevel: thinkingValue };
+    if (nextModel !== currentModel) {
+      patch.acpModel = nextModel;
+    }
+    setExpandedKey(item.key);
+    void onUpdateBot(activeBot.id, patch);
+  };
+
+  return (
+    <div className="flex items-center gap-1.5 min-w-0 flex-nowrap">
+      <button
+        type="button"
+        onClick={onOpenAcpSettings}
+        aria-label={`ACP · ${displayName}（前往「设置 → ACP 智能体」管理外部智能体）`}
+        title={`ACP · ${displayName}（前往「设置 → ACP 智能体」管理外部智能体）`}
+        className="inline-flex items-center gap-1 px-2 py-1 rounded-full border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--accent-brand)_10%,transparent)] text-[11px] font-medium text-[var(--accent-brand)] hover:opacity-90 shrink-0 sm:shrink sm:max-w-[160px] min-w-0 cursor-pointer"
+      >
+        <Bot className="w-3 h-3 shrink-0" />
+        <span className="sm:hidden">ACP</span>
+        <span className="hidden sm:inline truncate">ACP · {displayName}</span>
+      </button>
+
+      {linkedAcpAgent?.needsAuth ? (
+        <button
+          type="button"
+          onClick={onOpenAcpSettings}
+          className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[10.5px] font-medium text-amber-700 dark:text-amber-300 hover:opacity-90 cursor-pointer shrink-0"
+        >
+          去授权
+        </button>
+      ) : isInitialLoading ? (
+        <span
+          className="inline-flex items-center justify-center w-6 h-6 text-[var(--text-muted)] shrink-0"
+          role="status"
+          aria-label="正在同步模型"
+          title="正在同步模型"
+        >
+          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+        </span>
+      ) : (
+        (hasAnyOptions || onRefreshModels) && (
+          <ModelPickerPanel
+            open={pickerOpen}
+            onOpenChange={handleOpenChange}
+            showSearch={availableModels.length >= 6}
+            searchQuery={searchQuery}
+            onSearchQueryChange={setSearchQuery}
+            searchPlaceholder="搜索 ACP 模型..."
+            matchCount={filteredModels.length}
+            groups={pickerGroups}
+            selectedKey={selectedKey}
+            expandedKey={expandedKey}
+            onItemClick={handleItemClick}
+            onToggleExpand={handleToggleExpand}
+            onSelectThinking={handleSelectThinking}
+            emptyMessage="未找到匹配的模型"
+            headerExtra={
+              onRefreshModels ? (
+                <button
+                  type="button"
+                  onClick={onRefreshModels}
+                  disabled={probing}
+                  aria-label="刷新模型列表"
+                  title="刷新模型列表"
+                  className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${probing ? 'animate-spin' : ''}`} />
+                </button>
+              ) : undefined
+            }
+            trigger={
+              <button
+                type="button"
+                aria-label="选择 ACP 模型与思考深度"
+                className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors select-none outline-none group cursor-pointer min-w-0 max-w-full"
+              >
+                <Cpu className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-secondary)] shrink-0" />
+                <span className="min-w-0 font-semibold text-[var(--text-primary)] truncate sm:max-w-[200px]">
+                  {selectedModelLabel}
+                </span>
+                {selectedThinkingLabel && (
+                  <span className="text-[11px] text-[var(--text-muted)] font-normal shrink-0">
+                    {selectedThinkingLabel}
+                  </span>
+                )}
+                {probing && (
+                  <Loader2
+                    className="w-3 h-3 text-[var(--text-muted)] animate-spin shrink-0"
+                    aria-label="正在同步模型"
+                  />
+                )}
+                <ChevronUp
+                  className={`w-3 h-3 text-[var(--text-muted)] group-hover:text-[var(--text-secondary)] shrink-0 transition-transform duration-150 ${
+                    pickerOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+            }
+          />
+        )
+      )}
+    </div>
+  );
+};

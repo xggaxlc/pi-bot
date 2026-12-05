@@ -455,7 +455,8 @@ test('frontend unloads staged attachments on non-persisted pagehide, skips bfcac
   assert.equal(shouldCleanupStagedOnPageHide({ persisted: false }), true);
   assert.equal(shouldCleanupStagedOnPageHide({ persisted: true }), false);
 
-  const inputBarSrc = readWebSource('features/chat/ChatInputBar.tsx');
+  // pagehide 清理跟暂存附件一起搬到 useStagedAttachments。
+  const inputBarSrc = readWebSource('features/chat/useStagedAttachments.ts');
   assert.ok(inputBarSrc.includes("'pagehide'"));
   assert.ok(inputBarSrc.includes('shouldCleanupStagedOnPageHide'));
   assert.ok(inputBarSrc.includes('请先选择一个 Bot 再添加附件'));
