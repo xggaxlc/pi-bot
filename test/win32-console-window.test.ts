@@ -29,8 +29,8 @@ const SITES: ReadonlyArray<readonly [string, string]> = [
   ['src/cli/daemon.ts', "child_process.spawnSync(cmd, args, { encoding: 'utf8'"],
   ['src/routes/host-guard.ts', "execFileSync('hostname', [flag], {"],
   ['src/runtime/acp-auth.ts', 'spawn(config.command, args, {'],
-  ['src/runtime/acp-manager.ts', 'spawn(config.command, config.args ?? [], {'],
-  ['src/runtime/acp-manager.ts', 'spawn(config.command, usageArgs, {'],
+  ['src/runtime/acp/process-pool.ts', 'spawn(config.command, config.args ?? [], {'],
+  ['src/runtime/acp/process-pool.ts', 'spawn(config.command, usageArgs, {'],
   ['src/runtime/extension-authoring.ts', 'spawn(cmd, args, {'],
   ['src/cli/update-runner.ts', 'child_process.spawn(cmd, args, {'],
 ];
