@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import type { AcpAgentStatus, SendMode, SkillEntry } from '../../types';
 import {
   directoryDropError,
@@ -9,100 +9,24 @@ import {
   PASTE_FILE_CHARS,
   pasteFileName,
 } from '../../lib/attachments';
-import { draftStorageKey, readDraft, writeDraft } from '../../lib/drafts';
 import { decideRestore, decideSubmitClear } from '../../lib/composerSubmit';
-import {
-  extractSlashQuery,
-  filterSlashMenuItems,
-  isSkillSlashQuery,
-  type SlashMenuItem,
-} from '../../lib/slashCommands';
+import { writeDraft } from '../../lib/drafts';
 import {
   matchExtensionSlashInput,
   renderCommandPrompt,
   type ResolvedExtensionCommand,
 } from '../../lib/extensionCommands';
-import { Clock, OctagonX, Plus, RotateCcw, Settings2, Upload } from 'lucide-react';
+import { Plus, Upload } from 'lucide-react';
 import { Hint } from '../../components/Tooltip';
 import { usePresence } from '../../lib/usePresence';
 import { ComposerActionButtons, NoModelGuideCard } from './composer/ComposerActionButtons';
-import { SlashCommandMenu, type SlashActionItem } from './composer/SlashCommandMenu';
+import { decideEnterKeyAction, isTouchDevice } from './composer/inputPolicy';
+import { useComposerPrefill, useComposerText, type ComposerHandle } from './composer/useComposerText';
+import { useComposerSlash } from './composer/useComposerSlash';
 
-// 与旧实现一致：单行 38px，最多长到 180px。
-const MIN_HEIGHT = 38;
-const MAX_HEIGHT = 180;
-
-/**
- * 检测当前运行环境是否为触摸设备（如移动端手机、平板）。
- * 依据标准 Web API：
- * 1. window 中存在 ontouchstart
- * 2. navigator.maxTouchPoints > 0
- * 3. 匹配媒体查询 (pointer: coarse)
- */
-export function isTouchDevice(): boolean {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
-  return (
-    'ontouchstart' in window ||
-    (typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 0) ||
-    (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches)
-  );
-}
-
-export type ComposerActionState =
-  | 'idle'
-  | 'running-empty'
-  | 'running-with-content';
-
-/**
- * 操作区三态状态机：
- * - idle: Bot 空闲（状态 A）
- * - running-empty: Bot 运行中且输入框无内容（状态 B）
- * - running-with-content: Bot 运行中且输入框有内容（状态 C）
- */
-export function getComposerActionState(
-  running: boolean,
-  hasContent: boolean,
-): ComposerActionState {
-  if (!running) return 'idle';
-  return hasContent ? 'running-with-content' : 'running-empty';
-}
-
-export interface EnterKeyDecisionParams {
-  isTouch: boolean;
-  shiftKey: boolean;
-  ctrlKey: boolean;
-  metaKey: boolean;
-  isComposing: boolean;
-  keyCode?: number;
-}
-
-export type EnterKeyAction = 'send' | 'newline' | 'ignore';
-
-/**
- * Enter 按键行为决策：
- * - 触摸/移动设备放行默认换行（newline），依靠发送按钮发送
- * - 桌面端 Shift+Enter 换行（newline）
- * - 桌面端 IME 选词中忽略（ignore）
- * - 桌面端 Enter / Ctrl+Enter / Cmd+Enter 发送（send）
- */
-export function decideEnterKeyAction(params: EnterKeyDecisionParams): EnterKeyAction {
-  // 触摸设备（手机、平板等）放行 Enter 默认行为插入换行，依靠右下角按钮发送
-  if (params.isTouch) return 'newline';
-
-  const modifier = params.metaKey || params.ctrlKey;
-  // 桌面端 Shift+Enter 换行。带 Ctrl/Cmd 的组合键仍是发送。
-  if (params.shiftKey && !modifier) return 'newline';
-
-  // 中文等输入法用 Enter 确认选词，这时不能把半截文字发出去。
-  if (params.isComposing || params.keyCode === 229) return 'ignore';
-
-  return 'send';
-}
-
-export interface ComposerHandle {
-  getText: () => string;
-  setText: (nextText: string, options?: { focus?: boolean }) => void;
-}
+export { decideEnterKeyAction, getComposerActionState, isTouchDevice } from './composer/inputPolicy';
+export type { ComposerActionState, EnterKeyAction, EnterKeyDecisionParams } from './composer/inputPolicy';
+export type { ComposerHandle } from './composer/useComposerText';
 
 interface ComposerProps {
   /** 没有 activeBot 时：发送按钮不生效（输入框仍可打字，与旧实现一致）。 */
@@ -171,6 +95,10 @@ interface ComposerProps {
 /**
  * 输入区。**输入状态（text / 高度 / 拖拽态）只存在于这里**，所以一次按键只重渲染这一个组件，
  * 不会牵动 ChatArea 里几百条历史消息。发送逻辑（乐观更新、队列、附件上传）仍归 ChatArea。
+
+/**
+ * 输入区。**输入状态（text / 高度 / 拖拽态）只存在于这里**，所以一次按键只重渲染这一个组件，
+ * 不会牵动 ChatArea 里几百条历史消息。发送逻辑（乐观更新、队列、附件上传）仍归 ChatArea。
  */
 export const Composer: React.FC<ComposerProps> = ({
   disabled = false,
@@ -205,261 +133,56 @@ export const Composer: React.FC<ComposerProps> = ({
   composerHandleRef,
   queueEditMode = null,
 }) => {
-  const [text, setText] = useState(() => readDraft(draftKey));
-  const [slashDismissed, setSlashDismissed] = useState(false);
-  const [slashIndex, setSlashIndex] = useState(0);
-  // 记住当前 `text` 属于哪个 Bot。ChatInputBar 不会随 Bot 切换卸载，所以草稿必须显式换手。
-  const currentKeyRef = useRef<string | undefined>(draftKey);
-  const textRef = useRef(text);
-  textRef.current = text;
-  // 切换草稿 / 首次挂载后要按内容重算一次高度（长草稿不能显示成单行，空草稿不能撑高）。
-  const measureAfterSwapRef = useRef(true);
   const [dragging, setDragging] = useState(false);
   const draggingOverlay = usePresence(dragging, 120);
-  const localTextareaRef = useRef<HTMLTextAreaElement>(null);
-  const textareaRef = inputRef ?? localTextareaRef;
   const fileInputRef = useRef<HTMLInputElement>(null);
-  // 一帧内只量一次 scrollHeight：按键同步读它等于每次都强制布局。
-  const frameRef = useRef<number | null>(null);
-
-  useEffect(
-    () => () => {
-      if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
-    },
-    [],
-  );
-
-  const resetHeight = () => {
-    if (frameRef.current !== null) {
-      cancelAnimationFrame(frameRef.current);
-      frameRef.current = null;
-    }
-    if (textareaRef.current) textareaRef.current.style.height = `${MIN_HEIGHT}px`;
-  };
-
-  /** 同步量一次高度（切换草稿时用：不能等下一帧，否则新草稿会先以单行高度闪一下）。 */
-  const measureHeightNow = () => {
-    if (frameRef.current !== null) {
-      cancelAnimationFrame(frameRef.current);
-      frameRef.current = null;
-    }
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, MIN_HEIGHT), MAX_HEIGHT)}px`;
-  };
-
-  // 换了 Bot：先把当前文字落到旧 key，再载入新 key 的草稿。layout effect 在绘制前跑，界面上不会闪旧草稿。
-  useLayoutEffect(() => {
-    const previous = currentKeyRef.current;
-    if (previous === draftKey) return;
-    currentKeyRef.current = draftKey;
-    const pending = textRef.current;
-    writeDraft(previous, pending);
-    const restored = readDraft(draftKey);
-    // 无 activeBot 时打的字没有 key 可存：切到有 Bot 的输入框时别把它吞掉（新 Bot 无草稿才沿用）。
-    const previousHadStorage = draftStorageKey(previous) !== null;
-    measureAfterSwapRef.current = true;
-    setSlashDismissed(false);
-    setSlashIndex(0);
-    setText(!previousHadStorage && restored === '' ? pending : restored);
-  }, [draftKey]);
-
-  // 只在「换过草稿 / 首挂载」时同步量一次高度；平常按键走 adjustHeight 的 rAF 合并，这里直接返回。
-  useLayoutEffect(() => {
-    if (!measureAfterSwapRef.current) return;
-    measureAfterSwapRef.current = false;
-    measureHeightNow();
-  }, [text]);
-
-  const adjustHeight = () => {
-    if (frameRef.current !== null) return;
-    frameRef.current = requestAnimationFrame(() => {
-      frameRef.current = null;
-      const el = textareaRef.current;
-      if (!el) return;
-      el.style.height = 'auto';
-      const scrollH = el.scrollHeight;
-      el.style.height = `${Math.min(Math.max(scrollH, MIN_HEIGHT), MAX_HEIGHT)}px`;
-    });
-  };
-
-  const slashActionItems = useMemo<SlashActionItem[]>(() => {
-    const items: SlashActionItem[] = [];
-    if (onSlashNewTopic) {
-      items.push({
-        command: '/new',
-        label: '新话题',
-        description: '开启一个全新的对话上下文',
-        icon: <RotateCcw className="w-3.5 h-3.5" />,
-        run: onSlashNewTopic,
-      });
-    }
-    if (onSlashStopAll) {
-      items.push({
-        command: '/stop',
-        label: '全部停止',
-        description: '停止当前所有进行中的工作',
-        icon: <OctagonX className="w-3.5 h-3.5" />,
-        run: onSlashStopAll,
-      });
-    }
-    if (onSlashSchedule) {
-      items.push({
-        command: '/schedule',
-        label: '定时任务',
-        description: '查看并管理自动化定时任务',
-        icon: <Clock className="w-3.5 h-3.5" />,
-        run: onSlashSchedule,
-      });
-    }
-    if (onSlashSettings) {
-      items.push({
-        command: '/settings',
-        label: '设置',
-        description: '配置模型厂商与偏好设置',
-        icon: <Settings2 className="w-3.5 h-3.5" />,
-        run: onSlashSettings,
-      });
-    }
-    return items;
-  }, [onSlashNewTopic, onSlashStopAll, onSlashSchedule, onSlashSettings]);
-
-  const slashQuery = useMemo(() => extractSlashQuery(text), [text]);
-
-  const filteredSlashItems = useMemo(
-    () =>
-      filterSlashMenuItems({
-        query: slashQuery,
-        actions: slashActionItems,
-        extensionCommands,
-        acpAgents,
-        skills: slashSkills,
-        skillsLoading: slashSkillsLoading,
-      }),
-    [slashQuery, slashActionItems, extensionCommands, acpAgents, slashSkills, slashSkillsLoading],
-  );
-
-  const slashOpen = !slashDismissed && filteredSlashItems.length > 0;
-  const slashSkillEmpty = !slashDismissed && isSkillSlashQuery(slashQuery) && filteredSlashItems.length === 0;
-  const slashMenuVisible = slashOpen || slashSkillEmpty;
-  const activeSlashIndex =
-    filteredSlashItems.length > 0
-      ? Math.min(slashIndex, filteredSlashItems.length - 1)
-      : 0;
-  const hasSkillOptions = filteredSlashItems.some((item) => item.kind === 'skill');
-
-  const slashListboxId = useId();
-  const slashOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  slashOptionRefs.current.length = filteredSlashItems.length;
-  const wasSlashVisibleRef = useRef(false);
-
-  useEffect(() => {
-    if (slashMenuVisible && !wasSlashVisibleRef.current) {
-      onSlashMenuOpen?.();
-    }
-    wasSlashVisibleRef.current = slashMenuVisible;
-  }, [slashMenuVisible, onSlashMenuOpen]);
-
-  useEffect(() => {
-    if (!slashOpen) return;
-    slashOptionRefs.current[activeSlashIndex]?.scrollIntoView?.({ block: 'nearest' });
-  }, [slashOpen, activeSlashIndex]);
-
-  const insertSlashText = (nextValue: string, dismissMenu = false) => {
-    textRef.current = nextValue;
-    setText(nextValue);
-    setSlashDismissed(dismissMenu);
-    setSlashIndex(0);
-    writeDraft(draftKey, nextValue);
-    adjustHeight();
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => {
-        const el = textareaRef.current;
-        if (!el) return;
-        el.focus();
-        el.setSelectionRange(nextValue.length, nextValue.length);
-      });
-    }
-  };
-
-  useImperativeHandle(
-    composerHandleRef,
-    () => ({
-      getText: () => textRef.current,
-      setText: (nextValue: string, options?: { focus?: boolean }) => {
-        textRef.current = nextValue;
-        measureAfterSwapRef.current = true;
-        setText(nextValue);
-        setSlashDismissed(true);
-        setSlashIndex(0);
-        writeDraft(currentKeyRef.current, nextValue);
-        if (options?.focus && typeof requestAnimationFrame === 'function') {
-          requestAnimationFrame(() => {
-            const el = textareaRef.current;
-            if (!el) return;
-            el.style.height = 'auto';
-            el.style.height = `${Math.min(Math.max(el.scrollHeight, MIN_HEIGHT), MAX_HEIGHT)}px`;
-            el.focus();
-            el.setSelectionRange(nextValue.length, nextValue.length);
-          });
-        }
-      },
-    }),
-    [textareaRef],
-  );
-
-  const lastPrefillSeqRef = useRef(0);
-  const prefillFrameRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (!prefillRequest || prefillRequest.seq === lastPrefillSeqRef.current) return;
-    lastPrefillSeqRef.current = prefillRequest.seq;
-    const nextValue = prefillRequest.text;
-    textRef.current = nextValue;
-    setText(nextValue);
-    setSlashDismissed(true);
-    setSlashIndex(0);
-    writeDraft(currentKeyRef.current, nextValue);
-    if (typeof requestAnimationFrame === 'function') {
-      if (prefillFrameRef.current !== null) cancelAnimationFrame(prefillFrameRef.current);
-      prefillFrameRef.current = requestAnimationFrame(() => {
-        prefillFrameRef.current = null;
-        const el = textareaRef.current;
-        if (!el) return;
-        el.style.height = 'auto';
-        el.style.height = `${Math.min(Math.max(el.scrollHeight, MIN_HEIGHT), MAX_HEIGHT)}px`;
-        el.focus();
-        el.setSelectionRange(nextValue.length, nextValue.length);
-      });
-    }
-    return () => {
-      if (prefillFrameRef.current !== null) {
-        cancelAnimationFrame(prefillFrameRef.current);
-        prefillFrameRef.current = null;
-      }
-    };
-  }, [prefillRequest]);
-
-  const executeSlashAction = (action: SlashActionItem) => {
-    writeDraft(draftKey, '');
-    setText('');
-    textRef.current = '';
-    setSlashDismissed(false);
-    setSlashIndex(0);
-    resetHeight();
-    action.run();
-  };
-
-  const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const value = e.target.value;
-    textRef.current = value;
-    setText(value);
-    setSlashDismissed(false);
-    setSlashIndex(0);
-    // 边打边存：草稿要能扛住刷新，不能只在切 Bot 时才落盘。
-    writeDraft(draftKey, value);
-    adjustHeight();
-  };
+  const {
+    text,
+    setText,
+    textRef,
+    currentKeyRef,
+    textareaRef,
+    resetHeight,
+    adjustHeight,
+    handleChange,
+    slashDismissed,
+    setSlashDismissed,
+    slashIndex,
+    setSlashIndex,
+  } = useComposerText({ draftKey, inputRef, composerHandleRef });
+  const submitRef = useRef<(mode?: SendMode, overrideText?: string) => Promise<void> | void>(() => {});
+  const {
+    slashActionItems,
+    executeSlashAction,
+    slashOpen,
+    slashListboxId,
+    activeSlashIndex,
+    handleMenuKeyDown,
+    slashMenu,
+  } = useComposerSlash({
+    text,
+    setText,
+    textRef,
+    draftKey,
+    textareaRef,
+    adjustHeight,
+    resetHeight,
+    slashDismissed,
+    setSlashDismissed,
+    slashIndex,
+    setSlashIndex,
+    onSlashNewTopic,
+    onSlashStopAll,
+    onSlashSchedule,
+    onSlashSettings,
+    extensionCommands,
+    acpAgents,
+    slashSkills,
+    slashSkillsLoading,
+    onSlashMenuOpen,
+    running,
+    submitRef,
+  });
 
   const hasContent = text.trim().length > 0 || pendingCount > 0;
 
@@ -558,70 +281,10 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   };
 
-  const pickSlashItem = (item: SlashMenuItem<SlashActionItem>, trigger: 'enter' | 'tab' | 'click') => {
-    if (item.kind === 'action') {
-      executeSlashAction(item.action);
-      return;
-    }
-    if (item.kind === 'skill-prefix') {
-      insertSlashText('/skill:');
-      return;
-    }
-    if (item.kind === 'acp-agent') {
-      insertSlashText(`${item.command} `, true);
-      return;
-    }
-    if (item.kind === 'ext-command') {
-      if (trigger === 'tab' || item.extCommand.takesArgs) {
-        insertSlashText(`${item.command} `, true);
-        return;
-      }
-      if (trigger === 'enter' || (item.extCommand.actionId && !item.extCommand.promptTemplate)) {
-        setSlashDismissed(false);
-        setSlashIndex(0);
-        void submit(running ? 'followUp' : undefined, item.command);
-        return;
-      }
-      insertSlashText(`${item.command} `, true);
-      return;
-    }
-    if (trigger === 'enter') {
-      setSlashDismissed(false);
-      setSlashIndex(0);
-      void submit(running ? 'followUp' : undefined, item.command);
-      return;
-    }
-    insertSlashText(`${item.command} `);
-  };
+  submitRef.current = submit;
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if ((slashOpen || slashSkillEmpty) && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setSlashDismissed(true);
-        return;
-      }
-    }
-    if (slashOpen && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setSlashIndex((prev) => (prev + 1) % filteredSlashItems.length);
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setSlashIndex((prev) => (prev - 1 + filteredSlashItems.length) % filteredSlashItems.length);
-        return;
-      }
-      if ((e.key === 'Tab' || e.key === 'Enter') && !e.shiftKey) {
-        const picked = filteredSlashItems[activeSlashIndex];
-        if (picked) {
-          e.preventDefault();
-          pickSlashItem(picked, e.key === 'Tab' ? 'tab' : 'enter');
-          return;
-        }
-      }
-    }
+    if (handleMenuKeyDown(e)) return;
     if (e.key !== 'Enter') return;
     const action = decideEnterKeyAction({
       isTouch: isTouchDevice(),
@@ -662,23 +325,21 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   };
 
+  useComposerPrefill({
+    prefillRequest,
+    textRef,
+    setText,
+    setSlashDismissed,
+    setSlashIndex,
+    currentKeyRef,
+    textareaRef,
+  });
+
   return (
     <div className="space-y-2 relative">
       {modelsAvailable === false && <NoModelGuideCard onOpenProviders={onOpenProviders} />}
 
-      <SlashCommandMenu
-        slashOpen={slashOpen}
-        slashSkillEmpty={slashSkillEmpty}
-        slashListboxId={slashListboxId}
-        hasSkillOptions={hasSkillOptions}
-        slashSkillsLoading={slashSkillsLoading}
-        slashSkills={slashSkills}
-        filteredSlashItems={filteredSlashItems}
-        activeSlashIndex={activeSlashIndex}
-        slashOptionRefs={slashOptionRefs}
-        onHoverIndex={setSlashIndex}
-        onPickItem={pickSlashItem}
-      />
+      {slashMenu}
 
       <div
         className={`relative flex flex-col bg-[var(--bg-elevated)] rounded-[var(--radius-lg)] border transition-[border-color,box-shadow] p-2.5 ${

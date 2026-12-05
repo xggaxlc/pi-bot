@@ -558,19 +558,24 @@ test('Composer 与 ChatInputBar：SSR 安全渲染并完成技能获取、去重
   assert.ok(html.includes('textarea'));
   assert.ok(html.includes('aria-autocomplete="list"'));
 
+  // 技能清单请求搬到 useSlashSkills；斜杠菜单行为搬到 useComposerSlash。接线仍在原文件。
+  const skillsSrc = readWebSource('features/chat/useSlashSkills.ts');
+  assert.ok(skillsSrc.includes('/api/skills/'), 'useSlashSkills 应请求当前 Bot 的技能清单');
+  assert.ok(skillsSrc.includes('activeSkillsFromCatalog'), 'useSlashSkills 应使用 activeSkillsFromCatalog 去重');
+  assert.ok(skillsSrc.includes('inFlightRef'), 'useSlashSkills 应对同 Bot 并发请求去重');
+  assert.ok(skillsSrc.includes('requestSeqRef'), 'useSlashSkills 应对乱序响应做序号守卫');
+
   const inputBarSrc = readWebSource('features/chat/ChatInputBar.tsx');
-  assert.ok(inputBarSrc.includes('/api/skills/'), 'ChatInputBar 应请求当前 Bot 的技能清单');
-  assert.ok(inputBarSrc.includes('activeSkillsFromCatalog'), 'ChatInputBar 应使用 activeSkillsFromCatalog 去重');
-  assert.ok(inputBarSrc.includes('inFlightRef'), 'ChatInputBar 应对同 Bot 并发请求去重');
-  assert.ok(inputBarSrc.includes('requestSeqRef'), 'ChatInputBar 应对乱序响应做序号守卫');
   assert.ok(inputBarSrc.includes('slashSkills='), 'ChatInputBar 应向 Composer 传递 slashSkills');
   assert.ok(inputBarSrc.includes('onSlashMenuOpen='), 'ChatInputBar 应支持在打开斜杠菜单时刷新技能');
 
+  const slashSrc = readWebSource('features/chat/composer/useComposerSlash.tsx');
+  assert.ok(slashSrc.includes('filterSlashMenuItems'), 'useComposerSlash 应集成 filterSlashMenuItems');
+  assert.ok(slashSrc.includes('scrollIntoView'), 'useComposerSlash 键盘上下选择技能时应滚动可见');
+  assert.ok(slashSrc.includes("pickSlashItem(picked, e.key === 'Tab' ? 'tab' : 'enter')"), 'useComposerSlash 应区分 Tab 填入与 Enter 发送');
+
   const composerSrc = readWebSource('features/chat/Composer.tsx');
-  assert.ok(composerSrc.includes('filterSlashMenuItems'), 'Composer 应集成 filterSlashMenuItems');
-  assert.ok(composerSrc.includes('scrollIntoView'), 'Composer 键盘上下选择技能时应滚动可见');
   assert.ok(composerSrc.includes('aria-activedescendant'), 'Composer 应向 textarea 提供 combobox 无障碍属性');
-  assert.ok(composerSrc.includes("pickSlashItem(picked, e.key === 'Tab' ? 'tab' : 'enter')"), 'Composer 应区分 Tab 填入与 Enter 发送');
   assert.ok(
     composerSrc.includes('slashActionItems.find((item) => item.command === lower)'),
     'Composer submit() 应拦截精确的内建斜杠命令（点击发送或带尾部空格提交时也不直发进聊天流）',

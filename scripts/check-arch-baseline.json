@@ -78,8 +78,6 @@
     "src/runtime/work.ts": 1060,
     "web/src/app/App.tsx": 868,
     "web/src/features/chat/ChatArea.tsx": 1081,
-    "web/src/features/chat/ChatInputBar.tsx": 1057,
-    "web/src/features/chat/Composer.tsx": 805,
     "web/src/features/chat/ProcessStepGroup.tsx": 945,
     "web/src/features/chat/area/useChatScrollFollow.ts": 838,
     "web/src/features/chat/handoff/useBotHandoff.ts": 1073,
