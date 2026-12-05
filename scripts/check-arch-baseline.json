@@ -56,8 +56,6 @@
     "src/cli/update.ts": 839,
     "src/routes/threads.ts": 862,
     "src/runtime/collab-service.ts": 862,
-    "src/runtime/conversation-queue.ts": 1022,
-    "src/runtime/threads.ts": 981,
     "web/src/app/App.tsx": 868,
     "web/src/features/chat/ChatArea.tsx": 1081,
     "web/src/features/chat/ProcessStepGroup.tsx": 945,
