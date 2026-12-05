@@ -1,0 +1,83 @@
+import path from 'node:path';
+import { PATHS } from '../../../config.js';
+import { loadAcpConfig } from '../../../domain/acp-config.js';
+import type { BotConfig } from '../../../domain/types.js';
+import { createLogger } from '../../../log.js';
+import type { PluginServices } from '../../services.js';
+import type { BridgeToolResult } from '../types.js';
+
+const log = createLogger('acp-platform-bridge');
+
+export async function runSendFileTool(
+  services: PluginServices,
+  bot: BotConfig,
+  conversationId: string,
+  args: Record<string, unknown>,
+  acpConfigPath?: string,
+): Promise<BridgeToolResult> {
+  const root = acpSendFileRoot(bot, acpConfigPath);
+  const result = await services.sendFile({
+    botId: bot.id,
+    conversationId,
+    rawPath: typeof args.path === 'string' ? args.path.trim() : '',
+    caption: typeof args.caption === 'string' ? args.caption : undefined,
+    // 相对路径跟着外部智能体的 cwd 走（它刚写下的文件就在那儿），否则按工作区。
+    ...(root ? { root } : {}),
+  });
+  return { text: result.message, isError: !result.ok };
+}
+
+/**
+ * `send_file` 相对路径的根（P2）：`acpAgents[<id>].cwd` 与智能体自己的 cwd 一致；没配就用工作区。
+ *
+ * 配到平台数据目录里就退回工作区：那里的 cwd 只可能是本 Bot 自己的工作区（direct-chat 那一层已经拦掉了别的），
+ * 两个值本来就一样；真配成 `secrets/`、`bots/`、`runtime.db` 所在目录的，也不该因为一句“投递文件”被读到底。
+ */
+function acpSendFileRoot(bot: BotConfig, acpConfigPath?: string): string | undefined {
+  const agentId = bot.acpAgentId?.trim();
+  if (!agentId) return undefined;
+  const configured = loadAcpConfig(acpConfigPath).acpAgents?.[agentId]?.cwd?.trim();
+  if (!configured) return undefined;
+  const resolved = path.resolve(configured);
+  const dataRoot = path.resolve(PATHS.data);
+  const withSep = dataRoot.endsWith(path.sep) ? dataRoot : `${dataRoot}${path.sep}`;
+  if (resolved === dataRoot || resolved.startsWith(withSep)) {
+    log.warn('ACP cwd points inside the platform data directory; send_file falls back to the bot workspace');
+    return undefined;
+  }
+  return resolved;
+}
+
+export async function runSendMessageTool(
+  services: PluginServices,
+  fromBotId: string,
+  conversationId: string,
+  args: Record<string, unknown>,
+): Promise<BridgeToolResult> {
+  const result = await services.sendBotMessage({
+    fromBotId,
+    toBotId: typeof args.to === 'string' ? args.to.trim() : '',
+    text: typeof args.text === 'string' ? args.text.trim() : '',
+    mode: args.mode === 'steer' ? 'steer' : 'followUp',
+    fromConversationId: conversationId,
+  });
+  return { text: result.message, isError: !result.ok };
+}
+
+export async function runReportToUserTool(
+  services: PluginServices,
+  fromBotId: string,
+  conversationId: string,
+  args: Record<string, unknown>,
+): Promise<BridgeToolResult> {
+  const result = await services.reportToUser({
+    fromBotId,
+    conversationId,
+    text: typeof args.text === 'string' ? args.text : '',
+    kind: (typeof args.kind === 'string' && args.kind ? args.kind : 'progress') as never,
+    options: Array.isArray(args.options) ? (args.options as never) : undefined,
+    multiSelect: typeof args.multiSelect === 'boolean' ? args.multiSelect : undefined,
+    questions: Array.isArray(args.questions) ? (args.questions as never) : undefined,
+  });
+  return { text: result.message, isError: !result.ok };
+}
