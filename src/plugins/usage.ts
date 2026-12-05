@@ -1,6 +1,6 @@
 import { GenerationTask, hook } from '@earendil-works/pi-durable';
 import type { PluginServices } from '../runtime/services.js';
-import { conversationKey } from '../runtime/ids.js';
+import { conversationKey } from '../domain/conversation-id.js';
 
 /**
  * G-7 用量采集（R-01 段 2）的「一轮正常结束」挂点。

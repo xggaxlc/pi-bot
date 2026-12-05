@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { connectModels, DirectConnection, DIRECT } from '../src/runtime/direct-models.js';
-import type { guardedFetch } from '../src/plugins/net-guard.js';
+import type { guardedFetch } from '../src/security/net-guard.js';
 
 test('direct account discovery, native routing, unknown capabilities, stale retention and logout isolation', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'direct-'));

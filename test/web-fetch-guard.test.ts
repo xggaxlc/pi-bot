@@ -6,7 +6,7 @@ import test, { after } from 'node:test';
  * 真实链路里 `lookup` 由 `net.connect` 调用，所以假 transport 也走同一个 lookup，能验证
  * 「解析结果就是连接目标，不存在第二次解析」这件事。
  */
-const { createGuardedLookup, guardedFetch, isBlockedHostname, isBlockedIp, ipLiteralOf } = await import('../src/plugins/net-guard.js');
+const { createGuardedLookup, guardedFetch, isBlockedHostname, isBlockedIp, ipLiteralOf } = await import('../src/security/net-guard.js');
 type LookupAddress = { address: string; family: number };
 type HopResponse = { status: number; location?: string; contentType: string; body: string };
 

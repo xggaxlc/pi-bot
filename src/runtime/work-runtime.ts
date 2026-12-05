@@ -17,7 +17,7 @@ import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { EventBus } from './events.js';
-import { conversationIdOf } from './ids.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 import type { LiveStateView } from './live-view.js';
 import type { RoutineCompletion } from './routine-outcome.js';
 import type { PluginServices } from './services.js';

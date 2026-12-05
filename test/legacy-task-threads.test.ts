@@ -11,7 +11,7 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
-const { AppThreadIndex } = await import('../src/runtime/docs.js');
+const { AppThreadIndex } = await import('../src/domain/docs.js');
 
 const bot = platform.store.createBot({ name: 'Legacy', model: { provider: 'nope', modelId: 'nope' } });
 const dm = await platform.ensureDmThread(bot.id);

@@ -49,7 +49,7 @@ import { createLogger } from '../log.js';
 import { readText } from '../util/files.js';
 import type { ZipEntry } from '../util/zip.js';
 import { EXPORT_ENTRY_PAGE, EXPORT_MAX_PAGES } from './bot-export.js';
-import { conversationIdOf } from './ids.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 import { threadIndexRows } from './thread-index.js';
 
 const log = createLogger('bot-transfer-export');
@@ -638,7 +638,7 @@ export async function buildTransferBundle(input: TransferExportInput): Promise<T
           stripped.push(...(model?.removed ?? []), ...(data?.removed ?? []), ...editsRemoved);
           entries.push({
             kind: record.kind,
-            // 源 entry id 只作包内引用键（目标 id 由 pi-durable 重新分配）；边界上用字符串（见 `runtime/ids.ts`）。
+            // 源 entry id 只作包内引用键（目标 id 由 pi-durable 重新分配）；边界上用字符串（见 `domain/conversation-id.ts`）。
             ref: String(record.id),
             // pi-durable 落库时把 `head: 'self'` 存成这条 entry 自己的 id；包里的契约是字面量 `'self'`。
             ...(record.head !== undefined ? { head: record.head === record.id ? 'self' : String(record.head) } : {}),

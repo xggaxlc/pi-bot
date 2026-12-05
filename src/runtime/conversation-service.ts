@@ -52,10 +52,10 @@ import { pendingQueueEditView, readQueueEditDraft } from './queue-edit-draft.js'
 import { visibleAttachments } from '../media/uploads-gc.js';
 import { ConversationQueue } from './conversation-queue.js';
 import type { QueueImageFilterOptions, QueuedInput, WithdrawPredicate } from './conversation-queue.js';
-import { AppThread, AppTodos } from './docs.js';
-import type { ThreadDoc, TodosDoc } from './docs.js';
+import { AppThread, AppTodos } from '../domain/docs.js';
+import type { ThreadDoc, TodosDoc } from '../domain/docs.js';
 import { isUnknownConversation } from './delete-cascade.js';
-import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
+import { conversationIdOf, conversationKey, entryIdOf } from '../domain/conversation-id.js';
 import { countsAsUnread, lastEntryUsage, parkedOnSleepingTool, promptTokensOf } from './live-view.js';
 import type { createLiveView } from './live-view.js';
 import type { IndexEntryOutcome, LiveStateView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';

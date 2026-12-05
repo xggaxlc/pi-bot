@@ -29,7 +29,7 @@ import {
   ipLiteralOf,
   isBlockedHostname,
   isBlockedIp,
-} from '../plugins/net-guard.js';
+} from '../security/net-guard.js';
 import { fsStamp } from '../util/files.js';
 import { EventBus } from './events.js';
 import { ExtensionHostService } from './extension-host.js';

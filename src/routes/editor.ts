@@ -18,8 +18,8 @@ import {
 import { getEnvironment } from '../domain/environments.js';
 import { checkSharePath, inspectLocalDirectory } from '../domain/workspace-path.js';
 import { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-env.js';
-import { AppThread } from '../runtime/docs.js';
-import { conversationIdOf } from '../runtime/ids.js';
+import { AppThread } from '../domain/docs.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 import type { Platform } from '../runtime/platform.js';
 
 /** 当前系统用户；容器里 uid 没有 passwd 条目时 `os.userInfo()` 会抛，回退到 `$USER` / `root`。 */

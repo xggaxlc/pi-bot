@@ -26,7 +26,7 @@ import type { ConversationId, Cursor, EntryId, Tx } from '@earendil-works/pi-dur
 import { UsageDoc } from '@earendil-works/pi-durable';
 import { isValidTimezone, resolveDefaultTimezone } from '../domain/cron.js';
 import { createLogger } from '../log.js';
-import { conversationIdOf } from './ids.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 
 const log = createLogger('usage');
 

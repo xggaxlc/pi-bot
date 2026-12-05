@@ -56,9 +56,9 @@ import {
   wrapExternal,
   wrapLlmBlocks,
   type LlmBlock,
-} from '../plugins/external-content.js';
+} from '../security/external-content.js';
 import type { EventBus } from './events.js';
-import { conversationIdOf } from './ids.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 
 const log = createLogger('extensions');
 const ctx = BACKGROUND_CONTEXT;

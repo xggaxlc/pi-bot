@@ -5,7 +5,7 @@
  * 本模块保留单条与多条批回执的稳定文案格式与 `BatchFlushRow` / `ReceiptInput` 类型，
  * 供 Outbox（`work-receipts.ts`）与外部内容闭合测试共用。
  */
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes } from '../security/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
 import type { FailureReason } from './turn-limit.js';
 import { reportRequestId, subagentReportRequestId } from './work-ids.js';

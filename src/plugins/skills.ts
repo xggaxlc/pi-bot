@@ -1,6 +1,6 @@
 import { defineExtension, defineTool, section, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { arr, bool, obj, opt, str } from '@earendil-works/pi-schema';
-import { AppSkills, AppThread } from '../runtime/docs.js';
+import { AppSkills, AppThread } from '../domain/docs.js';
 import { SKILL_FILE_MAX_BYTES, SKILL_FILE_MAX_SEGMENTS } from '../domain/skills.js';
 import type { SkillFileListing } from '../domain/skills.js';
 import { SKILL_SAVE_HINT, renderSkillLine } from '../domain/skills-index.js';

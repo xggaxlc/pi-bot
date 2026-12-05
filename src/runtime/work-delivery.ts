@@ -21,7 +21,7 @@ import type { Conversation, Harness } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
 import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
-import { conversationIdOf } from './ids.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import {
   PROVIDER_ERROR_EMPTY,
@@ -35,7 +35,7 @@ import {
 import { reportCopyRequestId, reportRequestId, subagentReportRequestId } from './work-ids.js';
 import type { WorkDelivery, WorkDeliveryPorts, WorkTerminalStatus } from './work-task.js';
 import { taskCardModelMessage } from './task-card-context.js';
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes } from '../security/external-content.js';
 
 const log = createLogger('work-delivery');
 const ctx: Context = BACKGROUND_CONTEXT;

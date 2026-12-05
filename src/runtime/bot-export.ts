@@ -30,7 +30,7 @@ import type { BotConfig } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { readText } from '../util/files.js';
 import type { ZipEntry } from '../util/zip.js';
-import { conversationIdOf } from './ids.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 
 const log = createLogger('bot-export');
 const ctx: Context = BACKGROUND_CONTEXT;

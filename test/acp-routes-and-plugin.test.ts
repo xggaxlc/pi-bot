@@ -21,10 +21,10 @@ const { app, platform } = await import('../src/server.js');
 const { PATHS } = await import('../src/config.js');
 const { expandAcpSlashCommand } = await import('../src/domain/acp-config.js');
 const { loadSecurityPolicy, saveSecurityPolicy } = await import('../src/domain/security.js');
-const { AppThread } = await import('../src/runtime/docs.js');
+const { AppThread } = await import('../src/domain/docs.js');
 const { renderAcpAgentsPrompt } = await import('../src/runtime/thread-instructions.js');
 const { closeAllAcpClients } = await import('../src/runtime/acp-manager.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 
 const fixturePath = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),

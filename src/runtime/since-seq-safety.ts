@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Cursor } from '@earendil-works/pi-durable';
-import { conversationIdOf } from './ids.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 import { HISTORY_PAGE_MAX } from './thread-query.js';
 import type { Platform, ThreadEntry } from './platform.js';
 

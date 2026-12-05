@@ -76,7 +76,7 @@ flowchart LR
 - **保住前缀缓存（D168）**：
   - [`src/runtime/capabilities.ts`](../../src/runtime/capabilities.ts) 排除 `ext__` 前缀（同 `mcp_`）；
   - 在 `ThreadDoc` 增加会话级冻结字段 `frozenExtensions`（仿照 `frozenMcp`，只列当前 Bot 启用扩展的简短名称与摘要），启停扩展绝不击穿已有活跃会话的 Prompt Prefix Cache。
-- **防提示词注入**：所有 `ext__*` 工具返回值一律经过 `wrapLlmBlocks(output, { source: 'extension', attrs: { ext, tool } })`（在 [`src/plugins/external-content.ts`](../../src/plugins/external-content.ts) 的 `ExternalSource` 登记 `'extension'`）。
+- **防提示词注入**：所有 `ext__*` 工具返回值一律经过 `wrapLlmBlocks(output, { source: 'extension', attrs: { ext, tool } })`（在 [`src/security/external-content.ts`](../../src/security/external-content.ts) 的 `ExternalSource` 登记 `'extension'`）。
 
 ### 原语 3：统一托管库 `extensions.db` + 零缓存击穿尾部提醒
 - **所有持久化元数据统一收进 `extensions.db`**（经 [`openDb()`](../../src/util/db.ts) 打开，独立于 `bot.db` 与 `runtime.db`，不改 `BOT_DB_SCHEMA_VERSION`，避免双写与根目录配置漏备份）：
@@ -185,7 +185,7 @@ flowchart LR
    - `test/prompt-extract-finish.test.ts` 放行动态用户扩展（`ext:<id>`），5 个内置工具走 `prompts/tools/ext_*.md`；
    - `test/prompt-resident-tools.test.ts`、`ROUTINE_SESSION_CAPABILITY_VIEW.omit`、`prompts/budget.json` 登记 5 个延迟工具；
    - `test/prompt-terms.test.ts`：全部提示词/工具描述/报错文案严禁出现禁用术语（统一用 `主对话` / `任务`）；
-   - `src/plugins/external-content.ts` 登记 `'extension'` 来源；
+   - `src/security/external-content.ts` 登记 `'extension'` 来源；
    - `src/routes/write-guard.ts` 把 `.zip` 上传路由加进 `MULTIPART_ROUTES`；
    - 紧急开关：`PI_BOT_SAFE_MODE=1` 跳过全部用户扩展加载。
 

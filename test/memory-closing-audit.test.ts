@@ -13,7 +13,7 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { app, platform } = await import('../src/server.js');
-const { AppMemory } = await import('../src/runtime/docs.js');
+const { AppMemory } = await import('../src/domain/docs.js');
 
 after(async () => {
   await platform.stop();

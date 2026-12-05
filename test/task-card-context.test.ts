@@ -12,7 +12,7 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { taskCardModelMessage } = await import('../src/runtime/task-card-context.js');
 const { countsAsUnread } = await import('../src/runtime/live-view.js');
 

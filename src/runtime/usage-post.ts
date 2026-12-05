@@ -27,8 +27,8 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Harness } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
 import { createLogger } from '../log.js';
-import { AppThread } from './docs.js';
-import { conversationIdOf } from './ids.js';
+import { AppThread } from '../domain/docs.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 import { recordUsageDelta, type UsageDeltaResult } from './usage-ledger.js';
 
 const log = createLogger('usage');

@@ -1,7 +1,7 @@
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
 import type { Model, Api, AssistantMessageEvent } from '@earendil-works/pi-ai';
-import { guardedFetch } from '../plugins/net-guard.js';
+import { guardedFetch } from '../security/net-guard.js';
 
 export const DIRECT = 'chatgpt-subscription';
 export interface DirectCatalogEntry { id: string; name: string; selectable: boolean }

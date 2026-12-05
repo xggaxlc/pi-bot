@@ -14,10 +14,10 @@ import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 import { buildUserChatEntry, buildUserModelText } from './user-message-format.js';
 import { foldChange, type FoldedChange } from './change-fold.js';
-import type { ThreadDoc } from './docs.js';
+import type { ThreadDoc } from '../domain/docs.js';
 import type { EventBus } from './events.js';
 import { errorMessage } from './errors.js';
-import { conversationIdOf } from './ids.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 import type { ModelManager } from './models.js';
 import type { StaleRunningReport } from './stale-work.js';
 import { effectiveThinkingLevel } from './thread-instructions.js';
@@ -56,7 +56,7 @@ import {
 import { cancelSubagentRun, messageSubagentRun, spawnSubagentRun, steerSubagentRun } from './work-subagent.js';
 import type { WorkTask, WorkTaskInput } from './work-task.js';
 import { taskCardModelMessage } from './task-card-context.js';
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes } from '../security/external-content.js';
 import {
   ASSIGNMENT_ASSIGN_REFUSAL,
   ASSIGNMENT_MESSAGE_TASK_REFUSAL,

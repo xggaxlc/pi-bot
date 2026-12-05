@@ -12,7 +12,7 @@ import type {
 import { ATTACHMENT_GUIDE_TEXT, ATTACHMENT_NOTE_MARK, displayMessage } from '../media/inbound-attachments.js';
 import type { UserContent } from '../media/inbound-attachments.js';
 import type { BoardTask } from '../domain/types.js';
-import { conversationIdOf } from './ids.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 import { isHiddenInternalEntry, QUEUED_FILE_LINE, queuedAllAttachments } from './live-view.js';
 import { queuedText } from './live-view-tombstones.js';
 import type { LiveStateView, ThreadAttachment } from './live-view.js';
@@ -25,7 +25,7 @@ import type {
 } from '../contracts/thread.js';
 import { isHandoffRequest } from './work-ids.js';
 import { clearQueueEditDraft, readQueueEditDraft, writeQueueEditDraft } from './queue-edit-draft.js';
-import type { QueueEditDraftDoc } from './docs.js';
+import type { QueueEditDraftDoc } from '../domain/docs.js';
 import { createLogger } from '../log.js';
 
 const ctx: Context = BACKGROUND_CONTEXT;

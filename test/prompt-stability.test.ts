@@ -29,8 +29,8 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
 const { PATHS } = await import('../src/config.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
-const { AppThread } = await import('../src/runtime/docs.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
+const { AppThread } = await import('../src/domain/docs.js');
 const { saveEnvironments } = await import('../src/domain/environments.js');
 const { AgentDoc, configure } = await import('@earendil-works/pi-durable');
 

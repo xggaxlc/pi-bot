@@ -22,7 +22,7 @@ const { enqueueReceipt, getReceipt, listDueReceipts } = await import('../src/run
 const { reportBatchRequestId, reportExhaustedRequestId, reportRequestId } = await import(
   '../src/runtime/work-ids.js'
 );
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 type ThreadEntry = import('../src/runtime/live-view.js').ThreadEntry;
 
 after(async () => {

@@ -100,7 +100,7 @@ fs.writeFileSync(
 );
 
 const { app, platform } = await import('../src/server.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { RESTART_CATCHUP_GRACE_MS } = await import('../src/runtime/scheduler.js');
 const { pumpRoutines } = await import('./helpers/routine.js');
 

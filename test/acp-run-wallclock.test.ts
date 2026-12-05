@@ -22,7 +22,7 @@ const { ACP_DEFAULT_TIMEOUT_SEC, ACP_MAX_TIMEOUT_SEC } = await import(
 );
 const { AcpClientManager, globalAcpManager } = await import('../src/runtime/acp-manager.js');
 const { createAcpPlugin } = await import('../src/plugins/acp.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 
 const fixturePath = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),

@@ -3,9 +3,9 @@ import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { RemoteExecutionEnv } from '@earendil-works/pi-env';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
-import { conversationKey } from '../runtime/ids.js';
+import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
-import { wrapExternal } from './external-content.js';
+import { wrapExternal } from '../security/external-content.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 import { renderPrompt } from '../prompts/render.js';
 

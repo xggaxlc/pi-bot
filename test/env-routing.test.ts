@@ -21,8 +21,8 @@ const { buildConversationEnv, resolveConversationEnvId } = await import('../src/
 const { prepareOutboundBytes, readRemoteOutboundSource, prepareOutboundFile } = await import('../src/media/outbound-files.js');
 const { saveEnvironments } = await import('../src/domain/environments.js');
 const { app, platform } = await import('../src/server.js');
-const { AppThread } = await import('../src/runtime/docs.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { AppThread } = await import('../src/domain/docs.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 
 after(async () => {
   await platform.stop();

@@ -236,7 +236,7 @@ test('导出包：bundle.json + SOUL / 记忆 / 技能 / DM 会话，计数与�
       '会话文件里出现多余字段',
     );
   }
-  // `ref` 就是源实例的 entry id（边界上用字符串，`runtime/ids.ts` 的口径），不重新编号。
+  // `ref` 就是源实例的 entry id（边界上用字符串，`domain/conversation-id.ts` 的口径），不重新编号。
   assert.equal(conversationFile.entries[0]!.ref, String(firstEntryId));
   assert.equal(conversationFile.entries[0]!.kind, 'app.chat');
   // `head` / `edits` 原样带出：`head: 'self'` 保持 `'self'`，`edits.target` 是源 ref（导入端才重映射）。

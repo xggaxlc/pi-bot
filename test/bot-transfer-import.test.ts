@@ -36,7 +36,7 @@ const { createZip, crc32 } = await import('../src/util/zip.js');
 const { readBundleZip } = await import('../src/util/zip-read.js');
 const { botDir } = await import('../src/config.js');
 const { threadIndexRows } = await import('../src/runtime/thread-index.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { BOT_TRANSFER_TOKEN_TTL_MS, isSecretKeyName } = await import('../src/contracts/bot-transfer.js');
 
 after(async () => {

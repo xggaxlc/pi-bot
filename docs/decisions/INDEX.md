@@ -370,7 +370,7 @@ Phase 0 相关条目（D132–D138）按主线上的代码和正文核对。依�
 | D147 | 2722 | 已落地 | PR #128 已合入（合并提交 fc47e3a），全部停止的显式逐项取消在主线。 |
 | D148 | 2739 | 已落地 | PR #132 已合入（合并提交 f7b1e04），app.work-progress / work_decisions 在主线。 |
 | D149 | 2756 | 已落地 | PR #133 已合入（合并提交 c1ea212），app.subagent_run v2 与 continueId 在主线。 |
-| D150 | 2776 | 已落地 | PR #136 已合入（合并提交 09c05ef），src/plugins/external-content.ts 与 net-guard.ts 在主线。 |
+| D150 | 2776 | 已落地 | PR #136 已合入（合并提交 09c05ef），src/security/external-content.ts 与 net-guard.ts 在主线。 |
 
 ## 待人工校对清单
 

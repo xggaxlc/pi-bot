@@ -22,7 +22,7 @@ import type {
 import { createLogger } from '../log.js';
 import { codePoints } from './collab-service.js';
 import type { EventBus } from './events.js';
-import { conversationIdOf } from './ids.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 
 // 日志仍记在 `platform` 名下：搬家不改任何一行日志的来源。
 const log = createLogger('platform');

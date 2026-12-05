@@ -573,7 +573,7 @@ try {
     const opened = await platform.sendUserMessage({ botId: bots.executor.id, text: 'BUSY-BASE 先把这一轮跑起来' });
     await waitFor('base run in flight', () => hung.has('other'));
     const { LiveDoc } = await import('@earendil-works/pi-durable');
-    const { conversationIdOf } = await import('../../src/runtime/ids.js');
+    const { conversationIdOf } = await import('../../src/domain/conversation-id.js');
     const live = (await platform.harnessInstance.snapshot(LiveDoc, conversationIdOf(targetDm), ctx)) as
       | { run?: { taskId: number } }
       | undefined;

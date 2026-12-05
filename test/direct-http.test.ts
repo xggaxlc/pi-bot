@@ -8,7 +8,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import test, { after } from 'node:test';
 import { DirectConnection } from '../src/runtime/direct-models.js';
-import type { guardedFetch } from '../src/plugins/net-guard.js';
+import type { guardedFetch } from '../src/security/net-guard.js';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'direct-http-'));
 process.env.PI_BOT_DATA = root; process.env.PI_BOT_NO_SERVE = '1';
 process.env.PI_BOT_PASSWORD = 'fixture-password'; process.env.PI_MODELS_PATH = path.join(root, 'models.json');

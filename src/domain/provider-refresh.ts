@@ -1,5 +1,5 @@
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
-import { guardedFetch } from '../plugins/net-guard.js';
+import { guardedFetch } from '../security/net-guard.js';
 import { apiCompatible, healCatalogModels, providerCatalog } from './catalog-coverage.js';
 import { resolveProviderModelsRequest } from './provider-probe.js';
 import { buildThinkingLevelMap, extractModelsFromResponse, readModelsJson, STANDARD_THINKING_LEVELS, writeModelsJson } from './providers.js';

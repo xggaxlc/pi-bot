@@ -1,7 +1,7 @@
 import type { JsonValue } from '@earendil-works/chord/json';
 import { formatPromptClock } from '../domain/cron.js';
 import { resolveInstanceTimezone } from '../domain/settings.js';
-import { neutralizeProtocolTags } from '../plugins/external-content.js';
+import { neutralizeProtocolTags } from '../security/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
 
 /**

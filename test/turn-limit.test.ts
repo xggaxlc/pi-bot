@@ -203,7 +203,7 @@ fs.writeFileSync(
 const { platform } = await import('../src/server.js');
 const { defineTask } = await import('@earendil-works/pi-durable');
 const { writeGlobalSettings } = await import('../src/domain/settings.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { taskContinueRequestId, reportRequestId } = await import('../src/runtime/work-ids.js');
 const { enqueueReceipt, getReceipt, markReceiptDelivered } = await import('../src/runtime/receipt-outbox-store.js');
 const { isMergeable } = await import('../src/runtime/delivery-batch.js');

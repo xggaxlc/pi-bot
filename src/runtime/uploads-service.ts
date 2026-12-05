@@ -33,8 +33,8 @@ import {
 } from '../media/uploads-gc.js';
 import type { UploadsGcResult, UploadsUsage } from '../media/uploads-gc.js';
 import { pruneUploadsTrash } from '../domain/uploads-trash.js';
-import { AppThread } from './docs.js';
-import { conversationIdOf } from './ids.js';
+import { AppThread } from '../domain/docs.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 import type { createLiveView } from './live-view.js';
 import type { ThreadService } from './threads.js';
 

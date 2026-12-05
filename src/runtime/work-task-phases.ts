@@ -12,7 +12,7 @@ import type { Context } from '@earendil-works/chord/context';
 import type { EntryId, SettledSubmissionRecord } from '@earendil-works/pi-durable';
 import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
-import { conversationIdOf } from './ids.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 import {
   readSessionAnswer,
   readSessionProviderError,
@@ -55,7 +55,7 @@ import type {
   WorkTerminalStatus,
 } from './work-task-types.js';
 import { taskCardModelMessage } from './task-card-context.js';
-import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../security/external-content.js';
 
 export { awaitPhase, renderRoutineExecutionPrompt, routineExecRequestId };
 export {

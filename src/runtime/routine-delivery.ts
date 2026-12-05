@@ -29,7 +29,7 @@ import {
 } from './routine-outcome.js';
 import { RECEIPT_RETRY_SUFFIX, scheduledReportRequestId, scheduledWakeRequestId } from './work-ids.js';
 import { renderPrompt } from '../prompts/render.js';
-import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../security/external-content.js';
 
 const log = createLogger('scheduler');
 const bgCtx = BACKGROUND_CONTEXT;

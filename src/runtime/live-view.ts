@@ -8,8 +8,8 @@ import {
   type WorkDecisionClosedReason,
 } from '../domain/types.js';
 import { createLogger } from '../log.js';
-import type { ThreadDoc, TodosDoc } from './docs.js';
-import { conversationKey } from './ids.js';
+import type { ThreadDoc, TodosDoc } from '../domain/docs.js';
+import { conversationKey } from '../domain/conversation-id.js';
 import type { ModelManager } from './models.js';
 import type { IndexChunkInput } from '../memory/db.js';
 import type { EntryTelemetry, ExtCardView } from '../contracts/extensions.js';

@@ -17,7 +17,7 @@ import { createLogger } from '../log.js';
 import { isLocalEnvId } from './conversation-env.js';
 import { isRoutineWorkerSession } from './session-kind.js';
 import type { EventBus } from './events.js';
-import { conversationIdOf } from './ids.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 
 const log = createLogger('secrets');
 const ctx: Context = BACKGROUND_CONTEXT;

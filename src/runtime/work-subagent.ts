@@ -9,7 +9,7 @@ import { THINKING_LEVELS, type BotConfig, type ModelRef, type SubagentRun, type 
 import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 import { errorMessage } from './errors.js';
-import { conversationIdOf } from './ids.js';
+import { conversationIdOf } from '../domain/conversation-id.js';
 import type { ModelManager } from './models.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import { effectiveThinkingLevel } from './thread-instructions.js';
@@ -19,7 +19,7 @@ import { subagentSteerRequestId } from './work-ids.js';
 import { markStarted } from './work-status.js';
 import { configuredInt, tryAbortTask } from './work-reconcile.js';
 import type { WorkTaskInput } from './work-task.js';
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
+import { neutralizeIdentityPrefixes } from '../security/external-content.js';
 import { buildUserChatEntry, buildUserModelText } from './user-message-format.js';
 import {
   ASSIGNMENT_SPAWN_REFUSAL,
