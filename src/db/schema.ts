@@ -2,8 +2,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { createLogger } from '../log.js';
 import { createWorkItemTrashSchema } from './retention-trash.js';
 import { createThreadIndexSchema } from '../db/thread-index.js';
-import { createDmTopicsSchema } from '../runtime/dm-topics-index.js';
-import { createUsageSchema } from '../runtime/usage-ledger.js';
+import { createDmTopicsSchema } from './dm-topics-index.js';
+import { createUsageSchema } from './usage-ledger.js';
 import { createReceiptOutboxSchema } from '../runtime/receipt-outbox-store.js';
 
 const log = createLogger('db');
@@ -307,7 +307,7 @@ export function migrateBotDb(db: DatabaseSync): void {
   createThreadIndexSchema(db);
   // 历史话题增量索引（D274）：派生读模型，由 `ThreadQuery.syncDmTopics` 按水位增量维护。
   createDmTopicsSchema(db);
-  // G-7 / R-01 段 1：`usage_daily` + `usage_cursor`（`runtime/usage-ledger.ts`）。同一条纯增量口径：
+  // G-7 / R-01 段 1：`usage_daily` + `usage_cursor`（`db/usage-ledger.ts`）。同一条纯增量口径：
   // 旧代码不读这两张表，`IF NOT EXISTS` 让每次 open 都是 no-op。
   createUsageSchema(db);
   createReceiptOutboxSchema(db);

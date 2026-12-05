@@ -6,13 +6,7 @@
     "src/db/schedules.ts -> src/runtime/work-items-read.ts": [
       "value"
     ],
-    "src/db/schema.ts -> src/runtime/dm-topics-index.ts": [
-      "value"
-    ],
     "src/db/schema.ts -> src/runtime/receipt-outbox-store.ts": [
-      "value"
-    ],
-    "src/db/schema.ts -> src/runtime/usage-ledger.ts": [
       "value"
     ],
     "src/db/work-board.ts -> src/runtime/work-items-mutate.ts": [
