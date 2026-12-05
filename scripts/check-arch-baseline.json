@@ -54,8 +54,6 @@
     "src/cli/daemon.ts": 912,
     "src/cli/update-git.ts": 836,
     "src/cli/update.ts": 839,
-    "src/routes/threads.ts": 862,
-    "src/runtime/collab-service.ts": 862,
     "web/src/app/App.tsx": 868,
     "web/src/features/chat/ChatArea.tsx": 1081,
     "web/src/features/chat/ProcessStepGroup.tsx": 945,
