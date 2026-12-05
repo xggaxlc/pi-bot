@@ -1,0 +1,214 @@
+import type { Context } from '@earendil-works/chord/context';
+import type {
+  EntryId,
+  SettledSubmissionRecord,
+} from '@earendil-works/pi-durable';
+import { createLogger } from '../../log.js';
+import { readSessionProviderError } from '../session-probe.js';
+import {
+  MODEL_ERROR_REASON,
+  PROVIDER_ERROR_REASON,
+  TURN_LIMIT_REASON,
+  UNKNOWN_REASON,
+  parseTurnLimitTurns,
+} from '../turn-limit.js';
+import {
+  type ReportCheckpoint,
+  type RunCheckpoint,
+} from '../work-phase-common.js';
+import type {
+  WorkDelivery,
+  WorkLedgerOutcome,
+  WorkLedgerWrite,
+  WorkRuntime,
+  WorkSessionProbe,
+  WorkSettleCarry,
+  WorkTaskDeps,
+  WorkTaskInput,
+  WorkTerminalStatus,
+} from '../work-task-types.js';
+
+export const log = createLogger('work');
+
+/**
+ * `drain` 相位两次检查之间最长的等待：2 秒，与 `assignment.ts` / `subagent.ts` 各写一份的 `DRAIN_POLL_MS` 同一个数。
+ *
+ * 这里只用来排空**已经落进同一会话**的插话（`run` 的提交已经结算），不是墙钟；墙钟仍由 `startedAt` + `timeoutMin`
+ * 那对字段算，超时在 `drain` 入口先判。
+ */
+export const WORK_DRAIN_POLL_MS = 2_000;
+
+/** `report` 里「没有正文 / 没有原因」的两句兜底：与 `markSettled` / `upsertSubagent` 文案逐字一致。 */
+export const TASK_FAILED_NO_RESULT = '运行未产出结果';
+export const TASK_TIMEOUT_TEXT = '任务执行超时';
+export const SUBAGENT_TIMEOUT_TEXT = '分身执行超时';
+
+/** 行上的 inbound 卡（display-only）：requestId 与 `assignment.ts` 逐字一致，重放不插第二条。 */
+export function taskCardOpenRequestId(workId: string): string {
+  return `task-card:${workId}:open`;
+}
+
+/** 只把真有的字段写进去：checkpoint / delivery 里不出现 `undefined`（落盘与 `deepEqual` 都干净）。 */
+export function carryInto(target: WorkSettleCarry, source: WorkSettleCarry): void {
+  if (source.failureReason !== undefined) target.failureReason = source.failureReason;
+  if (source.turns !== undefined) target.turns = source.turns;
+  if (source.maxTurns !== undefined) target.maxTurns = source.maxTurns;
+  if (source.errorText !== undefined) target.errorText = source.errorText;
+}
+
+/**
+ * `run` / `drain` → `report`：将 `sessionConversationId` 统一成 `workerConversationId`，并合并结算原因。
+ */
+export function reportFromRun(
+  checkpoint: RunCheckpoint,
+  report: { status: WorkTerminalStatus; result: string; error: string },
+  carry: WorkSettleCarry = {},
+): ReportCheckpoint {
+  const target: ReportCheckpoint = {
+    workerConversationId: checkpoint.sessionConversationId,
+    status: report.status,
+    result: report.result,
+    error: report.error,
+  };
+  if (checkpoint.dmConversationId !== undefined) target.dmConversationId = checkpoint.dmConversationId;
+  carryInto(target, checkpoint);
+  carryInto(target, carry);
+  return target;
+}
+
+/** 工单 / 分身相位的读口。没注入就是接线 bug：不静默当成「会话不忙 / 答案为空」。 */
+export function sessionProbeOf(deps: WorkTaskDeps): WorkSessionProbe {
+  const session = deps.session;
+  if (!session?.conversationById) {
+    throw new Error('app.work：任务 / 分身相位需要注入 session（conversationById 必填）');
+  }
+  return session;
+}
+
+/** 中止一个会话：失败只记日志，避免超时 / 取消卡住相位。 */
+export async function stopSession(
+  handle: { abort: (ctx: Context) => Promise<unknown> },
+  ctx: Context,
+  workId: string,
+): Promise<void> {
+  try {
+    await handle.abort(ctx);
+  } catch (error) {
+    log.warn(`app.work: 中止 ${workId} 的执行会话失败`, error);
+  }
+}
+
+/**
+ * 这一轮的命名失败（D146），随 checkpoint 从 `run` 走到 `report`（仅工单使用；分身不发明 `failureReason`）。
+ */
+export async function settleCarryOf(
+  deps: WorkTaskDeps,
+  conversationId: string,
+  settled: SettledSubmissionRecord | undefined,
+  ctx: Context,
+  after?: EntryId,
+): Promise<WorkSettleCarry> {
+  if (!settled || settled.status === 'done' || !('reason' in settled)) return { failureReason: '' };
+  const detail = 'detail' in settled && typeof settled.detail === 'string' ? settled.detail.trim() : '';
+  const carry: WorkSettleCarry = {};
+  if (settled.reason === TURN_LIMIT_REASON) {
+    carryInto(carry, { failureReason: TURN_LIMIT_REASON, turns: parseTurnLimitTurns(detail) });
+    return carry;
+  }
+  const text =
+    (settled.reason === MODEL_ERROR_REASON && detail ? detail : '') ||
+    // `after` 是本轮的下界：续跑轮的 `provider_error` 不能被上一轮留在会话里的 429 原文认领（P1-2）。
+    (await readSessionProviderError(deps.session?.conversationById, conversationId, ctx, after)) ||
+    '';
+  if (settled.reason === MODEL_ERROR_REASON || text) {
+    carryInto(carry, { failureReason: PROVIDER_ERROR_REASON, errorText: text || undefined });
+    return carry;
+  }
+  return { failureReason: UNKNOWN_REASON };
+}
+
+/**
+ * 终态写入的字段按账本 §2.2 的「副作用」列逐个给，避免 `unused-field` 拒绝。
+ */
+export function terminalWriteOf(workId: string, checkpoint: ReportCheckpoint, at: number): WorkLedgerWrite {
+  const base: WorkLedgerWrite = { workId, from: 'running', to: checkpoint.status, now: at };
+  switch (checkpoint.status) {
+    case 'completed':
+      return checkpoint.notify === undefined
+        ? { ...base, result: checkpoint.result }
+        : { ...base, result: checkpoint.result, notify: checkpoint.notify };
+    case 'timeout':
+      return { ...base, result: checkpoint.result, error: checkpoint.error };
+    case 'cancelled':
+      return base;
+    case 'failed':
+    default:
+      return { ...base, error: checkpoint.error, failureReason: checkpoint.failureReason || UNKNOWN_REASON };
+  }
+}
+
+/** 收尾：写 harness 终态。 */
+export async function finish(runtime: WorkRuntime, ctx: Context, status: WorkTerminalStatus): Promise<void> {
+  await runtime.commit(
+    () => ({
+      status: 'terminal' as const,
+      outcome: { status: 'completed' as const, result: { status } },
+    }),
+    ctx,
+  );
+}
+
+/** `WorkDelivery` 的唯一构造处：本 kind 没有的字段不出现（不是 `undefined`）。 */
+export function deliveryOf(input: WorkTaskInput, workerConversationId: string, checkpoint: ReportCheckpoint): WorkDelivery {
+  const delivery: WorkDelivery = {
+    workId: input.workId,
+    kind: input.kind,
+    botId: input.botId ?? input.executorBotId ?? '',
+    title: input.title,
+    workerConversationId,
+    status: checkpoint.status,
+    result: checkpoint.result,
+    error: checkpoint.error,
+  };
+  if (checkpoint.notify !== undefined) delivery.notify = checkpoint.notify;
+  if (input.scheduleId !== undefined) delivery.scheduleId = input.scheduleId;
+  if (input.runId !== undefined) delivery.runId = input.runId;
+  if (input.scheduleSummary !== undefined) delivery.scheduleSummary = input.scheduleSummary;
+  if (input.trigger !== undefined) delivery.trigger = input.trigger;
+  if (input.fromBotId !== undefined) delivery.fromBotId = input.fromBotId;
+  if (input.originConversationId !== undefined) delivery.originConversationId = input.originConversationId;
+  if (input.parentConversationId !== undefined) delivery.parentConversationId = input.parentConversationId;
+  if (checkpoint.dmConversationId !== undefined) delivery.dmConversationId = checkpoint.dmConversationId;
+  carryInto(delivery, checkpoint);
+  return delivery;
+}
+
+/** `apply(queued→running)` 的结果：命中或行已经是 `running`（重放）；其它状态拒绝继续。 */
+export function requireRunning(outcome: WorkLedgerOutcome, workId: string): void {
+  if (outcome.applied || outcome.rejection?.status === 'running') return;
+  throw new Error(
+    `app.work：${workId} 没有从 queued 进 running（行是 ${String(outcome.rejection?.status ?? '未知')}），不跑这一轮`,
+  );
+}
+
+/** 行还没 `running` 就把 `open` 失败写成 `failed`（`queued→failed` / `running→failed`）。 */
+export function failOpen(deps: WorkTaskDeps, workId: string, error: string, at: number): void {
+  const base: Omit<WorkLedgerWrite, 'from'> = {
+    workId,
+    to: 'failed',
+    now: at,
+    progress: '失败（open 阶段）',
+    error,
+    failureReason: UNKNOWN_REASON,
+  };
+  const outcome = deps.apply({ ...base, from: 'queued' });
+  if (!outcome.applied && outcome.rejection?.status === 'running') deps.apply({ ...base, from: 'running' });
+}
+
+/** 错误文案：`Error.message` 优先，其余原样 `String()`。 */
+export function errorMessageOf(error: unknown): string {
+  if (error instanceof Error && error.message.trim() !== '') return error.message;
+  const text = String(error);
+  return text.trim() === '' ? '未知错误' : text;
+}
+
