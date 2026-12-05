@@ -22,7 +22,8 @@ import {
   setActiveBotAutoReadAllowed,
   store,
 } from '../../../store/state';
-import type { LiveStateView, ThreadEntry } from '../../../types';
+import { subscribeStreamContentChanged } from '../../../lib/streamStick';
+import type { ThreadEntry } from '../../../types';
 
 export const FOLLOW_THRESHOLD = 60;
 
@@ -37,10 +38,14 @@ const PROGRAMMATIC_ANCHOR_LOCK_MS = 120;
  * - 退后台（`visibilityState === 'hidden'`）或挂机闲置（30s 无交互）期间冻结自动贴底与已读水线；
  * - 切入有未读的 Bot 或后台回来有新未读时，停在「以下为未读消息」分割线顶部（超一屏）或一屏内自动看完；
  * - 仅在「页面可见 + 窗口聚焦 + 非挂机 + 视口在底 + 完成初始定位 + 不在唤醒补拉保护窗 + 正文已追上服务端未读」时自动推进共享已读水线。
+ *
+ * **不吃 `liveState`**（T4）：以前整份 `liveState` 是入参、`partial` / `tools` 还在贴底 effect 的依赖里，
+ * 于是每个流式 token 都把调用方 `ChatArea` 拉进重渲染才换得到一次贴底。现在贴底由两条命令式信号驱动
+ * （`lib/streamStick.ts` 的「内容已提交」+ `ResizeObserver`，见 `stickToBottomIfFollowing`），
+ * 跟手与否和父组件重不重画彻底解耦。
  */
 export function useChatScrollFollow(params: {
   entries: ThreadEntry[];
-  liveState: LiveStateView | null;
   activeBotId: string | null | undefined;
   conversationId?: string | null;
   markdownReady: boolean;
@@ -51,7 +56,6 @@ export function useChatScrollFollow(params: {
 }) {
   const {
     entries,
-    liveState,
     activeBotId,
     conversationId = null,
     markdownReady,
@@ -733,33 +737,87 @@ export function useChatScrollFollow(params: {
 
     if (markdownJustReady || followingRef.current) {
       scrollToBottom();
-      // 流式 token 期间避免每次 partial 都重扫 entries 与分配整张 unread 表。
+      // 流式 token 期间避免每次 partial 都重扫 entries 与分配整张 unread 表（token 帧现在连这个 effect 都进不来，
+      // 见文件头；这条判断留在这里是因为 `entries` / 库就绪 / 门控仍会在同一轮里一起变）。
       if (entriesChanged || markdownJustReady || !isActiveBotAutoReadAllowed()) {
         confirmReadIfAllowed(false);
       }
     }
-  }, [entries, liveState?.partial, liveState?.running, liveState?.tools, scrollToBottom, positionToDividerOrBottom, confirmReadIfAllowed, clearResumeGrace, setAnchor, transcriptLoading, conversationId, unreadHydrated, unreadAnchorSeq, activeBotId, markdownReady]);
+  }, [entries, scrollToBottom, positionToDividerOrBottom, confirmReadIfAllowed, clearResumeGrace, setAnchor, transcriptLoading, conversationId, unreadHydrated, unreadAnchorSeq, activeBotId, markdownReady]);
 
+  /**
+   * 跟手贴底（T4）：**命令式**驱动，不靠父组件重渲染。
+   *
+   * 只有「跟底态 + 不在冻结窗口」才动滚动条 —— 用户手动上翻（`followingRef === false`）后绝不把人拉回底部；
+   * 回到底部（`handleScroll` 里 `distance < FOLLOW_THRESHOLD`）后跟随自然恢复，不需要额外状态。
+   */
+  const stickToBottomIfFollowing = useCallback(() => {
+    if (!followingRef.current) return;
+    if (
+      shouldFreezeAutoScroll({
+        visible: visibleRef.current,
+        lastInteractionAt: lastInteractionAtRef.current,
+        now: Date.now(),
+      })
+    ) {
+      return;
+    }
+    scrollToBottom();
+  }, [scrollToBottom]);
+
+  /**
+   * 流式内容长高的两条信号（都不会把 `ChatArea` 拉进渲染）：
+   *
+   * 1. {@link subscribeStreamContentChanged}：`LiveStreamBubble` 在 `useLayoutEffect` 里发的 ——
+   *    **本帧绘制之前**，所以滚动条在用户看到那一帧时就已经到底了，没有「先露一截再跳」。
+   * 2. `ResizeObserver`：与上面互补的兜底。视口变（键盘弹出、输入框换行压小消息区）、以及
+   *    markdown 解析 / 图片解码这类**提交之后**才发生的异步高度变化，只有它能收到。
+   */
   useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const unsubscribe = subscribeStreamContentChanged(() => stickToBottomIfFollowing());
+    let lastHeight = scrollContainerRef.current?.scrollHeight ?? -1;
+    let raf = 0;
+    const measure = () => {
+      raf = 0;
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      // 高度没变就不碰滚动条。
+      const height = container.scrollHeight;
+      if (height === lastHeight) return;
+      lastHeight = height;
+      stickToBottomIfFollowing();
+    };
+    const schedule = () => {
+      if (raf) return;
+      raf = window.requestAnimationFrame(measure);
+    };
+    // 观察目标（内容容器）会在加载态 / 错误态 / 聊天态之间换对象：换过就跟着换，别让后面所有高度变化都漏掉。
+    let observed: Element | null = null;
+    const observer =
+      typeof ResizeObserver === 'undefined'
+        ? null
+        : new ResizeObserver(() => {
+            const content = scrollContainerRef.current?.firstElementChild;
+            if (content && content !== observed) {
+              if (observed) observer?.unobserve(observed);
+              observed = content;
+              observer?.observe(content);
+            }
+            schedule();
+          });
     const container = scrollContainerRef.current;
-    if (!liveState?.running || !container) return;
-
-    // 输入框换行会缩小消息视口，仅在前台非挂机且处于跟底态时保持贴底。
-    const observer = new ResizeObserver(() => {
-      if (
-        followingRef.current &&
-        !shouldFreezeAutoScroll({
-          visible: visibleRef.current,
-          lastInteractionAt: lastInteractionAtRef.current,
-          now: Date.now(),
-        })
-      ) {
-        scrollToBottom();
-      }
-    });
-    observer.observe(container);
-    return () => observer.disconnect();
-  }, [liveState?.running, scrollToBottom]);
+    if (observer && container) {
+      observer.observe(container);
+      observed = container.firstElementChild;
+      if (observed) observer.observe(observed);
+    }
+    return () => {
+      unsubscribe();
+      observer?.disconnect();
+      if (raf) window.cancelAnimationFrame(raf);
+    };
+  }, [stickToBottomIfFollowing]);
 
   const unreadCount = useMemo(
     () => countUnreadEntries(entries, activeReadMark, activeBotUnreadCount),

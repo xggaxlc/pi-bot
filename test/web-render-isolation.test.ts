@@ -241,9 +241,21 @@ test('第一刀：气泡不在列表里画 —— 列表源码不再读 partial 
   assert.equal(list.includes('liveState.tools'), false, '列表不再读 liveState.tools');
 
   const area = readWebSource('features/chat/ChatArea.tsx');
-  assert.match(area, /<LiveBubble/, '气泡由 ChatArea 直接渲染（列表的兄弟）');
+  assert.match(area, /<LiveStreamBubble/, '气泡由 ChatArea 直接渲染（列表的兄弟）');
   assert.match(area, /narrowChatLiveBanner\(liveState\)/, '列表拿的是窄化对象');
   assert.match(area, /\[liveBannerKey\]/, '窄化对象按内容指纹 memo，否则每渲染都是新对象');
+  // T4：token 字段的订阅下沉到叶子，`ChatArea` 不再把 partial / partialThinking / tools 往下传。
+  assert.equal(area.includes('partial={liveState'), false, 'ChatArea 不再把 partial 传给气泡');
+  assert.equal(area.includes('partialThinking={liveState'), false, 'ChatArea 不再把 partialThinking 传给气泡');
+  assert.equal(area.includes('tools={liveState'), false, 'ChatArea 不再把 tools 传给气泡');
+  assert.match(
+    area,
+    /useSlice\(\(state\) => state\.threads\.live, liveControlEqual\)/,
+    'ChatArea 按控制面订阅（不是整份 live）',
+  );
+  const leaf = readWebSource('features/chat/LiveStreamBubble.tsx');
+  assert.match(leaf, /useSlice\(selectLiveStream, shallowEqual\)/, '气泡自己订阅流式字段');
+  assert.match(leaf, /<LiveBubble/, '叶子只负责把流式字段喂给气泡本体');
 
   const renderer = readWebSource('features/chat/MessageRenderer.tsx');
   assert.match(
@@ -705,3 +717,176 @@ test('第四刀行为验证：live.partial 流式 token 更新不会触发只订
   }
 });
 
+
+// ═════════════════════════════════════════════════ 第四刀（T4）：token 订阅下沉到气泡叶子
+
+/**
+ * T4 的判据全是**纯函数**判定：`liveControlEqual` 是 `useSlice` 的比较函数，`shallowEqual` 是叶子那层的。
+ * 两者都说「相等」⇒ `useSyncExternalStore` 不会把订阅者拉进渲染 —— 「重渲染 0 次」就是这两条断言在说的事，
+ * 不需要 Profiler，也不需要 jsdom（本仓库前端测试基座只有 `react-dom/server`）。
+ */
+test('T4：控制面比较函数只放过 token 级字段 —— 一个 token 不换 identity', async () => {
+  const { liveControlEqual } = await importWeb<{ liveControlEqual: (a: any, b: any) => boolean }>('lib/liveBanner');
+
+  const base = {
+    conversationId: 'conv-1',
+    running: true,
+    partial: 'a',
+    partialThinking: 'think-a',
+    tools: [{ callId: 'c1', name: 'bash', status: 'running' }],
+    nestedTools: [],
+    queue: [],
+    turns: 2,
+    maxTurns: 200,
+    contextTokens: 12_000,
+    contextWindow: 100_000,
+    compactions: [],
+    compactionFailure: null,
+  };
+
+  // 一个 token：只有流式四件套变，控制面一个字段都没动 → 相等（`ChatArea` 不重画）。
+  assert.equal(
+    liveControlEqual(base, {
+      ...base,
+      partial: 'a much longer partial',
+      partialThinking: 'think-a plus',
+      tools: [{ callId: 'c1', name: 'bash', status: 'done' }],
+      nestedTools: [{ callId: 'n1', name: 'read', status: 'running' }],
+    }),
+    true,
+    'token 级字段不进控制面',
+  );
+
+  // 每个控制面字段单独变一次 → 必须判不等（漏一个就是父组件显示旧值）。
+  const controlMutations: Array<[string, any]> = [
+    ['conversationId', { ...base, conversationId: 'conv-2' }],
+    ['running', { ...base, running: false }],
+    ['waitingForUser', { ...base, waitingForUser: true }],
+    ['queue', { ...base, queue: [{ id: 'q1', text: '排队', mode: 'steer' }] }],
+    ['todos', { ...base, todos: [{ id: 't1', text: '待办', status: 'pending' }] }],
+    ['followUps', { ...base, followUps: [{ id: 'f1', fireAt: 1 }] }],
+    ['turns', { ...base, turns: 3 }],
+    ['maxTurns', { ...base, maxTurns: 100 }],
+    ['contextTokens', { ...base, contextTokens: 12_001 }],
+    ['contextWindow', { ...base, contextWindow: 200_000 }],
+    ['cacheReadTokens', { ...base, cacheReadTokens: 900 }],
+    ['cacheHitRatio', { ...base, cacheHitRatio: 0.5 }],
+    ['ttftMs', { ...base, ttftMs: 120 }],
+    ['tokensPerSecond', { ...base, tokensPerSecond: 40.2 }],
+    ['model', { ...base, model: { provider: 'p', modelId: 'm' } }],
+    ['thinkingLevel', { ...base, thinkingLevel: 'high' }],
+    ['compactions', { ...base, compactions: [{ id: 'c1', trigger: 'threshold', blocking: true }] }],
+    ['compactionFailure', { ...base, compactionFailure: { id: 'c1', trigger: 'threshold', error: 'boom' } }],
+    ['failure', { ...base, failure: 'provider_error: boom' }],
+  ];
+  for (const [name, next] of controlMutations) {
+    assert.equal(liveControlEqual(base, next), false, `${name} 变了必须判不等`);
+  }
+
+  // 服务端每帧都是新对象 / 新数组：内容一样时必须判等，否则这条比较函数等于没写。
+  assert.equal(
+    liveControlEqual(base, JSON.parse(JSON.stringify(base))),
+    true,
+    '内容相同的新对象（每帧都是这个形状）判等',
+  );
+  assert.equal(
+    liveControlEqual({ ...base, queue: [{ id: 'q1' }] }, { ...base, queue: [{ id: 'q1' }] }),
+    true,
+    '数组内容相同判等（不是比引用）',
+  );
+  assert.equal(liveControlEqual(base, { ...base, unknownFutureField: 1 }), false, '新字段默认算控制面（排除法）');
+
+  // null / undefined 的边界：两者都不是 live 状态，等同于同一个空值。
+  assert.equal(liveControlEqual(null, null), true);
+  assert.equal(liveControlEqual(undefined, undefined), true);
+  assert.equal(liveControlEqual(null, base), false);
+  assert.equal(liveControlEqual(base, null), false);
+});
+
+test('T4：LiveStreamBubble 的订阅切片只有流式四件套，且浅比较能压住同内容的新帧', async () => {
+  const { store, resetStore } = await importWeb<{
+    store: { get: () => any; set: (fn: (s: any) => any) => void };
+    resetStore: () => void;
+  }>('store/state');
+  const { shallowEqual } = await importWeb<{ shallowEqual: (a: any, b: any) => boolean }>('store/useStore');
+  const { liveControlEqual } = await importWeb<{ liveControlEqual: (a: any, b: any) => boolean }>('lib/liveBanner');
+
+  resetStore();
+  try {
+    // 叶子与父组件用的是同一份 store：一个 token 帧里，父组件的比较函数说「没变」，
+    // 叶子的比较函数说「变了」—— 两者合起来正好是「tokoken 只重画气泡」。
+    const withPartial = (partial: string, tools: any[]) => ({
+      ...store.get(),
+      threads: {
+        ...store.get().threads,
+        live: { conversationId: 'conv-1', running: true, partial, partialThinking: '', tools },
+      },
+    });
+    store.set(() => withPartial('a', []));
+    const first = store.get().threads.live;
+    store.set(() => withPartial('ab', [{ callId: 'c1', name: 'bash', status: 'running' }]));
+    const second = store.get().threads.live;
+
+    assert.equal(liveControlEqual(first, second), true, '父组件：一个 token 不重画');
+    const fields = (live: any) => ({
+      partial: live?.partial ?? '',
+      partialThinking: live?.partialThinking,
+      tools: live?.tools,
+      nestedTools: live?.nestedTools,
+    });
+    assert.equal(shallowEqual(fields(first), fields(second)), false, '气泡：一个 token 要重画');
+
+    // 浅比较只比第一层（`store/useStore.ts` 的 `shallowEqual`）：引用没换的字段一律判等。
+    // 这就是「`store` 因别的原因通知了、但流式四样都没换」时的判据 —— 气泡不动。
+    const same = fields(second);
+    assert.equal(shallowEqual(same, { ...same }), true, '字段引用全同 → 判等，气泡不重画');
+    assert.equal(
+      shallowEqual(same, { ...same, partial: 'abc' }),
+      false,
+      '正文长了一个字符 → 判不等（这正是要的那一次重画）',
+    );
+    // 数组内容相同但换了 identity 仍判不等：那是**一次**重画，不是「快照一直在变」——
+    // `useSlice` 的 `eq` 只负责把相等的快照压回上一次的引用，不做深比较（深比较留给父组件的
+    // `liveControlEqual`，那边每帧都要跑）。
+    assert.equal(
+      shallowEqual(same, { ...same, tools: [{ callId: 'c1', name: 'bash', status: 'running' }] }),
+      false,
+      '新数组 identity → 判不等，重画一次',
+    );
+
+    const leaf = readWebSource('features/chat/LiveStreamBubble.tsx');
+    for (const field of ['partial', 'partialThinking', 'tools', 'nestedTools']) {
+      assert.ok(leaf.includes(`${field}: live.${field}`), `叶子订阅 ${field}`);
+    }
+    assert.equal(/live\.(queue|todos|contextTokens|compactions|running)/.test(leaf), false, '叶子不订阅控制面字段');
+  } finally {
+    resetStore();
+  }
+});
+
+test('T4：贴底滚动不再挂在「父组件为 token 重画」上 —— 提交信号 + ResizeObserver 直接驱动', () => {
+  const scroll = readWebSource('features/chat/area/useChatScrollFollow.ts');
+  // 不再吃整份 liveState（那是 token 级输入），只吃控制面布尔。
+  assert.equal(/liveState\?\./.test(scroll), false, 'hook 不再直接读 liveState 的字段');
+  assert.equal(/liveState: LiveStateView/.test(scroll), false, 'hook 的入参不再有整份 liveState');
+  assert.match(scroll, /subscribeStreamContentChanged\(/, '订阅「流式内容已提交」的信号（本帧绘制前贴底）');
+  assert.match(scroll, /new ResizeObserver\(/, '尺寸变化（视口 + 异步布局）也直接驱动贴底');
+  assert.match(
+    scroll,
+    /const stickToBottomIfFollowing = useCallback\(\(\) => \{\s*if \(!followingRef\.current\) return;/,
+    '脱离跟随后绝不把人拉回底部',
+  );
+
+  // 信号必须在 `useLayoutEffect` 里发：store 回调早于提交（读到旧高度），rAF 晚于绘制（用户先看到跳动）。
+  const leaf = readWebSource('features/chat/LiveStreamBubble.tsx');
+  assert.match(leaf, /useIsomorphicLayoutEffect\(\(\) => \{/, '叶子在 layout effect（SSR 下退化成 effect）里发信号');
+  assert.match(leaf, /notifyStreamContentChanged\(\)/, '叶子真的发信号');
+  assert.equal(
+    /store\.subscribe\(/.test(scroll),
+    false,
+    '贴底不再依赖 store 订阅（那是提交前的高度，会少滚一截）',
+  );
+
+  // 连「在跑」这个布尔都不再需要：贴底已经和父组件的渲染彻底解耦。
+  assert.equal(/\.liveState\b/.test(scroll), false, 'hook 不再持有任何 live 输入');
+});

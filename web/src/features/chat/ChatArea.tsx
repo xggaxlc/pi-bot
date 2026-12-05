@@ -26,8 +26,8 @@ import type { SettingsTab } from '../../store/route';
 import { useVisualViewport } from '../../lib/visualViewport';
 import { ChatMessageList } from './ChatMessageList';
 import { resolveTrailingLiveTurn } from './ChatEntryRow';
-import { LiveBubble } from './LiveBubble';
-import { chatLiveBannerKey, narrowChatLiveBanner } from '../../lib/liveBanner';
+import { LiveStreamBubble } from './LiveStreamBubble';
+import { chatLiveBannerKey, liveControlEqual, narrowChatLiveBanner } from '../../lib/liveBanner';
 import { pickCompactionHint } from '../../lib/compactionHint';
 import { resolveTranscriptView } from '../../lib/transcriptLoad';
 import { MARKDOWN_RUNTIME_LOAD_ERROR, useMarkdownRuntimeState } from '../../lib/markdownRuntime';
@@ -228,7 +228,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   showThinking = true,
   showTools = false,
 }) => {
-  const storeLiveState = useSlice((state) => state.threads.live);
+  // 只按**控制面**订阅（`lib/liveBanner.ts`）：token 帧只换 `partial` / `partialThinking` / `tools` /
+  // `nestedTools`，这几样由 `LiveStreamBubble` 自己在叶子里订阅，所以 `ChatArea` 不为每个 token 重画。
+  const storeLiveState = useSlice((state) => state.threads.live, liveControlEqual);
   const liveState = liveStateProp !== undefined ? liveStateProp : storeLiveState;
   const {
     rightPanelOpen: rightPanelOpenRaw,
@@ -271,7 +273,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const markdownRuntime = useMarkdownRuntimeState();
   const scroll = useChatScrollFollow({
     entries,
-    liveState,
     activeBotId: activeBot?.id,
     conversationId,
     markdownReady: markdownRuntime.status === 'ready',
@@ -786,13 +787,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       onReply={handleReply}
                       onLocateReply={handleLocateReply}
                     />
-                    <LiveBubble
+                    {/* `liveState` 只在调用方显式传入时下发（组件测试 / SSR 静态渲染）；生产路径由 `App` 渲染，
+                        没有这个 prop，气泡就自己订阅流式字段 —— token 不会经过 `ChatArea`。 */}
+                    <LiveStreamBubble
+                      liveState={liveStateProp}
                       running={Boolean(liveState?.running)}
                       waitingForUser={liveState?.waitingForUser}
-                      partial={liveState?.partial ?? ''}
-                      partialThinking={liveState?.partialThinking}
-                      tools={liveState?.tools}
-                      nestedTools={liveState?.nestedTools}
                       blockingCompaction={blockingCompaction}
                       trailingProcessGroup={liveTurnTail.trailingProcessGroup}
                       activeBot={activeBot}
