@@ -561,7 +561,7 @@ test('tokensPerSecondOf and liveFrom preserve previous TPS on burst/tiny turns w
     store: { getBot: () => undefined },
     models: { contextWindow: () => undefined, defaultModelRef: () => undefined },
     threads: { botIdOf: () => undefined },
-    memoryDb: { indexChunk: () => {} },
+    memoryDb: { indexChunk: () => {}, indexChunksBatch: () => {} },
     decisionOf: () => undefined,
     decodeTiming: (msg) => store.getTiming(msg),
   } as unknown as Parameters<typeof createLiveView>[0]);
@@ -618,7 +618,7 @@ test('lastEntryUsage and liveFrom skip errored/aborted/empty-usage entries and p
     store: { getBot: () => undefined },
     models: { contextWindow: () => undefined, defaultModelRef: () => undefined },
     threads: { botIdOf: () => undefined },
-    memoryDb: { indexChunk: () => {} },
+    memoryDb: { indexChunk: () => {}, indexChunksBatch: () => {} },
     decisionOf: () => undefined,
   } as unknown as Parameters<typeof createLiveView>[0]);
 

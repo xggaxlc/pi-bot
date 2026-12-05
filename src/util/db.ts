@@ -14,6 +14,29 @@ const log = createLogger('db');
  */
 export const BUSY_TIMEOUT_MS = 5000;
 
+/**
+ * `PRAGMA cache_size`, in KiB, negative so it is a **size** and not a page count (SQLite's positive form means
+ * pages, and the meaning of a page count changes with `page_size`). −16000 = 16 MiB, against SQLite's default 2 MB.
+ * Measured on this repo's own hot paths, the default is the difference between a scan that hits the page cache and
+ * one that keeps re-reading evicted pages.
+ */
+const CACHE_SIZE_KIB = -16_000;
+
+/**
+ * `PRAGMA synchronous = NORMAL` (1), set on every connection here.
+ *
+ * SQLite's default is `FULL` (2), which in WAL mode fsyncs on **every commit**. `NORMAL` skips those and only syncs
+ * at checkpoint time. What that costs, precisely: a **process** crash loses nothing committed (the WAL is still on
+ * the filesystem); an **OS crash or power loss** may lose recently committed transactions, but the database itself
+ * stays consistent — no half-written row, no corrupt index. WAL + `NORMAL` is the pairing SQLite's own docs
+ * recommend for exactly this reason.
+ *
+ * This is the one setting in `openDb` that trades durability for throughput, so it is named rather than inlined:
+ * anything that ever needs the `FULL` guarantee (an audit trail that must survive a power cut) has to say so
+ * explicitly instead of drifting into it.
+ */
+const SYNCHRONOUS_NORMAL = 1;
+
 export interface OpenDbOptions {
   /**
    * Open the file read-only (`SQLITE_OPEN_READONLY`). A read-only connection cannot migrate and must not
@@ -33,14 +56,20 @@ function isReadOnlyUri(file: string): boolean {
 /**
  * The **only** place a SQLite file is opened (`bot.db`, `memory.db`, and anything added later).
  *
- * Three per-connection settings decide whether two connections to one file can coexist:
+ * Five per-connection settings decide whether two connections to one file can coexist, and how much work the
+ * hot paths do per row:
  *
  *   - `journal_mode = WAL`: a reader never blocks the writer (and the writer never blocks a reader).
  *     Persistent — it is a property of the file once set — so it is set on write connections only.
  *   - `busy_timeout`: a blocked writer *waits* for the lock instead of throwing `SQLITE_BUSY` at once.
  *   - `foreign_keys = ON`: SQLite defaults it **off**, per connection, so every connection turns it on.
+ *   - `temp_store = MEMORY`: sorts and temp b-trees (the retention `ROW_NUMBER()` scan, FTS index builds)
+ *     stay in RAM instead of spilling to a temp file and reading it back.
+ *   - `cache_size = -16000` (16 MiB, see `CACHE_SIZE_KIB`): SQLite's default of 2 MiB makes a full scan of
+ *     `chunks` / `work_items` re-read pages it just evicted.
  *
- * `runtime.db` is deliberately not ours: pi-durable owns that file and opens it itself.
+ * `synchronous` is the one setting here that trades durability for throughput — see `SYNCHRONOUS_NORMAL` for
+ * exactly what is lost. `runtime.db` is deliberately not ours: pi-durable owns that file and opens it itself.
  */
 export function openDb(file: string, options: OpenDbOptions = {}): DatabaseSync {
   const readOnly = options.readOnly === true || isReadOnlyUri(file);
@@ -54,9 +83,13 @@ export function openDb(file: string, options: OpenDbOptions = {}): DatabaseSync 
 
   const db = new DatabaseSync(file, { readOnly });
   try {
-    // Both are per connection, so a read-only one gets them too: it still has to wait for a writer.
+    // All per connection, so a read-only one gets them too: it still has to wait for a writer, and its temp
+    // b-trees belong in memory just as much as a writer's.
     db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
     db.exec('PRAGMA foreign_keys = ON');
+    db.exec(`PRAGMA synchronous = ${SYNCHRONOUS_NORMAL}`);
+    db.exec('PRAGMA temp_store = MEMORY');
+    db.exec(`PRAGMA cache_size = ${CACHE_SIZE_KIB}`);
     if (!readOnly) {
       const row = db.prepare('PRAGMA journal_mode = WAL').get() as { journal_mode?: string } | undefined;
       const applied = String(row?.journal_mode ?? '').toLowerCase();

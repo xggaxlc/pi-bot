@@ -204,7 +204,7 @@ test('liveFrom 与 mergeLiveProcessGroup：透传 args/entryId、预暴露生成
     store: platform.store,
     models: platform.models,
     threads: { botIdOf: () => undefined },
-    memoryDb: { indexChunk: () => {} },
+    memoryDb: { indexChunk: () => {}, indexChunksBatch: () => {} },
     decisionOf: () => undefined,
   });
 
@@ -475,7 +475,7 @@ test('#567 P2 截断参数显式标记：不进参数值、不被当完整值展
     store: platform.store,
     models: platform.models,
     threads: { botIdOf: () => undefined },
-    memoryDb: { indexChunk: () => {} },
+    memoryDb: { indexChunk: () => {}, indexChunksBatch: () => {} },
     decisionOf: () => undefined,
   });
   const truncatedLive = liveView.liveFrom({

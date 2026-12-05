@@ -10,6 +10,16 @@ const log = createLogger('memory-db');
 export const CHUNKS_PER_CONVERSATION = 2000;
 const RECALL_SEED_HEAD_PREFIX = 'recall_seed_head:';
 
+/** One row of the recall index. `ts` is the **indexing** time, not the entry's own timestamp. */
+export interface IndexChunkInput {
+  conversationId: string;
+  entryId: string;
+  botId: string;
+  kind: string;
+  ts: number;
+  text: string;
+}
+
 /**
  * The memory index lives in its own SQLite file, separate from pi-durable's `runtime.db` (which the
  * Harness owns exclusively) and from `bot.db` (task board, approvals). It can be deleted and rebuilt
@@ -351,28 +361,41 @@ export class MemoryDb {
   }
 
   // ----------------------------------------------------------- recall index
-  /** Idempotent: the same (conversation, entry) pair is indexed once. */
-  indexChunk(chunk: {
-    conversationId: string;
-    entryId: string;
-    botId: string;
-    kind: string;
-    ts: number;
-    text: string;
-  }): void {
-    const text = chunk.text.trim();
+  /**
+   * Idempotent: the same (conversation, entry) pair is indexed once. A single-row convenience wrapper —
+   * `indexChunksBatch` is the real write path, so there is one place (and one transaction shape) to reason about.
+   */
+  indexChunk(chunk: IndexChunkInput): void {
+    this.indexChunksBatch([chunk]);
+  }
+
+  /**
+   * Index many chunks in **one** transaction.
+   *
+   * `chunks` + `chunks_fts` are written by hand (external-content FTS, no triggers), so every row costs two
+   * statements; wrapping each row in its own `BEGIN IMMEDIATE`/`COMMIT` was the expensive part of a cold reindex
+   * (one fsync per row instead of one per batch). Blank text is skipped per row, not for the whole batch: a page
+   * from the transcript can legitimately contain both. Duplicates — within the batch or already in `chunks` — are
+   * skipped too, which is what makes replaying entries idempotent.
+   */
+  indexChunksBatch(chunks: readonly IndexChunkInput[]): void {
     // Only **blank** text is unindexable. A 1–2 character message (「好」「收到」「可以」) is a real message and
     // must stay searchable; the old `length < 3` gate silently dropped exactly the most common Chinese replies.
-    if (!text) return;
+    const rows = chunks
+      .map((chunk) => ({ chunk, text: chunk.text.trim() }))
+      .filter((row) => row.text.length > 0);
+    if (rows.length === 0) return;
     this.inTransaction(() => {
-      const existing = this.db
-        .prepare('SELECT id FROM chunks WHERE conversation_id = ? AND entry_id = ?')
-        .get(chunk.conversationId, chunk.entryId) as { id: number } | undefined;
-      if (existing) return;
-      this.db
-        .prepare('INSERT INTO chunks (conversation_id, entry_id, bot_id, kind, ts, text) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(chunk.conversationId, chunk.entryId, chunk.botId, chunk.kind, chunk.ts, text);
-      this.db.prepare('INSERT INTO chunks_fts (rowid, text) SELECT id, text FROM chunks WHERE id = last_insert_rowid()').run();
+      const existing = this.db.prepare('SELECT id FROM chunks WHERE conversation_id = ? AND entry_id = ?');
+      const insertChunk = this.db.prepare(
+        'INSERT INTO chunks (conversation_id, entry_id, bot_id, kind, ts, text) VALUES (?, ?, ?, ?, ?, ?)',
+      );
+      const insertIndex = this.db.prepare('INSERT INTO chunks_fts (rowid, text) VALUES (?, ?)');
+      for (const { chunk, text } of rows) {
+        if (existing.get(chunk.conversationId, chunk.entryId)) continue;
+        const result = insertChunk.run(chunk.conversationId, chunk.entryId, chunk.botId, chunk.kind, chunk.ts, text);
+        insertIndex.run(result.lastInsertRowid, text);
+      }
     });
   }
 

@@ -68,7 +68,7 @@ test('formatThreadEntry projects tool durationMs/startedAt and assistant thinkin
         store: {} as never,
         models: {} as never,
         threads: { botIdOf: () => 'bot-a' },
-        memoryDb: { indexChunk: () => {} },
+        memoryDb: { indexChunk: () => {}, indexChunksBatch: () => {} },
         decisionOf: () => undefined,
         entryTelemetryOf: (entryId) => extDb.getEntryTelemetry(entryId),
         recordEntryTelemetry: (input) => extDb.recordEntryTelemetry(input),

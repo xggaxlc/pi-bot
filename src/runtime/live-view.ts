@@ -11,6 +11,7 @@ import { createLogger } from '../log.js';
 import type { ThreadDoc, TodosDoc } from './docs.js';
 import { conversationKey } from './ids.js';
 import type { ModelManager } from './models.js';
+import type { IndexChunkInput } from '../memory/db.js';
 import type { EntryTelemetry, ExtCardView } from '../contracts/extensions.js';
 import type { FollowUpView } from '../contracts/followup.js';
 import type { SecretRequestView } from '../contracts/secrets.js';
@@ -139,6 +140,9 @@ export interface ThreadListener {
  */
 export type IndexEntryOutcome = 'queued' | 'skipped';
 
+/** One queued recall-index row: what `memoryIndexQueue` holds and what a batch write consumes. */
+export type IndexChunk = IndexChunkInput;
+
 /** `lastContextTokens` cap: conversations are few, this only guards against unbounded growth. */
 const CONTEXT_TOKEN_CACHE_MAX = 256;
 const INDEX_FLUSH_DELAY_MS = 50;
@@ -161,7 +165,25 @@ const INDEX_DRAIN_BUDGET_BYTES = 1_000_000;
  * `chunks`, so a dropped entry is simply re-queued on the next boot instead of being skipped forever.
  */
 const INDEX_QUEUE_MAX = 10_000;
+/**
+ * How many chunks one drain slice writes in a single transaction.
+ *
+ * Batching is where the reindex cost lives: every chunk is two hand-written statements (`chunks` + the
+ * external-content `chunks_fts`), so the per-row `BEGIN IMMEDIATE`/`COMMIT` used to dominate. 25 matches
+ * `INDEX_DRAIN_BATCH_LIMIT` — one timer tick is one transaction, so a flush still hands the event loop back at the
+ * same cadence as before.
+ */
+const INDEX_WRITE_BATCH_MAX = 25;
 const INDEX_QUEUE_DROP_LOG_EVERY = 1_000;
+/**
+ * How far the **array** may grow past `INDEX_QUEUE_MAX` before the consumed prefix is forcibly reclaimed.
+ *
+ * The cap bounds `pending` (array minus cursor). In a sustained flood the cursor advances while the array keeps
+ * growing, so without a slack the array would quietly become the memory hog the cap was written to prevent.
+ * Reclaiming every `INDEX_QUEUE_MAX / 2` dropped rows costs `O(INDEX_QUEUE_MAX)` each time, i.e. O(1) amortised per
+ * dropped chunk — the same shape as the half-consumed rule, with a bound the cap path can rely on.
+ */
+const INDEX_QUEUE_COMPACT_SLACK = INDEX_QUEUE_MAX >> 1;
 /** `reindexThreads` pauses while the queue sits above this, so the cap is a safety net, not the normal path. */
 export const INDEX_QUEUE_BACKPRESSURE = 2_000;
 /** How long `stop()` may spend flushing chunks before giving up; leftovers stay un-watermarked and re-seed. */
@@ -183,8 +205,13 @@ export interface LiveViewDeps {
   models: ModelManager;
   /** `ThreadService.botIdOf`: the `conversationId → botId` cache the view needs synchronously. */
   threads: { botIdOf(conversationId: string): string | undefined };
+  /**
+   * The recall index. `indexChunksBatch` is what a drain slice uses — one transaction per slice instead of one per
+   * row — and `indexChunk` stays for the per-row retry after a batch fails (see `drainIndexQueue`).
+   */
   memoryDb: {
-    indexChunk(chunk: { conversationId: string; entryId: string; botId: string; kind: string; ts: number; text: string }): void;
+    indexChunk(chunk: IndexChunk): void;
+    indexChunksBatch(chunks: readonly IndexChunk[]): void;
   };
   /**
    * A decision card's own state (`work_decisions` + the work's current status), by entry id (D148).
@@ -768,10 +795,13 @@ export function createLiveView(deps: LiveViewDeps) {
      * Dropping is safe (nothing was watermarked, the next boot re-reads them from the seed head) but never silent —
      * `indexQueueStats().dropped` plus one warning per `INDEX_QUEUE_DROP_LOG_EVERY` entries.
      */
-    pushIndexChunk(chunk: { conversationId: string; entryId: string; botId: string; kind: string; ts: number; text: string }): void {
-      const overflow = this.memoryIndexQueue.length - INDEX_QUEUE_MAX + 1;
+    pushIndexChunk(chunk: IndexChunk): void {
+      this.normalizeIndexCursor();
+      const overflow = this.pendingIndexChunks() - INDEX_QUEUE_MAX + 1;
       if (overflow > 0) {
-        this.memoryIndexQueue.splice(0, overflow);
+        // Dropping is a cursor move, not a `splice(0, n)`: the consumed rows are already invisible to the drain,
+        // so the oldest pending ones just become consumed too and `compactIndexQueue` reclaims both later.
+        this.indexQueueCursor += overflow;
         this.indexDropped += overflow;
         if (this.indexDropped >= this.nextDropLogAt) {
           this.nextDropLogAt = this.indexDropped + INDEX_QUEUE_DROP_LOG_EVERY;
@@ -782,6 +812,9 @@ export function createLiveView(deps: LiveViewDeps) {
         }
       }
       this.memoryIndexQueue.push(chunk);
+      // Keeps the array itself bounded while the cap is discarding: the cursor, not the array, is what the cap
+      // bounds, so a sustained flood is reclaimed every `INDEX_QUEUE_COMPACT_SLACK` drops (amortised O(1) a chunk).
+      if (this.memoryIndexQueue.length > INDEX_QUEUE_MAX + INDEX_QUEUE_COMPACT_SLACK) this.compactIndexQueue(true);
       this.flushIndexQueue();
     },
 
@@ -808,16 +841,54 @@ export function createLiveView(deps: LiveViewDeps) {
 
     threadCache: new Map<string, { botId: string }>(),
     warnedNoBot: new Set<string>(),
-    memoryIndexQueue: [] as { conversationId: string; entryId: string; botId: string; kind: string; ts: number; text: string }[],
+    /**
+     * The queue is a **log plus a cursor**, never `shift()`ed: shifting a 10 000-element array per chunk is O(n) a
+     * row, i.e. O(n²) a flush, and it was the second-largest cost of the cold reindex after the per-row commit.
+     * `memoryIndexQueue[0 .. indexQueueCursor)` is consumed, `[indexQueueCursor .. length)` is pending.
+     */
+    memoryIndexQueue: [] as IndexChunk[],
+    /** First unconsumed index in `memoryIndexQueue`; always `compactIndexQueue()`-normalised before a slice. */
+    indexQueueCursor: 0,
     /** Chunks the queue cap discarded; never reset, it is a lifetime counter (see `indexQueueStats`). */
     indexDropped: 0,
     nextDropLogAt: INDEX_QUEUE_DROP_LOG_EVERY,
     flushScheduled: false,
     flushTimer: undefined as ReturnType<typeof setTimeout> | undefined,
 
+    /** Chunks still waiting to be written: the queue minus everything the cursor has already consumed. */
+    pendingIndexChunks(): number {
+      return Math.max(0, this.memoryIndexQueue.length - this.indexQueueCursor);
+    },
+
+    /** Clamp a cursor that a caller moved the array out from under (`memoryIndexQueue.length = 0` in tests). */
+    normalizeIndexCursor(): void {
+      if (this.indexQueueCursor > this.memoryIndexQueue.length) this.indexQueueCursor = this.memoryIndexQueue.length;
+      if (this.indexQueueCursor < 0) this.indexQueueCursor = 0;
+    },
+
+    /**
+     * Reclaim the consumed prefix once it is at least half the array.
+     *
+     * That threshold is what makes the cursor free: each `splice` costs O(len) and drops `>= len / 2` rows, so the
+     * amortised cost is O(1) per chunk. Compacting on every call (`consumed > 0`) would be O(n) per row again,
+     * which is exactly the `shift()` this replaced.
+     *
+     * `force` bypasses the threshold for the one caller that must keep the array itself bounded: at the cap the
+     * cursor advances without the array growing past `INDEX_QUEUE_MAX + INDEX_QUEUE_COMPACT_SLACK` (see
+     * `pushIndexChunk`), because that path is the memory-pressure path the cap exists for.
+     */
+    compactIndexQueue(force = false): void {
+      this.normalizeIndexCursor();
+      const consumed = this.indexQueueCursor;
+      if (consumed === 0) return;
+      if (!force && consumed * 2 < this.memoryIndexQueue.length) return;
+      this.memoryIndexQueue.splice(0, consumed);
+      this.indexQueueCursor = 0;
+    },
+
     /** Queue depth, lifetime drop count and the cap, for `/health`-style diagnostics and tests. */
     indexQueueStats(): { pending: number; dropped: number; max: number } {
-      return { pending: this.memoryIndexQueue.length, dropped: this.indexDropped, max: INDEX_QUEUE_MAX };
+      return { pending: this.pendingIndexChunks(), dropped: this.indexDropped, max: INDEX_QUEUE_MAX };
     },
 
     /** Chunks are indexed outside the view callback: `advance` must never block a commit. */
@@ -832,7 +903,7 @@ export function createLiveView(deps: LiveViewDeps) {
           budgetMs: INDEX_DRAIN_BUDGET_MS,
           maxBytes: INDEX_DRAIN_BUDGET_BYTES,
         });
-        if (this.memoryIndexQueue.length > 0) {
+        if (this.pendingIndexChunks() > 0) {
           this.flushIndexQueue(INDEX_FLUSH_CONTINUE_MS);
         }
       }, delayMs);
@@ -847,6 +918,11 @@ export function createLiveView(deps: LiveViewDeps) {
      * - `until` — an absolute `performance.now()` deadline. Unlike `budgetMs` it also stops a slice that has not
      *   started yet (drain returns immediately), which is what makes `flushIndexNow(deadline)` a real deadline.
      *
+     * Rows are written in **batches** (`INDEX_WRITE_BATCH_MAX`), one transaction each: a cold reindex used to pay a
+     * `BEGIN IMMEDIATE` / `COMMIT` per chunk. A bounded slice still writes its **first** chunk on its own, so the
+     * promise that `flushIndexNow(0)` makes progress is exactly one row — never a whole batch after a deadline;
+     * every batch after that is started only when the deadline has not passed yet.
+     *
      * Returns how many chunks were written.
      */
     drainIndexQueue(limit?: { maxItems?: number; budgetMs?: number; maxBytes?: number; until?: number }): number {
@@ -855,24 +931,69 @@ export function createLiveView(deps: LiveViewDeps) {
       const maxBytes = limit?.maxBytes ?? Number.POSITIVE_INFINITY;
       const until = limit?.until ?? Number.POSITIVE_INFINITY;
       const started = limit ? performance.now() : 0;
+      this.normalizeIndexCursor();
       let processed = 0;
       let bytes = 0;
-      while (this.memoryIndexQueue.length > 0 && processed < maxItems && bytes < maxBytes) {
-        if (limit && processed > 0) {
-          const now = performance.now();
-          if (now - started >= budgetMs || now >= until) break;
+      /**
+       * The same bounds, checked at the same points as the per-row loop they replace: before every chunk except the
+       * very first one of a bounded slice. `offset` is how many rows of the batch being built are already reserved —
+       * so this still stops on the deadline *between* rows rather than after a whole transaction.
+       */
+      const exhausted = (offset: number): boolean => {
+        if (!limit) return false;
+        if (processed + offset === 0) return false;
+        const now = performance.now();
+        return now - started >= budgetMs || now >= until;
+      };
+      /**
+       * A **bounded** slice writes its first chunk on its own: that is the only row the deadline can promise to
+       * finish, and it is what keeps `flushIndexNow(0)` at exactly one row instead of one batch. After that, the
+       * deadline is honoured per batch — a batch that has started is not abandoned half-way.
+       */
+      let batchCap = limit ? 1 : INDEX_WRITE_BATCH_MAX;
+      while (processed < maxItems && bytes < maxBytes) {
+        const pending = this.pendingIndexChunks();
+        if (pending === 0 || exhausted(0)) break;
+        const batch: IndexChunk[] = [];
+        while (batch.length < batchCap && batch.length < pending && processed + batch.length < maxItems) {
+          if (exhausted(batch.length)) break;
+          if (bytes >= maxBytes) break;
+          const chunk = this.memoryIndexQueue[this.indexQueueCursor + batch.length]!;
+          batch.push(chunk);
+          bytes += chunk.text.length;
         }
-        const chunk = this.memoryIndexQueue.shift()!;
-        processed += 1;
-        bytes += chunk.text.length;
-        try {
-          if (!chunk.botId) chunk.botId = this.botIdOf(chunk.conversationId);
-          this.memoryDb.indexChunk(chunk);
-        } catch (error) {
-          log.warn('index failed', error);
+        if (batch.length === 0) break;
+        this.indexQueueCursor += batch.length;
+        processed += batch.length;
+        this.writeIndexBatch(batch);
+        this.compactIndexQueue();
+        batchCap = INDEX_WRITE_BATCH_MAX;
+      }
+      this.compactIndexQueue();
+      return processed;
+    },
+
+    /**
+     * One transaction for the whole batch. If it fails, the batch is retried **row by row** so a single bad chunk
+     * (an OOM-sized text, a corrupt row) is logged and skipped instead of taking the rest of the batch with it —
+     * the drain has always been failure-tolerant per chunk, and batching must not turn that into all-or-nothing.
+     */
+    writeIndexBatch(batch: readonly IndexChunk[]): void {
+      for (const chunk of batch) {
+        if (!chunk.botId) chunk.botId = this.botIdOf(chunk.conversationId);
+      }
+      try {
+        this.memoryDb.indexChunksBatch(batch);
+      } catch (error) {
+        log.warn('index batch failed, retrying row by row', error);
+        for (const chunk of batch) {
+          try {
+            this.memoryDb.indexChunk(chunk);
+          } catch (rowError) {
+            log.warn('index failed', rowError);
+          }
         }
       }
-      return processed;
     },
 
     /**
@@ -891,14 +1012,14 @@ export function createLiveView(deps: LiveViewDeps) {
       }
       this.flushScheduled = false;
       const waitMs = Number.isFinite(deadlineMs) ? Math.max(0, deadlineMs) : Number.POSITIVE_INFINITY;
-      const before = this.memoryIndexQueue.length;
+      const before = this.pendingIndexChunks();
       let drained = 0;
       try {
         drained = this.drainIndexQueue({ until: performance.now() + waitMs });
       } catch (error) {
         log.warn('flushing the index on shutdown failed', error);
       }
-      const pending = this.memoryIndexQueue.length;
+      const pending = this.pendingIndexChunks();
       const timedOut = pending > 0;
       if (timedOut && before > 0) {
         log.warn(

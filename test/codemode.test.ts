@@ -505,7 +505,7 @@ test('liveFrom 与 formatThreadEntry 准确投影 nestedTools 与 details.calls'
     store: platform.store,
     models: platform.models,
     threads: { botIdOf: () => alpha.id },
-    memoryDb: { indexChunk: () => {} },
+    memoryDb: { indexChunk: () => {}, indexChunksBatch: () => {} },
     decisionOf: () => undefined,
   });
   const live = liveView.liveFrom({

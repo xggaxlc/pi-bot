@@ -27,7 +27,7 @@ const mockLiveView = createLiveView({
   store: { getBot: () => undefined },
   models: { contextWindow: () => undefined, defaultModelRef: () => 'none/none' },
   threads: { botIdOf: () => undefined },
-  memoryDb: { indexChunk: () => {} },
+  memoryDb: { indexChunk: () => {}, indexChunksBatch: () => {} },
 } as any);
 
 test('extractModelsFromResponse correctly parses various upstream vision multimodal formats', () => {
