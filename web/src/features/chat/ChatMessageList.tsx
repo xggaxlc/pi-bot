@@ -558,7 +558,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
               key={approval.id}
               approval={approval}
               botName={allBots.find((bot) => bot.id === approval.botId)?.name}
-              onDecide={onDecideApproval || (async () => {})}
+              onDecide={onDecideApproval}
             />
           ))}
         </div>
