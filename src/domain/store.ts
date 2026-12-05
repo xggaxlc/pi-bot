@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PATHS, botDir, botHome, botMemoryDir, botSkillsDir, ensureDir } from '../config.js';
 import { ensureFile, readText, readYaml, writeTextAtomic, writeYaml } from '../util/files.js';
+import { FileStampCache } from './file-cache.js';
 import {
   REPO_TEMPLATES_DIR,
   TemplateExistsError,
@@ -135,7 +136,9 @@ export function assertBotIdAvailable(id: string, taken: Set<string>): void {
  *
  * `<data>` is `~/.pi-bot` unless `PI_BOT_DATA` overrides it (see config.ts).
  *
- * Nothing is cached, so a hand edit is picked up without a restart.
+ * Reads are cached per instance by each file's own stamp (`file-cache.ts`), and every write below invalidates the
+ * entry it just replaced. The contract is unchanged and load-bearing: a hand edit of `bot.yaml` is picked up by the
+ * very next read, without a restart.
  */
 export class DomainStore {
   /**
@@ -145,6 +148,12 @@ export class DomainStore {
    */
   private onChange?: (what: GlobalChange) => void;
   private readonly deletingBots = new Set<string>();
+  /** Parsed `bot.yaml` per bot, keyed by the file's stamp. Cloned before normalizing, so callers never share one. */
+  private readonly botYaml = new FileStampCache<Partial<BotConfig>>((file) =>
+    readYaml<Partial<BotConfig>>(file, {}),
+  );
+  /** The `bots/` listing, keyed by the directory's stamp: adding or removing a directory changes it. */
+  private readonly botIds = new FileStampCache<string[]>(() => readBotIdEntries());
 
   constructor() {
     // Before `ensureSeeded`: the very first bot is created *from* a template, so the seeded copy has to exist.
@@ -189,21 +198,32 @@ export class DomainStore {
   }
 
   readBotIds(): string[] {
-    try {
-      return fs
-        .readdirSync(PATHS.bots, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => entry.name);
-    } catch {
-      return [];
-    }
+    // A copy: callers sort / splice this, the cache must keep its own array.
+    return [...(this.botIds.get(PATHS.bots) ?? [])];
   }
 
+  /**
+   * One bot's config, cached until its `bot.yaml` changes.
+   *
+   * The parsed YAML is what is cached; `normalizeBotConfig` still runs per call on a private copy of it, so every
+   * caller gets the same freshly-built object it always did (no shared `avatar` / `plugins` / `overrides` sub-objects
+   * to mutate). `createdAt`/`updatedAt` fall back to `Date.now()` exactly as before.
+   */
   getBot(botId: string): BotConfig | undefined {
     const file = path.join(botDir(botId), 'bot.yaml');
-    if (!fs.existsSync(file)) return undefined;
-    const raw = readYaml<Partial<BotConfig>>(file, {});
-    return normalizeBotConfig(botId, file, raw);
+    const raw = this.botYaml.get(file);
+    if (!raw) return undefined;
+    return normalizeBotConfig(botId, file, structuredClone(raw));
+  }
+
+  /** How many times `bot.yaml` was actually read and parsed. Benchmarks and tests print it as proof of a hit. */
+  botYamlParseCount(): number {
+    return this.botYaml.parseCount();
+  }
+
+  /** How many times the `bots/` directory was actually listed. */
+  botIdScanCount(): number {
+    return this.botIds.parseCount();
   }
 
   requireBot(botId: string): BotConfig {
@@ -222,7 +242,11 @@ export class DomainStore {
     ensureDir(botHome(bot.id));
     ensureFile(path.join(botMemoryDir(bot.id), 'MEMORY.md'), '');
     const next = prepareSaveBotConfig(bot, now);
-    writeYaml(path.join(botDir(bot.id), 'bot.yaml'), serializeBotConfig(next, now));
+    const file = path.join(botDir(bot.id), 'bot.yaml');
+    writeYaml(file, serializeBotConfig(next, now));
+    // Explicit, not just "the stamp changed": two saves inside the same millisecond must be visible to the next read.
+    this.botYaml.invalidate(file);
+    this.botIds.invalidate(PATHS.bots);
     return next;
   }
 
@@ -367,6 +391,8 @@ export class DomainStore {
     if (!bot) return;
     assertBotNotLocked(bot);
     moveBotToTrash(botId);
+    this.botYaml.invalidate(path.join(botDir(botId), 'bot.yaml'));
+    this.botIds.invalidate(PATHS.bots);
     deleteBotSecrets(botId);
     this.notify('bots');
   }
@@ -749,6 +775,18 @@ export class DomainStore {
     } else {
       this.createBot({ id: 'pi-bot', name: 'Pi Bot', title: '日常事务' });
     }
+  }
+}
+
+/** `bots/` sub-directories, in `readdirSync` order. Missing or unreadable directory = no bots. */
+function readBotIdEntries(): string[] {
+  try {
+    return fs
+      .readdirSync(PATHS.bots, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+  } catch {
+    return [];
   }
 }
 

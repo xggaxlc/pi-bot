@@ -48,6 +48,7 @@ test/coding-search-tools.test.ts
 test/collab-session-ban.test.ts
 test/collaboration-v2.test.ts
 test/compaction-gate.test.ts
+test/config-cache.test.ts
 test/cross-reset-receipt.test.ts
 test/daemon-import.test.ts
 test/daemon-win32.test.ts
