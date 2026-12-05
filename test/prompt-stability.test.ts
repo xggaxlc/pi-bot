@@ -286,7 +286,7 @@ test('旧版冻结的 DM 提示词（带摘要、frozenAt=0）在下一次运行
 // ⑦ 源码闸门：易变来源只允许在一个函数里读
 test('源码闸门：ensureAgentChange 那段里不出现易变来源', () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const source = fs.readFileSync(path.join(here, '../src/runtime/threads.ts'), 'utf8');
+  const source = fs.readFileSync(path.join(here, '../src/runtime/threads/service.ts'), 'utf8');
   assert.equal(source.includes('recentWorkDigest'), false, 'threads.ts 不再接摘要（D134）');
 
   const start = source.indexOf('async ensureAgentChange(');
