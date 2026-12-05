@@ -1,7 +1,4 @@
 import { useSyncExternalStore } from 'react';
-import { clearDmConversationCache } from './dmThreadCache';
-import { clearSubagentInflightCache } from './subagentsFetch';
-import { clearTranscriptMemoryCache } from './transcriptCache';
 
 export interface AuthClientState {
   /** 当前是否需要用户输入密码才能继续访问工作区。 */
@@ -17,6 +14,8 @@ const INITIAL_AUTH_STATE: AuthClientState = Object.freeze({
 
 let currentState: AuthClientState = INITIAL_AUTH_STATE;
 const listeners = new Set<() => void>();
+/** 锁屏 / 退出登录时必须清空的内存缓存（由各缓存模块在初始化时注册）。 */
+const lockCleanups = new Set<() => void>();
 
 function emitChange(): void {
   for (const listener of listeners) {
@@ -34,10 +33,32 @@ export function resetAuthState(): void {
   emitChange();
 }
 
+/**
+ * 注册「锁屏 / 退出登录时要清空的内存缓存」（观察者，`markAuthRequired()` 时逐个调用）。
+ *
+ * 为什么反着注册：缓存模块（会话正文 LRU、DM cid、分身去重在途池）都要在锁屏时清空，但它们自己又间接依赖
+ * `lib/api`，而 `lib/api/client` 需要本模块的 `markAuthRequired()`。本模块直接 import 那三个清理函数会形成
+ * `auth ↔ subagentsFetch ↔ api/client` 的运行期环（初始化顺序一变就拿到半截模块）。改成各缓存模块注册后，
+ * 依赖方向只剩「缓存 → auth」这一条边，环消失。
+ *
+ * 返回注销函数（测试用；业务代码在模块初始化时调一次即可）。
+ */
+export function onAuthRequired(cleanup: () => void): () => void {
+  lockCleanups.add(cleanup);
+  return () => {
+    lockCleanups.delete(cleanup);
+  };
+}
+
+function clearCachedWorkspaceData(): void {
+  for (const cleanup of lockCleanups) {
+    cleanup();
+  }
+}
+
 export function markAuthRequired(): void {
-  clearTranscriptMemoryCache();
-  clearDmConversationCache();
-  clearSubagentInflightCache();
+  // 先清缓存再看状态：即使已经处于锁定态，重复的 401 也要把这一轮缓存清掉。
+  clearCachedWorkspaceData();
   if (currentState.required && currentState.enabled) return;
   currentState = Object.freeze({
     required: true,
