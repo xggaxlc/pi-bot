@@ -23,7 +23,7 @@ const { createReceiptOutboxSchema, enqueueReceipt, getReceipt } = await import(
   '../src/runtime/receipt-outbox-store.js'
 );
 const { createThreadIndexSchema, threadIndexRow, upsertThreadIndexRows } = await import(
-  '../src/runtime/thread-index.js'
+  '../src/db/thread-index.js'
 );
 const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.js');
 const { setWorkItemProgress } = await import('../src/runtime/work-items-mutate.js');

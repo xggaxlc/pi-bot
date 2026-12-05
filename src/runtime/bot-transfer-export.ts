@@ -50,7 +50,7 @@ import { readText } from '../util/files.js';
 import type { ZipEntry } from '../util/zip.js';
 import { EXPORT_ENTRY_PAGE, EXPORT_MAX_PAGES } from './bot-export.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
-import { threadIndexRows } from './thread-index.js';
+import { threadIndexRows } from '../db/thread-index.js';
 
 const log = createLogger('bot-transfer-export');
 const ctx: Context = BACKGROUND_CONTEXT;

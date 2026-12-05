@@ -15,9 +15,6 @@
     "src/db/schema.ts -> src/runtime/retention-trash.ts": [
       "value"
     ],
-    "src/db/schema.ts -> src/runtime/thread-index.ts": [
-      "value"
-    ],
     "src/db/schema.ts -> src/runtime/usage-ledger.ts": [
       "value"
     ],

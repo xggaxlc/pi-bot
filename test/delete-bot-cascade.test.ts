@@ -32,7 +32,7 @@ process.env.PI_MODELS_PATH = path.join(ROOT, 'models.json');
 fs.writeFileSync(process.env.PI_MODELS_PATH, JSON.stringify({ providers: {} }));
 
 const { app, platform } = await import('../src/server.js');
-const { countPurgedThreadIndexRows, upsertThreadIndexRows } = await import('../src/runtime/thread-index.js');
+const { countPurgedThreadIndexRows, upsertThreadIndexRows } = await import('../src/db/thread-index.js');
 const { TRASH_RETENTION_DAYS, listTrash, pruneTrash, trashRoot } = await import('../src/domain/trash.js');
 
 after(async () => {
