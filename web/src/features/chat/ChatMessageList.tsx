@@ -382,12 +382,12 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           </div>
         )}
         <h3 className="font-semibold text-[var(--text-primary)] text-sm mb-1.5 tracking-tight">
-          {allBots.length === 0 ? '还没有 Bot' : `向 ${activeBot?.name || '智能体'} 发起对话`}
+          {allBots.length === 0 ? '还没有 Bot' : `向 ${activeBot?.name || 'Bot'} 发起对话`}
         </h3>
         <p className="text-xs text-[var(--text-muted)] max-w-sm leading-relaxed">
           {allBots.length === 0
-            ? '先在左侧创建一个 Bot，再开始对话。'
-            : `这是与 ${activeBot?.name || '智能体'} 的对话，还没有消息。它执行的协作任务会记录在下方。`}
+            ? '先在侧栏创建一个 Bot，再开始对话。'
+            : `这是与 ${activeBot?.name || 'Bot'} 的对话，还没有消息。它执行的协作任务会记录在下方。`}
         </p>
         {recentBotTasks.length > 0 && (
           <div className="max-w-md w-full mt-6 space-y-1.5 text-left">

@@ -35,7 +35,7 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({
       <div className={cn('flex items-center gap-2 min-w-0', desktopCollapsed && 'md:hidden')}>
         <PiBotLogo size={22} className="flex-shrink-0" />
         <span className="font-semibold text-sm tracking-tight text-[var(--text-primary)] truncate">
-          Pi-bot
+          Pi-Bot
         </span>
         <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
           {visibleBotCount}

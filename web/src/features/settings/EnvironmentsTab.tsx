@@ -280,14 +280,14 @@ export const EnvironmentsTab: React.FC = () => {
           <div className="flex items-center gap-2">
             <h3 className="text-sm font-semibold text-[var(--text-primary)] tracking-tight flex items-center gap-1.5 whitespace-nowrap shrink-0">
               <Server className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
-              <span>远程机器 (Remote Environments)</span>
+              <span>远程机器</span>
             </h3>
             <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] whitespace-nowrap shrink-0">
               {environments.length} 台已登记
             </span>
           </div>
           <p className="mt-1 text-xs text-[var(--text-muted)] leading-snug">
-            统一管理全局远程服务器资产，所有 Bot 可通过 remote_* 专用工具族透明调用，按需分流执行任务。
+            登记后，Bot 可以在这些机器上执行命令、读写文件，用来做重型编译或多机协作。
           </p>
         </div>
 
@@ -329,7 +329,7 @@ export const EnvironmentsTab: React.FC = () => {
       {loading ? (
         <div className="py-14 flex flex-col items-center justify-center text-[var(--text-muted)] gap-2">
           <Loader2 className="w-6 h-6 animate-spin text-[var(--text-secondary)]" />
-          <span className="text-xs">正在加载远程机器资产...</span>
+          <span className="text-xs">正在加载远程机器资产…</span>
         </div>
       ) : environments.length === 0 ? (
         /* 空状态卡片 */
@@ -339,7 +339,7 @@ export const EnvironmentsTab: React.FC = () => {
           </div>
           <h4 className="text-sm font-semibold text-[var(--text-primary)]">尚未登记任何远程机器</h4>
           <p className="text-xs text-[var(--text-muted)] mt-1 max-w-md mx-auto leading-relaxed">
-            登记远程服务器后，Bot 可通过 remote_* 专用工具族在指定机器上执行 shell 命令、读写文件，执行重型编译构建与多机协作。
+            登记后，Bot 可以在这些机器上执行命令、读写文件，用来做重型编译或多机协作。
           </p>
           <div className="mt-5">
             <button
@@ -386,7 +386,7 @@ export const EnvironmentsTab: React.FC = () => {
                     {isProbing ? (
                       <span
                         className="w-2.5 h-2.5 rounded-full bg-sky-500 animate-pulse shrink-0"
-                        title="探测中..."
+                        title="探测中…"
                       />
                     ) : env.enabled && probeRes?.ok ? (
                       <span
@@ -434,7 +434,7 @@ export const EnvironmentsTab: React.FC = () => {
                       {env.enabled && isProbing ? (
                         <>
                           <Loader2 className="w-3 h-3 animate-spin text-[var(--text-muted)] shrink-0" />
-                          <span>握手中...</span>
+                          <span>握手中…</span>
                         </>
                       ) : (
                         <>
