@@ -19,8 +19,13 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** [文件, 调用点起点]。块取起点之后 400 个字符，足够覆盖多行 options。 */
 const SITES: ReadonlyArray<readonly [string, string]> = [
-  ['src/cli/update-git.ts', "child_process.spawnSync('git', args, {"],
-  ['src/server.ts', "child_process.spawnSync('git', ['rev-parse', '--short', 'HEAD'], {"],
+  // 命令名由 `resolveGitExecutable()` 决定（D276：Windows 上进程 PATH 是启动快照，要兜底注册表 PATH），
+  // 这里钉住调用点本身，`windowsHide: true` 仍必须在 options 里。
+  ['src/cli/update-git.ts', 'child_process.spawnSync(resolveGitExecutable(), args, {'],
+  [
+    'src/server.ts',
+    "child_process.spawnSync(resolveGitExecutable(), ['rev-parse', '--short', 'HEAD'], {",
+  ],
   ['src/cli/daemon.ts', "child_process.spawnSync(cmd, args, { encoding: 'utf8'"],
   ['src/routes/host-guard.ts', "execFileSync('hostname', [flag], {"],
   ['src/runtime/acp-auth.ts', 'spawn(config.command, args, {'],
