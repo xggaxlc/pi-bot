@@ -63,7 +63,20 @@ interface InflightEntry<Payload> {
   promise: Promise<Payload | null>;
 }
 
+/**
+ * 每个去重键「最近一次真正发起」的序号与在途条数（#726）。
+ *
+ * 失败回写前用它判断这次请求是否已被同键更新的一发取代：只看 `inflightByKey` 不够 ——
+ * 新请求成功后会先把自己从在途表里删掉，旧请求这时才迟到失败，在途表里已经查不到「更新者」。
+ * 记录因此不能在新请求结束时删掉，只能等该键的在途请求**全部**结束（`activeCount === 0`）再删。
+ */
+interface KeyRequestState {
+  latestSeq: number;
+  activeCount: number;
+}
+
 const inflightByKey = new Map<string, InflightEntry<any>>();
+const requestStateByKey = new Map<string, KeyRequestState>();
 let lockEpoch = 0;
 let requestSeq = 0;
 /** 最近一次 `connected`（服务端初始化窗口结束）时的 `requestSeq`。 */
@@ -90,6 +103,7 @@ function inflightKey(scope: string, botId: string, normalizedQuery: string): str
 export function clearSubagentInflightCache(): void {
   lockEpoch += 1;
   inflightByKey.clear();
+  requestStateByKey.clear();
 }
 
 /**
@@ -159,6 +173,10 @@ async function fetchDeduplicated<Payload>(params: {
     subscribers: [subscriber],
     promise: Promise.resolve(null),
   };
+  const requestState = requestStateByKey.get(key) ?? { latestSeq: 0, activeCount: 0 };
+  requestState.latestSeq = entry.seq;
+  requestState.activeCount += 1;
+  requestStateByKey.set(key, requestState);
   const sep = basePath.includes('?') ? '&' : '?';
   const path = `${basePath}${normalizedQuery ? `${sep}${normalizedQuery}` : ''}`;
 
@@ -173,6 +191,9 @@ async function fetchDeduplicated<Payload>(params: {
       return normalized;
     } catch (err) {
       if (entryEpoch !== lockEpoch) return null;
+      // 同键已有更新的一发（无论它已成功、已失败还是仍在途）：这次迟到失败不再代表最新状态，
+      // 不许把更新请求已经清掉的错误写回去（#726）。最新一发自己失败时 latestSeq 仍是它的 seq，照常报错。
+      if ((requestStateByKey.get(key)?.latestSeq ?? entry.seq) > entry.seq) return null;
       const activeSubscribers = entry.subscribers.filter((sub) => !sub.shouldSkipSync?.());
       const message = err instanceof Error && err.message ? err.message : '加载失败';
       for (const sub of activeSubscribers) {
@@ -180,6 +201,10 @@ async function fetchDeduplicated<Payload>(params: {
       }
       return null;
     } finally {
+      requestState.activeCount -= 1;
+      if (requestState.activeCount === 0 && requestStateByKey.get(key) === requestState) {
+        requestStateByKey.delete(key);
+      }
       if (inflightByKey.get(key) === entry) {
         inflightByKey.delete(key);
       }
