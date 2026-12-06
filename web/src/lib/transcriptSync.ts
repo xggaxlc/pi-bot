@@ -1,3 +1,4 @@
+import { entryMinSeq } from '../../../src/contracts/thread.js';
 import type { LiveStateView, ThreadEntry } from '../types';
 import { mergeThreadEntries } from '../store/reducers';
 
@@ -20,8 +21,8 @@ export const CATCH_UP_LIMIT = 200;
 /** 断很久（手机切后台）之后错过的条目可能超过一页：往新方向翻，但封顶，别在一次重连里打爆接口。 */
 export const CATCH_UP_MAX_PAGES = 5;
 
-/** 主窗往上加载更早一页的条数，与首屏窗口（TRANSCRIPT_WINDOW_DEFAULT）对齐。 */
-export const EARLIER_PAGE = 100;
+/** 主窗往上加载更早一页的可见消息条数，与首屏窗口（TRANSCRIPT_WINDOW_DEFAULT = 50）对齐（D281）。 */
+export const EARLIER_PAGE = 50;
 
 /** 消息区那一格状态的三个字段（`store.threads` 的子集，多带的字段不参与这里的判断）。 */
 export interface TranscriptWindow {
@@ -73,6 +74,21 @@ export function earlierPath(conversationId: string, cursor: string): string {
     limit: String(EARLIER_PAGE),
     cursor,
     withinTopic: '1',
+  });
+  return `/api/threads/${encodeURIComponent(conversationId)}/entries?${query.toString()}`;
+}
+
+/** 折叠过程组展开时按真实序号区间 `[fromSeq, toSeq]` 懒加载明细步骤（D281）。 */
+export function processRangePath(
+  conversationId: string,
+  fromSeq: number,
+  toSeq: number,
+  limit = 200,
+): string {
+  const query = new URLSearchParams({
+    fromSeq: String(fromSeq),
+    toSeq: String(toSeq),
+    limit: String(limit),
   });
   return `/api/threads/${encodeURIComponent(conversationId)}/entries?${query.toString()}`;
 }
@@ -189,15 +205,16 @@ function isRealSeq(seq: unknown): seq is number {
 function minRealSeq(entries: readonly ThreadEntry[]): number | null {
   let min: number | null = null;
   for (const entry of entries) {
-    if (!isRealSeq(entry.seq)) continue;
-    if (min === null || entry.seq < min) min = entry.seq;
+    const seq = entryMinSeq(entry);
+    if (!isRealSeq(seq)) continue;
+    if (min === null || seq < min) min = seq;
   }
   return min;
 }
 
 function cropToTopic(entries: readonly ThreadEntry[], topicSeq: number | null): ThreadEntry[] {
   if (topicSeq === null || topicSeq <= 0) return [...entries];
-  return entries.filter((entry) => !isRealSeq(entry.seq) || entry.seq >= topicSeq);
+  return entries.filter((entry) => !isRealSeq(entry.seq) || entryMinSeq(entry) >= topicSeq);
 }
 
 export type TranscriptIncomingWindow = {

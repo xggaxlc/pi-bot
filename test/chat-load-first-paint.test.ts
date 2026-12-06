@@ -123,8 +123,8 @@ async function readSseUntilConnected(urlPath: string, timeoutMs = 8000): Promise
   return events;
 }
 
-test('D264：主窗首屏约 100 条，带 entriesCursor，往上翻页停在 pi.reset 且不跨话题', async () => {
-  assert.equal(TRANSCRIPT_WINDOW_DEFAULT, 100);
+test('D264/D281：主窗首屏 50 条可见消息，带 entriesCursor，往上翻页停在 pi.reset 且不跨话题', async () => {
+  assert.equal(TRANSCRIPT_WINDOW_DEFAULT, 50);
   const bot = platform.store.createBot({ name: 'ChatLoadBot', model: { provider: 'mock', modelId: 'mock' } });
   const dm = await platform.ensureDmThread(bot.id);
   const cid = String(dm.id);
@@ -139,8 +139,8 @@ test('D264：主窗首屏约 100 条，带 entriesCursor，往上翻页停在 pi
 
   const first = await getJson(`/api/threads/${encodeURIComponent(cid)}`);
   assert.equal(first.status, 200);
-  assert.equal(first.body.truncated, true, '当前话题长于 100 条时首屏必须截断');
-  assert.equal(first.body.entries.length, 100, '主窗首屏窗口是 100');
+  assert.equal(first.body.truncated, true, '当前话题长于 50 条可见消息时首屏必须截断');
+  assert.equal(first.body.entries.length, 50, '主窗首屏窗口是 50');
   assert.equal(typeof first.body.entriesCursor, 'string', '截断的首屏必须给出往更早翻的游标');
   assert.equal(typeof first.body.topicSeq, 'number', '首屏必须带 topicSeq 供客户端裁剪话题边界');
   const firstTexts: string[] = first.body.entries.map((entry: { text: string }) => entry.text);
@@ -155,7 +155,7 @@ test('D264：主窗首屏约 100 条，带 entriesCursor，往上翻页停在 pi
   while (lastNext && pages < 10) {
     pages += 1;
     const page = await getJson(
-      `/api/threads/${encodeURIComponent(cid)}/entries?withinTopic=1&limit=100&cursor=${encodeURIComponent(lastNext)}`,
+      `/api/threads/${encodeURIComponent(cid)}/entries?withinTopic=1&limit=50&cursor=${encodeURIComponent(lastNext)}`,
     );
     assert.equal(page.status, 200);
     for (const entry of page.body.entries as Array<{ text: string; kind: string }>) {
@@ -218,7 +218,7 @@ test('D264：列表 / 窗口省略思考正文，展开走 thinking 接口；非
   assert.equal(taskAndTopic.body.code, 'invalid_query');
 });
 
-test('D264：无 sinceSeq 的 SSE 快照也只带 100 条，且不含 thinking 正文', async () => {
+test('D264/D281：无 sinceSeq 的 SSE 快照也只带 50 条可见消息，且不含 thinking 正文', async () => {
   const bot = platform.store.createBot({ name: 'SseWindowBot', model: { provider: 'mock', modelId: 'mock' } });
   const dm = await platform.ensureDmThread(bot.id);
   const cid = String(dm.id);
@@ -232,7 +232,7 @@ test('D264：无 sinceSeq 的 SSE 快照也只带 100 条，且不含 thinking �
   const snap = events.find((event) => event.event === 'snapshot');
   assert.ok(snap, '无 sinceSeq 时应有 snapshot');
   const entries = (snap!.data as { entries: Array<any> }).entries;
-  assert.equal(entries.length, 100, 'SSE 快照窗口必须与首屏 100 对齐');
+  assert.equal(entries.length, 50, 'SSE 快照窗口必须与首屏 50 对齐');
   const snapData = snap!.data as { topicSeq?: number; entriesCursor?: string | null; truncated?: boolean };
   assert.equal(typeof snapData.topicSeq, 'number', 'SSE 快照必须带 topicSeq');
   assert.ok('entriesCursor' in snapData, 'SSE 快照必须带 entriesCursor（与首屏同口径）');

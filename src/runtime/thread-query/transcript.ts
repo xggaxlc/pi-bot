@@ -1,6 +1,7 @@
 import type { Conversation, Cursor, EntryRecord } from '@earendil-works/pi-durable';
+import { isProcessThreadEntry } from '../../contracts/thread.js';
 import { conversationIdOf, entryIdOf } from '../../domain/conversation-id.js';
-import type { ThreadEntry } from '../live-view.js';
+import type { createLiveView, ThreadEntry } from '../live-view.js';
 import {
   SPEC_CACHE_MAX,
   TOPIC_MARK_MAX,
@@ -61,6 +62,67 @@ function isInstructionRecord(record: EntryRecord): boolean {
  * The active context only. A reset or a compaction moves the head, so earlier entries stay in
  * storage and in the recall index, but they are not this topic anymore.
  */
+function sliceChronologicalByVisible(
+  chronological: ThreadEntry[],
+  limit: number,
+  reachedStart: boolean,
+): { sliced: ThreadEntry[]; cut: boolean } {
+  let totalVisible = 0;
+  for (const entry of chronological) {
+    if (!isProcessThreadEntry(entry)) totalVisible += 1;
+  }
+
+  if (totalVisible > limit) {
+    let visible = 0;
+    let cutIndex = chronological.length;
+    for (let i = chronological.length - 1; i >= 0; i -= 1) {
+      if (!isProcessThreadEntry(chronological[i]!)) {
+        visible += 1;
+        if (visible === limit) {
+          cutIndex = i;
+          break;
+        }
+      }
+    }
+    const anchor = chronological[cutIndex];
+    if (anchor && anchor.role !== 'user' && anchor.kind !== 'pi.reset') {
+      while (cutIndex > 0 && isProcessThreadEntry(chronological[cutIndex - 1]!)) {
+        cutIndex -= 1;
+      }
+    }
+    return { sliced: chronological.slice(cutIndex), cut: cutIndex > 0 };
+  }
+
+  if (!reachedStart) {
+    const firstVisibleIdx = chronological.findIndex((entry) => !isProcessThreadEntry(entry));
+    if (firstVisibleIdx > 0) {
+      const firstVisible = chronological[firstVisibleIdx]!;
+      if (firstVisible.role === 'user' || firstVisible.kind === 'pi.reset') {
+        return { sliced: chronological.slice(firstVisibleIdx), cut: true };
+      }
+      if (totalVisible >= 2) {
+        return { sliced: chronological.slice(firstVisibleIdx + 1), cut: true };
+      }
+    }
+  }
+
+  return { sliced: chronological, cut: false };
+}
+
+function countDisplayUnits(
+  live: ReturnType<typeof createLiveView>,
+  records: readonly EntryRecord[],
+  unit: 'entry' | 'visible',
+): number {
+  let count = 0;
+  for (const record of records) {
+    const entry = live.toThreadEntry(record);
+    if (entry === undefined) continue;
+    if (unit === 'entry' || !isProcessThreadEntry(entry)) count += 1;
+  }
+  return count;
+}
+
 export async function transcript(this: ThreadQueryInternal, conversationId: string, limit = TRANSCRIPT_LIMIT): Promise<ThreadEntry[]> {
   return (await this.transcriptWindow(conversationId, limit)).entries;
 }
@@ -81,10 +143,13 @@ export async function transcriptWindow(
   this: ThreadQueryInternal,
   conversationId: string,
   limit = TRANSCRIPT_LIMIT,
-  options?: { sliceBySeq?: boolean },
-): Promise<{ entries: ThreadEntry[]; truncated: boolean; resumeCursor?: Cursor | null }> {
+  options?: { sliceBySeq?: boolean; unit?: 'entry' | 'visible' },
+): Promise<{ entries: ThreadEntry[]; truncated: boolean; resumeCursor?: Cursor | null; cut?: boolean }> {
   const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
   if (!conversation) return { entries: [], truncated: false, resumeCursor: null };
+
+  const unit = options?.unit ?? 'entry';
+  const scanTarget = unit === 'visible' ? limit + 1 : limit;
 
   // Scan **newest first**: the window is the current topic, so the newest page either contains the last reset
   // (topic found, stop) or is entirely inside the topic. Reading from the head instead would walk the whole
@@ -94,9 +159,9 @@ export async function transcriptWindow(
   let boundaryFound = false;
   let reachedStart = false;
   let resume: Cursor | null = null;
-  // 累计的可显示条数：**只算新进来的这一页**。每轮重扫一遍已累计的数组（`countDisplayable(newestFirst)`）
+  // 累计的计数：**只算新进来的这一页**。每轮重扫一遍已累计的数组（`countDisplayable(newestFirst)`）
   // 在稀疏记录下是平方级的（50 轮 × 最多 1 万条 → 每请求几十万次 `toThreadEntry`）。
-  let displayable = 0;
+  let counted = 0;
   // Hard cap: 50 pages × 200 = 10,000 records. Only a topic longer than that is cut by it; nothing older
   // than the topic boundary is scanned anyway, because the scan stops as soon as the reset is seen.
   for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
@@ -107,7 +172,7 @@ export async function transcriptWindow(
     // The reset starts this topic and belongs to it; everything older is another topic.
     const take = resetAt >= 0 ? chunk.items.slice(0, resetAt + 1) : chunk.items;
     newestFirst.push(...take);
-    displayable += this.countDisplayable(take);
+    counted += countDisplayUnits(this.live, take, unit);
     if (resetAt >= 0) {
       boundaryFound = true;
       resume = null;
@@ -121,7 +186,7 @@ export async function transcriptWindow(
     }
     resume = cursor;
     // Enough to fill the window and no boundary in sight: everything older would be cut anyway, so stop.
-    if (displayable >= limit) break;
+    if (counted >= scanTarget) break;
   }
 
   // Warm the deletion index **before** mapping (D115): a tombstone (`app.bot-file-removed`) is appended after the
@@ -135,11 +200,14 @@ export async function transcriptWindow(
     .map((record) => this.live.toThreadEntry(record))
     .filter((entry): entry is ThreadEntry => entry !== undefined);
 
-  const truncated = entries.length > limit || (!boundaryFound && !reachedStart);
   if (options?.sliceBySeq) {
     // 分页首屏：先按原始时间序（`seq`）裁出窗口上限，再统计 `shown` 清理越界 `anchorSeq` 并重排显示序，
     // 避免排序把压缩分隔条挪进被切掉的前半段而与后续 `transcriptPage`（按 min seq 续扫）出现漏条。
-    const sliced = entries.length > limit ? entries.slice(-limit) : entries;
+    const { sliced, cut } =
+      unit === 'visible'
+        ? sliceChronologicalByVisible(entries, limit, boundaryFound || reachedStart)
+        : { sliced: entries.length > limit ? entries.slice(-limit) : entries, cut: entries.length > limit };
+    const truncated = cut || (!boundaryFound && !reachedStart);
     const shown = new Set(sliced.map((entry) => entry.id));
     for (const entry of sliced) {
       if (entry.anchorSeq !== undefined && !shown.has(String(entry.anchorSeq))) entry.anchorSeq = undefined;
@@ -148,6 +216,7 @@ export async function transcriptWindow(
       entries: orderEntries(sliced),
       truncated,
       resumeCursor: boundaryFound || reachedStart ? null : resume,
+      cut,
     };
   }
 
@@ -189,7 +258,7 @@ export async function transcriptWindow(
 export async function transcriptPage(
   this: ThreadQueryInternal,
   conversationId: string,
-  options: { limit: number; cursor?: Cursor },
+  options: { limit: number; cursor?: Cursor; unit?: 'entry' | 'visible' },
 ): Promise<{ ok: true; page: TranscriptPage } | { ok: false; reason: 'conversation' }> {
   const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
   if (!conversation) return { ok: false, reason: 'conversation' };
@@ -208,14 +277,16 @@ export async function transcriptPage(
   }
 
   const limit = Math.min(Math.max(1, Math.trunc(options.limit) || TRANSCRIPT_PAGE), TRANSCRIPT_PAGE_MAX);
+  const unit = options.unit ?? 'entry';
+  const scanTarget = unit === 'visible' ? limit + 1 : limit;
   const scanned: EntryRecord[] = [];
   let cursor = options.cursor;
   let reachedStart = false;
   // Where the scan stopped, for the degenerate "a page of records with nothing displayable" case.
   let resume: Cursor | null = cursor ?? null;
-  // 累计的可显示条数：只算刚取回的这一页。每轮对已累计数组重跑 `countDisplayable(scanned)` 是平方级的
+  // 累计的计数：只算刚取回的这一页。每轮对已累计数组重跑 `countDisplayable(scanned)` 是平方级的
   // （稀疏记录下最多 50 轮 × 最多 1 万条 → 每请求约 25 万次 `toThreadEntry`：附件解析、决定卡投影）。
-  let displayable = 0;
+  let counted = 0;
   for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
     const chunk = await this.entriesPage(conversation, { order: 'descending' }, TRANSCRIPT_PAGE, cursor);
     if (!chunk) return { ok: false, reason: 'conversation' };
@@ -223,7 +294,7 @@ export async function transcriptPage(
     // The reset **starts** this topic and belongs to it; everything older is another execution (D25).
     const take = resetAt >= 0 ? chunk.items.slice(0, resetAt + 1) : chunk.items;
     scanned.push(...take);
-    displayable += this.countDisplayable(take);
+    counted += countDisplayUnits(this.live, take, unit);
     if (resetAt >= 0) {
       reachedStart = true;
       resume = null;
@@ -236,7 +307,7 @@ export async function transcriptPage(
       break;
     }
     resume = cursor;
-    if (displayable >= limit) break;
+    if (counted >= scanTarget) break;
   }
 
   // Same warming order as `transcriptWindow` (D115): tombstones before mapping, never after.
@@ -248,8 +319,10 @@ export async function transcriptPage(
     .map((record) => this.live.toThreadEntry(record))
     .filter((entry): entry is ThreadEntry => entry !== undefined);
   // 先按原始时间序切一页，再重排显示序，避免 `anchorSeq` 前移把压缩分隔条挤进被裁掉的前半段而漏页。
-  const cut = chronological.length > limit;
-  const sliced = cut ? chronological.slice(-limit) : chronological;
+  const { sliced, cut } =
+    unit === 'visible'
+      ? sliceChronologicalByVisible(chronological, limit, reachedStart)
+      : { sliced: chronological.length > limit ? chronological.slice(-limit) : chronological, cut: chronological.length > limit };
   if (sliced.length === 0) return { ok: true, page: { entries: [], nextCursor: reachedStart ? null : resume } };
   // Continue older than the oldest entry actually returned; a single probe, so the cursor's shape never leaves
   // this module. `min(seq)`, not `entries[0].seq`: display order moves a compaction divider to `anchorSeq`, so
@@ -266,7 +339,11 @@ export async function transcriptPage(
     page: {
       entries,
       nextCursor:
-        reachedStart && !cut ? null : await this.cursorBeyond(conversation, 'descending', entryIdOf(String(oldestSeq))),
+        reachedStart && !cut
+          ? null
+          : !cut && resume
+            ? resume
+            : await this.cursorBeyond(conversation, 'descending', entryIdOf(String(oldestSeq))),
     },
   };
 }

@@ -1,7 +1,15 @@
 import type { Hono } from 'hono';
 import type { Cursor } from '@earendil-works/pi-durable';
 import { publishReadWatermark } from '../../runtime/activity-feed.js';
-import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TOPIC_LIST_MAX, TRANSCRIPT_PAGE_MAX, TRANSCRIPT_WINDOW_DEFAULT } from '../../runtime/platform.js';
+import {
+  HISTORY_PAGE_DEFAULT,
+  HISTORY_PAGE_MAX,
+  PROCESS_RANGE_DEFAULT,
+  PROCESS_RANGE_MAX,
+  TOPIC_LIST_MAX,
+  TRANSCRIPT_PAGE_MAX,
+  TRANSCRIPT_WINDOW_DEFAULT,
+} from '../../runtime/platform.js';
 import type { Platform, ThreadEntry } from '../../runtime/platform.js';
 import { TRANSCRIPT_PAGE } from '../../runtime/thread-query.js';
 import { projectClientThreadEntries } from '../../runtime/client-entry.js';
@@ -71,7 +79,7 @@ export function registerThreadReads(app: Hono, platform: Platform): void {
       if (deltaResult.safe && (topicSeq === null || topicSeq <= sinceSeq)) {
         return c.json({
           thread,
-          entries: projectClientThreadEntries(deltaResult.entries),
+          entries: projectClientThreadEntries(deltaResult.entries, { foldProcess: true }),
           delta: true,
           live,
           topicSeq,
@@ -85,7 +93,7 @@ export function registerThreadReads(app: Hono, platform: Platform): void {
       // A task's interval is already bounded by the task itself, so it is never truncated; the chat window is.
       taskId
         ? platform.transcriptWindow(target, TRANSCRIPT_PAGE, { sliceBySeq: true }).then((win) => ({ ...win, truncated: false }))
-        : platform.transcriptWindow(conversationId, TRANSCRIPT_WINDOW_DEFAULT, { sliceBySeq: true }),
+        : platform.transcriptWindow(conversationId, TRANSCRIPT_WINDOW_DEFAULT, { sliceBySeq: true, unit: 'visible' }),
       platform.liveState(conversationId),
       // P-b（D178）：按主键点查这一条，不再为了找一行把整份索引列出来。形状不变：仍是 dm 的那一条，task 会话
       // 依旧是 `undefined`（`kind === 'dm'` 的过滤在 `Platform.thread` 里，与旧的 `listThreads()` 同口径，D53）。
@@ -135,7 +143,9 @@ export function registerThreadReads(app: Hono, platform: Platform): void {
     }
     return c.json({
       thread,
-      entries: projectClientThreadEntries(transcript.entries),
+      entries: taskId
+        ? projectClientThreadEntries(transcript.entries)
+        : projectClientThreadEntries(transcript.entries, { foldProcess: true }),
       truncated: transcript.truncated,
       ...(sinceSeq > 0 ? { delta: false } : {}),
       live,
@@ -194,15 +204,67 @@ export function registerThreadReads(app: Hono, platform: Platform): void {
   app.get('/api/threads/:conversationId/entries', async (c) => {
     const conversationId = c.req.param('conversationId');
     const rawLimit = c.req.query('limit');
+    const rawCursor = c.req.query('cursor');
+    const around = c.req.query('around');
+    const taskId = c.req.query('taskId');
+    // 主聊天窗「往上加载更早」（D264 / D281）：停在当前话题的 `pi.reset`，按可见消息计页。
+    const withinTopic = c.req.query('withinTopic') === '1' || c.req.query('withinTopic') === 'true';
+    const rawFromSeq = c.req.query('fromSeq');
+    const rawToSeq = c.req.query('toSeq');
+
+    if (rawFromSeq !== undefined || rawToSeq !== undefined) {
+      if (rawFromSeq === undefined || rawToSeq === undefined) {
+        return c.json({ error: 'fromSeq 与 toSeq 必须同时提供', code: 'invalid_query' }, 400);
+      }
+      if (rawCursor || around || taskId || withinTopic) {
+        return c.json(
+          { error: 'fromSeq/toSeq 不能与 cursor/around/taskId/withinTopic 同时使用', code: 'invalid_query' },
+          400,
+        );
+      }
+      const fromSeq = Number.parseInt(rawFromSeq, 10);
+      const toSeq = Number.parseInt(rawToSeq, 10);
+      if (
+        !Number.isSafeInteger(fromSeq) ||
+        !Number.isSafeInteger(toSeq) ||
+        fromSeq < 1 ||
+        toSeq < fromSeq ||
+        String(fromSeq) !== rawFromSeq ||
+        String(toSeq) !== rawToSeq
+      ) {
+        return c.json({ error: 'fromSeq/toSeq 必须是合法正整数且 fromSeq <= toSeq', code: 'invalid_query' }, 400);
+      }
+      const rangeLimit = rawLimit === undefined ? PROCESS_RANGE_DEFAULT : Number.parseInt(rawLimit, 10);
+      if (!Number.isSafeInteger(rangeLimit) || rangeLimit < 1) {
+        return c.json({ error: `limit 必须是正整数（上限 ${PROCESS_RANGE_MAX}）`, code: 'invalid_limit' }, 400);
+      }
+      const result = await platform.historyPage(conversationId, {
+        limit: Math.min(rangeLimit, PROCESS_RANGE_MAX),
+        range: { fromSeq, toSeq },
+      });
+      if (result.ok === false) {
+        return c.json({ error: `会话不存在: ${conversationId}`, code: 'conversation_not_found' }, 404);
+      }
+      const hasMore = result.page.prevCursor !== null;
+      const lastReturned = result.page.entries[result.page.entries.length - 1];
+      const fallbackAfter = result.page.prevCursor ? Number(result.page.prevCursor.after) : NaN;
+      return c.json({
+        entries: projectClientThreadEntries(result.page.entries),
+        hasMore,
+        nextFromSeq: hasMore
+          ? lastReturned
+            ? lastReturned.seq + 1
+            : Number.isSafeInteger(fallbackAfter)
+              ? fallbackAfter + 1
+              : null
+          : null,
+      });
+    }
+
     const parsedLimit = rawLimit === undefined ? HISTORY_PAGE_DEFAULT : Number.parseInt(rawLimit, 10);
     if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1) {
       return c.json({ error: `limit 必须是正整数（上限 ${HISTORY_PAGE_MAX}）`, code: 'invalid_limit' }, 400);
     }
-    const rawCursor = c.req.query('cursor');
-    const around = c.req.query('around');
-    const taskId = c.req.query('taskId');
-    // 主聊天窗「往上加载更早」（D264）：停在当前话题的 `pi.reset`，不走会跨话题的 raw-history 分页。
-    const withinTopic = c.req.query('withinTopic') === '1' || c.req.query('withinTopic') === 'true';
     if (rawCursor && around) {
       return c.json({ error: 'cursor 与 around 不能同时使用', code: 'invalid_query' }, 400);
     }
@@ -234,6 +296,7 @@ export function registerThreadReads(app: Hono, platform: Platform): void {
       const paged = await platform.transcriptPage(target, {
         limit: Math.min(parsedLimit, TRANSCRIPT_PAGE_MAX),
         cursor,
+        ...(withinTopic ? { unit: 'visible' as const } : {}),
       });
       if (paged.ok === false) {
         return c.json({ error: `会话不存在: ${target}`, code: 'conversation_not_found' }, 404);
@@ -242,7 +305,9 @@ export function registerThreadReads(app: Hono, platform: Platform): void {
       // 页（并等下一次轮询把新话题带回来），不会把别的执行拼进当前轨迹（#485）。
       const topicSeq = await platform.topicStartSeq(target);
       return c.json({
-        entries: projectClientThreadEntries(paged.page.entries),
+        entries: withinTopic
+          ? projectClientThreadEntries(paged.page.entries, { foldProcess: true })
+          : projectClientThreadEntries(paged.page.entries),
         nextCursor: encodeHistoryCursor(paged.page.nextCursor),
         prevCursor: null,
         topicSeq,

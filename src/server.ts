@@ -534,7 +534,7 @@ app.get('/api/events', async (c) => {
       await send('snapshot', {
         conversationId,
         ...(fallbackDeltaFalse ? { delta: false } : {}),
-        entries: projectClientThreadEntries(transcript.entries),
+        entries: projectClientThreadEntries(transcript.entries, { foldProcess: true }),
         truncated: transcript.truncated,
         live: initLive,
         entriesCursor: meta.entriesCursor,
@@ -552,7 +552,10 @@ app.get('/api/events', async (c) => {
           if (deltaResult.safe) {
             maxSentSeq = Math.max(maxSentSeq, deltaResult.maxScannedSeq);
             if (deltaResult.entries.length > 0) {
-              await send('entries', { conversationId, entries: projectClientThreadEntries(deltaResult.entries) });
+              await send('entries', {
+                conversationId,
+                entries: projectClientThreadEntries(deltaResult.entries, { foldProcess: true }),
+              });
             }
             if (!closed) {
               const initLive = pendingLive ?? live;
@@ -567,13 +570,19 @@ app.get('/api/events', async (c) => {
               }
             }
           } else {
-            const transcript = await platform.transcriptWindow(conversationId, TRANSCRIPT_WINDOW_DEFAULT, { sliceBySeq: true });
+            const transcript = await platform.transcriptWindow(conversationId, TRANSCRIPT_WINDOW_DEFAULT, {
+              sliceBySeq: true,
+              unit: 'visible',
+            });
             await emitSnapshot(transcript, live, true);
           }
         }
       } else {
         const [transcript, live] = await Promise.all([
-          platform.transcriptWindow(conversationId, TRANSCRIPT_WINDOW_DEFAULT, { sliceBySeq: true }),
+          platform.transcriptWindow(conversationId, TRANSCRIPT_WINDOW_DEFAULT, {
+            sliceBySeq: true,
+            unit: 'visible',
+          }),
           platform.liveState(conversationId),
         ]);
         await emitSnapshot(transcript, live, false);

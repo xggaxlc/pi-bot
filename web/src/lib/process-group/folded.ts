@@ -7,7 +7,7 @@
 import type { ThreadEntry } from '../../types';
 import { entryHasThinking } from '../entryThinking.js';
 import type { ProcessGroupItem, ProcessGroupLayout } from './types.js';
-import { computeProcessGroupDurationMs } from './duration.js';
+import { appendTrailingThinkingToGroup } from './duration.js';
 import { buildProcessGroupLayout } from './steps.js';
 
 export function buildFoldedProcessLayout(
@@ -48,26 +48,17 @@ export function buildFoldedProcessLayout(
           e.startedAt > 0
             ? e.startedAt
             : undefined;
-        const nextItems: ProcessGroupItem[] = [
-          ...prevGroup.items,
-          {
-            key: `${e.id || `entry-${i}`}-trailing-thinking`,
-            kind: 'thinking',
-            text: (e.thinking ?? '').trim(),
-            entryId: e.id,
-            ...(e.conversationId ? { conversationId: e.conversationId } : {}),
-            ...(typeof e.thinkingChars === 'number' ? { thinkingChars: e.thinkingChars } : {}),
-            ...(trailingDurationMs !== undefined ? { durationMs: trailingDurationMs } : {}),
-            ...(trailingStartedAt !== undefined ? { startedAt: trailingStartedAt } : {}),
-          },
-        ];
-        const durationMs = computeProcessGroupDurationMs(nextItems);
-        layout.anchors.set(prevAnchorIndex, {
-          ...prevGroup,
-          thinkingCount: prevGroup.thinkingCount + 1,
-          items: nextItems,
-          ...(durationMs !== undefined ? { durationMs } : {}),
-        });
+        const trailingItem: ProcessGroupItem = {
+          key: `${e.id || `entry-${i}`}-trailing-thinking`,
+          kind: 'thinking',
+          text: (e.thinking ?? '').trim(),
+          entryId: e.id,
+          ...(e.conversationId ? { conversationId: e.conversationId } : {}),
+          ...(typeof e.thinkingChars === 'number' ? { thinkingChars: e.thinkingChars } : {}),
+          ...(trailingDurationMs !== undefined ? { durationMs: trailingDurationMs } : {}),
+          ...(trailingStartedAt !== undefined ? { startedAt: trailingStartedAt } : {}),
+        };
+        layout.anchors.set(prevAnchorIndex, appendTrailingThinkingToGroup(prevGroup, trailingItem));
         thinkingFolded.add(i);
       }
       prevAnchorIndex = null;

@@ -75,14 +75,14 @@ export class ThreadQuery {
   async transcriptWindow(
     conversationId: string,
     limit = TRANSCRIPT_LIMIT,
-    options?: { sliceBySeq?: boolean },
-  ): Promise<{ entries: ThreadEntry[]; truncated: boolean; resumeCursor?: Cursor | null }> {
+    options?: { sliceBySeq?: boolean; unit?: 'entry' | 'visible' },
+  ): Promise<{ entries: ThreadEntry[]; truncated: boolean; resumeCursor?: Cursor | null; cut?: boolean }> {
     return transcriptWindowImpl.call(this as unknown as ThreadQueryInternal, conversationId, limit, options);
   }
 
   async transcriptPage(
     conversationId: string,
-    options: { limit: number; cursor?: Cursor },
+    options: { limit: number; cursor?: Cursor; unit?: 'entry' | 'visible' },
   ): Promise<{ ok: true; page: TranscriptPage } | { ok: false; reason: 'conversation' }> {
     return transcriptPageImpl.call(this as unknown as ThreadQueryInternal, conversationId, options);
   }
@@ -130,7 +130,7 @@ export class ThreadQuery {
 
   async historyPage(
     conversationId: string,
-    options: { limit: number; cursor?: Cursor; around?: string },
+    options: { limit: number; cursor?: Cursor; around?: string; range?: { fromSeq: number; toSeq: number } },
   ): Promise<{ ok: true; page: HistoryPage } | { ok: false; reason: 'conversation' | 'entry' }> {
     return historyPageImpl.call(this as unknown as ThreadQueryInternal, conversationId, options);
   }

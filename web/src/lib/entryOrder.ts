@@ -1,3 +1,4 @@
+import { isProcessThreadEntry } from '../../../src/contracts/thread.js';
 import type { ThreadEntry } from '../types';
 
 /**
@@ -84,5 +85,40 @@ export function mergeEntries(prev: ThreadEntry[], incoming: ThreadEntry[]): Thre
     }
     byId.set(entry.id, next);
   }
-  return orderEntries(Array.from(byId.values()));
+  const all = Array.from(byId.values());
+  const summaries = all
+    .filter((entry) => entry.role === 'process-summary' && entry.processSummary)
+    .sort(
+      (a, b) =>
+        a.processSummary!.startSeq - b.processSummary!.startSeq ||
+        b.processSummary!.endSeq - a.processSummary!.endSeq,
+    );
+  if (summaries.length === 0) {
+    return orderEntries(all);
+  }
+  const keptSummaries: ThreadEntry[] = [];
+  for (const summary of summaries) {
+    const s = summary.processSummary!;
+    const covered = keptSummaries.some(
+      (kept) =>
+        kept.conversationId === summary.conversationId &&
+        kept.processSummary!.startSeq <= s.startSeq &&
+        kept.processSummary!.endSeq >= s.endSeq,
+    );
+    if (!covered) keptSummaries.push(summary);
+  }
+  const keptSummaryIds = new Set(keptSummaries.map((entry) => entry.id));
+  const deduped = all.filter((entry) => {
+    if (entry.role === 'process-summary' && entry.processSummary) {
+      return keptSummaryIds.has(entry.id);
+    }
+    if (!isProcessThreadEntry(entry)) return true;
+    return !keptSummaries.some(
+      (summary) =>
+        summary.conversationId === entry.conversationId &&
+        entry.seq >= summary.processSummary!.startSeq &&
+        entry.seq <= summary.processSummary!.endSeq,
+    );
+  });
+  return orderEntries(deduped);
 }

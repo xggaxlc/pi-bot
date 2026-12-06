@@ -8,14 +8,26 @@ import type { ThreadEntry, ThreadNestedCall } from '../../types';
 import { isDispatchToolEntry } from '../dispatchCollapse.js';
 import { entryHasThinking } from '../entryThinking.js';
 import { toolArgsEqual } from '../toolArgsJson.js';
-import type { ProcessGroupItem, ProcessGroupLayout, ProcessGroupView, ProcessNestedToolItem } from './types.js';
-import { computeProcessGroupDurationMs } from './duration.js';
+import type {
+  ProcessGroupItem,
+  ProcessGroupLayout,
+  ProcessGroupLazyRange,
+  ProcessGroupView,
+  ProcessNestedToolItem,
+} from './types.js';
+import { computeCombinedDurationMs } from './duration.js';
 import { getToolLabel } from './toolLabels.js';
 
 export function isStandaloneProcessEntry(
   entry: ThreadEntry,
   options: { showThinking: boolean; showTools: boolean },
 ): boolean {
+  if (entry.role === 'process-summary' && entry.processSummary) {
+    const toolCount = options.showTools ? entry.processSummary.toolCount : 0;
+    const thinkingCount = options.showThinking ? entry.processSummary.thinkingCount : 0;
+    return toolCount + thinkingCount > 0;
+  }
+
   if (entry.role === 'tool') {
     if (isDispatchToolEntry(entry)) return false;
     return options.showTools;
@@ -36,6 +48,7 @@ function isInvisibleEntry(
   entry: ThreadEntry,
   options: { showThinking: boolean; showTools: boolean },
 ): boolean {
+  if (entry.role === 'process-summary') return !isStandaloneProcessEntry(entry, options);
   if (entry.role === 'tool') return !isDispatchToolEntry(entry) && !options.showTools;
   if (entry.role !== 'assistant') return false;
   if (entry.error) return false;
@@ -122,6 +135,20 @@ function toProcessItem(entry: ThreadEntry, index: number): ProcessGroupItem {
   };
 }
 
+export function entriesToProcessItems(
+  entries: readonly ThreadEntry[],
+  options: { showThinking: boolean; showTools: boolean },
+): ProcessGroupItem[] {
+  const items: ProcessGroupItem[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    if (entry.role === 'process-summary') continue;
+    if (!isStandaloneProcessEntry(entry, options)) continue;
+    items.push(toProcessItem(entry, i));
+  }
+  return items;
+}
+
 export function buildProcessGroupLayout(
   entries: readonly ThreadEntry[],
   hiddenIndexes: ReadonlySet<number>,
@@ -132,11 +159,13 @@ export function buildProcessGroupLayout(
 
   let runStart = -1;
   let runItems: ProcessGroupItem[] = [];
+  let runLazyRanges: ProcessGroupLazyRange[] = [];
 
   const flush = () => {
-    if (runStart < 0 || runItems.length === 0) {
+    if (runStart < 0 || (runItems.length === 0 && runLazyRanges.length === 0)) {
       runStart = -1;
       runItems = [];
+      runLazyRanges = [];
       return;
     }
 
@@ -144,6 +173,17 @@ export function buildProcessGroupLayout(
     let toolCount = 0;
     let failedCount = 0;
     const labelSet = new Set<string>();
+
+    for (const range of runLazyRanges) {
+      if (options.showThinking) thinkingCount += range.thinkingCount;
+      if (options.showTools) {
+        toolCount += range.toolCount;
+        failedCount += range.failedCount;
+        for (const sample of range.toolSamples ?? []) {
+          labelSet.add(getToolLabel(sample.toolName, sample.toolArgsPreview));
+        }
+      }
+    }
 
     for (const item of runItems) {
       if (item.kind === 'thinking') {
@@ -155,10 +195,15 @@ export function buildProcessGroupLayout(
       }
     }
 
-    const durationMs = computeProcessGroupDurationMs(runItems);
+    const durationMs = computeCombinedDurationMs(runLazyRanges, runItems);
+    const id =
+      runLazyRanges.length > 0
+        ? entries[runStart]?.id || `pg:${runLazyRanges[0]!.startSeq}-${runLazyRanges[0]!.endSeq}`
+        : runItems[0]!.key;
     anchors.set(runStart, {
-      id: runItems[0].key,
+      id,
       items: runItems,
+      ...(runLazyRanges.length > 0 ? { lazyRanges: runLazyRanges } : {}),
       thinkingCount,
       toolCount,
       failedCount,
@@ -168,6 +213,7 @@ export function buildProcessGroupLayout(
 
     runStart = -1;
     runItems = [];
+    runLazyRanges = [];
   };
 
   for (let i = 0; i < entries.length; i += 1) {
@@ -176,15 +222,27 @@ export function buildProcessGroupLayout(
       continue;
     }
 
-    const entry = entries[i];
+    const entry = entries[i]!;
     if (isStandaloneProcessEntry(entry, options)) {
-      const item = toProcessItem(entry, i);
       if (runStart < 0) {
         runStart = i;
       } else {
         hidden.add(i);
       }
-      runItems.push(item);
+      if (entry.role === 'process-summary' && entry.processSummary) {
+        runLazyRanges.push({
+          conversationId: entry.conversationId,
+          startSeq: entry.processSummary.startSeq,
+          endSeq: entry.processSummary.endSeq,
+          thinkingCount: entry.processSummary.thinkingCount,
+          toolCount: entry.processSummary.toolCount,
+          failedCount: entry.processSummary.failedCount,
+          ...(entry.processSummary.durationMs !== undefined ? { durationMs: entry.processSummary.durationMs } : {}),
+          toolSamples: entry.processSummary.toolSamples,
+        });
+      } else {
+        runItems.push(toProcessItem(entry, i));
+      }
     } else if (isInvisibleEntry(entry, options)) {
       // 不可见的行不打断当前组，也不开新组（它自己照旧渲染成 null）。
       continue;
@@ -203,6 +261,7 @@ export function processGroupEqual(a?: ProcessGroupView, b?: ProcessGroupView): b
   if (
     a.id !== b.id ||
     a.items.length !== b.items.length ||
+    (a.lazyRanges?.length ?? 0) !== (b.lazyRanges?.length ?? 0) ||
     a.thinkingCount !== b.thinkingCount ||
     a.toolCount !== b.toolCount ||
     a.failedCount !== b.failedCount ||
@@ -210,6 +269,23 @@ export function processGroupEqual(a?: ProcessGroupView, b?: ProcessGroupView): b
     Boolean(a.live) !== Boolean(b.live)
   ) {
     return false;
+  }
+  if (a.lazyRanges && b.lazyRanges) {
+    for (let i = 0; i < a.lazyRanges.length; i += 1) {
+      const rx = a.lazyRanges[i]!;
+      const ry = b.lazyRanges[i]!;
+      if (
+        rx.conversationId !== ry.conversationId ||
+        rx.startSeq !== ry.startSeq ||
+        rx.endSeq !== ry.endSeq ||
+        rx.thinkingCount !== ry.thinkingCount ||
+        rx.toolCount !== ry.toolCount ||
+        rx.failedCount !== ry.failedCount ||
+        rx.durationMs !== ry.durationMs
+      ) {
+        return false;
+      }
+    }
   }
   for (let i = 0; i < a.items.length; i += 1) {
     const x = a.items[i];

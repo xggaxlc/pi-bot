@@ -182,6 +182,7 @@
 | `app.workspace-share` | `workspace-card` | `share_workspace` 的工作区卡片：`{ botId, envId, envName?, path, note?, at }`。**只显示**：`type:'write'` 且不带 `model`/`head`，路径不进模型上下文（V-1）。`envId` 是分享时捕获的运行环境，`envName` 是它的显示名（远程机器名；本机省略），`path` 是那台机器上的绝对路径（可以在 Bot 私有目录之外）；投影成 `workspace: { botId, envId, envName?, path, note? }`，链接由前端现问 `GET /api/editor/target` 拿，**entry 里不存 URI**。算未读（`countsAsUnread`）：它是 Bot 主动交付的一句入口，与 `app.bot-file` 同类 |
 | `pi.reset` | `divider` | 上下文重置分隔线 |
 | `pi.compaction` | `divider`（`kind:'app.compaction'`） | 压缩摘要：前端折叠成一行，点开在 `MessageDialog` 看 markdown |
+| `app.process-summary`（仅传输投影） | `process-summary` | **不入库**，仅在客户端投影（`projectClientThreadEntries(..., { foldProcess: true })`，D281）生成：把 `>= 4` 条连续中间过程（非派单 `tool` + 纯思考 `assistant`）折成一条轻量摘要（`processSummary: { startSeq, endSeq, thinkingCount, toolCount, failedCount, durationMs?, toolSamples }`），点开再按 `fromSeq..toSeq` 懒加载明细 |
 
 **线程的只读视图在 `src/runtime/thread-query/`（`src/runtime/thread-query.ts` 保留重导出，D127）。** `ThreadQuery` 负责聊天窗口与侧栏（当前话题、历史分页、话题列表），`Platform` 上只留一行委托。它不读 `taskConversationId`。`transcriptForTask` 留在 `Platform`（D131）：按 `executionConversationId` 读该会话的当前话题；id 是分身（`sa` 开头）时改读 `subagentConversationId`。不做 DM 区间扫描。`subscribe` / `liveState` 仍不属于 `ThreadQuery`。
 

@@ -63,8 +63,8 @@ export interface ThreadQueryInternal {
   transcriptWindow(
     conversationId: string,
     limit?: number,
-    options?: { sliceBySeq?: boolean },
-  ): Promise<{ entries: ThreadEntry[]; truncated: boolean; resumeCursor?: Cursor | null }>;
+    options?: { sliceBySeq?: boolean; unit?: 'entry' | 'visible' },
+  ): Promise<{ entries: ThreadEntry[]; truncated: boolean; resumeCursor?: Cursor | null; cut?: boolean }>;
 
   syncDmTopics(conversationId: string): Promise<boolean>;
 

@@ -231,6 +231,7 @@ test/usage-api.test.ts
 test/usage-wiring.test.ts
 test/user-message-time.test.ts
 test/user-vs-bot-interjection.test.ts
+test/visible-chat-paging.test.ts
 test/watch-check.test.ts
 test/watch-gate-race.test.ts
 test/web-build-atomic.test.ts

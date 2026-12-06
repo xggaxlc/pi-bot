@@ -312,11 +312,21 @@ interface GroupActivityStats {
   hasActive: boolean;
 }
 
-export function getGroupActivityStats(group: ProcessGroupView): GroupActivityStats {
+export function getGroupActivityStats(
+  group: ProcessGroupView,
+  options: { showTools?: boolean } = {},
+): GroupActivityStats {
+  const showTools = options.showTools ?? true;
   const runningTools: ProcessGroupItem[] = [];
   const pendingTools: ProcessGroupItem[] = [];
   let doneToolsCount = 0;
   let runningThinking = false;
+
+  if (showTools && group.lazyRanges) {
+    for (const range of group.lazyRanges) {
+      doneToolsCount += range.toolCount;
+    }
+  }
 
   for (const item of group.items) {
     if (item.kind === 'thinking') {

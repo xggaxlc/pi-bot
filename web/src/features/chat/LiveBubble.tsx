@@ -90,6 +90,8 @@ export const LiveBubble = React.memo(function LiveBubble({
         <ProcessStepGroup
           key="live-process-group"
           group={unifiedGroup}
+          showThinking={showThinking}
+          showTools={showTools}
           turnHeader={!hideHeader ? { activeBot, streaming: true } : undefined}
         />
       )}

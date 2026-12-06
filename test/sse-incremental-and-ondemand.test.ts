@@ -423,7 +423,7 @@ test('多页 ?sinceSeq= 增量补拉（>200 且 <=1000 条原始记录，含尾�
   assert.equal(
     sseMultiEvents.some((e) => e.event === 'snapshot'),
     false,
-    '260 条原始记录仍在 5 页上限内，SSE ?sinceSeq= 不得回退成只带 100 条的 snapshot（否则丢中间 155 条）',
+    '260 条原始记录仍在 5 页上限内，SSE ?sinceSeq= 不得回退成只带 50 条的 snapshot（否则丢中间 205 条）',
   );
   const sseMultiEntries = sseMultiEvents.find((e) => e.event === 'entries')?.data as
     | { entries: Array<{ text: string; seq: number }> }
@@ -463,9 +463,9 @@ test('多页 ?sinceSeq= 增量补拉（>200 且 <=1000 条原始记录，含尾�
     | undefined;
   assert.ok(fallbackSnap, '超过 1000 条原始记录时 SSE ?sinceSeq= 应回退到 snapshot');
   assert.equal(fallbackSnap.delta, false, '超限回退的 snapshot 必须标记 delta: false');
-  assert.equal(fallbackSnap.entries.length, 100, '回退 snapshot 返回最新 100 条权威窗口');
-  assert.equal(fallbackSnap.entries[0]?.text, 'bg-msg-905');
-  assert.equal(fallbackSnap.entries[99]?.text, 'bg-msg-1004');
+  assert.equal(fallbackSnap.entries.length, 50, '回退 snapshot 返回最新 50 条权威窗口');
+  assert.equal(fallbackSnap.entries[0]?.text, 'bg-msg-955');
+  assert.equal(fallbackSnap.entries[49]?.text, 'bg-msg-1004');
   assert.equal(fallbackSnap.truncated, true);
   assert.ok(fallbackSnap.entriesCursor, '超限回退 snapshot 必须带 entriesCursor 供上拉翻页补齐历史');
 
@@ -475,5 +475,5 @@ test('多页 ?sinceSeq= 增量补拉（>200 且 <=1000 条原始记录，含尾�
   assert.equal(httpFallbackRes.status, 200);
   const httpFallbackBody = (await httpFallbackRes.json()) as { delta: boolean; entries: Array<{ text: string }> };
   assert.equal(httpFallbackBody.delta, false);
-  assert.equal(httpFallbackBody.entries.length, 100);
+  assert.equal(httpFallbackBody.entries.length, 50);
 });
