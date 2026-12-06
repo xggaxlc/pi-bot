@@ -5536,3 +5536,15 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：`npm run check:web`、`node scripts/check-arch.mjs`、`node scripts/check-docs-links.mjs`、`npm run check`、`test/security.test.ts`、`test/bot-approval-mode.test.ts`、`test/background-approval-policy.test.ts`、`test/acp-permission-approval.test.ts`、`test/acp-modal-submit.test.ts`、`test/web-edit-bot-modal.test.ts`。
 - **回滚**：revert 对应提交；若需回退已迁移的 `approvalMode`，可从 `<data>/backups/legacy-approval-mode/` 还原对应 `bot.yaml`。
 
+
+### D280. Codex ACP 沙箱档位按 `permissionMode` 五档映射，默认能写工作区
+
+- **日期**：2026-12-06
+- **状态**：已落地
+- **背景**：#722 为关闭 `codex-acp` 默认 `agent`（Guardian auto_review）引入了 `INITIAL_AGENT_MODE` 映射，但只用了两头的 `read-only` 与 `agent-full-access`：默认的 `follow_policy` 与 `ask` 被塞进 `read-only`，用户在平台逐项批准后 Codex 仍写不进工作区；而 `codex-acp` 实际提供 `read-only` / `workspace-write`（可写工作区，越界/联网才问）/ `agent`（auto_review）/ `agent-full-access` 四档。
+- **决定**：
+  1. `src/runtime/acp/bundled-command.ts` 的 `resolveCodexInitialAgentMode()` 改为 `switch` 五档映射：`read_only`/`deny_all` → `read-only`，`follow_policy`/`ask` → `workspace-write`，`auto_allow` → `agent-full-access`；末尾用 `never` 穷尽断言，新增 `AcpPermissionMode` 取值时编译期报错。
+  2. `read_only`/`deny_all` 下沙箱只读是平台拒绝之外的纵深防御；`follow_policy`/`ask` 下平台已按策略决定是否弹审批，沙箱不应再锁死；`auto_allow` 保持原行为。
+  3. 用户显式设置 `INITIAL_AGENT_MODE`（`env` 或宿主环境变量）时仍原样保留，不覆盖。
+- **验证**：`test/acp-codex-bundled.test.ts` 覆盖 5 档逐项映射、`follow_policy`/`ask` 的 `workspace-write` 专项、全档非空遍历、显式覆盖保留与 `agy` 不受影响；`npm run check`。
+- **回滚**：revert 对应提交即可，无数据迁移。
