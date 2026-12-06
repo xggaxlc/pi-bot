@@ -301,6 +301,11 @@ export async function handleBotsUpdate(args: PlatformToolArgs, ctx: ActionContex
     next.acpThinkingLevel = f.acpThinkingLevel;
     patchKeys.push('acpThinkingLevel');
   }
+  if (f.presentKeys.has('acpAgentId') && !f.acpAgentId) {
+    // 解绑优先：同一次调用里即使又带了 acpModel / acpThinkingLevel，也不能把孤儿配置写回来。
+    next.acpModel = undefined;
+    next.acpThinkingLevel = undefined;
+  }
   if (f.presentKeys.has('defaultEnv')) {
     next.defaultEnv = f.defaultEnv;
     patchKeys.push('defaultEnv');
@@ -324,6 +329,9 @@ export async function handleBotsUpdate(args: PlatformToolArgs, ctx: ActionContex
     patchKeys.push('soul');
   }
 
+  // 解绑会先推 acpModel / acpThinkingLevel；同一次调用又显式传了它们时不要重复记审计字段。
+  const updatedFieldKeys = [...new Set(patchKeys)];
+
   // `acpModel` 必须指向该智能体探测到的模型之一。改模型但没改绑定时，用**当前已有**的 acpAgentId 校验；
   // 解绑（acpAgentId=''）已经级联清空，不需要再校验。
   if (next.acpModel) {
@@ -331,7 +339,7 @@ export async function handleBotsUpdate(args: PlatformToolArgs, ctx: ActionContex
     if (acpModelError) return toolError(`更新 Bot 失败：${acpModelError}`);
   }
 
-  if (patchKeys.length === 0) {
+  if (updatedFieldKeys.length === 0) {
     return toolError(
       '更新 Bot 失败：请至少提供一个要修改的字段（name、title、soul、group、model、fallbackModel、thinkingLevel、acpAgentId、acpModel、acpThinkingLevel、defaultEnv、maxDepth、plugins、pinned）。',
     );
@@ -351,7 +359,7 @@ export async function handleBotsUpdate(args: PlatformToolArgs, ctx: ActionContex
     return toolError(`更新 Bot 失败：${error instanceof Error ? error.message : String(error)}`);
   }
 
-  recordPlatformAudit(ctx, { action: 'bots.update', target: id, result: 'success', detail: `updatedFields=${patchKeys.join(',')}` });
+  recordPlatformAudit(ctx, { action: 'bots.update', target: id, result: 'success', detail: `updatedFields=${updatedFieldKeys.join(',')}` });
   return toolOk(
     `已更新智能体「${updated.name}」（ID: \`${updated.id}\`）${onlyGroupOrPin ? '' : '并触发热重载'}：\n` +
       `- 分组：${updated.group ? `\`${updated.group}\`` : '无（未分组）'}\n` +
@@ -361,7 +369,7 @@ export async function handleBotsUpdate(args: PlatformToolArgs, ctx: ActionContex
       `- 思考深度：${updated.thinkingLevel ?? '默认'}\n` +
       `- 工作区：\`${ctx.services.store.resolveCwd(updated)}\`\n` +
       `- 人设：${args.soul !== undefined ? '已更新 SOUL.md' : '未修改'}`,
-    { bot: botSummary(updated, ctx.services, ctx.callerBotId), updatedFields: patchKeys },
+    { bot: botSummary(updated, ctx.services, ctx.callerBotId), updatedFields: updatedFieldKeys },
   );
 }
 

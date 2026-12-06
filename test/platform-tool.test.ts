@@ -697,10 +697,13 @@ test('platform tool: ACP 直连字段（创建 / 校验 / 更新 / 解绑 / 显�
   assert.equal(listed.acpThinkingLevel, 'high');
 
   // 5. 解绑：acpAgentId='' 必须级联清空 model / thinkingLevel，防孤儿配置
+  // 解绑同一次调用里即使又带了 model / thinkingLevel，也必须全部清空（解绑优先）。
   const unbind = await (tool.execute as any)({
     action: 'bots.update',
     id: createdId,
     acpAgentId: '',
+    acpModel: 'helper-fast',
+    acpThinkingLevel: 'low',
   });
   assert.ok(!unbind.isError, unbind.output[0]?.text);
   const unbound = platform.store.getBot(createdId)!;
