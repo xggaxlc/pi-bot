@@ -294,6 +294,16 @@ test('D281：entries 区间接口支持懒加载明细、预热首条 toolArgs�
     (await getJson(`/api/threads/${encodeURIComponent(cid)}/entries?fromSeq=${fromSeq}&toSeq=${toSeq}&limit=0`)).status,
     400,
   );
+  // limit 与 fromSeq/toSeq 一样按「规范化字符串回比」校验：不接受 parseInt 只吃前缀的写法。
+  assert.equal(
+    (await getJson(`/api/threads/${encodeURIComponent(cid)}/entries?fromSeq=${fromSeq}&toSeq=${toSeq}&limit=200junk`))
+      .status,
+    400,
+  );
+  assert.equal(
+    (await getJson(`/api/threads/${encodeURIComponent(cid)}/entries?fromSeq=${fromSeq}&toSeq=${toSeq}&limit=1e3`)).status,
+    400,
+  );
   assert.equal((await getJson(`/api/threads/999999/entries?fromSeq=1&toSeq=10`)).status, 404);
 });
 

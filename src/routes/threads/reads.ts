@@ -234,8 +234,12 @@ export function registerThreadReads(app: Hono, platform: Platform): void {
       ) {
         return c.json({ error: 'fromSeq/toSeq 必须是合法正整数且 fromSeq <= toSeq', code: 'invalid_query' }, 400);
       }
-      const rangeLimit = rawLimit === undefined ? PROCESS_RANGE_DEFAULT : Number.parseInt(rawLimit, 10);
-      if (!Number.isSafeInteger(rangeLimit) || rangeLimit < 1) {
+      const rangeLimit = rawLimit === undefined ? PROCESS_RANGE_DEFAULT : Number(rawLimit);
+      if (
+        !Number.isSafeInteger(rangeLimit) ||
+        rangeLimit < 1 ||
+        (rawLimit !== undefined && String(rangeLimit) !== rawLimit)
+      ) {
         return c.json({ error: `limit 必须是正整数（上限 ${PROCESS_RANGE_MAX}）`, code: 'invalid_limit' }, 400);
       }
       const result = await platform.historyPage(conversationId, {
