@@ -256,6 +256,23 @@ const report = (over: Record<string, unknown>): any =>
 /** 某个字符串在 HTML 里出现几次（判断“几张卡”）。 */
 const count = (html: string, needle: string): number => html.split(needle).length - 1;
 
+/** D281：一串连续 `tool` 折成的一条摘要（客户端投影，不落库）——语义上就是那串工具的替身。 */
+const processSummary = (over: Record<string, unknown> = {}): any =>
+  entry({
+    kind: 'app.process-summary',
+    role: 'process-summary',
+    text: '',
+    processSummary: {
+      startSeq: seq + 100,
+      endSeq: seq + 103,
+      thinkingCount: 0,
+      toolCount: 4,
+      failedCount: 0,
+      toolSamples: [{ toolName: 'bash' }],
+    },
+    ...over,
+  });
+
 test('定时汇报卡：同一计划连续三次汇成一叠，展开后是「此前 2 次」；夹一条 assistant 就断开', async () => {
   const runs = [
     report({ text: '第一次：0 告警' }),
@@ -293,6 +310,27 @@ test('定时汇报卡：同一计划连续三次汇成一叠，展开后是「�
     ]),
   );
   assert.equal(count(split, '每小时巡检'), 2, '夹了 assistant 就是两张卡');
+});
+
+test('定时汇报卡：中间夹一条 process-summary（D281 的 tool 摘要）仍归并成一叠', async () => {
+  const runs = [
+    report({ text: '第一次：0 告警' }),
+    processSummary(),
+    report({ text: '第二次：0 告警' }),
+  ];
+
+  const layout = stackScheduledReports(runs);
+  assert.equal(layout.stacks.size, 1, '摘要只是背景，不该把同一计划的两次汇报拆成两张卡');
+  const stack = [...layout.stacks.values()][0];
+  assert.equal(stack.headIndex, 2, '头仍是最后一条汇报');
+  assert.deepEqual(stack.olderIndexes, [0], '更早那次折进头');
+  assert.equal(layout.folded.has(0), true, '旧汇报的下标在 folded 里');
+  assert.equal(layout.folded.has(1), false, '摘要本身和 tool 一样是背景，不折进汇报叠');
+
+  const html = await renderUi(list(runs));
+  assert.equal(count(html, '每小时巡检'), 1, '两张汇报卡收成一叠');
+  assert.match(html, /展开此前 1 次/);
+  assert.match(html, /第二次：0 告警/, '头自己的正文照常显示');
 });
 
 test('定时汇报卡：四态状态词、送达行与跟进按钮（旧 entry 没有 deliver 就都没有）', async () => {
