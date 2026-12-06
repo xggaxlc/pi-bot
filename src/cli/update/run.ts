@@ -52,6 +52,9 @@ import {
   clearUpgradeCheckpoint,
   interruptedDependencyDirs,
   readUpgradeCheckpoint,
+  reconcilePostPullCheckpoint,
+  restoreOrClearPullCheckpoint,
+  transitionCheckpointAfterMerge,
   writeUpgradeCheckpoint,
 } from '../upgrade-checkpoint.js';
 import { isWorktreeClean, recoverInterruptedUpgrade } from './recovery-guard.js';
@@ -170,6 +173,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   // （`upgrade-checkpoint.ts`）是**本版本自己的账**，它只由对应步骤清，比报告耐得住「先被拒两次再重试」。
   const priorReport = readUpgradeReport(dataDir);
   const priorCheckpoint = readUpgradeCheckpoint(dataDir);
+  let effectiveCheckpoint = priorCheckpoint;
 
   // ----------------------------------------------------------------
   // 并发守卫（必须在第一次 `persist()` 之前）
@@ -363,8 +367,9 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
     });
     if (recovery.kind === 'refused') return finish(false, recovery.message);
     for (const note of recovery.notes) addStep('pull', true, note);
-    // 守卫放行说明工作树已确认干净（含原本干净或已完成半合并恢复）：把上一次残留的 pull 检查点划掉，防止后续重用。
-    if (priorCheckpoint?.phase === 'pull') clearUpgradeCheckpoint(dataDir, priorCheckpoint.pid);
+    // 守卫放行说明工作树已确认干净（含原本干净或已完成半合并恢复）：把未落地的 pull 检查点划掉；
+    // 若 HEAD 已快进过起点且 lockfile 有变，则原子转为 deps 断点以免漏掉依赖重装。
+    effectiveCheckpoint = reconcilePostPullCheckpoint({ dataDir, targetDir, priorCheckpoint, git, now });
 
     const fetchRes = git(['fetch', ...resolved.fetchArgs], { cwd: targetDir, timeout: 30000 });
     if (fetchRes.code !== 0) {
@@ -436,10 +441,11 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
     } else if (inspection.ancestryError) {
       return finish(false, inspection.ancestryError);
     } else {
-      // 断电自愈（Y-1）的断点标记：**合并开始之前**写到盘上，合并成功后划掉。
+      // 断电自愈（Y-1）的断点标记：**合并开始之前**写到盘上，合并成功后按需切换或划掉。
       // 它是「工作树此刻是干净的」这句话的唯一书面证据——没有它，下一次升级只会看到一棵脏树，分不清是
       // 用户改了代码还是上一次 `git merge --ff-only` 写了一半。
       const mergeTargetSha = git(['rev-parse', '--verify', `${mergeRef}^{commit}`], { cwd: targetDir });
+      const priorDepsDirs = interruptedDependencyDirs(effectiveCheckpoint);
       writeUpgradeCheckpoint(dataDir, {
         phase: 'pull',
         pid: process.pid,
@@ -448,17 +454,27 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
         ...(mergeTargetSha.code === 0 && mergeTargetSha.stdout
           ? { targetCommit: mergeTargetSha.stdout.split('\n')[0]!.trim() }
           : {}),
+        ...(priorDepsDirs.length > 0 ? { dirs: priorDepsDirs } : {}),
       });
       const mergeRes = git(['merge', '--ff-only', mergeRef], { cwd: targetDir });
       if (mergeRes.code !== 0) {
-        // fast-forward 未修改工作树就失败时，不存在半合并现场，顺手清理这次写的 pull 检查点以免下次误判。
-        if (isWorktreeClean(targetDir, git)) clearUpgradeCheckpoint(dataDir, process.pid);
+        // fast-forward 未修改工作树就失败时，不存在半合并现场，顺手清理这次写的 pull 检查点（若有待装目录则保留）。
+        if (isWorktreeClean(targetDir, git)) {
+          restoreOrClearPullCheckpoint({ dataDir, priorDirs: priorDepsDirs, priorStage: effectiveCheckpoint?.stage, now });
+        }
         return finish(
           false,
           `步骤 pull 代码快进合并失败: git merge --ff-only ${mergeRef} 未能快进合并\n${mergeRes.stderr || mergeRes.stdout}`,
         );
       }
-      clearUpgradeCheckpoint(dataDir, process.pid);
+      transitionCheckpointAfterMerge({
+        dataDir,
+        targetDir,
+        locksBefore,
+        priorDirs: priorDepsDirs,
+        priorStage: effectiveCheckpoint?.stage,
+        now,
+      });
       const headAfter = headCommit(git, targetDir);
       if (headAfter) report.toCommit = headAfter.slice(0, 7);
       addStep('pull', true, `代码已快进到 ${label}（${report.toCommit ?? mergeRef}）`);
@@ -475,7 +491,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   const changed = changedLockfiles(locksBefore, locksAfter);
   // 断电自愈（Y-2）：上一次 `npm ci` 中途被打断时 lockfile 已经不会再变，`changed` 恒为 `[]`，这一步
   // 就被跳过（判据与为什么不用「node_modules 长得像不像」见 `upgrade-checkpoint.ts`）。
-  const interruptedDirs = interruptedDependencyDirs(priorCheckpoint);
+  const interruptedDirs = interruptedDependencyDirs(effectiveCheckpoint);
   // 要装的目录 = lockfile 真变了的 + 上次没装完的。`changed` 仍然只记「lockfile 真的变了哪些」这个事实
   // （报告与回滚的日志都要按它说真话），强制重装的那几个只在 `toInstall` / `dirs` 里体现。
   const forced = interruptedDirs
@@ -486,19 +502,24 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   // 升级前的 lockfile 兜底。装到一半失败时，前面已经装好的目录已经是新版了——`#630` 就是根装好、web 失败，
   // 根目录留在新版依赖上、回滚却整段跳过。
   report.dependencies = { reinstalled: toInstall.length > 0, changed, dirs: [] };
+  const postMergeInterrupted = effectiveCheckpoint?.stage === 'post-merge';
   progress(
     'deps',
     toInstall.length === 0
       ? '依赖无变化，跳过 npm ci'
-      : `依赖${changed.length > 0 ? `有变化 (${changed.join(', ')})` : '上次没装完'}，执行 npm ci...`,
+      : `依赖${changed.length > 0 ? `有变化 (${changed.join(', ')})` : postMergeInterrupted ? '上次合并后未安装' : '上次没装完'}，执行 npm ci...`,
   );
   if (interruptedDirs.length > 0) {
     addStep(
       'deps',
       true,
-      `上一次升级在 npm ci 中途被打断（${interruptedDirs.map((dir) => dir || '.').join(' / ')}）：` +
-        'lockfile 已经不会再变化，只看「lockfile 变了没」会跳过这一步，把半装的 node_modules 留在盘上' +
-        '（旧服务靠内存里已加载的模块还能跑，等下一次重启才炸）。所以这一次强制重装那几棵目录。',
+      postMergeInterrupted
+        ? `上一次升级在代码合并完成后、启动 npm ci 之前被打断（${interruptedDirs.map((dir) => dir || '.').join(' / ')}）：` +
+            'lockfile 已经不会再变化，只看「lockfile 变了没」会跳过这一步，把旧依赖留在盘上' +
+            '（类型检查可能恰好通过，把问题留到重启之后）。所以这一次强制重装那几棵目录。'
+        : `上一次升级在 npm ci 中途被打断（${interruptedDirs.map((dir) => dir || '.').join(' / ')}）：` +
+            'lockfile 已经不会再变化，只看「lockfile 变了没」会跳过这一步，把半装的 node_modules 留在盘上' +
+            '（旧服务靠内存里已加载的模块还能跑，等下一次重启才炸）。所以这一次强制重装那几棵目录。',
     );
   }
   if (toInstall.length > 0) {
@@ -515,6 +536,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       pid: process.pid,
       startedAt: now(),
       dirs: depsDirs,
+      stage: 'install',
     });
 
     for (const lock of toInstall) {

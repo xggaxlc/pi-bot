@@ -30,6 +30,7 @@ const { interruptionEvidence, isStaleLock, porcelainEntries, verifyHalfMerge } =
 );
 const {
   clearUpgradeCheckpoint,
+  interruptedDependencyDirs,
   readUpgradeCheckpoint,
   writeUpgradeCheckpoint,
 } = await import('../src/cli/upgrade-checkpoint.js');
@@ -636,4 +637,275 @@ test('Y-1: 工作树干净遇到陈旧 pull 检查点时先划掉；merge 干净
   assert.equal(failed.ok, false);
   assert.match(failed.message, /未能快进合并/);
   assert.equal(readUpgradeCheckpoint(dataDir), undefined, '干净树下失败后不应留下 pull 检查点误伤后续碰撞文件');
+});
+
+// ---------------------------------------------------------------- #714：merge 已落地 → 写 deps 断点之前的真空窗
+
+/**
+ * 一个「lockfile 在这次升级里确实变了」的仓库，用于复现「merge 已成功、deps 尚未起步时被强杀」：
+ * 重试时代码已在目标 commit，`locksBefore` 与 `locksAfter` 取自同一棵树，只看指纹 diff 一定会跳过 `npm ci`。
+ */
+function makeRepoWithLockfileChange(options: { root?: boolean; web?: boolean } = {}): Repo {
+  const changeRoot = options.root ?? true;
+  const changeWeb = options.web ?? false;
+  const root = tempDir('pi-bot-interrupt-lock-git-');
+  const remote = path.join(root, 'remote.git');
+  const seed = path.join(root, 'seed');
+  const target = path.join(root, 'target');
+  child_process.execSync(`git init --bare "${remote}"`, { stdio: 'ignore' });
+  fs.mkdirSync(seed);
+  git(seed, ['init', '-b', 'master']);
+  git(seed, ['config', 'user.name', 'Test']);
+  git(seed, ['config', 'user.email', 'test@example.com']);
+  fs.writeFileSync(path.join(seed, 'package.json'), JSON.stringify({ name: 'pi-bot', version: '0.2.0' }), 'utf8');
+  fs.writeFileSync(path.join(seed, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': { version: '0.2.0' } } }), 'utf8');
+  fs.mkdirSync(path.join(seed, 'web'), { recursive: true });
+  fs.writeFileSync(path.join(seed, 'web/package.json'), JSON.stringify({ name: 'pi-bot-web', version: '0.2.0' }), 'utf8');
+  fs.writeFileSync(path.join(seed, 'web/package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': { version: '0.2.0' } } }), 'utf8');
+  fs.writeFileSync(path.join(seed, '.gitignore'), 'node_modules\n.tmp-*/\n', 'utf8');
+  git(seed, ['add', '-A']);
+  git(seed, ['commit', '-m', 'base']);
+  git(seed, ['remote', 'add', 'origin', remote]);
+  git(seed, ['push', 'origin', 'master']);
+  const base = git(seed, ['rev-parse', 'HEAD']);
+  child_process.execSync(`git clone "${remote}" "${target}"`, { stdio: 'ignore' });
+  git(target, ['config', 'user.name', 'Test']);
+  git(target, ['config', 'user.email', 'test@example.com']);
+
+  fs.writeFileSync(path.join(seed, 'package.json'), JSON.stringify({ name: 'pi-bot', version: '0.3.0' }), 'utf8');
+  if (changeRoot) {
+    fs.writeFileSync(
+      path.join(seed, 'package-lock.json'),
+      JSON.stringify({ lockfileVersion: 3, packages: { '': { version: '0.3.0' } } }),
+      'utf8',
+    );
+  }
+  if (changeWeb) {
+    fs.writeFileSync(
+      path.join(seed, 'web/package.json'),
+      JSON.stringify({ name: 'pi-bot-web', version: '0.3.0' }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(seed, 'web/package-lock.json'),
+      JSON.stringify({ lockfileVersion: 3, packages: { '': { version: '0.3.0' } } }),
+      'utf8',
+    );
+  }
+  git(seed, ['add', '-A']);
+  git(seed, ['commit', '-m', 'feat: bump deps']);
+  git(seed, ['push', 'origin', 'master']);
+  git(target, ['fetch', '--tags', '--prune', 'origin']);
+  return { root, seed, target, base, target_: git(seed, ['rev-parse', 'HEAD']) };
+}
+
+test('Y-2 (#714): merge 成功、写 install 断点之前中断（未调任何 npm），重试必须跑 npm ci；完成后再重试不重复跑', async () => {
+  const repo = makeRepoWithLockfileChange({ root: true, web: true });
+  const dataDir = makeDataDir();
+  const npm1 = fakeNpm();
+
+  // 在 merge 完成之后、写 install 阶段 deps 断点之前（progress('deps', ...) 处）模拟强杀：一次 npm 都不调用。
+  await assert.rejects(
+    () =>
+      runUpgradeIn(repo, dataDir, {
+        runCommand: npm1.fn,
+        platform: 'linux',
+        onProgress: (_step: number, _total: number, message: string) => {
+          if (message.includes('执行 npm ci')) {
+            throw new Error('simulated kill between merge and deps checkpoint');
+          }
+        },
+      }),
+    /simulated kill between merge and deps checkpoint/,
+  );
+
+  assert.equal(head(repo.target), repo.target_, '第一次升级必须已把代码合并到目标 commit');
+  assert.deepEqual(npm1.calls, [], '中断发生在启动 npm ci 之前，第一次不能调用任何 npm');
+  const checkpointAfterCrash = readUpgradeCheckpoint(dataDir);
+  assert.equal(checkpointAfterCrash?.phase, 'deps', 'merge 成功后必须已切到 deps 断点');
+  assert.equal(checkpointAfterCrash?.stage, 'post-merge');
+  assert.deepEqual(checkpointAfterCrash?.dirs, ['', 'web']);
+
+  // 第二次重试：HEAD 已等于 target_，changedLockfiles 返回 []，必须靠断点强制重装。
+  const npm2 = fakeNpm();
+  const res2 = (await runUpgradeIn(repo, dataDir, { runCommand: npm2.fn, platform: 'linux' })) as UpgradeRun & {
+    dependencies?: { reinstalled: boolean; changed: string[]; dirs: string[] };
+  };
+  assert.equal(res2.ok, true, res2.message);
+  assert.deepEqual(
+    npm2.calls.filter((call) => call.args[0] === 'ci').map((call) => path.basename(call.cwd)),
+    ['target', 'web'],
+    '合并后中断再重试必须补跑 root + web 的 npm ci',
+  );
+  assert.equal(res2.dependencies?.reinstalled, true);
+  assert.deepEqual(res2.dependencies?.changed, []);
+  assert.deepEqual(res2.dependencies?.dirs, ['', 'web']);
+  const depsStep2 = res2.steps.find((step) => step.step === 'deps');
+  assert.match(depsStep2?.message ?? '', /代码合并完成后、启动 npm ci 之前被打断/, '日志要说明因上次中断强制重装');
+  assert.equal(readUpgradeCheckpoint(dataDir), undefined, '依赖装完后断点必须划掉');
+
+  // 第三次正常重试：干净完成后再次执行不该多跑 npm ci。
+  const npm3 = fakeNpm();
+  const res3 = (await runUpgradeIn(repo, dataDir, { runCommand: npm3.fn, platform: 'linux' })) as UpgradeRun & {
+    dependencies?: { reinstalled: boolean; changed: string[]; dirs: string[] };
+  };
+  assert.equal(res3.ok, true, res3.message);
+  assert.deepEqual(
+    npm3.calls.filter((call) => call.args[0] === 'ci'),
+    [],
+    '正常升级完成后的重试绝不能再跑多余 npm ci',
+  );
+  assert.equal(res3.dependencies?.reinstalled, false);
+});
+
+test('Y-2 (#714): git merge 刚推进 HEAD 就被强杀（尚未切走 pull 断点），重试识别 fromCommit..HEAD 变更并重装', async () => {
+  const repo = makeRepoWithLockfileChange({ root: false, web: true });
+  const dataDir = makeDataDir();
+  const npm1 = fakeNpm();
+
+  // 真 git merge 把 HEAD 推进到 target_ 后、返回值回到 run.ts 之前模拟强杀：盘上仍留着 pull 断点。
+  await assert.rejects(
+    () =>
+      runUpgradeIn(repo, dataDir, {
+        runCommand: npm1.fn,
+        platform: 'linux',
+        execGit: (args: string[], opts?: { cwd?: string; timeout?: number }) => {
+          const out = realExecGit(args, opts);
+          if (args[0] === 'merge' && out.code === 0) {
+            throw new Error('simulated kill right after git merge moved HEAD');
+          }
+          return out;
+        },
+      }),
+    /simulated kill right after git merge moved HEAD/,
+  );
+
+  assert.equal(head(repo.target), repo.target_);
+  assert.deepEqual(npm1.calls, []);
+  assert.equal(readUpgradeCheckpoint(dataDir)?.phase, 'pull');
+
+  const npm2 = fakeNpm();
+  const res2 = (await runUpgradeIn(repo, dataDir, { runCommand: npm2.fn, platform: 'linux' })) as UpgradeRun & {
+    dependencies?: { reinstalled: boolean; changed: string[]; dirs: string[] };
+  };
+  assert.equal(res2.ok, true, res2.message);
+  assert.deepEqual(
+    npm2.calls.filter((call) => call.args[0] === 'ci').map((call) => path.basename(call.cwd)),
+    ['web'],
+    '仅 web lockfile 变更时只重装 web',
+  );
+  assert.equal(res2.dependencies?.reinstalled, true);
+  assert.deepEqual(res2.dependencies?.dirs, ['web']);
+  const depsStep2 = res2.steps.find((step) => step.step === 'deps');
+  assert.match(depsStep2?.message ?? '', /代码合并完成后、启动 npm ci 之前被打断/);
+  assert.equal(readUpgradeCheckpoint(dataDir), undefined);
+
+  // 正常完成后的下一次重试不再跑 npm ci。
+  const npm3 = fakeNpm();
+  const res3 = await runUpgradeIn(repo, dataDir, { runCommand: npm3.fn, platform: 'linux' });
+  assert.equal(res3.ok, true, res3.message);
+  assert.deepEqual(npm3.calls.filter((call) => call.args[0] === 'ci'), []);
+});
+
+test('Y-2 负向 (#714): lockfile 未变化的合并在 merge 后中断，或正常升级后重试，都不该多跑 npm ci', async () => {
+  const repoNoLock = makeRepoWithoutLockfileChange();
+  const dataNoLock = makeDataDir();
+  const npmA1 = fakeNpm();
+  // 没有 lockfile 变化时，merge 完成后断点直接清除；即便在此处中断，重试也不该多跑 npm ci。
+  await assert.rejects(
+    () =>
+      runUpgradeIn(repoNoLock, dataNoLock, {
+        runCommand: npmA1.fn,
+        platform: 'linux',
+        onProgress: (_step: number, _total: number, message: string) => {
+          if (message.includes('跳过 npm ci')) {
+            throw new Error('simulated kill after merge with unchanged lockfiles');
+          }
+        },
+      }),
+    /simulated kill after merge with unchanged lockfiles/,
+  );
+  assert.equal(head(repoNoLock.target), repoNoLock.target_);
+  assert.equal(readUpgradeCheckpoint(dataNoLock), undefined);
+  const npmA2 = fakeNpm();
+  const resA = await runUpgradeIn(repoNoLock, dataNoLock, { runCommand: npmA2.fn, platform: 'linux' });
+  assert.equal(resA.ok, true, resA.message);
+  assert.equal(readUpgradeCheckpoint(dataNoLock), undefined);
+  assert.deepEqual(npmA2.calls.filter((call) => call.args[0] === 'ci'), []);
+
+  // 有 lockfile 变化的正常升级跑完一次后，再次重试不该多跑 npm ci。
+  const repoWithLock = makeRepoWithLockfileChange({ root: true, web: false });
+  const dataWithLock = makeDataDir();
+  const npm1 = fakeNpm();
+  const res1 = await runUpgradeIn(repoWithLock, dataWithLock, { runCommand: npm1.fn, platform: 'linux' });
+  assert.equal(res1.ok, true, res1.message);
+  assert.deepEqual(
+    npm1.calls.filter((call) => call.args[0] === 'ci').map((call) => path.basename(call.cwd)),
+    ['target'],
+  );
+  assert.equal(readUpgradeCheckpoint(dataWithLock), undefined);
+
+  const npm2 = fakeNpm();
+  const res2 = await runUpgradeIn(repoWithLock, dataWithLock, { runCommand: npm2.fn, platform: 'linux' });
+  assert.equal(res2.ok, true, res2.message);
+  assert.deepEqual(npm2.calls.filter((call) => call.args[0] === 'ci'), []);
+});
+
+test('Y-2 (#714): 先前已有未完成 deps 断点时，新一轮 merge 干净失败仍保留待装目录', async () => {
+  const repo = makeRepoWithoutLockfileChange();
+  const dataDir = makeDataDir();
+  writeUpgradeCheckpoint(dataDir, { phase: 'deps', pid: 4242, startedAt: Date.now(), dirs: ['web'], stage: 'install' });
+
+  const failed = await runUpgradeIn(repo, dataDir, {
+    execGit: (args: string[], opts?: { cwd?: string; timeout?: number }) => {
+      if (args[0] === 'merge') {
+        return { code: 1, stdout: '', stderr: 'fatal: simulated clean merge failure' };
+      }
+      return realExecGit(args, opts);
+    },
+  });
+  assert.equal(failed.ok, false);
+  const preserved = readUpgradeCheckpoint(dataDir);
+  assert.equal(preserved?.phase, 'deps');
+  assert.deepEqual(preserved?.dirs, ['web']);
+
+  const npm = fakeNpm();
+  const retried = await runUpgradeIn(repo, dataDir, { runCommand: npm.fn, platform: 'linux' });
+  assert.equal(retried.ok, true, retried.message);
+  assert.deepEqual(
+    npm.calls.filter((call) => call.args[0] === 'ci').map((call) => path.basename(call.cwd)),
+    ['web'],
+  );
+  assert.equal(readUpgradeCheckpoint(dataDir), undefined);
+});
+
+test('Y-2 断点标记: 兼容旧版无 stage 字段、忽略未知 stage、保持 pid 清理语义', () => {
+  const dataDir = makeDataDir();
+  // 旧版本写下的 deps 断点没有 stage 字段。
+  fs.writeFileSync(
+    path.join(dataDir, 'upgrade-checkpoint.json'),
+    JSON.stringify({ phase: 'deps', pid: 101, startedAt: 1, dirs: [''] }),
+    'utf8',
+  );
+  const legacy = readUpgradeCheckpoint(dataDir);
+  assert.equal(legacy?.phase, 'deps');
+  assert.equal(legacy?.stage, undefined);
+  assert.deepEqual(interruptedDependencyDirs(legacy), ['']);
+
+  // 非法或未来版本的 stage 字段不会读崩，安全忽略。
+  fs.writeFileSync(
+    path.join(dataDir, 'upgrade-checkpoint.json'),
+    JSON.stringify({ phase: 'deps', pid: 101, startedAt: 1, dirs: ['web'], stage: 'unknown-stage' }),
+    'utf8',
+  );
+  const unknownStage = readUpgradeCheckpoint(dataDir);
+  assert.equal(unknownStage?.phase, 'deps');
+  assert.equal(unknownStage?.stage, undefined);
+  assert.deepEqual(interruptedDependencyDirs(unknownStage), ['web']);
+
+  // pid 清理隔离语义不变。
+  clearUpgradeCheckpoint(dataDir, 202);
+  assert.ok(readUpgradeCheckpoint(dataDir));
+  clearUpgradeCheckpoint(dataDir, 101);
+  assert.equal(readUpgradeCheckpoint(dataDir), undefined);
 });
