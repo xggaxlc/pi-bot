@@ -24,10 +24,33 @@ export function isCodexAcpCommand(command: string): boolean {
   return base === 'codex-acp';
 }
 
+/** `codex-acp` 内置的会话语义档位（见其 `_AgentMode`）。`agent` 是带 Guardian auto_review 的默认档，平台不使用。 */
+export type CodexInitialAgentMode = 'read-only' | 'workspace-write' | 'agent-full-access';
+
 export function resolveCodexInitialAgentMode(
   permissionMode: AcpPermissionMode,
-): 'agent-full-access' | 'read-only' {
-  return permissionMode === 'auto_allow' ? 'agent-full-access' : 'read-only';
+): CodexInitialAgentMode {
+  switch (permissionMode) {
+    // 语义就是不许写；deny_all 下平台已全拒，沙箱只读是最后一道防线（纵深防御），
+    // 即使某条路径绕过审批也写不进。
+    case 'read_only':
+    case 'deny_all':
+      return 'read-only';
+    // 平台已按策略把关（该问的会问），Codex 需要能正常写工作区才可用；
+    // 越界写和联网仍由 codex 自己拦一道。
+    case 'follow_policy':
+    case 'ask':
+      return 'workspace-write';
+    // 平台全放行，沙箱也全放；保持原行为。
+    case 'auto_allow':
+      return 'agent-full-access';
+    default: {
+      // 穷尽断言：AcpPermissionMode 新增取值而这里没跟上时，编译期直接报错；
+      // 运行时兜底取最严格的只读，绝不把未知档位透传给 codex-acp。
+      const _exhaustive: never = permissionMode;
+      return 'read-only';
+    }
+  }
 }
 
 /**

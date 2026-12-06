@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+import type { AcpPermissionMode } from '../src/contracts/acp.js';
+import type { CodexInitialAgentMode } from '../src/runtime/acp/bundled-command.js';
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-acp-codex-'));
 process.env.PI_BOT_DATA = process.env.PI_BOT_DATA || dataDir;
@@ -82,40 +84,114 @@ test('mapAcpToolKindToRegisteredName 正确映射 Codex 内置工具别名', () 
   assert.equal(mapAcpToolKindToRegisteredName('read', 'view_image'), 'read');
 });
 
-test('applyBundledAcpEnvDefaults 按 permissionMode 为 codex-acp 注入 INITIAL_AGENT_MODE 并尊重显式覆盖', () => {
+const CONTRACT_SOURCE = fs.readFileSync(
+  new URL('../src/contracts/acp.ts', import.meta.url),
+  'utf8',
+);
+const DECLARED_ACP_PERMISSION_MODES = [
+  ...(CONTRACT_SOURCE.match(/export type AcpPermissionMode =([\s\S]*?);/)?.[1] ?? '').matchAll(
+    /'([^']+)'/g,
+  ),
+].map((match) => match[1]!);
+
+const ALL_ACP_PERMISSION_MODES = [
+  'read_only',
+  'deny_all',
+  'follow_policy',
+  'ask',
+  'auto_allow',
+] as const satisfies readonly AcpPermissionMode[];
+
+// 编译期穷尽表：AcpPermissionMode 新增取值而这里没补时，类型检查会报缺少键。
+const EXPECTED_CODEX_MODE: Record<AcpPermissionMode, CodexInitialAgentMode> = {
+  read_only: 'read-only',
+  deny_all: 'read-only',
+  follow_policy: 'workspace-write',
+  ask: 'workspace-write',
+  auto_allow: 'agent-full-access',
+};
+
+test('AcpPermissionMode 契约里的每个取值都已列进本用例（新增档位会缺项报错）', () => {
+  assert.ok(DECLARED_ACP_PERMISSION_MODES.length > 0, '没从契约源码解析出 AcpPermissionMode');
+  assert.deepEqual(
+    [...ALL_ACP_PERMISSION_MODES].sort(),
+    [...DECLARED_ACP_PERMISSION_MODES].sort(),
+    'AcpPermissionMode 新增取值时必须同步 ALL_ACP_PERMISSION_MODES 与 EXPECTED_CODEX_MODE',
+  );
+});
+
+test('resolveCodexInitialAgentMode 覆盖 AcpPermissionMode 全部 5 档并逐档映射', () => {
+  assert.equal(ALL_ACP_PERMISSION_MODES.length, 5, '新增 AcpPermissionMode 时必须同步本用例');
+  assert.equal(resolveCodexInitialAgentMode('read_only'), 'read-only');
+  assert.equal(resolveCodexInitialAgentMode('deny_all'), 'read-only');
+  assert.equal(resolveCodexInitialAgentMode('follow_policy'), 'workspace-write');
+  assert.equal(resolveCodexInitialAgentMode('ask'), 'workspace-write');
+  assert.equal(resolveCodexInitialAgentMode('auto_allow'), 'agent-full-access');
+
+  for (const mode of ALL_ACP_PERMISSION_MODES) {
+    assert.equal(
+      resolveCodexInitialAgentMode(mode),
+      EXPECTED_CODEX_MODE[mode],
+      `${mode} 映射错误`,
+    );
+  }
+});
+
+test('resolveCodexInitialAgentMode 对 AcpPermissionMode 的每个取值都返回非空档位', () => {
+  for (const mode of DECLARED_ACP_PERMISSION_MODES) {
+    const resolved: CodexInitialAgentMode | undefined = resolveCodexInitialAgentMode(
+      mode as AcpPermissionMode,
+    );
+    assert.ok(resolved !== undefined, `${mode} 必须返回具体档位`);
+    assert.ok(typeof resolved === 'string', `${mode} 必须返回字符串档位`);
+    assert.ok(resolved.length > 0, `${mode} 不能返回空档位`);
+  }
+});
+
+test('follow_policy / ask 映射到 workspace-write，而不是 read-only 或 agent-full-access', () => {
+  for (const mode of ['follow_policy', 'ask'] as const) {
+    const resolved = resolveCodexInitialAgentMode(mode);
+    assert.equal(resolved, 'workspace-write', `${mode} 应允许写工作区`);
+    assert.notEqual(resolved, 'read-only', `${mode} 不应被锁成只读`);
+    assert.notEqual(resolved, 'agent-full-access', `${mode} 不应无限制全开`);
+  }
+});
+
+test('read_only / deny_all 保持 read-only，auto_allow 保持 agent-full-access', () => {
+  assert.equal(resolveCodexInitialAgentMode('read_only'), 'read-only');
+  assert.equal(resolveCodexInitialAgentMode('deny_all'), 'read-only');
+  assert.equal(resolveCodexInitialAgentMode('auto_allow'), 'agent-full-access');
+});
+
+test('applyBundledAcpEnvDefaults 按全部 5 档注入 INITIAL_AGENT_MODE', () => {
   assert.equal(isCodexAcpCommand('codex-acp'), true);
   assert.equal(isCodexAcpCommand('/usr/local/bin/codex-acp'), true);
   assert.equal(isCodexAcpCommand('codex-acp.exe'), true);
   assert.equal(isCodexAcpCommand('agy'), false);
 
-  assert.equal(resolveCodexInitialAgentMode('auto_allow'), 'agent-full-access');
-  assert.equal(resolveCodexInitialAgentMode('read_only'), 'read-only');
-  assert.equal(resolveCodexInitialAgentMode('deny_all'), 'read-only');
-
   const baseEnv: NodeJS.ProcessEnv = { PATH: '/usr/bin', OPENAI_API_KEY: 'sk-test' };
-
-  const autoAllowEnv = applyBundledAcpEnvDefaults({ command: 'codex-acp' }, 'auto_allow', baseEnv);
-  assert.equal(autoAllowEnv.INITIAL_AGENT_MODE, 'agent-full-access');
-  assert.equal(autoAllowEnv.OPENAI_API_KEY, 'sk-test');
-  assert.equal(baseEnv.INITIAL_AGENT_MODE, undefined);
-
-  const readOnlyEnv = applyBundledAcpEnvDefaults(
-    { command: '/custom/bin/codex-acp' },
-    'read_only',
-    baseEnv,
-  );
-  assert.equal(readOnlyEnv.INITIAL_AGENT_MODE, 'read-only');
-
-  const denyAllEnv = applyBundledAcpEnvDefaults({ command: 'codex-acp' }, 'deny_all', baseEnv);
-  assert.equal(denyAllEnv.INITIAL_AGENT_MODE, 'read-only');
+  for (const mode of ALL_ACP_PERMISSION_MODES) {
+    const env = applyBundledAcpEnvDefaults({ command: 'codex-acp' }, mode, baseEnv);
+    assert.equal(env.INITIAL_AGENT_MODE, EXPECTED_CODEX_MODE[mode], `${mode} 注入错误`);
+    assert.equal(env.OPENAI_API_KEY, 'sk-test');
+    assert.equal(baseEnv.INITIAL_AGENT_MODE, undefined, '不得修改传入 env');
+  }
 
   const explicitEnv: NodeJS.ProcessEnv = { ...baseEnv, INITIAL_AGENT_MODE: 'workspace-write' };
   const preservedEnv = applyBundledAcpEnvDefaults(
     { command: 'codex-acp' },
-    'auto_allow',
+    'follow_policy',
     explicitEnv,
   );
   assert.equal(preservedEnv.INITIAL_AGENT_MODE, 'workspace-write');
+
+  const explicitReadOnlyEnv: NodeJS.ProcessEnv = { ...baseEnv, INITIAL_AGENT_MODE: 'read-only' };
+  const preservedReadOnlyEnv = applyBundledAcpEnvDefaults(
+    { command: '/custom/bin/codex-acp' },
+    'auto_allow',
+    explicitReadOnlyEnv,
+  );
+  assert.equal(preservedReadOnlyEnv.INITIAL_AGENT_MODE, 'read-only');
 
   const agyEnv = applyBundledAcpEnvDefaults({ command: 'agy' }, 'auto_allow', baseEnv);
   assert.equal(agyEnv, baseEnv);
