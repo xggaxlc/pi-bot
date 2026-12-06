@@ -16,7 +16,7 @@ const seeded = new Set<string>();
  * `domain/path-normalize.ts`). Off, this whole module is a no-op: `HOME` is inherited, nothing is seeded and the
  * outside-workspace shell gate (6C) stays off — i.e. Windows behaves exactly like POSIX, which is the acceptance
  * baseline. On, the trade is real: the host's `~/.ssh` and `~/.gitconfig` stop being reachable from the workspace
- * (see the seeding note below and `docs/ops/shell-isolation-win32.md`).
+ * (see the seeding note below).
  *
  * Why anyone turns it on: `HOME` used to be inherited from the server process, so `cd ~`, `git config --global`,
  * `ssh` and `npm` all read the host user's real profile — `ls ~` listed `NTUSER.DAT`. Pointing `HOME` at the
@@ -33,8 +33,9 @@ const seeded = new Set<string>();
 export function applyShellIsolation(env: NodeJS.ProcessEnv, cwd: string): void {
   // An explicit HOME from the caller wins: nothing is rewritten, nothing is seeded. Known gap — the approval layer
   // derives `homeIsWorkspace` from the switch + scope root only, so it would still treat `~` as the workspace while
-  // HOME is still the host profile (`cat ~/.ssh/id_rsa` would not ask). No caller presets HOME today; read
-  // `docs/ops/shell-isolation-win32.md` §5 before adding one.
+  // HOME is still the host profile (`cat ~/.ssh/id_rsa` would not ask). No caller presets HOME today; a caller
+  // that does must also make the approval layer's `homeIsWorkspace` follow the real HOME
+  // (`src/runtime/approvals.ts` derives it from the switch + scope root only).
   if (env.HOME) return;
   const home = isolatedShellHome(cwd);
   // `undefined` here covers every "do nothing" case: POSIX, Windows with `PI_BOT_SHELL_ISOLATION` unset / != 1, and a

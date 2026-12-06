@@ -2,7 +2,7 @@
 // 「空 HOME」覆盖清单的守卫。
 //
 // 背景：`npm run test:empty-home` 用空 HOME 跑测试，防的是「测试偷偷依赖了本机状态」——
-// 开发机上绿、CI 上红（模型目录就是这么中枪的，见 D152 / docs/ops/dev-workflow.md §2.2）。
+// 开发机上绿、CI 上红（模型目录就是这么中枪的，见 D152）。
 // 但它原来和 `npm test` 共用 `test/*.test.ts` 整套 glob，等于把全部测试文件跑第二遍；
 // 其中还有一大批文件根本不读 HOME（例如 test/receipt-state-exhaustive.test.ts 的序列穷举
 // 单文件就要 128 秒）。现在它只跑**真的会读 HOME** 的文件，清单落在 test/empty-home-files.txt。

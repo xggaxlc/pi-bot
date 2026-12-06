@@ -425,7 +425,7 @@ test('TAB_GROUPS 完备：TABS 每个 id 出现且仅一次', () => {
 
 test('页签接线与守卫：`TABS` 16 项（15 → 16 新增 `transfer`「迁移」页签），只读页隐藏底部保存栏', () => {
   // 11 → 12 定时任务；12 → 13 功能扩展；13 → 14 从「数据」拆出独立「用量」页签（usage）；
-  // 14 → 15 新增「外部智能体」页签（acp）；15 → 16 是 Bot 批量导出 / 导入的「迁移」（transfer，`docs/bot-transfer.md` §5）。
+  // 14 → 15 新增「外部智能体」页签（acp）；15 → 16 是 Bot 批量导出 / 导入的「迁移」（transfer，`web/src/features/transfer/`）。
   assert.equal(TABS.length, 16, '页签数变了：15 → 16 新增迁移页签');
   const ids = TABS.map((item) => item.id);
   assert.ok(ids.includes('data'), 'data 页签还在');

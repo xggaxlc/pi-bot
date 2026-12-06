@@ -8,7 +8,7 @@ import { importWeb } from './helpers/web.js';
 const { LiveDoc } = await import('@earendil-works/pi-durable');
 
 /**
- * C1-c 「全部停止」(`docs/archive/refactor/01-spec-stop-all.md` §5).
+ * C1-c 「全部停止」(01-spec-stop-all §5).
  *
  * No usable model and no listener: the fixture writes board rows / subagent rows directly and stubs
  * `harness.abortTask`, because a real run with an unresolvable model settles within milliseconds and the rows this

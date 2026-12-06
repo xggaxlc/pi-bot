@@ -7,7 +7,7 @@ import test, { after } from 'node:test';
 
 /**
  * 旧 kind 的**非终态**残留记录：`app.assignment` / `app.scheduled_run` 的定义在本版已退休
- * （M1，`docs/specs/refactor-v2-plan.md` §1.1）。生产实测这两类历史记录全是 `terminal`，
+ * （M1，refactor-v2-plan §1.1）。生产实测这两类历史记录全是 `terminal`，
  * 但升级不能假设「一定没有在途」——这一组用例钉住启动行为：
  *
  *   ① 旧 kind 没有定义，启动不崩、不抛「未注册 kind」；

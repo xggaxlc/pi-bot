@@ -6,7 +6,7 @@
  * - 错误码 → 「怎么办」：`TRANSFER_ERROR_HINT` 查表，**不在组件里再判一遍 status**；
  * - 预览 / 结果的数字与列表：`previewCountsText()` / `resultSummaryText()`。
  *
- * 规格：`docs/bot-transfer.md` §3（API）、§5（前端）。
+ * 规格：API 合同见 `src/contracts/bot-transfer.ts`；前端行为见本目录与 `TransferTab.tsx`。
  *
  * 错误码 / 上限 / 「必须重新选包」集合**全部 import `src/contracts/bot-transfer.ts`**（单一事实来源，
  * 与 `lib/continue.ts`、`lib/memoryMeta.ts` 同一条通路）；本文件只留文案与派生计算，不再抄第二份数字 / 码表。

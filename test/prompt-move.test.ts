@@ -6,7 +6,7 @@ import test from 'node:test';
 import { assertPrompts, renderPrompt, resetPromptCache } from '../src/prompts/render.js';
 
 /**
- * 搬迁表的逐条核对（T-d，`docs/archive/refactor/08-spec-prompt-move.md`）。
+ * 搬迁表的逐条核对（T-d）。
  *
  * 分两半：
  *
@@ -206,7 +206,7 @@ test('追加要求 / 派单成功：XML task_append 信封与派单事实文案'
 
 /**
  * 开分身成功的返回值：T-f §2.5（D212）删掉了「现在收尾：…不要再调用工具。」那句，所以这里**不再**与搬迁前逐字
- * 相同 —— 改这句期望值就是改行为，理由写在 `docs/archive/refactor/08-spec-prompt-dedup.md` §2.5。停止的行为现在
+ * 相同 —— 改这句期望值就是改行为，理由写在 08-spec-prompt-dedup §2.5。停止的行为现在
  * 只留两处：工具描述（§2.4 的 spawn 句）与 DM 的 system（`prompts/thread/dm.md`）。
  */
 test('开分身成功：返回值只说事实，不再下指令（T-f §2.5）', () => {

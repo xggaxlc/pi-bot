@@ -1,5 +1,5 @@
 /**
- * K-a 基准：技能索引的冷/热路径（`docs/archive/refactor/04-skills.md` §3.3 / §6）。
+ * K-a 基准：技能索引的冷/热路径（04-skills §3.3 / §6）。
  *
  * 造 N 个技能目录（默认 80，对齐方案里的数字），每档跑 M 次（默认 1000）：
  *   baseline —— 旧路径 `discoverSkills(skillRoots(...))`：每次 readdir + stat + readFile + YAML 全走

@@ -49,7 +49,7 @@ export const SETTINGS: SettingSpec[] = [
   { key: 'runtime.maxDepth', group: 'limits', label: 'Bot 协作最大层级', hint: '限制 Bot 之间连续转交任务的最大层数，防止无限嵌套委派。', type: 'int', default: 3, overridable: false, min: 1, max: 10 },
   { key: 'runtime.maxBotMessageStreak', group: 'limits', label: 'Bot 连续传话最大次数', hint: '同一对 Bot 在 10 分钟窗口内、无真实用户新消息介入时最多连续传话的次数，防止来回客套陷入死循环（默认 4 次）。', type: 'int', default: 4, overridable: false, min: 1, max: 50 },
   // Wall-clock limit of one shell tool call (R-a, C5-3). `bash`/`remote_bash` never had a default, so a
-  // busy-spinning script waited forever (docs/TODO.md P0#1). Overridable: a bot that runs long builds can ask
+  // busy-spinning script waited forever (P0#1). Overridable: a bot that runs long builds can ask
   // for more without changing the global value every other bot inherits.
   { key: 'tools.bashTimeoutSec', group: 'limits', label: '命令默认超时时间（秒）', hint: '执行本地或远程命令未单独指定超时时间时使用此默认值，超时将自动终止执行。', type: 'int', default: 600, overridable: true, min: 1, max: 86400 },
   { key: 'compaction.enabled', group: 'context', label: '自动压缩对话记录', hint: '当对话较长时自动总结早期内容，避免超出模型记忆容量。', type: 'boolean', default: true, overridable: false },

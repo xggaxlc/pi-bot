@@ -1,5 +1,5 @@
 /**
- * Bot 批量导入（跨实例迁移 v1，`docs/bot-transfer.md` §3.2 / §3.3 / §5）的前端口径。
+ * Bot 批量导入（跨实例迁移 v1，`src/contracts/bot-transfer.ts`）的前端口径。
  *
  * 三层（与导出那份同构）：
  * 1. **展示**：`ImportPanelView` 状态进、HTML 出 —— 确认按钮**只在预览之后**出现、预览表带改名与逐只警告、

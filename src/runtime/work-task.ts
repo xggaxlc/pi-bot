@@ -1,8 +1,8 @@
 /**
  * 通用工作项状态机 `app.work` v1（C1-g 工单 G3 / G3b）。
  *
- * 方案：[c1g-h-i-plan.md](../../docs/archive/refactor/c1g-h-i-plan.md) §1（尤其 §1.3 的 `await` 相位）、§1.6 的 G3 行；
- * 规格：[账本 §2](../../docs/archive/refactor/01-spec-workitems-ledger.md)；决策 D162。
+ * 方案：c1g-h-i-plan §1（尤其 §1.3 的 `await` 相位）、§1.6 的 G3 行；
+ * 规格：账本 §2；决策 D162。
  *
  * **三条路径，一个定义（仍是 v1）**：
  * - `routine_run`：`open → await → report`（G3；`await` 只服务它）。

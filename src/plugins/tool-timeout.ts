@@ -3,12 +3,12 @@
  *
  * Upstream has no default at all: `createBashTool()`'s `BashToolOptions` only takes `commandPrefix`/`prepare`, and
  * `remote_bash`'s `timeout` was optional, so a busy-spinning script waited forever — the tool call never returned,
- * the Bot's turn never ended, and nothing was reported (docs/TODO.md 平台健壮性 P0#1). The tools fill the value in
+ * the Bot's turn never ended, and nothing was reported (平台健壮性 P0#1). The tools fill the value in
  * below when the model did not pass one; an explicit `timeout` always wins.
  *
  * The failure itself is not ours to implement: `NodeExecutionEnv` spawns the shell detached and
  * `process.kill(-pid, 'SIGKILL')`s the whole process group on timeout/abort, and pi-env's daemon does the same
- * (`pi-env/docs/semantics.md`, "Commands"). Only what the command itself detaches (`setsid`, `nohup &`) escapes any
+ * (`@earendil-works/pi-env` 的 `docs/semantics.md`, "Commands"). Only what the command itself detaches (`setsid`, `nohup &`) escapes any
  * of it — that needs a resource limit, not a timeout (C5-3, later PR).
  */
 import { resolveSettings } from '../domain/settings.js';

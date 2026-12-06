@@ -495,7 +495,7 @@ const MODAL_CASES: ModalCase[] = [
     landmarks: ['电脑桌面', '省流'],
   },
   {
-    // Bot 批量导出 / 导入的「迁移」页签（`docs/bot-transfer.md` §5）：只在页签激活时挂载，
+    // Bot 批量导出 / 导入的「迁移」页签（`web/src/features/transfer/TransferTab.tsx`）：只在页签激活时挂载，
     // 两块面板各自的状态都在组件里，SSR 首帧不发请求。
     module: 'features/transfer/TransferTab',
     exportName: 'TransferTab',

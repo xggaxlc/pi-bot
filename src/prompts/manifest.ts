@@ -1,5 +1,5 @@
 /**
- * 提示词文件名单（T-d，`docs/archive/refactor/08-spec-prompt-move.md` §2.7）。
+ * 提示词文件名单（T-d，08-spec-prompt-move §2.7）。
  *
  * `assertPrompts()` 只认这份名单：名单上的 `<包根>/prompts/<name>.md` 必须都在、剥掉末尾一个换行后非空，否则
  * 进程起不来。名单以外的文件（例如 `prompts/budget.json`）允许存在于同一个目录。

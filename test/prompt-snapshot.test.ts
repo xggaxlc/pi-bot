@@ -1,5 +1,5 @@
 /**
- * T-a：提示词黄金快照 + 长度预算的门禁（`docs/archive/refactor/08-prompts.md` §4）。
+ * T-a：提示词黄金快照 + 长度预算的门禁（08-prompts §4）。
  *
  * 真正的观测逻辑在 `scripts/prompt-snapshot.ts`：它用假 provider（openai-completions）在临时数据目录里跑 5 个
  * 场景，把**实际发给模型的** system（按段）与 tools 归一化后写进 `test/__snapshots__/prompts/*.txt`。

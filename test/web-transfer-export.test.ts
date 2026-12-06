@@ -1,5 +1,5 @@
 /**
- * Bot 批量导出（跨实例迁移 v1，`docs/bot-transfer.md` §3.1 / §5）的前端口径。
+ * Bot 批量导出（跨实例迁移 v1，`src/contracts/bot-transfer.ts`）的前端口径。
  *
  * 三层：
  * 1. **接线**：`transfer` 页签是 lazy chunk、只在激活时挂载、`SETTINGS_TABS` 认得它（`assertSettingsTabWiring`）；

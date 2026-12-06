@@ -1,6 +1,6 @@
 /**
  * R-17 段 2（D204）：「删 Bot 时连同对话一起删」到底删什么。规格见
- * [remaining-work-plan.md](../../docs/specs/remaining-work-plan.md) §10.2，拍板见 D195 第 3 条。
+ * remaining-work-plan §10.2，拍板见 D195 第 3 条。
  *
  * **两种口径，按「这张表是不是账本」分**：
  *

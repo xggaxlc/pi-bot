@@ -9,7 +9,7 @@
 #   bash scripts/release-prepare.sh --version 0.40.25 --notes /tmp/notes-0.40.25.md --dry-run
 #
 # 准备阶段跑完后，在另一台机器上用 scripts/release-publish.sh 推送 / 打 tag / 发 Release。
-# 完整说明见 docs/ops/release.md。
+# 完整说明见 `bash scripts/release-prepare.sh --help`。
 #
 # 约定：
 #   * --notes 只含三段正文（### 更新内容 / ### 升级须知 / ### 技术细节），不含 `## vX — 日期` 标题行，标题由本脚本加。

@@ -53,7 +53,7 @@ export type ThreadDoc = {
    * so a document written before this field existed simply has no key and reads as `undefined` — the same "no
    * choice" an old `bot.yaml` means. Bumping the version would have made every existing conversation unreadable
    * (`checkRecordVersion` throws for `version < definition.version` without a `migrate`), for a field whose absence
-   * already means the right thing. Measured on a real `runtime.db`, see docs/decisions D169.
+   * already means the right thing. Measured on a real `runtime.db`, see D169.
    */
   env?: string;
   /**

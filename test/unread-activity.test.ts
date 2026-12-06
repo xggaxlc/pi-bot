@@ -125,7 +125,7 @@ interface ReadPayload {
   updatedAt: number;
 }
 
-/** 事件体（`ActivityEvent`，`src/runtime/events.ts`）。形状写进回执与 `docs/architecture/backend-structure.md`。 */
+/** 事件体（`ActivityEvent`，`src/runtime/events.ts`）。回执里的形状与它一致。 */
 interface ActivityPayload {
   bots: UnreadRow[];
   total: number;

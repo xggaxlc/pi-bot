@@ -1,7 +1,7 @@
 /**
  * G-7 用量账本（R-01 段 1）：`usage_daily` + `usage_cursor` + `recordUsageDelta()` 的三条独立判据。
  *
- * 规格 `docs/specs/remaining-work-plan.md` §1（R-01 判据③④⑤）与 §2.3。**本文件不挂 run 结束点**（那是段 2 / 段 3），
+ * 规格 remaining-work-plan §1（R-01 判据③④⑤）与 §2.3。**本文件不挂 run 结束点**（那是段 2 / 段 3），
  * 所以每一例都用夹具直接造 `pi.usage` 的累积值 + 真实的 entry（`pi.assistant` / `pi.compaction`），再调账本函数。
  *
  * 数据目录是本进程私有的临时目录；`PI_BOT_NO_SERVE` 让平台起而不监听端口，全程不调任何 provider。

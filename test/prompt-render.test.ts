@@ -3,7 +3,7 @@ import test from 'node:test';
 import { assertPrompts, renderPrompt, renderTemplate, resetPromptCache } from '../src/prompts/render.js';
 
 /**
- * `src/prompts/render.ts` 的门禁（T-d，`docs/archive/refactor/08-spec-prompt-move.md` §2）。
+ * `src/prompts/render.ts` 的门禁（T-d，08-spec-prompt-move §2）。
  *
  * 夹具用**内联字符串**走 `renderTemplate`：模板语义要能单独锁住，不能靠「现在恰好没有哪个 md 用到 `{{#if}}`」
  * 来蒙混。真文件（末尾换行、点路径取值）在 `prompt-templates.test.ts` 里按搬迁表逐条对，那边随 manifest 一起长。

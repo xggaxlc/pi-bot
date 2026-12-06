@@ -12,7 +12,7 @@
 #   * 中转 bare 仓（relay）里先 fetch 来源的 release-v<version> 分支，再校验「快进」才 push。
 #   * 绝不 --force：非快进一律报错退出，不推任何东西。
 #   * Release notes 直接从 release commit 里的 CHANGELOG 抽，不手写。
-# 完整说明见 docs/ops/release.md。
+# 完整说明见 `bash scripts/release-publish.sh --help`。
 #
 set -euo pipefail
 

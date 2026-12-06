@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Relative-link check for repo-root markdown and docs/**/*.md.
+// Relative-link check for every markdown file in the repo.
 // No dependencies. Exit 0 only when every relative link resolves to a file or directory.
 // Skips fenced code, absolute paths, site-root paths, and URLs. Does not check heading anchors.
 

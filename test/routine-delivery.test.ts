@@ -1,7 +1,7 @@
 /**
  * H4：定时交付的两步（`src/runtime/scheduler.ts` 的 `writeReportCard` / `submitWake`）。
  *
- * 方案：`docs/archive/refactor/c1g-h-i-plan.md` §2.3。真 `BotDb`（一次性 `mkdtemp`）+ 假 DM 会话 + 注入时钟；不连模型、
+ * 方案：c1g-h-i-plan §2.3。真 `BotDb`（一次性 `mkdtemp`）+ 假 DM 会话 + 注入时钟；不连模型、
  * 不等墙钟。假会话按 `requestId` 去重（与底座 D42 同一条），所以「重放会不会多一条」在这里是数得出来的。
  *
  * | # | 场景 | 期望 |

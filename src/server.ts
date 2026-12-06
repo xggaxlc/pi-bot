@@ -123,7 +123,7 @@ const platform = new Platform();
 // C1-f2 工单 D：启动闸门的退出码原样交出去。`bootWorkItems` 只抛 `WorkItemsBootError`（3 / 4 / 5），
 // 日志里已经写好「哪一步、哪张表、下一步命令」；这里不吞成 1，也不继续 `models.init()` / `listen`
 // （schedule 与对账都还没跑，旧表没被写过）。未捕获的其它错误仍然走顶层 await 失败（进程非 0）。
-// 作业单与 D155 的判据认的就是这三个数，见 `docs/archive/refactor/c1f2-cutover-plan.md`。
+// 作业单与 D155 的判据认的就是这三个数。
 try {
   await platform.start();
 } catch (error) {

@@ -2,8 +2,8 @@
  * 术语门禁（D227 起，D228 改成读术语表）：模型看得见的文字里不许出现已废弃的叫法。模型会把提示词里的词原样
  * 说给用户，所以一个概念只许有一个名字。
  *
- * **禁用词表不写在这里**：从 `docs/architecture/prompts.md` 的「禁用写法」表读（「门禁 = 是」的行）。术语表是唯一
- * 来源，加一个词只改那张表。
+ * **禁用词表不写在这里**：唯一来源是 `src/prompts/forbidden-terms.json`。加一个词只改那个文件；下面那段旧术语表
+ * 同步检查只在那份 md 还在时生效（`docs/` 已随 #736 删除，现在是空转）。
  *
  * 扫四处：
  *   1. `prompts/**\/*.md`（固定句的唯一来源）；
@@ -67,7 +67,7 @@ function readForbidden(): Forbidden[] {
 }
 
 if (fs.existsSync(GLOSSARY)) {
-  // Keep optional docs/architecture/prompts.md synced if present.
+  // Keep the old optional glossary synced if it comes back.
   const text = fs.readFileSync(GLOSSARY, 'utf-8');
   const start = text.indexOf('## 禁用写法');
   if (start >= 0) {
@@ -80,7 +80,7 @@ if (fs.existsSync(GLOSSARY)) {
     }
     const jsonWords = new Set((JSON.parse(fs.readFileSync(TERMS_JSON, 'utf-8')) as { word: string }[]).map((x) => x.word));
     for (const w of docWords) {
-      assert.ok(jsonWords.has(w), `docs/architecture/prompts.md 中的禁用词 ${w} 未同步到 src/prompts/forbidden-terms.json`);
+      assert.ok(jsonWords.has(w), `旧术语表 md 中的禁用词 ${w} 未同步到 src/prompts/forbidden-terms.json`);
     }
   }
 }

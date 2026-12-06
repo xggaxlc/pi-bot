@@ -1,5 +1,5 @@
 /**
- * `useSlice`：把 store 接到 React 上（W-f，`docs/archive/refactor/07-spec-web-store.md` §2.2）。
+ * `useSlice`：把 store 接到 React 上（W-f，07-spec-web-store §2.2）。
  *
  * 规格给的签名是 `useSlice(select, eq?)`，默认 `Object.is`。用 `useSyncExternalStore` 而不是
  * `useContext` + reducer：Context 一变，所有消费者都重渲染，等于把 store 做成了一个大 useState。
