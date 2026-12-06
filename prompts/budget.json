@@ -1,6 +1,6 @@
 {
   "_comment": [
-    "提示词长度预算（docs/archive/refactor/08-prompts.md §4 / T-a）。键 = 场景名 = test/__snapshots__/prompts/<场景>.txt。",
+    "提示词长度预算（T-a）。键 = 场景名 = test/__snapshots__/prompts/<场景>.txt。",
     "值 = 该场景 system + tools 的字符数上限（按快照归一化后的文本统计，紧凑 JSON 计长）。",
     "口径：先按「现状 +10%」定，也就是 T-b…T-k 谁都不能悄悄把这段变长；真要长过上限，就在 PR 里改这个数字并说明理由。",
     "改法：npm run prompt:snapshot 会打印每个场景的现状字符数，取 ceil(现状 × 1.1)。",
