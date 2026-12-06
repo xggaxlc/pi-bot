@@ -11,8 +11,8 @@
  * 一个本来只有标题的章节上），那会让行为评测看起来「全过」而实际上什么都没测到。
  *
  * 走真实入口（`AgentsPromptCache` → `parseAgentsDoc` → `renderWorkspacePrompt`），所以断言的就是线上会发出去
- * 的那一份；不碰 `~/.pi-bot`、不起服务、不用模型。行为那一截在 `npm run prompt:eval`（真模型，见
- * `docs/ops/prompt-eval.md`）。
+ * 的那一份；不碰 `~/.pi-bot`、不起服务、不用模型。行为那一截在 `npm run prompt:eval`（真模型，
+ * 参数与配置见 `npm run prompt:eval -- --help`）。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

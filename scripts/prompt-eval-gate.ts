@@ -6,7 +6,7 @@
  * observational 全红 → 退出码 0，任一条 blocking 红 → 退出码 1。真模型那一轮验证的是「这档用例本身绿不绿」，
  * 不再兼职验规则。
  *
- * 规则一句话：**退出码只看 `blocking`**。`observational` 红是趋势，不是门禁（见 `docs/ops/prompt-eval.md` §2）。
+ * 规则一句话：**退出码只看 `blocking`**。`observational` 红是趋势，不是门禁（档位定义见 `test/fixtures/prompt-eval/cases.ts`）。
  */
 import type { PromptEvalGate } from '../test/fixtures/prompt-eval/cases.js';
 
