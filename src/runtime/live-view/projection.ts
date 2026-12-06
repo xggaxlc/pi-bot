@@ -253,8 +253,10 @@ export function createProjection(
         .map((item) => {
           // The inbox item keeps the entry it will be placed as, so the origin survives queueing: without it
           // the UI cannot tell a bot's receipt from something the user typed.
+          const clientSubmissionId = (item.entry?.data as { clientSubmissionId?: unknown } | undefined)?.clientSubmissionId;
           const queued: QueuedSubmission = {
             id: String(item.id),
+            ...(typeof clientSubmissionId === 'string' && clientSubmissionId ? { clientSubmissionId } : {}),
             text: queuedText(item),
             mode: (item.mode === 'steer' ? 'steer' : 'followUp') as 'steer' | 'followUp',
             origin:

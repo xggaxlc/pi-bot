@@ -28,6 +28,7 @@ export async function sendMessage(
 
     const item: PendingDirectMessage = {
       id: submissionId,
+      ...(input.clientSubmissionId ? { clientSubmissionId: input.clientSubmissionId } : {}),
       modelPrompt: input.modelPrompt,
       mode: 'followUp',
       displayText: input.displayText,

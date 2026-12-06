@@ -34,6 +34,7 @@ export interface AcpDeferredEntry {
 
 export interface PendingDirectMessage {
   id: string;
+  clientSubmissionId?: string;
   modelPrompt: string;
   /** ACP v1 does not support mid-turn steer, so queued items are always followUp until executed. */
   mode: 'followUp';
@@ -82,6 +83,7 @@ export interface AcpDirectChatRunnerDeps {
 
 export interface AcpDirectSendInput {
   conversation: Conversation;
+  clientSubmissionId?: string;
   conversationId: string;
   bot: BotConfig;
   displayEntry: JsonValue;

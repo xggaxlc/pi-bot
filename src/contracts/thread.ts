@@ -291,6 +291,11 @@ export interface PromptPreviewView {
 
 export interface QueuedSubmission {
   id: string;
+  /**
+   * 客户端提交时附带的本次提交唯一标识：用于 SSE 队列快照与本地乐观项按提交身份配对，
+   * 避免仅靠文本前缀匹配把前一条消息误认成新消息。
+   */
+  clientSubmissionId?: string;
   text: string;
   mode: 'steer' | 'followUp';
   /**

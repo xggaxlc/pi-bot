@@ -92,7 +92,7 @@ test('liveFrom filters hidden internal entries out of live.queue while preservin
       id: 6,
       mode: 'followUp',
       content: '用户发的消息',
-      entry: { kind: 'app.chat', data: { text: '帮我看下日志' } },
+      entry: { kind: 'app.chat', data: { text: '帮我看下日志', clientSubmissionId: 'cid-6' } },
     },
     {
       id: 7,
@@ -130,14 +130,14 @@ test('liveFrom filters hidden internal entries out of live.queue while preservin
 
   const live = view.liveFrom(conversationView(items));
   assert.deepEqual(
-    live.queue?.map((q) => ({ id: q.id, origin: q.origin, notice: q.notice })),
+    live.queue?.map((q) => ({ id: q.id, clientSubmissionId: q.clientSubmissionId, origin: q.origin, notice: q.notice })),
     [
-      { id: '6', origin: 'user', notice: undefined },
-      { id: '7', origin: 'bot', notice: 'subagent-done' },
-      { id: '8', origin: 'system', notice: undefined },
-      { id: '9', origin: 'system', notice: undefined },
-      { id: '10', origin: 'system', notice: undefined },
-      { id: '11', origin: 'system', notice: undefined },
+      { id: '6', clientSubmissionId: 'cid-6', origin: 'user', notice: undefined },
+      { id: '7', clientSubmissionId: undefined, origin: 'bot', notice: 'subagent-done' },
+      { id: '8', clientSubmissionId: undefined, origin: 'system', notice: undefined },
+      { id: '9', clientSubmissionId: undefined, origin: 'system', notice: undefined },
+      { id: '10', clientSubmissionId: undefined, origin: 'system', notice: undefined },
+      { id: '11', clientSubmissionId: undefined, origin: 'system', notice: undefined },
     ],
   );
 });

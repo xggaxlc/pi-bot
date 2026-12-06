@@ -7,19 +7,23 @@ import test from 'node:test';
 
 import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 
+type QueueItemStub = { id: string; clientSubmissionId?: string; text: string; mode?: string };
+
 const {
   CLAIMED_QUEUE_GRACE_MS,
   claimTempQueueItem,
+  createClientSubmissionId,
   mergeLiveState,
   noteClaimedQueueSubmission,
 } = await importWeb<{
   CLAIMED_QUEUE_GRACE_MS: number;
   claimTempQueueItem: <T extends { id: string }>(queue: readonly T[], tempId: string, submissionId: string) => T[];
+  createClientSubmissionId: () => string;
   mergeLiveState: (
-    prev: { queue?: Array<{ id: string; text: string; mode?: string }> } | null,
-    data: { queue?: Array<{ id: string; text: string; mode?: string }>; running?: boolean } | null | undefined,
+    prev: { queue?: QueueItemStub[]; running?: boolean } | null,
+    data: { queue?: QueueItemStub[]; running?: boolean } | null | undefined,
     options?: { now?: number; claimedMap?: Map<string, number> },
-  ) => { queue: Array<{ id: string; text: string; mode?: string }> } | null;
+  ) => { queue: QueueItemStub[] } | null;
   noteClaimedQueueSubmission: (submissionId: string, now?: number, claimedMap?: Map<string, number>) => void;
 }>('app/appEventHelpers');
 
@@ -162,10 +166,231 @@ test('QueuedRowSkeleton 弱网占位渲染截断原文与「排队中」胶囊�
   assert.match(panelSrc, /<QueuedRowSkeleton key=\{item\.id\} text=\{item\.text\} \/>/);
 });
 
-test('handleSendMessage 与 ChatInputBar 接线：认领 submissionId 并使用 sendingRef 同步防连点', () => {
+test('Issue #717：前缀相同但提交不同的两条消息——先旧 SSE 再 POST 响应，两条持续可见（含 clientSubmissionId）', () => {
+  const claimedMap = new Map<string, number>();
+  const t0 = 2_000_000;
+  const oldCid = createClientSubmissionId();
+  const newCid = createClientSubmissionId();
+  assert.notEqual(oldCid, newCid);
+  const newTempId = `temp-queue-${newCid}`;
+
+  // 1. 队列已有「检查日志」
+  const initialLive = {
+    running: true,
+    queue: [{ id: 'sub-old', clientSubmissionId: oldCid, text: '检查日志', mode: 'followUp' }],
+  };
+  assert.equal(initialLive.queue.length, 1);
+
+  // 2. 用户发「检查日志并总结」，乐观显示两条
+  const optimisticLive = {
+    ...initialLive,
+    queue: [
+      ...initialLive.queue,
+      { id: newTempId, clientSubmissionId: newCid, text: '检查日志并总结', mode: 'followUp' },
+    ],
+  };
+  assert.equal(optimisticLive.queue.length, 2);
+  assert.deepEqual(
+    optimisticLive.queue.map((q) => q.text),
+    ['检查日志', '检查日志并总结'],
+  );
+
+  // 3. 先送达一份仅含旧消息的 SSE 快照：旧项「检查日志」不得把新乐观项「检查日志并总结」吞掉
+  const afterStaleSse = mergeLiveState(
+    optimisticLive as any,
+    {
+      running: true,
+      queue: [{ id: 'sub-old', clientSubmissionId: oldCid, text: '检查日志', mode: 'followUp' }],
+    } as any,
+    { now: t0, claimedMap },
+  );
+  assert.ok(afterStaleSse);
+  assert.equal(afterStaleSse.queue.length, 2, '旧 SSE 到达后仍必须保留两条');
+  assert.deepEqual(
+    afterStaleSse.queue.map((q) => ({ id: q.id, text: q.text })),
+    [
+      { id: 'sub-old', text: '检查日志' },
+      { id: newTempId, text: '检查日志并总结' },
+    ],
+  );
+
+  // 4. 再返回新消息的 POST 成功响应：把 temp 认领成真实 submissionId 并登记保护窗
+  const afterPostQueue = claimTempQueueItem(afterStaleSse.queue, newTempId, 'sub-new');
+  noteClaimedQueueSubmission('sub-new', t0 + 10, claimedMap);
+  const afterPostLive = { ...afterStaleSse, queue: afterPostQueue };
+  assert.equal(afterPostLive.queue.length, 2, 'POST 认领后两条仍可见');
+  assert.deepEqual(
+    afterPostLive.queue.map((q) => ({ id: q.id, text: q.text })),
+    [
+      { id: 'sub-old', text: '检查日志' },
+      { id: 'sub-new', text: '检查日志并总结' },
+    ],
+  );
+
+  // 5. 后续保护窗内旧 SSE 与最终双项 SSE 到达期间，条数始终是 2
+  const afterSecondStaleSse = mergeLiveState(
+    afterPostLive as any,
+    {
+      running: true,
+      queue: [{ id: 'sub-old', clientSubmissionId: oldCid, text: '检查日志', mode: 'followUp' }],
+    } as any,
+    { now: t0 + 100, claimedMap },
+  );
+  assert.ok(afterSecondStaleSse);
+  assert.equal(afterSecondStaleSse.queue.length, 2);
+  assert.deepEqual(
+    afterSecondStaleSse.queue.map((q) => q.text),
+    ['检查日志', '检查日志并总结'],
+  );
+
+  const afterFinalSse = mergeLiveState(
+    afterSecondStaleSse as any,
+    {
+      running: true,
+      queue: [
+        { id: 'sub-old', clientSubmissionId: oldCid, text: '检查日志', mode: 'followUp' },
+        { id: 'sub-new', clientSubmissionId: newCid, text: '检查日志并总结', mode: 'followUp' },
+      ],
+    } as any,
+    { now: t0 + 200, claimedMap },
+  );
+  assert.ok(afterFinalSse);
+  assert.equal(afterFinalSse.queue.length, 2);
+  assert.deepEqual(
+    afterFinalSse.queue.map((q) => ({ id: q.id, text: q.text })),
+    [
+      { id: 'sub-old', text: '检查日志' },
+      { id: 'sub-new', text: '检查日志并总结' },
+    ],
+  );
+  assert.equal(claimedMap.has('sub-new'), false);
+});
+
+test('Issue #717：无 clientSubmissionId 兼容载荷下，已确认旧项也按 id 一对一占用且不误删前缀新 temp', () => {
+  const claimedMap = new Map<string, number>();
+  const t0 = 3_000_000;
+  const optimistic = {
+    running: true,
+    queue: [
+      { id: 'sub-old', text: '检查日志', mode: 'followUp' },
+      { id: 'temp-queue-new', text: '检查日志并总结', mode: 'followUp' },
+    ],
+  };
+
+  const afterStaleSse = mergeLiveState(
+    optimistic as any,
+    { running: true, queue: [{ id: 'sub-old', text: '检查日志', mode: 'followUp' }] } as any,
+    { now: t0, claimedMap },
+  );
+  assert.ok(afterStaleSse);
+  assert.deepEqual(
+    afterStaleSse.queue.map((q) => ({ id: q.id, text: q.text })),
+    [
+      { id: 'sub-old', text: '检查日志' },
+      { id: 'temp-queue-new', text: '检查日志并总结' },
+    ],
+  );
+
+  const afterPost = claimTempQueueItem(afterStaleSse.queue, 'temp-queue-new', 'sub-new');
+  assert.deepEqual(
+    afterPost.map((q) => ({ id: q.id, text: q.text })),
+    [
+      { id: 'sub-old', text: '检查日志' },
+      { id: 'sub-new', text: '检查日志并总结' },
+    ],
+  );
+});
+
+test('mergeLiveState：按 clientSubmissionId 精确认领（不因他人/旧前缀消息误吞，且规范化裁切仍能认领）', () => {
+  const cid1 = createClientSubmissionId();
+  const cid2 = createClientSubmissionId();
+
+  // 1) 两条本地 temp 呈前缀关系，服务端先确认第 1 条 → 只认领 cid1，cid2 保留
+  const twoTemps = {
+    running: true,
+    queue: [
+      { id: `temp-queue-${cid1}`, clientSubmissionId: cid1, text: '检查日志', mode: 'followUp' },
+      { id: `temp-queue-${cid2}`, clientSubmissionId: cid2, text: '检查日志并总结', mode: 'followUp' },
+    ],
+  };
+  const firstAck = mergeLiveState(twoTemps as any, {
+    running: true,
+    queue: [{ id: 'sub-1', clientSubmissionId: cid1, text: '检查日志', mode: 'followUp' }],
+  } as any);
+  assert.deepEqual(
+    firstAck?.queue.map((q) => q.id),
+    ['sub-1', `temp-queue-${cid2}`],
+  );
+
+  // 2) 他端先入队了无身份或不同身份的「检查日志」，不得把本端带 cid2 的「检查日志并总结」误吞
+  const foreignPrefix = mergeLiveState(
+    {
+      running: true,
+      queue: [{ id: `temp-queue-${cid2}`, clientSubmissionId: cid2, text: '检查日志并总结', mode: 'followUp' }],
+    } as any,
+    {
+      running: true,
+      queue: [{ id: 'sub-ext', text: '检查日志', mode: 'followUp' }],
+    } as any,
+  );
+  assert.deepEqual(
+    foreignPrefix?.queue.map((q) => q.id),
+    ['sub-ext', `temp-queue-${cid2}`],
+  );
+
+  // 3) SSE 先于 POST 返回且服务端对文本做了裁切/加尾巴：凭同 clientSubmissionId 仍能认领并去重
+  const normalizedByIdentity = mergeLiveState(
+    {
+      running: true,
+      queue: [
+        { id: 'sub-1', clientSubmissionId: cid1, text: '检查日志', mode: 'followUp' },
+        { id: `temp-queue-${cid2}`, clientSubmissionId: cid2, text: '检查日志并总结（本地扩展）', mode: 'followUp' },
+      ],
+    } as any,
+    {
+      running: true,
+      queue: [
+        { id: 'sub-1', clientSubmissionId: cid1, text: '检查日志', mode: 'followUp' },
+        { id: 'sub-2', clientSubmissionId: cid2, text: '检查日志并总结', mode: 'followUp' },
+      ],
+    } as any,
+  );
+  assert.deepEqual(
+    normalizedByIdentity?.queue.map((q) => q.id),
+    ['sub-1', 'sub-2'],
+  );
+});
+
+test('mergeLiveState：同文重复发送的两条消息（旧项在列，再发相同文案）均持续保留', () => {
+  const cid1 = createClientSubmissionId();
+  const cid2 = createClientSubmissionId();
+  const temp2 = `temp-queue-${cid2}`;
+  const prev = {
+    running: true,
+    queue: [
+      { id: 'sub-1', clientSubmissionId: cid1, text: '检查日志', mode: 'followUp' },
+      { id: temp2, clientSubmissionId: cid2, text: '检查日志', mode: 'followUp' },
+    ],
+  };
+  const afterStaleSse = mergeLiveState(prev as any, {
+    running: true,
+    queue: [{ id: 'sub-1', clientSubmissionId: cid1, text: '检查日志', mode: 'followUp' }],
+  } as any);
+  assert.deepEqual(
+    afterStaleSse?.queue.map((q) => q.id),
+    ['sub-1', temp2],
+  );
+});
+
+test('handleSendMessage 与 ChatInputBar 接线：传递 clientSubmissionId、认领 submissionId 并使用 sendingRef 同步防连点', () => {
   const actionsSrc = readWebSource('app/useThreadActions.ts');
+  assert.match(actionsSrc, /createClientSubmissionId\(/);
+  assert.match(actionsSrc, /clientSubmissionId/);
   assert.match(actionsSrc, /claimTempQueueItem\(/);
   assert.match(actionsSrc, /noteClaimedQueueSubmission\(/);
+
+  const clientSrc = readWebSource('lib/api/client.ts');
+  assert.match(clientSrc, /clientSubmissionId\?: string/);
 
   const barSrc = readWebSource('features/chat/ChatInputBar.tsx');
   assert.match(barSrc, /sendingRef = useRef\(false\)/);

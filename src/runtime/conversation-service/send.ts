@@ -32,6 +32,12 @@ import { log, ctx } from './shared.js';
 import { InvalidMessageReplyError, ThreadBotMismatchError } from './types.js';
 import type { ConversationServiceInternal } from './internal.js';
 
+function normalizeClientSubmissionId(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  return trimmed.length > 128 ? trimmed.slice(0, 128) : trimmed;
+}
+
 // ---------------------------------------------------------------- inputs
 /** Submit user input and return immediately; the answer arrives through events. */
 export async function sendUserMessage(this: ConversationServiceInternal, input: {
@@ -43,6 +49,7 @@ export async function sendUserMessage(this: ConversationServiceInternal, input: 
   stagedUploads?: string[];
   existingAttachments?: ExistingAttachmentRef[];
   replyToEntryId?: string;
+  clientSubmissionId?: string;
 }): Promise<{ conversationId: string; submissionId: string; interruptedTasks: number }> {
   // R-15（D205）：这次发送写出的每一行日志都带 `botId`；会话要到下面才解析出来，所以先开一层只带 botId 的
   // 作用域，拿到 conversationId 之后再套一层（内层与外层**合并**）。`threadId` 由调用方给时外层就已经两个都有。
@@ -92,19 +99,21 @@ export async function sendUserMessage(this: ConversationServiceInternal, input: 
       // Interrupt stops the current run, then sends this text as a normal follow-up. Abort also
       // drops anything still queued, so those items are put back behind the new message.
       // A tool waiting on approval never goes idle, so those prompts are declined as abort starts.
+      const clientSubmissionId = normalizeClientSubmissionId(input.clientSubmissionId);
       const prepared = await this.prepareUserInput(
         input.botId,
         input.text,
         input.files ?? [],
         reply,
         input.stagedUploads ?? [],
-        { skipModelExpansion: isAcpDirect, existingAttachments: input.existingAttachments },
+        { skipModelExpansion: isAcpDirect, existingAttachments: input.existingAttachments, clientSubmissionId },
       );
 
       if (isAcpDirect && bot) {
         return await this.acpDirect.sendMessage({
           ...this.buildAcpDirectSendInput(conversation, conversationId, bot, input.text, prepared, reply),
           mode: input.mode,
+          ...(clientSubmissionId ? { clientSubmissionId } : {}),
         });
       }
 
@@ -204,7 +213,7 @@ export async function prepareUserInput(
   files: IncomingFile[],
   reply?: MessageReply,
   stagedUploads: readonly string[] = [],
-  options: { skipModelExpansion?: boolean; existingAttachments?: readonly ExistingAttachmentRef[] } = {},
+  options: { skipModelExpansion?: boolean; existingAttachments?: readonly ExistingAttachmentRef[]; clientSubmissionId?: string } = {},
 ): Promise<{
   content: UserContent;
   entry: JsonValue;
@@ -261,6 +270,8 @@ export async function prepareUserInput(
   const entry: { [key: string]: JsonValue } = { author: 'user', text: displayMessage(text, saved), at: Date.now() };
   if (slashCommand) entry.slashCommand = { ...slashCommand };
   if (reply) entry.reply = { ...reply };
+  const clientSubmissionId = normalizeClientSubmissionId(options.clientSubmissionId);
+  if (clientSubmissionId) entry.clientSubmissionId = clientSubmissionId;
   if (attachments.length > 0) {
     entry.attachments = attachments.map((file) => ({ name: file.name, kind: file.kind, url: file.url }));
   }

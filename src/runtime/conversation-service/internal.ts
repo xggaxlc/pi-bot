@@ -118,6 +118,7 @@ export interface ConversationServiceInternal {
       stagedUploads?: string[];
       existingAttachments?: ExistingAttachmentRef[];
       replyToEntryId?: string;
+      clientSubmissionId?: string;
     },
   ): Promise<{ conversationId: string; submissionId: string; interruptedTasks: number }>;
 
@@ -141,7 +142,7 @@ export interface ConversationServiceInternal {
     files: IncomingFile[],
     reply?: MessageReply,
     stagedUploads?: readonly string[],
-    options?: { skipModelExpansion?: boolean; existingAttachments?: readonly ExistingAttachmentRef[] },
+    options?: { skipModelExpansion?: boolean; existingAttachments?: readonly ExistingAttachmentRef[]; clientSubmissionId?: string },
   ): Promise<{
       content: UserContent;
       entry: JsonValue;

@@ -183,6 +183,7 @@ export function registerThreadUploads(app: Hono, platform: Platform): void {
         stagedUploads,
         existingAttachments,
         replyToEntryId: body.replyToEntryId,
+        clientSubmissionId: body.clientSubmissionId,
       });
       // D239：用户自己发了消息时关决定卡；D259：若正在等待答复，则优先处理这句新消息。
       // 系统注入 / 审批恢复 / 定时任务的输入不走这条路由，所以不会误关。失败已在里面只记 warn，不影响发送结果。

@@ -8,9 +8,9 @@ import {
 import { toolArgsEqual } from '../lib/toolArgsJson';
 import { applyTranscriptFallbackWindow, applyTranscriptTopicWindow } from '../lib/transcriptSync';
 import type { UnreadRow } from '../lib/unread';
-import { parseMemoryEventData, textsMatch } from '../store/reducers';
+import { normalizeForCompare, parseMemoryEventData, textsMatch } from '../store/reducers';
 import { actions, store } from '../store/state';
-import type { ApprovalRequest, LiveStateView, ThreadEntry, UiBlock } from '../types';
+import type { ApprovalRequest, LiveStateView, QueuedSubmission, ThreadEntry, UiBlock } from '../types';
 import { noteMemoryWrite, releaseTempMedia } from './appStore';
 
 /**
@@ -19,6 +19,16 @@ import { noteMemoryWrite, releaseTempMedia } from './appStore';
  */
 export const CLAIMED_QUEUE_GRACE_MS = 3_000;
 const recentlyClaimedQueueIds = new Map<string, number>();
+let clientSubmissionSeq = 0;
+
+/** 为每次入队发送生成唯一的客户端提交身份，避免前端仅靠文本前缀猜认领。 */
+export function createClientSubmissionId(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  clientSubmissionSeq += 1;
+  return `${Date.now()}-${clientSubmissionSeq}-${Math.random().toString(36).slice(2, 8)}`;
+}
 
 export function noteClaimedQueueSubmission(
   submissionId: string,
@@ -52,6 +62,67 @@ export function claimTempQueueItem<T extends { id: string }>(
   return found ? next : queue.slice();
 }
 
+function claimNextBackendMatch(
+  backendQueue: readonly QueuedSubmission[],
+  claimedBackendIndices: Set<number>,
+  predicate: (item: QueuedSubmission) => boolean,
+): boolean {
+  for (let i = 0; i < backendQueue.length; i += 1) {
+    if (!claimedBackendIndices.has(i) && predicate(backendQueue[i]!)) {
+      claimedBackendIndices.add(i);
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectMatchedTempIndices(
+  prevQueue: readonly QueuedSubmission[],
+  backendQueue: readonly QueuedSubmission[],
+): Set<number> {
+  const claimedBackend = new Set<number>();
+  const matchedTemps = new Set<number>();
+
+  // 1) 已确认 / 已认领的真实项先按 id 占用对应后端项，防止旧项反过来误认领新的 temp-queue-*。
+  for (const q of prevQueue) {
+    if (q.id.startsWith('temp-queue-')) continue;
+    claimNextBackendMatch(backendQueue, claimedBackend, (item) => item.id === q.id);
+  }
+
+  // 2) 带提交身份（clientSubmissionId）的乐观项只与同身份的未占用后端项配对，不回退到文本前缀猜。
+  for (let i = 0; i < prevQueue.length; i += 1) {
+    const q = prevQueue[i]!;
+    if (!q.id.startsWith('temp-queue-') || !q.clientSubmissionId) continue;
+    if (
+      claimNextBackendMatch(
+        backendQueue,
+        claimedBackend,
+        (item) => item.clientSubmissionId === q.clientSubmissionId || item.id === q.id,
+      )
+    ) {
+      matchedTemps.add(i);
+    }
+  }
+
+  // 3) 兼容无 clientSubmissionId 的旧载荷/测试夹具：仅在未占用且同样无身份的项之间一对一配对，
+  //    优先规范化相等，再回退到双向 textsMatch（保留「远端是本地前缀 / 尾巴被裁剪」语义）。
+  const legacyMatchers: Array<(item: QueuedSubmission, q: QueuedSubmission) => boolean> = [
+    (item, q) => normalizeForCompare(item.text) === normalizeForCompare(q.text),
+    (item, q) => textsMatch(item.text, q.text),
+  ];
+  for (const matches of legacyMatchers) {
+    for (let i = 0; i < prevQueue.length; i += 1) {
+      const q = prevQueue[i]!;
+      if (!q.id.startsWith('temp-queue-') || q.clientSubmissionId || matchedTemps.has(i)) continue;
+      if (claimNextBackendMatch(backendQueue, claimedBackend, (item) => !item.clientSubmissionId && matches(item, q))) {
+        matchedTemps.add(i);
+      }
+    }
+  }
+
+  return matchedTemps;
+}
+
 export function mergeLiveState(
   prev: LiveStateView | null,
   data: LiveStateView | null | undefined,
@@ -59,6 +130,7 @@ export function mergeLiveState(
 ): LiveStateView | null {
   if (!data) return null;
   const backendQueue = data.queue || [];
+  const prevQueue = prev?.queue || [];
   const now = options?.now ?? Date.now();
   const claimedMap = options?.claimedMap ?? recentlyClaimedQueueIds;
 
@@ -69,11 +141,11 @@ export function mergeLiveState(
     }
   }
 
-  // 与条目乐观去重一致：双向 textsMatch（本地比远端长 / 远端是本地前缀都认同一条）；
-  // 已认领成 submissionId 的项在短保护窗内若尚未出现在本次在途 SSE 中（且仍在运行），同样保留。
-  const pendingOptimistic = (prev?.queue || []).filter((q) => {
+  const matchedTemps = collectMatchedTempIndices(prevQueue, backendQueue);
+  // 未被配对认领的 temp-queue-* 以及仍处于 POST→SSE 保护窗内的已认领项均保留。
+  const pendingOptimistic = prevQueue.filter((q, idx) => {
     if (q.id.startsWith('temp-queue-')) {
-      return !backendQueue.some((item) => textsMatch(item.text, q.text));
+      return !matchedTemps.has(idx);
     }
     if (data.running === false || backendIds.has(q.id)) return false;
     const expiresAt = claimedMap.get(q.id);
