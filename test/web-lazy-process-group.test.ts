@@ -31,7 +31,10 @@ const {
 }>('lib/processGroup');
 const { ChatMessageList } = await importWeb<{ ChatMessageList: any }>('features/chat/ChatMessageList');
 const { ProcessStepGroup } = await importWeb<{ ProcessStepGroup: any }>('features/chat/ProcessStepGroup');
-const { clearProcessRangeCache, setCachedProcessRange } = await importWeb<{ clearProcessRangeCache: () => void; setCachedProcessRange: (conversationId: string, startSeq: number, endSeq: number, value: any) => void }>('lib/processRangeCache');
+const { clearProcessRangeCache, setCachedProcessRange } = await importWeb<{
+  clearProcessRangeCache: () => void;
+  setCachedProcessRange: (conversationId: string, startSeq: number, endSeq: number, value: any) => void;
+}>('lib/processRangeCache');
 
 const BOT = { id: 'bot-a', name: '豆见' };
 
