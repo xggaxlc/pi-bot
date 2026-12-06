@@ -5612,3 +5612,13 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不动 UI、不改 `validateAcpModel` 的「探测缓存为空则放行」语义、不改记忆蒸馏。
 - **验证**：`test/platform-tool.test.ts` 的 ACP 用例扩为覆盖改绑不清模型 / 改绑带新模型 / 解绑三项全清；`test/acp-routes-and-plugin.test.ts` 补 HTTP 改绑 / 改绑带覆盖 / 解绑三态。负对照：撤掉改绑级联后，两条改绑断言分别红在 `actual: 'helper-deep'` / `actual: 'gemini-4-neon'`，恢复后 14/14 与 7/7 绿。
 - **回滚**：revert 对应提交即可，无数据迁移；回滚后改绑仍会把上一个智能体的模型写到新智能体名下。
+
+### D285. 翻页（`isMore`）的失败回写豁免 `latestSeq` 过滤，保证 `loadingMore` 一定复位
+
+- **日期**：2026-12-06
+- **状态**：已落地
+- **背景**：#731（#726 修复）给去重器加了「同键有更新一发就丢弃迟到失败」的判断，但翻页路径的 `loadingMore` 只由 `onError` → `setSubagentPageError(..., isMore=true)` 复位。同一 cursor 的两次真实请求里，最新一发在 `shouldSkipSync` 为 true 时被跳过、更旧一发随后失败并被该判断丢弃，`loadingMore` 永久停在 true，按钮 disabled、用户只能刷新。
+- **决定**：给 `fetchDeduplicated` 增加 `surfaceSupersededErrors` 选项，`fetchSubagentsPage` / `fetchCollaborationsPage` 在 `isMore` 时开启；被取代的翻页失败照常走 `onError`，`loadingMore` 复位且 `loadMoreError` 可重试。首屏仍受 `latestSeq` 过滤（#726 不回归）。选择「豁免 isMore」而不是「在 store 里兜底复位」，是因为前者保留真实错误文案、不改首屏语义，也不需要额外状态。
+- **不做**：不改 cursor 设计、不给翻页请求加超时、不动首屏错误合并逻辑。
+- **验证**：`test/web-subagents-stale-error.test.ts` 新增 1 例：同 cursor 两次真实请求，最新一发因 `shouldSkipSync` 被取消且失败不写回，更旧一发迟到失败后 `loadingMore === false` 且 `loadMoreError` 为失败文案。负对照把 `isMore` 豁免改成 `false` 后该例红在 `actual: true, expected: false`，恢复后 6/6 绿。
+- **回滚**：revert 对应提交即可；回滚后翻页迟到失败会重新造成 `loadingMore` 死锁。

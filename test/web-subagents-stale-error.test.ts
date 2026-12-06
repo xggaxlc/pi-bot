@@ -23,8 +23,9 @@ const { clearSubagentInflightCache, fetchSubagentsPage, markSubagentRealtimeRead
   markSubagentRealtimeReady: () => void;
 }>('lib/subagentsFetch');
 
-const { resetStore, store } = await importWeb<{
+const { resetStore, setSubagentPageLoadingMore, store } = await importWeb<{
   resetStore: () => void;
+  setSubagentPageLoadingMore: (botId: string, loadingMore: boolean) => void;
   store: { get(): any };
 }>('store/state');
 
@@ -170,4 +171,42 @@ test('#726：加载更多失败照常写 loadMoreError，不受同 Bot 更新首
 
   assert.equal(subagentMeta(botId).loadMoreError, '翻页读取失败', '翻页失败必须照常提示');
   assert.equal(subagentMeta(botId).error ?? null, null, '翻页失败不写首屏错误');
+});
+
+test('#731：翻页失败被「同键更新请求」判断拦住时，loadingMore 仍必须复位', async () => {
+  resetStore();
+  clearSubagentInflightCache();
+  const botId = 'bot-load-more-superseded';
+  const { pending, apiImpl } = captureApi();
+
+  // 首页成功，拿到 cursor，界面随「加载更多」把 loadingMore 置为 true（真实 UI 的 handleLoadMore 同序）。
+  const head = fetchSubagentsPage(botId, { apiImpl });
+  pending[0]!.resolve({ ...emptyPage(), nextCursor: 'cursor-1', counts: { total: 2, active: 1, archived: 1 } });
+  await head;
+  assert.equal(subagentMeta(botId).nextCursor, 'cursor-1');
+  setSubagentPageLoadingMore(botId, true);
+  assert.equal(subagentMeta(botId).loadingMore, true, '前置条件：翻页中');
+
+  // 同一个 cursor 发两次真实请求：A 在初始化窗口内发起，B 带 requirePostInitSnapshot 另发一次（不复用 A）。
+  const a = fetchSubagentsPage(botId, { apiImpl, cursor: 'cursor-1', shouldSkipSync: () => false });
+  markSubagentRealtimeReady();
+  const b = fetchSubagentsPage(botId, {
+    apiImpl,
+    cursor: 'cursor-1',
+    requirePostInitSnapshot: true,
+    // 模拟取消：B 的副作用被 shouldSkipSync 拦住，失败也不会写回（不会替用户复位 loadingMore）。
+    shouldSkipSync: () => true,
+  });
+  assert.equal(pending.length, 3, '前置条件：首页 + 同一 cursor 的两次真实翻页请求');
+
+  pending[2]!.reject(new Error('B 翻页失败但已取消'));
+  assert.equal(await b, null);
+  assert.equal(subagentMeta(botId).loadingMore, true, '被取消的 B 不写回，loadingMore 暂时仍为 true');
+
+  // A 迟到失败：它已被 B 取代，但翻页错误不能因为「被取代」而丢弃——否则 loadingMore 永远停在 true。
+  pending[1]!.reject(new Error('A 翻页失败'));
+  assert.equal(await a, null);
+  const meta = subagentMeta(botId);
+  assert.equal(meta.loadingMore, false, '被取代的翻页失败也必须复位 loadingMore，按钮不能永久 disabled');
+  assert.equal(meta.loadMoreError, 'A 翻页失败', '翻页失败要能让用户看到并重试');
 });
