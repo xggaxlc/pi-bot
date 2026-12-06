@@ -53,7 +53,7 @@ export function resolveProbeCachePath(customPath?: string): string {
   return path.join(PATHS.data, 'acp-probe-cache.json');
 }
 
-function sanitizeOptionChoices(raw: unknown): AcpOptionChoiceView[] {
+function sanitizeBasicChoices(raw: unknown): AcpOptionChoiceView[] {
   if (!Array.isArray(raw)) return [];
   const out: AcpOptionChoiceView[] = [];
   for (const item of raw) {
@@ -66,6 +66,71 @@ function sanitizeOptionChoices(raw: unknown): AcpOptionChoiceView[] {
     });
   }
   return out;
+}
+
+function sanitizeOptionChoices(raw: unknown): AcpOptionChoiceView[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AcpOptionChoiceView[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.id !== 'string' || !rec.id) continue;
+    const thinkingLevels = Array.isArray(rec.thinkingLevels)
+      ? sanitizeBasicChoices(rec.thinkingLevels)
+      : undefined;
+    out.push({
+      id: rec.id,
+      name: typeof rec.name === 'string' && rec.name ? rec.name : rec.id,
+      ...(thinkingLevels !== undefined ? { thinkingLevels } : {}),
+    });
+  }
+  return out;
+}
+
+function mergeSessionModels(
+  prev: ProbeSummary | undefined,
+  parsed: ParsedConfigChoices,
+): AcpOptionChoiceView[] {
+  const prevById = new Map((prev?.models ?? []).map((m) => [m.id, m]));
+  const baseModels =
+    prev?.authenticated === true && prev.models.length > 0
+      ? prev.models
+      : parsed.models.length > 0
+        ? parsed.models
+        : prev?.models ?? [];
+
+  const parsedById = new Map(parsed.models.map((m) => [m.id, m]));
+  const merged: AcpOptionChoiceView[] = baseModels.map((m) => {
+    const fromParsed = parsedById.get(m.id);
+    const fromPrev = prevById.get(m.id);
+    const existingThinking =
+      fromParsed?.thinkingLevels ?? m.thinkingLevels ?? fromPrev?.thinkingLevels;
+    const nextThinking =
+      parsed.currentModel && m.id === parsed.currentModel
+        ? [...parsed.thinkingLevels]
+        : existingThinking;
+    return {
+      id: m.id,
+      name: fromParsed?.name || m.name,
+      ...(nextThinking !== undefined ? { thinkingLevels: nextThinking } : {}),
+    };
+  });
+
+  if (prev?.authenticated === true && prev.models.length > 0) {
+    for (const m of parsed.models) {
+      if (prevById.has(m.id)) continue;
+      const nextThinking =
+        parsed.currentModel && m.id === parsed.currentModel
+          ? [...parsed.thinkingLevels]
+          : m.thinkingLevels;
+      merged.push({
+        id: m.id,
+        name: m.name,
+        ...(nextThinking !== undefined ? { thinkingLevels: nextThinking } : {}),
+      });
+    }
+  }
+  return merged;
 }
 
 function sanitizeAuthMethods(raw: unknown): AcpAuthMethodView[] {
@@ -328,12 +393,7 @@ export class AcpStatusCache {
       supportsLogout: Boolean(init.agentCapabilities?.auth?.logout) || Boolean(prev?.supportsLogout),
       supportsLoadSession,
       supportsCloseSession,
-      models:
-        prev?.authenticated === true && prev.models.length > 0
-          ? prev.models
-          : parsed.models.length > 0
-            ? parsed.models
-            : prev?.models ?? [],
+      models: mergeSessionModels(prev, parsed),
       thinkingLevels:
         prev?.authenticated === true && prev.thinkingLevels.length > 0
           ? prev.thinkingLevels

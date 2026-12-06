@@ -7,6 +7,7 @@ import type {
   AcpAgentInfoView,
   AcpAgentStatus,
   AcpAuthMethodView,
+  AcpOptionChoiceView,
   AcpPermissionMode,
   AcpUsageView,
 } from '../../../contracts/acp.js';
@@ -31,9 +32,62 @@ import {
   isAuthRequiredError,
   mapAuthMethods,
   parseConfigOptions,
+  type ParsedConfigChoices,
 } from '../protocol-options.js';
 import { runWithTimeout } from '../turn-watchdog.js';
 import type { AcpClientManagerInternal } from './internal.js';
+
+const MAX_MODELS_THINKING_PROBE = 24;
+const PER_MODEL_PROBE_TIMEOUT_MS = 3000;
+
+function isUnsupportedOrTimeoutProbeError(error: unknown): boolean {
+  if (error && typeof error === 'object') {
+    const code = (error as { code?: unknown }).code;
+    if (code === -32601) return true;
+    const name = (error as { name?: unknown }).name;
+    if (name === 'AbortError' || name === 'TimeoutError') return true;
+  }
+  const msg = errorMessageOf(error);
+  return /method not found|abort|timed? ?out/i.test(msg);
+}
+
+async function probeModelsThinkingLevels(
+  connection: SpawnedConnection['connection'],
+  sessionId: string,
+  parsed: ParsedConfigChoices,
+  probeTimeoutMs: number,
+): Promise<AcpOptionChoiceView[]> {
+  if (!parsed.modelConfigId || parsed.models.length === 0) {
+    return parsed.models;
+  }
+  const byModel = new Map<string, AcpOptionChoiceView[]>();
+  if (parsed.currentModel) {
+    byModel.set(parsed.currentModel, [...parsed.thinkingLevels]);
+  }
+  const stepTimeoutMs = Math.min(probeTimeoutMs, PER_MODEL_PROBE_TIMEOUT_MS);
+  for (const model of parsed.models.slice(0, MAX_MODELS_THINKING_PROBE)) {
+    if (model.id === parsed.currentModel) continue;
+    try {
+      const res = await runWithTimeout(stepTimeoutMs, (signal) =>
+        connection.agent.request(
+          AGENT_METHODS.session_set_config_option,
+          { sessionId, configId: parsed.modelConfigId!, value: model.id },
+          { cancellationSignal: signal, stopWaitingOnCancel: true },
+        ),
+      );
+      if (Array.isArray(res?.configOptions)) {
+        const updated = parseConfigOptions(res.configOptions);
+        byModel.set(model.id, [...updated.thinkingLevels]);
+      }
+    } catch (err) {
+      if (isUnsupportedOrTimeoutProbeError(err)) break;
+    }
+  }
+  return parsed.models.map((model) => {
+    const levels = byModel.get(model.id);
+    return levels !== undefined ? { ...model, thinkingLevels: levels } : model;
+  });
+}
 
 export function getCachedAuthMethods(this: AcpClientManagerInternal, agentId: string): AcpAuthMethodView[] {
     return this.statusCache.getCachedAuthMethods(agentId);
@@ -199,6 +253,12 @@ export async function probeAgentOnce(this: AcpClientManagerInternal, id: string,
           ),
         );
         const parsed = parseConfigOptions(sessionRes.configOptions);
+        const models = await probeModelsThinkingLevels(
+          spawned.connection,
+          sessionRes.sessionId,
+          parsed,
+          this.probeTimeoutMs,
+        );
         if (supportsCloseSession) {
           try {
             await spawned.connection.agent.request(AGENT_METHODS.session_close, {
@@ -218,7 +278,7 @@ export async function probeAgentOnce(this: AcpClientManagerInternal, id: string,
           supportsLogout,
           supportsLoadSession,
           supportsCloseSession,
-          models: parsed.models,
+          models,
           thinkingLevels: parsed.thinkingLevels,
           lastCheckedAt: this.now(),
         };

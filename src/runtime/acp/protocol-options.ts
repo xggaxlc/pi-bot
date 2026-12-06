@@ -11,8 +11,9 @@ import {
   type SessionConfigSelectGroup,
   type SessionConfigSelectOption,
 } from '@agentclientprotocol/sdk';
-import type {
-  AcpAgentConfig,
+import {
+  resolveThinkingValue,
+  type AcpAgentConfig,
   AcpAgentInfoView,
   AcpAuthMethodView,
   AcpOptionChoiceView,
@@ -74,56 +75,7 @@ export interface ParsedConfigChoices {
   currentThinkingLevel?: string;
 }
 
-const THINKING_FALLBACK_ORDER: Record<string, readonly string[]> = {
-  max: ['xhigh', 'high', 'medium', 'low'],
-  xhigh: ['high', 'medium', 'low'],
-  high: ['medium', 'low'],
-  medium: ['low', 'high'],
-  low: ['minimal', 'medium'],
-  minimal: ['low', 'off'],
-  off: ['minimal', 'low'],
-};
-
-/**
- * `max` / `off` / `minimal` are **platform** thinking levels. An ACP agent speaks its own vocabulary
- * (`low`/`medium`/`high`/`xhigh`) and used to be sent the raw platform word — which either errored or silently did
- * nothing. Map ours to the closest ACP word *before* matching, so the raw word never goes out.
- */
-const PLATFORM_ONLY_THINKING: Record<string, string> = {
-  max: 'xhigh',
-  off: 'low',
-  minimal: 'low',
-};
-
-/**
- * 将请求的思考等级对齐到当前模型实际支持的选项；若不在支持列表内则按既定降级顺序回退，仍不匹配时返回 `undefined` 以跳过设置。
- */
-export function resolveThinkingValue(
-  requested: string,
-  supported: readonly AcpOptionChoiceView[],
-): string | undefined {
-  const trimmed = requested.trim();
-  if (!trimmed) return undefined;
-  const lower = trimmed.toLowerCase();
-  const normalized = PLATFORM_ONLY_THINKING[lower] ?? lower;
-  const find = (value: string): AcpOptionChoiceView | undefined => {
-    const wanted = value.toLowerCase();
-    return supported.find((opt) => opt.id === value) ?? supported.find((opt) => opt.id.toLowerCase() === wanted);
-  };
-  // No advertised choices: send the normalized word, never the platform-only one.
-  if (supported.length === 0) return normalized;
-
-  const exact = find(normalized);
-  if (exact) return exact.id;
-
-  const fallbacks = THINKING_FALLBACK_ORDER[normalized] ?? [];
-  for (const candidate of fallbacks) {
-    // Fallback candidates are normalized too: a downgrade must not land on `minimal`/`off` either.
-    const hit = find(PLATFORM_ONLY_THINKING[candidate] ?? candidate);
-    if (hit) return hit.id;
-  }
-  return undefined;
-}
+export { resolveThinkingValue };
 
 export function isAuthRequiredError(error: unknown): boolean {
   if (error instanceof RequestError && error.code === -32000) return true;

@@ -191,7 +191,7 @@ export type {
   WorkListCounts,
   WorkProgressKind,
 } from '../../../src/contracts/index.js';
-export { WORK_HISTORY_PAGE_SIZE } from '../../../src/contracts/index.js';
+export { WORK_HISTORY_PAGE_SIZE, resolveThinkingValue } from '../../../src/contracts/index.js';
 
 export type {
   DesktopDependencyItem,
