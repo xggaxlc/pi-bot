@@ -32,6 +32,8 @@
 | 8 | 取消 / 继续 / 续跑撤销 | `work/message.ts:230`（`failed→running`）、`work/status.ts`（排队期取消 / 没开起来） | 见左 | ✅ | 唯一的两条「回到 `running`」路径 |
 | 9 | 对账（执行方 Bot 已删 / 续跑任务没了） | `work-reconcile.ts:153` 等处的 `deps.db.upsertTask` | 直接写 `failed`（**不走 `applyWorkStatus`**） | ✅ | 故意的例外：对账要整行纠正，且只写终态 |
 
+> **运行态展示口径**：`progress` 仍由后端保留（日志与其他消费方可用）；前端 `meaningfulProgress` 会把「整句只由派发、建会话、等待接单等流程词组成」的文案当作占位吞掉，running 卡片只显示真正具体的进展（「第 3 轮」「正在读取文件」）。所以第 6 行那条「已派发，正在开任务会话」不会在顶部「进行中」徽标下重复出现。
+
 > **R-07（D198）之后**：`deps.apply` 的 CAS 命中（上表 3 / 7 两条主路径，以及任何走 `applyWithReceipt` 的迁移）还会推一条
 > SSE `activity`（`{ bots, total, reason: 'task' }`，受影响的两行 = 执行方 + 派单方）。它只服务「侧栏那一行可能要变」，
 > 不改本表任何一条状态口径，也不写 `work_item_events`；对账那几条（第 9 行，直接 `upsertTask`）不经过 `apply`，
