@@ -203,9 +203,24 @@ test('approvalMode: off never silences D219: skill.promote and acp.delegate stay
   for (const preset of ['strict', 'standard', 'open'] as const) {
     const f = fixture();
     try {
-      f.write('off-bot', 'id: off-bot\nname: OffBot\napprovalMode: off\n');
+      // Even an explicit allow in the old bot config must not survive: D219 settles these before the off modifier.
+      f.write(
+        'off-bot',
+        'id: off-bot\nname: OffBot\napprovalMode: off\nsecurity:\n  rules:\n    skill.promote: allow\n    acp.delegate: allow\n',
+      );
       migrateLegacyApprovalMode(f.botsDir, f.backupsDir, preset);
-      const rules = effectiveFor(preset, f.security('off-bot'));
+      const security = f.security('off-bot') as { rules?: Record<string, string> };
+      assert.equal(
+        security.rules?.['skill.promote'],
+        'ask',
+        `skill.promote must be persisted as ask (never allow) under ${preset}`,
+      );
+      assert.equal(
+        security.rules?.['acp.delegate'],
+        'ask',
+        `acp.delegate must be persisted as ask (never allow) under ${preset}`,
+      );
+      const rules = effectiveFor(preset, security);
       assert.equal(rules['skill.promote'], 'ask', `skill.promote must stay ask under ${preset}`);
       assert.equal(rules['acp.delegate'], 'ask', `acp.delegate must stay ask under ${preset}`);
     } finally {
