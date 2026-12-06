@@ -62,6 +62,46 @@ function findPasswordTypeAttrs(program: unknown, sourceText: string): string[] {
   return hits;
 }
 
+/**
+ * 一条 `import` 是不是**纯类型**导入。
+ *
+ * 两种写法等价：`import type { A } from '…'` 的 `importKind` 在声明上，
+ * `import { type A } from '…'` 的 `importKind` 在每个 specifier 上。只看声明会把后者误报成 runtime import。
+ * 空 specifier（`import {} from '…'` 与 `import '…'` 在 AST 上无法区分）会真实执行目标模块，按 runtime 处理。
+ */
+function isTypeOnlyImport(node: AstNode): boolean {
+  if (node.importKind === 'type') return true;
+  const specifiers: AstNode[] = Array.isArray(node.specifiers) ? node.specifiers : [];
+  return specifiers.length > 0 && specifiers.every((specifier) => specifier.importKind === 'type');
+}
+
+/** 扫描一个测试文件对 `../web/src` 的直接引用（import / 动态 import / 裸字面量），返回违规描述。 */
+function findDirectWebSrcImports(rel: string, text: string, program: unknown): string[] {
+  const violations: string[] = [];
+  walk(program, (node, ancestors) => {
+    if (node.type === 'ImportDeclaration' && !isTypeOnlyImport(node)) {
+      const src = node.source?.value;
+      if (typeof src === 'string' && src.includes('../web/src')) violations.push(`${rel}: runtime import ${src}`);
+    }
+    if (node.type === 'ImportExpression') {
+      const inTypeQuery = ancestors.some((a) => a.type === 'TSTypeQuery' || a.type === 'TSImportType');
+      const src = node.source?.value;
+      if (!inTypeQuery && typeof src === 'string' && src.includes('../web/src')) {
+        violations.push(`${rel}: runtime dynamic import ${src}`);
+      }
+    }
+    if (node.type === 'Literal' && typeof node.value === 'string' && node.value.includes('../web/src')) {
+      const inImport = ancestors.some(
+        (a) => a.type === 'ImportDeclaration' || a.type === 'ExportNamedDeclaration' || a.type === 'ImportExpression' || a.type === 'TSImportType',
+      );
+      if (!inImport) {
+        violations.push(`${rel}: literal ${node.value} (${text.slice(Math.max(0, node.start - 20), node.end + 10).trim()})`);
+      }
+    }
+  });
+  return violations;
+}
+
 test('SQLite boundary: new DatabaseSync(...) is restricted to approved opening modules', () => {
   const allowed = new Set([
     'src/util/db.ts',
@@ -191,29 +231,33 @@ test('Frontend test helper invariant: test/*.test.ts never reads or runtime-impo
   for (const rel of walkFiles('test', ['.ts'])) {
     if (rel === 'test/repo-invariants.test.ts' || rel.startsWith('test/helpers/')) continue;
     const { text, program } = parseFile(rel);
-    walk(program, (node, ancestors) => {
-      if (node.type === 'ImportDeclaration' && node.importKind !== 'type') {
-        const src = node.source?.value;
-        if (typeof src === 'string' && src.includes('../web/src')) violations.push(`${rel}: runtime import ${src}`);
-      }
-      if (node.type === 'ImportExpression') {
-        const inTypeQuery = ancestors.some((a) => a.type === 'TSTypeQuery' || a.type === 'TSImportType');
-        const src = node.source?.value;
-        if (!inTypeQuery && typeof src === 'string' && src.includes('../web/src')) {
-          violations.push(`${rel}: runtime dynamic import ${src}`);
-        }
-      }
-      if (node.type === 'Literal' && typeof node.value === 'string' && node.value.includes('../web/src')) {
-        const inImport = ancestors.some(
-          (a) => a.type === 'ImportDeclaration' || a.type === 'ExportNamedDeclaration' || a.type === 'ImportExpression' || a.type === 'TSImportType',
-        );
-        if (!inImport) {
-          violations.push(`${rel}: literal ${node.value} (${text.slice(Math.max(0, node.start - 20), node.end + 10).trim()})`);
-        }
-      }
-    });
+    violations.push(...findDirectWebSrcImports(rel, text, program));
   }
   assert.deepEqual(violations, [], `Use importWeb() / readWebSource() from ./helpers/web.js:\n${violations.join('\n')}`);
+});
+
+test('Frontend test helper invariant: inline `type` specifiers are type-only imports (#738)', () => {
+  const scan = (code: string) => {
+    const name = 'injected.test.ts';
+    return findDirectWebSrcImports(name, code, parseSnippet(name, code));
+  };
+
+  assert.deepEqual(
+    scan("import { type AppState } from '../web/src/store/state.js';"),
+    [],
+    'import { type AppState } 是纯类型导入，不能报成 runtime import',
+  );
+  assert.deepEqual(
+    scan("import { type AppState, createApp } from '../web/src/store/state.js';"),
+    ['injected.test.ts: runtime import ../web/src/store/state.js'],
+    'import { type A, B } 混有值导入，必须报 runtime import',
+  );
+  // 空 specifier 与 `import '…'` 一样会执行目标模块（副作用），保持修复前语义：仍算 runtime import。
+  assert.deepEqual(
+    scan("import {} from '../web/src/store/state.js';"),
+    ['injected.test.ts: runtime import ../web/src/store/state.js'],
+    'import {} 没有 specifier 可证明是类型导入，按 runtime 处理',
+  );
 });
 
 test('Lint suppression discipline: every oxlint-disable-next-line must carry a -- <reason>', () => {
