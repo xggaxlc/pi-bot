@@ -101,9 +101,15 @@ interface BotFile {
 const settingsYaml = new FileStampCache<SettingsFile>((file) => readYaml<SettingsFile>(file, {}));
 const botYamlFile = new FileStampCache<BotFile>((file) => readYaml<BotFile>(file, {}));
 
-/** Only `writeGlobalSettings` / `writeModelCompaction` / `writeBotOverrides` may hand out the parsed object. */
+/** Cloned per read so no caller mutates the entry held by `settingsYaml`. */
 function settingsFile(): SettingsFile {
-  return settingsYaml.get(PATHS.settings) ?? {};
+  const parsed = settingsYaml.get(PATHS.settings);
+  return parsed === undefined ? {} : structuredClone(parsed);
+}
+
+/** Drop the cached `bot.yaml` overrides view when another module rewrites `bot.yaml` directly. */
+export function invalidateBotOverridesCache(botId: string): void {
+  botYamlFile.invalidate(botFilePath(botId));
 }
 
 /**

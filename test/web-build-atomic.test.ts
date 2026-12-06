@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
  */
 
 const REAL_SCRIPT = fileURLToPath(new URL('../web/scripts/build-public.mjs', import.meta.url));
+const REAL_BIN_HELPER = fileURLToPath(new URL('../web/scripts/run-web-bin.mjs', import.meta.url));
 
 const dirs: string[] = [];
 after(() => {
@@ -107,8 +108,9 @@ function makeFakeRepo(options: { mode?: ViteMode; existingPublic?: Record<string
   const web = path.join(root, 'web');
   fs.mkdirSync(path.join(web, 'scripts'), { recursive: true });
   fs.mkdirSync(path.join(web, 'node_modules', '.bin'), { recursive: true });
-  // 真脚本原样拷进去：测的就是它。
+  // 真脚本与共用工具解析器原样拷进去：测的就是它们。
   fs.copyFileSync(REAL_SCRIPT, path.join(web, 'scripts', 'build-public.mjs'));
+  fs.copyFileSync(REAL_BIN_HELPER, path.join(web, 'scripts', 'run-web-bin.mjs'));
   fs.writeFileSync(path.join(web, 'scripts', 'precompress.mjs'), precompressStub(), { mode: 0o755 });
   fs.writeFileSync(path.join(web, 'node_modules', '.bin', 'vite'), viteStub(options.mode ?? 'ok'), { mode: 0o755 });
   fs.writeFileSync(
@@ -257,4 +259,73 @@ test('Y-3: npm run build:web 走 build-public.mjs（不再让 vite 直接清空 
   assert.ok(staging >= 0 && vite > staging && swap > vite, '顺序必须是：建临时目录 → vite --outDir 临时目录 → 替换 public');
   assert.match(source, /renameSync/, '替换必须是 rename（原子），不能是 rm + 拷贝');
   assert.doesNotMatch(source, /rmSync\(publicDir/, '不许先删 public/ 再写：那正是断电白屏的成因');
+});
+
+test('Windows 跨平台解析：优先直接用 Node 跑 typescript/vite JS 入口，绕开 .bin POSIX shell 脚本', async () => {
+  const { resolveWebBin } = (await import(REAL_BIN_HELPER)) as {
+    resolveWebBin: (
+      webDir: string,
+      command: string,
+      args: string[],
+      platform?: NodeJS.Platform,
+    ) => { executable: string; args: string[]; shell: boolean } | null;
+  };
+  const root = tempDir('pi-bot-win-bin-');
+  const web = path.join(root, 'web');
+  fs.mkdirSync(path.join(web, 'node_modules', '.bin'), { recursive: true });
+  fs.mkdirSync(path.join(web, 'node_modules', 'typescript', 'bin'), { recursive: true });
+  fs.mkdirSync(path.join(web, 'node_modules', 'vite', 'bin'), { recursive: true });
+  const tscEntry = path.join(web, 'node_modules', 'typescript', 'bin', 'tsc');
+  const viteEntry = path.join(web, 'node_modules', 'vite', 'bin', 'vite.js');
+  fs.writeFileSync(tscEntry, '#!/usr/bin/env node\n', 'utf8');
+  fs.writeFileSync(viteEntry, '#!/usr/bin/env node\n', 'utf8');
+  // 模拟 Windows npm ci 生成的同目录 POSIX sh 包装与 .cmd 包装
+  fs.writeFileSync(path.join(web, 'node_modules', '.bin', 'tsc'), '#!/bin/sh\nexit 1\n', 'utf8');
+  fs.writeFileSync(path.join(web, 'node_modules', '.bin', 'tsc.cmd'), '@ECHO off\r\n"%~dp0\\..\\typescript\\bin\\tsc" %*\r\n', 'utf8');
+
+  const tscWin = resolveWebBin(web, 'tsc', ['--noEmit'], 'win32');
+  assert.deepEqual(tscWin, { executable: process.execPath, args: [tscEntry, '--noEmit'], shell: false });
+
+  const viteWin = resolveWebBin(web, 'vite', ['build', '--outDir', 'out'], 'win32');
+  assert.deepEqual(viteWin, { executable: process.execPath, args: [viteEntry, 'build', '--outDir', 'out'], shell: false });
+
+  // 没有 package JS 入口但有 .bin/<cmd>.cmd 指向另一个 JS 时也能抽出路径，绕开 cmd.exe
+  const customRoot = tempDir('pi-bot-win-cmd-');
+  const customWeb = path.join(customRoot, 'web');
+  fs.mkdirSync(path.join(customWeb, 'node_modules', '.bin'), { recursive: true });
+  fs.mkdirSync(path.join(customWeb, 'node_modules', 'custom-pkg', 'bin'), { recursive: true });
+  const customEntry = path.join(customWeb, 'node_modules', 'custom-pkg', 'bin', 'tool.mjs');
+  fs.writeFileSync(customEntry, 'console.log("ok");\n', 'utf8');
+  fs.writeFileSync(
+    path.join(customWeb, 'node_modules', '.bin', 'custom-tool.cmd'),
+    '@ECHO off\r\n"%dp0%\\node_modules\\custom-pkg\\bin\\tool.mjs" %*\r\n',
+    'utf8',
+  );
+  // %dp0% 场景验证 %~dp0 常见写法
+  fs.writeFileSync(
+    path.join(customWeb, 'node_modules', '.bin', 'rel-tool.cmd'),
+    '@ECHO off\r\n"%~dp0\\..\\custom-pkg\\bin\\tool.mjs" %*\r\n',
+    'utf8',
+  );
+  assert.deepEqual(resolveWebBin(customWeb, 'rel-tool', ['--flag'], 'win32'), {
+    executable: process.execPath,
+    args: [customEntry, '--flag'],
+    shell: false,
+  });
+});
+
+test('缺构建工具失败时也要清掉临时 staging 目录，成功替换的 public/ 权限非 0700', () => {
+  const repo = makeFakeRepo();
+  fs.rmSync(path.join(path.dirname(path.dirname(repo.web)), 'node_modules', '.bin', 'vite'));
+  const failRes = runBuild(repo.web);
+  assert.notEqual(failRes.status, 0);
+  assert.deepEqual(leftovers(repo.root), [], '找不到工具退出时不能留下 .tmp-pibot-public-*');
+
+  const okRepo = makeFakeRepo();
+  const okRes = runBuild(okRepo.web);
+  assert.equal(okRes.status, 0, `${okRes.stdout}${okRes.stderr}`);
+  if (process.platform !== 'win32') {
+    const mode = fs.statSync(okRepo.publicDir).mode & 0o777;
+    assert.equal(mode & 0o055, 0o055, `public/ 目录不应停在 0700：实际 ${mode.toString(8)}`);
+  }
 });

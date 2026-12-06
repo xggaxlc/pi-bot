@@ -72,7 +72,7 @@ const IMPORT_RULES = [
   {
     id: 'runtime-no-plugin-internals',
     title: 'src/runtime 不得依赖 plugins 的标记/防护实现',
-    from: [/^src\/runtime\//],
+    from: [/^src\/runtime(?:\.ts$|\/)/],
     // 这两份实现搬到了 `src/security/`（T8），那一层就是给 runtime 依赖的，所以只盯 `plugins/`：
     // 谁把它们搬回 plugins 就会被这条规则抓住。`src/security/` 不在匹配里 —— 搬家的意义正是让这些
     // 依赖变合法，如果仍然算违规，那 19 条边只是换了个路径继续待在基线里，等于没搬。

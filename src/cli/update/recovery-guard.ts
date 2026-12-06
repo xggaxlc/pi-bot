@@ -108,7 +108,12 @@ export function recoverInterruptedUpgrade(input: InterruptRecoveryInput): Interr
   const dirtyNow = (): ReturnType<typeof git> =>
     git(['status', '--porcelain', '-z', '-uall', '--no-renames'], { cwd: targetDir });
   let dirty = dirtyNow();
-  if (dirty.code === 0 && !dirty.stdout) return { kind: 'ok', notes };
+  if (dirty.code !== 0) {
+    return refuse(
+      `步骤 pull 拒绝升级：${describeDirtyTree(dirty)}；请先由维护者检查仓库状态，代码未合并、服务未重启。`,
+    );
+  }
+  if (!dirty.stdout) return { kind: 'ok', notes };
 
   // 脏树闸门对「用户真的改了代码」必须照旧拒绝。先问一句：这是不是上一次升级自己写了一半？
   const evidence = interruptionEvidence(priorReport ?? null, priorCheckpoint);

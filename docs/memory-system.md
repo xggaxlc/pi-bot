@@ -227,7 +227,7 @@ sequenceDiagram
 
 1. **触发入口与隔离范围**：
    - `CompactionTask.beforeCompact`（`src/plugins/memory.ts`）传入 `reason: 'compact'`；
-   - `ConversationService.resetThread`（`src/runtime/conversation-service.ts`）传入 `reason: 'reset'`。
+   - `ConversationService.resetThread`（`src/runtime/conversation-service/`，`src/runtime/conversation-service.ts` 保留重导出）传入 `reason: 'reset'`。
    - 两处均在重冻 `AppMemory` 快照前调用 `Platform.enqueueDmDistill(conversationId, reason)`，以 `ownership: { kind: 'conversation' }` + `background: true` 异步入队。**只处理 `kind === 'dm'` 的会话**，工单、分身与定时任务会话不进入此路径。
 2. **幂等键与提取窗口**：
    - 幂等键写在 `index_state`：`distilled:dm:<conversationId>:<headEntryId>`（配合进程内 `inFlightDmDistills` 单飞去重）。
@@ -266,7 +266,7 @@ sequenceDiagram
 
 ## 6. 召回、检索与淘汰（L2 + L3）
 
-### 6.1 会话实时增量索引（`src/runtime/live-view.ts`）
+### 6.1 会话实时增量索引（`src/runtime/live-view/index-queue.ts`）
 
 - 每当订阅会话收到新 `EntryRecord`，`LiveView.indexEntry()` 将其转换为可展示文本推入内存队列 `memoryIndexQueue`，由 `50ms` 定时器批量写入 `chunks` + `chunks_fts`，绝不阻塞事务提交。
 - **索引范围**：用户消息、助手回复（不含 `thinking` 推理块）、Bot 间消息、系统通知、工具结果（`role === 'tool'` 截断前 `2000` 字符，标记 `kind = 'tool'`）以及上下文压缩摘要（标记 `kind = 'summary'`）；少于 3 个字符的极短碎片忽略。
@@ -367,7 +367,7 @@ SQLite FTS5 `trigram` 分词器天然支持中英文子串匹配，但**对少�
 | `src/memory/provider.ts` | 外部记忆扩展接口 `MemoryProvider` 类型定义 |
 | `src/memory/service.ts` | `MemoryService`：检索（`searchMemory` 含 `D46` 审计行）、展开（`sessionRead`）、任务后提炼入队（`scheduleTaskMemoryDistill`）；`USER.md` 的写路径不在这里（只剩 `PUT /api/memory/user` → `MemoryStore.replaceAll`） |
 | `src/plugins/memory.ts` | 4 个记忆工具、3 个系统提示 Section、压缩前自动入队 DM 蒸馏与重冻快照 Hook |
-| `src/runtime/live-view.ts` | `indexEntry` / `flushIndexQueue` / `flushIndexNow`：对话流异步增量写入 `chunks` |
+| `src/runtime/live-view/index-queue.ts` | `indexEntry` / `flushIndexQueue` / `flushIndexNow`：对话流异步增量写入 `chunks`（由 `live-view.ts` 统一构造暴露） |
 | `src/runtime/platform.ts` | `refreshBeforeDispatch`、`applyRetention`、`refreshMemory`、`enqueueDmDistill`，以及 `memoryView` / `searchMemory` / `sessionRead` / `scheduleTaskMemoryDistill` 的转发（核心实现在 `src/memory/service.ts` 与 `src/runtime/platform-facets.ts`） |
 | `test/memory-distill.test.ts` | 任务后提炼与 DM 自动蒸馏单测及集成测试 |
 | `test/memory-journal.test.ts` / `test/memory-journal-timezone.test.ts` / `test/memory-journal-route.test.ts` | journal 写入、实例时区切天、90 天窗口与只读路由测试 |

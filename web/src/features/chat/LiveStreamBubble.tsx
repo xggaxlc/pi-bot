@@ -116,10 +116,14 @@ export const LiveStreamBubble: React.FC<LiveStreamBubbleProps> = ({
   const streamRef = useRef(stream);
   streamRef.current = stream;
   const lastNotifiedRef = useRef<LiveStreamFields | null>(null);
+  const wasRunningRef = useRef(running);
   useIsomorphicLayoutEffect(() => {
     const previous = lastNotifiedRef.current;
+    const wasRunning = wasRunningRef.current;
     lastNotifiedRef.current = streamRef.current;
+    wasRunningRef.current = running;
     if (previous === null) return; // 首次挂载由主 effect 负责初始定位，这里不抢
+    if (!running && !wasRunning) return; // 空闲帧重建 tools: [] 等空引用时不再虚触贴底
     if (
       previous.partial === streamRef.current.partial &&
       previous.partialThinking === streamRef.current.partialThinking &&

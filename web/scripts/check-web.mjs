@@ -16,11 +16,11 @@
  *   2. `vite build --outDir <唯一临时目录>`：**绝不**写仓库的 `public/`
  *   3. `precompress.mjs <outDir>`：生成并校验 `.gz` / `.br`（缺一个就失败，见 W-a）
  */
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runWebBin } from './run-web-bin.mjs';
 
 const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const keep = process.argv.includes('--keep');
@@ -38,15 +38,9 @@ class StepFailure extends Error {
  * 不用 `npx`：少一层解析，报错信息也直接指向本工作区的二进制。
  */
 function runStep(step, command, args) {
-  let executable;
-  if (command === 'node') {
-    executable = process.execPath;
-  } else {
-    executable = path.join(WEB_DIR, 'node_modules', '.bin', command);
-    if (!fs.existsSync(executable)) throw new StepFailure(`${step}（找不到 ${executable}，先在 web/ 里跑 npm ci）`, 1);
-  }
   console.log(`\ncheck:web: ▶ ${step}`);
-  const result = spawnSync(executable, args, { cwd: WEB_DIR, stdio: 'inherit' });
+  const result = runWebBin(WEB_DIR, command, args, { cwd: WEB_DIR });
+  if (!result) throw new StepFailure(`${step}（找不到 ${command}，先在 web/ 里跑 npm ci）`, 1);
   if (result.error) throw new StepFailure(`${step}（无法启动：${result.error.message}）`, 1);
   if (result.status !== 0) throw new StepFailure(step, result.status ?? 1);
 }

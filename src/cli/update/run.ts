@@ -21,7 +21,6 @@ import type {
 } from '../upgrade-guard.js';
 import {
   currentReleaseTagVersion,
-  describeDirtyTree,
   describeFetchFailure,
   execGit,
   findRepoRoot,
@@ -55,7 +54,7 @@ import {
   readUpgradeCheckpoint,
   writeUpgradeCheckpoint,
 } from '../upgrade-checkpoint.js';
-import { recoverInterruptedUpgrade } from './recovery-guard.js';
+import { isWorktreeClean, recoverInterruptedUpgrade } from './recovery-guard.js';
 import {
   DEFAULT_UPGRADE_HEARTBEAT_MS,
   STALE_UPGRADE_REPORT_MS,
@@ -73,39 +72,6 @@ import type { RunUpgradeOptions, UpgradeResult } from './options.js';
  */
 const UPGRADE_STEPS = ['preflight', 'backup', 'pull', 'deps', 'typecheck', 'build', 'sync', 'restart', 'probe', 'rollback'] as const;
 type UpgradeStepName = (typeof UPGRADE_STEPS)[number];
-
-/**
- * 核对「半合并的工作树」时可以拿来做基准的提交，按可能性从高到低。
- *
- * 正常情况下断点标记里已经写死了 `targetCommit`，这个函数根本不会被调用——它只服务一种一次性的现场：
- * 本版本之前的升级（那时还没有断点标记）在合并中途被打断，盘上只剩 `upgrade-status.json` 里的 `current: pull`
- * 与 `fromCommit`。那种情况下「那次要合并到哪一版」没有记录，只能靠内容核对反推：候选按可能性从高到低排，
- * 每个都要让**所有**脏文件逐字节命中才算对上。
- *
- * `FETCH_HEAD` 排最后：`--branch` 路径的 mergeRef 就是它；而 `latest` 路径那条 `fetch --tags` 会把多个 ref
- * 写进 FETCH_HEAD，`rev-parse FETCH_HEAD` 取第一条，未必是当时要合并的那一版，所以只当兜底。
- */
-function verifyTargetCandidates(
-  resolved: ReturnType<typeof resolveUpgradePullTarget>,
-  targetDir: string,
-  git: typeof execGit,
-): string[] {
-  if ('error' in resolved) return [];
-  const candidates: string[] = [];
-  if (resolved.kind === 'tag' || resolved.kind === 'branch' || resolved.kind === 'master') {
-    // 显式指定了 tag / 分支：mergeRef 就是确定的那个 ref。分支取 FETCH_HEAD（同一次 fetch 写的）。
-    candidates.push(resolved.mergeRef || 'FETCH_HEAD');
-  }
-  // 稳定通道：候选是本地已有的稳定 tag，最新在前（那次合并的目标通常就是当时的最新版）。
-  const tags = git(['tag', '--list', 'v[0-9]*', '--sort=-v:refname'], { cwd: targetDir, timeout: 10000 });
-  if (tags.code === 0 && tags.stdout) {
-    for (const tag of tags.stdout.split('\n').map((line) => line.trim()).filter(Boolean).slice(0, 5)) {
-      if (!candidates.includes(tag)) candidates.push(tag);
-    }
-  }
-  if (!candidates.includes('FETCH_HEAD')) candidates.push('FETCH_HEAD');
-  return candidates;
-}
 
 /**
  * Run smooth automated upgrade pipeline.
@@ -397,6 +363,8 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
     });
     if (recovery.kind === 'refused') return finish(false, recovery.message);
     for (const note of recovery.notes) addStep('pull', true, note);
+    // 守卫放行说明工作树已确认干净（含原本干净或已完成半合并恢复）：把上一次残留的 pull 检查点划掉，防止后续重用。
+    if (priorCheckpoint?.phase === 'pull') clearUpgradeCheckpoint(dataDir, priorCheckpoint.pid);
 
     const fetchRes = git(['fetch', ...resolved.fetchArgs], { cwd: targetDir, timeout: 30000 });
     if (fetchRes.code !== 0) {
@@ -483,6 +451,8 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       });
       const mergeRes = git(['merge', '--ff-only', mergeRef], { cwd: targetDir });
       if (mergeRes.code !== 0) {
+        // fast-forward 未修改工作树就失败时，不存在半合并现场，顺手清理这次写的 pull 检查点以免下次误判。
+        if (isWorktreeClean(targetDir, git)) clearUpgradeCheckpoint(dataDir, process.pid);
         return finish(
           false,
           `步骤 pull 代码快进合并失败: git merge --ff-only ${mergeRef} 未能快进合并\n${mergeRes.stderr || mergeRes.stdout}`,

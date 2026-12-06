@@ -36,7 +36,7 @@
 
 ## `bot.db` 表
 
-列以 `src/db.ts` 的 `CREATE TABLE` 为准。这里只记分工，不抄每一列。
+列以 `src/db/schema.ts` 的 `CREATE TABLE` 为准（`src/db.ts` 为外观与重导出）。这里只记分工，不抄每一列。
 
 | 表 | 一行是什么 | 不要做的事 |
 |---|---|---|
@@ -117,18 +117,18 @@
 
 `work_ledger_meta` 只有一行（`id = 1`）：`phase`（当前固定写为 `'cleaned'`）、三张旧源表指纹计数（`tasks_n` / `subagent_n` / `routine_n`，新装库全为 0）、`migrated_at`。
 
-**新装与老实例（`BOT_DB_SCHEMA_VERSION = 2`，D232）。** 确认实例已升至 `v0.8.0` 后，D232 已整块移除 `< v0.6.0` 的旧三表（`tasks` / `subagent_runs` / `scheduled_task_runs`）回填、对账与离线迁移 CLI（原 `scripts/migrate-work-items.ts`、`src/db-legacy-board.ts`、`src/runtime/work-items-verify.ts` 已删除），**不再支持从 `< 0.6.0` 直接升级**（必须先经 `v0.8.0` 完成过渡）：
+**新装与老实例（D232 清理于 Schema v2，当前 `BOT_DB_SCHEMA_VERSION = 11`）。** 确认实例已升至 `v0.8.0` 后，D232 已整块移除 `< v0.6.0` 的旧三表（`tasks` / `subagent_runs` / `scheduled_task_runs`）回填、对账与离线迁移 CLI（原 `scripts/migrate-work-items.ts`、`src/db-legacy-board.ts`、`src/runtime/work-items-verify.ts` 已删除），**不再支持从 `< 0.6.0` 直接升级**（必须先经 `v0.8.0` 完成过渡）：
 
 - 新装库或已清理库：`bootWorkItems()` 确保 `work_items`、`work_item_events`、`work_ledger_meta`（`phase='cleaned'`）就绪；已清理库直接返回 `noop-cleaned`。
 - 残留旧三表但**一行都没有**：没有东西可迁，`bootWorkItems()` 建空账本（已有行与 meta 不动）、删掉空的旧三表、置 `phase='cleaned'`（D232 补充）。
 - 残留旧三表有行且 `work_items` 已存在：只有 `work_ledger_meta.phase` 是 `'backfilled'` / `'cleaned'`（回填已做完）时，`bootWorkItems()` 才自动 `DROP` 残留旧三表并置 `'cleaned'`；没有 meta 行（迁移半截）抛 `WorkItemsBootError`（`exitCode = 5`），不动旧表。
 - 残留旧三表有行且**没有** `work_items`（`< 0.6.0` 未过渡旧库）：`bootWorkItems()` 直接抛出 `WorkItemsBootError`（`exitCode = 5`）拒绝启动，提示先使用 `v0.8.0` 完成迁移。
 
-`BOT_DB_SCHEMA_VERSION` 的规则见 `src/db.ts`：新装库的结构快照在 `test/fixtures/bot-db-schema.json`，结构变了不 bump，`test/db-schema-version.test.ts` 就红。
+`BOT_DB_SCHEMA_VERSION` 定义在 `src/db/schema.ts:39`（由 `src/db.ts` 重导出）：新装库的结构快照在 `test/fixtures/bot-db-schema.json`，结构变了不 bump，`test/db-schema-version.test.ts` 就红。
 
 ### `receipts` 与 `receipt_work_items`（单写者回执 Outbox，Schema v7，D258）
 
-[`src/runtime/receipt-outbox-store.ts`](../../src/runtime/receipt-outbox-store.ts) 与 [`src/runtime/receipt-outbox.ts`](../../src/runtime/receipt-outbox.ts) 将原本分散在 `work_items.meta` 上的五个回执键收口到独立 Outbox 两表（由 `migrateBotDb()` 与 `bootWorkItems()`/`createEmptyLedger()` 幂等创建；`bootWorkItems()` 在检测到旧 `$.receipt` 键时先以 `VACUUM INTO` 备份，随后单事务迁移与自愈并清掉旧键）：
+[`src/runtime/receipt-outbox-store.ts`](../../src/runtime/receipt-outbox-store.ts)（barrel，实现见 `src/runtime/receipt-outbox/`）与 [`src/runtime/receipt-outbox.ts`](../../src/runtime/receipt-outbox.ts) 将原本分散在 `work_items.meta` 上的五个回执键收口到独立 Outbox 两表（由 `migrateBotDb()` 与 `bootWorkItems()`/`createEmptyLedger()` 幂等创建；`bootWorkItems()` 在检测到旧 `$.receipt` 键时先以 `VACUUM INTO` 备份，随后单事务迁移与自愈并清掉旧键）：
 
 - **`receipts`**：主键 `id`（逻辑回执基 id：`report:<id>[:round]` / `subagent-report:<runId>` / `sched-report:<runId>` / 历史 `report-batch:<origin>:<ts>`）、`kind`（`'assignment' | 'subagent' | 'routine_run' | 'batch'`）、`conversation_id`、`status`（`'pending' | 'delivered' | 'exhausted' | 'waived'`）、`attempt_seq`（从 0 起单调递增）、全局唯一 `active_request_id`（唯一索引 `idx_receipts_active_req`：`0 → id`、`1 → :re`、`>=2 → :a<k>`，另含启动收编来的在途旧 `receipt-copy:`）、`active_submission_id`、`failure_retries`（仅故障重试消耗，Stop 撤回恢复不加）、`withdrawn_at`（**撤回意图**，Schema v9 / #512-1 / #518-1 / #519-1：Stop 在 abort **之前**先把它写上，`pending` 行带着它时判死那条 CAS 会被 `withdrawn_at IS NULL` 拦下，只能走 `stop_recovery` 无损推进；巡检读到 `queued` 不清掉它也不往后推 `next_check_at`，只由 `abortWithQueueRecovery` 在确认未被撤回或 `advanceReceiptAttempt` / 终态转换落定后清除，意图本身从不作判定，真值永远读底座。**唯一例外**：目标会话已经解析不出来（`target_missing`）时 `stop_recovery` 永远不可能发生，`markReceiptExhausted({ clearWithdrawnIntent: true })` 把「清意图 + 判死」放进同一条 `UPDATE` 一次落定，否则该行会永久 `pending` 并每 60 秒重扫一次）、`next_check_at`（双重语义：`pending` 行是下一次巡检时刻，部分索引 `idx_receipts_pending`：`WHERE status = 'pending'`；`exhausted` 行是**迟到落地观察窗口的截止时刻**，部分索引 `idx_receipts_late_landing`：`WHERE status = 'exhausted'`——窗口内每拍只读底座、命中 `entry` 就 `allowFromExhausted` 回滚成 `delivered`，到点收窗前在锁内做最后一次 `entry` 复核（#518-4），仍未落地才置回 `NULL` 并写唯一一条「没能送到」）、`created_at`、`delivered_at`、`updated_at`、`legacy_copies_json`（仅升级过渡使用，`reconcileLegacyReceipts()` 按**完整历史**——首交、每次 `:re` / `:a<k>`、旧副本——对完账并在全部多余在途副本作废后清空；`delivered` / 已落地行仍继续作废多余排队副本（#518-2），若 `withdrawSubmission` 失败（含端口未接线）则保留待清理副本 ID 留待下次启动重试（#518-3 / #519-4）；仅迁移观察标记（`checkLateLanding: true`）可在 24h 内点亮 `RECEIPT_LATE_LANDING_WATCH_MS` 那套运行期观察窗口，见 #512-2。**这一列只由清理成功路径收缩**：`setLegacyCopies(剩余)` 变短、`clearLegacyCopies()` 消失；`markReceiptDelivered` / `markReceiptExhausted` / `markReceiptWaived` 一律不写它（#519-3 / #520，曾经的 `preserveLegacyCopies` 开关已删除——默认安全，不靠调用方记得传参），否则「撤回失败的副本」这条唯一线索被抹掉后它照样落地，就是第二份回执）。
 - [回执生命周期](../../src/runtime/receipt-lifecycle.ts) 区分待投递、迁移待观察、观察中、观察已关闭、已送达与免投递。收窗同时消费观察标记，不清除待撤回 ID；启动时只为待投递或正在做迁移观察的回执保留一个在途请求，其余全部撤回。仅供清理的副本不会触发送达或重开已关闭的窗口。终态回执无法解析目标会话时，在创建后 24 小时内继续对账；超期仍无目标则告警并在原 JSON 标记 `orphaned`，保留副本 ID，不再自动扫描。补回 `receipts.conversation_id` 后下次启动继续清理。
@@ -183,7 +183,7 @@
 | `pi.reset` | `divider` | 上下文重置分隔线 |
 | `pi.compaction` | `divider`（`kind:'app.compaction'`） | 压缩摘要：前端折叠成一行，点开在 `MessageDialog` 看 markdown |
 
-**线程的只读视图在 `src/runtime/thread-query.ts`（D127）。** `ThreadQuery` 负责聊天窗口与侧栏（当前话题、历史分页、话题列表），`Platform` 上只留一行委托。它不读 `taskConversationId`。`transcriptForTask` 留在 `Platform`（D131）：按 `executionConversationId` 读该会话的当前话题；id 是分身（`sa` 开头）时改读 `subagentConversationId`。不做 DM 区间扫描。`subscribe` / `liveState` 仍不属于 `ThreadQuery`。
+**线程的只读视图在 `src/runtime/thread-query/`（`src/runtime/thread-query.ts` 保留重导出，D127）。** `ThreadQuery` 负责聊天窗口与侧栏（当前话题、历史分页、话题列表），`Platform` 上只留一行委托。它不读 `taskConversationId`。`transcriptForTask` 留在 `Platform`（D131）：按 `executionConversationId` 读该会话的当前话题；id 是分身（`sa` 开头）时改读 `subagentConversationId`。不做 DM 区间扫描。`subscribe` / `liveState` 仍不属于 `ThreadQuery`。
 
 **执行弹窗读的是「一条执行」，不是一页。** 同一条执行有三个读口，都以 `taskConversationId`（工单会话 / 分身会话 / 执行方 dm 回退，D131）为锚：首屏 `GET /api/threads/:cid?taskId=` 给最新一页 `entries` **加**三样与窗口大小无关的东西——`specEntry`（这条执行收到的首条指令）、`entriesCursor`（往更早一页的游标，`null` 表示窗口已到这条执行的第一条记录）与 `topicSeq`（当前话题的**稳定标识**：话题起点那条 `pi.reset` 的 seq，`0` = 会话没重置过，`null` = 未知）；更早的步骤走 `GET /api/threads/:cid/entries?taskId=&cursor=`（`ThreadQuery.transcriptPage`：按**可显示 entry** 计数、停在 topic 起点、末页 `nextCursor` 为 `null`；不支持 `around`，也不接受 ascending 游标；响应同样带 `topicSeq`）。`topicSeq` 由 `ThreadQuery.topicStartSeq` 复用 `topicMark` 水位算出，**不依赖可见窗口**：话题超过一屏之后 `pi.reset` 分隔线就滑出窗口，`entries` 里再也找不到「换了话题」的证据（#485）。两个读口都在窗口 / 页面**之后**读它，所以它只可能比返回的条目新 —— 客户端拿到对不上的标识只会丢掉那一页，不会把别的执行拼进来。`ThreadQuery.specEntry` 单独扫首条指令：从最新往回扫到 topic 起点，优先取 `data.taskId` 命中的那条；没命中时，话题首条指令只在**没有归属标记**且读的就是请求指定的会话时才垫上，标了别的任务（或跨会话回退到执行方 dm）一律给 `null`（回退到执行方 dm 时不会借用别的任务的指令；平台目前只有一把访问密码、没有 per-user ACL，所以这里不做 cid↔taskId 的归属校验，将来上 ACL 时必须补），上限 `TRANSCRIPT_MAX_PAGES`（50 页 × 200 = 10,000 条原始记录），超限记一条日志并给 `null`；命中后缓存（entries 只追加，首条指令不再变）。前端 `specEntry` 优先于窗口，并按 **id** 从轨迹里排掉，同一条不会画两次。
 
@@ -199,7 +199,7 @@
 
 ## 历史 entry 不可改写
 
-durable 日志只追加。删除附件靠追加 `app.bot-file-removed` tombstone，过期清理靠「文件已不在」，两者都在**读取时**过滤（`live-view.ts` 的 `attachmentsFor`）。不要为了让界面消失去改 `data.attachments`：没有编辑 API，硬改 sqlite 会破坏重放。
+durable 日志只追加。删除附件靠追加 `app.bot-file-removed` tombstone，过期清理靠「文件已不在」，两者都在**读取时**过滤（`src/runtime/live-view/projection.ts` 的 `attachmentsFor`）。不要为了让界面消失去改 `data.attachments`：没有编辑 API，硬改 sqlite 会破坏重放。
 
 **附件是否还在，走 `src/media/uploads-gc.ts` 的 `isStoredUploadPresent`**（live-view 里由 `attachmentsFor` 统一调用）。它按 Bot 缓存 uploads 目录（30s TTL，未命中才 `stat`）。删文件后必须 `invalidateUploadsIndex()`，否则界面会把已删的文件当成还在。
 
@@ -209,7 +209,7 @@ durable 日志只追加。删除附件靠追加 `app.bot-file-removed` tombstone
 
 `bots/<id>/uploads/` 只由三个地方动（D115/D116）：
 
-1. `send_file` / 入站上传往里**写**。出站文件名必须随机（`src/media/outbound-files.ts` 的 `randomStoredName`）。`/api/bots/:id/uploads/:name` **无鉴权**，原名当 storedName 等于知道 botId 就能猜 URL。
+1. `send_file` / 入站上传往里**写**。出站文件名必须随机（`src/media/outbound-files/prepare.ts` 的 `randomStoredName`，由 `src/media/outbound-files.ts` 重导出）。`/api/bots/:id/uploads/:name` **无鉴权**，原名当 storedName 等于知道 botId 就能猜 URL。
 2. `DELETE /api/threads/:cid/entries/:eid/attachments/:idx` 按用户意图**删一个**。同一个 storedName 可能被多条 entry 或排队中的 InboxDoc 引用，删前 `scanAttachmentReferences`，**只有 0 引用才 unlink**；命中扫描上限按「有人引用」处理。
 3. `UploadsGc`（启动后 2 分钟首次、之后每 24 小时）按保留期 `uploads.retentionDays` 和配额 `uploads.quotaMb` **清理**。
 
@@ -233,7 +233,7 @@ durable 日志只追加。删除附件靠追加 `app.bot-file-removed` tombstone
 
 ## `bot.yaml` 的 `fallbackModel`（R-14，可选）
 
-存的是**模型引用字符串**（`<provider>/<modelId>`，或目录里的裸 id），解析走 `ModelManager.resolve()`。读写在 `src/domain/store.ts`：`BOT_FIELDS` 白名单 + `getBot()` 两处，缺一处就是「改个名字这个字段就没了」。
+存的是**模型引用字符串**（`<provider>/<modelId>`，或目录里的裸 id），解析走 `ModelManager.resolve()`。读写在 `src/domain/bot-schema.ts` + `src/domain/store/`（`src/domain/store.ts` 保留重导出）：`BOT_FIELDS` 白名单 + `getBot()` 两处，缺一处就是「改个名字这个字段就没了」。
 
 - **缺省 = 不启用备用模型**。没配时 `getBot()` 返回 `undefined`，保存任何其它字段都**不会**把这个键写进 `bot.yaml`（不造默认值、不写迁移、不改老文件）。
 - **脏值当没配**：空串、纯空白、不是字符串（手写 `fallbackModel: 123`）一律读作 `undefined`，**读取时不改文件**；下一次保存自然把那一行丢掉 —— 与 `pinned: "yes"` / `defaultEnv: " "` 同一口径。写口再收口一次，路由把请求体摊进 `BotConfig` 时非字符串不会落盘。

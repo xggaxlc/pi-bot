@@ -55,6 +55,7 @@ const DOC_PATTERNS = [
 const HOTSPOT_FILES = new Set([
   'src/config.ts',
   'src/db.ts',
+  'src/db/schema.ts',
   'src/domain/types.ts',
   'src/domain/settings.ts',
   'package.json',

@@ -4,7 +4,12 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { importWeb, readWebSource } from './helpers/web.js';
+import { createRequire } from 'node:module';
+import { h, importWeb, readWebSource, webRoot } from './helpers/web.js';
+
+const requireFromWeb = createRequire(path.join(webRoot, 'package.json'));
+const { act, create } = requireFromWeb('react-test-renderer');
+(globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const scrollFollowSourcePath = path.resolve(
@@ -99,4 +104,97 @@ test('行为断言：发消息时贴底（snapToBottomForSend）清除未读分�
     /const snapToBottomForSend\s*=\s*useCallback\(\(\)\s*=>\s*\{[\s\S]*?setAnchor\(null\);[\s\S]*?scrollToBottom\(\);[\s\S]*?confirmReadIfAllowed\(true\);[\s\S]*?\},/s,
     '发消息时调用 snapToBottomForSend 必须清除未读锚点、瞬时贴底并确认已读',
   );
+});
+
+test('行为断言（真 hook + ResizeObserver）：scrollHeight 不变仅 clientHeight 缩小时仍贴底，不误脱离跟随', async () => {
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevRO = (globalThis as Record<string, unknown>).ResizeObserver;
+  const resizeCallbacks: Array<() => void> = [];
+  const rafQueue: Array<() => void> = [];
+  (globalThis as Record<string, unknown>).ResizeObserver = class {
+    constructor(cb: () => void) {
+      resizeCallbacks.push(cb);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  (globalThis as Record<string, unknown>).window = {
+    requestAnimationFrame(cb: () => void) {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    },
+    cancelAnimationFrame() {},
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  try {
+    const { useChatScrollFollow } = await importWeb<{
+      useChatScrollFollow: (params: Record<string, unknown>) => {
+        scrollContainerRef: { current: unknown };
+        showScrollToBottom: boolean;
+      };
+    }>('features/chat/area/useChatScrollFollow');
+
+    const scrollToCalls: Array<{ top: number; behavior: string }> = [];
+    const container = {
+      scrollHeight: 1000,
+      clientHeight: 500,
+      scrollTop: 500,
+      firstElementChild: {},
+      scrollTo(opts: { top: number; behavior: string }) {
+        scrollToCalls.push(opts);
+        container.scrollTop = Math.max(0, Math.min(opts.top, container.scrollHeight - container.clientHeight));
+      },
+      querySelector: () => null,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+
+    let latest: { showScrollToBottom: boolean } | undefined;
+    function Host() {
+      const state = useChatScrollFollow({
+        entries: [{ id: 1, seq: 1, kind: 'app.chat', role: 'assistant', text: 'hi', ts: 1 }],
+        activeBotId: 'bot-a',
+        conversationId: 'conv-1',
+        markdownReady: true,
+        transcriptLoading: false,
+        unreadHydrated: true,
+        activeReadMark: 1,
+        activeBotUnreadCount: 0,
+      });
+      state.scrollContainerRef.current = container;
+      latest = state;
+      return h('div', null);
+    }
+
+    let renderer: any;
+    await act(async () => {
+      renderer = create(h(Host));
+    });
+    try {
+      assert.ok(resizeCallbacks.length > 0, 'hook 应当注册 ResizeObserver');
+      scrollToCalls.length = 0;
+
+      // 模拟输入框换行 / 底部面板展开 / 软键盘弹出：内容总高度不变，但可视高度 clientHeight 缩小 120px（超过 60px 阈值）。
+      container.clientHeight = 380;
+      await act(async () => {
+        for (const cb of resizeCallbacks) cb();
+        while (rafQueue.length > 0) {
+          rafQueue.shift()!();
+        }
+      });
+
+      assert.equal(scrollToCalls.length, 1, 'scrollHeight 不变而 clientHeight 变化时必须仍触发贴底 scrollTo');
+      assert.deepEqual(scrollToCalls[0], { top: 1000, behavior: 'auto' });
+      assert.equal(container.scrollTop, 620, '滚动条应随之推到新底部，不再停留在旧底 500 导致视口离开底部');
+      assert.equal(latest?.showScrollToBottom, false, '仍应保持跟随态，不误弹回到底部');
+    } finally {
+      await act(async () => renderer.unmount());
+    }
+  } finally {
+    (globalThis as Record<string, unknown>).window = prevWindow;
+    (globalThis as Record<string, unknown>).ResizeObserver = prevRO;
+  }
 });

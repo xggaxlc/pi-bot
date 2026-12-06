@@ -23,10 +23,10 @@
  *   node scripts/build-public.mjs            # 类型检查 → vite build（临时目录）→ 预压缩 → 原子替换
  *   node scripts/build-public.mjs --keep     # 替换后保留回收目录（排查用；默认删掉）
  */
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runWebBin } from './run-web-bin.mjs';
 
 const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.dirname(WEB_DIR);
@@ -43,20 +43,6 @@ function log(message) {
 function fail(message) {
   console.error(`build:web: ✗ ${message}`);
   process.exit(1);
-}
-
-/** 跑一步，失败即退出。`command` 是 `web/node_modules/.bin` 里的名字，或 `'node'`。 */
-function runStep(step, command, args, cwd = WEB_DIR) {
-  const executable =
-    command === 'node' ? process.execPath : path.join(WEB_DIR, 'node_modules', '.bin', command);
-  if (command !== 'node' && !fs.existsSync(executable)) {
-    fail(`${step}：找不到 ${executable}，先在 web/ 里跑 npm ci`);
-  }
-  log(`▶ ${step}`);
-  const result = spawnSync(executable, args, { cwd, stdio: 'inherit' });
-  // 失败统一走 failAndCleanup：`public/` 本来就没被动过（都在临时目录里），把临时目录也清掉，重试时干净。
-  if (result.error) failAndCleanup(`${step}：无法启动（${result.error.message}）`);
-  if (result.status !== 0) failAndCleanup(`${step} 失败（退出码 ${result.status}）`);
 }
 
 /**
@@ -102,6 +88,23 @@ function cleanupStaging() {
   }
 }
 
+// 产物自检或构建失败时：public/ 一个字节都没动，**必须走 failAndCleanup()** 清掉临时目录再退出。
+function failAndCleanup(message) {
+  cleanupStaging();
+  fail(message);
+}
+
+/** 跑一步，失败即退出。`command` 是 `web/node_modules` 里的 CLI（如 `tsc` / `vite`）或 `'node'`。 */
+function runStep(step, command, args, cwd = WEB_DIR) {
+  log(`▶ ${step}`);
+  const result = runWebBin(WEB_DIR, command, args, { cwd });
+  if (!result) {
+    failAndCleanup(`${step}：找不到 ${command}，先在 web/ 里跑 npm ci`);
+  }
+  if (result.error) failAndCleanup(`${step}：无法启动（${result.error.message}）`);
+  if (result.status !== 0) failAndCleanup(`${step} 失败（退出码 ${result.status}）`);
+}
+
 process.on('SIGINT', () => {
   cleanupStaging();
   process.exit(130);
@@ -119,13 +122,6 @@ runStep('web 类型检查（tsc）', 'tsc', []);
 runStep('构建（vite build → 临时目录）', 'vite', ['build', '--outDir', staging, '--emptyOutDir']);
 // 3. 预压缩 + 校验（缺一个 .gz/.br 就让构建失败：serveStatic 找不到压缩件是**静默回退**的）
 runStep('预压缩 + 校验（precompress.mjs）', 'node', [path.join('scripts', 'precompress.mjs'), staging]);
-
-// 产物自检：不完整就当作构建失败，public/ 一个字节都不动。**必须走 cleanupStaging()**：直接 fail() 会
-// 把临时目录留在 `public/` 旁边（排查时好用，但一次断电或一次失败就多一个目录，而且失败后重试会越堆越多）。
-function failAndCleanup(message) {
-  cleanupStaging();
-  fail(message);
-}
 
 if (!fs.existsSync(path.join(staging, 'index.html'))) failAndCleanup('构建完成后临时目录里没有 index.html');
 const assetsDir = path.join(staging, 'assets');
@@ -163,22 +159,46 @@ function carryOverExtraEntries() {
   if (carried.length > 0) log(`保留了 public/ 里原有的 ${carried.length} 个非构建产物条目：${carried.join('、')}`);
 }
 
+const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const SLEEP_WAIT = new Int32Array(new SharedArrayBuffer(4));
+
+function renameWithRetry(from, to) {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (error) {
+      const code = error && typeof error === 'object' ? error.code : undefined;
+      if (attempt === 7 || !RETRYABLE_RENAME_CODES.has(code)) throw error;
+      Atomics.wait(SLEEP_WAIT, 0, 0, 50);
+    }
+  }
+}
+
 /** 原子替换：public → 回收目录，临时目录 → public。第二步失败就把第一步退回去。 */
 function swap() {
+  // mkdtempSync 建出的目录是 0700；换作 public/ 前放开成常规 0755，避免同机独立反代用户读不到静态资源。
+  if (process.platform !== 'win32') {
+    try {
+      fs.chmodSync(staging, 0o755);
+    } catch {
+      // best effort
+    }
+  }
   const hadPublic = fs.existsSync(publicDir);
   if (hadPublic) {
     try {
-      fs.renameSync(publicDir, retired);
+      renameWithRetry(publicDir, retired);
     } catch (error) {
-      fail(`旧产物改名失败（${error instanceof Error ? error.message : String(error)}）：public/ 原样未动`);
+      failAndCleanup(`旧产物改名失败（${error instanceof Error ? error.message : String(error)}）：public/ 原样未动`);
     }
   }
   try {
-    fs.renameSync(staging, publicDir);
+    renameWithRetry(staging, publicDir);
   } catch (error) {
     if (hadPublic) {
       try {
-        fs.renameSync(retired, publicDir);
+        renameWithRetry(retired, publicDir);
       } catch {
         fail(
           `新产物改名失败，且旧产物没能换回来：旧的在 ${retired}，新的在 ${staging}。` +
@@ -186,7 +206,7 @@ function swap() {
         );
       }
     }
-    fail(`新产物改名失败（${error instanceof Error ? error.message : String(error)}）：public/ 已换回旧产物`);
+    failAndCleanup(`新产物改名失败（${error instanceof Error ? error.message : String(error)}）：public/ 已换回旧产物`);
   }
 }
 

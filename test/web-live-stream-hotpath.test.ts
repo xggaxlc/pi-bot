@@ -36,6 +36,9 @@ const { useSlice } = await importWeb<{
   useSlice: (select: (state: any) => any, eq?: (a: any, b: any) => boolean) => any;
 }>('store/useStore');
 const { liveControlEqual } = await importWeb<{ liveControlEqual: (a: any, b: any) => boolean }>('lib/liveBanner');
+const { subscribeStreamContentChanged } = await importWeb<{
+  subscribeStreamContentChanged: (cb: () => void) => () => void;
+}>('lib/streamStick');
 const { LiveStreamBubble } = await importWeb<{ LiveStreamBubble: any }>('features/chat/LiveStreamBubble');
 
 const BOT = { id: 'bot-a', name: '豆见' };
@@ -173,6 +176,45 @@ test('与 ChatArea 同形的父组件：一个 token 帧里父组件不重画，
       `父组件没重画时，正文只能靠叶子的订阅更新；实际仍停在旧内容。片段：${updatedText.slice(0, 400)}`,
     );
   } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    resetStore();
+  }
+});
+
+test('空闲状态（running=false）反复推送新 tools=[] 引用时，不再虚触贴底通知', async () => {
+  resetStore();
+  store.set((state) => ({
+    ...state,
+    threads: { ...state.threads, live: liveOf('', { running: false, tools: [] }) },
+  }));
+  let stickCount = 0;
+  const unsub = subscribeStreamContentChanged(() => {
+    stickCount += 1;
+  });
+  let renderer: { toJSON: () => unknown; unmount: () => void } | undefined;
+  try {
+    renderer = await mount(
+      h(LiveStreamBubble, {
+        running: false,
+        activeBot: BOT,
+        allBots: [BOT],
+        showThinking: false,
+        showTools: false,
+        onSelectBot: () => {},
+      }),
+    );
+    assert.equal(stickCount, 0);
+
+    // 模拟空闲快照重造新的空 tools 数组引用（running 仍为 false）
+    await act(async () => {
+      store.set((state) => ({
+        ...state,
+        threads: { ...state.threads, live: liveOf('', { running: false, tools: [] }) },
+      }));
+    });
+    assert.equal(stickCount, 0, '非运行态收到空快照不应虚触 notifyStreamContentChanged');
+  } finally {
+    unsub();
     if (renderer) await act(async () => renderer.unmount());
     resetStore();
   }

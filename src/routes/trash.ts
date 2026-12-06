@@ -113,7 +113,9 @@ export function registerTrash(app: Hono, platform: Platform): void {
     const dirname = c.req.param('dirname');
     try {
       const entry = restoreFromTrash(dirname);
-      // 搬回来的是磁盘上的 Bot；让所有窗口立刻看到它，而不是等下一次轮询（`markGlobal` 与 store 的写入口同一套事件）。
+      // 搬回来的是磁盘上的 Bot：立即失效目录与配置缓存（粗粒度 mtime 文件系统上同秒内 rename 不一定推进 stamp），再广播给窗口。
+      platform.store.invalidateBotsListing();
+      platform.store.invalidateBotCache(entry.botId);
       platform.markGlobal('bots');
       return c.json({ ok: true, botId: entry.botId });
     } catch (error) {

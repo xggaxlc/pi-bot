@@ -119,7 +119,7 @@
 </guidelines>
 </instructions>
 
-=== tools（25 个，紧凑 JSON 12848 字符；下面是格式化后的同一份）===
+=== tools（25 个，紧凑 JSON 12860 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -896,7 +896,7 @@
     "type": "function",
     "function": {
       "name": "request_secret",
-      "description": "弹凭据卡收密码或密钥，存隔离库并注入本对话 bash（本机或远程执行环境）。原因填 reason，弹卡后即止；查已有用 list_secrets。",
+      "description": "弹凭据卡收密码或密钥，存隔离库并注入本对话 bash（本机或远程执行环境）。原因填 reason，弹卡后即止；查已有凭据可通过 tool_search 搜 secret。",
       "parameters": {
         "type": "object",
         "properties": {

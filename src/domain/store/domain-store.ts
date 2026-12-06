@@ -18,6 +18,7 @@ import {
   type BotTemplateSummary,
 } from '../templates.js';
 import { slug, uniqueId } from '../ids.js';
+import { invalidateBotOverridesCache } from '../settings.js';
 import { DEFAULT_SECURITY } from '../security.js';
 import { deleteBotSecrets } from '../secrets.js';
 import { moveBotToTrash } from '../trash.js';
@@ -162,6 +163,7 @@ export class DomainStore {
     writeYaml(file, serializeBotConfig(next, now));
     // Explicit, not just "the stamp changed": two saves inside the same millisecond must be visible to the next read.
     this.botYaml.invalidate(file);
+    invalidateBotOverridesCache(bot.id);
     this.botIds.invalidate(PATHS.bots);
     return next;
   }
@@ -307,10 +309,21 @@ export class DomainStore {
     if (!bot) return;
     assertBotNotLocked(bot);
     moveBotToTrash(botId);
-    this.botYaml.invalidate(path.join(botDir(botId), 'bot.yaml'));
-    this.botIds.invalidate(PATHS.bots);
+    this.invalidateBotCache(botId);
+    this.invalidateBotsListing();
     deleteBotSecrets(botId);
     this.notify('bots');
+  }
+
+  /** Drop cached `bot.yaml` views (both DomainStore and settings overrides) after external rewrites. */
+  invalidateBotCache(botId: string): void {
+    this.botYaml.invalidate(path.join(botDir(botId), 'bot.yaml'));
+    invalidateBotOverridesCache(botId);
+  }
+
+  /** Drop the cached `bots/` directory listing after external moves (e.g. restore from trash). */
+  invalidateBotsListing(): void {
+    this.botIds.invalidate(PATHS.bots);
   }
 
   createBot(input: {

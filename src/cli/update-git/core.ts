@@ -429,10 +429,6 @@ export function readChangelogForRef(
   };
 }
 
-function fetchTags(dir: string, remote: string, timeoutMs: number, git: typeof execGit) {
-  return git(['fetch', '--tags', '--prune', remote], { cwd: dir, timeout: timeoutMs });
-}
-
 function inspectUnpublishedMaster(
   dir: string,
   remote: string,
@@ -463,7 +459,7 @@ function inspectUnpublishedMaster(
 export function resolveUpgradePullTarget(
   dir: string,
   options: Pick<CheckUpdateOptions, 'remote' | 'branch' | 'target'> = {},
-  git: typeof execGit = execGit,
+  _git: typeof execGit = execGit,
 ): ResolvedUpgradeTarget | { error: string } {
   if (options.remote || options.branch) {
     const remote = options.remote || DEFAULT_REMOTE;

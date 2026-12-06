@@ -61,6 +61,6 @@
   },
   "D150": {
     "status": "已落地",
-    "note": "PR #136 已合入（合并提交 09c05ef），src/plugins/external-content.ts 与 net-guard.ts 在主线。"
+    "note": "PR #136 已合入（合并提交 09c05ef），src/security/external-content.ts 与 net-guard.ts 在主线。"
   }
 }
