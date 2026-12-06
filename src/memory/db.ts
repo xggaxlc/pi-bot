@@ -448,19 +448,17 @@ export class MemoryDb {
       let rows: { text: string; ts: number; conversation_id: string; entry_id: string }[] = [];
       const floor = since ?? 0;
       try {
-        rows = this.db
-          .prepare(
-            `SELECT c.text AS text, c.ts AS ts, c.conversation_id AS conversation_id, c.entry_id AS entry_id FROM chunks_fts f
+        rows = cachedPrepare(
+          this.db,
+          `SELECT c.text AS text, c.ts AS ts, c.conversation_id AS conversation_id, c.entry_id AS entry_id FROM chunks_fts f
              JOIN chunks c ON c.id = f.rowid
              WHERE chunks_fts MATCH ? AND c.bot_id = ? AND c.ts >= ? LIMIT ?`,
-          )
-          .all(query, scope, floor, limit) as { text: string; ts: number; conversation_id: string; entry_id: string }[];
+        ).all(query, scope, floor, limit) as { text: string; ts: number; conversation_id: string; entry_id: string }[];
       } catch {
-        rows = this.db
-          .prepare(
-            'SELECT text, ts, conversation_id, entry_id FROM chunks WHERE bot_id = ? AND text LIKE ? AND ts >= ? LIMIT ?',
-          )
-          .all(scope, `%${query}%`, floor, limit) as {
+        rows = cachedPrepare(
+          this.db,
+          'SELECT text, ts, conversation_id, entry_id FROM chunks WHERE bot_id = ? AND text LIKE ? AND ts >= ? LIMIT ?',
+        ).all(scope, `%${query}%`, floor, limit) as {
           text: string;
           ts: number;
           conversation_id: string;
@@ -488,14 +486,13 @@ export class MemoryDb {
     limit: number,
   ): { text: string; ts: number; conversation_id: string; entry_id: string }[] {
     const [first, second, third] = likeTokens(query);
-    return this.db
-      .prepare(
-        `SELECT text, ts, conversation_id, entry_id FROM chunks
+    return cachedPrepare(
+      this.db,
+      `SELECT text, ts, conversation_id, entry_id FROM chunks
          WHERE bot_id = ? AND ts >= ?
            AND text LIKE ? AND text LIKE ? AND text LIKE ?
          LIMIT ?`,
-      )
-      .all(scope, floor, first, second, third, limit) as {
+    ).all(scope, floor, first, second, third, limit) as {
       text: string;
       ts: number;
       conversation_id: string;
