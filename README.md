@@ -190,6 +190,7 @@ npm ci && cd web && npm ci && cd ..
 npm run check:deploy-facts
 npm run typecheck
 npm run lint
+npm run check:arch
 npm run check:web
 npm test
 ```
