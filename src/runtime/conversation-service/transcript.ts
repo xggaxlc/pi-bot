@@ -40,8 +40,8 @@ export async function transcriptWindow(
   this: ConversationServiceInternal,
   conversationId: string,
   limit = TRANSCRIPT_LIMIT,
-  options?: { sliceBySeq?: boolean },
-): Promise<{ entries: ThreadEntry[]; truncated: boolean; resumeCursor?: Cursor | null }> {
+  options?: { sliceBySeq?: boolean; unit?: 'entry' | 'visible' },
+): Promise<{ entries: ThreadEntry[]; truncated: boolean; resumeCursor?: Cursor | null; cut?: boolean }> {
   return this.deps.threadQuery.transcriptWindow(conversationId, limit, options);
 }
 
@@ -74,7 +74,7 @@ export function taskConversationId(this: ConversationServiceInternal, conversati
 export async function transcriptPage(
   this: ConversationServiceInternal,
   conversationId: string,
-  options: { limit: number; cursor?: Cursor },
+  options: { limit: number; cursor?: Cursor; unit?: 'entry' | 'visible' },
 ): Promise<{ ok: true; page: TranscriptPage } | { ok: false; reason: 'conversation' }> {
   return this.deps.threadQuery.transcriptPage(conversationId, options);
 }
@@ -123,7 +123,7 @@ export async function cursorBefore(this: ConversationServiceInternal, conversati
 export async function historyPage(
   this: ConversationServiceInternal,
   conversationId: string,
-  options: { limit: number; cursor?: Cursor; around?: string },
+  options: { limit: number; cursor?: Cursor; around?: string; range?: { fromSeq: number; toSeq: number } },
 ): Promise<{ ok: true; page: HistoryPage } | { ok: false; reason: 'conversation' | 'entry' }> {
   return this.deps.threadQuery.historyPage(conversationId, options);
 }

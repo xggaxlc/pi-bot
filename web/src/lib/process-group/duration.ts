@@ -4,7 +4,7 @@
  * 从 lib/processGroup.ts 原样拆出（行为不变）。
  */
 
-import type { ProcessGroupItem } from './types.js';
+import type { ProcessGroupItem, ProcessGroupLazyRange, ProcessGroupView } from './types.js';
 
 export function formatProcessDuration(ms?: number): string {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
@@ -56,4 +56,36 @@ export function computeProcessGroupDurationMs(items: readonly ProcessGroupItem[]
   }
 
   return Math.round(mergedMs + unplacedMs);
+}
+
+export function computeCombinedDurationMs(
+  lazyRanges: readonly ProcessGroupLazyRange[] | undefined,
+  items: readonly ProcessGroupItem[],
+): number | undefined {
+  const itemsDuration = computeProcessGroupDurationMs(items);
+  if (!lazyRanges || lazyRanges.length === 0) return itemsDuration;
+  let lazySum = 0;
+  let hasLazyDuration = false;
+  for (const range of lazyRanges) {
+    if (typeof range.durationMs === 'number' && Number.isFinite(range.durationMs) && range.durationMs >= 0) {
+      lazySum += range.durationMs;
+      hasLazyDuration = true;
+    }
+  }
+  if (!hasLazyDuration && itemsDuration === undefined) return undefined;
+  return Math.round(lazySum + (itemsDuration ?? 0));
+}
+
+export function appendTrailingThinkingToGroup(
+  prevGroup: ProcessGroupView,
+  trailingItem: ProcessGroupItem,
+): ProcessGroupView {
+  const nextItems = [...prevGroup.items, trailingItem];
+  const durationMs = computeCombinedDurationMs(prevGroup.lazyRanges, nextItems);
+  return {
+    ...prevGroup,
+    thinkingCount: prevGroup.thinkingCount + 1,
+    items: nextItems,
+    ...(durationMs !== undefined ? { durationMs } : {}),
+  };
 }

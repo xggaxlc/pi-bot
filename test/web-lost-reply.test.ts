@@ -252,7 +252,7 @@ test('迟到的旧 snapshot 并进窗口，不得擦掉已经渲染的更新回�
   );
 });
 
-test('applyTranscriptLoad：已经往上加载的更早页不会被首屏 100 条窗口清掉游标', () => {
+test('applyTranscriptLoad：已经往上加载的更早页不会被首屏 50 条可见窗口清掉游标', () => {
   const older = entry({ id: '2', seq: 2, text: '更早' });
   const window = applyTranscriptLoad(
     {
@@ -272,12 +272,12 @@ test('applyTranscriptLoad：已经往上加载的更早页不会被首屏 100 �
 
 
 test('earlierPath 走 withinTopic=1，页大小与首屏对齐', () => {
-  assert.equal(EARLIER_PAGE, 100);
+  assert.equal(EARLIER_PAGE, 50);
   const path = earlierPath('conv-1', 'CUR');
   const url = new URL(path, 'http://pi-bot.test');
   assert.equal(url.pathname, '/api/threads/conv-1/entries');
   assert.equal(url.searchParams.get('withinTopic'), '1');
-  assert.equal(url.searchParams.get('limit'), '100');
+  assert.equal(url.searchParams.get('limit'), '50');
   assert.equal(url.searchParams.get('cursor'), 'CUR');
 });
 

@@ -1,7 +1,14 @@
-import type { Cursor, EntryId } from '@earendil-works/pi-durable';
+import type { Cursor, EntryId, EntryRecord } from '@earendil-works/pi-durable';
 import { conversationIdOf, entryIdOf } from '../../domain/conversation-id.js';
 import type { ThreadEntry } from '../live-view.js';
-import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX } from './constants.js';
+import {
+  HISTORY_PAGE_DEFAULT,
+  HISTORY_PAGE_MAX,
+  PROCESS_RANGE_DEFAULT,
+  PROCESS_RANGE_MAX,
+  TRANSCRIPT_MAX_PAGES,
+  TRANSCRIPT_PAGE,
+} from './constants.js';
 import { ctx } from './internal.js';
 import type { ThreadQueryInternal } from './internal.js';
 import type { HistoryPage } from './types.js';
@@ -23,10 +30,69 @@ import type { HistoryPage } from './types.js';
 export async function historyPage(
   this: ThreadQueryInternal,
   conversationId: string,
-  options: { limit: number; cursor?: Cursor; around?: string },
+  options: { limit: number; cursor?: Cursor; around?: string; range?: { fromSeq: number; toSeq: number } },
 ): Promise<{ ok: true; page: HistoryPage } | { ok: false; reason: 'conversation' | 'entry' }> {
   const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
   if (!conversation) return { ok: false, reason: 'conversation' };
+
+  if (options.range) {
+    const fromSeq = Math.trunc(options.range.fromSeq);
+    const toSeq = Math.trunc(options.range.toSeq);
+    if (!Number.isSafeInteger(fromSeq) || !Number.isSafeInteger(toSeq) || fromSeq <= 0 || toSeq < fromSeq) {
+      return { ok: true, page: { entries: [], nextCursor: null, prevCursor: null } };
+    }
+    const rangeLimit = Math.min(
+      Math.max(1, Math.trunc(options.limit) || PROCESS_RANGE_DEFAULT),
+      PROCESS_RANGE_MAX,
+    );
+    const rawChronological: EntryRecord[] = [];
+    let rangeCursor: Cursor | undefined = options.cursor;
+    let displayable = 0;
+    let reachedEnd = false;
+    for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
+      const chunk = await this.entriesPage(
+        conversation,
+        {
+          order: 'ascending',
+          minEntryId: entryIdOf(String(fromSeq)),
+          maxEntryId: entryIdOf(String(toSeq)),
+        },
+        TRANSCRIPT_PAGE,
+        rangeCursor,
+      );
+      if (!chunk) return { ok: false, reason: 'conversation' };
+      rawChronological.push(...chunk.items);
+      displayable += this.countDisplayable(chunk.items);
+      if (!chunk.next) {
+        reachedEnd = true;
+        break;
+      }
+      rangeCursor = chunk.next;
+      if (displayable >= rangeLimit + 1) break;
+    }
+    if (rawChronological.length === 0) {
+      return { ok: true, page: { entries: [], nextCursor: null, prevCursor: null } };
+    }
+    this.live.warmAttachmentTombstones(rawChronological);
+    this.live.warmToolCalls(rawChronological);
+    await this.warmPrecedingToolCallsIfNeeded(conversation, rawChronological);
+    const mapped = rawChronological
+      .map((record) => this.live.toThreadEntry(record))
+      .filter((entry): entry is ThreadEntry => entry !== undefined && entry.seq >= fromSeq && entry.seq <= toSeq);
+    const hasMoreInMapped = mapped.length > rangeLimit;
+    const sliced = hasMoreInMapped ? mapped.slice(0, rangeLimit) : mapped;
+    const hasMore = hasMoreInMapped || !reachedEnd;
+    const lastSeq =
+      sliced.length > 0 ? sliced[sliced.length - 1]!.seq : Number(rawChronological[rawChronological.length - 1]!.id);
+    return {
+      ok: true,
+      page: {
+        entries: sliced,
+        nextCursor: null,
+        prevCursor: hasMore ? { after: lastSeq, order: 'ascending' } : null,
+      },
+    };
+  }
 
   const limit = Math.min(Math.max(1, Math.trunc(options.limit) || HISTORY_PAGE_DEFAULT), HISTORY_PAGE_MAX);
   let anchor: EntryId | undefined;

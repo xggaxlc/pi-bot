@@ -3,10 +3,15 @@ export const TRANSCRIPT_LIMIT = 500;
 
 /**
  * First screen of the DM chat window (`GET /api/threads/:cid`) and the SSE snapshot fallback.
+ * Counts visible chat messages (excluding collapsible process steps, D281).
  * Older messages in the same topic are loaded with `GET /api/threads/:cid/entries?withinTopic=1`.
- * Must stay aligned with the HTTP window so a snapshot cannot re-inflate a 100-entry first page to 500 (D264).
+ * Must stay aligned with the HTTP window so a snapshot cannot re-inflate a 50-message first page (D264 / D281).
  */
-export const TRANSCRIPT_WINDOW_DEFAULT = 100;
+export const TRANSCRIPT_WINDOW_DEFAULT = 50;
+
+/** Default & max page size for lazy process-group range reads (`fromSeq`..`toSeq`, D281). */
+export const PROCESS_RANGE_DEFAULT = 200;
+export const PROCESS_RANGE_MAX = 1000;
 
 /** `transcriptForTask` paging: page size, and a cap so a long dm cannot be scanned without bound. */
 export const TRANSCRIPT_PAGE = 200;

@@ -5239,7 +5239,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 ### D264. 主聊天窗首屏约 100 条、SSE 不再整窗重传、思考正文按需加载
 
 - **日期**：2026-11-28
-- **状态**：已落地
+- **状态**：已落地（> ⚠️ 第 1–2 条中「按原始条数取 100 条」已由 2026-12-06 [D281](#d281-主聊天窗按可见消息计页并折叠中间过程摘要按需展开) 部分取代：主窗首屏与 `withinTopic` 改为按可见消息计页、上限 50 条，并折叠连续中间过程为按需展开摘要）
 - **背景**：
   1. 离开本机、经 Tailscale 打开聊天窗时，体感慢并不只是链路：首屏 `GET /api/threads/:cid`（gzip）之后，第一次 EventSource 还会再推一份未压缩的整窗 `snapshot`，等于同一段记录传了两遍；
   2. 浏览器对 EventSource 的原生重连会复用首次 URL（当时不带或带着过期的 `sinceSeq`），随后 `connected` 再跑一次整窗 `refreshTranscript`，弱网下会把同样的窗口反复拉回来；
@@ -5548,3 +5548,24 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   3. 用户显式设置 `INITIAL_AGENT_MODE`（`env` 或宿主环境变量）时仍原样保留，不覆盖。
 - **验证**：`test/acp-codex-bundled.test.ts` 覆盖 5 档逐项映射、`follow_policy`/`ask` 的 `workspace-write` 专项、全档非空遍历、显式覆盖保留与 `agy` 不受影响；`npm run check`。
 - **回滚**：revert 对应提交即可，无数据迁移。
+
+### D281. 主聊天窗按可见消息计页，并折叠中间过程摘要按需展开
+
+- **日期**：2026-12-06
+- **状态**：已落地
+- **背景**：
+  1. D264 将主聊天窗首屏与 `withinTopic=1` 分页固定为 100 条**原始可显示 `ThreadEntry`**（`countDisplayable`），每次非派单工具调用与纯思考回合各占 1 个名额；
+  2. 一轮出现 200 次工具调用时（如 `app.acp-tool` / `pi.tool-result` 连续跑完才回一句），100 条上限正好把最近一轮切成「前 99 条过程 + 1 条最终回复」，既把用户刚刚发的话与前几轮对话挤到「加载更早的消息」之外，又把同一条过程折叠组劈成 99 + 100 + 1（与底部 `工具 200 次` 计数打架），往上翻页也经常只拉回同一轮剩余的过程步骤；
+  3. 若单纯改成「不数过程条目、强行凑满可见消息」而不压缩过程载荷，连续多轮重工具会话会让首屏 JSON 膨胀到数千条工具 JSON。
+- **决定**：
+  1. **共享判据与序区间工具（[`src/contracts/thread.ts`](../../src/contracts/thread.ts)）**：新增 `ProcessGroupToolSample` / `ProcessGroupSummary`、只用于客户端投影的 `role: 'process-summary'`（`kind: 'app.process-summary'`，永不落库 SQLite），以及共享纯函数 `isProcessThreadEntry`、`entryMinSeq`、`entryMaxSeq`。
+  2. **按可见消息计页且永不劈开过程组（[`src/runtime/thread-query/index.ts`](../../src/runtime/thread-query/index.ts)、[`src/runtime/dm-window-meta.ts`](../../src/runtime/dm-window-meta.ts)）**：
+     - `TRANSCRIPT_WINDOW_DEFAULT` 调整为 `50`（主窗首屏与 SSE 回退快照均为 50 条可见消息）；客户端 `EARLIER_PAGE` 同步对齐为 `50`；
+     - `transcriptWindow(..., { unit: 'visible' })` 与 `transcriptPage(..., { unit: 'visible' })` 扫描时以 `limit + 1` 条非过程消息作为屏障，确保第 `limit` 条可见消息前面的整段连续过程都进入同一窗口；`sliceChronologicalByVisible` 切片时把连续过程整体留在所属回答页内，不在过程组中间截断；
+     - `resolveDmWindowMeta` 优先使用 `transcript.cut` 与 `entryMinSeq(oldest)` 决定游标（撞 10,000 条扫描上限未截断时沿用 `resumeCursor`）。任务控制台（`?taskId=`）保持 `unit: 'entry'` 原契约不变。
+  3. **服务端折叠过程摘要（[`src/runtime/client-entry.ts`](../../src/runtime/client-entry.ts)）**：`projectClientThreadEntries(entries, { foldProcess: true })`（用于 DM 首屏、DM `sinceSeq` delta、`withinTopic=1` 翻页及 SSE `snapshot` / delta 推送）将长度 `>= PROCESS_FOLD_MIN_ENTRIES`（4）的连续 `isProcessThreadEntry` 合并为 1 条 `process-summary`（携带 `startSeq`、`endSeq`、`thinkingCount`、`toolCount`、`failedCount`、合并并行区间后的 `durationMs` 及去重上限 16 的 `toolSamples`）；紧邻 `bot-file` / `work-progress` / `secret-request` 的对应产物工具结果（`send_file` / `report_to_user` / `request_secret`）保持展开以便前端对齐。
+  4. **按序号区间懒加载明细（[`src/routes/threads/reads.ts`](../../src/routes/threads/reads.ts)）**：`GET /api/threads/:cid/entries` 新增 `fromSeq` & `toSeq` 查询参数（默认 `PROCESS_RANGE_DEFAULT = 200`、上限 `PROCESS_RANGE_MAX = 1000`，不得与 `cursor`/`around`/`taskId`/`withinTopic` 混用），走 `ThreadQuery.historyPage(..., { range })` 升序扫描 `[fromSeq, toSeq]` 并执行 `warmPrecedingToolCallsIfNeeded` 保证区间首条工具的 `toolArgs` 完整，返回展开的 `entries`、`hasMore` 与 `nextFromSeq`。
+  5. **前端合并、缓存与组内渐进展示**：`mergeEntries` 在同会话内以宽 `process-summary` 覆盖窄摘要及区间内散落过程条；`applyTranscriptTopicWindow` 使用 `entryMinSeq` 判断话题边界；`buildProcessGroupLayout` / `mergeLiveProcessGroup` / `appendTrailingThinkingToGroup` / `rowModel.ts` 支持 `lazyRanges` 并保留 `showTools` / `showThinking` 过滤口径；`ProcessStepGroup` 点开时按 `processRangePath` 懒加载并写入内存 LRU 缓存（`processRangeCache`，随 `transcriptCache` 登出/锁屏/切会话清理），默认展开首 50 步并提供「显示更多步骤」与「加载剩余步骤」分页。
+- **不做**：不改 SQLite 存储结构（`process-summary` 仅在传输投影生成）；不改任务执行控制台（`?taskId=`）的分页与展开语义；不对实时流式 `onEntries` 增量逐条做服务端折叠。
+- **验证**：`test/visible-chat-paging.test.ts`（200 次工具调用折叠不挤出对话、70 轮重工具多页翻页无分裂/无遗漏/停 `pi.reset`、`fromSeq..toSeq` 懒加载与冷缓存 `toolArgs` 预热、参数校验、短过程与 `send_file` 阈值）、`test/web-lazy-process-group.test.ts`（`mergeEntries` 区间覆盖、`ProcessStepGroup` 摘要渲染、`showTools`/`showThinking` 切换、`appendTrailingThinkingToGroup`/`mergeLiveProcessGroup` 保留 `lazyRanges`、`applyTranscriptTopicWindow` 话题裁剪）、`test/chat-load-first-paint.test.ts`、`test/sse-incremental-and-ondemand.test.ts`、`test/web-lost-reply.test.ts`、`npm run check`。
+- **回滚**：revert 对应提交；无数据库 schema 变更与数据迁移。

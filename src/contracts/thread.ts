@@ -58,6 +58,27 @@ export interface UserSlashCommand {
   raw: string;
 }
 
+export interface ProcessGroupToolSample {
+  toolName: string;
+  toolArgsPreview?: Record<string, unknown>;
+}
+
+export interface ProcessGroupSummary {
+  /** Inclusive seq range of all process entries folded into this summary. */
+  startSeq: number;
+  endSeq: number;
+  /** Count of thinking-only assistant entries folded. */
+  thinkingCount: number;
+  /** Count of non-dispatch tool entries folded. */
+  toolCount: number;
+  /** Count of failed tool entries folded. */
+  failedCount: number;
+  /** Merged execution duration in ms (parallel overlapping intervals deduplicated). */
+  durationMs?: number;
+  /** First-seen distinct tool samples (capped at 16) for localized UI label derivation. */
+  toolSamples: ProcessGroupToolSample[];
+}
+
 export interface ThreadEntry {
   reply?: MessageReply;
   replyable?: true;
@@ -84,7 +105,8 @@ export interface ThreadEntry {
     | 'work-progress'
     | 'secret-request'
     | 'ext-card'
-    | 'workspace-card';
+    | 'workspace-card'
+    | 'process-summary';
   text: string;
   /** `user` 气泡：从消息开头剥离的斜杠快捷指令，UI 渲染为独立徽章、不再把原始命令露在气泡正文里。 */
   slashCommand?: UserSlashCommand;
@@ -266,6 +288,11 @@ export interface ThreadEntry {
    * and fetches the body from `GET /api/threads/:cid/entries/:entryId/content` on expand.
    */
   textChars?: number;
+  /**
+   * `process-summary` only (client-projected, never stored in SQLite, D281): lightweight summary of a
+   * contiguous run of intermediate process entries whose individual steps load lazily on expand.
+   */
+  processSummary?: ProcessGroupSummary;
 }
 
 /**
@@ -537,6 +564,36 @@ export function countsAsUnread(entry: Pick<ThreadEntry, 'role' | 'text'> | undef
     entry.role === 'ext-card' ||
     entry.role === 'workspace-card'
   );
+}
+
+/**
+ * 判断一条 `ThreadEntry` 是否属于可折叠的纯中间过程步骤（非派单工具调用，或只有思考没有正文的 assistant 回合）。
+ * 与前端过程组折叠、服务端分页可见消息计数（D281）共用同一口径；`process-summary` 自身已是折叠摘要，返回 `false`。
+ */
+export function isProcessThreadEntry(
+  entry: Pick<ThreadEntry, 'role' | 'isDispatch' | 'error' | 'attachments' | 'text' | 'thinking' | 'thinkingChars'>,
+): boolean {
+  if (entry.role === 'tool') return entry.isDispatch !== true;
+  if (entry.role === 'assistant') {
+    if (entry.error) return false;
+    if (entry.attachments && entry.attachments.length > 0) return false;
+    if ((entry.text ?? '').trim().length > 0) return false;
+    return (
+      Boolean(entry.thinking?.trim()) ||
+      (typeof entry.thinkingChars === 'number' && Number.isFinite(entry.thinkingChars) && entry.thinkingChars > 0)
+    );
+  }
+  return false;
+}
+
+/** 条目覆盖的最小真实 seq：`process-summary` 取区间起点 `startSeq`，普通条目取自身 `seq`。 */
+export function entryMinSeq(entry: Pick<ThreadEntry, 'seq' | 'processSummary'>): number {
+  return entry.processSummary ? entry.processSummary.startSeq : entry.seq;
+}
+
+/** 条目覆盖的最大真实 seq：`process-summary` 取区间终点 `endSeq`，普通条目取自身 `seq`。 */
+export function entryMaxSeq(entry: Pick<ThreadEntry, 'seq' | 'processSummary'>): number {
+  return entry.processSummary ? entry.processSummary.endSeq : entry.seq;
 }
 
 const EXPLICIT_SKILL_SLASH_RE = /^(\/skill:([^\s/\\]+))(?:\s+([\s\S]*))?$/i;

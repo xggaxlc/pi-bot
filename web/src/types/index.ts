@@ -96,6 +96,8 @@ export type {
   PendingQueueEditView,
   PluginOverride,
   ProbeResult,
+  ProcessGroupSummary,
+  ProcessGroupToolSample,
   PromptPreviewView,
   ProviderInput,
   ProviderModelInput,

@@ -1,12 +1,19 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, ChevronDown, Maximize2, Sparkles, Wrench } from 'lucide-react';
-import { formatProcessDuration, getToolLabel, type ProcessGroupView } from '../../../lib/processGroup';
+import {
+  entriesToProcessItems,
+  formatProcessDuration,
+  getToolLabel,
+  type ProcessGroupView,
+} from '../../../lib/processGroup';
+import { getCachedProcessRange, processRangeCacheKey } from '../../../lib/processRangeCache';
 import { getToolInputSummary } from '../../../lib/toolDisplay';
-import type { BotConfig } from '../../../types';
+import type { BotConfig, ThreadEntry } from '../../../types';
 import { BotAvatarIcon } from '../../../components/BotAvatarIcon';
 import { EntryTimestamp } from '../../../components/EntryTimestamp';
 import { ProcessStepDetailDialog } from '../ProcessStepDetailDialog';
 import { StatusTag, ToolStepIcon } from '../ToolInvocationPanel';
+import { useLazyProcessRanges } from './useLazyProcessRanges.js';
 import {
   CollapsibleContent,
   SingleThinkingContent,
@@ -18,8 +25,13 @@ import {
   hasToolDetailContent,
 } from './details.js';
 
+const STEP_PAGE_INITIAL = 50;
+const STEP_PAGE_STEP = 100;
+
 export interface ProcessStepGroupProps {
   group: ProcessGroupView;
+  showThinking?: boolean;
+  showTools?: boolean;
   /** 齐左对齐（无左侧头像列，如协作任务详情弹窗），不加 `pl-11` 缩进。 */
   flush?: boolean;
   /** 默认是否展开（测试或受控场景用，默认折叠）。 */
@@ -40,14 +52,68 @@ export interface ProcessStepGroupProps {
  */
 export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
   group,
+  showThinking = true,
+  showTools = true,
   flush = false,
   defaultOpen = false,
   turnHeader,
 }) => {
   const [open, setOpen] = useState(defaultOpen);
   const [zoomIndex, setZoomIndex] = useState<number | null>(null);
+  const [visibleCount, setVisibleCount] = useState(STEP_PAGE_INITIAL);
 
-  const singleItem = group.items.length === 1 ? group.items[0] : null;
+  useEffect(() => {
+    setVisibleCount(STEP_PAGE_INITIAL);
+  }, [group.id]);
+
+  const lazyRanges = group.lazyRanges ?? [];
+  const hasLazy = lazyRanges.length > 0;
+  const {
+    loadedMap,
+    loading: lazyLoading,
+    loadingMore: lazyLoadingMore,
+    error: lazyError,
+    retry: retryLazy,
+    loadMore: loadMoreLazy,
+  } = useLazyProcessRanges({ open, lazyRanges });
+
+  const lazyItems = useMemo(() => {
+    if (!hasLazy) return [];
+    const collected: ThreadEntry[] = [];
+    const seen = new Set<string>();
+    for (const range of lazyRanges) {
+      const key = processRangeCacheKey(range.conversationId, range.startSeq, range.endSeq);
+      const cached = loadedMap[key] ?? getCachedProcessRange(range.conversationId, range.startSeq, range.endSeq);
+      if (!cached) continue;
+      for (const entry of cached.entries) {
+        if (seen.has(entry.id)) continue;
+        seen.add(entry.id);
+        collected.push(entry);
+      }
+    }
+    return entriesToProcessItems(collected, { showThinking, showTools });
+  }, [hasLazy, lazyRanges, loadedMap, showThinking, showTools]);
+
+  const allItems = useMemo(() => {
+    if (!hasLazy) return group.items;
+    if (group.items.length === 0) return lazyItems;
+    const seenEntryIds = new Set<string>();
+    for (const item of lazyItems) {
+      if (item.entryId) seenEntryIds.add(item.entryId);
+    }
+    const tail = group.items.filter((item) => !item.entryId || !seenEntryIds.has(item.entryId));
+    return [...lazyItems, ...tail];
+  }, [hasLazy, lazyItems, group.items]);
+
+  const hasMoreRemote = hasLazy && lazyRanges.some((range) => {
+    const key = processRangeCacheKey(range.conversationId, range.startSeq, range.endSeq);
+    const cached = loadedMap[key] ?? getCachedProcessRange(range.conversationId, range.startSeq, range.endSeq);
+    return Boolean(cached?.hasMore && cached.nextFromSeq !== null);
+  });
+
+  const displayedItems = allItems.length > visibleCount ? allItems.slice(0, visibleCount) : allItems;
+
+  const singleItem = !hasLazy && group.items.length === 1 ? group.items[0] : null;
   const isSingleTool = singleItem?.kind === 'tool';
   const isSingleThinking = singleItem?.kind === 'thinking';
   const singleHasExpandableBody = !isSingleTool
@@ -57,7 +123,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
   const singleInputSummary = isSingleTool
     ? getToolInputSummary(singleItem.toolName, singleLabelArgs)
     : '';
-  const stats = getGroupActivityStats(group);
+  const stats = getGroupActivityStats(group, { showTools });
   const summary = !singleItem ? formatGroupSummary(group, stats) : null;
 
   const renderLeadIcon = () => {
@@ -252,13 +318,52 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
             ) : isSingleThinking ? (
               <SingleThinkingContent item={singleItem} open={open} onZoom={() => setZoomIndex(0)} />
             ) : (
-              group.items.map((item, idx) =>
-                item.kind === 'thinking' ? (
-                  <ThinkingDetailRow key={item.key} item={item} onZoom={() => setZoomIndex(idx)} />
-                ) : (
-                  <ToolDetailRow key={item.key} item={item} onZoom={() => setZoomIndex(idx)} />
-                ),
-              )
+              <>
+                {displayedItems.map((item, idx) =>
+                  item.kind === 'thinking' ? (
+                    <ThinkingDetailRow key={item.key} item={item} onZoom={() => setZoomIndex(idx)} />
+                  ) : (
+                    <ToolDetailRow key={item.key} item={item} onZoom={() => setZoomIndex(idx)} />
+                  ),
+                )}
+                {lazyLoading && (
+                  <div className="py-1 px-2 text-xs text-[var(--text-muted)]">正在加载过程步骤…</div>
+                )}
+                {lazyError && (
+                  <div className="py-1 px-2 text-xs text-rose-600 dark:text-rose-400 flex items-center gap-2">
+                    <span>{lazyError}</span>
+                    <button
+                      type="button"
+                      onClick={retryLazy}
+                      className="underline hover:opacity-80 cursor-pointer"
+                    >
+                      重试
+                    </button>
+                  </div>
+                )}
+                {allItems.length > visibleCount ? (
+                  <div className="pt-0.5 px-2">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleCount((prev) => prev + STEP_PAGE_STEP)}
+                      className="text-[11px] text-[var(--accent-brand)] hover:underline cursor-pointer py-0.5"
+                    >
+                      显示更多步骤（还有 {allItems.length - visibleCount} 项）
+                    </button>
+                  </div>
+                ) : hasMoreRemote ? (
+                  <div className="pt-0.5 px-2">
+                    <button
+                      type="button"
+                      disabled={lazyLoadingMore}
+                      onClick={() => void loadMoreLazy()}
+                      className="text-[11px] text-[var(--accent-brand)] hover:underline disabled:opacity-60 cursor-pointer py-0.5"
+                    >
+                      {lazyLoadingMore ? '正在加载更多步骤…' : '加载剩余步骤'}
+                    </button>
+                  </div>
+                ) : null}
+              </>
             )}
           </div>
         </CollapsibleContent>
@@ -267,7 +372,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
       {zoomIndex !== null && (
         <ProcessStepDetailDialog
           open
-          items={group.items}
+          items={allItems}
           initialIndex={zoomIndex}
           onOpenChange={(next) => {
             if (!next) setZoomIndex(null);

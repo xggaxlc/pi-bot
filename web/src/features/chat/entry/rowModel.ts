@@ -17,8 +17,9 @@ import {
 } from '../../../lib/scheduled-report-stack';
 import {
   alignSendFileEntries,
+  appendTrailingThinkingToGroup,
   buildProcessGroupLayout,
-  computeProcessGroupDurationMs,
+  isStandaloneProcessEntry,
   type ProcessGroupItem,
   type ProcessGroupLayout,
   type ProcessGroupView,
@@ -183,7 +184,8 @@ export function buildChatEntryRows(params: {
       hidden:
         workCards.hidden.has(index) ||
         reportStacks.folded.has(index) ||
-        Boolean(processGroups?.hidden.has(index)),
+        Boolean(processGroups?.hidden.has(index)) ||
+        (entry.role === 'process-summary' && !processGroups?.anchors.has(index)),
       reportStack: reportStacks.stacks.get(index),
       // 折叠判定只对「可能是那张重复卡」的行跑（正文不动，仍是要不要画的规则，不在这里改）。
       collapsedIntoPrev: isTaskDispatch && collapsesIntoDispatchCard(entry, entries[index - 1]),
@@ -225,7 +227,6 @@ export function buildChatEntryRows(params: {
         entryHasThinking(row.entry) &&
         !row.entry.error
       ) {
-        const prevGroup = prevProcessRow.processGroup;
         const trailingDurationMs =
           typeof row.entry.telemetry?.thinkingDurationMs === 'number' &&
           Number.isFinite(row.entry.telemetry.thinkingDurationMs) &&
@@ -239,32 +240,23 @@ export function buildChatEntryRows(params: {
           row.entry.startedAt > 0
             ? row.entry.startedAt
             : undefined;
-        const nextItems: ProcessGroupItem[] = [
-          ...prevGroup.items,
-          {
-            key: `${row.rowKey}-trailing-thinking`,
-            kind: 'thinking',
-            text: (row.entry.thinking ?? '').trim(),
-            entryId: row.entry.id,
-            ...(row.entry.conversationId ? { conversationId: row.entry.conversationId } : {}),
-            ...(typeof row.entry.thinkingChars === 'number' ? { thinkingChars: row.entry.thinkingChars } : {}),
-            ...(trailingDurationMs !== undefined ? { durationMs: trailingDurationMs } : {}),
-            ...(trailingStartedAt !== undefined ? { startedAt: trailingStartedAt } : {}),
-          },
-        ];
-        const durationMs = computeProcessGroupDurationMs(nextItems);
-        prevProcessRow.processGroup = {
-          ...prevGroup,
-          thinkingCount: prevGroup.thinkingCount + 1,
-          items: nextItems,
-          ...(durationMs !== undefined ? { durationMs } : {}),
+        const trailingItem: ProcessGroupItem = {
+          key: `${row.rowKey}-trailing-thinking`,
+          kind: 'thinking',
+          text: (row.entry.thinking ?? '').trim(),
+          entryId: row.entry.id,
+          ...(row.entry.conversationId ? { conversationId: row.entry.conversationId } : {}),
+          ...(typeof row.entry.thinkingChars === 'number' ? { thinkingChars: row.entry.thinkingChars } : {}),
+          ...(trailingDurationMs !== undefined ? { durationMs: trailingDurationMs } : {}),
+          ...(trailingStartedAt !== undefined ? { startedAt: trailingStartedAt } : {}),
         };
+        prevProcessRow.processGroup = appendTrailingThinkingToGroup(prevProcessRow.processGroup, trailingItem);
         row.thinkingFolded = true;
       }
       prevProcessRow = null;
       continue;
     }
-    if (role === 'tool') continue;
+    if (role === 'tool' || role === 'process-summary') continue;
     if (role === 'work-progress' || role === 'secret-request' || role === 'ext-card') {
       // 未决卡片 / 进展不拆断当前助手轮次；已回答或已关闭代表用户已交互、进入新回合，恢复独立头像。
       if (isResolvedInteractionCard(row.entry)) {
@@ -293,6 +285,7 @@ export function findTrailingProcessRowIndex(
     if (row.hidden) continue;
     if (row.processGroup) return i;
     const { entry } = row;
+    if (entry.role === 'process-summary') continue;
     if (entry.role === 'tool' && !isDispatchToolEntry(entry) && !options.showTools) continue;
     if (entry.role === 'assistant' && !shouldRenderChatEntry(entry, { showThinking: options.showThinking })) {
       continue;
@@ -382,6 +375,10 @@ export function hasActiveTurnHeader(
     const role = e.role;
     if (role === 'assistant') {
       if (e.text.trim() || e.error || (options.showThinking && entryHasThinking(e))) return true;
+      continue;
+    }
+    if (role === 'process-summary') {
+      if (isStandaloneProcessEntry(e, options)) return true;
       continue;
     }
     if (role === 'tool') {

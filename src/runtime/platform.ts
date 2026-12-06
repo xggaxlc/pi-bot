@@ -110,7 +110,7 @@ export type {
   ThreadEntry,
   ThreadListener,
 } from './live-view.js';
-export { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TOPIC_PAGE, TOPIC_MAX_RECORDS, TOPIC_LIST_DEFAULT, TOPIC_LIST_MAX, TRANSCRIPT_LIMIT, TRANSCRIPT_WINDOW_DEFAULT, TRANSCRIPT_PAGE_MAX } from './thread-query.js';
+export { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, PROCESS_RANGE_DEFAULT, PROCESS_RANGE_MAX, TOPIC_PAGE, TOPIC_MAX_RECORDS, TOPIC_LIST_DEFAULT, TOPIC_LIST_MAX, TRANSCRIPT_LIMIT, TRANSCRIPT_WINDOW_DEFAULT, TRANSCRIPT_PAGE_MAX } from './thread-query.js';
 export type { HistoryPage, Topic, TopicsPage, TopicsPageResult, TopicsResult, TranscriptPage } from './thread-query.js';
 export { PROGRESS_WINDOW_MS } from './collab-service.js';
 export type { ReportToUserCode, ReportToUserInput, ReportToUserResult } from './collab-service.js';
@@ -530,14 +530,14 @@ export class Platform {
   /** 清掉「编辑中的排队消息」服务端留底（N1）：用户选择保留在输入框 / 放弃时调用。 */
   async clearQueueEditDraft(conversationId: string): Promise<boolean> { return await this.conversations.clearQueueEditDraft(conversationId); }
   async transcript(conversationId: string, limit = TRANSCRIPT_LIMIT): Promise<ThreadEntry[]> { return await this.conversations.transcript(conversationId, limit); }
-  async transcriptWindow(conversationId: string, limit = TRANSCRIPT_LIMIT, options?: { sliceBySeq?: boolean }) { return await this.conversations.transcriptWindow(conversationId, limit, options); }
+  async transcriptWindow(conversationId: string, limit = TRANSCRIPT_LIMIT, options?: { sliceBySeq?: boolean; unit?: 'entry' | 'visible' }) { return await this.conversations.transcriptWindow(conversationId, limit, options); }
   async transcriptForTask(conversationId: string, boardTaskId: string, limit = 200): Promise<ThreadEntry[]> { return await this.conversations.transcriptForTask(conversationId, boardTaskId, limit); }
   taskConversationId(conversationId: string, boardTaskId: string): string { return this.conversations.taskConversationId(conversationId, boardTaskId); }
-  async transcriptPage(conversationId: string, options: { limit: number; cursor?: Cursor }) { return await this.conversations.transcriptPage(conversationId, options); }
+  async transcriptPage(conversationId: string, options: { limit: number; cursor?: Cursor; unit?: 'entry' | 'visible' }) { return await this.conversations.transcriptPage(conversationId, options); }
   async topicStartSeq(conversationId: string): Promise<number | null> { return await this.conversations.topicStartSeq(conversationId); }
   async specEntry(conversationId: string, boardTaskId?: string, requestedConversationId?: string): Promise<ThreadEntry | null> { return await this.conversations.specEntry(conversationId, boardTaskId, requestedConversationId); }
   async cursorBefore(conversationId: string, entryId: string): Promise<Cursor | null> { return await this.conversations.cursorBefore(conversationId, entryId); }
-  async historyPage(conversationId: string, options: { limit: number; cursor?: Cursor; around?: string }) { return await this.conversations.historyPage(conversationId, options); }
+  async historyPage(conversationId: string, options: { limit: number; cursor?: Cursor; around?: string; range?: { fromSeq: number; toSeq: number } }) { return await this.conversations.historyPage(conversationId, options); }
   async topics(conversationId: string, maxRecords?: number) { return await this.conversations.topics(conversationId, maxRecords); }
   async topicsPage(conversationId: string, options: { limit?: number; cursor?: string; maxRecords?: number; q?: string } = {}) { return await this.conversations.topicsPage(conversationId, options); }
   async liveState(conversationId: string): Promise<LiveStateView> { return await this.conversations.liveState(conversationId); }

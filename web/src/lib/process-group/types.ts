@@ -4,6 +4,8 @@
  * 从 lib/processGroup.ts 原样拆出（行为不变）。
  */
 
+import type { ProcessGroupToolSample } from '../../types';
+
 export interface ProcessNestedToolItem {
   key: string;
   name: string;
@@ -40,9 +42,22 @@ export interface ProcessGroupItem {
   nestedTools?: readonly ProcessNestedToolItem[];
 }
 
+export interface ProcessGroupLazyRange {
+  conversationId: string;
+  startSeq: number;
+  endSeq: number;
+  thinkingCount: number;
+  toolCount: number;
+  failedCount: number;
+  durationMs?: number;
+  toolSamples?: readonly ProcessGroupToolSample[];
+}
+
 export interface ProcessGroupView {
   id: string;
   items: ProcessGroupItem[];
+  /** 服务端折叠的过程摘要区间，点开折叠条时按 `[startSeq, endSeq]` 懒加载明细步骤（D281）。 */
+  lazyRanges?: readonly ProcessGroupLazyRange[];
   thinkingCount: number;
   toolCount: number;
   failedCount: number;

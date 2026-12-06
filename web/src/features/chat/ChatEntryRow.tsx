@@ -191,6 +191,8 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
     return (
       <ProcessStepGroup
         group={processGroup}
+        showThinking={showThinking}
+        showTools={showTools}
         turnHeader={
           showTurnHeader
             ? {
@@ -204,6 +206,8 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
       />
     );
   }
+
+  if (entry.role === 'process-summary') return null;
 
   if (entry.role === 'work-progress') {
     return (

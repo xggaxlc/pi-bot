@@ -6,7 +6,7 @@
 
 import type { LiveNestedToolProgress } from '../../types';
 import type { LiveToolProgress, ProcessGroupItem, ProcessGroupView, ProcessNestedToolItem } from './types.js';
-import { computeProcessGroupDurationMs } from './duration.js';
+import { computeCombinedDurationMs } from './duration.js';
 import { getToolLabel } from './toolLabels.js';
 
 export function mergeLiveProcessGroup(params: {
@@ -103,12 +103,26 @@ export function mergeLiveProcessGroup(params: {
     });
   }
 
-  if (items.length === 0) return null;
+  const lazyRanges = trailingGroup?.lazyRanges;
+  if (items.length === 0 && (!lazyRanges || lazyRanges.length === 0)) return null;
 
   let thinkingCount = 0;
   let toolCount = 0;
   let failedCount = 0;
   const labelSet = new Set<string>();
+
+  if (lazyRanges) {
+    for (const range of lazyRanges) {
+      if (showThinking) thinkingCount += range.thinkingCount;
+      if (showTools) {
+        toolCount += range.toolCount;
+        failedCount += range.failedCount;
+        for (const sample of range.toolSamples ?? []) {
+          labelSet.add(getToolLabel(sample.toolName, sample.toolArgsPreview));
+        }
+      }
+    }
+  }
 
   for (const item of items) {
     if (item.kind === 'thinking') {
@@ -121,11 +135,12 @@ export function mergeLiveProcessGroup(params: {
   }
 
   const hasActiveItem = items.some((i) => i.status === 'running' || i.status === 'pending');
-  const durationMs = computeProcessGroupDurationMs(items);
+  const durationMs = computeCombinedDurationMs(lazyRanges, items);
 
   return {
     id: trailingGroup?.id ?? 'live-process',
     items,
+    ...(lazyRanges && lazyRanges.length > 0 ? { lazyRanges } : {}),
     thinkingCount,
     toolCount,
     failedCount,
