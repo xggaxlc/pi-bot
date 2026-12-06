@@ -384,6 +384,16 @@ test('定时汇报卡：阈值下（过程没折成摘要）仍归并成一叠�
   assert.equal(foldedLayout.stacks.size, 1, '折了之后照样是一叠');
   assert.deepEqual([...foldedLayout.stacks.keys()], [2], '头仍是最后一条汇报');
   assert.equal(count(await renderUi(list(folded)), '每小时巡检'), 1, '折叠态也只画一张汇报卡');
+
+  // 列表 / SSE 的投影会丢掉思考正文、只留 `thinkingChars`（D264）：判据必须同样认过程。
+  const compact = stackScheduledReports([
+    report({ text: '第一次：0 告警' }),
+    pureThinking({ thinking: '', thinkingChars: 42 }),
+    toolStep('curl -s /api/board'),
+    toolStep('cat /tmp/report.json'),
+    report({ text: '第二次：0 告警' }),
+  ]);
+  assert.equal(compact.stacks.size, 1, '只带 thinkingChars 的思考条目同样是背景');
 });
 
 test('定时汇报卡：中间夹一条普通助手正文仍必须断开（内容不是背景）', async () => {
