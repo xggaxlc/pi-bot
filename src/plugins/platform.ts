@@ -61,6 +61,9 @@ export function createPlatformPlugin(services: PluginServices) {
       model: opt(str({ description: '主模型引用（如 provider/modelId），来自 models.list；bots.update 传空串可恢复跟随全局默认。' })),
       fallbackModel: opt(str({ description: '备用模型引用（如 provider/modelId），来自 models.list；bots.update 传空串可清空。' })),
       thinkingLevel: opt(str({ description: '思考深度（off/minimal/low/medium/high/xhigh/max）；bots.update 传空串可恢复默认。' })),
+      acpAgentId: opt(str({ description: '直连的外部 ACP 智能体 id（acp_list 可查）；bots.update 传空串可解绑' })),
+      acpModel: opt(str({ description: 'ACP 侧模型 id（不带 provider 前缀，如 openkodo/deepseek-v4.1-flash-1017），必须在智能体已探测到的列表里；bots.update 传空串可清空' })),
+      acpThinkingLevel: opt(str({ description: 'ACP 侧思考档位（如 low/medium/high/xhigh），取值由该智能体决定；bots.update 传空串可清空' })),
       defaultEnv: opt(str({ description: '默认运行环境 id（env_list 可查）或 local；bots.update 传空串或 local 可恢复本机。' })),
       maxDepth: opt(num({ description: '协作最大层级（1 到 10 整数）；bots.update 传 0 可清除覆盖恢复默认。' })),
       plugins: opt(
@@ -84,8 +87,8 @@ export function createPlatformPlugin(services: PluginServices) {
         return toolError(
           `未知操作 \`${args.action || '(空)'}\`。可用 actions:\n` +
             `- \`bots.list\` / \`bots.get\`: 查看智能体列表或单个详情 (id)\n` +
-            `- \`bots.create\`: 创建智能体 (name, id?, template?, title?, soul?, group?, model?, fallbackModel?, thinkingLevel?, defaultEnv?, maxDepth?, plugins?)\n` +
-            `- \`bots.update\`: 更新智能体 (id, name?, title?, soul?, group?, model?, fallbackModel?, thinkingLevel?, defaultEnv?, maxDepth?, plugins?, pinned?)\n` +
+            `- \`bots.create\`: 创建智能体 (name, id?, template?, title?, soul?, group?, model?, fallbackModel?, thinkingLevel?, acpAgentId?, acpModel?, acpThinkingLevel?, defaultEnv?, maxDepth?, plugins?)\n` +
+            `- \`bots.update\`: 更新智能体 (id, name?, title?, soul?, group?, model?, fallbackModel?, thinkingLevel?, acpAgentId?, acpModel?, acpThinkingLevel?, defaultEnv?, maxDepth?, plugins?, pinned?)\n` +
             `- \`bots.delete\`: 删除智能体到回收站 (id，不可删自身)\n` +
             `- \`bots.clone\`: 克隆智能体 (id, name, copyMemory?, copySkills?)\n` +
             `- \`groups.list\` / \`groups.create\` / \`groups.update\` / \`groups.delete\`: 管理分组\n` +

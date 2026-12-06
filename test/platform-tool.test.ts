@@ -12,6 +12,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
 const { PATHS, botHome, botMemoryDir, botSkillsDir } = await import('../src/config.js');
+const { saveAcpConfig } = await import('../src/domain/acp-config.js');
 const { saveEnvironments } = await import('../src/domain/environments.js');
 const { CAPABILITIES, SECURITY_PRESETS, saveSecurityPolicy, loadSecurityPolicy } = await import('../src/domain/security.js');
 const { createPlatformPlugin } = await import('../src/plugins/platform.js');
@@ -560,6 +561,155 @@ test('platform tool: bots.create / bots.update 完整字段、清空与安全边
   } finally {
     saveEnvironments({});
   }
+});
+
+test('platform tool: ACP 直连字段（创建 / 校验 / 更新 / 解绑 / 显示）', async () => {
+  const plugin = createPlatformPlugin((platform as any).services);
+  const tool = plugin.tools?.[0];
+  assert.ok(tool);
+
+  // 参数 schema：三个 ACP 字段都要暴露给模型
+  const paramKeys = Object.keys((tool.parameters as any).properties ?? {});
+  for (const key of ['acpAgentId', 'acpModel', 'acpThinkingLevel']) {
+    assert.ok(paramKeys.includes(key), `platform 工具缺少 ${key} 参数`);
+  }
+
+  // acp.json 由真实文件承载：saveAcpConfig 会原子写入并显式 invalidate 模块级缓存。
+  saveAcpConfig({
+    acpAgents: {
+      'helper-agent': {
+        name: 'Helper',
+        command: process.execPath,
+        args: ['-e', 'process.exit(0)'],
+        enabled: true,
+      },
+    },
+  });
+
+  // 探测缓存：模拟该 agent 已探测出两个模型，供 acpModel 校验使用。
+  const probeCachePath = path.join(PATHS.data, 'acp-probe-cache.json');
+  fs.writeFileSync(
+    probeCachePath,
+    JSON.stringify({
+      version: 1,
+      entries: {
+        'helper-agent': {
+          connected: true,
+          authenticated: true,
+          needsAuth: false,
+          authMethods: [],
+          supportsLogout: false,
+          supportsLoadSession: true,
+          supportsCloseSession: true,
+          models: [
+            { id: 'helper-fast', name: 'Helper Fast' },
+            { id: 'helper-deep', name: 'Helper Deep' },
+          ],
+          thinkingLevels: [],
+          lastCheckedAt: Date.now(),
+        },
+      },
+    }),
+  );
+
+  // 1. bots.create 带 acpAgentId：落盘字段齐全，普通 model 被置空
+  const createRes = await (tool.execute as any)({
+    action: 'bots.create',
+    name: 'AcpHelperBot',
+    acpAgentId: 'helper-agent',
+    acpModel: 'helper-fast',
+    acpThinkingLevel: 'high',
+    // 同时给普通 model：ACP Bot 不消耗平台模型额度，必须按 acpAgentId 优先置空。
+    // 这里故意给一个不存在的模型：绑定了 ACP 就不该再去解析它。
+    model: 'no-such-provider/no-such-model',
+  });
+  assert.ok(!createRes.isError, createRes.output[0]?.text);
+  const createdId = createRes.details.bot.id;
+  const created = platform.store.getBot(createdId)!;
+  assert.equal(created.acpAgentId, 'helper-agent');
+  assert.equal(created.acpModel, 'helper-fast');
+  assert.equal(created.acpThinkingLevel, 'high');
+  assert.equal(created.model, undefined, 'ACP Bot 不该带平台模型');
+
+  // 磁盘上的 bot.yaml 同样如此（不只是内存 view）
+  const yaml = fs.readFileSync(path.join(PATHS.bots, createdId, 'bot.yaml'), 'utf8');
+  assert.match(yaml, /acpAgentId: helper-agent/);
+  assert.match(yaml, /acpModel: helper-fast/);
+  assert.match(yaml, /acpThinkingLevel: high/);
+  assert.equal(/^model:/m.test(yaml), false, 'bot.yaml 里不该写普通 model');
+
+  // 2. 不存在的 acpAgentId：报错并列出可用 id
+  const badAgent = await (tool.execute as any)({
+    action: 'bots.create',
+    name: 'GhostAcpBot',
+    acpAgentId: 'ghost-agent',
+  });
+  assert.equal(badAgent.isError, true);
+  assert.ok(badAgent.output[0].text.includes('ghost-agent'));
+  assert.ok(badAgent.output[0].text.includes('helper-agent'), '错误信息要列出可用 ACP 智能体');
+
+  // 3. acpModel 不在探测列表：报错
+  const badModel = await (tool.execute as any)({
+    action: 'bots.create',
+    name: 'BadAcpModelBot',
+    acpAgentId: 'helper-agent',
+    acpModel: 'not-in-probe',
+  });
+  assert.equal(badModel.isError, true);
+  assert.ok(badModel.output[0].text.includes('not-in-probe'));
+  assert.ok(badModel.output[0].text.includes('helper-fast'), '错误信息要列出可用模型');
+
+  // 4. bots.update 改 acpModel（不传 acpAgentId，用当前绑定的 agent 校验）成功
+  const changeModel = await (tool.execute as any)({
+    action: 'bots.update',
+    id: createdId,
+    acpModel: 'helper-deep',
+  });
+  assert.ok(!changeModel.isError, changeModel.output[0]?.text);
+  assert.equal(platform.store.getBot(createdId)!.acpModel, 'helper-deep');
+
+  // 4b. 用当前 acpAgentId 校验不合法的新模型：拒绝
+  const badPatchModel = await (tool.execute as any)({
+    action: 'bots.update',
+    id: createdId,
+    acpModel: 'also-not-in-probe',
+  });
+  assert.equal(badPatchModel.isError, true);
+  assert.equal(platform.store.getBot(createdId)!.acpModel, 'helper-deep', '失败不得半写入');
+
+  // 6. bots.get 输出包含 ACP 绑定三项
+  const getRes = await (tool.execute as any)({ action: 'bots.get', id: createdId });
+  assert.ok(!getRes.isError);
+  const getText: string = getRes.output[0].text;
+  assert.ok(getText.includes('ACP 直连'), 'bots.get 应显示 ACP 直连行');
+  assert.ok(getText.includes('helper-agent'));
+  assert.ok(getText.includes('helper-deep'));
+  assert.ok(getText.includes('（模型 `helper-deep`，档位 `high`）'), 'ACP 绑定要同时显示模型与档位');
+  assert.equal(getRes.details.bot.acpAgentId, 'helper-agent');
+  assert.equal(getRes.details.bot.acpModel, 'helper-deep');
+  assert.equal(getRes.details.bot.acpThinkingLevel, 'high');
+
+  // 7. bots.list 的结构化摘要也带这三个字段
+  const listRes = await (tool.execute as any)({ action: 'bots.list' });
+  const listed = listRes.details.bots.find((b: any) => b.id === createdId);
+  assert.equal(listed.acpAgentId, 'helper-agent');
+  assert.equal(listed.acpModel, 'helper-deep');
+  assert.equal(listed.acpThinkingLevel, 'high');
+
+  // 5. 解绑：acpAgentId='' 必须级联清空 model / thinkingLevel，防孤儿配置
+  const unbind = await (tool.execute as any)({
+    action: 'bots.update',
+    id: createdId,
+    acpAgentId: '',
+  });
+  assert.ok(!unbind.isError, unbind.output[0]?.text);
+  const unbound = platform.store.getBot(createdId)!;
+  assert.equal(unbound.acpAgentId, undefined, '解绑后 acpAgentId 应为空');
+  assert.equal(unbound.acpModel, undefined, '解绑必须级联清掉 acpModel');
+  assert.equal(unbound.acpThinkingLevel, undefined, '解绑必须级联清掉 acpThinkingLevel');
+  const yamlAfterUnbind = fs.readFileSync(path.join(PATHS.bots, createdId, 'bot.yaml'), 'utf8');
+  assert.equal(/^acp(Model|ThinkingLevel|AgentId):/m.test(yamlAfterUnbind), false, 'bot.yaml 里不该留孤儿 ACP 字段');
+  assert.deepEqual(unbind.details.updatedFields?.sort(), ['acpAgentId', 'acpModel', 'acpThinkingLevel'].sort());
 });
 
 test('platform tool: bots.delete / bots.clone / groups.update / groups.delete', async () => {
