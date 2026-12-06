@@ -190,8 +190,11 @@ export default defineConfig({
     },
   },
   build: {
+    // 真正对外的那份由 `scripts/build-public.mjs` 换上去：它先把产物构建到 public/ 旁边的临时目录，成功了
+    // 再原子替换。这里的 outDir 只是「单独跑 vite build」时的落点——`emptyOutDir` 是先清空再写，中途被打断
+    // 就会让正在跑的服务没有前端（白屏），所以升级流水线一律走 `npm run build:web`。
     outDir: '../public',
-    emptyOutDir: true, // public/ 下只剩构建产物；index.legacy.html 已删除，安全清空
+    emptyOutDir: true,
     // 产物清单保存在 `<outDir>/.vite/manifest.json`（不进 `assets/`），便于体积巡检与静态引用核对。
     manifest: true,
     rollupOptions: {

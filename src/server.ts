@@ -663,7 +663,9 @@ app.use('/*', async (c, next) => {
     }
   }
 });
-// 预压缩文件（`.gz` / `.br`）由 `web/scripts/precompress.mjs` 在 `vite build` 之后生成并校验，构建缺了就失败。
+// 预压缩文件（`.gz` / `.br`）由 `web/scripts/precompress.mjs` 在 `vite build` 之后生成并校验，构建缺了就失败；
+// 它跟着产物一起在临时目录里做好，再由 `web/scripts/build-public.mjs` 原子换进 `public/`（中途被打断也不会
+// 留下半份前端）。
 // 注意：这里找不到对应的预压缩文件时**静默回退到未压缩的原文件**、不报错（@hono/node-server 2.1.6
 // dist/serve-static.mjs:100-113），按 Accept-Encoding 优先 br、其次 zstd、最后 gzip，命中时带 `Vary: Accept-Encoding`。
 app.use('/*', serveStatic({ root: './public', precompressed: true }));
