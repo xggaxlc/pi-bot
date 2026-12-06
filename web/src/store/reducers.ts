@@ -1,5 +1,5 @@
 /**
- * store 的纯函数部分（W-f，`docs/archive/refactor/07-spec-web-store.md` §2.1 / §7）。
+ * store 的纯函数部分（W-f，07-spec-web-store §2.1 / §7）。
  *
  * 为什么单独一个文件：规格要求「node（零 jsdom）测 reducer、`updatedAt`、审批终态、`mergeEntries` 与
  * snapshot 的 conversationId 门」。上一版这些判断埋在 `App.tsx` 的 SSE 回调里，只能靠手点验证 —— 删掉一条

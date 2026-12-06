@@ -5,7 +5,7 @@ import { ExportPanel } from './ExportPanel';
 import { ImportPanel } from './ImportPanel';
 
 /**
- * 设置 → 迁移（`docs/bot-transfer.md` §5）：导出 + 导入两块，各自的状态都活在组件里（不进 store）。
+ * 设置 → 迁移：导出 + 导入两块，各自的状态都活在组件里（不进 store）。
  *
  * 为什么是独立 chunk：它只在这一页签打开时加载（`SettingsTabContent` 里 `lazy`），设置弹窗本体不因为
  * 多一个页签变大。见 `test/helpers/settings-tabs.ts` 的四条接线断言。

@@ -1,5 +1,5 @@
 /**
- * Bot 批量导出 / 导入（跨实例迁移 v1，`docs/bot-transfer.md` §2 / §3）的前端类型。
+ * Bot 批量导出 / 导入（跨实例迁移 v1，字段定义见 `src/contracts/bot-transfer.ts`）的前端类型。
  *
  * DTO（include / 预览 / 提交结果）**就是 `src/contracts/bot-transfer.ts` 的线上契约**（这里只起别名，
  * 仓库里没有第二份形状）：后端加字段、改必填，前端编译期就红，不用等运行时发现对不上。

@@ -1,5 +1,5 @@
 /**
- * Bot 批量导出 / 导入（跨实例迁移 v1）的三个 HTTP 入口（合同：`docs/bot-transfer.md` §3）。
+ * Bot 批量导出 / 导入（跨实例迁移 v1）的三个 HTTP 入口（合同：`src/contracts/bot-transfer.ts`，路由：`src/routes/bot-transfer.ts`）。
  *
  * 为什么不全走 `api()`：
  * - 导出返回 **zip**，`api()` 会把响应体当 JSON / 文本解析；
