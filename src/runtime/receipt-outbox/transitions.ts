@@ -75,14 +75,13 @@ export function markReceiptWithdrawn(db: DatabaseSync, requestId: string, now = 
 
 /** 撤回没有真的发生（那条排队项活下来了 / 已经落地）：撤掉意图，一切照常。 */
 export function clearReceiptWithdrawn(db: DatabaseSync, requestId: string, now = Date.now()): boolean {
-  const res = db
-    .prepare(
-      `UPDATE receipts
+  const res = cachedPrepare(
+    db,
+    `UPDATE receipts
           SET withdrawn_at = NULL, updated_at = ?
         WHERE active_request_id = ?
           AND withdrawn_at IS NOT NULL`,
-    )
-    .run(now, requestId);
+  ).run(now, requestId);
   return Number(res.changes ?? 0) > 0;
 }
 
@@ -104,15 +103,14 @@ export function markReceiptWaiting(
               WHERE id = ? AND status = 'pending'`,
           )
           .run(nextCheckAt, now, receiptId)
-      : db
-          .prepare(
-            `UPDATE receipts
+      : cachedPrepare(
+          db,
+          `UPDATE receipts
                 SET next_check_at = CASE WHEN withdrawn_at IS NOT NULL THEN NULL ELSE ? END,
                     active_submission_id = ?,
                     updated_at = ?
               WHERE id = ? AND status = 'pending'`,
-          )
-          .run(nextCheckAt, submissionId, now, receiptId);
+        ).run(nextCheckAt, submissionId, now, receiptId);
   return Number(res.changes ?? 0) > 0;
 }
 
@@ -147,10 +145,24 @@ export function markReceiptExhausted(
   options?: { readonly watchLateLanding?: boolean; readonly clearWithdrawnIntent?: boolean },
 ): boolean {
   const watchUntil = options?.watchLateLanding === false ? null : now + RECEIPT_LATE_LANDING_WATCH_MS;
-  const withdrawnGuard = options?.clearWithdrawnIntent === true ? '' : 'AND withdrawn_at IS NULL';
-  const res = db
-    .prepare(
-      `UPDATE receipts
+  // 两路完整固定串：只缓存过线的「带 withdrawn_at IS NULL」；无 guard（clearWithdrawnIntent）继续 bare。
+  const res =
+    options?.clearWithdrawnIntent === true
+      ? db
+          .prepare(
+            `UPDATE receipts
+          SET status = 'exhausted',
+              next_check_at = ?,
+              withdrawn_at = NULL,
+              updated_at = ?
+        WHERE id = ?
+          AND status = 'pending'
+          AND attempt_seq = ?`,
+          )
+          .run(watchUntil, now, receiptId, expectedAttemptSeq)
+      : cachedPrepare(
+          db,
+          `UPDATE receipts
           SET status = 'exhausted',
               next_check_at = ?,
               withdrawn_at = NULL,
@@ -158,10 +170,8 @@ export function markReceiptExhausted(
         WHERE id = ?
           AND status = 'pending'
           AND attempt_seq = ?
-          ${withdrawnGuard}
-      `,
-    )
-    .run(watchUntil, now, receiptId, expectedAttemptSeq);
+          AND withdrawn_at IS NULL`,
+        ).run(watchUntil, now, receiptId, expectedAttemptSeq);
   return Number(res.changes ?? 0) > 0;
 }
 

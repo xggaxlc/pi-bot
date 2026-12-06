@@ -113,8 +113,8 @@ export function listAllPendingReceipts(
   const limit = options.limit ?? OUTBOX_QUERY_CHUNK_SIZE;
   const rows = (
     options.after === undefined
-      ? db
-          .prepare(
+      ? cachedPrepare(
+          db,
             `SELECT *
                FROM receipts
               WHERE status = 'pending'
@@ -122,8 +122,8 @@ export function listAllPendingReceipts(
               LIMIT ?`,
           )
           .all(limit)
-      : db
-          .prepare(
+      : cachedPrepare(
+          db,
             `SELECT *
                FROM receipts
               WHERE status = 'pending'

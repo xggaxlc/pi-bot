@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { cachedPrepare } from '../../util/db.js';
 
 export function recordReceiptSubmission(
   db: DatabaseSync,
@@ -10,13 +11,12 @@ export function recordReceiptSubmission(
 ): boolean {
   const res =
     conversationId === undefined || conversationId === null
-      ? db
-          .prepare(
-            `UPDATE receipts
+      ? cachedPrepare(
+          db,
+          `UPDATE receipts
                 SET active_submission_id = ?, updated_at = ?
               WHERE id = ? AND status = 'pending' AND attempt_seq = ?`,
-          )
-          .run(submissionId, now, receiptId, attemptSeq)
+        ).run(submissionId, now, receiptId, attemptSeq)
       : db
           .prepare(
             `UPDATE receipts

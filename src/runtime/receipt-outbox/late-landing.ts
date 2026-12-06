@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { cachedPrepare } from '../../util/db.js';
 import { loadWorkIdsByReceiptIds, mapReceiptRow, type RawReceiptRow } from './internal.js';
 import { discardMalformedLegacyCopies } from './legacy.js';
 import { OUTBOX_QUERY_CHUNK_SIZE, RECEIPT_LATE_LANDING_WATCH_MS } from './schema.js';
@@ -17,8 +18,8 @@ export function listLateLandingReceipts(
   const limit = options.limit ?? OUTBOX_QUERY_CHUNK_SIZE;
   const rows = (
     options.after === undefined
-      ? db
-          .prepare(
+      ? cachedPrepare(
+          db,
             `SELECT *
                FROM receipts
               WHERE status = 'exhausted'
@@ -27,8 +28,8 @@ export function listLateLandingReceipts(
               LIMIT ?`,
           )
           .all(limit)
-      : db
-          .prepare(
+      : cachedPrepare(
+          db,
             `SELECT *
                FROM receipts
               WHERE status = 'exhausted'
@@ -56,8 +57,8 @@ export function listExpiredLateLandingReceipts(
   const limit = options.limit ?? OUTBOX_QUERY_CHUNK_SIZE;
   const rows = (
     options.after === undefined
-      ? db
-          .prepare(
+      ? cachedPrepare(
+          db,
             `SELECT *
                FROM receipts
               WHERE status = 'exhausted'
@@ -67,8 +68,8 @@ export function listExpiredLateLandingReceipts(
               LIMIT ?`,
           )
           .all(now, limit)
-      : db
-          .prepare(
+      : cachedPrepare(
+          db,
             `SELECT *
                FROM receipts
               WHERE status = 'exhausted'
