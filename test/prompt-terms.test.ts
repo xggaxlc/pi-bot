@@ -27,6 +27,7 @@ import { parseSync } from 'oxc-parser';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SNAPSHOTS = path.join(REPO_ROOT, 'test/__snapshots__/prompts');
+const TERMS_JSON = path.join(REPO_ROOT, 'src/prompts/forbidden-terms.json');
 const GLOSSARY = path.join(REPO_ROOT, 'docs/architecture/prompts.md');
 const FIXTURE_SECTIONS = new Set(['soul', 'workspace-rules', 'user-profile', 'skills']);
 
@@ -50,24 +51,38 @@ interface Forbidden {
 }
 
 /**
- * 读术语表的「禁用写法」表：`| 禁用写法 | 改用 | 门禁 |`，只收门禁以「是」开头的行。
+ * 读规范术语禁用表 `src/prompts/forbidden-terms.json`。
  * 纯 ASCII 的词（`DM`）按整词匹配，`DMs` / `dm:` 这类标识不算；中文词按子串匹配。
  */
 function readForbidden(): Forbidden[] {
+  const entries = JSON.parse(fs.readFileSync(TERMS_JSON, 'utf-8')) as { word: string; instead: string; asciiWord?: boolean }[];
+  return entries.map(({ word, instead, asciiWord }) => {
+    const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern =
+      asciiWord || /^[\x20-\x7e]+$/.test(word)
+        ? new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`, 'g')
+        : new RegExp(escaped, 'g');
+    return { word, instead, pattern };
+  });
+}
+
+if (fs.existsSync(GLOSSARY)) {
+  // Keep optional docs/architecture/prompts.md synced if present.
   const text = fs.readFileSync(GLOSSARY, 'utf-8');
   const start = text.indexOf('## 禁用写法');
-  const end = text.indexOf('\n## ', start + 1);
-  const table = text.slice(start, end < 0 ? undefined : end);
-  const rows: Forbidden[] = [];
-  for (const line of table.split('\n')) {
-    const cells = line.split('|').map((cell) => cell.trim());
-    if (cells.length < 5 || !cells[3]!.startsWith('是')) continue;
-    const word = cells[1]!;
-    const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const pattern = /^[\x20-\x7e]+$/.test(word) ? new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`, 'g') : new RegExp(escaped, 'g');
-    rows.push({ word, instead: cells[2]!, pattern });
+  if (start >= 0) {
+    const end = text.indexOf('\n## ', start + 1);
+    const table = text.slice(start, end < 0 ? undefined : end);
+    const docWords = new Set<string>();
+    for (const line of table.split('\n')) {
+      const cells = line.split('|').map((cell) => cell.trim());
+      if (cells.length >= 5 && cells[3]!.startsWith('是')) docWords.add(cells[1]!);
+    }
+    const jsonWords = new Set((JSON.parse(fs.readFileSync(TERMS_JSON, 'utf-8')) as { word: string }[]).map((x) => x.word));
+    for (const w of docWords) {
+      assert.ok(jsonWords.has(w), `docs/architecture/prompts.md 中的禁用词 ${w} 未同步到 src/prompts/forbidden-terms.json`);
+    }
   }
-  return rows;
 }
 
 const FORBIDDEN = readForbidden();

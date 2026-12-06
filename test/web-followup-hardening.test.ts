@@ -11,13 +11,11 @@
  */
 
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 
 import { calleePath, findFirst, parseWebSource, textOf, walk } from './helpers/web-ast.js';
 import type { AstNode } from './helpers/web-ast.js';
-import { h, importWeb, readWebSource, renderUi, repoRoot } from './helpers/web.js';
+import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 
 const extExpr = await importWeb<{
   isExtensionEnabledForBot: (ext: any, botId: string | null | undefined) => boolean;
@@ -240,10 +238,18 @@ test('B4：扩展命令的 promptTemplate 展开结果预填进输入框，不�
 
 // ---------------------------------------------------------------- B5 规格边界
 
-test('B5：规格里 secret 闭环写明边界（只覆盖 type:secret 字段，iframe 与普通字段不受保护）', () => {
-  const spec = fs.readFileSync(path.join(repoRoot, 'docs/specs/feature-extensions.md'), 'utf8');
-  assert.ok(spec.includes('明文绝不经过子进程 HTTP'), '原句仍在');
-  assert.ok(spec.includes('只覆盖**卡片里声明了 `type: \'secret\'` 的字段**'), '补上覆盖范围');
-  assert.ok(spec.includes('普通 `text` / `textarea`'), '点名普通字段不受保护');
-  assert.ok(spec.includes('`iframe` 视图'), '点名 iframe 视图不受保护');
+test('B5：extractSecretFieldNames 仅拦截 form 内 type:secret 字段（text/textarea/iframe 不受保护）', () => {
+  const fields = backend.extractSecretFieldNames([
+    {
+      type: 'form',
+      id: 'cred',
+      fields: [
+        { name: 'apiKey', label: 'Key', type: 'secret', required: true },
+        { name: 'endpoint', label: 'Endpoint', type: 'text' },
+        { name: 'notes', label: 'Notes', type: 'textarea' },
+      ],
+    },
+    { type: 'iframe', id: 'view', html: '<input type="password" name="raw">' },
+  ]);
+  assert.deepEqual([...fields], ['apiKey']);
 });

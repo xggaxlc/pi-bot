@@ -1,6 +1,6 @@
 # Pi-Bot
 
-> 📚 **文档入口**：全仓文档导航见 [`docs/README.md`](docs/README.md)；开发红线与协作约定见 [`AGENTS.md`](AGENTS.md)；现行架构与已知坑见 [`docs/architecture/README.md`](docs/architecture/README.md)；协作状态机见 [`docs/bot-collaboration-v2.md`](docs/bot-collaboration-v2.md)；决策索引见 [`docs/decisions/INDEX.md`](docs/decisions/INDEX.md)（原文 [`docs/archive/decisions-history.md`](docs/archive/decisions-history.md)）。
+> 开发基础约束与工作流见 [`AGENTS.md`](AGENTS.md)；功能扩展开发指南见 [`skills/plugin-author/SKILL.md`](skills/plugin-author/SKILL.md)。
 
 基于 **Pi 智能体生态（`@earendil-works/pi-*`）**、**pi-durable 持久化运行时** 与 **Hono** 构建的高性能个人智能体协作平台。
 
@@ -143,7 +143,7 @@ npm run bot logs -f                   # 实时追踪运行日志
 Pi-Bot 支持平滑热重载更新，前端构建产物具备内容 Hash 寻址：`index.html` 返回 `Cache-Control: no-cache`（命中走 304），`/assets/*` 长期缓存，浏览器无需手动清缓存。
 
 ### 方式一：Web 网页端一键更新（推荐）
-1. 点击侧边栏左下角的**版本号（如 `v0.22.x`）**，或打开「平台设置 → **关于**」（有新版本时版本号旁显示琥珀色圆点）；
+1. 点击侧边栏左下角的**当前版本号**，或打开「平台设置 → **关于**」（有新版本时版本号旁显示琥珀色圆点）；
 2. 点击 **「检查更新」**，确认远端最新变更与升级须知；
 3. 点击 **「立即一键平滑升级」**，后台自动完成在途检查、拉取、构建、重启与探活。
 
@@ -169,15 +169,15 @@ pi-bot restart
 | `pi-bot update` | 全自动平滑更新 | 在途检查 → ff-only 拉取 → typecheck → `build:web` → 重启 → `/health` 探活 |
 | `pi-bot status` / `doctor` / `restart` | 运行态诊断与重启 | 查看 PID 锁与端口占用、依赖与三库自检、平滑重启 |
 | `pi-bot logs -f` / `--work <id>` | 日志追踪与过滤 | `--work <id>` 按 `taskId` / `conversationId` 过滤日志 |
-| `npm run check` | 本地全量门禁 | 依次运行 `check:deploy-facts` + `typecheck` + `check:web` + `lint` + `npm test` |
+| `npm run check` | 本地全量门禁 | 运行架构检查、部署事实扫描、补丁校验、`typecheck`、`check:web`、`lint` 与 `npm test` |
 | `npm run check:deploy-facts` | 部署事实扫描 | 拦截真实主机名、个人家目录路径与非示例私网 IP |
 | `npm run typecheck` | 后端与测试类型检查 | 覆盖 `src/` 与 `test/`，**不覆盖 `web/`** |
 | `npm run check:web` | 前端类型检查与构建验证 | `web/scripts/check-web.mjs`（web `tsc --noEmit` + `vite build` 到 `mkdtemp` 唯一临时目录 + `.gz/.br` 预压缩校验，不写 `public/`） |
 | `npm run lint` | 代码静态检查 | `oxlint` 全仓快速扫描 |
 | `npm test` | 全量自动化测试 | 自带 `PI_BOT_TEST=1` 隔离，禁止触碰生产数据目录 |
 | `npm run prompt:snapshot` | 提示词黄金快照与预算校验 | 改了提示词或工具描述后加 `-- --update` 重生成并提交 diff |
-| `npm run prompt:eval` | 提示词行为评测（真模型） | 13 条用例（7 条 `blocking` 工具路径 + 6 条 `observational` AGENTS 查阅）；`--gate-only` 只跑门禁档，缺模型配置跳过退 0，详见 [`docs/ops/prompt-eval.md`](docs/ops/prompt-eval.md) |
-| `npm run upgrade:rollback-check` | 回滚前在途闸门 | 手工退回旧版本前检查是否存在不可被旧版识别的在途工作，详见 [`docs/ops/dev-workflow.md`](docs/ops/dev-workflow.md) |
+| `npm run prompt:eval` | 提示词行为评测（真模型） | 13 条用例（7 条 `blocking` 工具路径 + 6 条 `observational` AGENTS 查阅）；`--gate-only` 只跑门禁档，缺模型配置跳过退 0，详见 `scripts/prompt-eval.ts` |
+| `npm run upgrade:rollback-check` | 回滚前在途闸门 | 手工退回旧版本前检查是否存在不可被旧版识别的在途工作，详见 `scripts/rollback-check.ts` |
 | `npm run build:web` | 前端生产构建 | 编译产物写入 `public/`；仅用于首次部署与发布，不用作验证 |
 
 ---
@@ -195,7 +195,7 @@ npm run check:web
 npm test
 ```
 
-本地等价门禁为 `npm run check`。如需在本地 `git push` 前自动运行检查，可执行 `git config core.hooksPath .githooks`（用法见 [`docs/ops/dev-workflow.md`](docs/ops/dev-workflow.md) §2.1）。
+本地等价门禁为 `npm run check`。如需在本地 `git push` 前自动运行检查，可执行 `git config core.hooksPath .githooks`（脚本见 `.githooks/`）。
 
 ---
 
@@ -203,9 +203,9 @@ npm test
 
 1. **生产与开发环境物理隔离**：生产位置与运维负责人写在根目录 `AGENTS.local.md`（不入库；模板 [`AGENTS.local.example.md`](AGENTS.local.example.md)）。日常开发在独立 worktree 与隔离 `PI_BOT_PORT` / `PI_BOT_DATA` 进行，禁止在生产目录修改或构建；Agent 不得自行升级或重启生产。
 2. **真实主机与凭证隔离**：研发与测试严禁向 `~/.ssh/config` 中的真实主机发起未授权连接；私钥明文绝不写入配置或注入模型提示词，SSH 报错与日志自动脱敏。
-3. **远端路径与边界控制**：`remote_bash` 及会话绑定环境后的读写工具均校验工作目录边界；外部网页/搜索/MCP/远端命令输出统一标记不可信边界，防提示注入与 SSRF（详见 [`docs/architecture/backend-structure.md`](docs/architecture/backend-structure.md)）。
+3. **远端路径与边界控制**：`remote_bash` 及会话绑定环境后的读写工具均校验工作目录边界；外部网页/搜索/MCP/远端命令输出统一标记不可信边界，防提示注入与 SSRF（详见 `src/security/net-guard.ts`）。
 4. **代码协作规范**：独立 worktree 开分支 → 过 `npm run check` → 发 PR → 经 review 与 CI 通过后由维护者合并并按节奏发版。
-5. **局域网访问密码（可选，默认关闭）**：在「设置 → 安全 → 访问密码」卡片里设置，密码以 **scrypt 哈希**（`scrypt$1$32768$8$1$<salt>$<hash>`）写入 `<数据目录>/auth.password`（`chmod 600`），不保存明文；也可通过环境变量 `PI_BOT_PASSWORD` 启动服务（部署方管理、只读），即可为 Web UI 与 `/api/*` 开启基于 `HttpOnly` Cookie / Bearer Token 的访问控制（详见 `docs/architecture/backend-structure.md` 与 D236）。旧版明文密码文件仍能登录，下次修改密码时自动升级为哈希；密码**不能以 `scrypt$` 开头**（该前缀保留给凭据哈希，手写 `auth.password` 时同理）。登录限流按**真实连接地址**分桶，只有本机反代（对端是回环地址）才采信 `X-Forwarded-For`，其余情况忽略该头。设置或修改后**所有会话（含当前浏览器）失效、需重新登录**；忘记密码只能在服务器改文件或环境变量，没有「关闭密码」入口。
+5. **局域网访问密码（可选，默认关闭）**：在「设置 → 安全 → 访问密码」卡片里设置，密码以 **scrypt 哈希**（`scrypt$1$32768$8$1$<salt>$<hash>`）写入 `<数据目录>/auth.password`（`chmod 600`），不保存明文；也可通过环境变量 `PI_BOT_PASSWORD` 启动服务（部署方管理、只读），即可为 Web UI 与 `/api/*` 开启基于 `HttpOnly` Cookie / Bearer Token 的访问控制（详见 `src/routes/auth.ts` 与 `src/domain/auth.ts`）。旧版明文密码文件仍能登录，下次修改密码时自动升级为哈希；密码**不能以 `scrypt$` 开头**（该前缀保留给凭据哈希，手写 `auth.password` 时同理）。登录限流按**真实连接地址**分桶，只有本机反代（对端是回环地址）才采信 `X-Forwarded-For`，其余情况忽略该头。设置或修改后**所有会话（含当前浏览器）失效、需重新登录**；忘记密码只能在服务器改文件或环境变量，没有「关闭密码」入口。
 
 ---
 

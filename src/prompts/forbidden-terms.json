@@ -1,0 +1,52 @@
+[
+  {
+    "word": "工单",
+    "instead": "任务",
+    "asciiWord": false
+  },
+  {
+    "word": "定时计划",
+    "instead": "定时任务",
+    "asciiWord": false
+  },
+  {
+    "word": "定时运行",
+    "instead": "定时任务（的一次执行）",
+    "asciiWord": false
+  },
+  {
+    "word": "定时执行",
+    "instead": "定时任务（的一次执行）",
+    "asciiWord": false
+  },
+  {
+    "word": "worker 会话",
+    "instead": "执行会话",
+    "asciiWord": false
+  },
+  {
+    "word": "主会话",
+    "instead": "主对话",
+    "asciiWord": false
+  },
+  {
+    "word": "主窗口",
+    "instead": "主对话",
+    "asciiWord": false
+  },
+  {
+    "word": "私聊",
+    "instead": "主对话",
+    "asciiWord": false
+  },
+  {
+    "word": "后台任务",
+    "instead": "分身（或派任务）",
+    "asciiWord": false
+  },
+  {
+    "word": "DM",
+    "instead": "主对话",
+    "asciiWord": true
+  }
+]
