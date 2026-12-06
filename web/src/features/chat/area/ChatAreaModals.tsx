@@ -374,7 +374,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
         description={
           <>
             <span className="block mb-2">确定要开启新话题吗？</span>
-            <span className="block text-[var(--text-secondary)]">· 当前上下文将被清空，智能体将开始新的对话。</span>
+            <span className="block text-[var(--text-secondary)]">· 当前上下文将被清空，Bot 将开始新的对话。</span>
             <span className="block text-[var(--text-secondary)]">· 历史消息仍保存在当前话题中，可随时在侧栏查看。</span>
             <span className="block">· 记忆不受影响。</span>
             {resetError && (

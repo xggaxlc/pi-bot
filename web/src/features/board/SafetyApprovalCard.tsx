@@ -1,6 +1,6 @@
 import React from 'react';
 import { ApprovalRequest } from '../../types';
-import { ShieldAlert, Check, X, ShieldCheck } from 'lucide-react';
+import { ShieldAlert, Check, X, ShieldCheck, ChevronRight } from 'lucide-react';
 
 interface SafetyApprovalCardProps {
   approval: ApprovalRequest;
@@ -72,10 +72,14 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
         )}
       </div>
 
-      {/* 详细参数：默认折叠，主路径只留申请方 / 工具 / 命令或权限类别 / 按钮 */}
-      <details className="group rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-        <summary className="cursor-pointer select-none list-none px-3 py-2 text-[11.5px] font-medium text-[var(--text-secondary)] marker:content-none [&::-webkit-details-marker]:hidden">
-          详细参数
+      {/* 详细参数：已有命令展示时默认折叠；非命令类工具目标路径/URL全在 args 里，默认展开供核查 */}
+      <details
+        open={!command}
+        className="group rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+      >
+        <summary className="cursor-pointer select-none list-none flex items-center gap-1.5 px-3 py-2 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] marker:content-none [&::-webkit-details-marker]:hidden">
+          <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] transition-transform group-open:rotate-90 shrink-0" aria-hidden="true" />
+          <span>详细参数</span>
         </summary>
         <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-code,#191816)] text-[var(--text-code,#e7e5e4)] px-3 pb-3 overflow-x-auto text-[11.5px] font-mono select-text">
           <pre className="whitespace-pre-wrap break-all leading-normal pt-2">

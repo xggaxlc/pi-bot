@@ -235,7 +235,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
    */
   const handleSelectModel = useCallback(
     async (patch: { model?: ModelRef; thinkingLevel?: ThinkingLevel }): Promise<ModelSelectionResult> => {
-      if (!activeBot) return { ok: false, error: '没有选中的智能体' };
+      if (!activeBot) return { ok: false, error: '没有选中的 Bot' };
       if (conversationId) {
         try {
           await api(`/api/threads/${encodeURIComponent(conversationId)}/agent`, { method: 'PATCH', body: patch });
@@ -259,8 +259,8 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
       ? '修改排队消息，Enter 保存…'
       : '修改消息，Enter 发送…'
     : running
-      ? `给 ${activeBot?.name || '智能体'} 发消息（运行中，Enter 排队 · / 指令）…`
-      : `给 ${activeBot?.name || '智能体'} 发消息（输入 / 调用指令 · Enter 发送）…`;
+      ? `给 ${activeBot?.name || 'Bot'} 发消息（运行中，Enter 排队 · / 指令）…`
+      : `给 ${activeBot?.name || 'Bot'} 发消息（输入 / 调用指令 · Enter 发送）…`;
 
   const acpAgents = useSlice((state) => state.session.acpAgents);
   const enabledAcpAgents = useMemo(

@@ -107,7 +107,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="sm:hidden flex-shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] select-none">
               <nav aria-label="设置分组" className="relative">
                 <div
-                  className="flex items-stretch gap-1 px-3 pt-1.5 overflow-x-auto whitespace-nowrap"
+                  className="flex items-stretch gap-1 px-3 pt-1.5 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
                 >
                   {TAB_GROUPS.map((group) => {
                     const current = group.title === activeGroup.title;
@@ -150,10 +150,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </nav>
 
               <div className="relative">
-                <div
-                  role="tablist"
+                <nav
                   aria-label="设置页签"
-                  className="flex items-center gap-1.5 px-3 py-2 overflow-x-auto whitespace-nowrap"
+                  className="flex items-center gap-1.5 px-3 py-2 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
                 >
                   {activeGroup.tabIds.map((id) => {
                     const item = tabById.get(id);
@@ -165,8 +164,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         key={item.id}
                         ref={active ? activeChipBtnRef : undefined}
                         type="button"
-                        role="tab"
-                        aria-selected={active}
+                        aria-current={active ? 'page' : undefined}
                         onClick={() => setTab(item.id)}
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)] ${
                           active
@@ -179,7 +177,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </button>
                     );
                   })}
-                </div>
+                </nav>
                 <div
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-y-0 left-0 w-4 bg-gradient-to-r from-[var(--bg-surface)] to-transparent"
@@ -248,7 +246,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </Dialog.Close>
             </div>
               <div
-                role="tabpanel"
+                role="region"
                 aria-label={activeTabLabel}
                 className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-7 py-5 text-[13px]"
               >

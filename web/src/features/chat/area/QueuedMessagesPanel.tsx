@@ -14,7 +14,7 @@ const QueuedMessageRow = lazy(() =>
  * 排队行 chunk 没到时占位：与 `QueuedMessageRow` 根节点同形（`py-1.5` + 一行文字 +「排队中」胶囊），
  * **必须带上截断原文**——弱网下 chunk 久不到时用户仍能看见自己刚发出的内容，避免空白灰条诱发重发。
  */
-const QueuedRowSkeleton: React.FC<{ text?: string }> = ({ text }) => (
+export const QueuedRowSkeleton: React.FC<{ text?: string }> = ({ text }) => (
   <div
     className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-2.5 py-1.5 shadow-xs flex items-center gap-2 text-xs animate-pulse"
     aria-hidden="true"

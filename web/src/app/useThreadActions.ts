@@ -29,7 +29,7 @@ import {
   setTopicSeq,
   setTranscriptTruncated,
 } from './appStore';
-import { claimTempQueueItem } from './appEventHelpers';
+import { claimTempQueueItem, noteClaimedQueueSubmission } from './appEventHelpers';
 import { writeApprovalIncrement } from './boardSnapshot';
 import { refreshTasksAndApprovals } from './useAppBootstrap';
 
@@ -128,13 +128,20 @@ export function useThreadActions(params: {
           replyToEntryId: reply?.entryId,
         });
 
-        // 成功立刻用服务端 submissionId 换掉 temp，减少与 SSE 真项短暂并存（双卡）。
+        // 成功立刻用服务端 submissionId 换掉 temp，并记入短保护窗防止在途旧 SSE 将其刷没。
         if (tempQueueId && res?.submissionId) {
           const claimedId = res.submissionId;
           const claimedTemp = tempQueueId;
           setLiveState((prev) => {
             if (!prev?.queue) return prev;
-            return { ...prev, queue: claimTempQueueItem(prev.queue, claimedTemp, claimedId) };
+            if (!prev.running) {
+              return { ...prev, queue: prev.queue.filter((item) => item.id !== claimedTemp) };
+            }
+            const nextQueue = claimTempQueueItem(prev.queue, claimedTemp, claimedId);
+            if (nextQueue.some((item) => item.id === claimedId)) {
+              noteClaimedQueueSubmission(claimedId);
+            }
+            return { ...prev, queue: nextQueue };
           });
         }
         if (res?.conversationId && res.conversationId !== conversationId) {
