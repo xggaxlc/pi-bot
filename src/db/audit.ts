@@ -118,7 +118,7 @@ export function pruneAudit(db: DatabaseSync, keep = AUDIT_ROWS): number {
 }
 
 export function listAudit(db: DatabaseSync, limit = 200): AuditEntry[] {
-  const rows = db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT ?').all(limit) as Record<string, unknown>[];
+  const rows = cachedPrepare(db, 'SELECT * FROM audit ORDER BY id DESC LIMIT ?').all(limit) as Record<string, unknown>[];
   return rows.map((row) => ({
     id: Number(row.id),
     ts: Number(row.ts),

@@ -113,7 +113,7 @@ export function updateWebhookEndpoint(
     ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
     updatedAt: patch.updatedAt,
   };
-  cachedPrepare(db, 'UPDATE webhook_endpoints SET name = ?, source = ?, enabled = ?, updated_at = ? WHERE id = ?',).run(next.name, next.source, next.enabled ? 1 : 0, next.updatedAt, id);
+  cachedPrepare(db, 'UPDATE webhook_endpoints SET name = ?, source = ?, enabled = ?, updated_at = ? WHERE id = ?').run(next.name, next.source, next.enabled ? 1 : 0, next.updatedAt, id);
   return next;
 }
 
@@ -226,7 +226,7 @@ export function claimWebhookBatch(
 ): { batchId: string; events: WebhookEventRecord[] } | undefined {
   db.exec('BEGIN IMMEDIATE');
   try {
-    const existingProcessing = cachedPrepare(db, "SELECT * FROM webhook_events WHERE bot_id = ? AND status = 'processing' ORDER BY created_at ASC, rowid ASC",)
+    const existingProcessing = cachedPrepare(db, "SELECT * FROM webhook_events WHERE bot_id = ? AND status = 'processing' ORDER BY created_at ASC, rowid ASC")
       .all(botId) as Record<string, unknown>[];
     if (existingProcessing.length > 0) {
       const batchId = String(existingProcessing[0]!.batch_id || newBatchId);
@@ -240,14 +240,14 @@ export function claimWebhookBatch(
       };
     }
 
-    const pending = cachedPrepare(db, "SELECT * FROM webhook_events WHERE bot_id = ? AND status = 'pending' ORDER BY created_at ASC, rowid ASC LIMIT ?",)
+    const pending = cachedPrepare(db, "SELECT * FROM webhook_events WHERE bot_id = ? AND status = 'pending' ORDER BY created_at ASC, rowid ASC LIMIT ?")
       .all(botId, Math.max(1, limit)) as Record<string, unknown>[];
     if (pending.length === 0) {
       db.exec('COMMIT');
       return undefined;
     }
 
-    const stmt = cachedPrepare(db, "UPDATE webhook_events SET status = 'processing', batch_id = ?, attempts = attempts + 1 WHERE id = ? AND status = 'pending'",);
+    const stmt = cachedPrepare(db, "UPDATE webhook_events SET status = 'processing', batch_id = ?, attempts = attempts + 1 WHERE id = ? AND status = 'pending'");
     for (const row of pending) {
       stmt.run(newBatchId, String(row.id));
     }

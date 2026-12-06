@@ -198,7 +198,7 @@ export function listScheduledTasks(
 export function listDueScheduledTasks(db: DatabaseSync, nowMs: number): ScheduledTask[] {
   const rows = cachedPrepare(db, `SELECT * FROM scheduled_tasks
        WHERE enabled = 1 AND running_run_id IS NULL AND next_run_at IS NOT NULL AND next_run_at <= ?
-       ORDER BY next_run_at ASC, id ASC`,)
+       ORDER BY next_run_at ASC, id ASC`)
     .all(nowMs) as Record<string, unknown>[];
   return rows.map(toScheduledTask);
 }
@@ -213,7 +213,7 @@ export function listDueScheduledTasks(db: DatabaseSync, nowMs: number): Schedule
 export function listOverlappingScheduledTasks(db: DatabaseSync, nowMs: number): ScheduledTask[] {
   const rows = cachedPrepare(db, `SELECT * FROM scheduled_tasks
        WHERE enabled = 1 AND running_run_id IS NOT NULL AND next_run_at IS NOT NULL AND next_run_at <= ?
-       ORDER BY next_run_at ASC, id ASC`,)
+       ORDER BY next_run_at ASC, id ASC`)
     .all(nowMs) as Record<string, unknown>[];
   return rows.map(toScheduledTask);
 }
@@ -354,7 +354,7 @@ export function claimScheduledRunSlot(
       // `WHERE`), and never touch `running_run_id`: the winner owns it.
       cachedPrepare(db, `UPDATE scheduled_tasks
          SET next_run_at = ?, enabled = ?, updated_at = ?
-         WHERE id = ? AND next_run_at = ?`,).run(input.nextRunAt ?? null, input.enabled ? 1 : 0, input.now, input.run.scheduleId, scheduledAt);
+         WHERE id = ? AND next_run_at = ?`).run(input.nextRunAt ?? null, input.enabled ? 1 : 0, input.now, input.run.scheduleId, scheduledAt);
       db.exec('COMMIT');
       return { claimed: false, run: existing };
     }
@@ -370,7 +370,7 @@ export function claimScheduledRunSlot(
     const updated = cachedPrepare(db, `UPDATE scheduled_tasks
          SET next_run_at = ?, enabled = ?, running_run_id = ?, runtime_task_id = NULL,
              last_status = 'running', updated_at = ?
-         WHERE id = ?`,)
+         WHERE id = ?`)
       .run(input.nextRunAt ?? null, input.enabled ? 1 : 0, input.run.id, input.now, input.run.scheduleId);
     if (Number(updated.changes ?? 0) === 0) {
       // No such plan any more: the run row we just wrote is an orphan, so put it back to the way it was.

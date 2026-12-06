@@ -314,10 +314,10 @@ export class MemoryDb {
 
   // ---------------------------------------------------------------- events
   recordEvent(event: Omit<MemoryEvent, 'id' | 'ts'>): void {
-    this.db
-      .prepare(
-        'INSERT INTO memory_events (ts, scope, owner, op, before, after, actor, source, conversation_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      )
+    cachedPrepare(
+      this.db,
+      'INSERT INTO memory_events (ts, scope, owner, op, before, after, actor, source, conversation_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    )
       .run(
         Date.now(),
         event.scope,
@@ -332,9 +332,10 @@ export class MemoryDb {
   }
 
   events(scope: MemoryScope, owner: string, limit = 50): MemoryEvent[] {
-    const rows = this.db
-      .prepare('SELECT * FROM memory_events WHERE scope = ? AND owner = ? ORDER BY id DESC LIMIT ?')
-      .all(scope, owner, limit) as Record<string, unknown>[];
+    const rows = cachedPrepare(
+      this.db,
+      'SELECT * FROM memory_events WHERE scope = ? AND owner = ? ORDER BY id DESC LIMIT ?',
+    ).all(scope, owner, limit) as Record<string, unknown>[];
     return rows.map((row) => ({
       id: Number(row.id),
       ts: Number(row.ts),
@@ -415,9 +416,10 @@ export class MemoryDb {
    * keeps its empty id and is counted as unresolved.
    */
   backfillMissingBotIds(resolve: (conversationId: string) => string | undefined): { updated: number; unresolved: number } {
-    const rows = this.db
-      .prepare("SELECT DISTINCT conversation_id AS conversationId FROM chunks WHERE bot_id = ''")
-      .all() as { conversationId: string }[];
+    const rows = cachedPrepare(
+      this.db,
+      "SELECT DISTINCT conversation_id AS conversationId FROM chunks WHERE bot_id = ''",
+    ).all() as { conversationId: string }[];
     const update = cachedPrepare(this.db, "UPDATE chunks SET bot_id = ? WHERE conversation_id = ? AND bot_id = ''");
     let updated = 0;
     let unresolved = 0;
@@ -527,8 +529,8 @@ export class MemoryDb {
    */
   pruneChunks(keepPerConversation = CHUNKS_PER_CONVERSATION): { removed: number; conversations: number } {
     if (keepPerConversation < 1) return { removed: 0, conversations: 0 };
-    const victims = this.db
-      .prepare(
+    const victims = cachedPrepare(
+      this.db,
         `SELECT id, text, conversation_id AS conversationId FROM (
            SELECT id, text, conversation_id,
                   ROW_NUMBER() OVER (
@@ -583,13 +585,12 @@ export class MemoryDb {
    * not a claim.
    */
   conversationsAtChunkLimit(botId: string, keep = CHUNKS_PER_CONVERSATION): number {
-    const row = this.db
-      .prepare(
+    const row = cachedPrepare(
+      this.db,
         `SELECT COUNT(*) AS n FROM (
            SELECT conversation_id FROM chunks WHERE bot_id = ? GROUP BY conversation_id HAVING COUNT(*) >= ?
          )`,
-      )
-      .get(botId, keep) as { n: number } | undefined;
+    ).get(botId, keep) as { n: number } | undefined;
     return Number(row?.n ?? 0);
   }
 

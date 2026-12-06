@@ -581,12 +581,11 @@ export function markStarted(db: DatabaseSync, workId: string, runtimeTaskId: str
   if (!Number.isFinite(now)) {
     throw new Error(`markStarted: now 不是有限数：${String(now)}`);
   }
-  const result = db
-    .prepare(
-      `UPDATE work_items
+  const result = cachedPrepare(
+    db,
+    `UPDATE work_items
           SET runtime_task_id = ?, updated_at = ?
         WHERE id = ? AND status IN ('queued', 'running') AND (runtime_task_id IS NULL OR runtime_task_id = '')`,
-    )
-    .run(id, now, workId);
+  ).run(id, now, workId);
   return Number(result.changes) > 0;
 }

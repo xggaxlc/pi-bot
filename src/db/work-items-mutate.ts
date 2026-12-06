@@ -122,7 +122,8 @@ function assignmentParent(db: DatabaseSync, id: string, origin: string | null): 
 export function upsertAssignment(db: DatabaseSync, task: BoardTask): void {
   const origin = textOrNull(task.fromConversationId);
   const parent = assignmentParent(db, task.id, origin);
-  cachedPrepare(db, 
+  cachedPrepare(
+    db,
     `INSERT INTO work_items (
        id, kind, owner_bot_id, executor_bot_id, parent_work_id, origin_conversation_id, executor_dm_id,
        session_conversation_id, runtime_task_id, status, continue_of, title, spec, progress, result, error,
@@ -289,7 +290,8 @@ export function patchWorkRuntimeMeta(
  * `continue_of` / `round` 只在 INSERT 写，缺省值与 `db.ts` 同：`continueOf` 空 = 第一轮，`round` 空 = 1。
  */
 export function upsertSubagentRow(db: DatabaseSync, run: SubagentRun): void {
-  cachedPrepare(db, 
+  cachedPrepare(
+    db,
     `INSERT INTO work_items (
        id, kind, owner_bot_id, executor_bot_id, origin_conversation_id, session_conversation_id,
        runtime_task_id, status, continue_of, round, title, spec, progress, result, error, turns, cost,

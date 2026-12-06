@@ -287,7 +287,7 @@ export function subagentByConversation(db: DatabaseSync, conversationId: string)
  * primary-key-bounded scan of a small table.
  */
 export function subagentContinuedBy(db: DatabaseSync, id: string): SubagentRun | undefined {
-  const row = cachedPrepare(db, "SELECT * FROM work_items WHERE kind = 'subagent' AND continue_of = ? ORDER BY created_at DESC LIMIT 1",)
+  const row = cachedPrepare(db, "SELECT * FROM work_items WHERE kind = 'subagent' AND continue_of = ? ORDER BY created_at DESC LIMIT 1")
     .get(id) as Record<string, unknown> | undefined;
   return row ? readSubagent(row as unknown as WorkItemRow) : undefined;
 }
@@ -314,18 +314,23 @@ export function referencedConversationIds(db: DatabaseSync, scheduledRunLimit = 
     if (typeof value === 'string' && value !== '') live.add(value);
   };
   // 工单两个会话列都算（执行者 DM 与专属工单会话），与今天 `conversation_id` / `task_conversation_id` 同一条。
-  const assignments = cachedPrepare(db, "SELECT executor_dm_id, session_conversation_id FROM work_items WHERE kind = 'assignment'")
+  const assignments = db
+    .prepare("SELECT executor_dm_id, session_conversation_id FROM work_items WHERE kind = 'assignment'")
     .all() as { executor_dm_id: string | null; session_conversation_id: string | null }[];
   for (const row of assignments) {
     add(row.executor_dm_id);
     add(row.session_conversation_id);
   }
-  const subagents = cachedPrepare(db, "SELECT session_conversation_id FROM work_items WHERE kind = 'subagent'")
+  const subagents = db
+    .prepare("SELECT session_conversation_id FROM work_items WHERE kind = 'subagent'")
     .all() as { session_conversation_id: string | null }[];
   for (const row of subagents) add(row.session_conversation_id);
   // Same window the legacy prune used: the runs list the UI shows (D43 retention keeps 50 per schedule).
-  const runs = cachedPrepare(db, `SELECT session_conversation_id FROM work_items WHERE kind = 'routine_run'
-       ORDER BY started_at DESC, id DESC LIMIT ?`,)
+  const runs = db
+    .prepare(
+      `SELECT session_conversation_id FROM work_items WHERE kind = 'routine_run'
+       ORDER BY started_at DESC, id DESC LIMIT ?`,
+    )
     .all(pageSize(scheduledRunLimit, 5_000)) as { session_conversation_id: string | null }[];
   for (const row of runs) add(row.session_conversation_id);
   return live;

@@ -79,9 +79,9 @@ export function adoptLegacyActiveAttempt(
     readonly now: number;
   },
 ): boolean {
-  const res = db
-    .prepare(
-      `UPDATE receipts
+  const res = cachedPrepare(
+    db,
+    `UPDATE receipts
           SET active_request_id = ?,
               active_submission_id = ?,
               attempt_seq = ?,
@@ -89,8 +89,7 @@ export function adoptLegacyActiveAttempt(
               withdrawn_at = CASE WHEN active_request_id = ? THEN withdrawn_at ELSE NULL END,
               updated_at = ?
         WHERE id = ? AND status = 'pending'`,
-    )
-    .run(
+  ).run(
       input.requestId,
       input.submissionId,
       input.nextAttemptSeq,

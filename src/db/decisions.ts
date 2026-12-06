@@ -262,7 +262,7 @@ export function deleteWorkDecision(db: DatabaseSync, progressId: string): void {
 
 /** Last time a `progress` / `plan_change` was written for this bucket, or `undefined`. */
 export function lastProgressAt(db: DatabaseSync, bucket: string): number | undefined {
-  const row = db.prepare('SELECT last_at FROM work_progress_rate WHERE bucket = ?').get(bucket) as
+  const row = cachedPrepare(db, 'SELECT last_at FROM work_progress_rate WHERE bucket = ?').get(bucket) as
     | { last_at?: unknown }
     | undefined;
   return row === undefined ? undefined : Number(row.last_at);

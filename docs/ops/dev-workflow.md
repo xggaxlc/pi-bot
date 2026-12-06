@@ -54,7 +54,7 @@ VITE_API_TARGET=http://localhost:<dev-port> npm run dev:web
 门禁（提交前必过，一条命令跑全）：
 
 ```bash
-npm run check                                      # = check:arch + check:deploy-facts + check:pi-durable-patch + check:pi-env-patch + check:rg + typecheck + check:web + lint + test
+npm run check                                      # = check:arch + check:decisions-index + check:deploy-facts + check:pi-durable-patch + check:pi-env-patch + check:rg + typecheck + check:web + lint + test
 ```
 
 拆开跑：
@@ -68,7 +68,7 @@ npm run lint                                       # oxlint 全仓扫描（约 0
 npm test                                           # PI_BOT_TEST=1 tsx --test test/*.test.ts
 ```
 
-**单 PR 门禁 = `check:arch` + `check:deploy-facts` + `check:pi-durable-patch` + `check:pi-env-patch` + `check:rg` + `typecheck` + `check:web` + `lint` + `npm test`**（D224、D244）。
+**单 PR 门禁 = `check:arch` + `check:decisions-index` + `check:deploy-facts` + `check:pi-durable-patch` + `check:pi-env-patch` + `check:rg` + `typecheck` + `check:web` + `lint` + `npm test`**（D224、D244）。
 
 - `npm run test:empty-home` 与 `npm run prompt:snapshot`（**不带** `--update`）**不再「每单必跑」**，改成**合并到 `master` 前由 PM 跑一次**（有夜间门禁的机器上顺带每天跑）。理由是两条都慢（`test:empty-home` 已经收窄到只跑「会读 HOME」的文件，仍比单个 PR 自己改的那几个文件慢得多），而它们防的是「测试偷偷依赖了本机状态」和「提示词快照漂了」——这两类问题在合并点拦一次就够，没必要每个 PR 都付一遍时间。合并人发现红了照常打回，只是不再由单个 PR 的门禁兜。
 - 提示词改动仍然要 `npm run prompt:snapshot -- --update` 并提交快照 diff（见下），这条没变。
@@ -110,7 +110,7 @@ pre-commit 是**快检**，不是全量门禁：全量已经交给合并 / 发�
 
 **热点文件清单**（改它们谁都可能受影响，局部选测没意义）：`src/config.ts`、`src/db.ts`、`src/db/schema.ts`、`src/contracts/**`、`src/domain/types.ts`、`src/domain/settings.ts`、`package.json`、`package-lock.json`、`web/package*.json`、`tsconfig*.json`、`test/helpers/**`、`.githooks/**`、`scripts/**`。要加新的热点改 `scripts/select-affected-tests.mjs` 的 `isHotspotFile()`。
 
-**全量交给谁**：合并 / 发版前由 mac 门禁跑 `npm run check`（`check:arch` + `check:deploy-facts` + `check:pi-durable-patch` + `check:pi-env-patch` + `check:rg` + `typecheck` + `check:web` + `lint` + 全量 `test`）与 `npm run test:empty-home`；CI 跑同一套。所以本地 commit 快、合并点严。
+**全量交给谁**：合并 / 发版前由 mac 门禁跑 `npm run check`（`check:arch` + `check:decisions-index` + `check:deploy-facts` + `check:pi-durable-patch` + `check:pi-env-patch` + `check:rg` + `typecheck` + `check:web` + `lint` + 全量 `test`）与 `npm run test:empty-home`；CI 跑同一套。所以本地 commit 快、合并点严。
 
 - `core.hooksPath` 写在共享的 `.git/config` 里，对同一个仓库的所有 worktree 生效；配之前确认这个工作区已经 `npm ci && (cd web && npm ci)`，否则钩子会以「web/ 依赖没装」阻断 push。
 - 缺 `npm` / 缺 `web/node_modules` 时钩子只打印安装提示并退出 1，不会崩。

@@ -152,7 +152,7 @@ export class ExtensionsDb {
       CREATE INDEX IF NOT EXISTS idx_entry_telemetry_conv ON entry_telemetry (conversation_id);
     `);
     // Idempotent column migration for existing `extensions.db` files created before `duration_ms` / `thinking_duration_ms`.
-    const telemetryCols = cachedPrepare(this.db, 'PRAGMA table_info(entry_telemetry)').all() as Array<{ name: string }>;
+    const telemetryCols = this.db.prepare('PRAGMA table_info(entry_telemetry)').all() as Array<{ name: string }>;
     if (!telemetryCols.some((col) => col.name === 'duration_ms')) {
       this.db.exec('ALTER TABLE entry_telemetry ADD COLUMN duration_ms REAL');
     }
@@ -162,7 +162,8 @@ export class ExtensionsDb {
   }
 
   private hydrateRegistryCache(): void {
-    const rows = cachedPrepare(this.db, 
+    const rows = this.db
+      .prepare(
         'SELECT ext_id, enabled, scope_json, source_json, config_json, installed_at, updated_at FROM ext_registry ORDER BY installed_at ASC, ext_id ASC',
       )
       .all() as Array<{
@@ -182,7 +183,8 @@ export class ExtensionsDb {
   }
 
   private hydrateReminderCache(): void {
-    const rows = cachedPrepare(this.db, 'SELECT ext_id, conversation_id, text FROM ext_reminders ORDER BY updated_at ASC')
+    const rows = this.db
+      .prepare('SELECT ext_id, conversation_id, text FROM ext_reminders ORDER BY updated_at ASC')
       .all() as Array<{ ext_id: string; conversation_id: string; text: string }>;
     this.reminderCache.clear();
     for (const row of rows) {
@@ -228,7 +230,8 @@ export class ExtensionsDb {
     const config = input.config ?? existing?.config ?? {};
     const installedAt = existing?.installedAt ?? now;
 
-    cachedPrepare(this.db, 
+    cachedPrepare(
+      this.db,
         `INSERT INTO ext_registry (ext_id, enabled, scope_json, source_json, config_json, installed_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(ext_id) DO UPDATE SET
@@ -300,7 +303,8 @@ export class ExtensionsDb {
     scopeId: string,
     key: string,
   ): { value: unknown; updatedAt: number } | undefined {
-    const row = cachedPrepare(this.db, 
+    const row = cachedPrepare(
+      this.db,
         'SELECT value_json, updated_at FROM ext_state WHERE ext_id = ? AND scope_type = ? AND scope_id = ? AND key = ?',
       )
       .get(extId, scopeType, scopeId, key) as { value_json: string; updated_at: number } | undefined;
@@ -313,7 +317,8 @@ export class ExtensionsDb {
     scopeType: 'global' | 'bot' | 'conversation',
     scopeId: string,
   ): Record<string, { value: unknown; updatedAt: number }> {
-    const rows = cachedPrepare(this.db, 
+    const rows = cachedPrepare(
+      this.db,
         'SELECT key, value_json, updated_at FROM ext_state WHERE ext_id = ? AND scope_type = ? AND scope_id = ?',
       )
       .all(extId, scopeType, scopeId) as Array<{ key: string; value_json: string; updated_at: number }>;
@@ -339,7 +344,8 @@ export class ExtensionsDb {
     }
     const payload = JSON.stringify(value);
     this.assertStateBudget(extId, scopeType, scopeId, key, Buffer.byteLength(payload, 'utf8'));
-    cachedPrepare(this.db, 
+    cachedPrepare(
+      this.db,
         `INSERT INTO ext_state (ext_id, scope_type, scope_id, key, value_json, updated_at)
          VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(ext_id, scope_type, scope_id, key) DO UPDATE SET
@@ -363,7 +369,8 @@ export class ExtensionsDb {
   ): void {
     const total = cachedPrepare(this.db, "SELECT COALESCE(SUM(LENGTH(CAST(value_json AS BLOB))), 0) AS bytes FROM ext_state WHERE ext_id = ?")
       .get(extId) as { bytes: number } | undefined;
-    const previous = cachedPrepare(this.db, 
+    const previous = cachedPrepare(
+      this.db,
         `SELECT LENGTH(CAST(value_json AS BLOB)) AS bytes FROM ext_state
          WHERE ext_id = ? AND scope_type = ? AND scope_id = ? AND key = ?`,
       )
@@ -403,7 +410,8 @@ export class ExtensionsDb {
     const payloadJson = JSON.stringify(input.payload ?? {});
 
     if (existing) {
-      cachedPrepare(this.db, 
+      cachedPrepare(
+      this.db,
           `UPDATE ext_cards
            SET status = ?, title = ?, close_on_user_message = ?, closed_reason = ?, resolved_text = ?,
                schema_json = ?, payload_json = ?, updated_at = ?
@@ -421,7 +429,8 @@ export class ExtensionsDb {
           input.cardId,
         );
     } else {
-      cachedPrepare(this.db, 
+      cachedPrepare(
+      this.db,
           `INSERT INTO ext_cards (
              card_id, ext_id, conversation_id, status, title, close_on_user_message,
              closed_reason, resolved_text, schema_json, payload_json, created_at, updated_at
@@ -459,7 +468,8 @@ export class ExtensionsDb {
   ): ExtCardView | undefined {
     const existing = this.getCard(cardId);
     if (!existing) return undefined;
-    cachedPrepare(this.db, 
+    cachedPrepare(
+      this.db,
         `UPDATE ext_cards
          SET status = ?, title = ?, closed_reason = ?, resolved_text = ?, schema_json = ?, updated_at = ?
          WHERE card_id = ?`,
@@ -481,7 +491,8 @@ export class ExtensionsDb {
   }
 
   getCard(cardId: string): ExtCardView | undefined {
-    const row = cachedPrepare(this.db, 
+    const row = cachedPrepare(
+      this.db,
         `SELECT card_id, ext_id, conversation_id, status, title, close_on_user_message,
                 closed_reason, resolved_text, schema_json, updated_at
          FROM ext_cards WHERE card_id = ?`,
@@ -534,7 +545,8 @@ export class ExtensionsDb {
     const limit = Math.max(0, options.terminalLimit ?? 50);
     const active = this.listCardsForConversation(conversationId, true);
     if (limit === 0) return active;
-    const terminalRows = cachedPrepare(this.db, 
+    const terminalRows = cachedPrepare(
+      this.db,
         `SELECT card_id, ext_id, conversation_id, status, title, close_on_user_message,
                 closed_reason, resolved_text, schema_json, updated_at
          FROM ext_cards
@@ -560,7 +572,8 @@ export class ExtensionsDb {
   }
 
   closeCardsOnUserMessage(conversationId: string, now = Date.now()): ExtCardView[] {
-    const targets = cachedPrepare(this.db, 
+    const targets = cachedPrepare(
+      this.db,
         `SELECT card_id FROM ext_cards
          WHERE conversation_id = ? AND status = 'active' AND close_on_user_message = 1`,
       )
@@ -637,7 +650,8 @@ export class ExtensionsDb {
       }
       return;
     }
-    cachedPrepare(this.db, 
+    cachedPrepare(
+      this.db,
         `INSERT INTO ext_reminders (ext_id, conversation_id, text, updated_at)
          VALUES (?, ?, ?, ?)
          ON CONFLICT(ext_id, conversation_id) DO UPDATE SET
@@ -694,7 +708,8 @@ export class ExtensionsDb {
     now?: number;
   }): void {
     const now = input.now ?? Date.now();
-    cachedPrepare(this.db, 
+    cachedPrepare(
+      this.db,
         `INSERT INTO entry_telemetry (entry_id, conversation_id, ttft_ms, tokens_per_second, duration_ms, thinking_duration_ms, tool_call_count, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(entry_id) DO UPDATE SET
@@ -721,7 +736,8 @@ export class ExtensionsDb {
   getEntryTelemetry(
     entryId: string,
   ): Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'thinkingDurationMs' | 'toolCallCount'> | undefined {
-    const row = cachedPrepare(this.db, 
+    const row = cachedPrepare(
+      this.db,
         'SELECT ttft_ms, tokens_per_second, duration_ms, thinking_duration_ms, tool_call_count FROM entry_telemetry WHERE entry_id = ?',
       )
       .get(entryId) as

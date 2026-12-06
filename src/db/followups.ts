@@ -146,7 +146,7 @@ export function cancelPendingFollowUpsForConversation(
       db.exec('COMMIT');
       return [];
     }
-    cachedPrepare(db, "UPDATE follow_ups SET status = 'cancelled', cancelled_at = ? WHERE conversation_id = ? AND status = 'pending'",).run(cancelledAt, conversationId);
+    cachedPrepare(db, "UPDATE follow_ups SET status = 'cancelled', cancelled_at = ? WHERE conversation_id = ? AND status = 'pending'").run(cancelledAt, conversationId);
     db.exec('COMMIT');
     return pending.map((row) => ({
       ...toFollowUp(row),

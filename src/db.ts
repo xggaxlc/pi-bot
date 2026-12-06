@@ -109,12 +109,11 @@ export class BotDb {
   releasePendingApprovalsForConversation(conversationId: string, now = Date.now()): ApprovalRequest[] { return approvalsRepo.releasePendingApprovalsForConversation(this.db, conversationId, now); }
   hasPendingApprovalsForConversation(conversationId: string, after = -1): boolean { return approvalsRepo.hasPendingApprovalsForConversation(this.db, conversationId, after); }
   earliestPendingInteractiveAt(conversationId: string, after = -1): number | undefined {
-    const decisionRow = this.db
-      .prepare(
-        `SELECT MIN(created_at) AS min_at FROM work_decisions
-         WHERE parent_conversation_id = ? AND work_id LIKE 'dm:%' AND answered_at IS NULL AND closed_reason = '' AND created_at > ?`,
-      )
-      .get(conversationId, after) as { min_at?: unknown } | undefined;
+    const decisionRow = cachedPrepare(
+      this.db,
+      `SELECT MIN(created_at) AS min_at FROM work_decisions
+       WHERE parent_conversation_id = ? AND work_id LIKE 'dm:%' AND answered_at IS NULL AND closed_reason = '' AND created_at > ?`,
+    ).get(conversationId, after) as { min_at?: unknown } | undefined;
     const secretRow = cachedPrepare(
       this.db,
       "SELECT MIN(created_at) AS min_at FROM secret_requests WHERE conversation_id = ? AND status = 'pending' AND created_at > ?",
@@ -128,12 +127,15 @@ export class BotDb {
     return candidates.length > 0 ? Math.min(...candidates) : undefined;
   }
   cardHoldReleasedAt(conversationId: string): number {
-    const row = this.db.prepare('SELECT released_at FROM card_hold_releases WHERE conversation_id = ?').get(conversationId);
+    const row = cachedPrepare(this.db, 'SELECT released_at FROM card_hold_releases WHERE conversation_id = ?').get(conversationId);
     return Number(row?.released_at ?? -1);
   }
   markCardHoldReleased(conversationId: string, at: number): void {
-    this.db.prepare(`INSERT INTO card_hold_releases (conversation_id, released_at) VALUES (?, ?)
-      ON CONFLICT(conversation_id) DO UPDATE SET released_at = max(released_at, excluded.released_at)`).run(conversationId, at);
+    cachedPrepare(
+      this.db,
+      `INSERT INTO card_hold_releases (conversation_id, released_at) VALUES (?, ?)
+      ON CONFLICT(conversation_id) DO UPDATE SET released_at = max(released_at, excluded.released_at)`,
+    ).run(conversationId, at);
   }
   isDmThread(conversationId: string): boolean { return threadIndexRow(this.db, conversationId)?.kind === 'dm'; }
   getApproval(id: string): ApprovalRequest | undefined { return approvalsRepo.getApproval(this.db, id); }

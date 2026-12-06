@@ -3,6 +3,18 @@ import { cachedPrepare } from '../../util/db.js';
 import { withSavepoint } from './internal.js';
 import { RECEIPT_LATE_LANDING_WATCH_MS } from './schema.js';
 
+const EXHAUST_RECEIPT_SQL_BASE = `UPDATE receipts
+          SET status = 'exhausted',
+              next_check_at = ?,
+              withdrawn_at = NULL,
+              updated_at = ?
+        WHERE id = ?
+          AND status = 'pending'
+          AND attempt_seq = ?`;
+const EXHAUST_RECEIPT_SQL_CLEAR = EXHAUST_RECEIPT_SQL_BASE;
+const EXHAUST_RECEIPT_SQL_GUARDED = `${EXHAUST_RECEIPT_SQL_BASE}
+          AND withdrawn_at IS NULL`;
+
 /**
  * 原子盖章送达：同一个 `SAVEPOINT` 内将 `receipts.status` 置为 `'delivered'` 并同步补全所有关联 `work_items.delivered_at`。
  *
@@ -20,7 +32,7 @@ export function markReceiptDelivered(
 ): boolean {
   if (!Number.isFinite(at)) throw new Error(`markReceiptDelivered: at 不是有限数（${String(at)}）`);
   const updatedAt = options?.now ?? at;
-  // 两路固定三元分别缓存（与 extensions/setRoutine 同先例）；不拼动态 IN 列表。
+  // 两路固定串分别缓存，不拼动态 IN 列表。
   const deliverSql = options?.allowFromExhausted
     ? `UPDATE receipts
             SET status = 'delivered',
@@ -95,14 +107,13 @@ export function markReceiptWaiting(
   if (!Number.isFinite(nextCheckAt)) throw new Error(`markReceiptWaiting: nextCheckAt 不是有限数（${String(nextCheckAt)}）`);
   const res =
     submissionId === undefined
-      ? db
-          .prepare(
-            `UPDATE receipts
+      ? cachedPrepare(
+          db,
+          `UPDATE receipts
                 SET next_check_at = CASE WHEN withdrawn_at IS NOT NULL THEN NULL ELSE ? END,
                     updated_at = ?
               WHERE id = ? AND status = 'pending'`,
-          )
-          .run(nextCheckAt, now, receiptId)
+        ).run(nextCheckAt, now, receiptId)
       : cachedPrepare(
           db,
           `UPDATE receipts
@@ -145,64 +156,40 @@ export function markReceiptExhausted(
   options?: { readonly watchLateLanding?: boolean; readonly clearWithdrawnIntent?: boolean },
 ): boolean {
   const watchUntil = options?.watchLateLanding === false ? null : now + RECEIPT_LATE_LANDING_WATCH_MS;
-  // 两路完整固定串：只缓存过线的「带 withdrawn_at IS NULL」；无 guard（clearWithdrawnIntent）继续 bare。
-  const res =
+  const sql =
     options?.clearWithdrawnIntent === true
-      ? db
-          .prepare(
-            `UPDATE receipts
-          SET status = 'exhausted',
-              next_check_at = ?,
-              withdrawn_at = NULL,
-              updated_at = ?
-        WHERE id = ?
-          AND status = 'pending'
-          AND attempt_seq = ?`,
-          )
-          .run(watchUntil, now, receiptId, expectedAttemptSeq)
-      : cachedPrepare(
-          db,
-          `UPDATE receipts
-          SET status = 'exhausted',
-              next_check_at = ?,
-              withdrawn_at = NULL,
-              updated_at = ?
-        WHERE id = ?
-          AND status = 'pending'
-          AND attempt_seq = ?
-          AND withdrawn_at IS NULL`,
-        ).run(watchUntil, now, receiptId, expectedAttemptSeq);
+      ? EXHAUST_RECEIPT_SQL_CLEAR
+      : EXHAUST_RECEIPT_SQL_GUARDED;
+  const res = cachedPrepare(db, sql).run(watchUntil, now, receiptId, expectedAttemptSeq);
   return Number(res.changes ?? 0) > 0;
 }
 
 /** 置为 `waived`（这条回执不投递）。同样**不碰** `legacy_copies_json`（#520：待清理副本 ID 只由清理成功路径收缩）。 */
 export function markReceiptWaived(db: DatabaseSync, receiptId: string, now = Date.now()): boolean {
-  const res = db
-    .prepare(
-      `UPDATE receipts
+  const res = cachedPrepare(
+    db,
+    `UPDATE receipts
           SET status = 'waived',
               next_check_at = NULL,
               withdrawn_at = NULL,
               updated_at = ?
         WHERE id = ?
           AND status = 'pending'`,
-    )
-    .run(now, receiptId);
+  ).run(now, receiptId);
   return Number(res.changes ?? 0) > 0;
 }
 
 /** 按工作项 id 将仍在 `pending` 的回执置为 `waived`（例如定时任务跟进被抑制）。 */
 export function waiveReceiptForWork(db: DatabaseSync, workId: string, now = Date.now()): number {
-  const res = db
-    .prepare(
-      `UPDATE receipts
+  const res = cachedPrepare(
+    db,
+    `UPDATE receipts
           SET status = 'waived',
               next_check_at = NULL,
               withdrawn_at = NULL,
               updated_at = ?
         WHERE status = 'pending'
           AND id IN (SELECT receipt_id FROM receipt_work_items WHERE work_id = ?)`,
-    )
-    .run(now, workId);
+  ).run(now, workId);
   return Number(res.changes ?? 0);
 }

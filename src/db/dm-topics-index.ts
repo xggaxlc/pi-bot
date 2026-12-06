@@ -4,11 +4,12 @@ import type { Topic } from '../contracts/thread.js';
 
 export const DM_TOPICS_TABLE = 'dm_topics';
 
-/** 已测达标的单参 DELETE；IN (${marks}) 等动态串不缓存。 */
-const DM_TOPICS_DELETE_CONV_SQL = `DELETE FROM ${DM_TOPICS_TABLE} WHERE conversation_id = ?`;
 export const DM_TOPIC_STATE_TABLE = 'dm_topic_state';
 
-/** CONST 表名拼出的稳定 SQL（运行期恒定；再交给 cachedPrepare）。getState / maxIndex / 动态 WHERE 不在此列。 */
+/** CONST 表名拼出的稳定 SQL（运行期恒定；再交给 cachedPrepare）。动态 IN / 动态 WHERE 不缓存。 */
+const DM_TOPICS_DELETE_CONV_SQL = `DELETE FROM ${DM_TOPICS_TABLE} WHERE conversation_id = ?`;
+const DM_TOPIC_STATE_GET_SQL = `SELECT scanned_seq AS scannedSeq FROM ${DM_TOPIC_STATE_TABLE} WHERE conversation_id = ?`;
+const DM_TOPICS_MAX_INDEX_SQL = `SELECT MAX(topic_index) AS maxIndex FROM ${DM_TOPICS_TABLE} WHERE conversation_id = ?`;
 const DM_TOPICS_GET_TAIL_SQL = `SELECT topic_index AS topicIndex, first_entry_id AS firstEntryId, first_seq AS firstSeq,
               last_seq AS lastSeq, started_at AS startedAt, entry_count AS entryCount,
               has_content AS hasContent, preview, preview_source AS previewSource,
@@ -87,9 +88,7 @@ export function createDmTopicsSchema(db: DatabaseSync): void {
 }
 
 export function getDmTopicState(db: DatabaseSync, conversationId: string): { scannedSeq: number } | undefined {
-  const row = db
-    .prepare(`SELECT scanned_seq AS scannedSeq FROM ${DM_TOPIC_STATE_TABLE} WHERE conversation_id = ?`)
-    .get(conversationId) as { scannedSeq?: unknown } | undefined;
+  const row = cachedPrepare(db, DM_TOPIC_STATE_GET_SQL).get(conversationId) as { scannedSeq?: unknown } | undefined;
   if (!row) return undefined;
   return { scannedSeq: Number(row.scannedSeq ?? 0) };
 }
@@ -223,9 +222,7 @@ export function selectDmTopicsPage(
   db: DatabaseSync,
   input: { conversationId: string; limit: number; beforeIndex?: number; query?: string },
 ): { topics: Topic[]; hasMore: boolean; total: number } {
-  const maxRow = db
-    .prepare(`SELECT MAX(topic_index) AS maxIndex FROM ${DM_TOPICS_TABLE} WHERE conversation_id = ?`)
-    .get(input.conversationId) as { maxIndex?: unknown } | undefined;
+  const maxRow = cachedPrepare(db, DM_TOPICS_MAX_INDEX_SQL).get(input.conversationId) as { maxIndex?: unknown } | undefined;
   const maxIndex = maxRow?.maxIndex === null || maxRow?.maxIndex === undefined ? 0 : Number(maxRow.maxIndex);
   if (maxIndex === 0) {
     return { topics: [], hasMore: false, total: 0 };

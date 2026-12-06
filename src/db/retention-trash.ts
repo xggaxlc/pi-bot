@@ -28,8 +28,12 @@ const log = createLogger('retention');
 /** 回收站表名。同库，`bot.db`：备份 / 恢复是一次 SQLite 事务，不是一次跨文件的搬目录。 */
 export const WORK_ITEM_TRASH_TABLE = 'work_items_trash';
 
-/** CONST 表名拼出的稳定 SQL（仅授权达标项走 cachedPrepare）。 */
+/** CONST 表名拼出的稳定 SQL（统一走 cachedPrepare）。 */
+const TRASH_TABLE_EXISTS_SQL = "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?";
 const TRASH_COUNT_ALL_SQL = `SELECT COUNT(*) AS n FROM ${WORK_ITEM_TRASH_TABLE}`;
+const TRASH_COUNT_KEPT_SQL = `SELECT COUNT(*) AS n FROM ${WORK_ITEM_TRASH_TABLE} WHERE trashed_at > ?`;
+const TRASH_EXPIRED_IDS_SQL = `SELECT id FROM ${WORK_ITEM_TRASH_TABLE} WHERE trashed_at <= ? ORDER BY trashed_at ASC, id ASC`;
+const TRASH_INSERT_SQL = `INSERT OR REPLACE INTO ${WORK_ITEM_TRASH_TABLE} (id, row_json, trashed_at) VALUES (?, ?, ?)`;
 const TRASH_DELETE_BY_ID_SQL = `DELETE FROM ${WORK_ITEM_TRASH_TABLE} WHERE id = ?`;
 
 
@@ -71,7 +75,7 @@ export const LIVE_HARNESS_STATES = ['pending', 'running', 'waiting', 'sleeping',
 
 /** `sqlite_master` 里有没有这张表。没有 = 老库 / 还没跑启动闸门，调用方按「跳过」处理，不是错误。 */
 function tableExists(db: DatabaseSync, name: string): boolean {
-  return db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+  return cachedPrepare(db, TRASH_TABLE_EXISTS_SQL).get(name) !== undefined;
 }
 
 /** 回收站表在不在。老库第一次启动时由 {@link createWorkItemTrashSchema} 建；测试夹具可以直接调它。 */
@@ -219,10 +223,8 @@ export function moveWorkItemsToTrash(
   const result: MoveToTrashResult = { moved: [], missing: [] };
   if (!tableExists(db, 'work_items') || !workItemTrashExists(db) || ids.length === 0) return result;
   const now = options.now ?? Date.now();
-  const read = db.prepare('SELECT * FROM work_items WHERE id = ?');
-  const insert = db.prepare(
-    `INSERT OR REPLACE INTO ${WORK_ITEM_TRASH_TABLE} (id, row_json, trashed_at) VALUES (?, ?, ?)`,
-  );
+  const read = cachedPrepare(db, 'SELECT * FROM work_items WHERE id = ?');
+  const insert = cachedPrepare(db, TRASH_INSERT_SQL);
   const remove = cachedPrepare(db, 'DELETE FROM work_items WHERE id = ?');
   for (const id of ids) {
     db.exec('BEGIN IMMEDIATE');
@@ -290,13 +292,8 @@ export async function pruneWorkItemTrash(
   const now = options.now ?? Date.now();
   const retentionDays = options.retentionDays ?? WORK_ITEM_TRASH_RETENTION_DAYS;
   const cutoff = now - retentionDays * DAY_MS;
-  const expired = db
-    .prepare(`SELECT id FROM ${WORK_ITEM_TRASH_TABLE} WHERE trashed_at <= ? ORDER BY trashed_at ASC, id ASC`)
-    .all(cutoff) as unknown as Array<{ id: string }>;
-  const kept = Number(
-    (db.prepare(`SELECT COUNT(*) AS n FROM ${WORK_ITEM_TRASH_TABLE} WHERE trashed_at > ?`).get(cutoff) as { n: number })
-      .n,
-  );
+  const expired = cachedPrepare(db, TRASH_EXPIRED_IDS_SQL).all(cutoff) as unknown as Array<{ id: string }>;
+  const kept = Number((cachedPrepare(db, TRASH_COUNT_KEPT_SQL).get(cutoff) as { n: number }).n);
   if (expired.length === 0) return { removed: [], kept, deferred: 0 };
   if (options.backup) {
     try {
