@@ -277,20 +277,18 @@ export class MemoryDb {
       let rows: { path: string; text: string }[] = [];
       const floor = since ?? 0;
       try {
-        rows = this.db
-          .prepare(
-            `SELECT d.path AS path, d.text AS text FROM memory_docs_fts f
+        rows = cachedPrepare(
+          this.db,
+          `SELECT d.path AS path, d.text AS text FROM memory_docs_fts f
              JOIN memory_docs d ON d.rowid = f.rowid
              WHERE memory_docs_fts MATCH ? AND d.scope = ? AND d.owner = ? AND d.updated_at >= ? LIMIT ?`,
-          )
-          .all(query, scope, owner, floor, limit) as { path: string; text: string }[];
+        ).all(query, scope, owner, floor, limit) as { path: string; text: string }[];
       } catch {
         // The trigram tokenizer cannot match fewer than three characters; fall back to LIKE.
-        rows = this.db
-          .prepare(
-            'SELECT path, text FROM memory_docs WHERE scope = ? AND owner = ? AND text LIKE ? AND updated_at >= ? LIMIT ?',
-          )
-          .all(scope, owner, `%${query}%`, floor, limit) as { path: string; text: string }[];
+        rows = cachedPrepare(
+          this.db,
+          'SELECT path, text FROM memory_docs WHERE scope = ? AND owner = ? AND text LIKE ? AND updated_at >= ? LIMIT ?',
+        ).all(scope, owner, `%${query}%`, floor, limit) as { path: string; text: string }[];
       }
       if (rows.length === 0) rows = this.likeDocs(query, scope, owner, floor, limit);
       for (const row of rows) results.push({ ...row, scope });
@@ -305,14 +303,13 @@ export class MemoryDb {
    */
   private likeDocs(query: string, scope: string, owner: string, floor: number, limit: number): { path: string; text: string }[] {
     const [first, second, third] = likeTokens(query);
-    return this.db
-      .prepare(
-        `SELECT path, text FROM memory_docs
+    return cachedPrepare(
+      this.db,
+      `SELECT path, text FROM memory_docs
          WHERE scope = ? AND owner = ? AND updated_at >= ?
            AND text LIKE ? AND text LIKE ? AND text LIKE ?
          LIMIT ?`,
-      )
-      .all(scope, owner, floor, first, second, third, limit) as { path: string; text: string }[];
+    ).all(scope, owner, floor, first, second, third, limit) as { path: string; text: string }[];
   }
 
   // ---------------------------------------------------------------- events
