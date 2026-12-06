@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { cachedPrepare } from '../../util/db.js';
 
 export function recordReceiptSubmission(
   db: DatabaseSync,
@@ -10,22 +11,20 @@ export function recordReceiptSubmission(
 ): boolean {
   const res =
     conversationId === undefined || conversationId === null
-      ? db
-          .prepare(
-            `UPDATE receipts
+      ? cachedPrepare(
+          db,
+          `UPDATE receipts
                 SET active_submission_id = ?, updated_at = ?
               WHERE id = ? AND status = 'pending' AND attempt_seq = ?`,
-          )
-          .run(submissionId, now, receiptId, attemptSeq)
-      : db
-          .prepare(
-            `UPDATE receipts
+        ).run(submissionId, now, receiptId, attemptSeq)
+      : cachedPrepare(
+          db,
+          `UPDATE receipts
                 SET active_submission_id = ?,
                     conversation_id = COALESCE(conversation_id, ?),
                     updated_at = ?
               WHERE id = ? AND status = 'pending' AND attempt_seq = ?`,
-          )
-          .run(submissionId, conversationId, now, receiptId, attemptSeq);
+        ).run(submissionId, conversationId, now, receiptId, attemptSeq);
   return Number(res.changes ?? 0) > 0;
 }
 
@@ -44,9 +43,9 @@ export function advanceReceiptAttempt(
   },
 ): boolean {
   const delta = input.incrementFailureRetry ? 1 : 0;
-  const res = db
-    .prepare(
-      `UPDATE receipts
+  const res = cachedPrepare(
+    db,
+    `UPDATE receipts
           SET attempt_seq = ?,
               active_request_id = ?,
               active_submission_id = NULL,
@@ -57,8 +56,7 @@ export function advanceReceiptAttempt(
         WHERE id = ?
           AND status = 'pending'
           AND attempt_seq = ?`,
-    )
-    .run(
+  ).run(
       input.nextAttemptSeq,
       input.nextRequestId,
       delta,
@@ -81,9 +79,9 @@ export function adoptLegacyActiveAttempt(
     readonly now: number;
   },
 ): boolean {
-  const res = db
-    .prepare(
-      `UPDATE receipts
+  const res = cachedPrepare(
+    db,
+    `UPDATE receipts
           SET active_request_id = ?,
               active_submission_id = ?,
               attempt_seq = ?,
@@ -91,8 +89,7 @@ export function adoptLegacyActiveAttempt(
               withdrawn_at = CASE WHEN active_request_id = ? THEN withdrawn_at ELSE NULL END,
               updated_at = ?
         WHERE id = ? AND status = 'pending'`,
-    )
-    .run(
+  ).run(
       input.requestId,
       input.submissionId,
       input.nextAttemptSeq,

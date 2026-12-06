@@ -73,6 +73,22 @@ function foreignEnvArgs(args: Record<string, unknown>): Array<{ name: string; va
   return named;
 }
 
+
+/** Abort / RemoteError 上可能只挂着 spill 路径（没有 diagnostic、也没有成功 structured）。 */
+function spillPathFromThrown(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const record = error as { spillPath?: unknown; fields?: { spillPath?: unknown } };
+  if (typeof record.spillPath === 'string') {
+    const path = record.spillPath.trim();
+    if (path) return path;
+  }
+  if (record.fields && typeof record.fields.spillPath === 'string') {
+    const path = record.fields.spillPath.trim();
+    if (path) return path;
+  }
+  return undefined;
+}
+
 function redactValue<T>(value: T, needles: readonly string[]): T {
   if (needles.length === 0) return value;
   if (typeof value === 'string') return redactWithNeedles(value, needles) as T;
@@ -188,8 +204,10 @@ type RemoteSpillRedaction = {
  * 远端 spill 文件在**远端**脱敏，一次一个。
  *
  * 远端路径绝不交给本机 `fs`：`/tmp/...` 这种路径在本机可能恰好存在，本机读写只会是一个玩笑。
- * 四步：`fileInfo`（必须是普通文件且 `<= 8 MiB`）→ `readTextFile` → `redactWithNeedles` → `writeFile`；
- * 任何一步失败、超限或非普通文件 → `remove` 并报 `ok:false`，由 `stripFailedSpillPaths` 隐藏 `fullOutputPath`（优先不泄漏）。
+ * 步骤：`fileInfo`（必须是普通文件且 `<= 8 MiB`）→ `readTextFile` → `redactWithNeedles` →
+ * `writeFile(tmp)` + `renameFile(tmp, spill)`（与本机 `redactOneSpillFile` 同口径的原子写回）；
+ * 任何一步失败、超限、非普通文件，或跨文件系统 rename 失败 → 尽量清临时文件后 `remove` spill，
+ * 并报 `ok:false`，由 `stripFailedSpillPaths` 隐藏 `fullOutputPath`（优先不泄漏）。
  *
  * 清理必须能在工具被中止后继续跑：`context` 的 abortSignal 一旦触发，pi-env 的每个文件操作都会在动手前
  * 直接返回 aborted（连 remove 都不做）。所以这里用 `withoutAbortSignal` 摘掉调用方取消，再套一个独立的
@@ -207,6 +225,8 @@ async function redactRemoteSpillFile(
   const timer = setTimeout(() => cleanupControl.abort(), REMOTE_SPILL_CLEANUP_TIMEOUT_MS);
   const cleanupContext = withAbortSignal(cleanupControl.signal, withoutAbortSignal(context));
   const alreadyAborted = context.abortSignal?.aborted === true;
+  const tmpPath = `${spillPath}.redact.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  let wroteTemp = false;
   try {
     if (!alreadyAborted) {
       try {
@@ -218,13 +238,26 @@ async function redactRemoteSpillFile(
         const read = await env.readTextFile(spillPath, cleanupContext);
         if (!read.ok) throw read.error;
         const redacted = redactWithNeedles(read.value, needles);
-        if (redacted !== read.value) {
-          const written = await env.writeFile(spillPath, redacted, cleanupContext);
-          if (!written.ok) throw written.error;
+        if (redacted === read.value) {
+          return { ok: true, cleanupFailed: false };
         }
+        // 先标记再写：>512 KiB 分片写可能在创建 tmpPath 后中途失败，catch 仍需清理半截临时文件。
+        wroteTemp = true;
+        const written = await env.writeFile(tmpPath, redacted, cleanupContext);
+        if (!written.ok) throw written.error;
+        const renamed = await env.renameFile(tmpPath, spillPath, cleanupContext);
+        if (!renamed.ok) throw renamed.error;
+        wroteTemp = false;
         return { ok: true, cleanupFailed: false };
       } catch {
-        // 读取 / 写入失败：下面统一删除，路径由调用方隐藏。
+        // 读取 / 写入 / rename 失败：先清临时文件，再删 spill，路径由调用方隐藏。
+      }
+    }
+    if (wroteTemp) {
+      try {
+        await env.remove(tmpPath, { force: true }, cleanupContext);
+      } catch {
+        // ignore temp cleanup failure
       }
     }
     try {
@@ -511,24 +544,38 @@ export function createShellBashTool(
         }
         return redacted;
       } catch (error) {
+        // 仅错误对象上有路径时（无 diagnostic / 无成功 structured），仍须收割后再脱敏删除。
+        const harvested = spillPathFromThrown(error);
+        if (harvested) spillPaths.add(harvested);
         const failedSpillPaths = await finalizeSpills();
         if (error instanceof Error && UPSTREAM_TIMEOUT.test(error.message)) {
           throw new Error(timeoutText(seconds));
         }
-        if (error instanceof Error) {
-          let redactedMsg = redactWithNeedles(error.message, needles);
-          for (const spillPath of failedSpillPaths) {
-            redactedMsg = redactedMsg.split(spillPath).join(REDACTED_MARKER);
+        const rawMessage =
+          error instanceof Error
+            ? error.message
+            : error && typeof error === 'object' && 'message' in error
+              ? String((error as { message: unknown }).message ?? '')
+              : String(error ?? '');
+        let redactedMsg = redactWithNeedles(rawMessage, needles);
+        for (const spillPath of failedSpillPaths) {
+          redactedMsg = redactedMsg.split(spillPath).join(REDACTED_MARKER);
+        }
+        if (harvested) {
+          redactedMsg = redactedMsg.split(harvested).join(REDACTED_MARKER);
+        }
+        // 重建 Error：仅当消息发生脱敏、存在失败 spill 或错误携带 spillPath 时剥离原路径与附加字段；
+        // 普通错误原样抛出，保留原始堆栈、cause 与错误类型。
+        if (harvested || failedSpillPaths.size > 0 || redactedMsg !== rawMessage) {
+          const isAbort =
+            context.abortSignal?.aborted === true ||
+            (error !== null && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'aborted');
+          const safeErr = new Error(redactedMsg || (isAbort ? 'aborted' : 'Command failed'));
+          if (error instanceof Error) safeErr.name = error.name;
+          if (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string') {
+            (safeErr as Error & { code?: string }).code = (error as { code: string }).code;
           }
-          // 有 spill 失败时重建 Error：pi-env 的 aborted 错误带 spillPath 字段，只改 message 会把字段原样带走。
-          if (redactedMsg !== error.message || failedSpillPaths.size > 0) {
-            const safeErr = new Error(redactedMsg);
-            safeErr.name = error.name;
-            if ('code' in error && typeof (error as { code?: unknown }).code === 'string') {
-              (safeErr as Error & { code?: string }).code = (error as { code: string }).code;
-            }
-            throw safeErr;
-          }
+          throw safeErr;
         }
         throw error;
       }

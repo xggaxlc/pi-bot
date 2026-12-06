@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { cachedPrepare } from '../../util/db.js';
 import { loadWorkIdsByReceiptIds, mapReceiptRow, type RawReceiptRow } from './internal.js';
 import { discardMalformedLegacyCopies } from './legacy.js';
 import { OUTBOX_QUERY_CHUNK_SIZE, RECEIPT_LATE_LANDING_WATCH_MS } from './schema.js';
@@ -17,8 +18,8 @@ export function listLateLandingReceipts(
   const limit = options.limit ?? OUTBOX_QUERY_CHUNK_SIZE;
   const rows = (
     options.after === undefined
-      ? db
-          .prepare(
+      ? cachedPrepare(
+          db,
             `SELECT *
                FROM receipts
               WHERE status = 'exhausted'
@@ -27,8 +28,8 @@ export function listLateLandingReceipts(
               LIMIT ?`,
           )
           .all(limit)
-      : db
-          .prepare(
+      : cachedPrepare(
+          db,
             `SELECT *
                FROM receipts
               WHERE status = 'exhausted'
@@ -56,8 +57,8 @@ export function listExpiredLateLandingReceipts(
   const limit = options.limit ?? OUTBOX_QUERY_CHUNK_SIZE;
   const rows = (
     options.after === undefined
-      ? db
-          .prepare(
+      ? cachedPrepare(
+          db,
             `SELECT *
                FROM receipts
               WHERE status = 'exhausted'
@@ -67,8 +68,8 @@ export function listExpiredLateLandingReceipts(
               LIMIT ?`,
           )
           .all(now, limit)
-      : db
-          .prepare(
+      : cachedPrepare(
+          db,
             `SELECT *
                FROM receipts
               WHERE status = 'exhausted'
@@ -98,24 +99,23 @@ export function armLateLandingWatch(
   now = Date.now(),
   windowMs = RECEIPT_LATE_LANDING_WATCH_MS,
 ): boolean {
-  const res = db
-    .prepare(
-      `UPDATE receipts
+  const res = cachedPrepare(
+    db,
+    `UPDATE receipts
           SET next_check_at = ?, updated_at = ?
         WHERE id = ?
           AND status = 'exhausted'
           AND next_check_at IS NULL`,
-    )
-    .run(now + windowMs, now, receiptId);
+  ).run(now + windowMs, now, receiptId);
   return Number(res.changes ?? 0) > 0;
 }
 
 /** 收窗：清掉 `next_check_at`，这行从此彻底退出巡检扫描（`updated_at` 保留判死时刻，不改）。 */
 export function clearLateLandingWatch(db: DatabaseSync, receiptId: string): boolean {
   discardMalformedLegacyCopies(db, receiptId);
-  const res = db
-    .prepare(
-      `UPDATE receipts
+  const res = cachedPrepare(
+    db,
+    `UPDATE receipts
           SET next_check_at = NULL,
               legacy_copies_json = CASE
                 WHEN json_array_length(legacy_copies_json, '$.copies') > 0
@@ -124,7 +124,6 @@ export function clearLateLandingWatch(db: DatabaseSync, receiptId: string): bool
         WHERE id = ?
           AND status = 'exhausted'
           AND next_check_at IS NOT NULL`,
-    )
-    .run(receiptId);
+  ).run(receiptId);
   return Number(res.changes ?? 0) > 0;
 }

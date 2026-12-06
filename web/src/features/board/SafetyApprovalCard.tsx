@@ -1,12 +1,12 @@
 import React from 'react';
 import { ApprovalRequest } from '../../types';
-import { ShieldAlert, Check, X, ShieldCheck } from 'lucide-react';
+import { ShieldAlert, Check, X, ShieldCheck, ChevronRight } from 'lucide-react';
 
 interface SafetyApprovalCardProps {
   approval: ApprovalRequest;
   /** 申请方 Bot 的显示名；找不到这只 Bot 时才退回 `approval.botId`。 */
   botName?: string;
-  onDecide: (id: string, decision: 'allow' | 'deny' | 'always') => Promise<void>;
+  onDecide?: (id: string, decision: 'allow' | 'deny' | 'always') => Promise<void>;
   loading?: boolean;
 }
 
@@ -18,7 +18,9 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
 }) => {
   const [deciding, setDeciding] = React.useState<string | null>(null);
 
+  const canDecide = typeof onDecide === 'function';
   const handleDecision = async (decision: 'allow' | 'deny' | 'always') => {
+    if (!onDecide) return;
     setDeciding(decision);
     try {
       await onDecide(approval.id, decision);
@@ -70,19 +72,28 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
         )}
       </div>
 
-      {/* 详细参数预览框 */}
-      <div className="bg-[var(--bg-code,#191816)] text-[var(--text-code,#e7e5e4)] border border-[var(--border-code,rgba(255,255,255,0.1))] rounded-[var(--radius-md)] p-3 overflow-x-auto text-[11.5px] font-mono shadow-xs select-text">
-        <pre className="whitespace-pre-wrap break-all leading-normal">
-          {JSON.stringify(approval.args, null, 2)}
-        </pre>
-      </div>
+      {/* 详细参数：已有命令展示时默认折叠；非命令类工具目标路径/URL全在 args 里，默认展开供核查 */}
+      <details
+        open={!command}
+        className="group rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+      >
+        <summary className="cursor-pointer select-none list-none flex items-center gap-1.5 px-3 py-2 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] marker:content-none [&::-webkit-details-marker]:hidden">
+          <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] transition-transform group-open:rotate-90 shrink-0" aria-hidden="true" />
+          <span>详细参数</span>
+        </summary>
+        <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-code,#191816)] text-[var(--text-code,#e7e5e4)] px-3 pb-3 overflow-x-auto text-[11.5px] font-mono select-text">
+          <pre className="whitespace-pre-wrap break-all leading-normal pt-2">
+            {JSON.stringify(approval.args, null, 2)}
+          </pre>
+        </div>
+      </details>
 
       {/* 底部审批操作按钮群 */}
       <div className="flex flex-wrap items-center gap-2 pt-0.5">
         <button
           type="button"
           onClick={() => handleDecision('allow')}
-          disabled={loading || Boolean(deciding)}
+          disabled={!canDecide || loading || Boolean(deciding)}
           className="flex items-center gap-1.5 px-3.5 py-1.5 bg-[var(--accent-brand-fill,var(--accent-brand))] hover:brightness-95 active:brightness-90 text-[var(--accent-brand-fg)] rounded-[var(--radius-sm)] text-xs font-medium transition-[filter] shadow-xs cursor-pointer disabled:opacity-50"
         >
           <Check className="w-3.5 h-3.5" />
@@ -92,7 +103,7 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
         <button
           type="button"
           onClick={() => handleDecision('always')}
-          disabled={loading || Boolean(deciding)}
+          disabled={!canDecide || loading || Boolean(deciding)}
           className="flex items-center gap-1.5 px-3.5 py-1.5 bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)] rounded-[var(--radius-sm)] text-xs font-medium transition-colors shadow-xs cursor-pointer disabled:opacity-50"
         >
           <ShieldCheck className="w-3.5 h-3.5 text-[var(--text-muted)]" />
@@ -102,7 +113,7 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
         <button
           type="button"
           onClick={() => handleDecision('deny')}
-          disabled={loading || Boolean(deciding)}
+          disabled={!canDecide || loading || Boolean(deciding)}
           className="flex items-center gap-1.5 px-3.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/25 rounded-[var(--radius-sm)] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
         >
           <X className="w-3.5 h-3.5" />

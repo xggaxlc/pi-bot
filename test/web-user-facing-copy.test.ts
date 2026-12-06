@@ -141,3 +141,23 @@ test('发送失败文案：有码走对照表，没码是「发送失败」+ 后
   assert.equal(sendErrorMessage(new Error('网络断了')), '发送失败: 网络断了');
   assert.equal(sendErrorMessage('x'), '发送失败: x');
 });
+
+test('安全审批卡：无 onDecide 时禁用按钮；命令卡默认折叠详情，非命令卡默认展开参数', async () => {
+  const readonlyHtml = await renderUi(h(SafetyApprovalCard, { approval: APPROVAL, botName: '豆见' }));
+  const buttons = readonlyHtml.match(/<button[^>]*>/g) ?? [];
+  assert.equal(buttons.length, 3);
+  assert.ok(buttons.every((tag) => /\bdisabled\b/.test(tag)), '无 onDecide 时三个按钮都必须禁用');
+  assert.equal(/<details[^>]*\bopen\b/.test(readonlyHtml), false, '已有命令展示时详细参数默认折叠');
+
+  const writeApproval = {
+    id: 'ap-2',
+    botId: 'bot-0a1b',
+    tool: 'write',
+    capability: 'fs.write.outside',
+    args: { path: '/etc/hosts', content: '127.0.0.1 demo' },
+    reason: '写入外部路径',
+    createdAt: 1_800_000_000_000,
+  };
+  const writeHtml = await renderUi(h(SafetyApprovalCard, { approval: writeApproval, botName: '豆见', onDecide: async () => {} }));
+  assert.equal(/<details[^>]*\bopen\b/.test(writeHtml), true, '非命令类工具参数全在 args 里，必须默认展开');
+});

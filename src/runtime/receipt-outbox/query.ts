@@ -80,27 +80,25 @@ export function listDueReceipts(
   const limit = options.limit ?? OUTBOX_QUERY_CHUNK_SIZE;
   const rows = (
     options.after === undefined
-      ? db
-          .prepare(
-            `SELECT *
+      ? cachedPrepare(
+          db,
+          `SELECT *
                FROM receipts
               WHERE status = 'pending'
                 AND (next_check_at IS NULL OR next_check_at <= ?)
               ORDER BY created_at ASC, id ASC
               LIMIT ?`,
-          )
-          .all(now, limit)
-      : db
-          .prepare(
-            `SELECT *
+        ).all(now, limit)
+      : cachedPrepare(
+          db,
+          `SELECT *
                FROM receipts
               WHERE status = 'pending'
                 AND (next_check_at IS NULL OR next_check_at <= ?)
                 AND (created_at > ? OR (created_at = ? AND id > ?))
               ORDER BY created_at ASC, id ASC
               LIMIT ?`,
-          )
-          .all(now, options.after.createdAt, options.after.createdAt, options.after.id, limit)
+        ).all(now, options.after.createdAt, options.after.createdAt, options.after.id, limit)
   ) as unknown as RawReceiptRow[];
   const ids = rows.map((row) => String(row.id));
   const workMap = loadWorkIdsByReceiptIds(db, ids);
@@ -115,8 +113,8 @@ export function listAllPendingReceipts(
   const limit = options.limit ?? OUTBOX_QUERY_CHUNK_SIZE;
   const rows = (
     options.after === undefined
-      ? db
-          .prepare(
+      ? cachedPrepare(
+          db,
             `SELECT *
                FROM receipts
               WHERE status = 'pending'
@@ -124,8 +122,8 @@ export function listAllPendingReceipts(
               LIMIT ?`,
           )
           .all(limit)
-      : db
-          .prepare(
+      : cachedPrepare(
+          db,
             `SELECT *
                FROM receipts
               WHERE status = 'pending'

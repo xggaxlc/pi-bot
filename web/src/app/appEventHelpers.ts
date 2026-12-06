@@ -8,28 +8,80 @@ import {
 import { toolArgsEqual } from '../lib/toolArgsJson';
 import { applyTranscriptFallbackWindow, applyTranscriptTopicWindow } from '../lib/transcriptSync';
 import type { UnreadRow } from '../lib/unread';
-import { normalizeForCompare, parseMemoryEventData } from '../store/reducers';
+import { parseMemoryEventData, textsMatch } from '../store/reducers';
 import { actions, store } from '../store/state';
 import type { ApprovalRequest, LiveStateView, ThreadEntry, UiBlock } from '../types';
 import { noteMemoryWrite, releaseTempMedia } from './appStore';
 
+/**
+ * POST 刚把 `temp-queue-*` 认领成真实 `submissionId` 后的短保护窗（ms）。
+ * 防止先于 SSE 返回的 POST 改掉前缀后，紧接着到达的「发自 POST 之前的在途旧 SSE `live`」把该项刷没。
+ */
+export const CLAIMED_QUEUE_GRACE_MS = 3_000;
+const recentlyClaimedQueueIds = new Map<string, number>();
+
+export function noteClaimedQueueSubmission(
+  submissionId: string,
+  now = Date.now(),
+  claimedMap: Map<string, number> = recentlyClaimedQueueIds,
+): void {
+  if (!submissionId) return;
+  claimedMap.set(submissionId, now + CLAIMED_QUEUE_GRACE_MS);
+}
+
+/**
+ * POST 成功后把乐观 `temp-queue-*` 换成服务端 `submissionId`，缩短与 SSE 真项短暂并存的窗口。
+ * 若队列里已经存在同一个 `submissionId`（SSE 已先一步送达但未按文本认领），则直接删掉该 `temp`，避免重复 key / 双卡。
+ */
+export function claimTempQueueItem<T extends { id: string }>(
+  queue: readonly T[],
+  tempId: string,
+  submissionId: string,
+): T[] {
+  if (!tempId.startsWith('temp-queue-') || !submissionId) return queue.slice();
+  if (queue.some((item) => item.id === submissionId)) {
+    const filtered = queue.filter((item) => item.id !== tempId);
+    return filtered.length === queue.length ? queue.slice() : filtered;
+  }
+  let found = false;
+  const next = queue.map((item) => {
+    if (item.id !== tempId) return item;
+    found = true;
+    return { ...item, id: submissionId };
+  });
+  return found ? next : queue.slice();
+}
+
 export function mergeLiveState(
   prev: LiveStateView | null,
   data: LiveStateView | null | undefined,
+  options?: { now?: number; claimedMap?: Map<string, number> },
 ): LiveStateView | null {
   if (!data) return null;
   const backendQueue = data.queue || [];
-  const pendingTemps = (prev?.queue || []).filter((q) => {
-    if (!q.id.startsWith('temp-queue-')) return false;
-    const local = normalizeForCompare(q.text);
-    return !backendQueue.some((item) => {
-      const remote = normalizeForCompare(item.text);
-      return remote === local || remote.startsWith(local);
-    });
+  const now = options?.now ?? Date.now();
+  const claimedMap = options?.claimedMap ?? recentlyClaimedQueueIds;
+
+  const backendIds = new Set(backendQueue.map((item) => item.id));
+  for (const [id, expiresAt] of claimedMap) {
+    if (data.running === false || backendIds.has(id) || expiresAt <= now) {
+      claimedMap.delete(id);
+    }
+  }
+
+  // 与条目乐观去重一致：双向 textsMatch（本地比远端长 / 远端是本地前缀都认同一条）；
+  // 已认领成 submissionId 的项在短保护窗内若尚未出现在本次在途 SSE 中（且仍在运行），同样保留。
+  const pendingOptimistic = (prev?.queue || []).filter((q) => {
+    if (q.id.startsWith('temp-queue-')) {
+      return !backendQueue.some((item) => textsMatch(item.text, q.text));
+    }
+    if (data.running === false || backendIds.has(q.id)) return false;
+    const expiresAt = claimedMap.get(q.id);
+    return expiresAt !== undefined && expiresAt > now;
   });
   return {
     ...data,
-    queue: [...backendQueue, ...pendingTemps],
+    queue: [...backendQueue, ...pendingOptimistic],
   };
 }
 

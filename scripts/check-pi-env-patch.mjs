@@ -65,10 +65,26 @@ if (readText(`patches/@earendil-works+pi-env+${EXPECTED_VERSION}.patch`) === und
   failures.push(`patches/@earendil-works+pi-env+${EXPECTED_VERSION}.patch is missing`);
 }
 
+
+// M1 (2026-12-05): abort cancel grace enlarged from 1s to 5s so a slow daemon can still return its
+// spillPath after CANCEL. A silent revert to 1000 (ignore-scripts / wrong version) would shrink the
+// window again and drop late spill redaction. Assert the constant itself, not just windowsHide.
+{
+  const file = 'node_modules/@earendil-works/pi-env/dist/connection.js';
+  const text = readText(file);
+  if (text === undefined) {
+    failures.push(`${file} is missing`);
+  } else if (!/\bABORT_GRACE_MS\s*=\s*5000\b/.test(text)) {
+    failures.push(
+      `${file} must set ABORT_GRACE_MS = 5000 (M1); found otherwise — patch missing or wrong version?`,
+    );
+  }
+}
+
 if (failures.length > 0) {
   console.error('[pi-env patch] FAILED');
   for (const failure of failures) console.error(`  - ${failure}`);
   process.exit(1);
 }
 
-console.log(`[pi-env patch] ok: ${EXPECTED_VERSION} with windowsHide on every child process`);
+console.log(`[pi-env patch] ok: ${EXPECTED_VERSION} with windowsHide + ABORT_GRACE_MS=5000`);

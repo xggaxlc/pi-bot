@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ApprovalRequest } from '../contracts/work.js';
+import { cachedPrepare } from '../util/db.js';
 
 export type { ApprovalRequest };
 
@@ -58,11 +59,9 @@ export function toApproval(row: Record<string, unknown>): ApprovalRequest {
 
 export function createApproval(db: DatabaseSync, approval: ApprovalRequest): ApprovalRequest {
   const argsHash = hashApprovalArgs(approval.args);
-  db.prepare(
-    `INSERT INTO approvals (
+  cachedPrepare(db, `INSERT INTO approvals (
        id, bot_id, conversation_id, task_id, call_id, tool, capability, args, args_hash, reason,
-       status, remember, created_at, decided_at, decided_by, resolved_at, consumed_at
-     )
+       status, remember, created_at, decided_at, decided_by, resolved_at, consumed_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
   ).run(
     approval.id,
@@ -91,10 +90,7 @@ export function findPendingApprovalByCall(
   callId: string,
 ): ApprovalRequest | undefined {
   if (!callId) return undefined;
-  const row = db
-    .prepare(
-      "SELECT * FROM approvals WHERE conversation_id = ? AND call_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1",
-    )
+  const row = cachedPrepare(db, "SELECT * FROM approvals WHERE conversation_id = ? AND call_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1")
     .get(conversationId, callId) as Record<string, unknown> | undefined;
   return row ? toApproval(row) : undefined;
 }
@@ -106,9 +102,7 @@ export function decideApproval(
   by = 'user',
 ): ApprovalRequest | undefined {
   const now = Date.now();
-  db.prepare(
-    'UPDATE approvals SET status = ?, decided_at = ?, decided_by = ?, resolved_at = ? WHERE id = ? AND status = ?',
-  ).run(status, now, by, now, id, 'pending');
+  cachedPrepare(db, 'UPDATE approvals SET status = ?, decided_at = ?, decided_by = ?, resolved_at = ? WHERE id = ? AND status = ?').run(status, now, by, now, id, 'pending');
   return getApproval(db, id);
 }
 
@@ -133,7 +127,7 @@ export function claimApprovalDecision(
   const remember = input.remember;
   db.exec('BEGIN IMMEDIATE');
   try {
-    const row = db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    const row = cachedPrepare(db, 'SELECT * FROM approvals WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     if (!row) {
       db.exec('ROLLBACK');
       return { kind: 'not_found' };
@@ -147,12 +141,10 @@ export function claimApprovalDecision(
       db.exec('COMMIT');
       return { kind: same ? 'already_same' : 'conflict', approval: existing };
     }
-    db.prepare(
-      `UPDATE approvals
+    cachedPrepare(db, `UPDATE approvals
        SET status = ?, remember = ?, decided_at = ?, decided_by = ?, resolved_at = ?
-       WHERE id = ? AND status = 'pending'`,
-    ).run(nextStatus, remember ? 1 : 0, now, input.by, now, id);
-    const updatedRow = db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Record<string, unknown>;
+       WHERE id = ? AND status = 'pending'`).run(nextStatus, remember ? 1 : 0, now, input.by, now, id);
+    const updatedRow = cachedPrepare(db, 'SELECT * FROM approvals WHERE id = ?').get(id) as Record<string, unknown>;
     db.exec('COMMIT');
     return { kind: 'claimed', approval: toApproval(updatedRow) };
   } catch (error) {
@@ -166,11 +158,9 @@ export function claimApprovalDecision(
 }
 
 export function revertApprovalPending(db: DatabaseSync, id: string): void {
-  db.prepare(
-    `UPDATE approvals
+  cachedPrepare(db, `UPDATE approvals
      SET status = 'pending', remember = 0, decided_at = NULL, decided_by = NULL, resolved_at = NULL, notified_at = NULL
-     WHERE id = ? AND consumed_at IS NULL`,
-  ).run(id);
+     WHERE id = ? AND consumed_at IS NULL`).run(id);
 }
 
 /**
@@ -192,9 +182,7 @@ export function consumeApprovalGrant(
   const argsHash = hashApprovalArgs(input.args);
   db.exec('BEGIN IMMEDIATE');
   try {
-    const row = db
-      .prepare(
-        `SELECT * FROM approvals
+    const row = cachedPrepare(db, `SELECT * FROM approvals
          WHERE bot_id = ? AND conversation_id = ? AND tool = ? AND capability = ? AND args_hash = ?
            AND status = 'allowed' AND consumed_at IS NULL
          ORDER BY COALESCE(resolved_at, decided_at, created_at) DESC, created_at DESC
@@ -208,14 +196,13 @@ export function consumeApprovalGrant(
       return undefined;
     }
     const id = String(row.id);
-    const res = db
-      .prepare("UPDATE approvals SET consumed_at = ? WHERE id = ? AND status = 'allowed' AND consumed_at IS NULL")
+    const res = cachedPrepare(db, "UPDATE approvals SET consumed_at = ? WHERE id = ? AND status = 'allowed' AND consumed_at IS NULL")
       .run(now, id);
     if (Number(res.changes ?? 0) !== 1) {
       db.exec('ROLLBACK');
       return undefined;
     }
-    const updated = db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Record<string, unknown>;
+    const updated = cachedPrepare(db, 'SELECT * FROM approvals WHERE id = ?').get(id) as Record<string, unknown>;
     db.exec('COMMIT');
     return toApproval(updated);
   } catch (error) {
@@ -239,16 +226,13 @@ export function claimResolvedBatchForNotification(
 ): ApprovalRequest[] {
   db.exec('BEGIN IMMEDIATE');
   try {
-    const pending = db
-      .prepare("SELECT COUNT(*) AS count FROM approvals WHERE conversation_id = ? AND status = 'pending'")
+    const pending = cachedPrepare(db, "SELECT COUNT(*) AS count FROM approvals WHERE conversation_id = ? AND status = 'pending'")
       .get(conversationId) as { count?: unknown } | undefined;
     if (Number(pending?.count ?? 0) > 0) {
       db.exec('COMMIT');
       return [];
     }
-    const rows = db
-      .prepare(
-        `SELECT * FROM approvals
+    const rows = cachedPrepare(db, `SELECT * FROM approvals
          WHERE conversation_id = ?
            AND status IN ('allowed', 'denied')
            AND notified_at IS NULL
@@ -260,7 +244,7 @@ export function claimResolvedBatchForNotification(
       db.exec('COMMIT');
       return [];
     }
-    const stmt = db.prepare('UPDATE approvals SET notified_at = ? WHERE id = ? AND notified_at IS NULL');
+    const stmt = cachedPrepare(db, 'UPDATE approvals SET notified_at = ? WHERE id = ? AND notified_at IS NULL');
     for (const row of rows) {
       stmt.run(now, String(row.id));
     }
@@ -283,17 +267,16 @@ export function markApprovalSignaled(
   consumed = false,
 ): void {
   if (consumed) {
-    db.prepare(
-      'UPDATE approvals SET notified_at = COALESCE(notified_at, ?), consumed_at = COALESCE(consumed_at, ?) WHERE id = ?',
+    cachedPrepare(db, 'UPDATE approvals SET notified_at = COALESCE(notified_at, ?), consumed_at = COALESCE(consumed_at, ?) WHERE id = ?',
     ).run(now, now, id);
     return;
   }
-  db.prepare('UPDATE approvals SET notified_at = COALESCE(notified_at, ?) WHERE id = ?').run(now, id);
+  cachedPrepare(db, 'UPDATE approvals SET notified_at = COALESCE(notified_at, ?) WHERE id = ?').run(now, id);
 }
 
 export function unmarkApprovalsNotified(db: DatabaseSync, ids: string[]): void {
   if (ids.length === 0) return;
-  const stmt = db.prepare('UPDATE approvals SET notified_at = NULL WHERE id = ?');
+  const stmt = cachedPrepare(db, 'UPDATE approvals SET notified_at = NULL WHERE id = ?');
   for (const id of ids) {
     stmt.run(id);
   }
@@ -310,22 +293,17 @@ export function releasePendingApprovalsForConversation(
 ): ApprovalRequest[] {
   db.exec('BEGIN IMMEDIATE');
   try {
-    const pendingRows = db
-      .prepare("SELECT id FROM approvals WHERE conversation_id = ? AND status = 'pending'")
+    const pendingRows = cachedPrepare(db, "SELECT id FROM approvals WHERE conversation_id = ? AND status = 'pending'")
       .all(conversationId) as Array<{ id: unknown }>;
-    db.prepare(
-      `UPDATE approvals
+    cachedPrepare(db, `UPDATE approvals
        SET status = 'denied', decided_at = ?, decided_by = 'released', resolved_at = ?
-       WHERE conversation_id = ? AND status = 'pending'`,
-    ).run(now, now, conversationId);
-    db.prepare(
-      `UPDATE approvals
+       WHERE conversation_id = ? AND status = 'pending'`).run(now, now, conversationId);
+    cachedPrepare(db, `UPDATE approvals
        SET consumed_at = ?
-       WHERE conversation_id = ? AND status = 'allowed' AND consumed_at IS NULL`,
-    ).run(now, conversationId);
+       WHERE conversation_id = ? AND status = 'allowed' AND consumed_at IS NULL`).run(now, conversationId);
     const released: ApprovalRequest[] = [];
     for (const row of pendingRows) {
-      const updated = db.prepare('SELECT * FROM approvals WHERE id = ?').get(String(row.id)) as
+      const updated = cachedPrepare(db, 'SELECT * FROM approvals WHERE id = ?').get(String(row.id)) as
         | Record<string, unknown>
         | undefined;
       if (updated) released.push(toApproval(updated));
@@ -343,24 +321,23 @@ export function releasePendingApprovalsForConversation(
 }
 
 export function hasPendingApprovalsForConversation(db: DatabaseSync, conversationId: string, after = -1): boolean {
-  const row = db
-    .prepare("SELECT 1 FROM approvals WHERE conversation_id = ? AND status = 'pending' AND created_at > ? LIMIT 1")
+  const row = cachedPrepare(db, "SELECT 1 FROM approvals WHERE conversation_id = ? AND status = 'pending' AND created_at > ? LIMIT 1")
     .get(conversationId, after) as Record<string, unknown> | undefined;
   return row !== undefined;
 }
 
 export function getApproval(db: DatabaseSync, id: string): ApprovalRequest | undefined {
-  const row = db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  const row = cachedPrepare(db, 'SELECT * FROM approvals WHERE id = ?').get(id) as Record<string, unknown> | undefined;
   return row ? toApproval(row) : undefined;
 }
 
 export function listApprovals(db: DatabaseSync, status?: string): ApprovalRequest[] {
   const rows = status
-    ? (db.prepare('SELECT * FROM approvals WHERE status = ? ORDER BY created_at ASC').all(status) as Record<
+    ? (cachedPrepare(db, 'SELECT * FROM approvals WHERE status = ? ORDER BY created_at ASC').all(status) as Record<
         string,
         unknown
       >[])
-    : (db.prepare('SELECT * FROM approvals ORDER BY created_at DESC LIMIT 200').all() as Record<string, unknown>[]);
+    : (cachedPrepare(db, 'SELECT * FROM approvals ORDER BY created_at DESC LIMIT 200').all() as Record<string, unknown>[]);
   return rows.map(toApproval);
 }
 
@@ -371,11 +348,8 @@ export function listApprovals(db: DatabaseSync, status?: string): ApprovalReques
  */
 export function pruneTerminalApprovals(db: DatabaseSync, keep = TERMINAL_APPROVALS): number {
   if (keep < 0) return 0;
-  const result = db
-    .prepare(
-      `DELETE FROM approvals WHERE status <> 'pending' AND id NOT IN (
-         SELECT id FROM approvals WHERE status <> 'pending' ORDER BY created_at DESC, id DESC LIMIT ?
-       )`,
+  const result = cachedPrepare(db, `DELETE FROM approvals WHERE status <> 'pending' AND id NOT IN (
+         SELECT id FROM approvals WHERE status <> 'pending' ORDER BY created_at DESC, id DESC LIMIT ?)`,
     )
     .run(keep);
   return Number(result.changes ?? 0);
@@ -384,8 +358,7 @@ export function pruneTerminalApprovals(db: DatabaseSync, keep = TERMINAL_APPROVA
 /** Legacy helper kept for explicit expiration callers; startup no longer expires pending approvals. */
 export function expirePendingApprovals(db: DatabaseSync): number {
   const now = Date.now();
-  const result = db
-    .prepare("UPDATE approvals SET status = 'expired', decided_at = ?, resolved_at = ? WHERE status = 'pending'")
+  const result = cachedPrepare(db, "UPDATE approvals SET status = 'expired', decided_at = ?, resolved_at = ? WHERE status = 'pending'")
     .run(now, now);
   return Number(result.changes ?? 0);
 }

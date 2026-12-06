@@ -1,7 +1,16 @@
 diff --git a/node_modules/@earendil-works/pi-env/dist/connection.js b/node_modules/@earendil-works/pi-env/dist/connection.js
-index b0a0f7d..1ed2d35 100644
+index b0a0f7d..e373d3b 100644
 --- a/node_modules/@earendil-works/pi-env/dist/connection.js
 +++ b/node_modules/@earendil-works/pi-env/dist/connection.js
+@@ -19,7 +19,7 @@ const START_TIMEOUT_MS = 60_000;
+  * daemon answers within a round trip, with its own result (an `exec`'s spill file); a connection that died unnoticed (a
+  * rebooting host) would otherwise hold the request until the keepalive gives up.
+  */
+-const ABORT_GRACE_MS = 1000;
++const ABORT_GRACE_MS = 5000;
+ /** How much stderr a startup error shows: short, because a tool error can reach the model. */
+ const STDERR_TAIL_CHARS = 2000;
+ const STDERR_TAIL_LINES = 20;
 @@ -425,7 +425,7 @@ function spawnTransport(command, token, events, ready) {
      const [program, ...args] = command;
      if (program === undefined)

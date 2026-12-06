@@ -104,7 +104,6 @@ export const PasswordLoginScreen: React.FC<PasswordLoginScreenProps> = ({ onAuth
                 type="button"
                 onClick={() => setShowPassword((prev) => !prev)}
                 aria-label={showPassword ? '隐藏密码' : '显示密码'}
-                tabIndex={-1}
                 className="absolute right-2.5 inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
               >
                 {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}

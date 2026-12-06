@@ -22,6 +22,7 @@ import {
   upsertSubagentRow,
 } from './work-items-mutate.js';
 import { BOARD_PAGE, type SqlQuery, type SubagentQuery, type TaskQuery, type WorkPageCursor } from './query-types.js';
+import { cachedPrepare } from '../util/db.js';
 
 export { BOARD_PAGE, type SqlQuery, type SubagentQuery, type TaskQuery, type WorkPageCursor } from './query-types.js';
 
@@ -97,8 +98,7 @@ export function upsertTask(db: DatabaseSync, task: BoardTask): BoardTask {
  * must never reach either. One session, one token.
  */
 export function pendingChange(db: DatabaseSync, taskId: string): string | undefined {
-  const row = db
-    .prepare("SELECT pending_change_id FROM work_items WHERE id = ? AND kind = 'assignment'")
+  const row = cachedPrepare(db, "SELECT pending_change_id FROM work_items WHERE id = ? AND kind = 'assignment'")
     .get(taskId) as { pending_change_id: string | null } | undefined;
   const token = row?.pending_change_id;
   return token === null || token === undefined || token === '' ? undefined : String(token);
@@ -120,8 +120,7 @@ export function getTask(db: DatabaseSync, id: string): BoardTask | undefined {
 export function tasksByRuntimeId(db: DatabaseSync, runtimeTaskId: string): BoardTask[] {
   // 先取 id 再逐行走 `getTask()`：父链只爬一条（`LIMIT 1` 的种子），`depth` 与看板读到的是同一个数。
   // `idx_work_items_runtime_task_id` 命中通常就一行。
-  const ids = db
-    .prepare("SELECT id FROM work_items WHERE kind = 'assignment' AND runtime_task_id = ? ORDER BY created_at DESC")
+  const ids = cachedPrepare(db, "SELECT id FROM work_items WHERE kind = 'assignment' AND runtime_task_id = ? ORDER BY created_at DESC")
     .all(runtimeTaskId) as unknown as { id: unknown }[];
   const tasks: BoardTask[] = [];
   for (const entry of ids) {
@@ -148,16 +147,14 @@ export function listTasks(db: DatabaseSync, filter: TaskQuery = {}): BoardTask[]
  * One indexed lookup for the `whoIs()` fallback, which used to read a page of the board and scan it in JS.
  */
 export function taskByConversation(db: DatabaseSync, conversationId: string): BoardTask | undefined {
-  const row = db.prepare(TASK_BY_CONVERSATION_SQL).get(conversationId, conversationId) as
+  const row = cachedPrepare(db, TASK_BY_CONVERSATION_SQL).get(conversationId, conversationId) as
     | Record<string, unknown>
     | undefined;
   return row ? readAssignment(row as unknown as WorkItemRow) : undefined;
 }
 
 export function countRunning(db: DatabaseSync, botId: string): number {
-  const row = db
-    .prepare(
-      "SELECT COUNT(*) AS n FROM work_items WHERE kind = 'assignment' AND executor_bot_id = ? AND status IN ('queued','running')",
+  const row = cachedPrepare(db, "SELECT COUNT(*) AS n FROM work_items WHERE kind = 'assignment' AND executor_bot_id = ? AND status IN ('queued','running')",
     )
     .get(botId) as { n: number } | undefined;
   return row?.n ?? 0;
@@ -168,9 +165,7 @@ export function countRunning(db: DatabaseSync, botId: string): number {
  * so a dm can answer "what did you just do" without dragging the work-order session into its context.
  */
 export function recentWorkDigest(db: DatabaseSync, botId: string, limit = 5): string {
-  const rows = db
-    .prepare(
-      `SELECT id, title, status, result FROM work_items
+  const rows = cachedPrepare(db, `SELECT id, title, status, result FROM work_items
        WHERE kind = 'assignment' AND executor_bot_id = ? AND status NOT IN ('queued', 'running')
        ORDER BY COALESCE(completed_at, updated_at) DESC
        LIMIT ?`,
@@ -197,8 +192,7 @@ export function upsertSubagent(db: DatabaseSync, run: SubagentRun): SubagentRun 
 }
 
 export function getSubagent(db: DatabaseSync, id: string): SubagentRun | undefined {
-  const row = db
-    .prepare("SELECT * FROM work_items WHERE id = ? AND kind = 'subagent'")
+  const row = cachedPrepare(db, "SELECT * FROM work_items WHERE id = ? AND kind = 'subagent'")
     .get(id) as Record<string, unknown> | undefined;
   return row ? readSubagent(row as unknown as WorkItemRow) : undefined;
 }
@@ -279,7 +273,7 @@ export function listSubagentsPaged(db: DatabaseSync, filter: SubagentQuery = {})
 
 /** The newest private subagent whose own session is `conversationId` (the `whoIs()` fallback). */
 export function subagentByConversation(db: DatabaseSync, conversationId: string): SubagentRun | undefined {
-  const row = db.prepare(SUBAGENT_BY_CONVERSATION_SQL).get(conversationId) as
+  const row = cachedPrepare(db, SUBAGENT_BY_CONVERSATION_SQL).get(conversationId) as
     | Record<string, unknown>
     | undefined;
   return row ? readSubagent(row as unknown as WorkItemRow) : undefined;
@@ -293,18 +287,13 @@ export function subagentByConversation(db: DatabaseSync, conversationId: string)
  * primary-key-bounded scan of a small table.
  */
 export function subagentContinuedBy(db: DatabaseSync, id: string): SubagentRun | undefined {
-  const row = db
-    .prepare(
-      "SELECT * FROM work_items WHERE kind = 'subagent' AND continue_of = ? ORDER BY created_at DESC LIMIT 1",
-    )
+  const row = cachedPrepare(db, "SELECT * FROM work_items WHERE kind = 'subagent' AND continue_of = ? ORDER BY created_at DESC LIMIT 1")
     .get(id) as Record<string, unknown> | undefined;
   return row ? readSubagent(row as unknown as WorkItemRow) : undefined;
 }
 
 export function countRunningSubagents(db: DatabaseSync, botId: string): number {
-  const row = db
-    .prepare(
-      "SELECT COUNT(*) AS n FROM work_items WHERE kind = 'subagent' AND executor_bot_id = ? AND status IN ('queued','running')",
+  const row = cachedPrepare(db, "SELECT COUNT(*) AS n FROM work_items WHERE kind = 'subagent' AND executor_bot_id = ? AND status IN ('queued','running')",
     )
     .get(botId) as { n: number } | undefined;
   return row?.n ?? 0;

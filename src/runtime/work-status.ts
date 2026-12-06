@@ -26,6 +26,7 @@
  * 直接拒（`unused-field`）——静默丢弃就是把「回执正文没写进去」变成一个人人看不见的坑。
  */
 import type { DatabaseSync } from 'node:sqlite';
+import { cachedPrepare } from '../util/db.js';
 import { FAILURE_REASONS, PROVIDER_ERROR_REASON, RESUMABLE_FAILURE_REASONS } from '../contracts/work.js';
 import type { FailureReason } from './turn-limit.js';
 import { WORK_ITEM_STATUSES, type WorkItemStatus } from './work-items-map.js';
@@ -301,14 +302,15 @@ function eventKeyOf(from: WorkItemStatus, to: WorkItemStatus, resumeRound: numbe
 
 /** 读一行，字段名与列名一致。不存在返回 `undefined`。 */
 function readWorkItem(db: DatabaseSync, workId: string): WorkItemRow | undefined {
-  return db.prepare('SELECT * FROM work_items WHERE id = ?').get(workId) as unknown as WorkItemRow | undefined;
+  return cachedPrepare(db, 'SELECT * FROM work_items WHERE id = ?').get(workId) as unknown as WorkItemRow | undefined;
 }
 
 /** 读一条事件（只给「唯一约束冲突 = 重放」那一路用）。 */
 function readEvent(db: DatabaseSync, workId: string, eventKey: string): WorkItemEventRow | undefined {
-  const row = db
-    .prepare('SELECT * FROM work_item_events WHERE work_id = ? AND event_key = ?')
-    .get(workId, eventKey) as
+  const row = cachedPrepare(db, 'SELECT * FROM work_item_events WHERE work_id = ? AND event_key = ?').get(
+    workId,
+    eventKey,
+  ) as
     | { id: unknown; work_id: unknown; event_key: unknown; from_status: unknown; to_status: unknown; at: unknown; detail: unknown }
     | undefined;
   if (row === undefined) return undefined;
@@ -465,12 +467,11 @@ export function applyWorkStatus(db: DatabaseSync, input: WorkStatusTransition): 
     let eventReplayed = false;
     if (eventKey !== null) {
       try {
-        const inserted = db
-          .prepare(
-            `INSERT INTO work_item_events (work_id, event_key, from_status, to_status, at, detail)
+        const inserted = cachedPrepare(
+          db,
+          `INSERT INTO work_item_events (work_id, event_key, from_status, to_status, at, detail)
              VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
-          )
-          .get(input.workId, eventKey, input.from, input.to, input.now, input.detail ?? '') as
+        ).get(input.workId, eventKey, input.from, input.to, input.now, input.detail ?? '') as
           | { id: unknown }
           | undefined;
         event = {
@@ -529,9 +530,9 @@ export function stampOpenColumns(
     now: number;
   },
 ): boolean {
-  const result = db
-    .prepare(
-      `UPDATE work_items
+  const result = cachedPrepare(
+    db,
+    `UPDATE work_items
           SET session_conversation_id = CASE WHEN session_conversation_id IS NULL OR session_conversation_id = ''
                                              THEN ? ELSE session_conversation_id END,
               runtime_task_id = CASE WHEN runtime_task_id IS NULL OR runtime_task_id = ''
@@ -540,8 +541,7 @@ export function stampOpenColumns(
               deadline_at = COALESCE(deadline_at, ?),
               updated_at = ?
         WHERE id = ? AND status = 'running'`,
-    )
-    .run(
+  ).run(
       input.sessionConversationId,
       input.runtimeTaskId,
       input.startedAt,
@@ -581,12 +581,11 @@ export function markStarted(db: DatabaseSync, workId: string, runtimeTaskId: str
   if (!Number.isFinite(now)) {
     throw new Error(`markStarted: now 不是有限数：${String(now)}`);
   }
-  const result = db
-    .prepare(
-      `UPDATE work_items
+  const result = cachedPrepare(
+    db,
+    `UPDATE work_items
           SET runtime_task_id = ?, updated_at = ?
         WHERE id = ? AND status IN ('queued', 'running') AND (runtime_task_id IS NULL OR runtime_task_id = '')`,
-    )
-    .run(id, now, workId);
+  ).run(id, now, workId);
   return Number(result.changes) > 0;
 }

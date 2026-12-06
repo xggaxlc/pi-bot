@@ -40,7 +40,7 @@ export const HandoffInstructionBar: React.FC<HandoffInstructionBarProps> = ({
     return (
       <div
         data-handoff-terminal-footer=""
-        className="border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_95%,transparent)] backdrop-blur-xs px-4 py-3 select-none"
+        className="border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_95%,transparent)] backdrop-blur-xs px-4 py-3 max-sm:pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] select-none"
       >
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] min-w-0">
@@ -76,7 +76,7 @@ export const HandoffInstructionBar: React.FC<HandoffInstructionBarProps> = ({
     ? '追加补充要求或纠偏指示 (Enter 发送, Shift+Enter 换行)…'
     : '分身排队启动中，开始执行后即可追加指示…';
   return (
-    <div className="border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_95%,transparent)] backdrop-blur-xs p-3 sm:p-4 select-none">
+    <div className="border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_95%,transparent)] backdrop-blur-xs p-3 sm:p-4 max-sm:pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] select-none">
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
         {/* 追加输入框：移动端排在上方独占整行，桌面端位于中间 flex-1 */}
         <div className="order-1 sm:order-2 flex-1 relative min-w-0 w-full">

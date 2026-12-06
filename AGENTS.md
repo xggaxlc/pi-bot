@@ -58,7 +58,7 @@
 ## 4. 常用命令
 
 ```bash
-npm run check                  # check:arch + check:deploy-facts + check:pi-durable-patch + check:pi-env-patch + check:rg + typecheck + check:web + lint + test；单 PR 门禁，交付前必须绿
+npm run check                  # check:arch + check:decisions-index + check:deploy-facts + check:pi-durable-patch + check:pi-env-patch + check:rg + typecheck + check:web + lint + test；单 PR 门禁，交付前必须绿
 npm run check:deploy-facts     # 部署事实防泄漏扫描
 npm run check:web              # 前端 tsc + vite 到 /tmp；不要用 build:web 当检查（会清空 public/）
 npm run lint                   # oxlint 全仓扫描（约 0.2 秒）；warning 只报，error 才非零退出
@@ -67,7 +67,7 @@ npm run prompt:snapshot        # 改提示词/工具描述后用 `-- --update` �
 npm run prompt:eval -- --gate-only   # 真模型工具路径门禁（缺模型配置明确跳过，见 docs/ops/prompt-eval.md）
 ```
 
-**单 PR 门禁 = `check:arch` + `check:deploy-facts` + `check:pi-durable-patch` + `check:pi-env-patch` + `check:rg` + `typecheck` + `check:web` + `lint` + `npm test`**（D224、D244）。`npm run test:empty-home` 与 `npm run prompt:snapshot`（不带 `--update`）改成**合并到 `master` 前由 PM 跑一次**（并在合并后跑一轮 `test:empty-home` 当夜间门禁）。
+**单 PR 门禁 = `check:arch` + `check:decisions-index` + `check:deploy-facts` + `check:pi-durable-patch` + `check:pi-env-patch` + `check:rg` + `typecheck` + `check:web` + `lint` + `npm test`**（D224、D244）。`npm run test:empty-home` 与 `npm run prompt:snapshot`（不带 `--update`）改成**合并到 `master` 前由 PM 跑一次**（并在合并后跑一轮 `test:empty-home` 当夜间门禁）。
 
 一个任务一个 worktree、一个分支、一个 PR。不在 `master` 上改，不在共用工作区切分支或 `npm ci`。谁写谁不合并自己的 PR。生产升级只由运维者按 `AGENTS.local.md` 执行。撞 `turn_limit` 用 continue，不重派。步骤见 `docs/ops/dev-workflow.md`；颗粒度见 `docs/architecture/collab.md`。
 

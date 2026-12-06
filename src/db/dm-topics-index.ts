@@ -1,8 +1,49 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { cachedPrepare } from '../util/db.js';
 import type { Topic } from '../contracts/thread.js';
 
 export const DM_TOPICS_TABLE = 'dm_topics';
+
 export const DM_TOPIC_STATE_TABLE = 'dm_topic_state';
+
+/** CONST 表名拼出的稳定 SQL（运行期恒定；再交给 cachedPrepare）。动态 IN / 动态 WHERE 不缓存。 */
+const DM_TOPICS_DELETE_CONV_SQL = `DELETE FROM ${DM_TOPICS_TABLE} WHERE conversation_id = ?`;
+const DM_TOPIC_STATE_GET_SQL = `SELECT scanned_seq AS scannedSeq FROM ${DM_TOPIC_STATE_TABLE} WHERE conversation_id = ?`;
+const DM_TOPICS_MAX_INDEX_SQL = `SELECT MAX(topic_index) AS maxIndex FROM ${DM_TOPICS_TABLE} WHERE conversation_id = ?`;
+const DM_TOPICS_GET_TAIL_SQL = `SELECT topic_index AS topicIndex, first_entry_id AS firstEntryId, first_seq AS firstSeq,
+              last_seq AS lastSeq, started_at AS startedAt, entry_count AS entryCount,
+              has_content AS hasContent, preview, preview_source AS previewSource,
+              search_text AS searchText
+         FROM ${DM_TOPICS_TABLE}
+        WHERE conversation_id = ?
+        ORDER BY topic_index DESC
+        LIMIT 1`;
+const DM_TOPICS_LIST_ALL_SQL = `SELECT t.topic_index AS topicIndex, t.first_entry_id AS firstEntryId, t.started_at AS startedAt,
+              t.entry_count AS entryCount, t.preview AS preview, n.first_entry_id AS nextTopicId
+         FROM ${DM_TOPICS_TABLE} t
+         LEFT JOIN ${DM_TOPICS_TABLE} n
+           ON n.conversation_id = t.conversation_id AND n.topic_index = t.topic_index + 1
+        WHERE t.conversation_id = ?
+        ORDER BY t.topic_index ASC`;
+const DM_TOPICS_UPSERT_TOPIC_SQL = `INSERT INTO ${DM_TOPICS_TABLE} (
+           conversation_id, topic_index, first_entry_id, first_seq, last_seq,
+           started_at, entry_count, has_content, preview, preview_source, search_text
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(conversation_id, topic_index) DO UPDATE SET
+           first_entry_id = excluded.first_entry_id,
+           first_seq = excluded.first_seq,
+           last_seq = excluded.last_seq,
+           started_at = excluded.started_at,
+           entry_count = excluded.entry_count,
+           has_content = excluded.has_content,
+           preview = excluded.preview,
+           preview_source = excluded.preview_source,
+           search_text = excluded.search_text`;
+const DM_TOPIC_STATE_UPSERT_SQL = `INSERT INTO ${DM_TOPIC_STATE_TABLE} (conversation_id, scanned_seq, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(conversation_id) DO UPDATE SET
+         scanned_seq = excluded.scanned_seq,
+         updated_at = excluded.updated_at`;
 
 const CHUNK_SIZE = 400;
 
@@ -47,26 +88,15 @@ export function createDmTopicsSchema(db: DatabaseSync): void {
 }
 
 export function getDmTopicState(db: DatabaseSync, conversationId: string): { scannedSeq: number } | undefined {
-  const row = db
-    .prepare(`SELECT scanned_seq AS scannedSeq FROM ${DM_TOPIC_STATE_TABLE} WHERE conversation_id = ?`)
-    .get(conversationId) as { scannedSeq?: unknown } | undefined;
+  const row = cachedPrepare(db, DM_TOPIC_STATE_GET_SQL).get(conversationId) as { scannedSeq?: unknown } | undefined;
   if (!row) return undefined;
   return { scannedSeq: Number(row.scannedSeq ?? 0) };
 }
 
 export function getTailDmTopic(db: DatabaseSync, conversationId: string): DmTopicRow | undefined {
-  const row = db
-    .prepare(
-      `SELECT topic_index AS topicIndex, first_entry_id AS firstEntryId, first_seq AS firstSeq,
-              last_seq AS lastSeq, started_at AS startedAt, entry_count AS entryCount,
-              has_content AS hasContent, preview, preview_source AS previewSource,
-              search_text AS searchText
-         FROM ${DM_TOPICS_TABLE}
-        WHERE conversation_id = ?
-        ORDER BY topic_index DESC
-        LIMIT 1`,
-    )
-    .get(conversationId) as Record<string, unknown> | undefined;
+  const row = cachedPrepare(db, DM_TOPICS_GET_TAIL_SQL).get(conversationId) as
+    | Record<string, unknown>
+    | undefined;
   if (!row) return undefined;
   return {
     topicIndex: Number(row.topicIndex),
@@ -98,25 +128,10 @@ export function applyDmTopicUpdates(
   db.exec('BEGIN IMMEDIATE');
   try {
     if (input.resetAll) {
-      db.prepare(`DELETE FROM ${DM_TOPICS_TABLE} WHERE conversation_id = ?`).run(input.conversationId);
+      cachedPrepare(db, DM_TOPICS_DELETE_CONV_SQL).run(input.conversationId);
     }
     if (input.rows.length > 0) {
-      const upsert = db.prepare(
-        `INSERT INTO ${DM_TOPICS_TABLE} (
-           conversation_id, topic_index, first_entry_id, first_seq, last_seq,
-           started_at, entry_count, has_content, preview, preview_source, search_text
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(conversation_id, topic_index) DO UPDATE SET
-           first_entry_id = excluded.first_entry_id,
-           first_seq = excluded.first_seq,
-           last_seq = excluded.last_seq,
-           started_at = excluded.started_at,
-           entry_count = excluded.entry_count,
-           has_content = excluded.has_content,
-           preview = excluded.preview,
-           preview_source = excluded.preview_source,
-           search_text = excluded.search_text`,
-      );
+      const upsert = cachedPrepare(db, DM_TOPICS_UPSERT_TOPIC_SQL);
       for (const row of input.rows) {
         upsert.run(
           input.conversationId,
@@ -133,13 +148,7 @@ export function applyDmTopicUpdates(
         );
       }
     }
-    db.prepare(
-      `INSERT INTO ${DM_TOPIC_STATE_TABLE} (conversation_id, scanned_seq, updated_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(conversation_id) DO UPDATE SET
-         scanned_seq = excluded.scanned_seq,
-         updated_at = excluded.updated_at`,
-    ).run(input.conversationId, input.scannedSeq, input.now);
+    cachedPrepare(db, DM_TOPIC_STATE_UPSERT_SQL).run(input.conversationId, input.scannedSeq, input.now);
     db.exec('COMMIT');
   } catch (error) {
     try {
@@ -178,17 +187,9 @@ function mapTopicDto(row: Record<string, unknown>, maxIndex: number): Topic {
 
 /** 按时间正序（1..N）返回会话的全部话题（供兼容路径 `GET /topics` 使用）。 */
 export function listAllDmTopics(db: DatabaseSync, conversationId: string): Topic[] {
-  const rows = db
-    .prepare(
-      `SELECT t.topic_index AS topicIndex, t.first_entry_id AS firstEntryId, t.started_at AS startedAt,
-              t.entry_count AS entryCount, t.preview AS preview, n.first_entry_id AS nextTopicId
-         FROM ${DM_TOPICS_TABLE} t
-         LEFT JOIN ${DM_TOPICS_TABLE} n
-           ON n.conversation_id = t.conversation_id AND n.topic_index = t.topic_index + 1
-        WHERE t.conversation_id = ?
-        ORDER BY t.topic_index ASC`,
-    )
-    .all(conversationId) as unknown as Array<Record<string, unknown>>;
+  const rows = cachedPrepare(db, DM_TOPICS_LIST_ALL_SQL).all(conversationId) as unknown as Array<
+    Record<string, unknown>
+  >;
   if (rows.length === 0) return [];
   const maxIndex = Number(rows[rows.length - 1]!.topicIndex);
   return rows.map((row) => mapTopicDto(row, maxIndex));
@@ -221,9 +222,7 @@ export function selectDmTopicsPage(
   db: DatabaseSync,
   input: { conversationId: string; limit: number; beforeIndex?: number; query?: string },
 ): { topics: Topic[]; hasMore: boolean; total: number } {
-  const maxRow = db
-    .prepare(`SELECT MAX(topic_index) AS maxIndex FROM ${DM_TOPICS_TABLE} WHERE conversation_id = ?`)
-    .get(input.conversationId) as { maxIndex?: unknown } | undefined;
+  const maxRow = cachedPrepare(db, DM_TOPICS_MAX_INDEX_SQL).get(input.conversationId) as { maxIndex?: unknown } | undefined;
   const maxIndex = maxRow?.maxIndex === null || maxRow?.maxIndex === undefined ? 0 : Number(maxRow.maxIndex);
   if (maxIndex === 0) {
     return { topics: [], hasMore: false, total: 0 };

@@ -4,6 +4,7 @@ import type {
   WebhookEventRecord,
   WebhookEventStatus,
 } from '../contracts/webhooks.js';
+import { cachedPrepare } from '../util/db.js';
 
 export function toWebhookEndpoint(row: Record<string, unknown>): WebhookEndpointRecord {
   return {
@@ -57,10 +58,8 @@ export interface InsertWebhookEndpointInput {
 
 export function insertWebhookEndpoint(db: DatabaseSync, input: InsertWebhookEndpointInput): WebhookEndpointRecord {
   const enabled = input.enabled !== false;
-  db.prepare(
-    `INSERT INTO webhook_endpoints (
-       id, bot_id, name, source, secret_hash, secret_prefix, enabled, created_at, updated_at, last_event_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+  cachedPrepare(db, `INSERT INTO webhook_endpoints (
+       id, bot_id, name, source, secret_hash, secret_prefix, enabled, created_at, updated_at, last_event_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
   ).run(
     input.id,
     input.botId,
@@ -87,15 +86,15 @@ export function insertWebhookEndpoint(db: DatabaseSync, input: InsertWebhookEndp
 }
 
 export function getWebhookEndpoint(db: DatabaseSync, id: string): WebhookEndpointRecord | undefined {
-  const row = db.prepare('SELECT * FROM webhook_endpoints WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  const row = cachedPrepare(db, 'SELECT * FROM webhook_endpoints WHERE id = ?').get(id) as Record<string, unknown> | undefined;
   return row ? toWebhookEndpoint(row) : undefined;
 }
 
 export function listWebhookEndpoints(db: DatabaseSync, botId?: string): WebhookEndpointRecord[] {
   const rows = (
     botId
-      ? db.prepare('SELECT * FROM webhook_endpoints WHERE bot_id = ? ORDER BY created_at DESC').all(botId)
-      : db.prepare('SELECT * FROM webhook_endpoints ORDER BY created_at DESC').all()
+      ? cachedPrepare(db, 'SELECT * FROM webhook_endpoints WHERE bot_id = ? ORDER BY created_at DESC').all(botId)
+      : cachedPrepare(db, 'SELECT * FROM webhook_endpoints ORDER BY created_at DESC').all()
   ) as Record<string, unknown>[];
   return rows.map(toWebhookEndpoint);
 }
@@ -114,18 +113,16 @@ export function updateWebhookEndpoint(
     ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
     updatedAt: patch.updatedAt,
   };
-  db.prepare(
-    'UPDATE webhook_endpoints SET name = ?, source = ?, enabled = ?, updated_at = ? WHERE id = ?',
-  ).run(next.name, next.source, next.enabled ? 1 : 0, next.updatedAt, id);
+  cachedPrepare(db, 'UPDATE webhook_endpoints SET name = ?, source = ?, enabled = ?, updated_at = ? WHERE id = ?').run(next.name, next.source, next.enabled ? 1 : 0, next.updatedAt, id);
   return next;
 }
 
 export function touchWebhookEndpointLastEvent(db: DatabaseSync, id: string, at: number): void {
-  db.prepare('UPDATE webhook_endpoints SET last_event_at = ? WHERE id = ?').run(at, id);
+  cachedPrepare(db, 'UPDATE webhook_endpoints SET last_event_at = ? WHERE id = ?').run(at, id);
 }
 
 export function deleteWebhookEndpoint(db: DatabaseSync, id: string): boolean {
-  const res = db.prepare('DELETE FROM webhook_endpoints WHERE id = ?').run(id);
+  const res = cachedPrepare(db, 'DELETE FROM webhook_endpoints WHERE id = ?').run(id);
   return Number(res.changes ?? 0) > 0;
 }
 
@@ -153,11 +150,9 @@ function isUniqueConstraintError(error: unknown): boolean {
 
 export function insertWebhookEvent(db: DatabaseSync, input: InsertWebhookEventInput): InsertWebhookEventResult {
   try {
-    db.prepare(
-      `INSERT INTO webhook_events (
+    cachedPrepare(db, `INSERT INTO webhook_events (
          id, bot_id, endpoint_id, source, external_event_id, event_type,
-         headers_json, payload_json, status, batch_id, attempts, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, 0, ?)`,
+         headers_json, payload_json, status, batch_id, attempts, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, 0, ?)`,
     ).run(
       input.id,
       input.botId,
@@ -204,19 +199,16 @@ export function listWebhookEvents(
   const limit = Math.max(1, Math.min(200, options.limit ?? 50));
   const rows = (
     options.status
-      ? db
-          .prepare('SELECT * FROM webhook_events WHERE bot_id = ? AND status = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')
+      ? cachedPrepare(db, 'SELECT * FROM webhook_events WHERE bot_id = ? AND status = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')
           .all(botId, options.status, limit)
-      : db
-          .prepare('SELECT * FROM webhook_events WHERE bot_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')
+      : cachedPrepare(db, 'SELECT * FROM webhook_events WHERE bot_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')
           .all(botId, limit)
   ) as Record<string, unknown>[];
   return rows.map(toWebhookEvent);
 }
 
 export function listBotsWithPendingWebhooks(db: DatabaseSync): string[] {
-  const rows = db
-    .prepare("SELECT DISTINCT bot_id FROM webhook_events WHERE status IN ('processing', 'pending')")
+  const rows = cachedPrepare(db, "SELECT DISTINCT bot_id FROM webhook_events WHERE status IN ('processing', 'pending')")
     .all() as Array<{ bot_id?: string }>;
   return rows.map((row) => String(row.bot_id ?? '')).filter(Boolean);
 }
@@ -234,15 +226,12 @@ export function claimWebhookBatch(
 ): { batchId: string; events: WebhookEventRecord[] } | undefined {
   db.exec('BEGIN IMMEDIATE');
   try {
-    const existingProcessing = db
-      .prepare(
-        "SELECT * FROM webhook_events WHERE bot_id = ? AND status = 'processing' ORDER BY created_at ASC, rowid ASC",
-      )
+    const existingProcessing = cachedPrepare(db, "SELECT * FROM webhook_events WHERE bot_id = ? AND status = 'processing' ORDER BY created_at ASC, rowid ASC")
       .all(botId) as Record<string, unknown>[];
     if (existingProcessing.length > 0) {
       const batchId = String(existingProcessing[0]!.batch_id || newBatchId);
       const batchRows = existingProcessing.filter((row) => String(row.batch_id || newBatchId) === batchId);
-      db.prepare("UPDATE webhook_events SET batch_id = ?, attempts = attempts + 1 WHERE bot_id = ? AND status = 'processing' AND (batch_id = ? OR batch_id IS NULL)")
+      cachedPrepare(db, "UPDATE webhook_events SET batch_id = ?, attempts = attempts + 1 WHERE bot_id = ? AND status = 'processing' AND (batch_id = ? OR batch_id IS NULL)")
         .run(batchId, botId, batchId);
       db.exec('COMMIT');
       return {
@@ -251,19 +240,14 @@ export function claimWebhookBatch(
       };
     }
 
-    const pending = db
-      .prepare(
-        "SELECT * FROM webhook_events WHERE bot_id = ? AND status = 'pending' ORDER BY created_at ASC, rowid ASC LIMIT ?",
-      )
+    const pending = cachedPrepare(db, "SELECT * FROM webhook_events WHERE bot_id = ? AND status = 'pending' ORDER BY created_at ASC, rowid ASC LIMIT ?")
       .all(botId, Math.max(1, limit)) as Record<string, unknown>[];
     if (pending.length === 0) {
       db.exec('COMMIT');
       return undefined;
     }
 
-    const stmt = db.prepare(
-      "UPDATE webhook_events SET status = 'processing', batch_id = ?, attempts = attempts + 1 WHERE id = ? AND status = 'pending'",
-    );
+    const stmt = cachedPrepare(db, "UPDATE webhook_events SET status = 'processing', batch_id = ?, attempts = attempts + 1 WHERE id = ? AND status = 'pending'");
     for (const row of pending) {
       stmt.run(newBatchId, String(row.id));
     }
@@ -284,33 +268,30 @@ export function claimWebhookBatch(
 }
 
 export function markWebhookBatchProcessed(db: DatabaseSync, batchId: string, processedAt: number): number {
-  const res = db
-    .prepare("UPDATE webhook_events SET status = 'processed', processed_at = ?, error = '' WHERE batch_id = ? AND status = 'processing'")
+  const res = cachedPrepare(db, "UPDATE webhook_events SET status = 'processed', processed_at = ?, error = '' WHERE batch_id = ? AND status = 'processing'")
     .run(processedAt, batchId);
   return Number(res.changes ?? 0);
 }
 
 export function markWebhookBatchFailed(db: DatabaseSync, batchId: string, error: string, processedAt: number): number {
-  const res = db
-    .prepare("UPDATE webhook_events SET status = 'failed', processed_at = ?, error = ? WHERE batch_id = ? AND status = 'processing'")
+  const res = cachedPrepare(db, "UPDATE webhook_events SET status = 'failed', processed_at = ?, error = ? WHERE batch_id = ? AND status = 'processing'")
     .run(processedAt, error.slice(0, 1000), batchId);
   return Number(res.changes ?? 0);
 }
 
 export function markPendingWebhooksFailedForBot(db: DatabaseSync, botId: string, error: string, at: number): number {
-  const res = db
-    .prepare("UPDATE webhook_events SET status = 'failed', processed_at = ?, error = ? WHERE bot_id = ? AND status IN ('pending', 'processing')")
+  const res = cachedPrepare(db, "UPDATE webhook_events SET status = 'failed', processed_at = ?, error = ? WHERE bot_id = ? AND status IN ('pending', 'processing')")
     .run(at, error.slice(0, 1000), botId);
   return Number(res.changes ?? 0);
 }
 
 export function deleteWebhooksForBot(db: DatabaseSync, botId: string, createdBefore?: number): number {
   if (createdBefore === undefined) {
-    const e = db.prepare('DELETE FROM webhook_events WHERE bot_id = ?').run(botId);
-    const p = db.prepare('DELETE FROM webhook_endpoints WHERE bot_id = ?').run(botId);
+    const e = cachedPrepare(db, 'DELETE FROM webhook_events WHERE bot_id = ?').run(botId);
+    const p = cachedPrepare(db, 'DELETE FROM webhook_endpoints WHERE bot_id = ?').run(botId);
     return Number(e.changes ?? 0) + Number(p.changes ?? 0);
   }
-  const e = db.prepare('DELETE FROM webhook_events WHERE bot_id = ? AND created_at < ?').run(botId, createdBefore);
-  const p = db.prepare('DELETE FROM webhook_endpoints WHERE bot_id = ? AND created_at < ?').run(botId, createdBefore);
+  const e = cachedPrepare(db, 'DELETE FROM webhook_events WHERE bot_id = ? AND created_at < ?').run(botId, createdBefore);
+  const p = cachedPrepare(db, 'DELETE FROM webhook_endpoints WHERE bot_id = ? AND created_at < ?').run(botId, createdBefore);
   return Number(e.changes ?? 0) + Number(p.changes ?? 0);
 }

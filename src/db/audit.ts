@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { cachedPrepare } from '../util/db.js';
 import type { Decision } from '../domain/security.js';
 
 /**
@@ -52,7 +53,8 @@ export interface AuditInput {
  * helper's bytes: this is a log, not a backup.
  */
 export function recordSkillEvent(db: DatabaseSync, entry: SkillEventInput): void {
-  db.prepare(
+  cachedPrepare(
+    db,
     'INSERT INTO skill_events (ts, bot_id, name, op, overwrite, conversation_id, summary) VALUES (?, ?, ?, ?, ?, ?, ?)',
   ).run(
     Date.now(),
@@ -67,9 +69,10 @@ export function recordSkillEvent(db: DatabaseSync, entry: SkillEventInput): void
 
 /** Newest first, for tests and the audit view; no production path reads it yet. */
 export function listSkillEvents(db: DatabaseSync, botId: string, limit = 20): SkillEventEntry[] {
-  const rows = db
-    .prepare('SELECT * FROM skill_events WHERE bot_id = ? ORDER BY id DESC LIMIT ?')
-    .all(botId, limit) as Record<string, unknown>[];
+  const rows = cachedPrepare(db, 'SELECT * FROM skill_events WHERE bot_id = ? ORDER BY id DESC LIMIT ?').all(
+    botId,
+    limit,
+  ) as Record<string, unknown>[];
   return rows.map((row) => ({
     id: Number(row.id),
     ts: Number(row.ts),
@@ -82,7 +85,8 @@ export function listSkillEvents(db: DatabaseSync, botId: string, limit = 20): Sk
 }
 
 export function audit(db: DatabaseSync, entry: AuditInput): void {
-  db.prepare(
+  cachedPrepare(
+    db,
     'INSERT INTO audit (ts, bot_id, conversation_id, task_id, tool, capability, decision, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
     Date.now(),
@@ -105,16 +109,16 @@ export function pruneAudit(db: DatabaseSync, keep = AUDIT_ROWS): number {
   // `OFFSET keep` (0-based) is the (keep+1)-th newest row: the first one that does **not** survive. Delete it and
   // everything older, leaving exactly `keep` rows. Fewer rows than `keep` yields no boundary, and `id <= NULL`
   // matches nothing.
-  const boundary = db.prepare('SELECT id FROM audit ORDER BY id DESC LIMIT 1 OFFSET ?').get(keep) as
+  const boundary = cachedPrepare(db, 'SELECT id FROM audit ORDER BY id DESC LIMIT 1 OFFSET ?').get(keep) as
     | { id: number }
     | undefined;
   if (!boundary) return 0;
-  const result = db.prepare('DELETE FROM audit WHERE id <= ?').run(boundary.id);
+  const result = cachedPrepare(db, 'DELETE FROM audit WHERE id <= ?').run(boundary.id);
   return Number(result.changes ?? 0);
 }
 
 export function listAudit(db: DatabaseSync, limit = 200): AuditEntry[] {
-  const rows = db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT ?').all(limit) as Record<string, unknown>[];
+  const rows = cachedPrepare(db, 'SELECT * FROM audit ORDER BY id DESC LIMIT ?').all(limit) as Record<string, unknown>[];
   return rows.map((row) => ({
     id: Number(row.id),
     ts: Number(row.ts),

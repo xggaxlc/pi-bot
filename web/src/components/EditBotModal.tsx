@@ -50,7 +50,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
           <span className="w-7 h-7 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-primary)]">
             <Pencil className="w-3.5 h-3.5" />
           </span>
-          <span>编辑智能体</span>
+          <span>编辑 Bot</span>
         </span>
       }
       description={<span id="edit-bot-description">按分区配置基础信息、人设记忆、模型运行与安全技能。ID 不可修改。</span>}
@@ -58,7 +58,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
         <div className="px-4 sm:px-5 py-2 border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_70%,transparent)]">
           <div
             role="tablist"
-            aria-label="编辑智能体分区"
+            aria-label="编辑 Bot 分区"
             className="grid grid-cols-4 gap-1 p-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]"
           >
             {EDIT_BOT_TABS.map((item, idx) => {

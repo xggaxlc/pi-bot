@@ -30,7 +30,7 @@ export function BootstrapLoadingScreen() {
           </div>
         </div>
         <div className="space-y-1">
-          <div className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">Pi-bot</div>
+          <div className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">Pi-Bot</div>
           <div className="flex items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
             <span
               aria-hidden="true"

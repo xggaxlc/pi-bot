@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { FollowUpRecord, FollowUpStatus } from '../contracts/followup.js';
+import { cachedPrepare } from '../util/db.js';
 
 function toFollowUpStatus(raw: unknown): FollowUpStatus {
   if (raw === 'fired' || raw === 'cancelled' || raw === 'failed') return raw;
@@ -32,10 +33,8 @@ export interface InsertFollowUpInput {
 }
 
 export function insertFollowUp(db: DatabaseSync, input: InsertFollowUpInput): FollowUpRecord {
-  db.prepare(
-    `INSERT INTO follow_ups (
-       id, bot_id, conversation_id, reason, fire_at, status, runtime_task_id, created_at
-     ) VALUES (?, ?, ?, ?, ?, 'pending', NULL, ?)`,
+  cachedPrepare(db, `INSERT INTO follow_ups (
+       id, bot_id, conversation_id, reason, fire_at, status, runtime_task_id, created_at) VALUES (?, ?, ?, ?, ?, 'pending', NULL, ?)`,
   ).run(input.id, input.botId, input.conversationId, input.reason, input.fireAt, input.createdAt);
   return {
     id: input.id,
@@ -53,7 +52,7 @@ export function insertFollowUp(db: DatabaseSync, input: InsertFollowUpInput): Fo
 }
 
 export function getFollowUp(db: DatabaseSync, id: string): FollowUpRecord | undefined {
-  const row = db.prepare('SELECT * FROM follow_ups WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  const row = cachedPrepare(db, 'SELECT * FROM follow_ups WHERE id = ?').get(id) as Record<string, unknown> | undefined;
   return row ? toFollowUp(row) : undefined;
 }
 
@@ -108,30 +107,27 @@ export function setFollowUpRuntimeTaskId(
   const sql = options.claimOnly
     ? "UPDATE follow_ups SET runtime_task_id = ? WHERE id = ? AND status = 'pending' AND (runtime_task_id IS NULL OR runtime_task_id = '')"
     : 'UPDATE follow_ups SET runtime_task_id = ? WHERE id = ?';
-  const res = db.prepare(sql).run(runtimeTaskId, id);
+  const res = cachedPrepare(db, sql).run(runtimeTaskId, id);
   return Number(res.changes ?? 0) > 0;
 }
 
 /** Atomically transitions a pending follow-up to `fired`. Returns true if this call claimed the transition. */
 export function markFollowUpFired(db: DatabaseSync, id: string, firedAt: number): boolean {
-  const res = db
-    .prepare("UPDATE follow_ups SET status = 'fired', fired_at = ? WHERE id = ? AND status = 'pending'")
+  const res = cachedPrepare(db, "UPDATE follow_ups SET status = 'fired', fired_at = ? WHERE id = ? AND status = 'pending'")
     .run(firedAt, id);
   return Number(res.changes ?? 0) > 0;
 }
 
 /** Atomically transitions a pending follow-up to `cancelled`. */
 export function markFollowUpCancelled(db: DatabaseSync, id: string, cancelledAt: number): boolean {
-  const res = db
-    .prepare("UPDATE follow_ups SET status = 'cancelled', cancelled_at = ? WHERE id = ? AND status = 'pending'")
+  const res = cachedPrepare(db, "UPDATE follow_ups SET status = 'cancelled', cancelled_at = ? WHERE id = ? AND status = 'pending'")
     .run(cancelledAt, id);
   return Number(res.changes ?? 0) > 0;
 }
 
 /** Atomically transitions a pending follow-up to `failed`. */
 export function markFollowUpFailed(db: DatabaseSync, id: string, error: string, at: number): boolean {
-  const res = db
-    .prepare("UPDATE follow_ups SET status = 'failed', fired_at = ?, error = ? WHERE id = ? AND status = 'pending'")
+  const res = cachedPrepare(db, "UPDATE follow_ups SET status = 'failed', fired_at = ?, error = ? WHERE id = ? AND status = 'pending'")
     .run(at, error.slice(0, 1000), id);
   return Number(res.changes ?? 0) > 0;
 }
@@ -144,16 +140,13 @@ export function cancelPendingFollowUpsForConversation(
 ): FollowUpRecord[] {
   db.exec('BEGIN IMMEDIATE');
   try {
-    const pending = db
-      .prepare("SELECT * FROM follow_ups WHERE conversation_id = ? AND status = 'pending'")
+    const pending = cachedPrepare(db, "SELECT * FROM follow_ups WHERE conversation_id = ? AND status = 'pending'")
       .all(conversationId) as Record<string, unknown>[];
     if (pending.length === 0) {
       db.exec('COMMIT');
       return [];
     }
-    db.prepare(
-      "UPDATE follow_ups SET status = 'cancelled', cancelled_at = ? WHERE conversation_id = ? AND status = 'pending'",
-    ).run(cancelledAt, conversationId);
+    cachedPrepare(db, "UPDATE follow_ups SET status = 'cancelled', cancelled_at = ? WHERE conversation_id = ? AND status = 'pending'").run(cancelledAt, conversationId);
     db.exec('COMMIT');
     return pending.map((row) => ({
       ...toFollowUp(row),
@@ -169,7 +162,7 @@ export function cancelPendingFollowUpsForConversation(
 export function deleteFollowUpsForBot(db: DatabaseSync, botId: string, createdBefore?: number): number {
   const res =
     createdBefore === undefined
-      ? db.prepare('DELETE FROM follow_ups WHERE bot_id = ?').run(botId)
-      : db.prepare('DELETE FROM follow_ups WHERE bot_id = ? AND created_at < ?').run(botId, createdBefore);
+      ? cachedPrepare(db, 'DELETE FROM follow_ups WHERE bot_id = ?').run(botId)
+      : cachedPrepare(db, 'DELETE FROM follow_ups WHERE bot_id = ? AND created_at < ?').run(botId, createdBefore);
   return Number(res.changes ?? 0);
 }
