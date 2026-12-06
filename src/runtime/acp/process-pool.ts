@@ -21,7 +21,7 @@ import type {
 } from '../../contracts/acp.js';
 import { ACP_AUTH_REQUIRED_MESSAGE } from '../../domain/acp-config.js';
 import { createLogger } from '../../log.js';
-import { resolveAcpSpawnSpec } from './bundled-command.js';
+import { applyBundledAcpEnvDefaults, resolveAcpSpawnSpec } from './bundled-command.js';
 import {
   AcpClientError,
   buildUsageCommandArgs,
@@ -225,10 +225,11 @@ export async function spawnAndInitializeProcess(
   },
 ): Promise<SpawnedConnection> {
   const cwd = resolveWorkingDir(options.cwd ?? config.cwd);
+  const permissionMode = options.permissionMode ?? config.permissionMode ?? 'auto_allow';
   const spec = resolveAcpSpawnSpec(config.command, config.args ?? []);
   const child = spawn(spec.command, spec.args, {
     cwd,
-    env: buildAcpChildEnv(config.env),
+    env: applyBundledAcpEnvDefaults(config, permissionMode, buildAcpChildEnv(config.env)),
     stdio: ['pipe', 'pipe', 'pipe'],
     shell: false,
     // Windows 上不加这个，每启动一次 ACP 子进程就弹一个控制台窗口。
@@ -258,7 +259,6 @@ export async function spawnAndInitializeProcess(
   // Prevent unhandled rejection if exit happens after init succeeds
   spawnExitPromise.catch(() => {});
 
-  const permissionMode = options.permissionMode ?? config.permissionMode ?? 'auto_allow';
   const app = client({ name: 'pi-bot-acp-client' })
     .onRequest(CLIENT_METHODS.session_request_permission, async (ctx) => {
       options.onPermissionRequest?.(ctx.params.sessionId);

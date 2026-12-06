@@ -5,8 +5,11 @@ export {
 } from '../process-pool.js';
 
 export {
+  applyBundledAcpEnvDefaults,
   isBundledCodexCommand,
+  isCodexAcpCommand,
   resolveAcpSpawnSpec,
+  resolveCodexInitialAgentMode,
 } from '../bundled-command.js';
 
 export {
