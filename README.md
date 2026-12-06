@@ -77,7 +77,6 @@ pi-bot/                               # 核心源码仓
 │   ├── routes/                       # 按域拆分的 Hono 路由模块
 │   ├── runtime/                      # 持久化运行时（platform, threads, work, receipts, scheduler, desktop, retention）
 │   └── server.ts                     # Hono HTTP API + SSE 事件流与进程启动入口
-├── docs/                             # 文档体系（索引见 docs/README.md）
 ├── .githooks/                        # 本地 git 钩子（pre-push：部署事实扫描 + check:web + lint）
 ├── .github/workflows/ci.yml          # GitHub Actions CI
 ├── test/                             # 自动化测试套件

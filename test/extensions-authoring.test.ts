@@ -359,7 +359,7 @@ process.on('SIGTERM', () => server.close(() => process.exit(0)));
   assert.ok(fs.existsSync(path.join(trashDir, dateDirs[0]!, 'demo-node', 'manifest.json')));
 });
 
-test('builtin skill and helper reference files discovery works on helper tree (and plugin-author when present)', () => {
+test('builtin skill and helper reference files discovery works on helper tree, and repo plugin-author ships its helpers', () => {
   const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-skill-helpers-'));
   try {
     const demoDir = path.join(fixtureRoot, 'demo-author', 'references');
@@ -376,13 +376,17 @@ test('builtin skill and helper reference files discovery works on helper tree (a
     fs.rmSync(fixtureRoot, { recursive: true, force: true });
   }
 
+  // 上面用的是 fixture 目录，只能证明「解析逻辑」对；这里钉住仓库真的还带着 plugin-author 与它的附属文件，
+  // 否则整份技能被删掉（ce7abd71 就是这样干的）上面那条依然全绿。
   const skills = discoverSkills([{ source: 'builtin', dir: REPO_BUILTIN_SKILLS_DIR }]);
   const authorSkill = skills.find((s) => s.name === 'plugin-author');
-  if (authorSkill) {
-    assert.equal(authorSkill.hidden, false);
-    const listing = skillFileListing(authorSkill);
-    assert.ok(Array.isArray(listing.files));
-  }
+  assert.ok(authorSkill, '仓库 skills/ 里必须有 plugin-author（扩展作者指南的唯一入口）');
+  assert.equal(authorSkill.hidden, false);
+  assert.deepEqual(
+    skillFileListing(authorSkill).files.map((f) => f.path),
+    ['references/examples.md', 'references/host-protocol.md'],
+    'plugin-author 的附属文件必须能被列出；SKILL.md 正文引用了这两个路径',
+  );
 });
 
 test('ExtensionAuthoringService: validateDirectory warns on deferred: false and testDraft exposes terminate, conversationContextOf, sorted listBotSecrets, and botExists', async () => {
