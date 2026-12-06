@@ -5545,7 +5545,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **决定**：
   1. `src/runtime/acp/bundled-command.ts` 的 `resolveCodexInitialAgentMode()` 改为 `switch` 五档映射：`read_only`/`deny_all` → `read-only`，`follow_policy`/`ask` → `workspace-write`，`auto_allow` → `agent-full-access`；末尾用 `never` 穷尽断言，新增 `AcpPermissionMode` 取值时编译期报错。
   2. `read_only`/`deny_all` 下沙箱只读是平台拒绝之外的纵深防御；`follow_policy`/`ask` 下平台已按策略决定是否弹审批，沙箱不应再锁死；`auto_allow` 保持原行为。
-  3. 用户显式设置 `INITIAL_AGENT_MODE`（`env` 或宿主环境变量）时仍原样保留，不覆盖。
+  3. ~~用户显式设置 `INITIAL_AGENT_MODE`（`env` 或宿主环境变量）时仍原样保留，不覆盖。~~ **已被 D283 取代**：只有 agent 级 `env` 能覆盖，且必须 trim 后精确合法。
 - **验证**：`test/acp-codex-bundled.test.ts` 覆盖 5 档逐项映射、`follow_policy`/`ask` 的 `workspace-write` 专项、全档非空遍历、显式覆盖保留与 `agy` 不受影响；`npm run check`。
 - **回滚**：revert 对应提交即可，无数据迁移。
 
@@ -5582,3 +5582,20 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不动 UI（`web/src/components/CreateBotModal.tsx` 一字不改，用户要求保持简单）；不改 HTTP 路由行为（只把校验函数换成 import，原有 ACP 路由测试全绿）；不给 `acpThinkingLevel` 加平台白名单。
 - **验证**：`test/platform-tool.test.ts` 新增 1 例覆盖创建落盘 / 不存在 agent / 非法模型 / 改模型 / 解绑三项全清 / `bots.get` 与 `bots.list` 展示；负对照撤掉 `baseInput` 三字段后新用例红（13 pass / 1 fail，`actual: undefined`），恢复后 14/14 绿；`test/acp-routes-and-plugin.test.ts` 7/7 绿证明校验搬家行为不变。
 - **回滚**：revert 对应提交即可；无 schema / 配置 / 数据迁移。
+
+### D283. `INITIAL_AGENT_MODE` 逃生口：只认 agent 级 env、trim 后精确校验，宿主变量不享有否决权
+
+- **日期**：2026-12-06
+- **状态**：已落地
+- **背景**：#722 / D280 的逃生口有三个护栏缺口，Reviewer 在 #722 评审时指出：
+  1. 测试只咬 `applyBundledAcpEnvDefaults()` / `resolveCodexInitialAgentMode()`，而唯一生产调用点 `src/runtime/acp/process-pool.ts` 里 `spawn(...)` 那一行没有测试——整行删掉或传死值仍然全绿，Codex 静默回落 `agent`（Guardian）。
+  2. 逃生口 `if (env.INITIAL_AGENT_MODE?.trim()) return env;` 既不写回 trim，也不校验。`" workspace-write"` / `"workspace_write"` 能过门，但 `codex-acp` 的 `getInitialAgentMode()` 是精确匹配（`_AgentMode.find()`），匹配失败 `?? DEFAULT_AGENT_MODE`（`agent`）且不报错。
+  3. `buildAcpChildEnv(config.env)` 全量继承宿主 `process.env`，部署机全局导出 `INITIAL_AGENT_MODE` 会静默压过平台 `permissionMode`。
+- **决定**：
+  1. **合法值以 codex-acp 2.13.0 的 dist 为准**：`_AgentMode` 内置四档 `read-only` / `workspace-write` / `agent` / `agent-full-access`，加 README 声明的动态档位 `permission-profile:<profile-id>`（profile 是否存在只能到 `session/new` 才知道，校验只做形状：非空、不含空白/控制字符）。白名单写成 `CODEX_BUILTIN_AGENT_MODES` 常量；平台映射仍不产出 `agent`。
+  2. **trim 后写回；非法值覆盖 + 告警**：agent 级 `config.env.INITIAL_AGENT_MODE` 先 `trim()`，合法则写回 trim 后的值；非法则替换为平台 `permissionMode` 映射，并打一条 `warn`（含被拒原值、替换值与合法值清单）。空串 / 纯空白视为未设置，用平台映射且不告警。不修改调用方传入的 `config.env`。
+  3. **宿主变量不享有否决权**：只有 agent 级 `config.env` 里的值算显式配置；宿主继承来的同名键被平台映射覆盖，并打 `warn` 说明。其余 env 的继承完全不变。
+  4. **装配层测试**：新建 `test/acp-codex-env-guard.test.ts`，用一个**名为 `codex-acp` 的符号链接**（指向当前 node）跑假 ACP agent，走 `AcpClientManager.runPrompt()` 的真实 spawn；假 agent 回显子进程里真实的 `INITIAL_AGENT_MODE`。入口必须叫 `codex-acp`——`applyBundledAcpEnvDefaults()` 只对内嵌 Codex 生效，改成 `agy` 这条用例会永远绿。另有一条用例解析 codex-acp 的 dist，把 `_AgentMode` 档位锁到白名单上，升级依赖时提醒复核。
+- **不做**：不新增 env 来源标记类型（`config.env` 与合并后的 env 已是两个入参）；不做 `permission-profile:<id>` 的 profile 存在性校验（需要 session 级信息，且 profile 来自用户自己的 Codex 配置）；不改 `runUsageCliCommand` / terminal auth 的 env 路径（它们不调用 `applyBundledAcpEnvDefaults()`）。
+- **验证**：`test/acp-codex-env-guard.test.ts` 10 条（dist 档位锁、`isCodexAgentMode` 合法/非法、trim 合法值保留、非法值覆盖+告警、空串、宿主无否决权、非 Codex 原样、映射不产 `agent`、装配层 spawn 回显、部署机全局变量端到端）、`test/acp-codex-bundled.test.ts` 9 条回归；三条负对照各自转红后恢复全绿；`npm run typecheck`、`npm run check:arch`、`npm run check:web`、全量 `npm test`。
+- **回滚**：revert 对应提交即可，无数据迁移；回滚后非法值与宿主变量又会静默压过平台策略。

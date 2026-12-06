@@ -177,19 +177,18 @@ test('applyBundledAcpEnvDefaults 按全部 5 档注入 INITIAL_AGENT_MODE', () =
     assert.equal(baseEnv.INITIAL_AGENT_MODE, undefined, '不得修改传入 env');
   }
 
-  const explicitEnv: NodeJS.ProcessEnv = { ...baseEnv, INITIAL_AGENT_MODE: 'workspace-write' };
+  // 只有 agent 级 config.env 里的值才算显式配置；宿主继承来的同名变量不享有否决权（缺口 3）。
   const preservedEnv = applyBundledAcpEnvDefaults(
-    { command: 'codex-acp' },
+    { command: 'codex-acp', env: { INITIAL_AGENT_MODE: 'workspace-write' } },
     'follow_policy',
-    explicitEnv,
+    baseEnv,
   );
   assert.equal(preservedEnv.INITIAL_AGENT_MODE, 'workspace-write');
 
-  const explicitReadOnlyEnv: NodeJS.ProcessEnv = { ...baseEnv, INITIAL_AGENT_MODE: 'read-only' };
   const preservedReadOnlyEnv = applyBundledAcpEnvDefaults(
-    { command: '/custom/bin/codex-acp' },
+    { command: '/custom/bin/codex-acp', env: { INITIAL_AGENT_MODE: 'read-only' } },
     'auto_allow',
-    explicitReadOnlyEnv,
+    baseEnv,
   );
   assert.equal(preservedReadOnlyEnv.INITIAL_AGENT_MODE, 'read-only');
 
