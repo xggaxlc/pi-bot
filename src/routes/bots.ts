@@ -3,6 +3,7 @@
 import type { Hono } from 'hono';
 import { arr, bool, nullable, num, obj, oneOf, opt, str, union, unknown } from '@earendil-works/pi-schema';
 import { loadAcpConfig } from '../domain/acp-config.js';
+import { validateAcpModel } from '../domain/acp-model.js';
 import { loadCompactionSettings } from '../domain/compaction.js';
 import { normalizeBotSecurityPatch } from '../domain/security.js';
 import { BotDeletionConflictError, BotIdExistsError, BotIdInvalidError, TemplateExistsError } from '../domain/store.js';
@@ -90,21 +91,6 @@ const reorderBotsSchema = obj({
 });
 
 /**
- * `acpModel` 只能指向该 ACP 智能体**探测到的**模型之一。探测缓存为空（还没测过）时放行：那时无从判断，拒绝会把
- * 「先填模型再探测」的正常流程堵死；真填错也会在运行时回落成会话初始模型。
- */
-function validateAcpModel(agentId: string | undefined, acpModel: string | undefined): string | undefined {
-  if (!agentId || !acpModel) return undefined;
-  const status = listAcpAgentsStatus().find((item) => item.id === agentId);
-  const models = status?.models ?? [];
-  if (models.length === 0) return undefined;
-  if (models.some((model) => model.id === acpModel)) return undefined;
-  return `ACP 模型 "${acpModel}" 不在智能体 "${agentId}" 的可用列表（${models
-    .map((model) => model.id)
-    .join(', ')}）中`;
-}
-
-/**
  * `?purgeConversations=` 的解析（R-17 段 2 / D204）。
  *
  * 缺省 = `false`（不传参数 = 今天的行为）。认识的真 / 假词表之外一律 `undefined`，调用方 400：
@@ -190,7 +176,7 @@ export function registerBots(app: Hono, platform: Platform): void {
       return c.json({ error: `ACP 智能体 "${acpAgentId}" 不存在` }, 400);
     }
     const acpModel = typeof body.acpModel === 'string' && body.acpModel.trim() ? body.acpModel.trim() : undefined;
-    const acpModelError = validateAcpModel(acpAgentId, acpModel);
+    const acpModelError = validateAcpModel(acpAgentId, acpModel, listAcpAgentsStatus());
     if (acpModelError) return c.json({ error: acpModelError }, 400);
     const acpThinkingLevel =
       typeof body.acpThinkingLevel === 'string' && body.acpThinkingLevel.trim()
@@ -294,7 +280,7 @@ export function registerBots(app: Hono, platform: Platform): void {
     }
     const nextAcpAgentId = 'acpAgentId' in patch ? patch.acpAgentId : existing.acpAgentId;
     const nextAcpModel = 'acpModel' in patch ? patch.acpModel : existing.acpModel;
-    const acpModelError = validateAcpModel(nextAcpAgentId, nextAcpModel);
+    const acpModelError = validateAcpModel(nextAcpAgentId, nextAcpModel, listAcpAgentsStatus());
     if (acpModelError) return c.json({ error: acpModelError }, 400);
     let targetPinned = existing.pinned;
     let targetPinnedOrder = existing.pinnedOrder;
