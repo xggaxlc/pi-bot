@@ -560,6 +560,9 @@ if (isLoginMode) {
       const envEcho = promptText.includes('CHECK_ENV')
         ? ` env=${process.env.ACP_TEST_SECRET ?? 'missing'}`
         : '';
+      const agentModeEcho = promptText.includes('CHECK_AGENT_MODE')
+        ? ` agentmode=${process.env.INITIAL_AGENT_MODE ?? 'missing'}`
+        : '';
       const platformEnvEcho = promptText.includes('CHECK_PLATFORM_ENV')
         ? ` pibotdata=${process.env.PI_BOT_DATA ?? 'none'} models=${process.env.PI_MODELS_PATH ?? 'none'}`
         : '';
@@ -639,7 +642,7 @@ if (isLoginMode) {
         },
       });
 
-      const reply = `turn=${state.turns} model=${state.model} thinking=${state.thinkingLevel}${permSuffix}${envEcho}${platformEnvEcho}${injectEcho}${sysEcho}${imageEcho}${authEcho}${cwdEcho}${mcpToolsEcho}${mcpCallEcho} echo=${promptText}`;
+      const reply = `turn=${state.turns} model=${state.model} thinking=${state.thinkingLevel}${permSuffix}${envEcho}${platformEnvEcho}${agentModeEcho}${injectEcho}${sysEcho}${imageEcho}${authEcho}${cwdEcho}${mcpToolsEcho}${mcpCallEcho} echo=${promptText}`;
       const half = Math.ceil(reply.length / 2);
 
       await ctx.client.notify(CLIENT_METHODS.session_update, {
