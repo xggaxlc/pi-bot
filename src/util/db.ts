@@ -6,7 +6,7 @@ import { createLogger } from '../log.js';
 const log = createLogger('db');
 
 /**
- * Default `PRAGMA busy_timeout` (M-a, `docs/archive/refactor/02-memory.md` §4).
+ * Default `PRAGMA busy_timeout` (M-a, 02-memory §4).
  *
  * SQLite defaults to **0**: a second writer gets `SQLITE_BUSY` the instant the lock is held, so a CLI
  * reader, a `doctor` run or a second process simply loses. 5s is long enough to ride out a slow

@@ -1,7 +1,7 @@
 /**
  * 定时任务「这一轮跑完了」的收尾：只动调度账，然后归档执行会话、重新武装唤醒（G4b-settle）。
  *
- * 拆自 `SchedulerService.finalizeRun`（`docs/archive/refactor/c1g-g4b-plan.md` §2，D163 进 0.4.0）。搬过来的是
+ * 拆自 `SchedulerService.finalizeRun`（c1g-g4b-plan §2，D163 进 0.4.0）。搬过来的是
  * **调度账那一半**：`scheduled_tasks` 的那几列（`next_run_at` / `enabled` / `running_run_id` / `runtime_task_id` /
  * `last_*` / `run_count` / `consecutive_failures` / `updated_at`）、`deleteAfterRun` 的删行、归档 + `unsubscribe`、
  * `armTimer()`。

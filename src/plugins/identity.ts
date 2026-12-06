@@ -10,7 +10,7 @@ import type { PluginServices } from '../runtime/services.js';
  * `soul` is human-written and injected whole: it is short and the agent must follow it literally.
  *
  * `workspace-rules` is not: a repo's `AGENTS.md` is written for developers, so injecting it whole cost a
- * repo-hooked Bot about 7.2k tokens per request (T-k, `docs/archive/refactor/08-prompts.md` §3.7). It now goes through
+ * repo-hooked Bot about 7.2k tokens per request (T-k, 08-prompts §3.7). It now goes through
  * `domain/agents-md.ts`: 【必读】 sections in full, every other section as a heading line, the intro always,
  * `AGENTS.local.md` appended, all of it capped at `AGENTS_PROMPT_LIMIT` with a documented degradation ladder.
  * The file is cached by `mtime + size`, so a render costs neither a read nor a parse.

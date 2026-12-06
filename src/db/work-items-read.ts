@@ -1,8 +1,8 @@
 /**
  * `work_items` → 看板 / 分身 / 定时运行的反向映射（C1-f2 工单 B）。
  *
- * 方案：`docs/archive/refactor/c1f2-plan.md` §3.2（列对应）与 §7 B（签名）。规格：
- * `docs/archive/refactor/01-spec-workitems-migration.md` §1–§2。分工：本模块**只读**——纯函数加 SQL 字符串，
+ * 方案：c1f2-plan §3.2（列对应）与 §7 B（签名）。规格：
+ * 01-spec-workitems-migration §1–§2。分工：本模块**只读**——纯函数加 SQL 字符串，
  * 不打开数据库、不写库、不开事务、不在 `read*` 里补插。接线工单 D 拿这里的 SQL 与 `read*` 换掉今天打在
  * `tasks` / `subagent_runs` / `scheduled_task_runs` 上的那几句；调用方（`work.ts` / `assignment.ts` /
  * `scheduler.ts` / `subagent.ts`）一行不改，因为 `BoardTask` / `SubagentRun` / `ScheduledTaskRun`
@@ -18,7 +18,7 @@
  * 2. **`taskConversationId` 不填回 DM**（D147）。「执行会话等于执行者 DM」的历史行在映射时
  *    `session_conversation_id` 就写了 NULL（`work-items-map.ts` 路线 B），读回来必须是「没有工单会话」。
  *    今天 `toTask()` 把 SQL 的 NULL 读成 `undefined`，`BoardTask.taskConversationId` 也是 `?: string`
- *    （`docs/architecture/collab.md` 写明 `=== null` 永远为假），所以这里同样给 `undefined`——
+ *    （`=== null` 永远为假），所以这里同样给 `undefined`——
  *    写 `null` 会既过不了类型又和现有读法分叉，而「不是 DM」这个语义两者一致。
  * 3. **`depth` 不落列**（§3.1）。只能由 `parent_work_id` 数边：`assignmentListSql` / `assignmentByIdSql`
  *    用递归 CTE 一次算完（同时填 `depth`），或者 {@link assignmentDepth} 在已经有一批行时算。

@@ -172,7 +172,7 @@ export class RetentionService {
   }
 
   /**
-   * P-e 前半（D176）：终态工单 / 分身的回收站。规格 `docs/archive/refactor/10-spec-phase3.md` §4。
+   * P-e 前半（D176）：终态工单 / 分身的回收站。规格 10-spec-phase3 §4。
    *
    * 两步，各自独立（一步失败不跳过另一步，也不会让 `start()` / 24 小时扫因为一行数据停住）：
    *

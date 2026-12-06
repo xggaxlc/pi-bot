@@ -1,7 +1,7 @@
 /**
  * G-7 用量账本（R-01 段 1）：一次 run 结束时，把该会话 `pi.usage` 的**增量**记进 `usage_daily` 的当天行。
  *
- * 规格：`docs/specs/remaining-work-plan.md` §2（G-7）与 `docs/archive/refactor/09-spec-g7-g13.md` §2。**这一刀只有
+ * 规格：remaining-work-plan §2（G-7）与 09-spec-g7-g13 §2。**这一刀只有
  * 骨架**：建表 + 差量函数 + 单测。挂三个 run 结束点是段 2 / 段 3（`settleAssignmentRun` / `settleRoutine` / DM 轮末），
  * `GET /api/usage` 是 R-02。
  *

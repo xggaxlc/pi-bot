@@ -1,8 +1,8 @@
 /**
  * `work_items` 的正向写入（C1-f2 工单 C）。
  *
- * 方案：`docs/archive/refactor/c1f2-plan.md` §4（写路径）与 §7 C（签名块照抄，名字别改）。规格：
- * `docs/archive/refactor/01-spec-workitems-migration.md` §1–§2。分工：本模块**只写** `work_items`——不碰旧三表、
+ * 方案：c1f2-plan §4（写路径）与 §7 C（签名块照抄，名字别改）。规格：
+ * 01-spec-workitems-migration §1–§2。分工：本模块**只写** `work_items`——不碰旧三表、
  * 不开事务（调用方决定）、不改 `BotDb` 的方法体、不加迁移。接线工单 D 把 `BotDb` 的写方法改成调这里，
  * `work.ts` / `scheduler.ts` / `assignment.ts` / `subagent.ts` 一行不改。
  *

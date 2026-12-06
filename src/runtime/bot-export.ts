@@ -11,7 +11,7 @@
  *    而工单会话的 `owner_conversation_id` / `owner_task_id` 指向的是**派单方**，不是执行方 ——
  *    `select … where bot_id = …` 会报 `no such column`（拆单 §10.1 / §10.2 的实测）。
  * 2. **条目正文走 harness 的 `conversation.entries()`，不自己开 `runtime.db`。** 那个库只有 pi-durable 能打开
- *    （`docs/architecture/data-model.md` 的红线）；导出因此也不需要知道 durable 的私有 schema。
+ *    （这是数据模型的硬边界，见 `src/db.ts`）；导出因此也不需要知道 durable 的私有 schema。
  *    每条 entry 一个 `## n.` 块，块数就是导出时的条目数。
  * 3. **`bot.yaml` 白名单重写，不复制原文件。** provider / plugin / override 段可能带 `apiKey` / `token` / `password`，
  *    导出的东西会被转发、上传、贴进工单，所以只挑人格与显示相关的字段，密钥类字段一律不出现。

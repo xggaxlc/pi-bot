@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { PROMPT_NAMES } from './manifest.js';
 
 /**
- * 提示词模板：`prompts/<name>.md` + `{{a.b}}` 替换（T-d，`docs/archive/refactor/08-spec-prompt-move.md` §2）。
+ * 提示词模板：`prompts/<name>.md` + `{{a.b}}` 替换（T-d，08-spec-prompt-move §2）。
  *
  * 只做两件事，多一件都不做：
  *

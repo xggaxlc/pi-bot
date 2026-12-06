@@ -1,7 +1,7 @@
 /**
  * 定时任务的**计划与闹钟**半边：CRUD、`app.routine` 的认领（ensure）、闹钟自检、到点判定与开跑。
  *
- * 从 `scheduler.ts` 整块搬来（S-h 第二刀，规格 `docs/archive/refactor/03-spec-phase2-rest.md` §4），
+ * 从 `scheduler.ts` 整块搬来（S-h 第二刀），
  * 随后把闹钟认领/自检拆到 `routine-alarms.ts`、开跑/跳过/对账拆到 `routine-runs.ts`。
  *
  * **依赖方向**（规格 §4 写死的成环红线）：本文件不 import `scheduler.ts`，也不 import `platform.ts`。

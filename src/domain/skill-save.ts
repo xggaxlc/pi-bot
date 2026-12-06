@@ -4,7 +4,7 @@ import { botSkillsDir } from '../config.js';
 import { collapseWhitespace, isSkillRelativePath, skillRootPaths, SKILL_FILE_MAX_BYTES } from './skills.js';
 
 /**
- * `skill_save` (K-d, `docs/archive/refactor/04-spec-skills.md` §4): the one write path into the bot's own skills
+ * `skill_save` (K-d, 04-spec-skills §4): the one write path into the bot's own skills
  * directory.
  *
  * The skill directory is the user's disk. Everything about a save is checked before the first byte is

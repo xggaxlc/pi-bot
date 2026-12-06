@@ -11,7 +11,7 @@ import {
 } from './skills.js';
 
 /**
- * Skill index cache (K-a, `docs/archive/refactor/04-skills.md` §3.3).
+ * Skill index cache (K-a, 04-skills §3.3).
  *
  * Every prompt render used to walk both skill roots from disk: `readdirSync` + `existsSync` +
  * `readFileSync` + a YAML parse per skill, synchronously, on the request path. The directories barely ever

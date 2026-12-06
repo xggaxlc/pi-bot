@@ -5,7 +5,7 @@ import { skillRoots } from './skills.js';
 import type { Skill } from './skills.js';
 
 /**
- * 技能索引的渲染与冻结（K-f / K-g，`docs/archive/refactor/10-spec-phase3.md` §3）。
+ * 技能索引的渲染与冻结（K-f / K-g，10-spec-phase3 §3）。
  *
  * 这段文本**不再每轮扫盘**：`ThreadService` 在建会话 / reset / 压缩 / 设置变化 / 派活前把它渲染一次，写进
  * `app.skills.snapshot`；`skills` 段只读那份文档。渲染放在 domain 层，是因为写快照的地方（`runtime/threads.ts`）

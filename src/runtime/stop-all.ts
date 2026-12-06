@@ -1,5 +1,5 @@
 /**
- * 「全部停止」（C1-c，规格 `docs/archive/refactor/01-spec-stop-all.md`）的编排：预览 + 执行。
+ * 「全部停止」（C1-c）的编排：预览 + 执行。
  *
  * 从 `platform.ts` 原样搬出（方法体一行不改，接收者从 `this.*` 换成 `this.deps.*`）。逐项取消仍走
  * `WorkService.stopInitiated`（`cancelTask` / `cancelSubagent` 的递归规则），停当前一轮与队列回放仍走

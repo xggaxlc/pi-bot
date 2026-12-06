@@ -1,8 +1,8 @@
 /**
  * 合并回执的分桶（C1-h 工单 H2）。
  *
- * 方案：[c1g-h-i-plan.md](../../docs/archive/refactor/c1g-h-i-plan.md) §2.4；规格：
- * [账本 §3.3](../../docs/archive/refactor/01-spec-workitems-ledger.md)。本模块**只算桶和 `flushAt`**：不 `submit`、
+ * 方案：c1g-h-i-plan §2.4；规格：
+ * 账本 §3.3。本模块**只算桶和 `flushAt`**：不 `submit`、
  * 不读库、不读时钟（`now` 只在调用方判「到点没有」时用，这里一个时间函数都不调）。
  *
  * 窗口规则只有一条式子：
@@ -45,7 +45,7 @@ const MERGEABLE_KINDS: ReadonlySet<string> = new Set(['assignment', 'subagent'])
  * 可合并的失败原因：`''`（失败但给不出真因）/ `unknown`。
  *
  * **可续跑的原因一律不可合并**（`isResumableFailureReason`：`turn_limit` / `provider_error`）。理由是回执 Outbox
- * 的一条不变量（`docs/archive/refactor/c1h-h4b-plan.md` §2.1）：能从 `failed` 回到 `running` 的
+ * 的一条不变量（c1h-h4b-plan §2.1）：能从 `failed` 回到 `running` 的
  * 行会再开一轮、产生第二条回执（`report:<id>:<round>`），而 `receipts` 里那一轮的行还可能是 `pending`——
  * Outbox 重投时按**当前**行拼正文，一条 `running` 行会被拼成假的 `[任务 #<id> 完成]`。
  *

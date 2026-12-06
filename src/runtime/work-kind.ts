@@ -1,8 +1,8 @@
 /**
  * `app.work` 的 kind 策略与定时运行的时钟（C1-g 工单 G2）。
  *
- * 方案：[c1g-h-i-plan.md](../../docs/archive/refactor/c1g-h-i-plan.md) §1.6；策略表原文：
- * [01 §3.4](../../docs/archive/refactor/01-bot-session-collab.md)；时钟来源：S-c（#180，D162）。
+ * 方案：c1g-h-i-plan §1.6；策略表原文：
+ * 01 §3.4；时钟来源：S-c（#180，D162）。
  *
  * 这里只有两样东西，都是**纯函数**：不碰库、不读 `Date.now()`、不发通知、不注册任务、不改 `scheduler.ts`。
  *
