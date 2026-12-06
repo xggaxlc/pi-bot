@@ -90,7 +90,12 @@ export function describeDirtyTree(result: { code: number; stdout: string; stderr
     const detail = firstGitErrorLine(result.stderr) || '未知错误';
     return `无法确认工作树干净（git status --porcelain 执行失败：${detail}）`;
   }
-  const entries = result.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
+  // `-z` 模式（升级流水线为了拿到未被折叠的完整路径用的就是它）用 NUL 分隔、且不换行，
+  // 只按 `\n` 拆会把整份 status 当成一条，于是「只列前 5 条」失效、把上百个文件全打出来。
+  const entries = result.stdout
+    .split(/\0|\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
   if (entries.length === 0) return '无法确认工作树干净';
   const preview = entries.slice(0, DIRTY_TREE_PREVIEW_LINES).join('、');
   const more = entries.length > DIRTY_TREE_PREVIEW_LINES ? ` 等 ${entries.length} 个文件` : '';

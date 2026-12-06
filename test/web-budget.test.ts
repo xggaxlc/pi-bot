@@ -3,7 +3,8 @@
  *
  * 原体积预算脚本（`web/scripts/budget.mjs` 与 `web/budget.json`）已按需求移除；本测试继续守住：
  * 1. `check:web` 走 `scripts/check-web.mjs`（`mkdtempSync` 唯一临时目录，成功即清理），顺序为 `tsc → vite → precompress.mjs`；
- * 2. `web/package.json` 的 `build` 脚本跑 `precompress.mjs ../public`；
+ * 2. `web/package.json` 的 `build` 脚本跑 `scripts/build-public.mjs`（构建到临时目录 → 预压缩 → 原子替换
+ *    `public/`；预压缩仍然必须做，否则线上会退回到未压缩的产物）；
  * 3. `web/scripts/budget.mjs` 与 `web/budget.json` 已清理且不再被构建链路引用；
  * 4. 文档不再把 `/tmp/pi-bot-web-check` 写成固定输出路径。
  */
@@ -43,8 +44,12 @@ test('check:web 走 scripts/check-web.mjs（唯一临时 outDir），不再用�
 
 test('生产构建（web/package.json 的 build）保留 precompress 且不再调用 budget.mjs', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(WEB_DIR, 'package.json'), 'utf8'));
-  assert.match(pkg.scripts.build, /precompress\.mjs \.\.\/public/);
-  assert.doesNotMatch(pkg.scripts.build, /budget\.mjs/);
+  // 构建必须经过 build-public.mjs：它先在 public/ 旁边的临时目录里出全套产物（含预压缩件），再原子换上去。
+  // 直接跑 `vite build --outDir ../public` 是 `emptyOutDir: true` 的先清空再写，中途被打断线上就白屏了。
+  assert.equal(pkg.scripts.build, 'node scripts/build-public.mjs');
+  const source = fs.readFileSync(path.join(WEB_DIR, 'scripts', 'build-public.mjs'), 'utf8');
+  assert.match(source, /precompress\.mjs/, '预压缩件必须跟着产物一起做（线上读的是 .br/.gz）');
+  assert.doesNotMatch(source, /budget\.mjs/);
 });
 
 test('文档不再把 /tmp/pi-bot-web-check 写成“产物就在这”的固定路径（并发会互删的那个坑）', () => {
