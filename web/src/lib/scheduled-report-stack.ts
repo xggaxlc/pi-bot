@@ -13,14 +13,18 @@
  *
  * 2. **头是最后一条（最大 `seq`）**：用户关心的是最新那次的结果和状态，旧的只在需要时翻。
  *
- * 3. **断开规则只认角色，不解析正文**（D123：文案会变，结构化字段不会）。中间夹了 `user` / `assistant` /
+ * 3. **断开规则只看语义，不解析正文**（D123：文案会变，结构化字段不会）。中间夹了 `user` / `assistant` /
  *    `bot-message` / `note` / `task-card` 就断开——对话把两次汇报隔开了，说明它们是两件事。
- *    `tool` / `divider` 是背景噪音，穿透（一条工具卡不该把一叠拆成两张）。`process-summary` 也一样：
- *    D281 把一串连续的 `tool` 折成一条摘要，它只是那串工具的替身，不改变「两次汇报之间只有背景」这个
- *    语义；漏掉它，摘要就会把同一计划的汇报拆成多张独立卡。`wake` 计划后面通常跟着
- *    assistant 的跟进回复，所以它天然不会叠上。没有 `scheduleId` 的旧 entry 不归并：没有聚合键时宁可
- *    多画一张卡，也不要把两个计划叠进同一叠。
+ *    穿透的是**语义上的「过程」**：工具调用（`isProcessThreadEntry` 认的非派单 tool）、只有思考没有正文的
+ *    assistant 回合、`process-summary`（D281 把一串连续过程折成的摘要）、以及分隔线。判据与
+ *    `src/contracts/thread.ts` 的 `isProcessThreadEntry` 同一份：纯思考条目的 `role` 仍是 `assistant`，
+ *    按角色列白名单会漏掉它，折叠阈值一变化就会把同一计划的汇报拆成两张卡（#744）。
+ *    `divider` 与 `process-summary` 不在 `isProcessThreadEntry` 的覆盖范围内，必须单独列。
+ *    有正文的 assistant 回复（`text` 非空）是内容、不是背景，必须打断一叠。
+ *    `wake` 计划后面通常跟着 assistant 的跟进回复，所以它天然不会叠上。没有 `scheduleId` 的旧 entry
+ *    不归并：没有聚合键时宁可多画一张卡，也不要把两个计划叠进同一叠。
  */
+import { isProcessThreadEntry } from '../../../src/contracts/thread.js';
 import type { ThreadEntry } from '../types';
 
 /** 一叠汇报：头 + 被折进去的更早的那些。 */
@@ -43,14 +47,14 @@ export interface ScheduledReportStacks {
 }
 
 /**
- * 中间这些角色是「背景」，不打断一叠（§2.1 逐字）。
- * `process-summary`（D281）是一串连续 `tool` 折成的一条摘要——它是那串工具的替身，同样是背景噪音。
+ * 中间这些条目是「背景」，不打断一叠（§2.1）。
+ *
+ * 不能按 `role` 列白名单：语义上的「过程」跨了多个 role —— 纯思考条目的 `role` 仍是 `assistant`
+ * （`text` 为空、`thinking` 非空），只有 `isProcessThreadEntry` 认得出来。`process-summary` 是折叠摘要、
+ * `divider` 是分隔线，两者都不在 `isProcessThreadEntry` 的覆盖范围内，所以单独列。
  */
-const TRANSPARENT_ROLES: ReadonlySet<ThreadEntry['role']> = new Set<ThreadEntry['role']>([
-  'tool',
-  'divider',
-  'process-summary',
-]);
+const isTransparent = (entry: ThreadEntry): boolean =>
+  entry.role === 'divider' || entry.role === 'process-summary' || isProcessThreadEntry(entry);
 
 const seqOf = (entry: ThreadEntry): number => (Number.isFinite(entry.seq) ? entry.seq : 0);
 
@@ -82,7 +86,7 @@ export function stackScheduledReports(entries: ThreadEntry[]): ScheduledReportSt
 
   entries.forEach((entry, index) => {
     if (entry.role !== 'scheduled-report') {
-      if (!TRANSPARENT_ROLES.has(entry.role)) flush();
+      if (!isTransparent(entry)) flush();
       return;
     }
     // 没有 scheduleId 的旧 entry 不归并，它自己也当隔断。
