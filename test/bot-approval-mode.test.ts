@@ -12,6 +12,8 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { app, platform } = await import('../src/server.js');
 const { migrateLegacyApprovalMode } = await import('../src/domain/migrate-approval-mode.js');
+const { effectiveRules } = await import('../src/domain/security.js');
+const { readYaml } = await import('../src/util/files.js');
 
 after(async () => {
   await platform.stop();
@@ -34,6 +36,42 @@ const createBot = async (name: string): Promise<string> => {
   assert.equal(res.status, 200);
   return ((await res.json()) as { id: string }).id;
 };
+
+/** The effective decisions a migrated bot would get under a global preset. */
+type Rules = ReturnType<typeof effectiveRules>['rules'];
+const effectiveFor = (preset: 'strict' | 'standard' | 'open', security: unknown): Rules =>
+  effectiveRules({ preset, backgroundApproval: 'auto_allow' }, security as never).rules;
+
+interface MigrateFixture {
+  root: string;
+  botsDir: string;
+  backupsDir: string;
+  write(id: string, yaml: string): void;
+  read(id: string): string;
+  security(id: string): unknown;
+}
+
+function fixture(): MigrateFixture {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-migrate-approval-'));
+  const botsDir = path.join(root, 'bots');
+  const backupsDir = path.join(root, 'backups', 'migrations', 'approval-mode');
+  fs.mkdirSync(botsDir, { recursive: true });
+  return {
+    root,
+    botsDir,
+    backupsDir,
+    write(id, yaml) {
+      fs.mkdirSync(path.join(botsDir, id), { recursive: true });
+      fs.writeFileSync(path.join(botsDir, id, 'bot.yaml'), yaml, 'utf8');
+    },
+    read(id) {
+      return fs.readFileSync(path.join(botsDir, id, 'bot.yaml'), 'utf8');
+    },
+    security(id) {
+      return readYaml<{ security?: unknown }>(path.join(botsDir, id, 'bot.yaml'), {}).security;
+    },
+  };
+}
 
 test('a new bot follows the global policy: no security override is written', async () => {
   const id = await createBot('SecurityDefault');
@@ -92,53 +130,144 @@ test('legacy approvalMode in PATCH is silently ignored and never persisted', asy
   assert.ok(!botYaml(id).includes('approvalMode'));
 });
 
-test('migrateLegacyApprovalMode backs up legacy files once, migrates off -> open, and skips clean bots', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-migrate-approval-'));
+test('approvalMode: off under a strict global keeps every deny (dangerous shell included)', () => {
+  const f = fixture();
   try {
-    const botsDir = path.join(tmp, 'bots');
-    const backupsDir = path.join(tmp, 'backups', 'legacy-approval-mode');
+    const original = 'id: off-bot\nname: OffBot\napprovalMode: off\n';
+    f.write('off-bot', original);
 
-    const offBotDir = path.join(botsDir, 'off-bot');
-    const strictBotDir = path.join(botsDir, 'strict-bot');
-    const cleanBotDir = path.join(botsDir, 'clean-bot');
-    fs.mkdirSync(offBotDir, { recursive: true });
-    fs.mkdirSync(strictBotDir, { recursive: true });
-    fs.mkdirSync(cleanBotDir, { recursive: true });
-
-    const offOriginal = 'id: off-bot\nname: OffBot\napprovalMode: off\n';
-    const strictOriginal = 'id: strict-bot\nname: StrictBot\napprovalMode: off\nsecurity:\n  preset: strict\n';
-    const cleanOriginal = 'id: clean-bot\nname: CleanBot\n';
-    fs.writeFileSync(path.join(offBotDir, 'bot.yaml'), offOriginal, 'utf8');
-    fs.writeFileSync(path.join(strictBotDir, 'bot.yaml'), strictOriginal, 'utf8');
-    fs.writeFileSync(path.join(cleanBotDir, 'bot.yaml'), cleanOriginal, 'utf8');
-
-    const summary = migrateLegacyApprovalMode(botsDir, backupsDir);
+    const summary = migrateLegacyApprovalMode(f.botsDir, f.backupsDir, 'strict');
     assert.equal(summary.migrated, 1);
-    assert.equal(summary.removedFieldOnly, 1);
-    assert.equal(summary.backedUp, 2);
+    assert.equal(fs.readFileSync(path.join(f.backupsDir, 'off-bot-bot.yaml'), 'utf8'), original);
 
-    // Backups match original bytes verbatim
-    assert.equal(fs.readFileSync(path.join(backupsDir, 'off-bot-bot.yaml'), 'utf8'), offOriginal);
-    assert.equal(fs.readFileSync(path.join(backupsDir, 'strict-bot-bot.yaml'), 'utf8'), strictOriginal);
-    assert.equal(fs.existsSync(path.join(backupsDir, 'clean-bot-bot.yaml')), false);
+    const security = f.security('off-bot');
+    assert.ok(!f.read('off-bot').includes('approvalMode'));
+    assert.equal((security as { preset?: unknown }).preset, undefined, 'no preset: the bot keeps following global');
 
-    // Migrated files removed approvalMode and converted off -> preset: open unless already set
-    const offAfter = fs.readFileSync(path.join(offBotDir, 'bot.yaml'), 'utf8');
-    assert.ok(!offAfter.includes('approvalMode'));
-    assert.match(offAfter, /preset: open/);
-
-    const strictAfter = fs.readFileSync(path.join(strictBotDir, 'bot.yaml'), 'utf8');
-    assert.ok(!strictAfter.includes('approvalMode'));
-    assert.match(strictAfter, /preset: strict/);
-
-    // Clean bot file remained untouched
-    assert.equal(fs.readFileSync(path.join(cleanBotDir, 'bot.yaml'), 'utf8'), cleanOriginal);
-
-    // Second run is a no-op
-    const second = migrateLegacyApprovalMode(botsDir, backupsDir);
-    assert.deepEqual(second, { scanned: 3, migrated: 0, removedFieldOnly: 0, backedUp: 0 });
+    const rules = effectiveFor('strict', security);
+    assert.equal(rules['shell.dangerous'], 'deny', 'dangerous shell was deny and must stay deny');
+    assert.equal(rules['fs.write.outside'], 'deny', 'outside-workspace write was deny and must stay deny');
+    assert.equal(rules['platform.write'], 'deny');
+    assert.equal(rules['extension.tool.write'], 'deny');
+    // The point of `off`: the old `ask`s no longer prompt.
+    assert.equal(rules.shell, 'allow');
+    assert.equal(rules.network, 'allow');
+    assert.equal(rules['fs.read.outside'], 'allow');
+    assert.equal(rules['extension.manage'], 'allow');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('approvalMode: off under a standard global keeps fs.write.outside deny', () => {
+  const f = fixture();
+  try {
+    f.write('off-bot', 'id: off-bot\nname: OffBot\napprovalMode: off\n');
+
+    const summary = migrateLegacyApprovalMode(f.botsDir, f.backupsDir, 'standard');
+    assert.equal(summary.migrated, 1);
+
+    const rules = effectiveFor('standard', f.security('off-bot'));
+    assert.equal(rules['fs.write.outside'], 'deny', 'outside-workspace write was deny and must stay deny');
+    assert.equal(rules['shell.dangerous'], 'allow', 'the old ask no longer prompts');
+    assert.equal(rules['platform.write'], 'allow');
+    assert.equal(rules['extension.tool.write'], 'allow');
+    assert.equal(rules.shell, 'allow');
+  } finally {
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('approvalMode: off turns ask into allow, never touching an explicit deny', () => {
+  const f = fixture();
+  try {
+    // A bot that had already tightened two capabilities: `off` used to skip only the `ask`.
+    f.write(
+      'off-bot',
+      'id: off-bot\nname: OffBot\napprovalMode: off\nsecurity:\n  rules:\n    network: deny\n    shell: ask\n',
+    );
+
+    const summary = migrateLegacyApprovalMode(f.botsDir, f.backupsDir, 'standard');
+    assert.equal(summary.migrated, 1);
+
+    const rules = effectiveFor('standard', f.security('off-bot'));
+    assert.equal(rules.network, 'deny', 'explicit bot deny survives');
+    assert.equal(rules.shell, 'allow', 'an explicit bot ask is still promoted to allow');
+    assert.equal(rules['fs.read.outside'], 'allow');
+  } finally {
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('approvalMode: off never silences D219: skill.promote and acp.delegate stay ask', () => {
+  for (const preset of ['strict', 'standard', 'open'] as const) {
+    const f = fixture();
+    try {
+      f.write('off-bot', 'id: off-bot\nname: OffBot\napprovalMode: off\n');
+      migrateLegacyApprovalMode(f.botsDir, f.backupsDir, preset);
+      const rules = effectiveFor(preset, f.security('off-bot'));
+      assert.equal(rules['skill.promote'], 'ask', `skill.promote must stay ask under ${preset}`);
+      assert.equal(rules['acp.delegate'], 'ask', `acp.delegate must stay ask under ${preset}`);
+    } finally {
+      fs.rmSync(f.root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('approvalMode: off under a global open follows the legacy open short-circuit', () => {
+  const f = fixture();
+  try {
+    // D79: under a global `open` the bot override was ignored except an explicit deny on an ALWAYS_ASK capability.
+    f.write(
+      'off-bot',
+      'id: off-bot\nname: OffBot\napprovalMode: off\nsecurity:\n  rules:\n    fs.write.outside: deny\n    acp.delegate: deny\n',
+    );
+    migrateLegacyApprovalMode(f.botsDir, f.backupsDir, 'open');
+    const rules = effectiveFor('open', f.security('off-bot'));
+    assert.equal(rules['fs.write.outside'], 'allow', 'under global open the old override was short-circuited');
+    assert.equal(rules['acp.delegate'], 'deny', 'the D79 exception: an explicit deny on ALWAYS_ASK still held');
+    assert.equal(rules['skill.promote'], 'ask');
+    assert.equal(rules['shell.dangerous'], 'allow');
+  } finally {
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('a bot with its own security.preset only loses approvalMode; security is untouched', () => {
+  const f = fixture();
+  try {
+    const original = 'id: strict-bot\nname: StrictBot\napprovalMode: off\nsecurity:\n  preset: strict\n';
+    f.write('strict-bot', original);
+
+    const summary = migrateLegacyApprovalMode(f.botsDir, f.backupsDir, 'open');
+    assert.deepEqual(summary, { scanned: 1, migrated: 0, removedFieldOnly: 1, backedUp: 1 });
+    assert.equal(fs.readFileSync(path.join(f.backupsDir, 'strict-bot-bot.yaml'), 'utf8'), original);
+
+    const after = f.read('strict-bot');
+    assert.ok(!after.includes('approvalMode'));
+    assert.deepEqual(f.security('strict-bot'), { preset: 'strict' });
+  } finally {
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('migration is idempotent and never rewrites a bot without approvalMode', () => {
+  const f = fixture();
+  try {
+    const cleanOriginal = 'id: clean-bot\nname: CleanBot\n';
+    f.write('off-bot', 'id: off-bot\nname: OffBot\napprovalMode: off\n');
+    f.write('clean-bot', cleanOriginal);
+
+    const first = migrateLegacyApprovalMode(f.botsDir, f.backupsDir, 'strict');
+    assert.deepEqual(first, { scanned: 2, migrated: 1, removedFieldOnly: 0, backedUp: 1 });
+
+    const migratedOnce = f.read('off-bot');
+    const second = migrateLegacyApprovalMode(f.botsDir, f.backupsDir, 'standard');
+    assert.deepEqual(second, { scanned: 2, migrated: 0, removedFieldOnly: 0, backedUp: 0 });
+    assert.equal(f.read('off-bot'), migratedOnce, 'an already-migrated bot keeps its pinned rules');
+    assert.equal(f.read('clean-bot'), cleanOriginal, 'a clean bot file is never rewritten');
+  } finally {
+    fs.rmSync(f.root, { recursive: true, force: true });
   }
 });
 
