@@ -49,7 +49,12 @@ import {
   restoreParkedNodeModules,
 } from '../upgrade-deps.js';
 import type { ParkedDep } from '../upgrade-deps.js';
-import { clearUpgradeCheckpoint, readUpgradeCheckpoint, writeUpgradeCheckpoint } from '../upgrade-checkpoint.js';
+import {
+  clearUpgradeCheckpoint,
+  interruptedDependencyDirs,
+  readUpgradeCheckpoint,
+  writeUpgradeCheckpoint,
+} from '../upgrade-checkpoint.js';
 import { recoverInterruptedUpgrade } from './recovery-guard.js';
 import {
   DEFAULT_UPGRADE_HEARTBEAT_MS,
@@ -498,19 +503,51 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   // ----------------------------------------------------------------
   const locksAfter = lockfileFingerprints(targetDir);
   const changed = changedLockfiles(locksBefore, locksAfter);
+  // 断电自愈（Y-2）：上一次 `npm ci` 中途被打断时 lockfile 已经不会再变，`changed` 恒为 `[]`，这一步
+  // 就被跳过（判据与为什么不用「node_modules 长得像不像」见 `upgrade-checkpoint.ts`）。
+  const interruptedDirs = interruptedDependencyDirs(priorCheckpoint);
+  // 要装的目录 = lockfile 真变了的 + 上次没装完的。`changed` 仍然只记「lockfile 真的变了哪些」这个事实
+  // （报告与回滚的日志都要按它说真话），强制重装的那几个只在 `toInstall` / `dirs` 里体现。
+  const forced = interruptedDirs
+    .map((dir) => (dir === '' ? 'package-lock.json' : `${dir}/package-lock.json`))
+    .filter((lock) => !changed.includes(lock));
+  const toInstall = [...changed, ...forced];
   // `reinstalled` 说的是「依赖可能已经不是升级前那套」，不是「装完了」：只要这一步真要动依赖，回滚就得按
   // 升级前的 lockfile 兜底。装到一半失败时，前面已经装好的目录已经是新版了——`#630` 就是根装好、web 失败，
   // 根目录留在新版依赖上、回滚却整段跳过。
-  report.dependencies = { reinstalled: changed.length > 0, changed, dirs: [] };
-  progress('deps', changed.length > 0 ? `依赖有变化 (${changed.join(', ')})，执行 npm ci...` : '依赖无变化，跳过 npm ci');
-  if (changed.length > 0) {
+  report.dependencies = { reinstalled: toInstall.length > 0, changed, dirs: [] };
+  progress(
+    'deps',
+    toInstall.length === 0
+      ? '依赖无变化，跳过 npm ci'
+      : `依赖${changed.length > 0 ? `有变化 (${changed.join(', ')})` : '上次没装完'}，执行 npm ci...`,
+  );
+  if (interruptedDirs.length > 0) {
+    addStep(
+      'deps',
+      true,
+      `上一次升级在 npm ci 中途被打断（${interruptedDirs.map((dir) => dir || '.').join(' / ')}）：` +
+        'lockfile 已经不会再变化，只看「lockfile 变了没」会跳过这一步，把半装的 node_modules 留在盘上' +
+        '（旧服务靠内存里已加载的模块还能跑，等下一次重启才炸）。所以这一次强制重装那几棵目录。',
+    );
+  }
+  if (toInstall.length > 0) {
     // 上一次升级没删掉的旧依赖目录（还被某个进程占着）在这里顺手清一下；只清足够老的，别误删另一次正在进行的升级。
     if (platform === 'win32') {
       for (const dir of [targetDir, path.join(targetDir, 'web')]) {
         await cleanupParkedNodeModules(dir, { minAgeMs: 6 * 60 * 60 * 1000, now: now() });
       }
     }
-    for (const lock of changed) {
+    // 断点标记必须在第一条 npm ci 之前写：`npm ci` 的第一步就是清空 node_modules（见 `upgrade-checkpoint.ts`）。
+    const depsDirs = toInstall.map((lock) => (lock.startsWith('web/') ? 'web' : ''));
+    writeUpgradeCheckpoint(dataDir, {
+      phase: 'deps',
+      pid: process.pid,
+      startedAt: now(),
+      dirs: depsDirs,
+    });
+
+    for (const lock of toInstall) {
       const dir = lock.startsWith('web/') ? path.join(targetDir, 'web') : targetDir;
       const label = lock.startsWith('web/') ? 'web' : '.';
       // 一进循环就记账（不是装好之后才记）：这棵树从这一刻起就可能不再是升级前那套，回滚必须知道它被动过。
@@ -561,6 +598,8 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   } else {
     addStep('deps', true, 'lockfile 与前一份一致，跳过 npm ci');
   }
+  // 所有目录都装完了才划掉断点标记；循环里任何一次失败都会 `return`，标记留着，下一次升级据此强制重装。
+  if (toInstall.length > 0) clearUpgradeCheckpoint(dataDir, process.pid);
 
   // ----------------------------------------------------------------
   // 步骤 5: 质量门禁检查 npm run typecheck

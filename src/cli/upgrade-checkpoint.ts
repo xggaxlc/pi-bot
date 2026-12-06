@@ -16,7 +16,14 @@ import { createLogger } from '../log.js';
  * - `pull`：即将执行 `git merge --ff-only`。这是唯一会让**工作树变脏**的步骤，断电在它中间会留下半合并的
  *   树 + 残留的 `index.lock`（见 `upgrade-interrupt.ts`）。
  * - `deps`：即将在某个目录跑 `npm ci`。`npm ci` 的第一件事是清空 `node_modules`，断电会留下半残依赖，而
- *   重试时 lockfile 已经「没有变化」（两次取样都在合并后的树上），不写这一条就会跳过重装。
+ *   重试时 lockfile 已经「没有变化」（两次取样都在合并后的树上），不写这一条就会跳过重装：半残的
+ *   `node_modules` 一直留在盘上（旧服务靠内存里已加载的模块还能跑，下次重启才炸），回滚里的兜底重装
+ *   （`update-runner.ts` 看 `report.dependencies.reinstalled`）也整段跳过。
+ *
+ *   为什么判据是「标记还在」而不是「`node_modules` 长得像不像 lockfile」：后者实测不管用——正常装好的
+ *   树上按 lockfile 逐条核对也会报「缺 278 个」（optional 依赖、平台专属包、`--omit=dev` 都会让比对失准），
+ *   而 hidden lockfile 在刚被杀的时候根本还不存在。「我正打算装、但没写下完成」是流水线自己记的账，
+ *   没有歧义。
  *
  * 标记文件放在数据目录（不进 git、不参与脏树判断），名字固定，写入用临时文件 + rename 原子替换。
  */

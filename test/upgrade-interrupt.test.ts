@@ -413,3 +413,145 @@ test('Y-1 断点标记: phase 不是 pull 时不构成「合并中途被打断�
     undefined,
   );
 });
+
+// ---------------------------------------------------------------- Y-2：npm ci 断电
+
+/**
+ * 一个「lockfile 在这次升级里没变」的仓库：合并只动了一个普通文件。
+ *
+ * 这正是 Y-2 的现场形状：`npm ci` 被打断之后重试，两次指纹取样都在同一棵已合并的树上，`changed` 恒为空。
+ */
+function makeRepoWithoutLockfileChange(): Repo {
+  const root = tempDir('pi-bot-interrupt-deps-');
+  const remote = path.join(root, 'remote.git');
+  const seed = path.join(root, 'seed');
+  const target = path.join(root, 'target');
+  child_process.execSync(`git init --bare "${remote}"`, { stdio: 'ignore' });
+  fs.mkdirSync(seed);
+  git(seed, ['init', '-b', 'master']);
+  git(seed, ['config', 'user.name', 'Test']);
+  git(seed, ['config', 'user.email', 'test@example.com']);
+  fs.writeFileSync(path.join(seed, 'package.json'), JSON.stringify({ name: 'pi-bot', version: '0.2.0' }), 'utf8');
+  fs.writeFileSync(path.join(seed, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: {} }), 'utf8');
+  fs.writeFileSync(path.join(seed, '.gitignore'), 'node_modules\n.tmp-*/\n', 'utf8');
+  fs.writeFileSync(path.join(seed, 'README.md'), 'v1\n', 'utf8');
+  git(seed, ['add', '-A']);
+  git(seed, ['commit', '-m', 'base']);
+  git(seed, ['remote', 'add', 'origin', remote]);
+  git(seed, ['push', 'origin', 'master']);
+  const base = git(seed, ['rev-parse', 'HEAD']);
+  child_process.execSync(`git clone "${remote}" "${target}"`, { stdio: 'ignore' });
+  git(target, ['config', 'user.name', 'Test']);
+  git(target, ['config', 'user.email', 'test@example.com']);
+
+  // 只改文档：lockfile 一个字节都不动。
+  fs.writeFileSync(path.join(seed, 'README.md'), 'v2 只是改了说明\n', 'utf8');
+  git(seed, ['add', '-A']);
+  git(seed, ['commit', '-m', 'docs: 只改文档']);
+  git(seed, ['push', 'origin', 'master']);
+  git(target, ['fetch', '--tags', '--prune', 'origin']);
+  return { root, seed, target, base, target_: git(seed, ['rev-parse', 'HEAD']) };
+}
+
+/** 记录 `npm` 调用，全部成功（不真装依赖）。 */
+function fakeNpm(): { calls: { args: string[]; cwd: string }[]; fn: (cmd: string, args: string[], cwd: string) => Promise<{ code: number; stdout: string; stderr: string }> } {
+  const calls: { args: string[]; cwd: string }[] = [];
+  return {
+    calls,
+    fn: async (cmd, args, cwd) => {
+      if (cmd === 'npm') calls.push({ args, cwd });
+      return { code: 0, stdout: '', stderr: '' };
+    },
+  };
+}
+
+test('Y-2: npm ci 中途断电后重试——lockfile 没变也要强制重装，不让半残依赖留在盘上', async () => {
+  const repo = makeRepoWithoutLockfileChange();
+  const dataDir = makeDataDir();
+  // 上一次升级留下的断点：它在 npm ci 之前写下「要装这两个目录」，然后断电（没划掉）。
+  writeUpgradeCheckpoint(dataDir, { phase: 'deps', pid: 4242, startedAt: Date.now(), dirs: ['', 'web'] });
+
+  const npm = fakeNpm();
+  const res = await runUpgradeIn(repo, dataDir, { runCommand: npm.fn, platform: 'linux' });
+  assert.equal(res.ok, true, res.message);
+  const ciCalls = npm.calls.filter((call) => call.args[0] === 'ci');
+  assert.deepEqual(
+    ciCalls.map((call) => path.basename(call.cwd)),
+    ['target', 'web'],
+    `lockfile 没变，但两个目录都必须重装：${JSON.stringify(ciCalls.map((call) => call.cwd))}`,
+  );
+  const depsStep = res.steps.find((step) => step.step === 'deps');
+  assert.match(depsStep?.message ?? '', /npm ci 中途被打断/, '报告要说清为什么装了一遍');
+  assert.equal(readUpgradeCheckpoint(dataDir), undefined, '全部装完之后断点标记要划掉');
+});
+
+test('Y-2 负向: 没有断点标记时，lockfile 没变就不该跑 npm ci（不能变成每次都重装）', async () => {
+  const repo = makeRepoWithoutLockfileChange();
+  const dataDir = makeDataDir();
+  const npm = fakeNpm();
+  const res = await runUpgradeIn(repo, dataDir, { runCommand: npm.fn, platform: 'linux' });
+  assert.equal(res.ok, true, res.message);
+  assert.deepEqual(
+    npm.calls.filter((call) => call.args[0] === 'ci'),
+    [],
+    '依赖没变化时一个 npm ci 都不该跑（否则每次升级都要多等几分钟）',
+  );
+  assert.equal(res.steps.find((step) => step.step === 'deps')?.message.includes('跳过'), true);
+});
+
+test('Y-2: 强制重装时 report.dependencies.reinstalled 也是 true（回滚才会按旧 lockfile 兜底）', async () => {
+  const repo = makeRepoWithoutLockfileChange();
+  const dataDir = makeDataDir();
+  writeUpgradeCheckpoint(dataDir, { phase: 'deps', pid: 4242, startedAt: Date.now(), dirs: [''] });
+  const npm = fakeNpm();
+  const res = (await runUpgradeIn(repo, dataDir, { runCommand: npm.fn, platform: 'linux' })) as UpgradeRun & {
+    dependencies?: { reinstalled: boolean; changed: string[]; dirs: string[] };
+  };
+  assert.equal(res.dependencies?.reinstalled, true, 'reinstalled=false 会让回滚整段跳过重装');
+  assert.deepEqual(res.dependencies?.dirs, [''], 'dirs 要记下真的动过哪个目录');
+  assert.deepEqual(res.dependencies?.changed, [], 'changed 只记「lockfile 真的变了哪些」，这一次没有变化');
+});
+
+test('Y-2: 只重装断点标记里记的那几个目录（上一次装到 web 就断了，不该把根目录也重装一遍）', async () => {
+  const repo = makeRepoWithoutLockfileChange();
+  const dataDir = makeDataDir();
+  writeUpgradeCheckpoint(dataDir, { phase: 'deps', pid: 4242, startedAt: Date.now(), dirs: ['web'] });
+  const npm = fakeNpm();
+  await runUpgradeIn(repo, dataDir, { runCommand: npm.fn, platform: 'linux' });
+  assert.deepEqual(
+    npm.calls.filter((call) => call.args[0] === 'ci').map((call) => path.basename(call.cwd)),
+    ['web'],
+  );
+});
+
+test('Y-2: pull 阶段的断点标记不构成「依赖装了一半」的证据（那时依赖还没被动过）', async () => {
+  const repo = makeRepoWithoutLockfileChange();
+  const dataDir = makeDataDir();
+  writeUpgradeCheckpoint(dataDir, { phase: 'pull', pid: 4242, startedAt: Date.now(), fromCommit: 'abcdef1' });
+  const npm = fakeNpm();
+  await runUpgradeIn(repo, dataDir, { runCommand: npm.fn, platform: 'linux' });
+  assert.deepEqual(
+    npm.calls.filter((call) => call.args[0] === 'ci'),
+    [],
+    '合并阶段的标记说明中断在合并那一步：依赖一个字节都没动过，不该重装',
+  );
+});
+
+test('Y-2: npm ci 中途失败时断点标记留着，下一次升级还会强制重装', async () => {
+  const repo = makeRepoWithoutLockfileChange();
+  const dataDir = makeDataDir();
+  writeUpgradeCheckpoint(dataDir, { phase: 'deps', pid: 4242, startedAt: Date.now(), dirs: [''] });
+  const npm = {
+    calls: [] as string[][],
+    fn: async (cmd: string, args: string[]) => {
+      if (cmd === 'npm') npm.calls.push(args);
+      if (cmd === 'npm' && args[0] === 'ci') {
+        return { code: 1, stdout: '', stderr: 'npm error code EPERM' };
+      }
+      return { code: 0, stdout: '', stderr: '' };
+    },
+  };
+  const res = await runUpgradeIn(repo, dataDir, { runCommand: npm.fn, platform: 'linux' });
+  assert.equal(res.ok, false, 'npm ci 失败时整体必须失败');
+  assert.ok(readUpgradeCheckpoint(dataDir), '装失败时断点不能划掉——否则下一次又会被当成「依赖没变」跳过');
+});
