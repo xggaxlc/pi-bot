@@ -132,6 +132,7 @@ test('AcpClientManager: probeAgent 支持就绪、需授权 (-32000) 与命令�
     assert.equal(ready.needsAuth, false);
     assert.equal(ready.supportsLogout, true);
     assert.equal(ready.supportsLoadSession, true);
+    assert.equal(ready.initialModel, 'gemini-4-neon');
     assert.deepEqual(
       ready.models.map((m) => m.id),
       ['gemini-4-neon', 'gemini-4-hydrogen', 'no-think-model'],
@@ -476,6 +477,7 @@ test('AcpClientManager: probe 磁盘缓存跨实例持久化，upsert/remove 时
     assert.equal(hydrated.authenticated, true);
     assert.deepEqual(hydrated.models, probed.models);
     assert.deepEqual(hydrated.thinkingLevels, probed.thinkingLevels);
+    assert.equal(hydrated.initialModel, probed.initialModel);
     assert.equal(hydrated.lastCheckedAt, probed.lastCheckedAt);
 
     // Updating agent config invalidates disk cache

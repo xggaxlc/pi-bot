@@ -70,7 +70,7 @@ proxy 或外部推理后端、共享或转售个人 entitlement。对应到代�
   **`acp_run`（模型发起的工具委派）例外**：`src/plugins/acp.ts` 把 `timeout` 经 `resolvePromptTimeoutSec()` 同时下传成
   `timeoutSec` 与 `maxWallClockSec`，即一次工具调用的总耗时仍被 `timeout`（默认取该智能体配置，clamp 到 `3600` 秒）硬掐，
   不会吃掉 4 小时兜底（旧行为就是 `timeout` 秒硬掐，工具调用不该挂满窗口）。
-- **模型/思考等级**：`probeAgentOnce` 与运行期 `syncFromSession` 按模型分别采集并缓存各自支持的 `thinkingLevels`（`AcpOptionChoiceView.thinkingLevels`），供多模型（如 Codex 自定义模型）按模型展示独立思考档位；发送时先按 agent 探测到的 `entry.models` 校验，不存在就回落会话初始模型（不中断本轮），`session/set_config_option` 失败只记日志、不驱逐会话。`resolveThinkingValue` 优先直传当前模型显式声明的档位（如 Codex 模型自带的 `max`/`ultra`），仅在模型未声明该档位时才把平台专属词（`max`/`off`/`minimal`）归一化为 `xhigh`/`low` 并按序回退。
+- **模型/思考等级**：`probeAgentOnce` 与运行期 `syncFromSession` 按模型分别采集并缓存各自支持的 `thinkingLevels`（`AcpOptionChoiceView.thinkingLevels`），供多模型（如 Codex 自定义模型）按模型展示独立思考档位；probe 同时把 `session/new` 的初始 `currentValue` 透传为 `AcpAgentStatus.initialModel`。前端与发送端保持一致的有效模型优先级：Bot 指定模型 → agent `defaultModel` → CLI `initialModel`；只有该模型缺少档位信息时才回退 agent 级列表。发送时先按 agent 探测到的 `entry.models` 校验，不存在就回落会话初始模型（不中断本轮），`session/set_config_option` 失败只记日志、不驱逐会话。`resolveThinkingValue` 优先直传当前模型显式声明的档位（如 Codex 模型自带的 `max`/`ultra`），仅在模型未声明该档位时才把平台专属词（`max`/`off`/`minimal`）归一化为 `xhigh`/`low` 并按序回退。
 - **平台 MCP 桥接（并发与 `remote_bash` 分窗托管）**：`src/runtime/acp-mcp-stdio.mjs` 按 JSON-RPC `id` 并发转发请求
   （响应写 stdout 独立、不互相排队卡死）；因为外部 ACP 客户端对单次 MCP 工具调用通常有 3 分钟上限，
   `AcpPlatformBridge` 对 `remote_bash` 设了 120 秒单次同步等待窗口（`remoteSyncWaitMs`），超时未结束（含仍在等审批卡或远端命令仍在跑）时自动保留后台任务与进程组并返回 `jobId` + 最新尾部输出，模型可继续传 `jobId` + `action="wait" | "status" | "cancel"` 接力等结果、查输出或中止（停机/停止按钮/重置会话同步中止）。

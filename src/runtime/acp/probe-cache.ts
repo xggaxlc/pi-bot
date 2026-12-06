@@ -29,6 +29,7 @@ export interface ProbeSummary {
   supportsLogout: boolean;
   supportsLoadSession: boolean;
   supportsCloseSession: boolean;
+  initialModel?: string;
   models: AcpOptionChoiceView[];
   thinkingLevels: AcpOptionChoiceView[];
   error?: string;
@@ -180,6 +181,9 @@ function sanitizePersistedEntry(raw: unknown): PersistedProbeSummary | undefined
     supportsLogout: Boolean(rec.supportsLogout),
     supportsLoadSession: Boolean(rec.supportsLoadSession),
     supportsCloseSession: Boolean(rec.supportsCloseSession),
+    ...(typeof rec.initialModel === 'string' && rec.initialModel
+      ? { initialModel: rec.initialModel }
+      : {}),
     models: sanitizeOptionChoices(rec.models),
     thinkingLevels: sanitizeOptionChoices(rec.thinkingLevels),
     ...(typeof rec.error === 'string' ? { error: rec.error } : {}),
@@ -296,6 +300,7 @@ export function buildStatusView(
     ...(config.cwd ? { cwd: config.cwd } : {}),
     envKeys: Object.keys(config.env ?? {}).sort(),
     ...(config.defaultModel ? { defaultModel: config.defaultModel } : {}),
+    ...(probe?.initialModel ? { initialModel: probe.initialModel } : {}),
     ...(config.defaultThinkingLevel ? { defaultThinkingLevel: config.defaultThinkingLevel } : {}),
     permissionMode: config.permissionMode ?? 'follow_policy',
     timeoutSec: config.timeoutSec ?? ACP_DEFAULT_TIMEOUT_SEC,
@@ -393,6 +398,9 @@ export class AcpStatusCache {
       supportsLogout: Boolean(init.agentCapabilities?.auth?.logout) || Boolean(prev?.supportsLogout),
       supportsLoadSession,
       supportsCloseSession,
+      ...(prev?.initialModel ?? parsed.currentModel
+        ? { initialModel: prev?.initialModel ?? parsed.currentModel }
+        : {}),
       models: mergeSessionModels(prev, parsed),
       thinkingLevels:
         prev?.authenticated === true && prev.thinkingLevels.length > 0

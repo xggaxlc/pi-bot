@@ -36,8 +36,11 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
   const compactPlatform = platformId || displayName;
   const models = linkedAcpAgent?.models ?? [];
   const agentThinkingLevels = linkedAcpAgent?.thinkingLevels ?? [];
-  const currentModel = activeBot.acpModel ?? '';
+  const currentModel = activeBot.acpModel?.trim() ?? '';
   const currentThinking = activeBot.acpThinkingLevel ?? '';
+  const defaultModel = linkedAcpAgent?.defaultModel?.trim() ?? '';
+  const initialModel = linkedAcpAgent?.initialModel?.trim() ?? '';
+  const effectiveModel = currentModel || defaultModel || initialModel;
   const hasAnyModelThinking = models.some((m) => (m.thinkingLevels?.length ?? 0) > 0);
   const hasAnyOptions =
     models.length > 0 ||
@@ -70,7 +73,7 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
     ? selectedModelItem.name || selectedModelItem.id
     : '账号默认模型';
 
-  const selectedModelThinking = thinkingLevelsFor(currentModel);
+  const selectedModelThinking = thinkingLevelsFor(effectiveModel);
   const selectedResolvedThinking =
     currentThinking && selectedModelThinking.levels.length > 0
       ? resolveThinkingValue(currentThinking, selectedModelThinking.levels) ?? currentThinking
@@ -94,7 +97,7 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
     : availableModels;
 
   const buildItemThinkingProps = (key: string) => {
-    const modelId = key === ACP_DEFAULT_MODEL_KEY ? '' : key;
+    const modelId = key === ACP_DEFAULT_MODEL_KEY ? effectiveModel : key;
     const { levels, knownEmpty } = thinkingLevelsFor(modelId);
     const isSelected = key === selectedKey;
 

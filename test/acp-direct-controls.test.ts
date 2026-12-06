@@ -130,6 +130,134 @@ const CODEX_AGENT = {
   ],
 };
 
+const DEFAULT_MODEL_AGENT = {
+  ...CODEX_AGENT,
+  defaultModel: 'gemini-4-hydrogen',
+  initialModel: 'gemini-4-neon',
+  models: [
+    {
+      id: 'gemini-4-neon',
+      name: 'Gemini 4 Neon',
+      thinkingLevels: [
+        { id: 'low', name: 'Low' },
+        { id: 'medium', name: 'Medium' },
+        { id: 'high', name: 'High' },
+        { id: 'xhigh', name: 'Xhigh' },
+      ],
+    },
+    {
+      id: 'gemini-4-hydrogen',
+      name: 'Gemini 4 Hydrogen',
+      thinkingLevels: [
+        { id: 'low', name: 'Low' },
+        { id: 'medium', name: 'Medium' },
+        { id: 'high', name: 'High' },
+      ],
+    },
+    {
+      id: 'no-think-model',
+      name: 'No Think Model',
+      thinkingLevels: [],
+    },
+  ],
+};
+
+test('AcpDirectControls: Bot 未指定模型时按 defaultModel、其次 initialModel 选择思考档位', async () => {
+  const restoreDom = installMinimalDom();
+  const cases = [
+    {
+      name: '未指定模型时优先使用 defaultModel 的档位',
+      activeBot: { id: 'bot-default', name: 'Default Model', acpAgentId: 'codex', acpThinkingLevel: 'xhigh' },
+      agent: DEFAULT_MODEL_AGENT,
+      triggerExpected: 'High',
+      triggerForbidden: ['Xhigh', 'Max', 'Ultra'],
+      panelExpected: ['High'],
+      panelForbidden: ['Xhigh', 'Max', 'Ultra'],
+    },
+    {
+      name: 'defaultModel 缺少模型级档位时回退智能体级列表',
+      activeBot: { id: 'bot-fallback', name: 'Default Fallback', acpAgentId: 'codex', acpThinkingLevel: 'xhigh' },
+      agent: {
+        ...DEFAULT_MODEL_AGENT,
+        models: DEFAULT_MODEL_AGENT.models.map((model) =>
+          model.id === 'gemini-4-hydrogen' ? { id: model.id, name: model.name } : model,
+        ),
+      },
+      triggerExpected: 'Max',
+      triggerForbidden: ['Xhigh'],
+      panelExpected: ['Max', 'Ultra'],
+      panelForbidden: ['Xhigh'],
+    },
+    {
+      name: '显式指定模型时仍使用该模型的档位',
+      activeBot: {
+        id: 'bot-explicit',
+        name: 'Explicit Model',
+        acpAgentId: 'codex',
+        acpModel: 'gemini-4-neon',
+        acpThinkingLevel: 'xhigh',
+      },
+      agent: DEFAULT_MODEL_AGENT,
+      triggerExpected: 'Xhigh',
+      triggerForbidden: ['High', 'Max', 'Ultra'],
+      panelExpected: ['Xhigh'],
+      panelForbidden: ['Max', 'Ultra'],
+    },
+    {
+      name: '没有 defaultModel 时使用 CLI initialModel 的档位',
+      activeBot: { id: 'bot-initial', name: 'Initial Model', acpAgentId: 'codex', acpThinkingLevel: 'xhigh' },
+      agent: { ...DEFAULT_MODEL_AGENT, defaultModel: undefined },
+      triggerExpected: 'Xhigh',
+      triggerForbidden: ['Max', 'Ultra'],
+      panelExpected: ['Xhigh'],
+      panelForbidden: ['Max', 'Ultra'],
+    },
+  ];
+
+  try {
+    for (const item of cases) {
+      let tree: any;
+      try {
+        await renderer.act(async () => {
+          tree = renderer.create(
+            h(AcpDirectControls, {
+              activeBot: item.activeBot,
+              linkedAcpAgent: item.agent,
+              onUpdateBot: async () => {},
+            }),
+          );
+        });
+
+        const trigger = tree.root.findByProps({ 'aria-label': '选择 ACP 模型与思考深度' });
+        const triggerText = textOf(trigger);
+        assert.ok(triggerText.includes(item.triggerExpected), `${item.name}：触发条应包含 ${item.triggerExpected}，实际: ${triggerText}`);
+        for (const forbidden of item.triggerForbidden) {
+          assert.equal(triggerText.includes(forbidden), false, `${item.name}：触发条不应包含 ${forbidden}，实际: ${triggerText}`);
+        }
+
+        await renderer.act(async () => {
+          trigger.props.onClick({ preventDefault() {}, stopPropagation() {} });
+        });
+        const panelText = textOf(tree.root.findByProps({ 'data-dropdown-content': '1' }));
+        for (const expected of item.panelExpected) {
+          assert.ok(panelText.includes(expected), `${item.name}：面板应包含 ${expected}，实际: ${panelText}`);
+        }
+        for (const forbidden of item.panelForbidden) {
+          assert.equal(panelText.includes(forbidden), false, `${item.name}：面板不应包含 ${forbidden}，实际: ${panelText}`);
+        }
+      } finally {
+        if (tree) {
+          await renderer.act(async () => {
+            tree.unmount();
+          });
+        }
+      }
+    }
+  } finally {
+    restoreDom();
+  }
+});
+
 test('AcpDirectControls: 每个 Codex 模型独立展示自己的思考深度，切到不支持 Max 的模型时提示并显示回落档位', async () => {
   const restoreDom = installMinimalDom();
   const updates: Array<{ botId: string; patch: any }> = [];

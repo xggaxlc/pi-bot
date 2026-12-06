@@ -64,6 +64,8 @@ export interface AcpAgentStatus {
   cwd?: string;
   envKeys: string[];
   defaultModel?: string;
+  /** CLI session 的初始模型（probe 时 `session/new` 返回的 `currentValue`）。 */
+  initialModel?: string;
   defaultThinkingLevel?: string;
   permissionMode: AcpPermissionMode;
   timeoutSec: number;
