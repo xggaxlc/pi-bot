@@ -78,6 +78,10 @@ proxy 或外部推理后端、共享或转售个人 entitlement。对应到代�
 - **删除**：还有 Bot 绑着（`bot.acpAgentId`）的 agent 不能删，`DELETE /api/acp/:id` 返回 409 并列出 Bot 名。
 - **Bot 侧**：`acpAgentId` 存在时 Bot 直连外部智能体（不走底座模型循环）；平台在 `src/runtime/acp-platform-prompt.ts` 的 `<platform-rules>` 中要求回复引用文件/行号直接写行内代码而非 `file://` 或相对路径 Markdown 链接（Web 端无本地文件查看器，且前端 Markdown 渲染层统一兜底剥离非 `http(s):`/`mailto:` 链接）；直聊时的工具事件经 `mapAcpToolKindToRegisteredName` 优先匹配平台 MCP 与常见内置工具（`acp_plan` / `acp_ask` / `acp_subagent` / `acp_delete` / `acp_move` / `acp_switch_mode` / `acp_step` 等），不再把未知 `ToolKind` 兜底成 `acp_run`；`acpModel` 只能指向该 agent
   探测到的模型；从模板创建 ACP Bot 不继承模板 `security`；克隆 Bot 不带走上一个 Bot 的委托绑定。
+  校验实现在 `src/domain/acp-model.ts` 的 `validateAcpModel`，探测状态由调用方注入（`src/domain` 不依赖 `src/runtime`）：
+  HTTP 路由（`routes/bots.ts`）与 `platform` 工具（`plugins/platform/bot-actions.ts`）共用同一份判定。`platform` 工具
+  同时给 `acpAgentId` 与普通 `model` 时按 HTTP 路由同口径置空 `model`；`bots.update` 传 `acpAgentId: ''` 解绑会级联清掉
+  `acpModel` / `acpThinkingLevel`，不留孤儿配置（D282）。
 - **直连队列与 `steer` 边界**：
   - ACP v1（`agy acp`）只支持单回合 `session/prompt` 与整轮 `session/cancel`，没有回合中工具边界注入（`steer`）能力；
     直连与委派消息的 `mode: 'steer'` 会如实按 `followUp` 排队，`POST /api/threads/:id/queue/:subId/steer` 返回 `{ ok: false }`，

@@ -13,6 +13,20 @@ export function formatModelRef(ref?: ModelRef): string {
   return ref ? `${ref.provider}/${ref.modelId}` : '跟随全局默认';
 }
 
+/** `bots.get` / `bots.create` 等文案里的 ACP 绑定：有则展示 agentId / model / thinkingLevel，无则写「无」。 */
+export function formatAcpBinding(
+  agentId: string | undefined,
+  acpModel: string | undefined,
+  acpThinkingLevel: string | undefined,
+): string {
+  if (!agentId) return '无';
+  const extras = [
+    acpModel ? `模型 \`${acpModel}\`` : undefined,
+    acpThinkingLevel ? `档位 \`${acpThinkingLevel}\`` : undefined,
+  ].filter((item): item is string => item !== undefined);
+  return extras.length > 0 ? `\`${agentId}\`（${extras.join('，')}）` : `\`${agentId}\``;
+}
+
 export function resolveModelRef(services: PluginServices, raw: string): Validation<ModelRef | undefined> {
   const trimmed = raw.trim();
   if (!trimmed) return { ok: true, value: undefined };
@@ -164,6 +178,9 @@ export function botSummary(bot: BotConfig, services: PluginServices, callerBotId
     model: bot.model ?? null,
     fallbackModel: bot.fallbackModel ?? null,
     thinkingLevel: bot.thinkingLevel ?? null,
+    acpAgentId: bot.acpAgentId ?? null,
+    acpModel: bot.acpModel ?? null,
+    acpThinkingLevel: bot.acpThinkingLevel ?? null,
     defaultEnv: bot.defaultEnv ?? null,
     maxDepth: bot.maxDepth ?? null,
     plugins: bot.plugins ?? null,

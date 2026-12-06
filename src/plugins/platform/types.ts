@@ -17,6 +17,9 @@ export interface PlatformToolArgs {
   model?: string;
   fallbackModel?: string;
   thinkingLevel?: string;
+  acpAgentId?: string;
+  acpModel?: string;
+  acpThinkingLevel?: string;
   defaultEnv?: string;
   maxDepth?: number;
   plugins?: PlatformPluginsPatch;
