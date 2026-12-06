@@ -1,7 +1,7 @@
 /**
  * 分档（D217）的确定性断言：`npm run prompt:eval` 的退出码**只看 blocking 档**。
  *
- * 为什么这一截必须在 `npm test` 里：真模型那一轮（`docs/ops/prompt-eval.md`）贵、慢、还会被网关抖一下，
+ * 为什么这一截必须在 `npm test` 里：真模型那一轮（`npm run prompt:eval`）贵、慢、还会被网关抖一下，
  * 验不起「observational 红了、退出码仍是 0」这种规则；而这条规则恰恰是分档的全部意义——观测档 6 条全红
  * （`deepseek-v4.1-flash` 用 `bash cat` 读文件）的时候，门禁必须还是绿的。所以规则剥成纯函数
  * （`scripts/prompt-eval-gate.ts`），这里用假结果直接断言。

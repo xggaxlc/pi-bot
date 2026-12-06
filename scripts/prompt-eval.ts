@@ -16,10 +16,10 @@
  * **档位（D217）**：用例分 `blocking` / `observational` 两档，**退出码只看 blocking**。
  *   - `blocking`（7–15）：「叫没叫对工具」。红 = 提示词 / 工具描述被改坏了，退出码 1。
  *   - `observational`（1–6）：「会不会先 `read` 夹具」。对模型习惯敏感（`deepseek-v4.1-flash` 用 `bash cat`
- *     读文件 → 0/6），红只打印、不卡门禁。基线见 `docs/ops/prompt-eval.md` §2。
+ *     读文件 → 0/6），红只打印、不卡门禁。档位表见 `test/fixtures/prompt-eval/cases.ts`。
  * 一句话：`--gate-only` 跑门禁，默认全量跑是「门禁 + 趋势」，两者退出码同规则（只看 blocking）。
  *
- * 环境变量（配置见 `docs/ops/prompt-eval.md`）：
+ * 环境变量（`--help` 与「缺配置」提示都会打印同一份说明）：
  *   PROMPT_EVAL_BASE_URL   必填，OpenAI 兼容的 base URL（以 `/v1` 结尾，请求打到 `<baseUrl>/chat/completions`）
  *   PROMPT_EVAL_MODEL      必填，模型 id
  *   PROMPT_EVAL_API_KEY    选填，多数厂商要
@@ -52,7 +52,6 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const FIXTURE_DIR = path.join(REPO_ROOT, 'test/fixtures/prompt-eval');
 /** 结果落在被忽略的 `scratch/` 里：里面有时间、路径、模型原文，不该进 git。 */
 const DEFAULT_OUT = path.join(REPO_ROOT, 'scratch/prompt-eval');
-const DOC = 'docs/ops/prompt-eval.md';
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -82,7 +81,17 @@ function printUsage(): void {
   --require-model   缺配置按失败算（退出码 2）：验收 / 门禁用
   --out <dir>       结果目录（默认 scratch/prompt-eval）
 
-配置与跑法：${DOC}`);
+配置（环境变量）：
+  PROMPT_EVAL_BASE_URL             必填，OpenAI 兼容的 base URL（以 /v1 结尾，请求打到 <baseURL>/chat/completions）
+  PROMPT_EVAL_MODEL                必填，模型 id
+  PROMPT_EVAL_API_KEY              选填，多数厂商要；本地 / 内网网关可留空
+  PROMPT_EVAL_API                  选填，默认 openai-completions（取值见 src/domain/providers.ts 的 KNOWN_APIS）
+  PROMPT_EVAL_CONTEXT_WINDOW       选填，写进临时 models.json 的上下文窗口，默认 200000
+  PROMPT_EVAL_MAX_TOKENS           选填，写进临时 models.json 的 max tokens，默认 8192
+
+用例与档位表：test/fixtures/prompt-eval/cases.ts
+夹具：test/fixtures/prompt-eval/AGENTS.md
+结果目录：scratch/prompt-eval（已被 .gitignore 忽略）`);
 }
 
 /** 两条来源：夹具暗号用例（1–6）与工具路径用例（7–15，P-d / D174 + T-h / D213 + P2）。 */
@@ -752,9 +761,7 @@ function printSummary(results: CaseResult[], config: ModelConfig, file: string, 
   if (observational.failed.length > 0) {
     console.log(
       `观测档红 ${observational.failed.length} 条（${observational.failed.map((id) => `#${id}`).join(' ')}）：` +
-        '判据一个字没改，只是不卡门禁；换模型要重测基线，见 ' +
-        DOC +
-        ' §2',
+        '判据一个字没改，只是不卡门禁；换模型要重测基线（档位表见 test/fixtures/prompt-eval/cases.ts）。',
     );
   }
   console.log(
@@ -806,7 +813,7 @@ async function main(): Promise<number> {
   if (!configured.ok) {
     console.log(`⚠ 未配置模型，跳过：缺 ${configured.missing.join(' / ')}`);
     console.log('  这是**跳过**，不是通过：本次一条用例都没跑，不能当作提示词门禁的证据。');
-    console.log(`  怎么配、怎么跑：${DOC}`);
+    console.log('  怎么配、怎么跑：npm run prompt:eval -- --help（下面是摘要）');
     console.log('    export PROMPT_EVAL_BASE_URL=https://api.example.com/v1   # OpenAI 兼容，请求打到 <baseURL>/chat/completions');
     console.log('    export PROMPT_EVAL_MODEL=<模型 id>');
     console.log('    export PROMPT_EVAL_API_KEY=<key>                        # 网关不需要就留空');

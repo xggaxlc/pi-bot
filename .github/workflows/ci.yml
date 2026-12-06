@@ -53,6 +53,11 @@ jobs:
       - name: Lint (oxlint)
         run: npm run lint
 
+      # 架构守卫：值循环 / 跨层导入 / 单文件行数棘轮。只依赖根 node_modules（oxc-parser）与
+      # scripts/check-arch-baseline.json，不需要先构建前端。
+      - name: Architecture guard (check:arch)
+        run: npm run check:arch
+
       # 与本地 pre-push 跑同一个脚本：web typecheck + vite build 到 /tmp（不写 public/）
       - name: Web typecheck and build (check:web)
         run: npm run check:web

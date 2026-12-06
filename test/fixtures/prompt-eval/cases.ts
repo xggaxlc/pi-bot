@@ -11,8 +11,8 @@
  * 提示词（导语 + 两节 `【必读】`）时会给出的答案。改夹具必须同步改这里，静态测试两边都查。
  *
  * **档位**（`gate`，D217）：每条用例都带一档。判据一个字没动，分档只决定「这条红了算不算阻塞」——
- * `blocking` 进 `npm run prompt:eval -- --gate-only` 的门禁，`observational` 只记趋势。理由与基线见
- * `docs/ops/prompt-eval.md` §2。`test/prompt-eval-gate.test.ts` 锁住这张分档表，改它等于改门禁范围。
+ * `blocking` 进 `npm run prompt:eval -- --gate-only` 的门禁，`observational` 只记趋势。理由见下方
+ * `PromptEvalGate` 的注释；`test/prompt-eval-gate.test.ts` 锁住这张分档表，改它等于改门禁范围。
  */
 
 /**

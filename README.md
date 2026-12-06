@@ -175,7 +175,7 @@ pi-bot restart
 | `npm run lint` | 代码静态检查 | `oxlint` 全仓快速扫描 |
 | `npm test` | 全量自动化测试 | 自带 `PI_BOT_TEST=1` 隔离，禁止触碰生产数据目录 |
 | `npm run prompt:snapshot` | 提示词黄金快照与预算校验 | 改了提示词或工具描述后加 `-- --update` 重生成并提交 diff |
-| `npm run prompt:eval` | 提示词行为评测（真模型） | 13 条用例（7 条 `blocking` 工具路径 + 6 条 `observational` AGENTS 查阅）；`--gate-only` 只跑门禁档，缺模型配置跳过退 0，详见 `scripts/prompt-eval.ts` |
+| `npm run prompt:eval` | 提示词行为评测（真模型） | 15 条用例（9 条 `blocking` 工具路径 + 6 条 `observational` AGENTS 查阅）；`--gate-only` 只跑门禁档，缺模型配置跳过退 0，环境变量与跑法见 `npm run prompt:eval -- --help` |
 | `npm run upgrade:rollback-check` | 回滚前在途闸门 | 手工退回旧版本前检查是否存在不可被旧版识别的在途工作，详见 `scripts/rollback-check.ts` |
 | `npm run build:web` | 前端生产构建 | 编译产物写入 `public/`；仅用于首次部署与发布，不用作验证 |
 
@@ -190,6 +190,7 @@ npm ci && cd web && npm ci && cd ..
 npm run check:deploy-facts
 npm run typecheck
 npm run lint
+npm run check:arch
 npm run check:web
 npm test
 ```
