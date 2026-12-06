@@ -245,6 +245,7 @@ export function buildChatEntryRows(params: {
           kind: 'thinking',
           text: (row.entry.thinking ?? '').trim(),
           entryId: row.entry.id,
+          ...(typeof row.entry.seq === 'number' && Number.isFinite(row.entry.seq) ? { seq: row.entry.seq } : {}),
           ...(row.entry.conversationId ? { conversationId: row.entry.conversationId } : {}),
           ...(typeof row.entry.thinkingChars === 'number' ? { thinkingChars: row.entry.thinkingChars } : {}),
           ...(trailingDurationMs !== undefined ? { durationMs: trailingDurationMs } : {}),

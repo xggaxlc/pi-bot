@@ -53,6 +53,7 @@ export function buildFoldedProcessLayout(
           kind: 'thinking',
           text: (e.thinking ?? '').trim(),
           entryId: e.id,
+          ...(typeof e.seq === 'number' && Number.isFinite(e.seq) ? { seq: e.seq } : {}),
           ...(e.conversationId ? { conversationId: e.conversationId } : {}),
           ...(typeof e.thinkingChars === 'number' ? { thinkingChars: e.thinkingChars } : {}),
           ...(trailingDurationMs !== undefined ? { durationMs: trailingDurationMs } : {}),

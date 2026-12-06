@@ -90,6 +90,7 @@ function mapPersistedNestedCalls(
 
 function toProcessItem(entry: ThreadEntry, index: number): ProcessGroupItem {
   const key = entry.id ? `${entry.id}:${entry.seq ?? index}` : `proc-${index}`;
+  const seq = typeof entry.seq === 'number' && Number.isFinite(entry.seq) ? entry.seq : undefined;
   const startedAt =
     typeof entry.startedAt === 'number' && Number.isFinite(entry.startedAt) && entry.startedAt > 0
       ? entry.startedAt
@@ -105,6 +106,7 @@ function toProcessItem(entry: ThreadEntry, index: number): ProcessGroupItem {
       toolName: entry.toolName,
       text: entry.text,
       entryId: entry.id,
+      ...(seq !== undefined ? { seq } : {}),
       ...(entry.conversationId ? { conversationId: entry.conversationId } : {}),
       ...(typeof entry.textChars === 'number' ? { textChars: entry.textChars } : {}),
       ...(entry.toolArgs ? { toolArgs: entry.toolArgs } : {}),
@@ -128,6 +130,7 @@ function toProcessItem(entry: ThreadEntry, index: number): ProcessGroupItem {
     kind: 'thinking',
     text: (entry.thinking ?? '').trim(),
     entryId: entry.id,
+    ...(seq !== undefined ? { seq } : {}),
     ...(entry.conversationId ? { conversationId: entry.conversationId } : {}),
     ...(typeof entry.thinkingChars === 'number' ? { thinkingChars: entry.thinkingChars } : {}),
     ...(durationMs !== undefined ? { durationMs } : {}),
