@@ -574,18 +574,15 @@ test('#649：初始化窗口内在途的分身列表请求，不得被 connected
 
     // 3. 窗口关闭 → 服务端发 `connected` → 前端补拉 B。
     gate.release();
-    await waitFor(
-      () => subagentRequests >= 2,
-      6000,
-      'connected 后的补拉必须真的发一次 HTTP（不能复用窗口内的 A）',
-    );
 
-    // 4. B 必须读到新建的分身。
+    // 4. 验收核心：B 必须读到窗口内新建的分身。把 store 断言放在请求计数之前 ——
+    //    撤掉修复时这条先红，红在「新分身没出现」，而不是红的只是「没发第二发」。
     await waitFor(
       () => (store.get().subagents.runsByBotId[fixture.botId] ?? []).some((run: any) => run.id === runId),
       6000,
       `store 里必须有窗口内新建的分身 ${runId}`,
     );
+    assert.equal(subagentRequests, 2, 'A + B 各一次：补拉不能只复用窗口内的 A');
 
     // 5. 放行旧响应 A：它带来的是窗口结束前的快照，但不许把 B 的新数据擦掉。
     releaseOldResponse();
