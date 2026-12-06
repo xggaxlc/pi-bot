@@ -17,15 +17,14 @@ export function recordReceiptSubmission(
                 SET active_submission_id = ?, updated_at = ?
               WHERE id = ? AND status = 'pending' AND attempt_seq = ?`,
         ).run(submissionId, now, receiptId, attemptSeq)
-      : db
-          .prepare(
-            `UPDATE receipts
+      : cachedPrepare(
+          db,
+          `UPDATE receipts
                 SET active_submission_id = ?,
                     conversation_id = COALESCE(conversation_id, ?),
                     updated_at = ?
               WHERE id = ? AND status = 'pending' AND attempt_seq = ?`,
-          )
-          .run(submissionId, conversationId, now, receiptId, attemptSeq);
+        ).run(submissionId, conversationId, now, receiptId, attemptSeq);
   return Number(res.changes ?? 0) > 0;
 }
 
@@ -44,9 +43,9 @@ export function advanceReceiptAttempt(
   },
 ): boolean {
   const delta = input.incrementFailureRetry ? 1 : 0;
-  const res = db
-    .prepare(
-      `UPDATE receipts
+  const res = cachedPrepare(
+    db,
+    `UPDATE receipts
           SET attempt_seq = ?,
               active_request_id = ?,
               active_submission_id = NULL,
@@ -57,8 +56,7 @@ export function advanceReceiptAttempt(
         WHERE id = ?
           AND status = 'pending'
           AND attempt_seq = ?`,
-    )
-    .run(
+  ).run(
       input.nextAttemptSeq,
       input.nextRequestId,
       delta,

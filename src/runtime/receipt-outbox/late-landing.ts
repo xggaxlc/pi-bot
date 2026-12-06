@@ -99,15 +99,14 @@ export function armLateLandingWatch(
   now = Date.now(),
   windowMs = RECEIPT_LATE_LANDING_WATCH_MS,
 ): boolean {
-  const res = db
-    .prepare(
-      `UPDATE receipts
+  const res = cachedPrepare(
+    db,
+    `UPDATE receipts
           SET next_check_at = ?, updated_at = ?
         WHERE id = ?
           AND status = 'exhausted'
           AND next_check_at IS NULL`,
-    )
-    .run(now + windowMs, now, receiptId);
+  ).run(now + windowMs, now, receiptId);
   return Number(res.changes ?? 0) > 0;
 }
 
