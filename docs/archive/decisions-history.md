@@ -5523,7 +5523,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **决定**：
   1. **统一全局与 Bot 三档安全预设（取代 D79，下线 `approvalMode`）**：
      - 全局 `security.preset` 作为默认基准；每只 Bot 通过 `bot.security`（`preset?: 'strict' | 'standard' | 'open'` 与 `rules?`）**既可放宽也可在全局 `open` 时单独收紧**（去掉 `effectiveRules`、`approvals.evaluateCall` 与 `requestApproval` 对全局 `open` 的无条件短路）。
-     - 移除 `BotConfig.approvalMode`；新增 `src/domain/migrate-approval-mode.ts`（`DomainStore` 初始化时执行一次），先把含 `approvalMode` 的 `bot.yaml` 原样备份到 `<data>/backups/legacy-approval-mode/<时间>/`，再把 `approvalMode: 'off'` 转为 `security: { preset: 'open' }` 并删除 `approvalMode` 字段。前端 Bot 编辑器「安全与技能」展示四选一（「跟随全局」/ `strict` / `standard` / `open`）与单能力规则删除芯片。
+     - 移除 `BotConfig.approvalMode`；新增 `src/domain/migrate-approval-mode.ts`（`DomainStore` 初始化时执行一次），先把含 `approvalMode` 的 `bot.yaml` 原样备份到 `<data>/backups/migrations/approval-mode/<botId>-bot.yaml`，再迁移并删除 `approvalMode` 字段（原实现把 `off` 转为 `security: { preset: 'open' }`，已被 D286 取代：那会把全局 `strict` / `standard` 下的显式 `deny` 静默放大为 `allow`）。前端 Bot 编辑器「安全与技能」展示四选一（「跟随全局」/ `strict` / `standard` / `open`）与单能力规则删除芯片。
      - 硬边界不变：`secrets/` 保护目录、显式 `'deny'` 规则、`ALWAYS_ASK` 能力（`skill.promote`、`acp.delegate`）不被任何预设（包括全局/Bot `open`）绕过。
   2. **后台会话审批策略（`backgroundApproval`）与来源归因**：
      - `SecurityPolicy` 新增 `backgroundApproval?: 'auto_allow' | 'ask' | 'deny'`（默认 `'auto_allow'`，即业界主流的「后台分身/任务默认 YOLO 放行、硬红线不绕过」）。
@@ -5534,7 +5534,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
      - 新增 `src/runtime/acp/permission-gate.ts`（`createAcpPermissionHandler`）桥接 ACP `session/request_permission`：在 `follow_policy` / `ask` 下将 `ToolCallUpdate`（`kind` / `rawInput` / `locations` / `title`）映射为平台工具/能力与目标路径，先强制拦截 `secrets/` 与显式 `deny`，需要审批时调用 `deferApproval` 创建持久化审批卡并广播 `approval` SSE；同时在 `AcpClientManager` 等待期间暂停回合空闲看门狗（`beginHold`/`endHold`），并通过进程内 `waitForApprovalDecision` 阻塞等待用户在前端卡片点击「允许 / 此 Bot 始终允许 / 拒绝」。
      - `ApprovalsController` 在存在进程内等待者或目标 Bot 为 ACP 智能体（`bot.acpAgentId`）时自动标记 `signaled` 并跳过 Pi LLM 的 `app.approval-resume` 自动续跑提交，避免向 ACP 会话注入伪造的恢复轮。
 - **验证**：`npm run check:web`、`node scripts/check-arch.mjs`、`node scripts/check-docs-links.mjs`、`npm run check`、`test/security.test.ts`、`test/bot-approval-mode.test.ts`、`test/background-approval-policy.test.ts`、`test/acp-permission-approval.test.ts`、`test/acp-modal-submit.test.ts`、`test/web-edit-bot-modal.test.ts`。
-- **回滚**：revert 对应提交；若需回退已迁移的 `approvalMode`，可从 `<data>/backups/legacy-approval-mode/` 还原对应 `bot.yaml`。
+- **回滚**：revert 对应提交；若需回退已迁移的 `approvalMode`，可从 `<data>/backups/migrations/approval-mode/<botId>-bot.yaml` 还原对应 `bot.yaml`。
 
 
 ### D280. Codex ACP 沙箱档位按 `permissionMode` 五档映射，默认能写工作区
@@ -5622,3 +5622,18 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不改 cursor 设计、不给翻页请求加超时、不动首屏错误合并逻辑。
 - **验证**：`test/web-subagents-stale-error.test.ts` 新增 1 例：同 cursor 两次真实请求，最新一发因 `shouldSkipSync` 被取消且失败不写回，更旧一发迟到失败后 `loadingMore === false` 且 `loadMoreError` 为失败文案。负对照把 `isMore` 豁免改成 `false` 后该例红在 `actual: true, expected: false`，恢复后 6/6 绿。
 - **回滚**：revert 对应提交即可；回滚后翻页迟到失败会重新造成 `loadingMore` 死锁。
+
+### D286. `approvalMode: 'off'` 迁移物化为显式 `security.rules`，不再映射成 `preset: 'open'`
+
+- **日期**：2026-12-07
+- **状态**：已落地
+- **背景**：外部评审 #725（91048abe）时发现，`src/domain/migrate-approval-mode.ts` 把旧 `approvalMode: 'off'` 迁成 `security.preset = 'open'`。但 `91048abe^` 的 `src/runtime/approvals.ts` 语义是「`rules[capability] ?? 'ask'`，只有 `ask` 在 `off` 下改 `allow`」：显式 `deny` 保持不变，D219 的 `ALWAYS_ASK`（`skill.promote` / `acp.delegate`）也在该修饰之前结算。`open` 预设则把 `fs.write.outside` / `shell.dangerous` / `platform.write` / `extension.tool.write` 等全部设为 `allow`。旧版本升级上来、Bot 为 `off` 且全局为 `strict` / `standard` 的用户会被静默扩权。
+- **决定**：
+  1. 迁移不再写 `security.preset`，而是按迁移时的全局预设解析旧有效规则，物化成一份完整的显式 `security.rules` 表：`ask` → `allow`，`deny` 原样保留，`allow` 原样保留。
+  2. D219 不被迁移破坏：`skill.promote` / `acp.delegate` 继续写 `ask`；若旧 Bot 显式写了 `deny`，保留 `deny`。
+  3. 旧全局 `open` 的 D79 短路仍按旧语义处理：忽略非 `ALWAYS_ASK` 的 Bot 覆盖，只保留 `ALWAYS_ASK` 上的显式 `deny`。
+  4. 已有 `security.preset` 的 Bot 维持既有逻辑：只删 `approvalMode` 字段，不动 `security`；已无 `approvalMode` 的 Bot 完全不重写。
+- **代价**：`off` 对全局预设的动态响应被固化为迁移时刻的快照；之后改全局预设不再改变该 Bot 的规则（显式规则优先）。这是新模型里唯一能同时保住当时的 `deny` 与 `ask→allow` 的表达方式。
+- **不做**：不新增 `auto_allow_asks` 之类的兼容字段；不改运行时的 `effectiveRules`；不迁移生产数据（当前生产无 Bot 带 `approvalMode`，备份目录不存在）。
+- **验证**：`test/bot-approval-mode.test.ts` 11/11；五条场景：strict 下危险命令仍 `deny`、standard 下 `fs.write.outside` 仍 `deny`、`ask` 变 `allow`、`skill.promote` / `acp.delegate` 仍 `ask`、已有 `security.preset` 只删字段；负对照把迁移退回 `preset: 'open'` 后 4 条断言转红，恢复后全绿。`npm run typecheck`、`npm run check:arch`、`npm run check:web`、全量 `npm test`。
+- **回滚**：revert 对应提交即可；已迁移的文件需从 `<data>/backups/migrations/approval-mode/<botId>-bot.yaml` 还原后再回滚代码。

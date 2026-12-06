@@ -355,7 +355,7 @@ G-4 与 G-9 是同一份改动（PR #136，规格 [`../archive/refactor/09-spec-
 
 ## 权限策略、后台会话与审批（D279）
 
-- **统一分层模型（`src/domain/security.ts`）**：全局 `security.preset`（`strict` / `standard` / `open`）作为默认基准，单 Bot 的 `bot.security`（`preset` + `rules`）可放宽也可在全局 `open` 时单独收紧。旧 `BotConfig.approvalMode` 已下线，由 `src/domain/migrate-approval-mode.ts` 在 `DomainStore` 启动时先备份到 `<data>/backups/legacy-approval-mode/` 再一次性迁移。
+- **统一分层模型（`src/domain/security.ts`）**：全局 `security.preset`（`strict` / `standard` / `open`）作为默认基准，单 Bot 的 `bot.security`（`preset` + `rules`）可放宽也可在全局 `open` 时单独收紧。旧 `BotConfig.approvalMode` 已下线，由 `src/domain/migrate-approval-mode.ts` 在 `DomainStore` 启动时先备份到 `<data>/backups/migrations/approval-mode/<botId>-bot.yaml` 再一次性迁移：`off` 固化为显式 `security.rules`（`ask`→`allow`，显式 `deny` 与 `ALWAYS_ASK` 保持不变），不是改写成某个预设。
 - **硬边界不退让**：`${DATA_DIR}/secrets` 目录保护、显式 `'deny'` 规则与 `ALWAYS_ASK` 能力（`skill.promote`、`acp.delegate`）在任何预设（含 `open`）下均不可静默放行。
 - **后台会话审批策略（`src/runtime/approval-helpers.ts`、`src/runtime/approvals.ts`）**：`SecurityPolicy.backgroundApproval`（`'auto_allow' | 'ask' | 'deny'`，默认 `'auto_allow'`）控制 `subagent` / `assignment` / `routine` 的审批策略；`auto_allow` 自动放行可弹窗的 `'ask'`（保留硬边界与 `ALWAYS_ASK`），`routine` 对 `'ask'` / `ALWAYS_ASK` 快速失败返回 `'deny'`。待审批卡附带 `ApprovalRequest.source`（来源类型与标题）以区分来自 DM、分身或跨 Bot 任务。
 
