@@ -130,6 +130,7 @@ export async function postMessage(
     stagedUploads?: string[];
     existingAttachments?: Array<{ name: string; kind: 'image' | 'video' | 'text' | 'file'; url: string }>;
     replyToEntryId?: string;
+    clientSubmissionId?: string;
   },
 ): Promise<{ conversationId?: string; submissionId?: string }> {
   const stagedUploads = input.stagedUploads ?? [];
@@ -141,6 +142,7 @@ export async function postMessage(
       mode: input.mode,
       threadId: input.threadId,
       replyToEntryId: input.replyToEntryId,
+      ...(input.clientSubmissionId ? { clientSubmissionId: input.clientSubmissionId } : {}),
       ...(stagedUploads.length > 0 ? { stagedUploads } : {}),
       ...(existingAttachments.length > 0 ? { existingAttachments } : {}),
     },
