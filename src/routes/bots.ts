@@ -267,6 +267,16 @@ export function registerBots(app: Hono, platform: Platform): void {
       if (nextAcpId && !loadAcpConfig().acpAgents?.[nextAcpId]) {
         return c.json({ error: `ACP 智能体 "${nextAcpId}" 不存在` }, 400);
       }
+      // 解绑与改绑都级联清理旧智能体的 acpModel / acpThinkingLevel，避免孤儿配置挂到新智能体名下；
+      // 改绑时同一次 PATCH 显式传入的新值保留（下面两个字段的规范化在后面执行）。
+      if (!nextAcpId) {
+        // 解绑优先：同一次 PATCH 即使又带了 acpModel / acpThinkingLevel，也不能把孤儿配置写回来。
+        patch.acpModel = undefined;
+        patch.acpThinkingLevel = undefined;
+      } else if (nextAcpId !== (existing.acpAgentId ?? undefined)) {
+        if (!('acpModel' in patch)) patch.acpModel = undefined;
+        if (!('acpThinkingLevel' in patch)) patch.acpThinkingLevel = undefined;
+      }
       patch.acpAgentId = nextAcpId;
     }
     if ('acpModel' in patch) {

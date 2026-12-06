@@ -5599,3 +5599,26 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不新增 env 来源标记类型（`config.env` 与合并后的 env 已是两个入参）；不做 `permission-profile:<id>` 的 profile 存在性校验（需要 session 级信息，且 profile 来自用户自己的 Codex 配置）；不改 `runUsageCliCommand` / terminal auth 的 env 路径（它们不调用 `applyBundledAcpEnvDefaults()`）。
 - **验证**：`test/acp-codex-env-guard.test.ts` 10 条（dist 档位锁、`isCodexAgentMode` 合法/非法、trim 合法值保留、非法值覆盖+告警、空串、宿主无否决权、非 Codex 原样、映射不产 `agent`、装配层 spawn 回显、部署机全局变量端到端）、`test/acp-codex-bundled.test.ts` 9 条回归；三条负对照各自转红后恢复全绿；`npm run typecheck`、`npm run check:arch`、`npm run check:web`、全量 `npm test`。
 - **回滚**：revert 对应提交即可，无数据迁移；回滚后非法值与宿主变量又会静默压过平台策略。
+
+### D284. ACP 改绑同样级联清理 `acpModel` / `acpThinkingLevel`，平台工具与 HTTP 路由同口径
+
+- **日期**：2026-12-06
+- **状态**：已落地
+- **背景**：#730（D282）给 `platform` 工具的 `bots.update` 接上 ACP 三字段时，只做了「解绑级联」：`acpAgentId` 变成空才清 `acpModel` / `acpThinkingLevel`。改绑（A → B 非空 id）不走级联，旧模型仍挂在新智能体名下；`validateAcpModel` 对新智能体探测缓存为空时按设计放行，于是旧模型被持久化，运行时 `prompt.ts` 发现不在 B 的模型列表后告警并回落——用户看到的是自己没设过的模型。HTTP `PATCH` 同样只判断 `'acpAgentId' in patch`，无值变化判断。
+- **决定**：
+  1. **解绑与改绑都级联**：新 `acpAgentId` 为空、或与当前值不同且非空时，先把 `acpModel` / `acpThinkingLevel` 置空。改绑到相同 id 不清，避免「只改模型」被误清。
+  2. **顺序固定：级联在前、显式赋值在后**：平台工具里级联块位于 `f.presentKeys.has('acpModel')` / `acpThinkingLevel` 处理之前，同一次调用既改绑又指定新模型时，新值覆盖清空结果；HTTP 路由则在改绑分支里只对「本次 PATCH 未携带」的字段补 `undefined`，已携带的字段留给后面的规范化处理。解绑仍然绝对优先（同一次带模型也清空，D282 不回归）。
+  3. **审计字段不重复**：改绑时 `updatedFields` 与解绑一致，列出 `acpAgentId` / `acpModel` / `acpThinkingLevel`。
+- **不做**：不动 UI、不改 `validateAcpModel` 的「探测缓存为空则放行」语义、不改记忆蒸馏。
+- **验证**：`test/platform-tool.test.ts` 的 ACP 用例扩为覆盖改绑不清模型 / 改绑带新模型 / 解绑三项全清；`test/acp-routes-and-plugin.test.ts` 补 HTTP 改绑 / 改绑带覆盖 / 解绑三态。负对照：撤掉改绑级联后，两条改绑断言分别红在 `actual: 'helper-deep'` / `actual: 'gemini-4-neon'`，恢复后 14/14 与 7/7 绿。
+- **回滚**：revert 对应提交即可，无数据迁移；回滚后改绑仍会把上一个智能体的模型写到新智能体名下。
+
+### D285. 翻页（`isMore`）的失败回写豁免 `latestSeq` 过滤，保证 `loadingMore` 一定复位
+
+- **日期**：2026-12-06
+- **状态**：已落地
+- **背景**：#731（#726 修复）给去重器加了「同键有更新一发就丢弃迟到失败」的判断，但翻页路径的 `loadingMore` 只由 `onError` → `setSubagentPageError(..., isMore=true)` 复位。同一 cursor 的两次真实请求里，最新一发在 `shouldSkipSync` 为 true 时被跳过、更旧一发随后失败并被该判断丢弃，`loadingMore` 永久停在 true，按钮 disabled、用户只能刷新。
+- **决定**：给 `fetchDeduplicated` 增加 `surfaceSupersededErrors` 选项，`fetchSubagentsPage` / `fetchCollaborationsPage` 在 `isMore` 时开启；被取代的翻页失败照常走 `onError`，`loadingMore` 复位且 `loadMoreError` 可重试。首屏仍受 `latestSeq` 过滤（#726 不回归）。选择「豁免 isMore」而不是「在 store 里兜底复位」，是因为前者保留真实错误文案、不改首屏语义，也不需要额外状态。
+- **不做**：不改 cursor 设计、不给翻页请求加超时、不动首屏错误合并逻辑。
+- **验证**：`test/web-subagents-stale-error.test.ts` 新增 1 例：同 cursor 两次真实请求，最新一发因 `shouldSkipSync` 被取消且失败不写回，更旧一发迟到失败后 `loadingMore === false` 且 `loadMoreError` 为失败文案。负对照把 `isMore` 豁免改成 `false` 后该例红在 `actual: true, expected: false`，恢复后 6/6 绿。
+- **回滚**：revert 对应提交即可；回滚后翻页迟到失败会重新造成 `loadingMore` 死锁。

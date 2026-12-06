@@ -130,6 +130,12 @@ async function fetchDeduplicated<Payload>(params: {
   onError?: (botId: string, message: string) => void;
   shouldSkipSync?: () => boolean;
   requirePostInitSnapshot?: boolean;
+  /**
+   * 失败回写是否无视「同键已有更新的一发」。翻页（`isMore`）必须开启：每个 cursor 是独立资源，
+   * 且界面的 `loadingMore` 只由 `onError` 复位——被取代判断丢掉失败会让按钮永久停在 loading。
+   * 首屏保持关闭，避免回归 #726（旧请求迟到失败覆盖新请求已清空的错误）。
+   */
+  surfaceSupersededErrors?: boolean;
   normalizePayload: (raw: unknown) => Payload;
 }): Promise<Payload | null> {
   const {
@@ -142,6 +148,7 @@ async function fetchDeduplicated<Payload>(params: {
     onError,
     shouldSkipSync,
     requirePostInitSnapshot,
+    surfaceSupersededErrors,
     normalizePayload,
   } = params;
   if (!botId) return null;
@@ -193,7 +200,10 @@ async function fetchDeduplicated<Payload>(params: {
       if (entryEpoch !== lockEpoch) return null;
       // 同键已有更新的一发（无论它已成功、已失败还是仍在途）：这次迟到失败不再代表最新状态，
       // 不许把更新请求已经清掉的错误写回去（#726）。最新一发自己失败时 latestSeq 仍是它的 seq，照常报错。
-      if ((requestStateByKey.get(key)?.latestSeq ?? entry.seq) > entry.seq) return null;
+      // 翻页例外（#731）：cursor 是独立资源，且 `loadingMore` 只由 `onError` 复位；把失败吞掉会让用户
+      // 无法重试。宁可让这次失败照常回写（同 cursor 的更新一发若已成功，随后的成功追加会再清掉错误）。
+      const superseded = (requestStateByKey.get(key)?.latestSeq ?? entry.seq) > entry.seq;
+      if (superseded && !surfaceSupersededErrors) return null;
       const activeSubscribers = entry.subscribers.filter((sub) => !sub.shouldSkipSync?.());
       const message = err instanceof Error && err.message ? err.message : '加载失败';
       for (const sub of activeSubscribers) {
@@ -277,6 +287,7 @@ export async function fetchSubagentsPage(
     onError: options.onError ?? ((id, message) => setSubagentPageError(id, message, isMore)),
     shouldSkipSync: options.shouldSkipSync,
     requirePostInitSnapshot: options.requirePostInitSnapshot,
+    surfaceSupersededErrors: isMore,
     normalizePayload: normalizePagedPayload<SubagentRun>,
   });
 }
@@ -302,6 +313,7 @@ export async function fetchCollaborationsPage(
     onError: options.onError ?? ((id, message) => setCollaborationPageError(id, message, isMore)),
     shouldSkipSync: options.shouldSkipSync,
     requirePostInitSnapshot: options.requirePostInitSnapshot,
+    surfaceSupersededErrors: isMore,
     normalizePayload: normalizePagedPayload<BoardTask>,
   });
 }

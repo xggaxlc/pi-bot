@@ -583,6 +583,12 @@ test('platform tool: ACP 直连字段（创建 / 校验 / 更新 / 解绑 / 显�
         args: ['-e', 'process.exit(0)'],
         enabled: true,
       },
+      'helper-agent-b': {
+        name: 'Helper B',
+        command: process.execPath,
+        args: ['-e', 'process.exit(0)'],
+        enabled: true,
+      },
     },
   });
 
@@ -695,6 +701,40 @@ test('platform tool: ACP 直连字段（创建 / 校验 / 更新 / 解绑 / 显�
   assert.equal(listed.acpAgentId, 'helper-agent');
   assert.equal(listed.acpModel, 'helper-deep');
   assert.equal(listed.acpThinkingLevel, 'high');
+
+  // 4c. 改绑到另一个非空智能体（不传 acpModel / acpThinkingLevel）：旧绑定值必须级联清空，不能挂到新智能体名下。
+  // 前置条件：createdId 此刻是 helper-agent + helper-deep / high（4a 成功）。helper-agent-b 的探测缓存为空，
+  // 旧实现会因「无从判断」而把 helper-deep 静默放行到新智能体名下；这里正是要咬住该路径。
+  assert.equal(platform.store.getBot(createdId)!.acpModel, 'helper-deep');
+  assert.equal(platform.store.getBot(createdId)!.acpThinkingLevel, 'high');
+  const rebind = await (tool.execute as any)({
+    action: 'bots.update',
+    id: createdId,
+    acpAgentId: 'helper-agent-b',
+  });
+  assert.ok(!rebind.isError, rebind.output[0]?.text);
+  const rebound = platform.store.getBot(createdId)!;
+  assert.equal(rebound.acpAgentId, 'helper-agent-b');
+  assert.equal(rebound.acpModel, undefined, '改绑不传模型时必须清掉上一只智能体的 acpModel');
+  assert.equal(rebound.acpThinkingLevel, undefined, '改绑不传档位时必须清掉上一只智能体的 acpThinkingLevel');
+  const yamlAfterRebind = fs.readFileSync(path.join(PATHS.bots, createdId, 'bot.yaml'), 'utf8');
+  assert.match(yamlAfterRebind, /acpAgentId: helper-agent-b/);
+  assert.equal(/^acp(Model|ThinkingLevel):/m.test(yamlAfterRebind), false, '改绑后 bot.yaml 里不该留旧智能体的 ACP 覆盖字段');
+  assert.deepEqual(rebind.details.updatedFields?.sort(), ['acpAgentId', 'acpModel', 'acpThinkingLevel'].sort());
+
+  // 4d. 改绑并同一次调用显式指定新模型 / 档位：级联清空必须发生在前，显式新值覆盖清空结果。
+  const rebindWithOverrides = await (tool.execute as any)({
+    action: 'bots.update',
+    id: createdId,
+    acpAgentId: 'helper-agent',
+    acpModel: 'helper-fast',
+    acpThinkingLevel: 'low',
+  });
+  assert.ok(!rebindWithOverrides.isError, rebindWithOverrides.output[0]?.text);
+  const reboundWithOverrides = platform.store.getBot(createdId)!;
+  assert.equal(reboundWithOverrides.acpAgentId, 'helper-agent');
+  assert.equal(reboundWithOverrides.acpModel, 'helper-fast', '同一次改绑显式传入的新模型必须保留');
+  assert.equal(reboundWithOverrides.acpThinkingLevel, 'low', '同一次改绑显式传入的新档位必须保留');
 
   // 5. 解绑：acpAgentId='' 必须级联清空 model / thinkingLevel，防孤儿配置
   // 解绑同一次调用里即使又带了 model / thinkingLevel，也必须全部清空（解绑优先）。

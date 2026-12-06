@@ -402,6 +402,53 @@ test('ACP Bot 边界：acpModel 校验、模板不继承 security、克隆清掉
   });
   assert.equal(fromTemplatePlain.status, 200);
   assert.equal(fromTemplatePlain.data.security?.preset, 'open');
+
+  // 改绑到另一个 ACP 智能体（B 尚未探测过，缓存为空）：不能把 A 名下探测过的 acpModel / acpThinkingLevel
+  // 静默挂到 B 名下（旧实现会因 B 的模型列表为空而放行）。
+  const putB = await apiJson('PUT', '/api/acp/model-agent-b', {
+    name: 'Model Agent B',
+    command: process.execPath,
+    args: [fixturePath],
+    cwd: workspaceDir,
+  });
+  assert.equal(putB.status, 200);
+  const rebindTarget = await apiJson('POST', '/api/bots', {
+    name: 'ACP 改绑载体',
+    acpAgentId: 'model-agent',
+    acpModel: validModel,
+    acpThinkingLevel: 'high',
+  });
+  assert.equal(rebindTarget.status, 200);
+  const rebindRes = await apiJson('PATCH', `/api/bots/${rebindTarget.data.id}`, { acpAgentId: 'model-agent-b' });
+  assert.equal(rebindRes.status, 200);
+  assert.equal(rebindRes.data.acpAgentId, 'model-agent-b');
+  assert.equal(rebindRes.data.acpModel, undefined, '改绑不传模型时必须清掉上一只智能体的 acpModel');
+  assert.equal(rebindRes.data.acpThinkingLevel, undefined, '改绑不传档位时必须清掉上一只智能体的 acpThinkingLevel');
+  const reboundYaml = fs.readFileSync(path.join(PATHS.bots, rebindTarget.data.id, 'bot.yaml'), 'utf8');
+  assert.match(reboundYaml, /acpAgentId: model-agent-b/);
+  assert.equal(/^acp(Model|ThinkingLevel):/m.test(reboundYaml), false, '改绑后 bot.yaml 里不该留旧智能体的 ACP 覆盖字段');
+
+  // 改绑同时显式指定新模型 / 档位：新值必须保留（级联清空在前，显式赋值在后）。
+  const rebindOverrideRes = await apiJson('PATCH', `/api/bots/${rebindTarget.data.id}`, {
+    acpAgentId: 'model-agent',
+    acpModel: validModel,
+    acpThinkingLevel: 'low',
+  });
+  assert.equal(rebindOverrideRes.status, 200);
+  assert.equal(rebindOverrideRes.data.acpAgentId, 'model-agent');
+  assert.equal(rebindOverrideRes.data.acpModel, validModel, '同一次改绑显式传入的新模型必须保留');
+  assert.equal(rebindOverrideRes.data.acpThinkingLevel, 'low', '同一次改绑显式传入的新档位必须保留');
+
+  // 解绑仍然三项全清，且同一次 PATCH 又带模型也不能把孤儿配置写回来（不回归 D282）。
+  const unbindRes = await apiJson('PATCH', `/api/bots/${rebindTarget.data.id}`, {
+    acpAgentId: null,
+    acpModel: validModel,
+    acpThinkingLevel: 'high',
+  });
+  assert.equal(unbindRes.status, 200);
+  assert.equal(unbindRes.data.acpAgentId, undefined);
+  assert.equal(unbindRes.data.acpModel, undefined, '解绑必须级联清掉 acpModel');
+  assert.equal(unbindRes.data.acpThinkingLevel, undefined, '解绑必须级联清掉 acpThinkingLevel');
 });
 
 test('renderAcpAgentsPrompt: 空配置返回空串、启用项渲染且过滤尖括号且不点名延迟工具', () => {
