@@ -12,15 +12,33 @@ export const TERMINAL_STATUSES: BoardTask['status'][] = ['completed', 'failed', 
 
 const trimmed = (value?: string | null) => (value ?? '').trim();
 
-const GENERIC_RUNNING_PROGRESS = new Set(['执行中', '后台执行中']);
+const GENERIC_RUNNING_PROGRESS = new Set(['执行中', '后台执行中', '派发中']);
 
 /**
- * 过滤掉没有信息量的通用运行态占位文案（「执行中」「后台执行中」与空白）。
- * 卡片与弹窗顶部已有「进行中」徽标，只有真正具体的进度文案才值得再占一行。
+ * 派发/建会话/等待接单这些词只说明「单子走到哪一步」，不是任务本身的进展。
+ * 整句去掉流程词和标点后不剩任何内容，才判为占位；留下「文件」「测试」「第 3 轮」「你」等具体信息就照常显示。
+ * 不枚举整句：后端把「开」换成「创建/准备/启动」，或改成「任务会话已创建，等待执行」，仍然能命中。
+ * 内部旧称不进入前端字面量；后端若残留该词，会按保守口径照常显示，宁漏藏不误藏。
+ */
+const WORKFLOW_WORD =
+  /(?:执行方|对方|任务|会话|后台|刚刚|正在|派发|下发|分发|分配|提交|转交|交给|创建|建立|准备|启动|初始化|执行|运行|处理|等待|接单|开始|确认|为你|给你|已|给|至|到|向|于|开|中|为|的|了|新|交)/gu;
+const FLOW_MARKER =
+  /(?:派发|下发|分发|分配|提交|转交|交给|开|创建|建立|准备|启动|初始化|执行|运行|处理|等待|接单|开始|确认)/;
+
+function isWorkflowOnly(text: string): boolean {
+  const rest = text
+    .replace(WORKFLOW_WORD, '')
+    .replace(/[\s，,。；;！!？?…·:：、\-—/]/gu, '');
+  return rest === '' && FLOW_MARKER.test(text);
+}
+
+/**
+ * 过滤掉没有信息量的通用运行态占位文案：空白、「执行中」这类状态词，以及派发阶段的流程占位
+ * （「已派发，正在开任务会话」）。卡片与弹窗顶部已有「进行中」徽标，只有真正具体的进度才值得再占一行。
  */
 export function meaningfulProgress(progress?: string | null): string {
   const text = trimmed(progress);
-  if (!text || GENERIC_RUNNING_PROGRESS.has(text)) return '';
+  if (!text || GENERIC_RUNNING_PROGRESS.has(text) || isWorkflowOnly(text)) return '';
   return text;
 }
 
