@@ -25,6 +25,7 @@ export interface TrackedDirectTool {
 
 export interface ProjectableQueueItem {
   id: string;
+  clientSubmissionId?: string;
   displayText: string;
   mode: 'followUp';
   origin: 'user' | 'bot' | 'system';
@@ -107,6 +108,7 @@ export class AcpStreamProjector {
       });
     const queue: QueuedSubmission[] = run.queue.map((item) => ({
       id: item.id,
+      ...(item.clientSubmissionId ? { clientSubmissionId: item.clientSubmissionId } : {}),
       text: item.displayText,
       mode: item.mode,
       origin: item.origin,

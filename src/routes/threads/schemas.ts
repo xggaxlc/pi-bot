@@ -43,6 +43,7 @@ export const sendMessageSchema = obj({
   replyToEntryId: opt(str()),
   stagedUploads: opt(arr(str())),
   existingAttachments: opt(arr(existingAttachmentSchema)),
+  clientSubmissionId: opt(str()),
 });
 
 export const markReadSchema = obj({
