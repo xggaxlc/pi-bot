@@ -50,8 +50,6 @@ export type CodexAgentMode = CodexBuiltinAgentMode | `permission-profile:${strin
 export type CodexInitialAgentMode = Exclude<CodexBuiltinAgentMode, 'agent'>;
 
 const PERMISSION_PROFILE_PREFIX = 'permission-profile:';
-// codex-acp 的档位 id 永远不会含空白或控制字符；带这些的值不可能被精确匹配。
-const AGENT_MODE_CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 
 /**
  * `codex-acp` 的 `getInitialAgentMode()` 用精确匹配（`_AgentMode.find()`），接不住的值会静默回落到 `agent`
@@ -67,7 +65,8 @@ export function isCodexAgentMode(value: string): value is CodexAgentMode {
     profileId.length > 0 &&
     profileId.trim() === profileId &&
     !/\s/.test(profileId) &&
-    !AGENT_MODE_CONTROL_CHARS.test(profileId)
+    // codex-acp 的档位 id 不含控制字符；带这些的值不可能被精确匹配。
+    [...profileId].every((ch) => ch.codePointAt(0)! > 0x20 && ch.codePointAt(0) !== 0x7f)
   );
 }
 

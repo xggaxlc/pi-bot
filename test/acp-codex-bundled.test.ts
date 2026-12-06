@@ -10,11 +10,9 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-acp-codex-'));
 process.env.PI_BOT_DATA = process.env.PI_BOT_DATA || dataDir;
 
 const {
-  CODEX_BUILTIN_AGENT_MODES,
   applyBundledAcpEnvDefaults,
   isBundledCodexCommand,
   isCodexAcpCommand,
-  isCodexAgentMode,
   resolveAcpSpawnSpec,
   resolveCodexInitialAgentMode,
 } = await import('../src/runtime/acp/bundled-command.js');
