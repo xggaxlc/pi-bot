@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { PanelRightClose } from 'lucide-react';
 import type { BoardTask, BotConfig, ExtensionView, LiveStateView, ModelInfo, ScheduledTask } from '../../types';
 import { usePresence } from '../../lib/usePresence';
+import { useSlice } from '../../store/useStore';
 import { Hint } from '../../components/Tooltip';
 import type { TopicsPanelData } from '../sidebar/TopicList';
 import { RuntimeSection } from '../inspector/RuntimeSection';
@@ -106,6 +107,10 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
   const [width, setWidth] = useState<number>(() => readStoredInspectorWidth());
   const [resizing, setResizing] = useState(false);
   const { present, visible } = usePresence(open, 170);
+  const acpAgents = useSlice((state) => state.session.acpAgents);
+  const linkedAcpAgent = activeBot?.acpAgentId
+    ? acpAgents.find((agent) => agent.id === activeBot.acpAgentId)
+    : undefined;
 
   const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
     if (typeof window === 'undefined') return;
@@ -201,6 +206,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             botId={activeBot?.id}
             isAcpBot={Boolean(activeBot?.acpAgentId)}
             acpAgentId={activeBot?.acpAgentId}
+            supportsAcpUsage={linkedAcpAgent?.supportsUsage !== false}
             developerMode={developerMode}
           />
 

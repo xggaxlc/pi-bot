@@ -21,6 +21,7 @@ import type {
 } from '../../contracts/acp.js';
 import { ACP_AUTH_REQUIRED_MESSAGE } from '../../domain/acp-config.js';
 import { createLogger } from '../../log.js';
+import { resolveAcpSpawnSpec } from './bundled-command.js';
 import {
   AcpClientError,
   buildUsageCommandArgs,
@@ -224,7 +225,8 @@ export async function spawnAndInitializeProcess(
   },
 ): Promise<SpawnedConnection> {
   const cwd = resolveWorkingDir(options.cwd ?? config.cwd);
-  const child = spawn(config.command, config.args ?? [], {
+  const spec = resolveAcpSpawnSpec(config.command, config.args ?? []);
+  const child = spawn(spec.command, spec.args, {
     cwd,
     env: buildAcpChildEnv(config.env),
     stdio: ['pipe', 'pipe', 'pipe'],

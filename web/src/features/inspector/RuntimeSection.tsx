@@ -17,6 +17,8 @@ interface RuntimeSectionProps {
   /** ACP Bot 不支持原生工具轮次、TTFT/TPS 指标、提示词预览与平台压缩监控，启用后隐藏不支持的项。 */
   isAcpBot?: boolean;
   acpAgentId?: string | null;
+  /** 该 ACP 智能体是否支持订阅额度查询（当前仅 Antigravity `agy` 支持）。 */
+  supportsAcpUsage?: boolean;
   /**
    * 开发者视图开关（`ui.showTools`）。关着时「本轮提示词 / 系统提示词」既不发请求也不渲染 —— 普通视图的 DOM 里
    * 一个字节都没有（判据：`test/prompt-preview.test.ts` 的反控）。
@@ -30,6 +32,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   botId,
   isAcpBot = false,
   acpAgentId,
+  supportsAcpUsage = true,
   developerMode = false,
 }) => {
   // `ChatArea` 用 `liveControlEqual` 订阅，token 帧交回的是上一份对象（#676）：`partial` 等流式字段
@@ -120,8 +123,10 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   }
   const collapsedSummaryText = collapsedParts.join(' · ');
 
+  const showAcpUsage = Boolean(isAcpBot && acpAgentId && supportsAcpUsage !== false);
+
   const subtitleText = isAcpBot
-    ? acpAgentId
+    ? showAcpUsage
       ? '上下文 · 订阅额度'
       : '上下文'
     : metricCards.length > 0
@@ -213,7 +218,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
         </div>
 
         {/* 1.5 ACP 账号订阅额度（按需点击触发，不后台轮询） */}
-        {isAcpBot && acpAgentId && <AcpUsageQuota agentId={acpAgentId} variant="inspector" />}
+        {showAcpUsage && acpAgentId && <AcpUsageQuota agentId={acpAgentId} variant="inspector" />}
 
         {/* 2. 扩展声明的运行指标卡（ui.runtimeMetrics） */}
         {!isAcpBot && <RuntimeMetricsSlot cards={metricCards} />}

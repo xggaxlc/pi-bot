@@ -117,7 +117,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
           <span>外部智能体 (ACP)</span>
         </h2>
         <p className="text-[11.5px] text-[var(--text-muted)] mt-0.5 leading-relaxed">
-          通过 Agent Client Protocol 挂载官方编码智能体（如 Google Antigravity），Bot 可将复杂编码任务整体委派给它执行。
+          通过 Agent Client Protocol 挂载官方编码智能体（如 Google Antigravity、OpenAI Codex），Bot 可将复杂编码任务整体委派给它执行。
         </p>
       </div>
 
@@ -160,7 +160,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
     <div className="p-2.5 rounded-[var(--radius-md)] bg-amber-50 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/50 flex items-start gap-2 text-amber-800 dark:text-amber-300 text-[11px] leading-relaxed">
       <Shield className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
       <span>
-        委派是高信任操作：外部智能体以<strong className="font-semibold">当前用户身份</strong>在本机运行，能读写文件、执行命令、访问网络，不受平台沙箱与凭据隔离保护；每次委派都需要你审批。请不要把密钥、令牌或私密数据写进委派内容；一份 Antigravity 授权只供一个用户使用，不要多人共享或转作通用模型代理。
+        委派是高信任操作：外部智能体以<strong className="font-semibold">当前用户身份</strong>在本机运行，能读写文件、执行命令、访问网络，不受平台沙箱与凭据隔离保护；每次委派都需要你审批。请不要把密钥、令牌或私密数据写进委派内容；一份个人授权（如 Antigravity）只供一个用户使用，不要多人共享或转作通用模型代理。
       </span>
     </div>
 
@@ -344,7 +344,9 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                     </p>
                   )}
 
-                  {isReady && <AcpUsageQuota agentId={agent.id} variant="card" />}
+                  {isReady && agent.supportsUsage !== false && (
+                    <AcpUsageQuota agentId={agent.id} variant="card" />
+                  )}
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
@@ -354,7 +356,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                     onCheckedChange={() => onToggleEnabled(agent)}
                     aria-label={`${enabled ? '禁用' : '启用'} ${agent.name}`}
                   />
-                  {enabled && (
+                  {enabled && (!isReady || agent.authMethods.length > 0) && (
                     <button
                       type="button"
                       onClick={() => onAuthLogin(agent)}
@@ -403,7 +405,9 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                     )}
                     <span>测试</span>
                   </button>
-                  {isReady && <AcpCardUsageButton agentId={agent.id} />}
+                  {isReady && agent.supportsUsage !== false && (
+                    <AcpCardUsageButton agentId={agent.id} />
+                  )}
                   <button
                     type="button"
                     onClick={() => onEdit(agent)}
@@ -425,6 +429,38 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
             </article>
           );
         })}
+
+        {(() => {
+          const configuredSet = new Set(agents.map((a) => a.id));
+          const remainingPresets = ACP_PRESETS.filter((preset) => !configuredSet.has(preset.id));
+          if (remainingPresets.length === 0) return null;
+          return (
+            <div className="pt-1 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3 py-2">
+              <span className="text-[11px] text-[var(--text-muted)]">还可快速接入官方预设：</span>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {remainingPresets.map((preset) => {
+                  const isAdding = addingPresetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={Boolean(addingPresetId)}
+                      onClick={() => (onQuickAdd ? onQuickAdd(preset) : onAdd(preset))}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
+                    >
+                      {isAdding ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Plus className="w-3 h-3" />
+                      )}
+                      <span>{isAdding ? '添加中…' : preset.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
       </div>
     )}
   </div>

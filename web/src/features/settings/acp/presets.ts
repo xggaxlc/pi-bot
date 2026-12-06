@@ -23,4 +23,14 @@ export const ACP_PRESETS: readonly AcpPreset[] = [
     recommended: true,
     hint: '默认参数已填好，直接保存即可。保存后点击列表中的「授权登录」完成 Google 登录（支持本机浏览器或远程授权码），仅限个人自用。',
   },
+  {
+    id: 'codex',
+    name: 'OpenAI Codex',
+    command: 'codex-acp',
+    args: [],
+    description:
+      'OpenAI Codex 编码智能体（已内置适配器），自动沿用本机 Codex CLI 模型与自定义服务商配置',
+    permissionMode: 'auto_allow',
+    hint: '适配器已内置于 pi-bot，保存即用。未登录 ChatGPT 订阅时会自动沿用 ~/.codex/config.toml 中已配置的模型与服务商；也可在下方「高级设置」通过环境变量或 -c 参数单独覆盖。',
+  },
 ];

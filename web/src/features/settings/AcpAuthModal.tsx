@@ -77,15 +77,35 @@ function methodLabel(method: AcpAuthMethodView): string {
   }
   if (method.id === 'oauth-business') return 'Gemini Enterprise 企业账号登录';
   if (method.id === 'gemini-api-key') return '使用 GEMINI_API_KEY 环境变量';
+  if (
+    method.id === 'api-key' ||
+    method.id === 'codex-api-key' ||
+    method.id === 'openai-api-key'
+  ) {
+    return '使用 API Key 认证（或沿用本机自定义服务商）';
+  }
+  if (method.id === 'chat-gpt' || method.id === 'chatgpt') {
+    return 'ChatGPT 订阅账号登录';
+  }
   return method.name;
 }
 
 function methodHint(method: AcpAuthMethodView): string | undefined {
   if (method.id === 'terminal-login' || method.type === 'terminal') {
-    return '在当前浏览器打开 Google 官方授权页并粘贴授权码完成登录，不会拉起远程服务器浏览器。';
+    return '在当前浏览器打开官方授权页并粘贴授权码完成登录，不会拉起远程服务器浏览器。';
   }
   if (method.id === 'oauth-personal') {
     return '会在部署 pi-bot 的机器上打开浏览器窗口；远程访问请改选上方「网页授权码登录」。';
+  }
+  if (
+    method.id === 'api-key' ||
+    method.id === 'codex-api-key' ||
+    method.id === 'openai-api-key'
+  ) {
+    return '使用环境变量中的 API Key（如 OPENAI_API_KEY / CODEX_API_KEY）；若已在 ~/.codex/config.toml 配好其他模型服务商，可直接点「测试」使用，无需重复登录。';
+  }
+  if (method.id === 'chat-gpt' || method.id === 'chatgpt') {
+    return '使用 ChatGPT 账号授权登录；若使用自定义模型或 API Key，无需选择此项。';
   }
   return method.description;
 }
@@ -239,7 +259,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
           <div className="space-y-3">
             <div className="p-3 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] space-y-2">
               <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
-                1. 点击下方按钮打开 Google 官方授权页面并登录您的账号：
+                1. 点击下方按钮打开官方授权页面并登录您的账号：
               </p>
               {safeUrl ? (
                 <a

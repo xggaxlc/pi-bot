@@ -1,3 +1,4 @@
+import path from 'node:path';
 import {
   RequestError,
   type AuthMethod,
@@ -11,6 +12,8 @@ import {
   type SessionConfigSelectOption,
 } from '@agentclientprotocol/sdk';
 import type {
+  AcpAgentConfig,
+  AcpAgentInfoView,
   AcpAuthMethodView,
   AcpOptionChoiceView,
   AcpPermissionMode,
@@ -264,6 +267,19 @@ function resolveWindowOrder(win?: string): number {
   if (lower === '5h' || lower === '5_hour') return 0;
   if (lower === 'weekly' || lower === 'week' || lower === '7d') return 1;
   return 2;
+}
+
+export function supportsAcpUsageCli(
+  config: Pick<AcpAgentConfig, 'command'>,
+  agentInfo?: AcpAgentInfoView,
+): boolean {
+  const cmdBase = path
+    .basename(config.command.trim())
+    .replace(/\.(exe|cmd|bat)$/i, '')
+    .toLowerCase();
+  if (cmdBase === 'agy') return true;
+  const infoText = `${agentInfo?.name ?? ''} ${agentInfo?.title ?? ''}`;
+  return /antigravity/i.test(infoText);
 }
 
 export function buildUsageCommandArgs(agentArgs: readonly string[]): string[] {

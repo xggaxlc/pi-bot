@@ -4,7 +4,7 @@
 
 ## 一句话
 
-平台可以把自己的一段活**整包委派**给一个外部编码智能体（今天是 Google Antigravity 的官方 CLI，`agy acp`），
+平台可以把自己的一段活**整包委派**给一个外部编码智能体（目前已内置支持 OpenAI Codex `@agentclientprotocol/codex-acp`，同时支持外部安装的 Google Antigravity 官方 CLI `agy acp`），
 用 ACP（Agent Client Protocol）跑在我们自己的服务器上。它是**高信任委派**，不是沙箱。
 
 ## 信任模型（读这一节就够决定要不要用）
@@ -19,6 +19,12 @@
 - 子进程环境由 `buildAcpChildEnv()` 构造：剥离 `PI_BOT_*`、`PI_MODELS_PATH`、`PI_ACP_CONFIG_PATH`、
   `PI_MCP_CONFIG_PATH` 等平台专属键（agent 自己配的 `env` 也补不回来），保留 CLI 自用的模型厂商 key
   （`GEMINI_API_KEY` 等）。外部 CLI 看不到数据目录，也看不到别的 Bot 的记忆。
+
+## 内置与外部 CLI 分工及 Codex 配置约定
+
+- **OpenAI Codex（`codex-acp`）**：`@agentclientprotocol/codex-acp` 直接作为 `pi-bot` 的 npm 依赖内置，由 `src/runtime/acp/bundled-command.ts`（`resolveAcpSpawnSpec()`）把命令 `codex-acp` 透明解析到随仓库安装的入口脚本，用户一键接入后无需额外全局安装即可启动。`codex-acp` 默认继承本机 `~/.codex/config.toml` 中已配置的模型、自定义服务商（`model_provider` / `[model_providers.*]`）与环境凭据；如需按智能体单独覆盖，可在配置页「高级设置」通过环境变量或 `-c` 参数传入。
+- **Google Antigravity（`agy acp`）**：`agy` 是 Google 外部发布的原生可执行文件，受 Antigravity 用户协议约束，不打入 npm 依赖，仍要求部署机自行安装 `agy` 并位于 `PATH` 中。
+- **订阅额度查询门控（`supportsUsage`）**：`--print /usage --output-format json` 是 `agy` 私有 CLI 能力，并非 ACP 标准接口；后端通过 `supportsAcpUsageCli()` 判定并下发 `AcpAgentStatus.supportsUsage`，UI（`AcpTab` 与工作台 `RuntimeSection`）对不支持的智能体（如 Codex）自动隐藏订阅额度入口。
 
 ## Antigravity 用户协议约束（我们的实现必须守住）
 
@@ -75,13 +81,13 @@ proxy 或外部推理后端、共享或转售个人 entitlement。对应到代�
 | 关注点 | 位置 |
 | --- | --- |
 | 工具与 cwd 校验 | `src/plugins/acp.ts` |
-| ACP 直聊运行时与工具映射 | `src/runtime/acp-direct-chat.ts` |
+| ACP 直聊运行时与工具映射 | `src/runtime/acp/direct-chat/`、`src/runtime/acp/tool-mapping.ts` |
 | ACP 平台系统提示词 | `src/runtime/acp-platform-prompt.ts` |
-| 子进程 / 会话 / 探测缓存 | `src/runtime/acp-manager.ts` |
-| 平台 MCP 桥接与 `remote_bash` 托管 | `src/runtime/acp-platform-bridge.ts`、`src/runtime/acp-mcp-stdio.mjs` |
+| 子进程 / 内置命令解析 / 会话 / 探测缓存 | `src/runtime/acp/manager/`、`src/runtime/acp/process-pool.ts`、`src/runtime/acp/bundled-command.ts`、`src/runtime/acp/probe-cache.ts` |
+| 平台 MCP 桥接与 `remote_bash` 托管 | `src/runtime/acp-platform-bridge/`、`src/runtime/acp-mcp-stdio.mjs` |
 | 登录与授权码 | `src/runtime/acp-auth.ts` |
 | 配置校验与 `acp.json` | `src/domain/acp-config.ts` |
 | 审批能力 `acp.delegate` | `src/runtime/approvals.ts`、`src/domain/security.ts` |
 | HTTP 路由 | `src/routes/acp.ts` |
-| 直连会话与排队控制 | `src/runtime/acp-direct-chat.ts`、`src/runtime/conversation-service.ts` |
-| 设置页 | `web/src/features/settings/AcpTab.tsx`、`EditAcpModal.tsx` |
+| 直连会话与排队控制 | `src/runtime/acp/direct-chat/`、`src/runtime/conversation-service/` |
+| 设置页 | `web/src/features/settings/AcpTab.tsx`、`EditAcpModal.tsx`、`AcpAuthModal.tsx` |

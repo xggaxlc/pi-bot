@@ -7,6 +7,7 @@ import type { Readable, Writable } from 'node:stream';
 import { AGENT_METHODS } from '@agentclientprotocol/sdk';
 import type { AcpAgentConfig, AcpAuthAttemptView, AcpAuthMethodView } from '../contracts/acp.js';
 import { filterSafeTerminalAuthEnv, loadAcpConfig } from '../domain/acp-config.js';
+import { resolveAcpSpawnSpec } from './acp/bundled-command.js';
 import {
   AcpClientError,
   AcpClientManager,
@@ -343,8 +344,9 @@ export class AcpAuthFlow {
       ACP_INTERACTIVE_LOGIN: '1',
       ...safeExtraEnv,
     };
-    const args = [...(config.args ?? []), ...(method.args ?? [])];
-    const child = spawn(config.command, args, {
+    const rawArgs = [...(config.args ?? []), ...(method.args ?? [])];
+    const spec = resolveAcpSpawnSpec(config.command, rawArgs);
+    const child = spawn(spec.command, spec.args, {
       cwd,
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -382,7 +384,7 @@ export class AcpAuthFlow {
           attempt.authorizationUrl = url;
           attempt.status = 'waiting_code';
           attempt.promptMessage =
-            '请在浏览器打开上方 Google 授权链接并完成登录，然后将页面给出的授权码粘贴到下方提交。';
+            '请在浏览器打开上方官方授权链接并完成登录，然后将页面给出的授权码粘贴到下方提交。';
           urlReadyResolve?.();
         }
       }

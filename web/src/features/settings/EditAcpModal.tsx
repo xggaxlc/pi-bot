@@ -526,7 +526,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                     value={name}
                     disabled={submitting}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="Google Antigravity"
+                    placeholder={selectedPreset.name}
                     className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                   />
                 </div>
@@ -631,7 +631,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                     value={name}
                     disabled={submitting}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="Google Antigravity"
+                    placeholder={agent.name || agent.id}
                     className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                   />
                 </div>

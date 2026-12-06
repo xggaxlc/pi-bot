@@ -5,9 +5,15 @@ export {
 } from '../process-pool.js';
 
 export {
+  isBundledCodexCommand,
+  resolveAcpSpawnSpec,
+} from '../bundled-command.js';
+
+export {
   AcpClientError,
   resolveThinkingValue,
   selectPermissionOutcome,
+  supportsAcpUsageCli,
   buildUsageCommandArgs,
   parseAcpUsageJson,
 } from '../protocol-options.js';
