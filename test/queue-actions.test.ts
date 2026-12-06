@@ -246,3 +246,43 @@ test('interruptQueueItem returns false for non-existent submissionId', async () 
   assert.equal(success, false);
   await clearRunning();
 });
+
+test('POST /api/bots/:id/messages persists clientSubmissionId and projects it on liveState.queue', async () => {
+  await fakeRunning();
+
+  const firstRes = await app.request(`/api/bots/${encodeURIComponent(bot.id)}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      text: '检查日志',
+      mode: 'followUp',
+      threadId: dmKey,
+      clientSubmissionId: 'cid-log-1',
+    }),
+  });
+  assert.equal(firstRes.status, 200);
+
+  const secondRes = await app.request(`/api/bots/${encodeURIComponent(bot.id)}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      text: '检查日志并总结',
+      mode: 'followUp',
+      threadId: dmKey,
+      clientSubmissionId: 'cid-log-2',
+    }),
+  });
+  assert.equal(secondRes.status, 200);
+
+  const live = await platform.liveState(dmKey);
+  assert.deepEqual(
+    live.queue?.map((q) => ({ text: q.text, clientSubmissionId: q.clientSubmissionId })),
+    [
+      { text: '检查日志', clientSubmissionId: 'cid-log-1' },
+      { text: '检查日志并总结', clientSubmissionId: 'cid-log-2' },
+    ],
+  );
+
+  await drainQueue();
+  await clearRunning();
+});
