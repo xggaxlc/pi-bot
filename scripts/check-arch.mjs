@@ -89,7 +89,25 @@ const IMPORT_RULES = [
     why: 'cli 是进程外壳（命令、升级、daemon）。服务端反向依赖它，就没法在不带 CLI 的环境里跑服务。'
       + ' 纯工具（如 git 可执行文件解析）例外。',
   },
+  {
+    id: 'routes-no-server',
+    title: 'src/routes 不得依赖 src/server',
+    from: [/^src\/routes(?:\.ts$|\/)/],
+    to: [/^src\/server(?:\.ts$|\/)/],
+    allow: [],
+    why: '路由模块从 registerX(app, platform) 参数拿依赖，回指 server.ts 会形成环并破坏分层。',
+  },
+  {
+    id: 'contracts-no-internal',
+    title: 'src/contracts 不得依赖契约目录外的仓库模块',
+    from: [/^src\/contracts(?:\.ts$|\/)/],
+    to: [/^(?!src\/contracts(?:\.ts$|\/)).+/],
+    allow: [],
+    why: 'src/contracts 是前后端共享的纯 TypeScript 契约，不得引入服务端域/存储/路由/运行时实现。',
+  },
 ];
+
+const CONTRACTS_FORBIDDEN_EXTERNAL = /^(?:node:|hono(?:\/|$)|@earendil-works\/)/;
 
 const BASELINE_RELATIVE = path.join('scripts', 'check-arch-baseline.json');
 
@@ -314,6 +332,7 @@ function resolveSpecifier(root, fromRelative, specifier, aliases) {
 function scan(root) {
   const files = new Map(); // 相对路径 → 行数
   const edges = []; // { from, to, kind, specifier }
+  const contractExternals = []; // { from, specifier }
   const aliases = readAliases(root);
 
   for (const directory of ROOTS) {
@@ -331,6 +350,9 @@ function scan(root) {
         if (kind === undefined) return;
         const specifier = node.source?.value;
         if (typeof specifier !== 'string') return;
+        if (/^src\/contracts(?:\.ts$|\/)/.test(relative) && CONTRACTS_FORBIDDEN_EXTERNAL.test(specifier)) {
+          contractExternals.push({ from: relative, specifier });
+        }
         const to = resolveSpecifier(root, relative, specifier, aliases);
         if (to === undefined) return;
         edges.push({ from: relative, to, kind, specifier });
@@ -345,7 +367,7 @@ function scan(root) {
     .filter((edge) => !files.has(edge.to))
     .map((edge) => ({ ...edge, existsAsFile: isFile(path.join(root, edge.to)) }));
 
-  return { files, edges, dangling };
+  return { files, edges, dangling, contractExternals };
 }
 
 // ------------------------------------------------------------------ 规则 1：值循环
@@ -520,7 +542,7 @@ function writeBaseline(root, { violations, files }) {
 
 function main() {
   const options = parseArgs(process.argv.slice(2));
-  const { files, edges, dangling } = scan(options.root);
+  const { files, edges, dangling, contractExternals } = scan(options.root);
 
   if (files.size === 0) {
     console.error(`check-arch: ${options.root} 下没有扫到源码（${ROOTS.join(' / ')}），不给一个空树发合格证`);
@@ -570,6 +592,13 @@ function main() {
     problems.push(
       `${cycles.length} 个运行期值循环（初始化顺序会决定拿到完整模块还是 undefined）：\n`
         + cycles.map((component) => `    ${describeCycle(component, '\n    ↕ ')}`).join('\n'),
+    );
+  }
+
+  if (contractExternals.length > 0) {
+    problems.push(
+      `${contractExternals.length} 条 src/contracts 禁止的外部运行时依赖（不得引入 node:* / hono / @earendil-works/*）：\n`
+        + contractExternals.map(({ from, specifier }) => `    ${from} → ${specifier}`).join('\n'),
     );
   }
 

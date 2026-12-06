@@ -21,7 +21,7 @@ const ATTEMPT_TTL_MS = 10 * 60_000;
 const INITIAL_URL_WAIT_MS = 4_000;
 const MAX_CODE_BYTES = 4096;
 // Intentionally strip ANSI CSI escape sequences emitted by interactive terminal login CLIs.
-// oxlint-disable-next-line eslint/no-control-regex
+// oxlint-disable-next-line eslint/no-control-regex -- intentionally strip ANSI CSI escape sequences
 const ANSI_ESCAPE_RE = /\u001b\[[0-9;?]*[a-zA-Z]/g;
 const HTTPS_URL_RE = /https:\/\/[^\s"'<>()]+/;
 

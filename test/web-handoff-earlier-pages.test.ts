@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { importWeb } from './helpers/web.js';
+import { importWeb, readWebSource } from './helpers/web.js';
 
 /**
  * 执行控制台的长执行读取：**Spec 与窗口解耦** + **更早的步骤按页加载且不被刷新冲掉**。
@@ -210,7 +209,7 @@ test('an empty first screen with a server cursor can still load earlier visible 
 test('the poll path clears the Spec card when the server has no instruction', () => {
   // 首屏写 `res?.specEntry ?? null`，轮询那条读口原先只在有值时才写：服务端说「没有」（会话重置、切 target 之后）
   // 时旧任务的指令会留在卡上。两条读口必须同口径。
-  const source = readFileSync(new URL('../web/src/features/chat/handoff/use-bot-handoff/hook.ts', import.meta.url), 'utf8');
+  const source = readWebSource('features/chat/handoff/use-bot-handoff/hook.ts');
   const writes = [...source.matchAll(/setSpecEntry\(([^;]*?)\);/g)].map((match) => match[1]);
   assert.ok(writes.length >= 3, `写 Spec 的地方应当有三处以上，实际 ${writes.length} 处`);
   const fromServer = writes.filter((text) => text.includes('specEntry'));

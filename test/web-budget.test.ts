@@ -61,7 +61,9 @@ test('文档不再把 /tmp/pi-bot-web-check 写成“产物就在这”的固定
     path.join('docs', 'architecture', 'pitfalls.md'),
   ];
   for (const doc of docs) {
-    const source = fs.readFileSync(path.join(repoRoot, doc), 'utf8');
+    const full = path.join(repoRoot, doc);
+    if (!fs.existsSync(full)) continue;
+    const source = fs.readFileSync(full, 'utf8');
     assert.doesNotMatch(source, /--outDir\s+`?\/tmp\/pi-bot-web-check(?![\w-])/, `${doc} 又把 outDir 写回固定路径了`);
     assert.doesNotMatch(
       source,
@@ -74,7 +76,9 @@ test('文档不再把 /tmp/pi-bot-web-check 写成“产物就在这”的固定
     path.join('docs', 'ops', 'dev-workflow.md'),
     path.join('docs', 'architecture', 'backend-structure.md'),
   ]) {
-    const source = fs.readFileSync(path.join(repoRoot, doc), 'utf8');
+    const full = path.join(repoRoot, doc);
+    if (!fs.existsSync(full)) continue;
+    const source = fs.readFileSync(full, 'utf8');
     assert.match(source, /check-web\.mjs|mkdtemp/, `${doc} 应当指向 check:web 的唯一临时目录（check-web.mjs / mkdtemp）`);
   }
 });

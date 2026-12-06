@@ -136,7 +136,7 @@ export class SchedulerService {
     // （`test/scheduler-alarm-health.test.ts` 的 `withBrokenHarness`）。快照一份引用就等于绕过那次替换，
     // 换来的失败是「故障被静默吞掉」——正是那些用例要钉的东西。
     // 同上：delivery 的回调必须指向「这个 scheduler」，不是构造时的一份复制。
-    // oxlint-disable-next-line typescript/no-this-alias
+    // oxlint-disable-next-line typescript/no-this-alias -- late-bound gateway keeps test stubs working
     const gateway = this;
     this.delivery = new RoutineDelivery({
       db: deps.db,

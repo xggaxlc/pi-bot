@@ -104,6 +104,8 @@ test('built-in perf-metrics extension: discovery, delete protection, export, ins
   assert.equal(cloned.ok, true, cloned.errors.join('; '));
 
   // 4. Render REAL RuntimeSection, MessageFooterSlot & ExtensionsTabView with loaded built-in perf-metrics
+  // Filter to perf-metrics for UI assertions so adding future built-in extensions stays isolated.
+  const perfOnlyExtensions = () => host.listExtensions().filter((e) => e.id === 'perf-metrics');
   const { RuntimeSection } = await importWeb('features/inspector/RuntimeSection.tsx');
   const { MessageFooterSlot } = await importWeb('features/extensions/MessageFooterSlot.tsx');
   const { ExtensionsTabView } = await importWeb('features/settings/ExtensionsTab.tsx');
@@ -127,7 +129,7 @@ test('built-in perf-metrics extension: discovery, delete protection, export, ins
   const htmlEnabled = await renderUi(
     h(RuntimeSection, {
       liveState,
-      extensions: host.listExtensions(),
+      extensions: perfOnlyExtensions(),
       botId: 'bot-a',
       developerMode: false,
     }),
@@ -151,7 +153,7 @@ test('built-in perf-metrics extension: discovery, delete protection, export, ins
   const htmlEmpty = await renderUi(
     h(RuntimeSection, {
       liveState: { conversationId: 'conv-1', running: false, partial: '', tools: [], turns: 0, maxTurns: 200 },
-      extensions: host.listExtensions(),
+      extensions: perfOnlyExtensions(),
       botId: 'bot-a',
     }),
   );
@@ -168,7 +170,7 @@ test('built-in perf-metrics extension: discovery, delete protection, export, ins
     toolCallCount: 3,
   };
   assert.equal(
-    await renderUi(h(MessageFooterSlot, { extensions: host.listExtensions(), botId: 'bot-a', telemetry })),
+    await renderUi(h(MessageFooterSlot, { extensions: perfOnlyExtensions(), botId: 'bot-a', telemetry })),
     '',
   );
 
@@ -185,7 +187,7 @@ test('built-in perf-metrics extension: discovery, delete protection, export, ins
   const htmlConfigured = await renderUi(
     h(RuntimeSection, {
       liveState,
-      extensions: host.listExtensions(),
+      extensions: perfOnlyExtensions(),
       botId: 'bot-a',
     }),
   );
@@ -194,7 +196,7 @@ test('built-in perf-metrics extension: discovery, delete protection, export, ins
   assert.ok(htmlConfigured.includes('data-ui="runtime-tps"'));
 
   const htmlFooter = await renderUi(
-    h(MessageFooterSlot, { extensions: host.listExtensions(), botId: 'bot-a', telemetry }),
+    h(MessageFooterSlot, { extensions: perfOnlyExtensions(), botId: 'bot-a', telemetry }),
   );
   assert.equal(htmlFooter.includes('缓存'), false, 'showCacheHit=false also applies to messageFooter');
   assert.ok(htmlFooter.includes('首字'));
@@ -206,7 +208,7 @@ test('built-in perf-metrics extension: discovery, delete protection, export, ins
   const htmlOtherBot = await renderUi(
     h(RuntimeSection, {
       liveState,
-      extensions: host.listExtensions(),
+      extensions: perfOnlyExtensions(),
       botId: 'bot-b',
     }),
   );
@@ -222,7 +224,7 @@ test('built-in perf-metrics extension: discovery, delete protection, export, ins
   const htmlDisabled = await renderUi(
     h(RuntimeSection, {
       liveState,
-      extensions: host.listExtensions(),
+      extensions: perfOnlyExtensions(),
       botId: 'bot-a',
     }),
   );

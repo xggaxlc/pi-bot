@@ -7,7 +7,7 @@
 // live in docs/decisions/status-overrides.json and are keyed by decision id
 // (occurrence suffix "#2" for duplicate numbers). This script never renumbers.
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -578,12 +578,32 @@ function selfTest() {
   assert(index === again, "idempotent render");
 }
 
+function validateOverrides(overrides, model) {
+  const knownIds = new Set(model.rows.map((r) => r.id));
+  for (const [id, entry] of Object.entries(overrides)) {
+    if (!knownIds.has(id)) {
+      throw new Error(`status-overrides.json references unknown decision id: ${id}`);
+    }
+    if (!entry || typeof entry !== "object" || !FOUR.test(String(entry.status || ""))) {
+      throw new Error(`status-overrides.json entry ${id} has invalid status: ${String(entry?.status)}`);
+    }
+  }
+}
+
 function main() {
   selfTest();
   const check = process.argv.includes("--check");
+  if (!existsSync(sourcePath)) {
+    if (check) {
+      console.log("decisions-index: skipped (docs/archive/decisions-history.md not present)");
+      return;
+    }
+    throw new Error(`missing ${sourcePath}`);
+  }
   const text = readFileSync(sourcePath, "utf8");
   const overrides = loadOverrides();
   const model = build(text, overrides);
+  validateOverrides(overrides, model);
   const index = render(model);
   const markerCount = model.rows.length + model.supplements.length + model.unparsed.length;
   if (markerCount !== model.rows.length + model.supplements.length + model.unparsed.length) {

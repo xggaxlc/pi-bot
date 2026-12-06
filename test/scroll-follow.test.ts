@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 
 import { createRequire } from 'node:module';
 import { h, importWeb, readWebSource, webRoot } from './helpers/web.js';
@@ -11,15 +9,9 @@ const requireFromWeb = createRequire(path.join(webRoot, 'package.json'));
 const { act, create } = requireFromWeb('react-test-renderer');
 (globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const currentDir = path.dirname(fileURLToPath(import.meta.url));
-const scrollFollowSourcePath = path.resolve(
-  currentDir,
-  '../web/src/features/chat/area/useChatScrollFollow.ts',
-);
-
 test('防回归断言：useChatScrollFollow 源码中绝不出现 smooth 滚动动画', () => {
   // 必须真实读取文件，禁止 mock
-  const source = fs.readFileSync(scrollFollowSourcePath, 'utf8');
+  const source = readWebSource('features/chat/area/useChatScrollFollow.ts');
 
   assert.equal(
     /smooth/i.test(source),

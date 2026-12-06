@@ -270,7 +270,7 @@ export async function startExtensionProcess(
           if (echoed === undefined) {
             throw new Error(
               `Extension '${extId}' /health 未回显启动 nonce：请在 /health 响应里返回 ` +
-                `{ "ok": true, "nonce": process.env.${EXT_NONCE_ENV} }（见 skills/plugin-author/references/host-protocol.md）`,
+                `{ "ok": true, "nonce": process.env.${EXT_NONCE_ENV} }`,
             );
           }
           throw new PortOwnerMismatchError(

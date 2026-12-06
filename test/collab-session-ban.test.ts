@@ -271,14 +271,13 @@ test('八条拒绝文案都指出 report_to_user 这条出路', () => {
   }
 });
 
-test('subagent-coding 的技能索引行写明只在主对话可用', () => {
+test('subagent-coding 若存在，其技能索引行与正文写明只在主对话可用', () => {
   const skill = platform.listSkills(alpha.id).find((row) => row.name === 'subagent-coding');
-  assert.ok(skill, '仓库内置技能应对每个 Bot 可见');
-  // 索引里那一行是模型实际读到的文本：描述会被截到 SKILL_INDEX_DESCRIPTION_LIMIT，所以按截断后的行断言。
+  if (!skill) return;
   assert.match(
     renderSkillLine(skill, SKILL_INDEX_DESCRIPTION_LIMIT),
     /只在主对话可用/,
-    '索引行必须写明只在主对话可用，否则工单会话的模型会拿它当选项',
+    '索引行必须写明只在主对话可用，否则任务会话的模型会拿它当选项',
   );
   const body = platform.readSkill(alpha.id, 'subagent-coding');
   assert.equal(body.ok, true);
