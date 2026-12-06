@@ -285,8 +285,10 @@ export async function handleBotsUpdate(args: PlatformToolArgs, ctx: ActionContex
   }
   if (f.presentKeys.has('acpAgentId')) {
     next.acpAgentId = f.acpAgentId;
-    if (!f.acpAgentId) {
-      // 解绑级联清理：留着 acpModel / acpThinkingLevel 就是孤儿配置，下次绑到别的智能体可能不合法。
+    // 解绑与改绑都级联清理：旧 acpModel / acpThinkingLevel 属于上一个智能体，留着就是孤儿配置，
+    // 下次绑到别的智能体可能不合法。级联必须发生在下面「显式传入」的处理之前，同一次调用指定新值才能覆盖清空。
+    const rebinding = Boolean(f.acpAgentId) && f.acpAgentId !== existing.acpAgentId;
+    if (!f.acpAgentId || rebinding) {
       next.acpModel = undefined;
       next.acpThinkingLevel = undefined;
       patchKeys.push('acpModel', 'acpThinkingLevel');

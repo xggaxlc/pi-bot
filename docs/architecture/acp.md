@@ -80,8 +80,9 @@ proxy 或外部推理后端、共享或转售个人 entitlement。对应到代�
   探测到的模型；从模板创建 ACP Bot 不继承模板 `security`；克隆 Bot 不带走上一个 Bot 的委托绑定。
   校验实现在 `src/domain/acp-model.ts` 的 `validateAcpModel`，探测状态由调用方注入（`src/domain` 不依赖 `src/runtime`）：
   HTTP 路由（`routes/bots.ts`）与 `platform` 工具（`plugins/platform/bot-actions.ts`）共用同一份判定。`platform` 工具
-  同时给 `acpAgentId` 与普通 `model` 时按 HTTP 路由同口径置空 `model`；`bots.update` 传 `acpAgentId: ''` 解绑会级联清掉
-  `acpModel` / `acpThinkingLevel`，不留孤儿配置（D282）。
+  同时给 `acpAgentId` 与普通 `model` 时按 HTTP 路由同口径置空 `model`；`bots.update` 传 `acpAgentId: ''` 解绑、或改绑到另一个
+  非空智能体，都会级联清掉 `acpModel` / `acpThinkingLevel`，不留孤儿配置；同一次调用显式传了新值则以新值为准（级联在前、
+  显式赋值在后）。HTTP `PATCH /api/bots/:id` 同一口径（D282 / D284）。
 - **直连队列与 `steer` 边界**：
   - ACP v1（`agy acp`）只支持单回合 `session/prompt` 与整轮 `session/cancel`，没有回合中工具边界注入（`steer`）能力；
     直连与委派消息的 `mode: 'steer'` 会如实按 `followUp` 排队，`POST /api/threads/:id/queue/:subId/steer` 返回 `{ ok: false }`，
