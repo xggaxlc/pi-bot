@@ -17,7 +17,7 @@ export const TransferTab: React.FC<{ bots: BotConfig[]; onImported?: () => void 
       <span className="min-w-0">
         换机器或换实例时，用导出 / 导入搬 Bot：包里有 SOUL、记忆、私有技能与 DM 主对话。
         <span className="text-[var(--text-secondary)]">
-          附件文件、权限设置（security / approvalMode / plugins / maxDepth）与目标实例的 USER.md 不会跟着走
+          附件文件、权限设置（security / plugins / maxDepth）与目标实例的 USER.md 不会跟着走
         </span>
         ，导入前的预览会逐只列出这些差异。
       </span>

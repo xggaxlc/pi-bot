@@ -1,8 +1,5 @@
 import type { SecurityOverride } from './settings.js';
 
-/** `default` follows the security policy. `off` turns `ask` into `allow`; `deny` still blocks. */
-export type ApprovalMode = 'default' | 'off';
-
 export type BotShape = 'squircle' | 'hexagon' | 'circle' | 'cloud' | 'triangle' | 'star';
 
 export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -72,11 +69,6 @@ export interface BotConfig {
   group?: string | null;
   plugins?: PluginOverride;
   security?: SecurityOverride;
-  /**
-   * `default` (or unset): ask when the security policy says ask.
-   * `off`: do not ask; calls that would have asked are allowed. `deny` is unchanged.
-   */
-  approvalMode?: ApprovalMode;
   /**
    * Bot-level settings overrides, layered over `<data>/settings.yaml` by `domain/settings.ts`.
    * Stored as written (nested groups or flat dotted keys), so no shape is lost on a round trip.

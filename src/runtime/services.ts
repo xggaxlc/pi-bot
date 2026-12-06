@@ -15,7 +15,7 @@ import type { EventBus } from './events.js';
 import type { OutboundCode, OutboundSourceBytes } from '../media/outbound-files.js';
 import type { EnvironmentsPool } from './environments-pool.js';
 import type { StopAllResult } from './work.js';
-import type { ApprovalInput, DeferApprovalResult } from './approvals.js';
+import type { ApprovalInput, ApprovalWaitResult, DeferApprovalResult } from './approvals.js';
 import type { ExtensionAuthoringService } from './extension-authoring.js';
 
 /** What a plugin needs from the platform. Implemented by `Platform`; plugins never import it. */
@@ -27,7 +27,7 @@ export interface PluginServices {
   readonly environmentsPool: EnvironmentsPool;
 
   /** Resolve who is speaking for a conversation. */
-  whoIs(conversationId: string): Promise<{ bot: BotConfig }>;
+  whoIs(conversationId: string): Promise<{ bot: BotConfig; thread?: { env?: string; taskId?: string } | undefined }>;
   /**
    * The owning bot of a conversation, from the synchronous cache `ThreadService.threads()` fills. `undefined` when
    * that cache does not know the conversation — callers must treat it as "unknown", never as "no bot". Used where a
@@ -235,6 +235,11 @@ export interface PluginServices {
     reason: string;
   }): Promise<boolean>;
   deferApproval?(input: ApprovalInput): Promise<DeferApprovalResult>;
+  waitForApprovalDecision?(
+    approvalId: string,
+    opts?: { signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<ApprovalWaitResult>;
+  releaseApprovals?(conversationId: string): void;
 
   searchMemory(input: {
     conversationId: string;

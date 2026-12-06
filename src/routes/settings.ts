@@ -45,6 +45,7 @@ const updateBotSettingsSchema = obj(
 const updateSecuritySchema = obj(
   {
     preset: oneOf(['strict', 'standard', 'open'] as const),
+    backgroundApproval: opt(oneOf(['auto_allow', 'ask', 'deny'] as const)),
   },
   { open: true },
 );

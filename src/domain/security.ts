@@ -2,9 +2,11 @@ import { PATHS } from '../config.js';
 import { readYaml, writeYaml } from '../util/files.js';
 import { FileStampCache } from './file-cache.js';
 import { shellIsolationEnabled } from './path-normalize.js';
-import type { Capability, Decision, SecurityOverride, SecurityPolicy, SecurityPreset } from '../contracts/settings.js';
+import type { BackgroundApprovalPolicy, Capability, Decision, SecurityOverride, SecurityPolicy, SecurityPreset } from '../contracts/settings.js';
 
-export type { Capability, Decision, SecurityOverride, SecurityPolicy, SecurityPreset };
+export type { BackgroundApprovalPolicy, Capability, Decision, SecurityOverride, SecurityPolicy, SecurityPreset };
+
+export const BACKGROUND_APPROVAL_POLICIES = ['auto_allow', 'ask', 'deny'] as const;
 
 export const CAPABILITIES: Capability[] = [
   'fs.read.inside',
@@ -104,7 +106,14 @@ export const PROBLEMATIC = [
 
 export const DEFAULT_SECURITY: SecurityPolicy = {
   preset: 'standard',
+  backgroundApproval: 'auto_allow',
 };
+
+function normalizeBackgroundApproval(raw: unknown): BackgroundApprovalPolicy {
+  return (BACKGROUND_APPROVAL_POLICIES as readonly string[]).includes(String(raw))
+    ? (raw as BackgroundApprovalPolicy)
+    : 'auto_allow';
+}
 
 /**
  * `data/security.yaml`, cached by its own stamp (`file-cache.ts`) — it is read on every approval decision.
@@ -118,8 +127,12 @@ const securityYaml = new FileStampCache<Partial<SecurityPolicy>>((file) =>
 /** Global policy. A hand edit of `data/security.yaml` takes effect on the next call, without a restart. */
 export function loadSecurityPolicy(): SecurityPolicy {
   const raw = securityYaml.get(PATHS.security) ?? {};
+  const preset: SecurityPreset = (['strict', 'standard', 'open'] as const).includes(raw.preset as SecurityPreset)
+    ? (raw.preset as SecurityPreset)
+    : DEFAULT_SECURITY.preset;
   return {
-    preset: (raw.preset as SecurityPreset) ?? DEFAULT_SECURITY.preset,
+    preset,
+    backgroundApproval: normalizeBackgroundApproval(raw.backgroundApproval),
   };
 }
 
@@ -127,30 +140,28 @@ export function saveSecurityPolicy(policy: SecurityPolicy): void {
   const preset: SecurityPreset = (['strict', 'standard', 'open'] as const).includes(policy.preset)
     ? policy.preset
     : DEFAULT_SECURITY.preset;
+  const current = loadSecurityPolicy();
+  const backgroundApproval =
+    policy.backgroundApproval !== undefined
+      ? normalizeBackgroundApproval(policy.backgroundApproval)
+      : (current.backgroundApproval ?? 'auto_allow');
   writeYaml(PATHS.security, {
     preset,
+    backgroundApproval,
   });
   securityYaml.invalidate(PATHS.security);
 }
 
 /**
  * Global policy, then the bot's override.
- * When the global policy preset is 'open', it has absolute highest priority:
- * all capabilities are strictly allowed and no bot-level override can restrict it —
- * except the `ALWAYS_ASK` ones (D219): after both the preset and the override, an `allow` is forced back to `ask`,
- * and an explicit bot `deny` for one of them is kept — under `open` too — so it refuses without asking.
+ * Both loosening (e.g. global `standard` + bot `open`) and tightening (e.g. global `open` + bot `strict` /
+ * explicit `deny` rules) take effect uniformly. `ALWAYS_ASK` capabilities (`skill.promote`, `acp.delegate`) still
+ * never become `allow` silently (D219): an `allow` is forced back to `ask`, while an explicit `deny` stays `deny`.
  */
 export function effectiveRules(
   policy: SecurityPolicy,
   override?: SecurityOverride,
 ): { preset: SecurityPreset; rules: Record<Capability, Decision>; dangerousPatterns: string[] } {
-  if (policy.preset === 'open') {
-    return {
-      preset: 'open',
-      rules: forceAlwaysAsk(keepAlwaysAskDeny({ ...SECURITY_PRESETS.open }, override)),
-      dangerousPatterns: PROBLEMATIC,
-    };
-  }
   const preset = override?.preset ?? policy.preset;
   const baseRules = { ...SECURITY_PRESETS[preset] };
   const rules = forceAlwaysAsk(override?.rules ? { ...baseRules, ...override.rules } : baseRules);
@@ -167,13 +178,64 @@ function forceAlwaysAsk(rules: Record<Capability, Decision>): Record<Capability,
   return rules;
 }
 
-/**
- * Under `open` a bot override is otherwise ignored; for an `ALWAYS_ASK` capability its explicit `deny` still counts
- * (D219: forbidding stays possible). Only `deny` is taken — an override `allow`/`ask` changes nothing.
- */
-function keepAlwaysAskDeny(rules: Record<Capability, Decision>, override?: SecurityOverride): Record<Capability, Decision> {
-  for (const capability of ALWAYS_ASK) if (override?.rules?.[capability] === 'deny') rules[capability] = 'deny';
-  return rules;
+const VALID_PRESETS = new Set<SecurityPreset>(['strict', 'standard', 'open']);
+const VALID_DECISIONS = new Set<Decision>(['allow', 'ask', 'deny']);
+const CAPABILITY_SET = new Set<string>(CAPABILITIES);
+
+/** Normalize & validate `PATCH /api/bots/:id`'s `security` payload against `existing.security`. */
+export function normalizeBotSecurityPatch(
+  raw: unknown,
+  existing?: SecurityOverride,
+): { ok: true; value: SecurityOverride | undefined } | { ok: false; error: string } {
+  if (raw === null) return { ok: true, value: undefined };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'security 必须是对象或 null' };
+  }
+  const rec = raw as Record<string, unknown>;
+  let preset = existing?.preset;
+  if ('preset' in rec) {
+    if (rec.preset === null || rec.preset === '' || rec.preset === undefined) {
+      preset = undefined;
+    } else if (typeof rec.preset === 'string' && VALID_PRESETS.has(rec.preset as SecurityPreset)) {
+      preset = rec.preset as SecurityPreset;
+    } else {
+      return { ok: false, error: 'security.preset 必须是 strict、standard 或 open' };
+    }
+  }
+
+  let rules: Partial<Record<Capability, Decision>> | undefined = existing?.rules
+    ? { ...existing.rules }
+    : undefined;
+  if ('rules' in rec) {
+    if (rec.rules === null || rec.rules === undefined) {
+      rules = undefined;
+    } else if (typeof rec.rules !== 'object' || Array.isArray(rec.rules)) {
+      return { ok: false, error: 'security.rules 必须是键值对象或 null' };
+    } else {
+      const nextRules: Partial<Record<Capability, Decision>> = {};
+      for (const [cap, dec] of Object.entries(rec.rules as Record<string, unknown>)) {
+        if (!CAPABILITY_SET.has(cap)) {
+          return { ok: false, error: `未知安全能力: ${cap}` };
+        }
+        if (typeof dec !== 'string' || !VALID_DECISIONS.has(dec as Decision)) {
+          return { ok: false, error: `安全能力 ${cap} 的决策必须是 allow、ask 或 deny` };
+        }
+        nextRules[cap as Capability] = dec as Decision;
+      }
+      rules = Object.keys(nextRules).length > 0 ? nextRules : undefined;
+    }
+  }
+
+  if (!preset && (!rules || Object.keys(rules).length === 0)) {
+    return { ok: true, value: undefined };
+  }
+  return {
+    ok: true,
+    value: {
+      ...(preset ? { preset } : {}),
+      ...(rules && Object.keys(rules).length > 0 ? { rules } : {}),
+    },
+  };
 }
 
 export interface ShellRiskAnalysis {

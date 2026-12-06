@@ -152,7 +152,7 @@ export function resolveGroupInput(services: PluginServices, raw: string): Valida
   return { ok: true, value: trimmed };
 }
 
-/** 对模型返回的安全 Bot 摘要：刻意不暴露 security / approvalMode / overrides 等权限控制字段。 */
+/** 对模型返回的安全 Bot 摘要：刻意不暴露 security / overrides 等权限控制字段。 */
 export function botSummary(bot: BotConfig, services: PluginServices, callerBotId?: string) {
   return {
     id: bot.id,

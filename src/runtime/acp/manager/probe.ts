@@ -1,5 +1,7 @@
 import {
   AGENT_METHODS,
+  type RequestPermissionRequest,
+  type RequestPermissionResponse,
   type SessionNotification,
 } from '@agentclientprotocol/sdk';
 import type {
@@ -105,6 +107,7 @@ export async function spawnAndInitialize(
       permissionMode?: AcpPermissionMode;
       onUpdate?: (notification: SessionNotification) => void;
       onPermissionRequest?: (sessionId: string) => void;
+      handlePermissionRequest?: (params: RequestPermissionRequest) => Promise<RequestPermissionResponse | undefined>;
       signal?: AbortSignal;
       timeoutMs?: number;
     } = {},
@@ -125,7 +128,10 @@ export async function discoverAuthMethods(
     if (!config) {
       throw new AcpClientError('not_found', `ACP 智能体 "${id}" 不存在`);
     }
-    const spawned = await this.spawnAndInitialize(config, { timeoutMs: this.probeTimeoutMs });
+    const spawned = await this.spawnAndInitialize(config, {
+      permissionMode: 'deny_all',
+      timeoutMs: this.probeTimeoutMs,
+    });
     try {
       const mapped = mapAuthMethods(spawned.init.authMethods);
       const authMethods = mapped.views;
@@ -228,7 +234,10 @@ export async function probeAgentOnce(this: AcpClientManagerInternal, id: string,
 
     let spawned: SpawnedConnection | undefined;
     try {
-      spawned = await this.spawnAndInitialize(config, { timeoutMs: this.probeTimeoutMs });
+      spawned = await this.spawnAndInitialize(config, {
+        permissionMode: 'deny_all',
+        timeoutMs: this.probeTimeoutMs,
+      });
       const init = spawned.init;
       const mapped = mapAuthMethods(init.authMethods);
       const authMethods = mapped.views;

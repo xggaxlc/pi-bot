@@ -181,37 +181,53 @@ export function parseConfigOptions(configOptions?: Array<SessionConfigOption> | 
   return result;
 }
 
+function pickPermissionOptionByKinds(
+  options: readonly PermissionOption[],
+  kinds: readonly string[],
+): PermissionOption | undefined {
+  for (const kind of kinds) {
+    const hit = options.find((opt) => opt.kind === kind);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+export function selectAllowPermissionOutcome(
+  options: readonly PermissionOption[],
+  preferAlways = false,
+): RequestPermissionResponse {
+  const kinds = preferAlways ? ['allow_always', 'allow_once'] : ['allow_once', 'allow_always'];
+  const chosen = pickPermissionOptionByKinds(options, kinds);
+  if (chosen) return { outcome: { outcome: 'selected', optionId: chosen.optionId } };
+  return { outcome: { outcome: 'cancelled' } };
+}
+
+export function selectRejectPermissionOutcome(
+  options: readonly PermissionOption[],
+): RequestPermissionResponse {
+  const rejected = pickPermissionOptionByKinds(options, ['reject_once', 'reject_always']);
+  if (rejected) return { outcome: { outcome: 'selected', optionId: rejected.optionId } };
+  return { outcome: { outcome: 'cancelled' } };
+}
+
 export function selectPermissionOutcome(
   mode: AcpPermissionMode,
   toolKind: string | null | undefined,
   options: PermissionOption[],
 ): RequestPermissionResponse {
-  const pickByKinds = (kinds: string[]): PermissionOption | undefined => {
-    for (const kind of kinds) {
-      const hit = options.find((opt) => opt.kind === kind);
-      if (hit) return hit;
-    }
-    return undefined;
-  };
-
   if (mode === 'auto_allow') {
-    const chosen = pickByKinds(['allow_once', 'allow_always']);
-    if (chosen) return { outcome: { outcome: 'selected', optionId: chosen.optionId } };
-    return { outcome: { outcome: 'cancelled' } };
+    return selectAllowPermissionOutcome(options, false);
   }
 
   if (mode === 'read_only') {
     const isReadOnly = typeof toolKind === 'string' && READ_ONLY_TOOL_KINDS.has(toolKind);
-    const chosen = isReadOnly
-      ? pickByKinds(['allow_once', 'allow_always'])
-      : pickByKinds(['reject_once', 'reject_always']);
-    if (chosen) return { outcome: { outcome: 'selected', optionId: chosen.optionId } };
-    return { outcome: { outcome: 'cancelled' } };
+    return isReadOnly
+      ? selectAllowPermissionOutcome(options, false)
+      : selectRejectPermissionOutcome(options);
   }
 
-  const rejected = pickByKinds(['reject_once', 'reject_always']);
-  if (rejected) return { outcome: { outcome: 'selected', optionId: rejected.optionId } };
-  return { outcome: { outcome: 'cancelled' } };
+  // `deny_all`, and interactive modes (`ask` / `follow_policy`) without an attached interactive handler fail closed.
+  return selectRejectPermissionOutcome(options);
 }
 
 function resolveWindowOrder(win?: string): number {

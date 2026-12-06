@@ -86,11 +86,8 @@ const BOT_FIELD_SPECS = {
     read: ({ raw }) => raw.plugins,
   },
   security: {
-    // Bot-level security override. When the global security policy is 'open', global policy takes precedence.
+    // Bot-level security override (preset / rules), layered over global security policy.
     read: ({ raw }) => raw.security,
-  },
-  approvalMode: {
-    read: ({ raw }) => (raw.approvalMode === 'off' ? 'off' : undefined),
   },
   overrides: {
     read: ({ raw }) => raw.overrides,

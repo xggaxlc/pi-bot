@@ -1,7 +1,6 @@
 /** Domain model: Bot, Thread, Task. Nothing here is a "project". */
 export {
   THINKING_LEVELS,
-  type ApprovalMode,
   type BotAvatar,
   type BotConfig,
   type BotGroup,

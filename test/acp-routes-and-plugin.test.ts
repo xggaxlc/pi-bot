@@ -305,8 +305,8 @@ test('ACP 插件工具 (acp_list / acp_run)、外包边界、secrets 防护与�
     assert.equal(evalNormal.decision, 'ask');
     assert.ok(evalNormal.reason.includes('[acp:fake-coder]'));
 
-    // Bot-level 「不审批」 cannot turn it into a silent allow either.
-    platform.store.saveBot({ ...platform.store.getBot('acp-tester')!, approvalMode: 'off' });
+    // Bot-level `open` cannot turn `acp.delegate` into a silent allow either.
+    platform.store.saveBot({ ...platform.store.getBot('acp-tester')!, security: { preset: 'open' } });
     const evalApprovalOff = await platform.evaluateCall({
       conversationId: dm.id,
       taskId: 't-acp-3',
@@ -314,7 +314,7 @@ test('ACP 插件工具 (acp_list / acp_run)、外包边界、secrets 防护与�
       args: { agent: 'fake-coder', prompt: 'refactor app' },
     });
     assert.equal(evalApprovalOff.decision, 'ask');
-    platform.store.saveBot({ ...platform.store.getBot('acp-tester')!, approvalMode: undefined });
+    platform.store.saveBot({ ...platform.store.getBot('acp-tester')!, security: undefined });
 
     saveSecurityPolicy({ ...prevPolicy, preset: 'open' });
     const evalOpen = await platform.evaluateCall({

@@ -174,9 +174,17 @@ test('dangerous commands are flagged and evaluated under strict, standard, and o
   assert.equal(openWriteVerdict.decision, 'allow');
 });
 
-test('global open preset overrides bot-level strict security and rules (absolute YOLO pass-through)', async () => {
-  // 1. effectiveRules unit verification: when global policy is 'open', no bot override can restrict it
+test('global open allows unconfigured bots while per-bot security can tighten under global open (D279)', async () => {
+  // 1. Global open without bot override allows non-ALWAYS_ASK capabilities
   const openPolicy = { preset: 'open' as const };
+  const openDefault = effectiveRules(openPolicy);
+  assert.equal(openDefault.preset, 'open');
+  for (const cap of CAPABILITIES) {
+    const expected = cap === 'skill.promote' || cap === 'acp.delegate' ? 'ask' : 'allow';
+    assert.equal(openDefault.rules[cap], expected, `Capability ${cap} must be ${expected} under unconfigured open`);
+  }
+
+  // 2. Tightening under global open: strict preset and explicit rules both take effect
   const strictBotOverride = {
     preset: 'strict' as const,
     rules: {
@@ -186,119 +194,107 @@ test('global open preset overrides bot-level strict security and rules (absolute
       'fs.read.outside': 'ask' as const,
     },
   };
-  const effective = effectiveRules(openPolicy, strictBotOverride);
-  assert.equal(effective.preset, 'open', 'Effective preset must remain open despite strict bot override');
-  for (const cap of CAPABILITIES) {
-    // D219: the ALWAYS_ASK capabilities ask even under open (`skill.promote` writes the shared skills root,
-    // `acp.delegate` hands a task to an external CLI that runs as this user).
-    const expected = cap === 'skill.promote' || cap === 'acp.delegate' ? 'ask' : 'allow';
-    assert.equal(effective.rules[cap], expected, `Capability ${cap} must be ${expected} under open policy`);
-  }
+  const tightened = effectiveRules(openPolicy, strictBotOverride);
+  assert.equal(tightened.preset, 'strict', 'Bot preset must tighten effective preset even when global is open');
+  assert.equal(tightened.rules['shell'], 'deny');
+  assert.equal(tightened.rules['shell.dangerous'], 'deny');
+  assert.equal(tightened.rules['fs.write.outside'], 'deny');
+  assert.equal(tightened.rules['fs.read.outside'], 'ask');
 
-  // Also verify that in non-open mode (standard), bot override rules work as expected
-  const standardPolicy = { preset: 'standard' as const };
-  const standardEffective = effectiveRules(standardPolicy, strictBotOverride);
-  assert.equal(standardEffective.preset, 'strict');
-  assert.equal(standardEffective.rules['shell'], 'deny');
+  // 3. Explicit bot deny rule overrides even open global + open bot preset
+  const denyUnderOpen = effectiveRules(openPolicy, { preset: 'open', rules: { 'fs.write.outside': 'deny' } });
+  assert.equal(denyUnderOpen.rules['fs.write.outside'], 'deny');
 
-  // 2. Integration verification: Bot configured with strict security and default approvalMode
-  const strictBot = platform.store.createBot({ name: 'UltraStrictBot' });
+  // 4. Integration: unconfigured bot vs tightened bot under global open
+  const openBot = platform.store.createBot({ name: 'FollowGlobalOpenBot' });
+  const strictBot = platform.store.createBot({ name: 'TightenedUnderOpenBot' });
   platform.store.saveBot({
     ...strictBot,
     security: {
       preset: 'strict',
       rules: {
-        'shell': 'deny',
         'shell.dangerous': 'deny',
         'fs.write.outside': 'deny',
-        'fs.read.outside': 'ask',
+        'network': 'ask',
       },
     },
-    approvalMode: 'default',
   });
 
-  const conversation = await platform.ensureDmThread(strictBot.id);
-  const conversationId = conversation.id;
+  const openConversation = await platform.ensureDmThread(openBot.id);
+  const strictConversation = await platform.ensureDmThread(strictBot.id);
 
-  // Under standard global policy, strictBot is heavily restricted
-  saveSecurityPolicy({ preset: 'standard' });
-  const restrictedVerdict = await platform.evaluateCall({
-    conversationId,
-    taskId: 't-strict-eval',
-    tool: 'bash',
-    args: { command: 'rm -rf /somewhere' },
-  });
-  assert.equal(restrictedVerdict.decision, 'deny');
-
-  // Switch to global OPEN mode
   saveSecurityPolicy({ preset: 'open' });
 
-  // A. Dangerous shell command: must be 100% allowed directly without prompt
-  const openDangerousVerdict = await platform.evaluateCall({
-    conversationId,
-    taskId: 't-open-dangerous',
+  // Unconfigured bot follows global open (non-ALWAYS_ASK capabilities allowed)
+  const openDangerous = await platform.evaluateCall({
+    conversationId: openConversation.id,
+    taskId: 't-open-default-dangerous',
     tool: 'bash',
     args: { command: 'rm -rf /somewhere' },
   });
-  assert.equal(openDangerousVerdict.capability, 'shell.dangerous');
-  assert.equal(openDangerousVerdict.decision, 'allow');
+  assert.equal(openDangerous.capability, 'shell.dangerous');
+  assert.equal(openDangerous.decision, 'allow');
 
-  // B. Sudo command: must be allowed directly
-  const openSudoVerdict = await platform.evaluateCall({
-    conversationId,
-    taskId: 't-open-sudo',
-    tool: 'bash',
-    args: { command: 'sudo apt-get update' },
+  // Hard boundary: secrets/ is protected even under global open
+  const openSecrets = await platform.evaluateCall({
+    conversationId: openConversation.id,
+    taskId: 't-open-default-secrets',
+    tool: 'read',
+    args: { path: path.join(PATHS.secrets, 'vault.json') },
   });
-  assert.equal(openSudoVerdict.capability, 'shell.dangerous');
-  assert.equal(openSudoVerdict.decision, 'allow');
+  assert.equal(openSecrets.decision, 'deny');
 
-  // C. Outside file write: must be allowed directly
-  const openWriteOutsideVerdict = await platform.evaluateCall({
-    conversationId,
-    taskId: 't-open-write-outside',
+  // Tightened bot denies dangerous command & outside write, asks for network
+  const tightenedDanger = await platform.evaluateCall({
+    conversationId: strictConversation.id,
+    taskId: 't-tightened-dangerous',
+    tool: 'bash',
+    args: { command: 'rm -rf /somewhere' },
+  });
+  assert.equal(tightenedDanger.decision, 'deny');
+
+  const tightenedWriteOutside = await platform.evaluateCall({
+    conversationId: strictConversation.id,
+    taskId: 't-tightened-write-outside',
     tool: 'write',
     args: { path: '/tmp/forbidden-outside-file.txt', content: 'test' },
   });
-  assert.equal(openWriteOutsideVerdict.capability, 'fs.write.outside');
-  assert.equal(openWriteOutsideVerdict.decision, 'allow');
+  assert.equal(tightenedWriteOutside.decision, 'deny');
 
-  // D. Outside file read: must be allowed directly
-  const openReadOutsideVerdict = await platform.evaluateCall({
-    conversationId,
-    taskId: 't-open-read-outside',
-    tool: 'read',
-    args: { path: '/etc/hosts' },
+  const tightenedNetwork = await platform.evaluateCall({
+    conversationId: strictConversation.id,
+    taskId: 't-tightened-network',
+    tool: 'web_fetch',
+    args: { url: 'https://example.com' },
   });
-  assert.equal(openReadOutsideVerdict.capability, 'fs.read.outside');
-  assert.equal(openReadOutsideVerdict.decision, 'allow');
+  assert.equal(tightenedNetwork.decision, 'ask');
 
-  // E. Unrecognized / custom tool: must be allowed directly
-  const openUnrecognizedVerdict = await platform.evaluateCall({
-    conversationId,
-    taskId: 't-open-unknown-tool',
-    tool: 'custom_secret_tool',
-    args: { foo: 'bar' },
+  // Requesting approval for tightened bot under global open creates a pending card
+  const deferred = await platform.approvals.deferApproval({
+    conversationId: strictConversation.id,
+    taskId: 't-tightened-defer',
+    tool: 'web_fetch',
+    capability: 'network',
+    args: { url: 'https://example.com' },
+    reason: 'tightened bot requires network approval',
   });
-  assert.equal(openUnrecognizedVerdict.decision, 'allow');
+  assert.equal(deferred.status, 'deferred');
+  assert.ok(deferred.approval);
+  assert.equal(platform.approvals.listApprovals('pending').some((item) => item.id === deferred.approval!.id), true);
+  platform.approvals.decideApproval(deferred.approval!.id, 'deny');
 
-  // F. Direct requestApproval invocation under open preset must immediately return true
-  const directApproved = await platform.requestApproval({
-    conversationId,
-    taskId: 't-direct-approval',
-    tool: 'bash',
-    capability: 'shell.dangerous',
-    args: { command: 'rm -rf /' },
-    reason: 'dangerous operation',
-  });
-  assert.equal(directApproved, true, 'requestApproval must return true immediately in open mode');
+  // PUT /api/security round-trips backgroundApproval & rejects invalid value
+  const putBgRes = await call('PUT', '/api/security', { preset: 'open', backgroundApproval: 'ask' });
+  assert.equal(putBgRes.status, 200);
+  const getBgBody = (await (await call('GET', '/api/security')).json()) as {
+    policy: { preset: string; backgroundApproval?: string };
+  };
+  assert.equal(getBgBody.policy.backgroundApproval, 'ask');
 
-  // G. Ensure no approvals were created or left pending
-  const pendingApprovals = platform.approvals.listApprovals('pending');
-  assert.equal(pendingApprovals.length, 0, 'No approval popup/records should be created in open mode');
+  const badBgRes = await call('PUT', '/api/security', { preset: 'standard', backgroundApproval: 'invalid_mode' });
+  assert.equal(badBgRes.status, 400);
 
-  // Reset back to standard for subsequent tests
-  saveSecurityPolicy({ preset: 'standard' });
+  saveSecurityPolicy({ preset: 'standard', backgroundApproval: 'auto_allow' });
 });
 
 test('acp_run 是独立能力 acp.delegate：任何预设都要审批，secrets cwd 直接拒绝', async () => {
@@ -317,8 +313,8 @@ test('acp_run 是独立能力 acp.delegate：任何预设都要审批，secrets 
   assert.equal(standard.decision, 'ask');
   assert.ok(standard.reason.includes('[acp:antigravity]'));
 
-  // Bot 级「不审批」也不能把它变成静默放行
-  platform.store.saveBot({ ...platform.store.getBot(bot.id)!, approvalMode: 'off' });
+  // Bot 级 open 也不能把 acp.delegate 变成静默放行
+  platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: { preset: 'open' } });
   const approvalOff = await platform.evaluateCall({
     conversationId,
     taskId: 't-acp-delegate-off',
@@ -326,7 +322,7 @@ test('acp_run 是独立能力 acp.delegate：任何预设都要审批，secrets 
     args: { agent: 'antigravity', prompt: '重构这个仓库' },
   });
   assert.equal(approvalOff.decision, 'ask');
-  platform.store.saveBot({ ...platform.store.getBot(bot.id)!, approvalMode: undefined });
+  platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: undefined });
 
   // 全局 open 预设同样要审批
   saveSecurityPolicy({ preset: 'open' });

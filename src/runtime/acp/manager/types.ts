@@ -1,5 +1,7 @@
 import type {
   McpServer,
+  RequestPermissionRequest,
+  RequestPermissionResponse,
   StopReason,
 } from '@agentclientprotocol/sdk';
 import type { AcpPromptStreamEvent } from '../protocol-options.js';
@@ -35,6 +37,7 @@ export interface AcpRunPromptInput {
   images?: Array<{ data: string; mimeType: string }>;
   onProgress?: (chunk: string) => void;
   onUpdate?: (event: AcpPromptStreamEvent) => void;
+  onPermissionRequest?: (params: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
   bindActivity?: (control: AcpTurnActivityControl) => (() => void) | void;
   signal?: AbortSignal;
   customPath?: string;

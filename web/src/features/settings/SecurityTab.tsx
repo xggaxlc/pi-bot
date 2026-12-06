@@ -1,6 +1,12 @@
 import React from 'react';
 import { AlertCircle, Check, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
-import type { Capability, Decision, SecurityPolicy, SecurityPreset } from '../../types';
+import type {
+  BackgroundApprovalPolicy,
+  Capability,
+  Decision,
+  SecurityPolicy,
+  SecurityPreset,
+} from '../../types';
 import { PasswordSettingsCard } from './PasswordSettingsCard';
 
 export interface SecurityTabProps {
@@ -50,7 +56,31 @@ const PRESET_OPTIONS: PresetOption[] = [
     badge: '免审批',
     badgeTone: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25',
     icon: ShieldAlert,
-    description: '完全放行（免审批）：所有命令、文件读写与网络均自动执行，绝不弹出任何权限审批。',
+    description: '默认免审批，允许个别 Bot 单独收紧；secrets/ 目录与高危确认等硬红线仍受保护。',
+  },
+];
+
+const BACKGROUND_OPTIONS: ReadonlyArray<{
+  value: BackgroundApprovalPolicy;
+  label: string;
+  badge?: string;
+  description: string;
+}> = [
+  {
+    value: 'auto_allow',
+    label: '自动放行（YOLO）',
+    badge: '推荐',
+    description: '分身与跨 Bot 任务免弹窗直接执行；secrets/、显式 deny 与高危确认仍受保护，定时任务无人工交互。',
+  },
+  {
+    value: 'ask',
+    label: '按策略弹窗',
+    description: '分身与跨 Bot 任务按全局/Bot 安全策略弹出审批卡等待确认；定时任务遇到审批直接拒绝。',
+  },
+  {
+    value: 'deny',
+    label: '保守拒绝',
+    description: '后台会话遇到需要审批的操作一律直接拒绝，不暂停等待人工弹窗。',
   },
 ];
 
@@ -89,10 +119,16 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
   }
 
   const currentPreset = policy.preset;
+  const currentBackground = policy.backgroundApproval ?? 'auto_allow';
 
   const handleSelectPreset = (preset: SecurityPreset) => {
     if (disabled || preset === currentPreset) return;
-    onChange({ preset });
+    onChange({ ...policy, preset });
+  };
+
+  const handleSelectBackground = (backgroundApproval: BackgroundApprovalPolicy) => {
+    if (disabled || backgroundApproval === currentBackground) return;
+    onChange({ ...policy, backgroundApproval });
   };
 
   return (
@@ -170,6 +206,46 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
             </button>
           );
         })}
+      </div>
+
+      <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 space-y-3">
+        <div>
+          <div className="text-xs font-semibold text-[var(--text-primary)]">后台会话审批策略</div>
+          <p className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-relaxed">
+            控制分身（subagent）、跨 Bot 任务与定时会话的权限处理；任何模式下都不会绕过显式 deny 规则与{' '}
+            <code className="font-mono">secrets/</code> 保护。
+          </p>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5" role="radiogroup" aria-label="后台会话审批策略">
+          {BACKGROUND_OPTIONS.map((opt) => {
+            const selected = opt.value === currentBackground;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                disabled={disabled}
+                onClick={() => handleSelectBackground(opt.value)}
+                className={`text-left rounded-[var(--radius-md)] border p-3 transition-colors ${
+                  selected
+                    ? 'border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand-soft)_50%,transparent)]'
+                    : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-surface)]'
+                } ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+              >
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-medium text-[var(--text-primary)]">{opt.label}</span>
+                  {opt.badge && (
+                    <span className="rounded px-1.5 py-0.5 text-[10px] bg-[var(--bg-hover)] text-[var(--text-secondary)]">
+                      {opt.badge}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)] mt-1.5 leading-relaxed">{opt.description}</p>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       <PasswordSettingsCard />

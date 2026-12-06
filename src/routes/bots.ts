@@ -4,6 +4,7 @@ import type { Hono } from 'hono';
 import { arr, bool, nullable, num, obj, oneOf, opt, str, union, unknown } from '@earendil-works/pi-schema';
 import { loadAcpConfig } from '../domain/acp-config.js';
 import { loadCompactionSettings } from '../domain/compaction.js';
+import { normalizeBotSecurityPatch } from '../domain/security.js';
 import { BotDeletionConflictError, BotIdExistsError, BotIdInvalidError, TemplateExistsError } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import type { Platform } from '../runtime/platform.js';
@@ -58,7 +59,6 @@ const updateBotSchema = obj(
     acpAgentId: opt(nullable(str())),
     acpModel: opt(nullable(str())),
     acpThinkingLevel: opt(nullable(str())),
-    approvalMode: opt(nullable(str())),
     pinned: opt(unknown()),
     locked: opt(bool()),
     sortOrder: opt(nullable(num())),
@@ -217,7 +217,7 @@ export function registerBots(app: Hono, platform: Platform): void {
             acpModel,
             acpThinkingLevel,
             group: body.group ?? null,
-            // An ACP bot runs an external CLI as this user; a template's `security`/`approvalMode` was written for a
+            // An ACP bot runs an external CLI as this user; a template's `security` was written for a
             // model-driven bot, so it is not carried over — the delegate path keeps the global policy and its own
             // per-call `acp.delegate` approval.
             ...(acpAgentId ? { inheritSecurity: false } : {}),
@@ -269,7 +269,13 @@ export function registerBots(app: Hono, platform: Platform): void {
       patch.name = name.slice(0, 80);
     }
     if ('title' in patch && typeof patch.title === 'string') patch.title = patch.title.trim().slice(0, 80);
-    if ('approvalMode' in patch && patch.approvalMode !== 'off') patch.approvalMode = undefined;
+    // `approvalMode` is retired: silently ignore stale callers without writing or erroring.
+    delete (patch as Record<string, unknown>).approvalMode;
+    if ('security' in patch) {
+      const normalized = normalizeBotSecurityPatch(patch.security, existing.security);
+      if (!normalized.ok) return c.json({ error: normalized.error }, 400);
+      patch.security = normalized.value;
+    }
     if ('acpAgentId' in patch) {
       const nextAcpId = typeof patch.acpAgentId === 'string' && patch.acpAgentId.trim() ? patch.acpAgentId.trim() : undefined;
       if (nextAcpId && !loadAcpConfig().acpAgents?.[nextAcpId]) {

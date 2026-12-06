@@ -7,6 +7,8 @@ import { memoryBodyLength } from '../../lib/memoryMeta';
 import type {
   BotConfig,
   BotSettingsPayload,
+  Capability,
+  Decision,
   PluginOverride,
   PluginsFile,
   SecurityPayload,
@@ -93,13 +95,12 @@ export function useEditBotForm({
   const [memoryUsed, setMemoryUsed] = useState(0);
   const [memoryLimit, setMemoryLimit] = useState(0);
   const [openingMemory, setOpeningMemory] = useState(false);
-  /**
-   * `inherit` 不写 `approvalMode`（完全跟随全局安全策略）；`off` 是 Bot 级强制放行。
-   * 没有第三个「强制审批」档：全局 preset 为 `open` 时引擎直通（`domain/security.ts` 的
-   * `effectiveRules` 与 `approvals.requestApproval`），Bot 级既不能收紧也不会生效，做一个
-   * 点了没有效果的开关只会制造新的困惑。
-   */
-  const [approvalMode, setApprovalMode] = useState<'inherit' | 'off'>('inherit');
+  /** Bot 级安全预设覆盖：`inherit` 表示跟随全局基准，也可显式收紧（strict/standard）或放行（open）。 */
+  const [securityPreset, setSecurityPreset] = useState<'inherit' | SecurityPreset>('inherit');
+  /** Bot 级单能力规则覆盖（如用户点击「此 Bot 始终允许」写入的规则）。 */
+  const [securityRules, setSecurityRules] = useState<Partial<Record<Capability, Decision>>>({});
+  /** 打开弹窗时该 Bot 是否已有持久化 `security` 字段（用于切回 inherit 时正确清除）。 */
+  const [loadedSecurity, setLoadedSecurity] = useState(false);
   /** 备用模型的输入框草稿（空串 = 不启用）。 */
   const [fallbackDraft, setFallbackDraft] = useState('');
   /** 打开弹窗时读到的备用模型：用来区分「从来没配」与「要清掉」（后者得显式写 null）。 */
@@ -154,7 +155,11 @@ export function useEditBotForm({
     setSoul('');
     setMemoryUsed(0);
     setMemoryLimit(0);
-    setApprovalMode('inherit');
+    setSecurityPreset(snapshot.security?.preset ?? 'inherit');
+    setSecurityRules(snapshot.security?.rules ?? {});
+    setLoadedSecurity(
+      Boolean(snapshot.security?.preset || (snapshot.security?.rules && Object.keys(snapshot.security.rules).length > 0)),
+    );
     setConcurrencyDraft('');
     setGlobalConcurrency(2);
     setFallbackError('');
@@ -193,8 +198,13 @@ export function useEditBotForm({
       const rawMemoryText = detail.memory?.text ?? '';
       setMemoryUsed(typeof detail.memory?.used === 'number' ? detail.memory.used : memoryBodyLength(rawMemoryText));
       setMemoryLimit(detail.memory?.limit ?? 0);
-      // 老 bot.yaml 里可能存着 `approvalMode: default`，读入时后端已归一化成 undefined（跟随全局）。
-      setApprovalMode(detail.approvalMode === 'off' ? 'off' : 'inherit');
+      const nextPreset = detail.security?.preset ?? 'inherit';
+      const nextRules = detail.security?.rules ?? {};
+      setSecurityPreset(nextPreset);
+      setSecurityRules(nextRules);
+      setLoadedSecurity(
+        Boolean(detail.security?.preset || (detail.security?.rules && Object.keys(detail.security.rules).length > 0)),
+      );
       setFallbackDraft(detail.fallbackModel ?? '');
       setLoadedFallback(detail.fallbackModel ?? '');
       setLoadedPlugins(detail.plugins);
@@ -379,9 +389,16 @@ export function useEditBotForm({
             name: trimmedName,
             avatar: { icon, color, shape: 'squircle' },
             soul,
-            // 传 `null` 而不是 `undefined`：JSON 会丢掉 undefined，后端 PATCH 就会保留旧的 `off`，
-            // 用户选了「跟随全局」却清不掉覆盖。`null` 落到 saveBot 里被跳过，等于删掉该字段。
-            approvalMode: approvalMode === 'off' ? 'off' : null,
+            ...(securityPreset === 'inherit' && Object.keys(securityRules).length === 0
+              ? loadedSecurity
+                ? { security: null }
+                : {}
+              : {
+                  security: {
+                    preset: securityPreset === 'inherit' ? null : securityPreset,
+                    rules: Object.keys(securityRules).length > 0 ? securityRules : null,
+                  },
+                }),
             plugins: buildBotCodemodePluginsPatch(loadedPlugins, codemodeDraft),
           },
           settings: {
@@ -439,8 +456,10 @@ export function useEditBotForm({
     memoryLimit,
     openingMemory,
     setOpeningMemory,
-    approvalMode,
-    setApprovalMode,
+    securityPreset,
+    setSecurityPreset,
+    securityRules,
+    setSecurityRules,
     fallbackDraft,
     setFallbackDraft,
     fallbackError,

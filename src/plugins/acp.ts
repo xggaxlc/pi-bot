@@ -11,6 +11,8 @@ import {
   listAcpAgentsStatus,
   resolvePromptTimeoutSec,
 } from '../runtime/acp-manager.js';
+import { createAcpPermissionHandler } from '../runtime/acp/permission-gate.js';
+import { approvalSessionKindOf } from '../runtime/approval-helpers.js';
 import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
 import { wrapExternal } from '../security/external-content.js';
@@ -166,7 +168,8 @@ export function createAcpPlugin(services: PluginServices) {
         };
       }
 
-      const { bot } = await services.whoIs(conversationKey(api.conversationId));
+      const convId = conversationKey(api.conversationId);
+      const { bot, thread } = await services.whoIs(convId);
       const botCwd = services.store.resolveCwd(bot);
       const rawCwd = args.cwd?.trim() || config.cwd?.trim() || botCwd;
       const targetCwd = path.isAbsolute(rawCwd) ? path.resolve(rawCwd) : path.resolve(botCwd, rawCwd);
@@ -178,6 +181,16 @@ export function createAcpPlugin(services: PluginServices) {
           isError: true,
         };
       }
+
+      const permissionHandler = createAcpPermissionHandler({
+        services,
+        botId: bot.id,
+        agentId,
+        conversationId: convId,
+        cwd: targetCwd,
+        sessionKind: approvalSessionKindOf(thread),
+        signal: ctx.abortSignal,
+      });
 
       try {
         const result = await globalAcpManager.runPrompt({
@@ -192,6 +205,7 @@ export function createAcpPlugin(services: PluginServices) {
           // 空闲窗口与墙钟上限取同一个值，等价于旧的「timeout 秒硬掐」，只是文案区分两类超时。
           maxWallClockSec: resolvePromptTimeoutSec(args.timeout, config.timeoutSec),
           signal: ctx.abortSignal,
+          onPermissionRequest: permissionHandler,
           onProgress: (chunk) => {
             api.output(chunk);
           },

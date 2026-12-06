@@ -16,7 +16,7 @@
  *
  * - **不直接开 `runtime.db`** 写正文：那是 pi-durable 的私有 schema，写路径只有 `tx.appendEntry`。
  *   （唯一例外是失败清理时删会话——依赖库没有删除 API，只能走 `delete-cascade.ts` 的既有路径。）
- * - **不写任何权限字段**：`security` / `approvalMode` / `plugins` / `maxDepth` / `defaultEnv` 一律用目标实例默认。
+ * - **不写任何权限字段**：`security` / `plugins` / `maxDepth` / `defaultEnv` 一律用目标实例默认。
  * - **不覆盖目标实例的 `USER.md`**：全局用户画像是目标实例的资产，包里也没有它。
  */
 

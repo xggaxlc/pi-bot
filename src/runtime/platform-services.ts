@@ -20,7 +20,7 @@ import type { LiveStateView } from './live-view.js';
 import type { ModelManager } from './models.js';
 import type { SecretRequests } from './secret-requests.js';
 import type { FollowUpService } from './followups.js';
-import type { ApprovalInput, DeferApprovalResult } from './approvals.js';
+import type { ApprovalInput, ApprovalWaitResult, DeferApprovalResult } from './approvals.js';
 import type { ExtensionAuthoringService } from './extension-authoring.js';
 import type { PluginServices } from './services.js';
 import type { ThreadIndexRow } from '../db/thread-index.js';
@@ -104,6 +104,11 @@ export interface BuildPluginServicesDeps {
   readonly secretRequests: SecretRequests;
   readonly followUps: FollowUpService;
   readonly deferApproval: (input: ApprovalInput) => Promise<DeferApprovalResult>;
+  readonly waitForApprovalDecision?: (
+    approvalId: string,
+    opts?: { signal?: AbortSignal; timeoutMs?: number },
+  ) => Promise<ApprovalWaitResult>;
+  readonly releaseApprovals?: (conversationId: string) => void;
   readonly knownPlugins?: readonly PluginMeta[];
   readonly extensionAuthoring?: ExtensionAuthoringService;
   /** `start()` 之后才有：取值函数。 */
@@ -155,6 +160,8 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     evaluateCall: (input) => platform.evaluateCall(input),
     requestApproval: (input) => platform.requestApproval(input),
     deferApproval: (input) => deps.deferApproval(input),
+    ...(deps.waitForApprovalDecision ? { waitForApprovalDecision: deps.waitForApprovalDecision } : {}),
+    ...(deps.releaseApprovals ? { releaseApprovals: deps.releaseApprovals } : {}),
     searchMemory: (input) => platform.searchMemory(input),
     memoryView: (input) => platform.memoryView(input),
     listSkills: (botId) => platform.listSkills(botId),

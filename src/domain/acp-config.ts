@@ -25,6 +25,8 @@ export const ACP_AUTH_REQUIRED_MESSAGE =
 
 const VALID_ACP_AGENT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const VALID_PERMISSION_MODES: ReadonlySet<AcpPermissionMode> = new Set([
+  'follow_policy',
+  'ask',
   'auto_allow',
   'read_only',
   'deny_all',
@@ -159,10 +161,12 @@ export function normalizeAcpAgentInput(
     args = [...existing.args];
   }
 
-  let permissionMode: AcpPermissionMode = existing?.permissionMode ?? 'auto_allow';
+  let permissionMode: AcpPermissionMode = existing?.permissionMode ?? 'follow_policy';
   if (input.permissionMode !== undefined) {
     if (!VALID_PERMISSION_MODES.has(input.permissionMode)) {
-      throw new AcpConfigValidationError('权限策略必须是 auto_allow、read_only 或 deny_all');
+      throw new AcpConfigValidationError(
+        '权限策略必须是 follow_policy、ask、auto_allow、read_only 或 deny_all',
+      );
     }
     permissionMode = input.permissionMode;
   }

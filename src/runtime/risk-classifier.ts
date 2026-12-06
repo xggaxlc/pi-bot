@@ -1,5 +1,4 @@
 import type { Message } from '@earendil-works/pi-ai';
-import type { ApprovalMode } from '../domain/types.js';
 import type { SecurityPreset } from '../contracts/settings.js';
 import {
   ALWAYS_ASK,
@@ -53,7 +52,6 @@ export interface RiskClassifyInput {
   botId: string;
   preset: SecurityPreset;
   autoMode: boolean;
-  approvalMode?: ApprovalMode;
   tool: string;
   args: unknown;
   cwd?: string;
@@ -275,10 +273,9 @@ export class RiskClassifier {
       cwd: input.cwd,
     });
 
-    // Respect `open`, per-bot `approvalMode: 'off'`, explicit `deny`, and `ALWAYS_ASK` invariants.
+    // Respect `open`, explicit `deny`, and `ALWAYS_ASK` invariants.
     if (
       input.preset === 'open' ||
-      input.approvalMode === 'off' ||
       input.base.decision === 'deny' ||
       ALWAYS_ASK.has(input.base.capability as never)
     ) {

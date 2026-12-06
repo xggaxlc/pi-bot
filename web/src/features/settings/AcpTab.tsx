@@ -42,6 +42,8 @@ export interface AcpTestResult {
 }
 
 const PERMISSION_LABEL: Record<AcpPermissionMode, string> = {
+  follow_policy: '跟随平台策略',
+  ask: '每次询问',
   auto_allow: '自动允许',
   read_only: '仅只读',
   deny_all: '全部拒绝',

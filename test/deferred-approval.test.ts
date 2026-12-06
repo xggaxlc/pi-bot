@@ -775,40 +775,47 @@ test('deferred approval: restart with a pre-card queued follow-up still finishes
 });
 
 test('subagent deferred approval holds work item in drain until user decides and then completes', async () => {
-  const platform = activePlatform!;
-  const bot = platform.store.createBot({ name: 'ParentSubBot', model: fakeModel });
-  const dm = await platform.ensureDmThread(bot.id);
-  const dmConvId = String(dm.id);
+  const { loadSecurityPolicy, saveSecurityPolicy } = await import('../src/domain/security.js');
+  const prevPolicy = loadSecurityPolicy();
+  saveSecurityPolicy({ ...prevPolicy, backgroundApproval: 'ask' });
+  try {
+    const platform = activePlatform!;
+    const bot = platform.store.createBot({ name: 'ParentSubBot', model: fakeModel });
+    const dm = await platform.ensureDmThread(bot.id);
+    const dmConvId = String(dm.id);
 
-  const subMarker = path.join(data, 'marker-subagent.txt');
-  const worker = createAskShellBot(platform, 'WorkerExecBot');
-  await platform.ensureDmThread(worker.id);
-  const assigned = await platform.assignTask({
-    fromConversationId: dmConvId,
-    toBotId: worker.id,
-    title: 'Deferred worker task',
-    spec: `RUN_BASH:printf worker-ok > ${JSON.stringify(subMarker)}`,
-  });
-  assert.equal(assigned.ok, true);
-  const task = assigned.task!;
+    const subMarker = path.join(data, 'marker-subagent.txt');
+    const worker = createAskShellBot(platform, 'WorkerExecBot');
+    await platform.ensureDmThread(worker.id);
+    const assigned = await platform.assignTask({
+      fromConversationId: dmConvId,
+      toBotId: worker.id,
+      title: 'Deferred worker task',
+      spec: `RUN_BASH:printf worker-ok > ${JSON.stringify(subMarker)}`,
+    });
+    assert.equal(assigned.ok, true);
+    const task = assigned.task!;
 
-  const pending = await waitFor(() => {
-    return platform.listApprovals('pending').find((a) => a.botId === worker.id);
-  }, 'worker task pending approval');
+    const pending = await waitFor(() => {
+      return platform.listApprovals('pending').find((a) => a.botId === worker.id);
+    }, 'worker task pending approval');
 
-  // Tool sleeps in beforeTool while approval is pending; work item must remain running until user decides
-  await new Promise((r) => setTimeout(r, 200));
-  const midTask = platform.db.getTask(task.id);
-  assert.equal(midTask?.status, 'running', 'work item must remain running while awaiting deferred approval');
-  assert.equal(fs.existsSync(subMarker), false);
+    // Tool sleeps in beforeTool while approval is pending; work item must remain running until user decides
+    await new Promise((r) => setTimeout(r, 200));
+    const midTask = platform.db.getTask(task.id);
+    assert.equal(midTask?.status, 'running', 'work item must remain running while awaiting deferred approval');
+    assert.equal(fs.existsSync(subMarker), false);
 
-  await platform.decideApproval(pending.id, 'allow');
-  await waitFor(() => fs.existsSync(subMarker), 'worker task executed tool after approval');
-  const doneTask = await waitFor(() => {
-    const row = platform.db.getTask(task.id);
-    return row?.status === 'completed' ? row : undefined;
-  }, 'worker task completed after deferred approval resume');
-  assert.equal(doneTask.status, 'completed');
+    await platform.decideApproval(pending.id, 'allow');
+    await waitFor(() => fs.existsSync(subMarker), 'worker task executed tool after approval');
+    const doneTask = await waitFor(() => {
+      const row = platform.db.getTask(task.id);
+      return row?.status === 'completed' ? row : undefined;
+    }, 'worker task completed after deferred approval resume');
+    assert.equal(doneTask.status, 'completed');
+  } finally {
+    saveSecurityPolicy(prevPolicy);
+  }
 });
 
 test('busy codemode caught nested approval still delivers fallback app.approval-resume via steer and hides it from live.queue', async () => {

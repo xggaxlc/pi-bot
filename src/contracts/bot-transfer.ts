@@ -5,7 +5,7 @@
  * `POST /api/bots/transfer/commit` 的请求 / 响应。包格式是**版本化**的：`schemaVersion` 不是 1 或
  * `piBotVersion` 与目标实例不同，两边都直接 400 `version_mismatch`，不做转换（D24：不留兼容层）。
  *
- * 包内**不带任何权限与凭据**：没有 `security` / `approvalMode` / `plugins` / `overrides` / `defaultEnv`，
+ * 包内**不带任何权限与凭据**：没有 `security` / `plugins` / `overrides` / `defaultEnv`，
  * 也没有 `apiKey` / `token` / `secret` / `password` 这类字段。导出端是第一道闸（`bot.yaml` 走白名单；
  * 技能 `.env` / 含密钥键的 JSON 整份跳过；会话 entry 的 `data` / `model` 深拷贝后剔掉密钥键，源数据不动），
  * 导入端不信它，会再扫一遍包里的 JSON 键名，出现即整包拒绝。
