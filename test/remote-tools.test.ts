@@ -296,7 +296,6 @@ test('security auditing: remote_bash audited as shell / shell.dangerous with ssh
       bot: {
         id: 'dev-bot',
         name: 'Dev',
-        approvalMode: 'on',
         security: {
           rules: {
             shell: 'allow',
@@ -342,7 +341,7 @@ test('security auditing: MCP 工具名命中 network 裁决（mcp_ 前缀修复�
     db: new BotDb(),
     events: new EventBus(),
     whoIs: async () => ({
-      bot: { id: 'dev-bot', name: 'Dev', approvalMode: 'on', security: { rules: { network: 'ask' } } },
+      bot: { id: 'dev-bot', name: 'Dev', security: { rules: { network: 'ask' } } },
     }),
   });
 

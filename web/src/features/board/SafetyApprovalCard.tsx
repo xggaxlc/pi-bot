@@ -36,6 +36,15 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
       ? approval.args.cmd
       : null;
 
+  const sourceBadge =
+    approval.source?.kind === 'subagent'
+      ? `分身${approval.source.title ? ` · ${approval.source.title}` : ''}`
+      : approval.source?.kind === 'assignment'
+      ? `任务${approval.source.title ? ` · ${approval.source.title}` : ''}`
+      : approval.source?.kind === 'routine'
+      ? `定时${approval.source.title ? ` · ${approval.source.title}` : ''}`
+      : null;
+
   return (
     <div className="bg-[var(--bg-elevated)] border border-[var(--border-subtle)] border-l-[3px] border-l-amber-500 rounded-[var(--radius-lg)] p-3.5 sm:p-4 shadow-xs space-y-3 my-2.5 sm:my-3 animate-dialog-in transition-[border-color,box-shadow] duration-200">
       {/* 头部标题与状态胶囊 */}
@@ -50,19 +59,34 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
           </span>
         </div>
 
-        <span className="text-[10.5px] sm:text-[11px] font-medium bg-amber-500/12 text-amber-800 dark:text-amber-300 px-2 py-0.5 rounded-full border border-amber-500/25 flex-shrink-0">
-          待审批
-        </span>
+        <div className="flex items-center gap-1.5 flex-shrink-0">
+          {sourceBadge && (
+            <span
+              className="text-[10.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] px-2 py-0.5 rounded-full border border-[var(--border-subtle)] max-w-[160px] truncate"
+              title={sourceBadge}
+            >
+              {sourceBadge}
+            </span>
+          )}
+          <span className="text-[10.5px] sm:text-[11px] font-medium bg-amber-500/12 text-amber-800 dark:text-amber-300 px-2 py-0.5 rounded-full border border-amber-500/25">
+            待审批
+          </span>
+        </div>
       </div>
 
       {/* 命令描述或原因 */}
       <div className="text-xs text-[var(--text-secondary)] leading-relaxed">
         {command ? (
           <div className="space-y-1">
-            <span className="text-[var(--text-muted)] font-normal">执行命令: </span>
-            <span className="font-mono text-[var(--text-primary)] break-all select-all font-medium text-[11.5px]">
-              {command}
-            </span>
+            <div>
+              <span className="text-[var(--text-muted)] font-normal">执行命令: </span>
+              <span className="font-mono text-[var(--text-primary)] break-all select-all font-medium text-[11.5px]">
+                {command}
+              </span>
+            </div>
+            {approval.reason && (
+              <div className="text-[11px] text-[var(--text-muted)]">{approval.reason}</div>
+            )}
           </div>
         ) : (
           <div className="space-y-1">

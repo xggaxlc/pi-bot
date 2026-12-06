@@ -245,7 +245,7 @@ test('默认关闭时不注入 codemode；按 Bot 开启后既暴露 codemode+�
   const patchRes = await app.request(`/api/bots/${encodeURIComponent(alpha.id)}`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ plugins: { add: ['codemode'] }, approvalMode: 'off' }),
+    body: JSON.stringify({ plugins: { add: ['codemode'] }, security: { preset: 'open' } }),
   });
   assert.equal(patchRes.status, 200);
 
@@ -617,8 +617,7 @@ test('沙盒内触发 ask 审批时无论是 bash（有 schema）还是 write（
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       plugins: { add: ['codemode'] },
-      approvalMode: null,
-      security: { rules: { 'fs.write.outside': 'ask' } },
+      security: { preset: null, rules: { 'fs.write.outside': 'ask' } },
     }),
   });
   await app.request('/api/security', {

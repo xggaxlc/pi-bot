@@ -254,6 +254,12 @@ export interface WorkDecision {
   createdAt: number;
 }
 
+export interface ApprovalSource {
+  kind: 'dm' | 'subagent' | 'assignment' | 'routine';
+  id?: string;
+  title?: string;
+}
+
 export interface ApprovalRequest {
   id: string;
   botId: string;
@@ -266,6 +272,7 @@ export interface ApprovalRequest {
   reason: string;
   status: 'pending' | 'allowed' | 'denied' | 'expired';
   remember?: boolean;
+  source?: ApprovalSource;
   createdAt: number;
   decidedAt?: number | null;
   decidedBy?: string | null;

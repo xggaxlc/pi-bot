@@ -18,6 +18,7 @@ import {
   type BotTemplateSummary,
 } from '../templates.js';
 import { slug, uniqueId } from '../ids.js';
+import { migrateLegacyApprovalMode } from '../migrate-approval-mode.js';
 import { invalidateBotOverridesCache } from '../settings.js';
 import { DEFAULT_SECURITY } from '../security.js';
 import { deleteBotSecrets } from '../secrets.js';
@@ -75,6 +76,7 @@ export class DomainStore {
   constructor() {
     // Before `ensureSeeded`: the very first bot is created *from* a template, so the seeded copy has to exist.
     migrateAndInitTemplates();
+    migrateLegacyApprovalMode();
     this.ensureSeeded();
     this.ensureGroups();
   }
@@ -442,7 +444,6 @@ export class DomainStore {
       ? {
           ...source,
           security: undefined,
-          approvalMode: undefined,
           overrides: undefined,
           pinned: undefined,
           hidden: undefined,

@@ -353,6 +353,12 @@ G-4 与 G-9 是同一份改动（PR #136，规格 [`../archive/refactor/09-spec-
 **能挡什么、挡不住什么**：见 D150 决定 7/8。标记与防护都是**降低**提示注入成功率，不是沙箱：standard 预设下模型仍能直接跑 shell；工作区 `read` / 本地 `bash` 读到的恶意 README 不包；`PI_BOT_ALLOW_PRIVATE_FETCH=1` 打开时防护整段跳过；公网服务器再去请求内网也挡不住。
 
 
+## 权限策略、后台会话与审批（D279）
+
+- **统一分层模型（`src/domain/security.ts`）**：全局 `security.preset`（`strict` / `standard` / `open`）作为默认基准，单 Bot 的 `bot.security`（`preset` + `rules`）可放宽也可在全局 `open` 时单独收紧。旧 `BotConfig.approvalMode` 已下线，由 `src/domain/migrate-approval-mode.ts` 在 `DomainStore` 启动时先备份到 `<data>/backups/legacy-approval-mode/` 再一次性迁移。
+- **硬边界不退让**：`${DATA_DIR}/secrets` 目录保护、显式 `'deny'` 规则与 `ALWAYS_ASK` 能力（`skill.promote`、`acp.delegate`）在任何预设（含 `open`）下均不可静默放行。
+- **后台会话审批策略（`src/runtime/approval-helpers.ts`、`src/runtime/approvals.ts`）**：`SecurityPolicy.backgroundApproval`（`'auto_allow' | 'ask' | 'deny'`，默认 `'auto_allow'`）控制 `subagent` / `assignment` / `routine` 的审批策略；`auto_allow` 自动放行可弹窗的 `'ask'`（保留硬边界与 `ALWAYS_ASK`），`routine` 对 `'ask'` / `ALWAYS_ASK` 快速失败返回 `'deny'`。待审批卡附带 `ApprovalRequest.source`（来源类型与标题）以区分来自 DM、分身或跨 Bot 任务。
+
 ## 用量账本（G-7 / R-01）
 
 `src/runtime/usage-ledger.ts`：`createUsageSchema()`（`migrate()` 里调，老库 `IF NOT EXISTS` 原地补）与 `recordUsageDelta()`（一次 run 结束时按会话游标算 `pi.usage` 的差量，写 `bot.db` 的 `usage_daily` / `usage_cursor`）。表的分工见 [`data-model.md`](data-model.md)，规格 `docs/specs/remaining-work-plan.md` §2。读侧同文件：`resolveUsageWindow()` / `readUsageDaily()` / `sumUsageCounters()` 供 `GET /api/usage`（R-02 / D191）；设置 · 「用量」页签里的用量视图只读这条接口，`cacheHitRatio === null` 显示 `—`、`estimated` 显示「估算」的语义见 data-model 的对应小节。

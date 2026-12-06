@@ -1,5 +1,6 @@
 import React from 'react';
 import { Pencil } from 'lucide-react';
+import { useSlice } from '../store/useStore';
 import type { BotConfig } from '../types';
 import { DialogShell } from '../ui/DialogShell';
 import { Button } from '../ui/Button';
@@ -35,6 +36,8 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   memoryRefreshSeq = 0,
 }) => {
   const form = useEditBotForm({ bot, open, onOpenChange, onSaved, memoryRefreshSeq });
+  const acpAgents = useSlice((state) => state.session.acpAgents);
+  const boundAcp = bot?.acpAgentId ? acpAgents.find((agent) => agent.id === bot.acpAgentId) : undefined;
 
   return (
     <DialogShell
@@ -186,9 +189,13 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
               active={form.activeTab === 'security'}
               modalOpen={open}
               botId={bot?.id ?? null}
-              approvalMode={form.approvalMode}
-              onApprovalModeChange={form.setApprovalMode}
+              securityPreset={form.securityPreset}
+              onSecurityPresetChange={form.setSecurityPreset}
+              securityRules={form.securityRules}
+              onSecurityRulesChange={form.setSecurityRules}
               globalSecurityPreset={form.globalSecurityPreset}
+              acpAgentId={bot?.acpAgentId ?? null}
+              acpPermissionMode={boundAcp?.permissionMode ?? null}
               skills={form.skills}
               skillsLoading={form.skillsLoading}
               skillsError={form.skillsError}

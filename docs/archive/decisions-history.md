@@ -1503,6 +1503,8 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ## D79 · 2026-11-08 · 全局开放 (YOLO / Open) 安全策略具备绝对最高直通效力
 
+- **状态**：已被 D279 取代
+
 ### 背景
 当系统全局安全策略设置为「开放 (Open / YOLO)」免审批模式时，部分特定 Bot（如 Reviewer、PM、Tester 或局部显式配置了 `security.preset` / `security.rules` / 局部审批模式的 Bot）在执行危险命令或工作区外文件读写时，依然会弹出权限审批弹窗或被阻断。
 根因分析：
@@ -5512,3 +5514,25 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不做 DB schema 迁移；不把凭据写到远程磁盘；不做每机器 / 每凭据的环境绑定（如后续需要按机器隔离，另开决策）；不在远程侧做持久化脱敏代理（`bash` 命令自己落盘 / 打日志的风险与本地同级）。
 - **验证**：`test/secrets.test.ts`（dev-vps / dormant 夹具；未知 / 停用 / 任务 / 分身 / 定时拒绝；远程 pending 卡片 `envId=dev-vps`、`envName=Dev VPS`，本机卡片无该字段；远程 bash 注入 `options.env`、`inheritEnv` 未关；`pi-env:other-machine` 与本机会话跑远程 env 双向 fail closed；零明文与既有脱敏回归）、新增 `test/remote-secret-injection.test.ts`（8 例：远程注入、本机不变、远程 spill 脱敏写回、5 种 spill 失败路径 remove + 隐藏、env 不匹配不注入、任务 / 分身 / 定时拒绝、中止后独立 context 清理 + 清理失败告警、本机真实哨兵不被触碰）、`test/secrets-ui.test.ts`（远程 pending / provided / 长机器名 / 目标保持 / 源码旧文案）；`npm run typecheck`、`npm run check:web`、`npm run prompt:snapshot`、`node scripts/decisions-index.mjs --check`。
 - **回滚**：revert 对应提交即可；无数据库 schema 变更、无数据迁移、无依赖版本变化。回滚后远程工作区 Bot 又会回到「弹不出卡、远程 bash 无凭据」的旧行为；已保存的 vault 数据不受影响。
+
+### D279. 统一全局与 Bot 级安全预设、后台会话审批策略与 ACP 工具审批弹窗
+
+- **日期**：2026-12-06
+- **状态**：已落地
+- **背景**：平台存在三处安全体验割裂：① 全局支持 `strict` / `standard` / `open` 三档，但单 Bot 编辑器只有 `approvalMode: 'inherit' | 'off'`（两档），且 D79 规定全局 `open` 时短路所有 Bot 覆盖，导致全局默认开放时无法为敏感 Bot 单独收紧；② 分身（`subagent`）、跨 Bot 任务（`assignment`）与定时任务（`routine`）默认沿用交互式弹窗语义，后台运行容易卡死等待审批，或误绕过与保留边界不清；③ ACP 外部智能体只有 `auto_allow` / `read_only` / `deny_all` 三档（默认 `auto_allow`），在开启审批模式时既不会遵循平台安全策略，也无法弹出界面上的 `SafetyApprovalCard`。
+- **决定**：
+  1. **统一全局与 Bot 三档安全预设（取代 D79，下线 `approvalMode`）**：
+     - 全局 `security.preset` 作为默认基准；每只 Bot 通过 `bot.security`（`preset?: 'strict' | 'standard' | 'open'` 与 `rules?`）**既可放宽也可在全局 `open` 时单独收紧**（去掉 `effectiveRules`、`approvals.evaluateCall` 与 `requestApproval` 对全局 `open` 的无条件短路）。
+     - 移除 `BotConfig.approvalMode`；新增 `src/domain/migrate-approval-mode.ts`（`DomainStore` 初始化时执行一次），先把含 `approvalMode` 的 `bot.yaml` 原样备份到 `<data>/backups/legacy-approval-mode/<时间>/`，再把 `approvalMode: 'off'` 转为 `security: { preset: 'open' }` 并删除 `approvalMode` 字段。前端 Bot 编辑器「安全与技能」展示四选一（「跟随全局」/ `strict` / `standard` / `open`）与单能力规则删除芯片。
+     - 硬边界不变：`secrets/` 保护目录、显式 `'deny'` 规则、`ALWAYS_ASK` 能力（`skill.promote`、`acp.delegate`）不被任何预设（包括全局/Bot `open`）绕过。
+  2. **后台会话审批策略（`backgroundApproval`）与来源归因**：
+     - `SecurityPolicy` 新增 `backgroundApproval?: 'auto_allow' | 'ask' | 'deny'`（默认 `'auto_allow'`，即业界主流的「后台分身/任务默认 YOLO 放行、硬红线不绕过」）。
+     - 在 `src/runtime/approval-helpers.ts`（`applyBackgroundApprovalPolicy`）与 `ApprovalsController` / `RiskClassifier`（`evaluatePlatformCall`）统一执行：`subagent` / `assignment` 在 `auto_allow` 下将可弹窗的 `'ask'` 自动放行（保留 `'deny'`、`secrets/` 与 `ALWAYS_ASK`），`ask` 下正常弹窗，`deny` 下直接拒绝；`routine`（定时无人值守）对 `'ask'` 与 `ALWAYS_ASK` 快速失败返回 `'deny'`。
+     - `ApprovalRequest` 新增可选 `source?: ApprovalSource`（`dm` / `subagent` / `assignment` / `routine` + `title`），在审批创建时由会话上下文解析并展示于 `SafetyApprovalCard`。
+  3. **ACP 工具权限接通平台审批弹窗**：
+     - `AcpPermissionMode` 扩展为 `'follow_policy' | 'ask' | 'auto_allow' | 'read_only' | 'deny_all'`，默认设为 `'follow_policy'`（预置的 `antigravity` 与 `codex` 同步改默认）。
+     - 新增 `src/runtime/acp/permission-gate.ts`（`createAcpPermissionHandler`）桥接 ACP `session/request_permission`：在 `follow_policy` / `ask` 下将 `ToolCallUpdate`（`kind` / `rawInput` / `locations` / `title`）映射为平台工具/能力与目标路径，先强制拦截 `secrets/` 与显式 `deny`，需要审批时调用 `deferApproval` 创建持久化审批卡并广播 `approval` SSE；同时在 `AcpClientManager` 等待期间暂停回合空闲看门狗（`beginHold`/`endHold`），并通过进程内 `waitForApprovalDecision` 阻塞等待用户在前端卡片点击「允许 / 此 Bot 始终允许 / 拒绝」。
+     - `ApprovalsController` 在存在进程内等待者或目标 Bot 为 ACP 智能体（`bot.acpAgentId`）时自动标记 `signaled` 并跳过 Pi LLM 的 `app.approval-resume` 自动续跑提交，避免向 ACP 会话注入伪造的恢复轮。
+- **验证**：`npm run check:web`、`node scripts/check-arch.mjs`、`node scripts/check-docs-links.mjs`、`npm run check`、`test/security.test.ts`、`test/bot-approval-mode.test.ts`、`test/background-approval-policy.test.ts`、`test/acp-permission-approval.test.ts`、`test/acp-modal-submit.test.ts`、`test/web-edit-bot-modal.test.ts`。
+- **回滚**：revert 对应提交；若需回退已迁移的 `approvalMode`，可从 `<data>/backups/legacy-approval-mode/` 还原对应 `bot.yaml`。
+

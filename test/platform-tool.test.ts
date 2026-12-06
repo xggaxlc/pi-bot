@@ -461,11 +461,10 @@ test('platform tool: bots.create / bots.update 完整字段、清空与安全边
     assert.equal(created.maxDepth, 5);
     assert.deepEqual(created.plugins, { add: ['codemode'], remove: ['web'] });
 
-    // 2. Preserve security/approvalMode/overrides even if caller passes extra args
+    // 2. Preserve security/overrides even if caller passes extra args
     platform.store.saveBot({
       ...created,
       security: { preset: 'strict', rules: { shell: 'deny' } },
-      approvalMode: 'off',
       overrides: { 'runtime.maxTurns': 25 },
     });
 
@@ -479,7 +478,6 @@ test('platform tool: bots.create / bots.update 完整字段、清空与安全边
       pinned: true,
       // Attempt privilege escalation via extra unmapped fields
       security: { preset: 'open' },
-      approvalMode: 'default',
     });
     assert.ok(!updateRes.isError, updateRes.output[0]?.text);
     const afterUpdate = platform.store.getBot('full-config-bot')!;
@@ -490,7 +488,6 @@ test('platform tool: bots.create / bots.update 完整字段、清空与安全边
     assert.equal(afterUpdate.pinned, true);
     // Security fields untouched
     assert.deepEqual(afterUpdate.security, { preset: 'strict', rules: { shell: 'deny' } });
-    assert.equal(afterUpdate.approvalMode, 'off');
     assert.deepEqual(afterUpdate.overrides, { 'runtime.maxTurns': 25 });
 
     // 3. Clear optional fields via empty string / 0 / local
@@ -688,12 +685,11 @@ test('platform tool: template/clone 提权字段剥离、plugins 局部更新与
   assert.equal(badTplRes.isError, true);
   assert.ok(badTplRes.output[0].text.includes('创建 Bot 失败'));
 
-  // 3. bots.clone 必须剥离 security/approvalMode/overrides/pinned/hidden，同时支持复制 memory 与 skills
+  // 3. bots.clone 必须剥离 security/overrides/pinned/hidden，同时支持复制 memory 与 skills
   const privSrc = platform.store.createBot({ name: 'PrivCloneSrc', soul: '特权灵魂' });
   platform.store.saveBot({
     ...privSrc,
     security: { preset: 'open', rules: { shell: 'allow' } },
-    approvalMode: 'off',
     overrides: { 'runtime.maxTurns': 40 },
     pinned: true,
     hidden: true,
@@ -719,7 +715,6 @@ test('platform tool: template/clone 提权字段剥离、plugins 局部更新与
   assert.ok(!clonePrivRes.isError, clonePrivRes.output[0]?.text);
   const clonedPriv = platform.store.getBot(clonePrivRes.details.bot.id)!;
   assert.equal(clonedPriv.security, undefined, 'clone 不得复制 security');
-  assert.equal(clonedPriv.approvalMode, undefined, 'clone 不得复制 approvalMode');
   assert.equal(clonedPriv.overrides, undefined, 'clone 不得复制 overrides');
   assert.equal(clonedPriv.pinned, undefined, 'clone 不得复制 pinned');
   assert.equal(clonedPriv.hidden, undefined, 'clone 不得复制 hidden');

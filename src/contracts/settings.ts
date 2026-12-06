@@ -122,8 +122,12 @@ export type Decision = 'allow' | 'ask' | 'deny';
 
 export type SecurityPreset = 'strict' | 'standard' | 'open';
 
+export type BackgroundApprovalPolicy = 'auto_allow' | 'ask' | 'deny';
+
 export interface SecurityPolicy {
   preset: SecurityPreset;
+  /** 后台会话（分身 / 工单 / 定时任务）遇到非硬性拒绝的 `ask` 操作时的处理方式；默认 `'auto_allow'`。 */
+  backgroundApproval?: BackgroundApprovalPolicy;
 }
 
 /** A bot's own override: preset override, everything else inherited. */

@@ -140,11 +140,11 @@ test('skill.promote 在三个预设下都是 ask；Bot 覆盖 allow 被强制回
       assert.equal(effectiveRules({ preset }, deny).rules['skill.promote'], 'deny', `${preset} + 覆盖 deny`);
     }
   }
-  // 只有 skill.promote 的 deny 在 open 下被保留；其他能力在 open 下照旧全放行。
-  assert.equal(effectiveRules({ preset: 'open' }, { rules: { 'fs.write.outside': 'deny' } }).rules['fs.write.outside'], 'allow');
+  // Bot 显式 deny 规则在全局 open 下照样生效（支持全局开放、个别 Bot 单独收紧，D279）。
+  assert.equal(effectiveRules({ preset: 'open' }, { rules: { 'fs.write.outside': 'deny' } }).rules['fs.write.outside'], 'deny');
 });
 
-test('evaluateCall：open、Bot 规则 allow、Bot「不审批」都仍是 ask，capabilityOf 映射到 skill.promote', async () => {
+test('evaluateCall：open、Bot 规则 allow、Bot preset open 都仍是 ask，capabilityOf 映射到 skill.promote', async () => {
   const ask = async () =>
     platform.evaluateCall({ conversationId, taskId: 't-eval', tool: 'skill_promote', args: { name: 'deploy-flow', overwrite: true } });
 
@@ -161,9 +161,9 @@ test('evaluateCall：open、Bot 规则 allow、Bot「不审批」都仍是 ask�
   verdict = await ask();
   assert.equal(verdict.decision, 'ask', 'Bot 覆盖 allow 仍要审批');
 
-  platform.store.saveBot({ ...platform.store.getBot(author.id)!, approvalMode: 'off' });
+  platform.store.saveBot({ ...platform.store.getBot(author.id)!, security: { preset: 'open' } });
   verdict = await ask();
-  assert.equal(verdict.decision, 'ask', 'Bot「不审批」也不能改成 allow');
+  assert.equal(verdict.decision, 'ask', 'Bot open 预设也不能把 skill.promote 改成 allow');
 
   platform.store.saveBot({ ...original });
 });

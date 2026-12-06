@@ -40,6 +40,11 @@ import { conversationIdOf } from '../domain/conversation-id.js';
 import { promptPreviewOf } from './live-view.js';
 import type { PromptPreviewView, ThreadEntry } from './live-view.js';
 import type { ApprovalsController, Decision, EvaluationInput } from './approvals.js';
+import {
+  applyBackgroundApprovalPolicy,
+  approvalSessionKindLabel,
+  approvalSessionKindOf,
+} from './approval-helpers.js';
 import type { RiskClassifier } from './risk-classifier.js';
 import type { BotConfig } from '../domain/types.js';
 
@@ -289,12 +294,12 @@ export async function evaluatePlatformCall(
     riskClassifier: RiskClassifier;
     store: DomainStore;
     db: BotDb;
-    whoIs: (conversationId: string) => Promise<{ bot: BotConfig }>;
+    whoIs: (conversationId: string) => Promise<{ bot: BotConfig; thread?: { env?: string; taskId?: string } | undefined }>;
   },
   input: EvaluationInput,
 ): Promise<Decision> {
   const base = await deps.approvals.evaluateCall(input);
-  const { bot } = await deps.whoIs(input.conversationId);
+  const { bot, thread } = await deps.whoIs(input.conversationId);
   const policy = loadSecurityPolicy();
   const { preset } = effectiveRules(policy, bot.security);
   const settings = resolveSettings(bot.id).values;
@@ -302,21 +307,40 @@ export async function evaluatePlatformCall(
     botId: bot.id,
     preset,
     autoMode: settings['security.autoMode'] === true,
-    approvalMode: bot.approvalMode,
     tool: input.tool,
     args: input.args,
     cwd: deps.store.resolveCwd(bot),
     base,
   });
-  if (classified.source !== 'base') {
+  const sessionKind = approvalSessionKindOf(thread);
+  const backgroundApproval = policy.backgroundApproval ?? 'auto_allow';
+  const bgAdjusted = applyBackgroundApprovalPolicy({
+    decision: classified.decision,
+    sessionKind,
+    backgroundApproval,
+  });
+  if (bgAdjusted.autoAllowed) {
     deps.db.audit({
       botId: bot.id,
       conversationId: input.conversationId,
+      taskId: input.taskId,
       tool: input.tool,
-      capability: classified.decision.capability,
-      decision: classified.decision.decision,
-      detail: classified.decision.reason,
+      capability: bgAdjusted.decision.capability,
+      decision: 'allow',
+      detail: `后台会话边界内自动放行（${approvalSessionKindLabel(sessionKind)}）：${bgAdjusted.decision.reason}`,
+    });
+    return bgAdjusted.decision;
+  }
+  if (classified.source !== 'base' || bgAdjusted.decision !== classified.decision) {
+    deps.db.audit({
+      botId: bot.id,
+      conversationId: input.conversationId,
+      taskId: input.taskId,
+      tool: input.tool,
+      capability: bgAdjusted.decision.capability,
+      decision: bgAdjusted.decision.decision,
+      detail: bgAdjusted.decision.reason,
     });
   }
-  return classified.decision;
+  return bgAdjusted.decision;
 }

@@ -8,6 +8,7 @@
 test/about-changelog.test.ts
 test/acp-cwd-boundary.test.ts
 test/acp-first-class.test.ts
+test/acp-permission-approval.test.ts
 test/acp-platform-security.test.ts
 test/acp-queue-actions.test.ts
 test/acp-remote-bash-async.test.ts
@@ -17,6 +18,7 @@ test/acp-run-wallclock.test.ts
 test/approvals.test.ts
 test/assignment-reconcile.test.ts
 test/auth-password-change.test.ts
+test/background-approval-policy.test.ts
 test/backup-vacuum-child.test.ts
 test/bash-timeout.test.ts
 test/board-abort-progress.test.ts

@@ -1,4 +1,4 @@
-export type AcpPermissionMode = 'auto_allow' | 'read_only' | 'deny_all';
+export type AcpPermissionMode = 'follow_policy' | 'ask' | 'auto_allow' | 'read_only' | 'deny_all';
 
 export interface AcpAgentConfig {
   name?: string;

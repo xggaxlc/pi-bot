@@ -11,6 +11,8 @@ import {
   ndJsonStream,
   type ClientConnection,
   type InitializeResponse,
+  type RequestPermissionRequest,
+  type RequestPermissionResponse,
   type SessionNotification,
 } from '@agentclientprotocol/sdk';
 import type {
@@ -97,6 +99,7 @@ export interface WarmSessionEntry {
   tail: Promise<void>;
   activeListener?: (notification: SessionNotification) => void;
   activeActivity?: () => void;
+  activePermissionHandler?: (params: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
   permissionMode: AcpPermissionMode;
 }
 
@@ -219,13 +222,14 @@ export async function spawnAndInitializeProcess(
     permissionMode?: AcpPermissionMode;
     onUpdate?: (notification: SessionNotification) => void;
     onPermissionRequest?: (sessionId: string) => void;
+    handlePermissionRequest?: (params: RequestPermissionRequest) => Promise<RequestPermissionResponse | undefined>;
     signal?: AbortSignal;
     timeoutMs?: number;
     clientVersion: string;
   },
 ): Promise<SpawnedConnection> {
   const cwd = resolveWorkingDir(options.cwd ?? config.cwd);
-  const permissionMode = options.permissionMode ?? config.permissionMode ?? 'auto_allow';
+  const permissionMode = options.permissionMode ?? config.permissionMode ?? 'follow_policy';
   const spec = resolveAcpSpawnSpec(config.command, config.args ?? []);
   const child = spawn(spec.command, spec.args, {
     cwd,
@@ -262,6 +266,10 @@ export async function spawnAndInitializeProcess(
   const app = client({ name: 'pi-bot-acp-client' })
     .onRequest(CLIENT_METHODS.session_request_permission, async (ctx) => {
       options.onPermissionRequest?.(ctx.params.sessionId);
+      if (options.handlePermissionRequest) {
+        const handled = await options.handlePermissionRequest(ctx.params);
+        if (handled) return handled;
+      }
       return selectPermissionOutcome(
         permissionMode,
         ctx.params.toolCall?.kind,

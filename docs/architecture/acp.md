@@ -38,6 +38,21 @@ proxy 或外部推理后端、共享或转售个人 entitlement。对应到代�
 - `acp_run` 是「把一段任务交给外部智能体」，不是通用模型代理：平台不提供把任意 prompt 转发到某个模型的接口。
 - UI 与提示词都要写明：不要委派密钥/凭据/私密数据；一份 Antigravity 授权只供一个用户使用，不要多人共享。
 
+## 工具权限与平台审批弹窗（`session/request_permission`）
+
+外部 ACP CLI 通过 JSON-RPC `session/request_permission` 请求工具调用权限。Agent 的 `permissionMode` 支持五档（默认 `follow_policy`）：
+
+| 模式 | 行为 |
+| --- | --- |
+| `follow_policy`（默认） | 遵循全局 `security.preset`、`backgroundApproval` 与该 Bot 自身的 `security` 覆盖（即使全局为 `open`，单 Bot 设为 `strict`/`standard` 也会生效）；触发 `'ask'` 时在界面弹出 `SafetyApprovalCard`。 |
+| `ask` | 遇到需要确认的外部工具调用时强制弹窗等待人工批准（即使全局/Bot 为 `open`）；显式 `deny` 规则与 `secrets/` 保护仍直接拒绝。 |
+| `auto_allow` | 除内部平台规则外直接按 ACP allow 选项放行，不弹审批卡。 |
+| `read_only` | 只允许 `read`/`search`/`fetch`/`think` 类只读操作，写入与执行直接拒绝。 |
+| `deny_all` | 拒绝所有 ACP `session/request_permission` 请求。 |
+
+- **映射与弹窗桥接（`src/runtime/acp/permission-gate.ts`）**：`createAcpPermissionHandler()` 把 ACP `ToolCallUpdate` 的 `kind`、`locations`、`rawInput` 与 `title` 映射为平台 `capability` 与参数；`secrets/` 与显式 `deny` 直接拒绝，需要人工确认时走 `ApprovalsController.deferApproval()` 落库并推 SSE `approval` 卡，由进程内 `waitForApprovalDecision()` 等待界面点击「允许 / 此 Bot 始终允许 / 拒绝」。
+- **等待期间不超时、不发多余恢复消息**：等待用户审批卡期间，`AcpClientManager` 通过 `beginHold()`/`endHold()` 暂停单轮空闲超时计时；审批完成后直接把 `PermissionOutcome` 返回给外部 CLI 进程继续执行，并抑制 Pi LLM 的 `app.approval-resume` 提交（以免向 ACP 对话注入多余的文本轮）。
+
 ## 生命周期
 
 - **进程**：子进程 `detached` 启动（自成进程组），关闭/驱逐/超时都走 `killAcpProcessGroup()` → `kill(-pid)`，
@@ -84,6 +99,7 @@ proxy 或外部推理后端、共享或转售个人 entitlement。对应到代�
 | 子进程 / 内置命令解析 / 会话 / 探测缓存 | `src/runtime/acp/manager/`、`src/runtime/acp/process-pool.ts`、`src/runtime/acp/bundled-command.ts`、`src/runtime/acp/probe-cache.ts` |
 | 平台 MCP 桥接与 `remote_bash` 托管 | `src/runtime/acp-platform-bridge/`、`src/runtime/acp-mcp-stdio.mjs` |
 | 登录与授权码 | `src/runtime/acp-auth.ts` |
+| 工具权限弹窗桥接 | `src/runtime/acp/permission-gate.ts` |
 | 配置校验与 `acp.json` | `src/domain/acp-config.ts` |
 | 审批能力 `acp.delegate` | `src/runtime/approvals.ts`、`src/domain/security.ts` |
 | HTTP 路由 | `src/routes/acp.ts` |

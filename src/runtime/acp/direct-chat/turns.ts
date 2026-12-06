@@ -4,6 +4,7 @@ import type { McpServer } from '@agentclientprotocol/sdk';
 import type { AcpBridgeSessionKind } from '../../acp-platform-bridge.js';
 import { buildAcpPlatformSystemPrompt } from '../../acp-platform-prompt.js';
 import { AcpClientError } from '../../acp-manager.js';
+import { createAcpPermissionHandler } from '../permission-gate.js';
 import {
   log,
   ctx,
@@ -291,8 +292,9 @@ export async function executeOneTurn(
     });
     run.sessionKind = session.sessionKind;
     const turnTaskId = session.taskId ?? run.taskId;
+    const services = this.deps.services?.();
     let mcpServers: McpServer[] | undefined;
-    if (this.bridge && this.deps.services?.()) {
+    if (this.bridge && services) {
       try {
         const server = await this.bridge.getOrCreateSessionServer({
           botId: bot.id,
@@ -306,6 +308,19 @@ export async function executeOneTurn(
         log.warn(`failed to start ACP platform MCP bridge for ${conversationId}:`, err);
       }
     }
+
+    const permissionHandler = services
+      ? createAcpPermissionHandler({
+          services,
+          botId: bot.id,
+          agentId,
+          conversationId,
+          cwd,
+          sessionKind: session.sessionKind,
+          customAcpPath: this.deps.customAcpPath,
+          signal: abortController.signal,
+        })
+      : undefined;
 
     const buildSystemPrompt = () =>
       buildAcpPlatformSystemPrompt({
@@ -329,6 +344,7 @@ export async function executeOneTurn(
         ...(item.maxWallClockSec ? { maxWallClockSec: item.maxWallClockSec } : {}),
         ...(!sessionIdToUse ? { systemPromptAppend: buildSystemPrompt() } : {}),
         ...(mcpServers ? { mcpServers } : {}),
+        ...(permissionHandler ? { onPermissionRequest: permissionHandler } : {}),
         ...(this.bridge
           ? { bindActivity: (control) => this.bridge!.trackTurnActivity(conversationId, control) }
           : {}),

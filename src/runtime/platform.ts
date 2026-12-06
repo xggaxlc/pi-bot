@@ -468,6 +468,8 @@ export class Platform {
       secretRequests: this.secretRequests,
       followUps: this.followUps,
       deferApproval: (input) => this.approvals.deferApproval(input),
+      waitForApprovalDecision: (approvalId, opts) => this.approvals.waitForDecision(approvalId, opts),
+      releaseApprovals: (conversationId) => this.approvals.releaseApprovals(conversationId),
       knownPlugins: PLUGIN_META,
       extensionAuthoring: this.extensionAuthoring,
       threads: () => this.threads,

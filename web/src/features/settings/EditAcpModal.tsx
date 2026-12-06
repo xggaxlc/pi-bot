@@ -60,7 +60,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
   );
   const [cwd, setCwd] = useState(agent?.cwd ?? '');
   const [permissionMode, setPermissionMode] = useState<AcpPermissionMode>(
-    agent?.permissionMode ?? initialPreset?.permissionMode ?? 'auto_allow',
+    agent?.permissionMode ?? initialPreset?.permissionMode ?? 'follow_policy',
   );
   const [defaultModel, setDefaultModel] = useState(agent?.defaultModel ?? '');
   const [defaultThinkingLevel, setDefaultThinkingLevel] = useState(
@@ -93,7 +93,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
       setDescription('');
       setCommand('');
       setArgsText('');
-      setPermissionMode('auto_allow');
+      setPermissionMode('follow_policy');
     }
     setMode('custom');
     setAdvancedOpen(false);
@@ -150,7 +150,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
         setDescription('');
         setCommand('');
         setArgsText('');
-        setPermissionMode('auto_allow');
+        setPermissionMode('follow_policy');
       }
       setCwd('');
       setDefaultModel('');
@@ -249,7 +249,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
       defaultModel.trim() ||
       defaultThinkingLevel.trim() ||
       timeoutSec !== '600' ||
-      permissionMode !== 'auto_allow' ||
+      permissionMode !== 'follow_policy' ||
       existingEnvKeys.length > 0 ||
       envRows.length > 0,
   );
@@ -291,10 +291,23 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
             onChange={(e) => setPermissionMode(e.target.value as AcpPermissionMode)}
             className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
           >
+            <option value="follow_policy">跟随平台安全策略（follow_policy）</option>
+            <option value="ask">每次询问（ask）</option>
             <option value="auto_allow">自动允许（auto_allow）</option>
             <option value="read_only">仅允许只读操作（read_only）</option>
             <option value="deny_all">全部拒绝（deny_all）</option>
           </select>
+          {permissionMode === 'follow_policy' && (
+            <p className="mt-1 text-[10.5px] text-[var(--text-muted)] leading-relaxed">
+              由全局与 Bot 自己的安全策略共同决定是否直接放行、拒绝或弹出审批确认卡；分身与跨 Bot 任务按「后台会话审批策略」处理，
+              <code className="font-mono">secrets/</code> 始终受到保护。
+            </p>
+          )}
+          {permissionMode === 'ask' && (
+            <p className="mt-1 text-[10.5px] text-[var(--text-muted)] leading-relaxed">
+              遇到需要确认的外部工具调用时（即使全局或 Bot 设为 open）也会弹出审批确认卡等待人工批准；显式 deny 规则仍直接拒绝。
+            </p>
+          )}
           {permissionMode === 'auto_allow' && (
             <p className="mt-1 text-[10.5px] text-amber-700 dark:text-amber-300 leading-relaxed">
               自动允许 = 外部智能体的每次工具调用（包括写文件、执行命令、联网）都直接放行，它以

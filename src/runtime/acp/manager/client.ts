@@ -1,4 +1,8 @@
-import type { SessionNotification } from '@agentclientprotocol/sdk';
+import type {
+  RequestPermissionRequest,
+  RequestPermissionResponse,
+  SessionNotification,
+} from '@agentclientprotocol/sdk';
 import type {
   AcpAgentConfig,
   AcpAgentInput,
@@ -100,6 +104,7 @@ export class AcpClientManager {
       permissionMode?: AcpPermissionMode;
       onUpdate?: (notification: SessionNotification) => void;
       onPermissionRequest?: (sessionId: string) => void;
+      handlePermissionRequest?: (params: RequestPermissionRequest) => Promise<RequestPermissionResponse | undefined>;
       signal?: AbortSignal;
       timeoutMs?: number;
     } = {},

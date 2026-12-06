@@ -158,7 +158,6 @@ test('6. 首启默认 Bot 为 Pi Bot (id: pi-bot) 且不附加插件/安全/思�
   assert.equal(defaultBot.title, '日常事务');
   assert.equal(defaultBot.plugins, undefined);
   assert.equal(defaultBot.security, undefined);
-  assert.equal(defaultBot.approvalMode, undefined);
   assert.equal(defaultBot.thinkingLevel, undefined);
 
   // Security rules match global default policy (shell allowed under standard preset)

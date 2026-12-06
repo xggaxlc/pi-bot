@@ -222,7 +222,6 @@ const BOT_YAML_EXPORTED_KEYS = [
   'defaultEnv',
   'maxDepth',
   'pinned',
-  'approvalMode',
   'createdAt',
   'updatedAt',
 ] as const;

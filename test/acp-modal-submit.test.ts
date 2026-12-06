@@ -313,12 +313,12 @@ test('老 agent 没有 timeoutSec：预填回默认 600，提交也用 600', asy
   }
 });
 
-test('新建 agent（自定义模式）用默认值：timeoutSec 600、permissionMode auto_allow、ID 与命令留空', async () => {
+test('新建 agent（自定义模式）用默认值：timeoutSec 600、permissionMode follow_policy、ID 与命令留空', async () => {
   await mountModal({ configuredIds: ALL_PRESETS_CONFIGURED }, async ({ root }) => {
     assert.equal(valueOf(root, 'acp-id'), '', 'ID 不该被任何预设偷偷填上');
     assert.equal(valueOf(root, 'acp-cmd'), '');
     assert.equal(valueOf(root, 'acp-timeout'), '600');
-    assert.equal(valueOf(root, 'acp-perm'), 'auto_allow');
+    assert.equal(valueOf(root, 'acp-perm'), 'follow_policy');
     assert.equal(valueOf(root, 'acp-model'), '');
     assert.equal(valueOf(root, 'acp-thinking'), '');
   });
@@ -329,7 +329,7 @@ test('新建 agent（选预设）用预设值：命令与参数已填好，超�
     assert.equal(valueOf(root, 'acp-id'), 'antigravity');
     assert.equal(valueOf(root, 'acp-cmd'), 'agy');
     assert.equal(valueOf(root, 'acp-args'), 'acp');
-    assert.equal(valueOf(root, 'acp-perm'), 'auto_allow');
+    assert.equal(valueOf(root, 'acp-perm'), 'follow_policy');
     assert.equal(valueOf(root, 'acp-timeout'), '600');
   });
 });
@@ -405,7 +405,7 @@ test('新建 agent 保存：只有默认值时也不许漏字段（defaultThinki
         cwd: '',
         defaultModel: '',
         defaultThinkingLevel: '',
-        permissionMode: 'auto_allow',
+        permissionMode: 'follow_policy',
         timeoutSec: 600,
       });
     });

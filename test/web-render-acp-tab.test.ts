@@ -222,9 +222,9 @@ test('EditAcpModal 简化创建与编辑渲染及 SecretInput 防密码管理器
   assert.ok(createHtml.includes('aria-expanded="false"'));
   assert.ok(createHtml.includes('保存并接入'));
   assert.equal(createHtml.includes('Gemini CLI'), false);
-  // 预设自带 auto_allow：风险提示必须出现在保存按钮旁边
-  assert.ok(createHtml.includes('当前用户身份'));
-  assert.ok(createHtml.includes('只在完全信任这个 CLI 时使用'));
+  // 预设默认 follow_policy：提示由平台策略接管并在界面弹出审批确认卡
+  assert.ok(createHtml.includes('跟随平台安全策略'));
+  assert.ok(createHtml.includes('弹出审批确认卡'));
 
   const editHtml = await renderUi(
     h(EditAcpModal, {
@@ -236,6 +236,8 @@ test('EditAcpModal 简化创建与编辑渲染及 SecretInput 防密码管理器
   );
   assert.ok(editHtml.includes('编辑 ACP 智能体'));
   assert.ok(editHtml.includes('GEMINI_API_KEY=••••'));
+  assert.ok(editHtml.includes('当前用户身份'));
+  assert.ok(editHtml.includes('只在完全信任这个 CLI 时使用'));
   assert.ok(editHtml.includes('高级设置'));
   assert.ok(editHtml.includes('<select id="acp-model"'));
   assert.ok(editHtml.includes('留空用账号默认'));

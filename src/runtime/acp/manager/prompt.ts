@@ -24,6 +24,7 @@ import {
   mapAuthMethods,
   parseConfigOptions,
   resolveThinkingValue,
+  selectPermissionOutcome,
   type ParsedConfigChoices,
 } from '../protocol-options.js';
 import {
@@ -77,6 +78,19 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
         if (entryRef && sid === entryRef.sessionId) {
           entryRef.activeActivity?.();
         }
+      },
+      handlePermissionRequest: async (params) => {
+        if (entryRef && params.sessionId === entryRef.sessionId) {
+          if (entryRef.activePermissionHandler) {
+            return await entryRef.activePermissionHandler(params);
+          }
+          return selectPermissionOutcome(
+            entryRef.permissionMode,
+            params.toolCall?.kind,
+            params.options ?? [],
+          );
+        }
+        return undefined;
       },
     });
 
@@ -160,7 +174,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
         ...(pendingSystemPromptFallback ? { pendingSystemPromptFallback } : {}),
         lastUsedAt: this.now(),
         tail: Promise.resolve(),
-        permissionMode: config.permissionMode ?? 'auto_allow',
+        permissionMode: config.permissionMode ?? 'follow_policy',
       };
       entryRef = entry;
       await this.pool.register(key, entry);
@@ -382,9 +396,20 @@ export async function executePromptTurn(
     const watchdog = createTurnTimeoutWatchdog(effectiveIdleTimeoutMs, maxWallClockMs);
     const unbindActivity = input.bindActivity?.(watchdog);
 
+    entry.permissionMode = config.permissionMode ?? 'follow_policy';
     entry.activeActivity = () => {
       watchdog.touch();
     };
+    entry.activePermissionHandler = input.onPermissionRequest
+      ? async (params) => {
+          watchdog.beginHold();
+          try {
+            return await input.onPermissionRequest!(params);
+          } finally {
+            watchdog.endHold();
+          }
+        }
+      : undefined;
     entry.activeListener = (notification: SessionNotification) => {
       if (notification.sessionId !== entry.sessionId) return;
       watchdog.touch();
@@ -547,5 +572,6 @@ export async function executePromptTurn(
       watchdog.signal.removeEventListener('abort', onTimeoutAbort);
       entry.activeListener = undefined;
       entry.activeActivity = undefined;
+      entry.activePermissionHandler = undefined;
     }
   }

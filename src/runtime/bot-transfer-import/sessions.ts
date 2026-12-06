@@ -118,7 +118,7 @@ export class TransferSessions {
         ...(parsed.bundle.warnings ?? []),
         '只导入主对话：任务 / 分身 / 定时会话不在包内',
         '目标实例的 USER.md 已保留（不覆盖、不合并）',
-        '权限设置未导入：security / approvalMode / plugins / maxDepth / defaultEnv 一律用目标实例默认',
+        '权限设置未导入：security / plugins / maxDepth / defaultEnv 一律用目标实例默认',
       ],
     };
   }
@@ -126,7 +126,7 @@ export class TransferSessions {
   /** 一只 Bot 的预览：目标 id、改名、计数、逐只警告。 */
   private planBot(bot: ParsedBot, taken: Set<string>): BotTransferPreviewBot {
     const targetId = allocateTargetId(this.deps.store, bot.meta.id, taken);
-    const warnings = ['权限设置未导入（security / approvalMode / plugins 用目标实例默认）'];
+    const warnings = ['权限设置未导入（security / plugins 用目标实例默认）'];
     const droppedAttachments = bot.meta.conversations.reduce((sum, item) => sum + item.dropped.attachments, 0);
     if (droppedAttachments > 0) warnings.push(`附件 ${droppedAttachments} 个未导入（文件不在包里，历史里只留引用）`);
     // B1：包里的链接只留本实例 upload 路径，其余在解析时已丢弃 —— 丢了多少必须说出来。
@@ -372,7 +372,7 @@ export class TransferSessions {
               }
             : {}),
           group: group.group,
-          // 白名单之外的一律不传：defaultEnv / maxDepth / plugins / security / approvalMode 用目标实例默认。
+          // 白名单之外的一律不传：defaultEnv / maxDepth / plugins / security 用目标实例默认。
         });
         break;
       } catch (error) {

@@ -297,7 +297,7 @@ export function buildStatusView(
     envKeys: Object.keys(config.env ?? {}).sort(),
     ...(config.defaultModel ? { defaultModel: config.defaultModel } : {}),
     ...(config.defaultThinkingLevel ? { defaultThinkingLevel: config.defaultThinkingLevel } : {}),
-    permissionMode: config.permissionMode ?? 'auto_allow',
+    permissionMode: config.permissionMode ?? 'follow_policy',
     timeoutSec: config.timeoutSec ?? ACP_DEFAULT_TIMEOUT_SEC,
     enabled,
     connected: enabled && Boolean(probe?.connected),

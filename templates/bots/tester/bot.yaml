@@ -11,5 +11,4 @@ plugins:
     - coding
   remove:
     - web
-security:
-  preset: standard
+

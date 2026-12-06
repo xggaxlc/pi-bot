@@ -459,23 +459,48 @@ if (isLoginMode) {
       if (
         promptText.includes('ASK_PERMISSION_WRITE') ||
         promptText.includes('ASK_PERMISSION_READ') ||
-        promptText.includes('ASK_PERMISSION_FETCH')
+        promptText.includes('ASK_PERMISSION_FETCH') ||
+        promptText.includes('ASK_PERMISSION_BASH') ||
+        promptText.includes('ASK_PERMISSION_SECRETS:')
       ) {
+        const secretsPrefix = 'ASK_PERMISSION_SECRETS:';
+        const secretsIdx = promptText.indexOf(secretsPrefix);
+        const secretPath =
+          secretsIdx >= 0
+            ? promptText.slice(secretsIdx + secretsPrefix.length).trim().split(/\s+/)[0]
+            : undefined;
         const kind = promptText.includes('ASK_PERMISSION_FETCH')
           ? 'fetch'
-          : promptText.includes('ASK_PERMISSION_READ')
-            ? 'read'
-            : 'edit';
-        const titles = { read: 'Read README.md', fetch: 'Fetch https://example.com', edit: 'Edit main.ts' };
+          : promptText.includes('ASK_PERMISSION_BASH')
+            ? 'execute'
+            : promptText.includes('ASK_PERMISSION_READ') || secretPath
+              ? 'read'
+              : 'edit';
+        const titles = {
+          read: secretPath ? `Read ${secretPath}` : 'Read README.md',
+          fetch: 'Fetch https://example.com',
+          edit: 'Edit main.ts',
+          execute: 'Run dangerous shell command',
+        };
+        const rawInput =
+          kind === 'execute'
+            ? { command: 'rm -rf /tmp/acp-demo' }
+            : kind === 'fetch'
+              ? { url: 'https://example.com' }
+              : undefined;
+        const locations = secretPath ? [{ path: secretPath }] : undefined;
         const permRes = await ctx.client.request(CLIENT_METHODS.session_request_permission, {
           sessionId,
           toolCall: {
             toolCallId: `tc-${state.turns}`,
             kind,
             title: titles[kind],
+            ...(rawInput ? { rawInput } : {}),
+            ...(locations ? { locations } : {}),
           },
           options: [
             { optionId: 'allow-1', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'allow-always-1', name: 'Always allow', kind: 'allow_always' },
             { optionId: 'reject-1', name: 'Deny', kind: 'reject_once' },
           ],
         });
