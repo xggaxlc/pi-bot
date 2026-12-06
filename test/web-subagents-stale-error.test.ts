@@ -9,8 +9,9 @@
  * 错误回写。判定落在 store 的最终状态（`metaByBotId[botId].error` / `loadMoreError`），
  * 不是 `onError` 被调了几次 —— 后者会在「写回去了又被覆盖」时给出假绿。
  *
- * 负对照：撤掉 `subagentsFetch.ts` catch 里的取代判断，用例 1 与用例 3 会红在
- * store 里残留旧请求的错误文案。
+ * 负对照：撤掉 `subagentsFetch.ts` catch 里的取代判断，第 1 / 3 / 4 例会红在
+ * store 里残留旧请求的错误文案；把每个键的「最近发起」记录改成在首个请求结束时就删掉，
+ * 第 1 / 3 例会红 —— 说明只查在途表不够，必须把记录留到该键全部在途结束。
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
