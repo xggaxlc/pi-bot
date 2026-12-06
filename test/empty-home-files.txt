@@ -219,6 +219,7 @@ test/update-target.test.ts
 test/upgrade-by-release-tag.test.ts
 test/upgrade-deps.test.ts
 test/upgrade-guard.test.ts
+test/upgrade-interrupt.test.ts
 test/upgrade-readiness-and-copy.test.ts
 test/uploads-delete.test.ts
 test/uploads-gc.test.ts
@@ -230,6 +231,7 @@ test/user-message-time.test.ts
 test/user-vs-bot-interjection.test.ts
 test/watch-check.test.ts
 test/watch-gate-race.test.ts
+test/web-build-atomic.test.ts
 test/web-inspector-ux.test.ts
 test/web-precompressed.test.ts
 test/web-render-acp-tab.test.ts
