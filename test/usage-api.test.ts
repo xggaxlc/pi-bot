@@ -1,7 +1,7 @@
 /**
  * G-7 用量接口（R-02）：`GET /api/usage` 的窗口、聚合、两个派生值，与三种失败形状。
  *
- * 判据来自 `docs/specs/remaining-work-plan.md` §1（R-02）与 §2（G-7）：① 默认最近 7 天闭区间、带 `timezone`；
+ * 判据来自 `docs/specs/remaining-work-plan.md` §1（R-02）与 §2（G-7）：① 默认今天闭区间、带 `timezone`（也支持显式多天闭区间）；
  * ② `from` / `to` 非法或 `from > to` → 400 且 body 有固定 `code`；③ `totalTokens` = 四列相加、`cacheHitRatio`
  * 分母为 0 时是 `null`；④ 读失败时 body **不含** SQLite 原文（G-16 的教训）。
  *
@@ -94,33 +94,43 @@ async function get(query = ''): Promise<{ status: number; body: UsageBody }> {
 }
 
 test('日历日加减跨月 / 跨年 / 闰日（默认窗口的算术基座）', () => {
-  assert.equal(USAGE_DEFAULT_DAYS, 7);
+  assert.equal(USAGE_DEFAULT_DAYS, 1);
   assert.equal(shiftUsageDay('2026-03-01', -1), '2026-02-28');
   assert.equal(shiftUsageDay('2026-01-01', -1), '2025-12-31');
   assert.equal(shiftUsageDay('2024-03-01', -1), '2024-02-29', '闰年 2 月 29 日不能算丢');
-  assert.equal(shiftUsageDay('2026-11-12', -(USAGE_DEFAULT_DAYS - 1)), '2026-11-06');
+  assert.equal(shiftUsageDay('2026-11-12', -(USAGE_DEFAULT_DAYS - 1)), '2026-11-12');
+  assert.equal(shiftUsageDay('2026-11-12', -6), '2026-11-06');
 });
 
-test('默认窗口：最近 7 天闭区间、含今天、带 timezone', async () => {
-  // 窗口内三天（含今天）+ 窗口外一天（第 8 天）：判据「闭区间」靠这一行被排除来钉。
+test('默认窗口：今天（当天闭区间）、带 timezone；显式 7 天闭区间不含第 8 天', async () => {
   plant({ day: TODAY, botId: 'bot-window', input: 100, output: 20, cacheRead: 30, cacheWrite: 5, cost: 0.5, calls: 3 });
   plant({ day: shiftUsageDay(TODAY, -3), botId: 'bot-window', input: 10, output: 2, cacheRead: 0, cacheWrite: 0, cost: 0.1 });
   plant({ day: shiftUsageDay(TODAY, -6), botId: 'bot-window', input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0.01 });
   plant({ day: shiftUsageDay(TODAY, -7), botId: 'bot-window', input: 999, output: 999, cacheRead: 999, cacheWrite: 999 });
 
+  // 不带 from/to：默认只查今天
   const { status, body } = await get();
   assert.equal(status, 200);
   assert.equal(body.timezone, TZ, '时区名要带回去：切天用的是服务端时区');
   assert.equal(body.to, TODAY, 'to 默认是今天');
-  assert.equal(body.from, shiftUsageDay(TODAY, -(USAGE_DEFAULT_DAYS - 1)), 'from 默认是今天往前 6 天（闭区间共 7 天）');
+  assert.equal(body.from, TODAY, 'from 默认也是今天（只看当天）');
   assert.deepEqual(
     body.rows.map((row) => row.day),
-    [TODAY, shiftUsageDay(TODAY, -3), shiftUsageDay(TODAY, -6)],
-    '一天一行、按天倒序；第 8 天不在窗口里',
+    [TODAY],
+    '默认窗口只返回今天一行',
   );
   assert.equal(body.botId, undefined, '没给 botId 就不回这个键');
   assert.equal(body.rows[0]!.calls, 3);
   assert.equal(body.total.calls, 3);
+
+  // 显式最近 7 天闭区间：含今天与往前 6 天，排除第 8 天
+  const week = await get(`?from=${shiftUsageDay(TODAY, -6)}&to=${TODAY}`);
+  assert.equal(week.status, 200);
+  assert.deepEqual(
+    week.body.rows.map((row) => row.day),
+    [TODAY, shiftUsageDay(TODAY, -3), shiftUsageDay(TODAY, -6)],
+    '一天一行、按天倒序；第 8 天不在窗口里',
+  );
 });
 
 test('聚合与 totalTokens：一天一行（跨 Bot / 跨模型求和），total 是各列求和', async () => {
@@ -229,6 +239,7 @@ test('from > to → 400 + invalid_range；from === to 是合法的一天', async
 
   const empty = await get('?from=&to=');
   assert.equal(empty.status, 200, '空串按「没给」处理，回落默认窗口');
+  assert.equal(empty.body.from, TODAY);
   assert.equal(empty.body.to, TODAY);
 });
 

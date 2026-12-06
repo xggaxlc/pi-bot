@@ -16,7 +16,6 @@ import {
 import type { UsageCounters, UsageFailure, UsagePayload } from '../../lib/usage';
 import { Hint } from '../../components/Tooltip';
 import { subscribeElapsedMinuteTick } from '../../lib/liveClock';
-import { SegmentedControl } from '../../ui/SegmentedControl';
 import { UsageChart, type UsageChartMetric } from './UsageChart';
 
 /**
@@ -43,7 +42,7 @@ export type UsageView =
   | { status: 'error'; code?: string }
   | { status: 'ready'; payload: UsagePayload };
 
-/** 筛选条件：两个日期都为空 = 用服务端的默认窗口（最近 7 天、闭区间、含今天）。 */
+/** 筛选条件：两个日期都为空 = 用服务端的默认窗口（今天，当天闭区间）。 */
 export interface UsageFilters {
   from: string;
   to: string;
@@ -52,37 +51,31 @@ export interface UsageFilters {
 
 export const EMPTY_USAGE_FILTERS: UsageFilters = { from: '', to: '', botId: '' };
 
-/** 表格 token 列显示模式：默认用 `B` / `M` / `K` 简写，也可一键切回完整千分位整数。 */
-export type UsageNumberMode = 'compact' | 'exact';
-
-type RangePreset = '7d' | '14d' | '30d' | 'custom';
+type RangePreset = '1d' | '7d' | '14d' | '30d' | 'custom';
 
 /** 表格列（顺序即显示顺序）。合计行同一套列，只是第一列写「合计」。 */
-const COLUMNS = ['日期', '输入', '输出', '缓存读', '缓存写', '调用次数', '花费', '缓存命中率'] as const;
+const COLUMNS = ['日期', '总计', '输入', '输出', '缓存读', '缓存写', '调用次数', '花费', '缓存命中率'] as const;
 
 const HEAD_CLASS = 'px-2.5 py-2 font-medium whitespace-nowrap';
 const NUM_CELL = 'px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap';
 const FILTER_INPUT =
   'rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-strong)]';
 
-const NUMBER_MODE_OPTIONS: ReadonlyArray<{ value: UsageNumberMode; label: string }> = [
-  { value: 'compact', label: '简写 (B/M)' },
-  { value: 'exact', label: '完整数值' },
-];
-
-const RANGE_PRESETS: ReadonlyArray<{ id: '7d' | '14d' | '30d'; label: string; days: number }> = [
+const RANGE_PRESETS: ReadonlyArray<{ id: Exclude<RangePreset, 'custom'>; label: string; days: number }> = [
+  { id: '1d', label: '今天', days: 1 },
   { id: '7d', label: '最近 7 天', days: 7 },
   { id: '14d', label: '最近 14 天', days: 14 },
   { id: '30d', label: '最近 30 天', days: 30 },
 ];
 
 function activeRangePreset(filters: UsageFilters, anchorToday: string): RangePreset {
-  if (!filters.from && !filters.to) return '7d';
+  if (!filters.from && !filters.to) return '1d';
   if (filters.to === anchorToday) {
-    // 手选 7 天（今天 - 6 ~ 今天）与服务端默认窗口是同一个区间，也要认成「最近 7 天」（#569）。
-    if (filters.from === shiftUsageDay(anchorToday, -6)) return '7d';
-    if (filters.from === shiftUsageDay(anchorToday, -13)) return '14d';
-    if (filters.from === shiftUsageDay(anchorToday, -29)) return '30d';
+    // 手选窗口与快捷窗口同区间时，自动点亮对应预设按钮（#569）。
+    const matched = RANGE_PRESETS.find(
+      (preset) => filters.from === shiftUsageDay(anchorToday, -(preset.days - 1)),
+    );
+    if (matched) return matched.id;
   }
   return 'custom';
 }
@@ -93,9 +86,6 @@ export interface UsageTabViewProps {
   bots?: readonly UsageBotOption[];
   filters: UsageFilters;
   refreshing?: boolean;
-  /** 可选受控数值格式（不传时默认 `'compact'`，并支持视图内切换）。 */
-  numberMode?: UsageNumberMode;
-  onNumberModeChange?: (mode: UsageNumberMode) => void;
   /** 可选受控图表指标（供单测直传）。 */
   chartMetric?: UsageChartMetric;
   onChartMetricChange?: (metric: UsageChartMetric) => void;
@@ -108,27 +98,24 @@ export interface UsageTabViewProps {
   todayAnchor?: string;
 }
 
-/** 一行数据。token 列按 `numberMode` 渲染，并在简写态通过 `title` 保留完整千分位数字。 */
-function UsageRowCells({ row, numberMode }: { row: UsageCounters; numberMode: UsageNumberMode }) {
-  const formatToken = (value: number) =>
-    numberMode === 'compact' ? formatCompactTokens(value) : formatUsageTokens(value);
-  const exactTitle = (value: number) =>
-    numberMode === 'compact' ? `${formatUsageTokens(value)} tokens` : undefined;
+/** 一行数据。token 列统一展示 `B` / `M` / `K` 简写，并在 `title` 中保留完整千分位数字。 */
+function UsageRowCells({ row }: { row: UsageCounters }) {
+  const tokenCell = (value: number, extraClass?: string) => (
+    <td
+      className={extraClass ? `${NUM_CELL} ${extraClass}` : NUM_CELL}
+      title={`${formatUsageTokens(value)} tokens`}
+    >
+      {formatCompactTokens(value)}
+    </td>
+  );
 
   return (
     <>
-      <td className={NUM_CELL} title={exactTitle(row.input)}>
-        {formatToken(row.input)}
-      </td>
-      <td className={NUM_CELL} title={exactTitle(row.output)}>
-        {formatToken(row.output)}
-      </td>
-      <td className={NUM_CELL} title={exactTitle(row.cacheRead)}>
-        {formatToken(row.cacheRead)}
-      </td>
-      <td className={NUM_CELL} title={exactTitle(row.cacheWrite)}>
-        {formatToken(row.cacheWrite)}
-      </td>
+      {tokenCell(row.totalTokens, 'font-medium text-[var(--text-primary)]')}
+      {tokenCell(row.input)}
+      {tokenCell(row.output)}
+      {tokenCell(row.cacheRead)}
+      {tokenCell(row.cacheWrite)}
       <td className={NUM_CELL}>{formatUsageTokens(row.calls)}</td>
       <td className={NUM_CELL}>{formatUsageCost(row.cost)}</td>
       <td className={NUM_CELL} data-testid="usage-ratio">
@@ -197,8 +184,6 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
   bots = [],
   filters,
   refreshing = false,
-  numberMode: controlledNumberMode,
-  onNumberModeChange,
   chartMetric,
   onChartMetricChange,
   onQuery,
@@ -206,13 +191,6 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
   filterError,
   todayAnchor,
 }) => {
-  const [uncontrolledNumberMode, setUncontrolledNumberMode] = useState<UsageNumberMode>('compact');
-  const numberMode = controlledNumberMode ?? uncontrolledNumberMode;
-  const setNumberMode = (next: UsageNumberMode) => {
-    if (controlledNumberMode === undefined) setUncontrolledNumberMode(next);
-    onNumberModeChange?.(next);
-  };
-
   const payload = view.status === 'ready' ? view.payload : null;
   const rows = payload?.rows ?? [];
   const change = (patch: Partial<UsageFilters>) => onQuery?.({ ...filters, ...patch });
@@ -222,17 +200,16 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
   const anchorToday = todayAnchor ?? computedToday;
   const currentPreset = activeRangePreset(filters, anchorToday);
 
-  const selectPreset = (presetId: '7d' | '14d' | '30d') => {
-    if (presetId === '7d') {
+  const selectPreset = (preset: (typeof RANGE_PRESETS)[number]) => {
+    if (preset.id === '1d') {
       change({ from: '', to: '' });
       return;
     }
-    const days = presetId === '14d' ? 14 : 30;
-    change({ from: shiftUsageDay(anchorToday, -(days - 1)), to: anchorToday });
+    change({ from: shiftUsageDay(anchorToday, -(preset.days - 1)), to: anchorToday });
   };
 
-  // 默认窗口（最近 7 天）与手选的 7 天是同一个区间，没有可重置的东西（#569 回填后 from/to 总是有值）。
-  const hasCustomFilter = Boolean(filters.botId) || currentPreset !== '7d';
+  // 默认窗口（今天）与手选的当天是同一个区间，没有可重置的东西（#569 回填后 from/to 总是有值）。
+  const hasCustomFilter = Boolean(filters.botId) || currentPreset !== '1d';
 
   return (
     <div className="space-y-4" data-testid="usage-section">
@@ -266,7 +243,7 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
                 key={preset.id}
                 type="button"
                 aria-pressed={active}
-                onClick={() => selectPreset(preset.id)}
+                onClick={() => selectPreset(preset)}
                 className={`rounded-[calc(var(--radius-md)-2px)] px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
                   active
                     ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs border border-[var(--border-subtle)]'
@@ -380,7 +357,7 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
               onClick={() => onQuery?.(EMPTY_USAGE_FILTERS)}
               className="mt-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
             >
-              重置筛选（全部 Bot · 最近 7 天）
+              重置筛选（全部 Bot · 今天）
             </button>
           )}
         </div>
@@ -393,18 +370,9 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
           <UsageChart payload={payload} metric={chartMetric} onMetricChange={onChartMetricChange} />
 
           <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-baseline gap-2">
-                <h3 className="text-xs font-semibold text-[var(--text-primary)]">每日明细</h3>
-                <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums">{rows.length} 天</span>
-              </div>
-              <SegmentedControl
-                size="xs"
-                aria-label="数值显示单位"
-                value={numberMode}
-                onChange={setNumberMode}
-                options={NUMBER_MODE_OPTIONS}
-              />
+            <div className="flex items-baseline gap-2">
+              <h3 className="text-xs font-semibold text-[var(--text-primary)]">每日明细</h3>
+              <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums">{rows.length} 天</span>
             </div>
 
             <div
@@ -447,7 +415,7 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
                           </Hint>
                         )}
                       </td>
-                      <UsageRowCells row={row} numberMode={numberMode} />
+                      <UsageRowCells row={row} />
                     </tr>
                   ))}
                 </tbody>
@@ -457,7 +425,7 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
                     data-testid="usage-total"
                   >
                     <td className="px-2.5 py-2 whitespace-nowrap">合计</td>
-                    <UsageRowCells row={payload.total} numberMode={numberMode} />
+                    <UsageRowCells row={payload.total} />
                   </tr>
                 </tfoot>
               </table>
@@ -477,9 +445,9 @@ export interface UsageTabProps {
 /**
  * 连服务的那一层（`usage` 页签）：拿筛选条件与三态，展示交给 {@link UsageTabView}。
  *
- * 第一次挂载不带任何 query —— 服务端默认窗口是「最近 7 天、闭区间、含今天」（D191），前端不自己算一遍日期，
+ * 第一次挂载不带任何 query —— 服务端默认窗口是「今天」（当天闭区间），前端不自己算一遍日期，
  * 免得和服务端时区切天不一致。响应里的 `from` / `to` 是**实际生效**的窗口，拿到后回填进输入框（`backfillUsageDateFilter`），
- * 否则「输入框空着、图上是 7 天」会让人以为查的是全部历史（#569）。
+ * 否则「输入框空着、图上是当天」会让人以为查的是全部历史（#569）。
  *
  * 三个容易写错的地方都在这一层，不在展示层：
  * - 只填「到」时补出默认窗口的「从」、倒序不发请求（`checkUsageDateRange`）；
@@ -516,7 +484,7 @@ export const UsageTab: React.FC<UsageTabProps> = ({ bots = [] }) => {
       if (seq !== reqSeqRef.current) return;
       hasPayloadRef.current = true;
       setView({ status: 'ready', payload });
-      // 空输入框其实查的是服务端默认窗口：把实际生效的 from/to 写回来，免得「输入框空着、图上是 7 天」。
+      // 空输入框其实查的是服务端默认窗口：把实际生效的 from/to 写回来，免得「输入框空着、图上是当天」。
       setFilters((prev) => backfillUsageDateFilter(prev, payload));
     } catch (error) {
       if (seq !== reqSeqRef.current) return;
