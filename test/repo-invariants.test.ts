@@ -277,3 +277,18 @@ test('Uploads deletion boundary: unlink/rmSync referencing upload paths only in 
   }
   assert.deepEqual(violations, [], `Direct upload unlink/rmSync outside approved modules:\n${violations.join('\n')}`);
 });
+
+test('Built-in extension invariant: extensions/* must not bundle node_modules or external runtime dependencies', () => {
+  const extRoot = path.join(repoRoot, 'extensions');
+  if (!fs.existsSync(extRoot)) return;
+  for (const entry of fs.readdirSync(extRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const dir = path.join(extRoot, entry.name);
+    assert.equal(fs.existsSync(path.join(dir, 'node_modules')), false, `extensions/${entry.name}/node_modules must not exist`);
+    const pkgPath = path.join(dir, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { dependencies?: Record<string, unknown> };
+      assert.deepEqual(Object.keys(pkg.dependencies ?? {}), [], `extensions/${entry.name}/package.json must have zero runtime dependencies`);
+    }
+  }
+});
