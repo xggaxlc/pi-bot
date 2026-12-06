@@ -5569,3 +5569,16 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不改 SQLite 存储结构（`process-summary` 仅在传输投影生成）；不改任务执行控制台（`?taskId=`）的分页与展开语义；不对实时流式 `onEntries` 增量逐条做服务端折叠。
 - **验证**：`test/visible-chat-paging.test.ts`（200 次工具调用折叠不挤出对话、70 轮重工具多页翻页无分裂/无遗漏/停 `pi.reset`、`fromSeq..toSeq` 懒加载与冷缓存 `toolArgs` 预热、参数校验、短过程与 `send_file` 阈值）、`test/web-lazy-process-group.test.ts`（`mergeEntries` 区间覆盖、`ProcessStepGroup` 摘要渲染、`showTools`/`showThinking` 切换、`appendTrailingThinkingToGroup`/`mergeLiveProcessGroup` 保留 `lazyRanges`、`applyTranscriptTopicWindow` 话题裁剪）、`test/chat-load-first-paint.test.ts`、`test/sse-incremental-and-ondemand.test.ts`、`test/web-lost-reply.test.ts`、`npm run check`。
 - **回滚**：revert 对应提交；无数据库 schema 变更与数据迁移。
+### D282. `platform` 工具补上 ACP 直连三字段：共享 domain 校验、创建置空平台模型、解绑级联清理
+
+- **日期**：2026-12-06
+- **状态**：已落地
+- **背景**：ACP 直连能力本身已经齐全——UI 创建弹窗只传 `acpAgentId`，HTTP 路由的 `createBotSchema` / `updateBotSchema` 三个字段都有，`store.createBot()` 也全收。但 `platform` 工具的 schema 与 `bot-actions` 一个字段都没接，模型通过工具建 ACP Bot 时只能落成普通 Bot；`bots.get` 也完全不显示 ACP 绑定，用户只能去读 `bot.yaml`。这是接线遗漏，不是新功能。
+- **决定**：
+  1. **共享校验放 domain、探测状态注入**：`validateAcpModel` 从 `src/routes/bots.ts` 的私有函数搬到 `src/domain/acp-model.ts`，签名追加 `statuses: ReadonlyArray<Pick<AcpAgentStatus, 'id' | 'models'>>`。`src/domain` 不反向依赖 `src/runtime`（`runtime/acp-manager` 本来就 import domain 的 `acp-config`，直接 import 会形成运行期初始化环）；HTTP 路由与 `platform` 工具各自调 `listAcpAgentsStatus()` 后传入同一份判定，逻辑只有一份。
+  2. **创建时 ACP 优先、平台模型置空**：与 `routes/bots.ts` 的 `const resolvedModel = acpAgentId ? undefined : ...` 同口径。同时给 `acpAgentId` 与 `model` 时忽略 `model`（连解析都不做），而不是报错——`model` 是公开 schema 字段，老调用方 / 模板会照常带上，静默置空能让「切到 ACP 直连」一次调用完成，也避免 ACP Bot 携带无意义的平台模型引用。
+  3. **更新时解绑优先级联清理**：`acpAgentId: ''` 解绑会把 `acpModel` / `acpThinkingLevel` 一起置空；同一次调用即使又带了这两个字段也不会写回（解绑优先）。改 `acpModel` 但没传 `acpAgentId` 时，用 `existing.acpAgentId` 校验。`acpThinkingLevel` 不做白名单（档位由各智能体决定）。
+  4. **展示与摘要**：`bots.get` 在「模型」下方新增「ACP 直连」行，有则展示 agentId / model / thinkingLevel，无则「无」；`bots.list` 的文本对 ACP Bot 改显示 ACP 绑定；`botSummary()` 的结构化对象补 `acpAgentId` / `acpModel` / `acpThinkingLevel`（null 表示未设置），供 `bots.list` / `bots.get` 调用方消费。
+- **不做**：不动 UI（`web/src/components/CreateBotModal.tsx` 一字不改，用户要求保持简单）；不改 HTTP 路由行为（只把校验函数换成 import，原有 ACP 路由测试全绿）；不给 `acpThinkingLevel` 加平台白名单。
+- **验证**：`test/platform-tool.test.ts` 新增 1 例覆盖创建落盘 / 不存在 agent / 非法模型 / 改模型 / 解绑三项全清 / `bots.get` 与 `bots.list` 展示；负对照撤掉 `baseInput` 三字段后新用例红（13 pass / 1 fail，`actual: undefined`），恢复后 14/14 绿；`test/acp-routes-and-plugin.test.ts` 7/7 绿证明校验搬家行为不变。
+- **回滚**：revert 对应提交即可；无 schema / 配置 / 数据迁移。
