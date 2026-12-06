@@ -271,9 +271,9 @@ test('八条拒绝文案都指出 report_to_user 这条出路', () => {
   }
 });
 
-test('subagent-coding 若存在，其技能索引行与正文写明只在主对话可用', () => {
+test('subagent-coding 必须存在，且其技能索引行与正文写明只在主对话可用', () => {
   const skill = platform.listSkills(alpha.id).find((row) => row.name === 'subagent-coding');
-  if (!skill) return;
+  assert.ok(skill, 'subagent-coding 必须存在（它是唯一写明「只在主对话可用」的地方）');
   assert.match(
     renderSkillLine(skill, SKILL_INDEX_DESCRIPTION_LIMIT),
     /只在主对话可用/,

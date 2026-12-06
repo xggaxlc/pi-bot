@@ -28,6 +28,7 @@ process.env.PI_BOT_BUILTIN_SKILLS_DIR = fixtureBuiltin;
 const { app, platform } = await import('../src/server.js');
 const { botSkillsDir, PATHS } = await import('../src/config.js');
 const { REPO_BUILTIN_SKILLS_DIR, builtinSkillsDir } = await import('../src/domain/skills.js');
+const { skillIndexCache } = await import('../src/domain/skills-cache.js');
 
 const botA = platform.store.createBot({ name: 'Coder A' });
 const botB = platform.store.createBot({ name: 'Planner B' });
@@ -56,6 +57,46 @@ test('默认未设 PI_BOT_BUILTIN_SKILLS_DIR 时指向 REPO_BUILTIN_SKILLS_DIR�
     assert.ok(sub, `${botId} 应能看到 subagent-coding`);
     assert.equal(fast.source, 'builtin');
     assert.equal(sub.source, 'builtin');
+  }
+});
+
+test('仓库 skills/ 下的每个内置技能都通过 listSkills() 对所有 Bot 生效（目录动态读取，不写死名单）', () => {
+  const repoDirs = fs
+    .readdirSync(REPO_BUILTIN_SKILLS_DIR, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name);
+  assert.ok(repoDirs.length > 0, '仓库 skills/ 不能为空');
+
+  // 回归钉：技能目录被删时，上面的动态清单会跟着变短（两边一起缩水就永远是绿的）。
+  // 用入库的提示词快照里的 builtin 行当「应该有哪些技能」的独立名单——删技能但不重生成快照，
+  // 这里立刻变红；将来新增技能按流程更新快照后也自动纳入，不需要改本文件。
+  const snapshotPath = path.join(import.meta.dirname, '__snapshots__', 'prompts', 'assistant-dm.txt');
+  const snapshotBuiltins = [...fs.readFileSync(snapshotPath, 'utf-8').matchAll(/^- (.+) \(builtin\): /gm)].map(
+    (match) => match[1]!,
+  );
+  assert.ok(snapshotBuiltins.length > 0, '提示词快照里应至少有一个 builtin 技能');
+  for (const name of snapshotBuiltins) {
+    assert.ok(repoDirs.includes(name), `仓库 skills/ 缺少提示词快照里已有的内置技能 ${name}`);
+  }
+
+  const savedEnv = process.env.PI_BOT_BUILTIN_SKILLS_DIR;
+  delete process.env.PI_BOT_BUILTIN_SKILLS_DIR;
+  skillIndexCache.clear();
+  try {
+    for (const botId of [botA.id, botB.id]) {
+      const listed = new Set(
+        platform
+          .listSkills(botId)
+          .filter((skill) => skill.source === 'builtin')
+          .map((skill) => skill.name),
+      );
+      for (const name of repoDirs) {
+        assert.ok(listed.has(name), `${botId} 的 listSkills() 看不到仓库内置技能 ${name}`);
+      }
+    }
+  } finally {
+    process.env.PI_BOT_BUILTIN_SKILLS_DIR = savedEnv;
+    skillIndexCache.clear();
   }
 });
 
