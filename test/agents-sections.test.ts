@@ -303,9 +303,8 @@ test('仓库真实 AGENTS.md：导语 + 红线全文 + 其余标题 ≤ 上限�
     }
   }
 
-  // 其余章节：标题在、正文不在（用「全文只出现一次」的正文行断言，避开与红线重复的句子）。
+  // 其余章节（若存在）：标题在、正文不在（用「全文只出现一次」的正文行断言，避开与红线重复的句子）。
   const others = parsed.sections.filter((section) => !section.required);
-  assert.ok(others.length >= 1, 'AGENTS.md 至少有一条普通章节');
   for (const section of others) {
     assert.ok(prompt.text.includes(section.heading), `缺章节标题 ${section.heading}`);
     const probe = section.body

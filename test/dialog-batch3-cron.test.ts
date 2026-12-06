@@ -242,7 +242,7 @@ const waitRunSettled = async (scheduleId: string, count: number): Promise<void> 
 
 after(async () => {
   // 必须先快照：release() 里会 hung.delete(key)，边遍历边删是未定义行为。
-  // oxlint-disable-next-line unicorn/no-useless-spread
+  // oxlint-disable-next-line unicorn/no-useless-spread -- snapshot keys before release() mutates hung
   for (const key of [...hung.keys()]) release(key, { kind: 'answer', text: 'teardown' });
   await platform.stop();
   provider.close();

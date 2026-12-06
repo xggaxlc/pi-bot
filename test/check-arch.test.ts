@@ -523,3 +523,32 @@ test('同名 `.ts` 与 `.d.ts` 并存 → 解析到 `.ts`', () => {
   assert.match(red.output, /web\/src\/pick\/b\.ts/);
   assert.doesNotMatch(red.output, /pick\/b\.d\.ts/, `边不该落到声明文件上：\n${red.output}`);
 });
+
+test('src/routes 不得依赖 src/server → 红', () => {
+  const tree = {
+    ...cleanTree(),
+    'src/server.ts': ['export const app = {};'],
+    'src/routes/demo.ts': ["import type { app } from '../server.js';", 'export type AppRef = typeof app;'],
+  };
+  const red = runGuard({ ...tree, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+  assert.equal(red.status, 1, red.output);
+  assert.match(red.output, /src\/routes 不得依赖 src\/server/);
+});
+
+test('src/contracts 不得引入 node:* / hono / @earendil-works/* 或域实现 → 红', () => {
+  const tree1 = {
+    ...cleanTree(),
+    'src/contracts/bad-ext.ts': ["import fs from 'node:fs';", 'export const x = typeof fs;'],
+  };
+  const red1 = runGuard({ ...tree1, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+  assert.equal(red1.status, 1, red1.output);
+  assert.match(red1.output, /src\/contracts 禁止的外部运行时依赖/);
+
+  const tree2 = {
+    ...cleanTree(),
+    'src/contracts/bad-int.ts': ["import type { tableName } from '../domain/thing.js';", 'export type T = typeof tableName;'],
+  };
+  const red2 = runGuard({ ...tree2, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+  assert.equal(red2.status, 1, red2.output);
+  assert.match(red2.output, /src\/contracts 不得依赖契约目录外的仓库模块/);
+});

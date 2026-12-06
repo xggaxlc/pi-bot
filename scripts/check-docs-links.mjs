@@ -3,6 +3,7 @@
 // No dependencies. Exit 0 only when every relative link resolves to a file or directory.
 // Skips fenced code, absolute paths, site-root paths, and URLs. Does not check heading anchors.
 
+import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,9 +46,12 @@ function isRelativeFileLink(dest) {
 }
 
 const files = [];
-await collectMarkdown(path.join(repoRoot, "docs"), files);
+if (existsSync(path.join(repoRoot, "docs"))) {
+  await collectMarkdown(path.join(repoRoot, "docs"), files);
+}
 for (const name of ["AGENTS.md", "README.md", "AGENTS.local.example.md"]) {
-  files.push(path.join(repoRoot, name));
+  const full = path.join(repoRoot, name);
+  if (existsSync(full)) files.push(full);
 }
 
 const inlineLink = /!?\[[^\]]*\]\(([^)]+)\)/g;
