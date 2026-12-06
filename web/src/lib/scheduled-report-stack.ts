@@ -15,7 +15,9 @@
  *
  * 3. **断开规则只认角色，不解析正文**（D123：文案会变，结构化字段不会）。中间夹了 `user` / `assistant` /
  *    `bot-message` / `note` / `task-card` 就断开——对话把两次汇报隔开了，说明它们是两件事。
- *    `tool` / `divider` 是背景噪音，穿透（一条工具卡不该把一叠拆成两张）。`wake` 计划后面通常跟着
+ *    `tool` / `divider` 是背景噪音，穿透（一条工具卡不该把一叠拆成两张）。`process-summary` 也一样：
+ *    D281 把一串连续的 `tool` 折成一条摘要，它只是那串工具的替身，不改变「两次汇报之间只有背景」这个
+ *    语义；漏掉它，摘要就会把同一计划的汇报拆成多张独立卡。`wake` 计划后面通常跟着
  *    assistant 的跟进回复，所以它天然不会叠上。没有 `scheduleId` 的旧 entry 不归并：没有聚合键时宁可
  *    多画一张卡，也不要把两个计划叠进同一叠。
  */
@@ -40,8 +42,15 @@ export interface ScheduledReportStacks {
   folded: Set<number>;
 }
 
-/** 中间这些角色是「背景」，不打断一叠（§2.1 逐字）。 */
-const TRANSPARENT_ROLES: ReadonlySet<ThreadEntry['role']> = new Set<ThreadEntry['role']>(['tool', 'divider']);
+/**
+ * 中间这些角色是「背景」，不打断一叠（§2.1 逐字）。
+ * `process-summary`（D281）是一串连续 `tool` 折成的一条摘要——它是那串工具的替身，同样是背景噪音。
+ */
+const TRANSPARENT_ROLES: ReadonlySet<ThreadEntry['role']> = new Set<ThreadEntry['role']>([
+  'tool',
+  'divider',
+  'process-summary',
+]);
 
 const seqOf = (entry: ThreadEntry): number => (Number.isFinite(entry.seq) ? entry.seq : 0);
 
