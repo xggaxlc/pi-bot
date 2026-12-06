@@ -1,4 +1,5 @@
 import { reduceScheduleEvent } from '../../store/reducers';
+import { markSubagentRealtimeReady } from '../../lib/subagentsFetch';
 import { applyMemoryEvent, parseEventData } from '../appEventHelpers';
 import {
   bumpSseReconnectSeq,
@@ -110,7 +111,12 @@ export function handleConnected(e: MessageEvent, ctx: SseCtx, scope: EventScope)
         // 必然早于窗口结束 —— 「首屏拉到之后、connected 之前」新建的审批、工单、分身两头都没兜住，
         // 卡片要等到下一次重连或用户手动刷新才出现。
         //
-        // 分身 / 协作两条走 `fetchDeduplicated`：挂载期那次请求还在飞时不会真的多打一发。
+        // 分身 / 协作两条走 `fetchDeduplicated`：普通并发请求仍会合并；分身补拉额外带
+        // `requirePostInitSnapshot`，窗口内发起的旧请求不再复用（#649）。
+        // 这条 `connected` 表示服务端初始化窗口已经结束：把此前发出的列表请求全部标记为
+        // 「快照可能早于实时流就绪」。紧跟着的分身补拉会带 `requirePostInitSnapshot`，
+        // 因此不会复用窗口内的旧请求（#649）。
+        markSubagentRealtimeReady();
         void loadTasksAndApprovals();
         void refreshActiveSubagents();
         void refreshActiveCollaborations();
