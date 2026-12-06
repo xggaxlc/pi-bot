@@ -6,7 +6,7 @@ import test, { after } from 'node:test';
 import { renderPrompt } from '../src/prompts/render.js';
 
 /**
- * T-f：工具描述的形状（`docs/archive/refactor/08-spec-prompt-dedup.md` §2.2 / §2.4 / §2.5）。
+ * T-f：工具描述的形状（08-spec-prompt-dedup §2.2 / §2.4 / §2.5）。
  *
  * 段 1（D212）管五个超长描述的字数与「不列参数」；段 2（D215）把判据扩到**每一个工具**与**每一个参数**：
  * 前 4 例只读 `prompts/tools/*.md` 的文本，后 5 例直接读真注册表（`platform.extensions`）里的 schema

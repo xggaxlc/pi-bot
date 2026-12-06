@@ -1,5 +1,5 @@
 /**
- * P-d（D174）：12 个工具改成**延迟载入**，`tool_search` 常驻（`docs/archive/refactor/10-spec-phase3.md` §2）。
+ * P-d（D174）：12 个工具改成**延迟载入**，`tool_search` 常驻（10-spec-phase3 §2）。
  *
  * 这个文件锁四件事，都是规格里「没证明就不合」的那几条：
  *   1. **`tool_search` 真能把一个延迟工具载入下一次请求**——真 harness + 脚本化 provider，抓两次**实际发给模型的**

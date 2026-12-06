@@ -1,5 +1,5 @@
 /**
- * W-f · store 的纯函数单测（`docs/archive/refactor/07-spec-web-store.md` §2 / §7）。
+ * W-f · store 的纯函数单测（07-spec-web-store §2 / §7）。
  *
  * 这一层不需要 jsdom：`createStore` 是 60 行的手写 store，各片的写入是 `store/reducers.ts` 里的纯函数
  *（`unread` 那片是 D200 加的，写入在 `lib/unread.ts`）。

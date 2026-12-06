@@ -1,5 +1,5 @@
 /**
- * W-c 渲染隔离（`docs/archive/refactor/07-spec-web-batch2.md` §2）的三刀，每刀一条可判定的用例。
+ * W-c 渲染隔离（07-spec-web-batch2 §2）的三刀，每刀一条可判定的用例。
  *
  * 为什么不用 Profiler / jsdom：本仓库的前端测试基座是 `react-dom/server` 的静态渲染（`test/helpers/web.ts`），
  * 静态标记看不出「提交了几次」。所以三刀分别钉在三处**能判定**的地方：

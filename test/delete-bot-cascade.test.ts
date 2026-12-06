@@ -1,5 +1,5 @@
 /**
- * R-17 段 2（D204）：删 Bot 的级联。规格 `docs/specs/remaining-work-plan.md` §10.2，拍板 D195 第 3 条。
+ * R-17 段 2（D204）：删 Bot 的级联。规格 remaining-work-plan §10.2，拍板 D195 第 3 条。
  *
  * 四条，按「反控 → 正控」排：
  *

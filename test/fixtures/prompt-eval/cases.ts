@@ -1,5 +1,5 @@
 /**
- * T-h 评测夹具的用例表（`docs/archive/refactor/08-spec-prompt-dedup.md` §3.1 第 1–6 条）。
+ * T-h 评测夹具的用例表（08-spec-prompt-dedup §3.1 第 1–6 条）。
  *
  * 一份数据两处用：
  *   - `test/prompt-eval-fixture.test.ts` 静态断言「暗号不在注入里、只在非必读正文里、必读里的错答案是活的」；

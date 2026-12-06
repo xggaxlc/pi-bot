@@ -1,7 +1,7 @@
 /**
  * G-7 用量接口（R-02）：`GET /api/usage` 的窗口、聚合、两个派生值，与三种失败形状。
  *
- * 判据来自 `docs/specs/remaining-work-plan.md` §1（R-02）与 §2（G-7）：① 默认今天闭区间、带 `timezone`（也支持显式多天闭区间）；
+ * 判据来自 remaining-work-plan §1（R-02）与 §2（G-7）：① 默认今天闭区间、带 `timezone`（也支持显式多天闭区间）；
  * ② `from` / `to` 非法或 `from > to` → 400 且 body 有固定 `code`；③ `totalTokens` = 四列相加、`cacheHitRatio`
  * 分母为 0 时是 `null`；④ 读失败时 body **不含** SQLite 原文（G-16 的教训）。
  *
