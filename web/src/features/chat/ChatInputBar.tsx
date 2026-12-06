@@ -135,12 +135,14 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     inputBarHandleRef,
   });
   const [sending, setSending] = useState(false);
+  /** 同步闸：同帧连点时 `useState` 尚未提交，靠 ref 挡住第二次 POST。 */
+  const sendingRef = useRef(false);
 
   const handleSendText = useCallback(async (text: string, forcedMode?: SendMode) => {
     // 发送目标在按下 Enter 那一刻定死：await 期间用户可能已经切到别的 Bot。
     const botId = activeBot?.id;
     const files = pendingFiles.map((item) => item.file);
-    if ((!text && files.length === 0) || sending || !activeBot) return;
+    if ((!text && files.length === 0) || sendingRef.current || !activeBot) return;
     // 准备中 / 上传中 / 上传失败都不许发（文案与判据只有 `pendingAttachmentSendError` 一处）。
     const blocked = pendingAttachmentSendError(pendingFiles);
     if (blocked) {
@@ -152,6 +154,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
 
     const { snapshot, stagedUploads, existingAttachments, uploadFiles } = takeForSend(botId);
 
+    sendingRef.current = true;
     setSending(true);
     try {
       await onSendMessage(
@@ -171,11 +174,11 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
       }
       throw error;
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   }, [
     pendingFiles,
-    sending,
     activeBot,
     onBeforeSend,
     onSendMessage,
@@ -204,8 +207,9 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   const handleRunExtensionCommand = useCallback(
     async (command: ResolvedExtensionCommand, args: string) => {
       const botId = activeBot?.id;
-      if (!onRunExtensionCommand || sending || !botId) return;
+      if (!onRunExtensionCommand || sendingRef.current || !botId) return;
       setAttachError('');
+      sendingRef.current = true;
       setSending(true);
       try {
         await onRunExtensionCommand(command, args);
@@ -215,10 +219,11 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         }
         throw err;
       } finally {
+        sendingRef.current = false;
         setSending(false);
       }
     },
-    [activeBot?.id, onRunExtensionCommand, sending],
+    [activeBot?.id, onRunExtensionCommand],
   );
 
   /**

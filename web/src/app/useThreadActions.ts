@@ -29,6 +29,7 @@ import {
   setTopicSeq,
   setTranscriptTruncated,
 } from './appStore';
+import { claimTempQueueItem } from './appEventHelpers';
 import { writeApprovalIncrement } from './boardSnapshot';
 import { refreshTasksAndApprovals } from './useAppBootstrap';
 
@@ -69,8 +70,9 @@ export function useThreadActions(params: {
 
       const parsedSlash = parseExplicitUserSlashCommand(shown);
 
+      let tempQueueId: string | undefined;
       if (isRunning && chosenMode !== 'interrupt') {
-        const tempQueueId = `temp-queue-${Date.now()}`;
+        tempQueueId = `temp-queue-${Date.now()}`;
         setLiveState((prev) => {
           if (!prev) return prev;
           const currentQueue = prev.queue || [];
@@ -79,7 +81,7 @@ export function useThreadActions(params: {
             queue: [
               ...currentQueue,
               {
-                id: tempQueueId,
+                id: tempQueueId!,
                 text: shown,
                 mode: chosenMode === 'steer' ? 'steer' : 'followUp',
                 ...(parsedSlash ? { slashCommand: parsedSlash.command } : {}),
@@ -126,6 +128,15 @@ export function useThreadActions(params: {
           replyToEntryId: reply?.entryId,
         });
 
+        // 成功立刻用服务端 submissionId 换掉 temp，减少与 SSE 真项短暂并存（双卡）。
+        if (tempQueueId && res?.submissionId) {
+          const claimedId = res.submissionId;
+          const claimedTemp = tempQueueId;
+          setLiveState((prev) => {
+            if (!prev?.queue) return prev;
+            return { ...prev, queue: claimTempQueueItem(prev.queue, claimedTemp, claimedId) };
+          });
+        }
         if (res?.conversationId && res.conversationId !== conversationId) {
           setConversationId(res.conversationId);
         }

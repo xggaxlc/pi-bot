@@ -10,12 +10,22 @@ const QueuedMessageRow = lazy(() =>
   import('../QueuedMessageRow').then((m) => ({ default: m.QueuedMessageRow })),
 );
 
-/** 排队行 chunk 没到时占位：与 `QueuedMessageRow` 的根节点同高（`py-1.5` + 一行文字），不跳版。 */
-const QueuedRowSkeleton: React.FC = () => (
+/**
+ * 排队行 chunk 没到时占位：与 `QueuedMessageRow` 根节点同形（`py-1.5` + 一行文字 +「排队中」胶囊），
+ * **必须带上截断原文**——弱网下 chunk 久不到时用户仍能看见自己刚发出的内容，避免空白灰条诱发重发。
+ */
+const QueuedRowSkeleton: React.FC<{ text?: string }> = ({ text }) => (
   <div
-    className="h-8 animate-pulse rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]"
+    className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-2.5 py-1.5 shadow-xs flex items-center gap-2 text-xs animate-pulse"
     aria-hidden="true"
-  />
+  >
+    <div className="flex-1 min-w-0 px-1 py-0.5 text-xs text-[var(--text-primary)] leading-relaxed truncate">
+      {text?.trim() ? text : '\u00a0'}
+    </div>
+    <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-[var(--bg-elevated)] text-[var(--text-muted)] rounded-full text-[11px] whitespace-nowrap shrink-0">
+      排队中
+    </span>
+  </div>
 );
 
 export interface QueuedMessagesPanelProps {
@@ -102,7 +112,7 @@ export const QueuedMessagesPanel: React.FC<QueuedMessagesPanelProps> = ({
       >
         <Suspense
           fallback={displayedQueue.map((item) => (
-            <QueuedRowSkeleton key={item.id} />
+            <QueuedRowSkeleton key={item.id} text={item.text} />
           ))}
         >
           {displayedQueue.map((item) => (

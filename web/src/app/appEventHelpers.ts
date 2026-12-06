@@ -8,10 +8,29 @@ import {
 import { toolArgsEqual } from '../lib/toolArgsJson';
 import { applyTranscriptFallbackWindow, applyTranscriptTopicWindow } from '../lib/transcriptSync';
 import type { UnreadRow } from '../lib/unread';
-import { normalizeForCompare, parseMemoryEventData } from '../store/reducers';
+import { parseMemoryEventData, textsMatch } from '../store/reducers';
 import { actions, store } from '../store/state';
 import type { ApprovalRequest, LiveStateView, ThreadEntry, UiBlock } from '../types';
 import { noteMemoryWrite, releaseTempMedia } from './appStore';
+
+/**
+ * POST 成功后把乐观 `temp-queue-*` 换成服务端 `submissionId`，缩短与 SSE 真项短暂并存的窗口。
+ * 只替换对应 temp id；temp 已被 merge 认走时原样返回。
+ */
+export function claimTempQueueItem<T extends { id: string }>(
+  queue: readonly T[],
+  tempId: string,
+  submissionId: string,
+): T[] {
+  if (!tempId.startsWith('temp-queue-') || !submissionId) return queue.slice();
+  let found = false;
+  const next = queue.map((item) => {
+    if (item.id !== tempId) return item;
+    found = true;
+    return { ...item, id: submissionId };
+  });
+  return found ? next : queue.slice();
+}
 
 export function mergeLiveState(
   prev: LiveStateView | null,
@@ -19,13 +38,10 @@ export function mergeLiveState(
 ): LiveStateView | null {
   if (!data) return null;
   const backendQueue = data.queue || [];
+  // 与条目乐观去重一致：双向 textsMatch（本地比远端长 / 远端是本地前缀都认同一条）。
   const pendingTemps = (prev?.queue || []).filter((q) => {
     if (!q.id.startsWith('temp-queue-')) return false;
-    const local = normalizeForCompare(q.text);
-    return !backendQueue.some((item) => {
-      const remote = normalizeForCompare(item.text);
-      return remote === local || remote.startsWith(local);
-    });
+    return !backendQueue.some((item) => textsMatch(item.text, q.text));
   });
   return {
     ...data,
