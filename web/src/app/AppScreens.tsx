@@ -7,6 +7,7 @@
  * 搬的时候**一个字都没改**：类名、`role="status"` / `aria-live`、logo 尺寸、按钮文案都是原样，
  * 只是把 `loadBootstrap()` 收到了 `onRetry` 这一个 prop 上。
  */
+import React from 'react';
 import { PiBotLogo } from '../components/PiBotLogo';
 
 /** 首屏载入：进场那圈 ping + 转圈 + 「正在载入工作区…」。`aria-live="polite"` 让读屏知道页面在等数据。 */

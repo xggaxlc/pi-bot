@@ -118,6 +118,7 @@ export function createMigrations(deps: MigrationsDeps) {
         backup(file, `bot-${id}${path.extname(file)}`);
         delete raw.team;
         writeYaml(file, raw);
+        this.store.invalidateBotCache(id);
         log.info(`bots/${id}/bot.yaml: legacy team key backed up and removed`);
       }
 
@@ -244,6 +245,7 @@ export function createMigrations(deps: MigrationsDeps) {
         const raw = readYaml<Record<string, unknown>>(file, {});
         raw.workspace = null;
         writeYaml(file, raw);
+        this.store.invalidateBotCache(change.botId);
         log.info(
           `bots/${change.botId}/bot.yaml: workspace「${change.oldValue}」已解绑（工作区固定为 bots/${change.botId}/home，已备份）`,
         );

@@ -363,9 +363,9 @@ export function createShellBashTool(
         const received = foreign.map(({ name, value }) => `${name}=${echoValue(value)}`).join(', ');
         const machine = foreign.find(({ name }) => name === 'machine')?.value ?? foreign[0].value;
         const text = [
-          `检测到 ${received}：bash 只在本机执行，本条命令**未执行**（没有任何副作用）。`,
-          `请直接调用 remote_bash(machine=${echoValue(machine)}, command=...)。`,
-          `如果本来就想在本机执行，去掉 ${foreign.map(({ name }) => name).join(' / ')} 重新调用即可。`,
+          `检测到 ${received}：bash 跟随当前会话绑定的执行环境运行（本机或已绑定的远程机器），不能通过 machine / env / host 另选目标，本条命令**未执行**（没有任何副作用）。`,
+          `若要在指定远程机器执行，请直接调用 remote_bash(machine=${echoValue(machine)}, command=...)。`,
+          `如果本来就想在当前会话环境执行，去掉 ${foreign.map(({ name }) => name).join(' / ')} 重新调用即可。`,
         ].join('\n');
         return { output: [{ type: 'text' as const, text }], isError: true };
       }

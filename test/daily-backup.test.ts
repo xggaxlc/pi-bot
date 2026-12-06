@@ -653,3 +653,30 @@ test('10GB 默认配额下，uploads 低于 80% 但超过每日归档绝对上�
   assert.equal(members.some((m) => /^bots\/b1\/uploads(\/|$)/.test(m)), false);
   assert.ok(members.includes('bots/b1/SOUL.md'));
 });
+
+test('G-35：正常备份成功路径也要保留 sweepArchiveTemps 清理记录，不被 pruneDailyDir 覆盖', async () => {
+  const dataDir = makeDataDir('sweep-keep-removed');
+  const dir = dailyDir(dataDir);
+  fs.mkdirSync(dir, { recursive: true });
+  const now = Date.now();
+  const staleTmp = path.join(dir, `bots-${backupStamp(now - 2 * 60 * 60 * 1000)}.tar.tmp`);
+  fs.writeFileSync(staleTmp, 'half-tar');
+  const twoHoursAgo = (now - 2 * 60 * 60 * 1000) / 1000;
+  fs.utimesSync(staleTmp, twoHoursAgo, twoHoursAgo);
+  const expiredDb = path.join(dir, `bot-${backupStamp(now - (DAILY_KEEP_DAYS + 2) * DAY)}.db`);
+  fs.writeFileSync(expiredDb, 'old-db');
+
+  const service = new MaintenanceService({ dataDir, botIds: () => ['b1'], quotaMb: () => 2048, now: () => now });
+  const result = await service.runOnce({ force: true });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(fs.existsSync(staleTmp), false);
+  assert.equal(fs.existsSync(expiredDb), false);
+  assert.ok(
+    result.removed.some((entry) => entry.file.endsWith('.tar.tmp')),
+    `成功路径 result.removed 丢掉了 .tar.tmp 清理记录：${JSON.stringify(result.removed)}`,
+  );
+  assert.ok(
+    result.removed.some((entry) => entry.file === path.basename(expiredDb)),
+    `成功路径 result.removed 应当同时保留过期清理记录：${JSON.stringify(result.removed)}`,
+  );
+});

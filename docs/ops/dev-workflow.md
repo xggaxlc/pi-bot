@@ -54,7 +54,7 @@ VITE_API_TARGET=http://localhost:<dev-port> npm run dev:web
 门禁（提交前必过，一条命令跑全）：
 
 ```bash
-npm run check                                      # = check:deploy-facts + check:rg + typecheck + check:web + lint + test
+npm run check                                      # = check:arch + check:deploy-facts + check:pi-durable-patch + check:pi-env-patch + check:rg + typecheck + check:web + lint + test
 ```
 
 拆开跑：
@@ -68,7 +68,7 @@ npm run lint                                       # oxlint 全仓扫描（约 0
 npm test                                           # PI_BOT_TEST=1 tsx --test test/*.test.ts
 ```
 
-**单 PR 门禁 = `check:deploy-facts` + `check:rg` + `typecheck` + `check:web` + `lint` + `npm test`**（D224、D244）。
+**单 PR 门禁 = `check:arch` + `check:deploy-facts` + `check:pi-durable-patch` + `check:pi-env-patch` + `check:rg` + `typecheck` + `check:web` + `lint` + `npm test`**（D224、D244）。
 
 - `npm run test:empty-home` 与 `npm run prompt:snapshot`（**不带** `--update`）**不再「每单必跑」**，改成**合并到 `master` 前由 PM 跑一次**（有夜间门禁的机器上顺带每天跑）。理由是两条都慢（`test:empty-home` 已经收窄到只跑「会读 HOME」的文件，仍比单个 PR 自己改的那几个文件慢得多），而它们防的是「测试偷偷依赖了本机状态」和「提示词快照漂了」——这两类问题在合并点拦一次就够，没必要每个 PR 都付一遍时间。合并人发现红了照常打回，只是不再由单个 PR 的门禁兜。
 - 提示词改动仍然要 `npm run prompt:snapshot -- --update` 并提交快照 diff（见下），这条没变。
@@ -105,12 +105,12 @@ pre-commit 是**快检**，不是全量门禁：全量已经交给合并 / 发�
 | --- | --- |
 | 全是文档 / 非代码（`*.md`、`docs/**`、`*.txt`、图片、`LICENSE`、`.gitignore`） | 只跑 `lint`，打印「纯文档改动，跳过 typecheck 与测试」 |
 | 命中**热点文件**（下表） | 回退全量 `npm test`，打印是哪个文件 |
-| 其它 | 相关测试子集：① **反向引用**——改动的 `src/**`、`web/src/**` 模块路径片段（`src/domain/scheduler.ts` → `domain/scheduler`）出现在哪些测试文件里；② **名字相近**——改动文件主干以词边界出现在测试文件名里（`scheduler.ts` → `scheduler*.test.ts`）。两条取并集，宁可多选 |
+| 其它 | 相关测试子集：① **反向引用**——改动的 `src/**`、`web/src/**` 模块路径片段（`src/runtime/scheduler.ts` → `runtime/scheduler`）出现在哪些测试文件里；② **名字相近**——改动文件主干以词边界出现在测试文件名里（`scheduler.ts` → `scheduler*.test.ts`）。两条取并集，宁可多选 |
 | 选不出任何测试 | 打印「未匹配到相关测试，回退全量」，然后**真的跑全量**（不默默放过） |
 
-**热点文件清单**（改它们谁都可能受影响，局部选测没意义）：`src/config.ts`、`src/db.ts`、`src/contracts/**`、`src/domain/types.ts`、`src/domain/settings.ts`、`package.json`、`package-lock.json`、`web/package*.json`、`tsconfig*.json`、`test/helpers/**`、`.githooks/**`、`scripts/**`。要加新的热点改 `scripts/select-affected-tests.mjs` 的 `isHotspotFile()`。
+**热点文件清单**（改它们谁都可能受影响，局部选测没意义）：`src/config.ts`、`src/db.ts`、`src/db/schema.ts`、`src/contracts/**`、`src/domain/types.ts`、`src/domain/settings.ts`、`package.json`、`package-lock.json`、`web/package*.json`、`tsconfig*.json`、`test/helpers/**`、`.githooks/**`、`scripts/**`。要加新的热点改 `scripts/select-affected-tests.mjs` 的 `isHotspotFile()`。
 
-**全量交给谁**：合并 / 发版前由 mac 门禁跑 `npm run check`（`check:deploy-facts` + `check:rg` + `typecheck` + `check:web` + `lint` + 全量 `test`）与 `npm run test:empty-home`；CI 跑同一套。所以本地 commit 快、合并点严。
+**全量交给谁**：合并 / 发版前由 mac 门禁跑 `npm run check`（`check:arch` + `check:deploy-facts` + `check:pi-durable-patch` + `check:pi-env-patch` + `check:rg` + `typecheck` + `check:web` + `lint` + 全量 `test`）与 `npm run test:empty-home`；CI 跑同一套。所以本地 commit 快、合并点严。
 
 - `core.hooksPath` 写在共享的 `.git/config` 里，对同一个仓库的所有 worktree 生效；配之前确认这个工作区已经 `npm ci && (cd web && npm ci)`，否则钩子会以「web/ 依赖没装」阻断 push。
 - 缺 `npm` / 缺 `web/node_modules` 时钩子只打印安装提示并退出 1，不会崩。
@@ -198,14 +198,14 @@ rm -rf <dev-data-dir>
 ```bash
 git checkout -b feat/<name> origin/master
 # ...改代码...
-npm run check          # check:deploy-facts + typecheck + check:web + lint + test
+npm run check          # check:arch + check:deploy-facts + check:pi-durable-patch + check:pi-env-patch + check:rg + typecheck + check:web + lint + test
 git push -u origin feat/<name>
 gh pr create --base master --title "..." --body "..."
 # 本地门禁必须全绿（npm run check），CI 当前停用
 gh pr merge <num> --squash --delete-branch
 ```
 
-5. CI 当前停用（workflow `disabled_manually`），门禁全本地串行跑（`npm run check`）：`npm run check:deploy-facts` → `npm run typecheck` → `npm run lint` → `npm run check:web` → `npm test`。
+5. CI 复查以本地 `npm run check` 为准：串行执行 `check:arch` → `check:deploy-facts` → `check:pi-durable-patch` → `check:pi-env-patch` → `check:rg` → `typecheck` → `check:web` → `lint` → `test`。
 6. 谁写的代码谁不自己合并：由 PM / 代码负责人合并，Tester 的验收结论贴在 PR 上。
 7. 不要在 PR 里顺手改无关代码。
 8. **依赖安装一律用 `npm ci`，不要用 `npm install`**：npm 11 的 `npm install` 会把 `package-lock.json` 顶层的 `"version"` 从 `1.0.0` 刷成 `package.json` 的版本号（两个 lock 都是），工作区因此变脏；`npm ci` 实测不会改动 lock。只有新增/升级依赖时才用 `npm install <pkg>`，并把它改动的 lock 一起提交。bump 版本时顺手把两个 lock 的 `"version"` 字段对齐（`package.json` 的版本），一次做对，避免之后每次安装都产生噪音。
@@ -268,10 +268,9 @@ curl -s http://localhost:<qa-port>/health   # 期望 {"status":"ok",...}
 ## 4. Release 规范
 
 - 日常改动记在 commit 里，不频繁打 tag。
-- 一个完整模块或里程碑完成时才发版，由 **PM 决定**版本号与发版时点：
-  1. 合并 PR 到 master 后，bump `package.json`（必要时同步 `web/package.json`）版本号，提交 `chore: bump version to x.y.z`；
-  2. `git tag vX.Y.Z && git push origin vX.Y.Z`；
-  3. `gh release create vX.Y.Z --notes "..."` 写发版说明。
+- 一个完整模块或里程碑完成时才发版，由 **PM 决定**版本号与发版时点，完整流程见 [`release.md`](release.md)：
+  1. 用 `scripts/release-prepare.sh` 在干净工作树跑完三道门禁（`npm run check`、`test:empty-home`、`prompt:snapshot`）、bump 版本、校验 `CHANGELOG.md` 并生成发版分支；
+  2. 提交发版 PR、待 PM 审阅并合并回 `master` 后，用 `scripts/release-publish.sh` 打 tag 并创建 GitHub Release。
 - 版本号以 `package.json` 为准，`/health` 返回的 `version` 就是它。
 - 打 tag 与 GitHub Release 不等于生产已升级。生产升级由运维者按 `AGENTS.local.md` 执行，Agent 不做。
 

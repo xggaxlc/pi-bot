@@ -30,10 +30,11 @@ const { interruptionEvidence, isStaleLock, porcelainEntries, verifyHalfMerge } =
 );
 const {
   clearUpgradeCheckpoint,
-  interruptedDependencyDirs,
   readUpgradeCheckpoint,
   writeUpgradeCheckpoint,
 } = await import('../src/cli/upgrade-checkpoint.js');
+const { recoverInterruptedUpgrade } = await import('../src/cli/update/recovery-guard.js');
+const { execGit: realExecGit } = await import('../src/cli/update-git.js');
 
 const tempDirs: string[] = [envDataDir];
 after(() => {
@@ -554,4 +555,85 @@ test('Y-2: npm ci 中途失败时断点标记留着，下一次升级还会强�
   const res = await runUpgradeIn(repo, dataDir, { runCommand: npm.fn, platform: 'linux' });
   assert.equal(res.ok, false, 'npm ci 失败时整体必须失败');
   assert.ok(readUpgradeCheckpoint(dataDir), '装失败时断点不能划掉——否则下一次又会被当成「依赖没变」跳过');
+});
+
+test('Y-1 负向: git status 非零失败时拒绝恢复，绝不能拿空列表当干净去 reset --hard', () => {
+  const repo = makeRepoWithUpdate();
+  const gitCalls: string[][] = [];
+  const outcome = recoverInterruptedUpgrade({
+    targetDir: repo.target,
+    priorReport: null,
+    priorCheckpoint: {
+      phase: 'pull',
+      pid: 4242,
+      startedAt: Date.now(),
+      fromCommit: repo.base,
+      targetCommit: repo.target_,
+    },
+    resolved: {
+      kind: 'branch',
+      remote: 'origin',
+      branch: 'master',
+      fetchArgs: ['origin', 'master'],
+      mergeRef: 'FETCH_HEAD',
+      label: 'origin/master',
+    },
+    now: () => Date.now(),
+    git: (args) => {
+      gitCalls.push(args);
+      if (args[0] === 'status') return { code: 128, stdout: '', stderr: 'fatal: index file corrupt' };
+      return { code: 0, stdout: '', stderr: '' };
+    },
+  });
+  assert.equal(outcome.kind, 'refused');
+  assert.match(outcome.message, /index file corrupt/);
+  assert.equal(gitCalls.some((args) => args[0] === 'reset'), false, 'status 失败时绝不许执行 git reset');
+});
+
+test('Y-1 负向: verifyHalfMerge 对新增(A)路径校验 blob 哈希，同路径用户文件不被当成半合并搬走', async () => {
+  const repo = makeRepoWithUpdate();
+  const dataDir = makeDataDir();
+  // brand-new.txt 在目标提交里是新增(A)，这里放入用户自己的不同内容 + 残留 pull 检查点。
+  fs.writeFileSync(path.join(repo.target, 'brand-new.txt'), 'user private content\n', 'utf8');
+  writeUpgradeCheckpoint(dataDir, {
+    phase: 'pull',
+    pid: 4242,
+    startedAt: Date.now(),
+    fromCommit: repo.base,
+    targetCommit: repo.target_,
+  });
+
+  const res = await runUpgradeIn(repo, dataDir);
+  assert.equal(res.ok, false, '新增路径内容对不上目标提交时必须拒绝恢复');
+  assert.match(res.message, /brand-new\.txt/);
+  assert.match(res.message, /既不是升级前的版本，也不是这次要合并进去的版本/);
+  assert.equal(fs.readFileSync(path.join(repo.target, 'brand-new.txt'), 'utf8'), 'user private content\n');
+  assert.equal(head(repo.target), repo.base);
+});
+
+test('Y-1: 工作树干净遇到陈旧 pull 检查点时先划掉；merge 干净失败也会清掉本次 pull 检查点', async () => {
+  const repo = makeRepoWithUpdate();
+  const dataDir = makeDataDir();
+  // 先放一个旧进程留下的 pull 检查点，但工作树是干净的。
+  writeUpgradeCheckpoint(dataDir, {
+    phase: 'pull',
+    pid: 4242,
+    startedAt: Date.now(),
+    fromCommit: repo.base,
+    targetCommit: repo.target_,
+  });
+
+  // 跑真 git 到 merge 那一步时模拟干净失败（未改工作树），验证：
+  // 1) 上一轮陈旧 pull 检查点已被清掉；2) 本轮写入的 pull 检查点在干净失败后也被清掉。
+  const failed = await runUpgradeIn(repo, dataDir, {
+    execGit: (args: string[], opts?: { cwd?: string; timeout?: number }) => {
+      if (args[0] === 'merge') {
+        return { code: 1, stdout: '', stderr: 'fatal: refusing to merge cleanly' };
+      }
+      return realExecGit(args, opts);
+    },
+  });
+  assert.equal(failed.ok, false);
+  assert.match(failed.message, /未能快进合并/);
+  assert.equal(readUpgradeCheckpoint(dataDir), undefined, '干净树下失败后不应留下 pull 检查点误伤后续碰撞文件');
 });

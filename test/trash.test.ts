@@ -148,6 +148,10 @@ test('DELETE /api/bots/:id 后目录进回收站，恢复接口能把它搬回�
   );
   assert.equal(restored.status, 200);
   assert.equal(platform.store.getBot(bot.id)?.id, bot.id, '恢复后 getBot 应该回来');
+  assert.ok(
+    platform.store.listBots().some((candidate) => candidate.id === bot.id),
+    '恢复后 listBots() 必须立刻可见（botIds 缓存同步失效）',
+  );
   assert.equal(fs.readFileSync(path.join(botPath, 'SOUL.md'), 'utf8'), '# 我是被删的\n');
 
   // 再删一次，然后在同 id 上新建一个 Bot：恢复必须 409，且不覆盖新的。

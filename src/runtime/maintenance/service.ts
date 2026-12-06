@@ -346,12 +346,14 @@ export class MaintenanceService {
       result.databases = backup.files;
       result.bots = await this.archiveBots(result.stamp);
       // `backupDatabases` already pruned by count; the age rule is ours, and it must see the archive too.
-      result.removed = pruneDailyDir({
-        dir: this.dir,
-        keep: DAILY_KEEP,
-        keepDays: DAILY_KEEP_DAYS,
-        now: () => now,
-      }).removed;
+      result.removed.push(
+        ...pruneDailyDir({
+          dir: this.dir,
+          keep: DAILY_KEEP,
+          keepDays: DAILY_KEEP_DAYS,
+          now: () => now,
+        }).removed,
+      );
       result.trashRemoved = await this.sweepTrash(now);
       // #446 m8：扩展卡片 / entry telemetry 的 30 天保留期。只删行，与上面的目录回收站互不影响；
       // 失败只记一条警告——一条保留策略不该让每日备份这一轮变红。

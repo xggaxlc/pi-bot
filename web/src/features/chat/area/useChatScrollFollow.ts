@@ -776,16 +776,16 @@ export function useChatScrollFollow(params: {
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     const unsubscribe = subscribeStreamContentChanged(() => stickToBottomIfFollowing());
-    let lastHeight = scrollContainerRef.current?.scrollHeight ?? -1;
+    let lastScroll = scrollContainerRef.current?.scrollHeight ?? -1;
+    let lastClient = scrollContainerRef.current?.clientHeight ?? -1;
     let raf = 0;
     const measure = () => {
       raf = 0;
       const container = scrollContainerRef.current;
       if (!container) return;
-      // 高度没变就不碰滚动条。
-      const height = container.scrollHeight;
-      if (height === lastHeight) return;
-      lastHeight = height;
+      if (container.scrollHeight === lastScroll && container.clientHeight === lastClient) return;
+      lastScroll = container.scrollHeight;
+      lastClient = container.clientHeight;
       stickToBottomIfFollowing();
     };
     const schedule = () => {

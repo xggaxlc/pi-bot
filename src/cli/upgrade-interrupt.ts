@@ -436,7 +436,7 @@ function chunk<T>(items: readonly T[], size: number): T[][] {
  *
  * 规则只有一条：**每个脏路径的内容都必须正好等于目标提交里的那一份**。
  *
- * - 目标提交新增（A）→ 工作树里有这个文件（未跟踪或已暂存）就算对上；
+ * - 目标提交新增（A）→ 工作树里有这个文件，且其 blob 必须等于 `target:path` 的 blob（防同路径用户未跟踪文件被误当成半合并残留）；
  * - 目标提交修改（M）→ 工作树的 blob 必须等于 `target:path` 的 blob（用 `git hash-object` 算，过滤器与
  *   `git status` 同一套口径，所以 CRLF / `.gitattributes` 不会误判）；
  * - 目标提交删除（D）→ 工作树里这个文件必须已经不在了；
@@ -453,7 +453,9 @@ export function verifyHalfMerge(input: {
   git: typeof execGit;
 }): HalfMergeVerification {
   const { targetDir, base, target, dirty, git } = input;
-  if (dirty.length === 0) return { ok: true, added: [] };
+  if (dirty.length === 0) {
+    return { ok: false, added: [], reason: '工作树脏状态为空，没有可核对的半合并改动' };
+  }
 
   const diff = git(['diff', '--name-status', '--no-renames', base, target], { cwd: targetDir, timeout: 60000 });
   if (diff.code !== 0) {
@@ -487,6 +489,7 @@ export function verifyHalfMerge(input: {
         return { ok: false, added: [], reason: `目标提交新增的 ${entry.path} 在 git status 里有记录，但盘上没有这个文件` };
       }
       added.push(entry.path);
+      needHash.push(entry);
       continue;
     }
     if (status === 'D') {

@@ -46,6 +46,8 @@ interface ParsedSnapshot {
   system: string;
   /** 当轮提供的工具名，顺序即请求里的顺序。 */
   tools: string[];
+  /** 当轮常驻工具的 description 原文（name + description），防常驻工具描述直接诱导调用延迟工具。 */
+  toolDescriptions: { name: string; description: string }[];
 }
 
 /** 读一份快照：`=== system · <段>` 的正文接成 system，`=== tools（…）===` 的正文是 JSON 数组。 */
@@ -55,6 +57,7 @@ function readSnapshot(scenario: string): ParsedSnapshot {
   const blocks = text.split(/^=== /m).slice(1);
   const systems: string[] = [];
   let tools: string[] = [];
+  let toolDescriptions: { name: string; description: string }[] = [];
   for (const block of blocks) {
     const label = block.slice(0, block.indexOf('==='));
     const body = block.slice(block.indexOf('===') + 3).replace(/^\n/, '');
@@ -66,13 +69,21 @@ function readSnapshot(scenario: string): ParsedSnapshot {
       const start = body.indexOf('[');
       const end = body.lastIndexOf(']');
       assert.ok(start >= 0 && end > start, `${scenario}: tools 段里找不到 JSON 数组`);
-      const parsed = JSON.parse(body.slice(start, end + 1)) as { function?: { name?: string } }[];
+      const parsed = JSON.parse(body.slice(start, end + 1)) as {
+        function?: { name?: string; description?: string };
+      }[];
       tools = parsed.map((entry) => entry.function?.name ?? '').filter((name) => name !== '');
+      toolDescriptions = parsed
+        .map((entry) => ({
+          name: entry.function?.name ?? '',
+          description: entry.function?.description ?? '',
+        }))
+        .filter((entry) => entry.name !== '' && entry.description !== '');
     }
   }
   assert.ok(systems.length > 0, `${scenario}: 快照里没有 system 段`);
   assert.ok(tools.length > 0, `${scenario}: 快照里没有 tools`);
-  return { system: systems.join('\n'), tools };
+  return { system: systems.join('\n'), tools, toolDescriptions };
 }
 
 /** 工具名在文本里出现：前后不能紧挨着标识符字符（`web_fetch` 不该在 `web_fetch_extra` 里被算成一次点名）。 */
@@ -101,13 +112,19 @@ test('system 里点过名的工具，除「需要先 tool_search 才可用」索
 
   const problems: string[] = [];
   for (const scenario of SCENARIOS) {
-    const { system, tools } = readSnapshot(scenario);
+    const { system, tools, toolDescriptions } = readSnapshot(scenario);
     const offered = new Set(tools);
     const cleanSystem = stripDeferredToolsIndex(system);
     for (const name of registry) {
-      if (!mentions(cleanSystem, name)) continue;
       if (offered.has(name)) continue;
-      problems.push(`${scenario}: 提示词（非延迟索引区）点了名但这一轮没提供 -> ${name}`);
+      if (mentions(cleanSystem, name)) {
+        problems.push(`${scenario}: 提示词（非延迟索引区）点了名但这一轮没提供 -> ${name}`);
+      }
+      for (const tool of toolDescriptions) {
+        if (mentions(tool.description, name)) {
+          problems.push(`${scenario}: 常驻工具 ${tool.name} 的 description 点了名但这一轮没提供 -> ${name}`);
+        }
+      }
     }
   }
   assert.deepEqual(problems, [], `点过名的工具不许延迟：\n${problems.join('\n')}`);

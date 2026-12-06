@@ -75,7 +75,7 @@ npm run prompt:eval -- --gate-only   # 真模型工具路径门禁（缺模型�
 
 - 钩子跑过之后不要再手动重跑一遍；全量门禁（`npm run check`）只在合并 / 发版前跑。
 - review / 合并阶段不重复跑测试；合并不要求 rebase 到最新 `master`，只在 GitHub 报冲突时处理。
-- 发版就是一次 bump 提交（动的是 `package.json`，属热点文件，会自动回退全量），所以不需要单独再跑；**发版时不要用 `--no-verify`**。
+- 手工发版 bump 提交（动的是 `package.json`，属热点文件，会自动回退全量）**不要用 `--no-verify`**；标准三门禁流水线见 `scripts/release-prepare.sh`（见 `docs/ops/release.md`）。
 
 ## 5. 坑表（速查索引）
 
@@ -89,7 +89,7 @@ npm run prompt:eval -- --gate-only   # 真模型工具路径门禁（缺模型�
 | 前端测试写死 `../web/src` | 统一走 `test/helpers/web.ts`（`importWeb` / `readWebSource` / `renderUi`） | `pitfalls.md` |
 | 凭据输入框写成 `type="password"` | 一律用 `components/SecretInput.tsx`（text + 打码 + 三家忽略属性 + Firefox 回退）；登录密码框除外 | `pitfalls.md` |
 | 测试读 `~/.pi/agent/models.json` | 静态 `import './helpers/hermetic-models.js'`；合并前 `npm run test:empty-home` | `pitfalls.md` / `dev-workflow.md` §2.2 |
-| 从模型正文里解析结构（W-w） | 判定一律看结构化字段；工具名对照只在 `live-view.ts`（`DISPATCH_TOOL_NAME`），前端 `lib/dispatchCollapse` 里不出现工具名字面量 | `pitfalls.md` |
+| 从模型正文里解析结构（W-w） | 判定一律看结构化字段；工具名对照只在 `live-view/constants.ts`（`DISPATCH_TOOL_NAME`），前端 `lib/dispatchCollapse` 里不出现工具名字面量 | `pitfalls.md` |
 | `React.lazy` 具名导出 / 缺 `ErrorBoundary` / SSR Portal | 懒弹窗须有接线 + `installSsrDialogPortal()` 本体测试；挂载点外包 `<ErrorBoundary>`（D221） | `pitfalls.md` |
 | 窄屏收纳写成 JS 断点 / Radix Dropdown（D237） | 只用 CSS 断点 `hidden sm:flex`，弹层自实现并暴露受控 `open` prop | `pitfalls.md` |
 | 「全部停止」用 stub 验 / 整树 abort / 计数错（D147 / G-24–26） | 逐项调 `cancelTask`/`cancelSubagent`，不杀定时；计数只算发起方（`stoppableCount.ts`），真检在 `stop-all-scheduled.test.ts` | `pitfalls.md` / `collab.md` |
