@@ -343,8 +343,8 @@ export type UsageWindowResult =
 /** 严格的日历日：`2026-02-31` 与 `2026-2-1` 都不是合法输入。 */
 const USAGE_DAY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-/** 默认窗口长度（含今天）。 */
-export const USAGE_DEFAULT_DAYS = 7;
+/** 默认窗口长度（含今天，1 = 仅今天）。 */
+export const USAGE_DEFAULT_DAYS = 1;
 
 /** `YYYY-MM-DD` → 同一天；不是合法日历日 → `undefined`。 */
 export function parseUsageDay(value: string): string | undefined {
@@ -372,7 +372,7 @@ export function shiftUsageDay(day: string, deltaDays: number): string {
 }
 
 /**
- * 解析 `?from=` / `?to=`，没给的补上默认窗口（最近 {@link USAGE_DEFAULT_DAYS} 天，闭区间，含今天）。
+ * 解析 `?from=` / `?to=`，没给的补上默认窗口（默认今天，即最近 {@link USAGE_DEFAULT_DAYS} 天，闭区间）。
  *
  * 空串按「没给」处理：`?from=&to=` 是拼 URL 时最常见的产物，把它当成格式错误只会让调用方去修一个不存在的 bug。
  * 其余情况一律 400 的那三种：`from` 格式错 / `to` 格式错 / `from > to`。日期字符串是定长 ISO，字典序即时间序。

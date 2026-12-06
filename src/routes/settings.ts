@@ -126,7 +126,7 @@ export function registerSettings(app: Hono, platform: Platform): void {
    * G-7 用量（R-02）：`GET /api/usage?from=YYYY-MM-DD&to=YYYY-MM-DD&botId=`（09-spec §2 的接口形状）。
    *
    * `rows` 一天一行（`day` 倒序），`total` 是各列求和（09-spec §2 说「不要按 Bot 过滤成另一条路由」，`botId` 只是
-   * 筛选器，不换分组）。`totalTokens` / `cacheHitRatio` 由这些列算出来、不落库。窗口默认最近 7 天闭区间，
+   * 筛选器，不换分组）。`totalTokens` / `cacheHitRatio` 由这些列算出来、不落库。窗口默认今天（当天闭区间），
    * 按服务端时区切天，`timezone` / `from` / `to` 原样带回去（调用方不用猜实际窗口）。
    *
    * 两种失败分开：参数错 → 400 + 固定 `code`；读失败 → 500 + 固定 `code`，**正文不含 SQLite 原文**

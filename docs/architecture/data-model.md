@@ -77,12 +77,12 @@
 
 ### 用量视图（`UsageTab`）：读哪个接口、两个标记的语义
 
-设置 · 独立「用量」页签（`usage`）只读一条接口：`GET /api/usage?from=&to=&botId=`（R-02 / D191，`src/routes/settings.ts`）→ `{ timezone, from, to, botId?, rows[], total }`，一天一行倒序，行与 `total` 都带 `totalTokens` / `cacheHitRatio`。前端不算第二套数字（[`web/src/lib/usage.ts`](../../web/src/lib/usage.ts) 只做 `B`/`M`/`K` 与千分位格式化及图表坐标序列整理，组件在 [`UsageTab.tsx`](../../web/src/features/settings/UsageTab.tsx) 与 [`UsageChart.tsx`](../../web/src/features/settings/UsageChart.tsx)）。
+设置 · 独立「用量」页签（`usage`）只读一条接口：`GET /api/usage?from=&to=&botId=`（R-02 / D191，`src/routes/settings.ts`）→ `{ timezone, from, to, botId?, rows[], total }`，一天一行倒序，行与 `total` 都带 `totalTokens` / `cacheHitRatio`。前端不算第二套数字（[`web/src/lib/usage.ts`](../../web/src/lib/usage.ts) 只做 `B`/`M`/`K` 与千分位格式化及图表坐标序列整理，组件在 [`UsageTab.tsx`](../../web/src/features/settings/UsageTab.tsx) 与 [`UsageChart.tsx`](../../web/src/features/settings/UsageChart.tsx)）；每日明细表第一列数据为当日 `totalTokens`（「总计」），token 列统一展示 `B`/`M`/`K` 简写（hover `title` 保留完整千分位）。
 
 - **`cacheHitRatio === null` 显示 `—`**：分母是 prompt token（`input + cacheRead + cacheWrite`），为 0 说明这段窗口里没有调用 —— 不是「命中率 0%」。`0.0%` 只在真的有调用、一次没命中时出现，两者不许合并成一个分支。
 - **`estimated === 1` 显示「估算」**：这一天里至少有一笔不是供应商实报，花费与用量是按目录价估的（`MAX(estimated)`，与写侧同一口径），不能当精确值展示。
 
-窗口默认最近 7 天、闭区间、含今天，按服务端时区切天：前端两个日期留空就不带 `from` / `to`，标题里直接显示响应回带的**实际生效**窗口，不自己算日期（否则跨零点 / 时区会和日表对不上）。失败按 `code` 分支（`invalid_from` / `invalid_to` / `invalid_range` / `usage_unavailable`），500 的 SQLite 原文只进服务端日志。
+窗口默认今天（当天闭区间，`USAGE_DEFAULT_DAYS = 1`），按服务端时区切天：前端两个日期留空就不带 `from` / `to`，标题里直接显示响应回带的**实际生效**窗口，不自己算日期（否则跨零点 / 时区会和日表对不上）；快捷筛选提供「今天 / 最近 7 天 / 最近 14 天 / 最近 30 天」。失败按 `code` 分支（`invalid_from` / `invalid_to` / `invalid_range` / `usage_unavailable`），500 的 SQLite 原文只进服务端日志。
 
 ### `work_items`（统一工作账本，D155 / D232）
 

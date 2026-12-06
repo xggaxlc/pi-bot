@@ -148,7 +148,7 @@ test('大数单位格式化：B / M / K 与进位边界不出现 1000K / 1000M',
   assert.equal(usageLib.formatCompactTokens(12_345_678_901), '12.3B');
 });
 
-test('正常数据：汇总条 + 趋势图 + 7 行按天倒序、8 列、B/M 简写与精确 tooltip、底部合计行', async () => {
+test('正常数据：汇总条 + 趋势图 + 7 行按天倒序、9 列（总计在前）、仅 B/M 简写与精确 tooltip、底部合计行', async () => {
   const payload = payloadOf(WEEK);
   const html = await render({ status: 'ready', payload });
   const total = payload.total as any;
@@ -159,31 +159,72 @@ test('正常数据：汇总条 + 趋势图 + 7 行按天倒序、8 列、B/M 简
   assert.ok(html.includes('<svg'), '趋势图应当渲染 SVG');
   assert.ok(html.includes(usageLib.formatCompactTokens(total.totalTokens)), '汇总条展示总 Token（B/M 简写）');
 
-  // 表格：7 行倒序 + 8 列 + 底部合计
+  // 去掉「简写 / 完整数值」切换控件，统一展示 M/B 简写
+  assert.ok(!html.includes('完整数值'), '不应存在「完整数值」切换按钮');
+  assert.ok(!html.includes('简写 (B/M)'), '不应存在「简写 (B/M)」切换按钮');
+  assert.ok(!html.includes('数值显示单位'), '不应存在数值显示单位切换控件');
+
+  // 表格：7 行倒序 + 9 列（总计在日期之后、输入之前）+ 底部合计
   const tableHtml = tableHtmlOf(html);
   assert.equal(countOf(tableHtml, 'data-testid="usage-row"'), 7, '应当渲染出 7 行');
   const positions = DAYS.map((day) => tableHtml.indexOf(`>${day}`));
   assert.ok(positions.every((at) => at >= 0), `7 天都要出现在表格中：${JSON.stringify(positions)}`);
   assert.deepEqual([...positions].sort((a, b) => a - b), positions, '行序必须与接口一致（倒序）');
 
+  const expectedCols = ['日期', '总计', '输入', '输出', '缓存读', '缓存写', '调用次数', '花费', '缓存命中率'];
+  assert.equal(countOf(tableHtml, '</th>'), expectedCols.length, '列数：日期 / 总计 / 输入 / 输出 / 缓存读 / 缓存写 / 调用次数 / 花费 / 缓存命中率');
+  const headPositions = expectedCols.map((label) => tableHtml.indexOf(`>${label}</th>`));
+  assert.ok(headPositions.every((at) => at >= 0), `表头缺列：${JSON.stringify(headPositions)}`);
+  assert.deepEqual([...headPositions].sort((a, b) => a - b), headPositions, '表头「总计」必须紧跟「日期」并排在「输入」之前');
+
+  // 数据行：当日总计在输入前面，M/B 简写 + title 保留完整数值
+  const firstDay = WEEK[0]!;
+  const firstDayRow = rowHtml(html, firstDay.day);
+  const firstDayTotalCompact = usageLib.formatCompactTokens(firstDay.totalTokens);
+  const firstDayInputCompact = usageLib.formatCompactTokens(firstDay.input);
+  assert.ok(firstDayRow.includes(`>${firstDayTotalCompact}</td>`), `当日总计应为简写 ${firstDayTotalCompact}`);
+  assert.ok(firstDayRow.includes(usageLib.formatUsageTokens(firstDay.totalTokens)), '当日总计 title 应保留精确千分位数字');
+  assert.ok(
+    firstDayRow.indexOf(`>${firstDayTotalCompact}</td>`) < firstDayRow.indexOf(`>${firstDayInputCompact}</td>`),
+    '当日总计列必须排在输入列前面',
+  );
+
+  // 底部合计行：总计 + 各列汇总均使用 M/B 简写，title 保留精确千分位数字
   const totalRow = rowHtml(html, '合计');
   assert.ok(totalRow.includes('data-testid="usage-total"'), '底部必须有合计行');
-  assert.equal(countOf(tableHtml, '</th>'), 8, '列数：日期 / 输入 / 输出 / 缓存读 / 缓存写 / 调用次数 / 花费 / 缓存命中率');
-  for (const label of ['日期', '输入', '输出', '缓存读', '缓存写', '调用次数', '花费', '缓存命中率']) {
-    assert.ok(tableHtml.includes(`>${label}</th>`), `表头缺列：${label}`);
-  }
-  // 默认简写模式展示 B / M，title 保留精确千分位数字
+  assert.ok(totalRow.includes(`>${usageLib.formatCompactTokens(total.totalTokens)}</td>`), `合计行总计应为简写 ${usageLib.formatCompactTokens(total.totalTokens)}`);
   assert.ok(totalRow.includes(usageLib.formatCompactTokens(total.input)), `合计行输入应为简写 ${usageLib.formatCompactTokens(total.input)}`);
   assert.ok(totalRow.includes(usageLib.formatCompactTokens(total.cacheRead)), `合计行缓存读应为 B 级简写 ${usageLib.formatCompactTokens(total.cacheRead)}`);
   assert.ok(totalRow.includes(usageLib.formatUsageTokens(total.cacheRead)), '简写态 cell title 应保留精确千分位数字');
+  assert.ok(!totalRow.includes(`>${usageLib.formatUsageTokens(total.cacheRead)}</td>`), '单元格正文只显示 M/B 简写，不显示完整数值');
   assert.ok(totalRow.includes(usageLib.formatUsageTokens(total.calls)), `合计行的调用次数应当是 ${total.calls}`);
   assert.ok(totalRow.includes(usageLib.formatUsageCost(total.cost)), '合计行的花费应当是各行相加');
   assert.ok(totalRow.includes(usageLib.formatCacheHitRatio(total.cacheHitRatio)), '合计行的命中率用求和后的分子分母重算');
+});
 
-  // 精确模式：切到 exact 时单元格展示完整千分位数字
-  const exactHtml = await render({ status: 'ready', payload }, { numberMode: 'exact' });
-  const exactTotalRow = rowHtml(exactHtml, '合计');
-  assert.ok(exactTotalRow.includes(`>${usageLib.formatUsageTokens(total.cacheRead)}</td>`));
+test('今天单日视图：默认展示 1 天汇总、单日柱图与 1 行当日总计明细', async () => {
+  const todayRow = row('2026-12-06', {
+    input: 1_250_000,
+    output: 898_000,
+    cacheRead: 84_600_000,
+    cacheWrite: 14_600,
+    cost: 0,
+    calls: 697,
+    estimated: 1,
+    cacheHitRatio: 0.985,
+  });
+  const payload = payloadOf([todayRow]);
+  const html = await render(
+    { status: 'ready', payload },
+    { filters: { from: '2026-12-06', to: '2026-12-06', botId: '' }, todayAnchor: '2026-12-06' },
+  );
+
+  assert.equal(presetPressed(html, '今天'), 'true', '当天范围默认亮起「今天」');
+  assert.ok(html.includes('活跃 1 天'), '汇总条显示活跃 1 天');
+  assert.ok(html.includes('1 天按日走势'), '图表显示 1 天按日走势');
+  assert.equal(countOf(tableHtmlOf(html), 'data-testid="usage-row"'), 1, '今天视图表格只有 1 行');
+  const dayRow = rowHtml(html, '2026-12-06');
+  assert.ok(dayRow.includes(`>${usageLib.formatCompactTokens(todayRow.totalTokens)}</td>`), '单日明细展示当日总计');
 });
 
 test('估算标记：`estimated: 1` 的那一行有，精确行没有', async () => {
@@ -454,41 +495,52 @@ const presetButtonHtml = (html: string, label: string): string => {
 const presetPressed = (html: string, label: string): string | undefined =>
   /aria-pressed="(true|false)"/.exec(presetButtonHtml(html, label))?.[1];
 
-test('#569 快捷窗口：手选 7 天（今天-6 ~ 今天）要认成「最近 7 天」，不是自定义', async () => {
+test('#569 快捷窗口：默认「今天」，手选同区间窗口自动亮起对应按钮，跨零点跟着走', async () => {
   const payload = payloadOf(WEEK); // 2026-11-06 ~ 2026-11-12
-  const at = (from: string) =>
+  const at = (from: string, to = '2026-11-12') =>
     render(
       { status: 'ready', payload },
-      { filters: { from, to: '2026-11-12', botId: '' }, todayAnchor: '2026-11-12' },
+      { filters: { from, to, botId: '' }, todayAnchor: '2026-11-12' },
     );
+
+  // 空日期（初始默认窗口）与手选当天都亮起「今天」
+  const emptyHtml = await render({ status: 'ready', payload }, { todayAnchor: '2026-11-12' });
+  assert.equal(presetPressed(emptyHtml, '今天'), 'true', '默认空窗口亮起「今天」');
+  assert.equal(presetPressed(emptyHtml, '最近 7 天'), 'false');
+
+  const today = await at('2026-11-12', '2026-11-12');
+  assert.equal(presetPressed(today, '今天'), 'true', '手选今天亮起「今天」');
+  assert.equal(presetPressed(today, '最近 7 天'), 'false');
 
   const week = await at('2026-11-06');
   assert.equal(presetPressed(week, '最近 7 天'), 'true', '7 天窗口要亮起「最近 7 天」');
+  assert.equal(presetPressed(week, '今天'), 'false');
   assert.equal(presetPressed(week, '最近 14 天'), 'false');
 
   assert.equal(presetPressed(await at('2026-10-30'), '最近 14 天'), 'true', '14 天照旧');
   assert.equal(presetPressed(await at('2026-10-14'), '最近 30 天'), 'true', '30 天照旧');
 
-  // 任意窗口仍是自定义：三个按钮都不亮
-  const custom = await at('2026-11-08');
-  for (const label of ['最近 7 天', '最近 14 天', '最近 30 天']) {
-    assert.equal(presetPressed(custom, label), 'false', `${label} 不该亮`);
+  // 任意窗口（含单选昨天）仍是自定义：四个按钮都不亮
+  for (const custom of [await at('2026-11-08'), await at('2026-11-11', '2026-11-11')]) {
+    for (const label of ['今天', '最近 7 天', '最近 14 天', '最近 30 天']) {
+      assert.equal(presetPressed(custom, label), 'false', `${label} 不该亮`);
+    }
   }
 
   // `todayAnchor` 是连服务那层每 60 秒喂进来的「今天」：跨零点后快捷窗口跟着走，而不是停在首次渲染那天
   const stale = await render(
     { status: 'ready', payload },
-    { filters: { from: '2026-11-07', to: '2026-11-13', botId: '' }, todayAnchor: '2026-11-13' },
+    { filters: { from: '2026-11-13', to: '2026-11-13', botId: '' }, todayAnchor: '2026-11-13' },
   );
-  assert.equal(presetPressed(stale, '最近 7 天'), 'true', '跨零点后按新的今天算窗口');
+  assert.equal(presetPressed(stale, '今天'), 'true', '跨零点后按新的今天亮起「今天」');
 });
 
-test('#569 只填「到」：按默认 7 天窗口补出「从」，不再把用户推给「开始日期不能晚于结束日期」', () => {
-  // 服务端口径是 from 缺省 today-6 / to 缺省 today；只填「到」= 过去的某天时 from > to → invalid_range，
-  // 而用户根本没填开始日期。前端先补出同长的默认窗口。
+test('#569 只填「到」：按默认今天窗口补出「从」，不再把用户推给「开始日期不能晚于结束日期」', () => {
+  // 服务端口径是 from / to 缺省均为 today；只填「到」= 过去的某天时 from > to → invalid_range，
+  // 而用户根本没填开始日期。前端先补出同长的默认窗口（当天）。
   const filled = usageLib.checkUsageDateRange('', '2026-11-01');
   assert.equal(filled.error, undefined);
-  assert.deepEqual({ from: filled.from, to: filled.to }, { from: '2026-10-26', to: '2026-11-01' });
+  assert.deepEqual({ from: filled.from, to: filled.to }, { from: '2026-11-01', to: '2026-11-01' });
 
   // 两个都填且倒序：不发请求，直接给那句人话
   const reversed = usageLib.checkUsageDateRange('2026-11-10', '2026-11-01');
@@ -589,15 +641,17 @@ test('#569 页签集合一致：`SETTINGS_TABS` 与 `TABS` 一一对应，没有
   assert.equal(routeLib.parseHash('#/b/bot-a/settings/usage').settingsTab, 'usage', '真页签照旧解析');
 });
 
-test('#569 空态的重置按钮：默认 7 天窗口（回填后 from/to 有值）不算「自定义筛选」', async () => {
+test('#569 空态的重置按钮：默认今天窗口（回填后 from/to 有值）不算「自定义筛选」', async () => {
   const empty = payloadOf([]);
   const at = (filters: Record<string, string>) =>
     render({ status: 'ready', payload: empty }, { filters: { ...filters, botId: filters.botId ?? '' }, todayAnchor: '2026-11-12' });
 
-  const def = await at({ from: '2026-11-06', to: '2026-11-12' });
+  const def = await at({ from: '2026-11-12', to: '2026-11-12' });
   assert.ok(def.includes('data-testid="usage-empty"'));
-  assert.ok(!def.includes('重置筛选'), '默认窗口没有可重置的筛选');
+  assert.ok(!def.includes('重置筛选'), '默认今天窗口没有可重置的筛选');
 
-  assert.ok((await at({ from: '2026-11-06', to: '2026-11-12', botId: 'bot-dj7z' })).includes('重置筛选'), '按 Bot 筛过就能重置');
-  assert.ok((await at({ from: '2026-10-14', to: '2026-11-12' })).includes('重置筛选'), '30 天窗口仍可一键回默认 7 天');
+  const botFiltered = await at({ from: '2026-11-12', to: '2026-11-12', botId: 'bot-dj7z' });
+  assert.ok(botFiltered.includes('重置筛选（全部 Bot · 今天）'), '按 Bot 筛过就能重置回今天');
+  const weekFiltered = await at({ from: '2026-11-06', to: '2026-11-12' });
+  assert.ok(weekFiltered.includes('重置筛选（全部 Bot · 今天）'), '7 天窗口仍可一键回默认今天');
 });
