@@ -241,9 +241,10 @@ async function redactRemoteSpillFile(
         if (redacted === read.value) {
           return { ok: true, cleanupFailed: false };
         }
+        // 先标记再写：>512 KiB 分片写可能在创建 tmpPath 后中途失败，catch 仍需清理半截临时文件。
+        wroteTemp = true;
         const written = await env.writeFile(tmpPath, redacted, cleanupContext);
         if (!written.ok) throw written.error;
-        wroteTemp = true;
         const renamed = await env.renameFile(tmpPath, spillPath, cleanupContext);
         if (!renamed.ok) throw renamed.error;
         wroteTemp = false;
@@ -563,14 +564,13 @@ export function createShellBashTool(
         if (harvested) {
           redactedMsg = redactedMsg.split(harvested).join(REDACTED_MARKER);
         }
-        // 重建 Error：剥掉 spillPath / fields.spillPath，避免原路径回到用户。
-        if (
-          error instanceof Error ||
-          harvested ||
-          failedSpillPaths.size > 0 ||
-          redactedMsg !== rawMessage
-        ) {
-          const safeErr = new Error(redactedMsg || 'aborted');
+        // 重建 Error：仅当消息发生脱敏、存在失败 spill 或错误携带 spillPath 时剥离原路径与附加字段；
+        // 普通错误原样抛出，保留原始堆栈、cause 与错误类型。
+        if (harvested || failedSpillPaths.size > 0 || redactedMsg !== rawMessage) {
+          const isAbort =
+            context.abortSignal?.aborted === true ||
+            (error !== null && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'aborted');
+          const safeErr = new Error(redactedMsg || (isAbort ? 'aborted' : 'Command failed'));
           if (error instanceof Error) safeErr.name = error.name;
           if (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string') {
             (safeErr as Error & { code?: string }).code = (error as { code: string }).code;

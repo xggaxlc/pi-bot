@@ -14,6 +14,8 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-remote-secret-'));
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
+const { ExecutionError } = await import('@earendil-works/pi-durable/env');
+const { Connection, RemoteError } = await import('@earendil-works/pi-env');
 const { ensureLayout } = await import('../src/config.js');
 const { REDACTED_MARKER, setBotSecret } = await import('../src/domain/secrets.js');
 const { createShellBashTool } = await import('../src/plugins/shell.js');
@@ -45,8 +47,10 @@ function fakeRemoteEnv(
     removeFails?: boolean;
     abortOnExec?: AbortController;
     honorAbort?: boolean;
-    /** exec 在 abort 之后再等这么久才返回（模拟 CANCEL 应答落在 1s～5s grace 内）。 */
-    execDelayMsAfterAbort?: number;
+    /** exec 在 abort 后由外部微任务/信号解锁（0ms 确定性等待，不靠真实时钟）。 */
+    waitForAbortRelease?: Promise<void>;
+    /** exec 直接抛出的自定义错误（用于验证普通错误保留原堆栈/cause/类型）。 */
+    execThrowCustomError?: unknown;
     /** exec 最终以 aborted 拒绝，且不带 spillPath（grace 内无应答）。 */
     execRejectAborted?: boolean;
     /**
@@ -77,9 +81,11 @@ function fakeRemoteEnv(
     exec: async (command: string, execOptions?: { env?: Record<string, string>; inheritEnv?: boolean }) => {
       calls.exec.push({ command, options: execOptions });
       options.abortOnExec?.abort();
-      const delayMs = options.execDelayMsAfterAbort ?? 0;
-      if (delayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      if (options.waitForAbortRelease) {
+        await options.waitForAbortRelease;
+      }
+      if (options.execThrowCustomError !== undefined) {
+        throw options.execThrowCustomError;
       }
       if (options.execThrowAbortedWithSpill) {
         const path = options.spillPath ?? SPILL_PATH;
@@ -237,7 +243,7 @@ test('远程 spill 读取失败 / 超大 / 非普通文件 / 写入失败 / rena
     { name: 'readTextFile 失败', options: { content: SECRET_VALUE, readFails: true }, expectRemoveTemp: false },
     { name: '超过 8 MiB', options: { content: SECRET_VALUE, size: EIGHT_MIB + 1 }, expectRemoveTemp: false },
     { name: '不是普通文件', options: { content: SECRET_VALUE, kind: 'symlink' }, expectRemoveTemp: false },
-    { name: 'writeFile 失败', options: { content: SECRET_VALUE, writeFails: true }, expectRemoveTemp: false },
+    { name: 'writeFile 失败', options: { content: SECRET_VALUE, writeFails: true }, expectRemoveTemp: true },
     { name: 'renameFile 失败', options: { content: SECRET_VALUE, renameFails: true }, expectRemoveTemp: true },
     { name: 'fileInfo 失败', options: { content: SECRET_VALUE, fileInfoFails: true }, expectRemoveTemp: false },
   ];
@@ -251,9 +257,13 @@ test('远程 spill 读取失败 / 超大 / 非普通文件 / 写入失败 / rena
     };
 
     if (item.expectRemoveTemp) {
-      assert.equal(calls.writeFile.length, 1, `${item.name}：应已写出临时文件`);
+      assert.equal(calls.writeFile.length, 1, `${item.name}：应已写出或尝试写入临时文件`);
       const tmp = calls.writeFile[0]?.path ?? '';
-      assert.deepEqual(calls.renameFile, [{ from: tmp, to: SPILL_PATH }], `${item.name}：应尝试 rename`);
+      if (!item.options.writeFails) {
+        assert.deepEqual(calls.renameFile, [{ from: tmp, to: SPILL_PATH }], `${item.name}：应尝试 rename`);
+      } else {
+        assert.deepEqual(calls.renameFile, [], `${item.name}：writeFile 失败后不得 rename`);
+      }
       assert.deepEqual(calls.remove, [tmp, SPILL_PATH], `${item.name}：先清临时文件再删 spill`);
     } else {
       assert.deepEqual(calls.remove, [SPILL_PATH], `${item.name}：必须删掉远端 spill 文件`);
@@ -326,32 +336,123 @@ test('中止后远端 spill 仍用独立 context 清理：只删不读，清理�
 });
 
 
-test('pi-env patch：connection.js 的 ABORT_GRACE_MS 必须是 5000（M1）', () => {
-  const source = fs.readFileSync(
-    path.join(process.cwd(), 'node_modules/@earendil-works/pi-env/dist/connection.js'),
-    'utf8',
-  );
-  assert.match(source, /\bABORT_GRACE_MS\s*=\s*5000\b/, 'ABORT_GRACE_MS 必须为 5000，防止 patch 回退到 1000');
-  assert.doesNotMatch(source, /\bABORT_GRACE_MS\s*=\s*1000\b/, '不得残留 1000');
+function encodePiEnvFrame(type: number, id: number, json: Record<string, unknown>): Buffer {
+  const body = Buffer.from(JSON.stringify(json), 'utf8');
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(9 + body.length, 0);
+  header.writeUInt8(type, 4);
+  header.writeUInt32BE(id, 5);
+  header.writeUInt32BE(body.length, 9);
+  return Buffer.concat([header, body]);
+}
+
+function decodePiEnvHeader(chunk: Buffer): { type: number; id: number; json: Record<string, unknown> } {
+  const len = chunk.readUInt32BE(0);
+  const type = chunk.readUInt8(4);
+  const id = chunk.readUInt32BE(5);
+  const jsonLen = chunk.readUInt32BE(9);
+  const json = JSON.parse(chunk.subarray(13, 13 + jsonLen).toString('utf8')) as Record<string, unknown>;
+  assert.ok(chunk.length >= 4 + len);
+  return { type, id, json };
+}
+
+test('pi-env Connection：ABORT_GRACE_MS=5000 生效（1500ms 晚到 spillPath 仍送达，5000ms 超窗才 settle 为 aborted）', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sent: Array<{ type: number; id: number; json: Record<string, unknown> }> = [];
+  let pushData: ((chunk: Uint8Array) => void) | undefined;
+  const execWaiters: Array<(frame: { type: number; id: number; json: Record<string, unknown> }) => void> = [];
+  const nextExecFrame = () =>
+    new Promise<{ type: number; id: number; json: Record<string, unknown> }>((resolve) => {
+      execWaiters.push(resolve);
+    });
+
+  const conn = new Connection({
+    transport: async (token, events) => {
+      pushData = events.data;
+      queueMicrotask(() => {
+        events.data(Buffer.from(`PI-ENV ${token}\n`, 'utf8'));
+      });
+      return {
+        write: (data: Uint8Array) => {
+          const frame = decodePiEnvHeader(Buffer.from(data));
+          sent.push(frame);
+          if (frame.json.op === 'hello') {
+            queueMicrotask(() => {
+              events.data(encodePiEnvFrame(2, frame.id, { protocol: 1, os: 'linux', arch: 'x86_64', home: '/h', cwd: '/srv/app', tmpdir: '/tmp' }));
+            });
+          } else if (frame.json.op === 'exec') {
+            execWaiters.shift()?.(frame);
+          }
+        },
+        close: () => undefined,
+      };
+    },
+  });
+
+  try {
+    // 1) abort 后 1500ms 才回到 CANCEL 应答（旧 1000ms 会直接丢弃），仍应收到带 spillPath 的 RemoteError
+    const ctrl1 = new AbortController();
+    const wait1 = nextExecFrame();
+    const req1 = conn.request('exec', { command: 'cat big.log' }, { signal: ctrl1.signal }).catch((err: unknown) => err);
+    const exec1 = await wait1;
+
+    ctrl1.abort();
+    t.mock.timers.tick(1500);
+    await Promise.resolve();
+    assert.ok(sent.some((f) => f.type === 5 && f.id === exec1.id), 'abort 应发送 CANCEL 帧');
+
+    pushData!(encodePiEnvFrame(3, exec1.id, { code: 'aborted', message: 'aborted', spillPath: SPILL_PATH }));
+    const err1 = await req1;
+    assert.ok(err1 instanceof RemoteError, '1500ms 晚到应答仍应被 Connection 接收');
+    assert.equal(err1.fields.spillPath, SPILL_PATH);
+
+    // 2) 无 CANCEL 应答时，4999ms 仍未结束，满 5000ms 后才 settle 为 aborted
+    const ctrl2 = new AbortController();
+    let settled2 = false;
+    const wait2 = nextExecFrame();
+    const req2 = conn.request('exec', { command: 'sleep 30' }, { signal: ctrl2.signal }).catch((err: unknown) => {
+      settled2 = true;
+      return err;
+    });
+    const exec2 = await wait2;
+    assert.ok(exec2);
+    ctrl2.abort();
+    t.mock.timers.tick(4999);
+    await Promise.resolve();
+    assert.equal(settled2, false, '4999ms 时 grace 尚未到期');
+    t.mock.timers.tick(1);
+    const err2 = await req2;
+    assert.equal(settled2, true, '满 5000ms grace 到期应 settle');
+    assert.ok(err2 instanceof RemoteError && err2.code === 'aborted');
+  } finally {
+    conn.close();
+  }
 });
 
-test('CANCEL 应答在 1s～5s grace 内带着 spillPath 回来：仍走远端脱敏/删除，不扫目录', async () => {
+test('abort 后延迟到达的 spillPath 仍走远端清理，且不扫目录删除（确定性异步，不靠真实时钟）', async () => {
   const ctrl = new AbortController();
+  const abortedSeen = new Promise<void>((resolve) => {
+    ctrl.signal.addEventListener('abort', () => resolve(), { once: true });
+  });
+  let releaseExec!: () => void;
+  const waitForAbortRelease = new Promise<void>((resolve) => {
+    releaseExec = resolve;
+  });
   const { env, calls } = fakeRemoteEnv({
     spillPath: SPILL_PATH,
     content: `before\n${SECRET_VALUE}\nafter\n`,
     abortOnExec: ctrl,
     honorAbort: true,
-    // 旧 grace 是 1000ms；落在中间证明放大窗口后仍能处理晚到的 spill。
-    execDelayMsAfterAbort: 1500,
+    waitForAbortRelease,
   });
   const bash = createShellBashTool(services);
   const { api } = apiFor(env);
-  const started = Date.now();
-  await bash.execute({ command: 'cat big.log', timeout: 30 }, api, { abortSignal: ctrl.signal } as never);
-  const elapsed = Date.now() - started;
-  assert.ok(elapsed >= 1400, `应真正等到晚到的 CANCEL 应答（elapsed=${elapsed}）`);
-  assert.ok(elapsed < 5000, `不应拖到整段 grace（elapsed=${elapsed}）`);
+  const pending = bash.execute({ command: 'cat big.log', timeout: 30 }, api, { abortSignal: ctrl.signal } as never);
+  await abortedSeen;
+  assert.equal(ctrl.signal.aborted, true, 'exec 启动后信号已中止');
+  releaseExec();
+  await pending;
+
   assert.equal(calls.removeContexts.length >= 1, true, '必须删除远端 spill');
   assert.ok(
     calls.remove.includes(SPILL_PATH) || calls.renameFile.some((item) => item.to === SPILL_PATH),
@@ -367,6 +468,29 @@ test('CANCEL 应答在 1s～5s grace 内带着 spillPath 回来：仍走远端�
     [],
     '不得删除父目录',
   );
+});
+
+test('无 spillPath 且无脱敏命中的普通 ExecutionError 原样抛出（保留实例、cause 与空消息语义）', async () => {
+  const rootCause = new Error('ssh socket closed');
+  const originalErr = new ExecutionError('unknown', 'pi-env connection lost', rootCause);
+  const { env } = fakeRemoteEnv({ execThrowCustomError: originalErr });
+  const bash = createShellBashTool(services);
+  const { api } = apiFor(env);
+
+  const thrown = await bash.execute({ command: 'echo hi', timeout: 5 }, api, ctx).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  assert.equal(thrown, originalErr, '普通错误不应被 catch 重建替换');
+  assert.equal((thrown as ExecutionError).cause, rootCause);
+
+  const emptyErr = new Error('');
+  const { env: env2 } = fakeRemoteEnv({ execThrowCustomError: emptyErr });
+  const thrown2 = await createShellBashTool(services).execute({ command: 'echo hi', timeout: 5 }, apiFor(env2).api, ctx).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  assert.equal(thrown2, emptyErr, '非 abort 的空消息错误不得被改成 aborted');
 });
 
 
@@ -420,7 +544,6 @@ test('grace 内仍无 CANCEL 应答：exec 以 aborted 结束，不扫目录删�
   const { env, calls } = fakeRemoteEnv({
     abortOnExec: ctrl,
     honorAbort: true,
-    execDelayMsAfterAbort: 20,
     execRejectAborted: true,
   });
   const bash = createShellBashTool(services);
