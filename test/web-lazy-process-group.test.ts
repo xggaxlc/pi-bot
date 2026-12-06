@@ -31,6 +31,7 @@ const {
 }>('lib/processGroup');
 const { ChatMessageList } = await importWeb<{ ChatMessageList: any }>('features/chat/ChatMessageList');
 const { ProcessStepGroup } = await importWeb<{ ProcessStepGroup: any }>('features/chat/ProcessStepGroup');
+const { clearProcessRangeCache, setCachedProcessRange } = await importWeb<{ clearProcessRangeCache: () => void; setCachedProcessRange: (conversationId: string, startSeq: number, endSeq: number, value: any) => void }>('lib/processRangeCache');
 
 const BOT = { id: 'bot-a', name: '豆见' };
 
@@ -179,4 +180,98 @@ test('applyTranscriptTopicWindow 按 process-summary 的 startSeq 判断话题�
     window.entries.map((e: any) => e.id),
     ['100', 'pg:101-120'],
   );
+});
+
+/** 已落库的工具步骤（`seq` 是条目的持久排序键）。 */
+function toolStepEntry(seq: number, command: string) {
+  return {
+    id: String(seq),
+    conversationId: 'conv-1',
+    kind: 'pi.tool-result',
+    role: 'tool',
+    toolName: 'bash',
+    text: '',
+    toolArgs: { command },
+    ts: 1_700_000_000_000 + seq,
+    seq,
+  };
+}
+
+/** 按 DOM 中首次出现的位置断言步骤先后（不只看条数）。 */
+function assertStepOrder(html: string, needles: readonly string[]) {
+  const positions = needles.map((needle) => {
+    const index = html.indexOf(needle);
+    assert.notEqual(index, -1, `展开后缺少步骤：${needle}`);
+    return index;
+  });
+  for (let i = 1; i < positions.length; i += 1) {
+    assert.ok(
+      positions[i]! > positions[i - 1]!,
+      `步骤顺序错误：${needles[i - 1]} 应排在 ${needles[i]} 之前`,
+    );
+  }
+}
+
+test('ProcessStepGroup：增量补拉的懒加载步骤按 seq 归位，先显示的 seq 12 仍排最前（#732）', async () => {
+  clearProcessRangeCache();
+  const layout = buildProcessGroupLayout(
+    [
+      toolStepEntry(12, 'echo step-12'),
+      summaryEntry(13, 16, { thinkingCount: 0, toolCount: 4, failedCount: 0 }),
+    ],
+    new Set(),
+    { showThinking: true, showTools: true },
+  );
+  const group = layout.anchors.get(0);
+  assert.ok(group, '过程组应挂在第一条工具步骤上');
+  setCachedProcessRange('conv-1', 13, 16, {
+    entries: [13, 14, 15, 16].map((seq) => toolStepEntry(seq, `echo step-${seq}`)),
+    hasMore: false,
+    nextFromSeq: null,
+  });
+
+  const html = await renderUi(
+    h(ProcessStepGroup, { group, showThinking: true, showTools: true, defaultOpen: true }),
+  );
+
+  assert.match(html, /已执行 5 次操作/);
+  assertStepOrder(html, [
+    '$ echo step-12',
+    '$ echo step-13',
+    '$ echo step-14',
+    '$ echo step-15',
+    '$ echo step-16',
+  ]);
+});
+
+test('ProcessStepGroup：懒加载步骤夹在普通步骤中间时，整组仍按 seq 有序（#732）', async () => {
+  clearProcessRangeCache();
+  const layout = buildProcessGroupLayout(
+    [
+      toolStepEntry(10, 'echo step-10'),
+      summaryEntry(11, 13, { thinkingCount: 0, toolCount: 3, failedCount: 0 }),
+      toolStepEntry(14, 'echo step-14'),
+    ],
+    new Set(),
+    { showThinking: true, showTools: true },
+  );
+  const group = layout.anchors.get(0);
+  assert.ok(group, '过程组应挂在第一条工具步骤上');
+  setCachedProcessRange('conv-1', 11, 13, {
+    entries: [11, 12, 13].map((seq) => toolStepEntry(seq, `echo step-${seq}`)),
+    hasMore: false,
+    nextFromSeq: null,
+  });
+
+  const html = await renderUi(
+    h(ProcessStepGroup, { group, showThinking: true, showTools: true, defaultOpen: true }),
+  );
+
+  assertStepOrder(html, [
+    '$ echo step-10',
+    '$ echo step-11',
+    '$ echo step-12',
+    '$ echo step-13',
+    '$ echo step-14',
+  ]);
 });

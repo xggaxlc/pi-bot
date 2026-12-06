@@ -23,6 +23,8 @@ export interface ProcessGroupItem {
   /** 正文未随窗下发时按需拉取所需的条目 / 会话定位（D264）。 */
   entryId?: string;
   conversationId?: string;
+  /** 原始记录序号（`ThreadEntry.seq`）：懒加载明细与窗内步骤合并时按它归位时间线顺序（#732）。 */
+  seq?: number;
   thinkingChars?: number;
   textChars?: number;
   toolArgs?: Record<string, unknown>;

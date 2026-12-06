@@ -102,7 +102,17 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
       if (item.entryId) seenEntryIds.add(item.entryId);
     }
     const tail = group.items.filter((item) => !item.entryId || !seenEntryIds.has(item.entryId));
-    return [...lazyItems, ...tail];
+    // 懒加载区间按 seq 升序返回、窗内步骤同样按 seq 递增，合并时按原始记录序号归位，
+    // 不能把整段懒加载步骤拼在最前面（#732）。没有 seq 的实时步骤保持原相对顺序，
+    // 落在有 seq 的步骤之后。
+    return [...tail, ...lazyItems]
+      .map((item, index) => ({ item, index }))
+      .sort((a, b) => {
+        const left = typeof a.item.seq === 'number' && Number.isFinite(a.item.seq) ? a.item.seq : Number.POSITIVE_INFINITY;
+        const right = typeof b.item.seq === 'number' && Number.isFinite(b.item.seq) ? b.item.seq : Number.POSITIVE_INFINITY;
+        return left === right ? a.index - b.index : left - right;
+      })
+      .map(({ item }) => item);
   }, [hasLazy, lazyItems, group.items]);
 
   const hasMoreRemote = hasLazy && lazyRanges.some((range) => {
