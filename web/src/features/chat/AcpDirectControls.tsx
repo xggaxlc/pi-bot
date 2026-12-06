@@ -1,7 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { Bot, ChevronUp, Cpu, Loader2, RefreshCw } from 'lucide-react';
 import { ModelPickerPanel, type ModelPickerGroup, type ModelPickerItem } from '../../components/ModelPickerPanel';
-import type { AcpAgentStatus, BotConfig } from '../../types';
+import {
+  resolveThinkingValue,
+  type AcpAgentStatus,
+  type AcpOptionChoiceView,
+  type BotConfig,
+} from '../../types';
 
 const ACP_DEFAULT_MODEL_KEY = '__acp_default__';
 
@@ -26,13 +31,20 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
 
-  const displayName = linkedAcpAgent?.name || activeBot.acpAgentId || 'ACP';
+  const platformId = activeBot.acpAgentId?.trim() || '';
+  const displayName = linkedAcpAgent?.name || platformId || 'ACP';
+  const compactPlatform = platformId || displayName;
   const models = linkedAcpAgent?.models ?? [];
-  const thinkingLevels = linkedAcpAgent?.thinkingLevels ?? [];
+  const agentThinkingLevels = linkedAcpAgent?.thinkingLevels ?? [];
   const currentModel = activeBot.acpModel ?? '';
   const currentThinking = activeBot.acpThinkingLevel ?? '';
+  const hasAnyModelThinking = models.some((m) => (m.thinkingLevels?.length ?? 0) > 0);
   const hasAnyOptions =
-    models.length > 0 || thinkingLevels.length > 0 || Boolean(currentModel) || Boolean(currentThinking);
+    models.length > 0 ||
+    agentThinkingLevels.length > 0 ||
+    hasAnyModelThinking ||
+    Boolean(currentModel) ||
+    Boolean(currentThinking);
   const isInitialLoading = probing && !hasAnyOptions;
 
   const availableModels = useMemo(() => {
@@ -40,33 +52,39 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
     return [{ id: currentModel, name: currentModel }, ...models];
   }, [models, currentModel]);
 
-  const availableThinking = useMemo(() => {
-    if (!currentThinking || thinkingLevels.some((t) => t.id === currentThinking)) return thinkingLevels;
-    return [{ id: currentThinking, name: currentThinking }, ...thinkingLevels];
-  }, [thinkingLevels, currentThinking]);
-
-  const thinkingOptions = useMemo(
-    () =>
-      availableThinking.length > 0
-        ? [
-            { value: '', label: '默认思考' },
-            ...availableThinking.map((t) => ({ value: t.id, label: t.name || t.id })),
-          ]
-        : undefined,
-    [availableThinking],
-  );
+  const thinkingLevelsFor = (
+    modelId: string,
+  ): { levels: readonly AcpOptionChoiceView[]; knownEmpty: boolean } => {
+    if (!modelId) {
+      return { levels: agentThinkingLevels, knownEmpty: false };
+    }
+    const match = availableModels.find((m) => m.id === modelId);
+    if (match?.thinkingLevels !== undefined) {
+      return { levels: match.thinkingLevels, knownEmpty: match.thinkingLevels.length === 0 };
+    }
+    return { levels: agentThinkingLevels, knownEmpty: false };
+  };
 
   const selectedModelItem = availableModels.find((m) => m.id === currentModel);
   const selectedModelLabel = selectedModelItem
     ? selectedModelItem.name || selectedModelItem.id
     : '账号默认模型';
-  const selectedThinkingObj = availableThinking.find((t) => t.id === currentThinking);
-  const selectedThinkingLabel = currentThinking
-    ? selectedThinkingObj?.name || currentThinking
+
+  const selectedModelThinking = thinkingLevelsFor(currentModel);
+  const selectedResolvedThinking =
+    currentThinking && selectedModelThinking.levels.length > 0
+      ? resolveThinkingValue(currentThinking, selectedModelThinking.levels) ?? currentThinking
+      : selectedModelThinking.knownEmpty
+        ? ''
+        : currentThinking;
+  const selectedThinkingObj = selectedResolvedThinking
+    ? selectedModelThinking.levels.find((t) => t.id === selectedResolvedThinking)
+    : undefined;
+  const selectedThinkingLabel = selectedResolvedThinking
+    ? selectedThinkingObj?.name || selectedResolvedThinking
     : '';
 
   const selectedKey = currentModel || ACP_DEFAULT_MODEL_KEY;
-  const hasThinking = Boolean(thinkingOptions && thinkingOptions.length > 1);
 
   const query = searchQuery.trim().toLowerCase();
   const filteredModels = query
@@ -76,12 +94,59 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
     : availableModels;
 
   const buildItemThinkingProps = (key: string) => {
+    const modelId = key === ACP_DEFAULT_MODEL_KEY ? '' : key;
+    const { levels, knownEmpty } = thinkingLevelsFor(modelId);
     const isSelected = key === selectedKey;
+
+    if (levels.length === 0) {
+      if (!knownEmpty && isSelected && currentThinking) {
+        return {
+          badge: currentThinking,
+          activeThinkingValue: currentThinking,
+          selectedThinkingLabel: currentThinking,
+          thinkingOptions: [
+            { value: '', label: '默认思考' },
+            { value: currentThinking, label: currentThinking },
+          ],
+        };
+      }
+      return {
+        badge: undefined,
+        activeThinkingValue: '',
+        selectedThinkingLabel: undefined,
+        thinkingOptions: undefined,
+      };
+    }
+
+    const resolved = currentThinking ? resolveThinkingValue(currentThinking, levels) : undefined;
+    const isDirect =
+      !currentThinking ||
+      levels.some((t) => t.id.toLowerCase() === currentThinking.toLowerCase());
+    const effective = currentThinking ? (resolved ?? currentThinking) : '';
+    const effectiveObj = effective ? levels.find((t) => t.id === effective) : undefined;
+    const effectiveLabel = effective ? effectiveObj?.name || effective : '';
+    const unsupported = isSelected && Boolean(currentThinking) && !isDirect;
+
     return {
-      badge: isSelected && selectedThinkingLabel ? selectedThinkingLabel : undefined,
-      activeThinkingValue: currentThinking,
-      selectedThinkingLabel: isSelected ? selectedThinkingLabel || '默认思考' : undefined,
-      thinkingOptions,
+      badge: isSelected && effectiveLabel ? effectiveLabel : undefined,
+      activeThinkingValue: isSelected ? effective : '',
+      selectedThinkingLabel: isSelected ? effectiveLabel || '默认思考' : undefined,
+      thinkingOptions: [
+        { value: '', label: '默认思考' },
+        ...levels.map((t) => ({ value: t.id, label: t.name || t.id })),
+      ],
+      thinkingWarning: unsupported ? (
+        <div className="mb-2 rounded-[var(--radius-md)] bg-amber-500/10 border border-amber-500/25 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
+          当前模型不支持 <span className="font-semibold">{currentThinking}</span>
+          {resolved ? (
+            <>
+              ，实际使用 <span className="font-semibold">{effectiveLabel}</span>
+            </>
+          ) : (
+            <>，将沿用模型默认思考深度</>
+          )}
+        </div>
+      ) : undefined,
     };
   };
 
@@ -113,20 +178,25 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
     });
   }
 
+  const selectedItemHasThinking =
+    selectedModelThinking.levels.length > 0 ||
+    (!selectedModelThinking.knownEmpty && Boolean(currentThinking));
+
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
       setSearchQuery('');
-      setExpandedKey(hasThinking ? selectedKey : null);
+      setExpandedKey(selectedItemHasThinking ? selectedKey : null);
     }
     setPickerOpen(nextOpen);
   };
 
   const handleItemClick = (item: ModelPickerItem) => {
     const nextModel = item.key === ACP_DEFAULT_MODEL_KEY ? '' : item.key;
+    const itemHasThinking = Boolean(item.thinkingOptions && item.thinkingOptions.length > 1);
     if (item.key !== selectedKey) {
       void onUpdateBot(activeBot.id, { acpModel: nextModel });
-      setExpandedKey(hasThinking ? item.key : null);
-    } else if (hasThinking) {
+      setExpandedKey(itemHasThinking ? item.key : null);
+    } else if (itemHasThinking) {
       setExpandedKey((prev) => (prev === item.key ? null : item.key));
     } else {
       setExpandedKey(null);
@@ -153,13 +223,13 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
       <button
         type="button"
         onClick={onOpenAcpSettings}
-        aria-label={`ACP · ${displayName}（前往「设置 → ACP 智能体」管理外部智能体）`}
-        title={`ACP · ${displayName}（前往「设置 → ACP 智能体」管理外部智能体）`}
+        aria-label={`${displayName}（前往「设置 → ACP 智能体」管理外部智能体）`}
+        title={`${displayName}（前往「设置 → ACP 智能体」管理外部智能体）`}
         className="inline-flex items-center gap-1 px-2 py-1 rounded-full border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--accent-brand)_10%,transparent)] text-[11px] font-medium text-[var(--accent-brand)] hover:opacity-90 shrink-0 sm:shrink sm:max-w-[160px] min-w-0 cursor-pointer"
       >
         <Bot className="w-3 h-3 shrink-0" />
-        <span className="sm:hidden">ACP</span>
-        <span className="hidden sm:inline truncate">ACP · {displayName}</span>
+        <span className="sm:hidden max-w-[96px] truncate">{compactPlatform}</span>
+        <span className="hidden sm:inline truncate">{displayName}</span>
       </button>
 
       {linkedAcpAgent?.needsAuth ? (

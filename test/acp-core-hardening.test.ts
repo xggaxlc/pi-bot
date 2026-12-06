@@ -73,27 +73,40 @@ test('resolvePromptTimeoutSec: 夹到 1..ACP_MAX_TIMEOUT_SEC，配置值只是�
   assert.equal(resolvePromptTimeoutSec(42.9, undefined), 42);
 });
 
-test('resolveThinkingValue: 永不下发 max/off/minimal 给 ACP', () => {
+test('resolveThinkingValue: 优先直传 CLI 显式声明的档位（含 max/ultra），未声明时才归一化平台词并回退', () => {
   const neon = [
     { id: 'low', name: 'Low' },
     { id: 'medium', name: 'Medium' },
     { id: 'high', name: 'High' },
     { id: 'xhigh', name: 'Extra' },
   ];
+  // Antigravity 等未声明 max/off/minimal 时，按平台词归一化与回退
   assert.equal(resolveThinkingValue('max', neon), 'xhigh');
   assert.equal(resolveThinkingValue('off', neon), 'low');
   assert.equal(resolveThinkingValue('minimal', neon), 'low');
-  // 即使 CLI 自己报了 `max`，也不把平台词原样送出去
-  assert.equal(resolveThinkingValue('max', [{ id: 'max', name: 'Max' }, { id: 'high', name: 'High' }]), 'high');
-  // 没报选项时也送归一化后的词
+
+  // Codex 自定义模型显式声明了 max / ultra 时，必须原样保留而不是降级成 high
+  const codexDeepSeek = [
+    { id: 'low', name: 'Low' },
+    { id: 'high', name: 'High' },
+    { id: 'max', name: 'Max' },
+    { id: 'ultra', name: 'Ultra' },
+  ];
+  assert.equal(resolveThinkingValue('max', codexDeepSeek), 'max');
+  assert.equal(resolveThinkingValue('ultra', codexDeepSeek), 'ultra');
+  assert.equal(resolveThinkingValue('xhigh', codexDeepSeek), 'max');
+  assert.equal(resolveThinkingValue('max', [{ id: 'max', name: 'Max' }, { id: 'high', name: 'High' }]), 'max');
+
+  // 没报选项时走归一化后的词
   assert.equal(resolveThinkingValue('minimal', []), 'low');
   assert.equal(resolveThinkingValue('off', []), 'low');
+  assert.equal(resolveThinkingValue('max', []), 'xhigh');
   for (const requested of ['max', 'off', 'minimal', 'xhigh', 'high', 'medium', 'low']) {
-    for (const supported of [neon, [{ id: 'high', name: 'High' }], [], [{ id: 'max', name: 'Max' }]]) {
+    for (const supported of [neon, [{ id: 'high', name: 'High' }], []]) {
       const value = resolveThinkingValue(requested, supported);
       assert.ok(
         value === undefined || !['max', 'off', 'minimal'].includes(value),
-        `${requested} -> ${String(value)} 不能在 ACP 侧下发`,
+        `${requested} -> ${String(value)} 在未声明该档位时不能直接下发`,
       );
     }
   }

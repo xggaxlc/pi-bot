@@ -255,6 +255,10 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
   );
 
   const cmdPreview = [command.trim(), argsText.trim()].filter(Boolean).join(' ');
+  const availableThinkingLevels =
+    (defaultModel ? agent?.models.find((m) => m.id === defaultModel)?.thinkingLevels : undefined) ??
+    agent?.thinkingLevels ??
+    [];
 
   const { present, visible } = usePresence(open, 150);
   if (!present) return null;
@@ -340,7 +344,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
           <label htmlFor="acp-thinking" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
             默认思考等级（可选）
           </label>
-          {agent && agent.thinkingLevels.length > 0 ? (
+          {availableThinkingLevels.length > 0 ? (
             <select
               id="acp-thinking"
               value={defaultThinkingLevel}
@@ -350,12 +354,12 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
             >
               <option value="">留空用默认</option>
               {defaultThinkingLevel &&
-                !agent.thinkingLevels.some((t) => t.id === defaultThinkingLevel) && (
+                !availableThinkingLevels.some((t) => t.id === defaultThinkingLevel) && (
                   <option value={defaultThinkingLevel}>
                     {defaultThinkingLevel}（当前已填）
                   </option>
                 )}
-              {agent.thinkingLevels.map((t) => (
+              {availableThinkingLevels.map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.name || t.id}
                 </option>

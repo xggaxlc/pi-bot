@@ -26,6 +26,7 @@ const { getToolInputSummary } = await importWeb<{
 }>('lib/toolDisplay');
 const { CreateBotModal } = await importWeb<{ CreateBotModal: any }>('components/CreateBotModal');
 const { AcpDirectControls } = await importWeb<{ AcpDirectControls: any }>('features/chat/ChatInputBar');
+const { SidebarBotRow } = await importWeb<{ SidebarBotRow: any }>('features/sidebar/SidebarBotRow');
 const { RuntimeSection } = await importWeb<{ RuntimeSection: any }>('features/inspector/RuntimeSection');
 const {
   AcpUsageQuota,
@@ -482,11 +483,83 @@ test('Layer 2+3 前端交互: filterSlashMenuItems、getToolInputSummary 与 Cre
       onOpenAcpSettings: noop,
     }),
   );
-  assert.ok(directControlsHtml.includes('ACP · Google Antigravity'));
+  assert.equal(directControlsHtml.includes('ACP · Google Antigravity'), false, '不再显示 ACP 前缀');
+  assert.equal(directControlsHtml.includes('>ACP<'), false, '窄屏下不再显示 ACP 字样，而是显示具体平台');
+  assert.ok(directControlsHtml.includes('Google Antigravity'));
   assert.ok(directControlsHtml.includes('flex-nowrap'), 'ACP 底部控制条应保持单行不折行');
   assert.equal(directControlsHtml.includes('flex-wrap'), false, 'ACP 底部控制条不应折成两行');
-  assert.ok(directControlsHtml.includes('class="sm:hidden">ACP</span>'), '窄屏下应只显示紧凑 ACP 标签');
-  assert.ok(directControlsHtml.includes('hidden sm:inline truncate'), '桌面端才展示完整 ACP · 名称');
+  assert.ok(directControlsHtml.includes('sm:hidden') && directControlsHtml.includes('>antigravity</span>'), '窄屏下应显示平台 ID（如 antigravity）');
+  assert.ok(directControlsHtml.includes('hidden sm:inline truncate'), '桌面端展示完整平台名称');
+
+  const codexControlsHtml = await renderUi(
+    h(AcpDirectControls, {
+      activeBot: {
+        id: 'bot-codex',
+        name: 'OpenAI Codex',
+        acpAgentId: 'codex',
+        acpModel: 'grok/grok-4.7',
+        acpThinkingLevel: 'xhigh',
+      },
+      linkedAcpAgent: {
+        ...READY_AGENT,
+        id: 'codex',
+        name: 'OpenAI Codex',
+        models: [
+          {
+            id: 'opencode-go/deepseek-v4.1-flash',
+            name: 'DeepSeek',
+            thinkingLevels: [
+              { id: 'low', name: 'Low' },
+              { id: 'high', name: 'High' },
+              { id: 'max', name: 'Max' },
+            ],
+          },
+          {
+            id: 'grok/grok-4.7',
+            name: 'Grok 4.7',
+            thinkingLevels: [
+              { id: 'low', name: 'Low' },
+              { id: 'medium', name: 'Medium' },
+              { id: 'high', name: 'High' },
+              { id: 'xhigh', name: 'Xhigh' },
+            ],
+          },
+        ],
+        thinkingLevels: [
+          { id: 'low', name: 'Low' },
+          { id: 'high', name: 'High' },
+          { id: 'max', name: 'Max' },
+        ],
+      },
+      onUpdateBot: async () => {},
+      onRefreshModels: noop,
+      onOpenAcpSettings: noop,
+    }),
+  );
+  assert.equal(codexControlsHtml.includes('>ACP<'), false);
+  assert.ok(codexControlsHtml.includes('>codex</span>'), '窄屏下 Codex Bot 应显示 codex');
+  assert.ok(codexControlsHtml.includes('>OpenAI Codex</span>'), '桌面端应显示 OpenAI Codex');
+  assert.ok(codexControlsHtml.includes('Grok 4.7'));
+  assert.ok(codexControlsHtml.includes('Xhigh'), '选中 Grok 4.7 时应按该模型自己的思考等级展示 Xhigh');
+
+  const sidebarAcpHtml = await renderUi(
+    h(SidebarBotRow, {
+      bot: {
+        id: 'bot-codex',
+        name: 'OpenAI Codex',
+        acpAgentId: 'codex',
+      },
+      isActive: false,
+      running: false,
+      unread: 0,
+      pendingApprovalsCount: 0,
+      botSchedules: [],
+      onSelect: noop,
+      menuContent: null,
+    }),
+  );
+  assert.equal(sidebarAcpHtml.includes('>ACP<'), false, '侧栏 Bot 行不再显示 ACP 标签');
+  assert.ok(sidebarAcpHtml.includes('>codex</span>'), '侧栏 Bot 行应显示对应平台 codex');
   assert.ok(directControlsHtml.includes('min-w-0 max-w-full'), 'ACP 模型触发按钮应允许在单行内收缩截断');
   assert.ok(directControlsHtml.includes('aria-label="选择 ACP 模型与思考深度"'));
   assert.ok(directControlsHtml.includes('Gemini 4 Hydrogen'));

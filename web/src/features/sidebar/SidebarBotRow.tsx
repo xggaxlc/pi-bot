@@ -192,8 +192,11 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
                 {bot.name}
               </span>
               {bot.acpAgentId && (
-                <span className="shrink-0 text-[10.5px] font-mono font-medium text-[var(--accent-brand)] opacity-85">
-                  ACP
+                <span
+                  title={`外部平台 · ${bot.acpAgentId}`}
+                  className="shrink-0 max-w-[96px] truncate text-[10.5px] font-mono font-medium text-[var(--accent-brand)] opacity-85"
+                >
+                  {bot.acpAgentId}
                 </span>
               )}
             </div>

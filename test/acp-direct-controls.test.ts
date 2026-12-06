@@ -1,0 +1,235 @@
+import assert from 'node:assert/strict';
+import module from 'node:module';
+import path from 'node:path';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+
+import { h, importWeb, webRoot } from './helpers/web.js';
+import { installMinimalDom, renderer } from './helpers/web-render.js';
+
+(globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const dropdownStubId = 'pi-bot-test-stub:radix-dropdown-menu';
+const webPkgJsonUrl = pathToFileURL(path.join(webRoot, 'package.json')).href;
+
+assert.equal(typeof module.registerHooks, 'function', '需要 Node 24 的 module.registerHooks');
+module.registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === '@radix-ui/react-dropdown-menu') {
+      return { url: dropdownStubId, format: 'module', shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url === dropdownStubId) {
+      const source = `
+        import { createRequire } from 'node:module';
+        const React = createRequire(${JSON.stringify(webPkgJsonUrl)})('react');
+        const e = React.createElement;
+        const Ctx = React.createContext({ open: false, onOpenChange: () => {} });
+        export function Root({ open = false, onOpenChange = () => {}, children }) {
+          return e(Ctx.Provider, { value: { open, onOpenChange } }, children);
+        }
+        export function Trigger({ asChild, children, ...rest }) {
+          const ctx = React.useContext(Ctx);
+          if (asChild && React.isValidElement(children)) {
+            return React.cloneElement(children, {
+              onClick: (ev) => {
+                children.props.onClick?.(ev);
+                ctx.onOpenChange(!ctx.open);
+              },
+            });
+          }
+          return e('button', { ...rest, onClick: () => ctx.onOpenChange(!ctx.open) }, children);
+        }
+        export function Portal({ children }) {
+          const ctx = React.useContext(Ctx);
+          return ctx.open ? e(React.Fragment, null, children) : null;
+        }
+        export function Content({ children, className }) {
+          return e('div', { 'data-dropdown-content': '1', className }, children);
+        }
+        export function Group({ children, ...rest }) {
+          return e('div', { 'data-dropdown-group': '1', ...rest }, children);
+        }
+        export function Label({ children, ...rest }) {
+          return e('div', { 'data-dropdown-label': '1', ...rest }, children);
+        }
+        export function Item({ children, onSelect, ...rest }) {
+          return e('div', { ...rest, onClick: onSelect }, children);
+        }
+      `;
+      return { format: 'module', source, shortCircuit: true };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const { AcpDirectControls } = await importWeb<{ AcpDirectControls: any }>('features/chat/AcpDirectControls');
+
+function textOf(node: any): string {
+  const walk = (child: any): string => {
+    if (child === null || child === undefined || child === false || child === true) return '';
+    if (typeof child === 'string' || typeof child === 'number') return String(child);
+    if (Array.isArray(child)) return child.map(walk).join(' ');
+    if (typeof child === 'object' && child.props) return walk(child.props.children);
+    return '';
+  };
+  return walk(node?.props?.children).replace(/\s+/g, ' ').trim();
+}
+
+const CODEX_AGENT = {
+  id: 'codex',
+  name: 'OpenAI Codex',
+  command: 'codex-acp',
+  args: [],
+  envKeys: [],
+  permissionMode: 'auto_allow' as const,
+  timeoutSec: 600,
+  enabled: true,
+  connected: true,
+  authenticated: true as const,
+  needsAuth: false,
+  authMethods: [],
+  supportsLogout: true,
+  supportsLoadSession: true,
+  supportsUsage: false,
+  models: [
+    {
+      id: 'opencode-go/deepseek-v4.1-flash',
+      name: 'DeepSeek V4.1 Flash 1017',
+      thinkingLevels: [
+        { id: 'low', name: 'Low' },
+        { id: 'high', name: 'High' },
+        { id: 'max', name: 'Max' },
+        { id: 'ultra', name: 'Ultra' },
+      ],
+    },
+    {
+      id: 'grok/grok-4.7',
+      name: 'Grok 4.7',
+      thinkingLevels: [
+        { id: 'low', name: 'Low' },
+        { id: 'medium', name: 'Medium' },
+        { id: 'high', name: 'High' },
+        { id: 'xhigh', name: 'Xhigh' },
+        { id: 'ultra', name: 'Ultra' },
+      ],
+    },
+    {
+      id: 'no-think-model',
+      name: 'No Think Model',
+      thinkingLevels: [],
+    },
+  ],
+  thinkingLevels: [
+    { id: 'low', name: 'Low' },
+    { id: 'high', name: 'High' },
+    { id: 'max', name: 'Max' },
+    { id: 'ultra', name: 'Ultra' },
+  ],
+};
+
+test('AcpDirectControls: 每个 Codex 模型独立展示自己的思考深度，切到不支持 Max 的模型时提示并显示回落档位', async () => {
+  const restoreDom = installMinimalDom();
+  const updates: Array<{ botId: string; patch: any }> = [];
+  let tree: any;
+  try {
+    await renderer.act(async () => {
+      tree = renderer.create(
+        h(AcpDirectControls, {
+          activeBot: {
+            id: 'bot-codex',
+            name: 'OpenAI Codex',
+            acpAgentId: 'codex',
+            acpModel: 'opencode-go/deepseek-v4.1-flash',
+            acpThinkingLevel: 'max',
+          },
+          linkedAcpAgent: CODEX_AGENT,
+          onUpdateBot: async (botId: string, patch: any) => {
+            updates.push({ botId, patch });
+          },
+        }),
+      );
+    });
+
+    // 1. 打开模型面板：当前选中 DeepSeek，默认展开其自身思考深度
+    const trigger = tree.root.findByProps({ 'aria-label': '选择 ACP 模型与思考深度' });
+    await renderer.act(async () => {
+      trigger.props.onClick({ preventDefault() {}, stopPropagation() {} });
+    });
+
+    let panelText = textOf(tree.root.findByProps({ 'data-dropdown-content': '1' }));
+    assert.ok(panelText.includes('默认思考'));
+    assert.ok(panelText.includes('Low'));
+    assert.ok(panelText.includes('High'));
+    assert.ok(panelText.includes('Max'));
+    assert.ok(panelText.includes('Ultra'));
+    assert.equal(panelText.includes('Medium'), false, 'DeepSeek 不支持 Medium，不应渲染 Medium');
+    assert.equal(panelText.includes('Xhigh'), false, 'DeepSeek 不支持 Xhigh，不应渲染 Xhigh');
+
+    // 2. 展开 Grok 4.7（只点展开按钮）：展示 Grok 自己的 Low/Medium/High/Xhigh/Ultra，不再出现 DeepSeek 的 Max
+    const expandButtons = tree.root.findAll(
+      (node: any) => node.type === 'button' && node.props?.title === '展开思考深度',
+    );
+    // index 0 是「账号默认模型」，index 1 是「Grok 4.7」（DeepSeek 已展开，title 为「收起思考深度」）
+    assert.equal(expandButtons.length, 2, '只有账号默认模型与 Grok 4.7 应有展开按钮（no-think-model 不应有）');
+    await renderer.act(async () => {
+      expandButtons[1].props.onClick({ preventDefault() {}, stopPropagation() {} });
+    });
+
+    const chipButtons = tree.root
+      .findByProps({ 'data-dropdown-content': '1' })
+      .findAll((node: any) => node.type === 'button' && !node.props?.title?.includes('思考深度') && textOf(node) !== '完成')
+      .map((node: any) => textOf(node));
+    assert.deepEqual(
+      chipButtons,
+      ['默认思考', 'Low', 'Medium', 'High', 'Xhigh', 'Ultra'],
+      '展开 Grok 4.7 后应只展示 Grok 自己的思考档位，不应出现 DeepSeek 的 Max',
+    );
+
+    // 点 Grok 4.7 的 Xhigh
+    const xhighBtn = tree.root.findAll(
+      (node: any) => node.type === 'button' && textOf(node) === 'Xhigh',
+    )[0];
+    assert.ok(xhighBtn);
+    await renderer.act(async () => {
+      xhighBtn.props.onClick({ preventDefault() {}, stopPropagation() {} });
+    });
+    assert.deepEqual(updates.at(-1), {
+      botId: 'bot-codex',
+      patch: { acpModel: 'grok/grok-4.7', acpThinkingLevel: 'xhigh' },
+    });
+
+    // 3. 当 activeBot 配着 grok/grok-4.7 + acpThinkingLevel='max' 时，触发条显示实际回落的 Xhigh 并给出告警提示
+    await renderer.act(async () => {
+      tree.update(
+        h(AcpDirectControls, {
+          activeBot: {
+            id: 'bot-codex',
+            name: 'OpenAI Codex',
+            acpAgentId: 'codex',
+            acpModel: 'grok/grok-4.7',
+            acpThinkingLevel: 'max',
+          },
+          linkedAcpAgent: CODEX_AGENT,
+          onUpdateBot: async (botId: string, patch: any) => {
+            updates.push({ botId, patch });
+          },
+        }),
+      );
+    });
+    const updatedTriggerText = textOf(tree.root.findByProps({ 'aria-label': '选择 ACP 模型与思考深度' }));
+    assert.ok(updatedTriggerText.includes('Xhigh'), `应显示回落后的 Xhigh，实际: ${updatedTriggerText}`);
+    const fullPanelText = textOf(tree.root.findByProps({ 'data-dropdown-content': '1' }));
+    assert.ok(fullPanelText.includes('当前模型不支持 max'));
+    assert.ok(fullPanelText.includes('实际使用 Xhigh'));
+  } finally {
+    if (tree) {
+      await renderer.act(async () => {
+        tree.unmount();
+      });
+    }
+    restoreDom();
+  }
+});

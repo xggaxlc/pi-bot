@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+const sdkEntryUrl = pathToFileURL(createRequire(import.meta.url).resolve('@agentclientprotocol/sdk')).href;
 
 const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-acp-manager-'));
 const dataDir = path.join(testDir, 'data');
@@ -137,6 +139,18 @@ test('AcpClientManager: probeAgent 支持就绪、需授权 (-32000) 与命令�
     assert.deepEqual(
       ready.thinkingLevels.map((t) => t.id),
       ['low', 'medium', 'high', 'xhigh'],
+    );
+    assert.deepEqual(
+      ready.models.find((m) => m.id === 'gemini-4-neon')?.thinkingLevels?.map((t) => t.id),
+      ['low', 'medium', 'high', 'xhigh'],
+    );
+    assert.deepEqual(
+      ready.models.find((m) => m.id === 'gemini-4-hydrogen')?.thinkingLevels?.map((t) => t.id),
+      ['low', 'medium', 'high'],
+    );
+    assert.deepEqual(
+      ready.models.find((m) => m.id === 'no-think-model')?.thinkingLevels,
+      [],
     );
 
     // Concurrent probes on the same agent deduplicate cleanly
@@ -400,6 +414,14 @@ test('AcpClientManager: 切模型动态同步思考等级、降级容错、恢�
     assert.deepEqual(
       cachedAfterNoThink?.thinkingLevels.map((t) => t.id),
       ['low', 'medium', 'high', 'xhigh'],
+    );
+    assert.deepEqual(
+      cachedAfterNoThink?.models.find((m) => m.id === 'gemini-4-hydrogen')?.thinkingLevels?.map((t) => t.id),
+      ['low', 'medium', 'high'],
+    );
+    assert.deepEqual(
+      cachedAfterNoThink?.models.find((m) => m.id === 'no-think-model')?.thinkingLevels,
+      [],
     );
 
     // 4. Clearing model & thinkingLevel back to undefined on warm session restores initial defaults (gemini-4-neon / medium)
@@ -666,6 +688,100 @@ test('AcpAuthFlow: 重新授权成功后立即驱逐热会话，原会话下次�
     assert.equal(extractPid(r5.text), pid4);
   } finally {
     flow.cancelAllAttempts();
+    await manager.closeAll();
+  }
+});
+
+
+test('AcpClientManager: Codex 风格自定义模型各自保留独立思考档位，且显式 max 不被降级', async () => {
+  const codexSubDir = fs.mkdtempSync(path.join(testDir, 'codex-per-model-'));
+  const cfgPath = path.join(codexSubDir, 'acp.json');
+  const scriptPath = path.join(codexSubDir, 'codex-like-acp.mjs');
+  fs.writeFileSync(
+    scriptPath,
+    [
+      "import { Readable, Writable } from 'node:stream';",
+      `import { AGENT_METHODS, PROTOCOL_VERSION, agent, ndJsonStream } from ${JSON.stringify(sdkEntryUrl)};`,
+      'const EFFORTS = {',
+      "  'opencode-go/deepseek-v4.1-flash': [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }, { value: 'max', name: 'Max' }, { value: 'ultra', name: 'Ultra' }],",
+      "  'grok/grok-4.7': [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }, { value: 'xhigh', name: 'Xhigh' }, { value: 'ultra', name: 'Ultra' }],",
+      '};',
+      'const sessions = new Map();',
+      'let seq = 0;',
+      'function optionsOf(s) {',
+      '  return [',
+      "    { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: s.model, options: [{ value: 'opencode-go/deepseek-v4.1-flash', name: 'DeepSeek' }, { value: 'grok/grok-4.7', name: 'Grok 4.7' }] },",
+      "    { id: 'reasoning_effort', name: 'Reasoning effort', category: 'thought_level', type: 'select', currentValue: s.effort, options: EFFORTS[s.model] },",
+      '  ];',
+      '}',
+      "const app = agent({ name: 'codex-like' })",
+      "  .onRequest(AGENT_METHODS.initialize, async () => ({ protocolVersion: PROTOCOL_VERSION, agentInfo: { name: 'codex-like', version: '1.0.0' }, agentCapabilities: { sessionCapabilities: { close: {} } } }))",
+      '  .onRequest(AGENT_METHODS.session_new, async () => {',
+      '    seq += 1;',
+      "    const id = 's-' + seq;",
+      "    const state = { model: 'opencode-go/deepseek-v4.1-flash', effort: 'max' };",
+      '    sessions.set(id, state);',
+      '    return { sessionId: id, configOptions: optionsOf(state) };',
+      '  })',
+      '  .onRequest(AGENT_METHODS.session_close, async (ctx) => { sessions.delete(ctx.params.sessionId); return {}; })',
+      '  .onRequest(AGENT_METHODS.session_set_config_option, async (ctx) => {',
+      '    const state = sessions.get(ctx.params.sessionId);',
+      "    if (ctx.params.configId === 'model') {",
+      '      state.model = ctx.params.value;',
+      "      if (!EFFORTS[state.model].some((e) => e.value === state.effort)) state.effort = EFFORTS[state.model].at(-1).value;",
+      "    } else if (ctx.params.configId === 'reasoning_effort') {",
+      '      state.effort = ctx.params.value;',
+      '    }',
+      '    return { configOptions: optionsOf(state) };',
+      '  })',
+      '  .onRequest(AGENT_METHODS.session_prompt, async (ctx) => {',
+      '    const state = sessions.get(ctx.params.sessionId);',
+      "    await ctx.client.notify('session/update', { sessionId: ctx.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: state.model + '@' + state.effort } } });",
+      "    return { stopReason: 'end_turn' };",
+      '  });',
+      'app.connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)));',
+    ].join('\n'),
+  );
+
+  const manager = new AcpClientManager({ probeTimeoutMs: 5000 });
+  manager.upsertAgent(
+    'codex-like',
+    { name: 'OpenAI Codex', command: process.execPath, args: [scriptPath], cwd: workspaceDir },
+    cfgPath,
+  );
+  try {
+    const probed = await manager.probeAgent('codex-like', cfgPath);
+    assert.equal(probed.connected, true, probed.error);
+    assert.deepEqual(
+      probed.models.find((m) => m.id === 'opencode-go/deepseek-v4.1-flash')?.thinkingLevels?.map((t) => t.id),
+      ['low', 'high', 'max', 'ultra'],
+    );
+    assert.deepEqual(
+      probed.models.find((m) => m.id === 'grok/grok-4.7')?.thinkingLevels?.map((t) => t.id),
+      ['low', 'medium', 'high', 'xhigh', 'ultra'],
+    );
+
+    const dsRun = await manager.runPrompt({
+      agentId: 'codex-like',
+      prompt: 'hi',
+      cwd: workspaceDir,
+      model: 'opencode-go/deepseek-v4.1-flash',
+      thinkingLevel: 'max',
+      customPath: cfgPath,
+    });
+    assert.equal(dsRun.text, 'opencode-go/deepseek-v4.1-flash@max');
+
+    const grokRun = await manager.runPrompt({
+      agentId: 'codex-like',
+      prompt: 'hi',
+      cwd: workspaceDir,
+      sessionId: dsRun.sessionId,
+      model: 'grok/grok-4.7',
+      thinkingLevel: 'xhigh',
+      customPath: cfgPath,
+    });
+    assert.equal(grokRun.text, 'grok/grok-4.7@xhigh');
+  } finally {
     await manager.closeAll();
   }
 });

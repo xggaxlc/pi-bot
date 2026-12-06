@@ -51,6 +51,8 @@ export interface AcpAgentInfoView {
 export interface AcpOptionChoiceView {
   id: string;
   name: string;
+  /** Optional per-model thinking levels (present on model entries when probed/known). */
+  thinkingLevels?: AcpOptionChoiceView[];
 }
 
 export interface AcpAgentStatus {
@@ -112,4 +114,64 @@ export interface AcpUsageView {
   description?: string;
   groups: AcpUsageGroupView[];
   checkedAt: number;
+}
+
+
+const THINKING_FALLBACK_ORDER: Record<string, readonly string[]> = {
+  ultra: ['max', 'xhigh', 'high', 'medium', 'low'],
+  max: ['xhigh', 'high', 'medium', 'low'],
+  xhigh: ['max', 'high', 'medium', 'low'],
+  high: ['medium', 'low'],
+  medium: ['low', 'high'],
+  low: ['minimal', 'medium'],
+  minimal: ['low', 'off'],
+  off: ['minimal', 'low'],
+};
+
+/**
+ * `max` / `off` / `minimal` are platform thinking levels that some ACP agents (such as Antigravity)
+ * do not advertise (`low`/`medium`/`high`/`xhigh` only), while others (such as Codex custom models)
+ * explicitly advertise `max` or `ultra`. Honor any level directly advertised by `supported` first, and
+ * fall back to normalizing platform-only words only when `supported` does not include it.
+ */
+const PLATFORM_ONLY_THINKING: Record<string, string> = {
+  max: 'xhigh',
+  off: 'low',
+  minimal: 'low',
+};
+
+/**
+ * 将请求的思考等级对齐到当前模型实际支持的选项；若不在支持列表内则先归一化平台词并按既定降级顺序回退，
+ * 仍不匹配时返回 `undefined` 以跳过设置。
+ */
+export function resolveThinkingValue(
+  requested: string,
+  supported: readonly AcpOptionChoiceView[],
+): string | undefined {
+  const trimmed = requested.trim();
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+  const find = (value: string): AcpOptionChoiceView | undefined => {
+    const wanted = value.toLowerCase();
+    return (
+      supported.find((opt) => opt.id === value) ??
+      supported.find((opt) => opt.id.toLowerCase() === wanted)
+    );
+  };
+  // No advertised choices: send the normalized word, never a platform-only one blindly.
+  if (supported.length === 0) return PLATFORM_ONLY_THINKING[lower] ?? lower;
+
+  const direct = find(lower);
+  if (direct) return direct.id;
+
+  const normalized = PLATFORM_ONLY_THINKING[lower] ?? lower;
+  const exact = find(normalized);
+  if (exact) return exact.id;
+
+  const fallbacks = THINKING_FALLBACK_ORDER[normalized] ?? THINKING_FALLBACK_ORDER[lower] ?? [];
+  for (const candidate of fallbacks) {
+    const hit = find(candidate) ?? find(PLATFORM_ONLY_THINKING[candidate] ?? candidate);
+    if (hit) return hit.id;
+  }
+  return undefined;
 }
