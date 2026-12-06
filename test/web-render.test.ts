@@ -36,6 +36,7 @@ const { stackScheduledReports } = await importWeb<{
 const { skipReasonLabel } = await importWeb<{ skipReasonLabel: (reason?: string | null) => string }>(
   'lib/scheduleRun',
 );
+const { foldClientProcessEntries } = await import('../src/runtime/client-entry.js');
 
 /** 只写渲染真的读到的字段；fixture 不做成假 store，缺字段就是组件没用到。 */
 const BOT = { id: 'bot-a', name: '豆见' };
@@ -331,6 +332,82 @@ test('定时汇报卡：中间夹一条 process-summary（D281 的 tool 摘要�
   assert.equal(count(html, '每小时巡检'), 1, '两张汇报卡收成一叠');
   assert.match(html, /展开此前 1 次/);
   assert.match(html, /第二次：0 告警/, '头自己的正文照常显示');
+});
+
+/**
+ * #744：是否达到折叠阈值（`PROCESS_FOLD_MIN_ENTRIES`）不该影响归并。
+ * 纯思考条目的 `role` 仍是 `assistant`（`text` 为空、`thinking` 非空），按 role 列白名单会把它当成断点。
+ */
+const pureThinking = (over: Record<string, unknown> = {}): any =>
+  entry({ kind: 'pi.assistant', role: 'assistant', text: '', thinking: '先读一下看板状态', ...over });
+
+const toolStep = (command: string): any =>
+  entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'bash', text: command, failed: false });
+
+test('定时汇报卡：阈值下（过程没折成摘要）仍归并成一叠（#744）', async () => {
+  const process = [pureThinking(), toolStep('curl -s /api/board'), toolStep('cat /tmp/report.json')];
+  // 走服务端真实的折叠函数：3 条过程未达阈值，原样返回（不会生成 process-summary）。
+  const raw = foldClientProcessEntries([
+    report({ text: '第一次：0 告警' }),
+    ...process,
+    report({ text: '第二次：0 告警' }),
+  ]);
+  assert.equal(raw.length, 5, '3 条过程没到阈值，服务端不折叠');
+  assert.equal(raw[1].role, 'assistant', '纯思考条目原样保留 assistant 角色');
+  assert.equal(raw.some((item) => item.role === 'process-summary'), false, '没有摘要条目');
+
+  const layout = stackScheduledReports(raw);
+  assert.equal(layout.stacks.size, 1, '过程没折叠时，两次汇报仍是一叠');
+  const stack = [...layout.stacks.values()][0];
+  assert.equal(stack.headIndex, 4, '头是最后一条汇报');
+  assert.deepEqual(stack.olderIndexes, [0], '更早那次折进头');
+  assert.equal(layout.folded.has(0), true, '旧汇报的下标在 folded 里');
+  for (const index of [1, 2, 3]) {
+    assert.equal(layout.folded.has(index), false, `过程条目 ${index} 只是背景，不折进汇报叠`);
+  }
+
+  const html = await renderUi(list(raw));
+  assert.equal(count(html, '每小时巡检'), 1, '阈值下也只画一张汇报卡');
+  assert.match(html, /展开此前 1 次/);
+  assert.match(html, /第二次：0 告警/, '头自己的正文照常显示');
+
+  // 同一份过程再加一条：到达阈值、折成 process-summary，归并结果必须不变。
+  const folded = foldClientProcessEntries([
+    report({ text: '第一次：0 告警' }),
+    ...process,
+    toolStep('jq . /tmp/report.json'),
+    report({ text: '第二次：0 告警' }),
+  ]);
+  assert.equal(folded.length, 3, '4 条过程到达阈值，折成一条摘要');
+  assert.equal(folded[1].role, 'process-summary', '摘要角色是 process-summary');
+  const foldedLayout = stackScheduledReports(folded);
+  assert.equal(foldedLayout.stacks.size, 1, '折了之后照样是一叠');
+  assert.deepEqual([...foldedLayout.stacks.keys()], [2], '头仍是最后一条汇报');
+  assert.equal(count(await renderUi(list(folded)), '每小时巡检'), 1, '折叠态也只画一张汇报卡');
+
+  // 列表 / SSE 的投影会丢掉思考正文、只留 `thinkingChars`（D264）：判据必须同样认过程。
+  const compact = stackScheduledReports([
+    report({ text: '第一次：0 告警' }),
+    pureThinking({ thinking: '', thinkingChars: 42 }),
+    toolStep('curl -s /api/board'),
+    toolStep('cat /tmp/report.json'),
+    report({ text: '第二次：0 告警' }),
+  ]);
+  assert.equal(compact.stacks.size, 1, '只带 thinkingChars 的思考条目同样是背景');
+});
+
+test('定时汇报卡：中间夹一条普通助手正文仍必须断开（内容不是背景）', async () => {
+  const runs = [
+    report({ text: '第一次：0 告警' }),
+    entry({ kind: 'pi.assistant', role: 'assistant', text: '收到，我看一下', thinking: '顺手记一笔' }),
+    report({ text: '第二次：0 告警' }),
+  ];
+
+  const layout = stackScheduledReports(runs);
+  assert.equal(layout.stacks.size, 0, '有正文的 assistant 是内容，不穿透');
+  assert.equal(layout.folded.size, 0, '两张汇报都不折');
+  const html = await renderUi(list(runs));
+  assert.equal(count(html, '每小时巡检'), 2, '必须画两张独立卡');
 });
 
 test('定时汇报卡：四态状态词、送达行与跟进按钮（旧 entry 没有 deliver 就都没有）', async () => {
