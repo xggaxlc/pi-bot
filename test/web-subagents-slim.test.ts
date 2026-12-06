@@ -8,9 +8,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { h, importWeb, renderUi } from './helpers/web.js';
 
-const { fetchSubagentsForBot, clearSubagentInflightCache, normalizeSubagentsQuery } = await importWeb<{
+const {
+  fetchSubagentsForBot,
+  fetchSubagentsPage,
+  clearSubagentInflightCache,
+  markSubagentRealtimeReady,
+  normalizeSubagentsQuery,
+} = await importWeb<{
   fetchSubagentsForBot: (botId: string, options?: any) => Promise<any[] | null>;
+  fetchSubagentsPage: (botId: string, options?: any) => Promise<any>;
   clearSubagentInflightCache: () => void;
+  markSubagentRealtimeReady: () => void;
   normalizeSubagentsQuery: (query?: Record<string, unknown>) => string;
 }>('lib/subagentsFetch');
 
@@ -115,6 +123,48 @@ test('fetchSubagentsForBot: 并发同 botId 复用单次请求，不同 botId �
   resolveLocked([{ id: 'sa_stale', botId: 'bot-a' }]);
   assert.equal(await pLocked, null, '跨锁屏周期返回的历史响应必须丢弃');
   assert.equal(synced.filter((s) => s.botId === 'bot-a').length, 1, '锁屏周期前的响应不得在解锁后写回 store');
+  resetAuthState();
+});
+
+/**
+ * #649 的负向保护：给 `connected` 补拉加了「不能复用初始化窗口内旧请求」的门槛之后，
+ * **同一时刻的两个真实重复请求仍然只能打一次 HTTP**。如果实现改成「带门槛就永远新发」，
+ * 这条会红在 `calls === 2`。
+ */
+test('fetchSubagentsPage: 初始化结束后的并发补拉仍只打一次 HTTP（新鲜度门槛不拆去重）', async () => {
+  clearSubagentInflightCache();
+  resetAuthState();
+  markSubagentRealtimeReady();
+
+  let calls = 0;
+  let release!: (page: any) => void;
+  const apiMock = async <T,>(_path: string): Promise<T> => {
+    calls += 1;
+    return (await new Promise<any>((resolve) => {
+      release = resolve;
+    })) as T;
+  };
+  const synced: any[] = [];
+  const options = {
+    apiImpl: apiMock,
+    requirePostInitSnapshot: true,
+    onSync: (_botId: string, page: any) => synced.push(page),
+  };
+  const p1 = fetchSubagentsPage('bot-dupe', options);
+  const p2 = fetchSubagentsPage('bot-dupe', options);
+  assert.equal(calls, 1, '同一时刻两个组件补拉同一份列表只能发 1 次 HTTP');
+
+  release({
+    active: [{ id: 'sa_dupe', botId: 'bot-dupe', status: 'running', updatedAt: 2 }],
+    items: [],
+    nextCursor: null,
+    counts: { total: 1, active: 1, archived: 0 },
+  });
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(calls, 1, '合并后的请求不能再补发');
+  assert.equal(synced.length, 1, '合并请求只落一次 store');
+  assert.deepEqual(r1, r2);
+  assert.equal(r1.active[0].id, 'sa_dupe');
   resetAuthState();
 });
 

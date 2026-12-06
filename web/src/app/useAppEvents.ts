@@ -155,6 +155,9 @@ export function useAppEvents({
       // 只要有活跃 Bot 即允许重连刷新；折叠态即使首拉失败（runsByBotId 尚为 undefined）也在此重试自愈，不再直接 return
       if (!botId) return;
       await fetchSubagentsPage(botId, {
+        // `connected` 之后的补拉必须拿到初始化窗口结束后的快照：窗口里发起的在途请求可能错过
+        // 被丢弃的 `subagent` 帧（#649），命中它时另发一次真实请求而不是复用旧结果。
+        requirePostInitSnapshot: true,
         shouldSkipSync: () => live.disposed || store.get().session.activeBotId !== botId || getAuthState().required,
       });
     };

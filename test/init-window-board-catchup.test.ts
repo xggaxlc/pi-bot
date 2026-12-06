@@ -77,6 +77,9 @@ const { INITIAL_STATE, resetStore, store } = await importWeb<typeof import('../w
 const { refreshTasksAndApprovals } = await importWeb<{
   refreshTasksAndApprovals: () => Promise<void>;
 }>('app/useAppBootstrap');
+const { fetchSubagentsPage } = await importWeb<{
+  fetchSubagentsPage: (botId: string, options?: any) => Promise<any>;
+}>('lib/subagentsFetch');
 const { useAppEvents } = await importWeb<{
   useAppEvents: (options: {
     conversationId: string | null;
@@ -484,5 +487,123 @@ test('#649（扩大面）：换会话后那条「首连」也必须补拉看板'
     assert.deepEqual(pulls, [first.cid, second.cid], `两次补拉分别对应两条会话，实际 ${pulls.join(',')}`);
   } finally {
     act(() => renderer?.unmount());
+  }
+});
+
+// ------------------------------------------------------------------ 用例 5：分身列表在途去重 × 初始化窗口（#649 重开）
+
+const SUBAGENT_ROW = (fixture: Fixture, id: string) => ({
+  id,
+  botId: fixture.botId,
+  parentConversationId: fixture.cid,
+  subagentConversationId: null,
+  runtimeTaskId: null,
+  continueOf: null,
+  round: 1,
+  title: `窗口里新建的分身 ${id}`,
+  spec: 'fixture',
+  status: 'running' as const,
+  progress: '执行中',
+  result: '',
+  error: '',
+  createdAt: Date.now(),
+  updatedAt: Date.now(),
+  completedAt: null,
+});
+
+/**
+ * #649（重开）：初始化窗口内已经飞出去的分身列表请求 A，不能被 `connected` 之后的补拉 B 复用。
+ *
+ * 到达顺序就是 issue 里那条：
+ * 1. `initializing === true` 时组件发出 A，服务端读到的快照是空的 —— 响应扣在 HTTP 层不放行；
+ * 2. 窗口里真落一条分身，`subagent` 帧被服务端丢弃；
+ * 3. 初始化结束，`connected` 触发补拉 B；
+ * 4. 放行 A 的旧响应；
+ * 5. store 里必须有那条新分身，而且 A 迟到也不能把它擦掉。
+ *
+ * 修之前 B 命中 A 的在途记录（HTTP 只打一次），A 的旧快照直接写进 store，新分身永远不出现。
+ */
+test('#649：初始化窗口内在途的分身列表请求，不得被 connected 后的补拉复用', async () => {
+  const fixture = await makeFixture('InitWindowSubagentBot');
+  const gate = gateInitWindow();
+  const proxyFetch = globalThis.fetch;
+  let releaseOldResponse!: () => void;
+  const oldResponseGate = new Promise<void>((resolve) => {
+    releaseOldResponse = resolve;
+  });
+  let markOldResponseReady!: () => void;
+  const oldResponseReady = new Promise<void>((resolve) => {
+    markOldResponseReady = resolve;
+  });
+  let subagentRequests = 0;
+  let harness: { unmount: () => void } | undefined;
+
+  (globalThis as unknown as Record<string, unknown>).fetch = async (input: unknown, init?: any) => {
+    const url = String(input);
+    if (!url.startsWith('/api/subagents?')) return proxyFetch(input as any, init);
+    subagentRequests += 1;
+    const request = subagentRequests;
+    const response = await proxyFetch(input as any, init);
+    if (request === 1) {
+      // 窗口内那一发：服务端快照已经读完，但响应先扣在手里，模拟慢请求。
+      markOldResponseReady();
+      await oldResponseGate;
+    }
+    return response;
+  };
+
+  try {
+    harness = mountEvents(fixture, noop);
+    await gate.entered;
+
+    // 1. 初始化窗口内，组件发起分身列表请求 A（服务端快照此刻还是空的）。
+    const requestA = fetchSubagentsPage(fixture.botId, { shouldSkipSync: () => false });
+    await oldResponseReady;
+    assert.equal(subagentRequests, 1, '前置条件：窗口内只有 A 这一发分身请求');
+
+    // 2. 窗口内新建分身；这帧 `subagent` 被服务端初始化窗口丢弃（真实行为，不是模拟的布尔量）。
+    const runId = `sa-init-${Date.now()}`;
+    const row = SUBAGENT_ROW(fixture, runId);
+    platform.db.upsertSubagent(row);
+    platform.events.publish({ type: 'subagent', data: row });
+    assert.equal(
+      store.get().subagents.runsByBotId[fixture.botId],
+      undefined,
+      '前置条件：窗口内的 subagent 帧到不了前端 store',
+    );
+
+    // 3. 窗口关闭 → 服务端发 `connected` → 前端补拉 B。
+    gate.release();
+    await waitFor(
+      () => subagentRequests >= 2,
+      6000,
+      'connected 后的补拉必须真的发一次 HTTP（不能复用窗口内的 A）',
+    );
+
+    // 4. B 必须读到新建的分身。
+    await waitFor(
+      () => (store.get().subagents.runsByBotId[fixture.botId] ?? []).some((run: any) => run.id === runId),
+      6000,
+      `store 里必须有窗口内新建的分身 ${runId}`,
+    );
+
+    // 5. 放行旧响应 A：它带来的是窗口结束前的快照，但不许把 B 的新数据擦掉。
+    releaseOldResponse();
+    const oldPage = await requestA;
+    assert.ok(
+      !(oldPage?.active ?? []).some((run: any) => run.id === runId),
+      '前置条件：A 的快照里没有这个分身（否则这条用例没测到过期数据）',
+    );
+    assert.ok(
+      (store.get().subagents.runsByBotId[fixture.botId] ?? []).some((run: any) => run.id === runId),
+      '迟到的 A 不许把 B 读到的分身从 store 里擦掉',
+    );
+    assert.equal(subagentRequests, 2, 'A + B 各一次；补拉不能只复用旧请求');
+  } finally {
+    releaseOldResponse();
+    gate.release();
+    gate.restore();
+    (globalThis as unknown as Record<string, unknown>).fetch = proxyFetch;
+    harness?.unmount();
   }
 });

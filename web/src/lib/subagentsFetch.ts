@@ -39,6 +39,14 @@ export interface FetchPagedWorkOptions<T> {
   shouldSkipSync?: () => boolean;
   cursor?: string | null;
   limit?: number;
+  /**
+   * 命中在途记录时，只有「该记录发起于最近一次 `markSubagentRealtimeReady()` 之后」才复用。
+   *
+   * SSE `/api/events` 的初始化窗口（`initializing === true`）会丢弃 `subagent` 帧；窗口里发起的
+   * 列表请求读到的快照可能早于那些被丢弃的事件。`connected` 后的补拉带上门槛后必须真读一次
+   * 窗口结束后的状态（#649），不能搭上这种旧请求。不带该门槛的普通并发请求仍照常去重。
+   */
+  requirePostInitSnapshot?: boolean;
 }
 
 interface InflightSubscriber<Payload> {
@@ -49,12 +57,17 @@ interface InflightSubscriber<Payload> {
 
 interface InflightEntry<Payload> {
   epoch: number;
+  /** 发起顺序（单调递增）：用于判断它是否早于最近一次 SSE 初始化结束。 */
+  seq: number;
   subscribers: InflightSubscriber<Payload>[];
   promise: Promise<Payload | null>;
 }
 
 const inflightByKey = new Map<string, InflightEntry<any>>();
 let lockEpoch = 0;
+let requestSeq = 0;
+/** 最近一次 `connected`（服务端初始化窗口结束）时的 `requestSeq`。 */
+let postInitSeq = 0;
 
 /**
  * `query` 的规范化形式：丢掉空值、按键排序、键与值各自 `encodeURIComponent`。
@@ -79,6 +92,17 @@ export function clearSubagentInflightCache(): void {
   inflightByKey.clear();
 }
 
+/**
+ * SSE `connected`（服务端初始化窗口结束）时调用：把此刻之前发起的列表请求标记为
+ * 「快照可能早于实时流就绪」。之后带 `requirePostInitSnapshot` 的补拉不再复用它们，
+ * 而是发起一次真正读窗口结束后状态的请求（#649）。
+ *
+ * 用单调序号而不是时间戳：同一毫秒内发起 / 结束也不会把旧请求误判成新请求。
+ */
+export function markSubagentRealtimeReady(): void {
+  postInitSeq = requestSeq;
+}
+
 // 锁屏 / 退出登录时清空在途池（由本模块注册，`lib/auth` 不反向 import 这里 —— 依赖方向只留「缓存 → auth」）。
 onAuthRequired(clearSubagentInflightCache);
 
@@ -91,9 +115,21 @@ async function fetchDeduplicated<Payload>(params: {
   onSync: (botId: string, payload: Payload, requestStartedAt: number) => void;
   onError?: (botId: string, message: string) => void;
   shouldSkipSync?: () => boolean;
+  requirePostInitSnapshot?: boolean;
   normalizePayload: (raw: unknown) => Payload;
 }): Promise<Payload | null> {
-  const { scope, botId, basePath, query, apiImpl, onSync, onError, shouldSkipSync, normalizePayload } = params;
+  const {
+    scope,
+    botId,
+    basePath,
+    query,
+    apiImpl,
+    onSync,
+    onError,
+    shouldSkipSync,
+    requirePostInitSnapshot,
+    normalizePayload,
+  } = params;
   if (!botId) return null;
   const subscriber: InflightSubscriber<Payload> = {
     onSync,
@@ -105,7 +141,10 @@ async function fetchDeduplicated<Payload>(params: {
   const key = inflightKey(scope, botId, normalizedQuery);
 
   const existing = inflightByKey.get(key) as InflightEntry<Payload> | undefined;
-  if (existing) {
+  // 窗口结束后要求新快照的调用方只能复用「屏障之后发起」的在途请求；更早的那一发
+  // 可能读的是初始化窗口里的旧状态，必须另发一次真实请求。普通并发调用不受影响。
+  const reusable = existing !== undefined && (!requirePostInitSnapshot || existing.seq > postInitSeq);
+  if (existing && reusable) {
     existing.subscribers.push(subscriber);
     const result = await existing.promise;
     return result && !subscriber.shouldSkipSync?.() ? result : null;
@@ -116,6 +155,7 @@ async function fetchDeduplicated<Payload>(params: {
   const entryEpoch = lockEpoch;
   const entry: InflightEntry<Payload> = {
     epoch: entryEpoch,
+    seq: (requestSeq += 1),
     subscribers: [subscriber],
     promise: Promise.resolve(null),
   };
@@ -211,6 +251,7 @@ export async function fetchSubagentsPage(
     onSync: options.onSync ?? (isMore ? (id, page) => appendSubagentPage(id, page) : syncSubagentPage),
     onError: options.onError ?? ((id, message) => setSubagentPageError(id, message, isMore)),
     shouldSkipSync: options.shouldSkipSync,
+    requirePostInitSnapshot: options.requirePostInitSnapshot,
     normalizePayload: normalizePagedPayload<SubagentRun>,
   });
 }
@@ -235,6 +276,7 @@ export async function fetchCollaborationsPage(
     onSync: options.onSync ?? (isMore ? (id, page) => appendCollaborationPage(id, page) : syncCollaborationPage),
     onError: options.onError ?? ((id, message) => setCollaborationPageError(id, message, isMore)),
     shouldSkipSync: options.shouldSkipSync,
+    requirePostInitSnapshot: options.requirePostInitSnapshot,
     normalizePayload: normalizePagedPayload<BoardTask>,
   });
 }
