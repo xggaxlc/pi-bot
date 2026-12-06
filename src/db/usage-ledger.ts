@@ -1,8 +1,26 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { cachedPrepare } from '../util/db.js';
 
 /** `bot.db` 的两张表。前者的建表语句是 09-spec §2 的原文，后者是 R-01 补的游标（累积值必须落水位）。 */
 export const USAGE_DAILY_TABLE = 'usage_daily';
 export const USAGE_CURSOR_TABLE = 'usage_cursor';
+
+/** 模块常量表名拼出的稳定 SQL（运行期恒定；再交给 cachedPrepare）。 */
+const USAGE_CURSOR_GET_SQL = `SELECT models, last_entry_id FROM ${USAGE_CURSOR_TABLE} WHERE conversation_id = ?`;
+const USAGE_CURSOR_UPSERT_SQL = `INSERT INTO ${USAGE_CURSOR_TABLE} (conversation_id, models, last_entry_id, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(conversation_id) DO UPDATE SET
+         models = excluded.models, last_entry_id = excluded.last_entry_id, updated_at = excluded.updated_at`;
+const USAGE_DAILY_UPSERT_SQL = `INSERT INTO ${USAGE_DAILY_TABLE} (day, bot_id, model, input, output, cache_read, cache_write, cost, calls, estimated)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(day, bot_id, model) DO UPDATE SET
+         input = input + excluded.input,
+         output = output + excluded.output,
+         cache_read = cache_read + excluded.cache_read,
+         cache_write = cache_write + excluded.cache_write,
+         cost = cost + excluded.cost,
+         calls = calls + excluded.calls,
+         estimated = MAX(estimated, excluded.estimated)`;
 
 /**
  * 建表。`migrate()` 每次 open 都调一遍：`CREATE TABLE IF NOT EXISTS` 让老 `bot.db` 在进程不停的情况下原地补齐，
@@ -66,9 +84,9 @@ export function readUsageCursorRow(
   db: DatabaseSync,
   conversationId: string,
 ): { models?: unknown; last_entry_id?: unknown } | undefined {
-  return db
-    .prepare(`SELECT models, last_entry_id FROM ${USAGE_CURSOR_TABLE} WHERE conversation_id = ?`)
-    .get(conversationId) as { models?: unknown; last_entry_id?: unknown } | undefined;
+  return cachedPrepare(db, USAGE_CURSOR_GET_SQL).get(conversationId) as
+    | { models?: unknown; last_entry_id?: unknown }
+    | undefined;
 }
 
 export function writeUsageCursor(
@@ -78,12 +96,7 @@ export function writeUsageCursor(
   entryId: number,
   stamp: string,
 ): void {
-  db.prepare(
-    `INSERT INTO ${USAGE_CURSOR_TABLE} (conversation_id, models, last_entry_id, updated_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(conversation_id) DO UPDATE SET
-         models = excluded.models, last_entry_id = excluded.last_entry_id, updated_at = excluded.updated_at`,
-  ).run(conversationId, JSON.stringify(models), entryId, stamp);
+  cachedPrepare(db, USAGE_CURSOR_UPSERT_SQL).run(conversationId, JSON.stringify(models), entryId, stamp);
 }
 
 /** 一个 `BEGIN IMMEDIATE`：日表几行 + 游标，要么都算要么都不算（游标推进了而日表没写 = 这段花费永久丢）。 */
@@ -99,18 +112,7 @@ export function writeUsageBatch(
     stamp: string;
   },
 ): void {
-  const upsert = db.prepare(
-    `INSERT INTO ${USAGE_DAILY_TABLE} (day, bot_id, model, input, output, cache_read, cache_write, cost, calls, estimated)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(day, bot_id, model) DO UPDATE SET
-         input = input + excluded.input,
-         output = output + excluded.output,
-         cache_read = cache_read + excluded.cache_read,
-         cache_write = cache_write + excluded.cache_write,
-         cost = cost + excluded.cost,
-         calls = calls + excluded.calls,
-         estimated = MAX(estimated, excluded.estimated)`,
-  );
+  const upsert = cachedPrepare(db, USAGE_DAILY_UPSERT_SQL);
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const row of batch.rows) {

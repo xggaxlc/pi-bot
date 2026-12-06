@@ -20,20 +20,26 @@ export function markReceiptDelivered(
 ): boolean {
   if (!Number.isFinite(at)) throw new Error(`markReceiptDelivered: at 不是有限数（${String(at)}）`);
   const updatedAt = options?.now ?? at;
-  const statusFilter = options?.allowFromExhausted ? "('pending', 'exhausted')" : "('pending')";
-  return withSavepoint(db, 'receipt_deliver', () => {
-    const res = db
-      .prepare(
-        `UPDATE receipts
+  // 两路固定三元分别缓存（与 extensions/setRoutine 同先例）；不拼动态 IN 列表。
+  const deliverSql = options?.allowFromExhausted
+    ? `UPDATE receipts
             SET status = 'delivered',
                 delivered_at = ?,
                 next_check_at = NULL,
                 withdrawn_at = NULL,
                 updated_at = ?
           WHERE id = ?
-            AND status IN ${statusFilter}`,
-      )
-      .run(at, updatedAt, receiptId);
+            AND status IN ('pending', 'exhausted')`
+    : `UPDATE receipts
+            SET status = 'delivered',
+                delivered_at = ?,
+                next_check_at = NULL,
+                withdrawn_at = NULL,
+                updated_at = ?
+          WHERE id = ?
+            AND status IN ('pending')`;
+  return withSavepoint(db, 'receipt_deliver', () => {
+    const res = cachedPrepare(db, deliverSql).run(at, updatedAt, receiptId);
     if (Number(res.changes ?? 0) === 0) return false;
     cachedPrepare(
       db,
@@ -55,16 +61,15 @@ export function markReceiptDelivered(
  * 只由 `abortWithQueueRecovery` 在确认未被撤回时清掉。
  */
 export function markReceiptWithdrawn(db: DatabaseSync, requestId: string, now = Date.now()): boolean {
-  const res = db
-    .prepare(
-      `UPDATE receipts
+  const res = cachedPrepare(
+    db,
+    `UPDATE receipts
           SET withdrawn_at = COALESCE(withdrawn_at, ?),
               next_check_at = NULL,
               updated_at = ?
         WHERE active_request_id = ?
           AND status = 'pending'`,
-    )
-    .run(now, now, requestId);
+  ).run(now, now, requestId);
   return Number(res.changes ?? 0) > 0;
 }
 

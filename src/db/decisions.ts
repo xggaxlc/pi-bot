@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { cachedPrepare } from '../util/db.js';
 import type {
   StoredWorkDecisionClosedReason,
   WorkDecision,
@@ -142,7 +143,8 @@ export interface AnswerWorkDecisionResult {
 
 /** One decision card. The primary key is the `app.work-progress` entry id, without any prefix. */
 export function insertWorkDecision(db: DatabaseSync, row: InsertWorkDecisionInput): void {
-  db.prepare(
+  cachedPrepare(
+    db,
     `INSERT INTO work_decisions (
        progress_id, work_id, parent_conversation_id, asker_conversation_id, created_at
      ) VALUES (?, ?, ?, ?, ?)`,
@@ -150,7 +152,7 @@ export function insertWorkDecision(db: DatabaseSync, row: InsertWorkDecisionInpu
 }
 
 export function getWorkDecision(db: DatabaseSync, progressId: string): WorkDecision | undefined {
-  const row = db.prepare('SELECT * FROM work_decisions WHERE progress_id = ?').get(progressId) as
+  const row = cachedPrepare(db, 'SELECT * FROM work_decisions WHERE progress_id = ?').get(progressId) as
     | Record<string, unknown>
     | undefined;
   return row ? toWorkDecision(row) : undefined;
@@ -163,12 +165,11 @@ export function getWorkDecision(db: DatabaseSync, progressId: string): WorkDecis
  * logs a failure instead of failing `report_to_user`.
  */
 export function supersedeWorkDecisions(db: DatabaseSync, workId: string, keepProgressId: string): number {
-  const result = db
-    .prepare(
-      `UPDATE work_decisions SET closed_reason = 'superseded'
+  const result = cachedPrepare(
+    db,
+    `UPDATE work_decisions SET closed_reason = 'superseded'
        WHERE work_id = ? AND progress_id <> ? AND answered_at IS NULL AND closed_reason = ''`,
-    )
-    .run(workId, keepProgressId);
+  ).run(workId, keepProgressId);
   return Number(result.changes ?? 0);
 }
 
@@ -188,13 +189,12 @@ export interface ClosedByTextDecision {
  * 光给个 count 就得多查一次。
  */
 export function closeOpenDecisionsAnsweredByText(db: DatabaseSync, parentConversationId: string): ClosedByTextDecision[] {
-  const rows = db
-    .prepare(
-      `UPDATE work_decisions SET closed_reason = 'answered_by_text'
+  const rows = cachedPrepare(
+    db,
+    `UPDATE work_decisions SET closed_reason = 'answered_by_text'
        WHERE parent_conversation_id = ? AND answered_at IS NULL AND closed_reason = ''
        RETURNING progress_id, work_id`,
-    )
-    .all(parentConversationId) as unknown as Array<{ progress_id: unknown; work_id: unknown }>;
+  ).all(parentConversationId) as unknown as Array<{ progress_id: unknown; work_id: unknown }>;
   return rows.map((row) => ({ progressId: String(row.progress_id), workId: String(row.work_id) }));
 }
 
@@ -211,9 +211,10 @@ export function answerWorkDecision(
 ): AnswerWorkDecisionResult | undefined {
   db.exec('BEGIN IMMEDIATE');
   try {
-    const row = db
-      .prepare('SELECT answer_option_id, answer_text, answered_at FROM work_decisions WHERE progress_id = ?')
-      .get(progressId) as { answer_option_id?: unknown; answer_text?: unknown; answered_at?: unknown } | undefined;
+    const row = cachedPrepare(
+      db,
+      'SELECT answer_option_id, answer_text, answered_at FROM work_decisions WHERE progress_id = ?',
+    ).get(progressId) as { answer_option_id?: unknown; answer_text?: unknown; answered_at?: unknown } | undefined;
     if (!row) {
       db.exec('ROLLBACK');
       return undefined;
@@ -230,7 +231,8 @@ export function answerWorkDecision(
       db.exec('COMMIT');
       return { status: same ? 'same' : 'other', answer: existing };
     }
-    db.prepare(
+    cachedPrepare(
+      db,
       `UPDATE work_decisions SET answer_option_id = ?, answer_text = ?, answered_at = ? WHERE progress_id = ?`,
     ).run(encodeStoredOption(answer), answer.text ?? '', answer.at, progressId);
     db.exec('COMMIT');
@@ -247,14 +249,15 @@ export function answerWorkDecision(
 
 /** Roll back the answer columns when delivery (`submit`) throws, keeping the card row for retries. */
 export function clearWorkDecisionAnswer(db: DatabaseSync, progressId: string): void {
-  db.prepare(
+  cachedPrepare(
+    db,
     `UPDATE work_decisions SET answer_option_id = '', answer_text = '', answered_at = NULL WHERE progress_id = ?`,
   ).run(progressId);
 }
 
 /** Roll back a card whose answer could not be delivered (`submit` threw). */
 export function deleteWorkDecision(db: DatabaseSync, progressId: string): void {
-  db.prepare('DELETE FROM work_decisions WHERE progress_id = ?').run(progressId);
+  cachedPrepare(db, 'DELETE FROM work_decisions WHERE progress_id = ?').run(progressId);
 }
 
 /** Last time a `progress` / `plan_change` was written for this bucket, or `undefined`. */
@@ -266,7 +269,8 @@ export function lastProgressAt(db: DatabaseSync, bucket: string): number | undef
 }
 
 export function markProgressAt(db: DatabaseSync, bucket: string, at: number): void {
-  db.prepare(
+  cachedPrepare(
+    db,
     `INSERT INTO work_progress_rate (bucket, last_at) VALUES (?, ?)
      ON CONFLICT(bucket) DO UPDATE SET last_at = excluded.last_at`,
   ).run(bucket, at);
@@ -274,12 +278,11 @@ export function markProgressAt(db: DatabaseSync, bucket: string, at: number): vo
 
 /** 主对话上还有未回答、未关闭的决定卡（只认 `work_id` 以 `dm:` 开头的卡，避免把已结束工单留下的卡算进来）。 */
 export function hasOpenDmDecisionOnConversation(db: DatabaseSync, parentConversationId: string, after = -1): boolean {
-  const row = db
-    .prepare(
-      `SELECT 1 FROM work_decisions
+  const row = cachedPrepare(
+    db,
+    `SELECT 1 FROM work_decisions
        WHERE parent_conversation_id = ? AND work_id LIKE 'dm:%' AND answered_at IS NULL AND closed_reason = '' AND created_at > ?
        LIMIT 1`,
-    )
-    .get(parentConversationId, after) as Record<string, unknown> | undefined;
+  ).get(parentConversationId, after) as Record<string, unknown> | undefined;
   return row !== undefined;
 }

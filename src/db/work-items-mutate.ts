@@ -122,7 +122,7 @@ function assignmentParent(db: DatabaseSync, id: string, origin: string | null): 
 export function upsertAssignment(db: DatabaseSync, task: BoardTask): void {
   const origin = textOrNull(task.fromConversationId);
   const parent = assignmentParent(db, task.id, origin);
-  db.prepare(
+  cachedPrepare(db, 
     `INSERT INTO work_items (
        id, kind, owner_bot_id, executor_bot_id, parent_work_id, origin_conversation_id, executor_dm_id,
        session_conversation_id, runtime_task_id, status, continue_of, title, spec, progress, result, error,
@@ -289,7 +289,7 @@ export function patchWorkRuntimeMeta(
  * `continue_of` / `round` 只在 INSERT 写，缺省值与 `db.ts` 同：`continueOf` 空 = 第一轮，`round` 空 = 1。
  */
 export function upsertSubagentRow(db: DatabaseSync, run: SubagentRun): void {
-  db.prepare(
+  cachedPrepare(db, 
     `INSERT INTO work_items (
        id, kind, owner_bot_id, executor_bot_id, origin_conversation_id, session_conversation_id,
        runtime_task_id, status, continue_of, round, title, spec, progress, result, error, turns, cost,
@@ -359,9 +359,9 @@ function routineTrigger(trigger: unknown): 'manual' | 'scheduled' {
  * `db.ts` 的 `upsertScheduledTaskRun` 一致。
  */
 export function upsertRoutineRow(db: DatabaseSync, run: ScheduledTaskRun): boolean {
-  const result = db
-    .prepare(
-      `INSERT INTO work_items (
+  const result = cachedPrepare(
+    db,
+    `INSERT INTO work_items (
          id, kind, owner_bot_id, executor_bot_id, session_conversation_id, runtime_task_id,
          status, title, spec, progress, result, error, turns, cost, schedule_id,
          started_at, delivered_at, created_at, updated_at, completed_at, meta, scheduled_at,
@@ -393,8 +393,7 @@ export function upsertRoutineRow(db: DatabaseSync, run: ScheduledTaskRun): boole
        ON CONFLICT(schedule_id, scheduled_at)
          WHERE kind = 'routine_run' AND scheduled_at IS NOT NULL
          DO NOTHING`,
-    )
-    .run(...routineRowValues(run));
+  ).run(...routineRowValues(run));
   return Number(result.changes ?? 0) > 0;
 }
 
@@ -440,9 +439,9 @@ function routineRowValues(run: ScheduledTaskRun): (string | number | null)[] {
  * 一次拿到 `changes=1`）。要「同一 id 第二次是 UPDATE」请用 {@link upsertRoutineRow}。
  */
 export function insertRoutineRowIfSlotFree(db: DatabaseSync, run: ScheduledTaskRun): boolean {
-  const result = db
-    .prepare(
-      `INSERT INTO work_items (
+  const result = cachedPrepare(
+    db,
+    `INSERT INTO work_items (
          id, kind, owner_bot_id, executor_bot_id, session_conversation_id, runtime_task_id,
          status, title, spec, progress, result, error, turns, cost, schedule_id,
          started_at, delivered_at, created_at, updated_at, completed_at, meta, scheduled_at,
@@ -451,8 +450,7 @@ export function insertRoutineRowIfSlotFree(db: DatabaseSync, run: ScheduledTaskR
          ?, 'routine_run', ?, ?, ?, ?, ?, '', '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
        )
        ON CONFLICT DO NOTHING`,
-    )
-    .run(...routineRowValues(run));
+  ).run(...routineRowValues(run));
   return Number(result.changes ?? 0) > 0;
 }
 
@@ -507,16 +505,16 @@ export function pruneRoutineRows(db: DatabaseSync, keepPerSchedule: number): num
   let removed = 0;
   // 孤儿：计划行已经不在了。`schedule_id` 为 NULL 的运行行不会被这句删掉（`NOT IN` 遇 NULL 不成真）——
   // 真实写入永远带 `schedule_id`（`scheduled_tasks.id`），这条只为旧行 / 手写行。
-  const orphan = db
-    .prepare(
-      `DELETE FROM work_items
+  const orphan = cachedPrepare(
+    db,
+    `DELETE FROM work_items
         WHERE kind = 'routine_run' AND status <> 'running'
           AND schedule_id NOT IN (SELECT id FROM scheduled_tasks)`,
-    )
-    .run();
+  ).run();
   removed += Number(orphan.changes ?? 0);
 
-  const realPool = db.prepare(
+  const realPool = cachedPrepare(
+    db,
     `DELETE FROM work_items
       WHERE kind = 'routine_run' AND schedule_id = ?
         AND status NOT IN ('running', 'skipped') AND id NOT IN (
@@ -525,7 +523,8 @@ export function pruneRoutineRows(db: DatabaseSync, keepPerSchedule: number): num
            ORDER BY started_at DESC, id DESC LIMIT ?
         )`,
   );
-  const skippedPool = db.prepare(
+  const skippedPool = cachedPrepare(
+    db,
     `DELETE FROM work_items
       WHERE kind = 'routine_run' AND schedule_id = ? AND status = 'skipped' AND id NOT IN (
           SELECT id FROM work_items
@@ -534,7 +533,9 @@ export function pruneRoutineRows(db: DatabaseSync, keepPerSchedule: number): num
         )`,
   );
 
-  const scheduleIds = db.prepare('SELECT id FROM scheduled_tasks').all() as unknown as { id: unknown }[];
+  const scheduleIds = cachedPrepare(db, 'SELECT id FROM scheduled_tasks').all() as unknown as {
+    id: unknown;
+  }[];
   for (const schedule of scheduleIds) {
     const id = String(schedule.id);
     removed += Number(realPool.run(id, id, keep).changes ?? 0);

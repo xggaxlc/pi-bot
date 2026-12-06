@@ -1,7 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { cachedPrepare } from '../util/db.js';
 import type { Topic } from '../contracts/thread.js';
 
 export const DM_TOPICS_TABLE = 'dm_topics';
+
+/** 已测达标的单参 DELETE；IN (${marks}) 等动态串不缓存。 */
+const DM_TOPICS_DELETE_CONV_SQL = `DELETE FROM ${DM_TOPICS_TABLE} WHERE conversation_id = ?`;
 export const DM_TOPIC_STATE_TABLE = 'dm_topic_state';
 
 const CHUNK_SIZE = 400;
@@ -98,7 +102,7 @@ export function applyDmTopicUpdates(
   db.exec('BEGIN IMMEDIATE');
   try {
     if (input.resetAll) {
-      db.prepare(`DELETE FROM ${DM_TOPICS_TABLE} WHERE conversation_id = ?`).run(input.conversationId);
+      cachedPrepare(db, DM_TOPICS_DELETE_CONV_SQL).run(input.conversationId);
     }
     if (input.rows.length > 0) {
       const upsert = db.prepare(

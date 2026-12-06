@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { cachedPrepare } from '../util/db.js';
 import type { SecretRequestRecord, SecretRequestStatus } from '../contracts/secrets.js';
 
 export function toSecretRequest(row: Record<string, unknown>): SecretRequestRecord {
@@ -31,7 +32,8 @@ export interface InsertSecretRequestInput {
 }
 
 export function insertSecretRequest(db: DatabaseSync, input: InsertSecretRequestInput): SecretRequestRecord {
-  db.prepare(
+  cachedPrepare(
+    db,
     `INSERT INTO secret_requests (
        id, bot_id, conversation_id, key_name, label, reason, status, created_at
      ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
@@ -57,7 +59,7 @@ export function insertSecretRequest(db: DatabaseSync, input: InsertSecretRequest
 }
 
 export function getSecretRequest(db: DatabaseSync, id: string): SecretRequestRecord | undefined {
-  const row = db.prepare('SELECT * FROM secret_requests WHERE id = ?').get(id) as
+  const row = cachedPrepare(db, 'SELECT * FROM secret_requests WHERE id = ?').get(id) as
     | Record<string, unknown>
     | undefined;
   return row ? toSecretRequest(row) : undefined;
@@ -80,7 +82,7 @@ export function resolveSecretRequest(
 ): ResolveSecretRequestResult {
   db.exec('BEGIN IMMEDIATE');
   try {
-    const row = db.prepare('SELECT * FROM secret_requests WHERE id = ?').get(id) as
+    const row = cachedPrepare(db, 'SELECT * FROM secret_requests WHERE id = ?').get(id) as
       | Record<string, unknown>
       | undefined;
     if (!row) {
@@ -92,11 +94,12 @@ export function resolveSecretRequest(
       db.exec('ROLLBACK');
       return { kind: 'conflict', record: current };
     }
-    const updated = db
-      .prepare("UPDATE secret_requests SET status = ?, resolved_at = ? WHERE id = ? AND status = 'pending'")
-      .run(status, resolvedAt, id);
+    const updated = cachedPrepare(
+      db,
+      "UPDATE secret_requests SET status = ?, resolved_at = ? WHERE id = ? AND status = 'pending'",
+    ).run(status, resolvedAt, id);
     if (Number(updated.changes ?? 0) === 0) {
-      const latest = db.prepare('SELECT * FROM secret_requests WHERE id = ?').get(id) as
+      const latest = cachedPrepare(db, 'SELECT * FROM secret_requests WHERE id = ?').get(id) as
         | Record<string, unknown>
         | undefined;
       db.exec('ROLLBACK');
@@ -118,20 +121,21 @@ export function resolveSecretRequest(
 }
 
 export function revertSecretRequestPending(db: DatabaseSync, id: string): void {
-  db.prepare("UPDATE secret_requests SET status = 'pending', resolved_at = NULL WHERE id = ?").run(id);
+  cachedPrepare(db, "UPDATE secret_requests SET status = 'pending', resolved_at = NULL WHERE id = ?").run(id);
 }
 
 export function deleteSecretRequestsForBot(db: DatabaseSync, botId: string, createdBefore?: number): number {
   const result =
     createdBefore === undefined
-      ? db.prepare('DELETE FROM secret_requests WHERE bot_id = ?').run(botId)
-      : db.prepare('DELETE FROM secret_requests WHERE bot_id = ? AND created_at <= ?').run(botId, createdBefore);
+      ? cachedPrepare(db, 'DELETE FROM secret_requests WHERE bot_id = ?').run(botId)
+      : cachedPrepare(db, 'DELETE FROM secret_requests WHERE bot_id = ? AND created_at <= ?').run(botId, createdBefore);
   return Number(result.changes ?? 0);
 }
 
 export function hasPendingSecretRequestOnConversation(db: DatabaseSync, conversationId: string, after = -1): boolean {
-  const row = db
-    .prepare("SELECT 1 FROM secret_requests WHERE conversation_id = ? AND status = 'pending' AND created_at > ? LIMIT 1")
-    .get(conversationId, after) as Record<string, unknown> | undefined;
+  const row = cachedPrepare(
+    db,
+    "SELECT 1 FROM secret_requests WHERE conversation_id = ? AND status = 'pending' AND created_at > ? LIMIT 1",
+  ).get(conversationId, after) as Record<string, unknown> | undefined;
   return row !== undefined;
 }

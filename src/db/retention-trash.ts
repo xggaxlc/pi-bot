@@ -20,12 +20,18 @@
  * 因为 `VACUUM INTO` 不该由这个纯 SQL 模块起子进程。备份失败就不删，行留在 trash 里等下一轮。
  */
 import type { DatabaseSync } from 'node:sqlite';
+import { cachedPrepare } from '../util/db.js';
 import { createLogger } from '../log.js';
 
 const log = createLogger('retention');
 
 /** 回收站表名。同库，`bot.db`：备份 / 恢复是一次 SQLite 事务，不是一次跨文件的搬目录。 */
 export const WORK_ITEM_TRASH_TABLE = 'work_items_trash';
+
+/** CONST 表名拼出的稳定 SQL（仅授权达标项走 cachedPrepare）。 */
+const TRASH_COUNT_ALL_SQL = `SELECT COUNT(*) AS n FROM ${WORK_ITEM_TRASH_TABLE}`;
+const TRASH_DELETE_BY_ID_SQL = `DELETE FROM ${WORK_ITEM_TRASH_TABLE} WHERE id = ?`;
+
 
 /** 进了回收站之后留多久才物理删（天）。规格 §4 的 7 天，与 Bot 目录回收站同一个数。 */
 export const WORK_ITEM_TRASH_RETENTION_DAYS = 7;
@@ -217,7 +223,7 @@ export function moveWorkItemsToTrash(
   const insert = db.prepare(
     `INSERT OR REPLACE INTO ${WORK_ITEM_TRASH_TABLE} (id, row_json, trashed_at) VALUES (?, ?, ?)`,
   );
-  const remove = db.prepare('DELETE FROM work_items WHERE id = ?');
+  const remove = cachedPrepare(db, 'DELETE FROM work_items WHERE id = ?');
   for (const id of ids) {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -304,7 +310,7 @@ export async function pruneWorkItemTrash(
       return { removed: [], kept, deferred: expired.length, error: message };
     }
   }
-  const remove = db.prepare(`DELETE FROM ${WORK_ITEM_TRASH_TABLE} WHERE id = ?`);
+  const remove = cachedPrepare(db, TRASH_DELETE_BY_ID_SQL);
   const removed: string[] = [];
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -344,5 +350,5 @@ export interface WorkItemRetentionResult {
 /** trash 里现有多少条（设置页「回收站 N 条」与 `/health` 将来都用这一句，别各写一份）。 */
 export function countTrashedWorkItems(db: DatabaseSync): number {
   if (!workItemTrashExists(db)) return 0;
-  return Number((db.prepare(`SELECT COUNT(*) AS n FROM ${WORK_ITEM_TRASH_TABLE}`).get() as { n: number }).n);
+  return Number((cachedPrepare(db, TRASH_COUNT_ALL_SQL).get() as { n: number }).n);
 }
