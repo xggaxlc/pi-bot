@@ -83,10 +83,10 @@ const NEEDS_AUTH_AGENT = {
   thinkingLevels: [],
 };
 
-test('ACP 预设列表仅保留已实测的 Antigravity', () => {
+test('ACP 预设列表包含 Antigravity 与内置 Codex 预设并守住参数约束', () => {
   assert.deepEqual(
     ACP_PRESETS.map((p) => p.id),
-    ['antigravity'],
+    ['antigravity', 'codex'],
   );
   // Antigravity 用户协议：只能用**未修改的**官方 harness，因此预设必须是 `agy acp`（正式 ACP 入口），
   // 不能加绕过 runtime 的参数。
@@ -94,6 +94,11 @@ test('ACP 预设列表仅保留已实测的 Antigravity', () => {
   assert.equal(antigravity.command, 'agy');
   assert.deepEqual(antigravity.args, ['acp']);
   assert.equal(antigravity.args.some((arg) => /token|oauth|proxy|api[-_]?key/i.test(arg)), false);
+
+  const codex = ACP_PRESETS[1];
+  assert.equal(codex.command, 'codex-acp');
+  assert.deepEqual(codex.args, []);
+  assert.equal(codex.args.some((arg) => /token|oauth|proxy|api[-_]?key/i.test(arg)), false);
 });
 
 test('ACP 智能体页签接线：懒加载 + 路由 + 骨架', () => {
@@ -134,12 +139,14 @@ test('AcpTabView 渲染空态一键预设与已配置智能体状态', async () 
   );
   assert.ok(emptyHtml.includes('尚未接入外部 ACP 智能体'));
   assert.ok(emptyHtml.includes('Google Antigravity'));
+  assert.ok(emptyHtml.includes('OpenAI Codex'));
   // 信任模型要写在页面上，不能只在代码注释里：高信任委派 + 不委派机密 + 授权不共享
   assert.ok(emptyHtml.includes('当前用户身份'));
   assert.ok(emptyHtml.includes('需要你审批'));
   assert.ok(emptyHtml.includes('密钥'));
   assert.ok(emptyHtml.includes('不要多人共享'));
   assert.ok(emptyHtml.includes('agy acp'));
+  assert.ok(emptyHtml.includes('codex-acp'));
   assert.ok(emptyHtml.includes('一键添加'));
   assert.ok(emptyHtml.includes('推荐'));
   assert.equal(emptyHtml.includes('Gemini CLI'), false);
@@ -382,6 +389,32 @@ test('AcpAuthModalView 渲染方式选择、terminal waiting_code HTTPS 校验�
     }),
   );
   assert.ok(authedHtml.includes('授权成功，ACP 智能体已就绪。'));
+
+  const codexAuthHtml = await renderUi(
+    h(AcpAuthModalView, {
+      open: true,
+      onOpenChange: noop,
+      agentName: 'OpenAI Codex',
+      methods: [
+        { id: 'api-key', name: 'API Key', type: 'agent' as const },
+        { id: 'chat-gpt', name: 'ChatGPT', type: 'agent' as const },
+      ],
+      loadingMethods: false,
+      attempt: null,
+      selectedMethodId: null,
+      code: '',
+      submittingCode: false,
+      error: null,
+      onSelectMethod: noop,
+      onCodeChange: noop,
+      onSubmitCode: noop,
+      onRetry: noop,
+      onClose: noop,
+    }),
+  );
+  assert.ok(codexAuthHtml.includes('使用 API Key 认证（或沿用本机自定义服务商）'));
+  assert.ok(codexAuthHtml.includes('ChatGPT 订阅账号登录'));
+  assert.ok(codexAuthHtml.includes('~/.codex/config.toml'));
 });
 
 test('Layer 2+3 前端交互: filterSlashMenuItems、getToolInputSummary 与 CreateBotModal 外部 ACP 直连模式', async () => {
@@ -541,6 +574,20 @@ test('工作台 RuntimeSection：ACP Bot 仅保留上下文窗口与按需订阅
   assert.equal(acpHtml.includes('TTFT'), false);
   assert.equal(acpHtml.includes('TPS'), false);
 
+  const codexRuntimeHtml = await renderUi(
+    h(RuntimeSection, {
+      liveState: sampleLive,
+      botId: 'bot-codex',
+      isAcpBot: true,
+      acpAgentId: 'codex',
+      supportsAcpUsage: false,
+      developerMode: true,
+    }),
+  );
+  assert.ok(codexRuntimeHtml.includes('上下文窗口'));
+  assert.equal(codexRuntimeHtml.includes('订阅额度'), false);
+  assert.equal(codexRuntimeHtml.includes('aria-label="查看订阅额度"'), false);
+
   const nativeHtml = await renderUi(
     h(RuntimeSection, {
       liveState: sampleLive,
@@ -649,4 +696,47 @@ test('AcpUsageQuota：格式化工具函数、三种状态渲染与 AcpTabView �
   );
   assert.ok(tabHtml.includes('aria-label="查看订阅额度"'));
   assert.ok(tabHtml.includes('<span>额度</span>'));
+
+  const codexTabHtml = await renderUi(
+    h(AcpTabView, {
+      agents: [
+        {
+          ...READY_AGENT,
+          id: 'codex',
+          name: 'OpenAI Codex',
+          command: 'codex-acp',
+          args: [],
+          supportsUsage: false,
+          authMethods: [
+            { id: 'api-key', name: 'API Key', type: 'agent' as const },
+            { id: 'chat-gpt', name: 'ChatGPT', type: 'agent' as const },
+          ],
+          models: [{ id: 'gpt-5', name: 'GPT-5' }],
+        },
+      ],
+      loading: false,
+      refreshing: false,
+      error: null,
+      testingId: null,
+      togglingId: null,
+      logoutId: null,
+      addingPresetId: null,
+      testResultMsg: {},
+      onRefresh: noop,
+      onAdd: noop,
+      onQuickAdd: noop,
+      onEdit: noop,
+      onDelete: noop,
+      onToggleEnabled: noop,
+      onTest: noop,
+      onAuthLogin: noop,
+      onAuthLogout: noop,
+    }),
+  );
+  assert.ok(codexTabHtml.includes('已就绪'));
+  assert.ok(codexTabHtml.includes('OpenAI Codex'));
+  assert.equal(codexTabHtml.includes('aria-label="查看订阅额度"'), false);
+  assert.equal(codexTabHtml.includes('<span>额度</span>'), false);
+  assert.ok(codexTabHtml.includes('还可快速接入官方预设'));
+  assert.ok(codexTabHtml.includes('Google Antigravity'));
 });

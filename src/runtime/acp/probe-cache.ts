@@ -11,7 +11,11 @@ import type {
 } from '../../contracts/acp.js';
 import { ACP_DEFAULT_TIMEOUT_SEC } from '../../domain/acp-config.js';
 import { createLogger } from '../../log.js';
-import { mapAuthMethods, type ParsedConfigChoices } from './protocol-options.js';
+import {
+  mapAuthMethods,
+  supportsAcpUsageCli,
+  type ParsedConfigChoices,
+} from './protocol-options.js';
 
 const log = createLogger('acp-manager');
 
@@ -238,6 +242,7 @@ export function buildStatusView(
     authMethods: probe?.authMethods ?? [],
     supportsLogout: Boolean(probe?.supportsLogout),
     supportsLoadSession: Boolean(probe?.supportsLoadSession),
+    supportsUsage: supportsAcpUsageCli(config, probe?.agentInfo),
     models: probe?.models ?? [],
     thinkingLevels: probe?.thinkingLevels ?? [],
     ...(probe?.error ? { error: probe.error } : {}),
