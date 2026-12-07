@@ -94,8 +94,6 @@ export interface WarmSessionEntry {
   appliedThinkingLevel?: string;
   supportsCloseSession: boolean;
   pendingSystemPromptFallback?: string;
-  lastReportedCost?: { amount: number; currency: string };
-  needsCostBaseline?: boolean;
   lastUsedAt: number;
   idleTimer?: ReturnType<typeof setTimeout>;
   tail: Promise<void>;

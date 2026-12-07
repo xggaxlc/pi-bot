@@ -50,8 +50,6 @@ export interface AcpTurnTokenUsage {
   cachedWriteTokens: number;
   thoughtTokens?: number;
   totalTokens: number;
-  /** 本轮在代理侧实报的美元花费（来自 `usage_update.cost` 差量，仅 currency === 'USD'）。 */
-  costUsd?: number;
 }
 
 export interface AcpRunPromptResult {

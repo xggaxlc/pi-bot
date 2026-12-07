@@ -150,16 +150,14 @@ interface UsageRow {
   output: number;
   cache_read: number;
   cache_write: number;
-  cost: number;
   calls: number;
-  estimated: number;
 }
 
 /** `usage_daily` 里这个 Bot 的行（主键 day+bot+model；用例都是同一天、同一个模型）。 */
 function usageRows(botId: string): UsageRow[] {
   return platform.db.db
     .prepare(
-      `SELECT day, bot_id, model, input, output, cache_read, cache_write, cost, calls, estimated
+      `SELECT day, bot_id, model, input, output, cache_read, cache_write, calls
          FROM usage_daily WHERE bot_id = ? ORDER BY model`,
     )
     .all(botId) as unknown as UsageRow[];
@@ -237,7 +235,6 @@ test('DM 一轮：收口处记一行，calls = 助手响应次数', async () => 
   assert.equal(row.cache_read, CACHE_READ_TOKENS);
   assert.equal(row.cache_write, 0);
   assert.equal(row.calls, 1, 'calls 是助手响应次数');
-  assert.equal(row.estimated, 1, '目录估价（provider 没实报 cost）就是 1');
   assert.ok(cursorOf(dmId)!.lastEntryId > 0, '游标要落在会话的水位上');
   assert.equal(requests.filter((request) => request.userText.includes('第一轮')).length, 1, '一轮只有一次请求');
 });
@@ -291,7 +288,7 @@ test('一轮里发生压缩：压缩那次调用也进差量（calls > 1）', as
   assert.equal(before.calls, 1);
 
   // 真压缩：`Conversation.compact()` 是**一次真的模型调用**（脚本化 provider 照常报 usage），并写 `pi.compaction`
-  // 条目。压缩条目不携带模型名，账本把它归到本批花费最大的桶——所以 `calls` 变成 2（1 次响应 + 1 次压缩）。
+  // 条目。压缩条目不携带模型名，账本把它归到本批 token 最多的桶——所以 `calls` 变成 2（1 次响应 + 1 次压缩）。
   // 压缩要有「可压缩的东西」：默认 `keepRecentTokens` 是两万 token，这一小段转录根本切不出 cut（`selectCut`
   // 返回 undefined = 没有可压缩的，任务直接完成、**不调模型**）。把它压到 1 才能真的跑一次摘要调用。
   const { saveCompactionSettings } = await import('../src/domain/compaction.js');

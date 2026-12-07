@@ -400,116 +400,6 @@ if (isLoginMode) {
         .join('\n');
       const imageBlocks = prompt.filter((block) => block.type === 'image');
 
-      // 模拟「模型输出之前」的 cost 上报：先发 usage_update，再发第一条正文 chunk。
-      // 用于覆盖 needsCostBaseline && !modelOutputSeen 这条分支（普通 COST_USD 在 tool_call 之后才发）。
-      const preCostMatch = promptText.match(/\bCOST_PRE:(\d+(?:\.\d+)?)/);
-      if (preCostMatch) {
-        await ctx.client.notify(CLIENT_METHODS.session_update, {
-          sessionId,
-          update: {
-            sessionUpdate: 'usage_update',
-            used: 800,
-            size: 1048576,
-            cost: { amount: Number(preCostMatch[1]), currency: 'USD' },
-          },
-        });
-        await ctx.client.notify(CLIENT_METHODS.session_update, {
-          sessionId,
-          update: {
-            sessionUpdate: 'agent_message_chunk',
-            content: { type: 'text', text: 'cost-pre;' },
-          },
-        });
-      }
-
-      // 模拟「输出中途」的 cost 上报（#754）：先发一条正文 chunk（让 modelOutputSeen 变真）→
-      // 发 usage_update{cost} → 再发第二条正文 chunk。后续的正常回复也会在上报之后到达。
-      const midCostMatch = promptText.match(/\bCOST_MID:(\d+(?:\.\d+)?)/);
-      if (midCostMatch) {
-        await ctx.client.notify(CLIENT_METHODS.session_update, {
-          sessionId,
-          update: {
-            sessionUpdate: 'agent_message_chunk',
-            content: { type: 'text', text: 'cost-mid-before;' },
-          },
-        });
-        await ctx.client.notify(CLIENT_METHODS.session_update, {
-          sessionId,
-          update: {
-            sessionUpdate: 'usage_update',
-            used: 900,
-            size: 1048576,
-            cost: { amount: Number(midCostMatch[1]), currency: 'USD' },
-          },
-        });
-        await ctx.client.notify(CLIENT_METHODS.session_update, {
-          sessionId,
-          update: {
-            sessionUpdate: 'agent_message_chunk',
-            content: { type: 'text', text: 'cost-mid-after;' },
-          },
-        });
-      }
-
-      // 模拟「恢复轮里 cost 上报之后又来 plan」：正文 A → usage_update{cost} → plan → 正文 B（默认）。
-      // 默认保留正文 B，对应真实 codex-acp 的「plan 之后继续输出」；带 PLAN_LAST 时省略正文 B，
-      // 让 plan 成为本轮最后一个会话事件。只有 PLAN_LAST 能暴露「旧写法只枚举 4 类输出」的漏判：
-      // 正文 B 自己会把旧写法的标志位置真，负对照就失去意义。
-      const planAfterCostMatch = promptText.match(/\bPLAN_AFTER_COST:(\d+(?:\.\d+)?)/);
-      let planAfterCost = false;
-      const planLast = /\bPLAN_LAST\b/.test(promptText);
-      if (planAfterCostMatch) {
-        planAfterCost = true;
-        await ctx.client.notify(CLIENT_METHODS.session_update, {
-          sessionId,
-          update: {
-            sessionUpdate: 'agent_message_chunk',
-            content: { type: 'text', text: 'plan-cost-before;' },
-          },
-        });
-        await ctx.client.notify(CLIENT_METHODS.session_update, {
-          sessionId,
-          update: {
-            sessionUpdate: 'usage_update',
-            used: 950,
-            size: 1048576,
-            cost: { amount: Number(planAfterCostMatch[1]), currency: 'USD' },
-          },
-        });
-        await ctx.client.notify(CLIENT_METHODS.session_update, {
-          sessionId,
-          update: {
-            sessionUpdate: 'plan',
-            entries: [
-              { content: '继续处理剩余步骤', priority: 'medium', status: 'in_progress' },
-            ],
-          },
-        });
-        if (!planLast) {
-          await ctx.client.notify(CLIENT_METHODS.session_update, {
-            sessionId,
-            update: {
-              sessionUpdate: 'agent_message_chunk',
-              content: { type: 'text', text: 'plan-cost-after;' },
-            },
-          });
-        }
-      }
-
-      const preloadCostMatch = promptText.match(/PRELOAD_COST_USD:(\d+(?:\.\d+)?)/);
-      if (preloadCostMatch) {
-        await ctx.client.notify(CLIENT_METHODS.session_update, {
-          sessionId,
-          update: {
-            sessionUpdate: 'usage_update',
-            used: 500,
-            size: 1048576,
-            cost: { amount: Number(preloadCostMatch[1]), currency: 'USD' },
-          },
-        });
-      }
-
-
       const delayMatch = promptText.match(/DELAY_MS:(\d+)/);
       if (delayMatch) {
         const delayMs = Number(delayMatch[1]);
@@ -654,7 +544,7 @@ if (isLoginMode) {
             ],
           },
         });
-      } else if (!planLast) {
+      } else {
         await ctx.client.notify(CLIENT_METHODS.session_update, {
           sessionId,
           update: {
@@ -665,23 +555,6 @@ if (isLoginMode) {
             status: 'completed',
           },
         });
-      }
-
-      // PLAN_LAST：plan、cost 与正文之外不再发任何会话事件，让 plan 成为本轮最后一个事件。
-      if (planLast) {
-        const tokenUsageMatch = promptText.match(/TOKEN_USAGE:(\{[^\n]*\})/);
-        let tokenUsagePayload;
-        if (tokenUsageMatch) {
-          try {
-            tokenUsagePayload = JSON.parse(tokenUsageMatch[1]);
-          } catch {
-            tokenUsagePayload = undefined;
-          }
-        }
-        return {
-          stopReason: 'end_turn',
-          ...(tokenUsagePayload ? { usage: tokenUsagePayload } : {}),
-        };
       }
 
       const envEcho = promptText.includes('CHECK_ENV')
@@ -760,43 +633,32 @@ if (isLoginMode) {
       const usageMatch = promptText.match(/USAGE:(\d+)\/(\d+)/);
       const usageUsed = usageMatch ? Number(usageMatch[1]) : 1234;
       const usageSize = usageMatch ? Number(usageMatch[2]) : 1048576;
-      const costUsdMatch = promptText.match(/\bCOST_USD:(\d+(?:\.\d+)?)/);
-      const costCnyMatch = promptText.match(/\bCOST_CNY:(\d+(?:\.\d+)?)/);
-      const costPayload = costUsdMatch
-        ? { amount: Number(costUsdMatch[1]), currency: 'USD' }
-        : costCnyMatch
-          ? { amount: Number(costCnyMatch[1]), currency: 'CNY' }
-          : undefined;
       const reply = `turn=${state.turns} model=${state.model} thinking=${state.thinkingLevel}${permSuffix}${envEcho}${platformEnvEcho}${agentModeEcho}${injectEcho}${sysEcho}${imageEcho}${authEcho}${cwdEcho}${mcpToolsEcho}${mcpCallEcho} echo=${promptText}`;
       const half = Math.ceil(reply.length / 2);
 
-      if (!planAfterCost) {
-        await ctx.client.notify(CLIENT_METHODS.session_update, {
-          sessionId,
-          update: {
-            sessionUpdate: 'agent_message_chunk',
-            content: { type: 'text', text: reply.slice(0, half) },
-          },
-        });
-        await ctx.client.notify(CLIENT_METHODS.session_update, {
-          sessionId,
-          update: {
-            sessionUpdate: 'agent_message_chunk',
-            content: { type: 'text', text: reply.slice(half) },
-          },
-        });
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: reply.slice(0, half) },
+        },
+      });
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: reply.slice(half) },
+        },
+      });
 
-        // 普通 COST_USD 的累计值在所有模型输出之后上报，代表真正的「轮末累计值」（正向对照）。
-        await ctx.client.notify(CLIENT_METHODS.session_update, {
-          sessionId,
-          update: {
-            sessionUpdate: 'usage_update',
-            used: usageUsed,
-            size: usageSize,
-            ...(costPayload ? { cost: costPayload } : {}),
-          },
-        });
-      }
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'usage_update',
+          used: usageUsed,
+          size: usageSize,
+        },
+      });
 
       const tokenUsageMatch = promptText.match(/TOKEN_USAGE:(\{[^\n]*\})/);
       let tokenUsagePayload;

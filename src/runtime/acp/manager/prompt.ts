@@ -3,7 +3,6 @@ import {
   type ContentBlock,
   type SessionConfigOption,
   type SessionNotification,
-  type SessionUpdate,
 } from '@agentclientprotocol/sdk/unstable';
 import type { AcpAgentConfig } from '../../../contracts/acp.js';
 import {
@@ -45,33 +44,6 @@ function nonNegInt(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
 }
 
-function parseUsageCost(raw: unknown): { amount: number; currency: string } | null | undefined {
-  if (raw === null) return null;
-  if (!raw || typeof raw !== 'object') return undefined;
-  const record = raw as { amount?: unknown; currency?: unknown };
-  if (typeof record.amount !== 'number' || !Number.isFinite(record.amount) || record.amount < 0) return undefined;
-  if (typeof record.currency !== 'string' || !record.currency.trim()) return undefined;
-  return { amount: record.amount, currency: record.currency.trim().toUpperCase() };
-}
-
-// 只把明确不产生新 token 消耗的会话事件排除在「输出」之外：
-// - usage_update / config_option_update 是元数据/账本事件，前者本身就是 cost 上报，后者只改模型与思考配置；
-// - available_commands_update / current_mode_update 只改可用命令列表和当前模式，不产出 token。
-// 其余一律按输出处理（fail-closed）：plan / plan_update 表示模型继续产出计划内容，compaction_* 会消耗一次
-// 压缩调用的 token，subagent_* 是新会话（本函数按 entry.sessionId 过滤，收不到）。这样 ACP 以后新增事件
-// 类型时默认按「有输出」处理：宁可多估一轮（少记），也不会把非轮末累计值当基线重复计入（多记）。
-function isNonOutputUpdate(update: SessionUpdate): boolean {
-  switch (update.sessionUpdate) {
-    case 'usage_update':
-    case 'config_option_update':
-    case 'available_commands_update':
-    case 'current_mode_update':
-      return true;
-    default:
-      return false;
-  }
-}
-
 function extractRawPromptUsage(response: { usage?: unknown; _meta?: unknown }): Record<string, unknown> | undefined {
   if (response.usage && typeof response.usage === 'object') {
     return response.usage as Record<string, unknown>;
@@ -89,22 +61,9 @@ function extractRawPromptUsage(response: { usage?: unknown; _meta?: unknown }): 
   return undefined;
 }
 
-function extractAcpPromptTokenUsage(
-  response: { usage?: unknown; _meta?: unknown },
-  costUsd: number | undefined,
-): AcpTurnTokenUsage | undefined {
+function extractAcpPromptTokenUsage(response: { usage?: unknown; _meta?: unknown }): AcpTurnTokenUsage | undefined {
   const raw = extractRawPromptUsage(response);
-  if (!raw) {
-    if (costUsd === undefined) return undefined;
-    return {
-      inputTokens: 0,
-      outputTokens: 0,
-      cachedReadTokens: 0,
-      cachedWriteTokens: 0,
-      totalTokens: 0,
-      costUsd,
-    };
-  }
+  if (!raw) return undefined;
   const hasAnyTokenField = [
     'inputTokens',
     'outputTokens',
@@ -116,17 +75,7 @@ function extractAcpPromptTokenUsage(
     'reasoningOutputTokens',
     'totalTokens',
   ].some((key) => typeof raw[key] === 'number' && Number.isFinite(raw[key]));
-  if (!hasAnyTokenField) {
-    if (costUsd === undefined) return undefined;
-    return {
-      inputTokens: 0,
-      outputTokens: 0,
-      cachedReadTokens: 0,
-      cachedWriteTokens: 0,
-      totalTokens: 0,
-      costUsd,
-    };
-  }
+  if (!hasAnyTokenField) return undefined;
   const input = nonNegInt(raw.inputTokens);
   const rawOutput = nonNegInt(raw.outputTokens);
   const cachedRead = nonNegInt(raw.cachedReadTokens ?? raw.cachedInputTokens);
@@ -145,7 +94,6 @@ function extractAcpPromptTokenUsage(
     cachedWriteTokens: cachedWrite,
     ...(thought > 0 ? { thoughtTokens: thought } : {}),
     totalTokens,
-    ...(costUsd !== undefined ? { costUsd } : {}),
   };
 }
 import type { AcpClientManagerInternal } from './internal.js';
@@ -178,20 +126,11 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
     }
 
     let entryRef: WarmSessionEntry | undefined;
-    let preloadedCost: { amount: number; currency: string } | undefined;
     const spawned = await this.spawnAndInitialize(config, {
       cwd,
       timeoutMs: this.probeTimeoutMs,
       onUpdate: (notification) => {
-        if (!entryRef) {
-          if (input.sessionId && notification.update?.sessionUpdate === 'usage_update') {
-            const parsedCost = parseUsageCost((notification.update as { cost?: unknown }).cost);
-            if (parsedCost === null) preloadedCost = undefined;
-            else if (parsedCost !== undefined) preloadedCost = parsedCost;
-          }
-          return;
-        }
-        entryRef.activeListener?.(notification);
+        entryRef?.activeListener?.(notification);
       },
       onPermissionRequest: (sid) => {
         if (entryRef && sid === entryRef.sessionId) {
@@ -291,8 +230,6 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
         appliedThinkingLevel: parsed.currentThinkingLevel,
         supportsCloseSession,
         ...(pendingSystemPromptFallback ? { pendingSystemPromptFallback } : {}),
-        ...(preloadedCost ? { lastReportedCost: preloadedCost } : {}),
-        ...(input.sessionId && !preloadedCost ? { needsCostBaseline: true } : {}),
         lastUsedAt: this.now(),
         tail: Promise.resolve(),
         permissionMode: config.permissionMode ?? 'follow_policy',
@@ -505,22 +442,6 @@ export async function executePromptTurn(
     const toolCalls: string[] = [];
     const seenToolIds = new Set<string>();
     let lastUsage: { used: number; size: number } | undefined;
-    let modelOutputSeen = false;
-    // 新会话的累计 cost 从 0 起算；session/load 且没拿到预载基线、或上一轮完全没有 cost 上报时，
-    // 基线未知（`needsCostBaseline`），不能用陈旧的累计值冒充本轮花费，等智能体补报一次新基线再用。
-    let turnStartCost = entry.needsCostBaseline
-      ? undefined
-      : entry.lastReportedCost
-        ? { ...entry.lastReportedCost }
-        : input.sessionId
-          ? undefined
-          : { amount: 0, currency: 'USD' };
-    let sawTurnCostUpdate = false;
-    // 末次有效 cost 上报是否发生在模型输出之后。轮末据此判断这条累计值是不是真正的「轮末累计值」。
-    let lastCostReportAfterOutput: boolean | undefined;
-    // 末次有效 cost 上报之后是否又出现过模型输出。只看「上报时前面有没有输出」不够：上报之后的输出会发生新消耗，不会回写到这条累计值里，
-    // 那它就不是真正的「轮末累计值」，不能给下一轮当差量起点。
-    let outputAfterLastCostReport = false;
 
     const idleTimeoutMs = this.promptIdleTimeoutMs ?? timeoutSec * 1000;
     const maxWallClockMs =
@@ -551,25 +472,14 @@ export async function executePromptTurn(
       if (notification.sessionId !== entry.sessionId) return;
       watchdog.touch();
       const update = notification.update;
-      // 事件被处理时先按 fail-closed 标记输出：只要不是明确不消耗 token 的类型，就说明末次 cost 上报之后
-      // 还有模型输出，这条累计值不能给下一轮当差量起点。usage_update 必须排除，否则会把自己置真。
-      if (!isNonOutputUpdate(update) && lastCostReportAfterOutput !== undefined) {
-        outputAfterLastCostReport = true;
-      }
       if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
-        modelOutputSeen = true;
-        entry.needsCostBaseline = false;
         textChunks.push(update.content.text);
         input.onProgress?.(update.content.text);
         input.onUpdate?.({ type: 'text', text: update.content.text });
       } else if (update.sessionUpdate === 'agent_thought_chunk' && update.content.type === 'text') {
-        modelOutputSeen = true;
-        entry.needsCostBaseline = false;
         thinkingChunks.push(update.content.text);
         input.onUpdate?.({ type: 'thinking', text: update.content.text });
       } else if (update.sessionUpdate === 'tool_call') {
-        modelOutputSeen = true;
-        entry.needsCostBaseline = false;
         const label = update.title || update.toolCallId;
         if (!seenToolIds.has(update.toolCallId)) {
           seenToolIds.add(update.toolCallId);
@@ -586,8 +496,6 @@ export async function executePromptTurn(
           rawInput: update.rawInput,
         });
       } else if (update.sessionUpdate === 'tool_call_update') {
-        modelOutputSeen = true;
-        entry.needsCostBaseline = false;
         const label = typeof update.title === 'string' && update.title ? update.title : undefined;
         if (label && !seenToolIds.has(update.toolCallId)) {
           seenToolIds.add(update.toolCallId);
@@ -618,25 +526,6 @@ export async function executePromptTurn(
         ) {
           lastUsage = { used: Math.round(rawUsed), size: Math.round(rawSize) };
           input.onUpdate?.({ type: 'usage', ...lastUsage });
-        }
-        const parsedCost = parseUsageCost((update as { cost?: unknown }).cost);
-        if (parsedCost === null) {
-          entry.lastReportedCost = undefined;
-          lastCostReportAfterOutput = undefined;
-          outputAfterLastCostReport = false;
-          if (!modelOutputSeen) turnStartCost = undefined;
-        } else if (parsedCost !== undefined) {
-          const costReportAfterOutput = modelOutputSeen;
-          if (entry.needsCostBaseline && !modelOutputSeen) {
-            entry.lastReportedCost = parsedCost;
-            turnStartCost = parsedCost;
-            entry.needsCostBaseline = false;
-          } else {
-            entry.lastReportedCost = parsedCost;
-            sawTurnCostUpdate = true;
-          }
-          lastCostReportAfterOutput = costReportAfterOutput;
-          outputAfterLastCostReport = false;
         }
       } else if (update.sessionUpdate === 'config_option_update') {
         const parsed = parseConfigOptions(update.configOptions);
@@ -704,32 +593,7 @@ export async function executePromptTurn(
 
       this.pool.armIdleTimer(entry);
       const thinking = thinkingChunks.join('');
-      let costUsd: number | undefined;
-      if (sawTurnCostUpdate && entry.lastReportedCost?.currency === 'USD' && turnStartCost?.currency === 'USD') {
-        const delta = entry.lastReportedCost.amount - turnStartCost.amount;
-        // 只有严格大于 0 的差量才是可信的本轮实报：差量为 0（累计值没变，或只在首包前报过一次）
-        // 不能当成「供应商实报了 $0」，否则下游会跳过目录估价并记成 estimated=0。这里故意不把
-        // 恒为 0 的免费模型累计值当成实报——宁可标成估算，也不要假装是实报的 0。
-        // 负差量（累计值回退）同样不产生负成本，也不当成实报，交给目录估价兜底。
-        if (delta > 0) costUsd = delta;
-      }
-      // 轮末判断「当前累计值能不能给下一轮当差量起点」：
-      // 1) 本轮记到了正的实报差量（costUsd 有值）：这段累计值已被本轮消费，下一轮可以安全地从它起算。
-      // 2) 本轮没有可用起点（turnStartCost === undefined，例如会话重载后基线未知），且末次 cost 上报
-      //    发生在模型输出之后，且之后再没有新的模型输出：这个值是真正的轮末累计值，
-      //    可以当下一轮起点。否则用例 6 第 4 轮的 0.06 实报差量会退化成估算。
-      //    上报之后又有输出（修 #754）时不能信任：这条值只到上报那一刻，后面的输出消耗尚未计入。
-      //    1) 的 costUsd 不受此影响：那时本轮已记正实报差量，后续输出会在下一轮差额里自然覆盖。
-      // 其余情况一律标脏（整轮没上报、只在模型输出前上报、差量为 0、差量为负）。尤其是负差量：
-      // 回退后的低值若被当成下一轮起点，下一轮的差额会把本轮已按估价入账的区间再算一遍。
-      // 取舍：回退后的下一轮只能按估算入账、少记一轮实报；宁可少记，也不重复记。
-      const endCostIsTrusted =
-        costUsd !== undefined ||
-        (turnStartCost === undefined &&
-          lastCostReportAfterOutput === true &&
-          !outputAfterLastCostReport);
-      entry.needsCostBaseline = !endCostIsTrusted;
-      const tokenUsage = extractAcpPromptTokenUsage(response, costUsd);
+      const tokenUsage = extractAcpPromptTokenUsage(response);
       const resolvedModel = entry.appliedModel ?? targetModel ?? entry.initialModel ?? requestedModel;
       return {
         sessionId: entry.sessionId,

@@ -5,11 +5,10 @@
  * 所以这里测的是**纯展示**那一层 `UsageTabView` / `UsageChart`（三态进、HTML 出）与纯函数工具。连服务的 `UsageTab`
  * 只多一个 `useEffect` + `api()`，挂的就是这个组件，显示口径一模一样。
  *
- * 四条反控（写错就红）：
+ * 三条反控（写错就红）：
  * 1. `cacheHitRatio: null`（零分母）→ `—`，页面上**不许出现 `0%`**（含汇总条、图表、表格）。零分母不是零命中。
- * 2. `estimated: 1` 的行必须有「估算」标记，精确行不许有。
- * 3. 500 `usage_unavailable` 只给「稍后重试」，页面上**不许出现** `SQLITE_` / `no such table` / 表名。
- * 4. 400 `invalid_range` 给对应那句，不许串到 500 的文案上。
+ * 2. 500 `usage_unavailable` 只给「稍后重试」，页面上**不许出现** `SQLITE_` / `no such table` / 表名。
+ * 3. 400 `invalid_range` 给对应那句，不许串到 500 的文案上。
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -25,12 +24,10 @@ const { UsageChart } = await importWeb<{ UsageChart: any }>('features/settings/U
 const usageLib = await importWeb<{
   buildLineSegments: <T>(items: readonly T[], getValue: (item: T) => number | null | undefined) => any[];
   buildUsageChartSeries: (payload: any) => any[];
-  formatAxisCost: (value: number) => string;
   formatCacheHitRatio: (ratio: number | null | undefined) => string;
   formatCompactTokens: (value: number) => string;
   formatShortChartDay: (day: string) => string;
   formatTtft: (ttftMs: number | null | undefined) => { value: string; unit: 'ms' | 's' } | null;
-  formatUsageCost: (value: number) => string;
   formatUsageTokens: (value: number) => string;
   niceAxisScale: (maxValue: number, options?: { tickCount?: number; minStep?: number }) => { max: number; ticks: number[] };
   shiftUsageDay: (day: string, deltaDays: number) => string;
@@ -52,9 +49,7 @@ const counters = (over: Record<string, unknown> = {}): any => {
     output: 340,
     cacheRead: 8_000,
     cacheWrite: 120,
-    cost: 0.0123,
     calls: 3,
-    estimated: 0,
     cacheHitRatio: 8_000 / 9_320,
     ...over,
   };
@@ -66,15 +61,13 @@ const row = (day: string, over: Record<string, unknown> = {}): any => ({ day, ..
 
 /** 与 `sumUsageCounters()` 同一个口径：求和后再算两个派生值（不是各行比例的均值）。 */
 const totalOf = (rows: any[]): any => {
-  const sum = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, calls: 0, estimated: 0 };
+  const sum = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, calls: 0 };
   for (const item of rows) {
     sum.input += item.input;
     sum.output += item.output;
     sum.cacheRead += item.cacheRead;
     sum.cacheWrite += item.cacheWrite;
-    sum.cost += item.cost;
     sum.calls += item.calls;
-    sum.estimated = Math.max(sum.estimated, item.estimated);
   }
   const prompt = sum.input + sum.cacheRead + sum.cacheWrite;
   return {
@@ -115,7 +108,7 @@ const rowHtml = (html: string, needle: string): string => {
   return tableHtml.slice(start, end);
 };
 
-/** 7 天，倒序（服务端 `ORDER BY day DESC`）；只有 11-09 那天有一笔是估的，含千万/十亿级体量验证 B/M 展示。 */
+/** 7 天，倒序（服务端 `ORDER BY day DESC`），含千万/十亿级体量验证 B/M 展示。 */
 const DAYS = ['2026-11-12', '2026-11-11', '2026-11-10', '2026-11-09', '2026-11-08', '2026-11-07', '2026-11-06'];
 const WEEK = DAYS.map((day, index) =>
   row(day, {
@@ -123,9 +116,7 @@ const WEEK = DAYS.map((day, index) =>
     output: 1_236_972,
     cacheRead: 195_247_104,
     cacheWrite: 0,
-    cost: index === 0 ? 0.0119 : 0,
     calls: 1_985 + index * 100,
-    estimated: index === 3 ? 1 : 0,
     cacheHitRatio: 0.957,
   }),
 );
@@ -148,7 +139,7 @@ test('大数单位格式化：B / M / K 与进位边界不出现 1000K / 1000M',
   assert.equal(usageLib.formatCompactTokens(12_345_678_901), '12.3B');
 });
 
-test('正常数据：汇总条 + 趋势图 + 7 行按天倒序、9 列（总计在前）、仅 B/M 简写与精确 tooltip、底部合计行', async () => {
+test('正常数据：汇总条 + 趋势图 + 7 行按天倒序、8 列（总计在前）、仅 B/M 简写与精确 tooltip、底部合计行', async () => {
   const payload = payloadOf(WEEK);
   const html = await render({ status: 'ready', payload });
   const total = payload.total as any;
@@ -164,15 +155,15 @@ test('正常数据：汇总条 + 趋势图 + 7 行按天倒序、9 列（总计�
   assert.ok(!html.includes('简写 (B/M)'), '不应存在「简写 (B/M)」切换按钮');
   assert.ok(!html.includes('数值显示单位'), '不应存在数值显示单位切换控件');
 
-  // 表格：7 行倒序 + 9 列（总计在日期之后、输入之前）+ 底部合计
+  // 表格：7 行倒序 + 8 列（总计在日期之后、输入之前）+ 底部合计
   const tableHtml = tableHtmlOf(html);
   assert.equal(countOf(tableHtml, 'data-testid="usage-row"'), 7, '应当渲染出 7 行');
   const positions = DAYS.map((day) => tableHtml.indexOf(`>${day}`));
   assert.ok(positions.every((at) => at >= 0), `7 天都要出现在表格中：${JSON.stringify(positions)}`);
   assert.deepEqual([...positions].sort((a, b) => a - b), positions, '行序必须与接口一致（倒序）');
 
-  const expectedCols = ['日期', '总计', '输入', '输出', '缓存读', '缓存写', '调用次数', '花费', '缓存命中率'];
-  assert.equal(countOf(tableHtml, '</th>'), expectedCols.length, '列数：日期 / 总计 / 输入 / 输出 / 缓存读 / 缓存写 / 调用次数 / 花费 / 缓存命中率');
+  const expectedCols = ['日期', '总计', '输入', '输出', '缓存读', '缓存写', '调用次数', '缓存命中率'];
+  assert.equal(countOf(tableHtml, '</th>'), expectedCols.length, '列数：日期 / 总计 / 输入 / 输出 / 缓存读 / 缓存写 / 调用次数 / 缓存命中率');
   const headPositions = expectedCols.map((label) => tableHtml.indexOf(`>${label}</th>`));
   assert.ok(headPositions.every((at) => at >= 0), `表头缺列：${JSON.stringify(headPositions)}`);
   assert.deepEqual([...headPositions].sort((a, b) => a - b), headPositions, '表头「总计」必须紧跟「日期」并排在「输入」之前');
@@ -198,7 +189,6 @@ test('正常数据：汇总条 + 趋势图 + 7 行按天倒序、9 列（总计�
   assert.ok(totalRow.includes(usageLib.formatUsageTokens(total.cacheRead)), '简写态 cell title 应保留精确千分位数字');
   assert.ok(!totalRow.includes(`>${usageLib.formatUsageTokens(total.cacheRead)}</td>`), '单元格正文只显示 M/B 简写，不显示完整数值');
   assert.ok(totalRow.includes(usageLib.formatUsageTokens(total.calls)), `合计行的调用次数应当是 ${total.calls}`);
-  assert.ok(totalRow.includes(usageLib.formatUsageCost(total.cost)), '合计行的花费应当是各行相加');
   assert.ok(totalRow.includes(usageLib.formatCacheHitRatio(total.cacheHitRatio)), '合计行的命中率用求和后的分子分母重算');
 });
 
@@ -208,9 +198,7 @@ test('今天单日视图：默认展示 1 天汇总、单日柱图与 1 行当�
     output: 898_000,
     cacheRead: 84_600_000,
     cacheWrite: 14_600,
-    cost: 0,
     calls: 697,
-    estimated: 1,
     cacheHitRatio: 0.985,
   });
   const payload = payloadOf([todayRow]);
@@ -227,16 +215,12 @@ test('今天单日视图：默认展示 1 天汇总、单日柱图与 1 行当�
   assert.ok(dayRow.includes(`>${usageLib.formatCompactTokens(todayRow.totalTokens)}</td>`), '单日明细展示当日总计');
 });
 
-test('估算标记：`estimated: 1` 的那一行有，精确行没有', async () => {
+test('没有花费列 / 估算标记：花费相关的字眼与标记都不在页面上', async () => {
   const html = await render({ status: 'ready', payload: payloadOf(WEEK) });
   const tableHtml = tableHtmlOf(html);
-
-  assert.equal(countOf(tableHtml, 'data-testid="usage-estimated"'), 1, '7 行里只有一天是估的');
-  assert.ok(rowHtml(html, '2026-11-09').includes('估算'), 'estimated: 1 的行必须带「估算」');
-  for (const day of ['2026-11-12', '2026-11-11', '2026-11-10']) {
-    assert.ok(!rowHtml(html, day).includes('估算'), `${day} 是实报，不许带「估算」`);
-  }
-  assert.ok(html.includes('估算'), '页面上要能看见「估算」这两个字');
+  assert.equal(countOf(tableHtml, 'data-testid="usage-estimated"'), 0);
+  assert.ok(!html.includes('花费'), '花费列/卡片必须已经删掉');
+  assert.ok(!html.includes('估算'), '估算标记必须已经删掉');
 });
 
 test('零分母：`cacheHitRatio: null` 显示 `—`，页面上（含汇总/图表/表格）不许出现 `0%`', async () => {
@@ -258,7 +242,7 @@ test('零分母：`cacheHitRatio: null` 显示 `—`，页面上（含汇总/图
   }
 });
 
-test('趋势图多指标（tokens / calls / cost / cacheHitRatio）与纯函数计算口径', async () => {
+test('趋势图多指标（tokens / calls / cacheHitRatio）与纯函数计算口径', async () => {
   // 1. 时序补齐：服务端倒序且跳过无用量日，图表序列须转为正序并按天补 0
   const sparse = payloadOf([
     row('2026-11-12', { input: 200, cacheRead: 800, cacheHitRatio: 0.8 }),
@@ -309,26 +293,20 @@ test('趋势图多指标（tokens / calls / cost / cacheHitRatio）与纯函数�
     );
   }
 
-  // 小数轴（花费，`minStep: 0`）行为不变：仍允许 0.25 / 1.5 这类整洁步长。
+  // 小数轴（`minStep: 0`）行为不变：仍允许 0.25 / 1.5 这类整洁步长。
   assert.deepEqual(usageLib.niceAxisScale(12.5, { tickCount: 4 }), { max: 15, ticks: [0, 5, 10, 15] });
   assert.deepEqual(usageLib.niceAxisScale(0.001, { tickCount: 4 }), {
     max: 0.0012,
     ticks: [0, 0.0004, 0.0008, 0.0012],
   });
 
-  // 4. 四个指标模式 SSR 均正常渲染
+  // 4. 三个指标模式 SSR 均正常渲染
   const payload = payloadOf(WEEK);
-  for (const metric of ['tokens', 'calls', 'cost', 'cacheHitRatio'] as const) {
+  for (const metric of ['tokens', 'calls', 'cacheHitRatio'] as const) {
     const chartHtml = await renderUi(h(UsageChart, { payload, metric }));
     assert.ok(chartHtml.includes('data-testid="usage-chart"'));
     assert.ok(chartHtml.includes('<svg'), `metric=${metric} 应渲染 SVG 趋势图`);
   }
-
-  // 5. 全 $0 时花费图给出明确空提示而不是空白坐标
-  const zeroCostPayload = payloadOf([row('2026-11-12', { cost: 0 })]);
-  const zeroCostHtml = await renderUi(h(UsageChart, { payload: zeroCostPayload, metric: 'cost' }));
-  assert.ok(zeroCostHtml.includes('data-testid="usage-chart-empty-metric"'));
-  assert.ok(zeroCostHtml.includes('$0'));
 });
 
 test('命中率：`0` 是真的 0%（一次没命中），只有 `null` 才是 —；部分命中不四舍五入成 0.0% 或 100.0%', () => {

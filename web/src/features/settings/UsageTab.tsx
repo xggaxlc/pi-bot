@@ -2,19 +2,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, BarChart3, RefreshCw } from 'lucide-react';
 import { api } from '../../lib/api';
 import {
-  USAGE_ESTIMATED_HINT,
   backfillUsageDateFilter,
   checkUsageDateRange,
   formatCacheHitRatio,
   formatCompactTokens,
-  formatUsageCost,
   formatUsageTokens,
   shiftUsageDay,
   todayInTimezone,
   usageErrorText,
 } from '../../lib/usage';
 import type { UsageCounters, UsageFailure, UsagePayload } from '../../lib/usage';
-import { Hint } from '../../components/Tooltip';
 import { subscribeElapsedMinuteTick } from '../../lib/liveClock';
 import { UsageChart, type UsageChartMetric } from './UsageChart';
 
@@ -26,8 +23,8 @@ import { UsageChart, type UsageChartMetric } from './UsageChart';
  *   单测直接喂状态即可验证显示口径（`test/web-render-usage.test.ts`）。
  * - `UsageTab` 是连服务层，按 `SettingsTabContent` 的 `React.lazy` 独立打成一个异步 chunk，不影响首屏与弹窗本体体积。
  *
- * 显示口径（详见 `lib/usage.ts` 的文件头）：`cacheHitRatio === null` → `—`（不是 `0%`）、`estimated === 1` →
- * 「估算」标记、失败按 `code` 给人话、没有数据给句子而不是空表。
+ * 显示口径（详见 `lib/usage.ts` 的文件头）：`cacheHitRatio === null` → `—`（不是 `0%`）、失败按 `code` 给人话、
+ * 没有数据给句子而不是空表。只展示 token 与调用次数，不展示花费。
  */
 
 /** Bot 筛选项：只用 id 与名字，列表由设置弹窗传进来（它已经加载过 `/api/bots`，这里不另发一次请求）。 */
@@ -54,7 +51,7 @@ export const EMPTY_USAGE_FILTERS: UsageFilters = { from: '', to: '', botId: '' }
 type RangePreset = '1d' | '7d' | '14d' | '30d' | 'custom';
 
 /** 表格列（顺序即显示顺序）。合计行同一套列，只是第一列写「合计」。 */
-const COLUMNS = ['日期', '总计', '输入', '输出', '缓存读', '缓存写', '调用次数', '花费', '缓存命中率'] as const;
+const COLUMNS = ['日期', '总计', '输入', '输出', '缓存读', '缓存写', '调用次数', '缓存命中率'] as const;
 
 const HEAD_CLASS = 'px-2.5 py-2 font-medium whitespace-nowrap';
 const NUM_CELL = 'px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap';
@@ -117,7 +114,6 @@ function UsageRowCells({ row }: { row: UsageCounters }) {
       {tokenCell(row.cacheRead)}
       {tokenCell(row.cacheWrite)}
       <td className={NUM_CELL}>{formatUsageTokens(row.calls)}</td>
-      <td className={NUM_CELL}>{formatUsageCost(row.cost)}</td>
       <td className={NUM_CELL} data-testid="usage-ratio">
         {formatCacheHitRatio(row.cacheHitRatio)}
       </td>
@@ -125,10 +121,10 @@ function UsageRowCells({ row }: { row: UsageCounters }) {
   );
 }
 
-/** 4 格汇总指标条（用 `gap-px` 生成精确十字发丝线，避免 2×2 移动端出现半截顶边线）。 */
+/** 3 格汇总指标条（用 `gap-px` 生成精确十字发丝线，避免 2×2 移动端出现半截顶边线）。 */
 const UsageSummaryStrip: React.FC<{ total: UsageCounters; activeDays: number }> = ({ total, activeDays }) => (
   <div
-    className="grid grid-cols-2 sm:grid-cols-4 gap-px overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--border-subtle)] shadow-[var(--shadow-xs)]"
+    className="grid grid-cols-2 sm:grid-cols-3 gap-px overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--border-subtle)] shadow-[var(--shadow-xs)]"
     data-testid="usage-summary"
   >
     <div className="bg-[var(--bg-elevated)] px-3.5 py-2.5 min-w-0">
@@ -164,15 +160,6 @@ const UsageSummaryStrip: React.FC<{ total: UsageCounters; activeDays: number }> 
       </div>
     </div>
 
-    <div className="bg-[var(--bg-elevated)] px-3.5 py-2.5 min-w-0">
-      <div className="text-[10.5px] text-[var(--text-muted)]">累计花费</div>
-      <div className="mt-0.5 text-base font-semibold tracking-tight text-[var(--text-primary)] tabular-nums">
-        {formatUsageCost(total.cost)}
-      </div>
-      <div className="mt-0.5 text-[10.5px] text-[var(--text-secondary)] truncate">
-        {total.estimated === 1 ? '含目录价估算' : '供应商实报'}
-      </div>
-    </div>
   </div>
 );
 
@@ -217,9 +204,8 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
         <div className="min-w-0">
           <h3 className="text-xs font-semibold text-[var(--text-primary)] sm:hidden">用量</h3>
           <p className="mt-0.5 sm:mt-0 text-[11px] text-[var(--text-muted)] leading-relaxed">
-            按天汇总的 Token、调用次数与花费
+            按天汇总的 Token 与调用次数
             {payload ? `（${payload.from} ~ ${payload.to} · 时区 ${payload.timezone}）` : ''}。
-            带「估算」标记的那天至少有一笔不是供应商实报，是按目录价估的。
           </p>
         </div>
         <button
@@ -311,8 +297,8 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
       {view.status === 'loading' && (
         <div className="space-y-3" data-testid="usage-loading">
           <p className="text-[11px] text-[var(--text-muted)]">正在读用量…</p>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" aria-hidden="true">
-            {[0, 1, 2, 3].map((idx) => (
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2" aria-hidden="true">
+            {[0, 1, 2].map((idx) => (
               <div key={idx} className="h-16 animate-pulse rounded-[var(--radius-lg)] bg-[var(--bg-surface-2)]" />
             ))}
           </div>
@@ -404,16 +390,6 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
                     >
                       <td className="px-2.5 py-1.5 whitespace-nowrap">
                         <span className="tabular-nums text-[var(--text-primary)]">{row.day}</span>
-                        {row.estimated === 1 && (
-                          <Hint label={USAGE_ESTIMATED_HINT}>
-                            <span
-                              className="ml-1.5 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300"
-                              data-testid="usage-estimated"
-                            >
-                              估算
-                            </span>
-                          </Hint>
-                        )}
                       </td>
                       <UsageRowCells row={row} />
                     </tr>

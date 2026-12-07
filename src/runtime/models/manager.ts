@@ -11,7 +11,6 @@ import { THINKING_LEVELS } from '../../domain/types.js';
 import type { ModelInfo, ModelRef, ThinkingLevel } from '../../domain/types.js';
 import { readGlobalSettings } from '../../domain/settings.js';
 import { pruneCatalogBackedModels } from '../../domain/catalog-coverage.js';
-import { backfillMissingProviderCosts } from '../../domain/provider-refresh.js';
 import { resolveModelsJsonPath } from '../../domain/providers.js';
 import { createLogger } from '../../log.js';
 import {
@@ -76,10 +75,9 @@ export class ModelManager {
       if (this.runtime !== runtime) return;
       await runtime.refresh({ allowNetwork: true, signal: AbortSignal.timeout(5000) });
       await this.synchronizeAuth(runtime);
-      const costFilled = await backfillMissingProviderCosts().catch(() => 0);
       // The catalog this refresh just persisted may now describe models an older build degraded into
       // ID-only entries (#487): heal the file and pick it up without waiting for a restart.
-      if (this.healCatalogThinModels() > 0 || costFilled > 0) await this.rebuildRuntime();
+      if (this.healCatalogThinModels() > 0) await this.rebuildRuntime();
     }).catch((error) => {
       log.warn('background remote catalog refresh failed', error);
     });
@@ -607,25 +605,7 @@ export class ModelManager {
       const exact = (model: Model<Api>) =>
         `${model.provider}/${model.id}` === trimmed || model.id === trimmed;
       const suffix = (model: Model<Api>) => model.id.endsWith(`/${trimmed}`);
-      const configuredIds = this.configuredProviderIds();
-      if (configuredIds && configuredIds.size > 0) {
-        const exactConfigured = chat.find(
-          (model) =>
-            configuredIds.has(model.provider) &&
-            hasRealCost(model) &&
-            exact(model),
-        );
-        if (exactConfigured) return exactConfigured;
-      }
-      const exactMatch = chat.find(exact);
-      if (exactMatch) return exactMatch;
-      if (configuredIds && configuredIds.size > 0) {
-        const suffixConfigured = chat.find(
-          (model) => configuredIds.has(model.provider) && hasRealCost(model) && suffix(model),
-        );
-        if (suffixConfigured) return suffixConfigured;
-      }
-      return chat.find(suffix);
+      return chat.find(exact) ?? chat.find(suffix);
     }
     return (
       this.runtime.getModel(ref.provider, ref.modelId) ??
@@ -710,18 +690,4 @@ export class ModelManager {
       all[0];
     return preferred ? { provider: preferred.provider, modelId: preferred.id } : undefined;
   }
-}
-
-/**
- * A configured catalog entry may only outrank the built-in catalog when it carries a real per-million price.
- * A zero or missing `cost` is how a proxy entry that reuses a built-in model id ends up making usage-post
- * estimate $0, so those entries must fall through to the catalog price.
- */
-function hasRealCost(model: Model<Api>): boolean {
-  const cost = (model as { cost?: Record<string, unknown> }).cost;
-  if (!cost || typeof cost !== 'object') return false;
-  return ['input', 'output', 'cacheRead', 'cacheWrite'].some((field) => {
-    const rate = cost[field];
-    return typeof rate === 'number' && Number.isFinite(rate) && rate > 0;
-  });
 }

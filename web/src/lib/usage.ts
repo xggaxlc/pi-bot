@@ -5,12 +5,10 @@
  * botId?, rows[], total }`，`rows` 一天一行**倒序**，行与 `total` 都带 `totalTokens` / `cacheHitRatio`。两个派生值
  * 由服务端算好（`src/runtime/usage-ledger.ts`），前端不再算第二套数字。
  *
- * 三条口径写歪了就会骗人：
+ * 两条口径写歪了就会骗人：
  * 1. `cacheHitRatio === null` = 「这段窗口里没有调用」，显示 `—`。**不是 `0%`**：零分母不等于零命中，写成 0% 会让
  *    「今天没跑」长得像「缓存一次都没命中」。
- * 2. `estimated === 1` = 「这一天里至少有一笔不是供应商实报，是按目录价估的」。这类行必须带「估算」标记，
- *    不能当精确值展示。
- * 3. 失败按 `code` 分支（`invalid_from` / `invalid_to` / `invalid_range` / `usage_unavailable`），**不解析正文**：
+ * 2. 失败按 `code` 分支（`invalid_from` / `invalid_to` / `invalid_range` / `usage_unavailable`），**不解析正文**：
  *    500 的正文只进日志，`usage_unavailable` 只提示「稍后重试」，SQLite 原文一个字段都不许进页面。
  */
 
@@ -20,12 +18,8 @@ export interface UsageCounters {
   output: number;
   cacheRead: number;
   cacheWrite: number;
-  /** 供应商实报优先、否则目录估价（`usage.cost.total`，pi-ai 的口径是美元）。 */
-  cost: number;
   /** 助手响应次数（不是会话数）。 */
   calls: number;
-  /** 1 = 这一天里至少有一笔是估的。 */
-  estimated: number;
   totalTokens: number;
   /** `cacheRead / (input + cacheRead + cacheWrite)`；分母为 0 时是 `null`。 */
   cacheHitRatio: number | null;
@@ -177,27 +171,6 @@ export function formatCompactTokens(value: number): string {
   return String(Math.round(value));
 }
 
-/**
- * 花费：实报与估价混在一列，小数位按大小给（小于 1 美元看 4 位，否则 2 位）。`$` 是 `usage.cost.total` 的口径
- * （pi-ai 的目录价就是美元），不是本地货币换算。
- */
-export function formatUsageCost(value: number): string {
-  if (!Number.isFinite(value) || value <= 0) return '$0';
-  if (value < 1) return `$${value.toFixed(4)}`;
-  return `$${value.toFixed(2)}`;
-}
-
-/** 坐标轴上的美元刻度：去掉无意义的尾部 0，避免把 0.015 显示成 `$0.0150` 过宽。 */
-export function formatAxisCost(value: number): string {
-  if (!Number.isFinite(value) || value <= 0) return '$0';
-  if (value >= 10) return `$${Number(value.toFixed(1))}`;
-  if (value >= 1) return `$${Number(value.toFixed(2))}`;
-  return `$${Number(value.toFixed(4))}`;
-}
-
-/** 「估算」标记的 hover 说明。 */
-export const USAGE_ESTIMATED_HINT = '这一天里至少有一笔不是供应商实报，花费与用量按目录价估算。';
-
 const DAY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const MAX_GAP_FILL_DAYS = 120;
 
@@ -275,9 +248,7 @@ export function buildUsageChartSeries(payload: UsagePayload): UsageDayRow[] {
         output: 0,
         cacheRead: 0,
         cacheWrite: 0,
-        cost: 0,
         calls: 0,
-        estimated: 0,
         totalTokens: 0,
         cacheHitRatio: null,
       },

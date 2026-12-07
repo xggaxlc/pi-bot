@@ -41,9 +41,7 @@ interface Plant {
   output?: number;
   cacheRead?: number;
   cacheWrite?: number;
-  cost?: number;
   calls?: number;
-  estimated?: number;
 }
 
 /** 往日表插一行（表结构与写侧同一份，见 `createUsageSchema()`）。 */
@@ -62,9 +60,9 @@ function plant(part: Plant): void {
       part.output ?? 0,
       part.cacheRead ?? 0,
       part.cacheWrite ?? 0,
-      part.cost ?? 0,
+      0,
       part.calls ?? 0,
-      part.estimated ?? 0,
+      0,
     );
 }
 
@@ -79,9 +77,7 @@ interface UsageBody {
     output: number;
     cacheRead: number;
     cacheWrite: number;
-    cost: number;
     calls: number;
-    estimated: number;
     totalTokens: number;
     cacheHitRatio: number | null;
   }>;
@@ -103,9 +99,9 @@ test('日历日加减跨月 / 跨年 / 闰日（默认窗口的算术基座）',
 });
 
 test('默认窗口：今天（当天闭区间）、带 timezone；显式 7 天闭区间不含第 8 天', async () => {
-  plant({ day: TODAY, botId: 'bot-window', input: 100, output: 20, cacheRead: 30, cacheWrite: 5, cost: 0.5, calls: 3 });
-  plant({ day: shiftUsageDay(TODAY, -3), botId: 'bot-window', input: 10, output: 2, cacheRead: 0, cacheWrite: 0, cost: 0.1 });
-  plant({ day: shiftUsageDay(TODAY, -6), botId: 'bot-window', input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0.01 });
+  plant({ day: TODAY, botId: 'bot-window', input: 100, output: 20, cacheRead: 30, cacheWrite: 5, calls: 3 });
+  plant({ day: shiftUsageDay(TODAY, -3), botId: 'bot-window', input: 10, output: 2, cacheRead: 0, cacheWrite: 0 });
+  plant({ day: shiftUsageDay(TODAY, -6), botId: 'bot-window', input: 1, output: 1, cacheRead: 0, cacheWrite: 0 });
   plant({ day: shiftUsageDay(TODAY, -7), botId: 'bot-window', input: 999, output: 999, cacheRead: 999, cacheWrite: 999 });
 
   // 不带 from/to：默认只查今天
@@ -135,9 +131,9 @@ test('默认窗口：今天（当天闭区间）、带 timezone；显式 7 天�
 
 test('聚合与 totalTokens：一天一行（跨 Bot / 跨模型求和），total 是各列求和', async () => {
   // 同一天两个模型 + 两个 Bot，接口按天折叠成一行；四列 token 各自相加。
-  plant({ day: '2026-01-10', botId: 'bot-a', model: 'p/m1', input: 100, output: 20, cacheRead: 30, cacheWrite: 5, cost: 0.5, calls: 2 });
-  plant({ day: '2026-01-10', botId: 'bot-b', model: 'p/m2', input: 10, output: 2, cacheRead: 3, cacheWrite: 1, cost: 0.05, calls: 1 });
-  plant({ day: '2026-01-11', botId: 'bot-a', model: 'p/m1', input: 7, output: 3, cacheRead: 1, cacheWrite: 0, cost: 0.02, calls: 1 });
+  plant({ day: '2026-01-10', botId: 'bot-a', model: 'p/m1', input: 100, output: 20, cacheRead: 30, cacheWrite: 5, calls: 2 });
+  plant({ day: '2026-01-10', botId: 'bot-b', model: 'p/m2', input: 10, output: 2, cacheRead: 3, cacheWrite: 1, calls: 1 });
+  plant({ day: '2026-01-11', botId: 'bot-a', model: 'p/m1', input: 7, output: 3, cacheRead: 1, cacheWrite: 0, calls: 1 });
 
   const { status, body } = await get('?from=2026-01-10&to=2026-01-11');
   assert.equal(status, 200);
@@ -149,7 +145,6 @@ test('聚合与 totalTokens：一天一行（跨 Bot / 跨模型求和），tota
   assert.equal(day10.cacheRead, 33);
   assert.equal(day10.cacheWrite, 6);
   assert.equal(day10.calls, 3);
-  assert.equal(day10.cost, 0.55);
   assert.equal(day10.totalTokens, 110 + 22 + 33 + 6, 'totalTokens = input + output + cacheRead + cacheWrite');
 
   assert.equal(body.total.input, 117);
