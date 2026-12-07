@@ -531,3 +531,48 @@ test('4. 原生 DM 工具调用后第 2 步失败（绕过 afterRun）：handleL
   assert.equal(rows[0].output, COMPLETION_TOKENS);
   assert.equal(rows[0].cache_read, CACHE_READ_TOKENS);
 });
+
+test('5. ACP 轮次差量为 0：不把累计值未增长的轮次当成供应商实报 $0，按目录价估算', async () => {
+  await setupFakeAgent('fake-usage-zero-delta');
+  const created = await apiJson('POST', '/api/bots', {
+    name: 'ACP-零差量估算',
+    acpAgentId: 'fake-usage-zero-delta',
+  });
+  assert.equal(created.status, 200);
+  const botId = created.data.id as string;
+  const dm = await platform.ensureDmThread(botId);
+  const cid = String(dm.id);
+
+  // 第 1 轮：新会话累计 cost 从 0 起算，首包前报 0.12 建立基线（实报）
+  const r1 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: 'COST_USD:0.12 TOKEN_USAGE:{"inputTokens":1000,"outputTokens":100}',
+  });
+  assert.equal(r1.status, 200);
+  await waitForThreadIdle(cid, 2);
+
+  let rows = await waitFor(() => {
+    const cur = usageRows(botId);
+    return cur.length === 1 && cur[0].calls === 1 ? cur : false;
+  }, 'zero-delta baseline turn recorded');
+  assert.equal(rows[0].estimated, 0);
+  assertApprox(rows[0].cost, 0.12, 'turn 1 reported cost');
+
+  // 第 2 轮（热会话）：首包前仍只报累计 0.12，本轮差量为 0；但 PromptResponse.usage 确有 token。
+  // 这一轮不能记成供应商实报的 $0，必须走目录价估算：100k*$2/1M + 5k*$10/1M + 50k*$0.2/1M = 0.26。
+  const r2 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: 'COST_USD:0.12 TOKEN_USAGE:{"inputTokens":100000,"outputTokens":5000,"cachedReadTokens":50000,"cachedWriteTokens":0}',
+  });
+  assert.equal(r2.status, 200);
+  await waitForThreadIdle(cid, 4);
+
+  rows = await waitFor(() => {
+    const cur = usageRows(botId);
+    return cur.length === 1 && cur[0].calls === 2 ? cur : false;
+  }, 'zero-delta turn settled');
+  assert.equal(rows[0].input, 101000);
+  assert.equal(rows[0].output, 5100);
+  assert.equal(rows[0].cache_read, 50000);
+  assert.equal(rows[0].estimated, 1, 'delta=0 must be estimated, not reported $0');
+  assert.notEqual(rows[0].cost, 0, 'delta=0 must not be recorded as reported $0');
+  assertApprox(rows[0].cost, 0.12 + 0.26, 'turn 2 catalog estimate added');
+});
