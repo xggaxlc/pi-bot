@@ -576,3 +576,97 @@ test('5. ACP 轮次差量为 0：不把累计值未增长的轮次当成供应�
   assert.notEqual(rows[0].cost, 0, 'delta=0 must not be recorded as reported $0');
   assertApprox(rows[0].cost, 0.12 + 0.26, 'turn 2 catalog estimate added');
 });
+
+test('6. ACP 跨轮恢复上报：中间轮无 cost 估算后，下一轮累计差额不再重复计入已估算区间', async () => {
+  await setupFakeAgent('fake-usage-cost-gap');
+  const created = await apiJson('POST', '/api/bots', {
+    name: 'ACP-跨轮成本缺口',
+    acpAgentId: 'fake-usage-cost-gap',
+  });
+  assert.equal(created.status, 200);
+  const botId = created.data.id as string;
+  const dm = await platform.ensureDmThread(botId);
+  const cid = String(dm.id);
+  // usage_daily.estimated 是「当天同模型桶只要估算过一次就保持 1」的 MAX 口径，不会回落到 0；
+  // 这里直接观察每轮交给 recordAcpTurnUsage 的 tokenUsage.costUsd：undefined 即本轮按估算入账，
+  // 有值即本轮按实报差量入账（recordAcpTurnUsage 只有这时才写 estimated=0）。
+  const acpDirect = (platform as unknown as {
+    conversations: {
+      acpDirect: {
+        deps: { onAcpTurnUsage?: (report: { tokenUsage?: { costUsd?: number } }) => void };
+      };
+    };
+  }).conversations.acpDirect;
+  const originalOnAcpTurnUsage = acpDirect.deps.onAcpTurnUsage;
+  const turnCostUsd: Array<number | undefined> = [];
+  acpDirect.deps.onAcpTurnUsage = (report) => {
+    turnCostUsd.push(report.tokenUsage?.costUsd);
+    originalOnAcpTurnUsage?.(report);
+  };
+  const gapTokens =
+    'TOKEN_USAGE:{"inputTokens":100000,"outputTokens":5000,"cachedReadTokens":50000,"cachedWriteTokens":0}';
+
+  // 第 1 轮：新会话报累计 0.12，作为本轮实报。
+  const r1 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: 'COST_USD:0.12 TOKEN_USAGE:{"inputTokens":1000,"outputTokens":200,"cachedReadTokens":3000,"cachedWriteTokens":50}',
+  });
+  assert.equal(r1.status, 200);
+  await waitForThreadIdle(cid, 2);
+
+  let rows = await waitFor(() => {
+    const cur = usageRows(botId);
+    return cur.length === 1 && cur[0].calls === 1 ? cur : false;
+  }, 'cost-gap turn 1 usage recorded');
+  assert.equal(rows[0].estimated, 0);
+  assertApprox(rows[0].cost, 0.12, 'turn 1 reported cost');
+  assertApprox(turnCostUsd[0]!, 0.12, 'turn 1 reported delta');
+
+  // 第 2 轮：完全不报 cost，只能按目录价估算 0.26；这一轮结束后基线必须失效。
+  const r2 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: gapTokens,
+  });
+  assert.equal(r2.status, 200);
+  await waitForThreadIdle(cid, 4);
+
+  rows = await waitFor(() => {
+    const cur = usageRows(botId);
+    return cur.length === 1 && cur[0].calls === 2 ? cur : false;
+  }, 'cost-gap turn 2 estimated');
+  assert.equal(rows[0].estimated, 1, 'cost-less turn must be estimated');
+  assert.equal(turnCostUsd[1], undefined, 'turn 2 must not report a cost delta');
+  assertApprox(rows[0].cost, 0.12 + 0.26, 'turn 2 catalog estimate added');
+
+  // 第 3 轮：累计 cost 恢复上报 0.64。首个上报只能当新基线，本轮仍按目录价估算 0.26，
+  // 不能把 0.64 - 0.12 = 0.52 整段记进来（其中 0.26 已在第 2 轮估算过）。
+  const r3 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: `COST_USD:0.64 ${gapTokens}`,
+  });
+  assert.equal(r3.status, 200);
+  await waitForThreadIdle(cid, 6);
+
+  rows = await waitFor(() => {
+    const cur = usageRows(botId);
+    return cur.length === 1 && cur[0].calls === 3 ? cur : false;
+  }, 'cost-gap turn 3 re-baselined');
+  assertApprox(rows[0].cost, 0.64, 'turn 3 cumulative must not double count the gap');
+  assert.equal(rows[0].estimated, 1, 're-baseline turn must be estimated');
+  assert.equal(turnCostUsd[2], undefined, 'turn 3 first cost report is the new baseline');
+
+  // 第 4 轮：基线已重建，0.70 - 0.64 = 0.06 恢复实报差量。
+  const r4 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: `COST_USD:0.70 ${gapTokens}`,
+  });
+  assert.equal(r4.status, 200);
+  await waitForThreadIdle(cid, 8);
+
+  rows = await waitFor(() => {
+    const cur = usageRows(botId);
+    return cur.length === 1 && cur[0].calls === 4 ? cur : false;
+  }, 'cost-gap turn 4 delta restored');
+  assertApprox(rows[0].cost, 0.70, 'turn 4 delta 0.06 appended');
+  const turn4CostUsd = turnCostUsd[3];
+  assert.notEqual(turn4CostUsd, undefined, 'turn 4 must report a cost delta (estimated=0)');
+  assertApprox(turn4CostUsd!, 0.06, 'turn 4 reported delta');
+  assert.equal(turnCostUsd.length, 4, 'each turn reports usage exactly once');
+  acpDirect.deps.onAcpTurnUsage = originalOnAcpTurnUsage;
+});
