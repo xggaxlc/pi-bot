@@ -42,8 +42,8 @@ export function reportToUserToolDefinition(): McpToolDef {
     inputSchema: {
       type: 'object',
       properties: {
-        text: { type: 'string', description: '进展或阻塞说明正文，最多 500 字。' },
-        kind: { type: 'string', description: 'progress（默认）/ result / decision / blocked / plan_change。' },
+        text: { type: 'string', description: '进展概要或决定卡问题概要，最多 500 字（长背景先发在普通回复里）。' },
+        kind: { type: 'string', description: 'progress（任务/分身默认）/ result / decision（主对话只用此项）/ blocked / plan_change。' },
         options: {
           type: 'array',
           description: 'decision 用的 2-4 个选项 { label, description?, recommended? }',

@@ -314,11 +314,27 @@ test('edit: mismatch throws original error plus closest line snippet, skips >512
 // ------------------------------------------------------------------ 4. report_to_user
 
 test('report_to_user: progress/plan_change auto-truncate >500 code points, decision/result/blocked reject', async () => {
-  const bot = platform.store.createBot({ name: 'P0ReportBot' });
+  const bot = platform.store.createBot({ name: 'P0ReportBot', model: { provider: 'nope', modelId: 'nope' } });
   const dmId = String((await platform.ensureDmThread(bot.id)).id);
+  const spawned = await platform.work.spawnSubagent({
+    conversationId: dmId,
+    spec: 'P0 截断测试',
+    title: 'P0 截断测试',
+  });
+  assert.equal(spawned.ok, true, spawned.message);
+  let subConv = '';
+  for (let i = 0; i < 120; i += 1) {
+    const found = platform.db.getSubagent(spawned.runId!)?.subagentConversationId;
+    if (found) {
+      subConv = found;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.ok(subConv, 'subagent conversation opened');
 
   const pRes = await platform.reportToUser(
-    { fromBotId: bot.id, conversationId: dmId, text: '进'.repeat(505), kind: 'progress' },
+    { fromBotId: bot.id, conversationId: subConv, text: '进'.repeat(505), kind: 'progress' },
     { now: Date.now() },
   );
   assert.equal(pRes.ok, true);

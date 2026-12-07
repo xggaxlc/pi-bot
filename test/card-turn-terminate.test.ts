@@ -304,7 +304,7 @@ test('report_to_user(decision) in DM terminates the turn after 1 LLM request wit
   assert.ok(entriesAfterResume.some((e) => e.role === 'assistant' && e.text.includes('好的，按方案 A 继续')));
 });
 
-test('report_to_user(progress) in DM does NOT terminate the turn early', async () => {
+test('report_to_user(progress) in DM is rejected without writing work-progress and continues to normal reply', async () => {
   const bot = platform.store.createBot({ name: 'ProgressNoTerminateBot', model: fakeModel });
   const dm = await platform.ensureDmThread(bot.id);
   const convId = String(dm.id);
@@ -319,8 +319,14 @@ test('report_to_user(progress) in DM does NOT terminate the turn early', async (
     return items.some((e) => e.role === 'assistant' && e.text.includes('SURPRISE_TRAILING_TEXT')) ? items : false;
   }, 'progress round completed with follow-up LLM turn');
 
-  assert.equal(llmRequests - reqBefore, 2, 'non-decision report_to_user must continue to a second LLM request');
-  assert.ok(entries.some((e) => e.role === 'work-progress' && e.progressKind === 'progress'));
+  assert.equal(llmRequests - reqBefore, 2, 'rejected non-decision report_to_user must continue to a second LLM request');
+  assert.equal(
+    entries.some((e) => e.role === 'work-progress' && e.progressKind === 'progress'),
+    false,
+    'DM non-decision report_to_user must not write a work-progress entry',
+  );
+  const toolEntry = entries.find((e) => e.role === 'tool' && e.toolName === 'report_to_user');
+  assert.equal(toolEntry?.failed, true);
 });
 
 test('report_to_user(decision) in subagent/parent session does NOT set terminate=true', async () => {

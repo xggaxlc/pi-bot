@@ -170,7 +170,13 @@ test('ts comes from the writer (`data.at`), seq is the durable ordering key', as
 
   // A real write through the platform: `reportToUser` appends an `app.work-progress` with `at` (C1-d / D148).
   const before = Date.now();
-  await platform.reportToUser({ fromBotId: named.id, conversationId, text: '带时间戳的写入' });
+  await platform.reportToUser({
+    fromBotId: named.id,
+    conversationId,
+    text: '带时间戳的写入',
+    kind: 'decision',
+    options: [{ label: '继续' }, { label: '取消' }],
+  });
   const after = Date.now();
 
   const latest = await page('limit=1');

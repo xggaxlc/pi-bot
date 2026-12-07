@@ -557,3 +557,25 @@ test('运行中的卡不再绘制「插话」按钮，provider_error 给「重�
   assert.match(provider, />重试</);
   assert.equal(provider.includes('继续交代'), false, '不是「继续交代」（那是 turn_limit 的文案）');
 });
+
+test('WorkCard 区分 progressKind 阶段标签、展示已截断标记，且列表不再被 whitespace-pre-wrap 拆行', async () => {
+  const entries = [
+    dispatchTool('t-kind'),
+    entry({
+      kind: 'app.work-progress',
+      role: 'work-progress',
+      workId: 't-kind',
+      progressKind: 'blocked',
+      text: '需要确认两个问题：\n\n1. 保留旧列吗\n\n2. 需要迁移吗',
+      truncated: true,
+    }),
+  ];
+  const card = buildWorkCardLayout(entries).cards[0];
+  assert.match(card.latest, /^卡住了：/);
+  const expanded = await renderUi(h(WorkCard, { card, expanded: true, peerBot: PEER, allBots: [BOT, PEER] }));
+  assert.match(expanded, />卡住了</);
+  assert.match(expanded, /data-truncated=""/);
+  assert.match(expanded, />已截断</);
+  assert.match(expanded, /<ol[^>]*whitespace-normal[^>]*>/);
+  assert.equal(expanded.includes('whitespace-pre-wrap line-clamp-6'), false);
+});

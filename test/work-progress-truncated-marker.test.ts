@@ -26,6 +26,27 @@ const noModel = { provider: 'nope', modelId: 'nope' };
 const bot = platform.store.createBot({ name: 'TRUNC-MARK', model: noModel });
 const dm = String((await platform.ensureDmThread(bot.id)).id);
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+async function waitFor<T>(read: () => T | undefined | '' | null, what: string): Promise<T> {
+  for (let i = 0; i < 120; i += 1) {
+    const value = read();
+    if (value) return value as T;
+    await sleep(50);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+const spawned = await platform.work.spawnSubagent({
+  conversationId: dm,
+  spec: 'WP-TRUNC 截断标记',
+  title: '截断标记测试',
+});
+assert.equal(spawned.ok, true, spawned.message);
+const subagentConversation = await waitFor(
+  () => platform.db.getSubagent(spawned.runId!)?.subagentConversationId,
+  'subagent conversation',
+);
+
 after(async () => {
   await platform.stop();
   fs.rmSync(data, { recursive: true, force: true });
@@ -53,7 +74,7 @@ async function projectedProgress() {
 }
 
 const report = (input: Record<string, unknown>, now: number) =>
-  platform.reportToUser({ fromBotId: bot.id, conversationId: dm, ...input } as never, { now });
+  platform.reportToUser({ fromBotId: bot.id, conversationId: subagentConversation, ...input } as never, { now });
 
 const T0 = Date.now();
 

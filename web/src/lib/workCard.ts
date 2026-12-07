@@ -36,7 +36,18 @@ export interface WorkStage {
   text: string;
   /** 折叠态「最新」一行用的摘要 */
   summary: string;
+  /** 正文被平台截断过（`report_to_user` 的 `progress` / `plan_change` 超 500 字）。 */
+  truncated?: boolean;
 }
+
+/** `work-progress` 的种类前缀（C1-d / D148），供工作卡阶段与独立进展行共用。 */
+export const PROGRESS_LABEL: Record<string, string> = {
+  progress: '进展',
+  result: '结论',
+  blocked: '卡住了',
+  plan_change: '换了做法',
+  decision: '需要你决定',
+};
 
 /** 这张卡是谁的活：派给别的 Bot / 别的 Bot 派来的 / 自己的后台任务（私有分身）。 */
 export type WorkDirection = 'outbound' | 'inbound' | 'subagent';
@@ -143,7 +154,7 @@ function stageLabel(kind: WorkStageKind, direction: WorkDirection, entry: Thread
     case 'reply':
       return direction === 'subagent' ? '分身回执' : '交付回执';
     case 'progress':
-      return '进展';
+      return PROGRESS_LABEL[entry.progressKind ?? 'progress'] ?? '进展';
     case 'round':
       return '后台一轮结束';
     default:
@@ -274,6 +285,7 @@ function buildCard(taskId: string, items: GroupItem[], taskRow: BoardTask | unde
       label: stageLabel(kind, direction, entry),
       text,
       summary,
+      ...(entry.truncated ? { truncated: true } : {}),
     };
   });
 

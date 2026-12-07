@@ -43,30 +43,28 @@ export const SystemNoteRow: React.FC<{
 };
 
 /**
- * 进展正文：左侧种类前缀 + markdown 渲染的正文。
+ * 进展正文（历史记录或未折进工作卡的独立进展条目）：顶部类型胶囊 + 全宽 markdown 正文。
  *
- * 前缀与正文是**同一行**（flex + `items-baseline`）：正文首行和前缀对齐，`InlineMarkdown` 里出现的段落 /
- * 列表 / 代码块各自成块往下排。`React.memo` 按 `text` + `progressKind` 比较：进展是流式更新的（一拍一条
- * 新 entry），正文没变就不该重解析 markdown。
- *
- * `truncated` 由后端写：这条正文被平台截断过，末尾那个 `…` 不是人手写的省略号，所以种类前缀后面挂一个「已截断」
- * 小标记。样式只用现有 design token（`--border-subtle` / `--text-muted` / `--radius-xs`），不新增颜色变量。
+ * `React.memo` 按 `text` + `progressKind` + `truncated` 比较：正文没变就不重解析 markdown。
+ * 不在外层容器加 `whitespace-pre-wrap`（由 `InlineMarkdown` 在段落内部处理单换行），避免把列表序号顶到单独一行。
  */
 const WorkProgressText = React.memo(
   ({ text, progressKind, truncated }: { text: string; progressKind?: string; truncated?: boolean }) => (
-    <div className="flex min-w-0 max-w-[760px] items-baseline gap-1.5 text-xs leading-[1.55] text-[var(--text-secondary)]">
-      <span className="shrink-0 whitespace-nowrap font-medium text-[var(--text-muted)]">
-        {PROGRESS_LABEL[progressKind ?? 'progress'] ?? '进展'}
-      </span>
-      {truncated ? (
-        <span
-          className="shrink-0 whitespace-nowrap rounded-[var(--radius-xs)] border border-[var(--border-subtle)] px-1 text-[10.5px] leading-[1.6] text-[var(--text-muted)]"
-          data-truncated=""
-        >
-          已截断
+    <div className="min-w-0 max-w-[760px] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_45%,transparent)] px-3 py-2 text-xs leading-[1.6] text-[var(--text-secondary)]">
+      <div className="mb-1 flex items-center gap-1.5">
+        <span className="inline-flex items-center rounded-[var(--radius-xs)] bg-[var(--bg-surface-2)] px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-[var(--text-muted)]">
+          {PROGRESS_LABEL[progressKind ?? 'progress'] ?? '进展'}
         </span>
-      ) : null}
-      <div className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+        {truncated ? (
+          <span
+            className="inline-flex items-center rounded-[var(--radius-xs)] border border-[var(--border-subtle)] px-1 py-0.5 text-[10px] leading-none text-[var(--text-muted)]"
+            data-truncated=""
+          >
+            已截断
+          </span>
+        ) : null}
+      </div>
+      <div className="min-w-0 break-words [overflow-wrap:anywhere] space-y-1">
         <InlineMarkdown text={text} />
       </div>
     </div>

@@ -44,7 +44,8 @@ function flatten(children: React.ReactNode): string {
  * 让 React 把每个节点当新元素卸载重挂。
  */
 const INLINE_COMPONENTS: Components = {
-  p: ({ children }) => <p className="m-0">{children}</p>,
+  // 段内单换行保留，而列表/引用/表格外层禁用 pre-wrap，避免 mdast 插入的节点换行符把列表序号顶到单独一行。
+  p: ({ children }) => <p className="m-0 whitespace-pre-wrap">{children}</p>,
   h1: Heading,
   h2: Heading,
   h3: Heading,
@@ -85,11 +86,11 @@ const INLINE_COMPONENTS: Components = {
       {children}
     </pre>
   ),
-  ul: ({ children }) => <ul className="my-0.5 list-disc pl-4">{children}</ul>,
-  ol: ({ children }) => <ol className="my-0.5 list-decimal pl-4">{children}</ol>,
-  li: ({ children }) => <li className="m-0">{children}</li>,
+  ul: ({ children }) => <ul className="my-1 list-disc pl-4 whitespace-normal space-y-0.5">{children}</ul>,
+  ol: ({ children }) => <ol className="my-1 list-decimal pl-4 whitespace-normal space-y-0.5">{children}</ol>,
+  li: ({ children }) => <li className="m-0 whitespace-normal [&>p]:m-0">{children}</li>,
   blockquote: ({ children }) => (
-    <blockquote className="my-0.5 border-l-2 border-[var(--border-strong)] pl-2 text-[var(--text-muted)]">
+    <blockquote className="my-0.5 border-l-2 border-[var(--border-strong)] pl-2 text-[var(--text-muted)] whitespace-normal">
       {children}
     </blockquote>
   ),
@@ -106,7 +107,7 @@ const INLINE_COMPONENTS: Components = {
     );
   },
   table: ({ children }) => (
-    <div className="my-1 max-w-full overflow-x-auto">
+    <div className="my-1 max-w-full overflow-x-auto whitespace-normal">
       <table className="w-full border-collapse text-[11px]">{children}</table>
     </div>
   ),

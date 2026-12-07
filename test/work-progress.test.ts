@@ -83,42 +83,104 @@ const subagentRow = (id: string, parentConversationId: string, botId: string, co
 
 // ------------------------------------------------------------------ writes
 
-test('主会话：一条 app.work-progress，不再写 app.note', async () => {
-  const before = Date.now();
-  const result = await platform.reportToUser(
-    { fromBotId: alpha.id, conversationId: alphaDm, text: '读完 3 条评审意见' },
-    { now: before },
+test('主对话：非 decision 一律拒绝且不写库，只允许 decision 挂决定卡', async () => {
+  const beforeCount = (await rawEntries(alphaDm)).length;
+  for (const kind of [undefined, 'progress', 'result', 'blocked', 'plan_change'] as const) {
+    const res = await platform.reportToUser(
+      { fromBotId: alpha.id, conversationId: alphaDm, text: '主对话直接说话', ...(kind ? { kind } : {}) },
+      { now: Date.now() },
+    );
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'dm_non_decision');
+    assert.match(res.message, /主对话里可以直接回复用户/);
+    assert.match(res.message, /这次没有写出。/);
+  }
+  assert.equal((await rawEntries(alphaDm)).length, beforeCount, 'nothing written for DM non-decision');
+
+  const decision = await platform.reportToUser(
+    {
+      fromBotId: alpha.id,
+      conversationId: alphaDm,
+      text: '主对话拍板',
+      kind: 'decision',
+      options: [{ label: '方案一' }, { label: '方案二' }],
+    },
+    { now: Date.now() },
   );
-  assert.equal(result.ok, true);
-  assert.equal(result.code, 'written');
-  assert.equal(result.message, '已写到这条聊天。');
-  assert.ok(result.progressId, 'the entry id comes back as progressId');
-
-  const kinds = await rawKinds(alphaDm);
-  assert.equal(kinds.at(-1), 'app.work-progress');
-  assert.equal(kinds.includes('app.note'), false, 'no app.note any more');
-
+  assert.equal(decision.ok, true);
+  assert.equal(decision.code, 'written');
+  assert.equal(decision.terminate, true);
   const card = (await progressOf(alphaDm)).at(-1)!;
-  assert.equal(card.id, result.progressId);
-  assert.equal(card.progressKind, 'progress');
-  assert.equal(card.workId, undefined, 'a plain progress in the dm carries no work id');
-  assert.equal(card.text, '读完 3 条评审意见');
-  assert.equal(card.ts, before, 'ts comes from data.at');
+  assert.equal(card.workId, `dm:${alphaDm}`);
+  assert.equal(card.progressKind, 'decision');
 });
 
-test('result 与 blocked 不进限频窗口，连写两条都在', async () => {
+test('定时任务会话：report_to_user 一律拒绝，引导走 routine_complete', async () => {
+  const created = await platform.createScheduledTask({
+    botId: alpha.id,
+    title: '定时巡检拒绝测试',
+    prompt: '检查一下',
+    kind: 'every',
+    every: '1h',
+    enabled: false,
+    timezone: 'UTC',
+  });
+  assert.equal(created.ok, true, created.ok ? undefined : created.message);
+  const scheduleId = created.schedule.id;
+  try {
+    const trigger = await platform.triggerScheduledTaskNow(scheduleId);
+    assert.equal(trigger.ok, true, trigger.ok ? undefined : trigger.message);
+    const workerConv = await waitFor(
+      () => platform.db.listScheduledTaskRuns({ scheduleId })[0]?.workerConversationId ?? undefined,
+      'routine worker conversation',
+    );
+    const progressRes = await platform.reportToUser(
+      { fromBotId: alpha.id, conversationId: workerConv, text: '巡检中', kind: 'progress' },
+      { now: Date.now() },
+    );
+    assert.equal(progressRes.ok, false);
+    assert.equal(progressRes.code, 'bad_session');
+    assert.match(progressRes.message, /routine_complete/);
+
+    const decisionRes = await platform.reportToUser(
+      {
+        fromBotId: alpha.id,
+        conversationId: workerConv,
+        text: '要不要修复',
+        kind: 'decision',
+        options: [{ label: '修' }, { label: '不修' }],
+      },
+      { now: Date.now() },
+    );
+    assert.equal(decisionRes.ok, false);
+    assert.equal(decisionRes.code, 'routine_decision');
+  } finally {
+    await platform.deleteScheduledTask(scheduleId);
+  }
+});
+
+test('result 与 blocked 不进限频窗口，连写两条都在（分身向父会话写）', async () => {
+  const spawned = await platform.work.spawnSubagent({
+    conversationId: alphaDm,
+    spec: 'WP-RES 分身结果测试',
+    title: '分身结果测试',
+  });
+  assert.equal(spawned.ok, true, spawned.message);
+  const runId = spawned.runId!;
+  const subConv = await waitFor(() => platform.db.getSubagent(runId)?.subagentConversationId, 'subagent conv');
+
   const base = Date.now();
   const first = await platform.reportToUser(
-    { fromBotId: alpha.id, conversationId: alphaDm, text: '结论一', kind: 'result' },
+    { fromBotId: alpha.id, conversationId: subConv, text: '结论一', kind: 'result' },
     { now: base },
   );
   const second = await platform.reportToUser(
-    { fromBotId: alpha.id, conversationId: alphaDm, text: '结论二', kind: 'result' },
+    { fromBotId: alpha.id, conversationId: subConv, text: '结论二', kind: 'result' },
     { now: base + 1 },
   );
   assert.equal(first.code, 'written');
   assert.equal(second.code, 'written');
-  const results = (await progressOf(alphaDm)).filter((entry) => entry.progressKind === 'result');
+  const results = (await progressOf(alphaDm)).filter((entry) => entry.workId === runId && entry.progressKind === 'result');
   assert.deepEqual(
     results.map((entry) => entry.text),
     ['结论一', '结论二'],
@@ -183,9 +245,18 @@ test('工单会话：只写派单方会话，执行方 dm 与工单会话都不�
 test('限频只挡 progress / plan_change，60 秒刚好放行', async () => {
   const gamma = platform.store.createBot({ name: 'GAMMA-WP', model: noModel });
   const gammaDm = String((await platform.ensureDmThread(gamma.id)).id);
+  const spawned = await platform.work.spawnSubagent({
+    conversationId: gammaDm,
+    spec: 'WP-RATE 限频测试',
+    title: '限频测试',
+  });
+  assert.equal(spawned.ok, true, spawned.message);
+  const runId = spawned.runId!;
+  const gammaSub = await waitFor(() => platform.db.getSubagent(runId)?.subagentConversationId, 'gamma subagent conv');
+
   const t0 = Date.now();
   const write = (kind: 'progress' | 'plan_change' | 'result' | 'blocked', offsetMs: number) =>
-    platform.reportToUser({ fromBotId: gamma.id, conversationId: gammaDm, text: `${kind}@${offsetMs}`, kind }, { now: t0 + offsetMs });
+    platform.reportToUser({ fromBotId: gamma.id, conversationId: gammaSub, text: `${kind}@${offsetMs}`, kind }, { now: t0 + offsetMs });
 
   const first = await write('progress', 0);
   assert.equal(first.code, 'written');
@@ -196,7 +267,7 @@ test('限频只挡 progress / plan_change，60 秒刚好放行', async () => {
   assert.match(merged.message, /这 60 秒内已有一条进展/);
   assert.match(merged.message, /约 59 秒后可以再写/);
 
-  const bucket = `${gammaDm}:dm:${gammaDm}`;
+  const bucket = `${gammaDm}:${runId}`;
   assert.equal(platform.db.lastProgressAt(bucket), t0);
 
   const result = await write('result', 2_000);
@@ -213,7 +284,7 @@ test('限频只挡 progress / plan_change，60 秒刚好放行', async () => {
   assert.equal(atWindow.code, 'written', 'exactly 60s later is allowed');
   assert.equal(platform.db.lastProgressAt(bucket), t0 + PROGRESS_WINDOW_MS);
 
-  const texts = (await progressOf(gammaDm)).map((entry) => entry.text);
+  const texts = (await progressOf(gammaDm)).filter((entry) => entry.workId === runId).map((entry) => entry.text);
   assert.deepEqual(texts, ['progress@0', 'result@2000', 'blocked@3000', `progress@${PROGRESS_WINDOW_MS}`]);
 });
 
@@ -266,10 +337,17 @@ test('参数不合法时不写 entry，文案说明这次没有写出', async ()
 test('progress / plan_change 超过 500 字时自动截断至 500 码点并附提示', async () => {
   const deltaBot = platform.store.createBot({ name: 'DELTA-WP', model: noModel });
   const deltaDm = String((await platform.ensureDmThread(deltaBot.id)).id);
+  const spawned = await platform.work.spawnSubagent({
+    conversationId: deltaDm,
+    spec: 'WP-CLIP 截断测试',
+    title: '截断测试',
+  });
+  assert.equal(spawned.ok, true, spawned.message);
+  const deltaSub = await waitFor(() => platform.db.getSubagent(spawned.runId!)?.subagentConversationId, 'delta subagent conv');
   const longText = '🚀'.repeat(505);
   const t0 = Date.now();
   const res = await platform.reportToUser(
-    { fromBotId: deltaBot.id, conversationId: deltaDm, text: longText, kind: 'progress' },
+    { fromBotId: deltaBot.id, conversationId: deltaSub, text: longText, kind: 'progress' },
     { now: t0 },
   );
   assert.equal(res.ok, true, res.message);
@@ -281,7 +359,7 @@ test('progress / plan_change 超过 500 字时自动截断至 500 码点并附�
   assert.ok(card.text.endsWith('…'));
 
   const planRes = await platform.reportToUser(
-    { fromBotId: deltaBot.id, conversationId: deltaDm, text: '步'.repeat(512), kind: 'plan_change' },
+    { fromBotId: deltaBot.id, conversationId: deltaSub, text: '步'.repeat(512), kind: 'plan_change' },
     { now: t0 + PROGRESS_WINDOW_MS },
   );
   assert.equal(planRes.ok, true, planRes.message);

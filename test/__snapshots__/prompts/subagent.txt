@@ -119,7 +119,7 @@
 </guidelines>
 </instructions>
 
-=== tools（25 个，紧凑 JSON 12860 字符；下面是格式化后的同一份）===
+=== tools（25 个，紧凑 JSON 12870 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -780,17 +780,17 @@
     "type": "function",
     "function": {
       "name": "report_to_user",
-      "description": "推送进展或挂决定卡（text 最多 500 字；任务/分身写上级卡，定时任务禁 decision）。主对话单选/多选/步进提问用 decision。",
+      "description": "主对话只用于挂决定卡（kind: 'decision'，单选/多选/分步提问）；任务或分身会话中可报进展/阻塞/结果或挂决定卡（text 最多 500 字）。",
       "parameters": {
         "type": "object",
         "properties": {
           "text": {
             "type": "string",
-            "description": "一条进展的正文，或向用户提问时的简明概要，最多 500 字（长背景先发在普通回复里）。"
+            "description": "进展概要或决定卡问题概要，最多 500 字（长背景先发在普通回复里）。"
           },
           "kind": {
             "type": "string",
-            "description": "progress（默认）/ result / decision / blocked / plan_change。"
+            "description": "progress（任务/分身默认）/ result / decision（主对话只用此项）/ blocked / plan_change。"
           },
           "options": {
             "type": "array",

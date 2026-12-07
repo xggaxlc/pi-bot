@@ -129,3 +129,13 @@ test('memo：按 entry.text + progressKind 比较，markdown 只在正文变了�
   // 正文不再直接当字符串输出（负对照：把这行改回去，本文件前两个用例立刻红）。
   assert.equal(/<span[^>]*>\{PROGRESS_LABEL\[entry\.progressKind[^\n]*\n\s*\{entry\.text\}/.test(source), false);
 });
+
+test('松散有序列表不因外层 whitespace-pre-wrap 把编号顶成单独一行', async () => {
+  const html = await renderProgress('收到。两件事已办：\n\n1. 复审已停：方向既定。\n\n2. 调查已改方向：出清单。');
+  assert.match(html, /<ol[^>]*whitespace-normal[^>]*>/);
+  assert.match(html, /<li[^>]*whitespace-normal[^>]*>/);
+  assert.match(html, /<p[^>]*whitespace-pre-wrap[^>]*>复审已停：方向既定。<\/p>/);
+  // 外层 markdown 容器不再套 whitespace-pre-wrap，避免 <ol> / <li> 里的结构换行符变成可见空行。
+  const source = readWebSource('features/chat/entry/StructuredEntryRows.tsx');
+  assert.equal(source.includes('flex-1 whitespace-pre-wrap'), false);
+});
