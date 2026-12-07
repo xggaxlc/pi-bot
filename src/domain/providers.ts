@@ -568,9 +568,11 @@ function firstNonNegNumber(candidates: readonly unknown[]): number | undefined {
   return undefined;
 }
 
-function scalePerMillion(perToken: number | undefined): number {
-  if (perToken === undefined || perToken === 0) return 0;
-  return Number((perToken * 1_000_000).toPrecision(12));
+function scalePerMillion(perToken: number | undefined): number | undefined {
+  if (perToken === undefined) return undefined;
+  const scaled = perToken * 1_000_000;
+  if (!Number.isFinite(scaled)) return undefined;
+  return Number(scaled.toPrecision(12));
 }
 
 /**
@@ -605,11 +607,18 @@ export function parseModelCost(raw: Record<string, unknown>): ModelCostConfig | 
   if (prompt === undefined && completion === undefined && cacheRead === undefined && cacheWrite === undefined) {
     return undefined;
   }
+  const input = scalePerMillion(prompt);
+  const output = scalePerMillion(completion);
+  const scaledCacheRead = scalePerMillion(cacheRead);
+  const scaledCacheWrite = scalePerMillion(cacheWrite);
+  if (input === undefined && output === undefined && scaledCacheRead === undefined && scaledCacheWrite === undefined) {
+    return undefined;
+  }
   return {
-    input: scalePerMillion(prompt),
-    output: scalePerMillion(completion),
-    cacheRead: scalePerMillion(cacheRead),
-    cacheWrite: scalePerMillion(cacheWrite),
+    input: input ?? 0,
+    output: output ?? 0,
+    cacheRead: scaledCacheRead ?? 0,
+    cacheWrite: scaledCacheWrite ?? 0,
   };
 }
 

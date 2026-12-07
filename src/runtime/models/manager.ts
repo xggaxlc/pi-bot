@@ -604,20 +604,28 @@ export class ModelManager {
     if (typeof ref === 'string') {
       const trimmed = ref.trim();
       if (!trimmed) return undefined;
+      const exact = (model: Model<Api>) =>
+        `${model.provider}/${model.id}` === trimmed || model.id === trimmed;
+      const suffix = (model: Model<Api>) => model.id.endsWith(`/${trimmed}`);
       const configuredIds = this.configuredProviderIds();
       if (configuredIds && configuredIds.size > 0) {
         const exactConfigured = chat.find(
           (model) =>
             configuredIds.has(model.provider) &&
-            (`${model.provider}/${model.id}` === trimmed || model.id === trimmed),
+            hasRealCost(model) &&
+            exact(model),
         );
         if (exactConfigured) return exactConfigured;
+      }
+      const exactMatch = chat.find(exact);
+      if (exactMatch) return exactMatch;
+      if (configuredIds && configuredIds.size > 0) {
         const suffixConfigured = chat.find(
-          (model) => configuredIds.has(model.provider) && model.id.endsWith(`/${trimmed}`),
+          (model) => configuredIds.has(model.provider) && hasRealCost(model) && suffix(model),
         );
         if (suffixConfigured) return suffixConfigured;
       }
-      return chat.find((model) => `${model.provider}/${model.id}` === trimmed || model.id === trimmed);
+      return chat.find(suffix);
     }
     return (
       this.runtime.getModel(ref.provider, ref.modelId) ??
@@ -702,4 +710,18 @@ export class ModelManager {
       all[0];
     return preferred ? { provider: preferred.provider, modelId: preferred.id } : undefined;
   }
+}
+
+/**
+ * A configured catalog entry may only outrank the built-in catalog when it carries a real per-million price.
+ * A zero or missing `cost` is how a proxy entry that reuses a built-in model id ends up making usage-post
+ * estimate $0, so those entries must fall through to the catalog price.
+ */
+function hasRealCost(model: Model<Api>): boolean {
+  const cost = (model as { cost?: Record<string, unknown> }).cost;
+  if (!cost || typeof cost !== 'object') return false;
+  return ['input', 'output', 'cacheRead', 'cacheWrite'].some((field) => {
+    const rate = cost[field];
+    return typeof rate === 'number' && Number.isFinite(rate) && rate > 0;
+  });
 }
