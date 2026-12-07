@@ -7,6 +7,7 @@ import { resolveSettings } from '../domain/settings.js';
 import type { BotConfig, ModelRef, ThinkingLevel, ThreadKind } from '../domain/types.js';
 import { renderPrompt } from '../prompts/render.js';
 import {
+  DM_SESSION_CAPABILITY_VIEW,
   ROUTINE_SESSION_CAPABILITY_VIEW,
   TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW,
   renderCapabilityPrompt,
@@ -161,7 +162,9 @@ export function buildThreadInstructions(params: {
       ? ROUTINE_SESSION_CAPABILITY_VIEW
       : taskOrSubagentSession
         ? TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW
-        : undefined,
+        : thread.kind === 'dm'
+          ? DM_SESSION_CAPABILITY_VIEW
+          : undefined,
   );
   const capabilityParts: string[] = [];
   if (capabilityPrompt) capabilityParts.push(capabilityPrompt);

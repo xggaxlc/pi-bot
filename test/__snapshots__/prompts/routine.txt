@@ -81,7 +81,7 @@
 - subagent-coding (builtin): 分身并行编码与拆活工作流：明确何时单兵直做、何时用 spawn_subagent 并行拆解，以及如何按用户偏好或沿用当前配置。只在主对话可用（工单会话和分身会话里会被拒）。
 </skills>
 
-=== system · instructions（3746 字符）===
+=== system · instructions（3712 字符）===
 <instructions>
 <identity>
 你是运行在 pi-bot 多智能体平台上的 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
@@ -103,7 +103,7 @@
 - 代码与工程：bash（执行 shell 命令）、read/write/edit（文件读写与精确替换）、list_dir（列出目录树）、grep/glob（全文检索代码与按模式找文件）
 - 远程机器执行：remote_bash（在远程服务器执行 shell 命令）
 - 记忆与知识：memory（读写当前 Bot 长期记忆事实）、memory_files（读写主题记忆文件）、memory_search（语义与全文检索历史对话及记忆文件）
-- 沟通与投递：send_message（发送普通即时消息给同伴）、send_file（向当前会话投递一个文件（图片/视频可预览，其它可下载））、report_to_user（向用户推送进度简报或发起交互选项卡）
+- 沟通与投递：send_message（发送普通即时消息给同伴）、send_file（向当前会话投递一个文件（图片/视频可预览，其它可下载））
 - 技能扩展：skill_read（查看与加载特定技能说明）
 - 待办管理：todo_write/todo_update（规划与跟踪当前会话的多步待办）
 - 工具发现：tool_search（按关键词搜索延迟载入或 MCP 工具，下一轮即可调用）
@@ -147,7 +147,7 @@
 </guidelines>
 </instructions>
 
-=== tools（26 个，紧凑 JSON 13310 字符；下面是格式化后的同一份）===
+=== tools（26 个，紧凑 JSON 13320 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -808,17 +808,17 @@
     "type": "function",
     "function": {
       "name": "report_to_user",
-      "description": "推送进展或挂决定卡（text 最多 500 字；任务/分身写上级卡，定时任务禁 decision）。主对话单选/多选/步进提问用 decision。",
+      "description": "主对话只用于挂决定卡（kind: 'decision'，单选/多选/分步提问）；任务或分身会话中可报进展/阻塞/结果或挂决定卡（text 最多 500 字）。",
       "parameters": {
         "type": "object",
         "properties": {
           "text": {
             "type": "string",
-            "description": "一条进展的正文，或向用户提问时的简明概要，最多 500 字（长背景先发在普通回复里）。"
+            "description": "进展概要或决定卡问题概要，最多 500 字（长背景先发在普通回复里）。"
           },
           "kind": {
             "type": "string",
-            "description": "progress（默认）/ result / decision / blocked / plan_change。"
+            "description": "progress（任务/分身默认）/ result / decision（主对话只用此项）/ blocked / plan_change。"
           },
           "options": {
             "type": "array",

@@ -697,3 +697,23 @@ test('getToolInputSummary：覆盖分身续用、记忆、传话、步骤清单�
     '是否继续合并？',
   );
 });
+
+test('getToolInputSummary：report_to_user 不重复正文预览，决定卡展示选项/问题数', () => {
+  assert.equal(getToolInputSummary('report_to_user', { kind: 'progress', text: '收到。两件事已办' }), '');
+  assert.equal(
+    getToolInputSummary('report_to_user', {
+      kind: 'decision',
+      text: '按哪个改？',
+      options: [{ label: 'A' }, { label: 'B' }],
+    }),
+    '2 个选项',
+  );
+  assert.equal(
+    getToolInputSummary('report_to_user', {
+      kind: 'decision',
+      text: '请确认',
+      questions: [{ prompt: 'q1', options: [{ label: 'A' }, { label: 'B' }] }],
+    }),
+    '1 个问题',
+  );
+});

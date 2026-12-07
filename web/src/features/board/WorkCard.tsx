@@ -352,6 +352,14 @@ export const WorkCard: React.FC<WorkCardProps> = ({
               <li key={stage.entryId} className="px-3 py-2" data-work-stage="">
                 <div className="flex items-center gap-2 text-[10.5px] text-[var(--text-muted)]">
                   <span className="font-medium text-[var(--text-secondary)]">{stage.label}</span>
+                  {stage.truncated ? (
+                    <span
+                      className="rounded-[var(--radius-xs)] border border-[var(--border-subtle)] px-1 text-[10px] leading-[1.4] text-[var(--text-muted)]"
+                      data-truncated=""
+                    >
+                      已截断
+                    </span>
+                  ) : null}
                   {clock(stage.at) ? <span className="tabular-nums">{clock(stage.at)}</span> : null}
                 </div>
                 {stage.text ? (
@@ -365,7 +373,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                       />
                     </div>
                   ) : (
-                    <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)] whitespace-pre-wrap line-clamp-6 break-words [overflow-wrap:anywhere]">
+                    <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)] line-clamp-6 break-words [overflow-wrap:anywhere] space-y-1">
                       <InlineMarkdown text={stage.text} />
                     </div>
                   )

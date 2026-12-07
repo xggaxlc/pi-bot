@@ -222,7 +222,7 @@ test('full bot instructions include capability section before communication guid
   assert.equal(instructions.includes('任务看板与协作'), false, 'P1：两个近义分类合并了');
   assert.ok(instructions.includes('get_task/list_tasks（查看任务状态与进度）'));
   assert.ok(instructions.includes('send_message（发送普通即时消息给同伴）'));
-  assert.ok(instructions.includes('report_to_user（向用户推送进度简报或发起交互选项卡）'));
+  assert.ok(instructions.includes('report_to_user（向用户发起交互决定卡（单选/多选/分步拍板））'));
 
   assert.ok(instructions.includes('- 技能扩展：'), 'includes skills');
   assert.ok(instructions.includes('skill_read（查看与加载特定技能说明）'));
@@ -283,7 +283,7 @@ test('定时执行会话（sched:）的能力清单不列会被拒的工具，ro
   );
   const dm = String(platform.threadService.agentChangeFor(config, { kind: 'dm', title: 'x', depth: 0 }).instructions);
 
-  for (const refused of ['spawn_subagent（', 'stop_all_work（', 'assign_task（']) {
+  for (const refused of ['report_to_user（', 'spawn_subagent（', 'stop_all_work（', 'assign_task（']) {
     assert.ok(dm.includes(refused), `DM 仍列 ${refused}`);
     assert.equal(routine.includes(refused), false, `sched: 会话不列 ${refused}`);
   }
@@ -330,7 +330,8 @@ test('工单会话和分身会话的能力清单不列会被拒的协作工具�
   assert.ok(TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW.omit?.has('send_message'));
   // 只读与汇报仍在；不要开分身 / 不要派单的角色提示也在。
   assert.ok(workOrder.includes('get_task/list_tasks（'));
-  assert.ok(workOrder.includes('report_to_user（'));
+  assert.ok(workOrder.includes('report_to_user（向用户推送进度简报或发起交互选项卡）'));
+  assert.ok(subagent.includes('report_to_user（向用户推送进度简报或发起交互选项卡）'));
   assert.match(workOrder, /不要开分身/);
   assert.match(workOrder, /不要向其他 Bot 派单或发消息/);
   assert.match(subagent, /不要再开分身/);

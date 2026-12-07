@@ -228,6 +228,16 @@ export function getToolInputSummary(
     return body ? `${target} · ${body}` : target;
   }
 
+  if (toolName === 'report_to_user') {
+    if (Array.isArray(toolArgs.questions) && toolArgs.questions.length > 0) {
+      return `${toolArgs.questions.length} 个问题`;
+    }
+    if (Array.isArray(toolArgs.options) && toolArgs.options.length > 0) {
+      return `${toolArgs.options.length} 个选项`;
+    }
+    return '';
+  }
+
   const stepsSummary = summarizeSteps(toolArgs.steps);
   if (stepsSummary) return stepsSummary;
 

@@ -101,8 +101,17 @@ export interface CapabilityView {
  * - `routine_*` 里除 `routine_list` / `routine_history` 外全拒（`schedule.ts` 的 `refuseInRoutineWorker`）；
  * - `assign_task` / `message_task`：`work.ts` 对 `sched:` 直接拒（D230 / D231）。
  */
+/**
+ * 主对话的 `report_to_user` 只用于挂交互决定卡（非 decision 会在运行时拒绝并引导直接输出回复），
+ * 在能力清单里明确收窄成决定卡入口，防止模型把正常答复塞进进展条。
+ */
+export const DM_SESSION_CAPABILITY_VIEW: CapabilityView = {
+  summaries: { report_to_user: '向用户发起交互决定卡（单选/多选/分步拍板）' },
+};
+
 export const ROUTINE_SESSION_CAPABILITY_VIEW: CapabilityView = {
   omit: new Set([
+    'report_to_user',
     'spawn_subagent',
     'assign_task',
     'message_task',

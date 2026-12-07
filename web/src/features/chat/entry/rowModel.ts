@@ -9,7 +9,7 @@ import type {
   ThreadEntry,
 } from '../../../types';
 import type { DecisionAnswerInput } from '../../../lib/decisionAnswer';
-import { buildWorkCardLayout, isSubagentWorkId, workGroupKey, type WorkCardLayout, type WorkCardView } from '../../../lib/workCard';
+import { buildWorkCardLayout, isSubagentWorkId, PROGRESS_LABEL, workGroupKey, type WorkCardLayout, type WorkCardView } from '../../../lib/workCard';
 import {
   stackScheduledReports,
   type ScheduledReportStack,
@@ -405,14 +405,7 @@ const KNOWN_TASK_STATUSES: BoardTask['status'][] = [
   'timeout',
 ];
 
-/** `work-progress` 的种类前缀（C1-d / D148）。没折进工作卡的进展用这一行展示，不弃数据。 */
-export const PROGRESS_LABEL: Record<string, string> = {
-  progress: '进展',
-  result: '结论',
-  blocked: '卡住了',
-  plan_change: '换了做法',
-  decision: '需要你决定',
-};
+export { PROGRESS_LABEL };
 
 export const asTaskStatus = (value?: string): BoardTask['status'] =>
   KNOWN_TASK_STATUSES.includes(value as BoardTask['status'])

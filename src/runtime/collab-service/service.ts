@@ -28,11 +28,13 @@ import {
   BAD_SESSION_MESSAGE,
   BOT_MESSAGE_MAX_STREAK,
   BOT_MESSAGE_STREAK_WINDOW_MS,
+  DM_NON_DECISION_MESSAGE,
   NO_BOT_MESSAGE,
   NO_PARENT_MESSAGE,
   NO_WORK_MESSAGE,
   PROGRESS_WINDOW_MS,
   ROUTINE_DECISION_MESSAGE,
+  ROUTINE_REPORT_MESSAGE,
   checkReport,
 } from './report.js';
 import type { ReportToUserInput, ReportToUserResult } from './report.js';
@@ -468,8 +470,13 @@ export class CollabService {
           : { ok: false, code: 'bad_session', message: BAD_SESSION_MESSAGE };
       }
     }
-    if (where === 'routine' && checked.kind === 'decision') {
-      return { ok: false, code: 'routine_decision', message: ROUTINE_DECISION_MESSAGE };
+    if (where === 'dm' && checked.kind !== 'decision') {
+      return { ok: false, code: 'dm_non_decision', message: DM_NON_DECISION_MESSAGE };
+    }
+    if (where === 'routine') {
+      return checked.kind === 'decision'
+        ? { ok: false, code: 'routine_decision', message: ROUTINE_DECISION_MESSAGE }
+        : { ok: false, code: 'bad_session', message: ROUTINE_REPORT_MESSAGE };
     }
 
     const workKey = workId ?? `dm:${dmId}`;
@@ -545,11 +552,7 @@ export class CollabService {
         ? where === 'dm'
           ? `已在这条聊天挂出决定卡（${detail}）。卡片已直接向用户展示，不要再重复说明或补发消息，请直接结束本轮等待用户选择。${suffix}`
           : `已在上一级会话挂出决定卡（${detail}）。用户回答会送到这个会话，不要在正文里再问一遍。${suffix}`
-        : where === 'dm'
-          ? `已写到这条聊天。${suffix}`
-          : where === 'parent'
-            ? `已写到上一级会话的工作卡，没有直接出现在用户的聊天里。${suffix}`
-            : `已留在这次执行的会话里，不会出现在主对话。要给用户看的结论写进 routine_complete 的 summary（notify: true）。${suffix}`;
+        : `已写到上一级会话的工作卡，没有直接出现在用户的聊天里。${suffix}`;
     return {
       ok: true,
       code: 'written',
