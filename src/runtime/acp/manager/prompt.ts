@@ -487,13 +487,15 @@ export async function executePromptTurn(
     const seenToolIds = new Set<string>();
     let lastUsage: { used: number; size: number } | undefined;
     let modelOutputSeen = false;
-    // 新会话的累计 cost 从 0 起算；session/load 且没拿到预载基线时，基线未知（`needsCostBaseline`），
-    // 不能用「累计值」冒充本轮花费，等智能体在首包前补报一次基线再用。
-    let turnStartCost = entry.lastReportedCost
-      ? { ...entry.lastReportedCost }
-      : input.sessionId
-        ? undefined
-        : { amount: 0, currency: 'USD' };
+    // 新会话的累计 cost 从 0 起算；session/load 且没拿到预载基线、或上一轮完全没有 cost 上报时，
+    // 基线未知（`needsCostBaseline`），不能用陈旧的累计值冒充本轮花费，等智能体补报一次新基线再用。
+    let turnStartCost = entry.needsCostBaseline
+      ? undefined
+      : entry.lastReportedCost
+        ? { ...entry.lastReportedCost }
+        : input.sessionId
+          ? undefined
+          : { amount: 0, currency: 'USD' };
     let sawTurnCostUpdate = false;
 
     const idleTimeoutMs = this.promptIdleTimeoutMs ?? timeoutSec * 1000;
@@ -597,6 +599,7 @@ export async function executePromptTurn(
             entry.lastReportedCost = parsedCost;
             turnStartCost = parsedCost;
             entry.needsCostBaseline = false;
+            sawTurnCostUpdate = true;
           } else {
             entry.lastReportedCost = parsedCost;
             sawTurnCostUpdate = true;
@@ -667,7 +670,9 @@ export async function executePromptTurn(
       );
 
       this.pool.armIdleTimer(entry);
-      entry.needsCostBaseline = false;
+      // 整轮没有收到任何带 cost 的 usage_update 时，lastReportedCost 会停在上一轮的累计值；
+      // 标脏基线，下一轮把首个 cost 上报当作新基线，避免累计差额覆盖已按目录价估算过的区间。
+      entry.needsCostBaseline = !sawTurnCostUpdate;
       const thinking = thinkingChunks.join('');
       let costUsd: number | undefined;
       if (sawTurnCostUpdate && entry.lastReportedCost?.currency === 'USD' && turnStartCost?.currency === 'USD') {
