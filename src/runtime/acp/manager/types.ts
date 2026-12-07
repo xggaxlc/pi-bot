@@ -3,7 +3,7 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
   StopReason,
-} from '@agentclientprotocol/sdk';
+} from '@agentclientprotocol/sdk/unstable';
 import type { AcpPromptStreamEvent } from '../protocol-options.js';
 import type { AcpTurnActivityControl } from '../turn-watchdog.js';
 
@@ -43,11 +43,24 @@ export interface AcpRunPromptInput {
   customPath?: string;
 }
 
+export interface AcpTurnTokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cachedReadTokens: number;
+  cachedWriteTokens: number;
+  thoughtTokens?: number;
+  totalTokens: number;
+  /** 本轮在代理侧实报的美元花费（来自 `usage_update.cost` 差量，仅 currency === 'USD'）。 */
+  costUsd?: number;
+}
+
 export interface AcpRunPromptResult {
   sessionId: string;
   text: string;
   thinking?: string;
+  model?: string;
   stopReason: StopReason | string;
   toolCalls: string[];
   usage?: { used: number; size: number };
+  tokenUsage?: AcpTurnTokenUsage;
 }

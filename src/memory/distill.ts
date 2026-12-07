@@ -23,7 +23,7 @@ import {
   resolveReviewChatModel,
   runSingleFlightDistill,
 } from './distill-trace.js';
-import type { DistillDeps, DistillOutcome, ExtractedTaskTrace, TraceToolStep } from './distill-trace.js';
+import type { DistillDeps, DistillModelUsageReport, DistillOutcome, ExtractedTaskTrace, TraceToolStep } from './distill-trace.js';
 import {
   DM_DISTILL_TASK_NAME,
   applyDmDistillDecision,
@@ -51,6 +51,7 @@ export {
 };
 export type {
   DistillDeps,
+  DistillModelUsageReport,
   DistillOutcome,
   DmDistillDecision,
   DmDistillInput,
@@ -382,6 +383,8 @@ async function runDistillTaskMemory(
     messages,
     signal,
     logContext: `memory distillation for task ${taskId}`,
+    onUsage: (usage, usedModel) =>
+      deps.onModelUsage?.({ botId: bot.id, provider: usedModel.provider, modelId: usedModel.id, usage }),
   });
   if ('outcome' in modelCall) {
     return modelCall.settled ? markSettled(modelCall.outcome) : modelCall.outcome;

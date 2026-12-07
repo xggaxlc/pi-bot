@@ -9,7 +9,7 @@ import {
   RequestError,
   agent,
   ndJsonStream,
-} from '@agentclientprotocol/sdk';
+} from '@agentclientprotocol/sdk/unstable';
 
 const argv = process.argv.slice(2);
 const requireAuthIdx = argv.indexOf('--require-auth');
@@ -400,6 +400,20 @@ if (isLoginMode) {
         .join('\n');
       const imageBlocks = prompt.filter((block) => block.type === 'image');
 
+      const preloadCostMatch = promptText.match(/PRELOAD_COST_USD:(\d+(?:\.\d+)?)/);
+      if (preloadCostMatch) {
+        await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'usage_update',
+            used: 500,
+            size: 1048576,
+            cost: { amount: Number(preloadCostMatch[1]), currency: 'USD' },
+          },
+        });
+      }
+
+
       const delayMatch = promptText.match(/DELAY_MS:(\d+)/);
       if (delayMatch) {
         const delayMs = Number(delayMatch[1]);
@@ -633,12 +647,20 @@ if (isLoginMode) {
       const usageMatch = promptText.match(/USAGE:(\d+)\/(\d+)/);
       const usageUsed = usageMatch ? Number(usageMatch[1]) : 1234;
       const usageSize = usageMatch ? Number(usageMatch[2]) : 1048576;
+      const costUsdMatch = promptText.match(/\bCOST_USD:(\d+(?:\.\d+)?)/);
+      const costCnyMatch = promptText.match(/\bCOST_CNY:(\d+(?:\.\d+)?)/);
+      const costPayload = costUsdMatch
+        ? { amount: Number(costUsdMatch[1]), currency: 'USD' }
+        : costCnyMatch
+          ? { amount: Number(costCnyMatch[1]), currency: 'CNY' }
+          : undefined;
       await ctx.client.notify(CLIENT_METHODS.session_update, {
         sessionId,
         update: {
           sessionUpdate: 'usage_update',
           used: usageUsed,
           size: usageSize,
+          ...(costPayload ? { cost: costPayload } : {}),
         },
       });
 
@@ -660,7 +682,19 @@ if (isLoginMode) {
         },
       });
 
-      return { stopReason: 'end_turn' };
+      const tokenUsageMatch = promptText.match(/TOKEN_USAGE:(\{[^\n]*\})/);
+      let tokenUsagePayload;
+      if (tokenUsageMatch) {
+        try {
+          tokenUsagePayload = JSON.parse(tokenUsageMatch[1]);
+        } catch {
+          tokenUsagePayload = undefined;
+        }
+      }
+      return {
+        stopReason: 'end_turn',
+        ...(tokenUsagePayload ? { usage: tokenUsagePayload } : {}),
+      };
     });
 
   const stream = ndJsonStream(

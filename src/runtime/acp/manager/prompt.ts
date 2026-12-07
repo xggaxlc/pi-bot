@@ -3,7 +3,7 @@ import {
   type ContentBlock,
   type SessionConfigOption,
   type SessionNotification,
-} from '@agentclientprotocol/sdk';
+} from '@agentclientprotocol/sdk/unstable';
 import type { AcpAgentConfig } from '../../../contracts/acp.js';
 import {
   ACP_AUTH_REQUIRED_MESSAGE,
@@ -37,7 +37,98 @@ import { log } from './shared.js';
 import type {
   AcpRunPromptInput,
   AcpRunPromptResult,
+  AcpTurnTokenUsage,
 } from './types.js';
+
+function nonNegInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+}
+
+function parseUsageCost(raw: unknown): { amount: number; currency: string } | null | undefined {
+  if (raw === null) return null;
+  if (!raw || typeof raw !== 'object') return undefined;
+  const record = raw as { amount?: unknown; currency?: unknown };
+  if (typeof record.amount !== 'number' || !Number.isFinite(record.amount) || record.amount < 0) return undefined;
+  if (typeof record.currency !== 'string' || !record.currency.trim()) return undefined;
+  return { amount: record.amount, currency: record.currency.trim().toUpperCase() };
+}
+
+function extractRawPromptUsage(response: { usage?: unknown; _meta?: unknown }): Record<string, unknown> | undefined {
+  if (response.usage && typeof response.usage === 'object') {
+    return response.usage as Record<string, unknown>;
+  }
+  const meta = response._meta;
+  if (meta && typeof meta === 'object') {
+    const quota = (meta as { quota?: unknown }).quota;
+    if (quota && typeof quota === 'object') {
+      const tokenCount = (quota as { token_count?: unknown }).token_count;
+      if (tokenCount && typeof tokenCount === 'object') {
+        return tokenCount as Record<string, unknown>;
+      }
+    }
+  }
+  return undefined;
+}
+
+function extractAcpPromptTokenUsage(
+  response: { usage?: unknown; _meta?: unknown },
+  costUsd: number | undefined,
+): AcpTurnTokenUsage | undefined {
+  const raw = extractRawPromptUsage(response);
+  if (!raw) {
+    if (costUsd === undefined) return undefined;
+    return {
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedReadTokens: 0,
+      cachedWriteTokens: 0,
+      totalTokens: 0,
+      costUsd,
+    };
+  }
+  const hasAnyTokenField = [
+    'inputTokens',
+    'outputTokens',
+    'cachedReadTokens',
+    'cachedInputTokens',
+    'cachedWriteTokens',
+    'cacheWriteInputTokens',
+    'thoughtTokens',
+    'reasoningOutputTokens',
+    'totalTokens',
+  ].some((key) => typeof raw[key] === 'number' && Number.isFinite(raw[key]));
+  if (!hasAnyTokenField) {
+    if (costUsd === undefined) return undefined;
+    return {
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedReadTokens: 0,
+      cachedWriteTokens: 0,
+      totalTokens: 0,
+      costUsd,
+    };
+  }
+  const input = nonNegInt(raw.inputTokens);
+  const rawOutput = nonNegInt(raw.outputTokens);
+  const cachedRead = nonNegInt(raw.cachedReadTokens ?? raw.cachedInputTokens);
+  const cachedWrite = nonNegInt(raw.cachedWriteTokens ?? raw.cacheWriteInputTokens);
+  const thought = nonNegInt(raw.thoughtTokens ?? raw.reasoningOutputTokens);
+  const reportedTotal = nonNegInt(raw.totalTokens);
+  const output =
+    thought > 0 && reportedTotal > 0 && input + cachedRead + cachedWrite + rawOutput + thought <= reportedTotal
+      ? rawOutput + thought
+      : rawOutput;
+  const totalTokens = Math.max(reportedTotal, input + output + cachedRead + cachedWrite);
+  return {
+    inputTokens: input,
+    outputTokens: output,
+    cachedReadTokens: cachedRead,
+    cachedWriteTokens: cachedWrite,
+    ...(thought > 0 ? { thoughtTokens: thought } : {}),
+    totalTokens,
+    ...(costUsd !== undefined ? { costUsd } : {}),
+  };
+}
 import type { AcpClientManagerInternal } from './internal.js';
 
 export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPromptInput): Promise<AcpRunPromptResult> {
@@ -68,11 +159,20 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
     }
 
     let entryRef: WarmSessionEntry | undefined;
+    let preloadedCost: { amount: number; currency: string } | undefined;
     const spawned = await this.spawnAndInitialize(config, {
       cwd,
       timeoutMs: this.probeTimeoutMs,
       onUpdate: (notification) => {
-        entryRef?.activeListener?.(notification);
+        if (!entryRef) {
+          if (input.sessionId && notification.update?.sessionUpdate === 'usage_update') {
+            const parsedCost = parseUsageCost((notification.update as { cost?: unknown }).cost);
+            if (parsedCost === null) preloadedCost = undefined;
+            else if (parsedCost !== undefined) preloadedCost = parsedCost;
+          }
+          return;
+        }
+        entryRef.activeListener?.(notification);
       },
       onPermissionRequest: (sid) => {
         if (entryRef && sid === entryRef.sessionId) {
@@ -172,6 +272,8 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
         appliedThinkingLevel: parsed.currentThinkingLevel,
         supportsCloseSession,
         ...(pendingSystemPromptFallback ? { pendingSystemPromptFallback } : {}),
+        ...(preloadedCost ? { lastReportedCost: preloadedCost } : {}),
+        ...(input.sessionId && !preloadedCost ? { needsCostBaseline: true } : {}),
         lastUsedAt: this.now(),
         tail: Promise.resolve(),
         permissionMode: config.permissionMode ?? 'follow_policy',
@@ -384,6 +486,9 @@ export async function executePromptTurn(
     const toolCalls: string[] = [];
     const seenToolIds = new Set<string>();
     let lastUsage: { used: number; size: number } | undefined;
+    let modelOutputSeen = false;
+    let turnStartCost = entry.lastReportedCost ? { ...entry.lastReportedCost } : undefined;
+    let sawTurnCostUpdate = false;
 
     const idleTimeoutMs = this.promptIdleTimeoutMs ?? timeoutSec * 1000;
     const maxWallClockMs =
@@ -415,13 +520,19 @@ export async function executePromptTurn(
       watchdog.touch();
       const update = notification.update;
       if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
+        modelOutputSeen = true;
+        entry.needsCostBaseline = false;
         textChunks.push(update.content.text);
         input.onProgress?.(update.content.text);
         input.onUpdate?.({ type: 'text', text: update.content.text });
       } else if (update.sessionUpdate === 'agent_thought_chunk' && update.content.type === 'text') {
+        modelOutputSeen = true;
+        entry.needsCostBaseline = false;
         thinkingChunks.push(update.content.text);
         input.onUpdate?.({ type: 'thinking', text: update.content.text });
       } else if (update.sessionUpdate === 'tool_call') {
+        modelOutputSeen = true;
+        entry.needsCostBaseline = false;
         const label = update.title || update.toolCallId;
         if (!seenToolIds.has(update.toolCallId)) {
           seenToolIds.add(update.toolCallId);
@@ -438,6 +549,8 @@ export async function executePromptTurn(
           rawInput: update.rawInput,
         });
       } else if (update.sessionUpdate === 'tool_call_update') {
+        modelOutputSeen = true;
+        entry.needsCostBaseline = false;
         const label = typeof update.title === 'string' && update.title ? update.title : undefined;
         if (label && !seenToolIds.has(update.toolCallId)) {
           seenToolIds.add(update.toolCallId);
@@ -468,6 +581,20 @@ export async function executePromptTurn(
         ) {
           lastUsage = { used: Math.round(rawUsed), size: Math.round(rawSize) };
           input.onUpdate?.({ type: 'usage', ...lastUsage });
+        }
+        const parsedCost = parseUsageCost((update as { cost?: unknown }).cost);
+        if (parsedCost === null) {
+          entry.lastReportedCost = undefined;
+          if (!modelOutputSeen) turnStartCost = undefined;
+        } else if (parsedCost !== undefined) {
+          if (entry.needsCostBaseline && !modelOutputSeen) {
+            entry.lastReportedCost = parsedCost;
+            turnStartCost = parsedCost;
+            entry.needsCostBaseline = false;
+          } else {
+            entry.lastReportedCost = parsedCost;
+            sawTurnCostUpdate = true;
+          }
         }
       } else if (update.sessionUpdate === 'config_option_update') {
         const parsed = parseConfigOptions(update.configOptions);
@@ -534,14 +661,27 @@ export async function executePromptTurn(
       );
 
       this.pool.armIdleTimer(entry);
+      entry.needsCostBaseline = false;
       const thinking = thinkingChunks.join('');
+      let costUsd: number | undefined;
+      if (sawTurnCostUpdate && entry.lastReportedCost?.currency === 'USD') {
+        if (turnStartCost?.currency === 'USD' && entry.lastReportedCost.amount >= turnStartCost.amount) {
+          costUsd = entry.lastReportedCost.amount - turnStartCost.amount;
+        } else {
+          costUsd = entry.lastReportedCost.amount;
+        }
+      }
+      const tokenUsage = extractAcpPromptTokenUsage(response, costUsd);
+      const resolvedModel = entry.appliedModel ?? targetModel ?? entry.initialModel ?? requestedModel;
       return {
         sessionId: entry.sessionId,
         text: textChunks.join(''),
         ...(thinking ? { thinking } : {}),
+        ...(resolvedModel ? { model: resolvedModel } : {}),
         stopReason: response.stopReason,
         toolCalls,
         ...(lastUsage ? { usage: lastUsage } : {}),
+        ...(tokenUsage ? { tokenUsage } : {}),
       };
     } catch (error) {
       const timedOutReason = watchdog.reason();

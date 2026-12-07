@@ -22,11 +22,13 @@
  *    估算过一次就保持 1。
  */
 import type { DatabaseSync } from 'node:sqlite';
+import { calculateCost, type Api, type Model } from '@earendil-works/pi-ai';
 import type { ConversationId, Cursor, EntryId, Tx } from '@earendil-works/pi-durable';
 import { UsageDoc } from '@earendil-works/pi-durable';
 import {
   queryUsageDailyRows,
   readUsageCursorRow,
+  writeDirectUsageBatch,
   writeUsageBatch as writeBatch,
   writeUsageCursor as writeCursor,
   type RawUsageDayRow,
@@ -90,6 +92,11 @@ export interface UsageDeltaInput {
 
 function num(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+function nonNegNum(value: unknown): number {
+  const n = num(value);
+  return n > 0 ? n : 0;
 }
 
 function objectOf(value: unknown): Record<string, unknown> {
@@ -307,6 +314,80 @@ export async function recordUsageDelta(input: UsageDeltaInput): Promise<UsageDel
     stamp,
   });
   return { day, timezone, rows, skipped, entryId };
+}
+
+export interface DirectUsageInput {
+  readonly db: DatabaseSync;
+  readonly botId: string;
+  readonly model: string;
+  readonly input?: number;
+  readonly output?: number;
+  readonly cacheRead?: number;
+  readonly cacheWrite?: number;
+  readonly cost?: number;
+  readonly calls?: number;
+  /** 0 = 供应商/代理实报；1 = 目录价估算或无价格信息。 */
+  readonly estimated?: number;
+  readonly now?: number;
+  readonly timezone?: string;
+}
+
+export interface DirectUsageResult {
+  day: string;
+  timezone: string;
+  row: UsageDeltaRow;
+}
+
+/** 按模型目录单价估算美元花费（供不自行上报 `cost` 的外部 ACP / 旁路调用复用）。 */
+export function estimateModelCostUsd(
+  model: Model<Api>,
+  counters: { input: number; output: number; cacheRead: number; cacheWrite: number },
+): number {
+  const input = Math.round(nonNegNum(counters.input));
+  const output = Math.round(nonNegNum(counters.output));
+  const cacheRead = Math.round(nonNegNum(counters.cacheRead));
+  const cacheWrite = Math.round(nonNegNum(counters.cacheWrite));
+  const totalTokens = input + output + cacheRead + cacheWrite;
+  const computed = calculateCost(model, {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    totalTokens,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  });
+  return nonNegNum(computed.total);
+}
+
+/**
+ * 记录一次不经 `pi.usage` 的直报用量（外部 ACP 轮次、记忆提炼 / 风险分类等旁路 `completeSimple`）。
+ * 切天口径与 `recordUsageDelta` 完全一致（同一 `usageDayOf`）。
+ */
+export function recordDirectUsage(input: DirectUsageInput): DirectUsageResult | undefined {
+  const botId = input.botId.trim();
+  const model = input.model.trim();
+  if (!botId || !model) return undefined;
+  const timezone =
+    input.timezone !== undefined && isValidTimezone(input.timezone)
+      ? input.timezone.trim()
+      : resolveDefaultTimezone();
+  const now = input.now ?? Date.now();
+  const day = usageDayOf(now, timezone);
+  const row: UsageDeltaRow = {
+    model,
+    input: Math.round(nonNegNum(input.input)),
+    output: Math.round(nonNegNum(input.output)),
+    cacheRead: Math.round(nonNegNum(input.cacheRead)),
+    cacheWrite: Math.round(nonNegNum(input.cacheWrite)),
+    cost: nonNegNum(input.cost),
+    calls: Math.round(nonNegNum(input.calls)),
+    estimated: input.estimated === 0 ? 0 : 1,
+  };
+  if (row.calls === 0 && row.cost === 0 && TOKEN_FIELDS.every((field) => row[field] === 0)) {
+    return undefined;
+  }
+  writeDirectUsageBatch(input.db, { day, botId, rows: [row] });
+  return { day, timezone, row };
 }
 
 /* --------------------------------------------------------------------------------------------------- *

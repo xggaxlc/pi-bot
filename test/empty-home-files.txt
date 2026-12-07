@@ -228,6 +228,7 @@ test/uploads-delete.test.ts
 test/uploads-gc.test.ts
 test/uploads-settings.test.ts
 test/uploads-trash-origin.test.ts
+test/usage-acp-and-bypass.test.ts
 test/usage-api.test.ts
 test/usage-wiring.test.ts
 test/user-message-time.test.ts

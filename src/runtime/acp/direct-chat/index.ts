@@ -4,6 +4,7 @@ export type {
   AcpDirectChatRunnerDeps,
   AcpDirectSendInput,
   AcpSystemInput,
+  AcpTurnUsageReport,
   AcpWorkerTurnInput,
   AcpWorkerTurnOutcome,
 } from './types.js';

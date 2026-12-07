@@ -50,12 +50,19 @@ export async function refreshProviderCatalog(id: string, customPath?: string): P
   // The saved connection's API decides whether a catalog entry can route this provider's traffic at all.
   const providerApi = typeof current.api === 'string' ? current.api.trim() : undefined;
   const { models } = healCatalogModels(existing, catalog, { providerApi });
+  const existingById = new Map(models.map((m) => [String(m.id), m]));
   const ids = new Set(models.map((m) => m.id));
   let added = 0;
   let unknown = 0;
   for (const model of discovered) {
-    // Existing user metadata wins in its entirety; missing remote IDs stay available.
-    if (ids.has(model.id)) continue;
+    // Existing user metadata wins; only backfill missing `cost` when the entry had none.
+    if (ids.has(model.id)) {
+      const existingEntry = existingById.get(model.id);
+      if (existingEntry && existingEntry.cost === undefined && model.cost !== undefined) {
+        existingEntry.cost = model.cost;
+      }
+      continue;
+    }
     // The catalog already answers for this id. models.json overrides a catalog entry wholesale
     // (`modelFromJson` defaults `reasoning: false`), so an ID-only entry here would *retract* the
     // capabilities the catalog declares — the #487 bug. Leave the catalog as the only source of truth.
@@ -66,6 +73,7 @@ export async function refreshProviderCatalog(id: string, customPath?: string): P
     const entry: Record<string, unknown> = { id: model.id, name: model.name };
     if (model.contextWindow !== undefined) entry.contextWindow = model.contextWindow;
     if (model.maxTokens !== undefined) entry.maxTokens = model.maxTokens;
+    if (model.cost !== undefined) entry.cost = model.cost;
     const levels = [...new Set((model.thinkingLevels ?? []).map((l) => l.trim().toLowerCase()))]
       .filter((l) => (STANDARD_THINKING_LEVELS as readonly string[]).includes(l));
     if (levels.length) {
@@ -90,4 +98,61 @@ export async function refreshProviderCatalog(id: string, customPath?: string): P
   current.models = models;
   writeModelsJson(data, customPath);
   return { added, discovered: discovered.length, unknown };
+}
+
+/**
+ * 为已配置但尚无 `cost` 字段的自定义/代理模型补齐 `/v1/models` 上游单价（只补空缺，绝不覆盖用户手填）。
+ */
+export async function backfillMissingProviderCosts(customPath?: string): Promise<number> {
+  const initial = readModelsJson(customPath);
+  const providers = initial.providers;
+  if (!providers || typeof providers !== 'object') return 0;
+
+  let totalFilled = 0;
+  for (const [providerId, saved] of Object.entries(providers)) {
+    if (!saved || typeof saved !== 'object' || !Array.isArray(saved.models)) continue;
+    const missingCost = saved.models.some(
+      (m) => !!m && typeof m === 'object' && (m as Record<string, unknown>).cost === undefined,
+    );
+    if (!missingCost) continue;
+    const target = resolveProviderModelsRequest({ providerId, saved });
+    if (!target) continue;
+
+    let raw: unknown;
+    try {
+      const result = await guardedFetch(target.url, { headers: target.headers, maxHops: 0, allowPrivate: true });
+      if (!result.ok) continue;
+      raw = JSON.parse(result.body);
+    } catch {
+      continue;
+    }
+
+    const discovered = extractModelsFromResponse(raw);
+    const costsById = new Map(
+      discovered.filter((m) => m.cost !== undefined).map((m) => [m.id, m.cost!]),
+    );
+    if (costsById.size === 0) continue;
+
+    const latestData = readModelsJson(customPath);
+    const current = latestData.providers?.[providerId];
+    if (!current || !Array.isArray(current.models)) continue;
+    const currentTarget = resolveProviderModelsRequest({ providerId, saved: current });
+    if (JSON.stringify(currentTarget) !== JSON.stringify(target)) continue;
+
+    let providerFilled = 0;
+    for (const item of current.models) {
+      if (!item || typeof item !== 'object') continue;
+      const entry = item as Record<string, unknown>;
+      if (entry.cost !== undefined || typeof entry.id !== 'string') continue;
+      const cost = costsById.get(entry.id);
+      if (!cost) continue;
+      entry.cost = cost;
+      providerFilled += 1;
+    }
+    if (providerFilled > 0) {
+      writeModelsJson(latestData, customPath);
+      totalFilled += providerFilled;
+    }
+  }
+  return totalFilled;
 }

@@ -8,6 +8,7 @@ import type { TodosDoc } from '../../domain/docs.js';
 import type { createLiveView, ThreadListener } from '../live-view.js';
 import type { ModelManager } from '../models.js';
 import type { ThreadQuery } from '../thread-query.js';
+import type { AcpTurnUsageReport } from '../acp-direct-chat.js';
 import type { ThreadService } from '../threads.js';
 
 export class InvalidMessageReplyError extends Error {
@@ -84,4 +85,6 @@ export interface ConversationServiceDeps {
     conversationId: string,
     config: { model?: ModelRef; thinkingLevel?: ThinkingLevel },
   ) => void;
+  /** Called when an external ACP turn completes (DM, assignment, subagent, or routine). */
+  onAcpTurnUsage?: (report: AcpTurnUsageReport) => void;
 }

@@ -99,6 +99,40 @@ export function writeUsageCursor(
   cachedPrepare(db, USAGE_CURSOR_UPSERT_SQL).run(conversationId, JSON.stringify(models), entryId, stamp);
 }
 
+function runInImmediateTx(db: DatabaseSync, fn: () => void): void {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    fn();
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function upsertUsageDailyRows(
+  db: DatabaseSync,
+  day: string,
+  botId: string,
+  rows: readonly UsageDeltaRow[],
+): void {
+  const upsert = cachedPrepare(db, USAGE_DAILY_UPSERT_SQL);
+  for (const row of rows) {
+    upsert.run(
+      day,
+      botId,
+      row.model,
+      row.input,
+      row.output,
+      row.cacheRead,
+      row.cacheWrite,
+      row.cost,
+      row.calls,
+      row.estimated,
+    );
+  }
+}
+
 /** 一个 `BEGIN IMMEDIATE`：日表几行 + 游标，要么都算要么都不算（游标推进了而日表没写 = 这段花费永久丢）。 */
 export function writeUsageBatch(
   db: DatabaseSync,
@@ -112,29 +146,25 @@ export function writeUsageBatch(
     stamp: string;
   },
 ): void {
-  const upsert = cachedPrepare(db, USAGE_DAILY_UPSERT_SQL);
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    for (const row of batch.rows) {
-      upsert.run(
-        batch.day,
-        batch.botId,
-        row.model,
-        row.input,
-        row.output,
-        row.cacheRead,
-        row.cacheWrite,
-        row.cost,
-        row.calls,
-        row.estimated,
-      );
-    }
+  runInImmediateTx(db, () => {
+    upsertUsageDailyRows(db, batch.day, batch.botId, batch.rows);
     writeUsageCursor(db, batch.conversationId, batch.models, batch.entryId, batch.stamp);
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
+  });
+}
+
+/** 不走 `pi.usage` 游标的单次直记入口（外部 ACP 轮次、记忆蒸馏/风险分类等旁路模型调用）。 */
+export function writeDirectUsageBatch(
+  db: DatabaseSync,
+  batch: {
+    day: string;
+    botId: string;
+    rows: readonly UsageDeltaRow[];
+  },
+): void {
+  if (batch.rows.length === 0) return;
+  runInImmediateTx(db, () => {
+    upsertUsageDailyRows(db, batch.day, batch.botId, batch.rows);
+  });
 }
 
 export function queryUsageDailyRows(query: UsageQuery): RawUsageDayRow[] {

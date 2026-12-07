@@ -37,6 +37,8 @@ import {
 } from './runtime-lock.js';
 import type { RuntimeLock } from './runtime-lock.js';
 import { type DecodeTimingStore, wrapModelsWithDecodeTiming } from './stream-timing.js';
+import type { DistillModelUsageReport } from '../memory/distill.js';
+import { recordDirectModelCallUsage } from './usage-post.js';
 import { threadIndexBotId } from '../db/thread-index.js';
 import { ThreadService } from './threads.js';
 
@@ -88,6 +90,7 @@ export function createTaskDefinitions(deps: {
   memoryDb: MemoryDb;
   models: ModelManager;
   harness: () => Harness;
+  onModelUsage?: (report: DistillModelUsageReport) => void;
 }) {
   const distillDeps = {
     db: deps.db,
@@ -96,6 +99,7 @@ export function createTaskDefinitions(deps: {
     memoryDb: deps.memoryDb,
     models: deps.models,
     harness: deps.harness,
+    onModelUsage: deps.onModelUsage ?? ((report) => recordDirectModelCallUsage({ db: deps.db }, report)),
   };
   return {
     memoryDistillTask: createMemoryDistillTask({ ...distillDeps }),

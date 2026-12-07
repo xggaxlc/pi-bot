@@ -7,7 +7,7 @@ import test from 'node:test';
 import { Hono } from 'hono';
 import { registerProviders } from '../src/routes/providers.js';
 import { readModelsJson, writeModelsJson } from '../src/domain/providers.js';
-import { refreshProviderCatalog } from '../src/domain/provider-refresh.js';
+import { backfillMissingProviderCosts, refreshProviderCatalog } from '../src/domain/provider-refresh.js';
 import { guardedFetch } from '../src/security/net-guard.js';
 import type { Platform } from '../src/runtime/platform.js';
 
@@ -171,6 +171,51 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
     const first = manager.models.getModel('openai', official[0].id);
     assert.equal(first?.baseUrl, `http://127.0.0.1:${port}/v1`);
     assert.equal(first?.api, 'openai-completions');
+    // Pricing extraction & backfill: parse `/v1/models` `pricing` (USD/token -> $/1M) without overwriting user cost.
+    let pricingMode = 'initial';
+    const pricingServer = http.createServer((_req, res) => {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({
+        data: pricingMode === 'initial'
+          ? [
+              { id: 'priced-existing', context_window: 128000, pricing: { prompt: '0.00000015', completion: '0.0000006', input_cache_read: '0.000000003' } },
+              { id: 'user-priced', pricing: { prompt: '0.000009', completion: '0.000018' } },
+              { id: 'new-with-pricing', context_window: 256000, pricing: { prompt: '0.000002', completion: '0.000006', input_cache_read: '0.0000005', input_cache_write: '-1' } },
+            ]
+          : [],
+      }));
+    });
+    await new Promise<void>((resolve) => pricingServer.listen(0, '127.0.0.1', resolve));
+    try {
+      const pricingPort = (pricingServer.address() as { port: number }).port;
+      writeModelsJson({
+        providers: {
+          'magpie-like': {
+            api: 'openai-responses',
+            baseUrl: `http://127.0.0.1:${pricingPort}/v1`,
+            apiKey: 'dummy',
+            models: [
+              { id: 'priced-existing', contextWindow: 128000 },
+              { id: 'user-priced', cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } },
+            ],
+          },
+        },
+      }, file);
+      const filled = await backfillMissingProviderCosts(file);
+      assert.equal(filled, 1, 'backfill fills missing cost only');
+      const afterBackfill = readModelsJson(file).providers!['magpie-like'].models as any[];
+      assert.deepEqual(afterBackfill[0].cost, { input: 0.15, output: 0.6, cacheRead: 0.003, cacheWrite: 0 });
+      assert.deepEqual(afterBackfill[1].cost, { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }, 'existing user cost untouched');
+      assert.equal(afterBackfill.length, 2, 'backfill does not add unconfigured models');
+
+      const refreshed = await refreshProviderCatalog('magpie-like', file);
+      assert.equal(refreshed.added, 1);
+      const afterRefresh = readModelsJson(file).providers!['magpie-like'].models as any[];
+      const addedModel = afterRefresh.find((m) => m.id === 'new-with-pricing');
+      assert.deepEqual(addedModel?.cost, { input: 2, output: 6, cacheRead: 0.5, cacheWrite: 0 });
+    } finally {
+      await new Promise<void>((resolve) => pricingServer.close(() => resolve()));
+    }
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     fs.rmSync(dir, { recursive: true, force: true });

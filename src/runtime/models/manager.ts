@@ -11,6 +11,7 @@ import { THINKING_LEVELS } from '../../domain/types.js';
 import type { ModelInfo, ModelRef, ThinkingLevel } from '../../domain/types.js';
 import { readGlobalSettings } from '../../domain/settings.js';
 import { pruneCatalogBackedModels } from '../../domain/catalog-coverage.js';
+import { backfillMissingProviderCosts } from '../../domain/provider-refresh.js';
 import { resolveModelsJsonPath } from '../../domain/providers.js';
 import { createLogger } from '../../log.js';
 import {
@@ -75,9 +76,10 @@ export class ModelManager {
       if (this.runtime !== runtime) return;
       await runtime.refresh({ allowNetwork: true, signal: AbortSignal.timeout(5000) });
       await this.synchronizeAuth(runtime);
+      const costFilled = await backfillMissingProviderCosts().catch(() => 0);
       // The catalog this refresh just persisted may now describe models an older build degraded into
       // ID-only entries (#487): heal the file and pick it up without waiting for a restart.
-      if (this.healCatalogThinModels() > 0) await this.rebuildRuntime();
+      if (this.healCatalogThinModels() > 0 || costFilled > 0) await this.rebuildRuntime();
     }).catch((error) => {
       log.warn('background remote catalog refresh failed', error);
     });
@@ -602,6 +604,19 @@ export class ModelManager {
     if (typeof ref === 'string') {
       const trimmed = ref.trim();
       if (!trimmed) return undefined;
+      const configuredIds = this.configuredProviderIds();
+      if (configuredIds && configuredIds.size > 0) {
+        const exactConfigured = chat.find(
+          (model) =>
+            configuredIds.has(model.provider) &&
+            (`${model.provider}/${model.id}` === trimmed || model.id === trimmed),
+        );
+        if (exactConfigured) return exactConfigured;
+        const suffixConfigured = chat.find(
+          (model) => configuredIds.has(model.provider) && model.id.endsWith(`/${trimmed}`),
+        );
+        if (suffixConfigured) return suffixConfigured;
+      }
       return chat.find((model) => `${model.provider}/${model.id}` === trimmed || model.id === trimmed);
     }
     return (

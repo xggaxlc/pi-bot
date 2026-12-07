@@ -35,6 +35,7 @@ test('ModelListEditor renders only model ID input without a separate display-nam
       maxTokens: 384000,
       reasoning: true,
       input: ['text', 'image'],
+      cost: { input: 0.15, output: 0.6, cacheRead: 0.003, cacheWrite: 0 },
     },
   ]);
 
@@ -81,6 +82,7 @@ test('ModelListEditor renders only model ID input without a separate display-nam
     assert.equal(built.payload.models?.[0].name, '');
     assert.equal(built.payload.models?.[0].maxTokens, 384000);
     assert.deepEqual(built.payload.models?.[0].input, ['text', 'image']);
+    assert.deepEqual(built.payload.models?.[0].cost, { input: 0.15, output: 0.6, cacheRead: 0.003, cacheWrite: 0 });
   }
 });
 

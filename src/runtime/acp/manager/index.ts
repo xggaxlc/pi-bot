@@ -45,6 +45,7 @@ export type {
   AcpClientManagerOptions,
   AcpRunPromptInput,
   AcpRunPromptResult,
+  AcpTurnTokenUsage,
 } from './types.js';
 
 export {

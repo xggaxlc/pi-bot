@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
-import type { McpServerStdio } from '@agentclientprotocol/sdk';
+import type { McpServerStdio } from '@agentclientprotocol/sdk/unstable';
 import { createLogger } from '../../log.js';
 import type { AcpTurnActivityControl } from '../acp-manager.js';
 import type { PluginServices } from '../services.js';
