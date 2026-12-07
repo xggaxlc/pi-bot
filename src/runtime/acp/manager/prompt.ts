@@ -3,6 +3,7 @@ import {
   type ContentBlock,
   type SessionConfigOption,
   type SessionNotification,
+  type SessionUpdate,
 } from '@agentclientprotocol/sdk/unstable';
 import type { AcpAgentConfig } from '../../../contracts/acp.js';
 import {
@@ -51,6 +52,24 @@ function parseUsageCost(raw: unknown): { amount: number; currency: string } | nu
   if (typeof record.amount !== 'number' || !Number.isFinite(record.amount) || record.amount < 0) return undefined;
   if (typeof record.currency !== 'string' || !record.currency.trim()) return undefined;
   return { amount: record.amount, currency: record.currency.trim().toUpperCase() };
+}
+
+// 只把明确不产生新 token 消耗的会话事件排除在「输出」之外：
+// - usage_update / config_option_update 是元数据/账本事件，前者本身就是 cost 上报，后者只改模型与思考配置；
+// - available_commands_update / current_mode_update 只改可用命令列表和当前模式，不产出 token。
+// 其余一律按输出处理（fail-closed）：plan / plan_update 表示模型继续产出计划内容，compaction_* 会消耗一次
+// 压缩调用的 token，subagent_* 是新会话（本函数按 entry.sessionId 过滤，收不到）。这样 ACP 以后新增事件
+// 类型时默认按「有输出」处理：宁可多估一轮（少记），也不会把非轮末累计值当基线重复计入（多记）。
+function isNonOutputUpdate(update: SessionUpdate): boolean {
+  switch (update.sessionUpdate) {
+    case 'usage_update':
+    case 'config_option_update':
+    case 'available_commands_update':
+    case 'current_mode_update':
+      return true;
+    default:
+      return false;
+  }
 }
 
 function extractRawPromptUsage(response: { usage?: unknown; _meta?: unknown }): Record<string, unknown> | undefined {
@@ -532,23 +551,25 @@ export async function executePromptTurn(
       if (notification.sessionId !== entry.sessionId) return;
       watchdog.touch();
       const update = notification.update;
+      // 事件被处理时先按 fail-closed 标记输出：只要不是明确不消耗 token 的类型，就说明末次 cost 上报之后
+      // 还有模型输出，这条累计值不能给下一轮当差量起点。usage_update 必须排除，否则会把自己置真。
+      if (!isNonOutputUpdate(update) && lastCostReportAfterOutput !== undefined) {
+        outputAfterLastCostReport = true;
+      }
       if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
         modelOutputSeen = true;
         entry.needsCostBaseline = false;
-        if (lastCostReportAfterOutput !== undefined) outputAfterLastCostReport = true;
         textChunks.push(update.content.text);
         input.onProgress?.(update.content.text);
         input.onUpdate?.({ type: 'text', text: update.content.text });
       } else if (update.sessionUpdate === 'agent_thought_chunk' && update.content.type === 'text') {
         modelOutputSeen = true;
         entry.needsCostBaseline = false;
-        if (lastCostReportAfterOutput !== undefined) outputAfterLastCostReport = true;
         thinkingChunks.push(update.content.text);
         input.onUpdate?.({ type: 'thinking', text: update.content.text });
       } else if (update.sessionUpdate === 'tool_call') {
         modelOutputSeen = true;
         entry.needsCostBaseline = false;
-        if (lastCostReportAfterOutput !== undefined) outputAfterLastCostReport = true;
         const label = update.title || update.toolCallId;
         if (!seenToolIds.has(update.toolCallId)) {
           seenToolIds.add(update.toolCallId);
@@ -567,7 +588,6 @@ export async function executePromptTurn(
       } else if (update.sessionUpdate === 'tool_call_update') {
         modelOutputSeen = true;
         entry.needsCostBaseline = false;
-        if (lastCostReportAfterOutput !== undefined) outputAfterLastCostReport = true;
         const label = typeof update.title === 'string' && update.title ? update.title : undefined;
         if (label && !seenToolIds.has(update.toolCallId)) {
           seenToolIds.add(update.toolCallId);
