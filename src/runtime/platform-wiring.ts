@@ -293,7 +293,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     onConversationContextTokens: (conversationId, contextTokens) =>
       syncWorkSessionMeta(conversationId, { contextTokens }),
     onConversationAgentConfig: (conversationId, config) => syncWorkSessionMeta(conversationId, config),
-    onAcpTurnUsage: (report) => recordAcpTurnUsage({ db: host.db, models: host.models }, report),
+    onAcpTurnUsage: (report) => recordAcpTurnUsage({ db: host.db }, report),
   });
   activityFeed = new ActivityFeed({
     db: host.db,

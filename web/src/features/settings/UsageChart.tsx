@@ -1,20 +1,17 @@
 import React, { useMemo, useState } from 'react';
 import { SegmentedControl } from '../../ui/SegmentedControl';
 import {
-  USAGE_ESTIMATED_HINT,
   buildLineSegments,
   buildUsageChartSeries,
-  formatAxisCost,
   formatCacheHitRatio,
   formatCompactTokens,
   formatShortChartDay,
-  formatUsageCost,
   formatUsageTokens,
   niceAxisScale,
 } from '../../lib/usage';
 import type { UsageDayRow, UsagePayload } from '../../lib/usage';
 
-export type UsageChartMetric = 'tokens' | 'calls' | 'cost' | 'cacheHitRatio';
+export type UsageChartMetric = 'tokens' | 'calls' | 'cacheHitRatio';
 
 type TokenSeriesKey = 'output' | 'input' | 'cacheWrite' | 'cacheRead';
 
@@ -28,7 +25,7 @@ interface TokenSeriesSpec {
 }
 
 /**
- * Token 堆叠顺序（自底向上）：把高单价但体量小的 `输出` / `输入` 放底部贴近基线，
+ * Token 堆叠顺序（自底向上）：把体量小但更值得盯的 `输出` / `输入` 放底部贴近基线，
  * 体量占比常达 90%+ 的 `缓存读` 放顶部柔和底色，避免高占比缓存读把其它序列压得看不清趋势。
  */
 const TOKEN_SERIES: readonly TokenSeriesSpec[] = [
@@ -61,7 +58,6 @@ const TOKEN_SERIES: readonly TokenSeriesSpec[] = [
 const METRIC_OPTIONS: ReadonlyArray<{ value: UsageChartMetric; label: string }> = [
   { value: 'tokens', label: 'Token' },
   { value: 'calls', label: '调用次数' },
-  { value: 'cost', label: '花费' },
   { value: 'cacheHitRatio', label: '缓存命中率' },
 ];
 
@@ -110,7 +106,7 @@ function seriesCenterX(index: number, total: number): number {
 function defaultFocusRow(series: readonly UsageDayRow[]): UsageDayRow | null {
   for (let i = series.length - 1; i >= 0; i -= 1) {
     const row = series[i]!;
-    if (row.totalTokens > 0 || row.calls > 0 || row.cost > 0) return row;
+    if (row.totalTokens > 0 || row.calls > 0) return row;
   }
   return series[series.length - 1] ?? null;
 }
@@ -121,14 +117,12 @@ function formatDayAriaLabel(
   tokens: number,
   visibleOnly: boolean,
 ): string {
-  const estimateNote = row.estimated === 1 ? '（估算）' : '';
   if (metric === 'tokens') {
     // 图里只画可见序列：关掉某项后读数只能算剩下的那几项，并写明口径（#569）。
     const note = visibleOnly ? '（可见序列合计）' : '';
-    return `${row.day}${estimateNote}：${formatCompactTokens(tokens)} tokens${note}`;
+    return `${row.day}：${formatCompactTokens(tokens)} tokens${note}`;
   }
   if (metric === 'calls') return `${row.day}：${formatUsageTokens(row.calls)} 次调用`;
-  if (metric === 'cost') return `${row.day}${estimateNote}：${formatUsageCost(row.cost)}`;
   return `${row.day}：缓存命中率 ${formatCacheHitRatio(row.cacheHitRatio)}`;
 }
 
@@ -200,10 +194,6 @@ export const UsageChart: React.FC<UsageChartProps> = ({
     if (metric === 'cacheHitRatio') {
       return { max: 1, ticks: [0, 0.25, 0.5, 0.75, 1] };
     }
-    if (metric === 'cost') {
-      const peak = Math.max(0, ...series.map((row) => row.cost));
-      return niceAxisScale(peak, { tickCount: 4 });
-    }
     if (metric === 'calls') {
       const peak = Math.max(0, ...series.map((row) => row.calls));
       return niceAxisScale(peak, { tickCount: 4, minStep: 1 });
@@ -224,9 +214,7 @@ export const UsageChart: React.FC<UsageChartProps> = ({
     [metric, series],
   );
 
-  const hasAnyCost = useMemo(() => series.some((row) => row.cost > 0), [series]);
   const hasAnyRatio = ratioSegments.length > 0;
-  const hasEstimatedDay = useMemo(() => series.some((row) => row.estimated === 1), [series]);
 
   const yOf = (value: number): number => {
     if (yScale.max <= 0) return BASELINE_Y;
@@ -236,7 +224,6 @@ export const UsageChart: React.FC<UsageChartProps> = ({
 
   const formatYTick = (value: number): string => {
     if (metric === 'cacheHitRatio') return `${Math.round(value * 100)}%`;
-    if (metric === 'cost') return formatAxisCost(value);
     return formatCompactTokens(value);
   };
 
@@ -244,8 +231,7 @@ export const UsageChart: React.FC<UsageChartProps> = ({
   const barW = Math.min(34, Math.max(4, slotW * 0.58));
   const barRadius = barW >= 10 ? 2.5 : 1;
 
-  const isEmptyChart =
-    (metric === 'cost' && !hasAnyCost) || (metric === 'cacheHitRatio' && !hasAnyRatio);
+  const isEmptyChart = metric === 'cacheHitRatio' && !hasAnyRatio;
 
   // 读数口径与柱子同一套：tokens 指标下关掉某项，图上就没有它，读数也不能把它算进去（#569）。
   const tokensFiltered = metric === 'tokens' && activeTokensKeys.length < TOKEN_SERIES.length;
@@ -305,21 +291,12 @@ export const UsageChart: React.FC<UsageChartProps> = ({
         </div>
       )}
 
-      {metric === 'cost' && hasAnyCost && hasEstimatedDay && (
-        <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
-          <span className="size-1.5 rounded-full bg-amber-500 dark:bg-amber-400 shrink-0" aria-hidden="true" />
-          <span>带琥珀圆点的日期含目录价估算（{USAGE_ESTIMATED_HINT}）</span>
-        </div>
-      )}
-
       {isEmptyChart ? (
         <div
           className="flex h-[156px] items-center justify-center rounded-[var(--radius-md)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 text-center text-[11px] text-[var(--text-muted)]"
           data-testid="usage-chart-empty-metric"
         >
-          {metric === 'cost'
-            ? '所选时段内累计花费为 $0（或供应商未返回计费且无目录单价）。'
-            : '所选时段内没有提示词缓存数据，暂无可绘制的命中率曲线。'}
+          {'所选时段内没有提示词缓存数据，暂无可绘制的命中率曲线。'}
         </div>
       ) : (
         <div
@@ -419,31 +396,6 @@ export const UsageChart: React.FC<UsageChartProps> = ({
                         />
                       );
                     })}
-                  </g>
-                );
-              })}
-
-            {/* 花费柱状图 */}
-            {metric === 'cost' &&
-              series.map((row, index) => {
-                if (row.cost <= 0) return null;
-                const x = seriesCenterX(index, series.length) - barW / 2;
-                const y = yOf(row.cost);
-                const h = Math.max(2, BASELINE_Y - y);
-                return (
-                  <g key={row.day} opacity={hoveredDay && hoveredDay !== row.day ? 0.65 : 1}>
-                    <path
-                      d={topRoundedBarPath(x, BASELINE_Y - h, barW, h, barRadius)}
-                      fill="var(--accent-brand)"
-                    />
-                    {row.estimated === 1 && (
-                      <circle
-                        cx={seriesCenterX(index, series.length)}
-                        cy={Math.max(6, BASELINE_Y - h - 5)}
-                        r={2.5}
-                        className="fill-amber-500 dark:fill-amber-400"
-                      />
-                    )}
                   </g>
                 );
               })}
@@ -556,11 +508,6 @@ export const UsageChart: React.FC<UsageChartProps> = ({
         >
           <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
             <span>{focusedRow.day}</span>
-            {focusedRow.estimated === 1 && (
-              <span className="rounded bg-amber-500/15 px-1 py-0.5 text-[9.5px] font-normal text-amber-700 dark:text-amber-300">
-                估算
-              </span>
-            )}
             {hoveredDay === null && (
               <span className="text-[10px] font-normal text-[var(--text-muted)]">（最近活跃日）</span>
             )}
@@ -575,7 +522,6 @@ export const UsageChart: React.FC<UsageChartProps> = ({
             <span>缓存读 {formatCompactTokens(focusedRow.cacheRead)}</span>
             {focusedRow.cacheWrite > 0 && <span>缓存写 {formatCompactTokens(focusedRow.cacheWrite)}</span>}
             <span>调用 {formatUsageTokens(focusedRow.calls)}</span>
-            <span>花费 {formatUsageCost(focusedRow.cost)}</span>
             <span>命中 {formatCacheHitRatio(focusedRow.cacheHitRatio)}</span>
           </div>
         </div>

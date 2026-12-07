@@ -7,7 +7,7 @@ import test from 'node:test';
 import { Hono } from 'hono';
 import { registerProviders } from '../src/routes/providers.js';
 import { readModelsJson, writeModelsJson } from '../src/domain/providers.js';
-import { backfillMissingProviderCosts, refreshProviderCatalog } from '../src/domain/provider-refresh.js';
+import { refreshProviderCatalog } from '../src/domain/provider-refresh.js';
 import { guardedFetch } from '../src/security/net-guard.js';
 import type { Platform } from '../src/runtime/platform.js';
 
@@ -55,7 +55,7 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
   const seed = () => writeModelsJson({ providers: { fixture: {
     api: 'openai-completions', apiKey: secret, baseUrl: `http://127.0.0.1:${port}/v1`,
     models: [
-      { id: 'old', name: 'User label', reasoning: true, thinkingLevels: ['max'], compat: { supportsStore: false }, cost: { input: 7, output: 8, cacheRead: 1, cacheWrite: 2 } },
+      { id: 'old', name: 'User label', reasoning: true, thinkingLevels: ['max'], compat: { supportsStore: false } },
       { id: 'absent-remotely', contextWindow: 123456 },
     ],
   }, other: { api: 'openai-completions', baseUrl: 'https://example.invalid/v1', apiKey: 'other-fake-secret', models: [{ id: 'untouched' }] } }, visibility: ['fixture/old'] }, file);
@@ -171,7 +171,7 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
     const first = manager.models.getModel('openai', official[0].id);
     assert.equal(first?.baseUrl, `http://127.0.0.1:${port}/v1`);
     assert.equal(first?.api, 'openai-completions');
-    // Pricing extraction & backfill: parse `/v1/models` `pricing` (USD/token -> $/1M) without overwriting user cost.
+    // Pricing in the upstream response is ignored now: refresh only persists catalogue facts, never rates.
     let pricingMode = 'initial';
     const pricingServer = http.createServer((_req, res) => {
       res.setHeader('content-type', 'application/json');
@@ -201,18 +201,12 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
           },
         },
       }, file);
-      const filled = await backfillMissingProviderCosts(file);
-      assert.equal(filled, 1, 'backfill fills missing cost only');
-      const afterBackfill = readModelsJson(file).providers!['magpie-like'].models as any[];
-      assert.deepEqual(afterBackfill[0].cost, { input: 0.15, output: 0.6, cacheRead: 0.003, cacheWrite: 0 });
-      assert.deepEqual(afterBackfill[1].cost, { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }, 'existing user cost untouched');
-      assert.equal(afterBackfill.length, 2, 'backfill does not add unconfigured models');
-
       const refreshed = await refreshProviderCatalog('magpie-like', file);
       assert.equal(refreshed.added, 1);
       const afterRefresh = readModelsJson(file).providers!['magpie-like'].models as any[];
       const addedModel = afterRefresh.find((m) => m.id === 'new-with-pricing');
-      assert.deepEqual(addedModel?.cost, { input: 2, output: 6, cacheRead: 0.5, cacheWrite: 0 });
+      assert.equal(addedModel?.cost, undefined, 'refresh must not persist upstream pricing');
+      assert.equal(afterRefresh.length, 3, 'refresh adds the unconfigured model without touching the two saved ones');
     } finally {
       await new Promise<void>((resolve) => pricingServer.close(() => resolve()));
     }

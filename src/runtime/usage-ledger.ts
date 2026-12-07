@@ -6,23 +6,21 @@
  * `GET /api/usage` 是 R-02。
  *
  * 为什么必须自带游标：pi-durable **没有** usage 事件流，只有会话级累积文档 `UsageDoc`（`pi.usage`，键
- * `provider/modelId`，压缩调用的花费也在里面）。所以采集只能是「这次读到的累积值 − 上次读到的累积值」，水位落在
+ * `provider/modelId`，压缩调用的用量也在里面）。所以采集只能是「这次读到的累积值 − 上次读到的累积值」，水位落在
  * `usage_cursor`。同一次 commit 之后再读，差量恒为 0 —— 幂等就是这么来的，不靠 entry 区间去猜。
  *
  * `UsageDoc` 的 fork 语义是 `initial`（`dist/harness/usage.js`）：fork 出来的会话从空账开始，所以拿父会话的
- * 花费去重算不会发生。
+ * 用量去重算不会发生。
  *
  * 三条口径写歪了就会出事：
  *
  * 1. **负差量不入账**：`replace` / 回滚 / 压缩重写会把累积值改小。把负数照加进日表就是「今天的用量被抹掉」，
  *    而且抹多少取决于重写了几次。只 warn、跳过该 model 桶、游标照常推进（09-spec §2）。
  * 2. **`tools` 桶不进表**：09-spec §2 已定。工具用量没有模型身份，`usage_daily` 的主键里没有它的位置。
- * 3. **`estimated` 是「这一天里只要有一笔不是实报就 1」**：pi-durable 的 `addUsage` **不刷新** `totalFromProvider`，
- *    所以桶上这个标记天然是「这个桶至今有没有估算过」；日表行再取 `MAX(estimated, 本次)`，同一天同一模型只要
- *    估算过一次就保持 1。
+ * 3. **只记 token 与调用次数**：`usage_daily.cost` / `estimated` 两列仍留在表里（无 DEFAULT 且 NOT NULL，省略
+ *    INSERT 会违反约束），但写入恒为 0、读侧不再返回，也不参与聚合。
  */
 import type { DatabaseSync } from 'node:sqlite';
-import { calculateCost, type Api, type Model } from '@earendil-works/pi-ai';
 import type { ConversationId, Cursor, EntryId, Tx } from '@earendil-works/pi-durable';
 import { UsageDoc } from '@earendil-works/pi-durable';
 import {
@@ -55,14 +53,12 @@ const ENTRY_PAGE = 200;
 /** 计进日表的四个 token 列（`reasoning` 已含在 `output` 里、`cacheWrite1h` 已含在 `cacheWrite` 里，都不另算）。 */
 const TOKEN_FIELDS = ['input', 'output', 'cacheRead', 'cacheWrite'] as const;
 
-/** 表里的五行数字 + `estimated`。差量与写回都在这上面做。 */
+/** 表里的四列 token + calls。差量与写回都在这上面做。 */
 interface Counters {
   input: number;
   output: number;
   cacheRead: number;
   cacheWrite: number;
-  cost: number;
-  estimated: number;
 }
 
 export interface UsageDeltaResult {
@@ -103,18 +99,14 @@ function objectOf(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
 
-/** `pi.usage` 的一个桶 → 表里那几列。缺字段一律 0（provider 可以只报一部分）。 */
+/** `pi.usage` 的一个桶 → 表里那几列。缺字段一律 0（provider 可以只报一部分）。`cost` 不读。 */
 function countersOf(usage: unknown): Counters {
   const record = objectOf(usage);
-  const cost = objectOf(record['cost']);
   return {
     input: num(record['input']),
     output: num(record['output']),
     cacheRead: num(record['cacheRead']),
     cacheWrite: num(record['cacheWrite']),
-    cost: num(cost['total']),
-    // 字段名核实见拆单文档 §2.1：`cost.total` 是「供应商实报，否则目录估价」，`totalFromProvider` 就是「这一笔是不是实报」。
-    estimated: cost['totalFromProvider'] === true ? 0 : 1,
   };
 }
 
@@ -139,7 +131,7 @@ interface UsageCursor {
 }
 
 /**
- * 读游标。`models` 解不出来时**不**当成空表：那样会把整份累积值再入一次账（这段花费直接乘二）。返回
+ * 读游标。`models` 解不出来时**不**当成空表：那样会把整份累积值再入一次账（这段用量直接乘二）。返回
  * `corrupt: true`，调用方只把当前累积值当新基线写回去、不入账。
  */
 function readCursor(db: DatabaseSync, conversationId: string): UsageCursor | undefined {
@@ -165,7 +157,7 @@ interface CallTally {
  * 数 `(from, to]` 里可计费的 entry：`calls` = **助手响应次数**（不是会话数，09-spec §2 的判据①）。
  *
  * 助手响应按 entry 自带的 `provider` / `model` 归桶，和 `recordUsage` 拼键的方式一致；压缩条目单独数
- * （`pi.compaction` 只带 `reason`，没有模型）。压缩**重试**掉了的尝试只有花费、没有 entry，所以这里会少算
+ * （`pi.compaction` 只带 `reason`，没有模型）。压缩**重试**掉了的尝试只有用量、没有 entry，所以这里会少算
  * ——一个桶的 `calls` 因此是「至少」。
  */
 async function tallyCalls(tx: Tx, conversationId: ConversationId, from: number, to: number): Promise<CallTally> {
@@ -198,29 +190,15 @@ async function tallyCalls(tx: Tx, conversationId: ConversationId, from: number, 
 }
 
 /**
- * 压缩调用归哪个 model 桶：先看本批花费，再看 token 增量。
+ * 压缩调用归哪个 model 桶：按本批 token 增量最大的桶。
  *
  * 压缩用的是本会话的模型（`harness/compaction.js` 的 `completeSimple(model, …)`，模型名不进 entry），所以
- * 「本批花费最大的桶」在真机上就是它。同一个 Bot 的日内合计不受影响；按 model 分行时，只有在「压缩模型与
+ * 「本批 token 最多的桶」在真机上就是它。同一个 Bot 的日内合计不受影响；按 model 分行时，只有在「压缩模型与
  * 响应模型不同」的配置下才可能偏桶。
  */
-function biggestSpender(deltas: Map<string, UsageDeltaRow>): string | undefined {
+function biggestTokenBucket(deltas: Map<string, UsageDeltaRow>): string | undefined {
   let best: string | undefined;
-  let bestCost = 0;
   let bestTokens = 0;
-  for (const [model, row] of deltas) {
-    const tokens = row.input + row.output + row.cacheRead + row.cacheWrite;
-    if (row.cost > bestCost) {
-      best = model;
-      bestCost = row.cost;
-      bestTokens = tokens;
-    } else if (row.cost === bestCost && row.cost > 0 && tokens > bestTokens) {
-      best = model;
-      bestTokens = tokens;
-    }
-  }
-  if (best !== undefined) return best;
-  // 只报了 token 的免费模型：退回 token 增量最大的桶。
   for (const [model, row] of deltas) {
     const tokens = row.input + row.output + row.cacheRead + row.cacheWrite;
     if (tokens > bestTokens) {
@@ -239,7 +217,7 @@ function biggestSpender(deltas: Map<string, UsageDeltaRow>): string | undefined 
  * 列再加一遍。
  *
  * 负差量只 warn、该桶不入账、游标照常推进：`replace` / 回滚 / 压缩重写会把累积值改小，照加会把当天已有的行
- * 抹掉。压缩调用（`pi.compaction`）的条数归到本批花费最大的桶（见 {@link biggestSpender}）。
+ * 抹掉。压缩调用（`pi.compaction`）的条数归到本批 token 最多的桶（见 {@link biggestTokenBucket}）。
  */
 export async function recordUsageDelta(input: UsageDeltaInput): Promise<UsageDeltaResult> {
   const cid = conversationIdOf(input.conversationId);
@@ -252,7 +230,7 @@ export async function recordUsageDelta(input: UsageDeltaInput): Promise<UsageDel
   const stamp = new Date(now).toISOString();
   const cursor = readCursor(input.db, input.conversationId);
 
-  // 只读：这一笔花费是 pi-durable 在写响应的那次 commit 里累加进 `pi.usage` 的，这里不改那个文档。
+  // 只读：这一笔用量是 pi-durable 在写响应的那次 commit 里累加进 `pi.usage` 的，这里不改那个文档。
   const models = objectOf(objectOf(await input.tx.doc(UsageDoc, cid))['models']);
   const latest = await input.tx.latestEntryId(cid);
   const entryId = latest === undefined ? 0 : Number(latest);
@@ -267,7 +245,7 @@ export async function recordUsageDelta(input: UsageDeltaInput): Promise<UsageDel
 
   const deltas = new Map<string, UsageDeltaRow>();
   const skipped: string[] = [];
-  // 并集：文档里的桶（这一轮花过钱的）、游标里的桶（上一轮有过、这一轮不见了）、entry 里出现过的桶
+  // 并集：文档里的桶（这一轮用过的）、游标里的桶（上一轮有过、这一轮不见了）、entry 里出现过的桶
   // （模型报了响应但没报 usage）。缺一个就会静默丢 calls 或漏掉「桶消失」的负差量。
   const keys = [...new Set([...Object.keys(models), ...Object.keys(cursor?.models ?? {}), ...tally.calls.keys()])].sort();
   for (const model of keys) {
@@ -279,11 +257,9 @@ export async function recordUsageDelta(input: UsageDeltaInput): Promise<UsageDel
       output: current.output - previous.output,
       cacheRead: current.cacheRead - previous.cacheRead,
       cacheWrite: current.cacheWrite - previous.cacheWrite,
-      cost: current.cost - previous.cost,
       calls: tally.calls.get(model) ?? 0,
-      estimated: current.estimated,
     };
-    const negative = ([...TOKEN_FIELDS, 'cost'] as const).filter((field) => delta[field] < 0);
+    const negative = TOKEN_FIELDS.filter((field) => delta[field] < 0);
     if (negative.length > 0) {
       log.warn(
         `usage delta went negative, this batch is not posted: conversation=${input.conversationId} bot=${input.botId} model=${model} fields=${negative.join(',')}`,
@@ -296,13 +272,13 @@ export async function recordUsageDelta(input: UsageDeltaInput): Promise<UsageDel
   }
 
   if (tally.compactions > 0) {
-    const bucket = biggestSpender(deltas);
+    const bucket = biggestTokenBucket(deltas);
     if (bucket !== undefined) deltas.get(bucket)!.calls += tally.compactions;
     else log.warn(`compaction entries without a model bucket: conversation=${input.conversationId}`);
   }
 
   const rows = [...deltas.values()].filter(
-    (row) => row.calls !== 0 || row.cost !== 0 || TOKEN_FIELDS.some((field) => row[field] !== 0),
+    (row) => row.calls !== 0 || TOKEN_FIELDS.some((field) => row[field] !== 0),
   );
   writeBatch(input.db, {
     day,
@@ -324,10 +300,7 @@ export interface DirectUsageInput {
   readonly output?: number;
   readonly cacheRead?: number;
   readonly cacheWrite?: number;
-  readonly cost?: number;
   readonly calls?: number;
-  /** 0 = 供应商/代理实报；1 = 目录价估算或无价格信息。 */
-  readonly estimated?: number;
   readonly now?: number;
   readonly timezone?: string;
 }
@@ -336,27 +309,6 @@ export interface DirectUsageResult {
   day: string;
   timezone: string;
   row: UsageDeltaRow;
-}
-
-/** 按模型目录单价估算美元花费（供不自行上报 `cost` 的外部 ACP / 旁路调用复用）。 */
-export function estimateModelCostUsd(
-  model: Model<Api>,
-  counters: { input: number; output: number; cacheRead: number; cacheWrite: number },
-): number {
-  const input = Math.round(nonNegNum(counters.input));
-  const output = Math.round(nonNegNum(counters.output));
-  const cacheRead = Math.round(nonNegNum(counters.cacheRead));
-  const cacheWrite = Math.round(nonNegNum(counters.cacheWrite));
-  const totalTokens = input + output + cacheRead + cacheWrite;
-  const computed = calculateCost(model, {
-    input,
-    output,
-    cacheRead,
-    cacheWrite,
-    totalTokens,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  });
-  return nonNegNum(computed.total);
 }
 
 /**
@@ -379,11 +331,9 @@ export function recordDirectUsage(input: DirectUsageInput): DirectUsageResult | 
     output: Math.round(nonNegNum(input.output)),
     cacheRead: Math.round(nonNegNum(input.cacheRead)),
     cacheWrite: Math.round(nonNegNum(input.cacheWrite)),
-    cost: nonNegNum(input.cost),
     calls: Math.round(nonNegNum(input.calls)),
-    estimated: input.estimated === 0 ? 0 : 1,
   };
-  if (row.calls === 0 && row.cost === 0 && TOKEN_FIELDS.every((field) => row[field] === 0)) {
+  if (row.calls === 0 && TOKEN_FIELDS.every((field) => row[field] === 0)) {
     return undefined;
   }
   writeDirectUsageBatch(input.db, { day, botId, rows: [row] });
@@ -403,7 +353,6 @@ export function recordDirectUsage(input: DirectUsageInput): DirectUsageResult | 
  *    cacheWrite`（与 `live-view.ts` 的 `promptTokensOf` 同一个口径；`output` 不进分母，它不是塞进上下文的量）。
  *    分母为 0 时返回 **`null`**：那是「这段窗口里没有调用」，不是「命中率 0%」。
  * 3. **按天聚合**：日表的主键是 `(day, bot_id, model)`，接口按 `day` 求和（`?botId=` 只筛 Bot，不换分组）。
- *    `estimated` 取 `MAX`：这一天里只要有一笔不是实报就算估算（与写侧的 `MAX(estimated, excluded.estimated)` 同一口径）。
  * --------------------------------------------------------------------------------------------------- */
 
 /** `from` / `to` 的固定错误码（前端按码分支，不要去匹配中文）。 */
@@ -493,10 +442,7 @@ export interface UsageCounters {
   output: number;
   cacheRead: number;
   cacheWrite: number;
-  cost: number;
   calls: number;
-  /** 这一天里只要有一笔不是实报就是 1（`MAX`，与写侧同一口径）。 */
-  estimated: number;
   /** `input + output + cacheRead + cacheWrite`（09-spec §2 的「总 token」，与 pi-ai 的 `totalTokens` 同式）。 */
   totalTokens: number;
   /** `cacheRead / (input + cacheRead + cacheWrite)`；分母为 0 时是 `null`（不是 `0`、不是 `NaN`）。 */
@@ -524,9 +470,7 @@ function countersOfRow(row: RawUsageDayRow): UsageCounters {
     output,
     cacheRead,
     cacheWrite,
-    cost: finite(row.cost),
     calls: finite(row.calls),
-    estimated: finite(row.estimated),
     totalTokens: input + output + cacheRead + cacheWrite,
     cacheHitRatio: prompt > 0 ? cacheRead / prompt : null,
   };
@@ -539,9 +483,7 @@ export function sumUsageCounters(rows: readonly UsageCounters[]): UsageCounters 
     output: 0,
     cacheRead: 0,
     cacheWrite: 0,
-    cost: 0,
     calls: 0,
-    estimated: 0,
     totalTokens: 0,
     cacheHitRatio: null,
   };
@@ -550,9 +492,7 @@ export function sumUsageCounters(rows: readonly UsageCounters[]): UsageCounters 
     totals.output += row.output;
     totals.cacheRead += row.cacheRead;
     totals.cacheWrite += row.cacheWrite;
-    totals.cost += row.cost;
     totals.calls += row.calls;
-    totals.estimated = Math.max(totals.estimated, row.estimated);
   }
   const prompt = totals.input + totals.cacheRead + totals.cacheWrite;
   totals.totalTokens = totals.input + totals.output + totals.cacheRead + totals.cacheWrite;
@@ -564,7 +504,7 @@ export function sumUsageCounters(rows: readonly UsageCounters[]): UsageCounters 
  * 读窗口内的日表，按天聚合（`ORDER BY day DESC`，最新的一天在最前）。
  *
  * 读失败**不在这里兜**：`usage_daily` 读不出来（表被删、库忙、文件坏）是路由那一层的事 —— 它要把 SQLite 原文
- * 咽下去、换成固定 `code`（G-16 的教训）。这里让异常照常抛，不吞、不静默返回空行（空行会被读成「这段时间没花钱」）。
+ * 咽下去、换成固定 `code`（G-16 的教训）。这里让异常照常抛，不吞、不静默返回空行（空行会被读成「这段时间没用量」）。
  */
 export function readUsageDaily(query: UsageQuery): { rows: UsageDayRow[]; total: UsageCounters } {
   const raw = queryUsageDailyRows(query);

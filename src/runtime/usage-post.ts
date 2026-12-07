@@ -9,7 +9,7 @@
  * 1. **任意一轮正常结束**：`generation` 的 `afterRun` 钩子（`src/plugins/usage.ts`）。DM 只有这一处能看见——
  *    它的 run 循环在 pi-durable 里，平台没有自己的「DM 轮末」回调。
  * 2. **工单 / 分身的终态**：`WorkRuntime.deliverTerminalWork`（`work-runtime.ts`） / 取消口。`afterRun` 在失败 / 中止时**不跑**，
- *    所以那一笔花费要靠这里补上（否则会话再也不跑，这段花费就永远不入账）。
+ *    所以那一笔用量要靠这里补上（否则会话再也不跑，这段用量就永远不入账）。
  * 3. **定时运行的终态**：`WorkRuntime.deliverRoutineWork`（completed / failed / cancelled 都走）。
  *
  * 2 / 3 与 1 会重复读同一个会话：**这是安全的**，游标就是幂等键，第二次读的差量恒为 0（段 1 的判据）。
@@ -18,7 +18,7 @@
  *
  * 1. **不进调用方的事务**：`recordUsageDelta` 自带 `BEGIN IMMEDIATE`（写 `bot.db`）。这里只把它包在一层
  *    **`runtime.db` 的 commit** 里（差集是两个连接、两个文件），所以不会撞 SQLite 的嵌套事务。
- * 2. **同一会话串行**：差量在 `BEGIN IMMEDIATE` 之前读游标，两个并发调用会各读一次旧水位、把同一段花费记两遍。
+ * 2. **同一会话串行**：差量在 `BEGIN IMMEDIATE` 之前读游标，两个并发调用会各读一次旧水位、把同一段用量记两遍。
  *    本文件按 `conversationId` 串成一条 promise 链，重叠的收口排队，不并发读游标。
  * 3. **绝不影响收尾**：用量是账，不是业务。任何失败只 `warn` 一行，返回 `undefined`——工单 / 定时结算不能因为
  *    记不上账而失败。
@@ -31,9 +31,7 @@ import { createLogger } from '../log.js';
 import { AppThread } from '../domain/docs.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 import type { AcpTurnUsageReport } from './acp-direct-chat.js';
-import type { ModelManager } from './models.js';
 import {
-  estimateModelCostUsd,
   recordDirectUsage,
   recordUsageDelta,
   type UsageDeltaResult,
@@ -77,9 +75,9 @@ export function createUsagePost(deps: UsagePostDeps): UsagePost {
   return post;
 }
 
-/** 记录一次外部 ACP 轮次的用量（Token 来自 `PromptResponse.usage`，费用优先实报、否则查目录估算）。 */
+/** 记录一次外部 ACP 轮次的用量（Token 来自 `PromptResponse.usage`）。 */
 export function recordAcpTurnUsage(
-  deps: { db: BotDb; models: ModelManager; now?: () => number },
+  deps: { db: BotDb; now?: () => number },
   report: AcpTurnUsageReport,
 ): void {
   try {
@@ -91,18 +89,6 @@ export function recordAcpTurnUsage(
     const cacheRead = tu?.cachedReadTokens ?? 0;
     const cacheWrite = tu?.cachedWriteTokens ?? 0;
 
-    let cost = 0;
-    let estimated = 1;
-    if (tu?.costUsd !== undefined) {
-      cost = tu.costUsd;
-      estimated = 0;
-    } else if (modelName && (input > 0 || output > 0 || cacheRead > 0 || cacheWrite > 0)) {
-      const matched = deps.models.findModel(modelName);
-      if (matched) {
-        cost = estimateModelCostUsd(matched, { input, output, cacheRead, cacheWrite });
-      }
-    }
-
     recordDirectUsage({
       db: deps.db.db,
       botId: report.botId,
@@ -111,9 +97,7 @@ export function recordAcpTurnUsage(
       output,
       cacheRead,
       cacheWrite,
-      cost,
       calls: 1,
-      estimated,
       ...(deps.now === undefined ? {} : { now: deps.now() }),
     });
   } catch (error) {
@@ -127,9 +111,6 @@ export function recordDirectModelCallUsage(
   report: { botId: string; provider: string; modelId: string; usage: AssistantMessage['usage'] },
 ): void {
   try {
-    const costObj = report.usage.cost as { total?: unknown; totalFromProvider?: unknown } | undefined;
-    const cost = typeof costObj?.total === 'number' && Number.isFinite(costObj.total) ? costObj.total : 0;
-    const estimated = costObj?.totalFromProvider === true ? 0 : 1;
     recordDirectUsage({
       db: deps.db.db,
       botId: report.botId,
@@ -138,9 +119,7 @@ export function recordDirectModelCallUsage(
       output: report.usage.output,
       cacheRead: report.usage.cacheRead,
       cacheWrite: report.usage.cacheWrite,
-      cost,
       calls: 1,
-      estimated,
       ...(deps.now === undefined ? {} : { now: deps.now() }),
     });
   } catch (error) {

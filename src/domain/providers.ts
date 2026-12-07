@@ -8,7 +8,6 @@ import type {
   FetchedModel,
   FetchModelsInput,
   FetchModelsResult,
-  ModelCostConfig,
   ModelsJsonFile,
   ProbeResult,
   ProviderInput,
@@ -195,7 +194,6 @@ export function toProviderSummary(
           : {}),
         reasoning: typeof m.reasoning === 'boolean' ? m.reasoning : undefined,
         input: Array.isArray(m.input) ? (m.input as ('text' | 'image')[]) : ['text'],
-        ...(parseModelCost(m) ? { cost: parseModelCost(m) } : {}),
         thinkingLevels: Array.isArray(m.thinkingLevels) ? m.thinkingLevels : undefined,
         thinkingLevelMap: m.thinkingLevelMap && typeof m.thinkingLevelMap === 'object' ? m.thinkingLevelMap : undefined,
       }));
@@ -212,7 +210,6 @@ export function toProviderSummary(
             : {}),
           reasoning: typeof m.reasoning === 'boolean' ? m.reasoning : undefined,
           input: Array.isArray(m.input) ? (m.input as ('text' | 'image')[]) : ['text'],
-          ...(parseModelCost(m) ? { cost: parseModelCost(m) } : {}),
         }));
       }
     } catch {
@@ -344,7 +341,8 @@ export function saveProvider(
         delete modelObj.catalogBaseline;
       }
 
-      // 深度合并保留未显式传入的 input、cost 与 compat
+      // 深度合并保留未显式传入的 input、cost 与 compat。`cost` 已经不再参与用量统计，但用户手改的
+      // models.json 仍可能带费率；保存同一个厂商时原样保留，不覆盖也不擦除。
       if (m.input !== undefined) {
         modelObj.input = m.input;
       } else if (prev.input !== undefined) {
@@ -549,79 +547,6 @@ function firstPositiveInt(candidates: readonly unknown[]): number | undefined {
   return undefined;
 }
 
-function parseNonNegNumber(raw: unknown): number | undefined {
-  if (typeof raw === 'number') return Number.isFinite(raw) && raw >= 0 ? raw : undefined;
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (!trimmed) return undefined;
-    const n = Number(trimmed);
-    return Number.isFinite(n) && n >= 0 ? n : undefined;
-  }
-  return undefined;
-}
-
-function firstNonNegNumber(candidates: readonly unknown[]): number | undefined {
-  for (const raw of candidates) {
-    const n = parseNonNegNumber(raw);
-    if (n !== undefined) return n;
-  }
-  return undefined;
-}
-
-function scalePerMillion(perToken: number | undefined): number | undefined {
-  if (perToken === undefined) return undefined;
-  const scaled = perToken * 1_000_000;
-  if (!Number.isFinite(scaled)) return undefined;
-  return Number(scaled.toPrecision(12));
-}
-
-/**
- * 从 `/models` 元数据或 `models.json` 条目解析模型费率（美元 / 1M tokens）：
- * - 优先读已规整的 `cost: { input, output, cacheRead, cacheWrite }`；
- * - 否则读 OpenRouter / Magpie `/v1/models` 的 `pricing`（美元 / token，换算 × 1,000,000）。
- */
-export function parseModelCost(raw: Record<string, unknown>): ModelCostConfig | undefined {
-  const costObj = raw.cost && typeof raw.cost === 'object' ? (raw.cost as Record<string, unknown>) : undefined;
-  if (costObj) {
-    const input = parseNonNegNumber(costObj.input);
-    const output = parseNonNegNumber(costObj.output);
-    const cacheRead = parseNonNegNumber(costObj.cacheRead);
-    const cacheWrite = parseNonNegNumber(costObj.cacheWrite);
-    if (input !== undefined || output !== undefined || cacheRead !== undefined || cacheWrite !== undefined) {
-      return {
-        input: input ?? 0,
-        output: output ?? 0,
-        cacheRead: cacheRead ?? 0,
-        cacheWrite: cacheWrite ?? 0,
-      };
-    }
-  }
-
-  const pricing =
-    raw.pricing && typeof raw.pricing === 'object' ? (raw.pricing as Record<string, unknown>) : undefined;
-  if (!pricing) return undefined;
-  const prompt = firstNonNegNumber([pricing.prompt, pricing.input]);
-  const completion = firstNonNegNumber([pricing.completion, pricing.output]);
-  const cacheRead = firstNonNegNumber([pricing.input_cache_read, pricing.cache_read, pricing.cacheRead]);
-  const cacheWrite = firstNonNegNumber([pricing.input_cache_write, pricing.cache_write, pricing.cacheWrite]);
-  if (prompt === undefined && completion === undefined && cacheRead === undefined && cacheWrite === undefined) {
-    return undefined;
-  }
-  const input = scalePerMillion(prompt);
-  const output = scalePerMillion(completion);
-  const scaledCacheRead = scalePerMillion(cacheRead);
-  const scaledCacheWrite = scalePerMillion(cacheWrite);
-  if (input === undefined && output === undefined && scaledCacheRead === undefined && scaledCacheWrite === undefined) {
-    return undefined;
-  }
-  return {
-    input: input ?? 0,
-    output: output ?? 0,
-    cacheRead: scaledCacheRead ?? 0,
-    cacheWrite: scaledCacheWrite ?? 0,
-  };
-}
-
 export function extractModelsFromResponse(raw: unknown): FetchedModel[] {
   if (!raw || typeof raw !== 'object') return [];
   const anyRaw = raw as Record<string, unknown>;
@@ -735,7 +660,6 @@ export function extractModelsFromResponse(raw: unknown): FetchedModel[] {
     const hasVision = hasExplicitModality ? upstreamVision : resolveBuiltinModelVision(id);
 
     const input: ('text' | 'image')[] = hasVision ? ['text', 'image'] : ['text'];
-    const cost = parseModelCost(m);
 
     results.push({
       id,
@@ -744,7 +668,6 @@ export function extractModelsFromResponse(raw: unknown): FetchedModel[] {
       ...(maxTokens !== undefined ? { maxTokens } : {}),
       reasoning,
       input,
-      ...(cost !== undefined ? { cost } : {}),
       ...(reasoningLevels.length > 0 ? { thinkingLevels: reasoningLevels, thinkingLevelMap } : {}),
     });
   }

@@ -12,15 +12,13 @@ const USAGE_CURSOR_UPSERT_SQL = `INSERT INTO ${USAGE_CURSOR_TABLE} (conversation
        ON CONFLICT(conversation_id) DO UPDATE SET
          models = excluded.models, last_entry_id = excluded.last_entry_id, updated_at = excluded.updated_at`;
 const USAGE_DAILY_UPSERT_SQL = `INSERT INTO ${USAGE_DAILY_TABLE} (day, bot_id, model, input, output, cache_read, cache_write, cost, calls, estimated)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0)
        ON CONFLICT(day, bot_id, model) DO UPDATE SET
          input = input + excluded.input,
          output = output + excluded.output,
          cache_read = cache_read + excluded.cache_read,
          cache_write = cache_write + excluded.cache_write,
-         cost = cost + excluded.cost,
-         calls = calls + excluded.calls,
-         estimated = MAX(estimated, excluded.estimated)`;
+         calls = calls + excluded.calls`;
 
 /**
  * 建表。`migrate()` 每次 open 都调一遍：`CREATE TABLE IF NOT EXISTS` 让老 `bot.db` 在进程不停的情况下原地补齐，
@@ -47,16 +45,17 @@ export function createUsageSchema(db: DatabaseSync): void {
   `);
 }
 
-/** 一条要写进 `usage_daily` 的差量。`calls` 由 entry 侧数出来（见 `tallyCalls`）。 */
+/**
+ * 一条要写进 `usage_daily` 的差量。`calls` 由 entry 侧数出来（见 `tallyCalls`）。
+ * `cost` / `estimated` 两列仍留在表里（见 `createUsageSchema`），写入恒为 0，不参与差量。
+ */
 export interface UsageDeltaRow {
   model: string;
   input: number;
   output: number;
   cacheRead: number;
   cacheWrite: number;
-  cost: number;
   calls: number;
-  estimated: number;
 }
 
 export interface UsageQuery {
@@ -68,16 +67,14 @@ export interface UsageQuery {
   readonly botId?: string;
 }
 
-/** 一行 SQL 的原始结果（`SUM` 可能给 `NULL`，`REAL` 的 `cost` 只有它可能是小数）。 */
+/** 一行 SQL 的原始结果（`SUM` 可能给 `NULL`）。 */
 export interface RawUsageDayRow {
   day: string;
   input: number | null;
   output: number | null;
   cache_read: number | null;
   cache_write: number | null;
-  cost: number | null;
   calls: number | null;
-  estimated: number | null;
 }
 
 export function readUsageCursorRow(
@@ -126,14 +123,12 @@ function upsertUsageDailyRows(
       row.output,
       row.cacheRead,
       row.cacheWrite,
-      row.cost,
       row.calls,
-      row.estimated,
     );
   }
 }
 
-/** 一个 `BEGIN IMMEDIATE`：日表几行 + 游标，要么都算要么都不算（游标推进了而日表没写 = 这段花费永久丢）。 */
+/** 一个 `BEGIN IMMEDIATE`：日表几行 + 游标，要么都算要么都不算（游标推进了而日表没写 = 这段用量永久丢）。 */
 export function writeUsageBatch(
   db: DatabaseSync,
   batch: {
@@ -179,7 +174,7 @@ export function queryUsageDailyRows(query: UsageQuery): RawUsageDayRow[] {
       `SELECT day,
          SUM(input) AS input, SUM(output) AS output,
          SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write,
-         SUM(cost) AS cost, SUM(calls) AS calls, MAX(estimated) AS estimated
+         SUM(calls) AS calls
        FROM ${USAGE_DAILY_TABLE}
        WHERE ${where.join(' AND ')}
        GROUP BY day

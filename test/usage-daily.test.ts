@@ -46,8 +46,6 @@ function usageOf(part: {
   output?: number;
   cacheRead?: number;
   cacheWrite?: number;
-  cost?: number;
-  fromProvider?: boolean;
 }): Record<string, unknown> {
   const input = part.input ?? 0;
   const output = part.output ?? 0;
@@ -59,14 +57,6 @@ function usageOf(part: {
     cacheRead,
     cacheWrite,
     totalTokens: input + output + cacheRead + cacheWrite,
-    cost: {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      total: part.cost ?? 0,
-      ...(part.fromProvider === true ? { totalFromProvider: true } : {}),
-    },
   };
 }
 
@@ -99,8 +89,7 @@ function compactionEntry() {
 }
 
 /**
- * 把一笔花费按 pi-durable `recordUsage` / `addUsage` 的写法累加进 `pi.usage.models`（`recordUsage` 不从包根导出）。
- * `totalFromProvider` 刻意只由**第一次**写入决定：真库的 `addUsage` 就不刷新它。
+ * 把一笔用量按 pi-durable `recordUsage` / `addUsage` 的写法累加进 `pi.usage.models`（`recordUsage` 不从包根导出）。
  */
 async function addUsage(
   conversationId: string,
@@ -112,15 +101,12 @@ async function addUsage(
     const doc = await tx.doc(UsageDoc, Number(conversationId) as never);
     const totals = doc.models as unknown as Record<string, Record<string, unknown>>;
     const existing = Object.hasOwn(totals, key) ? totals[key] : undefined;
-    const cost = usage['cost'] as Record<string, number>;
     if (existing === undefined) {
       totals[key] = JSON.parse(JSON.stringify(usage)) as never;
     } else {
       for (const field of ['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens']) {
         existing[field] = Number(existing[field] ?? 0) + Number(usage[field] ?? 0);
       }
-      const total = existing['cost'] as Record<string, unknown>;
-      total['total'] = Number(total['total'] ?? 0) + cost['total'];
     }
     if (entry !== undefined) await tx.appendEntry(Number(conversationId) as never, entry as never);
   }, BACKGROUND_CONTEXT);
@@ -146,7 +132,7 @@ async function settle(conversationId: string, botId: string, now = NOW) {
 function rowsOf(botId: string): Record<string, unknown>[] {
   return platform.db.db
     .prepare(
-      `SELECT day, bot_id, model, input, output, cache_read, cache_write, cost, calls, estimated
+      `SELECT day, bot_id, model, input, output, cache_read, cache_write, calls
          FROM usage_daily WHERE bot_id = ? ORDER BY model`,
     )
     .all(botId) as unknown as Record<string, unknown>[];
@@ -175,8 +161,8 @@ test('③ 同一 run 重放两次：calls 与四列 token 都不变（幂等键�
   await addUsage(
     cid,
     KEY,
-    usageOf({ input: 100, output: 40, cacheRead: 30, cacheWrite: 10, cost: 0.25, fromProvider: true }),
-    assistantEntry(usageOf({ input: 100, output: 40, cacheRead: 30, cacheWrite: 10, cost: 0.25, fromProvider: true })),
+    usageOf({ input: 100, output: 40, cacheRead: 30, cacheWrite: 10 }),
+    assistantEntry(usageOf({ input: 100, output: 40, cacheRead: 30, cacheWrite: 10 })),
   );
 
   const first = await settle(cid, bot.id);
@@ -191,11 +177,9 @@ test('③ 同一 run 重放两次：calls 与四列 token 都不变（幂等键�
       output: 40,
       cacheRead: 30,
       cacheWrite: 10,
-      cost: 0.25,
       calls: 1,
-      estimated: 0,
     },
-    'calls = 助手响应次数，四个 token 列与花费是这一轮的增量',
+    'calls = 助手响应次数，四个 token 列是这一轮的增量',
   );
 
   const before = rowsOf(bot.id);
@@ -214,7 +198,7 @@ test('④ 负差量：只 warn、该笔不入账、已有行不变，游标照�
   const dm = await platform.ensureDmThread(bot.id);
   const cid = String(dm.id);
 
-  const usage = usageOf({ input: 100, output: 20, cost: 0.5, fromProvider: true });
+  const usage = usageOf({ input: 100, output: 20 });
   await addUsage(cid, KEY, usage, assistantEntry(usage));
   const first = await settle(cid, bot.id);
   assert.equal(first.rows.length, 1);
@@ -222,7 +206,7 @@ test('④ 负差量：只 warn、该笔不入账、已有行不变，游标照�
   assert.equal(before[0]?.['input'], 100);
 
   // replace / 回滚 / 压缩重写之后累积值变小：这一笔不能照加，否则今天已有的行会被抹掉。
-  await rewriteUsage(cid, KEY, usageOf({ input: 40, output: 5, cost: 0.1, fromProvider: true }));
+  await rewriteUsage(cid, KEY, usageOf({ input: 40, output: 5 }));
   const { result, warnings } = await captureWarnings(() => settle(cid, bot.id));
   assert.deepEqual(result.rows, [], '负差量不入账');
   assert.deepEqual(result.skipped, [KEY]);
@@ -233,8 +217,8 @@ test('④ 负差量：只 warn、该笔不入账、已有行不变，游标照�
   );
   assert.deepEqual(rowsOf(bot.id), before, '已有行一个数都不动');
 
-  // 游标照常推进：下一笔正常花费仍然按增量入账（不会被负差量卡住）。
-  await addUsage(cid, KEY, usageOf({ input: 5, output: 1, cost: 0.01 }));
+  // 游标照常推进：下一笔正常用量仍然按增量入账（不会被负差量卡住）。
+  await addUsage(cid, KEY, usageOf({ input: 5, output: 1 }));
   const third = await settle(cid, bot.id);
   assert.equal(third.rows.length, 1);
   assert.equal(third.rows[0]?.input, 5, '增量从负差量之后的新水位起算');
@@ -247,15 +231,15 @@ test('⑤ 中间发生压缩：差量里含压缩调用（calls 与 token 都算
   const dm = await platform.ensureDmThread(bot.id);
   const cid = String(dm.id);
 
-  const assistant = usageOf({ input: 100, output: 20, cost: 0.1, fromProvider: true });
-  const compaction = usageOf({ input: 900, output: 60, cacheRead: 400, cost: 0.4, fromProvider: true });
+  const assistant = usageOf({ input: 100, output: 20 });
+  const compaction = usageOf({ input: 900, output: 60, cacheRead: 400 });
   await addUsage(cid, KEY, compaction, compactionEntry());
   await addUsage(cid, KEY, assistant, assistantEntry(assistant));
-  // 工具桶：有花费、有 `calls`，但**不进表**（09-spec §2）。
+  // 工具桶：有用量、有 `calls`，但**不进表**（09-spec §2）。
   await addUsage(cid, 'tools', usageOf({ input: 0, output: 0 }));
   await platform.harnessInstance.commit(async (tx) => {
     const doc = await tx.doc(UsageDoc, Number(cid) as never);
-    (doc.tools as unknown as Record<string, Record<string, unknown>>)['bash'] = usageOf({ output: 1000, cost: 9 }) as never;
+    (doc.tools as unknown as Record<string, Record<string, unknown>>)['bash'] = usageOf({ output: 1000 }) as never;
   }, BACKGROUND_CONTEXT);
 
   const result = await settle(cid, bot.id, NOW + 1000);
@@ -266,7 +250,6 @@ test('⑤ 中间发生压缩：差量里含压缩调用（calls 与 token 都算
   assert.equal(row?.input, 1000, '压缩的 900 个 input 进了差量');
   assert.equal(row?.output, 80);
   assert.equal(row?.cacheRead, 400);
-  assert.equal(row?.cost, 0.5);
   const rows = rowsOf(bot.id);
   assert.equal(rows.length, 1);
   assert.equal(rows[0]?.['model'], KEY, '工具桶没有写成一行');

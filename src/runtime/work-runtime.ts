@@ -241,7 +241,7 @@ export class WorkRuntime {
     ));
     const delivery: WorkDeliveryPorts = {
       terminal: (work) => this.deliverTerminalWork(work),
-      // G-7：取消也是这一轮的终态（`afterRun` 在 abort 时不跑），花费照记；游标保证不重复。
+      // G-7：取消也是这一轮的终态（`afterRun` 在 abort 时不跑），用量照记；游标保证不重复。
       cancel: async (work) => {
         await this.deps.usagePost(work.workerConversationId);
         await this.syncWorkerRuntimeMeta(work.workId, work.workerConversationId, {
