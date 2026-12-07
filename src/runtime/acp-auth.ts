@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
-import { AGENT_METHODS } from '@agentclientprotocol/sdk';
+import { AGENT_METHODS } from '@agentclientprotocol/sdk/unstable';
 import type { AcpAgentConfig, AcpAuthAttemptView, AcpAuthMethodView } from '../contracts/acp.js';
 import { filterSafeTerminalAuthEnv, loadAcpConfig } from '../domain/acp-config.js';
 import { resolveAcpSpawnSpec } from './acp/bundled-command.js';

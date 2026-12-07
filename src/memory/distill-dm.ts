@@ -276,6 +276,8 @@ async function runDistillDmMemory(
     messages,
     signal,
     logContext: `dm distillation for ${input.conversationId}`,
+    onUsage: (usage, usedModel) =>
+      deps.onModelUsage?.({ botId: bot.id, provider: usedModel.provider, modelId: usedModel.id, usage }),
   });
   if ('outcome' in modelCall) {
     return modelCall.settled ? markSettled(modelCall.outcome) : modelCall.outcome;

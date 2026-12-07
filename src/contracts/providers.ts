@@ -28,6 +28,13 @@ export interface ProviderInput {
   [key: string]: unknown;
 }
 
+export interface ModelCostConfig {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
 export interface ProviderSummaryModel {
   catalogMetadata?: 'unknown';
   id: string;
@@ -36,6 +43,7 @@ export interface ProviderSummaryModel {
   maxTokens?: number;
   reasoning?: boolean;
   input?: ('text' | 'image')[];
+  cost?: ModelCostConfig;
   thinkingLevels?: string[];
   thinkingLevelMap?: Record<string, string | null>;
 }
@@ -80,6 +88,7 @@ export interface FetchedModel {
   maxTokens?: number;
   reasoning: boolean;
   input?: ('text' | 'image')[];
+  cost?: ModelCostConfig;
   thinkingLevels?: string[];
   thinkingLevelMap?: Record<string, string | null>;
 }

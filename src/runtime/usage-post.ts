@@ -24,12 +24,20 @@
  *    记不上账而失败。
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type { Harness } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
 import { createLogger } from '../log.js';
 import { AppThread } from '../domain/docs.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
-import { recordUsageDelta, type UsageDeltaResult } from './usage-ledger.js';
+import type { AcpTurnUsageReport } from './acp-direct-chat.js';
+import type { ModelManager } from './models.js';
+import {
+  estimateModelCostUsd,
+  recordDirectUsage,
+  recordUsageDelta,
+  type UsageDeltaResult,
+} from './usage-ledger.js';
 
 const log = createLogger('usage');
 
@@ -67,6 +75,77 @@ export function createUsagePost(deps: UsagePostDeps): UsagePost {
     return run;
   };
   return post;
+}
+
+/** 记录一次外部 ACP 轮次的用量（Token 来自 `PromptResponse.usage`，费用优先实报、否则查目录估算）。 */
+export function recordAcpTurnUsage(
+  deps: { db: BotDb; models: ModelManager; now?: () => number },
+  report: AcpTurnUsageReport,
+): void {
+  try {
+    const modelName = report.model?.trim();
+    const modelKey = modelName ? `acp:${report.agentId}/${modelName}` : `acp:${report.agentId}`;
+    const tu = report.tokenUsage;
+    const input = tu?.inputTokens ?? 0;
+    const output = tu?.outputTokens ?? 0;
+    const cacheRead = tu?.cachedReadTokens ?? 0;
+    const cacheWrite = tu?.cachedWriteTokens ?? 0;
+
+    let cost = 0;
+    let estimated = 1;
+    if (tu?.costUsd !== undefined) {
+      cost = tu.costUsd;
+      estimated = 0;
+    } else if (modelName && (input > 0 || output > 0 || cacheRead > 0 || cacheWrite > 0)) {
+      const matched = deps.models.findModel(modelName);
+      if (matched) {
+        cost = estimateModelCostUsd(matched, { input, output, cacheRead, cacheWrite });
+      }
+    }
+
+    recordDirectUsage({
+      db: deps.db.db,
+      botId: report.botId,
+      model: modelKey,
+      input,
+      output,
+      cacheRead,
+      cacheWrite,
+      cost,
+      calls: 1,
+      estimated,
+      ...(deps.now === undefined ? {} : { now: deps.now() }),
+    });
+  } catch (error) {
+    log.warn(`posting ACP usage for conversation ${report.conversationId} failed`, error);
+  }
+}
+
+/** 记录一次旁路 `completeSimple` 模型调用（记忆蒸馏 / 风险分类等），失败只 `warn` 不阻断主流程。 */
+export function recordDirectModelCallUsage(
+  deps: { db: BotDb; now?: () => number },
+  report: { botId: string; provider: string; modelId: string; usage: AssistantMessage['usage'] },
+): void {
+  try {
+    const costObj = report.usage.cost as { total?: unknown; totalFromProvider?: unknown } | undefined;
+    const cost = typeof costObj?.total === 'number' && Number.isFinite(costObj.total) ? costObj.total : 0;
+    const estimated = costObj?.totalFromProvider === true ? 0 : 1;
+    recordDirectUsage({
+      db: deps.db.db,
+      botId: report.botId,
+      model: `${report.provider}/${report.modelId}`,
+      input: report.usage.input,
+      output: report.usage.output,
+      cacheRead: report.usage.cacheRead,
+      cacheWrite: report.usage.cacheWrite,
+      cost,
+      calls: 1,
+      estimated,
+      ...(deps.now === undefined ? {} : { now: deps.now() }),
+    });
+  } catch (error) {
+    log.warn(`posting direct model usage for bot ${report.botId} failed`, error);
+  }
 }
 
 async function postOne(deps: UsagePostDeps, conversationId: string): Promise<UsageDeltaResult | undefined> {

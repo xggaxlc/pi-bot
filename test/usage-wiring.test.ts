@@ -195,9 +195,16 @@ async function waitRound(botId: string, conversationId: string, needle: string):
 }
 
 let botSeq = 0;
-async function newBot(label: string): Promise<{ botId: string; dmId: string }> {
+async function newBot(
+  label: string,
+  extra?: { plugins?: { config?: Record<string, Record<string, unknown>> } },
+): Promise<{ botId: string; dmId: string }> {
   botSeq += 1;
-  const bot = platform.store.createBot({ name: `${label}-${botSeq}`, model: { provider: PROVIDER, modelId: MODEL_ID } });
+  const bot = platform.store.createBot({
+    name: `${label}-${botSeq}`,
+    model: { provider: PROVIDER, modelId: MODEL_ID },
+    ...(extra?.plugins ? { plugins: extra.plugins } : {}),
+  });
   const dm = await platform.ensureDmThread(bot.id);
   return { botId: bot.id, dmId: String(dm.id) };
 }
@@ -274,7 +281,8 @@ test('第二轮：差量累加到同一行，游标往前走到新的水位', as
 
 // ------------------------------------------------------------------ 4. 一轮里发生压缩
 test('一轮里发生压缩：压缩那次调用也进差量（calls > 1）', async () => {
-  const { botId, dmId } = await newBot('USAGE-COMPACT');
+  // 关闭后台 DM 蒸馏，避免压缩前的 distill-dm 并发额外记入同一天行，隔离验证压缩本身的账本差量。
+  const { botId, dmId } = await newBot('USAGE-COMPACT', { plugins: { config: { memory: { autoReview: 'off' } } } });
   const expected = requestSeq + 1;
   await platform.sendUserMessage({ botId, text: '压缩前的一轮' });
   await waitRound(botId, dmId, `第 ${expected} 次响应`);

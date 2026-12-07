@@ -10,7 +10,7 @@ import {
   type SessionConfigOption,
   type SessionConfigSelectGroup,
   type SessionConfigSelectOption,
-} from '@agentclientprotocol/sdk';
+} from '@agentclientprotocol/sdk/unstable';
 import {
   resolveThinkingValue,
   type AcpAgentConfig,

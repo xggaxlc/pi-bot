@@ -1,4 +1,4 @@
-import { AGENT_METHODS } from '@agentclientprotocol/sdk';
+import { AGENT_METHODS } from '@agentclientprotocol/sdk/unstable';
 import type {
   AcpAgentConfig,
   AcpAgentInput,

@@ -79,6 +79,13 @@ export type DistillOutcome = {
   reason?: string;
 };
 
+export interface DistillModelUsageReport {
+  readonly botId: string;
+  readonly provider: string;
+  readonly modelId: string;
+  readonly usage: AssistantMessage['usage'];
+}
+
 export interface DistillDeps {
   readonly db: BotDb;
   readonly store: DomainStore;
@@ -86,6 +93,7 @@ export interface DistillDeps {
   readonly memoryDb: MemoryDb;
   readonly models: ModelManager;
   readonly harness: () => Harness;
+  readonly onModelUsage?: (report: DistillModelUsageReport) => void;
 }
 
 /**
@@ -578,6 +586,7 @@ export async function invokeDistillModel(input: {
   signal?: AbortSignal;
   logContext: string;
   thinking?: ThinkingLevel;
+  onUsage?: (usage: AssistantMessage['usage'], model: Model<Api>) => void;
 }): Promise<{ rawText: string; thinking: ThinkingLevel } | { settled: boolean; outcome: DistillOutcome }> {
   const requested = input.thinking ?? 'off';
   const thinking = clampThinkingLevel(input.model, requested) as ThinkingLevel;
@@ -594,6 +603,12 @@ export async function invokeDistillModel(input: {
       ...(thinking === 'off' ? {} : { reasoning: thinking }),
     },
   );
+
+  try {
+    input.onUsage?.(response.usage, input.model);
+  } catch (error) {
+    log.warn(`${input.logContext} recording model usage failed:`, error);
+  }
 
   if (input.signal?.aborted) {
     return { settled: false, outcome: { status: 'skipped', reason: 'aborted' } };

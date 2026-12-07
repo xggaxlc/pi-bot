@@ -12,6 +12,7 @@ import {
   invokeDistillModel,
   parseJsonObjectRecord,
   resolveReviewChatModel,
+  type DistillModelUsageReport,
 } from '../memory/distill-trace.js';
 import { renderPrompt } from '../prompts/render.js';
 import { isExtensionToolName } from '../domain/extensions-manifest.js';
@@ -200,7 +201,11 @@ function summarizeArgsForPrompt(args: unknown): string {
 /**
  * Builds an LLM-backed async classifier for `security.autoMode` using the bot's configured chat model.
  */
-export function createModelRiskClassifier(models: ModelManager, store: DomainStore): AsyncRiskClassifier {
+export function createModelRiskClassifier(
+  models: ModelManager,
+  store: DomainStore,
+  onModelUsage?: (report: DistillModelUsageReport) => void,
+): AsyncRiskClassifier {
   return async (input, signal) => {
     const bot = store.getBot(input.botId);
     if (!bot) return undefined;
@@ -230,6 +235,8 @@ export function createModelRiskClassifier(models: ModelManager, store: DomainSto
       messages,
       signal,
       logContext: `risk-classifier:${input.botId}:${input.tool}`,
+      onUsage: (usage, usedModel) =>
+        onModelUsage?.({ botId: input.botId, provider: usedModel.provider, modelId: usedModel.id, usage }),
     });
     if (!('rawText' in response)) return undefined;
 

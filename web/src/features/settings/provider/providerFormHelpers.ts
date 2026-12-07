@@ -13,6 +13,7 @@ export interface ModelDraftRow {
   maxTokens?: string;
   reasoning: boolean;
   vision: boolean;
+  cost?: ProviderModelInput['cost'];
   thinkingLevels?: string[];
   thinkingLevelMap?: Record<string, string | null>;
   unknownMetadata?: boolean;
@@ -69,6 +70,7 @@ export function modelDraftsFromSummary(models: ProviderSummaryModel[]): ModelDra
     maxTokens: m.maxTokens ? String(m.maxTokens) : '',
     reasoning: Boolean(m.reasoning),
     vision: Array.isArray(m.input) ? m.input.includes('image') : false,
+    ...(m.cost ? { cost: m.cost } : {}),
     thinkingLevels: m.thinkingLevels,
     thinkingLevelMap: m.thinkingLevelMap,
     unknownMetadata: m.catalogMetadata === 'unknown',
@@ -79,7 +81,7 @@ export function modelDraftsFromSummary(models: ProviderSummaryModel[]): ModelDra
 export function modelDraftsFromFetched(
   models: readonly Pick<
     ProviderModelInput,
-    'id' | 'contextWindow' | 'maxTokens' | 'reasoning' | 'input' | 'thinkingLevels' | 'thinkingLevelMap'
+    'id' | 'contextWindow' | 'maxTokens' | 'reasoning' | 'input' | 'cost' | 'thinkingLevels' | 'thinkingLevelMap'
   >[],
 ): ModelDraftRow[] {
   const now = Date.now();
@@ -90,6 +92,7 @@ export function modelDraftsFromFetched(
     maxTokens: m.maxTokens ? String(m.maxTokens) : '',
     reasoning: Boolean(m.reasoning),
     vision: Array.isArray(m.input) ? m.input.includes('image') : false,
+    ...(m.cost ? { cost: m.cost } : {}),
     thinkingLevels: m.thinkingLevels,
     thinkingLevelMap: m.thinkingLevelMap,
   }));
@@ -166,6 +169,7 @@ export function validateAndBuildProviderPayload(params: {
         ...maxTokensPatch,
         reasoning: m.reasoning || undefined,
         input: m.vision ? ['text', 'image'] : ['text'],
+        ...(m.cost ? { cost: m.cost } : {}),
         thinkingLevels: m.thinkingLevels && m.thinkingLevels.length > 0 ? m.thinkingLevels : undefined,
         thinkingLevelMap:
           m.thinkingLevelMap && Object.keys(m.thinkingLevelMap).length > 0

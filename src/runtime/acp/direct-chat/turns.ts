@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { JsonValue } from '@earendil-works/chord/json';
-import type { McpServer } from '@agentclientprotocol/sdk';
+import type { McpServer } from '@agentclientprotocol/sdk/unstable';
 import type { AcpBridgeSessionKind } from '../../acp-platform-bridge.js';
 import { buildAcpPlatformSystemPrompt } from '../../acp-platform-prompt.js';
 import { AcpClientError } from '../../acp-manager.js';
@@ -377,6 +377,20 @@ export async function executeOneTurn(
 
       if (result.sessionId && result.sessionId !== storedSessionId) {
         await this.persistSessionId(conversationId, result.sessionId);
+      }
+
+      const reportedModel = result.model ?? bot.acpModel;
+      try {
+        this.deps.onAcpTurnUsage?.({
+          botId: bot.id,
+          conversationId,
+          agentId,
+          ...(reportedModel ? { model: reportedModel } : {}),
+          ...(result.tokenUsage ? { tokenUsage: result.tokenUsage } : {}),
+          stopReason: result.stopReason,
+        });
+      } catch (usageError) {
+        log.warn(`recording ACP usage for ${conversationId} failed:`, usageError);
       }
 
       const settledAt = Date.now();

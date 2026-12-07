@@ -756,6 +756,7 @@ export class Platform {
     if (!running && prevBotId !== undefined) {
       this.runningConversations.delete(conversationId);
       this.emitBotStatusIfChanged(prevBotId);
+      if (!this.store.getBot(prevBotId)?.acpAgentId?.trim()) void this.usagePost(conversationId);
     } else if (!running && resolvedBotId) {
       this.emitBotStatusIfChanged(resolvedBotId);
     }

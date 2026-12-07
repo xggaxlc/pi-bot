@@ -33,7 +33,12 @@ import type { DecodeTimingStore } from './stream-timing.js';
 import { ThreadQuery } from './thread-query.js';
 import type { ThreadService } from './threads.js';
 import { UploadsService, type UploadsRetentionResult } from './uploads-service.js';
-import { createUsagePost, type UsagePost } from './usage-post.js';
+import {
+  createUsagePost,
+  recordAcpTurnUsage,
+  recordDirectModelCallUsage,
+  type UsagePost,
+} from './usage-post.js';
 import { WebhookInboxService } from './webhooks.js';
 import { WorkService } from './work.js';
 import { WorkDecisions } from './work-decisions.js';
@@ -147,7 +152,9 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     submitPriorityInput: host.submitPriorityInput,
   });
   const riskClassifier = new RiskClassifier({
-    autoClassifier: createModelRiskClassifier(host.models, host.store),
+    autoClassifier: createModelRiskClassifier(host.models, host.store, (report) =>
+      recordDirectModelCallUsage({ db: host.db }, report),
+    ),
   });
   let secretRequests!: SecretRequests;
   const live = createLiveView({
@@ -286,6 +293,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     onConversationContextTokens: (conversationId, contextTokens) =>
       syncWorkSessionMeta(conversationId, { contextTokens }),
     onConversationAgentConfig: (conversationId, config) => syncWorkSessionMeta(conversationId, config),
+    onAcpTurnUsage: (report) => recordAcpTurnUsage({ db: host.db, models: host.models }, report),
   });
   activityFeed = new ActivityFeed({
     db: host.db,

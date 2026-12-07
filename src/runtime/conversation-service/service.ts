@@ -144,6 +144,7 @@ export class ConversationService {
       memory: deps.memory,
       services: deps.services,
       onConversationContextTokens: deps.onConversationContextTokens,
+      onAcpTurnUsage: deps.onAcpTurnUsage,
       onLiveUpdate: (cid, botId, live) => {
         this.deps.onLiveRunningChange?.(cid, botId, live.running, false);
         const sub = this.deps.subscriptions.get(cid);

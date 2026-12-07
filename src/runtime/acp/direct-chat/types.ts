@@ -13,7 +13,16 @@ import type { BotConfig } from '../../../domain/types.js';
 import type { MemoryStore } from '../../../memory/store.js';
 import type { AcpBridgeSessionKind } from '../../acp-platform-bridge.js';
 import type { RoutineCompletion } from '../../routine-outcome.js';
-import type { AcpClientManager } from '../../acp-manager.js';
+import type { AcpClientManager, AcpTurnTokenUsage } from '../../acp-manager.js';
+
+export interface AcpTurnUsageReport {
+  botId: string;
+  conversationId: string;
+  agentId: string;
+  model?: string;
+  tokenUsage?: AcpTurnTokenUsage;
+  stopReason?: string;
+}
 import type { PluginServices } from '../../services.js';
 import type { TrackedDirectTool } from '../stream-projector.js';
 
@@ -79,6 +88,7 @@ export interface AcpDirectChatRunnerDeps {
   customAcpPath?: string;
   onLiveUpdate: (conversationId: string, botId: string, live: LiveStateView) => void;
   onConversationContextTokens?: (conversationId: string, contextTokens: number) => void;
+  onAcpTurnUsage?: (report: AcpTurnUsageReport) => void;
 }
 
 export interface AcpDirectSendInput {
