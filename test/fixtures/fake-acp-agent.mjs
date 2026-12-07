@@ -422,6 +422,35 @@ if (isLoginMode) {
         });
       }
 
+      // 模拟「输出中途」的 cost 上报（#754）：先发一条正文 chunk（让 modelOutputSeen 变真）→
+      // 发 usage_update{cost} → 再发第二条正文 chunk。后续的正常回复也会在上报之后到达。
+      const midCostMatch = promptText.match(/\bCOST_MID:(\d+(?:\.\d+)?)/);
+      if (midCostMatch) {
+        await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'cost-mid-before;' },
+          },
+        });
+        await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'usage_update',
+            used: 900,
+            size: 1048576,
+            cost: { amount: Number(midCostMatch[1]), currency: 'USD' },
+          },
+        });
+        await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'cost-mid-after;' },
+          },
+        });
+      }
+
       const preloadCostMatch = promptText.match(/PRELOAD_COST_USD:(\d+(?:\.\d+)?)/);
       if (preloadCostMatch) {
         await ctx.client.notify(CLIENT_METHODS.session_update, {
@@ -676,16 +705,6 @@ if (isLoginMode) {
         : costCnyMatch
           ? { amount: Number(costCnyMatch[1]), currency: 'CNY' }
           : undefined;
-      await ctx.client.notify(CLIENT_METHODS.session_update, {
-        sessionId,
-        update: {
-          sessionUpdate: 'usage_update',
-          used: usageUsed,
-          size: usageSize,
-          ...(costPayload ? { cost: costPayload } : {}),
-        },
-      });
-
       const reply = `turn=${state.turns} model=${state.model} thinking=${state.thinkingLevel}${permSuffix}${envEcho}${platformEnvEcho}${agentModeEcho}${injectEcho}${sysEcho}${imageEcho}${authEcho}${cwdEcho}${mcpToolsEcho}${mcpCallEcho} echo=${promptText}`;
       const half = Math.ceil(reply.length / 2);
 
@@ -701,6 +720,17 @@ if (isLoginMode) {
         update: {
           sessionUpdate: 'agent_message_chunk',
           content: { type: 'text', text: reply.slice(half) },
+        },
+      });
+
+      // 普通 COST_USD 的累计值在所有模型输出之后上报，代表真正的「轮末累计值」（正向对照）。
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'usage_update',
+          used: usageUsed,
+          size: usageSize,
+          ...(costPayload ? { cost: costPayload } : {}),
         },
       });
 

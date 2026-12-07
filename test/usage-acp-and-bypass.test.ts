@@ -880,3 +880,169 @@ test('9. ACP 输出前上报的新基线：轮末不得当成可信的轮末累�
     restore();
   }
 });
+
+// 参考价下 gapTokens 的目录估价：100k*$2/1M + 5k*$10/1M + 50k*$0.2/1M = 0.20 + 0.05 + 0.01 = 0.26 USD。
+const GAP_ESTIMATE_USD = 0.26;
+const GAP_TOKENS =
+  'TOKEN_USAGE:{"inputTokens":100000,"outputTokens":5000,"cachedReadTokens":50000,"cachedWriteTokens":0}';
+
+test('10. ACP #754 回归：恢复轮「输出中途」的 cost 上报不能当轮末基线', async () => {
+  await setupFakeAgent('fake-usage-cost-midstream');
+  const created = await apiJson('POST', '/api/bots', {
+    name: 'ACP-输出中途上报',
+    acpAgentId: 'fake-usage-cost-midstream',
+  });
+  assert.equal(created.status, 200);
+  const botId = created.data.id as string;
+  const dm = await platform.ensureDmThread(botId);
+  const cid = String(dm.id);
+  const { turnCostUsd, restore } = captureTurnCosts();
+  try {
+    // 第 1 轮：0.20 实报，轮末基线可信。
+    const r1 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: 'COST_USD:0.20 TOKEN_USAGE:{"inputTokens":1000,"outputTokens":100}',
+    });
+    assert.equal(r1.status, 200);
+    await waitForThreadIdle(cid, 2);
+
+    let rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 1 ? cur : false;
+    }, 'midstream turn 1 recorded');
+    assert.equal(rows[0].estimated, 0);
+    assertApprox(rows[0].cost, 0.20, 'turn 1 reported cost');
+    assertApprox(turnCostUsd[0]!, 0.20, 'turn 1 reported delta');
+
+    // 第 2 轮：完全缺报，按目录价估算 0.26 → 0.46；第 1 轮的累计值不再代表轮末值，基线标脏。
+    const r2 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: GAP_TOKENS,
+    });
+    assert.equal(r2.status, 200);
+    await waitForThreadIdle(cid, 4);
+
+    rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 2 ? cur : false;
+    }, 'midstream turn 2 estimated');
+    assert.equal(rows[0].estimated, 1);
+    assert.equal(turnCostUsd[1], undefined, 'turn 2 must be estimated');
+    assertApprox(rows[0].cost, 0.46, 'turn 2 catalog estimate added');
+
+    // 第 3 轮（恢复轮，needsCostBaseline=true）：事件顺序为
+    //   正文 A → usage_update(cost=0.50) → 正文 B → prompt 返回。
+    // 0.50 只到中途，B 的消耗还没计进去，因此不能当下一轮的差量起点；本轮仍按目录价估算 0.26 → 0.72。
+    // 修复前这里会把 0.50 当成可信轮末值，下一轮记 0.80-0.50=0.30 假差额，少记了 B 的消耗。
+    const r3 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: `COST_MID:0.50 ${GAP_TOKENS}`,
+    });
+    assert.equal(r3.status, 200);
+    await waitForThreadIdle(cid, 6);
+
+    rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 3 ? cur : false;
+    }, 'midstream turn 3 estimated, not a trusted baseline');
+    assert.equal(
+      turnCostUsd[2],
+      undefined,
+      'turn 3 mid-stream report must not be recorded as a reported cost',
+    );
+    assertApprox(rows[0].cost, 0.20 + GAP_ESTIMATE_USD + GAP_ESTIMATE_USD, 'turn 3 catalog estimate added');
+    assert.equal(rows[0].estimated, 1);
+
+    // 第 4 轮：累计上报 0.80（真实轮末值）。第 3 轮已标脏，0.80 只能当新基线。
+    // 若把 0.50 当旧基线，这里会记 0.30（恢复前的 bug）；修复后本轮必须仍按估算入账。
+    const r4 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: `COST_USD:0.80 ${GAP_TOKENS}`,
+    });
+    assert.equal(r4.status, 200);
+    await waitForThreadIdle(cid, 8);
+
+    rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 4 ? cur : false;
+    }, 'midstream turn 4 re-baselined');
+    assert.equal(turnCostUsd[3], undefined, 'turn 4 must not record a fake 0.30 delta');
+    // 累计 = 0.20 实报 + 0.26*3 估算 = 0.98；真值是第 4 轮末 0.80。
+    // 偏差 0.18 来自第 2-4 轮按目录价估算（每轮 0.26，实际成本不同），属于已知取舍；
+    // 关键是不能把第 3 轮已估算过的区间再当实报算一遍（那样会是 0.20+0.26+0.26+0.30=1.02）。
+    assertApprox(rows[0].cost, 0.20 + 3 * GAP_ESTIMATE_USD, 'turn 4 must re-baseline, not add 0.30');
+    assert.equal(rows[0].estimated, 1);
+    assert.equal(turnCostUsd.length, 4, 'each turn reports usage exactly once');
+  } finally {
+    restore();
+  }
+});
+
+test('11. ACP #754 正向对照：真正的轮末上报仍可当基线，下一轮正常记实报差量', async () => {
+  await setupFakeAgent('fake-usage-cost-midstream-end');
+  const created = await apiJson('POST', '/api/bots', {
+    name: 'ACP-轮末上报对照',
+    acpAgentId: 'fake-usage-cost-midstream-end',
+  });
+  assert.equal(created.status, 200);
+  const botId = created.data.id as string;
+  const dm = await platform.ensureDmThread(botId);
+  const cid = String(dm.id);
+  const { turnCostUsd, restore } = captureTurnCosts();
+  try {
+    const r1 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: 'COST_USD:0.20 TOKEN_USAGE:{"inputTokens":1000,"outputTokens":100}',
+    });
+    assert.equal(r1.status, 200);
+    await waitForThreadIdle(cid, 2);
+
+    let rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 1 ? cur : false;
+    }, 'turn-end turn 1 recorded');
+    assert.equal(rows[0].estimated, 0);
+    assertApprox(rows[0].cost, 0.20, 'turn 1 reported cost');
+
+    // 第 2 轮：完全缺报，基线标脏 → 0.46。
+    const r2 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: GAP_TOKENS,
+    });
+    assert.equal(r2.status, 200);
+    await waitForThreadIdle(cid, 4);
+    rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 2 ? cur : false;
+    }, 'turn-end turn 2 estimated');
+    assert.equal(turnCostUsd[1], undefined, 'turn 2 must be estimated');
+    assertApprox(rows[0].cost, 0.46, 'turn 2 catalog estimate added');
+
+    // 第 3 轮（恢复轮）：输出之后上报 0.50，且之后再没有模型输出，就是真正的轮末累计值。
+    // 这一轮仍按目录价估算 0.26 → 0.72，但轮末基线应保留。
+    const r3 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: `COST_USD:0.50 ${GAP_TOKENS}`,
+    });
+    assert.equal(r3.status, 200);
+    await waitForThreadIdle(cid, 6);
+    rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 3 ? cur : false;
+    }, 'turn-end turn 3 estimated, trusted baseline');
+    assert.equal(turnCostUsd[2], undefined, 'turn 3 must be estimated (baseline unknown)');
+    assertApprox(rows[0].cost, 0.20 + 2 * GAP_ESTIMATE_USD, 'turn 3 catalog estimate added');
+
+    // 第 4 轮：0.80 - 0.50 = 0.30 真实差量。证明修复没有把「真正的轮末上报」也误判成脏。
+    const r4 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: `COST_USD:0.80 ${GAP_TOKENS}`,
+    });
+    assert.equal(r4.status, 200);
+    await waitForThreadIdle(cid, 8);
+    rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 4 ? cur : false;
+    }, 'turn-end turn 4 delta recorded');
+    const turn4CostUsd = turnCostUsd[3];
+    assert.notEqual(turn4CostUsd, undefined, 'turn 4 must record a reported delta');
+    assertApprox(turn4CostUsd!, 0.30, 'turn 4 reported delta = 0.80 - 0.50');
+    // 累计 = 0.20 + 0.26 + 0.26 + 0.30 = 1.02；真值 0.80，偏差来自第 2-3 轮的目录仰估。
+    assertApprox(rows[0].cost, 0.20 + 2 * GAP_ESTIMATE_USD + 0.30, 'turn 4 reported delta appended');
+    assert.equal(turnCostUsd.length, 4, 'each turn reports usage exactly once');
+  } finally {
+    restore();
+  }
+});
