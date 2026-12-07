@@ -487,7 +487,13 @@ export async function executePromptTurn(
     const seenToolIds = new Set<string>();
     let lastUsage: { used: number; size: number } | undefined;
     let modelOutputSeen = false;
-    let turnStartCost = entry.lastReportedCost ? { ...entry.lastReportedCost } : undefined;
+    // 新会话的累计 cost 从 0 起算；session/load 且没拿到预载基线时，基线未知（`needsCostBaseline`），
+    // 不能用「累计值」冒充本轮花费，等智能体在首包前补报一次基线再用。
+    let turnStartCost = entry.lastReportedCost
+      ? { ...entry.lastReportedCost }
+      : input.sessionId
+        ? undefined
+        : { amount: 0, currency: 'USD' };
     let sawTurnCostUpdate = false;
 
     const idleTimeoutMs = this.promptIdleTimeoutMs ?? timeoutSec * 1000;
@@ -664,12 +670,13 @@ export async function executePromptTurn(
       entry.needsCostBaseline = false;
       const thinking = thinkingChunks.join('');
       let costUsd: number | undefined;
-      if (sawTurnCostUpdate && entry.lastReportedCost?.currency === 'USD') {
-        if (turnStartCost?.currency === 'USD' && entry.lastReportedCost.amount >= turnStartCost.amount) {
-          costUsd = entry.lastReportedCost.amount - turnStartCost.amount;
-        } else {
-          costUsd = entry.lastReportedCost.amount;
-        }
+      if (sawTurnCostUpdate && entry.lastReportedCost?.currency === 'USD' && turnStartCost?.currency === 'USD') {
+        const delta = entry.lastReportedCost.amount - turnStartCost.amount;
+        // 只有严格大于 0 的差量才是可信的本轮实报：差量为 0（累计值没变，或只在首包前报过一次）
+        // 不能当成「供应商实报了 $0」，否则下游会跳过目录估价并记成 estimated=0。这里故意不把
+        // 恒为 0 的免费模型累计值当成实报——宁可标成估算，也不要假装是实报的 0。
+        // 负差量（累计值回退）同样不产生负成本，也不当成实报，交给目录估价兜底。
+        if (delta > 0) costUsd = delta;
       }
       const tokenUsage = extractAcpPromptTokenUsage(response, costUsd);
       const resolvedModel = entry.appliedModel ?? targetModel ?? entry.initialModel ?? requestedModel;
