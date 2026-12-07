@@ -77,6 +77,7 @@ test/extensions-foundation.test.ts
 test/extensions-phase3.test.ts
 test/external-content.test.ts
 test/fallback-model.test.ts
+test/findmodel-cost-priority.test.ts
 test/fit-images.test.ts
 test/followup-timer.test.ts
 test/git-executable.test.ts
