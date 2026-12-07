@@ -295,6 +295,31 @@ function assertApprox(actual: number, expected: number, label: string): void {
   assert.ok(Math.abs(actual - expected) < 1e-9, `${label}: expected ${expected}, got ${actual}`);
 }
 
+function captureTurnCosts(): {
+  turnCostUsd: Array<number | undefined>;
+  restore: () => void;
+} {
+  const acpDirect = (platform as unknown as {
+    conversations: {
+      acpDirect: {
+        deps: { onAcpTurnUsage?: (report: { tokenUsage?: { costUsd?: number } }) => void };
+      };
+    };
+  }).conversations.acpDirect;
+  const originalOnAcpTurnUsage = acpDirect.deps.onAcpTurnUsage;
+  const turnCostUsd: Array<number | undefined> = [];
+  acpDirect.deps.onAcpTurnUsage = (report) => {
+    turnCostUsd.push(report.tokenUsage?.costUsd);
+    originalOnAcpTurnUsage?.(report);
+  };
+  return {
+    turnCostUsd,
+    restore: () => {
+      acpDirect.deps.onAcpTurnUsage = originalOnAcpTurnUsage;
+    },
+  };
+}
+
 test('1. ACP DM：多轮累计 cost 差量、session/load 预载基线扣减与 thoughtTokens 口径去重', async () => {
   await setupFakeAgent('fake-usage-dm');
   const created = await apiJson('POST', '/api/bots', {
@@ -590,83 +615,268 @@ test('6. ACP 跨轮恢复上报：中间轮无 cost 估算后，下一轮累计�
   // usage_daily.estimated 是「当天同模型桶只要估算过一次就保持 1」的 MAX 口径，不会回落到 0；
   // 这里直接观察每轮交给 recordAcpTurnUsage 的 tokenUsage.costUsd：undefined 即本轮按估算入账，
   // 有值即本轮按实报差量入账（recordAcpTurnUsage 只有这时才写 estimated=0）。
-  const acpDirect = (platform as unknown as {
-    conversations: {
-      acpDirect: {
-        deps: { onAcpTurnUsage?: (report: { tokenUsage?: { costUsd?: number } }) => void };
-      };
-    };
-  }).conversations.acpDirect;
-  const originalOnAcpTurnUsage = acpDirect.deps.onAcpTurnUsage;
-  const turnCostUsd: Array<number | undefined> = [];
-  acpDirect.deps.onAcpTurnUsage = (report) => {
-    turnCostUsd.push(report.tokenUsage?.costUsd);
-    originalOnAcpTurnUsage?.(report);
-  };
+  const { turnCostUsd, restore } = captureTurnCosts();
   const gapTokens =
     'TOKEN_USAGE:{"inputTokens":100000,"outputTokens":5000,"cachedReadTokens":50000,"cachedWriteTokens":0}';
+  try {
+    // 第 1 轮：新会话报累计 0.12，作为本轮实报。
+    const r1 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: 'COST_USD:0.12 TOKEN_USAGE:{"inputTokens":1000,"outputTokens":200,"cachedReadTokens":3000,"cachedWriteTokens":50}',
+    });
+    assert.equal(r1.status, 200);
+    await waitForThreadIdle(cid, 2);
 
-  // 第 1 轮：新会话报累计 0.12，作为本轮实报。
-  const r1 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
-    text: 'COST_USD:0.12 TOKEN_USAGE:{"inputTokens":1000,"outputTokens":200,"cachedReadTokens":3000,"cachedWriteTokens":50}',
+    let rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 1 ? cur : false;
+    }, 'cost-gap turn 1 usage recorded');
+    assert.equal(rows[0].estimated, 0);
+    assertApprox(rows[0].cost, 0.12, 'turn 1 reported cost');
+    assertApprox(turnCostUsd[0]!, 0.12, 'turn 1 reported delta');
+
+    // 第 2 轮：完全不报 cost，只能按目录价估算 0.26；这一轮结束后基线必须失效。
+    const r2 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: gapTokens,
+    });
+    assert.equal(r2.status, 200);
+    await waitForThreadIdle(cid, 4);
+
+    rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 2 ? cur : false;
+    }, 'cost-gap turn 2 estimated');
+    assert.equal(rows[0].estimated, 1, 'cost-less turn must be estimated');
+    assert.equal(turnCostUsd[1], undefined, 'turn 2 must not report a cost delta');
+    assertApprox(rows[0].cost, 0.12 + 0.26, 'turn 2 catalog estimate added');
+
+    // 第 3 轮：累计 cost 恢复上报 0.64。首个上报只能当新基线，本轮仍按目录价估算 0.26，
+    // 不能把 0.64 - 0.12 = 0.52 整段记进来（其中 0.26 已在第 2 轮估算过）。
+    const r3 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: `COST_USD:0.64 ${gapTokens}`,
+    });
+    assert.equal(r3.status, 200);
+    await waitForThreadIdle(cid, 6);
+
+    rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 3 ? cur : false;
+    }, 'cost-gap turn 3 re-baselined');
+    assertApprox(rows[0].cost, 0.64, 'turn 3 cumulative must not double count the gap');
+    assert.equal(rows[0].estimated, 1, 're-baseline turn must be estimated');
+    assert.equal(turnCostUsd[2], undefined, 'turn 3 first cost report is the new baseline');
+
+    // 第 4 轮：基线已重建，0.70 - 0.64 = 0.06 恢复实报差量。
+    const r4 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: `COST_USD:0.70 ${gapTokens}`,
+    });
+    assert.equal(r4.status, 200);
+    await waitForThreadIdle(cid, 8);
+
+    rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 4 ? cur : false;
+    }, 'cost-gap turn 4 delta restored');
+    assertApprox(rows[0].cost, 0.70, 'turn 4 delta 0.06 appended');
+    const turn4CostUsd = turnCostUsd[3];
+    assert.notEqual(turn4CostUsd, undefined, 'turn 4 must report a cost delta (estimated=0)');
+    assertApprox(turn4CostUsd!, 0.06, 'turn 4 reported delta');
+    assert.equal(turnCostUsd.length, 4, 'each turn reports usage exactly once');
+  } finally {
+    restore();
+  }
+});
+
+test('7. ACP 缺陷 A：只在模型输出前上报同值基线，轮末不得把该值当成下一轮差量起点', async () => {
+  await setupFakeAgent('fake-usage-pre-cost');
+  const created = await apiJson('POST', '/api/bots', {
+    name: 'ACP-输出前同值基线',
+    acpAgentId: 'fake-usage-pre-cost',
   });
-  assert.equal(r1.status, 200);
-  await waitForThreadIdle(cid, 2);
+  assert.equal(created.status, 200);
+  const botId = created.data.id as string;
+  const dm = await platform.ensureDmThread(botId);
+  const cid = String(dm.id);
+  const { turnCostUsd, restore } = captureTurnCosts();
+  const gapTokens =
+    'TOKEN_USAGE:{"inputTokens":100000,"outputTokens":5000,"cachedReadTokens":50000,"cachedWriteTokens":0}';
+  try {
+    // 第 1 轮：新会话从 0 起算，0.12 是实报差量，轮末基线可信。
+    const r1 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: 'COST_USD:0.12 TOKEN_USAGE:{"inputTokens":1000,"outputTokens":100}',
+    });
+    assert.equal(r1.status, 200);
+    await waitForThreadIdle(cid, 2);
 
-  let rows = await waitFor(() => {
-    const cur = usageRows(botId);
-    return cur.length === 1 && cur[0].calls === 1 ? cur : false;
-  }, 'cost-gap turn 1 usage recorded');
-  assert.equal(rows[0].estimated, 0);
-  assertApprox(rows[0].cost, 0.12, 'turn 1 reported cost');
-  assertApprox(turnCostUsd[0]!, 0.12, 'turn 1 reported delta');
+    let rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 1 ? cur : false;
+    }, 'pre-cost turn 1 recorded');
+    assert.equal(rows[0].estimated, 0);
+    assertApprox(rows[0].cost, 0.12, 'turn 1 reported cost');
+    assertApprox(turnCostUsd[0]!, 0.12, 'turn 1 reported delta');
 
-  // 第 2 轮：完全不报 cost，只能按目录价估算 0.26；这一轮结束后基线必须失效。
-  const r2 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
-    text: gapTokens,
+    // 第 2 轮：模型输出前上报累计 0.12（与基线同值，差量为 0），本轮只能按目录价估算 0.26。
+    // 这条上报发生在任何模型输出之前，正是旧夹具没覆盖的路径；轮末必须标脏，不能拿 0.12 当下一轮起点。
+    const r2 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: `COST_PRE:0.12 ${gapTokens}`,
+    });
+    assert.equal(r2.status, 200);
+    await waitForThreadIdle(cid, 4);
+
+    rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 2 ? cur : false;
+    }, 'pre-cost turn 2 estimated');
+    assert.equal(rows[0].estimated, 1, 'zero-delta pre-output report must be estimated');
+    assert.equal(turnCostUsd[1], undefined, 'turn 2 must not report a cost delta');
+    assertApprox(rows[0].cost, 0.38, 'turn 2 catalog estimate added');
+
+    // 第 3 轮：累计上报 0.64。第 2 轮已标脏，这里只能当新基线，本轮仍估算 0.26 → 0.64；
+    // 不能把 0.64 - 0.12 = 0.52 整段记进来，否则累计会变成 0.90。
+    const r3 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: `COST_USD:0.64 ${gapTokens}`,
+    });
+    assert.equal(r3.status, 200);
+    await waitForThreadIdle(cid, 6);
+
+    rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 3 ? cur : false;
+    }, 'pre-cost turn 3 re-baselined');
+    assertApprox(rows[0].cost, 0.64, 'turn 3 cumulative must be 0.64, not 0.90');
+    assert.equal(turnCostUsd[2], undefined, 'turn 3 must be estimated, not a 0.52 delta');
+    assert.equal(turnCostUsd.length, 3, 'each turn reports usage exactly once');
+  } finally {
+    restore();
+  }
+});
+
+test('8. ACP 缺陷 B：累计值回退后的低值不得当下一轮起点，避免差额重复计入', async () => {
+  await setupFakeAgent('fake-usage-cost-regression');
+  const created = await apiJson('POST', '/api/bots', {
+    name: 'ACP-累计值回退',
+    acpAgentId: 'fake-usage-cost-regression',
   });
-  assert.equal(r2.status, 200);
-  await waitForThreadIdle(cid, 4);
+  assert.equal(created.status, 200);
+  const botId = created.data.id as string;
+  const dm = await platform.ensureDmThread(botId);
+  const cid = String(dm.id);
+  const { turnCostUsd, restore } = captureTurnCosts();
+  const gapTokens =
+    'TOKEN_USAGE:{"inputTokens":100000,"outputTokens":5000,"cachedReadTokens":50000,"cachedWriteTokens":0}';
+  try {
+    // 第 1 轮：0.50 实报，轮末基线可信。
+    const r1 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: 'COST_USD:0.50 TOKEN_USAGE:{"inputTokens":1000,"outputTokens":100}',
+    });
+    assert.equal(r1.status, 200);
+    await waitForThreadIdle(cid, 2);
 
-  rows = await waitFor(() => {
-    const cur = usageRows(botId);
-    return cur.length === 1 && cur[0].calls === 2 ? cur : false;
-  }, 'cost-gap turn 2 estimated');
-  assert.equal(rows[0].estimated, 1, 'cost-less turn must be estimated');
-  assert.equal(turnCostUsd[1], undefined, 'turn 2 must not report a cost delta');
-  assertApprox(rows[0].cost, 0.12 + 0.26, 'turn 2 catalog estimate added');
+    let rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 1 ? cur : false;
+    }, 'regression turn 1 recorded');
+    assert.equal(rows[0].estimated, 0);
+    assertApprox(rows[0].cost, 0.50, 'turn 1 reported cost');
+    assertApprox(turnCostUsd[0]!, 0.50, 'turn 1 reported delta');
 
-  // 第 3 轮：累计 cost 恢复上报 0.64。首个上报只能当新基线，本轮仍按目录价估算 0.26，
-  // 不能把 0.64 - 0.12 = 0.52 整段记进来（其中 0.26 已在第 2 轮估算过）。
-  const r3 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
-    text: `COST_USD:0.64 ${gapTokens}`,
+    // 第 2 轮：累计值回退到 0.40（负差量），不产生负成本，按目录价估算 0.26 → 0.76。
+    // 轮末必须标脏：0.40 不能当下一轮起点，否则第 3 轮会算 0.60 - 0.40 = 0.20，累计 0.96。
+    const r2 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: `COST_USD:0.40 ${gapTokens}`,
+    });
+    assert.equal(r2.status, 200);
+    await waitForThreadIdle(cid, 4);
+
+    rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 2 ? cur : false;
+    }, 'regression turn 2 estimated');
+    assert.equal(rows[0].estimated, 1, 'negative delta must be estimated');
+    assert.equal(turnCostUsd[1], undefined, 'turn 2 must not report a negative cost');
+    assertApprox(rows[0].cost, 0.76, 'turn 2 catalog estimate added');
+
+    // 第 3 轮：0.60 只能当新基线，本轮仍按目录价估算 0.26 → 累计 1.02（不是 0.96）。
+    // 真值是 0.60，这里的偏差来自两轮估价，属于可接受的取舍；关键是不能把第 2 轮已估过的区间再算一遍。
+    const r3 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: `COST_USD:0.60 ${gapTokens}`,
+    });
+    assert.equal(r3.status, 200);
+    await waitForThreadIdle(cid, 6);
+
+    rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 3 ? cur : false;
+    }, 'regression turn 3 re-baselined');
+    assertApprox(rows[0].cost, 1.02, 'turn 3 must be 0.50 + 0.26 + 0.26, not 0.96');
+    assert.equal(turnCostUsd[2], undefined, 'turn 3 must be estimated, not a 0.20 delta');
+    assert.equal(turnCostUsd.length, 3, 'each turn reports usage exactly once');
+  } finally {
+    restore();
+  }
+});
+
+test('9. ACP 输出前上报的新基线：轮末不得当成可信的轮末累计值', async () => {
+  await setupFakeAgent('fake-usage-pre-cost-reload');
+  const created = await apiJson('POST', '/api/bots', {
+    name: 'ACP-重载后输出前基线',
+    acpAgentId: 'fake-usage-pre-cost-reload',
   });
-  assert.equal(r3.status, 200);
-  await waitForThreadIdle(cid, 6);
+  assert.equal(created.status, 200);
+  const botId = created.data.id as string;
+  const dm = await platform.ensureDmThread(botId);
+  const cid = String(dm.id);
+  const { turnCostUsd, restore } = captureTurnCosts();
+  const gapTokens =
+    'TOKEN_USAGE:{"inputTokens":100000,"outputTokens":5000,"cachedReadTokens":50000,"cachedWriteTokens":0}';
+  try {
+    // 第 1 轮：0.12 实报，轮末基线可信。
+    const r1 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: 'COST_USD:0.12 TOKEN_USAGE:{"inputTokens":1000,"outputTokens":100}',
+    });
+    assert.equal(r1.status, 200);
+    await waitForThreadIdle(cid, 2);
 
-  rows = await waitFor(() => {
-    const cur = usageRows(botId);
-    return cur.length === 1 && cur[0].calls === 3 ? cur : false;
-  }, 'cost-gap turn 3 re-baselined');
-  assertApprox(rows[0].cost, 0.64, 'turn 3 cumulative must not double count the gap');
-  assert.equal(rows[0].estimated, 1, 're-baseline turn must be estimated');
-  assert.equal(turnCostUsd[2], undefined, 'turn 3 first cost report is the new baseline');
+    let rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 1 ? cur : false;
+    }, 'pre-cost-reload turn 1 recorded');
+    assert.equal(rows[0].estimated, 0);
+    assertApprox(rows[0].cost, 0.12, 'turn 1 reported cost');
 
-  // 第 4 轮：基线已重建，0.70 - 0.64 = 0.06 恢复实报差量。
-  const r4 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
-    text: `COST_USD:0.70 ${gapTokens}`,
-  });
-  assert.equal(r4.status, 200);
-  await waitForThreadIdle(cid, 8);
+    // 关闭连接触发 session/load，且不预载 cost：needsCostBaseline=true。
+    // 第 2 轮 COST_PRE:0.12 会命中 needsCostBaseline && !modelOutputSeen 分支，0.12 只是本轮起点；
+    // 轮末必须标脏，本轮按目录价估算 0.26 → 0.38。
+    await closeAllAcpClients();
+    const r2 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: `COST_PRE:0.12 ${gapTokens}`,
+    });
+    assert.equal(r2.status, 200);
+    await waitForThreadIdle(cid, 4);
 
-  rows = await waitFor(() => {
-    const cur = usageRows(botId);
-    return cur.length === 1 && cur[0].calls === 4 ? cur : false;
-  }, 'cost-gap turn 4 delta restored');
-  assertApprox(rows[0].cost, 0.70, 'turn 4 delta 0.06 appended');
-  const turn4CostUsd = turnCostUsd[3];
-  assert.notEqual(turn4CostUsd, undefined, 'turn 4 must report a cost delta (estimated=0)');
-  assertApprox(turn4CostUsd!, 0.06, 'turn 4 reported delta');
-  assert.equal(turnCostUsd.length, 4, 'each turn reports usage exactly once');
-  acpDirect.deps.onAcpTurnUsage = originalOnAcpTurnUsage;
+    rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 2 ? cur : false;
+    }, 'pre-cost-reload turn 2 estimated');
+    assert.equal(rows[0].estimated, 1, 'pre-output baseline must be estimated');
+    assert.equal(turnCostUsd[1], undefined, 'turn 2 must not report a cost delta');
+    assertApprox(rows[0].cost, 0.38, 'turn 2 catalog estimate added');
+
+    // 第 3 轮：0.64 只能当新基线，本轮仍估算 0.26 → 0.64（不是 0.90）。
+    const r3 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+      text: `COST_USD:0.64 ${gapTokens}`,
+    });
+    assert.equal(r3.status, 200);
+    await waitForThreadIdle(cid, 6);
+
+    rows = await waitFor(() => {
+      const cur = usageRows(botId);
+      return cur.length === 1 && cur[0].calls === 3 ? cur : false;
+    }, 'pre-cost-reload turn 3 re-baselined');
+    assertApprox(rows[0].cost, 0.64, 'turn 3 cumulative must be 0.64, not 0.90');
+    assert.equal(turnCostUsd[2], undefined, 'turn 3 must be estimated, not a 0.52 delta');
+    assert.equal(turnCostUsd.length, 3, 'each turn reports usage exactly once');
+  } finally {
+    restore();
+  }
 });

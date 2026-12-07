@@ -497,6 +497,8 @@ export async function executePromptTurn(
           ? undefined
           : { amount: 0, currency: 'USD' };
     let sawTurnCostUpdate = false;
+    // 末次有效 cost 上报是否发生在模型输出之后。轮末据此判断这条累计值是不是真正的「轮末累计值」。
+    let lastCostReportAfterOutput: boolean | undefined;
 
     const idleTimeoutMs = this.promptIdleTimeoutMs ?? timeoutSec * 1000;
     const maxWallClockMs =
@@ -595,15 +597,16 @@ export async function executePromptTurn(
           entry.lastReportedCost = undefined;
           if (!modelOutputSeen) turnStartCost = undefined;
         } else if (parsedCost !== undefined) {
+          const costReportAfterOutput = modelOutputSeen;
           if (entry.needsCostBaseline && !modelOutputSeen) {
             entry.lastReportedCost = parsedCost;
             turnStartCost = parsedCost;
             entry.needsCostBaseline = false;
-            sawTurnCostUpdate = true;
           } else {
             entry.lastReportedCost = parsedCost;
             sawTurnCostUpdate = true;
           }
+          lastCostReportAfterOutput = costReportAfterOutput;
         }
       } else if (update.sessionUpdate === 'config_option_update') {
         const parsed = parseConfigOptions(update.configOptions);
@@ -670,9 +673,6 @@ export async function executePromptTurn(
       );
 
       this.pool.armIdleTimer(entry);
-      // 整轮没有收到任何带 cost 的 usage_update 时，lastReportedCost 会停在上一轮的累计值；
-      // 标脏基线，下一轮把首个 cost 上报当作新基线，避免累计差额覆盖已按目录价估算过的区间。
-      entry.needsCostBaseline = !sawTurnCostUpdate;
       const thinking = thinkingChunks.join('');
       let costUsd: number | undefined;
       if (sawTurnCostUpdate && entry.lastReportedCost?.currency === 'USD' && turnStartCost?.currency === 'USD') {
@@ -683,6 +683,18 @@ export async function executePromptTurn(
         // 负差量（累计值回退）同样不产生负成本，也不当成实报，交给目录估价兜底。
         if (delta > 0) costUsd = delta;
       }
+      // 轮末判断「当前累计值能不能给下一轮当差量起点」：
+      // 1) 本轮记到了正的实报差量（costUsd 有值）：这段累计值已被本轮消费，下一轮可以安全地从它起算。
+      // 2) 本轮没有可用起点（turnStartCost === undefined，例如会话重载后基线未知），但末次 cost 上报
+      //    发生在模型输出之后：这个值是真正的轮末累计值，可以当下一轮起点。否则用例 6 第 4 轮的
+      //    0.06 实报差量会退化成估算。
+      // 其余情况一律标脏（整轮没上报、只在模型输出前上报、差量为 0、差量为负）。尤其是负差量：
+      // 回退后的低值若被当成下一轮起点，下一轮的差额会把本轮已按估价入账的区间再算一遍。
+      // 取舍：回退后的下一轮只能按估算入账、少记一轮实报；宁可少记，也不重复记。
+      const endCostIsTrusted =
+        costUsd !== undefined ||
+        (turnStartCost === undefined && lastCostReportAfterOutput === true);
+      entry.needsCostBaseline = !endCostIsTrusted;
       const tokenUsage = extractAcpPromptTokenUsage(response, costUsd);
       const resolvedModel = entry.appliedModel ?? targetModel ?? entry.initialModel ?? requestedModel;
       return {
