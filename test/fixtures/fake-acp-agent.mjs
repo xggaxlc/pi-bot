@@ -400,6 +400,28 @@ if (isLoginMode) {
         .join('\n');
       const imageBlocks = prompt.filter((block) => block.type === 'image');
 
+      // 模拟「模型输出之前」的 cost 上报：先发 usage_update，再发第一条正文 chunk。
+      // 用于覆盖 needsCostBaseline && !modelOutputSeen 这条分支（普通 COST_USD 在 tool_call 之后才发）。
+      const preCostMatch = promptText.match(/\bCOST_PRE:(\d+(?:\.\d+)?)/);
+      if (preCostMatch) {
+        await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'usage_update',
+            used: 800,
+            size: 1048576,
+            cost: { amount: Number(preCostMatch[1]), currency: 'USD' },
+          },
+        });
+        await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'cost-pre;' },
+          },
+        });
+      }
+
       const preloadCostMatch = promptText.match(/PRELOAD_COST_USD:(\d+(?:\.\d+)?)/);
       if (preloadCostMatch) {
         await ctx.client.notify(CLIENT_METHODS.session_update, {
