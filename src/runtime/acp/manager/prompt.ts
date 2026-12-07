@@ -499,6 +499,9 @@ export async function executePromptTurn(
     let sawTurnCostUpdate = false;
     // 末次有效 cost 上报是否发生在模型输出之后。轮末据此判断这条累计值是不是真正的「轮末累计值」。
     let lastCostReportAfterOutput: boolean | undefined;
+    // 末次有效 cost 上报之后是否又出现过模型输出。只看「上报时前面有没有输出」不够：上报之后的输出会发生新消耗，不会回写到这条累计值里，
+    // 那它就不是真正的「轮末累计值」，不能给下一轮当差量起点。
+    let outputAfterLastCostReport = false;
 
     const idleTimeoutMs = this.promptIdleTimeoutMs ?? timeoutSec * 1000;
     const maxWallClockMs =
@@ -532,17 +535,20 @@ export async function executePromptTurn(
       if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
         modelOutputSeen = true;
         entry.needsCostBaseline = false;
+        if (lastCostReportAfterOutput !== undefined) outputAfterLastCostReport = true;
         textChunks.push(update.content.text);
         input.onProgress?.(update.content.text);
         input.onUpdate?.({ type: 'text', text: update.content.text });
       } else if (update.sessionUpdate === 'agent_thought_chunk' && update.content.type === 'text') {
         modelOutputSeen = true;
         entry.needsCostBaseline = false;
+        if (lastCostReportAfterOutput !== undefined) outputAfterLastCostReport = true;
         thinkingChunks.push(update.content.text);
         input.onUpdate?.({ type: 'thinking', text: update.content.text });
       } else if (update.sessionUpdate === 'tool_call') {
         modelOutputSeen = true;
         entry.needsCostBaseline = false;
+        if (lastCostReportAfterOutput !== undefined) outputAfterLastCostReport = true;
         const label = update.title || update.toolCallId;
         if (!seenToolIds.has(update.toolCallId)) {
           seenToolIds.add(update.toolCallId);
@@ -561,6 +567,7 @@ export async function executePromptTurn(
       } else if (update.sessionUpdate === 'tool_call_update') {
         modelOutputSeen = true;
         entry.needsCostBaseline = false;
+        if (lastCostReportAfterOutput !== undefined) outputAfterLastCostReport = true;
         const label = typeof update.title === 'string' && update.title ? update.title : undefined;
         if (label && !seenToolIds.has(update.toolCallId)) {
           seenToolIds.add(update.toolCallId);
@@ -595,6 +602,8 @@ export async function executePromptTurn(
         const parsedCost = parseUsageCost((update as { cost?: unknown }).cost);
         if (parsedCost === null) {
           entry.lastReportedCost = undefined;
+          lastCostReportAfterOutput = undefined;
+          outputAfterLastCostReport = false;
           if (!modelOutputSeen) turnStartCost = undefined;
         } else if (parsedCost !== undefined) {
           const costReportAfterOutput = modelOutputSeen;
@@ -607,6 +616,7 @@ export async function executePromptTurn(
             sawTurnCostUpdate = true;
           }
           lastCostReportAfterOutput = costReportAfterOutput;
+          outputAfterLastCostReport = false;
         }
       } else if (update.sessionUpdate === 'config_option_update') {
         const parsed = parseConfigOptions(update.configOptions);
@@ -685,15 +695,19 @@ export async function executePromptTurn(
       }
       // 轮末判断「当前累计值能不能给下一轮当差量起点」：
       // 1) 本轮记到了正的实报差量（costUsd 有值）：这段累计值已被本轮消费，下一轮可以安全地从它起算。
-      // 2) 本轮没有可用起点（turnStartCost === undefined，例如会话重载后基线未知），但末次 cost 上报
-      //    发生在模型输出之后：这个值是真正的轮末累计值，可以当下一轮起点。否则用例 6 第 4 轮的
-      //    0.06 实报差量会退化成估算。
+      // 2) 本轮没有可用起点（turnStartCost === undefined，例如会话重载后基线未知），且末次 cost 上报
+      //    发生在模型输出之后，且之后再没有新的模型输出：这个值是真正的轮末累计值，
+      //    可以当下一轮起点。否则用例 6 第 4 轮的 0.06 实报差量会退化成估算。
+      //    上报之后又有输出（修 #754）时不能信任：这条值只到上报那一刻，后面的输出消耗尚未计入。
+      //    1) 的 costUsd 不受此影响：那时本轮已记正实报差量，后续输出会在下一轮差额里自然覆盖。
       // 其余情况一律标脏（整轮没上报、只在模型输出前上报、差量为 0、差量为负）。尤其是负差量：
       // 回退后的低值若被当成下一轮起点，下一轮的差额会把本轮已按估价入账的区间再算一遍。
       // 取舍：回退后的下一轮只能按估算入账、少记一轮实报；宁可少记，也不重复记。
       const endCostIsTrusted =
         costUsd !== undefined ||
-        (turnStartCost === undefined && lastCostReportAfterOutput === true);
+        (turnStartCost === undefined &&
+          lastCostReportAfterOutput === true &&
+          !outputAfterLastCostReport);
       entry.needsCostBaseline = !endCostIsTrusted;
       const tokenUsage = extractAcpPromptTokenUsage(response, costUsd);
       const resolvedModel = entry.appliedModel ?? targetModel ?? entry.initialModel ?? requestedModel;
