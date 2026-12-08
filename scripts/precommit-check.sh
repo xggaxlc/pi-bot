@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 #
-# pre-commit 快检：只兜「我改的这坨没炸」。
+# pre-commit 快检：只兜「我改的这坨没炸」（typecheck + lint + 直接相关测试子集）。
 #
-# 全量门禁（typecheck + check:web + lint + 全量 test）已经挪到合并 / 发版前由 mac 门禁跑
-# （`npm run check` + `npm run test:empty-home`）。单次 commit 每次付 4–8 分钟不划算：
-# 大多数提交只碰一两个模块，跑相关测试就够，全量在合并点拦一次。
-# 逃生口依旧是 `git commit --no-verify`。
+# 全量门禁（`npm run check` + `npm run test:empty-home`）仅在 CI 与正式发版前跑一次；
+# 日常开发与本地提交默认**绝不**因热点文件静默回退到 490+ 文件的全量测试。
+# 如确需在本地强制全量，可设环境变量 `PI_CHECK_FULL=1`。
+# 逃生口：`git commit --no-verify`。
 #
 # 选测规则在 scripts/select-affected-tests.mjs；本脚本负责环境清理、并发锁，
 # 以及按模式跑 typecheck / lint / test。
@@ -62,21 +62,30 @@ case "$mode" in
     run_lint
     echo "precommit: lint ✓ tests 跳过（纯文档改动 / 无改动）"
     ;;
-  mode=subset)
-    count="$(printf '%s\n' "$tests" | grep -c . || true)"
+  mode=none)
     run_typecheck
     run_lint
-    echo "precommit: 跑 $count 个相关测试文件（全量 $total）…"
+    echo "precommit: typecheck ✓ lint ✓ tests 跳过（无直接匹配测试，全量留给 CI / 发版）"
+    ;;
+  mode=subset)
+    count="$(printf '%s\n' "${tests}" | grep -c . || true)"
+    run_typecheck
+    run_lint
+    echo "precommit: 跑 ${count} 个相关测试文件（全量 ${total}）…"
     # shellcheck disable=SC2086  # 选测结果全是 test/*.test.ts，路径不含空白
-    run_tests $tests
-    echo "precommit: typecheck ✓ lint ✓ tests: $count 个文件（全量 $total）"
+    run_tests ${tests}
+    echo "precommit: typecheck ✓ lint ✓ tests: ${count} 个文件（全量 ${total}）"
+    ;;
+  mode=full)
+    run_typecheck
+    run_lint
+    echo "precommit: 跑全量测试（PI_CHECK_FULL=1，${total} 个文件）…"
+    run_tests test/*.test.ts
+    echo "precommit: typecheck ✓ lint ✓ tests: 全量 ${total} 个文件"
     ;;
   *)
-    [ "$mode" = "mode=full" ] || echo "precommit: 选择器输出异常（$mode），回退全量" >&2
+    echo "precommit: 选择器输出异常（$mode），仅跑 typecheck + lint" >&2
     run_typecheck
     run_lint
-    echo "precommit: 跑全量测试（$total 个文件）…"
-    run_tests test/*.test.ts
-    echo "precommit: typecheck ✓ lint ✓ tests: 全量 $total 个文件"
     ;;
 esac

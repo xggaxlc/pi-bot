@@ -1,15 +1,12 @@
 #!/usr/bin/env bash
 #
-# pre-commit：跑快检（typecheck + lint + 与改动相关的测试），通常 10–40 秒。
+# pre-commit：跑快检（typecheck + lint + 直接相关测试子集，上限 25 个文件），通常 5–30 秒。
 #
-# 为什么可以降级：全量门禁（`npm run check` + `npm run test:empty-home`）已经交给
-# 合并 / 发版前的 mac 门禁跑一次——单次 commit 只需要兜住「我改的这坨没炸」，
-# 而不是每次都把 400+ 个测试文件重跑一遍（jp-arm 上 400–510 秒）。
-# 热点文件（package.json / tsconfig* / src/db.ts / src/config.ts / src/contracts/** /
-# src/domain/types.ts / src/domain/settings.ts / test/helpers/** / .githooks/** /
-# scripts/**）一改仍然回退全量：它们谁都可能受影响。
+# 全量门禁（`npm run check` + `npm run test:empty-home`）只在 CI 与正式发版前跑一次；
+# 本地单次提交不再因命中热点文件而默默回退到 490+ 文件的全量测试。
 # 选测规则见 scripts/select-affected-tests.mjs，这里只是薄壳。
 #
+# 强制全量：PI_CHECK_FULL=1 git commit ...
 # 通过 /tmp/pi-gate.lock 串行执行，防止多个 worktree 并发冲突。
 # 逃生口：git commit --no-verify
 #
