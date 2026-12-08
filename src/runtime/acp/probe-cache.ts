@@ -61,9 +61,14 @@ function sanitizeBasicChoices(raw: unknown): AcpOptionChoiceView[] {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
     if (typeof rec.id !== 'string' || !rec.id) continue;
+    const description =
+      typeof rec.description === 'string' && rec.description.trim()
+        ? rec.description.trim()
+        : undefined;
     out.push({
       id: rec.id,
       name: typeof rec.name === 'string' && rec.name ? rec.name : rec.id,
+      ...(description ? { description } : {}),
     });
   }
   return out;
@@ -76,12 +81,17 @@ function sanitizeOptionChoices(raw: unknown): AcpOptionChoiceView[] {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
     if (typeof rec.id !== 'string' || !rec.id) continue;
+    const description =
+      typeof rec.description === 'string' && rec.description.trim()
+        ? rec.description.trim()
+        : undefined;
     const thinkingLevels = Array.isArray(rec.thinkingLevels)
       ? sanitizeBasicChoices(rec.thinkingLevels)
       : undefined;
     out.push({
       id: rec.id,
       name: typeof rec.name === 'string' && rec.name ? rec.name : rec.id,
+      ...(description ? { description } : {}),
       ...(thinkingLevels !== undefined ? { thinkingLevels } : {}),
     });
   }
@@ -104,6 +114,7 @@ function mergeSessionModels(
   const merged: AcpOptionChoiceView[] = baseModels.map((m) => {
     const fromParsed = parsedById.get(m.id);
     const fromPrev = prevById.get(m.id);
+    const description = fromParsed?.description || m.description || fromPrev?.description;
     const existingThinking =
       fromParsed?.thinkingLevels ?? m.thinkingLevels ?? fromPrev?.thinkingLevels;
     const nextThinking =
@@ -113,6 +124,7 @@ function mergeSessionModels(
     return {
       id: m.id,
       name: fromParsed?.name || m.name,
+      ...(description ? { description } : {}),
       ...(nextThinking !== undefined ? { thinkingLevels: nextThinking } : {}),
     };
   });
@@ -127,6 +139,7 @@ function mergeSessionModels(
       merged.push({
         id: m.id,
         name: m.name,
+        ...(m.description ? { description: m.description } : {}),
         ...(nextThinking !== undefined ? { thinkingLevels: nextThinking } : {}),
       });
     }

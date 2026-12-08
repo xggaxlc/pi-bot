@@ -103,6 +103,7 @@ export class AcpClientManager {
       cwd?: string;
       permissionMode?: AcpPermissionMode;
       onUpdate?: (notification: SessionNotification) => void;
+      onCustomNotification?: (method: string, params: unknown) => void;
       onPermissionRequest?: (sessionId: string) => void;
       handlePermissionRequest?: (params: RequestPermissionRequest) => Promise<RequestPermissionResponse | undefined>;
       signal?: AbortSignal;

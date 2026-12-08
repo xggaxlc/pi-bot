@@ -51,6 +51,7 @@ export interface AcpAgentInfoView {
 export interface AcpOptionChoiceView {
   id: string;
   name: string;
+  description?: string;
   /** Optional per-model thinking levels (present on model entries when probed/known). */
   thinkingLevels?: AcpOptionChoiceView[];
 }

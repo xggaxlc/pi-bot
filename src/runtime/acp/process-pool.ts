@@ -221,6 +221,7 @@ export async function spawnAndInitializeProcess(
     cwd?: string;
     permissionMode?: AcpPermissionMode;
     onUpdate?: (notification: SessionNotification) => void;
+    onCustomNotification?: (method: string, params: unknown) => void;
     onPermissionRequest?: (sessionId: string) => void;
     handlePermissionRequest?: (params: RequestPermissionRequest) => Promise<RequestPermissionResponse | undefined>;
     signal?: AbortSignal;
@@ -278,6 +279,9 @@ export async function spawnAndInitializeProcess(
     })
     .onNotification(CLIENT_METHODS.session_update, (ctx) => {
       options.onUpdate?.(ctx.params);
+    })
+    .onNotification('*', (ctx) => {
+      options.onCustomNotification?.(ctx.method, ctx.params);
     });
 
   const stream = ndJsonStream(

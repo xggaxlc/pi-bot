@@ -426,15 +426,26 @@ test('AcpAuthModalView 渲染方式选择、terminal waiting_code HTTPS 校验�
   assert.ok(codexAuthHtml.includes('ChatGPT 订阅账号登录'));
   assert.ok(codexAuthHtml.includes('~/.codex/config.toml'));
 
+  const codebuddySorted = sortAcpAuthMethods([
+    { id: 'iOA', name: 'Login with iOA', type: 'agent' },
+    { id: 'external', name: 'Login with Google/Github', type: 'agent' },
+    { id: 'internal', name: 'Login with WeChat', type: 'agent' },
+    { id: 'selfhosted', name: 'Login with Enterprise Domain', type: 'agent' },
+  ]);
+  assert.deepEqual(
+    codebuddySorted.map((m) => m.id),
+    ['internal', 'external', 'iOA', 'selfhosted'],
+  );
+
   const codebuddyAuthHtml = await renderUi(
     h(AcpAuthModalView, {
       open: true,
       onOpenChange: noop,
       agentName: 'CodeBuddy Code',
       methods: [
-        { id: 'internal', name: 'Login with WeChat', type: 'agent' as const },
-        { id: 'external', name: 'Login with Google/Github', type: 'agent' as const },
         { id: 'iOA', name: 'Login with iOA', type: 'agent' as const },
+        { id: 'external', name: 'Login with Google/Github', type: 'agent' as const },
+        { id: 'internal', name: 'Login with WeChat', type: 'agent' as const },
         { id: 'selfhosted', name: 'Login with Enterprise Domain', type: 'agent' as const },
       ],
       loadingMethods: false,
@@ -450,10 +461,66 @@ test('AcpAuthModalView 渲染方式选择、terminal waiting_code HTTPS 校验�
       onClose: noop,
     }),
   );
-  assert.ok(codebuddyAuthHtml.includes('微信登录（CodeBuddy 中国版）'));
-  assert.ok(codebuddyAuthHtml.includes('Google / GitHub 登录（CodeBuddy 国际版）'));
-  assert.ok(codebuddyAuthHtml.includes('腾讯 iOA 登录（CodeBuddy iOA 版）'));
-  assert.ok(codebuddyAuthHtml.includes('企业私有部署域名登录（CodeBuddy）'));
+  const wechatIdx = codebuddyAuthHtml.indexOf('微信登录（CodeBuddy 中国版）');
+  const intlIdx = codebuddyAuthHtml.indexOf('Google / GitHub 登录（CodeBuddy 国际版）');
+  const ioaIdx = codebuddyAuthHtml.indexOf('腾讯 iOA 登录（CodeBuddy iOA 版）');
+  const selfIdx = codebuddyAuthHtml.indexOf('企业私有部署域名登录（CodeBuddy）');
+  assert.ok(wechatIdx > -1 && intlIdx > wechatIdx && ioaIdx > intlIdx && selfIdx > ioaIdx);
+  assert.equal(codebuddyAuthHtml.includes('推荐优先使用第一项'), false);
+
+  const codebuddyPendingHtml = await renderUi(
+    h(AcpAuthModalView, {
+      open: true,
+      onOpenChange: noop,
+      agentName: 'CodeBuddy Code',
+      methods: [{ id: 'internal', name: 'Login with WeChat', type: 'agent' as const }],
+      loadingMethods: false,
+      attempt: {
+        attemptId: 'cb-att-1',
+        agentId: 'codebuddy',
+        methodId: 'internal',
+        methodType: 'agent',
+        status: 'pending',
+        authorizationUrl: 'https://copilot.tencent.com/login?platform=CLI&state=123',
+        promptMessage: '请点击下方按钮在当前浏览器打开官方授权页面完成登录',
+      },
+      selectedMethodId: 'internal',
+      code: '',
+      submittingCode: false,
+      error: null,
+      onSelectMethod: noop,
+      onCodeChange: noop,
+      onSubmitCode: noop,
+      onRetry: noop,
+      onClose: noop,
+    }),
+  );
+  assert.ok(codebuddyPendingHtml.includes('打开官方授权页面'));
+  assert.ok(
+    codebuddyPendingHtml.includes('https://copilot.tencent.com/login?platform=CLI&amp;state=123') ||
+      codebuddyPendingHtml.includes('https://copilot.tencent.com/login?platform=CLI&state=123'),
+  );
+
+  const editCodebuddyHtml = await renderUi(
+    h(EditAcpModal, {
+      open: true,
+      onOpenChange: noop,
+      agent: {
+        ...READY_AGENT,
+        id: 'codebuddy',
+        name: 'CodeBuddy Code',
+        command: 'codebuddy',
+        args: ['--acp'],
+        models: [
+          { id: 'hy4std', name: 'Hy4', description: 'x0.29 credits' },
+          { id: 'hy4flash-free', name: 'Hy4 flash', description: 'x0.00 credits' },
+        ],
+      },
+      onSaved: noop,
+    }),
+  );
+  assert.ok(editCodebuddyHtml.includes('Hy4 (0.29x)'));
+  assert.ok(editCodebuddyHtml.includes('Hy4 flash (0x 免费)'));
 });
 
 test('Layer 2+3 前端交互: filterSlashMenuItems、getToolInputSummary 与 CreateBotModal 外部 ACP 直连模式', async () => {

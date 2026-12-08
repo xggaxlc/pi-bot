@@ -12,6 +12,7 @@ export interface ModelPickerItem {
   key: string;
   label: string;
   title?: string;
+  meta?: string;
   badge?: string;
   /** 面板展开时高亮的思考档位值（未选中模型也可显示预览档位）。 */
   activeThinkingValue?: string;
@@ -200,6 +201,11 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({
                           </div>
 
                           <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
+                            {item.meta && (
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--bg-surface-2)] text-[var(--text-muted)] whitespace-nowrap shrink-0">
+                                {item.meta}
+                              </span>
+                            )}
                             {isSelected && <Check className="w-3.5 h-3.5 text-[var(--accent-brand)] shrink-0 mr-0.5" />}
                             {hasThinking && (
                               <button

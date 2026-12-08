@@ -136,6 +136,23 @@ export function mapAuthMethods(raw?: AuthMethod[]): {
   return { views, terminalEnvByMethod };
 }
 
+function extractChoiceDescription(item: {
+  description?: unknown;
+  _meta?: unknown;
+}): string | undefined {
+  if (typeof item.description === 'string' && item.description.trim()) {
+    return item.description.trim();
+  }
+  const meta =
+    item._meta && typeof item._meta === 'object' && !Array.isArray(item._meta)
+      ? (item._meta as Record<string, unknown>)
+      : undefined;
+  if (typeof meta?.credits === 'string' && meta.credits.trim()) {
+    return meta.credits.trim();
+  }
+  return undefined;
+}
+
 function flattenSelectOptions(
   options: Array<SessionConfigSelectOption> | Array<SessionConfigSelectGroup>,
 ): AcpOptionChoiceView[] {
@@ -145,11 +162,21 @@ function flattenSelectOptions(
     if ('options' in item && Array.isArray(item.options)) {
       for (const child of item.options) {
         if (child && typeof child.value === 'string') {
-          out.push({ id: child.value, name: child.name || child.value });
+          const description = extractChoiceDescription(child);
+          out.push({
+            id: child.value,
+            name: child.name || child.value,
+            ...(description ? { description } : {}),
+          });
         }
       }
     } else if ('value' in item && typeof item.value === 'string') {
-      out.push({ id: item.value, name: item.name || item.value });
+      const description = extractChoiceDescription(item);
+      out.push({
+        id: item.value,
+        name: item.name || item.value,
+        ...(description ? { description } : {}),
+      });
     }
   }
   return out;

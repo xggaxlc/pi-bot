@@ -282,6 +282,20 @@ export class AcpAuthFlow {
       try {
         const spawned = await this.manager.spawnAndInitialize(config, {
           signal: abortController.signal,
+          onCustomNotification: (methodName, params) => {
+            if (this.isCancelled(attempt) || attempt.status !== 'pending') return;
+            if (methodName !== '_codebuddy.ai/authUrl') return;
+            const rawAuthUrl =
+              params && typeof params === 'object' && !Array.isArray(params)
+                ? (params as { authUrl?: unknown }).authUrl
+                : undefined;
+            if (typeof rawAuthUrl !== 'string') return;
+            const safeUrl = extractHttpsUrl(rawAuthUrl);
+            if (!safeUrl) return;
+            attempt.authorizationUrl = safeUrl;
+            attempt.promptMessage =
+              '请点击下方按钮在当前浏览器打开官方授权页面完成登录（支持跨设备/手机扫码，无需在部署机操作），完成后此处将自动就绪。';
+          },
         });
         closeSpawned = spawned.close;
         if (this.isCancelled(attempt)) {
