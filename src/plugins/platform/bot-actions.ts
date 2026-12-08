@@ -131,7 +131,7 @@ export async function handleBotsList(_args: PlatformToolArgs, ctx: ActionContext
     const modelTag = b.acpAgentId
       ? `ACP 直连 ${formatAcpBinding(b.acpAgentId, b.acpModel ?? undefined, b.acpThinkingLevel ?? undefined)}`
       : `模型: \`${formatModelRef(b.model ?? undefined)}\``;
-    const envTag = b.defaultEnv ? `环境 \`${b.defaultEnv}\`` : '本机';
+    const envTag = `${b.defaultEnv ? `环境 \`${b.defaultEnv}\`` : '本机'}（即将废弃，创建时不要设置）`;
     return `- **${b.name}** (\`${b.id}\`)${selfTag}${titleTag} | ${groupTag} | ${modelTag} | 工作区 \`${b.cwd}\` | ${envTag}`;
   });
   return toolOk(`当前共有 ${bots.length} 个智能体：\n\n${lines.join('\n')}`, {
@@ -158,7 +158,7 @@ export async function handleBotsGet(args: PlatformToolArgs, ctx: ActionContext):
     `- 备用模型：${bot.fallbackModel ? `\`${bot.fallbackModel}\`` : '未设置'}`,
     `- 思考深度：${bot.thinkingLevel ?? '默认'}`,
     `- 工作区：\`${summary.cwd}\``,
-    `- 默认运行环境：${bot.defaultEnv ? `\`${bot.defaultEnv}\`` : 'local（本机）'}`,
+    `- 默认运行环境：${bot.defaultEnv ? `\`${bot.defaultEnv}\`` : 'local（本机）'}（即将废弃，创建时不要设置）`,
     `- 协作最大层级：${bot.maxDepth ?? '跟随全局默认'}`,
     `- 插件覆盖：${bot.plugins ? JSON.stringify(bot.plugins) : '无（跟随全局）'}`,
     `- 置顶：${bot.pinned ? '是' : '否'}`,
