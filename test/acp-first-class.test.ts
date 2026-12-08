@@ -601,6 +601,24 @@ test('7. ACP Bot 远程机器工具（env_list / remote_bash + prompt <remote-en
   assert.ok(renderedPrompt.includes('remote_bash'));
   assert.ok(renderedPrompt.includes('不要写成 `file://` 或相对路径的 Markdown 链接'));
 
+  const { buildPlatformToolDefinitions } = await import('../src/runtime/acp-platform-bridge/tool-definitions/platform.js');
+  const acpRemoteBashDef = buildPlatformToolDefinitions().find((t) => t.name === 'remote_bash')!;
+  assert.ok(acpRemoteBashDef, 'ACP remote_bash tool definition exists');
+  assert.match(acpRemoteBashDef.description, /返回合并的 stdout\/stderr/);
+  assert.match(acpRemoteBashDef.description, /远程 shell 不带 Bot 凭据，需要时用会话绑定的 bash/);
+  for (const forbiddenParam of ['background', 'waitSec', 'daemon']) {
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(acpRemoteBashDef.inputSchema.properties ?? {}, forbiddenParam),
+      false,
+      `ACP remote_bash schema must not expose ${forbiddenParam}`,
+    );
+    assert.equal(
+      acpRemoteBashDef.description.includes(forbiddenParam),
+      false,
+      `ACP remote_bash description must not mention ${forbiddenParam}`,
+    );
+  }
+
   // Call env_list over MCP bridge directly
   const acpDm = await platform.ensureDmThread(acpBot.id);
   const envCallRes = await apiJson('POST', `/api/bots/${encodeURIComponent(acpBot.id)}/messages`, {

@@ -139,6 +139,11 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/followup_cancel',
   'tools/followup_list',
   'events/followup-wake',
+  // 平台托管后台命令工具与完成通知
+  'tools/bg_job_list',
+  'tools/bg_job_logs',
+  'tools/bg_job_stop',
+  'events/bg-job-done',
   // 外部 Webhook 收件箱批量投递提示
   'events/webhook-inbox',
   // 功能扩展自建与管理延迟工具

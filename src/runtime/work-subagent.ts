@@ -627,8 +627,11 @@ export async function spawnSubagentRun(
 
 /** Abort a live subagent run (including its session for continuation rounds) and mark the row cancelled. */
 export async function cancelSubagentRun(
-  deps: Pick<WorkDeps, 'db' | 'harness'> & Partial<Pick<WorkDeps, 'events' | 'abortAcpConversation'>>,
+  deps:
+    | (Pick<WorkDeps, 'db' | 'harness'> &
+        Partial<Pick<WorkDeps, 'events' | 'abortAcpConversation' | 'stopBackgroundJobsForConversation'>>),
   input: { runId: string; reason?: string; fromBotId?: string },
+  onBackgroundJobsStopped?: (jobs: import('./work-stop-all.js').StopAllBackgroundJob[]) => void,
 ): Promise<{ ok: boolean; message: string }> {
   const run = deps.db.getSubagent(input.runId);
   if (!run) return { ok: false, message: `没有分身 ${input.runId}` };
@@ -654,8 +657,13 @@ export async function cancelSubagentRun(
       log.warn(`aborting the session of subagent ${run.id} failed`, error);
     }
   }
-  const fresh = deps.db.getSubagent(run.id) ?? run;
   const reason = (input.reason ?? '').trim();
+  if (run.subagentConversationId) {
+    const bgReason = reason ? `分身已取消：${reason}` : '分身已取消';
+    const bgStopped = (await deps.stopBackgroundJobsForConversation?.(run.subagentConversationId, bgReason)) ?? [];
+    if (bgStopped.length > 0) onBackgroundJobsStopped?.(bgStopped);
+  }
+  const fresh = deps.db.getSubagent(run.id) ?? run;
   const saved = deps.db.upsertSubagent({
     ...fresh,
     status: 'cancelled',

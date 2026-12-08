@@ -8,7 +8,7 @@ import type { TaskQuery } from '../../db.js';
 import type { BoardTask, SubagentRun, TaskStatus } from '../../domain/types.js';
 import type { FoldedChange } from '../change-fold.js';
 import type { StaleRunningReport } from '../stale-work.js';
-import type { StopAllFailure, StopAllInitiated } from '../work-stop-all.js';
+import type { StopAllBackgroundJob, StopAllFailure, StopAllInitiated } from '../work-stop-all.js';
 import type { WorkServiceInternal } from './internal.js';
 import type { WorkDeps } from './types.js';
 
@@ -91,8 +91,8 @@ export class WorkService {
     return recordPendingChangeImpl.call(this as unknown as WorkServiceInternal, taskId, token);
   }
 
-  private stopHandlers() {
-    return stopHandlersImpl.call(this as unknown as WorkServiceInternal);
+  private stopHandlers(onBackgroundJobsStopped?: (jobs: StopAllBackgroundJob[]) => void) {
+    return stopHandlersImpl.call(this as unknown as WorkServiceInternal, onBackgroundJobsStopped);
   }
 
   async cancelTask(
@@ -113,6 +113,7 @@ export class WorkService {
     subagents: SubagentRun[];
     seen: Set<string>;
     seenSubagents: Set<string>;
+    onBackgroundJobsStopped?: (jobs: StopAllBackgroundJob[]) => void;
   }): Promise<{ failed: StopAllFailure[] }> {
     return stopInitiatedImpl.call(this as unknown as WorkServiceInternal, input);
   }

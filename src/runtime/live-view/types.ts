@@ -2,6 +2,7 @@ import type { DomainStore } from '../../domain/store.js';
 import type { WorkDecisionAnswer, WorkDecisionClosedReason } from '../../domain/types.js';
 import type { ModelManager } from '../models.js';
 import type { IndexChunkInput } from '../../memory/db.js';
+import type { BackgroundJobView } from '../../contracts/background-jobs.js';
 import type { EntryTelemetry, ExtCardView } from '../../contracts/extensions.js';
 import type { FollowUpView } from '../../contracts/followup.js';
 import type { SecretRequestView } from '../../contracts/secrets.js';
@@ -68,4 +69,6 @@ export interface LiveViewDeps {
   decodeTiming?: DecodeTimingResolver;
   /** Pending one-shot session follow-up timers (`follow_ups`), ordered by `fireAt ASC`. */
   pendingFollowUpsOf?(conversationId: string): FollowUpView[];
+  /** Visible managed background shell jobs (`background_jobs`). */
+  backgroundJobsOf?(conversationId: string): BackgroundJobView[];
 }

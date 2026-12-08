@@ -92,6 +92,8 @@ export interface MaintenanceDeps {
    * `extensionHost.db.pruneRetention()`。与回收站那几步分开：它删的是行、不是目录，失败也不影响别的步骤。
    */
   extensionRetention?: () => Promise<unknown> | unknown;
+  /** 后台命令历史与日志的 7 天保留清理（`BackgroundJobService.pruneFinished()`）。 */
+  backgroundJobRetention?: () => Promise<unknown> | unknown;
   /** Test seams. */
   backup?: typeof backupDatabases;
   tar?: typeof runTar;
@@ -364,6 +366,11 @@ export class MaintenanceService {
         }
       } catch (error) {
         log.warn('扩展数据保留扫描失败，这一轮跳过，下次再试', error);
+      }
+      try {
+        await this.deps.backgroundJobRetention?.();
+      } catch (error) {
+        log.warn('后台命令历史保留扫描失败，这一轮跳过，下次再试', error);
       }
       // P-e 后半（D180）：uploads 回收站。**放在备份之后**：这一行跑到了，就说明当轮备份成功了；
       // 备份失败的一轮会直接跳到下面的 catch，一个文件都不会物理删。自己失败不成这一轮的失败（文件还在回收站里）。

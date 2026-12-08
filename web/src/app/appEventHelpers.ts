@@ -151,8 +151,18 @@ export function mergeLiveState(
     const expiresAt = claimedMap.get(q.id);
     return expiresAt !== undefined && expiresAt > now;
   });
+  const sameConversation =
+    !prev?.conversationId || !data.conversationId || prev.conversationId === data.conversationId;
+  const hasBackgroundJobsField =
+    Object.prototype.hasOwnProperty.call(data, 'backgroundJobs') && data.backgroundJobs !== undefined;
+  const backgroundJobs = hasBackgroundJobsField
+    ? data.backgroundJobs
+    : sameConversation
+      ? prev?.backgroundJobs
+      : undefined;
   return {
     ...data,
+    ...(backgroundJobs !== undefined ? { backgroundJobs } : {}),
     queue: [...backendQueue, ...pendingOptimistic],
   };
 }

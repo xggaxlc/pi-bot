@@ -569,15 +569,57 @@ export function redactSecrets(text: string, values: readonly string[]): string {
   return redactWithNeedles(text, buildRedactionNeedles(values));
 }
 
+function longestNeedlePrefixSuffix(
+  text: string,
+  byFirstChar: ReadonlyMap<number, readonly string[]>,
+  maxHoldback: number,
+): number {
+  if (!text || maxHoldback <= 0) return 0;
+  const startMin = Math.max(0, text.length - maxHoldback);
+  for (let start = startMin; start < text.length; start += 1) {
+    const candidates = byFirstChar.get(text.charCodeAt(start));
+    if (!candidates) continue;
+    const suffixLen = text.length - start;
+    for (let i = 0; i < candidates.length; i += 1) {
+      const needle = candidates[i]!;
+      if (needle.length <= suffixLen) continue;
+      let match = true;
+      for (let j = 1; j < suffixLen; j += 1) {
+        if (needle.charCodeAt(j) !== text.charCodeAt(start + j)) {
+          match = false;
+          break;
+        }
+      }
+      if (match) return suffixLen;
+    }
+  }
+  return 0;
+}
+
 /**
- * Streaming redactor that holds back at most `maxNeedleLen - 1` characters across chunk boundaries
- * so a secret split between two `onOutput` chunks is never emitted unredacted.
+ * Streaming redactor that holds back only a trailing suffix matching a proper prefix of a needle
+ * (up to `maxNeedleLen - 1` characters) so secrets split across chunks are redacted without hiding
+ * normal short outputs prior to flush/exit.
  */
 export function createStreamRedactor(
   needles: readonly string[],
   emit: (chunk: string) => void,
 ): { push(chunk: string): void; flush(): void } {
-  const maxLen = needles.reduce((max, item) => Math.max(max, item.length), 0);
+  let maxLen = 0;
+  const byFirstChar = new Map<number, string[]>();
+  for (const needle of needles) {
+    if (!needle) continue;
+    if (needle.length > maxLen) maxLen = needle.length;
+    if (needle.length > 1) {
+      const code = needle.charCodeAt(0);
+      let list = byFirstChar.get(code);
+      if (!list) {
+        list = [];
+        byFirstChar.set(code, list);
+      }
+      list.push(needle);
+    }
+  }
   if (maxLen === 0) {
     return {
       push(chunk: string) {
@@ -586,18 +628,20 @@ export function createStreamRedactor(
       flush() {},
     };
   }
-  const holdback = maxLen - 1;
+  const maxHoldback = maxLen - 1;
   let tail = '';
 
   return {
     push(chunk: string) {
       if (!chunk) return;
       const combined = redactWithNeedles(tail + chunk, needles);
-      if (combined.length <= holdback) {
-        tail = combined;
+      const holdLen = longestNeedlePrefixSuffix(combined, byFirstChar, maxHoldback);
+      if (holdLen === 0) {
+        tail = '';
+        if (combined) emit(combined);
         return;
       }
-      const cut = combined.length - holdback;
+      const cut = combined.length - holdLen;
       const safePrefix = combined.slice(0, cut);
       tail = combined.slice(cut);
       if (safePrefix) emit(safePrefix);

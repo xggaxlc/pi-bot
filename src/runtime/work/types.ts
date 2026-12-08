@@ -8,6 +8,7 @@ import type { EventBus } from '../events.js';
 import type { ModelManager } from '../models.js';
 import type { ThreadService } from '../threads.js';
 import type { WorkTask } from '../work-task.js';
+import type { StopAllBackgroundJob } from '../work-stop-all.js';
 
 /** `assign_task` from a routine worker session (D230): model-visible, so glossary terms only (D228). */
 export const ROUTINE_ASSIGN_REFUSAL =
@@ -62,6 +63,7 @@ export interface WorkDeps {
     deferredEntry?: { kind: string; data: JsonValue; requestId?: string };
   }) => Promise<void> | void;
   abortAcpConversation?: (conversationId: string) => Promise<void>;
+  stopBackgroundJobsForConversation?: (conversationId: string, reason?: string) => Promise<StopAllBackgroundJob[]>;
   hasActiveAcpRun?: (conversationId: string) => boolean;
   deliverAcpSubagentMessage?: (input: {
     conversation: Conversation;

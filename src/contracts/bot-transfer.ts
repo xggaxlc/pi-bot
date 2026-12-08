@@ -141,6 +141,7 @@ export const BOT_TRANSFER_ENTRY_KINDS: readonly string[] = [
   'app.task-card',
   'app.scheduled-report',
   'app.followup-wake',
+  'app.bg-job-done',
   'app.webhook-event',
   'app.bot-file',
   'app.bot-file-removed',

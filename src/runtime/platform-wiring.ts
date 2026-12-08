@@ -15,9 +15,10 @@ import { createApprovals, type ApprovalsController } from './approvals.js';
 import { CollabService } from './collab-service.js';
 import { CompactionGate } from './compaction-gate.js';
 import { ConversationService, type ThreadSubscription } from './conversation-service.js';
-import type { ThreadDoc } from '../domain/docs.js';
+import { AppThread, type ThreadDoc } from '../domain/docs.js';
 import type { EnvironmentsPool } from './environments-pool.js';
 import type { EventBus } from './events.js';
+import { BackgroundJobService } from './background-jobs.js';
 import { FollowUpService, toFollowUpView } from './followups.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 import { createLiveView, type LiveStateView, type ThreadEntry } from './live-view.js';
@@ -127,6 +128,7 @@ export interface PlatformCollaborators {
   readonly decisions: WorkDecisions;
   readonly secretRequests: SecretRequests;
   readonly followUps: FollowUpService;
+  readonly backgroundJobs: BackgroundJobService;
   readonly webhooks: WebhookInboxService;
   readonly collab: CollabService;
   readonly memoryService: MemoryService;
@@ -170,6 +172,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     decodeTiming: (message) => host.decodeTiming.getTiming(message),
     pendingFollowUpsOf: (conversationId) =>
       host.db.listFollowUps({ conversationId, status: 'pending', limit: 50 }).map(toFollowUpView),
+    backgroundJobsOf: (conversationId) => backgroundJobs.listVisibleJobsForConversation(conversationId),
   });
   const threadQuery = new ThreadQuery({ harness: host.harness, live, db: host.db.db });
 
@@ -177,6 +180,21 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
   let activityFeed!: ActivityFeed;
   // 先声明后构造（P2）：下面的 `work` 闭包里就用到它，声明留在构造点之前不会造成 TDZ（构造期同步回调也不会炸）。
   let conversations!: ConversationService;
+  let backgroundJobs!: BackgroundJobService;
+  const toRunningStopAllBgJob = (job: { id: string; label: string; command: string; envId: string }) => ({
+    id: job.id,
+    label: job.label,
+    command: job.command,
+    envId: job.envId,
+    status: 'running' as const,
+  });
+  const toCancelledStopAllBgJob = (job: { id: string; label: string; command: string; envId: string }) => ({
+    id: job.id,
+    label: job.label,
+    command: job.command,
+    envId: job.envId,
+    status: 'cancelled' as const,
+  });
   const work = new WorkService({
     db: host.db,
     store: host.store,
@@ -195,6 +213,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     abortAcpConversation: (conversationId) => conversations.abortAcpIfActive(conversationId),
     hasActiveAcpRun: (conversationId) => conversations.hasActiveAcpRun(conversationId),
     deliverAcpSubagentMessage: (input) => conversations.deliverAcpSubagentMessage(input),
+    stopBackgroundJobsForConversation: async (conversationId, reason) =>
+      (await backgroundJobs.stopForConversation(conversationId, reason)).map(toCancelledStopAllBgJob),
   });
   const uploads = new UploadsService({
     db: host.db,
@@ -325,6 +345,16 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     subscribe: host.subscribe,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     onChanged: (payload) => host.events.publish({ type: 'followup', data: payload }),
+  });
+  backgroundJobs = new BackgroundJobService({
+    db: host.db,
+    store: host.store,
+    environmentsPool: host.environmentsPool,
+    conversationById: async (conversationId) => await host.harness().conversation(conversationIdOf(conversationId), ctx),
+    snapshotThread: async (conversationId) => await host.harness().snapshot(AppThread, conversationIdOf(conversationId), ctx),
+    subscribe: host.subscribe,
+    refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
+    onChanged: (payload) => host.events.publish({ type: 'bg_job', data: payload }),
   });
   const webhooks = new WebhookInboxService({
     db: host.db,
@@ -504,6 +534,14 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     liveState: host.liveState,
     releaseApprovals: host.releaseApprovals,
     cancelFollowUpsForConversation: (conversationId) => followUps.cancelForConversation(conversationId),
+    listRunningBackgroundJobsForBot: (botId) =>
+      backgroundJobs.listJobs({ botId, status: 'running', limit: 200 }).map(toRunningStopAllBgJob),
+    stopBackgroundJobsForBot: async (botId, reason) =>
+      (await backgroundJobs.stopForBot(botId, reason)).map(toCancelledStopAllBgJob),
+    listRunningBackgroundJobsForConversation: (conversationId) =>
+      backgroundJobs.listJobs({ conversationId, status: 'running', limit: 100 }).map(toRunningStopAllBgJob),
+    stopBackgroundJobsForConversation: async (conversationId, reason) =>
+      (await backgroundJobs.stopForConversation(conversationId, reason)).map(toCancelledStopAllBgJob),
   });
   const compaction = new CompactionGate({
     store: host.store,
@@ -519,6 +557,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     unsubscribe: (conversationId) => conversations.unsubscribe(conversationId),
     applyUploadsRetention: host.applyUploadsRetention,
     deleteWebhookSecretsForBot: (botId) => webhooks.deleteSecretsForBot(botId),
+    deleteBackgroundJobsForBot: (botId, createdBefore) => backgroundJobs.deleteForBot(botId, createdBefore),
+    pruneBackgroundJobs: () => backgroundJobs.pruneFinished(),
     clearExtensionConversation: host.clearExtensionConversation,
     purgeExtensionBot: host.purgeExtensionBot,
   });
@@ -537,6 +577,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     decisions,
     secretRequests,
     followUps,
+    backgroundJobs,
     webhooks,
     collab,
     memoryService,

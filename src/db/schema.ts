@@ -34,9 +34,11 @@ const log = createLogger('db');
  * - 9: add `receipts.withdrawn_at` — the durable Stop-withdrawal intent (#512-1) that keeps a receipt from being
  *   given up when the process dies between the withdrawal and `recoverWithdrawn`.
  * - 10: record DM card-hold release watermarks independently of card/authorization state (D259).
- * - 11: add `dm_topics` and `dm_topic_state` derived incremental topic index tables (D274).
+ * - 11: add \`dm_topics\` and \`dm_topic_state\` derived incremental topic index tables (D274).
+ * - 12: add \`background_jobs\` table for managed background shell execution.
+ * - 13: add \`background_jobs.pid\` column for orphan process cleanup on boot.
  */
-export const BOT_DB_SCHEMA_VERSION = 11;
+export const BOT_DB_SCHEMA_VERSION = 13;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
@@ -72,6 +74,16 @@ function migrateScheduledDelivery(db: DatabaseSync): void {
   if (!taskColumns.has('check_run_id')) {
     db.exec('ALTER TABLE scheduled_tasks ADD COLUMN check_run_id TEXT');
     log.info('added scheduled_tasks.check_run_id');
+  }
+}
+
+function migrateBackgroundJobs(db: DatabaseSync): void {
+  const cols = new Set(
+    (db.prepare('PRAGMA table_info(background_jobs)').all() as { name: string }[]).map((column) => column.name),
+  );
+  if (!cols.has('pid')) {
+    db.exec('ALTER TABLE background_jobs ADD COLUMN pid INTEGER');
+    log.info('added background_jobs.pid');
   }
 }
 
@@ -292,10 +304,38 @@ export function migrateBotDb(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_webhook_events_pending
       ON webhook_events(bot_id, status, created_at);
 
+    -- 平台托管后台命令（bash / remote_bash 的 background / waitSec 模式）。
+    CREATE TABLE IF NOT EXISTS background_jobs (
+      id TEXT PRIMARY KEY,
+      bot_id TEXT NOT NULL,
+      conversation_id TEXT NOT NULL,
+      label TEXT NOT NULL DEFAULT '',
+      command TEXT NOT NULL,
+      env_id TEXT NOT NULL DEFAULT 'local',
+      cwd TEXT NOT NULL DEFAULT '',
+      daemon INTEGER NOT NULL DEFAULT 0,
+      notify_on_exit INTEGER NOT NULL DEFAULT 1,
+      timeout_sec INTEGER NOT NULL DEFAULT 14400,
+      status TEXT NOT NULL DEFAULT 'running',
+      pid INTEGER,
+      exit_code INTEGER,
+      log_path TEXT NOT NULL DEFAULT '',
+      output_bytes INTEGER NOT NULL DEFAULT 0,
+      tail_preview TEXT NOT NULL DEFAULT '',
+      error TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      started_at INTEGER NOT NULL,
+      finished_at INTEGER,
+      notified_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS background_jobs_conv_status ON background_jobs(conversation_id, status, created_at);
+    CREATE INDEX IF NOT EXISTS background_jobs_bot_status ON background_jobs(bot_id, status, created_at);
+
   `);
 
   migrateScheduledDelivery(db);
   migrateDeferredApprovals(db);
+  migrateBackgroundJobs(db);
   // P-e 前半（D176）：终态工单 / 分身的回收站（`db/retention-trash.ts`）。
   //
   // 纯增量表：旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op。老库第一次启动就在这里补上，不靠另一条迁移。

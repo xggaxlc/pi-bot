@@ -16,7 +16,7 @@ import type { ConversationService, QueuedInput } from './conversation-service.js
 import { conversationIdOf } from '../domain/conversation-id.js';
 import type { LiveStateView } from './live-view.js';
 import { stopAllMessage, toStopAllSubagent, toStopAllTask, type WorkService } from './work.js';
-import type { StopAllFailure, StopAllLeft, StopAllPreview, StopAllResult } from './work.js';
+import type { StopAllBackgroundJob, StopAllFailure, StopAllLeft, StopAllPreview, StopAllResult } from './work.js';
 
 // 日志仍记在 `platform` 名下：搬家不改任何一行日志的来源。
 const log = createLogger('platform');
@@ -31,6 +31,10 @@ export interface StopAllDeps {
   liveState(conversationId: string): Promise<LiveStateView>;
   releaseApprovals(conversationId: string): void;
   cancelFollowUpsForConversation?(conversationId: string): Promise<number>;
+  listRunningBackgroundJobsForBot?(botId: string): StopAllBackgroundJob[];
+  stopBackgroundJobsForBot?(botId: string, reason?: string): Promise<StopAllBackgroundJob[]>;
+  listRunningBackgroundJobsForConversation?(conversationId: string): StopAllBackgroundJob[];
+  stopBackgroundJobsForConversation?(conversationId: string, reason?: string): Promise<StopAllBackgroundJob[]>;
 }
 
 export class StopAll {
@@ -39,6 +43,27 @@ export class StopAll {
   /** What 「全部停止」 would stop, without touching anything. The confirm dialog lists exactly this (§1). */
   async previewStopAll(botId: string, conversationId: string): Promise<StopAllPreview> {
     const initiated = this.deps.work.listInitiated(botId, conversationId);
+    const bgMap = new Map<string, StopAllBackgroundJob>();
+    if (this.deps.listRunningBackgroundJobsForBot) {
+      for (const job of this.deps.listRunningBackgroundJobsForBot(botId)) {
+        bgMap.set(job.id, job);
+      }
+    }
+    if (this.deps.listRunningBackgroundJobsForConversation) {
+      const targetConversationIds = new Set<string>([conversationId]);
+      for (const task of initiated.tasks) {
+        if (task.taskConversationId) targetConversationIds.add(task.taskConversationId);
+      }
+      for (const run of initiated.subagents) {
+        if (run.subagentConversationId) targetConversationIds.add(run.subagentConversationId);
+      }
+      for (const cid of targetConversationIds) {
+        for (const job of this.deps.listRunningBackgroundJobsForConversation(cid)) {
+          bgMap.set(job.id, job);
+        }
+      }
+    }
+    const bgJobs = [...bgMap.values()];
     return {
       botId,
       conversationId,
@@ -46,6 +71,7 @@ export class StopAll {
       willStop: {
         tasks: initiated.tasks.map(toStopAllTask),
         subagents: initiated.subagents.map(toStopAllSubagent),
+        ...(bgJobs.length > 0 ? { backgroundJobs: bgJobs } : {}),
       },
       kept: initiated.kept,
       queuedUserMessages: await this.deps.conversations.queuedUserMessageCount(conversationId),
@@ -101,8 +127,13 @@ export class StopAll {
       truncated: boolean;
       stoppedTaskRows: BoardTask[];
       stoppedSubagentRows: SubagentRun[];
+      stoppedBackgroundJobs: StopAllBackgroundJob[];
       progress: { requeuedUserMessages: number; requeueFailed: boolean };
     }> => {
+      const stoppedBgMap = new Map<string, StopAllBackgroundJob>();
+      const collectStoppedBgJobs = (jobs: StopAllBackgroundJob[]) => {
+        for (const job of jobs) stoppedBgMap.set(job.id, job);
+      };
       let interrupted: BoardTask[] = [];
       let withdrawn: QueuedInput[] = [];
       if (options.fromOwnRun) {
@@ -132,6 +163,7 @@ export class StopAll {
             subagents: first.subagents,
             seen,
             seenSubagents,
+            onBackgroundJobsStopped: collectStoppedBgJobs,
           })
         ).failed,
       );
@@ -150,6 +182,7 @@ export class StopAll {
             subagents: second.subagents.filter((run) => !seenSubagents.has(run.id)),
             seen,
             seenSubagents,
+            onBackgroundJobsStopped: collectStoppedBgJobs,
           })
         ).failed,
       );
@@ -174,6 +207,25 @@ export class StopAll {
         }
       }
 
+      // 4b. Stop all running background jobs for this bot (current conversation, cancelled tasks/subagents,
+      // plus daemons left behind by already-finished subagents/work-orders) BEFORE replaying withdrawn user
+      // messages so running jobs cannot race to deliver completion notices ahead of user input.
+      if (this.deps.stopBackgroundJobsForBot) {
+        collectStoppedBgJobs(await this.deps.stopBackgroundJobsForBot(botId, reason));
+      }
+      if (this.deps.stopBackgroundJobsForConversation) {
+        const targetConversationIds = new Set<string>([conversationId]);
+        for (const task of stoppedTasks.values()) {
+          if (task.taskConversationId) targetConversationIds.add(task.taskConversationId);
+        }
+        for (const run of stoppedSubagents.values()) {
+          if (run.subagentConversationId) targetConversationIds.add(run.subagentConversationId);
+        }
+        for (const cid of targetConversationIds) {
+          collectStoppedBgJobs(await this.deps.stopBackgroundJobsForConversation(cid, reason));
+        }
+      }
+
       // 5. Replay the queue and say what happened. A replay that throws halfway keeps what it already put back and
       // reports `requeueFailed` — the withdrawn list lives in memory, so retrying cannot recover the rest (§4).
       const progress = { requeuedUserMessages: 0, requeueFailed: false };
@@ -193,11 +245,12 @@ export class StopAll {
         truncated,
         stoppedTaskRows: [...stoppedTasks.values()],
         stoppedSubagentRows: [...stoppedSubagents.values()],
+        stoppedBackgroundJobs: [...stoppedBgMap.values()],
         progress,
       };
     };
 
-    const { final, failed, truncated, stoppedTaskRows, stoppedSubagentRows, progress } = options.fromOwnRun
+    const { final, failed, truncated, stoppedTaskRows, stoppedSubagentRows, stoppedBackgroundJobs, progress } = options.fromOwnRun
       ? await executeStop()
       : await this.deps.conversations.runWithRecovery(conversationId, executeStop);
 
@@ -218,6 +271,7 @@ export class StopAll {
       subagents: stoppedSubagentRows.length,
       turn,
       truncated,
+      backgroundJobs: stoppedBackgroundJobs.length,
     });
     if (text) await this.deps.conversations.writeSystemNote(conversation, text);
 
@@ -229,6 +283,7 @@ export class StopAll {
         tasks: stoppedTaskRows.map(toStopAllTask),
         subagents: stoppedSubagentRows.map(toStopAllSubagent),
         routines: [],
+        ...(stoppedBackgroundJobs.length > 0 ? { backgroundJobs: stoppedBackgroundJobs } : {}),
       },
       kept: final.kept,
       failed,

@@ -50,6 +50,10 @@ import { useInspectorPanel } from './area/useInspectorPanel';
 import { useChatAreaController } from './area/useChatAreaController';
 import { ChatHeaderBar, OtherApprovalsBanner } from './area/ChatHeaderBar';
 import { FollowUpPanel } from './area/FollowUpPanel';
+import { ModalSkeleton } from '../../ui/ModalSkeleton';
+import { BackgroundJobsPanel } from './area/BackgroundJobsPanel';
+import { useBackgroundJobActions } from './area/useBackgroundJobActions';
+import { TodoPanelSkeleton } from './area/TodoPanelSkeleton';
 import { QueueEditBanner } from './area/QueueEditBanner';
 import { restoreQueueEdit } from './area/queueEditRestore';
 import { QueuedMessagesPanel } from './area/QueuedMessagesPanel';
@@ -74,20 +78,8 @@ const DesktopPanel = lazy(() =>
 const TodoPanel = lazy(() =>
   import('./area/TodoPanel').then((m) => ({ default: m.TodoPanel })),
 );
-
-const TodoPanelSkeleton: React.FC = () => (
-  <div
-    role="status"
-    aria-label="正在加载待办…"
-    className="h-[38px] rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 shadow-xs flex items-center justify-between gap-2"
-  >
-    <div className="flex items-center gap-2 min-w-0 flex-1">
-      <div className="w-16 h-3 animate-pulse rounded bg-[var(--bg-surface-2)] shrink-0" />
-      <div className="hidden sm:block w-16 h-1.5 animate-pulse rounded-full bg-[var(--bg-surface-2)] shrink-0" />
-      <div className="w-24 h-3 animate-pulse rounded bg-[var(--bg-surface-2)]" />
-    </div>
-    <div className="w-10 h-3 animate-pulse rounded bg-[var(--bg-surface-2)] shrink-0" />
-  </div>
+const BackgroundJobLogModal = lazy(() =>
+  import('./area/BackgroundJobLogModal').then((m) => ({ default: m.BackgroundJobLogModal })),
 );
 
 export interface ChatAreaProps {
@@ -638,7 +630,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   const hasTodos = Boolean(liveState?.todos && liveState.todos.length > 0);
   const hasFollowUps = Boolean(liveState?.followUps && liveState.followUps.length > 0);
-
+  const hasRunningBgJobs = Boolean(liveState?.backgroundJobs?.some((job) => job.status === 'running'));
+  const bgJobs = useBackgroundJobActions(activeConversationId || liveState?.conversationId || null, liveState?.backgroundJobs);
   const decisionAnswers = useDecisionAnswers(entries, activeConversationId);
   const locateHighlightRef = useRef<{ el: HTMLElement; timer: number } | null>(null);
   useEffect(
@@ -723,7 +716,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               <TranscriptSyncErrorBanner error={transcriptSyncError} onRetry={retryTranscriptView} />
             ) : null}
 
-            {hasTodos || hasFollowUps ? (
+            {hasTodos || hasFollowUps || hasRunningBgJobs ? (
               <div className="px-3 sm:px-6 lg:px-10 pt-2 shrink-0 z-10">
                 <div className="max-w-[780px] mx-auto w-full space-y-1.5">
                   {hasTodos ? (
@@ -733,6 +726,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       </Suspense>
                     </ErrorBoundary>
                   ) : null}
+                  {hasRunningBgJobs ? <BackgroundJobsPanel {...bgJobs.panelProps} key={`bg-${activeConversationId ?? ''}`} /> : null}
                   {hasFollowUps ? (
                     <FollowUpPanel
                       followUps={liveState!.followUps!}
@@ -742,6 +736,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   ) : null}
                 </div>
               </div>
+            ) : null}
+            {bgJobs.modalProps.open ? (
+              <ErrorBoundary title="后台命令日志加载异常">
+                <Suspense fallback={<ModalSkeleton label="正在加载后台命令日志…" />}>
+                  <BackgroundJobLogModal {...bgJobs.modalProps} />
+                </Suspense>
+              </ErrorBoundary>
             ) : null}
 
             <div

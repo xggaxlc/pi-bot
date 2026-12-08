@@ -445,6 +445,16 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
     if (data.wake === true) return undefined;
     return undefined;
   }
+  if (record.kind === 'app.bg-job-done') {
+    const data = (record.data ?? {}) as { summary?: unknown; label?: unknown; status?: unknown };
+    const summary =
+      typeof data.summary === 'string' && data.summary.trim()
+        ? data.summary.trim()
+        : typeof data.label === 'string' && data.label.trim()
+          ? `后台命令「${data.label.trim()}」已结束（${String(data.status ?? 'done')}）`
+          : '后台命令已结束';
+    return { ...base, role: 'note', text: summary };
+  }
   if (record.kind === 'app.webhook-event') {
     const data = (record.data ?? {}) as { summary?: unknown; count?: unknown };
     const summary =

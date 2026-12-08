@@ -14,7 +14,7 @@ export function buildPlatformToolDefinitions(): McpToolDef[] {
     {
       name: 'remote_bash',
       description: [
-        renderPrompt('tools/remote_bash').trim(),
+        renderPrompt('tools/remote_bash').replace(/[^。]*?(?:background|waitSec|daemon)[^。]*。?/g, '').trim(),
         '为避开外部会话 3 分钟单次 MCP 超时，桥接层单次最多同步等待 120 秒；若审批或命令执行未完成，会自动转后台托管并返回 jobId。',
         '传 jobId 并配合 action="wait"（继续等待）、"status"（查看最新输出尾部）或 "cancel"（取消并终止远端进程组）。',
       ].join(' '),

@@ -420,6 +420,10 @@ export function createProjection(
           const followUps = deps.pendingFollowUpsOf?.(threadKey);
           return followUps && followUps.length > 0 ? { followUps } : {};
         })(),
+        ...(() => {
+          const backgroundJobs = deps.backgroundJobsOf?.(threadKey);
+          return backgroundJobs && backgroundJobs.length > 0 ? { backgroundJobs } : {};
+        })(),
       };
     },
 

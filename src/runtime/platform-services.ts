@@ -19,6 +19,7 @@ import { conversationIdOf } from '../domain/conversation-id.js';
 import type { LiveStateView } from './live-view.js';
 import type { ModelManager } from './models.js';
 import type { SecretRequests } from './secret-requests.js';
+import type { BackgroundJobService } from './background-jobs.js';
 import type { FollowUpService } from './followups.js';
 import type { ApprovalInput, ApprovalWaitResult, DeferApprovalResult } from './approvals.js';
 import type { ExtensionAuthoringService } from './extension-authoring.js';
@@ -103,6 +104,7 @@ export interface BuildPluginServicesDeps {
   readonly usagePost: UsagePost;
   readonly secretRequests: SecretRequests;
   readonly followUps: FollowUpService;
+  readonly backgroundJobs?: BackgroundJobService;
   readonly deferApproval: (input: ApprovalInput) => Promise<DeferApprovalResult>;
   readonly waitForApprovalDecision?: (
     approvalId: string,
@@ -205,6 +207,7 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
         return await deps.store.withBotDeletion(existing, async () => {
           const { settled } = await platform.settleTasksOfDeletedBot({ botId, botName: existing.name });
           const deletedSchedules = await platform.deleteScheduledTasksForBot(botId);
+          await deps.backgroundJobs?.stopForBot(botId, 'Bot 已删除');
           deps.store.deleteBot(botId);
           return { ok: true as const, settledTasks: settled, deletedSchedules };
         });
@@ -217,6 +220,14 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     scheduleFollowUp: (input) => deps.followUps.scheduleFollowUp(input),
     cancelFollowUp: (input) => deps.followUps.cancelFollowUp(input),
     listFollowUps: (input) => deps.followUps.listFollowUps(input),
+    ...(deps.backgroundJobs
+      ? {
+          startBackgroundJob: (input) => deps.backgroundJobs!.startJob(input),
+          listBackgroundJobs: (input) => deps.backgroundJobs!.listJobs(input),
+          readBackgroundJobLogs: (input) => deps.backgroundJobs!.readLogs(input),
+          stopBackgroundJob: (input) => deps.backgroundJobs!.stopJob(input),
+        }
+      : {}),
     refreshBotThreads: async (botId: string) => {
       const threads = await platform.listThreads(botId);
       for (const thread of threads) {

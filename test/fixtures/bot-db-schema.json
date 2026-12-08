@@ -1,5 +1,5 @@
 {
-  "version": 11,
+  "version": 13,
   "history": {
     "1": "84e17be5383ff2a41f7b017049055b3468dc0afa7ce0c1be17e7c9e23486fba3",
     "2": "81c177e47c1832b12e00a8eff0855832923f46d40d4f309e8972d862664cb39e",
@@ -11,7 +11,9 @@
     "8": "3d2fd7125ec31713ec4f339799922a42620557614149f9870615039177e78daf",
     "9": "f2f376ce6e7d0b486519dc488c7ff24d2009b5c67820163b741ec5aec4944ba4",
     "10": "a2c6481451308998851de082415c1d88d906b5458f40eeab51c1e4e9b072f864",
-    "11": "659582ea9c2d37bb013be2057c882082f735b55ce8252a81959b165ddb6ccf51"
+    "11": "659582ea9c2d37bb013be2057c882082f735b55ce8252a81959b165ddb6ccf51",
+    "12": "47d0699c6102f748ab826ac73368f57c51ce4da66cab74718bed71c1bbc86863",
+    "13": "20dbd1be929ccb39f568fe3e07c2cd8155ab831d2964da1ae556fc145c51d0ef"
   },
   "shape": [
     {
@@ -255,6 +257,182 @@
           "partial": 0,
           "columns": [
             "ts"
+          ],
+          "where": null
+        }
+      ]
+    },
+    {
+      "name": "background_jobs",
+      "columns": [
+        {
+          "name": "bot_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "command",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "conversation_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "cwd",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "daemon",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "env_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "error",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "exit_code",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "finished_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "label",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "log_path",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "notified_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "notify_on_exit",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "output_bytes",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "pid",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "tail_preview",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "timeout_sec",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": [
+        {
+          "name": "background_jobs_bot_status",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "bot_id",
+            "status",
+            "created_at"
+          ],
+          "where": null
+        },
+        {
+          "name": "background_jobs_conv_status",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "conversation_id",
+            "status",
+            "created_at"
           ],
           "where": null
         }

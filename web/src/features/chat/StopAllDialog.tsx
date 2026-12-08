@@ -28,11 +28,23 @@ interface StopAllSubagentView {
   parentConversationId: string;
 }
 
+interface StopAllBackgroundJobView {
+  id: string;
+  label: string;
+  command: string;
+  envId: string;
+  status: 'running' | 'cancelled';
+}
+
 interface StopAllPreviewView {
   botId: string;
   conversationId: string;
   turn: boolean;
-  willStop: { tasks: StopAllTaskView[]; subagents: StopAllSubagentView[] };
+  willStop: {
+    tasks: StopAllTaskView[];
+    subagents: StopAllSubagentView[];
+    backgroundJobs?: StopAllBackgroundJobView[];
+  };
   kept: {
     routines: Array<{ id: string; runId: string; title: string; nextRunAt: number | null }>;
     inbound: Array<{ id: string; title: string; fromBotId: string; status: 'queued' | 'running' }>;
@@ -45,7 +57,12 @@ interface StopAllResultView {
   ok: true;
   /** 动手前这一轮在跑（`preview.turn` 的同一口径），见 `StopAllResult`。 */
   turn: boolean;
-  stopped: { tasks: StopAllTaskView[]; subagents: StopAllSubagentView[]; routines: unknown[] };
+  stopped: {
+    tasks: StopAllTaskView[];
+    subagents: StopAllSubagentView[];
+    routines: unknown[];
+    backgroundJobs?: StopAllBackgroundJobView[];
+  };
   kept: StopAllPreviewView['kept'];
   failed: Array<{ id: string; kind: 'task' | 'subagent'; title: string; error: string }>;
   left: Array<{ id: string; kind: 'task' | 'subagent'; title: string }>;
@@ -107,6 +124,8 @@ function stopSentence(
   if (preview.turn) parts.push('这一轮回答');
   if (preview.willStop.tasks.length > 0) parts.push(tasksPhrase(preview.willStop.tasks, botId, botNameById));
   if (preview.willStop.subagents.length > 0) parts.push(`${preview.willStop.subagents.length} 个分身`);
+  const bgCount = preview.willStop.backgroundJobs?.length ?? 0;
+  if (bgCount > 0) parts.push(`${bgCount} 个后台命令`);
   return `会停止：${parts.join('、')}。`;
 }
 
@@ -188,7 +207,9 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
 
   const taskCount = preview?.willStop.tasks.length ?? 0;
   const subagentCount = preview?.willStop.subagents.length ?? 0;
-  const nothingToStop = Boolean(preview) && !preview!.turn && taskCount === 0 && subagentCount === 0;
+  const bgJobCount = preview?.willStop.backgroundJobs?.length ?? 0;
+  const nothingToStop =
+    Boolean(preview) && !preview!.turn && taskCount === 0 && subagentCount === 0 && bgJobCount === 0;
 
   if (!present) return null;
 
@@ -244,7 +265,9 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
 
             {result && result.failed.length > 0 && (
               <div className="mt-3 rounded-[var(--radius-sm)] border border-amber-500/25 bg-amber-500/10 px-2.5 py-2 text-amber-900 dark:text-amber-200">
-                <p className="font-medium">停了 {result.stopped.tasks.length + result.stopped.subagents.length} 项，{result.failed.length} 项没停成：</p>
+                <p className="font-medium">
+                  停了 {result.stopped.tasks.length + result.stopped.subagents.length + (result.stopped.backgroundJobs?.length ?? 0)} 项，{result.failed.length} 项没停成：
+                </p>
                 <ul className="mt-1 space-y-0.5">
                   {result.failed.map((item) => (
                     <li key={`${item.kind}-${item.id}`}>

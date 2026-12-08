@@ -45,6 +45,8 @@ export interface RetentionDeps {
   unsubscribe(conversationId: string): void;
   applyUploadsRetention(options: { purge?: boolean }): Promise<UploadsRetentionResult>;
   deleteWebhookSecretsForBot?(botId: string): void;
+  deleteBackgroundJobsForBot?(botId: string, createdBefore?: number): Promise<number>;
+  pruneBackgroundJobs?(): number;
   clearExtensionConversation?(conversationId: string): void;
   purgeExtensionBot?(botId: string, conversationIds: readonly string[], options?: { purgeBotScope?: boolean }): void;
 }
@@ -102,6 +104,7 @@ export class RetentionService {
     });
     this.deps.db.deleteSecretRequestsForBot(botId, options.createdBefore);
     this.deps.db.deleteFollowUpsForBot(botId, options.createdBefore);
+    await this.deps.deleteBackgroundJobsForBot?.(botId, options.createdBefore);
     if (options.createdBefore === undefined) {
       this.deps.deleteWebhookSecretsForBot?.(botId);
     }
@@ -338,6 +341,10 @@ export class RetentionService {
     step('scheduleRuns', () => {
       scheduleRuns = this.deps.db.pruneScheduledTaskRuns();
     });
+    let bgJobs = 0;
+    step('backgroundJobs', () => {
+      bgJobs = this.deps.pruneBackgroundJobs?.() ?? 0;
+    });
     // P-e（D176）：工单 / 分身的回收站。异步（要先问 harness 哪些行还活着），所以不走上面的同步 `step`；
     // 它自己内部逐步隔离（备份失败不删、harness 读不到不搬），返回的失败并进同一份 `failures`。
     const workItems = await this.applyWorkItemRetention();
@@ -354,10 +361,10 @@ export class RetentionService {
       result.ok = false;
       result.failures.push(...uploads.failures);
     }
-    if (result.chunks || result.audit || result.approvals || scheduleRuns) {
+    if (result.chunks || result.audit || result.approvals || scheduleRuns || bgJobs) {
       log.info(
         `retention: pruned ${result.chunks} chunk(s) across ${conversations} conversation(s), ` +
-          `${result.audit} audit row(s), ${result.approvals} approval(s), ${scheduleRuns} scheduled run(s)`,
+          `${result.audit} audit row(s), ${result.approvals} approval(s), ${scheduleRuns} scheduled run(s), ${bgJobs} background job(s)`,
       );
     }
     return result;

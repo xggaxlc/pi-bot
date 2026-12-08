@@ -71,6 +71,8 @@ export const PATHS = {
   extensionsTrash: path.join(DATA_DIR, 'trash', 'extensions'),
   /** Isolated per-bot secret vaults (`0o700` dir, `0o600` files); never mirrored into DBs or exports. */
   secrets: path.join(DATA_DIR, 'secrets'),
+  /** Redacted streaming logs of managed background shell jobs. */
+  bgJobs: path.join(DATA_DIR, 'bg-jobs'),
 } as const;
 
 export const DEFAULTS = {
@@ -106,8 +108,10 @@ export function ensureLayout(): void {
   ]) {
     ensureDir(dir);
   }
-  fs.mkdirSync(PATHS.secrets, { recursive: true, mode: 0o700 });
-  fs.chmodSync(PATHS.secrets, 0o700);
+  for (const restrictedDir of [PATHS.secrets, PATHS.bgJobs]) {
+    fs.mkdirSync(restrictedDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(restrictedDir, 0o700);
+  }
 }
 
 export function botDir(botId: string): string {

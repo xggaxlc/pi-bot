@@ -4,7 +4,7 @@ import type { TaskQuery } from '../../db.js';
 import type { BoardTask, SubagentRun, TaskStatus } from '../../domain/types.js';
 import type { FoldedChange } from '../change-fold.js';
 import type { StaleRunningReport } from '../stale-work.js';
-import type { StopAllFailure, StopAllInitiated } from '../work-stop-all.js';
+import type { StopAllBackgroundJob, StopAllFailure, StopAllInitiated, StopHandlers } from '../work-stop-all.js';
 import type { WorkDeps } from './types.js';
 
 /**
@@ -67,15 +67,7 @@ export interface WorkServiceInternal {
 
   recordPendingChange(taskId: string, token: string): void;
 
-  stopHandlers(): {
-      cancelTask: (
-        arg: { taskId: string; reason: string; fromBotId: string },
-        seen: Set<string>,
-      ) => Promise<{ ok: boolean; message: string }>;
-      cancelSubagent: (
-        arg: { runId: string; reason?: string; fromBotId?: string },
-      ) => Promise<{ ok: boolean; message: string }>;
-    };
+  stopHandlers(onBackgroundJobsStopped?: (jobs: StopAllBackgroundJob[]) => void): StopHandlers;
 
   cancelTask(input: { taskId: string; reason: string; fromBotId: string }, seen?: Set<string>): Promise<{ ok: boolean; message: string }>;
 
@@ -88,6 +80,7 @@ export interface WorkServiceInternal {
     subagents: SubagentRun[];
     seen: Set<string>;
     seenSubagents: Set<string>;
+    onBackgroundJobsStopped?: (jobs: StopAllBackgroundJob[]) => void;
   }): Promise<{ failed: StopAllFailure[] }>;
 
   publishTaskUpdate(task: BoardTask, notify?: boolean): BoardTask;

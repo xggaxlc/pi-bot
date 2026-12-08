@@ -1,10 +1,11 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { RemoteExecutionEnv } from '@earendil-works/pi-env';
-import { num, obj, opt, str } from '@earendil-works/pi-schema';
+import { bool, num, obj, opt, str } from '@earendil-works/pi-schema';
 import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
 import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
+import { formatBackgroundStartWakeHint, resolveBackgroundSessionPolicy } from './background-session.js';
 import { wrapExternal } from '../security/external-content.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 import { renderPrompt } from '../prompts/render.js';
@@ -276,9 +277,91 @@ export function createRemoteTools(services: PluginServices) {
       machine: str({ description: '目标远程机器 ID（如 dev-vps）' }),
       command: str({ description: '在远程机器上执行的 Shell 命令' }),
       timeout: opt(num({ description: '超时时间（秒），可选' })),
+      background: opt(bool({ description: '是否后台执行（立刻返回 jobId，跑完自动通知）' })),
+      waitSec: opt(num({ description: '先同步等待秒数（1-300）；未完则自动转后台' })),
+      label: opt(str({ description: '可选，后台命令简短标签' })),
+      daemon: opt(bool({ description: '可选，常驻服务模式（仅异常退出或超时通知）' })),
     }),
     execute: async (rawArgs, api, ctx) => {
-      const args = rawArgs as { machine?: string; command?: string; timeout?: number };
+      const args = rawArgs as {
+        machine?: string;
+        command?: string;
+        timeout?: number;
+        background?: boolean;
+        waitSec?: number;
+        label?: string;
+        daemon?: boolean;
+      };
+      if (args.background === true || args.waitSec !== undefined || args.daemon === true) {
+        if (!services.startBackgroundJob) {
+          return { output: [{ type: 'text' as const, text: '当前运行环境未启用后台命令服务。' }], isError: true };
+        }
+        let envConfig: RemoteEnvironmentConfig;
+        try {
+          envConfig = resolveRemoteEnvironment(args.machine ?? '');
+        } catch (error) {
+          return {
+            output: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }],
+            isError: true,
+          };
+        }
+        const policy = await resolveBackgroundSessionPolicy(api, ctx, Boolean(args.daemon), 'remote_bash');
+        if (policy.ok === false) {
+          return { output: [{ type: 'text' as const, text: policy.message }], isError: true };
+        }
+        const cid = conversationKey(api.conversationId);
+        const botId = policy.threadBotId || services.botIdOf(cid) || (await services.whoIs(cid)).bot.id;
+        const bgRes = await services.startBackgroundJob({
+          botId,
+          conversationId: cid,
+          command: args.command ?? '',
+          label: args.label,
+          cwd: envConfig.cwd,
+          envId: envConfig.id,
+          isRemoteTool: true,
+          daemon: Boolean(args.daemon),
+          notifyOnExit: policy.notifyOnExit,
+          timeoutSec: args.timeout,
+          waitSec: args.waitSec,
+          callerSignal: ctx.abortSignal,
+        });
+        if (bgRes.ok === false) {
+          return { output: [{ type: 'text' as const, text: bgRes.message }], isError: true };
+        }
+        if (bgRes.mode === 'aborted') {
+          return { output: [{ type: 'text' as const, text: '远程后台命令已中止。' }], isError: true };
+        }
+        if (bgRes.mode === 'completed_sync') {
+          const { job, output, truncated } = bgRes;
+          const wrapped = output
+            ? wrapExternal(output, { source: 'remote_bash', attrs: { machine: envConfig.id, command: job.command } })
+            : '';
+          const parts: string[] = [];
+          if (wrapped) parts.push(wrapped);
+          if (truncated) parts.push(`[远端输出已截断至最后 16KB；完整输出见：${job.logPath}]`);
+          if (job.status === 'timeout') parts.push(timeoutText(job.timeoutSec, `ssh:${envConfig.id}`));
+          else if (job.exitCode !== null && job.exitCode !== 0) parts.push(`[Remote command exited with code ${job.exitCode}]`);
+          else if (job.status !== 'completed' && job.error) parts.push(job.error);
+          return {
+            output: [{ type: 'text' as const, text: parts.join('\n\n') }],
+            ...(job.status !== 'completed' ? { isError: true } : {}),
+          };
+        }
+        const { job } = bgRes;
+        const tailBlock = job.tailPreview.trim()
+          ? `\n\n当前输出尾部：\n${wrapExternal(job.tailPreview.trim(), { source: 'remote_bash', attrs: { machine: envConfig.id, command: job.command } })}`
+          : '';
+        const wakeHint = formatBackgroundStartWakeHint(job);
+        const text = [
+          `已转入远程后台执行 \`${job.id}\`（${job.label} · ssh:${envConfig.id}）。`,
+          `日志文件：${job.logPath}`,
+          `${wakeHint}如需查看实时日志或提前终止，请用 tool_search 搜索后台命令工具（bg_job_logs / bg_job_stop）。${tailBlock}`,
+        ].join('\n');
+        return {
+          output: [{ type: 'text' as const, text }],
+          details: { backgroundJobId: job.id, status: job.status, label: job.label, envId: job.envId },
+        };
+      }
       const res = await executeRemoteBash({
         services,
         conversationId: conversationKey(api.conversationId),

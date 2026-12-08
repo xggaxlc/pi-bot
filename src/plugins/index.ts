@@ -22,6 +22,7 @@ import { createAcpPlugin } from './acp.js';
 import { createCodemodePlugin } from './codemode.js';
 import { createRoutineWorkerPlugin } from './routine-worker.js';
 import { createFollowUpPlugin } from './followup.js';
+import { createBackgroundJobsPlugin } from './background-jobs.js';
 import { createExtensionsMgmtPlugin } from './extensions-mgmt.js';
 import { renderPrompt } from '../prompts/render.js';
 
@@ -60,6 +61,7 @@ export const PLUGIN_META: PluginMeta[] = [
   { id: 'bot-comm' },
   { id: 'schedule', alwaysOn: true },
   { id: 'followup', alwaysOn: true },
+  { id: 'background-jobs', alwaysOn: true },
   { id: 'extensions-mgmt', alwaysOn: true },
   { id: 'mcp', alwaysOn: true },
   { id: 'acp', alwaysOn: true },
@@ -192,6 +194,7 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   add(createBotCommPlugin(services));
   add(createSchedulePlugin(services));
   add(createFollowUpPlugin(services));
+  add(createBackgroundJobsPlugin(services));
   add(createExtensionsMgmtPlugin(services));
   add(createMcpPlugin());
   add(createAcpPlugin(services));

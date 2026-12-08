@@ -4,17 +4,23 @@ import type { BoardTask, SubagentRun } from '../../domain/types.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import type { StaleRunningReport } from '../stale-work.js';
 import { queryStaleRunningWork, reconcileBoardTaskRows, reconcileSubagentRunRows, settleTasksOfDeletedBotRuns } from '../work-reconcile.js';
-import { cancelBoardTask, listInitiatedWork, stopInitiatedWork, type StopAllFailure, type StopAllInitiated } from '../work-stop-all.js';
+import { cancelBoardTask, listInitiatedWork, stopInitiatedWork, type StopAllBackgroundJob, type StopAllFailure, type StopAllInitiated, type StopHandlers } from '../work-stop-all.js';
 import { cancelSubagentRun, messageSubagentRun, spawnSubagentRun, steerSubagentRun } from '../work-subagent.js';
 import { ctx } from './shared.js';
 import type { WorkServiceInternal } from './internal.js';
 
-export function stopHandlers(this: WorkServiceInternal) {
-  return {
+export function stopHandlers(
+  this: WorkServiceInternal,
+  onBackgroundJobsStopped?: (jobs: StopAllBackgroundJob[]) => void,
+): StopHandlers {
+  const selfHandlers: StopHandlers = {
     cancelTask: (arg: { taskId: string; reason: string; fromBotId: string }, seen: Set<string>) =>
-      this.cancelTask(arg, seen),
-    cancelSubagent: (arg: { runId: string; reason?: string; fromBotId?: string }) => this.cancelSubagent(arg),
+      cancelBoardTask(this.deps, selfHandlers, arg, seen),
+    cancelSubagent: (arg: { runId: string; reason?: string; fromBotId?: string }) =>
+      cancelSubagentRun(this.deps, arg, onBackgroundJobsStopped),
+    onBackgroundJobsStopped,
   };
+  return selfHandlers;
 }
 
 export async function cancelTask(this: WorkServiceInternal,
@@ -35,8 +41,9 @@ export async function stopInitiated(this: WorkServiceInternal, input: {
   subagents: SubagentRun[];
   seen: Set<string>;
   seenSubagents: Set<string>;
+  onBackgroundJobsStopped?: (jobs: StopAllBackgroundJob[]) => void;
 }): Promise<{ failed: StopAllFailure[] }> {
-  return stopInitiatedWork(this.stopHandlers(), input);
+  return stopInitiatedWork(this.stopHandlers(input.onBackgroundJobsStopped), input);
 }
 
 /** Kept for direct unit-test coverage of the `ConversationBusy` fallback (`test/subagent-continue.test.ts`). */
