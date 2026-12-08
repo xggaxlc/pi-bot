@@ -218,6 +218,23 @@ test('send_file：大小与类型限制写在 path 的参数描述里（段 1 �
   assert.equal((tool.description ?? '').includes('MB'), false, `send_file 的描述里又出现 MB：${tool.description}`);
 });
 
+test('acp_run：timeout / maxDuration 的说明用常量拼出数字（不写死）', async () => {
+  const {
+    ACP_DEFAULT_TIMEOUT_SEC,
+    ACP_MAX_TIMEOUT_SEC,
+    ACP_RUN_DEFAULT_WALL_CLOCK_SEC,
+    ACP_MAX_TURN_WALL_CLOCK_SEC,
+  } = await import('../src/domain/acp-config.js');
+  const timeout = findTool('acp_run').parameters?.properties?.timeout?.description ?? '';
+  const maxDuration = findTool('acp_run').parameters?.properties?.maxDuration?.description ?? '';
+  for (const n of [ACP_DEFAULT_TIMEOUT_SEC, ACP_MAX_TIMEOUT_SEC]) {
+    assert.ok(timeout.includes(String(n)), `acp_run.timeout 的说明里少了常量值 ${n}：${timeout}`);
+  }
+  for (const n of [ACP_RUN_DEFAULT_WALL_CLOCK_SEC, ACP_MAX_TURN_WALL_CLOCK_SEC]) {
+    assert.ok(maxDuration.includes(String(n)), `acp_run.maxDuration 的说明里少了常量值 ${n}：${maxDuration}`);
+  }
+});
+
 test('spawn_subagent.continueId 与 message_task.mode 的三个取值都有各自的说明（C1-e / 段 2 点名项）', () => {
   const continueId = findTool('spawn_subagent').parameters?.properties?.continueId?.description ?? '';
   assert.ok(continueId.includes('runId'), `continueId 的说明没说要填 runId：${continueId}`);

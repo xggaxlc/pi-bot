@@ -3,7 +3,13 @@ import path from 'node:path';
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { PATHS } from '../config.js';
-import { loadAcpConfig } from '../domain/acp-config.js';
+import {
+  ACP_DEFAULT_TIMEOUT_SEC,
+  ACP_MAX_TIMEOUT_SEC,
+  ACP_MAX_TURN_WALL_CLOCK_SEC,
+  ACP_RUN_DEFAULT_WALL_CLOCK_SEC,
+  loadAcpConfig,
+} from '../domain/acp-config.js';
 import { renderPrompt } from '../prompts/render.js';
 import {
   AcpClientError,
@@ -162,14 +168,12 @@ export function createAcpPlugin(services: PluginServices) {
       thinkingLevel: opt(str({ description: '可选，覆盖思考等级' })),
       timeout: opt(
         num({
-          description:
-            '无响应空闲超时秒数，可选（有输出、工具调用或等待审批时会自动续期；默认取该智能体配置的 timeoutSec，通常 600 秒、上限 3600 秒；一般无需填写）',
+          description: `无响应空闲超时秒数，可选（有输出、工具调用或等待审批时会自动续期；默认取该智能体配置的 timeoutSec，通常 ${ACP_DEFAULT_TIMEOUT_SEC} 秒、上限 ${ACP_MAX_TIMEOUT_SEC} 秒；一般无需填写）`,
         }),
       ),
       maxDuration: opt(
         num({
-          description:
-            '本轮总耗时硬上限秒数，可选（默认 3600 秒，上限 14400 秒；仅在明确需要缩短或延长单轮总耗时上限时填写）',
+          description: `本轮总耗时硬上限秒数，可选（默认 ${ACP_RUN_DEFAULT_WALL_CLOCK_SEC} 秒，上限 ${ACP_MAX_TURN_WALL_CLOCK_SEC} 秒；仅在明确需要缩短或延长单轮总耗时上限时填写）`,
         }),
       ),
     }),
