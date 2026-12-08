@@ -59,13 +59,22 @@ export interface StopAllKept {
   inbound: StopAllInbound[];
 }
 
+/** One running managed background shell job covered by 「全部停止」. */
+export interface StopAllBackgroundJob {
+  id: string;
+  label: string;
+  command: string;
+  envId: string;
+  status: 'running' | 'cancelled';
+}
+
 /** `GET /api/bots/:id/stop-all/preview` — what the confirm dialog lists. */
 export interface StopAllPreview {
   botId: string;
   conversationId: string;
   /** The dm's `live.running`: the current answer would be stopped too. */
   turn: boolean;
-  willStop: { tasks: StopAllTask[]; subagents: StopAllSubagent[] };
+  willStop: { tasks: StopAllTask[]; subagents: StopAllSubagent[]; backgroundJobs?: StopAllBackgroundJob[] };
   kept: StopAllKept;
   /** Only queued `app.chat` user messages; hand-offs, replies and `message_task` are not counted. */
   queuedUserMessages: number;
@@ -103,6 +112,7 @@ export interface StopAllResult {
     subagents: StopAllSubagent[];
     /** Always empty: C1-1 = B — 全部停止 never stops scheduled runs. Kept so the shape stays stable. */
     routines: StopAllRoutine[];
+    backgroundJobs?: StopAllBackgroundJob[];
   };
   kept: StopAllKept;
   failed: StopAllFailure[];
@@ -161,10 +171,24 @@ export function toStopAllSubagent(run: SubagentRun): StopAllSubagent {
  *
  * `''` means "nothing was stopped": the caller writes no note at all.
  */
-export function stopAllMessage(input: { tasks: number; subagents: number; turn: boolean; truncated: boolean }): string {
+export function stopAllMessage(input: {
+  tasks: number;
+  subagents: number;
+  turn: boolean;
+  truncated: boolean;
+  backgroundJobs?: number;
+}): string {
+  const bg = input.backgroundJobs ?? 0;
   const tail = input.truncated ? '还有未列出的工作，停完请再点一次。' : '';
-  if (input.tasks > 0 || input.subagents > 0) {
-    return `已停止：${input.tasks} 个任务、${input.subagents} 个分身。定时任务没有停。${tail}`;
+  if (input.tasks > 0 || input.subagents > 0 || bg > 0) {
+    const parts: string[] = [];
+    if (input.tasks > 0 || input.subagents > 0) {
+      parts.push(`${input.tasks} 个任务、${input.subagents} 个分身`);
+    }
+    if (bg > 0) {
+      parts.push(`${bg} 个后台命令`);
+    }
+    return `已停止：${parts.join('、')}。定时任务没有停。${tail}`;
   }
   if (input.turn) return `已停止这一轮回答。定时任务没有停。${tail}`;
   return '';

@@ -1,4 +1,5 @@
 export type {
+  StopAllBackgroundJob,
   StopAllFailure,
   StopAllInbound,
   StopAllInitiated,

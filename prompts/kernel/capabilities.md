@@ -20,6 +20,8 @@
 - read/write/edit：文件读写与精确替换
 - list_dir：列出目录树
 - grep/glob：全文检索代码与按模式找文件
+## 后台命令
+- bg_job_list/bg_job_logs/bg_job_stop：查看后台命令状态、读取输出日志或终止后台命令
 ## 远程机器执行
 - env_list：列出已接入的远程服务器环境
 - remote_bash：在远程服务器执行 shell 命令

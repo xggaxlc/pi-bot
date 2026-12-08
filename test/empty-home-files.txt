@@ -20,6 +20,7 @@ test/approvals.test.ts
 test/assignment-reconcile.test.ts
 test/auth-password-change.test.ts
 test/background-approval-policy.test.ts
+test/background-jobs.test.ts
 test/backup-vacuum-child.test.ts
 test/bash-timeout.test.ts
 test/board-abort-progress.test.ts

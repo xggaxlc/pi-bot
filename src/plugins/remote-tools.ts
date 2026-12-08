@@ -1,10 +1,12 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { RemoteExecutionEnv } from '@earendil-works/pi-env';
-import { num, obj, opt, str } from '@earendil-works/pi-schema';
+import { bool, num, obj, opt, str } from '@earendil-works/pi-schema';
+import { AppThread } from '../domain/docs.js';
 import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
 import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
+import { isRoutineWorkerSession, isSubagentSession } from '../runtime/session-kind.js';
 import { wrapExternal } from '../security/external-content.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 import { renderPrompt } from '../prompts/render.js';
@@ -276,9 +278,117 @@ export function createRemoteTools(services: PluginServices) {
       machine: str({ description: '目标远程机器 ID（如 dev-vps）' }),
       command: str({ description: '在远程机器上执行的 Shell 命令' }),
       timeout: opt(num({ description: '超时时间（秒），可选' })),
+      background: opt(bool({ description: '是否后台执行（立刻返回 jobId，跑完自动通知）' })),
+      waitSec: opt(num({ description: '先同步等待秒数（1-300）；未完则自动转后台' })),
+      label: opt(str({ description: '可选，后台命令简短标签' })),
+      daemon: opt(bool({ description: '可选，常驻服务模式（仅异常退出或超时通知）' })),
     }),
     execute: async (rawArgs, api, ctx) => {
-      const args = rawArgs as { machine?: string; command?: string; timeout?: number };
+      const args = rawArgs as {
+        machine?: string;
+        command?: string;
+        timeout?: number;
+        background?: boolean;
+        waitSec?: number;
+        label?: string;
+        daemon?: boolean;
+      };
+      if (args.background === true || args.waitSec !== undefined) {
+        if (!services.startBackgroundJob) {
+          return { output: [{ type: 'text' as const, text: '当前运行环境未启用后台命令服务。' }], isError: true };
+        }
+        let envConfig: RemoteEnvironmentConfig;
+        try {
+          envConfig = resolveRemoteEnvironment(args.machine ?? '');
+        } catch (error) {
+          return {
+            output: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }],
+            isError: true,
+          };
+        }
+        const cid = conversationKey(api.conversationId);
+        let threadBotId: string | undefined;
+        let isWorkerSession = false;
+        const maybeSnapshot = (api as { snapshot?: unknown }).snapshot;
+        if (typeof maybeSnapshot === 'function') {
+          try {
+            const doc = await api.snapshot(AppThread, api.conversationId, ctx);
+            threadBotId = doc?.botId;
+            isWorkerSession = Boolean(
+              doc?.kind === 'task' && (isRoutineWorkerSession(doc) || isSubagentSession(doc)),
+            );
+            if (!args.daemon && isWorkerSession) {
+              return {
+                output: [
+                  {
+                    type: 'text' as const,
+                    text: '分身或定时任务会话不支持完成后自动唤醒的后台命令（避免错位唤醒）；仅常驻服务可传 daemon: true，或改用同步 remote_bash。',
+                  },
+                ],
+                isError: true,
+              };
+            }
+          } catch {
+            return {
+              output: [{ type: 'text' as const, text: '无法读取当前会话元信息，拒绝启动后台命令。' }],
+              isError: true,
+            };
+          }
+        }
+        const botId = threadBotId || services.botIdOf(cid) || (await services.whoIs(cid)).bot.id;
+        const bgRes = await services.startBackgroundJob({
+          botId,
+          conversationId: cid,
+          command: args.command ?? '',
+          label: args.label,
+          cwd: envConfig.cwd,
+          envId: envConfig.id,
+          isRemoteTool: true,
+          daemon: Boolean(args.daemon),
+          notifyOnExit: !isWorkerSession,
+          timeoutSec: args.timeout,
+          waitSec: args.waitSec,
+          callerSignal: ctx.abortSignal,
+        });
+        if (bgRes.ok === false) {
+          return { output: [{ type: 'text' as const, text: bgRes.message }], isError: true };
+        }
+        if (bgRes.mode === 'aborted') {
+          return { output: [{ type: 'text' as const, text: '远程后台命令已中止。' }], isError: true };
+        }
+        if (bgRes.mode === 'completed_sync') {
+          const { job, output, truncated } = bgRes;
+          const wrapped = output
+            ? wrapExternal(output, { source: 'remote_bash', attrs: { machine: envConfig.id, command: job.command } })
+            : '';
+          const parts: string[] = [];
+          if (wrapped) parts.push(wrapped);
+          if (truncated) parts.push(`[远端输出已截断至最后 16KB；完整输出见：${job.logPath}]`);
+          if (job.status === 'timeout') parts.push(timeoutText(job.timeoutSec, `ssh:${envConfig.id}`));
+          else if (job.exitCode !== null && job.exitCode !== 0) parts.push(`[Remote command exited with code ${job.exitCode}]`);
+          else if (job.status !== 'completed' && job.error) parts.push(job.error);
+          return {
+            output: [{ type: 'text' as const, text: parts.join('\n\n') }],
+            ...(job.status !== 'completed' ? { isError: true } : {}),
+          };
+        }
+        const { job } = bgRes;
+        const tailBlock = job.tailPreview.trim()
+          ? `\n\n当前输出尾部：\n${wrapExternal(job.tailPreview.trim(), { source: 'remote_bash', attrs: { machine: envConfig.id, command: job.command } })}`
+          : '';
+        const wakeHint = job.daemon
+          ? '常驻模式已启动（仅异常退出或超时时唤醒通知）。'
+          : '完成后会自动唤醒当前对话，请向用户说明已转后台并结束本轮等待通知，切勿写 sleep 循环轮询。';
+        const text = [
+          `已转入远程后台执行 \`${job.id}\`（${job.label} · ssh:${envConfig.id}）。`,
+          `日志文件：${job.logPath}`,
+          `${wakeHint}如需查看实时日志或提前终止，请用 tool_search 搜索后台命令工具（bg_job_logs / bg_job_stop）。${tailBlock}`,
+        ].join('\n');
+        return {
+          output: [{ type: 'text' as const, text }],
+          details: { backgroundJobId: job.id, status: job.status, label: job.label, envId: job.envId },
+        };
+      }
       const res = await executeRemoteBash({
         services,
         conversationId: conversationKey(api.conversationId),

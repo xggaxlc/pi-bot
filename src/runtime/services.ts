@@ -1,4 +1,13 @@
 import type { Conversation, ConversationId, TaskId, Tx } from '@earendil-works/pi-durable';
+import type {
+  BackgroundJobLogsResponse,
+  BackgroundJobRecord,
+  BackgroundJobStatus,
+} from '../contracts/background-jobs.js';
+import type {
+  StartBackgroundJobInput,
+  StartBackgroundJobResult,
+} from './background-jobs.js';
 import type { BotConfig, TaskStatus, BoardTask, ThreadKind, ScheduledTask, ScheduledTaskRun, ModelInfo, ModelRef, ThinkingLevel, WorkProgressKind, FollowUpRecord, FollowUpStatus } from '../domain/types.js';
 import type { ReportToUserResult } from './platform.js';
 import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './scheduler.js';
@@ -390,6 +399,32 @@ export interface PluginServices {
     conversationId: string;
   }): Promise<{ ok: true; followUp: FollowUpRecord } | { ok: false; message: string }>;
   listFollowUps(input: { conversationId: string; status?: FollowUpStatus }): FollowUpRecord[];
+
+  // ------------------------------------------------------- background jobs
+  startBackgroundJob?(input: StartBackgroundJobInput): Promise<StartBackgroundJobResult>;
+  listBackgroundJobs?(input: {
+    conversationId?: string;
+    botId?: string;
+    status?: BackgroundJobStatus | 'active' | 'all';
+    limit?: number;
+  }): BackgroundJobRecord[];
+  readBackgroundJobLogs?(input: {
+    id: string;
+    conversationId: string;
+    offsetBytes?: number;
+    maxBytes?: number;
+    tail?: boolean;
+    tailLines?: number;
+  }): { ok: true; logs: BackgroundJobLogsResponse } | { ok: false; code: 'not_found'; message: string };
+  stopBackgroundJob?(input: {
+    id: string;
+    conversationId?: string;
+    botId?: string;
+    reason?: string;
+  }): Promise<
+    | { ok: true; job: BackgroundJobRecord }
+    | { ok: false; code: 'invalid_id' | 'not_found' | 'not_running'; message: string }
+  >;
 
   // ------------------------------------------------------- feature extensions
   readonly extensionAuthoring?: ExtensionAuthoringService;

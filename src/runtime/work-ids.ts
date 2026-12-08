@@ -212,6 +212,10 @@ export const followUpWakeRequestId = (followUpId: string): string => `${FOLLOWUP
 export const WEBHOOK_BATCH_PREFIX = 'webhook-batch:';
 export const webhookBatchRequestId = (batchId: string): string => `${WEBHOOK_BATCH_PREFIX}${batchId}`;
 
+/** `bg-job-done:<jobId>` — deterministic wake input for a finished managed background shell job. */
+export const BG_JOB_DONE_PREFIX = 'bg-job-done:';
+export const bgJobDoneRequestId = (jobId: string): string => `${BG_JOB_DONE_PREFIX}${jobId}`;
+
 /**
  * A task hand-off is the only queued input an interrupt must **not** put back: the work itself is closed by
  * `WorkService.markInterrupted`, so replaying it would run the target bot with nobody collecting the result.

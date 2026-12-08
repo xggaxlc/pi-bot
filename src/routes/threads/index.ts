@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import type { Platform } from '../../runtime/platform.js';
+import { registerThreadBackgroundJobs } from './background-jobs.js';
 import { registerThreadLifecycle } from './lifecycle.js';
 import { registerThreadQueue } from './queue.js';
 import { registerThreadReads } from './reads.js';
@@ -11,5 +12,6 @@ export function registerThreads(app: Hono, platform: Platform): void {
   registerThreadReads(app, platform);
   registerThreadQueue(app, platform);
   registerThreadLifecycle(app, platform);
+  registerThreadBackgroundJobs(app, platform);
   registerThreadUploads(app, platform);
 }

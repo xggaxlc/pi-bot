@@ -424,6 +424,7 @@ export function registerBots(app: Hono, platform: Platform): void {
         // here — before the bot is gone (the notice names it), and so the concurrency quota is clean if the same id is re-created.
         await platform.settleTasksOfDeletedBot({ botId: id, botName: bot.name });
         await platform.deleteScheduledTasksForBot(id);
+        await platform.backgroundJobs.stopForBot(id, 'Bot 已删除');
         let purged: BotPurgeResult | undefined;
         if (purge) {
           try {

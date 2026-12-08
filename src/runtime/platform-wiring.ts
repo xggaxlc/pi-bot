@@ -18,6 +18,7 @@ import { ConversationService, type ThreadSubscription } from './conversation-ser
 import type { ThreadDoc } from '../domain/docs.js';
 import type { EnvironmentsPool } from './environments-pool.js';
 import type { EventBus } from './events.js';
+import { BackgroundJobService } from './background-jobs.js';
 import { FollowUpService, toFollowUpView } from './followups.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 import { createLiveView, type LiveStateView, type ThreadEntry } from './live-view.js';
@@ -127,6 +128,7 @@ export interface PlatformCollaborators {
   readonly decisions: WorkDecisions;
   readonly secretRequests: SecretRequests;
   readonly followUps: FollowUpService;
+  readonly backgroundJobs: BackgroundJobService;
   readonly webhooks: WebhookInboxService;
   readonly collab: CollabService;
   readonly memoryService: MemoryService;
@@ -170,6 +172,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     decodeTiming: (message) => host.decodeTiming.getTiming(message),
     pendingFollowUpsOf: (conversationId) =>
       host.db.listFollowUps({ conversationId, status: 'pending', limit: 50 }).map(toFollowUpView),
+    backgroundJobsOf: (conversationId) => backgroundJobs.listVisibleJobsForConversation(conversationId),
   });
   const threadQuery = new ThreadQuery({ harness: host.harness, live, db: host.db.db });
 
@@ -317,6 +320,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     withCardHoldDelivery: host.withCardHoldDelivery,
     submitPriorityInput: host.submitPriorityInput,
   });
+  let backgroundJobs!: BackgroundJobService;
   const followUps = new FollowUpService({
     db: host.db,
     store: host.store,
@@ -325,6 +329,15 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     subscribe: host.subscribe,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     onChanged: (payload) => host.events.publish({ type: 'followup', data: payload }),
+  });
+  backgroundJobs = new BackgroundJobService({
+    db: host.db,
+    store: host.store,
+    environmentsPool: host.environmentsPool,
+    conversationById: async (conversationId) => await host.harness().conversation(conversationIdOf(conversationId), ctx),
+    subscribe: host.subscribe,
+    refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
+    onChanged: (payload) => host.events.publish({ type: 'bg_job', data: payload }),
   });
   const webhooks = new WebhookInboxService({
     db: host.db,
@@ -504,6 +517,22 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     liveState: host.liveState,
     releaseApprovals: host.releaseApprovals,
     cancelFollowUpsForConversation: (conversationId) => followUps.cancelForConversation(conversationId),
+    listRunningBackgroundJobsForConversation: (conversationId) =>
+      backgroundJobs.listJobs({ conversationId, status: 'running', limit: 100 }).map((job) => ({
+        id: job.id,
+        label: job.label,
+        command: job.command,
+        envId: job.envId,
+        status: 'running' as const,
+      })),
+    stopBackgroundJobsForConversation: async (conversationId, reason) =>
+      (await backgroundJobs.stopForConversation(conversationId, reason)).map((job) => ({
+        id: job.id,
+        label: job.label,
+        command: job.command,
+        envId: job.envId,
+        status: 'cancelled' as const,
+      })),
   });
   const compaction = new CompactionGate({
     store: host.store,
@@ -519,6 +548,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     unsubscribe: (conversationId) => conversations.unsubscribe(conversationId),
     applyUploadsRetention: host.applyUploadsRetention,
     deleteWebhookSecretsForBot: (botId) => webhooks.deleteSecretsForBot(botId),
+    deleteBackgroundJobsForBot: (botId, createdBefore) => backgroundJobs.deleteForBot(botId, createdBefore),
+    pruneBackgroundJobs: () => backgroundJobs.pruneFinished(),
     clearExtensionConversation: host.clearExtensionConversation,
     purgeExtensionBot: host.purgeExtensionBot,
   });
@@ -537,6 +568,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     decisions,
     secretRequests,
     followUps,
+    backgroundJobs,
     webhooks,
     collab,
     memoryService,

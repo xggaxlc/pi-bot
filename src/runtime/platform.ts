@@ -38,6 +38,7 @@ import { EnvironmentsPool as EnvironmentsPoolImpl } from './environments-pool.js
 import { EventBus, type DmActivity } from './events.js';
 import { ExtensionHostService } from './extension-host.js';
 import { ExtensionAuthoringService } from './extension-authoring.js';
+import type { BackgroundJobService } from './background-jobs.js';
 import type { FollowUpService } from './followups.js';
 import { CardHoldService } from './card-hold.js';
 import { conversationIdOf, entryIdOf } from '../domain/conversation-id.js';
@@ -119,15 +120,12 @@ export type { WorkspaceShareCode, WorkspaceShareInput, WorkspaceShareResult } fr
 const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
 
-// Background recall seeding runs after startup listen() and yields across macrotasks because
-// NodeSqliteStorage settles reads synchronously via resolved promises (microtasks only).
+// Background recall seeding yields across macrotasks because NodeSqliteStorage settles reads synchronously.
 const REINDEX_INITIAL_DELAY_MS = 50;
 const REINDEX_THREAD_PAUSE_MS = 10;
 const REINDEX_SKIP_YIELD_COUNT = 16;
 const REINDEX_SKIP_BUDGET_MS = 15;
-/** How long the seeder waits for the chunk queue to drain before resuming (per thread, bounded on purpose). */
 const REINDEX_QUEUE_DRAIN_TIMEOUT_MS = 5_000;
-/** Backpressure ping interval while waiting for the queue to drain. */
 const REINDEX_QUEUE_DRAIN_POLL_MS = 20;
 
 /** Everything the app needs on top of the Harness: domain model, task board, approvals, memory, and event stream. */
@@ -143,6 +141,7 @@ export class Platform {
   readonly approvals: ApprovalsController;
   readonly webhooks: WebhookInboxService;
   readonly followUps: FollowUpService;
+  readonly backgroundJobs: BackgroundJobService;
   private readonly cardHold: CardHoldService;
   readonly extensionHost: ExtensionHostService;
   readonly extensionAuthoring: ExtensionAuthoringService;
@@ -273,6 +272,7 @@ export class Platform {
     this.decisions = c.decisions;
     this.secretRequests = c.secretRequests;
     this.followUps = c.followUps;
+    this.backgroundJobs = c.backgroundJobs;
     this.webhooks = c.webhooks;
     this.collab = c.collab;
     this.memoryService = c.memoryService;
@@ -395,6 +395,7 @@ export class Platform {
     await this.collab.reconcileSubagentRuns();
     await this.scheduler.reconcileScheduledTasks();
     await this.followUps.reconcileFollowUps();
+    await this.backgroundJobs.reconcileOnBoot();
     await this.applyRetention();
     this.scheduler.start();
     this.webhooks.start();
@@ -427,6 +428,7 @@ export class Platform {
     this.runningConversations.clear();
     this.waitingConversations.clear();
     this.publishedBotStatuses.clear();
+    await this.backgroundJobs.stopAllOnShutdown();
     this.environmentsPool.closeAll();
     this.scheduler.stop();
     this.followUps.stop();
@@ -437,9 +439,7 @@ export class Platform {
     for (const subscription of this.subscriptions.values()) subscription.stop();
     this.subscriptions.clear();
     this.live.clearContextTokens();
-    // 10s deadline (override `PI_BOT_INDEX_STOP_FLUSH_MS`): an unbounded flush made `stop()` itself the outage —
-    // a 35k-chunk backlog took 112s, so a restart or a second upgrade in that window hit `TimeoutStopSec`.
-    // Leftovers stay queued *and* un-watermarked, so the next boot re-seeds them; nothing is lost.
+    // Bounded 10s flush (`PI_BOT_INDEX_STOP_FLUSH_MS`): leftovers stay queued & un-watermarked for next boot.
     try { this.live.flushIndexNow(); } catch (error) { log.warn('flush index on stop failed', error); }
     try { await this.extensionHost.stop(); } catch (error) { log.warn('extension host stop failed', error); }
     try { await this.harness?.close(ctx); await this.storage?.close(ctx); } catch (error) { log.warn('shutdown error', error); }
@@ -467,6 +467,7 @@ export class Platform {
       usagePost: this.usagePost,
       secretRequests: this.secretRequests,
       followUps: this.followUps,
+      backgroundJobs: this.backgroundJobs,
       deferApproval: (input) => this.approvals.deferApproval(input),
       waitForApprovalDecision: (approvalId, opts) => this.approvals.waitForDecision(approvalId, opts),
       releaseApprovals: (conversationId) => this.approvals.releaseApprovals(conversationId),

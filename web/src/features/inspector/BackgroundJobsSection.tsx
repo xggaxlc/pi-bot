@@ -1,0 +1,236 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { FileText, Loader2, Square, Terminal } from 'lucide-react';
+import { subscribeElapsedMinuteTick } from '../../lib/liveClock';
+import { cn } from '../../lib/utils';
+import type { BackgroundJobView } from '../../types';
+import { BackgroundJobLogModal, bgJobStatusMeta } from '../chat/area/BackgroundJobLogModal';
+import { formatBgJobBytes, formatBgJobElapsed } from '../chat/area/BackgroundJobsPanel';
+import { useBackgroundJobActions } from '../chat/area/useBackgroundJobActions';
+import { InspectorSection } from './InspectorSection';
+
+export interface BackgroundJobsSectionProps {
+  jobs: BackgroundJobView[];
+  conversationId?: string | null;
+  nowMs?: number;
+  onStopJob?: (jobId: string) => Promise<void>;
+  onOpenLogs?: (job: BackgroundJobView) => void;
+}
+
+/** 右侧工作台里的「后台命令」模块：展示运行中与近期结束的后台命令，支持查看实时日志与终止。 */
+export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
+  jobs,
+  conversationId,
+  nowMs: controlledNowMs,
+  onStopJob: controlledStopJob,
+  onOpenLogs: controlledOpenLogs,
+}) => {
+  const [tickNow, setTickNow] = useState(() => controlledNowMs ?? Date.now());
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  const { openLogJob, openLogJobId, setOpenLogJobId, stopJob } = useBackgroundJobActions(
+    conversationId,
+    jobs,
+  );
+  const effectiveStopJob = controlledStopJob ?? (conversationId ? stopJob : undefined);
+  const effectiveOpenLogs =
+    controlledOpenLogs ?? (conversationId ? (job: BackgroundJobView) => setOpenLogJobId(job.id) : undefined);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const sorted = useMemo(
+    () =>
+      [...jobs].sort((a, b) => {
+        const aRunning = a.status === 'running' ? 0 : 1;
+        const bRunning = b.status === 'running' ? 0 : 1;
+        if (aRunning !== bRunning) return aRunning - bRunning;
+        return b.createdAt - a.createdAt;
+      }),
+    [jobs],
+  );
+
+  const runningCount = sorted.filter((j) => j.status === 'running').length;
+
+  useEffect(() => {
+    setError(null);
+  }, [conversationId]);
+
+  useEffect(() => {
+    if (controlledNowMs === undefined) {
+      setTickNow(Date.now());
+    }
+  }, [jobs, controlledNowMs]);
+
+  useEffect(() => {
+    if (controlledNowMs !== undefined || runningCount === 0) return;
+    const unsubs = sorted
+      .filter((item) => item.status === 'running')
+      .map((item) => subscribeElapsedMinuteTick(item.startedAt, () => setTickNow(Date.now())));
+    return () => {
+      for (const unsub of unsubs) unsub();
+    };
+  }, [controlledNowMs, runningCount, sorted]);
+
+  if (sorted.length === 0) return null;
+
+  const nowMs = controlledNowMs ?? tickNow;
+  const busy = pendingId !== null;
+
+  const handleStop = async (id: string) => {
+    if (!effectiveStopJob || busy) return;
+    setPendingId(id);
+    setError(null);
+    try {
+      await effectiveStopJob(id);
+    } catch (err: unknown) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : '终止后台命令失败');
+      }
+    } finally {
+      if (mountedRef.current) {
+        setPendingId(null);
+      }
+    }
+  };
+
+  return (
+    <>
+      <InspectorSection
+        id="background-jobs"
+        icon={Terminal}
+        title="后台命令"
+        defaultOpen={true}
+        subtitle="长耗时 shell 命令由平台托管 · 结束后自动通知"
+        collapsedSummary={
+          runningCount > 0 ? (
+            <span className="tabular-nums text-emerald-700 dark:text-emerald-300 font-medium">
+              {runningCount} 个运行中
+            </span>
+          ) : (
+            <span className="tabular-nums text-[var(--text-muted)]">最近 {sorted.length} 条记录</span>
+          )
+        }
+        badge={
+          runningCount > 0 ? (
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 tabular-nums whitespace-nowrap shrink-0">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+              <span>{runningCount} 运行中</span>
+            </span>
+          ) : (
+            <span className="text-[11px] text-[var(--text-muted)] tabular-nums whitespace-nowrap shrink-0">
+              {sorted.length} 条
+            </span>
+          )
+        }
+      >
+        <div className="space-y-2">
+          {error ? (
+            <div
+              role="alert"
+              className="rounded-[var(--radius-sm)] border border-rose-500/30 bg-rose-500/10 px-2 py-1.5 text-[11px] text-rose-700 dark:text-rose-300"
+            >
+              {error}
+            </div>
+          ) : null}
+
+          {sorted.map((item) => {
+            const isRunning = item.status === 'running';
+            const statusMeta = bgJobStatusMeta(item.status);
+            const elapsed = formatBgJobElapsed(Math.max(0, (item.finishedAt ?? nowMs) - item.startedAt), {
+              minuteGranularity: isRunning,
+            });
+            const envTag = item.envId === 'local' || !item.envId ? '本机' : `ssh:${item.envId}`;
+            const itemBusy = pendingId === item.id;
+
+            return (
+              <div
+                key={item.id}
+                data-inspector-bg-job={item.id}
+                className={cn(
+                  'border-l-2 bg-[var(--bg-surface)] rounded-r-[var(--radius-sm)] px-2.5 py-2 space-y-1',
+                  isRunning ? 'border-l-emerald-500/70' : 'border-l-[var(--border-strong)]',
+                )}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <span
+                      className={cn(
+                        'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium border whitespace-nowrap',
+                        statusMeta.className,
+                      )}
+                    >
+                      {isRunning ? <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" /> : null}
+                      <span>{statusMeta.label}</span>
+                    </span>
+                    <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums whitespace-nowrap">
+                      {elapsed} · {envTag}
+                    </span>
+                    {item.outputBytes > 0 ? (
+                      <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums whitespace-nowrap">
+                        · {formatBgJobBytes(item.outputBytes)}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {effectiveOpenLogs ? (
+                      <button
+                        type="button"
+                        onClick={() => effectiveOpenLogs(item)}
+                        aria-label={`查看后台命令日志：${item.label}`}
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <FileText className="w-2.5 h-2.5" />
+                        <span>日志</span>
+                      </button>
+                    ) : null}
+                    {isRunning && effectiveStopJob ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleStop(item.id)}
+                        aria-label={`停止后台命令：${item.label}`}
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                      >
+                        {itemBusy ? <Loader2 className="w-2.5 h-2.5 animate-spin" /> : <Square className="w-2.5 h-2.5" />}
+                        <span>停止</span>
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                <p className="text-xs font-medium text-[var(--text-primary)] leading-snug truncate" title={item.label}>
+                  {item.label}
+                </p>
+                <p
+                  className="text-[11px] font-mono text-[var(--text-muted)] truncate"
+                  title={item.command}
+                >
+                  {item.command}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+      </InspectorSection>
+
+      {!controlledOpenLogs && conversationId ? (
+        <BackgroundJobLogModal
+          open={Boolean(openLogJobId && openLogJob)}
+          onOpenChange={(open) => {
+            if (!open) setOpenLogJobId(null);
+          }}
+          conversationId={conversationId}
+          job={openLogJob}
+          onStopJob={effectiveStopJob}
+        />
+      ) : null}
+    </>
+  );
+};

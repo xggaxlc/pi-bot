@@ -315,6 +315,7 @@ const { computeRunningBotIds } = await importWeb<{
  * 名单外的文件出现 `setInterval` 直接红；表里的定时器被删掉也红（别留死权限）。
  */
 const FEATURE_TIMER_ALLOWLIST: Record<string, string> = {
+  'features/chat/area/BackgroundJobLogModal.tsx': '后台命令日志弹窗展开且命令运行中时每 2 秒轮询最新日志（拉数据，关闭即停）',
   'features/chat/area/FollowUpPanel.tsx': '追问面板倒计时：有提醒才排、收起即停，跟的是面板可见性',
   'features/chat/handoff/use-bot-handoff/hook.ts': '交接单未到终态时轮询任务详情（POLL_INTERVAL_MS）：拉数据，不是时间刷新',
   'features/desktop/useDesktopConnection.ts': '桌面连接状态轮询 + 带宽采样，随连接生命周期起停',

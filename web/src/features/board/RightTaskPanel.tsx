@@ -9,6 +9,7 @@ import { RuntimeSection } from '../inspector/RuntimeSection';
 import { ProjectSection } from '../inspector/ProjectSection';
 import { ScheduledTasksSection } from '../inspector/ScheduledTasksSection';
 import { FollowUpsSection } from '../inspector/FollowUpsSection';
+import { BackgroundJobsSection } from '../inspector/BackgroundJobsSection';
 import { SubagentsSection } from '../inspector/SubagentsSection';
 import { CollaborationsSection } from '../inspector/CollaborationsSection';
 import { TopicsSection } from '../inspector/TopicsSection';
@@ -244,6 +245,15 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
               key={liveState.conversationId}
               followUps={liveState.followUps}
               onCancelFollowUp={onCancelFollowUp}
+            />
+          )}
+
+          {/* 3.6 后台命令（仅在当前会话有运行中或近期后台命令时显示） */}
+          {liveState?.backgroundJobs && liveState.backgroundJobs.length > 0 && (
+            <BackgroundJobsSection
+              key={`bg-${liveState.conversationId || conversationId || ''}`}
+              jobs={liveState.backgroundJobs}
+              conversationId={conversationId || liveState.conversationId}
             />
           )}
 

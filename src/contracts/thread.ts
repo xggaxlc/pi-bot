@@ -1,4 +1,5 @@
 import type { ModelRef, ThinkingLevel } from './bot.js';
+import type { BackgroundJobView } from './background-jobs.js';
 import type { EntryTelemetry, ExtCardView } from './extensions.js';
 import type { FollowUpView } from './followup.js';
 import type { ScheduledDelivery } from './schedule.js';
@@ -491,6 +492,8 @@ export interface LiveStateView {
   todos?: TodoItemView[];
   /** Pending one-shot follow-up timers (`follow_ups`), ordered by `fireAt ASC`, absent when empty. */
   followUps?: FollowUpView[];
+  /** Visible managed background shell jobs (`background_jobs`), ordered running-first then newest-first, absent when empty. */
+  backgroundJobs?: BackgroundJobView[];
 }
 
 /** `GET /api/threads/:cid/topics` 里的一段（两次 `pi.reset` 之间）。`id` 是段首 entry id。 */

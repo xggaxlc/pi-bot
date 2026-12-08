@@ -5,7 +5,7 @@ import { createBashTool } from '@earendil-works/pi-durable/tools';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { withAbortSignal, withoutAbortSignal, type Context } from '@earendil-works/chord/context';
 import { defineExtension } from '@earendil-works/pi-durable';
-import { num, obj, opt, str } from '@earendil-works/pi-schema';
+import { bool, num, obj, opt, str } from '@earendil-works/pi-schema';
 import {
   REDACTED_MARKER,
   buildRedactionNeedles,
@@ -19,6 +19,7 @@ import { AppThread } from '../domain/docs.js';
 import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
 import { applyShellIsolation } from '../runtime/shell-isolation.js';
+import { isRoutineWorkerSession, isSubagentSession } from '../runtime/session-kind.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 import { renderPrompt } from '../prompts/render.js';
 
@@ -363,7 +364,7 @@ async function resolveExecutionScope(
  * the remote side, never through this server's file system.
  */
 export function createShellBashTool(
-  services?: Pick<PluginServices, 'botIdOf'> & Partial<Pick<PluginServices, 'store'>>,
+  services?: Pick<PluginServices, 'botIdOf'> & Partial<Pick<PluginServices, 'store' | 'startBackgroundJob'>>,
 ) {
   const upstreamMeta = createBashTool();
   return {
@@ -375,6 +376,10 @@ export function createShellBashTool(
       {
         command: str({ description: '要执行的 bash 命令' }),
         timeout: opt(num({ description: '超时秒数；不填走默认' })),
+        background: opt(bool({ description: '是否后台执行（立刻返回 jobId，跑完自动通知）' })),
+        waitSec: opt(num({ description: '先同步等待秒数（1-300）；未完则自动转后台' })),
+        label: opt(str({ description: '可选，后台命令简短标签' })),
+        daemon: opt(bool({ description: '可选，常驻服务模式（仅异常退出或超时通知）' })),
       },
       { open: true },
     ),
@@ -385,7 +390,15 @@ export function createShellBashTool(
       maxBytes: BASH_OUTPUT_MAX_BYTES,
     },
     async execute(
-      args: { command: string; timeout?: number; [key: string]: unknown },
+      args: {
+        command: string;
+        timeout?: number;
+        background?: boolean;
+        waitSec?: number;
+        label?: string;
+        daemon?: boolean;
+        [key: string]: unknown;
+      },
       api: Parameters<ReturnType<typeof createBashTool>['execute']>[1],
       context: Parameters<ReturnType<typeof createBashTool>['execute']>[2],
     ) {
@@ -401,6 +414,101 @@ export function createShellBashTool(
           `如果本来就想在当前会话环境执行，去掉 ${foreign.map(({ name }) => name).join(' / ')} 重新调用即可。`,
         ].join('\n');
         return { output: [{ type: 'text' as const, text }], isError: true };
+      }
+
+      if (args.background === true || args.waitSec !== undefined) {
+        if (!services?.startBackgroundJob) {
+          return { output: [{ type: 'text' as const, text: '当前运行环境未启用后台命令服务。' }], isError: true };
+        }
+        const maybeSnapshot = (api as { snapshot?: unknown }).snapshot;
+        let isWorkerSession = false;
+        if (typeof maybeSnapshot === 'function') {
+          try {
+            const doc = await api.snapshot(AppThread, api.conversationId, context);
+            isWorkerSession = Boolean(
+              doc?.kind === 'task' && (isRoutineWorkerSession(doc) || isSubagentSession(doc)),
+            );
+            if (!args.daemon && isWorkerSession) {
+              return {
+                output: [
+                  {
+                    type: 'text' as const,
+                    text: '分身或定时任务会话不支持完成后自动唤醒的后台命令（避免错位唤醒）；仅常驻服务可传 daemon: true，或改用同步 bash。',
+                  },
+                ],
+                isError: true,
+              };
+            }
+          } catch {
+            return {
+              output: [{ type: 'text' as const, text: '无法读取当前会话元信息，拒绝启动后台命令。' }],
+              isError: true,
+            };
+          }
+        }
+        const scope = await resolveExecutionScope(services, api, context);
+        if (!scope.botId || !scope.matchesRuntimeEnv) {
+          return {
+            output: [{ type: 'text' as const, text: '无法确认当前会话所属 Bot 或执行环境不匹配，拒绝启动后台命令。' }],
+            isError: true,
+          };
+        }
+        const bgRes = await services.startBackgroundJob({
+          botId: scope.botId,
+          conversationId: conversationKey(api.conversationId),
+          command: args.command,
+          label: args.label,
+          cwd: api.env?.cwd || process.cwd(),
+          envId: scope.envId,
+          daemon: Boolean(args.daemon),
+          notifyOnExit: !isWorkerSession,
+          timeoutSec: args.timeout,
+          waitSec: args.waitSec,
+          callerSignal: context.abortSignal,
+        });
+        if (bgRes.ok === false) {
+          return { output: [{ type: 'text' as const, text: bgRes.message }], isError: true };
+        }
+        if (bgRes.mode === 'aborted') {
+          throw new Error('aborted');
+        }
+        if (bgRes.mode === 'completed_sync') {
+          const { job, output, truncated } = bgRes;
+          const parts: string[] = [];
+          if (output) parts.push(output);
+          if (truncated) parts.push('[输出已截断至最后 16KB；完整输出见日志文件：' + job.logPath + ']');
+          if (job.status === 'timeout') {
+            parts.push(timeoutText(job.timeoutSec));
+          } else if (job.exitCode !== null && job.exitCode !== 0) {
+            parts.push(`Command exited with code ${job.exitCode}`);
+          } else if (job.status !== 'completed' && job.error) {
+            parts.push(job.error);
+          }
+          return {
+            output: [{ type: 'text' as const, text: parts.join('\n\n') || (job.status === 'completed' ? '' : job.error || 'Command failed') }],
+            ...(job.status !== 'completed' ? { isError: true } : {}),
+            structuredOutput: {
+              output,
+              truncated,
+              exitCode: job.exitCode ?? (job.status === 'completed' ? 0 : 1),
+            },
+          };
+        }
+        const { job } = bgRes;
+        const envLabel = isLocalEnvId(job.envId) ? '本机' : `远程 (${job.envId})`;
+        const tailBlock = job.tailPreview.trim() ? `\n\n当前输出尾部：\n${job.tailPreview.trim()}` : '';
+        const wakeHint = job.daemon
+          ? '常驻模式已启动（仅异常退出或超时时唤醒通知）。'
+          : '完成后会自动唤醒当前对话，请向用户说明已转后台并结束本轮等待通知，切勿写 sleep 循环轮询。';
+        const text = [
+          `已转入后台执行 \`${job.id}\`（${job.label} · ${envLabel}）。`,
+          `日志文件：${job.logPath}`,
+          `${wakeHint}如需查看实时日志或提前终止，请用 tool_search 搜索后台命令工具（bg_job_logs / bg_job_stop）。${tailBlock}`,
+        ].join('\n');
+        return {
+          output: [{ type: 'text' as const, text }],
+          details: { backgroundJobId: job.id, status: job.status, label: job.label, envId: job.envId },
+        };
       }
 
       // The model's own `timeout` always wins; the setting only fills a hole.

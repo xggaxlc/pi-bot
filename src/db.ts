@@ -19,7 +19,9 @@ import * as decisionsRepo from './db/decisions.js';
 import * as schedulesRepo from './db/schedules.js';
 import * as secretRequestsRepo from './db/secret-requests.js';
 import * as followUpsRepo from './db/followups.js';
+import * as backgroundJobsRepo from './db/background-jobs.js';
 import * as webhooksRepo from './db/webhooks.js';
+import type { BackgroundJobRecord, BackgroundJobStatus } from './contracts/background-jobs.js';
 import type { FollowUpRecord, FollowUpStatus } from './contracts/followup.js';
 import type { WebhookEndpointRecord, WebhookEventRecord, WebhookEventStatus } from './contracts/webhooks.js';
 import type { InsertFollowUpInput } from './db/followups.js';
@@ -208,6 +210,18 @@ export class BotDb {
   markFollowUpFailed(id: string, error: string, at: number): boolean { return followUpsRepo.markFollowUpFailed(this.db, id, error, at); }
   cancelPendingFollowUpsForConversation(conversationId: string, cancelledAt: number): FollowUpRecord[] { return followUpsRepo.cancelPendingFollowUpsForConversation(this.db, conversationId, cancelledAt); }
   deleteFollowUpsForBot(botId: string, createdBefore?: number): number { return followUpsRepo.deleteFollowUpsForBot(this.db, botId, createdBefore); }
+
+  // ------------------------------------------------------- background jobs
+  insertBackgroundJob(input: backgroundJobsRepo.InsertBackgroundJobInput): BackgroundJobRecord { return backgroundJobsRepo.insertBackgroundJob(this.db, input); }
+  getBackgroundJob(id: string): BackgroundJobRecord | undefined { return backgroundJobsRepo.getBackgroundJob(this.db, id); }
+  listBackgroundJobs(options: { conversationId?: string; botId?: string; status?: BackgroundJobStatus | 'active' | 'all'; limit?: number; offset?: number } = {}): BackgroundJobRecord[] { return backgroundJobsRepo.listBackgroundJobs(this.db, options); }
+  countRunningBackgroundJobs(filter: { conversationId?: string; botId?: string } = {}): number { return backgroundJobsRepo.countRunningBackgroundJobs(this.db, filter); }
+  updateBackgroundJobProgress(id: string, input: { outputBytes: number; tailPreview: string }): boolean { return backgroundJobsRepo.updateBackgroundJobProgress(this.db, id, input); }
+  finishBackgroundJob(id: string, input: { status: Exclude<BackgroundJobStatus, 'running'>; exitCode: number | null; outputBytes: number; tailPreview: string; error: string; finishedAt: number }): boolean { return backgroundJobsRepo.finishBackgroundJob(this.db, id, input); }
+  markBackgroundJobNotified(id: string, notifiedAt: number): boolean { return backgroundJobsRepo.markBackgroundJobNotified(this.db, id, notifiedAt); }
+  markAllRunningBackgroundJobsInterrupted(error: string, finishedAt: number): BackgroundJobRecord[] { return backgroundJobsRepo.markAllRunningBackgroundJobsInterrupted(this.db, error, finishedAt); }
+  deleteBackgroundJobsForBot(botId: string, createdBefore?: number): { count: number; logPaths: string[] } { return backgroundJobsRepo.deleteBackgroundJobsForBot(this.db, botId, createdBefore); }
+  pruneFinishedBackgroundJobs(olderThanMs: number): { count: number; logPaths: string[] } { return backgroundJobsRepo.pruneFinishedBackgroundJobs(this.db, olderThanMs); }
 
   // ------------------------------------------------------- webhooks
   insertWebhookEndpoint(input: InsertWebhookEndpointInput): WebhookEndpointRecord { return webhooksRepo.insertWebhookEndpoint(this.db, input); }

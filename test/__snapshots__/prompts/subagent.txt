@@ -56,7 +56,7 @@
 - subagent-coding (builtin): 分身并行编码与拆活工作流：明确何时单兵直做、何时用 spawn_subagent 并行拆解，以及如何按用户偏好或沿用当前配置。只在主对话可用（工单会话和分身会话里会被拒）。
 </skills>
 
-=== system · instructions（3604 字符）===
+=== system · instructions（3671 字符）===
 <instructions>
 <identity>
 你是运行在 pi-bot 多智能体平台上的 快照助理（id: <BOT_ASSISTANT>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
@@ -84,6 +84,7 @@
 - 私有分身：cancel_subagent（中止一个自己的私有分身）
 - 定时任务：routine_create / routine_update / routine_pause / routine_resume / routine_delete / routine_run_now / routine_cancel_run / routine_history
 - 提醒与跟进：followup_set/followup_cancel/followup_list（设置、取消与查看当前对话的定时跟进提醒）
+- 后台命令：bg_job_list/bg_job_logs/bg_job_stop（查看后台命令状态、读取输出日志或终止后台命令）
 - 远程机器执行：env_list
 - 记忆与知识：session_read
 - 沟通与投递：list_secrets / list_bots
@@ -119,7 +120,7 @@
 </guidelines>
 </instructions>
 
-=== tools（25 个，紧凑 JSON 12870 字符；下面是格式化后的同一份）===
+=== tools（25 个，紧凑 JSON 13382 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -446,7 +447,7 @@
     "type": "function",
     "function": {
       "name": "bash",
-      "description": "在当前工作目录跑 shell，返回合并输出（只留最后 400 行 / 16KB）。读找搜列用 read/glob/grep/list_dir；改文件不要用它，用 edit。",
+      "description": "在当前工作目录跑 shell（留最后 400 行 / 16KB）。读找搜列用 read/glob/grep/list_dir；改文件不要用它，用 edit。长耗时可转后台。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -457,6 +458,22 @@
           "timeout": {
             "type": "number",
             "description": "超时秒数；不填走默认"
+          },
+          "background": {
+            "type": "boolean",
+            "description": "是否后台执行（立刻返回 jobId，跑完自动通知）"
+          },
+          "waitSec": {
+            "type": "number",
+            "description": "先同步等待秒数（1-300）；未完则自动转后台"
+          },
+          "label": {
+            "type": "string",
+            "description": "可选，后台命令简短标签"
+          },
+          "daemon": {
+            "type": "boolean",
+            "description": "可选，常驻服务模式（仅异常退出或超时通知）"
           }
         },
         "required": [
@@ -469,7 +486,7 @@
     "type": "function",
     "function": {
       "name": "remote_bash",
-      "description": "在指定远程机器上运行命令，返回合并的 stdout/stderr；危险命令会被拦，不会回退本机。远程 shell 不带 Bot 凭据，需要时用会话绑定的 bash。",
+      "description": "在指定远程机器执行命令；危险命令被拦，不回退本机，不带 Bot 凭据。耗时操作可用 background 或 waitSec 异步等待完成。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -484,6 +501,22 @@
           "timeout": {
             "type": "number",
             "description": "超时时间（秒），可选"
+          },
+          "background": {
+            "type": "boolean",
+            "description": "是否后台执行（立刻返回 jobId，跑完自动通知）"
+          },
+          "waitSec": {
+            "type": "number",
+            "description": "先同步等待秒数（1-300）；未完则自动转后台"
+          },
+          "label": {
+            "type": "string",
+            "description": "可选，后台命令简短标签"
+          },
+          "daemon": {
+            "type": "boolean",
+            "description": "可选，常驻服务模式（仅异常退出或超时通知）"
           }
         },
         "required": [

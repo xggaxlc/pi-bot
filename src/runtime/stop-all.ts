@@ -16,7 +16,7 @@ import type { ConversationService, QueuedInput } from './conversation-service.js
 import { conversationIdOf } from '../domain/conversation-id.js';
 import type { LiveStateView } from './live-view.js';
 import { stopAllMessage, toStopAllSubagent, toStopAllTask, type WorkService } from './work.js';
-import type { StopAllFailure, StopAllLeft, StopAllPreview, StopAllResult } from './work.js';
+import type { StopAllBackgroundJob, StopAllFailure, StopAllLeft, StopAllPreview, StopAllResult } from './work.js';
 
 // 日志仍记在 `platform` 名下：搬家不改任何一行日志的来源。
 const log = createLogger('platform');
@@ -31,6 +31,8 @@ export interface StopAllDeps {
   liveState(conversationId: string): Promise<LiveStateView>;
   releaseApprovals(conversationId: string): void;
   cancelFollowUpsForConversation?(conversationId: string): Promise<number>;
+  listRunningBackgroundJobsForConversation?(conversationId: string): StopAllBackgroundJob[];
+  stopBackgroundJobsForConversation?(conversationId: string, reason?: string): Promise<StopAllBackgroundJob[]>;
 }
 
 export class StopAll {
@@ -39,6 +41,19 @@ export class StopAll {
   /** What 「全部停止」 would stop, without touching anything. The confirm dialog lists exactly this (§1). */
   async previewStopAll(botId: string, conversationId: string): Promise<StopAllPreview> {
     const initiated = this.deps.work.listInitiated(botId, conversationId);
+    const bgJobs: StopAllBackgroundJob[] = [];
+    if (this.deps.listRunningBackgroundJobsForConversation) {
+      const targetConversationIds = new Set<string>([conversationId]);
+      for (const task of initiated.tasks) {
+        if (task.taskConversationId) targetConversationIds.add(task.taskConversationId);
+      }
+      for (const run of initiated.subagents) {
+        if (run.subagentConversationId) targetConversationIds.add(run.subagentConversationId);
+      }
+      for (const cid of targetConversationIds) {
+        bgJobs.push(...this.deps.listRunningBackgroundJobsForConversation(cid));
+      }
+    }
     return {
       botId,
       conversationId,
@@ -46,6 +61,7 @@ export class StopAll {
       willStop: {
         tasks: initiated.tasks.map(toStopAllTask),
         subagents: initiated.subagents.map(toStopAllSubagent),
+        ...(bgJobs.length > 0 ? { backgroundJobs: bgJobs } : {}),
       },
       kept: initiated.kept,
       queuedUserMessages: await this.deps.conversations.queuedUserMessageCount(conversationId),
@@ -213,11 +229,25 @@ export class StopAll {
         }
       }
     }
+    const stoppedBackgroundJobs: StopAllBackgroundJob[] = [];
+    if (this.deps.stopBackgroundJobsForConversation) {
+      const targetConversationIds = new Set<string>([conversationId]);
+      for (const task of stoppedTaskRows) {
+        if (task.taskConversationId) targetConversationIds.add(task.taskConversationId);
+      }
+      for (const run of stoppedSubagentRows) {
+        if (run.subagentConversationId) targetConversationIds.add(run.subagentConversationId);
+      }
+      for (const cid of targetConversationIds) {
+        stoppedBackgroundJobs.push(...(await this.deps.stopBackgroundJobsForConversation(cid, reason)));
+      }
+    }
     const text = stopAllMessage({
       tasks: stoppedTaskRows.length,
       subagents: stoppedSubagentRows.length,
       turn,
       truncated,
+      backgroundJobs: stoppedBackgroundJobs.length,
     });
     if (text) await this.deps.conversations.writeSystemNote(conversation, text);
 
@@ -229,6 +259,7 @@ export class StopAll {
         tasks: stoppedTaskRows.map(toStopAllTask),
         subagents: stoppedSubagentRows.map(toStopAllSubagent),
         routines: [],
+        ...(stoppedBackgroundJobs.length > 0 ? { backgroundJobs: stoppedBackgroundJobs } : {}),
       },
       kept: final.kept,
       failed,

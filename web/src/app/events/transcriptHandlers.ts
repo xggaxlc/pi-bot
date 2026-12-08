@@ -1,7 +1,7 @@
 import { dispatchNotification, seedSeenEntries } from '../../lib/notifications';
 import { applySnapshotEntries, collectEntriesNotifications, ingestTranscriptEntries, mergeLiveState, parseEventData } from '../appEventHelpers';
 import { setLiveState } from '../appStore';
-import type { FollowUpEventPayload, LiveStateView, ThreadEntry } from '../../types';
+import type { BackgroundJobEventPayload, FollowUpEventPayload, LiveStateView, ThreadEntry } from '../../types';
 import type { EventScope, SseCtx } from './types';
 
 export function handleSnapshot(e: MessageEvent, ctx: SseCtx, scope: EventScope): void {
@@ -73,6 +73,31 @@ export function handleFollowup(e: MessageEvent, ctx: SseCtx, scope: EventScope):
           return {
             ...prev,
             followUps: nextFollowUps,
+          };
+        });
+      }
+
+export function handleBgJob(e: MessageEvent, ctx: SseCtx, scope: EventScope): void {
+        if (ctx.live.disposed || ctx.live.currentEs !== scope.es) return;
+        ctx.touchActivity();
+        const data = parseEventData<BackgroundJobEventPayload>(e, 'bg_job');
+        if (!data || data.conversationId !== ctx.conversationId) return;
+        const nextJobs = Array.isArray(data.jobs) && data.jobs.length > 0 ? data.jobs : undefined;
+        setLiveState((prev) => {
+          if (!prev) {
+            if (!nextJobs) return prev;
+            return {
+              conversationId: data.conversationId,
+              running: false,
+              partial: '',
+              tools: [],
+              backgroundJobs: nextJobs,
+            };
+          }
+          if (prev.conversationId && prev.conversationId !== data.conversationId) return prev;
+          return {
+            ...prev,
+            backgroundJobs: nextJobs,
           };
         });
       }

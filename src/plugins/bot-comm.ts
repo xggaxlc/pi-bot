@@ -137,6 +137,7 @@ export function createBotCommPlugin(services: PluginServices) {
           // 平台在动手前读的那一位，不是「一项都没停所以肯定停了这一轮」的反推（G-25）。
           turn: result.turn,
           truncated: result.truncated,
+          backgroundJobs: result.stopped.backgroundJobs?.length ?? 0,
         }) || '没有在跑的工作。';
       return {
         output: [{ type: 'text' as const, text }],

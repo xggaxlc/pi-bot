@@ -33,7 +33,7 @@ import {
   handleSchedule,
 } from './events/systemHandlers';
 import { catchUpTranscript, refreshTranscript as runRefreshTranscript } from './events/transcriptSync';
-import { handleEntries, handleFollowup, handleLive, handleSnapshot } from './events/transcriptHandlers';
+import { handleBgJob, handleEntries, handleFollowup, handleLive, handleSnapshot } from './events/transcriptHandlers';
 import { collectActivityNotifications } from './appEventHelpers';
 import type { EventScope, SseCtx, SseLive } from './events/types';
 
@@ -276,6 +276,9 @@ export function useAppEvents({
       });
       es.addEventListener('followup', (event: MessageEvent) => {
         handleFollowup(event, ctx, scope);
+      });
+      es.addEventListener('bg_job', (event: MessageEvent) => {
+        handleBgJob(event, ctx, scope);
       });
       attachUnreadFeed(es, {
         pull: refreshUnread,

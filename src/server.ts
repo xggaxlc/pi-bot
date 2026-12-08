@@ -151,6 +151,7 @@ const maintenance = new MaintenanceService({
   botRetention: (entries) => platform.applyTrashRetention(entries),
   // #446 m8：扩展卡片 / entry telemetry 的 30 天保留期。只删行，放在哪一步之后都不影响备份完整性。
   extensionRetention: () => platform.extensionHost.db.pruneRetention(),
+  backgroundJobRetention: () => platform.backgroundJobs.pruneFinished(),
 });
 maintenance.start();
 
@@ -506,6 +507,7 @@ app.get('/api/events', async (c) => {
             event.type === 'ext_card' ||
             event.type === 'ext_state' ||
             event.type === 'followup' ||
+            event.type === 'bg_job' ||
             event.type === 'memory'
           ) {
             pendingEvents.push({ type: event.type, data: projected });

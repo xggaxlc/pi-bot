@@ -1,4 +1,5 @@
 export * from './acp.js';
+export * from './background-jobs.js';
 export * from './bot.js';
 export * from './bot-transfer.js';
 export * from './changelog.js';

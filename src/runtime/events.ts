@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { ApprovalRequest } from '../db.js';
+import type { BackgroundJobEventPayload } from '../contracts/background-jobs.js';
 import type { ExtensionCardEventPayload, ExtensionStateEventPayload } from '../contracts/extensions.js';
 import type { FollowUpEventPayload } from '../contracts/followup.js';
 import type { MemoryWriteNotice } from '../contracts/memory.js';
@@ -94,6 +95,8 @@ export type PlatformEvent =
   | { type: 'ext_card'; data: ExtensionCardEventPayload }
   /** Pending follow-up timers changed for a conversation (set, cancelled, fired, or failed). */
   | { type: 'followup'; data: FollowUpEventPayload }
+  /** Managed background shell jobs changed for a conversation. */
+  | { type: 'bg_job'; data: BackgroundJobEventPayload }
   /**
    * 记忆落盘成功（L1 条目 add/replace/remove/edit、主题文件增删、撤销各发一次；被拒绝的写不发）。
    *

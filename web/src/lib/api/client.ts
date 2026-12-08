@@ -1,4 +1,7 @@
 import type {
+  BackgroundJobLogsResponse,
+  BackgroundJobStatus,
+  BackgroundJobView,
   BotConfig,
   BotGroup,
   FollowUpView,
@@ -305,6 +308,44 @@ export function cancelThreadFollowUp(
     `/api/threads/${encodeURIComponent(conversationId)}/followups/${encodeURIComponent(followUpId)}`,
     {
       method: 'DELETE',
+    },
+  );
+}
+
+export function fetchThreadBackgroundJobs(
+  conversationId: string,
+  status: BackgroundJobStatus | 'active' | 'all' = 'all',
+): Promise<{ jobs: BackgroundJobView[] }> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+  return api<{ jobs: BackgroundJobView[] }>(
+    `/api/threads/${encodeURIComponent(conversationId)}/bg-jobs${qs}`,
+  );
+}
+
+export function fetchThreadBackgroundJobLogs(
+  conversationId: string,
+  jobId: string,
+  opts: { offsetBytes?: number; maxBytes?: number; tail?: boolean; tailLines?: number } = {},
+): Promise<BackgroundJobLogsResponse> {
+  const params = new URLSearchParams();
+  if (opts.offsetBytes !== undefined) params.set('offsetBytes', String(opts.offsetBytes));
+  if (opts.maxBytes !== undefined) params.set('maxBytes', String(opts.maxBytes));
+  if (opts.tail !== undefined) params.set('tail', opts.tail ? '1' : '0');
+  if (opts.tailLines !== undefined) params.set('tailLines', String(opts.tailLines));
+  const query = params.toString();
+  return api<BackgroundJobLogsResponse>(
+    `/api/threads/${encodeURIComponent(conversationId)}/bg-jobs/${encodeURIComponent(jobId)}/logs${query ? `?${query}` : ''}`,
+  );
+}
+
+export function stopThreadBackgroundJob(
+  conversationId: string,
+  jobId: string,
+): Promise<{ ok: true; job: BackgroundJobView; jobs: BackgroundJobView[] }> {
+  return api<{ ok: true; job: BackgroundJobView; jobs: BackgroundJobView[] }>(
+    `/api/threads/${encodeURIComponent(conversationId)}/bg-jobs/${encodeURIComponent(jobId)}/stop`,
+    {
+      method: 'POST',
     },
   );
 }
