@@ -34,6 +34,7 @@ const { AcpStatusCache, buildStatusView, flushAcpProbeCache, readProbeCache, res
 const { AcpAuthFlow } = await import('../src/runtime/acp-auth.js');
 const { mapAcpToolKindToRegisteredName } = await import('../src/runtime/acp/tool-mapping.js');
 const { createAcpPermissionHandler } = await import('../src/runtime/acp/permission-gate.js');
+const { PATHS } = await import('../src/config.js');
 const { saveAcpConfig } = await import('../src/domain/acp-config.js');
 const { AcpClientManager } = await import('../src/runtime/acp-manager.js');
 const { AcpStreamProjector } = await import('../src/runtime/acp/stream-projector.js');
@@ -323,6 +324,102 @@ test('createAcpPermissionHandler 从 _meta["codebuddy.ai/toolName"] 识别工具
   assert.equal(evaluated[0]!.tool, 'write');
   assert.equal(evaluated[0]!.args.path, path.join(workspaceDir, 'out.txt'));
   assert.equal(audited.length, 0);
+});
+
+test('createAcpPermissionHandler 凭据目录检查先于按模式放行（#764）', async () => {
+  const acpPath = path.join(testRoot, 'perm-secrets-acp.json');
+  saveAcpConfig(
+    {
+      acpAgents: {
+        'cb-readonly': { command: 'codebuddy', args: ['--acp'], permissionMode: 'read_only' },
+        'cb-auto': { command: 'codebuddy', args: ['--acp'], permissionMode: 'auto_allow' },
+        'cb-follow': { command: 'codebuddy', args: ['--acp'], permissionMode: 'follow_policy' },
+      },
+    },
+    acpPath,
+  );
+
+  const audited: Array<Record<string, unknown>> = [];
+  const evaluated: Array<{ tool: string; args: Record<string, unknown> }> = [];
+  const fakeServices = {
+    db: {
+      audit: (entry: Record<string, unknown>) => audited.push(entry),
+      getApproval: () => undefined,
+      createApproval: () => {
+        throw new Error('unexpected createApproval');
+      },
+    },
+    evaluateCall: async (req: { tool: string; args: Record<string, unknown> }) => {
+      evaluated.push({ tool: req.tool, args: req.args });
+      return { decision: 'allow' as const, capability: 'fs.write.workspace' };
+    },
+    broadcastEvent: () => {},
+  } as unknown as Parameters<typeof createAcpPermissionHandler>[0]['services'];
+
+  const options = [
+    { optionId: 'allow', name: 'Allow', kind: 'allow_once' as const },
+    { optionId: 'reject', name: 'Reject', kind: 'reject_once' as const },
+  ];
+  const handlerFor = (agentId: string) =>
+    createAcpPermissionHandler({
+      services: fakeServices,
+      botId: 'bot-1',
+      agentId,
+      conversationId: 'conv-1',
+      cwd: workspaceDir,
+      sessionKind: 'dm',
+      customAcpPath: acpPath,
+    });
+
+  // 只读工具指向隔离凭据目录；read_only / auto_allow 都必须拒绝并审计，与档位无关。
+  // 用 PATHS.secrets 而不是本文件的 dataDir：门禁钩子会注入自己的 PI_BOT_DATA。
+  const secretsFile = path.join(PATHS.secrets, 'vault.json');
+  for (const agentId of ['cb-readonly', 'cb-auto']) {
+    const res = await handlerFor(agentId)({
+      sessionId: 's1',
+      options,
+      toolCall: {
+        toolCallId: `secrets-${agentId}`,
+        rawInput: { file_path: secretsFile },
+        _meta: { 'codebuddy.ai/toolName': 'Read' },
+      },
+    });
+    assert.deepEqual(res, { outcome: { outcome: 'selected', optionId: 'reject' } });
+    const entry = audited.at(-1);
+    assert.equal(entry?.tool, `acp:${agentId}`);
+    assert.equal(entry?.capability, 'fs.read.outside');
+    assert.equal(entry?.decision, 'deny');
+    assert.equal(String(entry?.detail).includes('vault.json'), false);
+  }
+  assert.equal(audited.length, 2);
+
+  // 普通工作区文件的只读调用仍然放行，且不产生审计。
+  const workspaceRead = await handlerFor('cb-readonly')({
+    sessionId: 's1',
+    options,
+    toolCall: {
+      toolCallId: 'workspace-read',
+      rawInput: { file_path: path.join(workspaceDir, 'note.txt') },
+      _meta: { 'codebuddy.ai/toolName': 'Read' },
+    },
+  });
+  assert.deepEqual(workspaceRead, { outcome: { outcome: 'selected', optionId: 'allow' } });
+  assert.equal(audited.length, 2);
+
+  // follow_policy 命中凭据目录时同样直接拒绝，不进入 evaluateCall。
+  const followSecrets = await handlerFor('cb-follow')({
+    sessionId: 's1',
+    options,
+    toolCall: {
+      toolCallId: 'follow-secrets',
+      rawInput: { file_path: secretsFile, content: 'x' },
+      _meta: { 'codebuddy.ai/toolName': 'Write' },
+    },
+  });
+  assert.deepEqual(followSecrets, { outcome: { outcome: 'selected', optionId: 'reject' } });
+  assert.equal(evaluated.length, 0);
+  assert.equal(audited.length, 3);
+  assert.equal(audited.at(-1)?.capability, 'fs.read.outside');
 });
 
 test('AcpClientManager + AcpStreamProjector 端到端兼容 CodeBuddy 协议流与多轮 usage 聚合', async () => {

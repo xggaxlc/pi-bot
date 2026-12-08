@@ -224,10 +224,7 @@ export function createAcpPermissionHandler(
 
     const { effectiveKind } = resolvePermissionToolInfo(params.toolCall);
 
-    if (mode === 'auto_allow' || mode === 'read_only' || mode === 'deny_all') {
-      return selectPermissionOutcome(mode, effectiveKind || params.toolCall?.kind, options);
-    }
-
+    // 隔离凭据目录是不可豁免的硬规则：先于按模式放行，auto_allow / read_only / deny_all 也一律拒绝并审计。
     const rawInput = asRecord(params.toolCall?.rawInput);
     const candidatePaths = extractPaths(input.cwd, rawInput, params.toolCall?.locations);
     for (const candidate of candidatePaths) {
@@ -243,6 +240,10 @@ export function createAcpPermissionHandler(
         });
         return selectRejectPermissionOutcome(options);
       }
+    }
+
+    if (mode === 'auto_allow' || mode === 'read_only' || mode === 'deny_all') {
+      return selectPermissionOutcome(mode, effectiveKind || params.toolCall?.kind, options);
     }
 
     if (mode === 'follow_policy' && effectiveKind === 'think') {
