@@ -230,7 +230,7 @@ export async function spawnAndInitializeProcess(
 ): Promise<SpawnedConnection> {
   const cwd = resolveWorkingDir(options.cwd ?? config.cwd);
   const permissionMode = options.permissionMode ?? config.permissionMode ?? 'follow_policy';
-  const spec = resolveAcpSpawnSpec(config.command, config.args ?? []);
+  const spec = resolveAcpSpawnSpec(config.command, config.args ?? [], permissionMode);
   const child = spawn(spec.command, spec.args, {
     cwd,
     env: applyBundledAcpEnvDefaults(config, permissionMode, buildAcpChildEnv(config.env)),

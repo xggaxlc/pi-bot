@@ -87,6 +87,18 @@ function methodLabel(method: AcpAuthMethodView): string {
   if (method.id === 'chat-gpt' || method.id === 'chatgpt') {
     return 'ChatGPT 订阅账号登录';
   }
+  if (method.id === 'internal' && /wechat/i.test(method.name)) {
+    return '微信登录（CodeBuddy 中国版）';
+  }
+  if (method.id === 'external' && /google|github/i.test(method.name)) {
+    return 'Google / GitHub 登录（CodeBuddy 国际版）';
+  }
+  if (method.id === 'iOA') {
+    return '腾讯 iOA 登录（CodeBuddy iOA 版）';
+  }
+  if (method.id === 'selfhosted') {
+    return '企业私有部署域名登录（CodeBuddy）';
+  }
   return method.name;
 }
 
@@ -106,6 +118,18 @@ function methodHint(method: AcpAuthMethodView): string | undefined {
   }
   if (method.id === 'chat-gpt' || method.id === 'chatgpt') {
     return '使用 ChatGPT 账号授权登录；若使用自定义模型或 API Key，无需选择此项。';
+  }
+  if (method.id === 'internal' && /wechat/i.test(method.name)) {
+    return '在部署 pi-bot 的机器上打开浏览器完成微信登录；若已在本机 CLI 登录或配置了 CODEBUDDY_API_KEY，可直接点「测试」使用。';
+  }
+  if (method.id === 'external' && /google|github/i.test(method.name)) {
+    return '在部署 pi-bot 的机器上打开浏览器完成授权登录；若已在本机 CLI 登录，可直接点「测试」使用。';
+  }
+  if (method.id === 'iOA') {
+    return '使用企业 iOA 账号完成授权登录；若已在本机 CLI 登录，可直接点「测试」使用。';
+  }
+  if (method.id === 'selfhosted') {
+    return '使用企业自建 CodeBuddy 服务域名完成登录。';
   }
   return method.description;
 }

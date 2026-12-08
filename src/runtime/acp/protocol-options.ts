@@ -23,6 +23,7 @@ import {
   AcpUsageView,
 } from '../../contracts/acp.js';
 import { ACP_AUTH_REQUIRED_MESSAGE } from '../../domain/acp-config.js';
+import type { AcpTurnTokenUsage } from './manager/types.js';
 
 /** `fetch` used to be here: a URL fetch is an outbound request, not a read, so `read_only` must not allow it. */
 const READ_ONLY_TOOL_KINDS = new Set(['read', 'search', 'think']);
@@ -380,10 +381,119 @@ export function parseAcpUsageJson(
   };
 }
 
+export function extractAcpToolMetaName(meta: unknown): string | undefined {
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return undefined;
+  const rec = meta as Record<string, unknown>;
+  for (const key of ['codebuddy.ai/toolName', 'toolName']) {
+    const val = rec[key];
+    if (typeof val === 'string' && val.trim()) {
+      return val.trim();
+    }
+  }
+  return undefined;
+}
+
+function nonNegTokenInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+}
+
+function asPlainObject(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/**
+ * 从 ACP `usage_update` 的 `_meta.usage` 提取本轮 LLM 调用的 token 用量（如 CodeBuddy Code CLI 不在
+ * `PromptResponse` 上返回 `usage`，而是每次模型响应通过 `usage_update._meta.usage` 逐次上报）。
+ */
+export function extractAcpUsageUpdateTokenUsage(update: {
+  _meta?: unknown;
+}): { messageId?: string; usage: AcpTurnTokenUsage } | undefined {
+  const meta = asPlainObject(update._meta);
+  if (!meta) return undefined;
+  const raw = asPlainObject(meta.usage);
+  if (!raw) return undefined;
+
+  const hasTokenField = [
+    'prompt_tokens',
+    'completion_tokens',
+    'total_tokens',
+    'inputTokens',
+    'outputTokens',
+  ].some((key) => typeof raw[key] === 'number' && Number.isFinite(raw[key]));
+  if (!hasTokenField) return undefined;
+
+  const promptDetails = asPlainObject(raw.prompt_tokens_details);
+  const completionDetails = asPlainObject(raw.completion_tokens_details);
+
+  const cachedRead =
+    nonNegTokenInt(raw.cache_read_input_tokens) ||
+    nonNegTokenInt(raw.prompt_cache_hit_tokens) ||
+    nonNegTokenInt(promptDetails?.cached_tokens) ||
+    nonNegTokenInt(raw.cachedReadTokens ?? raw.cachedInputTokens);
+  const cachedWrite =
+    nonNegTokenInt(raw.cache_creation_input_tokens) ||
+    nonNegTokenInt(raw.prompt_cache_write_tokens) ||
+    nonNegTokenInt(raw.cachedWriteTokens ?? raw.cacheWriteInputTokens);
+
+  const rawPrompt = nonNegTokenInt(raw.prompt_tokens ?? raw.inputTokens);
+  const rawMiss =
+    typeof raw.prompt_cache_miss_tokens === 'number' &&
+    Number.isFinite(raw.prompt_cache_miss_tokens) &&
+    raw.prompt_cache_miss_tokens >= 0
+      ? Math.round(raw.prompt_cache_miss_tokens)
+      : undefined;
+
+  const inputTokens =
+    rawMiss !== undefined && rawMiss + cachedRead === rawPrompt
+      ? rawMiss
+      : raw.prompt_tokens !== undefined
+        ? Math.max(0, rawPrompt - cachedRead - cachedWrite)
+        : nonNegTokenInt(raw.inputTokens);
+
+  const outputTokens = nonNegTokenInt(raw.completion_tokens ?? raw.outputTokens);
+  const thought =
+    nonNegTokenInt(raw.completion_thinking_tokens) ||
+    nonNegTokenInt(completionDetails?.reasoning_tokens) ||
+    nonNegTokenInt(raw.thoughtTokens ?? raw.reasoningOutputTokens);
+  const reportedTotal = nonNegTokenInt(raw.total_tokens ?? raw.totalTokens);
+  const totalTokens = Math.max(
+    reportedTotal,
+    inputTokens + outputTokens + cachedRead + cachedWrite,
+  );
+
+  const rawMessageId = meta['codebuddy.ai/messageId'];
+  const messageId =
+    typeof rawMessageId === 'string' && rawMessageId.trim() ? rawMessageId.trim() : undefined;
+
+  return {
+    ...(messageId ? { messageId } : {}),
+    usage: {
+      inputTokens,
+      outputTokens,
+      cachedReadTokens: cachedRead,
+      cachedWriteTokens: cachedWrite,
+      ...(thought > 0 ? { thoughtTokens: thought } : {}),
+      totalTokens,
+    },
+  };
+}
+
 export function extractToolUpdateOutput(update: {
   rawOutput?: unknown;
   content?: unknown;
+  status?: unknown;
+  rawInput?: unknown;
 }): string | undefined {
+  // 参数流式分片阶段（尚未执行完成）：部分 CLI（如 CodeBuddy）会在 `content` 放半截 JSON 参数，不能当工具输出。
+  if (
+    update.rawOutput === undefined &&
+    update.status === undefined &&
+    update.rawInput !== undefined
+  ) {
+    return undefined;
+  }
   const parts: string[] = [];
   if (Array.isArray(update.content)) {
     for (const item of update.content) {
@@ -408,6 +518,23 @@ export function extractToolUpdateOutput(update: {
   if (parts.length > 0) return parts.join('\n');
   if (typeof update.rawOutput === 'string') return update.rawOutput;
   if (update.rawOutput !== undefined && update.rawOutput !== null) {
+    if (Array.isArray(update.rawOutput)) {
+      const textItems = update.rawOutput.filter(
+        (item): item is { type: string; text: string } =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          (item as { type?: unknown }).type === 'text' &&
+          typeof (item as { text?: unknown }).text === 'string',
+      );
+      if (textItems.length > 0 && textItems.length === update.rawOutput.length) {
+        return textItems.map((item) => item.text).filter(Boolean).join('\n');
+      }
+    } else if (typeof update.rawOutput === 'object') {
+      const rec = update.rawOutput as { type?: unknown; text?: unknown };
+      if (rec.type === 'text' && typeof rec.text === 'string') {
+        return rec.text;
+      }
+    }
     try {
       return JSON.stringify(update.rawOutput, null, 2);
     } catch {

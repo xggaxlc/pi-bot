@@ -19,6 +19,8 @@ import {
   AcpClientError,
   buildNewSessionRequest,
   errorMessageOf,
+  extractAcpToolMetaName,
+  extractAcpUsageUpdateTokenUsage,
   extractToolUpdateOutput,
   isAuthRequiredError,
   mapAuthMethods,
@@ -93,6 +95,36 @@ function extractAcpPromptTokenUsage(response: { usage?: unknown; _meta?: unknown
     cachedReadTokens: cachedRead,
     cachedWriteTokens: cachedWrite,
     ...(thought > 0 ? { thoughtTokens: thought } : {}),
+    totalTokens,
+  };
+}
+
+function aggregateAcpTurnTokenUsage(
+  items: Iterable<AcpTurnTokenUsage>,
+): AcpTurnTokenUsage | undefined {
+  let count = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cachedReadTokens = 0;
+  let cachedWriteTokens = 0;
+  let thoughtTokens = 0;
+  let totalTokens = 0;
+  for (const item of items) {
+    count += 1;
+    inputTokens += item.inputTokens;
+    outputTokens += item.outputTokens;
+    cachedReadTokens += item.cachedReadTokens;
+    cachedWriteTokens += item.cachedWriteTokens;
+    thoughtTokens += item.thoughtTokens ?? 0;
+    totalTokens += item.totalTokens;
+  }
+  if (count === 0) return undefined;
+  return {
+    inputTokens,
+    outputTokens,
+    cachedReadTokens,
+    cachedWriteTokens,
+    ...(thoughtTokens > 0 ? { thoughtTokens } : {}),
     totalTokens,
   };
 }
@@ -442,6 +474,8 @@ export async function executePromptTurn(
     const toolCalls: string[] = [];
     const seenToolIds = new Set<string>();
     let lastUsage: { used: number; size: number } | undefined;
+    const streamUsageByMessage = new Map<string, AcpTurnTokenUsage>();
+    let streamUsageSeq = 0;
 
     const idleTimeoutMs = this.promptIdleTimeoutMs ?? timeoutSec * 1000;
     const maxWallClockMs =
@@ -485,12 +519,15 @@ export async function executePromptTurn(
           seenToolIds.add(update.toolCallId);
           toolCalls.push(label);
         }
+        const metaName = extractAcpToolMetaName((update as { _meta?: unknown })._meta);
+        const toolName =
+          (typeof update.name === 'string' && update.name ? update.name : undefined) ?? metaName;
         input.onProgress?.(`\n[ACP 工具] ${label}\n`);
         input.onUpdate?.({
           type: 'tool_call',
           callId: update.toolCallId,
           title: label,
-          name: typeof update.name === 'string' && update.name ? update.name : undefined,
+          name: toolName,
           kind: typeof update.kind === 'string' && update.kind ? update.kind : undefined,
           status: typeof update.status === 'string' && update.status ? update.status : 'running',
           rawInput: update.rawInput,
@@ -501,12 +538,15 @@ export async function executePromptTurn(
           seenToolIds.add(update.toolCallId);
           toolCalls.push(label);
         }
+        const metaName = extractAcpToolMetaName((update as { _meta?: unknown })._meta);
+        const toolName =
+          (typeof update.name === 'string' && update.name ? update.name : undefined) ?? metaName;
         const output = extractToolUpdateOutput(update);
         input.onUpdate?.({
           type: 'tool_call_update',
           callId: update.toolCallId,
           title: label,
-          name: typeof update.name === 'string' && update.name ? update.name : undefined,
+          name: toolName,
           kind: typeof update.kind === 'string' && update.kind ? update.kind : undefined,
           status: typeof update.status === 'string' && update.status ? update.status : undefined,
           ...(update.rawInput !== undefined ? { rawInput: update.rawInput } : {}),
@@ -526,6 +566,11 @@ export async function executePromptTurn(
         ) {
           lastUsage = { used: Math.round(rawUsed), size: Math.round(rawSize) };
           input.onUpdate?.({ type: 'usage', ...lastUsage });
+        }
+        const streamedUsage = extractAcpUsageUpdateTokenUsage(update as { _meta?: unknown });
+        if (streamedUsage) {
+          const key = streamedUsage.messageId ?? `#${++streamUsageSeq}`;
+          streamUsageByMessage.set(key, streamedUsage.usage);
         }
       } else if (update.sessionUpdate === 'config_option_update') {
         const parsed = parseConfigOptions(update.configOptions);
@@ -593,7 +638,9 @@ export async function executePromptTurn(
 
       this.pool.armIdleTimer(entry);
       const thinking = thinkingChunks.join('');
-      const tokenUsage = extractAcpPromptTokenUsage(response);
+      const tokenUsage =
+        extractAcpPromptTokenUsage(response) ??
+        aggregateAcpTurnTokenUsage(streamUsageByMessage.values());
       const resolvedModel = entry.appliedModel ?? targetModel ?? entry.initialModel ?? requestedModel;
       return {
         sessionId: entry.sessionId,

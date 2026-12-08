@@ -119,7 +119,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
           <span>外部智能体 (ACP)</span>
         </h2>
         <p className="text-[11.5px] text-[var(--text-muted)] mt-0.5 leading-relaxed">
-          通过 Agent Client Protocol 挂载官方编码智能体（如 Google Antigravity、OpenAI Codex），Bot 可将复杂编码任务整体委派给它执行。
+          通过 Agent Client Protocol 挂载官方编码智能体（如 Google Antigravity、OpenAI Codex、CodeBuddy Code），Bot 可将复杂编码任务整体委派给它执行。
         </p>
       </div>
 

@@ -8,10 +8,12 @@ import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 import { isProtectedSecretsTarget } from '../approval-helpers.js';
 import type { PluginServices } from '../services.js';
 import {
+  extractAcpToolMetaName,
   selectAllowPermissionOutcome,
   selectPermissionOutcome,
   selectRejectPermissionOutcome,
 } from './protocol-options.js';
+import { mapAcpToolKindToRegisteredName } from './tool-mapping.js';
 
 const DEFAULT_APPROVAL_WAIT_MS = 5 * 60 * 1000;
 const FALLBACK_POLL_MS = 250;
@@ -77,18 +79,57 @@ interface MappedToolCall {
   displayReason: string;
 }
 
+function inferToolKindFromName(rawName: string): string {
+  if (!rawName) return '';
+  const registered = mapAcpToolKindToRegisteredName(undefined, rawName);
+  switch (registered) {
+    case 'bash':
+      return 'execute';
+    case 'read':
+    case 'list_dir':
+    case 'glob':
+    case 'grep':
+    case 'todo_read':
+    case 'skill_list':
+    case 'skill_read':
+    case 'tool_search':
+      return 'read';
+    case 'write':
+    case 'edit':
+      return 'edit';
+    case 'web_fetch':
+    case 'web_search':
+      return 'fetch';
+    case 'acp_plan':
+      return 'think';
+    default:
+      return '';
+  }
+}
+
+function resolvePermissionToolInfo(toolCall: RequestPermissionRequest['toolCall']): {
+  rawName: string;
+  effectiveKind: string;
+} {
+  const kind = typeof toolCall?.kind === 'string' ? toolCall.kind : '';
+  const topName =
+    typeof (toolCall as { name?: unknown } | undefined)?.name === 'string'
+      ? String((toolCall as { name?: unknown }).name).trim()
+      : '';
+  const rawName =
+    topName || extractAcpToolMetaName((toolCall as { _meta?: unknown } | undefined)?._meta) || '';
+  const effectiveKind = kind && kind !== 'other' ? kind : inferToolKindFromName(rawName);
+  return { rawName, effectiveKind };
+}
+
 function mapAcpPermissionToolCall(
   agentId: string,
   cwd: string,
   params: RequestPermissionRequest,
 ): MappedToolCall {
   const toolCall = params.toolCall;
-  const kind = typeof toolCall?.kind === 'string' ? toolCall.kind : '';
+  const { rawName, effectiveKind: kind } = resolvePermissionToolInfo(toolCall);
   const title = typeof toolCall?.title === 'string' && toolCall.title.trim() ? toolCall.title.trim() : '';
-  const rawName =
-    typeof (toolCall as { name?: unknown } | undefined)?.name === 'string'
-      ? String((toolCall as { name?: unknown }).name).trim()
-      : '';
   const rawInput = asRecord(toolCall?.rawInput);
   const paths = extractPaths(cwd, rawInput, toolCall?.locations);
   const primaryPath = paths[0];
@@ -114,7 +155,11 @@ function mapAcpPermissionToolCall(
   } else if (kind === 'edit' || kind === 'delete' || kind === 'move') {
     evalTool = 'write';
     evalArgs = { path: primaryPath ?? cwd };
-    displayTool = kind === 'edit' ? 'edit' : `acp_${kind}`;
+    if (kind === 'edit') {
+      displayTool = rawName.toLowerCase() === 'write' ? 'write' : 'edit';
+    } else {
+      displayTool = `acp_${kind}`;
+    }
   }
 
   const displayArgs: Record<string, unknown> = {
@@ -177,8 +222,10 @@ export function createAcpPermissionHandler(
     const mode = config?.permissionMode ?? 'follow_policy';
     const options = params.options ?? [];
 
+    const { effectiveKind } = resolvePermissionToolInfo(params.toolCall);
+
     if (mode === 'auto_allow' || mode === 'read_only' || mode === 'deny_all') {
-      return selectPermissionOutcome(mode, params.toolCall?.kind, options);
+      return selectPermissionOutcome(mode, effectiveKind || params.toolCall?.kind, options);
     }
 
     const rawInput = asRecord(params.toolCall?.rawInput);
@@ -198,7 +245,7 @@ export function createAcpPermissionHandler(
       }
     }
 
-    if (mode === 'follow_policy' && params.toolCall?.kind === 'think') {
+    if (mode === 'follow_policy' && effectiveKind === 'think') {
       return selectAllowPermissionOutcome(options, false);
     }
 
