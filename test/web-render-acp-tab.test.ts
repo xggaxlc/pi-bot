@@ -27,6 +27,9 @@ const { getToolInputSummary } = await importWeb<{
 const { CreateBotModal } = await importWeb<{ CreateBotModal: any }>('components/CreateBotModal');
 const { AcpDirectControls } = await importWeb<{ AcpDirectControls: any }>('features/chat/ChatInputBar');
 const { SidebarBotRow } = await importWeb<{ SidebarBotRow: any }>('features/sidebar/SidebarBotRow');
+const { formatAcpSidebarLabel } = await importWeb<{
+  formatAcpSidebarLabel: (acpAgentId?: string | null) => string;
+}>('features/sidebar/sidebarHelpers');
 const { RuntimeSection } = await importWeb<{ RuntimeSection: any }>('features/inspector/RuntimeSection');
 const {
   AcpUsageQuota,
@@ -917,4 +920,83 @@ test('AcpUsageQuota：格式化工具函数、三种状态渲染与 AcpTabView �
   assert.equal(codexTabHtml.includes('<span>额度</span>'), false);
   assert.ok(codexTabHtml.includes('还可快速接入官方预设'));
   assert.ok(codexTabHtml.includes('Google Antigravity'));
+});
+
+test('SidebarBotRow：ACP 平台标签移至名称下方副标题行，并将 antigravity 简写为小写 agy', async () => {
+  assert.equal(formatAcpSidebarLabel('antigravity'), 'agy');
+  assert.equal(formatAcpSidebarLabel(' Antigravity '), 'agy');
+  assert.equal(formatAcpSidebarLabel('codex'), 'codex');
+  assert.equal(formatAcpSidebarLabel('codebuddy'), 'codebuddy');
+  assert.equal(formatAcpSidebarLabel('   '), '');
+  assert.equal(formatAcpSidebarLabel(undefined), '');
+
+  const agyHtml = await renderUi(
+    h(SidebarBotRow, {
+      bot: {
+        id: 'bot-agy',
+        name: '平台维护-Gemini',
+        acpAgentId: 'antigravity',
+      },
+      isActive: true,
+      running: false,
+      unread: 0,
+      pendingApprovalsCount: 0,
+      botSchedules: [],
+      onSelect: noop,
+      menuContent: null,
+    }),
+  );
+  assert.ok(agyHtml.includes('>平台维护-Gemini</span>'));
+  assert.ok(agyHtml.includes('>agy</span>'), 'antigravity 应简写为小写 agy');
+  assert.equal(agyHtml.includes('>antigravity</span>'), false, '侧栏行不再完整显示 antigravity');
+  assert.ok(agyHtml.includes('title="外部平台 · antigravity"'), '悬停提示仍保留完整平台 ID');
+  const subtitleStart = agyHtml.indexOf('data-bot-subtitle="true"');
+  const nameIdx = agyHtml.indexOf('>平台维护-Gemini</span>');
+  const agyIdx = agyHtml.indexOf('>agy</span>');
+  const idleIdx = agyHtml.indexOf('>空闲</span>');
+  assert.ok(nameIdx > -1 && subtitleStart > nameIdx, '副标题行应位于 Bot 名称之后');
+  assert.ok(agyIdx > subtitleStart && idleIdx > agyIdx, '平台短名应与状态同行且位于状态之前（agy · 空闲）');
+
+  const codebuddyRunningUnreadHtml = await renderUi(
+    h(SidebarBotRow, {
+      bot: {
+        id: 'bot-cb',
+        name: '平台维护-DEV-CodeBuddy',
+        acpAgentId: 'codebuddy',
+      },
+      isActive: false,
+      running: true,
+      unread: 3,
+      pendingApprovalsCount: 0,
+      botSchedules: [],
+      onSelect: noop,
+      menuContent: null,
+    }),
+  );
+  const cbSubtitleStart = codebuddyRunningUnreadHtml.indexOf('data-bot-subtitle="true"');
+  const cbUnreadIdx = codebuddyRunningUnreadHtml.indexOf('>3</span>');
+  const cbTagIdx = codebuddyRunningUnreadHtml.indexOf('>codebuddy</span>');
+  const cbNeedsIdx = codebuddyRunningUnreadHtml.indexOf('>需要你处理</span>');
+  assert.ok(cbUnreadIdx > -1 && cbUnreadIdx < cbSubtitleStart, '未读徽标应仍保留在名称行右侧');
+  assert.ok(cbTagIdx > cbSubtitleStart && cbNeedsIdx > cbTagIdx, 'codebuddy 与需要你处理应位于副标题行');
+  assert.ok(codebuddyRunningUnreadHtml.includes('正在思考与回复…'));
+
+  const plainHtml = await renderUi(
+    h(SidebarBotRow, {
+      bot: {
+        id: 'bot-plain',
+        name: '平台维护',
+      },
+      isActive: false,
+      running: true,
+      unread: 0,
+      pendingApprovalsCount: 0,
+      botSchedules: [],
+      onSelect: noop,
+      menuContent: null,
+    }),
+  );
+  assert.equal(plainHtml.includes('data-bot-acp-label='), false, '普通 Bot 不渲染外部平台短名');
+  assert.equal(plainHtml.includes('>·</span>'), false, '普通 Bot 副标题行不应多出分隔点');
+  assert.ok(plainHtml.includes('>正在思考与回复…</span>'));
 });

@@ -387,6 +387,17 @@ export function formatScheduleTooltip(botSchedules: ScheduledTask[]): string {
     .join('\n');
 }
 
+const ACP_SIDEBAR_LABEL_ALIAS: Record<string, string> = {
+  antigravity: 'agy',
+};
+
+/** 侧栏副标题展示用的外部平台短名（`antigravity` 简写为 `agy`）。 */
+export function formatAcpSidebarLabel(acpAgentId?: string | null): string {
+  const trimmed = acpAgentId?.trim() ?? '';
+  if (!trimmed) return '';
+  return ACP_SIDEBAR_LABEL_ALIAS[trimmed.toLowerCase()] ?? trimmed;
+}
+
 /** 检查某个 Bot 是否正在运行/回复。 */
 export function isBotCurrentlyActive(
   botId: string,
