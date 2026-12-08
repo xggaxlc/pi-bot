@@ -77,6 +77,8 @@ export function useChatScrollFollow(params: {
   const lastUnreadHydratedRef = useRef(unreadHydrated);
   const followingRef = useRef(true);
   const lastDistanceRef = useRef(Number.POSITIVE_INFINITY);
+  /** 上一次程序化贴底后的 `scrollTop`：内容增长只抬高 `scrollHeight`，用户上滚会把它变小。 */
+  const lastPinnedTopRef = useRef<number | undefined>(undefined);
   const lastMarkdownReadyRef = useRef(markdownReady);
 
   const initialPositionedRef = useRef(false);
@@ -246,6 +248,7 @@ export function useChatScrollFollow(params: {
     }
     container.scrollTo({ top: container.scrollHeight, behavior: 'auto' });
     lastDistanceRef.current = 0;
+    lastPinnedTopRef.current = container.scrollTop;
   }, []);
 
   const positionToDividerOrBottom = useCallback(
@@ -299,6 +302,17 @@ export function useChatScrollFollow(params: {
     }
 
     if (distance < FOLLOW_THRESHOLD) {
+      if (distance > prevDistance) {
+        // 本次滚动是远离底部：哪怕还没超过阈值，也先脱离；否则流式贴底会在下一个 token 把这点位移吃掉。
+        userInteractedInBotRef.current = true;
+        followingRef.current = false;
+        setShowScrollToBottom(true);
+        setActiveBotAutoReadAllowed(false);
+        if (scrollUpAnchorSeqRef.current === null && unreadAnchorSeqRef.current === null) {
+          scrollUpAnchorSeqRef.current = lastMaxUnreadSeqRef.current;
+        }
+        return;
+      }
       const wasFollowing = followingRef.current;
       followingRef.current = true;
       setShowScrollToBottom(false);
@@ -416,6 +430,15 @@ export function useChatScrollFollow(params: {
       handleUserActivity();
     };
 
+    // 滚轮向上是明确的「我要看历史」意图：立即脱离跟底，不等 scroll 事件与流式贴底抢时序。
+    const onWheelIntent = (event: WheelEvent) => {
+      if (event.deltaY >= 0) return;
+      const container = scrollContainerRef.current;
+      const target = event.target;
+      if (!container || !(target instanceof Node) || !container.contains(target)) return;
+      detachAutoFollow();
+    };
+
     const onFocus = () => {
       focusedRef.current = true;
       handleUserActivity();
@@ -517,6 +540,7 @@ export function useChatScrollFollow(params: {
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('keydown', handleUserActivity);
     window.addEventListener('wheel', handleUserActivity, { passive: true });
+    window.addEventListener('wheel', onWheelIntent, { passive: true });
     window.addEventListener('touchstart', handleUserActivity, { passive: true });
 
     return () => {
@@ -532,11 +556,12 @@ export function useChatScrollFollow(params: {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('keydown', handleUserActivity);
       window.removeEventListener('wheel', handleUserActivity);
+      window.removeEventListener('wheel', onWheelIntent);
       window.removeEventListener('touchstart', handleUserActivity);
       // fail-closed：聊天视图卸载后不允许其它后台路径误把当前 Bot 标为已读。
       setActiveBotAutoReadAllowed(false);
     };
-  }, [armIdleTimer, armResumeGrace, clearResumeGrace, confirmReadIfAllowed, positionToDividerOrBottom, setAnchor]);
+  }, [armIdleTimer, armResumeGrace, clearResumeGrace, confirmReadIfAllowed, detachAutoFollow, positionToDividerOrBottom, setAnchor]);
 
   useEffect(() => {
     const botId = activeBotId ?? null;
@@ -761,6 +786,23 @@ export function useChatScrollFollow(params: {
       })
     ) {
       return;
+    }
+    const container = scrollContainerRef.current;
+    const pinnedTop = lastPinnedTopRef.current;
+    if (container && pinnedTop !== undefined) {
+      const distance = container.scrollHeight - container.scrollTop - container.clientHeight;
+      // 流式内容增长只抬高 `scrollHeight`，不动 `scrollTop`；`scrollTop` 比上次贴底位置小，只可能是用户上滚。
+      // 此时必须立刻放弃跟随，否则每个 token 的贴底都会把人拉回底部，滚轮看起来完全失效。
+      if (distance > FOLLOW_THRESHOLD && container.scrollTop < pinnedTop - 2) {
+        followingRef.current = false;
+        lastDistanceRef.current = distance;
+        setShowScrollToBottom(true);
+        setActiveBotAutoReadAllowed(false);
+        if (scrollUpAnchorSeqRef.current === null && unreadAnchorSeqRef.current === null) {
+          scrollUpAnchorSeqRef.current = lastMaxUnreadSeqRef.current;
+        }
+        return;
+      }
     }
     scrollToBottom();
   }, [scrollToBottom]);
