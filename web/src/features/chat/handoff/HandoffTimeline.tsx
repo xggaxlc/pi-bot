@@ -8,6 +8,7 @@ import {
 import { ProcessStepGroup } from '../ProcessStepGroup';
 import { HandoffTraceItem } from './HandoffTraceItem';
 import { formatTime, resolveExecutorDisplayBot } from './handoffDescribe';
+import type { OpenAttachmentLightbox, OpenLightboxImage } from '../useAttachmentLightbox';
 
 /**
  * 执行控制台的**完整会话时间线**：按会话自己的顺序画每一行 —— 上一轮（复用分身会话时的更早一轮）的委派方消息与
@@ -26,6 +27,9 @@ export interface HandoffTimelineProps {
   timelineView?: HandoffTimelineView;
   allBots: BotConfig[];
   onOpenBot?: (botId: string) => void;
+  /** 弹窗自己的灯箱：图片附件与正文图片都从这里放大（弹窗拿不到 `ChatArea` 的灯箱状态）。 */
+  onOpenLightbox?: OpenAttachmentLightbox;
+  onOpenImage?: OpenLightboxImage;
 }
 
 export const HandoffTimeline: React.FC<HandoffTimelineProps> = ({
@@ -39,6 +43,8 @@ export const HandoffTimeline: React.FC<HandoffTimelineProps> = ({
   timelineView,
   allBots,
   onOpenBot,
+  onOpenLightbox,
+  onOpenImage,
 }) => {
   const view =
     timelineView ?? buildHandoffTimelineView(rows, { showThinking, showTools });
@@ -88,6 +94,8 @@ export const HandoffTimeline: React.FC<HandoffTimelineProps> = ({
             executorName={executorName}
             allBots={allBots}
             onOpenBot={onOpenBot}
+            onOpenLightbox={onOpenLightbox}
+            onOpenImage={onOpenImage}
           />
         );
       })}
