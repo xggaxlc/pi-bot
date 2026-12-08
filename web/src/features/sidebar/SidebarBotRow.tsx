@@ -10,6 +10,7 @@ import {
   BOT_STATUS_LABEL,
   botStatusHint,
   botStatusOf,
+  formatAcpSidebarLabel,
   formatScheduleTooltip,
   formatUnreadCount,
 } from './sidebarHelpers';
@@ -31,7 +32,7 @@ interface SidebarBotRowProps {
   menuContent: React.ReactNode;
 }
 
-/** 渲染单个 Bot 行：头像（含状态点）、名称、去噪后的单行副标题、至多 1 个右侧高优徽标及操作菜单。 */
+/** 渲染单个 Bot 行：头像（含状态点）、名称、副标题行（可选外部平台短名 + 状态）、至多 1 个右侧高优徽标及操作菜单。 */
 export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
   bot,
   isActive,
@@ -54,6 +55,8 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
   const runningSchedulesCount = botSchedules.filter((s) => Boolean(s.runningRunId)).length;
   const enabledSchedulesCount = botSchedules.filter((s) => s.enabled).length;
   const scheduleTooltip = formatScheduleTooltip(botSchedules);
+  const rawAcpAgentId = bot.acpAgentId?.trim() ?? '';
+  const acpLabel = formatAcpSidebarLabel(rawAcpAgentId);
 
   // 右侧至多保留 1 个最高优先级徽标：未读 > 待审批 > 定时任务
   const renderRightBadge = () => {
@@ -182,33 +185,41 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
 
         <div className="flex-1 min-w-0">
           <div className="flex min-w-0 items-center justify-between gap-1.5">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span
-                className={cn(
-                  'min-w-0 truncate text-[13px] leading-snug',
-                  isActive ? 'font-semibold text-[var(--text-primary)]' : 'font-medium text-[var(--text-primary)]',
-                )}
-              >
-                {bot.name}
-              </span>
-              {bot.acpAgentId && (
-                <span
-                  title={`外部平台 · ${bot.acpAgentId}`}
-                  className="shrink-0 max-w-[96px] truncate text-[10.5px] font-mono font-medium text-[var(--accent-brand)] opacity-85"
-                >
-                  {bot.acpAgentId}
-                </span>
+            <span
+              title={bot.name}
+              className={cn(
+                'min-w-0 flex-1 truncate text-[13px] leading-snug',
+                isActive ? 'font-semibold text-[var(--text-primary)]' : 'font-medium text-[var(--text-primary)]',
               )}
-            </div>
+            >
+              {bot.name}
+            </span>
             {renderRightBadge()}
           </div>
 
-          <div className="mt-0.5 flex items-center gap-1 min-w-0 text-[11px] leading-tight">
+          <div
+            data-bot-subtitle="true"
+            className="mt-0.5 flex items-center gap-1 min-w-0 text-[11px] leading-tight"
+          >
+            {acpLabel && (
+              <>
+                <span
+                  data-bot-acp-label={rawAcpAgentId}
+                  title={`外部平台 · ${rawAcpAgentId}`}
+                  className="shrink-0 max-w-[76px] truncate text-[10.5px] font-mono font-medium text-[var(--text-secondary)]"
+                >
+                  {acpLabel}
+                </span>
+                <span aria-hidden="true" className="shrink-0 text-[var(--text-muted)]">
+                  ·
+                </span>
+              </>
+            )}
             {status === 'running' ? (
               <span
                 data-bot-status={status}
                 title={botStatusHint(status, unread)}
-                className="truncate text-[var(--text-muted)]"
+                className="min-w-0 truncate text-[var(--text-muted)]"
               >
                 正在思考与回复…
               </span>
@@ -217,12 +228,15 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
                 <span
                   data-bot-status={status}
                   title={botStatusHint(status, unread)}
-                  className={cn('shrink-0 whitespace-nowrap', BOT_STATUS_CLASS[status])}
+                  className={cn(
+                    running ? 'shrink-0 whitespace-nowrap' : 'min-w-0 truncate',
+                    BOT_STATUS_CLASS[status],
+                  )}
                 >
                   {BOT_STATUS_LABEL[status]}
                 </span>
                 {running && (
-                  <span className="truncate text-[var(--text-muted)]">· 正在思考与回复…</span>
+                  <span className="min-w-0 truncate text-[var(--text-muted)]">· 正在思考与回复…</span>
                 )}
               </>
             )}
