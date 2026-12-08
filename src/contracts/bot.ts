@@ -140,7 +140,6 @@ export interface BotTemplateSummary {
 export interface BotTemplateDetail extends BotTemplateSummary {
   thinkingLevel?: ThinkingLevel;
   plugins?: PluginOverride;
-  security?: SecurityOverride;
   soul: string;
 }
 

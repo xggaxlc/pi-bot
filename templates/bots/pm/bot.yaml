@@ -6,7 +6,3 @@ avatar:
   color: "#0d9488"
   shape: squircle
 thinkingLevel: high
-security:
-  rules:
-    fs.write.inside: ask
-    shell: ask

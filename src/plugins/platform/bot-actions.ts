@@ -216,7 +216,7 @@ export async function handleBotsCreate(args: PlatformToolArgs, ctx: ActionContex
       if (!ctx.services.store.getTemplate(template)) {
         return toolError(`创建 Bot 失败：模板「${template}」不存在。请先用 templates.list 查看可用模板。`);
       }
-      bot = ctx.services.store.createBotFromTemplate(template, { ...baseInput, inheritSecurity: false });
+      bot = ctx.services.store.createBotFromTemplate(template, baseInput);
     } else {
       bot = ctx.services.store.createBot(baseInput);
     }

@@ -203,10 +203,6 @@ export function registerBots(app: Hono, platform: Platform): void {
             acpModel,
             acpThinkingLevel,
             group: body.group ?? null,
-            // An ACP bot runs an external CLI as this user; a template's `security` was written for a
-            // model-driven bot, so it is not carried over — the delegate path keeps the global policy and its own
-            // per-call `acp.delegate` approval.
-            ...(acpAgentId ? { inheritSecurity: false } : {}),
           })
         : platform.store.createBot({
             name: body.name,

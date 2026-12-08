@@ -15,7 +15,6 @@ const templateBodySchema = obj(
     avatar: opt(obj({}, { open: true })),
     thinkingLevel: opt(oneOf(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const)),
     plugins: opt(obj({}, { open: true })),
-    security: opt(obj({}, { open: true })),
     soul: opt(unknown()),
   },
   { open: true },
@@ -44,7 +43,6 @@ export function registerTemplates(app: Hono, platform: Platform): void {
       avatar?: BotConfig['avatar'];
       thinkingLevel?: ThinkingLevel;
       plugins?: BotConfig['plugins'];
-      security?: BotConfig['security'];
       soul?: string;
     };
     if (!body.name || typeof body.name !== 'string' || !body.name.trim()) {
@@ -61,7 +59,6 @@ export function registerTemplates(app: Hono, platform: Platform): void {
         avatar: body.avatar,
         thinkingLevel: body.thinkingLevel,
         plugins: body.plugins,
-        security: body.security,
         soul: body.soul,
       });
       return c.json(created, 201);
@@ -70,7 +67,7 @@ export function registerTemplates(app: Hono, platform: Platform): void {
     }
   });
 
-  /** `GET /api/templates/:id` — get full template detail including soul, plugins and security. */
+  /** `GET /api/templates/:id` — get full template detail including soul and plugins. */
   app.get('/api/templates/:id', (c) => {
     try {
       const template = platform.store.getTemplate(c.req.param('id'));
@@ -91,7 +88,6 @@ export function registerTemplates(app: Hono, platform: Platform): void {
       avatar?: BotConfig['avatar'];
       thinkingLevel?: ThinkingLevel;
       plugins?: BotConfig['plugins'];
-      security?: BotConfig['security'];
       soul?: string;
     };
     if (!body.name || typeof body.name !== 'string' || !body.name.trim()) {
@@ -108,7 +104,6 @@ export function registerTemplates(app: Hono, platform: Platform): void {
         avatar: body.avatar,
         thinkingLevel: body.thinkingLevel,
         plugins: body.plugins,
-        security: body.security,
         soul: body.soul,
       });
       return c.json(saved);

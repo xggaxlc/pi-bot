@@ -11,8 +11,3 @@ plugins:
     - shell
   remove:
     - coding
-security:
-  rules:
-    fs.read.outside: allow
-    fs.write.outside: allow
-    shell.dangerous: ask

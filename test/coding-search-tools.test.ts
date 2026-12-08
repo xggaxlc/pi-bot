@@ -349,7 +349,8 @@ test('approvals & risk-classifier: classify grep/glob as fs.read.* and allow rea
     });
     const reviewerBot = platform.store.saveBot({
       ...createdReviewer,
-      security: reviewerTpl.security,
+      // 模板不再携带安全策略：这条测试显式写入只读规则，保持原测试意图（grep/glob 放行、bash 拒绝）。
+      security: { rules: { 'fs.write.inside': 'deny', shell: 'deny' } },
     });
 
     const approvals = createApprovals({

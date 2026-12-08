@@ -71,6 +71,7 @@ test('GET/PUT /api/templates/:id round-trips soul and full configuration', async
       avatar: { shape: 'hexagon', color: '#3b82f6' },
       thinkingLevel: 'high',
       plugins: { add: ['coding', 'shell'] },
+      // 老客户端仍可能传 security：模板不接受该字段，响应与磁盘都不应出现。
       security: { rules: { shell: 'ask' } },
       soul: newSoul,
     }),
@@ -83,6 +84,12 @@ test('GET/PUT /api/templates/:id round-trips soul and full configuration', async
   assert.deepEqual(putBody.avatar, { shape: 'hexagon', color: '#3b82f6' });
   assert.equal(putBody.thinkingLevel, 'high');
   assert.equal(putBody.soul, newSoul);
+  assert.equal(putBody.security, undefined, 'template must not accept security');
+  assert.equal(
+    fs.readFileSync(path.join(templateDir('dev'), 'bot.yaml'), 'utf-8').includes('security:'),
+    false,
+    'security must not be written to bot.yaml',
+  );
 
   // Re-read with GET
   const verifyRes = await app.request('/api/templates/dev');
@@ -220,6 +227,71 @@ test('POST /api/bots with template respects custom avatar and soul if provided (
   const bot = (await res.json()) as { id: string; name: string; avatar: unknown };
   assert.deepEqual(bot.avatar, customAvatar, 'bot uses customized avatar instead of template default');
   assert.equal(platform.store.readSoul(bot.id), customSoul, 'bot uses customized soul instead of template default');
+});
+
+test('POST /api/bots from reviewer template does not inherit security', async () => {
+  const res = await app.request('/api/bots', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'ReviewerFromTemplate', template: 'reviewer' }),
+  });
+  assert.equal(res.status, 200);
+  const bot = (await res.json()) as { id: string; security?: unknown };
+  assert.equal(bot.security, undefined, 'template creation must not carry a security policy');
+  assert.equal(platform.store.getBot(bot.id)?.security, undefined);
+
+  // 即便模板来源 Bot 自己带 security，存成模板时也不落盘，再从模板建 Bot 同样不带。
+  const privileged = (await json(
+    await app.request('/api/bots', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'PrivilegedTemplateSource' }),
+    }),
+  )) as { id: string };
+  await app.request(`/api/bots/${privileged.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ security: { preset: 'open', rules: { shell: 'allow' } } }),
+  });
+  const saved = await app.request(`/api/bots/${privileged.id}/template`, { method: 'POST' });
+  assert.equal(saved.status, 200);
+  const savedId = (await json(saved)).templateId as string;
+  assert.equal(platform.store.getTemplate(savedId)?.security, undefined, 'saved template drops security');
+  assert.equal(
+    fs.readFileSync(path.join(templateDir(savedId), 'bot.yaml'), 'utf-8').includes('security:'),
+    false,
+    'saving a bot as a template must not write security to bot.yaml',
+  );
+  const fromSaved = await app.request('/api/bots', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'FromPrivilegedTemplate', template: savedId }),
+  });
+  assert.equal(fromSaved.status, 200);
+  assert.equal(((await fromSaved.json()) as { security?: unknown }).security, undefined);
+});
+
+test('legacy template yaml with security is read without error and ignored', async () => {
+  const dir = templateDir('legacy-security');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'bot.yaml'),
+    'name: Legacy\nsecurity:\n  rules:\n    shell: deny\n',
+    'utf-8',
+  );
+  fs.writeFileSync(path.join(dir, 'SOUL.md'), '# legacy\n', 'utf-8');
+
+  const tpl = platform.store.getTemplate('legacy-security');
+  assert.ok(tpl, 'legacy template still loads');
+  assert.equal(tpl.security, undefined, 'residual security field is silently ignored');
+
+  const created = await app.request('/api/bots', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'LegacySecurityBot', template: 'legacy-security' }),
+  });
+  assert.equal(created.status, 200);
+  assert.equal(((await created.json()) as { security?: unknown }).security, undefined);
 });
 
 test('DELETE /api/templates/:id 删目录不写墓碑，再查返回 404', async () => {
