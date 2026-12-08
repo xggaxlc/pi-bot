@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PATHS, ensureDir } from '../config.js';
 import { readJson, readText, readYaml, writeTextAtomic, writeYaml } from '../util/files.js';
-import type { SecurityOverride } from './security.js';
 import type { BotAvatar, BotConfig, PluginOverride, ThinkingLevel } from './types.js';
 import { slug } from './ids.js';
 
@@ -12,6 +11,9 @@ import { slug } from './ids.js';
  * There is only one kind of template: user templates in their own data directory.
  * When a Bot is created from a template, it is a one-off deep copy — editing the
  * template afterwards has no effect on existing Bots.
+ *
+ * A template carries the persona (SOUL), title, avatar, thinking level and plugins — never a security policy.
+ * Security comes from the global `security.yaml` preset plus the bot's own `bot.yaml` override.
  */
 export interface BotTemplate {
   id: string;
@@ -21,7 +23,6 @@ export interface BotTemplate {
   avatar: BotAvatar;
   thinkingLevel?: ThinkingLevel;
   plugins?: PluginOverride;
-  security?: SecurityOverride;
   soul: string;
 }
 
@@ -35,7 +36,6 @@ export interface BotTemplateInput {
   avatar?: BotConfig['avatar'];
   thinkingLevel?: ThinkingLevel;
   plugins?: BotConfig['plugins'];
-  security?: BotConfig['security'];
   soul: string;
 }
 
@@ -92,6 +92,8 @@ export function templateIdsIn(dir: string): string[] {
 export function readBotTemplate(dir: string, id: string): BotTemplate | undefined {
   const file = path.join(dir, id, 'bot.yaml');
   if (!fs.existsSync(file)) return undefined;
+  // The parser returns plain objects and unknown keys are dropped by the shape below, so a legacy template that
+  // still has `security:` is read without error and that field is silently ignored (templates no longer carry policy).
   const raw = readYaml<Partial<BotTemplate>>(file, {});
   return {
     id,
@@ -101,7 +103,6 @@ export function readBotTemplate(dir: string, id: string): BotTemplate | undefine
     avatar: raw.avatar ?? { icon: 'bot', shape: 'squircle', color: '#64748b' },
     thinkingLevel: raw.thinkingLevel,
     plugins: raw.plugins,
-    security: raw.security,
     soul: readText(path.join(dir, id, 'SOUL.md')),
   };
 }
@@ -151,7 +152,6 @@ export function saveBotAsTemplate(
       avatar: bot.avatar,
       thinkingLevel: bot.thinkingLevel,
       plugins: bot.plugins,
-      security: bot.security,
     },
     soul,
   );
@@ -184,7 +184,6 @@ export function createBotTemplate(data: BotTemplateInput): BotTemplate {
       avatar,
       thinkingLevel: data.thinkingLevel,
       plugins: data.plugins,
-      security: data.security,
     },
     data.soul,
   );
@@ -209,7 +208,6 @@ export function saveBotTemplate(templateId: string, data: BotTemplateInput): Bot
       avatar: data.avatar !== undefined ? data.avatar : existing.avatar,
       thinkingLevel: data.thinkingLevel !== undefined ? data.thinkingLevel : existing.thinkingLevel,
       plugins: data.plugins !== undefined ? data.plugins : existing.plugins,
-      security: data.security !== undefined ? data.security : existing.security,
     },
     data.soul,
   );

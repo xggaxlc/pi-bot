@@ -27,6 +27,9 @@ test('1. 目录不存在时拷 7 个；目录已存在为空时不拷', () => {
   const shipped = repoTemplateIds();
   assert.deepEqual(shipped, ['assistant', 'dev', 'ops', 'pm', 'researcher', 'reviewer', 'tester']);
   assert.deepEqual(store1.listTemplates().map((t) => t.id).sort(), shipped.sort());
+  for (const id of shipped) {
+    assert.equal(store1.getTemplate(id)?.security, undefined, `${id} template must not carry security`);
+  }
 
   // User deletes all templates, leaving templates/bots/ as an empty directory
   for (const id of shipped) {

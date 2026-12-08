@@ -372,9 +372,9 @@ export class DomainStore {
   /**
    * Create a bot from a template, addressed by its id.
    *
-   * A template is a **one-off copy** of title / avatar / thinkingLevel / plugins / security / soul. The bot
-   * does not record where it came from: afterwards the two are unrelated, and editing the template does not
-   * affect the bot.
+   * A template is a **one-off copy** of title / avatar / thinkingLevel / plugins / soul. Templates never carry
+   * a security policy: security comes from the global preset plus the bot's own override. The bot does not
+   * record where it came from: afterwards the two are unrelated, and editing the template does not affect the bot.
    */
   createBotFromTemplate(
     templateId: string,
@@ -394,8 +394,6 @@ export class DomainStore {
       defaultEnv?: string;
       maxDepth?: number;
       id?: string;
-      /** Bot 工具调用时传 false，避免从自定义模板继承高危安全规则。 */
-      inheritSecurity?: boolean;
     } = {},
   ): BotConfig {
     validateTemplateId(templateId);
@@ -417,7 +415,7 @@ export class DomainStore {
       acpThinkingLevel: options.acpThinkingLevel,
       group: options.group ?? null,
       plugins: options.plugins ?? template.plugins,
-      security: options.inheritSecurity === false ? undefined : template.security,
+      security: undefined,
       defaultEnv: options.defaultEnv,
       maxDepth: options.maxDepth,
       createdAt: Date.now(),

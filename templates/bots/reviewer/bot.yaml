@@ -9,7 +9,3 @@ thinkingLevel: high
 plugins:
   add:
     - coding
-security:
-  rules:
-    fs.write.inside: deny
-    shell: deny

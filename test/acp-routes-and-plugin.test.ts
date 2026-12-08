@@ -339,7 +339,7 @@ test('ACP 插件工具 (acp_list / acp_run)、外包边界、secrets 防护与�
   }
 });
 
-test('ACP Bot 边界：acpModel 校验、模板不继承 security、克隆清掉委托绑定', async () => {
+test('ACP Bot 边界：acpModel 校验、模板不携带 security、克隆清掉委托绑定', async () => {
   await apiJson('PUT', '/api/acp/model-agent', {
     name: 'Model Agent',
     command: process.execPath,
@@ -377,7 +377,7 @@ test('ACP Bot 边界：acpModel 校验、模板不继承 security、克隆清掉
   assert.equal(clone.data.acpAgentId, undefined);
   assert.equal(clone.data.acpModel, undefined);
 
-  // 带 acpAgentId 从模板创建：不继承模板的 security（模板是为模型驱动的 Bot 写的）
+  // 从模板创建（无论是否 ACP）：模板不再携带 security，新建 Bot 的安全策略只来自全局预设
   const carrier = await apiJson('POST', '/api/bots', { name: '模板载体' });
   assert.equal(carrier.status, 200);
   const carrierPatch = await apiJson('PATCH', `/api/bots/${carrier.data.id}`, {
@@ -395,13 +395,13 @@ test('ACP Bot 边界：acpModel 校验、模板不继承 security、克隆清掉
   assert.equal(fromTemplateAcp.status, 200);
   assert.equal(fromTemplateAcp.data.security, undefined);
 
-  // 对照组：同模板的普通 Bot 仍继承 security，证明上面不是碰巧为空
+  // 对照组：同模板的普通 Bot 也不带 security
   const fromTemplatePlain = await apiJson('POST', '/api/bots', {
     name: '模板普通 Bot',
     template: template.data.templateId,
   });
   assert.equal(fromTemplatePlain.status, 200);
-  assert.equal(fromTemplatePlain.data.security?.preset, 'open');
+  assert.equal(fromTemplatePlain.data.security, undefined);
 
   // 改绑到另一个 ACP 智能体（B 尚未探测过，缓存为空）：不能把 A 名下探测过的 acpModel / acpThinkingLevel
   // 静默挂到 B 名下（旧实现会因 B 的模型列表为空而放行）。
