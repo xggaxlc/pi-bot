@@ -5,12 +5,17 @@ export {
 } from '../process-pool.js';
 
 export {
+  CODEBUDDY_PERMISSION_MODES,
   CODEX_BUILTIN_AGENT_MODES,
   applyBundledAcpEnvDefaults,
+  applyCodeBuddyAcpArgDefaults,
   isBundledCodexCommand,
+  isCodeBuddyAcpCommand,
+  isCodeBuddyPermissionMode,
   isCodexAcpCommand,
   isCodexAgentMode,
   resolveAcpSpawnSpec,
+  resolveCodeBuddyPermissionMode,
   resolveCodexInitialAgentMode,
 } from '../bundled-command.js';
 

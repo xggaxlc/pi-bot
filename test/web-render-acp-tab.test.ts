@@ -84,10 +84,10 @@ const NEEDS_AUTH_AGENT = {
   thinkingLevels: [],
 };
 
-test('ACP 预设列表包含 Antigravity 与内置 Codex 预设并守住参数约束', () => {
+test('ACP 预设列表包含 Antigravity、内置 Codex 与 CodeBuddy 预设并守住参数约束', () => {
   assert.deepEqual(
     ACP_PRESETS.map((p) => p.id),
-    ['antigravity', 'codex'],
+    ['antigravity', 'codex', 'codebuddy'],
   );
   // Antigravity 用户协议：只能用**未修改的**官方 harness，因此预设必须是 `agy acp`（正式 ACP 入口），
   // 不能加绕过 runtime 的参数。
@@ -100,6 +100,11 @@ test('ACP 预设列表包含 Antigravity 与内置 Codex 预设并守住参数�
   assert.equal(codex.command, 'codex-acp');
   assert.deepEqual(codex.args, []);
   assert.equal(codex.args.some((arg) => /token|oauth|proxy|api[-_]?key/i.test(arg)), false);
+
+  const codebuddy = ACP_PRESETS[2];
+  assert.equal(codebuddy.command, 'codebuddy');
+  assert.deepEqual(codebuddy.args, ['--acp']);
+  assert.equal(codebuddy.args.some((arg) => /token|oauth|proxy|api[-_]?key/i.test(arg)), false);
 });
 
 test('ACP 智能体页签接线：懒加载 + 路由 + 骨架', () => {
@@ -141,6 +146,7 @@ test('AcpTabView 渲染空态一键预设与已配置智能体状态', async () 
   assert.ok(emptyHtml.includes('尚未接入外部 ACP 智能体'));
   assert.ok(emptyHtml.includes('Google Antigravity'));
   assert.ok(emptyHtml.includes('OpenAI Codex'));
+  assert.ok(emptyHtml.includes('CodeBuddy Code'));
   // 信任模型要写在页面上，不能只在代码注释里：高信任委派 + 不委派机密 + 授权不共享
   assert.ok(emptyHtml.includes('当前用户身份'));
   assert.ok(emptyHtml.includes('需要你审批'));
@@ -148,6 +154,7 @@ test('AcpTabView 渲染空态一键预设与已配置智能体状态', async () 
   assert.ok(emptyHtml.includes('不要多人共享'));
   assert.ok(emptyHtml.includes('agy acp'));
   assert.ok(emptyHtml.includes('codex-acp'));
+  assert.ok(emptyHtml.includes('codebuddy --acp'));
   assert.ok(emptyHtml.includes('一键添加'));
   assert.ok(emptyHtml.includes('推荐'));
   assert.equal(emptyHtml.includes('Gemini CLI'), false);
@@ -418,6 +425,35 @@ test('AcpAuthModalView 渲染方式选择、terminal waiting_code HTTPS 校验�
   assert.ok(codexAuthHtml.includes('使用 API Key 认证（或沿用本机自定义服务商）'));
   assert.ok(codexAuthHtml.includes('ChatGPT 订阅账号登录'));
   assert.ok(codexAuthHtml.includes('~/.codex/config.toml'));
+
+  const codebuddyAuthHtml = await renderUi(
+    h(AcpAuthModalView, {
+      open: true,
+      onOpenChange: noop,
+      agentName: 'CodeBuddy Code',
+      methods: [
+        { id: 'internal', name: 'Login with WeChat', type: 'agent' as const },
+        { id: 'external', name: 'Login with Google/Github', type: 'agent' as const },
+        { id: 'iOA', name: 'Login with iOA', type: 'agent' as const },
+        { id: 'selfhosted', name: 'Login with Enterprise Domain', type: 'agent' as const },
+      ],
+      loadingMethods: false,
+      attempt: null,
+      selectedMethodId: null,
+      code: '',
+      submittingCode: false,
+      error: null,
+      onSelectMethod: noop,
+      onCodeChange: noop,
+      onSubmitCode: noop,
+      onRetry: noop,
+      onClose: noop,
+    }),
+  );
+  assert.ok(codebuddyAuthHtml.includes('微信登录（CodeBuddy 中国版）'));
+  assert.ok(codebuddyAuthHtml.includes('Google / GitHub 登录（CodeBuddy 国际版）'));
+  assert.ok(codebuddyAuthHtml.includes('腾讯 iOA 登录（CodeBuddy iOA 版）'));
+  assert.ok(codebuddyAuthHtml.includes('企业私有部署域名登录（CodeBuddy）'));
 });
 
 test('Layer 2+3 前端交互: filterSlashMenuItems、getToolInputSummary 与 CreateBotModal 外部 ACP 直连模式', async () => {

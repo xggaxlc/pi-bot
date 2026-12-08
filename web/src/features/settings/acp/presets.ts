@@ -33,4 +33,14 @@ export const ACP_PRESETS: readonly AcpPreset[] = [
     permissionMode: 'follow_policy',
     hint: '适配器已内置于 pi-bot，保存即用。未登录 ChatGPT 订阅时会自动沿用 ~/.codex/config.toml 中已配置的模型与服务商；也可在下方「高级设置」通过环境变量或 -c 参数单独覆盖。',
   },
+  {
+    id: 'codebuddy',
+    name: 'CodeBuddy Code',
+    command: 'codebuddy',
+    args: ['--acp'],
+    description:
+      '腾讯云 CodeBuddy Code 官方编码智能体，支持多模型与深度思考档位切换、工具权限受控与端到端编码任务',
+    permissionMode: 'follow_policy',
+    hint: '需先在本机安装 CodeBuddy Code CLI（codebuddy 在 PATH 中可用）。若本机已授权登录，保存后直接点「测试」即可使用；也可点「授权登录」或在下方「高级设置」配置 CODEBUDDY_API_KEY 与 CODEBUDDY_INTERNET_ENVIRONMENT（中国版 internal / iOA 版 ioa / 海外版留空）。',
+  },
 ];

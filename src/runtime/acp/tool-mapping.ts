@@ -31,11 +31,13 @@ const BUILTIN_ACP_TOOL_ALIASES: Readonly<Record<string, string>> = {
   update_steps: 'acp_plan',
   update_plan: 'acp_plan',
   todo_write: 'acp_plan',
+  todowrite: 'acp_plan',
   todo_update: 'acp_plan',
   write_todos: 'acp_plan',
   taskcreate: 'acp_plan',
   taskupdate: 'acp_plan',
   todo_read: 'todo_read',
+  todoread: 'todo_read',
   tasklist: 'todo_read',
   taskget: 'todo_read',
   // 提问与子智能体
@@ -59,6 +61,7 @@ const BUILTIN_ACP_TOOL_ALIASES: Readonly<Record<string, string>> = {
   read_file: 'read',
   view_file: 'read',
   view_image: 'read',
+  notebookread: 'read',
   write: 'write',
   write_file: 'write',
   write_to_file: 'write',
@@ -69,9 +72,12 @@ const BUILTIN_ACP_TOOL_ALIASES: Readonly<Record<string, string>> = {
   replace_file_content: 'edit',
   multi_replace_file_content: 'edit',
   multiedit: 'edit',
+  notebookedit: 'edit',
   web_search: 'web_search',
+  websearch: 'web_search',
   search_web: 'web_search',
   web_fetch: 'web_fetch',
+  webfetch: 'web_fetch',
   fetch_url: 'web_fetch',
   read_url_content: 'web_fetch',
   bash: 'bash',
@@ -86,6 +92,7 @@ const BUILTIN_ACP_TOOL_ALIASES: Readonly<Record<string, string>> = {
   skill_read: 'skill_read',
   skill_save: 'skill_save',
   tool_search: 'tool_search',
+  toolsearch: 'tool_search',
 };
 
 function candidateToolTokens(raw?: string, allowWrapperTitle = false): string[] {

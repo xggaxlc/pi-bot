@@ -193,6 +193,11 @@ export class AcpStreamProjector {
       } else {
         existing.title = ev.title || existing.title;
         if (ev.rawInput !== undefined) mergeTrackedToolInput(existing, ev.rawInput);
+        if (ev.kind || ev.name || ev.title) {
+          if (mappedName !== 'acp_step' || (ev.kind && ev.kind !== 'other')) {
+            existing.toolName = mappedName;
+          }
+        }
         if (ev.status === 'completed') existing.status = 'done';
         else if (ev.status === 'failed') {
           existing.status = 'error';

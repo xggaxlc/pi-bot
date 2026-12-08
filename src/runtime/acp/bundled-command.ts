@@ -27,6 +27,146 @@ export function isCodexAcpCommand(command: string): boolean {
   return base === 'codex-acp';
 }
 
+export function isCodeBuddyAcpCommand(command: string): boolean {
+  const base = path
+    .basename(command.trim())
+    .replace(/\.(exe|cmd|bat)$/i, '')
+    .toLowerCase();
+  return base === 'codebuddy';
+}
+
+/**
+ * CodeBuddy Code CLI `--permission-mode` 接受的六种模式。
+ */
+export const CODEBUDDY_PERMISSION_MODES = [
+  'default',
+  'acceptEdits',
+  'plan',
+  'auto',
+  'dontAsk',
+  'bypassPermissions',
+] as const;
+
+export type CodeBuddyPermissionMode = (typeof CODEBUDDY_PERMISSION_MODES)[number];
+
+/** 平台按 `AcpPermissionMode` 映射给 CodeBuddy CLI 的 `--permission-mode` 值。 */
+export type CodeBuddyPlatformPermissionMode = 'plan' | 'default' | 'bypassPermissions';
+
+export function isCodeBuddyPermissionMode(value: string): value is CodeBuddyPermissionMode {
+  return (CODEBUDDY_PERMISSION_MODES as readonly string[]).includes(value);
+}
+
+export function resolveCodeBuddyPermissionMode(
+  permissionMode: AcpPermissionMode,
+): CodeBuddyPlatformPermissionMode {
+  switch (permissionMode) {
+    case 'read_only':
+    case 'deny_all':
+      return 'plan';
+    case 'follow_policy':
+    case 'ask':
+      return 'default';
+    case 'auto_allow':
+      return 'bypassPermissions';
+    default: {
+      const _exhaustive: never = permissionMode;
+      return 'plan';
+    }
+  }
+}
+
+/**
+ * 为 `codebuddy` 注入与平台 `permissionMode` 对齐的 `--permission-mode`，防止用户本机 `~/.codebuddy/settings.json`
+ * 中的默认权限模式绕过平台管控或静默触发 AI `auto` 审批。
+ *
+ * 若用户已在 agent 级 `args` 显式传入 `-y` / `--dangerously-skip-permissions`，保持原样；若显式传入合法的
+ * `--permission-mode <mode>` / `--permission-mode=<mode>` 则保留并 trim 规范化；传入非法值时告警并回退为平台映射。
+ */
+export function applyCodeBuddyAcpArgDefaults(
+  command: string,
+  args: readonly string[],
+  permissionMode: AcpPermissionMode,
+): string[] {
+  if (!isCodeBuddyAcpCommand(command)) {
+    return [...args];
+  }
+  const endOfOptionsIdx = args.indexOf('--');
+  const scanLimit = endOfOptionsIdx === -1 ? args.length : endOfOptionsIdx;
+  const optionSlice = args.slice(0, scanLimit);
+  if (optionSlice.includes('-y') || optionSlice.includes('--dangerously-skip-permissions')) {
+    return [...args];
+  }
+
+  const platformMode = resolveCodeBuddyPermissionMode(permissionMode);
+  const occurrences: Array<{ start: number; end: number; equalsForm: boolean; rawValue?: string }> = [];
+  for (let i = 0; i < scanLimit; i += 1) {
+    const arg = args[i]!;
+    if (arg === '--permission-mode') {
+      const next = i + 1 < scanLimit ? args[i + 1] : undefined;
+      const hasValue = next !== undefined && !next.startsWith('-');
+      occurrences.push({
+        start: i,
+        end: hasValue ? i + 2 : i + 1,
+        equalsForm: false,
+        rawValue: hasValue ? next : undefined,
+      });
+      if (hasValue) i += 1;
+    } else if (arg.startsWith('--permission-mode=')) {
+      occurrences.push({
+        start: i,
+        end: i + 1,
+        equalsForm: true,
+        rawValue: arg.slice('--permission-mode='.length),
+      });
+    }
+  }
+
+  if (occurrences.length === 0) {
+    if (endOfOptionsIdx === -1) {
+      return [...args, '--permission-mode', platformMode];
+    }
+    return [
+      ...args.slice(0, endOfOptionsIdx),
+      '--permission-mode',
+      platformMode,
+      ...args.slice(endOfOptionsIdx),
+    ];
+  }
+
+  const last = occurrences[occurrences.length - 1]!;
+  const trimmed = last.rawValue?.trim() ?? '';
+  let resolvedValue: string;
+  if (trimmed !== '' && isCodeBuddyPermissionMode(trimmed)) {
+    resolvedValue = trimmed;
+  } else {
+    log.warn(
+      `ACP 智能体（${command}）的 --permission-mode=${JSON.stringify(last.rawValue ?? '')} 不是 CodeBuddy 认识的模式，` +
+        `已改用平台权限策略映射的 ${platformMode}（合法值：${CODEBUDDY_PERMISSION_MODES.join(' / ')}）`,
+    );
+    resolvedValue = platformMode;
+  }
+
+  const out: string[] = [];
+  let occIdx = 0;
+  for (let i = 0; i < args.length; i += 1) {
+    const current = occurrences[occIdx];
+    if (current && i === current.start) {
+      if (current === last) {
+        if (current.equalsForm) {
+          out.push(`--permission-mode=${resolvedValue}`);
+        } else {
+          out.push('--permission-mode', resolvedValue);
+        }
+      }
+      i = current.end - 1;
+      occIdx += 1;
+      continue;
+    }
+    out.push(args[i]!);
+  }
+  return out;
+}
+
 /**
  * `codex-acp` 2.13.0 `dist/index.js` 里 `_AgentMode.all()` 的四个内置档位（ReadOnly / WorkspaceWrite / Agent /
  * AgentFullAccess）。`agent` 带 Guardian auto_review，平台映射不使用，但用户在 agent 级 env 里显式设置它是合法输入。
@@ -160,17 +300,25 @@ function resolveBundledCodexEntry(): string | undefined {
  * 将 `codex-acp` 透明解析到随 `pi-bot` 一起安装的 `@agentclientprotocol/codex-acp` 入口脚本，
  * 避免依赖用户本机全局 PATH；其他命令（如 `agy`、绝对路径或测试脚本）保持原样。
  */
-export function resolveAcpSpawnSpec(command: string, args: readonly string[]): AcpSpawnSpec {
+export function resolveAcpSpawnSpec(
+  command: string,
+  args: readonly string[],
+  permissionMode?: AcpPermissionMode,
+): AcpSpawnSpec {
+  const resolvedArgs =
+    permissionMode !== undefined
+      ? applyCodeBuddyAcpArgDefaults(command, args, permissionMode)
+      : [...args];
   if (!isBundledCodexCommand(command)) {
-    return { command, args: [...args] };
+    return { command, args: resolvedArgs };
   }
   const entryPath = resolveBundledCodexEntry();
   if (!entryPath) {
-    return { command, args: [...args], bundled: false };
+    return { command, args: resolvedArgs, bundled: false };
   }
   return {
     command: process.execPath,
-    args: [entryPath, ...args],
+    args: [entryPath, ...resolvedArgs],
     bundled: true,
   };
 }
