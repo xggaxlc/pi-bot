@@ -12,6 +12,9 @@
  * hash 不动服务端、刷新也不丢 Bot（§3.3）。
  */
 
+import type { BotConfig, BotGroup } from '../types';
+import { firstSidebarBotId } from '../features/sidebar/sidebarHelpers';
+
 /**
  * 设置页签的可达值：`SettingsModal` 的 `TabId` 是同一个联合类型。
  *
@@ -86,10 +89,20 @@ export function formatHash(route: Route): string {
 }
 
 /**
- * 路由里写的 Bot 不认识（删了、链接来自别的实例）→ 退回列表第一个；列表为空 → `null`。
- * 「空 hash 选 `bots[0]`」和「未知 id 退回第一个」是同一条规则，所以只有一个函数。
+ * 路由里写的 Bot 不存在（删了、链接来自别的实例）或 hash 里根本没有 Bot 时，退回**侧栏第一项**；
+ * 列表为空（或全部隐藏）→ `null`。
+ *
+ * 「空 hash 选默认 Bot」和「未知 id 退回默认 Bot」是同一条规则，所以只有一个函数。默认项**不是**接口数组
+ * 第一个：`listBots()` 全局按 `sortOrder` / `createdAt` / `id` 排，不管置顶也不管分组，所以它通常只是某个分组
+ * 里的第一只。判据收在 `firstSidebarBotId`（`features/sidebar/sidebarHelpers.ts`），与侧栏共用同一套排序。
+ *
+ * 路由里写着、且确实存在的 Bot 一律照用（含隐藏 Bot）：深链接刷新必须留在那一只。
  */
-export function pickBotId(requested: string | null, botIds: readonly string[]): string | null {
-  if (requested && botIds.includes(requested)) return requested;
-  return botIds[0] ?? null;
+export function pickBotId(
+  requested: string | null,
+  bots: readonly BotConfig[],
+  groups: readonly BotGroup[],
+): string | null {
+  if (requested && bots.some((bot) => bot.id === requested)) return requested;
+  return firstSidebarBotId(bots, groups);
 }

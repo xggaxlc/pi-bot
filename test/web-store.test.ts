@@ -49,7 +49,7 @@ const { actions, store, resetStore, applyRoute, setSubagentRuns, INITIAL_STATE }
 const { parseHash, formatHash, pickBotId, EMPTY_ROUTE, SETTINGS_TABS } = await importWeb<{
   parseHash: (hash: string) => { botId: string | null; settingsTab: string | null; workId: string | null };
   formatHash: (route: { botId: string | null; settingsTab: string | null; workId: string | null }) => string;
-  pickBotId: (requested: string | null, botIds: readonly string[]) => string | null;
+  pickBotId: (requested: string | null, bots: readonly any[], groups: readonly any[]) => string | null;
   EMPTY_ROUTE: any;
   SETTINGS_TABS: readonly string[];
 }>('store/route');
@@ -339,11 +339,76 @@ test('formatHash: 与 parseHash 往返一致；没有 Bot 时是空串；id 里�
   }
 });
 
-test('pickBotId: 认识就用路由里的；空 / 不认识退回第一个；列表为空 → null', () => {
-  assert.equal(pickBotId('bot-b', ['bot-a', 'bot-b']), 'bot-b');
-  assert.equal(pickBotId(null, ['bot-a', 'bot-b']), 'bot-a', '空 hash 与今天一样选 bots[0]');
-  assert.equal(pickBotId('bot-gone', ['bot-a']), 'bot-a', '未知 botId 退回第一个（不白发会话请求）');
-  assert.equal(pickBotId('bot-a', []), null);
+/** 侧栏 / 默认 Bot 用例里的最小 Bot 夹具：只写排序判据用得到的字段。 */
+const botFixture = (id: string, over: Record<string, unknown> = {}): any => ({
+  id,
+  name: id,
+  title: '',
+  avatar: {},
+  createdAt: 0,
+  updatedAt: 0,
+  ...over,
+});
+const groupFixture = (id: string, over: Record<string, unknown> = {}): any => ({
+  id,
+  name: id,
+  createdAt: 0,
+  updatedAt: 0,
+  ...over,
+});
+
+test('pickBotId: hash 里的 id 还在列表里就用它，即使它不置顶也不是侧栏第一项', () => {
+  const bots = [
+    botFixture('bot-work', { group: 'work', sortOrder: 1 }),
+    botFixture('bot-home', { pinned: true, pinnedOrder: 0 }),
+  ];
+  const groups = [groupFixture('work', { sortOrder: 0 })];
+  assert.equal(pickBotId('bot-work', bots, groups), 'bot-work');
+  // 隐藏 Bot 的深链接也照用：刷新必须留在那一只，默认项规则只管「没有 id / id 不存在」。
+  assert.equal(pickBotId('bot-hidden', [botFixture('bot-hidden', { hidden: true }), ...bots], groups), 'bot-hidden');
+});
+
+test('pickBotId: 空 hash / 未知 id 落到置顶区第一个，而不是接口数组第一项', () => {
+  // 接口顺序照 `listBots()`：全局按 sortOrder 排，「豆见」在前、「家」置顶却排在后面。
+  const bots = [botFixture('bot-dj7z', { group: 'work', sortOrder: 0 }), botFixture('bot-home', { pinned: true, pinnedOrder: 0, sortOrder: 3 })];
+  const groups = [groupFixture('work', { sortOrder: 1 })];
+  assert.equal(pickBotId(null, bots, groups), 'bot-home', '空 hash 选置顶区第一个');
+  assert.equal(pickBotId('bot-gone', bots, groups), 'bot-home', '未知 id 同样退回置顶区第一个');
+});
+
+test('pickBotId: 没有置顶时按侧栏顺序（分组顺序 + 组内 sortOrder），不是全局 sortOrder 最小', () => {
+  const bots = [
+    botFixture('bot-b', { group: 'g-b', sortOrder: 0 }), // 接口数组第一项、sortOrder 全局最小
+    botFixture('bot-a', { group: 'g-a', sortOrder: 5 }),
+  ];
+  const groups = [groupFixture('g-b', { sortOrder: 1 }), groupFixture('g-a', { sortOrder: 0 })];
+  assert.equal(pickBotId(null, bots, groups), 'bot-a', 'g-a 排在 g-b 前（分组 sortOrder 0 < 1）');
+  // 分组都是空的 → 「全部智能体」第一个（未分组内按 sortOrder / createdAt / id）。
+  const ungrouped = [botFixture('bot-x', { sortOrder: 9 }), botFixture('bot-y', { sortOrder: 2 })];
+  assert.equal(pickBotId(null, ungrouped, [groupFixture('g-a')]), 'bot-y');
+});
+
+test('pickBotId: 置顶 Bot 是 hidden → 跳过，落到后面第一个可见的', () => {
+  const groups = [groupFixture('work', { sortOrder: 0 })];
+  // 可见置顶排在隐藏置顶之后 → 选中可见的那只置顶。
+  assert.equal(
+    pickBotId(null, [
+      botFixture('bot-home', { pinned: true, pinnedOrder: 0, hidden: true }),
+      botFixture('bot-other', { pinned: true, pinnedOrder: 1 }),
+    ], groups),
+    'bot-other',
+  );
+  // 唯一的置顶 Bot 被隐藏 → 落到分组里第一个可见 Bot。
+  assert.equal(
+    pickBotId(null, [
+      botFixture('bot-home', { pinned: true, pinnedOrder: 0, hidden: true }),
+      botFixture('bot-dj7z', { group: 'work', sortOrder: 0 }),
+    ], groups),
+    'bot-dj7z',
+  );
+  // 全部隐藏 / 列表为空 → null（隐藏 Bot 不能当默认项）。
+  assert.equal(pickBotId(null, [botFixture('bot-home', { pinned: true, hidden: true })], groups), null);
+  assert.equal(pickBotId(null, [], []), null);
 });
 
 // ------------------------------------------------------------------ hash → store（刷新后的深链接）

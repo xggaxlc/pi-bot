@@ -126,6 +126,40 @@ export function sortSidebarGroups(groups: BotGroup[]): BotGroup[] {
 }
 
 /**
+ * 侧栏视觉顺序上的第一只 Bot —— 默认 Bot（空 hash / hash 里的 id 已不存在）的判据。
+ *
+ * 顺序与侧栏渲染一致，且只复用侧栏自己的 `sortPinnedBots` / `sortSidebarGroups` / `groupUnpinnedBots`
+ * (内含 `sortSectionBots`)，不另写一套排序：
+ *
+ * 1. 未隐藏的置顶 Bot 里，置顶区第一个；
+ * 2. 没有可见置顶 Bot 时，按 `sortSidebarGroups`（置顶分组在前）找到第一个有成员的组，取组内第一个；
+ * 3. 分组都没有成员时，取「全部智能体」（未分组）第一个。
+ *
+ * 隐藏 Bot 不参与（不能当默认项）；分组折叠只是本机把行藏起来，也不参与 —— 否则换一台浏览器默认项就变了。
+ * 列表为空（或全部隐藏）→ `null`。
+ *
+ * 组 id 指向已删除分组的「孤儿」Bot 在侧栏里渲染不出来（`sortedGroups` 只含真实分组）；这类 Bot 排在最后兜底，
+ * 免得列表非空却返回 `null`。
+ */
+export function firstSidebarBotId(bots: readonly BotConfig[], groups: readonly BotGroup[]): string | null {
+  const visible = bots.filter((bot) => !bot.hidden);
+  if (visible.length === 0) return null;
+
+  const pinned = sortPinnedBots(visible.filter((bot) => bot.pinned === true));
+  if (pinned.length > 0) return pinned[0].id;
+
+  const { groupMap, ungroupedBots } = groupUnpinnedBots(
+    visible.filter((bot) => bot.pinned !== true),
+    groups,
+  );
+  for (const group of sortSidebarGroups([...groups])) {
+    const groupBots = groupMap.get(group.id);
+    if (groupBots && groupBots.length > 0) return groupBots[0].id;
+  }
+  return ungroupedBots[0]?.id ?? sortSectionBots(visible)[0]?.id ?? null;
+}
+
+/**
  * 解析 Bot 所属的规范分组 ID（优先精确匹配 `group.id`，其次回退旧数据 `group.name`）。
  * 确保同名/跨 ID 分组不会互相抢占成员，且统一归并到规范 `group.id`。
  */
