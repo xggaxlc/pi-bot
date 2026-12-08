@@ -190,3 +190,221 @@ test('行为断言（真 hook + ResizeObserver）：scrollHeight 不变仅 clien
     (globalThis as Record<string, unknown>).ResizeObserver = prevRO;
   }
 });
+
+interface WheelBox {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  overflowY: string;
+  overscrollBehaviorY: string;
+}
+
+type WheelIntentModule = {
+  isWheelUpMainTimelineIntent: (params: {
+    deltaY: number;
+    targetInsideContainer: boolean;
+    boxes: readonly WheelBox[];
+  }) => boolean;
+};
+
+function wheelBox(overrides: Partial<WheelBox> = {}): WheelBox {
+  return {
+    scrollTop: 120,
+    scrollHeight: 600,
+    clientHeight: 200,
+    overflowY: 'auto',
+    overscrollBehaviorY: 'auto',
+    ...overrides,
+  };
+}
+
+test('滚轮意图（#771）：内层滚动盒还能上滚时归它消费，不脱离跟底', async () => {
+  const { isWheelUpMainTimelineIntent } = await importWeb<WheelIntentModule>(
+    'features/chat/area/useChatScrollFollowIntent',
+  );
+
+  for (const overscrollBehaviorY of ['contain', 'auto']) {
+    assert.equal(
+      isWheelUpMainTimelineIntent({
+        deltaY: -120,
+        targetInsideContainer: true,
+        boxes: [wheelBox({ scrollTop: 42, overscrollBehaviorY })],
+      }),
+      false,
+      `内层盒 scrollTop 明显大于 2 且 overscroll-behavior-y=${overscrollBehaviorY} 时应由内层盒消费`,
+    );
+  }
+});
+
+test('滚轮意图（#771）：内层滚动盒已到顶且截断滚动链，不脱离跟底', async () => {
+  const { isWheelUpMainTimelineIntent } = await importWeb<WheelIntentModule>(
+    'features/chat/area/useChatScrollFollowIntent',
+  );
+
+  for (const scrollTop of [0, 2]) {
+    for (const overscrollBehaviorY of ['contain', 'none']) {
+      assert.equal(
+        isWheelUpMainTimelineIntent({
+          deltaY: -120,
+          targetInsideContainer: true,
+          boxes: [wheelBox({ scrollTop, overscrollBehaviorY })],
+        }),
+        false,
+        `scrollTop=${scrollTop}、overscroll-behavior-y=${overscrollBehaviorY} 时滚轮到不了主时间线`,
+      );
+    }
+  }
+});
+
+test('滚轮意图（#771）：内层滚动盒已到顶但滚动链外传，立即脱离跟底', async () => {
+  const { isWheelUpMainTimelineIntent } = await importWeb<WheelIntentModule>(
+    'features/chat/area/useChatScrollFollowIntent',
+  );
+
+  assert.equal(
+    isWheelUpMainTimelineIntent({
+      deltaY: -120,
+      targetInsideContainer: true,
+      boxes: [wheelBox({ scrollTop: 0, overscrollBehaviorY: 'auto' })],
+    }),
+    true,
+    '到顶且 overscroll-behavior-y=auto 时滚轮会带动主时间线，必须立即脱离（#767）',
+  );
+});
+
+test('滚轮意图（#771）：主时间线正文上的向上滚轮立即算翻历史', async () => {
+  const { isWheelUpMainTimelineIntent } = await importWeb<WheelIntentModule>(
+    'features/chat/area/useChatScrollFollowIntent',
+  );
+
+  assert.equal(
+    isWheelUpMainTimelineIntent({
+      deltaY: -120,
+      targetInsideContainer: true,
+      boxes: [],
+    }),
+    true,
+    '目标在主容器内且没有内层滚动盒时，向上滚轮直接滚时间线',
+  );
+});
+
+test('滚轮意图（#771）：非向上滚轮或容器外滚轮不算翻历史', async () => {
+  const { isWheelUpMainTimelineIntent } = await importWeb<WheelIntentModule>(
+    'features/chat/area/useChatScrollFollowIntent',
+  );
+
+  assert.equal(
+    isWheelUpMainTimelineIntent({ deltaY: 0, targetInsideContainer: true, boxes: [] }),
+    false,
+    'deltaY >= 0 不脱离',
+  );
+  assert.equal(
+    isWheelUpMainTimelineIntent({ deltaY: 120, targetInsideContainer: true, boxes: [] }),
+    false,
+    '向下滚轮不脱离',
+  );
+  assert.equal(
+    isWheelUpMainTimelineIntent({ deltaY: -120, targetInsideContainer: false, boxes: [] }),
+    false,
+    '目标不在聊天容器内不脱离',
+  );
+});
+
+test('滚轮意图（#771）：overflow-y: auto 但内容没高出视口，不算滚动盒', async () => {
+  const { isWheelUpMainTimelineIntent } = await importWeb<WheelIntentModule>(
+    'features/chat/area/useChatScrollFollowIntent',
+  );
+
+  for (const scrollTop of [0, 50]) {
+    for (const overscrollBehaviorY of ['contain', 'auto']) {
+      assert.equal(
+        isWheelUpMainTimelineIntent({
+          deltaY: -120,
+          targetInsideContainer: true,
+          boxes: [
+            wheelBox({
+              scrollTop,
+              scrollHeight: 202,
+              clientHeight: 200,
+              overflowY: 'auto',
+              overscrollBehaviorY,
+            }),
+          ],
+        }),
+        true,
+        `内容只高出视口 2px（不算滚动盒），scrollTop=${scrollTop} 也不该挡住脱离`,
+      );
+    }
+  }
+});
+
+test('滚轮意图（#771）：普通盒子包着真正的滚动盒时按滚动盒判定', async () => {
+  const { isWheelUpMainTimelineIntent } = await importWeb<WheelIntentModule>(
+    'features/chat/area/useChatScrollFollowIntent',
+  );
+  const plainBox = wheelBox({
+    scrollTop: 0,
+    scrollHeight: 200,
+    clientHeight: 200,
+    overflowY: 'visible',
+    overscrollBehaviorY: 'auto',
+  });
+
+  // 普通盒子在滚动盒与主容器之间（滚动盒 → 普通盒子 → 容器）：中间层不该挡住滚动盒。
+  const scrollBoxThenPlain = [
+    wheelBox({ scrollTop: 80 }),
+    plainBox,
+  ];
+  assert.equal(
+    isWheelUpMainTimelineIntent({ deltaY: -120, targetInsideContainer: true, boxes: scrollBoxThenPlain }),
+    false,
+    '中间普通盒子不应掩盖里层可上滚的滚动盒',
+  );
+  assert.equal(
+    isWheelUpMainTimelineIntent({
+      deltaY: -120,
+      targetInsideContainer: true,
+      boxes: [wheelBox({ scrollTop: 0, overscrollBehaviorY: 'contain' }), plainBox],
+    }),
+    false,
+    '中间普通盒子不应掩盖里层截断滚动链的滚动盒',
+  );
+  assert.equal(
+    isWheelUpMainTimelineIntent({
+      deltaY: -120,
+      targetInsideContainer: true,
+      boxes: [wheelBox({ scrollTop: 0, overscrollBehaviorY: 'auto' }), plainBox],
+    }),
+    true,
+    '里层滚动盒到顶且滚动链外传时仍应脱离',
+  );
+
+  // 普通盒子在目标与滚动盒之间（普通盒子 → 滚动盒 → 容器）：同样只看滚动盒。
+  const plainThenScrollBox = [
+    plainBox,
+    wheelBox({ scrollTop: 80 }),
+  ];
+  assert.equal(
+    isWheelUpMainTimelineIntent({ deltaY: -120, targetInsideContainer: true, boxes: plainThenScrollBox }),
+    false,
+    '目标与滚动盒之间的普通盒子不应掩盖可上滚的滚动盒',
+  );
+  assert.equal(
+    isWheelUpMainTimelineIntent({
+      deltaY: -120,
+      targetInsideContainer: true,
+      boxes: [plainBox, wheelBox({ scrollTop: 0, overscrollBehaviorY: 'none' })],
+    }),
+    false,
+    '目标与滚动盒之间的普通盒子不应掩盖截断滚动链的滚动盒',
+  );
+  assert.equal(
+    isWheelUpMainTimelineIntent({
+      deltaY: -120,
+      targetInsideContainer: true,
+      boxes: [plainBox, wheelBox({ scrollTop: 0, overscrollBehaviorY: 'auto' })],
+    }),
+    true,
+    '普通盒子之后的滚动盒到顶且滚动链外传时仍应脱离',
+  );
+});
