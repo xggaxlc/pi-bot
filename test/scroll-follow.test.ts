@@ -350,12 +350,13 @@ test('滚轮意图（#771）：普通盒子包着真正的滚动盒时按滚动�
     overscrollBehaviorY: 'auto',
   });
 
+  // 普通盒子在滚动盒与主容器之间（滚动盒 → 普通盒子 → 容器）：中间层不该挡住滚动盒。
+  const scrollBoxThenPlain = [
+    wheelBox({ scrollTop: 80 }),
+    plainBox,
+  ];
   assert.equal(
-    isWheelUpMainTimelineIntent({
-      deltaY: -120,
-      targetInsideContainer: true,
-      boxes: [plainBox, wheelBox({ scrollTop: 80 })],
-    }),
+    isWheelUpMainTimelineIntent({ deltaY: -120, targetInsideContainer: true, boxes: scrollBoxThenPlain }),
     false,
     '中间普通盒子不应掩盖里层可上滚的滚动盒',
   );
@@ -363,7 +364,7 @@ test('滚轮意图（#771）：普通盒子包着真正的滚动盒时按滚动�
     isWheelUpMainTimelineIntent({
       deltaY: -120,
       targetInsideContainer: true,
-      boxes: [plainBox, wheelBox({ scrollTop: 0, overscrollBehaviorY: 'contain' })],
+      boxes: [wheelBox({ scrollTop: 0, overscrollBehaviorY: 'contain' }), plainBox],
     }),
     false,
     '中间普通盒子不应掩盖里层截断滚动链的滚动盒',
@@ -372,9 +373,38 @@ test('滚轮意图（#771）：普通盒子包着真正的滚动盒时按滚动�
     isWheelUpMainTimelineIntent({
       deltaY: -120,
       targetInsideContainer: true,
-      boxes: [plainBox, wheelBox({ scrollTop: 0, overscrollBehaviorY: 'auto' })],
+      boxes: [wheelBox({ scrollTop: 0, overscrollBehaviorY: 'auto' }), plainBox],
     }),
     true,
     '里层滚动盒到顶且滚动链外传时仍应脱离',
+  );
+
+  // 普通盒子在目标与滚动盒之间（普通盒子 → 滚动盒 → 容器）：同样只看滚动盒。
+  const plainThenScrollBox = [
+    plainBox,
+    wheelBox({ scrollTop: 80 }),
+  ];
+  assert.equal(
+    isWheelUpMainTimelineIntent({ deltaY: -120, targetInsideContainer: true, boxes: plainThenScrollBox }),
+    false,
+    '目标与滚动盒之间的普通盒子不应掩盖可上滚的滚动盒',
+  );
+  assert.equal(
+    isWheelUpMainTimelineIntent({
+      deltaY: -120,
+      targetInsideContainer: true,
+      boxes: [plainBox, wheelBox({ scrollTop: 0, overscrollBehaviorY: 'none' })],
+    }),
+    false,
+    '目标与滚动盒之间的普通盒子不应掩盖截断滚动链的滚动盒',
+  );
+  assert.equal(
+    isWheelUpMainTimelineIntent({
+      deltaY: -120,
+      targetInsideContainer: true,
+      boxes: [plainBox, wheelBox({ scrollTop: 0, overscrollBehaviorY: 'auto' })],
+    }),
+    true,
+    '普通盒子之后的滚动盒到顶且滚动链外传时仍应脱离',
   );
 });
