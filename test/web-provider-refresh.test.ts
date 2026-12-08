@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { h, importWeb, renderUi, readWebSource } from './helpers/web.js';
 
-const { RefreshModelsButton } = await importWeb('features/settings/ProvidersTab');
+const { ProviderRowActions, RefreshModelsButton, resolvePresetProviderMeta } = await importWeb('features/settings/ProvidersTab');
 const { refreshProviderModels } = await importWeb('lib/api');
 
 test('remote refresh action renders enabled and per-provider loading states', async () => {
@@ -39,4 +39,42 @@ test('card action is wired to discovery; result, error and unknown survive expli
   assert.match(source, /新增模型能力未经完整核实/);
   assert.match(source, /catalogMetadata === 'unknown'/);
   assert.match(source, /同步最新模型/);
+});
+
+test('custom endpoints omit the card refresh button while presets keep it', async () => {
+  assert.ok(resolvePresetProviderMeta('openai'));
+  assert.ok(resolvePresetProviderMeta('moonshot'));
+  assert.equal(resolvePresetProviderMeta('magpie-local'), undefined);
+  assert.equal(resolvePresetProviderMeta('custom'), undefined);
+
+  const presetHtml = await renderUi(
+    h(ProviderRowActions, {
+      showRefresh: Boolean(resolvePresetProviderMeta('openai')),
+      refreshing: false,
+      probing: false,
+      onRefresh: () => {},
+      onProbe: () => {},
+      onEdit: () => {},
+      onDelete: () => {},
+    }),
+  );
+  assert.match(presetHtml, /刷新模型/);
+  assert.match(presetHtml, /测试/);
+  assert.match(presetHtml, /编辑/);
+
+  const customHtml = await renderUi(
+    h(ProviderRowActions, {
+      showRefresh: Boolean(resolvePresetProviderMeta('magpie-local')),
+      refreshing: false,
+      probing: false,
+      onRefresh: () => {},
+      onProbe: () => {},
+      onEdit: () => {},
+      onDelete: () => {},
+    }),
+  );
+  assert.doesNotMatch(customHtml, /刷新模型/);
+  assert.match(customHtml, /测试/);
+  assert.match(customHtml, /编辑/);
+  assert.match(customHtml, /删除厂商配置/);
 });
