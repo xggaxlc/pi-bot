@@ -1,7 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { ToolExecutionApi } from '@earendil-works/pi-durable';
 import { AppThread } from '../domain/docs.js';
-import { isRoutineWorkerSession, isSubagentSession } from '../runtime/session-kind.js';
+import { isAssignmentSession } from '../runtime/session-kind.js';
 
 export type BackgroundSessionPolicyResult =
   | {
@@ -19,11 +19,13 @@ export type BackgroundSessionPolicyResult =
  * Strictly validate session kind before entering managed background execution (fail-closed).
  *
  * - If `api.snapshot` is unavailable, throws, returns null/empty, or lacks a valid `kind`, refuse.
- * - Any `kind === 'task'` session (subagent, routine worker, or work-order/assignment) refuses
- *   non-daemon background commands so finished/one-shot tasks are never unexpectedly woken later.
- * - Subagents & routine workers use `notifyOnExit: false` even in `daemon: true`.
- * - Active work-orders use `notifyOnExit: true` in `daemon: true` (wakes only on error/timeout while active;
- *   `deliverBackgroundJobCompletion` skips delivery once the work-order ends).
+ * - Task sessions without a valid `taskId` are refused: the session kind cannot be classified.
+ * - Work-order (assignment) sessions allow `background` / `waitSec` with `notifyOnExit: false`: the model
+ *   must poll `bg_job_list` / `bg_job_logs` itself and is never woken automatically.
+ * - Subagents & routine workers refuse non-daemon background commands so finished/one-shot tasks are never
+ *   unexpectedly woken later; their daemons use `notifyOnExit: false`.
+ * - Work-order daemons use `notifyOnExit: true` (wakes only on error/timeout while the work-order is still
+ *   queued/running; `deliverBackgroundJobCompletion` fail-closes once the work-order is missing or ended).
  */
 export async function resolveBackgroundSessionPolicy(
   api: ToolExecutionApi,
@@ -72,18 +74,32 @@ export async function resolveBackgroundSessionPolicy(
   const threadBotId = typeof doc.botId === 'string' && doc.botId.trim() ? doc.botId.trim() : undefined;
 
   if (doc.kind === 'task') {
+    const taskId = typeof doc.taskId === 'string' ? doc.taskId.trim() : '';
+    if (!taskId) {
+      return {
+        ok: false,
+        message: '任务会话缺少 taskId，无法判定会话类型，已拒绝启动后台命令。',
+      };
+    }
+    if (isAssignmentSession({ taskId })) {
+      return {
+        ok: true,
+        threadBotId,
+        // Work-orders: non-daemon background jobs never wake; daemons wake only on error/timeout while active.
+        notifyOnExit: daemonRequested,
+        kind: doc.kind,
+      };
+    }
     if (!daemonRequested) {
       return {
         ok: false,
-        message: `任务会话、分身或定时任务不支持完成后自动唤醒的后台命令（避免错位唤醒）；仅常驻服务可传 daemon: true，或改用同步 ${toolName}。`,
+        message: `分身会话或定时任务不支持非常驻的后台命令（避免错位唤醒）；仅常驻服务可传 daemon: true，或改用同步 ${toolName}。`,
       };
     }
-    const threadRef = { taskId: typeof doc.taskId === 'string' ? doc.taskId : undefined };
-    const isRoutineOrSubagent = isRoutineWorkerSession(threadRef) || isSubagentSession(threadRef);
     return {
       ok: true,
       threadBotId,
-      notifyOnExit: !isRoutineOrSubagent,
+      notifyOnExit: false,
       kind: doc.kind,
     };
   }
@@ -104,7 +120,7 @@ export function formatBackgroundStartWakeHint(job: { daemon: boolean; notifyOnEx
   if (!job.notifyOnExit) {
     return job.daemon
       ? '常驻模式已启动（当前会话不启用后台通知，如需查看状态或输出请调用 bg_job_list / bg_job_logs）。'
-      : '后台命令已启动（当前会话不启用自动通知，如需查看状态或输出请调用 bg_job_list / bg_job_logs）。';
+      : '后台命令已启动（不会自动通知；请自行调用 bg_job_list / bg_job_logs 查看状态和输出，不要结束本轮干等通知）。';
   }
   return job.daemon
     ? '常驻模式已启动（仅异常退出或超时时唤醒通知）。'

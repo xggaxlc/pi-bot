@@ -94,17 +94,23 @@ export async function deliverBackgroundJobCompletion(
     // Task/subagent/routine sessions must never receive non-daemon completion wakes.
     return;
   }
-  const workItem = deps.db.getWorkItemLifecycleForSession(
-    fresh.conversationId,
-    typeof threadDoc?.taskId === 'string' && threadDoc.taskId ? threadDoc.taskId : undefined,
-  );
-  if (workItem) {
-    if (!fresh.daemon || workItem.kind !== 'assignment') return;
-    if (workItem.status !== 'queued' && workItem.status !== 'running') return;
-  }
+  const taskId = typeof threadDoc?.taskId === 'string' && threadDoc.taskId ? threadDoc.taskId : undefined;
+  // Fail closed for task threads: the work-order row must still exist and be queued/running.
+  // Missing rows (archived / never created) and ended work-orders never receive a completion wake.
+  const canDeliverToThread = (): boolean => {
+    const workItem = deps.db.getWorkItemLifecycleForSession(fresh.conversationId, taskId);
+    if (workItem) {
+      if (!fresh.daemon || workItem.kind !== 'assignment') return false;
+      return workItem.status === 'queued' || workItem.status === 'running';
+    }
+    return threadDoc?.kind !== 'task';
+  };
+  if (!canDeliverToThread()) return;
 
   deps.subscribe(fresh.conversationId);
   await deps.refreshBeforeDispatch(fresh.conversationId);
+  // Re-check after refresh: the work-order may have ended while we were waiting to dispatch.
+  if (!canDeliverToThread()) return;
 
   const isRemote = !isLocalEnvId(fresh.envId);
   const rawTail = (fresh.tailPreview || readJobLogSlice(fresh.logPath, { tail: true, maxBytes: 2048, ...(deps.bgJobsDir ? { rootDir: deps.bgJobsDir } : {}) }).content).trim();

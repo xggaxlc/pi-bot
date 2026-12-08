@@ -833,7 +833,7 @@ test('review fix #1 & #2: snapshot 缺失/抛错/返回空 fail-closed；daemon 
   }
 });
 
-test('review fix #3: 工单会话非 daemon 拒绝且不误唤醒；daemon 异常仅在工单未结束时唤醒，工单结单后不再送回', async () => {
+test('review fix #3: 工单允许非 daemon 且不自动唤醒；工单缺失/结单/缺 taskId 一律不投递', async () => {
   const bot = platform.store.createBot({ name: 'WorkOrderBgBot', model: fakeModel });
   const dm = await platform.ensureDmThread(bot.id);
   const homeDir = platform.ensureHome(bot.id);
@@ -856,41 +856,114 @@ test('review fix #3: 工单会话非 daemon 拒绝且不误唤醒；daemon 异�
   const woCid = String(woConv.id);
   const woConvId = woConv.id;
   const now = Date.now();
-  platform.db.upsertTask({
-    id: 'task_wo_bg_1',
-    title: '测试工单',
-    spec: 'run server',
-    priority: 'normal',
-    status: 'running',
-    fromBotId: bot.id,
-    fromConversationId: String(dm.id),
-    toBotId: bot.id,
-    conversationId: String(dm.id),
-    taskConversationId: woCid,
-    runtimeTaskId: null,
-    depth: 1,
-    progress: '执行中',
-    result: '',
-    error: '',
-    createdAt: now,
-    updatedAt: now,
-    completedAt: null,
-  });
+  const upsertWoTasks = (status: 'running' | 'completed', updatedAt: number) =>
+    platform.db.upsertTask({
+      id: 'task_wo_bg_1',
+      title: '测试工单',
+      spec: 'run server',
+      priority: 'normal',
+      status,
+      fromBotId: bot.id,
+      fromConversationId: String(dm.id),
+      toBotId: bot.id,
+      conversationId: String(dm.id),
+      taskConversationId: woCid,
+      runtimeTaskId: null,
+      depth: 1,
+      progress: status === 'completed' ? '完成' : '执行中',
+      result: status === 'completed' ? 'done' : '',
+      error: '',
+      createdAt: now,
+      updatedAt,
+      completedAt: status === 'completed' ? updatedAt : null,
+    });
+  upsertWoTasks('running', now);
 
-  // 1. Non-daemon background in work-order session is refused
-  const woNonDaemonRes = await bashTool.execute(
-    { command: 'sleep 10', background: true },
+  // 1. Work-order non-daemon background is allowed: notifyOnExit=false, no wake, hint says poll manually
+  const promptsBefore = capturedPrompts.length;
+  const woBgRes = await bashTool.execute(
+    { command: 'echo wo-non-daemon-done', background: true, label: '工单非daemon' },
     {
       conversationId: woConvId,
-      env: { id: 'node:local', cwd: homeDir } as unknown as ExecutionEnv,
+      env: new NodeExecutionEnv({ cwd: homeDir }),
       snapshot: async () => ({ kind: 'task', botId: bot.id, taskId: 'task_wo_bg_1' }),
     } as never,
     ctx,
   );
-  assert.equal((woNonDaemonRes as { isError?: boolean }).isError, true);
+  assert.equal((woBgRes as { isError?: boolean }).isError, undefined);
+  const woBgText = (woBgRes as { output: { text: string }[] }).output[0]!.text;
+  assert.ok(woBgText.includes('bg_job_list'), `hint must point at bg_job_list: ${woBgText}`);
+  assert.ok(woBgText.includes('bg_job_logs'), `hint must point at bg_job_logs: ${woBgText}`);
+  assert.equal(woBgText.includes('唤醒'), false, `work-order non-daemon hint must not promise wake: ${woBgText}`);
+  assert.equal(
+    woBgText.includes('结束本轮等待通知'),
+    false,
+    `work-order non-daemon hint must not tell the model to end the turn and wait: ${woBgText}`,
+  );
+  const woBgId = String((woBgRes as { details?: { backgroundJobId?: string } }).details?.backgroundJobId ?? '');
+  assert.ok(woBgId.startsWith('bg_'));
+  assert.equal(platform.db.getBackgroundJob(woBgId)?.notifyOnExit, false);
+  await waitFor(() => platform.db.getBackgroundJob(woBgId)?.status === 'completed', 'work-order non-daemon job completed');
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(platform.db.getBackgroundJob(woBgId)?.notifiedAt, null);
+  assert.equal(capturedPrompts.length, promptsBefore);
 
-  // 2. Defense-in-depth: even if a non-daemon job row exists on a work-order conversation, deliverCompletion skips it
-  const promptsBefore = capturedPrompts.length;
+  // waitSec is allowed too: a fast command returns synchronously without leaving a background job
+  const woWaitRes = await bashTool.execute(
+    { command: 'echo wo-wait-sync', waitSec: 2, label: '工单waitSec' },
+    {
+      conversationId: woConvId,
+      env: new NodeExecutionEnv({ cwd: homeDir }),
+      snapshot: async () => ({ kind: 'task', botId: bot.id, taskId: 'task_wo_bg_1' }),
+    } as never,
+    ctx,
+  );
+  assert.equal((woWaitRes as { isError?: boolean }).isError, undefined);
+  assert.ok((woWaitRes as { output: { text: string }[] }).output[0]!.text.includes('wo-wait-sync'));
+  assert.equal((woWaitRes as { details?: { backgroundJobId?: string } }).details?.backgroundJobId, undefined);
+
+  // 2. Subagent / routine non-daemon is still refused
+  const subRefused = await bashTool.execute(
+    { command: 'echo nope', background: true },
+    {
+      conversationId: '771123',
+      snapshot: async () => ({ kind: 'task', botId: bot.id, taskId: 'sa_never_bg' }),
+    } as never,
+    ctx,
+  );
+  assert.equal((subRefused as { isError?: boolean }).isError, true);
+  const routineRefused = await bashTool.execute(
+    { command: 'echo nope', background: true },
+    {
+      conversationId: '771124',
+      snapshot: async () => ({ kind: 'task', botId: bot.id, taskId: 'sched:run:never_bg' }),
+    } as never,
+    ctx,
+  );
+  assert.equal((routineRefused as { isError?: boolean }).isError, true);
+
+  // 3. task kind without taskId cannot be classified -> refuse every managed background mode
+  for (const args of [
+    { command: 'sleep 5', background: true },
+    { command: 'sleep 5', waitSec: 1 },
+    { command: 'sleep 5', daemon: true },
+  ]) {
+    const refused = await bashTool.execute(
+      args,
+      {
+        conversationId: '771125',
+        snapshot: async () => ({ kind: 'task', botId: bot.id }),
+      } as never,
+      ctx,
+    );
+    assert.equal(
+      (refused as { isError?: boolean }).isError,
+      true,
+      `task thread without taskId must be refused: ${JSON.stringify(args)}`,
+    );
+  }
+
+  // 4. Defense-in-depth: even if a non-daemon job row exists on a work-order conversation, deliverCompletion skips it
   const legacyNonDaemonId = 'bg_wo_nondaemon';
   platform.db.insertBackgroundJob({
     id: legacyNonDaemonId,
@@ -920,10 +993,10 @@ test('review fix #3: 工单会话非 daemon 拒绝且不误唤醒；daemon 异�
   assert.equal(platform.db.getBackgroundJob(legacyNonDaemonId)?.notifiedAt, null);
   assert.equal(capturedPrompts.length, promptsBefore);
 
-  // 3. Work-order daemon: active work-order keeps notifyOnExit=true, does NOT wake on exit 0,
-  //    and NEVER wakes once the work-order has already completed!
+  // 5. Work-order daemon: active work-order keeps notifyOnExit=true and does NOT wake on exit 0
+  const promptsBeforeDaemon = capturedPrompts.length;
   const woDaemonRes = await bashTool.execute(
-    { command: 'sleep 30', daemon: true },
+    { command: 'echo wo-daemon-ok', daemon: true },
     {
       conversationId: woConvId,
       env: new NodeExecutionEnv({ cwd: homeDir }),
@@ -933,30 +1006,129 @@ test('review fix #3: 工单会话非 daemon 拒绝且不误唤醒；daemon 异�
   );
   assert.equal((woDaemonRes as { isError?: boolean }).isError, undefined);
   const woDaemonId = String((woDaemonRes as { details?: { backgroundJobId?: string } }).details?.backgroundJobId ?? '');
+  assert.ok(woDaemonId.startsWith('bg_'));
   assert.equal(platform.db.getBackgroundJob(woDaemonId)?.notifyOnExit, true);
-  await platform.backgroundJobs.stopJob({ id: woDaemonId, botId: bot.id, silent: true });
+  await waitFor(() => platform.db.getBackgroundJob(woDaemonId)?.status === 'completed', 'work-order daemon exited 0');
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(platform.db.getBackgroundJob(woDaemonId)?.notifiedAt, null);
+  assert.equal(capturedPrompts.length, promptsBeforeDaemon);
 
-  // Simulate work-order finishing first, then another daemon crashes afterwards
-  platform.db.upsertTask({
-    id: 'task_wo_bg_1',
-    title: '测试工单',
-    spec: 'run server',
-    priority: 'normal',
-    status: 'completed',
-    fromBotId: bot.id,
-    fromConversationId: String(dm.id),
-    toBotId: bot.id,
-    conversationId: String(dm.id),
-    taskConversationId: woCid,
-    runtimeTaskId: null,
-    depth: 1,
-    progress: '完成',
-    result: 'done',
-    error: '',
+  // 6. Active work-order daemon failure still wakes (positive control for the fail-closed gate)
+  const activeFailId = 'bg_wo_active_fail';
+  platform.db.insertBackgroundJob({
+    id: activeFailId,
+    botId: bot.id,
+    conversationId: woCid,
+    label: '工单执行中崩掉的daemon',
+    command: 'exit 1',
+    envId: 'local',
+    cwd: homeDir,
+    daemon: true,
+    notifyOnExit: true,
+    timeoutSec: 60,
+    logPath: path.join(data, 'bg-jobs', `${activeFailId}.log`),
     createdAt: now,
-    updatedAt: now + 200,
-    completedAt: now + 200,
+    startedAt: now,
   });
+  platform.db.finishBackgroundJob(activeFailId, {
+    status: 'failed',
+    exitCode: 1,
+    outputBytes: 0,
+    tailPreview: '',
+    error: '退出码 1',
+    finishedAt: now + 150,
+  });
+  await platform.backgroundJobs.deliverCompletion(platform.db.getBackgroundJob(activeFailId)!);
+  await waitFor(() => platform.db.getBackgroundJob(activeFailId)?.notifiedAt !== null, 'active work-order daemon failure wakes');
+
+  // 7. Re-check after refreshBeforeDispatch: work-order ending mid-dispatch blocks delivery
+  const racingSvc = new BackgroundJobService({
+    db: platform.db,
+    store: platform.store,
+    environmentsPool: platform.environmentsPool,
+    conversationById: async (cid) => await platform.harnessInstance.conversation(conversationIdOf(cid), ctx),
+    snapshotThread: async () => ({ kind: 'task', taskId: 'task_wo_bg_1' }),
+    subscribe: (cid) => platform.subscribe(cid),
+    refreshBeforeDispatch: async () => {
+      upsertWoTasks('completed', now + 250);
+    },
+  });
+  const raceFailId = 'bg_wo_race_end';
+  platform.db.insertBackgroundJob({
+    id: raceFailId,
+    botId: bot.id,
+    conversationId: woCid,
+    label: '刷新期间结单的daemon',
+    command: 'exit 1',
+    envId: 'local',
+    cwd: homeDir,
+    daemon: true,
+    notifyOnExit: true,
+    timeoutSec: 60,
+    logPath: path.join(data, 'bg-jobs', `${raceFailId}.log`),
+    createdAt: now,
+    startedAt: now,
+  });
+  platform.db.finishBackgroundJob(raceFailId, {
+    status: 'failed',
+    exitCode: 1,
+    outputBytes: 0,
+    tailPreview: '',
+    error: '退出码 1',
+    finishedAt: now + 260,
+  });
+  const promptsBeforeRace = capturedPrompts.length;
+  await racingSvc.deliverCompletion(platform.db.getBackgroundJob(raceFailId)!);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(platform.db.getBackgroundJob(raceFailId)?.notifiedAt, null);
+  assert.equal(capturedPrompts.length, promptsBeforeRace);
+
+  // 8. Task thread whose work-item row is missing must not be woken (fail-closed)
+  const missingConv = await platform.harnessInstance.createConversation(
+    {
+      ownership: { kind: 'ownerless' },
+      init: async (tx, cid) => {
+        const doc = await tx.doc(AppThread, cid);
+        doc.botId = bot.id;
+        doc.kind = 'task';
+        doc.title = '无工单记录';
+        doc.taskId = 'task_wo_bg_missing';
+      },
+    },
+    ctx,
+  );
+  const missingFailId = 'bg_wo_missing_row';
+  platform.db.insertBackgroundJob({
+    id: missingFailId,
+    botId: bot.id,
+    conversationId: String(missingConv.id),
+    label: '工单记录缺失',
+    command: 'exit 1',
+    envId: 'local',
+    cwd: homeDir,
+    daemon: true,
+    notifyOnExit: true,
+    timeoutSec: 60,
+    logPath: path.join(data, 'bg-jobs', `${missingFailId}.log`),
+    createdAt: now,
+    startedAt: now,
+  });
+  platform.db.finishBackgroundJob(missingFailId, {
+    status: 'failed',
+    exitCode: 1,
+    outputBytes: 0,
+    tailPreview: '',
+    error: '退出码 1',
+    finishedAt: now + 300,
+  });
+  const promptsBeforeMissing = capturedPrompts.length;
+  await platform.backgroundJobs.deliverCompletion(platform.db.getBackgroundJob(missingFailId)!);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(platform.db.getBackgroundJob(missingFailId)?.notifiedAt, null);
+  assert.equal(capturedPrompts.length, promptsBeforeMissing);
+
+  // 9. Work-order completed: a later daemon failure is never sent back
+  upsertWoTasks('completed', now + 350);
   const lateFailId = 'bg_wo_late_fail';
   platform.db.insertBackgroundJob({
     id: lateFailId,
@@ -979,12 +1151,13 @@ test('review fix #3: 工单会话非 daemon 拒绝且不误唤醒；daemon 异�
     outputBytes: 0,
     tailPreview: '',
     error: '退出码 1',
-    finishedAt: now + 300,
+    finishedAt: now + 400,
   });
+  const promptsBeforeLate = capturedPrompts.length;
   await platform.backgroundJobs.deliverCompletion(platform.db.getBackgroundJob(lateFailId)!);
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(platform.db.getBackgroundJob(lateFailId)?.notifiedAt, null);
-  assert.equal(capturedPrompts.length, promptsBefore);
+  assert.equal(capturedPrompts.length, promptsBeforeLate);
 });
 
 test('review fix #4: 全部停止停掉已结束分身/工单遗留 daemon 且先于队列回放；单独取消工单/分身停其后台命令', async () => {
