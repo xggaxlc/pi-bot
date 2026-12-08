@@ -9,8 +9,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { collectChangedFiles, REPO_ROOT, selectAffectedTests } from './select-affected-tests.mjs';
 
+const allowFull = process.argv.slice(2).includes('--allow-full');
 const changed = collectChangedFiles(REPO_ROOT, { includeBranch: true });
-const selection = selectAffectedTests(changed, REPO_ROOT);
+const selection = selectAffectedTests(changed, REPO_ROOT, allowFull ? { allowFull: true } : {});
 
 console.error(`check:fast: ${selection.reason}`);
 if (selection.mode === 'docs' || selection.mode === 'none') {

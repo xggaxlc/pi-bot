@@ -61,6 +61,7 @@ const PROMPT_GATE_TESTS = [
   'test/prompt-terms.test.ts',
   'test/tool-description-norm.test.ts',
   'test/prompt-resident-tools.test.ts',
+  'test/prompt-snapshot.test.ts',
 ];
 
 export function isDocFile(file) {
@@ -79,12 +80,13 @@ export function isHotspotFile(file) {
   return false;
 }
 
-/** `src/domain/scheduler.ts` → ['domain/scheduler']；`.../x/index.ts` 再加一条去尾变体。 */
+/** `src/domain/scheduler.ts` → ['domain/scheduler']；`.../x/index.ts` 再加一条去尾变体。
+ *  同时剥掉 `test/` 前缀，让 `test/helpers/x.ts` → `helpers/x`，从而匹配 `./helpers/x.js` 反向引用。 */
 export function moduleFragments(file) {
   const withoutExt = file.replace(/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/, '');
   const fragments = [];
   const push = (candidate) => {
-    const fragment = candidate.replace(/^(src|web\/src)\//, '');
+    const fragment = candidate.replace(/^(src|web\/src|test)\//, '');
     if (fragment && !fragments.includes(fragment)) fragments.push(fragment);
   };
   push(withoutExt);
@@ -168,10 +170,17 @@ export function selectAffectedTests(changedFiles, rootDir = REPO_ROOT, options =
     return { mode: 'docs', reason: '纯文档改动', tests: [] };
   }
 
-  const hotspots = changed.filter(isHotspotFile);
-  if (allowFull && hotspots.length > 0) {
-    return { mode: 'full', reason: `命中热点文件：${hotspots.join(', ')}`, tests: [] };
+  // 显式全量逃生口：只要不是纯文档改动，PI_CHECK_FULL=1 / --allow-full 一律回退全量，
+  // 不局限于热点文件（否则普通源码改动设了开关仍会走 subset）。
+  if (allowFull) {
+    return {
+      mode: 'full',
+      reason: '已开启 PI_CHECK_FULL=1 / --allow-full，回退全量测试',
+      tests: [],
+    };
   }
+
+  const hotspots = changed.filter(isHotspotFile);
 
   const testFiles = listTestFiles(rootDir);
   const testFileSet = new Set(testFiles);
@@ -206,8 +215,11 @@ export function selectAffectedTests(changedFiles, rootDir = REPO_ROOT, options =
 
   const matchChangedSubset = (files) => {
     // 规则 a：反向引用（路径边界匹配，防止 `db` 误匹配 `feedback` 等无关词）
+    // 除 src/ 与 web/src/ 外，test/helpers/ 下的公共文件也要按反向引用选中引用它的测试。
     for (const file of files) {
-      if (!file.startsWith('src/') && !file.startsWith('web/src/')) continue;
+      if (!file.startsWith('src/') && !file.startsWith('web/src/') && !file.startsWith('test/helpers/')) {
+        continue;
+      }
       const matchers = moduleFragments(file).map((fragment) => ({
         fragment,
         regex: buildFragmentMatcher(fragment),
@@ -240,9 +252,6 @@ export function selectAffectedTests(changedFiles, rootDir = REPO_ROOT, options =
   matchChangedSubset(hotspots);
 
   if (ordered.length === 0) {
-    if (allowFull) {
-      return { mode: 'full', reason: '未匹配到相关测试', tests: [] };
-    }
     return {
       mode: 'none',
       reason: '未匹配到直接相关测试（全量留给 CI / 发版 npm run check）',
