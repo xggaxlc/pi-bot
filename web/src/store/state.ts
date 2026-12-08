@@ -503,16 +503,14 @@ export function setSettingsTab(tab: SettingsTab | null): void {
  * hash → store（`App` 在挂载时、`hashchange` 时调用）。
  *
  * 三条规则与 §3.2 一致：
- * - 空 hash / 未知 botId → 选 `bots[0]`（`pickBotId`），随后由调用方把 hash `replace` 成规范形态；
+ * - 空 hash / 未知 botId → 选侧栏第一项（`pickBotId` → `firstSidebarBotId`：置顶 → 分组 → 全部智能体，
+ *   不按接口数组原序），随后由调用方把 hash `replace` 成规范形态；
  * - `settings/:tab` 只认已知页签，坏值当成没写；
  * - `work/:id` 优先用已经开着的那一份行，否则从看板行反查（刷新场景）；两处都没有就退回会话层。
  */
 export function applyRoute(route: Route): void {
   store.set((state) => {
-    const botId = pickBotId(
-      route.botId,
-      state.session.bots.map((bot) => bot.id),
-    );
+    const botId = pickBotId(route.botId, state.session.bots, state.session.groups);
     const session = botId === state.session.activeBotId ? state.session : { ...state.session, activeBotId: botId };
     const open = state.ui.work && workIdOf(state.ui.work) === route.workId ? state.ui.work : findWork(state.board.tasks, route.workId);
     const work = route.workId ? open : null;
