@@ -23,7 +23,7 @@ import {
 import type { ProviderProbeResult, ProviderSummary } from '../../types';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditProviderModal } from './EditProviderModal';
-import { findPresetById, useBuiltinPresetsLoaded } from './presetProviders';
+import { findPresetById, useBuiltinPresetsLoaded, type PresetProviderMeta } from './presetProviders';
 import { ModelVisibilitySettings } from './provider/ModelVisibilitySettings';
 import { ProviderAccounts } from './provider/ProviderAccounts';
 import { sortModelOptions } from '../../lib/modelOrder';
@@ -44,6 +44,75 @@ export function RefreshModelsButton({ busy, onRefresh }: { busy: boolean; onRefr
       <RefreshCw className={`w-3 h-3 ${busy ? 'animate-spin' : ''}`} />
       <span>{busy ? '刷新中…' : '刷新模型'}</span>
     </button>
+  );
+}
+
+/**
+ * Resolves built-in preset metadata for a configured provider ID, excluding the `custom`
+ * picker placeholder (`isCustom: true`) so custom endpoints are never treated as presets.
+ */
+export function resolvePresetProviderMeta(providerId: string): PresetProviderMeta | undefined {
+  const preset = findPresetById(providerId);
+  return preset && !preset.isCustom ? preset : undefined;
+}
+
+export interface ProviderRowActionsProps {
+  showRefresh: boolean;
+  refreshing: boolean;
+  probing: boolean;
+  onRefresh: () => void;
+  onProbe: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}
+
+/** Renders row-level actions for a provider card; hides catalog refresh on custom endpoints. */
+export function ProviderRowActions({
+  showRefresh,
+  refreshing,
+  probing,
+  onRefresh,
+  onProbe,
+  onEdit,
+  onDelete,
+}: ProviderRowActionsProps) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 shrink-0 self-end sm:self-center">
+      {showRefresh && <RefreshModelsButton busy={refreshing} onRefresh={onRefresh} />}
+      <button
+        type="button"
+        onClick={onProbe}
+        disabled={probing}
+        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors disabled:opacity-40 whitespace-nowrap shrink-0"
+        title="测试与厂商端点的连通性"
+      >
+        {probing ? (
+          <Loader2 className="w-3 h-3 animate-spin text-[var(--text-muted)] shrink-0" />
+        ) : (
+          <Radio className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+        )}
+        <span>测试</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={onEdit}
+        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors whitespace-nowrap shrink-0"
+        title="编辑此厂商"
+      >
+        <Pencil className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+        <span>编辑</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={onDelete}
+        className="p-1.5 rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer transition-colors shrink-0"
+        title="删除厂商配置"
+      >
+        <Trash2 className="w-3.5 h-3.5" />
+      </button>
+    </div>
   );
 }
 
@@ -314,7 +383,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
         ) : (
           <div className="space-y-2.5">
             {providers.map((p) => {
-              const presetMeta = findPresetById(p.id);
+              const presetMeta = resolvePresetProviderMeta(p.id);
               const probeRes = probeResults[p.id];
               const isProbing = probingId === p.id;
               const modelsCount = p.models?.length || 0;
@@ -430,48 +499,21 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0 self-end sm:self-center">
-                    <RefreshModelsButton busy={refreshingIds.has(p.id)} onRefresh={() => handleCatalogRefresh(p)} />
-                    <button
-                      type="button"
-                      onClick={() => handleProbeRow(p)}
-                      disabled={isProbing}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors disabled:opacity-40 whitespace-nowrap shrink-0"
-                      title="测试与厂商端点的连通性"
-                    >
-                      {isProbing ? (
-                        <Loader2 className="w-3 h-3 animate-spin text-[var(--text-muted)] shrink-0" />
-                      ) : (
-                        <Radio className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-                      )}
-                      <span>测试</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingProvider(p);
-                        setModalOpen(true);
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors whitespace-nowrap shrink-0"
-                      title="编辑此厂商"
-                    >
-                      <Pencil className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-                      <span>编辑</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDeletingId(p.id);
-                        setDeletingName(p.name || p.id);
-                      }}
-                      className="p-1.5 rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer transition-colors shrink-0"
-                      title="删除厂商配置"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  <ProviderRowActions
+                    showRefresh={Boolean(presetMeta)}
+                    refreshing={refreshingIds.has(p.id)}
+                    probing={isProbing}
+                    onRefresh={() => handleCatalogRefresh(p)}
+                    onProbe={() => handleProbeRow(p)}
+                    onEdit={() => {
+                      setEditingProvider(p);
+                      setModalOpen(true);
+                    }}
+                    onDelete={() => {
+                      setDeletingId(p.id);
+                      setDeletingName(p.name || p.id);
+                    }}
+                  />
                 </div>
               );
             })}
