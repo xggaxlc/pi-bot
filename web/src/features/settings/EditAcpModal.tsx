@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import { upsertAcpAgent } from '../../lib/api';
+import { formatAcpModelMultiplier } from '../../lib/acpModelMeta';
 import { usePresence } from '../../lib/usePresence';
 import type { AcpAgentStatus, AcpPermissionMode } from '../../types';
 import { EnvRowsEditor, type EnvDraftRow } from './acp/EnvRowsEditor';
@@ -335,11 +336,14 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
               {defaultModel && !agent.models.some((m) => m.id === defaultModel) && (
                 <option value={defaultModel}>{defaultModel}（当前已填）</option>
               )}
-              {agent.models.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name || m.id}
-                </option>
-              ))}
+              {agent.models.map((m) => {
+                const meta = formatAcpModelMultiplier(m.description);
+                return (
+                  <option key={m.id} value={m.id}>
+                    {m.name || m.id}{meta ? ` (${meta})` : ''}
+                  </option>
+                );
+              })}
             </select>
           ) : (
             <input

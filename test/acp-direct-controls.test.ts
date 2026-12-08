@@ -361,3 +361,53 @@ test('AcpDirectControls: 每个 Codex 模型独立展示自己的思考深度，
     restoreDom();
   }
 });
+
+test('AcpDirectControls 渲染模型积分倍率标签（0x 免费 / 0.29x）', async () => {
+  const restoreDom = installMinimalDom();
+  let tree: any;
+  try {
+    const codebuddyAgent = {
+      ...CODEX_AGENT,
+      id: 'codebuddy',
+      name: 'CodeBuddy Code',
+      command: 'codebuddy',
+      args: ['--acp'],
+      models: [
+        { id: 'hy4std', name: 'Hy4', description: 'x0.29 credits' },
+        { id: 'hy4flash-free', name: 'Hy4 flash', description: 'x0.00 credits' },
+        { id: 'custom-model', name: 'Custom', description: '一般长描述不展示为倍率' },
+      ],
+    };
+
+    await renderer.act(async () => {
+      tree = renderer.create(
+        h(AcpDirectControls, {
+          activeBot: {
+            id: 'bot-cb',
+            name: 'CodeBuddy',
+            acpAgentId: 'codebuddy',
+          },
+          linkedAcpAgent: codebuddyAgent,
+          onUpdateBot: async () => {},
+        }),
+      );
+    });
+
+    const trigger = tree.root.findByProps({ 'aria-label': '选择 ACP 模型与思考深度' });
+    await renderer.act(async () => {
+      trigger.props.onClick({ preventDefault() {} });
+    });
+
+    const panelText = textOf(tree.root.findByProps({ 'data-dropdown-content': '1' }));
+    assert.ok(panelText.includes('0.29x'));
+    assert.ok(panelText.includes('0x 免费'));
+    assert.equal(panelText.includes('一般长描述不展示为倍率'), false);
+  } finally {
+    if (tree) {
+      await renderer.act(async () => {
+        tree.unmount();
+      });
+    }
+    restoreDom();
+  }
+});

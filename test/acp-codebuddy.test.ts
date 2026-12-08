@@ -25,9 +25,13 @@ const {
   extractAcpToolMetaName,
   extractAcpUsageUpdateTokenUsage,
   extractToolUpdateOutput,
+  parseConfigOptions,
   supportsAcpUsageCli,
 } = await import('../src/runtime/acp/protocol-options.js');
-const { buildStatusView } = await import('../src/runtime/acp/probe-cache.js');
+const { AcpStatusCache, buildStatusView, flushAcpProbeCache, readProbeCache, resolveProbeCachePath } = await import(
+  '../src/runtime/acp/probe-cache.js'
+);
+const { AcpAuthFlow } = await import('../src/runtime/acp-auth.js');
 const { mapAcpToolKindToRegisteredName } = await import('../src/runtime/acp/tool-mapping.js');
 const { createAcpPermissionHandler } = await import('../src/runtime/acp/permission-gate.js');
 const { saveAcpConfig } = await import('../src/domain/acp-config.js');
@@ -552,6 +556,166 @@ app.connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.
     assert.equal(tracked.title, 'Write /tmp/demo.txt');
     assert.equal(tracked.status, 'done');
     assert.equal(tracked.output, 'Wrote /tmp/demo.txt');
+  } finally {
+    await manager.closeAll();
+  }
+});
+
+test('parseConfigOptions 与 probe-cache 保留模型积分倍率 description', () => {
+  const parsed = parseConfigOptions([
+    {
+      type: 'select',
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      currentValue: 'hy4std',
+      options: [
+        { value: 'hy4std', name: 'Hy4', description: 'x0.29 credits' },
+        { value: 'hy4flash-free', name: 'Hy4 flash', _meta: { credits: 'x0.00 credits' } },
+      ],
+    },
+  ]);
+  assert.deepEqual(parsed.models, [
+    { id: 'hy4std', name: 'Hy4', description: 'x0.29 credits' },
+    { id: 'hy4flash-free', name: 'Hy4 flash', description: 'x0.00 credits' },
+  ]);
+
+  const acpPath = path.join(testRoot, 'desc-acp.json');
+  saveAcpConfig({ acpAgents: { codebuddy: { command: 'codebuddy', args: ['--acp'] } } }, acpPath);
+  const cache = new AcpStatusCache(Date.now);
+  cache.setAndPersist(
+    'codebuddy',
+    {
+      connected: true,
+      authenticated: true,
+      needsAuth: false,
+      authMethods: [],
+      supportsLogout: false,
+      supportsLoadSession: true,
+      supportsCloseSession: false,
+      initialModel: 'hy4std',
+      models: parsed.models,
+      thinkingLevels: [],
+      lastCheckedAt: Date.now(),
+    },
+    acpPath,
+  );
+  flushAcpProbeCache();
+  const disk = readProbeCache(resolveProbeCachePath(acpPath));
+  assert.equal(disk.codebuddy?.models[0]?.description, 'x0.29 credits');
+  assert.equal(disk.codebuddy?.models[1]?.description, 'x0.00 credits');
+
+  cache.syncFromSession(
+    'codebuddy',
+    { protocolVersion: 1, agentCapabilities: { loadSession: true } },
+    {
+      modelConfigId: 'model',
+      currentModel: 'hy4std',
+      models: [{ id: 'hy4std', name: 'Hy4' }],
+      thinkingLevels: [],
+    },
+    true,
+    false,
+    acpPath,
+  );
+  assert.equal(cache.get('codebuddy')?.models[0]?.description, 'x0.29 credits');
+});
+
+test('AcpAuthFlow 捕获 _codebuddy.ai/authUrl 并在 pending 态下暴露 HTTPS 授权链接直至登录完成', async () => {
+  const sdkUrl = import.meta.resolve('@agentclientprotocol/sdk/unstable');
+  const authMockScript = path.join(testRoot, 'mock-codebuddy-auth.mjs');
+  const markerFile = path.join(testRoot, 'cb-auth.marker');
+  fs.writeFileSync(
+    authMockScript,
+    `
+import fs from 'node:fs';
+import { Readable, Writable } from 'node:stream';
+import { AGENT_METHODS, PROTOCOL_VERSION, RequestError, agent, ndJsonStream } from ${JSON.stringify(sdkUrl)};
+
+const marker = process.argv[2];
+const app = agent({ name: 'mock-codebuddy-auth' })
+  .onRequest(AGENT_METHODS.initialize, async () => ({
+    protocolVersion: PROTOCOL_VERSION,
+    agentCapabilities: { loadSession: true },
+    authMethods: [
+      { id: 'internal', name: 'Login with WeChat', description: null },
+      { id: 'external', name: 'Login with Google/Github', description: null },
+    ],
+  }))
+  .onRequest(AGENT_METHODS.authenticate, async (ctx) => {
+    await ctx.client.notify('_codebuddy.ai/authUrl', {
+      authUrl: 'https://copilot.tencent.com/login?platform=CLI&state=abc-123',
+      provider: ctx.params.methodId,
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    fs.writeFileSync(marker, 'ok', 'utf8');
+    return {};
+  })
+  .onRequest(AGENT_METHODS.session_new, async () => {
+    if (!fs.existsSync(marker)) throw RequestError.authRequired();
+    return {
+      sessionId: 'cb-auth-s1',
+      configOptions: [
+        {
+          type: 'select',
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          currentValue: 'hy4std',
+          options: [{ value: 'hy4std', name: 'Hy4', description: 'x0.29 credits' }],
+        },
+      ],
+    };
+  });
+
+app.connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)));
+`,
+    'utf8',
+  );
+
+  const acpPath = path.join(testRoot, 'auth-acp.json');
+  saveAcpConfig(
+    {
+      acpAgents: {
+        codebuddy: {
+          name: 'CodeBuddy Code',
+          command: process.execPath,
+          args: [authMockScript, markerFile],
+          cwd: workspaceDir,
+        },
+      },
+    },
+    acpPath,
+  );
+
+  const manager = new AcpClientManager({ probeTimeoutMs: 5000, sessionCreateTimeoutMs: 5000 });
+  const flow = new AcpAuthFlow({ manager });
+  try {
+    const started = await flow.startAuth('codebuddy', 'internal', acpPath);
+    assert.equal(started.status, 'pending');
+
+    let sawAuthUrl = false;
+    let finalView = started;
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const current = flow.getAttempt('codebuddy', started.attemptId);
+      assert.ok(current);
+      if (
+        current.status === 'pending' &&
+        current.authorizationUrl === 'https://copilot.tencent.com/login?platform=CLI&state=abc-123'
+      ) {
+        sawAuthUrl = true;
+      }
+      if (current.status === 'authorized' || current.status === 'error') {
+        finalView = current;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    assert.equal(sawAuthUrl, true, 'pending 期间应捕获 _codebuddy.ai/authUrl');
+    assert.equal(finalView.status, 'authorized', finalView.error);
+    assert.equal(finalView.agentStatus?.models[0]?.description, 'x0.29 credits');
   } finally {
     await manager.closeAll();
   }

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Bot, ChevronUp, Cpu, Loader2, RefreshCw } from 'lucide-react';
 import { ModelPickerPanel, type ModelPickerGroup, type ModelPickerItem } from '../../components/ModelPickerPanel';
+import { formatAcpModelMultiplier } from '../../lib/acpModelMeta';
 import {
   resolveThinkingValue,
   type AcpAgentStatus,
@@ -172,12 +173,16 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
       id: 'acp-models',
       label: displayName,
       labelTitle: linkedAcpAgent?.id ?? displayName,
-      items: filteredModels.map((m) => ({
-        key: m.id,
-        label: m.name || m.id,
-        title: m.id,
-        ...buildItemThinkingProps(m.id),
-      })),
+      items: filteredModels.map((m) => {
+        const meta = formatAcpModelMultiplier(m.description);
+        return {
+          key: m.id,
+          label: m.name || m.id,
+          title: m.description ? `${m.id} · ${m.description}` : m.id,
+          ...(meta ? { meta } : {}),
+          ...buildItemThinkingProps(m.id),
+        };
+      }),
     });
   }
 

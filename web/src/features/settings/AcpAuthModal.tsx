@@ -56,7 +56,11 @@ function authMethodRank(method: AcpAuthMethodView): number {
   if (method.id === 'terminal-login' || method.type === 'terminal') return 0;
   if (method.id === 'oauth-personal') return 1;
   if (method.id === 'oauth-business') return 2;
-  return 3;
+  if (method.id === 'internal') return 10;
+  if (method.id === 'external') return 11;
+  if (method.id === 'iOA') return 12;
+  if (method.id === 'selfhosted') return 13;
+  return 20;
 }
 
 export function sortAcpAuthMethods(
@@ -120,10 +124,10 @@ function methodHint(method: AcpAuthMethodView): string | undefined {
     return '使用 ChatGPT 账号授权登录；若使用自定义模型或 API Key，无需选择此项。';
   }
   if (method.id === 'internal' && /wechat/i.test(method.name)) {
-    return '在部署 pi-bot 的机器上打开浏览器完成微信登录；若已在本机 CLI 登录或配置了 CODEBUDDY_API_KEY，可直接点「测试」使用。';
+    return '点击后将生成官方微信登录链接，可直接在当前浏览器（含远程电脑/手机）打开扫码登录，无需在部署机操作；若已在本机 CLI 登录或配置了 CODEBUDDY_API_KEY，可直接点「测试」使用。';
   }
   if (method.id === 'external' && /google|github/i.test(method.name)) {
-    return '在部署 pi-bot 的机器上打开浏览器完成授权登录；若已在本机 CLI 登录，可直接点「测试」使用。';
+    return '点击后将生成官方授权链接，可直接在当前浏览器（含远程设备）打开完成 Google / GitHub 登录；若已在本机 CLI 登录，可直接点「测试」使用。';
   }
   if (method.id === 'iOA') {
     return '使用企业 iOA 账号完成授权登录；若已在本机 CLI 登录，可直接点「测试」使用。';
@@ -213,7 +217,9 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
         {!loadingMethods && !attempt && (
           <div className="space-y-2">
             <p className="text-[11.5px] text-[var(--text-secondary)]">
-              请选择授权方式（推荐优先使用第一项，在当前浏览器即可直接完成授权）：
+              {orderedMethods.some((m) => m.id === 'terminal-login' || m.type === 'terminal')
+                ? '请选择授权方式（推荐优先使用第一项，在当前浏览器即可直接完成授权）：'
+                : '请选择授权方式：'}
             </p>
             {orderedMethods.length === 0 ? (
               <p className="text-[11.5px] text-[var(--text-muted)]">
@@ -268,7 +274,21 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
         {attempt?.status === 'pending' && (
           <div className="py-6 flex flex-col items-center justify-center gap-2.5 text-center text-[var(--text-secondary)]">
             <Loader2 className="w-5 h-5 animate-spin text-[var(--accent-brand)]" />
-            <span>{attempt.promptMessage || '正在执行官方登录流程…'}</span>
+            <span className="leading-relaxed">
+              {attempt.promptMessage || '正在执行官方登录流程…'}
+            </span>
+            {safeUrl && (
+              <a
+                href={safeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                referrerPolicy="no-referrer"
+                className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] font-medium text-xs hover:opacity-90 transition-opacity"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>打开官方授权页面</span>
+              </a>
+            )}
             <button
               type="button"
               onClick={onRetry}
