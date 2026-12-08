@@ -95,6 +95,7 @@ const BOT_FIELD_SPECS = {
   defaultEnv: {
     // R-d：缺省（老 bot.yaml 没有这个键）读作 `undefined`，与 `local` 完全一致。空串也当缺省，
     // 与 `app.thread.env` 同一口径（trim 之后为空即没有选择）。
+    // 即将废弃：创建/更新时不要设置（缺省即本机）；读口不变，已有值继续按原顺序生效。
     read: ({ raw }) => trimNonEmptyString(raw.defaultEnv),
   },
   maxDepth: {

@@ -457,6 +457,8 @@ export class DomainStore {
       acpAgentId: undefined,
       acpModel: undefined,
       acpThinkingLevel: undefined,
+      // `defaultEnv` is deprecated and defaults to `local`; do not inherit the source bot's setting.
+      defaultEnv: undefined,
       locked: undefined,
       sortOrder: undefined,
       pinnedOrder: undefined,

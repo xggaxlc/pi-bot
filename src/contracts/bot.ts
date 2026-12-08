@@ -75,10 +75,12 @@ export interface BotConfig {
    */
   overrides?: Record<string, unknown>;
   /**
+   * Deprecated: do not set this when creating or updating a bot; omitting it already means `local`.
    * The machine this bot's conversations run in when the conversation itself does not name one (R-d, D169):
    * a remote environment id from `environments.yaml`, or `local`. Absent = `local`, so an old `bot.yaml` is
    * unchanged. Whether the tool call reaches that machine is the *conversation's* `app.thread.env` decision, not
-   * this one's: the order is 会话 env ?? defaultEnv ?? local.
+   * this one's: the order is 会话 env ?? defaultEnv ?? local. Read behavior is unchanged: existing values are
+   * still honored.
    */
   defaultEnv?: string;
   // 并发上限已经收进设置层（`runtime.concurrency`，Bot 可覆盖）；老 bot.yaml 里的 `concurrency:` 读到即忽略（D24）。
