@@ -865,7 +865,10 @@ test('T4：LiveStreamBubble 的订阅切片只有流式四件套，且浅比较�
 });
 
 test('T4：贴底滚动不再挂在「父组件为 token 重画」上 —— 提交信号 + ResizeObserver 直接驱动', () => {
-  const scroll = readWebSource('features/chat/area/useChatScrollFollow.ts');
+  // 贴底实现拆在 hook 与同目录的 intent 模块里（行数棘轮）：两处一起看，断言意图不变。
+  const scroll =
+    readWebSource('features/chat/area/useChatScrollFollow.ts')
+    + readWebSource('features/chat/area/useChatScrollFollowIntent.ts');
   // 不再吃整份 liveState（那是 token 级输入），只吃控制面布尔。
   assert.equal(/liveState\?\./.test(scroll), false, 'hook 不再直接读 liveState 的字段');
   assert.equal(/liveState: LiveStateView/.test(scroll), false, 'hook 的入参不再有整份 liveState');
