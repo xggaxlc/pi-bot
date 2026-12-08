@@ -2,9 +2,9 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Copy, Loader2, RefreshCw, Square, Terminal } from 'lucide-react';
 import { fetchThreadBackgroundJobLogs } from '../../../lib/api';
 import { cn } from '../../../lib/utils';
-import type { BackgroundJobStatus, BackgroundJobView } from '../../../types';
+import type { BackgroundJobView } from '../../../types';
 import { DialogShell } from '../../../ui/DialogShell';
-import { formatBgJobBytes, formatBgJobElapsed } from './BackgroundJobsPanel';
+import { bgJobStatusMeta, formatBgJobBytes, formatBgJobElapsed } from './BackgroundJobsPanel';
 
 export interface BackgroundJobLogModalProps {
   open: boolean;
@@ -16,40 +16,7 @@ export interface BackgroundJobLogModalProps {
 
 const POLL_INTERVAL_MS = 2000;
 
-export function bgJobStatusMeta(status: BackgroundJobStatus): { label: string; className: string } {
-  switch (status) {
-    case 'running':
-      return {
-        label: '运行中',
-        className: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
-      };
-    case 'completed':
-      return {
-        label: '已完成',
-        className: 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25',
-      };
-    case 'failed':
-      return {
-        label: '执行失败',
-        className: 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25',
-      };
-    case 'timeout':
-      return {
-        label: '执行超时',
-        className: 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25',
-      };
-    case 'cancelled':
-      return {
-        label: '已终止',
-        className: 'bg-zinc-500/12 text-[var(--text-secondary)] border-[var(--border-subtle)]',
-      };
-    case 'interrupted':
-      return {
-        label: '重启中断',
-        className: 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25',
-      };
-  }
-}
+export { bgJobStatusMeta };
 
 export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
   open,

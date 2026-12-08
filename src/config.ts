@@ -108,8 +108,10 @@ export function ensureLayout(): void {
   ]) {
     ensureDir(dir);
   }
-  fs.mkdirSync(PATHS.secrets, { recursive: true, mode: 0o700 });
-  fs.chmodSync(PATHS.secrets, 0o700);
+  for (const restrictedDir of [PATHS.secrets, PATHS.bgJobs]) {
+    fs.mkdirSync(restrictedDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(restrictedDir, 0o700);
+  }
 }
 
 export function botDir(botId: string): string {

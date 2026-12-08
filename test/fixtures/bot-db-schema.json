@@ -1,5 +1,5 @@
 {
-  "version": 12,
+  "version": 13,
   "history": {
     "1": "84e17be5383ff2a41f7b017049055b3468dc0afa7ce0c1be17e7c9e23486fba3",
     "2": "81c177e47c1832b12e00a8eff0855832923f46d40d4f309e8972d862664cb39e",
@@ -12,7 +12,8 @@
     "9": "f2f376ce6e7d0b486519dc488c7ff24d2009b5c67820163b741ec5aec4944ba4",
     "10": "a2c6481451308998851de082415c1d88d906b5458f40eeab51c1e4e9b072f864",
     "11": "659582ea9c2d37bb013be2057c882082f735b55ce8252a81959b165ddb6ccf51",
-    "12": "47d0699c6102f748ab826ac73368f57c51ce4da66cab74718bed71c1bbc86863"
+    "12": "47d0699c6102f748ab826ac73368f57c51ce4da66cab74718bed71c1bbc86863",
+    "13": "20dbd1be929ccb39f568fe3e07c2cd8155ab831d2964da1ae556fc145c51d0ef"
   },
   "shape": [
     {
@@ -373,6 +374,13 @@
           "name": "output_bytes",
           "type": "INTEGER",
           "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "pid",
+          "type": "INTEGER",
+          "notnull": 0,
           "dflt": null,
           "pk": 0
         },

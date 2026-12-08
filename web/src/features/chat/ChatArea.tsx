@@ -50,7 +50,7 @@ import { useInspectorPanel } from './area/useInspectorPanel';
 import { useChatAreaController } from './area/useChatAreaController';
 import { ChatHeaderBar, OtherApprovalsBanner } from './area/ChatHeaderBar';
 import { FollowUpPanel } from './area/FollowUpPanel';
-import { BackgroundJobLogModal } from './area/BackgroundJobLogModal';
+import { ModalSkeleton } from '../../ui/ModalSkeleton';
 import { BackgroundJobsPanel } from './area/BackgroundJobsPanel';
 import { useBackgroundJobActions } from './area/useBackgroundJobActions';
 import { TodoPanelSkeleton } from './area/TodoPanelSkeleton';
@@ -77,6 +77,9 @@ const DesktopPanel = lazy(() =>
 );
 const TodoPanel = lazy(() =>
   import('./area/TodoPanel').then((m) => ({ default: m.TodoPanel })),
+);
+const BackgroundJobLogModal = lazy(() =>
+  import('./area/BackgroundJobLogModal').then((m) => ({ default: m.BackgroundJobLogModal })),
 );
 
 export interface ChatAreaProps {
@@ -734,7 +737,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 </div>
               </div>
             ) : null}
-            <BackgroundJobLogModal {...bgJobs.modalProps} />
+            {bgJobs.modalProps.open ? (
+              <ErrorBoundary title="后台命令日志加载异常">
+                <Suspense fallback={<ModalSkeleton label="正在加载后台命令日志…" />}>
+                  <BackgroundJobLogModal {...bgJobs.modalProps} />
+                </Suspense>
+              </ErrorBoundary>
+            ) : null}
 
             <div
               ref={scroll.scrollContainerRef}

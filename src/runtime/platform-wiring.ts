@@ -15,7 +15,7 @@ import { createApprovals, type ApprovalsController } from './approvals.js';
 import { CollabService } from './collab-service.js';
 import { CompactionGate } from './compaction-gate.js';
 import { ConversationService, type ThreadSubscription } from './conversation-service.js';
-import type { ThreadDoc } from '../domain/docs.js';
+import { AppThread, type ThreadDoc } from '../domain/docs.js';
 import type { EnvironmentsPool } from './environments-pool.js';
 import type { EventBus } from './events.js';
 import { BackgroundJobService } from './background-jobs.js';
@@ -180,6 +180,21 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
   let activityFeed!: ActivityFeed;
   // 先声明后构造（P2）：下面的 `work` 闭包里就用到它，声明留在构造点之前不会造成 TDZ（构造期同步回调也不会炸）。
   let conversations!: ConversationService;
+  let backgroundJobs!: BackgroundJobService;
+  const toRunningStopAllBgJob = (job: { id: string; label: string; command: string; envId: string }) => ({
+    id: job.id,
+    label: job.label,
+    command: job.command,
+    envId: job.envId,
+    status: 'running' as const,
+  });
+  const toCancelledStopAllBgJob = (job: { id: string; label: string; command: string; envId: string }) => ({
+    id: job.id,
+    label: job.label,
+    command: job.command,
+    envId: job.envId,
+    status: 'cancelled' as const,
+  });
   const work = new WorkService({
     db: host.db,
     store: host.store,
@@ -198,6 +213,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     abortAcpConversation: (conversationId) => conversations.abortAcpIfActive(conversationId),
     hasActiveAcpRun: (conversationId) => conversations.hasActiveAcpRun(conversationId),
     deliverAcpSubagentMessage: (input) => conversations.deliverAcpSubagentMessage(input),
+    stopBackgroundJobsForConversation: async (conversationId, reason) =>
+      (await backgroundJobs.stopForConversation(conversationId, reason)).map(toCancelledStopAllBgJob),
   });
   const uploads = new UploadsService({
     db: host.db,
@@ -320,7 +337,6 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     withCardHoldDelivery: host.withCardHoldDelivery,
     submitPriorityInput: host.submitPriorityInput,
   });
-  let backgroundJobs!: BackgroundJobService;
   const followUps = new FollowUpService({
     db: host.db,
     store: host.store,
@@ -335,6 +351,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     store: host.store,
     environmentsPool: host.environmentsPool,
     conversationById: async (conversationId) => await host.harness().conversation(conversationIdOf(conversationId), ctx),
+    snapshotThread: async (conversationId) => await host.harness().snapshot(AppThread, conversationIdOf(conversationId), ctx),
     subscribe: host.subscribe,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     onChanged: (payload) => host.events.publish({ type: 'bg_job', data: payload }),
@@ -517,22 +534,14 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     liveState: host.liveState,
     releaseApprovals: host.releaseApprovals,
     cancelFollowUpsForConversation: (conversationId) => followUps.cancelForConversation(conversationId),
+    listRunningBackgroundJobsForBot: (botId) =>
+      backgroundJobs.listJobs({ botId, status: 'running', limit: 200 }).map(toRunningStopAllBgJob),
+    stopBackgroundJobsForBot: async (botId, reason) =>
+      (await backgroundJobs.stopForBot(botId, reason)).map(toCancelledStopAllBgJob),
     listRunningBackgroundJobsForConversation: (conversationId) =>
-      backgroundJobs.listJobs({ conversationId, status: 'running', limit: 100 }).map((job) => ({
-        id: job.id,
-        label: job.label,
-        command: job.command,
-        envId: job.envId,
-        status: 'running' as const,
-      })),
+      backgroundJobs.listJobs({ conversationId, status: 'running', limit: 100 }).map(toRunningStopAllBgJob),
     stopBackgroundJobsForConversation: async (conversationId, reason) =>
-      (await backgroundJobs.stopForConversation(conversationId, reason)).map((job) => ({
-        id: job.id,
-        label: job.label,
-        command: job.command,
-        envId: job.envId,
-        status: 'cancelled' as const,
-      })),
+      (await backgroundJobs.stopForConversation(conversationId, reason)).map(toCancelledStopAllBgJob),
   });
   const compaction = new CompactionGate({
     store: host.store,

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { isPathInside, resolveCanonicalPath, samePath } from '../../domain/path-normalize.js';
 import { createStreamRedactor } from '../../domain/secrets.js';
-import { ensureDir } from '../../config.js';
 
 export const MAX_BG_JOB_LOG_BYTES = 20 * 1024 * 1024;
 export const TAIL_PREVIEW_MAX_BYTES = 2048;
@@ -10,6 +10,33 @@ export const MAX_LOG_READ_BYTES = 64 * 1024;
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 const CAP_NOTICE = '\n[日志已达 20MB 上限，后续输出仅保留尾部摘要]\n';
+
+export function ensureBgJobsDir(dir: string): string {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(dir, 0o700);
+  } catch {
+    // Ignore on platforms/filesystems without POSIX chmod support.
+  }
+  return dir;
+}
+
+/**
+ * Ensure `logPath` resolves strictly inside `rootDir` (typically `PATHS.bgJobs`) and is not a symlink.
+ */
+export function isLogPathWithinDir(logPath: string, rootDir: string): boolean {
+  if (!logPath || !rootDir) return false;
+  try {
+    const stat = fs.lstatSync(logPath);
+    if (stat.isSymbolicLink()) return false;
+  } catch {
+    // Missing file is allowed before creation; parent symlinks are still resolved below.
+  }
+  const canonicalRoot = resolveCanonicalPath(rootDir);
+  const canonicalTarget = resolveCanonicalPath(logPath);
+  if (samePath(canonicalRoot, canonicalTarget)) return false;
+  return isPathInside(canonicalRoot, canonicalTarget);
+}
 
 /** Advance past UTF-8 continuation bytes (`10xxxxxx`) after slicing the start of a Buffer. */
 function sliceBufferUtf8Tail(buf: Buffer, maxBytes: number): Buffer {
@@ -53,6 +80,20 @@ function trimIncompleteUtf8TailLen(buf: Buffer): number {
   return len - i < expected && i > 0 ? i : len;
 }
 
+function sliceLastLines(text: string, limitLines: number): { text: string; wasSliced: boolean } {
+  const lines = text.split(/\r?\n/);
+  const hasTrailingEmpty = lines.length > 1 && lines[lines.length - 1] === '';
+  const effectiveLines = hasTrailingEmpty ? lines.slice(0, -1) : lines;
+  if (effectiveLines.length <= limitLines) {
+    return { text, wasSliced: false };
+  }
+  const sliced = effectiveLines.slice(-limitLines);
+  return {
+    text: hasTrailingEmpty ? `${sliced.join('\n')}\n` : sliced.join('\n'),
+    wasSliced: true,
+  };
+}
+
 export interface JobLogWriter {
   push(chunk: string): void;
   tailPreview(): string;
@@ -60,8 +101,15 @@ export interface JobLogWriter {
   close(): void;
 }
 
-export function createJobLogWriter(logPath: string, needles: readonly string[]): JobLogWriter {
-  ensureDir(path.dirname(logPath));
+export function createJobLogWriter(
+  logPath: string,
+  needles: readonly string[],
+  options: { rootDir?: string } = {},
+): JobLogWriter {
+  if (options.rootDir && !isLogPathWithinDir(logPath, options.rootDir)) {
+    throw new Error(`Refused background job log path outside bg-jobs root: ${logPath}`);
+  }
+  ensureBgJobsDir(path.dirname(logPath));
   let fd: number | undefined = fs.openSync(
     logPath,
     fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | O_NOFOLLOW,
@@ -162,9 +210,16 @@ export function readJobLogSlice(
     maxBytes?: number;
     tail?: boolean;
     tailLines?: number;
+    rootDir?: string;
+    tailPreviewFallback?: string;
+    reportedOutputBytes?: number;
+    truncatedAtCap?: boolean;
   } = {},
 ): { content: string; totalBytes: number; offsetBytes: number; truncated: boolean } {
   if (!logPath) {
+    return { content: '', totalBytes: 0, offsetBytes: 0, truncated: false };
+  }
+  if (options.rootDir && !isLogPathWithinDir(logPath, options.rootDir)) {
     return { content: '', totalBytes: 0, offsetBytes: 0, truncated: false };
   }
   let stat: fs.Stats;
@@ -176,9 +231,10 @@ export function readJobLogSlice(
   if (stat.isSymbolicLink() || !stat.isFile()) {
     return { content: '', totalBytes: 0, offsetBytes: 0, truncated: false };
   }
-  const totalBytes = stat.size;
-  if (totalBytes <= 0) {
-    return { content: '', totalBytes: 0, offsetBytes: 0, truncated: false };
+  const fileSize = stat.size;
+  const totalBytes = Math.max(fileSize, options.reportedOutputBytes ?? 0);
+  if (fileSize <= 0) {
+    return { content: '', totalBytes, offsetBytes: 0, truncated: false };
   }
 
   const maxBytes = Math.max(
@@ -197,8 +253,8 @@ export function readJobLogSlice(
     Number.isFinite(options.offsetBytes) &&
     options.offsetBytes >= 0;
 
-  let readOffset = useOffset ? Math.min(totalBytes, Math.trunc(options.offsetBytes!)) : Math.max(0, totalBytes - maxBytes);
-  const toRead = Math.min(maxBytes, totalBytes - readOffset);
+  let readOffset = useOffset ? Math.min(fileSize, Math.trunc(options.offsetBytes!)) : Math.max(0, fileSize - maxBytes);
+  const toRead = Math.min(maxBytes, fileSize - readOffset);
   if (toRead <= 0) {
     return { content: '', totalBytes, offsetBytes: readOffset, truncated: false };
   }
@@ -226,18 +282,37 @@ export function readJobLogSlice(
       }
     }
     let content = body.toString('utf8');
+    const noticeLine = CAP_NOTICE.trim();
+    const isCapped = Boolean(
+      options.truncatedAtCap ||
+        fileSize >= MAX_BG_JOB_LOG_BYTES ||
+        (options.reportedOutputBytes ?? 0) > MAX_BG_JOB_LOG_BYTES ||
+        content.includes(noticeLine),
+    );
+    const preview = options.tailPreviewFallback?.trimEnd();
+    const hasTailLines =
+      !useOffset && typeof options.tailLines === 'number' && Number.isFinite(options.tailLines) && options.tailLines > 0;
 
-    if (!useOffset && typeof options.tailLines === 'number' && Number.isFinite(options.tailLines) && options.tailLines > 0) {
-      const limitLines = Math.trunc(options.tailLines);
-      const lines = content.split(/\r?\n/);
-      // Preserve trailing newline semantics cleanly: if last element is '', drop only when > limitLines + 1.
-      const hasTrailingEmpty = lines.length > 1 && lines[lines.length - 1] === '';
-      const effectiveLines = hasTrailingEmpty ? lines.slice(0, -1) : lines;
-      if (effectiveLines.length > limitLines) {
-        const sliced = effectiveLines.slice(-limitLines);
-        content = hasTrailingEmpty ? `${sliced.join('\n')}\n` : sliced.join('\n');
-        truncated = true;
+    if (!useOffset && isCapped && preview) {
+      truncated = true;
+      if (hasTailLines) {
+        const slicedPreview = sliceLastLines(options.tailPreviewFallback!, Math.trunc(options.tailLines!));
+        content = `${noticeLine}\n${slicedPreview.text}`;
+      } else {
+        const trimmedContent = content.trimEnd();
+        const withoutTrailingNotice = trimmedContent.endsWith(noticeLine)
+          ? trimmedContent.slice(0, trimmedContent.length - noticeLine.length).trimEnd()
+          : trimmedContent;
+        const header = withoutTrailingNotice ? `${withoutTrailingNotice}\n${noticeLine}` : noticeLine;
+        content = `${header}\n${options.tailPreviewFallback!}`;
       }
+      return { content, totalBytes, offsetBytes: readOffset, truncated };
+    }
+
+    if (hasTailLines) {
+      const sliced = sliceLastLines(content, Math.trunc(options.tailLines!));
+      content = sliced.text;
+      if (sliced.wasSliced) truncated = true;
     }
 
     return { content, totalBytes, offsetBytes: readOffset, truncated };
@@ -254,8 +329,9 @@ export function readJobLogSlice(
   }
 }
 
-export function safeUnlinkJobLog(logPath: string): void {
+export function safeUnlinkJobLog(logPath: string, rootDir?: string): void {
   if (!logPath) return;
+  if (rootDir && !isLogPathWithinDir(logPath, rootDir)) return;
   try {
     fs.rmSync(logPath, { force: true });
   } catch {

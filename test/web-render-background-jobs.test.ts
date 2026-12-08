@@ -28,6 +28,14 @@ const { store } = await importWeb<{
   store: { get: () => { threads: { live: { backgroundJobs?: BackgroundJobView[] } | null } } };
 }>('store/state');
 
+const { mergeLiveState } = await importWeb<{
+  mergeLiveState: (prev: any, data: any) => any;
+}>('app/appEventHelpers');
+
+const { handleLive } = await importWeb<{
+  handleLive: (e: { data: string }, ctx: any, scope: { es: unknown }) => void;
+}>('app/events/transcriptHandlers');
+
 const { setLiveState } = await importWeb<{
   setLiveState: (next: unknown) => void;
 }>('app/appStore');
@@ -161,6 +169,7 @@ test('BackgroundJobLogModal SSR 渲染与 handleBgJob SSE 状态更新', async (
   const sseCtx = {
     conversationId: '101',
     live: { disposed: false, currentEs: es },
+    sseLiveRef: { current: null as string | null },
     touchActivity: () => {},
   };
   handleBgJob(
@@ -191,4 +200,100 @@ test('BackgroundJobLogModal SSR 渲染与 handleBgJob SSE 状态更新', async (
   );
   assert.equal(store.get().threads.live?.backgroundJobs?.[0]?.id, RUNNING_JOB.id);
   setLiveState(null);
+});
+
+test('mergeLiveState 与 handleLive 在 live 缺少 backgroundJobs 时保留当前对话的后台任务条与日志窗状态', () => {
+  setLiveState(null);
+  const es = {};
+  const sseCtx = {
+    conversationId: '101',
+    live: { disposed: false, currentEs: es },
+    sseLiveRef: { current: null as string | null },
+    touchActivity: () => {},
+  };
+  handleBgJob(
+    {
+      data: JSON.stringify({
+        botId: 'bot-1',
+        conversationId: '101',
+        jobs: [RUNNING_JOB],
+      }),
+    },
+    sseCtx,
+    { es },
+  );
+  assert.equal(store.get().threads.live?.backgroundJobs?.length, 1);
+
+  // Incoming live update without backgroundJobs field (e.g. ACP or partial live) keeps existing backgroundJobs
+  handleLive(
+    {
+      data: JSON.stringify({
+        conversationId: '101',
+        running: true,
+        partial: 'working',
+        tools: [],
+      }),
+    },
+    sseCtx,
+    { es },
+  );
+  assert.equal(store.get().threads.live?.backgroundJobs?.length, 1);
+  assert.equal(store.get().threads.live?.backgroundJobs?.[0]?.id, RUNNING_JOB.id);
+
+  // Switching to another conversation without backgroundJobs must not carry over old conversation jobs
+  const switched = mergeLiveState(store.get().threads.live, {
+    conversationId: '202',
+    running: false,
+    partial: '',
+    tools: [],
+  });
+  assert.equal(switched.backgroundJobs, undefined);
+
+  // Explicit empty bg_job SSE event still clears backgroundJobs
+  handleBgJob(
+    {
+      data: JSON.stringify({
+        botId: 'bot-1',
+        conversationId: '101',
+        jobs: [],
+      }),
+    },
+    sseCtx,
+    { es },
+  );
+  assert.equal(store.get().threads.live?.backgroundJobs, undefined);
+  setLiveState(null);
+});
+
+test('BackgroundJobLogModal 在 ChatArea 与 BackgroundJobsSection 中按项目惯例懒加载', async () => {
+  const fsNode = await import('node:fs');
+  const pathNode = await import('node:path');
+  const chatAreaSrc = fsNode.readFileSync(pathNode.resolve('web/src/features/chat/ChatArea.tsx'), 'utf8');
+  const sectionSrc = fsNode.readFileSync(pathNode.resolve('web/src/features/inspector/BackgroundJobsSection.tsx'), 'utf8');
+
+  // 两处挂载点都直接声明 lazy 组件，并用 Suspense 骨架兜底（与 StopAllDialog / RightTaskPanel 等一致）。
+  for (const [name, src] of [
+    ['ChatArea', chatAreaSrc],
+    ['BackgroundJobsSection', sectionSrc],
+  ] as const) {
+    assert.match(
+      src,
+      /const BackgroundJobLogModal = lazy\(\(\) =>\s*import\(['"][^'"]*BackgroundJobLogModal['"]\)\.then\(/,
+      `${name} 必须直接 lazy 加载 BackgroundJobLogModal`,
+    );
+    assert.match(src, /<Suspense fallback=\{<ModalSkeleton/, `${name} 的懒挂载点必须有 ModalSkeleton 兜底`);
+    assert.match(src, /<BackgroundJobLogModal\b/, `${name} 必须在条件分支里挂载 BackgroundJobLogModal`);
+    assert.equal(
+      /from ['"][^'"]*BackgroundJobLogModal['"]/.test(src),
+      false,
+      `${name} 不许静态 import BackgroundJobLogModal（会把 chunk 拖回入口）`,
+    );
+    assert.equal(src.includes('LazyBackgroundJobLogModal'), false, `${name} 不应再引用独立 wrapper`);
+  }
+  assert.equal(
+    fsNode.existsSync(pathNode.resolve('web/src/features/chat/area/LazyBackgroundJobLogModal.tsx')),
+    false,
+    '不再需要独立 wrapper：项目惯例是在挂载点直接 lazy',
+  );
+  assert.match(sectionSrc, /bgJobStatusMeta.*from ['"]\.\.\/chat\/area\/BackgroundJobsPanel/);
 });

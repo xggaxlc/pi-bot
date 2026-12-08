@@ -28,6 +28,7 @@ export function toBackgroundJob(row: Record<string, unknown>): BackgroundJobReco
     notifyOnExit: Number(row.notify_on_exit ?? 1) === 1,
     timeoutSec: Number(row.timeout_sec ?? 14400),
     status: toBackgroundJobStatus(row.status),
+    pid: row.pid == null ? null : Number(row.pid),
     exitCode: row.exit_code == null ? null : Number(row.exit_code),
     logPath: String(row.log_path ?? ''),
     outputBytes: Number(row.output_bytes ?? 0),
@@ -51,6 +52,7 @@ export interface InsertBackgroundJobInput {
   daemon: boolean;
   notifyOnExit: boolean;
   timeoutSec: number;
+  pid?: number | null;
   logPath: string;
   createdAt: number;
   startedAt: number;
@@ -61,9 +63,9 @@ export function insertBackgroundJob(db: DatabaseSync, input: InsertBackgroundJob
     db,
     `INSERT INTO background_jobs (
        id, bot_id, conversation_id, label, command, env_id, cwd,
-       daemon, notify_on_exit, timeout_sec, status, exit_code,
+       daemon, notify_on_exit, timeout_sec, status, pid, exit_code,
        log_path, output_bytes, tail_preview, error, created_at, started_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', NULL, ?, 0, '', '', ?, ?)`,
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, NULL, ?, 0, '', '', ?, ?)`,
   ).run(
     input.id,
     input.botId,
@@ -75,6 +77,7 @@ export function insertBackgroundJob(db: DatabaseSync, input: InsertBackgroundJob
     input.daemon ? 1 : 0,
     input.notifyOnExit ? 1 : 0,
     input.timeoutSec,
+    input.pid ?? null,
     input.logPath,
     input.createdAt,
     input.startedAt,
@@ -91,6 +94,7 @@ export function insertBackgroundJob(db: DatabaseSync, input: InsertBackgroundJob
     notifyOnExit: input.notifyOnExit,
     timeoutSec: input.timeoutSec,
     status: 'running',
+    pid: input.pid ?? null,
     exitCode: null,
     logPath: input.logPath,
     outputBytes: 0,
@@ -169,6 +173,14 @@ export function countRunningBackgroundJobs(
   return Number(row?.count ?? 0);
 }
 
+export function updateBackgroundJobPid(db: DatabaseSync, id: string, pid: number | null): boolean {
+  const res = cachedPrepare(
+    db,
+    "UPDATE background_jobs SET pid = ? WHERE id = ? AND status = 'running'",
+  ).run(pid, id);
+  return Number(res.changes ?? 0) > 0;
+}
+
 export function updateBackgroundJobProgress(
   db: DatabaseSync,
   id: string,
@@ -222,6 +234,7 @@ export function markAllRunningBackgroundJobsInterrupted(
   db: DatabaseSync,
   error: string,
   finishedAt: number,
+  excludeIds?: ReadonlySet<string>,
 ): BackgroundJobRecord[] {
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -229,19 +242,25 @@ export function markAllRunningBackgroundJobsInterrupted(
       string,
       unknown
     >[];
-    if (running.length === 0) {
+    const stale = excludeIds && excludeIds.size > 0
+      ? running.filter((row) => !excludeIds.has(String(row.id)))
+      : running;
+    if (stale.length === 0) {
       db.exec('COMMIT');
       return [];
     }
     const truncatedError = error.slice(0, 1000);
-    cachedPrepare(
+    const updateStmt = cachedPrepare(
       db,
       `UPDATE background_jobs
        SET status = 'interrupted', error = ?, finished_at = ?
-       WHERE status = 'running'`,
-    ).run(truncatedError, finishedAt);
+       WHERE id = ? AND status = 'running'`,
+    );
+    for (const row of stale) {
+      updateStmt.run(truncatedError, finishedAt, String(row.id));
+    }
     db.exec('COMMIT');
-    return running.map((row) => ({
+    return stale.map((row) => ({
       ...toBackgroundJob(row),
       status: 'interrupted' as const,
       error: truncatedError,
@@ -282,6 +301,46 @@ export function deleteBackgroundJobsForBot(
     db.exec('ROLLBACK');
     throw err;
   }
+}
+
+export function getWorkItemLifecycleForSession(
+  db: DatabaseSync,
+  conversationId: string,
+  workItemId?: string,
+): { id: string; kind: string; status: string } | undefined {
+  try {
+    const bySession = cachedPrepare(
+      db,
+      `SELECT id, kind, status
+       FROM work_items
+       WHERE session_conversation_id = ?
+       ORDER BY created_at DESC, COALESCE(round, 1) DESC, rowid DESC
+       LIMIT 1`,
+    ).get(conversationId) as { id?: unknown; kind?: unknown; status?: unknown } | undefined;
+    if (bySession && typeof bySession.status === 'string') {
+      return {
+        id: String(bySession.id ?? ''),
+        kind: String(bySession.kind ?? ''),
+        status: bySession.status,
+      };
+    }
+    if (workItemId) {
+      const byId = cachedPrepare(
+        db,
+        'SELECT id, kind, status FROM work_items WHERE id = ? LIMIT 1',
+      ).get(workItemId) as { id?: unknown; kind?: unknown; status?: unknown } | undefined;
+      if (byId && typeof byId.status === 'string') {
+        return {
+          id: String(byId.id ?? ''),
+          kind: String(byId.kind ?? ''),
+          status: byId.status,
+        };
+      }
+    }
+  } catch {
+    // work_items table may not exist in lightweight unit-test DB fixtures.
+  }
+  return undefined;
 }
 
 export function pruneFinishedBackgroundJobs(db: DatabaseSync, olderThanMs: number): { count: number; logPaths: string[] } {

@@ -140,6 +140,7 @@ export interface StopAllInitiated {
 export interface StopHandlers {
   cancelTask(input: { taskId: string; reason: string; fromBotId: string }, seen: Set<string>): Promise<unknown>;
   cancelSubagent(input: { runId: string; reason?: string; fromBotId?: string }): Promise<unknown>;
+  onBackgroundJobsStopped?: (jobs: StopAllBackgroundJob[]) => void;
 }
 
 /** Project a board task row into the shape reported by stop-all preview and results. */
@@ -212,7 +213,7 @@ export async function withdrawAssignmentHandoff(
 
 /** Cancel a board task (queued or running) and cascade-cancel child tasks/subagents on its session. */
 export async function cancelBoardTask(
-  deps: Pick<WorkDeps, 'db' | 'events' | 'harness'> & Partial<Pick<WorkDeps, 'abortAcpConversation'>>,
+  deps: Pick<WorkDeps, 'db' | 'events' | 'harness'> & Partial<Pick<WorkDeps, 'abortAcpConversation' | 'stopBackgroundJobsForConversation'>>,
   handlers: StopHandlers,
   input: { taskId: string; reason: string; fromBotId: string },
   seen: Set<string>,
@@ -253,6 +254,11 @@ export async function cancelBoardTask(
       return { ok: false, message: `任务 #${task.id} 已结束（${outcome.row?.status ?? '不存在'}），不能再取消。` };
     }
     deps.events.publish({ type: 'task', data: deps.db.getTask(task.id)! });
+    if (task.taskConversationId && task.taskConversationId !== task.conversationId) {
+      const bgReason = input.reason.trim() ? `任务已取消：${input.reason.trim()}` : '任务已取消';
+      const bgStopped = (await deps.stopBackgroundJobsForConversation?.(task.taskConversationId, bgReason)) ?? [];
+      if (bgStopped.length > 0) handlers.onBackgroundJobsStopped?.(bgStopped);
+    }
     await cancelOwnedWork(deps, handlers, task, input.reason, seen);
     return { ok: true, message: `任务 #${task.id} 已在排队阶段取消。` };
   }
@@ -277,6 +283,11 @@ export async function cancelBoardTask(
     } catch (error) {
       log.warn(`aborting the continued round of task ${task.id} failed`, error);
     }
+  }
+  if (task.taskConversationId && task.taskConversationId !== task.conversationId) {
+    const bgReason = input.reason.trim() ? `任务已取消：${input.reason.trim()}` : '任务已取消';
+    const bgStopped = (await deps.stopBackgroundJobsForConversation?.(task.taskConversationId, bgReason)) ?? [];
+    if (bgStopped.length > 0) handlers.onBackgroundJobsStopped?.(bgStopped);
   }
   // Write after the abort phase so this specific line wins. `markCancelled` keeps a non-empty progress
   // when the row is already cancelled.

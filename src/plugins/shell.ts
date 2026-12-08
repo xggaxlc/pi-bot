@@ -19,7 +19,7 @@ import { AppThread } from '../domain/docs.js';
 import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
 import { applyShellIsolation } from '../runtime/shell-isolation.js';
-import { isRoutineWorkerSession, isSubagentSession } from '../runtime/session-kind.js';
+import { formatBackgroundStartWakeHint, resolveBackgroundSessionPolicy } from './background-session.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 import { renderPrompt } from '../prompts/render.js';
 
@@ -416,35 +416,13 @@ export function createShellBashTool(
         return { output: [{ type: 'text' as const, text }], isError: true };
       }
 
-      if (args.background === true || args.waitSec !== undefined) {
+      if (args.background === true || args.waitSec !== undefined || args.daemon === true) {
         if (!services?.startBackgroundJob) {
           return { output: [{ type: 'text' as const, text: '当前运行环境未启用后台命令服务。' }], isError: true };
         }
-        const maybeSnapshot = (api as { snapshot?: unknown }).snapshot;
-        let isWorkerSession = false;
-        if (typeof maybeSnapshot === 'function') {
-          try {
-            const doc = await api.snapshot(AppThread, api.conversationId, context);
-            isWorkerSession = Boolean(
-              doc?.kind === 'task' && (isRoutineWorkerSession(doc) || isSubagentSession(doc)),
-            );
-            if (!args.daemon && isWorkerSession) {
-              return {
-                output: [
-                  {
-                    type: 'text' as const,
-                    text: '分身或定时任务会话不支持完成后自动唤醒的后台命令（避免错位唤醒）；仅常驻服务可传 daemon: true，或改用同步 bash。',
-                  },
-                ],
-                isError: true,
-              };
-            }
-          } catch {
-            return {
-              output: [{ type: 'text' as const, text: '无法读取当前会话元信息，拒绝启动后台命令。' }],
-              isError: true,
-            };
-          }
+        const policy = await resolveBackgroundSessionPolicy(api, context, Boolean(args.daemon), 'bash');
+        if (policy.ok === false) {
+          return { output: [{ type: 'text' as const, text: policy.message }], isError: true };
         }
         const scope = await resolveExecutionScope(services, api, context);
         if (!scope.botId || !scope.matchesRuntimeEnv) {
@@ -461,7 +439,7 @@ export function createShellBashTool(
           cwd: api.env?.cwd || process.cwd(),
           envId: scope.envId,
           daemon: Boolean(args.daemon),
-          notifyOnExit: !isWorkerSession,
+          notifyOnExit: policy.notifyOnExit,
           timeoutSec: args.timeout,
           waitSec: args.waitSec,
           callerSignal: context.abortSignal,
@@ -497,9 +475,7 @@ export function createShellBashTool(
         const { job } = bgRes;
         const envLabel = isLocalEnvId(job.envId) ? '本机' : `远程 (${job.envId})`;
         const tailBlock = job.tailPreview.trim() ? `\n\n当前输出尾部：\n${job.tailPreview.trim()}` : '';
-        const wakeHint = job.daemon
-          ? '常驻模式已启动（仅异常退出或超时时唤醒通知）。'
-          : '完成后会自动唤醒当前对话，请向用户说明已转后台并结束本轮等待通知，切勿写 sleep 循环轮询。';
+        const wakeHint = formatBackgroundStartWakeHint(job);
         const text = [
           `已转入后台执行 \`${job.id}\`（${job.label} · ${envLabel}）。`,
           `日志文件：${job.logPath}`,

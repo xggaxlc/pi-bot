@@ -495,6 +495,35 @@ const MODAL_CASES: ModalCase[] = [
     landmarks: ['电脑桌面', '省流'],
   },
   {
+    // 后台命令日志弹窗：ChatArea 顶部任务条与右侧工作台都按需懒加载，SSR 只渲染运行中任务的地标。
+    module: 'features/chat/area/BackgroundJobLogModal',
+    exportName: 'BackgroundJobLogModal',
+    props: {
+      open: true,
+      onOpenChange: noop,
+      conversationId: '101',
+      job: {
+        id: 'bg_1111aaaa',
+        botId: BOT.id,
+        conversationId: '101',
+        label: '全量回归测试',
+        command: 'npm test',
+        envId: 'local',
+        daemon: false,
+        status: 'running',
+        exitCode: null,
+        outputBytes: 4096,
+        tailPreview: 'PASS test/foo.test.ts',
+        error: '',
+        createdAt: 1,
+        startedAt: 1,
+        finishedAt: null,
+      },
+      onStopJob: asyncNoop,
+    },
+    landmarks: ['全量回归测试', '终止'],
+  },
+  {
     // Bot 批量导出 / 导入的「迁移」页签（`web/src/features/transfer/TransferTab.tsx`）：只在页签激活时挂载，
     // 两块面板各自的状态都在组件里，SSR 首帧不发请求。
     module: 'features/transfer/TransferTab',

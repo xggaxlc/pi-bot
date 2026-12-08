@@ -155,7 +155,7 @@
 </guidelines>
 </instructions>
 
-=== tools（25 个，紧凑 JSON 13382 字符；下面是格式化后的同一份）===
+=== tools（25 个，紧凑 JSON 13486 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -482,7 +482,7 @@
     "type": "function",
     "function": {
       "name": "bash",
-      "description": "在当前工作目录跑 shell（留最后 400 行 / 16KB）。读找搜列用 read/glob/grep/list_dir；改文件不要用它，用 edit。长耗时可转后台。",
+      "description": "在当前工作目录跑 shell，返回合并输出（只留最后 400 行 / 16KB）。读找搜列用 read/glob/grep/list_dir；改文件不要用它，用 edit。长耗时可用 background / waitSec / daemon 转后台托管。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -521,7 +521,7 @@
     "type": "function",
     "function": {
       "name": "remote_bash",
-      "description": "在指定远程机器执行命令；危险命令被拦，不回退本机，不带 Bot 凭据。耗时操作可用 background 或 waitSec 异步等待完成。",
+      "description": "在指定远程机器上运行命令，返回合并的 stdout/stderr；危险命令会被拦，不会回退本机。远程 shell 不带 Bot 凭据，需要时用会话绑定的 bash。耗时操作可用 background / waitSec / daemon 转后台托管，异步等待完成。",
       "parameters": {
         "type": "object",
         "properties": {

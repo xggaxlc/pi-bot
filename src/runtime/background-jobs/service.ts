@@ -1,112 +1,59 @@
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context';
-import type { Conversation } from '@earendil-works/pi-durable';
-import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
+import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { PATHS } from '../../config.js';
-import type { BotDb } from '../../db.js';
-import type { DomainStore } from '../../domain/store.js';
-import {
-  buildRedactionNeedles,
-  collectAllSecretValuesForRedaction,
-  redactWithNeedles,
-  resolveBotSecretsForExecution,
-} from '../../domain/secrets.js';
+import { redactWithNeedles } from '../../domain/secrets.js';
 import type {
-  BackgroundJobEventPayload,
   BackgroundJobLogsResponse,
   BackgroundJobRecord,
   BackgroundJobStatus,
   BackgroundJobView,
 } from '../../contracts/background-jobs.js';
+import {
+  BG_JOB_RETENTION_MS,
+  BG_JOB_DAEMON_DEFAULT_TIMEOUT_SEC,
+  BG_JOB_DEFAULT_TIMEOUT_SEC,
+  BG_JOB_MAX_TIMEOUT_SEC,
+  BG_JOB_MAX_WAIT_SEC,
+  LIVE_BROADCAST_THROTTLE_MS,
+  MAX_RUNNING_BG_JOBS_PER_BOT,
+  MAX_RUNNING_BG_JOBS_PER_CONVERSATION,
+  VISIBLE_BG_JOBS_LIMIT,
+  toBackgroundJobView,
+  type BackgroundJobServiceDeps,
+  type StartBackgroundJobInput,
+  type StartBackgroundJobResult,
+} from './types.js';
+export {
+  BG_JOB_DAEMON_DEFAULT_TIMEOUT_SEC,
+  BG_JOB_DEFAULT_TIMEOUT_SEC,
+  BG_JOB_MAX_TIMEOUT_SEC,
+  BG_JOB_MAX_WAIT_SEC,
+  BG_JOB_RETENTION_MS,
+  MAX_RUNNING_BG_JOBS_PER_BOT,
+  MAX_RUNNING_BG_JOBS_PER_CONVERSATION,
+  toBackgroundJobView,
+  type BackgroundJobServiceDeps,
+  type StartBackgroundJobInput,
+  type StartBackgroundJobResult,
+} from './types.js';
 import { createLogger } from '../../log.js';
-import { buildConversationEnv, isLocalEnvId } from '../conversation-env.js';
-import type { EnvironmentsPool } from '../environments-pool.js';
+import { isLocalEnvId } from '../conversation-env.js';
 import { errorMessage } from '../errors.js';
-import { applyShellIsolation } from '../shell-isolation.js';
+import { prepareBackgroundJobExecution } from './exec-prep.js';
 import { buildJobLabel, deliverBackgroundJobCompletion, statusLabelOf } from './delivery.js';
 import { createJobLogWriter, readJobLogSlice, safeUnlinkJobLog } from './log-writer.js';
+import { executeLocalBackgroundCommand, isRemoteConnectionLost, killOrphanProcessTree } from './local-exec.js';
+import { reconcileStaleBackgroundJobs } from './reconcile.js';
 
 const log = createLogger('bg-jobs');
 const bgCtx: Context = BACKGROUND_CONTEXT;
 
-export const BG_JOB_DEFAULT_TIMEOUT_SEC = 4 * 60 * 60;
-export const BG_JOB_DAEMON_DEFAULT_TIMEOUT_SEC = 24 * 60 * 60;
-export const BG_JOB_MAX_TIMEOUT_SEC = 24 * 60 * 60;
-export const BG_JOB_MAX_WAIT_SEC = 300;
-export const MAX_RUNNING_BG_JOBS_PER_CONVERSATION = 8;
-export const MAX_RUNNING_BG_JOBS_PER_BOT = 16;
-export const VISIBLE_BG_JOBS_LIMIT = 15;
-export const LIVE_BROADCAST_THROTTLE_MS = 1500;
-export const BG_JOB_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const STOP_GRACE_MS = 3500;
-
-export function toBackgroundJobView(row: BackgroundJobRecord): BackgroundJobView {
-  return {
-    id: row.id,
-    botId: row.botId,
-    conversationId: row.conversationId,
-    label: row.label,
-    command: row.command,
-    envId: row.envId,
-    daemon: row.daemon,
-    status: row.status,
-    exitCode: row.exitCode,
-    outputBytes: row.outputBytes,
-    tailPreview: row.tailPreview,
-    error: row.error,
-    createdAt: row.createdAt,
-    startedAt: row.startedAt,
-    finishedAt: row.finishedAt,
-  };
-}
 
 function shortJobId(): string {
   return `bg_${randomBytes(4).toString('hex')}`;
-}
-
-function cloneCleanProcessEnv(): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined) out[k] = v;
-  }
-  delete out.PI_BOT_PASSWORD;
-  return out;
-}
-
-export interface StartBackgroundJobInput {
-  botId: string;
-  conversationId: string;
-  command: string;
-  label?: string;
-  cwd?: string;
-  envId: string;
-  isRemoteTool?: boolean;
-  daemon?: boolean;
-  notifyOnExit?: boolean;
-  timeoutSec?: number;
-  waitSec?: number;
-  callerSignal?: AbortSignal;
-}
-
-export type StartBackgroundJobResult =
-  | { ok: true; mode: 'backgrounded'; job: BackgroundJobRecord }
-  | { ok: true; mode: 'completed_sync'; job: BackgroundJobRecord; output: string; truncated: boolean }
-  | { ok: true; mode: 'aborted'; job?: BackgroundJobRecord }
-  | { ok: false; code?: string; message: string };
-
-export interface BackgroundJobServiceDeps {
-  db: BotDb;
-  store: DomainStore;
-  environmentsPool: EnvironmentsPool;
-  bgJobsDir?: string;
-  conversationById: (conversationId: string) => Promise<Conversation | undefined>;
-  subscribe: (conversationId: string) => () => void;
-  refreshBeforeDispatch: (conversationId: string) => Promise<void>;
-  onChanged?: (payload: BackgroundJobEventPayload) => void;
-  now?: () => number;
-  /** Test seam: override execution environment construction. */
-  envFactory?: (input: { envId: string; cwd: string; isRemoteTool: boolean }) => ExecutionEnv;
 }
 
 interface ActiveJob {
@@ -129,6 +76,7 @@ export class BackgroundJobService {
   private readonly bgJobsDir: string;
   private readonly active = new Map<string, ActiveJob>();
   private readonly deliverInFlight = new Map<string, Promise<void>>();
+  private pendingBootNotifications: BackgroundJobRecord[] = [];
   private stopping = false;
 
   constructor(private readonly deps: BackgroundJobServiceDeps) {
@@ -216,57 +164,25 @@ export class BackgroundJobService {
       return { ok: false, code: 'invalid_machine', message: 'remote_bash 不能指定本机环境，请使用 bash。' };
     }
 
-    let execEnv: ExecutionEnv;
-    let resolvedCwd = input.cwd || process.cwd();
-    try {
-      execEnv = this.deps.envFactory
-        ? this.deps.envFactory({ envId, cwd: resolvedCwd, isRemoteTool })
-        : buildConversationEnv(envId, resolvedCwd, { pool: this.deps.environmentsPool });
-      if (!isLocalEnvId(envId) && execEnv.cwd) {
-        resolvedCwd = execEnv.cwd;
-      }
-    } catch (error) {
-      return { ok: false, code: 'env_error', message: errorMessage(error) };
-    }
-
-    const adminPassword = process.env.PI_BOT_PASSWORD?.trim();
-    const globalSecrets = adminPassword
-      ? [...collectAllSecretValuesForRedaction(), adminPassword]
-      : collectAllSecretValuesForRedaction();
-
-    let execEnvVars: Record<string, string> | undefined;
-    let inheritEnv = true;
-    let allSecretValues = globalSecrets;
-    if (!isRemoteTool) {
-      const botSecrets = resolveBotSecretsForExecution(input.botId, this.now());
-      if (botSecrets.values.length > 0) {
-        allSecretValues = [...globalSecrets, ...botSecrets.values];
-      }
-      if (isLocalEnvId(envId)) {
-        const cleanEnv = cloneCleanProcessEnv();
-        const isolatedDelta: NodeJS.ProcessEnv = {};
-        applyShellIsolation(isolatedDelta, resolvedCwd);
-        for (const [k, v] of Object.entries(isolatedDelta)) {
-          if (v !== undefined) cleanEnv[k] = v;
-        }
-        Object.assign(cleanEnv, botSecrets.env);
-        execEnvVars = cleanEnv;
-        inheritEnv = false;
-      } else {
-        execEnvVars = botSecrets.env;
-        inheritEnv = true;
-      }
-    }
-
-    const needles = buildRedactionNeedles(allSecretValues);
-    const id = shortJobId();
     const now = this.now();
+    const prep = prepareBackgroundJobExecution({
+      botId: input.botId,
+      envId,
+      cwd: input.cwd,
+      isRemoteTool,
+      nowMs: now,
+      environmentsPool: this.deps.environmentsPool,
+      envFactory: this.deps.envFactory,
+    });
+    if (!prep.ok) return prep;
+    const { execEnv, resolvedCwd, execEnvVars, inheritEnv, needles } = prep;
+    const id = shortJobId();
     const logPath = path.join(this.bgJobsDir, `${id}.log`);
     const redactedCommand = redactWithNeedles(command, needles);
     const label = buildJobLabel(input.label, redactedCommand, needles);
     let logWriter: ReturnType<typeof createJobLogWriter>;
     try {
-      logWriter = createJobLogWriter(logPath, needles);
+      logWriter = createJobLogWriter(logPath, needles, { rootDir: this.bgJobsDir });
     } catch (error) {
       return {
         ok: false,
@@ -328,34 +244,51 @@ export class BackgroundJobService {
       let exitCode: number | null = null;
       let errText = '';
       try {
-        const res = await execEnv.exec(
-          command,
-          {
-            cwd: resolvedCwd,
-            ...(execEnvVars ? { env: execEnvVars } : {}),
-            inheritEnv,
-            timeout: timeoutSec,
-            onOutput: (chunk) => {
-              activeJob.logWriter.push(chunk);
-              const t = this.now();
-              const elapsed = t - activeJob.lastBroadcastAt;
-              if (elapsed >= LIVE_BROADCAST_THROTTLE_MS) {
-                if (activeJob.progressTimer) {
-                  clearTimeout(activeJob.progressTimer);
-                  activeJob.progressTimer = undefined;
-                }
-                flushProgress();
-              } else if (!activeJob.progressTimer) {
-                activeJob.progressTimer = setTimeout(() => {
-                  activeJob.progressTimer = undefined;
-                  flushProgress();
-                }, Math.max(10, LIVE_BROADCAST_THROTTLE_MS - elapsed));
-                activeJob.progressTimer.unref?.();
-              }
-            },
-          },
-          execContext,
-        );
+        const onOutput = (chunk: string) => {
+          activeJob.logWriter.push(chunk);
+          const t = this.now();
+          const elapsed = t - activeJob.lastBroadcastAt;
+          if (elapsed >= LIVE_BROADCAST_THROTTLE_MS) {
+            if (activeJob.progressTimer) {
+              clearTimeout(activeJob.progressTimer);
+              activeJob.progressTimer = undefined;
+            }
+            flushProgress();
+          } else if (!activeJob.progressTimer) {
+            activeJob.progressTimer = setTimeout(() => {
+              activeJob.progressTimer = undefined;
+              flushProgress();
+            }, Math.max(10, LIVE_BROADCAST_THROTTLE_MS - elapsed));
+            activeJob.progressTimer.unref?.();
+          }
+        };
+
+        const useTrackedLocalSpawn = isLocalEnvId(envId) && execEnv instanceof NodeExecutionEnv;
+        const res = useTrackedLocalSpawn
+          ? await executeLocalBackgroundCommand({
+              command,
+              cwd: resolvedCwd,
+              ...(execEnvVars ? { env: execEnvVars } : {}),
+              inheritEnv,
+              timeoutMs: timeoutSec * 1000,
+              signal: abort.signal,
+              onSpawn: (pid) => {
+                activeJob.record.pid = pid;
+                this.deps.db.updateBackgroundJobPid(id, pid);
+              },
+              onOutput,
+            })
+          : await execEnv.exec(
+              command,
+              {
+                cwd: resolvedCwd,
+                ...(execEnvVars ? { env: execEnvVars } : {}),
+                inheritEnv,
+                timeout: timeoutSec,
+                onOutput,
+              },
+              execContext,
+            );
 
         if (activeJob.cancelRequested) {
           status = 'cancelled';
@@ -364,7 +297,12 @@ export class BackgroundJobService {
           status = 'interrupted';
           errText = '服务正在停止，后台命令已中断';
         } else if (res.ok === false) {
-          if (res.error.code === 'timeout') {
+          // Remote jobs run over SSH/pi-env; if the transport drops or times out, mark `interrupted`
+          // instead of pretending the remote process is still managed.
+          if (!isLocalEnvId(envId) && (isRemoteConnectionLost(res.error) || isRemoteConnectionLost(res.error.message))) {
+            status = 'interrupted';
+            errText = redactWithNeedles(`远程连接已断开，后台命令已中断：${res.error.message}`, needles);
+          } else if (res.error.code === 'timeout') {
             status = 'timeout';
             errText = `超时 ${timeoutSec}s，已终止进程组`;
           } else if (res.error.code === 'aborted') {
@@ -388,6 +326,9 @@ export class BackgroundJobService {
         } else if (this.stopping) {
           status = 'interrupted';
           errText = '服务正在停止，后台命令已中断';
+        } else if (!isLocalEnvId(envId) && isRemoteConnectionLost(error)) {
+          status = 'interrupted';
+          errText = redactWithNeedles(`远程连接已断开，后台命令已中断：${errorMessage(error)}`, needles);
         } else {
           status = 'failed';
           errText = redactWithNeedles(errorMessage(error), needles);
@@ -486,7 +427,13 @@ export class BackgroundJobService {
 
     if (outcome === 'done' || activeJob.settled) {
       const finished = await activeJob.done;
-      const slice = readJobLogSlice(finished.logPath, { tail: true, maxBytes: 16 * 1024 });
+      const slice = readJobLogSlice(finished.logPath, {
+        tail: true,
+        maxBytes: 16 * 1024,
+        rootDir: this.bgJobsDir,
+        tailPreviewFallback: finished.tailPreview,
+        reportedOutputBytes: finished.outputBytes,
+      });
       return {
         ok: true,
         mode: 'completed_sync',
@@ -545,7 +492,10 @@ export class BackgroundJobService {
     const reason = (input.reason ?? '').trim() || '已手动终止';
     const activeJob = this.active.get(id);
     if (!activeJob) {
-      // Orphan running row without an active handle (e.g., stale row): settle atomically.
+      // Orphan running row without an active handle (e.g., stale row): kill local orphan first, then settle.
+      if (isLocalEnvId(existing.envId) && existing.pid) {
+        await killOrphanProcessTree(existing.pid);
+      }
       const finishedAt = this.now();
       this.deps.db.finishBackgroundJob(id, {
         status: 'cancelled',
@@ -640,7 +590,7 @@ export class BackgroundJobService {
     }
     const deleted = this.deps.db.deleteBackgroundJobsForBot(botId, createdBefore);
     for (const logPath of deleted.logPaths) {
-      safeUnlinkJobLog(logPath);
+      safeUnlinkJobLog(logPath, this.bgJobsDir);
     }
     return deleted.count;
   }
@@ -659,10 +609,11 @@ export class BackgroundJobService {
       return { ok: false, code: 'not_found', message: `当前对话未找到后台命令 ${input.id}。` };
     }
     const activeJob = this.active.get(job.id);
+    const liveStats = activeJob?.logWriter.stats();
     const liveView = activeJob
       ? {
           ...toBackgroundJobView(job),
-          outputBytes: activeJob.logWriter.stats().outputBytes,
+          outputBytes: liveStats!.outputBytes,
           tailPreview: activeJob.logWriter.tailPreview(),
         }
       : toBackgroundJobView(job);
@@ -672,6 +623,10 @@ export class BackgroundJobService {
       maxBytes: input.maxBytes,
       tail: input.tail,
       tailLines: input.tailLines,
+      rootDir: this.bgJobsDir,
+      tailPreviewFallback: liveView.tailPreview,
+      reportedOutputBytes: liveView.outputBytes,
+      truncatedAtCap: liveStats?.truncated,
     });
     return {
       ok: true,
@@ -689,16 +644,37 @@ export class BackgroundJobService {
   pruneFinished(nowMs = this.now()): number {
     const pruned = this.deps.db.pruneFinishedBackgroundJobs(nowMs - BG_JOB_RETENTION_MS);
     for (const logPath of pruned.logPaths) {
-      safeUnlinkJobLog(logPath);
+      safeUnlinkJobLog(logPath, this.bgJobsDir);
     }
     return pruned.count;
   }
 
-  /** Reconciles orphaned `running` rows after a server restart and prunes stale history. */
-  async reconcileOnBoot(): Promise<number> {
+  /**
+   * Phase 1 of boot reconciliation (must run BEFORE `harness.resume()` / starting new turns):
+   * kills any surviving local orphan process trees from the prior process and marks pre-boot
+   * `running` rows `interrupted` while excluding any job already active in this process.
+   */
+  async reconcileStaleOnBoot(): Promise<BackgroundJobRecord[]> {
     const now = this.now();
-    const interrupted = this.deps.db.markAllRunningBackgroundJobsInterrupted('服务已重启，后台命令已中断', now);
-    for (const row of interrupted) {
+    const interrupted = await reconcileStaleBackgroundJobs({
+      db: this.deps.db,
+      activeIds: new Set(this.active.keys()),
+      now,
+    });
+    if (interrupted.length > 0) {
+      this.pendingBootNotifications.push(...interrupted);
+    }
+    this.pruneFinished(now);
+    return interrupted;
+  }
+
+  /**
+   * Phase 2 of boot reconciliation (runs AFTER `harness.resume()` and work/scheduler reconciliation):
+   * notifies eligible conversations about non-daemon jobs interrupted by the restart.
+   */
+  async deliverBootInterruptions(): Promise<void> {
+    const pending = this.pendingBootNotifications.splice(0, this.pendingBootNotifications.length);
+    for (const row of pending) {
       if (row.notifyOnExit && !row.daemon) {
         try {
           await this.deliverCompletion(row);
@@ -707,7 +683,12 @@ export class BackgroundJobService {
         }
       }
     }
-    this.pruneFinished(now);
+  }
+
+  /** Reconciles orphaned `running` rows after a server restart and delivers interruption notices. */
+  async reconcileOnBoot(): Promise<number> {
+    const interrupted = await this.reconcileStaleOnBoot();
+    await this.deliverBootInterruptions();
     return interrupted.length;
   }
 
@@ -757,8 +738,10 @@ export class BackgroundJobService {
         db: this.deps.db,
         store: this.deps.store,
         conversationById: this.deps.conversationById,
+        snapshotThread: this.deps.snapshotThread,
         subscribe: this.deps.subscribe,
         refreshBeforeDispatch: this.deps.refreshBeforeDispatch,
+        bgJobsDir: this.bgJobsDir,
         now: this.now,
         isStopping: () => this.stopping,
       },

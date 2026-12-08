@@ -908,3 +908,23 @@ test('list_secrets tool returns metadata only scoped to whoIs(conversationId).bo
   deleteBotSecrets(botA.id);
   deleteBotSecrets(botB.id);
 });
+
+test('createStreamRedactor emits short non-secret chunks immediately before flush while holding split secret prefixes', () => {
+  const secretVal = 'sk-very-long-api-token-0123456789ABCDEF';
+  const needles = buildRedactionNeedles([secretVal]);
+  const emitted: string[] = [];
+  const stream = createStreamRedactor(needles, (chunk) => emitted.push(chunk));
+
+  // Short output that is NOT a secret prefix must not be held back by maxNeedleLen - 1.
+  stream.push('READY_LINE\n');
+  assert.equal(emitted.join(''), 'READY_LINE\n');
+
+  // Chunk ending with a real secret prefix holds only that prefix, emitting safe prefix right away.
+  stream.push('before sk-very-');
+  assert.equal(emitted.join(''), 'READY_LINE\nbefore ');
+
+  // Completing the secret across chunk boundary redacts it immediately.
+  stream.push('long-api-token-0123456789ABCDEF after\n');
+  assert.equal(emitted.join(''), `READY_LINE\nbefore ${REDACTED_MARKER} after\n`);
+  stream.flush();
+});

@@ -36,8 +36,9 @@ const log = createLogger('db');
  * - 10: record DM card-hold release watermarks independently of card/authorization state (D259).
  * - 11: add \`dm_topics\` and \`dm_topic_state\` derived incremental topic index tables (D274).
  * - 12: add \`background_jobs\` table for managed background shell execution.
+ * - 13: add \`background_jobs.pid\` column for orphan process cleanup on boot.
  */
-export const BOT_DB_SCHEMA_VERSION = 12;
+export const BOT_DB_SCHEMA_VERSION = 13;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
@@ -73,6 +74,16 @@ function migrateScheduledDelivery(db: DatabaseSync): void {
   if (!taskColumns.has('check_run_id')) {
     db.exec('ALTER TABLE scheduled_tasks ADD COLUMN check_run_id TEXT');
     log.info('added scheduled_tasks.check_run_id');
+  }
+}
+
+function migrateBackgroundJobs(db: DatabaseSync): void {
+  const cols = new Set(
+    (db.prepare('PRAGMA table_info(background_jobs)').all() as { name: string }[]).map((column) => column.name),
+  );
+  if (!cols.has('pid')) {
+    db.exec('ALTER TABLE background_jobs ADD COLUMN pid INTEGER');
+    log.info('added background_jobs.pid');
   }
 }
 
@@ -306,6 +317,7 @@ export function migrateBotDb(db: DatabaseSync): void {
       notify_on_exit INTEGER NOT NULL DEFAULT 1,
       timeout_sec INTEGER NOT NULL DEFAULT 14400,
       status TEXT NOT NULL DEFAULT 'running',
+      pid INTEGER,
       exit_code INTEGER,
       log_path TEXT NOT NULL DEFAULT '',
       output_bytes INTEGER NOT NULL DEFAULT 0,
@@ -323,6 +335,7 @@ export function migrateBotDb(db: DatabaseSync): void {
 
   migrateScheduledDelivery(db);
   migrateDeferredApprovals(db);
+  migrateBackgroundJobs(db);
   // P-e 前半（D176）：终态工单 / 分身的回收站（`db/retention-trash.ts`）。
   //
   // 纯增量表：旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op。老库第一次启动就在这里补上，不靠另一条迁移。

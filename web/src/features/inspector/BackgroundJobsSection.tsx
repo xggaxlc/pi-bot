@@ -1,12 +1,17 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { FileText, Loader2, Square, Terminal } from 'lucide-react';
 import { subscribeElapsedMinuteTick } from '../../lib/liveClock';
 import { cn } from '../../lib/utils';
 import type { BackgroundJobView } from '../../types';
-import { BackgroundJobLogModal, bgJobStatusMeta } from '../chat/area/BackgroundJobLogModal';
-import { formatBgJobBytes, formatBgJobElapsed } from '../chat/area/BackgroundJobsPanel';
+import { ModalSkeleton } from '../../ui/ModalSkeleton';
+import { ErrorBoundary } from '../../components/ErrorBoundary';
+import { bgJobStatusMeta, formatBgJobBytes, formatBgJobElapsed } from '../chat/area/BackgroundJobsPanel';
 import { useBackgroundJobActions } from '../chat/area/useBackgroundJobActions';
 import { InspectorSection } from './InspectorSection';
+
+const BackgroundJobLogModal = lazy(() =>
+  import('../chat/area/BackgroundJobLogModal').then((m) => ({ default: m.BackgroundJobLogModal })),
+);
 
 export interface BackgroundJobsSectionProps {
   jobs: BackgroundJobView[];
@@ -220,16 +225,20 @@ export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
         </div>
       </InspectorSection>
 
-      {!controlledOpenLogs && conversationId ? (
-        <BackgroundJobLogModal
-          open={Boolean(openLogJobId && openLogJob)}
-          onOpenChange={(open) => {
-            if (!open) setOpenLogJobId(null);
-          }}
-          conversationId={conversationId}
-          job={openLogJob}
-          onStopJob={effectiveStopJob}
-        />
+      {!controlledOpenLogs && conversationId && openLogJobId && openLogJob ? (
+        <ErrorBoundary title="后台命令日志加载异常">
+          <Suspense fallback={<ModalSkeleton label="正在加载后台命令日志…" />}>
+            <BackgroundJobLogModal
+              open={Boolean(openLogJobId && openLogJob)}
+              onOpenChange={(open) => {
+                if (!open) setOpenLogJobId(null);
+              }}
+              conversationId={conversationId}
+              job={openLogJob}
+              onStopJob={effectiveStopJob}
+            />
+          </Suspense>
+        </ErrorBoundary>
       ) : null}
     </>
   );

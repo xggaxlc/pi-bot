@@ -57,15 +57,19 @@ export async function deliverBackgroundJobCompletion(
     db: BotDb;
     store: DomainStore;
     conversationById: (conversationId: string) => Promise<Conversation | undefined>;
+    snapshotThread?: (conversationId: string) => Promise<{ kind?: string; taskId?: string } | undefined>;
     subscribe: (conversationId: string) => () => void;
     refreshBeforeDispatch: (conversationId: string) => Promise<void>;
     now: () => number;
     isStopping: () => boolean;
+    bgJobsDir?: string;
   },
   job: BackgroundJobRecord,
 ): Promise<void> {
   if (deps.isStopping()) return;
   const fresh = deps.db.getBackgroundJob(job.id) ?? job;
+  if (!fresh.notifyOnExit) return;
+  if (fresh.daemon && fresh.status !== 'failed' && fresh.status !== 'timeout') return;
   if (fresh.notifiedAt !== null) return;
   if (!deps.store.getBot(fresh.botId)) return;
 
@@ -78,11 +82,32 @@ export async function deliverBackgroundJobCompletion(
   }
   if (!conversation) return;
 
+  let threadDoc: { kind?: string; taskId?: string } | undefined;
+  if (deps.snapshotThread) {
+    try {
+      threadDoc = await deps.snapshotThread(fresh.conversationId);
+    } catch {
+      threadDoc = undefined;
+    }
+  }
+  if (threadDoc?.kind === 'task' && !fresh.daemon) {
+    // Task/subagent/routine sessions must never receive non-daemon completion wakes.
+    return;
+  }
+  const workItem = deps.db.getWorkItemLifecycleForSession(
+    fresh.conversationId,
+    typeof threadDoc?.taskId === 'string' && threadDoc.taskId ? threadDoc.taskId : undefined,
+  );
+  if (workItem) {
+    if (!fresh.daemon || workItem.kind !== 'assignment') return;
+    if (workItem.status !== 'queued' && workItem.status !== 'running') return;
+  }
+
   deps.subscribe(fresh.conversationId);
   await deps.refreshBeforeDispatch(fresh.conversationId);
 
   const isRemote = !isLocalEnvId(fresh.envId);
-  const rawTail = (fresh.tailPreview || readJobLogSlice(fresh.logPath, { tail: true, maxBytes: 2048 }).content).trim();
+  const rawTail = (fresh.tailPreview || readJobLogSlice(fresh.logPath, { tail: true, maxBytes: 2048, ...(deps.bgJobsDir ? { rootDir: deps.bgJobsDir } : {}) }).content).trim();
   const formattedTail = !rawTail
     ? ''
     : isRemote

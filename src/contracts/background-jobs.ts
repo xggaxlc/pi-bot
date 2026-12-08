@@ -18,6 +18,7 @@ export interface BackgroundJobRecord {
   notifyOnExit: boolean;
   timeoutSec: number;
   status: BackgroundJobStatus;
+  pid: number | null;
   exitCode: number | null;
   logPath: string;
   outputBytes: number;

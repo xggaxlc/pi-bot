@@ -380,6 +380,8 @@ export class Platform {
         ),
     });
     this.conversations.startCommitObserver();
+    // Reconcile pre-boot orphans before harness.resume() so resumed/new jobs aren't marked interrupted.
+    await this.backgroundJobs.reconcileStaleOnBoot();
     this.harness.resume();
     await runBootRepairs({
       threads: this.threads,
@@ -395,7 +397,7 @@ export class Platform {
     await this.collab.reconcileSubagentRuns();
     await this.scheduler.reconcileScheduledTasks();
     await this.followUps.reconcileFollowUps();
-    await this.backgroundJobs.reconcileOnBoot();
+    await this.backgroundJobs.deliverBootInterruptions();
     await this.applyRetention();
     this.scheduler.start();
     this.webhooks.start();

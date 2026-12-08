@@ -2,11 +2,10 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { RemoteExecutionEnv } from '@earendil-works/pi-env';
 import { bool, num, obj, opt, str } from '@earendil-works/pi-schema';
-import { AppThread } from '../domain/docs.js';
 import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
 import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
-import { isRoutineWorkerSession, isSubagentSession } from '../runtime/session-kind.js';
+import { formatBackgroundStartWakeHint, resolveBackgroundSessionPolicy } from './background-session.js';
 import { wrapExternal } from '../security/external-content.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 import { renderPrompt } from '../prompts/render.js';
@@ -293,7 +292,7 @@ export function createRemoteTools(services: PluginServices) {
         label?: string;
         daemon?: boolean;
       };
-      if (args.background === true || args.waitSec !== undefined) {
+      if (args.background === true || args.waitSec !== undefined || args.daemon === true) {
         if (!services.startBackgroundJob) {
           return { output: [{ type: 'text' as const, text: '当前运行环境未启用后台命令服务。' }], isError: true };
         }
@@ -306,36 +305,12 @@ export function createRemoteTools(services: PluginServices) {
             isError: true,
           };
         }
-        const cid = conversationKey(api.conversationId);
-        let threadBotId: string | undefined;
-        let isWorkerSession = false;
-        const maybeSnapshot = (api as { snapshot?: unknown }).snapshot;
-        if (typeof maybeSnapshot === 'function') {
-          try {
-            const doc = await api.snapshot(AppThread, api.conversationId, ctx);
-            threadBotId = doc?.botId;
-            isWorkerSession = Boolean(
-              doc?.kind === 'task' && (isRoutineWorkerSession(doc) || isSubagentSession(doc)),
-            );
-            if (!args.daemon && isWorkerSession) {
-              return {
-                output: [
-                  {
-                    type: 'text' as const,
-                    text: '分身或定时任务会话不支持完成后自动唤醒的后台命令（避免错位唤醒）；仅常驻服务可传 daemon: true，或改用同步 remote_bash。',
-                  },
-                ],
-                isError: true,
-              };
-            }
-          } catch {
-            return {
-              output: [{ type: 'text' as const, text: '无法读取当前会话元信息，拒绝启动后台命令。' }],
-              isError: true,
-            };
-          }
+        const policy = await resolveBackgroundSessionPolicy(api, ctx, Boolean(args.daemon), 'remote_bash');
+        if (policy.ok === false) {
+          return { output: [{ type: 'text' as const, text: policy.message }], isError: true };
         }
-        const botId = threadBotId || services.botIdOf(cid) || (await services.whoIs(cid)).bot.id;
+        const cid = conversationKey(api.conversationId);
+        const botId = policy.threadBotId || services.botIdOf(cid) || (await services.whoIs(cid)).bot.id;
         const bgRes = await services.startBackgroundJob({
           botId,
           conversationId: cid,
@@ -345,7 +320,7 @@ export function createRemoteTools(services: PluginServices) {
           envId: envConfig.id,
           isRemoteTool: true,
           daemon: Boolean(args.daemon),
-          notifyOnExit: !isWorkerSession,
+          notifyOnExit: policy.notifyOnExit,
           timeoutSec: args.timeout,
           waitSec: args.waitSec,
           callerSignal: ctx.abortSignal,
@@ -376,9 +351,7 @@ export function createRemoteTools(services: PluginServices) {
         const tailBlock = job.tailPreview.trim()
           ? `\n\n当前输出尾部：\n${wrapExternal(job.tailPreview.trim(), { source: 'remote_bash', attrs: { machine: envConfig.id, command: job.command } })}`
           : '';
-        const wakeHint = job.daemon
-          ? '常驻模式已启动（仅异常退出或超时时唤醒通知）。'
-          : '完成后会自动唤醒当前对话，请向用户说明已转后台并结束本轮等待通知，切勿写 sleep 循环轮询。';
+        const wakeHint = formatBackgroundStartWakeHint(job);
         const text = [
           `已转入远程后台执行 \`${job.id}\`（${job.label} · ssh:${envConfig.id}）。`,
           `日志文件：${job.logPath}`,

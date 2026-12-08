@@ -216,11 +216,13 @@ export class BotDb {
   getBackgroundJob(id: string): BackgroundJobRecord | undefined { return backgroundJobsRepo.getBackgroundJob(this.db, id); }
   listBackgroundJobs(options: { conversationId?: string; botId?: string; status?: BackgroundJobStatus | 'active' | 'all'; limit?: number; offset?: number } = {}): BackgroundJobRecord[] { return backgroundJobsRepo.listBackgroundJobs(this.db, options); }
   countRunningBackgroundJobs(filter: { conversationId?: string; botId?: string } = {}): number { return backgroundJobsRepo.countRunningBackgroundJobs(this.db, filter); }
+  updateBackgroundJobPid(id: string, pid: number | null): boolean { return backgroundJobsRepo.updateBackgroundJobPid(this.db, id, pid); }
   updateBackgroundJobProgress(id: string, input: { outputBytes: number; tailPreview: string }): boolean { return backgroundJobsRepo.updateBackgroundJobProgress(this.db, id, input); }
   finishBackgroundJob(id: string, input: { status: Exclude<BackgroundJobStatus, 'running'>; exitCode: number | null; outputBytes: number; tailPreview: string; error: string; finishedAt: number }): boolean { return backgroundJobsRepo.finishBackgroundJob(this.db, id, input); }
   markBackgroundJobNotified(id: string, notifiedAt: number): boolean { return backgroundJobsRepo.markBackgroundJobNotified(this.db, id, notifiedAt); }
-  markAllRunningBackgroundJobsInterrupted(error: string, finishedAt: number): BackgroundJobRecord[] { return backgroundJobsRepo.markAllRunningBackgroundJobsInterrupted(this.db, error, finishedAt); }
+  markAllRunningBackgroundJobsInterrupted(error: string, finishedAt: number, excludeIds?: ReadonlySet<string>): BackgroundJobRecord[] { return backgroundJobsRepo.markAllRunningBackgroundJobsInterrupted(this.db, error, finishedAt, excludeIds); }
   deleteBackgroundJobsForBot(botId: string, createdBefore?: number): { count: number; logPaths: string[] } { return backgroundJobsRepo.deleteBackgroundJobsForBot(this.db, botId, createdBefore); }
+  getWorkItemLifecycleForSession(conversationId: string, workItemId?: string): { id: string; kind: string; status: string } | undefined { return backgroundJobsRepo.getWorkItemLifecycleForSession(this.db, conversationId, workItemId); }
   pruneFinishedBackgroundJobs(olderThanMs: number): { count: number; logPaths: string[] } { return backgroundJobsRepo.pruneFinishedBackgroundJobs(this.db, olderThanMs); }
 
   // ------------------------------------------------------- webhooks
