@@ -1037,3 +1037,102 @@ test('platform tool: bots.delete / bots.update 等破坏性操作执行成功后
   assert.ok(deleteAudit.detail.includes(`actor=${adminBot.id}`));
   assert.ok(deleteAudit.detail.includes('result=success'));
 });
+
+test('platform tool: defaultEnv 废弃文案与克隆不继承 defaultEnv', async () => {
+  const plugin = createPlatformPlugin((platform as any).services);
+  const tool = plugin.tools?.[0];
+  assert.ok(tool);
+
+  const actor = platform.store.createBot({ name: 'DefaultEnvCloneActor' });
+  const actorDm = await platform.threads.ensureDmThread(actor.id);
+
+  const localBot = platform.store.createBot({ name: 'LocalDefaultBot' });
+  const remoteSrcBase = platform.store.createBot({ name: 'LegacyRemoteEnvBot' });
+  const remoteSrc = platform.store.saveBot({ ...remoteSrcBase, defaultEnv: 'legacy-remote' });
+  assert.equal(remoteSrc.defaultEnv, 'legacy-remote');
+
+  // 1. DomainStore.cloneBot 不继承源 Bot 的 defaultEnv（内存与 bot.yaml 均为空）
+  const storeCloned = platform.store.cloneBot(remoteSrc.id, { name: 'StoreClonedFromRemote' });
+  assert.equal(storeCloned.defaultEnv, undefined, 'store.cloneBot 返回值不得继承 defaultEnv');
+  assert.equal(platform.store.getBot(storeCloned.id)?.defaultEnv, undefined, '重新读取后 defaultEnv 必须为空');
+  const storeClonedYaml = fs.readFileSync(path.join(PATHS.bots, storeCloned.id, 'bot.yaml'), 'utf8');
+  assert.equal(/^defaultEnv:/m.test(storeClonedYaml), false, 'store.cloneBot 写出的 bot.yaml 不得包含 defaultEnv');
+  assert.equal(platform.store.getBot(remoteSrc.id)?.defaultEnv, 'legacy-remote', '源 Bot 的 defaultEnv 保持不变');
+
+  // 2. platform tool bots.clone 不继承 defaultEnv，并在回执中明确说明默认本机
+  const toolCloneRes = await (tool.execute as any)(
+    { action: 'bots.clone', id: remoteSrc.id, name: 'ToolClonedFromRemote' },
+    { conversationId: actorDm.id },
+  );
+  assert.ok(!toolCloneRes.isError, toolCloneRes.output[0]?.text);
+  const toolClonedId = toolCloneRes.details.bot.id;
+  assert.equal(toolCloneRes.details.bot.defaultEnv, null, 'bots.clone 返回摘要里 defaultEnv 应为 null');
+  assert.equal(platform.store.getBot(toolClonedId)?.defaultEnv, undefined, 'bots.clone 后 store 中 defaultEnv 必须为空');
+  const toolClonedYaml = fs.readFileSync(path.join(PATHS.bots, toolClonedId, 'bot.yaml'), 'utf8');
+  assert.equal(/^defaultEnv:/m.test(toolClonedYaml), false, 'bots.clone 写出的 bot.yaml 不得包含 defaultEnv');
+  const cloneText: string = toolCloneRes.output[0].text;
+  assert.ok(cloneText.includes('local（本机）'), '克隆回执应说明新 Bot 默认本机');
+  assert.ok(cloneText.includes('不继承源 Bot 的 `defaultEnv`'), '克隆回执应说明不继承源 Bot 的 defaultEnv');
+
+  // 3. bots.list / bots.get 文案：废弃提示挂在字段名上，不能让「本机」看起来被废弃
+  const listRes = await (tool.execute as any)({ action: 'bots.list' }, { conversationId: actorDm.id });
+  assert.ok(!listRes.isError);
+  const listText: string = listRes.output[0].text;
+  assert.equal(listText.includes('本机（即将废弃'), false, 'bots.list 不能把「即将废弃」挂在「本机」后面');
+  assert.equal(listText.includes('创建时不要设置'), false, 'bots.list 不应出现「创建时不要设置」');
+  const localListLine = listText.split('\n').find((line) => line.includes(`\`${localBot.id}\``)) ?? '';
+  assert.ok(
+    localListLine.includes('默认运行环境（defaultEnv 即将废弃，不要主动设置）：本机'),
+    `bots.list 本机行格式不符合预期: ${localListLine}`,
+  );
+  const remoteListLine = listText.split('\n').find((line) => line.includes(`\`${remoteSrc.id}\``)) ?? '';
+  assert.ok(
+    remoteListLine.includes('默认运行环境（defaultEnv 即将废弃，不要主动设置）：`legacy-remote`'),
+    `bots.list 远程环境行格式不符合预期: ${remoteListLine}`,
+  );
+
+  const getLocalRes = await (tool.execute as any)({ action: 'bots.get', id: localBot.id });
+  assert.ok(!getLocalRes.isError);
+  const getLocalText: string = getLocalRes.output[0].text;
+  assert.equal(getLocalText.includes('local（本机）（即将废弃'), false, 'bots.get 不能把「即将废弃」挂在「local（本机）」后面');
+  assert.equal(getLocalText.includes('创建时不要设置'), false, 'bots.get 查看已有 Bot 不应写「创建时不要设置」');
+  assert.ok(
+    getLocalText.includes(
+      '- 默认运行环境（defaultEnv 即将废弃，不要主动设置；只有用户明确要求清除时才传空串或 local）：local（本机）',
+    ),
+    `bots.get 本机展示不符合预期: ${getLocalText}`,
+  );
+
+  const getRemoteRes = await (tool.execute as any)({ action: 'bots.get', id: remoteSrc.id });
+  assert.ok(!getRemoteRes.isError);
+  assert.ok(
+    getRemoteRes.output[0].text.includes(
+      '- 默认运行环境（defaultEnv 即将废弃，不要主动设置；只有用户明确要求清除时才传空串或 local）：`legacy-remote`',
+    ),
+  );
+
+  // 4. 未知 action 帮助文本与 bots.update 空更新提示都要保留废弃说明与清除例外
+  const unknownRes = await (tool.execute as any)({ action: 'bots.unknown' });
+  assert.equal(unknownRes.isError, true);
+  const helpLines = (unknownRes.output[0].text as string).split('\n');
+  const createHelp = helpLines.find((line) => line.includes('`bots.create`')) ?? '';
+  const updateHelp = helpLines.find((line) => line.includes('`bots.update`')) ?? '';
+  for (const [label, line] of [
+    ['bots.create', createHelp],
+    ['bots.update', updateHelp],
+  ] as const) {
+    assert.ok(
+      line.includes('defaultEnv?（即将废弃，不要传，缺省即本机；只有用户明确要求清除已有值时，才传空串或 local）'),
+      `${label} 帮助文本缺少完整的 defaultEnv 废弃与例外说明: ${line}`,
+    );
+  }
+
+  const emptyUpdateRes = await (tool.execute as any)({ action: 'bots.update', id: localBot.id });
+  assert.equal(emptyUpdateRes.isError, true);
+  assert.ok(
+    emptyUpdateRes.output[0].text.includes(
+      'defaultEnv（即将废弃，不要主动传；只有用户明确要求清除已有值时才传空串或 local）',
+    ),
+    `bots.update 空更新错误提示应标注 defaultEnv 废弃与清除例外: ${emptyUpdateRes.output[0].text}`,
+  );
+});

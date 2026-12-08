@@ -131,7 +131,7 @@ export async function handleBotsList(_args: PlatformToolArgs, ctx: ActionContext
     const modelTag = b.acpAgentId
       ? `ACP 直连 ${formatAcpBinding(b.acpAgentId, b.acpModel ?? undefined, b.acpThinkingLevel ?? undefined)}`
       : `模型: \`${formatModelRef(b.model ?? undefined)}\``;
-    const envTag = `${b.defaultEnv ? `环境 \`${b.defaultEnv}\`` : '本机'}（即将废弃，创建时不要设置）`;
+    const envTag = `默认运行环境（defaultEnv 即将废弃，不要主动设置）：${b.defaultEnv ? `\`${b.defaultEnv}\`` : '本机'}`;
     return `- **${b.name}** (\`${b.id}\`)${selfTag}${titleTag} | ${groupTag} | ${modelTag} | 工作区 \`${b.cwd}\` | ${envTag}`;
   });
   return toolOk(`当前共有 ${bots.length} 个智能体：\n\n${lines.join('\n')}`, {
@@ -158,7 +158,7 @@ export async function handleBotsGet(args: PlatformToolArgs, ctx: ActionContext):
     `- 备用模型：${bot.fallbackModel ? `\`${bot.fallbackModel}\`` : '未设置'}`,
     `- 思考深度：${bot.thinkingLevel ?? '默认'}`,
     `- 工作区：\`${summary.cwd}\``,
-    `- 默认运行环境：${bot.defaultEnv ? `\`${bot.defaultEnv}\`` : 'local（本机）'}（即将废弃，创建时不要设置）`,
+    `- 默认运行环境（defaultEnv 即将废弃，不要主动设置；只有用户明确要求清除时才传空串或 local）：${bot.defaultEnv ? `\`${bot.defaultEnv}\`` : 'local（本机）'}`,
     `- 协作最大层级：${bot.maxDepth ?? '跟随全局默认'}`,
     `- 插件覆盖：${bot.plugins ? JSON.stringify(bot.plugins) : '无（跟随全局）'}`,
     `- 置顶：${bot.pinned ? '是' : '否'}`,
@@ -343,7 +343,7 @@ export async function handleBotsUpdate(args: PlatformToolArgs, ctx: ActionContex
 
   if (updatedFieldKeys.length === 0) {
     return toolError(
-      '更新 Bot 失败：请至少提供一个要修改的字段（name、title、soul、group、model、fallbackModel、thinkingLevel、acpAgentId、acpModel、acpThinkingLevel、defaultEnv、maxDepth、plugins、pinned）。',
+      '更新 Bot 失败：请至少提供一个要修改的字段（name、title、soul、group、model、fallbackModel、thinkingLevel、acpAgentId、acpModel、acpThinkingLevel、defaultEnv（即将废弃，不要主动传；只有用户明确要求清除已有值时才传空串或 local）、maxDepth、plugins、pinned）。',
     );
   }
 
@@ -441,7 +441,8 @@ export async function handleBotsClone(args: PlatformToolArgs, ctx: ActionContext
     return toolOk(
       `已成功从 \`${id}\` 克隆创建智能体「${cloned.name}」（ID: \`${cloned.id}\`）：\n` +
         `- 复制记忆：${args.copyMemory ? '是' : '否'}\n` +
-        `- 复制技能：${args.copySkills ? '是' : '否'}`,
+        `- 复制技能：${args.copySkills ? '是' : '否'}\n` +
+        `- 默认运行环境（不继承源 Bot 的 \`defaultEnv\`）：local（本机）`,
       { bot: botSummary(cloned, ctx.services, ctx.callerBotId) },
     );
   } catch (error) {

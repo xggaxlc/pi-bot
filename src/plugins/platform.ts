@@ -92,8 +92,8 @@ export function createPlatformPlugin(services: PluginServices) {
         return toolError(
           `未知操作 \`${args.action || '(空)'}\`。可用 actions:\n` +
             `- \`bots.list\` / \`bots.get\`: 查看智能体列表或单个详情 (id)\n` +
-            `- \`bots.create\`: 创建智能体 (name, id?, template?, title?, soul?, group?, model?, fallbackModel?, thinkingLevel?, acpAgentId?, acpModel?, acpThinkingLevel?, defaultEnv?（即将废弃，不要传）, maxDepth?, plugins?)\n` +
-            `- \`bots.update\`: 更新智能体 (id, name?, title?, soul?, group?, model?, fallbackModel?, thinkingLevel?, acpAgentId?, acpModel?, acpThinkingLevel?, defaultEnv?（即将废弃，不要传）, maxDepth?, plugins?, pinned?)\n` +
+            `- \`bots.create\`: 创建智能体 (name, id?, template?, title?, soul?, group?, model?, fallbackModel?, thinkingLevel?, acpAgentId?, acpModel?, acpThinkingLevel?, defaultEnv?（即将废弃，不要传，缺省即本机；只有用户明确要求清除已有值时，才传空串或 local）, maxDepth?, plugins?)\n` +
+            `- \`bots.update\`: 更新智能体 (id, name?, title?, soul?, group?, model?, fallbackModel?, thinkingLevel?, acpAgentId?, acpModel?, acpThinkingLevel?, defaultEnv?（即将废弃，不要传，缺省即本机；只有用户明确要求清除已有值时，才传空串或 local）, maxDepth?, plugins?, pinned?)\n` +
             `- \`bots.delete\`: 删除智能体到回收站 (id，不可删自身)\n` +
             `- \`bots.clone\`: 克隆智能体 (id, name, copyMemory?, copySkills?)\n` +
             `- \`groups.list\` / \`groups.create\` / \`groups.update\` / \`groups.delete\`: 管理分组\n` +
