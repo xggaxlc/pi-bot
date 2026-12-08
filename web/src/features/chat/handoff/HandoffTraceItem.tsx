@@ -8,6 +8,7 @@ import { ToolExecutionCard } from '../ToolExecutionCard';
 import { describeMessageBody, describeTraceKind } from '../../../lib/taskExecutionView';
 import { HandoffDelegatorMessage } from './HandoffDelegatorMessage';
 import { formatTime } from './handoffDescribe';
+import type { OpenAttachmentLightbox, OpenLightboxImage } from '../useAttachmentLightbox';
 
 /**
  * 执行控制台里的一条执行者输出（助手正文 / 思考 / 投递文件 / 报错）。
@@ -27,6 +28,9 @@ export interface HandoffTraceMessageProps {
   executorName: string;
   allBots: BotConfig[];
   onOpenBot?: (botId: string) => void;
+  /** 弹窗内的图片放大：附件缩略图与 Markdown 正文图片共用同一份灯箱。 */
+  onOpenLightbox?: OpenAttachmentLightbox;
+  onOpenImage?: OpenLightboxImage;
 }
 
 export const HandoffTraceMessage: React.FC<HandoffTraceMessageProps> = ({
@@ -38,6 +42,8 @@ export const HandoffTraceMessage: React.FC<HandoffTraceMessageProps> = ({
   executorName,
   allBots,
   onOpenBot,
+  onOpenLightbox,
+  onOpenImage,
 }) => {
   const body = describeMessageBody(entry, { showThinking });
   const attachments = entry.attachments ?? [];
@@ -84,6 +90,7 @@ export const HandoffTraceMessage: React.FC<HandoffTraceMessageProps> = ({
               entryId={entry.id}
               conversationId={entry.conversationId}
               deletable={entry.role === 'bot-file'}
+              onOpenLightbox={onOpenLightbox}
             />
           )}
 
@@ -111,6 +118,7 @@ export const HandoffTraceMessage: React.FC<HandoffTraceMessageProps> = ({
                 allBots={allBots}
                 showThinking={showThinking}
                 onSelectBot={onOpenBot}
+                onOpenImage={onOpenImage}
               />
             </div>
           )}
@@ -133,6 +141,8 @@ interface HandoffTraceItemProps {
   executorName: string;
   allBots: BotConfig[];
   onOpenBot?: (botId: string) => void;
+  onOpenLightbox?: OpenAttachmentLightbox;
+  onOpenImage?: OpenLightboxImage;
 }
 
 /** 渲染时间线里的一条（工具调用 / 委派方消息 / 执行者输出）。 */
@@ -147,6 +157,8 @@ export const HandoffTraceItem: React.FC<HandoffTraceItemProps> = ({
   executorName,
   allBots,
   onOpenBot,
+  onOpenLightbox,
+  onOpenImage,
 }) => {
   const traceKind = describeTraceKind(entry);
 
@@ -182,6 +194,8 @@ export const HandoffTraceItem: React.FC<HandoffTraceItemProps> = ({
         delegatorName={delegatorName}
         allBots={allBots}
         onOpenBot={onOpenBot}
+        onOpenLightbox={onOpenLightbox}
+        onOpenImage={onOpenImage}
       />
     );
   }
@@ -197,6 +211,8 @@ export const HandoffTraceItem: React.FC<HandoffTraceItemProps> = ({
       executorName={executorName}
       allBots={allBots}
       onOpenBot={onOpenBot}
+      onOpenLightbox={onOpenLightbox}
+      onOpenImage={onOpenImage}
     />
   );
 };

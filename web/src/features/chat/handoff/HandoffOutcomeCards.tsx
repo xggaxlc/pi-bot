@@ -3,6 +3,7 @@ import { AlertCircle, CheckCircle2, Clock, Loader2, StopCircle } from 'lucide-re
 import { BoardTask, BotConfig } from '../../../types';
 import { MessageRenderer } from '../MessageRenderer';
 import { formatDuration, formatTime, meaningfulProgress, resolveWorkTimestamps } from './handoffDescribe';
+import type { OpenLightboxImage } from '../useAttachmentLightbox';
 
 /**
  * 结论卡耗时：分秒格式沿用 `formatDuration`，起点改走 `startedAt`（缺失再退 `createdAt`）。
@@ -31,6 +32,8 @@ interface HandoffOutcomeCardsProps {
   resultLoading?: boolean;
   resultError?: boolean;
   onRetryResult?: () => void;
+  /** 弹窗自己的图片灯箱：结论正文里的 Markdown 图片点击放大。 */
+  onOpenImage?: OpenLightboxImage;
 }
 
 /** 实时执行中状态提示卡片 + 终态执行结论卡片 */
@@ -43,6 +46,7 @@ export const HandoffOutcomeCards: React.FC<HandoffOutcomeCardsProps> = ({
   resultLoading = false,
   resultError = false,
   onRetryResult,
+  onOpenImage,
 }) => {
   // 只有空格 / 换行或通用占位词（「执行中」「后台执行中」）等于没有：顶部已有「进行中」徽标。
   const progress = meaningfulProgress(current.progress);
@@ -106,6 +110,7 @@ export const HandoffOutcomeCards: React.FC<HandoffOutcomeCardsProps> = ({
               allBots={allBots}
               showThinking={false}
               onSelectBot={onOpenBot}
+              onOpenImage={onOpenImage}
             />
           </div>
         ) : resultError ? (

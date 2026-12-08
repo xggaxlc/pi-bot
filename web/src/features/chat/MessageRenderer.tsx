@@ -36,6 +36,12 @@ export interface MessageRendererProps {
   thinkingDurationMs?: number;
   /** 是否把正文开头的 `<think>` 当作思考块解析；纯 Markdown 文档预览传 `false` 原样渲染。默认 `true`。 */
   parseThink?: boolean;
+  /**
+   * Markdown 正文里的图片点击放大。提供时 `img` 包一层按钮、点开交给调用方的灯箱；不提供时保持原样。
+   * 主对话的图片走 `AttachmentList` 自己的灯箱，这里刻意不引入第二套 —— 只有弹窗（任务 / 分身控制台）
+   * 需要它，因为弹窗拿不到 `ChatArea` 那份灯箱状态，否则图片只有 `cursor-zoom-in` 的手感、点了没反应。
+   */
+  onOpenImage?: (url: string, alt?: string) => void;
 }
 
 /**
@@ -158,6 +164,7 @@ function MessageRendererImpl({
   thinkingConversationId,
   thinkingDurationMs,
   parseThink = true,
+  onOpenImage,
 }: MessageRendererProps) {
   // 先取库再用任何 hook：没加载完就在这里挂起（throw promise），不会出现「hooks 只跑了一半」。
   const { ReactMarkdown, remarkPlugins } = readMarkdownRuntime();
@@ -226,11 +233,22 @@ function MessageRendererImpl({
     onSelectBotRef.current = onSelectBot;
   }, [onSelectBot]);
   const botsKey = botsSignature(allBots);
+  // 图片放大同样走 ref：回调身份不参与 `components` 的 memo 键，点击时读最新值。
+  const onOpenImageRef = useRef(onOpenImage);
+  useEffect(() => {
+    onOpenImageRef.current = onOpenImage;
+  }, [onOpenImage]);
+  const canOpenImage = Boolean(onOpenImage);
   const components = useMemo(
-    () => buildMarkdownComponents(allBots, (botId: string) => onSelectBotRef.current?.(botId)),
+    () =>
+      buildMarkdownComponents(
+        allBots,
+        (botId: string) => onSelectBotRef.current?.(botId),
+        canOpenImage ? (url: string, alt?: string) => onOpenImageRef.current?.(url, alt) : undefined,
+      ),
     // `allBots` is intentionally absent: `botsKey` is its content, and the array identity is unstable by design.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [botsKey],
+    [botsKey, canOpenImage],
   );
 
   // 原来这里有两个死函数（W-w）：`renderStructuredPrefix` 会用 `/^(\[?[A-Z]\]?)\s+(...)/` 把模型正文的
@@ -503,7 +521,11 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
  * `onSelectBot` is read through a live ref by the caller, so a fresh closure never invalidates the map and the
  * handler is never stale.
  */
-function buildMarkdownComponents(allBots: BotConfig[], onSelectBot?: (botId: string) => void): Components {
+function buildMarkdownComponents(
+  allBots: BotConfig[],
+  onSelectBot?: (botId: string) => void,
+  onOpenImage?: (url: string, alt?: string) => void,
+): Components {
   return {
     // 代码块高亮与一键复制
     code({ inline, className, children, ...props }: any) {
@@ -610,13 +632,26 @@ function buildMarkdownComponents(allBots: BotConfig[], onSelectBot?: (botId: str
       }
       // 默认 img 没有任何宽度约束，bot 贴一张 1200px 宽的图会直接撑破气泡，
       // 把整列顶成可横滚。max-w-full + h-auto 把图缩到气泡内，比例不变。
-      return (
+      const image = (
         <img
           src={safeSrc}
           alt={typeof alt === 'string' ? alt : ''}
           loading="lazy"
           className="my-2 first:mt-0 last:mb-0 h-auto max-w-full rounded-[var(--radius-md)]"
         />
+      );
+      if (!onOpenImage) return image;
+      // 只有调用方提供灯箱时才包按钮（弹窗路径）；主对话保持原来的裸 img，点开走自己的附件灯箱。
+      const altText = typeof alt === 'string' ? alt : '';
+      return (
+        <button
+          type="button"
+          onClick={() => onOpenImage(safeSrc, altText)}
+          aria-label={altText ? `查看图片 ${altText}` : '查看图片'}
+          className="inline-block max-w-full align-top cursor-zoom-in"
+        >
+          {image}
+        </button>
       );
     },
     p({ children }) {

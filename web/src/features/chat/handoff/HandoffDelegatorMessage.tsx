@@ -5,6 +5,7 @@ import { AttachmentList } from '../AttachmentList';
 import { MessageRenderer } from '../MessageRenderer';
 import { SPEC_COLLAPSED_MAX_PX, specToggleVisible } from '../../../lib/specCollapse';
 import { formatTime } from './handoffDescribe';
+import type { OpenAttachmentLightbox, OpenLightboxImage } from '../useAttachmentLightbox';
 
 /**
  * 执行控制台里**委派方**说的话：本轮的首条指令（Spec）与后续纠偏，同一种气泡。
@@ -37,9 +38,16 @@ export interface HandoffDelegatorMessageProps {
   delegatorName?: string;
   allBots: BotConfig[];
   onOpenBot?: (botId: string) => void;
+  /** 弹窗自己的灯箱：附件缩略图与 Markdown 正文图片。 */
+  onOpenLightbox?: OpenAttachmentLightbox;
+  onOpenImage?: OpenLightboxImage;
 }
 
-const attachmentList = (attachments: ThreadAttachment[], entry: ThreadEntry | null | undefined) =>
+const attachmentList = (
+  attachments: ThreadAttachment[],
+  entry: ThreadEntry | null | undefined,
+  onOpenLightbox?: OpenAttachmentLightbox,
+) =>
   attachments.length > 0 ? (
     <AttachmentList
       attachments={attachments}
@@ -48,6 +56,7 @@ const attachmentList = (attachments: ThreadAttachment[], entry: ThreadEntry | nu
       conversationId={entry?.conversationId}
       deletable={false}
       className="max-w-full min-w-0"
+      onOpenLightbox={onOpenLightbox}
     />
   ) : null;
 
@@ -60,6 +69,8 @@ export const HandoffDelegatorMessage: React.FC<HandoffDelegatorMessageProps> = (
   delegatorName = '委派方',
   allBots,
   onOpenBot,
+  onOpenLightbox,
+  onOpenImage,
 }) => {
   const [expanded, setExpanded] = useState(false);
   /** 折叠态下正文是否真的藏了东西（`scrollHeight` > `clientHeight`）。`null` = 还没量到。 */
@@ -120,7 +131,7 @@ export const HandoffDelegatorMessage: React.FC<HandoffDelegatorMessageProps> = (
 
       <div className="relative max-w-[min(92%,600px)] min-w-0 rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs overflow-hidden">
         <div className="px-3.5 py-2.5 min-w-0 space-y-2">
-          {attachmentList(attachments, entry)}
+          {attachmentList(attachments, entry, onOpenLightbox)}
           {content ? (
             <div
               ref={bodyRef}
@@ -129,7 +140,7 @@ export const HandoffDelegatorMessage: React.FC<HandoffDelegatorMessageProps> = (
               // 真实高度上限：`line-clamp` 夹不住 markdown 的块级内容（D124）。
               style={collapsible && !expanded ? { maxHeight: SPEC_COLLAPSED_MAX_PX } : undefined}
             >
-              <MessageRenderer content={content} allBots={allBots} onSelectBot={onOpenBot} />
+              <MessageRenderer content={content} allBots={allBots} onSelectBot={onOpenBot} onOpenImage={onOpenImage} />
             </div>
           ) : null}
         </div>
@@ -166,7 +177,8 @@ export const HandoffPendingDelegatorMessage: React.FC<{
   delegatorName?: string;
   allBots: BotConfig[];
   onOpenBot?: (botId: string) => void;
-}> = ({ text, ts, delegatorName = '委派方', allBots, onOpenBot }) => (
+  onOpenImage?: OpenLightboxImage;
+}> = ({ text, ts, delegatorName = '委派方', allBots, onOpenBot, onOpenImage }) => (
   <div data-handoff-delegator="pending" className="flex flex-col items-end gap-1.5 min-w-0 max-w-full animate-in fade-in">
     <div className="flex items-center justify-end gap-1.5 pr-1 text-[11px] text-[var(--text-muted)] select-none">
       <span className="font-medium text-[var(--text-secondary)] truncate max-w-[45%]">{delegatorName}</span>
@@ -176,7 +188,7 @@ export const HandoffPendingDelegatorMessage: React.FC<{
     </div>
     <div className="max-w-[min(92%,600px)] min-w-0 rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs overflow-hidden opacity-90">
       <div className="px-3.5 py-2.5 text-[14px] leading-[1.6] min-w-0 break-words [overflow-wrap:anywhere]">
-        <MessageRenderer content={text} allBots={allBots} onSelectBot={onOpenBot} />
+        <MessageRenderer content={text} allBots={allBots} onSelectBot={onOpenBot} onOpenImage={onOpenImage} />
       </div>
     </div>
   </div>

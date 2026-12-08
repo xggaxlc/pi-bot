@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef } from 'react';
+import React, { lazy, Suspense, useLayoutEffect, useRef } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X, Loader2, Clock, Target, ChevronUp, Cpu, Sparkles, Gauge } from 'lucide-react';
 import { BotConfig, FollowUpView, ModelInfo, QueuedSubmission } from '../../types';
@@ -33,6 +33,14 @@ import { LiveBubble } from './LiveBubble';
 import { FollowUpPanel } from './area/FollowUpPanel';
 import { QueuedMessagesPanel } from './area/QueuedMessagesPanel';
 import { useBotHandoff } from './handoff/useBotHandoff';
+import { useAttachmentLightbox } from './useAttachmentLightbox';
+import { ModalSkeleton } from '../../ui/ModalSkeleton';
+
+// 灯箱在 `ChatAreaModals` 里已经是懒加载模块（`web-lazy-modals` 的硬约束）：这里同样按需拉，
+// 不要静态 import，否则会把那一整块拖进本弹窗的 chunk。
+const ImageLightbox = lazy(() =>
+  import('../dialogs/ImageLightbox').then((m) => ({ default: m.ImageLightbox })),
+);
 
 export { HandoffTraceMessage, type HandoffTraceMessageProps } from './handoff/HandoffTraceItem';
 export { describeHandoff, type HandoffHeadline } from './handoff/handoffDescribe';
@@ -129,6 +137,8 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   } = useBotHandoff(present, task);
   const effectiveQueue = queue.length > 0 ? queue : initialQueue ?? [];
   const effectiveFollowUps = followUps.length > 0 ? followUps : initialFollowUps ?? [];
+  // 弹窗自己的图片灯箱：这棵树里拿不到 `ChatArea` 的那份状态，不自己持有一份图片就点不开。
+  const lightbox = useAttachmentLightbox();
 
   /**
    * 「加载更早的步骤」的验位锡：点击前记下容器高度与列首条目，更早的一页落地后按高度差补 `scrollTop`，
@@ -207,6 +217,14 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
         <Dialog.Content
           forceMount
           aria-describedby={undefined}
+          // 图片灯箱是另一个同级的 modal：它开着时，这里的「点击外部关闭 / Esc 关闭」要让位，
+          // 否则点放大层会顺手把整个执行控制台关掉。
+          onPointerDownOutside={(event) => {
+            if (lightbox.state) event.preventDefault();
+          }}
+          onEscapeKeyDown={(event) => {
+            if (lightbox.state) event.preventDefault();
+          }}
           className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] max-w-[780px] h-[88vh] h-[88dvh] max-h-[780px] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-lg z-50 flex flex-col overflow-hidden border border-[var(--border-subtle)] outline-none data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:h-[88dvh] max-sm:max-h-none max-sm:rounded-t-[var(--radius-xl)] max-sm:rounded-b-none max-sm:border-b-0 max-sm:data-[state=open]:animate-sheet-bottom max-sm:data-[state=closed]:animate-sheet-bottom-out"
         >
           {/* 对话框标题（满足无障碍要求同时作为控制台 Header） */}
@@ -350,6 +368,8 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                 ts={headOpener.ts}
                 allBots={allBots}
                 onOpenBot={onOpenBot}
+                onOpenLightbox={lightbox.openAttachments}
+                onOpenImage={lightbox.openImage}
               />
             )}
 
@@ -365,6 +385,8 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
               timelineView={timelineLayout}
               allBots={allBots}
               onOpenBot={onOpenBot}
+              onOpenLightbox={lightbox.openAttachments}
+              onOpenImage={lightbox.openImage}
             />
 
             {/* 3b. 流式进行中气泡（与主对话同一套 LiveBubble，合并末尾过程组） */}
@@ -397,6 +419,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
               resultLoading={resultLoading}
               resultError={resultError}
               onRetryResult={retryResult}
+              onOpenImage={lightbox.openImage}
             />
           </div>
 
@@ -453,6 +476,18 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             onCancel={() => void handleCancelTask()}
           />
         </Dialog.Content>
+
+        {/* 图片放大：挂在 Portal 里、Control 外面 —— 不占用控制台的滚动容器，也不被它的 overflow 裁掉。
+            `Dialog.Content` 上的 outside / Esc 守卫保证点放大层不会顺手关掉整个控制台。 */}
+        {lightbox.state ? (
+          <Suspense fallback={<ModalSkeleton label="正在加载图片…" />}>
+            <ImageLightbox
+              images={lightbox.state.images}
+              index={lightbox.state.index}
+              onIndexChange={lightbox.changeIndex}
+            />
+          </Suspense>
+        ) : null}
       </Dialog.Portal>
     </Dialog.Root>
   );
