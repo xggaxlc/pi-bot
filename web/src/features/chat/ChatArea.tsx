@@ -50,10 +50,8 @@ import { useInspectorPanel } from './area/useInspectorPanel';
 import { useChatAreaController } from './area/useChatAreaController';
 import { ChatHeaderBar, OtherApprovalsBanner } from './area/ChatHeaderBar';
 import { FollowUpPanel } from './area/FollowUpPanel';
-import { ModalSkeleton } from '../../ui/ModalSkeleton';
-import { BackgroundJobsPanel } from './area/BackgroundJobsPanel';
-import { useBackgroundJobActions } from './area/useBackgroundJobActions';
 import { TodoPanelSkeleton } from './area/TodoPanelSkeleton';
+import { hasRunningBackgroundJobs, useChatBackgroundJobs } from './area/useChatBackgroundJobs';
 import { QueueEditBanner } from './area/QueueEditBanner';
 import { restoreQueueEdit } from './area/queueEditRestore';
 import { QueuedMessagesPanel } from './area/QueuedMessagesPanel';
@@ -77,9 +75,6 @@ const DesktopPanel = lazy(() =>
 );
 const TodoPanel = lazy(() =>
   import('./area/TodoPanel').then((m) => ({ default: m.TodoPanel })),
-);
-const BackgroundJobLogModal = lazy(() =>
-  import('./area/BackgroundJobLogModal').then((m) => ({ default: m.BackgroundJobLogModal })),
 );
 
 export interface ChatAreaProps {
@@ -630,8 +625,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   const hasTodos = Boolean(liveState?.todos && liveState.todos.length > 0);
   const hasFollowUps = Boolean(liveState?.followUps && liveState.followUps.length > 0);
-  const hasRunningBgJobs = Boolean(liveState?.backgroundJobs?.some((job) => job.status === 'running'));
-  const bgJobs = useBackgroundJobActions(activeConversationId || liveState?.conversationId || null, liveState?.backgroundJobs);
+  const hasRunningBgJobs = hasRunningBackgroundJobs(liveState?.backgroundJobs);
+  const chatBgJobs = useChatBackgroundJobs(activeConversationId, liveState);
   const decisionAnswers = useDecisionAnswers(entries, activeConversationId);
   const locateHighlightRef = useRef<{ el: HTMLElement; timer: number } | null>(null);
   useEffect(
@@ -726,7 +721,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       </Suspense>
                     </ErrorBoundary>
                   ) : null}
-                  {hasRunningBgJobs ? <BackgroundJobsPanel {...bgJobs.panelProps} key={`bg-${activeConversationId ?? ''}`} /> : null}
+                  {chatBgJobs.panel}
                   {hasFollowUps ? (
                     <FollowUpPanel
                       followUps={liveState!.followUps!}
@@ -737,13 +732,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 </div>
               </div>
             ) : null}
-            {bgJobs.modalProps.open ? (
-              <ErrorBoundary title="后台命令日志加载异常">
-                <Suspense fallback={<ModalSkeleton label="正在加载后台命令日志…" />}>
-                  <BackgroundJobLogModal {...bgJobs.modalProps} />
-                </Suspense>
-              </ErrorBoundary>
-            ) : null}
+            {chatBgJobs.modal}
 
             <div
               ref={scroll.scrollContainerRef}

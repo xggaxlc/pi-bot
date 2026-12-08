@@ -265,15 +265,26 @@ test('mergeLiveState 与 handleLive 在 live 缺少 backgroundJobs 时保留当�
   setLiveState(null);
 });
 
-test('BackgroundJobLogModal 在 ChatArea 与 BackgroundJobsSection 中按项目惯例懒加载', async () => {
+test('BackgroundJobLogModal 在 ChatArea 顶部接线与 BackgroundJobsSection 中按项目惯例懒加载', async () => {
   const fsNode = await import('node:fs');
   const pathNode = await import('node:path');
   const chatAreaSrc = fsNode.readFileSync(pathNode.resolve('web/src/features/chat/ChatArea.tsx'), 'utf8');
+  const chatJobsSrc = fsNode.readFileSync(
+    pathNode.resolve('web/src/features/chat/area/useChatBackgroundJobs.tsx'),
+    'utf8',
+  );
   const sectionSrc = fsNode.readFileSync(pathNode.resolve('web/src/features/inspector/BackgroundJobsSection.tsx'), 'utf8');
+
+  // #779 的接线搬进了 useChatBackgroundJobs（ChatArea 行数棘轮），两个槽位仍由 ChatArea 挂载。
+  assert.match(chatAreaSrc, /const chatBgJobs = useChatBackgroundJobs\(/, 'ChatArea 必须通过 useChatBackgroundJobs 接后台命令');
+  assert.match(chatAreaSrc, /chatBgJobs\.panel/, 'ChatArea 必须挂载后台命令面板槽位');
+  assert.match(chatAreaSrc, /chatBgJobs\.modal/, 'ChatArea 必须挂载后台命令日志弹窗槽位');
+  assert.equal(chatAreaSrc.includes('BackgroundJobsPanel'), false, 'ChatArea 不应再直接引用 BackgroundJobsPanel');
+  assert.equal(chatAreaSrc.includes('BackgroundJobLogModal'), false, 'ChatArea 不应再直接引用 BackgroundJobLogModal');
 
   // 两处挂载点都直接声明 lazy 组件，并用 Suspense 骨架兜底（与 StopAllDialog / RightTaskPanel 等一致）。
   for (const [name, src] of [
-    ['ChatArea', chatAreaSrc],
+    ['ChatArea 顶部接线（useChatBackgroundJobs）', chatJobsSrc],
     ['BackgroundJobsSection', sectionSrc],
   ] as const) {
     assert.match(
