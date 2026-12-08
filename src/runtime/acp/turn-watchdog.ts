@@ -1,4 +1,9 @@
-import { ACP_DEFAULT_TIMEOUT_SEC, ACP_MAX_TIMEOUT_SEC } from '../../domain/acp-config.js';
+import {
+  ACP_DEFAULT_TIMEOUT_SEC,
+  ACP_MAX_TIMEOUT_SEC,
+  ACP_MAX_TURN_WALL_CLOCK_SEC,
+  ACP_RUN_DEFAULT_WALL_CLOCK_SEC,
+} from '../../domain/acp-config.js';
 
 export interface AcpTurnActivityControl {
   /** Reset the inactivity countdown after observable agent/protocol progress. */
@@ -133,5 +138,25 @@ export function resolvePromptTimeoutSec(
   return Math.min(
     ACP_MAX_TIMEOUT_SEC,
     Math.max(1, requested ?? configuredSec ?? ACP_DEFAULT_TIMEOUT_SEC),
+  );
+}
+
+/**
+ * Hard wall-clock ceiling for `acp_run`:
+ * - When caller explicitly provides `maxDuration`, clamp to `1..ACP_MAX_TURN_WALL_CLOCK_SEC` (4h).
+ * - Otherwise default to `ACP_RUN_DEFAULT_WALL_CLOCK_SEC` (1h), at least `idleTimeoutSec`,
+ *   so an actively streaming external agent is not killed at the idle window (e.g. 600s).
+ */
+export function resolveAcpRunWallClockSec(
+  requestedMaxDurationSec: number | undefined,
+  idleTimeoutSec?: number,
+): number {
+  if (requestedMaxDurationSec !== undefined && Number.isFinite(requestedMaxDurationSec)) {
+    return Math.min(ACP_MAX_TURN_WALL_CLOCK_SEC, Math.max(1, Math.floor(requestedMaxDurationSec)));
+  }
+  const idleFloor = idleTimeoutSec !== undefined && Number.isFinite(idleTimeoutSec) ? Math.floor(idleTimeoutSec) : 0;
+  return Math.min(
+    ACP_MAX_TURN_WALL_CLOCK_SEC,
+    Math.max(ACP_RUN_DEFAULT_WALL_CLOCK_SEC, idleFloor),
   );
 }

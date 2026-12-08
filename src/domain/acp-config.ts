@@ -19,6 +19,8 @@ export const ACP_MIN_TIMEOUT_SEC = 10;
 export const ACP_MAX_TIMEOUT_SEC = 3600;
 /** Hard wall-clock safety ceiling for a single continuously-active prompt turn (4 hours). */
 export const ACP_MAX_TURN_WALL_CLOCK_SEC = 4 * 3600;
+/** Default hard wall-clock ceiling for a single `acp_run` tool call (1 hour), decoupled from idle timeout. */
+export const ACP_RUN_DEFAULT_WALL_CLOCK_SEC = 3600;
 
 export const ACP_AUTH_REQUIRED_MESSAGE =
   '该 ACP 智能体尚未完成授权，请前往「设置 → ACP 智能体」完成账号登录后重试。';

@@ -34,6 +34,7 @@ export {
 
 export {
   resolvePromptTimeoutSec,
+  resolveAcpRunWallClockSec,
 } from '../turn-watchdog.js';
 
 export type {
@@ -42,6 +43,7 @@ export type {
 
 export type {
   AcpPromptStreamEvent,
+  AcpTimeoutPartialProgress,
 } from '../protocol-options.js';
 
 export { registerAcpAuthCleanupHooks } from './shared.js';

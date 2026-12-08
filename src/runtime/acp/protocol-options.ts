@@ -28,17 +28,27 @@ import type { AcpTurnTokenUsage } from './manager/types.js';
 /** `fetch` used to be here: a URL fetch is an outbound request, not a read, so `read_only` must not allow it. */
 const READ_ONLY_TOOL_KINDS = new Set(['read', 'search', 'think']);
 
+export interface AcpTimeoutPartialProgress {
+  sessionId: string;
+  reason: 'idle' | 'wall_clock';
+  resumable: boolean;
+  text: string;
+  toolCalls: string[];
+}
+
 export class AcpClientError extends Error {
   readonly code: 'not_found' | 'disabled' | 'auth_required' | 'timeout' | 'cancelled' | 'runtime';
+  readonly partial?: AcpTimeoutPartialProgress;
 
   constructor(
     code: AcpClientError['code'],
     message: string,
-    options?: ErrorOptions,
+    options?: ErrorOptions & { partial?: AcpTimeoutPartialProgress },
   ) {
     super(message, options);
     this.name = 'AcpClientError';
     this.code = code;
+    if (options?.partial) this.partial = options.partial;
   }
 }
 

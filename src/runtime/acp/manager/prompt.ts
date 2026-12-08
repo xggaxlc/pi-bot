@@ -660,7 +660,16 @@ export async function executePromptTurn(
           timedOutReason === 'wall_clock'
             ? `ACP 智能体 "${input.agentId}" 单轮总耗时超过上限（${formatTimeoutDuration(maxWallClockMs)}），已强制中止`
             : `ACP 智能体 "${input.agentId}" 连续 ${formatTimeoutDuration(effectiveIdleTimeoutMs)}无响应，已超时中止`;
-        throw new AcpClientError('timeout', message, { cause: error });
+        throw new AcpClientError('timeout', message, {
+          cause: error,
+          partial: {
+            sessionId: entry.sessionId,
+            reason: timedOutReason,
+            resumable: Boolean(entry.init.agentCapabilities?.loadSession),
+            text: textChunks.join(''),
+            toolCalls: [...toolCalls],
+          },
+        });
       }
       if (input.signal?.aborted) {
         await this.pool.evictWarmSession(entry.key);

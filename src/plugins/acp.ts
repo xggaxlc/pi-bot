@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { defineExtension, defineTool } from '@earendil-works/pi-durable';
+import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { PATHS } from '../config.js';
 import { loadAcpConfig } from '../domain/acp-config.js';
@@ -9,6 +9,7 @@ import {
   AcpClientError,
   globalAcpManager,
   listAcpAgentsStatus,
+  resolveAcpRunWallClockSec,
   resolvePromptTimeoutSec,
 } from '../runtime/acp-manager.js';
 import { createAcpPermissionHandler } from '../runtime/acp/permission-gate.js';
@@ -62,6 +63,49 @@ export function validateAcpCwd(targetCwd: string, ownWorkspace: string): string 
     return '策略禁止在平台数据目录内运行外部智能体（会暴露其他 Bot 的记忆、配置与凭据）；请改用本 Bot 自己的工作区或项目目录。';
   }
   return undefined;
+}
+
+const ACP_TIMEOUT_PARTIAL_TEXT_MAX_CHARS = 4000;
+const ACP_TIMEOUT_TOOL_CALLS_MAX_ITEMS = 20;
+
+function formatAcpTimeoutText(agentId: string, error: AcpClientError): string {
+  const partial = error.partial!;
+  const progressParts: string[] = [];
+
+  if (partial.toolCalls.length > 0) {
+    const shown = partial.toolCalls.slice(-ACP_TIMEOUT_TOOL_CALLS_MAX_ITEMS);
+    const header =
+      partial.toolCalls.length > ACP_TIMEOUT_TOOL_CALLS_MAX_ITEMS
+        ? `已执行工具（共 ${partial.toolCalls.length} 次，仅展示最近 ${ACP_TIMEOUT_TOOL_CALLS_MAX_ITEMS} 次）：`
+        : `已执行工具（共 ${partial.toolCalls.length} 次）：`;
+    progressParts.push(`${header}\n${shown.map((label) => `- ${label}`).join('\n')}`);
+  }
+
+  const trimmed = partial.text.trim();
+  if (trimmed) {
+    const tail =
+      trimmed.length > ACP_TIMEOUT_PARTIAL_TEXT_MAX_CHARS
+        ? `...(前文已省略)\n${trimmed.slice(-ACP_TIMEOUT_PARTIAL_TEXT_MAX_CHARS)}`
+        : trimmed;
+    progressParts.push(`已产出输出：\n${tail}`);
+  }
+
+  const guidance = partial.resumable
+    ? '提示：可携带下方 sessionId 再次调用 acp_run 继续未完成任务，或先检查工作区当前改动。'
+    : '提示：该 ACP 智能体不支持 session/load 恢复会话，请结合已产出进展检查工作区状态后再决定是否重新发起。';
+  const metaLine = `[ACP sessionId: ${partial.sessionId} | stopReason: timeout | reason: ${partial.reason}]`;
+
+  const blocks = [error.message, guidance];
+  if (progressParts.length > 0) {
+    blocks.push(
+      wrapExternal(progressParts.join('\n\n'), {
+        source: 'acp_run',
+        attrs: { agent: agentId },
+      }),
+    );
+  }
+  blocks.push(metaLine);
+  return blocks.join('\n\n');
 }
 
 export function createAcpPlugin(services: PluginServices) {
@@ -119,11 +163,17 @@ export function createAcpPlugin(services: PluginServices) {
       timeout: opt(
         num({
           description:
-            '本轮总耗时上限秒数，可选（默认取该智能体的配置值，最多 3600 秒；到点强制中止）',
+            '无响应空闲超时秒数，可选（有输出、工具调用或等待审批时会自动续期；默认取该智能体配置的 timeoutSec，通常 600 秒、上限 3600 秒；一般无需填写）',
+        }),
+      ),
+      maxDuration: opt(
+        num({
+          description:
+            '本轮总耗时硬上限秒数，可选（默认 3600 秒，上限 14400 秒；仅在明确需要缩短或延长单轮总耗时上限时填写）',
         }),
       ),
     }),
-    execute: async (rawArgs, api, ctx) => {
+    execute: async (rawArgs, api, ctx): Promise<ToolExecutionResult> => {
       const args = rawArgs as {
         agent: string;
         prompt: string;
@@ -132,6 +182,7 @@ export function createAcpPlugin(services: PluginServices) {
         model?: string;
         thinkingLevel?: string;
         timeout?: number;
+        maxDuration?: number;
       };
       const agentId = typeof args.agent === 'string' ? args.agent.trim() : '';
       const prompt = typeof args.prompt === 'string' ? args.prompt : '';
@@ -150,6 +201,12 @@ export function createAcpPlugin(services: PluginServices) {
       if (args.timeout !== undefined && (!Number.isFinite(args.timeout) || args.timeout <= 0)) {
         return {
           output: [{ type: 'text' as const, text: `timeout 需要是正的秒数，收到 ${args.timeout}` }],
+          isError: true,
+        };
+      }
+      if (args.maxDuration !== undefined && (!Number.isFinite(args.maxDuration) || args.maxDuration <= 0)) {
+        return {
+          output: [{ type: 'text' as const, text: `maxDuration 需要是正的秒数，收到 ${args.maxDuration}` }],
           isError: true,
         };
       }
@@ -192,6 +249,9 @@ export function createAcpPlugin(services: PluginServices) {
         signal: ctx.abortSignal,
       });
 
+      const idleTimeoutSec = resolvePromptTimeoutSec(args.timeout, config.timeoutSec);
+      const maxWallClockSec = resolveAcpRunWallClockSec(args.maxDuration, idleTimeoutSec);
+
       try {
         const result = await globalAcpManager.runPrompt({
           agentId,
@@ -201,9 +261,9 @@ export function createAcpPlugin(services: PluginServices) {
           model: args.model?.trim() || undefined,
           thinkingLevel: args.thinkingLevel?.trim() || undefined,
           timeoutSec: args.timeout,
-          // `acp_run` 是一次工具调用：模型给的时间预算就是本轮的硬上限，绝不能让单次工具调用挂满 4 小时兜底。
-          // 空闲窗口与墙钟上限取同一个值，等价于旧的「timeout 秒硬掐」，只是文案区分两类超时。
-          maxWallClockSec: resolvePromptTimeoutSec(args.timeout, config.timeoutSec),
+          // `acp_run` 将空闲超时（默认 600s，活跃自动续期）与单轮硬墙钟上限（默认 3600s，可由 maxDuration 覆盖）拆开，
+          // 既能快速拦截真卡死，又不至于让正在持续输出的复杂任务在 10 分钟时被一刀掐断。
+          maxWallClockSec,
           signal: ctx.abortSignal,
           onPermissionRequest: permissionHandler,
           onProgress: (chunk) => {
@@ -226,6 +286,21 @@ export function createAcpPlugin(services: PluginServices) {
           },
         };
       } catch (error) {
+        if (error instanceof AcpClientError && error.code === 'timeout' && error.partial) {
+          return {
+            output: [{ type: 'text' as const, text: formatAcpTimeoutText(agentId, error) }],
+            isError: true,
+            details: {
+              agentId,
+              sessionId: error.partial.sessionId,
+              stopReason: 'timeout',
+              timeoutReason: error.partial.reason,
+              timedOut: true,
+              resumable: error.partial.resumable,
+              toolCalls: error.partial.toolCalls,
+            },
+          };
+        }
         const msg =
           error instanceof AcpClientError || error instanceof Error ? error.message : String(error);
         return {

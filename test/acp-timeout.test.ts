@@ -112,7 +112,10 @@ test('真正静默卡死仍按空闲窗口超时，并驱逐失效热会话', as
       (err: unknown) =>
         err instanceof AcpClientError &&
         err.code === 'timeout' &&
-        err.message.includes('连续 120 毫秒无响应'),
+        err.message.includes('连续 120 毫秒无响应') &&
+        err.partial?.sessionId === warm.sessionId &&
+        err.partial?.reason === 'idle' &&
+        err.partial?.resumable === true,
     );
 
     const recovered = await manager.runPrompt({
@@ -150,7 +153,12 @@ test('即使持续有输出，超过单轮总耗时硬上限仍强制中止', as
       (err: unknown) =>
         err instanceof AcpClientError &&
         err.code === 'timeout' &&
-        err.message.includes('单轮总耗时超过上限'),
+        err.message.includes('单轮总耗时超过上限') &&
+        typeof err.partial?.sessionId === 'string' &&
+        err.partial.sessionId.length > 0 &&
+        err.partial.reason === 'wall_clock' &&
+        err.partial.resumable === true &&
+        err.partial.text.includes('step-1;'),
     );
   } finally {
     await manager.closeAll();
