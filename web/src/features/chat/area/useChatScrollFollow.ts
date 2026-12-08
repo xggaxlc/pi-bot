@@ -24,6 +24,11 @@ import {
 } from '../../../store/state';
 import { subscribeStreamContentChanged } from '../../../lib/streamStick';
 import type { ThreadEntry } from '../../../types';
+import {
+  isWheelUpInsideContainer,
+  useStickToBottomIfFollowing,
+  watchStickOnResize,
+} from './useChatScrollFollowIntent';
 
 export const FOLLOW_THRESHOLD = 60;
 
@@ -285,6 +290,16 @@ export function useChatScrollFollow(params: {
     [confirmReadIfAllowed, scrollToBottom],
   );
 
+  const detachAutoFollow = useCallback(() => {
+    userInteractedInBotRef.current = true;
+    followingRef.current = false;
+    setShowScrollToBottom(true);
+    setActiveBotAutoReadAllowed(false);
+    if (scrollUpAnchorSeqRef.current === null && unreadAnchorSeqRef.current === null) {
+      scrollUpAnchorSeqRef.current = lastMaxUnreadSeqRef.current;
+    }
+  }, []);
+
   const handleScroll = useCallback(() => {
     const container = scrollContainerRef.current;
     if (!container) return;
@@ -304,13 +319,7 @@ export function useChatScrollFollow(params: {
     if (distance < FOLLOW_THRESHOLD) {
       if (distance > prevDistance) {
         // 本次滚动是远离底部：哪怕还没超过阈值，也先脱离；否则流式贴底会在下一个 token 把这点位移吃掉。
-        userInteractedInBotRef.current = true;
-        followingRef.current = false;
-        setShowScrollToBottom(true);
-        setActiveBotAutoReadAllowed(false);
-        if (scrollUpAnchorSeqRef.current === null && unreadAnchorSeqRef.current === null) {
-          scrollUpAnchorSeqRef.current = lastMaxUnreadSeqRef.current;
-        }
+        detachAutoFollow();
         return;
       }
       const wasFollowing = followingRef.current;
@@ -336,7 +345,7 @@ export function useChatScrollFollow(params: {
         scrollUpAnchorSeqRef.current = lastMaxUnreadSeqRef.current;
       }
     }
-  }, [clearResumeGrace, confirmReadIfAllowed]);
+  }, [clearResumeGrace, confirmReadIfAllowed, detachAutoFollow]);
 
   const handleScrollToBottomClick = useCallback(() => {
     userInteractedInBotRef.current = true;
@@ -356,16 +365,6 @@ export function useChatScrollFollow(params: {
     scrollToBottom();
     confirmReadIfAllowed(true);
   }, [clearResumeGrace, confirmReadIfAllowed, scrollToBottom, setAnchor]);
-
-  const detachAutoFollow = useCallback(() => {
-    userInteractedInBotRef.current = true;
-    followingRef.current = false;
-    setShowScrollToBottom(true);
-    setActiveBotAutoReadAllowed(false);
-    if (scrollUpAnchorSeqRef.current === null && unreadAnchorSeqRef.current === null) {
-      scrollUpAnchorSeqRef.current = lastMaxUnreadSeqRef.current;
-    }
-  }, []);
 
   // 另一台设备通过 SSE `read` 推进已读水线时，清除或前移本端残留的未读分割线（不抢滚动条）。
   useEffect(() => {
@@ -432,11 +431,7 @@ export function useChatScrollFollow(params: {
 
     // 滚轮向上是明确的「我要看历史」意图：立即脱离跟底，不等 scroll 事件与流式贴底抢时序。
     const onWheelIntent = (event: WheelEvent) => {
-      if (event.deltaY >= 0) return;
-      const container = scrollContainerRef.current;
-      const target = event.target;
-      if (!container || !(target instanceof Node) || !container.contains(target)) return;
-      detachAutoFollow();
+      if (isWheelUpInsideContainer(event, scrollContainerRef.current)) detachAutoFollow();
     };
 
     const onFocus = () => {
@@ -770,94 +765,36 @@ export function useChatScrollFollow(params: {
     }
   }, [entries, scrollToBottom, positionToDividerOrBottom, confirmReadIfAllowed, clearResumeGrace, setAnchor, transcriptLoading, conversationId, unreadHydrated, unreadAnchorSeq, activeBotId, markdownReady]);
 
-  /**
-   * 跟手贴底（T4）：**命令式**驱动，不靠父组件重渲染。
-   *
-   * 只有「跟底态 + 不在冻结窗口」才动滚动条 —— 用户手动上翻（`followingRef === false`）后绝不把人拉回底部；
-   * 回到底部（`handleScroll` 里 `distance < FOLLOW_THRESHOLD`）后跟随自然恢复，不需要额外状态。
-   */
-  const stickToBottomIfFollowing = useCallback(() => {
-    if (!followingRef.current) return;
-    if (
-      shouldFreezeAutoScroll({
-        visible: visibleRef.current,
-        lastInteractionAt: lastInteractionAtRef.current,
-        now: Date.now(),
-      })
-    ) {
-      return;
-    }
-    const container = scrollContainerRef.current;
-    const pinnedTop = lastPinnedTopRef.current;
-    if (container && pinnedTop !== undefined) {
-      const distance = container.scrollHeight - container.scrollTop - container.clientHeight;
-      // 流式内容增长只抬高 `scrollHeight`，不动 `scrollTop`；`scrollTop` 比上次贴底位置小，只可能是用户上滚。
-      // 此时必须立刻放弃跟随，否则每个 token 的贴底都会把人拉回底部，滚轮看起来完全失效。
-      if (distance > FOLLOW_THRESHOLD && container.scrollTop < pinnedTop - 2) {
-        followingRef.current = false;
-        lastDistanceRef.current = distance;
-        setShowScrollToBottom(true);
-        setActiveBotAutoReadAllowed(false);
-        if (scrollUpAnchorSeqRef.current === null && unreadAnchorSeqRef.current === null) {
-          scrollUpAnchorSeqRef.current = lastMaxUnreadSeqRef.current;
-        }
-        return;
-      }
-    }
-    scrollToBottom();
-  }, [scrollToBottom]);
+  /** 跟手贴底的冻结窗口与上滚意图判定见 `useChatScrollFollowIntent`（T4 / #767）。 */
+  const stickToBottomIfFollowing = useStickToBottomIfFollowing({
+    followingRef,
+    scrollContainerRef,
+    visibleRef,
+    lastInteractionAtRef,
+    lastDistanceRef,
+    lastPinnedTopRef,
+    scrollUpAnchorSeqRef,
+    unreadAnchorSeqRef,
+    lastMaxUnreadSeqRef,
+    followThreshold: FOLLOW_THRESHOLD,
+    detachAutoFollow,
+    scrollToBottom,
+  });
 
   /**
    * 流式内容长高的两条信号（都不会把 `ChatArea` 拉进渲染）：
    *
    * 1. {@link subscribeStreamContentChanged}：`LiveStreamBubble` 在 `useLayoutEffect` 里发的 ——
    *    **本帧绘制之前**，所以滚动条在用户看到那一帧时就已经到底了，没有「先露一截再跳」。
-   * 2. `ResizeObserver`：与上面互补的兜底。视口变（键盘弹出、输入框换行压小消息区）、以及
-   *    markdown 解析 / 图片解码这类**提交之后**才发生的异步高度变化，只有它能收到。
+   * 2. `watchStickOnResize`：与上面互补的 `ResizeObserver` 兜底，详见该函数注释。
    */
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     const unsubscribe = subscribeStreamContentChanged(() => stickToBottomIfFollowing());
-    let lastScroll = scrollContainerRef.current?.scrollHeight ?? -1;
-    let lastClient = scrollContainerRef.current?.clientHeight ?? -1;
-    let raf = 0;
-    const measure = () => {
-      raf = 0;
-      const container = scrollContainerRef.current;
-      if (!container) return;
-      if (container.scrollHeight === lastScroll && container.clientHeight === lastClient) return;
-      lastScroll = container.scrollHeight;
-      lastClient = container.clientHeight;
-      stickToBottomIfFollowing();
-    };
-    const schedule = () => {
-      if (raf) return;
-      raf = window.requestAnimationFrame(measure);
-    };
-    // 观察目标（内容容器）会在加载态 / 错误态 / 聊天态之间换对象：换过就跟着换，别让后面所有高度变化都漏掉。
-    let observed: Element | null = null;
-    const observer =
-      typeof ResizeObserver === 'undefined'
-        ? null
-        : new ResizeObserver(() => {
-            const content = scrollContainerRef.current?.firstElementChild;
-            if (content && content !== observed) {
-              if (observed) observer?.unobserve(observed);
-              observed = content;
-              observer?.observe(content);
-            }
-            schedule();
-          });
-    const container = scrollContainerRef.current;
-    if (observer && container) {
-      observer.observe(container);
-      observed = container.firstElementChild;
-      if (observed) observer.observe(observed);
-    }
+    const stopWatchingResize = watchStickOnResize(scrollContainerRef, stickToBottomIfFollowing);
     return () => {
       unsubscribe();
-      observer?.disconnect();
-      if (raf) window.cancelAnimationFrame(raf);
+      stopWatchingResize();
     };
   }, [stickToBottomIfFollowing]);
 
