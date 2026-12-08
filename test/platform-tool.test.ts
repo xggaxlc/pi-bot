@@ -868,6 +868,8 @@ test('platform tool: template/clone 提权字段剥离、plugins 局部更新与
   assert.equal(fromTpl.title, '覆盖头衔');
   assert.equal(platform.store.readSoul(fromTpl.id), '模板灵魂');
   assert.equal(fromTpl.security, undefined, '通过 platform tool 从模板创建不得继承 template.security');
+  const fromTplYaml = fs.readFileSync(path.join(PATHS.bots, fromTpl.id, 'bot.yaml'), 'utf8');
+  assert.equal(/^security:/m.test(fromTplYaml), false, '通过 platform tool 从模板创建不得把 security 写进 bot.yaml');
 
   // 2. bots.create 非法模板名必须优雅返回 isError: true，不抛未捕获异常
   const badTplRes = await (tool.execute as any)({

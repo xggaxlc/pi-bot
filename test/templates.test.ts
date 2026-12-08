@@ -28,7 +28,8 @@ test('1. 目录不存在时拷 7 个；目录已存在为空时不拷', () => {
   assert.deepEqual(shipped, ['assistant', 'dev', 'ops', 'pm', 'researcher', 'reviewer', 'tester']);
   assert.deepEqual(store1.listTemplates().map((t) => t.id).sort(), shipped.sort());
   for (const id of shipped) {
-    assert.equal(store1.getTemplate(id)?.security, undefined, `${id} template must not carry security`);
+    const yamlText = fs.readFileSync(path.join(tplBotsDir, id, 'bot.yaml'), 'utf-8');
+    assert.equal(/^security:/m.test(yamlText), false, `${id} template bot.yaml must not declare security`);
   }
 
   // User deletes all templates, leaving templates/bots/ as an empty directory
@@ -179,7 +180,8 @@ test('6. 首启默认 Bot 为 Pi Bot (id: pi-bot) 且不附加插件/安全/思�
   const assistantTpl = store.getTemplate('assistant')!;
   assert.ok(assistantTpl);
   assert.equal(assistantTpl.plugins, undefined);
-  assert.equal(assistantTpl.security, undefined);
+  const assistantYaml = fs.readFileSync(path.join(PATHS.templates, 'bots', 'assistant', 'bot.yaml'), 'utf-8');
+  assert.equal(/^security:/m.test(assistantYaml), false, 'assistant template bot.yaml must not declare security');
   assert.equal(assistantTpl.thinkingLevel, undefined);
   assert.equal(assistantTpl.soul.includes('超出你的职责'), false);
   assert.equal(store.readSoul('pi-bot'), assistantTpl.soul);

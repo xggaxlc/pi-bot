@@ -256,9 +256,14 @@ test('POST /api/bots from reviewer template does not inherit security', async ()
   const saved = await app.request(`/api/bots/${privileged.id}/template`, { method: 'POST' });
   assert.equal(saved.status, 200);
   const savedId = (await json(saved)).templateId as string;
-  assert.equal(platform.store.getTemplate(savedId)?.security, undefined, 'saved template drops security');
+  const savedTpl = platform.store.getTemplate(savedId);
   assert.equal(
-    fs.readFileSync(path.join(templateDir(savedId), 'bot.yaml'), 'utf-8').includes('security:'),
+    (savedTpl as unknown as Record<string, unknown>).security,
+    undefined,
+    'saved template drops security',
+  );
+  assert.equal(
+    /^security:/m.test(fs.readFileSync(path.join(templateDir(savedId), 'bot.yaml'), 'utf-8')),
     false,
     'saving a bot as a template must not write security to bot.yaml',
   );
@@ -283,7 +288,11 @@ test('legacy template yaml with security is read without error and ignored', asy
 
   const tpl = platform.store.getTemplate('legacy-security');
   assert.ok(tpl, 'legacy template still loads');
-  assert.equal(tpl.security, undefined, 'residual security field is silently ignored');
+  assert.equal(
+    (tpl as unknown as Record<string, unknown>).security,
+    undefined,
+    'residual security field is silently ignored',
+  );
 
   const created = await app.request('/api/bots', {
     method: 'POST',
