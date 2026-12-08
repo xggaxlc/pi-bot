@@ -32,6 +32,7 @@ import { AppThread } from '../domain/docs.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 import type { AcpTurnUsageReport } from './acp-direct-chat.js';
 import {
+  recordAcpCumulativeUsage,
   recordDirectUsage,
   recordUsageDelta,
   type UsageDeltaResult,
@@ -75,30 +76,78 @@ export function createUsagePost(deps: UsagePostDeps): UsagePost {
   return post;
 }
 
-/** 记录一次外部 ACP 轮次的用量（Token 来自 `PromptResponse.usage`）。 */
+/**
+ * 记录一次外部 ACP 轮次的用量：
+ * - `prompt_response`（如 Antigravity）上报的是会话级累计值，按 `(agentId, conversationId, sessionId)` 做差量并持久化基线；
+ * - `usage_update`（如 CodeBuddy）已在 `runPrompt` 内按 `messageId` 去重并汇总本轮增量，原样入账。
+ */
 export function recordAcpTurnUsage(
   deps: { db: BotDb; now?: () => number },
   report: AcpTurnUsageReport,
 ): void {
   try {
+    const agentId = report.agentId.trim();
+    if (!agentId) return;
     const modelName = report.model?.trim();
-    const modelKey = modelName ? `acp:${report.agentId}/${modelName}` : `acp:${report.agentId}`;
+    const modelKey = modelName ? `acp:${agentId}/${modelName}` : `acp:${agentId}`;
     const tu = report.tokenUsage;
-    const input = tu?.inputTokens ?? 0;
-    const output = tu?.outputTokens ?? 0;
-    const cacheRead = tu?.cachedReadTokens ?? 0;
-    const cacheWrite = tu?.cachedWriteTokens ?? 0;
+    const nowArg = deps.now === undefined ? {} : { now: deps.now() };
 
-    recordDirectUsage({
+    if (!tu) {
+      recordDirectUsage({
+        db: deps.db.db,
+        botId: report.botId,
+        model: modelKey,
+        calls: 1,
+        ...nowArg,
+      });
+      return;
+    }
+
+    const source = report.tokenUsageSource ?? 'prompt_response';
+    if (source === 'usage_update') {
+      recordDirectUsage({
+        db: deps.db.db,
+        botId: report.botId,
+        model: modelKey,
+        input: tu.inputTokens,
+        output: tu.outputTokens,
+        cacheRead: tu.cachedReadTokens,
+        cacheWrite: tu.cachedWriteTokens,
+        calls: 1,
+        ...nowArg,
+      });
+      return;
+    }
+
+    const sessionId = report.sessionId?.trim() ?? '';
+    if (!sessionId) {
+      log.warn(
+        `ACP prompt_response usage missing sessionId; recording calls only: conversation=${report.conversationId} agent=${agentId}`,
+      );
+      recordDirectUsage({
+        db: deps.db.db,
+        botId: report.botId,
+        model: modelKey,
+        calls: 1,
+        ...nowArg,
+      });
+      return;
+    }
+
+    recordAcpCumulativeUsage({
       db: deps.db.db,
       botId: report.botId,
       model: modelKey,
-      input,
-      output,
-      cacheRead,
-      cacheWrite,
+      agentId,
+      conversationId: report.conversationId.trim(),
+      sessionId,
+      input: tu.inputTokens,
+      output: tu.outputTokens,
+      cacheRead: tu.cachedReadTokens,
+      cacheWrite: tu.cachedWriteTokens,
       calls: 1,
-      ...(deps.now === undefined ? {} : { now: deps.now() }),
+      ...nowArg,
     });
   } catch (error) {
     log.warn(`posting ACP usage for conversation ${report.conversationId} failed`, error);

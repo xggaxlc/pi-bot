@@ -52,6 +52,13 @@ export interface AcpTurnTokenUsage {
   totalTokens: number;
 }
 
+/**
+ * How `tokenUsage` was obtained for an ACP prompt turn:
+ * - `prompt_response`: from `PromptResponse.usage` / `_meta.quota.token_count` (session-cumulative in CLIs such as Antigravity)
+ * - `usage_update`: summed from per-message `usage_update._meta.usage` notifications (already per-turn delta in CLIs such as CodeBuddy)
+ */
+export type AcpTokenUsageSource = 'prompt_response' | 'usage_update';
+
 export interface AcpRunPromptResult {
   sessionId: string;
   text: string;
@@ -61,4 +68,5 @@ export interface AcpRunPromptResult {
   toolCalls: string[];
   usage?: { used: number; size: number };
   tokenUsage?: AcpTurnTokenUsage;
+  tokenUsageSource?: AcpTokenUsageSource;
 }

@@ -283,7 +283,7 @@ async function setupFakeAgent(id: string): Promise<void> {
   assert.equal(putRes.status, 200);
 }
 
-test('1. ACP DM：多轮 token 累加、session/load 后继续累加与 thoughtTokens 口径去重', async () => {
+test('1. ACP DM：同 session 累计做差、session/load 后继续做差与 thoughtTokens 口径去重', async () => {
   await setupFakeAgent('fake-usage-dm');
   const created = await apiJson('POST', '/api/bots', {
     name: 'ACP-用量回归',
@@ -311,9 +311,9 @@ test('1. ACP DM：多轮 token 累加、session/load 后继续累加与 thoughtT
   assert.equal(rows[0].cache_read, 3000);
   assert.equal(rows[0].cache_write, 50);
 
-  // 第 2 轮（热会话）：Gemini 口径（thoughtTokens=40 未计入 outputTokens=100，应累加到 140）
+  // 第 2 轮（热会话，PromptResponse.usage 上报会话累计值）：Gemini 口径（thoughtTokens=40 未计入 outputTokens=300 → 合计 340，差量 140）
   const r2 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
-    text: 'TOKEN_USAGE:{"inputTokens":500,"outputTokens":100,"cachedReadTokens":1000,"thoughtTokens":40,"totalTokens":1640}',
+    text: 'TOKEN_USAGE:{"inputTokens":1500,"outputTokens":300,"cachedReadTokens":4000,"cachedWriteTokens":50,"thoughtTokens":40,"totalTokens":5890}',
   });
   assert.equal(r2.status, 200);
   await waitForThreadIdle(cid, 4);
@@ -321,16 +321,16 @@ test('1. ACP DM：多轮 token 累加、session/load 后继续累加与 thoughtT
   rows = await waitFor(() => {
     const cur = usageRows(botId);
     return cur.length === 1 && cur[0].calls === 2 ? cur : false;
-  }, 'turn 2 usage accumulated');
+  }, 'turn 2 cumulative delta recorded');
   assert.equal(rows[0].input, 1500);
   assert.equal(rows[0].output, 340);
   assert.equal(rows[0].cache_read, 4000);
   assert.equal(rows[0].cache_write, 50);
 
-  // 第 3 轮：关闭连接触发 session/load，token 仍按轮次累加
+  // 第 3 轮：关闭连接触发 session/load，继续按同一 sessionId 做差量（1700/390/4400/50 -> 增量 200/50/400/0）
   await closeAllAcpClients();
   const r3 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
-    text: 'TOKEN_USAGE:{"inputTokens":200,"outputTokens":50,"cachedReadTokens":400}',
+    text: 'TOKEN_USAGE:{"inputTokens":1700,"outputTokens":390,"cachedReadTokens":4400,"cachedWriteTokens":50}',
   });
   assert.equal(r3.status, 200);
   await waitForThreadIdle(cid, 6);
@@ -338,7 +338,7 @@ test('1. ACP DM：多轮 token 累加、session/load 后继续累加与 thoughtT
   rows = await waitFor(() => {
     const cur = usageRows(botId);
     return cur.length === 1 && cur[0].calls === 3 ? cur : false;
-  }, 'turn 3 reload usage recorded');
+  }, 'turn 3 reload cumulative delta recorded');
   assert.equal(rows[0].input, 1700);
   assert.equal(rows[0].output, 390);
   assert.equal(rows[0].cache_read, 4400);
@@ -507,4 +507,124 @@ test('4. 原生 DM 工具调用后第 2 步失败（绕过 afterRun）：handleL
   assert.equal(rows[0].input, INPUT_PER_CALL);
   assert.equal(rows[0].output, COMPLETION_TOKENS);
   assert.equal(rows[0].cache_read, CACHE_READ_TOKENS);
+});
+
+
+test('5. ACP DM：同 session 某字段变小不记负且不降基线；/reset 换 sessionId 后记全量', async () => {
+  await setupFakeAgent('fake-usage-reset');
+  const created = await apiJson('POST', '/api/bots', {
+    name: 'ACP-差量重置',
+    acpAgentId: 'fake-usage-reset',
+  });
+  assert.equal(created.status, 200);
+  const botId = created.data.id as string;
+  const dm = await platform.ensureDmThread(botId);
+  const cid = String(dm.id);
+
+  // 第 1 轮：累计 (100, 20, 300, 5) -> 记 (100, 20, 300, 5)
+  const r1 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: 'TOKEN_USAGE:{"inputTokens":100,"outputTokens":20,"cachedReadTokens":300,"cachedWriteTokens":5}',
+  });
+  assert.equal(r1.status, 200);
+  await waitForThreadIdle(cid, 2);
+
+  let rows = await waitFor(() => {
+    const cur = usageRows(botId);
+    return cur.length === 1 && cur[0].calls === 1 ? cur : false;
+  }, 'reset-test turn 1');
+  assert.equal(rows[0].input, 100);
+  assert.equal(rows[0].output, 20);
+  assert.equal(rows[0].cache_read, 300);
+  assert.equal(rows[0].cache_write, 5);
+
+  // 第 2 轮：同 session output 变小 (10 < 20)，input 变大 (150 >= 100) -> output 本轮记 0，基线保持 20
+  const r2 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: 'TOKEN_USAGE:{"inputTokens":150,"outputTokens":10,"cachedReadTokens":300,"cachedWriteTokens":5}',
+  });
+  assert.equal(r2.status, 200);
+  await waitForThreadIdle(cid, 4);
+
+  rows = await waitFor(() => {
+    const cur = usageRows(botId);
+    return cur.length === 1 && cur[0].calls === 2 ? cur : false;
+  }, 'reset-test turn 2 shrink');
+  assert.equal(rows[0].input, 150);
+  assert.equal(rows[0].output, 20);
+  assert.equal(rows[0].cache_read, 300);
+  assert.equal(rows[0].cache_write, 5);
+
+  // 第 3 轮：同 session output=15（仍小于基线 20，若基线降成 10 就会错加 5）-> output 仍记 0
+  const r3 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: 'TOKEN_USAGE:{"inputTokens":150,"outputTokens":15,"cachedReadTokens":300,"cachedWriteTokens":5}',
+  });
+  assert.equal(r3.status, 200);
+  await waitForThreadIdle(cid, 6);
+
+  rows = await waitFor(() => {
+    const cur = usageRows(botId);
+    return cur.length === 1 && cur[0].calls === 3 ? cur : false;
+  }, 'reset-test turn 3 baseline preserved');
+  assert.equal(rows[0].input, 150);
+  assert.equal(rows[0].output, 20);
+
+  // /reset 换新 sessionId：新会话报 (40, 8, 50, 1)，整段全量入账，calls +1
+  const resetRes = await apiJson('POST', `/api/threads/${encodeURIComponent(cid)}/reset`, {});
+  assert.equal(resetRes.status, 200);
+  const r4 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: 'TOKEN_USAGE:{"inputTokens":40,"outputTokens":8,"cachedReadTokens":50,"cachedWriteTokens":1}',
+  });
+  assert.equal(r4.status, 200);
+  await waitForThreadIdle(cid, 2);
+
+  rows = await waitFor(() => {
+    const cur = usageRows(botId);
+    return cur.length === 1 && cur[0].calls === 4 ? cur : false;
+  }, 'reset-test turn 4 new sessionId');
+  assert.equal(rows[0].input, 190);
+  assert.equal(rows[0].output, 28);
+  assert.equal(rows[0].cache_read, 350);
+  assert.equal(rows[0].cache_write, 6);
+});
+
+test('6. ACP DM：usage_update 按 messageId 汇总路径（CodeBuddy 口径）即使变大也整段入账', async () => {
+  await setupFakeAgent('fake-usage-stream');
+  const created = await apiJson('POST', '/api/bots', {
+    name: 'ACP-流式汇总',
+    acpAgentId: 'fake-usage-stream',
+  });
+  assert.equal(created.status, 200);
+  const botId = created.data.id as string;
+  const dm = await platform.ensureDmThread(botId);
+  const cid = String(dm.id);
+
+  // 第 1 轮：usage_update 两段 message 汇总 = input 100, output 20, cacheRead 40
+  const r1 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: 'STREAM_USAGE:[{"messageId":"m1","usage":{"prompt_tokens":100,"prompt_cache_hit_tokens":40,"prompt_cache_miss_tokens":60,"completion_tokens":15}},{"messageId":"m2","usage":{"prompt_tokens":40,"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":40,"completion_tokens":5}}]',
+  });
+  assert.equal(r1.status, 200);
+  await waitForThreadIdle(cid, 2);
+
+  let rows = await waitFor(() => {
+    const cur = usageRows(botId);
+    return cur.length === 1 && cur[0].calls === 1 ? cur : false;
+  }, 'stream turn 1');
+  assert.equal(rows[0].input, 100);
+  assert.equal(rows[0].output, 20);
+  assert.equal(rows[0].cache_read, 40);
+
+  // 第 2 轮（同 session）：usage_update 汇总 = input 150, output 30, cacheRead 60（比第 1 轮大），必须整段加上去
+  const r2 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: 'STREAM_USAGE:[{"messageId":"m3","usage":{"prompt_tokens":210,"prompt_cache_hit_tokens":60,"prompt_cache_miss_tokens":150,"completion_tokens":30}}]',
+  });
+  assert.equal(r2.status, 200);
+  await waitForThreadIdle(cid, 4);
+
+  rows = await waitFor(() => {
+    const cur = usageRows(botId);
+    return cur.length === 1 && cur[0].calls === 2 ? cur : false;
+  }, 'stream turn 2 full addition');
+  assert.equal(rows[0].input, 250);
+  assert.equal(rows[0].output, 50);
+  assert.equal(rows[0].cache_read, 100);
+  assert.equal(rows[0].calls, 2);
 });

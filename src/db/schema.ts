@@ -37,8 +37,9 @@ const log = createLogger('db');
  * - 11: add \`dm_topics\` and \`dm_topic_state\` derived incremental topic index tables (D274).
  * - 12: add \`background_jobs\` table for managed background shell execution.
  * - 13: add \`background_jobs.pid\` column for orphan process cleanup on boot.
+ * - 14: add \`acp_usage_cursor\` table for per-ACP-session cumulative token baseline tracking.
  */
-export const BOT_DB_SCHEMA_VERSION = 13;
+export const BOT_DB_SCHEMA_VERSION = 14;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。

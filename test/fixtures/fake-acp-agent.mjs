@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import readline from 'node:readline';
 import { Readable, Writable } from 'node:stream';
@@ -309,7 +310,7 @@ if (isLoginMode) {
       }
       captureProcessAuthSnapshot();
       sessionCounter += 1;
-      const sessionId = `sess-${sessionCounter}`;
+      const sessionId = `sess-${crypto.randomUUID().slice(0, 8)}-${sessionCounter}`;
       const antigravityAppend = ctx.params?._meta?.antigravity?.systemPrompt?.append;
       const stdAppend = Array.isArray(ctx.params?.systemPrompt?.content)
         ? ctx.params.systemPrompt.content.map((c) => (c?.type === 'text' ? c.text : '')).join('\n')
@@ -659,6 +660,32 @@ if (isLoginMode) {
           size: usageSize,
         },
       });
+
+      const streamUsageMatch = promptText.match(/STREAM_USAGE:(\[[^\n]*\])/);
+      if (streamUsageMatch) {
+        try {
+          const items = JSON.parse(streamUsageMatch[1]);
+          if (Array.isArray(items)) {
+            for (const item of items) {
+              if (!item || typeof item !== 'object') continue;
+              await ctx.client.notify(CLIENT_METHODS.session_update, {
+                sessionId,
+                update: {
+                  sessionUpdate: 'usage_update',
+                  used: usageUsed,
+                  size: usageSize,
+                  _meta: {
+                    ...(typeof item.messageId === 'string' ? { 'codebuddy.ai/messageId': item.messageId } : {}),
+                    usage: item.usage,
+                  },
+                },
+              });
+            }
+          }
+        } catch {
+          // ignore malformed STREAM_USAGE fixture directive
+        }
+      }
 
       const tokenUsageMatch = promptText.match(/TOKEN_USAGE:(\{[^\n]*\})/);
       let tokenUsagePayload;
