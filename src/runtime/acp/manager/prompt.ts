@@ -39,6 +39,7 @@ import { log } from './shared.js';
 import type {
   AcpRunPromptInput,
   AcpRunPromptResult,
+  AcpTokenUsageSource,
   AcpTurnTokenUsage,
 } from './types.js';
 
@@ -638,9 +639,16 @@ export async function executePromptTurn(
 
       this.pool.armIdleTimer(entry);
       const thinking = thinkingChunks.join('');
-      const tokenUsage =
-        extractAcpPromptTokenUsage(response) ??
-        aggregateAcpTurnTokenUsage(streamUsageByMessage.values());
+      const promptTokenUsage = extractAcpPromptTokenUsage(response);
+      const streamTokenUsage = promptTokenUsage
+        ? undefined
+        : aggregateAcpTurnTokenUsage(streamUsageByMessage.values());
+      const tokenUsage = promptTokenUsage ?? streamTokenUsage;
+      const tokenUsageSource: AcpTokenUsageSource | undefined = promptTokenUsage
+        ? 'prompt_response'
+        : streamTokenUsage
+          ? 'usage_update'
+          : undefined;
       const resolvedModel = entry.appliedModel ?? targetModel ?? entry.initialModel ?? requestedModel;
       return {
         sessionId: entry.sessionId,
@@ -651,6 +659,7 @@ export async function executePromptTurn(
         toolCalls,
         ...(lastUsage ? { usage: lastUsage } : {}),
         ...(tokenUsage ? { tokenUsage } : {}),
+        ...(tokenUsageSource ? { tokenUsageSource } : {}),
       };
     } catch (error) {
       const timedOutReason = watchdog.reason();

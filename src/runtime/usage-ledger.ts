@@ -24,11 +24,14 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { ConversationId, Cursor, EntryId, Tx } from '@earendil-works/pi-durable';
 import { UsageDoc } from '@earendil-works/pi-durable';
 import {
+  ACP_USAGE_TOKEN_FIELDS,
   queryUsageDailyRows,
   readUsageCursorRow,
+  writeAcpCumulativeUsageBatch,
   writeDirectUsageBatch,
   writeUsageBatch as writeBatch,
   writeUsageCursor as writeCursor,
+  type AcpUsageBaseline,
   type RawUsageDayRow,
   type UsageDeltaRow,
   type UsageQuery,
@@ -38,6 +41,7 @@ import { createLogger } from '../log.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 
 export {
+  ACP_USAGE_CURSOR_TABLE,
   USAGE_CURSOR_TABLE,
   USAGE_DAILY_TABLE,
   createUsageSchema,
@@ -311,32 +315,95 @@ export interface DirectUsageResult {
   row: UsageDeltaRow;
 }
 
+function resolveUsageDayContext(input: { now?: number; timezone?: string }): {
+  timezone: string;
+  now: number;
+  day: string;
+} {
+  const timezone =
+    input.timezone !== undefined && isValidTimezone(input.timezone)
+      ? input.timezone.trim()
+      : resolveDefaultTimezone();
+  const now = input.now ?? Date.now();
+  return { timezone, now, day: usageDayOf(now, timezone) };
+}
+
+function sanitizeUsageTokens(input: Pick<DirectUsageInput, 'input' | 'output' | 'cacheRead' | 'cacheWrite'>): AcpUsageBaseline {
+  return {
+    input: Math.round(nonNegNum(input.input)),
+    output: Math.round(nonNegNum(input.output)),
+    cacheRead: Math.round(nonNegNum(input.cacheRead)),
+    cacheWrite: Math.round(nonNegNum(input.cacheWrite)),
+  };
+}
+
 /**
- * 记录一次不经 `pi.usage` 的直报用量（外部 ACP 轮次、记忆提炼 / 风险分类等旁路 `completeSimple`）。
+ * 记录一次不经 `pi.usage` 的直报用量（如 `usage_update` 外部 ACP 轮次、记忆提炼 / 风险分类等旁路 `completeSimple`）。
  * 切天口径与 `recordUsageDelta` 完全一致（同一 `usageDayOf`）。
  */
 export function recordDirectUsage(input: DirectUsageInput): DirectUsageResult | undefined {
   const botId = input.botId.trim();
   const model = input.model.trim();
   if (!botId || !model) return undefined;
-  const timezone =
-    input.timezone !== undefined && isValidTimezone(input.timezone)
-      ? input.timezone.trim()
-      : resolveDefaultTimezone();
-  const now = input.now ?? Date.now();
-  const day = usageDayOf(now, timezone);
+  const { timezone, day } = resolveUsageDayContext(input);
   const row: UsageDeltaRow = {
     model,
-    input: Math.round(nonNegNum(input.input)),
-    output: Math.round(nonNegNum(input.output)),
-    cacheRead: Math.round(nonNegNum(input.cacheRead)),
-    cacheWrite: Math.round(nonNegNum(input.cacheWrite)),
+    ...sanitizeUsageTokens(input),
     calls: Math.round(nonNegNum(input.calls)),
   };
   if (row.calls === 0 && TOKEN_FIELDS.every((field) => row[field] === 0)) {
     return undefined;
   }
   writeDirectUsageBatch(input.db, { day, botId, rows: [row] });
+  return { day, timezone, row };
+}
+
+export interface AcpCumulativeUsageInput extends DirectUsageInput {
+  readonly agentId: string;
+  readonly conversationId: string;
+  readonly sessionId: string;
+}
+
+/**
+ * 记录一次来自 `PromptResponse.usage`（会话级累计值）的外部 ACP 轮次用量：
+ * 同会话按 `(agentId, conversationId, sessionId)` 与 `acp_usage_cursor` 做差量并原子推进基线。
+ */
+export function recordAcpCumulativeUsage(input: AcpCumulativeUsageInput): DirectUsageResult | undefined {
+  const botId = input.botId.trim();
+  const model = input.model.trim();
+  const agentId = input.agentId.trim();
+  const conversationId = input.conversationId.trim();
+  const sessionId = input.sessionId.trim();
+  if (!botId || !model || !agentId || !sessionId) return undefined;
+
+  const { timezone, now, day } = resolveUsageDayContext(input);
+  const current = sanitizeUsageTokens(input);
+  const calls = Math.round(nonNegNum(input.calls));
+  const written = writeAcpCumulativeUsageBatch(input.db, {
+    day,
+    botId,
+    model,
+    agentId,
+    conversationId,
+    sessionId,
+    current,
+    calls,
+    stamp: new Date(now).toISOString(),
+  });
+  if (written.decreasedFields.length > 0) {
+    log.warn(
+      `ACP cumulative usage field decreased below baseline, recording 0 for decreased field(s): agent=${agentId} conversation=${conversationId} session=${sessionId} fields=${written.decreasedFields.join(',')}`,
+      { current, previous: written.previous, nextBaseline: written.nextBaseline },
+    );
+  }
+  const row: UsageDeltaRow = {
+    model,
+    ...written.delta,
+    calls,
+  };
+  if (row.calls === 0 && ACP_USAGE_TOKEN_FIELDS.every((field) => row[field] === 0)) {
+    return undefined;
+  }
   return { day, timezone, row };
 }
 

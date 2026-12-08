@@ -6,4 +6,4 @@ export type { AcpDirectChatRunnerDeps } from './direct-chat.js';
 export type { AcpDirectSendInput } from './direct-chat.js';
 export type { AcpSystemInput } from './direct-chat.js';
 export type { AcpWorkerTurnInput } from './direct-chat.js';
-export type { AcpTurnUsageReport, AcpWorkerTurnOutcome } from './direct-chat.js';
+export type { AcpTokenUsageSource, AcpTurnUsageReport, AcpWorkerTurnOutcome } from './direct-chat.js';

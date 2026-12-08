@@ -13,14 +13,20 @@ import type { BotConfig } from '../../../domain/types.js';
 import type { MemoryStore } from '../../../memory/store.js';
 import type { AcpBridgeSessionKind } from '../../acp-platform-bridge.js';
 import type { RoutineCompletion } from '../../routine-outcome.js';
-import type { AcpClientManager, AcpTurnTokenUsage } from '../../acp-manager.js';
+import type { AcpClientManager, AcpTokenUsageSource, AcpTurnTokenUsage } from '../../acp-manager.js';
+
+export type { AcpTokenUsageSource };
 
 export interface AcpTurnUsageReport {
   botId: string;
   conversationId: string;
   agentId: string;
+  /** External ACP session id (`result.sessionId`), used as baseline key for `prompt_response` cumulative usage. */
+  sessionId?: string;
   model?: string;
   tokenUsage?: AcpTurnTokenUsage;
+  /** Source of `tokenUsage`: `prompt_response` (session-cumulative) vs `usage_update` (per-turn aggregated). */
+  tokenUsageSource?: AcpTokenUsageSource;
   stopReason?: string;
 }
 import type { PluginServices } from '../../services.js';

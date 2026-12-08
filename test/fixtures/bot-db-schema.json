@@ -1,5 +1,5 @@
 {
-  "version": 13,
+  "version": 14,
   "history": {
     "1": "84e17be5383ff2a41f7b017049055b3468dc0afa7ce0c1be17e7c9e23486fba3",
     "2": "81c177e47c1832b12e00a8eff0855832923f46d40d4f309e8972d862664cb39e",
@@ -13,9 +13,72 @@
     "10": "a2c6481451308998851de082415c1d88d906b5458f40eeab51c1e4e9b072f864",
     "11": "659582ea9c2d37bb013be2057c882082f735b55ce8252a81959b165ddb6ccf51",
     "12": "47d0699c6102f748ab826ac73368f57c51ce4da66cab74718bed71c1bbc86863",
-    "13": "20dbd1be929ccb39f568fe3e07c2cd8155ab831d2964da1ae556fc145c51d0ef"
+    "13": "20dbd1be929ccb39f568fe3e07c2cd8155ab831d2964da1ae556fc145c51d0ef",
+    "14": "e65bf3041bc225a64ce8bff4000bef80f860885afb904e0e084e8db30b874838"
   },
   "shape": [
+    {
+      "name": "acp_usage_cursor",
+      "columns": [
+        {
+          "name": "agent_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "cache_read",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "cache_write",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "conversation_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 2
+        },
+        {
+          "name": "input",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "output",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "session_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 3
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": []
+    },
     {
       "name": "approvals",
       "columns": [

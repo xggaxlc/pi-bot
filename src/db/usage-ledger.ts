@@ -1,9 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { cachedPrepare } from '../util/db.js';
 
-/** `bot.db` 的两张表。前者的建表语句是 09-spec §2 的原文，后者是 R-01 补的游标（累积值必须落水位）。 */
+/** `bot.db` 的用量表：`usage_daily` 记每日汇总，`usage_cursor` 是 `pi.usage` 水位，`acp_usage_cursor` 是外部 ACP 会话累计基线。 */
 export const USAGE_DAILY_TABLE = 'usage_daily';
 export const USAGE_CURSOR_TABLE = 'usage_cursor';
+export const ACP_USAGE_CURSOR_TABLE = 'acp_usage_cursor';
 
 /** 模块常量表名拼出的稳定 SQL（运行期恒定；再交给 cachedPrepare）。 */
 const USAGE_CURSOR_GET_SQL = `SELECT models, last_entry_id FROM ${USAGE_CURSOR_TABLE} WHERE conversation_id = ?`;
@@ -11,6 +12,17 @@ const USAGE_CURSOR_UPSERT_SQL = `INSERT INTO ${USAGE_CURSOR_TABLE} (conversation
        VALUES (?, ?, ?, ?)
        ON CONFLICT(conversation_id) DO UPDATE SET
          models = excluded.models, last_entry_id = excluded.last_entry_id, updated_at = excluded.updated_at`;
+const ACP_USAGE_CURSOR_GET_SQL = `SELECT input, output, cache_read, cache_write FROM ${ACP_USAGE_CURSOR_TABLE}
+       WHERE agent_id = ? AND conversation_id = ? AND session_id = ?`;
+const ACP_USAGE_CURSOR_UPSERT_SQL = `INSERT INTO ${ACP_USAGE_CURSOR_TABLE}
+       (agent_id, conversation_id, session_id, input, output, cache_read, cache_write, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(agent_id, conversation_id, session_id) DO UPDATE SET
+         input = excluded.input,
+         output = excluded.output,
+         cache_read = excluded.cache_read,
+         cache_write = excluded.cache_write,
+         updated_at = excluded.updated_at`;
 const USAGE_DAILY_UPSERT_SQL = `INSERT INTO ${USAGE_DAILY_TABLE} (day, bot_id, model, input, output, cache_read, cache_write, cost, calls, estimated)
        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0)
        ON CONFLICT(day, bot_id, model) DO UPDATE SET
@@ -41,6 +53,17 @@ export function createUsageSchema(db: DatabaseSync): void {
       models TEXT NOT NULL,
       last_entry_id INTEGER NOT NULL,
       updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS acp_usage_cursor (
+      agent_id TEXT NOT NULL,
+      conversation_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      input INTEGER NOT NULL,
+      output INTEGER NOT NULL,
+      cache_read INTEGER NOT NULL,
+      cache_write INTEGER NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (agent_id, conversation_id, session_id)
     );
   `);
 }
@@ -147,7 +170,7 @@ export function writeUsageBatch(
   });
 }
 
-/** 不走 `pi.usage` 游标的单次直记入口（外部 ACP 轮次、记忆蒸馏/风险分类等旁路模型调用）。 */
+/** 不走 `pi.usage` 游标的单次直记入口（如 `usage_update` 外部 ACP 轮次、记忆蒸馏/风险分类等旁路模型调用）。 */
 export function writeDirectUsageBatch(
   db: DatabaseSync,
   batch: {
@@ -160,6 +183,116 @@ export function writeDirectUsageBatch(
   runInImmediateTx(db, () => {
     upsertUsageDailyRows(db, batch.day, batch.botId, batch.rows);
   });
+}
+
+export interface AcpUsageBaseline {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+export const ACP_USAGE_TOKEN_FIELDS = ['input', 'output', 'cacheRead', 'cacheWrite'] as const;
+export type AcpUsageTokenField = (typeof ACP_USAGE_TOKEN_FIELDS)[number];
+
+export interface AcpCumulativeUsageWriteResult {
+  delta: AcpUsageBaseline;
+  previous?: AcpUsageBaseline;
+  nextBaseline: AcpUsageBaseline;
+  decreasedFields: AcpUsageTokenField[];
+}
+
+function nonNegBaselineInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+}
+
+/**
+ * 原子写入一次会话累计型 ACP 用量（`PromptResponse.usage`）：
+ * 读 `acp_usage_cursor` 做字段级差量，若某字段低于基线则该字段记 0 且基线不往下降，并在同一 `BEGIN IMMEDIATE` 里推进基线与 `usage_daily`。
+ */
+export function writeAcpCumulativeUsageBatch(
+  db: DatabaseSync,
+  batch: {
+    day: string;
+    botId: string;
+    model: string;
+    agentId: string;
+    conversationId: string;
+    sessionId: string;
+    current: AcpUsageBaseline;
+    calls: number;
+    stamp: string;
+  },
+): AcpCumulativeUsageWriteResult {
+  let result: AcpCumulativeUsageWriteResult = {
+    delta: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    nextBaseline: { ...batch.current },
+    decreasedFields: [],
+  };
+  runInImmediateTx(db, () => {
+    const existing = cachedPrepare(db, ACP_USAGE_CURSOR_GET_SQL).get(
+      batch.agentId,
+      batch.conversationId,
+      batch.sessionId,
+    ) as { input?: unknown; output?: unknown; cache_read?: unknown; cache_write?: unknown } | undefined;
+
+    const previous: AcpUsageBaseline | undefined = existing
+      ? {
+          input: nonNegBaselineInt(existing.input),
+          output: nonNegBaselineInt(existing.output),
+          cacheRead: nonNegBaselineInt(existing.cache_read),
+          cacheWrite: nonNegBaselineInt(existing.cache_write),
+        }
+      : undefined;
+
+    const delta: AcpUsageBaseline = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    const nextBaseline: AcpUsageBaseline = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    const decreasedFields: AcpUsageTokenField[] = [];
+
+    for (const field of ACP_USAGE_TOKEN_FIELDS) {
+      const cur = batch.current[field];
+      const prev = previous?.[field];
+      if (prev === undefined) {
+        delta[field] = cur;
+        nextBaseline[field] = cur;
+      } else if (cur >= prev) {
+        delta[field] = cur - prev;
+        nextBaseline[field] = cur;
+      } else {
+        delta[field] = 0;
+        nextBaseline[field] = prev;
+        decreasedFields.push(field);
+      }
+    }
+
+    const row: UsageDeltaRow = {
+      model: batch.model,
+      ...delta,
+      calls: batch.calls,
+    };
+    if (row.calls !== 0 || ACP_USAGE_TOKEN_FIELDS.some((field) => row[field] !== 0)) {
+      upsertUsageDailyRows(db, batch.day, batch.botId, [row]);
+    }
+
+    cachedPrepare(db, ACP_USAGE_CURSOR_UPSERT_SQL).run(
+      batch.agentId,
+      batch.conversationId,
+      batch.sessionId,
+      nextBaseline.input,
+      nextBaseline.output,
+      nextBaseline.cacheRead,
+      nextBaseline.cacheWrite,
+      batch.stamp,
+    );
+
+    result = {
+      delta,
+      ...(previous ? { previous } : {}),
+      nextBaseline,
+      decreasedFields,
+    };
+  });
+  return result;
 }
 
 export function queryUsageDailyRows(query: UsageQuery): RawUsageDayRow[] {

@@ -385,8 +385,10 @@ export async function executeOneTurn(
           botId: bot.id,
           conversationId,
           agentId,
+          sessionId: result.sessionId,
           ...(reportedModel ? { model: reportedModel } : {}),
           ...(result.tokenUsage ? { tokenUsage: result.tokenUsage } : {}),
+          ...(result.tokenUsageSource ? { tokenUsageSource: result.tokenUsageSource } : {}),
           stopReason: result.stopReason,
         });
       } catch (usageError) {

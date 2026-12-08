@@ -4,6 +4,7 @@ export type {
   AcpDirectChatRunnerDeps,
   AcpDirectSendInput,
   AcpSystemInput,
+  AcpTokenUsageSource,
   AcpTurnUsageReport,
   AcpWorkerTurnInput,
   AcpWorkerTurnOutcome,
