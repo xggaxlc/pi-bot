@@ -24,6 +24,8 @@ import {
 import { createUpgradeHandler, parseUpgradeRequestTarget } from '../src/routes/system-upgrade.js';
 import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 
+const i18n = await importWeb<{ setLocalePreference: (pref: string) => void }>('lib/i18n');
+
 function gitIn(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
@@ -542,19 +544,24 @@ test('ChangelogCard / VersionStatusCard: 更新说明渲染成 Markdown 标题�
   assert.ok(emptyHtml.includes(MISSING_CHANGELOG_MESSAGE), '空内容仍显示「该版本没有更新说明」');
   assert.equal(emptyHtml.includes('data-testid="changelog-text"'), false, '空内容不渲染空 markdown');
 
+  const aheadResult = {
+    currentVersion: '1.0.0',
+    currentCommit: 'abc1234',
+    latestVersion: '1.0.0',
+    latestCommit: 'def5678',
+    hasUpdate: false,
+    commitsBehind: 0,
+    changelog: [],
+    aheadOfLatestRelease: true,
+    channel: 'stable' as const,
+    targetRef: 'v1.0.0',
+    notice: '服务端 notice 不应直出',
+  };
+  i18n.setLocalePreference('zh-Hans');
   const aheadHtml = await renderUi(
     h(VersionStatusCard, {
       statusKind: 'up-to-date',
-      updateResult: {
-        currentVersion: '1.0.0',
-        currentCommit: 'abc1234',
-        latestVersion: '1.0.0',
-        latestCommit: 'def5678',
-        hasUpdate: false,
-        commitsBehind: 0,
-        changelog: [],
-        aheadOfLatestRelease: true,
-      },
+      updateResult: aheadResult,
       checkingUpdate: false,
       upgrading: false,
       onCheckUpdate: () => {},
@@ -562,7 +569,24 @@ test('ChangelogCard / VersionStatusCard: 更新说明渲染成 Markdown 标题�
     }),
   );
   assert.ok(aheadHtml.includes('已是最新发版 v1.0.0（当前还含未发布提交）'));
+  assert.equal(aheadHtml.includes('服务端 notice 不应直出'), false, '网页不再原样打印服务端 notice');
   assert.equal(aheadHtml.includes('立即更新'), false);
+
+  i18n.setLocalePreference('en');
+  const aheadHtmlEn = await renderUi(
+    h(VersionStatusCard, {
+      statusKind: 'up-to-date',
+      updateResult: aheadResult,
+      checkingUpdate: false,
+      upgrading: false,
+      onCheckUpdate: () => {},
+      onStartUpgrade: () => {},
+    }),
+  );
+  assert.ok(aheadHtmlEn.includes('Latest release v1.0.0 (includes unreleased commits)'));
+  assert.equal(aheadHtmlEn.includes('已是最新发版'), false);
+  assert.equal(aheadHtmlEn.includes('服务端 notice 不应直出'), false);
+  i18n.setLocalePreference('zh-Hans');
 });
 
 test('AboutTab: 点一次立即更新就发 POST；高级选项单独放，且不与正式按钮并排', () => {
@@ -571,9 +595,9 @@ test('AboutTab: 点一次立即更新就发 POST；高级选项单独放，且�
   assert.doesNotMatch(about, /UpgradeConfirmDialog|setConfirmTarget|confirm-upgrade/);
   assert.match(about, /triggerUpgrade\(target === 'latest' \? \{\} : \{ target \}\)/);
   assert.match(about, /ChangelogCard/);
-  assert.match(about, /更新到 master（未发布）/);
+  assert.match(about, /t\('settings\.about\.upgradeMaster'\)/);
   assert.match(about, /data-testid="upgrade-to-master"/);
-  assert.match(about, /尚未发版的提交/);
+  assert.match(about, /t\('settings\.about\.masterNote1'\)/);
   // 「检查更新」按钮在窄宽度下被左侧说明挤到折行（「检查更」/「新」）：按钮不许收缩、不许折行，
   // 左侧标题+说明加 min-w-0 flex-1 自己收缩。
   const checkBtnStart = about.indexOf('onClick={() => void handleCheckUpdate()}');
@@ -733,26 +757,28 @@ test('splitChangelogSections: 围栏里的 `## ` 不是标题，围栏后面的�
   assert.ok(joinChangelogRange(markdown, '1.0.0', '1.2.0').includes('older note'), '围栏后的正文还在同一段里');
 });
 
-test('VersionStatusCard: 分支通道无更新时不说「发版」，与服务端的 notice 一字不差', async () => {
+test('VersionStatusCard: 分支通道无更新时按结构化字段取词，不直出服务端 notice', async () => {
   const { VersionStatusCard } = await importWeb<{ VersionStatusCard: React.FC<any> }>(
     'features/settings/about/VersionStatusCard',
   );
+  const branchResult = {
+    currentVersion: '1.0.0',
+    currentCommit: 'abc1234',
+    latestVersion: '1.0.0',
+    latestCommit: 'def5678',
+    hasUpdate: false,
+    commitsBehind: 0,
+    changelog: [],
+    channel: 'branch' as const,
+    targetRef: 'origin/master',
+    aheadOfTarget: true,
+    notice: '服务端 notice 不应直出',
+  };
+  i18n.setLocalePreference('zh-Hans');
   const html = await renderUi(
     h(VersionStatusCard, {
       statusKind: 'up-to-date',
-      updateResult: {
-        currentVersion: '1.0.0',
-        currentCommit: 'abc1234',
-        latestVersion: '1.0.0',
-        latestCommit: 'def5678',
-        hasUpdate: false,
-        commitsBehind: 0,
-        changelog: [],
-        channel: 'branch',
-        targetRef: 'origin/master',
-        aheadOfTarget: true,
-        notice: '已是最新 origin/master（当前还含未发布提交）',
-      },
+      updateResult: branchResult,
       checkingUpdate: false,
       upgrading: false,
       onCheckUpdate: () => {},
@@ -760,8 +786,57 @@ test('VersionStatusCard: 分支通道无更新时不说「发版」，与服务�
     }),
   );
   assert.ok(html.includes('已是最新 origin/master（当前还含未发布提交）'));
+  assert.equal(html.includes('服务端 notice 不应直出'), false, '网页不再原样打印服务端 notice');
   assert.equal(html.includes('发版'), false, '分支通道的卡片里不能出现「发版」');
   assert.equal(html.includes('立即更新'), false);
+
+  i18n.setLocalePreference('en');
+  const htmlEn = await renderUi(
+    h(VersionStatusCard, {
+      statusKind: 'up-to-date',
+      updateResult: branchResult,
+      checkingUpdate: false,
+      upgrading: false,
+      onCheckUpdate: () => {},
+      onStartUpgrade: () => {},
+    }),
+  );
+  assert.ok(htmlEn.includes('Latest origin/master (includes unreleased commits)'));
+  assert.equal(htmlEn.includes('已是最新'), false);
+  assert.equal(htmlEn.includes('服务端 notice 不应直出'), false);
+  i18n.setLocalePreference('zh-Hans');
+});
+
+test('SystemVersionGrid: 运行时间按 uptime 秒数与当前语言重算，不用服务端中文 uptimeFormatted', async () => {
+  const { SystemVersionGrid } = await importWeb<{ SystemVersionGrid: React.FC<any> }>(
+    'features/settings/about/SystemVersionGrid',
+  );
+  const versionInfo = {
+    version: '1.0.0',
+    commit: 'abc1234',
+    nodeVersion: 'v24.0.0',
+    uptime: 415,
+    uptimeFormatted: '服务端中文旧值',
+    dataDir: '/tmp/pi-bot',
+    platform: 'darwin',
+    arch: 'arm64',
+    pid: 1234,
+    port: 3210,
+  };
+  const renderGrid = () =>
+    renderUi(h(SystemVersionGrid, { versionInfo, copiedKey: null, onCopy: () => {} }));
+
+  i18n.setLocalePreference('zh-Hans');
+  const htmlZh = await renderGrid();
+  assert.ok(htmlZh.includes('6 分钟 55 秒'));
+  assert.equal(htmlZh.includes('服务端中文旧值'), false, '网页不再显示服务端拼好的中文运行时间');
+
+  i18n.setLocalePreference('en');
+  const htmlEn = await renderGrid();
+  assert.ok(htmlEn.includes('6m 55s'));
+  assert.equal(htmlEn.includes('分钟'), false);
+  assert.equal(htmlEn.includes('服务端中文旧值'), false);
+  i18n.setLocalePreference('zh-Hans');
 });
 
 test('AboutTab: 升级进度在更新说明之前，长须知不能把进度条挤出视口', () => {

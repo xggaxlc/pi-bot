@@ -52,6 +52,7 @@ const i18n = await importWeb<{
   getActiveLocale: (nav?: { languages?: readonly string[] } | null) => string;
   resetLocaleStateForTests: () => void;
   formatShortDateTime: (date: Date, sameDay: boolean, locale?: string) => string;
+  formatUptime: (seconds: number, locale?: string) => string;
   LOCALE_MESSAGES: Record<string, Record<string, string>>;
 }>('lib/i18n');
 
@@ -75,6 +76,15 @@ test('zh-CN / zh-SG / 无地区 zh 解析成 zh-Hans', () => {
   assert.equal(i18n.formatShortDateTime(date, true, 'zh-Hant'), '今天 20:33');
   assert.equal(i18n.formatShortDateTime(date, true, 'en'), 'Today 20:33');
   assert.equal(i18n.formatShortDateTime(date, false, 'zh-Hans'), '11月22日 20:33');
+});
+
+test('运行时间按三种语言各自的单位格式化', () => {
+  assert.equal(i18n.formatUptime(415, 'zh-Hans'), '6 分钟 55 秒');
+  assert.equal(i18n.formatUptime(415, 'zh-Hant'), '6 分鐘 55 秒');
+  assert.equal(i18n.formatUptime(415, 'en'), '6m 55s');
+  assert.equal(i18n.formatUptime(90061, 'zh-Hans'), '1 天 1 小时 1 分钟 1 秒');
+  assert.equal(i18n.formatUptime(90061, 'zh-Hant'), '1 天 1 小時 1 分鐘 1 秒');
+  assert.equal(i18n.formatUptime(90061, 'en'), '1d 1h 1m 1s');
 });
 
 test('en 与 en-* 解析成英语，认不出的语言也回退英语', () => {
@@ -185,6 +195,64 @@ test('切语言后 EntryTimestamp 重新格式化，不停在挂载时的语言'
       i18n.setLocalePreference('zh-Hant');
     });
     assert.equal(tree.toJSON(), '剛剛');
+  } finally {
+    if (tree) {
+      await act(async () => {
+        tree.unmount();
+      });
+    }
+    i18n.setLocalePreference('zh-Hans');
+  }
+});
+
+test('切语言后 perf-metrics 底栏标签与 tooltip 立即按新语言重建', async () => {
+  const { MessageFooterSlot } = await importWeb<{ MessageFooterSlot: any }>(
+    'features/extensions/MessageFooterSlot',
+  );
+  const ext = {
+    id: 'perf-metrics',
+    name: '运行性能指标',
+    version: '1.0.0',
+    description: '',
+    runtime: 'none',
+    enabled: true,
+    scope: { scope: 'global' },
+    config: { showMessageFooter: true },
+    status: 'idle',
+    tools: [],
+    ui: {
+      messageFooter: {
+        items: [
+          {
+            label: '缓存',
+            template: '82.4%',
+            tooltip: '缓存读取 33.0k tokens',
+            tone: 'success',
+          },
+        ],
+      },
+    },
+    installedAt: 1,
+    updatedAt: 1,
+  } as any;
+
+  i18n.setLocalePreference('zh-Hans');
+  let tree: any;
+  try {
+    await act(async () => {
+      tree = create(h(MessageFooterSlot, { extensions: [ext], botId: 'bot-a', telemetry: {} }));
+    });
+    const zh = JSON.stringify(tree.toJSON());
+    assert.ok(zh.includes('缓存'));
+    assert.ok(zh.includes('缓存读取 33.0k tokens'));
+
+    await act(async () => {
+      i18n.setLocalePreference('en');
+    });
+    const en = JSON.stringify(tree.toJSON());
+    assert.ok(en.includes('Cache'));
+    assert.ok(en.includes('Cache read 33.0k tokens'));
+    assert.equal(en.includes('缓存'), false, '切语言后旧语言的底栏标签与 tooltip 不能残留');
   } finally {
     if (tree) {
       await act(async () => {

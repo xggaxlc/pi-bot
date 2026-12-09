@@ -1,10 +1,90 @@
 import { evalSafeExpr, renderSafeTemplate } from '../../../src/domain/extensions-expr.js';
 import type { EntryTelemetry, ExtensionScope, ExtensionView, LiveStateView, UiBlock, UiTone } from '../types';
-import { t as translate } from './i18n';
+import { t as translate, type MessageKey, type UiLocale } from './i18n';
 
 export { evalSafeExpr, renderSafeTemplate };
 
 const VALID_TONES = new Set<UiTone>(['neutral', 'info', 'success', 'warning', 'danger']);
+
+/**
+ * 内置 perf-metrics 是平台自带清单，展示文案由前端按语言生成；第三方扩展仍显示作者自己的
+ * `label` / `tooltip`，这里只按「扩展 id + 条目 id/原文」精确命中，不做「看到中文就翻译」。
+ */
+const PERF_METRICS_EXT_ID = 'perf-metrics';
+
+const PERF_FOOTER_LABEL_KEYS: Record<string, MessageKey> = {
+  '缓存': 'ws.ext.perf.footerCache',
+  '首字': 'ws.ext.perf.footerTtft',
+  '速度': 'ws.ext.perf.footerTps',
+  '工具': 'ws.ext.perf.footerTools',
+};
+
+const PERF_FOOTER_TOOLTIP_RULES: Record<string, { key: MessageKey; source: string; prefix?: boolean }> = {
+  '缓存': { key: 'ws.ext.perf.tooltipCacheRead', source: '缓存读取', prefix: true },
+  '首字': { key: 'ws.ext.perf.tooltipTtft', source: '首字耗时（TTFT）' },
+  '速度': { key: 'ws.ext.perf.tooltipTps', source: '生成速度（TPS）' },
+  '工具': { key: 'ws.ext.perf.tooltipTools', source: '本轮工具调用次数' },
+};
+
+const PERF_RUNTIME_ITEM_KEYS: Record<
+  string,
+  { label: MessageKey; shortLabel: MessageKey; summaryPrefix?: MessageKey; summarySource?: string }
+> = {
+  'runtime-cache-hit': {
+    label: 'ws.ext.perf.runtimeCacheHit',
+    shortLabel: 'ws.ext.perf.runtimeCacheHitShort',
+    summaryPrefix: 'ws.ext.perf.summaryCache',
+    summarySource: '缓存 ',
+  },
+  'runtime-ttft': {
+    label: 'ws.ext.perf.runtimeTtft',
+    shortLabel: 'ws.ext.perf.runtimeTtftShort',
+    summaryPrefix: 'ws.ext.perf.summaryTtft',
+    summarySource: '首字 ',
+  },
+  'runtime-tps': {
+    label: 'ws.ext.perf.runtimeTps',
+    shortLabel: 'ws.ext.perf.runtimeTpsShort',
+  },
+};
+
+function localizePerfFooterLabel(label: string | undefined, locale: UiLocale | undefined): string | undefined {
+  if (!label) return label;
+  const key = PERF_FOOTER_LABEL_KEYS[label];
+  return key ? translate(key, undefined, locale) : label;
+}
+
+function localizePerfFooterTooltip(
+  label: string | undefined,
+  tooltip: string | undefined,
+  locale: UiLocale | undefined,
+): string | undefined {
+  if (!label || !tooltip) return tooltip;
+  const rule = PERF_FOOTER_TOOLTIP_RULES[label];
+  if (!rule) return tooltip;
+  const translated = translate(rule.key, undefined, locale);
+  if (rule.prefix) {
+    return tooltip.startsWith(rule.source) ? translated + tooltip.slice(rule.source.length) : tooltip;
+  }
+  return tooltip === rule.source ? translated : tooltip;
+}
+
+/** perf-metrics 的工具调用次数模板带中文量词「次」；单位不属于 manifest 文案，按语言补上。 */
+function localizePerfFooterText(label: string | undefined, text: string, locale: UiLocale | undefined): string {
+  if (label !== '工具' || !text.endsWith(' 次')) return text;
+  return `${text.slice(0, -2)} ${translate('ws.ext.perf.toolCallsUnit', undefined, locale)}`;
+}
+
+function localizePerfRuntimeSummary(
+  itemId: string,
+  summary: string | undefined,
+  locale: UiLocale | undefined,
+): string | undefined {
+  if (!summary) return summary;
+  const rule = PERF_RUNTIME_ITEM_KEYS[itemId];
+  if (!rule?.summaryPrefix || !rule.summarySource || !summary.startsWith(rule.summarySource)) return summary;
+  return `${translate(rule.summaryPrefix, undefined, locale)} ${summary.slice(rule.summarySource.length)}`;
+}
 
 export interface EvaluatedFooterBadge {
   key: string;
@@ -80,6 +160,7 @@ export function evaluateMessageFooterBadges(
   extensions: readonly ExtensionView[] | undefined,
   botId: string | null | undefined,
   telemetry: EntryTelemetry | undefined,
+  locale?: UiLocale,
 ): EvaluatedFooterBadge[] {
   if (!extensions || extensions.length === 0 || !telemetry) return [];
   const badges: EvaluatedFooterBadge[] = [];
@@ -88,6 +169,7 @@ export function evaluateMessageFooterBadges(
     if (!isExtensionEnabledForBot(ext, botId)) continue;
     const footer = ext.ui?.messageFooter;
     if (!footer || !Array.isArray(footer.items) || footer.items.length === 0) continue;
+    const isPerfMetrics = ext.id === PERF_METRICS_EXT_ID;
 
     const context: Record<string, unknown> = {
       telemetry,
@@ -108,13 +190,14 @@ export function evaluateMessageFooterBadges(
       const rendered = renderSafeTemplate(item.template, context);
       if (!rendered || !rendered.trim()) continue;
       const tooltip = item.tooltip ? (renderSafeTemplate(item.tooltip, context)?.trim() || undefined) : undefined;
+      const text = rendered.trim();
       badges.push({
         key: `${ext.id}:${i}`,
         extId: ext.id,
-        label: item.label,
-        text: rendered.trim(),
+        label: isPerfMetrics ? localizePerfFooterLabel(item.label, locale) : item.label,
+        text: isPerfMetrics ? localizePerfFooterText(item.label, text, locale) : text,
         tone: item.tone ?? 'neutral',
-        tooltip,
+        tooltip: isPerfMetrics ? localizePerfFooterTooltip(item.label, tooltip, locale) : tooltip,
       });
     }
   }
@@ -130,6 +213,7 @@ export function evaluateRuntimeMetricCards(
   extensions: readonly ExtensionView[] | undefined,
   botId: string | null | undefined,
   liveState: LiveStateView | null | undefined,
+  locale?: UiLocale,
 ): { cards: EvaluatedRuntimeMetricCard[]; summaryParts: string[] } {
   if (!extensions || extensions.length === 0) return { cards: [], summaryParts: [] };
   const cards: EvaluatedRuntimeMetricCard[] = [];
@@ -140,6 +224,7 @@ export function evaluateRuntimeMetricCards(
     if (!isExtensionEnabledForBot(ext, botId)) continue;
     const rule = ext.ui?.runtimeMetrics;
     if (!rule || !Array.isArray(rule.items) || rule.items.length === 0) continue;
+    const isPerfMetrics = ext.id === PERF_METRICS_EXT_ID;
 
     const context: Record<string, unknown> = {
       live: liveObj,
@@ -173,21 +258,24 @@ export function evaluateRuntimeMetricCards(
 
       const rawSummary = item.summaryTemplate ? renderSafeTemplate(item.summaryTemplate, context) : null;
       const summary = rawSummary && rawSummary.trim() ? rawSummary.trim() : undefined;
-      if (summary) summaryParts.push(summary);
+      const localizedSummary = isPerfMetrics ? localizePerfRuntimeSummary(item.id, summary, locale) : summary;
+      if (localizedSummary) summaryParts.push(localizedSummary);
+      const localizedKeys = isPerfMetrics ? PERF_RUNTIME_ITEM_KEYS[item.id] : undefined;
 
       cards.push({
         key: `${ext.id}:${item.id}:${i}`,
         extId: ext.id,
         id: item.id,
-        label: item.label,
-        shortLabel: item.shortLabel,
+        label: localizedKeys ? translate(localizedKeys.label, undefined, locale) : item.label,
+        shortLabel:
+          localizedKeys && item.shortLabel ? translate(localizedKeys.shortLabel, undefined, locale) : item.shortLabel,
         icon: item.icon,
         meta,
         value,
         unit: item.unit,
         emptyText: item.emptyText ?? '—',
         tone,
-        summary,
+        summary: localizedSummary,
         spanFullOnTwoCol: item.spanFullOnTwoCol,
       });
     }

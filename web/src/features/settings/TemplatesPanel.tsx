@@ -6,6 +6,7 @@ import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditTemplateModal } from './EditTemplateModal';
 import { useI18n } from '../../lib/i18n';
+import { localizeBuiltinTemplate } from '../../lib/builtinTemplateLabels';
 
 interface TemplatesPanelProps {
   templates: BotTemplateSummary[];
@@ -23,17 +24,23 @@ interface TemplateRowProps {
 }
 
 const TemplateRow: React.FC<TemplateRowProps> = ({ template, onUse, onEdit, onDelete }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const text = localizeBuiltinTemplate(template, locale);
   return (
   <div className="flex items-center gap-3 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3 shadow-[var(--shadow-xs)] hover:border-[var(--border-strong)] transition-colors">
-    <BotAvatarIcon avatar={template.avatar} name={template.name} size="md" />
+    <BotAvatarIcon avatar={template.avatar} name={text.name} size="md" />
     <div className="min-w-0 flex-1">
       <div className="flex items-center gap-2">
-        <span className="truncate font-semibold text-[var(--text-primary)] text-xs">{template.name}</span>
+        <span className="truncate font-semibold text-[var(--text-primary)] text-xs">{text.name}</span>
       </div>
-      {template.title && (
+      {text.title && (
         <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
-          {template.title}
+          {text.title}
+        </p>
+      )}
+      {text.description && (
+        <p className="mt-0.5 truncate text-[10.5px] text-[var(--text-muted)]">
+          {text.description}
         </p>
       )}
     </div>
@@ -52,7 +59,7 @@ const TemplateRow: React.FC<TemplateRowProps> = ({ template, onUse, onEdit, onDe
         onClick={onEdit}
         className="flex items-center gap-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
         title={t('settings.templates.editTitle')}
-        aria-label={t('settings.templates.editAria', { name: template.name })}
+        aria-label={t('settings.templates.editAria', { name: text.name })}
       >
         <Pencil className="h-3 w-3 text-[var(--text-muted)]" />
         {t('settings.templates.editBtn')}
@@ -62,7 +69,7 @@ const TemplateRow: React.FC<TemplateRowProps> = ({ template, onUse, onEdit, onDe
         onClick={onDelete}
         className="rounded-[var(--radius-md)] p-1.5 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer transition-colors"
         title={t('settings.templates.deleteTitle')}
-        aria-label={t('settings.templates.deleteAria', { name: template.name })}
+        aria-label={t('settings.templates.deleteAria', { name: text.name })}
       >
         <Trash2 className="h-3.5 w-3.5" />
       </button>
@@ -79,7 +86,7 @@ const TemplateRow: React.FC<TemplateRowProps> = ({ template, onUse, onEdit, onDe
  * does not affect any existing Bots.
  */
 export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({ templates, onUseTemplate, onChanged }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<BotTemplateSummary | null>(null);
@@ -168,7 +175,9 @@ export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({ templates, onUse
         onOpenChange={(next) => {
           if (!next) setDeleting(null);
         }}
-        title={t('settings.templates.deleteConfirmTitle', { name: deleting?.name ?? '' })}
+        title={t('settings.templates.deleteConfirmTitle', {
+          name: deleting ? localizeBuiltinTemplate(deleting, locale).name : '',
+        })}
         description={t('settings.templates.deleteConfirmDesc', { id: deleting?.id ?? '' })}
         confirmText={t('common.delete')}
         loading={busy}

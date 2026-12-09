@@ -37,3 +37,24 @@ export function formatShortDateTime(
     time,
   });
 }
+
+/**
+ * Format uptime seconds for the About page. The server's `uptimeFormatted` is Chinese and stays
+ * CLI-only; the web re-formats the raw seconds so the value follows the active locale.
+ */
+export function formatUptime(seconds: number, locale: UiLocale = getActiveLocale()): string {
+  const total = Math.max(0, Math.floor(seconds));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = Math.floor(total % 60);
+  const part = (key: string, n: number): string =>
+    translateFromCatalog(LOCALE_MESSAGES, locale, key, { n });
+
+  const parts: string[] = [];
+  if (days > 0) parts.push(part('settings.about.uptimeDays', days));
+  if (hours > 0 || days > 0) parts.push(part('settings.about.uptimeHours', hours));
+  if (minutes > 0 || hours > 0 || days > 0) parts.push(part('settings.about.uptimeMinutes', minutes));
+  parts.push(part('settings.about.uptimeSeconds', secs));
+  return parts.join(' ');
+}
