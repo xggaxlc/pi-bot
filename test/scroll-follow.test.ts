@@ -50,11 +50,25 @@ test('常量阈值保留：FOLLOW_THRESHOLD 为 60px', async () => {
 test('行为断言：用户上滑脱离跟随状态后，新消息到达不滚动、禁止自动已读并补挂未读锚点', () => {
   const source = readWebSource('features/chat/area/useChatScrollFollow.ts');
 
-  // 1. 上滑检测：distance > prevDistance 时脱离跟随、显示回到底部按钮并关闭自动已读门控
+  // 1. 上滑检测：距离还小于 FOLLOW_THRESHOLD 时保持跟随、不得 detach；只有离开阈值才脱离
+  const belowThresholdBlock = source.match(
+    /if\s*\(\s*distance\s*<\s*FOLLOW_THRESHOLD\s*\)\s*\{([\s\S]*?)\}\s*if\s*\(\s*distance\s*>\s*prevDistance\s*\)/,
+  );
+  assert.ok(belowThresholdBlock, 'handleScroll 必须保留 distance < FOLLOW_THRESHOLD 的近距离分支');
+  assert.doesNotMatch(
+    belowThresholdBlock[1],
+    /detachAutoFollow/,
+    '距离还小于 FOLLOW_THRESHOLD 时不得脱离跟随，否则轻轻上拨就会弹出回到底部',
+  );
+  assert.match(
+    belowThresholdBlock[1],
+    /followingRef\.current\s*=\s*true;/,
+    '距离还小于 FOLLOW_THRESHOLD 时必须保持跟随',
+  );
   assert.match(
     source,
     /if\s*\(\s*distance\s*>\s*prevDistance\s*\)\s*\{[\s\S]*?followingRef\.current\s*=\s*false;[\s\S]*?setShowScrollToBottom\(true\);[\s\S]*?setActiveBotAutoReadAllowed\(false\);/,
-    '上滑时必须标记 followingRef 为 false、显示回到底部按钮并关闭自动已读门控',
+    '距离达到阈值后继续远离底部，才标记 followingRef 为 false、显示回到底部按钮并关闭自动已读门控',
   );
 
   // 2. 脱离跟随态下的消息处理：不触发 scrollToBottom，保留锚点并返回
@@ -188,6 +202,161 @@ test('行为断言（真 hook + ResizeObserver）：scrollHeight 不变仅 clien
   } finally {
     (globalThis as Record<string, unknown>).window = prevWindow;
     (globalThis as Record<string, unknown>).ResizeObserver = prevRO;
+  }
+});
+
+test('行为断言（真 hook）：距离不足 60px 保持跟随不弹按钮，达到 60px 才脱离；轻拨滚轮不脱离', async () => {
+  const globals = globalThis as Record<string, unknown>;
+  const prevWindow = globals.window;
+  const prevDocument = globals.document;
+  const prevResizeObserver = globals.ResizeObserver;
+  const prevNode = globals.Node;
+  const prevElement = globals.Element;
+
+  const resizeCallbacks: Array<() => void> = [];
+  const rafQueue: Array<() => void> = [];
+  const wheelHandlers: Array<(event: { deltaY: number; target: unknown }) => void> = [];
+  globals.ResizeObserver = class {
+    constructor(cb: () => void) {
+      resizeCallbacks.push(cb);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  class FakeNode {}
+  class FakeElement extends FakeNode {}
+  globals.Node = FakeNode;
+  globals.Element = FakeElement;
+  const wheelTarget = new FakeElement();
+
+  globals.window = {
+    requestAnimationFrame(cb: () => void) {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    },
+    cancelAnimationFrame() {},
+    addEventListener(type: string, cb: (event: { deltaY: number; target: unknown }) => void) {
+      if (type === 'wheel') wheelHandlers.push(cb);
+    },
+    removeEventListener(type: string, cb: (event: { deltaY: number; target: unknown }) => void) {
+      if (type !== 'wheel') return;
+      const index = wheelHandlers.indexOf(cb);
+      if (index >= 0) wheelHandlers.splice(index, 1);
+    },
+    getComputedStyle() {
+      return { overflowY: 'visible', overscrollBehaviorY: 'auto' };
+    },
+  };
+  globals.document = {
+    visibilityState: 'visible',
+    hasFocus: () => true,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  try {
+    const { useChatScrollFollow } = await importWeb<{
+      useChatScrollFollow: (params: Record<string, unknown>) => {
+        scrollContainerRef: { current: unknown };
+        showScrollToBottom: boolean;
+        handleScroll: () => void;
+      };
+    }>('features/chat/area/useChatScrollFollow');
+
+    const scrollToCalls: Array<{ top: number; behavior: string }> = [];
+    const container = {
+      scrollHeight: 1000,
+      clientHeight: 500,
+      scrollTop: 500,
+      firstElementChild: {},
+      scrollTo(opts: { top: number; behavior: string }) {
+        scrollToCalls.push(opts);
+        container.scrollTop = Math.max(0, Math.min(opts.top, container.scrollHeight - container.clientHeight));
+      },
+      querySelector: () => null,
+      contains: (target: unknown) => target === wheelTarget,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+
+    let latest: { showScrollToBottom: boolean; handleScroll: () => void } | undefined;
+    function Host() {
+      const state = useChatScrollFollow({
+        entries: [{ id: 1, seq: 1, kind: 'app.chat', role: 'assistant', text: 'hi', ts: 1 }],
+        activeBotId: 'bot-a',
+        conversationId: 'conv-1',
+        markdownReady: true,
+        transcriptLoading: false,
+        unreadHydrated: true,
+        activeReadMark: 1,
+        activeBotUnreadCount: 0,
+      });
+      state.scrollContainerRef.current = container;
+      latest = state;
+      return h('div', null);
+    }
+
+    let renderer: any;
+    await act(async () => {
+      renderer = create(h(Host));
+    });
+    try {
+      // 距离 0 → 20：仍在阈值内，保持跟随、不显示回到底部。
+      container.scrollTop = 480;
+      await act(async () => {
+        latest!.handleScroll();
+      });
+      assert.equal(latest?.showScrollToBottom, false, '距离 20px 时必须保持跟随，不显示回到底部');
+
+      // 跟随即证据：内容再长高 10px（累计离底 30px，仍不足 60），贴底仍把视口推到底。
+      scrollToCalls.length = 0;
+      container.scrollHeight = 1010;
+      await act(async () => {
+        for (const cb of resizeCallbacks) cb();
+        while (rafQueue.length > 0) {
+          rafQueue.shift()!();
+        }
+      });
+      assert.equal(scrollToCalls.length, 1, '不足 60px 时仍应跟手贴底');
+      assert.deepEqual(scrollToCalls[0], { top: 1010, behavior: 'auto' });
+      assert.equal(container.scrollTop, 510, '跟随态下内容增长后应贴到新底部');
+
+      // 距离 0 → 60：达到阈值才脱离并显示按钮。
+      container.scrollTop = 450;
+      await act(async () => {
+        latest!.handleScroll();
+      });
+      assert.equal(latest?.showScrollToBottom, true, '距离达到 60px 才允许脱离并显示回到底部');
+      assert.equal(container.scrollTop, 450, '脱离跟随不得把视口拉回底部');
+
+      // 回到底部：恢复跟随并隐藏按钮。
+      container.scrollTop = 510;
+      await act(async () => {
+        latest!.handleScroll();
+      });
+      assert.equal(latest?.showScrollToBottom, false, '回到 60px 内必须恢复跟随并隐藏按钮');
+
+      // 轻拨滚轮（|deltaY| = 10 < 60）：不立即脱离，交给随后的 scroll 事件按距离判定。
+      await act(async () => {
+        for (const handler of wheelHandlers) handler({ deltaY: -10, target: wheelTarget });
+      });
+      assert.equal(latest?.showScrollToBottom, false, '|deltaY| < 60 的轻拨滚轮不得脱离跟随');
+
+      // 达到阈值的一次向上滚轮（|deltaY| = 60）：立即脱离（#767 竞态仍保住）。
+      await act(async () => {
+        for (const handler of wheelHandlers) handler({ deltaY: -60, target: wheelTarget });
+      });
+      assert.equal(latest?.showScrollToBottom, true, '|deltaY| >= 60 的向上滚轮必须立即脱离');
+    } finally {
+      await act(async () => renderer.unmount());
+    }
+  } finally {
+    globals.window = prevWindow;
+    globals.document = prevDocument;
+    globals.ResizeObserver = prevResizeObserver;
+    globals.Node = prevNode;
+    globals.Element = prevElement;
   }
 });
 
