@@ -128,7 +128,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   extensions,
   onExtCardUpdated,
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [expandedReports, setExpandedReports] = useState<Record<string, boolean>>({});
   const [expandedWorkCards, setExpandedWorkCards] = useState<Record<string, boolean>>({});
   /**
@@ -254,7 +254,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
 
   // 一项工作一张卡（W-h0）：按 `entry.taskId` 把派单 / task-card / 回执 / 进展折成一张卡。
   // 纯函数在 `lib/workCard.ts`（根测试直接跑），这里只管画：组内第一条画卡，其余不再单独成行。
-  const workCards = useMemo(() => buildWorkCardLayout(shownEntries, tasks), [shownEntries, tasks]);
+  const workCards = useMemo(() => buildWorkCardLayout(shownEntries, tasks), [shownEntries, tasks, locale]);
   // 右侧栏分身区尚未打开过且时间线里已有分身卡时，单次补拉该 Bot 的分身运行快照，确保卡片能显示模型/思考等级/上下文大小。
   useEffect(() => {
     if (!activeBotId || transcriptLoading || subagentRuns !== undefined || fetchedSubagentsRef.current.has(activeBotId)) {
@@ -303,7 +303,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
       ...reportStacks.stacks.keys(),
     ]);
     return buildProcessGroupLayout(shownEntries, preHidden, { showThinking, showTools });
-  }, [shownEntries, workCards.hidden, workCards.anchors, reportStacks.folded, reportStacks.stacks, showThinking, showTools]);
+  }, [shownEntries, workCards.hidden, workCards.anchors, reportStacks.folded, reportStacks.stacks, showThinking, showTools, locale]);
   /**
    * 行模型（W-c 第三刀）：哪一行画成什么，全在这个纯函数里算好 —— 父组件的 map 里只剩拼 props。
    * `entries` 是原始数组：派单折叠要看「上一条」，而补丁只换内容不增删，两个数组下标一一对应。
