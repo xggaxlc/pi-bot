@@ -97,6 +97,7 @@ export class BotDb {
   subagentContinuedBy(id: string): SubagentRun | undefined { return workBoardRepo.subagentContinuedBy(this.db, id); }
   countRunningSubagents(botId: string): number { return workBoardRepo.countRunningSubagents(this.db, botId); }
   referencedConversationIds(scheduledRunLimit = 5_000): Set<string> { return workBoardRepo.referencedConversationIds(this.db, scheduledRunLimit); }
+  ownWorkSessionConversationIds(botId: string): Set<string> { return workBoardRepo.ownWorkSessionConversationIds(this.db, botId); }
 
   // -------------------------------------------------------------- approvals
   createApproval(approval: ApprovalRequest): ApprovalRequest { return approvalsRepo.createApproval(this.db, approval); }

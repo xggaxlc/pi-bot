@@ -22,9 +22,6 @@ import type { StopAllBackgroundJob, StopAllFailure, StopAllLeft, StopAllPreview,
 const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
 
-/** Upper bound for the task/subagent scan that decides the background-job stop scope. */
-const STOP_ALL_BG_LIST_LIMIT = 1000;
-
 export interface StopAllDeps {
   readonly db: BotDb;
   readonly work: WorkService;
@@ -35,6 +32,8 @@ export interface StopAllDeps {
   releaseApprovals(conversationId: string): void;
   cancelFollowUpsForConversation?(conversationId: string): Promise<number>;
   listRunningBackgroundJobsForConversation?(conversationId: string): StopAllBackgroundJob[];
+  /** Every running background job of the bot (any conversation), complete — the reverse scope's candidate set (#799). */
+  listRunningBackgroundJobsForBot?(botId: string): readonly { conversationId: string }[];
   stopBackgroundJobsForConversation?(conversationId: string, reason?: string): Promise<StopAllBackgroundJob[]>;
 }
 
@@ -44,17 +43,25 @@ export class StopAll {
   /**
    * Conversations whose background jobs belong to this stop: the dm itself, every work-order session this bot
    * opened for itself, and every private subagent session. Scheduled-run sessions and inbound work orders are
-   * deliberately absent — 「全部停止」 keeps those, so their background jobs must keep running too.
+   * deliberately absent — 「全部停止」 keeps those, so their background jobs must keep running too. The set is
+   * complete (no history LIMIT, #799), so it never contributes to `truncated`.
    */
   private backgroundJobConversationIds(botId: string, conversationId: string): Set<string> {
     const ids = new Set<string>([conversationId]);
-    for (const task of this.deps.db.listTasks({ botId, fromBotId: botId, limit: STOP_ALL_BG_LIST_LIMIT })) {
-      if (task.toBotId !== botId) continue;
-      if (task.taskConversationId) ids.add(task.taskConversationId);
+    const own = this.deps.db.ownWorkSessionConversationIds(botId);
+    if (this.deps.listRunningBackgroundJobsForBot) {
+      // Reverse lookup (#799): candidates are exactly the sessions with a running job for this bot, so no daemon
+      // hides past a history page. Classification is the intersection with the bot's own work sessions — the dm
+      // itself (already in `ids`), its own assignments (owner = executor = bot) and its own subagents. Scheduled
+      // runs and inbound assignments are not in `own`, so their jobs keep running (#783).
+      for (const job of this.deps.listRunningBackgroundJobsForBot(botId)) {
+        if (own.has(job.conversationId)) ids.add(job.conversationId);
+      }
+      return ids;
     }
-    for (const run of this.deps.db.listSubagents({ botId, limit: STOP_ALL_BG_LIST_LIMIT })) {
-      if (run.subagentConversationId) ids.add(run.subagentConversationId);
-    }
+    // No reverse listing wired: enumerate every own session instead. `ownWorkSessionConversationIds` has no
+    // LIMIT, so this stays complete however long the bot's history is.
+    for (const cid of own) ids.add(cid);
     return ids;
   }
 

@@ -335,3 +335,22 @@ export function referencedConversationIds(db: DatabaseSync, scheduledRunLimit = 
   for (const row of runs) add(row.session_conversation_id);
   return live;
 }
+
+/**
+ * Sessions holding this bot's own work — its own assignment sessions (`owner = executor = botId`) and its private
+ * subagent sessions (`owner = botId`; a subagent's two bot columns carry the same value) — every row, no `LIMIT`
+ * (#799). 「全部停止」 intersects this set with the sessions that actually have running background jobs, so a daemon
+ * left by the oldest finished session cannot hide past a history page. Scheduled runs (`routine_run`) and inbound
+ * assignments (`owner ≠ botId`) are absent by construction.
+ */
+export function ownWorkSessionConversationIds(db: DatabaseSync, botId: string): Set<string> {
+  const ids = new Set<string>();
+  const rows = cachedPrepare(
+    db,
+    `SELECT DISTINCT session_conversation_id FROM work_items
+     WHERE session_conversation_id IS NOT NULL AND session_conversation_id <> ''
+       AND ((kind = 'assignment' AND owner_bot_id = ? AND executor_bot_id = ?) OR (kind = 'subagent' AND owner_bot_id = ?))`,
+  ).all(botId, botId, botId) as { session_conversation_id: string }[];
+  for (const row of rows) ids.add(row.session_conversation_id);
+  return ids;
+}
