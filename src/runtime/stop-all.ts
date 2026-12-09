@@ -22,6 +22,9 @@ import type { StopAllBackgroundJob, StopAllFailure, StopAllLeft, StopAllPreview,
 const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
 
+/** Upper bound for the task/subagent scan that decides the background-job stop scope. */
+const STOP_ALL_BG_LIST_LIMIT = 1000;
+
 export interface StopAllDeps {
   readonly db: BotDb;
   readonly work: WorkService;
@@ -31,8 +34,6 @@ export interface StopAllDeps {
   liveState(conversationId: string): Promise<LiveStateView>;
   releaseApprovals(conversationId: string): void;
   cancelFollowUpsForConversation?(conversationId: string): Promise<number>;
-  listRunningBackgroundJobsForBot?(botId: string): StopAllBackgroundJob[];
-  stopBackgroundJobsForBot?(botId: string, reason?: string): Promise<StopAllBackgroundJob[]>;
   listRunningBackgroundJobsForConversation?(conversationId: string): StopAllBackgroundJob[];
   stopBackgroundJobsForConversation?(conversationId: string, reason?: string): Promise<StopAllBackgroundJob[]>;
 }
@@ -40,24 +41,29 @@ export interface StopAllDeps {
 export class StopAll {
   constructor(private readonly deps: StopAllDeps) {}
 
+  /**
+   * Conversations whose background jobs belong to this stop: the dm itself, every work-order session this bot
+   * opened for itself, and every private subagent session. Scheduled-run sessions and inbound work orders are
+   * deliberately absent — 「全部停止」 keeps those, so their background jobs must keep running too.
+   */
+  private backgroundJobConversationIds(botId: string, conversationId: string): Set<string> {
+    const ids = new Set<string>([conversationId]);
+    for (const task of this.deps.db.listTasks({ botId, fromBotId: botId, limit: STOP_ALL_BG_LIST_LIMIT })) {
+      if (task.toBotId !== botId) continue;
+      if (task.taskConversationId) ids.add(task.taskConversationId);
+    }
+    for (const run of this.deps.db.listSubagents({ botId, limit: STOP_ALL_BG_LIST_LIMIT })) {
+      if (run.subagentConversationId) ids.add(run.subagentConversationId);
+    }
+    return ids;
+  }
+
   /** What 「全部停止」 would stop, without touching anything. The confirm dialog lists exactly this (§1). */
   async previewStopAll(botId: string, conversationId: string): Promise<StopAllPreview> {
     const initiated = this.deps.work.listInitiated(botId, conversationId);
     const bgMap = new Map<string, StopAllBackgroundJob>();
-    if (this.deps.listRunningBackgroundJobsForBot) {
-      for (const job of this.deps.listRunningBackgroundJobsForBot(botId)) {
-        bgMap.set(job.id, job);
-      }
-    }
     if (this.deps.listRunningBackgroundJobsForConversation) {
-      const targetConversationIds = new Set<string>([conversationId]);
-      for (const task of initiated.tasks) {
-        if (task.taskConversationId) targetConversationIds.add(task.taskConversationId);
-      }
-      for (const run of initiated.subagents) {
-        if (run.subagentConversationId) targetConversationIds.add(run.subagentConversationId);
-      }
-      for (const cid of targetConversationIds) {
+      for (const cid of this.backgroundJobConversationIds(botId, conversationId)) {
         for (const job of this.deps.listRunningBackgroundJobsForConversation(cid)) {
           bgMap.set(job.id, job);
         }
@@ -207,21 +213,13 @@ export class StopAll {
         }
       }
 
-      // 4b. Stop all running background jobs for this bot (current conversation, cancelled tasks/subagents,
-      // plus daemons left behind by already-finished subagents/work-orders) BEFORE replaying withdrawn user
-      // messages so running jobs cannot race to deliver completion notices ahead of user input.
-      if (this.deps.stopBackgroundJobsForBot) {
-        collectStoppedBgJobs(await this.deps.stopBackgroundJobsForBot(botId, reason));
-      }
+      // 4b. Stop running background jobs owned by this conversation and by this bot's own work-order/subagent
+      // sessions (including daemons left behind by sessions that already finished) BEFORE replaying withdrawn
+      // user messages so running jobs cannot race to deliver completion notices ahead of user input.
+      // The scope is conversation-based on purpose: a bot-wide sweep would also cancel jobs on scheduled runs
+      // and on inbound work orders, which 「全部停止」 keeps running (C1-1 = B).
       if (this.deps.stopBackgroundJobsForConversation) {
-        const targetConversationIds = new Set<string>([conversationId]);
-        for (const task of stoppedTasks.values()) {
-          if (task.taskConversationId) targetConversationIds.add(task.taskConversationId);
-        }
-        for (const run of stoppedSubagents.values()) {
-          if (run.subagentConversationId) targetConversationIds.add(run.subagentConversationId);
-        }
-        for (const cid of targetConversationIds) {
+        for (const cid of this.backgroundJobConversationIds(botId, conversationId)) {
           collectStoppedBgJobs(await this.deps.stopBackgroundJobsForConversation(cid, reason));
         }
       }

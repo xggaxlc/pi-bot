@@ -66,7 +66,7 @@ const { createRemoteTools } = await import('../src/plugins/remote-tools.js');
 const { createShellBashTool } = await import('../src/plugins/shell.js');
 const { BackgroundJobService } = await import('../src/runtime/background-jobs.js');
 const { BG_JOB_RETENTION_MS, MAX_BG_JOB_LOG_BYTES, createJobLogWriter, readJobLogSlice, safeUnlinkJobLog } = await import('../src/runtime/background-jobs/index.js');
-const { isProcessAlive } = await import('../src/runtime/background-jobs/local-exec.js');
+const { isProcessAlive, readProcessIdentity } = await import('../src/runtime/background-jobs/local-exec.js');
 const { StopAll } = await import('../src/runtime/stop-all.js');
 const { WorkService } = await import('../src/runtime/work.js');
 const { stopAllMessage } = await import('../src/runtime/work.js');
@@ -1281,17 +1281,17 @@ test('review fix #4: 全部停止停掉已结束分身/工单遗留 daemon 且�
     harness: () => platform.harnessInstance,
     liveState: (cid) => platform.liveState(cid),
     releaseApprovals: () => {},
-    listRunningBackgroundJobsForBot: (bId) =>
-      platform.backgroundJobs.listJobs({ botId: bId, status: 'running', limit: 200 }).map((j) => ({
+    listRunningBackgroundJobsForConversation: (cid) =>
+      platform.backgroundJobs.listJobs({ conversationId: cid, status: 'running', limit: 100 }).map((j) => ({
         id: j.id,
         label: j.label,
         command: j.command,
         envId: j.envId,
         status: 'running' as const,
       })),
-    stopBackgroundJobsForBot: async (bId, reason) => {
-      timeline.push('stop_bg_bot');
-      return (await platform.backgroundJobs.stopForBot(bId, reason)).map((j) => ({
+    stopBackgroundJobsForConversation: async (cid, reason) => {
+      timeline.push(`stop_bg:${cid}`);
+      return (await platform.backgroundJobs.stopForConversation(cid, reason)).map((j) => ({
         id: j.id,
         label: j.label,
         command: j.command,
@@ -1314,7 +1314,9 @@ test('review fix #4: 全部停止停掉已结束分身/工单遗留 daemon 且�
   });
 
   const stopRes = await orderedStopAll.stopAllWork(bot.id, { conversationId: dmId, reason: '测试停遗留daemon与顺序' });
-  assert.deepEqual(timeline.slice(0, 2), ['stop_bg_bot', 'requeue']);
+  assert.ok(timeline.length >= 2, 'stop-all must stop background jobs before replaying the queue');
+  assert.ok(timeline.slice(0, -1).every((entry) => entry.startsWith('stop_bg:')), timeline.join(','));
+  assert.equal(timeline.at(-1), 'requeue');
   assert.equal(statusAtRequeue, 'cancelled', 'background job must already be cancelled before requeueWithdrawn');
   assert.ok(stopRes.stopped.backgroundJobs?.some((j) => j.id === subDaemonId));
   assert.ok(stopRes.stopped.backgroundJobs?.some((j) => j.id === woDaemonId));
@@ -1474,6 +1476,8 @@ test('review fix #5 & #6: waitSec 短输出在密钥加载下保留；启动对�
   });
   orphanProc.unref();
   const orphanPid = orphanProc.pid!;
+  const orphanIdentity = readProcessIdentity(orphanPid);
+  assert.ok(orphanIdentity, 'test must be able to record the orphan process identity');
   const orphanId = 'bg_sigkill_orphan_pid';
   platform.db.insertBackgroundJob({
     id: orphanId,
@@ -1487,6 +1491,7 @@ test('review fix #5 & #6: waitSec 短输出在密钥加载下保留；启动对�
     notifyOnExit: false,
     timeoutSec: 3600,
     pid: orphanPid,
+    pidIdentity: orphanIdentity,
     logPath: path.join(data, 'bg-jobs-pid-reconcile', `${orphanId}.log`),
     createdAt: Date.now() - 5000,
     startedAt: Date.now() - 5000,

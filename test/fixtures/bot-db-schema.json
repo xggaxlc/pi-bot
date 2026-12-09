@@ -1,5 +1,5 @@
 {
-  "version": 14,
+  "version": 15,
   "history": {
     "1": "84e17be5383ff2a41f7b017049055b3468dc0afa7ce0c1be17e7c9e23486fba3",
     "2": "81c177e47c1832b12e00a8eff0855832923f46d40d4f309e8972d862664cb39e",
@@ -14,7 +14,8 @@
     "11": "659582ea9c2d37bb013be2057c882082f735b55ce8252a81959b165ddb6ccf51",
     "12": "47d0699c6102f748ab826ac73368f57c51ce4da66cab74718bed71c1bbc86863",
     "13": "20dbd1be929ccb39f568fe3e07c2cd8155ab831d2964da1ae556fc145c51d0ef",
-    "14": "e65bf3041bc225a64ce8bff4000bef80f860885afb904e0e084e8db30b874838"
+    "14": "e65bf3041bc225a64ce8bff4000bef80f860885afb904e0e084e8db30b874838",
+    "15": "acd384809f1683b355cf6a8946acaa201394937a851545e204f3d86c19e80e21"
   },
   "shape": [
     {
@@ -443,6 +444,13 @@
         {
           "name": "pid",
           "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "pid_identity",
+          "type": "TEXT",
           "notnull": 0,
           "dflt": null,
           "pk": 0

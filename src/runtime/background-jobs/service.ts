@@ -272,9 +272,10 @@ export class BackgroundJobService {
               inheritEnv,
               timeoutMs: timeoutSec * 1000,
               signal: abort.signal,
-              onSpawn: (pid) => {
+              onSpawn: (pid, identity) => {
                 activeJob.record.pid = pid;
-                this.deps.db.updateBackgroundJobPid(id, pid);
+                activeJob.record.pidIdentity = identity;
+                this.deps.db.updateBackgroundJobPid(id, pid, identity);
               },
               onOutput,
             })
@@ -493,8 +494,9 @@ export class BackgroundJobService {
     const activeJob = this.active.get(id);
     if (!activeJob) {
       // Orphan running row without an active handle (e.g., stale row): kill local orphan first, then settle.
+      // The stored PID is only signalled when its live identity still matches the one recorded at spawn.
       if (isLocalEnvId(existing.envId) && existing.pid) {
-        await killOrphanProcessTree(existing.pid);
+        await killOrphanProcessTree(existing.pid, existing.pidIdentity);
       }
       const finishedAt = this.now();
       this.deps.db.finishBackgroundJob(id, {

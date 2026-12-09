@@ -29,6 +29,7 @@ export function toBackgroundJob(row: Record<string, unknown>): BackgroundJobReco
     timeoutSec: Number(row.timeout_sec ?? 14400),
     status: toBackgroundJobStatus(row.status),
     pid: row.pid == null ? null : Number(row.pid),
+    pidIdentity: row.pid_identity == null ? null : String(row.pid_identity),
     exitCode: row.exit_code == null ? null : Number(row.exit_code),
     logPath: String(row.log_path ?? ''),
     outputBytes: Number(row.output_bytes ?? 0),
@@ -53,6 +54,7 @@ export interface InsertBackgroundJobInput {
   notifyOnExit: boolean;
   timeoutSec: number;
   pid?: number | null;
+  pidIdentity?: string | null;
   logPath: string;
   createdAt: number;
   startedAt: number;
@@ -63,9 +65,9 @@ export function insertBackgroundJob(db: DatabaseSync, input: InsertBackgroundJob
     db,
     `INSERT INTO background_jobs (
        id, bot_id, conversation_id, label, command, env_id, cwd,
-       daemon, notify_on_exit, timeout_sec, status, pid, exit_code,
+       daemon, notify_on_exit, timeout_sec, status, pid, pid_identity, exit_code,
        log_path, output_bytes, tail_preview, error, created_at, started_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, NULL, ?, 0, '', '', ?, ?)`,
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, NULL, ?, 0, '', '', ?, ?)`,
   ).run(
     input.id,
     input.botId,
@@ -78,6 +80,7 @@ export function insertBackgroundJob(db: DatabaseSync, input: InsertBackgroundJob
     input.notifyOnExit ? 1 : 0,
     input.timeoutSec,
     input.pid ?? null,
+    input.pidIdentity ?? null,
     input.logPath,
     input.createdAt,
     input.startedAt,
@@ -95,6 +98,7 @@ export function insertBackgroundJob(db: DatabaseSync, input: InsertBackgroundJob
     timeoutSec: input.timeoutSec,
     status: 'running',
     pid: input.pid ?? null,
+    pidIdentity: input.pidIdentity ?? null,
     exitCode: null,
     logPath: input.logPath,
     outputBytes: 0,
@@ -173,11 +177,16 @@ export function countRunningBackgroundJobs(
   return Number(row?.count ?? 0);
 }
 
-export function updateBackgroundJobPid(db: DatabaseSync, id: string, pid: number | null): boolean {
+export function updateBackgroundJobPid(
+  db: DatabaseSync,
+  id: string,
+  pid: number | null,
+  pidIdentity: string | null = null,
+): boolean {
   const res = cachedPrepare(
     db,
-    "UPDATE background_jobs SET pid = ? WHERE id = ? AND status = 'running'",
-  ).run(pid, id);
+    "UPDATE background_jobs SET pid = ?, pid_identity = ? WHERE id = ? AND status = 'running'",
+  ).run(pid, pidIdentity, id);
   return Number(res.changes ?? 0) > 0;
 }
 
