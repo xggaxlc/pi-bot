@@ -317,11 +317,8 @@ export function useChatScrollFollow(params: {
     }
 
     if (distance < FOLLOW_THRESHOLD) {
-      if (distance > prevDistance) {
-        // 本次滚动是远离底部：哪怕还没超过阈值，也先脱离；否则流式贴底会在下一个 token 把这点位移吃掉。
-        detachAutoFollow();
-        return;
-      }
+      // 仍在阈值内：保持跟随、不显示回到底部。轻拨滚轮留下的位移交给这里按实际距离判定，
+      // 只有真正离开 FOLLOW_THRESHOLD 才脱离（见下方分支）。
       const wasFollowing = followingRef.current;
       followingRef.current = true;
       setShowScrollToBottom(false);
@@ -337,6 +334,7 @@ export function useChatScrollFollow(params: {
       return;
     }
     if (distance > prevDistance) {
+      // 已离开阈值且仍在继续远离底部：此时才脱离跟随并显示回到底部。
       userInteractedInBotRef.current = true;
       followingRef.current = false;
       setShowScrollToBottom(true);
@@ -345,7 +343,7 @@ export function useChatScrollFollow(params: {
         scrollUpAnchorSeqRef.current = lastMaxUnreadSeqRef.current;
       }
     }
-  }, [clearResumeGrace, confirmReadIfAllowed, detachAutoFollow]);
+  }, [clearResumeGrace, confirmReadIfAllowed]);
 
   const handleScrollToBottomClick = useCallback(() => {
     userInteractedInBotRef.current = true;
@@ -429,8 +427,10 @@ export function useChatScrollFollow(params: {
       handleUserActivity();
     };
 
-    // 滚轮向上是明确的「我要看历史」意图：立即脱离跟底，不等 scroll 事件与流式贴底抢时序。
+    // 滚轮向上是明确的「我要看历史」意图：单次 |deltaY| 达到阈值才立即脱离跟底，不等 scroll 事件与流式贴底抢时序；
+    // 轻拨（|deltaY| < FOLLOW_THRESHOLD）交给随后的 scroll 事件按实际距离判定，避免把轻微上拨误判成翻历史。
     const onWheelIntent = (event: WheelEvent) => {
+      if (Math.abs(event.deltaY) < FOLLOW_THRESHOLD) return;
       if (isWheelUpInsideContainer(event, scrollContainerRef.current)) detachAutoFollow();
     };
 
