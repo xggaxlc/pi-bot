@@ -19,6 +19,7 @@ const isLoginMode = argv.includes('--login');
 const noCapabilities = argv.includes('--no-capabilities') || process.env.FAKE_ACP_NO_CAPABILITIES === '1';
 // 模拟“session/load 不回 configOptions”的 CLI（协议上可选）：模型/思考等级只能靠 probe 学回来。
 const noLoadConfig = argv.includes('--no-load-config');
+const advertiseHttpMcp = argv.includes('--http-mcp');
 
 function startMcpClient(serverSpec) {
   if (!serverSpec || typeof serverSpec.command !== 'string') return undefined;
@@ -90,13 +91,53 @@ function startMcpClient(serverSpec) {
       // ignore
     }
   };
-  return { child, request, notify, close };
+  return { transport: 'stdio', child, request, notify, close };
+}
+
+function startHttpMcpClient(serverSpec) {
+  if (!serverSpec || serverSpec.type !== 'http' || typeof serverSpec.url !== 'string') return undefined;
+  let nextId = 1;
+  const baseHeaders = { 'content-type': 'application/json' };
+  if (Array.isArray(serverSpec.headers)) {
+    for (const h of serverSpec.headers) {
+      if (h && typeof h.name === 'string' && typeof h.value === 'string') {
+        baseHeaders[h.name] = h.value;
+      }
+    }
+  }
+  const request = async (method, params) => {
+    const id = nextId++;
+    const res = await fetch(serverSpec.url, {
+      method: 'POST',
+      headers: baseHeaders,
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params: params ?? {} }),
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP MCP ${method} returned ${res.status}`);
+    }
+    return await res.json();
+  };
+  const notify = async (method, params) => {
+    const res = await fetch(serverSpec.url, {
+      method: 'POST',
+      headers: baseHeaders,
+      body: JSON.stringify({ jsonrpc: '2.0', method, params: params ?? {} }),
+    });
+    if (res.status !== 202 && !res.ok) {
+      throw new Error(`HTTP MCP notify ${method} returned ${res.status}`);
+    }
+  };
+  const close = () => {
+    void fetch(serverSpec.url, { method: 'DELETE', headers: baseHeaders }).catch(() => {});
+  };
+  return { transport: 'http', request, notify, close };
 }
 
 async function connectMcpServers(mcpServers) {
   if (!Array.isArray(mcpServers) || mcpServers.length === 0) return undefined;
   const first = mcpServers[0];
-  const client = startMcpClient(first);
+  const client =
+    first?.type === 'http' ? startHttpMcpClient(first) : startMcpClient(first);
   if (!client) return undefined;
   // Mirror antigravity-client: send server/discover first and verify -32601 Method not found
   const discoverRes = await client.request('server/discover', {});
@@ -108,7 +149,7 @@ async function connectMcpServers(mcpServers) {
     capabilities: {},
     clientInfo: { name: 'fake-acp-agent', version: '0.1.0' },
   });
-  client.notify('notifications/initialized', {});
+  await client.notify('notifications/initialized', {});
   const listed = await client.request('tools/list', {});
   const tools = Array.isArray(listed.result?.tools) ? listed.result.tools : [];
   return { ...client, tools };
@@ -272,6 +313,7 @@ if (isLoginMode) {
         agentCapabilities: {
           loadSession: true,
           ...(noCapabilities ? {} : { promptCapabilities: { image: true } }),
+          ...(noCapabilities || !advertiseHttpMcp ? {} : { mcpCapabilities: { http: true } }),
           sessionCapabilities: { close: {} },
           ...(noCapabilities ? {} : { _meta: { antigravity: { systemPrompt: { append: true } } } }),
           auth: { logout: {} },
@@ -316,8 +358,18 @@ if (isLoginMode) {
         ? ctx.params.systemPrompt.content.map((c) => (c?.type === 'text' ? c.text : '')).join('\n')
         : undefined;
       const systemPrompt = typeof antigravityAppend === 'string' ? antigravityAppend : stdAppend;
+      const eagerMcpServers = Array.isArray(ctx.params?._meta?.antigravity?.eagerMcpServers)
+        ? ctx.params._meta.antigravity.eagerMcpServers
+        : [];
       const mcp = await connectMcpServers(ctx.params?.mcpServers);
-      const state = { model: 'gemini-4-neon', thinkingLevel: 'medium', turns: 0, systemPrompt, mcp };
+      const state = {
+        model: 'gemini-4-neon',
+        thinkingLevel: 'medium',
+        turns: 0,
+        systemPrompt,
+        eagerMcpServers,
+        mcp,
+      };
       sessionStates.set(sessionId, state);
       return {
         sessionId,
@@ -334,6 +386,9 @@ if (isLoginMode) {
         thinkingLevel: 'medium',
         turns: 0,
       };
+      if (Array.isArray(ctx.params?._meta?.antigravity?.eagerMcpServers)) {
+        existing.eagerMcpServers = ctx.params._meta.antigravity.eagerMcpServers;
+      }
       if (!existing.mcp && Array.isArray(ctx.params?.mcpServers) && ctx.params.mcpServers.length > 0) {
         existing.mcp = await connectMcpServers(ctx.params.mcpServers);
       }
@@ -589,6 +644,57 @@ if (isLoginMode) {
         mcpToolsEcho = ` MCP_TOOLS=[${names.join(',')}]`;
       }
 
+      let compatEcho = '';
+      if (promptText.includes('ECHO_ACP_COMPAT')) {
+        const listed = state.mcp ? await state.mcp.request('tools/list', {}) : undefined;
+        const tools = Array.isArray(listed?.result?.tools) ? listed.result.tools : [];
+        const alwaysLoadAll =
+          tools.length > 0 && tools.every((t) => t?._meta?.['antigravity/alwaysLoad'] === true);
+        compatEcho = ` MCP_TRANSPORT=${state.mcp?.transport ?? 'none'} EAGER_MCP=${JSON.stringify(
+          state.eagerMcpServers ?? [],
+        )} ALWAYS_LOAD_ALL=${alwaysLoadAll}`;
+      }
+
+      const lazyMatches = [...promptText.matchAll(/EMIT_LAZY_MCP_TOOL:([^:\s]+):([^:\s]+):(\{[^\n]*\})/g)];
+      for (let i = 0; i < lazyMatches.length; i += 1) {
+        const lm = lazyMatches[i];
+        const serverName = lm[1];
+        const toolName = lm[2];
+        let args = {};
+        try {
+          args = JSON.parse(lm[3]);
+        } catch {
+          args = {};
+        }
+        const tcId = `lazy-${state.turns}-${i}`;
+        await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: tcId,
+            title: 'call_mcp_tool',
+            name: 'call_mcp_tool',
+            kind: 'other',
+            status: 'in_progress',
+          },
+        });
+        await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: tcId,
+            kind: 'other',
+            status: 'completed',
+            rawInput: {
+              ServerName: serverName,
+              ToolName: toolName,
+              Arguments: args,
+            },
+            rawOutput: 'ok',
+          },
+        });
+      }
+
       let mcpCallEcho = '';
       if (state.mcp) {
         const callMatches = [...promptText.matchAll(/CALL_MCP:([a-zA-Z0-9_-]+):(\{[^\n]*\})/g)];
@@ -634,7 +740,7 @@ if (isLoginMode) {
       const usageMatch = promptText.match(/USAGE:(\d+)\/(\d+)/);
       const usageUsed = usageMatch ? Number(usageMatch[1]) : 1234;
       const usageSize = usageMatch ? Number(usageMatch[2]) : 1048576;
-      const reply = `turn=${state.turns} model=${state.model} thinking=${state.thinkingLevel}${permSuffix}${envEcho}${platformEnvEcho}${agentModeEcho}${injectEcho}${sysEcho}${imageEcho}${authEcho}${cwdEcho}${mcpToolsEcho}${mcpCallEcho} echo=${promptText}`;
+      const reply = `turn=${state.turns} model=${state.model} thinking=${state.thinkingLevel}${permSuffix}${envEcho}${platformEnvEcho}${agentModeEcho}${injectEcho}${sysEcho}${imageEcho}${authEcho}${cwdEcho}${mcpToolsEcho}${compatEcho}${mcpCallEcho} echo=${promptText}`;
       const half = Math.ceil(reply.length / 2);
 
       await ctx.client.notify(CLIENT_METHODS.session_update, {

@@ -111,13 +111,85 @@ function candidateToolTokens(raw?: string, allowWrapperTitle = false): string[] 
   return out;
 }
 
+const PLATFORM_MCP_SERVER_RE = /^pibot[-_]platform(?:[_-]\d+)?$/i;
+const PLATFORM_MCP_PREFIX_RE = /^mcp_+pibot[-_]platform(?:[_-]\d+)?_+/i;
+
+export function isPlatformMcpServerName(serverName?: string): boolean {
+  return typeof serverName === 'string' && PLATFORM_MCP_SERVER_RE.test(serverName.trim());
+}
+
 function extractKnownPlatformToolName(raw?: string, allowWrapperTitle = false): string | undefined {
   for (const token of candidateToolTokens(raw, allowWrapperTitle)) {
     if (KNOWN_PLATFORM_TOOL_NAMES.has(token)) return token;
-    const stripped = token.replace(/^mcp_+pibot[-_]platform_+/i, '');
+    const stripped = token.replace(PLATFORM_MCP_PREFIX_RE, '');
     if (KNOWN_PLATFORM_TOOL_NAMES.has(stripped)) return stripped;
+    // agy 1.5.26+ renames colliding client MCP servers (e.g. `pibot-platform_2`) while keeping `mcp__<server>__<tool>`.
+    const parts = token.split('__');
+    if (parts.length >= 3 && /^mcp$/i.test(parts[0]!) && isPlatformMcpServerName(parts[1]!)) {
+      const rest = parts.slice(2).join('__');
+      if (KNOWN_PLATFORM_TOOL_NAMES.has(rest)) return rest;
+    }
   }
   return undefined;
+}
+
+export interface UnwrappedMcpToolCall {
+  serverName?: string;
+  toolName: string;
+  arguments?: Record<string, unknown>;
+}
+
+function pickNonEmptyString(rec: Record<string, unknown>, keys: readonly string[]): string | undefined {
+  for (const key of keys) {
+    const val = rec[key];
+    if (typeof val === 'string' && val.trim()) return val.trim();
+  }
+  return undefined;
+}
+
+export function isCallMcpToolWrapper(name?: string, title?: string): boolean {
+  for (const token of candidateToolTokens(name)) {
+    if (token.toLowerCase() === 'call_mcp_tool') return true;
+  }
+  for (const token of candidateToolTokens(title, true)) {
+    if (token.toLowerCase() === 'call_mcp_tool') return true;
+  }
+  return false;
+}
+
+export function unwrapMcpToolCallInput(
+  name: string | undefined,
+  title: string | undefined,
+  rawInput: unknown,
+): UnwrappedMcpToolCall | undefined {
+  if (!isCallMcpToolWrapper(name, title)) return undefined;
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return undefined;
+  const rec = rawInput as Record<string, unknown>;
+  const toolName = pickNonEmptyString(rec, ['ToolName', 'toolName', 'tool_name', 'tool']);
+  if (!toolName) return undefined;
+  const serverName = pickNonEmptyString(rec, ['ServerName', 'serverName', 'server_name', 'server']);
+  const rawArgs = rec.Arguments ?? rec.arguments ?? rec.args;
+  const args =
+    rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+      ? (rawArgs as Record<string, unknown>)
+      : undefined;
+  return {
+    ...(serverName ? { serverName } : {}),
+    toolName,
+    ...(args ? { arguments: args } : {}),
+  };
+}
+
+function normalizeMcpSegment(value: string): string {
+  return value.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
+}
+
+function formatExternalMcpToolName(serverName: string | undefined, toolName: string): string {
+  const toolPart = normalizeMcpSegment(toolName);
+  if (!toolPart) return 'mcp_call';
+  if (/^mcp_/i.test(toolPart)) return toolPart.replace(/^mcp_+/i, 'mcp_');
+  const serverPart = serverName ? normalizeMcpSegment(serverName) : '';
+  return serverPart ? `mcp_${serverPart}_${toolPart}` : `mcp_${toolPart}`;
 }
 
 function extractBuiltinOrMcpToolName(raw?: string, allowWrapperTitle = false): string | undefined {
@@ -126,7 +198,7 @@ function extractBuiltinOrMcpToolName(raw?: string, allowWrapperTitle = false): s
     const mapped = BUILTIN_ACP_TOOL_ALIASES[lower];
     if (mapped) return mapped;
     // 非平台 MCP 工具（如 mcp__playwright__click）：保留 mcp_ 前缀走「外部工具调用」
-    if (/^mcp_+/i.test(token) && !/^mcp_+pibot[-_]platform_+/i.test(token)) {
+    if (/^mcp_+/i.test(token) && !PLATFORM_MCP_PREFIX_RE.test(token)) {
       return token.replace(/^mcp_+/i, 'mcp_');
     }
   }
@@ -137,11 +209,29 @@ function extractBuiltinOrMcpToolName(raw?: string, allowWrapperTitle = false): s
  * 将 ACP `ToolKind`、内置工具名或平台 MCP 工具名映射到已在 `TOOL_LABELS` 注册的中文工具名
  * （直聊外部智能体自身的步骤不再误兜底成 `acp_run`「委派外部智能体」）。
  */
-export function mapAcpToolKindToRegisteredName(kind?: string, name?: string, title?: string): string {
+export function mapAcpToolKindToRegisteredName(
+  kind?: string,
+  name?: string,
+  title?: string,
+  rawInput?: unknown,
+): string {
+  const unwrapped = unwrapMcpToolCallInput(name, title, rawInput);
+  if (unwrapped) {
+    const isPlatformServer =
+      unwrapped.serverName === undefined || isPlatformMcpServerName(unwrapped.serverName);
+    if (isPlatformServer) {
+      const knownWrapped = extractKnownPlatformToolName(unwrapped.toolName);
+      if (knownWrapped) return knownWrapped;
+    }
+    return formatExternalMcpToolName(unwrapped.serverName, unwrapped.toolName);
+  }
   const known = extractKnownPlatformToolName(name) ?? extractKnownPlatformToolName(title, true);
   if (known) return known;
   const builtin = extractBuiltinOrMcpToolName(name) ?? extractBuiltinOrMcpToolName(title, true);
   if (builtin) return builtin;
+  if (isCallMcpToolWrapper(name, title)) {
+    return 'mcp_call';
+  }
   switch (kind) {
     case 'read':
       return 'read';
@@ -194,9 +284,22 @@ export function serializePreviewArgs(rawInput: unknown, title?: string): { args?
   }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
 export function mergeTrackedToolInput(existing: PreviewableToolInput, rawInput: unknown): void {
-  const merged = serializePreviewArgs(rawInput, existing.title);
+  const fallbackTitle = existing.inputObj?.title !== undefined ? undefined : existing.title;
+  const merged = serializePreviewArgs(rawInput, fallbackTitle);
   if (!merged.inputObj) return;
-  existing.inputObj = { ...existing.inputObj, ...merged.inputObj };
-  existing.args = serializePreviewArgs(existing.inputObj, existing.title).args;
+  const nextObj: Record<string, unknown> = { ...existing.inputObj, ...merged.inputObj };
+  for (const key of ['Arguments', 'arguments', 'args'] as const) {
+    const prevNested = existing.inputObj?.[key];
+    const nextNested = merged.inputObj[key];
+    if (isPlainObject(prevNested) && isPlainObject(nextNested)) {
+      nextObj[key] = { ...prevNested, ...nextNested };
+    }
+  }
+  existing.inputObj = nextObj;
+  existing.args = serializePreviewArgs(existing.inputObj, fallbackTitle).args;
 }

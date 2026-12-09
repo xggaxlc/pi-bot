@@ -12,6 +12,8 @@ export interface AcpPlatformBridgeOptions {
   tokenTtlMs?: number;
 }
 
+export const PIBOT_PLATFORM_MCP_SERVER_NAME = 'pibot-platform';
+
 export type AcpBridgeSessionKind = 'dm' | 'assignment' | 'subagent' | 'routine';
 
 export interface AcpBridgeSessionContext {
@@ -24,6 +26,7 @@ export interface McpToolDef {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  _meta?: Record<string, unknown>;
 }
 
 export interface BridgeToolResult {

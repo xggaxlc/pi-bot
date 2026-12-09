@@ -10,9 +10,20 @@ import {
 const LIVE_FLUSH_INTERVAL_MS = 60;
 const USAGE_CACHE_MAX = 256;
 
+function shouldUpdateTrackedToolName(current: string, next: string, evKind?: string): boolean {
+  if (next !== 'acp_step') {
+    if (next === 'mcp_call' && current !== 'acp_step' && current !== 'mcp_call') {
+      return false;
+    }
+    return true;
+  }
+  return Boolean(evKind && evKind !== 'other');
+}
+
 export interface TrackedDirectTool {
   callId: string;
   toolName: string;
+  rawName?: string;
   title: string;
   status: 'running' | 'done' | 'error';
   startedAt: number;
@@ -178,12 +189,13 @@ export class AcpStreamProjector {
       onFirstChunk?.();
       const serialized = serializePreviewArgs(ev.rawInput, ev.title);
       const existing = run.toolsById.get(ev.callId);
-      const mappedName = mapAcpToolKindToRegisteredName(ev.kind, ev.name, ev.title);
+      const mappedName = mapAcpToolKindToRegisteredName(ev.kind, ev.name, ev.title, ev.rawInput);
       if (!existing) {
         run.toolOrder.push(ev.callId);
         run.toolsById.set(ev.callId, {
           callId: ev.callId,
           toolName: mappedName,
+          ...(ev.name ? { rawName: ev.name } : {}),
           title: ev.title || ev.name || '外部步骤',
           status: ev.status === 'failed' ? 'error' : ev.status === 'completed' ? 'done' : 'running',
           startedAt: Date.now(),
@@ -192,10 +204,17 @@ export class AcpStreamProjector {
         });
       } else {
         existing.title = ev.title || existing.title;
+        if (ev.name) existing.rawName = ev.name;
         if (ev.rawInput !== undefined) mergeTrackedToolInput(existing, ev.rawInput);
-        if (ev.kind || ev.name || ev.title) {
-          if (mappedName !== 'acp_step' || (ev.kind && ev.kind !== 'other')) {
-            existing.toolName = mappedName;
+        if (ev.kind || ev.name || ev.title || ev.rawInput !== undefined) {
+          const refreshedName = mapAcpToolKindToRegisteredName(
+            ev.kind,
+            ev.name ?? existing.rawName,
+            ev.title ?? existing.title,
+            existing.inputObj ?? ev.rawInput,
+          );
+          if (shouldUpdateTrackedToolName(existing.toolName, refreshedName, ev.kind)) {
+            existing.toolName = refreshedName;
           }
         }
         if (ev.status === 'completed') existing.status = 'done';
@@ -207,7 +226,7 @@ export class AcpStreamProjector {
       this.emitNow(conversationId, run);
     } else if (ev.type === 'tool_call_update') {
       const existing = run.toolsById.get(ev.callId);
-      const mappedName = mapAcpToolKindToRegisteredName(ev.kind, ev.name, ev.title);
+      const mappedName = mapAcpToolKindToRegisteredName(ev.kind, ev.name, ev.title, ev.rawInput);
       if (!existing) {
         run.toolOrder.push(ev.callId);
         const title = ev.title || ev.name || '外部步骤';
@@ -215,6 +234,7 @@ export class AcpStreamProjector {
         run.toolsById.set(ev.callId, {
           callId: ev.callId,
           toolName: mappedName,
+          ...(ev.name ? { rawName: ev.name } : {}),
           title,
           status: ev.status === 'failed' ? 'error' : ev.status === 'completed' ? 'done' : 'running',
           startedAt: Date.now(),
@@ -225,12 +245,20 @@ export class AcpStreamProjector {
         });
       } else {
         if (ev.title) existing.title = ev.title;
+        if (ev.name) existing.rawName = ev.name;
         if (ev.rawInput !== undefined) mergeTrackedToolInput(existing, ev.rawInput); else if (ev.title && existing.inputObj) {
           existing.inputObj.title = ev.title;
         }
-        if (ev.kind || ev.name || ev.title) {
-          const updatedName = mapAcpToolKindToRegisteredName(ev.kind, ev.name, ev.title);
-          if (updatedName !== 'acp_step' || ev.kind) existing.toolName = updatedName;
+        if (ev.kind || ev.name || ev.title || ev.rawInput !== undefined) {
+          const updatedName = mapAcpToolKindToRegisteredName(
+            ev.kind,
+            ev.name ?? existing.rawName,
+            ev.title ?? existing.title,
+            existing.inputObj ?? ev.rawInput,
+          );
+          if (shouldUpdateTrackedToolName(existing.toolName, updatedName, ev.kind)) {
+            existing.toolName = updatedName;
+          }
         }
         if (ev.output !== undefined) existing.output = ev.output;
         if (ev.isError) existing.isError = true;
