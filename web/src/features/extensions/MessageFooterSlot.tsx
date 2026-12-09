@@ -1,5 +1,6 @@
 import React from 'react';
 import { evaluateMessageFooterBadges } from '../../lib/extExpr';
+import { useI18n } from '../../lib/i18n';
 import type { EntryTelemetry, ExtensionView, UiTone } from '../../types';
 
 export interface MessageFooterSlotProps {
@@ -24,7 +25,8 @@ const FOOTER_TONE_CLASS: Record<UiTone, string> = {
  */
 export const MessageFooterSlot: React.FC<MessageFooterSlotProps> = React.memo(
   function MessageFooterSlot({ extensions, botId, telemetry, trailingActions }) {
-    const badges = evaluateMessageFooterBadges(extensions, botId, telemetry);
+    const { locale } = useI18n();
+    const badges = evaluateMessageFooterBadges(extensions, botId, telemetry, locale);
     if (badges.length === 0) return null;
 
     return (

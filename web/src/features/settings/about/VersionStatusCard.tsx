@@ -141,21 +141,25 @@ export const VersionStatusCard: React.FC<VersionStatusCardProps> = ({
   }
 
   const latestLabel = updateResult?.latestVersion ? `v${updateResult.latestVersion}` : '';
-  const ahead = Boolean(updateResult?.aheadOfLatestRelease);
-  // 分支通道比的不是发版：分支尖只是分支尖，所以措辞里不出现「发版」。notice 由服务端按通道生成，
-  // 前端只负责显示，避免同一件事在 CLI / 网页两处各写一套说法。
+  // 分支通道比的不是发版：分支尖只是分支尖，所以措辞里不出现「发版」。服务端 `notice` 是给 CLI 的
+  // 中文句子，网页按结构化字段自行取词，避免把中文原样印到别的语言界面。
   const isBranch = updateResult?.channel === 'branch';
-  const notice = updateResult?.notice;
-  const title = notice ? (isBranch ? t('settings.about.upToDateBranch') : t('settings.about.upToDateRelease')) : ahead ? t('settings.about.upToDateRelease') : t('settings.about.upToDateCurrent');
-  const detail = notice
-    ? notice
-    : ahead
+  const aheadOfRelease = Boolean(updateResult?.aheadOfLatestRelease);
+  const aheadOfTarget = Boolean(updateResult?.aheadOfTarget);
+  const title = isBranch
+    ? t('settings.about.upToDateBranch')
+    : aheadOfRelease
+      ? t('settings.about.upToDateRelease')
+      : t('settings.about.upToDateCurrent');
+  const detail = isBranch
+    ? aheadOfTarget
+      ? t('settings.about.upToDateAheadBranch', { ref: updateResult?.targetRef ?? latestLabel })
+      : t('settings.about.upToDateBranchDetail', { ref: updateResult?.targetRef ?? latestLabel })
+    : aheadOfRelease
       ? t('settings.about.upToDateAhead', { ver: latestLabel })
-      : isBranch
-        ? t('settings.about.upToDateBranchDetail', { ref: updateResult?.targetRef ?? latestLabel })
-        : latestLabel
-          ? t('settings.about.upToDateVerDetail', { ver: latestLabel })
-          : t('settings.about.upToDateGeneric');
+      : latestLabel
+        ? t('settings.about.upToDateVerDetail', { ver: latestLabel })
+        : t('settings.about.upToDateGeneric');
 
   return (
     <div className="flex items-center justify-between p-3.5 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">

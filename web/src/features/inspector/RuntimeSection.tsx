@@ -36,6 +36,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   supportsAcpUsage = true,
   developerMode = false,
 }) => {
+  const { t, locale } = useI18n();
   // `ChatArea` 用 `liveControlEqual` 订阅，token 帧交回的是上一份对象（#676）：`partial` 等流式字段
   // 停在旧值，再原样传给这里。自己订阅整份 `threads.live`（默认 `Object.is`），store 里有 live 就以它为准，
   // 于是 token 只重画这一块，不倒流回 ChatArea。`liveState` prop 留给不灌 store 的 `renderUi` / 组件测试。
@@ -65,8 +66,8 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
 
   // 由已启用扩展通过 ui.runtimeMetrics 声明的运行指标卡（例如内置 perf-metrics 扩展）；ACP Bot 拿不到故跳过
   const { cards: metricCards, summaryParts: metricSummaryParts } = useMemo(
-    () => (isAcpBot ? { cards: [], summaryParts: [] } : evaluateRuntimeMetricCards(extensions, botId, live)),
-    [isAcpBot, extensions, botId, live],
+    () => (isAcpBot ? { cards: [], summaryParts: [] } : evaluateRuntimeMetricCards(extensions, botId, live, locale)),
+    [isAcpBot, extensions, botId, live, locale],
   );
 
   // 压缩状态
@@ -74,7 +75,6 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   const compactionFailure = live?.compactionFailure;
 
   // 本轮提示词与系统提示词（T-i / R-18）：只在开发者视图里拉。一轮跑完（`running` 真→假）重拉一次；ACP Bot 跳过。
-  const { t } = useI18n();
   const [promptPreview, setPromptPreview] = useState<PromptPreviewView | null>(null);
   const [promptLoading, setPromptLoading] = useState(false);
   const [promptError, setPromptError] = useState<string | null>(null);

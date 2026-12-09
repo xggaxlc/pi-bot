@@ -15,6 +15,8 @@ import { ExtensionHostService } from '../src/runtime/extension-host.js';
 import { readZip } from '../src/util/zip.js';
 import { h, importWeb, renderUi } from './helpers/web.js';
 
+const i18n = await importWeb<{ setLocalePreference: (pref: string) => void }>('lib/i18n');
+
 function makeTmpDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
@@ -22,6 +24,8 @@ function makeTmpDir(prefix: string): string {
 test('built-in perf-metrics extension: discovery, delete protection, export, inspect/clone, and full UI rendering', async (t) => {
   const tmp = makeTmpDir('pi-bot-builtin-perf-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  i18n.setLocalePreference('zh-Hans');
+  t.after(() => i18n.setLocalePreference('zh-Hans'));
 
   const extensionsDir = path.join(tmp, 'extensions');
   const draftsDir = path.join(tmp, 'drafts');
@@ -109,6 +113,14 @@ test('built-in perf-metrics extension: discovery, delete protection, export, ins
   const { RuntimeSection } = await importWeb('features/inspector/RuntimeSection.tsx');
   const { MessageFooterSlot } = await importWeb('features/extensions/MessageFooterSlot.tsx');
   const { ExtensionsTabView } = await importWeb('features/settings/ExtensionsTab.tsx');
+  const { evaluateRuntimeMetricCards } = await importWeb<{
+    evaluateRuntimeMetricCards: (
+      extensions: unknown[],
+      botId: string,
+      liveState: unknown,
+      locale?: string,
+    ) => { summaryParts: string[] };
+  }>('lib/extExpr');
 
   const liveState = {
     conversationId: 'conv-1',
@@ -148,6 +160,30 @@ test('built-in perf-metrics extension: discovery, delete protection, export, ins
   assert.ok(htmlEnabled.includes('45.6'));
   assert.ok(htmlEnabled.includes('tok/s'));
   assert.ok(htmlEnabled.includes('速度'));
+
+  // 4a-en. Switching the UI language localizes only the built-in perf-metrics strings.
+  i18n.setLocalePreference('en');
+  const htmlEnabledEn = await renderUi(
+    h(RuntimeSection, {
+      liveState,
+      extensions: perfOnlyExtensions(),
+      botId: 'bot-a',
+      developerMode: false,
+    }),
+  );
+  assert.ok(htmlEnabledEn.includes('Cache hit rate'));
+  assert.ok(htmlEnabledEn.includes('Time to first token'));
+  assert.ok(htmlEnabledEn.includes('Output speed'));
+  const summaryEn = evaluateRuntimeMetricCards(perfOnlyExtensions(), 'bot-a', liveState, 'en').summaryParts;
+  assert.ok(summaryEn.includes('Cache 82.4%'), 'collapsed summary prefix should be English');
+  assert.ok(summaryEn.includes('TTFT 1.4s'), 'TTFT summary prefix should be English');
+  const summaryZh = evaluateRuntimeMetricCards(perfOnlyExtensions(), 'bot-a', liveState, 'zh-Hans').summaryParts;
+  assert.ok(summaryZh.includes('缓存 82.4%'));
+  assert.ok(summaryZh.includes('首字 1.4s'));
+  assert.equal(htmlEnabledEn.includes('缓存'), false);
+  assert.equal(htmlEnabledEn.includes('首字'), false);
+  assert.equal(htmlEnabledEn.includes('速度'), false);
+  i18n.setLocalePreference('zh-Hans');
 
   // 4b. Empty liveState renders em-dash cleanly without NaN/undefined
   const htmlEmpty = await renderUi(
@@ -203,6 +239,31 @@ test('built-in perf-metrics extension: discovery, delete protection, export, ins
   assert.ok(htmlFooter.includes('1.4s'));
   assert.ok(htmlFooter.includes('45.6 tok/s'));
   assert.ok(htmlFooter.includes('3 次'));
+
+  // 4c-en. Footer labels, tooltips and the tool-count unit follow English; units stay as-is.
+  const cfgEnRes = await app.request('/api/extensions/perf-metrics/state', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      config: { showCacheHit: true, showMessageFooter: true, showToolCalls: true },
+      scope: { scope: 'selected', bots: ['bot-a'] },
+    }),
+  });
+  assert.equal(cfgEnRes.status, 200);
+  i18n.setLocalePreference('en');
+  const htmlFooterEn = await renderUi(
+    h(MessageFooterSlot, { extensions: perfOnlyExtensions(), botId: 'bot-a', telemetry }),
+  );
+  assert.ok(htmlFooterEn.includes('Cache read 33.0k tokens'), 'cache tooltip prefix should be English');
+  assert.ok(htmlFooterEn.includes('Time to first token (TTFT)'));
+  assert.ok(htmlFooterEn.includes('Generation speed (TPS)'));
+  assert.ok(htmlFooterEn.includes('Tool calls this turn'));
+  assert.ok(htmlFooterEn.includes('45.6 tok/s'), 'units stay untranslated');
+  assert.ok(htmlFooterEn.includes('3 calls'));
+  assert.equal(htmlFooterEn.includes('缓存'), false);
+  assert.equal(htmlFooterEn.includes('首字'), false);
+  assert.equal(htmlFooterEn.includes('次'), false);
+  i18n.setLocalePreference('zh-Hans');
 
   // 4d. Bot outside selected scope sees zero runtime metric cards
   const htmlOtherBot = await renderUi(
@@ -316,6 +377,7 @@ test('ui.runtimeMetrics is completely general: any extension can declare custom 
   assert.equal(valid.ok, true);
 
   const { RuntimeSection } = await importWeb('features/inspector/RuntimeSection.tsx');
+  i18n.setLocalePreference('en');
   const html = await renderUi(
     h(RuntimeSection, {
       liveState: { conversationId: 'conv-1', running: true, partial: '', tools: [], turns: 20, maxTurns: 100 },
@@ -342,7 +404,8 @@ test('ui.runtimeMetrics is completely general: any extension can declare custom 
   assert.ok(html.includes('data-ui="turn-ratio"'));
   assert.ok(html.includes('data-ext-id="custom-runtime-meter"'));
   assert.ok(html.includes('data-span-full="true"'));
-  assert.ok(html.includes('轮次占比'));
+  assert.ok(html.includes('轮次占比'), '第三方扩展的 label 不走内置翻译，英语界面仍显示作者原文');
   assert.ok(html.includes('20%'));
   assert.ok(html.includes('text-amber-600'));
+  i18n.setLocalePreference('zh-Hans');
 });

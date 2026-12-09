@@ -1,7 +1,7 @@
 import React from 'react';
 import { Check, ChevronDown, Clock, Copy, Cpu, GitCommit, HardDrive, Layers, Network } from 'lucide-react';
 import type { SystemVersionInfo } from '../../../types';
-import { useI18n } from '../../../lib/i18n';
+import { formatUptime, useI18n } from '../../../lib/i18n';
 
 interface SystemVersionGridProps {
   versionInfo: SystemVersionInfo | null;
@@ -14,7 +14,7 @@ export const SystemVersionGrid: React.FC<SystemVersionGridProps> = ({
   copiedKey,
   onCopy,
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   return (
   <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 shadow-[var(--shadow-xs)] space-y-3.5">
     <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
@@ -31,7 +31,9 @@ export const SystemVersionGrid: React.FC<SystemVersionGridProps> = ({
           </span>
         </div>
         <div className="text-xs font-semibold text-[var(--text-primary)] tracking-tight break-all">
-          {versionInfo?.uptimeFormatted || t('settings.about.justStarted')}
+          {versionInfo && Number.isFinite(versionInfo.uptime)
+            ? formatUptime(versionInfo.uptime, locale)
+            : t('settings.about.justStarted')}
         </div>
       </div>
 
