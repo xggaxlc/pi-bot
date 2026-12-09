@@ -12,7 +12,7 @@ import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { DialogShell } from '../../ui/DialogShell';
 import { Button } from '../../ui/Button';
 import { Switch } from '../../ui/Switch';
-import { useI18n } from '../../lib/i18n';
+import { resolveLocalizedText, useI18n, type LocalizedText } from '../../lib/i18n';
 
 interface ScheduleTaskModalProps {
   open: boolean;
@@ -85,13 +85,13 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [submitted, setSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<LocalizedText | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setTouched({});
     setSubmitted(false);
-    setError('');
+    setError(null);
 
     if (editingSchedule) {
       setTitle(editingSchedule.title);
@@ -153,7 +153,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitted(true);
-    setError('');
+    setError(null);
     if (!bot) return;
     if (titleError || promptError || scheduleError) return;
 
@@ -175,7 +175,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
     } else {
       const parsedAt = new Date(atLocal).getTime();
       if (!Number.isFinite(parsedAt)) {
-        setError(t('ws.schedForm.errAtInvalid'));
+        setError({ key: 'ws.schedForm.errAtInvalid' });
         return;
       }
       payload.atMs = parsedAt;
@@ -511,7 +511,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
 
         {error && (
           <div className="rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
-            {error}
+            {resolveLocalizedText(error, t)}
           </div>
         )}
 

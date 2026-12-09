@@ -22,7 +22,7 @@ import {
 } from '../../lib/api';
 import type { EnvironmentProbeResult, RemoteEnvironment } from '../../types';
 import { Switch } from '../../ui/Switch';
-import { getIntlLocale, useI18n } from '../../lib/i18n';
+import { getIntlLocale, resolveLocalizedText, useI18n, type LocalizedText } from '../../lib/i18n';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditEnvironmentModal } from './EditEnvironmentModal';
 
@@ -31,7 +31,7 @@ export const EnvironmentsTab: React.FC = () => {
   const [environments, setEnvironments] = useState<RemoteEnvironment[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedText | null>(null);
 
   // 维护每台机器正在执行探测的 AbortController
   const probeControllersRef = useRef<Map<string, AbortController>>(new Map());
@@ -121,7 +121,7 @@ export const EnvironmentsTab: React.FC = () => {
         );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('env.loadFailed'));
+      setError(err instanceof Error ? err.message : { key: 'env.loadFailed' });
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -161,7 +161,7 @@ export const EnvironmentsTab: React.FC = () => {
         cancelProbeFor(env.id);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('env.toggleFailed'));
+      setError(err instanceof Error ? err.message : { key: 'env.toggleFailed' });
     } finally {
       setTogglingId(null);
     }
@@ -170,7 +170,7 @@ export const EnvironmentsTab: React.FC = () => {
   // 触发测试连接
   const handleProbe = async (env: RemoteEnvironment) => {
     if (!env.enabled) {
-      setError(t('env.disabledErr'));
+      setError({ key: 'env.disabledErr' });
       return;
     }
 
@@ -223,7 +223,7 @@ export const EnvironmentsTab: React.FC = () => {
       });
       await handleProbe(env);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('env.acceptFail'));
+      setError(err instanceof Error ? err.message : { key: 'env.acceptFail' });
       // 409 host_key_mismatch（D229）：卡片上的指纹已过期，再点也只会继续 409。清掉旧的待确认块并重新探测，
       // 让用户核对服务端此刻扫到的新指纹。
       if ((err as { code?: unknown } | null)?.code === 'host_key_mismatch') {
@@ -251,7 +251,7 @@ export const EnvironmentsTab: React.FC = () => {
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('env.refreshFail'));
+      setError(err instanceof Error ? err.message : { key: 'env.refreshFail' });
     }
   };
 
@@ -269,7 +269,7 @@ export const EnvironmentsTab: React.FC = () => {
       await loadEnvironmentsList(true);
       setConfirmState({ open: false, env: null, loading: false });
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('env.deleteFail'));
+      setError(err instanceof Error ? err.message : { key: 'env.deleteFail' });
       setConfirmState((prev) => ({ ...prev, loading: false }));
     }
   };
@@ -323,7 +323,7 @@ export const EnvironmentsTab: React.FC = () => {
       {error && (
         <div className="flex items-start gap-2 p-3 rounded-[var(--radius-md)] bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs">
           <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-          <div className="flex-1">{error}</div>
+          <div className="flex-1">{resolveLocalizedText(error, t)}</div>
         </div>
       )}
 

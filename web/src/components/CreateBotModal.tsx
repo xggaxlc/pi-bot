@@ -6,7 +6,7 @@ import { AvatarColorPicker } from './AvatarColorPicker';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../lib/botIcons';
 import { DialogShell } from '../ui/DialogShell';
 import { Button } from '../ui/Button';
-import { useI18n } from '../lib/i18n';
+import { resolveLocalizedText, useI18n, type LocalizedText } from '../lib/i18n';
 
 interface CreateBotModalProps {
   open: boolean;
@@ -51,7 +51,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
   const [color, setColor] = useState(DEFAULT_BOT_COLOR);
   const [soul, setSoul] = useState('');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<LocalizedText | null>(null);
 
   /** 记录上一次由模板预填的名字，用于判断用户是否修改过名字 */
   const lastFilledTemplateName = useRef('');
@@ -130,12 +130,12 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
     e.preventDefault();
     if (!name.trim() || loading) return;
     if (mode === 'acp' && !selectedAcpId) {
-      setError(t('dialogs.createBot.selectAcpError'));
+      setError({ key: 'dialogs.createBot.selectAcpError' });
       return;
     }
 
     setLoading(true);
-    setError('');
+    setError(null);
     try {
       await onCreate({
         name: name.trim(),
@@ -152,7 +152,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
       setMode('standard');
       lastFilledTemplateName.current = '';
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('dialogs.createBot.failed'));
+      setError(err instanceof Error ? err.message : { key: 'dialogs.createBot.failed' });
     } finally {
       setLoading(false);
     }
@@ -330,7 +330,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
         {error && (
           <p role="alert" className="flex items-start gap-1.5 rounded-[var(--radius-md)] bg-rose-500/10 border border-rose-500/20 px-3 py-2 text-[11.5px] text-rose-600 dark:text-rose-400">
             <AlertCircle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
-            <span>{error}</span>
+            <span>{resolveLocalizedText(error, t)}</span>
           </p>
         )}
       </form>

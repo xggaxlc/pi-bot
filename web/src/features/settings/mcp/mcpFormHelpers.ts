@@ -1,4 +1,4 @@
-import { t } from '../../../lib/i18n';
+import type { LocalizedMessage } from '../../../lib/i18n';
 import type {
   McpOAuthClientRegistration,
   McpOAuthConfig,
@@ -262,14 +262,14 @@ export type ParsedMcpJsonResult =
     }
   | {
       ok: false;
-      error: string;
+      error: LocalizedMessage;
     };
 
 export function parseMcpJsonPaste(val: string): ParsedMcpJsonResult {
   try {
     const parsed = JSON.parse(val) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { ok: false, error: t('mcp.form.errNotObject') };
+      return { ok: false, error: { key: 'mcp.form.errNotObject' } };
     }
 
     let targetKey = '';
@@ -298,7 +298,7 @@ export function parseMcpJsonPaste(val: string): ParsedMcpJsonResult {
     }
 
     if (!targetConfig) {
-      return { ok: false, error: t('mcp.form.errNoServer') };
+      return { ok: false, error: { key: 'mcp.form.errNoServer' } };
     }
 
     const callTimeoutMs =
@@ -340,8 +340,8 @@ export function parseMcpJsonPaste(val: string): ParsedMcpJsonResult {
       };
     }
 
-    return { ok: false, error: t('mcp.form.errNoCmdOrUrl') };
+    return { ok: false, error: { key: 'mcp.form.errNoCmdOrUrl' } };
   } catch {
-    return { ok: false, error: t('mcp.form.errInvalidJson') };
+    return { ok: false, error: { key: 'mcp.form.errInvalidJson' } };
   }
 }
