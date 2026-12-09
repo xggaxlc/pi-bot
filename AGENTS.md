@@ -7,3 +7,7 @@
 - **生产只读**：生产目录与数据严禁修改、构建、`npm install`、`commit` 或重启（`git status` 必须保持干净），除非**本会话**用户明确要求。禁止 `git push --force`、`reset --hard`、`clean -fd`、连接 `~/.ssh/config` 主机。
 - **隔离测试**：起实例用 `PI_BOT_DATA=$(mktemp -d)` 与 `PI_BOT_PORT>=3400`；只 kill 自己 PID，禁止 `pkill`；临时文件放 `scratch/`，禁止写或读工作区外文件（过期边界测试一律注入时钟，禁止赌墙钟）。
 - **协作与门禁**：单任务独立 worktree + 分支 + PR；谁写不自合 PR。日常开发与提 PR 交付前过 `npm run check:fast`（静态全检 + 改动相关测试）并补跑本次新增或核心专项测试；全量 `npm run check` 仅在 CI 与正式发版前跑一次（改前端单独验证用 `npm run check:web`，禁用 `build:web` 作检查；改提示词/工具描述跑 `npm run prompt:snapshot -- --update`；改 `bot.db` 结构须 bump `BOT_DB_SCHEMA_VERSION` 并跑 `npm run db:schema-snapshot -- --update`）。
+
+## 2. CHANGELOG 写法
+
+- 发版时的 CHANGELOG 只留「更新内容」。上面几句中文只写这一版新增的功能和废弃的东西，bug 不重复。下面逐行列出提交标题（第一行，可带 PR 号）。不要写「升级须知」和「技术细节」。平时 PR 不改 CHANGELOG。

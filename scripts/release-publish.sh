@@ -2,7 +2,7 @@
 #
 # release-publish.sh — 发版「发布」阶段，一条命令跑完：
 #   relay 取 release 分支 → 校验前置条件 → 校验纯快进 → push master →
-#   打 annotated tag → push tag → 抽 CHANGELOG 三段当 Release notes → gh release create → 清理 relay 临时 ref
+#   打 annotated tag → push tag → 抽 CHANGELOG 本版本的更新内容当 Release notes → gh release create → 清理 relay 临时 ref
 #
 # 用法（在能访问 GitHub 与来源机器的机器上跑）：
 #   bash scripts/release-publish.sh --version 0.40.25 --source mac
@@ -140,7 +140,7 @@ for (let i = start + 1; i < lines.length; i += 1) {
   if (/^## v[0-9]/.test(lines[i])) { end = i; break; }
 }
 const section = lines.slice(start + 1, end).join('\n').replace(/^\s*\n/, '').replace(/\s+$/, '');
-for (const heading of ['### 更新内容', '### 升级须知', '### 技术细节']) {
+for (const heading of ['### 更新内容']) {
   if (!section.includes(heading)) {
     console.error(`\`## v${VERSION}\` 段落缺 ${heading}`);
     process.exit(1);

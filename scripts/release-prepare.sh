@@ -12,7 +12,7 @@
 # 完整说明见 `bash scripts/release-prepare.sh --help`。
 #
 # 约定：
-#   * --notes 只含三段正文（### 更新内容 / ### 升级须知 / ### 技术细节），不含 `## vX — 日期` 标题行，标题由本脚本加。
+#   * --notes 只含「### 更新内容」一段正文，不含 `## vX — 日期` 标题行，标题由本脚本加。
 #   * notes 里「发版门禁」那一行写成占位：`- 发版门禁（{{COMMIT}}）：{{GATE}}`，
 #     {{COMMIT}} 换成门禁所跑的基线提交短 sha，{{GATE}} 换成门禁真实数字那一句。
 #   * 除 {{COMMIT}} / {{GATE}} 外不允许出现任何占位符；回填后仍残留就报错退出。
@@ -32,7 +32,7 @@ usage() {
 
 必填：
   --version X.Y.Z     目标版本号，必须严格大于当前 package.json 里的版本
-  --notes <file>      只含三段正文的 markdown（### 更新内容 / ### 升级须知 / ### 技术细节）
+  --notes <file>      只含「### 更新内容」一段正文的 markdown
 
 选项：
   --slug <name>       临时 worktree 目录名，默认 release-v<version>
@@ -139,8 +139,6 @@ say "基线 $BASE_REF = $base_short（当前版本 $base_version → 目标 $VER
 # ---------- 3. 校验 notes ----------
 say "校验 notes（$NOTES）"
 grep -q '^### 更新内容' "$NOTES" || die "notes 缺少「### 更新内容」段"
-grep -q '^### 升级须知' "$NOTES" || die "notes 缺少「### 升级须知」段"
-grep -q '^### 技术细节' "$NOTES" || die "notes 缺少「### 技术细节」段"
 if grep -qE '^##[[:space:]]+v[0-9]' "$NOTES"; then
   die "notes 里不要写 \`## vX — 日期\` 标题行，脚本会自己加"
 fi
@@ -229,7 +227,7 @@ say "清空 CHANGELOG 的「未发布」段（避免与新版段落重复）"
 node "$wt_path/scripts/changelog-reset-unreleased.mjs" "$wt_path/CHANGELOG.md" \
   || die "清理 CHANGELOG 未发布段失败"
 
-say "在 CHANGELOG.md 顶部插入 $heading 三段（顺序硬约束：先 bump + 写 CHANGELOG，再跑门禁）"
+say "在 CHANGELOG.md 顶部插入 $heading 的「### 更新内容」段（顺序硬约束：先 bump + 写 CHANGELOG，再跑门禁）"
 REL_VERSION="$VERSION" REL_DATE="$rel_date" REL_NOTES="$NOTES" REL_CHANGELOG="$wt_path/CHANGELOG.md" node <<'NODE'
 const fs = require('node:fs');
 const { REL_VERSION, REL_DATE, REL_NOTES, REL_CHANGELOG } = process.env;
