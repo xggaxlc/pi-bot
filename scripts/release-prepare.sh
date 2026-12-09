@@ -2,7 +2,7 @@
 #
 # release-prepare.sh — 发版「准备」阶段，一条命令跑完：
 #   建临时 worktree → npm ci → bump 版本 → 插 CHANGELOG 段落 → 全量门禁 →
-#   回填门禁真实数字 → commit → 建 release-vX.Y.Z 分支
+#   commit → 建 release-vX.Y.Z 分支
 #
 # 用法：
 #   bash scripts/release-prepare.sh --version 0.40.25 --notes /tmp/notes-0.40.25.md
@@ -13,9 +13,8 @@
 #
 # 约定：
 #   * --notes 只含「### 更新内容」一段正文，不含 `## vX — 日期` 标题行，标题由本脚本加。
-#   * notes 里「发版门禁」那一行写成占位：`- 发版门禁（{{COMMIT}}）：{{GATE}}`，
-#     {{COMMIT}} 换成门禁所跑的基线提交短 sha，{{GATE}} 换成门禁真实数字那一句。
-#   * 除 {{COMMIT}} / {{GATE}} 外不允许出现任何占位符；回填后仍残留就报错退出。
+#   * notes 里不要出现任何占位符，也不要写「发版门禁」行（出现占位符即报错退出）；
+#     门禁结果不再回填进 CHANGELOG，只体现在门禁日志与 PREPARE_OK 输出里。
 #
 set -euo pipefail
 
@@ -39,8 +38,7 @@ usage() {
   --base <ref>        基线 ref，默认 origin/master
   --no-fetch          不自动 fetch origin master（默认会 fetch）
   --dry-run           只打印将执行的每一步与将写入的内容，不建 worktree、不改文件、不跑门禁
-  --skip-gate         跳过三条门禁（仅演练用，必须同时给 --gate-numbers）
-  --gate-numbers STR  演练用假数字，格式 "tests/pass/fail/skipped[/scenes]"，默认 scenes=5
+  --skip-gate         跳过三条门禁（仅演练用）
   -h, --help          显示本帮助
 
 成功时打印一行：PREPARE_OK version=… sha=… branch=… gate=…
@@ -54,7 +52,6 @@ BASE_REF="origin/master"
 DO_FETCH=1
 DRY_RUN=0
 SKIP_GATE=0
-GATE_NUMBERS=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -62,7 +59,6 @@ while [ $# -gt 0 ]; do
     --notes) NOTES="${2:-}"; shift 2 || die "--notes 缺少参数" ;;
     --slug) SLUG="${2:-}"; shift 2 || die "--slug 缺少参数" ;;
     --base) BASE_REF="${2:-}"; shift 2 || die "--base 缺少参数" ;;
-    --gate-numbers) GATE_NUMBERS="${2:-}"; shift 2 || die "--gate-numbers 缺少参数" ;;
     --no-fetch) DO_FETCH=0; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --skip-gate) SKIP_GATE=1; shift ;;
@@ -75,12 +71,6 @@ done
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--version 必须是 X.Y.Z 形式，收到：$VERSION"
 [ -n "$NOTES" ] || { usage >&2; die "缺少 --notes"; }
 [ -f "$NOTES" ] || die "--notes 文件不存在：$NOTES"
-if [ "$SKIP_GATE" -eq 1 ] && [ -z "$GATE_NUMBERS" ]; then
-  die "--skip-gate 仅演练用，必须同时用 --gate-numbers 给假数字（不允许退化成 0 或空）"
-fi
-if [ "$SKIP_GATE" -eq 0 ] && [ -n "$GATE_NUMBERS" ]; then
-  die "--gate-numbers 只能和 --skip-gate 一起用"
-fi
 
 # ---------- 定位仓库 ----------
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -142,11 +132,8 @@ grep -q '^### 更新内容' "$NOTES" || die "notes 缺少「### 更新内容」�
 if grep -qE '^##[[:space:]]+v[0-9]' "$NOTES"; then
   die "notes 里不要写 \`## vX — 日期\` 标题行，脚本会自己加"
 fi
-grep -q '发版门禁' "$NOTES" || die "notes 缺少「发版门禁」那一行，请写：- 发版门禁（{{COMMIT}}）：{{GATE}}"
-grep -q '{{COMMIT}}' "$NOTES" || die "notes 的「发版门禁」行缺少 {{COMMIT}} 占位符"
-grep -q '{{GATE}}' "$NOTES" || die "notes 的「发版门禁」行缺少 {{GATE}} 占位符"
-bad_tokens="$(grep -oE '\{\{[A-Za-z_]+\}\}' "$NOTES" | grep -vE '^\{\{(COMMIT|GATE)\}\}$' || true)"
-[ -z "$bad_tokens" ] || die "notes 里有不认识的占位符：$(printf '%s' "$bad_tokens" | tr '\n' ' ')（只支持 {{COMMIT}} / {{GATE}}）"
+bad_tokens="$(grep -oE '\{\{[A-Za-z_]+\}\}' "$NOTES" || true)"
+[ -z "$bad_tokens" ] || die "notes 里不要出现任何占位符：$(printf '%s' "$bad_tokens" | tr '\n' ' ')"
 
 rel_date="$(TZ=Asia/Shanghai date +%F)"
 heading="## v$VERSION — $rel_date"
@@ -164,19 +151,17 @@ if [ "$DRY_RUN" -eq 1 ]; then
 ----- BEGIN CHANGELOG SECTION -----
 $heading
 
-$(sed -e 's/{{COMMIT}}/'"$base_short"'/g' -e 's/{{GATE}}/<门禁真实数字>/g' "$NOTES")
+$(cat "$NOTES")
 ----- END CHANGELOG SECTION -----
 
   5) flock /tmp/pi-gate.lock 串行跑（日志落 $log_check 等）：
        npm run check
        npm run test:empty-home:all
        npm run prompt:snapshot
-  6) 从日志抽取 tests / pass / fail / skipped 与 prompt:snapshot 场景数，
-     把 {{COMMIT}} → $base_short、{{GATE}} → 真实数字回填进 CHANGELOG
-  7) 校验 CHANGELOG 无残留 \`{{...}}\` 占位符
-  8) git -c user.name=<作者> -c user.email=<邮箱> commit --no-verify -am "chore(release): v$VERSION"
-  9) git -C $repo_root branch release-v$VERSION <新 commit>
- 10) 打印 PREPARE_OK …
+  6) 校验 CHANGELOG 无残留占位符（notes 本就不允许占位符）
+  7) git -c user.name=<作者> -c user.email=<邮箱> commit --no-verify -am "chore(release): v$VERSION"
+  8) git -C $repo_root branch release-v$VERSION <新 commit>
+  9) 打印 PREPARE_OK …
 
 [dry-run] 没有建 worktree、没有改任何文件、没有跑门禁。
 EOF
@@ -246,31 +231,13 @@ node "$wt_path/scripts/changelog-reset-unreleased.mjs" --check "$wt_path/CHANGEL
   || die "CHANGELOG「未发布」段仍有条目，发版后会重复"
 
 # ---------- 9. 门禁 ----------
-build_gate_string() {
-  # $1..$4 = check 的 tests/pass/fail/skipped；$5..$8 = empty-home 同序；$9 = 场景数
-  local same
-  if [ "$1" = "$5" ] && [ "$2" = "$6" ] && [ "$3" = "$7" ] && [ "$4" = "$8" ]; then
-    same='同数'
-  else
-    same="$5 tests / $6 pass / $7 fail / $8 skipped"
-  fi
-  printf '`npm run check` %s tests / %s pass / %s fail / %s skipped；`test:empty-home:all` %s；`prompt:snapshot` %s 个场景与快照一致。' \
-    "$1" "$2" "$3" "$4" "$same" "$9"
-}
-
 gate_num() {
   awk -v k="$2" '$2 == k && $3 ~ /^[0-9]+$/ { v = $3 } END { if (v != "") print v }' "$1"
 }
 
 if [ "$SKIP_GATE" -eq 1 ]; then
-  warn "⏭  --skip-gate 演练模式：不跑门禁，门禁数字用 --gate-numbers 给的假值 $GATE_NUMBERS"
-  IFS='/' read -r gt gp gf gs gscenes <<< "$GATE_NUMBERS"
-  for v in "$gt" "$gp" "$gf" "$gs"; do
-    [[ "${v:-}" =~ ^[0-9]+$ ]] || die "--gate-numbers 格式应为 tests/pass/fail/skipped[/scenes]，收到：$GATE_NUMBERS"
-  done
-  gscenes="${gscenes:-5}"
-  [[ "$gscenes" =~ ^[0-9]+$ ]] || die "--gate-numbers 的场景数不是数字：$gscenes"
-  gate_str="$(build_gate_string "$gt" "$gp" "$gf" "$gs" "$gt" "$gp" "$gf" "$gs" "$gscenes")"
+  warn "⏭  --skip-gate 演练模式：不跑门禁，只验证 bump / CHANGELOG / commit 链路"
+  gate_field="skipped"
 else
   say "跑门禁（flock /tmp/pi-gate.lock 串行，日志 $log_prefix-*.log）"
   {
@@ -304,28 +271,11 @@ else
   [[ "${gscenes:-}" =~ ^[0-9]+$ ]] || die "prompt:snapshot 日志里找不到「N 个场景与快照一致」：$log_prompt"
   [ "$gf" = "0" ] || die "npm run check 有 $gf 条失败（$log_check）"
   [ "$ef" = "0" ] || die "npm run test:empty-home:all 有 $ef 条失败（$log_empty）"
-  gate_str="$(build_gate_string "$gt" "$gp" "$gf" "$gs" "$et" "$ep" "$ef" "$es" "$gscenes")"
-  say "门禁数字：$gate_str"
+  say "门禁数字：check $gt/$gp/$gf/$gs，empty-home $et/$ep/$ef/$es，prompt:snapshot $gscenes 个场景"
+  gate_field="$gt/$gp/$gf/$gs"
 fi
 
-# ---------- 10. 回填 ----------
-say "回填 CHANGELOG 的「发版门禁」行（{{COMMIT}} → $base_short，{{GATE}} → 真实数字）"
-REL_COMMIT="$base_short" REL_GATE="$gate_str" REL_CHANGELOG="$wt_path/CHANGELOG.md" node <<'NODE'
-const fs = require('node:fs');
-const { REL_COMMIT, REL_GATE, REL_CHANGELOG } = process.env;
-const file = REL_CHANGELOG;
-let text = fs.readFileSync(file, 'utf8');
-for (const [token, value] of [['{{COMMIT}}', REL_COMMIT], ['{{GATE}}', REL_GATE]]) {
-  if (!text.includes(token)) throw new Error(`CHANGELOG 里找不到 ${token} 占位符（notes 被改过？）`);
-  text = text.split(token).join(value);
-}
-const leftover = text.match(/\{\{[A-Za-z_]+\}\}/g);
-if (leftover) throw new Error(`CHANGELOG 里还有残留占位符：${[...new Set(leftover)].join(' ')}`);
-fs.writeFileSync(file, text);
-NODE
-say "回填完成，无残留占位符"
-
-# ---------- 11. commit + 分支 ----------
+# ---------- 10. commit + 分支 ----------
 say "commit（--no-verify：全量门禁刚跑过）"
 author_name="${PI_BOT_RELEASE_AUTHOR_NAME:-xggaxlc}"
 author_email="${PI_BOT_RELEASE_AUTHOR_EMAIL:-905571995@qq.com}"
@@ -339,7 +289,7 @@ git -C "$repo_root" branch -q "release-v$VERSION" "$sha" \
 
 say "分支 release-v$VERSION → $(git -C "$repo_root" rev-parse --short=8 "release-v$VERSION")"
 echo
-echo "PREPARE_OK version=$VERSION sha=$sha branch=release-v$VERSION gate=$gt/$gp/$gf/$gs"
+echo "PREPARE_OK version=$VERSION sha=$sha branch=release-v$VERSION gate=$gate_field"
 echo
 say "下一步（跑 publish 的机器上）："
 echo "    bash scripts/release-publish.sh --version $VERSION --source <mac|jp-arm|来源路径>"
