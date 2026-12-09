@@ -215,7 +215,7 @@ test('runUpgrade detach persists finished:false in upgrade-status.json so pollin
   }
 });
 
-test('AboutTab: removes 4-step pipeline cards, hides PID/Commit/PI_BOT_DATA under collapsible 技术详情', async () => {
+test('AboutTab: removes 4-step pipeline cards, shows PID/Commit/PI_BOT_DATA directly without collapsible tech details', async () => {
   const source = readWebSource('features/settings/AboutTab.tsx');
   assert.doesNotMatch(source, /PIPELINE_STEPS/);
   assert.doesNotMatch(source, /类型与质量检查/);
@@ -225,8 +225,12 @@ test('AboutTab: removes 4-step pipeline cards, hides PID/Commit/PI_BOT_DATA unde
   assert.match(source, /getUpgradeStatus\(/);
 
   const html = await renderUi(h(AboutTab));
-  assert.ok(html.includes('data-testid="about-tech-details"'));
-  assert.ok(html.includes('技术详情'));
+  assert.ok(!html.includes('about-tech-details'));
+  assert.doesNotMatch(html, /<details[\s>]/);
+  assert.doesNotMatch(html, /技术详情/);
+  assert.ok(html.includes('PID'));
+  assert.ok(html.includes('当前提交'));
+  assert.ok(html.includes('数据存储目录'));
   assert.doesNotMatch(html, /durable 语义/);
   assert.doesNotMatch(html, /脱钩平滑热重载/);
   assert.doesNotMatch(html, /Vite/);
