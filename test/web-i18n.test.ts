@@ -12,7 +12,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { importWeb } from './helpers/web.js';
+import { importWeb, readWebSource } from './helpers/web.js';
+import { listWebSources } from './helpers/web-ast.js';
 
 const i18n = await importWeb<{
   matchLocaleTag: (tag: unknown) => string | null;
@@ -100,4 +101,23 @@ test('三种语言的 key 完全一致', () => {
     const actual = Object.keys(i18n.LOCALE_MESSAGES[locale] ?? {}).sort();
     assert.deepEqual(actual, expected, `${locale} 的 key 与 en 不一致`);
   }
+});
+
+test('源码里每个静态 t(\'key\') 都能在三种目录里查到', () => {
+  const missing: string[] = [];
+  const staticCall = /\bt\(\s*['"]([^'"]+)['"]/g;
+  for (const relative of listWebSources()) {
+    if (relative.startsWith('lib/i18n/')) continue;
+    const source = readWebSource(relative);
+    for (const match of source.matchAll(staticCall)) {
+      const key = match[1]!;
+      if (!/^[A-Za-z][\w.]*[A-Za-z0-9]$/.test(key)) continue;
+      for (const locale of ['en', 'zh-Hans', 'zh-Hant']) {
+        if (!(key in i18n.LOCALE_MESSAGES[locale])) {
+          missing.push(`${relative}: ${locale} 缺 ${key}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual([...new Set(missing)], [], '缺 key 时页面会直接显示 key 本身');
 });
