@@ -105,7 +105,9 @@ test('appendTopics keeps the server order and drops ids that are already loaded'
 
 test('the section shows the server total and a load-more affordance, not the loaded count', () => {
   assert.match(topicsSectionSource, /const totalCount = total > 0 \? total : topics\.length;/, '角标用真实总数');
-  assert.match(topicsSectionSource, /加载更多（已显示 \$\{topics\.length\} \/ \$\{totalCount\}）/, '按钮说明已显示多少 / 共多少');
+  assert.ok(topicsSectionSource.includes("t('ws.topics.loadMoreCount', { shown: topics.length, total: totalCount })"), '按钮用 loadMoreCount key 并传 shown/total');
+  const zhHansWorkspacePanelsSrc = readWebSource('lib/i18n/locales/zh-Hans/workspacePanels.ts');
+  assert.ok(zhHansWorkspacePanelsSrc.includes(`'ws.topics.loadMoreCount': "加载更多（已显示 {shown} / {total}）"`), 'zh-Hans 模板带 shown/total 占位且含已显示');
   assert.match(topicsSectionSource, /hasMore \?/, '按钮只在还有更老话题时出现');
   assert.match(topicsSectionSource, /onLoadMore\?\.\(\)/, '按钮真的接到加载更多');
 });
