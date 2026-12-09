@@ -256,7 +256,6 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   fetchTarget = fetchEditorTarget,
   openUri = openEditorUri,
 }) => {
-  const { t } = useI18n();
   const workspace = entry.workspace;
   const [openState, setOpenState] = useState<WorkspaceOpenState>({ status: 'idle' });
   const [copied, setCopied] = useState(false);
