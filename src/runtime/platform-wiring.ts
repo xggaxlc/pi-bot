@@ -536,6 +536,16 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     cancelFollowUpsForConversation: (conversationId) => followUps.cancelForConversation(conversationId),
     listRunningBackgroundJobsForConversation: (conversationId) =>
       backgroundJobs.listJobs({ conversationId, status: 'running', limit: 100 }).map(toRunningStopAllBgJob),
+    listRunningBackgroundJobsForBot: (botId) => {
+      // Every running job of this bot, paged to the end (#799): the reverse scope is only complete if this is.
+      const jobs: { conversationId: string }[] = [];
+      for (let offset = 0; ; offset += 500) {
+        const page = backgroundJobs.listJobs({ botId, status: 'running', limit: 500, offset });
+        jobs.push(...page);
+        if (page.length < 500) break;
+      }
+      return jobs;
+    },
     stopBackgroundJobsForConversation: async (conversationId, reason) =>
       (await backgroundJobs.stopForConversation(conversationId, reason)).map(toCancelledStopAllBgJob),
   });

@@ -89,6 +89,7 @@ export class BackgroundJobService {
     botId?: string;
     status?: BackgroundJobStatus | 'active' | 'all';
     limit?: number;
+    offset?: number;
   }): BackgroundJobRecord[] {
     return this.deps.db.listBackgroundJobs(input);
   }
