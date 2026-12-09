@@ -11,6 +11,7 @@ export function safeEqualToken(provided: string, expected: string): boolean {
 }
 
 export function writeJson(res: http.ServerResponse, status: number, body: unknown): void {
+  if (res.writableEnded || res.destroyed) return;
   const payload = JSON.stringify(body);
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',

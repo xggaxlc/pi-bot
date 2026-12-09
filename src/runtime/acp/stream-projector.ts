@@ -10,6 +10,16 @@ import {
 const LIVE_FLUSH_INTERVAL_MS = 60;
 const USAGE_CACHE_MAX = 256;
 
+function shouldUpdateTrackedToolName(current: string, next: string, evKind?: string): boolean {
+  if (next !== 'acp_step') {
+    if (next === 'mcp_call' && current !== 'acp_step' && current !== 'mcp_call') {
+      return false;
+    }
+    return true;
+  }
+  return Boolean(evKind && evKind !== 'other');
+}
+
 export interface TrackedDirectTool {
   callId: string;
   toolName: string;
@@ -201,9 +211,9 @@ export class AcpStreamProjector {
             ev.kind,
             ev.name ?? existing.rawName,
             ev.title ?? existing.title,
-            ev.rawInput ?? existing.inputObj,
+            existing.inputObj ?? ev.rawInput,
           );
-          if (refreshedName !== 'acp_step' || (ev.kind && ev.kind !== 'other')) {
+          if (shouldUpdateTrackedToolName(existing.toolName, refreshedName, ev.kind)) {
             existing.toolName = refreshedName;
           }
         }
@@ -244,9 +254,11 @@ export class AcpStreamProjector {
             ev.kind,
             ev.name ?? existing.rawName,
             ev.title ?? existing.title,
-            ev.rawInput ?? existing.inputObj,
+            existing.inputObj ?? ev.rawInput,
           );
-          if (updatedName !== 'acp_step' || ev.kind) existing.toolName = updatedName;
+          if (shouldUpdateTrackedToolName(existing.toolName, updatedName, ev.kind)) {
+            existing.toolName = updatedName;
+          }
         }
         if (ev.output !== undefined) existing.output = ev.output;
         if (ev.isError) existing.isError = true;

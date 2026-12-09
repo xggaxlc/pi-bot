@@ -24,6 +24,7 @@ import {
   AcpUsageView,
 } from '../../contracts/acp.js';
 import { ACP_AUTH_REQUIRED_MESSAGE } from '../../domain/acp-config.js';
+import { PIBOT_PLATFORM_MCP_SERVER_NAME } from '../acp-platform-bridge/types.js';
 import type { AcpTurnTokenUsage } from './manager/types.js';
 
 /** `fetch` used to be here: a URL fetch is an outbound request, not a read, so `read_only` must not allow it. */
@@ -582,8 +583,6 @@ export function extractToolUpdateOutput(update: {
   return undefined;
 }
 
-const PIBOT_PLATFORM_MCP_NAME = 'pibot-platform';
-
 export function supportsHttpMcp(init: InitializeResponse): boolean {
   return Boolean(init.agentCapabilities?.mcpCapabilities?.http);
 }
@@ -598,7 +597,7 @@ export function isAntigravityInit(init: InitializeResponse): boolean {
 function extractEagerPlatformMcpNames(mcpServers: readonly McpServer[]): string[] {
   const names: string[] = [];
   for (const server of mcpServers) {
-    if (server?.name === PIBOT_PLATFORM_MCP_NAME && !names.includes(server.name)) {
+    if (server?.name === PIBOT_PLATFORM_MCP_SERVER_NAME && !names.includes(server.name)) {
       names.push(server.name);
     }
   }

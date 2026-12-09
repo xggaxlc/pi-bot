@@ -111,14 +111,21 @@ function candidateToolTokens(raw?: string, allowWrapperTitle = false): string[] 
   return out;
 }
 
+const PLATFORM_MCP_SERVER_RE = /^pibot[-_]platform(?:[_-]\d+)?$/i;
+const PLATFORM_MCP_PREFIX_RE = /^mcp_+pibot[-_]platform(?:[_-]\d+)?_+/i;
+
+export function isPlatformMcpServerName(serverName?: string): boolean {
+  return typeof serverName === 'string' && PLATFORM_MCP_SERVER_RE.test(serverName.trim());
+}
+
 function extractKnownPlatformToolName(raw?: string, allowWrapperTitle = false): string | undefined {
   for (const token of candidateToolTokens(raw, allowWrapperTitle)) {
     if (KNOWN_PLATFORM_TOOL_NAMES.has(token)) return token;
-    const stripped = token.replace(/^mcp_+pibot[-_]platform_+/i, '');
+    const stripped = token.replace(PLATFORM_MCP_PREFIX_RE, '');
     if (KNOWN_PLATFORM_TOOL_NAMES.has(stripped)) return stripped;
     // agy 1.5.26+ renames colliding client MCP servers (e.g. `pibot-platform_2`) while keeping `mcp__<server>__<tool>`.
     const parts = token.split('__');
-    if (parts.length >= 3 && /^mcp$/i.test(parts[0]!) && /pibot[-_]platform/i.test(parts[1]!)) {
+    if (parts.length >= 3 && /^mcp$/i.test(parts[0]!) && isPlatformMcpServerName(parts[1]!)) {
       const rest = parts.slice(2).join('__');
       if (KNOWN_PLATFORM_TOOL_NAMES.has(rest)) return rest;
     }
@@ -180,7 +187,7 @@ function normalizeMcpSegment(value: string): string {
 function formatExternalMcpToolName(serverName: string | undefined, toolName: string): string {
   const toolPart = normalizeMcpSegment(toolName);
   if (!toolPart) return 'mcp_call';
-  if (/^mcp_/i.test(toolPart)) return toolPart;
+  if (/^mcp_/i.test(toolPart)) return toolPart.replace(/^mcp_+/i, 'mcp_');
   const serverPart = serverName ? normalizeMcpSegment(serverName) : '';
   return serverPart ? `mcp_${serverPart}_${toolPart}` : `mcp_${toolPart}`;
 }
@@ -191,7 +198,7 @@ function extractBuiltinOrMcpToolName(raw?: string, allowWrapperTitle = false): s
     const mapped = BUILTIN_ACP_TOOL_ALIASES[lower];
     if (mapped) return mapped;
     // 非平台 MCP 工具（如 mcp__playwright__click）：保留 mcp_ 前缀走「外部工具调用」
-    if (/^mcp_+/i.test(token) && !/^mcp_+pibot[-_]platform_+/i.test(token)) {
+    if (/^mcp_+/i.test(token) && !PLATFORM_MCP_PREFIX_RE.test(token)) {
       return token.replace(/^mcp_+/i, 'mcp_');
     }
   }
@@ -210,7 +217,8 @@ export function mapAcpToolKindToRegisteredName(
 ): string {
   const unwrapped = unwrapMcpToolCallInput(name, title, rawInput);
   if (unwrapped) {
-    const isPlatformServer = !unwrapped.serverName || /pibot[-_]platform/i.test(unwrapped.serverName);
+    const isPlatformServer =
+      unwrapped.serverName === undefined || isPlatformMcpServerName(unwrapped.serverName);
     if (isPlatformServer) {
       const knownWrapped = extractKnownPlatformToolName(unwrapped.toolName);
       if (knownWrapped) return knownWrapped;
@@ -276,9 +284,22 @@ export function serializePreviewArgs(rawInput: unknown, title?: string): { args?
   }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
 export function mergeTrackedToolInput(existing: PreviewableToolInput, rawInput: unknown): void {
-  const merged = serializePreviewArgs(rawInput, existing.title);
+  const fallbackTitle = existing.inputObj?.title !== undefined ? undefined : existing.title;
+  const merged = serializePreviewArgs(rawInput, fallbackTitle);
   if (!merged.inputObj) return;
-  existing.inputObj = { ...existing.inputObj, ...merged.inputObj };
-  existing.args = serializePreviewArgs(existing.inputObj, existing.title).args;
+  const nextObj: Record<string, unknown> = { ...existing.inputObj, ...merged.inputObj };
+  for (const key of ['Arguments', 'arguments', 'args'] as const) {
+    const prevNested = existing.inputObj?.[key];
+    const nextNested = merged.inputObj[key];
+    if (isPlainObject(prevNested) && isPlainObject(nextNested)) {
+      nextObj[key] = { ...prevNested, ...nextNested };
+    }
+  }
+  existing.inputObj = nextObj;
+  existing.args = serializePreviewArgs(existing.inputObj, fallbackTitle).args;
 }

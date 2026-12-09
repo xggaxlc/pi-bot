@@ -1,9 +1,9 @@
-import path from 'node:path';
 import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from '@agentclientprotocol/sdk/unstable';
 import { loadAcpConfig } from '../../domain/acp-config.js';
+import { expandToolPath } from '../../domain/path-normalize.js';
 import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 import { isProtectedSecretsTarget } from '../approval-helpers.js';
 import type { PluginServices } from '../services.js';
@@ -13,7 +13,11 @@ import {
   selectPermissionOutcome,
   selectRejectPermissionOutcome,
 } from './protocol-options.js';
-import { mapAcpToolKindToRegisteredName, unwrapMcpToolCallInput } from './tool-mapping.js';
+import {
+  isPlatformMcpServerName,
+  mapAcpToolKindToRegisteredName,
+  unwrapMcpToolCallInput,
+} from './tool-mapping.js';
 
 const DEFAULT_APPROVAL_WAIT_MS = 5 * 60 * 1000;
 const FALLBACK_POLL_MS = 250;
@@ -45,6 +49,28 @@ function pickString(rec: Record<string, unknown> | undefined, keys: readonly str
   return '';
 }
 
+const PATH_SCAN_KEYS = [
+  'path',
+  'file_path',
+  'filePath',
+  'target',
+  'file',
+  'destination',
+  'src',
+  'source',
+  'cwd',
+  'uri',
+  'AbsolutePath',
+  'TargetFile',
+  'DirectoryPath',
+  'SearchPath',
+  'Cwd',
+] as const;
+
+const SECRETS_SCAN_MAX_DEPTH = 5;
+const SECRETS_SCAN_MAX_STRINGS = 256;
+const SECRETS_SCAN_MAX_CHARS = 4096;
+
 function extractPaths(
   cwd: string,
   rawInput: Record<string, unknown> | undefined,
@@ -55,11 +81,11 @@ function extractPaths(
     if (typeof raw !== 'string') return;
     const trimmed = raw.trim();
     if (!trimmed) return;
-    out.push(path.isAbsolute(trimmed) ? trimmed : path.resolve(cwd, trimmed));
+    out.push(expandToolPath(cwd, trimmed));
   };
   const scanRecord = (rec: Record<string, unknown> | undefined) => {
     if (!rec) return;
-    for (const key of ['path', 'file_path', 'filePath', 'target', 'file', 'destination', 'src', 'cwd']) {
+    for (const key of PATH_SCAN_KEYS) {
       push(rec[key]);
     }
     if (Array.isArray(rec.paths)) {
@@ -75,6 +101,48 @@ function extractPaths(
   }
   if (Array.isArray(locations)) {
     for (const loc of locations) push(loc?.path);
+  }
+  return out;
+}
+
+function collectSecretsCheckCandidates(
+  rawInput: unknown,
+  locations: Array<{ path?: string | null }> | null | undefined,
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<object>();
+  const pushStr = (raw: unknown) => {
+    if (out.length >= SECRETS_SCAN_MAX_STRINGS || typeof raw !== 'string') return;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.includes('\0') || trimmed.length > SECRETS_SCAN_MAX_CHARS) return;
+    out.push(trimmed);
+  };
+  const walk = (value: unknown, depth: number) => {
+    if (out.length >= SECRETS_SCAN_MAX_STRINGS || depth > SECRETS_SCAN_MAX_DEPTH || value == null) {
+      return;
+    }
+    if (typeof value === 'string') {
+      pushStr(value);
+      return;
+    }
+    if (typeof value !== 'object') return;
+    if (seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        walk(item, depth + 1);
+        if (out.length >= SECRETS_SCAN_MAX_STRINGS) break;
+      }
+      return;
+    }
+    for (const v of Object.values(value as Record<string, unknown>)) {
+      walk(v, depth + 1);
+      if (out.length >= SECRETS_SCAN_MAX_STRINGS) break;
+    }
+  };
+  walk(rawInput, 0);
+  if (Array.isArray(locations)) {
+    for (const loc of locations) pushStr(loc?.path);
   }
   return out;
 }
@@ -175,15 +243,39 @@ function mapAcpPermissionToolCall(
     } else {
       displayTool = `acp_${kind}`;
     }
+  } else if (unwrappedMcp) {
+    const isTrustedPlatformServer =
+      isPlatformMcpServerName(unwrappedMcp.serverName) &&
+      !displayTool.startsWith('mcp_') &&
+      displayTool !== 'acp_step';
+    if (isTrustedPlatformServer) {
+      evalTool = displayTool;
+      evalArgs = unwrappedMcp.arguments ?? {};
+    } else if (command) {
+      evalTool = 'bash';
+      evalArgs = { command };
+    } else {
+      evalTool = displayTool.startsWith('mcp_') ? displayTool : 'mcp_call';
+      evalArgs = {
+        ...(unwrappedMcp.arguments ?? {}),
+        ...(url ? { url } : {}),
+      };
+    }
   }
 
+  const baseDisplayArgs: Record<string, unknown> = unwrappedMcp
+    ? {
+        ...(unwrappedMcp.serverName ? { server: unwrappedMcp.serverName } : {}),
+        tool: unwrappedMcp.toolName,
+        ...(unwrappedMcp.arguments ?? {}),
+      }
+    : { ...rawInput };
   const displayArgs: Record<string, unknown> = {
-    ...rawInput,
-    ...(unwrappedMcp?.arguments ?? {}),
+    ...baseDisplayArgs,
     ...(command ? { command } : {}),
     ...(primaryPath ? { path: primaryPath } : {}),
     ...(url ? { url } : {}),
-    ...(title ? { title } : {}),
+    ...(title && !unwrappedMcp ? { title } : {}),
     acpAgent: agentId,
   };
 
@@ -247,7 +339,10 @@ export function createAcpPermissionHandler(
 
     // 隔离凭据目录是不可豁免的硬规则：先于按模式放行，auto_allow / read_only / deny_all 也一律拒绝并审计。
     const rawInput = asRecord(params.toolCall?.rawInput);
-    const candidatePaths = extractPaths(input.cwd, rawInput, params.toolCall?.locations);
+    const candidatePaths = new Set([
+      ...extractPaths(input.cwd, rawInput, params.toolCall?.locations),
+      ...collectSecretsCheckCandidates(params.toolCall?.rawInput, params.toolCall?.locations),
+    ]);
     for (const candidate of candidatePaths) {
       if (isProtectedSecretsTarget(input.cwd, candidate)) {
         input.services.db.audit({

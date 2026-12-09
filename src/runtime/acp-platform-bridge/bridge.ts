@@ -10,22 +10,24 @@ import { readJsonBody, readRawJsonBody, safeEqualToken, writeJson } from './http
 import { buildToolDefinitions } from './tool-definitions/index.js';
 import { dispatchBridgeTool } from './tool-dispatch/index.js';
 import { DEFAULT_REMOTE_SYNC_WAIT_MS, RemoteBashHost } from './tool-dispatch/platform.js';
-import type {
-  AcpBridgeSessionContext,
-  AcpPlatformBridgeOptions,
-  BridgeToolResult,
-  McpToolDef,
+import {
+  PIBOT_PLATFORM_MCP_SERVER_NAME,
+  type AcpBridgeSessionContext,
+  type AcpPlatformBridgeOptions,
+  type BridgeToolResult,
+  type McpToolDef,
 } from './types.js';
 
-export type {
-  AcpBridgeSessionContext,
-  AcpBridgeSessionKind,
-  AcpPlatformBridgeOptions,
+export {
+  PIBOT_PLATFORM_MCP_SERVER_NAME,
+  type AcpBridgeSessionContext,
+  type AcpBridgeSessionKind,
+  type AcpPlatformBridgeOptions,
 } from './types.js';
 
 const log = createLogger('acp-platform-bridge');
 const MAX_BRIDGE_SESSIONS = 512;
-export const PIBOT_PLATFORM_MCP_SERVER_NAME = 'pibot-platform';
+const LOOPBACK_ORIGIN_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
 
 export interface AcpBridgeSessionServers {
   stdio: McpServerStdio;
@@ -89,7 +91,10 @@ export class AcpPlatformBridge {
     if (this.startPromise) return this.startPromise;
     this.startPromise = new Promise<string>((resolve, reject) => {
       const server = http.createServer((req, res) => {
-        void this.handleHttpRequest(req, res);
+        this.handleHttpRequest(req, res).catch((err) => {
+          log.warn('Unhandled ACP MCP bridge request error:', err);
+          writeJson(res, 500, { error: 'Internal Server Error' });
+        });
       });
       server.once('error', (err) => {
         if (this.server === server) this.server = undefined;
@@ -140,13 +145,6 @@ export class AcpPlatformBridge {
   async getOrCreateSessionServer(context: AcpBridgeSessionContext): Promise<McpServerStdio> {
     const { baseUrl, token } = await this.ensureSessionCredentials(context);
     return this.sessionServerSpec(baseUrl, token);
-  }
-
-  async getOrCreateSessionHttpServer(
-    context: AcpBridgeSessionContext,
-  ): Promise<McpServerHttp & { type: 'http' }> {
-    const { baseUrl, token } = await this.ensureSessionCredentials(context);
-    return this.sessionHttpServerSpec(baseUrl, token);
   }
 
   async getOrCreateSessionServers(context: AcpBridgeSessionContext): Promise<AcpBridgeSessionServers> {
@@ -314,6 +312,15 @@ export class AcpPlatformBridge {
   private async handleHttpRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const urlPath = (req.url || '').split('?')[0];
     if (urlPath === '/mcp') {
+      if (req.headers.origin !== undefined) {
+        const origin = Array.isArray(req.headers.origin)
+          ? req.headers.origin[0]?.trim()
+          : req.headers.origin.trim();
+        if (!origin || !LOOPBACK_ORIGIN_RE.test(origin)) {
+          writeJson(res, 403, { error: 'Forbidden Origin' });
+          return;
+        }
+      }
       if (req.method === 'GET') {
         res.setHeader('Allow', 'POST, DELETE');
         writeJson(res, 405, { error: 'Method Not Allowed' });
@@ -325,8 +332,10 @@ export class AcpPlatformBridge {
           writeJson(res, 401, { error: 'Unauthorized' });
           return;
         }
-        res.writeHead(204);
-        res.end();
+        if (!res.writableEnded && !res.destroyed) {
+          res.writeHead(204);
+          res.end();
+        }
         return;
       }
       if (req.method !== 'POST') {
@@ -421,121 +430,140 @@ export class AcpPlatformBridge {
       return;
     }
 
-    const responses: Array<Record<string, unknown>> = [];
-    for (const rawMsg of messages) {
-      if (!rawMsg || typeof rawMsg !== 'object' || Array.isArray(rawMsg)) {
-        responses.push({
-          jsonrpc: '2.0',
-          id: null,
-          error: { code: -32600, message: 'Invalid Request' },
-        });
-        continue;
-      }
-      const msg = rawMsg as Record<string, unknown>;
-      const hasId = Object.prototype.hasOwnProperty.call(msg, 'id') && msg.id !== undefined;
-      const id = msg.id ?? null;
-      if (typeof msg.method !== 'string') {
-        if (hasId) {
-          responses.push({
-            jsonrpc: '2.0',
-            id,
-            error: { code: -32600, message: 'Invalid Request' },
-          });
-        }
-        continue;
-      }
-
-      if (!hasId) {
-        continue;
-      }
-
-      const method = msg.method;
-      const params =
-        msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params)
-          ? (msg.params as Record<string, unknown>)
-          : {};
-
-      try {
-        if (method === 'initialize') {
-          responses.push({
-            jsonrpc: '2.0',
-            id,
-            result: {
-              protocolVersion:
-                typeof params.protocolVersion === 'string' && params.protocolVersion
-                  ? params.protocolVersion
-                  : '2025-11-25',
-              capabilities: {
-                tools: {},
-              },
-              serverInfo: {
-                name: PIBOT_PLATFORM_MCP_SERVER_NAME,
-                version: '1.0.0',
-              },
-            },
-          });
-          continue;
-        }
-
-        if (method === 'ping') {
-          responses.push({ jsonrpc: '2.0', id, result: {} });
-          continue;
-        }
-
-        if (method === 'tools/list') {
-          this.turnActivity.get(context.conversationId)?.touch();
-          responses.push({
-            jsonrpc: '2.0',
-            id,
-            result: { tools: this.listToolsForContext(context) },
-          });
-          continue;
-        }
-
-        if (method === 'tools/call') {
-          const toolName = typeof params.name === 'string' ? params.name : '';
-          const args =
-            params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
-              ? (params.arguments as Record<string, unknown>)
-              : {};
-          const activity = this.turnActivity.get(context.conversationId);
-          activity?.beginHold();
-          try {
-            const result = await this.executeTool(context, toolName, args);
-            responses.push({
-              jsonrpc: '2.0',
-              id,
-              result: {
-                content: [{ type: 'text', text: result.text }],
-                isError: Boolean(result.isError),
-              },
-            });
-          } finally {
-            activity?.endHold();
-          }
-          continue;
-        }
-
-        responses.push({
-          jsonrpc: '2.0',
-          id,
-          error: { code: -32601, message: `Method not found: ${method}` },
-        });
-      } catch (error) {
-        responses.push({
-          jsonrpc: '2.0',
-          id,
-          error: { code: -32000, message: error instanceof Error ? error.message : String(error) },
-        });
-      }
-    }
+    const settled = await Promise.all(
+      messages.map((rawMsg) => this.dispatchSingleMcpJsonRpc(rawMsg, context)),
+    );
+    const responses = settled.filter(
+      (entry): entry is Record<string, unknown> => entry !== undefined,
+    );
 
     if (responses.length === 0) {
-      res.writeHead(202);
-      res.end();
+      if (!res.writableEnded && !res.destroyed) {
+        res.writeHead(202);
+        res.end();
+      }
       return;
     }
     writeJson(res, 200, isBatch ? responses : responses[0]);
+  }
+
+  private async dispatchSingleMcpJsonRpc(
+    rawMsg: unknown,
+    context: AcpBridgeSessionContext,
+  ): Promise<Record<string, unknown> | undefined> {
+    if (!rawMsg || typeof rawMsg !== 'object' || Array.isArray(rawMsg)) {
+      return {
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: 'Invalid Request' },
+      };
+    }
+    const msg = rawMsg as Record<string, unknown>;
+    const hasId = Object.prototype.hasOwnProperty.call(msg, 'id') && msg.id !== undefined;
+    const validId = typeof msg.id === 'string' || typeof msg.id === 'number';
+
+    if (
+      msg.jsonrpc === '2.0' &&
+      hasId &&
+      !('method' in msg) &&
+      ('result' in msg || 'error' in msg)
+    ) {
+      return undefined;
+    }
+
+    if (
+      msg.jsonrpc !== '2.0' ||
+      typeof msg.method !== 'string' ||
+      !msg.method ||
+      (hasId && !validId)
+    ) {
+      return {
+        jsonrpc: '2.0',
+        id: validId ? msg.id : null,
+        error: { code: -32600, message: 'Invalid Request' },
+      };
+    }
+
+    if (!hasId) {
+      return undefined;
+    }
+
+    const id = msg.id;
+    const method = msg.method;
+    const params =
+      msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params)
+        ? (msg.params as Record<string, unknown>)
+        : {};
+
+    try {
+      if (method === 'initialize') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            protocolVersion:
+              typeof params.protocolVersion === 'string' && params.protocolVersion
+                ? params.protocolVersion
+                : '2025-11-25',
+            capabilities: {
+              tools: {},
+            },
+            serverInfo: {
+              name: PIBOT_PLATFORM_MCP_SERVER_NAME,
+              version: '1.0.0',
+            },
+          },
+        };
+      }
+
+      if (method === 'ping') {
+        return { jsonrpc: '2.0', id, result: {} };
+      }
+
+      if (method === 'tools/list') {
+        this.turnActivity.get(context.conversationId)?.touch();
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: { tools: this.listToolsForContext(context) },
+        };
+      }
+
+      if (method === 'tools/call') {
+        const toolName = typeof params.name === 'string' ? params.name : '';
+        const args =
+          params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
+            ? (params.arguments as Record<string, unknown>)
+            : {};
+        const activity = this.turnActivity.get(context.conversationId);
+        activity?.beginHold();
+        try {
+          const result = await this.executeTool(context, toolName, args);
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [{ type: 'text', text: result.text }],
+              isError: Boolean(result.isError),
+            },
+          };
+        } finally {
+          activity?.endHold();
+        }
+      }
+
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32601, message: `Method not found: ${method}` },
+      };
+    } catch (error) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32000, message: error instanceof Error ? error.message : String(error) },
+      };
+    }
   }
 
   private async executeTool(

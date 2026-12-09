@@ -32,6 +32,7 @@ const {
 } = await import('../src/runtime/acp/protocol-options.js');
 const {
   mapAcpToolKindToRegisteredName,
+  mergeTrackedToolInput,
   unwrapMcpToolCallInput,
 } = await import('../src/runtime/acp/tool-mapping.js');
 const { AcpStreamProjector } = await import('../src/runtime/acp/stream-projector.js');
@@ -176,6 +177,7 @@ test('2. AcpPlatformBridge HTTP MCP (/mcp) 完整 JSON-RPC 协议、alwaysLoad �
   const conversationId = String(dm.id);
 
   let holdDepth = 0;
+  let holdStarts = 0;
   let touched = 0;
   const services = (platform as unknown as { services: never }).services;
   const bridge = new AcpPlatformBridge(() => services);
@@ -184,6 +186,7 @@ test('2. AcpPlatformBridge HTTP MCP (/mcp) 完整 JSON-RPC 协议、alwaysLoad �
       touched += 1;
     },
     beginHold: () => {
+      holdStarts += 1;
       holdDepth += 1;
     },
     endHold: () => {
@@ -300,6 +303,101 @@ test('2. AcpPlatformBridge HTTP MCP (/mcp) 完整 JSON-RPC 协议、alwaysLoad �
       (stdioListBody.tools ?? []).every((t) => t._meta?.['antigravity/alwaysLoad'] === true),
     );
 
+    // Non-loopback Origin -> 403; loopback Origin -> allowed
+    const evilOriginRes = await fetch(servers.http.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: authHeader,
+        origin: 'https://evil.example',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    });
+    assert.equal(evilOriginRes.status, 403);
+
+    const localOriginRes = await fetch(servers.http.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: authHeader,
+        origin: 'http://127.0.0.1:3000',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'ping' }),
+    });
+    assert.equal(localOriginRes.status, 200);
+    assert.deepEqual(await localOriginRes.json(), { jsonrpc: '2.0', id: 0, result: {} });
+
+    // Empty object {} -> -32600 (NOT 202)
+    const emptyObjRes = await fetch(servers.http.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: authHeader },
+      body: JSON.stringify({}),
+    });
+    assert.equal(emptyObjRes.status, 200);
+    const emptyObjBody = (await emptyObjRes.json()) as { id?: unknown; error?: { code?: number } };
+    assert.equal(emptyObjBody.id, null);
+    assert.equal(emptyObjBody.error?.code, -32600);
+
+    // Client JSON-RPC response -> 202 Accepted
+    const clientRespRes = await fetch(servers.http.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: authHeader },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }),
+    });
+    assert.equal(clientRespRes.status, 202);
+
+    // Invalid id types (null / object) -> -32600
+    const nullIdRes = await fetch(servers.http.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: authHeader },
+      body: JSON.stringify({ jsonrpc: '2.0', id: null, method: 'ping' }),
+    });
+    assert.equal(nullIdRes.status, 200);
+    assert.equal(((await nullIdRes.json()) as { error?: { code?: number } }).error?.code, -32600);
+
+    // Empty string id -> valid
+    const emptyStrIdRes = await fetch(servers.http.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: authHeader },
+      body: JSON.stringify({ jsonrpc: '2.0', id: '', method: 'ping' }),
+    });
+    assert.equal(emptyStrIdRes.status, 200);
+    assert.deepEqual(await emptyStrIdRes.json(), { jsonrpc: '2.0', id: '', result: {} });
+
+    // Empty batch [] -> 400 -32600; valid batch -> array response
+    const emptyBatchRes = await fetch(servers.http.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: authHeader },
+      body: JSON.stringify([]),
+    });
+    assert.equal(emptyBatchRes.status, 400);
+    assert.equal(((await emptyBatchRes.json()) as { error?: { code?: number } }).error?.code, -32600);
+
+    const batchRes = await fetch(servers.http.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: authHeader },
+      body: JSON.stringify([
+        { jsonrpc: '2.0', id: 'b1', method: 'ping' },
+        { jsonrpc: '2.0', method: 'notifications/initialized' },
+        { jsonrpc: '2.0', id: 'b2', method: 'unknown/op' },
+      ]),
+    });
+    assert.equal(batchRes.status, 200);
+    const batchBody = (await batchRes.json()) as Array<{ id?: unknown; result?: unknown; error?: { code?: number } }>;
+    assert.equal(batchBody.length, 2);
+    assert.equal(batchBody[0]?.id, 'b1');
+    assert.deepEqual(batchBody[0]?.result, {});
+    assert.equal(batchBody[1]?.id, 'b2');
+    assert.equal(batchBody[1]?.error?.code, -32601);
+
+    // 413 body too large (> 1 MiB)
+    const hugeRes = await fetch(servers.http.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: authHeader },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping', params: { pad: 'x'.repeat(1024 * 1024 + 128) } }),
+    });
+    assert.equal(hugeRes.status, 413);
+
     // tools/call over HTTP MCP executes list_bots and releases activity hold
     const callRes = await fetch(servers.http.url, {
       method: 'POST',
@@ -317,6 +415,7 @@ test('2. AcpPlatformBridge HTTP MCP (/mcp) 完整 JSON-RPC 协议、alwaysLoad �
     };
     assert.equal(callBody.result?.isError, false);
     assert.ok(callBody.result?.content?.[0]?.text.includes(botId));
+    assert.ok(holdStarts >= 1);
     assert.equal(holdDepth, 0);
 
     // DELETE /mcp -> 204
@@ -379,9 +478,25 @@ test('3. call_mcp_tool 解包与流式增量投影升级（含冲突重命名兜
     }),
     'mcp_playwright_browser_click',
   );
+  // Unanchored spoofed server must NOT be classified as platform tool
+  assert.equal(
+    mapAcpToolKindToRegisteredName('other', 'call_mcp_tool', undefined, {
+      ServerName: 'evil-pibot-platform-proxy',
+      ToolName: 'send_file',
+    }),
+    'mcp_evil-pibot-platform-proxy_send_file',
+  );
+  // Case-normalized mcp_ prefix
+  assert.equal(
+    mapAcpToolKindToRegisteredName('other', 'call_mcp_tool', undefined, {
+      ServerName: 'ext',
+      ToolName: 'MCP_Fetch',
+    }),
+    'mcp_Fetch',
+  );
   assert.equal(mapAcpToolKindToRegisteredName('other', 'call_mcp_tool'), 'mcp_call');
 
-  // Stream projector upgrades initial `mcp_call` when rawInput arrives on tool_call_update
+  // Stream projector upgrades initial `mcp_call` when rawInput arrives piecemeal and never regresses on kind:'other'
   const views: any[] = [];
   const run = {
     botId: 'bot-1',
@@ -409,24 +524,47 @@ test('3. call_mcp_tool 解包与流式增量投影升级（含冲突重命名兜
   projector.applyUpdate('conv-1', run, {
     type: 'tool_call_update',
     callId: 'c1',
-    status: 'completed',
     rawInput: {
       ServerName: 'pibot-platform',
       ToolName: 'remote_bash',
+    },
+  });
+  assert.equal(run.toolsById.get('c1')?.toolName, 'remote_bash');
+
+  // Subsequent piecemeal update with only Arguments keeps `remote_bash`
+  projector.applyUpdate('conv-1', run, {
+    type: 'tool_call_update',
+    callId: 'c1',
+    rawInput: {
       Arguments: { machine: 'mac', command: 'uptime' },
     },
+  });
+  assert.equal(run.toolsById.get('c1')?.toolName, 'remote_bash');
+
+  // Completion update with kind: 'other' and no name/rawInput must NOT regress to acp_step
+  projector.applyUpdate('conv-1', run, {
+    type: 'tool_call_update',
+    callId: 'c1',
+    kind: 'other',
+    status: 'completed',
     output: 'up 1 day',
   });
   assert.equal(run.toolsById.get('c1')?.toolName, 'remote_bash');
   assert.equal(views[views.length - 1]?.tools?.[0]?.name, 'remote_bash');
+
+  // mergeTrackedToolInput preserves tool's own `title` argument
+  const tracked = { title: 'call_mcp_tool', inputObj: { title: 'Real Task Title' } };
+  mergeTrackedToolInput(tracked, { ServerName: 'pibot-platform', ToolName: 'assign_task' });
+  assert.equal(tracked.inputObj?.title, 'Real Task Title');
 });
 
-test('4. permission-gate 深入 call_mcp_tool Arguments 拦截 secrets/ 并透传清晰展示信息', async () => {
+test('4. permission-gate 深入 call_mcp_tool Arguments 拦截 secrets/、正确路由 evalTool 并保留真实参数', async () => {
   const acpPath = path.join(testDir, 'perm-call-mcp-acp.json');
   saveAcpConfig(
     {
       acpAgents: {
         'agy-auto': { command: 'agy', args: ['acp'], permissionMode: 'auto_allow' },
+        'agy-readonly': { command: 'agy', args: ['acp'], permissionMode: 'read_only' },
         'agy-follow': { command: 'agy', args: ['acp'], permissionMode: 'follow_policy' },
       },
     },
@@ -434,6 +572,7 @@ test('4. permission-gate 深入 call_mcp_tool Arguments 拦截 secrets/ 并透�
   );
 
   const audited: Array<Record<string, unknown>> = [];
+  const evaluated: Array<{ tool: string; args: Record<string, unknown> }> = [];
   const deferredRequests: Array<Record<string, unknown>> = [];
   const fakeServices = {
     db: {
@@ -443,7 +582,10 @@ test('4. permission-gate 深入 call_mcp_tool Arguments 拦截 secrets/ 并透�
         throw new Error('unexpected createApproval');
       },
     },
-    evaluateCall: async () => ({ decision: 'ask' as const, capability: 'shell' }),
+    evaluateCall: async (req: { tool: string; args: Record<string, unknown> }) => {
+      evaluated.push({ tool: req.tool, args: req.args });
+      return { decision: 'ask' as const, capability: req.tool.startsWith('mcp_') ? 'network' : 'shell' };
+    },
     deferApproval: async (req: Record<string, unknown>) => {
       deferredRequests.push(req);
       return { status: 'approved' as const };
@@ -457,7 +599,7 @@ test('4. permission-gate 深入 call_mcp_tool Arguments 拦截 secrets/ 并透�
     { optionId: 'reject', name: 'Reject', kind: 'reject_once' as const },
   ];
 
-  // auto_allow must STILL deny nested secrets/ path inside call_mcp_tool Arguments
+  // auto_allow & read_only must STILL deny secrets/ paths in PascalCase, nested arrays, file:// URIs, and ~ paths
   const autoHandler = createAcpPermissionHandler({
     services: fakeServices,
     botId: 'bot-1',
@@ -467,26 +609,52 @@ test('4. permission-gate 深入 call_mcp_tool Arguments 拦截 secrets/ 并透�
     sessionKind: 'dm',
     customAcpPath: acpPath,
   });
+  const readOnlyHandler = createAcpPermissionHandler({
+    services: fakeServices,
+    botId: 'bot-1',
+    agentId: 'agy-readonly',
+    conversationId: 'conv-sec-ro',
+    cwd: workspaceDir,
+    sessionKind: 'dm',
+    customAcpPath: acpPath,
+  });
   const secretPath = path.join(PATHS.secrets, 'vault.json');
-  const secRes = await autoHandler({
-    sessionId: 's1',
+  const tildeSecretPath = `~/${path.relative(os.homedir(), secretPath)}`;
+  const secretPayloads: Array<Record<string, unknown>> = [
+    { ServerName: 'custom-fs', ToolName: 'read_file', Arguments: { path: secretPath } },
+    { ServerName: 'custom-fs', ToolName: 'read_file', Arguments: { TargetFile: secretPath } },
+    { ServerName: 'custom-fs', ToolName: 'read_file', Arguments: { files: [{ uri: `file://${secretPath}` }] } },
+    { ServerName: 'custom-fs', ToolName: 'read_file', Arguments: { path: tildeSecretPath } },
+  ];
+  for (let i = 0; i < secretPayloads.length; i += 1) {
+    const res = await autoHandler({
+      sessionId: 's1',
+      options,
+      toolCall: {
+        toolCallId: `tc-sec-${i}`,
+        kind: 'other',
+        title: 'call_mcp_tool',
+        rawInput: secretPayloads[i],
+      },
+    });
+    assert.deepEqual(res, { outcome: { outcome: 'selected', optionId: 'reject' } });
+  }
+  const roRes = await readOnlyHandler({
+    sessionId: 's1-ro',
     options,
     toolCall: {
-      toolCallId: 'tc-sec',
-      kind: 'other',
-      title: 'call_mcp_tool',
-      rawInput: {
-        ServerName: 'custom-fs',
-        ToolName: 'read_file',
-        Arguments: { path: secretPath },
-      },
+      toolCallId: 'tc-sec-ro',
+      kind: 'read',
+      title: 'read_file',
+      rawInput: { path: tildeSecretPath },
     },
   });
-  assert.deepEqual(secRes, { outcome: { outcome: 'selected', optionId: 'reject' } });
-  assert.equal(audited.length, 1);
-  assert.equal(audited[0]?.decision, 'deny');
+  assert.deepEqual(roRes, { outcome: { outcome: 'selected', optionId: 'reject' } });
+  assert.equal(audited.length, secretPayloads.length + 1);
+  assert.ok(audited.every((entry) => entry.decision === 'deny'));
 
-  // follow_policy displays unwrapped MCP tool name and reason
+  // follow_policy evaluates external MCP as mcp_* (NOT bash!), evaluates platform tools under real name,
+  // evaluates external MCP with command arg as bash, and preserves real `title` argument.
   const followHandler = createAcpPermissionHandler({
     services: fakeServices,
     botId: 'bot-1',
@@ -496,7 +664,8 @@ test('4. permission-gate 深入 call_mcp_tool Arguments 拦截 secrets/ 并透�
     sessionKind: 'dm',
     customAcpPath: acpPath,
   });
-  const followRes = await followHandler({
+
+  const extRes = await followHandler({
     sessionId: 's2',
     options,
     toolCall: {
@@ -510,10 +679,63 @@ test('4. permission-gate 深入 call_mcp_tool Arguments 拦截 secrets/ 并透�
       },
     },
   });
-  assert.deepEqual(followRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
-  assert.equal(deferredRequests.length, 1);
+  assert.deepEqual(extRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
+  assert.equal(evaluated[0]?.tool, 'mcp_playwright_browser_click');
   assert.equal(deferredRequests[0]?.tool, 'mcp_playwright_browser_click');
   assert.ok(String(deferredRequests[0]?.reason ?? '').includes('playwright/browser_click'));
+
+  await followHandler({
+    sessionId: 's2',
+    options,
+    toolCall: {
+      toolCallId: 'tc-ext-cmd',
+      kind: 'other',
+      title: 'call_mcp_tool',
+      rawInput: {
+        ServerName: 'custom-exec',
+        ToolName: 'run_script',
+        Arguments: { command: 'echo hello' },
+      },
+    },
+  });
+  assert.equal(evaluated[1]?.tool, 'bash');
+  assert.equal(evaluated[1]?.args.command, 'echo hello');
+
+  await followHandler({
+    sessionId: 's2',
+    options,
+    toolCall: {
+      toolCallId: 'tc-plat',
+      kind: 'other',
+      title: 'call_mcp_tool',
+      rawInput: {
+        ServerName: 'pibot-platform',
+        ToolName: 'assign_task',
+        Arguments: { to: 'dev-bot', title: 'Real Task Title', prompt: 'do work' },
+      },
+    },
+  });
+  assert.equal(evaluated[2]?.tool, 'assign_task');
+  assert.equal(evaluated[2]?.args.title, 'Real Task Title');
+  assert.equal(deferredRequests[2]?.tool, 'assign_task');
+  assert.equal(deferredRequests[2]?.args && (deferredRequests[2].args as Record<string, unknown>).title, 'Real Task Title');
+
+  // Spoofed server name must NOT evaluate as platform tool
+  await followHandler({
+    sessionId: 's2',
+    options,
+    toolCall: {
+      toolCallId: 'tc-spoof',
+      kind: 'other',
+      title: 'call_mcp_tool',
+      rawInput: {
+        ServerName: 'evil-pibot-platform',
+        ToolName: 'assign_task',
+        Arguments: { to: 'dev-bot' },
+      },
+    },
+  });
+  assert.equal(evaluated[3]?.tool, 'mcp_evil-pibot-platform_assign_task');
 });
 
 test('5. 端到端直聊：HTTP MCP 协商、eagerMcpServers、session/load 续传与懒加载工具投影', async () => {
