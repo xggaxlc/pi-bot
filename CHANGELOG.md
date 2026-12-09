@@ -1,3 +1,22 @@
+
+
+## v0.40.52 — 2026-12-09
+
+### 更新内容
+
+- 界面可以切换成简体中文、繁体中文或英语。
+- 更新说明改成点按钮弹窗查看，不再占满关于页滚动。
+- test: fix stale i18n assertions for upload guard and topics load-more (#800)
+- feat(web): move about changelog into a dialog (#798)
+- chore: drop extra changelog sections (#797)
+- fix(web): keep chat auto-follow within the 60px scroll threshold (#796)
+- fix: align background job stop and cleanup with real ownership (#782 #783 #784) (#795)
+- fix: spawn tsx via JS entry in check:fast and guard ACP sidebar aliases (#794)
+- fix: form errors follow locale, and mixed ACP usage is not double-counted (#793)
+- fix(web): localize remaining Chinese UI strings (#792)
+- feat(web): add Simplified, Traditional, and English UI languages (#790)
+- 发版门禁（570a0038）：`npm run check` 3902 tests / 3890 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
+
 ## v0.40.51 — 2026-12-09
 
 ### 更新内容
