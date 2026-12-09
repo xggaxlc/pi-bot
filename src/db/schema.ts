@@ -38,8 +38,9 @@ const log = createLogger('db');
  * - 12: add \`background_jobs\` table for managed background shell execution.
  * - 13: add \`background_jobs.pid\` column for orphan process cleanup on boot.
  * - 14: add \`acp_usage_cursor\` table for per-ACP-session cumulative token baseline tracking.
+ * - 15: add \`background_jobs.pid_identity\` so boot cleanup can refuse signals to a reused PID.
  */
-export const BOT_DB_SCHEMA_VERSION = 14;
+export const BOT_DB_SCHEMA_VERSION = 15;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
@@ -85,6 +86,10 @@ function migrateBackgroundJobs(db: DatabaseSync): void {
   if (!cols.has('pid')) {
     db.exec('ALTER TABLE background_jobs ADD COLUMN pid INTEGER');
     log.info('added background_jobs.pid');
+  }
+  if (!cols.has('pid_identity')) {
+    db.exec('ALTER TABLE background_jobs ADD COLUMN pid_identity TEXT');
+    log.info('added background_jobs.pid_identity');
   }
 }
 
@@ -319,6 +324,7 @@ export function migrateBotDb(db: DatabaseSync): void {
       timeout_sec INTEGER NOT NULL DEFAULT 14400,
       status TEXT NOT NULL DEFAULT 'running',
       pid INTEGER,
+      pid_identity TEXT,
       exit_code INTEGER,
       log_path TEXT NOT NULL DEFAULT '',
       output_bytes INTEGER NOT NULL DEFAULT 0,

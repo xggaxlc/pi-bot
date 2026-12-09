@@ -19,6 +19,8 @@ export interface BackgroundJobRecord {
   timeoutSec: number;
   status: BackgroundJobStatus;
   pid: number | null;
+  /** Opaque start-time identity recorded at spawn; used to refuse signals to a reused PID. */
+  pidIdentity: string | null;
   exitCode: number | null;
   logPath: string;
   outputBytes: number;

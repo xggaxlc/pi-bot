@@ -534,10 +534,6 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     liveState: host.liveState,
     releaseApprovals: host.releaseApprovals,
     cancelFollowUpsForConversation: (conversationId) => followUps.cancelForConversation(conversationId),
-    listRunningBackgroundJobsForBot: (botId) =>
-      backgroundJobs.listJobs({ botId, status: 'running', limit: 200 }).map(toRunningStopAllBgJob),
-    stopBackgroundJobsForBot: async (botId, reason) =>
-      (await backgroundJobs.stopForBot(botId, reason)).map(toCancelledStopAllBgJob),
     listRunningBackgroundJobsForConversation: (conversationId) =>
       backgroundJobs.listJobs({ conversationId, status: 'running', limit: 100 }).map(toRunningStopAllBgJob),
     stopBackgroundJobsForConversation: async (conversationId, reason) =>
