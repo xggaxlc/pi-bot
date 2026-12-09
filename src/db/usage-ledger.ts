@@ -23,6 +23,9 @@ const ACP_USAGE_CURSOR_UPSERT_SQL = `INSERT INTO ${ACP_USAGE_CURSOR_TABLE}
          cache_read = excluded.cache_read,
          cache_write = excluded.cache_write,
          updated_at = excluded.updated_at`;
+const ACP_USAGE_CURSOR_BUMP_SQL = `UPDATE ${ACP_USAGE_CURSOR_TABLE}
+       SET input = input + ?, output = output + ?, cache_read = cache_read + ?, cache_write = cache_write + ?, updated_at = ?
+       WHERE agent_id = ? AND conversation_id = ? AND session_id = ?`;
 const USAGE_DAILY_UPSERT_SQL = `INSERT INTO ${USAGE_DAILY_TABLE} (day, bot_id, model, input, output, cache_read, cache_write, cost, calls, estimated)
        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0)
        ON CONFLICT(day, bot_id, model) DO UPDATE SET
@@ -170,18 +173,49 @@ export function writeUsageBatch(
   });
 }
 
-/** 不走 `pi.usage` 游标的单次直记入口（如 `usage_update` 外部 ACP 轮次、记忆蒸馏/风险分类等旁路模型调用）。 */
+/** 把一轮 `usage_update` 的增量补进已存在的 `acp_usage_cursor`；没有游标时 UPDATE 命中 0 行，不新建。 */
+export interface AcpUsageCursorBump {
+  agentId: string;
+  conversationId: string;
+  sessionId: string;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  stamp: string;
+}
+
+/**
+ * 不走 `pi.usage` 游标的单次直记入口（如 `usage_update` 外部 ACP 轮次、记忆蒸馏/风险分类等旁路模型调用）。
+ *
+ * `acpCursorBump` 只对**已有**累计基线的会话生效：同一事务里把这轮 token 加进游标，下一轮
+ * `prompt_response` 做差时就不会把这一段再算一遍。纯 `usage_update` 会话没有基线，UPDATE 不命中，不新建游标。
+ */
 export function writeDirectUsageBatch(
   db: DatabaseSync,
   batch: {
     day: string;
     botId: string;
     rows: readonly UsageDeltaRow[];
+    acpCursorBump?: AcpUsageCursorBump;
   },
 ): void {
   if (batch.rows.length === 0) return;
   runInImmediateTx(db, () => {
     upsertUsageDailyRows(db, batch.day, batch.botId, batch.rows);
+    if (batch.acpCursorBump) {
+      const bump = batch.acpCursorBump;
+      cachedPrepare(db, ACP_USAGE_CURSOR_BUMP_SQL).run(
+        bump.input,
+        bump.output,
+        bump.cacheRead,
+        bump.cacheWrite,
+        bump.stamp,
+        bump.agentId,
+        bump.conversationId,
+        bump.sessionId,
+      );
+    }
   });
 }
 

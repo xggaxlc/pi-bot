@@ -79,7 +79,8 @@ export function createUsagePost(deps: UsagePostDeps): UsagePost {
 /**
  * 记录一次外部 ACP 轮次的用量：
  * - `prompt_response`（如 Antigravity）上报的是会话级累计值，按 `(agentId, conversationId, sessionId)` 做差量并持久化基线；
- * - `usage_update`（如 CodeBuddy）已在 `runPrompt` 内按 `messageId` 去重并汇总本轮增量，原样入账。
+ * - `usage_update`（如 CodeBuddy）已在 `runPrompt` 内按 `messageId` 去重并汇总本轮增量，原样入账；
+ *   若同一会话已有累计基线（先报过 `prompt_response`），同一事务里把这轮增量加进基线，避免下一轮累计值重复入账。
  */
 export function recordAcpTurnUsage(
   deps: { db: BotDb; now?: () => number },
@@ -106,6 +107,7 @@ export function recordAcpTurnUsage(
 
     const source = report.tokenUsageSource ?? 'prompt_response';
     if (source === 'usage_update') {
+      const sessionId = report.sessionId?.trim() ?? '';
       recordDirectUsage({
         db: deps.db.db,
         botId: report.botId,
@@ -115,6 +117,17 @@ export function recordAcpTurnUsage(
         cacheRead: tu.cachedReadTokens,
         cacheWrite: tu.cachedWriteTokens,
         calls: 1,
+        // 该会话已有累计游标时，把这轮增量加进游标：下一轮 `prompt_response` 的差量里不再重复算这一段。
+        // 没有游标（纯 `usage_update` 会话）时 UPDATE 不命中，不新建。
+        ...(sessionId
+          ? {
+              acpCursor: {
+                agentId,
+                conversationId: report.conversationId.trim(),
+                sessionId,
+              },
+            }
+          : {}),
         ...nowArg,
       });
       return;
