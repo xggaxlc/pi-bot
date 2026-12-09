@@ -116,8 +116,73 @@ function extractKnownPlatformToolName(raw?: string, allowWrapperTitle = false): 
     if (KNOWN_PLATFORM_TOOL_NAMES.has(token)) return token;
     const stripped = token.replace(/^mcp_+pibot[-_]platform_+/i, '');
     if (KNOWN_PLATFORM_TOOL_NAMES.has(stripped)) return stripped;
+    // agy 1.5.26+ renames colliding client MCP servers (e.g. `pibot-platform_2`) while keeping `mcp__<server>__<tool>`.
+    const parts = token.split('__');
+    if (parts.length >= 3 && /^mcp$/i.test(parts[0]!) && /pibot[-_]platform/i.test(parts[1]!)) {
+      const rest = parts.slice(2).join('__');
+      if (KNOWN_PLATFORM_TOOL_NAMES.has(rest)) return rest;
+    }
   }
   return undefined;
+}
+
+export interface UnwrappedMcpToolCall {
+  serverName?: string;
+  toolName: string;
+  arguments?: Record<string, unknown>;
+}
+
+function pickNonEmptyString(rec: Record<string, unknown>, keys: readonly string[]): string | undefined {
+  for (const key of keys) {
+    const val = rec[key];
+    if (typeof val === 'string' && val.trim()) return val.trim();
+  }
+  return undefined;
+}
+
+export function isCallMcpToolWrapper(name?: string, title?: string): boolean {
+  for (const token of candidateToolTokens(name)) {
+    if (token.toLowerCase() === 'call_mcp_tool') return true;
+  }
+  for (const token of candidateToolTokens(title, true)) {
+    if (token.toLowerCase() === 'call_mcp_tool') return true;
+  }
+  return false;
+}
+
+export function unwrapMcpToolCallInput(
+  name: string | undefined,
+  title: string | undefined,
+  rawInput: unknown,
+): UnwrappedMcpToolCall | undefined {
+  if (!isCallMcpToolWrapper(name, title)) return undefined;
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return undefined;
+  const rec = rawInput as Record<string, unknown>;
+  const toolName = pickNonEmptyString(rec, ['ToolName', 'toolName', 'tool_name', 'tool']);
+  if (!toolName) return undefined;
+  const serverName = pickNonEmptyString(rec, ['ServerName', 'serverName', 'server_name', 'server']);
+  const rawArgs = rec.Arguments ?? rec.arguments ?? rec.args;
+  const args =
+    rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+      ? (rawArgs as Record<string, unknown>)
+      : undefined;
+  return {
+    ...(serverName ? { serverName } : {}),
+    toolName,
+    ...(args ? { arguments: args } : {}),
+  };
+}
+
+function normalizeMcpSegment(value: string): string {
+  return value.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
+}
+
+function formatExternalMcpToolName(serverName: string | undefined, toolName: string): string {
+  const toolPart = normalizeMcpSegment(toolName);
+  if (!toolPart) return 'mcp_call';
+  if (/^mcp_/i.test(toolPart)) return toolPart;
+  const serverPart = serverName ? normalizeMcpSegment(serverName) : '';
+  return serverPart ? `mcp_${serverPart}_${toolPart}` : `mcp_${toolPart}`;
 }
 
 function extractBuiltinOrMcpToolName(raw?: string, allowWrapperTitle = false): string | undefined {
@@ -137,11 +202,28 @@ function extractBuiltinOrMcpToolName(raw?: string, allowWrapperTitle = false): s
  * 将 ACP `ToolKind`、内置工具名或平台 MCP 工具名映射到已在 `TOOL_LABELS` 注册的中文工具名
  * （直聊外部智能体自身的步骤不再误兜底成 `acp_run`「委派外部智能体」）。
  */
-export function mapAcpToolKindToRegisteredName(kind?: string, name?: string, title?: string): string {
+export function mapAcpToolKindToRegisteredName(
+  kind?: string,
+  name?: string,
+  title?: string,
+  rawInput?: unknown,
+): string {
+  const unwrapped = unwrapMcpToolCallInput(name, title, rawInput);
+  if (unwrapped) {
+    const isPlatformServer = !unwrapped.serverName || /pibot[-_]platform/i.test(unwrapped.serverName);
+    if (isPlatformServer) {
+      const knownWrapped = extractKnownPlatformToolName(unwrapped.toolName);
+      if (knownWrapped) return knownWrapped;
+    }
+    return formatExternalMcpToolName(unwrapped.serverName, unwrapped.toolName);
+  }
   const known = extractKnownPlatformToolName(name) ?? extractKnownPlatformToolName(title, true);
   if (known) return known;
   const builtin = extractBuiltinOrMcpToolName(name) ?? extractBuiltinOrMcpToolName(title, true);
   if (builtin) return builtin;
+  if (isCallMcpToolWrapper(name, title)) {
+    return 'mcp_call';
+  }
   switch (kind) {
     case 'read':
       return 'read';

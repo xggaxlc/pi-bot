@@ -3,6 +3,7 @@ import {
   RequestError,
   type AuthMethod,
   type InitializeResponse,
+  type LoadSessionRequest,
   type McpServer,
   type NewSessionRequest,
   type PermissionOption,
@@ -581,6 +582,29 @@ export function extractToolUpdateOutput(update: {
   return undefined;
 }
 
+const PIBOT_PLATFORM_MCP_NAME = 'pibot-platform';
+
+export function supportsHttpMcp(init: InitializeResponse): boolean {
+  return Boolean(init.agentCapabilities?.mcpCapabilities?.http);
+}
+
+export function isAntigravityInit(init: InitializeResponse): boolean {
+  const meta = asPlainObject(init.agentCapabilities?._meta);
+  if (meta && asPlainObject(meta.antigravity)) return true;
+  const infoText = `${init.agentInfo?.name ?? ''} ${init.agentInfo?.title ?? ''}`;
+  return /antigravity/i.test(infoText);
+}
+
+function extractEagerPlatformMcpNames(mcpServers: readonly McpServer[]): string[] {
+  const names: string[] = [];
+  for (const server of mcpServers) {
+    if (server?.name === PIBOT_PLATFORM_MCP_NAME && !names.includes(server.name)) {
+      names.push(server.name);
+    }
+  }
+  return names;
+}
+
 export function buildNewSessionRequest(
   cwd: string,
   mcpServers: McpServer[],
@@ -589,15 +613,14 @@ export function buildNewSessionRequest(
 ): { params: NewSessionRequest; pendingSystemPromptFallback?: string } {
   const params: NewSessionRequest = { cwd, mcpServers };
   let pendingSystemPromptFallback: string | undefined;
+  const antigravityPayload: Record<string, unknown> = {};
   const systemAppend = systemPromptAppend?.trim();
   if (systemAppend) {
     const antigravityMeta = (
       init.agentCapabilities?._meta as Record<string, unknown> | undefined
     )?.antigravity as { systemPrompt?: { append?: unknown } } | undefined;
     if (antigravityMeta?.systemPrompt?.append === true) {
-      params._meta = {
-        antigravity: { systemPrompt: { append: systemAppend } },
-      };
+      antigravityPayload.systemPrompt = { append: systemAppend };
     } else if (init.agentCapabilities?.sessionCapabilities?.systemPrompt) {
       params.systemPrompt = {
         mode: 'append',
@@ -607,5 +630,30 @@ export function buildNewSessionRequest(
       pendingSystemPromptFallback = systemAppend;
     }
   }
+  if (isAntigravityInit(init)) {
+    const eagerNames = extractEagerPlatformMcpNames(mcpServers);
+    if (eagerNames.length > 0) {
+      antigravityPayload.eagerMcpServers = eagerNames;
+    }
+  }
+  if (Object.keys(antigravityPayload).length > 0) {
+    params._meta = { antigravity: antigravityPayload };
+  }
   return { params, pendingSystemPromptFallback };
+}
+
+export function buildLoadSessionRequest(
+  sessionId: string,
+  cwd: string,
+  mcpServers: McpServer[],
+  init: InitializeResponse,
+): LoadSessionRequest {
+  const params: LoadSessionRequest = { sessionId, cwd, mcpServers };
+  if (isAntigravityInit(init)) {
+    const eagerNames = extractEagerPlatformMcpNames(mcpServers);
+    if (eagerNames.length > 0) {
+      params._meta = { antigravity: { eagerMcpServers: eagerNames } };
+    }
+  }
+  return params;
 }

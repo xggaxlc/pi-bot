@@ -1,10 +1,10 @@
 import crypto from 'node:crypto';
 import type { JsonValue } from '@earendil-works/chord/json';
-import type { McpServer } from '@agentclientprotocol/sdk/unstable';
-import type { AcpBridgeSessionKind } from '../../acp-platform-bridge.js';
+import type { AcpBridgeSessionKind, AcpBridgeSessionServers } from '../../acp-platform-bridge.js';
 import { buildAcpPlatformSystemPrompt } from '../../acp-platform-prompt.js';
 import { AcpClientError } from '../../acp-manager.js';
 import { createAcpPermissionHandler } from '../permission-gate.js';
+import { supportsHttpMcp } from '../protocol-options.js';
 import {
   log,
   ctx,
@@ -293,15 +293,14 @@ export async function executeOneTurn(
     run.sessionKind = session.sessionKind;
     const turnTaskId = session.taskId ?? run.taskId;
     const services = this.deps.services?.();
-    let mcpServers: McpServer[] | undefined;
+    let bridgeServers: AcpBridgeSessionServers | undefined;
     if (this.bridge && services) {
       try {
-        const server = await this.bridge.getOrCreateSessionServer({
+        bridgeServers = await this.bridge.getOrCreateSessionServers({
           botId: bot.id,
           conversationId,
           sessionKind: session.sessionKind,
         });
-        mcpServers = [server];
         // 等审批的远程命令要跟着这一轮的中止一起收，不能等满 5 分钟。
         this.bridge.trackTurnAbort(conversationId, abortController.signal);
       } catch (err) {
@@ -343,7 +342,13 @@ export async function executeOneTurn(
         thinkingLevel: bot.acpThinkingLevel,
         ...(item.maxWallClockSec ? { maxWallClockSec: item.maxWallClockSec } : {}),
         ...(!sessionIdToUse ? { systemPromptAppend: buildSystemPrompt() } : {}),
-        ...(mcpServers ? { mcpServers } : {}),
+        ...(bridgeServers
+          ? {
+              resolveMcpServers: (init) => [
+                supportsHttpMcp(init) ? bridgeServers.http : bridgeServers.stdio,
+              ],
+            }
+          : {}),
         ...(permissionHandler ? { onPermissionRequest: permissionHandler } : {}),
         ...(this.bridge
           ? { bindActivity: (control) => this.bridge!.trackTurnActivity(conversationId, control) }

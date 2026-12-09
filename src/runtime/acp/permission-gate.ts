@@ -13,7 +13,7 @@ import {
   selectPermissionOutcome,
   selectRejectPermissionOutcome,
 } from './protocol-options.js';
-import { mapAcpToolKindToRegisteredName } from './tool-mapping.js';
+import { mapAcpToolKindToRegisteredName, unwrapMcpToolCallInput } from './tool-mapping.js';
 
 const DEFAULT_APPROVAL_WAIT_MS = 5 * 60 * 1000;
 const FALLBACK_POLL_MS = 250;
@@ -57,12 +57,20 @@ function extractPaths(
     if (!trimmed) return;
     out.push(path.isAbsolute(trimmed) ? trimmed : path.resolve(cwd, trimmed));
   };
-  if (rawInput) {
+  const scanRecord = (rec: Record<string, unknown> | undefined) => {
+    if (!rec) return;
     for (const key of ['path', 'file_path', 'filePath', 'target', 'file', 'destination', 'src', 'cwd']) {
-      push(rawInput[key]);
+      push(rec[key]);
     }
-    if (Array.isArray(rawInput.paths)) {
-      for (const item of rawInput.paths) push(item);
+    if (Array.isArray(rec.paths)) {
+      for (const item of rec.paths) push(item);
+    }
+  };
+  if (rawInput) {
+    scanRecord(rawInput);
+    const nestedArgs = asRecord(rawInput.Arguments ?? rawInput.arguments ?? rawInput.args);
+    if (nestedArgs) {
+      scanRecord(nestedArgs);
     }
   }
   if (Array.isArray(locations)) {
@@ -131,14 +139,21 @@ function mapAcpPermissionToolCall(
   const { rawName, effectiveKind: kind } = resolvePermissionToolInfo(toolCall);
   const title = typeof toolCall?.title === 'string' && toolCall.title.trim() ? toolCall.title.trim() : '';
   const rawInput = asRecord(toolCall?.rawInput);
+  const unwrappedMcp = unwrapMcpToolCallInput(rawName, title, rawInput);
+  const effectiveArgRec = unwrappedMcp?.arguments ?? rawInput;
   const paths = extractPaths(cwd, rawInput, toolCall?.locations);
   const primaryPath = paths[0];
-  const command = pickString(rawInput, ['command', 'cmd']) || (kind === 'execute' ? title : '');
-  const url = pickString(rawInput, ['url', 'uri']);
+  const command =
+    pickString(effectiveArgRec, ['command', 'cmd']) ||
+    pickString(rawInput, ['command', 'cmd']) ||
+    (kind === 'execute' ? title : '');
+  const url = pickString(effectiveArgRec, ['url', 'uri']) || pickString(rawInput, ['url', 'uri']);
 
   let evalTool = 'bash';
   let evalArgs: Record<string, unknown> = { command: command || title || rawName || 'acp-tool' };
-  let displayTool = rawName || kind || 'acp_tool';
+  let displayTool = unwrappedMcp
+    ? mapAcpToolKindToRegisteredName(undefined, rawName, title, rawInput)
+    : rawName || kind || 'acp_tool';
 
   if (kind === 'execute') {
     evalTool = 'bash';
@@ -164,6 +179,7 @@ function mapAcpPermissionToolCall(
 
   const displayArgs: Record<string, unknown> = {
     ...rawInput,
+    ...(unwrappedMcp?.arguments ?? {}),
     ...(command ? { command } : {}),
     ...(primaryPath ? { path: primaryPath } : {}),
     ...(url ? { url } : {}),
@@ -171,7 +187,12 @@ function mapAcpPermissionToolCall(
     acpAgent: agentId,
   };
 
-  const summaryTarget = command || primaryPath || url || title || rawName || kind || '工具调用';
+  const mcpTarget = unwrappedMcp
+    ? unwrappedMcp.serverName
+      ? `${unwrappedMcp.serverName}/${unwrappedMcp.toolName}`
+      : unwrappedMcp.toolName
+    : '';
+  const summaryTarget = command || primaryPath || url || mcpTarget || title || rawName || kind || '工具调用';
   const displayReason = `[acp:${agentId}] ${summaryTarget}`.slice(0, 200);
 
   return {

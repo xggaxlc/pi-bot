@@ -1,4 +1,5 @@
 import type {
+  InitializeResponse,
   McpServer,
   RequestPermissionRequest,
   RequestPermissionResponse,
@@ -34,6 +35,7 @@ export interface AcpRunPromptInput {
   maxWallClockSec?: number;
   systemPromptAppend?: string;
   mcpServers?: McpServer[];
+  resolveMcpServers?: (init: InitializeResponse) => Promise<McpServer[]> | McpServer[];
   images?: Array<{ data: string; mimeType: string }>;
   onProgress?: (chunk: string) => void;
   onUpdate?: (event: AcpPromptStreamEvent) => void;

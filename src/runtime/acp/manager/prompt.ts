@@ -17,6 +17,7 @@ import {
 } from '../process-pool.js';
 import {
   AcpClientError,
+  buildLoadSessionRequest,
   buildNewSessionRequest,
   errorMessageOf,
   extractAcpToolMetaName,
@@ -191,7 +192,9 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
       let sessionId: string;
       let parsed: ParsedConfigChoices;
 
-      const mcpServers = input.mcpServers ?? [];
+      const mcpServers = input.resolveMcpServers
+        ? await input.resolveMcpServers(spawned.init)
+        : (input.mcpServers ?? []);
       let pendingSystemPromptFallback: string | undefined;
 
       if (input.sessionId) {
@@ -201,10 +204,11 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
             `ACP 智能体 "${input.agentId}" 不支持会话恢复 (session/load)`,
           );
         }
+        const loadParams = buildLoadSessionRequest(input.sessionId!, cwd, mcpServers, spawned.init);
         const loaded = await runWithTimeout(this.sessionCreateTimeoutMs, (signal) =>
           spawned.connection.agent.request(
             AGENT_METHODS.session_load,
-            { sessionId: input.sessionId!, cwd, mcpServers },
+            loadParams,
             { cancellationSignal: signal, stopWaitingOnCancel: true },
           ),
         ).catch((error: unknown) => {
