@@ -409,7 +409,11 @@ const ACP_SIDEBAR_LABEL_ALIAS: Record<string, string> = {
 export function formatAcpSidebarLabel(acpAgentId?: string | null): string {
   const trimmed = acpAgentId?.trim() ?? '';
   if (!trimmed) return '';
-  return ACP_SIDEBAR_LABEL_ALIAS[trimmed.toLowerCase()] ?? trimmed;
+  const key = trimmed.toLowerCase();
+  // 只认别名表自己的键：普通对象查 `constructor` / `toString` 会命中继承来的原型成员。
+  return Object.prototype.hasOwnProperty.call(ACP_SIDEBAR_LABEL_ALIAS, key)
+    ? ACP_SIDEBAR_LABEL_ALIAS[key]
+    : trimmed;
 }
 
 /** 检查某个 Bot 是否正在运行/回复。 */

@@ -927,6 +927,8 @@ test('SidebarBotRow：ACP 平台标签移至名称下方副标题行，并将 an
   assert.equal(formatAcpSidebarLabel(' Antigravity '), 'agy');
   assert.equal(formatAcpSidebarLabel('codex'), 'codex');
   assert.equal(formatAcpSidebarLabel('codebuddy'), 'codebuddy');
+  // 自定义 ACP id 恰好是构造函数名时，不能被原型链上的 constructor 覆盖。
+  assert.equal(formatAcpSidebarLabel('constructor'), 'constructor');
   assert.equal(formatAcpSidebarLabel('   '), '');
   assert.equal(formatAcpSidebarLabel(undefined), '');
 
