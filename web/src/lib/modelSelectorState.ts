@@ -1,3 +1,4 @@
+import { t } from './i18n';
 /**
  * 聊天窗口底部「模型 / 思考深度」选择器的显示状态 —— 纯函数，组件只负责渲染和发请求。
  *
@@ -133,7 +134,7 @@ export function resolveModelSelectorState(source: ModelSelectorSource): ModelSel
 
   const currentModelKey = refKey(shown.ref);
   const currentModelObj = models.find((model) => modelKey(model) === currentModelKey);
-  const currentModelName = currentModelObj ? modelLabel(currentModelObj) : (shown.ref?.modelId ?? '默认模型');
+  const currentModelName = currentModelObj ? modelLabel(currentModelObj) : (shown.ref?.modelId ?? t('dialogs.modelSelector.defaultModel'));
 
   const levels = thinkingLevelsOf(currentModelObj);
   const currentHasThinking = levels.length > 1;

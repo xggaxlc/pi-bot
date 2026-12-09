@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertCircle, CheckCircle2, Loader2, Send, Square } from 'lucide-react';
+import { useI18n } from '../../../lib/i18n';
 
 interface HandoffInstructionBarProps {
   subagent: boolean;
@@ -35,8 +36,9 @@ export const HandoffInstructionBar: React.FC<HandoffInstructionBarProps> = ({
   onSend,
   onCancel,
 }) => {
+  const { t } = useI18n();
   if (!isActive) {
-    const owner = parentBotName?.trim() || (subagent ? '原 Bot' : '委派方');
+    const owner = parentBotName?.trim() || (subagent ? t('chat.handoff.originalBot') : t('chat.handoff.delegatorDefault'));
     return (
       <div
         data-handoff-terminal-footer=""
@@ -47,8 +49,8 @@ export const HandoffInstructionBar: React.FC<HandoffInstructionBarProps> = ({
             <CheckCircle2 className="w-4 h-4 shrink-0 text-[var(--text-muted)]" />
             <span className="min-w-0 break-words">
               {subagent
-                ? `本轮已结束 · 如需继续请在主对话让 ${owner} 接着处理`
-                : `任务已完结 · 如需继续请回到与 ${owner} 的主对话处理`}
+                ? t('chat.handoff.roundEndedHint', { name: owner })
+                : t('chat.handoff.taskEndedHint', { name: owner })}
             </span>
           </div>
           {onBackToParent && (
@@ -57,7 +59,7 @@ export const HandoffInstructionBar: React.FC<HandoffInstructionBarProps> = ({
               onClick={onBackToParent}
               className="text-xs font-medium text-[var(--accent-brand)] hover:underline transition-colors cursor-pointer shrink-0"
             >
-              回到主对话 →
+              {t('chat.handoff.backToMain')}
             </button>
           )}
         </div>
@@ -73,8 +75,8 @@ export const HandoffInstructionBar: React.FC<HandoffInstructionBarProps> = ({
 
   const appendAllowed = isActive && canAppend;
   const placeholder = appendAllowed
-    ? '追加补充要求或纠偏指示 (Enter 发送, Shift+Enter 换行)…'
-    : '分身排队启动中，开始执行后即可追加指示…';
+    ? t('chat.handoff.instrPlaceholderActive')
+    : t('chat.handoff.instrPlaceholderQueued');
   return (
     <div className="border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_95%,transparent)] backdrop-blur-xs p-3 sm:p-4 max-sm:pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] select-none">
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
@@ -100,14 +102,14 @@ export const HandoffInstructionBar: React.FC<HandoffInstructionBarProps> = ({
             disabled={cancelling}
             onClick={onCancel}
             className="h-10 px-3.5 rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 disabled:opacity-50 sm:order-1"
-            title="立即中止当前任务或分身"
+            title={t('chat.handoff.abortTitle')}
           >
             {cancelling ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
               <Square className="w-3.5 h-3.5 fill-current" />
             )}
-            <span>立即中止</span>
+            <span>{t('chat.handoff.abortBtn')}</span>
           </button>
 
           {/* 发送追加按钮 */}
@@ -122,7 +124,7 @@ export const HandoffInstructionBar: React.FC<HandoffInstructionBarProps> = ({
             ) : (
               <Send className="w-3.5 h-3.5" />
             )}
-            <span>发送追加</span>
+            <span>{t('chat.handoff.sendAppend')}</span>
           </button>
         </div>
       </div>

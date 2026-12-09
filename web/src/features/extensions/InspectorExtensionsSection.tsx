@@ -3,12 +3,13 @@ import { Puzzle } from 'lucide-react';
 import { clearExtState } from '../../app/appStore';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { fetchExtensionPanelHtml, fetchExtensionState, submitExtPanelAction } from '../../lib/api';
-import { EXTENSION_PAUSED_NOTICE, extStateCacheKey, isExtensionEnabledForBot, isExtensionPaused, normalizeUiBlocks } from '../../lib/extExpr';
+import { getExtensionPausedNotice, extStateCacheKey, isExtensionEnabledForBot, isExtensionPaused, normalizeUiBlocks } from '../../lib/extExpr';
 import { useSlice } from '../../store/useStore';
 import type { BotConfig, ExtensionActionPayload, ExtensionView } from '../../types';
 import { InspectorSection } from '../inspector/InspectorSection';
 import { SandboxedIframeBlock } from './SandboxedIframeBlock';
 import { UiBlockRenderer } from './UiBlockRenderer';
+import { useI18n } from '../../lib/i18n';
 
 export interface ExtStateEntry {
   value: unknown;
@@ -60,6 +61,7 @@ const SingleExtensionPanel: React.FC<SinglePanelProps> = React.memo(({
   onPatchExtState,
   onClearExtState,
 }) => {
+  const { t } = useI18n();
   const panel = ext.ui?.inspectorPanel;
   const hasPanel = Boolean(panel);
   const scopeType = panel?.scope ?? 'conversation';
@@ -116,7 +118,7 @@ const SingleExtensionPanel: React.FC<SinglePanelProps> = React.memo(({
         setHtmlState({
           status: 'error',
           extId: ext.id,
-          message: err instanceof Error ? err.message : '加载自定义面板失败',
+          message: err instanceof Error ? err.message : t('ws.ext.panelLoadFailed'),
         });
       });
     return () => {
@@ -183,7 +185,7 @@ const SingleExtensionPanel: React.FC<SinglePanelProps> = React.memo(({
         }
       } catch (err) {
         if (conversationIdRef.current === originCid) {
-          setError(err instanceof Error ? err.message : '操作失败，请重试');
+          setError(err instanceof Error ? err.message : t('ws.ext.actionFailed'));
         }
       } finally {
         if (conversationIdRef.current === originCid) {
@@ -216,7 +218,7 @@ const SingleExtensionPanel: React.FC<SinglePanelProps> = React.memo(({
       <ErrorBoundary
         fallback={
           <div className="py-1.5 text-[11px] text-rose-600 dark:text-rose-400">
-            扩展面板渲染失败，已隔离保护主界面
+            {t('ws.ext.renderError')}
           </div>
         }
       >
@@ -229,7 +231,7 @@ const SingleExtensionPanel: React.FC<SinglePanelProps> = React.memo(({
               data-ext-paused={ext.id}
               className="text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed"
             >
-              {EXTENSION_PAUSED_NOTICE}
+              {getExtensionPausedNotice()}
             </p>
           )}
           {currentHtmlState ? (
@@ -248,7 +250,7 @@ const SingleExtensionPanel: React.FC<SinglePanelProps> = React.memo(({
                 {currentHtmlState.message}
               </p>
             ) : (
-              <p className="text-xs text-[var(--text-muted)] py-1">正在加载自定义面板…</p>
+              <p className="text-xs text-[var(--text-muted)] py-1">{t('ws.ext.panelLoading')}</p>
             )
           ) : blocks && blocks.length > 0 ? (
             <UiBlockRenderer
@@ -264,7 +266,7 @@ const SingleExtensionPanel: React.FC<SinglePanelProps> = React.memo(({
             </pre>
           ) : (
             <p className="text-xs text-[var(--text-muted)] py-1">
-              {panel.emptyText || '暂无内容'}
+              {panel.emptyText || t('ws.ext.emptyPanel')}
             </p>
           )}
 

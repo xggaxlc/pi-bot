@@ -1,5 +1,6 @@
 import type { EditorOpenTarget } from '../../types';
 import { api } from './client';
+import { t } from '../i18n';
 
 /**
  * 「工作区」区与命令面板「在 VS Code 中打开当前工作区」的取数与跳转（同目录其它 `api/*` 的写法：薄封装 + JSDoc）。
@@ -72,9 +73,9 @@ export function classifyProjectLoadError(error: unknown): { status: 'empty' | 'e
  * 工作台「工作区」区与命令面板的失败提示共用这一句（不在两处各写一套翻译）。
  */
 export function editorTargetErrorMessage(error: unknown): string {
-  if (error instanceof TypeError) return '连不上服务，请检查网络或服务是否在运行';
+  if (error instanceof TypeError) return t('dialogs.editor.networkError');
   if (error instanceof Error && error.message) return error.message;
-  return '读取工作区目录失败';
+  return t('dialogs.editor.loadFailed');
 }
 
 /**
@@ -90,9 +91,15 @@ export const PROJECT_PATH_SOURCE_LABELS: Record<EditorOpenTarget['pathSource'], 
 };
 
 /** 目录来源的一句话；缺值（老接口 / 测试桩）时给空串，调用方不显示这一行。 */
+export function getProjectUnsupportedText(): string {
+  return t('dialogs.editor.unsupported');
+}
+
 export function projectPathSourceLabel(source: EditorOpenTarget['pathSource'] | null | undefined): string {
-  if (!source) return '';
-  return PROJECT_PATH_SOURCE_LABELS[source] ?? '';
+  if (source === 'bot-home') return t('dialogs.editor.sourceBotHome');
+  if (source === 'env-cwd') return t('dialogs.editor.sourceEnvCwd');
+  if (source === 'shared-path') return t('dialogs.editor.sourceSharedPath');
+  return '';
 }
 
 /** 命令面板入口的底部提示留多久：失败 6s（够看清原因），成功 1.5s（只是确认一下，不挡后续操作）。 */
@@ -101,7 +108,7 @@ export const VSCODE_OPEN_NOTICE_MS = { error: 6000, info: 1500 } as const;
 /** 命令面板入口打开成功的那一句（含目录来源，和「工作区」区路径下方那行同源）。 */
 export function vscodeOpenSuccessText(source: EditorOpenTarget['pathSource'] | null | undefined): string {
   const label = projectPathSourceLabel(source);
-  return label ? `已在 VS Code 中打开：${label}` : '已在 VS Code 中打开';
+  return label ? t('dialogs.editor.openedWith', { label }) : t('dialogs.editor.opened');
 }
 
 /**
@@ -111,9 +118,10 @@ export function vscodeOpenSuccessText(source: EditorOpenTarget['pathSource'] | n
 export function vscodeOpenFailureText(error: unknown): string {
   const result = classifyProjectLoadError(error);
   if (result.status === 'empty') {
-    return result.message ? `${PROJECT_UNSUPPORTED_TEXT}：${result.message}` : PROJECT_UNSUPPORTED_TEXT;
+    const base = getProjectUnsupportedText();
+    return result.message ? `${base}：${result.message}` : base;
   }
-  return `无法在 VS Code 中打开工作区：${result.message}`;
+  return t('dialogs.editor.openFailed', { reason: result.message });
 }
 
 /** 只认 `vscode:` 协议：别的 scheme（`http:` / `javascript:` / 相对路径）一律不交给 `location.href`。 */

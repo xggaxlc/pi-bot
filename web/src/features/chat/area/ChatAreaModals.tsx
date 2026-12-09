@@ -17,6 +17,7 @@ import { usePresence, usePresenceValue } from '../../../lib/usePresence';
 import { closeWork } from '../../../store/state';
 import { describeBotMessageTitle } from './chatTitles';
 import type { LightboxImage } from '../../dialogs/ImageLightbox';
+import { t as translate, useI18n } from '../../../lib/i18n';
 
 /*
  * 拆包（W-b，07-web-perf F3）：重弹窗按需加载。约束同 App.tsx —— **只在 `open` 时挂载**
@@ -168,6 +169,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
   onLightboxIndexChange,
   onSelectBot,
 }) => {
+  const { t } = useI18n();
   const [handoffPreviewQueueItem, setHandoffPreviewQueueItem] = useState<QueuedSubmission | null>(null);
   const handoffPresence = usePresenceValue(currentHandoffTask, 160);
   const handoffTask = handoffPresence.value ?? null;
@@ -212,7 +214,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
     <>
       {/* 跨智能体消息往来弹窗 */}
       {handoffPresence.present && handoffTask ? (
-        <Suspense fallback={<ModalSkeleton label="正在加载工作详情…" />}>
+        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingWork')} />}>
           <BotHandoffDialog
             open={handoffPresence.visible}
             onOpenChange={(next) => {
@@ -236,7 +238,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
 
       {/* 历史话题详情查看器 */}
       {topicPresence.present && activeTopicTarget ? (
-        <Suspense fallback={<ModalSkeleton label="正在加载话题…" />}>
+        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingTopic')} />}>
           <TopicHistoryDialog
             open={topicPresence.visible}
             onOpenChange={(next) => {
@@ -261,7 +263,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
 
       {/* 队列消息全文预览弹窗 */}
       {previewQueuePresence.present && retainedPreviewQueueItem ? (
-        <Suspense fallback={<ModalSkeleton label="正在加载消息…" />}>
+        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingMessage')} />}>
           <TextPreviewDialog
             open={previewQueuePresence.visible}
             onOpenChange={(next) => {
@@ -270,7 +272,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
                 setHandoffPreviewQueueItem(null);
               }
             }}
-            title={retainedPreviewQueueItem.mode === 'steer' ? '干预中消息' : '排队中消息'}
+            title={retainedPreviewQueueItem.mode === 'steer' ? t('chat.modals.queuedSteer') : t('chat.modals.queuedNormal')}
             content={retainedPreviewQueueItem.text ?? ''}
           />
         </Suspense>
@@ -278,7 +280,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
 
       {/* Bot 间结构化消息全文弹窗 */}
       {previewBotMsgPresence.present && retainedPreviewBotMessage ? (
-        <Suspense fallback={<ModalSkeleton label="正在加载消息…" />}>
+        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingMessage')} />}>
           <MessageDialog
             open={previewBotMsgPresence.visible}
             onOpenChange={(open) => {
@@ -294,13 +296,13 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
 
       {/* 压缩摘要全文弹窗 */}
       {previewCompactionPresence.present && retainedPreviewCompaction ? (
-        <Suspense fallback={<ModalSkeleton label="正在加载压缩摘要…" />}>
+        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingCompaction')} />}>
           <MessageDialog
             open={previewCompactionPresence.visible}
             onOpenChange={(open) => {
               if (!open) onClosePreviewCompaction();
             }}
-            title="压缩摘要"
+            title={t('chat.modals.compactionTitle')}
             content={compactionSummaryContent}
             allBots={allBots}
             onSelectBot={onSelectBot}
@@ -310,7 +312,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
 
       {/* 新建 / 编辑定时任务弹窗 */}
       {scheduleModalPresence.present ? (
-        <Suspense fallback={<ModalSkeleton label="正在加载定时任务…" />}>
+        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingScheduleForm')} />}>
           <ScheduleTaskModal
             open={scheduleModalPresence.visible}
             onOpenChange={onScheduleModalOpenChange}
@@ -326,8 +328,8 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
 
       {/* 定时任务只读详情弹窗 */}
       {detailSchedulePresence.present && retainedDetailSchedule ? (
-        <ErrorBoundary title="定时任务详情加载异常">
-          <Suspense fallback={<ModalSkeleton label="正在加载定时任务详情…" />}>
+        <ErrorBoundary title="dialogs.eb.scheduleDetail">
+          <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingScheduleDetail')} />}>
             <ScheduleDetailModal
               open={detailSchedulePresence.visible}
               onOpenChange={(next) => {
@@ -347,7 +349,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
 
       {/* 定时任务历史运行记录与后台日志弹窗 */}
       {runsDialogPresence.present && retainedRunsTarget ? (
-        <Suspense fallback={<ModalSkeleton label="正在加载运行记录…" />}>
+        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingRuns')} />}>
           <ScheduleRunsDialog
             open={runsDialogPresence.visible}
             onOpenChange={(next) => {
@@ -370,13 +372,13 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
           onConfirmResetOpenChange(open);
           if (!open) onClearResetError();
         }}
-        title="开启新话题"
+        title={t('chat.modals.resetTitle')}
         description={
           <>
-            <span className="block mb-2">确定要开启新话题吗？</span>
-            <span className="block text-[var(--text-secondary)]">· 当前上下文将被清空，Bot 将开始新的对话。</span>
-            <span className="block text-[var(--text-secondary)]">· 历史消息仍保存在当前话题中，可随时在侧栏查看。</span>
-            <span className="block">· 记忆不受影响。</span>
+            <span className="block mb-2">{t('chat.modals.resetQuestion')}</span>
+            <span className="block text-[var(--text-secondary)]">{t('chat.modals.resetPoint1')}</span>
+            <span className="block text-[var(--text-secondary)]">{t('chat.modals.resetPoint2')}</span>
+            <span className="block">{t('chat.modals.resetPoint3')}</span>
             {resetError && (
               <span role="alert" className="block mt-2 text-rose-600 dark:text-rose-400 break-words">
                 {resetError}
@@ -384,16 +386,16 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
             )}
           </>
         }
-        confirmText="开启新话题"
-        cancelText="取消"
+        confirmText={t('chat.modals.resetConfirm')}
+        cancelText={t('common.cancel')}
         loading={resetting}
         onConfirm={onConfirmReset}
       />
 
       {/* 全部停止（C1-c）：先列清单再确认，按需懒加载 */}
       {stopAllDialogOpen ? (
-        <ErrorBoundary title="停止确认弹窗加载异常">
-          <Suspense fallback={<ModalSkeleton label="正在加载停止确认…" />}>
+        <ErrorBoundary title="dialogs.eb.stopAll">
+          <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingStopAll')} />}>
             <StopAllDialog
               open={stopAllPresence.visible}
               onOpenChange={onStopAllOpenChange}
@@ -408,7 +410,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
 
       {/* 编辑排队消息期间智能体空闲、用户点取消时的去留确认弹窗 */}
       {queueEditIdlePresence.present && retainedQueueEditIdle && onQueueEditIdleOpenChange && onQueueEditIdleKeep && onQueueEditIdleDiscard ? (
-        <Suspense fallback={<ModalSkeleton label="正在加载提示…" />}>
+        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingPrompt')} />}>
           <QueueEditIdleDialog
             open={queueEditIdlePresence.visible}
             onOpenChange={onQueueEditIdleOpenChange}
@@ -423,7 +425,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
 
       {/* 图片放大预览 */}
       {lightboxPresence.present && retainedLightbox ? (
-        <Suspense fallback={<ModalSkeleton label="正在加载图片…" />}>
+        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingImage')} />}>
           <ImageLightbox
             images={retainedLightbox.images}
             index={lightboxPresence.visible ? retainedLightbox.index : null}
@@ -466,7 +468,7 @@ function useCompactionSummaryContent(entry: ThreadEntry | null): string {
         patchEntryText(entryId, text, conversationId);
       })
       .catch(() => {
-        if (!cancelled) setError('压缩摘要加载失败，请稍后重试。');
+        if (!cancelled) setError(translate('chat.modals.compactionFailed'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -480,5 +482,5 @@ function useCompactionSummaryContent(entry: ThreadEntry | null): string {
   if (error) return error;
   if (hasInline) return entryText;
   if (fetchedText !== null) return fetchedText;
-  return loading ? '正在加载压缩摘要…' : entryText;
+  return loading ? translate('chat.modals.loadingCompaction') : entryText;
 }

@@ -23,8 +23,9 @@ import {
   asTaskStatus,
   describeBotMessage,
   findBot,
-  PROGRESS_LABEL,
+  getProgressLabel,
 } from './rowModel';
+import { useI18n } from '../../../lib/i18n';
 
 /** 系统通知 / 跟进唤醒 / Webhook 等只读便签条目（不伪装成可点击的协作任务横幅）。 */
 export const SystemNoteRow: React.FC<{
@@ -49,18 +50,20 @@ export const SystemNoteRow: React.FC<{
  * 不在外层容器加 `whitespace-pre-wrap`（由 `InlineMarkdown` 在段落内部处理单换行），避免把列表序号顶到单独一行。
  */
 const WorkProgressText = React.memo(
-  ({ text, progressKind, truncated }: { text: string; progressKind?: string; truncated?: boolean }) => (
+  ({ text, progressKind, truncated }: { text: string; progressKind?: string; truncated?: boolean }) => {
+    const { t } = useI18n();
+    return (
     <div className="min-w-0 max-w-[760px] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_45%,transparent)] px-3 py-2 text-xs leading-[1.6] text-[var(--text-secondary)]">
       <div className="mb-1 flex items-center gap-1.5">
         <span className="inline-flex items-center rounded-[var(--radius-xs)] bg-[var(--bg-surface-2)] px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-[var(--text-muted)]">
-          {PROGRESS_LABEL[progressKind ?? 'progress'] ?? '进展'}
+          {getProgressLabel(progressKind ?? 'progress')}
         </span>
         {truncated ? (
           <span
             className="inline-flex items-center rounded-[var(--radius-xs)] border border-[var(--border-subtle)] px-1 py-0.5 text-[10px] leading-none text-[var(--text-muted)]"
             data-truncated=""
           >
-            已截断
+            {t('chat.row.truncated')}
           </span>
         ) : null}
       </div>
@@ -68,7 +71,8 @@ const WorkProgressText = React.memo(
         <InlineMarkdown text={text} />
       </div>
     </div>
-  ),
+    );
+  },
   (prev, next) =>
     prev.text === next.text && prev.progressKind === next.progressKind && prev.truncated === next.truncated,
 );
@@ -109,6 +113,7 @@ export const BotMessageEntryRow: React.FC<{
   allBots: BotConfig[];
   onOpenBotMessage?: (entry: ThreadEntry) => void;
 }> = ({ entry, activeBotId, allBots, onOpenBotMessage }) => {
+  const { t } = useI18n();
   const { kind, isOutgoing, peerBot, peerName, lead, tail } = describeBotMessage(
     entry,
     activeBotId,
@@ -120,7 +125,7 @@ export const BotMessageEntryRow: React.FC<{
       <div className="border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-[var(--radius-lg)]">
         <Hint
           label={
-            kind === 'work-batch' ? '查看这几份回执' : isSystemNoticeKind(kind) ? '查看这一轮的回执' : '查看消息全文'
+            kind === 'work-batch' ? t('chat.row.viewBatchReceipts') : isSystemNoticeKind(kind) ? t('chat.row.viewRoundReceipt') : t('chat.row.viewFullMsg')
           }
         >
           <button
@@ -154,7 +159,7 @@ export const BotMessageEntryRow: React.FC<{
             {tail && <span className="font-normal text-[11.5px] text-[var(--text-muted)] whitespace-nowrap">{tail}</span>}
 
             <span className="ml-1 text-[11px] text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0">
-              查看 →
+              {t('chat.row.viewBtn')}
             </span>
           </button>
         </Hint>
@@ -171,19 +176,20 @@ export const TaskCardEntryRow: React.FC<{
   onSelectTask?: (task: BoardTask) => void;
   onOpenHandoff?: (entry: ThreadEntry, targetBot?: BotConfig) => void;
 }> = ({ entry, task, allBots, onSelectTask, onOpenHandoff }) => {
+  const { t } = useI18n();
   const taskId = entry.taskId || task?.id;
   const inbound = entry.cardDirection === 'inbound';
   const peerId = inbound ? entry.from || task?.fromBotId : entry.to || task?.toBotId;
   const targetBot = findBot(allBots, peerId);
-  const targetName = targetBot?.name || peerId || '智能体';
+  const targetName = targetBot?.name || peerId || t('chat.live.agentFallback');
   // 没有名字就叫它一项工作，不编「未命名任务」（D189）。
-  const title = entry.title || entry.text || task?.title || '一项工作';
+  const title = entry.title || entry.text || task?.title || t('chat.row.unnamedWork');
   const delivered = entry.phase === 'delivered';
   const lead = inbound
     ? delivered
-      ? '已完成来自'
-      : '正在处理来自'
-    : '派发任务给';
+      ? t('chat.row.inboundDoneLead')
+      : t('chat.row.inboundRunLead')
+    : t('chat.row.outboundLead');
   const badge = task?.status ?? asTaskStatus(entry.status);
   const accentBar =
     badge === 'completed'
@@ -197,7 +203,7 @@ export const TaskCardEntryRow: React.FC<{
   return (
     <div className="my-2 pl-11 flex justify-start max-w-full min-w-0">
       <div className={`border border-[var(--border-subtle)] border-l-[3px] ${accentBar} bg-[var(--bg-elevated)] shadow-xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-[var(--radius-lg)] w-full`}>
-        <Hint label={taskId ? `查看协作任务 #${taskId}` : '查看协作任务详情'}>
+        <Hint label={taskId ? t('chat.row.viewTaskHint', { id: taskId }) : t('chat.row.viewTaskDetail')}>
           <button
             type="button"
             onClick={() => {
@@ -252,7 +258,7 @@ export const TaskCardEntryRow: React.FC<{
                 {taskId ? `#${taskId}` : ''}
               </span>
               <span className="text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors flex-shrink-0">
-                打开详情 →
+                {t('chat.row.openDetail')}
               </span>
             </div>
           </button>
@@ -267,12 +273,13 @@ export const CompactionDividerRow: React.FC<{
   entry: ThreadEntry;
   onOpenCompaction?: (entry: ThreadEntry) => void;
 }> = ({ entry, onOpenCompaction }) => {
-  const firstLine = entry.text.split('\n').find((l) => l.trim().length > 0) || '上下文已自动压缩';
+  const { t } = useI18n();
+  const firstLine = entry.text.split('\n').find((l) => l.trim().length > 0) || t('chat.row.compactionFallback');
   // Keep clipHint invocation parity if needed for preview formatting consistency.
   void clipHint(firstLine.replace(/^#+\s*/, ''), 80);
 
   return (
-    <Hint label="查看压缩摘要">
+    <Hint label={t('chat.row.compactionHint')}>
       <button
         type="button"
         onClick={() => onOpenCompaction?.(entry)}
@@ -280,7 +287,7 @@ export const CompactionDividerRow: React.FC<{
       >
         <div className="flex-1 h-px bg-[var(--border-subtle)] group-hover:bg-[var(--border-strong)] transition-colors" />
         <span className="flex-shrink-0 text-center text-[11px] text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors">
-          上下文已压缩 · 查看摘要
+          {t('chat.row.compactionLine')}
         </span>
         <div className="flex-1 h-px bg-[var(--border-subtle)] group-hover:bg-[var(--border-strong)] transition-colors" />
       </button>
@@ -310,7 +317,8 @@ export const LegacyTaskReportRow: React.FC<{
   onSelectBot,
   onSelectTask,
 }) => {
-  const titleLine = entry.text.split('\n')[0] || '后台协作任务已完成';
+  const { t } = useI18n();
+  const titleLine = entry.text.split('\n')[0] || t('chat.row.legacyDoneFallback');
 
   return (
     <div className="my-1.5 pl-11 max-w-xl">
@@ -341,7 +349,7 @@ export const LegacyTaskReportRow: React.FC<{
                 className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center gap-1 cursor-pointer"
               >
                 <Maximize2 className="w-3 h-3" />
-                详情
+                {t('chat.row.detailBtn')}
               </button>
             )}
           </div>

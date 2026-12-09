@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AlertCircle, ShieldCheck, Trash2 } from 'lucide-react';
 import { SecretInput } from '../../../components/SecretInput';
+import { useI18n } from '../../../lib/i18n';
 import type { SecretMeta } from '../../../types';
 
 export const McpSecretsSection: React.FC<{
@@ -9,6 +10,7 @@ export const McpSecretsSection: React.FC<{
   onSaveSecret?: (input: { name: string; value: string; label?: string }) => Promise<void>;
   onDeleteSecret?: (name: string) => Promise<void>;
 }> = ({ secrets, loading, onSaveSecret, onDeleteSecret }) => {
+  const { t } = useI18n();
   const [varName, setVarName] = useState('');
   const [varValue, setVarValue] = useState('');
   const [showValue, setShowValue] = useState(false);
@@ -35,7 +37,7 @@ export const McpSecretsSection: React.FC<{
       setShowValue(false);
       setVarLabel('');
     } catch (err) {
-      setSecretError(err instanceof Error ? err.message : '保存凭据变量失败');
+      setSecretError(err instanceof Error ? err.message : t('mcp.sec.saveFail'));
     } finally {
       setSaving(false);
     }
@@ -48,7 +50,7 @@ export const McpSecretsSection: React.FC<{
     try {
       await onDeleteSecret(name);
     } catch (err) {
-      setSecretError(err instanceof Error ? err.message : '删除凭据变量失败');
+      setSecretError(err instanceof Error ? err.message : t('mcp.sec.delFail'));
     } finally {
       setDeletingName(null);
     }
@@ -60,10 +62,10 @@ export const McpSecretsSection: React.FC<{
         <div>
           <h3 className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
             <ShieldCheck className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-            <span>MCP 凭据变量（隔离存储）</span>
+            <span>{t('mcp.sec.title')}</span>
           </h3>
           <p className="text-[11px] text-[var(--text-muted)] mt-0.5 leading-relaxed">
-            在 MCP 的请求头 / 环境变量 / OAuth 配置中写 <code className="px-1 py-0.5 rounded bg-[var(--bg-surface-2)] text-[var(--text-primary)]">{'${变量名}'}</code> 即可引用；明文保存在隔离区，Bot 无法直接读取。
+            {t('mcp.sec.desc1')}<code className="px-1 py-0.5 rounded bg-[var(--bg-surface-2)] text-[var(--text-primary)]">{t('mcp.edit.varRefHintVar')}</code>{t('mcp.sec.desc2')}
           </p>
         </div>
       </div>
@@ -90,19 +92,19 @@ export const McpSecretsSection: React.FC<{
             data-1p-ignore="true"
             data-lpignore="true"
             data-bwignore="true"
-            aria-label="凭据变量名"
+            aria-label={t('mcp.sec.nameAria')}
             value={varName}
             onChange={(e) => setVarName(e.target.value)}
-            placeholder="变量名，如 EXA_API_KEY"
+            placeholder={t('mcp.sec.namePh')}
             className="sm:col-span-4 h-7 px-2 text-[11px] font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] rounded-md focus:outline-none focus:border-[var(--border-strong)]"
           />
           <SecretInput
             name="mcp-secret-value"
             value={varValue}
             onChange={setVarValue}
-            placeholder="凭据值（保存后不回显）"
-            ariaLabel="凭据值"
-            toggleLabel="凭据值"
+            placeholder={t('mcp.sec.valPh')}
+            ariaLabel={t('mcp.sec.valAria')}
+            toggleLabel={t('mcp.sec.valAria')}
             revealed={showValue}
             onRevealedChange={setShowValue}
             wrapperClassName="relative flex items-center sm:col-span-4"
@@ -119,10 +121,10 @@ export const McpSecretsSection: React.FC<{
             data-1p-ignore="true"
             data-lpignore="true"
             data-bwignore="true"
-            aria-label="凭据备注"
+            aria-label={t('mcp.sec.noteAria')}
             value={varLabel}
             onChange={(e) => setVarLabel(e.target.value)}
-            placeholder="备注（可选）"
+            placeholder={t('mcp.sec.notePh')}
             className="sm:col-span-2 h-7 px-2 text-[11px] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-md focus:outline-none focus:border-[var(--border-strong)]"
           />
           <button
@@ -130,15 +132,15 @@ export const McpSecretsSection: React.FC<{
             disabled={saving || !varName.trim() || !varValue}
             className="sm:col-span-2 h-7 px-2.5 rounded-md bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-[11px] font-medium hover:opacity-90 disabled:opacity-50 whitespace-nowrap cursor-pointer"
           >
-            {saving ? '保存中…' : '保存变量'}
+            {saving ? t('common.saving') : t('mcp.sec.saveVar')}
           </button>
         </form>
       )}
 
       {loading ? (
-        <div className="text-[11px] text-[var(--text-muted)]">加载凭据变量中…</div>
+        <div className="text-[11px] text-[var(--text-muted)]">{t('mcp.sec.loading')}</div>
       ) : secrets.length === 0 ? (
-        <div className="text-[11px] text-[var(--text-muted)]">暂未保存 MCP 凭据变量（也可直接引用进程环境变量）。</div>
+        <div className="text-[11px] text-[var(--text-muted)]">{t('mcp.sec.empty')}</div>
       ) : (
         <div className="flex flex-wrap gap-1.5">
           {secrets.map((sec) => (
@@ -155,8 +157,8 @@ export const McpSecretsSection: React.FC<{
                   onClick={() => void handleDelete(sec.name)}
                   disabled={deletingName === sec.name}
                   className="text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer disabled:opacity-50"
-                  aria-label={`删除变量 ${sec.name}`}
-                  title="删除变量"
+                  aria-label={t('mcp.sec.delAria', { name: sec.name })}
+                  title={t('mcp.sec.delTitle')}
                 >
                   <Trash2 className="w-3 h-3" />
                 </button>

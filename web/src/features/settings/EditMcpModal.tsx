@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { upsertMcpServer } from '../../lib/api';
+import { useI18n } from '../../lib/i18n';
 import { usePresence } from '../../lib/usePresence';
 import type {
   McpOAuthClientRegistration,
@@ -56,6 +57,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
   server,
   onSaved,
 }) => {
+  const { t } = useI18n();
   const isCreate = !server;
 
   const [mode, setMode] = useState<'form' | 'json'>('form');
@@ -228,11 +230,11 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
     }
     const id = name.trim();
     if (!id) {
-      setError('服务名称 / ID 不能为空');
+      setError(t('mcp.edit.errIdReq'));
       return;
     }
     if (!ID_REGEX.test(id)) {
-      setError('服务 ID 只允许英文字母、数字、下划线与连字符（最多 64 位）');
+      setError(t('mcp.edit.errIdFmt'));
       return;
     }
 
@@ -241,29 +243,29 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
     if (callTimeoutMs.trim()) {
       const parsedTimeout = Number(callTimeoutMs.trim());
       if (!Number.isInteger(parsedTimeout) || parsedTimeout < 1000 || parsedTimeout > 600000) {
-        setError('单次工具调用超时必须是 1000–600000 之间的整数（毫秒）');
+        setError(t('mcp.edit.errTimeoutRange'));
         return;
       }
     }
 
     if (type === 'stdio') {
       if (!payload.command) {
-        setError('命令 (command) 不能为空');
+        setError(t('mcp.edit.errCmdReq'));
         return;
       }
     } else {
       if (!payload.url) {
-        setError('URL 地址不能为空');
+        setError(t('mcp.edit.errUrlReq'));
         return;
       }
       if (!/^https?:\/\//i.test(payload.url)) {
-        setError('URL 地址必须以 http:// 或 https:// 开头');
+        setError(t('mcp.edit.errUrlProto'));
         return;
       }
       if (oauthEnabled && oauthCallbackPort.trim()) {
         const parsedPort = Number(oauthCallbackPort.trim());
         if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
-          setError('OAuth 回调端口必须是 1–65535 之间的整数');
+          setError(t('mcp.edit.errCbPort'));
           return;
         }
       }
@@ -277,7 +279,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
       await onSaved(id);
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存 MCP 服务失败');
+      setError(err instanceof Error ? err.message : t('mcp.edit.saveFail'));
     } finally {
       setSubmitting(false);
     }
@@ -314,10 +316,10 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
               </div>
               <div className="min-w-0">
                 <Dialog.Title className="text-sm font-semibold text-[var(--text-primary)] tracking-tight truncate leading-tight">
-                  {isCreate ? '添加 MCP 服务' : `编辑 MCP 服务 · ${server.name}`}
+                  {isCreate ? t('mcp.edit.titleCreate') : t('mcp.edit.titleEdit', { name: server.name })}
                 </Dialog.Title>
                 <Dialog.Description className="text-[11px] text-[var(--text-muted)] mt-0.5 truncate leading-none">
-                  挂载外部 MCP Server 并自动暴露原生工具
+                  {t('mcp.edit.subtitle')}
                 </Dialog.Description>
               </div>
             </div>
@@ -326,7 +328,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
               <button
                 type="button"
                 className="rounded-full p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                aria-label="关闭"
+                aria-label={t('settings.closeAria')}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -344,7 +346,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                 }`}
               >
                 <FileCode className="w-3.5 h-3.5" />
-                <span>表单配置</span>
+                <span>{t('mcp.edit.modeForm')}</span>
               </button>
               <button
                 type="button"
@@ -354,7 +356,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                 }`}
               >
                 <Code2 className="w-3.5 h-3.5" />
-                <span>JSON 快捷粘贴</span>
+                <span>{t('mcp.edit.modeJson')}</span>
               </button>
             </div>
           </div>
@@ -371,19 +373,19 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
             {mode === 'json' ? (
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-[var(--text-muted)]">
-                  <span className="font-medium text-[var(--text-secondary)]">配置 JSON 正文</span>
-                  <span className="text-[11px] text-[var(--text-muted)]">支持 Claude Desktop / Cursor 格式</span>
+                  <span className="font-medium text-[var(--text-secondary)]">{t('mcp.edit.jsonTitle')}</span>
+                  <span className="text-[11px] text-[var(--text-muted)]">{t('mcp.edit.jsonHint')}</span>
                 </div>
                 <textarea
                   value={rawJson}
                   onChange={(e) => handleJsonChange(e.target.value)}
-                  placeholder={`例如:\n{\n  "sqlite": {\n    "command": "uvx",\n    "args": ["mcp-server-sqlite", "--db-path", "test.db"]\n  }\n}`}
+                  placeholder={t('mcp.edit.jsonPh')}
                   rows={10}
                   className="w-full px-3 py-2.5 font-mono text-xs border border-[var(--border-subtle)] rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--border-strong)] transition-colors leading-relaxed resize-y"
                 />
                 {jsonError && <p className="text-[11px] text-red-600 dark:text-red-400">{jsonError}</p>}
                 <p className="text-[11px] text-[var(--text-muted)] leading-normal">
-                  提示：在此处粘贴标准 MCP 服务配置对象后，系统将自动识别命令、参数或端点并同步填入表单。
+                  {t('mcp.edit.jsonTip')}
                 </p>
               </div>
             ) : (
@@ -391,7 +393,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                 {/* Server ID */}
                 <div className="space-y-1">
                   <label className="block font-medium text-[var(--text-secondary)]">
-                    服务标识 (ID / 名称) <span className="text-red-500">*</span>
+                    {t('mcp.edit.idLabel')} <span className="text-red-500">*</span>
                   </label>
                   <input
                     name="mcp-server-id"
@@ -403,17 +405,17 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     disabled={!isCreate}
-                    placeholder="例如: filesystem, sqlite, github"
+                    placeholder={t('mcp.edit.idPh')}
                     className="w-full h-8 px-2.5 text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)] disabled:bg-[var(--bg-surface-2)] disabled:text-[var(--text-muted)] transition-colors"
                   />
                   <p className="text-[11px] text-[var(--text-muted)]">
-                    工具名称将加上此前缀，如 <code className="text-[var(--text-primary)] bg-[var(--bg-surface-2)] px-1 py-0.5 rounded">mcp_{name || 'name'}_tool</code>
+                    {t('mcp.edit.idPrefixHint')}<code className="text-[var(--text-primary)] bg-[var(--bg-surface-2)] px-1 py-0.5 rounded">mcp_{name || 'name'}_tool</code>
                   </p>
                 </div>
 
                 {/* Protocol Type */}
                 <div className="space-y-1.5">
-                  <label className="block font-medium text-[var(--text-secondary)]">通信协议</label>
+                  <label className="block font-medium text-[var(--text-secondary)]">{t('mcp.edit.protoLabel')}</label>
                   <SegmentedControl<'stdio' | 'sse'>
                     fullWidth
                     size="md"
@@ -422,20 +424,20 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                     options={[
                       {
                         value: 'stdio',
-                        label: 'Stdio · 本地子进程',
+                        label: t('mcp.edit.stdioLabel'),
                         icon: <Terminal className="w-3.5 h-3.5" />,
                       },
                       {
                         value: 'sse',
-                        label: 'SSE · 远程 HTTP',
+                        label: t('mcp.edit.sseLabel'),
                         icon: <Globe className="w-3.5 h-3.5" />,
                       },
                     ]}
                   />
                   <p className="text-[11px] text-[var(--text-muted)]">
                     {type === 'stdio'
-                      ? '在本地拉起 npx、uvx、python 等命令行进程通信'
-                      : '通过 HTTP / SSE 连接远端服务器暴露的 MCP 端点'}
+                      ? t('mcp.edit.stdioDesc')
+                      : t('mcp.edit.sseDesc')}
                   </p>
                 </div>
 
@@ -444,13 +446,13 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                     {/* Command */}
                     <div className="space-y-1">
                       <label className="block font-medium text-[var(--text-secondary)]">
-                        执行命令 (Command) <span className="text-red-500">*</span>
+                        {t('mcp.edit.cmdLabel')} <span className="text-red-500">*</span>
                       </label>
                       <input
                         type="text"
                         value={command}
                         onChange={(e) => setCommand(e.target.value)}
-                        placeholder="例如: npx, uvx, node, python"
+                        placeholder={t('mcp.edit.cmdPh')}
                         className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)] transition-colors"
                       />
                     </div>
@@ -458,28 +460,28 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                     {/* Arguments */}
                     <div className="space-y-1">
                       <label className="block font-medium text-[var(--text-secondary)]">
-                        参数列表 (Arguments)
+                        {t('mcp.edit.argsLabel')}
                       </label>
                       <input
                         type="text"
                         value={argsStr}
                         onChange={(e) => setArgsStr(e.target.value)}
-                        placeholder='例如: -y @modelcontextprotocol/server-filesystem "/path/to/dir"'
+                        placeholder={t('mcp.edit.argsPh')}
                         className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)] transition-colors"
                       />
-                      <p className="text-[11px] text-[var(--text-muted)]">空格分隔；带空格路径请用双引号包裹</p>
+                      <p className="text-[11px] text-[var(--text-muted)]">{t('mcp.edit.argsHint')}</p>
                     </div>
 
                     {/* Working Directory */}
                     <div className="space-y-1">
                       <label className="block font-medium text-[var(--text-secondary)]">
-                        工作目录 (Working Directory，可选)
+                        {t('mcp.edit.cwdLabel')}
                       </label>
                       <input
                         type="text"
                         value={cwd}
                         onChange={(e) => setCwd(e.target.value)}
-                        placeholder="留空则使用默认工作目录"
+                        placeholder={t('mcp.edit.cwdPh')}
                         className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)] transition-colors"
                       />
                     </div>
@@ -487,17 +489,17 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                     {/* Environment Variables */}
                     <div className="space-y-1">
                       <label className="block font-medium text-[var(--text-secondary)]">
-                        环境变量 (Environment Variables)
+                        {t('mcp.edit.envLabel')}
                       </label>
                       <textarea
                         value={envStr}
                         onChange={(e) => setEnvStr(e.target.value)}
-                        placeholder="KEY=VALUE（每行一个）&#10;DEBUG=1&#10;API_TOKEN=${MY_API_TOKEN}"
+                        placeholder={t('mcp.edit.envPh')}
                         rows={3}
                         className="w-full px-2.5 py-2 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)] transition-colors resize-y leading-tight"
                       />
                       <p className="text-[11px] text-[var(--text-muted)]">
-                        支持 <code className="text-[var(--text-primary)] bg-[var(--bg-surface-2)] px-1 py-0.5 rounded">{'${变量名}'}</code> 引用「MCP 凭据变量」或进程环境变量，避免明文写入 mcp.json。
+                        {t('mcp.edit.varRefHint1')}<code className="text-[var(--text-primary)] bg-[var(--bg-surface-2)] px-1 py-0.5 rounded">{t('mcp.edit.varRefHintVar')}</code>{t('mcp.edit.varRefHint2')}
                       </p>
                     </div>
                   </>
@@ -506,13 +508,13 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                     {/* URL */}
                     <div className="space-y-1">
                       <label className="block font-medium text-[var(--text-secondary)]">
-                        端点 URL (Endpoint) <span className="text-red-500">*</span>
+                        {t('mcp.edit.urlLabel')} <span className="text-red-500">*</span>
                       </label>
                       <input
                         type="text"
                         value={url}
                         onChange={(e) => setUrl(e.target.value)}
-                        placeholder="例如: https://mcp.example.com/mcp"
+                        placeholder={t('mcp.edit.urlPh')}
                         className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)] transition-colors"
                       />
                     </div>
@@ -520,17 +522,17 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                     {/* Headers */}
                     <div className="space-y-1">
                       <label className="block font-medium text-[var(--text-secondary)]">
-                        请求头 (HTTP Headers)
+                        {t('mcp.edit.headersLabel')}
                       </label>
                       <textarea
                         value={headersStr}
                         onChange={(e) => setHeadersStr(e.target.value)}
-                        placeholder="Header: Value（每行一个）&#10;x-api-key: ${EXA_API_KEY}"
+                        placeholder={t('mcp.edit.headersPh')}
                         rows={3}
                         className="w-full px-2.5 py-2 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)] transition-colors resize-y leading-tight"
                       />
                       <p className="text-[11px] text-[var(--text-muted)]">
-                        支持 <code className="text-[var(--text-primary)] bg-[var(--bg-surface-2)] px-1 py-0.5 rounded">{'${变量名}'}</code> 引用「MCP 凭据变量」或进程环境变量，避免明文写入 mcp.json。
+                        {t('mcp.edit.varRefHint1')}<code className="text-[var(--text-primary)] bg-[var(--bg-surface-2)] px-1 py-0.5 rounded">{t('mcp.edit.varRefHintVar')}</code>{t('mcp.edit.varRefHint2')}
                       </p>
                     </div>
 
@@ -560,7 +562,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                 {/* Call Timeout */}
                 <div className="space-y-1">
                   <label className="block font-medium text-[var(--text-secondary)]">
-                    单次工具调用超时（毫秒，可选）
+                    {t('mcp.edit.timeoutLabel')}
                   </label>
                   <input
                     name="mcp-call-timeout-ms"
@@ -570,11 +572,11 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                     step={1000}
                     value={callTimeoutMs}
                     onChange={(e) => setCallTimeoutMs(e.target.value)}
-                    placeholder="默认 30000（范围 1000–600000 ms）"
+                    placeholder={t('mcp.edit.timeoutPh')}
                     className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)] transition-colors"
                   />
                   <p className="text-[11px] text-[var(--text-muted)]">
-                    留空使用默认 30000 ms；执行耗时较长的工具可调大（最高 600000 ms）。
+                    {t('mcp.edit.timeoutHint')}
                   </p>
                 </div>
 
@@ -582,7 +584,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                   <div className="p-2.5 rounded-[var(--radius-md)] bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 flex items-start gap-2 text-amber-800 dark:text-amber-200 text-[11px] leading-relaxed">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
                     <span>
-                      检测到可能包含明文密钥；建议在「MCP 凭据变量」中保存后改用 <code className="px-1 py-0.5 rounded bg-amber-100/80 dark:bg-amber-900/50">{'${变量名}'}</code> 引用，防止 Bot 直接读取配置文件明文。
+                      {t('mcp.edit.plaintextWarn1')}<code className="px-1 py-0.5 rounded bg-amber-100/80 dark:bg-amber-900/50">{t('mcp.edit.varRefHintVar')}</code>{t('mcp.edit.plaintextWarn2')}
                     </span>
                   </div>
                 )}
@@ -598,7 +600,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
               disabled={submitting}
               className="px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] rounded-[var(--radius-sm)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              取消
+              {t('common.cancel')}
             </button>
             <button
               type="submit"
@@ -609,12 +611,12 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
               {submitting ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>{server?.enabled === false ? '正在保存…' : '正在连接挂载…'}</span>
+                  <span>{server?.enabled === false ? t('mcp.edit.saving') : t('mcp.edit.connecting')}</span>
                 </>
               ) : (
                 <>
                   <Check className="w-3.5 h-3.5" />
-                  <span>{isCreate ? '添加并连接' : '保存更新'}</span>
+                  <span>{isCreate ? t('mcp.edit.addConnect') : t('mcp.edit.saveUpdate')}</span>
                 </>
               )}
             </button>

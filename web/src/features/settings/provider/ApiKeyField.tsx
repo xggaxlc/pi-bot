@@ -1,5 +1,6 @@
 import React from 'react';
 import { SecretInput } from '../../../components/SecretInput';
+import { useI18n } from '../../../lib/i18n';
 import type { ProviderSummary } from '../../../types';
 
 interface ApiKeyFieldProps {
@@ -23,6 +24,7 @@ export const ApiKeyField: React.FC<ApiKeyFieldProps> = ({
   provider,
   badgeClassName = 'text-[10.5px]',
 }) => {
+  const { t } = useI18n();
   const inputId = React.useId();
   return (
     <div>
@@ -34,7 +36,7 @@ export const ApiKeyField: React.FC<ApiKeyFieldProps> = ({
           <span
             className={`${badgeClassName} text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 px-2 py-0.5 rounded-full border border-emerald-200/60 dark:border-emerald-800/60 font-medium whitespace-nowrap shrink-0`}
           >
-            {provider.apiKeyEnv ? `来自环境变量 $${provider.apiKeyEnv}` : `已配置: ${provider.apiKeyMask}`}
+            {provider.apiKeyEnv ? t('prov.key.envBadge', { env: provider.apiKeyEnv }) : t('prov.key.maskBadge', { mask: provider.apiKeyMask ?? '' })}
           </span>
         )}
       </div>

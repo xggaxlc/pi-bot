@@ -9,6 +9,7 @@
 import React from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { SecretInput } from '../../../components/SecretInput';
+import { useI18n } from '../../../lib/i18n';
 
 export interface EnvDraftRow {
   key: string;
@@ -35,11 +36,13 @@ export const EnvRowsEditor: React.FC<EnvRowsEditorProps> = ({
   onUpdate,
   onRemove,
   onToggleRemove,
-}) => (
+}) => {
+  const { t } = useI18n();
+  return (
   <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
     <div className="flex items-center justify-between">
       <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-        环境变量（可选，值仅写入服务端且不回传明文）
+        {t('acp.envTitle')}
       </span>
       <button
         type="button"
@@ -48,7 +51,7 @@ export const EnvRowsEditor: React.FC<EnvRowsEditorProps> = ({
         className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
       >
         <Plus className="w-3 h-3" />
-        <span>新增变量</span>
+        <span>{t('acp.envAdd')}</span>
       </button>
     </div>
 
@@ -66,7 +69,7 @@ export const EnvRowsEditor: React.FC<EnvRowsEditorProps> = ({
                   ? 'border-rose-300 bg-rose-50 text-rose-700 line-through dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300'
                   : 'border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)]'
               }`}
-              title={markedDelete ? '点击恢复保留该变量' : '点击标记删除该变量'}
+              title={t(markedDelete ? 'acp.envRestoreTip' : 'acp.envDeleteTip')}
             >
               <span>{key}=••••</span>
               <Trash2 className="w-3 h-3" />
@@ -83,16 +86,16 @@ export const EnvRowsEditor: React.FC<EnvRowsEditorProps> = ({
           value={row.key}
           disabled={submitting}
           onChange={(e) => onUpdate(index, { key: e.target.value })}
-          placeholder="变量名（如 API_KEY）"
+          placeholder={t('acp.envKeyPh')}
           className="w-2/5 h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
         />
         <SecretInput
           value={row.value}
           disabled={submitting}
           onChange={(val) => onUpdate(index, { value: val })}
-          placeholder="变量值"
-          ariaLabel={`环境变量值 ${row.key || index + 1}`}
-          toggleLabel="环境变量值"
+          placeholder={t('acp.envValPh')}
+          ariaLabel={t('acp.envValAria', { key: row.key || index + 1 })}
+          toggleLabel={t('acp.envValToggle')}
           wrapperClassName="relative flex-1 flex items-center min-w-0"
           toggleClassName="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
           className="w-full h-8 pl-2.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
@@ -100,7 +103,7 @@ export const EnvRowsEditor: React.FC<EnvRowsEditorProps> = ({
         <button
           type="button"
           onClick={() => onRemove(index)}
-          aria-label="删除行"
+          aria-label={t('acp.envDelRowAria')}
           className="p-1.5 rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:text-rose-600 hover:bg-[var(--bg-hover)] cursor-pointer"
         >
           <Trash2 className="w-3.5 h-3.5" />
@@ -108,4 +111,5 @@ export const EnvRowsEditor: React.FC<EnvRowsEditorProps> = ({
       </div>
     ))}
   </div>
-);
+  );
+};

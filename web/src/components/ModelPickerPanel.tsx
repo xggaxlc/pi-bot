@@ -1,6 +1,7 @@
 import React from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ChevronDown, Check, Sparkles, Search, X } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
 
 export interface ModelPickerThinkingOption {
   value: string;
@@ -54,12 +55,12 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({
   trigger,
   open,
   onOpenChange,
-  title = '模型与思考深度',
+  title,
   headerExtra,
   showSearch = true,
   searchQuery = '',
   onSearchQueryChange,
-  searchPlaceholder = '搜索模型 (如 claude, gemini, nova)...',
+  searchPlaceholder,
   matchCount,
   errorMessage,
   groups,
@@ -68,9 +69,13 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({
   onItemClick,
   onToggleExpand,
   onSelectThinking,
-  emptyMessage = '未找到匹配的模型',
+  emptyMessage,
   footer,
 }) => {
+  const { t } = useI18n();
+  const resolvedTitle = title ?? t('dialogs.modelPicker.title');
+  const resolvedPlaceholder = searchPlaceholder ?? t('dialogs.modelPicker.searchPlaceholder');
+  const resolvedEmpty = emptyMessage ?? t('dialogs.modelPicker.empty');
   return (
     <DropdownMenu.Root open={open} onOpenChange={onOpenChange}>
       <DropdownMenu.Trigger asChild>{trigger}</DropdownMenu.Trigger>
@@ -90,7 +95,7 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => onSearchQueryChange(e.target.value)}
-                placeholder={searchPlaceholder}
+                placeholder={resolvedPlaceholder}
                 className="w-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-[var(--radius-md)] pl-8 pr-7 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)] transition-colors"
                 onClick={(e) => e.stopPropagation()}
                 onKeyDown={(e) => {
@@ -101,7 +106,7 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => onSearchQueryChange('')}
-                  aria-label="清空搜索"
+                  aria-label={t('dialogs.modelPicker.clearAria')}
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] p-0.5 cursor-pointer"
                 >
                   <X className="w-3 h-3" />
@@ -122,7 +127,7 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({
           {/* 标题 */}
           <div className="px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] flex items-center justify-between gap-2 shrink-0 select-none">
             <div className="flex items-center gap-1.5 min-w-0">
-              <span className="truncate">{title}</span>
+              <span className="truncate">{resolvedTitle}</span>
               {searchQuery && matchCount !== undefined && (
                 <span className="font-normal lowercase text-[10px] text-[var(--text-muted)] shrink-0">
                   ({matchCount})
@@ -136,7 +141,7 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({
                 onClick={() => onOpenChange(false)}
                 className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-medium normal-case tracking-normal cursor-pointer py-0.5 px-1.5 rounded hover:bg-[var(--bg-hover)] transition-colors shrink-0 whitespace-nowrap"
               >
-                完成
+                {t('dialogs.modelPicker.done')}
               </button>
             </div>
           </div>
@@ -145,7 +150,7 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({
           <div className="space-y-1 max-h-[min(380px,calc(100vh-180px))] overflow-y-auto overscroll-contain pr-0.5 mt-1">
             {groups.length === 0 ? (
               <div className="px-3 py-6 text-center text-[var(--text-muted)] text-xs">
-                {emptyMessage}
+                {resolvedEmpty}
               </div>
             ) : (
               groups.map((group) => (
@@ -212,7 +217,7 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({
                                 type="button"
                                 onClick={(e) => onToggleExpand(e, item)}
                                 className="p-1 rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-2)] transition-colors cursor-pointer"
-                                title={isExpanded ? '收起思考深度' : '展开思考深度'}
+                                title={isExpanded ? t('dialogs.modelPicker.collapseThinking') : t('dialogs.modelPicker.expandThinking')}
                               >
                                 <ChevronDown
                                   className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
@@ -232,7 +237,7 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({
                             <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-secondary)] mb-1.5 select-none">
                               <div className="flex items-center gap-1">
                                 <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />
-                                <span className="whitespace-nowrap shrink-0">思考深度</span>
+                                <span className="whitespace-nowrap shrink-0">{t('dialogs.modelPicker.thinkingTitle')}</span>
                               </div>
                               {isSelected && item.selectedThinkingLabel && (
                                 <span className="text-[10.5px] text-[var(--text-muted)] whitespace-nowrap shrink-0">

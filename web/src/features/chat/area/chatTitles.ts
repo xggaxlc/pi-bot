@@ -1,13 +1,14 @@
 import type { BotConfig, ThreadEntry } from '../../../types';
 import {
   classifyBotMessage,
-  PLATFORM_NOTICE_LEAD,
-  SUBAGENT_DONE_LEAD,
-  WORKER_ROUND_LEAD,
+  getPlatformNoticeLead,
+  getSubagentDoneLead,
+  getWorkerRoundLead,
   workBatchCount,
   workBatchLead,
   workerRoundOutcomeLabel,
 } from '../../../lib/botMessageKind';
+import { t as translate } from '../../../lib/i18n';
 
 export function describeBotMessageTitle(
   entry: ThreadEntry,
@@ -28,21 +29,21 @@ export function describeBotMessageTitle(
   // notice 「发给 <自己> 的消息」 either.
   if (kind === 'worker-round' || kind === 'subagent-done') {
     const outcome = workerRoundOutcomeLabel(entry.roundStatus);
-    const lead = kind === 'subagent-done' ? SUBAGENT_DONE_LEAD : WORKER_ROUND_LEAD;
+    const lead = kind === 'subagent-done' ? getSubagentDoneLead() : getWorkerRoundLead();
     return outcome ? `${lead} · ${outcome}` : lead;
   }
 
   if (kind === 'task-reply') {
     return isOutgoing
-      ? (peerName ? `交付给 ${peerName} 的任务成果` : '交付的任务成果')
-      : (peerName ? `来自 ${peerName} 的任务成果回执` : '任务成果回执');
+      ? (peerName ? translate('chat.row.titleDeliverTo', { name: peerName }) : translate('chat.row.titleDeliverAnon'))
+      : (peerName ? translate('chat.row.titleReceiptFrom', { name: peerName }) : translate('chat.row.titleReceiptAnon'));
   }
 
   // Self-addressed, unknown notice kind: see `describeBotMessage` (D222). No peer name on either end, and empty ids
   // still mean「unknown peer」rather than「me」.
-  if (entry.from && entry.from === entry.to) return PLATFORM_NOTICE_LEAD;
+  if (entry.from && entry.from === entry.to) return getPlatformNoticeLead();
 
   return isOutgoing
-    ? (peerName ? `发给 ${peerName} 的消息` : '发出的消息')
-    : (peerName ? `来自 ${peerName} 的消息` : '收到的消息');
+    ? (peerName ? translate('chat.row.titleSentTo', { name: peerName }) : translate('chat.row.titleSentAnon'))
+    : (peerName ? translate('chat.row.titleRecvFrom', { name: peerName }) : translate('chat.row.titleRecvAnon'));
 }

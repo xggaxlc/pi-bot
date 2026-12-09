@@ -24,6 +24,7 @@ import {
   getGroupActivityStats,
   hasToolDetailContent,
 } from './details.js';
+import { useI18n } from '../../../lib/i18n';
 
 const STEP_PAGE_INITIAL = 50;
 const STEP_PAGE_STEP = 100;
@@ -58,6 +59,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
   defaultOpen = false,
   turnHeader,
 }) => {
+  const { t } = useI18n();
   const [open, setOpen] = useState(defaultOpen);
   const [zoomIndex, setZoomIndex] = useState<number | null>(null);
   const [visibleCount, setVisibleCount] = useState(STEP_PAGE_INITIAL);
@@ -181,12 +183,9 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
         singleItem.status === 'running' ? (
           <>
             <span className="font-medium text-[var(--text-secondary)] shrink-0">
-              {getToolLabel(singleItem.toolName, singleLabelArgs)} 执行中…
+              {t('chat.process.runningSingle', { tool: getToolLabel(singleItem.toolName, singleLabelArgs) })}
               {singleItem.nestedTools && singleItem.nestedTools.length > 0 && (
-                <span className="font-normal text-[var(--text-muted)]">
-                  {' '}
-                  · {singleItem.nestedTools.length} 步
-                </span>
+                <span className="font-normal text-[var(--text-muted)]">{t('chat.process.nestedSteps', { count: singleItem.nestedTools.length })}</span>
               )}
             </span>
             {singleInputSummary && (
@@ -206,10 +205,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
             >
               {getToolLabel(singleItem.toolName, singleLabelArgs)}
               {singleItem.nestedTools && singleItem.nestedTools.length > 0 && (
-                <span className="opacity-80">
-                  {' '}
-                  · {singleItem.nestedTools.length} 步
-                </span>
+                <span className="opacity-80">{t('chat.process.nestedSteps', { count: singleItem.nestedTools.length })}</span>
               )}
             </span>
             <StatusTag failed={singleItem.failed} status={singleItem.status} subtle />
@@ -234,7 +230,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
                 : 'font-normal text-[var(--text-muted)] group-hover/step:text-[var(--text-secondary)] transition-colors truncate'
             }
           >
-            {singleItem.status === 'running' ? '正在深度思考…' : '已完成深度思考'}
+            {singleItem.status === 'running' ? t('chat.md.thinkingInProgress') : t('chat.md.thinkingDone')}
           </span>
           {groupDuration && (
             <span className="text-[10.5px] font-normal text-[color-mix(in_srgb,var(--text-muted)_80%,transparent)] tabular-nums flex-shrink-0">
@@ -263,7 +259,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
           )}
           {group.failedCount > 0 && (
             <span className="inline-flex items-center text-[10px] text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0">
-              {group.failedCount} 项失败
+              {group.failedCount}{t('chat.process.failedItems')}
             </span>
           )}
         </>
@@ -271,7 +267,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
       {showInlineProcessingBadge && (
         <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--accent-brand)] flex-shrink-0 ml-0.5">
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse" />
-          <span>处理中</span>
+          <span>{t('chat.live.processing')}</span>
         </span>
       )}
       {singleHasExpandableBody && (
@@ -311,8 +307,8 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
           <button
             type="button"
             onClick={() => setZoomIndex(0)}
-            title="放大查看"
-            aria-label="放大查看"
+            title={t('chat.md.enlargeAria')}
+            aria-label={t('chat.md.enlargeAria')}
             className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)] text-[var(--text-muted)] opacity-50 group-hover/step-row:opacity-90 hover:!opacity-100 hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-[color,background-color,opacity] cursor-pointer flex-shrink-0"
           >
             <Maximize2 className="w-3 h-3" />
@@ -337,7 +333,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
                   ),
                 )}
                 {lazyLoading && (
-                  <div className="py-1 px-2 text-xs text-[var(--text-muted)]">正在加载过程步骤…</div>
+                  <div className="py-1 px-2 text-xs text-[var(--text-muted)]">{t('chat.process.loadingSteps')}</div>
                 )}
                 {lazyError && (
                   <div className="py-1 px-2 text-xs text-rose-600 dark:text-rose-400 flex items-center gap-2">
@@ -347,7 +343,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
                       onClick={retryLazy}
                       className="underline hover:opacity-80 cursor-pointer"
                     >
-                      重试
+                      {t('common.retry')}
                     </button>
                   </div>
                 )}
@@ -358,7 +354,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
                       onClick={() => setVisibleCount((prev) => prev + STEP_PAGE_STEP)}
                       className="text-[11px] text-[var(--accent-brand)] hover:underline cursor-pointer py-0.5"
                     >
-                      显示更多步骤（还有 {allItems.length - visibleCount} 项）
+                      {t('chat.process.showMoreSteps', { remaining: allItems.length - visibleCount })}
                     </button>
                   </div>
                 ) : hasMoreRemote ? (
@@ -369,7 +365,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
                       onClick={() => void loadMoreLazy()}
                       className="text-[11px] text-[var(--accent-brand)] hover:underline disabled:opacity-60 cursor-pointer py-0.5"
                     >
-                      {lazyLoadingMore ? '正在加载更多步骤…' : '加载剩余步骤'}
+                      {lazyLoadingMore ? t('chat.process.loadingMore') : t('chat.process.loadRest')}
                     </button>
                   </div>
                 ) : null}
@@ -406,12 +402,12 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
       <div className="flex-1 min-w-0 max-w-[760px] space-y-1">
         <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] select-none">
           <span className="font-semibold text-[var(--text-primary)]">
-            {turnHeader.activeBot?.name || '智能体'}
+            {turnHeader.activeBot?.name || t('chat.live.agentFallback')}
           </span>
           {turnHeader.streaming ? (
             <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--accent-brand)]">
               <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse" />
-              <span>处理中</span>
+              <span>{t('chat.live.processing')}</span>
             </span>
           ) : hasTurnTimestamp ? (
             <>

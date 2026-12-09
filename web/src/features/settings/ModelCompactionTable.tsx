@@ -2,6 +2,7 @@ import React from 'react';
 import { Trash2 } from 'lucide-react';
 import { formatTokensAsK } from './SettingControl';
 import { Hint } from '../../components/Tooltip';
+import { useI18n } from '../../lib/i18n';
 
 interface ModelCompactionTableProps {
   /** 模型 key，`<provider>/<modelId>`，已去重排序。 */
@@ -28,10 +29,11 @@ export const ModelCompactionTable: React.FC<ModelCompactionTableProps> = ({
   disabled,
   onChange,
 }) => {
+  const { t } = useI18n();
   if (models.length === 0) {
     return (
       <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-        还没有 Bot 绑定模型，也没有按模型覆盖的记录。给 Bot 选模型后这里会出现对应行。
+        {t('settings.compaction.empty')}
       </p>
     );
   }
@@ -41,8 +43,8 @@ export const ModelCompactionTable: React.FC<ModelCompactionTableProps> = ({
       <table className="w-full text-[11.5px]">
         <thead className="bg-[var(--bg-surface-2)] text-[var(--text-secondary)] select-none">
           <tr>
-            <th className="px-2.5 py-1.5 text-left font-medium">模型</th>
-            <th className="px-2.5 py-1.5 text-right font-medium w-24">阈值(k)</th>
+            <th className="px-2.5 py-1.5 text-left font-medium">{t('settings.compaction.colModel')}</th>
+            <th className="px-2.5 py-1.5 text-right font-medium w-24">{t('settings.compaction.colThreshold')}</th>
             <th className="px-2.5 py-1.5 w-[84px] text-right" />
           </tr>
         </thead>
@@ -60,7 +62,7 @@ export const ModelCompactionTable: React.FC<ModelCompactionTableProps> = ({
                   </Hint>
                   {overridden && (
                     <span className="mt-0.5 inline-block rounded bg-[var(--accent-brand-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-brand-fill,var(--accent-brand))]">
-                      已覆盖
+                      {t('settings.compaction.overridden')}
                     </span>
                   )}
                 </td>
@@ -78,7 +80,7 @@ export const ModelCompactionTable: React.FC<ModelCompactionTableProps> = ({
                   />
                 </td>
                 <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
-                  <Hint label="清除该模型的覆盖">
+                  <Hint label={t('settings.compaction.clearHint')}>
                     <button
                       type="button"
                       disabled={disabled || (draft === '' && !overridden)}
@@ -86,7 +88,7 @@ export const ModelCompactionTable: React.FC<ModelCompactionTableProps> = ({
                       className="inline-flex items-center gap-1 rounded-[var(--radius-md)] px-1.5 py-1 text-[10.5px] text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 disabled:opacity-40 disabled:hover:bg-transparent disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Trash2 className="w-3 h-3" />
-                      清除
+                      {t('settings.compaction.clearBtn')}
                     </button>
                   </Hint>
                 </td>

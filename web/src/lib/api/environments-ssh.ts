@@ -7,6 +7,7 @@ import type {
   SshConfigResponse,
 } from '../../types';
 import { api } from './client';
+import { t } from '../i18n';
 
 export function listEnvironments(): Promise<RemoteEnvironment[]> {
   return api<RemoteEnvironment[]>('/api/environments');
@@ -36,7 +37,7 @@ export async function scanEnvironment(id: string): Promise<EnvironmentScanResult
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data.error || `扫描失败 (HTTP ${res.status})`) as Error & { code?: string };
+    const err = new Error(data.error || t('lib.env.scanFailedHttp', { status: res.status })) as Error & { code?: string };
     err.code = data.code;
     throw err;
   }
@@ -78,7 +79,7 @@ export async function probeEnvironment(
   if (!res.ok) {
     return {
       ok: false,
-      error: data.error || `探测失败 (HTTP ${res.status})`,
+      error: data.error || t('lib.env.probeFailedHttp', { status: res.status }),
       code: data.code,
       // 未知主机：指纹与待接受的行要带出去给确认 UI（D138），否则用户无法核对
       ...(data.hostKey ? { hostKey: data.hostKey } : {}),

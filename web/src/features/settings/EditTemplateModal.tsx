@@ -6,6 +6,7 @@ import { usePresence, usePresenceValue } from '../../lib/usePresence';
 import type { BotTemplateDetail } from '../../types';
 import { AvatarColorPicker } from '../../components/AvatarColorPicker';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../../lib/botIcons';
+import { useI18n } from '../../lib/i18n';
 
 interface EditTemplateModalProps {
   templateId: string | null;
@@ -28,6 +29,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const { t } = useI18n();
   const [name, setName] = useState('');
   const [icon, setIcon] = useState(DEFAULT_BOT_ICON);
   const [color, setColor] = useState(DEFAULT_BOT_COLOR);
@@ -58,7 +60,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
         setSoul(detail.soul ?? '');
       })
       .catch((err: Error) => {
-        if (!cancelled) setError(err.message || '读取模板失败');
+        if (!cancelled) setError(err.message || t('settings.templates.modalLoadFailed'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -75,12 +77,12 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
 
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setError('模板名称不能为空');
+      setError(t('settings.templates.errNameRequired'));
       return;
     }
     const trimmedSoul = soul.trim();
     if (!trimmedSoul) {
-      setError('模板人设不能为空');
+      setError(t('settings.templates.errSoulRequired'));
       return;
     }
 
@@ -109,7 +111,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
       await onSaved();
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : isCreate ? '创建失败' : '保存失败');
+      setError(err instanceof Error ? err.message : isCreate ? t('settings.templates.createFailed') : t('settings.templates.saveFailed'));
     } finally {
       setSaving(false);
     }
@@ -136,12 +138,10 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
               </div>
               <div>
                 <Dialog.Title className="text-sm font-semibold text-[var(--text-primary)] tracking-tight leading-none">
-                  {isCreate ? '新建模板' : '编辑模板'}
+                  {isCreate ? t('settings.templates.createTitle') : t('settings.templates.editModalTitle')}
                 </Dialog.Title>
                 <Dialog.Description id="edit-template-description" className="text-[11px] text-[var(--text-muted)] mt-1">
-                  {isCreate
-                    ? '创建自定义模板，作为新建智能体时的预填属性。'
-                    : '修改模板名称与人设。基于该模板已创建的 Bot 不受影响。'}
+                  {isCreate ? t('settings.templates.createDesc') : t('settings.templates.editDesc')}
                 </Dialog.Description>
               </div>
             </div>
@@ -149,7 +149,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
               <button
                 type="button"
                 className="rounded-full p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                aria-label="关闭"
+                aria-label={t('settings.closeAria')}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -159,12 +159,12 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
           <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col overflow-hidden">
             <div className="flex-1 min-h-0 px-4 sm:px-6 pt-4 pb-12 space-y-4 text-xs overflow-y-auto overscroll-contain">
               {loading ? (
-                <p className="py-8 text-center text-[var(--text-muted)]">正在读取…</p>
+                <p className="py-8 text-center text-[var(--text-muted)]">{t('settings.templates.loading')}</p>
               ) : (
                 <>
                   <div>
                     <label htmlFor="edit-template-name" className="block font-medium text-[var(--text-secondary)] mb-1">
-                      名称
+                      {t('settings.templates.nameLabel')}
                     </label>
                     <input
                       id="edit-template-name"
@@ -172,7 +172,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
                       onChange={(e) => setName(e.target.value)}
                       required
                       autoFocus
-                      placeholder="例如：助理、开发工程师、VPS 助手…"
+                      placeholder={t('settings.templates.namePlaceholder')}
                       className="w-full px-3 py-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)]"
                     />
                   </div>
@@ -181,7 +181,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
                   <div>
                     <label className="block font-medium text-[var(--text-secondary)] mb-1 flex items-center gap-1.5">
                       <Palette className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                      <span>头像与主题色</span>
+                      <span>{t('settings.templates.avatarColorLabel')}</span>
                     </label>
                     <AvatarColorPicker
                       icon={icon}
@@ -194,7 +194,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
 
                   <div>
                     <label htmlFor="edit-template-soul" className="block font-medium text-[var(--text-secondary)] mb-1">
-                      人设（SOUL.md）
+                      {t('settings.templates.soulLabel')}
                     </label>
                     <textarea
                       id="edit-template-soul"
@@ -202,7 +202,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
                       onChange={(e) => setSoul(e.target.value)}
                       rows={8}
                       required
-                      placeholder="编写该模板的人设指令与工作风格说明"
+                      placeholder={t('settings.templates.soulPlaceholder')}
                       className="box-border w-full p-3 pb-6 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] leading-relaxed outline-none h-48 sm:h-56 resize-none focus-visible:border-[var(--border-strong)]"
                     />
                   </div>
@@ -222,7 +222,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
                   type="button"
                   className="px-3 py-1.5 rounded-[var(--radius-sm)] text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
                 >
-                  取消
+                  {t('common.cancel')}
                 </button>
               </Dialog.Close>
               <button
@@ -230,7 +230,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
                 disabled={loading || saving}
                 className="px-4 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] hover:opacity-90 disabled:opacity-40 text-[var(--accent-brand-fg)] text-xs font-medium transition-opacity cursor-pointer"
               >
-                {saving ? (isCreate ? '创建中…' : '保存中…') : isCreate ? '创建' : '保存'}
+                {saving ? (isCreate ? t('settings.templates.creating') : t('settings.templates.saving')) : isCreate ? t('settings.templates.createSubmit') : t('settings.templates.saveSubmit')}
               </button>
             </div>
           </form>

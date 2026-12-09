@@ -6,6 +6,7 @@ import { SegmentedControl } from '../../ui/SegmentedControl';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { attachmentDownloadHref } from '../../lib/attachments';
 import { MessageRenderer } from './MessageRenderer';
+import { type MessageKey, useI18n } from '../../lib/i18n';
 
 export type PreviewKind = 'html' | 'svg' | 'markdown' | 'video' | 'json' | 'text';
 
@@ -45,13 +46,13 @@ const PREVIEW_EXT_KIND = new Map<string, PreviewKind>([
   ...TEXT_PREVIEW_EXTS.map((ext): [string, PreviewKind] => [ext, 'text']),
 ]);
 
-const KIND_LABELS: Record<PreviewKind, string> = {
-  html: 'HTML 沙盒预览',
-  svg: 'SVG 沙盒预览',
-  markdown: 'Markdown 渲染预览',
-  video: '视频预览',
-  json: 'JSON 格式化预览',
-  text: '文本预览',
+const KIND_LABEL_KEYS: Record<PreviewKind, MessageKey> = {
+  html: 'chat.preview.kind.html',
+  svg: 'chat.preview.kind.svg',
+  markdown: 'chat.preview.kind.markdown',
+  video: 'chat.preview.kind.video',
+  json: 'chat.preview.kind.json',
+  text: 'chat.preview.kind.text',
 };
 
 /** 根据文件名扩展名判断预览类型；图片和不支持在线预览的二进制文档返回 `null`。 */
@@ -128,9 +129,9 @@ type LoadState =
   | { status: 'video' }
   | { status: 'error'; message: string };
 
-const VIEW_MODE_OPTIONS: ReadonlyArray<{ value: ViewTab; label: string; icon: React.ReactNode }> = [
-  { value: 'preview', label: '效果预览', icon: <Eye className="w-3 h-3" /> },
-  { value: 'source', label: '源码', icon: <Code2 className="w-3 h-3" /> },
+const VIEW_MODE_OPTION_KEYS: ReadonlyArray<{ value: ViewTab; labelKey: MessageKey; icon: React.ReactNode }> = [
+  { value: 'preview', labelKey: 'chat.preview.tabPreview', icon: <Eye className="w-3 h-3" /> },
+  { value: 'source', labelKey: 'chat.preview.tabSource', icon: <Code2 className="w-3 h-3" /> },
 ];
 
 export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
@@ -139,6 +140,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
   attachment,
   initialContent,
 }) => {
+  const { t } = useI18n();
   const [viewTab, setViewTab] = useState<ViewTab>('preview');
   const [loadState, setLoadState] = useState<LoadState>({ status: 'loading' });
   const [videoError, setVideoError] = useState(false);
@@ -177,26 +179,26 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
       try {
         const res = await fetch(url, { signal: controller.signal });
         if (!res.ok) {
-          throw new Error(`加载预览失败（HTTP ${res.status}）`);
+          throw new Error(t('chat.preview.httpError', { status: res.status }));
         }
         const contentLengthHeader = res.headers.get('content-length');
         if (contentLengthHeader) {
           const declared = Number(contentLengthHeader);
           if (Number.isFinite(declared) && declared > MAX_PREVIEW_BYTES) {
             void res.body?.cancel();
-            throw new Error(`文件过大（${formatAttachmentSize(declared)}），超过 1 MB 在线预览上限，请直接下载查看。`);
+            throw new Error(t('chat.preview.tooLarge', { size: formatAttachmentSize(declared) }));
           }
         }
         const text = await res.text();
         if (utf8ByteLength(text) > MAX_PREVIEW_BYTES) {
-          throw new Error('文件内容超过 1 MB 在线预览上限，请直接下载查看。');
+          throw new Error(t('chat.preview.contentTooLarge'));
         }
         if (!controller.signal.aborted) {
           setLoadState({ status: 'ready', content: text });
         }
       } catch (err) {
         if (controller.signal.aborted) return;
-        const message = err instanceof Error && err.message ? err.message : '无法加载文件内容，请下载后查看。';
+        const message = err instanceof Error && err.message ? err.message : t('chat.preview.loadFailed');
         setLoadState({ status: 'error', message });
       }
     })();
@@ -210,23 +212,23 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
 
   let effectiveState: LoadState;
   if (kind === null) {
-    effectiveState = { status: 'error', message: '暂不支持在线预览此文件类型，请下载后查看。' };
+    effectiveState = { status: 'error', message: t('chat.preview.unsupported') };
   } else if (isVideo) {
     if (!url) {
-      effectiveState = { status: 'error', message: '文件链接不可用。' };
+      effectiveState = { status: 'error', message: t('chat.preview.linkUnavailable') };
     } else if (videoError) {
-      effectiveState = { status: 'error', message: '当前浏览器暂不支持直接播放此视频格式，请下载后观看。' };
+      effectiveState = { status: 'error', message: t('chat.attach.videoUnsupported') };
     } else {
       effectiveState = { status: 'video' };
     }
   } else if (initialContent !== undefined) {
     effectiveState = { status: 'ready', content: initialContent };
   } else if (!url) {
-    effectiveState = { status: 'error', message: '文件链接不可用。' };
+    effectiveState = { status: 'error', message: t('chat.preview.linkUnavailable') };
   } else if (tooLarge) {
     effectiveState = {
       status: 'error',
-      message: `文件过大（${formatAttachmentSize(bytes)}），超过 1 MB 在线预览上限，请直接下载查看。`,
+      message: t('chat.preview.tooLarge', { size: formatAttachmentSize(bytes) }),
     };
   } else {
     effectiveState = loadState;
@@ -236,12 +238,12 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
   const hasViewToggle = effectiveState.status === 'ready' && (kind === 'html' || kind === 'svg' || kind === 'markdown');
   const viewToggleHint =
     kind === 'svg'
-      ? '脚本已禁用（沙盒隔离）'
+      ? t('chat.preview.hintSvg')
       : kind === 'html'
-        ? '沙盒隔离渲染'
-        : '支持 GFM 表格与代码高亮';
+        ? t('chat.preview.hintHtml')
+        : t('chat.preview.hintMd');
   const sizeText = formatAttachmentSize(bytes);
-  const subtitle = [sizeText, kind ? KIND_LABELS[kind] : null].filter(Boolean).join(' · ');
+  const subtitle = [sizeText, kind ? t(KIND_LABEL_KEYS[kind]) : null].filter(Boolean).join(' · ');
 
   const handleCopy = async () => {
     if (readyContent === null) return;
@@ -284,10 +286,10 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
           <div className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-2">
             <SegmentedControl<ViewTab>
               size="xs"
-              aria-label="预览模式"
+              aria-label={t('chat.preview.modeAria')}
               value={viewTab}
               onChange={setViewTab}
-              options={VIEW_MODE_OPTIONS}
+              options={VIEW_MODE_OPTION_KEYS.map((o) => ({ value: o.value, label: t(o.labelKey), icon: o.icon }))}
             />
             <span className="text-[11px] text-[var(--text-muted)]">{viewToggleHint}</span>
           </div>
@@ -296,12 +298,12 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
       footer={
         <div className="flex w-full items-center justify-end gap-2">
           <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
-            关闭
+            {t('chat.preview.close')}
           </Button>
           {readyContent !== null && (
             <Button variant="secondary" size="sm" onClick={handleCopy}>
               {copied ? <Check className="w-3.5 h-3.5 text-[var(--accent-brand-fill,var(--accent-brand))]" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copied ? '已复制' : '复制'}</span>
+              <span>{copied ? t('chat.preview.copied') : t('chat.preview.copy')}</span>
             </Button>
           )}
           {url && (
@@ -311,7 +313,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
               className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand-fill,var(--accent-brand))] px-3 text-xs font-medium text-[var(--accent-brand-fg)] shadow-xs hover:brightness-110 transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>下载</span>
+              <span>{t('chat.attach.download')}</span>
             </a>
           )}
         </div>
@@ -320,7 +322,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
       {effectiveState.status === 'loading' && (
         <div className="flex min-h-[220px] flex-col items-center justify-center gap-2 text-xs text-[var(--text-secondary)]">
           <Loader2 className="h-5 w-5 animate-spin text-[var(--text-muted)]" />
-          <span>正在加载预览…</span>
+          <span>{t('chat.preview.loading')}</span>
         </div>
       )}
 
@@ -335,7 +337,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
               className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand-fill,var(--accent-brand))] px-3 text-xs font-medium text-[var(--accent-brand-fg)] shadow-xs hover:brightness-110 transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>下载文件</span>
+              <span>{t('chat.preview.downloadFile')}</span>
             </a>
           )}
         </div>
@@ -352,7 +354,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
             controls
             playsInline
             preload="metadata"
-            aria-label={`预览视频 ${attachment.name}`}
+            aria-label={t('chat.preview.videoAria', { name: attachment.name })}
             onError={() => setVideoError(true)}
             className="w-full max-h-[70vh] object-contain"
           />
@@ -364,12 +366,12 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
           data-markdown-preview=""
           className="max-h-[65vh] overflow-auto rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-4"
         >
-          <ErrorBoundary title="Markdown 预览加载失败">
+          <ErrorBoundary title="chat.preview.mdFailed">
             <Suspense
               fallback={
                 <div className="flex min-h-[160px] flex-col items-center justify-center gap-2 text-xs text-[var(--text-secondary)]">
                   <Loader2 className="h-5 w-5 animate-spin text-[var(--text-muted)]" />
-                  <span>正在加载 Markdown 渲染器…</span>
+                  <span>{t('chat.preview.mdLoading')}</span>
                 </div>
               }
             >

@@ -9,10 +9,11 @@ import {
 } from 'lucide-react';
 import { upsertAcpAgent } from '../../lib/api';
 import { formatAcpModelMultiplier } from '../../lib/acpModelMeta';
+import { useI18n } from '../../lib/i18n';
 import { usePresence } from '../../lib/usePresence';
 import type { AcpAgentStatus, AcpPermissionMode } from '../../types';
 import { EnvRowsEditor, type EnvDraftRow } from './acp/EnvRowsEditor';
-import { ACP_PRESETS, type AcpPreset } from './acp/presets';
+import { getAcpPresets, type AcpPreset } from './acp/presets';
 
 const ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
@@ -40,12 +41,13 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
   configuredIds,
   onSaved,
 }) => {
+  const { t } = useI18n();
   const isCreate = !agent;
 
   const [mode, setMode] = useState<'preset' | 'custom'>(() => {
     if (!isCreate) return 'custom';
     if (initialPreset) return 'preset';
-    const firstAvailable = ACP_PRESETS.find((preset) => !configuredIds?.has(preset.id));
+    const firstAvailable = getAcpPresets().find((preset) => !configuredIds?.has(preset.id));
     return firstAvailable ? 'preset' : 'custom';
   });
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -135,7 +137,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
       setRemovedEnvKeys([]);
       setEnvRows([]);
     } else {
-      const firstAvailable = ACP_PRESETS.find((preset) => !configuredIds?.has(preset.id));
+      const firstAvailable = getAcpPresets().find((preset) => !configuredIds?.has(preset.id));
       if (firstAvailable) {
         setMode('preset');
         setId(firstAvailable.id);
@@ -186,25 +188,25 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
     const targetId = id.trim();
     if (!targetId) {
       if (isCreate && mode === 'preset') setAdvancedOpen(true);
-      setError('智能体 ID 不能为空');
+      setError(t('acp.edit.errIdReq'));
       return;
     }
     if (!ID_REGEX.test(targetId)) {
       if (isCreate && mode === 'preset') setAdvancedOpen(true);
-      setError('智能体 ID 只能包含英文字母、数字、点、下划线与连字符（最多 64 位）');
+      setError(t('acp.edit.errIdFmt'));
       return;
     }
     const trimmedCmd = command.trim();
     if (!trimmedCmd) {
       if (!isCreate || mode === 'preset') setAdvancedOpen(true);
-      setError('启动命令 (command) 不能为空');
+      setError(t('acp.edit.errCmdReq'));
       return;
     }
 
     const parsedTimeout = Number(timeoutSec);
     if (!Number.isFinite(parsedTimeout) || parsedTimeout < 10 || parsedTimeout > 3600) {
       setAdvancedOpen(true);
-      setError('超时时间需在 10 到 3600 秒之间');
+      setError(t('acp.edit.errTimeoutRange'));
       return;
     }
 
@@ -234,15 +236,16 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
       await onSaved(targetId);
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存 ACP 智能体失败');
+      setError(err instanceof Error ? err.message : t('acp.edit.saveFail'));
     } finally {
       setSubmitting(false);
     }
   };
 
+  const presets = getAcpPresets();
   const selectedPreset =
     isCreate && mode === 'preset'
-      ? (ACP_PRESETS.find((preset) => preset.id === id) ?? null)
+      ? (presets.find((preset) => preset.id === id) ?? null)
       : null;
 
   const hasCustomAdvanced = Boolean(
@@ -269,7 +272,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>
           <label htmlFor="acp-cwd" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-            默认工作目录（可选，留空沿用当前 Bot 工作区）
+            {t('acp.edit.cwdLabel')}
           </label>
           <input
             id="acp-cwd"
@@ -283,7 +286,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
         </div>
         <div>
           <label htmlFor="acp-perm" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-            内部工具权限策略
+            {t('acp.edit.permLabel')}
           </label>
           <select
             id="acp-perm"
@@ -292,28 +295,23 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
             onChange={(e) => setPermissionMode(e.target.value as AcpPermissionMode)}
             className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
           >
-            <option value="follow_policy">跟随平台安全策略（follow_policy）</option>
-            <option value="ask">每次询问（ask）</option>
-            <option value="auto_allow">自动允许（auto_allow）</option>
-            <option value="read_only">仅允许只读操作（read_only）</option>
-            <option value="deny_all">全部拒绝（deny_all）</option>
+            <option value="follow_policy">{t('acp.edit.permFollow')}</option>
+            <option value="ask">{t('acp.edit.permAsk')}</option>
+            <option value="auto_allow">{t('acp.edit.permAuto')}</option>
+            <option value="read_only">{t('acp.edit.permRead')}</option>
+            <option value="deny_all">{t('acp.edit.permDeny')}</option>
           </select>
           {permissionMode === 'follow_policy' && (
             <p className="mt-1 text-[10.5px] text-[var(--text-muted)] leading-relaxed">
-              由全局与 Bot 自己的安全策略共同决定是否直接放行、拒绝或弹出审批确认卡；分身与跨 Bot 任务按「后台会话审批策略」处理，
-              <code className="font-mono">secrets/</code> 始终受到保护。
+              {t('acp.edit.permFollowDesc1')}<code className="font-mono">secrets/</code>{t('acp.edit.permFollowDesc2')}
             </p>
           )}
           {permissionMode === 'ask' && (
-            <p className="mt-1 text-[10.5px] text-[var(--text-muted)] leading-relaxed">
-              遇到需要确认的外部工具调用时（即使全局或 Bot 设为 open）也会弹出审批确认卡等待人工批准；显式 deny 规则仍直接拒绝。
-            </p>
+            <p className="mt-1 text-[10.5px] text-[var(--text-muted)] leading-relaxed">{t('acp.edit.permAskDesc')}</p>
           )}
           {permissionMode === 'auto_allow' && (
             <p className="mt-1 text-[10.5px] text-amber-700 dark:text-amber-300 leading-relaxed">
-              自动允许 = 外部智能体的每次工具调用（包括写文件、执行命令、联网）都直接放行，它以
-              <strong className="font-semibold">当前用户身份</strong>
-              在本机运行，不经过平台沙箱。只在完全信任这个 CLI 时使用。
+              {t('acp.edit.permAutoDesc1')}<strong className="font-semibold">{t('acp.edit.permAutoDescUser')}</strong>{t('acp.edit.permAutoDesc2')}
             </p>
           )}
         </div>
@@ -322,7 +320,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div>
           <label htmlFor="acp-model" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-            默认模型（可选）
+            {t('acp.edit.modelLabel')}
           </label>
           {agent && agent.models.length > 0 ? (
             <select
@@ -332,9 +330,9 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
               onChange={(e) => setDefaultModel(e.target.value)}
               className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
             >
-              <option value="">留空用账号默认</option>
+              <option value="">{t('acp.edit.accountDefault')}</option>
               {defaultModel && !agent.models.some((m) => m.id === defaultModel) && (
-                <option value={defaultModel}>{defaultModel}（当前已填）</option>
+                <option value={defaultModel}>{t('acp.edit.currentValue', { val: defaultModel })}</option>
               )}
               {agent.models.map((m) => {
                 const meta = formatAcpModelMultiplier(m.description);
@@ -352,14 +350,14 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
               value={defaultModel}
               disabled={submitting}
               onChange={(e) => setDefaultModel(e.target.value)}
-              placeholder="留空用账号默认"
+              placeholder={t('acp.edit.accountDefault')}
               className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
             />
           )}
         </div>
         <div>
           <label htmlFor="acp-thinking" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-            默认思考等级（可选）
+            {t('acp.edit.thinkingLabel')}
           </label>
           {availableThinkingLevels.length > 0 ? (
             <select
@@ -369,16 +367,14 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
               onChange={(e) => setDefaultThinkingLevel(e.target.value)}
               className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
             >
-              <option value="">留空用默认</option>
+              <option value="">{t('acp.edit.thinkingDefault')}</option>
               {defaultThinkingLevel &&
-                !availableThinkingLevels.some((t) => t.id === defaultThinkingLevel) && (
-                  <option value={defaultThinkingLevel}>
-                    {defaultThinkingLevel}（当前已填）
-                  </option>
+                !availableThinkingLevels.some((lvl) => lvl.id === defaultThinkingLevel) && (
+                  <option value={defaultThinkingLevel}>{t('acp.edit.currentValue', { val: defaultThinkingLevel })}</option>
                 )}
-              {availableThinkingLevels.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name || t.id}
+              {availableThinkingLevels.map((lvl) => (
+                <option key={lvl.id} value={lvl.id}>
+                  {lvl.name || lvl.id}
                 </option>
               ))}
             </select>
@@ -396,7 +392,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
         </div>
         <div>
           <label htmlFor="acp-timeout" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-            无活动超时（秒）
+            {t('acp.edit.timeoutLabel')}
           </label>
           <input
             id="acp-timeout"
@@ -409,7 +405,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
             className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
           />
           <p className="mt-1 text-[10px] text-[var(--text-secondary)]">
-            连续无输出或工具进展时触发超时；单轮总耗时上限 4 小时
+            {t('acp.edit.timeoutHint')}
           </p>
         </div>
       </div>
@@ -445,10 +441,10 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
               </div>
               <div className="min-w-0">
                 <Dialog.Title className="text-sm font-semibold text-[var(--text-primary)] tracking-tight truncate leading-tight">
-                  {isCreate ? '添加 ACP 外部智能体' : `编辑 ACP 智能体 · ${agent.name}`}
+                  {isCreate ? t('acp.edit.titleCreate') : t('acp.edit.titleEdit', { name: agent.name })}
                 </Dialog.Title>
                 <Dialog.Description className="text-[11px] text-[var(--text-muted)] mt-0.5 truncate leading-none">
-                  通过 Agent Client Protocol 接入官方完整智能体进程
+                  {t('acp.edit.subtitle')}
                 </Dialog.Description>
               </div>
             </div>
@@ -457,7 +453,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
               <button
                 type="button"
                 className="rounded-full p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                aria-label="关闭"
+                aria-label={t('settings.closeAria')}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -468,10 +464,10 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
             {isCreate && (
               <div className="space-y-1.5">
                 <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
-                  选择智能体
+                  {t('acp.edit.selectAgent')}
                 </span>
                 <div className="flex flex-wrap gap-1.5">
-                  {ACP_PRESETS.map((preset) => {
+                  {presets.map((preset) => {
                     const alreadyAdded = Boolean(configuredIds?.has(preset.id));
                     const active = mode === 'preset' && id === preset.id;
                     return (
@@ -489,7 +485,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                         }`}
                       >
                         <span>{preset.name}</span>
-                        {alreadyAdded && <span className="ml-1 text-[10px]">(已添加)</span>}
+                        {alreadyAdded && <span className="ml-1 text-[10px]">{t('acp.edit.added')}</span>}
                       </button>
                     );
                   })}
@@ -503,7 +499,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                         : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
                     }`}
                   >
-                    自定义
+                    {t('acp.edit.custom')}
                   </button>
                 </div>
               </div>
@@ -539,7 +535,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
 
                 <div>
                   <label htmlFor="acp-name" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                    显示名称
+                    {t('acp.edit.nameLabel')}
                   </label>
                   <input
                     id="acp-name"
@@ -559,7 +555,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label htmlFor="acp-id" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                      智能体 ID *
+                      {t('acp.edit.idLabel')}
                     </label>
                     <input
                       id="acp-id"
@@ -573,7 +569,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                   </div>
                   <div>
                     <label htmlFor="acp-name" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                      显示名称
+                      {t('acp.edit.nameLabel')}
                     </label>
                     <input
                       id="acp-name"
@@ -581,7 +577,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                       value={name}
                       disabled={submitting}
                       onChange={(e) => setName(e.target.value)}
-                      placeholder="例如：我的编码智能体"
+                      placeholder={t('acp.edit.customNamePh')}
                       className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                     />
                   </div>
@@ -590,7 +586,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label htmlFor="acp-cmd" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                      启动命令 (command) *
+                      {t('acp.edit.cmdLabel')}
                     </label>
                     <input
                       id="acp-cmd"
@@ -604,7 +600,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                   </div>
                   <div>
                     <label htmlFor="acp-args" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                      命令参数 (args，可选)
+                      {t('acp.edit.argsOptional')}
                     </label>
                     <input
                       id="acp-args"
@@ -620,7 +616,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
 
                 <div>
                   <label htmlFor="acp-desc" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                    用途说明（可选，帮助 Bot 判断何时委派）
+                    {t('acp.edit.descOpt')}
                   </label>
                   <textarea
                     id="acp-desc"
@@ -628,7 +624,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                     value={description}
                     disabled={submitting}
                     onChange={(e) => setDescription(e.target.value)}
-                    placeholder="例如：擅长复杂代码库排查、多文件重构与端到端编程任务"
+                    placeholder={t('acp.edit.descPh')}
                     className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                   />
                 </div>
@@ -644,7 +640,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
 
                 <div>
                   <label htmlFor="acp-name" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                    显示名称
+                    {t('acp.edit.nameLabel')}
                   </label>
                   <input
                     id="acp-name"
@@ -659,7 +655,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
 
                 <div>
                   <label htmlFor="acp-desc" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                    用途说明（写入系统提示词，帮助 Bot 判断何时委派）
+                    {t('acp.edit.descPrompt')}
                   </label>
                   <textarea
                     id="acp-desc"
@@ -667,7 +663,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                     value={description}
                     disabled={submitting}
                     onChange={(e) => setDescription(e.target.value)}
-                    placeholder="例如：擅长复杂代码库排查、多文件重构与端到端编程任务"
+                    placeholder={t('acp.edit.descPh')}
                     className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                   />
                 </div>
@@ -687,14 +683,14 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                       advancedOpen ? 'rotate-90' : ''
                     }`}
                   />
-                  <span className="text-[11px] font-medium text-[var(--text-primary)]">高级设置</span>
+                  <span className="text-[11px] font-medium text-[var(--text-primary)]">{t('acp.edit.advTitle')}</span>
                   <span className="text-[11px] text-[var(--text-muted)] truncate">
-                    {isCreate && mode === 'preset' ? '通常无需修改' : '可选，留空均使用默认'}
+                    {isCreate && mode === 'preset' ? t('acp.edit.advHintPreset') : t('acp.edit.advHintCustom')}
                   </span>
                 </div>
                 {hasCustomAdvanced && (
                   <span className="px-1.5 py-0.5 rounded bg-[var(--bg-surface-2)] text-[10px] text-[var(--text-secondary)] shrink-0">
-                    已配置
+                    {t('acp.edit.configured')}
                   </span>
                 )}
               </button>
@@ -705,7 +701,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label htmlFor="acp-id" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                          智能体 ID *
+                          {t('acp.edit.idLabel')}
                         </label>
                         <input
                           id="acp-id"
@@ -722,7 +718,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
 
                     <div>
                       <label htmlFor="acp-desc" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                        用途说明（写入系统提示词，帮助 Bot 判断何时委派）
+                        {t('acp.edit.descPrompt')}
                       </label>
                       <textarea
                         id="acp-desc"
@@ -730,7 +726,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                         value={description}
                         disabled={submitting}
                         onChange={(e) => setDescription(e.target.value)}
-                        placeholder="例如：擅长复杂代码库排查、多文件重构与端到端编程任务"
+                        placeholder={t('acp.edit.descPh')}
                         className="w-full px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
                       />
                     </div>
@@ -741,7 +737,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label htmlFor="acp-cmd" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                        启动命令 (command) *
+                        {t('acp.edit.cmdLabel')}
                       </label>
                       <input
                         id="acp-cmd"
@@ -755,7 +751,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                     </div>
                     <div>
                       <label htmlFor="acp-args" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                        命令参数 (args，空格分隔)
+                        {t('acp.edit.argsSpaced')}
                       </label>
                       <input
                         id="acp-args"
@@ -781,7 +777,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                 disabled={submitting}
                 className="px-3.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
               >
-                取消
+                {t('common.cancel')}
               </button>
               <button
                 type="submit"
@@ -789,7 +785,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
               >
                 {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>{submitting ? '保存中…' : isCreate ? '保存并接入' : '保存'}</span>
+                <span>{submitting ? t('acp.edit.saving') : isCreate ? t('acp.edit.saveConnect') : t('acp.edit.save')}</span>
               </button>
             </div>
           </form>

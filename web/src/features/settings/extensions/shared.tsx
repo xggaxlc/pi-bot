@@ -1,3 +1,6 @@
+import { t as defaultT, type MessageKey, type TranslationParams } from '../../../lib/i18n';
+
+type TranslateFn = (key: MessageKey, params?: TranslationParams) => string;
 import type {
   ExtensionConfigField,
   ExtensionScope,
@@ -5,50 +8,58 @@ import type {
   ExtensionView,
 } from '../../../types';
 
-export const STATUS_BADGE: Record<ExtensionStatus, { label: string; cls: string }> = {
+const STATUS_META: Record<ExtensionStatus, { key: MessageKey; cls: string }> = {
   running: {
-    label: '运行中',
+    key: 'ext.status.running',
     cls: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
   },
   starting: {
-    label: '启动中',
+    key: 'ext.status.starting',
     cls: 'bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/25',
   },
   idle: {
-    label: '待命',
+    key: 'ext.status.idle',
     cls: 'bg-[var(--bg-hover)] text-[var(--text-secondary)] border-[var(--border-subtle)]',
   },
   disabled: {
-    label: '已停用',
+    key: 'ext.status.disabled',
     cls: 'bg-[var(--bg-hover)] text-[var(--text-muted)] border-[var(--border-subtle)]',
   },
   crashed: {
-    label: '异常退出',
+    key: 'ext.status.crashed',
     cls: 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25',
   },
   tripped: {
-    label: '已熔断',
+    key: 'ext.status.tripped',
     cls: 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/25',
   },
   error: {
-    label: '加载错误',
+    key: 'ext.status.error',
     cls: 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/25',
   },
 };
 
-export function runtimeLabel(ext: ExtensionView): string {
-  if (ext.runtime === 'none') return '声明式';
-  return ext.daemon ? 'Node · 常驻' : 'Node · 按需';
+export function getExtensionStatusBadge(
+  status: ExtensionStatus,
+  t: TranslateFn = defaultT,
+): { label: string; cls: string } {
+  const meta = STATUS_META[status] ?? STATUS_META.idle;
+  return { label: t(meta.key), cls: meta.cls };
 }
 
-export function scopeSummary(scope: ExtensionScope): string {
-  if (scope.scope === 'off') return '已关闭（无智能体生效）';
+export function runtimeLabel(ext: ExtensionView, t: TranslateFn = defaultT): string {
+  if (ext.runtime === 'none') return t('ext.rt.declarative');
+  return ext.daemon ? t('ext.rt.daemon') : t('ext.rt.onDemand');
+}
+
+export function scopeSummary(scope: ExtensionScope, t: TranslateFn = defaultT): string {
+  if (scope.scope === 'off') return t('ext.scope.off');
   if (scope.scope === 'selected') {
     const count = scope.bots?.length ?? 0;
-    return count > 0 ? `仅指定 ${count} 个智能体` : '仅指定智能体（尚未勾选）';
+    return count > 0 ? t('ext.scope.selectedCount', { count }) : t('ext.scope.selectedEmpty');
   }
   const denyCount = scope.deny?.length ?? 0;
-  return denyCount > 0 ? `全部智能体（排除 ${denyCount} 个）` : '全部智能体';
+  return denyCount > 0 ? t('ext.scope.allDeny', { count: denyCount }) : t('ext.scope.all');
 }
 
 export function mergeConfigWithSchema(

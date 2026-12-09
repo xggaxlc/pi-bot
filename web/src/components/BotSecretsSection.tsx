@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { t, useI18n } from '../lib/i18n';
 import { SecretInput } from './SecretInput';
 import { deleteBotSecret, listBotSecrets, putBotSecret } from '../lib/api';
 import type { SecretMeta } from '../types';
@@ -10,13 +11,14 @@ export interface BotSecretsSectionProps {
 }
 
 function formatMetaTime(ms?: number): string {
-  if (!ms || ms <= 0) return '未使用';
+  if (!ms || ms <= 0) return t('dialogs.secrets.unused');
   const d = new Date(ms);
   const pad = (n: number) => n.toString().padStart(2, '0');
   return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, active }) => {
+  const { t } = useI18n();
   const [secrets, setSecrets] = useState<SecretMeta[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -49,7 +51,7 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
         if (!cancelled) setSecrets(res.secrets ?? []);
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : '读取凭据列表失败');
+        if (!cancelled) setError(err instanceof Error ? err.message : t('dialogs.secrets.loadFailed'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -74,12 +76,12 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
       setShowValue(false);
       setNameDraft('');
       setLabelDraft('');
-      setNotice(`凭据 ${key} 已安全保存（仅显示元数据，原文不可查看）`);
+      setNotice(t('dialogs.secrets.savedNotice', { key }));
       setReloadSeq((n) => n + 1);
     } catch (err) {
       setValueDraft('');
       setShowValue(false);
-      setError(err instanceof Error ? err.message : '保存凭据失败');
+      setError(err instanceof Error ? err.message : t('dialogs.secrets.saveFailed'));
     } finally {
       setSaving(false);
     }
@@ -92,10 +94,10 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
     setNotice('');
     try {
       await deleteBotSecret(botId, name);
-      setNotice(`已吊销凭据 ${name}`);
+      setNotice(t('dialogs.secrets.revokedNotice', { name }));
       setReloadSeq((n) => n + 1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '删除凭据失败');
+      setError(err instanceof Error ? err.message : t('dialogs.secrets.deleteFailed'));
     } finally {
       setDeletingName('');
     }
@@ -107,10 +109,10 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
         <div className="flex items-center gap-1.5">
           <KeyRound className="w-3.5 h-3.5 text-[var(--text-muted)]" />
           <h3 id="edit-bot-secrets" className="font-medium text-[var(--text-primary)]">
-            隔离凭据库
+            {t('dialogs.secrets.title')}
           </h3>
           <span className="rounded-full bg-[var(--bg-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
-            {secrets.length} 项
+            {t('dialogs.secrets.count', { count: secrets.length })}
           </span>
         </div>
         <button
@@ -120,12 +122,12 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
           className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
         >
           <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
-          刷新
+          {t('common.refresh')}
         </button>
       </div>
 
       <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-        在当前 Bot 的 bash 执行时注入环境变量（本机或会话绑定的远程机器），绝不写入数据库、对话上下文或日志；保存后无法再读取原文。
+        {t('dialogs.secrets.desc')}
       </p>
 
       {error ? (
@@ -145,7 +147,7 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
         </div>
       ) : secrets.length === 0 ? (
         <p className="rounded-[var(--radius-md)] border border-dashed border-[var(--border-subtle)] px-3 py-3 text-center text-[10.5px] text-[var(--text-muted)]">
-          尚未保存任何隔离凭据。可通过下方表单预配置，或在对话中由 Bot 发起输入卡片收集。
+          {t('dialogs.secrets.empty')}
         </p>
       ) : (
         <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
@@ -159,7 +161,7 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
                   ) : null}
                 </div>
                 <div className="text-[10.5px] text-[var(--text-muted)]">
-                  更新：{formatMetaTime(secret.updatedAt)} · 最近使用：{formatMetaTime(secret.lastUsedAt)}
+                  {t('dialogs.secrets.meta', { updated: formatMetaTime(secret.updatedAt), used: formatMetaTime(secret.lastUsedAt) })}
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -174,17 +176,17 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
                   }}
                   className="px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                 >
-                  轮换
+                  {t('dialogs.secrets.rotate')}
                 </button>
                 <button
                   type="button"
                   onClick={() => handleDelete(secret.name)}
                   disabled={deletingName === secret.name}
-                  aria-label={`吊销凭据 ${secret.name}`}
+                  aria-label={t('dialogs.secrets.revokeAria', { name: secret.name })}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11px] text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 disabled:opacity-50 cursor-pointer"
                 >
                   <Trash2 className="w-3 h-3" />
-                  吊销
+                  {t('dialogs.secrets.revoke')}
                 </button>
               </div>
             </div>
@@ -198,8 +200,8 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
             type="text"
             value={nameDraft}
             onChange={(e) => setNameDraft(e.target.value.toUpperCase())}
-            placeholder="变量名（如 GITHUB_TOKEN）"
-            aria-label="凭据变量名"
+            placeholder={t('dialogs.secrets.namePlaceholder')}
+            aria-label={t('dialogs.secrets.nameAria')}
             spellCheck={false}
             className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)]"
           />
@@ -207,8 +209,8 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
             type="text"
             value={labelDraft}
             onChange={(e) => setLabelDraft(e.target.value)}
-            placeholder="用途说明（可选）"
-            aria-label="凭据用途说明"
+            placeholder={t('dialogs.secrets.labelPlaceholder')}
+            aria-label={t('dialogs.secrets.labelAria')}
             className="px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)]"
           />
         </div>
@@ -216,9 +218,9 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
           <SecretInput
             value={valueDraft}
             onChange={setValueDraft}
-            placeholder="输入凭据值（添加或更新）"
-            ariaLabel="凭据值"
-            toggleLabel="凭据值"
+            placeholder={t('dialogs.secrets.valuePlaceholder')}
+            ariaLabel={t('dialogs.secrets.valueAria')}
+            toggleLabel={t('dialogs.secrets.valueAria')}
             revealed={showValue}
             onRevealedChange={setShowValue}
             wrapperClassName="relative flex-1 flex items-center"
@@ -232,7 +234,7 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 shrink-0 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            {saving ? '保存中…' : '保存凭据'}
+            {saving ? t('common.saving') : t('dialogs.secrets.saveBtn')}
           </button>
         </div>
       </div>

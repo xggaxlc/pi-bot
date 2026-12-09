@@ -1,4 +1,5 @@
 import React from 'react';
+import { useI18n } from '../../../lib/i18n';
 import type { ExtensionView } from '../../../types';
 
 interface ExtensionConfigEditorProps {
@@ -16,12 +17,13 @@ export const ExtensionConfigEditor: React.FC<ExtensionConfigEditorProps> = ({
   setConfigDraft,
   onSaveConfig,
 }) => {
+  const { t } = useI18n();
   return (
     <>
           {/* Dynamic configSchema editor */}
           {ext.configSchema && ext.configSchema.length > 0 && (
             <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
-              <div className="text-[11px] font-medium text-[var(--text-secondary)]">扩展配置</div>
+              <div className="text-[11px] font-medium text-[var(--text-secondary)]">{t('ext.cfg.title')}</div>
               <div className="space-y-2">
                 {ext.configSchema.map((field) => {
                   const val = configDraft[field.key];
@@ -43,7 +45,7 @@ export const ExtensionConfigEditor: React.FC<ExtensionConfigEditorProps> = ({
                             }
                             className="rounded border-[var(--border-strong)] accent-[var(--accent-brand)]"
                           />
-                          <span>{val ? '开启' : '关闭'}</span>
+                          <span>{val ? t('ext.cfg.on') : t('ext.cfg.off')}</span>
                         </label>
                       ) : field.type === 'select' ? (
                         <select
@@ -91,7 +93,7 @@ export const ExtensionConfigEditor: React.FC<ExtensionConfigEditorProps> = ({
                 onClick={() => onSaveConfig(configDraft)}
                 className="px-2.5 py-1 rounded-md bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-[11px] font-medium hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                保存配置
+                {t('ext.cfg.save')}
               </button>
             </div>
           )}

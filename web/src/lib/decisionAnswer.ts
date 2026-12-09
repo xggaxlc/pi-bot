@@ -12,8 +12,9 @@
  * 新东西（只会白打一枪），前端必须用 `POST` 的返回体自己打这个补丁。
  */
 import type { ThreadEntry, WorkDecisionQuestionAnswer } from '../types';
-import { answerText, CLOSED_TEXT } from './workDecision';
+import { answerText, getClosedText } from './workDecision';
 import type { WorkDecisionView } from './workDecision';
+import { t as translate } from './i18n';
 
 /** 一次回答：单选、多选、自由输入，或多题 `answers`（后端会再校验一遍，见 D148 §4）。 */
 export interface DecisionAnswerInput {
@@ -88,8 +89,8 @@ export function createDecisionGate(): DecisionGate {
  */
 function failureNotice(detail: string): string {
   const text = detail.trim();
-  if (!text) return '没送出';
-  return text.startsWith('没送出') ? text : `没送出：${text}`;
+  if (!text) return translate('ws.decision.notSent');
+  return text.startsWith('没送出') ? text : translate('ws.decision.notSentReason', { reason: text });
 }
 
 /** 返回体的最小形状（服务端 D148 §4；`at` 用不上就不信它）。 */
@@ -155,25 +156,28 @@ export function answerOutcome(response: DecisionAnswerResponse, decision?: WorkD
   const body = (response.body ?? {}) as DecisionAnswerBody;
   const answer = answerOf(body);
   if (status === 200) {
-    if (!answer) return { kind: 'failed', status, error: '返回体里没有答案', notice: failureNotice('返回体里没有答案') };
+    if (!answer) {
+      const msg = translate('ws.decision.noAnswerInBody');
+      return { kind: 'failed', status, error: msg, notice: failureNotice(msg) };
+    }
     return { kind: 'answered', status, answer, patch: { answer } };
   }
   if (status === 409) {
     // 已经回答过：用它换来的答案把卡片落到已回答（用户选的哪一项要看得见，否则「明明点过却还是待办」）。
     if (answer) {
       const chosen = decision ? answerText({ ...decision, answer }) : '';
-      return { kind: 'conflict', status, notice: chosen ? `已经回答过（${chosen}）` : '已经回答过', patch: { answer } };
+      return { kind: 'conflict', status, notice: chosen ? translate('ws.decision.alreadyAnsweredWith', { choice: chosen }) : translate('ws.decision.alreadyAnswered'), patch: { answer } };
     }
     const closedReason = body.closedReason;
     if (closedReason) {
       return {
         kind: 'conflict',
         status,
-        notice: `已经关闭（${CLOSED_TEXT[closedReason] ?? '这项工作已结束'}）`,
+        notice: translate('ws.decision.alreadyClosedWith', { reason: getClosedText(closedReason) }),
         patch: { closedReason },
       };
     }
-    return { kind: 'conflict', status, notice: '已经回答过' };
+    return { kind: 'conflict', status, notice: translate('ws.decision.alreadyAnswered') };
   }
   const detail = typeof body.error === 'string' && body.error.trim() ? body.error : `HTTP ${status}`;
   return { kind: 'failed', status, error: detail, notice: failureNotice(detail) };
@@ -185,7 +189,7 @@ export function answerOutcome(response: DecisionAnswerResponse, decision?: WorkD
  * `TypeError` 就是连不上（断网、服务没起），不要给用户看 `Failed to fetch`。
  */
 export function networkFailure(error: unknown): DecisionAnswerOutcome {
-  const message = error instanceof TypeError ? '连不上服务' : error instanceof Error ? error.message : String(error);
+  const message = error instanceof TypeError ? translate('ws.decision.networkDown') : error instanceof Error ? error.message : String(error);
   return { kind: 'failed', status: 0, error: message, notice: failureNotice(message) };
 }
 

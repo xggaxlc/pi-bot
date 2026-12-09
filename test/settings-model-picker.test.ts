@@ -27,5 +27,5 @@ test('「自动选择」那一行有显式 React key，写回的值仍是空串'
   assert.equal(AUTO_MODEL_OPTION_VALUE, '');
   const source = readWebSource('components/SettingsModelPicker.tsx');
   assert.ok(!/option\(''/.test(source), '「自动选择」的 React key 不许再用空串');
-  assert.match(source, /option\(AUTO_MODEL_OPTION_KEY, '自动选择（推荐）', '留空，由系统选择可用模型', AUTO_MODEL_OPTION_VALUE\)/);
+  assert.match(source, /option\(AUTO_MODEL_OPTION_KEY, (?:'自动选择（推荐）'|t\('dialogs\.settingsModelPicker\.auto'\)), (?:'留空，由系统选择可用模型'|t\('dialogs\.settingsModelPicker\.autoHint'\)), AUTO_MODEL_OPTION_VALUE\)/);
 });

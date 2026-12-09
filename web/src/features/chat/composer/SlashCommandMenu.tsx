@@ -7,6 +7,7 @@ import {
   type SlashActionSpec,
   type SlashMenuItem,
 } from '../../../lib/slashCommands';
+import { useI18n } from '../../../lib/i18n';
 
 export interface SlashActionItem extends SlashActionSpec {
   icon: React.ReactNode;
@@ -52,6 +53,7 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
         activeSlashIndex,
       }
     : null;
+  const { t } = useI18n();
   const { present, visible, value } = usePresenceValue(snapshot, 120);
 
   if (!present || !value) return null;
@@ -60,7 +62,7 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
     <div
       id={visible && value.slashOpen ? slashListboxId : undefined}
       role={value.slashOpen ? 'listbox' : undefined}
-      aria-label="快捷指令"
+      aria-label={t('chat.slash.title')}
       aria-hidden={!visible || undefined}
       data-side="top"
       data-testid="slash-command-menu"
@@ -70,16 +72,16 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
     >
       <div className="px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
         {value.hasSkillOptions
-          ? '技能指令 · ↑↓ 选择 · Enter 发送 · Tab / 点击填入'
-          : '快捷指令 · ↑↓ 选择，Enter 执行'}
+          ? t('chat.slash.skillsFooter')
+          : t('chat.slash.commandsFooter')}
       </div>
       {value.slashSkillEmpty ? (
         <div data-testid="slash-command-empty" className="px-2.5 py-2 text-xs text-[var(--text-muted)]">
           {value.slashSkillsLoading
-            ? '正在加载可用技能…'
+            ? t('chat.slash.loadingSkills')
             : value.slashSkillsLength === 0
-              ? '当前 Bot 没有可用技能'
-              : '没有匹配的技能'}
+              ? t('chat.slash.noSkills')
+              : t('chat.slash.noMatchingSkills')}
         </div>
       ) : (
         value.filteredSlashItems.map((item, idx) => {
@@ -138,11 +140,11 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
                   </span>
                   {item.skill.hidden && (
                     <span className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
-                      仅手动
+                      {t('chat.slash.manualOnly')}
                     </span>
                   )}
                   <span className="text-[11px] text-[var(--text-muted)] truncate">
-                    {item.skill.description || '（无描述）'}
+                    {item.skill.description || t('chat.slash.noDescription')}
                   </span>
                 </>
               ) : item.kind === 'acp-agent' ? (
@@ -157,7 +159,7 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
                         : 'bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]'
                     }`}
                   >
-                    {item.needsAuth ? '待授权' : '外部 ACP'}
+                    {item.needsAuth ? t('chat.slash.needsAuth') : t('chat.slash.externalAcp')}
                   </span>
                   <span className="text-[11px] text-[var(--text-muted)] truncate">
                     {item.description}

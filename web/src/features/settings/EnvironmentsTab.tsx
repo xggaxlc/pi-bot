@@ -22,10 +22,12 @@ import {
 } from '../../lib/api';
 import type { EnvironmentProbeResult, RemoteEnvironment } from '../../types';
 import { Switch } from '../../ui/Switch';
+import { getIntlLocale, useI18n } from '../../lib/i18n';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditEnvironmentModal } from './EditEnvironmentModal';
 
 export const EnvironmentsTab: React.FC = () => {
+  const { t } = useI18n();
   const [environments, setEnvironments] = useState<RemoteEnvironment[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -108,7 +110,7 @@ export const EnvironmentsTab: React.FC = () => {
               if (controller.signal.aborted) return;
               setProbeResults((prev) => ({
                 ...prev,
-                [env.id]: { ok: false, error: err instanceof Error ? err.message : '探活失败' },
+                [env.id]: { ok: false, error: err instanceof Error ? err.message : t('env.probeFailed') },
               }));
             } finally {
               if (probeControllersRef.current.get(env.id) === controller) {
@@ -119,7 +121,7 @@ export const EnvironmentsTab: React.FC = () => {
         );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载远程机器列表失败');
+      setError(err instanceof Error ? err.message : t('env.loadFailed'));
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -159,7 +161,7 @@ export const EnvironmentsTab: React.FC = () => {
         cancelProbeFor(env.id);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '切换机器启用状态失败');
+      setError(err instanceof Error ? err.message : t('env.toggleFailed'));
     } finally {
       setTogglingId(null);
     }
@@ -168,7 +170,7 @@ export const EnvironmentsTab: React.FC = () => {
   // 触发测试连接
   const handleProbe = async (env: RemoteEnvironment) => {
     if (!env.enabled) {
-      setError('该机器处于停用状态，请先开启机器再测试连接');
+      setError(t('env.disabledErr'));
       return;
     }
 
@@ -184,7 +186,7 @@ export const EnvironmentsTab: React.FC = () => {
       setProbeResults((prev) => ({ ...prev, [env.id]: res }));
     } catch (err) {
       if (controller.signal.aborted) return;
-      const msg = err instanceof Error ? err.message : '探测连接失败';
+      const msg = err instanceof Error ? err.message : t('env.connProbeFail');
       setProbeResults((prev) => ({
         ...prev,
         [env.id]: { ok: false, error: msg },
@@ -221,7 +223,7 @@ export const EnvironmentsTab: React.FC = () => {
       });
       await handleProbe(env);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '接受主机指纹失败');
+      setError(err instanceof Error ? err.message : t('env.acceptFail'));
       // 409 host_key_mismatch（D229）：卡片上的指纹已过期，再点也只会继续 409。清掉旧的待确认块并重新探测，
       // 让用户核对服务端此刻扫到的新指纹。
       if ((err as { code?: unknown } | null)?.code === 'host_key_mismatch') {
@@ -249,7 +251,7 @@ export const EnvironmentsTab: React.FC = () => {
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '刷新机器列表失败');
+      setError(err instanceof Error ? err.message : t('env.refreshFail'));
     }
   };
 
@@ -267,7 +269,7 @@ export const EnvironmentsTab: React.FC = () => {
       await loadEnvironmentsList(true);
       setConfirmState({ open: false, env: null, loading: false });
     } catch (err) {
-      setError(err instanceof Error ? err.message : '删除机器失败');
+      setError(err instanceof Error ? err.message : t('env.deleteFail'));
       setConfirmState((prev) => ({ ...prev, loading: false }));
     }
   };
@@ -280,14 +282,14 @@ export const EnvironmentsTab: React.FC = () => {
           <div className="flex items-center gap-2">
             <h3 className="text-sm font-semibold text-[var(--text-primary)] tracking-tight flex items-center gap-1.5 whitespace-nowrap shrink-0">
               <Server className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
-              <span>远程机器</span>
+              <span>{t('env.title')}</span>
             </h3>
             <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] whitespace-nowrap shrink-0">
-              {environments.length} 台已登记
+              {t('env.countRegistered', { count: environments.length })}
             </span>
           </div>
           <p className="mt-1 text-xs text-[var(--text-muted)] leading-snug">
-            登记后，Bot 可以在这些机器上执行命令、读写文件，用来做重型编译或多机协作。
+            {t('env.subtitle')}
           </p>
         </div>
 
@@ -297,10 +299,10 @@ export const EnvironmentsTab: React.FC = () => {
             onClick={() => void loadEnvironmentsList(true)}
             disabled={loading || refreshing}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
-            title="刷新机器列表"
+            title={t('env.refreshHint')}
           >
             <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${refreshing ? 'animate-spin' : ''}`} />
-            <span>刷新</span>
+            <span>{t('common.refresh')}</span>
           </button>
 
           <button
@@ -312,7 +314,7 @@ export const EnvironmentsTab: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity shadow-[var(--shadow-xs)] cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5 shrink-0" />
-            <span>添加远程机器</span>
+            <span>{t('env.addBtn')}</span>
           </button>
         </div>
       </div>
@@ -329,7 +331,7 @@ export const EnvironmentsTab: React.FC = () => {
       {loading ? (
         <div className="py-14 flex flex-col items-center justify-center text-[var(--text-muted)] gap-2">
           <Loader2 className="w-6 h-6 animate-spin text-[var(--text-secondary)]" />
-          <span className="text-xs">正在加载远程机器资产…</span>
+          <span className="text-xs">{t('env.loading')}</span>
         </div>
       ) : environments.length === 0 ? (
         /* 空状态卡片 */
@@ -337,9 +339,9 @@ export const EnvironmentsTab: React.FC = () => {
           <div className="w-12 h-12 rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-[var(--shadow-xs)] flex items-center justify-center mx-auto mb-3 text-[var(--text-muted)]">
             <Server className="w-6 h-6 text-[var(--text-secondary)]" />
           </div>
-          <h4 className="text-sm font-semibold text-[var(--text-primary)]">尚未登记任何远程机器</h4>
+          <h4 className="text-sm font-semibold text-[var(--text-primary)]">{t('env.emptyTitle')}</h4>
           <p className="text-xs text-[var(--text-muted)] mt-1 max-w-md mx-auto leading-relaxed">
-            登记后，Bot 可以在这些机器上执行命令、读写文件，用来做重型编译或多机协作。
+            {t('env.subtitle')}
           </p>
           <div className="mt-5">
             <button
@@ -351,7 +353,7 @@ export const EnvironmentsTab: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity shadow-[var(--shadow-xs)] cursor-pointer whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4 shrink-0" />
-              <span>添加首台远程机器</span>
+              <span>{t('env.addFirst')}</span>
             </button>
           </div>
         </div>
@@ -386,17 +388,17 @@ export const EnvironmentsTab: React.FC = () => {
                     {isProbing ? (
                       <span
                         className="w-2.5 h-2.5 rounded-full bg-sky-500 animate-pulse shrink-0"
-                        title="探测中…"
+                        title={t('env.dotProbing')}
                       />
                     ) : env.enabled && probeRes?.ok ? (
                       <span
                         className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0"
-                        title="在线"
+                        title={t('env.dotOnline')}
                       />
                     ) : (
                       <span
                         className="w-2.5 h-2.5 rounded-full bg-[var(--border-strong)] shrink-0"
-                        title={env.enabled ? '离线' : '已停用'}
+                        title={t(env.enabled ? 'env.dotOffline' : 'env.dotDisabled')}
                       />
                     )}
 
@@ -411,12 +413,12 @@ export const EnvironmentsTab: React.FC = () => {
                     {env.hostKey && (
                       <span
                         className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60 whitespace-nowrap shrink-0"
-                        title={`已于 ${new Date(env.hostKey.acceptedAt).toLocaleString()} 核对并信任主机指纹：\n${env.hostKey.fingerprints
+                        title={t('env.hostKeyTitle', { time: new Date(env.hostKey.acceptedAt).toLocaleString(getIntlLocale()), fps: env.hostKey.fingerprints
                           .map((fp) => `${fp.algorithm} ${fp.fingerprint}`)
-                          .join('\n')}`}
+                          .join('\n') })}
                       >
                         <ShieldCheck className="w-3 h-3 shrink-0" />
-                        <span>指纹已核对</span>
+                        <span>{t('env.hostKeyBadge')}</span>
                       </span>
                     )}
                   </div>
@@ -429,17 +431,17 @@ export const EnvironmentsTab: React.FC = () => {
                       onClick={() => void handleProbe(env)}
                       disabled={isProbing || !env.enabled}
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
-                      title={env.enabled ? '探测机器连通性与运行时状态' : '机器已停用'}
+                      title={t(env.enabled ? 'env.probeTitleEnabled' : 'env.probeTitleDisabled')}
                     >
                       {env.enabled && isProbing ? (
                         <>
                           <Loader2 className="w-3 h-3 animate-spin text-[var(--text-muted)] shrink-0" />
-                          <span>握手中…</span>
+                          <span>{t('env.probingBtn')}</span>
                         </>
                       ) : (
                         <>
                           <Radio className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-                          <span>测试连接</span>
+                          <span>{t('env.testConn')}</span>
                         </>
                       )}
                     </button>
@@ -452,10 +454,10 @@ export const EnvironmentsTab: React.FC = () => {
                         setEditModalOpen(true);
                       }}
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      title="编辑配置"
+                      title={t('env.editCfg')}
                     >
                       <Pencil className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-                      <span>编辑</span>
+                      <span>{t('common.edit')}</span>
                     </button>
 
                     {/* 3. 删除 */}
@@ -469,21 +471,21 @@ export const EnvironmentsTab: React.FC = () => {
                         })
                       }
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:border-rose-200 dark:hover:border-rose-800/60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      title="删除这台远程机器"
+                      title={t('env.deleteMachine')}
                     >
                       <Trash2 className="w-3 h-3 shrink-0" />
-                      <span>删除</span>
+                      <span>{t('common.delete')}</span>
                     </button>
 
                     {/* 机器开关 Switch */}
                     <div className="flex items-center gap-1.5 pl-1 border-l border-[var(--border-subtle)] ml-0.5">
                       <Switch
                         checked={env.enabled}
-                        aria-label={`${env.enabled ? '停用' : '启用'} ${env.name}`}
+                        aria-label={t(env.enabled ? 'env.toggleDisable' : 'env.toggleEnable', { name: env.name })}
                         disabled={isToggling}
                         pending={isToggling}
                         onClick={() => void handleToggleEnabled(env)}
-                        title={env.enabled ? '点击停用机器' : '点击启用机器'}
+                        title={t(env.enabled ? 'env.toggleDisableTip' : 'env.toggleEnableTip')}
                       />
                     </div>
                   </div>
@@ -516,11 +518,10 @@ export const EnvironmentsTab: React.FC = () => {
                   <div className="rounded-[var(--radius-md)] border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 p-3 space-y-2">
                     <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
                       <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                      <span>首次连接：请先核对这台机器的主机指纹</span>
+                      <span>{t('env.hostKeyPromptTitle')}</span>
                     </div>
                     <p className="text-[11px] text-amber-800/80 dark:text-amber-300/90 leading-relaxed">
-                      在服务器上执行 <code className="font-mono">ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>
-                      （或从服务商控制台查看）得到指纹，与下面完全一致才能信任。确认前不会建立受信任的连接，也不会写入已知主机记录。
+                      {t('env.hostKeyDesc1')}<code className="font-mono">ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>{t('env.hostKeyDesc2')}
                     </p>
                     <ul className="space-y-1">
                       {(probeRes?.hostKey?.fingerprints ?? []).map((fp) => (
@@ -544,9 +545,9 @@ export const EnvironmentsTab: React.FC = () => {
                         ) : (
                           <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                         )}
-                        <span>我已核对，信任该主机</span>
+                        <span>{t('env.trustBtn')}</span>
                       </button>
-                      <span className="text-[11px] text-amber-800/70 dark:text-amber-300/80">指纹不一致就不要确认，可能是中间人攻击或机器被重建。</span>
+                      <span className="text-[11px] text-amber-800/70 dark:text-amber-300/80">{t('env.trustWarn')}</span>
                     </div>
                   </div>
                 )}
@@ -555,7 +556,7 @@ export const EnvironmentsTab: React.FC = () => {
                 {probeRes && !probeRes.ok && env.enabled && !isHostKeyPending && (
                   <div className="text-[11px] text-rose-600 dark:text-rose-400 flex items-center gap-1 pt-1">
                     <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span>{probeRes.error || '连接失败'}</span>
+                    <span>{probeRes.error || t('env.connFailed')}</span>
                   </div>
                 )}
               </div>
@@ -580,9 +581,9 @@ export const EnvironmentsTab: React.FC = () => {
             setConfirmState((prev) => ({ ...prev, open: false, loading: false }));
           }
         }}
-        title="删除远程机器"
-        description={`确定要删除远程机器「${confirmState.env?.name || ''} (${confirmState.env?.id || ''})」吗？删除后所有 Bot 将无法再向该机器派发远程任务。`}
-        confirmText="确认删除"
+        title={t('env.delTitle')}
+        description={t('env.delDesc', { name: confirmState.env?.name || '', id: confirmState.env?.id || '' })}
+        confirmText={t('common.confirmDelete')}
         variant="danger"
         loading={confirmState.loading}
         onConfirm={handleConfirmDelete}

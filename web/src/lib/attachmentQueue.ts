@@ -1,3 +1,4 @@
+import { t } from './i18n';
 /**
  * 待发附件「先入列、后处理」的状态机。
  *
@@ -81,9 +82,9 @@ export const PREPARING_LABEL = '处理中';
 export function pendingAttachmentSendError(
   items: readonly Pick<PendingAttachment, 'preparing' | 'uploadStatus'>[],
 ): string | null {
-  if (items.some((item) => item.preparing)) return PREPARING_SEND_ERROR;
-  if (items.some((item) => item.uploadStatus === 'uploading')) return UPLOADING_SEND_ERROR;
-  if (items.some((item) => item.uploadStatus === 'error')) return UPLOAD_FAILED_SEND_ERROR;
+  if (items.some((item) => item.preparing)) return t('chat.attach.preparingSendError');
+  if (items.some((item) => item.uploadStatus === 'uploading')) return t('chat.attach.uploadingSendError');
+  if (items.some((item) => item.uploadStatus === 'error')) return t('chat.attach.failedSendError');
   return null;
 }
 

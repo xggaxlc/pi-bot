@@ -757,7 +757,7 @@ test('没有缓存的首次加载：整屏还是「正在加载聊天记录…�
   assert.ok(bannerAt > 0 && scrollAt > bannerAt, '失败细条要放在滚动区之前（滚动区之上），不是盖在消息上');
 
   const headerSource = readWebSource('features/chat/area/ChatHeaderBar.tsx');
-  const titleAt = headerSource.indexOf("activeBot?.name || '选择一个智能体'");
+  const titleAt = headerSource.indexOf("activeBot?.name || t('chat.header.selectBot')");
   const headerHintAt = headerSource.indexOf('<TranscriptSyncHeaderHint');
   const rightToolbarAt = headerSource.indexOf('sm:gap-1.5 flex-shrink-0');
   assert.ok(titleAt > 0 && headerHintAt > titleAt && rightToolbarAt > headerHintAt, '同步指示放在标题右侧、右侧工具栏之前');

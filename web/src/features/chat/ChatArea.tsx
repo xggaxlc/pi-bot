@@ -57,6 +57,7 @@ import { restoreQueueEdit } from './area/queueEditRestore';
 import { QueuedMessagesPanel } from './area/QueuedMessagesPanel';
 import { ChatAreaModals } from './area/ChatAreaModals';
 import { useDecisionAnswers } from './useDecisionAnswers';
+import { useI18n } from '../../lib/i18n';
 
 export { describeBotMessageTitle } from './area/chatTitles';
 
@@ -215,6 +216,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   showThinking = true,
   showTools = false,
 }) => {
+  const { t } = useI18n();
   // 只按**控制面**订阅（`lib/liveBanner.ts`）：token 帧只换 `partial` / `partialThinking` / `tools` /
   // `nestedTools`，这几样由 `LiveStreamBubble` 自己在叶子里订阅，所以 `ChatArea` 不为每个 token 重画。
   const storeLiveState = useSlice((state) => state.threads.live, liveControlEqual);
@@ -494,7 +496,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       setReplyTarget(session.savedDraftReply);
       clearEditSession(session.conversationId);
     } catch (err) {
-      setQueueEditError(`取消编辑并放回队列失败: ${err instanceof Error ? err.message : String(err)}`);
+      setQueueEditError(t('chat.area.cancelQueueEditError', { error: err instanceof Error ? err.message : String(err) }));
     } finally {
       setCancellingQueueEdit(false);
     }
@@ -579,7 +581,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       setExtCommandError(null);
       if (command.promptTemplate) {
         if (availableModels.length === 0) {
-          throw new Error('还没有可用的模型，请先在设置中配置模型厂商');
+          throw new Error(t('chat.area.noModelsExtError'));
         }
         const prompt = renderCommandPrompt(command.promptTemplate, args);
         if (!prompt) return;
@@ -591,11 +593,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       }
       if (!command.actionId) return;
       if (!activeConversationId) {
-        throw new Error('当前对话尚未就绪，无法执行扩展命令');
+        throw new Error(t('chat.area.threadNotReadyExtError'));
       }
       const res = await runExtensionCommand(command.extId, activeConversationId, command.name, args);
       if (!res.ok) {
-        throw new Error(res.error || '扩展命令执行失败');
+        throw new Error(res.error || t('chat.area.extCommandFailed'));
       }
     },
     [activeConversationId, availableModels.length],
@@ -715,7 +717,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               <div className="px-3 sm:px-6 lg:px-10 pt-2 shrink-0 z-10">
                 <div className="max-w-[780px] mx-auto w-full space-y-1.5">
                   {hasTodos ? (
-                    <ErrorBoundary title="待办面板加载异常">
+                    <ErrorBoundary title="dialogs.eb.todo">
                       <Suspense fallback={<TodoPanelSkeleton />}>
                         <TodoPanel todos={liveState!.todos!} key={activeConversationId ?? undefined} onUpdateTodos={onUpdateTodos} />
                       </Suspense>
@@ -799,11 +801,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             </div>
 
             {scrollToBottomPresence.present && (
-              <Hint label="回到底部">
+              <Hint label={t('chat.area.scrollBottom')}>
                 <button
                   type="button"
                   onClick={scroll.handleScrollToBottomClick}
-                  aria-label="回到底部"
+                  aria-label={t('chat.area.scrollBottom')}
                   aria-hidden={!scrollToBottomPresence.visible || undefined}
                   tabIndex={!scrollToBottomPresence.visible ? -1 : undefined}
                   className={`absolute bottom-3 right-3 sm:right-6 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[color-mix(in_srgb,var(--bg-elevated)_95%,transparent)] backdrop-blur-md border border-[var(--border-strong)] text-[var(--text-secondary)] shadow-md hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] active:scale-95 transition-[color,background-color,transform] duration-150 cursor-pointer select-none ${
@@ -845,7 +847,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   waitingForUser={Boolean(liveState?.waitingForUser)}
                   cancelling={cancellingQueueEdit}
                   error={queueEditError}
-                  notice={queueEditRestored ? '上次编辑未保存，已恢复' : null}
+                  notice={queueEditRestored ? t('chat.area.queueEditRestored') : null}
                   onCancel={() => void handleCancelQueueEdit()}
                   onDismissError={() => setQueueEditError(null)}
                   onDismissNotice={() => setQueueEditRestored(false)}
@@ -864,11 +866,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     onClick={() => handleLocateReply(replyPresence.value!.entryId)}
                     className="min-w-0 flex-1 truncate py-1.5 text-left cursor-pointer hover:text-[var(--text-primary)]"
                   >
-                    回复：{replyPresence.value.preview}
+                    {t('chat.area.replyPrefix')}{replyPresence.value.preview}
                   </button>
                   <button
                     type="button"
-                    aria-label="取消回复"
+                    aria-label={t('chat.area.cancelReply')}
                     onClick={() => {
                       if (activeEditSession) {
                         setEditingSessions((prev) => {
@@ -897,7 +899,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   <span className="min-w-0 truncate">{extCommandErrorPresence.value}</span>
                   <button
                     type="button"
-                    aria-label="关闭错误提示"
+                    aria-label={t('chat.area.closeError')}
                     onClick={() => setExtCommandError(null)}
                     className="shrink-0 rounded p-0.5 hover:bg-[var(--bg-hover)] cursor-pointer"
                   >
@@ -941,7 +943,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
         {/* 远程电脑桌面面板 (按需懒加载，默认关闭以节省流量) */}
         {desktopOpen ? (
-          <ErrorBoundary title="电脑桌面面板加载异常">
+          <ErrorBoundary title="dialogs.eb.desktop">
             <Suspense fallback={<InspectorSkeleton />}>
               <DesktopPanel
                 open={desktopPresence.visible}
@@ -953,7 +955,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
       {/* 右侧折叠面板 (按需懒加载) */}
       {rightPanelOpen ? (
-        <ErrorBoundary title="工作台面板加载异常">
+        <ErrorBoundary title="dialogs.eb.inspector">
           <Suspense fallback={<InspectorSkeleton />}>
             <RightTaskPanel
               open={rightPanelPresence.visible}

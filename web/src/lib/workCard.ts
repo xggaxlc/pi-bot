@@ -17,6 +17,7 @@
  * Phase 1 的 W-h 会把数据源换成 `WorkItemView`（`work_items.id`），组件形状不变。
  */
 import type { BoardTask, ThreadEntry } from '../types';
+import { t } from './i18n';
 import { isDispatchToolEntry } from './dispatchCollapse';
 import type { WorkDecisionView } from './workDecision';
 import { stripMarkdownInline, toDecisionView } from './workDecision';
@@ -48,6 +49,22 @@ export const PROGRESS_LABEL: Record<string, string> = {
   plan_change: '换了做法',
   decision: '需要你决定',
 };
+
+export function getProgressLabel(kind?: string): string {
+  switch (kind ?? 'progress') {
+    case 'result':
+      return t('chat.row.progressResult');
+    case 'blocked':
+      return t('chat.row.progressBlocked');
+    case 'plan_change':
+      return t('chat.row.progressPlanChange');
+    case 'decision':
+      return t('chat.row.progressDecision');
+    case 'progress':
+    default:
+      return t('chat.row.progressTag');
+  }
+}
 
 /** 这张卡是谁的活：派给别的 Bot / 别的 Bot 派来的 / 自己的后台任务（私有分身）。 */
 export type WorkDirection = 'outbound' | 'inbound' | 'subagent';
@@ -147,16 +164,15 @@ export function workGroupKey(entry: ThreadEntry): string | undefined {
 function stageLabel(kind: WorkStageKind, direction: WorkDirection, entry: ThreadEntry): string {
   switch (kind) {
     case 'dispatch':
-      return direction === 'inbound' ? '收到派单' : '已派出';
+      return direction === 'inbound' ? t('chat.stage.receivedDispatch') : t('chat.stage.sentDispatch');
     case 'card':
-      // 执行方的交付卡（`phase: 'delivered'`）本身就是回执，不叫「状态更新」。
-      return entry.phase === 'delivered' ? '交付回执' : '状态更新';
+      return entry.phase === 'delivered' ? t('chat.stage.deliveredReceipt') : t('chat.stage.statusUpdate');
     case 'reply':
-      return direction === 'subagent' ? '分身回执' : '交付回执';
+      return direction === 'subagent' ? t('chat.stage.subagentReceipt') : t('chat.stage.deliveredReceipt');
     case 'progress':
-      return PROGRESS_LABEL[entry.progressKind ?? 'progress'] ?? '进展';
+      return getProgressLabel(entry.progressKind);
     case 'round':
-      return '后台一轮结束';
+      return t('chat.stage.roundEnd');
     default:
       return '';
   }
@@ -312,7 +328,7 @@ function buildCard(taskId: string, items: GroupItem[], taskRow: BoardTask | unde
     firstNonEmpty([splitHeader(replyText).head]) ??
     // 没有名字就不编一个（D189）：以前这里兜 '未命名任务'，于是任何一条被判成工作的消息都长出了这张假卡。
     // 真要留一张卡（历史数据只剩正文）就叫「消息」，它至少是真话。
-    '消息';
+    t('lib.work.messageFallback');
 
   const latestStage = [...stages].reverse().find((stage) => stage.summary);
   // 进展的正文（`report_to_user` 写的就是「进展：…」这种人话）已经自带前缀就不再加一遍。

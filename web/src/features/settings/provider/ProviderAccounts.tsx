@@ -10,11 +10,12 @@ import {
 } from 'lucide-react';
 import { api } from '../../../lib/api';
 import { useAuthState } from '../../../lib/auth';
+import { useI18n } from '../../../lib/i18n';
 import { sortModelOptions } from '../../../lib/modelOrder';
 import {
   authPollDelay,
   authProviderLabel,
-  authStateText,
+  getAuthStateText,
   extraStoredKeyProviders,
   oauthAuthProviders,
   ProviderAuthAttempt,
@@ -36,6 +37,7 @@ import {
 export { ProviderAuthEvent, ProviderAuthPrompt, SubscriptionAuthGrid };
 
 export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promise<void> }) {
+  const { t } = useI18n();
   const auth = useAuthState();
   const [metadataRevision, setMetadataRevision] = useState(0);
   const [methods, setMethods] = useState<ProviderAuthMethod[]>([]);
@@ -115,7 +117,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
         }
       } catch {
         if (live) {
-          setError('连接中断，授权状态未知。可重试取消；服务端最长五分钟后终止交互，已写入的凭据需显式断开。');
+          setError(t('prov.acct.errDisconnect'));
           setSnapshot(undefined);
         }
       } finally {
@@ -152,7 +154,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
       await current.start(providerId, type);
       setRunning(true);
     } catch {
-      setError('无法开始授权。可能已有其他浏览器在操作，或当前会话已失效。');
+      setError(t('prov.acct.errStart'));
     } finally {
       setBusy(false);
     }
@@ -167,7 +169,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
       setSnapshot(undefined);
     } catch {
       setSnapshot(undefined);
-      setError('提交失败或步骤已过期；正在重新读取状态，请勿重复提交旧答案。');
+      setError(t('prov.acct.errAnswer'));
     } finally {
       setBusy(false);
     }
@@ -178,9 +180,9 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
     setSnapshot(undefined);
     try {
       await attempt.current?.cancel();
-      setError('已请求取消，等待凭据与模型目录同步完成…');
+      setError(t('prov.acct.cancelPending'));
     } catch {
-      setError('取消未确认。请重试；即使关闭页面，服务端也可能到五分钟超时才终止。');
+      setError(t('prov.acct.cancelUnconfirmed'));
     } finally {
       setBusy(false);
     }
@@ -199,7 +201,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
       setStatusNotice(doneText);
       await changed.current?.();
     } catch {
-      setError('断开未确认，请核查实例凭据和目录状态后重试。');
+      setError(t('prov.acct.disconnUnconfirmed'));
     } finally {
       setBusy(false);
     }
@@ -213,7 +215,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
       setDirect(await api<DirectAccountState>('/api/provider-auth/direct/refresh', { method: 'POST', body: '{}' }));
       await changed.current?.();
     } catch {
-      setError('无法刷新账号模型，已保留原目录，请重试。');
+      setError(t('prov.acct.refreshDirectErr'));
     } finally {
       setBusy(false);
     }
@@ -231,23 +233,23 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
   const selectedLabel = authProviderLabel(selected, methods);
 
   return (
-    <section aria-label="订阅与账号授权" className="space-y-3 text-xs text-[var(--text-primary)] min-w-0">
+    <section aria-label={t('prov.acct.sectionAria')} className="space-y-3 text-xs text-[var(--text-primary)] min-w-0">
       {/* Section Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent-brand)] shrink-0" />
-              <span>订阅账号 (OAuth)</span>
+              <span>{t('prov.acct.title')}</span>
             </h4>
             {canManageAuth && (
               <span className="px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)]">
-                {connectedCount} 个已连接
+                {t('prov.acct.connectedCount', { count: connectedCount })}
               </span>
             )}
           </div>
           <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-            直接登录 ChatGPT、Claude Pro/Max、Codex、GitHub Copilot、Kimi Code 等订阅账号；凭据独立保存，不覆盖下方 API Key。
+            {t('prov.acct.subtitle')}
           </p>
         </div>
 
@@ -261,12 +263,12 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
             {pickerOpen ? (
               <>
                 <X className="w-3.5 h-3.5 shrink-0" />
-                <span>收起列表</span>
+                <span>{t('prov.acct.collapsePicker')}</span>
               </>
             ) : (
               <>
                 <Plus className="w-3.5 h-3.5 shrink-0" />
-                <span>连接订阅账号</span>
+                <span>{t('prov.acct.connectBtn')}</span>
               </>
             )}
           </button>
@@ -278,7 +280,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
           role="status"
           className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3.5 py-2.5 text-[11.5px] text-[var(--text-secondary)]"
         >
-          需要启用访问密码并用当前浏览器登录后才可管理订阅与 OAuth 账号；无密码局域网与 Bearer 模式不能管理账号（普通聊天仍可用）。
+          {t('prov.acct.authRequiredNote')}
         </div>
       ) : (
         <>
@@ -292,7 +294,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
                   ? 'border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30'
                   : 'border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30'
               }`}
-              aria-label={running ? `${selectedLabel} 授权交互` : '授权结果'}
+              aria-label={running ? t('prov.acct.flowAria', { label: selectedLabel }) : t('prov.acct.resultAria')}
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
@@ -305,23 +307,23 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
                   )}
                   <p role="status" aria-live="polite" className="font-medium text-xs truncate">
                     {running
-                      ? `${selectedLabel} · ${authStateText.running}`
+                      ? `${selectedLabel} · ${getAuthStateText('running')}`
                       : snapshot?.errorCode === 'callback_port_unavailable'
-                      ? '1455 回调端口被占用。请结束其他未完成登录后重试；粘贴回调不能绕过端口占用。'
-                      : `${selectedLabel} · ${authStateText[snapshot!.state]}`}
+                      ? t('prov.acct.port1455Busy')
+                      : `${selectedLabel} · ${getAuthStateText(snapshot!.state)}`}
                   </p>
                 </div>
 
                 {running ? (
                   <button type="button" className={providerActionBtn} disabled={busy} onClick={() => void cancel()}>
-                    取消授权
+                    {t('prov.acct.cancelAuth')}
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={() => setSnapshot(undefined)}
                     className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                    aria-label="关闭授权提示"
+                    aria-label={t('prov.acct.dismissResultAria')}
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -363,7 +365,7 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
             <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_70%,transparent)] p-3 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-[var(--text-secondary)]">
-                  选择要授权连接的订阅或 OAuth 账号：
+                  {t('prov.acct.chooseTitle')}
                 </span>
               </div>
               <SubscriptionAuthGrid
@@ -375,8 +377,8 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
                 onLogout={(providerId) =>
                   void logout(
                     providerId,
-                    `断开 ${authProviderLabel(providerId, methods)} 的实例凭据？所有使用该厂商的 Bot 都会受影响。`,
-                    '已断开连接并刷新模型目录。',
+                    t('prov.conn.disconnProviderConfirm', { title: authProviderLabel(providerId, methods) }),
+                    t('prov.conn.disconnDone'),
                   )
                 }
               />
@@ -388,14 +390,14 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
             !pickerOpen && (
               <div className="rounded-[var(--radius-md)] border border-dashed border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_60%,transparent)] px-3.5 py-3 flex flex-wrap items-center justify-between gap-2.5">
                 <div className="min-w-0">
-                  <p className="text-xs font-medium text-[var(--text-secondary)]">尚未连接订阅账号</p>
+                  <p className="text-xs font-medium text-[var(--text-secondary)]">{t('prov.acct.emptyTitle')}</p>
                   <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                    支持 ChatGPT、Claude Pro/Max、OpenAI Codex、GitHub Copilot、Kimi Code、xAI 等
+                    {t('prov.acct.emptyDesc')}
                   </p>
                 </div>
                 {methods.length === 0 && (
                   <span role="status" className="text-[11px] text-[var(--text-muted)]">
-                    正在读取可用方式…
+                    {t('prov.acct.loadingMethods')}
                   </span>
                 )}
               </div>
@@ -419,11 +421,11 @@ export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promi
           {/* Concise collapsible details for edge-case policies */}
           <details className="text-[11px] text-[var(--text-muted)]">
             <summary className="cursor-pointer inline-flex items-center gap-1 hover:text-[var(--text-secondary)] select-none">
-              <span>授权行为与安全说明</span>
+              <span>{t('prov.acct.footerTitle')}</span>
               <ChevronDown className="w-3 h-3" />
             </summary>
             <p className="mt-1.5 pl-2 border-l-2 border-[var(--border-subtle)] leading-relaxed">
-              关闭设置时仅尽力取消；断网或关闭页面不能保证取消已送达，服务端最长五分钟后结束交互。取消不回滚凭据，需要清除时请点击「断开」。订阅失效时不会自动回退到 API Key 或其他收费模型。
+              {t('prov.acct.footerDesc')}
             </p>
           </details>
         </>

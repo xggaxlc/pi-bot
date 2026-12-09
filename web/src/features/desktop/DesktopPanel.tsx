@@ -14,6 +14,7 @@ import {
 } from './desktopHelpers';
 import { useDesktopConnection } from './useDesktopConnection';
 import { useDesktopInput } from './useDesktopInput';
+import { useI18n } from '../../lib/i18n';
 
 export interface DesktopPanelProps {
   open: boolean;
@@ -29,6 +30,7 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
   initialPaused = false,
 }) => {
   const { present, visible } = usePresence(open, 170);
+  const { t } = useI18n();
   const [fullscreen, setFullscreen] = useState<boolean>(false);
   const [width, setWidth] = useState<number>(() => readStoredDesktopWidth());
   const [resizing, setResizing] = useState<boolean>(false);
@@ -114,7 +116,7 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
   return (
     <aside
       style={!fullscreen ? ({ '--desktop-panel-w': `${width}px` } as React.CSSProperties) : undefined}
-      aria-label="电脑桌面"
+      aria-label={t('ws.desktop.panelAria')}
       className={cn(
         'flex flex-col bg-[var(--bg-surface)] text-[var(--text-primary)] border-l border-[var(--border-subtle)] select-none',
         visible
@@ -134,7 +136,7 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
         <div
           role="separator"
           aria-orientation="vertical"
-          aria-label="调整电脑桌面宽度"
+          aria-label={t('ws.desktop.resizeAria')}
           onPointerDown={startResize}
           className="hidden md:flex absolute inset-y-0 -left-1 w-2 cursor-col-resize items-center justify-center group z-30"
         >
@@ -187,7 +189,7 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
             onClick={() => connection.setActionError(null)}
             className="text-[11px] underline shrink-0 cursor-pointer"
           >
-            关闭
+            {t('ws.desktop.dismiss')}
           </button>
         </div>
       )}
@@ -201,14 +203,14 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
                 <Pause className="w-5 h-5" />
               </div>
               <div className="space-y-1.5">
-                <h4 className="text-sm font-semibold text-[var(--text-primary)]">后台省流已暂停画面传输</h4>
+                <h4 className="text-sm font-semibold text-[var(--text-primary)]">{t('ws.desktop.pausedTitle')}</h4>
                 <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                  当前页面长时间处于后台，已自动断开桌面流以避免产生流量消耗。
+                  {t('ws.desktop.pausedDesc')}
                 </p>
               </div>
               <Button variant="primary" size="sm" onClick={connection.handleResumeFromPause}>
                 <Play className="w-3.5 h-3.5" />
-                <span>恢复连接</span>
+                <span>{t('ws.desktop.resumeConn')}</span>
               </Button>
             </div>
           </div>
@@ -218,16 +220,16 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
               className="size-6 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent-brand)]"
               aria-hidden="true"
             />
-            <div className="text-xs text-[var(--text-secondary)]">正在检测桌面环境…</div>
+            <div className="text-xs text-[var(--text-secondary)]">{t('ws.desktop.checkingEnv')}</div>
           </div>
         ) : statusError && !status ? (
           <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
             <div className="max-w-sm w-full rounded-[var(--radius-xl)] border border-rose-500/25 bg-[var(--bg-elevated)] p-5 space-y-3">
-              <div className="text-sm font-semibold text-rose-700 dark:text-rose-300">无法获取桌面状态</div>
+              <div className="text-sm font-semibold text-rose-700 dark:text-rose-300">{t('ws.desktop.statusError')}</div>
               <p className="text-xs text-[var(--text-secondary)] break-words">{statusError}</p>
               <Button variant="secondary" size="sm" onClick={() => void connection.fetchStatus()}>
                 <RefreshCw className="w-3.5 h-3.5" />
-                <span>重试</span>
+                <span>{t('common.retry')}</span>
               </Button>
             </div>
           </div>
@@ -235,7 +237,7 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
           <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
             <div className="max-w-md w-full rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 space-y-2">
               <Monitor className="w-8 h-8 mx-auto text-[var(--text-muted)]" />
-              <div className="text-sm font-semibold text-[var(--text-primary)]">当前系统暂不支持内置桌面</div>
+              <div className="text-sm font-semibold text-[var(--text-primary)]">{t('ws.desktop.unsupported')}</div>
               <p className="text-xs text-[var(--text-secondary)] leading-relaxed">{status.message}</p>
             </div>
           </div>
@@ -253,10 +255,10 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
               </div>
               <div className="space-y-1.5">
                 <h4 className="text-sm font-semibold text-[var(--text-primary)]">
-                  {status?.managed ? '远程桌面服务已停止' : '远程屏幕共享未开启'}
+                  {status?.managed ? t('ws.desktop.serviceStopped') : t('ws.desktop.sharingOff')}
                 </h4>
                 <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                  {status?.message || '请先启动桌面服务后再连接。'}
+                  {status?.message || t('ws.desktop.startServiceHint')}
                 </p>
               </div>
               <div className="flex items-center justify-center gap-2">
@@ -268,12 +270,12 @@ export const DesktopPanel: React.FC<DesktopPanelProps> = ({
                     onClick={() => void connection.handleStartDesktop()}
                   >
                     <Play className="w-3.5 h-3.5" />
-                    <span>启动桌面</span>
+                    <span>{t('ws.desktop.startBtn')}</span>
                   </Button>
                 ) : (
                   <Button variant="secondary" size="sm" loading={statusLoading} onClick={() => void connection.fetchStatus()}>
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>重新检测</span>
+                    <span>{t('ws.desktop.recheckBtn')}</span>
                   </Button>
                 )}
               </div>

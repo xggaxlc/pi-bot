@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { t } from '../lib/i18n';
 import { parseExplicitUserSlashCommand } from '../../../src/contracts/thread.js';
 import { api, cancelThreadFollowUp, postMessage, updateThreadTodos, type TodoMutationAction } from '../lib/api';
 import { classifyFile, displayMessage } from '../lib/attachments';
@@ -187,7 +188,7 @@ export function useThreadActions(params: {
         { method: 'POST' },
       );
       if (!res?.ok) {
-        throw new Error('该消息可能已发出或当前智能体不支持干预');
+        throw new Error(t('app.thread.cannotSteer'));
       }
       setLiveState((prev) => {
         if (!prev || !prev.queue) return prev;
@@ -208,7 +209,7 @@ export function useThreadActions(params: {
         { method: 'DELETE' },
       );
       if (!res?.ok) {
-        throw new Error('该消息可能已发出');
+        throw new Error(t('app.thread.alreadySent'));
       }
       setLiveState((prev) => {
         if (!prev || !prev.queue) return prev;
@@ -242,7 +243,7 @@ export function useThreadActions(params: {
         },
       );
       if (!res?.ok) {
-        throw new Error('该消息可能已发出，无法修改');
+        throw new Error(t('app.thread.cannotUpdateSent'));
       }
       setLiveState((prev) => {
         if (!prev?.queue) return prev;
@@ -267,7 +268,7 @@ export function useThreadActions(params: {
   const handleBeginEditQueue = useCallback(
     async (submissionId: string): Promise<EditableQueuedMessage> => {
       if (!conversationId) {
-        throw new Error('当前会话尚未就绪');
+        throw new Error(t('app.thread.notReady'));
       }
       const res = await api<BeginEditQueueItemResult>(
         `/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}/begin-edit`,
@@ -275,12 +276,12 @@ export function useThreadActions(params: {
       );
       if (!res?.ok) {
         if (res && 'reason' in res && res.reason === 'already_placed') {
-          throw new Error('该消息已发出，无法编辑');
+          throw new Error(t('app.thread.editSent'));
         }
         if (res && 'reason' in res && res.reason === 'not_editable') {
-          throw new Error('该消息不支持编辑');
+          throw new Error(t('app.thread.editUnsupported'));
         }
-        throw new Error('该消息已不存在，无法编辑');
+        throw new Error(t('app.thread.editMissing'));
       }
       setLiveState((prev) => {
         if (!prev?.queue) return prev;
@@ -307,7 +308,7 @@ export function useThreadActions(params: {
     }): Promise<ReinsertQueueItemResult> => {
       const targetCid = input.conversationId || conversationId;
       if (!targetCid) {
-        throw new Error('当前会话尚未就绪');
+        throw new Error(t('app.thread.notReady'));
       }
       const res = await api<ReinsertQueueItemResult>(
         `/api/threads/${encodeURIComponent(targetCid)}/queue/reinsert`,
@@ -325,7 +326,7 @@ export function useThreadActions(params: {
         },
       );
       if (!res?.ok) {
-        throw new Error('放回队列失败');
+        throw new Error(t('app.thread.reinsertFailed'));
       }
       return res;
     },
@@ -355,7 +356,7 @@ export function useThreadActions(params: {
         { method: 'POST' },
       );
       if (!res?.ok) {
-        throw new Error('该消息可能已在执行或已发出');
+        throw new Error(t('app.thread.interruptSent'));
       }
     },
     [conversationId],

@@ -1,5 +1,6 @@
 import React from 'react';
 import { Palette } from 'lucide-react';
+import { useI18n } from '../../lib/i18n';
 import { AvatarColorPicker } from '../../components/AvatarColorPicker';
 import { CopyPath } from '../settings/SkillRow';
 
@@ -26,7 +27,9 @@ export const BasicInfoTab: React.FC<BasicInfoTabProps> = ({
   color,
   onChangeColor,
   effectiveCwd,
-}) => (
+}) => {
+  const { t } = useI18n();
+  return (
   <div
     role="tabpanel"
     id="edit-bot-panel-basic"
@@ -37,7 +40,7 @@ export const BasicInfoTab: React.FC<BasicInfoTabProps> = ({
     <div className="grid grid-cols-1 sm:grid-cols-[1fr_11.5rem] gap-3">
       <div>
         <label htmlFor="edit-bot-name" className="block font-medium text-[var(--text-primary)] mb-1">
-          名称
+          {t('dialogs.botEditor.nameLabel')}
         </label>
         <input
           id="edit-bot-name"
@@ -72,7 +75,7 @@ export const BasicInfoTab: React.FC<BasicInfoTabProps> = ({
     <div>
       <label className="block font-medium text-[var(--text-primary)] mb-1 flex items-center gap-1.5">
         <Palette className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-        <span>头像与主题色</span>
+        <span>{t('dialogs.botEditor.avatarColor')}</span>
       </label>
       <AvatarColorPicker
         icon={icon}
@@ -84,22 +87,22 @@ export const BasicInfoTab: React.FC<BasicInfoTabProps> = ({
     </div>
 
     <div>
-      <label className="block font-medium text-[var(--text-primary)] mb-1">工作区</label>
+      <label className="block font-medium text-[var(--text-primary)] mb-1">{t('dialogs.botEditor.workspace')}</label>
       {effectiveCwd && (
         <div
           data-ui="bot-workspace-readonly"
           className="flex items-center justify-between gap-2 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] min-w-0"
         >
           <span className="min-w-0 flex-1 truncate text-[var(--text-secondary)]">
-            当前生效：<code className="font-mono text-[var(--text-primary)]">{effectiveCwd}</code>
+            {t('dialogs.botEditor.activeCwd')} <code className="font-mono text-[var(--text-primary)]">{effectiveCwd}</code>
           </span>
           <CopyPath value={effectiveCwd} className="max-w-[45%] shrink-0" />
         </div>
       )}
       <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
-        每个 Bot 的工作区都是它自己的私有目录（bots/&lt;id&gt;/home），不需要也不能挂到外部目录。执行命令、相对路径读写文件与
-        send_file 发送文件都以它为根；若目录下有 AGENTS.md 会自动加载。
+        {t('dialogs.botEditor.workspaceHint')}
       </p>
     </div>
   </div>
-);
+  );
+};

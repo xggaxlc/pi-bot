@@ -1,6 +1,7 @@
 import React, { Suspense, lazy } from 'react';
 import { AlertCircle } from 'lucide-react';
 import type { BotConfig, BotTemplateSummary } from '../../../types';
+import { useI18n } from '../../../lib/i18n';
 import { TabSkeleton } from './TabSkeleton';
 import { GeneralTab } from './GeneralTab';
 import { ContextTab } from './ContextTab';
@@ -38,11 +39,12 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
   onProvidersChanged,
   onUseTemplate,
 }) => {
+  const { t } = useI18n();
   const { tab } = form;
 
   if (tab === 'providers') {
     return (
-      <Suspense fallback={<TabSkeleton label="正在加载模型厂商…" />}>
+      <Suspense fallback={<TabSkeleton label={t('settings.skeleton.providers')} />}>
         <ProvidersTab
           onProvidersChanged={async () => {
             if (onProvidersChanged) await onProvidersChanged();
@@ -54,42 +56,42 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
   }
   if (tab === 'environments') {
     return (
-      <Suspense fallback={<TabSkeleton label="正在加载远程机器…" />}>
+      <Suspense fallback={<TabSkeleton label={t('settings.skeleton.environments')} />}>
         <EnvironmentsTab />
       </Suspense>
     );
   }
   if (tab === 'mcp') {
     return (
-      <Suspense fallback={<TabSkeleton label="正在加载 MCP 服务…" />}>
+      <Suspense fallback={<TabSkeleton label={t('settings.skeleton.mcp')} />}>
         <McpTab />
       </Suspense>
     );
   }
   if (tab === 'acp') {
     return (
-      <Suspense fallback={<TabSkeleton label="正在加载 ACP 智能体…" />}>
+      <Suspense fallback={<TabSkeleton label={t('settings.skeleton.acp')} />}>
         <AcpTab />
       </Suspense>
     );
   }
   if (tab === 'extensions') {
     return (
-      <Suspense fallback={<TabSkeleton label="正在加载功能扩展…" />}>
+      <Suspense fallback={<TabSkeleton label={t('settings.skeleton.extensions')} />}>
         <ExtensionsTab bots={form.bots} />
       </Suspense>
     );
   }
   if (tab === 'skills') {
     return (
-      <Suspense fallback={<TabSkeleton label="正在加载技能…" />}>
+      <Suspense fallback={<TabSkeleton label={t('settings.skeleton.skills')} />}>
         <SkillsTab botId={activeBot?.id ?? null} />
       </Suspense>
     );
   }
   if (tab === 'templates') {
     return (
-      <Suspense fallback={<TabSkeleton label="正在加载模板…" />}>
+      <Suspense fallback={<TabSkeleton label={t('settings.skeleton.templates')} />}>
         <TemplatesPanel
           templates={templates}
           onUseTemplate={(template) => {
@@ -103,34 +105,34 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
   }
   if (tab === 'schedule') {
     return (
-      <Suspense fallback={<TabSkeleton label="正在读定时任务…" />}>
+      <Suspense fallback={<TabSkeleton label={t('settings.skeleton.schedule')} />}>
         <ScheduleTab bots={form.bots} />
       </Suspense>
     );
   }
   if (tab === 'usage') {
     return (
-      <Suspense fallback={<TabSkeleton label="正在读用量…" />}>
+      <Suspense fallback={<TabSkeleton label={t('settings.skeleton.usage')} />}>
         <UsageTab bots={form.bots} />
       </Suspense>
     );
   }
   if (tab === 'transfer') {
     return (
-      <Suspense fallback={<TabSkeleton label="正在加载迁移…" />}>
+      <Suspense fallback={<TabSkeleton label={t('settings.skeleton.transfer')} />}>
         <TransferTab bots={form.bots} onImported={form.reloadBots} />
       </Suspense>
     );
   }
   if (tab === 'about') {
     return (
-      <Suspense fallback={<TabSkeleton label="正在加载关于…" />}>
+      <Suspense fallback={<TabSkeleton label={t('settings.skeleton.about')} />}>
         <AboutTab />
       </Suspense>
     );
   }
   if (form.loading && !form.payload) {
-    return <div className="h-full flex items-center justify-center text-[var(--text-muted)]">读取设置中…</div>;
+    return <div className="h-full flex items-center justify-center text-[var(--text-muted)]">{t('settings.reading')}</div>;
   }
   if (form.loadError) {
     return (
@@ -142,7 +144,7 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
           onClick={() => void form.load()}
           className="px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[11.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
         >
-          重新读取
+          {t('settings.reload')}
         </button>
       </div>
     );
@@ -193,7 +195,7 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
   }
   if (tab === 'security') {
     return (
-      <Suspense fallback={<TabSkeleton label="正在加载安全设置…" />}>
+      <Suspense fallback={<TabSkeleton label={t('settings.skeleton.security')} />}>
         <SecurityTab
           policy={form.securityDraft}
           presets={form.securityPayload?.presets ?? null}

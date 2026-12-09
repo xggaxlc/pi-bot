@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Maximize2, RotateCcw } from 'lucide-react';
 import type { MemoryEventItem } from '../../../lib/api';
 import { Button } from '../../../ui/Button';
+import { useI18n } from '../../../lib/i18n';
 import { DialogShell } from '../../../ui/DialogShell';
 import { Surface } from '../../../ui/Surface';
 import { cn, formatEventTime, isUndoableOp, opLabel, sourceLabel } from './memoryHelpers';
@@ -24,6 +25,7 @@ export const MemoryHistoryPanel: React.FC<MemoryHistoryPanelProps> = ({
   onUndo,
   onBackToEntries,
 }) => {
+  const { t } = useI18n();
   const [detailItem, setDetailItem] = useState<MemoryEventItem | null>(null);
   const detailBadge = detailItem ? opLabel(detailItem.op) : null;
   const detailCanUndo = detailItem ? isUndoableOp(detailItem.op) : false;
@@ -50,9 +52,9 @@ export const MemoryHistoryPanel: React.FC<MemoryHistoryPanelProps> = ({
             variant="inset"
             className="py-14 text-center space-y-2 border-dashed border-[var(--border-strong)]"
           >
-            <p className="text-xs text-[var(--text-secondary)]">暂无变更记录。</p>
+            <p className="text-xs text-[var(--text-secondary)]">{t('dialogs.memory.historyEmpty')}</p>
             <Button variant="outline" size="sm" onClick={onBackToEntries}>
-              返回记忆列表
+              {t('dialogs.memory.backToList')}
             </Button>
           </Surface>
         ) : (
@@ -79,11 +81,11 @@ export const MemoryHistoryPanel: React.FC<MemoryHistoryPanelProps> = ({
                       <Button
                         variant="ghost"
                         size="xs"
-                        aria-label="放大查看变更详情"
+                        aria-label={t('dialogs.memory.zoomDetailAria')}
                         onClick={() => setDetailItem(item)}
                       >
                         <Maximize2 className="size-3" />
-                        <span>查看全文</span>
+                        <span>{t('dialogs.memory.viewFull')}</span>
                       </Button>
                     )}
                     {canUndo && (
@@ -94,7 +96,7 @@ export const MemoryHistoryPanel: React.FC<MemoryHistoryPanelProps> = ({
                         onClick={() => onUndo(item)}
                       >
                         <RotateCcw className="size-3" />
-                        <span>{undoingId === item.id ? '撤销中…' : '回滚至此变更前'}</span>
+                        <span>{undoingId === item.id ? t('dialogs.memory.undoing') : t('dialogs.memory.undo')}</span>
                       </Button>
                     )}
                   </div>
@@ -104,7 +106,7 @@ export const MemoryHistoryPanel: React.FC<MemoryHistoryPanelProps> = ({
                   <div
                     role="button"
                     tabIndex={0}
-                    aria-label="点击放大查看完整记忆变更"
+                    aria-label={t('dialogs.memory.zoomFullAria')}
                     onClick={() => openDetailIfNotSelecting(item)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -130,7 +132,7 @@ export const MemoryHistoryPanel: React.FC<MemoryHistoryPanelProps> = ({
         onOpenChange={(open) => {
           if (!open) setDetailItem(null);
         }}
-        title={detailBadge?.label ?? '变更详情'}
+        title={detailBadge?.label ?? t('dialogs.memory.detailTitle')}
         description={detailItem ? `${sourceLabel(detailItem.source)} · ${formatEventTime(detailItem.ts)}` : undefined}
         maxWidthClassName="max-w-2xl"
         contentClassName={MOBILE_SHEET_CLASS}
@@ -138,7 +140,7 @@ export const MemoryHistoryPanel: React.FC<MemoryHistoryPanelProps> = ({
         footer={
           <div className="flex items-center justify-end gap-2 pb-safe">
             <Button variant="outline" size="sm" onClick={() => setDetailItem(null)}>
-              关闭
+              {t('common.close')}
             </Button>
             {detailItem && detailCanUndo && (
               <Button
@@ -151,7 +153,7 @@ export const MemoryHistoryPanel: React.FC<MemoryHistoryPanelProps> = ({
                 }}
               >
                 <RotateCcw className="size-3" />
-                <span>{undoingId === detailItem.id ? '撤销中…' : '回滚至此变更前'}</span>
+                <span>{undoingId === detailItem.id ? t('dialogs.memory.undoing') : t('dialogs.memory.undo')}</span>
               </Button>
             )}
           </div>
@@ -160,7 +162,7 @@ export const MemoryHistoryPanel: React.FC<MemoryHistoryPanelProps> = ({
         {hasBothVersions ? (
           <>
             <div className="space-y-1.5">
-              <div className="text-[11px] font-medium text-[var(--text-secondary)]">变更后</div>
+              <div className="text-[11px] font-medium text-[var(--text-secondary)]">{t('dialogs.memory.afterLabel')}</div>
               <Surface
                 variant="sunken"
                 className="max-h-[38vh] overflow-y-auto overscroll-contain select-text rounded-[var(--radius-md)] px-3.5 py-2.5"
@@ -171,7 +173,7 @@ export const MemoryHistoryPanel: React.FC<MemoryHistoryPanelProps> = ({
               </Surface>
             </div>
             <div className="space-y-1.5">
-              <div className="text-[11px] font-medium text-[var(--text-secondary)]">变更前</div>
+              <div className="text-[11px] font-medium text-[var(--text-secondary)]">{t('dialogs.memory.beforeLabel')}</div>
               <Surface
                 variant="sunken"
                 className="max-h-[28vh] overflow-y-auto overscroll-contain select-text rounded-[var(--radius-md)] px-3.5 py-2.5"
@@ -185,7 +187,7 @@ export const MemoryHistoryPanel: React.FC<MemoryHistoryPanelProps> = ({
         ) : (
           <div className="space-y-1.5">
             <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-              {detailAfter ? '变更后内容' : '变更前内容'}
+              {detailAfter ? t('dialogs.memory.afterContent') : t('dialogs.memory.beforeContent')}
             </div>
             <Surface
               variant="sunken"

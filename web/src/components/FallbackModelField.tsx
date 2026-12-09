@@ -1,5 +1,6 @@
 import React from 'react';
-import { FALLBACK_MODEL_EXAMPLE, FALLBACK_MODEL_HINTS } from '../lib/fallbackModel';
+import { FALLBACK_MODEL_EXAMPLE, getFallbackModelHints } from '../lib/fallbackModel';
+import { useI18n } from '../lib/i18n';
 
 interface FallbackModelFieldProps {
   value: string;
@@ -15,10 +16,12 @@ interface FallbackModelFieldProps {
  * 单独成文件是为了让根测试能直接渲染**错误态**（`renderUi` 不跑 effect、不点按钮，
  * 弹窗里那份状态在服务端渲染时永远是初始值）。
  */
-export const FallbackModelField: React.FC<FallbackModelFieldProps> = ({ value, error, onChange }) => (
+export const FallbackModelField: React.FC<FallbackModelFieldProps> = ({ value, error, onChange }) => {
+  const { t } = useI18n();
+  return (
   <div>
     <label htmlFor="edit-bot-fallback-model" className="block font-medium text-[var(--text-primary)] mb-1">
-      备用模型
+      {t('dialogs.fallback.label')}
     </label>
     <input
       id="edit-bot-fallback-model"
@@ -34,7 +37,7 @@ export const FallbackModelField: React.FC<FallbackModelFieldProps> = ({ value, e
       className="w-full px-3 py-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] placeholder:text-[var(--text-muted)] transition-colors"
     />
     <ul id="edit-bot-fallback-model-hint" className="mt-1 space-y-0.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
-      {FALLBACK_MODEL_HINTS.map((hint) => (
+      {getFallbackModelHints().map((hint) => (
         <li key={hint}>{hint}</li>
       ))}
     </ul>
@@ -44,4 +47,5 @@ export const FallbackModelField: React.FC<FallbackModelFieldProps> = ({ value, e
       </p>
     )}
   </div>
-);
+  );
+};

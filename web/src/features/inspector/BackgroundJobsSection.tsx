@@ -8,6 +8,7 @@ import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { bgJobStatusMeta, formatBgJobBytes, formatBgJobElapsed } from '../chat/area/BackgroundJobsPanel';
 import { useBackgroundJobActions } from '../chat/area/useBackgroundJobActions';
 import { InspectorSection } from './InspectorSection';
+import { useI18n } from '../../lib/i18n';
 
 const BackgroundJobLogModal = lazy(() =>
   import('../chat/area/BackgroundJobLogModal').then((m) => ({ default: m.BackgroundJobLogModal })),
@@ -29,6 +30,7 @@ export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
   onStopJob: controlledStopJob,
   onOpenLogs: controlledOpenLogs,
 }) => {
+  const { t } = useI18n();
   const [tickNow, setTickNow] = useState(() => controlledNowMs ?? Date.now());
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -95,7 +97,7 @@ export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
       await effectiveStopJob(id);
     } catch (err: unknown) {
       if (mountedRef.current) {
-        setError(err instanceof Error ? err.message : '终止后台命令失败');
+        setError(err instanceof Error ? err.message : t('ws.bg.stopFailed'));
       }
     } finally {
       if (mountedRef.current) {
@@ -109,27 +111,27 @@ export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
       <InspectorSection
         id="background-jobs"
         icon={Terminal}
-        title="后台命令"
+        title={t('ws.bg.title')}
         defaultOpen={true}
-        subtitle="长耗时 shell 命令由平台托管 · 结束后自动通知"
+        subtitle={t('ws.bg.subtitle')}
         collapsedSummary={
           runningCount > 0 ? (
             <span className="tabular-nums text-emerald-700 dark:text-emerald-300 font-medium">
-              {runningCount} 个运行中
+              {t('ws.bg.runningCount', { count: runningCount })}
             </span>
           ) : (
-            <span className="tabular-nums text-[var(--text-muted)]">最近 {sorted.length} 条记录</span>
+            <span className="tabular-nums text-[var(--text-muted)]">{t('ws.bg.recentCount', { count: sorted.length })}</span>
           )
         }
         badge={
           runningCount > 0 ? (
             <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 tabular-nums whitespace-nowrap shrink-0">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-              <span>{runningCount} 运行中</span>
+              <span>{t('ws.bg.runningBadge', { count: runningCount })}</span>
             </span>
           ) : (
             <span className="text-[11px] text-[var(--text-muted)] tabular-nums whitespace-nowrap shrink-0">
-              {sorted.length} 条
+              {t('ws.bg.itemsCount', { count: sorted.length })}
             </span>
           )
         }
@@ -150,7 +152,7 @@ export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
             const elapsed = formatBgJobElapsed(Math.max(0, (item.finishedAt ?? nowMs) - item.startedAt), {
               minuteGranularity: isRunning,
             });
-            const envTag = item.envId === 'local' || !item.envId ? '本机' : `ssh:${item.envId}`;
+            const envTag = item.envId === 'local' || !item.envId ? t('ws.bg.local') : `ssh:${item.envId}`;
             const itemBusy = pendingId === item.id;
 
             return (
@@ -188,11 +190,11 @@ export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
                       <button
                         type="button"
                         onClick={() => effectiveOpenLogs(item)}
-                        aria-label={`查看后台命令日志：${item.label}`}
+                        aria-label={t('ws.bg.viewLogsAria', { label: item.label })}
                         className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer whitespace-nowrap"
                       >
                         <FileText className="w-2.5 h-2.5" />
-                        <span>日志</span>
+                        <span>{t('ws.bg.logsBtn')}</span>
                       </button>
                     ) : null}
                     {isRunning && effectiveStopJob ? (
@@ -200,11 +202,11 @@ export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
                         type="button"
                         disabled={busy}
                         onClick={() => void handleStop(item.id)}
-                        aria-label={`停止后台命令：${item.label}`}
+                        aria-label={t('ws.bg.stopAria', { label: item.label })}
                         className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
                       >
                         {itemBusy ? <Loader2 className="w-2.5 h-2.5 animate-spin" /> : <Square className="w-2.5 h-2.5" />}
-                        <span>停止</span>
+                        <span>{t('ws.bg.stopBtn')}</span>
                       </button>
                     ) : null}
                   </div>
@@ -226,8 +228,8 @@ export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
       </InspectorSection>
 
       {!controlledOpenLogs && conversationId && openLogJobId && openLogJob ? (
-        <ErrorBoundary title="后台命令日志加载异常">
-          <Suspense fallback={<ModalSkeleton label="正在加载后台命令日志…" />}>
+        <ErrorBoundary title="dialogs.eb.bgLog">
+          <Suspense fallback={<ModalSkeleton label={t('chat.bg.loadingLogModal')} />}>
             <BackgroundJobLogModal
               open={Boolean(openLogJobId && openLogJob)}
               onOpenChange={(open) => {

@@ -5,6 +5,7 @@ import type { BotConfig, BotGroup } from '../../types';
 import { SidebarGroupRow } from './SidebarGroupRow';
 import { sumUnread } from './sidebarHelpers';
 import type { ActiveSidebarDrag, DropPreview } from './useSidebarDrag';
+import { useI18n } from '../../lib/i18n';
 
 interface SidebarBotListProps {
   normalizedQuery: string;
@@ -59,6 +60,7 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
   onGroupPointerDown,
   onGroupKeyDown,
 }) => {
+  const { t } = useI18n();
   const showUngroupedDropZone =
     activeDrag?.kind === 'bot' && !activeDrag.isPinned && activeDrag.sourceGroupId !== null;
   const highlightUngrouped = dropPreview?.kind === 'bot' && dropPreview.highlightUngrouped;
@@ -117,12 +119,12 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
         {normalizedQuery ? (
           <div className="space-y-1">
             <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--text-muted)] flex items-center justify-between">
-              <span>搜索结果</span>
+              <span>{t('sidebar.list.searchResults')}</span>
               <span className="text-[10px] font-normal tabular-nums">{filteredBots.length}</span>
             </div>
             {filteredBots.length === 0 ? (
               <p className="px-3 py-6 text-center text-xs text-[var(--text-muted)]">
-                没有匹配的智能体
+                {t('sidebar.list.noMatch')}
               </p>
             ) : (
               <div className="space-y-0.5">{filteredBots.map((bot) => renderBotItem(bot, { draggable: false }))}</div>
@@ -143,11 +145,11 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
                 <div className="px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] flex items-center justify-between">
                   <span className="flex items-center gap-1.5">
                     <Pin className="w-3 h-3 text-amber-500 fill-amber-500" />
-                    <span>置顶</span>
+                    <span>{t('sidebar.list.pinned')}</span>
                   </span>
                   {blockedPinned ? (
                     <span className="px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium leading-none normal-case tracking-normal">
-                      不可移入
+                      {t('sidebar.list.cannotDropHere')}
                     </span>
                   ) : (
                     <span className="text-[10px] font-normal tabular-nums">{pinnedBots.length}</span>
@@ -208,10 +210,10 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
                   )}
                 >
                   <span className="flex items-center gap-1.5">
-                    <span>全部智能体</span>
+                    <span>{t('sidebar.list.allBots')}</span>
                     {highlightUngrouped && ungroupedBots.length > 0 && (
                       <span className="px-1.5 py-0.5 rounded-full bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] text-[10px] font-semibold leading-none normal-case tracking-normal">
-                        移出分组
+                        {t('sidebar.list.moveOut')}
                       </span>
                     )}
                   </span>
@@ -226,7 +228,7 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
                         : 'border-[var(--border-strong)] bg-[color-mix(in_srgb,var(--bg-surface-2)_65%,transparent)] text-[var(--text-secondary)] font-medium',
                     )}
                   >
-                    {highlightUngrouped ? '松手移出分组到「全部智能体」' : '拖到此处移出分组'}
+                    {highlightUngrouped ? t('sidebar.list.dropToUngroup') : t('sidebar.list.dragToUngroup')}
                   </div>
                 ) : (
                   <div className="space-y-0.5">{ungroupedBots.map((bot) => renderBotItem(bot, { draggable: true }))}</div>
@@ -247,10 +249,10 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
                   onClick={onToggleShowHidden}
                   className="w-full flex items-center justify-between px-2.5 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
                 >
-                  <span>已隐藏 ({hiddenBots.length})</span>
+                  <span>{t('sidebar.list.hidden', { count: hiddenBots.length })}</span>
                   {blockedHidden ? (
                     <span className="px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium leading-none">
-                      不支持拖入
+                      {t('sidebar.list.noDrop')}
                     </span>
                   ) : (
                     <ChevronDown

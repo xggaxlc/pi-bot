@@ -3,6 +3,7 @@ import { CheckCircle2, ChevronDown, Circle, ListTodo, Loader2, Trash2, X } from 
 import { cn } from '../../../lib/utils';
 import type { TodoMutationAction } from '../../../lib/api';
 import type { TodoItemStatus, TodoItemView } from '../../../types';
+import { useI18n } from '../../../lib/i18n';
 
 export interface TodoPanelProps {
   todos: TodoItemView[];
@@ -11,10 +12,10 @@ export interface TodoPanelProps {
   onUpdateTodos?: (action: TodoMutationAction, id?: string) => Promise<void>;
 }
 
-const STATUS_LABELS: Record<TodoItemStatus, string> = {
-  pending: '待办',
-  in_progress: '进行中',
-  completed: '已完成',
+const STATUS_LABEL_KEYS: Record<TodoItemStatus, 'chat.todo.status.pending' | 'chat.todo.status.inProgress' | 'chat.todo.status.completed'> = {
+  pending: 'chat.todo.status.pending',
+  in_progress: 'chat.todo.status.inProgress',
+  completed: 'chat.todo.status.completed',
 };
 
 export const TodoPanel: React.FC<TodoPanelProps> = ({
@@ -23,6 +24,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
   defaultExpanded = false,
   onUpdateTodos,
 }) => {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -49,10 +51,10 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
   const busy = pendingKey !== null;
 
   const headerSummaryText = inProgressItem
-    ? `正在做：${inProgressItem.text}`
+    ? t('chat.todo.activePrefix', { content: inProgressItem.text })
     : isAllCompleted
-      ? '全部待办已完成'
-      : `下一项：${todos.find((t) => t.status === 'pending')?.text ?? ''}`;
+      ? t('chat.todo.allDone')
+      : t('chat.todo.nextPrefix', { content: todos.find((todo) => todo.status === 'pending')?.text ?? '' });
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
     if (busy) return;
@@ -62,7 +64,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
       await fn();
     } catch (err: unknown) {
       if (mountedRef.current) {
-        setError(err instanceof Error ? err.message : '更新待办失败');
+        setError(err instanceof Error ? err.message : t('chat.todo.updateFailed'));
       }
     } finally {
       if (mountedRef.current) {
@@ -85,7 +87,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
           onClick={() => setExpanded((prev) => !prev)}
           data-todo-toggle=""
           aria-expanded={expanded}
-          aria-label={expanded ? '收起待办清单' : '展开待办清单'}
+          aria-label={expanded ? t('chat.todo.collapseAria') : t('chat.todo.expandAria')}
           className="flex items-center justify-between gap-2 min-w-0 flex-1 text-left cursor-pointer select-none rounded-[var(--radius-sm)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)]"
         >
           <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -95,7 +97,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
                 data-todo-progress-text=""
                 className="text-[11.5px] font-semibold text-[var(--text-secondary)] whitespace-nowrap"
               >
-                待办 {completedCount}/{total}
+                {t('chat.todo.title')} {completedCount}/{total}
               </span>
             </div>
 
@@ -105,7 +107,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
               aria-valuenow={percent}
               aria-valuemin={0}
               aria-valuemax={100}
-              title={`完成进度 ${percent}%`}
+              title={t('chat.todo.progressAria', { pct: percent })}
             >
               <div
                 className="h-full bg-[var(--accent-brand)] rounded-full transition-all duration-300"
@@ -139,7 +141,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
           </div>
 
           <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] px-2 py-1 rounded-[var(--radius-xs)] transition-colors shrink-0 whitespace-nowrap">
-            <span>{expanded ? '收起' : '查看清单'}</span>
+            <span>{expanded ? t('chat.row.collapse') : t('chat.todo.viewList')}</span>
             <ChevronDown
               className={cn('w-3.5 h-3.5 transition-transform duration-200', expanded && 'rotate-180')}
             />
@@ -152,8 +154,8 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
             disabled={busy}
             onClick={() => void runAction('clear', () => onUpdateTodos('clear'))}
             data-todo-clear=""
-            aria-label="清空待办"
-            title="清空当前待办"
+            aria-label={t('chat.todo.clearTitle')}
+            title={t('chat.todo.clearAria')}
             className={cn(
               'inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-[var(--radius-xs)] transition-colors cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed',
               isAllCompleted
@@ -162,7 +164,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
             )}
           >
             <Trash2 className="w-3 h-3" />
-            <span>清空</span>
+            <span>{t('chat.todo.clearBtn')}</span>
           </button>
         ) : null}
       </div>
@@ -204,8 +206,8 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
                     disabled={busy}
                     onClick={() => void runAction(`toggle:${item.id}`, () => onUpdateTodos('toggle', item.id))}
                     data-todo-item-toggle={item.id}
-                    aria-label={isCompleted ? `将「${item.text}」标为待办` : `将「${item.text}」标为已完成`}
-                    title={isCompleted ? '标为待办' : '标为已完成'}
+                    aria-label={isCompleted ? t('chat.todo.markTodoTitle', { content: item.text }) : t('chat.todo.markDoneTitle', { content: item.text })}
+                    title={isCompleted ? t('chat.todo.markTodoAria') : t('chat.todo.markDoneAria')}
                     className="w-7 h-7 flex items-center justify-center shrink-0 -ml-1.5 -my-1 rounded-full hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {icon}
@@ -237,7 +239,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
                         : 'text-[var(--text-muted)] bg-[var(--bg-surface-2)]',
                   )}
                 >
-                  {STATUS_LABELS[item.status]}
+                  {t(STATUS_LABEL_KEYS[item.status])}
                 </span>
 
                 {onUpdateTodos ? (
@@ -246,8 +248,8 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
                     disabled={busy}
                     onClick={() => void runAction(`remove:${item.id}`, () => onUpdateTodos('remove', item.id))}
                     data-todo-item-remove={item.id}
-                    aria-label={`删除「${item.text}」`}
-                    title="删除条目"
+                    aria-label={t('chat.todo.deleteNamed', { content: item.text })}
+                    title={t('chat.todo.deleteAria')}
                     className="shrink-0 -mr-1.5 -my-1 p-1.5 rounded text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -264,10 +266,10 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
                 disabled={busy}
                 onClick={() => void runAction('clear_completed', () => onUpdateTodos('clear_completed'))}
                 data-todo-clear-completed=""
-                aria-label="清除已完成待办"
+                aria-label={t('chat.todo.clearDoneTitle')}
                 className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] px-2 py-0.5 rounded-[var(--radius-xs)] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                清除已完成（{completedCount}）
+                {t('chat.todo.clearDoneBtn', { count: completedCount })}
               </button>
             </div>
           ) : null}

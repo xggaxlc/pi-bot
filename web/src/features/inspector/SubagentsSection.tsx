@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import type { BoardTask, BotConfig, ModelInfo, PagedWorkList, SubagentRun } from '../../types';
 import { getAuthState } from '../../lib/auth';
-import { formatThinkingLabel, THINKING_LABELS } from '../../lib/modelThinking';
+import { formatThinkingLabel, getThinkingLabel } from '../../lib/modelThinking';
 import { pageVisible, pollIntervalMs } from '../../lib/pollSchedule';
 import { fetchSubagentsPage } from '../../lib/subagentsFetch';
 import { setSubagentPageLoadingMore, store, syncSubagentPage } from '../../store/state';
@@ -30,6 +30,7 @@ import {
 } from '../chat/handoff/handoffDescribe';
 import { InspectorSection, readInspectorSectionOpen } from './InspectorSection';
 import { WorkHistoryArchive } from './WorkHistoryArchive';
+import { useI18n } from '../../lib/i18n';
 
 export interface SubagentsSectionProps {
   tasks: BoardTask[];
@@ -117,6 +118,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
   botBusy = false,
   defaultOpen = false,
 }) => {
+  const { t } = useI18n();
   const [showArchived, setShowArchived] = useState(false);
   const [sectionOpen, setSectionOpen] = useState<boolean>(() =>
     readInspectorSectionOpen('subagents', defaultOpen),
@@ -208,7 +210,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
 
     // 失败与超时：简洁行内告警，不套内部边框小盒
     if (task.status === 'failed' || task.status === 'timeout') {
-      const errorMsg = task.error || progress || '执行中断或失败';
+      const errorMsg = task.error || progress || t('ws.subagent.failed');
       return (
         <div className="pt-0.5 text-[11px] leading-snug text-rose-700 dark:text-rose-300 line-clamp-2 font-mono flex items-start gap-1.5">
           <AlertCircle className="w-3 h-3 text-rose-500 shrink-0 mt-0.5" />
@@ -219,7 +221,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
 
     // 已完成：轻量完成摘要行
     if (task.status === 'completed') {
-      const completedMsg = progress || '已完成';
+      const completedMsg = progress || t('ws.subagent.completed');
       return (
         <div className="pt-0.5 text-[11px] leading-snug text-emerald-700 dark:text-emerald-300 line-clamp-2 font-mono flex items-start gap-1.5">
           <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
@@ -244,7 +246,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
       return (
         <div className="pt-0.5 text-[11px] leading-snug text-amber-700 dark:text-amber-300 line-clamp-2 font-mono flex items-start gap-1.5">
           <Clock className="w-3 h-3 text-amber-500 shrink-0 mt-0.5" />
-          <span className="min-w-0 flex-1 break-words">{task.progress || '排队等待执行…'}</span>
+          <span className="min-w-0 flex-1 break-words">{task.progress || t('ws.subagent.queued')}</span>
         </div>
       );
     }
@@ -302,7 +304,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
           {task.thinkingLevel ? (
             <span
               data-testid="subagent-card-thinking-badge"
-              title={`思考等级：${THINKING_LABELS[task.thinkingLevel] ?? task.thinkingLevel}`}
+              title={t('ws.collab.thinkingTitle', { level: getThinkingLabel(task.thinkingLevel) })}
               className="text-[var(--text-secondary)] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
             >
               <Sparkles className="w-3 h-3 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
@@ -336,7 +338,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
             {workCardTimeLabel(task)}
           </span>
           <span className="inline-flex items-center gap-0.5 font-medium whitespace-nowrap shrink-0">
-            查看执行过程 <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+            {t('ws.subagent.viewTrace')} <ExternalLink className="w-2.5 h-2.5 shrink-0" />
           </span>
         </div>
       </div>
@@ -345,30 +347,29 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
 
   const collapsedSummaryNode =
     loadError && runs.length === 0 ? (
-      <span className="text-rose-600 dark:text-rose-400 font-medium">读取失败：{loadError}</span>
+      <span className="text-rose-600 dark:text-rose-400 font-medium">{t('ws.collab.readError', { error: loadError })}</span>
     ) : activeTasks.length > 0 ? (
       <span className="text-emerald-700 dark:text-emerald-300 font-medium">
-        正在执行：{activeTasks[0].title}
-        {activeCount > 1 ? ` 等 ${activeCount} 项` : ''}
+        {t('ws.subagent.runningSummary', { title: activeTasks[0].title, more: activeCount > 1 ? t('ws.collab.moreActive', { count: activeCount }) : '' })}
       </span>
     ) : archivedCount > 0 ? (
-      <span>空闲 · {archivedCount} 条历史分身记录</span>
+      <span>{t('ws.subagent.idleCount', { count: archivedCount })}</span>
     ) : (
-      <span>当前无进行中的分身</span>
+      <span>{t('ws.subagent.noneSummary')}</span>
     );
 
   return (
     <InspectorSection
       id="subagents"
       icon={Cpu}
-      title="后台分身"
-      subtitle={`${activeBot ? activeBot.name + ' 的' : ''}并行子任务`}
+      title={t('ws.subagent.title')}
+      subtitle={activeBot ? t('ws.subagent.subtitleWithBot', { name: activeBot.name }) : t('ws.subagent.subtitleAnon')}
       collapsedSummary={collapsedSummaryNode}
       badge={
         activeCount > 0 ? (
           <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-            <span>{activeCount} 进行中</span>
+            <span>{t('ws.collab.activeBadge', { count: activeCount })}</span>
           </span>
         ) : (
           <span className="text-[11px] font-mono tabular-nums text-[var(--text-muted)] whitespace-nowrap shrink-0">
@@ -391,7 +392,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
           >
             <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
             <div className="min-w-0 flex-1 space-y-1">
-              <p className="text-xs font-medium">后台分身读取失败</p>
+              <p className="text-xs font-medium">{t('ws.subagent.loadErrorTitle')}</p>
               <p className="text-[10.5px] text-rose-600 dark:text-rose-400 break-words">{loadError}</p>
               <button
                 type="button"
@@ -399,7 +400,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
                 className="inline-flex items-center gap-1 text-[10.5px] font-medium underline hover:opacity-80 cursor-pointer"
               >
                 <RefreshCw className="w-3 h-3" />
-                重试
+                {t('common.retry')}
               </button>
             </div>
           </div>
@@ -412,13 +413,13 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
         ) : !(loadError && runs.length === 0) ? (
           <div className="py-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
             <Sparkles className="w-3 h-3 text-[var(--text-muted)] opacity-60 shrink-0" />
-            <span className="truncate">当前没有进行中的后台分身</span>
+            <span className="truncate">{t('ws.subagent.empty')}</span>
           </div>
         ) : null}
 
         {/* 历史归档折叠项（支持每页 50 条分页加载 + 真实总数统计） */}
         <WorkHistoryArchive
-          label="查看历史子 Agent"
+          label={t('ws.subagent.historyLabel')}
           items={archivedTasks}
           archivedCount={archivedCount}
           open={showArchived}

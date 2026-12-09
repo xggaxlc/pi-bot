@@ -1,3 +1,4 @@
+import { t } from './i18n';
 /**
  * markdown / 代码高亮的按需加载（首屏瘦身）。
  *
@@ -33,6 +34,7 @@ export interface MarkdownRuntime {
 
 /** 库加载失败时聊天区错误态的说明（多半是刚升级过、旧页面引用的 chunk 已经不在了）。 */
 export const MARKDOWN_RUNTIME_LOAD_ERROR = '消息显示组件没能加载出来（可能刚升级过），请重试；仍不行就刷新页面。';
+export const getMarkdownRuntimeLoadError = (): string => t('chat.transcript.markdownError');
 
 export type MarkdownRuntimeState =
   | { status: 'loading' }

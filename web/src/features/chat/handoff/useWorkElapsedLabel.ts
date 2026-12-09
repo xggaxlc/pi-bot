@@ -6,8 +6,10 @@
 import { useEffect, useState } from 'react';
 import { subscribeElapsedMinuteTick } from '../../../lib/liveClock';
 import { formatWorkElapsedLabel, resolveWorkTimestamps, type WorkElapsedInput } from './handoffDescribe';
+import { useI18n } from '../../../lib/i18n';
 
 export function useWorkElapsedLabel(input: WorkElapsedInput): string {
+  useI18n();
   const controlled = input.now;
   const [, setTick] = useState(0);
   const { start, active } = resolveWorkTimestamps(input);

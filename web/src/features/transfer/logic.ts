@@ -26,6 +26,7 @@ import type {
   TransferPreview,
   TransferPreviewBot,
 } from './types';
+import { t } from '../../lib/i18n';
 
 // --------------------------------------------------------------------------- 导出三件套
 
@@ -116,8 +117,26 @@ export function invertSelected(selected: readonly string[], botIds: readonly str
 }
 
 /** 已选数量的说法：「已选 2 / 3 只」。 */
+export function getExportIncludeOptions() {
+  return [
+    { key: 'memory' as const, label: t('transfer.opt.memory'), hint: t('transfer.opt.memoryHint') },
+    { key: 'skills' as const, label: t('transfer.opt.skills'), hint: t('transfer.opt.skillsHint') },
+    { key: 'conversations' as const, label: t('transfer.opt.conversations'), hint: t('transfer.opt.conversationsHint') },
+  ];
+}
+
+export function getConversationRangeOptions(): ReadonlyArray<{ value: ConversationRangePreset; label: string }> {
+  return [
+    { value: 'all', label: t('transfer.range.all') },
+    { value: 'topics_10', label: t('transfer.range.topics10') },
+    { value: 'topics_30', label: t('transfer.range.topics30') },
+    { value: 'days_7', label: t('transfer.range.days7') },
+    { value: 'days_30', label: t('transfer.range.days30') },
+  ];
+}
+
 export function selectedCountText(selectedCount: number, total: number): string {
-  return `已选 ${selectedCount} / ${total} 只`;
+  return t('transfer.selectedCount', { selected: selectedCount, total });
 }
 
 // --------------------------------------------------------------------------- 导出按钮
@@ -133,23 +152,23 @@ export interface ExportDisabledInput {
  * 组件里不再写第二套判断。
  */
 export function exportDisabledReason({ selectedCount, botCount, pending }: ExportDisabledInput): string | null {
-  if (pending) return '正在打包，请稍候…';
-  if (botCount === 0) return '当前没有可导出的 Bot';
-  if (selectedCount === 0) return '先勾选要导出的 Bot';
+  if (pending) return t('transfer.exportDisabledPending');
+  if (botCount === 0) return t('transfer.exportDisabledEmpty');
+  if (selectedCount === 0) return t('transfer.exportDisabledNone');
   if (selectedCount > BOT_TRANSFER_LIMITS.maxBots) {
-    return `一次最多导出 ${BOT_TRANSFER_LIMITS.maxBots} 只 Bot，请分批`;
+    return t('transfer.exportDisabledTooMany', { max: BOT_TRANSFER_LIMITS.maxBots });
   }
   return null;
 }
 
 /** 导出按钮文案：忙时是进度，其余是动作。 */
 export function exportButtonLabel(pending: boolean): string {
-  return pending ? '正在打包…' : '导出所选 Bot';
+  return pending ? t('transfer.exportBtnPending') : t('transfer.exportBtnIdle');
 }
 
 /** 底部操作条左侧那句提示：能点时说明限制，不能点时说明原因。 */
 export function exportBarHint(reason: string | null): string {
-  return reason ?? `导出包不含附件与权限设置 · 一次最多 ${BOT_TRANSFER_LIMITS.maxBots} 只`;
+  return reason ?? t('transfer.exportHintDefault', { max: BOT_TRANSFER_LIMITS.maxBots });
 }
 
 /** `POST /api/bots/export` 的请求体（规格 §3.1）。 */
@@ -191,15 +210,15 @@ export function zipRejectView(file: { name: string; size: number }): TransferErr
   const name = (file.name || '').trim();
   if (!/\.zip$/i.test(name)) {
     return {
-      message: name ? `只能选择 .zip 包（当前是「${name}」）。` : '只能选择 .zip 包。',
-      hint: '请选从「设置 → 迁移」导出的 `.zip` 文件。',
+      message: name ? t('transfer.zipOnlyNamed', { name }) : t('transfer.zipOnlyAnon'),
+      hint: t('transfer.zipOnlyHint'),
       reselect: true,
     };
   }
   if (file.size > BOT_TRANSFER_LIMITS.zipMaxBytes) {
     return {
-      message: `压缩包 ${formatTransferBytes(file.size)}，超过 ${ZIP_LIMIT_MIB} MiB 上限。`,
-      hint: '导出时去掉「会话」或减少 Bot，分批导出后再导入。',
+      message: t('transfer.zipTooBig', { size: formatTransferBytes(file.size), max: ZIP_LIMIT_MIB }),
+      hint: t('transfer.zipTooBigHint'),
       reselect: true,
     };
   }
@@ -216,8 +235,8 @@ export function previewCountsText(counts: TransferPreviewBot['counts'] | undefin
   const conversations = Number.isFinite(safe.conversations) ? safe.conversations : 0;
   const entries = Number.isFinite(safe.entries) ? safe.entries : 0;
   const conversationText =
-    conversations > 0 ? `会话 ${conversations} 个（共 ${entries} 条消息）` : '会话 0 个';
-  return `记忆 ${memory} 个文件 · 技能 ${skills} 个 · ${conversationText}`;
+    conversations > 0 ? t('transfer.previewConvCount', { chats: conversations, msgs: entries }) : t('transfer.previewConvZero');
+  return t('transfer.previewCounts', { memory, skills, convs: conversationText });
 }
 
 /** 同名冲突的行标记（没改名就不是空徽章，而是不渲染 —— 由组件判 `renamed`）。 */
@@ -226,16 +245,16 @@ export const RENAMED_BADGE_TEXT = '同名冲突，已改名';
 /** 预览头一行：「包来自 pi-bot 0.40.1（导出于 2026-12-01 16:00），共 3 只 Bot」。 */
 export function previewSourceText(preview: TransferPreview | null): string {
   if (!preview) return '';
-  const version = preview.source?.piBotVersion || '未知版本';
+  const version = preview.source?.piBotVersion || t('transfer.unknownVersion');
   const exportedAt = formatTransferTime(preview.source?.exportedAt);
   const count = preview.bots.length;
-  return `包来自 pi-bot ${version}（导出于 ${exportedAt}），共 ${count} 只 Bot`;
+  return t('transfer.previewSource', { ver: version, at: exportedAt, count });
 }
 
 /** 预览有效期：「预览有效至 16:10（10 分钟内提交）」。 */
 export function previewExpiryText(expiresAt: number | undefined): string {
-  if (!expiresAt || !Number.isFinite(expiresAt)) return '预览 10 分钟内有效';
-  return `预览有效至 ${formatClock(expiresAt)}（10 分钟内提交）`;
+  if (!expiresAt || !Number.isFinite(expiresAt)) return t('transfer.previewExpiryNoTime');
+  return t('transfer.previewExpiryAt', { clock: formatClock(expiresAt) });
 }
 
 /** 包级提示（后端 `warnings`）——没有就不画这一块。 */
@@ -251,16 +270,16 @@ export function renamedCount(preview: TransferPreview | null): number {
 
 /** 确认导入按钮文案：预览态带上「几只、其中几只改名」。 */
 export function confirmButtonLabel(preview: TransferPreview | null, committing: boolean): string {
-  if (committing) return '正在导入…';
+  if (committing) return t('transfer.confirmImporting');
   const total = preview?.bots.length ?? 0;
   const renamed = renamedCount(preview);
-  return renamed > 0 ? `确认导入 ${total} 只（${renamed} 只改名）` : `确认导入 ${total} 只`;
+  return renamed > 0 ? t('transfer.confirmRenamed', { total, renamed }) : t('transfer.confirmNormal', { total });
 }
 
 /** 导入中顶部那句（规格 §5「逐只进度」：接口一次返回全部，界面上给确定的总数与等待说明）。 */
 export function commitProgressText(preview: TransferPreview | null): string {
   const total = preview?.bots.length ?? 0;
-  return `正在逐只创建 ${total} 只 Bot，并重建 DM 会话；包越大越慢，请不要关闭窗口…`;
+  return t('transfer.commitProgress', { total });
 }
 
 // --------------------------------------------------------------------------- 导入：结果
@@ -268,21 +287,21 @@ export function commitProgressText(preview: TransferPreview | null): string {
 /** 结果摘要：「已创建 2 只 · 失败 1 只 · 跳过 0 只」。 */
 export function resultSummaryText(result: TransferCommitResult | null): string {
   if (!result) return '';
-  return `已创建 ${result.created.length} 只 · 失败 ${result.failed.length} 只 · 跳过 ${result.skipped.length} 只`;
+  return t('transfer.resultSummary', { created: result.created.length, failed: result.failed.length, skipped: result.skipped.length });
 }
 
 /** 备份路径那一行；后端没给就明说，不画空壳。 */
 export function resultBackupText(result: TransferCommitResult | null): string {
   const backup = result?.backup?.trim();
-  return backup ? `导入前已备份到 ${backup}` : '本次结果没有返回备份路径，请在数据目录的 backups/ 下自行核对。';
+  return backup ? t('transfer.resultBackupAt', { path: backup }) : t('transfer.resultBackupNone');
 }
 
 /** 部分失败时的一句处置建议（规格 §3.3：已创建的保留，报告里给出处置入口）。 */
 export function resultFailureHint(result: TransferCommitResult | null): string {
   if (!result || result.failed.length === 0) return '';
   return result.created.length > 0
-    ? '失败的那几只没有写进目标实例；已创建的保留在上面列表里，不需要的话在侧栏删除（进回收站 7 天），或用本次备份恢复。'
-    : '这一包里没有建成的 Bot；修好上面的原因后用同一个 zip 重新选择即可。';
+    ? t('transfer.failureHintPartial')
+    : t('transfer.failureHintAll');
 }
 
 /** 「导入前备份」是否存在可复制的路径（SSR 与浏览器都只做字符串判断）。 */
@@ -330,16 +349,21 @@ export function isReselectRequired(code: string | undefined): boolean {
  * 查表只认契约里的码，但运行时仍可能收到任意字符串，所以这里先宽后窄。
  */
 export function transferErrorHint(code: string | undefined): string {
-  if (!code) return TRANSFER_ERROR_FALLBACK;
-  const table = TRANSFER_ERROR_HINT as Readonly<Record<string, string | undefined>>;
-  return table[code] ?? TRANSFER_ERROR_FALLBACK;
+  if (!code) return t('transfer.err.fallback');
+  if (code === 'invalid_ids') return t('transfer.err.invalid_ids', { max: BOT_TRANSFER_LIMITS.maxBots });
+  if (code === 'zip_too_large') return t('transfer.err.zip_too_large', { max: ZIP_LIMIT_MIB });
+  if (code === 'too_many_files') return t('transfer.err.too_many_files', { max: BOT_TRANSFER_LIMITS.maxFiles });
+  if (Object.prototype.hasOwnProperty.call(TRANSFER_ERROR_HINT, code)) {
+    return t(`transfer.err.${code}` as Parameters<typeof t>[0]);
+  }
+  return t('transfer.err.fallback');
 }
 
 /** 网络层的失败（`fetch` 抛 TypeError / AbortError）说人话，别把英文原文丢给用户。 */
 function networkErrorView(): TransferErrorView {
   return {
-    message: '连不上服务，请求没有发出去。',
-    hint: '检查网络或服务是否在运行，然后重试；已经上传的预览可能已失效，必要时重新选择 zip。',
+    message: t('transfer.networkErrTitle'),
+    hint: t('transfer.networkErrHint'),
     reselect: false,
   };
 }
@@ -354,7 +378,7 @@ export function transferErrorView(error: unknown): TransferErrorView {
   if (!error || typeof error !== 'object') return networkErrorView();
   const err = error as Error & { code?: string; status?: number };
   if (err instanceof TypeError) return networkErrorView();
-  const message = typeof err.message === 'string' && err.message.trim() ? err.message.trim() : '操作失败，请重试。';
+  const message = typeof err.message === 'string' && err.message.trim() ? err.message.trim() : t('transfer.opFailed');
   const code = typeof err.code === 'string' ? err.code : undefined;
   return {
     message,
@@ -414,7 +438,7 @@ export function normalizeCommitResult(raw: unknown): TransferCommitResult {
     })),
     failed: failed.map((item) => ({
       sourceId: String(item?.sourceId ?? ''),
-      error: typeof item?.error === 'string' ? item.error : '未知错误',
+      error: typeof item?.error === 'string' ? item.error : t('transfer.unknownError'),
     })),
     skipped: skipped.map((item) => ({
       sourceId: String(item?.sourceId ?? ''),
@@ -447,9 +471,9 @@ export function formatClock(at: number): string {
 
 /** 本地时区的 `YYYY-MM-DD HH:MM`；ISO 解析失败给「时间未知」，不显示 `Invalid Date`。 */
 export function formatTransferTime(iso: string | undefined): string {
-  if (!iso) return '时间未知';
+  if (!iso) return t('transfer.unknownTime');
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '时间未知';
+  if (Number.isNaN(date.getTime())) return t('transfer.unknownTime');
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(
     date.getHours(),
   )}:${pad2(date.getMinutes())}`;

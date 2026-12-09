@@ -1,5 +1,6 @@
 import { evalSafeExpr, renderSafeTemplate } from '../../../src/domain/extensions-expr.js';
 import type { EntryTelemetry, ExtensionScope, ExtensionView, LiveStateView, UiBlock, UiTone } from '../types';
+import { t as translate } from './i18n';
 
 export { evalSafeExpr, renderSafeTemplate };
 
@@ -69,6 +70,7 @@ export function isExtensionPaused(ext: Pick<ExtensionView, 'status'>): boolean {
 
 /** 面板 / 卡片共用的暂停提示文案（两处措辞不许各自漂）。 */
 export const EXTENSION_PAUSED_NOTICE = '扩展已暂停（熔断/出错），恢复后自动继续';
+export const getExtensionPausedNotice = (): string => translate('ws.ext.paused');
 
 /**
  * Evaluate declarative `ui.messageFooter` badge rules for an assistant entry.

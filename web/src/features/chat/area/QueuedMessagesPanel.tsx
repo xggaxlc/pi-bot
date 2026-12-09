@@ -1,6 +1,7 @@
 import React, { lazy, Suspense } from 'react';
 import type { BotConfig, QueuedSubmission, ThreadAttachment } from '../../../types';
 import { ChevronDown, ChevronUp } from 'lucide-react';
+import { useI18n } from '../../../lib/i18n';
 
 /*
  * 排队行是「有排队消息才出现」的，所以同样搬出首屏。它比弹窗敏感：用户刚敲完回车就要看到自己的
@@ -14,7 +15,9 @@ const QueuedMessageRow = lazy(() =>
  * 排队行 chunk 没到时占位：与 `QueuedMessageRow` 根节点同形（`py-1.5` + 一行文字 +「排队中」胶囊），
  * **必须带上截断原文**——弱网下 chunk 久不到时用户仍能看见自己刚发出的内容，避免空白灰条诱发重发。
  */
-export const QueuedRowSkeleton: React.FC<{ text?: string }> = ({ text }) => (
+export const QueuedRowSkeleton: React.FC<{ text?: string }> = ({ text }) => {
+  const { t } = useI18n();
+  return (
   <div
     className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-2.5 py-1.5 shadow-xs flex items-center gap-2 text-xs animate-pulse"
     aria-hidden="true"
@@ -23,10 +26,11 @@ export const QueuedRowSkeleton: React.FC<{ text?: string }> = ({ text }) => (
       {text?.trim() ? text : '\u00a0'}
     </div>
     <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-[var(--bg-elevated)] text-[var(--text-muted)] rounded-full text-[11px] whitespace-nowrap shrink-0">
-      排队中
+      {t('chat.queue.queuedTag')}
     </span>
   </div>
 );
+};
 
 export interface QueuedMessagesPanelProps {
   queue: QueuedSubmission[];
@@ -64,6 +68,7 @@ export const QueuedMessagesPanel: React.FC<QueuedMessagesPanelProps> = ({
   onPreviewFullText,
   allowBotQueueActions = false,
 }) => {
+  const { t } = useI18n();
   if (!queue || queue.length === 0) return null;
   const hasMultiQueue = queue.length > 2;
   const displayedQueue = hasMultiQueue && !expanded ? queue.slice(-2) : queue;
@@ -75,14 +80,14 @@ export const QueuedMessagesPanel: React.FC<QueuedMessagesPanelProps> = ({
         <div className="flex items-center justify-between px-1 text-[11px] text-[var(--text-secondary)] font-medium select-none">
           <span className="flex items-center gap-1.5">
             <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-            <span>待处理队列（共 {queue.length} 条）</span>
+            <span>{t('chat.queue.panelHeader', { count: queue.length })}</span>
           </span>
           <button
             type="button"
             onClick={() => onExpandedChange(false)}
             className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] px-2 py-0.5 rounded-[var(--radius-xs)] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
           >
-            <span>收起</span>
+            <span>{t('chat.queue.collapse')}</span>
             <ChevronUp className="w-3 h-3 shrink-0" />
           </button>
         </div>
@@ -96,10 +101,10 @@ export const QueuedMessagesPanel: React.FC<QueuedMessagesPanelProps> = ({
         >
           <span className="flex items-center gap-1.5 whitespace-nowrap shrink-0">
             <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
-            <span>↑ 还有 {hiddenCount} 条排队中</span>
+            <span>{t('chat.queue.collapsedMore', { count: hiddenCount })}</span>
           </span>
           <span className="inline-flex items-center gap-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] whitespace-nowrap shrink-0">
-            <span>点击展开</span>
+            <span>{t('chat.queue.clickExpand')}</span>
             <ChevronDown className="w-3 h-3 shrink-0" />
           </span>
         </button>

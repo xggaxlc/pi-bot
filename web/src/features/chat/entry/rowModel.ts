@@ -9,7 +9,7 @@ import type {
   ThreadEntry,
 } from '../../../types';
 import type { DecisionAnswerInput } from '../../../lib/decisionAnswer';
-import { buildWorkCardLayout, isSubagentWorkId, PROGRESS_LABEL, workGroupKey, type WorkCardLayout, type WorkCardView } from '../../../lib/workCard';
+import { buildWorkCardLayout, getProgressLabel, isSubagentWorkId, PROGRESS_LABEL, workGroupKey, type WorkCardLayout, type WorkCardView } from '../../../lib/workCard';
 import {
   stackScheduledReports,
   type ScheduledReportStack,
@@ -28,13 +28,14 @@ import { entryHasThinking } from '../../../lib/entryThinking';
 import { collapsesIntoDispatchCard, isDispatchToolEntry } from '../../../lib/dispatchCollapse';
 import {
   classifyBotMessage,
-  PLATFORM_NOTICE_LEAD,
-  SUBAGENT_DONE_LEAD,
-  WORKER_ROUND_LEAD,
+  getPlatformNoticeLead,
+  getSubagentDoneLead,
+  getWorkerRoundLead,
   workBatchCount,
   workBatchLead,
   workerRoundOutcomeLabel,
 } from '../../../lib/botMessageKind';
+import { formatShortDateTime, t as translate } from '../../../lib/i18n';
 
 /** 一行在时间线上的渲染形态：除了 `entry` 本身，其它都是**按位置**算出来的。 */
 export interface ChatEntryRowModel {
@@ -405,7 +406,7 @@ const KNOWN_TASK_STATUSES: BoardTask['status'][] = [
   'timeout',
 ];
 
-export { PROGRESS_LABEL };
+export { getProgressLabel, PROGRESS_LABEL };
 
 export const asTaskStatus = (value?: string): BoardTask['status'] =>
   KNOWN_TASK_STATUSES.includes(value as BoardTask['status'])
@@ -447,7 +448,7 @@ export function describeBotMessage(
       isOutgoing: false,
       peerBot: undefined,
       peerName: '',
-      lead: kind === 'subagent-done' ? SUBAGENT_DONE_LEAD : WORKER_ROUND_LEAD,
+      lead: kind === 'subagent-done' ? getSubagentDoneLead() : getWorkerRoundLead(),
       tail: outcome ? ` · ${outcome}` : '',
     };
   }
@@ -458,8 +459,8 @@ export function describeBotMessage(
       isOutgoing,
       peerBot,
       peerName,
-      lead: isOutgoing ? '已向' : '收到来自',
-      tail: isOutgoing ? '交付任务成果' : '的任务回执',
+      lead: isOutgoing ? translate('chat.row.taskReplyOutLead') : translate('chat.row.taskReplyInLead'),
+      tail: isOutgoing ? translate('chat.row.taskReplyOutTail') : translate('chat.row.taskReplyInTail'),
     };
   }
 
@@ -473,7 +474,7 @@ export function describeBotMessage(
       isOutgoing: false,
       peerBot: undefined,
       peerName: '',
-      lead: PLATFORM_NOTICE_LEAD,
+      lead: getPlatformNoticeLead(),
       tail: '',
     };
   }
@@ -483,8 +484,8 @@ export function describeBotMessage(
     isOutgoing,
     peerBot,
     peerName,
-    lead: isOutgoing ? '已发消息给' : '收到来自',
-    tail: isOutgoing ? '' : '的消息',
+    lead: isOutgoing ? translate('chat.row.msgSentLead') : translate('chat.row.msgRecvLead'),
+    tail: isOutgoing ? '' : translate('chat.row.msgRecvTail'),
   };
 }
 
@@ -563,16 +564,13 @@ export function formatEntryTimestamp(ts: number, nowMs: number = Date.now()): st
   const now = new Date(nowMs);
   const diffMs = now.getTime() - date.getTime();
   // 只有真正 60 秒以内发出的消息才显示「刚刚」
-  if (diffMs >= 0 && diffMs < 60_000) return '刚刚';
+  if (diffMs >= 0 && diffMs < 60_000) return translate('chat.row.justNow');
   const isToday =
     date.getDate() === now.getDate() &&
     date.getMonth() === now.getMonth() &&
     date.getFullYear() === now.getFullYear();
 
-  const hours = date.getHours().toString().padStart(2, '0');
-  const minutes = date.getMinutes().toString().padStart(2, '0');
-
-  return isToday ? `今天 ${hours}:${minutes}` : `${date.getMonth() + 1}月${date.getDate()}日 ${hours}:${minutes}`;
+  return formatShortDateTime(date, isToday);
 }
 
 /** 按 id 找 Bot（`allBots` 是十个量级的数组，不为一行建一张 Map）。 */

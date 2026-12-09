@@ -4,6 +4,7 @@ import { AlertCircle } from 'lucide-react';
 import { usePresence } from '../../lib/usePresence';
 import { cn } from '../../lib/utils';
 import type { BotConfig } from '../../types';
+import { useI18n } from '../../lib/i18n';
 import { ConfirmDialog } from './ConfirmDialog';
 import { MemoryCapacityTabs } from './memory/MemoryCapacityTabs';
 import { MemoryEntriesPanel } from './memory/MemoryEntriesPanel';
@@ -27,6 +28,7 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
   conversationId,
   onChanged,
 }) => {
+  const { t } = useI18n();
   const { present, visible } = usePresence(open, 150);
   const m = useMemoryManager({ open: visible, conversationId, onChanged });
 
@@ -167,9 +169,9 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
         onOpenChange={(next) => {
           if (!next) m.setPendingDeleteEntry(null);
         }}
-        title="删除这条记忆？"
-        description="删除后可随时在「变更记录」标签页中一键撤销恢复。"
-        confirmText="确认删除"
+        title={t('dialogs.memory.deleteEntryTitle')}
+        description={t('dialogs.memory.deleteEntryDesc')}
+        confirmText={t('dialogs.confirm.defaultConfirm')}
         loading={m.deleting}
         onConfirm={m.handleConfirmDeleteEntry}
       />
@@ -179,9 +181,9 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
         onOpenChange={(next) => {
           if (!next) m.setPendingDeleteTopic(null);
         }}
-        title={`删除专题笔记 ${m.pendingDeleteTopic ?? ''}？`}
-        description="该专题笔记及其索引链接将被移除，后续仍可在「变更记录」中撤销。"
-        confirmText="确认删除"
+        title={t('dialogs.memory.deleteTopicTitle', { name: m.pendingDeleteTopic ?? '' })}
+        description={t('dialogs.memory.deleteTopicDesc')}
+        confirmText={t('dialogs.confirm.defaultConfirm')}
         loading={m.deleting}
         onConfirm={m.handleConfirmDeleteTopic}
       />

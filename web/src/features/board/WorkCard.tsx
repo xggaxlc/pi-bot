@@ -13,7 +13,7 @@ import { ChevronDown, Bot, Cpu, Sparkles, Gauge } from 'lucide-react';
 import type { BoardTask, BotConfig, ModelInfo, SubagentRun } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { useSlice } from '../../store/useStore';
-import { formatThinkingLabel, THINKING_LABELS } from '../../lib/modelThinking';
+import { formatThinkingLabel, getThinkingLabel } from '../../lib/modelThinking';
 import { MessageRenderer } from '../chat/MessageRenderer';
 import { InlineMarkdown } from '../../components/InlineMarkdown';
 import { DecisionCard } from './DecisionCard';
@@ -30,6 +30,7 @@ import {
   workContextBadgeToneClass,
 } from '../chat/handoff/handoffDescribe';
 import { useWorkElapsedLabel } from '../chat/handoff/useWorkElapsedLabel';
+import { useI18n } from '../../lib/i18n';
 
 export interface WorkCardProps {
   card: WorkCardView;
@@ -121,6 +122,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
   decisionNotices,
   nowMs,
 }) => {
+  const { t } = useI18n();
   const storeModels = useSlice((state) => state.session.models);
   const catalogModels = availableModels ?? storeModels;
   const subagent = card.direction === 'subagent';
@@ -143,7 +145,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
     completedAt: runtimeMeta?.completedAt,
     now: nowMs,
   });
-  const lead = card.direction === 'inbound' ? '来自' : '交给';
+  const lead = card.direction === 'inbound' ? t('ws.work.dirFrom') : t('ws.work.dirTo');
   const peerName = peerBot?.name ?? card.peerBotId;
   // 「插话 / 继续交代 / 重试」的**唯一来源**是 `continueAffordance()`（D190 / R-06 / D263）：这里只把回调接上，
   // 不再自己判 status —— 以前那行 `status === 'failed' && failureReason === '…'` 就是同一个判据的第二份。
@@ -181,7 +183,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
               {subagent ? (
                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--text-primary)] truncate">
                   <Bot className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-                  <span>后台处理</span>
+                  <span>{t('ws.work.subagentTag')}</span>
                 </span>
               ) : (
                 <>
@@ -193,7 +195,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                         <span>{peerName}</span>
                       </>
                     ) : (
-                      <span>一项工作</span>
+                      <span>{t('ws.work.unnamed')}</span>
                     )}
                   </span>
                 </>
@@ -209,7 +211,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                 type="button"
                 onClick={onOpenCard}
                 data-work-open=""
-                title="打开这项工作的详情"
+                title={t('ws.work.openTitle')}
                 className="max-w-full truncate text-left hover:text-[var(--text-secondary)] transition-colors cursor-pointer"
               >
                 {card.title}
@@ -233,7 +235,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
               {runtimeMeta?.thinkingLevel ? (
                 <span
                   data-testid="work-card-thinking-badge"
-                  title={`思考等级：${THINKING_LABELS[runtimeMeta.thinkingLevel] ?? runtimeMeta.thinkingLevel}`}
+                  title={t('ws.work.thinkingTitle', { level: getThinkingLabel(runtimeMeta.thinkingLevel) })}
                   className="text-[var(--text-secondary)] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
                   <Sparkles className="w-3 h-3 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
@@ -276,7 +278,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                 <ChevronDown
                   className={`w-3 h-3 transition-transform duration-150 ${expanded ? 'rotate-0' : '-rotate-90'}`}
                 />
-                <span>{expanded ? '收起' : `${card.stages.length} 条记录`}</span>
+                <span>{expanded ? t('ws.work.collapse') : t('ws.work.recordsCount', { count: card.stages.length })}</span>
               </button>
               {elapsedLabel ? (
                 <span data-testid="work-card-elapsed" className="tabular-nums whitespace-nowrap">
@@ -296,13 +298,13 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                   title={
                     continueError ||
                     (affordance?.action === 'retry'
-                      ? '从原任务会话接着跑；额度或鉴权恢复后再点'
-                      : '从这一轮停下的地方接着跑（不重派、不新建会话）')
+                      ? t('ws.work.retryTooltip')
+                      : t('ws.work.continueTooltip'))
                   }
                   className="px-2 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer flex-shrink-0 disabled:opacity-50 disabled:cursor-default"
                 >
                   {continuePending ? (
-                    affordance?.action === 'retry' ? '重试中…' : '继续中…'
+                    affordance?.action === 'retry' ? t('ws.work.retrying') : t('ws.work.continuing')
                   ) : (
                     <>
                       {gesture?.verb}
@@ -317,10 +319,10 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                   onClick={onStop}
                   disabled={stopPending}
                   data-work-stop=""
-                  title={stopError || '只停这一项：同一个会话里别的在跑的工作不受影响'}
+                  title={stopError || t('ws.work.stopTooltip')}
                   className="px-2 py-0.5 rounded-full border border-rose-300/60 dark:border-rose-700/60 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 transition-colors cursor-pointer flex-shrink-0 disabled:opacity-50 disabled:cursor-default"
                 >
-                  {stopPending ? '停止中…' : stop?.label}
+                  {stopPending ? t('ws.work.stopping') : stop?.label}
                 </button>
               ) : null}
               {onOpenDetail ? (
@@ -329,7 +331,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                   onClick={onOpenDetail}
                   className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer flex-shrink-0"
                 >
-                  打开详情 →
+                  {t('ws.work.openDetail')}
                 </button>
               ) : null}
             </span>
@@ -357,7 +359,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                       className="rounded-[var(--radius-xs)] border border-[var(--border-subtle)] px-1 text-[10px] leading-[1.4] text-[var(--text-muted)]"
                       data-truncated=""
                     >
-                      已截断
+                      {t('ws.work.truncated')}
                     </span>
                   ) : null}
                   {clock(stage.at) ? <span className="tabular-nums">{clock(stage.at)}</span> : null}

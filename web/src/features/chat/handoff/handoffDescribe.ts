@@ -1,6 +1,7 @@
 import { BoardTask, BotConfig, ModelInfo, ModelRef, SubagentRun, ThinkingLevel } from '../../../types';
 import { formatTokens } from '../../../components/ContextRing';
 import { modelKey, modelLabel } from '../../../lib/modelIdentity';
+import { formatShortDateTime, type MessageKey, t as translate } from '../../../lib/i18n';
 
 export type HandoffTask = BoardTask;
 
@@ -143,13 +144,13 @@ export function formatWorkContext(
     const tone: WorkContextView['tone'] = ratio > 0.85 ? 'danger' : ratio >= 0.6 ? 'warn' : 'neutral';
     return {
       label: `${tokensText} / ${windowText}`,
-      title: `上下文已用 ${tokensText} / ${windowText}（${percent}%）`,
+      title: translate('chat.handoff.contextUsedRatio', { tokens: tokensText, window: windowText, pct: percent }),
       tone,
     };
   }
   return {
     label: tokensText,
-    title: `上下文已用 ${tokensText} tokens`,
+    title: translate('chat.handoff.contextUsed', { pct: `${tokensText} tokens` }),
     tone: 'neutral',
   };
 }
@@ -201,13 +202,11 @@ export const formatTime = (ts?: number): string => {
   if (!ts) return '';
   const date = new Date(ts);
   const now = new Date();
-  const hours = date.getHours().toString().padStart(2, '0');
-  const minutes = date.getMinutes().toString().padStart(2, '0');
   const sameDay =
     date.getDate() === now.getDate() &&
     date.getMonth() === now.getMonth() &&
     date.getFullYear() === now.getFullYear();
-  return sameDay ? `今天 ${hours}:${minutes}` : `${date.getMonth() + 1}月${date.getDate()}日 ${hours}:${minutes}`;
+  return formatShortDateTime(date, sameDay);
 };
 
 /**
@@ -235,10 +234,10 @@ export const formatDuration = (start?: number, end?: number | null): string => {
   if (!start) return '';
   const finish = end || Date.now();
   const elapsedSec = Math.max(0, Math.floor((finish - start) / 1000));
-  if (elapsedSec < 60) return `${elapsedSec}秒`;
+  if (elapsedSec < 60) return translate('chat.handoff.durSecs', { s: elapsedSec });
   const minutes = Math.floor(elapsedSec / 60);
   const remainingSec = elapsedSec % 60;
-  return `${minutes}分${remainingSec}秒`;
+  return translate('chat.handoff.durMinSecs', { m: minutes, s: remainingSec });
 };
 
 const TERMINAL_STATUS_SET = new Set<string>(TERMINAL_STATUSES);
@@ -253,15 +252,21 @@ function validWorkTs(value?: number | null): number | null {
  */
 export function formatWorkDurationParts(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
-  if (totalSec < 60) return '不到 1 分钟';
+  if (totalSec < 60) return translate('chat.handoff.underMinute');
   const totalMin = Math.floor(totalSec / 60);
-  if (totalMin < 60) return `${totalMin} 分钟`;
+  if (totalMin < 60) return translate('chat.handoff.elapsedMins', { m: totalMin });
   const hours = Math.floor(totalMin / 60);
   const minutes = totalMin % 60;
-  if (hours < 24) return minutes === 0 ? `${hours} 小时` : `${hours} 小时 ${minutes} 分钟`;
+  if (hours < 24) {
+    return minutes === 0
+      ? translate('chat.handoff.elapsedHours', { h: hours })
+      : translate('chat.handoff.elapsedHourMins', { h: hours, m: minutes });
+  }
   const days = Math.floor(hours / 24);
   const remHours = hours % 24;
-  return remHours === 0 ? `${days} 天` : `${days} 天 ${remHours} 小时`;
+  return remHours === 0
+    ? translate('chat.handoff.elapsedDays', { d: days })
+    : translate('chat.handoff.elapsedDayHours', { d: days, h: remHours });
 }
 
 export interface WorkElapsedInput {
@@ -310,9 +315,14 @@ export function resolveWorkTimestamps(input: Pick<WorkElapsedInput, 'status' | '
  * - 状态未知 → 只显示起点的绝对时间。
  */
 
-function joinVerbAndDuration(verb: string, ms: number): string {
-  const parts = formatWorkDurationParts(ms);
-  return parts.startsWith('不到') ? `${verb}${parts}` : `${verb} ${parts}`;
+function formatVerbDuration(
+  subminKey: MessageKey,
+  partsKey: MessageKey,
+  ms: number,
+): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  if (totalSec < 60) return translate(subminKey);
+  return translate(partsKey, { parts: formatWorkDurationParts(ms) });
 }
 
 export function formatWorkElapsedLabel(input: WorkElapsedInput): string {
@@ -321,15 +331,16 @@ export function formatWorkElapsedLabel(input: WorkElapsedInput): string {
 
   if (active) {
     if (start === null || start > now) return '';
-    const verb = input.status === 'queued' ? '已等待' : '已进行';
-    return joinVerbAndDuration(verb, now - start);
+    return input.status === 'queued'
+      ? formatVerbDuration('chat.handoff.verbWaitingSubmin', 'chat.handoff.verbWaiting', now - start)
+      : formatVerbDuration('chat.handoff.verbRunningSubmin', 'chat.handoff.verbRunning', now - start);
   }
 
   if (ended) {
     // 缺起点时算不出时长，至少还要显示完成时刻；有起点但终点缺失或早于起点，沿用起点绝对时间。
     if (start === null) return formatTime(validWorkTs(input.completedAt) ?? undefined);
     if (end === null || end < start) return formatTime(start);
-    const duration = joinVerbAndDuration('耗时', end - start);
+    const duration = formatVerbDuration('chat.handoff.verbDurationSubmin', 'chat.handoff.verbDuration', end - start);
     const endedAt = formatTime(end);
     return endedAt ? `${duration} · ${endedAt}` : duration;
   }
@@ -369,7 +380,7 @@ export function resolveExecutor(
     toBot ||
     allBots.find((b) => b.id === current?.fromBotId) ||
     fromBot;
-  const executorName = executorBot?.name || current?.toBotId || current?.fromBotId || '智能体';
+  const executorName = executorBot?.name || current?.toBotId || current?.fromBotId || translate('chat.live.agentFallback');
   return { executorBot, executorName };
 }
 
@@ -379,7 +390,7 @@ export function resolveExecutorDisplayBot(
   executorName: string,
   subagent: boolean,
 ): BotConfig {
-  const name = subagent ? `${executorName} · 分身` : executorName;
+  const name = subagent ? `${executorName}${translate('chat.handoff.subagentSuffix')}` : executorName;
   if (executorBot) {
     return executorBot.name === name ? executorBot : { ...executorBot, name };
   }
@@ -403,13 +414,13 @@ export interface HandoffHeadline {
   status: string;
 }
 
-const HEADLINE_STATUS_LABEL: Record<string, string> = {
-  completed: '已完成',
-  running: '执行中',
-  queued: '排队中',
-  failed: '执行失败',
-  cancelled: '已中止',
-  timeout: '执行超时',
+const HEADLINE_STATUS_KEY: Record<string, MessageKey> = {
+  completed: 'chat.handoff.statusCompleted',
+  running: 'chat.handoff.statusRunning',
+  queued: 'chat.handoff.statusQueued',
+  failed: 'chat.handoff.statusFailed',
+  cancelled: 'chat.handoff.statusCancelled',
+  timeout: 'chat.handoff.statusTimeout',
 };
 
 export function describeHandoff(
@@ -419,12 +430,12 @@ export function describeHandoff(
   const from = trimmed(names.from);
   const to = trimmed(names.to);
   const status = task.status;
-  const targetName = to || from || '任务执行';
+  const targetName = to || from || translate('chat.handoff.roundSubLabel');
 
   return {
     mode: 'record',
-    title: `${targetName} · 任务执行`,
+    title: `${targetName}${translate('chat.handoff.roundTitleSuffix')}`,
     origin: null,
-    status: Object.prototype.hasOwnProperty.call(HEADLINE_STATUS_LABEL, status) ? HEADLINE_STATUS_LABEL[status] : status,
+    status: Object.prototype.hasOwnProperty.call(HEADLINE_STATUS_KEY, status) ? translate(HEADLINE_STATUS_KEY[status]) : status,
   };
 }

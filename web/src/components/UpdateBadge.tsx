@@ -64,11 +64,16 @@ export function useUpdateBadge(): boolean {
   return hasUpdate;
 }
 
+import { useI18n } from '../lib/i18n';
+
 /** 角标本体：一颗很小的琥珀色圆点，克制到只在有更新时出现。 */
-export const UpdateBadgeDot: React.FC = () => (
-  <span
-    role="img"
-    aria-label="有新版本可更新"
-    className="ml-0.5 inline-block h-1.5 w-1.5 flex-shrink-0 rounded-full bg-amber-500 dark:bg-amber-400 ring-2 ring-amber-500/25"
-  />
-);
+export const UpdateBadgeDot: React.FC = () => {
+  const { t } = useI18n();
+  return (
+    <span
+      role="img"
+      aria-label={t('dialogs.updateBadge.label')}
+      className="ml-0.5 inline-block h-1.5 w-1.5 flex-shrink-0 rounded-full bg-amber-500 dark:bg-amber-400 ring-2 ring-amber-500/25"
+    />
+  );
+};

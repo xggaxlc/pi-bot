@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlarmClock, ChevronDown, Clock, Loader2, X } from 'lucide-react';
 import { cn } from '../../../lib/utils';
 import type { FollowUpView } from '../../../types';
+import { getIntlLocale, t as translate, useI18n } from '../../../lib/i18n';
 
 export interface FollowUpPanelProps {
   followUps: FollowUpView[];
@@ -15,19 +16,23 @@ export interface FollowUpPanelProps {
 /** 将到点剩余时间格式化为简洁中文倒计时。 */
 export function formatFollowUpCountdown(fireAt: number, nowMs: number): string {
   const diff = fireAt - nowMs;
-  if (diff <= 0) return '即将触发';
+  if (diff <= 0) return translate('chat.followup.soon');
   const secs = Math.ceil(diff / 1000);
-  if (secs < 60) return `${secs} 秒后`;
+  if (secs < 60) return translate('chat.followup.secs', { s: secs });
   const mins = Math.ceil(diff / 60_000);
-  if (mins < 60) return `${mins} 分钟后`;
+  if (mins < 60) return translate('chat.followup.mins', { m: mins });
   const hours = Math.floor(mins / 60);
   const remMins = mins % 60;
   if (hours < 24) {
-    return remMins > 0 ? `${hours} 小时 ${remMins} 分后` : `${hours} 小时后`;
+    return remMins > 0
+      ? translate('chat.followup.hourMins', { h: hours, m: remMins })
+      : translate('chat.followup.hours', { h: hours });
   }
   const days = Math.floor(hours / 24);
   const remHours = hours % 24;
-  return remHours > 0 ? `${days} 天 ${remHours} 小时后` : `${days} 天后`;
+  return remHours > 0
+    ? translate('chat.followup.dayHours', { d: days, h: remHours })
+    : translate('chat.followup.days', { d: days });
 }
 
 /** 格式化预计唤醒时间：同一自然日只显示 HH:mm，跨日显示 MM-DD HH:mm。 */
@@ -39,7 +44,7 @@ export function formatFollowUpTime(fireAt: number, nowMs: number): string {
       target.getFullYear() === now.getFullYear() &&
       target.getMonth() === now.getMonth() &&
       target.getDate() === now.getDate();
-    return target.toLocaleString('zh-CN', {
+    return target.toLocaleString(getIntlLocale(), {
       ...(sameDay ? {} : { month: '2-digit', day: '2-digit' }),
       hour: '2-digit',
       minute: '2-digit',
@@ -57,6 +62,7 @@ export const FollowUpPanel: React.FC<FollowUpPanelProps> = ({
   nowMs: controlledNowMs,
   onCancelFollowUp,
 }) => {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [tickNow, setTickNow] = useState(() => controlledNowMs ?? Date.now());
   const [pendingId, setPendingId] = useState<string | null>(null);
@@ -108,7 +114,7 @@ export const FollowUpPanel: React.FC<FollowUpPanelProps> = ({
       await onCancelFollowUp(id);
     } catch (err: unknown) {
       if (mountedRef.current) {
-        setError(err instanceof Error ? err.message : '取消跟进提醒失败');
+        setError(err instanceof Error ? err.message : t('chat.followup.cancelFailed'));
       }
     } finally {
       if (mountedRef.current) {
@@ -131,7 +137,7 @@ export const FollowUpPanel: React.FC<FollowUpPanelProps> = ({
           onClick={() => setExpanded((prev) => !prev)}
           data-followup-toggle=""
           aria-expanded={expanded}
-          aria-label={expanded ? '收起跟进提醒' : '展开跟进提醒'}
+          aria-label={expanded ? t('chat.followup.collapseAria') : t('chat.followup.expandAria')}
           className="flex items-center justify-between gap-2 min-w-0 flex-1 text-left cursor-pointer select-none rounded-[var(--radius-sm)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/40"
         >
           <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -141,14 +147,14 @@ export const FollowUpPanel: React.FC<FollowUpPanelProps> = ({
                 data-followup-title=""
                 className="text-[11.5px] font-semibold text-[var(--text-secondary)] whitespace-nowrap"
               >
-                跟进提醒{total > 1 ? ` ${total}` : ''}
+                {t('chat.followup.title')}{total > 1 ? ` ${total}` : ''}
               </span>
             </div>
 
             <span
               data-followup-countdown=""
               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10.5px] font-medium tabular-nums bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25 whitespace-nowrap shrink-0"
-              title={`预计触发时间：${earliestTime}`}
+              title={t('chat.followup.nextTrigger', { label: earliestTime })}
             >
               <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
               <span>{earliestCountdown}</span>
@@ -167,7 +173,7 @@ export const FollowUpPanel: React.FC<FollowUpPanelProps> = ({
           </div>
 
           <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] px-2 py-1 rounded-[var(--radius-xs)] transition-colors shrink-0 whitespace-nowrap">
-            <span>{expanded ? '收起' : total > 1 ? '查看全部' : '详情'}</span>
+            <span>{expanded ? t('chat.row.collapse') : total > 1 ? t('chat.followup.viewAll') : t('chat.row.detailBtn')}</span>
             <ChevronDown
               className={cn('w-3.5 h-3.5 transition-transform duration-200', expanded && 'rotate-180')}
             />
@@ -180,8 +186,8 @@ export const FollowUpPanel: React.FC<FollowUpPanelProps> = ({
             disabled={busy}
             onClick={() => void handleCancel(earliest.id)}
             data-followup-quick-cancel=""
-            aria-label="取消跟进提醒"
-            title="取消这条跟进提醒"
+            aria-label={t('chat.followup.cancelAria')}
+            title={t('chat.followup.cancelTooltip')}
             className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-[var(--radius-xs)] text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {pendingId === earliest.id ? (
@@ -189,7 +195,7 @@ export const FollowUpPanel: React.FC<FollowUpPanelProps> = ({
             ) : (
               <X className="w-3 h-3" />
             )}
-            <span>取消</span>
+            <span>{t('common.cancel')}</span>
           </button>
         ) : null}
       </div>
@@ -225,7 +231,7 @@ export const FollowUpPanel: React.FC<FollowUpPanelProps> = ({
                       <Clock className="w-3 h-3 shrink-0" />
                       <span>{countdown}</span>
                     </span>
-                    <span className="text-[var(--text-muted)]">预计 {fireTime} 唤醒</span>
+                    <span className="text-[var(--text-muted)]">{t('chat.followup.wakeAt', { time: fireTime })}</span>
                   </div>
                   <p className="text-xs text-[var(--text-primary)] leading-snug break-words whitespace-pre-wrap">
                     {item.reason}
@@ -238,11 +244,11 @@ export const FollowUpPanel: React.FC<FollowUpPanelProps> = ({
                     disabled={busy}
                     onClick={() => void handleCancel(item.id)}
                     data-followup-cancel={item.id}
-                    aria-label={`取消跟进提醒：${item.reason}`}
+                    aria-label={t('chat.followup.cancelNamedAria', { label: item.reason })}
                     className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {itemBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <X className="w-3 h-3" />}
-                    <span>取消</span>
+                    <span>{t('common.cancel')}</span>
                   </button>
                 ) : null}
               </li>

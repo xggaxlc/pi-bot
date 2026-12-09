@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import type { LiveStateView, ThreadEntry } from '../types';
 import type { CachedTranscriptWindow } from './transcriptCache';
 import { transcriptWatermark } from './transcriptSync';
@@ -13,14 +14,17 @@ import { transcriptWatermark } from './transcriptSync';
 
 /** 拉不到聊天记录时给用户看的话：不暴露 HTTP 细节，但要说清下一步（检查网络 + 重试）。 */
 export const TRANSCRIPT_LOAD_ERROR = '聊天记录加载失败，请检查网络后重试';
+export const getTranscriptLoadError = (): string => t('chat.transcript.loadError');
 
 /**
  * 屏幕上已有旧消息时，后台补拉的提示文案（展示在顶栏标题旁）。展示比这个时间更快的同步不闪提示（见 `syncHintVisible`）。
  */
 export const TRANSCRIPT_SYNC_HINT = '正在同步新消息…';
+export const getTranscriptSyncHint = (): string => t('chat.transcript.syncingHint');
 
 /** 后台补拉失败的短句：顶栏下方全宽细条提示 +「重试」，不把已经画出来的记录换成整屏错误。 */
 export const TRANSCRIPT_SYNC_ERROR = '没能同步到最新消息';
+export const getTranscriptSyncError = (): string => t('chat.transcript.syncError');
 
 /** 同步提示的展示延迟：只影响「显示不显示」，不影响状态本身（快于 300ms 的同步不该闪一下）。 */
 export const TRANSCRIPT_SYNC_HINT_DELAY_MS = 300;
@@ -137,7 +141,7 @@ export function nextTranscriptState(state: TranscriptState, event: TranscriptEve
       const message = readMessage(event.error);
       return {
         loading: false,
-        error: message || TRANSCRIPT_LOAD_ERROR,
+        error: message || getTranscriptLoadError(),
         syncing: false,
         syncError: null,
         syncInflight: 0,
@@ -298,7 +302,7 @@ export function resolveTranscriptView(input: TranscriptViewInput): TranscriptVie
   });
   if (pane === 'loading') return { kind: 'loading' };
   // `pane === 'error'` 说明 `error` 非空；`||` 只是为了给类型一个兜底，不改变结果。
-  if (pane === 'error') return { kind: 'error', message: input.error || TRANSCRIPT_LOAD_ERROR };
+  if (pane === 'error') return { kind: 'error', message: input.error || getTranscriptLoadError() };
   return { kind: 'chat' };
 }
 
@@ -491,7 +495,7 @@ export async function loadTranscript(deps: LoadTranscriptDeps): Promise<void> {
     // 空响应（解析失败 / 服务端没给出 detail）按失败处理，不再静默当成「没有消息」。
     if (!detail) {
       syncFailed = Boolean(hydratedCache);
-      deps.onError(TRANSCRIPT_LOAD_ERROR, undefined, { hydratedFromCache: Boolean(hydratedCache) });
+      deps.onError(getTranscriptLoadError(), undefined, { hydratedFromCache: Boolean(hydratedCache) });
       return;
     }
 
@@ -508,7 +512,7 @@ export async function loadTranscript(deps: LoadTranscriptDeps): Promise<void> {
   } catch (err) {
     if (!isCurrent()) return;
     syncFailed = Boolean(hydratedCache);
-    deps.onError(TRANSCRIPT_LOAD_ERROR, err, { hydratedFromCache: Boolean(hydratedCache) });
+    deps.onError(getTranscriptLoadError(), err, { hydratedFromCache: Boolean(hydratedCache) });
   } finally {
     // 结算必须在 finally：过期、中途 return 的路径也要把「同步中」收掉，否则提示会永远挂在屏幕上。
     if (syncStarted) deps.onSyncSettled?.({ ok: !syncFailed });

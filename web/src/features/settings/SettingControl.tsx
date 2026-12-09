@@ -1,6 +1,7 @@
 import React from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { SettingSpec } from '../../types';
+import { t, tDynamic, useI18n } from '../../lib/i18n';
 import { Switch } from '../../ui/Switch';
 
 /** 千 token 显示：整数就写整数，非整数保留一位（402517 → 402.5）。 */
@@ -35,31 +36,33 @@ export function toStoredValue(spec: SettingSpec, draft: string | boolean): numbe
   if (spec.type === 'enum') {
     const value = String(draft ?? '').trim();
     const allowed = (spec.options ?? []).map((option) => option.value);
-    if (!allowed.includes(value)) throw new Error(`${spec.label}只能取 ${allowed.join(' / ')}`);
+    const label = tDynamic(`spec.${spec.key}.label`, spec.label);
+    if (!allowed.includes(value)) throw new Error(t('settings.validation.enumAllowed', { label, allowed: allowed.join(' / ') }));
     return value;
   }
   if (spec.type === 'string') return String(draft ?? '').trim();
   const raw = String(draft).trim();
-  if (raw === '') throw new Error(`${spec.label}不能为空`);
+  const label = tDynamic(`spec.${spec.key}.label`, spec.label);
+  if (raw === '') throw new Error(t('settings.validation.required', { label }));
   const shown = Number(raw);
-  if (!Number.isFinite(shown)) throw new Error(`${spec.label}需要是数字`);
+  if (!Number.isFinite(shown)) throw new Error(t('settings.validation.number', { label }));
   const stored = spec.unit === 'k' ? Math.round(shown * 1000) : Math.round(shown);
-  if (!Number.isInteger(stored)) throw new Error(`${spec.label}需要是整数`);
+  if (!Number.isInteger(stored)) throw new Error(t('settings.validation.integer', { label }));
   if (spec.min !== undefined && stored < spec.min) {
-    throw new Error(`${spec.label}不能小于 ${spec.unit === 'k' ? `${formatTokensAsK(spec.min)}k` : spec.min}`);
+    throw new Error(t('settings.validation.min', { label, min: spec.unit === 'k' ? `${formatTokensAsK(spec.min)}k` : spec.min }));
   }
   if (spec.max !== undefined && stored > spec.max) {
-    throw new Error(`${spec.label}不能大于 ${spec.unit === 'k' ? `${formatTokensAsK(spec.max)}k` : spec.max}`);
+    throw new Error(t('settings.validation.max', { label, max: spec.unit === 'k' ? `${formatTokensAsK(spec.max)}k` : spec.max }));
   }
   return stored;
 }
 
 /** 阈值输入下方那行实时提示；窗口未知时不给后半句，免得出现 `undefined`。 */
 export function triggerSummary(triggerTokens: number, windowTokens: number | undefined): string {
-  const head = `当前生效：累计约 ${formatGroupedK(triggerTokens)}k 字符时触发整理`;
+  const head = t('settings.context.triggerHead', { trigger: formatGroupedK(triggerTokens) });
   if (!windowTokens || windowTokens <= 0) return head;
   const capped = Math.min(triggerTokens, Math.floor(windowTokens * 0.9));
-  return `${head}；当前模型容量 ${formatGroupedK(windowTokens)}k → 超过 ${formatGroupedK(capped)}k 时自动整理（最多不超过容量的 90%，即 ${formatGroupedK(Math.floor(windowTokens * 0.9))}k）`;
+  return t('settings.context.triggerCap', { head, window: formatGroupedK(windowTokens), capped: formatGroupedK(capped), max: formatGroupedK(Math.floor(windowTokens * 0.9)) });
 }
 
 interface SettingControlProps {
@@ -76,7 +79,9 @@ const SettingLabelRow: React.FC<{ id: string; label: string; overridden: boolean
   id,
   label,
   overridden,
-}) => (
+}) => {
+  const { t } = useI18n();
+  return (
   <div className="flex items-center gap-1.5 flex-wrap">
     <label htmlFor={id} className="text-xs font-medium text-[var(--text-primary)]">
       {label}
@@ -84,11 +89,12 @@ const SettingLabelRow: React.FC<{ id: string; label: string; overridden: boolean
     {overridden && (
       <span className="inline-flex items-center gap-1 text-[11px] text-[var(--accent-brand-fill,var(--accent-brand))] font-medium align-middle">
         <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)]" aria-hidden="true" />
-        已自定义
+        {t('settings.control.overridden')}
       </span>
     )}
   </div>
-);
+  );
+};
 
 /** 一个 schema 驱动的设置项：`boolean` → 开关，`int` → 数字输入，`string` → 通栏输入，`enum` → 响应式下拉。 */
 export const SettingControl: React.FC<SettingControlProps> = ({
@@ -98,7 +104,10 @@ export const SettingControl: React.FC<SettingControlProps> = ({
   disabled,
   onChange,
 }) => {
+  const { t, tDynamic } = useI18n();
   const id = `setting-${spec.key.replace(/[^\w-]/g, '-')}`;
+  const specLabel = tDynamic(`spec.${spec.key}.label`, spec.label);
+  const specHint = spec.hint ? tDynamic(`spec.${spec.key}.hint`, spec.hint) : '';
   // 只有真的带单位的才写后缀：`unit: 'count'` 是「计数」，渲染成字面量 count 是噪音（记忆整理周期以前在
   // 「高级选项」里，挪成单独一块后一眼就能看到）。
   const unitLabel = spec.unit === 'k' || spec.unit === 'min' ? spec.unit : '';
@@ -109,7 +118,7 @@ export const SettingControl: React.FC<SettingControlProps> = ({
   if (spec.type === 'string') {
     return (
       <div className="space-y-1.5 py-0.5">
-        <SettingLabelRow id={id} label={spec.label} overridden={overridden} />
+        <SettingLabelRow id={id} label={specLabel} overridden={overridden} />
         <input
           id={id}
           type="text"
@@ -118,9 +127,9 @@ export const SettingControl: React.FC<SettingControlProps> = ({
           onChange={(e) => onChange(e.target.value)}
           className="w-full h-9 px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none transition-colors hover:border-[var(--border-strong)] focus:border-[var(--border-strong)] disabled:opacity-60"
         />
-        {spec.hint && <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">{spec.hint}</p>}
+        {specHint && <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">{specHint}</p>}
         {!spec.overridable && (
-          <p className="text-[10.5px] text-[var(--text-muted)]">全局生效（不支持按 Bot 单独设置）</p>
+          <p className="text-[10.5px] text-[var(--text-muted)]">{t('settings.control.globalOnly')}</p>
         )}
       </div>
     );
@@ -130,10 +139,10 @@ export const SettingControl: React.FC<SettingControlProps> = ({
     return (
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 sm:gap-3 py-0.5">
         <div className="min-w-0 flex-1 sm:pr-2">
-          <SettingLabelRow id={id} label={spec.label} overridden={overridden} />
-          {spec.hint && <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-snug">{spec.hint}</p>}
+          <SettingLabelRow id={id} label={specLabel} overridden={overridden} />
+          {specHint && <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-snug">{specHint}</p>}
           {!spec.overridable && (
-            <p className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">全局生效（不支持按 Bot 单独设置）</p>
+            <p className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">{t('settings.control.globalOnly')}</p>
           )}
         </div>
         <div className="relative flex-shrink-0 w-full sm:w-44">
@@ -159,9 +168,9 @@ export const SettingControl: React.FC<SettingControlProps> = ({
   return (
     <div className="flex items-start justify-between gap-3 py-0.5">
       <div className="min-w-0 flex-1 pr-2">
-        <SettingLabelRow id={id} label={spec.label} overridden={overridden} />
-        {spec.hint && <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-snug">{spec.hint}</p>}
-        {!spec.overridable && <p className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">全局生效（不支持按 Bot 单独设置）</p>}
+        <SettingLabelRow id={id} label={specLabel} overridden={overridden} />
+        {specHint && <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-snug">{specHint}</p>}
+        {!spec.overridable && <p className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">{t('settings.control.globalOnly')}</p>}
       </div>
 
       {spec.type === 'boolean' ? (

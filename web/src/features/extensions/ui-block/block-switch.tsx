@@ -6,6 +6,7 @@ import { FormBlockView } from './form-block';
 import { SafeMarkdownBlock, renderCalloutIcon, renderChecklistIcon } from './inline-tokens';
 import { KvBlockView } from './kv-block';
 import { CALLOUT_CLASS, TONE_BADGE_CLASS, TONE_BAR_CLASS } from './tone-styles';
+import { t as translate } from '../../../lib/i18n';
 
 export function renderUiBlock(
   block: UiBlock,
@@ -195,7 +196,7 @@ export function renderUiBlock(
         <div key={`progress-${index}`} className="space-y-1" data-ui-block="progress">
           <div className="flex items-center justify-between gap-2 text-[11px]">
             <span className="font-medium text-[var(--text-secondary)] truncate">
-              {block.label || '进度'}
+              {block.label || translate('ws.ext.progressFallback')}
             </span>
             <span className="text-[var(--text-muted)] tabular-nums shrink-0">
               {block.detail || `${pct}%`}

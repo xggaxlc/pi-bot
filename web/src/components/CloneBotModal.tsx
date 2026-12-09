@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Copy } from 'lucide-react';
 import { BotConfig } from '../types';
 import { DialogShell } from '../ui/DialogShell';
+import { useI18n } from '../lib/i18n';
 import { Button } from '../ui/Button';
 
 interface CloneBotModalProps {
@@ -17,12 +18,13 @@ export const CloneBotModal: React.FC<CloneBotModalProps> = ({
   bot,
   onClone,
 }) => {
+  const { t } = useI18n();
   const [name, setName] = useState('');
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (bot) {
-      setName(`${bot.name} (副本)`);
+      setName(t('dialogs.clone.copySuffix', { name: bot.name }));
     }
   }, [bot]);
 
@@ -50,7 +52,7 @@ export const CloneBotModal: React.FC<CloneBotModalProps> = ({
       title={
         <span className="flex items-center gap-2">
           <Copy className="w-4 h-4 text-[var(--accent-brand)]" />
-          <span>克隆智能体 ({bot.name})</span>
+          <span>{t('dialogs.clone.title', { name: bot.name })}</span>
         </span>
       }
       footer={
@@ -61,7 +63,7 @@ export const CloneBotModal: React.FC<CloneBotModalProps> = ({
             size="sm"
             onClick={() => onOpenChange(false)}
           >
-            取消
+            {t('common.cancel')}
           </Button>
           <Button
             type="submit"
@@ -71,14 +73,14 @@ export const CloneBotModal: React.FC<CloneBotModalProps> = ({
             loading={loading}
             disabled={!name.trim()}
           >
-            {loading ? '克隆中…' : '克隆'}
+            {loading ? t('dialogs.clone.cloning') : t('dialogs.clone.confirm')}
           </Button>
         </>
       }
     >
       <form id="clone-bot-form" onSubmit={handleSubmit} className="space-y-4 text-xs">
         <div>
-          <label className="block font-semibold text-[var(--text-primary)] mb-1.5">新智能体名称</label>
+          <label className="block font-semibold text-[var(--text-primary)] mb-1.5">{t('dialogs.clone.newName')}</label>
           <input
             type="text"
             autoFocus

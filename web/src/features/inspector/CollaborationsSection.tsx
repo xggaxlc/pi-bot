@@ -15,7 +15,7 @@ import {
 import type { BoardTask, BotConfig, ModelInfo } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { getAuthState } from '../../lib/auth';
-import { formatThinkingLabel, THINKING_LABELS } from '../../lib/modelThinking';
+import { formatThinkingLabel, getThinkingLabel } from '../../lib/modelThinking';
 import { fetchCollaborationsPage } from '../../lib/subagentsFetch';
 import { setCollaborationPageLoadingMore, store } from '../../store/state';
 import { useSlice } from '../../store/useStore';
@@ -30,6 +30,7 @@ import {
 } from '../chat/handoff/handoffDescribe';
 import { InspectorSection, readInspectorSectionOpen } from './InspectorSection';
 import { WorkHistoryArchive } from './WorkHistoryArchive';
+import { useI18n } from '../../lib/i18n';
 
 export interface CollaborationsSectionProps {
   tasks: BoardTask[];
@@ -48,6 +49,7 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
   onSelectTask,
   defaultOpen = false,
 }) => {
+  const { t } = useI18n();
   const [showArchived, setShowArchived] = useState(false);
   const [sectionOpen, setSectionOpen] = useState<boolean>(() =>
     readInspectorSectionOpen('collaborations', defaultOpen),
@@ -90,21 +92,21 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
   const collaborationTasks = useMemo(() => {
     if (!activeBot) return [];
     const source = collabRows ?? tasks;
-    return source.filter((t) => {
-      if (t.fromBotId === t.toBotId) return false;
-      return t.fromBotId === activeBot.id || t.toBotId === activeBot.id;
+    return source.filter((task) => {
+      if (task.fromBotId === task.toBotId) return false;
+      return task.fromBotId === activeBot.id || task.toBotId === activeBot.id;
     });
   }, [collabRows, tasks, activeBot]);
 
   // 1. 进行中的跨 Bot 协作任务（排队中 或 执行中）
   const activeTasks = useMemo(
-    () => collaborationTasks.filter((t) => t.status === 'running' || t.status === 'queued'),
+    () => collaborationTasks.filter((task) => task.status === 'running' || task.status === 'queued'),
     [collaborationTasks],
   );
 
   // 2. 归档的跨 Bot 协作任务（已完成、已失败、已取消、超时）
   const archivedTasks = useMemo(
-    () => collaborationTasks.filter((t) => t.status !== 'running' && t.status !== 'queued'),
+    () => collaborationTasks.filter((task) => task.status !== 'running' && task.status !== 'queued'),
     [collaborationTasks],
   );
 
@@ -133,7 +135,7 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
 
     // 失败与超时：简洁行内告警，不套内部边框小盒
     if (task.status === 'failed' || task.status === 'timeout') {
-      const errorMsg = task.error || progress || '执行中断或失败';
+      const errorMsg = task.error || progress || t('ws.collab.failedOrInterrupted');
       return (
         <div className="pt-0.5 text-[11px] leading-snug text-rose-700 dark:text-rose-300 line-clamp-2 font-mono flex items-start gap-1.5">
           <AlertCircle className="w-3 h-3 text-rose-500 shrink-0 mt-0.5" />
@@ -168,7 +170,7 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
       return (
         <div className="pt-0.5 text-[11px] leading-snug text-amber-700 dark:text-amber-300 line-clamp-2 font-mono flex items-start gap-1.5">
           <Clock className="w-3 h-3 text-amber-500 shrink-0 mt-0.5" />
-          <span className="min-w-0 flex-1 break-words">{task.progress || '排队等待协同执行…'}</span>
+          <span className="min-w-0 flex-1 break-words">{task.progress || t('ws.collab.queued')}</span>
         </div>
       );
     }
@@ -247,7 +249,7 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
             {task.thinkingLevel ? (
               <span
                 data-testid="collab-card-thinking-badge"
-                title={`思考等级：${THINKING_LABELS[task.thinkingLevel] ?? task.thinkingLevel}`}
+                title={t('ws.collab.thinkingTitle', { level: getThinkingLabel(task.thinkingLevel) })}
                 className="text-[var(--text-secondary)] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
               >
                 <Sparkles className="w-3 h-3 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
@@ -280,7 +282,7 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
             {workCardTimeLabel(task)}
           </span>
           <span className="inline-flex items-center gap-0.5 font-medium whitespace-nowrap shrink-0">
-            查看详情 <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+            {t('ws.collab.viewDetail')} <ExternalLink className="w-2.5 h-2.5 shrink-0" />
           </span>
         </div>
       </div>
@@ -288,30 +290,29 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
   };
 
   const collapsedSummaryNode = loadError && collaborationTasks.length === 0 ? (
-    <span className="text-rose-600 dark:text-rose-400 font-medium">读取失败：{loadError}</span>
+    <span className="text-rose-600 dark:text-rose-400 font-medium">{t('ws.collab.readError', { error: loadError })}</span>
   ) : activeTasks.length > 0 ? (
     <span className="text-sky-700 dark:text-sky-300 font-medium">
-      协同中：{activeTasks[0].title}
-      {activeCount > 1 ? ` 等 ${activeCount} 项` : ''}
+      {t('ws.collab.activeSummary', { title: activeTasks[0].title, more: activeCount > 1 ? t('ws.collab.moreActive', { count: activeCount }) : '' })}
     </span>
   ) : archivedCount > 0 ? (
-    <span>空闲 · {archivedCount} 条历史协作</span>
+    <span>{t('ws.collab.idleCount', { count: archivedCount })}</span>
   ) : (
-    <span>当前无跨智能体协作</span>
+    <span>{t('ws.collab.noneSummary')}</span>
   );
 
   return (
     <InspectorSection
       id="collaborations"
       icon={ArrowLeftRight}
-      title="智能体协作"
-      subtitle={`${activeBot ? activeBot.name + ' 参与的' : ''}跨智能体任务流转`}
+      title={t('ws.collab.title')}
+      subtitle={activeBot ? t('ws.collab.subtitleWithBot', { name: activeBot.name }) : t('ws.collab.subtitleAnon')}
       collapsedSummary={collapsedSummaryNode}
       badge={
         activeCount > 0 ? (
           <span className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-700 dark:text-sky-300 whitespace-nowrap shrink-0">
             <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse shrink-0" />
-            <span>{activeCount} 进行中</span>
+            <span>{t('ws.collab.activeBadge', { count: activeCount })}</span>
           </span>
         ) : (
           <span className="text-[11px] font-mono tabular-nums text-[var(--text-muted)] whitespace-nowrap shrink-0">
@@ -332,7 +333,7 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
           >
             <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
             <div className="min-w-0 flex-1 space-y-1">
-              <p className="text-xs font-medium">协作任务读取失败</p>
+              <p className="text-xs font-medium">{t('ws.collab.loadErrorTitle')}</p>
               <p className="text-[10.5px] text-rose-600 dark:text-rose-400 break-words">{loadError}</p>
               {activeBotId && (
                 <button
@@ -341,7 +342,7 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
                   className="inline-flex items-center gap-1 text-[10.5px] font-medium underline hover:opacity-80 cursor-pointer"
                 >
                   <RefreshCw className="w-3 h-3" />
-                  重试
+                  {t('common.retry')}
                 </button>
               )}
             </div>
@@ -356,13 +357,13 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
         ) : !(loadError && collaborationTasks.length === 0) ? (
           <div className="py-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
             <Sparkles className="w-3 h-3 text-[var(--text-muted)] opacity-60 shrink-0" />
-            <span className="truncate">当前没有进行中的协作任务</span>
+            <span className="truncate">{t('ws.collab.empty')}</span>
           </div>
         ) : null}
 
         {/* 历史归档折叠项（支持每页 50 条分页加载 + 真实总数统计） */}
         <WorkHistoryArchive
-          label="查看历史协作"
+          label={t('ws.collab.historyLabel')}
           items={archivedTasks}
           archivedCount={archivedCount}
           open={showArchived}

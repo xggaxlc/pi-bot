@@ -131,7 +131,7 @@ test('2. 可用技能支持点击查看全部技能与单个技能详情（BotSk
   );
 
   const capabilitiesSource = readWebSource('features/inspector/CapabilitiesSection.tsx');
-  assert.match(capabilitiesSource, /aria-label="查看可用技能列表"/);
+  assert.match(capabilitiesSource, /aria-label=(?:"查看可用技能列表"|\{t\('ws\.cap\.viewSkillsAria'\)\})/);
   assert.match(capabilitiesSource, /openSkillsModal\(/);
 
   const catalog = {

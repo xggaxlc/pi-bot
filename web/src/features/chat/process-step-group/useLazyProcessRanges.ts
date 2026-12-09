@@ -9,6 +9,7 @@ import {
   type CachedProcessRange,
 } from '../../../lib/processRangeCache';
 import type { ThreadEntry } from '../../../types';
+import { t as translate } from '../../../lib/i18n';
 
 interface ProcessRangeResponse {
   entries?: ThreadEntry[];
@@ -99,7 +100,7 @@ export function useLazyProcessRanges(params: {
         });
       })
       .catch(() => {
-        if (!cancelled) setError('过程步骤加载失败，请稍后重试');
+        if (!cancelled) setError(translate('chat.process.rangeFailed'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -154,7 +155,7 @@ export function useLazyProcessRanges(params: {
       const key = processRangeCacheKey(targetRange.conversationId, targetRange.startSeq, targetRange.endSeq);
       setLoadedMap((prev) => ({ ...prev, [key]: nextValue }));
     } catch {
-      setError('过程步骤加载失败，请稍后重试');
+      setError(translate('chat.process.rangeFailed'));
     } finally {
       setLoadingMore(false);
     }

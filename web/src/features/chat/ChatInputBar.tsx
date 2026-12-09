@@ -22,6 +22,7 @@ import { sendErrorMessage } from '../../lib/sendError';
 import { AcpDirectControls } from './AcpDirectControls';
 import { useSlashSkills } from './useSlashSkills';
 import { useStagedAttachments } from './useStagedAttachments';
+import { useI18n } from '../../lib/i18n';
 
 export { AcpDirectControls } from './AcpDirectControls';
 export type { AcpDirectControlsProps } from './AcpDirectControls';
@@ -110,7 +111,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   inputBarHandleRef,
   queueEditMode = null,
 }) => {
-
+  const { t } = useI18n();
   const composerHandleRef = useRef<ComposerHandle | null>(null);
   const { visibleSkills, visibleSkillsLoading, refreshSlashSkills } = useSlashSkills(activeBot?.id);
   const {
@@ -215,7 +216,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         await onRunExtensionCommand(command, args);
       } catch (err) {
         if (currentBotIdRef.current === botId) {
-          setAttachError(err instanceof Error ? err.message : '执行扩展命令失败');
+          setAttachError(err instanceof Error ? err.message : t('chat.area.extCommandFailed'));
         }
         throw err;
       } finally {
@@ -235,19 +236,19 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
    */
   const handleSelectModel = useCallback(
     async (patch: { model?: ModelRef; thinkingLevel?: ThinkingLevel }): Promise<ModelSelectionResult> => {
-      if (!activeBot) return { ok: false, error: '没有选中的 Bot' };
+      if (!activeBot) return { ok: false, error: t('chat.input.noBotSelected') };
       if (conversationId) {
         try {
           await api(`/api/threads/${encodeURIComponent(conversationId)}/agent`, { method: 'PATCH', body: patch });
         } catch (error) {
-          return { ok: false, error: `切换失败：${error instanceof Error ? error.message : String(error)}` };
+          return { ok: false, error: t('chat.input.switchModelFailed', { error: error instanceof Error ? error.message : String(error) }) };
         }
       }
       try {
         await onUpdateBot(activeBot.id, patch);
       } catch (error) {
         // 会话已经切好了，Bot 默认没存上只是少了一层「下次也用它」，不把显示退回旧模型。
-        return { ok: true, error: `Bot 默认模型没保存成功：${error instanceof Error ? error.message : String(error)}` };
+        return { ok: true, error: t('chat.input.saveDefaultModelFailed', { error: error instanceof Error ? error.message : String(error) }) };
       }
       return { ok: true };
     },
@@ -256,11 +257,11 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
 
   const placeholder = queueEditMode
     ? queueEditMode.busy
-      ? '修改排队消息，Enter 保存…'
-      : '修改消息，Enter 发送…'
+      ? t('chat.input.editQueuePlaceholder')
+      : t('chat.input.editIdlePlaceholder')
     : running
-      ? `给 ${activeBot?.name || 'Bot'} 发消息（运行中，Enter 排队 · / 指令）…`
-      : `给 ${activeBot?.name || 'Bot'} 发消息（输入 / 调用指令 · Enter 发送）…`;
+      ? t('chat.input.placeholderRunning', { name: activeBot?.name || 'Bot' })
+      : t('chat.input.placeholderIdle', { name: activeBot?.name || 'Bot' });
 
   const acpAgents = useSlice((state) => state.session.acpAgents);
   const enabledAcpAgents = useMemo(
@@ -316,7 +317,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         className="ml-1.5 inline-flex items-center gap-1 rounded-full border border-rose-400/40 px-1.5 py-0.5 text-[10.5px] text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
       >
         <RefreshCw className="w-2.5 h-2.5" />
-        重试解码
+        {t('chat.input.retryDecode')}
       </button>
     );
   }, [retryPrepare, retryableFiles.length]);

@@ -20,7 +20,7 @@ import test from 'node:test';
 import { importWeb, readWebSource } from './helpers/web.js';
 import { modelVisibilityKey } from '../src/contracts/model-visibility.js';
 
-const { buildMenuGroups, CURRENT_MODEL_GROUP, CURRENT_MODEL_LABEL } = await importWeb<{
+const { buildMenuGroups, CURRENT_MODEL_GROUP, getCurrentModelLabel } = await importWeb<{
   buildMenuGroups: (
     models: readonly { id: string; name: string; provider: string }[],
     searchQuery: string,
@@ -28,7 +28,7 @@ const { buildMenuGroups, CURRENT_MODEL_GROUP, CURRENT_MODEL_LABEL } = await impo
     currentModelKey: string | null | undefined,
   ) => { provider: string; label: string; models: { id: string; name: string; provider: string }[] }[];
   CURRENT_MODEL_GROUP: string;
-  CURRENT_MODEL_LABEL: string;
+  getCurrentModelLabel: () => string;
 }>('lib/modelMenu');
 const { modelKey } = await importWeb<{ modelKey: (model: { provider: string; id: string }) => string }>(
   'lib/modelIdentity',
@@ -47,7 +47,7 @@ test('当前模型被隐藏时钉在菜单最上方，标注「当前使用」',
 
   assert.equal(groups.length, 2, '当前模型 + 被勾选的 deepseek 两组；隐藏的 team-gateway 不该出现');
   assert.equal(groups[0]!.provider, CURRENT_MODEL_GROUP);
-  assert.equal(groups[0]!.label, CURRENT_MODEL_LABEL);
+  assert.equal(groups[0]!.label, getCurrentModelLabel());
   assert.deepEqual(keys(groups[0]!), [modelKey(api)], '当前模型必须是列表里的第一个');
   assert.deepEqual(groups[1]!.models, [deepSeek], '其余分组照旧');
   assert.ok(!groups.some((group) => group.provider === proxy.provider), '未勾选的非当前模型仍要隐藏');
@@ -64,7 +64,7 @@ test('当前模型本来可见时不重复成组', () => {
 test('勾选清空到 0 个时，菜单里仍留着当前模型', () => {
   const groups = buildMenuGroups(models, '', new Set(), modelKey(proxy));
 
-  assert.deepEqual(groups, [{ provider: CURRENT_MODEL_GROUP, label: CURRENT_MODEL_LABEL, models: [proxy] }]);
+  assert.deepEqual(groups, [{ provider: CURRENT_MODEL_GROUP, label: getCurrentModelLabel(), models: [proxy] }]);
 });
 
 test('没有可见性设置（null）时就是全量目录，不额外加组', () => {

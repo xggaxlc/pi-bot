@@ -1,3 +1,4 @@
+import { getActiveLocale, t } from '../../../lib/i18n';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
@@ -29,7 +30,7 @@ export function isUndoableOp(op: string): boolean {
 export function formatEventTime(ts: number): string {
   if (!ts) return '—';
   try {
-    return new Date(ts).toLocaleString('zh-CN', {
+    return new Date(ts).toLocaleString(getActiveLocale(), {
       month: '2-digit',
       day: '2-digit',
       hour: '2-digit',
@@ -45,43 +46,43 @@ export function formatEventTime(ts: number): string {
 export function opLabel(op: string): { label: string; tone: string } {
   if (op === 'add')
     return {
-      label: '新增条目',
+      label: t('dialogs.memory.op.add'),
       tone: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20',
     };
   if (op === 'replace')
     return {
-      label: '合并替换',
+      label: t('dialogs.memory.op.replace'),
       tone: 'bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/20',
     };
   if (op === 'remove')
     return {
-      label: '删除条目',
+      label: t('dialogs.memory.op.remove'),
       tone: 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/20',
     };
   if (op === 'edit')
     return {
-      label: '整篇保存',
+      label: t('dialogs.memory.op.edit'),
       tone: 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20',
     };
   if (op === 'undo')
     return {
-      label: '撤销恢复',
+      label: t('dialogs.memory.op.undo'),
       tone: 'bg-[var(--bg-surface-2)] text-[var(--text-primary)] border-[var(--border-subtle)]',
     };
   if (op === 'search')
     return {
-      label: '检索审计',
+      label: t('dialogs.memory.op.search'),
       tone: 'bg-[var(--bg-surface-2)] text-[var(--text-muted)] border-[var(--border-subtle)]',
     };
   if (op.startsWith('topic-delete:')) {
     return {
-      label: `删除专题 ${op.slice('topic-delete:'.length)}`,
+      label: t('dialogs.memory.op.topicDelete', { name: op.slice('topic-delete:'.length) }),
       tone: 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/20',
     };
   }
   if (op.startsWith('topic:')) {
     return {
-      label: `更新专题 ${op.slice('topic:'.length)}`,
+      label: t('dialogs.memory.op.topicUpdate', { name: op.slice('topic:'.length) }),
       tone: 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/20',
     };
   }
@@ -92,9 +93,9 @@ export function opLabel(op: string): { label: string; tone: string } {
 }
 
 export function sourceLabel(source: string): string {
-  if (source === 'review' || source === 'flush') return '后台自动提炼';
-  if (source === 'tool') return 'Bot 工具写入';
-  if (source === 'ui') return '界面手动编辑';
-  if (source.startsWith('memory_search')) return source.includes('via=http') ? '界面搜索' : 'Bot 搜索';
-  return source || '未知来源';
+  if (source === 'review' || source === 'flush') return t('dialogs.memory.source.review');
+  if (source === 'tool') return t('dialogs.memory.source.tool');
+  if (source === 'ui') return t('dialogs.memory.source.ui');
+  if (source.startsWith('memory_search')) return source.includes('via=http') ? t('dialogs.memory.source.uiSearch') : t('dialogs.memory.source.botSearch');
+  return source || t('dialogs.memory.source.unknown');
 }

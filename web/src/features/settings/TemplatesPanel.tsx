@@ -5,6 +5,7 @@ import type { BotTemplateSummary } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditTemplateModal } from './EditTemplateModal';
+import { useI18n } from '../../lib/i18n';
 
 interface TemplatesPanelProps {
   templates: BotTemplateSummary[];
@@ -21,7 +22,9 @@ interface TemplateRowProps {
   onDelete: () => void;
 }
 
-const TemplateRow: React.FC<TemplateRowProps> = ({ template, onUse, onEdit, onDelete }) => (
+const TemplateRow: React.FC<TemplateRowProps> = ({ template, onUse, onEdit, onDelete }) => {
+  const { t } = useI18n();
+  return (
   <div className="flex items-center gap-3 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3 shadow-[var(--shadow-xs)] hover:border-[var(--border-strong)] transition-colors">
     <BotAvatarIcon avatar={template.avatar} name={template.name} size="md" />
     <div className="min-w-0 flex-1">
@@ -39,33 +42,34 @@ const TemplateRow: React.FC<TemplateRowProps> = ({ template, onUse, onEdit, onDe
         type="button"
         onClick={onUse}
         className="flex items-center gap-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
-        title="用此模板新建 Bot"
+        title={t('settings.templates.useHint')}
       >
         <Plus className="h-3 w-3" />
-        建 Bot
+        {t('settings.templates.useBtn')}
       </button>
       <button
         type="button"
         onClick={onEdit}
         className="flex items-center gap-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
-        title="编辑模板"
-        aria-label={`编辑 ${template.name}`}
+        title={t('settings.templates.editTitle')}
+        aria-label={t('settings.templates.editAria', { name: template.name })}
       >
         <Pencil className="h-3 w-3 text-[var(--text-muted)]" />
-        编辑
+        {t('settings.templates.editBtn')}
       </button>
       <button
         type="button"
         onClick={onDelete}
         className="rounded-[var(--radius-md)] p-1.5 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer transition-colors"
-        title="删除模板"
-        aria-label={`删除 ${template.name}`}
+        title={t('settings.templates.deleteTitle')}
+        aria-label={t('settings.templates.deleteAria', { name: template.name })}
       >
         <Trash2 className="h-3.5 w-3.5" />
       </button>
     </div>
   </div>
-);
+  );
+};
 
 /**
  * Settings tab: bot templates.
@@ -75,6 +79,7 @@ const TemplateRow: React.FC<TemplateRowProps> = ({ template, onUse, onEdit, onDe
  * does not affect any existing Bots.
  */
 export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({ templates, onUseTemplate, onChanged }) => {
+  const { t } = useI18n();
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<BotTemplateSummary | null>(null);
@@ -90,7 +95,7 @@ export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({ templates, onUse
       setDeleting(null);
       await onChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '删除失败');
+      setError(err instanceof Error ? err.message : t('settings.templates.deleteFailed'));
     } finally {
       setBusy(false);
     }
@@ -108,10 +113,10 @@ export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({ templates, onUse
       <div className="flex items-center justify-between gap-3">
         <div>
           <h3 className="font-semibold text-[var(--text-primary)] text-xs">
-            全部模板 <span className="text-[11px] font-normal text-[var(--text-muted)]">（{templates.length}）</span>
+            {t('settings.templates.allTitle')} <span className="text-[11px] font-normal text-[var(--text-muted)]">（{templates.length}）</span>
           </h3>
           <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
-            模板作为新建智能体时的预填属性。修改或删除模板不会影响已创建的 Bot。
+            {t('settings.templates.subtitle')}
           </p>
         </div>
         <button
@@ -123,13 +128,13 @@ export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({ templates, onUse
           className="flex-shrink-0 flex items-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--accent-brand)] px-3 py-1.5 text-xs font-medium text-[var(--accent-brand-fg)] hover:opacity-90 transition-opacity shadow-[var(--shadow-xs)] cursor-pointer"
         >
           <Plus className="h-3.5 w-3.5" />
-          <span>新建模板</span>
+          <span>{t('settings.templates.createBtn')}</span>
         </button>
       </div>
 
       {templates.length === 0 ? (
         <p className="rounded-[var(--radius-lg)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-5 text-center text-[11px] text-[var(--text-muted)]">
-          可在编辑 Bot 中将已配置好的 Bot 另存为模板。
+          {t('settings.templates.emptyHint')}
         </p>
       ) : (
         <div className="space-y-2">
@@ -163,9 +168,9 @@ export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({ templates, onUse
         onOpenChange={(next) => {
           if (!next) setDeleting(null);
         }}
-        title={`删除模板「${deleting?.name ?? ''}」？`}
-        description={`删掉 templates/bots/${deleting?.id ?? ''}，不可恢复。`}
-        confirmText="删除"
+        title={t('settings.templates.deleteConfirmTitle', { name: deleting?.name ?? '' })}
+        description={t('settings.templates.deleteConfirmDesc', { id: deleting?.id ?? '' })}
+        confirmText={t('common.delete')}
         loading={busy}
         onConfirm={confirmDelete}
       />

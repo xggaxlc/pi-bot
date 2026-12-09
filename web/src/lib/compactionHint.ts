@@ -1,3 +1,4 @@
+import { t } from './i18n';
 /**
  * 聊天区压缩提示的规则：**选哪一条**、**说什么话**。
  *
@@ -62,9 +63,9 @@ export function compactionHintText(
   flags: CompactionHintFlags = {},
 ): string {
   if (!hint) return '';
-  if (flags.failed) return '压缩失败，正在重试…';
-  if (hint.blocking !== true && flags.running) return '后台正在压缩上下文（不影响本轮回复）…';
-  if (hint.trigger === 'threshold') return '上下文达到阈值，正在压缩…';
-  if (hint.trigger === 'overflow') return '上下文溢出，正在压缩…';
-  return '正在压缩上下文…';
+  if (flags.failed) return t('chat.compaction.failedRetrying');
+  if (hint.blocking !== true && flags.running) return t('chat.compaction.background');
+  if (hint.trigger === 'threshold') return t('chat.compaction.threshold');
+  if (hint.trigger === 'overflow') return t('chat.compaction.overflow');
+  return t('chat.compaction.generic');
 }

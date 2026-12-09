@@ -22,12 +22,14 @@ import type { BoardTask } from '../types';
 import type { WorkCardView } from './workCard';
 import { api } from './api';
 import { type WorkGestureGate } from './workGesture';
+import { t as translate } from './i18n';
 
 /** 这张卡现在能做的手势。目前只有一个 —— 留着这个类型是为了与 `continue.ts` 的 `ContinueAction` 同形。 */
 export type StopAction = 'stop';
 
 /** 按钮文案的唯一来源（07-web-copy §1 第 9 条「短」）。 */
 export const STOP_LABELS: Record<StopAction, string> = { stop: '停止' };
+export const getStopLabel = (): string => translate('ws.work.stopBtn');
 
 /** 请求体里那句原因：看板行的 `progress` 会写成「已取消：用户停止」。 */
 export const STOP_REASON = '用户停止';
@@ -69,7 +71,7 @@ export function stopAffordance(task: Pick<BoardTask, 'id' | 'status'>): StopAffo
   if (!action) return null;
   return {
     action,
-    label: STOP_LABELS[action],
+    label: getStopLabel(),
     method: 'POST',
     path: stopPath(task.id),
     body: { reason: STOP_REASON },
@@ -126,7 +128,7 @@ export interface WorkStopInput {
 export async function runWorkStop(input: WorkStopInput): Promise<WorkStopResult> {
   const key = `stop:${input.taskId}`;
   if (input.gate && !input.gate.begin(key)) {
-    return { ok: false, sent: false, skipped: true, message: '上一次还在路上，稍等一下。' };
+    return { ok: false, sent: false, skipped: true, message: translate('ws.work.gestureInFlight') };
   }
   try {
     // 路由与行的状态无关（能不能停由 `stopState()` 在渲染时判定），所以这里直接用 `stopPath()`：
@@ -140,7 +142,7 @@ export async function runWorkStop(input: WorkStopInput): Promise<WorkStopResult>
     return {
       ok,
       sent: true,
-      message: ok ? result?.message : result?.message || '没停下来，稍后再试。',
+      message: ok ? result?.message : result?.message || translate('ws.work.stopFailed'),
     };
   } catch (error) {
     return { ok: false, sent: true, message: error instanceof Error ? error.message : String(error) };

@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { getSshConfig, upsertEnvironment } from '../../lib/api';
+import { useI18n } from '../../lib/i18n';
 import { usePresence } from '../../lib/usePresence';
 import type {
   RemoteEnvironment,
@@ -52,6 +53,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
   environment,
   onSaved,
 }) => {
+  const { t } = useI18n();
   const isCreate = !environment;
 
   // 模式：'ssh-config'（从本机配置选择）或 'manual'（完全手动填写/表单核对）
@@ -158,7 +160,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
     setIdentityFile(key);
     setCwd(suggestedCwd);
     setError(null);
-    setImportedNotice(`已从 ~/.ssh/config 快速导入 [${h.alias}]，可按需微调后保存`);
+    setImportedNotice(t('env.edit.importedNotice', { alias: h.alias }));
 
     setActiveTab('manual');
   };
@@ -175,37 +177,37 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
     const trimmedIdentityFile = identityFile.trim();
 
     if (!trimmedId) {
-      setError('机器标识 (ID) 不能为空');
+      setError(t('env.edit.errIdReq'));
       return;
     }
 
     if (!ID_REGEX.test(trimmedId)) {
-      setError('机器标识格式不合法：仅支持小写字母、数字和连字符，且以字母或数字开头，长度 1-63 位');
+      setError(t('env.edit.errIdFmt'));
       return;
     }
 
     if (!trimmedName) {
-      setError('显示名称不能为空');
+      setError(t('env.edit.errNameReq'));
       return;
     }
 
     if (!trimmedHost) {
-      setError('主机地址不能为空');
+      setError(t('env.edit.errHostReq'));
       return;
     }
 
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      setError('端口必须是 1 到 65535 之间的整数');
+      setError(t('env.edit.errPortRange'));
       return;
     }
 
     if (!trimmedUser) {
-      setError('用户名不能为空');
+      setError(t('env.edit.errUserReq'));
       return;
     }
 
     if (!trimmedCwd) {
-      setError('默认工作目录不能为空');
+      setError(t('env.edit.errCwdReq'));
       return;
     }
 
@@ -213,7 +215,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
     const isPosixAbsolute = trimmedCwd.startsWith('/');
     const isWinAbsolute = /^[a-zA-Z]:[/\\]/.test(trimmedCwd);
     if (!isPosixAbsolute && !isWinAbsolute) {
-      setError('默认工作目录 (CWD) 必须是绝对路径（如 /home/ubuntu 或 /opt/app）');
+      setError(t('env.edit.errCwdAbs'));
       return;
     }
 
@@ -244,7 +246,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
       onOpenChange(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setError(msg || '保存远程机器配置失败');
+      setError(msg || t('env.edit.saveFail'));
     } finally {
       setSaving(false);
     }
@@ -271,12 +273,12 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
               </div>
               <div>
                 <Dialog.Title className="text-sm font-semibold text-[var(--text-primary)] tracking-tight leading-none">
-                  {isCreate ? '添加远程机器' : '编辑远程机器'}
+                  {isCreate ? t('env.edit.titleCreate') : t('env.edit.titleEdit')}
                 </Dialog.Title>
                 <Dialog.Description className="text-[11px] text-[var(--text-muted)] mt-1">
                   {isCreate
-                    ? '配置通过 SSH 连接的全局远程服务器节点'
-                    : `正在修改远程机器 [${environment?.id}] 的配置`}
+                    ? t('env.edit.descCreate')
+                    : t('env.edit.descEdit', { id: environment?.id ?? '' })}
                 </Dialog.Description>
               </div>
             </div>
@@ -285,7 +287,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
               <button
                 type="button"
                 className="rounded-full p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                aria-label="关闭"
+                aria-label={t('settings.closeAria')}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -306,7 +308,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                   }`}
                 >
                   <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                  <span>从本机 SSH 配置选择 (推荐)</span>
+                  <span>{t('env.edit.tabSsh')}</span>
                   <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200/60 dark:border-amber-800/60 font-mono">
                     {sshHosts.length}
                   </span>
@@ -320,7 +322,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                       : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  <span>完全手动填写</span>
+                  <span>{t('env.edit.tabManual')}</span>
                 </button>
               </div>
             </div>
@@ -337,7 +339,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="按别名、Host 或用户名即时搜索..."
+                  placeholder={t('env.edit.searchPh')}
                   className="w-full h-8 pl-8 pr-7 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
                 />
                 {searchQuery && (
@@ -356,26 +358,26 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                 {loadingConfig ? (
                   <div className="py-12 flex flex-col items-center justify-center text-[var(--text-muted)] gap-2">
                     <Loader2 className="w-5 h-5 animate-spin text-[var(--text-secondary)]" />
-                    <span>正在读取本机 ~/.ssh/config...</span>
+                    <span>{t('env.edit.readingSshConfig')}</span>
                   </div>
                 ) : filteredHosts.length === 0 ? (
                   <div className="py-10 text-center text-[var(--text-muted)] border border-dashed border-[var(--border-subtle)] rounded-[var(--radius-md)] bg-[var(--bg-surface-2)]">
-                    <p className="text-xs">未找到匹配的机器配置</p>
+                    <p className="text-xs">{t('env.edit.noMatchingHost')}</p>
                     <button
                       type="button"
                       onClick={() => setActiveTab('manual')}
                       className="mt-2 text-xs text-[var(--text-secondary)] underline hover:text-[var(--text-primary)] cursor-pointer"
                     >
-                      切换为手动输入
+                      {t('env.edit.switchManual')}
                     </button>
                   </div>
                 ) : (
                   filteredHosts.map((h) => {
                     const keyHint = h.identityFile
-                      ? `${h.identityFile} (指定私钥)`
+                      ? t('env.edit.keySpecified', { path: h.identityFile })
                       : defaultIdentityFile
-                        ? `${defaultIdentityFile} (默认私钥)`
-                        : '未指定私钥';
+                        ? t('env.edit.keyDefault', { path: defaultIdentityFile })
+                        : t('env.edit.keyNone');
 
                     return (
                       <div
@@ -405,7 +407,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1 text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors shrink-0">
-                          <span className="text-[11px] font-medium hidden sm:inline">一键导入</span>
+                          <span className="text-[11px] font-medium hidden sm:inline">{t('env.edit.oneClickImport')}</span>
                           <ChevronRight className="w-4 h-4" />
                         </div>
                       </div>
@@ -417,14 +419,14 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
               {/* 底部取消 */}
               <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between shrink-0">
                 <span className="text-[11px] text-[var(--text-muted)]">
-                  点击候选卡片即可自动填充参数并生成合法机器 ID
+                  {t('env.edit.candidateHint')}
                 </span>
                 <button
                   type="button"
                   onClick={() => onOpenChange(false)}
                   className="px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
                 >
-                  取消
+                  {t('common.cancel')}
                 </button>
               </div>
             </div>
@@ -459,14 +461,14 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                      机器标识 (ID) <span className="text-red-500">*</span>
+                      {t('env.edit.idLabel')}<span className="text-red-500">*</span>
                     </label>
                     <input
                       type="text"
                       value={id}
                       onChange={(e) => setId(e.target.value.toLowerCase())}
                       disabled={!isCreate}
-                      placeholder="如 dev-vps 或 build-node"
+                      placeholder="dev-vps / build-node"
                       className={`w-full h-8 px-2.5 rounded-[var(--radius-md)] border text-xs font-mono transition-all ${
                         isCreate
                           ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)]'
@@ -474,35 +476,35 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                       }`}
                     />
                     <span className="text-[10px] text-[var(--text-muted)] mt-0.5 block">
-                      {isCreate ? '创建后不可修改，仅限小写字母/数字/连字符' : '唯一机器 ID，不可更改'}
+                      {isCreate ? t('env.edit.idHint') : t('env.edit.idHintLocked')}
                     </span>
                   </div>
 
                   <div>
                     <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                      显示名称 (Name) <span className="text-red-500">*</span>
+                      {t('env.edit.nameLabel')}<span className="text-red-500">*</span>
                     </label>
                     <input
                       type="text"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      placeholder="如 开发测试机 / 生产构建节点"
+                      placeholder={t('env.edit.namePh')}
                       className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
                     />
-                    <span className="text-[10px] text-[var(--text-muted)] mt-0.5 block">界面的友好展示名</span>
+                    <span className="text-[10px] text-[var(--text-muted)] mt-0.5 block">{t('env.edit.nameHint')}</span>
                   </div>
                 </div>
 
                 {/* 用途描述 (给模型看的提示) */}
                 <div>
                   <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                    用途描述 (Description)
+                    {t('env.edit.descLabel')}
                   </label>
                   <textarea
                     rows={2}
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
-                    placeholder="如 用于部署 Node.js 后端与运行 Docker 容器（注入系统提示，引导模型选择合适机器）"
+                    placeholder={t('env.edit.descPh')}
                     className="w-full p-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all resize-none leading-relaxed"
                   />
                 </div>
@@ -511,20 +513,20 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="sm:col-span-2">
                     <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                      主机地址 (Host) <span className="text-red-500">*</span>
+                      {t('env.edit.hostLabel')}<span className="text-red-500">*</span>
                     </label>
                     <input
                       type="text"
                       value={host}
                       onChange={(e) => setHost(e.target.value)}
-                      placeholder="如 192.168.1.100 或 dev.example.com"
+                      placeholder={t('env.edit.hostPh')}
                       className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
                     />
                   </div>
 
                   <div>
                     <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                      端口 (Port) <span className="text-red-500">*</span>
+                      {t('env.edit.portLabel')}<span className="text-red-500">*</span>
                     </label>
                     <input
                       type="number"
@@ -542,7 +544,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                      用户名 (User) <span className="text-red-500">*</span>
+                      {t('env.edit.userLabel')}<span className="text-red-500">*</span>
                     </label>
                     <div className="relative">
                       <User className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -550,7 +552,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                         type="text"
                         value={user}
                         onChange={(e) => setUser(e.target.value)}
-                        placeholder="如 ubuntu 或 root"
+                        placeholder={t('env.edit.userPh')}
                         className="w-full h-8 pl-8 pr-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
                       />
                     </div>
@@ -558,7 +560,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
 
                   <div>
                     <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                      默认工作目录 (CWD) <span className="text-red-500">*</span>
+                      {t('env.edit.cwdLabel')}<span className="text-red-500">*</span>
                     </label>
                     <div className="relative">
                       <Folder className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -566,7 +568,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                         type="text"
                         value={cwd}
                         onChange={(e) => setCwd(e.target.value)}
-                        placeholder="如 /home/ubuntu 或 /opt/app"
+                        placeholder={t('env.edit.cwdPh')}
                         className="w-full h-8 pl-8 pr-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
                       />
                     </div>
@@ -576,7 +578,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                 {/* 本地私钥路径 (Identity File) */}
                 <div>
                   <label className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                    本地私钥路径 (Identity File)
+                    {t('env.edit.keyLabel')}
                   </label>
                   <div className="relative">
                     <Key className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -586,14 +588,14 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                       onChange={(e) => setIdentityFile(e.target.value)}
                       placeholder={
                         !isCreate && environment?.hasIdentityFile
-                          ? '已配置私钥（留空保持不变，填写新路径覆盖）'
-                          : '可选，支持 ~/.ssh/id_rsa 或绝对路径'
+                          ? t('env.edit.keySetPh')
+                          : t('env.edit.keyEmptyPh')
                       }
                       className="w-full h-8 pl-8 pr-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
                     />
                   </div>
                   <span className="text-[10px] text-[var(--text-muted)] mt-1 block">
-                    服务端主机上的私钥文件路径，若省略则尝试通过 SSH 默认凭据或 ssh-agent 认证
+                    {t('env.edit.keyHint')}
                   </span>
                 </div>
               </div>
@@ -605,7 +607,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                   onClick={() => onOpenChange(false)}
                   className="px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  取消
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="submit"
@@ -613,7 +615,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                   className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity shadow-[var(--shadow-xs)] whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {saving && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
-                  <span>{isCreate ? '保存并添加' : '保存设置'}</span>
+                  <span>{isCreate ? t('env.edit.saveAdd') : t('env.edit.saveEdit')}</span>
                 </button>
               </div>
             </form>

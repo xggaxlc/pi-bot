@@ -23,6 +23,7 @@ import React from 'react';
 import type { Components } from 'react-markdown';
 // 注意：`react-markdown` 只能**类型** import（运行时统一从 markdownRuntime 按需取），否则首屏预算直接红。
 import { readMarkdownRuntime } from '../lib/markdownRuntime';
+import { t, useI18n } from '../lib/i18n';
 import { resolveSafeMarkdownHref, resolveSafeMarkdownImageSrc } from '../lib/safeUrl';
 
 /** 标题一律降级成加粗行内：不加字号、不加块间距。 */
@@ -98,7 +99,7 @@ const INLINE_COMPONENTS: Components = {
   // 图片不内联（一张图能把一行撑出横向滚动），有效链接退化成可点文本，无效来源只保留纯文本占位。
   img: ({ src, alt }) => {
     const safeSrc = resolveSafeMarkdownImageSrc(src);
-    const label = alt || safeSrc || '图片';
+    const label = alt || safeSrc || t('dialogs.inlineMd.imageAlt');
     if (!safeSrc) return <span>{label}</span>;
     return (
       <a href={safeSrc} target="_blank" rel="noreferrer noopener" className="underline decoration-dotted underline-offset-2">
@@ -134,6 +135,7 @@ function InlineMarkdownImpl({ text, inline = false }: InlineMarkdownProps) {
   // 先取库再用任何 hook：库没到就在这里按 `React.lazy` 语义挂起（和 `MessageRenderer` 一致），
   // 绝不「先画纯文本，库到了再换 markdown」—— 替换那一下高度会跳，打断滚动跟随。
   const { ReactMarkdown, remarkPlugins } = readMarkdownRuntime();
+  useI18n();
   return (
     <ReactMarkdown remarkPlugins={remarkPlugins} components={inline ? InlineComponents : INLINE_COMPONENTS}>
       {text}

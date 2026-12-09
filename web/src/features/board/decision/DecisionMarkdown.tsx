@@ -3,6 +3,7 @@ import type { Components } from 'react-markdown';
 import { readMarkdownRuntime } from '../../../lib/markdownRuntime';
 import { resolveSafeMarkdownHref, resolveSafeMarkdownImageSrc } from '../../../lib/safeUrl';
 import { cn } from '../../../lib/utils';
+import { t as translate } from '../../../lib/i18n';
 
 const renderDecisionLink: Components['a'] = ({ href, children }) => {
   const safeHref = resolveSafeMarkdownHref(href);
@@ -42,7 +43,7 @@ const OPTION_MARKDOWN_COMPONENTS: Components = {
     resolveSafeMarkdownHref(href) ? <span className="underline">{children}</span> : <>{children}</>,
   img: ({ src, alt }) => {
     const safeSrc = resolveSafeMarkdownImageSrc(src);
-    return <span>{alt || safeSrc || '图片'}</span>;
+    return <span>{alt || safeSrc || translate('ws.decision.imageFallback')}</span>;
   },
 };
 

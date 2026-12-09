@@ -1,7 +1,9 @@
 import React from 'react';
-import { ChevronDown, Palette } from 'lucide-react';
+import { ChevronDown, Languages, Palette } from 'lucide-react';
 import type { SettingSpec, SettingsPayload } from '../../../types';
 import { SettingsModelPicker, type SettingsModelOption } from '../../../components/SettingsModelPicker';
+import { useI18n } from '../../../lib/i18n';
+import { LocaleSwitcher } from '../../../ui/LocaleSwitcher';
 import { ThemePresetPicker, ThemeSwitcher } from '../../../ui/ThemeSwitcher';
 import { SettingControl, displayValue } from '../SettingControl';
 import { NotificationSettingsCard } from './NotificationSettingsCard';
@@ -53,15 +55,18 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   disabled,
   onDraftChange,
 }) => {
+  const { t, tDynamic } = useI18n();
   const timezoneOptions = React.useMemo(() => getTimezoneOptions(), []);
 
   const renderTimezone = (spec: SettingSpec) => {
     const value = String(drafts[spec.key] ?? '');
     const known = value === '' || timezoneOptions.includes(value);
+    const label = tDynamic(`spec.${spec.key}.label`, spec.label);
+    const hint = spec.hint ? tDynamic(`spec.${spec.key}.hint`, spec.hint) : '';
     return (
       <div key={spec.key} className="space-y-1.5">
         <label htmlFor="setting-locale-timezone" className="text-xs font-medium text-[var(--text-primary)]">
-          {spec.label}
+          {label}
         </label>
         <div className="relative">
           <select
@@ -71,7 +76,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
             onChange={(e) => onDraftChange(spec.key, e.target.value)}
             className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors disabled:opacity-60"
           >
-            <option value="">跟随服务器系统时区</option>
+            <option value="">{t('settings.general.timezoneServer')}</option>
             {timezoneOptions.map((tz) => (
               <option key={tz} value={tz}>
                 {tz}
@@ -81,23 +86,27 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           </select>
           <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
         </div>
-        {spec.hint && <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">{spec.hint}</p>}
+        {hint && <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">{hint}</p>}
       </div>
     );
   };
 
   const renderModelDefault = (spec: SettingSpec) => {
     const value = String(drafts[spec.key] ?? '');
+    const label = tDynamic(`spec.${spec.key}.label`, spec.label);
+    const hint = spec.hint ? tDynamic(`spec.${spec.key}.hint`, spec.hint) : '';
     return (
       <div key={spec.key} className="space-y-1.5">
         <label htmlFor="setting-model-default" className="text-xs font-medium text-[var(--text-primary)]">
-          {spec.label}
+          {label}
         </label>
-        <SettingsModelPicker id="setting-model-default" label={spec.label} value={value}
+        <SettingsModelPicker id="setting-model-default" label={label} value={value}
           models={models} disabled={disabled} onChange={(next) => onDraftChange(spec.key, next)} />
-        {spec.hint && <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">{spec.hint}</p>}
+        {hint && <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">{hint}</p>}
         {sources?.[spec.key] === 'global' && (
-          <p className="text-[10.5px] text-[var(--text-muted)]">当前：{value || '自动'}</p>
+          <p className="text-[10.5px] text-[var(--text-muted)]">
+            {t('settings.general.currentModel', { value: value || t('common.auto') })}
+          </p>
         )}
       </div>
     );
@@ -111,10 +120,10 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           <div>
             <h3 className="text-[13px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
               <Palette className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-              <span>外观主题</span>
+              <span>{t('settings.general.themeTitle')}</span>
             </h3>
             <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
-              在浅色、深色之间切换，或跟随当前系统外观自动适配。
+              {t('settings.general.themeDesc')}
             </p>
           </div>
           <div className="shrink-0">
@@ -124,10 +133,32 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
 
         <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[var(--text-primary)]">主题风格</span>
-            <span className="text-[11px] text-[var(--text-muted)]">点击卡片即时切换浅/深协调配色</span>
+            <span className="text-xs font-medium text-[var(--text-primary)]">
+              {t('settings.general.themePresetLabel')}
+            </span>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              {t('settings.general.themePresetHint')}
+            </span>
           </div>
           <ThemePresetPicker />
+        </div>
+      </section>
+
+      {/* 界面语言（本地浏览器保存，切换立即生效） */}
+      <section className="py-5 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="text-[13px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+              <Languages className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+              <span>{t('settings.general.localeTitle')}</span>
+            </h3>
+            <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
+              {t('settings.general.localeDesc')}
+            </p>
+          </div>
+          <div className="shrink-0 max-w-full">
+            <LocaleSwitcher size="sm" />
+          </div>
         </div>
       </section>
 
@@ -137,9 +168,11 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
       {/* 模型默认配置 */}
       <section className="py-5 space-y-4">
         <div>
-          <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">模型与默认行为</h3>
+          <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">
+            {t('settings.general.modelBehaviorTitle')}
+          </h3>
           <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
-            新对话将使用以下默认配置；你仍可在具体对话窗口中随时切换模型。
+            {t('settings.general.modelBehaviorDesc')}
           </p>
         </div>
         <div className="space-y-4">
@@ -161,10 +194,9 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           )}
         </div>
         {specs.length === 0 && (
-          <p className="text-[11px] text-[var(--text-muted)]">暂无可用的通用设置项。</p>
+          <p className="text-[11px] text-[var(--text-muted)]">{t('settings.general.empty')}</p>
         )}
       </section>
-
     </div>
   );
 };

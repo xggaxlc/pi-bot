@@ -3,7 +3,8 @@ import { FileText, Image as ImageIcon, Loader2, RotateCcw, X } from 'lucide-reac
 import { Hint } from '../../components/Tooltip';
 import type { LightboxImage } from '../dialogs/ImageLightbox';
 import { MAX_IMAGE_EDGE } from '../../lib/attachments';
-import { PREPARING_LABEL, type PendingAttachment } from '../../lib/attachmentQueue';
+import { type PendingAttachment } from '../../lib/attachmentQueue';
+import { useI18n } from '../../lib/i18n';
 
 export interface PendingAttachmentListProps {
   items: readonly PendingAttachment[];
@@ -45,6 +46,7 @@ export const PendingAttachmentList: React.FC<PendingAttachmentListProps> = React
   onRetryUpload,
   onOpenLightbox,
 }) => {
+  const { t } = useI18n();
   const previewable = useMemo(
     () => items.filter((item) => item.kind === 'image' && item.previewUrl && !brokenPreviews[item.id]),
     [items, brokenPreviews],
@@ -66,7 +68,7 @@ export const PendingAttachmentList: React.FC<PendingAttachmentListProps> = React
           >
             <span className="relative inline-flex flex-shrink-0" data-preparing={preparing ? 'true' : undefined}>
               {hasPreview ? (
-                <Hint label="点击查看大图">
+                <Hint label={t('chat.attach.zoomTitle')}>
                   <button
                     type="button"
                     onClick={() => {
@@ -75,7 +77,7 @@ export const PendingAttachmentList: React.FC<PendingAttachmentListProps> = React
                       }
                     }}
                     className="cursor-zoom-in block flex-shrink-0"
-                    aria-label={`查看图片 ${item.file.name}`}
+                    aria-label={t('chat.attach.viewImageAria', { name: item.file.name })}
                   >
                     <img
                       src={item.previewUrl}
@@ -105,13 +107,13 @@ export const PendingAttachmentList: React.FC<PendingAttachmentListProps> = React
                 className="shrink-0 rounded-full bg-[var(--bg-hover)] px-1.5 text-[10px] leading-4 text-[var(--text-muted)]"
                 role="status"
               >
-                {PREPARING_LABEL}
+                {t('chat.attach.preparing')}
               </span>
             )}
             {!preparing && item.shrunk && (
-              <Hint label={`已自动等比压缩到 ${MAX_IMAGE_EDGE}px 以内`}>
+              <Hint label={t('chat.attach.shrunkTooltip', { edge: MAX_IMAGE_EDGE })}>
                 <span className="shrink-0 rounded-full bg-[var(--accent-brand-soft)] px-1.5 text-[10px] leading-4 font-medium text-[var(--accent-brand-fill,var(--accent-brand))]">
-                  已压缩
+                  {t('chat.attach.shrunkBadge')}
                 </span>
               </Hint>
             )}
@@ -122,17 +124,17 @@ export const PendingAttachmentList: React.FC<PendingAttachmentListProps> = React
             )}
             {!preparing && item.uploadStatus === 'error' && (
               <>
-                <Hint label={item.uploadError || '上传失败'}>
+                <Hint label={item.uploadError || t('chat.attach.uploadFailed')}>
                   <span className="shrink-0 rounded-full bg-rose-500/12 px-1.5 text-[10px] leading-4 text-rose-600 dark:text-rose-400">
-                    失败
+                    {t('chat.attach.failedBadge')}
                   </span>
                 </Hint>
-                <Hint label="重试上传">
+                <Hint label={t('chat.attach.retryUpload')}>
                   <button
                     type="button"
                     onClick={() => onRetryUpload(item.id)}
                     className="w-5 h-5 rounded-full flex items-center justify-center text-rose-600 dark:text-rose-400 hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                    aria-label={`重试上传 ${item.file.name}`}
+                    aria-label={t('chat.attach.retryUploadAria', { name: item.file.name })}
                   >
                     <RotateCcw className="w-3 h-3" />
                   </button>
@@ -143,7 +145,7 @@ export const PendingAttachmentList: React.FC<PendingAttachmentListProps> = React
               type="button"
               onClick={() => onRemove(item.id)}
               className="w-5 h-5 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-              aria-label={`移除 ${item.file.name}`}
+              aria-label={t('chat.attach.removeAria', { name: item.file.name })}
             >
               <X className="w-3 h-3" />
             </button>

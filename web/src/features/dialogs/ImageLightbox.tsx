@@ -5,6 +5,7 @@ import { Hint } from '../../components/Tooltip';
 import { attachmentDownloadHref } from '../../lib/attachments';
 import { usePresence, usePresenceValue } from '../../lib/usePresence';
 import { cn } from '../../lib/utils';
+import { useI18n } from '../../lib/i18n';
 
 export interface LightboxImage {
   url: string;
@@ -28,6 +29,7 @@ interface ImageLightboxProps {
  * 遮罩整屏当内容区，点空白处关闭；点图片/按钮不会冒泡成关闭。
  */
 export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onIndexChange }) => {
+  const { t } = useI18n();
   const open = index !== null && images.length > 0;
   const { present, visible } = usePresence(open, 150);
   const currentTarget = index !== null && images[index] ? { image: images[index], index } : null;
@@ -88,12 +90,12 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
             }
           }}
         >
-          <Dialog.Title className="sr-only">{current?.name || '查看图片'}</Dialog.Title>
+          <Dialog.Title className="sr-only">{current?.name || t('dialogs.lightbox.aria')}</Dialog.Title>
 
           {/* 右上角：原图 / 关闭 */}
           <div className="absolute top-3 right-3 flex items-center gap-1.5 z-10 pt-safe pr-safe">
             {current && (
-              <Hint label="在新标签打开原图">
+              <Hint label={t('dialogs.lightbox.openNewTab')}>
                 <a
                   href={attachmentDownloadHref(displayUrl, current.name)}
                   target="_blank"
@@ -101,14 +103,14 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
                   className="inline-flex items-center gap-1.5 px-3 h-8 rounded-full border border-white/25 bg-black/65 text-white shadow-md backdrop-blur-md hover:bg-black/85 transition-colors text-[11px] font-medium"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">原图</span>
+                  <span className="hidden sm:inline">{t('dialogs.lightbox.original')}</span>
                 </a>
               </Hint>
             )}
             <Dialog.Close asChild>
               <button
                 type="button"
-                aria-label="关闭"
+                aria-label={t('common.close')}
                 className="w-8 h-8 rounded-full flex items-center justify-center border border-white/25 bg-black/65 text-white shadow-md backdrop-blur-md hover:bg-black/85 transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -119,7 +121,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
           {multiple && (
             <button
               type="button"
-              aria-label="上一张"
+              aria-label={t('dialogs.lightbox.prev')}
               onClick={() => move(-1)}
               className="absolute left-2 sm:left-4 z-10 w-10 h-10 rounded-full flex items-center justify-center border border-white/25 bg-black/65 text-white shadow-md backdrop-blur-md hover:bg-black/85 transition-colors cursor-pointer"
             >
@@ -142,7 +144,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
           {multiple && (
             <button
               type="button"
-              aria-label="下一张"
+              aria-label={t('dialogs.lightbox.next')}
               onClick={() => move(1)}
               className="absolute right-2 sm:right-4 z-10 w-10 h-10 rounded-full flex items-center justify-center border border-white/25 bg-black/65 text-white shadow-md backdrop-blur-md hover:bg-black/85 transition-colors cursor-pointer"
             >

@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { modelVisibilityKey } from '../../../src/contracts/model-visibility.js';
 import type { ModelInfo } from '../types';
 import { groupModelOptions } from './modelGroups';
@@ -5,7 +6,9 @@ import { modelKey } from './modelIdentity';
 
 /** 被可见性设置藏起来、但当前会话正在用的模型：单独成组钉在菜单顶部。 */
 export const CURRENT_MODEL_GROUP = '__current__';
-export const CURRENT_MODEL_LABEL = '当前使用';
+export function getCurrentModelLabel(): string {
+  return t('dialogs.modelSelector.currentTag');
+}
 
 export interface MenuModelGroup<T> {
   provider: string;
@@ -33,5 +36,5 @@ export function buildMenuGroups<T extends Pick<ModelInfo, 'id' | 'name' | 'provi
   const current = currentModelKey ? models.find((model) => modelKey(model) === currentModelKey) : undefined;
   if (!current || allowed.has(modelVisibilityKey(current))) return groups;
 
-  return [{ provider: CURRENT_MODEL_GROUP, label: CURRENT_MODEL_LABEL, models: [current] }, ...groups];
+  return [{ provider: CURRENT_MODEL_GROUP, label: getCurrentModelLabel(), models: [current] }, ...groups];
 }

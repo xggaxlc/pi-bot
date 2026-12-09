@@ -37,6 +37,7 @@ import { Hint } from '../../components/Tooltip';
 import { compactionHintText, pickCompactionHint } from '../../lib/compactionHint';
 import { findUnreadDividerTarget } from '../../lib/unreadAnchor';
 import { AlertTriangle, Zap, X } from 'lucide-react';
+import { useI18n } from '../../lib/i18n';
 
 /**
  * `describeBotMessage` / `shouldRenderChatEntry` 的实现搬到了 `ChatEntryRow`（W-c 第三刀：行要能单独 memo），
@@ -127,6 +128,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   extensions,
   onExtCardUpdated,
 }) => {
+  const { t, locale } = useI18n();
   const [expandedReports, setExpandedReports] = useState<Record<string, boolean>>({});
   const [expandedWorkCards, setExpandedWorkCards] = useState<Record<string, boolean>>({});
   /**
@@ -210,7 +212,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
       setStopError((prev) => {
         const next = { ...prev };
         if (result.ok) delete next[taskId];
-        else next[taskId] = result.message ?? '没停下来，稍后再试。';
+        else next[taskId] = result.message ?? t('chat.msgList.stopTimedOut');
         return next;
       });
     },
@@ -252,7 +254,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
 
   // 一项工作一张卡（W-h0）：按 `entry.taskId` 把派单 / task-card / 回执 / 进展折成一张卡。
   // 纯函数在 `lib/workCard.ts`（根测试直接跑），这里只管画：组内第一条画卡，其余不再单独成行。
-  const workCards = useMemo(() => buildWorkCardLayout(shownEntries, tasks), [shownEntries, tasks]);
+  const workCards = useMemo(() => buildWorkCardLayout(shownEntries, tasks), [shownEntries, tasks, locale]);
   // 右侧栏分身区尚未打开过且时间线里已有分身卡时，单次补拉该 Bot 的分身运行快照，确保卡片能显示模型/思考等级/上下文大小。
   useEffect(() => {
     if (!activeBotId || transcriptLoading || subagentRuns !== undefined || fetchedSubagentsRef.current.has(activeBotId)) {
@@ -301,7 +303,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
       ...reportStacks.stacks.keys(),
     ]);
     return buildProcessGroupLayout(shownEntries, preHidden, { showThinking, showTools });
-  }, [shownEntries, workCards.hidden, workCards.anchors, reportStacks.folded, reportStacks.stacks, showThinking, showTools]);
+  }, [shownEntries, workCards.hidden, workCards.anchors, reportStacks.folded, reportStacks.stacks, showThinking, showTools, locale]);
   /**
    * 行模型（W-c 第三刀）：哪一行画成什么，全在这个纯函数里算好 —— 父组件的 map 里只剩拼 props。
    * `entries` 是原始数组：派单折叠要看「上一条」，而补丁只换内容不增删，两个数组下标一一对应。
@@ -382,16 +384,16 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           </div>
         )}
         <h3 className="font-semibold text-[var(--text-primary)] text-sm mb-1.5 tracking-tight">
-          {allBots.length === 0 ? '还没有 Bot' : `向 ${activeBot?.name || 'Bot'} 发起对话`}
+          {allBots.length === 0 ? t('chat.msgList.emptyNoBotsTitle') : t('chat.msgList.emptyChatTitle', { name: activeBot?.name || 'Bot' })}
         </h3>
         <p className="text-xs text-[var(--text-muted)] max-w-sm leading-relaxed">
           {allBots.length === 0
-            ? '先在侧栏创建一个 Bot，再开始对话。'
-            : `这是与 ${activeBot?.name || 'Bot'} 的对话，还没有消息。它执行的协作任务会记录在下方。`}
+            ? t('chat.msgList.emptyNoBotsDesc')
+            : t('chat.msgList.emptyChatDesc', { name: activeBot?.name || 'Bot' })}
         </p>
         {recentBotTasks.length > 0 && (
           <div className="max-w-md w-full mt-6 space-y-1.5 text-left">
-            <div className="text-[11px] font-medium text-[var(--text-muted)] px-1">最近协作任务</div>
+            <div className="text-[11px] font-medium text-[var(--text-muted)] px-1">{t('chat.msgList.recentTasks')}</div>
             {recentBotTasks.map((task) => {
               return (
                 <Hint key={task.id} label={task.title}>
@@ -420,7 +422,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
     <>
       {earlierStatus === 'loading' && (
         <div className="text-center text-[11px] text-[var(--text-muted)] select-none" role="status">
-          正在加载更早的消息…
+          {t('chat.msgList.loadingEarlier')}
         </div>
       )}
       {earlierStatus === 'more' && onLoadEarlier && (
@@ -430,13 +432,13 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
             onClick={() => void onLoadEarlier()}
             className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer py-0.5 px-2"
           >
-            加载更早的消息
+            {t('chat.msgList.loadEarlier')}
           </button>
         </div>
       )}
       {earlierStatus === 'exhausted' && (
         <div className="text-center text-[11px] text-[var(--text-muted)] select-none" role="note">
-          没有更早的消息了
+          {t('chat.msgList.noMoreMessages')}
         </div>
       )}
       {rows.map((row, idx) => (
@@ -444,14 +446,14 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           {unreadDivider && unreadDivider.rowKey === row.rowKey ? (
             <div
               role="separator"
-              aria-label={unreadDivider.truncatedBeforeWindow ? '更早还有未读消息，以下为最近未读' : '以下为未读消息'}
+              aria-label={unreadDivider.truncatedBeforeWindow ? t('chat.msgList.unreadPartialAria') : t('chat.msgList.unreadAria')}
               data-unread-divider="true"
               data-unread-seq={unreadDivider.firstUnreadSeq}
               className="w-full flex items-center gap-3 py-1.5 my-1 select-none"
             >
               <div className="flex-1 h-px bg-rose-500/30 dark:bg-rose-400/30" />
               <span className="flex-shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-medium text-rose-600 dark:text-rose-300 bg-rose-500/10 border border-rose-500/20">
-                {unreadDivider.truncatedBeforeWindow ? '更早还有未读消息 · 以下为最近未读' : '以下为未读消息'}
+                {unreadDivider.truncatedBeforeWindow ? t('chat.msgList.unreadPartialLabel') : t('chat.msgList.unreadLabel')}
               </span>
               <div className="flex-1 h-px bg-rose-500/30 dark:bg-rose-400/30" />
             </div>
@@ -515,8 +517,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
         <Hint
           label={
             compactionFailed
-              ? `压缩失败：${liveState?.compactionFailure?.error || compaction.error || '未知原因'}${
-                  compaction.attempt && compaction.attempt > 1 ? `（第 ${compaction.attempt} 次重试）` : ''
+              ? `${t('chat.msgList.compactionFailedPrefix', { reason: liveState?.compactionFailure?.error || compaction.error || t('chat.msgList.unknownReason') })}${
+                  compaction.attempt && compaction.attempt > 1 ? t('chat.msgList.compactionRetryAttempt', { n: compaction.attempt }) : ''
                 }`
               : compactionText
           }
@@ -535,13 +537,13 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
             )}
             <span className="truncate">{compactionText}</span>
             {compaction.attempt && compaction.attempt > 1 && (
-              <span className="flex-shrink-0 opacity-70">第 {compaction.attempt} 次</span>
+              <span className="flex-shrink-0 opacity-70">{t('chat.msgList.attemptBadge', { n: compaction.attempt })}</span>
             )}
             {compactionFailed && onDismissCompactionError && compactionFailure && (
               <button
                 type="button"
                 onClick={() => onDismissCompactionError(compactionFailure.error)}
-                aria-label="忽略这条压缩失败"
+                aria-label={t('chat.msgList.dismissCompactionError')}
                 className="ml-auto flex-shrink-0 rounded p-0.5 text-rose-500 hover:text-rose-700 dark:hover:text-rose-200 hover:bg-rose-500/15 transition-colors cursor-pointer"
               >
                 <X className="w-3 h-3" />

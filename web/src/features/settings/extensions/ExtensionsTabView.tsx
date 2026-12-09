@@ -11,6 +11,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { ExtensionsTabViewProps } from './types';
+import { useI18n } from '../../../lib/i18n';
 import { ExtensionCard } from './ExtensionCard';
 import { GitImportForm } from './GitImportForm';
 
@@ -48,6 +49,7 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
   onRequestDelete,
   onConfirmDelete,
 }) => {
+  const { t } = useI18n();
   const anyImporting = importing || importingSource !== null;
   const importingZip = importingSource ? importingSource === 'zip' : importing;
   const importingGit = importingSource ? importingSource === 'git' : importing;
@@ -59,10 +61,10 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
       <div>
         <h2 className="text-sm font-semibold text-[var(--text-primary)] tracking-tight flex items-center gap-1.5">
           <Puzzle className="w-4 h-4 text-[var(--text-secondary)]" />
-          <span>功能扩展</span>
+          <span>{t('ext.tab.title')}</span>
         </h2>
         <p className="text-[11.5px] text-[var(--text-muted)] mt-0.5 leading-relaxed">
-          安装外部扩展包或让智能体为你定制新扩展：支持消息底栏指标、交互卡片、工作台面板与自定义工具。
+          {t('ext.tab.desc')}
         </p>
       </div>
 
@@ -72,8 +74,8 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
           onClick={onReload}
           disabled={reloading || loading}
           className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          title="重新扫描扩展目录"
-          aria-label="重新扫描扩展目录"
+          title={t('ext.tab.rescanTitle')}
+          aria-label={t('ext.tab.rescanTitle')}
         >
           <RefreshCw className={`w-3.5 h-3.5 ${reloading ? 'animate-spin' : ''}`} />
         </button>
@@ -86,7 +88,7 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
             className="px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
           >
             {importingGit ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <GitBranch className="w-3.5 h-3.5" />}
-            <span>{importingGit ? '导入中…' : '从 Git 导入'}</span>
+            <span>{importingGit ? t('ext.tab.importing') : t('ext.tab.importGit')}</span>
           </button>
         )}
         <button
@@ -96,7 +98,7 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
           className="px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] hover:opacity-90 text-[var(--accent-brand-fg)] text-xs font-medium flex items-center gap-1.5 shadow-[var(--shadow-xs)] transition-opacity disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
         >
           {importingZip ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-          <span>{importingZip ? '导入中…' : '导入 .zip'}</span>
+          <span>{importingZip ? t('ext.tab.importing') : t('ext.tab.importZip')}</span>
         </button>
       </div>
     </div>
@@ -121,9 +123,9 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
       >
         <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
         <div>
-          <div className="font-medium">安全模式已开启（PI_BOT_SAFE_MODE=1）</div>
+          <div className="font-medium">{t('ext.tab.safeTitle')}</div>
           <div className="text-[11px] opacity-90 mt-0.5">
-            当前已跳过加载所有用户功能扩展，平台核心不受影响。排查完异常扩展后取消该环境变量重启即可恢复。
+            {t('ext.tab.safeDesc')}
           </div>
         </div>
       </div>
@@ -133,7 +135,7 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
     <div className="px-3 py-2 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-elevated)_60%,transparent)] flex items-start gap-2 text-[11px] text-[var(--text-muted)] leading-relaxed">
       <Shield className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--text-secondary)]" />
       <span>
-        扩展在独立子进程中运行以保证平台稳定；Node 扩展代码以当前用户权限执行，请只安装信任来源或由你确认的扩展。扩展工具的审批行为遵循「安全」页签的全局预设（严格 / 标准 / 放行）。
+        {t('ext.tab.securityNote')}
       </span>
     </div>
 
@@ -152,7 +154,7 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
           onClick={onReload}
           className="underline hover:no-underline font-medium text-xs shrink-0 cursor-pointer"
         >
-          重试
+          {t('common.retry')}
         </button>
       </div>
     )}
@@ -171,7 +173,7 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
     {loading && extensions.length === 0 ? (
       <div className="py-10 flex items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
         <Loader2 className="w-4 h-4 animate-spin" />
-        <span>正在读取功能扩展…</span>
+        <span>{t('ext.tab.loading')}</span>
       </div>
     ) : extensions.length === 0 ? (
       <div
@@ -179,9 +181,9 @@ export const ExtensionsTabView: React.FC<ExtensionsTabViewProps> = ({
         className="py-10 px-4 rounded-[var(--radius-lg)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] text-center space-y-2"
       >
         <Puzzle className="w-6 h-6 mx-auto text-[var(--text-muted)] opacity-70" />
-        <div className="text-xs font-medium text-[var(--text-primary)]">尚未安装任何功能扩展</div>
+        <div className="text-xs font-medium text-[var(--text-primary)]">{t('ext.tab.emptyTitle')}</div>
         <p className="text-[11.5px] text-[var(--text-muted)] max-w-md mx-auto leading-relaxed">
-          你可以点击右上角「导入 .zip」或「从 Git 导入」安装外部扩展，也可以直接在对话中让智能体按你的想法编写并启用新扩展。
+          {t('ext.tab.emptyDesc')}
         </p>
       </div>
     ) : (

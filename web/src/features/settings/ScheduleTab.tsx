@@ -12,6 +12,7 @@ import {
 import type { ScheduleAction, ScheduleRunsEntry, ScheduleTabState } from '../../lib/scheduleTab';
 import type { BotAvatar, ScheduledTask } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
+import { useI18n } from '../../lib/i18n';
 
 /**
  * W-j 全局定时任务页（R-09 / D199）：设置里的一个**页签**，把那四条现成路由画成一张跨 Bot 的总表。
@@ -44,10 +45,8 @@ export interface ScheduleTableViewProps {
   onAction?: (id: string, action: ScheduleAction) => void;
 }
 
-const STATE_BADGE: Record<string, string> = {
-  执行中: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/25',
-  启用中: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
-};
+const STATE_BADGE_RUNNING = 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/25';
+const STATE_BADGE_ENABLED = 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/25';
 
 const META_ROW = 'flex items-center justify-between gap-2 tabular-nums';
 const ACTION_BUTTON =
@@ -63,10 +62,11 @@ const Meta: React.FC<{ label: string; value: string; testId?: string }> = ({ lab
 
 /** 展开后的运行记录：三种状态各一句人话，都不占版式。 */
 const RunsList: React.FC<{ entry?: ScheduleRunsEntry; timezone: string }> = ({ entry, timezone }) => {
+  const { t } = useI18n();
   if (!entry || entry.status === 'loading') {
     return (
       <p className="text-[10.5px] text-[var(--text-muted)]" data-testid="schedule-runs-loading">
-        正在读运行记录…
+        {t('settings.schedule.runsLoading')}
       </p>
     );
   }
@@ -80,7 +80,7 @@ const RunsList: React.FC<{ entry?: ScheduleRunsEntry; timezone: string }> = ({ e
   if (entry.runs.length === 0) {
     return (
       <p className="text-[10.5px] text-[var(--text-muted)]" data-testid="schedule-runs-empty">
-        还没有运行记录。
+        {t('settings.schedule.runsEmpty')}
       </p>
     );
   }
@@ -91,8 +91,8 @@ const RunsList: React.FC<{ entry?: ScheduleRunsEntry; timezone: string }> = ({ e
         return (
           <li key={run.id} className="flex items-center justify-between gap-2 text-[10.5px] tabular-nums">
             <span className="truncate text-[var(--text-secondary)]">
-              {formatScheduleTime(run.scheduledAt ?? run.startedAt, timezone) || '时间未知'}
-              <span className="ml-1 text-[9.5px] text-[var(--text-muted)]">{run.trigger === 'manual' ? '手动' : '定时'}</span>
+              {formatScheduleTime(run.scheduledAt ?? run.startedAt, timezone) || t('settings.schedule.timeUnknown')}
+              <span className="ml-1 text-[9.5px] text-[var(--text-muted)]">{run.trigger === 'manual' ? t('settings.schedule.triggerManual') : t('settings.schedule.triggerCron')}</span>
             </span>
             <span className={failed ? 'text-rose-600 dark:text-rose-400' : 'text-[var(--text-muted)]'}>
               {reportStatusLabel(run.status)}
@@ -115,13 +115,14 @@ export const ScheduleTableView: React.FC<ScheduleTableViewProps> = ({
   onToggleRuns,
   onAction,
 }) => {
+  const { t } = useI18n();
   return (
     <div className="space-y-3" data-testid="schedule-section">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <h3 className="text-xs font-semibold text-[var(--text-primary)]">定时任务</h3>
+          <h3 className="text-xs font-semibold text-[var(--text-primary)]">{t('settings.schedule.title')}</h3>
           <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
-            所有 Bot 的计划都在这里。暂停只停自动触发，不影响「立即运行」；运行记录在展开时才读。
+            {t('settings.schedule.subtitle')}
           </p>
         </div>
         <button
@@ -130,13 +131,13 @@ export const ScheduleTableView: React.FC<ScheduleTableViewProps> = ({
           className="flex shrink-0 items-center gap-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
         >
           <RefreshCw className="h-3 w-3" />
-          刷新
+          {t('common.refresh')}
         </button>
       </div>
 
       {state.status === 'loading' ? (
         <p className="text-[11px] text-[var(--text-muted)]" data-testid="schedule-loading">
-          正在读定时任务…
+          {t('settings.schedule.loading')}
         </p>
       ) : state.status === 'error' ? (
         <div className="flex items-start gap-1.5" data-testid="schedule-error">
@@ -150,7 +151,7 @@ export const ScheduleTableView: React.FC<ScheduleTableViewProps> = ({
               onClick={() => onReload?.()}
               className="mt-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[10.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
-              重新读取
+              {t('settings.reload')}
             </button>
           </div>
         </div>
@@ -160,9 +161,9 @@ export const ScheduleTableView: React.FC<ScheduleTableViewProps> = ({
           data-testid="schedule-empty"
         >
           <CalendarClock className="mb-1 h-5 w-5 text-[var(--text-muted)] opacity-60" />
-          <p className="text-xs font-medium text-[var(--text-secondary)]">还没有任何定时计划。</p>
+          <p className="text-xs font-medium text-[var(--text-secondary)]">{t('settings.schedule.emptyTitle')}</p>
           <p className="mt-0.5 text-[10.5px] leading-relaxed text-[var(--text-muted)]">
-            在侧栏 Bot 的「定时任务」里点「新建」，或直接在聊天里说「每天早上 9 点帮我巡检并汇报」。
+            {t('settings.schedule.emptyHint')}
           </p>
         </div>
       ) : (
@@ -202,6 +203,7 @@ const ScheduleRow: React.FC<{
   onToggleRuns?: (id: string) => void;
   onAction?: (id: string, action: ScheduleAction) => void;
 }> = ({ plan, botName, botAvatar, expanded, runs, busy, actionError, onToggleRuns, onAction }) => {
+  const { t } = useI18n();
   const status = scheduleStateLabel(plan);
   return (
     <div
@@ -233,7 +235,7 @@ const ScheduleRow: React.FC<{
         </div>
         <span
           className={`shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-medium ${
-            STATE_BADGE[status] ?? 'border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-muted)]'
+            plan.runningRunId ? STATE_BADGE_RUNNING : plan.enabled ? STATE_BADGE_ENABLED : 'border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-muted)]'
           }`}
         >
           {status}
@@ -241,9 +243,9 @@ const ScheduleRow: React.FC<{
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-3 gap-y-0.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[10.5px]">
-        <Meta label="下次触发" value={scheduleNextLabel(plan)} testId="schedule-next" />
-        <Meta label="上次执行" value={scheduleLastLabel(plan)} testId="schedule-last" />
-        <Meta label="累计次数" value={`${plan.runCount} 次`} testId="schedule-count" />
+        <Meta label={t('settings.schedule.nextMeta')} value={scheduleNextLabel(plan)} testId="schedule-next" />
+        <Meta label={t('settings.schedule.lastMeta')} value={scheduleLastLabel(plan)} testId="schedule-last" />
+        <Meta label={t('settings.schedule.countMeta')} value={t('settings.schedule.countValue', { count: plan.runCount })} testId="schedule-count" />
       </div>
 
       <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-1.5">
@@ -266,7 +268,7 @@ const ScheduleRow: React.FC<{
             data-testid="schedule-run"
           >
             <RefreshCw className="h-2.5 w-2.5" />
-            <span>立即运行</span>
+            <span>{t('settings.schedule.runNow')}</span>
           </button>
         </div>
         <button
@@ -277,7 +279,7 @@ const ScheduleRow: React.FC<{
           data-testid="schedule-runs-toggle"
         >
           <History className="h-3 w-3" />
-          <span>运行记录</span>
+          <span>{t('settings.schedule.runsToggle')}</span>
           <ChevronDown className={`h-3 w-3 transition-transform ${expanded ? 'rotate-180' : ''}`} />
         </button>
       </div>

@@ -29,35 +29,37 @@ import {
   testAcpAgent,
   upsertAcpAgent,
 } from '../../lib/api';
+import { useI18n, type MessageKey } from '../../lib/i18n';
 import type { AcpAgentStatus, AcpPermissionMode } from '../../types';
 import { Switch } from '../../ui/Switch';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { AcpAuthModal } from './AcpAuthModal';
 import { EditAcpModal } from './EditAcpModal';
-import { ACP_PRESETS, type AcpPreset } from './acp/presets';
+import { getAcpPresets, type AcpPreset } from './acp/presets';
 
 export interface AcpTestResult {
   ok: boolean;
   msg: string;
 }
 
-const PERMISSION_LABEL: Record<AcpPermissionMode, string> = {
-  follow_policy: '跟随平台策略',
-  ask: '每次询问',
-  auto_allow: '自动允许',
-  read_only: '仅只读',
-  deny_all: '全部拒绝',
+const PERMISSION_LABEL_KEY: Record<AcpPermissionMode, MessageKey> = {
+  follow_policy: 'acp.perm.follow_policy',
+  ask: 'acp.perm.ask',
+  auto_allow: 'acp.perm.auto_allow',
+  read_only: 'acp.perm.read_only',
+  deny_all: 'acp.perm.deny_all',
 };
 
 const AcpCardUsageButton: React.FC<{ agentId: string }> = ({ agentId }) => {
+  const { t } = useI18n();
   const { loading } = useAcpUsageState(agentId);
   return (
     <button
       type="button"
       onClick={() => void triggerAcpUsageFetch(agentId)}
       disabled={loading}
-      aria-label="查看订阅额度"
-      title="查看订阅额度"
+      aria-label={t('acp.quotaAria')}
+      title={t('acp.quotaAria')}
       className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
     >
       {loading ? (
@@ -65,7 +67,7 @@ const AcpCardUsageButton: React.FC<{ agentId: string }> = ({ agentId }) => {
       ) : (
         <BarChart3 className="w-3 h-3" />
       )}
-      <span>额度</span>
+      <span>{t('acp.quotaBtn')}</span>
     </button>
   );
 };
@@ -110,16 +112,19 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
   onToggleEnabled,
   onAuthLogin,
   onAuthLogout,
-}) => (
+}) => {
+  const { t } = useI18n();
+  const presets = getAcpPresets();
+  return (
   <div className="space-y-3">
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2.5 border-b border-[var(--border-subtle)]">
       <div>
         <h2 className="text-sm font-semibold text-[var(--text-primary)] tracking-tight flex items-center gap-1.5">
           <Bot className="w-4 h-4 text-[var(--text-secondary)]" />
-          <span>外部智能体 (ACP)</span>
+          <span>{t('acp.title')}</span>
         </h2>
         <p className="text-[11.5px] text-[var(--text-muted)] mt-0.5 leading-relaxed">
-          通过 Agent Client Protocol 挂载官方编码智能体（如 Google Antigravity、OpenAI Codex、CodeBuddy Code），Bot 可将复杂编码任务整体委派给它执行。
+          {t('acp.subtitle')}
         </p>
       </div>
 
@@ -129,8 +134,8 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
           onClick={onRefresh}
           disabled={refreshing || loading}
           className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          title="刷新智能体列表"
-          aria-label="刷新智能体列表"
+          title={t('acp.refreshList')}
+          aria-label={t('acp.refreshList')}
         >
           <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
         </button>
@@ -140,7 +145,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
-          <span>添加智能体</span>
+          <span>{t('acp.addAgent')}</span>
         </button>
       </div>
     </div>
@@ -161,27 +166,25 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
     */}
     <div className="p-2.5 rounded-[var(--radius-md)] bg-amber-50 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/50 flex items-start gap-2 text-amber-800 dark:text-amber-300 text-[11px] leading-relaxed">
       <Shield className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-      <span>
-        委派是高信任操作：外部智能体以<strong className="font-semibold">当前用户身份</strong>在本机运行，能读写文件、执行命令、访问网络，不受平台沙箱与凭据隔离保护；每次委派都需要你审批。请不要把密钥、令牌或私密数据写进委派内容；一份个人授权（如 Antigravity）只供一个用户使用，不要多人共享或转作通用模型代理。
-      </span>
+      <span>{t('acp.trustWarning')}</span>
     </div>
 
     {loading ? (
       <div className="py-10 flex items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
         <Loader2 className="w-4 h-4 animate-spin" />
-        <span>读取外部 ACP 智能体配置…</span>
+        <span>{t('acp.loading')}</span>
       </div>
     ) : agents.length === 0 ? (
       <div className="rounded-[var(--radius-lg)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-4 space-y-3">
         <div className="text-center space-y-1">
-          <p className="text-xs font-medium text-[var(--text-primary)]">尚未接入外部 ACP 智能体</p>
+          <p className="text-xs font-medium text-[var(--text-primary)]">{t('acp.emptyTitle')}</p>
           <p className="text-[11px] text-[var(--text-muted)]">
-            点击下方官方预设即可一键接入，接入后按提示点「授权登录」即可使用；也可点右上角自定义配置。
+            {t('acp.emptyDesc')}
           </p>
         </div>
 
         <div className="space-y-2">
-          {ACP_PRESETS.map((preset) => {
+          {presets.map((preset) => {
             const isAdding = addingPresetId === preset.id;
             return (
               <div
@@ -195,7 +198,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                     </span>
                     {preset.recommended && (
                       <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[color-mix(in_srgb,var(--accent-brand)_12%,transparent)] text-[var(--accent-brand)]">
-                        推荐
+                        {t('acp.auth.recommended')}
                       </span>
                     )}
                     <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--bg-surface-2)] text-[var(--text-muted)]">
@@ -218,7 +221,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                   ) : (
                     <Plus className="w-3 h-3" />
                   )}
-                  <span>{isAdding ? '添加中…' : '一键添加'}</span>
+                  <span>{isAdding ? t('acp.adding') : t('acp.quickAdd')}</span>
                 </button>
               </div>
             );
@@ -262,28 +265,28 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                     {!enabled ? (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-muted)] border border-[var(--border-subtle)]">
                         <span className="w-1.5 h-1.5 rounded-full bg-[var(--border-strong)]" />
-                        <span>已禁用</span>
+                        <span>{t('acp.badgeDisabled')}</span>
                       </span>
                     ) : agent.needsAuth ? (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-amber-50 text-amber-700 border border-amber-200/70 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/60">
                         <KeyRound className="w-2.5 h-2.5" />
-                        <span>待授权</span>
+                        <span>{t('acp.badgeNeedsAuth')}</span>
                       </span>
                     ) : agent.authenticated === true && agent.connected ? (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/70 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                        <span>已就绪</span>
+                        <span>{t('acp.badgeReady')}</span>
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-muted)] border border-[var(--border-subtle)]">
                         <span className="w-1.5 h-1.5 rounded-full bg-[var(--border-strong)]" />
-                        <span>{agent.error ? '连接异常' : '未检测'}</span>
+                        <span>{agent.error ? t('acp.badgeErr') : t('acp.badgeUnchecked')}</span>
                       </span>
                     )}
 
                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)]">
                       <Shield className="w-2.5 h-2.5" />
-                      <span>{PERMISSION_LABEL[agent.permissionMode]}</span>
+                      <span>{t(PERMISSION_LABEL_KEY[agent.permissionMode])}</span>
                     </span>
                   </div>
 
@@ -298,7 +301,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                     <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
                       {agent.agentInfo?.version && (
                         <span className="text-[10px] text-[var(--text-muted)]">
-                          版本 {agent.agentInfo.version}
+                          {t('acp.versionLabel', { ver: agent.agentInfo.version })}
                         </span>
                       )}
                       {agent.models.slice(0, 4).map((m) => (
@@ -311,7 +314,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                       ))}
                       {agent.models.length > 4 && (
                         <span className="text-[10px] text-[var(--text-muted)]">
-                          +{agent.models.length - 4} 个模型
+                          {t('acp.moreModels', { count: agent.models.length - 4 })}
                         </span>
                       )}
                     </div>
@@ -342,7 +345,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
 
                   {enabled && agent.needsAuth && !visibleTestResult && !agent.error && (
                     <p className="text-[11px] text-amber-600 dark:text-amber-400">
-                      需要登录账号后才能委派任务，请点击右侧「授权登录」。
+                      {t('acp.needLoginHint')}
                     </p>
                   )}
 
@@ -356,7 +359,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                     checked={enabled}
                     disabled={isToggling}
                     onCheckedChange={() => onToggleEnabled(agent)}
-                    aria-label={`${enabled ? '禁用' : '启用'} ${agent.name}`}
+                    aria-label={t(enabled ? 'acp.toggleDisable' : 'acp.toggleEnable', { name: agent.name })}
                   />
                   {enabled && (!isReady || agent.authMethods.length > 0) && (
                     <button
@@ -371,10 +374,10 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                       <KeyRound className="w-3 h-3" />
                       <span>
                         {agent.needsAuth
-                          ? '授权登录'
+                          ? t('acp.authBtn')
                           : agent.authenticated === true
-                            ? '重新授权'
-                            : '授权登录'}
+                            ? t('acp.reauthBtn')
+                            : t('acp.authBtn')}
                       </span>
                     </button>
                   )}
@@ -384,14 +387,14 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                       onClick={() => onAuthLogout(agent)}
                       disabled={isLoggingOut}
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
-                      title="退出登录"
+                      title={t('acp.logoutTitle')}
                     >
                       {isLoggingOut ? (
                         <Loader2 className="w-3 h-3 animate-spin" />
                       ) : (
                         <LogOut className="w-3 h-3" />
                       )}
-                      <span>退出</span>
+                      <span>{t('acp.logoutBtn')}</span>
                     </button>
                   )}
                   <button
@@ -405,7 +408,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                     ) : (
                       <RefreshCw className="w-3 h-3" />
                     )}
-                    <span>测试</span>
+                    <span>{t('acp.testBtn')}</span>
                   </button>
                   {isReady && agent.supportsUsage !== false && (
                     <AcpCardUsageButton agentId={agent.id} />
@@ -413,7 +416,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onEdit(agent)}
-                    aria-label={`编辑 ${agent.name}`}
+                    aria-label={t('acp.editAria', { name: agent.name })}
                     className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
                     <Pencil className="w-3 h-3" />
@@ -421,7 +424,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onDelete(agent)}
-                    aria-label={`删除 ${agent.name}`}
+                    aria-label={t('acp.deleteAria', { name: agent.name })}
                     className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-rose-600 hover:bg-[var(--bg-hover)] cursor-pointer"
                   >
                     <Trash2 className="w-3 h-3" />
@@ -434,11 +437,11 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
 
         {(() => {
           const configuredSet = new Set(agents.map((a) => a.id));
-          const remainingPresets = ACP_PRESETS.filter((preset) => !configuredSet.has(preset.id));
+          const remainingPresets = presets.filter((preset) => !configuredSet.has(preset.id));
           if (remainingPresets.length === 0) return null;
           return (
             <div className="pt-1 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3 py-2">
-              <span className="text-[11px] text-[var(--text-muted)]">还可快速接入官方预设：</span>
+              <span className="text-[11px] text-[var(--text-muted)]">{t('acp.morePresets')}</span>
               <div className="flex items-center gap-1.5 flex-wrap">
                 {remainingPresets.map((preset) => {
                   const isAdding = addingPresetId === preset.id;
@@ -455,7 +458,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
                       ) : (
                         <Plus className="w-3 h-3" />
                       )}
-                      <span>{isAdding ? '添加中…' : preset.name}</span>
+                      <span>{isAdding ? t('acp.adding') : preset.name}</span>
                     </button>
                   );
                 })}
@@ -466,9 +469,11 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
       </div>
     )}
   </div>
-);
+  );
+};
 
 export const AcpTab: React.FC = () => {
+  const { t } = useI18n();
   const [agents, setAgents] = useState<AcpAgentStatus[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -511,7 +516,7 @@ export const AcpTab: React.FC = () => {
       const list = await listAcpAgents();
       setAgents(list);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '读取 ACP 智能体列表失败');
+      setError(err instanceof Error ? err.message : t('acp.loadErr'));
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -533,16 +538,16 @@ export const AcpTab: React.FC = () => {
         [agentId]: res.ok
           ? {
               ok: true,
-              msg: `连接成功（${res.status?.models.length ?? 0} 个可用模型）`,
+              msg: t('acp.testOk', { count: res.status?.models.length ?? 0 }),
             }
           : res.status?.needsAuth
             ? {
                 ok: false,
-                msg: '已接入，请点击「授权登录」完成账号登录',
+                msg: t('acp.testNeedAuth'),
               }
             : {
                 ok: false,
-                msg: res.error || '探测未通过',
+                msg: res.error || t('acp.probeFail'),
               },
       }));
     } catch (err) {
@@ -550,7 +555,7 @@ export const AcpTab: React.FC = () => {
         ...prev,
         [agentId]: {
           ok: false,
-          msg: err instanceof Error ? err.message : '测试连接失败',
+          msg: err instanceof Error ? err.message : t('acp.testFail'),
         },
       }));
     }
@@ -581,7 +586,7 @@ export const AcpTab: React.FC = () => {
       await load(true);
       await probeAgentById(preset.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '添加 ACP 智能体失败');
+      setError(err instanceof Error ? err.message : t('acp.addFail'));
     } finally {
       setAddingPresetId(null);
     }
@@ -594,7 +599,7 @@ export const AcpTab: React.FC = () => {
       const res = await setAcpAgentEnabled(agent.id, agent.enabled === false);
       setAgents((prev) => prev.map((item) => (item.id === agent.id ? res.agent : item)));
     } catch (err) {
-      setError(err instanceof Error ? err.message : '切换状态失败');
+      setError(err instanceof Error ? err.message : t('acp.toggleFail'));
     } finally {
       setTogglingId(null);
     }
@@ -608,10 +613,10 @@ export const AcpTab: React.FC = () => {
       setAgents((prev) => prev.map((item) => (item.id === agent.id ? res.status : item)));
       setTestResultMsg((prev) => ({
         ...prev,
-        [agent.id]: { ok: false, msg: '已退出登录，如需使用请重新授权' },
+        [agent.id]: { ok: false, msg: t('acp.logoutMsg') },
       }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : '退出登录失败');
+      setError(err instanceof Error ? err.message : t('acp.logoutFail'));
     } finally {
       setLogoutId(null);
     }
@@ -627,7 +632,7 @@ export const AcpTab: React.FC = () => {
       clearAcpUsageCache(target.id);
       setAgents((prev) => prev.filter((item) => item.id !== target.id));
     } catch (err) {
-      setError(err instanceof Error ? err.message : '删除 ACP 智能体失败');
+      setError(err instanceof Error ? err.message : t('acp.delFail'));
     }
   };
 
@@ -693,9 +698,9 @@ export const AcpTab: React.FC = () => {
         onOpenChange={(next) => {
           if (!next) setDeletingAgent(null);
         }}
-        title="删除 ACP 智能体"
-        description={`确定要移除外部智能体「${deletingAgent?.name ?? ''}」吗？此操作不会删除外部 CLI 本身的账号登录态。`}
-        confirmText="确认删除"
+        title={t('acp.delTitle')}
+        description={t('acp.delDesc', { name: deletingAgent?.name ?? '' })}
+        confirmText={t('common.confirmDelete')}
         variant="danger"
         onConfirm={() => void confirmDelete()}
       />

@@ -17,6 +17,7 @@ import {
   submitAcpAuthCode,
   testAcpAgent,
 } from '../../lib/api';
+import { t as translate, useI18n } from '../../lib/i18n';
 import { usePresence } from '../../lib/usePresence';
 import type {
   AcpAgentStatus,
@@ -73,68 +74,32 @@ export function sortAcpAuthMethods(
 }
 
 function methodLabel(method: AcpAuthMethodView): string {
-  if (method.id === 'terminal-login' || method.type === 'terminal') {
-    return '网页授权码登录（当前浏览器 / 远程 / 手机通用）';
+  if (method.id === 'terminal-login' || method.type === 'terminal') return translate('acp.auth.m.terminal');
+  if (method.id === 'oauth-personal') return translate('acp.auth.m.localBrowser');
+  if (method.id === 'oauth-business') return translate('acp.auth.m.geminiEnt');
+  if (method.id === 'gemini-api-key') return translate('acp.auth.m.geminiKey');
+  if (method.id === 'api-key' || method.id === 'codex-api-key' || method.id === 'openai-api-key') {
+    return translate('acp.auth.m.apiKey');
   }
-  if (method.id === 'oauth-personal') {
-    return '服务端本机浏览器登录（仅 pi-bot 运行在当前电脑时可用）';
-  }
-  if (method.id === 'oauth-business') return 'Gemini Enterprise 企业账号登录';
-  if (method.id === 'gemini-api-key') return '使用 GEMINI_API_KEY 环境变量';
-  if (
-    method.id === 'api-key' ||
-    method.id === 'codex-api-key' ||
-    method.id === 'openai-api-key'
-  ) {
-    return '使用 API Key 认证（或沿用本机自定义服务商）';
-  }
-  if (method.id === 'chat-gpt' || method.id === 'chatgpt') {
-    return 'ChatGPT 订阅账号登录';
-  }
-  if (method.id === 'internal' && /wechat/i.test(method.name)) {
-    return '微信登录（CodeBuddy 中国版）';
-  }
-  if (method.id === 'external' && /google|github/i.test(method.name)) {
-    return 'Google / GitHub 登录（CodeBuddy 国际版）';
-  }
-  if (method.id === 'iOA') {
-    return '腾讯 iOA 登录（CodeBuddy iOA 版）';
-  }
-  if (method.id === 'selfhosted') {
-    return '企业私有部署域名登录（CodeBuddy）';
-  }
+  if (method.id === 'chat-gpt' || method.id === 'chatgpt') return translate('acp.auth.m.chatgpt');
+  if (method.id === 'internal' && /wechat/i.test(method.name)) return translate('acp.auth.m.wechat');
+  if (method.id === 'external' && /google|github/i.test(method.name)) return translate('acp.auth.m.googleGh');
+  if (method.id === 'iOA') return translate('acp.auth.m.ioa');
+  if (method.id === 'selfhosted') return translate('acp.auth.m.selfhosted');
   return method.name;
 }
 
 function methodHint(method: AcpAuthMethodView): string | undefined {
-  if (method.id === 'terminal-login' || method.type === 'terminal') {
-    return '在当前浏览器打开官方授权页并粘贴授权码完成登录，不会拉起远程服务器浏览器。';
+  if (method.id === 'terminal-login' || method.type === 'terminal') return translate('acp.auth.d.terminal');
+  if (method.id === 'oauth-personal') return translate('acp.auth.d.localBrowser');
+  if (method.id === 'api-key' || method.id === 'codex-api-key' || method.id === 'openai-api-key') {
+    return translate('acp.auth.d.apiKey');
   }
-  if (method.id === 'oauth-personal') {
-    return '会在部署 pi-bot 的机器上打开浏览器窗口；远程访问请改选上方「网页授权码登录」。';
-  }
-  if (
-    method.id === 'api-key' ||
-    method.id === 'codex-api-key' ||
-    method.id === 'openai-api-key'
-  ) {
-    return '使用环境变量中的 API Key（如 OPENAI_API_KEY / CODEX_API_KEY）；若已在 ~/.codex/config.toml 配好其他模型服务商，可直接点「测试」使用，无需重复登录。';
-  }
-  if (method.id === 'chat-gpt' || method.id === 'chatgpt') {
-    return '使用 ChatGPT 账号授权登录；若使用自定义模型或 API Key，无需选择此项。';
-  }
-  if (method.id === 'internal' && /wechat/i.test(method.name)) {
-    return '点击后将生成官方微信登录链接，可直接在当前浏览器（含远程电脑/手机）打开扫码登录，无需在部署机操作；若已在本机 CLI 登录或配置了 CODEBUDDY_API_KEY，可直接点「测试」使用。';
-  }
-  if (method.id === 'external' && /google|github/i.test(method.name)) {
-    return '点击后将生成官方授权链接，可直接在当前浏览器（含远程设备）打开完成 Google / GitHub 登录；若已在本机 CLI 登录，可直接点「测试」使用。';
-  }
-  if (method.id === 'iOA') {
-    return '使用企业 iOA 账号完成授权登录；若已在本机 CLI 登录，可直接点「测试」使用。';
-  }
-  if (method.id === 'selfhosted') {
-    return '使用企业自建 CodeBuddy 服务域名完成登录。';
-  }
+  if (method.id === 'chat-gpt' || method.id === 'chatgpt') return translate('acp.auth.d.chatgpt');
+  if (method.id === 'internal' && /wechat/i.test(method.name)) return translate('acp.auth.d.wechat');
+  if (method.id === 'external' && /google|github/i.test(method.name)) return translate('acp.auth.d.googleGh');
+  if (method.id === 'iOA') return translate('acp.auth.d.ioa');
+  if (method.id === 'selfhosted') return translate('acp.auth.d.selfhosted');
   return method.description;
 }
 
@@ -154,6 +119,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
   onRetry,
   onClose,
 }) => {
+  const { t } = useI18n();
   const safeUrl = safeAcpAuthUrl(attempt?.authorizationUrl);
   const orderedMethods = sortAcpAuthMethods(methods);
   const { present, visible } = usePresence(open, 150);
@@ -177,10 +143,10 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
           </div>
           <div className="min-w-0">
             <Dialog.Title className="text-sm font-semibold text-[var(--text-primary)] truncate">
-              账号授权 · {agentName}
+              {t('acp.auth.title', { name: agentName })}
             </Dialog.Title>
             <Dialog.Description className="text-[11px] text-[var(--text-muted)] mt-0.5 truncate">
-              凭据仅由官方 ACP 进程自身保管，pi-bot 不存储您的账号令牌
+              {t('acp.auth.desc')}
             </Dialog.Description>
           </div>
         </div>
@@ -189,7 +155,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
           <button
             type="button"
             className="rounded-full p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-            aria-label="关闭"
+            aria-label={t('settings.closeAria')}
           >
             <X className="w-4 h-4" />
           </button>
@@ -210,7 +176,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
         {loadingMethods && !attempt && (
           <div className="py-6 flex flex-col items-center justify-center gap-2 text-[var(--text-muted)]">
             <Loader2 className="w-5 h-5 animate-spin" />
-            <span>正在探测智能体支持的登录方式…</span>
+            <span>{t('acp.auth.probing')}</span>
           </div>
         )}
 
@@ -218,12 +184,12 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
           <div className="space-y-2">
             <p className="text-[11.5px] text-[var(--text-secondary)]">
               {orderedMethods.some((m) => m.id === 'terminal-login' || m.type === 'terminal')
-                ? '请选择授权方式（推荐优先使用第一项，在当前浏览器即可直接完成授权）：'
-                : '请选择授权方式：'}
+                ? t('acp.auth.chooseHintRec')
+                : t('acp.auth.chooseHint')}
             </p>
             {orderedMethods.length === 0 ? (
               <p className="text-[11.5px] text-[var(--text-muted)]">
-                未检测到可用登录方式，请先确认命令可正常启动。
+                {t('acp.auth.noMethods')}
               </p>
             ) : (
               <div className="space-y-2">
@@ -249,7 +215,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
                           </span>
                           {isRecommended && (
                             <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[color-mix(in_srgb,var(--accent-brand)_12%,transparent)] text-[var(--accent-brand)] shrink-0">
-                              推荐
+                              {t('acp.auth.recommended')}
                             </span>
                           )}
                         </div>
@@ -275,7 +241,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
           <div className="py-6 flex flex-col items-center justify-center gap-2.5 text-center text-[var(--text-secondary)]">
             <Loader2 className="w-5 h-5 animate-spin text-[var(--accent-brand)]" />
             <span className="leading-relaxed">
-              {attempt.promptMessage || '正在执行官方登录流程…'}
+              {attempt.promptMessage || t('acp.auth.pendingDefault')}
             </span>
             {safeUrl && (
               <a
@@ -286,7 +252,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
                 className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] font-medium text-xs hover:opacity-90 transition-opacity"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                <span>打开官方授权页面</span>
+                <span>{t('acp.auth.openPage')}</span>
               </a>
             )}
             <button
@@ -294,7 +260,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
               onClick={onRetry}
               className="mt-1 px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
-              取消并切换其他登录方式
+              {t('acp.auth.cancelSwitch')}
             </button>
           </div>
         )}
@@ -303,7 +269,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
           <div className="space-y-3">
             <div className="p-3 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] space-y-2">
               <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
-                1. 点击下方按钮打开官方授权页面并登录您的账号：
+                {t('acp.auth.step1')}
               </p>
               {safeUrl ? (
                 <a
@@ -314,11 +280,11 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] font-medium text-xs hover:opacity-90 transition-opacity"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
-                  <span>打开官方授权页面</span>
+                  <span>{t('acp.auth.openPage')}</span>
                 </a>
               ) : (
                 <p role="alert" className="text-[11px] text-rose-600 dark:text-rose-400">
-                  未检测到有效的 HTTPS 授权链接，请取消后重试。
+                  {t('acp.auth.invalidUrl')}
                 </p>
               )}
             </div>
@@ -328,7 +294,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
                 htmlFor="acp-auth-code"
                 className="block text-[11px] font-medium text-[var(--text-secondary)]"
               >
-                2. 将授权完成后页面给出的授权码（或完整跳转 URL）粘贴到下方提交：
+                {t('acp.auth.step2')}
               </label>
               <div className="flex items-center gap-2">
                 <SecretInput
@@ -336,8 +302,8 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
                   value={code}
                   onChange={onCodeChange}
                   disabled={submittingCode}
-                  placeholder="粘贴授权码…"
-                  toggleLabel="授权码"
+                  placeholder={t('acp.auth.codePh')}
+                  toggleLabel={t('acp.auth.codeToggle')}
                   maxLength={4096}
                   wrapperClassName="relative flex-1 flex items-center min-w-0"
                   toggleClassName="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
@@ -348,7 +314,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
                   disabled={submittingCode || !code.trim()}
                   className="px-3 h-8 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] hover:opacity-90 disabled:opacity-50 font-medium whitespace-nowrap cursor-pointer"
                 >
-                  {submittingCode ? '提交中…' : '提交授权码'}
+                  {submittingCode ? t('acp.auth.submitting') : t('acp.auth.submitCode')}
                 </button>
               </div>
             </form>
@@ -358,21 +324,21 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
         {attempt?.status === 'authorized' && (
           <div className="py-4 px-3 rounded-[var(--radius-md)] bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200 flex items-center gap-2.5">
             <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span>{attempt.promptMessage || '授权已完成，ACP 智能体已就绪。'}</span>
+            <span>{attempt.promptMessage || t('acp.auth.doneMsg')}</span>
           </div>
         )}
 
         {(attempt?.status === 'error' || attempt?.status === 'cancelled') && (
           <div className="space-y-2">
             <p className="text-[11.5px] text-[var(--text-secondary)]">
-              {attempt.error || '授权未完成，请重新尝试。'}
+              {attempt.error || t('acp.auth.errFallback')}
             </p>
             <button
               type="button"
               onClick={onRetry}
               className="px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
-              重新选择授权方式
+              {t('acp.auth.reselect')}
             </button>
           </div>
         )}
@@ -384,7 +350,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
           onClick={onClose}
           className="px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] rounded-[var(--radius-sm)] transition-colors cursor-pointer"
         >
-          {attempt?.status === 'authorized' ? '完成' : '关闭'}
+          {attempt?.status === 'authorized' ? t('acp.auth.finish') : t('settings.closeAria')}
         </button>
       </div>
         </Dialog.Content>
@@ -406,6 +372,7 @@ export const AcpAuthModal: React.FC<AcpAuthModalProps> = ({
   agent,
   onAuthorized,
 }) => {
+  const { t } = useI18n();
   const [methods, setMethods] = useState<AcpAuthMethodView[]>(agent?.authMethods ?? []);
   const [loadingMethods, setLoadingMethods] = useState(false);
   const [attempt, setAttempt] = useState<AcpAuthAttemptView | null>(null);
@@ -453,7 +420,7 @@ export const AcpAuthModal: React.FC<AcpAuthModalProps> = ({
           }
         } catch (err) {
           if (cancelled) return;
-          setError(err instanceof Error ? err.message : '探测 ACP 授权方式失败');
+          setError(err instanceof Error ? err.message : t('acp.auth.probeFailed'));
         } finally {
           if (!cancelled) setLoadingMethods(false);
         }
@@ -486,7 +453,7 @@ export const AcpAuthModal: React.FC<AcpAuthModalProps> = ({
       }
       setAttempt(view);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '发起授权失败');
+      setError(err instanceof Error ? err.message : t('acp.auth.startFailed'));
     }
   };
 
@@ -522,7 +489,7 @@ export const AcpAuthModal: React.FC<AcpAuthModalProps> = ({
         setAttempt(view);
         if (view.status === 'error' || view.status === 'cancelled') {
           activeAttemptRef.current = null;
-          setError(view.error || '授权已取消或失败');
+          setError(view.error || t('acp.auth.cancelledOrFailed'));
           return;
         }
       } catch (err) {
@@ -530,8 +497,8 @@ export const AcpAuthModal: React.FC<AcpAuthModalProps> = ({
         const status = (err as { status?: number } | null)?.status;
         if (status === 404 || status === 400) {
           activeAttemptRef.current = null;
-          setError(err instanceof Error ? err.message : '授权会话已失效');
-          setAttempt((prev) => (prev ? { ...prev, status: 'error', error: '授权会话已失效' } : null));
+          setError(err instanceof Error ? err.message : t('acp.auth.expired'));
+          setAttempt((prev) => (prev ? { ...prev, status: 'error', error: t('acp.auth.expired') } : null));
           return;
         }
       } finally {
@@ -578,7 +545,7 @@ export const AcpAuthModal: React.FC<AcpAuthModalProps> = ({
         setAttempt(view);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '提交授权码失败');
+      setError(err instanceof Error ? err.message : t('acp.auth.submitFailed'));
     } finally {
       setSubmittingCode(false);
     }

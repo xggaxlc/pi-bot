@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, Trash2 } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { useI18n } from '../../lib/i18n';
 import { Button } from '../../ui/Button';
 import { DialogShell } from '../../ui/DialogShell';
 
@@ -24,12 +25,13 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   onOpenChange,
   title,
   description,
-  confirmText = '确认删除',
-  cancelText = '取消',
+  confirmText,
+  cancelText,
   variant = 'danger',
   loading = false,
   onConfirm,
 }) => {
+  const { t } = useI18n();
   const handleConfirm = async () => {
     try {
       await onConfirm();
@@ -64,7 +66,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
       footer={
         <div className="flex items-center justify-end gap-2 pb-safe">
           <Button variant="outline" size="sm" onClick={() => onOpenChange(false)} disabled={loading}>
-            {cancelText}
+            {cancelText ?? t('common.cancel')}
           </Button>
           <Button
             variant={variant === 'danger' ? 'danger' : 'primary'}
@@ -72,7 +74,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             loading={loading}
             onClick={() => void handleConfirm()}
           >
-            {confirmText}
+            {confirmText ?? t('dialogs.confirm.defaultConfirm')}
           </Button>
         </div>
       }

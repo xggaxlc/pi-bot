@@ -1,6 +1,7 @@
 import React from 'react';
 import { KeyRound } from 'lucide-react';
 import { SecretInput } from '../../../components/SecretInput';
+import { useI18n } from '../../../lib/i18n';
 import type { McpOAuthClientRegistration } from '../../../types';
 
 export interface McpOAuthFieldsProps {
@@ -34,24 +35,27 @@ const ClientSecretField: React.FC<{
   onChange: (value: string) => void;
   hasSavedClientSecret?: boolean;
   dirty?: boolean;
-}> = ({ value, onChange, hasSavedClientSecret, dirty }) => (
+}> = ({ value, onChange, hasSavedClientSecret, dirty }) => {
+  const { t } = useI18n();
+  return (
   <SecretInput
     name="mcp-oauth-client-secret"
     value={value}
     onChange={onChange}
     revealVarRefs
-    toggleLabel=" Client Secret"
+    toggleLabel={t('mcp.oauthFields.toggleLabel')}
     placeholder={
       hasSavedClientSecret
         ? dirty
-          ? '将删除已保存的 Secret（留空提交即清除）'
-          : '已保存（留空则保持不变）'
+          ? t('mcp.oauthFields.dirtyPh')
+          : t('mcp.oauthFields.savedPh')
         : '${OAUTH_CLIENT_SECRET}'
     }
     toggleClassName="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
     className="w-full h-8 pl-2.5 pr-8 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)]"
   />
-);
+  );
+};
 
 export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
   oauthEnabled,
@@ -72,12 +76,14 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
   onOAuthClientRegistrationChange,
   oauthAuthServerMetadataUrl,
   onOAuthAuthServerMetadataUrlChange,
-}) => (
+}) => {
+  const { t } = useI18n();
+  return (
   <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-3 space-y-2.5">
     <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
       <div className="flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
         <KeyRound className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-        <span>OAuth 2.0 认证（自动刷新令牌）</span>
+        <span>{t('mcp.oauthFields.title')}</span>
       </div>
       <input
         type="checkbox"
@@ -91,7 +97,7 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
       <div className="space-y-2.5 pt-1 border-t border-[var(--border-subtle)]">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <div className="space-y-1">
-            <label className="block text-[11px] text-[var(--text-secondary)]">Client ID（可选）</label>
+            <label className="block text-[11px] text-[var(--text-secondary)]">{t('mcp.oauthFields.cidLabel')}</label>
             <input
               name="mcp-oauth-client-id"
               type="text"
@@ -101,12 +107,12 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
               spellCheck={false}
               value={oauthClientId}
               onChange={(e) => onOAuthClientIdChange(e.target.value)}
-              placeholder="留空则尝试动态客户端注册"
+              placeholder={t('mcp.oauthFields.cidPh')}
               className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)]"
             />
           </div>
           <div className="space-y-1">
-            <label className="block text-[11px] text-[var(--text-secondary)]">Client Secret（推荐用变量）</label>
+            <label className="block text-[11px] text-[var(--text-secondary)]">{t('mcp.oauthFields.csecLabel')}</label>
             <ClientSecretField
               value={oauthClientSecret}
               onChange={onOAuthClientSecretChange}
@@ -117,36 +123,36 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
         </div>
 
         <div className="space-y-1">
-          <label className="block text-[11px] text-[var(--text-secondary)]">Scope（空格分隔，可选）</label>
+          <label className="block text-[11px] text-[var(--text-secondary)]">{t('mcp.oauthFields.scopeLabel')}</label>
           <input
             type="text"
             value={oauthScope}
             onChange={(e) => onOAuthScopeChange(e.target.value)}
-            placeholder="例如: https://www.googleapis.com/auth/colaboratory"
+            placeholder={t('mcp.oauthFields.scopePh')}
             className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)]"
           />
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <div className="space-y-1 sm:col-span-2">
-            <label className="block text-[11px] text-[var(--text-secondary)]">回调 URL（可选）</label>
+            <label className="block text-[11px] text-[var(--text-secondary)]">{t('mcp.oauthFields.cbUrlLabel')}</label>
             <input
               type="text"
               value={oauthCallbackUrl}
               onChange={(e) => onOAuthCallbackUrlChange(e.target.value)}
-              placeholder="http://127.0.0.1/callback 或 https://.../api/mcp/oauth/callback"
+              placeholder={t('mcp.oauthFields.cbUrlPh')}
               className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)]"
             />
           </div>
           <div className="space-y-1">
-            <label className="block text-[11px] text-[var(--text-secondary)]">回调端口（可选）</label>
+            <label className="block text-[11px] text-[var(--text-secondary)]">{t('mcp.oauthFields.cbPortLabel')}</label>
             <input
               type="number"
               min={1}
               max={65535}
               value={oauthCallbackPort}
               onChange={(e) => onOAuthCallbackPortChange(e.target.value)}
-              placeholder="自动"
+              placeholder={t('mcp.oauthFields.auto')}
               className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)]"
             />
           </div>
@@ -154,19 +160,19 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <div className="space-y-1">
-            <label className="block text-[11px] text-[var(--text-secondary)]">客户端注册策略</label>
+            <label className="block text-[11px] text-[var(--text-secondary)]">{t('mcp.oauthFields.regPolicy')}</label>
             <select
               value={oauthClientRegistration}
               onChange={(e) => onOAuthClientRegistrationChange(e.target.value as McpOAuthClientRegistration)}
               className="w-full h-8 px-2 text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)]"
             >
-              <option value="auto">auto（自动）</option>
-              <option value="dcr">dcr（动态客户端注册）</option>
-              <option value="cimd">cimd（Metadata Document）</option>
+              <option value="auto">{t('mcp.oauthFields.regAuto')}</option>
+              <option value="dcr">{t('mcp.oauthFields.regDcr')}</option>
+              <option value="cimd">{t('mcp.oauthFields.regCimd')}</option>
             </select>
           </div>
           <div className="space-y-1">
-            <label className="block text-[11px] text-[var(--text-secondary)]">授权元数据 URL（可选）</label>
+            <label className="block text-[11px] text-[var(--text-secondary)]">{t('mcp.oauthFields.metaUrlLabel')}</label>
             <input
               type="text"
               value={oauthAuthServerMetadataUrl}
@@ -179,4 +185,5 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
       </div>
     )}
   </div>
-);
+  );
+};

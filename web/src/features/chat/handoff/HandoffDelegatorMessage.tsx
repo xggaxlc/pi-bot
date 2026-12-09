@@ -6,6 +6,7 @@ import { MessageRenderer } from '../MessageRenderer';
 import { SPEC_COLLAPSED_MAX_PX, specToggleVisible } from '../../../lib/specCollapse';
 import { formatTime } from './handoffDescribe';
 import type { OpenAttachmentLightbox, OpenLightboxImage } from '../useAttachmentLightbox';
+import { useI18n } from '../../../lib/i18n';
 
 /**
  * 执行控制台里**委派方**说的话：本轮的首条指令（Spec）与后续纠偏，同一种气泡。
@@ -66,12 +67,13 @@ export const HandoffDelegatorMessage: React.FC<HandoffDelegatorMessageProps> = (
   ts,
   roundStart = false,
   collapsible = false,
-  delegatorName = '委派方',
+  delegatorName,
   allBots,
   onOpenBot,
   onOpenLightbox,
   onOpenImage,
 }) => {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   /** 折叠态下正文是否真的藏了东西（`scrollHeight` > `clientHeight`）。`null` = 还没量到。 */
   const [overflows, setOverflows] = useState<boolean | null>(null);
@@ -81,7 +83,8 @@ export const HandoffDelegatorMessage: React.FC<HandoffDelegatorMessageProps> = (
   const attachments = entry?.attachments ?? [];
   const timestamp = ts ?? entry?.ts ?? 0;
   // 人自己发的叫「你」，上级 Bot 派活的叫「委派方」（拿得到名字时用名字）—— 与主对话的用户侧同一套身份口径。
-  const speaker = entry?.role === 'user' ? '你' : delegatorName;
+  const resolvedDelegator = delegatorName ?? t('chat.handoff.delegatorDefault');
+  const speaker = entry?.role === 'user' ? t('chat.row.you') : resolvedDelegator;
 
   // 量折叠态的真实溢出：`line-clamp` 对 markdown 块级内容无效，只能比高度（D124）。
   // 钩子无条件调用 —— 下面有「没有内容就 return null」，钩子不能排在它之后（React #310）。
@@ -109,7 +112,7 @@ export const HandoffDelegatorMessage: React.FC<HandoffDelegatorMessageProps> = (
         <div data-handoff-round-divider className="w-full flex items-center gap-2 select-none pt-0.5">
           <span aria-hidden="true" className="h-px flex-1 bg-[var(--border-subtle)]" />
           <span className="text-[10.5px] font-semibold tracking-wide text-[var(--accent-brand)] shrink-0">
-            本轮开始
+            {t('chat.handoff.roundStarted')}
           </span>
           <span aria-hidden="true" className="h-px flex-1 bg-[var(--border-subtle)]" />
         </div>
@@ -122,7 +125,7 @@ export const HandoffDelegatorMessage: React.FC<HandoffDelegatorMessageProps> = (
             data-handoff-spec-badge
             className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] text-[10px] font-medium shrink-0"
           >
-            执行目标
+            {t('chat.handoff.specLabel')}
           </span>
         )}
         <span className="text-[10px] shrink-0">·</span>
@@ -160,7 +163,7 @@ export const HandoffDelegatorMessage: React.FC<HandoffDelegatorMessageProps> = (
               aria-expanded={expanded}
               className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
             >
-              <span>{expanded ? '收起目标说明' : '展开查看完整目标'}</span>
+              <span>{expanded ? t('chat.handoff.collapseSpec') : t('chat.handoff.expandSpec')}</span>
               <ChevronDown className={`w-3 h-3 transition-transform ${expanded ? 'rotate-180' : ''}`} />
             </button>
           </div>
@@ -178,11 +181,13 @@ export const HandoffPendingDelegatorMessage: React.FC<{
   allBots: BotConfig[];
   onOpenBot?: (botId: string) => void;
   onOpenImage?: OpenLightboxImage;
-}> = ({ text, ts, delegatorName = '委派方', allBots, onOpenBot, onOpenImage }) => (
+}> = ({ text, ts, delegatorName, allBots, onOpenBot, onOpenImage }) => {
+  const { t } = useI18n();
+  return (
   <div data-handoff-delegator="pending" className="flex flex-col items-end gap-1.5 min-w-0 max-w-full animate-in fade-in">
     <div className="flex items-center justify-end gap-1.5 pr-1 text-[11px] text-[var(--text-muted)] select-none">
-      <span className="font-medium text-[var(--text-secondary)] truncate max-w-[45%]">{delegatorName}</span>
-      <span className="shrink-0">已投递</span>
+      <span className="font-medium text-[var(--text-secondary)] truncate max-w-[45%]">{delegatorName ?? t('chat.handoff.delegatorDefault')}</span>
+      <span className="shrink-0">{t('chat.handoff.delivered')}</span>
       <span className="text-[10px] shrink-0">·</span>
       <span className="tabular-nums shrink-0">{formatTime(ts)}</span>
     </div>
@@ -192,4 +197,5 @@ export const HandoffPendingDelegatorMessage: React.FC<{
       </div>
     </div>
   </div>
-);
+  );
+};

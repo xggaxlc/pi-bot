@@ -784,7 +784,7 @@ test('A0: ChatInputBar 先同步入列再去 await 准备（不再是「全部�
 
   const listSrc = readWebSource('features/chat/PendingAttachmentList.tsx');
   assert.ok(listSrc.includes('animate-spin'));
-  assert.ok(listSrc.includes('PREPARING_LABEL'));
+  assert.ok(listSrc.includes("t('chat.attach.preparing')"));
   assert.ok(listSrc.includes('bg-black/40'), '缩略图上盖半透明遮罩');
 });
 

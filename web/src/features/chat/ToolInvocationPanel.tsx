@@ -12,6 +12,7 @@ import {
   hasToolArgsContent,
 } from '../../lib/toolDisplay';
 import { cn } from '../../lib/utils';
+import { useI18n } from '../../lib/i18n';
 
 export function ToolStepIcon({ toolName }: { toolName?: string }) {
   switch (toolName) {
@@ -48,24 +49,25 @@ export function StatusTag({
   status?: ProcessGroupItem['status'];
   subtle?: boolean;
 }) {
+  const { t } = useI18n();
   if (status === 'running') {
     return (
       <span className="inline-flex items-center text-[10px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0 animate-pulse">
-        执行中
+        {t('chat.toolPanel.running')}
       </span>
     );
   }
   if (status === 'pending') {
     return (
       <span className="inline-flex items-center text-[10px] text-[var(--text-muted)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0">
-        等待中
+        {t('chat.toolPanel.pending')}
       </span>
     );
   }
   if (failed) {
     return (
       <span className="inline-flex items-center text-[10px] text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0">
-        失败
+        {t('chat.toolPanel.failed')}
       </span>
     );
   }
@@ -77,7 +79,7 @@ export function StatusTag({
           : 'inline-flex items-center text-[10px] text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0'
       }
     >
-      完成
+      {t('chat.toolPanel.done')}
     </span>
   );
 }
@@ -189,12 +191,13 @@ export function ToolInputSection({
    */
   incomplete?: boolean;
 }) {
+  const { t } = useI18n();
   const inputView = formatToolInputView(toolName, toolArgs);
   if (!inputView) {
     if (!loadingArgs) return null;
     return (
       <div className="px-3 py-2 text-[11px] font-mono text-[var(--text-muted)]">
-        正在加载调用参数…
+        {t('chat.toolPanel.loadingArgs')}
       </div>
     );
   }
@@ -206,7 +209,7 @@ export function ToolInputSection({
       <div className={cn('space-y-1.5', spacious ? 'px-4 py-3' : 'px-3 py-2')}>
         <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)] select-none">
           <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-            <span className="font-medium text-[var(--text-secondary)]">执行命令</span>
+            <span className="font-medium text-[var(--text-secondary)]">{t('chat.toolPanel.execCmd')}</span>
             {inputView.machine && (
               <span className="inline-flex items-center px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] font-mono text-[var(--text-secondary)]">
                 @{inputView.machine}
@@ -218,7 +221,7 @@ export function ToolInputSection({
               </span>
             )}
             {inputView.timeoutSec !== undefined && (
-              <span className="text-[10px] tabular-nums">超时 {inputView.timeoutSec}s</span>
+              <span className="text-[10px] tabular-nums">{t('chat.toolPanel.timedOut')} {inputView.timeoutSec}s</span>
             )}
           </div>
           {onCopyInput && copyPayload && (
@@ -228,7 +231,7 @@ export function ToolInputSection({
               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
             >
               {copied ? <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3 h-3" />}
-              <span>{copied ? '已复制' : '复制命令'}</span>
+              <span>{copied ? t('chat.copy.copied') : t('chat.toolPanel.copyCmd')}</span>
             </button>
           )}
         </div>
@@ -264,7 +267,7 @@ export function ToolInputSection({
         <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)] select-none">
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="font-medium text-[var(--text-secondary)]">
-              {inputView.path ? '写入文件' : '执行代码'}
+              {inputView.path ? t('chat.toolPanel.writeFile') : t('chat.toolPanel.execCode')}
             </span>
             {inputView.path && (
               <span className="font-mono text-[var(--text-primary)] truncate" title={inputView.path}>
@@ -284,7 +287,7 @@ export function ToolInputSection({
               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
             >
               {copied ? <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3 h-3" />}
-              <span>{copied ? '已复制' : '复制入参'}</span>
+              <span>{copied ? t('chat.copy.copied') : t('chat.toolPanel.copyArgs')}</span>
             </button>
           )}
         </div>
@@ -303,7 +306,7 @@ export function ToolInputSection({
   return (
     <div className={cn('space-y-1.5', spacious ? 'px-4 py-3' : 'px-3 py-2')}>
       <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)] select-none">
-        <span className="font-medium text-[var(--text-secondary)]">调用参数</span>
+        <span className="font-medium text-[var(--text-secondary)]">{t('chat.toolPanel.callArgs')}</span>
         {onCopyInput && copyPayload && (
           <button
             type="button"
@@ -311,7 +314,7 @@ export function ToolInputSection({
             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
           >
             {copied ? <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3 h-3" />}
-            <span>{copied ? '已复制' : '复制入参'}</span>
+            <span>{copied ? t('chat.copy.copied') : t('chat.toolPanel.copyArgs')}</span>
           </button>
         )}
       </div>
@@ -382,6 +385,7 @@ export const ToolInvocationPanel: React.FC<ToolInvocationPanelProps> = ({
   embedded = false,
   showNestedTools = false,
 }) => {
+  const { t } = useI18n();
   const { copiedKey, copyText } = useCopyFeedback();
   // 入参不完整时也要渲染参数区（否则截断/延迟状态只剩一片空白，用户看不出还有内容）。
   const hasInput = hasToolArgsContent(toolArgs, toolArgsChars) || argsIncomplete;
@@ -406,7 +410,7 @@ export const ToolInvocationPanel: React.FC<ToolInvocationPanelProps> = ({
         <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-[var(--text-secondary)]">
           <ToolStepIcon toolName={toolName} />
           <span className="font-medium truncate">
-            {hasInput && hasOutputText ? '输入与输出' : hasInput ? '调用输入' : '输出结果'}
+            {hasInput && hasOutputText ? t('chat.toolPanel.inputAndOutput') : hasInput ? t('chat.toolPanel.callInput') : t('chat.stepDialog.output')}
           </span>
         </div>
         <div className="flex items-center gap-1 flex-shrink-0">
@@ -421,18 +425,18 @@ export const ToolInvocationPanel: React.FC<ToolInvocationPanelProps> = ({
               ) : (
                 <Copy className="w-3 h-3" />
               )}
-              <span>{copiedKey === 'all' ? '已复制' : '复制'}</span>
+              <span>{copiedKey === 'all' ? t('chat.copy.copied') : t('chat.md.copy')}</span>
             </button>
           )}
           {onEnlarge && (
             <button
               type="button"
               onClick={onEnlarge}
-              aria-label="放大查看"
+              aria-label={t('chat.md.enlargeAria')}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
             >
               <Maximize2 className="w-3 h-3" />
-              <span>放大</span>
+              <span>{t('chat.md.enlarge')}</span>
             </button>
           )}
         </div>
@@ -483,7 +487,7 @@ export const ToolInvocationPanel: React.FC<ToolInvocationPanelProps> = ({
         <div>
           {hasInput && (
             <div className="flex items-center justify-between gap-2 px-3 pt-2 pb-1 text-[10.5px] text-[var(--text-muted)] select-none">
-              <span>{failed ? '错误输出' : '输出结果'}</span>
+              <span>{failed ? t('chat.stepDialog.errorOutput') : t('chat.stepDialog.output')}</span>
               <button
                 type="button"
                 onClick={() => copyText(output, 'output')}
@@ -494,7 +498,7 @@ export const ToolInvocationPanel: React.FC<ToolInvocationPanelProps> = ({
                 ) : (
                   <Copy className="w-3 h-3" />
                 )}
-                <span>{copiedKey === 'output' ? '已复制' : '复制输出'}</span>
+                <span>{copiedKey === 'output' ? t('chat.copy.copied') : t('chat.stepDialog.copyOutput')}</span>
               </button>
             </div>
           )}
@@ -510,15 +514,15 @@ export const ToolInvocationPanel: React.FC<ToolInvocationPanelProps> = ({
         </div>
       ) : loading ? (
         <div className="px-3 py-2.5 font-mono text-[11px] text-[var(--text-muted)]">
-          正在加载详情…
+          {t('chat.toolPanel.loadingDetail')}
         </div>
       ) : hasInput && status !== 'running' && status !== 'pending' && !nestedTools?.length ? (
         <div className="px-3 py-1.5 text-[11px] text-[var(--text-muted)] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-          无输出结果
+          {t('chat.stepDialog.emptyOutput')}
         </div>
       ) : !hasInput && nestedTools?.length ? (
         <div className="px-3 py-2 text-[11px] text-[var(--text-muted)]">
-          已记录以上子步骤调用
+          {t('chat.toolPanel.substepsDone')}
         </div>
       ) : null}
     </div>

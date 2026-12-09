@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
+import { t } from '../lib/i18n';
 import { getAuthState, isUnauthorizedError, markAuthAuthenticated, markAuthRequired } from '../lib/auth';
 import { seedDmConversationIds } from '../lib/dmThreadCache';
 import { actions, pruneUnreadBots, store } from '../store/state';
@@ -79,8 +80,8 @@ export async function refreshTasksAndApprovals(): Promise<void> {
       markAuthRequired();
     } else {
       console.error('Failed to load tasks:', tasksResult.reason);
-      const message = tasksResult.reason instanceof Error ? tasksResult.reason.message : '看板读取失败';
-      writeTasksError(message || '看板读取失败');
+      const message = tasksResult.reason instanceof Error ? tasksResult.reason.message : t('app.bootstrap.boardFailed');
+      writeTasksError(message || t('app.bootstrap.boardFailed'));
     }
 
     if (approvalsResult.status === 'fulfilled') {
@@ -135,7 +136,7 @@ export function useAppBootstrap(conversationId: string | null) {
         return;
       }
       console.error('Failed to load bootstrap data:', err);
-      setBootstrapError(err instanceof Error ? err.message : '连接工作区失败');
+      setBootstrapError(err instanceof Error ? err.message : t('app.screen.connectFailed'));
     } finally {
       setBootstrapping(false);
     }
@@ -197,7 +198,7 @@ export function useAppBootstrap(conversationId: string | null) {
       if (seq !== topicsReqSeqRef.current || store.get().threads.conversationId !== cid) return;
       setTopics([]);
       setTopicsPage({ cursor: null, total: 0 });
-      setTopicsError(err instanceof Error ? err.message : '话题列表加载失败');
+      setTopicsError(err instanceof Error ? err.message : t('app.bootstrap.topicsFailed'));
     } finally {
       if (seq === topicsReqSeqRef.current) {
         if (topicsLoadingCidRef.current === cid) topicsLoadingCidRef.current = null;
@@ -234,7 +235,7 @@ export function useAppBootstrap(conversationId: string | null) {
       setTopicsTruncated(Boolean(data.truncated));
     } catch (err) {
       if (seq !== topicsReqSeqRef.current || store.get().threads.conversationId !== cid) return;
-      setTopicsError(err instanceof Error ? err.message : '话题列表加载失败');
+      setTopicsError(err instanceof Error ? err.message : t('app.bootstrap.topicsFailed'));
     } finally {
       if (seq === topicsReqSeqRef.current) setTopicsLoadingMore(false);
     }

@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import {
   NOTIFICATION_CLICK_EVENT,
   defaultDeduper,
@@ -123,14 +124,14 @@ export async function sendTestNotification(
   const shown = await showSystemNotification(
     {
       dedupeKey: `test:${Date.now()}`,
-      title: 'Pi-Bot 通知测试',
-      body: '浏览器通知已就绪，后台新消息与审批请求将在此提醒。',
+      title: t('notifications.test.title'),
+      body: t('notifications.test.body'),
       tag: `pibot:test:${Date.now()}`,
       data: { url: '/' },
     },
     deps,
   );
-  return shown ? { ok: true } : { ok: false, reason: '浏览器未能弹出通知，请检查系统通知权限。' };
+  return shown ? { ok: true } : { ok: false, reason: t('notifications.test.blocked') };
 }
 
 export function attachNotificationClickHandler(

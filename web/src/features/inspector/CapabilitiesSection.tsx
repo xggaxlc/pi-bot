@@ -10,6 +10,7 @@ import type { SkillsFilter } from '../dialogs/BotSkillsModal';
 import { memoryRevFor } from '../../store/reducers';
 import { useSlice } from '../../store/useStore';
 import { InspectorSection } from './InspectorSection';
+import { useI18n } from '../../lib/i18n';
 
 // 拆包（W-b）：记忆弹窗 1034 行，是 `web/src` 里最大的文件，只在用户点开时才下载。
 const MemoryManagerModal = lazy(() =>
@@ -45,6 +46,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
   defaultOpen = false,
   initialMemory = null,
 }) => {
+  const { t } = useI18n();
   const [skills, setSkills] = useState<SkillCatalog | null>(null);
   const [skillsLoading, setSkillsLoading] = useState(false);
   const [memory, setMemory] = useState<MemoryData | null>(initialMemory);
@@ -167,7 +169,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
   const sharedCount = skills?.counts.shared ?? 0;
   const totalSkills = privateCount + sharedCount;
 
-  const collapsedSummaryText = `核心记忆 ${memPercent}% (${memUsed}/${memLimit} 字符) · ${entriesCount} 条常用记忆`;
+  const collapsedSummaryText = t('ws.cap.collapsed', { pct: memPercent, used: memUsed, limit: memLimit, entries: entriesCount });
 
   const openSkillsModal = (
     filter: SkillsFilter = 'all',
@@ -181,8 +183,8 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
       <InspectorSection
         id="capabilities"
         icon={Brain}
-        title="记忆与能力"
-        subtitle="记忆 · 技能"
+        title={t('ws.cap.title')}
+        subtitle={t('ws.cap.subtitle')}
         collapsedSummary={
           <span className="font-mono text-[10px] text-[var(--text-secondary)]">
             {collapsedSummaryText}
@@ -199,7 +201,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
                 : 'text-[var(--text-muted)]',
             )}
           >
-            {memPercent}% · {totalSkills} 技能
+            {t('ws.cap.badge', { pct: memPercent, count: totalSkills })}
           </span>
         }
         defaultOpen={defaultOpen}
@@ -218,16 +220,16 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
             <div className="flex items-center justify-between text-[11px]">
               <span className="flex items-center gap-1 text-[var(--text-secondary)] font-medium">
                 <BookOpen className="size-3 text-[var(--text-muted)]" />
-                <span>核心记忆</span>
+                <span>{t('ws.cap.coreMemory')}</span>
               </span>
               <span className="inline-flex items-center gap-1 font-mono text-[var(--text-secondary)] text-[10.5px] tabular-nums">
                 {memoryLoading && !memory ? (
-                  <span className="text-[var(--text-muted)]">读取中…</span>
+                  <span className="text-[var(--text-muted)]">{t('ws.cap.reading')}</span>
                 ) : (
                   <>
                     <span className="font-semibold text-[var(--text-primary)]">{memUsed}</span>
                     <span className="text-[var(--text-muted)] mx-0.5">/</span>
-                    <span>{memLimit} 字符</span>
+                    <span>{t('ws.cap.charsUnit', { limit: memLimit })}</span>
                     <span className="text-[var(--text-muted)] ml-0.5">({memPercent}%)</span>
                     {conversationId && (
                       <ChevronRight className="size-3 text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors" />
@@ -246,10 +248,10 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
 
             <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] tabular-nums">
               <span>
-                {entriesCount > 0 ? `${entriesCount} 条常用记忆` : '暂无常用记忆 · 点击添加'}
+                {entriesCount > 0 ? t('ws.cap.entriesCount', { count: entriesCount }) : t('ws.cap.noEntries')}
               </span>
               <span>
-                {topicsCount > 0 ? `${topicsCount} 篇专题笔记 · 管理` : '点击查看 / 管理'}
+                {topicsCount > 0 ? t('ws.cap.topicsCount', { count: topicsCount }) : t('ws.cap.manageTopics')}
               </span>
             </div>
           </button>
@@ -259,19 +261,19 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
             <button
               type="button"
               onClick={() => openSkillsModal('all')}
-              aria-label="查看可用技能列表"
+              aria-label={t('ws.cap.viewSkillsAria')}
               className="w-full text-left flex items-center justify-between gap-2 rounded-[var(--radius-sm)] px-1.5 py-1.5 -mx-1.5 text-[11px] hover:bg-[var(--bg-hover)] transition-colors group cursor-pointer"
             >
               <span className="flex items-center gap-1 text-[var(--text-secondary)] font-medium">
                 <Sparkles className="size-3 text-[var(--text-muted)]" />
-                <span>可用技能</span>
+                <span>{t('ws.cap.availableSkills')}</span>
               </span>
               <span className="flex items-center gap-1.5 text-[10.5px] font-mono tabular-nums">
                 <span className="text-[var(--text-primary)] bg-[var(--accent-brand-soft)] border border-[color-mix(in_srgb,var(--accent-brand)_28%,transparent)] px-1.5 py-0.5 rounded font-medium">
-                  私有 {privateCount}
+                  {t('ws.cap.private')} {privateCount}
                 </span>
                 <span className="text-[var(--text-secondary)] bg-[var(--bg-surface-2)] px-1.5 py-0.5 rounded">
-                  共享 {sharedCount}
+                  {t('ws.cap.shared')} {sharedCount}
                 </span>
                 <ChevronRight className="size-3 text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors" />
               </span>
@@ -284,7 +286,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
               >
                 <AlertTriangle className="size-3.5 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
                 <span>
-                  可见技能共 {skills.counts.indexVisible} 个（已超 {SKILL_INDEX_NAME_ONLY_ABOVE} 个上限），提示词索引已降级为仅显示技能名、省略描述。
+                  {t('ws.cap.overLimitWarning', { total: skills.counts.indexVisible, limit: SKILL_INDEX_NAME_ONLY_ABOVE })}
                 </span>
               </div>
             )}
@@ -297,7 +299,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
                 onClick={() => openSkillsModal('all')}
                 className="w-full text-left text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] py-1 text-pretty cursor-pointer transition-colors"
               >
-                当前暂未挂载自定义技能目录 · 点击查看目录说明
+                {t('ws.cap.noCustomDir')}
               </button>
             ) : (
               <div className="flex flex-wrap gap-1 max-h-32 overflow-y-auto pt-0.5 pr-0.5">
@@ -307,7 +309,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
                     type="button"
                     onClick={() => openSkillsModal('all', { source: s.source, name: s.name })}
                     className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand-soft)] border border-[color-mix(in_srgb,var(--accent-brand)_30%,transparent)] text-[10.5px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-brand)] transition-colors cursor-pointer"
-                    title={`${s.name} (私有技能 · 点击查看详情)`}
+                    title={t('ws.cap.privateSkillTitle', { name: s.name })}
                   >
                     <FolderGit2 className="size-2.5 text-[var(--accent-brand)]" />
                     <span>{s.name}</span>
@@ -319,7 +321,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
                     type="button"
                     onClick={() => openSkillsModal('all', { source: s.source, name: s.name })}
                     className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
-                    title={`${s.name} (${s.source === 'builtin' ? '内置技能' : '共享技能'} · 点击查看详情)`}
+                    title={t('ws.cap.otherSkillTitle', { name: s.name, kind: s.source === 'builtin' ? t('ws.cap.builtinSkill') : t('ws.cap.sharedSkill') })}
                   >
                     {s.name}
                   </button>
@@ -330,7 +332,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
                     onClick={() => openSkillsModal('shared')}
                     className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors tabular-nums cursor-pointer"
                   >
-                    <span>+{skills!.shared.length - 8} 更多</span>
+                    <span>{t('ws.cap.moreSkills', { count: skills!.shared.length - 8 })}</span>
                     <ChevronRight className="size-2.5" />
                   </button>
                 )}
@@ -341,8 +343,8 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
       </InspectorSection>
 
       {memoryModalOpen ? (
-        <ErrorBoundary title="记忆管理弹窗加载异常">
-          <Suspense fallback={<ModalSkeleton label="正在加载记忆…" />}>
+        <ErrorBoundary title="dialogs.eb.memoryModal">
+          <Suspense fallback={<ModalSkeleton label={t('ws.cap.loadingMemory')} />}>
             <MemoryManagerModal
               open={memoryModalOpen}
               onOpenChange={setMemoryModalOpen}
@@ -358,8 +360,8 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
       ) : null}
 
       {skillsModalState.open ? (
-        <ErrorBoundary title="技能列表弹窗加载异常">
-          <Suspense fallback={<ModalSkeleton label="正在加载可用技能…" />}>
+        <ErrorBoundary title="dialogs.eb.skillsModal">
+          <Suspense fallback={<ModalSkeleton label={t('ws.cap.loadingSkills')} />}>
             <BotSkillsModal
               open={skillsModalState.open}
               onOpenChange={(open) =>

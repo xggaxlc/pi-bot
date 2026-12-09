@@ -21,9 +21,11 @@
  * candidate: an opaque source also gets a jpeg candidate (re-encoding an already
  * well-compressed photo to webp often *grows* it) and the smallest of the two wins.
  */
+import { t } from './i18n';
 import {
   classifyFile,
   DECODE_TIMEOUT_NOTE,
+  getDecodeTimeoutNote,
   isServerTranscodedImage,
   MAX_IMAGE_BYTES,
   MAX_IMAGE_EDGE,
@@ -72,8 +74,8 @@ export interface ShrinkResult {
   preview?: Blob;
 }
 
-const ANIMATED_NOTE = '动图无法自动压缩，请换 png/jpeg 或手动缩小后再发。';
-const UNDECODABLE_NOTE = '图片无法解码，可能已损坏，请重新导出后再发。';
+const getAnimatedNote = () => t('chat.attach.animatedLimit');
+const getUndecodableNote = () => t('chat.attach.decodeFailed');
 
 const MB = 1024 * 1024;
 
@@ -422,7 +424,7 @@ function toFile(encoded: Encoded, original: File): File {
   });
 }
 
-const ORIGINAL_WINS_NOTE = '原图更小，已保留原图';
+const getOriginalWinsNote = () => t('chat.attach.keptOriginal');
 
 export async function shrinkImage(file: File, options: ShrinkOptions = {}): Promise<ShrinkResult> {
   const untouched: ShrinkResult = { file, shrunk: false };
@@ -434,12 +436,12 @@ export async function shrinkImage(file: File, options: ShrinkOptions = {}): Prom
     // 超时 ≠ 坏图、也 ≠ 超限：调用方要按**超时**报（专属文案 + 原地重试），不能拿原图去撞
     // `attachmentError` 的 3.4MB 判据 —— 那条提示会让用户以为是自己图太大。
     if (outcome.timedOut) {
-      return { file, shrunk: false, decodeTimeout: true, note: DECODE_TIMEOUT_NOTE };
+      return { file, shrunk: false, decodeTimeout: true, note: getDecodeTimeoutNote() };
     }
     // Non-inline / transcodable formats (HEIC, HEIF, BMP, TIFF, AVIF) may lack a browser codec;
     // pass through untouched so the server's sharp pipeline can transcode them.
     if (isServerTranscodedImage(file)) return untouched;
-    return { file, shrunk: false, blocked: true, note: UNDECODABLE_NOTE };
+    return { file, shrunk: false, blocked: true, note: getUndecodableNote() };
   }
 
   try {
@@ -451,7 +453,7 @@ export async function shrinkImage(file: File, options: ShrinkOptions = {}): Prom
     const withinEdges = decoded.width <= MAX_IMAGE_EDGE && decoded.height <= MAX_IMAGE_EDGE;
     if (withinEdges && file.size <= MAX_IMAGE_BYTES) return attach(untouched);
     // Flattening an animation into frame 1 would silently lose content: say so instead.
-    if (isGif(file)) return { file, shrunk: false, blocked: true, note: ANIMATED_NOTE };
+    if (isGif(file)) return { file, shrunk: false, blocked: true, note: getAnimatedNote() };
 
     // Both ceilings count: never hand back more bytes than the user picked.
     const targetBytes = Math.min(file.size, MAX_IMAGE_BYTES);
@@ -518,13 +520,13 @@ export async function shrinkImage(file: File, options: ShrinkOptions = {}): Prom
     // that is accepted until the sharp fallback lands.
     // Not blocked: the original goes out as the user intended, the note is only a hint.
     if (smallest.blob.size >= file.size) {
-      return attach({ file, shrunk: false, note: ORIGINAL_WINS_NOTE });
+      return attach({ file, shrunk: false, note: getOriginalWinsNote() });
     }
     // Smaller than the source but still above the inline cap: a win, but not enough.
     return attach({
       file: toFile(smallest, file),
       shrunk: true,
-      note: `自动压缩后仍有 ${formatBytes(smallest.blob.size)}，超过 ${formatBytes(MAX_IMAGE_BYTES)} 上限。`,
+      note: t('chat.attach.shrunkStillLarge', { size: formatBytes(smallest.blob.size), limit: formatBytes(MAX_IMAGE_BYTES) }),
     });
   } catch {
     // Encoding failures must not swallow the rest of the batch: hand back the original

@@ -12,6 +12,7 @@ import {
   type MemoryScopePayload,
 } from '../../../lib/api';
 import { type ModalTab, stripTopicsIndex } from './memoryHelpers';
+import { t } from '../../../lib/i18n';
 
 interface UseMemoryManagerParams {
   open: boolean;
@@ -72,7 +73,7 @@ export function useMemoryManager({ open, conversationId, onChanged }: UseMemoryM
         return res.topics[0] ?? null;
       });
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : '加载记忆失败');
+      setLoadError(err instanceof Error ? err.message : t('dialogs.memory.errLoad'));
     } finally {
       setLoading(false);
     }
@@ -109,7 +110,7 @@ export function useMemoryManager({ open, conversationId, onChanged }: UseMemoryM
       })
       .catch((err) => {
         if (!active) return;
-        setTopicError(err instanceof Error ? err.message : '读取专题笔记失败');
+        setTopicError(err instanceof Error ? err.message : t('dialogs.memory.errReadTopic'));
       })
       .finally(() => {
         if (active) setTopicLoading(false);
@@ -134,7 +135,7 @@ export function useMemoryManager({ open, conversationId, onChanged }: UseMemoryM
     if (!conversationId) return;
     const content = addDraft.trim();
     if (!content) {
-      setAddError('请输入记忆内容');
+      setAddError(t('dialogs.memory.errEnterContent'));
       return;
     }
     setSavingEntry(true);
@@ -146,7 +147,7 @@ export function useMemoryManager({ open, conversationId, onChanged }: UseMemoryM
       await loadData();
       onChanged?.();
     } catch (err) {
-      setAddError(err instanceof Error ? err.message : '新增失败');
+      setAddError(err instanceof Error ? err.message : t('dialogs.memory.errAdd'));
     } finally {
       setSavingEntry(false);
     }
@@ -156,7 +157,7 @@ export function useMemoryManager({ open, conversationId, onChanged }: UseMemoryM
     if (!conversationId) return;
     const content = editDraft.trim();
     if (!content) {
-      setEditError('记忆内容不能为空；如需删除请点击删除按钮');
+      setEditError(t('dialogs.memory.errEmptyEdit'));
       return;
     }
     setSavingEntry(true);
@@ -168,7 +169,7 @@ export function useMemoryManager({ open, conversationId, onChanged }: UseMemoryM
       await loadData();
       onChanged?.();
     } catch (err) {
-      setEditError(err instanceof Error ? err.message : '保存失败');
+      setEditError(err instanceof Error ? err.message : t('dialogs.memory.errSave'));
     } finally {
       setSavingEntry(false);
     }
@@ -188,7 +189,7 @@ export function useMemoryManager({ open, conversationId, onChanged }: UseMemoryM
       await loadData();
       onChanged?.();
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : '删除失败');
+      setDeleteError(err instanceof Error ? err.message : t('dialogs.memory.errDelete'));
       throw err;
     } finally {
       setDeleting(false);
@@ -213,7 +214,7 @@ export function useMemoryManager({ open, conversationId, onChanged }: UseMemoryM
       await loadData();
       onChanged?.();
     } catch (err) {
-      setRawError(err instanceof Error ? err.message : '保存失败');
+      setRawError(err instanceof Error ? err.message : t('dialogs.memory.errSave'));
     } finally {
       setSavingEntry(false);
     }
@@ -222,7 +223,7 @@ export function useMemoryManager({ open, conversationId, onChanged }: UseMemoryM
   const startCreateTopic = () => {
     setCreatingTopic(true);
     setNewTopicName('');
-    setTopicText('# 专题标题\n\n- 记录详细背景、约定与排查要点\n');
+    setTopicText(t('dialogs.memory.topicTemplate'));
     setTopicError(null);
     setTopicSavedHint(false);
   };
@@ -236,11 +237,11 @@ export function useMemoryManager({ open, conversationId, onChanged }: UseMemoryM
     if (!conversationId) return;
     const targetName = creatingTopic ? newTopicName.trim() : selectedTopic;
     if (!targetName) {
-      setTopicError('请填写笔记名称（例如 project-setup 或 api-guide）');
+      setTopicError(t('dialogs.memory.errTopicName'));
       return;
     }
     if (!topicText.trim()) {
-      setTopicError('专题笔记内容不能为空');
+      setTopicError(t('dialogs.memory.errTopicEmpty'));
       return;
     }
     setTopicSaving(true);
@@ -255,7 +256,7 @@ export function useMemoryManager({ open, conversationId, onChanged }: UseMemoryM
       setTopicSavedHint(true);
       onChanged?.();
     } catch (err) {
-      setTopicError(err instanceof Error ? err.message : '保存专题笔记失败');
+      setTopicError(err instanceof Error ? err.message : t('dialogs.memory.errSaveTopic'));
     } finally {
       setTopicSaving(false);
     }
@@ -272,7 +273,7 @@ export function useMemoryManager({ open, conversationId, onChanged }: UseMemoryM
       await loadData();
       onChanged?.();
     } catch (err) {
-      setTopicError(err instanceof Error ? err.message : '删除专题笔记失败');
+      setTopicError(err instanceof Error ? err.message : t('dialogs.memory.errDeleteTopic'));
       throw err;
     } finally {
       setDeleting(false);
@@ -288,7 +289,7 @@ export function useMemoryManager({ open, conversationId, onChanged }: UseMemoryM
       await loadData();
       onChanged?.();
     } catch (err) {
-      setHistoryError(err instanceof Error ? err.message : '撤销失败');
+      setHistoryError(err instanceof Error ? err.message : t('dialogs.memory.errUndo'));
     } finally {
       setUndoingId(null);
     }

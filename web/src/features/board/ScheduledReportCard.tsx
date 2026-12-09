@@ -28,6 +28,7 @@ import {
 import { MessageRenderer } from '../chat/MessageRenderer';
 import { reportDeliverLabel } from '../../lib/scheduleDeliver';
 import { DialogShell } from '../../ui/DialogShell';
+import { useI18n } from '../../lib/i18n';
 
 export interface ScheduledReportCardProps {
   entry: ThreadEntry;
@@ -66,13 +67,14 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
   showThinking,
 }) => {
   const [follow, setFollow] = useState<FollowState>('idle');
+  const { t } = useI18n();
   const [detailOpen, setDetailOpen] = useState(false);
 
   const status = entry.status ?? undefined;
   const failed = isReportFailure(status);
   const timeZone = schedule?.timezone;
   const when = formatScheduleTime(entry.runAt ?? entry.ts, timeZone);
-  const title = entry.title || '未命名计划';
+  const title = entry.title || t('ws.report.unnamed');
 
   const text = entry.text ?? '';
   const lines = text.split('\n');
@@ -97,12 +99,12 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
 
   const followLabel =
     follow === 'done'
-      ? '已让 Bot 跟进'
+      ? t('ws.report.followedUp')
       : follow === 'pending'
-        ? '正在让它跟进…'
+        ? t('ws.report.followingUp')
         : follow === 'error'
-          ? '没能让它跟进 · 重试'
-          : '让 Bot 跟进';
+          ? t('ws.report.followUpRetry')
+          : t('ws.report.followUpBtn');
 
   const accentBar = failed
     ? 'border-l-[3px] border-l-rose-500'
@@ -148,7 +150,7 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
                 onClick={() => onOpenRuns(entry.scheduleId as string, entry.runId)}
                 className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-medium cursor-pointer transition-colors"
               >
-                执行记录
+                {t('ws.report.runsBtn')}
               </button>
             )}
             {expandable && (
@@ -159,8 +161,8 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
               >
                 <span>
                   {hasMoreLines
-                    ? '展开剩余'
-                    : `展开此前 ${older.length} 次`}
+                    ? t('ws.report.toggleAria')
+                    : t('palette.expandOlder', { count: older.length })}
                 </span>
                 <ChevronRight className="w-3 h-3" />
               </button>
@@ -211,7 +213,7 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
         {/* 归并：更早的同一计划汇报，一行一次。失败的旧条也留在这叠里，不另占一行。 */}
         {expanded && older.length > 0 && (
           <div className="px-3 py-2 border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_60%,transparent)]">
-            <div className="text-[10.5px] font-medium text-[var(--text-muted)] mb-1">此前 {older.length} 次</div>
+            <div className="text-[10.5px] font-medium text-[var(--text-muted)] mb-1">{t('ws.report.olderHeader', { count: older.length })}</div>
             <ul className="space-y-1">
               {older.map((run, index) => (
                 <li
@@ -273,7 +275,7 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
             />
             {older.length > 0 && (
               <div className="pt-3 border-t border-[var(--border-subtle)]">
-                <div className="text-[11px] font-medium text-[var(--text-muted)] mb-2">此前 {older.length} 次</div>
+                <div className="text-[11px] font-medium text-[var(--text-muted)] mb-2">{t('ws.report.olderHeader', { count: older.length })}</div>
                 <ul className="space-y-1.5">
                   {older.map((run, index) => (
                     <li
@@ -290,7 +292,7 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
                         {reportStatusLabel(run.status)}
                       </span>
                       <span className="shrink-0">·</span>
-                      <span className="truncate text-[var(--text-muted)]">{reportFirstLine(run.text) || '（无正文）'}</span>
+                      <span className="truncate text-[var(--text-muted)]">{reportFirstLine(run.text) || t('ws.report.emptyBody')}</span>
                     </li>
                   ))}
                 </ul>

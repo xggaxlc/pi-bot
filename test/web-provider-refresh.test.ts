@@ -36,9 +36,18 @@ test('card action is wired to discovery; result, error and unknown survive expli
   assert.match(source, /await refreshProviderModels\(provider.id\)/);
   assert.match(source, /await onProvidersChanged\?\.\(\)/);
   assert.match(source, /catalogResults\[p.id\].ok \? 'status' : 'alert'/);
-  assert.match(source, /新增模型能力未经完整核实/);
+  assert.match(source, /t\('prov\.tab\.unverifiedHint'\)/);
+  assert.match(
+    readWebSource('lib/i18n/locales/zh-Hans/settingsProviders.ts'),
+    /能力待核实/,
+    '简体目录保留「能力待核实」口径',
+  );
   assert.match(source, /catalogMetadata === 'unknown'/);
-  assert.match(source, /同步最新模型/);
+  assert.match(source, /t\('prov\.tab\.syncCatalog'\)/);
+  assert.match(
+    readWebSource('lib/i18n/locales/zh-Hans/settingsProviders.ts'),
+    /同步最新模型/,
+  );
 });
 
 test('custom endpoints omit the card refresh button while presets keep it', async () => {

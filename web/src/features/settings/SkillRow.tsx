@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Copy } from 'lucide-react';
 import type { SkillEntry } from '../../types';
+import { useI18n } from '../../lib/i18n';
 
 /** 与后端 `src/domain/skills-index.ts` 的 `SKILL_INDEX_NAME_ONLY_ABOVE` 保持一致：可见技能超过 100 个时只列名字。 */
 export const SKILL_INDEX_NAME_ONLY_ABOVE = 100;
@@ -10,6 +11,7 @@ export const SKILL_INDEX_NAME_ONLY_ABOVE = 100;
  * The repo had no shared helper (`MessageRenderer`'s copy lives inside a code block), so this is the small one.
  */
 export const CopyPath: React.FC<{ value: string; className?: string }> = ({ value, className = '' }) => {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
 
@@ -37,13 +39,13 @@ export const CopyPath: React.FC<{ value: string; className?: string }> = ({ valu
     <button
       type="button"
       onClick={() => void onCopy()}
-      title={`复制 ${value}`}
-      aria-label={`复制路径 ${value}`}
+      title={t('settings.skills.copyItem', { value })}
+      aria-label={t('settings.skills.copyPathAria', { value })}
       className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${className}`}
     >
       <span className="truncate">{value}</span>
       {copied ? (
-        <span className="flex-shrink-0 text-emerald-600 dark:text-emerald-400">已复制</span>
+        <span className="flex-shrink-0 text-emerald-600 dark:text-emerald-400">{t('ws.project.copied')}</span>
       ) : (
         <Copy className="h-3 w-3 flex-shrink-0 opacity-60" />
       )}
@@ -63,6 +65,7 @@ export const SkillRow: React.FC<{
   highlighted?: boolean;
   showDir?: boolean;
 }> = ({ skill, defaultExpanded = false, highlighted = false, showDir = false }) => {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(defaultExpanded);
   useEffect(() => {
     if (defaultExpanded) setExpanded(true);
@@ -75,7 +78,7 @@ export const SkillRow: React.FC<{
       data-skill-key={`${skill.source}:${skill.name}`}
       onClick={() => setExpanded((prev) => !prev)}
       aria-expanded={expanded}
-      title={expanded ? '收起描述' : '展开全文'}
+      title={expanded ? t('settings.skills.collapseDesc') : t('settings.skills.expandDesc')}
       className={`block w-full min-w-0 px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)] cursor-pointer ${
         // 被私有同名覆盖的共享项：整行降透明度，一眼看出它不会进提示词
         skill.overriddenBy ? 'opacity-60' : ''
@@ -92,33 +95,33 @@ export const SkillRow: React.FC<{
         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1">
           <span className="max-w-full truncate font-mono text-[11.5px] text-[var(--text-primary)]">{skill.name}</span>
           <span className={`${chip} ${own ? 'bg-[var(--accent-brand)] text-[var(--accent-brand-fg)]' : 'bg-[var(--bg-surface-2)] text-[var(--text-secondary)]'}`}>
-            {own ? '私有' : skill.source === 'shared' ? '实例共享' : skill.source === 'agents' ? '~/.agents' : '内置'}
+            {own ? t('settings.skills.srcPrivate') : skill.source === 'shared' ? t('settings.skills.srcShared') : skill.source === 'agents' ? '~/.agents' : t('settings.skills.srcBuiltin')}
           </span>
           {skill.hidden && (
-            <span className={`${chip} bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300`} title="不参与自动调用">
-              不在提示词中
+            <span className={`${chip} bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300`} title={t('settings.skills.hiddenHint')}>
+              {t('settings.skills.hiddenBadge')}
             </span>
           )}
           {skill.overridesShared && (
-            <span className="text-[10.5px] text-amber-700 dark:text-amber-300">覆盖共享同名项</span>
+            <span className="text-[10.5px] text-amber-700 dark:text-amber-300">{t('settings.skills.overridesShared')}</span>
           )}
           {skill.overriddenBy && (
             <span className="text-[10.5px] text-[var(--text-muted)]">
               {skill.overriddenBySource === 'shared'
-                ? '被实例共享同名覆盖'
+                ? t('settings.skills.overriddenShared')
                 : skill.overriddenBySource === 'agents'
-                  ? '被 ~/.agents 同名覆盖'
-                  : '被私有同名覆盖'}
+                  ? t('settings.skills.overriddenAgents')
+                  : t('settings.skills.overriddenPrivate')}
             </span>
           )}
           {/* K-d: who saved this file and when. Absent on hand-written skills, so the row stays as it was. */}
           {skill.origin && (
-            <span className="text-[10.5px] text-[var(--text-muted)]" title="frontmatter origin：谁写的这份技能">
+            <span className="text-[10.5px] text-[var(--text-muted)]" title={t('settings.skills.originTitle')}>
               {skill.origin}
             </span>
           )}
           {skill.updated && (
-            <span className="text-[10.5px] text-[var(--text-muted)]" title="frontmatter updated：最后一次保存日期">
+            <span className="text-[10.5px] text-[var(--text-muted)]" title={t('settings.skills.updatedTitle')}>
               {skill.updated}
             </span>
           )}
@@ -129,7 +132,7 @@ export const SkillRow: React.FC<{
           expanded ? 'block line-clamp-none' : 'line-clamp-1'
         }`}
       >
-        {skill.description || '（无描述）'}
+        {skill.description || t('settings.skills.noDesc')}
       </span>
       {expanded && showDir && skill.dir && (
         <span className="mt-1 ml-[18px] block font-mono text-[10px] text-[var(--text-muted)] break-all">

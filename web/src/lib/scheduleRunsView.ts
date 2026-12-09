@@ -1,6 +1,7 @@
 import type { ThreadEntry } from '../types';
 import { alignSendFileEntries, buildFoldedProcessLayout, type ProcessGroupLayout } from './processGroup';
 import { describeMessageBody } from './taskExecutionView';
+import { getIntlLocale, t as translate } from './i18n';
 
 export interface RunTraceOptions {
   showThinking?: boolean;
@@ -28,13 +29,13 @@ export function formatRunDateTime(ts: number | null | undefined, timeZone?: stri
   };
   if (timeZone) {
     try {
-      return date.toLocaleString('zh-CN', { ...baseOptions, timeZone });
+      return date.toLocaleString(getIntlLocale(), { ...baseOptions, timeZone });
     } catch {
       // fallback below
     }
   }
   try {
-    return date.toLocaleString('zh-CN', baseOptions);
+    return date.toLocaleString(getIntlLocale(), baseOptions);
   } catch {
     return '—';
   }
@@ -55,13 +56,13 @@ export function formatRunClock(ts: number | null | undefined, timeZone?: string 
   };
   if (timeZone) {
     try {
-      return date.toLocaleTimeString('zh-CN', { ...baseOptions, timeZone });
+      return date.toLocaleTimeString(getIntlLocale(), { ...baseOptions, timeZone });
     } catch {
       // fallback below
     }
   }
   try {
-    return date.toLocaleTimeString('zh-CN', baseOptions);
+    return date.toLocaleTimeString(getIntlLocale(), baseOptions);
   } catch {
     return '';
   }
@@ -71,7 +72,7 @@ export function formatRunClock(ts: number | null | undefined, timeZone?: string 
  * 格式化单次运行耗时（如 `28s` / `1m 1s` / `1h 5m`）；未结束时返回「进行中」。
  */
 export function formatRunDuration(startedAt: number, completedAt: number | null): string {
-  if (!completedAt || completedAt < startedAt) return '进行中';
+  if (!completedAt || completedAt < startedAt) return translate('ws.sched.runStatus.inProgress');
   const sec = Math.max(1, Math.round((completedAt - startedAt) / 1000));
   if (sec < 60) return `${sec}s`;
   if (sec < 3600) {

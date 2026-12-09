@@ -9,6 +9,7 @@ import {
   type PasswordCardMode,
   type PasswordDraft,
 } from '../../lib/passwordSettings';
+import { useI18n } from '../../lib/i18n';
 
 /**
  * 设置 → 安全 页里的「访问密码」卡片（D-auth-password）。
@@ -84,15 +85,15 @@ export const PasswordSettingsView: React.FC<PasswordSettingsViewProps> = ({
   formError,
   notice,
 }) => {
+  const { t } = useI18n();
   const header = (
     <div>
       <h3 className="text-[13px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
         <KeyRound className="size-4 text-[var(--text-muted)] shrink-0" />
-        <span>访问密码</span>
+        <span>{t('settings.password.title')}</span>
       </h3>
       <p className="mt-1 text-xs text-[var(--text-secondary)] leading-relaxed">
-        为 Web UI 与 <code className="text-[11px]">/api/*</code> 开启单密码访问控制；密码以 scrypt 哈希保存在
-        数据目录，不保存明文。
+        {t('settings.password.descPrefix')}<code className="text-[11px]">/api/*</code>{t('settings.password.descSuffix')}
       </p>
     </div>
   );
@@ -103,7 +104,7 @@ export const PasswordSettingsView: React.FC<PasswordSettingsViewProps> = ({
         {header}
         <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]" data-testid="password-status-loading">
           <Loader2 className="size-3.5 animate-spin" />
-          读取访问密码状态中…
+          {t('settings.password.loading')}
         </div>
       </section>
     );
@@ -116,7 +117,7 @@ export const PasswordSettingsView: React.FC<PasswordSettingsViewProps> = ({
         <div className="flex flex-col gap-2 text-xs" data-testid="password-status-error">
           <span className="flex items-center gap-1.5 text-rose-600 dark:text-rose-400">
             <AlertCircle className="size-3.5" />
-            {state.message || '读取访问密码状态失败'}
+            {state.message || t('settings.password.loadFailed')}
           </span>
           {onRetry && (
             <button
@@ -124,7 +125,7 @@ export const PasswordSettingsView: React.FC<PasswordSettingsViewProps> = ({
               onClick={onRetry}
               className="self-start px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
             >
-              重新读取
+              {t('settings.reload')}
             </button>
           )}
         </div>
@@ -149,7 +150,7 @@ export const PasswordSettingsView: React.FC<PasswordSettingsViewProps> = ({
           data-testid="password-disabled-warning"
         >
           <ShieldAlert className="mt-0.5 size-3.5 shrink-0" />
-          <span>未启用访问密码，能连到这台机器的人都能访问。设置后所有设备（包括当前浏览器）都需要重新登录。</span>
+          <span>{t('settings.password.disabledHint')}</span>
         </div>
       )}
 
@@ -157,10 +158,10 @@ export const PasswordSettingsView: React.FC<PasswordSettingsViewProps> = ({
         <div className="space-y-2 text-xs leading-relaxed text-[var(--text-secondary)]" data-testid="password-managed">
           <p className="flex items-center gap-1.5 text-[var(--text-primary)]">
             <ShieldCheck className="size-3.5 text-[var(--accent-brand)]" />
-            访问密码已启用，由部署环境变量管理
+            {t('settings.password.managedTitle')}
           </p>
           <p>
-            当前密码来自部署环境变量，此页面只读。要修改或停用，请改部署配置里的环境变量并重启服务。
+            {t('settings.password.managedDesc')}
           </p>
         </div>
       )}
@@ -177,7 +178,7 @@ export const PasswordSettingsView: React.FC<PasswordSettingsViewProps> = ({
           {mode === 'change' && (
             <PasswordField
               id="current-password"
-              label="当前密码"
+              label={t('settings.password.currentLabel')}
               autoComplete="current-password"
               value={draft.currentPassword}
               disabled={submitting}
@@ -186,7 +187,7 @@ export const PasswordSettingsView: React.FC<PasswordSettingsViewProps> = ({
           )}
           <PasswordField
             id="new-password"
-            label={mode === 'set' ? '新密码' : '新密码（至少 8 个字符）'}
+            label={mode === 'set' ? t('settings.password.newLabelSet') : t('settings.password.newLabelChange')}
             autoComplete="new-password"
             value={draft.newPassword}
             disabled={submitting}
@@ -194,7 +195,7 @@ export const PasswordSettingsView: React.FC<PasswordSettingsViewProps> = ({
           />
           <PasswordField
             id="confirm-password"
-            label="确认新密码"
+            label={t('settings.password.confirmLabel')}
             autoComplete="new-password"
             value={draft.confirmPassword}
             disabled={submitting}
@@ -203,7 +204,7 @@ export const PasswordSettingsView: React.FC<PasswordSettingsViewProps> = ({
 
           {current.source === 'file' && !current.hashed && (
             <p className="text-[11px] leading-relaxed text-[var(--text-muted)]" data-testid="password-legacy-note">
-              当前密码是旧版明文保存，修改成功后会自动升级为 scrypt 哈希。
+              {t('settings.password.legacyHint')}
             </p>
           )}
 
@@ -220,10 +221,10 @@ export const PasswordSettingsView: React.FC<PasswordSettingsViewProps> = ({
 
           <div className="flex items-center gap-2">
             <button type="submit" className={SUBMIT_CLASS} disabled={submitting}>
-              {submitting ? '提交中…' : mode === 'set' ? '设置密码' : '修改密码'}
+              {submitting ? t('settings.password.submitting') : mode === 'set' ? t('settings.password.setBtn') : t('settings.password.changeBtn')}
             </button>
             <span className="text-[11px] text-[var(--text-muted)]">
-              成功后所有设备（包括当前浏览器）需重新登录。
+              {t('settings.password.reloginHint')}
             </span>
           </div>
         </form>
@@ -235,6 +236,7 @@ export const PasswordSettingsView: React.FC<PasswordSettingsViewProps> = ({
 /** 取数 + 提交那一层。挂载即读一次状态；成功后重载页面回登录页。 */
 export const PasswordSettingsCard: React.FC = () => {
   const [state, setState] = useState<PasswordCardState>({ status: 'loading' });
+  const { t } = useI18n();
   const [draft, setDraft] = useState<PasswordDraft>(EMPTY_PASSWORD_DRAFT);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -250,7 +252,7 @@ export const PasswordSettingsCard: React.FC = () => {
       })
       .catch((error: unknown) => {
         if (!cancelled) {
-          setState({ status: 'error', message: error instanceof Error ? error.message : '读取访问密码状态失败' });
+          setState({ status: 'error', message: error instanceof Error ? error.message : t('settings.password.loadFailed') });
         }
       });
     return () => {
@@ -280,13 +282,13 @@ export const PasswordSettingsCard: React.FC = () => {
       ...(mode === 'change' ? { currentPassword: draft.currentPassword } : {}),
     })
       .then(() => {
-        setNotice('密码已更新，所有会话已失效，正在返回登录页…');
+        setNotice(t('settings.password.updated'));
         // 重载而不是改本地状态：服务端已经清掉 Cookie，页面此刻的登录态早就无效了。
         reloadForRelogin();
       })
       .catch((error: unknown) => {
         setSubmitting(false);
-        setFormError(error instanceof Error ? error.message : '更新访问密码失败，请重试');
+        setFormError(error instanceof Error ? error.message : t('settings.password.updateFailed'));
       });
   }, [draft, state, submitting]);
 

@@ -2,6 +2,7 @@ import React, { useEffect, useId, useState } from 'react';
 import { Lock } from 'lucide-react';
 import type { ExtensionActionPayload, UiBlock, UiFormField } from '../../../types';
 import { SecretInput } from '../../../components/SecretInput';
+import { useI18n } from '../../../lib/i18n';
 
 function defaultFieldValue(field: UiFormField): string | number | boolean {
   if (field.type === 'secret') return '';
@@ -28,6 +29,7 @@ export const FormBlockView: React.FC<{
   const fields = Array.isArray(block.fields) ? block.fields : [];
   const effectiveDisabled = disabled || !onAction;
   const idPrefix = useId();
+  const { t } = useI18n();
   const [values, setValues] = useState<Record<string, string | number | boolean>>(() =>
     initialFormValues(fields),
   );
@@ -75,26 +77,26 @@ export const FormBlockView: React.FC<{
     e.preventDefault();
     if (effectiveDisabled) return;
     if (hasBlockedSecret) {
-      setValidationError('此区域不支持提交敏感凭据，请通过对话卡片提交');
+      setValidationError(t('ws.ext.secretBlockedArea'));
       return;
     }
     for (const field of fields) {
       const raw = values[field.name];
       if (field.type === 'toggle') {
         if (field.required && !raw) {
-          setValidationError(`请勾选「${field.label}」`);
+          setValidationError(t('ws.ext.checkRequired', { label: field.label }));
           return;
         }
         continue;
       }
       if (field.required && (raw === undefined || raw === null || String(raw).trim() === '')) {
-        setValidationError(`请填写「${field.label}」`);
+        setValidationError(t('ws.ext.fillRequired', { label: field.label }));
         return;
       }
       if (field.type === 'number' && raw !== '' && raw !== undefined && raw !== null) {
         const num = Number(raw);
         if (!Number.isFinite(num)) {
-          setValidationError(`「${field.label}」需填写有效数字`);
+          setValidationError(t('ws.ext.validNumber', { label: field.label }));
           return;
         }
       }
@@ -183,14 +185,14 @@ export const FormBlockView: React.FC<{
                   onChange={(e) => setValues((prev) => ({ ...prev, [field.name]: e.target.checked }))}
                   className="rounded border-[var(--border-strong)] accent-[var(--accent-brand)]"
                 />
-                <span>{field.placeholder || (raw ? '已开启' : '已关闭')}</span>
+                <span>{field.placeholder || (raw ? t('ws.ext.switchOn') : t('ws.ext.switchOff'))}</span>
               </label>
             ) : isSecret && !allowSecretFields ? (
               <div
                 className="px-2.5 py-1.5 rounded-[var(--radius-md)] border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-200"
                 data-secret-field-blocked=""
               >
-                敏感凭据字段仅支持在对话卡片内安全输入
+                {t('ws.ext.secretBanner')}
               </div>
             ) : isSecret ? (
               <SecretInput
@@ -198,8 +200,8 @@ export const FormBlockView: React.FC<{
                 value={String(raw ?? '')}
                 onChange={(next) => setValues((prev) => ({ ...prev, [field.name]: next }))}
                 disabled={effectiveDisabled}
-                placeholder={field.placeholder || '输入敏感凭据（提交后自动清空，模型不可见原文）'}
-                toggleLabel="输入"
+                placeholder={field.placeholder || t('ws.ext.secretPlaceholder')}
+                toggleLabel={t('ws.ext.secretToggleInput')}
                 revealed={visible}
                 onRevealedChange={(next) =>
                   setRevealedSecrets((prev) => ({ ...prev, [field.name]: next }))
@@ -243,7 +245,7 @@ export const FormBlockView: React.FC<{
           disabled={effectiveDisabled || hasBlockedSecret}
           className="px-3 py-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
         >
-          {block.submitLabel || '提交'}
+          {block.submitLabel || t('ws.ext.submit')}
         </button>
       </div>
     </form>

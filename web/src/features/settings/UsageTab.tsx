@@ -14,6 +14,7 @@ import {
 import type { UsageCounters, UsageFailure, UsagePayload } from '../../lib/usage';
 import { subscribeElapsedMinuteTick } from '../../lib/liveClock';
 import { UsageChart, type UsageChartMetric } from './UsageChart';
+import { useI18n } from '../../lib/i18n';
 
 /**
  * G-7 用量页签：设置里的独立「用量」页签（由原「数据」页签拆分独立）。
@@ -122,13 +123,15 @@ function UsageRowCells({ row }: { row: UsageCounters }) {
 }
 
 /** 3 格汇总指标条（用 `gap-px` 生成精确十字发丝线，避免 2×2 移动端出现半截顶边线）。 */
-const UsageSummaryStrip: React.FC<{ total: UsageCounters; activeDays: number }> = ({ total, activeDays }) => (
+const UsageSummaryStrip: React.FC<{ total: UsageCounters; activeDays: number }> = ({ total, activeDays }) => {
+  const { t } = useI18n();
+  return (
   <div
     className="grid grid-cols-2 sm:grid-cols-3 gap-px overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--border-subtle)] shadow-[var(--shadow-xs)]"
     data-testid="usage-summary"
   >
     <div className="bg-[var(--bg-elevated)] px-3.5 py-2.5 min-w-0">
-      <div className="text-[10.5px] text-[var(--text-muted)]">总 Token</div>
+      <div className="text-[10.5px] text-[var(--text-muted)]">{t('settings.usage.totalTokens')}</div>
       <div
         className="mt-0.5 text-base font-semibold tracking-tight text-[var(--text-primary)] tabular-nums truncate"
         title={`${formatUsageTokens(total.totalTokens)} tokens`}
@@ -136,32 +139,33 @@ const UsageSummaryStrip: React.FC<{ total: UsageCounters; activeDays: number }> 
         {formatCompactTokens(total.totalTokens)}
       </div>
       <div className="mt-0.5 text-[10.5px] text-[var(--text-secondary)] tabular-nums truncate">
-        输入 {formatCompactTokens(total.input)} · 输出 {formatCompactTokens(total.output)}
+        {t('settings.usage.inputInline', { val: formatCompactTokens(total.input) })} · {t('settings.usage.outputInline', { val: formatCompactTokens(total.output) })}
       </div>
     </div>
 
     <div className="bg-[var(--bg-elevated)] px-3.5 py-2.5 min-w-0">
-      <div className="text-[10.5px] text-[var(--text-muted)]">缓存命中率</div>
+      <div className="text-[10.5px] text-[var(--text-muted)]">{t('settings.usage.cacheHitRatio')}</div>
       <div className="mt-0.5 text-base font-semibold tracking-tight text-[var(--text-primary)] tabular-nums">
         {formatCacheHitRatio(total.cacheHitRatio)}
       </div>
       <div className="mt-0.5 text-[10.5px] text-[var(--text-secondary)] tabular-nums truncate">
-        {total.cacheHitRatio !== null ? `缓存读 ${formatCompactTokens(total.cacheRead)}` : '无提示词缓存数据'}
+        {total.cacheHitRatio !== null ? t('settings.usage.cacheReadPrefix', { val: formatCompactTokens(total.cacheRead) }) : t('settings.usage.noCacheData')}
       </div>
     </div>
 
     <div className="bg-[var(--bg-elevated)] px-3.5 py-2.5 min-w-0">
-      <div className="text-[10.5px] text-[var(--text-muted)]">调用次数</div>
+      <div className="text-[10.5px] text-[var(--text-muted)]">{t('settings.usage.callsTitle')}</div>
       <div className="mt-0.5 text-base font-semibold tracking-tight text-[var(--text-primary)] tabular-nums">
         {formatUsageTokens(total.calls)}
       </div>
       <div className="mt-0.5 text-[10.5px] text-[var(--text-secondary)] tabular-nums">
-        活跃 {activeDays} 天
+        {t('settings.usage.activeDaysLabel')}{activeDays} {t('settings.usage.daysUnit')}
       </div>
     </div>
 
   </div>
-);
+  );
+};
 
 /**
  * 纯展示层：三态进、HTML 出（没有 effect、不发请求，SSR 能直接渲染）。连服务的是 {@link UsageTab}。
@@ -178,6 +182,17 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
   filterError,
   todayAnchor,
 }) => {
+  const { t } = useI18n();
+  const columns = [
+    t('settings.usage.colDate'), t('settings.usage.colTotal'), t('settings.usage.colInput'), t('settings.usage.colOutput'),
+    t('settings.usage.colCacheRead'), t('settings.usage.colCacheWrite'), t('settings.usage.colCalls'), t('settings.usage.colCacheHit'),
+  ];
+  const presetLabels: Record<Exclude<RangePreset, 'custom'>, string> = {
+    '1d': t('settings.usage.presetToday'),
+    '7d': t('settings.usage.preset7d'),
+    '14d': t('settings.usage.preset14d'),
+    '30d': t('settings.usage.preset30d'),
+  };
   const payload = view.status === 'ready' ? view.payload : null;
   const rows = payload?.rows ?? [];
   const change = (patch: Partial<UsageFilters>) => onQuery?.({ ...filters, ...patch });
@@ -202,10 +217,10 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
     <div className="space-y-4" data-testid="usage-section">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <h3 className="text-xs font-semibold text-[var(--text-primary)] sm:hidden">用量</h3>
+          <h3 className="text-xs font-semibold text-[var(--text-primary)] sm:hidden">{t('settings.usage.title')}</h3>
           <p className="mt-0.5 sm:mt-0 text-[11px] text-[var(--text-muted)] leading-relaxed">
-            按天汇总的 Token 与调用次数
-            {payload ? `（${payload.from} ~ ${payload.to} · 时区 ${payload.timezone}）` : ''}。
+            {t('settings.usage.subtitleBase')}
+            {payload ? t('settings.usage.rangeTzSuffix', { from: payload.from, to: payload.to, tz: payload.timezone }) : ''}.
           </p>
         </div>
         <button
@@ -215,7 +230,7 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
           className="shrink-0 flex items-center gap-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-60 cursor-pointer transition-colors"
         >
           <RefreshCw className={`w-3 h-3 ${refreshing ? 'animate-spin' : ''}`} />
-          刷新
+          {t('common.refresh')}
         </button>
       </div>
 
@@ -236,7 +251,7 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
                 }`}
               >
-                {preset.label}
+                {presetLabels[preset.id]}
               </button>
             );
           })}
@@ -244,23 +259,23 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
 
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-1">
-            从
+            {t('settings.usage.fromLabel')}
             <input
               type="date"
               value={filters.from}
               onChange={(event) => change({ from: event.target.value })}
               className={FILTER_INPUT}
-              aria-label="开始日期"
+              aria-label={t('settings.usage.startDateAria')}
             />
           </label>
           <label className="flex items-center gap-1">
-            到
+            {t('settings.usage.toLabel')}
             <input
               type="date"
               value={filters.to}
               onChange={(event) => change({ to: event.target.value })}
               className={FILTER_INPUT}
-              aria-label="结束日期"
+              aria-label={t('settings.usage.endDateAria')}
             />
           </label>
           <label className="flex items-center gap-1">
@@ -269,9 +284,9 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
               value={filters.botId}
               onChange={(event) => change({ botId: event.target.value })}
               className={FILTER_INPUT}
-              aria-label="按 Bot 筛选"
+              aria-label={t('settings.usage.botFilterAria')}
             >
-              <option value="">全部 Bot</option>
+              <option value="">{t('settings.usage.allBots')}</option>
               {bots.map((bot) => (
                 <option key={bot.id} value={bot.id}>
                   {bot.name}
@@ -296,7 +311,7 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
 
       {view.status === 'loading' && (
         <div className="space-y-3" data-testid="usage-loading">
-          <p className="text-[11px] text-[var(--text-muted)]">正在读用量…</p>
+          <p className="text-[11px] text-[var(--text-muted)]">{t('settings.usage.loading')}</p>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2" aria-hidden="true">
             {[0, 1, 2].map((idx) => (
               <div key={idx} className="h-16 animate-pulse rounded-[var(--radius-lg)] bg-[var(--bg-surface-2)]" />
@@ -321,7 +336,7 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
               onClick={() => onReload?.()}
               className="ml-2 underline decoration-dotted text-rose-700 dark:text-rose-300 hover:opacity-80 cursor-pointer"
             >
-              重试
+              {t('common.retry')}
             </button>
           </div>
         </div>
@@ -335,7 +350,7 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
         >
           <BarChart3 className="mb-1.5 h-5 w-5 text-[var(--text-muted)] opacity-60" aria-hidden="true" />
           <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
-            这段时间没有用量记录。跑一轮对话或一次后台工作之后，这里会出现当天的行。
+            {t('settings.usage.emptyText')}
           </p>
           {hasCustomFilter && (
             <button
@@ -343,7 +358,7 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
               onClick={() => onQuery?.(EMPTY_USAGE_FILTERS)}
               className="mt-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
             >
-              重置筛选（全部 Bot · 今天）
+              {t('settings.usage.resetFilters')}
             </button>
           )}
         </div>
@@ -357,20 +372,20 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
 
           <div className="space-y-2">
             <div className="flex items-baseline gap-2">
-              <h3 className="text-xs font-semibold text-[var(--text-primary)]">每日明细</h3>
-              <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums">{rows.length} 天</span>
+              <h3 className="text-xs font-semibold text-[var(--text-primary)]">{t('settings.usage.dailyDetails')}</h3>
+              <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums">{t('settings.usage.daysCount', { count: rows.length })}</span>
             </div>
 
             <div
               tabIndex={0}
               role="region"
-              aria-label="每日用量明细表"
+              aria-label={t('settings.usage.tableAria')}
               className="overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-xs)]"
             >
               <table className="w-full text-[11.5px]" data-testid="usage-table">
                 <thead className="bg-[var(--bg-surface-2)] text-[var(--text-secondary)] select-none">
                   <tr>
-                    {COLUMNS.map((label, index) => (
+                    {columns.map((label, index) => (
                       <th
                         key={label}
                         scope="col"
@@ -400,7 +415,7 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
                     className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
                     data-testid="usage-total"
                   >
-                    <td className="px-2.5 py-2 whitespace-nowrap">合计</td>
+                    <td className="px-2.5 py-2 whitespace-nowrap">{t('settings.usage.sumRow')}</td>
                     <UsageRowCells row={payload.total} />
                   </tr>
                 </tfoot>

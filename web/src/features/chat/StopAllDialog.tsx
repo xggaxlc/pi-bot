@@ -3,6 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { AlertTriangle, X } from 'lucide-react';
 import { api } from '../../lib/api';
 import { usePresence } from '../../lib/usePresence';
+import { t as translate, useI18n } from '../../lib/i18n';
 
 /**
  * 「全部停止」的确认弹窗（C1-c，07-web §2 第 3 条 / 07-web-copy §2.3）。
@@ -108,10 +109,10 @@ function tasksPhrase(
     grouped.set(task.toBotId, (grouped.get(task.toBotId) ?? 0) + 1);
   }
   const parts = [...grouped.entries()].map(
-    ([id, count]) => `${botNameById?.(id)?.trim() || '另一个 Bot'} 的 ${count} 个`,
+    ([id, count]) => translate('chat.stopAll.botCountPart', { name: botNameById?.(id)?.trim() || translate('chat.stopAll.anotherBot'), count }),
   );
-  if (parts.length === 0) return `${tasks.length} 个任务`;
-  return `${tasks.length} 个任务（含交给 ${parts.join('、')}）`;
+  if (parts.length === 0) return translate('chat.stopAll.tasksCount', { count: tasks.length });
+  return translate('chat.stopAll.tasksWithDelegate', { count: tasks.length, parts: parts.join(translate('chat.stopAll.listSep')) });
 }
 
 /** 第一句：会停什么。0 项的那一类整段省掉，不写「0 个」。 */
@@ -121,19 +122,19 @@ function stopSentence(
   botNameById?: (id: string) => string | undefined,
 ): string {
   const parts: string[] = [];
-  if (preview.turn) parts.push('这一轮回答');
+  if (preview.turn) parts.push(translate('chat.stopAll.turn'));
   if (preview.willStop.tasks.length > 0) parts.push(tasksPhrase(preview.willStop.tasks, botId, botNameById));
-  if (preview.willStop.subagents.length > 0) parts.push(`${preview.willStop.subagents.length} 个分身`);
+  if (preview.willStop.subagents.length > 0) parts.push(translate('chat.stopAll.subagents', { count: preview.willStop.subagents.length }));
   const bgCount = preview.willStop.backgroundJobs?.length ?? 0;
-  if (bgCount > 0) parts.push(`${bgCount} 个后台命令`);
-  return `会停止：${parts.join('、')}。`;
+  if (bgCount > 0) parts.push(translate('chat.stopAll.bgJobs', { count: bgCount }));
+  return translate('chat.stopAll.willStop', { list: parts.join(translate('chat.stopAll.listSep')) });
 }
 
 /** 第二句：不会停什么。定时任务固定写，不跟「正在跑」的计数；inbound 聚合成一句，名字是**本 Bot**。 */
 function keepSentence(preview: StopAllPreviewView, botName: string): string {
   const inbound = preview.kept.inbound.length;
-  const inboundPart = inbound > 0 ? `；别人派给 ${botName} 的 ${inbound} 个任务（可以单独停）` : '';
-  return `不会停：定时任务${inboundPart}。`;
+  const inboundPart = inbound > 0 ? translate('chat.stopAll.inboundPart', { botName, count: inbound }) : '';
+  return translate('chat.stopAll.willKeep', { inbound: inboundPart });
 }
 
 export const StopAllDialog: React.FC<StopAllDialogProps> = ({
@@ -146,6 +147,7 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
   onStopped,
   preview: previewOverride,
 }) => {
+  const { t } = useI18n();
   const [previewState, setPreviewState] = useState<StopAllPreviewView | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [fetching, setFetching] = useState(false);
@@ -230,16 +232,16 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
             </div>
             <div className="flex-1 min-w-0 pt-0.5">
               <Dialog.Title className="text-sm font-semibold text-[var(--text-primary)] tracking-tight">
-                停止 {botName} 的全部工作？
+                {t('chat.stopAll.title', { botName })}
               </Dialog.Title>
               <Dialog.Description className="text-xs text-[var(--text-secondary)] mt-1.5 leading-relaxed">
-                停掉这个 Bot 发起的全部工作，停完不能恢复。
+                {t('chat.stopAll.desc')}
               </Dialog.Description>
             </div>
             <Dialog.Close asChild>
               <button
                 type="button"
-                aria-label="关闭"
+                aria-label={t('chat.preview.close')}
                 className="text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -248,25 +250,25 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
           </div>
 
           <div className="mt-3.5 text-xs text-[var(--text-secondary)] leading-relaxed max-h-[46vh] overflow-y-auto pr-1">
-            {loading && <p className="text-[var(--text-muted)]">正在看会停掉什么…</p>}
-            {previewError && <p className="text-rose-600 dark:text-rose-400">读取失败：{previewError}</p>}
+            {loading && <p className="text-[var(--text-muted)]">{t('chat.stopAll.loading')}</p>}
+            {previewError && <p className="text-rose-600 dark:text-rose-400">{t('chat.stopAll.previewError', { error: previewError })}</p>}
             {preview &&
               (nothingToStop ? (
-                <p className="text-[var(--text-muted)]">现在没有在跑的工作。</p>
+                <p className="text-[var(--text-muted)]">{t('chat.stopAll.nothing')}</p>
               ) : (
                 <>
                   {/* 三句：会停什么 / 不会停什么 / 排队的怎么办（07-web-copy §5.2「全部停止」）。 */}
                   <p className="font-medium text-[var(--text-primary)]">{stopSentence(preview, botId, botNameById)}</p>
                   <p className="mt-1.5">{keepSentence(preview, botName)}</p>
-                  <p className="mt-1.5">排队中的消息会保留。</p>
-                  {preview.truncated && <p className="mt-1 text-amber-700 dark:text-amber-300">还有未列出的工作，停完请再点一次。</p>}
+                  <p className="mt-1.5">{t('chat.stopAll.keepQueued')}</p>
+                  {preview.truncated && <p className="mt-1 text-amber-700 dark:text-amber-300">{t('chat.stopAll.truncated')}</p>}
                 </>
               ))}
 
             {result && result.failed.length > 0 && (
               <div className="mt-3 rounded-[var(--radius-sm)] border border-amber-500/25 bg-amber-500/10 px-2.5 py-2 text-amber-900 dark:text-amber-200">
                 <p className="font-medium">
-                  停了 {result.stopped.tasks.length + result.stopped.subagents.length + (result.stopped.backgroundJobs?.length ?? 0)} 项，{result.failed.length} 项没停成：
+                  {t('chat.stopAll.partialFailed', { stopped: result.stopped.tasks.length + result.stopped.subagents.length + (result.stopped.backgroundJobs?.length ?? 0), failed: result.failed.length })}
                 </p>
                 <ul className="mt-1 space-y-0.5">
                   {result.failed.map((item) => (
@@ -278,9 +280,9 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
               </div>
             )}
             {result && result.requeueFailed && (
-              <p className="mt-2 text-amber-700 dark:text-amber-300">排队消息没能全部放回队列，请检查输入框。</p>
+              <p className="mt-2 text-amber-700 dark:text-amber-300">{t('chat.stopAll.requeueFailed')}</p>
             )}
-            {stopError && <p className="mt-2 text-rose-600 dark:text-rose-400">停止失败：{stopError}</p>}
+            {stopError && <p className="mt-2 text-rose-600 dark:text-rose-400">{t('chat.stopAll.stopFailed', { error: stopError })}</p>}
           </div>
 
           <div className="mt-4 flex items-center justify-end gap-2">
@@ -289,7 +291,7 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
                 type="button"
                 className="px-3 py-1.5 text-xs rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
               >
-                取消
+                {t('chat.queue.cancelBtn')}
               </button>
             </Dialog.Close>
             <button
@@ -302,7 +304,7 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
                   : 'bg-rose-600 hover:bg-rose-700 cursor-pointer'
               }`}
             >
-              {stopping ? '正在停止…' : '全部停止'}
+              {stopping ? t('chat.stopAll.stopping') : t('chat.header.stopAll')}
             </button>
           </div>
         </Dialog.Content>

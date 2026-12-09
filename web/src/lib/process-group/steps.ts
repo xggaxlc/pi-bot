@@ -5,6 +5,7 @@
  */
 
 import type { ThreadEntry, ThreadNestedCall } from '../../types';
+import { t } from '../i18n';
 import { isDispatchToolEntry } from '../dispatchCollapse.js';
 import { entryHasThinking } from '../entryThinking.js';
 import { toolArgsEqual } from '../toolArgsJson.js';
@@ -84,7 +85,7 @@ function mapPersistedNestedCalls(
           ? 'running'
           : 'done',
     durationMs: call.durationMs,
-    error: call.error ?? (call.status === 'cancelled' ? '已取消' : undefined),
+    error: call.error ?? (call.status === 'cancelled' ? t('chat.process.cancelledBadge') : undefined),
   }));
 }
 
@@ -258,6 +259,15 @@ export function buildProcessGroupLayout(
   return { anchors, hidden };
 }
 
+function sameStrings(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 export function processGroupEqual(a?: ProcessGroupView, b?: ProcessGroupView): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
@@ -269,6 +279,7 @@ export function processGroupEqual(a?: ProcessGroupView, b?: ProcessGroupView): b
     a.toolCount !== b.toolCount ||
     a.failedCount !== b.failedCount ||
     a.durationMs !== b.durationMs ||
+    !sameStrings(a.toolLabels, b.toolLabels) ||
     Boolean(a.live) !== Boolean(b.live)
   ) {
     return false;

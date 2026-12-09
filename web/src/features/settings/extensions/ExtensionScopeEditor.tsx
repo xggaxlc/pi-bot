@@ -1,4 +1,5 @@
 import React from 'react';
+import { useI18n } from '../../../lib/i18n';
 import type { BotConfig, ExtensionScope, ExtensionView } from '../../../types';
 
 interface ExtensionScopeEditorProps {
@@ -18,6 +19,7 @@ export const ExtensionScopeEditor: React.FC<ExtensionScopeEditorProps> = ({
   setScopeDraft,
   onSaveScope,
 }) => {
+  const { t } = useI18n();
   const toggleBotInList = (field: 'bots' | 'deny', botId: string) => {
     setScopeDraft((prev) => {
       const current = new Set(prev[field] ?? []);
@@ -31,13 +33,13 @@ export const ExtensionScopeEditor: React.FC<ExtensionScopeEditorProps> = ({
     <>
           {/* Scope editor */}
           <div className="space-y-2">
-            <div className="text-[11px] font-medium text-[var(--text-secondary)]">生效范围</div>
+            <div className="text-[11px] font-medium text-[var(--text-secondary)]">{t('ext.scope.title')}</div>
             <div className="flex flex-wrap items-center gap-2">
               {(
                 [
-                  { value: 'global', label: '全部智能体' },
-                  { value: 'selected', label: '仅指定智能体' },
-                  { value: 'off', label: '关闭' },
+                  { value: 'global', label: t('ext.scope.optGlobal') },
+                  { value: 'selected', label: t('ext.scope.optSelected') },
+                  { value: 'off', label: t('ext.scope.optOff') },
                 ] as const
               ).map((opt) => (
                 <label
@@ -80,7 +82,7 @@ export const ExtensionScopeEditor: React.FC<ExtensionScopeEditorProps> = ({
 
             {scopeDraft.scope === 'global' && bots.length > 0 && (
               <div className="space-y-1">
-                <div className="text-[10.5px] text-[var(--text-muted)]">可选排除的智能体：</div>
+                <div className="text-[10.5px] text-[var(--text-muted)]">{t('ext.scope.excludeHint')}</div>
                 <div className="flex flex-wrap gap-1.5">
                   {bots.map((bot) => {
                     const excluded = (scopeDraft.deny ?? []).includes(bot.id);
@@ -95,7 +97,7 @@ export const ExtensionScopeEditor: React.FC<ExtensionScopeEditorProps> = ({
                           onChange={() => toggleBotInList('deny', bot.id)}
                           className="rounded border-[var(--border-strong)] accent-[var(--accent-brand)]"
                         />
-                        <span>排除 {bot.name}</span>
+                        <span>{t('ext.scope.excludeBot', { name: bot.name })}</span>
                       </label>
                     );
                   })}
@@ -110,7 +112,7 @@ export const ExtensionScopeEditor: React.FC<ExtensionScopeEditorProps> = ({
                 onClick={() => onSaveScope(scopeDraft)}
                 className="px-2.5 py-1 rounded-md bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-[11px] font-medium hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                保存范围
+                {t('ext.scope.save')}
               </button>
             </div>
           </div>

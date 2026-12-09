@@ -2,6 +2,7 @@ import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertCircle, Pencil, Plus, X } from 'lucide-react';
 import type { ProviderSummary } from '../../types';
+import { useI18n } from '../../lib/i18n';
 import { usePresence, usePresenceValue } from '../../lib/usePresence';
 import { isPresetProvider } from './presetProviders';
 import { CustomEndpointSection } from './provider/CustomEndpointSection';
@@ -26,6 +27,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
   configuredIds,
   onSaved,
 }) => {
+  const { t } = useI18n();
   const { present, visible } = usePresence(open, 150);
   const retainedProvider = usePresenceValue(open ? (provider ?? null) : null, 150);
   const activeProvider = open ? provider : retainedProvider.value;
@@ -54,12 +56,12 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
               </div>
               <div>
                 <Dialog.Title className="text-sm font-semibold text-[var(--text-primary)] tracking-tight leading-none">
-                  {isCreate ? '添加模型厂商' : `编辑厂商：${activeProvider?.name || activeProvider?.id}`}
+                  {isCreate ? t('prov.modal.titleCreate') : t('prov.modal.titleEdit', { name: activeProvider?.name || activeProvider?.id || '' })}
                 </Dialog.Title>
                 <p id="edit-provider-description" className="text-[11px] text-[var(--text-muted)] mt-1">
                   {isCreate
-                    ? '配置主流官方大模型或私有 OpenAI / Ollama 兼容端点'
-                    : '修改该厂商的 API 密钥、端点地址与模型定义'}
+                    ? t('prov.modal.descCreate')
+                    : t('prov.modal.descEdit')}
                 </p>
               </div>
             </div>
@@ -67,7 +69,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
               <button
                 type="button"
                 className="w-7 h-7 rounded-[var(--radius-sm)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                aria-label="关闭"
+                aria-label={t('settings.closeAria')}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -91,7 +93,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                   onSelectCustomMode={() => form.handleSwitchToCustom()}
                 />
                 <p className="text-[11px] text-[var(--text-muted)] px-0.5">
-                  需要使用 ChatGPT、Claude Pro/Max、Codex 等订阅账号？关闭弹窗后可在「订阅与账号授权」直接登录。
+                  {t('prov.modal.subHint')}
                 </p>
               </>
             )}
@@ -131,9 +133,9 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                     className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_50%,transparent)] p-2.5"
                   >
                     <summary className="cursor-pointer text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] select-none">
-                      已保存的模型定义 ({form.models.length})
+                      {t('prov.modal.savedModelsSummary', { count: form.models.length })}
                       {form.models.some((m) => m.unknownMetadata) && (
-                        <span className="ml-2 text-amber-600 dark:text-amber-400">· 含待核实模型</span>
+                        <span className="ml-2 text-amber-600 dark:text-amber-400">{t('prov.modal.hasUnknownBadge')}</span>
                       )}
                     </summary>
                     <div className="mt-2">

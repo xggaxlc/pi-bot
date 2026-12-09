@@ -1,6 +1,7 @@
 import React from 'react';
 import { ApprovalRequest } from '../../types';
 import { ShieldAlert, Check, X, ShieldCheck, ChevronRight } from 'lucide-react';
+import { useI18n } from '../../lib/i18n';
 
 interface SafetyApprovalCardProps {
   approval: ApprovalRequest;
@@ -16,6 +17,7 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
   onDecide,
   loading = false,
 }) => {
+  const { t } = useI18n();
   const [deciding, setDeciding] = React.useState<string | null>(null);
 
   const canDecide = typeof onDecide === 'function';
@@ -38,11 +40,11 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
 
   const sourceBadge =
     approval.source?.kind === 'subagent'
-      ? `分身${approval.source.title ? ` · ${approval.source.title}` : ''}`
+      ? `${t('ws.approval.srcSubagent')}${approval.source.title ? ` · ${approval.source.title}` : ''}`
       : approval.source?.kind === 'assignment'
-      ? `任务${approval.source.title ? ` · ${approval.source.title}` : ''}`
+      ? `${t('ws.approval.srcTask')}${approval.source.title ? ` · ${approval.source.title}` : ''}`
       : approval.source?.kind === 'routine'
-      ? `定时${approval.source.title ? ` · ${approval.source.title}` : ''}`
+      ? `${t('ws.approval.srcRoutine')}${approval.source.title ? ` · ${approval.source.title}` : ''}`
       : null;
 
   return (
@@ -52,7 +54,7 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
         <div className="flex items-center gap-1.5 sm:gap-2 text-[var(--text-primary)] font-semibold text-xs sm:text-[13.5px] min-w-0">
           <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 flex-shrink-0" />
           <span className="truncate">
-            <strong className="font-semibold text-[var(--text-primary)]">{botName || approval.botId}</strong> 申请执行{' '}
+            <strong className="font-semibold text-[var(--text-primary)]">{botName || approval.botId}</strong> {t('ws.approval.requestExec')}{' '}
             <code className="text-[11px] sm:text-xs bg-amber-500/12 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-mono">
               {approval.tool}
             </code>
@@ -69,7 +71,7 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
             </span>
           )}
           <span className="text-[10.5px] sm:text-[11px] font-medium bg-amber-500/12 text-amber-800 dark:text-amber-300 px-2 py-0.5 rounded-full border border-amber-500/25">
-            待审批
+            {t('ws.approval.pending')}
           </span>
         </div>
       </div>
@@ -79,7 +81,7 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
         {command ? (
           <div className="space-y-1">
             <div>
-              <span className="text-[var(--text-muted)] font-normal">执行命令: </span>
+              <span className="text-[var(--text-muted)] font-normal">{t('ws.approval.cmdLabel')}</span>
               <span className="font-mono text-[var(--text-primary)] break-all select-all font-medium text-[11.5px]">
                 {command}
               </span>
@@ -90,8 +92,8 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
           </div>
         ) : (
           <div className="space-y-1">
-            <span className="text-[var(--text-muted)] font-normal">权限类别: </span>
-            <span className="font-medium text-[var(--text-primary)]">{approval.capability || approval.reason || '危险调用'}</span>
+            <span className="text-[var(--text-muted)] font-normal">{t('ws.approval.permLabel')}</span>
+            <span className="font-medium text-[var(--text-primary)]">{approval.capability || approval.reason || t('ws.approval.dangerous')}</span>
           </div>
         )}
       </div>
@@ -103,7 +105,7 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
       >
         <summary className="cursor-pointer select-none list-none flex items-center gap-1.5 px-3 py-2 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] marker:content-none [&::-webkit-details-marker]:hidden">
           <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] transition-transform group-open:rotate-90 shrink-0" aria-hidden="true" />
-          <span>详细参数</span>
+          <span>{t('ws.approval.paramsDetail')}</span>
         </summary>
         <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-code,#191816)] text-[var(--text-code,#e7e5e4)] px-3 pb-3 overflow-x-auto text-[11.5px] font-mono select-text">
           <pre className="whitespace-pre-wrap break-all leading-normal pt-2">
@@ -121,7 +123,7 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
           className="flex items-center gap-1.5 px-3.5 py-1.5 bg-[var(--accent-brand-fill,var(--accent-brand))] hover:brightness-95 active:brightness-90 text-[var(--accent-brand-fg)] rounded-[var(--radius-sm)] text-xs font-medium transition-[filter] shadow-xs cursor-pointer disabled:opacity-50"
         >
           <Check className="w-3.5 h-3.5" />
-          <span>{deciding === 'allow' ? '允许中…' : '允许'}</span>
+          <span>{deciding === 'allow' ? t('ws.approval.allowing') : t('ws.approval.allow')}</span>
         </button>
 
         <button
@@ -131,7 +133,7 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
           className="flex items-center gap-1.5 px-3.5 py-1.5 bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)] rounded-[var(--radius-sm)] text-xs font-medium transition-colors shadow-xs cursor-pointer disabled:opacity-50"
         >
           <ShieldCheck className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-          <span>{deciding === 'always' ? '设置中…' : '此 Bot 始终允许'}</span>
+          <span>{deciding === 'always' ? t('ws.approval.setting') : t('ws.approval.alwaysAllow')}</span>
         </button>
 
         <button
@@ -141,7 +143,7 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
           className="flex items-center gap-1.5 px-3.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/25 rounded-[var(--radius-sm)] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
         >
           <X className="w-3.5 h-3.5" />
-          <span>{deciding === 'deny' ? '拒绝中…' : '拒绝'}</span>
+          <span>{deciding === 'deny' ? t('ws.approval.denying') : t('ws.approval.deny')}</span>
         </button>
       </div>
     </div>

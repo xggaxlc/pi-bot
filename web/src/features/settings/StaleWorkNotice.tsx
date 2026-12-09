@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, Clock } from 'lucide-react';
 import type { StaleWorkItem, StaleWorkReport } from '../../types';
+import { useI18n } from '../../lib/i18n';
 
 /**
  * 「卡住但没人知道」的运行行（G-31）。
@@ -20,14 +21,15 @@ export const StaleWorkNotice: React.FC<{
   /** 请求本身失败时的文案；`null` / 省略 = 没失败。 */
   error?: string | null;
 }> = ({ report, error }) => {
+  const { t } = useI18n();
   if (error) {
     return (
       <div className="flex items-start gap-3 p-3.5 rounded-[var(--radius-lg)] bg-amber-500/10 border border-amber-500/25">
         <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
         <div className="min-w-0">
-          <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">暂时查不到卡住的任务</div>
+          <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">{t('settings.stale.errTitle')}</div>
           <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5 break-words">
-            {error}。这不代表没有——需要的时候刷新一次面板重查。
+            {error}{t('settings.stale.errSuffix')}
           </p>
         </div>
       </div>
@@ -39,9 +41,9 @@ export const StaleWorkNotice: React.FC<{
       <div className="flex items-start gap-3 p-3.5 rounded-[var(--radius-lg)] bg-amber-500/10 border border-amber-500/25">
         <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
         <div className="min-w-0">
-          <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">无法判断有没有卡住的任务</div>
+          <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">{t('settings.stale.unknownTitle')}</div>
           <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5 break-words">
-            {report.error || '未能读取当前正在执行的任务列表'}。这一次的结论是「没查成」，不是「没有」。
+            {report.error || t('settings.stale.fetchFailed')}{t('settings.stale.unknownSuffix')}
           </p>
         </div>
       </div>
@@ -51,11 +53,11 @@ export const StaleWorkNotice: React.FC<{
 
   const age = (item: StaleWorkItem): string => {
     const minutes = Math.max(1, Math.round(item.ageMs / 60_000));
-    if (minutes < 60) return `${minutes} 分钟`;
+    if (minutes < 60) return t('settings.stale.ageMin', { n: minutes });
     const hours = Math.round(minutes / 6) / 10;
-    return `${hours} 小时`;
+    return t('settings.stale.ageHr', { n: hours });
   };
-  const label: Record<StaleWorkItem['kind'], string> = { task: '任务', subagent: '分身', schedule: '定时任务' };
+  const label: Record<StaleWorkItem['kind'], string> = { task: t('settings.stale.kindTask'), subagent: t('settings.stale.kindSubagent'), schedule: t('settings.stale.kindSchedule') };
 
   return (
     <div className="rounded-[var(--radius-lg)] border border-amber-500/25 bg-amber-500/10 p-4 space-y-3">
@@ -63,10 +65,10 @@ export const StaleWorkNotice: React.FC<{
         <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
         <div className="min-w-0">
           <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
-            有 {report.total} 个运行中的任务卡住了，不会再有任何进展
+            {t('settings.stale.foundPrefix')}{report.total}{t('settings.stale.foundSuffix')}
           </div>
           <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">
-            这些任务仍在占用 Bot 的同时执行名额，若不取消可能会影响新任务排队。详情如下：
+            {t('settings.stale.foundDesc')}
           </p>
         </div>
       </div>
@@ -82,18 +84,18 @@ export const StaleWorkNotice: React.FC<{
               </span>
               <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300">
                 <Clock className="w-3 h-3" />
-                {`${age(item)}没动`}
+                {t('settings.stale.idleFor', { age: age(item) })}
               </span>
               {item.botName && <span className="text-[11px] text-[var(--text-muted)]">{item.botName}</span>}
               {item.title && <span className="text-[11px] text-[var(--text-secondary)] truncate">{item.title}</span>}
             </div>
             <p className="text-[11px] text-amber-800 dark:text-amber-300 break-words">{item.detail}</p>
-            <p className="text-[11px] text-[var(--text-muted)]">怎么清：{item.action}</p>
+            <p className="text-[11px] text-[var(--text-muted)]">{t('settings.stale.howToClear', { action: item.action })}</p>
           </li>
         ))}
       </ul>
       {report.truncated && (
-        <p className="text-[11px] text-amber-700 dark:text-amber-300">只列了前 {report.items.length} 条，还有更多没列出。</p>
+        <p className="text-[11px] text-amber-700 dark:text-amber-300">{t('settings.stale.truncated', { count: report.items.length })}</p>
       )}
     </div>
   );

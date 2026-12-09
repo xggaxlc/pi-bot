@@ -5,13 +5,14 @@ import { BotConfig, ModelInfo, ModelRef, ThinkingLevel } from '../types';
 import { modelKey, modelLabel } from '../lib/modelIdentity';
 import { buildMenuGroups } from '../lib/modelMenu';
 import { useSlice } from '../store/useStore';
+import { useI18n } from '../lib/i18n';
 import { parseVisibleModels, VISIBLE_MODELS_SETTING } from '../../../src/contracts/model-visibility.js';
 import {
   clampToModel,
   formatThinkingLabel,
+  getThinkingLabel,
   middleLevel,
   thinkingLevelsOf,
-  THINKING_LABELS,
 } from '../lib/modelThinking';
 import {
   errorForScope,
@@ -56,6 +57,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   conversationId,
   onManageModels,
 }) => {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedModelKey, setExpandedModelKey] = useState<string | null>(null);
@@ -131,14 +133,14 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         if (!result.ok) {
           // 会话那一侧没写进去：撤掉乐观值回到观察到的实际模型，别把界面留在假的新模型上。
           setPending(null);
-          setSelectError({ scope, message: result.error ?? '切换失败' });
+          setSelectError({ scope, message: result.error ?? t('chat.input.switchFailed') });
         } else if (result.error) {
           // 会话切成功了，只有 Bot 默认没保存：保留新显示（会话真的切了），只把原因说出来。
           setSelectError({ scope, message: result.error });
         }
       } catch (error) {
         setPending(null);
-        setSelectError({ scope, message: error instanceof Error ? error.message : '切换失败' });
+        setSelectError({ scope, message: error instanceof Error ? error.message : t('dialogs.modelSelector.switchFailed') });
       }
     })();
   };
@@ -215,19 +217,18 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         title: model.id,
         badge: isSelected && hasThinking ? formatThinkingLabel(currentThinking) : undefined,
         activeThinkingValue: activeLevel,
-        selectedThinkingLabel: isSelected ? THINKING_LABELS[currentThinking] ?? currentThinking : undefined,
+        selectedThinkingLabel: isSelected ? getThinkingLabel(currentThinking) : undefined,
         thinkingOptions: hasThinking
           ? modelLevels.map((level) => ({
               value: level,
               label: formatThinkingLabel(level),
-              title: THINKING_LABELS[level] ?? level,
+              title: getThinkingLabel(level),
             }))
           : undefined,
         thinkingWarning:
           isSelected && thinkingUnsupported && requestedThinking ? (
             <div className="mb-2 rounded-[var(--radius-md)] bg-amber-500/10 border border-amber-500/25 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
-              当前模型不支持 <span className="font-semibold">{formatThinkingLabel(requestedThinking)}</span>，实际使用{' '}
-              <span className="font-semibold">{formatThinkingLabel(currentThinking)}</span>
+              {t('dialogs.modelSelector.unsupported', { requested: formatThinkingLabel(requestedThinking), effective: formatThinkingLabel(currentThinking) })}
             </div>
           ) : undefined,
       };
@@ -280,7 +281,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         const model = modelByKey.get(item.key);
         if (model) handleSelectModelAndThinking(model, level as ThinkingLevel);
       }}
-      emptyMessage={allowed !== null && allowed.size === 0 ? '暂无勾选显示的模型' : '未找到匹配的模型'}
+      emptyMessage={allowed !== null && allowed.size === 0 ? t('dialogs.modelSelector.emptyVisible') : t('dialogs.modelSelector.emptyMatch')}
       footer={
         onManageModels ? (
           <DropdownMenu.Item
@@ -292,7 +293,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           >
             <span className="flex items-center gap-2 min-w-0">
               <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-              <span className="truncate">管理显示模型</span>
+              <span className="truncate">{t('dialogs.modelSelector.manageVisible')}</span>
             </span>
             <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
           </DropdownMenu.Item>

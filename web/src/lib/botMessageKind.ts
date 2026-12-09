@@ -1,4 +1,5 @@
 import type { ThreadEntry } from '../types';
+import { t } from './i18n';
 
 /**
  * What a `bot-message` row actually *is*, decided from structured fields only (D123).
@@ -28,9 +29,9 @@ export type BotMessageNotice = 'worker-round' | 'subagent-done' | 'work-batch';
 export function queuedNoticeLead(notice?: BotMessageNotice): string | undefined {
   switch (notice) {
     case 'subagent-done':
-      return SUBAGENT_DONE_LEAD;
+      return getSubagentDoneLead();
     case 'worker-round':
-      return WORKER_ROUND_LEAD;
+      return getWorkerRoundLead();
     case 'work-batch':
       // 批窗口在队列里只有正文（`[本窗口 N 项回执]` 在提示词里，不在预览文本上）：不数数，不编数字。
       return workBatchLead(undefined);
@@ -62,7 +63,7 @@ export function queuedRowLead(
 ): string {
   const lead = queuedNoticeLead(item.notice);
   if (lead !== undefined) return lead;
-  return isSelfAddressed(item.from, item.to) ? PLATFORM_NOTICE_LEAD : `收到 ${fromName} 的消息`;
+  return isSelfAddressed(item.from, item.to) ? getPlatformNoticeLead() : t('chat.botMsg.queuedRecvFrom', { name: fromName });
 }
 
 /**
@@ -91,11 +92,11 @@ export function isSystemNoticeKind(kind: BotMessageKind): boolean {
 export function workerRoundOutcomeLabel(roundStatus?: string): string {
   switch (roundStatus) {
     case 'done':
-      return '已完成';
+      return t('chat.botMsg.roundDone');
     case 'unanswered':
-      return '未完成';
+      return t('chat.botMsg.roundUnanswered');
     case 'cancelled':
-      return '已取消';
+      return t('chat.botMsg.roundCancelled');
     default:
       return '';
   }
@@ -132,7 +133,7 @@ export function workBatchCount(entry: ThreadEntry): number | undefined {
  * 自投递，所以两端都不出现 Bot 名字：原来是「已发消息给 pi-bot · PM」，用户读成这只 Bot 在跟自己说话（D222）。
  */
 export function workBatchLead(count?: number): string {
-  return count === undefined ? '收到任务回执' : `收到 ${count} 份任务回执`;
+  return count === undefined ? t('chat.botMsg.batchAnon') : t('chat.botMsg.batchCount', { count });
 }
 
 /** Lead text for a worker-round row: it is a system notice, not a message to anyone. */
@@ -141,3 +142,6 @@ export const WORKER_ROUND_LEAD = '后台回合结束';
 export const SUBAGENT_DONE_LEAD = '分身完成';
 /** Lead text for a self-addressed bot-message whose notice kind this build does not know (D222). */
 export const PLATFORM_NOTICE_LEAD = '平台通知';
+export const getWorkerRoundLead = (): string => t('chat.botMsg.workerRoundLead');
+export const getSubagentDoneLead = (): string => t('chat.botMsg.subagentDoneLead');
+export const getPlatformNoticeLead = (): string => t('chat.botMsg.platformNoticeLead');

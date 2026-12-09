@@ -14,6 +14,7 @@ import {
   getMcpOAuthAttempt,
   startMcpOAuth,
 } from '../../lib/api';
+import { useI18n } from '../../lib/i18n';
 import { resolveSafeHttpUrl } from '../../lib/safeUrl';
 import { usePresence } from '../../lib/usePresence';
 import type { McpServerStatus } from '../../types';
@@ -34,6 +35,7 @@ export function safeMcpAuthorizationUrl(rawUrl: string | undefined): string | nu
 export const McpOAuthAuthorizationAction: React.FC<{ authorizationUrl?: string }> = ({
   authorizationUrl,
 }) => {
+  const { t } = useI18n();
   const safeUrl = safeMcpAuthorizationUrl(authorizationUrl);
   if (safeUrl) {
     return (
@@ -45,13 +47,13 @@ export const McpOAuthAuthorizationAction: React.FC<{ authorizationUrl?: string }
         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] font-medium text-xs hover:opacity-90 transition-opacity"
       >
         <ExternalLink className="w-3.5 h-3.5" />
-        <span>打开授权页面</span>
+        <span>{t('mcp.oauth.openPage')}</span>
       </a>
     );
   }
   return (
     <p role="alert" className="text-[11px] text-rose-600 dark:text-rose-400">
-      未检测到有效的授权链接，请取消后重试。
+      {t('mcp.oauth.invalidLink')}
     </p>
   );
 };
@@ -62,6 +64,7 @@ export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
   server,
   onAuthorized,
 }) => {
+  const { t } = useI18n();
   const [phase, setPhase] = useState<OAuthPhase>('starting');
   const [attemptId, setAttemptId] = useState<string | null>(null);
   const [authorizationUrl, setAuthorizationUrl] = useState<string>('');
@@ -111,7 +114,7 @@ export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
         setPhase('pending');
       } catch (err) {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : '发起 OAuth 授权失败');
+        setError(err instanceof Error ? err.message : t('mcp.oauth.startFail'));
         setPhase('error');
       }
     })();
@@ -155,7 +158,7 @@ export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
         }
         if (view.status === 'error' || view.status === 'cancelled') {
           activeAttemptRef.current = null;
-          setError(view.error || '授权已取消或失败');
+          setError(view.error || t('mcp.oauth.cancelled'));
           setPhase('error');
           return;
         }
@@ -164,7 +167,7 @@ export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
         const status = (err as { status?: number } | null)?.status;
         if (status === 404 || status === 400) {
           activeAttemptRef.current = null;
-          setError(err instanceof Error ? err.message : 'OAuth 授权会话已失效');
+          setError(err instanceof Error ? err.message : t('mcp.oauth.expired'));
           setPhase('error');
           return;
         }
@@ -208,11 +211,11 @@ export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
       if (res.status === 'authorized') {
         await finishSuccess();
       } else {
-        setError(res.error || '完成授权失败');
+        setError(res.error || t('mcp.oauth.completeFail'));
         setPhase('pending');
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '完成授权失败');
+      setError(err instanceof Error ? err.message : t('mcp.oauth.completeFail'));
       setPhase('pending');
     }
   };
@@ -239,10 +242,10 @@ export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
               </div>
               <div className="min-w-0">
                 <Dialog.Title className="text-sm font-semibold text-[var(--text-primary)] truncate">
-                  MCP OAuth 授权 · {server?.name ?? ''}
+                  {t('mcp.oauth.title', { name: server?.name ?? '' })}
                 </Dialog.Title>
                 <Dialog.Description className="text-[11px] text-[var(--text-muted)] mt-0.5 truncate">
-                  授权后令牌存入隔离凭据区并在过期前自动刷新
+                  {t('mcp.oauth.desc')}
                 </Dialog.Description>
               </div>
             </div>
@@ -251,7 +254,7 @@ export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
               <button
                 type="button"
                 className="rounded-full p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                aria-label="关闭"
+                aria-label={t('settings.closeAria')}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -272,14 +275,14 @@ export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
             {phase === 'starting' && (
               <div className="py-6 flex flex-col items-center justify-center gap-2 text-[var(--text-muted)]">
                 <Loader2 className="w-5 h-5 animate-spin" />
-                <span>正在准备 OAuth 授权链接…</span>
+                <span>{t('mcp.oauth.preparing')}</span>
               </div>
             )}
 
             {phase === 'authorized' && (
               <div className="py-4 px-3 rounded-[var(--radius-md)] bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200 flex items-center gap-2.5">
                 <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span>OAuth 授权已完成，MCP 服务连接已同步刷新。</span>
+                <span>{t('mcp.oauth.doneMsg')}</span>
               </div>
             )}
 
@@ -287,22 +290,22 @@ export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
               <div className="space-y-3">
                 <div className="p-3 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] space-y-2">
                   <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">
-                    1. 点击下方按钮在新标签页完成登录授权；授权完成后页面会自动检测并连接服务。
+                    {t('mcp.oauth.step1')}
                   </p>
                   <McpOAuthAuthorizationAction authorizationUrl={authorizationUrl} />
                   <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] pt-1">
                     <Loader2 className="w-3 h-3 animate-spin" />
-                    <span>等待浏览器回调中…</span>
+                    <span>{t('mcp.oauth.waiting')}</span>
                   </div>
                 </div>
 
                 <form onSubmit={handleManualComplete} className="space-y-2 pt-1 border-t border-[var(--border-subtle)]">
                   <label className="block text-[11px] font-medium text-[var(--text-secondary)]">
-                    2. 远程访问无法自动跳转本机回调时，可粘贴授权后浏览器地址栏的完整回调 URL：
+                    {t('mcp.oauth.step2')}
                   </label>
                   {redirectUrlHint && (
                     <p className="text-[10.5px] text-[var(--text-muted)] font-mono break-all">
-                      预期回调前缀: {redirectUrlHint}
+                      {t('mcp.oauth.redirectPrefix', { url: redirectUrlHint })}
                     </p>
                   )}
                   <div className="flex gap-2">
@@ -318,7 +321,7 @@ export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
                       disabled={phase === 'completing' || !pastedRedirectUrl.trim()}
                       className="px-3 h-8 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 font-medium whitespace-nowrap cursor-pointer"
                     >
-                      {phase === 'completing' ? '提交中…' : '完成授权'}
+                      {phase === 'completing' ? t('acp.auth.submitting') : t('mcp.oauth.completeBtn')}
                     </button>
                   </div>
                 </form>
@@ -332,7 +335,7 @@ export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
               onClick={() => onOpenChange(false)}
               className="px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] rounded-[var(--radius-sm)] transition-colors cursor-pointer"
             >
-              {phase === 'authorized' ? '完成' : '关闭'}
+              {phase === 'authorized' ? t('acp.auth.finish') : t('settings.closeAria')}
             </button>
           </div>
         </Dialog.Content>

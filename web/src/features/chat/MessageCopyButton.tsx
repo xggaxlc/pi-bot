@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Copy, Check } from 'lucide-react';
 import { Hint } from '../../components/Tooltip';
 import { cleanMessageText } from '../../lib/messageText';
+import { useI18n } from '../../lib/i18n';
 
 export interface MessageCopyButtonProps {
   text: string;
@@ -12,6 +13,7 @@ export const MessageCopyButton: React.FC<MessageCopyButtonProps> = React.memo(({
   text,
   isBot = false,
 }) => {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
 
@@ -54,11 +56,11 @@ export const MessageCopyButton: React.FC<MessageCopyButtonProps> = React.memo(({
   }, [text, isBot]);
 
   return (
-    <Hint label={copied ? '已复制' : '复制全文'}>
+    <Hint label={copied ? t('chat.copy.copied') : t('chat.copy.copyAll')}>
       <button
         type="button"
         onClick={handleCopy}
-        aria-label={copied ? '已复制' : '复制全文'}
+        aria-label={copied ? t('chat.copy.copied') : t('chat.copy.copyAll')}
         data-copied={copied ? '' : undefined}
         className="min-w-6 min-h-6 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded-[var(--radius-xs)] p-1 transition-colors cursor-pointer inline-flex items-center justify-center"
       >

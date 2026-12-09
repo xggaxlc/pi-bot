@@ -18,6 +18,7 @@ import type { BoardTask } from '../types';
 import type { WorkCardView } from './workCard';
 import { continueAffordance, type ContinueAffordance } from './continue';
 import { api, continueTask } from './api';
+import { t as translate } from './i18n';
 
 /** 卡片能提供的那两个字段（`WorkCardView.status` 可能是 `undefined` = 不知道，D189）。 */
 export type WorkAffordanceCard = Pick<WorkCardView, 'direction' | 'status'>;
@@ -53,8 +54,10 @@ export function workAffordance(card: WorkAffordanceCard, task?: BoardTask): Cont
  * 一条不改）钉着「继续」这个词单独成节点；文案的唯一来源仍是 `CONTINUE_LABELS`，这里只负责切。
  */
 export function splitGestureLabel(label: string): { verb: string; rest: string } {
-  const verb = '继续';
-  return label.startsWith(verb) ? { verb, rest: label.slice(verb.length) } : { verb: label, rest: '' };
+  for (const verb of [translate('ws.work.gestureVerbContinue'), '继续', '繼續', 'Continue']) {
+    if (label.startsWith(verb)) return { verb, rest: label.slice(verb.length) };
+  }
+  return { verb: label, rest: '' };
 }
 
 /** 「同一下点两次只发一次」的闸（与 `lib/decisionAnswer` 的 `DecisionGate` 同形）。 */
@@ -118,7 +121,7 @@ export async function runWorkGesture(input: WorkGestureInput): Promise<WorkGestu
   const { affordance, taskId, gate } = input;
   const key = `${affordance.action}:${taskId}`;
   if (gate && !gate.begin(key)) {
-    return { ok: false, sent: false, skipped: true, message: '上一次还在路上，稍等一下。' };
+    return { ok: false, sent: false, skipped: true, message: translate('ws.work.gestureInFlight') };
   }
   try {
     if (affordance.action === 'continue' || affordance.action === 'retry') {
@@ -126,7 +129,7 @@ export async function runWorkGesture(input: WorkGestureInput): Promise<WorkGestu
       return { ok: true, sent: true, already: result?.already, round: result?.round };
     }
     const text = (input.text ?? '').trim();
-    if (!text) return { ok: false, sent: false, message: '先说一句要补充的话。' };
+    if (!text) return { ok: false, sent: false, message: translate('ws.work.gestureEmptyNote') };
     await api(affordance.path, { method: 'POST', body: { ...affordance.body, text } });
     return { ok: true, sent: true };
   } catch (error) {

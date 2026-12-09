@@ -1,4 +1,5 @@
 import type { PasswordStatus } from './api/auth';
+import { t } from './i18n';
 
 /**
  * 访问密码卡片的纯逻辑（无 React、无网络）：三态判据 + 表单校验。
@@ -38,17 +39,17 @@ export const EMPTY_PASSWORD_DRAFT: PasswordDraft = Object.freeze({
  * 前端不复制服务端的全部密码规则（重复实现迟早漂移）。
  */
 export function validatePasswordDraft(mode: PasswordCardMode, draft: PasswordDraft): string | null {
-  if (mode === 'managed') return '访问密码由部署环境变量管理，无法在此修改';
-  if (mode === 'change' && !draft.currentPassword) return '请输入当前密码';
+  if (mode === 'managed') return t('settings.password.errManaged');
+  if (mode === 'change' && !draft.currentPassword) return t('settings.password.errCurrentRequired');
   const next = draft.newPassword;
-  if (!next) return '请输入新密码';
-  if (/[\r\n\0]/.test(next)) return '密码不能包含换行符';
-  if (next !== next.trim()) return '密码首尾不能包含空格等空白字符';
+  if (!next) return t('settings.password.errNewRequired');
+  if (/[\r\n\0]/.test(next)) return t('settings.password.errNewline');
+  if (next !== next.trim()) return t('settings.password.errWhitespace');
   const length = Array.from(next).length;
-  if (length < AUTH_PASSWORD_MIN_LENGTH) return `新密码至少 ${AUTH_PASSWORD_MIN_LENGTH} 个字符`;
-  if (length > AUTH_PASSWORD_MAX_LENGTH) return `新密码最多 ${AUTH_PASSWORD_MAX_LENGTH} 个字符`;
-  if (next !== draft.confirmPassword) return '两次输入的新密码不一致';
-  if (mode === 'change' && next === draft.currentPassword) return '新密码不能与当前密码相同';
+  if (length < AUTH_PASSWORD_MIN_LENGTH) return t('settings.password.errTooShort', { min: AUTH_PASSWORD_MIN_LENGTH });
+  if (length > AUTH_PASSWORD_MAX_LENGTH) return t('settings.password.errTooLong', { max: AUTH_PASSWORD_MAX_LENGTH });
+  if (next !== draft.confirmPassword) return t('settings.password.errMismatch');
+  if (mode === 'change' && next === draft.currentPassword) return t('settings.password.errSame');
   return null;
 }
 

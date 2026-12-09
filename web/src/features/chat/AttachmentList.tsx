@@ -6,6 +6,7 @@ import { attachmentDownloadHref } from '../../lib/attachments';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { Hint } from '../../components/Tooltip';
 import { FilePreviewDialog, VIDEO_PREVIEW_EXTS, formatAttachmentSize, previewKindFor } from './FilePreviewDialog';
+import { useI18n } from '../../lib/i18n';
 
 export { formatAttachmentSize };
 
@@ -134,6 +135,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
   deletable = false,
   onDeleted,
 }) => {
+  const { t } = useI18n();
   /** 本地记下已删除的**原始序号**：服务端已经把附件摘掉，重取会话时也看不到它。 */
   const [removed, setRemoved] = useState<Record<number, true>>({});
   const [videoErrors, setVideoErrors] = useState<Record<number, true>>({});
@@ -169,7 +171,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
       onDeleted?.(entryId, index);
     } catch (err) {
       // 后端的 message 是中文的（越界 / 不属于当前 Bot / 写入失败…），直接给用户看，不要吞掉。
-      setError(err instanceof Error ? err.message : '删除附件失败');
+      setError(err instanceof Error ? err.message : t('chat.attach.deleteFailed'));
     } finally {
       setBusy(false);
       setTarget(null);
@@ -177,11 +179,11 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
   };
 
   const imageDeleteButton = (index: number, name: string) => (
-    <Hint label={`删除附件 ${name}`}>
+    <Hint label={t('chat.attach.deleteAria', { name })}>
       <button
         type="button"
         data-attachment-delete={index}
-        aria-label={`删除附件 ${name}`}
+        aria-label={t('chat.attach.deleteAria', { name })}
         onClick={(event) => {
           event.stopPropagation();
           event.preventDefault();
@@ -215,7 +217,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
               : 'cursor-zoom-in block overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)] shadow-xs hover:opacity-95 transition-opacity';
             return (
               <li key={`${att.url}-${index}`} className="group relative shrink-0 min-w-0 max-w-full">
-                <Hint label="点击查看大图">
+                <Hint label={t('chat.attach.zoomTitle')}>
                   <button
                     type="button"
                     onClick={() => {
@@ -224,7 +226,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                       }
                     }}
                     className={imageFrameClass}
-                    aria-label={`查看图片 ${att.name}`}
+                    aria-label={t('chat.attach.viewImageAria', { name: att.name })}
                   >
                     <img
                       src={att.url!}
@@ -247,7 +249,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
             const { Icon, badgeClass } = visualFor(att.name, isBot);
             const ext = extensionOf(att.name);
             const size = formatAttachmentSize(att.bytes);
-            const metaLabel = [ext ? ext.toUpperCase() : '', size].filter(Boolean).join(' · ') || '视频';
+            const metaLabel = [ext ? ext.toUpperCase() : '', size].filter(Boolean).join(' · ') || t('chat.attach.video');
             const videoCardClass = isBot
               ? 'overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-strong)] border-l-[3px] border-l-[var(--accent-brand)] bg-[var(--bg-elevated)] shadow-sm'
               : 'overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-xs';
@@ -260,7 +262,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                       <div className="flex min-h-[120px] flex-col items-center justify-center gap-1.5 bg-[var(--bg-surface-2)] px-4 py-5 text-center">
                         <AlertTriangle className="h-5 w-5 text-amber-500" />
                         <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                          当前浏览器暂不支持直接播放此视频格式，请下载后观看。
+                          {t('chat.attach.videoUnsupported')}
                         </p>
                       </div>
                     ) : (
@@ -272,7 +274,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                         controls
                         playsInline
                         preload="metadata"
-                        aria-label={`视频 ${att.name}`}
+                        aria-label={t('chat.attach.videoAria', { name: att.name })}
                         onError={() => setVideoErrors((prev) => ({ ...prev, [index]: true }))}
                         className="block w-full max-h-[260px] object-contain bg-black"
                       />
@@ -284,7 +286,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                       download={att.name}
                       data-attachment-file={att.name}
                       className="group/download flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-                      title={`下载 ${att.name}`}
+                      title={t('chat.attach.downloadAria', { name: att.name })}
                     >
                       <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border ${badgeClass}`}>
                         <Icon className="w-3.5 h-3.5" />
@@ -295,14 +297,14 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                       </span>
                       <span className={downloadPillClass}>
                         <Download className="w-3.5 h-3.5 shrink-0" />
-                        <span className="hidden sm:inline">下载</span>
+                        <span className="hidden sm:inline">{t('chat.attach.download')}</span>
                       </span>
                     </a>
-                    <Hint label={`放大预览 ${att.name}`}>
+                    <Hint label={t('chat.attach.previewZoomAria', { name: att.name })}>
                       <button
                         type="button"
                         data-attachment-preview={att.name}
-                        aria-label={`预览 ${att.name}`}
+                        aria-label={t('chat.attach.previewAria', { name: att.name })}
                         onClick={() => {
                           videoRefs.current[index]?.pause();
                           setPreviewTarget(att);
@@ -310,15 +312,15 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                         className="flex min-w-11 shrink-0 items-center justify-center gap-1 border-l border-[var(--border-subtle)] px-2.5 text-[11.5px] sm:px-3 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-brand)]"
                       >
                         <Maximize2 className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">预览</span>
+                        <span className="hidden sm:inline">{t('chat.attach.preview')}</span>
                       </button>
                     </Hint>
                     {canDelete && (
-                      <Hint label={`删除附件 ${att.name}`}>
+                      <Hint label={t('chat.attach.deleteAria', { name: att.name })}>
                         <button
                           type="button"
                           data-attachment-delete={index}
-                          aria-label={`删除附件 ${att.name}`}
+                          aria-label={t('chat.attach.deleteAria', { name: att.name })}
                           onClick={(event) => {
                             event.stopPropagation();
                             event.preventDefault();
@@ -339,7 +341,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
           const { Icon, badgeClass } = visualFor(att.name, isBot);
           const ext = extensionOf(att.name);
           const size = formatAttachmentSize(att.bytes);
-          const metaLabel = [ext ? ext.toUpperCase() : '', size].filter(Boolean).join(' · ') || '文件';
+          const metaLabel = [ext ? ext.toUpperCase() : '', size].filter(Boolean).join(' · ') || t('chat.attach.file');
           const canPreview = Boolean(att.url && previewKindFor(att.name) !== null);
           const hasDownloadUrl = Boolean(att.url);
           const cardClass = isBot
@@ -359,7 +361,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                   download={att.name}
                   data-attachment-file={att.name}
                   className="group/download flex min-w-0 flex-1 items-center gap-2 px-3 py-2.5 sm:gap-3 text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-                  title={`下载 ${att.name}`}
+                  title={t('chat.attach.downloadAria', { name: att.name })}
                 >
                   <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border sm:h-9 sm:w-9 ${badgeClass}`}>
                     <Icon className="w-4 h-4" />
@@ -371,30 +373,30 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                   {hasDownloadUrl && (
                     <span className={downloadPillClass}>
                       <Download className="w-3.5 h-3.5 shrink-0" />
-                      <span className="hidden sm:inline">下载</span>
+                      <span className="hidden sm:inline">{t('chat.attach.download')}</span>
                     </span>
                   )}
                 </a>
                 {canPreview && (
-                  <Hint label={`预览 ${att.name}`}>
+                  <Hint label={t('chat.attach.previewAria', { name: att.name })}>
                     <button
                       type="button"
                       data-attachment-preview={att.name}
-                      aria-label={`预览 ${att.name}`}
+                      aria-label={t('chat.attach.previewAria', { name: att.name })}
                       onClick={() => setPreviewTarget(att)}
                       className="flex min-w-11 shrink-0 items-center justify-center gap-1 border-l border-[var(--border-subtle)] px-2.5 text-[11.5px] sm:px-3 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-brand)]"
                     >
                       <Eye className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">预览</span>
+                      <span className="hidden sm:inline">{t('chat.attach.preview')}</span>
                     </button>
                   </Hint>
                 )}
                 {canDelete && (
-                  <Hint label={`删除附件 ${att.name}`}>
+                  <Hint label={t('chat.attach.deleteAria', { name: att.name })}>
                     <button
                       type="button"
                       data-attachment-delete={index}
-                      aria-label={`删除附件 ${att.name}`}
+                      aria-label={t('chat.attach.deleteAria', { name: att.name })}
                       onClick={(event) => {
                         event.stopPropagation();
                         event.preventDefault();
@@ -423,14 +425,13 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
         onOpenChange={(open) => {
           if (!open && !busy) setTarget(null);
         }}
-        title="删除这个附件？"
+        title={t('chat.attach.deleteTitle')}
         description={
           <>
-            将删除「<span className="font-medium text-[var(--text-primary)]">{target?.name}</span>」。
-            这条消息里不再显示它，磁盘上的文件也一并删除；历史记录不能恢复。
+            {t('chat.attach.deleteDescBefore')}<span className="font-medium text-[var(--text-primary)]">{target?.name}</span>{t('chat.attach.deleteDescAfter')}
           </>
         }
-        confirmText={busy ? '删除中…' : '删除'}
+        confirmText={busy ? t('chat.attach.deleting') : t('chat.attach.deleteBtn')}
         loading={busy}
         onConfirm={confirm}
       />

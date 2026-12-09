@@ -12,6 +12,7 @@ import {
   updateExtensionState,
   type ExtensionBackupEntry,
 } from '../../lib/api';
+import { useI18n } from '../../lib/i18n';
 import type { ExtensionScope, ExtensionView } from '../../types';
 import type { ExtensionsTabProps } from './extensions/types';
 import { ExtensionsTabView } from './extensions/ExtensionsTabView';
@@ -20,6 +21,7 @@ export type { ExtensionsTabProps, ExtensionsTabViewProps } from './extensions/ty
 export { ExtensionsTabView } from './extensions/ExtensionsTabView';
 
 export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
+  const { t } = useI18n();
   const [extensions, setExtensionsState] = useState<ExtensionView[]>([]);
   const [safeMode, setSafeMode] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -50,7 +52,7 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
       syncList(data.extensions ?? []);
       setSafeMode(Boolean(data.safeMode));
     } catch (err) {
-      setError(err instanceof Error ? err.message : '读取功能扩展失败');
+      setError(err instanceof Error ? err.message : t('ext.loadFail'));
     } finally {
       setLoading(false);
     }
@@ -67,9 +69,9 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
     try {
       const data = await reloadExtensions();
       syncList(data.extensions ?? []);
-      setNotice('已重新扫描并同步功能扩展。');
+      setNotice(t('ext.rescanned'));
     } catch (err) {
-      setError(err instanceof Error ? err.message : '重载扩展失败');
+      setError(err instanceof Error ? err.message : t('ext.reloadFail'));
     } finally {
       setReloading(false);
     }
@@ -89,11 +91,11 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
         syncList(latest.extensions ?? []);
         setNotice(
           res.backupId
-            ? `扩展「${res.id}」已更新安装（原版本已备份为 ${res.backupId}）。`
-            : `扩展「${res.id}」已导入安装。`,
+            ? t('ext.zipUpdated', { id: res.id, backup: res.backupId })
+            : t('ext.zipImported', { id: res.id }),
         );
       } catch (err) {
-        setError(err instanceof Error ? err.message : '导入扩展失败');
+        setError(err instanceof Error ? err.message : t('ext.zipFail'));
       } finally {
         setImportingSource(null);
       }
@@ -113,11 +115,11 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
         setGitImportOpen(false);
         setNotice(
           res.backupId
-            ? `扩展「${res.id}」已从 Git 更新安装（原版本已备份为 ${res.backupId}）。`
-            : `扩展「${res.id}」已从 Git 仓库导入安装。`,
+            ? t('ext.gitUpdated', { id: res.id, backup: res.backupId })
+            : t('ext.gitImported', { id: res.id }),
         );
       } catch (err) {
-        setGitImportError(err instanceof Error ? err.message : '从 Git 导入扩展失败');
+        setGitImportError(err instanceof Error ? err.message : t('ext.gitFail'));
       } finally {
         setImportingSource(null);
       }
@@ -138,7 +140,7 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
           return next;
         });
       } catch (err) {
-        setError(err instanceof Error ? err.message : '切换扩展状态失败');
+        setError(err instanceof Error ? err.message : t('ext.toggleFail'));
       } finally {
         setBusyExtId(null);
       }
@@ -157,9 +159,9 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
         setStoreExtensions(next);
         return next;
       });
-      setNotice(`已更新扩展「${extId}」的生效范围。`);
+      setNotice(t('ext.scopeSaved', { id: extId }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存生效范围失败');
+      setError(err instanceof Error ? err.message : t('ext.scopeFail'));
     } finally {
       setBusyExtId(null);
     }
@@ -176,9 +178,9 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
         setStoreExtensions(next);
         return next;
       });
-      setNotice(`已保存扩展「${extId}」的配置。`);
+      setNotice(t('ext.cfgSaved', { id: extId }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存扩展配置失败');
+      setError(err instanceof Error ? err.message : t('ext.cfgFail'));
     } finally {
       setBusyExtId(null);
     }
@@ -190,7 +192,7 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
       const res = await fetchExtensionLogs(extId);
       setLogsByExtId((prev) => ({ ...prev, [extId]: res.logs ?? [] }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : '读取扩展日志失败');
+      setError(err instanceof Error ? err.message : t('ext.logsFail'));
     } finally {
       setLogsLoadingId(null);
     }
@@ -202,7 +204,7 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
       const res = await fetchExtensionBackups(extId);
       setBackupsByExtId((prev) => ({ ...prev, [extId]: res.backups ?? [] }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : '读取扩展备份失败');
+      setError(err instanceof Error ? err.message : t('ext.backupsFail'));
     } finally {
       setBackupsLoadingId(null);
     }
@@ -219,9 +221,9 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
         syncList(latest.extensions ?? []);
         const bRes = await fetchExtensionBackups(extId).catch(() => null);
         if (bRes) setBackupsByExtId((prev) => ({ ...prev, [extId]: bRes.backups ?? [] }));
-        setNotice(`扩展「${extId}」已回滚至备份 ${res.restoredFrom ?? stamp ?? '最近版本'}。`);
+        setNotice(t('ext.rolledBack', { id: extId, ver: res.restoredFrom ?? stamp ?? t('ext.latestVer') }));
       } catch (err) {
-        setError(err instanceof Error ? err.message : '回滚扩展失败');
+        setError(err instanceof Error ? err.message : t('ext.rollbackFail'));
       } finally {
         setBusyExtId(null);
       }
@@ -242,9 +244,9 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
           setStoreExtensions(next);
           return next;
         });
-        setNotice(`扩展「${extId}」已移入回收站（保留 7 天）。`);
+        setNotice(t('ext.deleted', { id: extId }));
       } catch (err) {
-        setError(err instanceof Error ? err.message : '移除扩展失败');
+        setError(err instanceof Error ? err.message : t('ext.delFail'));
       } finally {
         setBusyExtId(null);
       }

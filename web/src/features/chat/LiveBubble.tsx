@@ -17,6 +17,7 @@ import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { MessageRenderer, parseMessageContent } from './MessageRenderer';
 import { mergeLiveProcessGroup, type ProcessGroupView } from '../../lib/processGroup';
 import { ProcessStepGroup } from './ProcessStepGroup';
+import { useI18n } from '../../lib/i18n';
 
 export interface LiveBubbleProps {
   /** 这一轮是否在跑。 */
@@ -63,8 +64,9 @@ export const LiveBubble = React.memo(function LiveBubble({
   hideHeader = false,
   onSelectBot,
 }: LiveBubbleProps) {
+  const { t } = useI18n();
   if (!running || blockingCompaction) return null;
-  if (waitingForUser) return <div role="status" className="pl-11 text-sm text-[var(--text-muted)]">等待你的答复</div>;
+  if (waitingForUser) return <div role="status" className="pl-11 text-sm text-[var(--text-muted)]">{t('chat.live.waitingForUser')}</div>;
 
   const { mainContent, reasoningText } = parseMessageContent(partial, partialThinking);
   const hasMainContent = mainContent.trim().length > 0;
@@ -112,11 +114,11 @@ export const LiveBubble = React.memo(function LiveBubble({
             {!hideReplyHeader && (
               <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] select-none">
                 <span className="font-semibold text-[var(--text-primary)]">
-                  {activeBot?.name || '智能体'}
+                  {activeBot?.name || t('chat.live.agentFallback')}
                 </span>
                 <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--accent-brand)]">
                   <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse" />
-                  <span>处理中</span>
+                  <span>{t('chat.live.processing')}</span>
                 </span>
               </div>
             )}

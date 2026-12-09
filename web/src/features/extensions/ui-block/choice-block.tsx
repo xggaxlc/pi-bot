@@ -2,12 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { Check } from 'lucide-react';
 import type { ExtensionActionPayload, UiBlock } from '../../../types';
 import { asArray } from './as-array';
+import { useI18n } from '../../../lib/i18n';
 
 export const ChoiceBlockView: React.FC<{
   block: Extract<UiBlock, { type: 'choice' }>;
   disabled?: boolean;
   onAction?: (payload: ExtensionActionPayload) => Promise<void> | void;
 }> = ({ block, disabled = false, onAction }) => {
+  const { t } = useI18n();
   const options = asArray(block.options);
   const effectiveDisabled = disabled || !onAction;
   const [selected, setSelected] = useState<string[]>([]);
@@ -87,7 +89,7 @@ export const ChoiceBlockView: React.FC<{
           value={customText}
           disabled={effectiveDisabled}
           onChange={(e) => setCustomText(e.target.value)}
-          placeholder={block.customPlaceholder || '或输入其他选项…'}
+          placeholder={block.customPlaceholder || t('ws.ext.otherPlaceholder')}
           className="w-full px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)] disabled:opacity-55 disabled:cursor-not-allowed"
         />
       ) : null}
@@ -99,7 +101,7 @@ export const ChoiceBlockView: React.FC<{
             disabled={effectiveDisabled || !canSubmit}
             className="px-3 py-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity cursor-pointer"
           >
-            确认选择
+            {t('ws.ext.confirmChoice')}
           </button>
         </div>
       ) : null}

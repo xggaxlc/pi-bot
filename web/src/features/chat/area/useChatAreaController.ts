@@ -18,6 +18,7 @@ import { openWork } from '../../../store/state';
 import { stoppableCount as countStoppableWork } from '../../../lib/stoppableCount';
 import { resolveNextTopicId } from '../../../lib/topicBoundary';
 import type { TopicsPanelData } from '../../sidebar/TopicList';
+import { t as translate } from '../../../lib/i18n';
 
 export interface UseChatAreaControllerParams {
   activeBot: BotConfig | null;
@@ -139,7 +140,7 @@ export function useChatAreaController({
     try {
       await onResetThread();
     } catch (err) {
-      setResetError(`开启新话题失败: ${err instanceof Error ? err.message : String(err)}`);
+      setResetError(translate('chat.controller.resetFailed', { error: err instanceof Error ? err.message : String(err) }));
       throw err;
     } finally {
       setResetting(false);
@@ -200,7 +201,7 @@ export function useChatAreaController({
     const isRecord = (fromBotId === '' && toBotId === '') || fromBotId === toBotId;
     openWork({
       id: 'handoff',
-      title: entry.title ?? (isRecord ? '工作记录' : '跨智能体协作传话'),
+      title: entry.title ?? (isRecord ? translate('chat.controller.workRecord') : translate('chat.controller.collabHandoff')),
       spec: entry.text,
       result: '',
       priority: 'normal',
@@ -211,7 +212,7 @@ export function useChatAreaController({
       conversationId: null,
       runtimeTaskId: null,
       depth: 1,
-      progress: '已完成',
+      progress: translate('chat.handoff.statusCompleted'),
       error: '',
       createdAt: entry.ts,
       updatedAt: entry.ts,

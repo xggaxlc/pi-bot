@@ -3,6 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { Check, ChevronDown, Search, X } from 'lucide-react';
 import { groupModelOptions } from '../lib/modelGroups';
 import { usePresence } from '../lib/usePresence';
+import { useI18n } from '../lib/i18n';
 
 /**
  * 选择器要的模型形状：`name` 可以缺省（目录里不是每个模型都有名字），组件内部用 id 兜底。
@@ -30,6 +31,7 @@ interface Props {
 
 /** Settings intentionally offers the full catalog, independent of chat-menu visibility. */
 export function SettingsModelPicker({ id, label, value, models, disabled, onChange }: Props) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const { present, visible } = usePresence(open, 150);
@@ -41,8 +43,8 @@ export function SettingsModelPicker({ id, label, value, models, disabled, onChan
   const options = models.map((model) => ({ ...model, name: model.name || model.id }));
   const groups = groupModelOptions(options, query);
   const selected = options.find((model) => `${model.provider}/${model.id}` === value);
-  const summary = !value ? '自动选择（推荐）' : selected
-    ? `${selected.name} · ${selected.provider}` : `${value}（当前不可用）`;
+  const summary = !value ? t('dialogs.settingsModelPicker.auto') : selected
+    ? `${selected.name} · ${selected.provider}` : `${value}${t('dialogs.settingsModelPicker.unavailableSuffix')}`;
   const select = (next: string) => { onChange(next); setOpen(false); };
   /**
    * `optionKey` 是 React key（必须非空，`''` 会让相邻空 key 的选项打架），`optionValue` 才是写回设置的值。
@@ -78,22 +80,22 @@ export function SettingsModelPicker({ id, label, value, models, disabled, onChan
         >
           <div className="flex items-center justify-between gap-3">
             <Dialog.Title className="text-sm font-semibold">{label}</Dialog.Title>
-            <Dialog.Close aria-label="关闭模型选择" className="p-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)]"><X className="w-4 h-4" /></Dialog.Close>
+            <Dialog.Close aria-label={t('dialogs.settingsModelPicker.closeAria')} className="p-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)]"><X className="w-4 h-4" /></Dialog.Close>
           </div>
-          <Dialog.Description className="text-xs text-[var(--text-muted)] mt-1 mb-3">按厂商浏览，或搜索模型名称、ID。包含聊天菜单中隐藏的模型。</Dialog.Description>
+          <Dialog.Description className="text-xs text-[var(--text-muted)] mt-1 mb-3">{t('dialogs.settingsModelPicker.desc')}</Dialog.Description>
           <div className="relative mb-3 shrink-0">
             <Search aria-hidden="true" className="absolute left-3 top-3 w-4 h-4 text-[var(--text-muted)]" />
-            <input ref={searchRef} type="search" aria-label="搜索模型或厂商" placeholder="搜索模型或厂商…" value={query} onChange={(e) => setQuery(e.target.value)}
+            <input ref={searchRef} type="search" aria-label={t('dialogs.settingsModelPicker.searchAria')} placeholder={t('dialogs.settingsModelPicker.searchPlaceholder')} value={query} onChange={(e) => setQuery(e.target.value)}
               className="w-full h-10 pl-9 pr-3 rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs outline-none focus:border-[var(--border-strong)]" />
           </div>
           <div role="radiogroup" aria-label={label} className="overflow-y-auto overscroll-contain min-h-0 max-h-[55dvh] space-y-2">
-            {option(AUTO_MODEL_OPTION_KEY, '自动选择（推荐）', '留空，由系统选择可用模型', AUTO_MODEL_OPTION_VALUE)}
-            {value && !selected && option(value, value, '当前不可用；保留此值直到你主动更改')}
+            {option(AUTO_MODEL_OPTION_KEY, t('dialogs.settingsModelPicker.auto'), t('dialogs.settingsModelPicker.autoHint'), AUTO_MODEL_OPTION_VALUE)}
+            {value && !selected && option(value, value, t('dialogs.settingsModelPicker.unavailableHint'))}
             {groups.map((group) => <fieldset key={group.provider} className="border-t border-[var(--border-subtle)] pt-2">
               <legend title={group.provider} className="px-2 text-[11px] font-semibold text-[var(--text-muted)]">{group.label} · {group.models.length}</legend>
               {group.models.map((model) => option(`${model.provider}/${model.id}`, model.name, `${model.provider} / ${model.id}`))}
             </fieldset>)}
-            {groups.length === 0 && <p role="status" className="py-6 text-center text-xs text-[var(--text-muted)]">{models.length ? '未找到匹配的模型' : '暂无可用模型，请先配置厂商'}</p>}
+            {groups.length === 0 && <p role="status" className="py-6 text-center text-xs text-[var(--text-muted)]">{models.length ? t('dialogs.modelPicker.empty') : t('dialogs.settingsModelPicker.noModels')}</p>}
           </div>
         </Dialog.Content>
       </Dialog.Portal>

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <link rel="manifest" href="/manifest.webmanifest" />
@@ -43,6 +43,38 @@
         root.dataset.theme = mode;
         root.dataset.themePreset = preset;
         root.style.colorScheme = isDark ? 'dark' : 'light';
+        function matchLocaleTag(tag) {
+          if (typeof tag !== "string") return null;
+          var norm = tag.trim().toLowerCase().replace(/_/g, "-");
+          if (!norm) return null;
+          var parts = norm.split("-").filter(Boolean);
+          if (!parts.length) return null;
+          if (parts[0] === "en") return "en";
+          if (parts[0] === "zh") {
+            if (parts.indexOf("hant") !== -1 || parts.indexOf("tw") !== -1 || parts.indexOf("hk") !== -1 || parts.indexOf("mo") !== -1) return "zh-Hant";
+            if (parts.length === 1 || parts.indexOf("hans") !== -1 || parts.indexOf("cn") !== -1 || parts.indexOf("sg") !== -1) return "zh-Hans";
+          }
+          return null;
+        }
+        var pref = "auto";
+        try {
+          var storedLocale = localStorage.getItem("pibot:locale");
+          if (storedLocale === "zh-Hans" || storedLocale === "zh-Hant" || storedLocale === "en" || storedLocale === "auto") {
+            pref = storedLocale;
+          }
+        } catch (e) {}
+        var resolvedLang = pref;
+        if (pref === "auto") {
+          resolvedLang = "en";
+          if (typeof navigator !== "undefined") {
+            var langs = Array.isArray(navigator.languages) && navigator.languages.length ? navigator.languages : (navigator.language ? [navigator.language] : []);
+            for (var i = 0; i < langs.length; i++) {
+              var m = matchLocaleTag(langs[i]);
+              if (m) { resolvedLang = m; break; }
+            }
+          }
+        }
+        root.lang = resolvedLang;
         var meta = document.querySelector('meta[name="theme-color"]');
         if (meta) {
           var colors = themeColors[preset] || themeColors['warm-neutral'];

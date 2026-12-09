@@ -388,13 +388,26 @@ test('接线：两颗入口都在侧栏 Bot 菜单里，都走 React.lazy（不�
     '不许静态 import（那样两个弹窗都进首屏）',
   );
 
-  assert.ok(sidebar.includes('<span>导出智能体</span>'), 'Bot 菜单里要有「导出智能体」这一项');
+  assert.ok(
+    sidebar.includes('<span>导出智能体</span>') || sidebar.includes("<span>{t('sidebar.menu.export')}</span>"),
+    'Bot 菜单里要有「导出智能体」这一项',
+  );
+  if (sidebar.includes("t('sidebar.menu.export')")) {
+    const zhShell = readWebSource('lib/i18n/locales/zh-Hans/shell.ts');
+    assert.ok(zhShell.includes("'sidebar.menu.export': '导出智能体'"), '简体中文目录的导出文案须一致');
+  }
   assert.ok(sidebar.includes('onDelete={onDeleteBot}'), '删除弹窗调的是侧栏传进来的删除函数');
   // 只在点开时挂载（否则 lazy 的 chunk 一进页面就被拉下来）。
   assert.match(sidebar, /\{botToDelete \? \(\s*\n\s*<Suspense/, '删除弹窗要 `{botToDelete ? <Suspense>…` 条件挂载');
   assert.match(sidebar, /\{botToExport \? \(\s*\n\s*<Suspense/, '导出弹窗要 `{botToExport ? <Suspense>…` 条件挂载');
-  assert.match(sidebar, /fallback=\{<ModalSkeleton label="正在加载删除确认…" \/>\}/);
-  assert.match(sidebar, /fallback=\{<ModalSkeleton label="正在准备导出…" \/>\}/);
+  assert.ok(
+    sidebar.includes('<ModalSkeleton label="正在加载删除确认…" />') ||
+      sidebar.includes("<ModalSkeleton label={t('sidebar.loading.delete')} />"),
+  );
+  assert.ok(
+    sidebar.includes('<ModalSkeleton label="正在准备导出…" />') ||
+      sidebar.includes("<ModalSkeleton label={t('sidebar.loading.export')} />"),
+  );
 });
 
 const { executeDeleteBot } = await importWeb<{

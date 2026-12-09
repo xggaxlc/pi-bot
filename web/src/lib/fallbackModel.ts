@@ -1,3 +1,4 @@
+import { t } from './i18n';
 /**
  * 设置页「备用模型」字段（R-14 段 3 / G-8）：说什么话、怎么校验、提交体里放不放这个键。
  *
@@ -36,10 +37,10 @@ export const FALLBACK_MODEL_HINTS: readonly string[] = [
 export function fallbackModelError(value: string): string | undefined {
   const trimmed = value.trim();
   if (!trimmed) return undefined;
-  if (/\s/.test(trimmed)) return '备用模型不能包含空格，要写成 provider/modelId 的形式。';
+  if (/\s/.test(trimmed)) return t('dialogs.fallback.errSpaces');
   const parts = trimmed.split('/');
   if (parts.length < 2 || parts.some((part) => part === '')) {
-    return `要写成 provider/modelId 的形式，例如 ${FALLBACK_MODEL_EXAMPLE}。`;
+    return t('dialogs.fallback.errFormat', { example: FALLBACK_MODEL_EXAMPLE });
   }
   return undefined;
 }
@@ -99,7 +100,7 @@ export async function saveBotFromEditor(deps: BotSaveDeps, input: BotSaveInput):
   try {
     await Promise.all([deps.patchBot({ ...input.bot, ...fallback }), deps.saveSettings(input.settings)]);
   } catch (error) {
-    return { ok: false, reason: 'save', error: error instanceof Error ? error.message : '保存失败' };
+    return { ok: false, reason: 'save', error: error instanceof Error ? error.message : t('dialogs.fallback.errSave') };
   }
 
   let stored: string | undefined;
@@ -111,7 +112,7 @@ export async function saveBotFromEditor(deps: BotSaveDeps, input: BotSaveInput):
     return {
       ok: false,
       reason: 'readback',
-      error: `保存后回读失败：${error instanceof Error ? error.message : String(error)}`,
+      error: t('lib.fallback.readbackFailed', { error: error instanceof Error ? error.message : String(error) }),
     };
   }
 
@@ -119,8 +120,16 @@ export async function saveBotFromEditor(deps: BotSaveDeps, input: BotSaveInput):
     return {
       ok: false,
       reason: 'readback',
-      error: '保存后回读的备用模型和刚才填的不一样，服务端可能没存住，请再保存一次。',
+      error: t('dialogs.fallback.errMismatch'),
     };
   }
   return { ok: true, fallbackModel: stored };
+}
+
+export function getFallbackModelHints(): readonly string[] {
+  return [
+    t('dialogs.fallback.hint1'),
+    t('dialogs.fallback.hint2'),
+    t('dialogs.fallback.hint3', { example: FALLBACK_MODEL_EXAMPLE }),
+  ];
 }

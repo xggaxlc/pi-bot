@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../../lib/api';
+import { t, useI18n } from '../../lib/i18n';
 import { usePresence } from '../../lib/usePresence';
 import { cn } from '../../lib/utils';
 import { alignSendFileEntries, buildFoldedProcessLayout, getToolLabel } from '../../lib/processGroup';
@@ -73,6 +74,7 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
   const [replyAnchor, setReplyAnchor] = useState<string>();
   const anchor = replyAnchor ?? anchorEntryId;
   const contentRef = useRef<HTMLDivElement>(null);
+  const { t: translate, locale } = useI18n();
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   const [prevCursor, setPrevCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -112,7 +114,7 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
       setDone(Boolean(anchor) || cut.stopped || !page.prevCursor || cut.entries.length >= (topic?.entryCount ?? 0));
     } catch (err) {
       if (seq !== requestSeq.current) return;
-      setError(err instanceof Error ? err.message : '读取话题失败');
+      setError(err instanceof Error ? err.message : translate('sidebar.topicDialog.loadFailed'));
     } finally {
       if (seq === requestSeq.current) setLoading(false);
     }
@@ -158,7 +160,7 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
       setDone(cut.stopped || !page.prevCursor || merged.length >= topic.entryCount);
     } catch (err) {
       if (seq !== requestSeq.current) return;
-      setError(err instanceof Error ? err.message : '读取后续消息失败');
+      setError(err instanceof Error ? err.message : translate('sidebar.topicDialog.loadMoreFailed'));
     } finally {
       pagingRef.current = false;
       if (seq === requestSeq.current) setLoadingMore(false);
@@ -174,7 +176,7 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
   const startedAt = stampOf(topic?.startedAt);
   const processLayout = useMemo(
     () => buildFoldedProcessLayout(visible, { showThinking, showTools }),
-    [visible, showThinking, showTools],
+    [visible, showThinking, showTools, locale],
   );
   const { present, visible: dialogVisible } = usePresence(open, 150);
   const handleSelectBot = onSelectBot ?? NOOP_SELECT_BOT;
@@ -201,20 +203,20 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
           <div className="flex items-start justify-between gap-3 px-4 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] pb-3 sm:px-5 sm:pt-4 border-b border-[var(--border-subtle)]">
             <div className="min-w-0">
               <Dialog.Title className="text-[15px] font-semibold text-[var(--text-primary)] tracking-tight">
-                {anchor ? '引用的消息' : `话题 ${topic?.index ?? ''}`}
+                {anchor ? translate('sidebar.topicDialog.quoted') : translate('sidebar.topicDialog.title', { index: topic?.index ?? '' })}
               </Dialog.Title>
               <Dialog.Description className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-muted)]">
                 {startedAt && <span className="tabular-nums">{startedAt}</span>}
-                {!anchor && <span>{topic?.entryCount ?? 0} 条</span>}
+                {!anchor && <span>{translate('sidebar.topicDialog.msgCount', { count: topic?.entryCount ?? 0 })}</span>}
                 <span className="rounded-full bg-[var(--bg-surface-2)] px-1.5 py-px text-[10px] text-[var(--text-secondary)]">
-                  只读
+                  {translate('sidebar.topicDialog.readonly')}
                 </span>
               </Dialog.Description>
             </div>
             <Dialog.Close asChild>
               <button
                 type="button"
-                aria-label="关闭"
+                aria-label={translate('common.close')}
                 className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <X className="h-4 w-4" />
@@ -236,11 +238,11 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
                 <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p>
                 <Button variant="outline" size="xs" onClick={() => void loadFirstPage()}>
                   <RefreshCw className="h-3 w-3" />
-                  <span>重试</span>
+                  <span>{translate('common.retry')}</span>
                 </Button>
               </div>
             ) : visible.length === 0 ? (
-              <p className="py-12 text-center text-xs text-[var(--text-muted)]">该话题没有可显示的内容</p>
+              <p className="py-12 text-center text-xs text-[var(--text-muted)]">{translate('sidebar.topicDialog.empty')}</p>
             ) : (
               (() => {
                 let inAssistantTurn = false;
@@ -251,7 +253,7 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
                     const showTurnHeader = !inAssistantTurn;
                     inAssistantTurn = true;
                     const ts = entry.ts ?? 0;
-                    const formattedTs = ts > 0 ? formatEntryTimestamp(ts) : '刚刚';
+                    const formattedTs = ts > 0 ? formatEntryTimestamp(ts) : translate('sidebar.topicDialog.justNow');
                     return (
                       <ProcessStepGroup
                         key={processGroup.id}
@@ -261,7 +263,7 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
                             ? {
                                 activeBot,
                                 timestamp: ts,
-                                timestampFallback: '刚刚',
+                                timestampFallback: translate('sidebar.topicDialog.justNow'),
                                 timestampLabel: formattedTs,
                               }
                             : undefined
@@ -302,11 +304,11 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
 
           <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 pb-[calc(0.625rem_+_env(safe-area-inset-bottom,0px))] sm:px-5 sm:rounded-b-[var(--radius-xl)] flex items-center justify-center gap-2 text-[11px] text-[var(--text-muted)]">
             {done ? (
-              <span>已到该话题末尾</span>
+              <span>{translate('sidebar.topicDialog.end')}</span>
             ) : loading || loadingMore ? (
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-3 w-3 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-transparent" />
-                加载中…
+                {translate('common.loading')}
               </span>
             ) : (
               <Button
@@ -316,7 +318,7 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
                 disabled={!prevCursor}
               >
                 <ChevronDown className="h-3 w-3" />
-                <span>加载更多</span>
+                <span>{translate('sidebar.topicDialog.loadMore')}</span>
               </Button>
             )}
             {error && entries.length > 0 && <span className="text-rose-600 dark:text-rose-400">{error}</span>}
@@ -336,14 +338,14 @@ const summaryOf = (entry: ThreadEntry): { icon: React.ComponentType<{ className?
     return { icon: Wrench, text: parts.join(' · ') };
   }
   if (entry.role === 'bot-message') {
-    const head = entry.direction === 'reply' ? '回复' : `发给 ${entry.to ?? ''}`.trim();
+    const head = entry.direction === 'reply' ? t('sidebar.topicDialog.reply') : t('sidebar.topicDialog.sentTo', { to: entry.to ?? '' }).trim();
     return { icon: MessageSquareText, text: `${head}：${entry.text}` };
   }
   if (entry.role === 'task-card') {
-    return { icon: ListChecks, text: entry.text || entry.taskId || '任务' };
+    return { icon: ListChecks, text: entry.text || entry.taskId || t('sidebar.topicDialog.task') };
   }
   if (entry.role === 'scheduled-report') {
-    return { icon: CalendarClock, text: `定时任务「${entry.title || '计划'}」· ${entry.text}` };
+    return { icon: CalendarClock, text: `${entry.title ? t('sidebar.topicDialog.scheduleNamed', { title: entry.title }) : t('sidebar.topicDialog.scheduleFallback')} · ${entry.text}` };
   }
   return { icon: StickyNote, text: entry.text };
 };

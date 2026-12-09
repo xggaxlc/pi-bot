@@ -10,6 +10,7 @@ import {
   utf8ByteLength,
   type IframeThemeSnapshot,
 } from '../../lib/sandboxedIframe';
+import { useI18n } from '../../lib/i18n';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -59,6 +60,7 @@ export const SandboxedIframeBlock: React.FC<SandboxedIframeBlockProps> = ({
   const channel = channelRef.current;
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const { t } = useI18n();
   const [height, setHeight] = useState<number>(() => clampIframeHeight(initialHeight));
   const [ready, setReady] = useState(false);
   const [navigatedAway, setNavigatedAway] = useState(false);
@@ -223,7 +225,7 @@ export const SandboxedIframeBlock: React.FC<SandboxedIframeBlockProps> = ({
         data-ext-iframe-error={id}
         className="rounded-[var(--radius-md)] border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300"
       >
-        自定义 HTML 视图为空或超过 128 KiB 上限，已拦截加载。
+        {t('ws.ext.iframeBlockedSize')}
       </div>
     );
   }
@@ -235,7 +237,7 @@ export const SandboxedIframeBlock: React.FC<SandboxedIframeBlockProps> = ({
         data-ext-iframe-error={id}
         className="rounded-[var(--radius-md)] border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-700 dark:text-rose-300"
       >
-        自定义 HTML 视图尝试发生非预期页面跳转，已自动隔离并停止通信。
+        {t('ws.ext.iframeBlockedNav')}
       </div>
     );
   }
@@ -247,7 +249,7 @@ export const SandboxedIframeBlock: React.FC<SandboxedIframeBlockProps> = ({
     >
       <iframe
         ref={iframeRef}
-        title={title || `扩展自定义视图 ${id}`}
+        title={title || t('ws.ext.iframeTitle', { id })}
         sandbox={IFRAME_SANDBOX_ATTR}
         srcDoc={srcdoc}
         onLoad={handleLoad}

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { BookOpen, Bot, Shield, SlidersHorizontal } from 'lucide-react';
 import { api } from '../../lib/api';
+import { t, type MessageKey } from '../../lib/i18n';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../../lib/botIcons';
 import { fallbackModelError, saveBotFromEditor } from '../../lib/fallbackModel';
 import { memoryBodyLength } from '../../lib/memoryMeta';
@@ -54,13 +55,19 @@ export const EDIT_BOT_TABS: ReadonlyArray<{
   id: EditBotTab;
   label: string;
   shortLabel: string;
+  labelKey: MessageKey;
+  shortLabelKey: MessageKey;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'basic', label: '基础信息', shortLabel: '基础', icon: Bot },
-  { id: 'persona', label: '人设与记忆', shortLabel: '人设记忆', icon: BookOpen },
-  { id: 'runtime', label: '模型与运行', shortLabel: '模型运行', icon: SlidersHorizontal },
-  { id: 'security', label: '安全与技能', shortLabel: '安全技能', icon: Shield },
+  { id: 'basic', label: '基础信息', shortLabel: '基础', labelKey: 'dialogs.editBot.tab.basic', shortLabelKey: 'dialogs.editBot.tab.basicShort', icon: Bot },
+  { id: 'persona', label: '人设与记忆', shortLabel: '人设记忆', labelKey: 'dialogs.editBot.tab.persona', shortLabelKey: 'dialogs.editBot.tab.personaShort', icon: BookOpen },
+  { id: 'runtime', label: '模型与运行', shortLabel: '模型运行', labelKey: 'dialogs.editBot.tab.runtime', shortLabelKey: 'dialogs.editBot.tab.runtimeShort', icon: SlidersHorizontal },
+  { id: 'security', label: '安全与技能', shortLabel: '安全技能', labelKey: 'dialogs.editBot.tab.security', shortLabelKey: 'dialogs.editBot.tab.securityShort', icon: Shield },
 ];
+
+export function getSecurityPresetLabel(preset: SecurityPreset): string {
+  return t(`dialogs.editBot.securityPreset.${preset}` as MessageKey);
+}
 
 export interface BotEditorPayload extends BotConfig {
   soul?: string;
@@ -277,7 +284,7 @@ export function useEditBotForm({
 
     Promise.all([loadDetail, loadBotSettings])
       .catch((err: Error) => {
-        if (!cancelled) setError(err.message || '读取失败');
+        if (!cancelled) setError(err.message || t('settings.data.readFailed'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -301,7 +308,7 @@ export function useEditBotForm({
       .catch((err: Error) => {
         if (cancelled) return;
         setSkills(null);
-        setSkillsError(err.message || '读取技能失败');
+        setSkillsError(err.message || t('dialogs.botSkills.loadFailed'));
       })
       .finally(() => {
         if (!cancelled) setSkillsLoading(false);
@@ -348,7 +355,7 @@ export function useEditBotForm({
     const trimmedName = name.trim();
     if (!trimmedName) {
       setActiveTab('basic');
-      setError('名称不能为空');
+      setError(t('dialogs.editBot.nameRequired'));
       return;
     }
 
@@ -358,7 +365,7 @@ export function useEditBotForm({
       const parsed = Number(concurrencyTrimmed);
       if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10) {
         setActiveTab('runtime');
-        setError('并发任务上限必须是 1 到 10 之间的整数，或留空跟随全局');
+        setError(t('dialogs.editBot.concurrencyInvalid'));
         return;
       }
       concurrencyValue = parsed;
@@ -430,7 +437,7 @@ export function useEditBotForm({
       await onSaved();
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存失败');
+      setError(err instanceof Error ? err.message : t('dialogs.editBot.saveFailed'));
     } finally {
       setSaving(false);
     }

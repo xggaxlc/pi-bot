@@ -24,11 +24,9 @@ import {
   type WsConnectionState,
 } from './desktopHelpers';
 import type { DesktopActionBusy } from './useDesktopConnection';
+import { useI18n } from '../../lib/i18n';
 
-const QUALITY_OPTIONS: SegmentedOption<DesktopQualityMode>[] = [
-  { value: 'hd', label: '高清' },
-  { value: 'saver', label: '省流' },
-];
+
 
 export interface DesktopToolbarProps {
   status: DesktopStatus | null;
@@ -79,6 +77,11 @@ export const DesktopToolbar: React.FC<DesktopToolbarProps> = ({
   onShortcut,
   onRefreshScreen,
 }) => {
+  const { t } = useI18n();
+  const qualityOptions: SegmentedOption<DesktopQualityMode>[] = [
+    { value: 'hd', label: t('ws.desktop.qualHd') },
+    { value: 'saver', label: t('ws.desktop.qualSaver') },
+  ];
   const statusBadge = useMemo(
     () =>
       resolveDesktopStatusBadge({
@@ -88,7 +91,7 @@ export const DesktopToolbar: React.FC<DesktopToolbarProps> = ({
         status,
         manuallyStopped,
       }),
-    [paused, wsState, statusLoading, status, manuallyStopped],
+    [paused, wsState, statusLoading, status, manuallyStopped, t],
   );
 
   return (
@@ -103,7 +106,7 @@ export const DesktopToolbar: React.FC<DesktopToolbarProps> = ({
             <Monitor className="w-3 h-3" />
           </div>
           <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)] leading-none whitespace-nowrap">
-            电脑桌面
+            {t('ws.desktop.title')}
           </h3>
           <span
             className={cn(
@@ -141,8 +144,8 @@ export const DesktopToolbar: React.FC<DesktopToolbarProps> = ({
               onChange={(e) => onQuickTextChange(e.target.value)}
               onCompositionStart={onCompositionStart}
               onCompositionEnd={onCompositionEnd}
-              placeholder="发送文字到电脑…"
-              aria-label="发送文字到电脑"
+              placeholder={t('ws.desktop.quickTextPh')}
+              aria-label={t('ws.desktop.quickTextAria')}
               className="flex-1 min-w-0 h-6 px-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)]"
             />
             <Button
@@ -150,11 +153,11 @@ export const DesktopToolbar: React.FC<DesktopToolbarProps> = ({
               variant="secondary"
               size="xs"
               disabled={!quickText || wsState !== 'connected'}
-              aria-label="发送文字"
+              aria-label={t('ws.desktop.sendTextAria')}
               className="h-6 px-2"
             >
               <Send className="w-3 h-3" />
-              <span className="hidden sm:inline">发送</span>
+              <span className="hidden sm:inline">{t('ws.desktop.sendBtn')}</span>
             </Button>
           </form>
 
@@ -179,67 +182,67 @@ export const DesktopToolbar: React.FC<DesktopToolbarProps> = ({
             size="xs"
             value={quality}
             onChange={onQualityChange}
-            options={QUALITY_OPTIONS}
-            aria-label="桌面画质切换"
+            options={qualityOptions}
+            aria-label={t('ws.desktop.qualityAria')}
           />
 
-          <Hint label="强制刷新整屏画面">
+          <Hint label={t('ws.desktop.refreshHint')}>
             <Button
               variant="ghost"
               size="xs"
               disabled={wsState !== 'connected'}
               onClick={onRefreshScreen}
-              aria-label="刷新画面"
+              aria-label={t('ws.desktop.refreshAria')}
             >
               <RefreshCw className="w-3.5 h-3.5" />
             </Button>
           </Hint>
 
-          <Hint label={fullscreen ? '退出全屏' : '全屏显示'}>
+          <Hint label={fullscreen ? t('ws.desktop.exitFsHint') : t('ws.desktop.enterFsHint')}>
             <Button
               variant="ghost"
               size="xs"
               onClick={onToggleFullscreen}
-              aria-label={fullscreen ? '退出全屏' : '全屏'}
+              aria-label={fullscreen ? t('ws.desktop.exitFsBtn') : t('ws.desktop.enterFsBtn')}
             >
               {fullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-              <span className="hidden 2xl:inline">{fullscreen ? '退出全屏' : '全屏'}</span>
+              <span className="hidden 2xl:inline">{fullscreen ? t('ws.desktop.exitFsBtn') : t('ws.desktop.enterFsBtn')}</span>
             </Button>
           </Hint>
 
-          <Hint label="重启远程桌面服务">
+          <Hint label={t('ws.desktop.restartHint')}>
             <Button
               variant="ghost"
               size="xs"
               loading={actionBusy === 'restart'}
               disabled={!status?.installed || !status?.managed || actionBusy !== null}
               onClick={onRestartDesktop}
-              aria-label="重启桌面"
+              aria-label={t('ws.desktop.restartBtn')}
             >
               <RotateCw className="w-3.5 h-3.5" />
-              <span className="hidden 2xl:inline">重启桌面</span>
+              <span className="hidden 2xl:inline">{t('ws.desktop.restartBtn')}</span>
             </Button>
           </Hint>
 
           {status?.managed && status?.running && !manuallyStopped && (
-            <Hint label="停止远程桌面进程">
+            <Hint label={t('ws.desktop.stopHint')}>
               <Button
                 variant="ghost"
                 size="xs"
                 loading={actionBusy === 'stop'}
                 disabled={actionBusy !== null}
                 onClick={onStopDesktop}
-                aria-label="停止桌面"
+                aria-label={t('ws.desktop.stopBtn')}
               >
                 <Power className="w-3.5 h-3.5" />
               </Button>
             </Hint>
           )}
 
-          <Hint label="收起并省流断开">
-            <Button variant="secondary" size="xs" onClick={onClose} aria-label="收起并省流断开">
+          <Hint label={t('ws.desktop.collapseHint')}>
+            <Button variant="secondary" size="xs" onClick={onClose} aria-label={t('ws.desktop.collapseHint')}>
               <X className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">收起</span>
+              <span className="hidden xl:inline">{t('ws.desktop.collapseBtn')}</span>
             </Button>
           </Hint>
         </div>

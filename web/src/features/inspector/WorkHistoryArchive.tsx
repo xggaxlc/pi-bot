@@ -1,6 +1,7 @@
 import React from 'react';
 import { ChevronDown, Loader2 } from 'lucide-react';
 import { WORK_HISTORY_PAGE_SIZE } from '../../types';
+import { useI18n } from '../../lib/i18n';
 
 export interface WorkHistoryArchiveProps<T> {
   label: string;
@@ -29,6 +30,7 @@ export function WorkHistoryArchive<T>({
   onLoadMore,
   testIdPrefix,
 }: WorkHistoryArchiveProps<T>) {
+  const { t } = useI18n();
   if (archivedCount <= 0 && items.length <= 0) return null;
 
   const remaining = Math.max(0, archivedCount - items.length);
@@ -43,7 +45,7 @@ export function WorkHistoryArchive<T>({
       >
         <span className="flex items-center gap-1 font-medium whitespace-nowrap shrink-0">
           {label}
-          <span className="text-[var(--text-muted)] font-normal">({archivedCount} 条)</span>
+          <span className="text-[var(--text-muted)] font-normal">{t('ws.archive.count', { count: archivedCount })}</span>
         </span>
         <ChevronDown
           className={`w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 transition-transform ${
@@ -61,7 +63,7 @@ export function WorkHistoryArchive<T>({
               data-testid={`${testIdPrefix}-load-more-error`}
               className="text-[10.5px] text-rose-600 dark:text-rose-400 px-1 break-words"
             >
-              加载失败：{loadMoreError}
+              {t('ws.archive.loadFailed', { error: loadMoreError })}
             </div>
           )}
 
@@ -76,12 +78,12 @@ export function WorkHistoryArchive<T>({
               {loadingMore && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
               <span>
                 {loadingMore
-                  ? '正在加载更早记录…'
+                  ? t('ws.archive.loadingOlder')
                   : loadMoreError
-                    ? `重试加载更多${remaining > 0 ? `（还有 ${remaining} 条）` : ''}`
+                    ? t('ws.archive.retryMore', { rem: remaining > 0 ? t('ws.archive.remParen', { rem: remaining }) : '' })
                     : remaining > 0
-                      ? `加载更早记录（还有 ${remaining} 条）`
-                      : '加载更多'}
+                      ? t('ws.archive.loadMoreRem', { rem: t('ws.archive.remParen', { rem: remaining }) })
+                      : t('ws.archive.loadMore')}
               </span>
             </button>
           )}
@@ -91,7 +93,7 @@ export function WorkHistoryArchive<T>({
               data-testid={`${testIdPrefix}-history-all-loaded`}
               className="text-[10.5px] text-[var(--text-muted)] text-center py-1"
             >
-              已显示全部 {items.length} 条历史记录
+              {t('ws.archive.allLoaded', { count: items.length })}
             </div>
           )}
         </div>

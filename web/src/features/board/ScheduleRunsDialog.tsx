@@ -32,6 +32,7 @@ import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { Button } from '../../ui/Button';
 import { MessageRenderer } from '../chat/MessageRenderer';
 import { ScheduleRunTranscript } from './ScheduleRunTranscript';
+import { t as translate, useI18n } from '../../lib/i18n';
 
 interface ScheduleRunsDialogProps {
   open: boolean;
@@ -53,34 +54,34 @@ function runStatusBadge(status: ScheduledRunStatus) {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/25 whitespace-nowrap shrink-0">
           <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse shrink-0" />
-          <span>执行中</span>
+          <span>{translate('ws.sched.runStatus.runningAlt')}</span>
         </span>
       );
     case 'completed':
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 whitespace-nowrap shrink-0">
           <CheckCircle2 className="w-3 h-3 shrink-0" />
-          <span>已完成</span>
+          <span>{translate('ws.sched.runStatus.completedFull')}</span>
         </span>
       );
     case 'timeout':
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25 whitespace-nowrap shrink-0">
           <Clock className="w-3 h-3 shrink-0" />
-          <span>执行超时</span>
+          <span>{translate('ws.sched.runStatus.timeoutFull')}</span>
         </span>
       );
     case 'cancelled':
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] whitespace-nowrap shrink-0">
-          <span>已取消</span>
+          <span>{translate('ws.sched.runStatus.cancelledAlt')}</span>
         </span>
       );
     // `skipped` = 这一档没跑（上一次还在跑 / 停机太久不补跑），**不是失败**：不能落到下面的 default。
     case 'skipped':
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-muted)] border border-[var(--border-subtle)] whitespace-nowrap shrink-0">
-          <span>跳过</span>
+          <span>{translate('ws.sched.runStatus.skipped')}</span>
         </span>
       );
     case 'failed':
@@ -88,7 +89,7 @@ function runStatusBadge(status: ScheduledRunStatus) {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/25 whitespace-nowrap shrink-0">
           <AlertCircle className="w-3 h-3 shrink-0" />
-          <span>执行失败</span>
+          <span>{translate('ws.sched.runStatus.failed')}</span>
         </span>
       );
   }
@@ -106,6 +107,7 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
   initialRuns,
   initialMobilePane,
 }) => {
+  const { t } = useI18n();
   const [runs, setRuns] = useState<ScheduledTaskRun[]>(() => initialRuns ?? []);
   const [loadingRuns, setLoadingRuns] = useState(false);
   const [runsError, setRunsError] = useState('');
@@ -143,7 +145,7 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
       setMobilePane((prev) => reconcileMobilePaneAfterLoad(prev, list.length > 0, false));
     } catch (err) {
       setRuns([]);
-      setRunsError(err instanceof Error ? err.message : '加载执行记录失败');
+      setRunsError(err instanceof Error ? err.message : t('ws.sched.runsLoadFailed'));
       setMobilePane((prev) => reconcileMobilePaneAfterLoad(prev, false, true));
     } finally {
       setLoadingRuns(false);
@@ -203,7 +205,7 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
     } catch (err) {
       if (seq !== entriesReqSeqRef.current) return;
       if (switchingRun) setWorkerEntries([]);
-      setEntriesError(err instanceof Error ? err.message : '加载执行过程失败');
+      setEntriesError(err instanceof Error ? err.message : t('ws.sched.traceLoadFailed'));
     } finally {
       if (seq === entriesReqSeqRef.current) setLoadingEntries(false);
     }
@@ -267,11 +269,11 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
               )}
               <div className="min-w-0">
                 <Dialog.Title className="text-sm font-semibold text-[var(--text-primary)] truncate">
-                  {schedule?.title || '定时任务执行记录'}
+                  {schedule?.title || t('ws.sched.runsModalTitle')}
                 </Dialog.Title>
                 <Dialog.Description className="text-[11px] text-[var(--text-muted)] truncate mt-0.5 tabular-nums">
                   {schedule
-                    ? `${ownerBot ? `${ownerBot.name} · ` : ''}${schedule.scheduleSummary} · 时区 ${schedule.timezone} · 累计执行 ${schedule.runCount} 次`
+                    ? t('ws.sched.runsDescMeta', { prefix: ownerBot ? `${ownerBot.name} · ` : '', summary: schedule.scheduleSummary, tz: schedule.timezone, count: schedule.runCount })
                     : ''}
                 </Dialog.Description>
               </div>
@@ -283,19 +285,19 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
                   type="button"
                   variant="primary"
                   size="sm"
-                  aria-label="立即运行"
+                  aria-label={t('ws.sched.action.runNow')}
                   loading={triggering}
                   onClick={() => void handleRunNow()}
                   className="px-2.5 sm:px-3"
                 >
                   <Play className="w-3 h-3 shrink-0" />
-                  <span className="sm:hidden">运行</span>
-                  <span className="hidden sm:inline">立即运行</span>
+                  <span className="sm:hidden">{t('ws.sched.runShort')}</span>
+                  <span className="hidden sm:inline">{t('ws.sched.action.runNow')}</span>
                 </Button>
               )}
               <button
                 type="button"
-                aria-label="刷新执行记录"
+                aria-label={t('ws.sched.refreshRunsAria')}
                 onClick={handleRefresh}
                 className="w-7 h-7 rounded-[var(--radius-md)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
               >
@@ -304,7 +306,7 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
               <Dialog.Close asChild>
                 <button
                   type="button"
-                  aria-label="关闭"
+                  aria-label={t('ws.sched.closeBtn')}
                   className="w-7 h-7 rounded-[var(--radius-md)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -334,17 +336,17 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
                   </p>
                   <Button type="button" variant="outline" size="xs" onClick={() => void loadRuns()}>
                     <RefreshCw className="w-3 h-3" />
-                    <span>重试</span>
+                    <span>{t('common.retry')}</span>
                   </Button>
                 </div>
               ) : runs.length === 0 && !loadingRuns ? (
-                <div className="py-8 text-center text-xs text-[var(--text-muted)]">暂无执行记录</div>
+                <div className="py-8 text-center text-xs text-[var(--text-muted)]">{t('ws.sched.noRuns')}</div>
               ) : (
                 <>
                   {runs.length > 0 && (
                     <div className="sm:hidden flex items-center justify-between px-1 pb-0.5 text-[11px] text-[var(--text-muted)]">
-                      <span className="tabular-nums">执行记录（共 {runs.length} 条）</span>
-                      <span>点击查看详情</span>
+                      <span className="tabular-nums">{t('ws.sched.runsTotalMobile', { count: runs.length })}</span>
+                      <span>{t('ws.sched.tapDetail')}</span>
                     </div>
                   )}
                   {runs.map((run) => {
@@ -386,13 +388,13 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
                         )}
                         <div className="flex items-center justify-between gap-1 text-[10.5px] text-[var(--text-muted)]">
                           <span className="tabular-nums truncate">
-                            {run.trigger === 'manual' ? '手动触发' : '计划触发'}
-                            {run.turns ? ` · ${run.turns} 轮` : ''}
+                            {run.trigger === 'manual' ? t('ws.sched.triggerManual') : t('ws.sched.triggerScheduled')}
+                            {run.turns ? t('ws.sched.turnsSuffix', { turns: run.turns }) : ''}
                           </span>
                           {run.notifiedAt && (
                             <span className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400 font-medium shrink-0">
                               <BellRing className="w-2.5 h-2.5" />
-                              <span>已通知 Bot</span>
+                              <span>{t('ws.sched.notifiedBot')}</span>
                             </span>
                           )}
                         </div>
@@ -423,7 +425,7 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
                   className="inline-flex items-center gap-1 px-2 py-1 -ml-1 rounded-[var(--radius-md)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                 >
                   <ChevronLeft className="w-4 h-4 shrink-0" />
-                  <span>全部记录</span>
+                  <span>{t('ws.sched.allRunsBack')}</span>
                   {runs.length > 0 && (
                     <span className="text-[11px] text-[var(--text-muted)] tabular-nums">({runs.length})</span>
                   )}
@@ -436,7 +438,7 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
                     </span>
                     <button
                       type="button"
-                      aria-label="上一条记录"
+                      aria-label={t('ws.sched.prevRunAria')}
                       disabled={selectedRunIndex <= 0}
                       onClick={() => handleStepRun(-1)}
                       className="w-7 h-7 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
@@ -445,7 +447,7 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
                     </button>
                     <button
                       type="button"
-                      aria-label="下一条记录"
+                      aria-label={t('ws.sched.nextRunAria')}
                       disabled={selectedRunIndex >= runs.length - 1}
                       onClick={() => handleStepRun(1)}
                       className="w-7 h-7 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
@@ -459,7 +461,7 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
               <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 sm:p-5 pb-[calc(1rem_+_env(safe-area-inset-bottom,0px))] sm:pb-5 space-y-4">
                 {!selectedRun ? (
                   <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)]">
-                    {loadingRuns ? '正在加载执行记录…' : '选择左侧一条运行记录查看详情与后台会话日志'}
+                    {loadingRuns ? t('ws.sched.loadingRuns') : t('ws.sched.selectRunHint')}
                   </div>
                 ) : (
                   <>
@@ -469,34 +471,34 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 min-w-0">
                           {runStatusBadge(selectedRun.status)}
                           <span className="text-[10.5px] px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] font-medium">
-                            {selectedRun.trigger === 'manual' ? '手动触发' : '计划触发'}
+                            {selectedRun.trigger === 'manual' ? t('ws.sched.triggerManual') : t('ws.sched.triggerScheduled')}
                           </span>
                           <span className="text-xs text-[var(--text-secondary)] tabular-nums">
                             {selectedRun.status === 'skipped'
-                              ? `计划于 ${formatRunDateTime(selectedRun.scheduledAt ?? selectedRun.startedAt, timezone)}`
-                              : `开始于 ${formatRunDateTime(selectedRun.startedAt, timezone)}`}
+                              ? t('ws.sched.plannedAt', { time: formatRunDateTime(selectedRun.scheduledAt ?? selectedRun.startedAt, timezone) })
+                              : t('ws.sched.startedAt', { time: formatRunDateTime(selectedRun.startedAt, timezone) })}
                           </span>
                           {selectedRun.status !== 'skipped' && (
                             <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
                               <span aria-hidden="true" className="hidden sm:inline">· </span>
-                              耗时 {formatRunDuration(selectedRun.startedAt, selectedRun.completedAt)}
+                              {t('ws.sched.elapsed')} {formatRunDuration(selectedRun.startedAt, selectedRun.completedAt)}
                             </span>
                           )}
                           {selectedRun.turns ? (
                             <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
                               <span aria-hidden="true" className="hidden sm:inline">· </span>
-                              {selectedRun.turns} 轮
+                              {selectedRun.turns} {t('ws.sched.turnsUnit')}
                             </span>
                           ) : null}
                         </div>
                         {selectedRun.notifiedAt ? (
                           <span className="inline-flex items-center gap-1 text-[11px] text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full tabular-nums whitespace-nowrap shrink-0">
                             <BellRing className="w-3 h-3 shrink-0" />
-                            <span>已于 {formatRunDateTime(selectedRun.notifiedAt, timezone)} 通知主对话</span>
+                            <span>{t('ws.sched.notifiedAt', { time: formatRunDateTime(selectedRun.notifiedAt, timezone) })}</span>
                           </span>
                         ) : selectedRun.status !== 'skipped' ? (
                           <span className="text-[11px] text-[var(--text-muted)] whitespace-nowrap shrink-0">
-                            {selectedRun.status === 'running' ? '完成后将自动通知主对话' : '未发送通知'}
+                            {selectedRun.status === 'running' ? t('ws.sched.willNotify') : t('ws.sched.notNotified')}
                           </span>
                         ) : null}
                       </div>
@@ -516,8 +518,8 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
 
                       {selectedRun.result?.trim() && (
                         <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-xs text-[var(--text-primary)] min-w-0">
-                          <div className="text-[10.5px] font-medium text-[var(--text-muted)] mb-1.5">结果摘要</div>
-                          <Suspense fallback={<div className="py-1 text-xs text-[var(--text-muted)]">正在渲染摘要…</div>}>
+                          <div className="text-[10.5px] font-medium text-[var(--text-muted)] mb-1.5">{t('ws.sched.resultSummary')}</div>
+                          <Suspense fallback={<div className="py-1 text-xs text-[var(--text-muted)]">{t('ws.sched.renderingSummary')}</div>}>
                             <MessageRenderer
                               content={selectedRun.result}
                               allBots={allBots}
@@ -535,12 +537,12 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
                             <Terminal className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                            <span>独立工作会话执行过程</span>
+                            <span>{t('ws.sched.sessionSteps')}</span>
                           </div>
                         </div>
 
                         {loadingEntries ? (
-                          <div className="space-y-2.5" aria-label="正在加载会话记录">
+                          <div className="space-y-2.5" aria-label={t('ws.sched.loadingSessionLog')}>
                             <div className="h-9 rounded-[var(--radius-lg)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] animate-pulse" />
                             <div className="h-20 rounded-[var(--radius-lg)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] animate-pulse" />
                           </div>
@@ -549,11 +551,11 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
                             <span className="min-w-0 break-words">{entriesError}</span>
                             <Button type="button" variant="outline" size="xs" onClick={() => void loadSelectedRunEntries()}>
                               <RefreshCw className="w-3 h-3" />
-                              <span>重试</span>
+                              <span>{t('common.retry')}</span>
                             </Button>
                           </div>
                         ) : (
-                          <Suspense fallback={<div className="py-6 text-center text-xs text-[var(--text-muted)]">正在加载内容…</div>}>
+                          <Suspense fallback={<div className="py-6 text-center text-xs text-[var(--text-muted)]">{t('ws.sched.loadingContent')}</div>}>
                             <ScheduleRunTranscript
                               entries={workerEntries}
                               ownerBot={ownerBot}

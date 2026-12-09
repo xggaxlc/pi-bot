@@ -6,6 +6,7 @@ import { Button } from '../../ui/Button';
 import { DialogShell } from '../../ui/DialogShell';
 import { CopyPath, SKILL_INDEX_NAME_ONLY_ABOVE, SkillRow } from '../settings/SkillRow';
 import { useSkillsCatalog } from './useSkillsCatalog';
+import { useI18n } from '../../lib/i18n';
 
 export type SkillsFilter = 'all' | 'private' | 'shared';
 
@@ -36,6 +37,7 @@ export const BotSkillsModal: React.FC<BotSkillsModalProps> = ({
   onCatalogLoaded,
 }) => {
   const [filter, setFilter] = useState<SkillsFilter>(initialFilter);
+  const { t } = useI18n();
   const [query, setQuery] = useState('');
   const listRef = useRef<HTMLDivElement | null>(null);
   // 目录数据与「一次开合只自动补拉一次」的守门都在 hook 里（`lib/skillsCatalogGate.ts` 定规则）。
@@ -93,15 +95,15 @@ export const BotSkillsModal: React.FC<BotSkillsModalProps> = ({
         <div className="flex items-center gap-2.5 min-w-0">
           <BotAvatarIcon avatar={activeBot.avatar} name={activeBot.name} size="md" />
           <div className="min-w-0 flex-1">
-            <div className="truncate">可用技能 · {activeBot.name}</div>
+            <div className="truncate">{t('dialogs.botSkills.title', { name: activeBot.name })}</div>
           </div>
         </div>
       }
       description={
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="tabular-nums">共 {totalCount} 个可用技能（私有 {privateCount} · 共享 {sharedCount}）</span>
+          <span className="tabular-nums">{t('dialogs.botSkills.summary', { total: totalCount, priv: privateCount, shared: sharedCount })}</span>
           {catalog && (
-            <span className="tabular-nums text-[var(--text-muted)]">· 进提示词索引 {indexVisible} 个</span>
+            <span className="tabular-nums text-[var(--text-muted)]">{t('dialogs.botSkills.indexCount', { count: indexVisible })}</span>
           )}
         </span>
       }
@@ -115,14 +117,14 @@ export const BotSkillsModal: React.FC<BotSkillsModalProps> = ({
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜索技能名称或描述…"
-                aria-label="搜索可用技能"
+                placeholder={t('dialogs.botSkills.searchPlaceholder')}
+                aria-label={t('dialogs.botSkills.searchAria')}
                 className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] pl-8 pr-7 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)]"
               />
               {query && (
                 <button
                   type="button"
-                  aria-label="清空搜索"
+                  aria-label={t('dialogs.modelPicker.clearAria')}
                   onClick={() => setQuery('')}
                   className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                 >
@@ -135,9 +137,9 @@ export const BotSkillsModal: React.FC<BotSkillsModalProps> = ({
             <div className="flex items-center gap-1">
               {(
                 [
-                  { id: 'all', label: `全部 ${totalCount}` },
-                  { id: 'private', label: `私有 ${privateCount}` },
-                  { id: 'shared', label: `共享 ${sharedCount}` },
+                  { id: 'all', label: t('dialogs.botSkills.filterAll', { count: totalCount }) },
+                  { id: 'private', label: t('dialogs.botSkills.filterPrivate', { count: privateCount }) },
+                  { id: 'shared', label: t('dialogs.botSkills.filterShared', { count: sharedCount }) },
                 ] as const
               ).map((tab) => {
                 const active = filter === tab.id;
@@ -160,7 +162,7 @@ export const BotSkillsModal: React.FC<BotSkillsModalProps> = ({
 
               <button
                 type="button"
-                aria-label="刷新技能列表"
+                aria-label={t('dialogs.botSkills.refreshAria')}
                 disabled={loading}
                 onClick={reload}
                 className="inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-50"
@@ -174,10 +176,10 @@ export const BotSkillsModal: React.FC<BotSkillsModalProps> = ({
       footer={
         <div className="flex w-full items-center justify-between gap-2 pb-safe">
           <span className="text-[11px] text-[var(--text-muted)] truncate">
-            点击任意技能可展开完整描述与目录路径
+            {t('dialogs.botSkills.footerHint')}
           </span>
           <Button variant="primary" size="xs" onClick={() => onOpenChange(false)}>
-            关闭
+            {t('common.close')}
           </Button>
         </div>
       }
@@ -190,7 +192,7 @@ export const BotSkillsModal: React.FC<BotSkillsModalProps> = ({
           >
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
             <span>
-              当前可见技能共 <strong>{indexVisible}</strong> 个（已超 {SKILL_INDEX_NAME_ONLY_ABOVE} 个上限），系统提示词索引已自动降级为仅列名称、省略描述。
+              {t('dialogs.botSkills.overWarnBefore')}<strong>{indexVisible}</strong>{t('dialogs.botSkills.overWarnAfter', { limit: SKILL_INDEX_NAME_ONLY_ABOVE })}
             </span>
           </div>
         )}
@@ -209,29 +211,29 @@ export const BotSkillsModal: React.FC<BotSkillsModalProps> = ({
             </p>
             <Button variant="outline" size="xs" onClick={reload}>
               <RefreshCw className="h-3 w-3" />
-              <span>重试</span>
+              <span>{t('common.retry')}</span>
             </Button>
           </div>
         ) : totalCount === 0 ? (
           <div className="rounded-[var(--radius-lg)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-8 text-center space-y-1.5">
             <Sparkles className="h-5 w-5 mx-auto text-[var(--text-muted)] opacity-60" />
-            <div className="text-xs font-medium text-[var(--text-secondary)]">当前没有可用技能</div>
+            <div className="text-xs font-medium text-[var(--text-secondary)]">{t('dialogs.botSkills.emptyTitle')}</div>
             <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-              把包含 <span className="font-mono">SKILL.md</span> 的技能目录放到私有或共享技能目录即可生效。
+              {t('dialogs.botSkills.emptyHintBefore')}<span className="font-mono">SKILL.md</span>{t('dialogs.botSkills.emptyHintAfter')}
             </p>
           </div>
         ) : filteredSkills.length === 0 ? (
           <div className="rounded-[var(--radius-lg)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-8 text-center space-y-2">
             <div className="text-xs text-[var(--text-muted)]">
               {query.trim()
-                ? `没有匹配「${query.trim()}」的技能`
+                ? t('dialogs.botSkills.noMatch', { query: query.trim() })
                 : filter === 'private'
-                  ? '该智能体暂未配置私有技能'
-                  : '暂无共享技能'}
+                  ? t('dialogs.botSkills.noPrivate')
+                  : t('dialogs.botSkills.noShared')}
             </div>
             {query.trim() && (
               <Button variant="outline" size="xs" onClick={() => setQuery('')}>
-                清除搜索条件
+                {t('dialogs.botSkills.clearFilter')}
               </Button>
             )}
           </div>
@@ -255,16 +257,16 @@ export const BotSkillsModal: React.FC<BotSkillsModalProps> = ({
 
         {catalog?.roots && (
           <section
-            aria-label="技能目录路径"
+            aria-label={t('dialogs.botSkills.dirAria')}
             className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 space-y-1.5"
           >
-            <div className="text-[10.5px] font-medium text-[var(--text-muted)]">技能目录（点击路径复制）</div>
+            <div className="text-[10.5px] font-medium text-[var(--text-muted)]">{t('dialogs.botSkills.dirTitle')}</div>
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[10px] text-[var(--text-muted)]">私有：</span>
+              <span className="text-[10px] text-[var(--text-muted)]">{t('dialogs.botSkills.privateLabel')}</span>
               <CopyPath value={catalog.roots.private} />
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[10px] text-[var(--text-muted)]">共享：</span>
+              <span className="text-[10px] text-[var(--text-muted)]">{t('dialogs.botSkills.sharedLabel')}</span>
               <CopyPath value={catalog.roots.shared} />
               <CopyPath value={catalog.roots.agents} />
               <CopyPath value={catalog.roots.builtin} />

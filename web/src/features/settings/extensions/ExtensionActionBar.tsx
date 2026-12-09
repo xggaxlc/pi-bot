@@ -1,6 +1,7 @@
 import React from 'react';
 import { Download, History, Terminal, Trash2 } from 'lucide-react';
 import { exportExtensionUrl } from '../../../lib/api';
+import { useI18n } from '../../../lib/i18n';
 import type { ExtensionView } from '../../../types';
 
 interface ExtensionActionBarProps {
@@ -26,6 +27,7 @@ export const ExtensionActionBar: React.FC<ExtensionActionBarProps> = ({
   onRequestDelete,
   onConfirmDelete,
 }) => {
+  const { t } = useI18n();
   return (
     <>
           {/* Action bar: logs, backups/rollback, export zip, soft-delete */}
@@ -37,7 +39,7 @@ export const ExtensionActionBar: React.FC<ExtensionActionBarProps> = ({
                 className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Terminal className="w-3 h-3" />
-                <span>{showLogs ? '隐藏日志' : '运行日志'}</span>
+                <span>{showLogs ? t('ext.bar.hideLogs') : t('ext.bar.showLogs')}</span>
               </button>
               <button
                 type="button"
@@ -45,7 +47,7 @@ export const ExtensionActionBar: React.FC<ExtensionActionBarProps> = ({
                 className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <History className="w-3 h-3" />
-                <span>{showBackups ? '隐藏历史版本' : '历史备份与回滚'}</span>
+                <span>{showBackups ? t('ext.bar.hideBackups') : t('ext.bar.showBackups')}</span>
               </button>
               <a
                 href={exportExtensionUrl(ext.id)}
@@ -53,18 +55,18 @@ export const ExtensionActionBar: React.FC<ExtensionActionBarProps> = ({
                 className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] flex items-center gap-1 whitespace-nowrap shrink-0"
               >
                 <Download className="w-3 h-3" />
-                <span>导出 .zip</span>
+                <span>{t('ext.bar.exportZip')}</span>
               </a>
             </div>
 
             {ext.builtin ? (
               <span className="text-[11px] text-[var(--text-muted)]">
-                内置扩展（可停用或配置，不可移除）
+                {t('ext.bar.builtinNote')}
               </span>
             ) : confirmingDelete ? (
               <div className="flex items-center gap-1.5">
                 <span className="text-[11px] text-rose-600 dark:text-rose-400">
-                  移入回收站（保留 7 天）？
+                  {t('ext.bar.confirmTrash')}
                 </span>
                 <button
                   type="button"
@@ -72,7 +74,7 @@ export const ExtensionActionBar: React.FC<ExtensionActionBarProps> = ({
                   onClick={onConfirmDelete}
                   className="px-2 py-1 rounded-md bg-rose-600 text-white text-[11px] font-medium hover:bg-rose-700 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  确认移除
+                  {t('ext.bar.confirmDel')}
                 </button>
                 <button
                   type="button"
@@ -80,7 +82,7 @@ export const ExtensionActionBar: React.FC<ExtensionActionBarProps> = ({
                   onClick={() => onRequestDelete(false)}
                   className="px-2 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  取消
+                  {t('common.cancel')}
                 </button>
               </div>
             ) : (
@@ -91,7 +93,7 @@ export const ExtensionActionBar: React.FC<ExtensionActionBarProps> = ({
                 className="px-2.5 py-1 rounded-md border border-rose-500/30 bg-rose-500/5 text-[11px] text-rose-600 dark:text-rose-400 hover:bg-rose-500/15 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
               >
                 <Trash2 className="w-3 h-3" />
-                <span>移除</span>
+                <span>{t('ext.bar.remove')}</span>
               </button>
             )}
           </div>

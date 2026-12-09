@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { findPresetById, PRESET_PROVIDERS } from '../features/settings/presetProviders';
 import type { ModelInfo } from '../types';
 import { sortModelOptions } from './modelOrder';
@@ -29,7 +30,7 @@ export function fallbackProviderLabel(provider: string): string {
  */
 export function providerLabel(provider: string): string {
   if (provider === 'openai') return 'OpenAI API';
-  if (provider === 'chatgpt-subscription') return 'ChatGPT 订阅';
+  if (provider === 'chatgpt-subscription') return t('dialogs.modelGroups.codex');
   return findPresetById(provider)?.name ?? fallbackProviderLabel(provider);
 }
 

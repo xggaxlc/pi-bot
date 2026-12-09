@@ -1,3 +1,4 @@
+import { t } from './i18n';
 /**
  * 页内未读锚点、分割线落点、滚动规划与多端活跃度门控（纯函数）。
  *
@@ -478,10 +479,10 @@ export function computeUnreadScrollPlan(params: {
 /** 底部悬浮胶囊文案。 */
 export function formatScrollBottomLabel(unreadCount: number, liveRunning: boolean): string {
   if (unreadCount > 0) {
-    return `${unreadCount > 99 ? '99+' : unreadCount} 条未读`;
+    return t('chat.area.unreadBanner', { count: unreadCount > 99 ? '99+' : unreadCount });
   }
   if (liveRunning) {
-    return '新回复生成中';
+    return t('chat.area.newReplyStreaming');
   }
-  return '回到底部';
+  return t('chat.area.scrollBottom');
 }

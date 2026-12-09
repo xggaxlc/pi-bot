@@ -3,6 +3,7 @@ import { CalendarClock, Monitor, MoreHorizontal, PanelRight, Square, Zap } from 
 import { ContextRing, formatTokens } from '../../../components/ContextRing';
 import { usePresence } from '../../../lib/usePresence';
 import { cn } from '../../../lib/utils';
+import { useI18n } from '../../../lib/i18n';
 
 export interface ChatHeaderMoreMenuProps {
   /** 没有选中 Bot 时「定时任务 / 全部停止」不该出现（与栏上那两颗同一条门控）。 */
@@ -67,6 +68,7 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
   open: controlledOpen,
   onOpenChange,
 }) => {
+  const { t } = useI18n();
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlledOpen ?? uncontrolledOpen;
   const { present, visible } = usePresence(open, 120);
@@ -129,7 +131,7 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
         ref={triggerRef}
         type="button"
         onClick={() => setOpen(!open)}
-        aria-label="更多操作"
+        aria-label={t('chat.header.moreActions')}
         aria-expanded={open}
         data-chat-header-more-trigger=""
         className={cn(
@@ -154,7 +156,7 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
       {present && (
         <div
           role="group"
-          aria-label="更多操作"
+          aria-label={t('chat.header.moreActions')}
           data-chat-header-more-panel=""
           data-side="bottom"
           aria-hidden={!visible || undefined}
@@ -172,7 +174,7 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
                   turnBudgetTight ? 'text-amber-600 dark:text-amber-400' : 'text-[var(--text-muted)]',
                 )}
               />
-              <span>本轮工具轮次</span>
+              <span>{t('chat.header.moreMenuTurns')}</span>
               <span className={cn(VALUE, turnBudgetTight && 'text-amber-700 dark:text-amber-300')}>
                 {turns}
                 {maxTurns !== null ? ` / ${maxTurns}` : ''}
@@ -183,7 +185,7 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
           {contextTokens !== null && contextWindow !== null && (
             <div data-more-info="context" className={cn(ROW, 'text-[var(--text-secondary)]')}>
               <ContextRing tokens={contextTokens} window={contextWindow} />
-              <span>上下文用量</span>
+              <span>{t('chat.header.moreMenuContext')}</span>
               <span className={VALUE}>
                 {formatTokens(contextTokens)} / {formatTokens(contextWindow)}
               </span>
@@ -194,7 +196,7 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
             <button
               type="button"
               onClick={runAndClose(onOpenSchedulesInspector)}
-              aria-label="查看当前 Bot 的定时任务"
+              aria-label={t('chat.header.schedulesAria')}
               data-more-item="schedules"
               className={ACTION_ROW}
             >
@@ -204,13 +206,13 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
                   runningBotSchedulesCount > 0 ? 'text-sky-600 dark:text-sky-400' : 'text-[var(--text-muted)]',
                 )}
               />
-              <span>定时任务</span>
+              <span>{t('chat.header.moreMenuSchedules')}</span>
               <span className={VALUE}>
                 {runningBotSchedulesCount > 0
-                  ? `${runningBotSchedulesCount} 运行中`
+                  ? t('chat.header.moreMenuRunning', { count: runningBotSchedulesCount })
                   : enabledBotSchedulesCount > 0
-                    ? `${enabledBotSchedulesCount} 个启用`
-                    : '查看'}
+                    ? t('chat.header.moreMenuEnabled', { count: enabledBotSchedulesCount })
+                    : t('chat.header.moreMenuView')}
               </span>
             </button>
           )}
@@ -219,7 +221,7 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
             <button
               type="button"
               onClick={runAndClose(onOpenStopAll)}
-              aria-label="全部停止"
+              aria-label={t('chat.header.stopAll')}
               data-more-item="stop-all"
               className={cn(
                 ROW,
@@ -227,7 +229,7 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
               )}
             >
               <Square className="w-3.5 h-3.5 shrink-0 fill-current" />
-              <span>全部停止</span>
+              <span>{t('chat.header.stopAll')}</span>
               <span className={cn(VALUE, 'font-semibold text-rose-600 dark:text-rose-300')}>{stoppableCount}</span>
             </button>
           )}
@@ -239,28 +241,28 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
             <button
               type="button"
               onClick={runAndClose(onToggleDesktop)}
-              aria-label={desktopOpen ? '收起电脑桌面' : '打开电脑桌面'}
+              aria-label={desktopOpen ? t('chat.header.hideDesktop') : t('chat.header.openDesktop')}
               aria-pressed={desktopOpen}
               data-more-item="desktop"
               className={ACTION_ROW}
             >
               <Monitor className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
-              <span>电脑桌面</span>
-              <span className={VALUE}>{desktopOpen ? '已展开' : '已收起'}</span>
+              <span>{t('chat.header.moreMenuDesktop')}</span>
+              <span className={VALUE}>{desktopOpen ? t('chat.header.moreMenuExpanded') : t('chat.header.moreMenuCollapsed')}</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={runAndClose(onToggleRightPanel)}
-            aria-label={rightPanelOpen ? '收起工作台面板' : '展开工作台面板'}
+            aria-label={rightPanelOpen ? t('chat.header.hideInspector') : t('chat.header.openInspector')}
             aria-pressed={rightPanelOpen}
             data-more-item="right-panel"
             className={ACTION_ROW}
           >
             <PanelRight className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
-            <span>工作台面板</span>
-            <span className={VALUE}>{rightPanelOpen ? '已展开' : '已收起'}</span>
+            <span>{t('chat.header.moreMenuInspectorPanel')}</span>
+            <span className={VALUE}>{rightPanelOpen ? t('chat.header.moreMenuExpanded') : t('chat.header.moreMenuCollapsed')}</span>
           </button>
         </div>
       )}

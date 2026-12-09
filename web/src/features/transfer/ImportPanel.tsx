@@ -9,8 +9,7 @@ import {
   previewCountsText,
   previewExpiryText,
   previewSourceText,
-  RENAMED_BADGE_TEXT,
-  resultBackupText,
+    resultBackupText,
   resultFailureHint,
   resultSummaryText,
   skippedText,
@@ -18,6 +17,7 @@ import {
   zipRejectView,
 } from './logic';
 import type { ImportPanelState } from './types';
+import { useI18n } from '../../lib/i18n';
 
 /**
  * 导入面板（规格 §5）：选 zip → 上传预览 → 二次确认 → 逐只创建 → 结果。
@@ -36,6 +36,7 @@ export interface ImportPanelViewProps {
 }
 
 export const ImportPanelView: React.FC<ImportPanelViewProps> = ({ state, onPickFile, onConfirm, onReset }) => {
+  const { t } = useI18n();
   const { phase, preview, result, error } = state;
   const previewing = phase === 'previewing';
   const committing = phase === 'committing';
@@ -55,12 +56,12 @@ export const ImportPanelView: React.FC<ImportPanelViewProps> = ({ state, onPickF
       className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-xs)]"
     >
       <div className="px-4 pt-4 pb-2">
-        <h3 className="text-xs font-semibold text-[var(--text-primary)]">导入 Bot</h3>
+        <h3 className="text-xs font-semibold text-[var(--text-primary)]">{t('transfer.import.title')}</h3>
         <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
-          选择另一个实例导出的 zip。先上传解析并给你一份预览，确认后才会写数据；目标已有同名 id 时自动改成
+          {t('transfer.import.desc1')}
           <code className="mx-0.5 rounded bg-[var(--bg-hover)] px-1 text-[10.5px]">-2</code>
           <code className="mr-0.5 rounded bg-[var(--bg-hover)] px-1 text-[10.5px]">-3</code>
-          ，原 Bot 不动。
+          {t('transfer.import.desc2')}
         </p>
       </div>
 
@@ -73,7 +74,7 @@ export const ImportPanelView: React.FC<ImportPanelViewProps> = ({ state, onPickF
           }`}
         >
           {previewing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-          <span>{preview ? '重新选择' : '选择 .zip'}</span>
+          <span>{preview ? t('transfer.import.reselect') : t('transfer.import.chooseZip')}</span>
           <input
             type="file"
             accept=".zip,application/zip"
@@ -84,7 +85,7 @@ export const ImportPanelView: React.FC<ImportPanelViewProps> = ({ state, onPickF
           />
         </label>
         <span className="min-w-0 flex-1 truncate text-[10.5px] text-[var(--text-muted)]" data-testid="transfer-import-file-name">
-          {state.fileName || `还没选文件 · 只收 .zip，最大 ${ZIP_LIMIT_MIB} MiB`}
+          {state.fileName || t('transfer.import.noFile', { max: ZIP_LIMIT_MIB })}
         </span>
       </div>
 
@@ -95,7 +96,7 @@ export const ImportPanelView: React.FC<ImportPanelViewProps> = ({ state, onPickF
           className="mx-4 mb-3 flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-[11px] text-[var(--text-secondary)]"
         >
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-          <span>正在上传并解析包内容…（不上磁盘、不解压，稍等）</span>
+          <span>{t('transfer.import.parsing')}</span>
         </p>
       )}
 
@@ -122,7 +123,7 @@ export const ImportPanelView: React.FC<ImportPanelViewProps> = ({ state, onPickF
               onClick={onReset}
               className="cursor-pointer rounded-[var(--radius-sm)] border border-rose-300 bg-transparent px-2 py-0.5 text-[10.5px] font-medium text-rose-700 transition-colors hover:bg-rose-100 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/60"
             >
-              重新选择
+              {t('transfer.import.reselect')}
             </button>
           </div>
         </div>
@@ -166,12 +167,12 @@ export const ImportPanelView: React.FC<ImportPanelViewProps> = ({ state, onPickF
                       data-testid="transfer-import-renamed"
                       className="shrink-0 rounded-full border border-amber-300 bg-amber-50 px-1.5 py-px text-[10px] text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300"
                     >
-                      {RENAMED_BADGE_TEXT}
+                      {t('transfer.renamedBadge')}
                     </span>
                   )}
                   {committing && (
                     <span data-testid="transfer-import-row-state" className="shrink-0 text-[10px] text-[var(--text-muted)]">
-                      等待创建…
+                      {t('transfer.import.waitingCreate')}
                     </span>
                   )}
                 </div>
@@ -299,12 +300,12 @@ export const ImportPanelView: React.FC<ImportPanelViewProps> = ({ state, onPickF
       <div className="sticky bottom-0 z-10 flex items-center justify-between gap-2 rounded-b-[var(--radius-lg)] border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-elevated)_95%,transparent)] px-4 pt-2.5 pb-[calc(0.625rem_+_env(safe-area-inset-bottom,0px))] backdrop-blur-sm">
         <span className="min-w-0 truncate text-[10.5px] text-[var(--text-muted)]">
           {committing
-            ? '正在写入，请勿关闭窗口'
+            ? t('transfer.import.hintWriting')
             : phase === 'done'
-              ? '导入已完成，可继续导入下一个包'
+              ? t('transfer.import.hintDone')
               : preview
-                ? '确认后会逐只创建，失败的不影响其它只'
-                : '导入不会带权限设置与附件文件'}
+                ? t('transfer.import.hintPreview')
+                : t('transfer.import.hintDefault')}
         </span>
         <div className="flex shrink-0 items-center gap-1.5">
           {showConfirm && (
@@ -313,7 +314,7 @@ export const ImportPanelView: React.FC<ImportPanelViewProps> = ({ state, onPickF
               data-testid="transfer-import-confirm"
               onClick={onConfirm}
               disabled={committing}
-              title={committing ? '正在导入，请等待本次提交结束' : undefined}
+              title={committing ? t('transfer.import.committingTitle') : undefined}
               className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-md)] bg-[var(--accent-brand)] px-3 py-1.5 text-xs font-medium text-[var(--accent-brand-fg)] shadow-[var(--shadow-xs)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <span>{confirmButtonLabel(preview, committing)}</span>
@@ -326,7 +327,7 @@ export const ImportPanelView: React.FC<ImportPanelViewProps> = ({ state, onPickF
               onClick={onReset}
               className="cursor-pointer whitespace-nowrap rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
             >
-              再导入一个
+              {t('transfer.import.another')}
             </button>
           )}
         </div>

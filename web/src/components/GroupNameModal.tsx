@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X, FolderPlus, Pencil } from 'lucide-react';
 import { usePresence } from '../lib/usePresence';
+import { type MessageKey, useI18n } from '../lib/i18n';
 
 /** `create` 与 `rename` 共用同一套表单 UI，只换标题、初始值和文案。 */
 export type GroupNameModalMode = 'create' | 'rename';
@@ -19,25 +20,26 @@ interface GroupNameModalProps {
 /** 与 store.createGroup / renameGroup 的上限保持一致。 */
 const MAX_NAME_LENGTH = 40;
 
-const COPY = {
-  create: {
-    title: '新建文件夹 / 分组',
-    label: '文件夹名称',
-    placeholder: '例如：服务器运维、日常助理、测试环境…',
-    submit: '创建',
-    submitting: '创建中…',
-  },
-  rename: {
-    title: '重命名文件夹 / 分组',
-    label: '新的文件夹名称',
-    placeholder: '例如：服务器运维、日常助理、测试环境…',
-    submit: '保存',
-    submitting: '保存中…',
-  },
-} as const;
+function getGroupCopy(mode: GroupNameModalMode, t: (k: MessageKey) => string) {
+  return mode === 'create'
+    ? {
+        title: t('dialogs.groupName.createTitle'),
+        label: t('dialogs.groupName.createLabel'),
+        placeholder: t('dialogs.groupName.placeholder'),
+        submit: t('dialogs.groupName.createBtn'),
+        submitting: t('dialogs.groupName.creatingBtn'),
+      }
+    : {
+        title: t('dialogs.groupName.renameTitle'),
+        label: t('dialogs.groupName.renameLabel'),
+        placeholder: t('dialogs.groupName.placeholder'),
+        submit: t('common.save'),
+        submitting: t('common.saving'),
+      };
+}
 
 interface GroupNameFormProps {
-  copy: (typeof COPY)[GroupNameModalMode];
+  copy: ReturnType<typeof getGroupCopy>;
   initialName: string;
   inputRef: React.RefObject<HTMLInputElement>;
   onOpenChange: (open: boolean) => void;
@@ -55,6 +57,7 @@ const GroupNameForm: React.FC<GroupNameFormProps> = ({
   onOpenChange,
   onSubmit,
 }) => {
+  const { t } = useI18n();
   const [name, setName] = useState(initialName);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -106,7 +109,7 @@ const GroupNameForm: React.FC<GroupNameFormProps> = ({
             disabled={loading}
             className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] text-xs font-medium disabled:opacity-50 transition-colors cursor-pointer"
           >
-            取消
+            {t('common.cancel')}
           </button>
         </Dialog.Close>
         <button
@@ -128,7 +131,8 @@ export const GroupNameModal: React.FC<GroupNameModalProps> = ({
   initialName = '',
   onSubmit,
 }) => {
-  const copy = COPY[mode];
+  const { t } = useI18n();
+  const copy = getGroupCopy(mode, t);
   const inputRef = useRef<HTMLInputElement>(null);
   const { present, visible } = usePresence(open, 150);
 
@@ -163,7 +167,7 @@ export const GroupNameModal: React.FC<GroupNameModalProps> = ({
             <Dialog.Close asChild>
               <button
                 type="button"
-                aria-label="关闭"
+                aria-label={t('common.close')}
                 className="p-1.5 rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
