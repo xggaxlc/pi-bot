@@ -459,7 +459,9 @@ test('frontend unloads staged attachments on non-persisted pagehide, skips bfcac
   const inputBarSrc = readWebSource('features/chat/useStagedAttachments.ts');
   assert.ok(inputBarSrc.includes("'pagehide'"));
   assert.ok(inputBarSrc.includes('shouldCleanupStagedOnPageHide'));
-  assert.ok(inputBarSrc.includes('请先选择一个 Bot 再添加附件'));
+  assert.ok(inputBarSrc.includes("t('chat.attach.selectBotFirst')"), '缺 botId 时用 selectBotFirst 报错');
+  const zhHansChatSrc = readWebSource('lib/i18n/locales/zh-Hans/chat.ts');
+  assert.ok(zhHansChatSrc.includes(`'chat.attach.selectBotFirst': "请先选择一个 Bot 再添加附件"`), 'zh-Hans 语言包保留原句');
   assert.ok(inputBarSrc.includes('keepalive: true'));
   const clientSrc = readWebSource('lib/api/client.ts');
   assert.ok(clientSrc.includes('keepalive: true'));
