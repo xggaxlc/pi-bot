@@ -19,6 +19,7 @@ import { AttachmentList } from '../chat/AttachmentList';
 import { MessageRenderer } from '../chat/MessageRenderer';
 import { ProcessStepGroup } from '../chat/ProcessStepGroup';
 import { ToolExecutionCard } from '../chat/ToolExecutionCard';
+import { useI18n } from '../../lib/i18n';
 
 export interface ScheduleRunTranscriptProps {
   entries: readonly ThreadEntry[];
@@ -39,6 +40,7 @@ const TriggerPromptCard: React.FC<{
   const text = (entry.text ?? '').trim();
   const attachments = entry.attachments ?? [];
   const collapsible = isLongTriggerPrompt(text);
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const clock = formatRunClock(entry.ts, timezone);
   const preview = (promptPreview || text).replace(/\s+/g, ' ').trim();
@@ -54,7 +56,7 @@ const TriggerPromptCard: React.FC<{
         <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
           <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
             <FileText className="w-3.5 h-3.5 shrink-0" />
-            <span>触发指令</span>
+            <span>{t('ws.sched.triggerPrompt')}</span>
           </span>
           {clock && <span className="tabular-nums shrink-0">{clock}</span>}
         </div>
@@ -90,7 +92,7 @@ const TriggerPromptCard: React.FC<{
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <FileText className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
           <span className="text-[11.5px] font-medium text-[var(--text-secondary)] shrink-0">
-            触发指令
+            {t('ws.sched.triggerPrompt')}
           </span>
           {clock && (
             <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums shrink-0">
@@ -110,7 +112,7 @@ const TriggerPromptCard: React.FC<{
           )}
         </div>
         <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] shrink-0">
-          <span>{expanded ? '收起' : '展开'}</span>
+          <span>{expanded ? t('ws.sched.collapse') : t('ws.sched.expand')}</span>
           {expanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
         </span>
       </button>
@@ -141,7 +143,8 @@ const BotTurnHeader: React.FC<{
   ownerBot?: BotConfig | null;
   clock: string;
 }> = ({ ownerBot, clock }) => {
-  const botName = ownerBot?.name || '智能体';
+  const { t } = useI18n();
+  const botName = ownerBot?.name || t('ws.sched.agentFallback');
   return (
     <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] select-none min-w-0">
       <BotAvatarIcon avatar={ownerBot?.avatar} name={botName} size="xs" />
@@ -184,8 +187,9 @@ export const ScheduleRunMessageCard: React.FC<ScheduleRunMessageCardProps> = ({
   const hasAttachments = attachments.length > 0;
   if (!body.renderer && !body.error && !hasAttachments) return null;
 
+  const { t } = useI18n();
   const clock = formatRunClock(entry.ts, timezone);
-  const botName = ownerBot?.name || '智能体';
+  const botName = ownerBot?.name || t('ws.sched.agentFallback');
 
   return (
     <div className="space-y-1.5 min-w-0">
@@ -193,7 +197,7 @@ export const ScheduleRunMessageCard: React.FC<ScheduleRunMessageCardProps> = ({
         <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] select-none min-w-0">
           <BotAvatarIcon avatar={ownerBot?.avatar} name={botName} size="xs" />
           <span className="font-semibold text-[var(--text-secondary)] truncate">
-            {entry.role === 'bot-file' ? `${botName} · 投递文件` : botName}
+            {entry.role === 'bot-file' ? `${botName}${t('ws.sched.fileTag')}` : botName}
           </span>
           {clock && (
             <>
@@ -249,10 +253,11 @@ export const ScheduleRunTranscript: React.FC<ScheduleRunTranscriptProps> = ({
 }) => {
   const { visibleEntries, processLayout } = buildRunTranscriptView(entries, { showThinking });
 
+  const { t } = useI18n();
   if (visibleEntries.length === 0) {
     return (
       <div className="py-6 text-center text-xs text-[var(--text-muted)] rounded-[var(--radius-lg)] border border-dashed border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-elevated)_50%,transparent)]">
-        暂无会话步骤记录
+        {t('ws.sched.noTranscriptSteps')}
       </div>
     );
   }

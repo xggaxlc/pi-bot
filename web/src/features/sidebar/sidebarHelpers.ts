@@ -7,6 +7,7 @@ import {
   ScheduledTask,
 } from '../../types';
 import { UNREAD_COUNT_CAP } from '../../lib/unread';
+import { t } from '../../lib/i18n';
 
 /**
  * 未读条数的显示文本：超过上限显示 `N+`。Bot 行徽标与分组标题徽标共用，避免两处上限口径漂移。
@@ -42,6 +43,19 @@ export const BOT_STATUS_LABEL: Record<BotStatus, string> = {
   waiting: '等待你的答复',
 };
 
+export function getBotStatusLabel(status: BotStatus): string {
+  switch (status) {
+    case 'idle':
+      return t('sidebar.status.idle');
+    case 'needs-you':
+      return t('sidebar.status.needsYou');
+    case 'waiting':
+      return t('sidebar.status.waiting');
+    default:
+      return '';
+  }
+}
+
 /** 徽标配色（文案在 `BOT_STATUS_LABEL`；颜色只是加速辨认，不是判据）。 */
 export const BOT_STATUS_CLASS: Record<BotStatus, string> = {
   idle: 'text-[var(--text-muted)]',
@@ -67,10 +81,10 @@ export function botStatusOf(unread: number, running: boolean, waiting = false): 
 /** 徽标上的一句话（`title`）：把判据说出来，不只靠颜色。 */
 export const botStatusHint = (status: BotStatus, unread: number): string =>
   status === 'needs-you'
-    ? `需要你处理：${formatUnreadCount(unread)} 条未读`
+    ? t('sidebar.status.hintNeedsYou', { count: formatUnreadCount(unread) })
     : status === 'running'
-      ? '正在思考与执行工作中'
-      : status === 'waiting' ? '等待你的答复' : '空闲：没有未读，也没有正在执行的工作';
+      ? t('sidebar.status.hintRunning')
+      : status === 'waiting' ? t('sidebar.status.hintWaiting') : t('sidebar.status.hintIdle');
 
 /** 升序序号比较：已明确排序的项排在未设置排序（`undefined`）的新增项之前。 */
 export function compareOrderNumbers(a: number | undefined, b: number | undefined): number {
@@ -382,7 +396,7 @@ export function formatScheduleTooltip(botSchedules: ScheduledTask[]): string {
     .slice(0, 4)
     .map(
       (s) =>
-        `${s.runningRunId ? '● 执行中' : s.enabled ? '✓ 启用' : '⏸ 暂停'} · ${s.title}（${s.scheduleSummary}）`,
+        `${s.runningRunId ? t('sidebar.schedule.running') : s.enabled ? t('sidebar.schedule.enabled') : t('sidebar.schedule.paused')} · ${s.title}（${s.scheduleSummary}）`,
     )
     .join('\n');
 }

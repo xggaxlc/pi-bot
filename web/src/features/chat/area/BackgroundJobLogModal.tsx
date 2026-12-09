@@ -5,6 +5,7 @@ import { cn } from '../../../lib/utils';
 import type { BackgroundJobView } from '../../../types';
 import { DialogShell } from '../../../ui/DialogShell';
 import { bgJobStatusMeta, formatBgJobBytes, formatBgJobElapsed } from './BackgroundJobsPanel';
+import { useI18n } from '../../../lib/i18n';
 
 export interface BackgroundJobLogModalProps {
   open: boolean;
@@ -35,6 +36,7 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
   const [stopError, setStopError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [followTail, setFollowTail] = useState(true);
+  const { t } = useI18n();
   const [nowMs, setNowMs] = useState(() => Date.now());
   const logBoxRef = useRef<HTMLPreElement | null>(null);
   const requestSeqRef = useRef(0);
@@ -99,7 +101,7 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
         setLoadError(null);
       } catch (err: unknown) {
         if (seq !== requestSeqRef.current || !openRef.current || activeKeyRef.current !== targetKey) return;
-        setLoadError(err instanceof Error ? err.message : '读取后台日志失败');
+        setLoadError(err instanceof Error ? err.message : t('chat.bg.loadLogFailed'));
       } finally {
         if (!silent && seq === requestSeqRef.current) {
           setLoading(false);
@@ -157,7 +159,7 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
       await onStopJob(effectiveJob.id);
       await loadLogs(true);
     } catch (err: unknown) {
-      setStopError(err instanceof Error ? err.message : '终止后台命令失败');
+      setStopError(err instanceof Error ? err.message : t('chat.bg.stopFailed'));
     } finally {
       setStopping(false);
     }
@@ -170,7 +172,7 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
     ? Math.max(0, (effectiveJob.finishedAt ?? nowMs) - effectiveJob.startedAt)
     : 0;
   const envLabel = !effectiveJob || effectiveJob.envId === 'local' || !effectiveJob.envId
-    ? '本机'
+    ? t('chat.workspace.local')
     : `ssh:${effectiveJob.envId}`;
 
   return (
@@ -196,7 +198,7 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
             ) : null}
           </div>
         ) : (
-          '后台命令日志'
+          t('chat.bg.logModalTitle')
         )
       }
       description={
@@ -204,19 +206,19 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] tabular-nums">
             <span>{envLabel}</span>
             <span>·</span>
-            <span>耗时 {formatBgJobElapsed(elapsedMs)}</span>
+            <span>{t('chat.bg.elapsedLabel')} {formatBgJobElapsed(elapsedMs)}</span>
             <span>·</span>
-            <span>总输出 {formatBgJobBytes(totalBytes || effectiveJob.outputBytes)}</span>
+            <span>{t('chat.bg.totalOutput')} {formatBgJobBytes(totalBytes || effectiveJob.outputBytes)}</span>
             {effectiveJob.exitCode !== null ? (
               <>
                 <span>·</span>
-                <span>退出码 {effectiveJob.exitCode}</span>
+                <span>{t('chat.bg.exitCode')} {effectiveJob.exitCode}</span>
               </>
             ) : null}
             {effectiveJob.daemon ? (
               <>
                 <span>·</span>
-                <span>常驻模式</span>
+                <span>{t('chat.bg.daemonMode')}</span>
               </>
             ) : null}
           </div>
@@ -236,7 +238,7 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
                   onChange={(e) => setFollowTail(e.target.checked)}
                   className="rounded border-[var(--border-strong)]"
                 />
-                <span>跟随末尾</span>
+                <span>{t('chat.bg.followTail')}</span>
               </label>
               <button
                 type="button"
@@ -245,7 +247,7 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={cn('w-3 h-3', loading && 'animate-spin')} />
-                <span>刷新</span>
+                <span>{t('chat.bg.refresh')}</span>
               </button>
               <button
                 type="button"
@@ -254,7 +256,7 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50"
               >
                 {copied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                <span>{copied ? '已复制' : '复制'}</span>
+                <span>{copied ? t('chat.copy.copied') : t('chat.md.copy')}</span>
               </button>
               {isRunning && onStopJob ? (
                 <button
@@ -264,7 +266,7 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-xs)] text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer disabled:opacity-50"
                 >
                   {stopping ? <Loader2 className="w-3 h-3 animate-spin" /> : <Square className="w-3 h-3" />}
-                  <span>终止</span>
+                  <span>{t('chat.bg.terminate')}</span>
                 </button>
               ) : null}
             </div>
@@ -281,14 +283,14 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
         ) : null}
         {truncated ? (
           <div className="px-4 pt-2.5 text-[11px] text-[var(--text-muted)]">
-            日志较大，当前仅显示最后约 64 KB。
+            {t('chat.bg.logTruncatedHint')}
           </div>
         ) : null}
         <pre
           ref={logBoxRef}
           className="m-0 px-5 py-3.5 text-[11.5px] leading-relaxed font-mono text-[var(--text-primary)] whitespace-pre-wrap break-words max-h-[56dvh] overflow-y-auto bg-[var(--bg-canvas)]"
         >
-          {loading && !content ? '正在加载日志…' : content || effectiveJob?.tailPreview || '（暂无输出）'}
+          {loading && !content ? t('chat.bg.loadingLog') : content || effectiveJob?.tailPreview || t('chat.bg.emptyOutput')}
         </pre>
       </div>
     </DialogShell>

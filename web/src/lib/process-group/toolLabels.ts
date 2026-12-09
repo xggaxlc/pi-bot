@@ -1,3 +1,5 @@
+import { t, type MessageKey } from '../i18n';
+
 /**
  * 内部工具名 → 面向用户的中文标签（界面不显示工具原名）。
  *
@@ -91,59 +93,137 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   acp_switch_mode: '切换运行模式',
 };
 
-const MEMORY_ACTION_LABELS: Readonly<Record<string, string>> = {
-  view: '查看记忆',
-  add: '写入记忆',
-  replace: '更新记忆',
-  remove: '删除记忆',
+
+const TOOL_LABEL_KEYS: Readonly<Record<string, MessageKey>> = {
+  bash: 'chat.tool.bash',
+  powershell: 'chat.tool.bash',
+  remote_bash: 'chat.tool.remoteBash',
+  bg_job_list: 'chat.tool.bgJobList',
+  bg_job_logs: 'chat.tool.bgJobLogs',
+  bg_job_stop: 'chat.tool.bgJobStop',
+  env_list: 'chat.tool.envList',
+  read: 'chat.tool.read',
+  read_file: 'chat.tool.read',
+  write: 'chat.tool.write',
+  edit: 'chat.tool.edit',
+  list_dir: 'chat.tool.listDir',
+  grep: 'chat.tool.grep',
+  glob: 'chat.tool.glob',
+  web_search: 'chat.tool.webSearch',
+  web_fetch: 'chat.tool.webFetch',
+  memory: 'chat.tool.memory',
+  memory_files: 'chat.tool.memoryFiles',
+  memory_search: 'chat.tool.memorySearch',
+  session_read: 'chat.tool.sessionRead',
+  todo_write: 'chat.tool.todoWrite',
+  todo_update: 'chat.tool.todoUpdate',
+  todo_read: 'chat.tool.todoRead',
+  skill_list: 'chat.tool.skillList',
+  skill_read: 'chat.tool.skillRead',
+  skill_save: 'chat.tool.skillSave',
+  skill_promote: 'chat.tool.skillPromote',
+  tool_search: 'chat.tool.toolSearch',
+  codemode: 'chat.tool.codemode',
+  'pi.codemode.models.classify': 'chat.tool.classify',
+  'pi.codemode.models.generateImages': 'chat.tool.generateImages',
+  platform: 'chat.tool.platform',
+  assign_task: 'chat.tool.assignTask',
+  message_task: 'chat.tool.messageTask',
+  cancel_task: 'chat.tool.cancelTask',
+  stop_all_work: 'chat.tool.stopAllWork',
+  list_tasks: 'chat.tool.listTasks',
+  get_task: 'chat.tool.getTask',
+  spawn_subagent: 'chat.tool.spawnSubagent',
+  cancel_subagent: 'chat.tool.cancelSubagent',
+  send_message: 'chat.tool.sendMessage',
+  send_file: 'chat.tool.sendFile',
+  request_secret: 'chat.tool.requestSecret',
+  list_secrets: 'chat.tool.listSecrets',
+  report_to_user: 'chat.tool.reportToUser',
+  share_workspace: 'chat.tool.shareWorkspace',
+  list_bots: 'chat.tool.listBots',
+  routine_list: 'chat.tool.routineList',
+  routine_create: 'chat.tool.routineCreate',
+  routine_update: 'chat.tool.routineUpdate',
+  routine_pause: 'chat.tool.routinePause',
+  routine_resume: 'chat.tool.routineResume',
+  routine_delete: 'chat.tool.routineDelete',
+  routine_run_now: 'chat.tool.routineRunNow',
+  routine_cancel_run: 'chat.tool.routineCancelRun',
+  routine_history: 'chat.tool.routineHistory',
+  routine_complete: 'chat.tool.routineComplete',
+  followup_set: 'chat.tool.followupSet',
+  followup_cancel: 'chat.tool.followupCancel',
+  followup_list: 'chat.tool.followupList',
+  ext_inspect: 'chat.tool.extInspect',
+  ext_save: 'chat.tool.extSave',
+  ext_test: 'chat.tool.extTest',
+  ext_apply: 'chat.tool.extApply',
+  ext_manage: 'chat.tool.extManage',
+  acp_list: 'chat.tool.acpList',
+  acp_run: 'chat.tool.acpRun',
+  acp_step: 'chat.tool.acpStep',
+  acp_plan: 'chat.tool.acpPlan',
+  acp_ask: 'chat.tool.acpAsk',
+  acp_subagent: 'chat.tool.acpSubagent',
+  acp_delete: 'chat.tool.acpDelete',
+  acp_move: 'chat.tool.acpMove',
+  acp_switch_mode: 'chat.tool.acpSwitchMode',
 };
 
-const MEMORY_FILE_COMMAND_LABELS: Readonly<Record<string, string>> = {
-  view: '读取记忆文件',
-  create: '新建记忆文件',
-  str_replace: '编辑记忆文件',
-  insert: '编辑记忆文件',
-  delete: '删除记忆文件',
-  rename: '重命名记忆文件',
+const MEMORY_ACTION_KEYS: Readonly<Record<string, MessageKey>> = {
+  view: 'chat.tool.memView',
+  add: 'chat.tool.memAdd',
+  replace: 'chat.tool.memReplace',
+  remove: 'chat.tool.memRemove',
 };
 
-const MESSAGE_TASK_MODE_LABELS: Readonly<Record<string, string>> = {
-  steer: '调整任务方向',
-  followUp: '向任务发消息',
-  interrupt: '打断并重派任务',
+const MEMORY_FILE_COMMAND_KEYS: Readonly<Record<string, MessageKey>> = {
+  view: 'chat.tool.memFileView',
+  create: 'chat.tool.memFileCreate',
+  str_replace: 'chat.tool.memFileEdit',
+  insert: 'chat.tool.memFileEdit',
+  delete: 'chat.tool.memFileDelete',
+  rename: 'chat.tool.memFileRename',
 };
 
-const REPORT_KIND_LABELS: Readonly<Record<string, string>> = {
-  progress: '汇报进展',
-  result: '汇报阶段结果',
-  decision: '发起决策确认',
-  blocked: '上报阻塞问题',
-  plan_change: '说明计划变更',
+const MESSAGE_TASK_MODE_KEYS: Readonly<Record<string, MessageKey>> = {
+  steer: 'chat.tool.taskSteer',
+  followUp: 'chat.tool.taskFollowUp',
+  interrupt: 'chat.tool.taskInterrupt',
 };
 
-const TODO_UPDATE_ACTION_LABELS: Readonly<Record<string, string>> = {
-  start: '开始待办事项',
-  complete: '完成待办事项',
-  pending: '退回待办事项',
-  add: '新增待办事项',
-  remove: '删除待办事项',
-  clear_completed: '清理已完成待办',
-  clear: '清空待办清单',
+const REPORT_KIND_KEYS: Readonly<Record<string, MessageKey>> = {
+  progress: 'chat.tool.reportProgress',
+  result: 'chat.tool.reportResult',
+  decision: 'chat.tool.reportDecision',
+  blocked: 'chat.tool.reportBlocked',
+  plan_change: 'chat.tool.reportPlanChange',
 };
 
-const PLATFORM_ACTION_LABELS: Readonly<Record<string, string>> = {
-  'bots.list': '查看 Bot 列表',
-  'bots.get': '查看 Bot 配置',
-  'bots.create': '创建 Bot',
-  'bots.update': '修改 Bot 配置',
-  'bots.delete': '删除 Bot',
-  'bots.clone': '克隆 Bot',
-  'groups.list': '查看分组列表',
-  'groups.create': '创建分组',
-  'groups.update': '修改分组',
-  'groups.delete': '删除分组',
-  'templates.list': '查看 Bot 模板',
-  'models.list': '查看可用模型',
+const TODO_UPDATE_ACTION_KEYS: Readonly<Record<string, MessageKey>> = {
+  start: 'chat.tool.todoActStart',
+  complete: 'chat.tool.todoActComplete',
+  pending: 'chat.tool.todoActPending',
+  add: 'chat.tool.todoActAdd',
+  remove: 'chat.tool.todoActRemove',
+  clear_completed: 'chat.tool.todoActClearDone',
+  clear: 'chat.tool.todoActClear',
+};
+
+const PLATFORM_ACTION_KEYS: Readonly<Record<string, MessageKey>> = {
+  'bots.list': 'chat.tool.platBotsList',
+  'bots.get': 'chat.tool.platBotsGet',
+  'bots.create': 'chat.tool.platBotsCreate',
+  'bots.update': 'chat.tool.platBotsUpdate',
+  'bots.delete': 'chat.tool.platBotsDelete',
+  'bots.clone': 'chat.tool.platBotsClone',
+  'groups.list': 'chat.tool.platGroupsList',
+  'groups.create': 'chat.tool.platGroupsCreate',
+  'groups.update': 'chat.tool.platGroupsUpdate',
+  'groups.delete': 'chat.tool.platGroupsDelete',
+  'templates.list': 'chat.tool.platTemplatesList',
+  'models.list': 'chat.tool.platModelsList',
 };
 
 const ROUTINE_SCHEDULE_FIELDS = new Set([
@@ -164,19 +244,24 @@ function strArg(args: Record<string, unknown>, key: string): string {
   return typeof val === 'string' ? val.trim() : '';
 }
 
+const lookupKey = (table: Readonly<Record<string, MessageKey>>, key: string): string | undefined => {
+  const mk = Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
+  return mk ? t(mk) : undefined;
+};
+
 const CONTEXTUAL_TOOL_LABELS: Readonly<Record<string, (args: Record<string, unknown>) => string | undefined>> = {
-  spawn_subagent: (args) => (strArg(args, 'continueId') ? '给分身发消息' : '启动分身'),
-  memory: (args) => MEMORY_ACTION_LABELS[strArg(args, 'action').toLowerCase()],
-  memory_files: (args) => MEMORY_FILE_COMMAND_LABELS[strArg(args, 'command').toLowerCase()],
-  message_task: (args) => MESSAGE_TASK_MODE_LABELS[strArg(args, 'mode')],
-  report_to_user: (args) => REPORT_KIND_LABELS[strArg(args, 'kind').toLowerCase()],
-  todo_update: (args) => TODO_UPDATE_ACTION_LABELS[strArg(args, 'action').toLowerCase()],
-  platform: (args) => PLATFORM_ACTION_LABELS[strArg(args, 'action')],
+  spawn_subagent: (args) => t(strArg(args, 'continueId') ? 'chat.tool.messageSubagent' : 'chat.tool.spawnSubagent'),
+  memory: (args) => lookupKey(MEMORY_ACTION_KEYS, strArg(args, 'action').toLowerCase()),
+  memory_files: (args) => lookupKey(MEMORY_FILE_COMMAND_KEYS, strArg(args, 'command').toLowerCase()),
+  message_task: (args) => lookupKey(MESSAGE_TASK_MODE_KEYS, strArg(args, 'mode')),
+  report_to_user: (args) => lookupKey(REPORT_KIND_KEYS, strArg(args, 'kind').toLowerCase()),
+  todo_update: (args) => lookupKey(TODO_UPDATE_ACTION_KEYS, strArg(args, 'action').toLowerCase()),
+  platform: (args) => lookupKey(PLATFORM_ACTION_KEYS, strArg(args, 'action')),
   ext_manage: (args) => {
-    if (args.uninstall === true) return '卸载功能扩展';
-    if (args.enabled === true) return '启用功能扩展';
-    if (args.enabled === false) return '停用功能扩展';
-    if (args.config !== undefined) return '更新扩展配置';
+    if (args.uninstall === true) return t('chat.tool.extUninstall');
+    if (args.enabled === true) return t('chat.tool.extEnable');
+    if (args.enabled === false) return t('chat.tool.extDisable');
+    if (args.config !== undefined) return t('chat.tool.extConfig');
     return undefined;
   },
   routine_update: (args) => {
@@ -185,7 +270,7 @@ const CONTEXTUAL_TOOL_LABELS: Readonly<Record<string, (args: Record<string, unkn
       ([k, v]) => ROUTINE_SCHEDULE_FIELDS.has(k) && v !== undefined,
     );
     if (hasOtherChanges) return undefined;
-    return args.enabled ? '启用定时任务' : '停用定时任务';
+    return t(args.enabled ? 'chat.tool.routineEnable' : 'chat.tool.routineDisable');
   },
 };
 
@@ -194,13 +279,13 @@ const MCP_PREFIX = 'mcp_';
 const EXT_PREFIX = 'ext__';
 
 export function getToolLabel(toolName?: string, toolArgs?: Record<string, unknown>): string {
-  if (!toolName) return '工具调用';
+  if (!toolName) return t('chat.tool.default');
   if (toolArgs && Object.prototype.hasOwnProperty.call(CONTEXTUAL_TOOL_LABELS, toolName)) {
     const refined = CONTEXTUAL_TOOL_LABELS[toolName]!(toolArgs);
     if (refined) return refined;
   }
-  if (Object.prototype.hasOwnProperty.call(TOOL_LABELS, toolName)) return TOOL_LABELS[toolName]!;
-  if (toolName.startsWith(MCP_PREFIX)) return '外部工具调用';
-  if (toolName.startsWith(EXT_PREFIX)) return '扩展工具调用';
-  return '工具调用';
+  if (Object.prototype.hasOwnProperty.call(TOOL_LABEL_KEYS, toolName)) return t(TOOL_LABEL_KEYS[toolName]!);
+  if (toolName.startsWith(MCP_PREFIX)) return t('chat.tool.externalMcp');
+  if (toolName.startsWith(EXT_PREFIX)) return t('chat.tool.extensionTool');
+  return t('chat.tool.default');
 }

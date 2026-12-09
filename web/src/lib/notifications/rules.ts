@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { t } from '../i18n';
 import type { ApprovalRequest, ThreadEntry } from '../../types';
 import type { UnreadRow } from '../unread';
 
@@ -73,7 +74,7 @@ const SERVER_NOTIFICATION_STATE: NotificationState = Object.freeze({
   support: 'unsupported',
   enabled: false,
   active: false,
-  hint: '当前浏览器不支持系统通知。',
+  get hint() { return t('notifications.hint.unsupported'); },
 });
 
 function resolveStorage(storage?: Storage): Storage | undefined {
@@ -153,24 +154,24 @@ export function formatNotificationHint(
   overrides?: NotificationEnvironment,
 ): string {
   if (support === 'insecure') {
-    return '当前连接未使用 HTTPS，浏览器禁止系统通知；请改用 HTTPS 或 localhost 访问后开启。';
+    return t('notifications.hint.insecure');
   }
   if (support === 'unsupported') {
     const env = readBrowserEnv(overrides);
     if (isIosDevice(env.userAgent) && !env.isStandalone) {
-      return 'iOS Safari 请先点击分享按钮并「添加到主屏幕」，再从桌面图标打开即可开启通知。';
+      return t('notifications.hint.iosStandalone');
     }
-    return '当前浏览器不支持系统通知。';
+    return t('notifications.hint.unsupported');
   }
   if (support === 'denied') {
-    return '通知权限已被浏览器拦截，请在浏览器站点设置中改为「允许」。';
+    return t('notifications.hint.denied');
   }
   if (support === 'default') {
-    return '点击开关后将请求浏览器通知权限。';
+    return t('notifications.hint.default');
   }
   return enabled
-    ? '已开启：页面在后台或收到其他智能体消息、文件与审批时发送通知。'
-    : '已获得浏览器权限，当前已关闭；开启后将在后台提醒新消息与审批。';
+    ? t('notifications.hint.enabled')
+    : t('notifications.hint.disabled');
 }
 
 export function getNotificationsEnabled(storage?: Storage): boolean {
@@ -417,7 +418,7 @@ export function buildEntryNotification(
     return null;
   }
 
-  const label = context.botName?.trim() || '智能体';
+  const label = context.botName?.trim() || t('common.botFallback');
   const url = targetUrlForBot(context.botId);
   const data = { url, botId: context.botId ?? null, conversationId: entry.conversationId };
 
@@ -426,7 +427,7 @@ export function buildEntryNotification(
     if (!body) return null;
     return {
       dedupeKey: `entry:${entry.id}`,
-      title: `${label} 发来回复`,
+      title: t('notifications.entry.replyTitle', { label }),
       body,
       tag: `pibot:entry:${entry.id}`,
       data,
@@ -441,10 +442,10 @@ export function buildEntryNotification(
     const body =
       names.length > 0
         ? truncateNotificationBody(names.join('、'))
-        : truncateNotificationBody(entry.text || '') || '点击查看附件';
+        : truncateNotificationBody(entry.text || '') || t('notifications.entry.viewAttachment');
     return {
       dedupeKey: `entry:${entry.id}`,
-      title: `${label} 发送了${allImages ? '图片' : allVideos ? '视频' : '文件'}`,
+      title: t(allImages ? 'notifications.entry.sentImages' : allVideos ? 'notifications.entry.sentVideos' : 'notifications.entry.sentFiles', { label }),
       body,
       tag: `pibot:entry:${entry.id}`,
       data,
@@ -455,8 +456,8 @@ export function buildEntryNotification(
     if (entry.answeredWith || entry.closedReason) return null;
     return {
       dedupeKey: `entry:${entry.id}`,
-      title: `${label} 需要你做决定`,
-      body: truncateNotificationBody(entry.text || '') || '请查看并选择处理方式',
+      title: t('notifications.entry.decisionTitle', { label }),
+      body: truncateNotificationBody(entry.text || '') || t('notifications.entry.decisionBody'),
       tag: `pibot:entry:${entry.id}`,
       data,
     };
@@ -468,11 +469,11 @@ export function buildEntryNotification(
       entry.scheduleSummary ||
       entry.summary ||
       entry.text ||
-      (entry.title ? `${entry.title}${failed ? '执行异常' : '已完成'}` : '');
+      (entry.title ? `${entry.title}${failed ? t('notifications.entry.scheduleFailed') : t('notifications.entry.scheduleCompleted')}` : '');
     return {
       dedupeKey: `entry:${entry.id}`,
-      title: `${label} · 定时任务${failed ? '执行异常' : '汇报'}`,
-      body: truncateNotificationBody(rawBody) || '点击查看汇报详情',
+      title: t(failed ? 'notifications.entry.scheduleTitleFailed' : 'notifications.entry.scheduleTitleDone', { label }),
+      body: truncateNotificationBody(rawBody) || t('notifications.entry.scheduleBody'),
       tag: `pibot:entry:${entry.id}`,
       data,
     };
@@ -495,13 +496,13 @@ export function buildApprovalNotification(
   if (context.activeBotId && approval.botId === context.activeBotId && context.visibilityState === 'visible') {
     return null;
   }
-  const label = context.botName?.trim() || approval.botId || '智能体';
+  const label = context.botName?.trim() || approval.botId || t('common.botFallback');
   const body = approval.reason
     ? truncateNotificationBody(`${approval.tool}：${approval.reason}`)
-    : truncateNotificationBody(`等待确认操作：${approval.tool}`);
+    : truncateNotificationBody(t('notifications.approval.body', { tool: approval.tool }));
   return {
     dedupeKey: `approval:${approval.id}`,
-    title: `${label} 请求安全审批`,
+    title: t('notifications.approval.title', { label }),
     body,
     tag: `pibot:approval:${approval.id}`,
     data: {
@@ -532,11 +533,11 @@ export function buildActivityNotification(
   if (typeof row.readSeq === 'number' && row.latestSeq <= row.readSeq) return null;
   if (!(row.latestSeq > 0)) return null;
 
-  const label = context.botName?.trim() || '智能体';
+  const label = context.botName?.trim() || t('common.botFallback');
   return {
     dedupeKey: `activity:${row.conversationId}:${row.latestSeq}`,
-    title: `${label} 发来新消息`,
-    body: '点击切换到该会话查看',
+    title: t('notifications.activity.title', { label }),
+    body: t('notifications.activity.body'),
     tag: `pibot:activity:${row.conversationId}:${row.latestSeq}`,
     data: {
       url: targetUrlForBot(row.botId),

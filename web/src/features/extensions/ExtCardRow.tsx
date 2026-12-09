@@ -3,6 +3,7 @@ import { Ban, Check, Clock, Puzzle } from 'lucide-react';
 import { submitExtCardAction } from '../../lib/api';
 import type { ExtCardView, ExtensionActionPayload } from '../../types';
 import { UiBlockRenderer } from './UiBlockRenderer';
+import { useI18n } from '../../lib/i18n';
 
 export interface ExtCardRowProps {
   card: ExtCardView;
@@ -21,6 +22,7 @@ export const ExtCardRow: React.FC<ExtCardRowProps> = ({
   showId = false,
   onCardUpdated,
 }) => {
+  const { t } = useI18n();
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
   const [error, setError] = useState('');
@@ -44,7 +46,7 @@ export const ExtCardRow: React.FC<ExtCardRowProps> = ({
           <p className="inline-flex items-start gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
             <Check className="w-3.5 h-3.5 mt-0.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span>
-              {effective.resolvedText || effective.title || '已完成交互'}
+              {effective.resolvedText || effective.title || t('ws.ext.doneDefault')}
               {time ? ` · ${time}` : ''}
             </span>
             {showId ? (
@@ -62,10 +64,10 @@ export const ExtCardRow: React.FC<ExtCardRowProps> = ({
     const time = formatClock(effective.updatedAt);
     const reasonText =
       effective.status === 'expired'
-        ? '交互卡片已过期'
+        ? t('ws.ext.expired')
         : effective.closedReason === 'answered_by_text'
-          ? '已通过文字回复，卡片已关闭'
-          : effective.closedReason || '交互卡片已关闭';
+          ? t('ws.ext.answeredByText')
+          : effective.closedReason || t('ws.ext.closed');
     return (
       <div
         className="my-1.5 pl-11 flex justify-start max-w-full min-w-0"
@@ -116,7 +118,7 @@ export const ExtCardRow: React.FC<ExtCardRowProps> = ({
         setLocalCard(conflictCard);
         onCardUpdated?.(conflictCard);
       }
-      setError(err instanceof Error ? err.message : '操作失败，请重试');
+      setError(err instanceof Error ? err.message : t('ws.ext.actionFailed'));
     } finally {
       pendingRef.current = false;
       setPending(false);

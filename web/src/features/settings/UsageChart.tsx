@@ -10,6 +10,7 @@ import {
   niceAxisScale,
 } from '../../lib/usage';
 import type { UsageDayRow, UsagePayload } from '../../lib/usage';
+import { t as translate, useI18n } from '../../lib/i18n';
 
 export type UsageChartMetric = 'tokens' | 'calls' | 'cacheHitRatio';
 
@@ -118,12 +119,11 @@ function formatDayAriaLabel(
   visibleOnly: boolean,
 ): string {
   if (metric === 'tokens') {
-    // 图里只画可见序列：关掉某项后读数只能算剩下的那几项，并写明口径（#569）。
-    const note = visibleOnly ? '（可见序列合计）' : '';
-    return `${row.day}：${formatCompactTokens(tokens)} tokens${note}`;
+    const note = visibleOnly ? translate('settings.usage.chart.visibleOnlyNote') : '';
+    return `${row.day}: ${formatCompactTokens(tokens)} tokens${note}`;
   }
-  if (metric === 'calls') return `${row.day}：${formatUsageTokens(row.calls)} 次调用`;
-  return `${row.day}：缓存命中率 ${formatCacheHitRatio(row.cacheHitRatio)}`;
+  if (metric === 'calls') return translate('settings.usage.chart.callsAria', { day: row.day, calls: formatUsageTokens(row.calls) });
+  return translate('settings.usage.chart.hitAria', { day: row.day, ratio: formatCacheHitRatio(row.cacheHitRatio) });
 }
 
 /** Token 堆叠的可见合计：全选时等于 `totalTokens`，关掉某项后就是图上那几项之和。 */
@@ -231,6 +231,18 @@ export const UsageChart: React.FC<UsageChartProps> = ({
   const barW = Math.min(34, Math.max(4, slotW * 0.58));
   const barRadius = barW >= 10 ? 2.5 : 1;
 
+  const { t } = useI18n();
+  const seriesLabelMap: Record<TokenSeriesSpec['key'], string> = {
+    output: t('settings.usage.colOutput'),
+    input: t('settings.usage.colInput'),
+    cacheWrite: t('settings.usage.colCacheWrite'),
+    cacheRead: t('settings.usage.colCacheRead'),
+  };
+  const metricLabelMap: Record<UsageChartMetric, string> = {
+    tokens: 'Token',
+    calls: t('settings.usage.colCalls'),
+    cacheHitRatio: t('settings.usage.colCacheHit'),
+  };
   const isEmptyChart = metric === 'cacheHitRatio' && !hasAnyRatio;
 
   // 读数口径与柱子同一套：tokens 指标下关掉某项，图上就没有它，读数也不能把它算进去（#569）。
@@ -248,23 +260,23 @@ export const UsageChart: React.FC<UsageChartProps> = ({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <figcaption className="text-xs font-semibold text-[var(--text-primary)]">用量趋势</figcaption>
+          <figcaption className="text-xs font-semibold text-[var(--text-primary)]">{t('settings.usage.chart.title')}</figcaption>
           <p className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">
-            {series.length} 天按日走势 · 悬停或点按可看当天详情
+            {t('settings.usage.chart.subtitle', { days: series.length })}
           </p>
         </div>
         <SegmentedControl
           size="xs"
-          aria-label="趋势指标切换"
+          aria-label={t('settings.usage.chart.metricAria')}
           value={metric}
           onChange={setMetric}
-          options={METRIC_OPTIONS}
+          options={METRIC_OPTIONS.map((o) => ({ ...o, label: metricLabelMap[o.value] }))}
         />
       </div>
 
       {/* Token 模式支持点击图例开关序列，方便把「缓存读」关掉后看清「输入 / 输出」波动 */}
       {metric === 'tokens' && (
-        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Token 序列筛选">
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('settings.usage.chart.seriesFilterAria')}>
           {TOKEN_SERIES.map((spec) => {
             const active = visibleSeries[spec.key];
             return (
@@ -284,7 +296,7 @@ export const UsageChart: React.FC<UsageChartProps> = ({
                   style={spec.dotStyle}
                   aria-hidden="true"
                 />
-                <span>{spec.label}</span>
+                <span>{seriesLabelMap[spec.key]}</span>
               </button>
             );
           })}
@@ -296,7 +308,7 @@ export const UsageChart: React.FC<UsageChartProps> = ({
           className="flex h-[156px] items-center justify-center rounded-[var(--radius-md)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 text-center text-[11px] text-[var(--text-muted)]"
           data-testid="usage-chart-empty-metric"
         >
-          {'所选时段内没有提示词缓存数据，暂无可绘制的命中率曲线。'}
+          {t('settings.usage.chart.noCacheCurve')}
         </div>
       ) : (
         <div
@@ -479,7 +491,7 @@ export const UsageChart: React.FC<UsageChartProps> = ({
               bottom: `${(PAD_BOTTOM / VIEW_H) * 100}%`,
             }}
             role="group"
-            aria-label={`按天查看${METRIC_OPTIONS.find((item) => item.value === metric)?.label ?? ''}明细（${payload.from} 至 ${payload.to}）`}
+            aria-label={t('settings.usage.chart.hotzonesAria', { metric: metricLabelMap[metric] ?? '', from: payload.from, to: payload.to })}
           >
             {series.map((row) => {
               const tokensTotal = metric === 'tokens' ? visibleTokensOf(row, activeTokensKeys) : row.totalTokens;
@@ -509,20 +521,20 @@ export const UsageChart: React.FC<UsageChartProps> = ({
           <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
             <span>{focusedRow.day}</span>
             {hoveredDay === null && (
-              <span className="text-[10px] font-normal text-[var(--text-muted)]">（最近活跃日）</span>
+              <span className="text-[10px] font-normal text-[var(--text-muted)]">{t('settings.usage.chart.latestActiveTag')}</span>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] text-[var(--text-secondary)]">
             <span>
-              {tokensFiltered ? '可见合计' : '总计'}{' '}
+              {tokensFiltered ? t('settings.usage.chart.visibleSum') : t('settings.usage.colTotal')}{' '}
               <strong className="font-medium text-[var(--text-primary)]">{formatCompactTokens(readoutTokens)}</strong>
             </span>
-            <span>输入 {formatCompactTokens(focusedRow.input)}</span>
-            <span>输出 {formatCompactTokens(focusedRow.output)}</span>
-            <span>缓存读 {formatCompactTokens(focusedRow.cacheRead)}</span>
-            {focusedRow.cacheWrite > 0 && <span>缓存写 {formatCompactTokens(focusedRow.cacheWrite)}</span>}
-            <span>调用 {formatUsageTokens(focusedRow.calls)}</span>
-            <span>命中 {formatCacheHitRatio(focusedRow.cacheHitRatio)}</span>
+            <span>{t('settings.usage.colInput')} {formatCompactTokens(focusedRow.input)}</span>
+            <span>{t('settings.usage.colOutput')} {formatCompactTokens(focusedRow.output)}</span>
+            <span>{t('settings.usage.colCacheRead')} {formatCompactTokens(focusedRow.cacheRead)}</span>
+            {focusedRow.cacheWrite > 0 && <span>{t('settings.usage.colCacheWrite')} {formatCompactTokens(focusedRow.cacheWrite)}</span>}
+            <span>{t('settings.usage.chart.shortCall')} {formatUsageTokens(focusedRow.calls)}</span>
+            <span>{t('settings.usage.chart.shortHit')} {formatCacheHitRatio(focusedRow.cacheHitRatio)}</span>
           </div>
         </div>
       )}

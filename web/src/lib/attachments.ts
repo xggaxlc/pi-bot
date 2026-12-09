@@ -1,3 +1,4 @@
+import { t } from './i18n';
 /** Keep these in step with src/media/inbound-attachments.ts. The server checks again. */
 export const PASTE_FILE_CHARS = 4000;
 export const MAX_ATTACHMENTS = 8;
@@ -20,6 +21,7 @@ export const MAX_IMAGE_EDGE = 1568;
  * `prepareAttachments` 要静态引用它，而 `imageShrink` 是按需动态 import 的。
  */
 export const DECODE_TIMEOUT_NOTE = '图片解码超时，请重试或换一张。';
+export const getDecodeTimeoutNote = (): string => t('chat.attach.decodeTimeout');
 export const MAX_TEXT_BYTES = 500 * 1024 * 1024;
 export const MAX_DOCUMENT_BYTES = 500 * 1024 * 1024;
 /** 小文件转内存快照的上限阈值（8MB），大于此阈值改走 64 字节切片探查，避免多附件常驻导致内存暴涨。 */
@@ -171,8 +173,8 @@ export function classifyFile(file: File): AttachmentKind | null {
 }
 
 export function emptyFileError(name?: string): string {
-  const label = name || '未命名文件';
-  return `「${label}」没有读到内容。如果你是从微信、邮件等应用里直接拖进来的，请先复制到本机（比如桌面），再拖一次。`;
+  const label = name || t('chat.attach.unnamedFile');
+  return t('chat.attach.emptyFileError', { name: label });
 }
 
 const BINARY_EXT = new Set([
@@ -225,21 +227,22 @@ function isUtf8Buffer(bytes: Uint8Array, truncated: boolean): boolean {
 }
 
 export function totalAttachmentBytesError(name: string, maxBytes = MAX_TOTAL_ATTACHMENTS_BYTES): string {
-  const label = name || '未命名文件';
-  return `「${label}」无法添加：全部待发文件总计不能超过 ${formatLimitLabel(maxBytes)}，请分批发送。`;
+  const label = name || t('chat.attach.unnamedFile');
+  return t('chat.attach.exceedsTotalError', { name: label, limit: formatLimitLabel(maxBytes) });
 }
 
 export function unreadableFileError(name: string): string {
-  const label = name || '未命名文件';
-  return `「${label}」无法读取（常见于从微信等应用或 macOS 受保护容器目录直接拖入的文件）。请先复制到桌面或下载目录后再拖入，或点击左下角「+」按钮选择文件。`;
+  const label = name || t('chat.attach.unnamedFile');
+  return t('chat.attach.unreadableNamed', { name: label });
 }
 
 export const EMPTY_DROP_ERROR =
   '没有读到拖入的文件。如果你是从微信、邮件等应用或受保护容器目录直接拖进来的，请先复制到桌面或下载目录后再拖入，或点击左下角「+」按钮选择文件。';
+export const getEmptyDropError = (): string => t('chat.attach.unreadableGeneric');
 
 export function directoryDropError(name?: string): string {
   const label = name ? `「${name}」` : '';
-  return `不支持直接发送文件夹${label}，请压缩成 ZIP 后再发送，或选择里面的具体文件。`;
+  return t('chat.attach.folderUnsupported', { name: label });
 }
 
 function cloneMemoryFile(file: File, buffer: ArrayBuffer): File {
@@ -420,7 +423,7 @@ export function extractDroppedFiles(dataTransfer: MinimalDataTransfer | null | u
 export function attachmentError(file: File, kind: AttachmentKind | null): string | null {
   if (file.size <= 0) return emptyFileError(file.name);
   if (!kind) {
-    return `不支持「${file.name || '未命名文件'}」。可以添加图片（PNG、JPEG、GIF、WebP、HEIC、BMP、TIFF、AVIF 等）、纯文本/代码文件，以及常用文档和压缩包（PDF、Office、EPUB、ZIP 等）。`;
+    return t('chat.attach.unsupportedType', { name: file.name || t('chat.attach.unnamedFile') });
   }
   const limit =
     kind === 'image'
@@ -431,7 +434,7 @@ export function attachmentError(file: File, kind: AttachmentKind | null): string
         ? MAX_DOCUMENT_BYTES
         : MAX_TEXT_BYTES;
   if (file.size > limit) {
-    return `「${file.name}」超过 ${formatLimitLabel(limit)}，请缩小后再发。`;
+    return t('chat.attach.exceedsSingle', { name: file.name, limit: formatLimitLabel(limit) });
   }
   return null;
 }

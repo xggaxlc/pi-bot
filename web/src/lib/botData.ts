@@ -12,6 +12,7 @@
  * 连请求头/请求体也不该顺手变，而 `api()` 就是今天那个调用通道。
  */
 import { api } from './api';
+import { t } from './i18n';
 
 /** 勾选框上那句话（说人话：用户不认识 `purgeConversations`）。 */
 export const PURGE_LABEL = '同时删除这个 Bot 的对话记录（不可恢复）';
@@ -25,8 +26,16 @@ export const DELETE_BUTTON_TEXT = '确认删除';
 export const DELETE_PURGE_BUTTON_TEXT = '删除并清空对话';
 
 /** 确认按钮那句话：两个状态各一句，组件与测试都从这拿。 */
+export function getPurgeLabel(): string {
+  return t('dialogs.botData.purgeLabel');
+}
+
+export function getPurgeHint(): string {
+  return t('dialogs.botData.purgeHint');
+}
+
 export function deleteButtonText(purgeConversations: boolean): string {
-  return purgeConversations ? DELETE_PURGE_BUTTON_TEXT : DELETE_BUTTON_TEXT;
+  return purgeConversations ? t('dialogs.botData.deletePurgeBtn') : t('dialogs.botData.deleteBtn');
 }
 
 /**
@@ -114,7 +123,7 @@ export interface BotExportFile {
 export async function exportBotZip(botId: string, sink: DownloadSink = domDownloadSink): Promise<BotExportFile> {
   const response = await fetch(exportBotPath(botId));
   if (!response.ok) {
-    let message = `导出失败（HTTP ${response.status}）`;
+    let message = t('dialogs.botData.exportHttpError', { status: response.status });
     try {
       const body = (await response.json()) as { error?: unknown };
       if (typeof body?.error === 'string' && body.error.trim()) message = body.error;

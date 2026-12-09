@@ -4,6 +4,7 @@ import { Hint } from '../../components/Tooltip';
 import { cn } from '../../lib/utils';
 import type { BotConfig } from '../../types';
 import { botStatusOf, isBotCurrentlyActive, unreadOfBot } from './sidebarHelpers';
+import { useI18n } from '../../lib/i18n';
 
 interface SidebarCollapsedRailProps {
   bots: BotConfig[];
@@ -23,7 +24,9 @@ export const SidebarCollapsedRail: React.FC<SidebarCollapsedRailProps> = ({
   botStatuses,
   unreadByBot,
   onSelectBot,
-}) => (
+}) => {
+  const { t } = useI18n();
+  return (
   <div className="hidden md:flex flex-1 flex-col items-center gap-2 overflow-y-auto py-3 px-2">
     {bots.map((bot) => {
       const isActive = bot.id === activeBotId;
@@ -37,7 +40,7 @@ export const SidebarCollapsedRail: React.FC<SidebarCollapsedRailProps> = ({
       const unread = unreadOfBot(bot.id, unreadByBot, activeBotId);
       const status = botStatusOf(unread, running, botStatuses[bot.id] === 'waiting');
       return (
-        <Hint key={bot.id} label={status === 'waiting' ? `${bot.name} · 等待你的答复` : bot.name} side="right">
+        <Hint key={bot.id} label={status === 'waiting' ? t('sidebar.collapsed.waiting', { name: bot.name }) : bot.name} side="right">
           <button
             type="button"
             onClick={() => onSelectBot(bot.id)}
@@ -65,4 +68,5 @@ export const SidebarCollapsedRail: React.FC<SidebarCollapsedRailProps> = ({
       );
     })}
   </div>
-);
+  );
+};

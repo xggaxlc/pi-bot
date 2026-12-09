@@ -7,6 +7,7 @@ import {
 } from '../../../../../src/contracts/changelog.js';
 import { ErrorBoundary } from '../../../components/ErrorBoundary';
 import { MessageRenderer } from '../../chat/MessageRenderer';
+import { useI18n } from '../../../lib/i18n';
 
 export { MISSING_CHANGELOG_MESSAGE };
 
@@ -47,6 +48,7 @@ export const ChangelogCard: React.FC<ChangelogCardProps> = ({
   error = null,
   onRetry,
 }) => {
+  const { t } = useI18n();
   const text = resolveRawChangelogText(changelogText, changelog);
 
   return (
@@ -54,12 +56,12 @@ export const ChangelogCard: React.FC<ChangelogCardProps> = ({
       <div className="flex items-center justify-between text-xs font-medium text-[var(--text-secondary)]">
         <span className="flex items-center gap-1.5">
           <GitCommit className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-          更新说明
+          {t('settings.about.changelogTitle')}
         </span>
       </div>
       {pendingMissing && text && (
         <p data-testid="changelog-pending-missing" className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
-          新版本暂无新增说明，以下为当前及历史版本的更新说明：
+          {t('settings.about.pendingMissing')}
         </p>
       )}
       {text ? (
@@ -72,13 +74,13 @@ export const ChangelogCard: React.FC<ChangelogCardProps> = ({
           <ErrorBoundary
             fallback={
               <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
-                更新说明渲染失败，请刷新页面重试。
+                {t('settings.about.changelogRenderErr')}
               </p>
             }
           >
             <Suspense
               fallback={
-                <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">正在加载更新说明…</p>
+                <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">{t('settings.about.changelogLoading')}</p>
               }
             >
               <MessageRenderer content={text} showThinking={false} parseThink={false} />
@@ -90,21 +92,21 @@ export const ChangelogCard: React.FC<ChangelogCardProps> = ({
           data-testid="changelog-loading"
           className="p-3.5 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-secondary)] leading-relaxed"
         >
-          正在加载更新说明…
+          {t('settings.about.changelogLoading')}
         </div>
       ) : error ? (
         <div
           data-testid="changelog-error"
           className="flex items-center justify-between gap-3 p-3.5 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-secondary)] leading-relaxed"
         >
-          <span>暂时无法读取更新说明（{error}）</span>
+          <span>{t('settings.about.changelogLoadErr', { error })}</span>
           {onRetry && (
             <button
               type="button"
               onClick={onRetry}
               className="shrink-0 px-2.5 py-1 rounded-[var(--radius-md)] text-[11px] font-medium text-[var(--text-primary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
             >
-              重试
+              {t('common.retry')}
             </button>
           )}
         </div>

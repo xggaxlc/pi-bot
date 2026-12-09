@@ -5,6 +5,7 @@ import { api } from '../../lib/api';
 import { entryContentPath, thinkingPath } from '../../lib/entryThinking';
 import type { ProcessGroupItem } from '../../lib/processGroup';
 import { toolArgsNeedFetch } from '../../lib/toolDisplay';
+import { t } from '../../lib/i18n';
 
 /**
  * 放大弹窗里「延迟正文 / 延迟入参」的补拉逻辑（#567 P1）。
@@ -190,7 +191,7 @@ export function useProcessDetailFetch({
       })
       .catch(() => {
         if (mountedRef.current) {
-          setError(isThinking ? '思考内容加载失败，请稍后重试' : '工具详情加载失败，请稍后重试');
+          setError(t(isThinking ? 'chat.md.thinkingFailed' : 'chat.toolCard.detailFailed'));
         }
       })
       .finally(() => {

@@ -1,5 +1,6 @@
 import React from 'react';
 import { Pencil } from 'lucide-react';
+import { useI18n } from '../../lib/i18n';
 import { Button } from '../../ui/Button';
 import { DialogShell } from '../../ui/DialogShell';
 import { Surface } from '../../ui/Surface';
@@ -31,6 +32,7 @@ export const TextPreviewDialog: React.FC<TextPreviewDialogProps> = ({
   onEdit,
   images,
 }) => {
+  const { t } = useI18n();
   const handleEdit = () => {
     onEdit?.();
     onOpenChange(false);
@@ -46,12 +48,12 @@ export const TextPreviewDialog: React.FC<TextPreviewDialogProps> = ({
       footer={
         <div className="flex items-center justify-end gap-2 pb-safe">
           <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
-            关闭
+            {t('common.close')}
           </Button>
           {onEdit && (
             <Button variant="primary" size="sm" onClick={handleEdit}>
               <Pencil className="w-3 h-3" />
-              <span>编辑</span>
+              <span>{t('common.edit')}</span>
             </Button>
           )}
         </div>

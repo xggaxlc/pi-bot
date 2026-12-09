@@ -26,6 +26,7 @@ import {
   resolveScheduleVisualState,
 } from './scheduleCardHelpers';
 import { useDetailNow } from './useDetailNow';
+import { useI18n } from '../../lib/i18n';
 
 export interface ScheduleDetailModalProps {
   open: boolean;
@@ -57,6 +58,7 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
   onRunNow,
   onCancelRun,
 }) => {
+  const { t } = useI18n();
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
@@ -134,13 +136,13 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
   };
 
   const lastStatusText = (() => {
-    if (!schedule.lastRunAt || !schedule.lastStatus) return '尚未执行';
+    if (!schedule.lastRunAt || !schedule.lastStatus) return t('ws.sched.neverRun');
     const timeText = formatShortScheduleTime(schedule.lastRunAt, schedule.timezone);
-    if (schedule.lastStatus === 'completed') return `${timeText} 完成`;
-    if (schedule.lastStatus === 'timeout') return `${timeText} 超时`;
-    if (schedule.lastStatus === 'failed') return `${timeText} 失败`;
-    if (schedule.lastStatus === 'cancelled') return `${timeText} 已中止`;
-    return `${timeText} 执行中`;
+    if (schedule.lastStatus === 'completed') return `${timeText}${t('ws.sched.detailRunSuffix', { label: t('ws.sched.runStatus.completed') })}`;
+    if (schedule.lastStatus === 'timeout') return `${timeText}${t('ws.sched.detailRunSuffix', { label: t('ws.sched.runStatus.timeout') })}`;
+    if (schedule.lastStatus === 'failed') return `${timeText}${t('ws.sched.detailRunSuffix', { label: t('ws.sched.runStatus.failedShort') })}`;
+    if (schedule.lastStatus === 'cancelled') return `${timeText}${t('ws.sched.detailRunSuffix', { label: t('ws.sched.runStatus.aborted') })}`;
+    return `${timeText}${t('ws.sched.detailRunSuffix', { label: t('ws.sched.runStatus.runningAlt') })}`;
   })();
 
   return (
@@ -182,7 +184,7 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
           {schedule.createdBy === 'bot' && (
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-surface-2)] text-[var(--text-muted)] text-[10px]">
               <Bot className="w-2.5 h-2.5" />
-              <span>Bot 自动创建</span>
+              <span>{t('ws.sched.botCreated')}</span>
             </span>
           )}
         </span>
@@ -198,7 +200,7 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
                 onClick={() => void runAction(() => onCancelRun(schedule.id))}
               >
                 <Square className="w-2.5 h-2.5 fill-current" />
-                <span>停止</span>
+                <span>{t('ws.sched.stopBtn')}</span>
               </Button>
             ) : onRunNow ? (
               <Button
@@ -208,7 +210,7 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
                 onClick={() => void runAction(() => onRunNow(schedule.id))}
               >
                 <Play className="w-3 h-3" />
-                <span>立即运行</span>
+                <span>{t('ws.sched.action.runNow')}</span>
               </Button>
             ) : null}
 
@@ -220,7 +222,7 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
                 onClick={handleToggle}
               >
                 {schedule.enabled ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                <span>{schedule.enabled ? '暂停' : '恢复'}</span>
+                <span>{schedule.enabled ? t('ws.sched.action.pause') : t('ws.sched.action.resume')}</span>
               </Button>
             )}
 
@@ -234,7 +236,7 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
                 }}
               >
                 <History className="w-3 h-3" />
-                <span>执行记录</span>
+                <span>{t('ws.sched.runsBtn')}</span>
               </Button>
             )}
           </div>
@@ -250,11 +252,11 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
                 }}
               >
                 <Pencil className="w-3 h-3" />
-                <span>编辑</span>
+                <span>{t('ws.sched.editBtn')}</span>
               </Button>
             )}
             <Button variant="primary" size="xs" onClick={() => onOpenChange(false)}>
-              关闭
+              {t('ws.sched.closeBtn')}
             </Button>
           </div>
         </div>
@@ -266,7 +268,7 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <div className="min-w-0 space-y-0.5">
               <div className="font-medium">
-                最近一次执行{schedule.lastStatus === 'timeout' ? '超时' : '失败'}
+                {t('ws.sched.lastRunFailed', { kind: schedule.lastStatus === 'timeout' ? t('ws.sched.failKindTimeout') : t('ws.sched.failKindFailed') })}
               </div>
               <p className="text-[11px] leading-relaxed whitespace-pre-wrap break-words">
                 {schedule.lastError}
@@ -282,7 +284,7 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
               id="sched-detail-prompt-heading"
               className="text-xs font-semibold text-[var(--text-primary)]"
             >
-              任务内容（执行指令）
+              {t('ws.sched.promptHeader')}
             </h4>
             <button
               type="button"
@@ -292,12 +294,12 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
               {copiedPrompt ? (
                 <>
                   <Check className="w-3 h-3 text-emerald-500" />
-                  <span className="text-emerald-600 dark:text-emerald-400">已复制</span>
+                  <span className="text-emerald-600 dark:text-emerald-400">{t('ws.sched.copied')}</span>
                 </>
               ) : (
                 <>
                   <Copy className="w-3 h-3" />
-                  <span>复制指令</span>
+                  <span>{t('ws.sched.copyPrompt')}</span>
                 </>
               )}
             </button>
@@ -307,20 +309,20 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
             className="max-h-[38dvh] overflow-y-auto overscroll-contain rounded-[var(--radius-lg)] px-3.5 py-2.5 select-text"
           >
             <div className="whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-[var(--text-primary)]">
-              {schedule.prompt || '（暂无指令内容）'}
+              {schedule.prompt || t('ws.sched.noPrompt')}
             </div>
           </Surface>
         </section>
 
         {/* 调度与通知关键信息 */}
         <section
-          aria-label="调度与通知设置"
+          aria-label={t('ws.sched.settingsSectionAria')}
           className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-xs"
         >
           <div className="space-y-0.5 min-w-0">
             <div className="flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
               <CalendarClock className="w-3 h-3 shrink-0" />
-              <span>执行计划</span>
+              <span>{t('ws.sched.scheduleLabel')}</span>
             </div>
             <div className="font-medium text-[var(--text-primary)] break-words">
               {schedule.scheduleSummary}
@@ -337,21 +339,21 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
           <div className="space-y-0.5 min-w-0">
             <div className="flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
               <Clock className="w-3 h-3 shrink-0" />
-              <span>下次触发</span>
+              <span>{t('ws.sched.nextTrigger')}</span>
             </div>
             <div className="font-medium text-[var(--text-primary)] tabular-nums">
               {schedule.enabled && schedule.nextRunAt
                 ? `${formatShortScheduleTime(schedule.nextRunAt, schedule.timezone)}（${formatRelativeCountdown(schedule.nextRunAt, nowMs)}）`
                 : state === 'finished'
-                  ? '单次计划已执行完毕'
-                  : '已暂停自动触发'}
+                  ? t('ws.sched.onceDone')
+                  : t('ws.sched.autoPaused')}
             </div>
           </div>
 
           <div className="space-y-0.5 min-w-0">
             <div className="flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
               <Bell className="w-3 h-3 shrink-0" />
-              <span>通知方式</span>
+              <span>{t('ws.sched.deliveryLabel')}</span>
             </div>
             <div className="font-medium text-[var(--text-primary)]">{deliverOption.label}</div>
             <div className="text-[10.5px] text-[var(--text-muted)] leading-snug">{deliverOption.hint}</div>
@@ -360,18 +362,18 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
           <div className="space-y-0.5 min-w-0">
             <div className="flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
               <CheckCircle2 className="w-3 h-3 shrink-0" />
-              <span>最近执行</span>
+              <span>{t('ws.sched.lastRunLabel')}</span>
             </div>
             <div className="font-medium text-[var(--text-primary)] tabular-nums">{lastStatusText}</div>
             <div className="text-[10.5px] text-[var(--text-muted)] tabular-nums">
-              累计执行 {schedule.runCount} 次
+              {t('ws.sched.totalRuns', { count: schedule.runCount })}
             </div>
           </div>
         </section>
 
         {schedule.lastResult?.trim() && (
-          <section className="space-y-1.5" aria-label="最近一次结果摘要">
-            <div className="text-[11px] font-medium text-[var(--text-secondary)]">最近结果摘要</div>
+          <section className="space-y-1.5" aria-label={t('ws.sched.lastResultAria')}>
+            <div className="text-[11px] font-medium text-[var(--text-secondary)]">{t('ws.sched.lastResultHeader')}</div>
             <div className="max-h-28 overflow-y-auto overscroll-contain rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[11.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words select-text">
               {schedule.lastResult}
             </div>

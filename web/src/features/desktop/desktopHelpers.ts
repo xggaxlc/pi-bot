@@ -4,6 +4,7 @@ import type {
   DesktopStartResult,
   DesktopStatus,
 } from '../../types';
+import { t as translate } from '../../lib/i18n';
 
 export const DEFAULT_DESKTOP_WIDTH = 640;
 export const MIN_DESKTOP_WIDTH = 420;
@@ -312,62 +313,62 @@ export function resolveDesktopStatusBadge(params: {
   const { paused, wsState, statusLoading, status, manuallyStopped } = params;
   if (paused) {
     return {
-      label: '已省流暂停',
+      label: translate('ws.desktop.badge.paused'),
       pill: 'text-amber-700 bg-amber-500/10 border-amber-500/25 dark:text-amber-300 dark:bg-amber-500/15 dark:border-amber-400/25',
       dot: 'bg-amber-500 dark:bg-amber-400',
     };
   }
   if (wsState === 'connected') {
     return {
-      label: '已连接',
+      label: translate('ws.desktop.badge.connected'),
       pill: 'text-emerald-700 bg-emerald-500/10 border-emerald-500/20 dark:text-emerald-300 dark:bg-emerald-500/15 dark:border-emerald-400/25',
       dot: 'bg-emerald-500 dark:bg-emerald-400',
     };
   }
   if (wsState === 'connecting') {
     return {
-      label: '连接中…',
+      label: translate('ws.desktop.badge.connecting'),
       pill: 'text-sky-700 bg-sky-500/10 border-sky-500/20 dark:text-sky-300 dark:bg-sky-500/15 dark:border-sky-400/25',
       dot: 'bg-sky-500 dark:bg-sky-400 animate-pulse',
     };
   }
   if (wsState === 'error') {
     return {
-      label: '连接异常',
+      label: translate('ws.desktop.badge.error'),
       pill: 'text-rose-700 bg-rose-500/10 border-rose-500/20 dark:text-rose-300 dark:bg-rose-500/15 dark:border-rose-400/25',
       dot: 'bg-rose-500 dark:bg-rose-400',
     };
   }
   if (statusLoading && !status) {
     return {
-      label: '检测中…',
+      label: translate('ws.desktop.badge.checking'),
       pill: 'text-[var(--text-secondary)] bg-[var(--bg-surface-2)] border-[var(--border-subtle)]',
       dot: 'bg-[var(--text-muted)] animate-pulse',
     };
   }
   if (status && !status.supported) {
     return {
-      label: '不支持',
+      label: translate('ws.desktop.badge.unsupported'),
       pill: 'text-rose-700 bg-rose-500/10 border-rose-500/20 dark:text-rose-300 dark:bg-rose-500/15 dark:border-rose-400/25',
       dot: 'bg-rose-500 dark:bg-rose-400',
     };
   }
   if (status && !status.installed) {
     return {
-      label: '未安装',
+      label: translate('ws.desktop.badge.notInstalled'),
       pill: 'text-amber-700 bg-amber-500/10 border-amber-500/25 dark:text-amber-300 dark:bg-amber-500/15 dark:border-amber-400/25',
       dot: 'bg-amber-500 dark:bg-amber-400',
     };
   }
   if (status && status.running && !manuallyStopped) {
     return {
-      label: '运行中',
+      label: translate('ws.desktop.badge.running'),
       pill: 'text-emerald-700 bg-emerald-500/10 border-emerald-500/20 dark:text-emerald-300 dark:bg-emerald-500/15 dark:border-emerald-400/25',
       dot: 'bg-emerald-500 dark:bg-emerald-400',
     };
   }
   return {
-    label: '未启动',
+    label: translate('ws.desktop.badge.stopped'),
     pill: 'text-[var(--text-muted)] bg-[var(--bg-surface-2)] border-[var(--border-subtle)]',
     dot: 'bg-[var(--text-muted)]',
   };

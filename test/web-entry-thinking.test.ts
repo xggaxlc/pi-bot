@@ -184,7 +184,7 @@ test('按需加载失败时提供就地重试交互（思考与工具详情）',
   const mrSrc = readWebSource('features/chat/MessageRenderer.tsx');
   const pgSrc = readWebSource('features/chat/process-step-group/details.tsx');
   const tecSrc = readWebSource('features/chat/ToolExecutionCard.tsx');
-  assert.match(mrSrc, /thinkingRetryNonce[\s\S]*?>\s*重试\s*<\/button>/);
-  assert.match(pgSrc, /retryNonce[\s\S]*?>\s*重试\s*<\/button>/);
-  assert.match(tecSrc, /retryNonce[\s\S]*?>\s*重试\s*<\/button>/);
+  assert.match(mrSrc, /thinkingRetryNonce[\s\S]*?>\s*(?:重试|\{t\(['"]chat\.md\.retry['"]\)\})\s*<\/button>/);
+  assert.match(pgSrc, /retryNonce[\s\S]*?>\s*(?:重试|\{t\(['"]common\.retry['"]\)\})\s*<\/button>/);
+  assert.match(tecSrc, /retryNonce[\s\S]*?>\s*(?:重试|\{t\(['"](?:common\.retry|chat\.md\.retry)['"]\)\})\s*<\/button>/);
 });

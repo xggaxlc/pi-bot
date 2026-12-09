@@ -181,8 +181,15 @@ test('命令面板：这一条只在「接了回调 + 选中 Bot」同时成立�
   const itemText = textOf(PALETTE, guard!.consequent);
   assert.match(itemText, /id: 'action:open-in-vscode'/);
   assert.match(itemText, /section: 'actions'/);
-  assert.match(itemText, /label: '在 VS Code 中打开当前工作区'/);
-  assert.match(itemText, /Remote-SSH/, '描述里说清是 Remote-SSH（不是本机编辑器）');
+  assert.ok(
+    /label:\s*'在 VS Code 中打开当前工作区'/.test(itemText) || /label:\s*t\('palette\.vscode\.label'\)/.test(itemText),
+    '命令面板条目标题应为在 VS Code 中打开当前工作区（或走 i18n key）',
+  );
+  const zhShell = readWebSource('lib/i18n/locales/zh-Hans/shell.ts');
+  assert.ok(
+    /Remote-SSH/.test(itemText) || (/description:\s*t\('palette\.vscode\.desc'\)/.test(itemText) && /Remote-SSH/.test(zhShell)),
+    '描述里说清是 Remote-SSH（不是本机编辑器）',
+  );
   // 关键词决定「搜 VS Code 能不能搜到」：这一条只能靠 keywords 命中。
   for (const word of ['vscode', 'code', '编辑器', '打开工作区', 'remote ssh']) {
     assert.ok(itemText.toLowerCase().includes(word), `关键词缺 ${word}`);
@@ -251,7 +258,10 @@ test('App：handleOpenInVscode 先取后端算好的 uri 再交给浏览器；�
   assert.match(body, /tone: opened \? 'info' : 'error'/, '跳转成功才算 info');
   assert.match(body, /vscodeOpenSuccessText\(target\.pathSource\)/, '成功文案带目录来源');
   assert.match(body, /setVscodeOpenNotice\(\{ tone: 'error', text: vscodeOpenFailureText\(error\) \}\)/, '失败文案走共用判定');
-  assert.match(body, /链接协议异常，已阻止跳转/, '协议不对时不报「已打开」');
+  assert.ok(
+    /链接协议异常，已阻止跳转/.test(body) || /t\('app\.vscode\.blockedProtocol'\)/.test(body),
+    '协议不对时不报「已打开」',
+  );
   assert.doesNotMatch(body, /window\.open|alert\(/, '不开新标签、不弹浏览器原生弹窗');
 
   // 依赖数组空：store.get() 每次现读，闭包里没有会被写死的旧值。
@@ -297,7 +307,10 @@ test('App：底部提示是单容器 + tone（失败 alert 6s / 成功 status 1.
     "vscodeOpenNotice.tone === 'error' ? 'vscode-open-error' : 'vscode-open-info'",
     '按 tone 换 data-ui（验收/样式都用它）',
   );
-  assert.match(textOf(APP, notice), /关闭提示/, '可以提前手关');
+  assert.ok(
+    /关闭提示/.test(textOf(APP, notice)) || /t\('app\.notice\.close'\)/.test(textOf(APP, notice)),
+    '可以提前手关',
+  );
 
   const classes = normal(textOf(APP, notice));
   assert.match(classes, /bottom-\[calc\(1rem\+env\(safe-area-inset-bottom,0px\)\)\]/, '浮在 iPhone 手势条上方');
@@ -473,14 +486,21 @@ test('入口唯一：全 `web/src` 里只有一处挂 ProjectSection，「打开
   assert.equal(mounts.length, 1, `全站只允许一处挂载，实际：${mounts.join(' / ')}`);
   assert.ok(mounts[0]?.startsWith(`${PANEL}:`), `挂载点应当在单面板里，实际：${mounts[0]}`);
 
-  // 只统计**真的会显示出来的文本**（JSX 文本 / 字符串字面量）；注释与 JSDoc 不算入口。
+  // 只统计**真的会显示出来的文本**（JSX 文本 / 字符串字面量 / i18n key）；注释与 JSDoc 不算入口。
   const ENTRY_TEXTS = new Set(['在 VS Code 中打开', '在 VS Code 中打开当前工作区']);
+  const ENTRY_KEYS = new Map<string, string>([
+    ['palette.vscode.label', '在 VS Code 中打开当前工作区'],
+    ['chat.workspace.openInVscode', '在 VS Code 中打开'],
+    ['ws.project.openVscode', '在 VS Code 中打开'],
+  ]);
   const sites: string[] = [];
   for (const relPath of listWebSources()) {
+    if (relPath.startsWith('lib/i18n/locales/')) continue;
     const { program } = webAst(relPath);
     for (const node of findAll(program, ['JSXText', 'Literal'])) {
       const value = typeof node.value === 'string' ? node.value.trim() : '';
       if (ENTRY_TEXTS.has(value)) sites.push(`${relPath} → ${value}`);
+      else if (ENTRY_KEYS.has(value)) sites.push(`${relPath} → ${ENTRY_KEYS.get(value)}`);
     }
   }
 

@@ -4,7 +4,7 @@ import type { BotConfig, ScheduleKind, ScheduledTask } from '../../types';
 import type { ScheduleDraftPayload } from '../../lib/api';
 import {
   DEFAULT_SCHEDULE_DELIVER,
-  SCHEDULE_DELIVER_OPTIONS,
+  getScheduleDeliverOptions,
   normalizeScheduleDeliver,
   type ScheduleDeliver,
 } from '../../lib/scheduleDeliver';
@@ -12,6 +12,7 @@ import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { DialogShell } from '../../ui/DialogShell';
 import { Button } from '../../ui/Button';
 import { Switch } from '../../ui/Switch';
+import { useI18n } from '../../lib/i18n';
 
 interface ScheduleTaskModalProps {
   open: boolean;
@@ -22,21 +23,21 @@ interface ScheduleTaskModalProps {
   onSave: (payload: ScheduleDraftPayload, existingId?: string) => Promise<void>;
 }
 
-const CRON_PRESETS: Array<{ label: string; expr: string }> = [
-  { label: '每天 09:00', expr: '0 9 * * *' },
-  { label: '工作日 09:30', expr: '30 9 * * 1-5' },
-  { label: '每天 18:00', expr: '0 18 * * *' },
-  { label: '每周一 09:00', expr: '0 9 * * 1' },
-  { label: '每整点', expr: '0 * * * *' },
-];
+const CRON_PRESETS = [
+  { key: 'ws.schedForm.preset.daily9', expr: '0 9 * * *' },
+  { key: 'ws.schedForm.preset.workday930', expr: '30 9 * * 1-5' },
+  { key: 'ws.schedForm.preset.daily18', expr: '0 18 * * *' },
+  { key: 'ws.schedForm.preset.mon9', expr: '0 9 * * 1' },
+  { key: 'ws.schedForm.preset.hourly', expr: '0 * * * *' },
+] as const;
 
-const EVERY_PRESETS: Array<{ label: string; value: string }> = [
-  { label: '每 15 分钟', value: '15m' },
-  { label: '每 30 分钟', value: '30m' },
-  { label: '每 1 小时', value: '1h' },
-  { label: '每 4 小时', value: '4h' },
-  { label: '每 12 小时', value: '12h' },
-];
+const EVERY_PRESETS = [
+  { key: 'ws.schedForm.every.15m', value: '15m' },
+  { key: 'ws.schedForm.every.30m', value: '30m' },
+  { key: 'ws.schedForm.every.1h', value: '1h' },
+  { key: 'ws.schedForm.every.4h', value: '4h' },
+  { key: 'ws.schedForm.every.12h', value: '12h' },
+] as const;
 
 function browserTimezone(): string {
   try {
@@ -67,6 +68,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
   defaultTimezone,
   onSave,
 }) => {
+  const { t } = useI18n();
   const fallbackTz = defaultTimezone || browserTimezone();
 
   const [title, setTitle] = useState('');
@@ -124,15 +126,15 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
   }, [open, editingSchedule, fallbackTz]);
 
   const showFieldError = (field: string) => submitted || Boolean(touched[field]);
-  const titleError = !title.trim() ? '请填写任务名称' : '';
-  const promptError = !prompt.trim() ? '请填写定时任务的指令内容' : '';
+  const titleError = !title.trim() ? t('ws.schedForm.errTitle') : '';
+  const promptError = !prompt.trim() ? t('ws.schedForm.errPrompt') : '';
   const scheduleError =
     kind === 'cron' && !cronExpr.trim()
-      ? '请填写 5 段 Cron 表达式'
+      ? t('ws.schedForm.errCron')
       : kind === 'every' && !everyText.trim()
-        ? '请填写执行间隔（如 30m、2h）'
+        ? t('ws.schedForm.errEvery')
         : kind === 'at' && !atLocal.trim()
-          ? '请选择触发时间'
+          ? t('ws.schedForm.errAt')
           : '';
 
   const applyRelativeAt = (minutesFromNow: number) => {
@@ -173,7 +175,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
     } else {
       const parsedAt = new Date(atLocal).getTime();
       if (!Number.isFinite(parsedAt)) {
-        setError('单次触发时间格式无效');
+        setError(t('ws.schedForm.errAtInvalid'));
         return;
       }
       payload.atMs = parsedAt;
@@ -200,13 +202,13 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
           <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] flex items-center justify-center flex-shrink-0">
             <CalendarClock className="w-4 h-4" />
           </div>
-          <span className="truncate">{editingSchedule ? '编辑定时任务' : '新建定时任务'}</span>
+          <span className="truncate">{editingSchedule ? t('ws.schedForm.editTitle') : t('ws.schedForm.createTitle')}</span>
         </div>
       }
       description={
         bot ? (
           <span className="flex items-center gap-1.5 mt-0.5 truncate">
-            <span>归属智能体：</span>
+            <span>{t('ws.schedForm.ownerBot')}</span>
             <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="xs" />
             <span className="font-medium text-[var(--text-primary)]">{bot.name}</span>
           </span>
@@ -217,7 +219,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
         {/* 任务标题 */}
         <div>
           <label htmlFor="sched-title" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-            任务名称
+            {t('ws.schedForm.nameLabel')}
           </label>
           <input
             id="sched-title"
@@ -226,7 +228,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
             maxLength={120}
             onBlur={() => setTouched((prev) => ({ ...prev, title: true }))}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="例如：每日工程日报汇总、每小时服务巡检"
+            placeholder={t('ws.schedForm.namePlaceholder')}
             className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-colors"
           />
           {showFieldError('title') && titleError && (
@@ -236,13 +238,13 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
 
         {/* 调度类型切换 */}
         <div>
-          <span className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">触发计划类型</span>
+          <span className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">{t('ws.schedForm.kindLabel')}</span>
           <div className="grid grid-cols-3 gap-1.5 p-1 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)]">
             {(
               [
-                { id: 'cron', label: '周期 Cron', icon: CalendarClock },
-                { id: 'every', label: '固定间隔', icon: Repeat },
-                { id: 'at', label: '单次定时', icon: Timer },
+                { id: 'cron', label: t('ws.schedForm.kindCron'), icon: CalendarClock },
+                { id: 'every', label: t('ws.schedForm.kindEvery'), icon: Repeat },
+                { id: 'at', label: t('ws.schedForm.kindAt'), icon: Timer },
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;
@@ -271,9 +273,9 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
           <div className="space-y-2 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
             <div className="flex items-center justify-between">
               <label htmlFor="sched-cron" className="text-xs font-medium text-[var(--text-secondary)]">
-                Cron 表达式（分 时 日 月 周）
+                {t('ws.schedForm.cronLabel')}
               </label>
-              <span className="text-[10.5px] text-[var(--text-muted)] font-mono tabular-nums">5 段标准语法</span>
+              <span className="text-[10.5px] text-[var(--text-muted)] font-mono tabular-nums">{t('ws.schedForm.cronSyntaxHint')}</span>
             </div>
             <input
               id="sched-cron"
@@ -299,7 +301,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
                       : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
                   }`}
                 >
-                  {preset.label}
+                  {t(preset.key)}
                 </button>
               ))}
             </div>
@@ -313,9 +315,9 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
           <div className="space-y-2 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
             <div className="flex items-center justify-between">
               <label htmlFor="sched-every" className="text-xs font-medium text-[var(--text-secondary)]">
-                固定运行间隔
+                {t('ws.schedForm.everyLabel')}
               </label>
-              <span className="text-[10.5px] text-[var(--text-muted)]">最短 1 分钟（如 15m、2h、1d）</span>
+              <span className="text-[10.5px] text-[var(--text-muted)]">{t('ws.schedForm.everyHint')}</span>
             </div>
             <input
               id="sched-every"
@@ -341,7 +343,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
                       : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
                   }`}
                 >
-                  {preset.label}
+                  {t(preset.key)}
                 </button>
               ))}
             </div>
@@ -355,9 +357,9 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
           <div className="space-y-2 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
             <div className="flex items-center justify-between">
               <label htmlFor="sched-at" className="text-xs font-medium text-[var(--text-secondary)]">
-                单次触发时间
+                {t('ws.schedForm.atLabel')}
               </label>
-              <span className="text-[10.5px] text-[var(--text-muted)]">触发一次后自动停用</span>
+              <span className="text-[10.5px] text-[var(--text-muted)]">{t('ws.schedForm.atHint')}</span>
             </div>
             <input
               id="sched-at"
@@ -369,10 +371,10 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
             />
             <div className="flex flex-wrap gap-1.5">
               {[
-                { label: '15 分钟后', mins: 15 },
-                { label: '30 分钟后', mins: 30 },
-                { label: '1 小时后', mins: 60 },
-                { label: '3 小时后', mins: 180 },
+                { label: t('ws.schedForm.rel15m'), mins: 15 },
+                { label: t('ws.schedForm.rel30m'), mins: 30 },
+                { label: t('ws.schedForm.rel1h'), mins: 60 },
+                { label: t('ws.schedForm.rel3h'), mins: 180 },
               ].map((item) => (
                 <button
                   key={item.mins}
@@ -388,7 +390,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
                 onClick={applyTomorrowNine}
                 className="px-2 py-0.5 rounded-[var(--radius-sm)] text-[11px] border bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
               >
-                明天 09:00
+                {t('ws.schedForm.tomorrow9')}
               </button>
             </div>
             <label className="flex items-center gap-2 pt-1 text-[11.5px] text-[var(--text-secondary)] cursor-pointer select-none">
@@ -398,7 +400,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
                 onChange={(e) => setDeleteAfterRun(e.target.checked)}
                 className="rounded border-[var(--border-strong)] accent-[var(--accent-brand)] focus:ring-0"
               />
-              <span>执行成功后自动移除此单次任务</span>
+              <span>{t('ws.schedForm.deleteAfterRun')}</span>
             </label>
             {showFieldError('schedule') && scheduleError && (
               <p className="text-[11px] text-rose-600 dark:text-rose-400">{scheduleError}</p>
@@ -412,7 +414,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
             <div className="flex items-center justify-between mb-1">
               <label htmlFor="sched-tz" className="text-xs font-medium text-[var(--text-secondary)] flex items-center gap-1">
                 <Clock className="w-3 h-3 text-[var(--text-muted)]" />
-                <span>IANA 时区</span>
+                <span>{t('ws.schedForm.timezoneLabel')}</span>
               </label>
               <div className="flex items-center gap-1">
                 {['Asia/Shanghai', 'UTC'].map((tz) => (
@@ -445,7 +447,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
         {/* 执行指令 Prompt */}
         <div>
           <label htmlFor="sched-prompt" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-            执行指令（Prompt）
+            {t('ws.schedForm.promptLabel')}
           </label>
           <textarea
             id="sched-prompt"
@@ -453,7 +455,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
             value={prompt}
             onBlur={() => setTouched((prev) => ({ ...prev, prompt: true }))}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="描述到点时让该 Bot 检查什么。每次触发都在独立后台会话中做一次简短检查，结果按下面的「送达方式」送到主对话；耗时的修复交给主对话处理。"
+            placeholder={t('ws.schedForm.promptPlaceholder')}
             className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] leading-relaxed focus:outline-none focus:border-[var(--border-strong)] resize-y"
           />
           {showFieldError('prompt') && promptError && (
@@ -463,9 +465,9 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
 
         {/* 送达方式（D220 三档）：新建缺省「有问题才通知」，已有计划显示它自己的那一档。 */}
         <fieldset>
-          <legend className="block text-xs font-medium text-[var(--text-secondary)] mb-1">送达方式</legend>
-          <div className="space-y-1.5" role="radiogroup" aria-label="送达方式">
-            {SCHEDULE_DELIVER_OPTIONS.map((option) => (
+          <legend className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('ws.schedForm.deliverLabel')}</legend>
+          <div className="space-y-1.5" role="radiogroup" aria-label={t('ws.schedForm.deliverLabel')}>
+            {getScheduleDeliverOptions().map((option) => (
               <label
                 key={option.value}
                 data-deliver={option.value}
@@ -495,14 +497,14 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
         {/* 启用开关 */}
         <div className="flex items-center justify-between rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5">
           <div>
-            <div className="text-xs font-medium text-[var(--text-primary)]">立即启用调度</div>
+            <div className="text-xs font-medium text-[var(--text-primary)]">{t('ws.schedForm.enableNow')}</div>
             <div className="text-[10.5px] text-[var(--text-muted)] mt-0.5">
-              关闭后将暂停自动触发，仍可在侧边栏手动点「立即运行」
+              {t('ws.schedForm.enableHint')}
             </div>
           </div>
           <Switch
             checked={enabled}
-            aria-label="立即启用调度"
+            aria-label={t('ws.schedForm.enableNow')}
             onClick={() => setEnabled((prev) => !prev)}
           />
         </div>
@@ -521,7 +523,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
             disabled={saving}
             onClick={() => onOpenChange(false)}
           >
-            取消
+            {t('common.cancel')}
           </Button>
           <Button
             type="submit"
@@ -529,7 +531,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
             size="sm"
             loading={saving}
           >
-            {editingSchedule ? '保存修改' : '创建定时任务'}
+            {editingSchedule ? t('ws.schedForm.saveEdit') : t('ws.schedForm.createBtn')}
           </Button>
         </div>
       </form>

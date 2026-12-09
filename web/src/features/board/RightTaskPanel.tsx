@@ -19,6 +19,7 @@ import {
   type ExtStateEntry,
   type InspectorExtensionsSectionProps,
 } from '../extensions/InspectorExtensionsSection';
+import { useI18n } from '../../lib/i18n';
 
 export type InspectorTab = 'activity' | 'schedules' | 'runtime';
 
@@ -105,6 +106,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
   extStates,
   onPatchExtState,
 }) => {
+  const { t } = useI18n();
   const [width, setWidth] = useState<number>(() => readStoredInspectorWidth());
   const [resizing, setResizing] = useState(false);
   const { present, visible } = usePresence(open, 170);
@@ -167,7 +169,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
         <div
           role="separator"
           aria-orientation="vertical"
-          aria-label="调整工作台宽度"
+          aria-label={t('ws.panel.resizeAria')}
           onPointerDown={startResize}
           className="hidden md:flex absolute inset-y-0 -left-1 w-2 cursor-col-resize items-center justify-center group z-30"
         >
@@ -183,12 +185,12 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
         {/* 顶部标题与关闭按钮 */}
         <div className="min-h-12 md:h-12 flex items-center justify-between px-3.5 py-2 pt-[calc(0.5rem_+_env(safe-area-inset-top,0px))] md:py-0 md:pt-0 border-b border-[var(--border-subtle)] flex-shrink-0">
           <h3 className="text-[13px] font-semibold text-[var(--text-primary)] leading-none truncate">
-            工作台
+            {t('ws.panel.title')}
           </h3>
 
-          <Hint label="折叠面板">
+          <Hint label={t('ws.panel.collapse')}>
             <button
-              aria-label="折叠面板"
+              aria-label={t('ws.panel.collapse')}
               type="button"
               onClick={onClose}
               className="w-7 h-7 rounded-[var(--radius-sm)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer shrink-0"

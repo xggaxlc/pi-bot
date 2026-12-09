@@ -1,3 +1,4 @@
+import { t } from '../../../lib/i18n';
 import type { BotConfig, BotGroup } from '../../../types';
 import { planBotReorder, planGroupReorder, type BotDropTarget } from '../sidebarHelpers';
 import type {
@@ -88,7 +89,7 @@ export function evaluateSidebarDropPreview(params: {
               highlightGroupId: null,
               highlightUngrouped: false,
               blockedSection: null,
-              hintLabel: '移出侧栏松手可取消',
+              hintLabel: t('sidebar.drag.cancelOutside'),
               hintTone: 'cancel',
             }
           : {
@@ -97,7 +98,7 @@ export function evaluateSidebarDropPreview(params: {
               targetIndex: null,
               line: null,
               lineLabel: null,
-              hintLabel: '移出侧栏松手可取消',
+              hintLabel: t('sidebar.drag.cancelOutside'),
               hintTone: 'cancel',
             },
     };
@@ -117,7 +118,7 @@ export function evaluateSidebarDropPreview(params: {
             highlightGroupId: null,
             highlightUngrouped: false,
             blockedSection: null,
-            hintLabel: '置顶区只能组内改顺序',
+            hintLabel: t('sidebar.drag.pinnedSameOnly'),
             hintTone: 'blocked',
           },
         };
@@ -127,7 +128,7 @@ export function evaluateSidebarDropPreview(params: {
       const plan = planBotReorder({ bots, groups, botId: drag.bot.id, target });
       const changed = plan.ok && plan.changed;
       const edgeY = changed ? computeLineYForRects(pinnedSection.rowRects, index) : null;
-      const posLabel = changed ? `第 ${plan.insertIndex + 1} 位` : null;
+      const posLabel = changed ? t('sidebar.drag.pos', { pos: plan.insertIndex + 1 }) : null;
       return {
         hoverExpandGroupId: null,
         preview: {
@@ -138,7 +139,7 @@ export function evaluateSidebarDropPreview(params: {
           highlightGroupId: null,
           highlightUngrouped: false,
           blockedSection: null,
-          hintLabel: changed ? `置顶区 · ${posLabel}` : '当前位置（上下拖动调整）',
+          hintLabel: changed ? t('sidebar.drag.pinnedPos', { pos: posLabel ?? '' }) : t('sidebar.drag.currentPos'),
           hintTone: changed ? 'valid' : 'neutral',
         },
       };
@@ -156,7 +157,7 @@ export function evaluateSidebarDropPreview(params: {
           highlightGroupId: null,
           highlightUngrouped: false,
           blockedSection: 'pinned',
-          hintLabel: '置顶区不接收拖拽移入',
+          hintLabel: t('sidebar.drag.noDropPinned'),
           hintTone: 'blocked',
         },
       };
@@ -172,7 +173,7 @@ export function evaluateSidebarDropPreview(params: {
           highlightGroupId: null,
           highlightUngrouped: false,
           blockedSection: 'hidden',
-          hintLabel: '已隐藏区不支持拖拽',
+          hintLabel: t('sidebar.drag.noDropHidden'),
           hintTone: 'blocked',
         },
       };
@@ -195,7 +196,7 @@ export function evaluateSidebarDropPreview(params: {
         const changed = plan.ok && plan.changed;
         const edgeY = changed ? computeLineYForRects(rows, rows.length) : null;
         const isDetaching = drag.sourceGroupId !== null;
-        const posLabel = changed ? `第 ${plan.insertIndex + 1} 位` : null;
+        const posLabel = changed ? t('sidebar.drag.pos', { pos: plan.insertIndex + 1 }) : null;
         return {
           hoverExpandGroupId: null,
           preview: {
@@ -208,11 +209,11 @@ export function evaluateSidebarDropPreview(params: {
             blockedSection: null,
             hintLabel: changed
               ? isDetaching
-                ? `移出分组 · ${posLabel}`
-                : `放到「全部智能体」${posLabel}`
+                ? t('sidebar.drag.ungroupPos', { pos: posLabel ?? '' })
+                : t('sidebar.drag.toAllPos', { pos: posLabel ?? '' })
               : isDetaching
-                ? '移至「全部智能体」'
-                : '当前位置（上下拖动调整）',
+                ? t('sidebar.drag.toAll')
+                : t('sidebar.drag.currentPos'),
             hintTone: changed || isDetaching ? 'valid' : 'neutral',
           },
         };
@@ -241,7 +242,7 @@ export function evaluateSidebarDropPreview(params: {
             highlightGroupId: group.id,
             highlightUngrouped: false,
             blockedSection: null,
-            hintLabel: willMoveIntoGroup ? `放入「${group.name}」末尾` : `已在「${group.name}」（悬停展开排序）`,
+            hintLabel: willMoveIntoGroup ? t('sidebar.drag.intoGroupEnd', { name: group.name }) : t('sidebar.drag.inGroupHover', { name: group.name }),
             hintTone: willMoveIntoGroup ? 'valid' : 'neutral',
           },
         };
@@ -259,7 +260,7 @@ export function evaluateSidebarDropPreview(params: {
             highlightGroupId: group.id,
             highlightUngrouped: false,
             blockedSection: null,
-            hintLabel: `放入「${group.name}」`,
+            hintLabel: t('sidebar.drag.intoGroup', { name: group.name }),
             hintTone: 'valid',
           },
         };
@@ -271,7 +272,7 @@ export function evaluateSidebarDropPreview(params: {
       const changed = plan.ok && plan.changed;
       const edgeY = changed ? computeLineYForRects(rowRects, index) : null;
       const isCrossGroup = drag.sourceGroupId !== group.id;
-      const posLabel = changed ? `第 ${plan.insertIndex + 1} 位` : null;
+      const posLabel = changed ? t('sidebar.drag.pos', { pos: plan.insertIndex + 1 }) : null;
       return {
         hoverExpandGroupId: null,
         preview: {
@@ -283,10 +284,10 @@ export function evaluateSidebarDropPreview(params: {
           highlightUngrouped: false,
           blockedSection: null,
           hintLabel: changed
-            ? `移至「${group.name}」${posLabel}`
+            ? t('sidebar.drag.moveToGroupPos', { name: group.name, pos: posLabel ?? '' })
             : isCrossGroup
-              ? `移至「${group.name}」`
-              : '当前位置（上下拖动调整）',
+              ? t('sidebar.drag.intoGroup', { name: group.name })
+              : t('sidebar.drag.currentPos'),
           hintTone: changed || isCrossGroup ? 'valid' : 'neutral',
         },
       };
@@ -305,7 +306,7 @@ export function evaluateSidebarDropPreview(params: {
           highlightGroupId: null,
           highlightUngrouped: true,
           blockedSection: null,
-          hintLabel: '移出分组到「全部智能体」',
+          hintLabel: t('sidebar.drag.moveToAll'),
           hintTone: 'valid',
         },
       };
@@ -317,7 +318,7 @@ export function evaluateSidebarDropPreview(params: {
     const changed = plan.ok && plan.changed;
     const edgeY = changed ? computeLineYForRects(rows, index) : null;
     const isDetaching = drag.sourceGroupId !== null;
-    const posLabel = changed ? `第 ${plan.insertIndex + 1} 位` : null;
+    const posLabel = changed ? t('sidebar.drag.pos', { pos: plan.insertIndex + 1 }) : null;
     return {
       hoverExpandGroupId: null,
       preview: {
@@ -330,11 +331,11 @@ export function evaluateSidebarDropPreview(params: {
         blockedSection: null,
         hintLabel: changed
           ? isDetaching
-            ? `移出分组 · ${posLabel}`
-            : `移至${posLabel}`
+            ? t('sidebar.drag.ungroupPos', { pos: posLabel ?? '' })
+            : t('sidebar.drag.moveToPos', { pos: posLabel ?? '' })
           : isDetaching
-            ? '移出分组到「全部智能体」'
-            : '当前位置（上下拖动调整）',
+            ? t('sidebar.drag.moveToAll')
+            : t('sidebar.drag.currentPos'),
         hintTone: changed || isDetaching ? 'valid' : 'neutral',
       },
     };
@@ -349,11 +350,11 @@ export function evaluateSidebarDropPreview(params: {
   if (clientY < firstRect.top - 16 || clientY > lastRect.bottom + 16) {
     let hintLabel: string;
     if (drag.isPinned) {
-      hintLabel = '置顶分组只能在置顶分组内调序';
+      hintLabel = t('sidebar.drag.groupPinnedOnly');
     } else if (clientY < firstRect.top - 16) {
-      hintLabel = '未置顶分组不能拖入置顶区';
+      hintLabel = t('sidebar.drag.groupCannotPin');
     } else {
-      hintLabel = '拖回分组列表中松手排序';
+      hintLabel = t('sidebar.drag.dropInGroups');
     }
     return {
       hoverExpandGroupId: null,
@@ -376,7 +377,7 @@ export function evaluateSidebarDropPreview(params: {
   const changed = plan.ok && plan.changed;
   const blockRects = samePartition.map((s) => s.rect);
   const edgeY = changed ? computeLineYForRects(blockRects, targetIndex) : null;
-  const posLabel = changed ? `移至第 ${plan.insertIndex + 1} 位` : null;
+  const posLabel = changed ? t('sidebar.drag.moveToPos', { pos: t('sidebar.drag.pos', { pos: plan.insertIndex + 1 }) }) : null;
   return {
     hoverExpandGroupId: null,
     preview: {
@@ -388,8 +389,8 @@ export function evaluateSidebarDropPreview(params: {
       hintLabel: changed
         ? posLabel
         : samePartition.length <= 1
-          ? '当前分区仅 1 个分组'
-          : '当前位置（上下拖动调序）',
+          ? t('sidebar.drag.onlyOneGroup')
+          : t('sidebar.drag.currentPos'),
       hintTone: changed ? 'valid' : 'neutral',
     },
   };

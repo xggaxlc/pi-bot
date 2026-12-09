@@ -22,6 +22,7 @@ import {
   resolveScheduleVisualState,
 } from '../board/scheduleCardHelpers';
 import { InspectorSection } from './InspectorSection';
+import { useI18n } from '../../lib/i18n';
 
 interface ScheduledTasksSectionProps {
   schedules: ScheduledTask[];
@@ -52,6 +53,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
   onCancelRun,
   onDelete,
 }) => {
+  const { t } = useI18n();
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [busyId, setBusyId] = useState<string | null>(null);
   /** 卡片上按钮（启停 / 立即运行 / 中止）失败的原因，就近显示在那张卡上（同设置页 `ScheduleTab` 的 `actionError`）。 */
@@ -108,14 +110,14 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
 
   const renderLastOutcome = (schedule: ScheduledTask) => {
     if (!schedule.lastRunAt || !schedule.lastStatus) {
-      return <span className="text-[var(--text-muted)]">尚未执行</span>;
+      return <span className="text-[var(--text-muted)]">{t('ws.schedSec.never')}</span>;
     }
     const timeText = formatShortScheduleTime(schedule.lastRunAt, schedule.timezone);
     if (schedule.lastStatus === 'completed') {
       return (
         <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 tabular-nums">
           <CheckCircle2 className="w-2.5 h-2.5 flex-shrink-0" />
-          <span>{timeText} 完成</span>
+          <span>{t('ws.schedSec.doneAt', { time: timeText })}</span>
         </span>
       );
     }
@@ -123,29 +125,29 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
       return (
         <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 tabular-nums">
           <AlertCircle className="w-2.5 h-2.5 flex-shrink-0" />
-          <span>{timeText} {schedule.lastStatus === 'timeout' ? '超时' : '失败'}</span>
+          <span>{t('ws.schedSec.statusAt', { time: timeText, status: schedule.lastStatus === 'timeout' ? t('ws.schedSec.failTimeout') : t('ws.schedSec.failFailed') })}</span>
         </span>
       );
     }
     if (schedule.lastStatus === 'cancelled') {
-      return <span className="text-[var(--text-secondary)] tabular-nums">{timeText} 已中止</span>;
+      return <span className="text-[var(--text-secondary)] tabular-nums">{t('ws.schedSec.abortedAt', { time: timeText })}</span>;
     }
-    return <span className="text-sky-600 dark:text-sky-400 tabular-nums">{timeText} 执行中</span>;
+    return <span className="text-sky-600 dark:text-sky-400 tabular-nums">{t('ws.schedSec.runningAt', { time: timeText })}</span>;
   };
 
   const collapsedSummaryNode =
     runningCount > 0 ? (
       <span className="text-sky-700 dark:text-sky-300 font-medium">
-        正在执行定时任务 · 共 {botSchedules.length} 项
+        {t('ws.schedSec.runningSummary', { count: botSchedules.length })}
       </span>
     ) : earliestNext ? (
       <span className="tabular-nums text-[var(--text-secondary)]">
-        下次：{formatRelativeCountdown(earliestNext, nowMs)}（{formatShortScheduleTime(earliestNext)}）
+        {t('ws.followup.nextCollapsed', { countdown: formatRelativeCountdown(earliestNext, nowMs), time: formatShortScheduleTime(earliestNext) })}
       </span>
     ) : botSchedules.length > 0 ? (
-      <span>全部已暂停 · 共 {botSchedules.length} 项</span>
+      <span>{t('ws.schedSec.allPaused', { count: botSchedules.length })}</span>
     ) : (
-      <span>暂无定时计划</span>
+      <span>{t('ws.schedSec.noPlans')}</span>
     );
 
   const createScheduleButton = activeBot ? (
@@ -155,7 +157,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
       className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] text-[11px] font-medium bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] hover:brightness-110 transition-[filter] shrink-0 whitespace-nowrap cursor-pointer"
     >
       <Plus className="w-3 h-3 shrink-0" />
-      <span>新建</span>
+      <span>{t('ws.schedSec.newBtn')}</span>
     </button>
   ) : null;
 
@@ -164,24 +166,24 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
       <InspectorSection
         id="scheduled-tasks"
         icon={CalendarClock}
-        title="定时任务"
+        title={t('ws.schedSec.title')}
         defaultOpen={defaultOpen}
         openSignal={focusSchedulesSeq}
         subtitle={
           activeBot
-            ? `${activeBot.name} 专属计划 · 完成自动通知主对话`
-            : '每个 Bot 独立的周期与单次计划'
+            ? t('ws.schedSec.subtitleWithBot', { name: activeBot.name })
+            : t('ws.schedSec.subtitleAnon')
         }
         collapsedSummary={collapsedSummaryNode}
         badge={
           runningCount > 0 ? (
             <span className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-700 dark:text-sky-300 tabular-nums whitespace-nowrap shrink-0">
               <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse shrink-0" />
-              <span>{runningCount} 执行中</span>
+              <span>{t('ws.schedSec.runningBadge', { count: runningCount })}</span>
             </span>
           ) : enabledCount > 0 ? (
             <span className="text-[11px] font-mono font-medium text-emerald-700 dark:text-emerald-300 tabular-nums whitespace-nowrap shrink-0">
-              {enabledCount}/{botSchedules.length} 启用
+              {t('ws.schedSec.enabledBadge', { enabled: enabledCount, total: botSchedules.length })}
             </span>
           ) : (
             <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums whitespace-nowrap shrink-0">
@@ -195,7 +197,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
             <div className="flex items-center justify-between gap-2 py-0.5">
               <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-[var(--text-muted)]">
                 <CalendarClock className="w-3 h-3 text-[var(--text-muted)] opacity-60 shrink-0" />
-                <span className="truncate">暂无定时任务</span>
+                <span className="truncate">{t('ws.schedSec.empty')}</span>
               </div>
               {createScheduleButton}
             </div>
@@ -204,8 +206,8 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <div className="text-[10.5px] text-[var(--text-muted)] truncate tabular-nums">
                   {earliestNext
-                    ? `最近触发：${formatRelativeCountdown(earliestNext, nowMs)}（${formatShortScheduleTime(earliestNext)}）`
-                    : '当前全部已暂停或已结束'}
+                    ? t('ws.schedSec.lastTriggeredRange', { countdown: formatRelativeCountdown(earliestNext, nowMs), time: formatShortScheduleTime(earliestNext) })
+                    : t('ws.schedSec.allPausedOrDone')}
                 </div>
                 {createScheduleButton}
               </div>
@@ -245,7 +247,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                                 onViewClick(schedule);
                               }
                             },
-                            'aria-label': `查看定时任务「${schedule.title}」详情`,
+                            'aria-label': t('ws.schedSec.openDetailAria', { title: schedule.title }),
                           }
                         : {})}
                       className={`block w-full text-left space-y-1 rounded-[var(--radius-xs)] ${
@@ -262,11 +264,11 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                           </h5>
                           {schedule.createdBy === 'bot' && (
                             <span
-                              title="由智能体自动创建"
+                              title={t('ws.schedSec.botCreatedTitle')}
                               className="inline-flex items-center gap-0.5 text-[var(--text-muted)] text-[10px] shrink-0"
                             >
                               <Bot className="w-2.5 h-2.5" />
-                              <span>自建</span>
+                              <span>{t('ws.schedSec.botCreatedBadge')}</span>
                             </span>
                           )}
                         </div>
@@ -302,18 +304,18 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                               {formatRelativeCountdown(schedule.nextRunAt, nowMs)}
                             </span>
                           ) : isRunning ? (
-                            <span className="text-sky-600 dark:text-sky-400"> · 执行中</span>
+                            <span className="text-sky-600 dark:text-sky-400">{t('ws.schedSec.runningInlineSpaced')}</span>
                           ) : (
                             <span className="text-[var(--text-muted)]">
                               {' · '}
-                              {state === 'finished' ? '已结束' : '已暂停'}
+                              {state === 'finished' ? t('ws.schedSec.finishedTag') : t('ws.schedSec.pausedTag')}
                             </span>
                           )}
                         </div>
 
                         {onViewClick && (
                           <span className="inline-flex items-center gap-0.5 text-[10.5px] text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors shrink-0">
-                            <span>查看详情</span>
+                            <span>{t('ws.schedSec.viewDetails')}</span>
                             <ChevronRight className="w-3 h-3" />
                           </span>
                         )}
@@ -327,9 +329,9 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                       ) : (
                         <p className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)] tabular-nums">
                           <span className="truncate">
-                            上次：{renderLastOutcome(schedule)}
+                            {t('ws.schedSec.lastPrefix')}{renderLastOutcome(schedule)}
                           </span>
-                          <span className="shrink-0">共 {schedule.runCount} 次</span>
+                          <span className="shrink-0">{t('ws.schedSec.totalCount', { count: schedule.runCount })}</span>
                         </p>
                       )}
                     </div>
@@ -344,72 +346,72 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                     <div className="flex items-center justify-between pt-0.5">
                       <div className="flex items-center gap-1">
                         {isRunning ? (
-                          <Hint label="停止当前正在运行的实例">
+                          <Hint label={t('ws.schedSec.stopHint')}>
                             <button
                               type="button"
                               disabled={isBusy}
-                              aria-label="停止本次运行"
+                              aria-label={t('ws.schedSec.stopAria')}
                               onClick={() => void runAction(schedule.id, () => onCancelRun(schedule.id))}
                               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/15 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                             >
                               <Square className="w-2.5 h-2.5 fill-current shrink-0" />
-                              <span>停止</span>
+                              <span>{t('ws.schedSec.stopBtn')}</span>
                             </button>
                           </Hint>
                         ) : (
-                          <Hint label="立即触发执行一次（完成后通知主对话）">
+                          <Hint label={t('ws.schedSec.runNowHint')}>
                             <button
                               type="button"
                               disabled={isBusy}
-                              aria-label="立即运行"
+                              aria-label={t('ws.schedSec.runNowAria')}
                               onClick={() => void runAction(schedule.id, () => onRunNow(schedule.id))}
                               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                             >
                               <Play className="w-2.5 h-2.5 shrink-0" />
-                              <span>运行</span>
+                              <span>{t('ws.schedSec.runBtn')}</span>
                             </button>
                           </Hint>
                         )}
 
-                        <Hint label={schedule.enabled ? '暂停自动触发' : '恢复自动触发'}>
+                        <Hint label={schedule.enabled ? t('ws.schedSec.pauseHint') : t('ws.schedSec.resumeHint')}>
                           <button
                             type="button"
                             disabled={isBusy}
-                            aria-label={schedule.enabled ? '暂停任务' : '恢复任务'}
+                            aria-label={schedule.enabled ? t('ws.schedSec.pauseAria') : t('ws.schedSec.resumeAria')}
                             onClick={() => handleToggle(schedule)}
                             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                           >
                             <Pause className="w-2.5 h-2.5 shrink-0" />
-                            <span>{schedule.enabled ? '暂停' : '恢复'}</span>
+                            <span>{schedule.enabled ? t('ws.schedSec.pauseBtn') : t('ws.schedSec.resumeBtn')}</span>
                           </button>
                         </Hint>
                       </div>
 
                       <div className="flex items-center gap-0.5">
-                        <Hint label="查看历史运行记录与后台日志">
+                        <Hint label={t('ws.schedSec.runsHint')}>
                           <button
                             type="button"
-                            aria-label="查看历史运行记录"
+                            aria-label={t('ws.schedSec.runsAria')}
                             onClick={() => onOpenRuns(schedule)}
                             className="w-5 h-5 rounded-[var(--radius-xs)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                           >
                             <History className="w-3 h-3" />
                           </button>
                         </Hint>
-                        <Hint label="编辑定时任务">
+                        <Hint label={t('ws.schedSec.editAria')}>
                           <button
                             type="button"
-                            aria-label="编辑定时任务"
+                            aria-label={t('ws.schedSec.editAria')}
                             onClick={() => onEditClick(schedule)}
                             className="w-5 h-5 rounded-[var(--radius-xs)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                           >
                             <Pencil className="w-3 h-3" />
                           </button>
                         </Hint>
-                        <Hint label="删除定时任务">
+                        <Hint label={t('ws.schedSec.deleteAria')}>
                           <button
                             type="button"
-                            aria-label="删除定时任务"
+                            aria-label={t('ws.schedSec.deleteAria')}
                             onClick={() => setDeletingSchedule(schedule)}
                             className="w-5 h-5 rounded-[var(--radius-xs)] flex items-center justify-center text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                           >
@@ -433,13 +435,13 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
           if (!open) setDeletingSchedule(null);
         }}
         variant="danger"
-        title="删除定时任务？"
+        title={t('ws.schedSec.deleteTitle')}
         description={
           deletingSchedule
-            ? `确认删除「${deletingSchedule.title}」（${deletingSchedule.scheduleSummary}）？删除后将不再自动触发，历史通知消息仍保留在聊天记录中。`
+            ? t('ws.schedSec.deleteDesc', { title: deletingSchedule.title, summary: deletingSchedule.scheduleSummary })
             : ''
         }
-        confirmText="确认删除"
+        confirmText={t('ws.schedSec.confirmDelete')}
         loading={deletingLoading}
         onConfirm={async () => {
           if (!deletingSchedule) return;

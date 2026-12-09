@@ -1,4 +1,5 @@
 import { api } from './api';
+import { t } from './i18n';
 
 export interface ProviderAuthMethodOption {
   type: 'oauth' | 'api_key';
@@ -35,47 +36,15 @@ export interface ProviderAuthSnapshot {
 /** ChatGPT Direct 卡独立管理，裸 `openai` 不走此 OAuth 入口，避免同一授权出现两个入口。 */
 const DIRECT_CARD_EXCLUDED = new Set(['openai', 'chatgpt-subscription']);
 
-const SUBSCRIPTION_META: Record<string, { title: string; subtitle: string; order: number }> = {
-  anthropic: {
-    title: 'Anthropic (Claude Pro/Max)',
-    subtitle: '使用 Claude Pro / Max 订阅额度（浏览器授权或复制授权码）',
-    order: 0,
-  },
-  'openai-codex': {
-    title: 'OpenAI Codex',
-    subtitle: 'ChatGPT Plus / Pro 设备验证码登录（无需 1455 端口）',
-    order: 1,
-  },
-  'github-copilot': {
-    title: 'GitHub Copilot',
-    subtitle: 'GitHub Copilot 订阅账号（设备验证码授权）',
-    order: 2,
-  },
-  'kimi-coding': {
-    title: 'Kimi Code',
-    subtitle: 'Kimi Code 编程订阅账号（设备验证码授权）',
-    order: 3,
-  },
-  xai: {
-    title: 'xAI (Grok)',
-    subtitle: 'SuperGrok / X Premium 订阅账号（设备验证码授权）',
-    order: 4,
-  },
-  meta: {
-    title: 'Meta AI',
-    subtitle: 'Meta Muse 订阅账号授权',
-    order: 5,
-  },
-  openrouter: {
-    title: 'OpenRouter OAuth',
-    subtitle: '通过 OpenRouter 官网授权一键生成实例凭据',
-    order: 6,
-  },
-  radius: {
-    title: 'Pi Radius',
-    subtitle: 'Pi Radius 托管网关账号授权',
-    order: 7,
-  },
+const SUBSCRIPTION_META: Record<string, { title: string; order: number }> = {
+  anthropic: { title: 'Anthropic (Claude Pro/Max)', order: 0 },
+  'openai-codex': { title: 'OpenAI Codex', order: 1 },
+  'github-copilot': { title: 'GitHub Copilot', order: 2 },
+  'kimi-coding': { title: 'Kimi Code', order: 3 },
+  xai: { title: 'xAI (Grok)', order: 4 },
+  meta: { title: 'Meta AI', order: 5 },
+  openrouter: { title: 'OpenRouter OAuth', order: 6 },
+  radius: { title: 'Pi Radius', order: 7 },
 };
 
 export interface SubscriptionDisplayInfo {
@@ -89,21 +58,32 @@ export interface SubscriptionDisplayInfo {
 export function subscriptionDisplay(provider: ProviderAuthMethod): SubscriptionDisplayInfo | undefined {
   const oauthMethod = provider.methods.find((m) => m.type === 'oauth');
   if (!oauthMethod) return undefined;
+  const subKeyMap: Record<string, string> = {
+    anthropic: 'lib.auth.sub.anthropic',
+    'openai-codex': 'lib.auth.sub.openaiCodex',
+    'github-copilot': 'lib.auth.sub.copilot',
+    'kimi-coding': 'lib.auth.sub.kimi',
+    xai: 'lib.auth.sub.xai',
+    meta: 'lib.auth.sub.meta',
+    openrouter: 'lib.auth.sub.openrouter',
+    radius: 'lib.auth.sub.radius',
+  };
   const meta = SUBSCRIPTION_META[provider.providerId];
   const isSubscription = oauthMethod.isSubscription === true;
+  const subKey = subKeyMap[provider.providerId];
   return {
     title: meta?.title || provider.name || oauthMethod.name || provider.providerId,
-    subtitle: meta?.subtitle || oauthMethod.loginLabel || oauthMethod.name,
+    subtitle: subKey ? t(subKey as Parameters<typeof t>[0]) : (oauthMethod.loginLabel || oauthMethod.name),
     isSubscription,
     actionLabel: provider.credentialType === 'oauth'
-      ? '重新授权'
-      : (isSubscription ? '登录订阅' : '账号登录'),
+      ? t('lib.auth.reauth')
+      : (isSubscription ? t('lib.auth.signInSub') : t('lib.auth.signInAcct')),
     oauthMethod,
   };
 }
 
 export function authProviderLabel(providerId: string, methods: readonly ProviderAuthMethod[]): string {
-  if (providerId === 'chatgpt-subscription') return 'ChatGPT 订阅';
+  if (providerId === 'chatgpt-subscription') return t('lib.auth.chatgptSub');
   const meta = SUBSCRIPTION_META[providerId];
   if (meta) return meta.title;
   const found = methods.find((m) => m.providerId === providerId);
@@ -171,7 +151,7 @@ export class ProviderAuthAttempt {
     return snapshot;
   }
   async answer(stepId: string, value: string): Promise<void> {
-    if (!this.id || this.disposed) throw new Error('授权已结束');
+    if (!this.id || this.disposed) throw new Error(t('lib.auth.flowEnded'));
     await this.client.answer(this.id, stepId, value);
   }
   async cancel(): Promise<void> {
@@ -197,10 +177,12 @@ export function safeAuthorizationUrl(input: string): string | undefined {
 export function authPollDelay(visible: boolean, running: boolean): number | undefined {
   return visible && running ? 1500 : undefined;
 }
-export const authStateText: Record<ProviderAuthSnapshot['state'], string> = {
-  running: '授权进行中…',
-  succeeded: '授权成功，模型目录已刷新',
-  failed: '授权失败。请重试；凭据可能已写入，必要时断开后重新登录。',
-  cancelled: '已请求取消；取消不回滚已写入的凭据，可使用断开/登出清除。',
-  expired: '授权已过期，请重新开始。',
-};
+export function getAuthStateText(state: ProviderAuthSnapshot['state']): string {
+  switch (state) {
+    case 'running': return t('lib.auth.stateRunning');
+    case 'succeeded': return t('lib.auth.stateSucceeded');
+    case 'failed': return t('lib.auth.stateFailed');
+    case 'cancelled': return t('lib.auth.stateCancelled');
+    case 'expired': return t('lib.auth.stateExpired');
+  }
+}

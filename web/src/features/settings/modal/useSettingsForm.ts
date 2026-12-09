@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../../lib/api';
+import { t } from '../../../lib/i18n';
 import { setBots as setGlobalBots } from '../../../app/appStore';
 import type {
   BackupStatusPayload,
@@ -113,7 +114,7 @@ export function useSettingsForm({
       );
     } catch (err) {
       // 设置读不到也要能把弹窗打开，至少让用户看到失败原因。
-      setLoadError(err instanceof Error ? err.message : '读取设置失败');
+      setLoadError(err instanceof Error ? err.message : t('settings.save.readSettingsFailed'));
       setPayload(null);
     } finally {
       setLoading(false);
@@ -132,7 +133,7 @@ export function useSettingsForm({
       setUploadsUsage(await api<UploadsUsagePayload>('/api/uploads/usage'));
     } catch (err) {
       setUploadsUsage(null);
-      setUploadsUsageError(err instanceof Error ? err.message : '读取附件占用失败');
+      setUploadsUsageError(err instanceof Error ? err.message : t('settings.save.readUploadsFailed'));
     }
   }, []);
 
@@ -144,13 +145,13 @@ export function useSettingsForm({
       setBackupState(await api<BackupStatusPayload>('/api/system/backup'));
     } catch (err) {
       setBackupState(null);
-      setBackupError(err instanceof Error ? err.message : '读取备份状态失败');
+      setBackupError(err instanceof Error ? err.message : t('settings.save.readBackupFailed'));
     }
     try {
       setTrash(await api<TrashPayload>('/api/trash'));
     } catch (err) {
       setTrash(null);
-      setTrashError(err instanceof Error ? err.message : '读取回收站失败');
+      setTrashError(err instanceof Error ? err.message : t('settings.save.readTrashFailed'));
     }
   }, []);
 
@@ -163,7 +164,7 @@ export function useSettingsForm({
         await api(`/api/trash/${encodeURIComponent(dirname)}/restore`, { method: 'POST' });
         await loadMaintenance();
       } catch (err) {
-        setTrashError(err instanceof Error ? err.message : '恢复失败');
+        setTrashError(err instanceof Error ? err.message : t('settings.save.restoreFailed'));
       } finally {
         setRestoring('');
       }
@@ -179,7 +180,7 @@ export function useSettingsForm({
       setSecurityPayload(sec);
       setSecurityDraft(sec.policy);
     } catch (err) {
-      setSecurityError(err instanceof Error ? err.message : '读取安全设置失败');
+      setSecurityError(err instanceof Error ? err.message : t('settings.save.readSecurityFailed'));
       setSecurityPayload(null);
       setSecurityDraft(null);
     } finally {
@@ -342,7 +343,7 @@ export function useSettingsForm({
       }
       const tokens = Math.round(Number(raw) * 1000);
       if (!Number.isFinite(tokens) || !Number.isInteger(tokens) || tokens <= 0) {
-        throw new Error(`${modelKey} 的阈值需要是正整数（k）`);
+        throw new Error(t('settings.validation.modelCompactionPositive', { modelKey }));
       }
       if (tokens !== current) patch[modelKey] = tokens;
     }
@@ -395,9 +396,9 @@ export function useSettingsForm({
     } catch (err) {
       // 409 = 要把附件保留天数调小，服务端问了一次；不是错误，是一句待确认的话。
       if ((err as { code?: string }).code === 'uploads.retention.confirm') {
-        setRetentionConfirm(err instanceof Error ? err.message : '确认要减少附件保留天数吗？');
+        setRetentionConfirm(err instanceof Error ? err.message : t('settings.save.confirmRetention'));
       } else {
-        setError(err instanceof Error ? err.message : '保存失败');
+        setError(err instanceof Error ? err.message : t('settings.save.failed'));
       }
     } finally {
       setSaving(false);

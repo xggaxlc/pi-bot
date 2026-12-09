@@ -17,6 +17,10 @@ import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 import { findMounts, findStaticImports } from './helpers/web-ast.js';
 import { assertSettingsTabWiring } from './helpers/settings-tabs.js';
 
+// 中文时间断言必须显式锁定 zh-Hans，不能依赖机器浏览器语言。
+const i18nForTest = await importWeb<{ setLocalePreference: (pref: string) => void }>('lib/i18n');
+i18nForTest.setLocalePreference('zh-Hans');
+
 const { UsageTab, UsageTabView } = await importWeb<{ UsageTab: any; UsageTabView: any }>(
   'features/settings/UsageTab',
 );

@@ -25,6 +25,7 @@ import {
   ToolStepIcon,
   useCopyFeedback,
 } from './ToolInvocationPanel';
+import { useI18n } from '../../lib/i18n';
 
 export interface ProcessStepDetailDialogProps {
   open: boolean;
@@ -46,6 +47,7 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
   items,
   initialIndex = 0,
 }) => {
+  const { t } = useI18n();
   const safeInitial = items.length > 0 ? Math.min(Math.max(0, initialIndex), items.length - 1) : 0;
   const [activeIndex, setActiveIndex] = useState(safeInitial);
   const [wrapOutput, setWrapOutput] = useState(true);
@@ -78,7 +80,7 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
   if (!item) return null;
 
   const isThinking = item.kind === 'thinking';
-  const titleText = isThinking ? '思考过程' : getToolLabel(item.toolName, resolvedArgs ?? item.toolArgs ?? item.toolArgsPreview);
+  const titleText = isThinking ? t('chat.stepDialog.thinking') : getToolLabel(item.toolName, resolvedArgs ?? item.toolArgs ?? item.toolArgsPreview);
   const durationText =
     item.status !== 'running' && item.status !== 'pending' ? formatProcessDuration(item.durationMs) : '';
   const hasMultiple = items.length > 1;
@@ -126,10 +128,10 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
       }
       description={
         hasMultiple
-          ? `第 ${activeIndex + 1} 步，共 ${items.length} 步`
+          ? t('chat.stepDialog.stepOfTotal', { index: activeIndex + 1, total: items.length })
           : isThinking
-            ? '完整思考推理记录'
-            : '工具调用参数与完整输出'
+            ? t('chat.stepDialog.thinkingSub')
+            : t('chat.stepDialog.toolSub')
       }
       subheader={
         <div className="flex items-center justify-between gap-2 px-5 py-2 border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_65%,var(--bg-surface))] flex-wrap">
@@ -143,7 +145,7 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
                   onClick={() => setActiveIndex((i) => Math.max(0, i - 1))}
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
-                  <span>上一步</span>
+                  <span>{t('chat.stepDialog.prev')}</span>
                 </Button>
                 <Button
                   variant="outline"
@@ -151,7 +153,7 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
                   disabled={activeIndex >= items.length - 1}
                   onClick={() => setActiveIndex((i) => Math.min(items.length - 1, i + 1))}
                 >
-                  <span>下一步</span>
+                  <span>{t('chat.stepDialog.next')}</span>
                   <ChevronRight className="w-3.5 h-3.5" />
                 </Button>
               </>
@@ -164,7 +166,7 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
               onClick={() => setWrapOutput((prev) => !prev)}
             >
               <WrapText className="w-3.5 h-3.5" />
-              <span>{wrapOutput ? '自动换行：开' : '自动换行：关'}</span>
+              <span>{wrapOutput ? t('chat.stepDialog.wrapOn') : t('chat.stepDialog.wrapOff')}</span>
             </Button>
             {copyAllPayload && (
               <Button
@@ -177,7 +179,7 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
                 ) : (
                   <Copy className="w-3.5 h-3.5" />
                 )}
-                <span>{copiedKey === 'modal-all' ? '已复制' : '复制全文'}</span>
+                <span>{copiedKey === 'modal-all' ? t('chat.copy.copied') : t('chat.copy.copyAll')}</span>
               </Button>
             )}
           </div>
@@ -186,7 +188,7 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
       footer={
         <div className="flex items-center justify-end gap-2 pb-safe">
           <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
-            关闭
+            {t('chat.preview.close')}
           </Button>
         </div>
       }
@@ -207,7 +209,7 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
               <div className="flex items-center gap-2 px-4 pb-2.5 text-[11px] text-[var(--text-muted)]">
                 <span>{argsNotice}</span>
                 <button type="button" onClick={retry} className="underline hover:opacity-80 cursor-pointer">
-                  重试
+                  {t('chat.md.retry')}
                 </button>
               </div>
             )}
@@ -216,7 +218,7 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
 
         {!isThinking && item.nestedTools && item.nestedTools.length > 0 && (
           <div className="px-4 py-3 bg-[var(--bg-surface)]">
-            <div className="text-[11px] font-medium text-[var(--text-secondary)] mb-1.5">子步骤记录</div>
+            <div className="text-[11px] font-medium text-[var(--text-secondary)] mb-1.5">{t('chat.stepDialog.substepsHeader')}</div>
             <NestedToolsList nestedTools={item.nestedTools} compact={false} />
           </div>
         )}
@@ -229,14 +231,14 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
               onClick={retry}
               className="underline hover:opacity-80 cursor-pointer"
             >
-              重试
+              {t('chat.md.retry')}
             </button>
           </div>
         ) : (
           <div className="px-4 py-3 space-y-2">
             {!isThinking && (
               <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] select-none">
-                <span>{item.failed ? '错误输出' : '输出结果'}</span>
+                <span>{item.failed ? t('chat.stepDialog.errorOutput') : t('chat.stepDialog.output')}</span>
                 {resolvedThinkingOrText.trim() && (
                   <button
                     type="button"
@@ -248,7 +250,7 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
                     ) : (
                       <Copy className="w-3 h-3" />
                     )}
-                    <span>{copiedKey === 'modal-output' ? '已复制' : '复制输出'}</span>
+                    <span>{copiedKey === 'modal-output' ? t('chat.copy.copied') : t('chat.stepDialog.copyOutput')}</span>
                   </button>
                 )}
               </div>
@@ -265,11 +267,11 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
               </pre>
             ) : loading ? (
               <div className="font-mono text-xs text-[var(--text-muted)] py-2">
-                {isThinking ? '正在加载思考内容…' : '正在加载完整输出…'}
+                {isThinking ? t('chat.stepDialog.loadingThinking') : t('chat.stepDialog.loadingOutput')}
               </div>
             ) : (
               <div className="text-xs text-[var(--text-muted)] py-1">
-                {isThinking ? '暂无可展示的思考内容' : '无输出结果'}
+                {isThinking ? t('chat.stepDialog.emptyThinking') : t('chat.stepDialog.emptyOutput')}
               </div>
             )}
           </div>

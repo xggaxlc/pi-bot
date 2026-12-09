@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { useI18n } from '../../../lib/i18n';
 import {
   CONTEXT_PILLS,
   formatContextPillLabel,
@@ -39,6 +40,7 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
   onRemoveModel,
   onModelChange,
 }) => {
+  const { t: tr } = useI18n();
   const [advancedOpenMap, setAdvancedOpenMap] = useState<Record<string, boolean>>({});
 
   const toggleAdvanced = (key: string) => {
@@ -49,9 +51,9 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
   <div className="pt-1">
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
       <div>
-        <h4 className="text-xs font-semibold text-[var(--text-primary)]">模型列表配置</h4>
+        <h4 className="text-xs font-semibold text-[var(--text-primary)]">{tr('prov.models.title')}</h4>
         <p className="text-[11px] text-[var(--text-muted)]">
-          自定义厂商需至少提供一个可用模型定义，支持从端点一键同步
+          {tr('prov.models.desc')}
         </p>
       </div>
       <div className="flex items-center gap-1.5 shrink-0 self-start sm:self-auto">
@@ -60,10 +62,10 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
           disabled={fetchingModels}
           onClick={onFetchModels}
           className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[var(--accent-brand-fill,var(--accent-brand))] bg-[var(--accent-brand-soft)] hover:bg-[var(--accent-brand-fill,var(--accent-brand))] hover:text-[var(--accent-brand-fg)] border border-[color-mix(in_srgb,var(--accent-brand)_28%,transparent)] rounded-[var(--radius-sm)] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-          title="向上游 Base URL 请求 /models 自动提取模型、上下文、最大输出与深度思考能力"
+          title={tr('prov.models.fetchTitle')}
         >
           <Sparkles className={`w-3 h-3 ${fetchingModels ? 'animate-spin' : ''} shrink-0`} />
-          <span>{fetchingModels ? '拉取中...' : '从接口拉取模型'}</span>
+          <span>{fetchingModels ? tr('prov.models.fetching') : tr('prov.models.fetchBtn')}</span>
         </button>
         <button
           type="button"
@@ -71,7 +73,7 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
           className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[var(--text-secondary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)] rounded-[var(--radius-sm)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
           <Plus className="w-3 h-3 shrink-0" />
-          <span>添加模型</span>
+          <span>{tr('prov.models.addBtn')}</span>
         </button>
       </div>
     </div>
@@ -102,14 +104,14 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
               <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                 <span className="text-[11px] font-semibold text-[var(--text-muted)] shrink-0">#{idx + 1}</span>
                 <span className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] font-mono text-[var(--text-secondary)]">
-                  {formatCompactTokens(model.contextWindow, '默认上下文')}
+                  {formatCompactTokens(model.contextWindow, tr('prov.models.defaultCtxPill'))}
                 </span>
                 {Number(model.maxTokens) > 0 && (
                   <span
                     className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] font-mono text-[var(--text-secondary)]"
-                    title={`最大输出: ${model.maxTokens} tokens`}
+                    title={tr('prov.models.maxOutTip', { tokens: model.maxTokens ?? '' })}
                   >
-                    输出 {formatCompactTokens(model.maxTokens ?? '', '')}
+                    {tr('prov.models.maxOutBadge', { val: formatCompactTokens(model.maxTokens ?? '', '') })}
                   </span>
                 )}
                 {model.unknownMetadata && (
@@ -117,19 +119,19 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
                     type="button"
                     onClick={() => onModelChange(idx, 'unknownMetadata', false)}
                     className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer"
-                    title="点击标记为已核实"
+                    title={tr('prov.models.verifyTip')}
                   >
-                    能力待核实 · 点击确认
+                    {tr('prov.models.verifyBadge')}
                   </button>
                 )}
                 {model.vision && (
                   <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
-                    视觉
+                    {tr('prov.models.visionBadge')}
                   </span>
                 )}
                 {model.reasoning && (
                   <span className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/20 text-[10px] font-medium text-amber-700 dark:text-amber-300">
-                    思考{model.thinkingLevels && model.thinkingLevels.length > 0 ? ` · ${model.thinkingLevels.join('/')}` : ''}
+                    {tr('prov.models.thinkingBadge')}{model.thinkingLevels && model.thinkingLevels.length > 0 ? ` · ${model.thinkingLevels.join('/')}` : ''}
                   </span>
                 )}
               </div>
@@ -140,7 +142,7 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
                   onClick={() => toggleAdvanced(model.key)}
                   className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                 >
-                  <span>高级设置</span>
+                  <span>{tr('prov.models.advBtn')}</span>
                   {advOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
                 </button>
                 {models.length > 1 && (
@@ -148,7 +150,7 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
                     type="button"
                     onClick={() => onRemoveModel(idx)}
                     className="text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 p-0.5 rounded transition-colors cursor-pointer"
-                    title="删除此模型"
+                    title={tr('prov.models.delTip')}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -165,7 +167,7 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
                 spellCheck={false}
                 value={model.id}
                 onChange={(e) => onModelChange(idx, 'id', e.target.value)}
-                placeholder="模型 ID (如 opencode-go/deepseek-v4.1-flash)"
+                placeholder={tr('prov.models.idPh')}
                 className="w-full h-7 px-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] placeholder:font-sans focus:outline-none focus:border-[var(--border-strong)] font-mono"
               />
             </div>
@@ -175,7 +177,7 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-[11px] font-medium text-[var(--text-muted)] whitespace-nowrap shrink-0">
-                      上下文:
+                      {tr('prov.models.ctxLabel')}
                     </span>
                     <input
                       type="number"
@@ -207,7 +209,7 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
                         onChange={(e) => onModelChange(idx, 'vision', e.target.checked)}
                         className="rounded border-[var(--border-strong)] accent-[var(--accent-brand)] h-3.5 w-3.5 cursor-pointer"
                       />
-                      <span className="text-[11px] font-medium text-[var(--text-secondary)]">支持图片/视觉 (Vision)</span>
+                      <span className="text-[11px] font-medium text-[var(--text-secondary)]">{tr('prov.models.visionLabel')}</span>
                     </label>
 
                     <label className="flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 select-none">
@@ -217,7 +219,7 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
                         onChange={(e) => onModelChange(idx, 'reasoning', e.target.checked)}
                         className="rounded border-[var(--border-strong)] accent-[var(--accent-brand)] h-3.5 w-3.5 cursor-pointer"
                       />
-                      <span className="text-[11px] font-medium text-[var(--text-secondary)]">深度思考模型</span>
+                      <span className="text-[11px] font-medium text-[var(--text-secondary)]">{tr('prov.models.reasoningLabel')}</span>
                     </label>
                   </div>
                 </div>
@@ -227,7 +229,7 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
                     htmlFor={`model-max-tokens-${model.key}`}
                     className="text-[11px] font-medium text-[var(--text-muted)] whitespace-nowrap shrink-0"
                   >
-                    最大输出:
+                    {tr('prov.models.maxTokensLabel')}
                   </label>
                   <input
                     id={`model-max-tokens-${model.key}`}
@@ -235,18 +237,18 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
                     min={1}
                     value={model.maxTokens ?? ''}
                     onChange={(e) => onModelChange(idx, 'maxTokens', e.target.value)}
-                    placeholder="16384 (默认)"
+                    placeholder={tr('prov.models.maxTokensPh')}
                     className="w-28 h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--border-strong)]"
                   />
                   <span className="text-[10px] text-[var(--text-muted)]">
-                    留空将按底座默认 16384 发送，深度思考模型建议按上限填写
+                    {tr('prov.models.maxTokensHint')}
                   </span>
                 </div>
 
                 {model.thinkingLevels && model.thinkingLevels.length > 0 && (
                   <div className="flex items-center gap-1.5">
                     <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)]">
-                      支持档位: {model.thinkingLevels.join(', ')}
+                      {tr('prov.models.levelsBadge', { levels: model.thinkingLevels.join(', ') })}
                     </span>
                   </div>
                 )}

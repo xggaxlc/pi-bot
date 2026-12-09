@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SkillCatalog } from '../../types';
 import { api } from '../../lib/api';
 import { createSkillsCatalogGate, type CatalogLoadMode } from '../../lib/skillsCatalogGate';
+import { t } from '../../lib/i18n';
 
 export interface SkillsCatalogState {
   catalog: SkillCatalog | null;
@@ -70,7 +71,7 @@ export function useSkillsCatalog({
         setCatalog(result.value);
         onLoadedRef.current?.(result.value);
       } else {
-        setError(result.error instanceof Error ? result.error.message : '读取技能失败');
+        setError(result.error instanceof Error ? result.error.message : t('dialogs.botSkills.loadFailed'));
       }
     });
   }, []);

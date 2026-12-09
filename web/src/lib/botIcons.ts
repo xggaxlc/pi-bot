@@ -1,3 +1,4 @@
+import { tDynamic } from './i18n';
 import type { LucideIcon } from 'lucide-react';
 import {
   BarChart3,
@@ -64,6 +65,7 @@ export function getBotIcon(iconId?: string): LucideIcon {
 }
 
 export interface BotColorMeta {
+  id: string;
   value: string;
   label: string;
 }
@@ -73,16 +75,24 @@ export interface BotColorMeta {
  * 高饱和度、现代感强、与白色图标形成高对比度。
  */
 export const BOT_COLORS: BotColorMeta[] = [
-  { value: '#10b981', label: '翡翠绿' },
-  { value: '#0d9488', label: '极客青' },
-  { value: '#3b82f6', label: '科技蓝' },
-  { value: '#6366f1', label: '经典靛' },
-  { value: '#8b5cf6', label: '紫罗兰' },
-  { value: '#ec4899', label: '蔷薇粉' },
-  { value: '#f59e0b', label: '琥珀橙' },
-  { value: '#ef4444', label: '珊瑚红' },
-  { value: '#64748b', label: '钛极灰' },
-  { value: '#18181b', label: '暮夜黑' },
+  { id: 'emerald', value: '#10b981', label: '翡翠绿' },
+  { id: 'teal', value: '#0d9488', label: '极客青' },
+  { id: 'blue', value: '#3b82f6', label: '科技蓝' },
+  { id: 'indigo', value: '#6366f1', label: '经典靛' },
+  { id: 'violet', value: '#8b5cf6', label: '紫罗兰' },
+  { id: 'rose', value: '#ec4899', label: '蔷薇粉' },
+  { id: 'amber', value: '#f59e0b', label: '琥珀橙' },
+  { id: 'red', value: '#ef4444', label: '珊瑚红' },
+  { id: 'slate', value: '#64748b', label: '钛极灰' },
+  { id: 'zinc', value: '#18181b', label: '暮夜黑' },
 ];
 
 export const DEFAULT_BOT_COLOR = '#10b981';
+
+export function getBotIconLabel(id: string, fallback = ''): string {
+  return tDynamic(`dialogs.botIcons.${id}`, fallback);
+}
+
+export function getBotColorLabel(id: string, fallback = ''): string {
+  return tDynamic(`dialogs.botColors.${id}`, fallback);
+}

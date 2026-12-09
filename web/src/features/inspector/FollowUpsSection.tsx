@@ -3,6 +3,7 @@ import { AlarmClock, Clock, Loader2, X } from 'lucide-react';
 import type { FollowUpView } from '../../types';
 import { formatFollowUpCountdown, formatFollowUpTime } from '../chat/area/FollowUpPanel';
 import { InspectorSection } from './InspectorSection';
+import { useI18n } from '../../lib/i18n';
 
 export interface FollowUpsSectionProps {
   followUps: FollowUpView[];
@@ -16,6 +17,7 @@ export const FollowUpsSection: React.FC<FollowUpsSectionProps> = ({
   nowMs: controlledNowMs,
   onCancelFollowUp,
 }) => {
+  const { t } = useI18n();
   const [tickNow, setTickNow] = useState(() => controlledNowMs ?? Date.now());
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -64,7 +66,7 @@ export const FollowUpsSection: React.FC<FollowUpsSectionProps> = ({
       await onCancelFollowUp(id);
     } catch (err: unknown) {
       if (mountedRef.current) {
-        setError(err instanceof Error ? err.message : '取消跟进提醒失败');
+        setError(err instanceof Error ? err.message : t('ws.followup.cancelFailed'));
       }
     } finally {
       if (mountedRef.current) {
@@ -77,18 +79,18 @@ export const FollowUpsSection: React.FC<FollowUpsSectionProps> = ({
     <InspectorSection
       id="follow-ups"
       icon={AlarmClock}
-      title="跟进提醒"
+      title={t('ws.followup.title')}
       defaultOpen={true}
-      subtitle="Bot 设置的一次性会话唤醒 · 升级重启不丢失"
+      subtitle={t('ws.followup.subtitle')}
       collapsedSummary={
         <span className="tabular-nums text-amber-700 dark:text-amber-300 font-medium">
-          下次：{earliestCountdown}（{earliestTime}）
+          {t('ws.followup.nextCollapsed', { countdown: earliestCountdown, time: earliestTime })}
         </span>
       }
       badge={
         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-300 tabular-nums whitespace-nowrap shrink-0">
           <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
-          <span>{sorted.length} 待触发</span>
+          <span>{t('ws.followup.pendingBadge', { count: sorted.length })}</span>
         </span>
       }
     >
@@ -123,11 +125,11 @@ export const FollowUpsSection: React.FC<FollowUpsSectionProps> = ({
                     type="button"
                     disabled={busy}
                     onClick={() => void handleCancel(item.id)}
-                    aria-label={`取消跟进提醒：${item.reason}`}
+                    aria-label={t('ws.followup.cancelAria', { reason: item.reason })}
                     className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-50"
                   >
                     {itemBusy ? <Loader2 className="w-2.5 h-2.5 animate-spin" /> : <X className="w-2.5 h-2.5" />}
-                    <span>取消</span>
+                    <span>{t('common.cancel')}</span>
                   </button>
                 ) : null}
               </div>

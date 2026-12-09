@@ -2,6 +2,7 @@ import React from 'react';
 import { Pencil } from 'lucide-react';
 import { useSlice } from '../store/useStore';
 import type { BotConfig } from '../types';
+import { useI18n } from '../lib/i18n';
 import { DialogShell } from '../ui/DialogShell';
 import { Button } from '../ui/Button';
 import { BasicInfoTab } from '../features/bot-editor/BasicInfoTab';
@@ -35,6 +36,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   onOpenMemory,
   memoryRefreshSeq = 0,
 }) => {
+  const { t } = useI18n();
   const form = useEditBotForm({ bot, open, onOpenChange, onSaved, memoryRefreshSeq });
   const acpAgents = useSlice((state) => state.session.acpAgents);
   const boundAcp = bot?.acpAgentId ? acpAgents.find((agent) => agent.id === bot.acpAgentId) : undefined;
@@ -53,15 +55,15 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
           <span className="w-7 h-7 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-primary)]">
             <Pencil className="w-3.5 h-3.5" />
           </span>
-          <span>编辑 Bot</span>
+          <span>{t('dialogs.editBot.title')}</span>
         </span>
       }
-      description={<span id="edit-bot-description">按分区配置基础信息、人设记忆、模型运行与安全技能。ID 不可修改。</span>}
+      description={<span id="edit-bot-description">{t('dialogs.editBot.desc')}</span>}
       subheader={
         <div className="px-4 sm:px-5 py-2 border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_70%,transparent)]">
           <div
             role="tablist"
-            aria-label="编辑 Bot 分区"
+            aria-label={t('dialogs.editBot.tabsAria')}
             className="grid grid-cols-4 gap-1 p-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]"
           >
             {EDIT_BOT_TABS.map((item, idx) => {
@@ -88,8 +90,8 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                   }`}
                 >
                   <Icon className="hidden sm:inline-block w-3.5 h-3.5 shrink-0" />
-                  <span className="sm:hidden truncate">{item.shortLabel}</span>
-                  <span className="hidden sm:inline truncate">{item.label}</span>
+                  <span className="sm:hidden truncate">{t(item.shortLabelKey)}</span>
+                  <span className="hidden sm:inline truncate">{t(item.labelKey)}</span>
                   {item.id === 'security' && form.skills && form.skills.counts.private > 0 && (
                     <span className="hidden sm:inline-flex items-center justify-center rounded-full bg-[var(--bg-surface-2)] px-1.5 py-0 text-[10px] font-mono text-[var(--text-secondary)]">
                       {form.skills.counts.private}
@@ -115,7 +117,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
               size="sm"
               onClick={() => onOpenChange(false)}
             >
-              取消
+              {t('common.cancel')}
             </Button>
             <Button
               type="submit"
@@ -125,7 +127,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
               loading={form.saving}
               disabled={form.loading}
             >
-              {form.saving ? '保存中…' : '保存'}
+              {form.saving ? t('common.saving') : t('common.save')}
             </Button>
           </div>
         </div>
@@ -133,7 +135,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
     >
       <form id="edit-bot-form" noValidate onSubmit={form.handleSubmit} className="text-xs pb-2">
         {form.loading ? (
-          <p className="py-12 text-center text-[var(--text-muted)]">正在读取…</p>
+          <p className="py-12 text-center text-[var(--text-muted)]">{t('dialogs.editBot.loading')}</p>
         ) : (
           <>
             <BasicInfoTab

@@ -37,6 +37,7 @@ import {
   sortSidebarGroups,
   unreadOfBot,
 } from './sidebarHelpers';
+import { useI18n } from '../../lib/i18n';
 import { computeOverlayTop } from './sidebarDragOverlay';
 import { useSidebarDialogs } from './useSidebarDialogs';
 import { useSidebarDrag } from './useSidebarDrag';
@@ -172,15 +173,16 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [desktopCollapsed, setDesktopCollapsed] = useState(false);
+  const { t } = useI18n();
   const notif = useNotificationSettings();
 
   const notifUnavailable =
     notif.support === 'insecure' || notif.support === 'unsupported' || notif.support === 'denied';
   const notifLabel = notif.active
-    ? '关闭浏览器通知'
+    ? t('sidebar.notif.disable')
     : notifUnavailable
-      ? '浏览器通知不可用（点击查看说明）'
-      : '开启浏览器通知';
+      ? t('sidebar.notif.unavailable')
+      : t('sidebar.notif.enable');
   const handleToggleNotifications = () => {
     if (notif.active) {
       disableNotifications();
@@ -311,7 +313,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] cursor-pointer hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] outline-none"
               >
                 <Download className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                <span>导出智能体</span>
+                <span>{t('sidebar.menu.export')}</span>
               </DropdownMenu.Item>
 
               <DropdownMenu.CheckboxItem
@@ -324,7 +326,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 ) : (
                   <LockOpen aria-hidden="true" className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                 )}
-                <span>锁定</span>
+                <span>{t('sidebar.menu.lock')}</span>
               </DropdownMenu.CheckboxItem>
 
               <DropdownMenu.Item
@@ -339,8 +341,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               >
                 <Trash2 className="w-3.5 h-3.5 shrink-0" />
                 <span>
-                  删除智能体
-                  {bot.locked && <span className="block text-[10px]">已锁定 · 取消锁定后可删除</span>}
+                  {t('sidebar.menu.delete')}
+                  {bot.locked && <span className="block text-[10px]">{t('sidebar.menu.lockedHint')}</span>}
                 </span>
               </DropdownMenu.Item>
             </>
@@ -430,7 +432,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           onOpenSettings={onOpenSettings}
           onCloseMobile={onCloseMobile}
           versionButton={
-            <Hint label={hasUpdate ? '有新版本可更新 · 查看版本信息与更新' : '查看版本信息与更新'}>
+            <Hint label={hasUpdate ? t('sidebar.version.updateAvailable') : t('sidebar.version.view')}>
               <button
                 type="button"
                 onClick={() => {
@@ -445,7 +447,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-xs flex-shrink-0" />
                 {!desktopCollapsed && (
                   <span className="font-mono text-[11px] font-medium text-[var(--text-secondary)] group-hover:text-[var(--text-primary)] transition-colors">
-                    {version ? (version.startsWith('v') ? version : `v${version}`) : '已连接'}
+                    {version ? (version.startsWith('v') ? version : `v${version}`) : t('sidebar.connected')}
                   </span>
                 )}
                 {/* 角标只是提示，点击行为与版本号一致（进入关于页由用户自己决定升不升）。 */}
@@ -457,7 +459,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
         {/* 删除智能体确认弹窗（R-17 段 3 / D209）：懒加载；里面那个「连对话一起删」的勾选**默认不勾** */}
         {botToDelete ? (
-          <Suspense fallback={<ModalSkeleton label="正在加载删除确认…" />}>
+          <Suspense fallback={<ModalSkeleton label={t('sidebar.loading.delete')} />}>
             <DeleteBotDialog
               open={botToDeletePresence.visible}
               onOpenChange={(open) => {
@@ -471,7 +473,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
         {/* 导出智能体（R-17 段 3 / D209）：懒加载；文件名用服务端 `Content-Disposition` 里的那个 */}
         {botToExport ? (
-          <Suspense fallback={<ModalSkeleton label="正在准备导出…" />}>
+          <Suspense fallback={<ModalSkeleton label={t('sidebar.loading.export')} />}>
             <ExportBotDialog
               open={botToExportPresence.visible}
               onOpenChange={(open) => {
@@ -484,7 +486,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
         {/* 重命名分组弹窗（首屏还债第二轮：点开才加载，perf/web-headroom） */}
         {onRenameGroup && groupToRename ? (
-          <Suspense fallback={<ModalSkeleton label="正在加载分组信息…" />}>
+          <Suspense fallback={<ModalSkeleton label={t('sidebar.loading.group')} />}>
             <GroupNameModal
               open={groupToRenamePresence.visible}
               onOpenChange={(open) => {
@@ -506,9 +508,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           onOpenChange={(open) => {
             if (!open) setGroupToDelete(null);
           }}
-          title={`删除分组「${groupToDelete?.name}」`}
-          description="确定要删除此文件夹/分组吗？删除后，该分组下的所有智能体会自动移至「全部智能体」，智能体本身不会被删除。"
-          confirmText="确认删除"
+          title={t('sidebar.deleteGroup.title', { name: groupToDelete?.name ?? '' })}
+          description={t('sidebar.deleteGroup.desc')}
+          confirmText={t('sidebar.deleteGroup.confirm')}
           onConfirm={async () => {
             if (groupToDelete && onDeleteGroup) {
               await onDeleteGroup(groupToDelete.id);
@@ -520,7 +522,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
       {drag.activeDrag && (() => {
         const hintTone = drag.dropPreview?.hintTone ?? 'neutral';
-        const hintText = drag.dropPreview?.hintLabel ?? '上下拖动调整位置';
+        const hintText = drag.dropPreview?.hintLabel ?? t('sidebar.drag.defaultHint');
         const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1024;
         const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
         const sidebarRight = drag.activeDrag.containerRight ?? 266;

@@ -1,3 +1,5 @@
+import { t as translate } from './i18n';
+
 /**
  * 定时任务的三档送达方式（D220）：创建 / 编辑弹窗、设置页、聊天里的汇报卡片共用这一份文案。
  *
@@ -17,6 +19,14 @@ export const SCHEDULE_DELIVER_OPTIONS: readonly { value: ScheduleDeliver; label:
 ];
 
 /** 新建计划的缺省（与后端 `RoutineService.create` 一致）。 */
+export function getScheduleDeliverOptions(): readonly { value: ScheduleDeliver; label: string; hint: string }[] {
+  return [
+    { value: 'if_needed', label: translate('ws.sched.deliver.ifNeededLabel'), hint: translate('ws.sched.deliver.ifNeededHint') },
+    { value: 'wake', label: translate('ws.sched.deliver.wakeLabel'), hint: translate('ws.sched.deliver.wakeHint') },
+    { value: 'card', label: translate('ws.sched.deliver.cardLabel'), hint: translate('ws.sched.deliver.cardHint') },
+  ];
+}
+
 export const DEFAULT_SCHEDULE_DELIVER: ScheduleDeliver = 'if_needed';
 
 /** 读到的值 → 三档之一；不认识按 `wake`（与后端读库同一条口径）。 */
@@ -29,8 +39,8 @@ export function normalizeScheduleDeliver(deliver?: string | null): ScheduleDeliv
  * 缺省（旧 entry 没有 `deliver`）返回空串 —— 调用方不渲染那一行。
  */
 export function reportDeliverLabel(deliver?: string | null): string {
-  if (deliver === 'if_needed') return '有问题才通知 · 已送到聊天并让 Bot 跟进';
-  if (deliver === 'wake') return '送到聊天并让 Bot 跟进';
-  if (deliver === 'card') return '直接送到聊天';
+  if (deliver === 'if_needed') return translate('ws.sched.report.ifNeeded');
+  if (deliver === 'wake') return translate('ws.sched.report.wake');
+  if (deliver === 'card') return translate('ws.sched.report.card');
   return '';
 }

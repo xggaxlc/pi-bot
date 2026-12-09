@@ -3,6 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import { modelVisibilityKey, parseVisibleModels, VISIBLE_MODELS_SETTING } from '../../../../../src/contracts/model-visibility.js';
 import { setGlobalSettingsValues } from '../../../app/appStore';
 import { api } from '../../../lib/api';
+import { t as translate, useI18n } from '../../../lib/i18n';
 import { groupModelOptions } from '../../../lib/modelGroups';
 import { modelLabel } from '../../../lib/modelIdentity';
 import { useSlice } from '../../../store/useStore';
@@ -10,10 +11,9 @@ import type { SettingsPayload } from '../../../types';
 import { Button } from '../../../ui/Button';
 import { ConfirmDialog } from '../../dialogs/ConfirmDialog';
 
-export const CLEAR_ALL_TITLE = '清空全部勾选？';
-export const CLEAR_ALL_DESCRIPTION =
-  '清空后聊天菜单将不显示任何模型（正在使用的模型仍会出现在菜单顶部），可用「显示全部（含新模型）」恢复。';
-export const CLEAR_ALL_CONFIRM_TEXT = '确认清空';
+export const CLEAR_ALL_TITLE = translate('prov.vis.clearAllTitle');
+export const CLEAR_ALL_DESCRIPTION = translate('prov.vis.clearAllDesc');
+export const CLEAR_ALL_CONFIRM_TEXT = translate('prov.vis.clearAllConfirm');
 
 interface ClearVisibleModelsProps {
   disabled?: boolean;
@@ -37,15 +37,16 @@ export function ClearVisibleModels({
   onPendingChange,
   onConfirmClear,
 }: ClearVisibleModelsProps) {
+  const { t } = useI18n();
   return (
     <>
-      <Button size="xs" variant="ghost" disabled={disabled} onClick={onRequestClear}>清空勾选</Button>
+      <Button size="xs" variant="ghost" disabled={disabled} onClick={onRequestClear}>{t('prov.vis.clearBtn')}</Button>
       <ConfirmDialog
         open={pending}
         onOpenChange={onPendingChange}
-        title={CLEAR_ALL_TITLE}
-        description={CLEAR_ALL_DESCRIPTION}
-        confirmText={CLEAR_ALL_CONFIRM_TEXT}
+        title={t('prov.vis.clearAllTitle')}
+        description={t('prov.vis.clearAllDesc')}
+        confirmText={t('prov.vis.clearAllConfirm')}
         variant="warning"
         onConfirm={onConfirmClear}
       />
@@ -54,6 +55,7 @@ export function ClearVisibleModels({
 }
 
 export function ModelVisibilitySettings() {
+  const { t } = useI18n();
   const models = useSlice((state) => state.session.models);
   const saved = useSlice((state) => state.session.globalSettings[VISIBLE_MODELS_SETTING]);
   const [draft, setDraft] = useState<Set<string> | null>();
@@ -103,7 +105,7 @@ export function ModelVisibilitySettings() {
       setDraft(undefined);
       setSavedNotice(true);
     } catch (error) {
-      setError(error instanceof Error ? error.message : '保存模型显示设置失败');
+      setError(error instanceof Error ? error.message : t('prov.vis.saveErr'));
     } finally {
       setSaving(false);
     }
@@ -112,18 +114,18 @@ export function ModelVisibilitySettings() {
   return (
     <details className="group rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-xs sm:p-4">
       <summary className="flex cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
-        <span className="text-sm font-semibold text-[var(--text-primary)]">聊天菜单显示模型</span>
-        <span className="ml-auto text-[var(--text-muted)]">显示 {count} / {modelKeys.length}</span>
+        <span className="text-sm font-semibold text-[var(--text-primary)]">{t('prov.vis.summaryTitle')}</span>
+        <span className="ml-auto text-[var(--text-muted)]">{t('prov.vis.summaryCount', { count, total: modelKeys.length })}</span>
         <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-[var(--text-muted)] group-open:rotate-180" />
       </summary>
       <div className="mt-3 space-y-3 border-t border-[var(--border-subtle)] pt-3">
-        <p className="text-[var(--text-secondary)]">勾选要在聊天菜单中显示的模型。隐藏模型后，正在使用它的对话仍可继续，菜单里也会保留当前在用的那一个。</p>
+        <p className="text-[var(--text-secondary)]">{t('prov.vis.intro')}</p>
         <search>
           <input
             type="search"
             name="visible-models-search"
-            aria-label="搜索显示设置中的模型"
-            placeholder="搜索模型或厂商"
+            aria-label={t('prov.vis.searchAria')}
+            placeholder={t('prov.vis.searchPh')}
             autoComplete="off"
             autoCorrect="off"
             autoCapitalize="none"
@@ -142,11 +144,11 @@ export function ModelVisibilitySettings() {
             onPendingChange={setClearPending}
             onConfirmClear={confirmClear}
           />
-          <Button size="xs" variant="ghost" disabled={saving} onClick={() => edit(null)}>显示全部（含新模型）</Button>
+          <Button size="xs" variant="ghost" disabled={saving} onClick={() => edit(null)}>{t('prov.vis.showAllBtn')}</Button>
         </div>
         <div className="max-h-64 space-y-2 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border-subtle)] p-2">
           {groups.length === 0 && (
-            <p className="px-2 py-1 text-[var(--text-muted)]">{models.length ? '未找到匹配的模型' : '暂时没有可勾选的模型'}</p>
+            <p className="px-2 py-1 text-[var(--text-muted)]">{models.length ? t('prov.vis.noMatch') : t('prov.vis.noModels')}</p>
           )}
           {groups.map((group) => (
             <fieldset key={group.provider} className="min-w-0">
@@ -170,8 +172,8 @@ export function ModelVisibilitySettings() {
           ))}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="primary" loading={saving} disabled={draft === undefined} onClick={() => void save()}>保存显示设置</Button>
-          {savedNotice && <span role="status" className="text-[var(--text-muted)]">已保存</span>}
+          <Button variant="primary" loading={saving} disabled={draft === undefined} onClick={() => void save()}>{t('prov.vis.saveBtn')}</Button>
+          {savedNotice && <span role="status" className="text-[var(--text-muted)]">{t('prov.vis.saved')}</span>}
           {error && <span role="alert" className="text-rose-600 dark:text-rose-300">{error}</span>}
         </div>
       </div>

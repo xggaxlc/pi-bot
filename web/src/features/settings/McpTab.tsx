@@ -16,6 +16,7 @@ import {
   testMcpServer,
   upsertMcpSecret,
 } from '../../lib/api';
+import { useI18n } from '../../lib/i18n';
 import type { McpServerStatus, SecretMeta } from '../../types';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditMcpModal } from './EditMcpModal';
@@ -73,17 +74,19 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
   secretsLoading = false,
   onSaveSecret,
   onDeleteSecret,
-}) => (
+}) => {
+  const { t } = useI18n();
+  return (
   <div className="space-y-3">
     {/* Top Description & Action Header */}
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2.5 border-b border-[var(--border-subtle)]">
       <div>
         <h2 className="text-sm font-semibold text-[var(--text-primary)] tracking-tight flex items-center gap-1.5">
           <Boxes className="w-4 h-4 text-[var(--text-secondary)]" />
-          <span>模型上下文协议 (MCP) 服务</span>
+          <span>{t('mcp.tab.title')}</span>
         </h2>
         <p className="text-[11.5px] text-[var(--text-muted)] mt-0.5 leading-relaxed">
-          挂载外部任意 MCP Server（本地 Stdio 或远程 SSE 端点），自动将其暴露的工具注册为 Bot 原生能力。
+          {t('mcp.tab.subtitle')}
         </p>
       </div>
 
@@ -93,8 +96,8 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
           onClick={onRefresh}
           disabled={refreshing || loading}
           className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          title="刷新服务列表"
-          aria-label="刷新服务列表"
+          title={t('mcp.tab.refresh')}
+          aria-label={t('mcp.tab.refresh')}
         >
           <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
         </button>
@@ -104,7 +107,7 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
           className="px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] hover:opacity-90 text-[var(--accent-brand-fg)] text-xs font-medium flex items-center gap-1.5 shadow-[var(--shadow-xs)] transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
-          <span>添加 MCP 服务</span>
+          <span>{t('mcp.tab.add')}</span>
         </button>
       </div>
     </div>
@@ -124,7 +127,7 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
           onClick={onRefresh}
           className="underline hover:no-underline font-medium text-xs shrink-0 cursor-pointer"
         >
-          重试
+          {t('common.retry')}
         </button>
       </div>
     )}
@@ -133,7 +136,7 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
     {loading ? (
       <div className="py-10 flex flex-col items-center justify-center gap-2 text-[var(--text-muted)]">
         <Loader2 className="w-5 h-5 animate-spin" />
-        <span className="text-xs">加载 MCP 服务中…</span>
+        <span className="text-xs">{t('mcp.tab.loading')}</span>
       </div>
     ) : servers.length === 0 ? (
       /* Empty State */
@@ -141,20 +144,20 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
         <div className="w-9 h-9 rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-muted)] mb-2.5">
           <Boxes className="w-4 h-4" />
         </div>
-        <h3 className="text-xs font-medium text-[var(--text-primary)]">暂未配置 MCP 服务</h3>
+        <h3 className="text-xs font-medium text-[var(--text-primary)]">{t('mcp.tab.emptyTitle')}</h3>
         <p className="text-[11px] text-[var(--text-muted)] max-w-sm mt-1 mb-3 leading-relaxed">
-          点击上方按钮添加你的第一个 MCP 服务，或直接在对话中让 Bot 帮你修改{' '}
+          {t('mcp.tab.emptyDesc1')}
           <code className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-1 py-0.5 rounded text-[var(--text-primary)]">
             ~/.pi-bot/mcp.json
-          </code>{' '}
-          代配。
+          </code>
+          {t('mcp.tab.emptyDesc2')}
         </p>
         <button
           type="button"
           onClick={onAdd}
           className="px-3.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity shadow-[var(--shadow-xs)] cursor-pointer"
         >
-          立即添加
+          {t('mcp.tab.addNow')}
         </button>
       </div>
     ) : (
@@ -190,9 +193,11 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
       onDeleteSecret={onDeleteSecret}
     />
   </div>
-);
+  );
+};
 
 export const McpTab: React.FC = () => {
+  const { t } = useI18n();
   const [servers, setServers] = useState<McpServerStatus[]>([]);
   const [secrets, setSecrets] = useState<SecretMeta[]>([]);
   const [loading, setLoading] = useState(true);
@@ -243,7 +248,7 @@ export const McpTab: React.FC = () => {
       setServers(Array.isArray(data) ? data : []);
       setSecrets(Array.isArray(secRes?.secrets) ? secRes.secrets : []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '获取 MCP 服务列表失败');
+      setError(err instanceof Error ? err.message : t('mcp.tab.loadFail'));
     } finally {
       setLoading(false);
       setSecretsLoading(false);
@@ -264,13 +269,13 @@ export const McpTab: React.FC = () => {
         const toolCount = res.status?.tools?.length ?? 0;
         setTestResultMsg((prev) => ({
           ...prev,
-          [server.name]: { ok: true, msg: `连接正常，已同步 ${toolCount} 个工具` },
+          [server.name]: { ok: true, msg: t('mcp.tab.testOk', { count: toolCount }) },
         }));
         await loadList(true);
       } else {
         setTestResultMsg((prev) => ({
           ...prev,
-          [server.name]: { ok: false, msg: res.error || '连接失败' },
+          [server.name]: { ok: false, msg: res.error || t('mcp.tab.connFail') },
         }));
         await loadList(true);
       }
@@ -279,7 +284,7 @@ export const McpTab: React.FC = () => {
         ...prev,
         [server.name]: {
           ok: false,
-          msg: err instanceof Error ? err.message : '连接请求发生异常',
+          msg: err instanceof Error ? err.message : t('mcp.tab.reqErr'),
         },
       }));
     } finally {
@@ -295,7 +300,7 @@ export const McpTab: React.FC = () => {
       setTestResultMsg((prev) => ({ ...prev, [server.name]: undefined }));
       await loadList(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '注销 OAuth 授权失败');
+      setError(err instanceof Error ? err.message : t('mcp.tab.logoutFail'));
     } finally {
       setOauthLogoutName(null);
     }
@@ -325,7 +330,7 @@ export const McpTab: React.FC = () => {
       setConfirmDeleteState({ open: false, server: null, loading: false });
       await loadList(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '删除失败');
+      setError(err instanceof Error ? err.message : t('mcp.tab.delFail'));
       setConfirmDeleteState((prev) => ({ ...prev, loading: false }));
     }
   };
@@ -347,7 +352,7 @@ export const McpTab: React.FC = () => {
         setExpandedTools((prev) => ({ ...prev, [server.name]: false }));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : `${nextEnabled ? '启用' : '禁用'} MCP 服务失败`);
+      setError(err instanceof Error ? err.message : t('mcp.tab.toggleFail', { action: t(nextEnabled ? 'mcp.tab.enableAction' : 'mcp.tab.disableAction') }));
     } finally {
       setTogglingName(null);
     }
@@ -421,9 +426,9 @@ export const McpTab: React.FC = () => {
             setConfirmDeleteState({ open: false, server: null, loading: false });
           }
         }}
-        title={`删除 MCP 服务「${confirmDeleteState.server?.name ?? ''}」`}
-        description="确定要删除此 MCP 服务吗？相关的工具连接将断开并从所有 Bot 中解绑。"
-        confirmText="确认删除"
+        title={t('mcp.tab.delTitle', { name: confirmDeleteState.server?.name ?? '' })}
+        description={t('mcp.tab.delDesc')}
+        confirmText={t('common.confirmDelete')}
         variant="danger"
         loading={confirmDeleteState.loading}
         onConfirm={handleDeleteConfirm}

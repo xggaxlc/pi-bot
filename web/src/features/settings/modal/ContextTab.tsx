@@ -2,6 +2,7 @@ import React, { Suspense, lazy } from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { SettingSpec, SettingsPayload } from '../../../types';
 import { SettingControl, displayValue, triggerSummary } from '../SettingControl';
+import { useI18n } from '../../../lib/i18n';
 import { TabSkeleton } from './TabSkeleton';
 
 const ModelCompactionTable = lazy(() =>
@@ -37,6 +38,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   onDraftChange,
   onOverrideChange,
 }) => {
+  const { t } = useI18n();
   const renderSetting = (spec: SettingSpec) => (
     <SettingControl
       key={spec.key}
@@ -52,9 +54,9 @@ export const ContextTab: React.FC<ContextTabProps> = ({
     <div className="divide-y divide-[var(--border-subtle)]">
       <section className="py-5 first:pt-0 space-y-3.5">
         <div>
-          <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">对话自动整理</h3>
+          <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">{t('settings.context.title')}</h3>
           <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
-            当对话内容过长时自动总结早期内容，保持流畅响应；修改后将在下次对话时生效，无需重启。
+            {t('settings.context.desc')}
           </p>
         </div>
 
@@ -73,7 +75,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
           <details className="group rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
             <summary className="flex items-center gap-1.5 px-3 py-2 text-[11.5px] font-medium text-[var(--text-secondary)] cursor-pointer select-none list-none">
               <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" />
-              高级选项
+              {t('settings.context.advanced')}
             </summary>
             <div className="px-3 pb-3 pt-1 space-y-3">
               {advancedSpecs.map(renderSetting)}
@@ -84,12 +86,12 @@ export const ContextTab: React.FC<ContextTabProps> = ({
 
       <section className="py-5 last:pb-0 space-y-3">
         <div>
-          <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">按模型单独设置</h3>
+          <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">{t('settings.context.perModelTitle')}</h3>
           <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
-            留空则使用上方的全局设置；填写后将优先按该模型的数值执行（最高仍不超过模型自身容量的 90%）。
+            {t('settings.context.perModelDesc')}
           </p>
         </div>
-        <Suspense fallback={<TabSkeleton label="正在加载模型配置…" />}>
+        <Suspense fallback={<TabSkeleton label={t('settings.skeleton.models')} />}>
           <ModelCompactionTable
             models={overrideModels}
             drafts={overrideDrafts}

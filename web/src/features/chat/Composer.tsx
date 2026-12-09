@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import type { AcpAgentStatus, SendMode, SkillEntry } from '../../types';
 import {
   directoryDropError,
-  EMPTY_DROP_ERROR,
+  getEmptyDropError,
   extractDroppedFiles,
   FILE_ACCEPT,
   hasFileDataTransfer,
@@ -23,6 +23,7 @@ import { ComposerActionButtons, NoModelGuideCard } from './composer/ComposerActi
 import { decideEnterKeyAction, isTouchDevice } from './composer/inputPolicy';
 import { useComposerPrefill, useComposerText, type ComposerHandle } from './composer/useComposerText';
 import { useComposerSlash } from './composer/useComposerSlash';
+import { useI18n } from '../../lib/i18n';
 
 export { decideEnterKeyAction, getComposerActionState, isTouchDevice } from './composer/inputPolicy';
 export type { ComposerActionState, EnterKeyAction, EnterKeyDecisionParams } from './composer/inputPolicy';
@@ -129,6 +130,7 @@ export const Composer: React.FC<ComposerProps> = ({
   composerHandleRef,
   queueEditMode = null,
 }) => {
+  const { t } = useI18n();
   const [dragging, setDragging] = useState(false);
   const draggingOverlay = usePresence(dragging, 120);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -370,7 +372,7 @@ export const Composer: React.FC<ComposerProps> = ({
             onDropRejected?.(directoryDropError(result.directories[0]));
             return;
           }
-          onDropRejected?.(EMPTY_DROP_ERROR);
+          onDropRejected?.(getEmptyDropError());
         }}
       >
         {draggingOverlay.present && (
@@ -381,7 +383,7 @@ export const Composer: React.FC<ComposerProps> = ({
             }`}
           >
             <Upload className="w-4 h-4" />
-            <span>松开以上传文件</span>
+            <span>{t('chat.composer.dropToUpload')}</span>
           </div>
         )}
 
@@ -389,7 +391,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
         <div className="w-full">
           <label htmlFor="chat-input" className="sr-only">
-            {placeholder ?? '发消息'}
+            {placeholder ?? t('chat.composer.messageGroupAria')}
           </label>
           <textarea
             id="chat-input"
@@ -422,12 +424,12 @@ export const Composer: React.FC<ComposerProps> = ({
                 event.target.value = '';
               }}
             />
-            <Hint label="添加图片、文档或文件">
+            <Hint label={t('chat.composer.attachHint')}>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors flex-shrink-0 cursor-pointer"
-                aria-label="添加图片、文档或文件"
+                aria-label={t('chat.composer.attachHint')}
               >
                 <Plus className="w-4 h-4" />
               </button>

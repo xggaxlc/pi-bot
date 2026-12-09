@@ -1,4 +1,5 @@
 import React from 'react';
+import { useI18n } from '../lib/i18n';
 
 /**
  * 右侧工作台面板（`RightTaskPanel`）的轻量级懒加载骨架。
@@ -6,7 +7,9 @@ import React from 'react';
  * 与 `ModalSkeleton` 同理：不引入 Radix / icon 库，保持首屏最小体积；几何尺寸与
  * `RightTaskPanel` 的 `<aside>` 一致，chunk 到达替换时不发生布局跳变。
  */
-export const InspectorSkeleton: React.FC = () => (
+export const InspectorSkeleton: React.FC = () => {
+  const { t } = useI18n();
+  return (
   <>
     <div
       className="fixed inset-0 bg-black/45 backdrop-blur-[2px] z-30 md:hidden"
@@ -15,7 +18,7 @@ export const InspectorSkeleton: React.FC = () => (
     <aside
       role="status"
       aria-live="polite"
-      aria-label="正在加载工作台面板"
+      aria-label={t('ui.inspector.loadingAria')}
       className="fixed inset-y-0 right-0 z-40 w-[340px] max-w-[85vw] h-full h-[100dvh] flex flex-col bg-[var(--bg-sidebar,var(--bg-surface))] border-l border-[var(--border-subtle)] shadow-lg md:static md:w-[360px] md:max-w-none md:shadow-none md:z-20 md:flex-shrink-0 select-none"
     >
       <div className="min-h-12 md:h-12 flex items-center justify-between px-3.5 py-2 pt-[calc(0.5rem_+_env(safe-area-inset-top,0px))] md:py-0 md:pt-0 border-b border-[var(--border-subtle)] flex-shrink-0">
@@ -25,8 +28,8 @@ export const InspectorSkeleton: React.FC = () => (
             aria-hidden="true"
           />
           <div>
-            <div className="text-[13px] font-semibold text-[var(--text-primary)] leading-none">正在加载工作台…</div>
-            <span className="text-[10px] text-[var(--text-muted)] mt-0.5 block">后台任务 · 协作 · 定时 · 运行状态</span>
+            <div className="text-[13px] font-semibold text-[var(--text-primary)] leading-none">{t('ui.inspector.loadingTitle')}</div>
+            <span className="text-[10px] text-[var(--text-muted)] mt-0.5 block">{t('ui.inspector.loadingSub')}</span>
           </div>
         </div>
       </div>
@@ -45,4 +48,5 @@ export const InspectorSkeleton: React.FC = () => (
       </div>
     </aside>
   </>
-);
+  );
+};

@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle } from 'lucide-react';
+import { useI18n } from '../../lib/i18n';
 import { Button } from '../../ui/Button';
 import { DialogShell } from '../../ui/DialogShell';
 
@@ -29,6 +30,7 @@ export const QueueEditIdleDialog: React.FC<QueueEditIdleDialogProps> = ({
   onKeepInComposer,
   onDiscard,
 }) => {
+  const { t } = useI18n();
   const summary = previewText.trim();
   return (
     <DialogShell
@@ -41,13 +43,13 @@ export const QueueEditIdleDialog: React.FC<QueueEditIdleDialogProps> = ({
           <div className="w-8 h-8 rounded-[var(--radius-md)] flex items-center justify-center flex-shrink-0 border bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20">
             <AlertTriangle className="w-4 h-4" />
           </div>
-          <span className="truncate">智能体已空闲</span>
+          <span className="truncate">{t('dialogs.queueIdle.title')}</span>
         </div>
       }
       footer={
         <div className="flex flex-wrap items-center justify-end gap-2 pb-safe">
           <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
-            继续编辑
+            {t('dialogs.queueIdle.continueEdit')}
           </Button>
           <Button
             variant="danger"
@@ -57,7 +59,7 @@ export const QueueEditIdleDialog: React.FC<QueueEditIdleDialogProps> = ({
               onOpenChange(false);
             }}
           >
-            {hasSavedDraft ? '放弃并恢复原草稿' : '放弃此消息'}
+            {hasSavedDraft ? t('dialogs.queueIdle.discardDraft') : t('dialogs.queueIdle.discardMsg')}
           </Button>
           <Button
             variant="primary"
@@ -67,20 +69,20 @@ export const QueueEditIdleDialog: React.FC<QueueEditIdleDialogProps> = ({
               onOpenChange(false);
             }}
           >
-            保留在输入框
+            {t('dialogs.queueIdle.keepInComposer')}
           </Button>
         </div>
       }
     >
       <div className="space-y-2 text-xs text-[var(--text-secondary)] leading-relaxed">
         <p>
-          在你编辑期间，智能体已完成前面的对话并变为空闲。这条消息已经从队列撤出，无法再静默放回原排队状态；请选择如何处理当前内容：
+          {t('dialogs.queueIdle.body')}
         </p>
         {(summary || attachmentCount > 0) && (
           <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-2.5 py-2 text-[11px] text-[var(--text-primary)] space-y-1">
             {summary && <p className="line-clamp-3 break-words whitespace-pre-wrap">{summary}</p>}
             {attachmentCount > 0 && (
-              <p className="text-[var(--text-muted)]">含 {attachmentCount} 个附件</p>
+              <p className="text-[var(--text-muted)]">{t('dialogs.queueIdle.attachments', { count: attachmentCount })}</p>
             )}
           </div>
         )}

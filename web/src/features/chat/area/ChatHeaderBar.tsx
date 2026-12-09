@@ -17,6 +17,7 @@ import {
   Square,
   Zap,
 } from 'lucide-react';
+import { useI18n } from '../../../lib/i18n';
 
 export interface ChatHeaderBarProps {
   activeBot: BotConfig | null;
@@ -81,15 +82,17 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
   onOpenConfirmReset,
   onToggleDesktop,
   onToggleRightPanel,
-}) => (
+}) => {
+  const { t } = useI18n();
+  return (
   <header className="h-12 px-3 sm:px-5 pt-safe border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_85%,transparent)] backdrop-blur-md flex items-center justify-between gap-2 select-none z-30 shrink-0">
     <div className="flex items-center gap-2 min-w-0 overflow-hidden">
-      <Hint label="打开智能体列表">
+      <Hint label={t('chat.header.openBotsHint')}>
         <button
           type="button"
           onClick={onOpenMobileMenu}
           className="md:hidden p-1.5 -ml-1 rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-          aria-label="打开侧边栏"
+          aria-label={t('chat.header.openSidebarAria')}
         >
           <Menu className="w-5 h-5" />
         </button>
@@ -102,7 +105,7 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
       )}
 
       <span className="font-semibold text-[13px] tracking-tight text-[var(--text-primary)] truncate max-w-[140px] sm:max-w-none">
-        {activeBot?.name || '选择一个智能体'}
+        {activeBot?.name || t('chat.header.selectBot')}
       </span>
 
       <TranscriptSyncHeaderHint
@@ -115,14 +118,14 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
     <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
       {/* 标题栏未读数（R-08）：只在 > 0 时出现 —— 0 条不该在标题栏留一个空壳。窄屏保留。 */}
       {unreadTotal > 0 && (
-        <Hint label={`其他智能体还有 ${unreadTotal} 条未读 · 在侧栏切过去看`}>
+        <Hint label={t('chat.header.otherUnreadHint', { count: unreadTotal })}>
           <span
             role="status"
-            aria-label={`其他智能体 ${unreadTotal} 条未读`}
+            aria-label={t('chat.header.otherUnreadAria', { count: unreadTotal })}
             data-unread-total={unreadTotal}
             className="shrink-0 whitespace-nowrap px-2 py-0.5 rounded-[var(--radius-sm)] text-[11px] font-medium tabular-nums text-rose-700 dark:text-rose-300 border border-rose-500/25 bg-rose-500/10"
           >
-            {unreadTotal} 条未读
+            {t('chat.header.unreadCount', { count: unreadTotal })}
           </span>
         </Hint>
       )}
@@ -130,7 +133,7 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
       {/* 次要指示与动作：窄屏（< sm）收进「更多」，≥ sm 原样摆在这 —— 外层只是 display，不改顺序与间距。 */}
       <div className="hidden sm:flex items-center gap-1.5">
         {turns !== null && (
-          <Hint label={`本次回复已用 ${turns} 个工具轮次${maxTurns !== null ? ` / 上限 ${maxTurns}` : ''}`}>
+          <Hint label={t('chat.header.turnsUsed', { turns, maxPart: maxTurns !== null ? t('chat.header.turnsLimit', { max: maxTurns }) : '' })}>
             <span
               className={`inline-flex items-center gap-1 text-[11.5px] font-mono tabular-nums px-1.5 py-0.5 rounded-[var(--radius-sm)] truncate ${
                 turnBudgetTight
@@ -149,11 +152,11 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
         )}
 
         {onOpenCommandPalette && (
-          <Hint label="打开快速命令面板 (⌘K)">
+          <Hint label={t('chat.header.cmdPaletteHint')}>
             <button
               type="button"
               onClick={onOpenCommandPalette}
-              aria-label="打开命令面板"
+              aria-label={t('chat.header.cmdPaletteAria')}
               className="hidden sm:inline-flex items-center gap-1 h-7 px-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
             >
               <Search className="w-3.5 h-3.5 text-[var(--text-muted)]" />
@@ -166,15 +169,15 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
           <Hint
             label={
               runningBotSchedulesCount > 0
-                ? `${runningBotSchedulesCount} 个定时任务正在后台执行 · 点击在工作台查看`
+                ? t('chat.header.schedulesRunningHint', { count: runningBotSchedulesCount })
                 : enabledBotSchedulesCount > 0
-                  ? `当前启用 ${enabledBotSchedulesCount} 个定时任务 · 点击在工作台查看与管理`
-                  : '查看或新建定时任务'
+                  ? t('chat.header.schedulesEnabledHint', { count: enabledBotSchedulesCount })
+                  : t('chat.header.schedulesEmptyHint')
             }
           >
             <button
               type="button"
-              aria-label="查看当前 Bot 的定时任务"
+              aria-label={t('chat.header.schedulesAria')}
               onClick={onOpenSchedulesInspector}
               className={`flex items-center gap-1 h-7 px-2 sm:px-2.5 text-xs rounded-[var(--radius-sm)] transition-colors cursor-pointer tabular-nums ${
                 runningBotSchedulesCount > 0
@@ -185,10 +188,10 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
               }`}
             >
               <CalendarClock className="w-3.5 h-3.5 flex-shrink-0" />
-              <span className="hidden sm:inline">定时</span>
+              <span className="hidden sm:inline">{t('chat.header.schedulesBtn')}</span>
               {(enabledBotSchedulesCount > 0 || runningBotSchedulesCount > 0) && (
                 <span className="font-semibold">
-                  {runningBotSchedulesCount > 0 ? `${runningBotSchedulesCount} 运行` : enabledBotSchedulesCount}
+                  {runningBotSchedulesCount > 0 ? t('chat.header.schedulesRunningShort', { count: runningBotSchedulesCount }) : enabledBotSchedulesCount}
                 </span>
               )}
               {runningBotSchedulesCount > 0 && (
@@ -199,15 +202,15 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
         )}
 
         {activeBot && stoppableCount > 0 && (
-          <Hint label="停掉这个 Bot 发起的全部工作（会先列出会停什么）">
+          <Hint label={t('chat.header.stopAllHint')}>
             <button
               type="button"
-              aria-label="全部停止"
+              aria-label={t('chat.header.stopAll')}
               onClick={onOpenStopAll}
               className="flex items-center gap-1 h-7 px-2 sm:px-2.5 text-xs text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/25 hover:bg-rose-500/20 rounded-[var(--radius-sm)] transition-colors cursor-pointer tabular-nums"
             >
               <Square className="w-3 h-3 fill-current" />
-              <span className="hidden sm:inline">全部停止</span>
+              <span className="hidden sm:inline">{t('chat.header.stopAll')}</span>
               <span className="font-semibold">{stoppableCount}</span>
             </button>
           </Hint>
@@ -216,15 +219,15 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
 
       {/* 新话题：窄屏保留（与「未读」并列的两颗高频项之一）。 */}
       {activeBot && (
-        <Hint label="清空当前上下文并开启新话题（需确认）">
+        <Hint label={t('chat.header.resetHint')}>
           <button
             type="button"
-            aria-label="清空当前上下文并开启新话题（需确认）"
+            aria-label={t('chat.header.resetHint')}
             onClick={onOpenConfirmReset}
             className="flex items-center gap-1 h-7 px-2 sm:px-2.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded-[var(--radius-sm)] transition-colors cursor-pointer"
           >
             <MessageSquarePlus className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">新话题</span>
+            <span className="hidden sm:inline">{t('chat.header.newTopic')}</span>
           </button>
         </Hint>
       )}
@@ -232,9 +235,9 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
       <div className="hidden sm:flex items-center gap-1.5">
         {/* 电脑桌面面板开关 */}
         {onToggleDesktop && (
-          <Hint label={desktopOpen ? '收起电脑桌面' : '打开电脑桌面'}>
+          <Hint label={desktopOpen ? t('chat.header.hideDesktop') : t('chat.header.openDesktop')}>
             <button
-              aria-label={desktopOpen ? '收起电脑桌面' : '打开电脑桌面'}
+              aria-label={desktopOpen ? t('chat.header.hideDesktop') : t('chat.header.openDesktop')}
               type="button"
               onClick={onToggleDesktop}
               className={`w-7 h-7 rounded-[var(--radius-sm)] flex items-center justify-center transition-colors cursor-pointer relative ${
@@ -249,9 +252,9 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
         )}
 
         {/* 右侧面板折叠开关 */}
-        <Hint label={rightPanelOpen ? '收起工作台面板' : '展开工作台面板'}>
+        <Hint label={rightPanelOpen ? t('chat.header.hideInspector') : t('chat.header.openInspector')}>
           <button
-            aria-label={rightPanelOpen ? '收起工作台面板' : '展开工作台面板'}
+            aria-label={rightPanelOpen ? t('chat.header.hideInspector') : t('chat.header.openInspector')}
             type="button"
             onClick={onToggleRightPanel}
             className={`w-7 h-7 rounded-[var(--radius-sm)] flex items-center justify-center transition-colors cursor-pointer relative ${
@@ -292,6 +295,7 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
     </div>
   </header>
 );
+};
 
 /** 其它 Bot 待审批提示横幅。 */
 export const OtherApprovalsBanner: React.FC<{
@@ -299,6 +303,7 @@ export const OtherApprovalsBanner: React.FC<{
   allBots: BotConfig[];
   onSelectBot: (botId: string) => void;
 }> = ({ otherPendingApprovals, allBots, onSelectBot }) => {
+  const { t } = useI18n();
   if (otherPendingApprovals.length === 0) return null;
   const firstBotId = otherPendingApprovals[0].botId;
   const botName = allBots.find((b) => b.id === firstBotId)?.name || firstBotId;
@@ -308,7 +313,7 @@ export const OtherApprovalsBanner: React.FC<{
       <div className="flex items-center gap-2 min-w-0">
         <ShieldAlert className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 flex-shrink-0" />
         <span className="truncate">
-          智能体 <strong className="font-semibold">{botName}</strong> 等待审批
+          {t('chat.header.otherApprovalAgent')}<strong className="font-semibold">{botName}</strong>{t('chat.header.otherApprovalWaiting')}
         </span>
       </div>
       <button
@@ -316,7 +321,7 @@ export const OtherApprovalsBanner: React.FC<{
         onClick={() => onSelectBot(firstBotId)}
         className="text-amber-800 dark:text-amber-300 font-semibold hover:opacity-80 flex items-center gap-1 cursor-pointer text-xs shrink-0 whitespace-nowrap"
       >
-        处理 →
+        {t('chat.header.otherApprovalHandle')}
       </button>
     </div>
   );

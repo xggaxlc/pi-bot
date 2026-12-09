@@ -1,5 +1,6 @@
 import React from 'react';
 import { Info, Pencil, X } from 'lucide-react';
+import { useI18n } from '../../../lib/i18n';
 
 export interface QueueEditBannerProps {
   mode: 'steer' | 'followUp';
@@ -30,7 +31,8 @@ export const QueueEditBanner: React.FC<QueueEditBannerProps> = ({
   onDismissError,
   onDismissNotice,
 }) => {
-  const modeLabel = mode === 'steer' ? '干预' : '排队';
+  const { t } = useI18n();
+  const modeLabel = mode === 'steer' ? t('chat.queue.modeSteer') : t('chat.queue.modeQueued');
   return (
     <div className="mb-1.5 space-y-1">
       <div
@@ -44,8 +46,8 @@ export const QueueEditBanner: React.FC<QueueEditBannerProps> = ({
           <Pencil className="h-3.5 w-3.5 shrink-0" />
           <span className="truncate">
             {busy
-              ? `正在编辑原${modeLabel}消息 · ${waitingForUser ? '等待卡片处理中，保存将放回原队列' : '保存后将放回原队列位置'}`
-              : '正在编辑原排队消息 · 智能体已空闲，发送将直接开始处理'}
+              ? t('chat.queue.editingPrefix', { mode: modeLabel, tail: waitingForUser ? t('chat.queue.editWaiting') : t('chat.queue.editBusyReturn') })
+              : t('chat.queue.editingIdle')}
           </span>
         </div>
         <button
@@ -54,7 +56,7 @@ export const QueueEditBanner: React.FC<QueueEditBannerProps> = ({
           onClick={onCancel}
           className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer whitespace-nowrap"
         >
-          {cancelling ? '放回中...' : '取消编辑'}
+          {cancelling ? t('chat.queue.restoring') : t('chat.queue.cancelEdit')}
         </button>
       </div>
       {notice && (
@@ -69,7 +71,7 @@ export const QueueEditBanner: React.FC<QueueEditBannerProps> = ({
           {onDismissNotice && (
             <button
               type="button"
-              aria-label="关闭恢复提示"
+              aria-label={t('chat.queue.closeNoticeAria')}
               onClick={onDismissNotice}
               className="shrink-0 rounded p-0.5 hover:bg-[var(--bg-hover)] cursor-pointer"
             >
@@ -87,7 +89,7 @@ export const QueueEditBanner: React.FC<QueueEditBannerProps> = ({
           {onDismissError && (
             <button
               type="button"
-              aria-label="关闭编辑错误提示"
+              aria-label={t('chat.queue.closeErrorAria')}
               onClick={onDismissError}
               className="shrink-0 rounded p-0.5 hover:bg-[var(--bg-hover)] cursor-pointer"
             >

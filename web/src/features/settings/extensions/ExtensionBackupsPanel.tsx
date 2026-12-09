@@ -1,6 +1,7 @@
 import React from 'react';
 import { RefreshCw, RotateCcw } from 'lucide-react';
 import type { ExtensionBackupEntry } from '../../../lib/api';
+import { useI18n } from '../../../lib/i18n';
 
 interface ExtensionBackupsPanelProps {
   showBackups: boolean;
@@ -19,6 +20,7 @@ export const ExtensionBackupsPanel: React.FC<ExtensionBackupsPanelProps> = ({
   onLoadBackups,
   onRollback,
 }) => {
+  const { t } = useI18n();
   return (
     <>
           {/* Backups & Rollback panel */}
@@ -26,7 +28,7 @@ export const ExtensionBackupsPanel: React.FC<ExtensionBackupsPanelProps> = ({
             <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-1.5">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-                  历史备份（最多保留 3 份）
+                  {t('ext.bk.title')}
                 </span>
                 <button
                   type="button"
@@ -35,14 +37,14 @@ export const ExtensionBackupsPanel: React.FC<ExtensionBackupsPanelProps> = ({
                   className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center gap-1 cursor-pointer"
                 >
                   <RefreshCw className={`w-3 h-3 ${backupsLoading ? 'animate-spin' : ''}`} />
-                  <span>刷新</span>
+                  <span>{t('common.refresh')}</span>
                 </button>
               </div>
               {backupsLoading && !backups ? (
-                <div className="text-[11px] text-[var(--text-muted)] py-2">读取备份列表中…</div>
+                <div className="text-[11px] text-[var(--text-muted)] py-2">{t('ext.bk.loading')}</div>
               ) : !backups || backups.length === 0 ? (
                 <div className="text-[11px] text-[var(--text-muted)] py-2">
-                  暂无历史备份（升级或覆盖安装扩展后会自动留存上一版本）。
+                  {t('ext.bk.empty')}
                 </div>
               ) : (
                 <div className="space-y-1.5">
@@ -64,7 +66,7 @@ export const ExtensionBackupsPanel: React.FC<ExtensionBackupsPanelProps> = ({
                         className="px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                       >
                         <RotateCcw className="w-3 h-3" />
-                        <span>回滚到此版本</span>
+                        <span>{t('ext.bk.rollback')}</span>
                       </button>
                     </div>
                   ))}

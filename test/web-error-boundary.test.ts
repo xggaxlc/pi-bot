@@ -39,44 +39,44 @@ interface BoundarySite {
   tag: string;
   /** 骨架组件（`Suspense` 的 fallback）。 */
   skeleton: string;
-  /** 边界自己的标题 —— 出错卡片上那行字，用户据此知道是哪块挂了。 */
+  /** 边界自己的标题 key —— 出错卡片上那行字，用户据此知道是哪块挂了。 */
   title: string;
 }
 
 /** 9 处：App 里 5 个懒弹窗 + 工作台面板 + 电脑桌面面板 + 待办面板 + 「全部停止」（与派单 D221 及远程桌面清单逐条对应）。 */
 const SITES: BoundarySite[] = [
-  { source: 'app/App.tsx', condition: 'settingsOpen', tag: 'SettingsModal', skeleton: 'ModalSkeleton', title: '设置模块加载异常' },
-  { source: 'app/App.tsx', condition: 'editingBot', tag: 'EditBotModal', skeleton: 'ModalSkeleton', title: 'Bot 设置模块加载异常' },
-  { source: 'app/App.tsx', condition: 'createBotOpen', tag: 'CreateBotModal', skeleton: 'ModalSkeleton', title: '新建 Bot 模块加载异常' },
-  { source: 'app/App.tsx', condition: 'createGroupOpen', tag: 'GroupNameModal', skeleton: 'ModalSkeleton', title: '分组信息模块加载异常' },
-  { source: 'app/App.tsx', condition: 'cloningBot', tag: 'CloneBotModal', skeleton: 'ModalSkeleton', title: '克隆模块加载异常' },
+  { source: 'app/App.tsx', condition: 'settingsOpen', tag: 'SettingsModal', skeleton: 'ModalSkeleton', title: 'dialogs.eb.settings' },
+  { source: 'app/App.tsx', condition: 'editingBot', tag: 'EditBotModal', skeleton: 'ModalSkeleton', title: 'dialogs.eb.botSettings' },
+  { source: 'app/App.tsx', condition: 'createBotOpen', tag: 'CreateBotModal', skeleton: 'ModalSkeleton', title: 'dialogs.eb.createBot' },
+  { source: 'app/App.tsx', condition: 'createGroupOpen', tag: 'GroupNameModal', skeleton: 'ModalSkeleton', title: 'dialogs.eb.group' },
+  { source: 'app/App.tsx', condition: 'cloningBot', tag: 'CloneBotModal', skeleton: 'ModalSkeleton', title: 'dialogs.eb.clone' },
   {
     source: 'features/chat/ChatArea.tsx',
     condition: 'rightPanelOpen',
     tag: 'RightTaskPanel',
     skeleton: 'InspectorSkeleton',
-    title: '工作台面板加载异常',
+    title: 'dialogs.eb.inspector',
   },
   {
     source: 'features/chat/ChatArea.tsx',
     condition: 'desktopOpen',
     tag: 'DesktopPanel',
     skeleton: 'InspectorSkeleton',
-    title: '电脑桌面面板加载异常',
+    title: 'dialogs.eb.desktop',
   },
   {
     source: 'features/chat/ChatArea.tsx',
     condition: 'hasTodos',
     tag: 'TodoPanel',
     skeleton: 'TodoPanelSkeleton',
-    title: '待办面板加载异常',
+    title: 'dialogs.eb.todo',
   },
   {
     source: 'features/chat/area/ChatAreaModals.tsx',
     condition: 'stopAllDialogOpen',
     tag: 'StopAllDialog',
     skeleton: 'ModalSkeleton',
-    title: '停止确认弹窗加载异常',
+    title: 'dialogs.eb.stopAll',
   },
 ];
 
@@ -117,7 +117,7 @@ test('D221 作用域：9 个懒加载挂载点都包了 ErrorBoundary，且边�
     assert.equal(
       jsxAttrText(site.source, boundary, 'title'),
       site.title,
-      '边界卡片上的标题（用户据此知道是哪块挂了）',
+      '边界卡片上的标题 key（用户据此知道是哪块挂了）',
     );
 
     // 作用域最小化：边界里**恰好**只有那个 Suspense，Suspense 里**恰好**只有那一个懒组件。
@@ -138,7 +138,7 @@ test('D221 兜底：错误状态渲染成「哪块挂了 + 那句错误 + 重试
   assert.equal(derived.hasError, true, 'React 捕获后调的就是它：必须进错误态');
   assert.equal(derived.error, error, '原始错误要留着（卡片上要显示那句话）');
 
-  const boundary = new ErrorBoundary({ title: '工作台面板加载异常' });
+  const boundary = new ErrorBoundary({ title: 'dialogs.eb.inspector' });
   boundary.state.hasError = true;
   boundary.state.error = error;
   const html = await renderUi(h('div', null, h('span', null, '对话区仍然可用'), boundary.render()));

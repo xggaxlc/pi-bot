@@ -149,7 +149,7 @@ function installAppStubs(options: StubOptions): () => void {
     CSS: g.CSS,
   };
 
-  const bag = new Map<string, string>();
+  const bag = new Map<string, string>([['pibot:locale', 'zh-Hans']]);
   const storage = {
     getItem: (key: string) => bag.get(key) ?? null,
     setItem: (key: string, value: string) => void bag.set(key, String(value)),

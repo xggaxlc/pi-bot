@@ -4,6 +4,7 @@ import type { DesktopStatus } from '../../types';
 import { cn } from '../../lib/utils';
 import { Button } from '../../ui/Button';
 import type { DesktopActionBusy } from './useDesktopConnection';
+import { useI18n } from '../../lib/i18n';
 
 export interface DesktopSetupGuideProps {
   status: DesktopStatus;
@@ -16,6 +17,7 @@ export const DesktopSetupGuide: React.FC<DesktopSetupGuideProps> = ({
   actionBusy,
   onRunSetup,
 }) => {
+  const { t } = useI18n();
   const [copiedCmd, setCopiedCmd] = useState<'cli' | 'apt' | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
@@ -54,16 +56,16 @@ export const DesktopSetupGuide: React.FC<DesktopSetupGuideProps> = ({
               <Terminal className="w-4 h-4" />
             </div>
             <div className="space-y-1 min-w-0">
-              <h4 className="text-sm font-semibold text-[var(--text-primary)]">尚未安装虚拟桌面组件</h4>
+              <h4 className="text-sm font-semibold text-[var(--text-primary)]">{t('ws.desktop.setupTitle')}</h4>
               <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                {status.message || '安装轻量级 Xvnc 与桌面环境后，即可直接在网页中查看与操作远程桌面。'}
+                {status.message || t('ws.desktop.setupDesc')}
               </p>
             </div>
           </div>
 
           {/* 依赖列表 */}
           <div className="space-y-1.5">
-            <div className="text-[11px] font-semibold text-[var(--text-muted)]">系统依赖检查</div>
+            <div className="text-[11px] font-semibold text-[var(--text-muted)]">{t('ws.desktop.depsTitle')}</div>
             <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)] bg-[var(--bg-surface)]">
               {status.dependencies.map((dep) => (
                 <div key={dep.name} className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
@@ -81,7 +83,7 @@ export const DesktopSetupGuide: React.FC<DesktopSetupGuideProps> = ({
                         : 'text-amber-700 bg-amber-500/10 border-amber-500/25 dark:text-amber-300',
                     )}
                   >
-                    {dep.installed ? '已安装' : '缺失'}
+                    {dep.installed ? t('ws.desktop.depInstalled') : t('ws.desktop.depMissing')}
                   </span>
                 </div>
               ))}
@@ -98,20 +100,20 @@ export const DesktopSetupGuide: React.FC<DesktopSetupGuideProps> = ({
                 disabled={actionBusy !== null || status.setup.state === 'running'}
                 onClick={onRunSetup}
               >
-                <span>一键自动安装桌面组件</span>
+                <span>{t('ws.desktop.installAutoBtn')}</span>
               </Button>
-              <span className="text-[11px] text-[var(--text-muted)]">安装完成后将自动进入桌面</span>
+              <span className="text-[11px] text-[var(--text-muted)]">{t('ws.desktop.installAutoHint')}</span>
             </div>
           ) : (
             <div className="rounded-[var(--radius-md)] bg-amber-500/10 border border-amber-500/25 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
-              当前账号未配置免密 sudo，请在服务器终端运行下方命令安装桌面组件：
+              {t('ws.desktop.sudoHint')}
             </div>
           )}
 
           {/* 可复制的 CLI 命令 */}
           <div className="space-y-2">
             <div className="space-y-1">
-              <div className="text-[11px] font-medium text-[var(--text-secondary)]">推荐命令</div>
+              <div className="text-[11px] font-medium text-[var(--text-secondary)]">{t('ws.desktop.cmdRecommended')}</div>
               <div className="flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3 py-2">
                 <code className="text-xs font-mono text-[var(--text-primary)] select-all truncate">
                   {status.installCommand}
@@ -120,17 +122,17 @@ export const DesktopSetupGuide: React.FC<DesktopSetupGuideProps> = ({
                   variant="ghost"
                   size="xs"
                   onClick={() => void handleCopyCommand('cli', status.installCommand)}
-                  aria-label="复制安装命令"
+                  aria-label={t('ws.desktop.copyInstallAria')}
                 >
                   {copiedCmd === 'cli' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedCmd === 'cli' ? '已复制' : '复制'}</span>
+                  <span>{copiedCmd === 'cli' ? t('ws.project.copied') : t('ws.prompt.copy')}</span>
                 </Button>
               </div>
             </div>
 
             {status.aptCommand && (
               <div className="space-y-1">
-                <div className="text-[11px] font-medium text-[var(--text-muted)]">等效 apt 命令参考</div>
+                <div className="text-[11px] font-medium text-[var(--text-muted)]">{t('ws.desktop.cmdApt')}</div>
                 <div className="flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
                   <code className="text-[11px] font-mono text-[var(--text-secondary)] select-all break-all">
                     {status.aptCommand}
@@ -139,7 +141,7 @@ export const DesktopSetupGuide: React.FC<DesktopSetupGuideProps> = ({
                     variant="ghost"
                     size="xs"
                     onClick={() => void handleCopyCommand('apt', status.aptCommand)}
-                    aria-label="复制 apt 命令"
+                    aria-label={t('ws.desktop.copyAptAria')}
                   >
                     {copiedCmd === 'apt' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
                   </Button>
@@ -152,14 +154,14 @@ export const DesktopSetupGuide: React.FC<DesktopSetupGuideProps> = ({
           {(status.setup.state !== 'idle' || status.setup.logs.length > 0 || status.setup.error) && (
             <div className="space-y-1.5 pt-1">
               <div className="flex items-center justify-between text-[11px]">
-                <span className="font-semibold text-[var(--text-secondary)]">安装日志</span>
+                <span className="font-semibold text-[var(--text-secondary)]">{t('ws.desktop.installLog')}</span>
                 <span className="text-[var(--text-muted)]">
                   {status.setup.state === 'running'
-                    ? '正在安装…'
+                    ? t('ws.desktop.installing')
                     : status.setup.state === 'succeeded'
-                      ? '安装完成'
+                      ? t('ws.desktop.installSuccess')
                       : status.setup.state === 'failed'
-                        ? '安装失败'
+                        ? t('ws.desktop.installFailed')
                         : ''}
                 </span>
               </div>
@@ -169,7 +171,7 @@ export const DesktopSetupGuide: React.FC<DesktopSetupGuideProps> = ({
                 </div>
               )}
               <pre className="max-h-48 overflow-y-auto rounded-[var(--radius-md)] bg-[var(--bg-code,#191816)] text-[var(--text-code,#e7e5e4)] border border-[var(--border-code,var(--border-subtle))] p-3 text-[11px] font-mono leading-relaxed whitespace-pre-wrap break-all select-text">
-                {status.setup.logs.length > 0 ? status.setup.logs.join('\n') : '等待安装输出…'}
+                {status.setup.logs.length > 0 ? status.setup.logs.join('\n') : t('ws.desktop.waitingLog')}
               </pre>
             </div>
           )}

@@ -5,6 +5,7 @@
  */
 
 import type { ThreadEntry, ThreadNestedCall } from '../../types';
+import { t } from '../i18n';
 import { isDispatchToolEntry } from '../dispatchCollapse.js';
 import { entryHasThinking } from '../entryThinking.js';
 import { toolArgsEqual } from '../toolArgsJson.js';
@@ -84,7 +85,7 @@ function mapPersistedNestedCalls(
           ? 'running'
           : 'done',
     durationMs: call.durationMs,
-    error: call.error ?? (call.status === 'cancelled' ? '已取消' : undefined),
+    error: call.error ?? (call.status === 'cancelled' ? t('chat.process.cancelledBadge') : undefined),
   }));
 }
 

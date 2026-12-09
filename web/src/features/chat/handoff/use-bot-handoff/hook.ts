@@ -29,6 +29,7 @@ import {
   type ThreadDetailResponse,
 } from './apply.js';
 import { useHandoffEventSource } from './sse.js';
+import { t as translate } from '../../../../lib/i18n';
 
 /** 管理任务执行控制台的条目拉取、实时队列操作、首次到底部滚动与中止。 */
 export function useBotHandoff(open: boolean, task: HandoffTask | null) {
@@ -556,7 +557,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     } catch (err: unknown) {
       if (activeOpenTaskRef.current !== requestTaskId) return;
       const msg = err instanceof Error ? err.message : String(err);
-      setActionError(msg || '追加指示发送失败');
+      setActionError(msg || translate('chat.handoff.appendFailed'));
       void refreshTaskSnapshot(requestTaskId);
     } finally {
       if (activeOpenTaskRef.current === requestTaskId) {
@@ -572,7 +573,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
       { method: 'POST' },
     );
     if (!res?.ok) {
-      throw new Error('切换干预失败，该消息可能已发出');
+      throw new Error(translate('chat.handoff.steerFailed'));
     }
     await fetchEntries(executionConvId, current.id, true);
   };
@@ -584,7 +585,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
       { method: 'POST' },
     );
     if (!res?.ok) {
-      throw new Error('打断失败，该消息可能已在执行或已发出');
+      throw new Error(translate('chat.handoff.interruptFailed'));
     }
     await fetchEntries(executionConvId, current.id, true);
   };
@@ -596,7 +597,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
       { method: 'DELETE' },
     );
     if (!res?.ok) {
-      throw new Error('取消失败，该消息可能已发出');
+      throw new Error(translate('chat.handoff.cancelFailed'));
     }
     await fetchEntries(executionConvId, current.id, true);
   };
@@ -623,7 +624,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
         : `/api/tasks/${encodeURIComponent(requestTaskId)}/cancel`;
       await api<{ ok: boolean; message: string }>(path, {
         method: 'POST',
-        body: { reason: '操作者手动中止' },
+        body: { reason: translate('chat.handoff.abortReason') },
       });
       if (activeOpenTaskRef.current !== requestTaskId) return;
       setLiveTask((prev) => ({ ...(prev ?? current), status: 'cancelled' }));
@@ -633,7 +634,7 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     } catch (err: unknown) {
       if (activeOpenTaskRef.current !== requestTaskId) return;
       const msg = err instanceof Error ? err.message : String(err);
-      setActionError(msg || '中止任务失败');
+      setActionError(msg || translate('chat.handoff.abortFailed'));
     } finally {
       if (activeOpenTaskRef.current === requestTaskId) {
         setCancelling(false);

@@ -12,13 +12,14 @@
 import React, { useState } from 'react';
 import { AlertTriangle, Download, Trash2 } from 'lucide-react';
 import {
-  PURGE_LABEL,
-  PURGE_WARNING,
   deleteButtonText,
   exportBotZip,
+  getPurgeHint,
+  getPurgeLabel,
   type BotExportFile,
 } from '../../lib/botData';
 import { cn } from '../../lib/utils';
+import { useI18n } from '../../lib/i18n';
 import { Button } from '../../ui/Button';
 import { DialogShell } from '../../ui/DialogShell';
 import { Surface } from '../../ui/Surface';
@@ -88,17 +89,19 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
   onConfirm,
   busy = false,
   error = '',
-}) => (
+}) => {
+  const { t } = useI18n();
+  return (
   <Shell
     open={open}
     onOpenChange={onOpenChange}
     tone="danger"
     icon={<Trash2 className="w-4 h-4" />}
-    title={`删除智能体「${botName}」`}
+    title={t('dialogs.botData.deleteTitle', { name: botName })}
     footer={
       <>
         <Button variant="outline" size="sm" onClick={() => onOpenChange(false)} disabled={busy}>
-          取消
+          {t('common.cancel')}
         </Button>
         <Button
           variant="danger"
@@ -114,7 +117,7 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
       </>
     }
   >
-    <p>确定要删除该智能体吗？此操作将彻底移除该智能体配置，无法撤销。</p>
+    <p>{t('dialogs.botData.deleteConfirmDesc')}</p>
 
     <label data-testid="bot-delete-purge" className="mt-3 flex items-start gap-2 cursor-pointer select-none">
       <input
@@ -124,7 +127,7 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
         disabled={busy}
         className="mt-0.5 w-3.5 h-3.5 flex-shrink-0 rounded border-[var(--border-strong)] accent-rose-600 cursor-pointer"
       />
-      <span className="text-[var(--text-primary)]">{PURGE_LABEL}</span>
+      <span className="text-[var(--text-primary)]">{getPurgeLabel()}</span>
     </label>
 
     {/* 危险说明**只有勾了才出现**（D209 §3）：默认态多一个字都会让人以为默认就会删对话 */}
@@ -135,7 +138,7 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
         className="mt-3 flex items-start gap-1.5 rounded-[var(--radius-md)] border-rose-500/25 bg-rose-500/10 px-3 py-2 text-rose-600 dark:text-rose-400"
       >
         <AlertTriangle className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
-        <span>{PURGE_WARNING}</span>
+        <span>{getPurgeHint()}</span>
       </Surface>
     ) : null}
 
@@ -145,7 +148,8 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
       </p>
     ) : null}
   </Shell>
-);
+  );
+};
 
 export interface DeleteBotDialogProps {
   open: boolean;
@@ -157,6 +161,7 @@ export interface DeleteBotDialogProps {
 
 export const DeleteBotDialog: React.FC<DeleteBotDialogProps> = ({ open, onOpenChange, bot, onDelete }) => {
   // 铁律：默认不勾。**只有这里**能决定默认值，调用方没有口子传 defaultPurge。
+  const { t } = useI18n();
   const [purgeConversations, setPurgeConversations] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -180,7 +185,7 @@ export const DeleteBotDialog: React.FC<DeleteBotDialogProps> = ({ open, onOpenCh
       handleOpenChange(false);
     } catch (err) {
       // 失败留在弹窗里：Bot 还在原地，关掉会让人以为删掉了。
-      setError(err instanceof Error && err.message ? err.message : '删除失败');
+      setError(err instanceof Error && err.message ? err.message : t('dialogs.botData.deleteFailed'));
       setBusy(false);
     }
   };
@@ -223,6 +228,7 @@ export const ExportBotView: React.FC<ExportBotViewProps> = ({
   error = '',
   onExport,
 }) => {
+  const { t } = useI18n();
   const busy = status === 'busy';
   return (
     <Shell
@@ -230,11 +236,11 @@ export const ExportBotView: React.FC<ExportBotViewProps> = ({
       onOpenChange={onOpenChange}
       tone="neutral"
       icon={<Download className="w-4 h-4" />}
-      title={`导出智能体「${botName}」`}
+      title={t('dialogs.botData.exportTitle', { name: botName })}
       footer={
         <>
           <Button variant="outline" size="sm" onClick={() => onOpenChange(false)} disabled={busy}>
-            取消
+            {t('common.cancel')}
           </Button>
           <button
             type="button"
@@ -250,13 +256,13 @@ export const ExportBotView: React.FC<ExportBotViewProps> = ({
                 aria-hidden="true"
               />
             ) : null}
-            <span>{busy ? '正在打包…' : '导出（下载 zip）'}</span>
+            <span>{busy ? t('dialogs.botData.exporting') : t('dialogs.botData.exportBtn')}</span>
           </button>
         </>
       }
     >
-      <p>会把 SOUL、记忆、技能与全部会话 Markdown 打成一个 zip，浏览器直接下载。</p>
-      <p className="mt-1.5 text-[var(--text-muted)]">不含密钥：任何 apiKey / token / password 都在服务端剔除了。</p>
+      <p>{t('dialogs.botData.exportDesc1')}</p>
+      <p className="mt-1.5 text-[var(--text-muted)]">{t('dialogs.botData.exportDesc2')}</p>
 
       {saved ? (
         <Surface
@@ -264,8 +270,8 @@ export const ExportBotView: React.FC<ExportBotViewProps> = ({
           data-testid="bot-export-saved"
           className="mt-3 rounded-[var(--radius-md)] border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-emerald-700 dark:text-emerald-300"
         >
-          已开始下载：{saved.filename}
-          {saved.fromHeader ? '' : '（服务端没给文件名，用的是兜底名字）'}
+          {t('dialogs.botData.exportStarted', { filename: saved.filename })}
+          {saved.fromHeader ? '' : t('dialogs.botData.exportFallbackName')}
         </Surface>
       ) : null}
 
@@ -285,6 +291,7 @@ export interface ExportBotDialogProps {
 }
 
 export const ExportBotDialog: React.FC<ExportBotDialogProps> = ({ open, onOpenChange, bot }) => {
+  const { t } = useI18n();
   const [status, setStatus] = useState<ExportStatus>('idle');
   const [error, setError] = useState('');
   const [saved, setSaved] = useState<BotExportFile | null>(null);
@@ -299,7 +306,7 @@ export const ExportBotDialog: React.FC<ExportBotDialogProps> = ({ open, onOpenCh
       setStatus('idle');
     } catch (err) {
       // 500 / 404 / 断网都要有一行：导出失败时用户手里什么都没有，静默关掉就是「点了没反应」。
-      setError(err instanceof Error && err.message ? err.message : '导出失败');
+      setError(err instanceof Error && err.message ? err.message : t('dialogs.botData.exportFailed'));
       setStatus('error');
     }
   };

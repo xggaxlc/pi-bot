@@ -4,6 +4,7 @@ import { cn } from '../../../lib/utils';
 import type { WorkDecisionOptionView, WorkDecisionQuestionDraft } from '../../../lib/workDecision';
 import { Kbd } from '../../../ui/Kbd';
 import { DecisionMarkdown } from './DecisionMarkdown';
+import { useI18n } from '../../../lib/i18n';
 
 interface DecisionOptionListProps {
   ariaLabel: string;
@@ -33,7 +34,9 @@ export const DecisionOptionList: React.FC<DecisionOptionListProps> = ({
   selectedIds,
   onOptionClick,
   onCustomToggle,
-}) => (
+}) => {
+  const { t } = useI18n();
+  return (
   <div
     role={multiSelect ? 'group' : 'radiogroup'}
     aria-label={ariaLabel}
@@ -104,7 +107,7 @@ export const DecisionOptionList: React.FC<DecisionOptionListProps> = ({
               {option.recommended ? (
                 <span className="inline-flex items-center gap-0.5 rounded-full border border-primary/25 bg-[var(--accent-brand-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-brand)] shrink-0">
                   <Sparkles className="w-2.5 h-2.5" />
-                  <span>推荐</span>
+                  <span>{t('ws.decision.recommended')}</span>
                 </span>
               ) : null}
             </span>
@@ -141,8 +144,8 @@ export const DecisionOptionList: React.FC<DecisionOptionListProps> = ({
           <PenLine className="w-3.5 h-3.5" />
         </span>
         <span className="flex-1 min-w-0 flex items-baseline gap-2">
-          <span className="text-[13.5px] font-medium text-[var(--text-primary)]">其他…</span>
-          <span className="text-[12px] text-[var(--text-muted)]">自定义输入</span>
+          <span className="text-[13.5px] font-medium text-[var(--text-primary)]">{t('ws.decision.otherOption')}</span>
+          <span className="text-[12px] text-[var(--text-muted)]">{t('ws.decision.customInput')}</span>
         </span>
         <span className="hidden sm:inline-flex shrink-0 opacity-65 group-hover:opacity-100 transition-opacity">
           <Kbd>{options.length + 1}</Kbd>
@@ -151,3 +154,4 @@ export const DecisionOptionList: React.FC<DecisionOptionListProps> = ({
     ) : null}
   </div>
 );
+};

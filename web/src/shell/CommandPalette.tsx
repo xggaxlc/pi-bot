@@ -23,6 +23,7 @@ import { BotAvatarIcon } from '../components/BotAvatarIcon';
 import { TABS } from '../features/settings/modal/tabs';
 import { logoutSession, useAuthState } from '../lib/auth';
 import { resolveExtensionCommands, type ResolvedExtensionCommand } from '../lib/extensionCommands';
+import { useI18n } from '../lib/i18n';
 import { THEME_PRESETS, useThemeMode, useThemePreset, type ThemeMode } from '../lib/theme';
 import {
   disableNotifications,
@@ -109,6 +110,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const skipCloseFocusRef = useRef(false);
+  const { t, tDynamic } = useI18n();
   const { mode: themeMode, isDark: resolvedDark, setMode: setThemeMode } = useThemeMode();
   const { preset: themePreset, setPreset: setThemePreset } = useThemePreset();
   const notifState = useNotificationSettings();
@@ -154,13 +156,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       out.push({
         id: `bot:${bot.id}`,
         section: 'bots',
-        sectionLabel: '切换智能体',
+        sectionLabel: t('palette.section.bots'),
         label: bot.name,
-        keywords: `${bot.name} ${bot.id} ${bot.title ?? ''} bot 智能体`,
-        description: bot.title || (bot.hidden ? '已隐藏' : undefined),
+        keywords: `${bot.name} ${bot.id} ${bot.title ?? ''} ${t('palette.botKeyword')}`,
+        description: bot.title || (bot.hidden ? t('palette.hidden') : undefined),
         icon: <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="sm" />,
         active: bot.id === activeBotId,
-        badge: bot.id === activeBotId ? '当前' : undefined,
+        badge: bot.id === activeBotId ? t('palette.current') : undefined,
         onExecute: () => closeAndRun(() => onSelectBot(bot.id)),
       });
     }
@@ -169,10 +171,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       out.push({
         id: 'action:new-topic',
         section: 'actions',
-        sectionLabel: '快捷操作',
-        label: '新建话题',
+        sectionLabel: t('palette.section.actions'),
+        label: t('palette.newTopic.label'),
         keywords: 'new topic reset 新建话题 重置上下文',
-        description: '开启新的对话上下文，保留长期记忆',
+        description: t('palette.newTopic.desc'),
         icon: <RotateCcw className="h-4 w-4 text-[var(--text-secondary)]" />,
         onExecute: () => closeAndRun(onNewTopic),
       });
@@ -182,10 +184,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       out.push({
         id: 'action:open-in-vscode',
         section: 'actions',
-        sectionLabel: '快捷操作',
-        label: '在 VS Code 中打开当前工作区',
+        sectionLabel: t('palette.section.actions'),
+        label: t('palette.vscode.label'),
         keywords: 'vscode code 编辑器 打开工作区 当前目录 remote ssh',
-        description: '用本机 VS Code（Remote-SSH）打开当前智能体的工作区目录',
+        description: t('palette.vscode.desc'),
         icon: <FolderGit2 className="h-4 w-4 text-[var(--text-secondary)]" />,
         onExecute: () => closeAndRun(onOpenInVscode),
       });
@@ -195,8 +197,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       out.push({
         id: 'action:toggle-sidebar',
         section: 'actions',
-        sectionLabel: '快捷操作',
-        label: sidebarOpen === false ? '展开侧边栏' : '收起侧边栏',
+        sectionLabel: t('palette.section.actions'),
+        label: sidebarOpen === false ? t('palette.sidebar.expand') : t('palette.sidebar.collapse'),
         keywords: 'sidebar toggle 侧边栏 折叠 展开',
         icon: <PanelLeft className="h-4 w-4 text-[var(--text-secondary)]" />,
         onExecute: () => closeAndRun(onToggleSidebar),
@@ -207,8 +209,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       out.push({
         id: 'action:toggle-inspector',
         section: 'actions',
-        sectionLabel: '快捷操作',
-        label: inspectorOpen ? '收起右侧工作台' : '打开右侧工作台',
+        sectionLabel: t('palette.section.actions'),
+        label: inspectorOpen ? t('palette.inspector.collapse') : t('palette.inspector.expand'),
         keywords: 'inspector panel workspace 右侧工作台 面板 定时任务 协作',
         icon: <PanelRight className="h-4 w-4 text-[var(--text-secondary)]" />,
         onExecute: () => closeAndRun(onToggleInspector),
@@ -219,10 +221,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       out.push({
         id: 'action:toggle-desktop',
         section: 'actions',
-        sectionLabel: '快捷操作',
-        label: '打开/关闭电脑桌面',
+        sectionLabel: t('palette.section.actions'),
+        label: t('palette.desktop.label'),
         keywords: 'desktop vnc remote x11 电脑桌面 远程桌面 桌面 屏幕',
-        description: '显示或收起内置远程电脑桌面面板',
+        description: t('palette.desktop.desc'),
         icon: <Monitor className="h-4 w-4 text-[var(--text-secondary)]" />,
         onExecute: () => closeAndRun(onToggleDesktop),
       });
@@ -232,10 +234,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       out.push({
         id: 'action:stop-all',
         section: 'actions',
-        sectionLabel: '快捷操作',
-        label: '全部停止',
+        sectionLabel: t('palette.section.actions'),
+        label: t('palette.stopAll.label'),
         keywords: 'stop all abort 全部停止 中止任务',
-        description: '停止当前智能体发起的全部工作',
+        description: t('palette.stopAll.desc'),
         icon: <OctagonX className="h-4 w-4 text-rose-500" />,
         onExecute: () => closeAndRun(onStopAll),
       });
@@ -245,8 +247,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       out.push({
         id: 'action:create-bot',
         section: 'actions',
-        sectionLabel: '快捷操作',
-        label: '新建智能体',
+        sectionLabel: t('palette.section.actions'),
+        label: t('palette.createBot.label'),
         keywords: 'create bot 新建智能体 创建',
         icon: <Plus className="h-4 w-4 text-[var(--accent-brand)]" />,
         onExecute: () => closeAndRun(onCreateBot),
@@ -257,8 +259,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       out.push({
         id: 'action:create-group',
         section: 'actions',
-        sectionLabel: '快捷操作',
-        label: '新建分组',
+        sectionLabel: t('palette.section.actions'),
+        label: t('palette.createGroup.label'),
         keywords: 'create group folder 新建分组 文件夹',
         icon: <Plus className="h-4 w-4 text-[var(--text-secondary)]" />,
         onExecute: () => closeAndRun(onCreateGroup),
@@ -272,12 +274,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     out.push({
       id: 'action:toggle-notifications',
       section: 'actions',
-      sectionLabel: '快捷操作',
+      sectionLabel: t('palette.section.actions'),
       label: notifState.active
-        ? '关闭浏览器通知'
+        ? t('palette.notif.disable')
         : notifUnavailable
-          ? '浏览器通知（查看状态说明）'
-          : '开启浏览器通知',
+          ? t('palette.notif.info')
+          : t('palette.notif.enable'),
       keywords: 'notifications notify push pwa 通知 系统通知 提醒',
       description: notifUnavailable ? notifState.hint : undefined,
       icon: notifState.active ? (
@@ -301,10 +303,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       out.push({
         id: 'action:logout',
         section: 'actions',
-        sectionLabel: '快捷操作',
-        label: '锁定工作区（退出登录）',
+        sectionLabel: t('palette.section.actions'),
+        label: t('palette.logout.label'),
         keywords: 'lock logout 锁定 退出登录 密码',
-        description: '清除当前设备登录态，下次访问需重新输入密码',
+        description: t('palette.logout.desc'),
         icon: <Lock className="h-4 w-4 text-[var(--text-secondary)]" />,
         onExecute: () => closeAndRun(() => void logoutSession()),
       });
@@ -316,7 +318,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         out.push({
           id: `ext-cmd:${cmd.key}`,
           section: 'extensions',
-          sectionLabel: '扩展命令',
+          sectionLabel: t('palette.section.extensions'),
           label: cmd.title,
           keywords: `${cmd.slashCommand} ${cmd.name} ${cmd.title} ${cmd.extName} ${cmd.description} extension 扩展 命令`,
           description: cmd.description ? `${cmd.extName} · ${cmd.description}` : cmd.extName,
@@ -330,19 +332,19 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     const themeChoices: Array<{ mode: ThemeMode; label: string; keywords: string; icon: React.ReactNode }> = [
       {
         mode: 'auto',
-        label: '外观主题：自动（跟随系统）',
+        label: t('palette.theme.auto'),
         keywords: 'theme auto system 主题 自动 跟随系统',
         icon: <Monitor className="h-4 w-4 text-[var(--text-secondary)]" />,
       },
       {
         mode: 'light',
-        label: '外观主题：浅色模式',
+        label: t('palette.theme.light'),
         keywords: 'theme light 主题 浅色 日间',
         icon: <Sun className="h-4 w-4 text-amber-500" />,
       },
       {
         mode: 'dark',
-        label: '外观主题：深色模式',
+        label: t('palette.theme.dark'),
         keywords: 'theme dark 主题 深色 夜间',
         icon: <Moon className="h-4 w-4 text-indigo-400" />,
       },
@@ -352,12 +354,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       out.push({
         id: `theme:${choice.mode}`,
         section: 'theme',
-        sectionLabel: '外观主题',
+        sectionLabel: t('palette.section.theme'),
         label: choice.label,
         keywords: choice.keywords,
         icon: choice.icon,
         active: themeMode === choice.mode,
-        badge: themeMode === choice.mode ? '已启用' : undefined,
+        badge: themeMode === choice.mode ? t('palette.badge.active') : undefined,
         onExecute: () => closeAndRun(() => setThemeMode(choice.mode)),
       });
     }
@@ -368,10 +370,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       out.push({
         id: `theme-preset:${item.id}`,
         section: 'theme-preset',
-        sectionLabel: '主题风格',
-        label: `主题风格：${item.label}`,
-        keywords: `theme preset style 主题 风格 配色 ${item.id} ${item.label} ${item.description}`,
-        description: item.description,
+        sectionLabel: t('palette.section.themePreset'),
+        label: t('palette.themePreset.label', { label: tDynamic(`theme.preset.${item.id}.label`, item.label) }),
+        keywords: `theme preset style 主题 风格 配色 ${item.id} ${item.label} ${tDynamic(`theme.preset.${item.id}.label`, item.label)} ${item.description}`,
+        description: tDynamic(`theme.preset.${item.id}.desc`, item.description),
         icon: (
           <span
             aria-hidden="true"
@@ -382,7 +384,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           </span>
         ),
         active: isActive,
-        badge: isActive ? '已启用' : item.id === 'warm-neutral' ? '默认' : undefined,
+        badge: isActive ? t('palette.badge.active') : item.id === 'warm-neutral' ? t('common.default') : undefined,
         onExecute: () => closeAndRun(() => setThemePreset(item.id)),
       });
     }
@@ -392,9 +394,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       out.push({
         id: `settings:${tab.id}`,
         section: 'settings',
-        sectionLabel: '平台设置',
-        label: `设置 · ${tab.label}`,
-        keywords: `settings ${tab.id} ${tab.label} 设置`,
+        sectionLabel: t('palette.section.settings'),
+        label: t('palette.settings.label', { label: t(tab.labelKey) }),
+        keywords: `settings ${tab.id} ${tab.label} ${t(tab.labelKey)} 设置`,
         icon: <Icon className="h-4 w-4 text-[var(--text-secondary)]" />,
         onExecute: () => closeAndRun(() => onOpenSettings(tab.id)),
       });
@@ -513,9 +515,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             'data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none',
           )}
         >
-          <Dialog.Title className="sr-only">命令面板</Dialog.Title>
+          <Dialog.Title className="sr-only">{t('palette.title')}</Dialog.Title>
           <Dialog.Description id="command-palette-desc" className="sr-only">
-            搜索并切换智能体、执行快捷操作、切换外观主题或跳转到平台设置
+            {t('palette.desc')}
           </Dialog.Description>
 
           {/* Search Header */}
@@ -530,8 +532,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 setSelectedIndex(0);
               }}
               onKeyDown={handleInputKeyDown}
-              placeholder="搜索智能体、设置页或快捷操作…"
-              aria-label="搜索命令"
+              placeholder={t('palette.searchPlaceholder')}
+              aria-label={t('palette.searchAria')}
               className="min-w-0 flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
             />
             {query && (
@@ -542,7 +544,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   setSelectedIndex(0);
                   inputRef.current?.focus();
                 }}
-                aria-label="清除搜索"
+                aria-label={t('palette.clearAria')}
                 className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
@@ -555,7 +557,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           <div ref={listRef} className="flex-1 overflow-y-auto overscroll-contain p-2 space-y-3">
             {groupedSections.length === 0 ? (
               <div className="py-10 text-center text-xs text-[var(--text-muted)]">
-                未找到匹配「{query.trim()}」的命令
+                {t('palette.empty', { query: query.trim() })}
               </div>
             ) : (
               groupedSections.map((group) => (
@@ -619,11 +621,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               <span className="inline-flex items-center gap-1">
                 <Kbd>↑</Kbd>
                 <Kbd>↓</Kbd>
-                <span>选择</span>
+                <span>{t('palette.hint.select')}</span>
               </span>
               <span className="inline-flex items-center gap-1">
                 <Kbd>↵</Kbd>
-                <span>执行</span>
+                <span>{t('palette.hint.run')}</span>
               </span>
             </div>
             <button
@@ -632,7 +634,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               className="inline-flex items-center gap-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
             >
               <Settings className="h-3 w-3" />
-              <span>打开设置</span>
+              <span>{t('palette.hint.openSettings')}</span>
             </button>
           </div>
         </Dialog.Content>

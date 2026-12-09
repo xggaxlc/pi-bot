@@ -24,6 +24,7 @@ import {
   ToolStepIcon,
   useCopyFeedback,
 } from '../ToolInvocationPanel';
+import { t as translate, useI18n } from '../../../lib/i18n';
 
 export function CollapsibleContent({
   open,
@@ -158,7 +159,7 @@ function useDeferredEntryField(params: {
       })
       .catch(() => {
         if (!cancelled) {
-          setError(mode === 'thinking' ? '思考内容加载失败，请稍后重试' : '工具详情加载失败，请稍后重试');
+          setError(mode === 'thinking' ? translate('chat.md.thinkingFailed') : translate('chat.process.toolLoadFailed'));
         }
       })
       .finally(() => {
@@ -180,6 +181,7 @@ function useDeferredEntryField(params: {
 }
 
 export function ToolDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom: () => void }) {
+  const { t } = useI18n();
   const [detailOpen, setDetailOpen] = useState(false);
   const hasDeferredText = typeof item.textChars === 'number' && Number.isFinite(item.textChars) && item.textChars > 0;
   const hasDeferredArgs = toolArgsNeedFetch(item.toolArgs, item.toolArgsChars, item.toolArgsTruncated);
@@ -240,7 +242,7 @@ export function ToolDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom
               <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] flex-shrink-0">
                 {durationText && <span className="tabular-nums">{durationText}</span>}
                 <span className="inline-flex items-center gap-0.5">
-                  <span>{detailOpen ? '收起' : '详情'}</span>
+                  <span>{detailOpen ? t('chat.row.collapse') : t('chat.row.detailBtn')}</span>
                   <ChevronDown
                     className={`w-3 h-3 transition-transform duration-150 ${detailOpen ? 'rotate-0' : '-rotate-90'}`}
                   />
@@ -250,8 +252,8 @@ export function ToolDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom
             <button
               type="button"
               onClick={onZoom}
-              title="放大查看"
-              aria-label="放大查看"
+              title={t('chat.md.enlargeAria')}
+              aria-label={t('chat.md.enlargeAria')}
               className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer flex-shrink-0"
             >
               <Maximize2 className="w-3 h-3" />
@@ -290,7 +292,7 @@ export function ToolDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom
             error={textError}
             retrySlot={
               <button type="button" onClick={retryText} className="underline hover:opacity-80 cursor-pointer">
-                重试
+                {t('common.retry')}
               </button>
             }
             failed={item.failed}
@@ -350,12 +352,12 @@ export function formatGroupSummary(group: ProcessGroupView, stats: GroupActivity
 
   if (!hasActive) {
     if (thinkingCount > 0 && toolCount > 0) {
-      return { text: `已完成思考与 ${toolCount} 次操作`, includesToolLabel: false };
+      return { text: translate('chat.process.sumThinkingTools', { tools: toolCount }), includesToolLabel: false };
     }
     if (toolCount > 0) {
-      return { text: `已执行 ${toolCount} 次操作`, includesToolLabel: false };
+      return { text: translate('chat.process.sumTools', { tools: toolCount }), includesToolLabel: false };
     }
-    return { text: `${thinkingCount} 段思考过程`, includesToolLabel: false };
+    return { text: translate('chat.process.sumThinking', { count: thinkingCount }), includesToolLabel: false };
   }
 
   const activeToolCount = runningTools.length + pendingTools.length;
@@ -365,47 +367,55 @@ export function formatGroupSummary(group: ProcessGroupView, stats: GroupActivity
     const currentLabel = getToolLabel(currentTool.toolName, currentTool.toolArgs ?? currentTool.toolArgsPreview);
     if (thinkingCount === 0) {
       if (doneToolsCount > 0) {
-        return { text: `${currentLabel} 执行中…（已完成 ${doneToolsCount} 项）`, includesToolLabel: true };
+        return {
+          text: translate('chat.process.runningDone', { tool: currentLabel, done: doneToolsCount }),
+          includesToolLabel: true,
+        };
       }
       if (pendingTools.length > 0) {
-        return { text: `${currentLabel} 执行中…（等待 ${pendingTools.length} 项）`, includesToolLabel: true };
+        return {
+          text: translate('chat.process.runningPending', { tool: currentLabel, pending: pendingTools.length }),
+          includesToolLabel: true,
+        };
       }
-      return { text: `${currentLabel} 执行中…`, includesToolLabel: true };
+      return { text: translate('chat.process.runningSingle', { tool: currentLabel }), includesToolLabel: true };
     }
     if (doneToolsCount > 0) {
       return {
-        text: `正在思考与执行操作（已完成 ${doneToolsCount} 次，进行中 ${activeToolCount} 项）…`,
+        text: translate('chat.process.thinkingOpsActive', { done: doneToolsCount, active: activeToolCount }),
         includesToolLabel: false,
       };
     }
-    return { text: '正在思考与执行操作…', includesToolLabel: false };
+    return { text: translate('chat.process.thinkingOps'), includesToolLabel: false };
   }
 
   if (pendingTools.length > 0) {
     if (thinkingCount === 0) {
       return {
         text: doneToolsCount > 0
-          ? `等待执行 ${pendingTools.length} 项（已完成 ${doneToolsCount} 项）`
-          : `等待执行 ${pendingTools.length} 项`,
+          ? translate('chat.process.waitingDone', { pending: pendingTools.length, done: doneToolsCount })
+          : translate('chat.process.waiting', { pending: pendingTools.length }),
         includesToolLabel: false,
       };
     }
     return {
       text: doneToolsCount > 0
-        ? `正在思考与执行操作（已完成 ${doneToolsCount} 次，等待 ${pendingTools.length} 项）…`
-        : `正在思考，等待执行 ${pendingTools.length} 项…`,
+        ? translate('chat.process.thinkingWaitingDone', { done: doneToolsCount, pending: pendingTools.length })
+        : translate('chat.process.thinkingWaiting', { pending: pendingTools.length }),
       includesToolLabel: false,
     };
   }
 
   if (runningThinking) {
     return {
-      text: doneToolsCount > 0 ? `正在思考与执行操作（已完成 ${doneToolsCount} 次操作）…` : '正在深度思考…',
+      text: doneToolsCount > 0
+        ? translate('chat.process.thinkingDoneOps', { done: doneToolsCount })
+        : translate('chat.md.thinkingInProgress'),
       includesToolLabel: false,
     };
   }
 
-  return { text: '处理中…', includesToolLabel: false };
+  return { text: translate('chat.md.processing'), includesToolLabel: false };
 }
 
 function ThinkingContentBox({
@@ -423,12 +433,13 @@ function ThinkingContentBox({
   onZoom: () => void;
   maxHeightClassName?: string;
 }) {
+  const { t } = useI18n();
   const { copiedKey, copyText } = useCopyFeedback();
 
   return (
     <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden shadow-xs">
       <div className="flex items-center justify-between gap-2 px-3 py-1 border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_65%,var(--bg-surface))] select-none">
-        <span className="text-[11px] font-medium text-[var(--text-secondary)]">思考内容</span>
+        <span className="text-[11px] font-medium text-[var(--text-secondary)]">{t('chat.md.thinkingHeader')}</span>
         <div className="flex items-center gap-1">
           {text.trim() && (
             <button
@@ -441,17 +452,17 @@ function ThinkingContentBox({
               ) : (
                 <Copy className="w-3 h-3" />
               )}
-              <span>{copiedKey === 'thinking' ? '已复制' : '复制'}</span>
+              <span>{copiedKey === 'thinking' ? t('chat.copy.copied') : t('chat.md.copy')}</span>
             </button>
           )}
           <button
             type="button"
             onClick={onZoom}
-            aria-label="放大查看"
+            aria-label={t('chat.md.enlargeAria')}
             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
           >
             <Maximize2 className="w-3 h-3" />
-            <span>放大</span>
+            <span>{t('chat.md.enlarge')}</span>
           </button>
         </div>
       </div>
@@ -466,11 +477,11 @@ function ThinkingContentBox({
               onClick={onRetry}
               className="underline text-[var(--accent-brand)] hover:opacity-80 cursor-pointer"
             >
-              重试
+              {t('common.retry')}
             </button>
           </span>
         ) : (
-          text || (loading ? '正在加载思考…' : '')
+          text || (loading ? t('chat.md.loadingThinking') : '')
         )}
       </div>
     </div>
@@ -517,6 +528,7 @@ export function SingleToolContent({
   open?: boolean;
   onZoom: () => void;
 }) {
+  const { t } = useI18n();
   const hasDeferredText = typeof item.textChars === 'number' && Number.isFinite(item.textChars) && item.textChars > 0;
   const hasDeferredArgs = toolArgsNeedFetch(item.toolArgs, item.toolArgsChars, item.toolArgsTruncated);
   const { resolvedText, resolvedArgs, argsIncomplete, argsUnavailable, loading, error, retry } =
@@ -552,7 +564,7 @@ export function SingleToolContent({
           error={error}
           retrySlot={
             <button type="button" onClick={retry} className="underline hover:opacity-80 cursor-pointer">
-              重试
+              {t('common.retry')}
             </button>
           }
           failed={item.failed}
@@ -563,7 +575,7 @@ export function SingleToolContent({
       ) : !item.nestedTools?.length && (item.status === 'running' || item.status === 'pending') ? (
         // 已完成又没有输出：没有可展示的内容，渲染层不留空容器。
         <div className="py-1 text-xs text-[var(--text-muted)]">
-          {item.status === 'running' ? '正在执行…' : '等待执行…'}
+          {item.status === 'running' ? t('chat.process.executingEl') : t('chat.process.waitingEl')}
         </div>
       ) : null}
     </div>
@@ -571,6 +583,7 @@ export function SingleToolContent({
 }
 
 export function ThinkingDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom: () => void }) {
+  const { t } = useI18n();
   const [detailOpen, setDetailOpen] = useState(false);
   const isRunning = item.status === 'running';
   const durationText = !isRunning ? formatProcessDuration(item.durationMs) : '';
@@ -601,17 +614,17 @@ export function ThinkingDetailRow({ item, onZoom }: { item: ProcessGroupItem; on
         >
           <div className="flex items-center gap-1.5 min-w-0 text-xs text-[var(--text-secondary)]">
             <Sparkles className={`w-3.5 h-3.5 text-amber-500/90 flex-shrink-0 ${isRunning ? 'animate-pulse' : ''}`} />
-            <span className="font-medium text-[var(--text-primary)] truncate">思考过程</span>
+            <span className="font-medium text-[var(--text-primary)] truncate">{t('chat.stepDialog.thinking')}</span>
             {isRunning && (
               <span className="inline-flex items-center text-[10px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0 animate-pulse">
-                思考中
+                {t('chat.process.thinkingActive')}
               </span>
             )}
           </div>
           <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] flex-shrink-0">
             {durationText && <span className="tabular-nums">{durationText}</span>}
             <span className="inline-flex items-center gap-0.5">
-              <span>{detailOpen ? '收起' : '详情'}</span>
+              <span>{detailOpen ? t('chat.row.collapse') : t('chat.row.detailBtn')}</span>
               <ChevronDown
                 className={`w-3 h-3 transition-transform duration-150 ${detailOpen ? 'rotate-0' : '-rotate-90'}`}
               />
@@ -621,8 +634,8 @@ export function ThinkingDetailRow({ item, onZoom }: { item: ProcessGroupItem; on
         <button
           type="button"
           onClick={onZoom}
-          title="放大查看"
-          aria-label="放大查看"
+          title={t('chat.md.enlargeAria')}
+          aria-label={t('chat.md.enlargeAria')}
           className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer flex-shrink-0"
         >
           <Maximize2 className="w-3 h-3" />

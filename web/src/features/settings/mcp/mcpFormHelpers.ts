@@ -1,3 +1,4 @@
+import { t } from '../../../lib/i18n';
 import type {
   McpOAuthClientRegistration,
   McpOAuthConfig,
@@ -268,7 +269,7 @@ export function parseMcpJsonPaste(val: string): ParsedMcpJsonResult {
   try {
     const parsed = JSON.parse(val) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { ok: false, error: '请输入有效的 JSON 对象' };
+      return { ok: false, error: t('mcp.form.errNotObject') };
     }
 
     let targetKey = '';
@@ -297,7 +298,7 @@ export function parseMcpJsonPaste(val: string): ParsedMcpJsonResult {
     }
 
     if (!targetConfig) {
-      return { ok: false, error: '未识别到有效的 MCP 服务配置对象' };
+      return { ok: false, error: t('mcp.form.errNoServer') };
     }
 
     const callTimeoutMs =
@@ -339,8 +340,8 @@ export function parseMcpJsonPaste(val: string): ParsedMcpJsonResult {
       };
     }
 
-    return { ok: false, error: 'JSON 中未包含有效的 command 或 url 字段' };
+    return { ok: false, error: t('mcp.form.errNoCmdOrUrl') };
   } catch {
-    return { ok: false, error: 'JSON 格式有误，请检查括号与引号' };
+    return { ok: false, error: t('mcp.form.errInvalidJson') };
   }
 }

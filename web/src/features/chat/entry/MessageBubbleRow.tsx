@@ -11,6 +11,7 @@ import { MessageFooterSlot } from '../../extensions/MessageFooterSlot';
 import { evaluateMessageFooterBadges } from '../../../lib/extExpr';
 import { entryHasThinking } from '../../../lib/entryThinking';
 import { userCopyText } from './rowModel';
+import { useI18n } from '../../../lib/i18n';
 
 const USER_COLLAPSE_MAX_LINES = 6;
 const USER_COLLAPSE_MAX_CHARS = 280;
@@ -55,6 +56,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   onSelectBot,
   onOpenLightbox,
 }) => {
+  const { t } = useI18n();
   const [userExpanded, setUserExpanded] = React.useState(false);
   const isUser = entry.role === 'user';
   const isAssistantError = !isUser && Boolean(entry.error);
@@ -76,7 +78,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
     const slashBadge = slashCommand ? (
       <div
         data-user-slash-command={slashCommand.kind}
-        title={slashCommand.kind === 'acp' ? `委派给外部智能体：${slashCommand.raw}` : `调用技能：${slashCommand.raw}`}
+        title={slashCommand.kind === 'acp' ? t('chat.row.extDelegatePrefix') + slashCommand.raw : t('chat.row.skillPrefix') + slashCommand.raw}
         className="inline-flex items-center gap-1.5 max-w-[min(85%,600px)] rounded-full border border-[var(--border-user-bubble,var(--border-subtle))] bg-[var(--bg-surface-2)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)] select-none"
       >
         {slashCommand.kind === 'acp' ? (
@@ -91,17 +93,17 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
     return (
       <div className="group flex flex-col items-end gap-1.5 min-w-0 max-w-full">
         <div className="flex items-center gap-1.5 pr-1 text-[11px] text-[var(--text-muted)] select-none">
-          <span className="font-medium text-[var(--text-secondary)]">你</span>
+          <span className="font-medium text-[var(--text-secondary)]">{t('chat.row.you')}</span>
           <span className="text-[10px]">·</span>
           <span className="tabular-nums">
-            <EntryTimestamp ts={displayTs} fallback="刚刚" />
+            <EntryTimestamp ts={displayTs} fallback={t('chat.row.justNow')} />
           </span>
         </div>
 
         {entry.reply && (
           <button type="button" disabled={!onLocateReply} onClick={() => onLocateReply?.(entry.reply!.entryId)}
             className="max-w-[min(85%,600px)] truncate border-l-2 border-[var(--border-strong)] bg-[var(--bg-surface-2)] rounded px-2 py-1 text-xs text-[var(--text-secondary)] enabled:cursor-pointer enabled:hover:bg-[var(--bg-hover)]">
-            回复：{entry.reply.preview}
+            {t('chat.row.replyLabel')}{entry.reply.preview}
           </button>
         )}
 
@@ -153,7 +155,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
                         aria-expanded={userExpanded}
                         className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
                       >
-                        <span>{userExpanded ? '收起' : '展开'}</span>
+                        <span>{userExpanded ? t('chat.row.collapse') : t('chat.row.expand')}</span>
                         <ChevronDown
                           className={`w-3.5 h-3.5 transition-transform duration-150 ${
                             userExpanded ? 'rotate-180' : 'rotate-0'
@@ -178,10 +180,10 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
     <>
       <MessageCopyButton text={displayText} isBot={true} />
       {entry.replyable && onReply && (
-        <Hint label="回复消息">
+        <Hint label={t('chat.row.replyBtnAria')}>
           <button
             type="button"
-            aria-label="回复消息"
+            aria-label={t('chat.row.replyBtnAria')}
             onClick={() => onReply(entry)}
             className="min-w-6 min-h-6 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded-[var(--radius-xs)] p-1 transition-colors cursor-pointer inline-flex items-center justify-center"
           >
@@ -212,11 +214,11 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
         {!hideHeader && (
           <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] select-none">
             <span className="font-semibold text-[var(--text-primary)]">
-              {activeBot?.name || '智能体'}
+              {activeBot?.name || t('chat.live.agentFallback')}
             </span>
             <span className="text-[10px]">·</span>
             <span className="tabular-nums">
-              <EntryTimestamp ts={displayTs} fallback="刚刚" />
+              <EntryTimestamp ts={displayTs} fallback={t('chat.row.justNow')} />
             </span>
           </div>
         )}
@@ -239,10 +241,10 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
             <div className="min-w-0 max-w-full p-3.5 rounded-[var(--radius-lg)] bg-rose-500/10 border border-rose-500/25 text-rose-900 dark:text-rose-200 space-y-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
                 <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
-                <span>模型调用失败</span>
+                <span>{t('chat.row.modelFailed')}</span>
               </div>
               <div className="text-xs text-rose-800 dark:text-rose-200 font-mono whitespace-pre-wrap break-words bg-rose-500/10 p-2.5 rounded-[var(--radius-md)] border border-rose-500/20">
-                {entry.error || entry.text || '模型响应异常，未返回有效输出'}
+                {entry.error || entry.text || t('chat.row.modelErrorFallback')}
               </div>
             </div>
             <div className="msg-actions-float-bot msg-actions-reveal transition-opacity">

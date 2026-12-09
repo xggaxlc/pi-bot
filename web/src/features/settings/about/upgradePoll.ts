@@ -1,4 +1,5 @@
 import type { SystemVersionInfo, UpgradeResult } from '../../../types';
+import { t } from '../../../lib/i18n';
 
 export interface ServerIdentity {
   pid: number | null;
@@ -38,10 +39,23 @@ export const UPGRADE_PHASE_LABELS: Record<string, string> = {
   rollback: '更新未通过校验，正在自动恢复原版本…',
 };
 
+const PHASE_KEYS: Readonly<Record<string, string>> = {
+  preflight: 'settings.about.phase.preflight',
+  backup: 'settings.about.phase.backup',
+  pull: 'settings.about.phase.pull',
+  deps: 'settings.about.phase.deps',
+  typecheck: 'settings.about.phase.typecheck',
+  build: 'settings.about.phase.build',
+  sync: 'settings.about.phase.sync',
+  restart: 'settings.about.phase.restart',
+  probe: 'settings.about.phase.probe',
+  rollback: 'settings.about.phase.rollback',
+};
+
 export function getUpgradePhaseText(step?: string | null, reconnecting = false): string {
-  if (reconnecting) return '正在重启服务，等待重新连接…';
-  if (step && UPGRADE_PHASE_LABELS[step]) return UPGRADE_PHASE_LABELS[step];
-  return '正在准备更新…';
+  if (reconnecting) return t('settings.about.phase.reconnecting');
+  if (step && PHASE_KEYS[step]) return t(PHASE_KEYS[step] as Parameters<typeof t>[0]);
+  return t('settings.about.phase.preparing');
 }
 
 export interface UpgradePollDeps {
@@ -130,7 +144,7 @@ export async function evaluateUpgradePoll(
     if (report.finished === true) {
       if (!report.ok) {
         const errorMsg =
-          report.rollback?.message || report.message || '更新未能完成，请检查日志后重试。';
+          report.rollback?.message || report.message || t('settings.about.pollFailed');
         return { status: 'failed', error: errorMsg };
       }
 
@@ -175,7 +189,7 @@ export async function evaluateUpgradePoll(
                 error:
                   latest.rollback?.message ||
                   latest.message ||
-                  '更新未能完成，请检查日志后重试。',
+                  t('settings.about.pollFailed'),
               };
             }
             return { status: 'ready' };
@@ -234,25 +248,21 @@ export function evaluateUpgradePollTimeout(clock: UpgradePollClock): UpgradePoll
     return {
       giveUp: true,
       reason: 'max',
-      message: `更新已经超过 ${Math.round(UPGRADE_POLL_MAX_MS / 60_000)} 分钟仍未确认结果，请检查后台服务状态与升级日志。`,
+      message: t('settings.about.timeoutMax', { min: Math.round(UPGRADE_POLL_MAX_MS / 60_000) }),
     };
   }
   if (clock.offlineSince !== null && clock.now - clock.offlineSince >= UPGRADE_POLL_OFFLINE_TIMEOUT_MS) {
     return {
       giveUp: true,
       reason: 'offline',
-      message:
-        `服务已连续 ${Math.round(UPGRADE_POLL_OFFLINE_TIMEOUT_MS / 60_000)} 分钟无法连接：` +
-        '更新可能停在重启或探活阶段。请检查服务状态与升级日志后再决定是否重试。',
+      message: t('settings.about.timeoutOffline', { min: Math.round(UPGRADE_POLL_OFFLINE_TIMEOUT_MS / 60_000) }),
     };
   }
   if (clock.offlineSince === null && clock.now - clock.lastProgressAt >= UPGRADE_POLL_STALL_TIMEOUT_MS) {
     return {
       giveUp: true,
       reason: 'stalled',
-      message:
-        `升级进度已经 ${Math.round(UPGRADE_POLL_STALL_TIMEOUT_MS / 60_000)} 分钟没有任何变化：` +
-        '后台可能仍在安装依赖或编译，**不要中断升级**。先看升级日志；若日志也确实没有新输出，再考虑重启服务。',
+      message: t('settings.about.timeoutStall', { min: Math.round(UPGRADE_POLL_STALL_TIMEOUT_MS / 60_000) }),
     };
   }
   return { giveUp: false };

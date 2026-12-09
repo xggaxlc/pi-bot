@@ -1,5 +1,6 @@
 import React from 'react';
 import { ChevronDown } from 'lucide-react';
+import { useI18n } from '../../lib/i18n';
 import { FallbackModelField } from '../../components/FallbackModelField';
 import type { BotConfig } from '../../types';
 import { Surface } from '../../ui/Surface';
@@ -45,7 +46,9 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
   globalCodemodeEnabled,
   codemodeDraft,
   onCodemodeChange,
-}) => (
+}) => {
+  const { t } = useI18n();
+  return (
   <div
     role="tabpanel"
     id="edit-bot-panel-runtime"
@@ -56,23 +59,23 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
     {bot?.acpAgentId ? (
       <Surface variant="inset" className="px-3 py-2.5 text-[11px] text-[var(--text-secondary)] leading-relaxed space-y-1">
         <p className="font-medium text-[var(--text-primary)]">
-          当前智能体直连外部 ACP 智能体（{bot.acpAgentId}）
+          {t('dialogs.botEditor.acpDirectTitle', { id: bot.acpAgentId })}
         </p>
         <p className="text-[10.5px] text-[var(--text-muted)]">
-          直接由外部官方进程执行并返回流式过程，不经过底座大模型循环、不消耗其他模型厂商额度。模型与思考等级可在对话窗口底部切换。
+          {t('dialogs.botEditor.acpDirectDesc')}
         </p>
       </Surface>
     ) : (
       <>
         <Surface variant="inset" className="px-3 py-2 text-[11px] text-[var(--text-secondary)] leading-relaxed">
           <p>
-            模型：跟随全局（{globalModel || '自动'}） · 可在对话窗口临时切换
+            {t('dialogs.botEditor.modelFollowGlobal', { model: globalModel || t('common.auto') })}{t('dialogs.botEditor.modelSwitchHint')}
             {bot?.model ? (
               <span className="block text-[10.5px] text-[var(--text-muted)]">
-                当前会话模型：{bot.model.provider}/{bot.model.modelId}（在对话窗口切换）
+                {t('dialogs.botEditor.currentSessionModel', { provider: bot.model.provider, modelId: bot.model.modelId })}
               </span>
             ) : (
-              <span className="block text-[10.5px] text-[var(--text-muted)]">当前会话还没有指定模型，走全局默认。</span>
+              <span className="block text-[10.5px] text-[var(--text-muted)]">{t('dialogs.botEditor.noSessionModel')}</span>
             )}
           </p>
         </Surface>
@@ -89,7 +92,7 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
       <div>
         <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
           <label htmlFor="edit-bot-concurrency" className="font-medium text-[var(--text-primary)]">
-            并发任务上限
+            {t('dialogs.botEditor.concurrencyLabel')}
           </label>
           {concurrencyDraft !== '' && (
             <button
@@ -97,7 +100,7 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
               onClick={() => onConcurrencyChange('')}
               className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
             >
-              重置为跟随全局（默认 {globalConcurrency}）
+              {t('dialogs.botEditor.concurrencyReset', { val: globalConcurrency })}
             </button>
           )}
         </div>
@@ -111,11 +114,11 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
             step={1}
             value={concurrencyDraft}
             onChange={(e) => onConcurrencyChange(e.target.value)}
-            placeholder={`跟随全局（默认 ${globalConcurrency}）`}
+            placeholder={t('dialogs.botEditor.concurrencyPlaceholder', { val: globalConcurrency })}
             className="w-full px-3 py-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] placeholder:text-[var(--text-muted)] transition-colors"
           />
           <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-            该 Bot 同时执行的任务上限（1–10），留空跟随全局（当前：{globalConcurrency}）。
+            {t('dialogs.botEditor.concurrencyHint', { val: globalConcurrency })}
           </p>
         </div>
       </div>
@@ -124,7 +127,7 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
         <div>
           <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 mb-1">
             <label htmlFor="edit-bot-show-thinking" className="font-medium text-[var(--text-primary)]">
-              思考过程展示
+              {t('dialogs.botEditor.showThinking')}
             </label>
             {showThinkingDraft !== 'inherit' && (
               <button
@@ -132,7 +135,7 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
                 onClick={() => onShowThinkingChange('inherit')}
                 className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
               >
-                重置（默认{globalShowThinking ? '展示' : '隐藏'}）
+                {t('dialogs.botEditor.resetDefault', { val: globalShowThinking ? t('common.show') : t('common.hide') })}
               </button>
             )}
           </div>
@@ -143,21 +146,21 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
               onChange={(e) => onShowThinkingChange(e.target.value as 'inherit' | 'show' | 'hide')}
               className="w-full min-h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
             >
-              <option value="inherit">跟随全局（默认：{globalShowThinking ? '展示' : '隐藏'}）</option>
-              <option value="show">强制展示思考过程</option>
-              <option value="hide">强制隐藏思考过程</option>
+              <option value="inherit">{t('dialogs.botEditor.followGlobalDefault', { val: globalShowThinking ? t('common.show') : t('common.hide') })}</option>
+              <option value="show">{t('dialogs.botEditor.forceShowThinking')}</option>
+              <option value="hide">{t('dialogs.botEditor.forceHideThinking')}</option>
             </select>
             <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           </div>
           <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
-            是否在聊天中展示深度思考折叠卡片。
+            {t('dialogs.botEditor.showThinkingHint')}
           </p>
         </div>
 
         <div>
           <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 mb-1">
             <label htmlFor="edit-bot-show-tools" className="font-medium text-[var(--text-primary)]">
-              工具调用展示
+              {t('dialogs.botEditor.showTools')}
             </label>
             {showToolsDraft !== 'inherit' && (
               <button
@@ -165,7 +168,7 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
                 onClick={() => onShowToolsChange('inherit')}
                 className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
               >
-                重置（默认{globalShowTools ? '展示' : '隐藏'}）
+                {t('dialogs.botEditor.resetDefault', { val: globalShowTools ? t('common.show') : t('common.hide') })}
               </button>
             )}
           </div>
@@ -176,14 +179,14 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
               onChange={(e) => onShowToolsChange(e.target.value as 'inherit' | 'show' | 'hide')}
               className="w-full min-h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
             >
-              <option value="inherit">跟随全局（默认：{globalShowTools ? '展示' : '隐藏'}）</option>
-              <option value="show">强制展示工具调用</option>
-              <option value="hide">强制隐藏工具调用</option>
+              <option value="inherit">{t('dialogs.botEditor.followGlobalDefault', { val: globalShowTools ? t('common.show') : t('common.hide') })}</option>
+              <option value="show">{t('dialogs.botEditor.forceShowTools')}</option>
+              <option value="hide">{t('dialogs.botEditor.forceHideTools')}</option>
             </select>
             <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           </div>
           <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
-            是否在聊天中展示工具调用卡片。
+            {t('dialogs.botEditor.showToolsHint')}
           </p>
         </div>
       </div>
@@ -191,7 +194,7 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
       <div>
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 mb-1">
           <label htmlFor="edit-bot-codemode" className="font-medium text-[var(--text-primary)]">
-            脚本编排插件（Codemode）
+            {t('dialogs.botEditor.codemodeLabel')}
           </label>
           {codemodeDraft !== 'inherit' && (
             <button
@@ -199,7 +202,7 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
               onClick={() => onCodemodeChange('inherit')}
               className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
             >
-              重置（默认{globalCodemodeEnabled ? '开启' : '关闭'}）
+              {t('dialogs.botEditor.resetDefault', { val: globalCodemodeEnabled ? t('common.on') : t('common.off') })}
             </button>
           )}
         </div>
@@ -211,17 +214,18 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
               onChange={(e) => onCodemodeChange(e.target.value as BotCodemodeChoice)}
               className="w-full min-h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
             >
-              <option value="inherit">跟随全局（默认：{globalCodemodeEnabled ? '开启' : '关闭'}）</option>
-              <option value="enable">强制开启</option>
-              <option value="disable">强制关闭</option>
+              <option value="inherit">{t('dialogs.botEditor.followGlobalDefault', { val: globalCodemodeEnabled ? t('common.on') : t('common.off') })}</option>
+              <option value="enable">{t('dialogs.botEditor.forceEnable')}</option>
+              <option value="disable">{t('dialogs.botEditor.forceDisable')}</option>
             </select>
             <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           </div>
           <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-            允许该 Bot 在沙盒内编写一次性脚本并发/顺序编排工具调用，适合多步骤数据处理。
+            {t('dialogs.botEditor.codemodeHint')}
           </p>
         </div>
       </div>
     </div>
   </div>
-);
+  );
+};

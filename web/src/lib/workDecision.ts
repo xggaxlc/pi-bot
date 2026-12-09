@@ -6,6 +6,7 @@
  * React 里不做第二套判断。
  */
 import type { ThreadEntry, WorkDecisionClosedReason, WorkDecisionQuestionAnswer } from '../types';
+import { type MessageKey, t as translate } from './i18n';
 
 export interface WorkDecisionOptionView {
   id: string;
@@ -59,6 +60,20 @@ export const CLOSED_TEXT: Record<NonNullable<WorkDecisionView['closedReason']>, 
   superseded: '已被新的决定取代',
   answered_by_text: '你已用文字回复',
 };
+
+const CLOSED_TEXT_KEYS: Record<NonNullable<WorkDecisionView['closedReason']>, MessageKey> = {
+  stopped: 'ws.decision.closedStopped',
+  completed: 'ws.decision.closedCompleted',
+  failed: 'ws.decision.closedFailed',
+  timeout: 'ws.decision.closedTimeout',
+  superseded: 'ws.decision.closedSuperseded',
+  answered_by_text: 'ws.decision.closedAnsweredByText',
+};
+
+export function getClosedText(reason?: WorkDecisionView['closedReason'] | null): string {
+  if (!reason) return translate('ws.decision.closedCompleted');
+  return translate(CLOSED_TEXT_KEYS[reason] ?? 'ws.decision.closedCompleted');
+}
 
 const SELECT_MODE_HINT_RE = /[（(]\s*(?:可)?(?:多选|单选)\s*[)）]/;
 
@@ -200,8 +215,8 @@ export function answerText(decision: WorkDecisionView): string {
       .map((item) => `${item.index + 1}. ${item.prompt ? `${item.prompt} → ` : ''}${item.choiceText}`)
       .join('；');
   }
-  if (answer.text) return `你写了${formatChoiceLabels(decision.options, answer)}`;
-  return `你选择了${formatChoiceLabels(decision.options, answer)}`;
+  if (answer.text) return translate('ws.decision.wrotePrefix', { text: formatChoiceLabels(decision.options, answer) });
+  return translate('ws.decision.chosePrefix', { text: formatChoiceLabels(decision.options, answer) });
 }
 
 /** 判断多题决定卡中的单个问题草稿是否已作答完成。 */

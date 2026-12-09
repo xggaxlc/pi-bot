@@ -10,6 +10,7 @@ import {
 } from '../../../lib/slashCommands';
 import type { ResolvedExtensionCommand } from '../../../lib/extensionCommands';
 import { SlashCommandMenu, type SlashActionItem } from './SlashCommandMenu';
+import { useI18n } from '../../../lib/i18n';
 
 export function useComposerSlash(params: {
   text: string;
@@ -51,6 +52,7 @@ export function useComposerSlash(params: {
   handleMenuKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => boolean;
   slashMenu: React.ReactNode;
 } {
+  const { t } = useI18n();
   const {
     text,
     setText,
@@ -81,8 +83,8 @@ export function useComposerSlash(params: {
     if (onSlashNewTopic) {
       items.push({
         command: '/new',
-        label: '新话题',
-        description: '开启一个全新的对话上下文',
+        label: t('chat.slash.cmd.newLabel'),
+        description: t('chat.slash.cmd.newDesc'),
         icon: <RotateCcw className="w-3.5 h-3.5" />,
         run: onSlashNewTopic,
       });
@@ -90,8 +92,8 @@ export function useComposerSlash(params: {
     if (onSlashStopAll) {
       items.push({
         command: '/stop',
-        label: '全部停止',
-        description: '停止当前所有进行中的工作',
+        label: t('chat.slash.cmd.stopLabel'),
+        description: t('chat.slash.cmd.stopDesc'),
         icon: <OctagonX className="w-3.5 h-3.5" />,
         run: onSlashStopAll,
       });
@@ -99,8 +101,8 @@ export function useComposerSlash(params: {
     if (onSlashSchedule) {
       items.push({
         command: '/schedule',
-        label: '定时任务',
-        description: '查看并管理自动化定时任务',
+        label: t('chat.slash.cmd.schedulesLabel'),
+        description: t('chat.slash.cmd.schedulesDesc'),
         icon: <Clock className="w-3.5 h-3.5" />,
         run: onSlashSchedule,
       });
@@ -108,14 +110,14 @@ export function useComposerSlash(params: {
     if (onSlashSettings) {
       items.push({
         command: '/settings',
-        label: '设置',
-        description: '配置模型厂商与偏好设置',
+        label: t('chat.slash.cmd.settingsLabel'),
+        description: t('chat.slash.cmd.settingsDesc'),
         icon: <Settings2 className="w-3.5 h-3.5" />,
         run: onSlashSettings,
       });
     }
     return items;
-  }, [onSlashNewTopic, onSlashStopAll, onSlashSchedule, onSlashSettings]);
+  }, [onSlashNewTopic, onSlashStopAll, onSlashSchedule, onSlashSettings, t]);
 
   const slashQuery = useMemo(() => extractSlashQuery(text), [text]);
 

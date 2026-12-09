@@ -21,6 +21,10 @@ import test from 'node:test';
 
 import { h, importWeb, readWebSource, renderUi, webSrcRoot } from './helpers/web.js';
 
+// 中文时间断言必须显式锁定 zh-Hans，不能依赖机器浏览器语言。
+const i18nForTest = await importWeb<{ setLocalePreference: (pref: string) => void }>('lib/i18n');
+i18nForTest.setLocalePreference('zh-Hans');
+
 const { SubagentsSection } = await importWeb<{ SubagentsSection: any }>('features/inspector/SubagentsSection');
 const { CollaborationsSection } = await importWeb<{ CollaborationsSection: any }>(
   'features/inspector/CollaborationsSection',
@@ -167,6 +171,6 @@ test('工作台面板不再有相对时间实现；聊天时间线的「刚刚�
   }
 
   // 聊天侧「刚刚」是另一套语义（60s 内 + liveClock 驱动），明确保持不动
-  assert.match(readWebSource('features/chat/entry/rowModel'), /return '刚刚'/);
+  assert.match(readWebSource('features/chat/entry/rowModel'), /return translate\('chat\.row\.justNow'\)/);
   assert.equal(readWebSource('features/chat/entry/rowModel').includes('formatRelativeTime'), false);
 });

@@ -37,6 +37,7 @@ import {
   WorkProgressEntryRow,
 } from './entry/StructuredEntryRows';
 import { MessageBubbleRow } from './entry/MessageBubbleRow';
+import { useI18n } from '../../lib/i18n';
 
 export {
   buildChatEntryRows,
@@ -155,6 +156,7 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   onStopWork,
   onAnswerDecision,
 }: ChatEntryRowProps) {
+  const { t } = useI18n();
   if (workCard) {
     return (
       <WorkCardRow
@@ -227,7 +229,7 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
       <ErrorBoundary
         fallback={
           <div className="my-1.5 pl-11 text-[11.5px] text-rose-600 dark:text-rose-400">
-            工作区卡片渲染失败，已自动隔离
+            {t('chat.entryRow.workspaceCardError')}
           </div>
         }
       >
@@ -245,7 +247,7 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
       <ErrorBoundary
         fallback={
           <div className="my-1.5 pl-11 text-[11.5px] text-rose-600 dark:text-rose-400">
-            扩展交互卡片渲染失败，已自动隔离
+            {t('chat.entryRow.extCardError')}
           </div>
         }
       >

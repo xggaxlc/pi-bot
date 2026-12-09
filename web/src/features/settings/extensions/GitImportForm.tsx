@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { GitBranch, Loader2, X } from 'lucide-react';
+import { useI18n } from '../../../lib/i18n';
 
 interface GitImportFormProps {
   importing: boolean;
@@ -16,6 +17,7 @@ export const GitImportForm: React.FC<GitImportFormProps> = ({
   onSubmit,
   onCancel,
 }) => {
+  const { t } = useI18n();
   const [url, setUrl] = useState('');
   const [ref, setRef] = useState('');
   const [subpath, setSubpath] = useState('');
@@ -42,9 +44,9 @@ export const GitImportForm: React.FC<GitImportFormProps> = ({
       <div className="flex items-center justify-between gap-2">
         <div className="text-xs font-medium text-[var(--text-primary)] flex items-center gap-1.5">
           <GitBranch className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-          <span>从 Git 仓库导入扩展</span>
+          <span>{t('ext.git.title')}</span>
         </div>
-        <span className="text-[11px] text-[var(--text-muted)]">仅支持公开 https:// / http:// 地址（浅克隆）</span>
+        <span className="text-[11px] text-[var(--text-muted)]">{t('ext.git.hint')}</span>
       </div>
 
       {error && (
@@ -58,7 +60,7 @@ export const GitImportForm: React.FC<GitImportFormProps> = ({
             <button
               type="button"
               onClick={onDismissError}
-              aria-label="关闭 Git 导入错误提示"
+              aria-label={t('ext.git.closeErrAria')}
               className="shrink-0 rounded p-0.5 hover:bg-rose-500/15 cursor-pointer"
             >
               <X className="w-3 h-3" />
@@ -70,7 +72,7 @@ export const GitImportForm: React.FC<GitImportFormProps> = ({
       <div className="space-y-2">
         <div className="space-y-1">
           <label htmlFor="ext-git-url" className="block text-[11px] font-medium text-[var(--text-secondary)]">
-            Git 仓库地址
+            {t('ext.git.urlLabel')}
           </label>
           <input
             id="ext-git-url"
@@ -87,7 +89,7 @@ export const GitImportForm: React.FC<GitImportFormProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <div className="space-y-1">
             <label htmlFor="ext-git-ref" className="block text-[11px] font-medium text-[var(--text-secondary)]">
-              分支 / Tag（可选）
+              {t('ext.git.refLabel')}
             </label>
             <input
               id="ext-git-ref"
@@ -101,7 +103,7 @@ export const GitImportForm: React.FC<GitImportFormProps> = ({
           </div>
           <div className="space-y-1">
             <label htmlFor="ext-git-subpath" className="block text-[11px] font-medium text-[var(--text-secondary)]">
-              子目录（可选）
+              {t('ext.git.subLabel')}
             </label>
             <input
               id="ext-git-subpath"
@@ -123,7 +125,7 @@ export const GitImportForm: React.FC<GitImportFormProps> = ({
           disabled={importing}
           className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
         >
-          取消
+          {t('common.cancel')}
         </button>
         <button
           type="submit"
@@ -131,7 +133,7 @@ export const GitImportForm: React.FC<GitImportFormProps> = ({
           className="px-3 py-1 rounded-md bg-[var(--accent-brand)] hover:opacity-90 text-[var(--accent-brand-fg)] text-xs font-medium flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
         >
           {importing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-          <span>{importing ? '导入中…' : '开始导入'}</span>
+          <span>{importing ? t('ext.tab.importing') : t('ext.git.start')}</span>
         </button>
       </div>
     </form>

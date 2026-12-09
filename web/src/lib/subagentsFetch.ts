@@ -19,6 +19,7 @@ import {
   syncSubagentRuns,
 } from '../store/state';
 import { WORK_HISTORY_PAGE_SIZE, type BoardTask, type PagedWorkList, type SubagentRun } from '../types';
+import { t } from './i18n';
 
 /** 追加到查询串上的条件。`undefined` / `null` 值等于没传。 */
 export type SubagentsQuery = Record<string, string | number | boolean | null | undefined>;
@@ -205,7 +206,7 @@ async function fetchDeduplicated<Payload>(params: {
       const superseded = (requestStateByKey.get(key)?.latestSeq ?? entry.seq) > entry.seq;
       if (superseded && !surfaceSupersededErrors) return null;
       const activeSubscribers = entry.subscribers.filter((sub) => !sub.shouldSkipSync?.());
-      const message = err instanceof Error && err.message ? err.message : '加载失败';
+      const message = err instanceof Error && err.message ? err.message : t('lib.subagents.loadFailed');
       for (const sub of activeSubscribers) {
         sub.onError?.(botId, message);
       }

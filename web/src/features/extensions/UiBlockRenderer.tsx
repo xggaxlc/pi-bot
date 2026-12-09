@@ -3,6 +3,7 @@ import type { ExtensionActionPayload, UiBlock } from '../../types';
 import { limitUiBlocks, MAX_RENDERED_IFRAME_BLOCKS, MAX_RENDERED_UI_BLOCKS } from '../../lib/extExpr';
 import { asArray } from './ui-block/as-array';
 import { renderUiBlock } from './ui-block/block-switch';
+import { useI18n } from '../../lib/i18n';
 
 export interface UiBlockRendererProps {
   blocks: readonly UiBlock[];
@@ -24,6 +25,7 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
   allowSecretFields = true,
   onAction,
 }) => {
+  const { t } = useI18n();
   const safeBlocks = asArray(blocks);
   if (safeBlocks.length === 0) return null;
   const { blocks: visibleBlocks, droppedBlocks, droppedIframes } = limitUiBlocks(safeBlocks);
@@ -40,7 +42,7 @@ export const UiBlockRenderer: React.FC<UiBlockRendererProps> = ({
           data-ui-blocks-truncated={droppedTotal}
           className="rounded-[var(--radius-md)] border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-300"
         >
-          已省略 {droppedTotal} 个超出上限的 UI 块（最多 {MAX_RENDERED_UI_BLOCKS} 块、{MAX_RENDERED_IFRAME_BLOCKS} 个内嵌视图）。
+          {t('ws.ext.blocksOmitted', { dropped: droppedTotal, maxBlocks: MAX_RENDERED_UI_BLOCKS, maxIframes: MAX_RENDERED_IFRAME_BLOCKS })}
         </div>
       ) : null}
     </div>

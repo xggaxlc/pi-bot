@@ -13,6 +13,7 @@ import { patchEntryText } from '../../app/appStore';
 import { StatusTag, ToolInvocationPanel, ToolStepIcon } from './ToolInvocationPanel';
 import { ProcessStepDetailDialog } from './ProcessStepDetailDialog';
 import { CollapsibleContent } from './ProcessStepGroup';
+import { useI18n } from '../../lib/i18n';
 
 interface ToolExecutionCardProps {
   toolName?: string;
@@ -42,6 +43,7 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
   conversationId,
   status = 'success',
 }) => {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [zoomOpen, setZoomOpen] = useState(false);
   const [fetchedText, setFetchedText] = useState<string | null>(null);
@@ -107,7 +109,7 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
         patchEntryText(entryId, nextText, conversationId, nextArgs);
       })
       .catch(() => {
-        if (!cancelled) setError('工具详情加载失败，请稍后重试');
+        if (!cancelled) setError(t('chat.toolCard.detailFailed'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -148,7 +150,7 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
             >
               {header}
               <div className="flex items-center gap-1 text-[11px] text-[var(--text-muted)] flex-shrink-0">
-                <span>{open ? '收起' : '详情'}</span>
+                <span>{open ? t('chat.toolCard.collapse') : t('chat.toolCard.details')}</span>
                 <ChevronDown
                   className={`w-3.5 h-3.5 transition-transform duration-150 ${open ? 'rotate-0' : '-rotate-90'}`}
                 />
@@ -157,8 +159,8 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
             <button
               type="button"
               onClick={() => setZoomOpen(true)}
-              title="放大查看"
-              aria-label="放大查看"
+              title={t('chat.md.enlargeAria')}
+              aria-label={t('chat.md.enlargeAria')}
               className="inline-flex h-7 w-7 items-center justify-center mr-1 rounded-[var(--radius-xs)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer flex-shrink-0"
             >
               <Maximize2 className="w-3.5 h-3.5" />
@@ -192,7 +194,7 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
                   }}
                   className="underline hover:opacity-80 cursor-pointer"
                 >
-                  重试
+                  {t('chat.md.retry')}
                 </button>
               }
               failed={isFailed}

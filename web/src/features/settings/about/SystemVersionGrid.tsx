@@ -1,6 +1,7 @@
 import React from 'react';
 import { Check, ChevronDown, Clock, Copy, Cpu, GitCommit, HardDrive, Layers, Network } from 'lucide-react';
 import type { SystemVersionInfo } from '../../../types';
+import { useI18n } from '../../../lib/i18n';
 
 interface SystemVersionGridProps {
   versionInfo: SystemVersionInfo | null;
@@ -12,11 +13,13 @@ export const SystemVersionGrid: React.FC<SystemVersionGridProps> = ({
   versionInfo,
   copiedKey,
   onCopy,
-}) => (
+}) => {
+  const { t } = useI18n();
+  return (
   <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 shadow-[var(--shadow-xs)] space-y-3.5">
     <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
       <Layers className="w-4 h-4 text-[var(--text-secondary)]" />
-      运行信息
+      {t('settings.about.runtimeInfo')}
     </h3>
 
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -24,11 +27,11 @@ export const SystemVersionGrid: React.FC<SystemVersionGridProps> = ({
         <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
           <span className="flex items-center gap-1.5">
             <Clock className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-            已运行时间
+            {t('settings.about.uptime')}
           </span>
         </div>
         <div className="text-xs font-semibold text-[var(--text-primary)] tracking-tight break-all">
-          {versionInfo?.uptimeFormatted || '刚刚启动'}
+          {versionInfo?.uptimeFormatted || t('settings.about.justStarted')}
         </div>
       </div>
 
@@ -36,7 +39,7 @@ export const SystemVersionGrid: React.FC<SystemVersionGridProps> = ({
         <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
           <span className="flex items-center gap-1.5">
             <Network className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-            访问端口
+            {t('settings.about.port')}
           </span>
         </div>
         <div className="font-mono text-xs font-semibold text-[var(--text-primary)] tracking-tight break-all">
@@ -50,7 +53,7 @@ export const SystemVersionGrid: React.FC<SystemVersionGridProps> = ({
       className="group rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
     >
       <summary className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer select-none list-none">
-        <span>技术详情</span>
+        <span>{t('settings.about.techDetails')}</span>
         <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] transition-transform group-open:rotate-180" />
       </summary>
 
@@ -60,7 +63,7 @@ export const SystemVersionGrid: React.FC<SystemVersionGridProps> = ({
           <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
             <span className="flex items-center gap-1.5">
               <Network className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-              监听端口 / 进程 ID (PID)
+              {t('settings.about.listenPid')}
             </span>
           </div>
           <div className="font-mono text-xs font-semibold text-[var(--text-primary)] tracking-tight break-all select-all">
@@ -73,7 +76,7 @@ export const SystemVersionGrid: React.FC<SystemVersionGridProps> = ({
           <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
             <span className="flex items-center gap-1.5">
               <Cpu className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-              Node.js 运行时
+              {t('settings.about.nodeRuntime')}
             </span>
           </div>
           <div className="font-mono text-xs font-semibold text-[var(--text-primary)] tracking-tight break-all select-all">
@@ -86,14 +89,14 @@ export const SystemVersionGrid: React.FC<SystemVersionGridProps> = ({
           <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
             <span className="flex items-center gap-1.5">
               <GitCommit className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-              当前提交 (Commit)
+              {t('settings.about.commit')}
             </span>
             {versionInfo?.commit && (
               <button
                 type="button"
                 onClick={() => onCopy(versionInfo.commit, 'commit')}
                 className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] rounded transition-colors cursor-pointer shrink-0"
-                title="复制 Commit Hash"
+                title={t('settings.about.copyCommit')}
               >
                 {copiedKey === 'commit' ? (
                   <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -113,14 +116,14 @@ export const SystemVersionGrid: React.FC<SystemVersionGridProps> = ({
           <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
             <span className="flex items-center gap-1.5">
               <HardDrive className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-              数据存储目录 (PI_BOT_DATA)
+              {t('settings.about.dataDir')}
             </span>
             {versionInfo?.dataDir && (
               <button
                 type="button"
                 onClick={() => onCopy(versionInfo.dataDir, 'dataDir')}
                 className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] rounded transition-colors flex-shrink-0 cursor-pointer"
-                title="复制目录路径"
+                title={t('settings.about.copyDataDir')}
               >
                 {copiedKey === 'dataDir' ? (
                   <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -137,4 +140,5 @@ export const SystemVersionGrid: React.FC<SystemVersionGridProps> = ({
       </div>
     </details>
   </div>
-);
+  );
+};

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Eye, EyeOff, KeyRound, ShieldCheck } from 'lucide-react';
 import { PiBotLogo } from '../../components/PiBotLogo';
 import { loginWithPassword } from '../../lib/auth';
+import { useI18n } from '../../lib/i18n';
 import { cn } from '../../lib/utils';
 
 export interface PasswordLoginScreenProps {
@@ -9,6 +10,7 @@ export interface PasswordLoginScreenProps {
 }
 
 export const PasswordLoginScreen: React.FC<PasswordLoginScreenProps> = ({ onAuthenticated }) => {
+  const { t } = useI18n();
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -19,7 +21,7 @@ export const PasswordLoginScreen: React.FC<PasswordLoginScreenProps> = ({ onAuth
     if (submitting) return;
     const trimmed = password.trim();
     if (!trimmed) {
-      setError('请输入访问密码');
+      setError(t('auth.required'));
       return;
     }
 
@@ -47,10 +49,10 @@ export const PasswordLoginScreen: React.FC<PasswordLoginScreenProps> = ({ onAuth
           </div>
           <div className="space-y-1">
             <h1 className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
-              解锁 Pi-Bot 工作区
+              {t('auth.title')}
             </h1>
             <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-              请输入访问密码。此设备验证一次后将自动保持登录状态。
+              {t('auth.subtitle')}
             </p>
           </div>
         </div>
@@ -75,7 +77,7 @@ export const PasswordLoginScreen: React.FC<PasswordLoginScreenProps> = ({ onAuth
 
           <div className="space-y-1.5">
             <label htmlFor="pibot-access-password" className="sr-only">
-              访问密码
+              {t('auth.label')}
             </label>
             <div className="relative flex items-center">
               <KeyRound className="pointer-events-none absolute left-3 h-4 w-4 text-[var(--text-muted)]" />
@@ -89,7 +91,7 @@ export const PasswordLoginScreen: React.FC<PasswordLoginScreenProps> = ({ onAuth
                   setPassword(e.target.value);
                   if (error) setError(null);
                 }}
-                placeholder="输入访问密码"
+                placeholder={t('auth.placeholder')}
                 autoFocus
                 required
                 disabled={submitting}
@@ -103,7 +105,7 @@ export const PasswordLoginScreen: React.FC<PasswordLoginScreenProps> = ({ onAuth
               <button
                 type="button"
                 onClick={() => setShowPassword((prev) => !prev)}
-                aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                aria-label={showPassword ? t('auth.hidePassword') : t('auth.showPassword')}
                 className="absolute right-2.5 inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-xs)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
               >
                 {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
@@ -125,13 +127,13 @@ export const PasswordLoginScreen: React.FC<PasswordLoginScreenProps> = ({ onAuth
             disabled={submitting || !password.trim()}
             className="w-full inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--accent-brand-fill,var(--accent-brand))] px-4 py-2 text-xs font-medium text-[var(--accent-brand-fg)] hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed transition-[filter,opacity] cursor-pointer"
           >
-            {submitting ? '正在验证…' : '进入工作区'}
+            {submitting ? t('auth.verifying') : t('auth.submit')}
           </button>
         </form>
 
         <div className="flex items-center justify-center gap-1.5 pt-1 text-[11px] text-[var(--text-muted)]">
           <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]" />
-          <span>支持系统密码管理器填充 · 服务重启不掉线</span>
+          <span>{t('auth.footerHint')}</span>
         </div>
       </div>
     </div>

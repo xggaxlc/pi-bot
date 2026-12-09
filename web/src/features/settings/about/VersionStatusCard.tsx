@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertCircle, ArrowUpCircle, CheckCircle2, Layers, RefreshCw } from 'lucide-react';
 import type { UpdateCheckResult } from '../../../types';
+import { useI18n } from '../../../lib/i18n';
 
 export type UpdateStatusKind = 'loading' | 'error' | 'non-git' | 'has-update' | 'up-to-date';
 
@@ -21,6 +22,7 @@ export const VersionStatusCard: React.FC<VersionStatusCardProps> = ({
   onCheckUpdate,
   onStartUpgrade,
 }) => {
+  const { t } = useI18n();
   if (statusKind === 'loading') {
     return (
       <div className="flex items-center gap-3 p-3.5 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
@@ -28,9 +30,9 @@ export const VersionStatusCard: React.FC<VersionStatusCardProps> = ({
           <RefreshCw className="w-4 h-4 animate-spin" />
         </div>
         <div className="min-w-0">
-          <div className="text-xs font-medium text-[var(--text-primary)]">正在检查最新版本…</div>
+          <div className="text-xs font-medium text-[var(--text-primary)]">{t('settings.about.checkingTitle')}</div>
           <p className="text-[11px] text-[var(--text-muted)] mt-0.5 break-words">
-            正在获取远程更新信息
+            {t('settings.about.checkingSub')}
           </p>
         </div>
       </div>
@@ -47,14 +49,14 @@ export const VersionStatusCard: React.FC<VersionStatusCardProps> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-xs font-semibold text-amber-900 dark:text-amber-200">
-                检查更新失败
+                {t('settings.about.checkFailedTitle')}
               </span>
               <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-200 border border-amber-500/25">
-                检查异常
+                {t('settings.about.checkFailedBadge')}
               </span>
             </div>
             <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5 break-all">
-              {updateResult?.error || '无法获取更新信息'}
+              {updateResult?.error || t('settings.about.checkFailedFallback')}
             </p>
           </div>
         </div>
@@ -67,7 +69,7 @@ export const VersionStatusCard: React.FC<VersionStatusCardProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-md)] text-xs font-medium text-amber-900 dark:text-amber-200 bg-amber-500/20 hover:bg-amber-500/30 transition-colors disabled:opacity-50 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
-            <span>重新检查</span>
+            <span>{t('settings.about.recheck')}</span>
           </button>
         </div>
       </div>
@@ -84,14 +86,14 @@ export const VersionStatusCard: React.FC<VersionStatusCardProps> = ({
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-xs font-medium text-[var(--text-primary)]">
-                独立运行模式
+                {t('settings.about.nonGitTitle')}
               </span>
               <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)]">
-                离线包
+                {t('settings.about.nonGitBadge')}
               </span>
             </div>
             <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-              当前安装方式不支持在线自动更新，请通过包管理器或更新镜像升级。
+              {t('settings.about.nonGitDesc')}
             </p>
           </div>
         </div>
@@ -109,7 +111,7 @@ export const VersionStatusCard: React.FC<VersionStatusCardProps> = ({
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-xs font-semibold text-sky-900 dark:text-sky-200">
-                发现新版本
+                {t('settings.about.hasUpdateTitle')}
               </span>
               {updateResult?.latestVersion && (
                 <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-800 dark:text-sky-200 border border-sky-500/25">
@@ -118,8 +120,8 @@ export const VersionStatusCard: React.FC<VersionStatusCardProps> = ({
               )}
             </div>
             <p className="text-[11px] text-sky-700 dark:text-sky-300 mt-0.5">
-              可更新到稳定发版 v{updateResult?.latestVersion}
-              {updateResult?.commitsBehind ? `（${updateResult.commitsBehind} 个提交）` : ''}
+              {t('settings.about.hasUpdateDesc', { ver: updateResult?.latestVersion ?? '' })}
+              {updateResult?.commitsBehind ? t('settings.about.commitsBehind', { count: updateResult.commitsBehind }) : ''}
             </p>
           </div>
         </div>
@@ -131,7 +133,7 @@ export const VersionStatusCard: React.FC<VersionStatusCardProps> = ({
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[var(--radius-md)] text-xs font-semibold text-[var(--accent-brand-fg)] bg-[var(--accent-brand-fill,var(--accent-brand))] hover:brightness-110 active:brightness-95 shadow-[var(--shadow-xs)] transition-all cursor-pointer shrink-0 self-end sm:self-auto"
           >
             <ArrowUpCircle className="w-4 h-4" />
-            立即更新
+            {t('settings.about.upgradeNow')}
           </button>
         )}
       </div>
@@ -144,16 +146,16 @@ export const VersionStatusCard: React.FC<VersionStatusCardProps> = ({
   // 前端只负责显示，避免同一件事在 CLI / 网页两处各写一套说法。
   const isBranch = updateResult?.channel === 'branch';
   const notice = updateResult?.notice;
-  const title = notice ? (isBranch ? '已是最新' : '已是最新发版') : ahead ? '已是最新发版' : '当前已是最新发版';
+  const title = notice ? (isBranch ? t('settings.about.upToDateBranch') : t('settings.about.upToDateRelease')) : ahead ? t('settings.about.upToDateRelease') : t('settings.about.upToDateCurrent');
   const detail = notice
     ? notice
     : ahead
-      ? `已是最新发版 ${latestLabel}（当前还含未发布提交）`
+      ? t('settings.about.upToDateAhead', { ver: latestLabel })
       : isBranch
-        ? `已安装最新 ${updateResult?.targetRef ?? latestLabel}，无需额外操作。`
+        ? t('settings.about.upToDateBranchDetail', { ref: updateResult?.targetRef ?? latestLabel })
         : latestLabel
-          ? `已安装最新发版 ${latestLabel}，无需额外操作。`
-          : '已安装最新发版，无需额外操作。';
+          ? t('settings.about.upToDateVerDetail', { ver: latestLabel })
+          : t('settings.about.upToDateGeneric');
 
   return (
     <div className="flex items-center justify-between p-3.5 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
@@ -167,7 +169,7 @@ export const VersionStatusCard: React.FC<VersionStatusCardProps> = ({
               {title}
             </span>
             <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
-              {latestLabel || '已是最新'}
+              {latestLabel || t('settings.about.upToDateBranch')}
             </span>
           </div>
           <p className="text-[11px] text-[var(--text-muted)] mt-0.5" data-testid="version-up-to-date-detail">

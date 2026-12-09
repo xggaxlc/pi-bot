@@ -14,6 +14,7 @@ import type {
 import type { AttachmentKind } from '../attachments';
 import { markAuthRequired } from '../auth';
 import { continuePath } from '../continue';
+import { t } from '../i18n';
 
 export interface ApiOptions extends Omit<RequestInit, 'body'> {
   body?: any;
@@ -85,7 +86,7 @@ export function stageUpload(
 
     xhr.onerror = () => {
       cleanupSignal();
-      reject(new Error('网络错误，附件上传失败'));
+      reject(new Error(t('lib.upload.networkError')));
     };
 
     xhr.onload = () => {

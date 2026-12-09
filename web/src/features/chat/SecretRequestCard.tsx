@@ -4,6 +4,7 @@ import { SecretInput } from '../../components/SecretInput';
 import { Button } from '../../ui/Button';
 import { submitSecretRequest } from '../../lib/api';
 import type { SecretRequestView } from '../../types';
+import { t as translate, useI18n } from '../../lib/i18n';
 
 export interface SecretRequestCardProps {
   request: SecretRequestView;
@@ -28,8 +29,8 @@ export interface SecretInjectionTarget {
 export function secretInjectionTarget(request: SecretRequestView): SecretInjectionTarget {
   const envId = (request.envId ?? '').trim();
   const envName = (request.envName ?? '').trim();
-  if (!envId || envId === 'local') return { key: 'local', label: '本机 bash' };
-  return { key: envId, label: `远程机器 ${envName || envId}` };
+  if (!envId || envId === 'local') return { key: 'local', label: translate('chat.secret.localBash') };
+  return { key: envId, label: translate('chat.secret.remoteMachine', { target: envName || envId }) };
 }
 
 /**
@@ -52,6 +53,7 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
   showId = false,
   onResolved,
 }) => {
+  const { t } = useI18n();
   const [value, setValue] = useState('');
   const [visible, setVisible] = useState(false);
   const [pending, setPending] = useState(false);
@@ -74,14 +76,14 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
           <p className="inline-flex items-start gap-1.5 text-[12px] leading-snug text-[var(--text-secondary)] max-w-full min-w-0">
             <Check className="w-3.5 h-3.5 mt-0.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span className="min-w-0 [overflow-wrap:anywhere]">
-              已安全保存凭据{' '}
+              {t('chat.secret.saved')}{' '}
               <code className="rounded-xs bg-[var(--bg-surface-2)] px-1.5 py-0.5 font-mono text-[11.5px] text-[var(--text-primary)] break-all">
                 {effective.keyName}
               </code>
               {effective.label ? `（${effective.label}）` : ''}
               {time ? <span className="text-[var(--text-muted)]">{` · ${time}`}</span> : null}
               <span className="text-[var(--text-muted)]" data-secret-request-target={target.key}>
-                {` · 注入目标：${target.label}`}
+                {`${t('chat.secret.targetInline')}${target.label}`}
               </span>
               {showId ? <span className="ml-1.5 text-[var(--text-muted)] font-mono text-[11px]">#{effective.id}</span> : null}
             </span>
@@ -103,13 +105,13 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
           <p className="inline-flex items-start gap-1.5 text-[12px] leading-snug text-[var(--text-secondary)] max-w-full min-w-0">
             <Ban className="w-3.5 h-3.5 mt-0.5 text-[var(--text-muted)] shrink-0" />
             <span className="min-w-0 [overflow-wrap:anywhere]">
-              已拒绝提供凭据{' '}
+              {t('chat.secret.declined')}{' '}
               <code className="rounded-xs bg-[var(--bg-surface-2)] px-1.5 py-0.5 font-mono text-[11.5px] text-[var(--text-primary)] break-all">
                 {effective.keyName}
               </code>
               {time ? <span className="text-[var(--text-muted)]">{` · ${time}`}</span> : null}
               <span className="text-[var(--text-muted)]" data-secret-request-target={target.key}>
-                {` · 注入目标：${target.label}`}
+                {`${t('chat.secret.targetInline')}${target.label}`}
               </span>
               {showId ? <span className="ml-1.5 text-[var(--text-muted)] font-mono text-[11px]">#{effective.id}</span> : null}
             </span>
@@ -142,7 +144,7 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
         onResolved?.(resolved);
         return;
       }
-      setError(err instanceof Error ? err.message : '提交失败，请重试');
+      setError(err instanceof Error ? err.message : t('chat.secret.submitFailed'));
     } finally {
       setPending(false);
     }
@@ -169,7 +171,7 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
         onResolved?.(resolved);
         return;
       }
-      setError(err instanceof Error ? err.message : '操作失败，请重试');
+      setError(err instanceof Error ? err.message : t('chat.secret.actionFailed'));
     } finally {
       setPending(false);
     }
@@ -188,7 +190,7 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
               <KeyRound className="w-3.5 h-3.5" />
             </span>
             <span className="text-[12px] font-semibold tracking-tight text-[var(--text-primary)]">
-              安全凭据输入
+              {t('chat.secret.title')}
             </span>
             {showId ? (
               <span className="text-[11px] text-[var(--text-secondary)] font-mono truncate">#{effective.id}</span>
@@ -196,7 +198,7 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
           </div>
           <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-brand-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent-brand-fill,var(--accent-brand))] shrink-0">
             <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse" aria-hidden="true" />
-            <span>待输入</span>
+            <span>{t('chat.secret.pendingBadge')}</span>
           </span>
         </div>
 
@@ -234,7 +236,7 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
               ) : (
                 <Server className="w-3 h-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
               )}
-              <span className="min-w-0 [overflow-wrap:anywhere]">{`注入目标：${target.label}`}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{`${t('chat.secret.targetPrefix')}${target.label}`}</span>
             </p>
           </div>
 
@@ -243,9 +245,9 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
               value={value}
               onChange={setValue}
               disabled={pending}
-              placeholder={`输入 ${effective.keyName} 的值…`}
-              ariaLabel={`输入凭据 ${effective.keyName}`}
-              toggleLabel="凭据"
+              placeholder={t('chat.secret.placeholder', { name: effective.keyName })}
+              ariaLabel={t('chat.secret.inputAria', { name: effective.keyName })}
+              toggleLabel={t('chat.secret.toggleLabel')}
               revealed={visible}
               onRevealedChange={setVisible}
               className="w-full h-10 px-3.5 pr-10 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] !font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none transition-all focus-visible:border-[var(--accent-brand)] focus-visible:ring-2 focus-visible:ring-primary/25"
@@ -253,7 +255,7 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
             />
             <p className="flex items-start gap-1.5 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
               <Lock className="w-3 h-3 mt-0.5 text-[var(--accent-brand)] shrink-0" />
-              <span>提交后存于 Bot 隔离凭据库，模型不可见原文；会在该对话的 bash（本机或远程机器）中注入，并自动清空输入</span>
+              <span>{t('chat.secret.hint')}</span>
             </p>
           </div>
 
@@ -272,7 +274,7 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
               disabled={pending}
               className="text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
-              拒绝
+              {t('chat.secret.decline')}
             </Button>
             <Button
               type="submit"
@@ -280,7 +282,7 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
               size="sm"
               disabled={pending || !value.trim()}
             >
-              {pending ? '提交中…' : '安全提交'}
+              {pending ? t('chat.secret.submitting') : t('chat.secret.submit')}
             </Button>
           </div>
         </form>

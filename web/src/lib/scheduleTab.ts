@@ -16,6 +16,7 @@ import { listScheduleRuns, listSchedules, runScheduleNow, updateSchedule } from 
 import { normalizeScheduleDeliver } from './scheduleDeliver';
 import { formatScheduleTime, reportStatusLabel } from './scheduleRun';
 import type { ScheduledTask, ScheduledTaskRun } from '../types';
+import { t as translate } from './i18n';
 
 /** 卡片上的三条动作。`pause` / `resume` 走同一条 PATCH，`run` 走 `POST …/run`。 */
 export type ScheduleAction = 'pause' | 'resume' | 'run';
@@ -25,14 +26,14 @@ export type ScheduleAction = 'pause' | 'resume' | 'run';
  *
  * `Partial` 收 `enabled` 是为了让「只有这一位」的调用方（和测试）不用伪造整行 `ScheduledTask`。
  */
-export function scheduleToggleLabel(enabled: boolean): '暂停' | '恢复' {
-  return enabled ? '暂停' : '恢复';
+export function scheduleToggleLabel(enabled: boolean): string {
+  return enabled ? translate('ws.sched.action.pause') : translate('ws.sched.action.resume');
 }
 
 export function scheduleActionLabel(action: ScheduleAction): string {
-  if (action === 'pause') return '暂停';
-  if (action === 'resume') return '恢复';
-  return '立即运行';
+  if (action === 'pause') return translate('ws.sched.action.pause');
+  if (action === 'resume') return translate('ws.sched.action.resume');
+  return translate('ws.sched.action.runNow');
 }
 
 /**
@@ -43,10 +44,10 @@ export function scheduleActionLabel(action: ScheduleAction): string {
 export function scheduleStateLabel(
   task: Pick<ScheduledTask, 'enabled' | 'kind' | 'runCount' | 'runningRunId'>,
 ): string {
-  if (task.runningRunId) return '执行中';
-  if (task.enabled) return '启用中';
-  if (task.kind === 'at' && task.runCount > 0) return '单次已执行';
-  return '已暂停';
+  if (task.runningRunId) return translate('ws.sched.state.running');
+  if (task.enabled) return translate('ws.sched.state.enabled');
+  if (task.kind === 'at' && task.runCount > 0) return translate('ws.sched.state.finished');
+  return translate('ws.sched.state.paused');
 }
 
 /**
@@ -55,16 +56,16 @@ export function scheduleStateLabel(
  */
 export function scheduleDeliverLabel(deliver?: string | null): string {
   const mode = normalizeScheduleDeliver(deliver);
-  if (mode === 'if_needed') return '有问题才通知（没事不出声）';
-  if (mode === 'card') return '只写一张卡片';
-  return '写完卡片再叫醒 Bot';
+  if (mode === 'if_needed') return translate('ws.sched.tabDeliver.ifNeeded');
+  if (mode === 'card') return translate('ws.sched.tabDeliver.card');
+  return translate('ws.sched.tabDeliver.wake');
 }
 
 /** 下一次触发：停用就是没有下一次 —— 不要拿旧的 `nextRunAt` 假装还在排队。 */
 export function scheduleNextLabel(
   task: Pick<ScheduledTask, 'enabled' | 'nextRunAt' | 'timezone'>,
 ): string {
-  if (!task.enabled) return '—（已暂停）';
+  if (!task.enabled) return translate('ws.sched.nextPaused');
   return formatScheduleTime(task.nextRunAt, task.timezone) || '—';
 }
 
@@ -72,8 +73,8 @@ export function scheduleNextLabel(
 export function scheduleLastLabel(
   task: Pick<ScheduledTask, 'lastRunAt' | 'lastStatus' | 'timezone'>,
 ): string {
-  if (!task.lastRunAt) return '从未执行';
-  return `${formatScheduleTime(task.lastRunAt, task.timezone) || '时间未知'} ${reportStatusLabel(task.lastStatus)}`;
+  if (!task.lastRunAt) return translate('ws.sched.lastNever');
+  return `${formatScheduleTime(task.lastRunAt, task.timezone) || translate('ws.sched.unknownTime')} ${reportStatusLabel(task.lastStatus)}`;
 }
 
 /**
@@ -172,7 +173,7 @@ export function createScheduleTabStore(deps: ScheduleTabDeps = {}): ScheduleTabS
         const plans = await list();
         set({ status: 'ready', plans: Array.isArray(plans) ? plans : [] });
       } catch (error) {
-        set({ status: 'error', plans: [], listError: messageOf(error, '读取定时任务失败') });
+        set({ status: 'error', plans: [], listError: messageOf(error, translate('ws.sched.loadTasksFailed')) });
       }
     },
 
@@ -189,7 +190,7 @@ export function createScheduleTabStore(deps: ScheduleTabDeps = {}): ScheduleTabS
         const runs = await loadRuns(id);
         setRun(id, { status: 'ready', runs: Array.isArray(runs) ? runs : [], error: '' });
       } catch (error) {
-        setRun(id, { status: 'error', runs: [], error: messageOf(error, '读取运行记录失败') });
+        setRun(id, { status: 'error', runs: [], error: messageOf(error, translate('ws.sched.loadRunsFailed')) });
       }
     },
 
@@ -200,7 +201,7 @@ export function createScheduleTabStore(deps: ScheduleTabDeps = {}): ScheduleTabS
         set({ plans: state.plans.map((plan) => (plan.id === id ? { ...plan, ...updated } : plan)) });
       } catch (error) {
         // 不吞异常：这一句会画成一张卡下面的红色错误行。
-        set({ actionError: { id, text: messageOf(error, `${scheduleActionLabel(action)}失败`) } });
+        set({ actionError: { id, text: messageOf(error, translate('ws.sched.actionFailed', { action: scheduleActionLabel(action) })) } });
       } finally {
         set({ busyId: null });
       }

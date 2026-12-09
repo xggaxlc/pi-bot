@@ -41,6 +41,7 @@ import {
 import { useAuthState } from '../lib/auth';
 import { usePresence, usePresenceValue } from '../lib/usePresence';
 import { useHashRoute } from './useHashRoute';
+import { useI18n } from '../lib/i18n';
 import { store } from '../store/state';
 import { useSlice } from '../store/useStore';
 import type { SettingsTab } from '../store/route';
@@ -101,7 +102,7 @@ export default function App() {
     liveConversationId, mobileMenuOpen, focusSchedulesSeq, settingsPresence, settingsOpen,
     tasks, schedules, defaultTimezone, approvals, unreadByBot,
   } = useAppChromeSlices();
-
+  const { t } = useI18n();
   useHashRoute();
 
   const [editingBotState, setEditingBot] = useState<BotConfig | null>(null);
@@ -163,7 +164,6 @@ export default function App() {
     tasks,
     schedules,
   });
-
   // 切 Bot 时先清空再拉取，等待期不能挂着上一个 Bot 的对话；命中本地缓存时瞬间恢复当前 Bot 窗口并走增量同步。
   const loadConversation = useCallback(async (botId: string) => {
     const seq = ++transcriptSeqRef.current;
@@ -433,7 +433,7 @@ export default function App() {
           return copyProjectLink(target.vscodeUri).then((ok) => {
             setVscodeOpenNotice({
               tone: ok ? 'info' : 'error',
-              text: ok ? '已复制链接，请在电脑上打开' : '复制链接失败，请手动复制链接',
+              text: ok ? t('app.vscode.copiedLink') : t('app.vscode.copyFailed'),
             });
           });
         }
@@ -443,7 +443,7 @@ export default function App() {
           tone: opened ? 'info' : 'error',
           text: opened
             ? vscodeOpenSuccessText(target.pathSource)
-            : '无法在 VS Code 中打开工作区：链接协议异常，已阻止跳转',
+            : t('app.vscode.blockedProtocol'),
         });
         return undefined;
       })
@@ -637,8 +637,8 @@ export default function App() {
         />
 
         {settingsOpen ? (
-          <ErrorBoundary title="设置模块加载异常">
-            <Suspense fallback={<ModalSkeleton label="正在加载设置…" />}>
+          <ErrorBoundary title="dialogs.eb.settings">
+            <Suspense fallback={<ModalSkeleton label={t('app.loading.settings')} />}>
               <SettingsModal
                 open={settingsPresence.visible}
                 onOpenChange={setSettingsOpen}
@@ -664,8 +664,8 @@ export default function App() {
         ) : null}
 
         {editingBot ? (
-          <ErrorBoundary title="Bot 设置模块加载异常">
-            <Suspense fallback={<ModalSkeleton label="正在加载 Bot 设置…" />}>
+          <ErrorBoundary title="dialogs.eb.botSettings">
+            <Suspense fallback={<ModalSkeleton label={t('app.loading.botSettings')} />}>
               <EditBotModal
                 bot={editingBot}
                 open={editingBotPresence.visible}
@@ -681,8 +681,8 @@ export default function App() {
         ) : null}
 
         {memoryModalTarget ? (
-          <ErrorBoundary title="记忆管理模块加载异常">
-            <Suspense fallback={<ModalSkeleton label="正在加载记忆…" />}>
+          <ErrorBoundary title="dialogs.eb.memory">
+            <Suspense fallback={<ModalSkeleton label={t('app.loading.memory')} />}>
               <MemoryManagerModal
                 open={memoryModalPresence.visible}
                 onOpenChange={(open) => {
@@ -697,8 +697,8 @@ export default function App() {
         ) : null}
 
         {createBotOpen ? (
-          <ErrorBoundary title="新建 Bot 模块加载异常">
-            <Suspense fallback={<ModalSkeleton label="正在加载新建 Bot…" />}>
+          <ErrorBoundary title="dialogs.eb.createBot">
+            <Suspense fallback={<ModalSkeleton label={t('app.loading.createBot')} />}>
               <CreateBotModal
                 open={createBotPresence.visible}
                 onOpenChange={(next) => {
@@ -716,8 +716,8 @@ export default function App() {
         ) : null}
 
         {createGroupOpen ? (
-          <ErrorBoundary title="分组信息模块加载异常">
-            <Suspense fallback={<ModalSkeleton label="正在加载分组信息…" />}>
+          <ErrorBoundary title="dialogs.eb.group">
+            <Suspense fallback={<ModalSkeleton label={t('app.loading.group')} />}>
               <GroupNameModal
                 open={createGroupPresence.visible}
                 onOpenChange={setCreateGroupOpen}
@@ -729,8 +729,8 @@ export default function App() {
         ) : null}
 
         {cloningBot ? (
-          <ErrorBoundary title="克隆模块加载异常">
-            <Suspense fallback={<ModalSkeleton label="正在加载克隆…" />}>
+          <ErrorBoundary title="dialogs.eb.clone">
+            <Suspense fallback={<ModalSkeleton label={t('app.loading.clone')} />}>
               <CloneBotModal
                 open={cloningBotPresence.visible}
                 onOpenChange={(open) => {
@@ -784,7 +784,7 @@ export default function App() {
             <span className="min-w-0 flex-1 break-words">{vscodeOpenNotice.text}</span>
             <button
               type="button"
-              aria-label="关闭提示"
+              aria-label={t('app.notice.close')}
               onClick={() => setVscodeOpenNotice(null)}
               className="shrink-0 rounded p-0.5 hover:bg-[var(--bg-hover)] cursor-pointer"
             >

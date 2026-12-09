@@ -2,6 +2,7 @@ import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import type { BotConfig, BotTemplateSummary, CompactionPolicy } from '../../types';
+import { useI18n } from '../../lib/i18n';
 import { usePresence } from '../../lib/usePresence';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { TABS, TAB_GROUPS, TABS_WITHOUT_FOOTER, type TabId } from './modal/tabs';
@@ -44,11 +45,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUseTemplate,
   onTabChange,
 }) => {
+  const { t } = useI18n();
   const { present, visible } = usePresence(open, 150);
   const form = useSettingsForm({ open, initialTab, activeBot, allBots, onTabChange });
   const { tab, setTab } = form;
   const activeTabMeta = TABS.find((t) => t.id === tab);
-  const activeTabLabel = activeTabMeta?.label || '设置';
+  const activeTabLabel = activeTabMeta ? t(activeTabMeta.labelKey) : t('settings.title');
   const tabById = new Map(TABS.map((item) => [item.id, item]));
   const activeGroup =
     TAB_GROUPS.find((group) => group.tabIds.includes(tab)) ?? TAB_GROUPS[0];
@@ -84,11 +86,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex items-center justify-between h-auto sm:h-12 px-4 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] sm:pt-0 pb-3 sm:pb-0 border-b border-[var(--border-subtle)] max-sm:bg-[var(--bg-surface)] flex-shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 <Dialog.Title className="text-[13.5px] font-semibold text-[var(--text-primary)] tracking-tight leading-none flex items-center gap-2 min-w-0">
-                  <span className="shrink-0">平台设置</span>
+                  <span className="shrink-0">{t('settings.title')}</span>
                   <span className="sm:hidden text-[var(--text-muted)] font-normal truncate">/ {activeTabLabel}</span>
                 </Dialog.Title>
                 <Dialog.Description className="sr-only">
-                  全局工作区配置 · Bot 级覆盖在对应 Bot 编辑中设置
+                  {t('settings.desc')}
                 </Dialog.Description>
               </div>
 
@@ -96,7 +98,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   type="button"
                   className="sm:hidden rounded-[var(--radius-sm)] p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                  aria-label="关闭"
+                  aria-label={t('settings.closeAria')}
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -105,15 +107,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {/* Mobile: group segments + in-group chips (P1-3) */}
             <div className="sm:hidden flex-shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] select-none">
-              <nav aria-label="设置分组" className="relative">
+              <nav aria-label={t('settings.tabs.groupAria')} className="relative">
                 <div
                   className="flex items-stretch gap-1 px-3 pt-1.5 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
                 >
                   {TAB_GROUPS.map((group) => {
-                    const current = group.title === activeGroup.title;
+                    const current = group === activeGroup;
                     return (
                       <button
-                        key={group.title}
+                        key={t(group.titleKey)}
                         ref={current ? activeGroupBtnRef : undefined}
                         type="button"
                         aria-current={current ? 'true' : undefined}
@@ -128,7 +130,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
                         }`}
                       >
-                        {group.title}
+                        {t(group.titleKey)}
                         <span
                           aria-hidden="true"
                           className={`absolute left-2.5 right-2.5 bottom-0 h-0.5 rounded-full transition-colors ${
@@ -151,7 +153,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <div className="relative">
                 <nav
-                  aria-label="设置页签"
+                  aria-label={t('settings.tabs.navAria')}
                   className="flex items-center gap-1.5 px-3 py-2 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
                 >
                   {activeGroup.tabIds.map((id) => {
@@ -173,7 +175,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         }`}
                       >
                         <Icon className="w-3.5 h-3.5 shrink-0" />
-                        <span>{item.label}</span>
+                        <span>{t(item.labelKey)}</span>
                       </button>
                     );
                   })}
@@ -191,13 +193,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {/* Desktop categorized sidebar */}
             <nav
-              aria-label="设置分类导航"
+              aria-label={t('settings.tabs.desktopNavAria')}
               className="hidden sm:flex flex-1 min-h-0 flex-col py-3 px-2.5 overflow-y-auto space-y-4 select-none"
             >
               {TAB_GROUPS.map((group) => (
-                <div key={group.title} className="space-y-1">
+                <div key={t(group.titleKey)} className="space-y-1">
                   <div className="px-2.5 pb-0.5 text-[11px] font-medium text-[var(--text-muted)]">
-                    {group.title}
+                    {t(group.titleKey)}
                   </div>
                   {group.tabIds.map((id) => {
                     const item = tabById.get(id);
@@ -220,7 +222,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             active ? 'text-[var(--accent-brand)]' : 'text-[var(--text-muted)]'
                           }`}
                         />
-                        <span className="truncate">{item.label}</span>
+                        <span className="truncate">{t(item.labelKey)}</span>
                       </button>
                     );
                   })}
@@ -239,7 +241,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   type="button"
                   className="rounded-[var(--radius-sm)] p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                  aria-label="关闭"
+                  aria-label={t('settings.closeAria')}
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -251,7 +253,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-7 py-5 text-[13px]"
               >
                 <div className="max-w-3xl mx-auto">
-                  <ErrorBoundary key={tab} title={`${activeTabLabel}模块加载异常`}>
+                  <ErrorBoundary key={tab} title={t('settings.tabErrorTitle', { tab: activeTabLabel })}>
                     <div key={tab} className="animate-in fade-in">
                       <SettingsTabContent
                         form={form}

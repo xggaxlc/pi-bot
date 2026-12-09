@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { t } from '../../../lib/i18n';
 import type { BotConfig, BotGroup } from '../../../types';
 import {
   planBotReorder,
@@ -295,11 +296,11 @@ export function useSidebarDrag(options: UseSidebarDragOptions) {
       if (plan.ok && plan.changed) {
         const targetLabel =
           preview.target.section === 'pinned'
-            ? '置顶区'
+            ? t('sidebar.drag.pinnedLabel')
             : preview.target.section === 'ungrouped'
-              ? '全部智能体'
-              : `分组「${state.groups.find((g) => g.id === (preview.target as { groupId: string }).groupId)?.name ?? ''}」`;
-        setAnnouncement(`已将「${drag.bot.name}」移至${targetLabel}第 ${plan.insertIndex + 1} 位`);
+              ? t('sidebar.drag.allBotsLabel')
+              : t('sidebar.drag.groupLabel', { name: state.groups.find((g) => g.id === (preview.target as { groupId: string }).groupId)?.name ?? '' });
+        setAnnouncement(t('sidebar.drag.announcedBotTo', { bot: drag.bot.name, target: targetLabel, pos: plan.insertIndex + 1 }));
         void state.onReorderBots?.(plan.payload, plan.nextBots);
       }
       return;
@@ -312,7 +313,7 @@ export function useSidebarDrag(options: UseSidebarDragOptions) {
         targetIndex: preview.targetIndex,
       });
       if (plan.ok && plan.changed) {
-        setAnnouncement(`已将分组「${drag.group.name}」移至第 ${plan.insertIndex + 1} 位`);
+        setAnnouncement(t('sidebar.drag.announcedGroup', { group: drag.group.name, pos: plan.insertIndex + 1 }));
         void state.onReorderGroups?.(plan.payload, plan.nextGroups);
       }
     }
@@ -433,7 +434,7 @@ export function useSidebarDrag(options: UseSidebarDragOptions) {
         e.preventDefault();
         cancelledPointerIdRef.current = activeDragRef.current.pointerId;
         cleanupDragSession();
-        setAnnouncement('已取消拖拽排序');
+        setAnnouncement(t('sidebar.drag.announcedCancelled'));
       }
     };
 
@@ -594,7 +595,7 @@ export function useSidebarDrag(options: UseSidebarDragOptions) {
     });
     if (plan.ok && plan.changed) {
       pendingFocusRef.current = { kind: 'bot', id: bot.id };
-      setAnnouncement(`已将「${bot.name}」移至第 ${plan.insertIndex + 1} 位`);
+      setAnnouncement(t('sidebar.drag.announcedBotPos', { bot: bot.name, pos: plan.insertIndex + 1 }));
       void state.onReorderBots?.(plan.payload, plan.nextBots);
     }
   }, []);
@@ -621,7 +622,7 @@ export function useSidebarDrag(options: UseSidebarDragOptions) {
     });
     if (plan.ok && plan.changed) {
       pendingFocusRef.current = { kind: 'group', id: group.id };
-      setAnnouncement(`已将分组「${group.name}」移至第 ${plan.insertIndex + 1} 位`);
+      setAnnouncement(t('sidebar.drag.announcedGroup', { group: group.name, pos: plan.insertIndex + 1 }));
       void state.onReorderGroups?.(plan.payload, plan.nextGroups);
     }
   }, []);

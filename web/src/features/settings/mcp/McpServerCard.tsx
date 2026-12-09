@@ -14,6 +14,7 @@ import {
   Trash2,
   Wrench,
 } from 'lucide-react';
+import { useI18n } from '../../../lib/i18n';
 import type { McpServerStatus } from '../../../types';
 import { Switch } from '../../../ui/Switch';
 
@@ -53,6 +54,7 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
   onOAuthLogin,
   onOAuthLogout,
 }) => {
+  const { t: tr } = useI18n();
   const enabled = s.enabled !== false;
   const isStdio = s.type === 'stdio';
   const tools = s.tools || [];
@@ -81,7 +83,7 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
             </span>
             <span
               className="px-1.5 py-0.5 rounded bg-[var(--bg-surface-2)] text-[10px] font-mono text-[var(--text-secondary)] shrink-0"
-              title={isStdio ? 'stdio 命令行' : 'sse 远程端点'}
+              title={tr(isStdio ? 'mcp.card.stdioTitle' : 'mcp.card.sseTitle')}
             >
               {isStdio ? 'stdio' : 'sse'}
             </span>
@@ -89,9 +91,9 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
             {s.callTimeoutMs !== undefined && (
               <span
                 className="px-1.5 py-0.5 rounded bg-[var(--bg-surface-2)] text-[10px] font-mono text-[var(--text-muted)] whitespace-nowrap shrink-0"
-                title={`单次工具调用超时：${s.callTimeoutMs} ms`}
+                title={tr('mcp.card.timeoutTitle', { ms: s.callTimeoutMs })}
               >
-                超时{' '}
+                {tr('mcp.card.timeoutBadge')}
                 {s.callTimeoutMs >= 1000 && s.callTimeoutMs % 1000 === 0
                   ? `${s.callTimeoutMs / 1000}s`
                   : `${s.callTimeoutMs}ms`}
@@ -101,17 +103,17 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
             {!enabled ? (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-muted)] border border-[var(--border-subtle)] whitespace-nowrap shrink-0">
                 <span className="w-1.5 h-1.5 rounded-full bg-[var(--border-strong)]" />
-                <span>已禁用</span>
+                <span>{tr('mcp.card.disabled')}</span>
               </span>
             ) : s.connected ? (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/70 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60 whitespace-nowrap shrink-0">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                <span>已连接</span>
+                <span>{tr('mcp.card.connected')}</span>
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-rose-50 text-rose-700 border border-rose-200/70 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800/60 whitespace-nowrap shrink-0">
                 <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-                <span>未连接</span>
+                <span>{tr('mcp.card.disconnected')}</span>
               </span>
             )}
 
@@ -120,12 +122,12 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
                 s.oauthStatus?.authorized && !s.oauthStatus?.needsSignIn ? (
                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-sky-50 text-sky-700 border border-sky-200/70 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800/60 whitespace-nowrap shrink-0">
                     <KeyRound className="w-2.5 h-2.5" />
-                    <span>OAuth 已授权</span>
+                    <span>{tr('mcp.card.oauthAuthed')}</span>
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-amber-50 text-amber-700 border border-amber-200/70 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/60 whitespace-nowrap shrink-0">
                     <KeyRound className="w-2.5 h-2.5" />
-                    <span>需要 OAuth 授权</span>
+                    <span>{tr('mcp.card.oauthNeeded')}</span>
                   </span>
                 )
               )}
@@ -136,7 +138,7 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
                 onClick={() => onToggleTools(s.name)}
                 aria-expanded={isToolsExpanded}
                 className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[10.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                title={isToolsExpanded ? '收起已注册的原生工具' : '展开已注册的原生工具'}
+                title={tr(isToolsExpanded ? 'mcp.card.collapseTools' : 'mcp.card.expandTools')}
               >
                 <ChevronRight
                   className={`w-3 h-3 text-[var(--text-muted)] transition-transform ${
@@ -144,7 +146,7 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
                   }`}
                   aria-hidden="true"
                 />
-                <span>{tools.length} 个工具</span>
+                <span>{tr('mcp.card.toolsCount', { count: tools.length })}</span>
               </button>
             )}
           </div>
@@ -169,11 +171,11 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
                   type="button"
                   onClick={() => onOAuthLogin(s)}
                   disabled={!enabled}
-                  title={enabled ? undefined : '服务已禁用'}
+                  title={enabled ? undefined : tr('mcp.card.serverDisabled')}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <KeyRound className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-                  <span>{s.oauthStatus?.authorized ? '重新授权' : 'OAuth 登录'}</span>
+                  <span>{tr(s.oauthStatus?.authorized ? 'mcp.card.reauth' : 'mcp.card.oauthLogin')}</span>
                 </button>
                 {s.oauthStatus?.authorized && onOAuthLogout && (
                   <button
@@ -181,14 +183,14 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
                     onClick={() => onOAuthLogout(s)}
                     disabled={oauthLogoutName === s.name}
                     className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-secondary)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
-                    title="注销 OAuth 授权并清理令牌"
+                    title={tr('mcp.card.revokeTitle')}
                   >
                     {oauthLogoutName === s.name ? (
                       <Loader2 className="w-3 h-3 animate-spin shrink-0" />
                     ) : (
                       <LogOut className="w-3 h-3 shrink-0" />
                     )}
-                    <span>注销</span>
+                    <span>{tr('mcp.card.revokeBtn')}</span>
                   </button>
                 )}
               </>
@@ -198,7 +200,7 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
             type="button"
             onClick={() => onTest(s)}
             disabled={isTesting || !enabled}
-            title={enabled ? '测试连接' : '服务已禁用'}
+            title={tr(enabled ? 'mcp.card.testConn' : 'mcp.card.serverDisabled')}
             className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
             {isTesting ? (
@@ -206,7 +208,7 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
             ) : (
               <RefreshCw className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
             )}
-            <span>测试连接</span>
+            <span>{tr('mcp.card.testConn')}</span>
           </button>
 
           <button
@@ -215,15 +217,15 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
             className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Pencil className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-            <span>编辑</span>
+            <span>{tr('mcp.card.edit')}</span>
           </button>
 
           <button
             type="button"
             onClick={() => onDelete(s)}
             className="p-1.5 rounded-[var(--radius-md)] text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors shrink-0 cursor-pointer"
-            title="删除"
-            aria-label={`删除 ${s.name}`}
+            title={tr('mcp.card.delete')}
+            aria-label={tr('mcp.card.deleteAria', { name: s.name })}
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
@@ -232,11 +234,11 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
             <div className="flex items-center pl-1 border-l border-[var(--border-subtle)] ml-0.5">
               <Switch
                 checked={enabled}
-                aria-label={`${enabled ? '禁用' : '启用'} ${s.name}`}
+                aria-label={tr(enabled ? 'acp.toggleDisable' : 'acp.toggleEnable', { name: s.name })}
                 disabled={isToggling}
                 pending={isToggling}
                 onClick={() => onToggleEnabled(s)}
-                title={enabled ? '点击禁用 MCP 服务' : '点击启用 MCP 服务'}
+                title={tr(enabled ? 'mcp.card.disableTip' : 'mcp.card.enableTip')}
               />
             </div>
           )}

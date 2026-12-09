@@ -1,4 +1,5 @@
 import React from 'react';
+import { useI18n } from '../../../lib/i18n';
 import type { ExtensionView } from '../../../types';
 
 interface ExtensionToolsListProps {
@@ -6,12 +7,13 @@ interface ExtensionToolsListProps {
 }
 
 export const ExtensionToolsList: React.FC<ExtensionToolsListProps> = ({ ext }) => {
+  const { t } = useI18n();
   return (
     <>
           {/* Tools list */}
           {ext.tools.length > 0 && (
             <div className="space-y-1.5">
-              <div className="text-[11px] font-medium text-[var(--text-secondary)]">暴露工具</div>
+              <div className="text-[11px] font-medium text-[var(--text-secondary)]">{t('ext.tools.title')}</div>
               <div className="grid gap-1.5">
                 {ext.tools.map((tool) => (
                   <div
@@ -27,7 +29,7 @@ export const ExtensionToolsList: React.FC<ExtensionToolsListProps> = ({ ext }) =
                     <div className="flex items-center gap-1 shrink-0">
                       {tool.deferred === false && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded border bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/25">
-                          常驻
+                          {t('ext.tools.daemon')}
                         </span>
                       )}
                       <span
@@ -37,7 +39,7 @@ export const ExtensionToolsList: React.FC<ExtensionToolsListProps> = ({ ext }) =
                             : 'bg-[var(--bg-hover)] text-[var(--text-muted)] border-[var(--border-subtle)]'
                         }`}
                       >
-                        {tool.risk === 'write' ? '写操作' : '只读'}
+                        {tool.risk === 'write' ? t('ext.tools.write') : t('ext.tools.read')}
                       </span>
                     </div>
                   </div>

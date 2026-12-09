@@ -8,6 +8,7 @@ import type {
   SecurityPreset,
 } from '../../types';
 import { PasswordSettingsCard } from './PasswordSettingsCard';
+import { useI18n } from '../../lib/i18n';
 
 export interface SecurityTabProps {
   policy: SecurityPolicy | null;
@@ -27,6 +28,18 @@ interface PresetOption {
   badgeTone?: string;
   icon: React.ComponentType<{ className?: string }>;
   description: string;
+}
+
+function getPresetCopy(t: ReturnType<typeof useI18n>['t'], id: SecurityPreset) {
+  if (id === 'strict') return { title: t('settings.security.presetStrictTitle'), badge: t('settings.security.presetStrictBadge'), description: t('settings.security.presetStrictDesc') };
+  if (id === 'standard') return { title: t('settings.security.presetStandardTitle'), badge: t('settings.security.presetStandardBadge'), description: t('settings.security.presetStandardDesc') };
+  return { title: t('settings.security.presetOpenTitle'), badge: t('settings.security.presetOpenBadge'), description: t('settings.security.presetOpenDesc') };
+}
+
+function getBgCopy(t: ReturnType<typeof useI18n>['t'], value: BackgroundApprovalPolicy) {
+  if (value === 'auto_allow') return { label: t('settings.security.bgAutoLabel'), badge: t('settings.security.bgAutoBadge'), description: t('settings.security.bgAutoDesc') };
+  if (value === 'ask') return { label: t('settings.security.bgAskLabel'), badge: undefined, description: t('settings.security.bgAskDesc') };
+  return { label: t('settings.security.bgDenyLabel'), badge: undefined, description: t('settings.security.bgDenyDesc') };
 }
 
 const PRESET_OPTIONS: PresetOption[] = [
@@ -92,10 +105,11 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
   onChange,
   onRetry,
 }) => {
+  const { t } = useI18n();
   if (loading && !policy) {
     return (
       <div className="h-full min-h-[240px] flex items-center justify-center text-[var(--text-muted)] text-xs">
-        读取安全策略中…
+        {t('settings.security.loading')}
       </div>
     );
   }
@@ -104,14 +118,14 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
     return (
       <div className="h-full min-h-[240px] flex flex-col items-center justify-center gap-2 text-center">
         <AlertCircle className="w-5 h-5 text-rose-500" />
-        <p className="text-xs text-rose-600 dark:text-rose-400">{error || '读取安全策略失败'}</p>
+        <p className="text-xs text-rose-600 dark:text-rose-400">{error || t('settings.security.loadFailed')}</p>
         {onRetry && (
           <button
             type="button"
             onClick={onRetry}
             className="px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
           >
-            重新读取
+            {t('settings.reload')}
           </button>
         )}
       </div>
@@ -134,9 +148,9 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
   return (
     <div className="space-y-4">
       <div>
-        <h3 className="text-sm font-semibold text-[var(--text-primary)]">安全级别预设</h3>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)]">{t('settings.security.presetHeading')}</h3>
         <p className="mt-1 text-xs text-[var(--text-secondary)] leading-relaxed">
-          统一控制智能体执行 Shell、读写文件与调用网络时的拦截与审批基准。
+          {t('settings.security.presetIntro')}
         </p>
       </div>
 
@@ -144,6 +158,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
         {PRESET_OPTIONS.map((item) => {
           const isSelected = currentPreset === item.id;
           const Icon = item.icon;
+          const copy = getPresetCopy(t, item.id);
 
           return (
             <button
@@ -167,26 +182,28 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                 >
                   <Icon className="size-4" />
                 </div>
-                {item.badge && (
+                {copy.badge && (
                   <span
                     className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
                       item.badgeTone ?? 'bg-[var(--bg-surface-2)] text-[var(--text-secondary)]'
                     }`}
                   >
-                    {item.badge}
+                    {copy.badge}
                   </span>
                 )}
               </div>
 
               <div className="flex items-baseline gap-1.5">
-                <span className="text-sm font-bold text-[var(--text-primary)]">{item.title}</span>
-                <span className="text-xs font-medium text-[var(--text-muted)]">
-                  ({item.subtitle})
-                </span>
+                <span className="text-sm font-bold text-[var(--text-primary)]">{copy.title}</span>
+                {copy.title !== item.subtitle && (
+                  <span className="text-xs font-medium text-[var(--text-muted)]">
+                    ({item.subtitle})
+                  </span>
+                )}
               </div>
 
               <p className="mt-2 text-xs leading-relaxed flex-1 text-[var(--text-secondary)]">
-                {item.description}
+                {copy.description}
               </p>
 
               <div className="mt-4 pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between text-xs">
@@ -195,7 +212,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                     isSelected ? 'text-[var(--accent-brand)]' : 'text-[var(--text-muted)]'
                   }`}
                 >
-                  {isSelected ? '✓ 当前生效' : '点击切换'}
+                  {isSelected ? t('settings.security.selectedBadge') : t('settings.security.clickSwitch')}
                 </span>
                 {isSelected && (
                   <div className="size-5 rounded-full bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] flex items-center justify-center shadow-[var(--shadow-xs)]">
@@ -210,15 +227,15 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
 
       <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 space-y-3">
         <div>
-          <div className="text-xs font-semibold text-[var(--text-primary)]">后台会话审批策略</div>
+          <div className="text-xs font-semibold text-[var(--text-primary)]">{t('settings.security.bgHeading')}</div>
           <p className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-relaxed">
-            控制分身（subagent）、跨 Bot 任务与定时会话的权限处理；任何模式下都不会绕过显式 deny 规则与{' '}
-            <code className="font-mono">secrets/</code> 保护。
+            {t('settings.security.bgIntroPrefix')}<code className="font-mono">secrets/</code>{t('settings.security.bgIntroSuffix')}
           </p>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5" role="radiogroup" aria-label="后台会话审批策略">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5" role="radiogroup" aria-label={t('settings.security.bgHeading')}>
           {BACKGROUND_OPTIONS.map((opt) => {
             const selected = opt.value === currentBackground;
+            const bgCopy = getBgCopy(t, opt.value);
             return (
               <button
                 key={opt.value}
@@ -234,14 +251,14 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                 } ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
               >
                 <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-medium text-[var(--text-primary)]">{opt.label}</span>
-                  {opt.badge && (
+                  <span className="text-xs font-medium text-[var(--text-primary)]">{bgCopy.label}</span>
+                  {bgCopy.badge && (
                     <span className="rounded px-1.5 py-0.5 text-[10px] bg-[var(--bg-hover)] text-[var(--text-secondary)]">
-                      {opt.badge}
+                      {bgCopy.badge}
                     </span>
                   )}
                 </div>
-                <p className="text-[11px] text-[var(--text-muted)] mt-1.5 leading-relaxed">{opt.description}</p>
+                <p className="text-[11px] text-[var(--text-muted)] mt-1.5 leading-relaxed">{bgCopy.description}</p>
               </button>
             );
           })}

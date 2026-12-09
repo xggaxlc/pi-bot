@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ChevronDown, GripVertical, MoreVertical, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
 import { usePresence } from '../../lib/usePresence';
+import { useI18n } from '../../lib/i18n';
 import { cn } from '../../lib/utils';
 import { BotGroup } from '../../types';
 import { formatUnreadCount } from './sidebarHelpers';
@@ -44,7 +45,8 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
   onDelete,
   children,
 }) => {
-  const groupUnreadLabel = `${group.name} 分组内 ${formatUnreadCount(groupUnread)} 条未读`;
+  const { t } = useI18n();
+  const groupUnreadLabel = t('sidebar.group.unreadAria', { name: group.name, count: formatUnreadCount(groupUnread) });
   const isExpanded = !isCollapsed;
   const { present, visible } = usePresence(isExpanded, 200);
   const [expandedVisual, setExpandedVisual] = useState<boolean>(isExpanded);
@@ -105,7 +107,7 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
           <span
             aria-hidden="true"
             data-drag-grip="group"
-            title="拖拽分组排序（键盘聚焦按 Alt+↑/↓）"
+            title={t('sidebar.group.dragTitle')}
             className={cn(
               'flex h-4 w-3 shrink-0 items-center justify-center rounded-[var(--radius-xs)] cursor-grab active:cursor-grabbing transition-opacity motion-reduce:transition-none',
               isDragging
@@ -145,12 +147,12 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
                   : 'bg-[var(--bg-surface-2)] border border-[var(--border-strong)] text-[var(--text-secondary)] font-medium',
               )}
             >
-              {canDropIntoCollapsed ? '放入末尾' : '悬停展开'}
+              {canDropIntoCollapsed ? t('sidebar.group.dropEnd') : t('sidebar.group.hoverExpand')}
             </span>
           )}
           {isDropTarget && !isCollapsed && botCount > 0 && (
             <span className="ml-1 px-1.5 py-0.5 rounded-full bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] text-[10px] font-semibold leading-none shrink-0">
-              移入此组
+              {t('sidebar.group.moveHere')}
             </span>
           )}
         </button>
@@ -159,8 +161,8 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
           <DropdownMenu.Root>
             <DropdownMenu.Trigger asChild>
               <button
-                aria-label="分组操作"
-                title="分组操作"
+                aria-label={t('sidebar.group.actionsAria')}
+                title={t('sidebar.group.actionsAria')}
                 type="button"
                 data-no-drag="true"
                 className="w-5 h-5 rounded-[var(--radius-xs)] flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-all cursor-pointer"
@@ -181,12 +183,12 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
                   {group.pinned ? (
                     <>
                       <PinOff className="w-3.5 h-3.5 text-amber-500" />
-                      <span>取消置顶</span>
+                      <span>{t('sidebar.group.unpin')}</span>
                     </>
                   ) : (
                     <>
                       <Pin className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                      <span>置顶分组</span>
+                      <span>{t('sidebar.group.pin')}</span>
                     </>
                   )}
                 </DropdownMenu.Item>
@@ -197,7 +199,7 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
                     className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] cursor-pointer hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] outline-none"
                   >
                     <Pencil className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                    <span>重命名分组</span>
+                    <span>{t('sidebar.group.rename')}</span>
                   </DropdownMenu.Item>
                 )}
 
@@ -207,7 +209,7 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
                     className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] cursor-pointer hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 outline-none"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>删除分组</span>
+                    <span>{t('sidebar.group.delete')}</span>
                   </DropdownMenu.Item>
                 )}
               </DropdownMenu.Content>
@@ -218,7 +220,7 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
             type="button"
             data-no-drag="true"
             onClick={onToggleCollapse}
-            aria-label={isCollapsed ? `展开 ${group.name}` : `折叠 ${group.name}`}
+            aria-label={isCollapsed ? t('sidebar.group.expand', { name: group.name }) : t('sidebar.group.collapse', { name: group.name })}
             className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
           >
             <ChevronDown className={cn('w-3.5 h-3.5 transition-transform duration-150', isCollapsed && '-rotate-90')} />
@@ -243,7 +245,7 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
                       : 'text-[var(--text-muted)] italic',
                   )}
                 >
-                  {isDropTarget && dropHint ? dropHint : '暂无智能体（可通过右上角菜单移入）'}
+                  {isDropTarget && dropHint ? dropHint : t('sidebar.group.empty')}
                 </div>
               ) : (
                 children

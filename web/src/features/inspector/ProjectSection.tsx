@@ -12,6 +12,7 @@ import {
   resolveProjectOpenMode,
 } from '../../lib/api';
 import { InspectorSection } from './InspectorSection';
+import { t as translate, useI18n } from '../../lib/i18n';
 
 // 失败判定 / 空态抬头 / 打开方式 / 复制都已收进 `lib/api/editor.ts`（与 `App.tsx` 的命令面板共用一份），
 // 这里 re-export 保持既有 import（测试与调用方）不断。
@@ -55,8 +56,8 @@ export type ProjectLoadState =
   | { status: 'error'; message: string };
 
 /** 环境徽标文案：只认 `env.isLocal`，不按 host 字符串猜。 */
-export function projectEnvBadge(env: EditorOpenTarget['env']): '本机' | '远程' {
-  return env.isLocal ? '本机' : '远程';
+export function projectEnvBadge(env: EditorOpenTarget['env']): string {
+  return env.isLocal ? translate('ws.project.local') : translate('ws.project.remote');
 }
 
 /**
@@ -106,7 +107,7 @@ export function runProjectLoad(deps: ProjectLoadDeps): Promise<void> {
   const isCurrent = () => guard.isCurrent(seq) && signal?.aborted !== true;
 
   if (!botId) {
-    if (isCurrent()) onState({ status: 'empty', message: PROJECT_NO_BOT_REASON });
+    if (isCurrent()) onState({ status: 'empty', message: translate('ws.project.noBot') });
     return Promise.resolve();
   }
 
@@ -162,8 +163,8 @@ function useCopyOnlyMode(forced: boolean): boolean {
   return forced || copyOnly;
 }
 
-function envBadgeClass(badge: '本机' | '远程'): string {
-  return badge === '本机'
+function envBadgeClass(isLocal: boolean): string {
+  return isLocal
     ? 'inline-flex items-center text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300'
     : 'inline-flex items-center text-[10.5px] font-medium text-sky-700 dark:text-sky-300';
 }
@@ -174,24 +175,24 @@ function sectionSubtitle(state: ProjectLoadState): React.ReactNode {
     return (
       <span className="inline-flex items-center gap-1 min-w-0 max-w-full">
         <span className="truncate">{state.target.env.name}</span>
-        <span className={`${envBadgeClass(badge)} whitespace-nowrap shrink-0`} data-ui="project-env-badge">
+        <span className={`${envBadgeClass(state.target.env.isLocal)} whitespace-nowrap shrink-0`} data-ui="project-env-badge">
           {badge}
         </span>
       </span>
     );
   }
-  if (state.status === 'loading') return '正在读取当前环境…';
-  if (state.status === 'empty') return '没有可用目录';
-  return '读取失败';
+  if (state.status === 'loading') return translate('ws.project.loadingEnv');
+  if (state.status === 'empty') return translate('ws.project.noDir');
+  return translate('ws.project.readFailed');
 }
 
 function collapsedSummaryText(state: ProjectLoadState): React.ReactNode {
   if (state.status === 'ready') {
     return <span className="font-mono text-[10px] text-[var(--text-secondary)]">{state.target.path}</span>;
   }
-  if (state.status === 'loading') return '读取中…';
-  if (state.status === 'empty') return PROJECT_UNSUPPORTED_TEXT;
-  return '读取失败';
+  if (state.status === 'loading') return translate('ws.project.loadingShort');
+  if (state.status === 'empty') return translate('dialogs.editor.unsupported');
+  return translate('ws.project.readFailed');
 }
 
 export interface ProjectSectionViewProps {
@@ -228,6 +229,7 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
   onRetry,
   defaultOpen = true,
 }) => {
+  const { t } = useI18n();
   const target = state.status === 'ready' ? state.target : null;
   const pathSourceLabel = projectPathSourceLabel(target?.pathSource);
 
@@ -235,7 +237,7 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
     <InspectorSection
       id={PROJECT_SECTION_ID}
       icon={FolderGit2}
-      title="工作区"
+      title={t('ws.project.title')}
       subtitle={sectionSubtitle(state)}
       collapsedSummary={collapsedSummaryText(state)}
       defaultOpen={defaultOpen}
@@ -245,7 +247,7 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
           data-ui="project-loading"
           role="status"
           aria-busy="true"
-          aria-label="正在读取工作区目录"
+          aria-label={t('ws.project.loadingAria')}
           className="space-y-2"
         >
           <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 space-y-1.5">
@@ -261,7 +263,7 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
 
       {state.status === 'empty' ? (
         <div data-ui="project-empty" className="space-y-1 py-0.5">
-          <p className="text-[11px] font-medium text-[var(--text-secondary)]">{PROJECT_UNSUPPORTED_TEXT}</p>
+          <p className="text-[11px] font-medium text-[var(--text-secondary)]">{t('dialogs.editor.unsupported')}</p>
           {state.message ? (
             <p className="text-[10.5px] text-[var(--text-muted)] leading-relaxed break-words">{state.message}</p>
           ) : null}
@@ -275,7 +277,7 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
           className="flex items-start justify-between gap-2 rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-2.5 py-2"
         >
           <div className="min-w-0">
-            <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">读取工作区目录失败</p>
+            <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">{t('ws.project.errorTitle')}</p>
             {state.message ? (
               <p className="text-[10.5px] text-rose-700/90 dark:text-rose-300/90 leading-relaxed break-words">
                 {state.message}
@@ -291,7 +293,7 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
             className="inline-flex items-center gap-1 h-7 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-primary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-active)] hover:border-[var(--border-strong)] transition-colors cursor-pointer shrink-0 disabled:opacity-60 disabled:cursor-not-allowed"
           >
             <RefreshCw className={`w-3 h-3 shrink-0${retrying ? ' animate-spin' : ''}`} />
-            <span>{retrying ? '重试中…' : '重试'}</span>
+            <span>{retrying ? t('ws.project.retrying') : t('common.retry')}</span>
           </button>
         </div>
       ) : null}
@@ -332,7 +334,7 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
                 className="w-full inline-flex items-center justify-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-sm)] border border-[color-mix(in_srgb,var(--accent-brand)_28%,transparent)] text-[11px] font-medium bg-[var(--accent-brand-soft)] text-[var(--accent-brand-fill,var(--accent-brand))] hover:bg-[var(--accent-brand-fill,var(--accent-brand))] hover:text-[var(--accent-brand-fg)] hover:border-transparent transition-colors cursor-pointer"
               >
                 {copied ? <Check className="w-3 h-3 shrink-0" /> : <Copy className="w-3 h-3 shrink-0" />}
-                <span>{copied ? '已复制' : '复制链接'}</span>
+                <span>{copied ? t('ws.project.copied') : t('ws.project.copyLink')}</span>
               </button>
             ) : (
               <>
@@ -343,7 +345,7 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
                   className="flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-sm)] border border-[color-mix(in_srgb,var(--accent-brand)_28%,transparent)] text-[11px] font-medium bg-[var(--accent-brand-soft)] text-[var(--accent-brand-fill,var(--accent-brand))] hover:bg-[var(--accent-brand-fill,var(--accent-brand))] hover:text-[var(--accent-brand-fg)] hover:border-transparent transition-colors cursor-pointer"
                 >
                   <ExternalLink className="w-3 h-3 shrink-0" />
-                  <span className="truncate">{launched ? '已尝试唤起…' : '在 VS Code 中打开'}</span>
+                  <span className="truncate">{launched ? t('ws.project.launched') : t('ws.project.openVscode')}</span>
                 </button>
                 <button
                   type="button"
@@ -352,7 +354,7 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
                   className="shrink-0 inline-flex items-center justify-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-primary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-active)] hover:border-[var(--border-strong)] transition-colors cursor-pointer whitespace-nowrap"
                 >
                   {copied ? <Check className="w-3 h-3 shrink-0 text-emerald-500" /> : <Copy className="w-3 h-3 shrink-0 text-[var(--text-muted)]" />}
-                  <span>{copied ? '已复制' : '复制链接'}</span>
+                  <span>{copied ? t('ws.project.copied') : t('ws.project.copyLink')}</span>
                 </button>
               </>
             )}
@@ -360,7 +362,7 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
 
           {copyOnly ? (
             <p data-ui="project-mobile-hint" className="text-[10px] text-[var(--text-muted)] leading-relaxed">
-              {MOBILE_COPY_HINT}
+              {t('ws.project.mobileHint')}
             </p>
           ) : null}
 
@@ -368,12 +370,12 @@ export const ProjectSectionView: React.FC<ProjectSectionViewProps> = ({
           {copyFailed ? (
             <div data-ui="project-copy-fallback" className="space-y-1">
               <p className="text-[10px] text-amber-700 dark:text-amber-300 leading-relaxed">
-                自动复制失败，请手动复制下面的链接
+                {t('ws.project.copyFallback')}
               </p>
               <input
                 readOnly
                 value={target.vscodeUri}
-                aria-label="VS Code 打开链接"
+                aria-label={t('ws.project.linkInputAria')}
                 onFocus={(event) => event.currentTarget.select()}
                 className="w-full px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10px] font-mono text-[var(--text-secondary)] outline-none focus:border-[var(--border-strong)]"
               />
@@ -420,7 +422,7 @@ export const ProjectSection: React.FC<ProjectSectionProps> = ({
   forceCopyOnly = false,
 }) => {
   const [state, setState] = useState<ProjectLoadState>(() =>
-    botId ? { status: 'loading' } : { status: 'empty', message: PROJECT_NO_BOT_REASON },
+    botId ? { status: 'loading' } : { status: 'empty', message: translate('ws.project.noBot') },
   );
   const [launched, setLaunched] = useState(false);
   const [copied, setCopied] = useState(false);

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { fetchProviderModels, probeProvider, updateProvider } from '../../../lib/api';
+import { useI18n } from '../../../lib/i18n';
 import type { ProviderProbeResult, ProviderSummary } from '../../../types';
 import {
   PRESET_PROVIDERS,
@@ -29,6 +30,7 @@ export function useProviderForm({
   provider,
   onSaved,
 }: UseProviderFormParams) {
+  const { t, locale } = useI18n();
   const isCreate = !provider;
   const presetsRev = useBuiltinPresetsLoaded();
 
@@ -126,7 +128,7 @@ export function useProviderForm({
     if (preset.isCustom) {
       setMode('custom');
       setId('');
-      setName('自定义端点');
+      setName(t('prov.form.customDefaultName'));
       setApiProtocol('openai-completions');
       setBaseUrl('');
       setApiKey('');
@@ -161,7 +163,7 @@ export function useProviderForm({
       ? safeName.toLowerCase().replace(/[^a-z0-9_-]/g, '')
       : '';
     setId(generatedId);
-    setName(safeName || '自定义端点');
+    setName(safeName || t('prov.form.customDefaultName'));
     setApiProtocol('openai-completions');
     setBaseUrl('');
     setApiKey('');
@@ -172,8 +174,11 @@ export function useProviderForm({
 
   const filteredPresets = useMemo(
     () => searchPresets(searchQuery, { apiKeyOnly: true }),
-    [searchQuery, presetsRev],
+    [searchQuery, presetsRev, locale],
   );
+  const localizedSelectedPreset = selectedPreset
+    ? (findPresetById(selectedPreset.id) ?? selectedPreset)
+    : null;
 
   const handleQuickTemplate = (tpl: { id: string; name: string; api: string; baseUrl: string }) => {
     setId(tpl.id);
@@ -214,7 +219,7 @@ export function useProviderForm({
   const handleFetchModelsFromApi = async () => {
     const targetBase = baseUrl.trim();
     if (!targetBase && !id.trim()) {
-      setFetchError('请先填写 Base URL 端点地址');
+      setFetchError(t('prov.form.errNeedBaseUrl'));
       return;
     }
     setFetchingModels(true);
@@ -229,21 +234,21 @@ export function useProviderForm({
       });
 
       if (!res.ok) {
-        setFetchError(res.error || '从接口拉取模型失败');
+        setFetchError(res.error || t('prov.form.fetchFail'));
         return;
       }
 
       if (!res.models || res.models.length === 0) {
-        setFetchError('接口响应成功，但未解析到可用模型');
+        setFetchError(t('prov.form.fetchEmpty'));
         return;
       }
 
       const imported = modelDraftsFromFetched(res.models);
       setModels(imported);
-      setFetchSuccess(`已成功从接口同步导入 ${imported.length} 个模型`);
+      setFetchSuccess(t('prov.form.fetchOk', { count: imported.length }));
       setTimeout(() => setFetchSuccess(null), 4000);
     } catch (err) {
-      setFetchError(err instanceof Error ? err.message : '拉取模型异常');
+      setFetchError(err instanceof Error ? err.message : t('prov.form.fetchErr'));
     } finally {
       setFetchingModels(false);
     }
@@ -252,7 +257,7 @@ export function useProviderForm({
   const handleProbe = async () => {
     const targetId = id.trim();
     if (!targetId) {
-      setError('请先选择或输入厂商 ID 再测试连接');
+      setError(t('prov.form.errNeedIdProbe'));
       return;
     }
 
@@ -275,11 +280,11 @@ export function useProviderForm({
       const res = await probeProvider(targetId, draftPayload);
       setProbeResult(res);
       if (!res.ok) {
-        setError(res.error || `连接失败 (HTTP ${res.status})`);
+        setError(res.error || t('prov.form.connFailHttp', { status: res.status }));
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setError(msg || '测试连接失败');
+      setError(msg || t('prov.form.probeFail'));
       setProbeResult({ ok: false, status: 0, error: msg });
     } finally {
       setProbing(false);
@@ -314,7 +319,7 @@ export function useProviderForm({
       await onSaved(updated);
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存厂商配置失败');
+      setError(err instanceof Error ? err.message : t('prov.form.saveFail'));
     } finally {
       setSaving(false);
     }
@@ -325,7 +330,7 @@ export function useProviderForm({
     mode,
     searchQuery,
     setSearchQuery,
-    selectedPreset,
+    selectedPreset: localizedSelectedPreset,
     filteredPresets,
     id,
     setId,

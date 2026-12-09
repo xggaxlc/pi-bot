@@ -160,7 +160,12 @@ test('unified subscription picker displays all OAuth/subscription providers with
   const source = readWebSource('features/settings/provider/ProviderAccounts');
   assert.match(source, /<SubscriptionAuthGrid/);
   assert.match(source, /oauthAuthProviders\(methods\)/);
-  assert.match(source, /取消不回滚凭据/);
+  assert.match(source, /t\('prov\.acct\.footerDesc'\)/);
+  assert.match(
+    readWebSource('lib/i18n/locales/zh-Hans/settingsProviders.ts'),
+    /取消不回滚凭据/,
+    '简体目录保留这条口径',
+  );
 });
 
 test('polling is visible-only and ProvidersTab orders subscriptions -> API key/custom -> visibility', () => {

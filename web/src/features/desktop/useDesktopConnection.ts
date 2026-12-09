@@ -13,6 +13,7 @@ import {
   type DesktopSize,
   type WsConnectionState,
 } from './desktopHelpers';
+import { t as translate } from '../../lib/i18n';
 
 const HIDDEN_PAUSE_DELAY_MS = 30_000;
 
@@ -116,7 +117,7 @@ export function useDesktopConnection({
       }
       return next;
     } catch (err) {
-      const message = err instanceof Error ? err.message : '获取桌面状态失败';
+      const message = err instanceof Error ? err.message : translate('ws.desktop.errStatus');
       setStatusError(message);
       return null;
     } finally {
@@ -362,7 +363,7 @@ export function useDesktopConnection({
     ws.onerror = () => {
       if (disposed || intentionalClose || suppressWsErrorRef.current) return;
       setWsState('error');
-      setWsError('桌面画面连接失败');
+      setWsError(translate('ws.desktop.errConn'));
     };
 
     ws.onclose = (event) => {
@@ -430,12 +431,12 @@ export function useDesktopConnection({
   );
 
   const handleStartDesktop = useCallback(
-    () => runStartOrRestart('start', '/api/desktop/start', '启动桌面失败'),
+    () => runStartOrRestart('start', '/api/desktop/start', translate('ws.desktop.errStart')),
     [runStartOrRestart],
   );
 
   const handleRestartDesktop = useCallback(
-    () => runStartOrRestart('restart', '/api/desktop/restart', '重启桌面失败'),
+    () => runStartOrRestart('restart', '/api/desktop/restart', translate('ws.desktop.errRestart')),
     [runStartOrRestart],
   );
 
@@ -453,7 +454,7 @@ export function useDesktopConnection({
       if (!res.ok) {
         suppressWsErrorRef.current = false;
         setManuallyStopped(prevManuallyStopped);
-        setActionError(res.status?.message || '停止桌面失败');
+        setActionError(res.status?.message || translate('ws.desktop.errStop'));
         return;
       }
       setWsState('disconnected');
@@ -461,7 +462,7 @@ export function useDesktopConnection({
     } catch (err) {
       suppressWsErrorRef.current = false;
       setManuallyStopped(prevManuallyStopped);
-      setActionError(err instanceof Error ? err.message : '停止桌面失败');
+      setActionError(err instanceof Error ? err.message : translate('ws.desktop.errStop'));
     } finally {
       setActionBusy(null);
     }
@@ -474,7 +475,7 @@ export function useDesktopConnection({
       await api<{ ok: boolean; setup: DesktopStatus['setup'] }>('/api/desktop/setup', { method: 'POST' });
       await fetchStatus({ silent: true });
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : '自动安装桌面组件失败');
+      setActionError(err instanceof Error ? err.message : translate('ws.desktop.errSetup'));
     } finally {
       setActionBusy(null);
     }

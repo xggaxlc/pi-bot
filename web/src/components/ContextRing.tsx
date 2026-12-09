@@ -1,4 +1,5 @@
 import React from 'react';
+import { useI18n } from '../lib/i18n';
 import { Hint } from './Tooltip';
 
 interface ContextRingProps {
@@ -31,13 +32,14 @@ function toneOf(ratio: number): { ring: string; track: string } {
  * 避免除零得出 NaN 弧度）。百分比取四舍五入整数，超过 999% 用 `!` 代替数字。
  */
 export const ContextRing: React.FC<ContextRingProps> = ({ tokens, window }) => {
+  const { t } = useI18n();
   if (!(window > 0) || !(tokens >= 0)) return null;
 
   const ratio = Math.min(Math.max(tokens / window, 0), 1);
   const percent = Math.round((tokens / window) * 100);
   const label = percent > 999 ? '!' : String(percent);
   const tone = toneOf(tokens / window);
-  const title = `已用 ${formatTokens(tokens)} / ${formatTokens(window)}（${percent}%）`;
+  const title = t('dialogs.contextRing.used', { used: formatTokens(tokens), total: formatTokens(window), percent });
 
   return (
     <Hint label={title}>
@@ -46,7 +48,7 @@ export const ContextRing: React.FC<ContextRingProps> = ({ tokens, window }) => {
         viewBox="0 0 36 36"
         className="w-7 h-7"
         role="img"
-        aria-label={`上下文用量 ${title}`}
+        aria-label={t('dialogs.contextRing.aria', { title })}
       >
         <circle
           cx="18"

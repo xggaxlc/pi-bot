@@ -13,6 +13,8 @@
  */
 
 /** 接口一行里的数字列（与 `src/runtime/usage-ledger.ts` 的 `UsageCounters` 逐字对齐）。 */
+import { t } from './i18n';
+
 export interface UsageCounters {
   input: number;
   output: number;
@@ -65,7 +67,7 @@ export function checkUsageDateRange(from: string, to: string): UsageDateRange {
   const end = to.trim();
   if (!end) return { from: start, to: end };
   if (!start) return { from: shiftUsageDay(end, -(USAGE_DEFAULT_WINDOW_DAYS - 1)), to: end };
-  if (start > end) return { from: start, to: end, error: USAGE_ERROR_TEXT.invalid_range };
+  if (start > end) return { from: start, to: end, error: usageErrorText('invalid_range') };
   return { from: start, to: end };
 }
 
@@ -96,7 +98,10 @@ export const USAGE_ERROR_TEXT: Record<string, string> = {
 export const USAGE_ERROR_FALLBACK = '用量数据读不出来，稍后重试。';
 
 export function usageErrorText(code?: string): string {
-  return (code !== undefined && USAGE_ERROR_TEXT[code]) || USAGE_ERROR_FALLBACK;
+  if (code === 'invalid_from' || code === 'invalid_to' || code === 'invalid_range' || code === 'usage_unavailable') {
+    return t(`settings.usage.err.${code}`);
+  }
+  return t('settings.usage.err.fallback');
 }
 
 /**

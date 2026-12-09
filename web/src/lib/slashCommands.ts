@@ -1,5 +1,6 @@
 import type { AcpAgentStatus, SkillCatalog, SkillEntry } from '../types';
 import type { ResolvedExtensionCommand } from './extensionCommands';
+import { t } from './i18n';
 
 export interface SlashActionSpec {
   command: string;
@@ -97,8 +98,8 @@ function makePrefixItem(count: number, loading?: boolean): SlashMenuItem<never> 
     kind: 'skill-prefix',
     key: 'skill-prefix',
     command: '/skill:',
-    label: '技能',
-    description: loading && count === 0 ? '正在加载可用技能…' : `输入 /skill 查看并调用可用技能（${count} 个）`,
+    label: t('chat.slash.skillLabel'),
+    description: loading && count === 0 ? t('chat.slash.loadingSkills') : t('chat.slash.skillPrefixDesc', { count }),
   };
 }
 
@@ -117,7 +118,7 @@ function makeExtCommandItem<A extends SlashActionSpec>(extCommand: ResolvedExten
     key: `ext-cmd:${extCommand.key}`,
     command: extCommand.slashCommand,
     label: extCommand.title,
-    description: extCommand.description || `由扩展「${extCommand.extName}」提供`,
+    description: extCommand.description || t('chat.slash.extCommandDesc', { name: extCommand.extName }),
     extName: extCommand.extName,
     extCommand,
   };
@@ -134,7 +135,7 @@ function makeAcpAgentItem<A extends SlashActionSpec>(
     key: `acp:${agent.id}`,
     command,
     label: agent.name,
-    description: agent.description || `委派任务给外部智能体 ${agent.name}`,
+    description: agent.description || t('chat.slash.acpDesc', { name: agent.name }),
     needsAuth: Boolean(agent.needsAuth),
     agent,
   };
@@ -275,12 +276,12 @@ export function filterSlashMenuItems<A extends SlashActionSpec>(params: {
 export function skillSourceLabel(source: SkillEntry['source']): string {
   switch (source) {
     case 'bot':
-      return '私有';
+      return t('chat.slash.sourceBot');
     case 'shared':
-      return '实例共享';
+      return t('chat.slash.sourceShared');
     case 'agents':
       return '~/.agents';
     case 'builtin':
-      return '内置';
+      return t('chat.slash.sourceBuiltin');
   }
 }

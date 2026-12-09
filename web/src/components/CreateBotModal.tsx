@@ -6,6 +6,7 @@ import { AvatarColorPicker } from './AvatarColorPicker';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../lib/botIcons';
 import { DialogShell } from '../ui/DialogShell';
 import { Button } from '../ui/Button';
+import { useI18n } from '../lib/i18n';
 
 interface CreateBotModalProps {
   open: boolean;
@@ -40,6 +41,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
     () => acpAgents.filter((agent) => agent.enabled !== false),
     [acpAgents],
   );
+  const { t } = useI18n();
   const [mode, setMode] = useState<'standard' | 'acp'>('standard');
   const [selectedAcpId, setSelectedAcpId] = useState('');
   const [templateId, setTemplateId] = useState('');
@@ -128,7 +130,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
     e.preventDefault();
     if (!name.trim() || loading) return;
     if (mode === 'acp' && !selectedAcpId) {
-      setError('请选择要直连的外部 ACP 智能体');
+      setError(t('dialogs.createBot.selectAcpError'));
       return;
     }
 
@@ -150,7 +152,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
       setMode('standard');
       lastFilledTemplateName.current = '';
     } catch (err) {
-      setError(err instanceof Error ? err.message : '创建失败');
+      setError(err instanceof Error ? err.message : t('dialogs.createBot.failed'));
     } finally {
       setLoading(false);
     }
@@ -165,7 +167,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
       title={
         <span className="flex items-center gap-2">
           <Bot className="w-5 h-5 text-[var(--accent-brand)]" />
-          <span>新建智能体 (Bot)</span>
+          <span>{t('dialogs.createBot.title')}</span>
         </span>
       }
       footer={
@@ -176,7 +178,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
             size="sm"
             onClick={() => onOpenChange(false)}
           >
-            取消
+            {t('common.cancel')}
           </Button>
           <Button
             type="submit"
@@ -186,7 +188,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
             loading={loading}
             disabled={!name.trim()}
           >
-            {loading ? '创建中…' : '立即创建'}
+            {loading ? t('dialogs.createBot.creating') : t('dialogs.createBot.submit')}
           </Button>
         </>
       }
@@ -203,7 +205,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
-              标准智能体
+              {t('dialogs.createBot.modeStandard')}
             </button>
             <button
               type="button"
@@ -214,7 +216,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
-              外部 ACP 直连
+              {t('dialogs.createBot.modeAcp')}
             </button>
           </div>
         )}
@@ -222,7 +224,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
         {mode === 'acp' && enabledAcpAgents.length > 0 && (
           <div>
             <label htmlFor="create-bot-acp-select" className="block font-semibold text-[var(--text-primary)] mb-1">
-              直连外部 ACP 智能体
+              {t('dialogs.createBot.acpLabel')}
             </label>
             <div className="relative">
               <select
@@ -240,20 +242,20 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
               <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             </div>
             <p className="mt-1 text-[10.5px] leading-relaxed text-[var(--text-muted)]">
-              直接由外部官方 ACP 引擎执行，同时具备平台人设、记忆、传文件与多 Bot 协作能力，不消耗其他大模型额度。
+              {t('dialogs.createBot.acpDesc')}
             </p>
           </div>
         )}
 
         <div>
-          <label className="block font-semibold text-[var(--text-primary)] mb-1">从模板开始</label>
+          <label className="block font-semibold text-[var(--text-primary)] mb-1">{t('dialogs.createBot.fromTemplate')}</label>
           <div className="relative">
             <select
               value={templateId}
               onChange={(e) => void handleSelectTemplate(e.target.value)}
               className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
             >
-              <option value="">空白 Bot</option>
+              <option value="">{t('dialogs.createBot.blank')}</option>
               {templates.map((template) => (
                 <option key={template.id} value={template.id}>
                   {template.name}（{template.title || template.id}）
@@ -263,31 +265,31 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
             <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           </div>
           <p className="mt-1 text-[10.5px] leading-relaxed text-[var(--text-muted)]">
-            选择模板会自动预填名称、头像与人设，你可以在创建前任意修改。
+            {t('dialogs.createBot.templateHint')}
           </p>
         </div>
 
         <div>
-          <label className="block font-semibold text-[var(--text-primary)] mb-1">Bot 名字</label>
+          <label className="block font-semibold text-[var(--text-primary)] mb-1">{t('dialogs.createBot.nameLabel')}</label>
           <input
             type="text"
             required
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="例如：VPS、运维助手、代码评审员…"
+            placeholder={t('dialogs.createBot.namePlaceholder')}
             className="w-full px-3 py-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:border-[var(--border-strong)] focus:ring-2 focus:ring-[var(--border-subtle)] outline-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors"
           />
         </div>
 
         <div>
-          <label className="block font-semibold text-[var(--text-primary)] mb-1">归属分组</label>
+          <label className="block font-semibold text-[var(--text-primary)] mb-1">{t('dialogs.createBot.groupLabel')}</label>
           <div className="relative">
             <select
               value={group}
               onChange={(e) => setGroup(e.target.value)}
               className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
             >
-              <option value="">未分组</option>
+              <option value="">{t('dialogs.createBot.ungrouped')}</option>
               {groups.map((g) => (
                 <option key={g.id} value={g.id}>
                   {g.name}
@@ -302,7 +304,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
         <div>
           <label className="block font-semibold text-[var(--text-primary)] mb-1.5 flex items-center gap-1.5">
             <Palette className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-            <span>头像与主题色</span>
+            <span>{t('dialogs.createBot.avatarLabel')}</span>
           </label>
           <AvatarColorPicker
             icon={icon}
@@ -315,12 +317,12 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
 
         {/* 人设编辑 */}
         <div>
-          <label className="block font-semibold text-[var(--text-primary)] mb-1">人设（SOUL.md）</label>
+          <label className="block font-semibold text-[var(--text-primary)] mb-1">{t('dialogs.createBot.soulLabel')}</label>
           <textarea
             value={soul}
             onChange={(e) => setSoul(e.target.value)}
             rows={5}
-            placeholder="定义 Bot 的人设、目标与行为准则（留空则生成默认介绍）"
+            placeholder={t('dialogs.createBot.soulPlaceholder')}
             className="box-border w-full p-3 pb-6 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:border-[var(--border-strong)] focus:ring-2 focus:ring-[var(--border-subtle)] outline-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)] text-xs leading-relaxed h-44 sm:h-52 resize-none transition-colors"
           />
         </div>

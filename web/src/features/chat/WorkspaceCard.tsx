@@ -24,6 +24,7 @@ import {
   openEditorUri,
   resolveProjectOpenMode,
 } from '../../lib/api';
+import { t as translate, useI18n } from '../../lib/i18n';
 
 /** 触摸 / 窄屏时主按钮改成复制，旁边这句说明为什么。 */
 export const WORKSPACE_CARD_MOBILE_HINT = '手机请复制路径到电脑打开';
@@ -43,7 +44,7 @@ export function workspaceEnvLabel(envId: string | undefined, envName?: string | 
   const name = (envName ?? '').trim();
   if (name) return name;
   const value = (envId ?? '').trim();
-  return !value || value === 'local' ? '本机' : value;
+  return !value || value === 'local' ? translate('chat.workspace.local') : value;
 }
 
 /** 唤起失败时的原话（浏览器不认 `vscode://` 协议处理器时不会报错，只会「点了没反应」）。 */
@@ -108,7 +109,7 @@ export async function openWorkspaceTarget(
     return { state: { status: 'error', message: editorTargetErrorMessage(error) } };
   }
   // 打开失败（浏览器不认协议处理器）也要说清，不能「点了没反应」。
-  return { state: openUri(target.vscodeUri) ? { status: 'idle' } : { status: 'error', message: WORKSPACE_LAUNCH_FAILED } };
+  return { state: openUri(target.vscodeUri) ? { status: 'idle' } : { status: 'error', message: translate('chat.workspace.launchFailed') } };
 }
 
 export interface WorkspaceCardViewProps {
@@ -145,6 +146,7 @@ export const WorkspaceCardView: React.FC<WorkspaceCardViewProps> = ({
   onOpen,
   onCopy,
 }) => {
+  const { t } = useI18n();
   const opening = openState.status === 'opening';
   const errorMessage = openState.status === 'error' ? openState.message : '';
 
@@ -153,7 +155,7 @@ export const WorkspaceCardView: React.FC<WorkspaceCardViewProps> = ({
       <div className="w-full max-w-xl min-w-0 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-xs overflow-hidden">
         <div className="flex items-center gap-1.5 px-3 pt-2 text-[11px] text-[var(--text-muted)]">
           <FolderGit2 className="w-3.5 h-3.5 shrink-0" />
-          <span className="font-medium text-[var(--text-primary)]">{WORKSPACE_CARD_TITLE}</span>
+          <span className="font-medium text-[var(--text-primary)]">{t('chat.workspace.title')}</span>
           <span
             className="inline-flex items-center px-1 py-0 rounded-full text-[9px] font-medium border border-[var(--border-subtle)] text-[var(--text-muted)]"
             data-workspace-env=""
@@ -183,7 +185,7 @@ export const WorkspaceCardView: React.FC<WorkspaceCardViewProps> = ({
                 className="w-full inline-flex items-center justify-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-sm)] border border-[color-mix(in_srgb,var(--accent-brand)_28%,transparent)] text-[11px] font-medium bg-[var(--accent-brand-soft)] text-[var(--accent-brand-fill,var(--accent-brand))] hover:bg-[var(--accent-brand-fill,var(--accent-brand))] hover:text-[var(--accent-brand-fg)] hover:border-transparent transition-colors cursor-pointer"
               >
                 {copied ? <Check className="w-3 h-3 shrink-0" /> : <Copy className="w-3 h-3 shrink-0" />}
-                <span>{copied ? '已复制' : '复制路径'}</span>
+                <span>{copied ? t('chat.copy.copied') : t('chat.workspace.copyPath')}</span>
               </button>
             ) : (
               <>
@@ -195,7 +197,7 @@ export const WorkspaceCardView: React.FC<WorkspaceCardViewProps> = ({
                   className="flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-sm)] border border-[color-mix(in_srgb,var(--accent-brand)_28%,transparent)] text-[11px] font-medium bg-[var(--accent-brand-soft)] text-[var(--accent-brand-fill,var(--accent-brand))] hover:bg-[var(--accent-brand-fill,var(--accent-brand))] hover:text-[var(--accent-brand-fg)] hover:border-transparent transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default"
                 >
                   <ExternalLink className="w-3 h-3 shrink-0" />
-                  <span className="truncate">{opening ? '正在获取链接…' : '在 VS Code 中打开'}</span>
+                  <span className="truncate">{opening ? t('chat.workspace.opening') : t('chat.workspace.openInVscode')}</span>
                 </button>
                 <button
                   type="button"
@@ -204,7 +206,7 @@ export const WorkspaceCardView: React.FC<WorkspaceCardViewProps> = ({
                   className="shrink-0 inline-flex items-center justify-center gap-1.5 h-7 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-primary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-active)] hover:border-[var(--border-strong)] transition-colors cursor-pointer whitespace-nowrap"
                 >
                   {copied ? <Check className="w-3 h-3 shrink-0 text-emerald-500" /> : <Copy className="w-3 h-3 shrink-0 text-[var(--text-muted)]" />}
-                  <span>{copied ? '已复制' : '复制路径'}</span>
+                  <span>{copied ? t('chat.copy.copied') : t('chat.workspace.copyPath')}</span>
                 </button>
               </>
             )}
@@ -212,7 +214,7 @@ export const WorkspaceCardView: React.FC<WorkspaceCardViewProps> = ({
 
           {copyOnly ? (
             <p data-ui="workspace-mobile-hint" className="text-[10px] text-[var(--text-muted)] leading-relaxed">
-              {WORKSPACE_CARD_MOBILE_HINT}
+              {t('chat.workspace.mobileHint')}
             </p>
           ) : null}
 
@@ -224,7 +226,7 @@ export const WorkspaceCardView: React.FC<WorkspaceCardViewProps> = ({
           ) : null}
           {copyFailed ? (
             <p data-ui="workspace-copy-fallback" className="text-[10px] text-amber-700 dark:text-amber-300 leading-relaxed">
-              自动复制失败，请长按或手动选中上面的路径复制
+              {t('chat.workspace.copyFailedHint')}
             </p>
           ) : null}
         </div>
@@ -254,6 +256,7 @@ export const WorkspaceCard: React.FC<WorkspaceCardProps> = ({
   fetchTarget = fetchEditorTarget,
   openUri = openEditorUri,
 }) => {
+  const { t } = useI18n();
   const workspace = entry.workspace;
   const [openState, setOpenState] = useState<WorkspaceOpenState>({ status: 'idle' });
   const [copied, setCopied] = useState(false);

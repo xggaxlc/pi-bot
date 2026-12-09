@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import type { ModelInfo, ThinkingLevel } from '../types';
 
 /** Every level, weakest → strongest. Only used when a model does not report its own list. */
@@ -63,3 +64,20 @@ export const formatThinkingLabel = (level: ThinkingLevel): string => {
       return level;
   }
 };
+
+export function getThinkingLabel(level: ThinkingLevel): string {
+  switch (level) {
+    case 'off':
+      return t('dialogs.thinking.off');
+    case 'low':
+      return t('dialogs.thinking.low');
+    case 'medium':
+      return t('dialogs.thinking.medium');
+    case 'high':
+      return t('dialogs.thinking.high');
+    case 'max':
+      return t('dialogs.thinking.max');
+    default:
+      return THINKING_LABELS[level] ?? String(level);
+  }
+}

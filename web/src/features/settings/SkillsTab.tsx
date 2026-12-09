@@ -3,6 +3,7 @@ import { AlertCircle, RefreshCw } from 'lucide-react';
 import { api } from '../../lib/api';
 import type { SkillCatalog } from '../../types';
 import { CopyPath, SKILL_INDEX_NAME_ONLY_ABOVE, SkillRow } from './SkillRow';
+import { useI18n } from '../../lib/i18n';
 
 /**
  * Settings tab: the skills every bot shares, from `~/.agents/skills`. Read-only by design — skills are
@@ -10,6 +11,7 @@ import { CopyPath, SKILL_INDEX_NAME_ONLY_ABOVE, SkillRow } from './SkillRow';
  * to the bot editor (`EditBotModal`), both read from the same `GET /api/skills/:botId` payload.
  */
 export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
+  const { t } = useI18n();
   const [data, setData] = useState<SkillCatalog | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -24,7 +26,7 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
     try {
       setData(await api<SkillCatalog>(`/api/skills/${encodeURIComponent(botId)}`));
     } catch (err) {
-      setError(err instanceof Error ? err.message : '读取技能失败');
+      setError(err instanceof Error ? err.message : t('settings.skills.loadFailed'));
       setData(null);
     } finally {
       setLoading(false);
@@ -38,8 +40,8 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
   if (!botId) {
     return (
       <div className="h-full min-h-[180px] flex flex-col items-center justify-center gap-1 text-center text-[var(--text-muted)] select-none">
-        <span className="text-xs text-[var(--text-secondary)]">先选择一个 Bot</span>
-        <span className="text-[11px]">技能清单要按 Bot 读取（私有目录因 Bot 而异）</span>
+        <span className="text-xs text-[var(--text-secondary)]">{t('settings.skills.selectBotTitle')}</span>
+        <span className="text-[11px]">{t('settings.skills.selectBotHint')}</span>
       </div>
     );
   }
@@ -69,7 +71,7 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
           className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[11.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
         >
           <RefreshCw className="w-3 h-3" />
-          重试
+          {t('common.retry')}
         </button>
       </div>
     );
@@ -84,10 +86,10 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h3 className="text-xs font-semibold text-[var(--text-primary)]">技能</h3>
+        <h3 className="text-xs font-semibold text-[var(--text-primary)]">{t('settings.skills.heading')}</h3>
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="rounded-full bg-[var(--bg-surface-2)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)]">
-            共享 {data?.counts.shared ?? shared.length}
+            {t('settings.skills.sharedCountBadge', { count: data?.counts.shared ?? shared.length })}
           </span>
           <span
             className={`rounded-full px-2 py-0.5 text-[10.5px] ${
@@ -96,7 +98,7 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
                 : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
             }`}
           >
-            进提示词 {visible}
+            {t('settings.skills.visibleCountBadge', { count: visible })}
           </span>
         </div>
       </div>
@@ -108,25 +110,25 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
         >
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span>
-            当前 Bot 进提示词的可见技能共 <strong className="font-semibold">{indexVisible}</strong> 个（含私有与共享，已超过{' '}
-            {SKILL_INDEX_NAME_ONLY_ABOVE} 个上限），系统提示词已自动降级为「仅列名称、省略描述」模式。建议将低频技能的{' '}
-            <span className="font-mono">SKILL.md</span> 设为 <span className="font-mono">hidden: true</span>。
+            {t('settings.skills.overLimitA')}<strong className="font-semibold">{indexVisible}</strong>{t('settings.skills.overLimitB')}
+            {SKILL_INDEX_NAME_ONLY_ABOVE}{t('settings.skills.overLimitC')}
+            <span className="font-mono">SKILL.md</span>{t('settings.skills.overLimitD')}<span className="font-mono">hidden: true</span>.
           </span>
         </div>
       )}
 
       <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-        所有 Bot 共享的技能，按优先级依次为：实例共享目录 <span className="font-mono">{data?.roots.shared ?? '数据目录/skills'}</span>
-        （Bot 提升技能时经你批准写入，或你手工放入）、<span className="font-mono">{data?.roots.agents ?? '~/.agents/skills'}</span>
-        （只读），以及项目内置目录 <span className="font-mono">{data?.roots.builtin ?? 'skills/'}</span>
-        （随项目内置提供，只读）。每个 Bot 自己的私有技能在它的编辑面板里。
+        {t('settings.skills.sharedIntro1')}<span className="font-mono">{data?.roots.shared ?? t('settings.skills.defaultSharedDir')}</span>
+        {t('settings.skills.sharedIntro2')}<span className="font-mono">{data?.roots.agents ?? '~/.agents/skills'}</span>
+        {t('settings.skills.sharedIntro3')}<span className="font-mono">{data?.roots.builtin ?? 'skills/'}</span>
+        {t('settings.skills.sharedIntro4')}
       </p>
 
       <section className="space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <div className="flex items-center gap-1.5">
-            <h4 className="text-[11px] font-medium text-[var(--text-secondary)]">共享</h4>
-            <span className="rounded-full bg-[var(--bg-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">只读</span>
+            <h4 className="text-[11px] font-medium text-[var(--text-secondary)]">{t('settings.skills.sharedTitle')}</h4>
+            <span className="rounded-full bg-[var(--bg-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">{t('settings.skills.readOnlyTag')}</span>
           </div>
           {data && (
             <span className="flex flex-wrap items-center gap-1.5">
@@ -139,8 +141,8 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
 
         {shared.length === 0 ? (
           <p className="rounded-[var(--radius-lg)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-6 text-center text-[11px] leading-relaxed text-[var(--text-muted)]">
-            这里还没有共享技能。把技能放进 <span className="font-mono">{data?.roots.shared ?? '数据目录/skills'}</span>
-            /&lt;name&gt;/SKILL.md 即可，所有 Bot 下次对话就能用。
+            {t('settings.skills.emptyA')}<span className="font-mono">{data?.roots.shared ?? t('settings.skills.defaultSharedDir')}</span>
+            {t('settings.skills.emptyB')}
           </p>
         ) : (
           <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">

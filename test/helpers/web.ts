@@ -85,7 +85,28 @@ export function webModule(relative: string): string {
  * );
  * ```
  */
+let defaultTestLocaleInitialized = false;
+
+/**
+ * 测试默认界面语言固定为 zh-Hans，避免依赖跑测机器的浏览器语言。
+ *
+ * 只影响测试进程：产品代码的默认值仍是 `auto`（跟随浏览器），`test/web-i18n.test.ts`
+ * 直接 import `lib/i18n` 时不走这里，专门锁浏览器解析与显式选择的优先级。
+ * 需要断言中文（例如「今天 HH:mm」）的用例仍应在文件里显式 `setLocalePreference('zh-Hans')`。
+ */
+async function ensureDefaultTestLocale(): Promise<void> {
+  if (defaultTestLocaleInitialized) return;
+  defaultTestLocaleInitialized = true;
+  const i18n = await import(pathToFileURL(webModule('lib/i18n')).href);
+  if (i18n.getStoredLocalePreference?.() === 'auto') {
+    i18n.setLocalePreference?.('zh-Hans');
+  }
+}
+
 export async function importWeb<T = any>(relative: string): Promise<T> {
+  if (relative !== 'lib/i18n' && !relative.startsWith('lib/i18n/')) {
+    await ensureDefaultTestLocale();
+  }
   return (await import(pathToFileURL(webModule(relative)).href)) as T;
 }
 

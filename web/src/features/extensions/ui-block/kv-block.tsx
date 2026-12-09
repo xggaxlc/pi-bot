@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import type { UiBlock } from '../../../types';
+import { useI18n } from '../../../lib/i18n';
 
 export const KvBlockView: React.FC<{ items: Extract<UiBlock, { type: 'kv' }>['items'] }> = ({ items }) => {
+  const { t } = useI18n();
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -43,7 +45,7 @@ export const KvBlockView: React.FC<{ items: Extract<UiBlock, { type: 'kv' }>['it
               <button
                 type="button"
                 onClick={() => handleCopy(item.value, idx)}
-                aria-label={`复制 ${item.key}`}
+                aria-label={t('ws.ext.copyKeyAria', { key: item.key })}
                 className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
               >
                 {copiedIdx === idx ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}

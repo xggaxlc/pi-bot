@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { modelVisibilityKey } from '../../../src/contracts/model-visibility.js';
 import type { ModelInfo } from '../types';
 import { groupModelOptions } from './modelGroups';
@@ -5,7 +6,7 @@ import { modelKey } from './modelIdentity';
 
 /** 被可见性设置藏起来、但当前会话正在用的模型：单独成组钉在菜单顶部。 */
 export const CURRENT_MODEL_GROUP = '__current__';
-export const CURRENT_MODEL_LABEL = '当前使用';
+export const CURRENT_MODEL_LABEL = t('dialogs.modelSelector.currentTag');
 
 export interface MenuModelGroup<T> {
   provider: string;

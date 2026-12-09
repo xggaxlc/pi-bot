@@ -5,7 +5,7 @@ import { BotConfig, FollowUpView, ModelInfo, QueuedSubmission } from '../../type
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { usePresence } from '../../lib/usePresence';
 import { useSlice } from '../../store/useStore';
-import { formatThinkingLabel, THINKING_LABELS } from '../../lib/modelThinking';
+import { formatThinkingLabel, getThinkingLabel } from '../../lib/modelThinking';
 import { pickCompactionHint } from '../../lib/compactionHint';
 import {
   buildHandoffTimelineView,
@@ -35,6 +35,7 @@ import { QueuedMessagesPanel } from './area/QueuedMessagesPanel';
 import { useBotHandoff } from './handoff/useBotHandoff';
 import { useAttachmentLightbox } from './useAttachmentLightbox';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
+import { useI18n } from '../../lib/i18n';
 
 // 灯箱在 `ChatAreaModals` 里已经是懒加载模块（`web-lazy-modals` 的硬约束）：这里同样按需拉，
 // 不要静态 import，否则会把那一整块拖进本弹窗的 chunk。
@@ -91,6 +92,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   initialQueue,
   initialFollowUps,
 }) => {
+  const { t } = useI18n();
   const { present, visible } = usePresence(open, 150);
   const storeModels = useSlice((state) => state.session.models);
   const catalogModels = availableModels ?? storeModels;
@@ -176,7 +178,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
 
   const { executorBot, executorName } = resolveExecutor(current, fromBot, toBot, allBots);
   const delegatorBot = fromBot || allBots.find((b) => b.id === current.fromBotId) || null;
-  const delegatorName = delegatorBot?.name || '委派方';
+  const delegatorName = delegatorBot?.name || t('chat.handoff.delegatorDefault');
   const executorDisplayBot = resolveExecutorDisplayBot(executorBot, executorName, subagent);
   const workModelLabel = resolveWorkModelLabel(workModel, catalogModels);
   const resolvedContextWindow = resolveWorkContextWindow(workModel, workContextWindow, catalogModels);
@@ -229,7 +231,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
         >
           {/* 对话框标题（满足无障碍要求同时作为控制台 Header） */}
           <Dialog.Title className="sr-only">
-            {`${executorName} · 任务执行`}
+            {`${executorName}${t('chat.handoff.roundTitleSuffix')}`}
           </Dialog.Title>
 
           {/* 顶部 Header：清晰的从属单实体结构 [Avatar] Dev 2 · 任务执行 + 状态徽标 */}
@@ -239,7 +241,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
               <div className="flex flex-col min-w-0">
                 <div className="flex items-center gap-2 min-w-0 flex-wrap">
                   <span className="font-bold text-sm text-[var(--text-primary)] truncate">
-                    {executorName} · 任务执行
+                    {executorName}{t('chat.handoff.roundTitleSuffix')}
                   </span>
                   <HandoffStatusBadge status={current.status} />
                   {((workModelLabel && workModel) || workThinking || workContext) && (
@@ -257,7 +259,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                       {workThinking && (
                         <span
                           data-testid="handoff-thinking-badge"
-                          title={`思考等级：${THINKING_LABELS[workThinking] ?? workThinking}`}
+                          title={`${t('chat.handoff.thinkingPrefix')}${getThinkingLabel(workThinking)}`}
                           className="inline-flex items-center gap-1 text-[var(--text-secondary)] shrink-0"
                         >
                           <Sparkles className="w-3 h-3 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
@@ -279,7 +281,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                 </div>
                 <div className="text-[11px] text-[var(--text-muted)] min-w-0">
                   <span className="truncate inline-block max-w-full align-bottom">
-                    任务 #{current.id.slice(0, 12)}
+                    {t('chat.handoff.taskBadgePrefix')}{current.id.slice(0, 12)}
                     {current.title ? ` · ${current.title}` : ''}
                   </span>
                   {elapsedActive && elapsedLabel ? (
@@ -296,7 +298,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
               <button
                 type="button"
                 className="w-8 h-8 rounded-[var(--radius-sm)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors shrink-0 cursor-pointer"
-                aria-label="关闭控制台"
+                aria-label={t('chat.handoff.closeConsole')}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -318,20 +320,20 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
               >
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)] min-w-0">
                   <Target className="w-4 h-4 text-[var(--accent-brand)] shrink-0" />
-                  <span className="truncate">执行目标 (Spec)</span>
+                  <span className="truncate">{t('chat.handoff.specHeader')}</span>
                 </div>
                 {specPanel === 'waiting' ? (
                   <div className="flex items-center gap-2 py-0.5 text-xs text-[var(--text-muted)] min-w-0">
                     <Clock className="w-3.5 h-3.5 shrink-0" />
-                    <span className="min-w-0 break-words">等待执行启动</span>
+                    <span className="min-w-0 break-words">{t('chat.handoff.waitingStart')}</span>
                   </div>
                 ) : specPanel === 'loading' ? (
                   <div className="flex items-center gap-2 py-0.5 text-xs text-[var(--text-muted)] min-w-0">
                     <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                    <span className="min-w-0 break-words">正在加载执行流轨迹…</span>
+                    <span className="min-w-0 break-words">{t('chat.handoff.loadingTrace')}</span>
                   </div>
                 ) : (
-                  <div className="text-xs text-[var(--text-muted)]">（本次执行未记录首条指令）</div>
+                  <div className="text-xs text-[var(--text-muted)]">{t('chat.handoff.noInitialInstruction')}</div>
                 )}
               </div>
             )}
@@ -353,7 +355,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                   ) : (
                     <ChevronUp className="w-3 h-3" />
                   )}
-                  <span>{loadingEarlier ? '正在加载更早的步骤…' : '加载更早的步骤'}</span>
+                  <span>{loadingEarlier ? t('chat.handoff.loadingEarlier') : t('chat.handoff.loadEarlier')}</span>
                 </button>
               </div>
             )}
@@ -480,7 +482,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
         {/* 图片放大：挂在 Portal 里、Control 外面 —— 不占用控制台的滚动容器，也不被它的 overflow 裁掉。
             `Dialog.Content` 上的 outside / Esc 守卫保证点放大层不会顺手关掉整个控制台。 */}
         {lightbox.state ? (
-          <Suspense fallback={<ModalSkeleton label="正在加载图片…" />}>
+          <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingImage')} />}>
             <ImageLightbox
               images={lightbox.state.images}
               index={lightbox.state.index}

@@ -1,6 +1,7 @@
 import React from 'react';
 import { PanelLeftClose, PanelLeftOpen, Search, X } from 'lucide-react';
 import { PiBotLogo } from '../../components/PiBotLogo';
+import { useI18n } from '../../lib/i18n';
 import { Hint } from '../../components/Tooltip';
 import { cn } from '../../lib/utils';
 import { Kbd } from '../../ui/Kbd';
@@ -23,7 +24,9 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({
   onToggleDesktopCollapse,
   onTriggerCommandPalette,
   onCloseMobile,
-}) => (
+}) => {
+  const { t } = useI18n();
+  return (
   <>
     {/* 顶部品牌栏 */}
     <div
@@ -44,11 +47,11 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({
 
       <div className="flex items-center gap-1">
         {!desktopCollapsed && (
-          <Hint label="命令面板 (⌘K)">
+          <Hint label={t('sidebar.header.paletteHint')}>
             <button
               type="button"
               onClick={onTriggerCommandPalette}
-              aria-label="打开命令面板"
+              aria-label={t('sidebar.header.paletteAria')}
               className="hidden md:inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
             >
               <Kbd className="border-0 bg-transparent px-0 py-0 shadow-none text-[var(--text-muted)]">⌘K</Kbd>
@@ -56,11 +59,11 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({
           </Hint>
         )}
 
-        <Hint label={desktopCollapsed ? '展开侧边栏' : '收起为窄栏'}>
+        <Hint label={desktopCollapsed ? t('sidebar.header.expand') : t('sidebar.header.collapseRail')}>
           <button
             type="button"
             onClick={onToggleDesktopCollapse}
-            aria-label={desktopCollapsed ? '展开侧边栏' : '收起侧边栏'}
+            aria-label={desktopCollapsed ? t('sidebar.header.expand') : t('sidebar.header.collapse')}
             className="hidden md:inline-flex p-1.5 rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
           >
             {desktopCollapsed ? (
@@ -76,7 +79,7 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({
             type="button"
             onClick={onCloseMobile}
             className="md:hidden p-1.5 rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-            aria-label="关闭侧边栏"
+            aria-label={t('sidebar.header.close')}
           >
             <X className="w-4 h-4" />
           </button>
@@ -93,15 +96,15 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="筛选智能体…"
-            aria-label="筛选智能体"
+            placeholder={t('sidebar.header.filterPlaceholder')}
+            aria-label={t('sidebar.header.filterAria')}
             className="w-full h-8 pl-8 pr-7 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)] focus:bg-[var(--bg-elevated)] transition-colors"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => onSearchChange('')}
-              aria-label="清除筛选"
+              aria-label={t('sidebar.header.clearFilter')}
               className="absolute right-2 p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
             >
               <X className="w-3 h-3" />
@@ -111,4 +114,5 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({
       </div>
     )}
   </>
-);
+  );
+};

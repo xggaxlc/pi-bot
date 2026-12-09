@@ -21,6 +21,7 @@ import {
   writeAttachments,
   type AttachmentBuckets,
 } from '../../lib/pendingAttachments';
+import { t } from '../../lib/i18n';
 
 /** 共享的空数组：`retryableFiles` 的初值，省掉每次渲染一个新引用。 */
 const EMPTY_FILES: readonly File[] = [];
@@ -244,7 +245,7 @@ export function useStagedAttachments(params: {
     // 不能让别的 Bot 的输入框长出这批附件来。
     const botId = activeBotId;
     if (!botId) {
-      setAttachError('请先选择一个 Bot 再添加附件');
+      setAttachError(t('chat.attach.selectBotFirst'));
       return;
     }
     const isCurrent = () => currentBotIdRef.current === botId;

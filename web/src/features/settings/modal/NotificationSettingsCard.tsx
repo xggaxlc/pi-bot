@@ -8,6 +8,8 @@ import {
   type NotificationSupportStatus,
 } from '../../../lib/notifications';
 import { cn } from '../../../lib/utils';
+import { t, useI18n } from '../../../lib/i18n';
+import { formatNotificationHint } from '../../../lib/notifications/rules';
 import { Switch } from '../../../ui/Switch';
 
 function statusBadge(support: NotificationSupportStatus, active: boolean): {
@@ -16,42 +18,44 @@ function statusBadge(support: NotificationSupportStatus, active: boolean): {
 } {
   if (active) {
     return {
-      label: '已开启',
+      label: t('notifications.badge.active'),
       tone: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
     };
   }
   if (support === 'insecure') {
     return {
-      label: '需 HTTPS',
+      label: t('notifications.badge.insecure'),
       tone: 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25',
     };
   }
   if (support === 'denied') {
     return {
-      label: '权限被拒',
+      label: t('notifications.badge.denied'),
       tone: 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25',
     };
   }
   if (support === 'unsupported') {
     return {
-      label: '不支持',
+      label: t('notifications.badge.unsupported'),
       tone: 'bg-[var(--bg-subtle)] text-[var(--text-muted)] border-[var(--border-subtle)]',
     };
   }
   if (support === 'granted') {
     return {
-      label: '已关闭',
+      label: t('notifications.badge.grantedOff'),
       tone: 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-subtle)]',
     };
   }
   return {
-    label: '未授权',
+    label: t('notifications.badge.default'),
     tone: 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-subtle)]',
   };
 }
 
 export const NotificationSettingsCard: React.FC = () => {
+  const { t } = useI18n();
   const state = useNotificationSettings();
+  const localizedHint = formatNotificationHint(state.support, state.enabled);
   const [busy, setBusy] = useState(false);
   const [testFeedback, setTestFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -82,8 +86,8 @@ export const NotificationSettingsCard: React.FC = () => {
       const res = await sendTestNotification();
       setTestFeedback(
         res.ok
-          ? { ok: true, text: '已发送测试通知' }
-          : { ok: false, text: res.reason || '发送失败，请检查系统通知权限' },
+          ? { ok: true, text: t('notifications.test.sent') }
+          : { ok: false, text: res.reason || t('notifications.test.failed') },
       );
     } finally {
       setBusy(false);
@@ -92,7 +96,7 @@ export const NotificationSettingsCard: React.FC = () => {
 
   return (
     <section
-      aria-label="浏览器系统通知"
+      aria-label={t('settings.general.notificationsAria')}
       className="py-5 space-y-3"
     >
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -104,7 +108,7 @@ export const NotificationSettingsCard: React.FC = () => {
               ) : (
                 <BellOff className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
               )}
-              <span>浏览器通知</span>
+              <span>{t('settings.general.notificationsTitle')}</span>
             </h3>
             <span
               className={cn(
@@ -116,7 +120,7 @@ export const NotificationSettingsCard: React.FC = () => {
             </span>
           </div>
           <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
-            页面退到后台或收到其他智能体的新回复、文件、审批请求与定时报告时弹出系统提醒。
+            {t('settings.general.notificationsDesc')}
           </p>
         </div>
 
@@ -129,12 +133,12 @@ export const NotificationSettingsCard: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 transition-colors cursor-pointer"
             >
               <Send className="w-3 h-3" />
-              发送测试通知
+              {t('settings.general.notificationsSendTest')}
             </button>
           )}
           <Switch
             checked={state.active}
-            aria-label={state.active ? '关闭浏览器通知' : '开启浏览器通知'}
+            aria-label={state.active ? t('settings.general.notificationsDisableAria') : t('settings.general.notificationsEnableAria')}
             disabled={unavailable || busy}
             onClick={() => void handleToggle()}
           />
@@ -150,7 +154,7 @@ export const NotificationSettingsCard: React.FC = () => {
         )}
       >
         <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-        <span>{state.hint}</span>
+        <span>{localizedHint}</span>
       </div>
 
       {testFeedback && (

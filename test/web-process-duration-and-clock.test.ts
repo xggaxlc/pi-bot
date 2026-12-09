@@ -10,6 +10,10 @@ import { createLiveView } from '../src/runtime/live-view.js';
 import { formatThreadEntry } from '../src/runtime/live-view-entries.js';
 import { h, importWeb, renderUi } from './helpers/web.js';
 
+// 中文时间断言必须显式锁定 zh-Hans，不能依赖机器浏览器语言。
+const i18nForTest = await importWeb<{ setLocalePreference: (pref: string) => void }>('lib/i18n');
+i18nForTest.setLocalePreference('zh-Hans');
+
 const {
   buildFoldedProcessLayout,
   buildProcessGroupLayout,

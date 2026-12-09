@@ -8,6 +8,7 @@ import {
   type AcpOptionChoiceView,
   type BotConfig,
 } from '../../types';
+import { useI18n } from '../../lib/i18n';
 
 const ACP_DEFAULT_MODEL_KEY = '__acp_default__';
 
@@ -28,6 +29,7 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
   onRefreshModels,
   onOpenAcpSettings,
 }) => {
+  const { t } = useI18n();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
@@ -72,7 +74,7 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
   const selectedModelItem = availableModels.find((m) => m.id === currentModel);
   const selectedModelLabel = selectedModelItem
     ? selectedModelItem.name || selectedModelItem.id
-    : '账号默认模型';
+    : t('chat.acp.defaultModel');
 
   const selectedModelThinking = thinkingLevelsFor(effectiveModel);
   const selectedResolvedThinking =
@@ -109,7 +111,7 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
           activeThinkingValue: currentThinking,
           selectedThinkingLabel: currentThinking,
           thinkingOptions: [
-            { value: '', label: '默认思考' },
+            { value: '', label: t('chat.acp.defaultThinking') },
             { value: currentThinking, label: currentThinking },
           ],
         };
@@ -134,20 +136,20 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
     return {
       badge: isSelected && effectiveLabel ? effectiveLabel : undefined,
       activeThinkingValue: isSelected ? effective : '',
-      selectedThinkingLabel: isSelected ? effectiveLabel || '默认思考' : undefined,
+      selectedThinkingLabel: isSelected ? effectiveLabel || t('chat.acp.defaultThinking') : undefined,
       thinkingOptions: [
-        { value: '', label: '默认思考' },
-        ...levels.map((t) => ({ value: t.id, label: t.name || t.id })),
+        { value: '', label: t('chat.acp.defaultThinking') },
+        ...levels.map((opt) => ({ value: opt.id, label: opt.name || opt.id })),
       ],
       thinkingWarning: unsupported ? (
         <div className="mb-2 rounded-[var(--radius-md)] bg-amber-500/10 border border-amber-500/25 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
-          当前模型不支持 <span className="font-semibold">{currentThinking}</span>
+          {t('chat.acp.unsupportedPrefix')}<span className="font-semibold">{currentThinking}</span>
           {resolved ? (
             <>
-              ，实际使用 <span className="font-semibold">{effectiveLabel}</span>
+              {t('chat.acp.unsupportedActual')}<span className="font-semibold">{effectiveLabel}</span>
             </>
           ) : (
-            <>，将沿用模型默认思考深度</>
+            <>{t('chat.acp.unsupportedFallback')}</>
           )}
         </div>
       ) : undefined,
@@ -155,14 +157,14 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
   };
 
   const pickerGroups: ModelPickerGroup[] = [];
-  if (!query || '账号默认模型 default'.includes(query)) {
+  if (!query || '账号默认模型 帳號預設模型 account default'.includes(query)) {
     pickerGroups.push({
       id: 'acp-default',
       items: [
         {
           key: ACP_DEFAULT_MODEL_KEY,
-          label: '账号默认模型',
-          title: '沿用 ACP 账号当前默认模型',
+          label: t('chat.acp.defaultModel'),
+          title: t('chat.acp.defaultModelHint'),
           ...buildItemThinkingProps(ACP_DEFAULT_MODEL_KEY),
         },
       ],
@@ -231,8 +233,8 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
       <button
         type="button"
         onClick={onOpenAcpSettings}
-        aria-label={`${displayName}（前往「设置 → ACP 智能体」管理外部智能体）`}
-        title={`${displayName}（前往「设置 → ACP 智能体」管理外部智能体）`}
+        aria-label={`${displayName}${t('chat.acp.manageHint')}`}
+        title={`${displayName}${t('chat.acp.manageHint')}`}
         className="inline-flex items-center gap-1 px-2 py-1 rounded-full border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--accent-brand)_10%,transparent)] text-[11px] font-medium text-[var(--accent-brand)] hover:opacity-90 shrink-0 sm:shrink sm:max-w-[160px] min-w-0 cursor-pointer"
       >
         <Bot className="w-3 h-3 shrink-0" />
@@ -246,14 +248,14 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
           onClick={onOpenAcpSettings}
           className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[10.5px] font-medium text-amber-700 dark:text-amber-300 hover:opacity-90 cursor-pointer shrink-0"
         >
-          去授权
+          {t('chat.acp.authorize')}
         </button>
       ) : isInitialLoading ? (
         <span
           className="inline-flex items-center justify-center w-6 h-6 text-[var(--text-muted)] shrink-0"
           role="status"
-          aria-label="正在同步模型"
-          title="正在同步模型"
+          aria-label={t('chat.acp.syncing')}
+          title={t('chat.acp.syncing')}
         >
           <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
         </span>
@@ -265,7 +267,7 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
             showSearch={availableModels.length >= 6}
             searchQuery={searchQuery}
             onSearchQueryChange={setSearchQuery}
-            searchPlaceholder="搜索 ACP 模型..."
+            searchPlaceholder={t('chat.acp.searchPlaceholder')}
             matchCount={filteredModels.length}
             groups={pickerGroups}
             selectedKey={selectedKey}
@@ -273,15 +275,15 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
             onItemClick={handleItemClick}
             onToggleExpand={handleToggleExpand}
             onSelectThinking={handleSelectThinking}
-            emptyMessage="未找到匹配的模型"
+            emptyMessage={t('chat.acp.empty')}
             headerExtra={
               onRefreshModels ? (
                 <button
                   type="button"
                   onClick={onRefreshModels}
                   disabled={probing}
-                  aria-label="刷新模型列表"
-                  title="刷新模型列表"
+                  aria-label={t('chat.acp.refresh')}
+                  title={t('chat.acp.refresh')}
                   className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 transition-colors cursor-pointer"
                 >
                   <RefreshCw className={`w-3 h-3 ${probing ? 'animate-spin' : ''}`} />
@@ -291,7 +293,7 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
             trigger={
               <button
                 type="button"
-                aria-label="选择 ACP 模型与思考深度"
+                aria-label={t('chat.acp.triggerTitle')}
                 className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors select-none outline-none group cursor-pointer min-w-0 max-w-full"
               >
                 <Cpu className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-secondary)] shrink-0" />
@@ -306,7 +308,7 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
                 {probing && (
                   <Loader2
                     className="w-3 h-3 text-[var(--text-muted)] animate-spin shrink-0"
-                    aria-label="正在同步模型"
+                    aria-label={t('chat.acp.syncing')}
                   />
                 )}
                 <ChevronUp

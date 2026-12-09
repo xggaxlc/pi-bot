@@ -20,6 +20,7 @@ import {
   refreshProviderModels,
   syncProviderCatalog,
 } from '../../lib/api';
+import { useI18n } from '../../lib/i18n';
 import type { ProviderProbeResult, ProviderSummary } from '../../types';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditProviderModal } from './EditProviderModal';
@@ -33,16 +34,17 @@ interface ProvidersTabProps {
 }
 
 export function RefreshModelsButton({ busy, onRefresh }: { busy: boolean; onRefresh: () => void }) {
+  const { t } = useI18n();
   return (
     <button
       type="button"
       onClick={onRefresh}
       disabled={busy}
       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-xs disabled:opacity-40 cursor-pointer hover:bg-[var(--bg-hover)] transition-colors"
-      title="用已保存的凭据请求此厂商远端模型目录；不删除旧模型或覆盖自定义能力"
+      title={t('prov.tab.refreshBtnTitle')}
     >
       <RefreshCw className={`w-3 h-3 ${busy ? 'animate-spin' : ''}`} />
-      <span>{busy ? '刷新中…' : '刷新模型'}</span>
+      <span>{busy ? t('prov.tab.refreshing') : t('prov.tab.refreshBtn')}</span>
     </button>
   );
 }
@@ -76,6 +78,7 @@ export function ProviderRowActions({
   onEdit,
   onDelete,
 }: ProviderRowActionsProps) {
+  const { t } = useI18n();
   return (
     <div className="flex flex-wrap items-center gap-1.5 shrink-0 self-end sm:self-center">
       {showRefresh && <RefreshModelsButton busy={refreshing} onRefresh={onRefresh} />}
@@ -84,31 +87,31 @@ export function ProviderRowActions({
         onClick={onProbe}
         disabled={probing}
         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors disabled:opacity-40 whitespace-nowrap shrink-0"
-        title="测试与厂商端点的连通性"
+        title={t('prov.tab.testBtnTitle')}
       >
         {probing ? (
           <Loader2 className="w-3 h-3 animate-spin text-[var(--text-muted)] shrink-0" />
         ) : (
           <Radio className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
         )}
-        <span>测试</span>
+        <span>{t('prov.tab.testBtn')}</span>
       </button>
 
       <button
         type="button"
         onClick={onEdit}
         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors whitespace-nowrap shrink-0"
-        title="编辑此厂商"
+        title={t('prov.tab.editBtnTitle')}
       >
         <Pencil className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-        <span>编辑</span>
+        <span>{t('common.edit')}</span>
       </button>
 
       <button
         type="button"
         onClick={onDelete}
         className="p-1.5 rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer transition-colors shrink-0"
-        title="删除厂商配置"
+        title={t('prov.tab.deleteBtnTitle')}
       >
         <Trash2 className="w-3.5 h-3.5" />
       </button>
@@ -117,6 +120,7 @@ export function ProviderRowActions({
 }
 
 export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }) => {
+  const { t } = useI18n();
   useBuiltinPresetsLoaded();
   const [providers, setProviders] = useState<ProviderSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -150,7 +154,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
       const data = await listProviders();
       setProviders(data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '获取模型厂商配置失败');
+      setError(err instanceof Error ? err.message : t('prov.tab.loadErr'));
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -178,13 +182,13 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
       await onProvidersChanged?.();
       setSyncNotice({
         ok: true,
-        message: `已同步最新模型（当前共 ${result.modelCount} 个可用模型，含官方最新在线目录）。`,
+        message: t('prov.tab.syncOk', { count: result.modelCount }),
       });
     } catch (err) {
       await loadAllProviders(true);
       setSyncNotice({
         ok: false,
-        message: err instanceof Error ? err.message : '同步最新模型失败，已重读本地配置',
+        message: err instanceof Error ? err.message : t('prov.tab.syncErr'),
       });
     } finally {
       setSyncingCatalog(false);
@@ -203,7 +207,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
         await onProvidersChanged();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '删除失败');
+      setError(err instanceof Error ? err.message : t('prov.tab.delErr'));
     } finally {
       setDeletingLoading(false);
     }
@@ -223,7 +227,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
         ...prev,
         [provider.id]: {
           ok: true,
-          message: `远端返回 ${result.discovered} 个模型，新增 ${result.added} 个。原有模型与自定义能力已保留。新增模型能力未经完整核实，请在编辑中配置；订阅可见不代表 API key 可用。`,
+          message: t('prov.tab.refreshSummary', { discovered: result.discovered, added: result.added }),
         },
       }));
       await onProvidersChanged?.();
@@ -232,7 +236,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
         ...prev,
         [provider.id]: {
           ok: false,
-          message: err instanceof Error ? err.message : '刷新远端模型失败',
+          message: err instanceof Error ? err.message : t('prov.tab.refreshErr'),
         },
       }));
     } finally {
@@ -250,7 +254,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
       const res = await probeProvider(provider.id);
       setProbeResults((prev) => ({ ...prev, [provider.id]: res }));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '探测连接失败';
+      const msg = err instanceof Error ? err.message : t('prov.tab.probeErr');
       setProbeResults((prev) => ({
         ...prev,
         [provider.id]: { ok: false, status: 0, error: msg },
@@ -268,14 +272,14 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold text-[var(--text-primary)] tracking-tight flex items-center gap-1.5 whitespace-nowrap shrink-0">
               <Cpu className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
-              <span>模型厂商与配置</span>
+              <span>{t('prov.tab.title')}</span>
             </h3>
             <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)] whitespace-nowrap shrink-0">
-              {providers.length} 个端点
+              {t('prov.tab.countEndpoints', { count: providers.length })}
             </span>
           </div>
           <p className="mt-1 text-xs text-[var(--text-muted)] leading-snug">
-            统一管理订阅账号、官方 API Key 厂商与自定义兼容端点，保存后自动热重载并在对话中生效。
+            {t('prov.tab.subtitle')}
           </p>
         </div>
 
@@ -285,10 +289,10 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
             onClick={() => void handleRefreshAll()}
             disabled={loading || refreshing || syncingCatalog}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
-            title="强制从官方同步最新发布的模型（跳过 4 小时缓存）并刷新列表"
+            title={t('prov.tab.syncTitle')}
           >
             <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${refreshing || syncingCatalog ? 'animate-spin' : ''}`} />
-            <span>{syncingCatalog ? '同步中…' : '同步最新模型'}</span>
+            <span>{syncingCatalog ? t('prov.tab.syncing') : t('prov.tab.syncCatalog')}</span>
           </button>
 
           <button
@@ -300,7 +304,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity shadow-[var(--shadow-xs)] cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5 shrink-0" />
-            <span>添加厂商</span>
+            <span>{t('prov.tab.addBtn')}</span>
           </button>
         </div>
       </div>
@@ -327,20 +331,20 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
       <ProviderAccounts onChanged={handleProviderSaved} />
 
       {/* Section 2: API Key Providers & Custom Endpoints */}
-      <section aria-label="API Key 厂商与自定义端点" className="space-y-3">
+      <section aria-label={t('prov.tab.apiSectionAria')} className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="flex items-center gap-2">
               <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] flex items-center gap-1.5">
                 <KeyRound className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-                <span>API Key 厂商与自定义端点</span>
+                <span>{t('prov.tab.apiSectionTitle')}</span>
               </h4>
               <span className="px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-secondary)]">
-                {providers.length} 个已配置
+                {t('prov.tab.countConfigured', { count: providers.length })}
               </span>
             </div>
             <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-              配置官方 API Key（OpenAI、DeepSeek、Anthropic、Gemini 等）或接入 Ollama / vLLM / OneAPI 等私有兼容端点。
+              {t('prov.tab.apiSectionDesc')}
             </p>
           </div>
         </div>
@@ -355,16 +359,16 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
         {loading ? (
           <div className="py-10 flex flex-col items-center justify-center text-[var(--text-muted)] gap-2">
             <Loader2 className="w-5 h-5 animate-spin" />
-            <span className="text-xs">加载厂商配置中...</span>
+            <span className="text-xs">{t('prov.tab.loading')}</span>
           </div>
         ) : providers.length === 0 ? (
           <div className="rounded-[var(--radius-lg)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface-2)] py-8 px-6 text-center">
             <div className="w-10 h-10 rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-[var(--shadow-xs)] flex items-center justify-center mx-auto mb-2.5 text-[var(--text-muted)]">
               <Globe className="w-5 h-5 text-[var(--text-secondary)]" />
             </div>
-            <h4 className="text-sm font-semibold text-[var(--text-primary)]">尚未配置 API Key 或自定义端点</h4>
+            <h4 className="text-sm font-semibold text-[var(--text-primary)]">{t('prov.tab.emptyTitle')}</h4>
             <p className="text-xs text-[var(--text-muted)] mt-1 max-w-md mx-auto leading-relaxed">
-              若已在上方连接订阅账号，可直接开始对话；也可以添加官方 API Key 厂商或接入本地 Ollama / vLLM 端点。
+              {t('prov.tab.emptyDesc')}
             </p>
             <div className="mt-4">
               <button
@@ -376,7 +380,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity shadow-[var(--shadow-xs)] cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5 shrink-0" />
-                <span>添加 API Key / 自定义端点</span>
+                <span>{t('prov.tab.emptyAdd')}</span>
               </button>
             </div>
           </div>
@@ -407,7 +411,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
                         </span>
                       ) : (
                         <span className="px-1.5 py-0.5 rounded text-[10px] bg-purple-50 text-purple-700 font-medium border border-purple-200/60 dark:bg-purple-950/50 dark:text-purple-300 dark:border-purple-800/60 whitespace-nowrap shrink-0">
-                          自定义端点
+                          {t('prov.tab.customBadge')}
                         </span>
                       )}
 
@@ -418,25 +422,25 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
                       {p.hasKey ? (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/60 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60 whitespace-nowrap shrink-0">
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                          <span>{p.apiKeyEnv ? `环境变量 $${p.apiKeyEnv}` : `凭据 ${p.apiKeyMask || '已配置'}`}</span>
+                          <span>{p.apiKeyEnv ? t('prov.tab.keyEnv', { env: p.apiKeyEnv }) : t('prov.tab.keyMasked', { mask: p.apiKeyMask || t('prov.tab.keyConfigured') })}</span>
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-muted)] border border-[var(--border-subtle)] whitespace-nowrap shrink-0">
-                          免密钥
+                          {t('prov.tab.noKey')}
                         </span>
                       )}
                     </div>
 
                     {p.baseUrl && (
                       <div className="mt-1 text-[11px] text-[var(--text-muted)] font-mono truncate">
-                        端点: {p.baseUrl}
+                        {t('prov.tab.endpointLabel', { url: p.baseUrl })}
                       </div>
                     )}
 
                     {modelsCount > 0 && (
                       <div className="mt-2 flex items-center gap-1.5 flex-wrap">
                         <span className="text-[10.5px] text-[var(--text-muted)] whitespace-nowrap shrink-0">
-                          模型 ({modelsCount}):
+                          {t('prov.tab.modelsLabel', { count: modelsCount })}
                         </span>
                         {sortModelOptions((p.models ?? []).map((m) => ({ ...m, provider: p.id })))
                           .slice(0, 4)
@@ -446,20 +450,24 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
                             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-surface-2)] text-[var(--text-primary)] text-[10px] font-mono max-w-full min-w-0"
                             title={
                               m.catalogMetadata === 'unknown'
-                                ? '新发现模型：能力信息未知，请在编辑中核实配置；运行默认值不是厂商能力声明'
-                                : `上下文: ${m.contextWindow || '默认'}, 最大输出: ${m.maxTokens || '16384 (默认)'}, 思考: ${m.reasoning ? '支持' : '不支持'}`
+                                ? t('prov.tab.modelUnknownTip')
+                                : t('prov.tab.modelKnownTip', {
+                                    ctx: m.contextWindow || t('prov.tab.defaultCtx'),
+                                    max: m.maxTokens || t('prov.tab.defaultMax'),
+                                    reasoning: t(m.reasoning ? 'prov.tab.supported' : 'prov.tab.unsupported'),
+                                  })
                             }
                           >
                             <span className="truncate">{m.id}</span>
                             {m.catalogMetadata === 'unknown' && (
-                              <span className="text-amber-600 dark:text-amber-400">能力待核实</span>
+                              <span className="text-amber-600 dark:text-amber-400">{t('prov.tab.unverifiedBadge')}</span>
                             )}
                             {m.reasoning && <Sparkles className="w-2.5 h-2.5 text-amber-500 shrink-0" />}
                           </span>
                         ))}
                         {modelsCount > 4 && (
                           <span className="text-[10px] text-[var(--text-muted)] font-mono whitespace-nowrap shrink-0">
-                            +{modelsCount - 4} 个模型
+                            {t('prov.tab.moreModels', { count: modelsCount - 4 })}
                           </span>
                         )}
                       </div>
@@ -467,7 +475,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
 
                     {p.models.some((m) => m.catalogMetadata === 'unknown') && (
                       <p className="mt-2 text-[11px] text-amber-600 dark:text-amber-400">
-                        含能力待核实的新模型；远端 ID 不代表推理档位、上下文或价格已知。请编辑核实后使用。
+                        {t('prov.tab.unverifiedHint')}
                       </p>
                     )}
 
@@ -487,12 +495,12 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
                         {probeRes.ok ? (
                           <span className="text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1 whitespace-nowrap shrink-0">
                             <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                            <span>连通正常 (HTTP {probeRes.status})</span>
+                            <span>{t('prov.tab.probeOk', { status: probeRes.status })}</span>
                           </span>
                         ) : (
                           <span className="text-red-600 dark:text-red-400 inline-flex items-center gap-1 whitespace-nowrap shrink-0">
                             <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                            <span>连接受阻: {probeRes.error || `HTTP ${probeRes.status}`}</span>
+                            <span>{t('prov.tab.probeFail', { err: probeRes.error || `HTTP ${probeRes.status}` })}</span>
                           </span>
                         )}
                       </div>
@@ -542,9 +550,9 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
         onOpenChange={(open) => {
           if (!open && !deletingLoading) setDeletingId(null);
         }}
-        title={`确定删除厂商配置「${deletingName}」？`}
-        description="删除后将移除该厂商的所有凭据与自定义端点，当前依赖该厂商的 Bot 与对话将无法继续调用相应模型。"
-        confirmText="确认删除"
+        title={t('prov.tab.delTitle', { name: deletingName })}
+        description={t('prov.tab.delDesc')}
+        confirmText={t('common.confirmDelete')}
         loading={deletingLoading}
         onConfirm={handleConfirmDelete}
       />

@@ -8,10 +8,12 @@
  * 只是把 `loadBootstrap()` 收到了 `onRetry` 这一个 prop 上。
  */
 import React from 'react';
+import { useI18n } from '../lib/i18n';
 import { PiBotLogo } from '../components/PiBotLogo';
 
 /** 首屏载入：进场那圈 ping + 转圈 + 「正在载入工作区…」。`aria-live="polite"` 让读屏知道页面在等数据。 */
 export function BootstrapLoadingScreen() {
+  const { t } = useI18n();
   return (
     <div
       className="flex h-full h-[100dvh] w-full items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] font-sans select-none"
@@ -36,7 +38,7 @@ export function BootstrapLoadingScreen() {
               aria-hidden="true"
               className="h-3 w-3 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--accent-brand)]"
             />
-            <span>正在载入工作区…</span>
+            <span>{t('app.screen.loadingWorkspace')}</span>
           </div>
         </div>
       </div>
@@ -46,6 +48,7 @@ export function BootstrapLoadingScreen() {
 
 /** 连不上工作区：一句原因 + 「重新连接」。`error` 就是 `useAppBootstrap` 交回来的那句话，不在这里改写。 */
 export function BootstrapErrorScreen({ error, onRetry }: { error: string; onRetry: () => void }) {
+  const { t } = useI18n();
   return (
     <div className="flex h-full h-[100dvh] w-full items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] font-sans px-6">
       <div className="flex max-w-sm flex-col items-center gap-3 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 text-center shadow-[var(--shadow-sm)]">
@@ -53,7 +56,7 @@ export function BootstrapErrorScreen({ error, onRetry }: { error: string; onRetr
           <PiBotLogo size={24} />
         </div>
         <div className="space-y-1">
-          <div className="text-sm font-semibold text-[var(--text-primary)]">连接工作区失败</div>
+          <div className="text-sm font-semibold text-[var(--text-primary)]">{t('app.screen.connectFailed')}</div>
           <p className="text-xs text-[var(--text-muted)] leading-relaxed">{error}</p>
         </div>
         <button
@@ -61,7 +64,7 @@ export function BootstrapErrorScreen({ error, onRetry }: { error: string; onRetr
           onClick={onRetry}
           className="mt-1 inline-flex items-center justify-center rounded-[var(--radius-md)] bg-[var(--accent-brand-fill,var(--accent-brand))] px-4 py-1.5 text-xs font-medium text-[var(--accent-brand-fg)] hover:brightness-110 transition-[filter] cursor-pointer"
         >
-          重新连接
+          {t('app.screen.reconnect')}
         </button>
       </div>
     </div>

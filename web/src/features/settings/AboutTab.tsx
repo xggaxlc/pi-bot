@@ -42,6 +42,7 @@ import type {
   SystemVersionInfo,
   UpdateCheckResult,
 } from '../../types';
+import { useI18n } from '../../lib/i18n';
 
 export {
   UPGRADE_PHASE_LABELS,
@@ -79,8 +80,9 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Upgrade state
+  const { t } = useI18n();
   const [upgrading, setUpgrading] = useState(false);
-  const [upgradePhaseText, setUpgradePhaseText] = useState<string>('正在准备更新…');
+  const [upgradePhaseText, setUpgradePhaseText] = useState<string>(() => getUpgradePhaseText());
   const [upgradeError, setUpgradeError] = useState<string | null>(null);
   // 升级被拒时正在执行的任务总数：拒绝不是错误，不用报错红框让人以为接口坏了（P-h / D138）。
   const [upgradeBlocked, setUpgradeBlocked] = useState<number | null>(null);
@@ -200,7 +202,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
   const handleStartUpgrade = async (target: 'latest' | 'master' | `v${string}` = 'latest') => {
     clearUpgradeTimers();
     setUpgrading(true);
-    setUpgradePhaseText('正在检查当前是否有正在进行的任务…');
+    setUpgradePhaseText(getUpgradePhaseText('preflight'));
     setUpgradeError(null);
     setUpgradeBlocked(null);
     setInFlightWarning(null);
@@ -223,7 +225,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
       if (!res.ok) {
         setUpgrading(false);
         setUpgradeBlocked(res.inFlight?.blocked ? res.inFlight.total : null);
-        setUpgradeError(res.message || '启动更新失败，请稍后重试');
+        setUpgradeError(res.message || t('settings.about.startFailed'));
         return;
       }
 
@@ -303,7 +305,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
       scheduleNext();
     } catch (err: unknown) {
       setUpgrading(false);
-      setUpgradeError(err instanceof Error ? err.message : '发起更新请求时出现异常');
+      setUpgradeError(err instanceof Error ? err.message : t('settings.about.requestError'));
     }
   };
 
@@ -313,8 +315,8 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
       ? versionInfo.version
       : `v${versionInfo.version}`
     : loading
-      ? '加载中…'
-      : '版本未知';
+      ? t('common.loading')
+      : t('settings.about.versionUnknown');
 
   const statusKind: UpdateStatusKind = (() => {
     if (loading) return 'loading';
@@ -352,7 +354,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
             </span>
           </div>
           <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
-            轻量、可靠的多智能体协作平台，支持持久化对话、定时自动化与团队协作。
+            {t('settings.about.tagline')}
           </p>
         </div>
       </div>
@@ -365,10 +367,10 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
           <div className="min-w-0 flex-1">
             <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-[var(--accent-brand)]" />
-              版本状态与更新
+              {t('settings.about.statusSection')}
             </h3>
             <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-              默认检查并更新到最新稳定发版，下方始终展示各版本的更新说明。点一次「立即更新」即开始，完成后服务会自动重启并恢复连接。
+              {t('settings.about.statusDesc')}
             </p>
           </div>
 
@@ -382,7 +384,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
               <RefreshCw
                 className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin text-[var(--text-secondary)]' : ''}`}
               />
-              <span>{checkingUpdate ? '检查中...' : '检查更新'}</span>
+              <span>{checkingUpdate ? t('settings.about.checking') : t('settings.about.checkUpdate')}</span>
             </button>
           </div>
         </div>
@@ -408,14 +410,14 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
               <div className="flex items-center justify-between gap-3 text-xs text-emerald-900 dark:text-emerald-200">
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
-                  <span className="font-medium">更新完成，服务已恢复！页面即将自动刷新…</span>
+                  <span className="font-medium">{t('settings.about.upgradedDone')}</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => window.location.reload()}
                   className="px-2.5 py-1 rounded bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] font-medium hover:brightness-110 text-[11px] cursor-pointer shrink-0"
                 >
-                  立即刷新
+                  {t('settings.about.reloadNow')}
                 </button>
               </div>
             ) : (
@@ -423,7 +425,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
                 <div className="flex items-center gap-2">
                   <RefreshCw className="w-4 h-4 text-emerald-600 dark:text-emerald-400 animate-spin shrink-0" />
                   <span className="text-xs font-semibold text-emerald-900 dark:text-emerald-200">
-                    正在更新并重启服务，通常需要十几秒到一分钟，请勿关闭页面…
+                    {t('settings.about.upgradingBanner')}
                   </span>
                 </div>
                 <p className="text-[11px] text-emerald-700 dark:text-emerald-300 pl-6">
@@ -447,20 +449,20 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
         {updateResult?.unpublishedMaster?.available && !upgrading && (
           <details data-testid="upgrade-to-master" className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
             <summary className="text-[11px] font-medium text-[var(--text-muted)] cursor-pointer select-none">
-              高级选项
+              {t('settings.about.advanced')}
             </summary>
             <div className="mt-2 space-y-2">
               <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
-                可以将代码更新到 master 上尚未发版的提交。这些提交可能仍是同一版本号
+                {t('settings.about.masterNote1')}
                 {updateResult.unpublishedMaster.version ? ` v${updateResult.unpublishedMaster.version}` : ''}
-                ，不是一次正式发版。
+                {t('settings.about.masterNote2')}
               </p>
               <button
                 type="button"
                 onClick={() => void handleStartUpgrade('master')}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-md)] text-[11px] font-medium text-[var(--text-secondary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
               >
-                更新到 master（未发布）
+                {t('settings.about.upgradeMaster')}
               </button>
             </div>
           </details>
@@ -474,10 +476,10 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
             <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <div className="min-w-0">
               <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
-                启动前检查未能读取 runtime.db，已自动跳过检查并继续更新（已保留数据备份兜底）
+                {t('settings.about.preflightSkipped')}
               </div>
               <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5 break-all">
-                原因：{inFlightWarning}
+                {t('settings.about.reasonPrefix', { reason: inFlightWarning })}
               </p>
             </div>
           </div>
@@ -495,7 +497,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
             <div className="flex-1 space-y-1">
               {upgradeBlocked !== null && (
                 <div className="font-semibold">
-                  当前有 {upgradeBlocked} 项任务正在执行中，为避免中断工作已暂缓更新（清单如下）
+                  {t('settings.about.blockedTasks', { count: upgradeBlocked })}
                 </div>
               )}
               {/* 任务清单是一条一行：`whitespace-pre-line` 才不会被 HTML 折叠成一大段。 */}

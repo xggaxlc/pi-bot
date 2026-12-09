@@ -1,3 +1,5 @@
+import { t } from './i18n';
+
 /**
  * Pure helpers for summarizing and structuring tool call input arguments (`ThreadEntry.toolArgs`)
  * for timeline previews, inline invocation panels, and the enlarged detail modal.
@@ -70,13 +72,13 @@ export function toolArgsIncompleteNotice(input: {
 }): string | null {
   const chars = input.toolArgsChars;
   const hasChars = typeof chars === 'number' && Number.isFinite(chars) && chars > 0;
-  if (input.unavailable) return '参数暂不可用，可重试';
+  if (input.unavailable) return t('chat.toolDisplay.argsUnavailable');
   if (input.toolArgsTruncated) {
     return hasChars
-      ? `参数较长（共 ${formatCharsCount(chars)} 字符），以上仅为截断预览，未完整展示`
-      : '以上仅为截断预览，未完整展示参数';
+      ? t('chat.toolDisplay.argsTruncated', { count: formatCharsCount(chars) })
+      : t('chat.toolDisplay.argsPreviewOnly');
   }
-  if (hasChars) return `参数较长（共 ${formatCharsCount(chars)} 字符），需按需加载`;
+  if (hasChars) return t('chat.toolDisplay.argsOnDemand', { count: formatCharsCount(chars) });
   return null;
 }
 
@@ -136,8 +138,8 @@ function summarizeSteps(steps: unknown): string {
       activeTitle = item.title.trim();
     }
   }
-  if (activeTitle) return `进行中：${singleLineClip(activeTitle, 44)}（${done}/${steps.length}）`;
-  return `已完成 ${done}/${steps.length} 步`;
+  if (activeTitle) return t('chat.toolDisplay.stepsInProgress', { step: singleLineClip(activeTitle, 44), done, total: steps.length });
+  return t('chat.toolDisplay.stepsDone', { done, total: steps.length });
 }
 
 /** Concise one-line preview shown beside a tool row label so users can scan steps at a glance. */
@@ -211,7 +213,7 @@ export function getToolInputSummary(
   }
 
   if (toolName === 'memory') {
-    const scopeLabel = toolArgs.scope === 'user' ? '用户共享记忆' : 'Bot 记忆';
+    const scopeLabel = toolArgs.scope === 'user' ? t('chat.toolDisplay.memUser') : t('chat.toolDisplay.memBot');
     const body =
       typeof toolArgs.content === 'string' && toolArgs.content.trim()
         ? toolArgs.content
@@ -230,10 +232,10 @@ export function getToolInputSummary(
 
   if (toolName === 'report_to_user') {
     if (Array.isArray(toolArgs.questions) && toolArgs.questions.length > 0) {
-      return `${toolArgs.questions.length} 个问题`;
+      return t('chat.toolDisplay.questionsCount', { count: toolArgs.questions.length });
     }
     if (Array.isArray(toolArgs.options) && toolArgs.options.length > 0) {
-      return `${toolArgs.options.length} 个选项`;
+      return t('chat.toolDisplay.optionsCount', { count: toolArgs.options.length });
     }
     return '';
   }
@@ -365,10 +367,10 @@ export function formatToolCombinedCopyText(params: {
   const parts: string[] = [];
   const inputText = formatToolArgsCopyText(params.toolName, params.toolArgs);
   if (inputText) {
-    parts.push(isShellToolName(params.toolName) ? `$ ${inputText}` : `输入参数:\n${inputText}`);
+    parts.push(isShellToolName(params.toolName) ? `$ ${inputText}` : `${t('chat.toolDisplay.copyInputPrefix')}${inputText}`);
   }
   if (params.output?.trim()) {
-    parts.push(parts.length > 0 ? `输出结果:\n${params.output}` : params.output);
+    parts.push(parts.length > 0 ? `${t('chat.toolDisplay.copyOutputPrefix')}${params.output}` : params.output);
   }
   return parts.join('\n\n');
 }

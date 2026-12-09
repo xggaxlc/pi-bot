@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AlertCircle, ChevronDown, History, RefreshCw } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import type { Topic } from '../../types';
+import { useI18n } from '../../lib/i18n';
 
 export interface TopicsPanelData {
   /** 已加载的话题，服务端分页后是**新→旧**顺序（第一页最新）。 */
@@ -58,6 +59,7 @@ export const TopicList: React.FC<TopicListProps> = ({
   onOpenTopic,
   defaultOpen = false,
 }) => {
+  const { t } = useI18n();
   const [open, setOpen] = useState(defaultOpen);
   const [rowLimit, setRowLimit] = useState(INITIAL_ROWS);
   const shown = topics.slice(0, rowLimit);
@@ -75,7 +77,7 @@ export const TopicList: React.FC<TopicListProps> = ({
         className="flex w-full min-w-0 items-center gap-1.5 px-2.5 py-2 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] cursor-pointer"
       >
         <History className="h-3 w-3 flex-shrink-0 text-[var(--text-muted)]" />
-        <span className="min-w-0 flex-1 truncate text-left font-medium">历史话题</span>
+        <span className="min-w-0 flex-1 truncate text-left font-medium">{t('sidebar.topics.title')}</span>
         {(loaded || topics.length > 0) && (
           <span className="flex-shrink-0 rounded-full bg-[var(--bg-surface-2)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]">
             {topics.length}
@@ -98,7 +100,7 @@ export const TopicList: React.FC<TopicListProps> = ({
             <div className="flex min-w-0 flex-col items-start gap-1 px-1.5 py-1.5 text-[10.5px] text-rose-600 dark:text-rose-400">
               <span className="inline-flex min-w-0 items-center gap-1">
                 <AlertCircle className="h-3 w-3 flex-shrink-0" />
-                话题列表加载失败
+                {t('sidebar.topics.loadFailed')}
               </span>
               <button
                 type="button"
@@ -106,11 +108,11 @@ export const TopicList: React.FC<TopicListProps> = ({
                 className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <RefreshCw className="h-2.5 w-2.5" />
-                重试
+                {t('common.retry')}
               </button>
             </div>
           ) : shown.length === 0 ? (
-            <p className="px-1.5 py-2 text-center text-[10.5px] text-[var(--text-muted)]">还没有历史话题</p>
+            <p className="px-1.5 py-2 text-center text-[10.5px] text-[var(--text-muted)]">{t('sidebar.topics.empty')}</p>
           ) : (
             <>
               {shown.map((topic) => {
@@ -123,7 +125,7 @@ export const TopicList: React.FC<TopicListProps> = ({
                     onClick={() => {
                       if (!topic.isCurrent) onOpenTopic(topic);
                     }}
-                    title={topic.preview || `话题 ${topic.index}`}
+                    title={topic.preview || t('sidebar.topics.fallbackTitle', { index: topic.index })}
                     className={cn(
                       'flex w-full min-w-0 flex-col gap-0.5 rounded-[var(--radius-sm)] px-1.5 py-1 text-left text-[11px] transition-colors',
                       topic.isCurrent
@@ -137,18 +139,18 @@ export const TopicList: React.FC<TopicListProps> = ({
                       </span>
                       {topic.isCurrent && (
                         <span className="flex-shrink-0 rounded-full bg-[var(--accent-brand-soft)] px-1.5 py-px text-[9px] font-medium text-[var(--accent-brand)]">
-                          当前
+                          {t('sidebar.topics.current')}
                         </span>
                       )}
                       {stamp && (
                         <span className="flex-shrink-0 text-[9.5px] tabular-nums text-[var(--text-muted)]">{stamp}</span>
                       )}
                       <span className="ml-auto flex-shrink-0 text-[9.5px] tabular-nums text-[var(--text-muted)]">
-                        {topic.entryCount} 条
+                        {t('sidebar.topics.count', { count: topic.entryCount })}
                       </span>
                     </span>
                     <span className="w-full min-w-0 truncate text-[10.5px] text-[var(--text-secondary)]">
-                      {topic.preview || '（无预览）'}
+                      {topic.preview || t('sidebar.topics.noPreview')}
                     </span>
                   </button>
                 );
@@ -160,11 +162,11 @@ export const TopicList: React.FC<TopicListProps> = ({
                   onClick={() => setRowLimit(topics.length)}
                   className="w-full rounded-[var(--radius-sm)] px-1.5 py-1 text-left text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
-                  显示更多（还有 {topics.length - rowLimit} 条）
+                  {t('sidebar.topics.showMore', { remaining: topics.length - rowLimit })}
                 </button>
               )}
 
-              {truncated && <p className="px-1.5 py-1 text-[10px] text-[var(--text-muted)]">更早的话题未列出</p>}
+              {truncated && <p className="px-1.5 py-1 text-[10px] text-[var(--text-muted)]">{t('sidebar.topics.truncated')}</p>}
             </>
           )}
         </div>

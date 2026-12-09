@@ -1,5 +1,6 @@
 import React from 'react';
 import { Check, Monitor, Moon, Sun } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
 import { THEME_PRESETS, useThemeMode, useThemePreset, type ThemeMode } from '../lib/theme';
 import { cn } from '../lib/utils';
 import { SegmentedControl, type SegmentedOption } from './SegmentedControl';
@@ -10,24 +11,23 @@ export interface ThemeSwitcherProps {
   className?: string;
 }
 
-const MODE_LABELS: Record<ThemeMode, string> = {
-  auto: '跟随系统',
-  light: '浅色模式',
-  dark: '深色模式',
-};
-
-const OPTIONS: readonly SegmentedOption<ThemeMode>[] = [
-  { value: 'auto', label: '自动', icon: <Monitor className="w-3 h-3" />, title: '跟随系统外观' },
-  { value: 'light', label: '浅色', icon: <Sun className="w-3 h-3" />, title: '浅色模式' },
-  { value: 'dark', label: '深色', icon: <Moon className="w-3 h-3" />, title: '深色模式' },
-];
-
 export const ThemeSwitcher: React.FC<ThemeSwitcherProps> = ({
   variant = 'segmented',
   size = 'xs',
   className,
 }) => {
   const { mode, setMode, cycleMode } = useThemeMode();
+  const { t } = useI18n();
+  const modeLabels: Record<ThemeMode, string> = {
+    auto: t('theme.mode.autoLabel'),
+    light: t('theme.mode.lightLabel'),
+    dark: t('theme.mode.darkLabel'),
+  };
+  const options: readonly SegmentedOption<ThemeMode>[] = [
+    { value: 'auto', label: t('theme.mode.auto'), icon: <Monitor className="w-3 h-3" />, title: t('theme.mode.autoTitle') },
+    { value: 'light', label: t('theme.mode.light'), icon: <Sun className="w-3 h-3" />, title: t('theme.mode.lightTitle') },
+    { value: 'dark', label: t('theme.mode.dark'), icon: <Moon className="w-3 h-3" />, title: t('theme.mode.darkTitle') },
+  ];
 
   if (variant === 'compact') {
     const Icon = mode === 'dark' ? Moon : mode === 'light' ? Sun : Monitor;
@@ -35,8 +35,8 @@ export const ThemeSwitcher: React.FC<ThemeSwitcherProps> = ({
       <button
         type="button"
         onClick={cycleMode}
-        title={`当前：${MODE_LABELS[mode]}（点击切换）`}
-        aria-label={`切换主题，当前为${MODE_LABELS[mode]}`}
+        title={t('theme.mode.compactTitle', { label: modeLabels[mode] })}
+        aria-label={t('theme.mode.compactAria', { label: modeLabels[mode] })}
         data-theme-mode={mode}
         className={cn(
           'inline-flex items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer',
@@ -45,7 +45,7 @@ export const ThemeSwitcher: React.FC<ThemeSwitcherProps> = ({
         )}
       >
         <Icon className="w-3.5 h-3.5 shrink-0" />
-        <span>{mode === 'auto' ? '自动' : mode === 'light' ? '浅色' : '深色'}</span>
+        <span>{mode === 'auto' ? t('theme.mode.auto') : mode === 'light' ? t('theme.mode.light') : t('theme.mode.dark')}</span>
       </button>
     );
   }
@@ -54,9 +54,9 @@ export const ThemeSwitcher: React.FC<ThemeSwitcherProps> = ({
     <SegmentedControl
       value={mode}
       onChange={setMode}
-      options={OPTIONS}
+      options={options}
       size={size}
-      aria-label="界面主题"
+      aria-label={t('theme.mode.ariaLabel')}
       className={className}
     />
   );
@@ -91,11 +91,12 @@ interface PresetPreviewMeta {
 export const ThemePresetPicker: React.FC<ThemePresetPickerProps> = ({ className }) => {
   const { isDark } = useThemeMode();
   const { preset, setPreset } = useThemePreset();
+  const { t, tDynamic } = useI18n();
 
   return (
     <div
       role="radiogroup"
-      aria-label="主题风格"
+      aria-label={t('theme.preset.ariaLabel')}
       className={cn('grid grid-cols-1 sm:grid-cols-2 gap-2.5', className)}
     >
       {THEME_PRESETS.map((item) => {
@@ -214,11 +215,11 @@ export const ThemePresetPicker: React.FC<ThemePresetPickerProps> = ({ className 
             <div className="flex items-center justify-between gap-2 w-full">
               <div className="flex items-center gap-2 min-w-0">
                 <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                  {item.label}
+                  {tDynamic(`theme.preset.${item.id}.label`, item.label)}
                 </span>
                 {item.id === 'warm-neutral' && (
                   <span className="rounded-full bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] leading-none shrink-0">
-                    默认
+                    {t('common.default')}
                   </span>
                 )}
               </div>
@@ -237,7 +238,7 @@ export const ThemePresetPicker: React.FC<ThemePresetPickerProps> = ({ className 
             </div>
 
             <p className="mt-1.5 text-[11px] text-[var(--text-secondary)] leading-relaxed line-clamp-2">
-              {item.description}
+              {tDynamic(`theme.preset.${item.id}.desc`, item.description)}
             </p>
           </button>
         );

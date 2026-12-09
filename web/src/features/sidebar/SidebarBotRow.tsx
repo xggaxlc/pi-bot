@@ -3,11 +3,12 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { CalendarClock, GripVertical, MoreVertical, ShieldAlert } from 'lucide-react';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { Hint } from '../../components/Tooltip';
+import { useI18n } from '../../lib/i18n';
 import { cn } from '../../lib/utils';
 import { BotConfig, ScheduledTask } from '../../types';
 import {
   BOT_STATUS_CLASS,
-  BOT_STATUS_LABEL,
+  getBotStatusLabel,
   botStatusHint,
   botStatusOf,
   formatAcpSidebarLabel,
@@ -49,9 +50,10 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
   onOpenSchedules,
   menuContent,
 }) => {
+  const { t } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
   const status = botStatusOf(unread, running, waitingForUser);
-  const unreadLabel = `${formatUnreadCount(unread)} 条未读`;
+  const unreadLabel = t('sidebar.row.unread', { count: formatUnreadCount(unread) });
   const runningSchedulesCount = botSchedules.filter((s) => Boolean(s.runningRunId)).length;
   const enabledSchedulesCount = botSchedules.filter((s) => s.enabled).length;
   const scheduleTooltip = formatScheduleTooltip(botSchedules);
@@ -77,7 +79,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
       return (
         <span className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold border border-amber-500/25 animate-pulse">
           <ShieldAlert className="w-2.5 h-2.5 shrink-0" />
-          <span>待审批</span>
+          <span>{t('sidebar.row.pendingApproval')}</span>
         </span>
       );
     }
@@ -88,7 +90,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
           <button
             type="button"
             data-no-drag="true"
-            aria-label={`${bot.name} 的定时任务`}
+            aria-label={t('sidebar.row.schedulesAria', { name: bot.name })}
             onClick={(e) => {
               e.stopPropagation();
               onOpenSchedules?.();
@@ -101,7 +103,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
             )}
           >
             <CalendarClock className="w-2.5 h-2.5 flex-shrink-0" />
-            <span>{runningSchedulesCount > 0 ? `${runningSchedulesCount}运行` : enabledSchedulesCount}</span>
+            <span>{runningSchedulesCount > 0 ? t('sidebar.row.runningCount', { count: runningSchedulesCount }) : enabledSchedulesCount}</span>
           </button>
         </Hint>
       );
@@ -147,7 +149,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
         <span
           aria-hidden="true"
           data-drag-grip="bot"
-          title="拖拽排序（键盘聚焦按 Alt+↑/↓）"
+          title={t('sidebar.row.dragTitle')}
           className={cn(
             'absolute left-0.5 top-1/2 -translate-y-1/2 flex h-6 w-3 items-center justify-center rounded-[var(--radius-xs)] cursor-grab active:cursor-grabbing transition-opacity motion-reduce:transition-none',
             isDragging
@@ -205,7 +207,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
               <>
                 <span
                   data-bot-acp-label={rawAcpAgentId}
-                  title={`外部平台 · ${rawAcpAgentId}`}
+                  title={t('sidebar.row.acpTitle', { agent: rawAcpAgentId })}
                   className="shrink-0 max-w-[76px] truncate text-[10.5px] font-mono font-medium text-[var(--text-secondary)]"
                 >
                   {acpLabel}
@@ -221,7 +223,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
                 title={botStatusHint(status, unread)}
                 className="min-w-0 truncate text-[var(--text-muted)]"
               >
-                正在思考与回复…
+                {t('sidebar.row.thinking')}
               </span>
             ) : (
               <>
@@ -233,10 +235,10 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
                     BOT_STATUS_CLASS[status],
                   )}
                 >
-                  {BOT_STATUS_LABEL[status]}
+                  {getBotStatusLabel(status)}
                 </span>
                 {running && (
-                  <span className="min-w-0 truncate text-[var(--text-muted)]">· 正在思考与回复…</span>
+                  <span className="min-w-0 truncate text-[var(--text-muted)]">· {t('sidebar.row.thinking')}</span>
                 )}
               </>
             )}
@@ -253,8 +255,8 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
         <DropdownMenu.Root open={menuOpen} onOpenChange={setMenuOpen}>
           <DropdownMenu.Trigger asChild>
             <button
-              aria-label="更多操作"
-              title="更多操作"
+              aria-label={t('sidebar.row.moreActions')}
+              title={t('sidebar.row.moreActions')}
               type="button"
               className="w-6 h-6 rounded-[var(--radius-xs)] flex items-center justify-center opacity-70 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--bg-active)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-[opacity,background-color,color] cursor-pointer"
             >

@@ -1,5 +1,6 @@
 import React from 'react';
 import { Brain } from 'lucide-react';
+import { useI18n } from '../../lib/i18n';
 import type { BotConfig } from '../../types';
 import { Button } from '../../ui/Button';
 
@@ -27,7 +28,9 @@ export const PersonaMemoryTab: React.FC<PersonaMemoryTabProps> = ({
   setOpeningMemory,
   onOpenMemory,
   onError,
-}) => (
+}) => {
+  const { t } = useI18n();
+  return (
   <div
     role="tabpanel"
     id="edit-bot-panel-persona"
@@ -37,7 +40,7 @@ export const PersonaMemoryTab: React.FC<PersonaMemoryTabProps> = ({
   >
     <div>
       <label htmlFor="edit-bot-soul" className="block font-medium text-[var(--text-primary)] mb-1">
-        人设（SOUL）
+        {t('dialogs.botEditor.soulLabel')}
       </label>
       <textarea
         id="edit-bot-soul"
@@ -59,11 +62,11 @@ export const PersonaMemoryTab: React.FC<PersonaMemoryTabProps> = ({
             <Brain className="w-3.5 h-3.5" />
           </span>
           <div className="min-w-0">
-            <div className="font-medium text-[var(--text-primary)]">记忆摘要</div>
+            <div className="font-medium text-[var(--text-primary)]">{t('dialogs.botEditor.memorySummary')}</div>
             <div className="text-[11px] text-[var(--text-muted)] font-mono tabular-nums">
               {memoryLimit > 0
-                ? `核心记忆：${memoryUsed} / ${memoryLimit} 字符`
-                : `核心记忆：${memoryUsed} 字符`}
+                ? t('dialogs.botEditor.memoryCharsLimit', { used: memoryUsed, limit: memoryLimit })
+                : t('dialogs.botEditor.memoryChars', { used: memoryUsed })}
             </div>
           </div>
         </div>
@@ -79,13 +82,13 @@ export const PersonaMemoryTab: React.FC<PersonaMemoryTabProps> = ({
               try {
                 await onOpenMemory(bot);
               } catch (err) {
-                onError(err instanceof Error ? err.message : '打开记忆管理失败');
+                onError(err instanceof Error ? err.message : t('dialogs.botEditor.openMemoryFailed'));
               } finally {
                 setOpeningMemory(false);
               }
             }}
           >
-            <span>打开记忆管理</span>
+            <span>{t('dialogs.botEditor.openMemory')}</span>
           </Button>
         )}
       </div>
@@ -109,11 +112,12 @@ export const PersonaMemoryTab: React.FC<PersonaMemoryTabProps> = ({
       )}
 
       <p id="edit-bot-memory-hint" className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-        Bot 的记忆会在对话中自动积累与整理，新话题和上下文压缩不会清除记忆。
+        {t('dialogs.botEditor.memoryHintBase')}
         {onOpenMemory
-          ? '如需查看、增删条目或整理专题笔记，请点击「打开记忆管理」。'
-          : '如需查看、增删条目或整理专题笔记，请前往对话右侧「工作台 → 运行与记忆 → 核心记忆」查看与管理。'}
+          ? t('dialogs.botEditor.memoryHintOpen')
+          : t('dialogs.botEditor.memoryHintPanel')}
       </p>
     </div>
   </div>
-);
+  );
+};

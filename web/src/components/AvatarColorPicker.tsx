@@ -1,6 +1,7 @@
 import React from 'react';
 import { BotAvatarIcon } from './BotAvatarIcon';
-import { BOT_COLORS, BOT_ICONS } from '../lib/botIcons';
+import { BOT_COLORS, BOT_ICONS, getBotColorLabel, getBotIconLabel } from '../lib/botIcons';
+import { useI18n } from '../lib/i18n';
 
 interface AvatarColorPickerProps {
   icon: string;
@@ -23,6 +24,7 @@ export const AvatarColorPicker: React.FC<AvatarColorPickerProps> = ({
   onChangeColor,
   className = '',
 }) => {
+  const { t } = useI18n();
   return (
     <div
       className={`flex flex-row items-start gap-3 p-2.5 sm:p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_60%,transparent)] ${className}`}
@@ -30,22 +32,22 @@ export const AvatarColorPicker: React.FC<AvatarColorPickerProps> = ({
       {/* 实时头像预览 */}
       <div className="flex flex-col items-center gap-1 flex-shrink-0 pt-0.5">
         <BotAvatarIcon avatar={{ icon, color }} name={botName || 'Bot'} size="lg" />
-        <span className="text-[10px] text-[var(--text-muted)] font-medium">预览</span>
+        <span className="text-[10px] text-[var(--text-muted)] font-medium">{t('dialogs.avatar.preview')}</span>
       </div>
 
       <div className="space-y-2.5 flex-1 min-w-0">
         {/* 图标网格 */}
         <div>
           <div className="text-[11px] font-medium text-[var(--text-secondary)] mb-1.5 flex items-center justify-between gap-2">
-            <span>选择头像图标</span>
+            <span>{t('dialogs.avatar.pickIcon')}</span>
             <span className="text-[10px] text-[var(--text-muted)] truncate">
-              {BOT_ICONS.find((item) => item.id === icon)?.label || '智能助手'}
+              {(() => { const found = BOT_ICONS.find((item) => item.id === icon); return found ? getBotIconLabel(found.id, found.label) : t('dialogs.avatar.defaultLabel'); })()}
             </span>
           </div>
           <div
             className="flex items-center gap-1.5 flex-wrap"
             role="radiogroup"
-            aria-label="选择头像图标"
+            aria-label={t('dialogs.avatar.pickIcon')}
           >
             {BOT_ICONS.map((item) => {
               const Icon = item.icon;
@@ -55,8 +57,8 @@ export const AvatarColorPicker: React.FC<AvatarColorPickerProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => onChangeIcon(item.id)}
-                  title={item.label}
-                  aria-label={item.label}
+                  title={getBotIconLabel(item.id, item.label)}
+                  aria-label={getBotIconLabel(item.id, item.label)}
                   aria-checked={selected}
                   role="radio"
                   className={`w-8 h-8 sm:w-7 sm:h-7 rounded-[7px] flex items-center justify-center transition-all cursor-pointer ${
@@ -75,15 +77,15 @@ export const AvatarColorPicker: React.FC<AvatarColorPickerProps> = ({
         {/* 颜色调色板 */}
         <div>
           <div className="text-[11px] font-medium text-[var(--text-secondary)] mb-1.5 flex items-center justify-between gap-2">
-            <span>选择主题颜色</span>
+            <span>{t('dialogs.avatar.pickColor')}</span>
             <span className="text-[10px] text-[var(--text-muted)] truncate">
-              {BOT_COLORS.find((c) => c.value === color)?.label || color}
+              {(() => { const found = BOT_COLORS.find((c) => c.value === color); return found ? getBotColorLabel(found.id, found.label) : color; })()}
             </span>
           </div>
           <div
             className="flex items-center gap-2.5 sm:gap-2 flex-wrap pt-0.5"
             role="radiogroup"
-            aria-label="选择主题颜色"
+            aria-label={t('dialogs.avatar.pickColor')}
           >
             {BOT_COLORS.map((c) => {
               const selected = color === c.value;
@@ -92,8 +94,8 @@ export const AvatarColorPicker: React.FC<AvatarColorPickerProps> = ({
                   key={c.value}
                   type="button"
                   onClick={() => onChangeColor(c.value)}
-                  title={c.label}
-                  aria-label={c.label}
+                  title={getBotColorLabel(c.id, c.label)}
+                  aria-label={getBotColorLabel(c.id, c.label)}
                   aria-checked={selected}
                   role="radio"
                   className={`w-6 h-6 sm:w-5 sm:h-5 rounded-full cursor-pointer transition-transform ${

@@ -1,8 +1,9 @@
 import React from 'react';
 import { Check, HelpCircle } from 'lucide-react';
 import type { WorkDecisionView } from '../../../lib/workDecision';
-import { CLOSED_TEXT, answerText, multiQuestionAnswerItems } from '../../../lib/workDecision';
+import { getClosedText, answerText, multiQuestionAnswerItems } from '../../../lib/workDecision';
 import { DecisionMarkdown } from './DecisionMarkdown';
+import { useI18n } from '../../../lib/i18n';
 
 function clock(at: number): string {
   if (!at || at <= 0) return '';
@@ -23,6 +24,8 @@ export const AnsweredDecisionView: React.FC<ClosedDecisionViewProps> = ({
   notice,
   showId = false,
 }) => {
+  const { t } = useI18n();
+  void t;
   const time = clock(decision.answer?.at ?? 0);
   const multiItems = isMultiQuestion ? multiQuestionAnswerItems(decision) : [];
   return (
@@ -93,7 +96,9 @@ export const ClosedDecisionView: React.FC<Pick<ClosedDecisionViewProps, 'decisio
   decision,
   notice,
   showId = false,
-}) => (
+}) => {
+  const { t } = useI18n();
+  return (
   <div
     className="my-2 pl-11 flex justify-start max-w-full min-w-0"
     data-decision-card={decision.progressId}
@@ -110,7 +115,7 @@ export const ClosedDecisionView: React.FC<Pick<ClosedDecisionViewProps, 'decisio
       <p className="inline-flex items-start gap-1.5 text-[12px] leading-snug text-[var(--text-secondary)]">
         <HelpCircle className="w-3.5 h-3.5 mt-0.5 text-[var(--text-muted)] shrink-0" />
         <span className="min-w-0 [overflow-wrap:anywhere]">
-          已关闭 · {CLOSED_TEXT[decision.closedReason!] ?? '这项工作已结束'}
+          {t('ws.decision.closedPrefix')}{getClosedText(decision.closedReason)}
           {showId ? <span className="ml-1.5 text-[var(--text-muted)] font-mono text-[11px]">#{decision.progressId}</span> : null}
         </span>
       </p>
@@ -122,3 +127,4 @@ export const ClosedDecisionView: React.FC<Pick<ClosedDecisionViewProps, 'decisio
     </div>
   </div>
 );
+};

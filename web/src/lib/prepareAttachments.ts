@@ -1,6 +1,8 @@
+import { t } from './i18n';
 import {
   AttachmentKind,
   DECODE_TIMEOUT_NOTE,
+  getDecodeTimeoutNote,
   MAX_ATTACHMENTS,
   MAX_IMAGE_INPUT_BYTES,
   MAX_MATERIALIZE_BYTES,
@@ -104,7 +106,7 @@ export async function prepareAttachments(
   for (const original of files) {
     // 数量上限检查：若待发列表已满，后续文件直接拒绝
     if (totalCount >= maxAttachments) {
-      notices.push(`一次最多 ${maxAttachments} 个文件。`);
+      notices.push(t('chat.attach.maxCount', { max: maxAttachments }));
       break;
     }
 
@@ -122,7 +124,7 @@ export async function prepareAttachments(
 
     const kind = classified.kind;
     if (!kind) {
-      notices.push(attachmentError(original, null) ?? `不支持「${original.name}」。`);
+      notices.push(attachmentError(original, null) ?? t('chat.attach.unsupportedType', { name: original.name || t('chat.attach.unnamedFile') }));
       continue;
     }
 
@@ -135,7 +137,7 @@ export async function prepareAttachments(
     if (kind === 'image') {
       if (original.size > MAX_IMAGE_INPUT_BYTES) {
         const mb = Math.round((MAX_IMAGE_INPUT_BYTES / (1024 * 1024)) * 10) / 10;
-        notices.push(`「${original.name}」超过 ${mb}MB，请缩小后再发。`);
+        notices.push(t('chat.attach.imageTooLargeMb', { name: original.name, mb }));
         continue;
       }
       if (original.size <= maxMaterializeBytes) {
@@ -161,7 +163,7 @@ export async function prepareAttachments(
         // 解码超时 = 「这台设备/这张图这次没解开」，既不是「图太大」也不是「图坏了」：
         // 给专属文案 + 记进 retryable（调用方提供原地重试），并且**不入列** —— 卡片摘掉、发送闸门随之放开
         // （#548 review A2/A3：一张坏图不该把「发一句话」锁满 9 秒）。
-        const timeoutNote = result.note ?? DECODE_TIMEOUT_NOTE;
+        const timeoutNote = result.note === DECODE_TIMEOUT_NOTE ? getDecodeTimeoutNote() : (result.note ?? getDecodeTimeoutNote());
         notices.push(`「${original.name}」${timeoutNote}`);
         retryable.push({ file: original, name: original.name, note: timeoutNote });
         continue;
@@ -171,7 +173,7 @@ export async function prepareAttachments(
       note = result.note;
       preview = result.preview;
       if (result.blocked === true) {
-        notices.push(note ? `「${original.name}」${note}` : `「${original.name}」无法发送，已跳过。`);
+        notices.push(note ? t('chat.attach.skippedWithNote', { name: original.name, note }) : t('chat.attach.cannotSendSkipped', { name: original.name }));
         continue;
       }
       const problem = attachmentError(file, kind);

@@ -4,6 +4,7 @@ import { Bot, Clock, Pencil, Sparkles, X, Zap } from 'lucide-react';
 import { stripStoredUserSlashCommand } from '../../../../src/contracts/thread.js';
 import { Hint } from '../../components/Tooltip';
 import { queuedRowLead } from '../../lib/botMessageKind';
+import { useI18n } from '../../lib/i18n';
 
 export interface QueuedMessageRowProps {
   item: QueuedSubmission;
@@ -46,6 +47,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
   onOpenLightbox,
   allowBotQueueActions = false,
 }) => {
+  const { t } = useI18n();
   const [isEditing, setIsEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(item.text);
   const [draftImages, setDraftImages] = useState<ThreadAttachment[]>([]);
@@ -95,7 +97,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
       setIsEditing(false);
     } catch (err) {
       // 失败保留编辑态供重试
-      setActionError(`修改排队消息失败: ${errorText(err)}`);
+      setActionError(t('chat.queue.editFailed', { error: errorText(err) }));
     } finally {
       setSaving(false);
     }
@@ -108,7 +110,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
     try {
       await fn(item.id);
     } catch (err) {
-      setActionError(`${label}失败: ${errorText(err)}`);
+      setActionError(t('chat.queue.namedActionFailed', { action: label, error: errorText(err) }));
     } finally {
       setBusyAction(false);
     }
@@ -128,12 +130,12 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
             {draftImages.map((image, index) => (
               <div key={image.url} className="relative group/thumb flex-shrink-0">
-                <Hint label="点击查看大图">
+                <Hint label={t('chat.attach.zoomTitle')}>
                   <button
                     type="button"
                     onClick={() => onOpenLightbox?.(draftImages, index)}
                     className="cursor-zoom-in block"
-                    aria-label={`放大预览 ${image.name}`}
+                    aria-label={t('chat.attach.previewZoomAria', { name: image.name })}
                   >
                     <img
                       src={image.url}
@@ -143,7 +145,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                     />
                   </button>
                 </Hint>
-                <Hint label={`移除图片 ${image.name}`}>
+                <Hint label={t('chat.attach.removeAria', { name: image.name })}>
                   <button
                     type="button"
                     onClick={(e) => {
@@ -151,17 +153,17 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                       handleRemoveDraftImage(image.url);
                     }}
                     className="absolute -top-1.5 -right-1.5 w-4 h-4 bg-stone-700 hover:bg-stone-900 text-white rounded-full flex items-center justify-center shadow-xs transition-colors"
-                    aria-label={`移除图片 ${image.name}`}
+                    aria-label={t('chat.attach.removeAria', { name: image.name })}
                   >
                     <X className="w-2.5 h-2.5" />
                   </button>
                 </Hint>
               </div>
             ))}
-            <span className="text-[11px] text-[var(--text-muted)]">点击查看大图，右上角可移除</span>
+            <span className="text-[11px] text-[var(--text-muted)]">{t('chat.queue.clickRemoveHint')}</span>
           </div>
         )}
-        <label htmlFor={`queue-edit-${item.id}`} className="sr-only">编辑排队消息</label>
+        <label htmlFor={`queue-edit-${item.id}`} className="sr-only">{t('chat.queue.editTitle')}</label>
         <textarea
           id={`queue-edit-${item.id}`}
           value={editDraft}
@@ -180,7 +182,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
             disabled={saving}
             className="px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] rounded-full whitespace-nowrap shrink-0 cursor-pointer"
           >
-            取消编辑
+            {t('chat.queue.cancelEdit')}
           </button>
           <button
             type="button"
@@ -188,7 +190,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
             disabled={!editDraft.trim() || saving}
             className="px-2.5 py-0.5 text-[11px] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] rounded-full disabled:bg-[var(--bg-surface-2)] disabled:text-[var(--text-muted)] whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {saving ? '保存中...' : '保存'}
+            {saving ? t('chat.queue.saving') : t('chat.queue.save')}
           </button>
         </div>
       </div>
@@ -203,7 +205,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
     origin === 'bot'
       ? item.from
         ? allBots.find((bot) => bot.id === item.from)?.name ?? item.from
-        : '未知发送方'
+        : t('chat.queue.unknownSender')
       : '';
   const queueImages = (item.attachments ?? []).filter(
     (attachment) => attachment.kind === 'image' && attachment.url,
@@ -219,11 +221,11 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
       {shownImages.length > 0 && (
         <div className="flex items-center gap-1 flex-shrink-0">
           {shownImages.map((image, imageIndex) => (
-            <Hint key={image.url} label="查看大图">
+            <Hint key={image.url} label={t('chat.queue.viewLarge')}>
               <button
                 type="button"
                 onClick={() => onOpenLightbox?.(queueImages, imageIndex)}
-                aria-label={`查看图片 ${image.name}`}
+                aria-label={t('chat.attach.viewImageAria', { name: image.name })}
                 className="cursor-zoom-in hover:opacity-90 transition-opacity flex-shrink-0"
               >
                 <img
@@ -236,11 +238,11 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
             </Hint>
           ))}
           {extraImageCount > 0 && (
-            <Hint label="查看全部图片">
+            <Hint label={t('chat.queue.viewAllImages')}>
               <button
                 type="button"
                 onClick={() => onOpenLightbox?.(queueImages, shownImages.length)}
-                aria-label={`查看其余 ${extraImageCount} 张图片`}
+                aria-label={t('chat.queue.viewRestImages', { count: extraImageCount })}
                 className="w-6 h-6 rounded-[var(--radius-xs)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] text-[10px] flex items-center justify-center flex-shrink-0 cursor-zoom-in hover:bg-[var(--bg-active)] transition-colors"
               >
                 +{extraImageCount}
@@ -252,7 +254,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
 
       {origin === 'bot' && (
         <span className="shrink-0 text-[11px] text-[var(--text-muted)] whitespace-nowrap">
-          {queueLead}{isSteerMode || allowBotQueueActions ? '' : '（排队中）'}
+          {queueLead}{isSteerMode || allowBotQueueActions ? '' : t('chat.queue.queuedParen')}
         </span>
       )}
 
@@ -261,9 +263,9 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
           {item.text}
         </div>
       ) : (
-        <Hint label="查看完整内容">
+        <Hint label={t('chat.queue.viewFull')}>
           <button
-            aria-label="查看完整内容"
+            aria-label={t('chat.queue.viewFull')}
             type="button"
             onClick={() => onPreviewFullText?.(item)}
             className="flex-1 min-w-0 -mx-1 px-1 py-0.5 rounded-[var(--radius-xs)] text-left text-xs text-[var(--text-primary)] leading-relaxed truncate cursor-pointer hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-1.5"
@@ -300,28 +302,28 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
           isSteerMode ? (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25 rounded-full text-[11px] whitespace-nowrap shrink-0">
               <Zap className="w-3 h-3 shrink-0" />
-              <span>干预中</span>
+              <span>{t('chat.queue.steering')}</span>
             </span>
           ) : origin === 'system' ? (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-[var(--bg-surface-2)] text-[var(--text-secondary)] rounded-full text-[11px] whitespace-nowrap shrink-0">
               <Clock className="w-3 h-3 shrink-0" />
-              <span>排队中</span>
+              <span>{t('chat.queue.queuedTag')}</span>
             </span>
           ) : null
         ) : (
           <>
             {isSteerMode ? (
               <span
-                title="steer：当前工具轮结束后处理"
+                title={t('chat.queue.steerHint')}
                 className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25 rounded-full text-[11px] whitespace-nowrap shrink-0"
               >
                 <Zap className="w-3 h-3 shrink-0" />
-                <span>干预中</span>
+                <span>{t('chat.queue.steering')}</span>
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-[var(--bg-surface-2)] text-[var(--text-secondary)] rounded-full text-[11px] whitespace-nowrap shrink-0">
                 <Clock className="w-3 h-3 shrink-0" />
-                <span>排队中</span>
+                <span>{t('chat.queue.queuedTag')}</span>
               </span>
             )}
 
@@ -329,10 +331,10 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
               <Hint
                 label={
                   pending
-                    ? '同步后可编辑'
+                    ? t('chat.queue.editDisabledSync')
                     : editDisabled
-                      ? '请先保存或取消当前正在编辑的排队消息'
-                      : '回填到输入框编辑（可传图/增删文件）'
+                      ? t('chat.queue.editDisabledBusy')
+                      : t('chat.queue.editTooltip')
                 }
               >
                 <button
@@ -340,7 +342,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                   disabled={pending || busyAction || editDisabled || (!onStartEdit && !onSaveEdit)}
                   onClick={() => {
                     if (onStartEdit) {
-                      void runRowAction('编辑排队消息', onStartEdit);
+                      void runRowAction(t('chat.queue.editTitle'), onStartEdit);
                     } else {
                       handleStartEdit();
                     }
@@ -348,47 +350,47 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                   className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] rounded-full disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Pencil className="w-3 h-3 shrink-0" />
-                  <span>编辑</span>
+                  <span>{t('chat.queue.editBtn')}</span>
                 </button>
               </Hint>
             )}
 
             {!isSteerMode && onSteerQueue && (
-              <Hint label="当前轮工具调用结束后立即处理这条消息">
+              <Hint label={t('chat.queue.steerBtnTooltip')}>
                 <button
                   type="button"
                   disabled={pending || busyAction}
-                  onClick={() => void runRowAction('切换干预', onSteerQueue)}
+                  onClick={() => void runRowAction(t('chat.queue.steerAria'), onSteerQueue)}
                   className="px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 rounded-full disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  干预
+                  {t('chat.queue.steerBtn')}
                 </button>
               </Hint>
             )}
 
             {onInterruptQueue && (
-              <Hint label="停掉当前回复，马上执行这条排队消息">
+              <Hint label={t('chat.queue.interruptTooltip')}>
                 <button
                   type="button"
                   disabled={pending || busyAction}
-                  onClick={() => void runRowAction('打断排队消息', onInterruptQueue)}
+                  onClick={() => void runRowAction(t('chat.queue.interruptAria'), onInterruptQueue)}
                   className="px-2 py-0.5 text-[11px] text-amber-800 dark:text-amber-200 hover:bg-amber-500/10 rounded-full disabled:opacity-40 font-medium whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  打断
+                  {t('chat.queue.interruptBtn')}
                 </button>
               </Hint>
             )}
 
             {onCancelQueue && (
-              <Hint label="取消这条消息">
+              <Hint label={t('chat.queue.cancelTooltip')}>
                 <button
                   type="button"
                   disabled={pending || busyAction}
-                  onClick={() => void runRowAction('取消排队消息', onCancelQueue)}
+                  onClick={() => void runRowAction(t('chat.queue.cancelAria'), onCancelQueue)}
                   className="inline-flex items-center px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded-full disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <X className="w-3 h-3 shrink-0" />
-                  <span className="sr-only">取消</span>
+                  <span className="sr-only">{t('chat.queue.cancelBtn')}</span>
                 </button>
               </Hint>
             )}

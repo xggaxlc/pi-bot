@@ -11,6 +11,7 @@
 
 import React, { useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
 import { isSecretVarReference, secretInputMaskStyle, secretInputType } from '../lib/secretInput';
 
 export interface SecretInputProps {
@@ -59,12 +60,14 @@ export const SecretInput: React.FC<SecretInputProps> = ({
   revealed,
   onRevealedChange,
   revealVarRefs = false,
-  toggleLabel = '凭据',
+  toggleLabel,
   hideToggle = false,
   className,
   wrapperClassName = DEFAULT_WRAPPER_CLASS,
   toggleClassName = DEFAULT_TOGGLE_CLASS,
 }) => {
+  const { t } = useI18n();
+  const resolvedToggleLabel = toggleLabel ?? t('dialogs.secretInput.defaultAria');
   const [innerRevealed, setInnerRevealed] = useState(false);
   const shown = revealed ?? innerRevealed;
   const varRef = revealVarRefs && isSecretVarReference(value);
@@ -111,7 +114,7 @@ export const SecretInput: React.FC<SecretInputProps> = ({
           onClick={toggle}
           disabled={disabled}
           aria-pressed={shown}
-          aria-label={`${shown ? '隐藏' : '显示'}${toggleLabel}`}
+          aria-label={t(shown ? 'dialogs.secretInput.hideWithLabel' : 'dialogs.secretInput.showWithLabel', { label: resolvedToggleLabel })}
           className={toggleClassName}
         >
           {shown ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}

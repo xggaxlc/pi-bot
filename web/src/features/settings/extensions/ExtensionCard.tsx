@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
+import { useI18n } from '../../../lib/i18n';
 import { EXTENSION_LOGS_POLL_MS, extensionLogsPollMs } from '../../../lib/pollSchedule';
 import type { ExtensionBackupEntry } from '../../../lib/api';
 import type { BotConfig, ExtensionScope, ExtensionView } from '../../../types';
@@ -9,7 +10,7 @@ import { ExtensionConfigEditor } from './ExtensionConfigEditor';
 import { ExtensionLogsPanel } from './ExtensionLogsPanel';
 import { ExtensionScopeEditor } from './ExtensionScopeEditor';
 import { ExtensionToolsList } from './ExtensionToolsList';
-import { STATUS_BADGE, mergeConfigWithSchema, runtimeLabel, scopeSummary } from './shared';
+import { getExtensionStatusBadge, mergeConfigWithSchema, runtimeLabel, scopeSummary } from './shared';
 
 interface ExtensionCardProps {
   ext: ExtensionView;
@@ -52,6 +53,7 @@ export const ExtensionCard: React.FC<ExtensionCardProps> = ({
   onRequestDelete,
   onConfirmDelete,
 }) => {
+  const { t } = useI18n();
   const [scopeDraft, setScopeDraft] = useState<ExtensionScope>(() => ({
     scope: ext.scope.scope,
     bots: [...(ext.scope.bots ?? [])],
@@ -92,7 +94,7 @@ export const ExtensionCard: React.FC<ExtensionCardProps> = ({
     return () => window.clearInterval(timer);
   }, [showLogs]);
 
-  const statusMeta = STATUS_BADGE[ext.status] ?? STATUS_BADGE.idle;
+  const statusMeta = getExtensionStatusBadge(ext.status, t);
   const handleToggleLogs = () => {
     setShowLogs((prev) => !prev);
   };
@@ -130,11 +132,11 @@ export const ExtensionCard: React.FC<ExtensionCardProps> = ({
             </span>
             {ext.builtin && (
               <span className="text-[10.5px] px-1.5 py-0.5 rounded border bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/25">
-                内置
+                {t('ext.card.builtin')}
               </span>
             )}
             <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
-              {runtimeLabel(ext)}
+              {runtimeLabel(ext, t)}
             </span>
             <span className={`text-[10.5px] px-1.5 py-0.5 rounded border ${statusMeta.cls}`}>
               {statusMeta.label}
@@ -147,25 +149,25 @@ export const ExtensionCard: React.FC<ExtensionCardProps> = ({
 
           {/* Capability chips */}
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10.5px] text-[var(--text-muted)]">
-            <span>范围：{scopeSummary(ext.scope)}</span>
+            <span>{t('ext.card.scopePrefix')}{scopeSummary(ext.scope, t)}</span>
             {ext.tools.length > 0 && (
               <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
-                工具 {ext.tools.length} 个
+                {t('ext.card.toolsCount', { count: ext.tools.length })}
               </span>
             )}
             {ext.ui?.runtimeMetrics && (
               <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
-                运行指标卡
+                {t('ext.card.metricCard')}
               </span>
             )}
             {ext.ui?.messageFooter && (
               <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
-                消息底栏
+                {t('ext.card.footerBar')}
               </span>
             )}
             {ext.ui?.inspectorPanel && (
               <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
-                工作台面板：{ext.ui.inspectorPanel.title}
+                {t('ext.card.inspPanel', { title: ext.ui.inspectorPanel.title })}
               </span>
             )}
           </div>
@@ -192,14 +194,14 @@ export const ExtensionCard: React.FC<ExtensionCardProps> = ({
                 : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
             }`}
           >
-            {ext.enabled ? '已启用' : '启用'}
+            {ext.enabled ? t('ext.card.enabled') : t('ext.card.enable')}
           </button>
           <button
             type="button"
             onClick={onToggleExpand}
             className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
           >
-            {expanded ? '收起' : '配置与日志'}
+            {expanded ? t('ext.card.collapse') : t('ext.card.cfgLogs')}
           </button>
         </div>
       </div>

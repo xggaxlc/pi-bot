@@ -2,6 +2,7 @@ import React from 'react';
 import { RefreshCw } from 'lucide-react';
 import { Button } from '../../ui/Button';
 import type { DesktopSize, WsConnectionState } from './desktopHelpers';
+import { useI18n } from '../../lib/i18n';
 
 export interface DesktopCanvasViewProps {
   canvasRef: React.RefObject<HTMLCanvasElement>;
@@ -30,6 +31,7 @@ export const DesktopCanvasView: React.FC<DesktopCanvasViewProps> = ({
   onBlur,
   onReconnect,
 }) => {
+  const { t } = useI18n();
   return (
     <div className="flex-1 min-h-0 flex items-center justify-center bg-[var(--bg-canvas)] overflow-hidden relative p-1 sm:p-2">
       <canvas
@@ -37,7 +39,7 @@ export const DesktopCanvasView: React.FC<DesktopCanvasViewProps> = ({
         width={desktopSize.width}
         height={desktopSize.height}
         tabIndex={0}
-        aria-label="远程电脑桌面画面"
+        aria-label={t('ws.desktop.canvasAria')}
         style={{ aspectRatio: `${desktopSize.width} / ${desktopSize.height}` }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -57,7 +59,7 @@ export const DesktopCanvasView: React.FC<DesktopCanvasViewProps> = ({
               className="size-3.5 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent-brand)]"
               aria-hidden="true"
             />
-            <span>正在连接桌面画面…</span>
+            <span>{t('ws.desktop.connecting')}</span>
           </div>
         </div>
       )}
@@ -66,12 +68,12 @@ export const DesktopCanvasView: React.FC<DesktopCanvasViewProps> = ({
         <div className="absolute inset-0 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4">
           <div className="max-w-xs w-full rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 text-center space-y-3 shadow-lg">
             <div className="text-sm font-semibold text-[var(--text-primary)]">
-              {wsState === 'error' ? '桌面连接异常' : '桌面连接已断开'}
+              {wsState === 'error' ? t('ws.desktop.connError') : t('ws.desktop.disconnected')}
             </div>
             {wsError && <p className="text-xs text-[var(--text-secondary)] break-words">{wsError}</p>}
             <Button variant="primary" size="sm" onClick={onReconnect}>
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>重新连接</span>
+              <span>{t('ws.desktop.reconnect')}</span>
             </Button>
           </div>
         </div>

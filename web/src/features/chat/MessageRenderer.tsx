@@ -14,6 +14,7 @@ import { thinkingPath } from '../../lib/entryThinking';
 import { patchEntryThinking } from '../../app/appStore';
 import { useCopyFeedback } from './ToolInvocationPanel';
 import { ProcessStepDetailDialog } from './ProcessStepDetailDialog';
+import { t as translate, useI18n } from '../../lib/i18n';
 
 export interface MessageRendererProps {
   content: string;
@@ -168,6 +169,7 @@ function MessageRendererImpl({
 }: MessageRendererProps) {
   // 先取库再用任何 hook：没加载完就在这里挂起（throw promise），不会出现「hooks 只跑了一半」。
   const { ReactMarkdown, remarkPlugins } = readMarkdownRuntime();
+  const { locale, t } = useI18n();
   const {
     mainContent,
     reasoningText,
@@ -212,7 +214,7 @@ function MessageRendererImpl({
         patchEntryThinking(thinkingEntryId, text, thinkingConversationId);
       })
       .catch(() => {
-        if (!cancelled) setThinkingError('思考内容加载失败，请稍后重试');
+        if (!cancelled) setThinkingError(t('chat.md.thinkingFailed'));
       })
       .finally(() => {
         if (!cancelled) setThinkingLoading(false);
@@ -248,7 +250,7 @@ function MessageRendererImpl({
       ),
     // `allBots` is intentionally absent: `botsKey` is its content, and the array identity is unstable by design.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [botsKey, canOpenImage],
+    [botsKey, canOpenImage, locale],
   );
 
   // 原来这里有两个死函数（W-w）：`renderStructuredPrefix` 会用 `/^(\[?[A-Z]\]?)\s+(...)/` 把模型正文的
@@ -270,7 +272,7 @@ function MessageRendererImpl({
               className="inline-flex items-center gap-1.5 py-0.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
             >
               <Sparkles className={`w-3.5 h-3.5 text-amber-500/90 ${thinkingStreaming ? 'animate-spin' : ''}`} />
-              <span className="font-medium">{thinkingStreaming ? '正在深度思考…' : '已完成深度思考'}</span>
+              <span className="font-medium">{thinkingStreaming ? t('chat.md.thinkingInProgress') : t('chat.md.thinkingDone')}</span>
               {thinkingDurationLabel && (
                 <span className="text-[11px] font-normal text-[var(--text-muted)] tabular-nums">
                   · {thinkingDurationLabel}
@@ -281,8 +283,8 @@ function MessageRendererImpl({
             <button
               type="button"
               onClick={() => setThinkZoomOpen(true)}
-              title="放大查看"
-              aria-label="放大查看"
+              title={t('chat.md.enlargeAria')}
+              aria-label={t('chat.md.enlargeAria')}
               className="inline-flex h-5 w-5 items-center justify-center rounded-[var(--radius-xs)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer select-none"
             >
               <Maximize2 className="w-3 h-3" />
@@ -291,7 +293,7 @@ function MessageRendererImpl({
           {thinkOpen && (
             <div className="mt-1.5 ml-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden shadow-xs">
               <div className="flex items-center justify-between gap-2 px-3 py-1 border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_65%,var(--bg-surface))] select-none">
-                <span className="text-[11px] font-medium text-[var(--text-secondary)]">思考内容</span>
+                <span className="text-[11px] font-medium text-[var(--text-secondary)]">{t('chat.md.thinkingHeader')}</span>
                 <div className="flex items-center gap-1">
                   {(reasoningText || fetchedThinking) && (
                     <button
@@ -304,17 +306,17 @@ function MessageRendererImpl({
                       ) : (
                         <Copy className="w-3 h-3" />
                       )}
-                      <span>{copiedKey === 'mr-thinking' ? '已复制' : '复制'}</span>
+                      <span>{copiedKey === 'mr-thinking' ? t('chat.copy.copied') : t('chat.md.copy')}</span>
                     </button>
                   )}
                   <button
                     type="button"
                     onClick={() => setThinkZoomOpen(true)}
-                    aria-label="放大查看"
+                    aria-label={t('chat.md.enlargeAria')}
                     className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                   >
                     <Maximize2 className="w-3 h-3" />
-                    <span>放大</span>
+                    <span>{t('chat.md.enlarge')}</span>
                   </button>
                 </div>
               </div>
@@ -330,13 +332,13 @@ function MessageRendererImpl({
                       }}
                       className="underline text-[var(--accent-brand)] hover:opacity-80 cursor-pointer"
                     >
-                      重试
+                      {t('chat.md.retry')}
                     </button>
                   </span>
                 ) : reasoningText || fetchedThinking
                   ? (reasoningText || fetchedThinking)
                   : thinkingLoading
-                    ? '正在加载思考…'
+                    ? t('chat.md.loadingThinking')
                     : ''}
               </div>
             </div>
@@ -366,7 +368,7 @@ function MessageRendererImpl({
       {showStreamingIndicator && (
         <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] py-1">
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse shrink-0" />
-          <span>处理中…</span>
+          <span>{t('chat.md.processing')}</span>
         </div>
       )}
 
@@ -428,6 +430,7 @@ function buildThemedCodeStyle(baseStyle: Record<string, React.CSSProperties>): R
 const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, value }) => {
   // 只会在 `MessageRenderer` 已经拿到库之后渲染，这里必然是同步返回。
   const { SyntaxHighlighter, codeStyle, resolveCodeLanguage } = readMarkdownRuntime();
+  const { t } = useI18n();
   const themedCodeStyle = useMemo(() => buildThemedCodeStyle(codeStyle), [codeStyle]);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -467,9 +470,9 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
           <FileCode className="w-3.5 h-3.5 text-[var(--text-code-muted,#a8a29e)]" />
           {language || 'code'}
         </span>
-        <Hint label="复制代码">
+        <Hint label={t('chat.md.copyCode')}>
           <button
-            aria-label="复制代码"
+            aria-label={t('chat.md.copyCode')}
             type="button"
             onClick={onCopy}
             className="flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-xs)] text-[11px] hover:bg-white/10 text-[var(--text-code-muted,#a8a29e)] hover:text-[var(--text-code,#e7e5e4)] transition-colors cursor-pointer"
@@ -477,12 +480,12 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
             {copied ? (
               <>
                 <Check className="w-3 h-3 text-[var(--text-code,#e7e5e4)]" />
-                <span className="text-[var(--text-code,#e7e5e4)] font-medium">已复制</span>
+                <span className="text-[var(--text-code,#e7e5e4)] font-medium">{t('chat.copy.copied')}</span>
               </>
             ) : (
               <>
                 <Copy className="w-3 h-3" />
-                <span>复制</span>
+                <span>{t('chat.md.copy')}</span>
               </>
             )}
           </button>
@@ -647,7 +650,7 @@ function buildMarkdownComponents(
         <button
           type="button"
           onClick={() => onOpenImage(safeSrc, altText)}
-          aria-label={altText ? `查看图片 ${altText}` : '查看图片'}
+          aria-label={altText ? translate('chat.md.viewImageAria', { alt: altText }) : translate('chat.md.viewImage')}
           className="inline-block max-w-full align-top cursor-zoom-in"
         >
           {image}

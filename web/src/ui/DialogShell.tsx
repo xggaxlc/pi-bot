@@ -1,6 +1,7 @@
 import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
 import { usePresence } from '../lib/usePresence';
 import { cn } from '../lib/utils';
 
@@ -35,6 +36,7 @@ export const DialogShell: React.FC<DialogShellProps> = ({
   footerClassName,
   hideCloseButton = false,
 }) => {
+  const { t } = useI18n();
   const { present, visible } = usePresence(open, 150);
   if (!present) return null;
 
@@ -82,7 +84,7 @@ export const DialogShell: React.FC<DialogShellProps> = ({
                 <Dialog.Close asChild>
                   <button
                     type="button"
-                    aria-label="关闭弹窗"
+                    aria-label={t('ui.dialog.close')}
                     className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
                   >
                     <X className="h-4 w-4" />

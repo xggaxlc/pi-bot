@@ -9,6 +9,7 @@ import { describeMessageBody, describeTraceKind } from '../../../lib/taskExecuti
 import { HandoffDelegatorMessage } from './HandoffDelegatorMessage';
 import { formatTime } from './handoffDescribe';
 import type { OpenAttachmentLightbox, OpenLightboxImage } from '../useAttachmentLightbox';
+import { useI18n } from '../../../lib/i18n';
 
 /**
  * 执行控制台里的一条执行者输出（助手正文 / 思考 / 投递文件 / 报错）。
@@ -45,6 +46,7 @@ export const HandoffTraceMessage: React.FC<HandoffTraceMessageProps> = ({
   onOpenLightbox,
   onOpenImage,
 }) => {
+  const { t } = useI18n();
   const body = describeMessageBody(entry, { showThinking });
   const attachments = entry.attachments ?? [];
   const hasAttachments = attachments.length > 0;
@@ -52,9 +54,9 @@ export const HandoffTraceMessage: React.FC<HandoffTraceMessageProps> = ({
   if (!body.renderer && !body.error && !hasAttachments) return null;
 
   const isError = Boolean(body.error);
-  const displayName = subagent ? `${executorName} · 分身` : executorName;
+  const displayName = subagent ? `${executorName}${t('chat.handoff.subagentSuffix')}` : executorName;
   const roleTag =
-    entry.role === 'bot-file' ? '投递文件' : entry.role !== 'assistant' ? '反馈消息' : '';
+    entry.role === 'bot-file' ? t('chat.handoff.deliverFile') : entry.role !== 'assistant' ? t('chat.handoff.feedbackMsg') : '';
 
   return (
     <div data-turn-continuation={hideHeader ? 'true' : undefined} className={`flex items-start min-w-0 ${hideHeader ? 'pl-11' : 'gap-3'}`}>
@@ -98,7 +100,7 @@ export const HandoffTraceMessage: React.FC<HandoffTraceMessageProps> = ({
             <div className="min-w-0 max-w-full p-3.5 rounded-[var(--radius-lg)] bg-rose-500/10 border border-rose-500/25 text-rose-900 dark:text-rose-200 space-y-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
                 <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
-                <span>模型调用失败</span>
+                <span>{t('chat.row.modelFailed')}</span>
               </div>
               <div className="text-xs text-rose-800 dark:text-rose-200 font-mono whitespace-pre-wrap break-words bg-rose-500/10 p-2.5 rounded-[var(--radius-md)] border border-rose-500/20">
                 {body.error}

@@ -1,5 +1,6 @@
 import React from 'react';
 import { Bell, BellOff, FolderPlus, Plus, Settings } from 'lucide-react';
+import { useI18n } from '../../lib/i18n';
 import { Hint } from '../../components/Tooltip';
 import { cn } from '../../lib/utils';
 import type { SettingsTab } from '../../store/route';
@@ -27,7 +28,9 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
   onOpenSettings,
   onCloseMobile,
   versionButton,
-}) => (
+}) => {
+  const { t } = useI18n();
+  return (
   <div
     className={cn(
       'p-2.5 pb-[calc(0.625rem_+_env(safe-area-inset-bottom,0px))] border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar,var(--bg-surface))] space-y-2',
@@ -39,9 +42,9 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
         <ThemeSwitcher variant="compact" size="xs" />
 
         <div className="flex items-center gap-0.5 text-[var(--text-muted)]">
-          <Hint label="新建分组">
+          <Hint label={t('sidebar.footer.newGroup')}>
             <button
-              aria-label="新建分组"
+              aria-label={t('sidebar.footer.newGroup')}
               type="button"
               onClick={() => {
                 onCreateGroup();
@@ -52,9 +55,9 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
               <FolderPlus className="w-3.5 h-3.5" />
             </button>
           </Hint>
-          <Hint label="新建智能体">
+          <Hint label={t('sidebar.footer.newBot')}>
             <button
-              aria-label="新建智能体"
+              aria-label={t('sidebar.footer.newBot')}
               type="button"
               onClick={() => {
                 onCreateBot();
@@ -80,9 +83,9 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
               {notifActive ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
             </button>
           </Hint>
-          <Hint label="平台与模型设置">
+          <Hint label={t('sidebar.footer.settings')}>
             <button
-              aria-label="平台与模型设置"
+              aria-label={t('sidebar.footer.settings')}
               type="button"
               onClick={() => {
                 onOpenSettings();
@@ -122,9 +125,9 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
               {notifActive ? <Bell className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
             </button>
           </Hint>
-          <Hint label="平台与模型设置" side="right">
+          <Hint label={t('sidebar.footer.settings')} side="right">
             <button
-              aria-label="平台与模型设置"
+              aria-label={t('sidebar.footer.settings')}
               type="button"
               onClick={() => onOpenSettings()}
               className="p-1.5 rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
@@ -136,4 +139,5 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
       )}
     </div>
   </div>
-);
+  );
+};

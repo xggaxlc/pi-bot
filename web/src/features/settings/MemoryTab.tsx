@@ -3,6 +3,7 @@ import { AlertCircle, RefreshCw } from 'lucide-react';
 import { getBotThreadId, getMemoryJournal, getMemoryScope } from '../../lib/api';
 import { memoryBodyLength, parseMemoryMeta } from '../../lib/memoryMeta';
 import type { MemoryEntryMeta } from '../../lib/memoryMeta';
+import { t as translate, useI18n } from '../../lib/i18n';
 
 /**
  * W-l 记忆页（R-10 段 2 / D216）：设置里的一个页签，**只读**。
@@ -106,11 +107,13 @@ const SOURCE_LABELS: Record<string, string> = {
 function sourceText(src?: string): string {
   const value = (src ?? '').trim();
   if (!value) return '—';
-  const known = SOURCE_LABELS[value];
-  if (known) return known;
-  if (value.startsWith('task/')) return `任务 ${value.slice('task/'.length)}`;
-  if (value.startsWith('subagent/')) return `分身 ${value.slice('subagent/'.length)}`;
-  if (value.startsWith('routine/')) return `定时 ${value.slice('routine/'.length)}`;
+  if (value === 'ui') return translate('settings.memory.srcUi');
+  if (value === 'tool') return translate('settings.memory.srcTool');
+  if (value === 'review' || value === 'flush') return translate('settings.memory.srcReview');
+  if (value === 'dm') return translate('settings.memory.srcDm');
+  if (value.startsWith('task/')) return translate('settings.memory.srcTask', { id: value.slice('task/'.length) });
+  if (value.startsWith('subagent/')) return translate('settings.memory.srcSubagent', { id: value.slice('subagent/'.length) });
+  if (value.startsWith('routine/')) return translate('settings.memory.srcRoutine', { id: value.slice('routine/'.length) });
   return value;
 }
 
@@ -126,7 +129,9 @@ const RELOAD_BUTTON =
   'inline-flex items-center gap-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed cursor-pointer transition-colors';
 
 /** 一条 L1 条目：`day · src [已固定] … 字符数` + 剥掉注释之后的正文。 */
-const MemoryEntryRow: React.FC<{ entry: MemoryEntryView }> = ({ entry }) => (
+const MemoryEntryRow: React.FC<{ entry: MemoryEntryView }> = ({ entry }) => {
+  const { t } = useI18n();
+  return (
   <li className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2" data-testid="memory-entry">
     <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
       <span className="tabular-nums" data-testid="memory-entry-day">
@@ -139,32 +144,34 @@ const MemoryEntryRow: React.FC<{ entry: MemoryEntryView }> = ({ entry }) => (
           className="rounded border border-amber-500/25 bg-amber-500/15 px-1.5 text-[10px] text-amber-700 dark:text-amber-300"
           data-testid="memory-entry-pin"
         >
-          已固定
+          {t('settings.memory.pinned')}
         </span>
       )}
       <span className="ml-auto tabular-nums text-[var(--text-muted)]" data-testid="memory-entry-chars">
-        {entry.chars} 字
+        {t('settings.memory.charsShort', { count: entry.chars })}
       </span>
     </div>
     <p className="mt-1 whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-[var(--text-primary)]">{entry.body}</p>
   </li>
-);
+  );
+};
 
 /**
  * 纯展示层：三态进、HTML 出（没有 effect、不发请求，SSR 能直接渲染）。连服务的是 {@link MemoryTab}。
  */
 export const MemoryTabView: React.FC<MemoryTabViewProps> = ({ state, botName, onReload }) => {
+  const { t } = useI18n();
   const journal = useMemo(
     () => sortJournalByDayDesc(state.status === 'ready' ? state.journal : []),
     [state],
   );
 
-  const who = botName ? `${botName} 的记忆` : '这个 Bot 的记忆';
+  const who = botName ? t('settings.memory.ownerNamed', { name: botName }) : t('settings.memory.ownerAnon');
 
   if (state.status === 'loading') {
     return (
       <p className="text-[11.5px] text-[var(--text-muted)]" data-testid="memory-loading">
-        正在读记忆…
+        {t('settings.memory.loading')}
       </p>
     );
   }
@@ -177,7 +184,7 @@ export const MemoryTabView: React.FC<MemoryTabViewProps> = ({ state, botName, on
         {onReload && (
           <button type="button" onClick={onReload} className={RELOAD_BUTTON}>
             <RefreshCw className="w-3 h-3" />
-            重新读取
+            {t('settings.reload')}
           </button>
         )}
       </div>
@@ -188,18 +195,18 @@ export const MemoryTabView: React.FC<MemoryTabViewProps> = ({ state, botName, on
 
   return (
     <div className="space-y-4" data-testid="memory-tab">
-      <p className="text-[11px] text-[var(--text-secondary)]">{who}：上方为长期记住的核心记忆，下方是按天记录的工作日志。</p>
+      <p className="text-[11px] text-[var(--text-secondary)]">{t('settings.memory.intro', { who })}</p>
 
       <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5" data-testid="memory-profile">
         <header className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-          <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)]">核心记忆</h3>
+          <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)]">{t('settings.memory.coreTitle')}</h3>
           <span className="tabular-nums text-[11px] text-[var(--text-muted)]" data-testid="memory-profile-chars">
-            {profile.chars} / {profile.limit} 字符
+            {t('settings.memory.charsCap', { used: profile.chars, limit: profile.limit })}
           </span>
           {onReload && (
             <button type="button" onClick={onReload} className={`ml-auto ${RELOAD_BUTTON}`}>
               <RefreshCw className="w-3 h-3" />
-              重新读取
+              {t('settings.reload')}
             </button>
           )}
         </header>
@@ -208,7 +215,7 @@ export const MemoryTabView: React.FC<MemoryTabViewProps> = ({ state, botName, on
         </p>
         {profile.entries.length === 0 ? (
           <p className="mt-2 text-[11.5px] text-[var(--text-secondary)]" data-testid="memory-profile-empty">
-            这个 Bot 还没有保存的核心记忆。专题笔记索引不计入字数上限。
+            {t('settings.memory.coreEmpty')}
           </p>
         ) : (
           <ul className="mt-2.5 space-y-1.5">
@@ -221,21 +228,21 @@ export const MemoryTabView: React.FC<MemoryTabViewProps> = ({ state, botName, on
 
       <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5" data-testid="memory-journal">
         <header className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-          <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)]">每日工作日志</h3>
+          <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)]">{t('settings.memory.journalTitle')}</h3>
           {journal.length > 0 && (
             <span className="tabular-nums text-[11px] text-[var(--text-muted)]" data-testid="memory-journal-count">
-              {journal.length} 天
+              {t('settings.memory.daysCount', { count: journal.length })}
             </span>
           )}
         </header>
         {journal.length === 0 ? (
           <div className="mt-2" data-testid="memory-journal-empty">
             <p className="text-[11.5px] text-[var(--text-secondary)]">
-              工作日志还是空的 —— 这个 Bot 还没有写过任何一天的记录。保存记忆、完成任务或定时执行后会自动记录于此。
+              {t('settings.memory.journalEmpty')}
             </p>
             {state.journalDir && (
               <p className="mt-1 truncate text-[10.5px] text-[var(--text-muted)]" title={state.journalDir}>
-                存储目录：{state.journalDir}
+                {t('settings.memory.storageDir', { dir: state.journalDir })}
               </p>
             )}
           </div>
@@ -247,7 +254,7 @@ export const MemoryTabView: React.FC<MemoryTabViewProps> = ({ state, botName, on
                   {day.day}
                 </h4>
                 {day.lines.length === 0 ? (
-                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">这一天暂无记录。</p>
+                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">{t('settings.memory.dayEmpty')}</p>
                 ) : (
                   <ul className="mt-1 space-y-0.5">
                     {day.lines.map((line, index) => (
@@ -297,7 +304,7 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({ botId, botName }) => {
 
   const load = useCallback(async () => {
     if (!botId) {
-      setState({ status: 'error', message: '先选一个 Bot，再看它的记忆。' });
+      setState({ status: 'error', message: translate('settings.memory.selectBotFirst') });
       return;
     }
     setState({ status: 'loading' });
@@ -319,7 +326,7 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({ botId, botName }) => {
         journal: journal.days,
       });
     } catch (error) {
-      setState({ status: 'error', message: error instanceof Error ? error.message : '读取记忆失败' });
+      setState({ status: 'error', message: error instanceof Error ? error.message : translate('settings.memory.loadFailed') });
     }
   }, [botId]);
 

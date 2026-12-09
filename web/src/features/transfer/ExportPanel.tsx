@@ -6,12 +6,12 @@ import { exportBotsZip } from './api';
 import { saveBlob } from './download';
 import {
   applyConversationRange,
-  CONVERSATION_RANGE_OPTIONS,
+  getConversationRangeOptions,
   conversationRangeOf,
   exportBarHint,
   exportButtonLabel,
   exportDisabledReason,
-  EXPORT_INCLUDE_OPTIONS,
+  getExportIncludeOptions,
   initialExportState,
   invertSelected,
   selectAllIds,
@@ -21,6 +21,7 @@ import {
   type TransferIncludeToggleKey,
 } from './logic';
 import type { ConversationRangePreset, ExportPanelState } from './types';
+import { useI18n } from '../../lib/i18n';
 
 /**
  * 导出面板（规格 §5）：Bot 多选（全选 / 反选）+ 记忆 / 技能 / 会话三项 + 导出按钮。
@@ -52,6 +53,7 @@ export const ExportPanelView: React.FC<ExportPanelViewProps> = ({
 }) => {
   const botIds = new Set(bots.map((bot) => bot.id));
   const chosen = state.selectedIds.filter((id) => botIds.has(id));
+  const { t } = useI18n();
   const selected = new Set(chosen);
   const pending = state.status === 'pending';
   const disabledReason = exportDisabledReason({
@@ -66,16 +68,16 @@ export const ExportPanelView: React.FC<ExportPanelViewProps> = ({
       className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-xs)]"
     >
       <div className="px-4 pt-4 pb-2">
-        <h3 className="text-xs font-semibold text-[var(--text-primary)]">导出 Bot</h3>
+        <h3 className="text-xs font-semibold text-[var(--text-primary)]">{t('transfer.export.title')}</h3>
         <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
-          勾选要搬走的 Bot，导出一个 zip。包里有 SOUL、记忆、私有技能与 DM 主对话；
-          <span className="text-[var(--text-secondary)]">不含附件文件、权限设置与 USER.md</span>。
+          {t('transfer.export.desc')}
+          <span className="text-[var(--text-secondary)]">{t('transfer.export.excludes')}</span>.
         </p>
       </div>
 
       {bots.length === 0 ? (
         <p data-testid="transfer-export-empty" className="px-4 pb-4 text-[11px] text-[var(--text-muted)]">
-          当前没有可导出的 Bot。
+          {t('transfer.export.empty')}
         </p>
       ) : (
         <>
@@ -93,7 +95,7 @@ export const ExportPanelView: React.FC<ExportPanelViewProps> = ({
                 disabled={pending}
                 className="cursor-pointer rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
               >
-                全选
+                {t('transfer.export.selectAll')}
               </button>
               <button
                 type="button"
@@ -101,7 +103,7 @@ export const ExportPanelView: React.FC<ExportPanelViewProps> = ({
                 disabled={pending}
                 className="cursor-pointer rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
               >
-                反选
+                {t('transfer.export.invert')}
               </button>
             </div>
           </div>
@@ -135,7 +137,7 @@ export const ExportPanelView: React.FC<ExportPanelViewProps> = ({
       )}
 
       <div className="space-y-2 px-4 pt-3 pb-3">
-        {EXPORT_INCLUDE_OPTIONS.map((option) => (
+        {getExportIncludeOptions().map((option) => (
           <div key={option.key} className="space-y-1.5">
             <label className="flex cursor-pointer items-start gap-2">
               <input
@@ -153,16 +155,16 @@ export const ExportPanelView: React.FC<ExportPanelViewProps> = ({
             </label>
             {option.key === 'conversations' && state.include.conversations && onChangeConversationRange && (
               <div className="ml-5 flex items-center gap-2">
-                <span className="text-[10.5px] text-[var(--text-muted)]">导出范围</span>
+                <span className="text-[10.5px] text-[var(--text-muted)]">{t('transfer.export.rangeLabel')}</span>
                 <select
                   data-testid="transfer-conversation-range"
-                  aria-label="会话导出范围"
+                  aria-label={t('transfer.export.rangeAria')}
                   disabled={pending}
                   value={conversationRangeOf(state.include)}
                   onChange={(e) => onChangeConversationRange(e.target.value as ConversationRangePreset)}
                   className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-brand)] focus:outline-none"
                 >
-                  {CONVERSATION_RANGE_OPTIONS.map((opt) => (
+                  {getConversationRangeOptions().map((opt) => (
                     <option key={opt.value} value={opt.value}>
                       {opt.label}
                     </option>
@@ -196,7 +198,7 @@ export const ExportPanelView: React.FC<ExportPanelViewProps> = ({
         >
           <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span className="min-w-0 break-all">
-            已生成 {state.downloadedAs}，下载已开始。若浏览器没有反应，请允许本站下载文件后重试。
+            {t('transfer.export.downloaded', { name: state.downloadedAs })}
           </span>
         </p>
       )}

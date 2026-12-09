@@ -1,6 +1,7 @@
 import React, { useSyncExternalStore } from 'react';
 import { AlertCircle, BarChart3, Loader2, RefreshCw } from 'lucide-react';
 import { fetchAcpAgentUsage } from '../lib/api';
+import { t, useI18n } from '../lib/i18n';
 import type { AcpUsageBucketView, AcpUsageView } from '../types';
 
 export interface AcpUsageState {
@@ -58,7 +59,7 @@ export async function triggerAcpUsageFetch(agentId: string): Promise<void> {
         usageStore.set(agentId, {
           loading: false,
           usage: prev.usage,
-          error: res.error || '查询订阅额度失败',
+          error: res.error || t('dialogs.acpQuota.failed'),
         });
       }
     })
@@ -66,7 +67,7 @@ export async function triggerAcpUsageFetch(agentId: string): Promise<void> {
       usageStore.set(agentId, {
         loading: false,
         usage: prev.usage,
-        error: err instanceof Error ? err.message : '查询订阅额度失败',
+        error: err instanceof Error ? err.message : t('dialogs.acpQuota.failed'),
       });
     })
     .finally(() => {
@@ -100,8 +101,8 @@ export function formatQuotaPercent(fraction: number): string {
 
 export function formatQuotaWindowLabel(bucket: Pick<AcpUsageBucketView, 'window' | 'name'>): string {
   const win = (bucket.window || '').trim().toLowerCase();
-  if (win === '5h' || win === '5_hour') return '5 小时剩余';
-  if (win === 'weekly' || win === 'week' || win === '7d') return '每周剩余';
+  if (win === '5h' || win === '5_hour') return t('dialogs.acpQuota.win5h');
+  if (win === 'weekly' || win === 'week' || win === '7d') return t('dialogs.acpQuota.winWeekly');
   return bucket.name;
 }
 
@@ -113,26 +114,26 @@ export function formatQuotaResetCountdown(
   const targetMs = Date.parse(resetTime);
   if (!Number.isFinite(targetMs)) return null;
   const diffMs = targetMs - nowMs;
-  if (diffMs <= 60_000) return '即将刷新';
+  if (diffMs <= 60_000) return t('dialogs.acpQuota.resetSoon');
   const totalMinutes = Math.ceil(diffMs / 60_000);
-  if (totalMinutes < 60) return `${totalMinutes} 分钟后刷新`;
+  if (totalMinutes < 60) return t('dialogs.acpQuota.resetMin', { m: totalMinutes });
   const totalHours = Math.floor(totalMinutes / 60);
   const remMinutes = totalMinutes % 60;
   if (totalHours < 24) {
-    return remMinutes > 0 ? `${totalHours} 小时 ${remMinutes} 分钟后刷新` : `${totalHours} 小时后刷新`;
+    return remMinutes > 0 ? t('dialogs.acpQuota.resetHourMin', { h: totalHours, m: remMinutes }) : t('dialogs.acpQuota.resetHour', { h: totalHours });
   }
   const days = Math.floor(totalHours / 24);
   const remHours = totalHours % 24;
-  return remHours > 0 ? `${days} 天 ${remHours} 小时后刷新` : `${days} 天后刷新`;
+  return remHours > 0 ? t('dialogs.acpQuota.resetDayHour', { d: days, h: remHours }) : t('dialogs.acpQuota.resetDay', { d: days });
 }
 
 export function formatQuotaCheckedAgo(checkedAt: number, nowMs = Date.now()): string {
   const diffSec = Math.max(0, Math.floor((nowMs - checkedAt) / 1000));
-  if (diffSec < 60) return '刚刚';
+  if (diffSec < 60) return t('dialogs.acpQuota.justNow');
   const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${mins} 分钟前`;
+  if (mins < 60) return t('dialogs.acpQuota.minsAgo', { m: mins });
   const hours = Math.floor(mins / 60);
-  return `${hours} 小时前`;
+  return t('dialogs.acpQuota.hoursAgo', { h: hours });
 }
 
 export function quotaBarColorClass(fraction: number): string {
@@ -154,6 +155,7 @@ export const AcpUsageQuota: React.FC<AcpUsageQuotaProps> = ({
   variant = 'inspector',
   initialState,
 }) => {
+  const { t } = useI18n();
   const subscribedState = useAcpUsageState(agentId);
   const state = initialState ?? subscribedState;
   const { loading, usage, error } = state;
@@ -205,7 +207,7 @@ export const AcpUsageQuota: React.FC<AcpUsageQuotaProps> = ({
         {loading && !usage && (
           <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
             <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-            <span>正在查询订阅额度…</span>
+            <span>{t('dialogs.acpQuota.querying')}</span>
           </div>
         )}
         {error && (
@@ -217,7 +219,7 @@ export const AcpUsageQuota: React.FC<AcpUsageQuotaProps> = ({
         {usage && usage.groups.length > 0 && (
           <div className="space-y-2">
             <div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
-              <span>订阅额度{singleGroupName ? ` · ${singleGroupName}` : ''}</span>
+              <span>{t('dialogs.acpQuota.title')}{singleGroupName ? ` · ${singleGroupName}` : ''}</span>
               <span>{formatQuotaCheckedAgo(usage.checkedAt)}</span>
             </div>
             <div className="space-y-2.5">
@@ -244,7 +246,7 @@ export const AcpUsageQuota: React.FC<AcpUsageQuotaProps> = ({
         <span className="flex items-center gap-1 text-[var(--text-secondary)] font-medium min-w-0">
           <BarChart3 className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
           <span className="truncate">
-            订阅额度{singleGroupName ? ` · ${singleGroupName}` : ''}
+            {t('dialogs.acpQuota.title')}{singleGroupName ? ` · ${singleGroupName}` : ''}
           </span>
         </span>
 
@@ -252,16 +254,16 @@ export const AcpUsageQuota: React.FC<AcpUsageQuotaProps> = ({
           <button
             type="button"
             onClick={() => void triggerAcpUsageFetch(agentId)}
-            aria-label="查看订阅额度"
+            aria-label={t('dialogs.acpQuota.checkAria')}
             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors shrink-0 cursor-pointer"
           >
             <RefreshCw className="w-2.5 h-2.5 shrink-0" />
-            <span>查看额度</span>
+            <span>{t('dialogs.acpQuota.checkBtn')}</span>
           </button>
         ) : loading ? (
           <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--text-muted)] shrink-0">
             <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-            <span>查询中</span>
+            <span>{t('dialogs.acpQuota.checking')}</span>
           </span>
         ) : (
           <div className="flex items-center gap-1.5 shrink-0">
@@ -273,8 +275,8 @@ export const AcpUsageQuota: React.FC<AcpUsageQuotaProps> = ({
             <button
               type="button"
               onClick={() => void triggerAcpUsageFetch(agentId)}
-              aria-label="刷新订阅额度"
-              title="刷新订阅额度"
+              aria-label={t('dialogs.acpQuota.refreshAria')}
+              title={t('dialogs.acpQuota.refreshAria')}
               className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
             >
               <RefreshCw className="w-3 h-3" />
@@ -291,7 +293,7 @@ export const AcpUsageQuota: React.FC<AcpUsageQuotaProps> = ({
       )}
 
       {usage && usage.groups.length === 0 && (
-        <div className="text-[11px] text-[var(--text-muted)]">当前账号暂无可展示的额度分组</div>
+        <div className="text-[11px] text-[var(--text-muted)]">{t('dialogs.acpQuota.empty')}</div>
       )}
 
       {usage && usage.groups.length > 0 && (

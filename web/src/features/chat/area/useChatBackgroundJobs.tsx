@@ -4,6 +4,7 @@ import { ModalSkeleton } from '../../../ui/ModalSkeleton';
 import type { BackgroundJobView, LiveStateView } from '../../../types';
 import { BackgroundJobsPanel } from './BackgroundJobsPanel';
 import { useBackgroundJobActions } from './useBackgroundJobActions';
+import { useI18n } from '../../../lib/i18n';
 
 const BackgroundJobLogModal = lazy(() =>
   import('./BackgroundJobLogModal').then((m) => ({ default: m.BackgroundJobLogModal })),
@@ -24,6 +25,7 @@ export function useChatBackgroundJobs(
   conversationId: string | null,
   liveState: LiveStateView | null | undefined,
 ) {
+  const { t } = useI18n();
   const bgJobs = useBackgroundJobActions(
     conversationId || liveState?.conversationId || null,
     liveState?.backgroundJobs,
@@ -34,8 +36,8 @@ export function useChatBackgroundJobs(
       <BackgroundJobsPanel {...bgJobs.panelProps} key={`bg-${conversationId ?? ''}`} />
     ) : null,
     modal: bgJobs.modalProps.open ? (
-      <ErrorBoundary title="后台命令日志加载异常">
-        <Suspense fallback={<ModalSkeleton label="正在加载后台命令日志…" />}>
+      <ErrorBoundary title="dialogs.eb.bgLog">
+        <Suspense fallback={<ModalSkeleton label={t('chat.bg.loadingLogModal')} />}>
           <BackgroundJobLogModal {...bgJobs.modalProps} />
         </Suspense>
       </ErrorBoundary>

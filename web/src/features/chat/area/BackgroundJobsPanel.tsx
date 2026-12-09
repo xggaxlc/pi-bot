@@ -3,37 +3,38 @@ import { ChevronDown, FileText, Loader2, Square, Terminal } from 'lucide-react';
 import { subscribeElapsedMinuteTick } from '../../../lib/liveClock';
 import { cn } from '../../../lib/utils';
 import type { BackgroundJobStatus, BackgroundJobView } from '../../../types';
+import { t as translate, useI18n } from '../../../lib/i18n';
 
 export function bgJobStatusMeta(status: BackgroundJobStatus): { label: string; className: string } {
   switch (status) {
     case 'running':
       return {
-        label: '运行中',
+        label: translate('chat.bg.status.running'),
         className: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
       };
     case 'completed':
       return {
-        label: '已完成',
+        label: translate('chat.bg.status.completed'),
         className: 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25',
       };
     case 'failed':
       return {
-        label: '执行失败',
+        label: translate('chat.bg.status.failed'),
         className: 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25',
       };
     case 'timeout':
       return {
-        label: '执行超时',
+        label: translate('chat.bg.status.timeout'),
         className: 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25',
       };
     case 'cancelled':
       return {
-        label: '已终止',
+        label: translate('chat.bg.status.cancelled'),
         className: 'bg-zinc-500/12 text-[var(--text-secondary)] border-[var(--border-subtle)]',
       };
     case 'interrupted':
       return {
-        label: '重启中断',
+        label: translate('chat.bg.status.interrupted'),
         className: 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25',
       };
   }
@@ -50,18 +51,22 @@ export interface BackgroundJobsPanelProps {
 
 export function formatBgJobElapsed(ms: number, options?: { minuteGranularity?: boolean }): string {
   const minuteGranularity = Boolean(options?.minuteGranularity);
-  if (!Number.isFinite(ms) || ms < 0) return minuteGranularity ? '<1 分钟' : '0 秒';
+  if (!Number.isFinite(ms) || ms < 0) {
+    return minuteGranularity ? translate('chat.bg.ltMin') : translate('chat.bg.zeroSec');
+  }
   const secs = Math.floor(ms / 1000);
-  if (secs < 60) return minuteGranularity ? '<1 分钟' : `${secs} 秒`;
+  if (secs < 60) {
+    return minuteGranularity ? translate('chat.bg.ltMin') : translate('chat.bg.secs', { s: secs });
+  }
   const mins = Math.floor(secs / 60);
   const remSecs = secs % 60;
   if (mins < 60) {
-    if (minuteGranularity || remSecs === 0) return `${mins} 分钟`;
-    return `${mins} 分 ${remSecs} 秒`;
+    if (minuteGranularity || remSecs === 0) return translate('chat.bg.mins', { m: mins });
+    return translate('chat.bg.minSecs', { m: mins, s: remSecs });
   }
   const hours = Math.floor(mins / 60);
   const remMins = mins % 60;
-  return remMins > 0 ? `${hours} 小时 ${remMins} 分` : `${hours} 小时`;
+  return remMins > 0 ? translate('chat.bg.hourMins', { h: hours, m: remMins }) : translate('chat.bg.hours', { h: hours });
 }
 
 export function formatBgJobBytes(bytes: number): string {
@@ -88,6 +93,7 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
   onStopJob,
   onOpenLogs,
 }) => {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [tickNow, setTickNow] = useState(() => controlledNowMs ?? Date.now());
   const [pendingId, setPendingId] = useState<string | null>(null);
@@ -135,7 +141,7 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
   const first = running[0]!;
   const busy = pendingId !== null;
   const elapsed = formatBgJobElapsed(Math.max(0, nowMs - first.startedAt), { minuteGranularity: true });
-  const envTag = first.envId === 'local' || !first.envId ? '本机' : `ssh:${first.envId}`;
+  const envTag = first.envId === 'local' || !first.envId ? t('chat.workspace.local') : `ssh:${first.envId}`;
 
   const handleStop = async (id: string) => {
     if (!onStopJob || busy) return;
@@ -145,7 +151,7 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
       await onStopJob(id);
     } catch (err: unknown) {
       if (mountedRef.current) {
-        setError(err instanceof Error ? err.message : '终止后台命令失败');
+        setError(err instanceof Error ? err.message : t('chat.bg.stopFailed'));
       }
     } finally {
       if (mountedRef.current) {
@@ -168,7 +174,7 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
           onClick={() => setExpanded((prev) => !prev)}
           data-bg-jobs-toggle=""
           aria-expanded={expanded}
-          aria-label={expanded ? '收起后台命令' : '展开后台命令'}
+          aria-label={expanded ? t('chat.bg.collapseAria') : t('chat.bg.expandAria')}
           className="flex items-center justify-between gap-2 min-w-0 flex-1 text-left cursor-pointer select-none rounded-[var(--radius-sm)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
         >
           <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -178,7 +184,7 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
                 data-bg-jobs-title=""
                 className="text-[11.5px] font-semibold text-[var(--text-secondary)] whitespace-nowrap"
               >
-                后台运行{total > 1 ? ` ${total}` : ''}
+                {t('chat.bg.panelTitle')}{total > 1 ? ` ${total}` : ''}
               </span>
             </div>
 
@@ -187,7 +193,7 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10.5px] font-medium tabular-nums bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 whitespace-nowrap shrink-0"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-              <span>已运行 {elapsed}</span>
+              <span>{t('chat.bg.ranFor', { time: elapsed })}</span>
               <span className="hidden sm:inline opacity-75">· {envTag}</span>
             </span>
 
@@ -203,7 +209,7 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
           </div>
 
           <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] px-2 py-1 rounded-[var(--radius-xs)] transition-colors shrink-0 whitespace-nowrap">
-            <span>{expanded ? '收起' : total > 1 ? '查看全部' : '详情'}</span>
+            <span>{expanded ? t('chat.row.collapse') : total > 1 ? t('chat.followup.viewAll') : t('chat.row.detailBtn')}</span>
             <ChevronDown
               className={cn('w-3.5 h-3.5 transition-transform duration-200', expanded && 'rotate-180')}
             />
@@ -218,7 +224,7 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
             className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-[var(--radius-xs)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
           >
             <FileText className="w-3 h-3" />
-            <span>日志</span>
+            <span>{t('chat.bg.logBtn')}</span>
           </button>
         ) : null}
 
@@ -228,11 +234,11 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
             disabled={busy}
             onClick={() => void handleStop(first.id)}
             data-bg-jobs-quick-stop=""
-            aria-label={`终止后台命令：${first.label}`}
+            aria-label={t('chat.bg.stopNamedAria', { label: first.label })}
             className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-[var(--radius-xs)] text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-50"
           >
             {pendingId === first.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Square className="w-3 h-3" />}
-            <span>终止</span>
+            <span>{t('chat.bg.terminate')}</span>
           </button>
         ) : null}
       </div>
@@ -253,7 +259,7 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
         >
           {running.map((item) => {
             const itemElapsed = formatBgJobElapsed(Math.max(0, nowMs - item.startedAt), { minuteGranularity: true });
-            const itemEnv = item.envId === 'local' || !item.envId ? '本机' : `ssh:${item.envId}`;
+            const itemEnv = item.envId === 'local' || !item.envId ? t('chat.workspace.local') : `ssh:${item.envId}`;
             const tailLine = lastLineOf(item.tailPreview);
             const itemBusy = pendingId === item.id;
             return (
@@ -264,12 +270,12 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] tabular-nums">
-                    <span className="font-medium text-emerald-700 dark:text-emerald-300">已运行 {itemElapsed}</span>
+                    <span className="font-medium text-emerald-700 dark:text-emerald-300">{t('chat.bg.ranFor', { time: itemElapsed })}</span>
                     <span className="text-[var(--text-muted)]">· {itemEnv}</span>
                     {item.outputBytes > 0 ? (
                       <span className="text-[var(--text-muted)]">· {formatBgJobBytes(item.outputBytes)}</span>
                     ) : null}
-                    {item.daemon ? <span className="text-[var(--text-muted)]">· 常驻</span> : null}
+                    {item.daemon ? <span className="text-[var(--text-muted)]">{t('chat.bg.daemonTag')}</span> : null}
                   </div>
                   <p className="text-xs font-medium text-[var(--text-primary)] truncate">{item.label}</p>
                   <p className="text-[11px] font-mono text-[var(--text-muted)] truncate">
@@ -286,7 +292,7 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <FileText className="w-3 h-3" />
-                      <span>日志</span>
+                      <span>{t('chat.bg.logBtn')}</span>
                     </button>
                   ) : null}
                   {onStopJob ? (
@@ -295,11 +301,11 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
                       disabled={busy}
                       onClick={() => void handleStop(item.id)}
                       data-bg-job-stop={item.id}
-                      aria-label={`终止后台命令：${item.label}`}
+                      aria-label={t('chat.bg.stopNamedAria', { label: item.label })}
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
                     >
                       {itemBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Square className="w-3 h-3" />}
-                      <span>终止</span>
+                      <span>{t('chat.bg.terminate')}</span>
                     </button>
                   ) : null}
                 </div>

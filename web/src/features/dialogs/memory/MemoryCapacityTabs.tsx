@@ -3,6 +3,7 @@ import { BookOpen, FileText, History, Plus } from 'lucide-react';
 import type { MemoryScope } from '../../../lib/api';
 import { Button } from '../../../ui/Button';
 import { cn, type ModalTab } from './memoryHelpers';
+import { useI18n } from '../../../lib/i18n';
 
 interface MemoryCapacityTabsProps {
   scope: MemoryScope;
@@ -34,29 +35,31 @@ export const MemoryCapacityTabs: React.FC<MemoryCapacityTabsProps> = ({
   onTabChange,
   onToggleRawMode,
   onStartAddEntry,
-}) => (
+}) => {
+  const { t } = useI18n();
+  return (
   <div className="px-3.5 sm:px-5 pt-3 pb-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-2.5 shrink-0">
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <span className="font-medium text-[var(--text-primary)]">
-            {scope === 'bot' ? '常用记忆（当前 Bot 独享）' : '全局偏好（所有 Bot 共享）'}
+            {scope === 'bot' ? t('dialogs.memory.scopeBot') : t('dialogs.memory.scopeUser')}
           </span>
           {nearCap && (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25">
-              <span>容量快满了，建议合并相似条目或移入专题笔记</span>
+              <span>{t('dialogs.memory.capWarn')}</span>
             </span>
           )}
         </div>
         <div className="font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
           <span className="font-semibold text-[var(--text-primary)]">{used}</span>
           <span className="text-[var(--text-muted)] mx-0.5">/</span>
-          <span>{limit} 字符</span>
+          <span>{limit} {t('dialogs.memory.chars')}</span>
           <span className="text-[var(--text-muted)] ml-1">({pct}%)</span>
           <span className="text-[var(--border-strong)] mx-1.5">·</span>
-          <span>{entriesCount} 条</span>
+          <span>{t('dialogs.memory.entriesCount', { count: entriesCount })}</span>
           <span className="text-[var(--border-strong)] mx-1.5">·</span>
-          <span>{topicsCount} 篇专题</span>
+          <span>{t('dialogs.memory.topicsCount', { count: topicsCount })}</span>
         </div>
       </div>
 
@@ -81,7 +84,7 @@ export const MemoryCapacityTabs: React.FC<MemoryCapacityTabsProps> = ({
           )}
         >
           <BookOpen className="size-3.5" />
-          <span>核心记忆 ({entriesCount})</span>
+          <span>{t('dialogs.memory.tabEntries', { count: entriesCount })}</span>
         </button>
         <button
           type="button"
@@ -94,7 +97,7 @@ export const MemoryCapacityTabs: React.FC<MemoryCapacityTabsProps> = ({
           )}
         >
           <FileText className="size-3.5" />
-          <span>专题笔记 ({topicsCount})</span>
+          <span>{t('dialogs.memory.tabTopics', { count: topicsCount })}</span>
         </button>
         <button
           type="button"
@@ -107,7 +110,7 @@ export const MemoryCapacityTabs: React.FC<MemoryCapacityTabsProps> = ({
           )}
         >
           <History className="size-3.5" />
-          <span>变更记录 ({historyCount})</span>
+          <span>{t('dialogs.memory.tabHistory', { count: historyCount })}</span>
         </button>
       </div>
 
@@ -115,16 +118,17 @@ export const MemoryCapacityTabs: React.FC<MemoryCapacityTabsProps> = ({
         <div className="flex items-center justify-end gap-1.5 pb-2 sm:pb-1.5 shrink-0">
           {rawMode ? (
             <Button variant="outline" size="xs" onClick={onToggleRawMode}>
-              <span>返回卡片视图</span>
+              <span>{t('dialogs.memory.backToCards')}</span>
             </Button>
           ) : (
             <Button variant="primary" size="xs" onClick={onStartAddEntry}>
               <Plus className="size-3" />
-              <span>新增记忆</span>
+              <span>{t('dialogs.memory.addMemory')}</span>
             </Button>
           )}
         </div>
       )}
     </div>
   </div>
-);
+  );
+};

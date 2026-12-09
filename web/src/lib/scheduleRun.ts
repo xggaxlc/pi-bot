@@ -11,6 +11,7 @@
  * `skipped` 不是失败：它是「这一档没跑」。落到 default「执行失败」会让人以为计划一直在出错。
  */
 import type { ScheduledRunStatus } from '../types';
+import { getActiveLocale, t as translate } from './i18n';
 
 /**
  * 停机多久以内还会补跑（`src/runtime/scheduler.ts` 的 `RESTART_CATCHUP_GRACE_MS`）。
@@ -28,19 +29,19 @@ export const SCHEDULED_REPORT_LINE_CLIP = 40;
 export function reportStatusLabel(status?: ScheduledRunStatus | string | null): string {
   switch (status) {
     case 'completed':
-      return '已完成';
+      return translate('ws.sched.runStatus.completedFull');
     case 'failed':
-      return '没完成';
+      return translate('ws.sched.runStatus.failedShort');
     case 'timeout':
-      return '超时';
+      return translate('ws.sched.runStatus.timeout');
     case 'cancelled':
-      return '已停止';
+      return translate('ws.sched.runStatus.cancelled');
     case 'running':
-      return '运行中';
+      return translate('ws.sched.runStatus.running');
     case 'skipped':
-      return '跳过';
+      return translate('ws.sched.runStatus.skipped');
     default:
-      return '已结束';
+      return translate('ws.sched.runStatus.ended');
   }
 }
 
@@ -57,11 +58,11 @@ export function isReportFailure(status?: ScheduledRunStatus | string | null): bo
 export function skipReasonLabel(reason?: string | null): string {
   switch (reason) {
     case 'overlap':
-      return '上一次还在跑，这次跳过';
+      return translate('ws.sched.skipOverlap');
     case 'restart-miss':
-      return `停机超过 ${RESTART_CATCHUP_GRACE_MINUTES} 分钟，这次不补跑`;
+      return translate('ws.sched.skipRestartMiss', { mins: RESTART_CATCHUP_GRACE_MINUTES });
     default:
-      return '这次跳过';
+      return translate('ws.sched.skipGeneric');
   }
 }
 
@@ -78,9 +79,10 @@ export function formatScheduleTime(ts?: number | null, timeZone?: string | null)
   const date = new Date(ts);
   if (Number.isNaN(date.getTime())) return '';
   try {
-    const parts = new Intl.DateTimeFormat('zh-CN', {
+    const locale = getActiveLocale();
+    const parts = new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'zh-CN', {
       ...(timeZone ? { timeZone } : {}),
-      month: 'numeric',
+      month: locale === 'en' ? 'short' : 'numeric',
       day: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
@@ -92,7 +94,7 @@ export function formatScheduleTime(ts?: number | null, timeZone?: string | null)
     const hour = value('hour');
     const minute = value('minute');
     if (!month || !day) return date.toISOString();
-    return `${month}月${day}日 ${hour}:${minute}`;
+    return locale === 'en' ? `${month} ${day} ${hour}:${minute}` : `${month}月${day}日 ${hour}:${minute}`;
   } catch {
     return date.toISOString();
   }

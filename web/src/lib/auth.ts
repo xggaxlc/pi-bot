@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { useSyncExternalStore } from 'react';
 
 export interface AuthClientState {
@@ -103,7 +104,7 @@ export async function loginWithPassword(
 ): Promise<{ ok: true } | { ok: false; error: string; code?: string }> {
   const trimmed = password.trim();
   if (!trimmed) {
-    return { ok: false, error: '请输入访问密码', code: 'password_required' };
+    return { ok: false, error: t('auth.required'), code: 'password_required' };
   }
   try {
     const res = await fetchImpl('/api/auth/login', {
@@ -120,14 +121,14 @@ export async function loginWithPassword(
     if (!res.ok) {
       return {
         ok: false,
-        error: data.error || (res.status === 429 ? '密码尝试次数过多，请稍后再试' : '密码错误，请重试'),
+        error: data.error || (res.status === 429 ? t('auth.tooManyAttempts') : t('auth.wrongPassword')),
         code: data.code,
       };
     }
     markAuthAuthenticated(data.enabled ?? true);
     return { ok: true };
   } catch {
-    return { ok: false, error: '网络请求失败，请检查连接后重试' };
+    return { ok: false, error: t('auth.networkError') };
   }
 }
 

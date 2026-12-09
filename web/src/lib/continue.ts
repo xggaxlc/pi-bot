@@ -20,6 +20,7 @@
  */
 import { PROVIDER_ERROR_REASON, isResumableFailureReason } from '../../../src/contracts/work.js';
 import type { BoardTask } from '../types';
+import { t } from './i18n';
 
 /** 这张卡现在能做的手势，`null` = 什么都不显示。 */
 export type ContinueAction = 'interject' | 'continue' | 'retry';
@@ -32,9 +33,18 @@ export const CONTINUE_LABELS: Record<ContinueAction, string> = {
 };
 
 /** `turn_limit` 的口径说明：接着跑，不重派。 */
-const CONTINUE_NOTE = '从原任务会话接着跑，不是重派。';
-/** `provider_error` 的口径说明：能再接上，但没恢复的话还会失败一次。 */
-const RETRY_NOTE = '会从原任务会话接着跑；额度或鉴权还没恢复时会再失败一次。';
+export function getContinueLabel(action: ContinueAction): string {
+  switch (action) {
+    case 'interject':
+      return t('chat.continue.interject');
+    case 'continue':
+      return t('chat.continue.continue');
+    case 'retry':
+      return t('chat.continue.retry');
+  }
+}
+const getContinueNote = () => t('chat.continue.noteContinue');
+const getRetryNote = () => t('chat.continue.noteRetry');
 
 /**
  * 「继续交代 / 重试」的唯一路由（`src/routes/tasks.ts:86`）。两种动作共用它：同一会话接着跑。
@@ -120,8 +130,8 @@ export function continueState(task: Pick<BoardTask, 'status' | 'failureReason'>)
  */
 export function continueCaveat(task: Pick<BoardTask, 'status' | 'failureReason'>): string | undefined {
   const state = continueState(task);
-  if (state === 'continue') return CONTINUE_NOTE;
-  if (state === 'retry') return RETRY_NOTE;
+  if (state === 'continue') return getContinueNote();
+  if (state === 'retry') return getRetryNote();
   return undefined;
 }
 
@@ -136,7 +146,7 @@ export function continueAffordance(
 ): ContinueAffordance | null {
   const action = continueState(task);
   if (!action) return null;
-  const shared = { action, label: CONTINUE_LABELS[action], method: 'POST' as const };
+  const shared = { action, label: getContinueLabel(action), method: 'POST' as const };
   // `continue` 与 `retry` 走**同一条**路由、同一个任务会话，而且都没有 body（D263）。
   const affordance: ContinueAffordance =
     action === 'interject'
