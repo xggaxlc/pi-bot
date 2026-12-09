@@ -6,6 +6,7 @@
 # 取舍：多收一个文件只是多花几秒；漏收意味着一个读 HOME 的测试
 # 在开发机上绿、CI 上红——那才是真风险。所以宁可多收。
 test/about-changelog.test.ts
+test/acp-agy-compat.test.ts
 test/acp-codebuddy.test.ts
 test/acp-cwd-boundary.test.ts
 test/acp-first-class.test.ts
