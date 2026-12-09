@@ -3,13 +3,14 @@ import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  GitCommit,
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
 import { mergeChangelogForDisplay } from '../../../../src/contracts/changelog.js';
 import { PiBotLogo } from '../../components/PiBotLogo';
 import { StaleWorkNotice } from './StaleWorkNotice';
-import { ChangelogCard } from './about/ChangelogCard';
+import { ChangelogDialog } from './about/ChangelogDialog';
 import { SystemVersionGrid } from './about/SystemVersionGrid';
 import { VersionStatusCard, type UpdateStatusKind } from './about/VersionStatusCard';
 import {
@@ -77,6 +78,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
   const [staleWorkError, setStaleWorkError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [changelogOpen, setChangelogOpen] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Upgrade state
@@ -362,9 +364,9 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
       {/* 2. 版本状态与一键更新专区 */}
       <StaleWorkNotice report={staleWork} error={staleWorkError} />
       <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 shadow-[var(--shadow-xs)] space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
-          {/* min-w-0 flex-1：窄宽度下让标题/说明自己收缩换行，不许去挤右侧按钮（挤到「检查更新」会被折成两行）。 */}
-          <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-3 pb-3 border-b border-[var(--border-subtle)]">
+          {/* basis-52：标题区先占约一截，放不下时整组按钮落到标题下面，而不是把标题压扁、把按钮挤变形。 */}
+          <div className="min-w-0 grow basis-52">
             <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-[var(--accent-brand)]" />
               {t('settings.about.statusSection')}
@@ -374,7 +376,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               disabled={checkingUpdate || upgrading}
@@ -385,6 +387,15 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
                 className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin text-[var(--text-secondary)]' : ''}`}
               />
               <span>{checkingUpdate ? t('settings.about.checking') : t('settings.about.checkUpdate')}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="changelog-open-button"
+              onClick={() => setChangelogOpen(true)}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-transparent text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              <GitCommit className="w-3.5 h-3.5" />
+              <span>{t('settings.about.changelogTitle')}</span>
             </button>
           </div>
         </div>
@@ -399,8 +410,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
           onStartUpgrade={() => void handleStartUpgrade('latest')}
         />
 
-        {/* 升级进度必须在更新说明之前：390 宽度下长须知会把进度条挤出视口（实测 top≈838/844），
-            用户只看到按钮消失。须知仍然常驻可见，只是不再顶掉进度。 */}
+        {/* 升级进度紧跟版本状态卡片：长内容下进度条别被挤出视口，用户得先看到按钮消失的原因。 */}
         {upgrading && (
           <div
             data-testid="upgrade-progress"
@@ -436,15 +446,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
           </div>
         )}
 
-        {/* 更新说明：始终展示全量版本历史；有待更新版本时同步合并展示在前，不阻断升级 */}
-        <ChangelogCard
-          changelogText={mergedChangelog.text}
-          hasUpdate={hasPendingUpdate}
-          pendingMissing={mergedChangelog.pendingMissing}
-          loading={changelogLoading}
-          error={changelogError}
-          onRetry={() => void loadChangelog()}
-        />
+        {/* 更新说明不再内嵌：收进「更新说明」弹窗（始终可开全量版本历史；有待更新版本时同步合并展示在前，不阻断升级）。 */}
 
         {updateResult?.unpublishedMaster?.available && !upgrading && (
           <details data-testid="upgrade-to-master" className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
@@ -512,6 +514,17 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
         versionInfo={versionInfo}
         copiedKey={copiedKey}
         onCopy={(text, key) => void copyToClipboard(text, key)}
+      />
+
+      <ChangelogDialog
+        open={changelogOpen}
+        onOpenChange={setChangelogOpen}
+        changelogText={mergedChangelog.text}
+        hasUpdate={hasPendingUpdate}
+        pendingMissing={mergedChangelog.pendingMissing}
+        loading={changelogLoading}
+        error={changelogError}
+        onRetry={() => void loadChangelog()}
       />
     </div>
   );
