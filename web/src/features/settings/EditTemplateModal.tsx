@@ -6,7 +6,7 @@ import { usePresence, usePresenceValue } from '../../lib/usePresence';
 import type { BotTemplateDetail } from '../../types';
 import { AvatarColorPicker } from '../../components/AvatarColorPicker';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../../lib/botIcons';
-import { useI18n } from '../../lib/i18n';
+import { resolveLocalizedText, useI18n, type LocalizedText } from '../../lib/i18n';
 
 interface EditTemplateModalProps {
   templateId: string | null;
@@ -27,7 +27,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
   const isCreate = !activeTemplateId;
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<LocalizedText | null>(null);
 
   const { t } = useI18n();
   const [name, setName] = useState('');
@@ -43,13 +43,13 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
       setColor(DEFAULT_BOT_COLOR);
       setSoul('');
       setLoading(false);
-      setError('');
+      setError(null);
       return;
     }
 
     let cancelled = false;
     setLoading(true);
-    setError('');
+    setError(null);
 
     api<BotTemplateDetail>(`/api/templates/${encodeURIComponent(templateId)}`)
       .then((detail) => {
@@ -60,7 +60,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
         setSoul(detail.soul ?? '');
       })
       .catch((err: Error) => {
-        if (!cancelled) setError(err.message || t('settings.templates.modalLoadFailed'));
+        if (!cancelled) setError(err.message || { key: 'settings.templates.modalLoadFailed' });
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -77,17 +77,17 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
 
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setError(t('settings.templates.errNameRequired'));
+      setError({ key: 'settings.templates.errNameRequired' });
       return;
     }
     const trimmedSoul = soul.trim();
     if (!trimmedSoul) {
-      setError(t('settings.templates.errSoulRequired'));
+      setError({ key: 'settings.templates.errSoulRequired' });
       return;
     }
 
     setSaving(true);
-    setError('');
+    setError(null);
     try {
       if (isCreate) {
         await api('/api/templates', {
@@ -111,7 +111,11 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
       await onSaved();
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : isCreate ? t('settings.templates.createFailed') : t('settings.templates.saveFailed'));
+      setError(
+        err instanceof Error
+          ? err.message
+          : { key: isCreate ? 'settings.templates.createFailed' : 'settings.templates.saveFailed' },
+      );
     } finally {
       setSaving(false);
     }
@@ -211,7 +215,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
 
               {error && (
                 <p role="alert" className="text-[12px] text-red-600 dark:text-red-400">
-                  {error}
+                  {resolveLocalizedText(error, t)}
                 </p>
               )}
             </div>

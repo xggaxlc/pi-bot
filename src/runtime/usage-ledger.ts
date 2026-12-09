@@ -307,6 +307,15 @@ export interface DirectUsageInput {
   readonly calls?: number;
   readonly now?: number;
   readonly timezone?: string;
+  /**
+   * `usage_update` 轮次所属的 ACP 会话：该会话**已有**累计游标时，把这轮 token 加进游标（不新建），
+   * 让下一轮 `prompt_response` 的差量不重复计算这一段。其它直记调用不传。
+   */
+  readonly acpCursor?: {
+    readonly agentId: string;
+    readonly conversationId: string;
+    readonly sessionId: string;
+  };
 }
 
 export interface DirectUsageResult {
@@ -345,7 +354,7 @@ export function recordDirectUsage(input: DirectUsageInput): DirectUsageResult | 
   const botId = input.botId.trim();
   const model = input.model.trim();
   if (!botId || !model) return undefined;
-  const { timezone, day } = resolveUsageDayContext(input);
+  const { timezone, now, day } = resolveUsageDayContext(input);
   const row: UsageDeltaRow = {
     model,
     ...sanitizeUsageTokens(input),
@@ -354,7 +363,26 @@ export function recordDirectUsage(input: DirectUsageInput): DirectUsageResult | 
   if (row.calls === 0 && TOKEN_FIELDS.every((field) => row[field] === 0)) {
     return undefined;
   }
-  writeDirectUsageBatch(input.db, { day, botId, rows: [row] });
+  const cursor = input.acpCursor;
+  writeDirectUsageBatch(input.db, {
+    day,
+    botId,
+    rows: [row],
+    ...(cursor
+      ? {
+          acpCursorBump: {
+            agentId: cursor.agentId.trim(),
+            conversationId: cursor.conversationId.trim(),
+            sessionId: cursor.sessionId.trim(),
+            input: row.input,
+            output: row.output,
+            cacheRead: row.cacheRead,
+            cacheWrite: row.cacheWrite,
+            stamp: new Date(now).toISOString(),
+          },
+        }
+      : {}),
+  });
   return { day, timezone, row };
 }
 

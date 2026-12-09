@@ -547,3 +547,98 @@ test('7. AcpClientManager.runPrompt 正确标出 tokenUsageSource（prompt_respo
     await manager.closeAll();
   }
 });
+
+test('8. 混合累计与单轮增量：usage_update 推进已有游标，下一轮累计只补差量（内存库）', () => {
+  const botId = 'bot-mix';
+  const agentId = 'codebuddy';
+  const model = 'mix-model';
+  const modelKey = `acp:${agentId}/${model}`;
+
+  const turn = (
+    db: InstanceType<typeof BotDb>,
+    conversationId: string,
+    sessionId: string,
+    source: 'prompt_response' | 'usage_update',
+    inputTokens: number,
+    at: number,
+  ): void => {
+    recordAcpTurnUsage(
+      { db, now: () => at },
+      {
+        botId,
+        conversationId,
+        agentId,
+        sessionId,
+        model,
+        tokenUsageSource: source,
+        tokenUsage: {
+          inputTokens,
+          outputTokens: 0,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          totalTokens: inputTokens,
+        },
+      },
+    );
+  };
+
+  // 1) 累计 10 → usage_update 5 → 累计 20：日账 20（不是 25），calls 仍是每轮 1（共 3）。
+  const mixed = new BotDb(':memory:');
+  try {
+    turn(mixed, 'conv-mix', 'sess-mix', 'prompt_response', 10, FIXED_NOW);
+    turn(mixed, 'conv-mix', 'sess-mix', 'usage_update', 5, FIXED_NOW + 1000);
+    turn(mixed, 'conv-mix', 'sess-mix', 'prompt_response', 20, FIXED_NOW + 2000);
+
+    assert.deepEqual(readDailyRow(mixed, botId, modelKey), {
+      input: 20,
+      output: 0,
+      cache_read: 0,
+      cache_write: 0,
+      calls: 3,
+    });
+    assert.deepEqual(readAcpCursor(mixed, agentId, 'conv-mix', 'sess-mix'), {
+      input: 20,
+      output: 0,
+      cache_read: 0,
+      cache_write: 0,
+    });
+  } finally {
+    mixed.close();
+  }
+
+  // 2) 连续三轮只有 usage_update（从未有过累计游标）：每轮整段入账，日账 21，且不写出游标。
+  const pure = new BotDb(':memory:');
+  try {
+    turn(pure, 'conv-pure', 'sess-pure', 'usage_update', 5, FIXED_NOW);
+    turn(pure, 'conv-pure', 'sess-pure', 'usage_update', 7, FIXED_NOW + 1000);
+    turn(pure, 'conv-pure', 'sess-pure', 'usage_update', 9, FIXED_NOW + 2000);
+
+    assert.deepEqual(readDailyRow(pure, botId, modelKey), {
+      input: 21,
+      output: 0,
+      cache_read: 0,
+      cache_write: 0,
+      calls: 3,
+    });
+    assert.equal(readAcpCursor(pure, agentId, 'conv-pure', 'sess-pure'), undefined);
+  } finally {
+    pure.close();
+  }
+
+  // 3) 纯累计路径不变：累计 10 再累计 15 只加 5。
+  const cumulative = new BotDb(':memory:');
+  try {
+    turn(cumulative, 'conv-cum', 'sess-cum', 'prompt_response', 10, FIXED_NOW);
+    turn(cumulative, 'conv-cum', 'sess-cum', 'prompt_response', 15, FIXED_NOW + 1000);
+
+    assert.deepEqual(readDailyRow(cumulative, botId, modelKey), {
+      input: 15,
+      output: 0,
+      cache_read: 0,
+      cache_write: 0,
+      calls: 2,
+    });
+  } finally {
+    cumulative.close();
+  }
+});

@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { getSshConfig, upsertEnvironment } from '../../lib/api';
-import { useI18n } from '../../lib/i18n';
+import { resolveLocalizedText, useI18n, type LocalizedText } from '../../lib/i18n';
 import { usePresence } from '../../lib/usePresence';
 import type {
   RemoteEnvironment,
@@ -62,7 +62,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
   const [defaultIdentityFile, setDefaultIdentityFile] = useState<string | undefined>(undefined);
   const [loadingConfig, setLoadingConfig] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [importedNotice, setImportedNotice] = useState<string | null>(null);
+  const [importedNotice, setImportedNotice] = useState<LocalizedText | null>(null);
 
   // 表单状态
   const [id, setId] = useState('');
@@ -74,7 +74,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
   const [identityFile, setIdentityFile] = useState('');
   const [cwd, setCwd] = useState('');
 
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedText | null>(null);
   const [saving, setSaving] = useState(false);
 
   const { present, visible } = usePresence(open, 150);
@@ -160,7 +160,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
     setIdentityFile(key);
     setCwd(suggestedCwd);
     setError(null);
-    setImportedNotice(t('env.edit.importedNotice', { alias: h.alias }));
+    setImportedNotice({ key: 'env.edit.importedNotice', params: { alias: h.alias } });
 
     setActiveTab('manual');
   };
@@ -177,37 +177,37 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
     const trimmedIdentityFile = identityFile.trim();
 
     if (!trimmedId) {
-      setError(t('env.edit.errIdReq'));
+      setError({ key: 'env.edit.errIdReq' });
       return;
     }
 
     if (!ID_REGEX.test(trimmedId)) {
-      setError(t('env.edit.errIdFmt'));
+      setError({ key: 'env.edit.errIdFmt' });
       return;
     }
 
     if (!trimmedName) {
-      setError(t('env.edit.errNameReq'));
+      setError({ key: 'env.edit.errNameReq' });
       return;
     }
 
     if (!trimmedHost) {
-      setError(t('env.edit.errHostReq'));
+      setError({ key: 'env.edit.errHostReq' });
       return;
     }
 
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      setError(t('env.edit.errPortRange'));
+      setError({ key: 'env.edit.errPortRange' });
       return;
     }
 
     if (!trimmedUser) {
-      setError(t('env.edit.errUserReq'));
+      setError({ key: 'env.edit.errUserReq' });
       return;
     }
 
     if (!trimmedCwd) {
-      setError(t('env.edit.errCwdReq'));
+      setError({ key: 'env.edit.errCwdReq' });
       return;
     }
 
@@ -215,7 +215,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
     const isPosixAbsolute = trimmedCwd.startsWith('/');
     const isWinAbsolute = /^[a-zA-Z]:[/\\]/.test(trimmedCwd);
     if (!isPosixAbsolute && !isWinAbsolute) {
-      setError(t('env.edit.errCwdAbs'));
+      setError({ key: 'env.edit.errCwdAbs' });
       return;
     }
 
@@ -246,7 +246,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
       onOpenChange(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setError(msg || t('env.edit.saveFail'));
+      setError(msg || { key: 'env.edit.saveFail' });
     } finally {
       setSaving(false);
     }
@@ -438,7 +438,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                 {importedNotice && (
                   <div className="flex items-center gap-2 p-2.5 rounded-[var(--radius-md)] bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300 text-xs animate-in fade-in">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    <div className="flex-1">{importedNotice}</div>
+                    <div className="flex-1">{resolveLocalizedText(importedNotice, t)}</div>
                     <button
                       type="button"
                       onClick={() => setImportedNotice(null)}
@@ -453,7 +453,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                 {error && (
                   <div className="flex items-start gap-2 p-2.5 rounded-[var(--radius-md)] bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs animate-in fade-in">
                     <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-                    <div className="flex-1 leading-snug">{error}</div>
+                    <div className="flex-1 leading-snug">{resolveLocalizedText(error, t)}</div>
                   </div>
                 )}
 

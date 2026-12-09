@@ -24,6 +24,7 @@ export {
   subscribeLocale,
 } from './storage';
 export { LOCALE_MESSAGES, type MessageKey } from './locales';
+export { resolveLocalizedText, type LocalizedMessage, type LocalizedText } from './message';
 export { interpolate, t, tDynamic, translateFromCatalog } from './translate';
 export { useI18n, useLocale, useLocalePreference } from './react';
 export { formatShortDateTime, formatUptime, getIntlLocale } from './format';

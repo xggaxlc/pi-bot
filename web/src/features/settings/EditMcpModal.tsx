@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { upsertMcpServer } from '../../lib/api';
-import { useI18n } from '../../lib/i18n';
+import { resolveLocalizedText, useI18n, type LocalizedText } from '../../lib/i18n';
 import { usePresence } from '../../lib/usePresence';
 import type {
   McpOAuthClientRegistration,
@@ -99,11 +99,11 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
 
   // JSON Quick Paste Field
   const [rawJson, setRawJson] = useState('');
-  const [jsonError, setJsonError] = useState<string | null>(null);
+  const [jsonError, setJsonError] = useState<LocalizedText | null>(null);
 
   // Submit State
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedText | null>(null);
 
   const applyOAuthFields = (oauth?: McpOAuthConfig) => {
     if (!oauth) {
@@ -230,11 +230,11 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
     }
     const id = name.trim();
     if (!id) {
-      setError(t('mcp.edit.errIdReq'));
+      setError({ key: 'mcp.edit.errIdReq' });
       return;
     }
     if (!ID_REGEX.test(id)) {
-      setError(t('mcp.edit.errIdFmt'));
+      setError({ key: 'mcp.edit.errIdFmt' });
       return;
     }
 
@@ -243,29 +243,29 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
     if (callTimeoutMs.trim()) {
       const parsedTimeout = Number(callTimeoutMs.trim());
       if (!Number.isInteger(parsedTimeout) || parsedTimeout < 1000 || parsedTimeout > 600000) {
-        setError(t('mcp.edit.errTimeoutRange'));
+        setError({ key: 'mcp.edit.errTimeoutRange' });
         return;
       }
     }
 
     if (type === 'stdio') {
       if (!payload.command) {
-        setError(t('mcp.edit.errCmdReq'));
+        setError({ key: 'mcp.edit.errCmdReq' });
         return;
       }
     } else {
       if (!payload.url) {
-        setError(t('mcp.edit.errUrlReq'));
+        setError({ key: 'mcp.edit.errUrlReq' });
         return;
       }
       if (!/^https?:\/\//i.test(payload.url)) {
-        setError(t('mcp.edit.errUrlProto'));
+        setError({ key: 'mcp.edit.errUrlProto' });
         return;
       }
       if (oauthEnabled && oauthCallbackPort.trim()) {
         const parsedPort = Number(oauthCallbackPort.trim());
         if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
-          setError(t('mcp.edit.errCbPort'));
+          setError({ key: 'mcp.edit.errCbPort' });
           return;
         }
       }
@@ -279,7 +279,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
       await onSaved(id);
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('mcp.edit.saveFail'));
+      setError(err instanceof Error ? err.message : { key: 'mcp.edit.saveFail' });
     } finally {
       setSubmitting(false);
     }
@@ -366,7 +366,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
             {error && (
               <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-[var(--radius-md)] flex items-start gap-2 text-red-700 dark:text-red-300">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-500 dark:text-red-400" />
-                <div className="flex-1 text-[11px] leading-relaxed break-all">{error}</div>
+                <div className="flex-1 text-[11px] leading-relaxed break-all">{resolveLocalizedText(error, t)}</div>
               </div>
             )}
 
@@ -383,7 +383,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                   rows={10}
                   className="w-full px-3 py-2.5 font-mono text-xs border border-[var(--border-subtle)] rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:bg-[var(--bg-surface)] focus:outline-none focus:border-[var(--border-strong)] transition-colors leading-relaxed resize-y"
                 />
-                {jsonError && <p className="text-[11px] text-red-600 dark:text-red-400">{jsonError}</p>}
+                {jsonError && <p className="text-[11px] text-red-600 dark:text-red-400">{resolveLocalizedText(jsonError, t)}</p>}
                 <p className="text-[11px] text-[var(--text-muted)] leading-normal">
                   {t('mcp.edit.jsonTip')}
                 </p>

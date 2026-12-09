@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { upsertAcpAgent } from '../../lib/api';
 import { formatAcpModelMultiplier } from '../../lib/acpModelMeta';
-import { useI18n } from '../../lib/i18n';
+import { resolveLocalizedText, useI18n, type LocalizedText } from '../../lib/i18n';
 import { usePresence } from '../../lib/usePresence';
 import type { AcpAgentStatus, AcpPermissionMode } from '../../types';
 import { EnvRowsEditor, type EnvDraftRow } from './acp/EnvRowsEditor';
@@ -75,7 +75,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
   const [envRows, setEnvRows] = useState<EnvDraftRow[]>([]);
 
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedText | null>(null);
 
   const applyPreset = (preset: AcpPreset) => {
     setMode('preset');
@@ -188,25 +188,25 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
     const targetId = id.trim();
     if (!targetId) {
       if (isCreate && mode === 'preset') setAdvancedOpen(true);
-      setError(t('acp.edit.errIdReq'));
+      setError({ key: 'acp.edit.errIdReq' });
       return;
     }
     if (!ID_REGEX.test(targetId)) {
       if (isCreate && mode === 'preset') setAdvancedOpen(true);
-      setError(t('acp.edit.errIdFmt'));
+      setError({ key: 'acp.edit.errIdFmt' });
       return;
     }
     const trimmedCmd = command.trim();
     if (!trimmedCmd) {
       if (!isCreate || mode === 'preset') setAdvancedOpen(true);
-      setError(t('acp.edit.errCmdReq'));
+      setError({ key: 'acp.edit.errCmdReq' });
       return;
     }
 
     const parsedTimeout = Number(timeoutSec);
     if (!Number.isFinite(parsedTimeout) || parsedTimeout < 10 || parsedTimeout > 3600) {
       setAdvancedOpen(true);
-      setError(t('acp.edit.errTimeoutRange'));
+      setError({ key: 'acp.edit.errTimeoutRange' });
       return;
     }
 
@@ -236,7 +236,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
       await onSaved(targetId);
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('acp.edit.saveFail'));
+      setError(err instanceof Error ? err.message : { key: 'acp.edit.saveFail' });
     } finally {
       setSubmitting(false);
     }
@@ -511,7 +511,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                 className="p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-[var(--radius-md)] flex items-start gap-2 text-red-700 dark:text-red-300"
               >
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
-                <span className="text-[11px] leading-relaxed break-all">{error}</span>
+                <span className="text-[11px] leading-relaxed break-all">{resolveLocalizedText(error, t)}</span>
               </div>
             )}
 
