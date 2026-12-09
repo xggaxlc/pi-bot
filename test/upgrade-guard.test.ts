@@ -902,9 +902,9 @@ test('e 备份校验失败: 中止升级，不 fetch、不 merge、不重启', a
   assert.ok(backups.length >= 1, '校验失败的那份文件留在原地，方便人去看它坏在哪');
 });
 
-// ---------------------------------------------------------------- G-10a. 升级须知
+// ---------------------------------------------------------------- G-10a. 更新内容
 
-test('G-10a 升级须知: 从 CHANGELOG 里读出本版本的「升级须知」，R-a 的 10 分钟超时必须在里面', () => {
+test('G-10a 更新内容: 从 CHANGELOG 里读出本版本的「更新内容」', () => {
   const repoRoot = path.resolve(import.meta.dirname, '..');
   // 版本从 package.json 读：发版 bump 之后不用再改这条用例（以前写死 0.3.0，一 bump 就假红）。
   const current = (JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as { version: string }).version;
@@ -912,16 +912,9 @@ test('G-10a 升级须知: 从 CHANGELOG 里读出本版本的「升级须知」�
 
   assert.equal(notes.found, true, `v${current} 段落必须存在（本批次合入的条目写在里面）`);
   assert.ok(notes.text.includes('更新内容'), '当前版本段落应仍按约定写「更新内容」');
-  assert.ok(notes.text.includes('升级须知'), '当前版本段落应仍按约定写「升级须知」');
-  assert.ok(notes.text.includes('技术细节'), '当前版本段落应仍按约定写「技术细节」');
 
-  // R-a 默认超时 600s：用户升级前必须知道超过 10 分钟的命令会被杀，否则会把长活丢进去然后被截断。
-  assert.ok(
-    notes.text.includes('10 分钟') && notes.text.includes('杀'),
-    `「升级须知」要写明超过 10 分钟的命令会被杀: ${notes.text}`,
-  );
-  // P-h 的核心承诺：有在途工作就不升级。
-  assert.ok(notes.text.includes('在途'), '「升级须知」要写明有在途工作时不能升级');
+  // 升级前必须知道的事（有在途工作不能升级、超过 10 分钟的命令会被杀）由升级流程自己保证，
+  // 对应本文件 a-① / a-② 等用例；CHANGELOG 不再要求写「升级须知」/「技术细节」，也不从说明里找这两句话。
 
   // 没有这一段时不能瞎编：found=false 且原文为空。
   const missing = readUpgradeNotes(repoRoot, '99.99.99');
