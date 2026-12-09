@@ -22,7 +22,7 @@ import {
   versionFromChangelogHeading,
 } from '../src/cli/changelog-notes.js';
 import { createUpgradeHandler, parseUpgradeRequestTarget } from '../src/routes/system-upgrade.js';
-import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
+import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi } from './helpers/web.js';
 
 const i18n = await importWeb<{ setLocalePreference: (pref: string) => void }>('lib/i18n');
 
@@ -508,13 +508,15 @@ test('parseUpgradeRequestTarget: 空正文是 latest，拒绝任意 checkout', a
 
 // ---------------------------------------------------------------- 前端展示与确认流
 
-test('ChangelogCard / VersionStatusCard: 更新说明渲染成 Markdown 标题与列表，超前发版时说清未发布提交', async () => {
-  const { ChangelogCard } = await importWeb<{ ChangelogCard: React.FC<any> }>('features/settings/about/ChangelogCard');
+test('ChangelogDialog / VersionStatusCard: 更新说明渲染成 Markdown 标题与列表，超前发版时说清未发布提交', async () => {
+  installSsrDialogPortal();
+  const { ChangelogDialog } = await importWeb<{ ChangelogDialog: React.FC<any> }>('features/settings/about/ChangelogDialog');
+  const openProps = { open: true, onOpenChange: () => {} };
   const { VersionStatusCard } = await importWeb<{ VersionStatusCard: React.FC<any> }>(
     'features/settings/about/VersionStatusCard',
   );
   const raw = '## v1.1.0 — 2026-01-01\n\n### 更新内容\n\n- **awesome** feature\n\n### 升级须知\n\n- read this first\n\n### 技术细节\n\n- should stay visible\n';
-  const changelogHtml = await renderUi(h(ChangelogCard, { changelogText: raw, hasUpdate: true }));
+  const changelogHtml = await renderUi(h(ChangelogDialog, { ...openProps, changelogText: raw, hasUpdate: true }));
   // 真标题：版本行是 h2，三段小标题是 h3（InlineMarkdown 会把标题降成行内加粗，满足不了这里）。
   assert.match(changelogHtml, /<h2>v1\.1\.0 — 2026-01-01<\/h2>/);
   assert.match(changelogHtml, /<h3>更新内容<\/h3>/);
@@ -532,7 +534,8 @@ test('ChangelogCard / VersionStatusCard: 更新说明渲染成 Markdown 标题�
 
   // 更新说明是外部文本：脚本与 javascript: 链接必须被清掉（不开 raw HTML，走默认 urlTransform）。
   const unsafeHtml = await renderUi(
-    h(ChangelogCard, {
+    h(ChangelogDialog, {
+      ...openProps,
       changelogText: '## v2.0.0\n\n<script>alert(1)</script>\n\n[x](javascript:alert(1))\n',
       hasUpdate: true,
     }),
@@ -540,7 +543,7 @@ test('ChangelogCard / VersionStatusCard: 更新说明渲染成 Markdown 标题�
   assert.equal(unsafeHtml.includes('<script>'), false, '更新说明不得输出原生 <script> 标签');
   assert.equal(unsafeHtml.includes('javascript:alert'), false, '更新说明不得保留 javascript: 链接');
 
-  const emptyHtml = await renderUi(h(ChangelogCard, { hasUpdate: true }));
+  const emptyHtml = await renderUi(h(ChangelogDialog, { ...openProps, hasUpdate: true }));
   assert.ok(emptyHtml.includes(MISSING_CHANGELOG_MESSAGE), '空内容仍显示「该版本没有更新说明」');
   assert.equal(emptyHtml.includes('data-testid="changelog-text"'), false, '空内容不渲染空 markdown');
 
@@ -594,22 +597,23 @@ test('AboutTab: 点一次立即更新就发 POST；高级选项单独放，且�
   assert.match(about, /onStartUpgrade=\{\(\) => void handleStartUpgrade\('latest'\)\}/);
   assert.doesNotMatch(about, /UpgradeConfirmDialog|setConfirmTarget|confirm-upgrade/);
   assert.match(about, /triggerUpgrade\(target === 'latest' \? \{\} : \{ target \}\)/);
-  assert.match(about, /ChangelogCard/);
+  assert.match(about, /ChangelogDialog/);
   assert.match(about, /t\('settings\.about\.upgradeMaster'\)/);
   assert.match(about, /data-testid="upgrade-to-master"/);
   assert.match(about, /t\('settings\.about\.masterNote1'\)/);
-  // 「检查更新」按钮在窄宽度下被左侧说明挤到折行（「检查更」/「新」）：按钮不许收缩、不许折行，
-  // 左侧标题+说明加 min-w-0 flex-1 自己收缩。
+  // 「检查更新」按钮在窄宽度下不能被左侧说明挤到折行（「检查更」/「新」）：按钮不许收缩、不许折行；
+  // 区块头 flex-wrap + 标题区 basis-52：放不下时按钮组整行落到标题下面，标题不被压扁。
   const checkBtnStart = about.indexOf('onClick={() => void handleCheckUpdate()}');
   assert.ok(checkBtnStart > 0, '找不到「检查更新」按钮');
   const checkBtn = about.slice(checkBtnStart, about.indexOf('</button>', checkBtnStart));
   assert.match(checkBtn, /whitespace-nowrap/, '「检查更新」/「检查中...」必须单行');
   assert.match(checkBtn, /\bshrink-0\b/, '按钮不能是会被左侧说明挤窄的弹性项');
   const versionHeader = about.slice(
-    about.indexOf('justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]'),
+    about.indexOf('pb-3 border-b border-[var(--border-subtle)]'),
     checkBtnStart,
   );
-  assert.match(versionHeader, /min-w-0 flex-1/, '左侧标题+说明要自己收缩换行，不去挤按钮');
+  assert.match(versionHeader, /flex-wrap/, '区块头要能换行：按钮组放不下时整行落到标题下面');
+  assert.match(versionHeader, /min-w-0 grow basis-52/, '左侧标题区先占一截、过窄时整组换行，不去挤按钮');
 
   const officialBtn = about.indexOf("handleStartUpgrade('latest')");
   const advanced = about.indexOf('upgrade-to-master');
@@ -839,10 +843,10 @@ test('SystemVersionGrid: 运行时间按 uptime 秒数与当前语言重算，�
   i18n.setLocalePreference('zh-Hans');
 });
 
-test('AboutTab: 升级进度在更新说明之前，长须知不能把进度条挤出视口', () => {
+test('AboutTab: 升级进度在更新说明弹窗之前，长须知不能把进度条挤出视口', () => {
   const about = readWebSource('features/settings/AboutTab.tsx');
   const progress = about.indexOf('data-testid="upgrade-progress"');
-  const changelog = about.indexOf('<ChangelogCard');
+  const changelog = about.indexOf('<ChangelogDialog');
   assert.ok(progress >= 0, '必须有升级进度块');
-  assert.ok(changelog > progress, '进度条要排在 ChangelogCard 之前（390 宽度下长须知会顶掉它）');
+  assert.ok(changelog > progress, '进度条要排在更新说明弹窗之前（390 宽度下长内容不能顶掉它）');
 });

@@ -14,7 +14,7 @@ import {
 } from '../src/contracts/changelog.js';
 import { readAllChangelog } from '../src/cli/changelog-notes.js';
 import { registerSystemChangelog } from '../src/routes/system-changelog.js';
-import { h, importWeb, readWebSource, renderUi, repoRoot } from './helpers/web.js';
+import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi, repoRoot } from './helpers/web.js';
 
 const SAMPLE_CHANGELOG = [
   '# CHANGELOG',
@@ -150,49 +150,70 @@ test('GET /api/system/changelog: 返回完整版本说明；读取异常返回 5
   assert.equal(failBody.error, 'EACCES');
 });
 
-test('ChangelogCard & AboutTab: 无更新时也常驻显示可滚动全量更新说明', async () => {
-  const { ChangelogCard } = await importWeb<{ ChangelogCard: React.FC<any> }>(
-    'features/settings/about/ChangelogCard',
+test('ChangelogDialog & AboutTab: 更新说明收进弹窗，默认不可见、打开后可见，按钮在「检查更新」右边', async () => {
+  // Radix Portal 在 SSR 下渲染 null，必须先装直通桩才能断言弹窗本体（见 helpers/web.ts 说明）。
+  // 必须在动态 import 任何弹窗模块之前调用。
+  installSsrDialogPortal();
+  const { ChangelogDialog } = await importWeb<{ ChangelogDialog: React.FC<any> }>(
+    'features/settings/about/ChangelogDialog',
   );
   const { AboutTab } = await importWeb<{ AboutTab: React.FC<any> }>('features/settings/AboutTab');
 
-  // 1. hasUpdate=false 时依然显示所有版本的更新说明，且滚动容器保留 changelog-text 与 detail-scrollbar
   const multiVersion = extractAllChangelogText(SAMPLE_CHANGELOG);
-  const upToDateHtml = await renderUi(h(ChangelogCard, { changelogText: multiVersion, hasUpdate: false }));
-  assert.ok(upToDateHtml.includes('data-testid="changelog-card"'));
-  assert.ok(upToDateHtml.includes('data-testid="changelog-text"'));
-  assert.ok(upToDateHtml.includes('overflow-y-auto'));
-  assert.ok(upToDateHtml.includes('detail-scrollbar'));
-  assert.match(upToDateHtml, /<h2>v1\.3\.0 — 2026-12-01<\/h2>/);
-  assert.match(upToDateHtml, /<h2>v1\.0\.0 — 2026-11-28<\/h2>/);
 
-  // 2. pendingMissing + 历史记录：既提示新版本无新增说明，又不遮挡历史说明
+  // 1. 默认（弹窗没开）：AboutTab 页面上看不到更新说明正文，只剩区块头的「更新说明」入口按钮。
+  const aboutHtml = await renderUi(h(AboutTab));
+  assert.ok(aboutHtml.includes('data-testid="changelog-open-button"'), '区块头应有「更新说明」按钮');
+  assert.equal(aboutHtml.includes('data-testid="changelog-text"'), false, '默认不应内嵌更新说明正文');
+  assert.equal(aboutHtml.includes('新增功能'), false, '默认不应在页面上看到任何一条更新内容');
+  // 按钮顺序：「检查更新」在左，「更新说明」按钮在它右边。
+  const checkIdx = aboutHtml.indexOf('检查更新');
+  const changelogBtnIdx = aboutHtml.indexOf('data-testid="changelog-open-button"');
+  assert.ok(checkIdx >= 0 && changelogBtnIdx > checkIdx, '「更新说明」按钮应在「检查更新」右边');
+
+  // 2. 弹窗关闭态：即使已备好全文也不渲染正文（这就是上面静态页面看不到正文的原因）。
+  const closedHtml = await renderUi(h(ChangelogDialog, { open: false, onOpenChange: () => {}, changelogText: multiVersion }));
+  assert.equal(closedHtml.includes('新增功能 C'), false, '弹窗关闭时不应渲染更新内容');
+
+  // 3. 打开态（即点按钮后 setChangelogOpen(true) 的状态）：对话框里能看到更新内容，正文在弹窗内滚动。
+  const openHtml = await renderUi(h(ChangelogDialog, { open: true, onOpenChange: () => {}, changelogText: multiVersion, hasUpdate: false }));
+  assert.ok(openHtml.includes('data-testid="changelog-dialog"'));
+  assert.ok(openHtml.includes('data-testid="changelog-text"'));
+  assert.ok(openHtml.includes('新增功能 C'), '打开弹窗应能看到更新内容，期望一条为证');
+  assert.match(openHtml, /<h2>v1\.3\.0 — 2026-12-01<\/h2>/);
+  assert.match(openHtml, /<h2>v1\.0\.0 — 2026-11-28<\/h2>/);
+  assert.ok(openHtml.includes('detail-scrollbar'), '弹窗正文滚动条样式保留');
+
+  // 4. pendingMissing + 历史记录：既提示新版本无新增说明，又不遮挡历史说明
   const pendingMissingHtml = await renderUi(
-    h(ChangelogCard, { changelogText: multiVersion, hasUpdate: true, pendingMissing: true }),
+    h(ChangelogDialog, { open: true, onOpenChange: () => {}, changelogText: multiVersion, hasUpdate: true, pendingMissing: true }),
   );
   assert.ok(pendingMissingHtml.includes('data-testid="changelog-pending-missing"'));
   assert.ok(pendingMissingHtml.includes('data-testid="changelog-text"'));
 
-  // 3. 加载态、失败态、空态（无更新时显示「暂无更新说明」，有更新时显示「该版本没有更新说明」）
-  const loadingHtml = await renderUi(h(ChangelogCard, { loading: true }));
+  // 5. 加载态、失败态、空态（无更新时显示「暂无更新说明」，有更新时显示「该版本没有更新说明」）
+  const openProps = { open: true, onOpenChange: () => {} };
+  const loadingHtml = await renderUi(h(ChangelogDialog, { ...openProps, loading: true }));
   assert.ok(loadingHtml.includes('data-testid="changelog-loading"'));
 
-  const errorHtml = await renderUi(h(ChangelogCard, { error: 'HTTP 500', onRetry: () => {} }));
+  const errorHtml = await renderUi(h(ChangelogDialog, { ...openProps, error: 'HTTP 500', onRetry: () => {} }));
   assert.ok(errorHtml.includes('data-testid="changelog-error"'));
   assert.ok(errorHtml.includes('HTTP 500'));
   assert.ok(errorHtml.includes('重试'));
 
-  const emptyNoUpdateHtml = await renderUi(h(ChangelogCard, { hasUpdate: false }));
+  const emptyNoUpdateHtml = await renderUi(h(ChangelogDialog, { ...openProps, hasUpdate: false }));
   assert.ok(emptyNoUpdateHtml.includes(EMPTY_CHANGELOG_MESSAGE));
 
-  const emptyHasUpdateHtml = await renderUi(h(ChangelogCard, { hasUpdate: true }));
+  const emptyHasUpdateHtml = await renderUi(h(ChangelogDialog, { ...openProps, hasUpdate: true }));
   assert.ok(emptyHasUpdateHtml.includes(MISSING_CHANGELOG_MESSAGE));
 
-  // 4. AboutTab 静态渲染即包含常驻 ChangelogCard，源码不再把 ChangelogCard 锁在 has-update/upgrading 分支里
-  const aboutHtml = await renderUi(h(AboutTab));
-  assert.ok(aboutHtml.includes('data-testid="changelog-card"'));
-
+  // 6. AboutTab 接线：按钮点击打开弹窗、弹窗 open 受控于同一状态，且页面不再内嵌 ChangelogCard。
   const aboutSource = readWebSource('features/settings/AboutTab.tsx');
+  assert.match(aboutSource, /data-testid="changelog-open-button"/);
+  assert.match(aboutSource, /onClick=\{\(\) => setChangelogOpen\(true\)\}/);
+  assert.match(aboutSource, /<ChangelogDialog\s+open=\{changelogOpen\}/);
+  assert.match(aboutSource, /onOpenChange=\{setChangelogOpen\}/);
+  assert.equal(aboutSource.includes('ChangelogCard'), false, '页面不应再内嵌 ChangelogCard');
   assert.equal(aboutSource.includes("statusKind === 'has-update' || upgrading"), false);
   assert.match(aboutSource, /getSystemChangelog\(\)/);
   assert.match(aboutSource, /mergeChangelogForDisplay\(/);
