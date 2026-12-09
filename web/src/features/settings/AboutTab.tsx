@@ -509,7 +509,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
         )}
       </div>
 
-      {/* 3. 运行概要与可折叠技术详情 */}
+      {/* 3. 运行概要（PID、当前提交、数据目录平铺显示） */}
       <SystemVersionGrid
         versionInfo={versionInfo}
         copiedKey={copiedKey}

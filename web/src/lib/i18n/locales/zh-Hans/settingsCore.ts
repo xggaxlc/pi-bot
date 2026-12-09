@@ -421,7 +421,6 @@ export const zhHansSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'settings.about.uptimeSeconds': '{n} 秒',
   'settings.about.justStarted': '刚刚启动',
   'settings.about.port': '访问端口',
-  'settings.about.techDetails': '技术详情',
   'settings.about.listenPid': '监听端口 / 进程 ID (PID)',
   'settings.about.nodeRuntime': 'Node.js 运行时',
   'settings.about.commit': '当前提交 (Commit)',

@@ -421,7 +421,6 @@ export const zhHantSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'settings.about.uptimeSeconds': '{n} 秒',
   'settings.about.justStarted': '剛剛啟動',
   'settings.about.port': '存取埠號',
-  'settings.about.techDetails': '技術詳情',
   'settings.about.listenPid': '監聽埠號 / 程序 ID (PID)',
   'settings.about.nodeRuntime': 'Node.js 執行環境',
   'settings.about.commit': '目前提交 (Commit)',

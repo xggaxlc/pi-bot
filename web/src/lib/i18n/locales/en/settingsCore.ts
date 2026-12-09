@@ -419,7 +419,6 @@ export const enSettingsCore = {
   'settings.about.uptimeSeconds': '{n}s',
   'settings.about.justStarted': 'Just started',
   'settings.about.port': 'Access Port',
-  'settings.about.techDetails': 'Technical Details',
   'settings.about.listenPid': 'Port / PID',
   'settings.about.nodeRuntime': 'Node.js Runtime',
   'settings.about.commit': 'Current Commit',

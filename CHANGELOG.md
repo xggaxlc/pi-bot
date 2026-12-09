@@ -15,7 +15,6 @@
 - fix: form errors follow locale, and mixed ACP usage is not double-counted (#793)
 - fix(web): localize remaining Chinese UI strings (#792)
 - feat(web): add Simplified, Traditional, and English UI languages (#790)
-- 发版门禁（570a0038）：`npm run check` 3902 tests / 3890 pass / 0 fail / 12 skipped；`test:empty-home:all` 同数；`prompt:snapshot` 5 个场景与快照一致。
 
 ## v0.40.51 — 2026-12-09
 
