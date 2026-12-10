@@ -1,6 +1,6 @@
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { FileText, Loader2, Square, Terminal } from 'lucide-react';
-import { subscribeElapsedMinuteTick } from '../../lib/liveClock';
+import { subscribeElapsedMinuteTick, subscribeTimestampTick } from '../../lib/liveClock';
 import { cn } from '../../lib/utils';
 import type { BackgroundJobView } from '../../types';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
@@ -75,14 +75,23 @@ export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
   }, [jobs, controlledNowMs]);
 
   useEffect(() => {
-    if (controlledNowMs !== undefined || runningCount === 0) return;
-    const unsubs = sorted
-      .filter((item) => item.status === 'running')
-      .map((item) => subscribeElapsedMinuteTick(item.startedAt, () => setTickNow(Date.now())));
+    if (controlledNowMs !== undefined) return;
+    const unsubs: Array<() => void> = [];
+    for (const item of sorted) {
+      if (item.status === 'running') {
+        // 运行中：分钟刻度驱动耗时与时间点刷新。
+        unsubs.push(subscribeElapsedMinuteTick(item.startedAt, () => setTickNow(Date.now())));
+      } else {
+        // 已结束：跨本地午夜时重渲染一次，让 formatBgJobClock 切换到带日期。
+        unsubs.push(
+          subscribeTimestampTick(item.finishedAt ?? item.createdAt, () => setTickNow(Date.now())),
+        );
+      }
+    }
     return () => {
       for (const unsub of unsubs) unsub();
     };
-  }, [controlledNowMs, runningCount, sorted]);
+  }, [controlledNowMs, sorted]);
 
   if (sorted.length === 0) return null;
 

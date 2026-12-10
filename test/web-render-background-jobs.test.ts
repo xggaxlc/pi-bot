@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
 
 import type { BackgroundJobView } from '../src/contracts/background-jobs.js';
-import { h, importWeb, installSsrDialogPortal, renderUi } from './helpers/web.js';
+import { h, importWeb, installSsrDialogPortal, renderUi, webRoot } from './helpers/web.js';
+
+const requireFromWeb = createRequire(path.join(webRoot, 'package.json'));
+// react-test-renderer 与 web/src 共用同一份 React；这里要跑真实 effect（SSR 静态渲染不跑 effect）。
+const { act, create } = requireFromWeb('react-test-renderer') as { act: any; create: any };
+(globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 installSsrDialogPortal();
 
@@ -79,6 +86,15 @@ const FINISHED_JOB: BackgroundJobView = {
   finishedAt: NOW - 240_000,
 };
 
+/** 取 SSR HTML 中带某个完整属性字面量（如 `data-bg-jobs-clock=""`）的节点文本。 */
+function textInAttr(html: string, attrLiteral: string): string {
+  const cleaned = html.replace(/<!--[\s\S]*?-->/g, '');
+  const escaped = attrLiteral.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const matched = cleaned.match(new RegExp(`${escaped}[^>]*>([^<]*)<`));
+  assert.ok(matched, `找不到节点 ${attrLiteral}`);
+  return matched![1]!.trim();
+}
+
 test('formatBgJobElapsed 与 formatBgJobBytes 格式化', () => {
   assert.equal(formatBgJobElapsed(12_000), '12 秒');
   assert.equal(formatBgJobElapsed(12_000, { minuteGranularity: true }), '<1 分钟');
@@ -118,8 +134,12 @@ test('BackgroundJobsPanel：无运行中命令时不渲染 DOM；仅运行中时
   assert.ok(html.includes('data-bg-jobs-panel'));
   assert.ok(html.includes('后台运行'));
   assert.ok(html.includes('已运行 2 分钟'));
-  assert.ok(html.includes('data-bg-jobs-clock'), '顶部条展示开始时间');
-  assert.ok(html.includes('开始 '));
+  const panelClock = textInAttr(html, 'data-bg-jobs-clock=""').replace(/^·\s*/, '');
+  assert.equal(
+    panelClock,
+    `开始 ${formatBgJobClock(RUNNING_JOB.startedAt, NOW)}`,
+    '顶部条必须展示 startedAt 的精确时间',
+  );
   assert.ok(html.includes('全量回归测试'));
   assert.ok(html.includes('data-bg-jobs-quick-logs'));
   assert.ok(html.includes('data-bg-jobs-quick-stop'));
@@ -160,11 +180,96 @@ test('BackgroundJobsSection：工作台同时展示运行中与近期已结束�
   assert.ok(html.includes('远端构建'));
   assert.ok(html.includes('ssh:dev-vps'));
   assert.ok(html.includes('执行失败'));
-  // 每条记录都带时间点：运行中给开始时间、已结束给结束时间。
-  assert.ok(html.includes(`data-bg-job-clock="${RUNNING_JOB.id}"`));
-  assert.ok(html.includes(`data-bg-job-clock="${FINISHED_JOB.id}"`));
-  assert.ok(html.includes('开始 '));
-  assert.ok(html.includes('结束 '));
+  // 每条记录都带时间点：运行中取 startedAt、已结束取 finishedAt。
+  // fixture 的 createdAt 与 finishedAt 差 60 秒，用错字段或把标签互换都会让下面的精确断言变红。
+  assert.equal(
+    textInAttr(html, `data-bg-job-clock="${RUNNING_JOB.id}"`),
+    `开始 ${formatBgJobClock(RUNNING_JOB.startedAt, NOW)}`,
+    '运行中记录必须用 startedAt，标签为「开始」',
+  );
+  assert.equal(
+    textInAttr(html, `data-bg-job-clock="${FINISHED_JOB.id}"`),
+    `结束 ${formatBgJobClock(FINISHED_JOB.finishedAt!, NOW)}`,
+    '已结束记录必须用 finishedAt，标签为「结束」',
+  );
+});
+
+test('BackgroundJobsSection：已结束记录跨本地午夜后补上日期（订阅 timestamp 刻度）', async () => {
+  // 以本地午夜为锚，避免依赖跑测机时区。
+  const localMidnight = new Date(2026, 11, 9, 0, 0, 0, 0).getTime();
+  const finishedBeforeMidnight: BackgroundJobView = {
+    ...FINISHED_JOB,
+    createdAt: localMidnight - 10 * 60_000,
+    startedAt: localMidnight - 10 * 60_000,
+    finishedAt: localMidnight - 5 * 60_000, // 23:55，当天
+  };
+
+  const longTimers: { delay: number; fire: () => void }[] = [];
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const realNow = Date.now;
+  let fakeNow = localMidnight - 60_000; // 23:59：仍是当天
+
+  // liveClock 的过渡定时器 delay 均 ≥ 1s；更短的（React 调度等）交给真实定时器。
+  (globalThis as unknown as Record<string, unknown>).setTimeout = (cb: any, delay?: number, ...rest: any[]) => {
+    if (Number(delay ?? 0) < 1000) return realSetTimeout(cb as any, delay as any, ...rest);
+    longTimers.push({ delay: Number(delay ?? 0), fire: () => (cb as any)(...rest) });
+    return longTimers.length;
+  };
+  (globalThis as unknown as Record<string, unknown>).clearTimeout = (id: any) => {
+    realClearTimeout(id);
+  };
+  Date.now = () => fakeNow;
+
+  const clockTextOf = (tree: any, jobId: string): string => {
+    const node = tree.root.findAll((n: any) => n.props && n.props['data-bg-job-clock'] === jobId)[0];
+    assert.ok(node, `找不到 data-bg-job-clock="${jobId}"`);
+    return node.children.filter((c: any) => typeof c === 'string').join('');
+  };
+
+  try {
+    let tree: any;
+    await act(async () => {
+      tree = create(
+        h(BackgroundJobsSection, {
+          jobs: [finishedBeforeMidnight],
+          onStopJob: async () => {},
+          onOpenLogs: () => {},
+        }),
+      );
+    });
+
+    // 23:59 仍是当天：只显示时分。
+    assert.equal(
+      clockTextOf(tree, finishedBeforeMidnight.id),
+      `结束 ${formatBgJobClock(finishedBeforeMidnight.finishedAt!, fakeNow)}`,
+    );
+    assert.doesNotMatch(clockTextOf(tree, finishedBeforeMidnight.id), /月|日/);
+
+    // 已结束记录也应排一个跨午夜刻度（timestamp 过渡，delay 接近下一次本地零点）。
+    assert.equal(longTimers.length, 1, '已结束记录也应订阅跨午夜刻度');
+    assert.ok(
+      longTimers[0]!.delay > 59_000 && longTimers[0]!.delay <= 60_200,
+      `应排到下一次午夜，实际 ${longTimers[0]!.delay}`,
+    );
+
+    // 跨过午夜后定时器到点：文本必须补上日期。
+    fakeNow = localMidnight + 5 * 60_000; // 00:05 次日
+    await act(async () => {
+      longTimers[0]!.fire();
+    });
+    const after = clockTextOf(tree, finishedBeforeMidnight.id);
+    assert.equal(after, `结束 ${formatBgJobClock(finishedBeforeMidnight.finishedAt!, fakeNow)}`);
+    assert.match(after, /月|日/, '跨午夜后必须带上日期');
+
+    await act(async () => {
+      tree.unmount();
+    });
+  } finally {
+    Date.now = realNow;
+    (globalThis as unknown as Record<string, unknown>).setTimeout = realSetTimeout;
+    (globalThis as unknown as Record<string, unknown>).clearTimeout = realClearTimeout;
+  }
 });
 
 test('BackgroundJobLogModal SSR 渲染与 handleBgJob SSE 状态更新', async () => {
