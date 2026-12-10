@@ -28,6 +28,7 @@ import {
   parseConfigOptions,
   resolveThinkingValue,
   selectPermissionOutcome,
+  type AcpTimeoutPartialProgress,
   type ParsedConfigChoices,
 } from '../protocol-options.js';
 import {
@@ -150,6 +151,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
       : undefined;
 
     if (existingWarm && this.pool.isReusable(existingWarm, cwd)) {
+      input.onSessionId?.(input.sessionId!);
       return await this.pool.enqueue(existingWarm, () =>
         this.executePromptTurn(existingWarm, config, input, timeoutSec),
       );
@@ -162,6 +164,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
     let entryRef: WarmSessionEntry | undefined;
     const spawned = await this.spawnAndInitialize(config, {
       cwd,
+      signal: input.signal,
       timeoutMs: this.probeTimeoutMs,
       onUpdate: (notification) => {
         entryRef?.activeListener?.(notification);
@@ -184,11 +187,20 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
         }
         return undefined;
       },
+    }).catch((error: unknown) => {
+      // A caller abort during `initialize` is wrapped as `runtime` by the process pool; it is a cancel, not a fault.
+      if (input.signal?.aborted) {
+        throw new AcpClientError('cancelled', 'ACP 智能体执行在建立会话阶段被取消', { cause: error });
+      }
+      throw error;
     });
 
+    let knownSessionId: string | undefined;
+    let knownSupportsLoadSession = false;
     try {
       const supportsCloseSession = Boolean(spawned.init.agentCapabilities?.sessionCapabilities?.close);
       const supportsLoadSession = Boolean(spawned.init.agentCapabilities?.loadSession);
+      knownSupportsLoadSession = supportsLoadSession;
       let sessionId: string;
       let parsed: ParsedConfigChoices;
 
@@ -205,16 +217,24 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
           );
         }
         const loadParams = buildLoadSessionRequest(input.sessionId!, cwd, mcpServers, spawned.init);
-        const loaded = await runWithTimeout(this.sessionCreateTimeoutMs, (signal) =>
-          spawned.connection.agent.request(
+        const loaded = await runWithTimeout(this.sessionCreateTimeoutMs, (signal) => {
+          const merged = input.signal ? AbortSignal.any([signal, input.signal]) : signal;
+          return spawned.connection.agent.request(
             AGENT_METHODS.session_load,
             loadParams,
-            { cancellationSignal: signal, stopWaitingOnCancel: true },
-          ),
-        ).catch((error: unknown) => {
+            { cancellationSignal: merged, stopWaitingOnCancel: true },
+          );
+        }).catch((error: unknown) => {
+          // External abort (e.g. bg job stop) must read as cancelled, not as a session-create timeout:
+          // `sessionCreateFailed` maps every AbortError to `timeout` regardless of its source.
+          if (input.signal?.aborted) {
+            throw new AcpClientError('cancelled', 'ACP 智能体执行在建立会话阶段被取消', { cause: error });
+          }
           throw this.sessionCreateFailed(input.agentId, 'session/load', error);
         });
         sessionId = input.sessionId;
+        knownSessionId = sessionId;
+        input.onSessionId?.(sessionId);
         parsed = parseConfigOptions(loaded?.configOptions);
         if (parsed.modelConfigId === undefined && parsed.thinkingConfigId === undefined) {
           // `session/load` 的 `configOptions` 在协议上是可选的：CLI 不回它时，我们既不知道配置项 id，也不知道
@@ -234,17 +254,29 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
       } else {
         const built = buildNewSessionRequest(cwd, mcpServers, spawned.init, input.systemPromptAppend);
         pendingSystemPromptFallback = built.pendingSystemPromptFallback;
-        const created = await runWithTimeout(this.sessionCreateTimeoutMs, (signal) =>
-          spawned.connection.agent.request(
+        const created = await runWithTimeout(this.sessionCreateTimeoutMs, (signal) => {
+          const merged = input.signal ? AbortSignal.any([signal, input.signal]) : signal;
+          return spawned.connection.agent.request(
             AGENT_METHODS.session_new,
             built.params,
-            { cancellationSignal: signal, stopWaitingOnCancel: true },
-          ),
-        ).catch((error: unknown) => {
+            { cancellationSignal: merged, stopWaitingOnCancel: true },
+          );
+        }).catch((error: unknown) => {
+          if (input.signal?.aborted) {
+            throw new AcpClientError('cancelled', 'ACP 智能体执行在建立会话阶段被取消', { cause: error });
+          }
           throw this.sessionCreateFailed(input.agentId, 'session/new', error);
         });
         sessionId = created.sessionId;
+        knownSessionId = sessionId;
+        input.onSessionId?.(sessionId);
         parsed = parseConfigOptions(created.configOptions);
+      }
+
+      // A stop may land between a successful session/create and the turn start: honour it before enqueueing.
+      if (input.signal?.aborted) {
+        await spawned.close().catch(() => {});
+        throw new AcpClientError('cancelled', 'ACP 智能体执行在建立会话阶段被取消');
       }
 
       const key = this.pool.warmKey(input.agentId, sessionId, input.sessionScope);
@@ -312,10 +344,39 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
           lastCheckedAt: this.now(),
         };
         this.statusCache.setAndPersist(input.agentId, authSummary, input.customPath);
-        throw new AcpClientError('auth_required', ACP_AUTH_REQUIRED_MESSAGE, { cause: error });
+        const existingPartial = error instanceof AcpClientError ? error.partial : undefined;
+        const partial: AcpTimeoutPartialProgress | undefined =
+          existingPartial || knownSessionId
+            ? {
+                ...(existingPartial ?? {
+                  reason: 'auth_required' as const,
+                  resumable: knownSupportsLoadSession,
+                  text: '',
+                  toolCalls: [] as string[],
+                }),
+                sessionId: knownSessionId ?? existingPartial!.sessionId,
+              }
+            : undefined;
+        throw new AcpClientError('auth_required', ACP_AUTH_REQUIRED_MESSAGE, {
+          cause: error,
+          ...(partial ? { partial } : {}),
+        });
       }
       if (error instanceof AcpClientError) throw error;
-      throw new AcpClientError('runtime', errorMessageOf(error), { cause: error });
+      throw new AcpClientError('runtime', errorMessageOf(error), {
+        cause: error,
+        ...(knownSessionId
+          ? {
+              partial: {
+                sessionId: knownSessionId,
+                reason: 'runtime' as const,
+                resumable: knownSupportsLoadSession,
+                text: '',
+                toolCalls: [] as string[],
+              },
+            }
+          : {}),
+      });
     }
   }
 
@@ -688,14 +749,39 @@ export async function executePromptTurn(
         await this.pool.evictWarmSession(entry.key);
         throw new AcpClientError('cancelled', `ACP 智能体 "${input.agentId}" 执行已取消`, {
           cause: error,
+          partial: {
+            sessionId: entry.sessionId,
+            reason: 'cancelled',
+            resumable: Boolean(entry.init.agentCapabilities?.loadSession),
+            text: textChunks.join(''),
+            toolCalls: [...toolCalls],
+          },
         });
       }
       if (isAuthRequiredError(error)) {
         await this.pool.evictWarmSession(entry.key);
-        throw new AcpClientError('auth_required', ACP_AUTH_REQUIRED_MESSAGE, { cause: error });
+        throw new AcpClientError('auth_required', ACP_AUTH_REQUIRED_MESSAGE, {
+          cause: error,
+          partial: {
+            sessionId: entry.sessionId,
+            reason: 'auth_required',
+            resumable: Boolean(entry.init.agentCapabilities?.loadSession),
+            text: textChunks.join(''),
+            toolCalls: [...toolCalls],
+          },
+        });
       }
       await this.pool.evictWarmSession(entry.key);
-      throw new AcpClientError('runtime', errorMessageOf(error), { cause: error });
+      throw new AcpClientError('runtime', errorMessageOf(error), {
+        cause: error,
+        partial: {
+          sessionId: entry.sessionId,
+          reason: 'runtime',
+          resumable: Boolean(entry.init.agentCapabilities?.loadSession),
+          text: textChunks.join(''),
+          toolCalls: [...toolCalls],
+        },
+      });
     } finally {
       watchdog.dispose();
       unbindActivity?.();

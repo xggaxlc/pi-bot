@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { BackgroundJobRecord, BackgroundJobStatus } from '../contracts/background-jobs.js';
+import type { BackgroundJobKind, BackgroundJobRecord, BackgroundJobStatus } from '../contracts/background-jobs.js';
 import { cachedPrepare } from '../util/db.js';
 
 function toBackgroundJobStatus(raw: unknown): BackgroundJobStatus {
@@ -15,11 +15,19 @@ function toBackgroundJobStatus(raw: unknown): BackgroundJobStatus {
   return 'running';
 }
 
+/** Unknown / legacy values read as `shell`: every row written before v16 was a shell command. */
+function toBackgroundJobKind(raw: unknown): BackgroundJobKind {
+  return raw === 'acp' ? 'acp' : 'shell';
+}
+
 export function toBackgroundJob(row: Record<string, unknown>): BackgroundJobRecord {
   return {
     id: String(row.id),
     botId: String(row.bot_id),
     conversationId: String(row.conversation_id),
+    kind: toBackgroundJobKind(row.kind),
+    acpAgent: String(row.acp_agent ?? ''),
+    acpSessionId: String(row.acp_session_id ?? ''),
     label: String(row.label ?? ''),
     command: String(row.command ?? ''),
     envId: String(row.env_id ?? 'local'),
@@ -46,6 +54,9 @@ export interface InsertBackgroundJobInput {
   id: string;
   botId: string;
   conversationId: string;
+  /** Defaults to `shell`; `acp` rows also pass `acpAgent`. */
+  kind?: BackgroundJobKind;
+  acpAgent?: string;
   label: string;
   command: string;
   envId: string;
@@ -61,17 +72,21 @@ export interface InsertBackgroundJobInput {
 }
 
 export function insertBackgroundJob(db: DatabaseSync, input: InsertBackgroundJobInput): BackgroundJobRecord {
+  const kind: BackgroundJobKind = input.kind ?? 'shell';
+  const acpAgent = input.acpAgent ?? '';
   cachedPrepare(
     db,
     `INSERT INTO background_jobs (
-       id, bot_id, conversation_id, label, command, env_id, cwd,
+       id, bot_id, conversation_id, kind, acp_agent, acp_session_id, label, command, env_id, cwd,
        daemon, notify_on_exit, timeout_sec, status, pid, pid_identity, exit_code,
        log_path, output_bytes, tail_preview, error, created_at, started_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, NULL, ?, 0, '', '', ?, ?)`,
+     ) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, NULL, ?, 0, '', '', ?, ?)`,
   ).run(
     input.id,
     input.botId,
     input.conversationId,
+    kind,
+    acpAgent,
     input.label,
     input.command,
     input.envId,
@@ -89,6 +104,9 @@ export function insertBackgroundJob(db: DatabaseSync, input: InsertBackgroundJob
     id: input.id,
     botId: input.botId,
     conversationId: input.conversationId,
+    kind,
+    acpAgent,
+    acpSessionId: '',
     label: input.label,
     command: input.command,
     envId: input.envId,
@@ -187,6 +205,22 @@ export function updateBackgroundJobPid(
     db,
     "UPDATE background_jobs SET pid = ?, pid_identity = ? WHERE id = ? AND status = 'running'",
   ).run(pid, pidIdentity, id);
+  return Number(res.changes ?? 0) > 0;
+}
+
+/**
+ * Persist the external agent's session id the moment it is known (not only at settle): the UI and the finishing
+ * wake both read the row, and a job that dies mid-flight should still say where it ran.
+ *
+ * `status = 'running'` is the CAS: a job someone already stopped/finished keeps the id it settled with.
+ */
+export function updateBackgroundJobAcpSession(db: DatabaseSync, id: string, sessionId: string): boolean {
+  const trimmed = sessionId.trim();
+  if (!trimmed) return false;
+  const res = cachedPrepare(
+    db,
+    "UPDATE background_jobs SET acp_session_id = ? WHERE id = ? AND status = 'running'",
+  ).run(trimmed, id);
   return Number(res.changes ?? 0) > 0;
 }
 

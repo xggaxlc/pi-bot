@@ -29,6 +29,8 @@ export interface AcpRunPromptInput {
   cwd: string;
   sessionId?: string;
   sessionScope?: string;
+  /** Called the moment the session id is known (warm hit / session/load / session/new), before the turn ends. */
+  onSessionId?: (sessionId: string) => void;
   model?: string;
   thinkingLevel?: string;
   timeoutSec?: number;

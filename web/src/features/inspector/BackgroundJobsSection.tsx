@@ -5,7 +5,16 @@ import { cn } from '../../lib/utils';
 import type { BackgroundJobView } from '../../types';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
-import { bgJobStatusMeta, formatBgJobBytes, formatBgJobClock, formatBgJobElapsed } from '../chat/area/BackgroundJobsPanel';
+import {
+  bgJobKind,
+  bgJobPrimaryLabel,
+  bgJobStatusMeta,
+  BgJobKindBadge,
+  BgJobKindIcon,
+  formatBgJobBytes,
+  formatBgJobClock,
+  formatBgJobElapsed,
+} from '../chat/area/BackgroundJobsPanel';
 import { useBackgroundJobActions } from '../chat/area/useBackgroundJobActions';
 import { InspectorSection } from './InspectorSection';
 import { useI18n } from '../../lib/i18n';
@@ -168,6 +177,9 @@ export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
             );
             const envTag = item.envId === 'local' || !item.envId ? t('ws.bg.local') : `ssh:${item.envId}`;
             const itemBusy = pendingId === item.id;
+            const kind = bgJobKind(item);
+            const isAcp = kind === 'acp';
+            const primary = bgJobPrimaryLabel(item);
 
             return (
               <div
@@ -212,7 +224,7 @@ export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
                       <button
                         type="button"
                         onClick={() => effectiveOpenLogs(item)}
-                        aria-label={t('ws.bg.viewLogsAria', { label: item.label })}
+                        aria-label={t('ws.bg.viewLogsAria', { label: primary })}
                         className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer whitespace-nowrap"
                       >
                         <FileText className="w-2.5 h-2.5" />
@@ -224,7 +236,7 @@ export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
                         type="button"
                         disabled={busy}
                         onClick={() => void handleStop(item.id)}
-                        aria-label={t('ws.bg.stopAria', { label: item.label })}
+                        aria-label={t('ws.bg.stopAria', { label: primary })}
                         className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
                       >
                         {itemBusy ? <Loader2 className="w-2.5 h-2.5 animate-spin" /> : <Square className="w-2.5 h-2.5" />}
@@ -234,8 +246,18 @@ export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
                   </div>
                 </div>
 
-                <p className="text-xs font-medium text-[var(--text-primary)] leading-snug truncate" title={item.label}>
-                  {item.label}
+                <p className="flex items-center gap-1 text-xs font-medium text-[var(--text-primary)] leading-snug min-w-0" title={item.label}>
+                  <BgJobKindIcon
+                    kind={kind}
+                    className={cn(
+                      'w-3 h-3 shrink-0',
+                      isAcp ? 'text-violet-600 dark:text-violet-400' : 'text-[var(--text-muted)]',
+                    )}
+                  />
+                  {isAcp ? <BgJobKindBadge /> : null}
+                  <span data-bg-job-primary={item.id} className="truncate">
+                    {primary}
+                  </span>
                 </p>
                 <p
                   className="text-[11px] font-mono text-[var(--text-muted)] truncate"
