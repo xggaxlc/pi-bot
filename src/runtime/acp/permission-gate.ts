@@ -41,6 +41,11 @@ export interface AcpPermissionGateInput {
   background?: boolean;
   /** Called with the display tool name of each auto-refused `ask`, so the caller can append a job-log line. */
   onBackgroundDeny?: (displayTool: string) => void;
+  /**
+   * Called with the display tool name of each policy refusal (`evaluateCall` deny / isolated secrets target).
+   * Kept apart from `onBackgroundDeny`: a policy denial is not "nobody is watching", and logging it as such lies.
+   */
+  onPolicyDeny?: (displayTool: string) => void;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -363,6 +368,7 @@ export function createAcpPermissionHandler(
           decision: 'deny',
           detail: '策略禁止外部 ACP 智能体访问隔离凭据存储目录（secrets）。',
         });
+        input.onPolicyDeny?.(mapAcpPermissionToolCall(input.agentId, input.cwd, params).displayTool);
         return selectRejectPermissionOutcome(options);
       }
     }
@@ -384,7 +390,7 @@ export function createAcpPermissionHandler(
     });
 
     if (verdict.decision === 'deny') {
-      if (input.background) input.onBackgroundDeny?.(mapped.displayTool);
+      input.onPolicyDeny?.(mapped.displayTool);
       return selectRejectPermissionOutcome(options);
     }
     if (mode === 'follow_policy' && verdict.decision === 'allow') {

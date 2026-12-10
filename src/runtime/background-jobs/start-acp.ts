@@ -4,7 +4,7 @@ import { redactWithNeedles } from '../../domain/secrets.js';
 import { createLogger } from '../../log.js';
 import { errorMessage } from '../errors.js';
 import { buildJobLabel } from './delivery.js';
-import { prepareBackgroundJobExecution } from './exec-prep.js';
+import { collectBackgroundJobNeedles } from './exec-prep.js';
 import { createJobLogWriter } from './log-writer.js';
 import {
   newBackgroundJobId,
@@ -79,17 +79,11 @@ export async function startAcpJobImpl(
   const now = host.now();
   // A delegated agent always runs where the platform runs: `env_id='local'`, no remote execution environment.
   const envId = 'local';
-  const prep = prepareBackgroundJobExecution({
-    botId: input.botId,
-    envId,
-    cwd: input.cwd,
-    isRemoteTool: false,
-    nowMs: now,
-    environmentsPool: host.deps.environmentsPool,
-    envFactory: host.deps.envFactory,
-  });
-  if (!prep.ok) return prep;
-  const { resolvedCwd, needles } = prep;
+  // ACP jobs only need the redaction needles and the cwd: calling prepareBackgroundJobExecution here would
+  // build an unused ExecutionEnv and, with PI_BOT_SHELL_ISOLATION=1, seed .gitconfig/.ssh into any project
+  // directory acp_run points at. ACP runs in-process; it never spawns a shell.
+  const resolvedCwd = input.cwd || process.cwd();
+  const needles = collectBackgroundJobNeedles({ botId: input.botId, nowMs: now });
 
   const id = newBackgroundJobId();
   const logPath = path.join(host.bgJobsDir, `${id}.log`);
@@ -163,6 +157,8 @@ export async function startAcpJobImpl(
       sessionId = trimmed;
       // Persist the moment it is known: a job that dies mid-flight should still say which session it ran in.
       host.deps.db.updateBackgroundJobAcpSession(id, trimmed);
+      activeJob.record.acpSessionId = trimmed;
+      host.emitChanged(activeJob.record.botId, activeJob.record.conversationId);
     };
     try {
       onOutput(`[acp] agent=${input.agentId} cwd=${resolvedCwd}\n`);
@@ -219,6 +215,7 @@ export async function startAcpJobImpl(
       host.deactivate(id);
       const settledRow = host.deps.db.getBackgroundJob(id) ?? {
         ...record,
+        acpSessionId: sessionId || record.acpSessionId,
         status,
         outputBytes,
         tailPreview,

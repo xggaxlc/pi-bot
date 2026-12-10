@@ -49,6 +49,7 @@ function makeService(overrides: {
   const db = new BotDb(path.join(dir, 'bot.db'));
   const bgJobsDir = path.join(dir, 'bg-jobs');
   const submissions: CapturedSubmission[] = [];
+  const changes: Array<{ botId: string; conversationId: string; jobs: Array<{ id: string; acpSessionId: string }> }> = [];
   const conversation = {
     id: CONV,
     submit: async (draft: CapturedSubmission) => {
@@ -66,8 +67,9 @@ function makeService(overrides: {
     snapshotThread: async () => overrides.threadDoc,
     subscribe: () => () => {},
     refreshBeforeDispatch: async () => {},
+    onChanged: (payload) => changes.push(payload as never),
   });
-  return { service, db, bgJobsDir, submissions, dir };
+  return { service, db, bgJobsDir, submissions, changes, dir };
 }
 
 async function waitFor(predicate: () => boolean, what: string, timeoutMs = 10_000): Promise<void> {
@@ -333,6 +335,7 @@ test('5. background:true 时权限 ask 自动拒绝并审计（不建 approval�
 
   const audited: Array<{ decision?: string; detail?: string; tool?: string }> = [];
   const denied: string[] = [];
+  const policyDenied: string[] = [];
   let deferCalls = 0;
   let verdict: 'allow' | 'ask' | 'deny' = 'ask';
   const fakeServices = {
@@ -365,7 +368,13 @@ test('5. background:true 时权限 ask 自动拒绝并审计（不建 approval�
       cwd: home,
       sessionKind: 'dm',
       customAcpPath: acpPath,
-      ...(background ? { background: true, onBackgroundDeny: (tool: string) => denied.push(tool) } : {}),
+      ...(background
+        ? {
+            background: true,
+            onBackgroundDeny: (tool: string) => denied.push(tool),
+            onPolicyDeny: (tool: string) => policyDenied.push(tool),
+          }
+        : {}),
     });
 
   // ask + background → 拒绝、审计、不建 approval、写日志行。
@@ -387,11 +396,14 @@ test('5. background:true 时权限 ask 自动拒绝并审计（不建 approval�
   assert.equal(audited.length, 0);
 
   // deny 照常拒绝；后台模式下也要在任务日志里留一行，否则排障只看到 agent 莫名被拒。
+  // 这条日志必须说明「安全策略拒绝」，不能复用「后台无人审批」那句话——原因不同。
   verdict = 'deny';
   denied.length = 0;
+  policyDenied.length = 0;
   assert.deepEqual(await makeHandler(true)(params), { outcome: { outcome: 'selected', optionId: 'reject' } });
   assert.equal(deferCalls, 1, 'deny 不经过 approval');
-  assert.deepEqual(denied, ['bash'], '策略 deny 也要写后台日志行');
+  assert.deepEqual(denied, [], '策略 deny 不属于「无人审批」');
+  assert.deepEqual(policyDenied, ['bash'], '策略 deny 要写一条策略拒绝日志行');
 });
 
 test('7. 停止后迟到的 sessionId 回调不会改写已终结的行（CAS）', async () => {
@@ -425,6 +437,44 @@ test('7. 停止后迟到的 sessionId 回调不会改写已终结的行（CAS）
   const after = db.getBackgroundJob(started.job.id)!.acpSessionId;
   assert.equal(after, before, '已终结的行不得被迟到的 sessionId 改写');
   assert.equal(db.getBackgroundJob(started.job.id)!.status, 'cancelled');
+});
+
+test('8. 运行中拿到 sessionId 立即写库并广播变更（不必等收尾）', async () => {
+  const { service, db, changes } = makeService();
+  let report: ((sid: string) => void) | undefined;
+  const started = await service.startAcpJob({
+    botId: BOT,
+    conversationId: CONV,
+    agentId: 'fake-agent',
+    label: 'live-session',
+    cwd: fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-acp-cwd-')),
+    promptHead: 'live session',
+    timeoutSec: 600,
+    notifyOnExit: false,
+    run: async ({ signal, onSessionId }) => {
+      report = onSessionId;
+      await new Promise<void>((resolve) => {
+        signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+      return { status: 'cancelled' };
+    },
+  });
+  assert.equal(started.ok, true);
+  if (!started.ok) return;
+  const id = started.job.id;
+  await waitFor(() => report !== undefined, 'onSessionId exposed');
+
+  const before = changes.length;
+  report?.('sess-live-1');
+  assert.equal(db.getBackgroundJob(id)!.acpSessionId, 'sess-live-1', 'sessionId 必须立刻落库');
+  assert.ok(changes.length > before, 'sessionId 到位后要广播一次变更供 UI 刷新');
+  const live = changes[changes.length - 1]!;
+  assert.ok(
+    live.jobs.some((job) => job.id === id && job.acpSessionId === 'sess-live-1'),
+    '广播的视图里必须已经带上新 sessionId',
+  );
+  assert.equal(db.getBackgroundJob(id)!.status, 'running', '此时任务仍在运行');
+  await service.stopJob({ id, botId: BOT, reason: '收尾' });
 });
 
 test('6. 配额与 timeout / waitSec 参数校验', async () => {

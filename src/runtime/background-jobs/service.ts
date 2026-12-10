@@ -498,7 +498,7 @@ export class BackgroundJobService {
       return { ok: false, code: 'not_found', message: `当前对话未找到${jobNoun(existing.kind)} ${id}。` };
     }
     if (input.botId && existing.botId !== input.botId) {
-      return { ok: false, code: 'not_found', message: `未找到后台命令 ${id}。` };
+      return { ok: false, code: 'not_found', message: `未找到${jobNoun(existing.kind)} ${id}。` };
     }
     if (existing.status !== 'running') {
       return {
@@ -759,7 +759,7 @@ export class BackgroundJobService {
         exitCode: null,
         outputBytes: handle.logWriter.stats().outputBytes,
         tailPreview: handle.logWriter.tailPreview(),
-        error: '服务正在停止，后台命令已中断',
+        error: `${jobNoun(handle.record.kind)}已中断：服务正在停止`,
         finishedAt: this.now(),
       });
     }

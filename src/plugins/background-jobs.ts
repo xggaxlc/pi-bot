@@ -99,13 +99,16 @@ export function createBackgroundJobsPlugin(services: PluginServices) {
         return { output: [{ type: 'text' as const, text: res.message }], isError: true };
       }
       const { job, content, totalBytes, offsetBytes, truncated } = res.logs;
+      const isAcp = job.kind === 'acp';
       const isRemote = !isLocalEnvId(job.envId);
       const body = !content
         ? '（暂无输出）'
-        : isRemote
-          ? wrapExternal(content, { source: 'remote_bash', attrs: { machine: job.envId, command: job.command } })
-          : content;
-      const header = `后台命令 \`${job.id}\` [${statusTextOf(job.status)}]（${job.label}）· 总输出 ${totalBytes} B · 起始偏移 ${offsetBytes} B${truncated ? '（已截断）' : ''}`;
+        : isAcp
+          ? wrapExternal(content, { source: 'acp_run', attrs: { agent: job.acpAgent } })
+          : isRemote
+            ? wrapExternal(content, { source: 'remote_bash', attrs: { machine: job.envId, command: job.command } })
+            : content;
+      const header = `${isAcp ? '外部智能体任务' : '后台命令'} \`${job.id}\` [${statusTextOf(job.status)}]（${job.label}）· 总输出 ${totalBytes} B · 起始偏移 ${offsetBytes} B${truncated ? '（已截断）' : ''}`;
       return {
         output: [{ type: 'text' as const, text: `${header}\n\n${body}` }],
         details: {
@@ -145,7 +148,7 @@ export function createBackgroundJobsPlugin(services: PluginServices) {
         output: [
           {
             type: 'text' as const,
-            text: `已终止后台命令 \`${res.job.id}\`（${res.job.label}），状态：${statusTextOf(res.job.status)}。`,
+            text: `已终止${res.job.kind === 'acp' ? '外部智能体任务' : '后台命令'} \`${res.job.id}\`（${res.job.label}），状态：${statusTextOf(res.job.status)}。`,
           },
         ],
         details: { jobId: res.job.id, status: res.job.status },

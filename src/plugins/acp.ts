@@ -164,8 +164,9 @@ async function runAcpBackground(input: AcpBackgroundRunInput): Promise<ToolExecu
 
   const head = promptHeadOf(input.prompt).slice(0, 60);
   const sessionKind = approvalSessionKindOf(input.thread);
+  const effectiveBotId = policy.threadBotId || input.botId;
   const bgRes = await startAcpJob({
-    botId: policy.threadBotId || input.botId,
+    botId: effectiveBotId,
     conversationId: input.conversationId,
     agentId: input.agentId,
     label: head ? `${input.agentId} · ${head}` : input.agentId,
@@ -177,9 +178,10 @@ async function runAcpBackground(input: AcpBackgroundRunInput): Promise<ToolExecu
     ...(input.waitSec !== undefined ? { waitSec: input.waitSec } : {}),
     ...(input.context.abortSignal ? { callerSignal: input.context.abortSignal } : {}),
     run: async ({ signal, onOutput, onSessionId }) => {
+      if (input.sessionId) onSessionId(input.sessionId);
       const permissionHandler = createAcpPermissionHandler({
         services: input.services,
-        botId: input.botId,
+        botId: effectiveBotId,
         agentId: input.agentId,
         conversationId: input.conversationId,
         cwd: input.cwd,
@@ -187,6 +189,7 @@ async function runAcpBackground(input: AcpBackgroundRunInput): Promise<ToolExecu
         signal,
         background: true,
         onBackgroundDeny: (displayTool) => onOutput(`[权限] 后台无人审批，已拒绝：${displayTool}\n`),
+        onPolicyDeny: (displayTool) => onOutput(`[权限] 安全策略拒绝：${displayTool}\n`),
       });
       try {
         const result = await globalAcpManager.runPrompt({
@@ -199,6 +202,7 @@ async function runAcpBackground(input: AcpBackgroundRunInput): Promise<ToolExecu
           ...(input.timeoutSec !== undefined ? { timeoutSec: input.timeoutSec } : {}),
           maxWallClockSec: input.wallClockSec,
           signal,
+          onSessionId,
           onPermissionRequest: permissionHandler,
           onProgress: (chunk) => onOutput(chunk),
         });
@@ -411,16 +415,6 @@ export function createAcpPlugin(services: PluginServices) {
         };
       }
 
-      const permissionHandler = createAcpPermissionHandler({
-        services,
-        botId: bot.id,
-        agentId,
-        conversationId: convId,
-        cwd: targetCwd,
-        sessionKind: approvalSessionKindOf(thread),
-        signal: ctx.abortSignal,
-      });
-
       const idleTimeoutSec = resolvePromptTimeoutSec(args.timeout, config.timeoutSec);
       const maxWallClockSec = resolveAcpRunWallClockSec(args.maxDuration, idleTimeoutSec);
 
@@ -444,6 +438,18 @@ export function createAcpPlugin(services: PluginServices) {
           ...(args.waitSec !== undefined ? { waitSec: args.waitSec } : {}),
         });
       }
+
+      // Built only on the synchronous path: a background run creates its own handler inside the job.
+      const permissionHandler = createAcpPermissionHandler({
+        services,
+        botId: bot.id,
+        agentId,
+        conversationId: convId,
+        cwd: targetCwd,
+        sessionKind: approvalSessionKindOf(thread),
+        signal: ctx.abortSignal,
+        onPolicyDeny: (displayTool) => api.output(`[权限] 安全策略拒绝：${displayTool}\n`),
+      });
 
       try {
         const result = await globalAcpManager.runPrompt({
