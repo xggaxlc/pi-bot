@@ -282,7 +282,7 @@ Requests come in over HTTP, land in a Hono route, and reach the platform through
 | `npm run check:deploy-facts` | Fails if real hostnames, home paths or private IPs leak into the repo. |
 | `npm run check` | Everything above plus the full test suite. Run this before a pull request. |
 
-`.github/workflows/ci.yml` runs the same static checks and the test suite in three shards on every pull request and on `master`.
+`.github/workflows/ci.yml` defines the same static checks plus a three-shard test run for GitHub Actions. Locally, `npm run check` is the full gate.
 
 Useful extras:
 

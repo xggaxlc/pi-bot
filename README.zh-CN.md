@@ -282,7 +282,7 @@ pi-bot/
 | `npm run check:deploy-facts` | 真实主机名、家目录路径、私网地址混进仓库就报错。 |
 | `npm run check` | 以上全部加全量测试。提 PR 前跑这个。 |
 
-`.github/workflows/ci.yml` 在每个 PR 与 `master` push 上跑同一套静态检查，并把测试拆成三个分片。
+`.github/workflows/ci.yml` 定义了同一套静态检查与三分片测试（GitHub Actions）；本地等价门禁是 `npm run check`。
 
 另外两个常用命令：
 
