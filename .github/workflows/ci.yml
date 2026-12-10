@@ -83,6 +83,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # coding-search-tools 用例的前置检查要求 rg >= 14；ubuntu-latest(24.04) 的 ripgrep 是 14.1.x，
+      # 但 runner 上没预装。只有 test job 跑这些用例，static-checks 不用装。
+      - name: Install ripgrep
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:

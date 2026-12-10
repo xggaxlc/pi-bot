@@ -67,6 +67,11 @@ export async function launchChromium(options: { userDataDir: string }): Promise<
     binary,
     [
       '--headless=new',
+      // CI 的 Ubuntu Chromium 默认语言偏好是 en-US（本机 mac 是 zh），而界面 locale 取自
+      // `navigator.languages`——断言中文文案的用例（web-transfer-ui）在 CI 上会看到英文而红。
+      // 这里把 UI 语言与 Accept-Language 都钉成 zh-CN，让 CI 与本地一致（全仓只有 web-transfer-ui 用它）。
+      '--lang=zh-CN',
+      '--accept-lang=zh-CN',
       '--no-sandbox',
       '--disable-gpu',
       '--disable-dev-shm-usage',
