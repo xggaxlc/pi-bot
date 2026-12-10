@@ -273,7 +273,7 @@ HTTP requests enter through Hono routes and pass into the durable runtime layer,
 | `npm test` | Run the full `node:test` suite against an isolated temp data directory. |
 | `npm run test:unit` / `test:integration` | Run unit or integration test tiers. |
 | `npm run typecheck` | Run TypeScript typechecking on `src/` and `test/` (excludes `web/`). |
-| `npm run check:web` | Run frontend typecheck, an isolated temp-dir Vite build (`check-web.mjs` uses `mkdtemp`), and precompression check (never modifies `public/`). |
+| `npm run check:web` | Run frontend typecheck, isolated temp-dir Vite build, and precompression check (never modifies `public/`). |
 | `npm run lint` | Run `oxlint` across the repository. |
 | `npm run check:arch` | Run architecture guards: value import cycles, cross-layer imports, and file-size ratchets. |
 | `npm run check:deploy-facts` | Fail if real hostnames, personal home paths, or private IPs appear in tracked files. |

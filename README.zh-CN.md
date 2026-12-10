@@ -273,7 +273,7 @@ pi-bot/
 | `npm test` | 在隔离临时数据目录中运行全量 `node:test` 测试套件。 |
 | `npm run test:unit` / `test:integration` | 按单元测试或集成测试分层运行。 |
 | `npm run typecheck` | 对 `src/` 与 `test/` 执行 TypeScript 类型检查（不含 `web/`）。 |
-| `npm run check:web` | 前端类型检查、隔离临时目录 Vite 构建（`check-web.mjs` 用 `mkdtemp` 建唯一目录）与预压缩校验（不改写 `public/`）。 |
+| `npm run check:web` | 前端类型检查、隔离临时目录 Vite 构建与预压缩校验（不改写 `public/`）。 |
 | `npm run lint` | `oxlint` 全仓静态扫描。 |
 | `npm run check:arch` | 架构守卫：检测值循环依赖、禁止的跨层导入与单文件行数棘轮。 |
 | `npm run check:deploy-facts` | 扫描跟踪文件，若出现真实主机名、个人家目录路径或私网地址则报错。 |
