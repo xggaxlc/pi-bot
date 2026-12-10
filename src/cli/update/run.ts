@@ -16,6 +16,7 @@ import {
 } from '../upgrade-guard.js';
 import type {
   BackupReport,
+  LockfileFingerprints,
   RollbackReport,
   UpgradeReport,
 } from '../upgrade-guard.js';
@@ -304,9 +305,11 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
     }
   }
 
-  // Lockfile fingerprints must come from the tree *before* the merge: that difference is what decides
-  // whether the new code needs `npm ci`.
-  const locksBefore = lockfileFingerprints(targetDir);
+  // `locksBefore` 必须描述**合并前的干净树**：它和合并后的指纹之差决定要不要 `npm ci`。所以基线在 pull
+  // 分支里、`recoverInterruptedUpgrade()` 确认（或恢复出）干净树之后才取——在这里先取会读到上一次合并中途
+  // 被杀留下的现场（工作树里已是目标 lockfile，HEAD 还停在旧 commit）：恢复并重新合并后前后两次取样都是
+  // 目标版本，`changedLockfiles` 为空，`npm ci` 被整段跳过（#714）。
+  let locksBefore: LockfileFingerprints;
   const headBefore = headCommit(git, targetDir);
   if (headBefore) report.fromCommit = headBefore.slice(0, 7);
 
@@ -370,6 +373,8 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
     // 守卫放行说明工作树已确认干净（含原本干净或已完成半合并恢复）：把未落地的 pull 检查点划掉；
     // 若 HEAD 已快进过起点且 lockfile 有变，则原子转为 deps 断点以免漏掉依赖重装。
     effectiveCheckpoint = reconcilePostPullCheckpoint({ dataDir, targetDir, priorCheckpoint, git, now });
+    // 守卫已确认工作树干净（原本干净或半合并现场已恢复）：此刻取基线，才是「合并前的干净树」。
+    locksBefore = lockfileFingerprints(targetDir);
 
     const fetchRes = git(['fetch', ...resolved.fetchArgs], { cwd: targetDir, timeout: 30000 });
     if (fetchRes.code !== 0) {
@@ -481,6 +486,8 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
     }
 
   } else {
+    // 不拉代码时基线就是当前工作树：与后面的 `locksAfter` 同一时刻、同一口径，依赖不会被误判为有变化。
+    locksBefore = lockfileFingerprints(targetDir);
     addStep('pull', true, '按参数跳过代码拉取（skipPull）');
   }
 
