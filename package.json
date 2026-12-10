@@ -39,7 +39,7 @@
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
   "dependencies": {
     "@agentclientprotocol/codex-acp": "^2.13.0",
     "@agentclientprotocol/sdk": "^2.12.0",
