@@ -1,7 +1,7 @@
 {
   "name": "pi-bot",
   "version": "0.40.52",
-  "description": "类 Grok Bot 的个人 Bot 平台：Bot 是一等公民，多 Bot 组队协作，pi-durable 持久化运行时",
+  "description": "A self-hosted platform for running a long-lived team of AI agents — first-class Bots, durable runtime, remote execution.",
   "main": "index.js",
   "bin": {
     "pi-bot": "bin/pi-bot.mjs"
@@ -37,9 +37,25 @@
     "db:schema-snapshot": "tsx scripts/db-schema-snapshot.ts",
     "design:lint": "designmd lint DESIGN.md"
   },
-  "keywords": [],
+  "keywords": [
+    "ai",
+    "agents",
+    "multi-agent",
+    "bot",
+    "self-hosted",
+    "typescript",
+    "sqlite"
+  ],
   "author": "",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xggaxlc/pi-bot.git"
+  },
+  "homepage": "https://github.com/xggaxlc/pi-bot#readme",
+  "bugs": {
+    "url": "https://github.com/xggaxlc/pi-bot/issues"
+  },
   "dependencies": {
     "@agentclientprotocol/codex-acp": "^2.13.0",
     "@agentclientprotocol/sdk": "^2.12.0",
@@ -74,6 +90,7 @@
     "AGENTS.md",
     "CHANGELOG.md",
     "README.md",
+    "README.zh-CN.md",
     "bin",
     "extensions",
     "prompts",

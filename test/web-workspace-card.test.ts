@@ -100,12 +100,12 @@ test('环境徽标：有环境名就用环境名（裸 id 不给用户看）；l
   assert.equal(workspaceEnvLabel('local'), '本机');
   assert.equal(workspaceEnvLabel(''), '本机');
   assert.equal(workspaceEnvLabel(undefined), '本机');
-  assert.equal(workspaceEnvLabel('jp-arm'), 'jp-arm');
-  assert.equal(workspaceEnvLabel('env-3f9a', '甲骨文日本'), '甲骨文日本', '有名字时优先名字');
+  assert.equal(workspaceEnvLabel('dev-vps'), 'dev-vps');
+  assert.equal(workspaceEnvLabel('env-3f9a', '远程开发机'), '远程开发机', '有名字时优先名字');
   assert.equal(workspaceEnvLabel('env-3f9a', '   '), 'env-3f9a', '名字是空白就退回 id');
   // 视图层真的用它：徽标里出现的是环境名，不是 id。
-  return render({ envId: 'env-3f9a', envName: '甲骨文日本' }).then((html) => {
-    assert.ok(html.includes('甲骨文日本'));
+  return render({ envId: 'env-3f9a', envName: '远程开发机' }).then((html) => {
+    assert.ok(html.includes('远程开发机'));
     assert.ok(!html.includes('env-3f9a'), '裸 id 不该出现在卡片上');
   });
 });
@@ -120,11 +120,11 @@ test('容器层逻辑：一次点击只发一次请求，且带分享时捕获�
   const calls: Array<Record<string, unknown>> = [];
   const opened: string[] = [];
   const outcome = await openWorkspaceTarget(
-    { botId: 'bot-a', path: PATH, envId: 'jp-arm' },
+    { botId: 'bot-a', path: PATH, envId: 'dev-vps' },
     {
       fetchTarget: async (query: Record<string, unknown>) => {
         calls.push(query);
-        return { vscodeUri: 'vscode://vscode-remote/ssh-remote+jp-arm/srv/app' };
+        return { vscodeUri: 'vscode://vscode-remote/ssh-remote+dev-vps/srv/app' };
       },
       openUri: (uri: string) => {
         opened.push(uri);
@@ -134,8 +134,8 @@ test('容器层逻辑：一次点击只发一次请求，且带分享时捕获�
   );
 
   assert.equal(calls.length, 1, '一次点击只能有一次取数');
-  assert.deepEqual(calls[0], { botId: 'bot-a', path: PATH, envId: 'jp-arm' }, 'envId 用分享时捕获的那个');
-  assert.deepEqual(opened, ['vscode://vscode-remote/ssh-remote+jp-arm/srv/app'], '链接原样交给浏览器');
+  assert.deepEqual(calls[0], { botId: 'bot-a', path: PATH, envId: 'dev-vps' }, 'envId 用分享时捕获的那个');
+  assert.deepEqual(opened, ['vscode://vscode-remote/ssh-remote+dev-vps/srv/app'], '链接原样交给浏览器');
   assert.equal(outcome.state.status, 'idle');
 });
 
@@ -199,16 +199,16 @@ test('取数查询串：只有 botId 时与老链接一致；带 path / envId �
     '/api/editor/target?botId=bot-a&conversationId=42',
   );
 
-  const url = editorTargetPath({ botId: 'bot-a', path: PATH, envId: 'jp-arm' });
+  const url = editorTargetPath({ botId: 'bot-a', path: PATH, envId: 'dev-vps' });
   const params = new URLSearchParams(url.split('?')[1]);
   assert.equal(params.get('botId'), 'bot-a');
   assert.equal(params.get('path'), PATH, '路径原样往返（空格 / 中文由 URLSearchParams 编码）');
-  assert.equal(params.get('envId'), 'jp-arm');
+  assert.equal(params.get('envId'), 'dev-vps');
 
   // `#` 与 `?` 必须被编码，否则浏览器把路径后半截当 fragment / query，打开到上层目录。
-  const tricky = editorTargetPath({ botId: 'bot-a', path: '/mnt/www/我的 项目#2?x=1' });
+  const tricky = editorTargetPath({ botId: 'bot-a', path: '/srv/www/我的 项目#2?x=1' });
   assert.ok(!tricky.includes('#'), '不能留裸 #');
-  assert.equal(new URLSearchParams(tricky.split('?')[1]).get('path'), '/mnt/www/我的 项目#2?x=1');
+  assert.equal(new URLSearchParams(tricky.split('?')[1]).get('path'), '/srv/www/我的 项目#2?x=1');
 
   // 空白 / 缺省不塞空参数（老调用方的链接不该多出 `path=`）。
   assert.equal(editorTargetPath({ botId: 'bot-a', path: '   ', envId: '' }), '/api/editor/target?botId=bot-a');

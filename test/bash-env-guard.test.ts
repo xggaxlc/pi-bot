@@ -62,19 +62,19 @@ function markerCommand(name: string): { command: string; marker: string } {
 
 // ----------------------------------------------------------------------------- refusals
 
-test('bash: machine="jp-arm" is refused, and the command really does not run', async () => {
+test('bash: machine="dev-vps" is refused, and the command really does not run', async () => {
   const { command, marker } = markerCommand('machine');
   const { api } = fakeApi(new NodeExecutionEnv({ cwd: data }));
 
-  const result = await bashTool().execute({ command, machine: 'jp-arm' }, api, ctx);
+  const result = await bashTool().execute({ command, machine: 'dev-vps' }, api, ctx);
   const text = textOf(result);
 
   assert.equal(result.isError, true, 'a call naming a machine must be an error, not a silent local run');
   assert.equal(fs.existsSync(marker), false, 'the command must not have executed locally');
-  assert.match(text, /检测到 machine="jp-arm"/, 'the message must echo the argument it received');
+  assert.match(text, /检测到 machine="dev-vps"/, 'the message must echo the argument it received');
   assert.match(text, /未执行/, 'the message must say nothing ran');
-  assert.match(text, /请直接调用 remote_bash\(machine="jp-arm", command=\.\.\.\)/, 'the message must point directly to remote_bash');
-  assert.match(text, /remote_bash\(machine="jp-arm"/, 'the message must show the call to make instead');
+  assert.match(text, /请直接调用 remote_bash\(machine="dev-vps", command=\.\.\.\)/, 'the message must point directly to remote_bash');
+  assert.match(text, /remote_bash\(machine="dev-vps"/, 'the message must show the call to make instead');
 });
 
 test('bash: env and host are refused the same way', async () => {
@@ -93,10 +93,10 @@ test('bash: env and host are refused the same way', async () => {
 
 test('bash: every named field is echoed back, not just the first', async () => {
   const { api } = fakeApi(new NodeExecutionEnv({ cwd: data }));
-  const result = await bashTool().execute({ command: 'echo ok', machine: 'jp-arm', env: 'prod' }, api, ctx);
+  const result = await bashTool().execute({ command: 'echo ok', machine: 'dev-vps', env: 'prod' }, api, ctx);
   const text = textOf(result);
   assert.equal(result.isError, true);
-  assert.match(text, /machine="jp-arm", env="prod"/);
+  assert.match(text, /machine="dev-vps", env="prod"/);
   assert.match(text, /去掉 machine \/ env 重新调用/);
 });
 
@@ -140,9 +140,9 @@ test('the harness keeps a stray machine field in the arguments it hands `execute
       type: 'toolCall',
       id: 'call_1',
       name: 'bash',
-      arguments: { command: 'hostname', machine: 'jp-arm' },
+      arguments: { command: 'hostname', machine: 'dev-vps' },
     } as never,
   ) as { command: string; machine?: string };
   assert.equal(validated.command, 'hostname');
-  assert.equal(validated.machine, 'jp-arm', 'validation must not strip the field the guard reads');
+  assert.equal(validated.machine, 'dev-vps', 'validation must not strip the field the guard reads');
 });

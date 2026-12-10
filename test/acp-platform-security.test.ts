@@ -161,7 +161,7 @@ function useMockEnvironments(): void {
   saveEnvironments({
     'mock-prod': {
       id: 'mock-prod',
-      name: '模拟生产机',
+      name: '模拟部署机',
       host: '127.0.0.1',
       port: 2222,
       user: 'tester',
@@ -399,7 +399,7 @@ test('6. 桥 token：坏 token 401、撤销后 401、到期轮换后旧 token �
   const dm = await platform.ensureDmThread(bot.id);
   const conversationId = String(dm.id);
   // `tokenTtlMs` 不是随便写的小数：热会话的**复用窗口**是 `tokenTtlMs / 2`（`tokenRotateAfterMs`），
-  // 原值 120ms 把这个窗口压到了 60ms——两边的断言中间夹着 HTTP 往返，在慢机器上（jp-arm 4 vCPU +
+  // 原值 120ms 把这个窗口压到了 60ms——两边的断言中间夹着 HTTP 往返，在慢机器上（dev-vps 4 vCPU +
   // 8 路并发）会跨过轮换点，于是「不该换 token 却换了」红掉。取 800ms 后窗口 400ms、有效期 800ms，
   // 仍然远短于真实 TTL（`BRIDGE_TOKEN_TTL_MS`），断言本身一条没放松。
   const bridge = new AcpPlatformBridge(() => (platform as any).services, { tokenTtlMs: 800 });

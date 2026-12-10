@@ -317,7 +317,7 @@ export async function executeUpgradeRollback(params: ExecuteRollbackParams): Pro
     problems.push('升级前没有记下 commit（不是 git 仓库？），无法自动回滚');
   } else {
     resetTo(targetDir, '代码');
-    if (!isSingleDir) resetTo(liveDir, `生产目录 ${liveDir}`);
+    if (!isSingleDir) resetTo(liveDir, `部署目录 ${liveDir}`);
   }
 
   // Dependencies: on Windows the pre-upgrade tree was parked beside the live one (see upgrade-deps.ts), so

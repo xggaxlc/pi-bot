@@ -38,15 +38,19 @@ test('deploy-facts：合法示例与占位不报', () => {
     '文档地址 192.0.2.10、198.51.100.7、203.0.113.9，公网 8.8.8.8',
     '示例内网 192.168.1.100、10.0.0.1、100.64.0.1、172.16.0.1；段边界 10.255.255.255',
     'k8s 服务 api.svc.cluster.local',
-    '模型 id magpie/home/opencode-go/deepseek',
+    '模型 id team-gateway/home/opencode-go/deepseek',
     `特意保留 192.168.${'77'}.5 <!-- deploy-facts: allow -->`,
     '{prod-data-dir}/bot.db 与 {dev-host}',
   ];
   for (const line of ok) assert.deepEqual(scan(line, 'docs/ops/example.md'), [], line);
 });
 
-test('deploy-facts：网段判定代码与测试里的私网地址不受 IP 规则约束，其余规则照常', () => {
-  assert.deepEqual(scan('blocks 192.168.77.5', 'test/net-guard.test.ts'), []);
+test('deploy-facts：test/ 也受 IP 规则扫描，只有网段判定代码本身豁免', () => {
+  // 测试里要私网地址就写 RFC 5737 文档示例段或 192.168.0/1.x，这两类永远放行；
+  // 真实内网地址（哪怕在 test/ 里）一律拦下——夹具要用就运行时拼出来。
+  assert.deepEqual(scan('示例 192.0.2.10、198.51.100.7、203.0.113.9、192.168.1.10', 'test/x.test.ts'), []);
+  assert.equal(scan(`局域网 192.168.${String(77)}.5`, 'test/x.test.ts')[0]?.rule, 'private-ip');
+  assert.deepEqual(scan(`blocks 192.168.${String(77)}.5`, 'src/security/net-guard.ts'), []);
   assert.equal(scan(`${H}/alicew/x`, 'test/x.test.ts')[0]?.rule, 'personal-home');
 });
 

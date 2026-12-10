@@ -679,14 +679,14 @@ test('对端不是回环地址时忽略 x-forwarded-for；只有回环（本机�
   for (let i = 0; i < 2; i++) {
     const res = await loopback.request('http://localhost/api/auth/login', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-forwarded-for': '10.1.9.9' },
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.9' },
       body: JSON.stringify({ password: `wrong-same-xff-${i}` }),
     });
     assert.equal(res.status, 401);
   }
   const loopbackBlocked = await loopback.request('http://localhost/api/auth/login', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-forwarded-for': '10.1.9.9' },
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.9' },
     body: JSON.stringify({ password: 'xff-boundary-password' }),
   });
   assert.equal(loopbackBlocked.status, 429);

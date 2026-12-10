@@ -292,6 +292,6 @@ echo
 echo "PREPARE_OK version=$VERSION sha=$sha branch=release-v$VERSION gate=$gate_field"
 echo
 say "下一步（跑 publish 的机器上）："
-echo "    bash scripts/release-publish.sh --version $VERSION --source <mac|jp-arm|来源路径>"
+echo "    bash scripts/release-publish.sh --version $VERSION --source <dev-box|dev-vps|来源路径>"
 say "发布成功后再清理现场："
 echo "    git -C '$repo_root' worktree remove --force '$wt_path' && git -C '$repo_root' branch -d release-v$VERSION"

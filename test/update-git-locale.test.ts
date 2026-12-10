@@ -1,6 +1,6 @@
 /**
  * `pi-bot update` 的 fetch 失败分类只认英文文案（MISSING_REMOTE_REF_PATTERNS / UNREACHABLE_PATTERNS），
- * 所以 execGit 必须把 git 子进程的 locale 固定成 C：生产机是 zh_CN.UTF-8，
+ * 所以 execGit 必须把 git 子进程的 locale 固定成 C：部署机是 zh_CN.UTF-8，
  * 中文 git 会打印「无法找到远程引用」，英文正则匹配不到，
  * 于是「远端分支被删」被误报成网络/笼统失败。这里用假 git 直接观测子进程拿到的 LC_ALL / LANG。
  */

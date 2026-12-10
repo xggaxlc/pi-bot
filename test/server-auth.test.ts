@@ -56,7 +56,7 @@ test('未配置 PI_BOT_PASSWORD 时默认不开启鉴权：/api/bootstrap 与 /a
 });
 
 test('配置 PI_BOT_PASSWORD 后：未登录访问 API / SSE / uploads 一律 401，白名单路径放行', async () => {
-  process.env.PI_BOT_PASSWORD = 'correct-horse-battery-staple';
+  process.env.PI_BOT_PASSWORD = 'test-only-password';
   try {
     assert.equal(isAuthEnabled(), true);
 
@@ -96,7 +96,7 @@ test('配置 PI_BOT_PASSWORD 后：未登录访问 API / SSE / uploads 一律 40
 });
 
 test('登录、持久 Cookie（365 天 HttpOnly SameSite=Lax）、Bearer 头与登出完整闭环', async () => {
-  process.env.PI_BOT_PASSWORD = 'my-lan-password-2026';
+  process.env.PI_BOT_PASSWORD = 'test-only-password';
   try {
     // 1. 空密码 → 400
     const emptyRes = await app.request('http://localhost/api/auth/login', {
@@ -111,7 +111,7 @@ test('登录、持久 Cookie（365 天 HttpOnly SameSite=Lax）、Bearer 头与�
     const wrongRes = await app.request('http://localhost/api/auth/login', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ password: 'wrong-password' }),
+      body: JSON.stringify({ password: 'wrong-password-1' }),
     });
     assert.equal(wrongRes.status, 401);
     assert.equal(((await wrongRes.json()) as { code: string }).code, 'invalid_password');
@@ -123,7 +123,7 @@ test('登录、持久 Cookie（365 天 HttpOnly SameSite=Lax）、Bearer 头与�
         'content-type': 'application/json',
         'x-forwarded-proto': 'https',
       },
-      body: JSON.stringify({ password: 'my-lan-password-2026' }),
+      body: JSON.stringify({ password: 'test-only-password' }),
     });
     assert.equal(loginRes.status, 200);
     assert.deepEqual(await loginRes.json(), { ok: true, enabled: true });
@@ -152,7 +152,7 @@ test('登录、持久 Cookie（365 天 HttpOnly SameSite=Lax）、Bearer 头与�
 
     // 5. Authorization: Bearer <password> 支持脚本/CLI 调用
     const bearerRes = await app.request('http://localhost/api/bootstrap', {
-      headers: { authorization: 'Bearer my-lan-password-2026' },
+      headers: { authorization: 'Bearer test-only-password' },
     });
     assert.equal(bearerRes.status, 200);
 

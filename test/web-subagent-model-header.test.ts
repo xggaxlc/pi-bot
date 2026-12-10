@@ -54,7 +54,7 @@ const CATALOG = [
   {
     id: 'cpa/gpt-5.4',
     name: 'GPT-5.4',
-    provider: 'magpie',
+    provider: 'team-gateway',
     contextWindow: 128_000,
     thinkingLevels: ['low', 'medium', 'high'],
   },
@@ -111,13 +111,13 @@ test('subagentAsTask 与元数据解析辅助函数：保留模型/等级/上下
 
   const enriched = subagentAsTask(
     baseSubagentRun({
-      model: { provider: 'magpie', modelId: 'cpa/gpt-5.4' },
+      model: { provider: 'team-gateway', modelId: 'cpa/gpt-5.4' },
       thinkingLevel: 'high',
       contextTokens: 24_500,
       contextWindow: 128_000,
     }),
   );
-  assert.deepEqual(enriched.model, { provider: 'magpie', modelId: 'cpa/gpt-5.4' });
+  assert.deepEqual(enriched.model, { provider: 'team-gateway', modelId: 'cpa/gpt-5.4' });
   assert.equal(enriched.thinkingLevel, 'high');
   assert.equal(enriched.contextTokens, 24_500);
   assert.equal(enriched.contextWindow, 128_000);
@@ -160,7 +160,7 @@ test('subagentAsTask 与元数据解析辅助函数：保留模型/等级/上下
 test('BotHandoffDialog：分身与跨 Bot 任务顶部统一展示模型、思考等级与上下文大小；历史无元数据行不显示', async () => {
   const subagentTask = subagentAsTask(
     baseSubagentRun({
-      model: { provider: 'magpie', modelId: 'cpa/gpt-5.4' },
+      model: { provider: 'team-gateway', modelId: 'cpa/gpt-5.4' },
       thinkingLevel: 'high',
       contextTokens: 24_500,
       contextWindow: 128_000,
@@ -181,7 +181,7 @@ test('BotHandoffDialog：分身与跨 Bot 任务顶部统一展示模型、思�
 
   assert.match(html, /role="dialog"/);
   assert.match(html, /data-testid="handoff-model-badge"/);
-  assert.match(html, /title="magpie\/cpa\/gpt-5\.4"/);
+  assert.match(html, /title="team-gateway\/cpa\/gpt-5\.4"/);
   assert.match(html, /GPT-5\.4（cpa）/);
   assert.match(html, /data-testid="handoff-thinking-badge"/);
   assert.match(html, />High</);
@@ -193,7 +193,7 @@ test('BotHandoffDialog：分身与跨 Bot 任务顶部统一展示模型、思�
       open: true,
       onOpenChange: () => {},
       task: baseBoardTask({
-        model: { provider: 'magpie', modelId: 'cpa/gpt-5.4' },
+        model: { provider: 'team-gateway', modelId: 'cpa/gpt-5.4' },
         thinkingLevel: 'medium',
         contextTokens: 90_000,
         contextWindow: 100_000,
@@ -249,7 +249,7 @@ test('SubagentsSection：分身卡片展示执行模型、思考等级与上下�
       id: 'sa_card_0001',
       status: 'running',
       progress: '正在检查构建输出',
-      model: { provider: 'magpie', modelId: 'cpa/gpt-5.4' },
+      model: { provider: 'team-gateway', modelId: 'cpa/gpt-5.4' },
       thinkingLevel: 'high',
       contextTokens: 24_500,
     }),
@@ -277,7 +277,7 @@ test('SubagentsSection：分身卡片展示执行模型、思考等级与上下�
     assert.equal((html.match(/pi-bot·Dev/g) ?? []).length, 1, '卡片内不应重复当前 Bot 名称');
 
     assert.equal((html.match(/data-testid="subagent-card-model-badge"/g) ?? []).length, 1);
-    assert.match(html, /title="magpie\/cpa\/gpt-5\.4"/);
+    assert.match(html, /title="team-gateway\/cpa\/gpt-5\.4"/);
     assert.match(html, /GPT-5\.4（cpa）/);
     assert.equal((html.match(/data-testid="subagent-card-thinking-badge"/g) ?? []).length, 1);
     assert.match(html, />High</);
@@ -296,7 +296,7 @@ test('CollaborationsSection：跨智能体协作卡片展示模型、思考等�
       tasks: [
         baseBoardTask({
           id: 't_collab_meta_1',
-          model: { provider: 'magpie', modelId: 'cpa/gpt-5.4' },
+          model: { provider: 'team-gateway', modelId: 'cpa/gpt-5.4' },
           thinkingLevel: 'medium',
           contextTokens: 78_000,
           contextWindow: 128_000,
@@ -337,7 +337,7 @@ test('WorkCard：时间线卡片在跨 Bot 任务与分身场景分别展示模�
     h(WorkCard, {
       card: crossCard,
       task: baseBoardTask({
-        model: { provider: 'magpie', modelId: 'cpa/gpt-5.4' },
+        model: { provider: 'team-gateway', modelId: 'cpa/gpt-5.4' },
         thinkingLevel: 'high',
         contextTokens: 32_000,
         contextWindow: 128_000,
@@ -366,7 +366,7 @@ test('WorkCard：时间线卡片在跨 Bot 任务与分身场景分别展示模�
     h(WorkCard, {
       card: subagentCard,
       subagentRun: baseSubagentRun({
-        model: { provider: 'magpie', modelId: 'cpa/gpt-5.4' },
+        model: { provider: 'team-gateway', modelId: 'cpa/gpt-5.4' },
         thinkingLevel: 'low',
         contextTokens: 16_000,
         contextWindow: 128_000,
@@ -436,7 +436,7 @@ test('SubagentsSection：进行中卡片不重复展示「执行中」或兜底�
       title: 'Review 外部 PR #381',
       status: 'running',
       progress: '执行中',
-      model: { provider: 'magpie', modelId: 'cpa/gpt-5.4' },
+      model: { provider: 'team-gateway', modelId: 'cpa/gpt-5.4' },
       thinkingLevel: 'max',
     }),
     baseSubagentRun({

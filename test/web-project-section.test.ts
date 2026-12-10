@@ -53,17 +53,17 @@ function makeTarget(overrides: Partial<EditorOpenTarget> = {}): EditorOpenTarget
   const base: EditorOpenTarget = {
     env: {
       id: 'env-prod',
-      name: '生产机',
+      name: '部署机',
       isLocal: false,
-      host: '192.168.9.123',
+      host: '192.168.1.10',
       port: 22,
       user: 'root',
       cwd: '/root',
     },
-    path: '/mnt/www/pi-bot',
+    path: '/srv/www/pi-bot',
     pathSource: 'bot-home',
-    sshTarget: 'root@192.168.9.123',
-    vscodeUri: 'vscode://vscode-remote/ssh-remote+root@192.168.9.123/mnt/www/pi-bot',
+    sshTarget: 'root@192.168.1.10',
+    vscodeUri: 'vscode://vscode-remote/ssh-remote+root@192.168.1.10/srv/www/pi-bot',
   };
   return { ...base, ...overrides, env: { ...base.env, ...overrides.env } };
 }
@@ -73,9 +73,9 @@ test('就绪态：两个按钮文案、路径（含 title）、环境名与远�
 
   assert.ok(html.includes('在 VS Code 中打开'), '主按钮文案');
   assert.ok(html.includes('复制链接'), '次按钮文案');
-  assert.ok(html.includes('/mnt/www/pi-bot'), '路径');
-  assert.ok(html.includes('title="/mnt/www/pi-bot"'), '完整路径挂在 title 上');
-  assert.ok(html.includes('生产机'), '环境名在 subtitle 里');
+  assert.ok(html.includes('/srv/www/pi-bot'), '路径');
+  assert.ok(html.includes('title="/srv/www/pi-bot"'), '完整路径挂在 title 上');
+  assert.ok(html.includes('部署机'), '环境名在 subtitle 里');
   assert.ok(html.includes('远程'), '远程徽标');
   assert.ok(!html.includes('本机'), '远程机器不该出现「本机」');
   assert.ok(html.includes('data-inspector-section="project"'), '复用 InspectorSection 外壳（id=project）');
@@ -87,7 +87,7 @@ test('就绪态：本机环境显示「本机」徽标', async () => {
   const target = makeTarget({
     env: { id: 'local', name: '本机环境', isLocal: true },
     sshTarget: 'localhost',
-    vscodeUri: 'vscode://vscode-remote/ssh-remote+localhost/mnt/www/pi-bot',
+    vscodeUri: 'vscode://vscode-remote/ssh-remote+localhost/srv/www/pi-bot',
   });
   const html = await renderUi(h(ProjectSectionView, { state: { status: 'ready', target } }));
   assert.ok(html.includes('本机'), '本机徽标');
@@ -195,7 +195,7 @@ test('openEditorUri：只认 vscode: 协议，别的 scheme 与相对路径一�
     'http://evil.example/x',
     'javascript:alert(1)',
     'file:///etc/passwd',
-    '/mnt/www/pi-bot',
+    '/srv/www/pi-bot',
     'vscode-remote://ssh-remote+h/mnt/x',
     '   ',
   ]) {
@@ -282,13 +282,13 @@ test('P2-12 重试并发：连点两次时先发的响应不覆盖后发的；ab
   assert.equal(pending.length, 2, '点两次就两次请求（不多不少）');
 
   // 后发的先回来：只有它算数。
-  pending[1](makeTarget({ path: '/mnt/www/new' }));
+  pending[1](makeTarget({ path: '/srv/www/new' }));
   await second;
   // 先发的晚回来：不得覆盖后发的结果。
-  pending[0](makeTarget({ path: '/mnt/www/old' }));
+  pending[0](makeTarget({ path: '/srv/www/old' }));
   await first;
 
-  assert.deepEqual(sequence(), ['loading:', 'ready:/mnt/www/new'], '只有后发的那一次能写 UI');
+  assert.deepEqual(sequence(), ['loading:', 'ready:/srv/www/new'], '只有后发的那一次能写 UI');
 
   // abort 过的请求即使回来也不写 UI（卸载 / 切 Bot）。
   const abortedStates: string[] = [];
@@ -302,7 +302,7 @@ test('P2-12 重试并发：连点两次时先发的响应不覆盖后发的；ab
     onState: (next) => abortedStates.push(next.status),
   });
   controller.abort();
-  pending[pending.length - 1](makeTarget({ path: '/mnt/www/aborted' }));
+  pending[pending.length - 1](makeTarget({ path: '/srv/www/aborted' }));
   await third;
   assert.deepEqual(abortedStates, ['loading'], 'abort 后只有那条 loading，没有 ready');
 });

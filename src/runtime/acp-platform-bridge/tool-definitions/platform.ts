@@ -23,7 +23,7 @@ export function buildPlatformToolDefinitions(): McpToolDef[] {
         properties: {
           machine: {
             type: 'string',
-            description: '新建执行时必填：远程机器的 ID 或名称（如 jp-arm、mac），放在参数最前。',
+            description: '新建执行时必填：远程机器的 ID 或名称（如 dev-vps、dev-box），放在参数最前。',
           },
           command: {
             type: 'string',

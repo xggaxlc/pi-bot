@@ -565,7 +565,7 @@ test('7. ACP Bot 远程机器工具（env_list / remote_bash + prompt <remote-en
   saveEnvironments({
     'mock-prod': {
       id: 'mock-prod',
-      name: '模拟生产机',
+      name: '模拟部署机',
       host: '127.0.0.1',
       port: 2222,
       user: 'tester',
@@ -595,7 +595,7 @@ test('7. ACP Bot 远程机器工具（env_list / remote_bash + prompt <remote-en
     sessionKind: 'dm',
   });
   assert.ok(renderedPrompt.includes('<remote-environments>'));
-  assert.ok(renderedPrompt.includes('mock-prod（模拟生产机）: /srv/app'));
+  assert.ok(renderedPrompt.includes('mock-prod（模拟部署机）: /srv/app'));
   assert.equal(renderedPrompt.includes('mock-disabled'), false);
   assert.ok(renderedPrompt.includes('env_list'));
   assert.ok(renderedPrompt.includes('remote_bash'));
@@ -635,7 +635,7 @@ test('7. ACP Bot 远程机器工具（env_list / remote_bash + prompt <remote-en
   const envReply = envThread.entries.find(
     (e: any) => e.role === 'assistant' && String(e.text).includes('MCP_RESULT[env_list]'),
   ).text as string;
-  assert.ok(envReply.includes('mock-prod（模拟生产机）'));
+  assert.ok(envReply.includes('mock-prod（模拟部署机）'));
 
   // Mock environmentsPool.getRemoteExecutionEnv so remote_bash never dials real SSH!
   const pool = (platform as any).services.environmentsPool;

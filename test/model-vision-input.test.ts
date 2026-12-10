@@ -98,7 +98,7 @@ test('extractModelsFromResponse correctly parses various upstream vision multimo
         display_name: 'DeepSeek V4.1 Flash 1017',
       },
       {
-        id: 'remote-magpie/opencode-go/deepseek-v4.1-flash',
+        id: 'remote-gateway/opencode-go/deepseek-v4.1-flash',
       },
       {
         id: 'cpa/gemini-3.8-flash-high',

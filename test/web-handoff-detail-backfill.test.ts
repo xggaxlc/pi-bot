@@ -140,7 +140,7 @@ function terminalCard(patch: Record<string, unknown> = {}) {
     priority: 'normal',
     status: 'completed',
     // 有模型与上下文快照 ⇒ `needsRuntimeMeta` 为假：本用例只让 **`needsDeferredResult`** 触发补查。
-    model: { provider: 'magpie', modelId: 'cpa/gpt-5.4' },
+    model: { provider: 'team-gateway', modelId: 'cpa/gpt-5.4' },
     contextTokens: 0,
     contextWindow: 128_000,
     result: '',

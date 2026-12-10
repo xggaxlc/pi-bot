@@ -145,7 +145,7 @@ export async function launchChromium(options: { userDataDir: string }): Promise<
   //
   // 判断依据是 **CDP 的下载事件**（`Browser.downloadWillBegin` / `Browser.downloadProgress`），
   // 不是去翻 `downloadPath` 目录：snap 版 chromium（Ubuntu 默认）有私有 `/tmp`，它写盘的位置与宿主看到的
-  // `/tmp/...` 不是同一个地方，翻目录会永远空（实测 jp-arm）。事件里的 `suggestedFilename` / `bytesReceived` /
+  // `/tmp/...` 不是同一个地方，翻目录会永远空（实测 dev-vps）。事件里的 `suggestedFilename` / `bytesReceived` /
   // `state` 才是浏览器自己认账的产物，换机器、换文件系统都成立。
   const downloadDir = path.join(options.userDataDir, 'downloads');
   fs.mkdirSync(downloadDir, { recursive: true });

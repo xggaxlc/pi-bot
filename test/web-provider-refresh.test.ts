@@ -53,7 +53,7 @@ test('card action is wired to discovery; result, error and unknown survive expli
 test('custom endpoints omit the card refresh button while presets keep it', async () => {
   assert.ok(resolvePresetProviderMeta('openai'));
   assert.ok(resolvePresetProviderMeta('moonshot'));
-  assert.equal(resolvePresetProviderMeta('magpie-local'), undefined);
+  assert.equal(resolvePresetProviderMeta('team-gateway-local'), undefined);
   assert.equal(resolvePresetProviderMeta('custom'), undefined);
 
   const presetHtml = await renderUi(
@@ -73,7 +73,7 @@ test('custom endpoints omit the card refresh button while presets keep it', asyn
 
   const customHtml = await renderUi(
     h(ProviderRowActions, {
-      showRefresh: Boolean(resolvePresetProviderMeta('magpie-local')),
+      showRefresh: Boolean(resolvePresetProviderMeta('team-gateway-local')),
       refreshing: false,
       probing: false,
       onRefresh: () => {},

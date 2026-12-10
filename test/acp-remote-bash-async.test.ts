@@ -50,7 +50,7 @@ function useMockEnv(): void {
   saveEnvironments({
     'mock-prod': {
       id: 'mock-prod',
-      name: '模拟生产机',
+      name: '模拟部署机',
       host: '127.0.0.1',
       port: 2222,
       user: 'tester',

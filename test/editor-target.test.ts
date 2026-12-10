@@ -10,10 +10,10 @@ import type { RemoteEnvironmentConfig } from '../src/contracts/environments.js';
 
 function remoteEnv(overrides: Partial<RemoteEnvironmentConfig> = {}): RemoteEnvironmentConfig {
   return {
-    id: 'tider-workspace2',
-    name: '非rust开发机',
+    id: 'dev-workspace2',
+    name: '远程开发机',
     description: '',
-    host: '192.168.9.123',
+    host: '192.168.1.10',
     port: 22,
     user: 'root',
     cwd: '/root',
@@ -24,10 +24,10 @@ function remoteEnv(overrides: Partial<RemoteEnvironmentConfig> = {}): RemoteEnvi
 
 test('buildVscodeRemoteUri keeps the path separators and leaves the ssh target alone', () => {
   assert.equal(
-    buildVscodeRemoteUri('root@192.168.9.123', '/mnt/rust/monitor'),
-    'vscode://vscode-remote/ssh-remote+root@192.168.9.123/mnt/rust/monitor',
+    buildVscodeRemoteUri('root@192.168.1.10', '/srv/rust/monitor'),
+    'vscode://vscode-remote/ssh-remote+root@192.168.1.10/srv/rust/monitor',
   );
-  assert.doesNotMatch(buildVscodeRemoteUri('root@192.168.9.123', '/a'), /%40/);
+  assert.doesNotMatch(buildVscodeRemoteUri('root@192.168.1.10', '/a'), /%40/);
 });
 
 test('buildVscodeRemoteUri encodes each path segment (space / Chinese / # / ? / %)', () => {
@@ -55,8 +55,8 @@ test('buildVscodeRemoteUri 归一 Windows 绝对路径：反斜杠换 /、补前
 
 test('resolveRequestHostname prefers x-forwarded-host, drops the port, falls back to localhost', () => {
   assert.equal(resolveRequestHostname('pi.example.com:8443', '127.0.0.1:3210'), 'pi.example.com');
-  assert.equal(resolveRequestHostname(undefined, '192.168.9.123:3210'), '192.168.9.123');
-  assert.equal(resolveRequestHostname('  ', '192.168.9.123'), '192.168.9.123');
+  assert.equal(resolveRequestHostname(undefined, '192.168.1.10:3210'), '192.168.1.10');
+  assert.equal(resolveRequestHostname('  ', '192.168.1.10'), '192.168.1.10');
   assert.equal(resolveRequestHostname(undefined, undefined), 'localhost');
   assert.equal(resolveRequestHostname('', ''), 'localhost');
   // 代理链取第一个；IPv6 字面量的端口在 `]` 之后
@@ -67,17 +67,17 @@ test('resolveRequestHostname prefers x-forwarded-host, drops the port, falls bac
 test('localEditorTarget: 本机只有 bot-home 一种来源（工作区 = Bot 自己的私有目录）', () => {
   const target = localEditorTarget({
     envId: 'local',
-    name: 'tider-workspace',
+    name: 'dev-workspace',
     cwd: '/root/.pi-bot/bots/pi-bot-backend/home',
-    sshTarget: 'root@192.168.9.123',
+    sshTarget: 'root@192.168.1.10',
   });
-  assert.deepEqual(target.env, { id: 'local', name: 'tider-workspace', isLocal: true, cwd: '/root/.pi-bot/bots/pi-bot-backend/home' });
+  assert.deepEqual(target.env, { id: 'local', name: 'dev-workspace', isLocal: true, cwd: '/root/.pi-bot/bots/pi-bot-backend/home' });
   assert.equal(target.path, '/root/.pi-bot/bots/pi-bot-backend/home');
   assert.equal(target.pathSource, 'bot-home');
-  assert.equal(target.sshTarget, 'root@192.168.9.123');
+  assert.equal(target.sshTarget, 'root@192.168.1.10');
   assert.equal(
     target.vscodeUri,
-    'vscode://vscode-remote/ssh-remote+root@192.168.9.123/root/.pi-bot/bots/pi-bot-backend/home',
+    'vscode://vscode-remote/ssh-remote+root@192.168.1.10/root/.pi-bot/bots/pi-bot-backend/home',
   );
   // 契约里只剩「要打开什么」，不再有别名 / 提示字段
   assert.deepEqual(Object.keys(target).sort(), ['env', 'path', 'pathSource', 'sshTarget', 'vscodeUri']);
@@ -86,12 +86,12 @@ test('localEditorTarget: 本机只有 bot-home 一种来源（工作区 = Bot �
 test('localEditorTarget: 老数据传 workspace / workspacePath 也不能再标成 workspace', () => {
   const legacy = {
     envId: 'local',
-    name: 'tider-workspace',
+    name: 'dev-workspace',
     cwd: '/root/.pi-bot/bots/pi-bot-backend/home',
     sshTarget: 'root@localhost',
   };
   // 老调用方（或老缓存构建）还在传这两个字段：形状上多余，行为上必须被忽略。
-  const target = localEditorTarget({ ...legacy, workspace: 'pi-bot-dev', workspacePath: '/mnt/www/pi-bot-dev' } as never);
+  const target = localEditorTarget({ ...legacy, workspace: 'pi-bot-dev', workspacePath: '/srv/www/pi-bot-dev' } as never);
   assert.equal(target.pathSource, 'bot-home');
   assert.equal(target.path, '/root/.pi-bot/bots/pi-bot-backend/home');
 });
@@ -99,32 +99,32 @@ test('localEditorTarget: 老数据传 workspace / workspacePath 也不能再标�
 test('localEditorTarget: 分享路径优先，pathSource 标成 shared-path', () => {
   const target = localEditorTarget({
     envId: 'local',
-    name: 'tider-workspace',
+    name: 'dev-workspace',
     cwd: '/root/.pi-bot/bots/pi-bot-backend/home',
-    sshTarget: 'root@192.168.9.123',
-    sharedPath: '  /mnt/www/pi-bot-dev  ',
+    sshTarget: 'root@192.168.1.10',
+    sharedPath: '  /srv/www/pi-bot-dev  ',
   });
-  assert.equal(target.path, '/mnt/www/pi-bot-dev');
+  assert.equal(target.path, '/srv/www/pi-bot-dev');
   assert.equal(target.pathSource, 'shared-path');
-  assert.equal(target.vscodeUri, 'vscode://vscode-remote/ssh-remote+root@192.168.9.123/mnt/www/pi-bot-dev');
+  assert.equal(target.vscodeUri, 'vscode://vscode-remote/ssh-remote+root@192.168.1.10/srv/www/pi-bot-dev');
 });
 
 test('remoteEditorTarget: 一律 user@host，不再判断端口 / 密钥、也不给提示', () => {
   for (const env of [remoteEnv(), remoteEnv({ port: 2222 }), remoteEnv({ identityFile: '/root/.ssh/id_ed25519' })]) {
     const target = remoteEditorTarget({ env });
-    assert.equal(target.env.id, 'tider-workspace2');
+    assert.equal(target.env.id, 'dev-workspace2');
     assert.equal(target.env.isLocal, false);
     assert.equal(target.path, '/root');
     assert.equal(target.pathSource, 'env-cwd');
-    assert.equal(target.sshTarget, 'root@192.168.9.123');
-    assert.equal(target.vscodeUri, 'vscode://vscode-remote/ssh-remote+root@192.168.9.123/root');
+    assert.equal(target.sshTarget, 'root@192.168.1.10');
+    assert.equal(target.vscodeUri, 'vscode://vscode-remote/ssh-remote+root@192.168.1.10/root');
     assert.deepEqual(Object.keys(target).sort(), ['env', 'path', 'pathSource', 'sshTarget', 'vscodeUri']);
   }
 });
 
 test('remoteEditorTarget: 分享路径优先，pathSource 标成 shared-path', () => {
-  const target = remoteEditorTarget({ env: remoteEnv(), sharedPath: '/mnt/www/xinhe-proj' });
-  assert.equal(target.path, '/mnt/www/xinhe-proj');
+  const target = remoteEditorTarget({ env: remoteEnv(), sharedPath: '/srv/www/demo-project' });
+  assert.equal(target.path, '/srv/www/demo-project');
   assert.equal(target.pathSource, 'shared-path');
 });
 

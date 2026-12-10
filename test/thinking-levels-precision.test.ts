@@ -364,7 +364,7 @@ test('extractModelsFromResponse parses max output token conventions without conf
   const models = extractModelsFromResponse({
     data: [
       {
-        id: 'magpie-openkodo',
+        id: 'team-gateway-openkodo',
         context_window: 1000000,
         max_output_tokens: 384000,
       },

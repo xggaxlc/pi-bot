@@ -88,7 +88,7 @@ test('modelKey identifies a model by provider AND id', () => {
 });
 
 test('modelPathPrefix takes everything before the LAST slash, and shows nothing when there is none', () => {
-  // The reported data: both options carry provider 'magpie-local', so the id prefix is the only distinguishable part.
+  // The reported data: both options carry provider 'team-gateway-local', so the id prefix is the only distinguishable part.
   assert.equal(modelPathPrefix('cpa/grok-4.7'), 'cpa');
   assert.equal(modelPathPrefix('grok/grok-4.7'), 'grok');
 

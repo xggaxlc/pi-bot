@@ -865,7 +865,7 @@ test('权限不带：security / approvalMode / plugins / defaultEnv / maxDepth �
       'defaultEnv: remote-1',
       'maxDepth: 5',
       'overrides:',
-      '  model: magpie/glm-5.3',
+      '  model: team-gateway/glm-5.3',
       '',
     ].join('\n'),
     'utf8',

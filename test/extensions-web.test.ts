@@ -169,7 +169,7 @@ test('UiBlockRenderer natively renders all 11 UiBlock primitives safely (includi
       allowCustom: true,
       options: [
         { id: 'staging', label: '预发环境', description: '先验证再上线' },
-        { id: 'prod', label: '生产环境' },
+        { id: 'prod', label: '线上环境' },
       ],
     },
     {
