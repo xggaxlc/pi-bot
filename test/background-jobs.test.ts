@@ -1648,3 +1648,103 @@ test('review fix #8: 20MB 日志上限后仍可读到真实尾部，bg-jobs 权�
   assert.match(linesTailText, /AFTER_20MB_TAIL_LINE_2/);
   assert.match(linesTailText, /AFTER_20MB_FINAL_MARKER/);
 });
+
+type ShellFallbackFakeExec = NodeExecutionEnv['exec'];
+
+function shellUnavailableService(input: { bgJobsDir: string; exec: ShellFallbackFakeExec }): BackgroundJobService {
+  return new BackgroundJobService({
+    db: platform.db,
+    store: platform.store,
+    environmentsPool: platform.environmentsPool,
+    bgJobsDir: input.bgJobsDir,
+    conversationById: async (cid) => await platform.harnessInstance.conversation(conversationIdOf(cid), ctx),
+    subscribe: (cid) => platform.subscribe(cid),
+    refreshBeforeDispatch: async () => {},
+    resolveShell: () => ({ path: null, transport: 'argv', reason: '测试：没有 bash' }),
+    envFactory: ({ cwd }) => {
+      // Must stay a genuine NodeExecutionEnv instance: service.ts only consults
+      // deps.resolveShell (and logs the fallback notice) for NodeExecutionEnv.
+      const env = new NodeExecutionEnv({ cwd });
+      env.exec = input.exec;
+      return env;
+    },
+  });
+}
+
+test('win32-bg service 回退：resolveShell 返回 null 时走 execEnv.exec、pid 为空且日志说明未找到可追踪 bash', async () => {
+  const bot = platform.store.createBot({ name: 'BgShellFallbackOkBot', model: fakeModel });
+  const dm = await platform.ensureDmThread(bot.id);
+  const homeDir = platform.ensureHome(bot.id);
+  const execCalls: string[] = [];
+  const svc = shellUnavailableService({
+    bgJobsDir: path.join(data, 'bg-jobs-shell-fallback-ok'),
+    exec: async (command, options) => {
+      execCalls.push(String(command));
+      options?.onOutput?.('fallback-exec-ok\n', ctx, { stream: 'stdout' });
+      return { ok: true, value: { exitCode: 0 } };
+    },
+  });
+  try {
+    const started = await svc.startJob({
+      botId: bot.id,
+      conversationId: String(dm.id),
+      command: 'echo fallback-exec-ok',
+      label: '无 bash 回退测试',
+      cwd: homeDir,
+      envId: 'local',
+      notifyOnExit: false,
+    });
+    assert.equal(started.ok && started.mode === 'backgrounded', true);
+    const jobId = started.ok && started.mode === 'backgrounded' ? started.job.id : '';
+    await waitFor(() => platform.db.getBackgroundJob(jobId)?.status === 'completed', 'shell fallback job completed');
+    const row = platform.db.getBackgroundJob(jobId)!;
+    assert.equal(row.status, 'completed');
+    assert.equal(row.pid ?? null, null, 'fallback path must not record a pid');
+    assert.equal(execCalls.length, 1, 'fallback must go through execEnv.exec exactly once');
+    assert.ok(execCalls[0]!.includes('echo fallback-exec-ok'));
+    const logText = fs.readFileSync(row.logPath, 'utf8');
+    assert.ok(logText.includes('未找到可追踪的 bash'), logText);
+    assert.ok(logText.includes('测试：没有 bash'), logText);
+    assert.ok(logText.includes('fallback-exec-ok'), logText);
+  } finally {
+    await svc.stopAllOnShutdown();
+  }
+});
+
+test('win32-bg service 回退：resolveShell 返回 null 且 execEnv.exec 失败时 job failed 且 error 非空', async () => {
+  const bot = platform.store.createBot({ name: 'BgShellFallbackFailBot', model: fakeModel });
+  const dm = await platform.ensureDmThread(bot.id);
+  const homeDir = platform.ensureHome(bot.id);
+  const execCalls: string[] = [];
+  const svc = shellUnavailableService({
+    bgJobsDir: path.join(data, 'bg-jobs-shell-fallback-fail'),
+    exec: async (command) => {
+      execCalls.push(String(command));
+      return { ok: false, error: new ExecutionError('unknown', 'fake exec exploded') };
+    },
+  });
+  try {
+    const started = await svc.startJob({
+      botId: bot.id,
+      conversationId: String(dm.id),
+      command: 'echo never-runs',
+      label: '无 bash 回退失败测试',
+      cwd: homeDir,
+      envId: 'local',
+      notifyOnExit: false,
+    });
+    assert.equal(started.ok && started.mode === 'backgrounded', true);
+    const jobId = started.ok && started.mode === 'backgrounded' ? started.job.id : '';
+    await waitFor(() => platform.db.getBackgroundJob(jobId)?.status === 'failed', 'shell fallback failure job failed');
+    const row = platform.db.getBackgroundJob(jobId)!;
+    assert.equal(row.status, 'failed');
+    assert.ok(row.error && row.error.length > 0, 'failed fallback job must carry an error');
+    assert.ok(row.error.includes('fake exec exploded'), row.error);
+    assert.equal(row.pid ?? null, null, 'fallback path must not record a pid');
+    assert.equal(execCalls.length, 1);
+    const logText = fs.readFileSync(row.logPath, 'utf8');
+    assert.ok(logText.includes('未找到可追踪的 bash'), logText);
+  } finally {
+    await svc.stopAllOnShutdown();
+  }
+});

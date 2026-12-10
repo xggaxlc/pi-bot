@@ -8,6 +8,7 @@ import type {
 import type { BotDb } from '../../db.js';
 import type { DomainStore } from '../../domain/store.js';
 import type { EnvironmentsPool } from '../environments-pool.js';
+import type { LocalBackgroundShellResolution } from './local-exec.js';
 
 export const BG_JOB_DEFAULT_TIMEOUT_SEC = 4 * 60 * 60;
 export const BG_JOB_DAEMON_DEFAULT_TIMEOUT_SEC = 24 * 60 * 60;
@@ -73,4 +74,9 @@ export interface BackgroundJobServiceDeps {
   now?: () => number;
   /** Test seam: override execution environment construction. */
   envFactory?: (input: { envId: string; cwd: string; isRemoteTool: boolean }) => ExecutionEnv;
+  /**
+   * Test seam: override local bash resolution (default `resolveLocalBackgroundShell`).
+   * Returning `path: null` exercises the platform-exec fallback without touching the host.
+   */
+  resolveShell?: () => LocalBackgroundShellResolution;
 }

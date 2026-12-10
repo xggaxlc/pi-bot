@@ -44,7 +44,12 @@ import { errorMessage } from '../errors.js';
 import { prepareBackgroundJobExecution } from './exec-prep.js';
 import { buildJobLabel, deliverBackgroundJobCompletion, statusLabelOf } from './delivery.js';
 import { createJobLogWriter, readJobLogSlice, safeUnlinkJobLog } from './log-writer.js';
-import { executeLocalBackgroundCommand, isRemoteConnectionLost, killOrphanProcessTree } from './local-exec.js';
+import {
+  executeLocalBackgroundCommand,
+  isRemoteConnectionLost,
+  killOrphanProcessTree,
+  resolveLocalBackgroundShell,
+} from './local-exec.js';
 import { reconcileStaleBackgroundJobs } from './reconcile.js';
 
 const log = createLogger('bg-jobs');
@@ -264,7 +269,18 @@ export class BackgroundJobService {
           }
         };
 
-        const useTrackedLocalSpawn = isLocalEnvId(envId) && execEnv instanceof NodeExecutionEnv;
+        const resolveShell = this.deps.resolveShell ?? resolveLocalBackgroundShell;
+        const shell =
+          isLocalEnvId(envId) && execEnv instanceof NodeExecutionEnv ? resolveShell() : null;
+        if (shell !== null && shell.path === null) {
+          // execEnv.exec still kills the process tree on abort/timeout; what is lost without a
+          // tracked spawn is the recorded PID, so a server restart cannot clean up orphans.
+          activeJob.logWriter.push(
+            `[pi-bot] 未找到可追踪的 bash：${shell.reason ?? '本地环境未提供可用的 bash'}；已改用平台执行环境，本次停止仍可终止进程树，但未记录 PID，服务重启后无法清理孤儿进程\n`,
+          );
+        }
+        const useTrackedLocalSpawn =
+          isLocalEnvId(envId) && execEnv instanceof NodeExecutionEnv && shell !== null && shell.path !== null;
         const res = useTrackedLocalSpawn
           ? await executeLocalBackgroundCommand({
               command,

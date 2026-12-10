@@ -1,8 +1,10 @@
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { win32 as win32Path } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { ExecutionError, type Result, type ShellExecResult } from '@earendil-works/pi-durable/env';
 import { isConnectionLost } from '@earendil-works/pi-env';
+import { decodeConsoleOutput, resolveGitExecutable } from '../../cli/git-executable.js';
 
 const ABORT_GRACE_MS = 2000;
 const ORPHAN_KILL_WAIT_MS = 300;
@@ -22,6 +24,8 @@ export interface LocalTimerHandle {
  */
 export interface LocalProcessHooks {
   platform?: NodeJS.Platform;
+  /** Injectable shell-resolution probe; absent = real host probe (cached). */
+  shellProbe?: LocalBackgroundShellProbe;
   spawnProcess?: typeof spawn;
   isAlive?: (pid: number) => boolean;
   signalTree?: (pid: number, signal: NodeJS.Signals) => void;
@@ -83,6 +87,13 @@ export function isProcessAlive(pid: number | null | undefined): boolean {
  * this string with the value recorded at spawn tells us whether the PID still belongs to our job.
  *
  * Returns null when the identity cannot be established. Callers MUST treat null as "do not signal".
+ *
+ * Windows limitation: `readPsProcessIdentity` shells out to `ps -o lstart=`, which Windows
+ * does not provide, so on win32 this always returns null and the `pidIdentity` recorded at
+ * spawn is always null. The #782/#784 "identity must match before signalling" guard therefore
+ * degenerates on Windows to "never kill orphans" (`killOrphanProcessTree` returns false for a
+ * null expected identity): boot reconciliation after a server restart can never clean up a
+ * win32 orphan process tree. Known limitation — do not "fix" it by signalling unverified PIDs.
  */
 export function readProcessIdentity(pid: number): string | null {
   if (!Number.isInteger(pid) || pid <= 1) return null;
@@ -215,21 +226,235 @@ export async function killOrphanProcessTree(
   return true;
 }
 
-function resolveBashExecutable(): string {
-  if (process.platform === 'win32') {
-    const candidates = [
-      process.env.SHELL,
-      'C:\\Program Files\\Git\\bin\\bash.exe',
-      'C:\\Program Files (x86)\\Git\\bin\\bash.exe',
-    ];
-    for (const candidate of candidates) {
-      if (candidate && candidate.toLowerCase().endsWith('bash.exe') && fs.existsSync(candidate)) {
-        return candidate;
+/**
+ * How the command reaches bash: `argv` (`bash -c <command>`) or `env`
+ * (Windows: the command travels in PI_BASH_COMMAND and argv carries only the
+ * fixed runner below).
+ */
+export type LocalBackgroundShellTransport = 'argv' | 'env';
+
+export interface LocalBackgroundShellResolution {
+  path: string | null;
+  transport: LocalBackgroundShellTransport;
+  /** Human-readable reason when `path` is null (includes attempted locations). */
+  reason?: string;
+}
+
+/** Result of a synchronous probe exec (`where …` / `git var …`). */
+export interface LocalBackgroundShellExecResult {
+  stdout?: string | Buffer | null;
+  status?: number | null;
+}
+
+/**
+ * Injectable seams for shell resolution. Production passes nothing and gets
+ * `process.env` / `fs.existsSync` / `spawnSync` (`where`, `git var`); tests
+ * inject fakes so win32 resolution never touches the host running the test.
+ */
+export interface LocalBackgroundShellProbe {
+  platform?: NodeJS.Platform;
+  env?: Record<string, string | undefined>;
+  exists?: (path: string) => boolean;
+  exec?: (file: string, args: string[]) => LocalBackgroundShellExecResult;
+}
+
+/**
+ * Fixed argv runner for Windows bash. Keep in sync with
+ * `@earendil-works/pi-durable/dist/env/node.js` (WINDOWS_ENV_COMMAND_RUNNER):
+ * the Cygwin/MSYS runtime truncates quoted argv around 8 KB and splits at
+ * newlines (upstream #12340), so the real command travels whole in the
+ * PI_BASH_COMMAND environment variable and is unset before `eval`.
+ * Size ceiling: the command rides in the environment block, so it is capped at roughly
+ * 27K characters (the Windows env-block limit); beyond that bash crashes with
+ * STATUS_STACK_OVERFLOW instead of the command being truncated.
+ */
+export const WINDOWS_ENV_COMMAND_RUNNER =
+  ': "${PI_BASH_COMMAND?pi: the command was not passed in PI_BASH_COMMAND}"; eval -- "unset PI_BASH_COMMAND; $PI_BASH_COMMAND"';
+
+const SHELL_PROBE_TIMEOUT_MS = 2000;
+
+function defaultShellExec(file: string, args: string[]): LocalBackgroundShellExecResult {
+  try {
+    // No `encoding: 'utf8'`: `where` / `git` write in the console code page
+    // (936 on Chinese Windows), so a non-ASCII install path read as utf8 would
+    // mojibake and the whole resolution chain would miss. Take the Buffer and
+    // decode it the same way git-executable.ts decodes reg.exe output.
+    const res = spawnSync(file, args, { timeout: SHELL_PROBE_TIMEOUT_MS, windowsHide: true });
+    if (res.error) return { stdout: '', status: null };
+    const stdout = res.stdout ? decodeConsoleOutput(res.stdout) : '';
+    return { stdout, status: res.status };
+  } catch {
+    return { stdout: '', status: null };
+  }
+}
+
+/** Windows absolute path: drive-letter (`C:\…` / `C:/…`) or UNC (`\\server\…`). */
+function isWindowsAbsolutePath(candidate: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(candidate) || candidate.startsWith('\\\\');
+}
+
+/**
+ * WSL launchers (`<SystemRoot>\System32\bash.exe`, `Sysnative`, WindowsApps `bash.exe`
+ * aliases) start WSL: they do not run Windows binaries/env the way Git Bash does,
+ * so they are never usable for tracked local background spawns.
+ */
+function isWslLauncherPath(candidate: string): boolean {
+  const segments = win32Path.normalize(candidate).toLowerCase().split('\\');
+  return segments.includes('system32') || segments.includes('sysnative') || segments.includes('windowsapps');
+}
+
+let cachedShellResolution: LocalBackgroundShellResolution | undefined;
+/** Negative cache with a short TTL: see resolveLocalBackgroundShell. */
+let cachedShellMiss: { at: number; result: LocalBackgroundShellResolution } | undefined;
+const SHELL_MISS_TTL_MS = 30_000;
+
+/**
+ * Resolve the bash used for tracked local background spawns.
+ *
+ * POSIX keeps the historical behaviour (`/bin/bash` if present, else `bash`, argv).
+ * Windows tries, in order: a usable `$SHELL`, Git for Windows under Program Files,
+ * the Git installation found via `resolveGitExecutable()` (registry PATH, per-user
+ * install, Scoop/Chocolatey — see step c below) or `where git.exe`, then
+ * `git var GIT_SHELL_PATH` (covers non-default install dirs such as `D:\Programs\Git`,
+ * whose `cmd` dir on PATH contains no `bash.exe`), then `where bash.exe` minus WSL launchers.
+ * Any Windows hit uses the `env` transport; a total miss returns `path: null`
+ * with a readable `reason` instead of a bare `bash.exe` that only fails at spawn.
+ *
+ * With no probe a *positive* result is cached for the process lifetime (shell installs do
+ * not change under a running server). A negative result (`path: null`) is cached for
+ * SHELL_MISS_TTL_MS (30 s) only: re-probing `reg.exe` / `where` on every miss can block a
+ * background-command launch for seconds while no bash exists at all, so within the TTL the
+ * miss is served from cache, and past it the next call re-probes — installing Git Bash after
+ * the server started takes effect within at most 30 s without a restart instead of wedging
+ * on `shell_unavailable` forever. An injected probe bypasses both caches so tests simulating
+ * another platform stay isolated from each other and the host.
+ */
+export function resolveLocalBackgroundShell(
+  probe?: LocalBackgroundShellProbe,
+): LocalBackgroundShellResolution {
+  if (probe === undefined) {
+    if (cachedShellResolution !== undefined) return cachedShellResolution;
+    // Negative cache (30 s TTL): repeated misses within the window skip the synchronous
+    // reg.exe/where probes; past it we re-probe, so a Git Bash installed after startup is
+    // picked up within at most 30 s without a restart.
+    if (cachedShellMiss && Date.now() - cachedShellMiss.at < SHELL_MISS_TTL_MS) {
+      return cachedShellMiss.result;
+    }
+  }
+  const result = resolveLocalBackgroundShellUncached(probe ?? {});
+  if (probe === undefined) {
+    if (result.path !== null) {
+      cachedShellMiss = undefined;
+      cachedShellResolution = result;
+    } else {
+      cachedShellMiss = { at: Date.now(), result };
+    }
+  }
+  return result;
+}
+
+function resolveLocalBackgroundShellUncached(
+  probe: LocalBackgroundShellProbe,
+): LocalBackgroundShellResolution {
+  const platform = probe.platform ?? process.platform;
+  const env = probe.env ?? process.env;
+  const exists = probe.exists ?? ((path: string) => fs.existsSync(path));
+  const exec = probe.exec ?? defaultShellExec;
+  const tried: string[] = [];
+
+  if (platform !== 'win32') {
+    return { path: exists('/bin/bash') ? '/bin/bash' : 'bash', transport: 'argv' };
+  }
+
+  const runProbe = (file: string, args: string[]): LocalBackgroundShellExecResult => {
+    try {
+      return exec(file, args);
+    } catch {
+      return { stdout: '', status: null };
+    }
+  };
+  const parseLines = (stdout: string | Buffer | null | undefined): string[] =>
+    String(stdout ?? '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+  // a. $SHELL: only a real Windows bash.exe (never POSIX form), existing, not a WSL launcher.
+  const shellEnv = env.SHELL;
+  if (shellEnv) {
+    tried.push(`SHELL=${shellEnv}`);
+    if (
+      shellEnv.toLowerCase().endsWith('bash.exe') &&
+      isWindowsAbsolutePath(shellEnv) &&
+      !isWslLauncherPath(shellEnv) &&
+      exists(shellEnv)
+    ) {
+      return { path: shellEnv, transport: 'env' };
+    }
+  }
+
+  // b. Git for Windows under Program Files.
+  for (const root of [env.ProgramFiles, env['ProgramFiles(x86)']]) {
+    if (!root) continue;
+    const candidate = win32Path.join(root, 'Git', 'bin', 'bash.exe');
+    tried.push(candidate);
+    if (exists(candidate)) return { path: candidate, transport: 'env' };
+  }
+
+  // c. Git installation: <root>\usr\bin\sh.exe -> <root>\bin\bash.exe.
+  // Prefer resolveGitExecutable() first (allowlisted in scripts/check-arch.mjs): it covers
+  // registry PATH, per-user %LOCALAPPDATA%\Programs\Git, Scoop and Chocolatey — the common
+  // case where Git is installed but the server process PATH snapshot lacks Git's cmd dir, so
+  // `where git.exe` misses. It may return the bare name 'git' when nothing was found; only an
+  // absolute Windows path is usable for `git var`, anything else falls through to `where`.
+  const gitSuffix = '\\usr\\bin\\sh.exe';
+  const gitExes: string[] = [];
+  try {
+    const git = resolveGitExecutable({ platform, env, exists });
+    if (isWindowsAbsolutePath(git)) gitExes.push(git);
+  } catch {
+    // Fall through to `where git.exe` below.
+  }
+  const gitWhere = runProbe('where', ['git.exe']);
+  tried.push('where git.exe');
+  if (gitWhere.status === 0) {
+    for (const gitExe of parseLines(gitWhere.stdout)) {
+      if (!gitExes.includes(gitExe)) gitExes.push(gitExe);
+    }
+  }
+  for (const gitExe of gitExes) {
+    tried.push(gitExe);
+    const gitVar = runProbe(gitExe, ['var', 'GIT_SHELL_PATH']);
+    if (gitVar.status !== 0) continue;
+    const gitShellLine = parseLines(gitVar.stdout)[0];
+    if (!gitShellLine) continue;
+    const gitShell = win32Path.normalize(gitShellLine);
+    // MSYS2-family git may print a POSIX path (/usr/bin/sh.exe) here; slicing that
+    // would fabricate a relative `bin\bash.exe`, so only Windows-absolute paths proceed.
+    if (!isWindowsAbsolutePath(gitShell)) continue;
+    if (!gitShell.toLowerCase().endsWith(gitSuffix)) continue;
+    const candidate = win32Path.join(gitShell.slice(0, -gitSuffix.length), 'bin', 'bash.exe');
+    tried.push(candidate);
+    if (exists(candidate)) return { path: candidate, transport: 'env' };
+  }
+
+  // d. bash.exe on PATH: first existing, non-WSL hit.
+  const bashWhere = runProbe('where', ['bash.exe']);
+  tried.push('where bash.exe');
+  if (bashWhere.status === 0) {
+    for (const candidate of parseLines(bashWhere.stdout)) {
+      tried.push(candidate);
+      if (!isWslLauncherPath(candidate) && exists(candidate)) {
+        return { path: candidate, transport: 'env' };
       }
     }
-    return 'bash.exe';
   }
-  return fs.existsSync('/bin/bash') ? '/bin/bash' : 'bash';
+
+  return {
+    path: null,
+    transport: 'argv',
+    reason: `未找到 bash.exe，无法启动 Windows 本地后台命令（已尝试：${tried.join('；')}）`,
+  };
 }
 
 export interface LocalBackgroundExecOptions {
@@ -266,9 +491,35 @@ export function executeLocalBackgroundCommand(
     const clearTimer =
       hooks.clearTimeout ?? ((timer: LocalTimerHandle) => clearTimeout(timer as ReturnType<typeof setTimeout>));
 
-    const bashBin = resolveBashExecutable();
-    const env = options.inheritEnv === false ? (options.env ?? {}) : options.env ? { ...process.env, ...options.env } : process.env;
-    const child = spawnProcess(bashBin, ['-c', options.command], {
+    const shellProbe: LocalBackgroundShellProbe | undefined = hooks.shellProbe
+      ? { ...hooks.shellProbe, platform: hooks.shellProbe.platform ?? platform }
+      : hooks.platform !== undefined
+        ? { platform }
+        : undefined;
+    const shell = resolveLocalBackgroundShell(shellProbe);
+    if (shell.path === null) {
+      resolve({
+        ok: false,
+        error: new ExecutionError(
+          'shell_unavailable',
+          shell.reason ?? '未找到可用的 bash，无法启动本地后台命令',
+        ),
+      });
+      return;
+    }
+    const bashBin = shell.path;
+    const baseEnv =
+      options.inheritEnv === false
+        ? (options.env ?? {})
+        : options.env
+          ? { ...process.env, ...options.env }
+          : process.env;
+    // Windows: the command travels in PI_BASH_COMMAND (never argv — see
+    // WINDOWS_ENV_COMMAND_RUNNER); other platforms keep `bash -c <command>`.
+    // Copy before adding so process.env / the caller's env object is never mutated.
+    const env = shell.transport === 'env' ? { ...baseEnv, PI_BASH_COMMAND: options.command } : baseEnv;
+    const spawnArgs = shell.transport === 'env' ? ['-c', WINDOWS_ENV_COMMAND_RUNNER] : ['-c', options.command];
+    const child = spawnProcess(bashBin, spawnArgs, {
       cwd: options.cwd,
       env,
       detached: platform !== 'win32',
@@ -389,7 +640,10 @@ export function executeLocalBackgroundCommand(
           finish({ ok: false, error: new ExecutionError('aborted', 'Command aborted') });
           return;
         }
-        finish({ ok: false, error: new ExecutionError('spawn_error', err.message, err) });
+        finish({
+          ok: false,
+          error: new ExecutionError('spawn_error', `failed to spawn ${bashBin}: ${err.message}`, err),
+        });
       };
       if (groupCleanup) void groupCleanup.then(settle);
       else settle();
