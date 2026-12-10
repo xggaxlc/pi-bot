@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { fetchProviderModels, probeProvider, updateProvider } from '../../../lib/api';
-import { useI18n } from '../../../lib/i18n';
+import { useI18n, type LocalizedText } from '../../../lib/i18n';
 import type { ProviderProbeResult, ProviderSummary } from '../../../types';
 import {
   PRESET_PROVIDERS,
@@ -49,13 +49,13 @@ export function useProviderForm({
   const [showAdvancedUrl, setShowAdvancedUrl] = useState(false);
   const [models, setModels] = useState<ModelDraftRow[]>([]);
 
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedText | null>(null);
   const [saving, setSaving] = useState(false);
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<ProviderProbeResult | null>(null);
   const [fetchingModels, setFetchingModels] = useState(false);
-  const [fetchError, setFetchError] = useState<string | null>(null);
-  const [fetchSuccess, setFetchSuccess] = useState<string | null>(null);
+  const [fetchError, setFetchError] = useState<LocalizedText | null>(null);
+  const [fetchSuccess, setFetchSuccess] = useState<LocalizedText | null>(null);
 
   useEffect(() => {
     if (!open) {
@@ -219,7 +219,7 @@ export function useProviderForm({
   const handleFetchModelsFromApi = async () => {
     const targetBase = baseUrl.trim();
     if (!targetBase && !id.trim()) {
-      setFetchError(t('prov.form.errNeedBaseUrl'));
+      setFetchError({ key: 'prov.form.errNeedBaseUrl' });
       return;
     }
     setFetchingModels(true);
@@ -234,21 +234,21 @@ export function useProviderForm({
       });
 
       if (!res.ok) {
-        setFetchError(res.error || t('prov.form.fetchFail'));
+        setFetchError(res.error || { key: 'prov.form.fetchFail' });
         return;
       }
 
       if (!res.models || res.models.length === 0) {
-        setFetchError(t('prov.form.fetchEmpty'));
+        setFetchError({ key: 'prov.form.fetchEmpty' });
         return;
       }
 
       const imported = modelDraftsFromFetched(res.models);
       setModels(imported);
-      setFetchSuccess(t('prov.form.fetchOk', { count: imported.length }));
+      setFetchSuccess({ key: 'prov.form.fetchOk', params: { count: imported.length } });
       setTimeout(() => setFetchSuccess(null), 4000);
     } catch (err) {
-      setFetchError(err instanceof Error ? err.message : t('prov.form.fetchErr'));
+      setFetchError(err instanceof Error ? err.message : { key: 'prov.form.fetchErr' });
     } finally {
       setFetchingModels(false);
     }
@@ -257,7 +257,7 @@ export function useProviderForm({
   const handleProbe = async () => {
     const targetId = id.trim();
     if (!targetId) {
-      setError(t('prov.form.errNeedIdProbe'));
+      setError({ key: 'prov.form.errNeedIdProbe' });
       return;
     }
 
