@@ -2,7 +2,7 @@ import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertCircle, Pencil, Plus, X } from 'lucide-react';
 import type { ProviderSummary } from '../../types';
-import { useI18n } from '../../lib/i18n';
+import { useI18n, resolveLocalizedText } from '../../lib/i18n';
 import { usePresence, usePresenceValue } from '../../lib/usePresence';
 import { isPresetProvider } from './presetProviders';
 import { CustomEndpointSection } from './provider/CustomEndpointSection';
@@ -81,7 +81,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
             {form.error && (
               <div className="flex items-start gap-2 p-2.5 rounded-[var(--radius-md)] bg-red-50 dark:bg-red-950/40 border border-red-200/80 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs leading-relaxed animate-in fade-in">
                 <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
-                <div className="flex-1 break-all">{form.error}</div>
+                <div className="flex-1 break-all">{resolveLocalizedText(form.error, t)}</div>
               </div>
             )}
 

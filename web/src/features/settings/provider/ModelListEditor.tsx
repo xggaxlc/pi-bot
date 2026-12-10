@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Plus, Sparkles, Trash2 } from 'lucide-react';
-import { useI18n } from '../../../lib/i18n';
+import { useI18n, resolveLocalizedText, type LocalizedText } from '../../../lib/i18n';
 import {
   CONTEXT_PILLS,
   formatContextPillLabel,
@@ -10,8 +10,8 @@ import {
 interface ModelListEditorProps {
   models: ModelDraftRow[];
   fetchingModels: boolean;
-  fetchSuccess: string | null;
-  fetchError: string | null;
+  fetchSuccess: LocalizedText | null;
+  fetchError: LocalizedText | null;
   onFetchModels: () => void;
   onAddModel: () => void;
   onRemoveModel: (index: number) => void;
@@ -81,14 +81,14 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
     {fetchSuccess && (
       <div className="mb-2 p-2 rounded-[var(--radius-md)] bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300 text-xs flex items-center gap-1.5 animate-in fade-in">
         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-        <span>{fetchSuccess}</span>
+        <span>{resolveLocalizedText(fetchSuccess, tr)}</span>
       </div>
     )}
 
     {fetchError && (
       <div className="mb-2 p-2 rounded-[var(--radius-md)] bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-300 text-xs flex items-center gap-1.5 animate-in fade-in">
         <AlertCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-        <span className="break-all">{fetchError}</span>
+        <span className="break-all">{resolveLocalizedText(fetchError, tr)}</span>
       </div>
     )}
 
