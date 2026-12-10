@@ -256,6 +256,11 @@ export interface LocalBackgroundShellProbe {
   env?: Record<string, string | undefined>;
   exists?: (path: string) => boolean;
   exec?: (file: string, args: string[]) => LocalBackgroundShellExecResult;
+  /**
+   * Registry PATH reader (default `reg query`, machine + user keys); injected by tests
+   * so the registry tier never touches the host. Forwarded to `resolveGitExecutable`.
+   */
+  readRegistryPath?: (env: NodeJS.ProcessEnv) => string[];
 }
 
 /**
@@ -264,9 +269,11 @@ export interface LocalBackgroundShellProbe {
  * the Cygwin/MSYS runtime truncates quoted argv around 8 KB and splits at
  * newlines (upstream #12340), so the real command travels whole in the
  * PI_BASH_COMMAND environment variable and is unset before `eval`.
- * Size ceiling: the command rides in the environment block, so it is capped at roughly
- * 27K characters (the Windows env-block limit); beyond that bash crashes with
- * STATUS_STACK_OVERFLOW instead of the command being truncated.
+ * Size ceiling: the whole environment block is limited to 32767 characters, so the
+ * command shares that budget with the inherited environment (`inheritEnv` already
+ * spends a few KB on PATH and the like). Past the limit CreateProcess fails before
+ * bash starts and the job surfaces `spawn_error` with the libuv code (`EINVAL` /
+ * `ENOMEM`) — never a silently truncated command.
  */
 export const WINDOWS_ENV_COMMAND_RUNNER =
   ': "${PI_BASH_COMMAND?pi: the command was not passed in PI_BASH_COMMAND}"; eval -- "unset PI_BASH_COMMAND; $PI_BASH_COMMAND"';
@@ -410,7 +417,12 @@ function resolveLocalBackgroundShellUncached(
   const gitSuffix = '\\usr\\bin\\sh.exe';
   const gitExes: string[] = [];
   try {
-    const git = resolveGitExecutable({ platform, env, exists });
+    const git = resolveGitExecutable({
+      platform,
+      env,
+      exists,
+      ...(probe.readRegistryPath ? { readRegistryPath: probe.readRegistryPath } : {}),
+    });
     if (isWindowsAbsolutePath(git)) gitExes.push(git);
   } catch {
     // Fall through to `where git.exe` below.

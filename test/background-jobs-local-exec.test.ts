@@ -363,6 +363,7 @@ test('win32 解析：全缺失 → null 且 reason 非空', () => {
   assert.equal(resolution.path, null);
   assert.equal(typeof resolution.reason, 'string');
   assert.ok(resolution.reason.length > 0);
+  assert.ok(resolution.reason.includes('where bash.exe'), 'reason 必须列出已尝试的探测步骤');
 });
 
 interface CapturedSpawn {
@@ -624,4 +625,62 @@ test('spawn（Windows）：readIdentity 返回 null 时 onSpawn 收到 identity 
   const settled = await result;
   assert.equal(settled.ok, true);
   assert.deepEqual(seen, [{ pid: 5155, identity: null }]);
+});
+
+test('win32 解析：注册表 PATH 命中（reg query → git var → bin\\bash.exe）', () => {
+  const gitExe = 'D:\\Portable\\Git\\cmd\\git.exe';
+  const expected = 'D:\\Portable\\Git\\bin\\bash.exe';
+  const resolution = resolveLocalBackgroundShell({
+    platform: 'win32',
+    env: { SystemRoot: 'C:\\WINDOWS' },
+    exists: (candidate) => candidate === gitExe || candidate === expected,
+    exec: (file, args) => {
+      if (file === gitExe && args.join(' ') === 'var GIT_SHELL_PATH') {
+        return { stdout: 'D:\\Portable\\Git\\usr\\bin\\sh.exe\r\n', status: 0 };
+      }
+      return { stdout: '', status: 1 };
+    },
+    readRegistryPath: () => ['D:\\Portable\\Git\\cmd'],
+  });
+  assert.equal(resolution.path, expected);
+  assert.equal(resolution.transport, 'env');
+});
+
+test('win32 解析：Scoop 安装目录命中（%USERPROFILE%\\scoop\\apps\\git\\current）', () => {
+  const gitExe = 'C:\\Users\\dev\\scoop\\apps\\git\\current\\cmd\\git.exe';
+  const expected = 'C:\\Users\\dev\\scoop\\apps\\git\\current\\bin\\bash.exe';
+  const resolution = resolveLocalBackgroundShell({
+    platform: 'win32',
+    env: { USERPROFILE: 'C:\\Users\\dev' },
+    exists: (candidate) => candidate === gitExe || candidate === expected,
+    exec: (file, args) => {
+      if (file === gitExe && args.join(' ') === 'var GIT_SHELL_PATH') {
+        return { stdout: 'C:\\Users\\dev\\scoop\\apps\\git\\current\\usr\\bin\\sh.exe\r\n', status: 0 };
+      }
+      return { stdout: '', status: 1 };
+    },
+    readRegistryPath: () => [],
+  });
+  assert.equal(resolution.path, expected);
+});
+
+test('win32 解析：git var 的位置没有 bin\\bash.exe（MinGit）时继续到 where bash.exe', () => {
+  const gitExe = 'C:\\MinGit\\cmd\\git.exe';
+  const fallback = 'C:\\Tools\\bash\\bash.exe';
+  const resolution = resolveLocalBackgroundShell({
+    platform: 'win32',
+    env: {},
+    exists: (candidate) => candidate === gitExe || candidate === fallback,
+    exec: (file, args) => {
+      if (file === 'where' && args[0] === 'git.exe') return { stdout: `${gitExe}\r\n`, status: 0 };
+      if (file === gitExe && args.join(' ') === 'var GIT_SHELL_PATH') {
+        return { stdout: 'C:\\MinGit\\usr\\bin\\sh.exe\r\n', status: 0 };
+      }
+      if (file === 'where' && args[0] === 'bash.exe') return { stdout: `${fallback}\r\n`, status: 0 };
+      return { stdout: '', status: 1 };
+    },
+    readRegistryPath: () => [],
+  });
+  assert.equal(resolution.path, fallback);
+  assert.equal(resolution.transport, 'env');
 });
