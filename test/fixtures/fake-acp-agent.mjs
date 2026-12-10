@@ -351,6 +351,11 @@ if (isLoginMode) {
         throw RequestError.authRequired();
       }
       captureProcessAuthSnapshot();
+      // 「session/new 迟迟不回」的可控模拟：超时路径验的是 pi-bot 自己的预算，不该依赖机器快慢。
+      const slowSessionNewMs = Number(process.env.FAKE_ACP_SLOW_SESSION_NEW_MS ?? 0);
+      if (Number.isFinite(slowSessionNewMs) && slowSessionNewMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, slowSessionNewMs));
+      }
       sessionCounter += 1;
       const sessionId = `sess-${crypto.randomUUID().slice(0, 8)}-${sessionCounter}`;
       const antigravityAppend = ctx.params?._meta?.antigravity?.systemPrompt?.append;
