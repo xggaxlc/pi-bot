@@ -32,7 +32,7 @@ const READ_ONLY_TOOL_KINDS = new Set(['read', 'search', 'think']);
 
 export interface AcpTimeoutPartialProgress {
   sessionId: string;
-  reason: 'idle' | 'wall_clock';
+  reason: 'idle' | 'wall_clock' | 'cancelled' | 'auth_required' | 'runtime';
   resumable: boolean;
   text: string;
   toolCalls: string[];

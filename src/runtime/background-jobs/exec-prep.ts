@@ -27,6 +27,18 @@ export interface PreparedBackgroundJobExec {
   needles: string[];
 }
 
+/** Only the redaction needles an ACP job needs — no ExecutionEnv, no shell isolation writes. */
+export function collectBackgroundJobNeedles(input: { botId: string; nowMs: number }): string[] {
+  const adminPassword = process.env.PI_BOT_ADMIN_PASSWORD?.trim();
+  const globalSecrets = adminPassword
+    ? [...collectAllSecretValuesForRedaction(), adminPassword]
+    : collectAllSecretValuesForRedaction();
+  const botSecrets = resolveBotSecretsForExecution(input.botId, input.nowMs);
+  const allSecretValues =
+    botSecrets.values.length > 0 ? [...globalSecrets, ...botSecrets.values] : globalSecrets;
+  return buildRedactionNeedles(allSecretValues);
+}
+
 export function prepareBackgroundJobExecution(input: {
   botId: string;
   envId: string;

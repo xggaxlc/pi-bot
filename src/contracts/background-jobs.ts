@@ -6,10 +6,24 @@ export type BackgroundJobStatus =
   | 'cancelled'
   | 'interrupted';
 
+/**
+ * What a managed job actually runs:
+ *
+ * - `shell` — `bash` / `remote_bash` (`background` / `waitSec`); the row records `pid` / `pidIdentity`.
+ * - `acp` — a delegated external ACP agent (`acp_run` in background mode); no OS process of ours owns it, the
+ *   only handle is the job's `AbortController` plus the agent's own session id.
+ */
+export type BackgroundJobKind = 'shell' | 'acp';
+
 export interface BackgroundJobRecord {
   id: string;
   botId: string;
   conversationId: string;
+  kind: BackgroundJobKind;
+  /** Shown as `外部智能体 · <agent>` in the UI; empty for shell jobs. */
+  acpAgent: string;
+  /** Filled as soon as the external agent reports it, so the UI/model can continue that session. */
+  acpSessionId: string;
   label: string;
   command: string;
   envId: string;
@@ -32,11 +46,14 @@ export interface BackgroundJobRecord {
   notifiedAt: number | null;
 }
 
-/** UI-facing projection of a managed background shell job (`background_jobs`). */
+/** UI-facing projection of a managed background job (`background_jobs`): a shell command or a delegated agent. */
 export interface BackgroundJobView {
   id: string;
   botId: string;
   conversationId: string;
+  kind: BackgroundJobKind;
+  acpAgent: string;
+  acpSessionId: string;
   label: string;
   command: string;
   envId: string;

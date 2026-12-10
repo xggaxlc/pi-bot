@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, FileText, Loader2, Square, Terminal } from 'lucide-react';
+import { ChevronDown, FileText, Loader2, Sparkles, Square, Terminal } from 'lucide-react';
 import { subscribeElapsedMinuteTick } from '../../../lib/liveClock';
 import { cn } from '../../../lib/utils';
 import { formatShortDateTime } from '../../../lib/i18n/format';
@@ -40,6 +40,69 @@ export function bgJobStatusMeta(status: BackgroundJobStatus): { label: string; c
       };
   }
 }
+
+/** 后台任务种类：平台托管的 shell 命令 / 外部智能体（ACP）任务，取值与后端 `BackgroundJobView.kind` 同源。 */
+export type BgJobKind = BackgroundJobView['kind'];
+
+export function bgJobKind(job: BackgroundJobView): BgJobKind {
+  return job.kind === 'acp' ? 'acp' : 'shell';
+}
+
+export function bgJobIsAcp(job: BackgroundJobView): boolean {
+  return bgJobKind(job) === 'acp';
+}
+
+/** 读一个字符串字段：库里旧行 / 老 payload 缺列时当空串，不让一个缺字段把行渲染炸掉。 */
+function readString(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/** 外部智能体 id（shell 任务为空串）。 */
+export function bgJobAcpAgent(job: BackgroundJobView): string {
+  return bgJobIsAcp(job) ? readString(job.acpAgent) : '';
+}
+
+/** 外部智能体会话 id，可复制后再次委派同一智能体续聊（shell 任务或尚未回填时为空串）。 */
+export function bgJobAcpSessionId(job: BackgroundJobView): string {
+  return bgJobIsAcp(job) ? readString(job.acpSessionId) : '';
+}
+
+/** 面板主文案：shell 用任务标签，ACP 用「外部智能体 · <agent>」。 */
+export function bgJobPrimaryLabel(job: BackgroundJobView): string {
+  if (!bgJobIsAcp(job)) return job.label;
+  const agent = bgJobAcpAgent(job);
+  return agent ? translate('chat.bg.acpPrimary', { agent }) : translate('chat.bg.acpPlain');
+}
+
+/** 日志弹窗标题：ACP 用「外部智能体日志 · <agent>」，shell 沿用任务标签。 */
+export function bgJobLogTitle(job: BackgroundJobView): string {
+  if (!bgJobIsAcp(job)) return job.label;
+  const agent = bgJobAcpAgent(job);
+  return agent ? translate('chat.bg.acpLogTitle', { agent }) : translate('chat.bg.acpLogTitlePlain');
+}
+
+/** 次行：ACP 展示命令摘要（`acp:<agent> <prompt 首行>`），shell 优先展示输出尾部。 */
+export function bgJobSecondaryLine(job: BackgroundJobView): string {
+  if (bgJobIsAcp(job)) return job.command;
+  return lastLineOf(job.tailPreview) || job.command;
+}
+
+/** 种类图标：ACP 用 Sparkles，shell 保持 Terminal。 */
+export const BgJobKindIcon: React.FC<{ kind: BgJobKind; className?: string }> = ({ kind, className }) =>
+  kind === 'acp' ? <Sparkles className={className} /> : <Terminal className={className} />;
+
+/** 种类徽标：ACP 行在 agent 名旁标出 `ACP`。 */
+export const BgJobKindBadge: React.FC<{ className?: string }> = ({ className }) => (
+  <span
+    data-bg-job-acp-badge=""
+    className={cn(
+      'inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold tracking-wide whitespace-nowrap shrink-0 border border-violet-500/30 bg-violet-500/12 text-violet-700 dark:text-violet-300',
+      className,
+    )}
+  >
+    {translate('chat.bg.acpBadge')}
+  </span>
+);
 
 export interface BackgroundJobsPanelProps {
   jobs: BackgroundJobView[];
@@ -158,6 +221,9 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
   const busy = pendingId !== null;
   const elapsed = formatBgJobElapsed(Math.max(0, nowMs - first.startedAt), { minuteGranularity: true });
   const envTag = first.envId === 'local' || !first.envId ? t('chat.workspace.local') : `ssh:${first.envId}`;
+  const firstKind = bgJobKind(first);
+  const firstIsAcp = firstKind === 'acp';
+  const firstPrimary = bgJobPrimaryLabel(first);
 
   const handleStop = async (id: string) => {
     if (!onStopJob || busy) return;
@@ -195,13 +261,20 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
         >
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <div className="flex items-center gap-1.5 shrink-0">
-              <Terminal className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <BgJobKindIcon
+                kind={firstKind}
+                className={cn(
+                  'w-4 h-4 shrink-0',
+                  firstIsAcp ? 'text-violet-600 dark:text-violet-400' : 'text-emerald-600 dark:text-emerald-400',
+                )}
+              />
               <span
                 data-bg-jobs-title=""
                 className="text-[11.5px] font-semibold text-[var(--text-secondary)] whitespace-nowrap"
               >
                 {t('chat.bg.panelTitle')}{total > 1 ? ` ${total}` : ''}
               </span>
+              {firstIsAcp ? <BgJobKindBadge /> : null}
             </div>
 
             <span
@@ -223,7 +296,7 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
               className="text-[12px] text-[var(--text-primary)] truncate min-w-0 flex-1"
               title={first.command}
             >
-              {first.label}
+              {firstPrimary}
             </span>
           </div>
 
@@ -253,7 +326,7 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
             disabled={busy}
             onClick={() => void handleStop(first.id)}
             data-bg-jobs-quick-stop=""
-            aria-label={t('chat.bg.stopNamedAria', { label: first.label })}
+            aria-label={t('chat.bg.stopNamedAria', { label: firstPrimary })}
             className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-[var(--radius-xs)] text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-50"
           >
             {pendingId === first.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Square className="w-3 h-3" />}
@@ -279,7 +352,10 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
           {running.map((item) => {
             const itemElapsed = formatBgJobElapsed(Math.max(0, nowMs - item.startedAt), { minuteGranularity: true });
             const itemEnv = item.envId === 'local' || !item.envId ? t('chat.workspace.local') : `ssh:${item.envId}`;
-            const tailLine = lastLineOf(item.tailPreview);
+            const itemKind = bgJobKind(item);
+            const itemIsAcp = itemKind === 'acp';
+            const itemPrimary = bgJobPrimaryLabel(item);
+            const itemSecondary = bgJobSecondaryLine(item);
             const itemBusy = pendingId === item.id;
             return (
               <li
@@ -299,10 +375,20 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
                     ) : null}
                     {item.daemon ? <span className="text-[var(--text-muted)]">{t('chat.bg.daemonTag')}</span> : null}
                   </div>
-                  <p className="text-xs font-medium text-[var(--text-primary)] truncate">{item.label}</p>
-                  <p className="text-[11px] font-mono text-[var(--text-muted)] truncate">
-                    {tailLine || item.command}
+                  <p className="flex items-center gap-1 text-xs font-medium text-[var(--text-primary)] min-w-0">
+                    <BgJobKindIcon
+                      kind={itemKind}
+                      className={cn(
+                        'w-3 h-3 shrink-0',
+                        itemIsAcp ? 'text-violet-600 dark:text-violet-400' : 'text-[var(--text-muted)]',
+                      )}
+                    />
+                    {itemIsAcp ? <BgJobKindBadge /> : null}
+                    <span data-bg-job-primary={item.id} className="truncate">
+                      {itemPrimary}
+                    </span>
                   </p>
+                  <p className="text-[11px] font-mono text-[var(--text-muted)] truncate">{itemSecondary}</p>
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
@@ -323,7 +409,7 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
                       disabled={busy}
                       onClick={() => void handleStop(item.id)}
                       data-bg-job-stop={item.id}
-                      aria-label={t('chat.bg.stopNamedAria', { label: item.label })}
+                      aria-label={t('chat.bg.stopNamedAria', { label: itemPrimary })}
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
                     >
                       {itemBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Square className="w-3 h-3" />}

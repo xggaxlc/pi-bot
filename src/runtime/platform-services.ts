@@ -223,6 +223,7 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     ...(deps.backgroundJobs
       ? {
           startBackgroundJob: (input) => deps.backgroundJobs!.startJob(input),
+          startAcpJob: (input) => deps.backgroundJobs!.startAcpJob(input),
           listBackgroundJobs: (input) => deps.backgroundJobs!.listJobs(input),
           readBackgroundJobLogs: (input) => deps.backgroundJobs!.readLogs(input),
           stopBackgroundJob: (input) => deps.backgroundJobs!.stopJob(input),

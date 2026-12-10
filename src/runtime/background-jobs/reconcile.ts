@@ -71,7 +71,7 @@ export async function reconcileStaleBackgroundJobs(deps: {
   }
 
   const interrupted = deps.db.markAllRunningBackgroundJobsInterrupted(
-    '服务已重启，后台命令已中断',
+    '服务已重启，后台命令或外部智能体任务已中断',
     deps.now,
     exclude,
   );

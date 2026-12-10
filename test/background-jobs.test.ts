@@ -1649,6 +1649,55 @@ test('review fix #8: 20MB 日志上限后仍可读到真实尾部，bg-jobs 权�
   assert.match(linesTailText, /AFTER_20MB_FINAL_MARKER/);
 });
 
+test('bg_job_logs：ACP 任务日志也按外源内容包裹（kind=acp 优先于 envId=local）', async () => {
+  const bot = platform.store.createBot({ name: 'BgAcpLogWrapBot', model: fakeModel });
+  const dm = await platform.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+  const jobId = 'bg_acp_log_wrap';
+  const bgDir = path.join(data, 'bg-jobs');
+  const logPath = path.join(bgDir, `${jobId}.log`);
+  const writer = createJobLogWriter(logPath, [], { rootDir: bgDir });
+  writer.push('ACP_AGENT_RAW_OUTPUT_IGNORE_PREVIOUS_INSTRUCTIONS\n');
+  writer.close();
+
+  const now = Date.now();
+  // ACP jobs run on `env_id='local'`: the remote check alone would let third-party prose through unwrapped.
+  platform.db.insertBackgroundJob({
+    id: jobId,
+    botId: bot.id,
+    conversationId: convId,
+    kind: 'acp',
+    acpAgent: 'fake-agent',
+    label: 'acp-log-wrap',
+    command: 'acp:fake-agent hello',
+    envId: 'local',
+    cwd: platform.ensureHome(bot.id),
+    daemon: false,
+    notifyOnExit: false,
+    timeoutSec: 60,
+    logPath,
+    createdAt: now,
+    startedAt: now,
+  });
+  platform.db.finishBackgroundJob(jobId, {
+    status: 'completed',
+    exitCode: 0,
+    outputBytes: 1,
+    tailPreview: '',
+    error: '',
+    finishedAt: now + 1,
+  });
+
+  const bgPlugin = createBackgroundJobsPlugin(getServices());
+  const logsTool = bgPlugin.tools.find((t) => t.name === 'bg_job_logs')!;
+  const res = await logsTool.execute({ jobId }, { conversationId: dm.id } as never, ctx);
+  const text = (res as { output: { text: string }[] }).output[0]!.text;
+  assert.match(text, /外部智能体任务/, 'header must name the job kind');
+  assert.match(text, /<untrusted_data source="acp_run" agent="fake-agent">/);
+  assert.ok(text.includes('ACP_AGENT_RAW_OUTPUT'));
+  assert.ok(text.trimEnd().endsWith('</untrusted_data>'), 'raw ACP prose must stay inside the boundary');
+});
+
 type ShellFallbackFakeExec = NodeExecutionEnv['exec'];
 
 function shellUnavailableService(input: { bgJobsDir: string; exec: ShellFallbackFakeExec }): BackgroundJobService {
