@@ -26,7 +26,7 @@ const { ScheduleRunTranscript, ScheduleRunMessageCard } = await importWeb<{
 
 const BOT = {
   id: 'bot-nightly',
-  name: 'dw-mini',
+  name: 'dev-box',
   icon: 'robot',
   color: 'emerald',
   group: 'default',
@@ -54,7 +54,7 @@ function visibleText(html: string): string {
 }
 
 test('isVisibleRunEntry 与 buildRunTranscriptView：过滤纯空占位并把连续工具折叠为过程组', () => {
-  const prompt = '【定时任务触发】\n任务名称：dw-mini 夜间巡检\n\n任务内容：\n1. 执行脚本\n2. 判据';
+  const prompt = '【定时任务触发】\n任务名称：dev-box 夜间巡检\n\n任务内容：\n1. 执行脚本\n2. 判据';
   const raw = [
     entry({ role: 'user', text: prompt }),
     entry({ role: 'assistant', text: '我先执行数据采集脚本。' }),
@@ -79,7 +79,7 @@ test('isVisibleRunEntry 与 buildRunTranscriptView：过滤纯空占位并把连
 test('ScheduleRunTranscript：复现现场结构时绝不出现空卡片，长触发指令默认折叠，步骤收拢为过程组', async () => {
   const prompt = [
     '【定时任务触发】',
-    '任务名称：dw-mini 夜间巡检 (每日 23:30)',
+    '任务名称：dev-box 夜间巡检 (每日 23:30)',
     '触发方式：计划触发（每天 23:30）',
     '当前时间：2026/11/13 23:30:00（Asia/Shanghai）',
     '',

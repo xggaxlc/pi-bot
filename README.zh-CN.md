@@ -276,7 +276,7 @@ pi-bot/
 | `npm test` | 全量测试（`node:test`），使用隔离的数据目录。 |
 | `npm run test:unit` / `test:integration` | 按层跑测试。 |
 | `npm run typecheck` | `src/` 与 `test/` 的类型检查（不含 `web/`）。 |
-| `npm run check:web` | 前端类型检查 + 构建到临时目录，不会写 `public/`。 |
+| `npm run check:web` | 前端类型检查 + 构建到 mkdtemp 临时目录（check-web.mjs），不会写 public/。 |
 | `npm run lint` | `oxlint` 全仓扫描。 |
 | `npm run check:arch` | 架构守卫：值循环、跨层导入、单文件行数棘轮。 |
 | `npm run check:deploy-facts` | 真实主机名、家目录路径、私网地址混进仓库就报错。 |

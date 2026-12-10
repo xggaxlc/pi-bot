@@ -111,10 +111,10 @@ function setEnvironments(envs: RemoteEnvironmentConfig[]): void {
 
 function remoteEnv(overrides: Partial<RemoteEnvironmentConfig> = {}): RemoteEnvironmentConfig {
   return {
-    id: 'tider-workspace2',
-    name: '非rust开发机',
+    id: 'dev-workspace2',
+    name: '远程开发机',
     description: '',
-    host: '192.168.9.123',
+    host: '192.168.1.10',
     port: 22,
     user: 'root',
     cwd: '/mnt/rust',
@@ -201,13 +201,13 @@ test('本机：路径就是 Bot 私有工作区、pathSource=bot-home、uri 精�
 test('本机：工作区路径里的空格与中文逐段编码（浏览器不会把它当 fragment / query）', async () => {
   const state = freshState();
   state.bots.set('bot-a', { id: 'bot-a' });
-  state.cwd.set('bot-a', '/mnt/www/我的 工作区#1');
+  state.cwd.set('bot-a', '/srv/www/我的 工作区#1');
 
   const body = (await getTarget(makeApp(state), { botId: 'bot-a' })).body as Target;
-  assert.equal(body.path, '/mnt/www/我的 工作区#1');
+  assert.equal(body.path, '/srv/www/我的 工作区#1');
   assert.equal(
     body.vscodeUri,
-    `vscode://vscode-remote/ssh-remote+${LAN_SSH_TARGET}/mnt/www/%E6%88%91%E7%9A%84%20%E5%B7%A5%E4%BD%9C%E5%8C%BA%231`,
+    `vscode://vscode-remote/ssh-remote+${LAN_SSH_TARGET}/srv/www/%E6%88%91%E7%9A%84%20%E5%B7%A5%E4%BD%9C%E5%8C%BA%231`,
   );
 });
 
@@ -239,15 +239,15 @@ test('主机名只认 Host：带端口去端口、IPv6 字面量截到 ]、缺 H
   const state = localBot();
   const app = makeApp(state);
 
-  const lan = (await getTarget(app, { botId: 'bot-a' }, { host: '192.168.9.123:3210' })).body as Target;
-  assert.equal(lan.sshTarget, `${USER}@192.168.9.123`, 'Host 去端口');
+  const lan = (await getTarget(app, { botId: 'bot-a' }, { host: '192.168.1.10:3210' })).body as Target;
+  assert.equal(lan.sshTarget, `${USER}@192.168.1.10`, 'Host 去端口');
 
   // `x-forwarded-host` 是客户端可伪造的，不参与推断。
   const forwarded = (await getTarget(app, { botId: 'bot-a' }, {
-    host: '192.168.9.123',
+    host: '192.168.1.10',
     'x-forwarded-host': 'evil.example.com',
   })).body as Target;
-  assert.equal(forwarded.sshTarget, `${USER}@192.168.9.123`, 'x-forwarded-host 必须被忽略');
+  assert.equal(forwarded.sshTarget, `${USER}@192.168.1.10`, 'x-forwarded-host 必须被忽略');
 
   const ipv6 = (await getTarget(app, { botId: 'bot-a' }, { host: '[::1]:3413' })).body as Target;
   assert.equal(ipv6.sshTarget, `${USER}@[::1]`, 'IPv6 的端口在 `]` 后面，不能按最后一个 `:` 切');
@@ -258,19 +258,19 @@ test('主机名只认 Host：带端口去端口、IPv6 字面量截到 ]、缺 H
 
 test('远程环境（22 端口）：path=env.cwd、sshTarget=user@host', async () => {
   const state = freshState();
-  state.bots.set('bot-r', { id: 'bot-r', defaultEnv: 'tider-workspace2' });
+  state.bots.set('bot-r', { id: 'bot-r', defaultEnv: 'dev-workspace2' });
   setEnvironments([remoteEnv()]);
 
   const body = (await getTarget(makeApp(state), { botId: 'bot-r' })).body as Target;
   assert.equal(body.path, '/mnt/rust');
   assert.equal(body.pathSource, 'env-cwd');
-  assert.equal(body.sshTarget, 'root@192.168.9.123');
-  assert.equal(body.vscodeUri, 'vscode://vscode-remote/ssh-remote+root@192.168.9.123/mnt/rust');
+  assert.equal(body.sshTarget, 'root@192.168.1.10');
+  assert.equal(body.vscodeUri, 'vscode://vscode-remote/ssh-remote+root@192.168.1.10/mnt/rust');
   assert.deepEqual(body.env, {
-    id: 'tider-workspace2',
-    name: '非rust开发机',
+    id: 'dev-workspace2',
+    name: '远程开发机',
     isLocal: false,
-    host: '192.168.9.123',
+    host: '192.168.1.10',
     port: 22,
     user: 'root',
     cwd: '/mnt/rust',
@@ -323,7 +323,7 @@ test('Windows 远端路径归一：`C:\\Users\\user` → `/C:/Users/user`', asyn
 
 test('会话 env 压过 bot.defaultEnv：snapshot 按数字会话 id 取，命中就换机器', async () => {
   const state = freshState({ snapshot: async () => ({ env: 'remote-2222' }) });
-  state.bots.set('bot-r', { id: 'bot-r', defaultEnv: 'tider-workspace2' });
+  state.bots.set('bot-r', { id: 'bot-r', defaultEnv: 'dev-workspace2' });
   setEnvironments([
     remoteEnv(),
     remoteEnv({ id: 'remote-2222', host: '10.0.0.9', port: 2222, cwd: '/srv/app' }),
@@ -342,7 +342,7 @@ test('会话 env 压过 bot.defaultEnv：snapshot 按数字会话 id 取，命�
 
 test('会话 env 为「本机」时压过远程 defaultEnv：回到本机分支', async () => {
   const state = freshState({ snapshot: async () => ({ env: 'local' }) });
-  state.bots.set('bot-r', { id: 'bot-r', defaultEnv: 'tider-workspace2' });
+  state.bots.set('bot-r', { id: 'bot-r', defaultEnv: 'dev-workspace2' });
   state.cwd.set('bot-r', '/data/bots/bot-r/home');
   setEnvironments([remoteEnv()]);
 
@@ -355,17 +355,17 @@ test('会话 env 为「本机」时压过远程 defaultEnv：回到本机分支'
 test('会话 id 属于别的 Bot（doc.botId 对不上）→ 忽略它的 env，走自己的 defaultEnv', async () => {
   // 会话 id 是前端传的：拿 B 的会话 id 问 A 的项目路径时，不能让 B 的环境改掉 A 的结果。
   const state = freshState({ snapshot: async () => ({ env: 'remote-b', botId: 'bot-b' }) });
-  state.bots.set('bot-a', { id: 'bot-a', defaultEnv: 'tider-workspace2' });
+  state.bots.set('bot-a', { id: 'bot-a', defaultEnv: 'dev-workspace2' });
   state.cwd.set('bot-a', '/data/bots/bot-a/home');
   setEnvironments([
     remoteEnv(),
-    remoteEnv({ id: 'remote-b', host: '10.9.9.9', port: 2200, cwd: '/srv/b' }),
+    remoteEnv({ id: 'remote-b', host: '203.0.113.9', port: 2200, cwd: '/srv/b' }),
   ]);
 
   const res = await getTarget(makeApp(state), { botId: 'bot-a', conversationId: '99' });
   assert.equal(res.status, 200);
   const body = res.body as Target;
-  assert.equal(body.env.id, 'tider-workspace2', '别的 Bot 的会话环境不许改这台 Bot 的项目路径');
+  assert.equal(body.env.id, 'dev-workspace2', '别的 Bot 的会话环境不许改这台 Bot 的项目路径');
   assert.notEqual(body.env.id, 'remote-b');
   assert.equal(body.path, '/mnt/rust');
   assert.notEqual(body.path, '/srv/b');
@@ -378,12 +378,12 @@ test('会话文档读不出来（snapshot 抛错）→ 回落 defaultEnv，200 �
       throw new Error('runtime.db 正忙');
     },
   });
-  state.bots.set('bot-r', { id: 'bot-r', defaultEnv: 'tider-workspace2' });
+  state.bots.set('bot-r', { id: 'bot-r', defaultEnv: 'dev-workspace2' });
   setEnvironments([remoteEnv()]);
 
   const res = await getTarget(makeApp(state), { botId: 'bot-r', conversationId: '42' });
   assert.equal(res.status, 200, '只读接口不该因为会话文档读不出来就报错');
-  assert.equal((res.body as Target).env.id, 'tider-workspace2');
+  assert.equal((res.body as Target).env.id, 'dev-workspace2');
 });
 
 test('不传 conversationId 就不读会话文档（少一次 DB 往返）', async () => {
@@ -491,13 +491,13 @@ test('远程 + 分享路径：不在本机 stat（本机不存在的路径照样
 
   const state = freshState();
   state.bots.set('bot-r', { id: 'bot-r' });
-  const body = (await getTarget(makeApp(state), { botId: 'bot-r', path: remotePath, envId: 'tider-workspace2' }))
+  const body = (await getTarget(makeApp(state), { botId: 'bot-r', path: remotePath, envId: 'dev-workspace2' }))
     .body as Target;
 
   assert.equal(body.path, remotePath);
   assert.equal(body.pathSource, 'shared-path');
-  assert.equal(body.env.id, 'tider-workspace2');
-  assert.equal(body.vscodeUri, `vscode://vscode-remote/ssh-remote+root@192.168.9.123${remotePath}`);
+  assert.equal(body.env.id, 'dev-workspace2');
+  assert.equal(body.vscodeUri, `vscode://vscode-remote/ssh-remote+root@192.168.1.10${remotePath}`);
 });
 
 test('Windows 远端 + 分享路径：path 原样，URI 归一到 /C:/…', async () => {
@@ -529,9 +529,9 @@ test('envId 存在 / 停用 / 不存在：压过会话环境，停用与不存�
     botId: 'bot-a',
     conversationId: '42',
     path: '/home/deploy/project',
-    envId: 'tider-workspace2',
+    envId: 'dev-workspace2',
   })).body as Target;
-  assert.equal(remote.env.id, 'tider-workspace2');
+  assert.equal(remote.env.id, 'dev-workspace2');
   assert.equal(remote.env.isLocal, false);
   assert.equal(state.snapshotCalls.length, 0, '给了 envId 就不该再去读会话文档');
 

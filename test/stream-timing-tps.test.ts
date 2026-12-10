@@ -150,7 +150,7 @@ test('observeDecodeStream records TTFT and decode duration, excludes prefill wai
 });
 
 test('decodeOf and tokensPerSecondOf time reasoning replies by their answer (output - reasoning from firstTextMs), never 1467 tok/s', () => {
-  // Exact scenarios from yetone/magpie TestReasoningReplyTimedByItsAnswer:
+  // Exact scenarios from yetone/team-gateway TestReasoningReplyTimedByItsAnswer:
   // 1. A turn of 2000 hidden reasoning tokens before first content at 14s and a 200-token answer over the 1.5s after:
   //    200 tokens in 1.5s = 133.3 tok/s (NOT 2200 tokens in 1.5s = 1466.7 tok/s).
   assert.deepEqual(
@@ -436,8 +436,8 @@ test('effectiveOutputTokens avoids double-counting reasoning when already includ
   );
 });
 
-test('decodeWindowOf and decodeOf reject single-chunk bursts, held bursts, and post-wait short windows (yetone/magpie parity)', () => {
-  // 1. DecodeWindow edges (yetone/magpie TestBurstTellsNoSpeed):
+test('decodeWindowOf and decodeOf reject single-chunk bursts, held bursts, and post-wait short windows (yetone/team-gateway parity)', () => {
+  // 1. DecodeWindow edges (yetone/team-gateway TestBurstTellsNoSpeed):
   assert.equal(decodeWindowOf(8264, 24_360, 24_359), 0); // 1ms Gemini functionCall burst
   assert.equal(decodeWindowOf(8264, 24_360, 24_360), 0); // 0ms
   assert.equal(decodeWindowOf(3, 1050, 1000), 0); // 50ms < 100ms MinDecodeMs
@@ -447,7 +447,7 @@ test('decodeWindowOf and decodeOf reject single-chunk bursts, held bursts, and p
   assert.equal(decodeWindowOf(0, 3000, 1000), 0); // 0 output tokens
   assert.equal(decodeWindowOf(100, 3000, 0), 0); // not streamed (ttft = 0)
 
-  // 2. Kimi Code held burst rows (yetone/magpie TestJohnsRowsTellNoSpeed):
+  // 2. Kimi Code held burst rows (yetone/team-gateway TestJohnsRowsTellNoSpeed):
   // 550 tokens (22 reasoning) in 16s from first content at 5.2s, flow 236ms:
   assert.equal(
     decodeOf({ output: 550, reasoning: 22, durationMs: 16_000, ttftMs: 5200, firstTextMs: 5400, flowMs: 236 }),
@@ -462,7 +462,7 @@ test('decodeWindowOf and decodeOf reject single-chunk bursts, held bursts, and p
     undefined,
   );
 
-  // 3. Short window (< 1000ms) after a wait > 4x longer (yetone/magpie TestShortWindowAfterLongWaitTellsNoSpeed):
+  // 3. Short window (< 1000ms) after a wait > 4x longer (yetone/team-gateway TestShortWindowAfterLongWaitTellsNoSpeed):
   // 392 tokens 255ms after an 8.2s first token (would read 1,537 tok/s): rejected!
   assert.equal(
     decodeOf({ output: 392, durationMs: 8455, ttftMs: 8200, firstTextMs: 8200, flowMs: 230 }),

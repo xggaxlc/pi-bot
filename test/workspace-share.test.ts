@@ -40,7 +40,7 @@ after(() => {
 
 test('checkSharePath：绝对路径放行（POSIX 与远程 Windows 都算）', () => {
   assert.deepEqual(checkSharePath('/home/deploy/project'), { ok: true, path: '/home/deploy/project' });
-  assert.deepEqual(checkSharePath('  /mnt/www/我的 工作区#1  '), { ok: true, path: '/mnt/www/我的 工作区#1' });
+  assert.deepEqual(checkSharePath('  /srv/www/我的 工作区#1  '), { ok: true, path: '/srv/www/我的 工作区#1' });
   assert.deepEqual(checkSharePath('C:\\Users\\me\\proj'), { ok: true, path: 'C:\\Users\\me\\proj' });
   assert.equal(isAbsoluteMachinePath('C:/Users/me'), true);
 });
@@ -164,10 +164,10 @@ function makeDeps(state: FakeState, bot: Partial<BotConfig> = {}) {
 
 function remoteEnv(overrides: Partial<RemoteEnvironmentConfig> = {}): RemoteEnvironmentConfig {
   return {
-    id: 'jp-arm',
-    name: '甲骨文日本',
+    id: 'dev-vps',
+    name: '远程开发机',
     description: '',
-    host: '192.168.9.123',
+    host: '192.168.1.10',
     port: 22,
     user: 'ubuntu',
     cwd: '/home/ubuntu',
@@ -327,8 +327,8 @@ test('远程环境：环境不存在 / 停用 → 拒；启用的机器上，本
   assert.deepEqual(missing.writes, []);
 
   // 2) 环境停用
-  saveEnvironments({ 'jp-arm': remoteEnv({ enabled: false }) });
-  const disabled = freshState({ botDefaultEnv: 'jp-arm' });
+  saveEnvironments({ 'dev-vps': remoteEnv({ enabled: false }) });
+  const disabled = freshState({ botDefaultEnv: 'dev-vps' });
   const disabledResult = await shareWorkspace(makeDeps(disabled), {
     fromBotId: 'bot-a',
     conversationId: String(DM_ID),
@@ -339,8 +339,8 @@ test('远程环境：环境不存在 / 停用 → 拒；启用的机器上，本
 
   // 3) 环境启用：这条路径在这台机器上不存在（`/home/deploy/project` 不在本机），仍然必须写得出 ——
   //    负对照就是上面「本机 + 同一路径 → 目录不存在」那条：同一个字符串，只有环境不同。
-  saveEnvironments({ 'jp-arm': remoteEnv() });
-  const remoteState = freshState({ botDefaultEnv: 'jp-arm' });
+  saveEnvironments({ 'dev-vps': remoteEnv() });
+  const remoteState = freshState({ botDefaultEnv: 'dev-vps' });
   const remotePath = '/home/deploy/project';
   assert.equal(fs.existsSync(remotePath), false, '前置：这条路径不能在测试机上存在，否则证明不了「没 stat」');
   const remoteResult = await shareWorkspace(makeDeps(remoteState), {
@@ -350,11 +350,11 @@ test('远程环境：环境不存在 / 停用 → 拒；启用的机器上，本
   });
   assert.equal(remoteResult.ok, true);
   assert.equal(remoteResult.code, 'written');
-  assert.match(remoteResult.message, /甲骨文日本/);
-  assert.equal(remoteState.writes[0]!.entry.data.envId, 'jp-arm');
+  assert.match(remoteResult.message, /远程开发机/);
+  assert.equal(remoteState.writes[0]!.entry.data.envId, 'dev-vps');
   assert.equal(remoteState.writes[0]!.entry.data.path, remotePath);
   // 徽标显示环境名而不是裸 id（`env-3f9a` 不该出现在用户眼前）。
-  assert.equal(remoteState.writes[0]!.entry.data.envName, '甲骨文日本');
+  assert.equal(remoteState.writes[0]!.entry.data.envName, '远程开发机');
 
   // 4) 同一路径、切回本机 → 必须变红（「远程不 stat 本机」的反向证据）
   saveEnvironments({});
@@ -369,16 +369,16 @@ test('远程环境：环境不存在 / 停用 → 拒；启用的机器上，本
 });
 
 test('会话文档里的 env 压过 Bot 的 defaultEnv（卡片记的是会话那台机器）', async () => {
-  saveEnvironments({ 'jp-arm': remoteEnv() });
+  saveEnvironments({ 'dev-vps': remoteEnv() });
   const state = freshState({ botDefaultEnv: '' });
-  state.docs.set(String(DM_ID), { botId: 'bot-a', kind: 'dm', env: 'jp-arm' });
+  state.docs.set(String(DM_ID), { botId: 'bot-a', kind: 'dm', env: 'dev-vps' });
   const result = await shareWorkspace(makeDeps(state), {
     fromBotId: 'bot-a',
     conversationId: String(DM_ID),
     path: '/home/deploy/project',
   });
   assert.equal(result.ok, true);
-  assert.equal(state.writes[0]!.entry.data.envId, 'jp-arm');
+  assert.equal(state.writes[0]!.entry.data.envId, 'dev-vps');
 });
 
 test('备注超长 → 截到 200 并在回执里说明', async () => {
@@ -427,8 +427,8 @@ test('投影：app.workspace-share → role=workspace-card，路径进 text，�
       kind: 'app.workspace-share',
       data: {
         botId: 'bot-a',
-        envId: 'jp-arm',
-        envName: '甲骨文日本',
+        envId: 'dev-vps',
+        envName: '远程开发机',
         path: '/home/deploy/project',
         note: '改完的分支在这里',
         at: 1700000000000,
@@ -440,8 +440,8 @@ test('投影：app.workspace-share → role=workspace-card，路径进 text，�
   assert.equal(projected?.text, '/home/deploy/project');
   assert.deepEqual(projected?.workspace, {
     botId: 'bot-a',
-    envId: 'jp-arm',
-    envName: '甲骨文日本',
+    envId: 'dev-vps',
+    envName: '远程开发机',
     path: '/home/deploy/project',
     note: '改完的分支在这里',
   });

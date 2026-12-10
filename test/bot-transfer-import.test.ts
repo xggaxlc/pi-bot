@@ -196,8 +196,8 @@ const source = platform.store.createBot({
   name: '往返源',
   title: '迁移用的源 Bot',
   soul: '# 往返源\n\n只回答一句话。\n',
-  model: { provider: 'magpie', modelId: 'glm-5.3' },
-  fallbackModel: 'magpie/glm-5.3',
+  model: { provider: 'team-gateway', modelId: 'glm-5.3' },
+  fallbackModel: 'team-gateway/glm-5.3',
   thinkingLevel: 'medium',
 });
 const sourceDir = botDir(source.id);
@@ -288,8 +288,8 @@ test('往返：预览 → 提交 → 新 id、记忆 / 技能 / DM 会话齐全�
   assert.ok(imported, '导入后的 Bot 不存在');
   assert.equal(imported!.name, source.name);
   assert.equal(imported!.title, '迁移用的源 Bot');
-  assert.deepEqual(imported!.model, { provider: 'magpie', modelId: 'glm-5.3' });
-  assert.equal(imported!.fallbackModel, 'magpie/glm-5.3');
+  assert.deepEqual(imported!.model, { provider: 'team-gateway', modelId: 'glm-5.3' });
+  assert.equal(imported!.fallbackModel, 'team-gateway/glm-5.3');
   assert.equal(imported!.thinkingLevel, 'medium');
   assert.equal(imported!.group, null);
   assert.equal((imported as unknown as Record<string, unknown>).workspace, undefined);

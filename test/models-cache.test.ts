@@ -32,8 +32,8 @@ function writeModelsFile(providers: Record<string, unknown>): void {
 
 test('ModelManager reuses models.json cache across list() / supportedThinkingLevels() and invalidates on size, mtime, and reload()', async (t) => {
   writeModelsFile({
-    magpie: {
-      name: 'Magpie Proxy',
+    'team-gateway': {
+      name: 'Team Gateway',
       api: 'openai-completions',
       apiKey: 'test-key',
       baseUrl: 'http://127.0.0.1:9/v1',
@@ -69,13 +69,13 @@ test('ModelManager reuses models.json cache across list() / supportedThinkingLev
   // supportedThinkingLevels() calls reuse the cached entry with zero additional disk reads.
   const firstList = manager.list();
   assert.equal(firstList.length, 2);
-  assert.deepEqual(manager.supportedThinkingLevels({ provider: 'magpie', modelId: 'demo-think' }), [
+  assert.deepEqual(manager.supportedThinkingLevels({ provider: 'team-gateway', modelId: 'demo-think' }), [
     'off',
     'low',
     'high',
   ]);
   manager.list();
-  manager.supportedThinkingLevels({ provider: 'magpie', modelId: 'demo-think' });
+  manager.supportedThinkingLevels({ provider: 'team-gateway', modelId: 'demo-think' });
   assert.equal(modelsJsonReads, 0);
 
   // reload() clears modelsJsonCache (and re-warms during hot-reload logging).
@@ -83,13 +83,13 @@ test('ModelManager reuses models.json cache across list() / supportedThinkingLev
   const readsAfterReload = modelsJsonReads;
   assert.ok(readsAfterReload >= 1, 'reload() must invalidate and re-read models.json');
   manager.list();
-  manager.supportedThinkingLevels({ provider: 'magpie', modelId: 'demo-think' });
+  manager.supportedThinkingLevels({ provider: 'team-gateway', modelId: 'demo-think' });
   assert.equal(modelsJsonReads, readsAfterReload);
 
   // Changing size invalidates cache without reload().
   writeModelsFile({
-    magpie: {
-      name: 'Magpie Proxy',
+    'team-gateway': {
+      name: 'Team Gateway',
       api: 'openai-completions',
       apiKey: 'test-key',
       baseUrl: 'http://127.0.0.1:9/v1',
@@ -104,7 +104,7 @@ test('ModelManager reuses models.json cache across list() / supportedThinkingLev
       ],
     },
   });
-  assert.deepEqual(manager.supportedThinkingLevels({ provider: 'magpie', modelId: 'demo-think' }), [
+  assert.deepEqual(manager.supportedThinkingLevels({ provider: 'team-gateway', modelId: 'demo-think' }), [
     'off',
     'low',
     'medium',
@@ -121,7 +121,7 @@ test('ModelManager reuses models.json cache across list() / supportedThinkingLev
   fs.utimesSync(modelsPath, bumpedSec, bumpedSec);
   manager.list();
   assert.equal(modelsJsonReads, readsAfterReload + 2);
-  manager.supportedThinkingLevels({ provider: 'magpie', modelId: 'demo-think' });
+  manager.supportedThinkingLevels({ provider: 'team-gateway', modelId: 'demo-think' });
   assert.equal(modelsJsonReads, readsAfterReload + 2);
 
   // Deleting models.json (ENOENT) clears cache and returns empty list without falling back to built-in catalog.

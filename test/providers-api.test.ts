@@ -15,22 +15,22 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 process.env.PI_MODELS_PATH = modelsJsonPath;
 
-// Seed initial models.json with magpie configuration
+// Seed initial models.json with team-gateway configuration
 const initialMagpieConfig = {
   $schema: 'https://pi.agent/models.json',
   providers: {
-    magpie: {
-      name: 'Magpie Proxy',
+    'team-gateway': {
+      name: 'Team Gateway',
       api: 'openai-completions',
-      apiKey: 'magpie-secret-test-key-9999',
+      apiKey: 'team-gateway-secret-test-key-9999',
       baseUrl: 'http://127.0.0.1:3425/v1',
       compat: {
         sendSessionAffinityHeaders: true,
       },
       models: [
         {
-          id: 'remote-magpie/opencode-go/deepseek-v4.1-flash',
-          name: 'DeepSeek V4.1 Flash · Remote magpie',
+          id: 'remote-gateway/opencode-go/deepseek-v4.1-flash',
+          name: 'DeepSeek V4.1 Flash · Remote team-gateway',
           contextWindow: 1000000,
           reasoning: true,
         },
@@ -97,25 +97,25 @@ test('GET /api/providers returns configured providers without leaking raw apiKey
   assert.ok(Array.isArray(providers));
   assert.equal(providers.length, 1);
 
-  const magpie = providers.find((p) => p.id === 'magpie');
-  assert.ok(magpie);
-  assert.equal(magpie.name, 'Magpie Proxy');
-  assert.equal(magpie.api, 'openai-completions');
-  assert.equal(magpie.baseUrl, 'http://127.0.0.1:3425/v1');
-  assert.equal(magpie.hasKey, true);
+  const gateway = providers.find((p) => p.id === 'team-gateway');
+  assert.ok(gateway);
+  assert.equal(gateway.name, 'Team Gateway');
+  assert.equal(gateway.api, 'openai-completions');
+  assert.equal(gateway.baseUrl, 'http://127.0.0.1:3425/v1');
+  assert.equal(gateway.hasKey, true);
 
   // CRITICAL: Raw apiKey MUST NOT be leaked in the response
-  assert.equal(magpie.apiKey, undefined);
-  assert.ok(magpie.apiKeyMask);
-  assert.ok(magpie.apiKeyMask.includes('...') || magpie.apiKeyMask.includes('•'));
-  assert.equal(magpie.apiKeyEnv, undefined);
+  assert.equal(gateway.apiKey, undefined);
+  assert.ok(gateway.apiKeyMask);
+  assert.ok(gateway.apiKeyMask.includes('...') || gateway.apiKeyMask.includes('•'));
+  assert.equal(gateway.apiKeyEnv, undefined);
 
   // Models summary
-  assert.ok(Array.isArray(magpie.models));
-  assert.equal(magpie.models.length, 1);
-  assert.equal(magpie.models[0].id, 'remote-magpie/opencode-go/deepseek-v4.1-flash');
-  assert.equal(magpie.models[0].contextWindow, 1000000);
-  assert.equal(magpie.models[0].reasoning, true);
+  assert.ok(Array.isArray(gateway.models));
+  assert.equal(gateway.models.length, 1);
+  assert.equal(gateway.models[0].id, 'remote-gateway/opencode-go/deepseek-v4.1-flash');
+  assert.equal(gateway.models[0].contextWindow, 1000000);
+  assert.equal(gateway.models[0].reasoning, true);
 });
 
 test('PUT /api/providers/:id validates parameters properly', async () => {
@@ -172,12 +172,12 @@ test('PUT /api/providers/:id adds a known provider with $ENV_VAR key, preserving
   assert.equal(updated.apiKeyMask, '$DEEPSEEK_API_KEY');
   assert.equal(updated.apiKey, undefined);
 
-  // Verify atomic persistence in models.json on disk: magpie MUST still be intact!
+  // Verify atomic persistence in models.json on disk: team-gateway MUST still be intact!
   const onDisk = readModelsJson(modelsJsonPath);
-  assert.ok(onDisk.providers?.magpie, 'existing magpie provider must be preserved intact');
+  assert.ok(onDisk.providers?.['team-gateway'], 'existing team-gateway provider must be preserved intact');
   assert.ok(
-    (onDisk.providers?.magpie as any)?.apiKey,
-    'magpie apiKey must not be corrupted or lost',
+    (onDisk.providers?.['team-gateway'] as any)?.apiKey,
+    'team-gateway apiKey must not be corrupted or lost',
   );
   assert.ok(onDisk.providers?.deepseek);
   assert.equal((onDisk.providers?.deepseek as any)?.apiKey, '$DEEPSEEK_API_KEY');
@@ -318,7 +318,7 @@ test('DELETE /api/providers/:id removes provider and hot-reloads catalog', async
   // Verify removed from models.json on disk
   const onDisk = readModelsJson(modelsJsonPath);
   assert.equal(onDisk.providers?.['custom-company-llm'], undefined);
-  assert.ok(onDisk.providers?.magpie, 'magpie must still remain');
+  assert.ok(onDisk.providers?.['team-gateway'], 'team-gateway must still remain');
   assert.ok(onDisk.providers?.deepseek, 'deepseek must still remain');
 
   // Verify hot-reload removes models from platform.models.list()

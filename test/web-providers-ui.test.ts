@@ -63,7 +63,7 @@ test('ModelListEditor renders only model ID input without a separate display-nam
   assert.doesNotMatch(html, /DeepSeek V4\.1 Flash 1017/);
 
   const built = validateAndBuildProviderPayload({
-    id: 'magpie-local',
+    id: 'team-gateway-local',
     name: '本机 Magpie',
     apiProtocol: 'openai-responses',
     baseUrl: 'http://127.0.0.1:3425/v1',
@@ -155,7 +155,7 @@ test('provider form helpers round-trip, clear, and validate maxTokens', () => {
 
   // Clearing maxTokens on an existing model emits null so backend removes it.
   const cleared = validateAndBuildProviderPayload({
-    id: 'magpie-local',
+    id: 'team-gateway-local',
     name: 'Magpie',
     apiProtocol: 'openai-responses',
     baseUrl: 'http://127.0.0.1:3425/v1',
@@ -163,7 +163,7 @@ test('provider form helpers round-trip, clear, and validate maxTokens', () => {
     mode: 'custom',
     models: [{ ...drafts[0], maxTokens: '' }],
     provider: {
-      id: 'magpie-local',
+      id: 'team-gateway-local',
       name: 'Magpie',
       hasKey: true,
       models: [{ id: 'm1', name: 'm1', contextWindow: 1000000, maxTokens: 384000, reasoning: true }],
@@ -177,7 +177,7 @@ test('provider form helpers round-trip, clear, and validate maxTokens', () => {
 
   // Non-positive maxTokens fails client-side validation.
   const invalid = validateAndBuildProviderPayload({
-    id: 'magpie-local',
+    id: 'team-gateway-local',
     name: 'Magpie',
     apiProtocol: 'openai-responses',
     baseUrl: 'http://127.0.0.1:3425/v1',

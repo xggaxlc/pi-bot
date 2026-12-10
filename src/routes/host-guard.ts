@@ -120,7 +120,7 @@ export interface DefaultHostsInput {
 
 /**
  * 默认放行集合：本机短名、FQDN、短名 + `.local`、`localhost`。**必须含 hostname 与它的 FQDN** ——
- * 生产机在 tailnet 里，用户可能用 MagicDNS 名访问 UI，只放行 IP 会让升级后直接 421。
+ * 部署机在 tailnet 里，用户可能用 MagicDNS 名访问 UI，只放行 IP 会让升级后直接 421。
  */
 export function resolveDefaultAllowedHosts(input: DefaultHostsInput = {}): string[] {
   const hostname = input.hostname ?? os.hostname();

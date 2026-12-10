@@ -15,11 +15,8 @@ data/
 *.db-shm
 *.db-wal
 
-# 临时验证与 QA 产物
-/scratch/qa/
-/scratch/prompt-eval/
-/scratch/i-*/
-/scratch/*/chrome-profile/
+# 临时验证与 QA 产物（scratch/ 整个目录都是本机草稿：PoC、探测脚本、QA 产物，一律不入库）
+/scratch/
 .scratch/
 .worktrees/
 worktrees/
@@ -36,7 +33,6 @@ worktrees/
 /models.json
 /models.json.bak-*
 /models-store.json
-/scratch/tmp/
 
 # web 的增量编译缓存（`npx tsc -b web` / check:web 会生成，纯构建产物）
 /web/tsconfig.tsbuildinfo

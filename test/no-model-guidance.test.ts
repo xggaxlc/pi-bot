@@ -32,8 +32,8 @@ after(async () => {
 const CONFIGURED = {
   $schema: 'https://pi.agent/models.json',
   providers: {
-    magpie: {
-      name: 'Magpie Proxy',
+    'team-gateway': {
+      name: 'Team Gateway',
       api: 'openai-completions',
       apiKey: 'test-key',
       // 故意指向一个没人监听的端口：真要发请求也是立刻 connection refused，不会等超时。
@@ -89,17 +89,17 @@ test('配了厂商之后：选择器列出这些厂商，defaultModelRef 只在�
 
   const models = manager.list();
   assert.ok(models.length > 0, '配了厂商之后列表不该是空的');
-  assert.deepEqual([...new Set(models.map((model) => model.provider))], ['magpie']);
+  assert.deepEqual([...new Set(models.map((model) => model.provider))], ['team-gateway']);
 
   const picked = manager.defaultModelRef();
-  assert.equal(picked?.provider, 'magpie');
+  assert.equal(picked?.provider, 'team-gateway');
   assert.equal(picked?.modelId, 'demo-flash');
 
   // PI_BOT_MODEL 仍然能解析（显式指定优先于自动挑选）。
   const previous = process.env.PI_BOT_MODEL;
-  process.env.PI_BOT_MODEL = 'magpie/demo-flash';
+  process.env.PI_BOT_MODEL = 'team-gateway/demo-flash';
   try {
-    assert.deepEqual(manager.defaultModelRef(), { provider: 'magpie', modelId: 'demo-flash' });
+    assert.deepEqual(manager.defaultModelRef(), { provider: 'team-gateway', modelId: 'demo-flash' });
   } finally {
     if (previous === undefined) delete process.env.PI_BOT_MODEL;
     else process.env.PI_BOT_MODEL = previous;
@@ -107,7 +107,7 @@ test('配了厂商之后：选择器列出这些厂商，defaultModelRef 只在�
 });
 
 test('bot.yaml 自己带 model 时不受「没有厂商」影响：不会被 no_model 拦住', async () => {
-  const bot = platform.store.createBot({ name: '自带模型', model: { provider: 'magpie', modelId: 'demo-flash' } });
+  const bot = platform.store.createBot({ name: '自带模型', model: { provider: 'team-gateway', modelId: 'demo-flash' } });
   try {
     await platform.sendUserMessage({ botId: bot.id, text: '你好' });
   } catch (error) {

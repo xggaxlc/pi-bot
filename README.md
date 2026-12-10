@@ -276,7 +276,7 @@ Requests come in over HTTP, land in a Hono route, and reach the platform through
 | `npm test` | Full test suite (`node:test`), isolated data directory. |
 | `npm run test:unit` / `test:integration` | Test tiers. |
 | `npm run typecheck` | TypeScript for `src/` and `test/` (does not cover `web/`). |
-| `npm run check:web` | Frontend typecheck plus a build into a temp dir; never touches `public/`. |
+| `npm run check:web` | Frontend typecheck plus a build into a mkdtemp temp dir (check-web.mjs); never touches public/. |
 | `npm run lint` | `oxlint` over the repo. |
 | `npm run check:arch` | Architecture guard: value cycles, cross-layer imports, file-size ratchet. |
 | `npm run check:deploy-facts` | Fails if real hostnames, home paths or private IPs leak into the repo. |

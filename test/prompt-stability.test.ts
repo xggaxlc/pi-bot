@@ -190,7 +190,7 @@ test('热路径不读同伴 / 机器 / MCP：新建 Bot、完成工单、改环�
       id: 'stable-box',
       name: '冻结测试机',
       description: '',
-      host: '10.1.2.3',
+      host: '192.0.2.3',
       port: 22,
       user: 'ops',
       cwd: '/srv/app',

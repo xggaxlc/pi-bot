@@ -643,13 +643,13 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   }
 
   // ----------------------------------------------------------------
-  // 步骤 7: 代码同步与生产目录适配
+  // 步骤 7: 代码同步与部署目录适配
   // ----------------------------------------------------------------
   if (isSingleDir) {
-    progress('sync', `单目录生产环境 (${targetDir})，代码与静态资源已就地就绪，跳过外部目录同步...`);
-    addStep('sync', true, '单目录生产环境，跳过外部目录同步');
+    progress('sync', `单目录部署环境 (${targetDir})，代码与静态资源已就地就绪，跳过外部目录同步...`);
+    addStep('sync', true, '单目录部署环境，跳过外部目录同步');
   } else {
-    progress('sync', `代码同步，更新生产目录 (${liveDir})...`);
+    progress('sync', `代码同步，更新部署目录 (${liveDir})...`);
     // Merge master ff-only if possible
     const ffRes = git(['merge', '--ff-only', 'master'], { cwd: liveDir });
     if (ffRes.code !== 0) {
@@ -677,7 +677,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
         fs.copyFileSync(srcIndex, destIndex);
       }
     }
-    addStep('sync', true, `已同步到生产目录 ${liveDir}`);
+    addStep('sync', true, `已同步到部署目录 ${liveDir}`);
   }
 
   // ----------------------------------------------------------------

@@ -10,7 +10,7 @@
  * HTTP 的那一半）。
  *
  * 为什么不再用 `file://` 打开构建产物：Ubuntu 的 `chromium` 是 snap 包，snap 有私有 `/tmp`，浏览器进程看不到
- * 宿主 `/tmp` 下的产物，`Page.navigate` 只拿到 `ERR_FILE_NOT_FOUND`（jp-arm 上 6 条全红）。改走 http 之后，
+ * 宿主 `/tmp` 下的产物，`Page.navigate` 只拿到 `ERR_FILE_NOT_FOUND`（dev-vps 上 6 条全红）。改走 http 之后，
  * 既不再依赖临时目录对浏览器可见，也更接近生产（相对路径 chunk / module script / hash 路由解析都一样）。
  * 少数机器对浏览器进程的 `socket()` 有限制（`CreatePlatformSocket() EACCES`）：http 打不开时**退回 `file://`
  * 并把原因打到 stderr**——退回的仍是同一批断言，不 skip。
@@ -371,7 +371,7 @@ test('导出：默认不勾选 / 未选禁用并说明原因 / 三项默认开 /
   const page = await openTransferTab(stubSource());
   // 下载这件事由**浏览器自己记账**：CDP 的下载事件（`Browser.downloadWillBegin` / `downloadProgress`）。
   // 不翻 `downloadPath` 目录——snap 版 chromium（Ubuntu 默认）有私有 `/tmp`，它真正写到的位置与宿主看到的
-  // `/tmp/...` 不是同一个地方，翻目录永远是空（jp-arm 实测）；事件里的 `suggestedFilename` / `receivedBytes` / `state`
+  // `/tmp/...` 不是同一个地方，翻目录永远是空（dev-vps 实测）；事件里的 `suggestedFilename` / `receivedBytes` / `state`
   // 才是浏览器认账的产物，换机器、换文件系统都成立。
   const downloadBegins: any[] = [];
   const downloadProgress: any[] = [];

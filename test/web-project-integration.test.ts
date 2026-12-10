@@ -521,10 +521,10 @@ test('展示层：SSR 只按 props 画，不读 window / 不自己拼 vscode://'
         status: 'ready',
         target: {
           env: { id: 'local', name: 'dev', isLocal: true },
-          path: '/mnt/www/pi-bot-dev',
+          path: '/srv/www/pi-bot-dev',
           pathSource: 'bot-home',
           sshTarget: 'root@dev',
-          vscodeUri: 'vscode://vscode-remote/ssh-remote+root@dev/mnt/www/pi-bot-dev',
+          vscodeUri: 'vscode://vscode-remote/ssh-remote+root@dev/srv/www/pi-bot-dev',
         },
       },
     }),

@@ -34,7 +34,7 @@ const { resolveWorkRuntimeMeta, formatWorkContext, resolveWorkContextWindow } = 
 const ROUND_B_LIVE: RuntimeMeta = {
   contextTokens: 92_400,
   contextWindow: 128_000,
-  model: { provider: 'magpie', modelId: 'cpa/gpt-5.4' },
+  model: { provider: 'team-gateway', modelId: 'cpa/gpt-5.4' },
   thinkingLevel: 'high',
 };
 
@@ -42,13 +42,13 @@ const ROUND_B_LIVE: RuntimeMeta = {
 const ROUND_A_SNAPSHOT: RuntimeMeta = {
   contextTokens: 12_000,
   contextWindow: 128_000,
-  model: { provider: 'magpie', modelId: 'cpa/gpt-5.2' },
+  model: { provider: 'team-gateway', modelId: 'cpa/gpt-5.2' },
   thinkingLevel: 'low',
 };
 
 const CATALOG = [
-  { id: 'cpa/gpt-5.2', name: 'GPT-5.2', provider: 'magpie', contextWindow: 128_000 },
-  { id: 'cpa/gpt-5.4', name: 'GPT-5.4', provider: 'magpie', contextWindow: 128_000 },
+  { id: 'cpa/gpt-5.2', name: 'GPT-5.2', provider: 'team-gateway', contextWindow: 128_000 },
+  { id: 'cpa/gpt-5.4', name: 'GPT-5.4', provider: 'team-gateway', contextWindow: 128_000 },
 ];
 
 test('两轮共享会话、旧轮没有快照：旧卡一个字段都不借后面那一轮的', () => {

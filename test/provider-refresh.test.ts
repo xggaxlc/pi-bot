@@ -143,7 +143,7 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
     seed(); mode = 'delete'; assert.equal((await refresh()).status, 502);
     assert.deepEqual(readModelsJson(file), { providers: {} });
     assert.equal((await refresh()).status, 404);
-    // 用户自己保存的局域网端点（Ollama / vLLM / magpie 这类）必须能刷新，不再要求打开
+    // 用户自己保存的局域网端点（Ollama / vLLM / team-gateway 这类）必须能刷新，不再要求打开
     // PI_BOT_ALLOW_PRIVATE_FETCH —— 那是 web_fetch 的口子，不该变成「刷新模型」的前提。
     seed(); mode = 'ok';
     delete process.env.PI_BOT_ALLOW_PRIVATE_FETCH;
@@ -190,7 +190,7 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
       const pricingPort = (pricingServer.address() as { port: number }).port;
       writeModelsJson({
         providers: {
-          'magpie-like': {
+          'gateway-like': {
             api: 'openai-responses',
             baseUrl: `http://127.0.0.1:${pricingPort}/v1`,
             apiKey: 'dummy',
@@ -201,9 +201,9 @@ test('provider refresh: real discovery, additive persistence, safe failures and 
           },
         },
       }, file);
-      const refreshed = await refreshProviderCatalog('magpie-like', file);
+      const refreshed = await refreshProviderCatalog('gateway-like', file);
       assert.equal(refreshed.added, 1);
-      const afterRefresh = readModelsJson(file).providers!['magpie-like'].models as any[];
+      const afterRefresh = readModelsJson(file).providers!['gateway-like'].models as any[];
       const addedModel = afterRefresh.find((m) => m.id === 'new-with-pricing');
       assert.equal(addedModel?.cost, undefined, 'refresh must not persist upstream pricing');
       assert.equal(afterRefresh.length, 3, 'refresh adds the unconfigured model without touching the two saved ones');

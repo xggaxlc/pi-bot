@@ -43,7 +43,7 @@ fs.writeFileSync(path.join(data, 'USER.md'), '# 用户画像\n\n- 目标实例�
 const bot = platform.store.createBot({
   name: '迁移甲',
   soul: '# 你是一只被迁移的 Bot\n\n只回答一句话。\n',
-  model: { provider: 'magpie', modelId: 'glm-5.3' },
+  model: { provider: 'team-gateway', modelId: 'glm-5.3' },
   thinkingLevel: 'medium',
 });
 const dir = botDir(bot.id);
@@ -205,7 +205,7 @@ test('导出包：bundle.json + SOUL / 记忆 / 技能 / DM 会话，计数与�
     'workspace',
   ]);
   assert.equal(meta.name, '迁移甲');
-  assert.deepEqual(meta.model, { provider: 'magpie', modelId: 'glm-5.3' });
+  assert.deepEqual(meta.model, { provider: 'team-gateway', modelId: 'glm-5.3' });
   assert.equal(meta.thinkingLevel, 'medium');
   assert.deepEqual(meta.memory.files, ['MEMORY.md', 'topics/demo.md']);
   assert.deepEqual(meta.skills, [{ path: `${root}/skills/demo-skill/SKILL.md` }]);

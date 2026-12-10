@@ -6,6 +6,8 @@
 //   - 环境变量 PI_BOT_DEPLOY_DENY（逗号分隔，大小写不敏感的子串）；CI 从仓库 secret 注入
 //   - gitignore 的 .deploy-facts.local（每行一个词，# 开头是注释）
 // 合法示例：用 example.com / *.example.ts.net / 192.0.2.0/24 / /home/user 这类占位；
+// test/ 和其他目录一样受全部规则（含 IP）约束：测试要私网地址就写 RFC 5737 文档示例段
+// （192.0.2.x / 198.51.100.x / 203.0.113.x）或 192.168.0/1.x，别再写真实内网地址。
 // 实在要留的行，行内写 `deploy-facts: allow`。
 //
 // 用法：node scripts/check-deploy-facts.mjs        扫 git ls-files 的全部文本文件
@@ -41,12 +43,20 @@ function exampleIp(parts) {
   if (a === 100 && b === 64 && c === 0) return true;
   if (a === 172 && b === 16 && c === 0) return true;
   if (a === 192 && b === 168 && (c === 0 || c === 1)) return true;
+  // RFC 5737 文档示例网段（192.0.2.0/24、198.51.100.0/24、203.0.113.0/24）不是私网，本来就扫不到；
+  // 显式写出来是为了把「测试与文档只能用这三个段」这条口径落在代码里，而不是只写在注释里。
+  if (a === 192 && b === 0 && c === 2) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
   if (b === 255 || (c === 255 && d >= 254)) return true; // 段边界，如 10.255.255.255 / 100.127.255.254
   return false;
 }
 
-/** IP 规则不扫的路径：网段判定代码与它们的测试本来就要写各种私网地址。 */
-const IP_EXEMPT = [/^test\//, /^src\/security\/net-guard\.ts$/, /^src\/routes\/host-guard\.ts$/];
+/**
+ * IP 规则不扫的路径：只剩「判定网段」的那两个模块本身——它们要先写出各种私网地址才能实现判据。
+ * `test/` 不再豁免：测试里要私网地址就写 RFC 5737 文档示例段（见 `exampleIp`）。
+ */
+const IP_EXEMPT = [/^src\/security\/net-guard\.ts$/, /^src\/routes\/host-guard\.ts$/];
 
 /** 整个跳过的文件。 */
 const SKIP_FILES = [/(^|\/)package-lock\.json$/, /^AGENTS\.local\.example\.md$/, /\.(png|jpe?g|gif|webp|ico|woff2?|ttf|br|gz|zip|db|sqlite)$/i];

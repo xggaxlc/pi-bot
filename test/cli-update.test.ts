@@ -211,7 +211,7 @@ test('runUpgrade: 步骤 0 自动执行 git fetch 与 git merge --ff-only 快进
     child_process.execSync('git push origin master', { cwd: seedDir, stdio: 'ignore' });
     child_process.execSync('git push origin v1.0.0', { cwd: seedDir, stdio: 'ignore' });
 
-    // 3. 克隆到 cloneDir (作为单目录生产部署环境)
+    // 3. 克隆到 cloneDir (作为单目录部署环境)
     child_process.execSync(`git clone "${remoteDir}" "${cloneDir}"`, { stdio: 'ignore' });
     child_process.execSync('git config user.email "test@example.com"', { cwd: cloneDir, stdio: 'ignore' });
     child_process.execSync('git config user.name "Test Runner"', { cwd: cloneDir, stdio: 'ignore' });
@@ -249,7 +249,7 @@ test('runUpgrade: 步骤 0 自动执行 git fetch 与 git merge --ff-only 快进
     assert.equal(fs.existsSync(path.join(cloneDir, 'unpublished.txt')), false, '默认升级不能把未发版 master 尖拉下来');
     // 验证步骤中包含拉取以及单目录提示
     assert.ok(steps.some((s) => s.includes('拉取最新代码')));
-    assert.ok(steps.some((s) => s.includes('单目录生产环境')));
+    assert.ok(steps.some((s) => s.includes('单目录部署环境')));
   } finally {
     fs.rmSync(baseDir, { recursive: true, force: true });
   }
@@ -277,7 +277,7 @@ test('runUpgrade: 非 Git 仓库未 skipPull 时返回优雅错误提示', async
   }
 });
 
-test('runUpgrade: 单目录生产环境优雅回退（无外部 liveDir）', async () => {
+test('runUpgrade: 单目录部署环境优雅回退（无外部 liveDir）', async () => {
   const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-single-dir-test-'));
   try {
     // 创建一个包含 git 的单目录
@@ -303,7 +303,7 @@ test('runUpgrade: 单目录生产环境优雅回退（无外部 liveDir）', asy
     assert.equal(res.ok, true);
     assert.equal(steps.length, 8);
     // 必须识别为单目录环境并跳过外部目录同步（sync 是第 7 步，数组下标 6）
-    assert.ok(steps[6]!.includes('单目录生产环境'));
+    assert.ok(steps[6]!.includes('单目录部署环境'));
     assert.ok(steps[6]!.includes('跳过外部目录同步'));
   } finally {
     fs.rmSync(baseDir, { recursive: true, force: true });

@@ -883,16 +883,16 @@ Host
 
 # 带有特殊等号分隔符与畸变端口
 Host equal-sign-box
-    HostName=10.10.10.10
+    HostName=192.0.2.10
     User=developer
     Port=not-a-number
 
 Host negative-port-box
-    HostName=10.10.10.11
+    HostName=192.0.2.11
     Port=-22
 
 Host overflow-port-box
-    HostName=10.10.10.12
+    HostName=192.0.2.12
     Port=99999
 
 # Match 指令阻断
@@ -914,7 +914,7 @@ Host normal-box-after-junk
     // equal-sign-box: 端口 NaN 应回退默认 22
     const equalBox = hosts.find((h) => h.alias === 'equal-sign-box');
     assert.ok(equalBox);
-    assert.equal(equalBox.host, '10.10.10.10');
+    assert.equal(equalBox.host, '192.0.2.10');
     assert.equal(equalBox.user, 'developer');
     assert.equal(equalBox.port, 22);
 

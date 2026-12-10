@@ -22,7 +22,7 @@ const BOT = {
 };
 
 const LONG_PROMPT = [
-  '【定时任务：dw-mini 夜间巡检】',
+  '【定时任务：dev-box 夜间巡检】',
   '判定标准见 ~/ops-scripts/README.md 第 3 节。',
   '步骤：1. 执行 ~/ops-scripts/check-disk.sh；',
   '2. 检查服务健康状态并汇总异常；',
@@ -32,7 +32,7 @@ const LONG_PROMPT = [
 const SCHEDULE = {
   id: 'sched-1',
   botId: BOT.id,
-  title: 'dw-mini 夜间巡检 (每日 23:30)',
+  title: 'dev-box 夜间巡检 (每日 23:30)',
   prompt: LONG_PROMPT,
   kind: 'cron',
   cronExpr: '30 23 * * *',
@@ -87,7 +87,7 @@ test('1. 工作台定时任务卡片突出重点且可点开只读详情弹窗�
     }),
   );
 
-  assert.ok(sectionHtml.includes('查看定时任务「dw-mini 夜间巡检 (每日 23:30)」详情'));
+  assert.ok(sectionHtml.includes('查看定时任务「dev-box 夜间巡检 (每日 23:30)」详情'));
   assert.ok(sectionHtml.includes('查看详情'));
   assert.ok(sectionHtml.includes('每天 23:30'));
   assert.ok(sectionHtml.includes('共 22 次'));
@@ -112,7 +112,7 @@ test('1. 工作台定时任务卡片突出重点且可点开只读详情弹窗�
   );
 
   assert.ok(detailHtml.includes('role="dialog"'));
-  assert.ok(detailHtml.includes('dw-mini 夜间巡检 (每日 23:30)'));
+  assert.ok(detailHtml.includes('dev-box 夜间巡检 (每日 23:30)'));
   assert.ok(detailHtml.includes('3. 若无异常则静默结束。'), '详情弹窗应完整展示多行指令，不截断');
   assert.ok(detailHtml.includes('30 23 * * *'));
   assert.ok(detailHtml.includes('Asia/Shanghai'));
