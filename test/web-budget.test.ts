@@ -6,7 +6,7 @@
  * 2. `web/package.json` 的 `build` 脚本跑 `scripts/build-public.mjs`（构建到临时目录 → 预压缩 → 原子替换
  *    `public/`；预压缩仍然必须做，否则线上会退回到未压缩的产物）；
  * 3. `web/scripts/budget.mjs` 与 `web/budget.json` 已清理且不再被构建链路引用；
- * 4. 文档不再把 `/tmp/pi-bot-web-check` 写成固定输出路径。
+ * 4. 内部文档（AGENTS.md / docs/）不再把 `/tmp/pi-bot-web-check` 写成固定输出路径；README 面向用户，不参与这类内部实现词检查。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -55,7 +55,6 @@ test('生产构建（web/package.json 的 build）保留 precompress 且不再�
 test('文档不再把 /tmp/pi-bot-web-check 写成“产物就在这”的固定路径（并发会互删的那个坑）', () => {
   const docs = [
     'AGENTS.md',
-    'README.md',
     path.join('docs', 'ops', 'dev-workflow.md'),
     path.join('docs', 'architecture', 'backend-structure.md'),
     path.join('docs', 'architecture', 'pitfalls.md'),
@@ -72,7 +71,6 @@ test('文档不再把 /tmp/pi-bot-web-check 写成“产物就在这”的固定
     );
   }
   for (const doc of [
-    'README.md',
     path.join('docs', 'ops', 'dev-workflow.md'),
     path.join('docs', 'architecture', 'backend-structure.md'),
   ]) {
