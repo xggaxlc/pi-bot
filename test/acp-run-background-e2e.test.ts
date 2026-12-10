@@ -15,6 +15,7 @@
  *     `session/request_permission`，平台必须在无人值守时直接拒绝，并把 `perm=reject-1` 回给智能体。
  */
 import assert from 'node:assert/strict';
+import { execSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -335,8 +336,49 @@ async function listJobs(conversationId: string): Promise<any[]> {
   return Array.isArray(res.data.jobs) ? res.data.jobs : [];
 }
 
-/** 跑 fake-acp-agent 子进程的 PID：cmdline 同一份 fixture + 该 agent 自己的 cwd（每个场景一个目录）。 */
+/** cwd 归一：macOS 的 `/var` 是 `/private/var` 的软链，lsof 报真实路径，不归一就和 tmpdir 写法对不上。 */
+function realCwd(target: string): string {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+/**
+ * 跑 fake-acp-agent 子进程的 PID：cmdline 同一份 fixture + 该 agent 自己的 cwd（每个场景一个目录）。
+ * Linux 读 `/proc/<pid>/cwd`；macOS 没有 /proc，先 `ps -axo pid=,args=`（macOS/Linux 通用）找 fixture 进程，
+ * 再用 `lsof -d cwd` 取各自的 cwd，语义与 Linux 分支一致。按 cwd 区分是必须的：场景之间的进程可以共存，
+ * 前一个场景的 warm session 进程在收尾前会一直挂着，不能算到这个场景头上。
+ */
 function acpFixtureProcesses(cwd: string): number[] {
+  if (process.platform !== 'linux') {
+    const pids: number[] = [];
+    const table = execSync('ps -axo pid=,args=', { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+    for (const line of table.split('\n')) {
+      const match = /^\s*(\d+)\s+(.*)$/.exec(line);
+      if (!match) continue;
+      const pid = Number(match[1]);
+      const args = match[2] ?? '';
+      if (!args.includes('fake-acp-agent.mjs')) continue;
+      pids.push(pid);
+    }
+    if (pids.length === 0) return [];
+    // `lsof -Fn` 每组三行（p<PID> / f<fd> / n<路径>）。某个 PID 刚好退出会让 lsof 非零退出，但已打印的 stdout 仍可用。
+    const lsofBin = fs.existsSync('/usr/sbin/lsof') ? '/usr/sbin/lsof' : 'lsof';
+    const lsof = spawnSync(lsofBin, ['-a', '-p', pids.join(','), '-d', 'cwd', '-Fn'], { encoding: 'utf8' });
+    const cwds = new Map<number, string>();
+    let current = 0;
+    for (const line of (lsof.stdout ?? '').split('\n')) {
+      if (line.startsWith('p')) current = Number(line.slice(1));
+      else if (line.startsWith('n') && current > 0) cwds.set(current, line.slice(1));
+    }
+    const wanted = realCwd(cwd);
+    return pids.filter((pid) => {
+      const link = cwds.get(pid);
+      return link !== undefined && realCwd(link) === wanted;
+    });
+  }
   const resolved = path.resolve(cwd);
   const pids: number[] = [];
   for (const name of fs.readdirSync('/proc')) {
