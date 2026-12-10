@@ -301,7 +301,7 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
           </div>
 
           <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] px-2 py-1 rounded-[var(--radius-xs)] transition-colors shrink-0 whitespace-nowrap">
-            <span>{expanded ? t('chat.row.collapse') : total > 1 ? t('chat.followup.viewAll') : t('chat.row.detailBtn')}</span>
+            <span className="hidden sm:inline">{expanded ? t('chat.row.collapse') : total > 1 ? t('chat.followup.viewAll') : t('chat.row.detailBtn')}</span>
             <ChevronDown
               className={cn('w-3.5 h-3.5 transition-transform duration-200', expanded && 'rotate-180')}
             />
@@ -313,10 +313,11 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
             type="button"
             onClick={() => onOpenLogs(first)}
             data-bg-jobs-quick-logs=""
+            aria-label={t('chat.bg.logBtn')}
             className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-[var(--radius-xs)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
           >
             <FileText className="w-3 h-3" />
-            <span>{t('chat.bg.logBtn')}</span>
+            <span className="hidden sm:inline">{t('chat.bg.logBtn')}</span>
           </button>
         ) : null}
 
@@ -330,7 +331,7 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
             className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded-[var(--radius-xs)] text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-50"
           >
             {pendingId === first.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Square className="w-3 h-3" />}
-            <span>{t('chat.bg.terminate')}</span>
+            <span className="hidden sm:inline">{t('chat.bg.terminate')}</span>
           </button>
         ) : null}
       </div>
