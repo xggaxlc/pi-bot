@@ -807,6 +807,43 @@ test('Y-2 (#714): git merge 刚推进 HEAD 就被强杀（尚未切走 pull 断�
   assert.deepEqual(npm3.calls.filter((call) => call.args[0] === 'ci'), []);
 });
 
+test('Y-2 (#714): 半合并残留目标 lockfile 时重试——恢复旧树再合并，必须恰好跑 1 次 npm ci', async () => {
+  const repo = makeRepoWithLockfileChange({ root: true, web: false });
+  const dataDir = makeDataDir();
+  // 上一次 `git merge --ff-only` 中途被杀：HEAD 仍停在 base，工作树里已经写入了目标版本的
+  // package-lock.json（内容与目标提交逐字节一致，才能通过半合并核对）。
+  fs.copyFileSync(path.join(repo.seed, 'package-lock.json'), path.join(repo.target, 'package-lock.json'));
+  assert.equal(head(repo.target), repo.base, '夹具自检：HEAD 必须仍停在升级前');
+  assert.deepEqual(porcelainLines(repo.target), [' M package-lock.json'], '工作树里是合并写到一半的目标 lockfile');
+  writeUpgradeCheckpoint(dataDir, {
+    phase: 'pull',
+    pid: 4242,
+    startedAt: Date.now(),
+    fromCommit: repo.base,
+    targetCommit: repo.target_,
+  });
+
+  const npm = fakeNpm();
+  const res = (await runUpgradeIn(repo, dataDir, { runCommand: npm.fn, platform: 'linux' })) as UpgradeRun & {
+    dependencies?: { reinstalled: boolean; changed: string[]; dirs: string[] };
+  };
+  assert.equal(res.ok, true, res.message);
+  assert.equal(head(repo.target), repo.target_, '恢复之后必须真的合并到目标提交');
+  const ciCalls = npm.calls.filter((call) => call.args[0] === 'ci');
+  assert.equal(ciCalls.length, 1, `必须恰好跑一次 npm ci，实际：${JSON.stringify(ciCalls)}`);
+  assert.equal(path.basename(ciCalls[0]!.cwd), 'target', '变的是根 lockfile，只该重装根目录');
+  assert.equal(res.dependencies?.reinstalled, true);
+  assert.deepEqual(res.dependencies?.changed, ['package-lock.json']);
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(repo.target, 'package-lock.json'), 'utf8')).packages[''].version,
+    '0.3.0',
+    '合并后盘上的依赖描述必须是新版本',
+  );
+  const depsStep = res.steps.find((step) => step.step === 'deps');
+  assert.match(depsStep?.message ?? '', /npm ci 完成/, '报告要说明真的装了依赖');
+  assert.doesNotMatch(depsStep?.message ?? '', /跳过 npm ci/);
+});
+
 test('Y-2 负向 (#714): lockfile 未变化的合并在 merge 后中断，或正常升级后重试，都不该多跑 npm ci', async () => {
   const repoNoLock = makeRepoWithoutLockfileChange();
   const dataNoLock = makeDataDir();
