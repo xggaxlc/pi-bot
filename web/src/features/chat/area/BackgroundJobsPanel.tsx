@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, FileText, Loader2, Square, Terminal } from 'lucide-react';
 import { subscribeElapsedMinuteTick } from '../../../lib/liveClock';
 import { cn } from '../../../lib/utils';
+import { formatShortDateTime } from '../../../lib/i18n/format';
 import type { BackgroundJobStatus, BackgroundJobView } from '../../../types';
 import { t as translate, useI18n } from '../../../lib/i18n';
 
@@ -75,6 +76,21 @@ export function formatBgJobBytes(bytes: number): string {
   const kb = bytes / 1024;
   if (kb < 1024) return `${kb.toFixed(kb >= 10 ? 0 : 1)} KB`;
   return `${(kb / 1024).toFixed(1)} MB`;
+}
+
+/**
+ * 后台命令的时间点：当天只给 `HH:mm`，跨天带上日期（跟随界面语言与时区）。
+ * `nowMs` 由调用方传入，便于 SSR 测试与面板刷新保持一致。
+ */
+export function formatBgJobClock(at: number, nowMs: number = Date.now()): string {
+  const date = new Date(at);
+  const now = new Date(nowMs);
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  const time = `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
+  return sameDay ? time : formatShortDateTime(date, false);
 }
 
 function lastLineOf(text: string): string {
@@ -194,6 +210,9 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
             >
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
               <span>{t('chat.bg.ranFor', { time: elapsed })}</span>
+              <span className="hidden sm:inline opacity-75" data-bg-jobs-clock="">
+                · {t('chat.bg.startedAt', { time: formatBgJobClock(first.startedAt, nowMs) })}
+              </span>
               <span className="hidden sm:inline opacity-75">· {envTag}</span>
             </span>
 
@@ -271,6 +290,9 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] tabular-nums">
                     <span className="font-medium text-emerald-700 dark:text-emerald-300">{t('chat.bg.ranFor', { time: itemElapsed })}</span>
+                    <span className="text-[var(--text-muted)]" data-bg-jobs-clock={item.id}>
+                      · {t('chat.bg.startedAt', { time: formatBgJobClock(item.startedAt, nowMs) })}
+                    </span>
                     <span className="text-[var(--text-muted)]">· {itemEnv}</span>
                     {item.outputBytes > 0 ? (
                       <span className="text-[var(--text-muted)]">· {formatBgJobBytes(item.outputBytes)}</span>

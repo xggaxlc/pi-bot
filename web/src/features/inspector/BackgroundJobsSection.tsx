@@ -5,7 +5,7 @@ import { cn } from '../../lib/utils';
 import type { BackgroundJobView } from '../../types';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
-import { bgJobStatusMeta, formatBgJobBytes, formatBgJobElapsed } from '../chat/area/BackgroundJobsPanel';
+import { bgJobStatusMeta, formatBgJobBytes, formatBgJobClock, formatBgJobElapsed } from '../chat/area/BackgroundJobsPanel';
 import { useBackgroundJobActions } from '../chat/area/useBackgroundJobActions';
 import { InspectorSection } from './InspectorSection';
 import { useI18n } from '../../lib/i18n';
@@ -152,6 +152,11 @@ export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
             const elapsed = formatBgJobElapsed(Math.max(0, (item.finishedAt ?? nowMs) - item.startedAt), {
               minuteGranularity: isRunning,
             });
+            // 运行中给开始时间，已结束给结束时间：两者都带词汇标签，避免和耗时混淆。
+            const clock = formatBgJobClock(
+              isRunning ? item.startedAt : (item.finishedAt ?? item.createdAt),
+              nowMs,
+            );
             const envTag = item.envId === 'local' || !item.envId ? t('ws.bg.local') : `ssh:${item.envId}`;
             const itemBusy = pendingId === item.id;
 
@@ -174,6 +179,14 @@ export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
                     >
                       {isRunning ? <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" /> : null}
                       <span>{statusMeta.label}</span>
+                    </span>
+                    <span
+                      data-bg-job-clock={item.id}
+                      className="text-[10.5px] text-[var(--text-muted)] tabular-nums whitespace-nowrap"
+                    >
+                      {isRunning
+                        ? t('chat.bg.startedAt', { time: clock })
+                        : t('chat.bg.finishedAt', { time: clock })}
                     </span>
                     <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums whitespace-nowrap">
                       {elapsed} · {envTag}
