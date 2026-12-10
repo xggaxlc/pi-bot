@@ -1,214 +1,346 @@
 # Pi-Bot
 
-> 开发基础约束与工作流见 [`AGENTS.md`](AGENTS.md)；功能扩展开发指南见 [`skills/plugin-author/SKILL.md`](skills/plugin-author/SKILL.md)。
+**English** · [简体中文](README.zh-CN.md)
 
-基于 **Pi 智能体生态（`@earendil-works/pi-*`）**、**pi-durable 持久化运行时** 与 **Hono** 构建的高性能个人智能体协作平台。
+A self-hosted platform for running a small team of long-lived AI agents on your own machine.
 
-**Bot 是一等公民 · 多 Bot 组队自主协作 · 全局远程执行环境池 · MCP / Codemode 生态 · 移动优先工业体验**
+Pi-Bot is not another chat window with a system prompt. Every agent — a **Bot** — gets its own persona, memory, skills, model and workspace, and you can put several of them to work at the same time: delegate a task to one Bot, fork a slow job into a subagent, let another one answer while the first is still thinking. Everything runs on top of a durable runtime, so a restart does not lose a running task, a pending approval or a tool call that was mid-flight.
 
----
+Built on the [Pi agent ecosystem](https://github.com/earendil-works/pi) (`@earendil-works/pi-*`), [Hono](https://hono.dev) and SQLite. Runs on Node.js, stores everything in one local data directory, and serves a mobile-first web UI plus a small CLI.
 
-## 🌟 核心特性
+![Pi-Bot chat interface: bot list on the left, a conversation in the middle](docs/images/chat.png)
 
-### 多智能体协作
-
-- **Bot 是一等公民**：每个 Bot 拥有独立的人设（`SOUL.md`）、记忆、技能、模型配置（含备用模型 `fallbackModel`）与主对话，可分组管理、置顶、未读推送提醒。
-- **任务委派与看板**：`assign_task` 把任务连同上下文派给另一个 Bot，主对话立刻返回、不阻塞；任务在看板上流转，可补话、打断、中止或单条停止。
-- **私有分身**：耗时工作用 `spawn_subagent` 转到当前 Bot 的私有分身（可单独指定模型与思考等级），跑完自动回投父会话；分身执行中状态与进度实时同步，进程重启后自动恢复。
-- **任务会话**：`assign_task` 在独立任务会话里执行，不占用对方主对话；补话与中止都打在这个会话上，可靠回执由平台自动送回。
-- **对话交互与待办**：支持后台任务/分身通过 `report_to_user` 上报进展与主对话交互决定卡、`request_secret` 凭据安全收集卡片，以及聊天区顶部常驻的 `TodoPanel`（`todo_write` / `todo_read`）。
-- **工作区卡片**：`share_workspace` 在主对话里发一张只展示路径的卡片（可选一句备注），用户一键用 VS Code 打开 **Bot 实际改过代码的那个目录**（可以在 Bot 私有目录之外、也可以在远程机器上），或复制路径；目录不存在 / 环境停用会在卡片里说明原因，手机窄屏退化成复制路径。任务 / 分身 / 定时任务的执行会话里没有这张卡（在那里它只属于一次执行，用户看不到）。
-
-### 持久化运行时与扩展工具
-
-- 基于 **pi-durable** 的持久化会话与提交模型：消息、轮次、工具调用、审批与定时任务全部落库，进程重启后可恢复。
-- SSE 实时推送执行状态、token 用量、`activity` 未读提醒与工具轨迹，前端按会话订阅；事件统一采用 XML 信封（`<event name="...">`）并对不可信数据隔离（`<untrusted_data>`），任务标题协议标签自动中和防注入。
-- **延迟工具与代码编排**：低频工具按需经 `tool_search` 发现（能力清单以 `capabilities.md` 为单一来源并按 `deferred` 动态分流生成延迟工具索引）；支持按 Bot/全局开关 `codemode` QuickJS 沙箱编排。
-
-### 远程执行环境与桌面
-
-- 机器资产集中管理（`environments.yaml`），多 Bot 动态感知。
-- `remote_bash` 是远程机器的常驻命令入口（`env_list` 列出可用机器；会话绑了执行环境时，`read` / `write` / `edit` / `list_dir` / `grep` / `glob` / `bash` / `send_file` 直接在该机器上执行）。
-- 一键解析本机 `~/.ssh/config` 导入主机，自动探测私钥；**首次连接必须人工核对 sha256 主机指纹**并确认后才写入隔离的 `known_hosts`。
-- 支持远程桌面（RFB）实时查看与快捷键交互。
-
-### 记忆体系
-
-- **L1** 事实记忆（`memory`，区分用户级 `USER.md` 与 Bot 级 `MEMORY.md`）；
-- **L2** 会话历史全文检索（SQLite FTS5，配合 `session_read` 按条目展开）；
-- **L3** 专题记忆文件（`topics/*.md`）与只追加每日时间线（`journal/YYYY-MM-DD.md`），支持后台自动蒸馏（任务后提炼、DM 压缩/重置蒸馏）与手动管理。
-
-### 文件与备份
-
-- **用户上传**：图片可进入模型上下文，其余文档与压缩包落盘并在会话中展示。
-- **Bot 投递（`send_file`）**：从工作区向会话发文件（图片内联预览、其他文件卡片下载），路径越界拦截、扩展名与文件头校验、随机文件名且**不写入模型上下文**。
-- **每日备份与两级回收站**：每日子进程 `VACUUM INTO` 校验三库并打包 `bots/`；删除 Bot 与过期附件分别进入 `trash/` 与 `trash/uploads/` 保留 7 天，可查看与恢复。
-
-### 运维与质量
-
-- CLI：`pi-bot start` / `status` / `logs` / `doctor` / `update` / `restart`。
-- **一键平滑升级**：类型门禁 → 前端构建 → 重启 → 探活（失败自动回滚）；前端产物内容 hash 寻址，无需手动清缓存。
-- 门禁全本地串行（CI 当前停用），在提交与合并前运行安全扫描、类型检查、lint、前端构建验证与全量测试。
+*Screenshots come from a clean demo workspace.*
 
 ---
 
-## 🏗️ 架构概览
+## Why another agent UI
 
+Most "AI chat" projects are one assistant with many conversations. Pi-Bot is built around agents that persist and hand work to each other.
+
+**Bots are first-class, not chats.** Each Bot owns a soul (`SOUL.md`), a memory, a skill set, a model (plus an optional fallback model) and a private workspace directory. Bots live in groups, can be pinned, and keep their own conversation with you.
+
+**Work leaves the chat window.** `assign_task` hands a task to another Bot and returns immediately; the task runs in its own session, shows up as a card on the board, and reports back when it is done. You can add a note mid-flight, interrupt, or stop a single task. `spawn_subagent` forks the current Bot into a private subagent with its own model and thinking level.
+
+**Durability is in the runtime, not bolted on.** Messages, turns, tool calls, approvals, schedules and delivery receipts are all rows in SQLite, managed by the `pi-durable` runtime. A process restart reconciles in-flight work from the database instead of losing it.
+
+**Memory has three tiers.** Facts you want kept (`USER.md`, `MEMORY.md`), full-text search over every past session (SQLite FTS5), and topic files plus a daily journal that the Bot can write to and distill in the background.
+
+**Tools that reach outside the browser.** A pool of remote machines, MCP servers, a QuickJS sandbox for code orchestration, external agents over ACP, and a small extension system for adding your own tools and cards.
+
+## Features
+
+**Multiple agents**
+
+- Independent persona, memory, skills, model and fallback model per Bot.
+- Groups, pinning, unread badges, per-Bot workspace.
+- Task delegation with a board: assign, add a note, interrupt, stop one task or all of them.
+- Private subagents with their own model and thinking level, resumable after a restart.
+- Decision cards and credential cards (`report_to_user`, `request_secret`) so a background job can ask you something.
+
+**Runtime**
+
+- Durable sessions, turns, tool calls, approvals and schedules (SQLite, WAL).
+- Server-sent events for streaming output, token usage, tool traces and activity badges.
+- Schedules (cron-like routines), follow-up reminders and background shell jobs.
+- Layered prompts with a token budget, and a snapshot test that catches prompt drift.
+
+**Memory**
+
+- L1 facts: `USER.md` shared by all Bots, `MEMORY.md` per Bot.
+- L2 recall: full-text search across conversation history, expandable entry by entry.
+- L3 topics: `topics/*.md` plus an append-only `journal/YYYY-MM-DD.md`.
+- Background distillation (after a task, on conversation compaction or reset) and manual editing with undo.
+
+**Models and providers**
+
+- Any OpenAI-compatible endpoint, Anthropic, Google, Bedrock, Azure and other presets.
+- Provider presets, model catalog refresh, per-model context window and thinking levels.
+- OAuth sign-in for providers that support it, API keys for the rest; keys are stored outside the databases.
+- Optional fallback model when the primary one keeps failing.
+
+**Tools and integrations**
+
+- File tools (`read`, `write`, `edit`, `glob`, `grep`), shell, background jobs, web fetch.
+- Remote machines: a shared pool, `remote_bash`, session-scoped execution on a remote host, SSH host key verification, and a remote desktop view (RFB).
+- MCP servers (including OAuth), and a QuickJS `codemode` sandbox for multi-step scripting.
+- External coding agents over ACP, plus an extension system for your own tools, cards and inspector panels.
+- Deferred tools: low-frequency tools are discovered through `tool_search` instead of filling the prompt.
+
+**Files and data**
+
+- Uploads for images and documents; `send_file` to hand a file back from a Bot's workspace.
+- Daily backups, two-level trash for deleted Bots and expired uploads.
+- Access password (scrypt hash, optional), per-Bot secret vault, audit log, retention sweeps.
+
+**Operations**
+
+- CLI: `start`, `stop`, `restart`, `status`, `logs`, `doctor`, `update`, `upgrade`.
+- Updates run as a pipeline: check in-flight work → fetch → build → restart → health probe, with automatic rollback.
+- Content-hashed frontend assets, so a browser never needs a manual cache clear.
+
+### On a phone
+
+The UI is mobile-first and installs as a PWA: the same Bots and the same tasks, with the sidebar folding into a drawer and the composer staying reachable with one thumb.
+
+<img src="docs/images/mobile.png" alt="Pi-Bot on a phone" width="360">
+
+---
+
+## Quick start
+
+### 1. Prerequisites
+
+| Requirement | Notes |
+|---|---|
+| **Node.js 24 (LTS) or newer** | `node -v` should print `v24.x` or higher. This is the version CI and releases run on. |
+| **npm** | Ships with Node. `npm -v`. |
+| **git** | Used by the CLI for updates. `git --version`. |
+| **macOS or Linux** | x64 or arm64. Windows is not tested. |
+
+```bash
+node -v      # v24.x or newer
+git --version
 ```
-pi-bot/                               # 核心源码仓
-├── bin/pi-bot.mjs                    # CLI 入口（start / stop / status / logs / doctor / update）
-├── prompts/                          # 提示词唯一数据源（kernel / thread / tools / events / security / memory + budget.json）
-├── public/                           # Web 静态产物目录（由 npm run build:web 生成，不入库）
-├── web/                              # 前端源码（React 18 + Vite/rolldown + Tailwind + Radix UI）
-│   └── src/
-│       ├── app/                      # 应用壳层、bootstrap、SSE 与操作 hooks
-│       ├── features/                 # auth / board / chat / desktop / dialogs / inspector / settings / sidebar
-│       ├── components/               # 通用与弹窗组件
-│       ├── copy/ / types/            # 静态文案映射与前端类型定义
-│       ├── lib/                      # API 客户端、渲染辅助、状态纯函数与模型映射
-│       ├── shell/ / store/ / ui/     # 命令面板、状态存储与基础 UI 原语
-├── src/                              # 后端服务源码
-│   ├── cli/                          # CLI 子命令与升级/回滚检查
-│   ├── contracts/                    # 前后端共享纯 TS DTO 与常量（无 node/hono 依赖）
-│   ├── db/ / domain/                 # SQLite 仓储与核心业务模型（store, environments, settings, security）
-│   ├── memory/                       # 记忆引擎、journal、蒸馏与 SQLite FTS5 索引
-│   ├── plugins/                      # 工具与扩展能力（bot-comm, coding, shell, mcp, codemode, web, skills, remote-tools, schedule, security）
-│   ├── prompts/                      # 提示词清单与模板渲染引擎
-│   ├── routes/                       # 按域拆分的 Hono 路由模块
-│   ├── runtime/                      # 持久化运行时（platform, threads, work, receipts, scheduler, desktop, retention）
-│   └── server.ts                     # Hono HTTP API + SSE 事件流与进程启动入口
-├── .githooks/                        # 本地 git 钩子（pre-push：部署事实扫描 + check:web + lint）
-├── .github/workflows/ci.yml          # GitHub Actions CI
-├── test/                             # 自动化测试套件
-└── scripts/                          # 门禁与运维脚本（check-deploy-facts, check-docs-links, prompt-snapshot/eval, rollback-check 等）
 
-~/.pi-bot/                            # 运行时数据目录（与代码仓物理隔离，支持 PI_BOT_DATA 自定义）
-├── bot.db / runtime.db / memory.db   # 业务/看板库、Durable 运行时库、记忆索引库
-├── USER.md / settings.yaml / groups.yaml
-├── environments.yaml                 # 全局远程机器资产池（0o600 权限）
-├── mcp.json                          # MCP 服务客户端配置
-├── ssh/known_hosts                   # 隔离的主机指纹信任库（独立于宿主 ~/.ssh）
-├── backups/ / trash/                 # 升级前备份、每日备份（daily/）与 Bot/附件两级回收站
-└── bots/{id}/                        # Bot 人设 SOUL.md、bot.yaml、memory/、skills/、uploads/、home/
-```
+Everything else is an npm dependency. `sharp` (image handling) installs a prebuilt binary; if your platform has none, npm will try to compile it and you will need a C++ toolchain.
 
----
+### 2. Clone
 
-## 📦 安装与首次部署
-
-### 1. 系统要求
-- **操作系统**：macOS 或 Linux（x64 / arm64）
-- **Node.js**：`>= 20.0.0`（CI 与推荐版本 `24.x`）
-- **Git**：用于版本同步与代码追踪
-
-### 2. 克隆与依赖安装
 ```bash
 git clone https://github.com/xggaxlc/pi-bot.git
 cd pi-bot
+```
 
-# 1. 安装后端与核心依赖（有 lockfile 时一律用 npm ci）
+### 3. Install dependencies
+
+Root first, then the frontend (it has its own lockfile):
+
+```bash
 npm ci
-
-# 2. 安装前端独立依赖
 npm --prefix web ci
+```
 
-# 3. 构建 Web 静态产物（首次启动必做）
+`npm ci` runs a `postinstall` step that applies two small patches to the Pi packages and then verifies them. If that step fails, the install failed — do not skip it.
+
+### 4. Build the web UI
+
+```bash
 npm run build:web
 ```
 
-> 💡 **CLI 命令行使用方式**：
-> - **免全局安装（推荐，零污染）**：在仓库目录下通过 `npm run bot <command>` 或 `node bin/pi-bot.mjs <command>` 运行；
-> - **安装为全局命令**：在仓库根目录执行 `npm install -g .`（或在有权限的环境中 `npm install -g git+ssh://git@github.com/xggaxlc/pi-bot.git`）。
+This writes the static assets to `public/`. The server serves `public/`, so the first start needs this step. Re-run it after pulling code that touches `web/`.
 
-### 3. 运行环境诊断与启动
-```bash
-npm run bot doctor                    # 自动检测 Node、sharp 原生库、核心数据库与环境权限
+### 5. Configure a model provider
 
-# 方式 A：前台启动（适合调试）
-npm start                             # 默认端口 3210（开发 watch 模式：npm run dev）
+You need at least one model before a Bot can answer. Open the app first (step 6) and use **Settings → Providers**, or write the config file directly.
 
-# 方式 B：后台常驻启动（推荐生产与自托管）
-npm run bot start                     # 或 pi-bot start
-npm run bot status                    # 查看运行状态、PID 锁与探活
-npm run bot logs -f                   # 实时追踪运行日志
+The provider catalog lives in `models.json` — `~/.pi/agent/models.json` by default, or `$PI_MODELS_PATH` if you set it. The settings screen edits this same file.
+
+**Through the UI (recommended):** Settings → **Providers** → add a provider → pick a preset → paste the API key → save → **Refresh models** to import the model list.
+
+**By hand**, minimal OpenAI and Anthropic entries:
+
+```json
+{
+  "providers": {
+    "openai": {
+      "name": "OpenAI",
+      "api": "openai-responses",
+      "apiKey": "sk-...",
+      "baseUrl": "https://api.openai.com/v1",
+      "models": [
+        { "id": "gpt-5", "name": "GPT-5", "contextWindow": 400000, "reasoning": true }
+      ]
+    },
+    "anthropic": {
+      "name": "Anthropic",
+      "api": "anthropic-messages",
+      "apiKey": "sk-ant-...",
+      "baseUrl": "https://api.anthropic.com/v1",
+      "models": [
+        { "id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5", "contextWindow": 200000, "reasoning": true }
+      ]
+    }
+  }
+}
 ```
 
-打开浏览器访问：`http://localhost:3210`（局域网访问：`http://<电脑局域网IP>:3210`）。
+Where to get a key: [platform.openai.com](https://platform.openai.com/api-keys) and [console.anthropic.com](https://console.anthropic.com/settings/keys). Any OpenAI-compatible endpoint works as well — point `baseUrl` at it and keep `"api": "openai-completions"`.
+
+`thinkingLevels` is optional; leave it out and Pi-Bot will use what the provider reports.
+
+### 6. Start it
+
+```bash
+# foreground — logs in your terminal, Ctrl-C to stop
+npm start
+```
+
+```bash
+# background daemon (launchd on macOS, systemd on Linux)
+npm run bot start
+npm run bot status
+npm run bot logs -f
+```
+
+Then open **http://localhost:3210**.
+
+If the port is taken, see the FAQ below.
+
+### 7. First five minutes
+
+1. **Create a Bot.** Click `+` next to **Bots** in the sidebar, give it a name and a one-line title, paste a few lines of persona into the soul field, and pick a model. The Bot gets `~/.pi-bot/bots/<id>/` with `SOUL.md`, `bot.yaml` and an empty workspace.
+2. **Send a message.** Type in the composer and press Enter. The reply streams in; the inspector panel on the right shows context usage, tool calls and token counts.
+3. **Add a second Bot and delegate.** Create another Bot, then ask the first one to hand work over — for example *"Ask Ops Bot to audit the backup coverage and report back"*. A task card appears in the conversation and finishes on its own; the sidebar marks the target Bot as busy while it runs.
+
+![A delegated task card with its receipt](docs/images/tasks.png)
 
 ---
 
-## 🔄 如何更新
+## Configuration
 
-Pi-Bot 支持平滑热重载更新，前端构建产物具备内容 Hash 寻址：`index.html` 返回 `Cache-Control: no-cache`（命中走 304），`/assets/*` 长期缓存，浏览器无需手动清缓存。
+### Environment variables
 
-### 方式一：Web 网页端一键更新（推荐）
-1. 点击侧边栏左下角的**当前版本号**，或打开「平台设置 → **关于**」（有新版本时版本号旁显示琥珀色圆点）；
-2. 点击 **「检查更新」**，确认远端最新变更与升级须知；
-3. 点击 **「立即一键平滑升级」**，后台自动完成在途检查、拉取、构建、重启与探活。
-
-### 方式二：CLI 命令行更新
-```bash
-pi-bot update --check                 # 检查是否有新版本与在途状态
-pi-bot update                         # 自动执行平滑升级流水线
-```
-
-### 方式三：手动分步更新
-```bash
-git pull origin master
-npm run build:web
-pi-bot restart
-```
-
----
-
-## 🛠️ 常用运维与校验命令
-
-| 命令 | 用途 | 说明 |
+| Variable | Default | What it does |
 |---|---|---|
-| `pi-bot update` | 全自动平滑更新 | 在途检查 → ff-only 拉取 → typecheck → `build:web` → 重启 → `/health` 探活 |
-| `pi-bot status` / `doctor` / `restart` | 运行态诊断与重启 | 查看 PID 锁与端口占用、依赖与三库自检、平滑重启 |
-| `pi-bot logs -f` / `--work <id>` | 日志追踪与过滤 | `--work <id>` 按 `taskId` / `conversationId` 过滤日志 |
-| `npm run check` | 本地全量门禁 | 运行架构检查、部署事实扫描、补丁校验、`typecheck`、`check:web`、`lint` 与 `npm test` |
-| `npm run check:deploy-facts` | 部署事实扫描 | 拦截真实主机名、个人家目录路径与非示例私网 IP |
-| `npm run typecheck` | 后端与测试类型检查 | 覆盖 `src/` 与 `test/`，**不覆盖 `web/`** |
-| `npm run check:web` | 前端类型检查与构建验证 | `web/scripts/check-web.mjs`（web `tsc --noEmit` + `vite build` 到 `mkdtemp` 唯一临时目录 + `.gz/.br` 预压缩校验，不写 `public/`） |
-| `npm run lint` | 代码静态检查 | `oxlint` 全仓快速扫描 |
-| `npm test` | 全量自动化测试 | 自带 `PI_BOT_TEST=1` 隔离，禁止触碰生产数据目录 |
-| `npm run prompt:snapshot` | 提示词黄金快照与预算校验 | 改了提示词或工具描述后加 `-- --update` 重生成并提交 diff |
-| `npm run prompt:eval` | 提示词行为评测（真模型） | 15 条用例（9 条 `blocking` 工具路径 + 6 条 `observational` AGENTS 查阅）；`--gate-only` 只跑门禁档，缺模型配置跳过退 0，环境变量与跑法见 `npm run prompt:eval -- --help` |
-| `npm run upgrade:rollback-check` | 回滚前在途闸门 | 手工退回旧版本前检查是否存在不可被旧版识别的在途工作，详见 `scripts/rollback-check.ts` |
-| `npm run build:web` | 前端生产构建 | 编译产物写入 `public/`；仅用于首次部署与发布，不用作验证 |
-
----
-
-## 🧪 持续集成（CI）
-
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在每个 PR 与 `master` push 上运行（`ubuntu-latest` / Node 24）：
+| `PI_BOT_DATA` | `~/.pi-bot` | Data directory: databases, Bots, memory, uploads, backups, trash. |
+| `PI_BOT_PORT` | `3210` | HTTP port for the UI and the API. |
+| `PI_BOT_PASSWORD` | unset | Access password for the UI and `/api/*`, managed by the deployment. Read-only from the app's point of view. |
+| `PI_MODELS_PATH` | `~/.pi/agent/models.json` | Provider and model catalog. |
 
 ```bash
-npm ci && cd web && npm ci && cd ..
-npm run check:deploy-facts
-npm run typecheck
-npm run lint
-npm run check:arch
-npm run check:web
-npm test
+PI_BOT_DATA=/srv/pi-bot PI_BOT_PORT=3300 npm start
 ```
 
-本地等价门禁为 `npm run check`。如需在本地 `git push` 前自动运行检查，可执行 `git config core.hooksPath .githooks`（脚本见 `.githooks/`）。
+### Data directory layout
+
+```
+~/.pi-bot/
+├── bot.db  runtime.db  memory.db  extensions.db   # board, durable runtime, memory index, extensions
+├── USER.md  settings.yaml  groups.yaml
+├── environments.yaml    # remote machine pool (0600)
+├── mcp.json  acp.json   # MCP servers and external agents
+├── security.yaml        # global security preset
+├── secrets/             # per-Bot credential vault (0700)
+├── ssh/known_hosts      # host key trust store, separate from ~/.ssh
+├── bots/<id>/           # SOUL.md, bot.yaml, memory/, skills/, uploads/, home/
+├── backups/  trash/     # daily archives, deleted Bots and expired uploads
+└── skills/              # skills shared by every Bot on this instance
+```
+
+### Access password
+
+Off by default. Set it in **Settings → Security**, or start the server with `PI_BOT_PASSWORD`.
+
+The password is stored as a scrypt hash in `<data-dir>/auth.password` — never in plain text. Setting or changing it invalidates every existing session, including the one you are using. There is no "turn the password off from the UI" button: remove the environment variable or the file on the host. A password cannot start with `scrypt$`; that prefix is reserved for the hash format. Login attempts are rate-limited per real connection address, and `X-Forwarded-For` is only honoured when the request comes from loopback.
 
 ---
 
-## 🔒 安全与隔离规范
+## Architecture
 
-1. **生产与开发环境物理隔离**：生产位置与运维负责人写在根目录 `AGENTS.local.md`（不入库；模板 [`AGENTS.local.example.md`](AGENTS.local.example.md)）。日常开发在独立 worktree 与隔离 `PI_BOT_PORT` / `PI_BOT_DATA` 进行，禁止在生产目录修改或构建；Agent 不得自行升级或重启生产。
-2. **真实主机与凭证隔离**：研发与测试严禁向 `~/.ssh/config` 中的真实主机发起未授权连接；私钥明文绝不写入配置或注入模型提示词，SSH 报错与日志自动脱敏。
-3. **远端路径与边界控制**：`remote_bash` 及会话绑定环境后的读写工具均校验工作目录边界；外部网页/搜索/MCP/远端命令输出统一标记不可信边界，防提示注入与 SSRF（详见 `src/security/net-guard.ts`）。
-4. **代码协作规范**：独立 worktree 开分支 → 过 `npm run check` → 发 PR → 经 review 与 CI 通过后由维护者合并并按节奏发版。
-5. **局域网访问密码（可选，默认关闭）**：在「设置 → 安全 → 访问密码」卡片里设置，密码以 **scrypt 哈希**（`scrypt$1$32768$8$1$<salt>$<hash>`）写入 `<数据目录>/auth.password`（`chmod 600`），不保存明文；也可通过环境变量 `PI_BOT_PASSWORD` 启动服务（部署方管理、只读），即可为 Web UI 与 `/api/*` 开启基于 `HttpOnly` Cookie / Bearer Token 的访问控制（详见 `src/routes/auth.ts` 与 `src/domain/auth.ts`）。旧版明文密码文件仍能登录，下次修改密码时自动升级为哈希；密码**不能以 `scrypt$` 开头**（该前缀保留给凭据哈希，手写 `auth.password` 时同理）。登录限流按**真实连接地址**分桶，只有本机反代（对端是回环地址）才采信 `X-Forwarded-For`，其余情况忽略该头。设置或修改后**所有会话（含当前浏览器）失效、需重新登录**；忘记密码只能在服务器改文件或环境变量，没有「关闭密码」入口。
+```
+pi-bot/
+├── bin/                 # CLI entry point (pi-bot start|stop|status|logs|doctor|update|upgrade)
+├── prompts/             # prompt sources: kernel, thread, tools, events, security, memory, budget
+├── public/              # generated web assets (git-ignored, produced by npm run build:web)
+├── src/
+│   ├── cli/             # CLI subcommands, daemon control, update/upgrade pipeline, doctor
+│   ├── contracts/       # DTOs shared with the frontend (no node/hono imports)
+│   ├── db/  domain/     # SQLite repositories and domain models: bots, groups, settings, security
+│   ├── memory/          # memory engine, journal, distillation, FTS5 recall index
+│   ├── plugins/         # agent tools: bot-comm, shell, coding, mcp, codemode, skills, remote, schedule…
+│   ├── prompts/         # prompt manifest and template rendering
+│   ├── routes/          # Hono routes, split by domain (bots, threads, tasks, memory, providers…)
+│   ├── runtime/         # durable runtime: platform, threads, work, receipts, scheduler, desktop
+│   ├── security/        # network guard, path boundaries, risk classifier
+│   └── server.ts        # HTTP API, SSE stream, process entry
+├── web/                 # React 18 + Vite (rolldown) + Tailwind + Radix UI
+├── test/                # node:test suites, including real-browser CDP helpers
+├── scripts/             # build and gate scripts
+├── extensions/  skills/  templates/   # bundled extensions, skills and Bot templates
+└── .github/workflows/   # CI
+```
+
+Requests come in over HTTP, land in a Hono route, and reach the platform through the runtime layer. The runtime owns the durable session state; the frontend subscribes to one SSE stream per conversation and re-renders from entries, so a refresh is just a replay.
 
 ---
 
-## 📄 许可证
+## Development
 
-ISC
+| Command | What it does |
+|---|---|
+| `npm run dev` | Backend in watch mode (tsx). |
+| `npm run dev:web` | Vite dev server for the frontend. |
+| `npm run build:web` | Production build into `public/`. |
+| `npm test` | Full test suite (`node:test`), isolated data directory. |
+| `npm run test:unit` / `test:integration` | Test tiers. |
+| `npm run typecheck` | TypeScript for `src/` and `test/` (does not cover `web/`). |
+| `npm run check:web` | Frontend typecheck plus a build into a temp dir; never touches `public/`. |
+| `npm run lint` | `oxlint` over the repo. |
+| `npm run check:arch` | Architecture guard: value cycles, cross-layer imports, file-size ratchet. |
+| `npm run check:deploy-facts` | Fails if real hostnames, home paths or private IPs leak into the repo. |
+| `npm run check` | Everything above plus the full test suite. Run this before a pull request. |
+
+`.github/workflows/ci.yml` runs the same static checks and the test suite in three shards on every pull request and on `master`.
+
+Useful extras:
+
+```bash
+npm run prompt:snapshot                 # prompt golden snapshot and token budget
+npm run prompt:snapshot -- --update     # regenerate after changing prompts
+npm run bot doctor                      # Node, native deps, data dir permissions, databases
+```
+
+---
+
+## Security model
+
+- **The data directory is outside the repository.** Runtime state never mixes with source, and the CLI refuses to upgrade a deployment whose working tree is dirty.
+- **Least-privilege data files.** The secret vault is `0700` and its files `0600`; the SSH trust store is separate from your personal `~/.ssh`.
+- **Approvals before dangerous commands.** Tool calls that touch the host go through a risk classifier and an approval policy you configure per Bot or globally.
+- **Untrusted content stays untrusted.** Web pages, search results, MCP output and remote command output are wrapped in an explicit untrusted-data envelope before they reach the model, and the HTTP client refuses internal addresses (SSRF guard).
+- **Host keys are verified by a human.** Importing hosts from `~/.ssh/config` is one click; the first connection is not, and a fingerprint must be confirmed before it is trusted.
+- **Boundaries on file access.** File tools validate that a path stays inside the workspace they were given, and `send_file` re-checks the extension and the file header before anything leaves the machine.
+
+Found a security issue? Please open a private security advisory on GitHub rather than a public issue.
+
+---
+
+## FAQ
+
+**The port is already in use.**
+Start on another port: `PI_BOT_PORT=3300 npm start`. For the daemon, set the variable in the service environment (launchd plist or systemd unit) and `npm run bot restart`.
+
+**Where does my data live?**
+`~/.pi-bot` unless you set `PI_BOT_DATA`. That directory holds the databases, every Bot, the memory files, uploads, backups and trash. Copying it is a full backup; keeping it out of the repo is the point.
+
+**I forgot the access password.**
+There is no reset link. On the host, delete `<data-dir>/auth.password` (or unset `PI_BOT_PASSWORD`) and restart — the UI is open again. A password file is a scrypt hash, so editing it by hand is not practical.
+
+**The UI is blank after `git pull`.**
+The frontend is a build artifact: run `npm run build:web` and reload. `npm run bot upgrade` does this for you.
+
+**Which Node version is required?**
+24.x is what CI and releases run on. `package.json` has no `engines` field yet, so nothing stops you from trying older versions — they are just untested.
+
+**Can I run it behind a reverse proxy?**
+Yes. Terminate TLS at the proxy and forward to `PI_BOT_PORT`. `X-Forwarded-For` is only trusted when the proxy connects over loopback, so keep it on the same host.
+
+---
+
+## Contributing
+
+Issues and pull requests are welcome. Before you open one:
+
+1. Run `npm run check` — it covers typecheck, lint, architecture guards, the frontend build and the test suite.
+2. Keep a change to one idea. Prompt changes need `npm run prompt:snapshot -- --update` and the resulting diff.
+3. Screenshots or a short recording help a lot for UI changes.
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+Copyright (c) 2026 xggaxlc.
