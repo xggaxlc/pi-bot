@@ -32,6 +32,15 @@ export interface AcpPermissionGateInput {
   customAcpPath?: string;
   signal?: AbortSignal;
   approvalWaitMs?: number;
+  /**
+   * The turn runs as a managed background job (`background` / `waitSec` of `acp_run`): nobody is watching the
+   * conversation, so every `ask` that would open an approval card is refused instead (fail-closed) and audited.
+   * `allow` / `deny` verdicts still behave exactly as in a synchronous turn, and the secrets-directory check
+   * stays ahead of everything.
+   */
+  background?: boolean;
+  /** Called with the display tool name of each auto-refused `ask`, so the caller can append a job-log line. */
+  onBackgroundDeny?: (displayTool: string) => void;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -375,6 +384,7 @@ export function createAcpPermissionHandler(
     });
 
     if (verdict.decision === 'deny') {
+      if (input.background) input.onBackgroundDeny?.(mapped.displayTool);
       return selectRejectPermissionOutcome(options);
     }
     if (mode === 'follow_policy' && verdict.decision === 'allow') {
@@ -390,6 +400,20 @@ export function createAcpPermissionHandler(
         decision: 'deny',
         detail: '定时任务无人值守，无法等待 ACP 权限审批。',
       });
+      return selectRejectPermissionOutcome(options);
+    }
+    if (input.background) {
+      // 后台执行时没人看得到审批卡：不建 approval、不等待，直接拒绝并留审计，fail-closed。
+      input.services.db.audit({
+        botId: input.botId,
+        conversationId: input.conversationId,
+        taskId: '',
+        tool: mapped.displayTool,
+        capability: verdict.capability,
+        decision: 'deny',
+        detail: `后台执行无人值守，已拒绝外部智能体操作 ${mapped.displayTool}。`,
+      });
+      input.onBackgroundDeny?.(mapped.displayTool);
       return selectRejectPermissionOutcome(options);
     }
 

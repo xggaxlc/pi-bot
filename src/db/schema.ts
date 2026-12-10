@@ -39,8 +39,9 @@ const log = createLogger('db');
  * - 13: add \`background_jobs.pid\` column for orphan process cleanup on boot.
  * - 14: add \`acp_usage_cursor\` table for per-ACP-session cumulative token baseline tracking.
  * - 15: add \`background_jobs.pid_identity\` so boot cleanup can refuse signals to a reused PID.
+ * - 16: add \`background_jobs.kind\` / \`acp_agent\` / \`acp_session_id\` for delegated ACP agent jobs.
  */
-export const BOT_DB_SCHEMA_VERSION = 15;
+export const BOT_DB_SCHEMA_VERSION = 16;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
@@ -90,6 +91,20 @@ function migrateBackgroundJobs(db: DatabaseSync): void {
   if (!cols.has('pid_identity')) {
     db.exec('ALTER TABLE background_jobs ADD COLUMN pid_identity TEXT');
     log.info('added background_jobs.pid_identity');
+  }
+  // v16：托管任务不再只有 shell。旧行都是 shell 命令，所以 `kind` 的默认值就是它们的真实语义（不回填）；
+  // `acp_agent` / `acp_session_id` 留空串：shell 行没有外部智能体，旧代码也不读这两列（回滚时留着无害）。
+  if (!cols.has('kind')) {
+    db.exec("ALTER TABLE background_jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'shell'");
+    log.info("added background_jobs.kind (default 'shell')");
+  }
+  if (!cols.has('acp_agent')) {
+    db.exec("ALTER TABLE background_jobs ADD COLUMN acp_agent TEXT NOT NULL DEFAULT ''");
+    log.info('added background_jobs.acp_agent');
+  }
+  if (!cols.has('acp_session_id')) {
+    db.exec("ALTER TABLE background_jobs ADD COLUMN acp_session_id TEXT NOT NULL DEFAULT ''");
+    log.info('added background_jobs.acp_session_id');
   }
 }
 
@@ -310,11 +325,14 @@ export function migrateBotDb(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_webhook_events_pending
       ON webhook_events(bot_id, status, created_at);
 
-    -- 平台托管后台命令（bash / remote_bash 的 background / waitSec 模式）。
+    -- 平台托管的启动后执行（bash / remote_bash / acp_run 的 background / waitSec 模式）。
     CREATE TABLE IF NOT EXISTS background_jobs (
       id TEXT PRIMARY KEY,
       bot_id TEXT NOT NULL,
       conversation_id TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'shell',
+      acp_agent TEXT NOT NULL DEFAULT '',
+      acp_session_id TEXT NOT NULL DEFAULT '',
       label TEXT NOT NULL DEFAULT '',
       command TEXT NOT NULL,
       env_id TEXT NOT NULL DEFAULT 'local',

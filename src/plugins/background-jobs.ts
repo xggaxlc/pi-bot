@@ -30,8 +30,9 @@ function formatJobSummary(job: BackgroundJobRecord, now = Date.now()): string {
   const envTag = isLocalEnvId(job.envId) ? '本机' : `ssh:${job.envId}`;
   const exitText = job.exitCode === null ? '' : ` · exit=${job.exitCode}`;
   const daemonText = job.daemon ? ' · 常驻' : '';
+  const kindText = job.kind === 'acp' ? ` · acp:${job.acpAgent}` : '';
   const bytesText = job.outputBytes > 0 ? ` · ${job.outputBytes} B` : '';
-  return `- \`${job.id}\` [${statusTextOf(job.status)} · ${envTag}${daemonText}${exitText}] 「${job.label}」 · 耗时 ${formatDurationText(durationMs)}${bytesText}`;
+  return `- \`${job.id}\` [${statusTextOf(job.status)} · ${envTag}${kindText}${daemonText}${exitText}] 「${job.label}」 · 耗时 ${formatDurationText(durationMs)}${bytesText}`;
 }
 
 export function createBackgroundJobsPlugin(services: PluginServices) {

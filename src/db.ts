@@ -218,6 +218,7 @@ export class BotDb {
   listBackgroundJobs(options: { conversationId?: string; botId?: string; status?: BackgroundJobStatus | 'active' | 'all'; limit?: number; offset?: number } = {}): BackgroundJobRecord[] { return backgroundJobsRepo.listBackgroundJobs(this.db, options); }
   countRunningBackgroundJobs(filter: { conversationId?: string; botId?: string } = {}): number { return backgroundJobsRepo.countRunningBackgroundJobs(this.db, filter); }
   updateBackgroundJobPid(id: string, pid: number | null, pidIdentity: string | null = null): boolean { return backgroundJobsRepo.updateBackgroundJobPid(this.db, id, pid, pidIdentity); }
+  updateBackgroundJobAcpSession(id: string, sessionId: string): boolean { return backgroundJobsRepo.updateBackgroundJobAcpSession(this.db, id, sessionId); }
   updateBackgroundJobProgress(id: string, input: { outputBytes: number; tailPreview: string }): boolean { return backgroundJobsRepo.updateBackgroundJobProgress(this.db, id, input); }
   finishBackgroundJob(id: string, input: { status: Exclude<BackgroundJobStatus, 'running'>; exitCode: number | null; outputBytes: number; tailPreview: string; error: string; finishedAt: number }): boolean { return backgroundJobsRepo.finishBackgroundJob(this.db, id, input); }
   markBackgroundJobNotified(id: string, notifiedAt: number): boolean { return backgroundJobsRepo.markBackgroundJobNotified(this.db, id, notifiedAt); }

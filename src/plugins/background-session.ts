@@ -22,16 +22,19 @@ export type BackgroundSessionPolicyResult =
  * - Task sessions without a valid `taskId` are refused: the session kind cannot be classified.
  * - Work-order (assignment) sessions allow `background` / `waitSec` with `notifyOnExit: false`: the model
  *   must poll `bg_job_list` / `bg_job_logs` itself and is never woken automatically.
- * - Subagents & routine workers refuse non-daemon background commands so finished/one-shot tasks are never
+ * - Subagents & routine workers refuse non-daemon background work so finished/one-shot tasks are never
  *   unexpectedly woken later; their daemons use `notifyOnExit: false`.
  * - Work-order daemons use `notifyOnExit: true` (wakes only on error/timeout while the work-order is still
  *   queued/running; `deliverBackgroundJobCompletion` fail-closes once the work-order is missing or ended).
+ *
+ * `toolName` only shapes the refusal copy: the caller must be told to fall back to *its own* synchronous form
+ * (`bash` / `remote_bash` / `acp_run`). Delegated agents have no `daemon` mode, so their copy never suggests one.
  */
 export async function resolveBackgroundSessionPolicy(
   api: ToolExecutionApi,
   context: Context,
   daemonRequested: boolean,
-  toolName: 'bash' | 'remote_bash',
+  toolName: 'bash' | 'remote_bash' | 'acp_run',
 ): Promise<BackgroundSessionPolicyResult> {
   const maybeSnapshot = (api as { snapshot?: unknown }).snapshot;
   if (typeof maybeSnapshot !== 'function') {
@@ -93,7 +96,10 @@ export async function resolveBackgroundSessionPolicy(
     if (!daemonRequested) {
       return {
         ok: false,
-        message: `分身会话或定时任务不支持非常驻的后台命令（避免错位唤醒）；仅常驻服务可传 daemon: true，或改用同步 ${toolName}。`,
+        message:
+          toolName === 'acp_run'
+            ? '分身会话或定时任务不支持非常驻的后台执行（避免错位唤醒）；请改用同步 acp_run 调用。'
+            : `分身会话或定时任务不支持非常驻的后台执行（避免错位唤醒）；仅常驻服务可传 daemon: true，或改用同步 ${toolName} 调用。`,
       };
     }
     return {
@@ -113,14 +119,20 @@ export async function resolveBackgroundSessionPolicy(
 }
 
 /**
- * Build user/model-facing wake guidance returned when a command enters managed background mode.
+ * Build user/model-facing wake guidance returned when work enters managed background mode.
  * When `notifyOnExit` is false (e.g. subagent / routine worker), MUST NOT claim abnormal exit wakes the session.
+ * `kind` only picks the noun (`后台命令` vs `外部智能体任务`), never the wake semantics.
  */
-export function formatBackgroundStartWakeHint(job: { daemon: boolean; notifyOnExit: boolean }): string {
+export function formatBackgroundStartWakeHint(job: {
+  daemon: boolean;
+  notifyOnExit: boolean;
+  kind?: 'shell' | 'acp';
+}): string {
+  const noun = job.kind === 'acp' ? '外部智能体任务' : '后台命令';
   if (!job.notifyOnExit) {
     return job.daemon
       ? '常驻模式已启动（当前会话不启用后台通知，如需查看状态或输出请调用 bg_job_list / bg_job_logs）。'
-      : '后台命令已启动（不会自动通知；请自行调用 bg_job_list / bg_job_logs 查看状态和输出，不要结束本轮干等通知）。';
+      : `${noun}已启动（不会自动通知；请自行调用 bg_job_list / bg_job_logs 查看状态和输出，不要结束本轮干等通知）。`;
   }
   return job.daemon
     ? '常驻模式已启动（仅异常退出或超时时唤醒通知）。'

@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
-import { num, obj, opt, str } from '@earendil-works/pi-schema';
+import { defineExtension, defineTool, type ToolExecutionApi, type ToolExecutionResult } from '@earendil-works/pi-durable';
+import type { Context } from '@earendil-works/chord/context';
+import { bool, num, obj, opt, str } from '@earendil-works/pi-schema';
 import { PATHS } from '../config.js';
 import {
   ACP_DEFAULT_TIMEOUT_SEC,
@@ -23,6 +24,7 @@ import { approvalSessionKindOf } from '../runtime/approval-helpers.js';
 import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
 import { wrapExternal } from '../security/external-content.js';
+import { formatBackgroundStartWakeHint, resolveBackgroundSessionPolicy } from './background-session.js';
 
 function realpathOrResolved(target: string): string {
   const resolved = path.resolve(target);
@@ -114,6 +116,168 @@ function formatAcpTimeoutText(agentId: string, error: AcpClientError): string {
   return blocks.join('\n\n');
 }
 
+/** First line of the prompt, whitespace collapsed — the only piece of it that ever reaches the DB / UI. */
+function promptHeadOf(prompt: string): string {
+  const firstLine = prompt.split(/\r?\n/, 1)[0] ?? '';
+  return firstLine.replace(/\s+/g, ' ').trim();
+}
+
+interface AcpBackgroundRunInput {
+  services: PluginServices;
+  api: ToolExecutionApi;
+  context: Context;
+  botId: string;
+  conversationId: string;
+  thread?: { env?: string; taskId?: string } | undefined;
+  agentId: string;
+  prompt: string;
+  cwd: string;
+  sessionId?: string;
+  model?: string;
+  thinkingLevel?: string;
+  timeoutSec?: number;
+  wallClockSec: number;
+  waitSec?: number;
+}
+
+/**
+ * `acp_run` 的后台分支（`background: true` / `waitSec`）：外部智能体继续跑在平台托管的后台任务里，日志可查、
+ * 可停止、跑完可选唤醒。
+ *
+ * 四件事与同步路径不同，其余（agent 存在 / cwd 边界 / 超时参数）完全复用同步路径的前置校验：
+ *
+ * 1. 会话种类闸门先跑：分身 / 定时任务一律拒绝非常驻后台（`resolveBackgroundSessionPolicy`）。
+ * 2. 生命周期归 service：`run` 拿到的是 service 自持的 `AbortController`，不是工具调用自己的 signal，
+ *    否则本轮一结束就把外部智能体连带杀掉。
+ * 3. 权限 fail-closed：`background: true` 时任何会弹卡的 `ask` 都被自动拒绝并审计，拒绝行落进任务日志。
+ * 4. 日志：进度 chunk 直接当 job 日志；结束的头 / 尾行由 service 统一写，这里只回报状态与 sessionId。
+ */
+async function runAcpBackground(input: AcpBackgroundRunInput): Promise<ToolExecutionResult> {
+  const startAcpJob = input.services.startAcpJob;
+  if (!startAcpJob) {
+    return { output: [{ type: 'text' as const, text: '当前运行环境未启用后台执行服务。' }], isError: true };
+  }
+  const policy = await resolveBackgroundSessionPolicy(input.api, input.context, false, 'acp_run');
+  if (policy.ok === false) {
+    return { output: [{ type: 'text' as const, text: policy.message }], isError: true };
+  }
+
+  const head = promptHeadOf(input.prompt).slice(0, 60);
+  const sessionKind = approvalSessionKindOf(input.thread);
+  const bgRes = await startAcpJob({
+    botId: policy.threadBotId || input.botId,
+    conversationId: input.conversationId,
+    agentId: input.agentId,
+    label: head ? `${input.agentId} · ${head}` : input.agentId,
+    cwd: input.cwd,
+    promptHead: promptHeadOf(input.prompt),
+    // 后台任务的硬墙钟与同步路径同源：ACP 自己先到时以 stopReason=timeout 收尾。
+    timeoutSec: input.wallClockSec,
+    notifyOnExit: policy.notifyOnExit,
+    ...(input.waitSec !== undefined ? { waitSec: input.waitSec } : {}),
+    ...(input.context.abortSignal ? { callerSignal: input.context.abortSignal } : {}),
+    run: async ({ signal, onOutput, onSessionId }) => {
+      const permissionHandler = createAcpPermissionHandler({
+        services: input.services,
+        botId: input.botId,
+        agentId: input.agentId,
+        conversationId: input.conversationId,
+        cwd: input.cwd,
+        sessionKind,
+        signal,
+        background: true,
+        onBackgroundDeny: (displayTool) => onOutput(`[权限] 后台无人审批，已拒绝：${displayTool}\n`),
+      });
+      try {
+        const result = await globalAcpManager.runPrompt({
+          agentId: input.agentId,
+          prompt: input.prompt,
+          cwd: input.cwd,
+          ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+          ...(input.model ? { model: input.model } : {}),
+          ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
+          ...(input.timeoutSec !== undefined ? { timeoutSec: input.timeoutSec } : {}),
+          maxWallClockSec: input.wallClockSec,
+          signal,
+          onPermissionRequest: permissionHandler,
+          onProgress: (chunk) => onOutput(chunk),
+        });
+        if (result.sessionId) onSessionId(result.sessionId);
+        const stopReason = String(result.stopReason);
+        return {
+          status: stopReason === 'cancelled' ? ('cancelled' as const) : ('completed' as const),
+          sessionId: result.sessionId,
+          stopReason,
+        };
+      } catch (error) {
+        if (error instanceof AcpClientError) {
+          const partialSessionId = error.partial?.sessionId;
+          if (partialSessionId) onSessionId(partialSessionId);
+          const withSession = partialSessionId ? { sessionId: partialSessionId } : {};
+          if (error.code === 'cancelled') {
+            return { status: 'cancelled' as const, error: error.message, stopReason: 'cancelled', ...withSession };
+          }
+          if (error.code === 'timeout') {
+            return { status: 'timeout' as const, error: error.message, stopReason: 'timeout', ...withSession };
+          }
+          return { status: 'failed' as const, error: error.message, ...withSession };
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        return { status: signal.aborted ? ('cancelled' as const) : ('failed' as const), error: message };
+      }
+    },
+  });
+
+  if (bgRes.ok === false) {
+    return { output: [{ type: 'text' as const, text: bgRes.message }], isError: true };
+  }
+  if (bgRes.mode === 'aborted') {
+    // 与 shell 的 waitSec 分支同口径：工具轮已中止，抛出让 harness 按 abort 收尾。
+    throw new Error('aborted');
+  }
+  if (bgRes.mode === 'completed_sync') {
+    const { job, output, truncated } = bgRes;
+    const parts: string[] = [];
+    if (output.trim()) {
+      parts.push(wrapExternal(output, { source: 'acp_run', attrs: { agent: input.agentId } }));
+    }
+    if (truncated) parts.push(`[输出已截断至最后 16KB；完整日志见：${job.logPath}]`);
+    parts.push(
+      `[ACP sessionId: ${job.acpSessionId || '未知'} | status: ${job.status}${job.error ? ` | ${job.error}` : ''}]`,
+    );
+    return {
+      output: [{ type: 'text' as const, text: parts.join('\n\n') }],
+      ...(job.status !== 'completed' ? { isError: true } : {}),
+      details: {
+        agentId: input.agentId,
+        sessionId: job.acpSessionId,
+        backgroundJobId: job.id,
+        status: job.status,
+      },
+    };
+  }
+
+  const { job } = bgRes;
+  const tailBlock = job.tailPreview.trim()
+    ? `\n\n当前输出尾部：\n${wrapExternal(job.tailPreview.trim(), { source: 'acp_run', attrs: { agent: input.agentId } })}`
+    : '';
+  const text = [
+    `已转入后台执行 \`${job.id}\`（外部智能体 ${input.agentId} · ${job.label}）。`,
+    `会话 ID：${job.acpSessionId || '待智能体回报'}`,
+    `日志文件：${job.logPath}`,
+    `${formatBackgroundStartWakeHint(job)}如需查看实时日志或提前终止，请用 tool_search 搜索后台日志 / 终止工具（bg_job_logs / bg_job_stop）。${tailBlock}`,
+  ].join('\n');
+  return {
+    output: [{ type: 'text' as const, text }],
+    details: {
+      backgroundJobId: job.id,
+      status: job.status,
+      agentId: input.agentId,
+      sessionId: job.acpSessionId,
+    },
+  };
+}
+
 export function createAcpPlugin(services: PluginServices) {
   const acpList = defineTool({
     name: 'acp_list',
@@ -176,6 +340,8 @@ export function createAcpPlugin(services: PluginServices) {
           description: `本轮总耗时硬上限秒数，可选（默认 ${ACP_RUN_DEFAULT_WALL_CLOCK_SEC} 秒，上限 ${ACP_MAX_TURN_WALL_CLOCK_SEC} 秒；仅在明确需要缩短或延长单轮总耗时上限时填写）`,
         }),
       ),
+      background: opt(bool({ description: '可选，转后台托管执行（立刻返回 jobId，日志可查、可停止，跑完按会话类型通知）' })),
+      waitSec: opt(num({ description: '可选，先同步等待秒数（1-300），隐含后台模式；未完则自动转后台' })),
     }),
     execute: async (rawArgs, api, ctx): Promise<ToolExecutionResult> => {
       const args = rawArgs as {
@@ -187,6 +353,8 @@ export function createAcpPlugin(services: PluginServices) {
         thinkingLevel?: string;
         timeout?: number;
         maxDuration?: number;
+        background?: boolean;
+        waitSec?: number;
       };
       const agentId = typeof args.agent === 'string' ? args.agent.trim() : '';
       const prompt = typeof args.prompt === 'string' ? args.prompt : '';
@@ -255,6 +423,27 @@ export function createAcpPlugin(services: PluginServices) {
 
       const idleTimeoutSec = resolvePromptTimeoutSec(args.timeout, config.timeoutSec);
       const maxWallClockSec = resolveAcpRunWallClockSec(args.maxDuration, idleTimeoutSec);
+
+      // 不传新参数 → 与旧行为逐字一致（同步等结果）。
+      if (args.background === true || args.waitSec !== undefined) {
+        return await runAcpBackground({
+          services,
+          api,
+          context: ctx,
+          botId: bot.id,
+          conversationId: convId,
+          thread,
+          agentId,
+          prompt,
+          cwd: targetCwd,
+          ...(args.sessionId?.trim() ? { sessionId: args.sessionId.trim() } : {}),
+          ...(args.model?.trim() ? { model: args.model.trim() } : {}),
+          ...(args.thinkingLevel?.trim() ? { thinkingLevel: args.thinkingLevel.trim() } : {}),
+          ...(args.timeout !== undefined ? { timeoutSec: args.timeout } : {}),
+          wallClockSec: maxWallClockSec,
+          ...(args.waitSec !== undefined ? { waitSec: args.waitSec } : {}),
+        });
+      }
 
       try {
         const result = await globalAcpManager.runPrompt({

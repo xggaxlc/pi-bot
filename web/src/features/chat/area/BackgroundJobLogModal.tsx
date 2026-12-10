@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Copy, Loader2, RefreshCw, Square, Terminal } from 'lucide-react';
+import { Check, Copy, Loader2, RefreshCw, Square } from 'lucide-react';
 import { fetchThreadBackgroundJobLogs } from '../../../lib/api';
 import { cn } from '../../../lib/utils';
 import type { BackgroundJobView } from '../../../types';
 import { DialogShell } from '../../../ui/DialogShell';
-import { bgJobStatusMeta, formatBgJobBytes, formatBgJobElapsed } from './BackgroundJobsPanel';
+import { bgJobAcpSessionId, bgJobIsAcp, bgJobKind, bgJobLogTitle, bgJobStatusMeta, BgJobKindIcon, formatBgJobBytes, formatBgJobElapsed } from './BackgroundJobsPanel';
 import { useI18n } from '../../../lib/i18n';
 
 export interface BackgroundJobLogModalProps {
@@ -35,12 +35,14 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [stopError, setStopError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [sessionCopied, setSessionCopied] = useState(false);
   const [followTail, setFollowTail] = useState(true);
   const { t } = useI18n();
   const [nowMs, setNowMs] = useState(() => Date.now());
   const logBoxRef = useRef<HTMLPreElement | null>(null);
   const requestSeqRef = useRef(0);
   const copyTimerRef = useRef<number | null>(null);
+  const sessionCopyTimerRef = useRef<number | null>(null);
   const openRef = useRef(open);
   openRef.current = open;
 
@@ -58,9 +60,14 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
     setStopping(false);
     setLoading(false);
     setCopied(false);
+    setSessionCopied(false);
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
+    }
+    if (sessionCopyTimerRef.current !== null) {
+      window.clearTimeout(sessionCopyTimerRef.current);
+      sessionCopyTimerRef.current = null;
     }
   }, [open, job?.id, conversationId]);
 
@@ -69,6 +76,10 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (sessionCopyTimerRef.current !== null) {
+        window.clearTimeout(sessionCopyTimerRef.current);
+        sessionCopyTimerRef.current = null;
       }
     },
     [],
@@ -174,6 +185,26 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
   const envLabel = !effectiveJob || effectiveJob.envId === 'local' || !effectiveJob.envId
     ? t('chat.workspace.local')
     : `ssh:${effectiveJob.envId}`;
+  const jobIsAcp = effectiveJob ? bgJobIsAcp(effectiveJob) : false;
+  const jobKind = effectiveJob ? bgJobKind(effectiveJob) : 'shell';
+  const acpSessionId = effectiveJob ? bgJobAcpSessionId(effectiveJob) : '';
+
+  const handleCopySession = async () => {
+    if (!acpSessionId) return;
+    try {
+      await navigator.clipboard.writeText(acpSessionId);
+      setSessionCopied(true);
+      if (sessionCopyTimerRef.current !== null) {
+        window.clearTimeout(sessionCopyTimerRef.current);
+      }
+      sessionCopyTimerRef.current = window.setTimeout(() => {
+        sessionCopyTimerRef.current = null;
+        setSessionCopied(false);
+      }, 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   return (
     <DialogShell
@@ -183,8 +214,14 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
       title={
         effectiveJob ? (
           <div className="flex flex-wrap items-center gap-2">
-            <Terminal className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
-            <span className="truncate">{effectiveJob.label}</span>
+            <BgJobKindIcon
+              kind={jobKind}
+              className={cn(
+                'w-4 h-4 shrink-0',
+                jobIsAcp ? 'text-violet-600 dark:text-violet-400' : 'text-[var(--text-secondary)]',
+              )}
+            />
+            <span className="truncate">{bgJobLogTitle(effectiveJob)}</span>
             {statusMeta ? (
               <span
                 className={cn(
@@ -226,50 +263,78 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
       }
       subheader={
         effectiveJob ? (
-          <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-2 flex items-center justify-between gap-2">
-            <code className="text-[11px] font-mono text-[var(--text-secondary)] truncate block flex-1">
-              {effectiveJob.command}
-            </code>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <label className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={followTail}
-                  onChange={(e) => setFollowTail(e.target.checked)}
-                  className="rounded border-[var(--border-strong)]"
-                />
-                <span>{t('chat.bg.followTail')}</span>
-              </label>
-              <button
-                type="button"
-                onClick={() => void loadLogs(false)}
-                disabled={loading}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={cn('w-3 h-3', loading && 'animate-spin')} />
-                <span>{t('chat.bg.refresh')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleCopy()}
-                disabled={!content}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50"
-              >
-                {copied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                <span>{copied ? t('chat.copy.copied') : t('chat.md.copy')}</span>
-              </button>
-              {isRunning && onStopJob ? (
+          <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-2 flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <code className="text-[11px] font-mono text-[var(--text-secondary)] truncate block flex-1">
+                {effectiveJob.command}
+              </code>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <label className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={followTail}
+                    onChange={(e) => setFollowTail(e.target.checked)}
+                    className="rounded border-[var(--border-strong)]"
+                  />
+                  <span>{t('chat.bg.followTail')}</span>
+                </label>
                 <button
                   type="button"
-                  onClick={() => void handleStop()}
-                  disabled={stopping}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-xs)] text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer disabled:opacity-50"
+                  onClick={() => void loadLogs(false)}
+                  disabled={loading}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50"
                 >
-                  {stopping ? <Loader2 className="w-3 h-3 animate-spin" /> : <Square className="w-3 h-3" />}
-                  <span>{t('chat.bg.terminate')}</span>
+                  <RefreshCw className={cn('w-3 h-3', loading && 'animate-spin')} />
+                  <span>{t('chat.bg.refresh')}</span>
                 </button>
-              ) : null}
+                <button
+                  type="button"
+                  onClick={() => void handleCopy()}
+                  disabled={!content}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50"
+                >
+                  {copied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                  <span>{copied ? t('chat.copy.copied') : t('chat.md.copy')}</span>
+                </button>
+                {isRunning && onStopJob ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleStop()}
+                    disabled={stopping}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-xs)] text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer disabled:opacity-50"
+                  >
+                    {stopping ? <Loader2 className="w-3 h-3 animate-spin" /> : <Square className="w-3 h-3" />}
+                    <span>{t('chat.bg.terminate')}</span>
+                  </button>
+                ) : null}
+              </div>
             </div>
+            {jobIsAcp && acpSessionId ? (
+              <div
+                data-bg-job-session-row=""
+                className="flex items-center gap-1.5 min-w-0 border-t border-[var(--border-subtle)] pt-1.5"
+              >
+                <span className="text-[11px] text-[var(--text-muted)] shrink-0">{t('chat.bg.sessionIdLabel')}</span>
+                <code
+                  data-bg-job-session-id=""
+                  className="text-[11px] font-mono text-[var(--text-secondary)] truncate min-w-0 flex-1"
+                  title={acpSessionId}
+                >
+                  {acpSessionId}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => void handleCopySession()}
+                  data-bg-job-copy-session=""
+                  aria-label={t('chat.bg.copySessionAria')}
+                  title={t('chat.bg.copySessionAria')}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+                >
+                  {sessionCopied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                  <span>{sessionCopied ? t('chat.copy.copied') : t('chat.bg.copySession')}</span>
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : undefined
       }

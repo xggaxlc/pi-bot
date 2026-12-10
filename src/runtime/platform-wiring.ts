@@ -355,6 +355,12 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     subscribe: host.subscribe,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     onChanged: (payload) => host.events.publish({ type: 'bg_job', data: payload }),
+    // 外部智能体任务重启后没有可接管的进程，只有可能残留的热会话：按行里的 agent/session 驱逐掉。
+    // 延迟 import：只有启动对账碰到 acp 行才会拉入整个 ACP 运行时。
+    evictAcpSession: async (agentId, sessionId) => {
+      const { globalAcpManager } = await import('./acp-manager.js');
+      await globalAcpManager.evictSession(agentId, sessionId);
+    },
   });
   const webhooks = new WebhookInboxService({
     db: host.db,
