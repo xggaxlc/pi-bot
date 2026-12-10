@@ -206,13 +206,26 @@ test('非法 cwd 与 session/new 超时都是可读错误，不回落到 process
       (error: unknown) => error instanceof AcpClientError && /必须是绝对路径|不是目录|不存在/.test(error.message),
     );
 
-    // 60ms 的 session/new 预算：CLI 初始化稍慢就会超时，错误里要说人话。
-    const slow = new AcpClientManager({ probeTimeoutMs: 5000, sessionCreateTimeoutMs: 1 });
+    // session/new 超时：让假 agent 慢 800ms 才回 session/new，再把预算压到 150ms——超时必然先到。
+    // 原来给 1ms，赌的是「1 毫秒内跑不完一次 IPC 往返」：本机成立，CI（Linux）上 session/new 抢在定时器
+    // 之前完成，assert.rejects 就报 Missing expected rejection。慢响应 + 短预算与机器快慢无关。
+    const slow = new AcpClientManager({ probeTimeoutMs: 5000, sessionCreateTimeoutMs: 150 });
+    slow.upsertAgent(
+      'slow-create',
+      {
+        name: 'SlowCreate',
+        command: process.execPath,
+        args: [fixturePath],
+        cwd: workspaceDir,
+        env: { FAKE_ACP_SLOW_SESSION_NEW_MS: '800' },
+      },
+      cfgPath,
+    );
     try {
       await assert.rejects(
         () =>
           slow.runPrompt({
-            agentId: 'cwd-agent',
+            agentId: 'slow-create',
             prompt: 'slow create',
             cwd: workspaceDir,
             customPath: cfgPath,
