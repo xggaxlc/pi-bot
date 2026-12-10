@@ -1,5 +1,24 @@
 
 
+## v0.40.53 — 2026-12-10
+
+### 更新内容
+
+- **外部智能体的长任务可以转到后台执行**：`acp_run` 新增 `background` / `waitSec` 参数，委派给 Codex、CodeBuddy 这类外部智能体的长任务不再占住当前对话。后台任务和后台命令共用日志、停止入口与配额；定时任务这类无人值守场景里，需要审批的请求一律自动拒绝。
+- **项目开源**：README 改为英文主 + 中文版，许可证切换为 MIT。
+- feat(acp): acp_run 支持 background / waitSec 后台托管 (#803)
+- fix(web): keep the mobile background-job bar from overlapping on narrow screens (#812)
+- docs: polish README wording and structure (#811)
+- test: fix CI-only failures (chromium locale, ripgrep preflight, session timeout) (#810)
+- feat(web): 后台命令显示开始/结束时刻 (#805)
+- fix(background-jobs): Windows 本地后台命令按真实 Git 位置解析 bash，并改用环境变量传命令 (#804)
+- fix(web): refresh finished bg-job clock across local midnight; lock clock assertions (#806)
+- fix: stop-all background-job scope via reverse lookup, no 1000-row history cut (#799) (#802)
+- docs: open-source README (EN + zh-CN), MIT license, screenshots (#807)
+- chore: clean internal references for open source (#808)
+- chore: register background-jobs-local-exec in empty-home manifest (#809)
+- chore: drop the release gate line and unfold about tech details (#801)
+
 ## v0.40.52 — 2026-12-09
 
 ### 更新内容
