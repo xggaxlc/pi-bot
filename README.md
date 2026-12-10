@@ -223,7 +223,7 @@ PI_BOT_DATA=/srv/pi-bot PI_BOT_PORT=3300 npm start
 ├── ssh/known_hosts      # SSH host-key trust store, separate from ~/.ssh
 ├── bots/<id>/           # SOUL.md, bot.yaml, memory/, skills/, uploads/, home/
 ├── backups/  trash/     # daily/upgrade archives, deleted Bots, extensions, and expired uploads
-└── skills/              # instance-wide skills shared by all Bots
+└── skills/  templates/  # instance-wide skills and Bot templates
 ```
 
 ### Access password

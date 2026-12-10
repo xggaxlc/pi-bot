@@ -223,7 +223,7 @@ PI_BOT_DATA=/srv/pi-bot PI_BOT_PORT=3300 npm start
 ├── ssh/known_hosts      # SSH 主机指纹信任库，与个人 ~/.ssh 分离
 ├── bots/<id>/           # SOUL.md、bot.yaml、memory/、skills/、uploads/、home/
 ├── backups/  trash/     # 每日及升级归档、被删除的 Bot / 扩展与过期上传件
-└── skills/              # 本实例所有 Bot 共享的技能
+└── skills/  templates/  # 本实例所有 Bot 共享的技能与 Bot 模板
 ```
 
 ### 访问密码
