@@ -199,6 +199,8 @@ export const zhHansChatProcess = {
   'chat.bg.expandAria': "展开后台命令",
   'chat.bg.panelTitle': "后台运行",
   'chat.bg.ranFor': "已运行 {time}",
+  'chat.bg.startedAt': "开始 {time}",
+  'chat.bg.finishedAt': "结束 {time}",
   'chat.bg.logBtn': "日志",
   'chat.bg.stopNamedAria': "终止后台命令：{label}",
   'chat.bg.daemonTag': "· 常驻",

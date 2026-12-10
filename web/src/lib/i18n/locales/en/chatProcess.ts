@@ -199,6 +199,8 @@ export const enChatProcess = {
   'chat.bg.expandAria': "Expand background commands",
   'chat.bg.panelTitle': "Background commands",
   'chat.bg.ranFor': "Elapsed {time}",
+  'chat.bg.startedAt': "Started {time}",
+  'chat.bg.finishedAt': "Finished {time}",
   'chat.bg.logBtn': "Logs",
   'chat.bg.stopNamedAria': "Stop background command: {label}",
   'chat.bg.daemonTag': " · Daemon",

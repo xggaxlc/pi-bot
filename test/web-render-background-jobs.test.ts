@@ -6,10 +6,11 @@ import { h, importWeb, installSsrDialogPortal, renderUi } from './helpers/web.js
 
 installSsrDialogPortal();
 
-const { BackgroundJobsPanel, formatBgJobElapsed, formatBgJobBytes } = await importWeb<{
+const { BackgroundJobsPanel, formatBgJobElapsed, formatBgJobBytes, formatBgJobClock } = await importWeb<{
   BackgroundJobsPanel: any;
   formatBgJobElapsed: (ms: number, options?: { minuteGranularity?: boolean }) => string;
   formatBgJobBytes: (bytes: number) => string;
+  formatBgJobClock: (at: number, nowMs?: number) => string;
 }>('features/chat/area/BackgroundJobsPanel');
 
 const { BackgroundJobLogModal } = await importWeb<{ BackgroundJobLogModal: any }>(
@@ -89,6 +90,17 @@ test('formatBgJobElapsed 与 formatBgJobBytes 格式化', () => {
   assert.equal(formatBgJobBytes(2 * 1024 * 1024), '2.0 MB');
 });
 
+test('formatBgJobClock 当天只给时分，跨天带上日期', () => {
+  const at = NOW - 60_000;
+  const local = new Date(at);
+  const hhmm = `${local.getHours().toString().padStart(2, '0')}:${local.getMinutes().toString().padStart(2, '0')}`;
+  assert.equal(formatBgJobClock(at, NOW), hhmm);
+  const yesterday = NOW - 26 * 60 * 60 * 1000;
+  const older = formatBgJobClock(yesterday, NOW);
+  assert.notEqual(older, hhmm, '跨天必须带上日期');
+  assert.ok(older.length > hhmm.length);
+});
+
 test('BackgroundJobsPanel：无运行中命令时不渲染 DOM；仅运行中时展示计时与快捷按钮', async () => {
   assert.equal(await renderUi(h(BackgroundJobsPanel, { jobs: [], nowMs: NOW })), '');
   assert.equal(await renderUi(h(BackgroundJobsPanel, { jobs: [FINISHED_JOB], nowMs: NOW })), '');
@@ -106,6 +118,8 @@ test('BackgroundJobsPanel：无运行中命令时不渲染 DOM；仅运行中时
   assert.ok(html.includes('data-bg-jobs-panel'));
   assert.ok(html.includes('后台运行'));
   assert.ok(html.includes('已运行 2 分钟'));
+  assert.ok(html.includes('data-bg-jobs-clock'), '顶部条展示开始时间');
+  assert.ok(html.includes('开始 '));
   assert.ok(html.includes('全量回归测试'));
   assert.ok(html.includes('data-bg-jobs-quick-logs'));
   assert.ok(html.includes('data-bg-jobs-quick-stop'));
@@ -146,6 +160,11 @@ test('BackgroundJobsSection：工作台同时展示运行中与近期已结束�
   assert.ok(html.includes('远端构建'));
   assert.ok(html.includes('ssh:dev-vps'));
   assert.ok(html.includes('执行失败'));
+  // 每条记录都带时间点：运行中给开始时间、已结束给结束时间。
+  assert.ok(html.includes(`data-bg-job-clock="${RUNNING_JOB.id}"`));
+  assert.ok(html.includes(`data-bg-job-clock="${FINISHED_JOB.id}"`));
+  assert.ok(html.includes('开始 '));
+  assert.ok(html.includes('结束 '));
 });
 
 test('BackgroundJobLogModal SSR 渲染与 handleBgJob SSE 状态更新', async () => {

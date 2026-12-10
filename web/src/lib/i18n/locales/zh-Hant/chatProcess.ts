@@ -199,6 +199,8 @@ export const zhHantChatProcess = {
   'chat.bg.expandAria': "展開背景指令",
   'chat.bg.panelTitle': "背景執行",
   'chat.bg.ranFor': "已執行 {time}",
+  'chat.bg.startedAt': "開始 {time}",
+  'chat.bg.finishedAt': "結束 {time}",
   'chat.bg.logBtn': "日誌",
   'chat.bg.stopNamedAria': "終止背景指令：{label}",
   'chat.bg.daemonTag': "· 常駐",
