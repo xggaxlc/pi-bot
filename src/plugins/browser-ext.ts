@@ -70,10 +70,11 @@ function elementLine(el: Record<string, unknown>): string {
       ? ` [文件控件${asString(el.accept) ? ` accept=${oneLine(asString(el.accept), 80)}` : ''}]`
       : '';
   const settableNote = el.isValueSettable === true ? ' [可填]' : el.readOnly === true ? ' [只读]' : '';
+  const hiddenNote = asString(el.kind) === 'file' && el.fileHidden === true ? ' [隐藏]' : '';
   const frameNote = typeof el.frameId === 'number' && el.frameId !== 0 ? ` frame=${el.frameId}` : '';
   return (
     `- ${asString(el.uid)} ${asString(el.role) || asString(el.tag)}` +
-    `${name ? `「${name}」` : ''}${type ? ` type=${type}` : ''}${fileNote}${settableNote}${frameNote}` +
+    `${name ? `「${name}」` : ''}${type ? ` type=${type}` : ''}${fileNote}${hiddenNote}${settableNote}${frameNote}` +
     ` disabled=${el.disabled === true ? 'true' : 'false'} viewport=${el.inViewport === true ? 'true' : 'false'}`
   );
 }
@@ -135,6 +136,7 @@ function formatChangeSummary(verb: string, result: Record<string, unknown>): Too
   const snippet = asString(result.newTextSnippet);
   const base =
     `${verb}。` +
+    (result.scrolledIntoView === true ? '元素不在视口内，已自动滚动后操作。' : '') +
     (urlChanged ? `页面已导航到 ${oneLine(urlAfter, 300)}，旧 uid 已失效，请重新取快照。` : 'URL 未变。') +
     (textChanged ? '可见文本有变化。' : '未检测到可见文本变化。');
   const text = snippet
@@ -244,7 +246,7 @@ export function createBrowserExtPlugin(services: PluginServices) {
     deferred: true,
     description: renderPrompt('tools/browser_upload'),
     parameters: obj({
-      uid: str({ description: '快照返回的文件控件 uid（input[type=file]，快照里标为文件控件）。' }),
+      uid: str({ description: '快照返回的元素 uid（文件控件 input[type=file]（含被藏起来的），或拖放上传区容器）。' }),
       filePath: str({ description: '要上传的平台侧文件路径，相对当前工作区或绝对路径，但必须在工作区内；上限 10MB。' }),
       tabId: tabIdParam,
       assetId: assetIdParam,
@@ -275,7 +277,7 @@ export function createBrowserExtPlugin(services: PluginServices) {
         output: [
           {
             type: 'text' as const,
-            text: `已把 ${prepared.fileData.filename}（${prepared.fileData.size} 字节）塞进文件控件 ${args.uid}${readback ? `，页面回读：${readback}` : ''}。文件内容未回显。`,
+            text: `已把 ${prepared.fileData.filename}（${prepared.fileData.size} 字节）${asString(res.result.mode) === 'drop' ? `通过拖放投放给元素 ${args.uid}` : `塞进文件控件 ${args.uid}`}${readback ? `，页面回读：${readback}` : ''}。文件内容未回显。`,
           },
         ],
       };

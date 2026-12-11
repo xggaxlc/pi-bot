@@ -7,6 +7,7 @@ const L = globalThis.BrowserExtLogic;
 const SESSION_GROUP_KEY = 'pibot:groupId';
 const SESSION_WORK_TAB_KEY = 'pibot:workTab';
 const SESSION_WORK_TABS_KEY = 'pibot:workTabs';
+const SESSION_SCOPE_GROUPS_KEY = 'pibot:scopeGroups';
 const NO_WORK_TAB_MESSAGE =
   '还没有工作标签页：先用 browser_navigate 打开网址（会自动新建工作标签页），或在扩展弹窗点「接管当前标签页」。';
 const uidmapKey = (tabId) => `pibot:uidmap:${tabId}`;
@@ -117,6 +118,9 @@ function pibextSnapshotPage(opts) {
       !rect || (rect.width === 0 && rect.height === 0) || cs.display === 'none' || cs.visibility === 'hidden';
     // 文件控件常被样式藏起来（自定义上传按钮背后是真实 input），藏起来的文件控件也要进快照、能被赋值。
     if (hidden && type !== 'file') continue;
+    const fileHidden =
+      type === 'file' &&
+      (!rect || rect.width === 0 || rect.height === 0 || cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || Number(cs.opacity) === 0);
     total += 1;
     if (out.length >= maxElements) continue;
     const inViewport =
@@ -135,6 +139,7 @@ function pibextSnapshotPage(opts) {
       readOnly: el.readOnly === true,
       contentEditable: el.isContentEditable === true,
       accept: type === 'file' ? (el.getAttribute('accept') || '') : '',
+      fileHidden: type === 'file' ? fileHidden === true : false,
       inViewport,
       segments: elSegs,
       locatorPath: collected[i].prefix.concat([segsToCss(elSegs)]).join(' >>> '),
@@ -294,6 +299,82 @@ function pibextLocatePage(locator) {
     rect: { left: r.left, top: r.top, width: r.width, height: r.height },
     viewport: { width: window.innerWidth, height: window.innerHeight },
   };
+}
+
+function pibextScrollIntoViewPage(locator) {
+  // 自包含：先 instant scrollIntoView 把元素滚到视口中心；仍不在视口内再逐层滚可滚动祖先+窗口兜底。
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
+  let el = null;
+  try {
+    el = resolvePierced(locator.cssPath);
+  } catch (e) {
+    return { found: false, error: String(e) };
+  }
+  if (!el) return { found: false };
+  function fullyInside(rect) {
+    return (
+      !!rect &&
+      rect.width > 0 &&
+      rect.height > 0 &&
+      rect.left >= 0 &&
+      rect.top >= 0 &&
+      rect.right <= window.innerWidth &&
+      rect.bottom <= window.innerHeight
+    );
+  }
+  let scrolled = false;
+  try {
+    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    scrolled = true;
+  } catch {
+    try {
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      scrolled = true;
+    } catch {
+      // ignore
+    }
+  }
+  if (!fullyInside(el.getBoundingClientRect())) {
+    try {
+      let node = el.parentElement;
+      while (node && node !== document.body) {
+        const cs = getComputedStyle(node);
+        const canY = /(auto|scroll|overlay)/.test(cs.overflowY) && node.scrollHeight > node.clientHeight;
+        const canX = /(auto|scroll|overlay)/.test(cs.overflowX) && node.scrollWidth > node.clientWidth;
+        if (canY || canX) {
+          const nr = el.getBoundingClientRect();
+          const dy = canY ? nr.top + nr.height / 2 - (node.getBoundingClientRect().top + node.clientHeight / 2) : 0;
+          const dx = canX ? nr.left + nr.width / 2 - (node.getBoundingClientRect().left + node.clientWidth / 2) : 0;
+          node.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+          scrolled = true;
+        }
+        node = node.parentElement;
+      }
+      const wr = el.getBoundingClientRect();
+      const wdx = wr.left + wr.width / 2 - window.innerWidth / 2;
+      const wdy = wr.top + wr.height / 2 - window.innerHeight / 2;
+      if (wdx !== 0 || wdy !== 0) {
+        window.scrollBy({ left: wdx, top: wdy, behavior: 'instant' });
+        scrolled = true;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return { found: true, scrolled, inViewport: fullyInside(el.getBoundingClientRect()) };
 }
 
 function pibextFocusPage(locator) {
@@ -461,10 +542,11 @@ async function getWorkTabRecord(scope) {
   return L.workTabForScope(map, scope);
 }
 
-async function setWorkTabRecord(scope, tabId, groupId) {
+async function setWorkTabRecord(scope, tabId, groupId, rawLabel) {
   try {
     const map = await readWorkTabsMap();
     map[scope] = { tabId, groupId };
+    if (rawLabel != null) map[scope].label = L.sanitizeGroupLabel(rawLabel);
     await chrome.storage.session.set({ [SESSION_WORK_TABS_KEY]: map, [SESSION_GROUP_KEY]: groupId });
   } catch {
     // ignore：session 不可用时后续命令会报无工作页，navigate 仍可重建
@@ -520,25 +602,69 @@ async function getGroupId() {
   }
 }
 
-// 把 tab 放进本连接共享的标签组（有旧组就复用，没有就新建并命名 pi-bot），只动这一页。
-async function ensureTabInWorkGroup(tab) {
-  const existing = await getGroupId();
-  let groupId = null;
-  if (existing != null) {
+async function readScopeGroupsMap() {
+  try {
+    const s = await chrome.storage.session.get(SESSION_SCOPE_GROUPS_KEY);
+    const v = s[SESSION_SCOPE_GROUPS_KEY];
+    if (v && typeof v === 'object') return v;
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+async function setScopeGroup(scope, groupId) {
+  try {
+    const map = await readScopeGroupsMap();
+    map[scope] = groupId;
+    await chrome.storage.session.set({ [SESSION_SCOPE_GROUPS_KEY]: map });
+  } catch {
+    // ignore
+  }
+}
+
+// 全部工作组 id 集合：各作用域组 + 工作页记录里的组 + 旧版单组（同名多组并存时逐个放行）。
+async function knownWorkGroupIds() {
+  const ids = new Set();
+  const groups = await readScopeGroupsMap();
+  for (const v of Object.values(groups)) if (typeof v === 'number') ids.add(v);
+  const workTabs = await readWorkTabsMap();
+  for (const rec of Object.values(workTabs)) {
+    if (rec && typeof rec.groupId === 'number') ids.add(rec.groupId);
+  }
+  const legacy = await getGroupId();
+  if (legacy != null) ids.add(legacy);
+  return ids;
+}
+
+// 把 tab 放进本对话作用域自己的标签组：有该作用域的组就复用，没有就新建；组标题用清洗后的 Bot 显示名（拿不到时回退 'pi-bot'），颜色按标题稳定哈希。只动这一页。
+async function ensureTabInWorkGroup(tab, scope, rawLabel) {
+  const scopeKey = L.scopeKeyForConversation(scope);
+  const title = L.sanitizeGroupLabel(rawLabel);
+  const groups = await readScopeGroupsMap();
+  let groupId = typeof groups[scopeKey] === 'number' ? groups[scopeKey] : null;
+  if (groupId == null) {
+    const rec = await getWorkTabRecord(scopeKey).catch(() => null);
+    if (rec && typeof rec.groupId === 'number') groupId = rec.groupId;
+  }
+  let placed = false;
+  if (groupId != null) {
     try {
-      const g = await chrome.tabGroups.get(existing);
+      const g = await chrome.tabGroups.get(groupId);
       if (g && g.windowId === tab.windowId) {
-        groupId = await chrome.tabs.group({ tabIds: [tab.id], groupId: existing });
+        await chrome.tabs.group({ tabIds: [tab.id], groupId });
+        placed = true;
       }
     } catch {
-      groupId = null;
+      placed = false;
     }
   }
-  if (groupId == null) {
+  if (!placed) {
     groupId = await chrome.tabs.group({ createProperties: { windowId: tab.windowId }, tabIds: [tab.id] });
   }
+  await setScopeGroup(scopeKey, groupId);
   try {
-    await chrome.tabGroups.update(groupId, { title: 'pi-bot', color: 'blue', collapsed: false });
+    await chrome.tabGroups.update(groupId, { title, color: L.groupColorForLabel(title), collapsed: false });
   } catch {
     // ignore
   }
@@ -551,9 +677,9 @@ async function resolveTargetTab(params) {
   if (params && typeof params.tabId === 'number') {
     const tab = await chrome.tabs.get(params.tabId);
     if (workTab && tab.id === workTab.id) return tab;
-    const groupId = await getGroupId();
-    if (groupId != null && tab.groupId === groupId) return tab;
-    if (!workTab && groupId == null) return tab;
+    const groupIds = await knownWorkGroupIds();
+    if (groupIds.has(tab.groupId)) return tab;
+    if (!workTab && groupIds.size === 0) return tab;
     throw extError(
       'tab_not_in_group',
       `tabId ${params.tabId} 不在 Bot 的工作标签组里（Bot 只操作组内页面）。要操作它请先在弹窗接管该页，或改用本对话的工作标签页。`,
@@ -612,6 +738,63 @@ function pibextUploadPage(arg) {
     files.push({ name: f.name, size: f.size, type: f.type });
   }
   return { found: true, isFile: true, files };
+}
+
+function pibextDropPage(arg) {
+  // 自包含：非文件控件目标的拖放分派——在目标上依次派发 dragenter/dragover/drop（自带 files 的 DataTransfer）。
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
+  let el = null;
+  try {
+    el = resolvePierced(arg.cssPath);
+  } catch (e) {
+    return { found: false, error: String(e) };
+  }
+  if (!el) return { found: false };
+  const fd = arg.fileData || {};
+  const bin = atob(typeof fd.dataBase64 === 'string' ? fd.dataBase64 : '');
+  const bytes = new Uint8Array(bin.length);
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bin.length; i += CHUNK) {
+    const sub = bin.slice(i, i + CHUNK);
+    for (let j = 0; j < sub.length; j += 1) bytes[i + j] = sub.charCodeAt(j);
+  }
+  const file = new File([bytes], typeof fd.filename === 'string' && fd.filename ? fd.filename : 'upload', {
+    type: typeof fd.mimeType === 'string' ? fd.mimeType : '',
+    lastModified: Date.now(),
+  });
+  const dt = new DataTransfer();
+  dt.items.add(file);
+  const r = el.getBoundingClientRect();
+  const x = r.left + r.width / 2;
+  const y = r.top + r.height / 2;
+  const types = ['dragenter', 'dragover', 'drop'];
+  let dispatched = 0;
+  for (let i = 0; i < types.length; i += 1) {
+    const ev = new DragEvent(types[i], {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      clientX: x,
+      clientY: y,
+      dataTransfer: dt,
+    });
+    el.dispatchEvent(ev);
+    dispatched += 1;
+  }
+  return { found: true, dispatched, tag: el.tagName.toLowerCase() };
 }
 
 function pibextCursorMovePage(arg) {
@@ -1036,7 +1219,7 @@ async function cmdClick(params) {
   const uid = params.uid;
   const locator = await getLocator(tab.id, uid);
   const before = await runInPage(tab.id, pibextSummaryPage, null, locator.frameId);
-  const loc = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
+  let loc = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
   if (!loc || !loc.found) {
     throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
   }
@@ -1049,6 +1232,15 @@ async function cmdClick(params) {
       await chrome.tabs.update(tab.id, { active: true });
     } catch {
       // ignore
+    }
+  }
+  let scrolledIntoView = false;
+  if (L.needsScrollIntoView(loc.rect, loc.viewport)) {
+    const sr = await runInPage(tab.id, pibextScrollIntoViewPage, locator, locator.frameId).catch(() => null);
+    if (sr && sr.found) {
+      scrolledIntoView = sr.scrolled === true;
+      const loc2 = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
+      if (loc2 && loc2.found) loc = loc2;
     }
   }
   await moveCursorFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
@@ -1073,6 +1265,7 @@ async function cmdClick(params) {
   const textChanged = after.snippet !== before.snippet || after.textLength !== before.textLength;
   return {
     uid,
+    scrolledIntoView,
     changed: {
       urlBefore: before.url,
       urlAfter: after.url,
@@ -1087,12 +1280,21 @@ async function cmdFill(params) {
   const tab = await resolveTargetTab(params);
   const uid = params.uid;
   const locator = await getLocator(tab.id, uid);
-  const loc = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
+  let loc = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
   if (!loc || !loc.found) {
     throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
   }
   if (loc.isPassword) {
     throw extError('password_refused', '目标是密码框，扩展拒绝填写。');
+  }
+  let scrolledIntoView = false;
+  if (L.needsScrollIntoView(loc.rect, loc.viewport)) {
+    const sr = await runInPage(tab.id, pibextScrollIntoViewPage, locator, locator.frameId).catch(() => null);
+    if (sr && sr.found) {
+      scrolledIntoView = sr.scrolled === true;
+      const loc2 = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
+      if (loc2 && loc2.found) loc = loc2;
+    }
   }
   await moveCursorFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
   const focused = await runInPage(tab.id, pibextFocusPage, locator, locator.frameId);
@@ -1114,6 +1316,7 @@ async function cmdFill(params) {
   const after = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
   return {
     uid,
+    scrolledIntoView,
     tag: focused.tag,
     type: focused.type,
     valueLength: after && typeof after.valueLength === 'number' ? after.valueLength : text.length,
@@ -1132,10 +1335,22 @@ async function cmdUpload(params) {
     throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
   }
   if (!res.isFile) {
-    throw extError(
-      'not_file_input',
-      `编号 ${uid} 不是文件控件（实际是 ${res.tag}${res.type ? ` type=${res.type}` : ''}），无法上传文件。请重新取快照，找到标为文件控件的元素再试。`,
-    );
+    // 非文件控件目标：走拖放分派（拖拽上传区常见形态），不触发原生选择器。
+    const dropped = await runInPage(tab.id, pibextDropPage, { cssPath: locator.cssPath, fileData }, locator.frameId);
+    if (!dropped || !dropped.found) {
+      throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
+    }
+    return {
+      uid,
+      mode: 'drop',
+      files: [
+        {
+          name: typeof fileData.filename === 'string' && fileData.filename ? fileData.filename : 'upload',
+          size: typeof fileData.size === 'number' ? fileData.size : 0,
+          type: typeof fileData.mimeType === 'string' ? fileData.mimeType : '',
+        },
+      ],
+    };
   }
   const files = L.summarizeFileSelection(res.files);
   if (!files.length) {
@@ -1144,7 +1359,7 @@ async function cmdUpload(params) {
       '赋值后文件控件为空：页面脚本可能接管了这个上传控件，赋值无效。请确认控件是原生文件输入，或改用页面上可见的上传方式。',
     );
   }
-  return { uid, files };
+  return { uid, mode: 'input', files };
 }
 
 async function cmdRead(params) {
@@ -1211,8 +1426,8 @@ async function cmdNavigate(params) {
   if (action === 'create') {
     // 免接管：为本作用域自动新建工作标签页（不抢焦点）、入组并记住，之后本对话动作默认作用于它。
     const tab = await chrome.tabs.create({ url, active: false });
-    const groupId = await ensureTabInWorkGroup(tab);
-    await setWorkTabRecord(scope, tab.id, groupId);
+    const groupId = await ensureTabInWorkGroup(tab, scope, params.botLabel);
+    await setWorkTabRecord(scope, tab.id, groupId, params.botLabel);
     await waitTabComplete(tab.id, 10000);
     const afterTab = await chrome.tabs.get(tab.id).catch(() => null);
     return {
@@ -1228,6 +1443,10 @@ async function cmdNavigate(params) {
   const before = tab.url || '';
   await chrome.tabs.update(tab.id, { url });
   await waitTabComplete(tab.id, 10000);
+  if (params.botLabel != null) {
+    const gid = await ensureTabInWorkGroup(tab, scope, params.botLabel).catch(() => null);
+    if (gid != null) await setWorkTabRecord(scope, tab.id, gid, params.botLabel);
+  }
   try {
     await chrome.storage.session.remove(uidmapKey(tab.id));
   } catch {
@@ -1396,7 +1615,7 @@ function ensureConnection() {
 async function takeoverActiveTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab) throw new Error('找不到当前活跃标签页。');
-  const groupId = await ensureTabInWorkGroup(tab);
+  const groupId = await ensureTabInWorkGroup(tab, 'default', null);
   await setWorkTabRecord('default', tab.id, groupId);
   return { tabId: tab.id, groupId, url: tab.url || '', title: tab.title || '' };
 }

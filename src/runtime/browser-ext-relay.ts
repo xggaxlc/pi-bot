@@ -37,6 +37,8 @@ export interface BrowserExtCallOptions {
   assetId?: string;
   /** 调用方对话作用域（扩展按此隔离工作标签页，平台注入、不可由模型伪造）。 */
   scope?: string;
+  /** 调用方 Bot 显示名（扩展做标签组标题，平台注入、不可由模型伪造）。 */
+  botLabel?: string;
 }
 
 export interface BrowserExtRelayOptions {
@@ -196,6 +198,8 @@ export class BrowserExtRelay {
     const { assetId, label } = conn;
     const wireParams: Record<string, unknown> = { ...params };
     if (options.scope !== undefined) wireParams.scope = options.scope;
+    if (typeof options.botLabel === 'string' && options.botLabel) wireParams.botLabel = options.botLabel;
+    else delete wireParams.botLabel;
     delete wireParams.assetId;
     this.seq += 1;
     const id = `cmd_${this.seq.toString(36)}_${randomBytes(6).toString('hex')}`;

@@ -349,3 +349,74 @@ test('plugin: browser_click returns structured browser_upload guidance when file
   assert.match(click.description, /文件选择/);
   assert.match(click.description, /browser_upload/);
 });
+
+test('plugin r8: hidden file input renders [文件控件][隐藏]; click notes auto-scroll', async () => {
+  const services = {
+    browserExtCall: async (input: { tool: string }) => {
+      if (input.tool === 'snapshot') {
+        return {
+          ok: true as const,
+          assetId: 'asset_test',
+          label: '测试资产',
+          result: {
+            url: 'http://example.test/up',
+            title: 'Up',
+            currentTabId: 1,
+            tabs: [],
+            elements: [
+              { uid: 'e1', tag: 'input', role: 'button', name: '传图', type: 'file', kind: 'file', fileHidden: true, accept: 'image/*', disabled: false, inViewport: false },
+              { uid: 'e2', tag: 'input', role: 'button', name: '可见文件口', type: 'file', kind: 'file', disabled: false, inViewport: true },
+            ],
+            totalElements: 2,
+            truncated: false,
+            consoleErrors: [],
+          },
+        };
+      }
+      return {
+        ok: true as const,
+        assetId: 'asset_test',
+        result: {
+          uid: 'e9',
+          scrolledIntoView: true,
+          changed: { urlBefore: 'http://example.test/up', urlAfter: 'http://example.test/up', urlChanged: false, textChanged: false },
+          newTextSnippet: '',
+        },
+      };
+    },
+  };
+  const plugin = createBrowserExtPlugin(services as never);
+  const snapshot = plugin.tools!.find((t) => t.name === 'browser_snapshot')!;
+  const snap = await snapshot.execute({}, { conversationId: 'dm:x' } as never, {} as never);
+  assert.equal(snap.isError, undefined, textOf(snap));
+  const snapText = textOf(snap);
+  assert.match(snapText, /\[文件控件 accept=image\/\*\] \[隐藏\]/);
+  assert.equal((snapText.match(/\[隐藏\]/g) || []).length, 1, '只有被藏起来的文件口带 [隐藏]');
+  const click = plugin.tools!.find((t) => t.name === 'browser_click')!;
+  const res = await click.execute({ uid: 'e9' }, { conversationId: 'dm:x' } as never, {} as never);
+  assert.equal(res.isError, undefined, textOf(res));
+  assert.match(textOf(res), /已自动滚动后操作/);
+});
+
+test('plugin r8: upload result wording switches for drop mode', async () => {
+  const wsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-r8-upload-'));
+  try {
+    fs.writeFileSync(path.join(wsRoot, 'up.txt'), 'abc');
+    const services = {
+      browserExtCall: async () => ({
+        ok: true as const,
+        assetId: 'asset_test',
+        result: { uid: 'e3', mode: 'drop', files: [{ name: 'up.txt', size: 3, type: 'text/plain' }] },
+      }),
+    };
+    const plugin = createBrowserExtPlugin(services as never);
+    const upload = plugin.tools!.find((t) => t.name === 'browser_upload')!;
+    const api = { conversationId: 'dm:x', env: { absolutePath: async () => ({ ok: true, value: wsRoot }) } };
+    const res = await upload.execute({ uid: 'e3', filePath: 'up.txt' }, api as never, {} as never);
+    assert.equal(res.isError, undefined, textOf(res));
+    assert.match(textOf(res), /通过拖放投放给元素 e3/);
+    assert.match(textOf(res), /页面回读：up\.txt（3 字节）/);
+  } finally {
+    fs.rmSync(wsRoot, { recursive: true, force: true });
+  }
+});

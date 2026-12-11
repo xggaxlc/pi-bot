@@ -241,7 +241,24 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
             // 不再按调用方 bot 绑定：任意 Bot 都能用已连接资产；对话 id 作扩展侧作用域。
             const params = input.params ?? {};
             const assetId = typeof params.assetId === 'string' ? params.assetId : undefined;
-            return deps.browserExt!.call(input.tool, params, { assetId, scope: input.conversationId });
+            // Bot 显示名（扩展标签组标题用）：由对话反查 botId 再取 bot 名，平台注入、覆盖模型自传值；取不到回退 botId，再不行留空由扩展回退默认标题。
+            let botLabel: string | undefined;
+            try {
+              const botId = deps.threads().botIdOf(input.conversationId);
+              botLabel = (botId ? deps.store.getBot(botId)?.name : undefined) || botId || undefined;
+            } catch {
+              // threads() 未就绪时走线程索引兜底
+            }
+            if (!botLabel) {
+              try {
+                const rows = await platform.listThreads();
+                const row = rows.find((r) => r.conversationId === input.conversationId);
+                if (row) botLabel = deps.store.getBot(row.botId)?.name || row.botId;
+              } catch {
+                // 取不到 Bot 名不阻断命令，扩展回退默认组标题
+              }
+            }
+            return deps.browserExt!.call(input.tool, params, { assetId, scope: input.conversationId, botLabel });
           },
         }
       : {}),
