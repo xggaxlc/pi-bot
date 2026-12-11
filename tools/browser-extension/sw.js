@@ -634,7 +634,7 @@ async function highlightFx(tabId, frameId, loc) {
     return;
   }
   setTimeout(() => {
-    runInPage(tabId, pibextCursorCleanupPage, { mode: 'ring' }, frameId).catch(() => {});
+    runInPage(tabId, pibextCursorCleanupPage, { mode: 'all' }, frameId).catch(() => {});
   }, 950);
 }
 
