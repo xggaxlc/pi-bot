@@ -1,7 +1,6 @@
-// popup：填 ws 地址 / botId / 配对 token 并保存，连接与状态全走 service worker。
+// popup：填 ws 地址 / 配对 token（兜底）并保存，连接与状态全走 service worker。
 (function () {
   const wsUrlEl = document.getElementById('wsUrl');
-  const botIdEl = document.getElementById('botId');
   const tokenEl = document.getElementById('token');
   const statusEl = document.getElementById('status');
   const tabInfoEl = document.getElementById('tabInfo');
@@ -15,7 +14,7 @@
     try {
       const res = await chrome.runtime.sendMessage({ type: 'pibot:status' });
       if (res && res.connected) {
-        setStatus(`已连接${res.botId ? `（Bot ${res.botId}）` : ''}`, true);
+        setStatus(`已连接${res.label ? `（${res.label}）` : res.assetId ? `（资产 ${res.assetId}）` : ''}`, true);
       } else if (res && res.connecting) {
         setStatus('连接中…（地址或 token 不对时会持续重试）', false);
       } else {
@@ -41,7 +40,6 @@
     await chrome.storage.local.set({
       'pibot:wsUrl': wsUrlEl.value.trim(),
       'pibot:token': tokenEl.value.trim(),
-      'pibot:botId': botIdEl.value.trim(),
     });
     await chrome.runtime.sendMessage({ type: 'pibot:connect' });
     setTimeout(refreshStatus, 700);
@@ -62,10 +60,9 @@
   });
 
   (async () => {
-    const s = await chrome.storage.local.get(['pibot:wsUrl', 'pibot:token', 'pibot:botId']);
+    const s = await chrome.storage.local.get(['pibot:wsUrl', 'pibot:token']);
     wsUrlEl.value = s['pibot:wsUrl'] || '';
     tokenEl.value = s['pibot:token'] || '';
-    botIdEl.value = s['pibot:botId'] || '';
     await refreshStatus();
     await showActiveTab();
   })();

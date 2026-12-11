@@ -3,7 +3,7 @@ import type { Duplex } from 'node:stream';
 import { randomBytes } from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { createLogger } from '../log.js';
-import { BrowserExtTokenStore, DEFAULT_PAIRING_TTL_MS } from './browser-ext-tokens.js';
+import { BrowserExtTokenStore, BROWSER_EXT_PAIRING_TTL_MS } from './browser-ext-tokens.js';
 
 const log = createLogger('browser-ext-relay');
 
@@ -14,13 +14,29 @@ export const BROWSER_EXT_WS_PATH = '/api/ext/ws';
 export const BROWSER_EXT_COMMAND_TIMEOUT_MS = 30_000;
 
 export type BrowserExtCallResult =
-  | { ok: true; botId: string; result: unknown }
-  | { ok: false; botId: string; code: string; message: string };
+  | { ok: true; assetId: string; label?: string; result: unknown }
+  | { ok: false; assetId?: string; code: string; message: string };
 
-export interface BrowserExtStatus {
-  botId: string;
+export interface BrowserExtAssetStatus {
+  assetId: string;
+  label: string;
   connected: boolean;
   connectedAt?: number;
+  createdAt: number;
+  lastSeenAt: number;
+  revoked: boolean;
+}
+
+export interface BrowserExtStatus {
+  assets: BrowserExtAssetStatus[];
+}
+
+export interface BrowserExtCallOptions {
+  timeoutMs?: number;
+  /** 指定浏览器资产；省略时仅当恰好一个资产连接才默认用它。 */
+  assetId?: string;
+  /** 调用方对话作用域（扩展按此隔离工作标签页，平台注入、不可由模型伪造）。 */
+  scope?: string;
 }
 
 export interface BrowserExtRelayOptions {
@@ -44,7 +60,8 @@ interface PendingCommand {
 
 interface BrowserExtConnection {
   ws: WebSocket;
-  botId: string;
+  assetId: string;
+  label: string;
   connectedAt: number;
   pending: Map<string, PendingCommand>;
 }
@@ -67,11 +84,12 @@ function rejectUpgrade(socket: Duplex, status: number, statusText: string, body:
 }
 
 /**
- * 浏览器扩展中继：一个 bot 至多一个活跃扩展连接（新连顶掉旧连），
- * 工具调用按调用方 botId 找到连接后下发 JSON 命令并等回执。
+ * 浏览器扩展中继：一个浏览器资产至多一个活跃扩展连接（新连顶掉旧连），
+ * 工具调用按资产路由下发 JSON 命令并等回执；调用方 Bot 不再被绑定限制，
+ * 任意 Bot 都能用已连接资产（多资产时须用 assetId 指定）。
  *
  * 协议（扩展侧实现见 `tools/browser-extension/`）：
- * - 连接：`GET /api/ext/ws?token=<配对 token>&botId=<可选自报>`
+ * - 连接：`GET /api/ext/ws?token=<资产 token>`
  * - 服务端 → 扩展：`{kind:'command', id, tool, params}`
  * - 扩展 → 服务端：`{kind:'result', id, ok:true, result}` 或 `{kind:'result', id, ok:false, error:{code,message}}`
  */
@@ -89,54 +107,119 @@ export class BrowserExtRelay {
     this.now = options.now ?? (() => Date.now());
   }
 
-  mintToken(botId: string, ttlMs: number = DEFAULT_PAIRING_TTL_MS): { token: string; botId: string; expiresAt: number } {
-    return this.tokens.mint(botId, ttlMs);
+  mintAsset(label?: string): { token: string; assetId: string; label: string } {
+    return this.tokens.mintAsset(label);
   }
 
-  status(botId: string): BrowserExtStatus {
-    const conn = this.connections.get(botId);
-    if (!conn) return { botId, connected: false };
-    return { botId, connected: true, connectedAt: conn.connectedAt };
+  mintPairing(label?: string, ttlMs: number = BROWSER_EXT_PAIRING_TTL_MS): { token: string; assetId: string; label: string; expiresAt: number } {
+    return this.tokens.mintPairing(label, ttlMs);
+  }
+
+  /** 撤销资产：token 立即失效，现有连接同步断开。 */
+  revokeAsset(assetId: string): boolean {
+    const revoked = this.tokens.revoke(assetId);
+    if (!revoked) return false;
+    const conn = this.connections.get(assetId);
+    if (conn) {
+      this.failPending(conn, 'revoked', '该浏览器资产已被撤销，连接已断开。');
+      try {
+        conn.ws.close(4403, 'asset revoked');
+      } catch {
+        // ignore
+      }
+    }
+    return true;
+  }
+
+  status(): BrowserExtStatus {
+    const assets: BrowserExtAssetStatus[] = this.tokens.list().map((a) => {
+      const conn = this.connections.get(a.assetId);
+      return {
+        assetId: a.assetId,
+        label: a.label,
+        connected: !!conn && a.revokedAt == null,
+        connectedAt: conn?.connectedAt,
+        createdAt: a.createdAt,
+        lastSeenAt: a.lastSeenAt,
+        revoked: a.revokedAt != null,
+      };
+    });
+    return { assets };
+  }
+
+  private openConnections(): BrowserExtConnection[] {
+    return [...this.connections.values()].filter((c) => c.ws.readyState === c.ws.OPEN);
+  }
+
+  private describeAssets(conns: BrowserExtConnection[]): string {
+    return conns.map((c) => `${c.assetId}「${c.label}」`).join('、');
   }
 
   async call(
-    botId: string,
     tool: string,
     params: Record<string, unknown> = {},
-    options: { timeoutMs?: number } = {},
+    options: BrowserExtCallOptions = {},
   ): Promise<BrowserExtCallResult> {
-    const conn = this.connections.get(botId);
-    if (!conn || conn.ws.readyState !== conn.ws.OPEN) {
-      return {
-        ok: false,
-        botId,
-        code: 'not_connected',
-        message: `浏览器扩展未连接（Bot ${botId}），请在 Chrome 扩展弹窗里连接后重试。`,
-      };
+    const wanted = typeof options.assetId === 'string' ? options.assetId.trim() : '';
+    let conn: BrowserExtConnection | undefined;
+    if (wanted) {
+      conn = this.connections.get(wanted);
+      if (!conn || conn.ws.readyState !== conn.ws.OPEN) {
+        const open = this.openConnections();
+        return {
+          ok: false,
+          assetId: wanted,
+          code: 'asset_not_connected',
+          message: open.length
+            ? `浏览器资产 ${wanted} 未连接（当前已连接：${this.describeAssets(open)}）。`
+            : `浏览器资产 ${wanted} 未连接，且当前没有任何浏览器资产在线。请在平台网页点「连接此浏览器」完成配对。`,
+        };
+      }
+    } else {
+      const open = this.openConnections();
+      if (open.length === 0) {
+        return {
+          ok: false,
+          code: 'not_connected',
+          message: '浏览器扩展未连接：请在平台网页里点「连接此浏览器」完成配对（或打开扩展弹窗确认已连接），然后重试。',
+        };
+      }
+      if (open.length > 1) {
+        return {
+          ok: false,
+          code: 'multiple_assets',
+          message: `有多个浏览器资产已连接，请指定 assetId 后重试：${this.describeAssets(open)}。`,
+        };
+      }
+      conn = open[0];
     }
+    const { assetId, label } = conn;
+    const wireParams: Record<string, unknown> = { ...params };
+    if (options.scope !== undefined) wireParams.scope = options.scope;
+    delete wireParams.assetId;
     this.seq += 1;
     const id = `cmd_${this.seq.toString(36)}_${randomBytes(6).toString('hex')}`;
     const timeoutMs = options.timeoutMs ?? this.commandTimeoutMs;
     return new Promise<BrowserExtCallResult>((resolve) => {
       const timer = setTimeout(() => {
-        conn.pending.delete(id);
+        conn!.pending.delete(id);
         resolve({
           ok: false,
-          botId,
+          assetId,
           code: 'timeout',
           message: `浏览器扩展在 ${Math.round(timeoutMs / 1000)} 秒内没有返回 ${tool} 的结果（可能页面已导航或扩展被挂起），请重新取快照后再试。`,
         });
       }, timeoutMs);
       timer.unref?.();
-      conn.pending.set(id, { tool, resolve, timer });
+      conn!.pending.set(id, { tool, resolve, timer });
       try {
-        conn.ws.send(JSON.stringify({ kind: 'command', id, tool, params }));
+        conn!.ws.send(JSON.stringify({ kind: 'command', id, tool, params: wireParams }));
       } catch (err) {
-        conn.pending.delete(id);
+        conn!.pending.delete(id);
         clearTimeout(timer);
         resolve({
           ok: false,
-          botId,
+          assetId,
           code: 'send_failed',
           message: `向浏览器扩展下发 ${tool} 命令失败：${err instanceof Error ? err.message : String(err)}`,
         });
@@ -160,10 +243,9 @@ export class BrowserExtRelay {
       if (url.pathname !== BROWSER_EXT_WS_PATH) return;
 
       const token = url.searchParams.get('token') ?? '';
-      const claimedBotId = url.searchParams.get('botId') ?? undefined;
-      const verdict = this.tokens.verify(token, claimedBotId);
+      const verdict = this.tokens.verify(token);
       if (!verdict.ok) {
-        const status = verdict.code === 'bad_token' ? 401 : 403;
+        const status = verdict.code === 'revoked' ? 403 : 401;
         log.warn(`rejected browser-ext WebSocket upgrade (${verdict.code})`);
         rejectUpgrade(socket, status, status === 401 ? 'Unauthorized' : 'Forbidden', {
           error: verdict.message,
@@ -173,7 +255,7 @@ export class BrowserExtRelay {
       }
 
       wss.handleUpgrade(req, socket, head, (ws) => {
-        this.registerConnection(ws, verdict.botId);
+        this.registerConnection(ws, verdict.assetId, verdict.label);
       });
     };
 
@@ -205,8 +287,8 @@ export class BrowserExtRelay {
     }
   }
 
-  private registerConnection(ws: WebSocket, botId: string): void {
-    const previous = this.connections.get(botId);
+  private registerConnection(ws: WebSocket, assetId: string, label: string): void {
+    const previous = this.connections.get(assetId);
     if (previous && previous.ws !== ws) {
       this.failPending(previous, 'replaced', '浏览器扩展连接已被新的连接顶替。');
       try {
@@ -215,9 +297,9 @@ export class BrowserExtRelay {
         // ignore
       }
     }
-    const conn: BrowserExtConnection = { ws, botId, connectedAt: this.now(), pending: new Map() };
-    this.connections.set(botId, conn);
-    log.info(`browser extension connected for bot ${botId}`);
+    const conn: BrowserExtConnection = { ws, assetId, label, connectedAt: this.now(), pending: new Map() };
+    this.connections.set(assetId, conn);
+    log.info(`browser extension connected for asset ${assetId} (${label})`);
 
     ws.on('message', (data) => {
       let parsed: { kind?: string; id?: string; ok?: boolean; result?: unknown; error?: { code?: string; message?: string } };
@@ -234,11 +316,11 @@ export class BrowserExtRelay {
       conn.pending.delete(parsed.id);
       clearTimeout(pending.timer);
       if (parsed.ok === true) {
-        pending.resolve({ ok: true, botId, result: parsed.result });
+        pending.resolve({ ok: true, assetId, label, result: parsed.result });
       } else {
         pending.resolve({
           ok: false,
-          botId,
+          assetId,
           code: parsed.error?.code || 'extension_error',
           message: parsed.error?.message || `浏览器扩展执行 ${pending.tool} 失败（无详情）。`,
         });
@@ -246,17 +328,17 @@ export class BrowserExtRelay {
     });
 
     const cleanup = () => {
-      if (this.connections.get(botId) === conn) this.connections.delete(botId);
+      if (this.connections.get(assetId) === conn) this.connections.delete(assetId);
       this.failPending(conn, 'disconnected', '浏览器扩展连接已断开。');
     };
     ws.once('close', cleanup);
     ws.once('error', (err) => {
-      log.warn(`browser extension connection error for bot ${botId}`, err);
+      log.warn(`browser extension connection error for asset ${assetId}`, err);
       cleanup();
     });
 
     try {
-      ws.send(JSON.stringify({ kind: 'welcome', botId, serverTime: this.now() }));
+      ws.send(JSON.stringify({ kind: 'welcome', assetId, label, serverTime: this.now() }));
     } catch {
       // ignore：对端马上会触发 close 清理
     }
@@ -267,7 +349,7 @@ export class BrowserExtRelay {
       clearTimeout(pending.timer);
       pending.resolve({
         ok: false,
-        botId: conn.botId,
+        assetId: conn.assetId,
         code,
         message: code === 'replaced' ? message : `${message}（命令 ${pending.tool} 未能执行）`,
       });

@@ -412,7 +412,7 @@ const desktopService = new DesktopService();
 registerDesktop(app, desktopService);
 
 // 浏览器扩展：配对 token 铸造 / 状态查询（HTTP 面）；WS 中继在 listen 后 attach 到同一台 http server。
-registerBrowserExt(app, { relay: platform.browserExt, store: platform.store });
+registerBrowserExt(app, { relay: platform.browserExt });
 
 // /api/security 属于设置屏，随 registerSettings 注册（src/routes/settings.ts）
 

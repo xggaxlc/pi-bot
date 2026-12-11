@@ -52,7 +52,7 @@ async function callBrowser(
       message: res.code === 'extension_error' ? `浏览器扩展执行失败：${res.message}` : res.message,
     };
   }
-  return { ok: true, result: asRecord(res.result) };
+  return { ok: true, result: { ...asRecord(res.result), _assetId: res.assetId, _assetLabel: res.label } };
 }
 
 function tabLine(tab: Record<string, unknown>): string {
@@ -80,6 +80,9 @@ function formatSnapshot(result: Record<string, unknown>): ToolExecutionResult {
     `页面：${oneLine(asString(result.title), 120)} ${oneLine(url, 300)}`,
     `当前标签页 tabId=${String(result.currentTabId ?? '?')}`,
   ];
+  if (asString(result._assetId)) {
+    lines.push(`浏览器资产：${asString(result._assetLabel) || '?'} (${asString(result._assetId)})`);
+  }
   if (tabs.length > 0) {
     lines.push('标签组内标签页：', ...tabs.map(tabLine));
   }
@@ -121,16 +124,19 @@ function formatChangeSummary(verb: string, result: Record<string, unknown>): Too
 }
 
 export function createBrowserExtPlugin(services: PluginServices) {
-  const tabIdParam = opt(num({ description: '可选。标签页 ID；省略时用当前连接标签组内的活跃标签页。' }));
+  const tabIdParam = opt(num({ description: '可选。标签页 ID；省略时用本对话的工作标签页。' }));
+  const assetIdParam = opt(
+    str({ description: '可选。浏览器资产 ID，多个资产连接时指定（见快照中的资产标识或报错列出的可选资产）；省略时用唯一已连接资产。' }),
+  );
 
   const snapshotTool = defineTool({
     name: 'browser_snapshot',
     deferred: true,
     description: renderPrompt('tools/browser_snapshot'),
-    parameters: obj({ tabId: tabIdParam }),
+    parameters: obj({ tabId: tabIdParam, assetId: assetIdParam }),
     execute: async (rawArgs, api) => {
-      const args = (rawArgs ?? {}) as { tabId?: number };
-      const res = await callBrowser(services, api, 'snapshot', { tabId: args.tabId });
+      const args = (rawArgs ?? {}) as { tabId?: number; assetId?: string };
+      const res = await callBrowser(services, api, 'snapshot', { tabId: args.tabId, assetId: args.assetId });
       return res.ok ? formatSnapshot(res.result) : errorResult(res.message);
     },
   });
@@ -142,11 +148,12 @@ export function createBrowserExtPlugin(services: PluginServices) {
     parameters: obj({
       uid: str({ description: '快照返回的元素 uid（仅当次快照内有效）。' }),
       tabId: tabIdParam,
+      assetId: assetIdParam,
     }),
     execute: async (rawArgs, api) => {
-      const args = (rawArgs ?? {}) as { uid?: string; tabId?: number };
+      const args = (rawArgs ?? {}) as { uid?: string; tabId?: number; assetId?: string };
       if (!args.uid) return errorResult('browser_click 缺少 uid：先取快照拿到元素 uid 再点。');
-      const res = await callBrowser(services, api, 'click', { uid: args.uid, tabId: args.tabId });
+      const res = await callBrowser(services, api, 'click', { uid: args.uid, tabId: args.tabId, assetId: args.assetId });
       return res.ok ? formatChangeSummary(`已点击 ${args.uid}`, res.result) : errorResult(res.message);
     },
   });
@@ -159,11 +166,12 @@ export function createBrowserExtPlugin(services: PluginServices) {
       uid: str({ description: '快照返回的元素 uid（仅当次快照内有效）。' }),
       text: str({ description: '要填进该输入框的文本（整段替换）。密码框会被扩展直接拒绝，不回显已填内容。' }),
       tabId: tabIdParam,
+      assetId: assetIdParam,
     }),
     execute: async (rawArgs, api) => {
-      const args = (rawArgs ?? {}) as { uid?: string; text?: string; tabId?: number };
+      const args = (rawArgs ?? {}) as { uid?: string; text?: string; tabId?: number; assetId?: string };
       if (!args.uid) return errorResult('browser_fill 缺少 uid：先取快照拿到元素 uid 再填。');
-      const res = await callBrowser(services, api, 'fill', { uid: args.uid, text: args.text ?? '', tabId: args.tabId });
+      const res = await callBrowser(services, api, 'fill', { uid: args.uid, text: args.text ?? '', tabId: args.tabId, assetId: args.assetId });
       if (!res.ok) return errorResult(res.message);
       const r = res.result;
       return {
@@ -184,10 +192,11 @@ export function createBrowserExtPlugin(services: PluginServices) {
     parameters: obj({
       uid: opt(str({ description: '快照返回的元素 uid；省略时读取当前页可见区域文本。' })),
       tabId: tabIdParam,
+      assetId: assetIdParam,
     }),
     execute: async (rawArgs, api) => {
-      const args = (rawArgs ?? {}) as { uid?: string; tabId?: number };
-      const res = await callBrowser(services, api, 'read', { uid: args.uid, tabId: args.tabId });
+      const args = (rawArgs ?? {}) as { uid?: string; tabId?: number; assetId?: string };
+      const res = await callBrowser(services, api, 'read', { uid: args.uid, tabId: args.tabId, assetId: args.assetId });
       if (!res.ok) return errorResult(res.message);
       const text = asString(res.result.text).slice(0, MAX_PAGE_TEXT_CHARS);
       const truncated = res.result.truncated === true || asString(res.result.text).length > MAX_PAGE_TEXT_CHARS;
@@ -212,14 +221,16 @@ export function createBrowserExtPlugin(services: PluginServices) {
       direction: opt(str({ description: '可选。up / down，配合 amount 滚动页面；与 uid 二选一。' })),
       amount: opt(num({ description: '可选。滚动像素数，默认 600。' })),
       tabId: tabIdParam,
+      assetId: assetIdParam,
     }),
     execute: async (rawArgs, api) => {
-      const args = (rawArgs ?? {}) as { uid?: string; direction?: string; amount?: number; tabId?: number };
+      const args = (rawArgs ?? {}) as { uid?: string; direction?: string; amount?: number; tabId?: number; assetId?: string };
       const res = await callBrowser(services, api, 'scroll', {
         uid: args.uid,
         direction: args.direction,
         amount: args.amount,
         tabId: args.tabId,
+        assetId: args.assetId,
       });
       if (!res.ok) return errorResult(res.message);
       return {
@@ -235,12 +246,13 @@ export function createBrowserExtPlugin(services: PluginServices) {
     parameters: obj({
       url: str({ description: '要打开的网址，必须是 http:// 或 https:// 开头。' }),
       tabId: tabIdParam,
+      assetId: assetIdParam,
     }),
     execute: async (rawArgs, api) => {
-      const args = (rawArgs ?? {}) as { url?: string; tabId?: number };
+      const args = (rawArgs ?? {}) as { url?: string; tabId?: number; assetId?: string };
       const url = (args.url ?? '').trim();
       if (!/^https?:\/\//i.test(url)) return errorResult('browser_navigate 只支持 http:// 或 https:// 地址。');
-      const res = await callBrowser(services, api, 'navigate', { url, tabId: args.tabId });
+      const res = await callBrowser(services, api, 'navigate', { url, tabId: args.tabId, assetId: args.assetId });
       if (!res.ok) return errorResult(res.message);
       const after = asString(res.result.urlAfter) || url;
       return {
@@ -259,10 +271,10 @@ export function createBrowserExtPlugin(services: PluginServices) {
     name: 'browser_screenshot',
     deferred: true,
     description: renderPrompt('tools/browser_screenshot'),
-    parameters: obj({ tabId: tabIdParam }),
+    parameters: obj({ tabId: tabIdParam, assetId: assetIdParam }),
     execute: async (rawArgs, api) => {
-      const args = (rawArgs ?? {}) as { tabId?: number };
-      const res = await callBrowser(services, api, 'screenshot', { tabId: args.tabId });
+      const args = (rawArgs ?? {}) as { tabId?: number; assetId?: string };
+      const res = await callBrowser(services, api, 'screenshot', { tabId: args.tabId, assetId: args.assetId });
       if (!res.ok) return errorResult(res.message);
       const data = asString(res.result.data);
       if (!data) return errorResult('浏览器扩展未返回截图数据。');

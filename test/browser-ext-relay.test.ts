@@ -22,14 +22,14 @@ type Command = { kind: string; id: string; tool: string; params: Record<string, 
 interface FakeExtension {
   ws: WebSocket;
   received: Command[];
-  welcome: { kind: string; botId: string };
+  welcome: { kind: string; assetId: string; label: string };
   closed: Promise<{ code: number; reason: string }>;
   close: () => void;
 }
 
 function connectFakeExtension(
   url: string,
-  onCommand: (cmd: Command, reply: (result: unknown) => void) => void,
+  onCommand: (cmd: Command, reply: (result: unknown) => void, replyError: (code: string, message: string) => void) => void,
 ): Promise<FakeExtension> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
@@ -44,7 +44,7 @@ function connectFakeExtension(
     });
     ws.once('close', (code: number, reason: Buffer) => resolveClosed({ code, reason: reason.toString('utf8') }));
     ws.on('message', (raw) => {
-      const msg = JSON.parse(String(raw)) as Command & { botId?: string };
+      const msg = JSON.parse(String(raw)) as Command & { assetId?: string; label?: string };
       if (msg.kind === 'welcome') {
         if (!settled) {
           settled = true;
@@ -52,7 +52,7 @@ function connectFakeExtension(
           resolve({
             ws,
             received,
-            welcome: { kind: msg.kind, botId: msg.botId ?? '' },
+            welcome: { kind: msg.kind, assetId: msg.assetId ?? '', label: msg.label ?? '' },
             closed,
             close: () => ws.close(),
           });
@@ -61,8 +61,10 @@ function connectFakeExtension(
       }
       if (msg.kind === 'command') {
         received.push(msg);
-        onCommand(msg, (result) =>
-          ws.send(JSON.stringify({ kind: 'result', id: msg.id, ok: true, result })),
+        onCommand(
+          msg,
+          (result) => ws.send(JSON.stringify({ kind: 'result', id: msg.id, ok: true, result })),
+          (code, message) => ws.send(JSON.stringify({ kind: 'result', id: msg.id, ok: false, error: { code, message } })),
         );
       }
     });
@@ -76,152 +78,182 @@ function connectFakeExtension(
   });
 }
 
-async function startRelay(botId = 'bot-a') {
+async function startRelay() {
   const tokensFile = path.join(dataDir, `tokens-${Math.random().toString(36).slice(2)}.json`);
   const relay = new BrowserExtRelay({ tokensFile });
   const server = http.createServer();
   const detach = relay.attach(server);
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   const port = (server.address() as { port: number }).port;
-  const minted = relay.mintToken(botId);
   const wsBase = `ws://127.0.0.1:${port}/api/ext/ws`;
   const close = async () => {
     await detach();
     await new Promise<void>((r) => server.close(() => r()));
   };
-  return { relay, server, port, wsBase, token: minted.token, botId, tokensFile, close };
+  return { relay, server, port, wsBase, tokensFile, close };
 }
 
-test('token store: mint/verify roundtrip, disk holds only hash, wrong/expired/mismatched rejected', () => {
-  const store = new BrowserExtTokenStore(path.join(dataDir, 'store-test.json'));
-  const minted = store.mint('bot-x', 60_000);
-  assert.ok(minted.token.startsWith('pbt_'));
-  const onDisk = fs.readFileSync(path.join(dataDir, 'store-test.json'), 'utf8');
-  assert.equal(onDisk.includes(minted.token), false, '明文 token 不得落盘');
-  assert.equal(store.verify(minted.token).ok, true);
-  assert.equal(store.verify(minted.token, 'bot-x').ok, true);
-  assert.deepEqual(store.verify('pbt_wrong'), { ok: false, code: 'bad_token', message: '配对 token 无效' });
-  const mismatch = store.verify(minted.token, 'bot-y');
-  assert.equal(mismatch.ok, false);
-  if (!mismatch.ok) assert.equal(mismatch.code, 'bot_mismatch');
-  const expired = store.mint('bot-x', -1000);
-  const expiredVerdict = store.verify(expired.token);
-  assert.equal(expiredVerdict.ok, false);
-  if (!expiredVerdict.ok) assert.equal(expiredVerdict.code, 'expired');
+const echoOk = (_cmd: Command, reply: (r: unknown) => void) => reply({ done: true });
+
+test('token store: asset mint/verify roundtrip, disk holds only hash, bad/revoked rejected', () => {
+  const file = path.join(dataDir, `store-${Math.random().toString(36).slice(2)}.json`);
+  const store = new BrowserExtTokenStore(file);
+  const minted = store.mintAsset('我的 Mac');
+  assert.match(minted.assetId, /^asset_/);
+  assert.equal(minted.label, '我的 Mac');
+  const verdict = store.verify(minted.token);
+  assert.deepEqual(verdict, { ok: true, assetId: minted.assetId, label: '我的 Mac' });
+  const disk = fs.readFileSync(file, 'utf8');
+  assert.equal(disk.includes(minted.token), false, '磁盘不得含明文 token');
+  assert.equal(store.verify('pbt_wrong').ok, false);
+  assert.equal(store.revoke(minted.assetId), true);
+  const afterRevoke = store.verify(minted.token);
+  assert.equal(afterRevoke.ok, false);
+  if (!afterRevoke.ok) assert.equal(afterRevoke.code, 'revoked');
+  assert.equal(store.revoke('asset_missing'), false);
 });
 
-test('relay: valid token connects, welcome carries botId, command roundtrip works', async () => {
-  const env = await startRelay();
-  try {
-    const ext = await connectFakeExtension(
-      `${env.wsBase}?token=${env.token}&botId=${env.botId}`,
-      (cmd, reply) => reply({ url: 'http://example.test/', gotTool: cmd.tool, gotParams: cmd.params }),
-    );
-    assert.equal(ext.welcome.botId, 'bot-a');
-    assert.equal(env.relay.status('bot-a').connected, true);
+test('token store: one-time pairing token expires unconsumed, and stays valid after consumption', () => {
+  const file = path.join(dataDir, `pairing-${Math.random().toString(36).slice(2)}.json`);
+  let now = 1_700_000_000_000;
+  const store = new BrowserExtTokenStore(file, () => now);
+  const stale = store.mintPairing('网页一键配对', 1000);
+  now += 2000;
+  const expired = store.verify(stale.token);
+  assert.equal(expired.ok, false);
+  assert.equal(expired.ok === false && expired.code, 'expired');
 
-    const res = await env.relay.call('bot-a', 'snapshot', { tabId: 7 });
-    assert.equal(res.ok, true);
-    if (res.ok) {
-      const result = res.result as { gotTool: string; gotParams: { tabId: number } };
-      assert.equal(result.gotTool, 'snapshot');
-      assert.equal(result.gotParams.tabId, 7);
-    }
-    assert.equal(ext.received.length, 1);
-    ext.close();
-  } finally {
-    await env.close();
-  }
+  const fresh = store.mintPairing('网页一键配对', 1000);
+  assert.equal(store.verify(fresh.token).ok, true, '窗口内首次使用应通过并消费');
+  now += 60_000;
+  assert.equal(store.verify(fresh.token).ok, true, '消费后按长期资产 token 使用，不再受配对窗口限制');
+  const record = store.list().find((a) => a.assetId === fresh.assetId);
+  assert.ok(record?.consumedAt, '应记录消费时间');
+  assert.equal(record?.pairingExpiresAt, undefined);
 });
 
-test('relay: bad token and bot mismatch are rejected at upgrade', async () => {
+test('relay: valid token connects, welcome carries assetId/label, command roundtrip, scope injected', async () => {
   const env = await startRelay();
-  try {
-    const attempt = (qs: string) =>
-      new Promise<number>((resolve) => {
-        const ws = new WebSocket(`${env.wsBase}?${qs}`);
-        ws.once('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
-        ws.once('error', () => resolve(-1));
-        ws.once('open', () => {
-          ws.close();
-          resolve(200);
-        });
-      });
-    assert.equal(await attempt('token=pbt_nope&botId=bot-a'), 401);
-    assert.equal(await attempt(`token=${env.token}&botId=bot-other`), 403);
-    assert.equal(env.relay.status('bot-a').connected, false);
-  } finally {
-    await env.close();
+  const minted = env.relay.mintAsset('测试浏览器');
+  const ext = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, echoOk);
+  assert.equal(ext.welcome.assetId, minted.assetId);
+  assert.equal(ext.welcome.label, '测试浏览器');
+  const res = await env.relay.call('snapshot', { scope: 'model-forged' }, { scope: 'dm:conv-1' });
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.equal(res.assetId, minted.assetId);
+    assert.deepEqual(res.result, { done: true });
   }
+  assert.equal(ext.received.length, 1);
+  assert.equal(ext.received[0]!.params.scope, 'dm:conv-1', '平台注入的作用域应覆盖模型传入值');
+  const status = env.relay.status();
+  assert.equal(status.assets.length, 1);
+  assert.equal(status.assets[0]!.connected, true);
+  assert.equal(status.assets[0]!.label, '测试浏览器');
+  ext.close();
+  await env.close();
+});
+
+test('relay: bad token rejected at upgrade; revoked asset rejected and kicks live connection', async () => {
+  const env = await startRelay();
+  await assert.rejects(
+    connectFakeExtension(`${env.wsBase}?token=pbt_nope`, echoOk),
+    /401|Unexpected/,
+  );
+  const minted = env.relay.mintAsset('将被撤销');
+  const ext = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, echoOk);
+  assert.equal(env.relay.revokeAsset(minted.assetId), true);
+  const closed = await ext.closed;
+  assert.equal(closed.code, 4403);
+  await assert.rejects(
+    connectFakeExtension(`${env.wsBase}?token=${minted.token}`, echoOk),
+    /403|Unexpected/,
+  );
+  const status = env.relay.status();
+  assert.equal(status.assets.find((a) => a.assetId === minted.assetId)?.revoked, true);
+  assert.equal(status.assets.find((a) => a.assetId === minted.assetId)?.connected, false);
+  await env.close();
+});
+
+test('relay: routing — multiple assets need explicit assetId; unknown asset errors human-readably', async () => {
+  const env = await startRelay();
+  const a = env.relay.mintAsset('资产 A');
+  const b = env.relay.mintAsset('资产 B');
+  const extA = await connectFakeExtension(`${env.wsBase}?token=${a.token}`, echoOk);
+  const extB = await connectFakeExtension(`${env.wsBase}?token=${b.token}`, echoOk);
+
+  const ambiguous = await env.relay.call('snapshot', {});
+  assert.equal(ambiguous.ok, false);
+  if (!ambiguous.ok) {
+    assert.equal(ambiguous.code, 'multiple_assets');
+    assert.match(ambiguous.message, new RegExp(a.assetId));
+    assert.match(ambiguous.message, new RegExp(b.assetId));
+    assert.match(ambiguous.message, /资产 A/);
+  }
+
+  const routed = await env.relay.call('snapshot', {}, { assetId: b.assetId });
+  assert.equal(routed.ok, true);
+  assert.equal(extA.received.length, 0, '未指定时不应误发给 A');
+  assert.equal(extB.received.length, 1);
+
+  const unknown = await env.relay.call('snapshot', {}, { assetId: 'asset_missing' });
+  assert.equal(unknown.ok, false);
+  if (!unknown.ok) {
+    assert.equal(unknown.code, 'asset_not_connected');
+    assert.match(unknown.message, /当前已连接/);
+  }
+  extA.close();
+  extB.close();
+  await env.close();
 });
 
 test('relay: not-connected error is human-readable; extension error surfaces; timeout fires', async () => {
   const env = await startRelay();
-  try {
-    const notConn = await env.relay.call('bot-a', 'snapshot');
-    assert.equal(notConn.ok, false);
-    if (!notConn.ok) {
-      assert.equal(notConn.code, 'not_connected');
-      assert.match(notConn.message, /浏览器扩展未连接/);
-      assert.match(notConn.message, /扩展弹窗里连接/);
-    }
-
-    const ext = await connectFakeExtension(`${env.wsBase}?token=${env.token}&botId=bot-a`, (cmd, reply) => {
-      if (cmd.tool === 'click') {
-        ext.ws.send(JSON.stringify({ kind: 'result', id: cmd.id, ok: false, error: { code: 'stale_uid', message: 'uid 已失效' } }));
-      }
-      // snapshot 不回，故意触发超时
-      void reply;
-    });
-
-    const failed = await env.relay.call('bot-a', 'click', { uid: 'e1' });
-    assert.equal(failed.ok, false);
-    if (!failed.ok) {
-      assert.equal(failed.code, 'stale_uid');
-      assert.equal(failed.message, 'uid 已失效');
-    }
-
-    const timed = await env.relay.call('bot-a', 'snapshot', {}, { timeoutMs: 150 });
-    assert.equal(timed.ok, false);
-    if (!timed.ok) {
-      assert.equal(timed.code, 'timeout');
-      assert.match(timed.message, /重新取快照/);
-    }
-    ext.close();
-  } finally {
-    await env.close();
+  const none = await env.relay.call('snapshot', {});
+  assert.equal(none.ok, false);
+  if (!none.ok) {
+    assert.equal(none.code, 'not_connected');
+    assert.match(none.message, /连接此浏览器/);
   }
+  const minted = env.relay.mintAsset('会回错误');
+  const ext = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, (cmd, reply, replyError) => {
+    if (cmd.tool === 'snapshot') replyError('stale_uid', 'uid e9 已失效，请重新取快照');
+    // click 不回执，用于超时断言
+  });
+  const failed = await env.relay.call('snapshot', {});
+  assert.equal(failed.ok, false);
+  if (!failed.ok) {
+    assert.equal(failed.code, 'stale_uid');
+    assert.match(failed.message, /重新取快照/);
+  }
+  const timed = await env.relay.call('click', { uid: 'e1' }, { timeoutMs: 150 });
+  assert.equal(timed.ok, false);
+  if (!timed.ok) {
+    assert.equal(timed.code, 'timeout');
+    assert.match(timed.message, /重新取快照/);
+  }
+  ext.close();
+  await env.close();
 });
 
 test('relay: a newer connection replaces the old one; disconnect fails pending commands', async () => {
   const env = await startRelay();
-  try {
-    const first = await connectFakeExtension(`${env.wsBase}?token=${env.token}&botId=bot-a`, (_cmd, reply) =>
-      reply({ from: 'first' }),
-    );
-    const second = await connectFakeExtension(`${env.wsBase}?token=${env.token}&botId=bot-a`, (cmd, reply) => {
-      // navigate 故意不回，等断开时由 pending 失败路径收尾
-      if (cmd.tool === 'read') reply({ from: 'second', tool: cmd.tool });
-    });
-    const replaced = await first.closed;
-    assert.equal(replaced.code, 4001);
+  const minted = env.relay.mintAsset('会被顶替');
+  const first = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, echoOk);
+  const second = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, echoOk);
+  const closedFirst = await first.closed;
+  assert.equal(closedFirst.code, 4001);
+  assert.equal(env.relay.status().assets[0]!.connected, true);
 
-    const res = await env.relay.call('bot-a', 'read', {});
-    assert.equal(res.ok, true);
-    if (res.ok) assert.equal((res.result as { from: string }).from, 'second');
-    assert.equal(second.received.length, 1);
-
-    // 不回的命令在连接断开时应立刻失败，而不是等到超时
-    const pending = env.relay.call('bot-a', 'navigate', { url: 'http://example.test/' }, { timeoutMs: 10_000 });
-    // 给命令一点时间发出去再断开
-    await new Promise((r) => setTimeout(r, 30));
-    second.close();
-    const settled = await pending;
-    assert.equal(settled.ok, false);
-    if (!settled.ok) assert.equal(settled.code, 'disconnected');
-    await second.closed;
-    assert.equal(env.relay.status('bot-a').connected, false);
-  } finally {
-    await env.close();
-  }
+  const silent = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, (_cmd, _reply) => {});
+  assert.equal((await second.closed).code, 4001);
+  const pendingCall = env.relay.call('snapshot', {});
+  silent.close();
+  const settled = await pendingCall;
+  assert.equal(settled.ok, false);
+  if (!settled.ok) assert.equal(settled.code, 'disconnected');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(env.relay.status().assets[0]!.connected, false);
+  silent.ws.terminate();
+  await env.close();
 });
