@@ -168,12 +168,32 @@ function pibextLocatePage(locator) {
   el.scrollIntoView({ block: 'center', inline: 'center' });
   const r = el.getBoundingClientRect();
   const type = el.tagName === 'INPUT' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
+  // 父框架偏移：定位跑在本元素所属框架里，debugger 的 Input 事件却按顶层框架坐标投递；
+  // 逐层累加 frameElement 的位置得到顶层坐标（x/y），框架内坐标另存 frameX/frameY 供光标动画用。
+  // 跨域父框架访问 frameElement 会被拒，偏移停在已累加部分（点击可能落偏，填写/读取不受影响）。
+  let parentOffsetX = 0;
+  let parentOffsetY = 0;
+  try {
+    let cur = window;
+    while (cur !== cur.top && cur.frameElement) {
+      const fr = cur.frameElement.getBoundingClientRect();
+      parentOffsetX += fr.left;
+      parentOffsetY += fr.top;
+      cur = cur.parent;
+    }
+  } catch {
+    // ignore
+  }
+  const frameX = r.left + r.width / 2;
+  const frameY = r.top + r.height / 2;
   return {
     found: true,
     tag: el.tagName.toLowerCase(),
     type,
-    x: r.left + r.width / 2,
-    y: r.top + r.height / 2,
+    x: frameX + parentOffsetX,
+    y: frameY + parentOffsetY,
+    frameX,
+    frameY,
     isPassword: el.tagName === 'INPUT' && type === 'password',
     valueLength: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? String(el.value || '').length : null,
     rect: { left: r.left, top: r.top, width: r.width, height: r.height },
@@ -863,9 +883,9 @@ async function cmdClick(params) {
   if (!loc || !loc.found) {
     throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
   }
-  await moveCursorFx(tab.id, locator.frameId, loc);
+  await moveCursorFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
   await dispatchClick(tab.id, loc.x, loc.y);
-  await highlightFx(tab.id, locator.frameId, loc);
+  await highlightFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
   const after = await waitForChange(tab.id, before, undefined, locator.frameId);
   const urlChanged = after.url !== before.url;
   const textChanged = after.snippet !== before.snippet || after.textLength !== before.textLength;
@@ -892,7 +912,7 @@ async function cmdFill(params) {
   if (loc.isPassword) {
     throw extError('password_refused', '目标是密码框，扩展拒绝填写。');
   }
-  await moveCursorFx(tab.id, locator.frameId, loc);
+  await moveCursorFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
   const focused = await runInPage(tab.id, pibextFocusPage, locator, locator.frameId);
   if (!focused || !focused.found) {
     throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
@@ -908,7 +928,7 @@ async function cmdFill(params) {
   }
   const text = typeof params.text === 'string' ? params.text : '';
   await insertText(tab.id, text);
-  await highlightFx(tab.id, locator.frameId, loc);
+  await highlightFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
   const after = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
   return {
     uid,
