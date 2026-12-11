@@ -883,6 +883,14 @@ async function cmdClick(params) {
   if (!loc || !loc.found) {
     throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
   }
+  // 影子/iframe 目标在后台标签页里命中测试会落空（事件只到顶层文档）：点击前先把工作页切到前台。
+  if (locator.frameId !== 0 || String(locator.cssPath || '').includes(' >>> ')) {
+    try {
+      await chrome.tabs.update(tab.id, { active: true });
+    } catch {
+      // ignore
+    }
+  }
   await moveCursorFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
   await dispatchClick(tab.id, loc.x, loc.y);
   await highlightFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
