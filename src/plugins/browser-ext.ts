@@ -174,7 +174,41 @@ export function createBrowserExtPlugin(services: PluginServices) {
       const args = (rawArgs ?? {}) as { uid?: string; tabId?: number; assetId?: string };
       if (!args.uid) return errorResult('browser_click 缺少 uid：先取快照拿到元素 uid 再点。');
       const res = await callBrowser(services, api, 'click', { uid: args.uid, tabId: args.tabId, assetId: args.assetId });
-      return res.ok ? formatChangeSummary(`已点击 ${args.uid}`, res.result) : errorResult(res.message);
+      if (!res.ok) return errorResult(res.message);
+      if (res.result.blocked === true && asString(res.result.blockedReason) === 'file_chooser') {
+        const msg =
+          asString(res.result.message) || '该元素是文件选择口，请改用 browser_upload 工具并提供工作区文件路径。';
+        const trigger = asString(res.result.trigger);
+        const accept = asString(res.result.accept);
+        const inputId = asString(res.result.inputId);
+        const meta = [
+          trigger ? `触发=${trigger}` : '',
+          inputId ? `inputId=${oneLine(inputId, 80)}` : '',
+          accept ? `accept=${oneLine(accept, 80)}` : '',
+          res.result.disabled === true ? '控件已禁用' : '',
+        ]
+          .filter(Boolean)
+          .join('，');
+        return {
+          output: [
+            {
+              type: 'text' as const,
+              text: `未触发点击 ${args.uid}：${msg}${meta ? `（${meta}）` : ''}`,
+            },
+          ],
+          details: {
+            uid: args.uid,
+            clicked: false,
+            blocked: true,
+            blockedReason: 'file_chooser',
+            trigger: trigger || 'file_input',
+            suggestedTool: 'browser_upload',
+            ...(inputId ? { inputId } : {}),
+            ...(accept ? { accept } : {}),
+          },
+        };
+      }
+      return formatChangeSummary(`已点击 ${args.uid}`, res.result);
     },
   });
 

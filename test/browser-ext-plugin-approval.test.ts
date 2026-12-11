@@ -308,3 +308,44 @@ test('plugin+relay: browser_upload relays workspace bytes to extension; non-file
     fs.rmSync(wsRoot, { recursive: true, force: true });
   }
 });
+
+test('plugin: browser_click returns structured browser_upload guidance when file chooser is blocked, and prompt warns against clicking file inputs', async () => {
+  const services = {
+    browserExtCall: async () => ({
+      ok: true as const,
+      assetId: 'asset_test',
+      label: '测试资产',
+      result: {
+        uid: 'e5',
+        clicked: false,
+        blocked: true,
+        blockedReason: 'file_chooser',
+        trigger: 'label_for_file',
+        suggestedTool: 'browser_upload',
+        message: '该元素是文件选择口，请改用 browser_upload 工具并提供工作区文件路径。',
+        accept: '.pdf,.png',
+        inputId: 'file-up',
+      },
+    }),
+  };
+  const plugin = createBrowserExtPlugin(services as never);
+  const click = plugin.tools!.find((t) => t.name === 'browser_click')!;
+  const res = await click.execute({ uid: 'e5' }, { conversationId: 'dm:x' } as never, {} as never);
+  assert.equal(res.isError, undefined);
+  const txt = textOf(res);
+  assert.equal(txt.includes('已点击 e5'), false, '被拦截时不得误报已点击');
+  assert.match(txt, /该元素是文件选择口，请改用 browser_upload 工具并提供工作区文件路径/);
+  assert.match(txt, /未触发点击 e5/);
+  assert.deepEqual(res.details, {
+    uid: 'e5',
+    clicked: false,
+    blocked: true,
+    blockedReason: 'file_chooser',
+    trigger: 'label_for_file',
+    suggestedTool: 'browser_upload',
+    inputId: 'file-up',
+    accept: '.pdf,.png',
+  });
+  assert.match(click.description, /文件选择/);
+  assert.match(click.description, /browser_upload/);
+});
