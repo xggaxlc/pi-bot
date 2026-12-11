@@ -27,6 +27,27 @@ function extError(code, message) {
   return err;
 }
 
+// 同一 storage 键的「读-改-写」必须排队：chrome.storage 没有 CAS，两个对话同时保存工作页时
+// 会各自读到同一份旧映射再整体写回，后写者覆盖先写者（#824 丢绑定）。这里按 key 串行化，
+// 跨 key 仍可并行；队列只在本 SW 实例内有效（MV3 随时可能回收，属尽力而为），但每次进临界区
+// 都重新读取最新值，所以回收重启后也不会拿旧快照覆盖别人已经落盘的数据。
+const storageWriteQueues = new Map();
+
+function withStorageWrite(key, fn) {
+  const prev = storageWriteQueues.get(key) || Promise.resolve();
+  // 前一次失败也要继续排队：否则一次 storage 异常会把后面的更新永久卡住。
+  const run = prev.then(fn, fn);
+  const tail = run.then(
+    () => {},
+    () => {},
+  );
+  storageWriteQueues.set(key, tail);
+  tail.then(() => {
+    if (storageWriteQueues.get(key) === tail) storageWriteQueues.delete(key);
+  });
+  return run;
+}
+
 let currentTask = null;
 let snapshotRevisionSeq = 0;
 const lastCursorPos = new Map();
