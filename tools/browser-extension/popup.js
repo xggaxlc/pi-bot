@@ -6,7 +6,8 @@
   const serverUrlEl = document.getElementById('serverUrl');
   const passwordEl = document.getElementById('password');
   const statusEl = document.getElementById('status');
-  const statusDot = document.getElementById('statusDot');
+  const statusIcon = document.getElementById('statusIcon');
+  const statusLine = document.getElementById('statusLine');
   const disconnectBtn = document.getElementById('disconnectBtn');
   const stopRow = document.getElementById('stopRow');
   const stopBtn = document.getElementById('stopBtn');
@@ -34,8 +35,10 @@
 
   function setStatus(text, state) {
     statusEl.textContent = text;
-    statusDot.className =
-      state === 'ok' ? 'status-dot ok' : state === 'connecting' ? 'status-dot connecting' : 'status-dot';
+    const iconClass =
+      state === 'ok' ? 'status-icon ok' : state === 'connecting' ? 'status-icon connecting' : 'status-icon';
+    statusIcon.setAttribute('class', iconClass);
+    statusLine.setAttribute('class', state === 'ok' || state === 'connecting' ? `status-line ${state}` : 'status-line');
   }
 
   function updateUrlHint() {

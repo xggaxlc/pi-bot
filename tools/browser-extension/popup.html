@@ -11,8 +11,19 @@
       <h1>pi-bot 浏览器扩展</h1>
     </header>
 
-    <div class="status-line" aria-label="连接状态">
-      <span id="statusDot" class="status-dot" aria-hidden="true"></span>
+    <div id="statusLine" class="status-line" aria-label="连接状态">
+      <svg id="statusIcon" class="status-icon" viewBox="0 0 16 16" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.4" />
+        <path
+          class="status-tick"
+          d="M5 8.4l2.1 2.1 4-4.4"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      </svg>
       <span id="status" class="status-text">未连接</span>
       <button id="disconnectBtn" class="link-btn" type="button" hidden>断开连接</button>
     </div>
@@ -24,7 +35,7 @@
     <section id="connectPanel" class="connect-panel" aria-label="连接 pi-bot">
       <label class="field">
         pi-bot 地址
-        <input id="serverUrl" type="text" placeholder="http://127.0.0.1:3214" autocomplete="off" spellcheck="false" />
+        <input id="serverUrl" type="text" placeholder="http://127.0.0.1:3210" autocomplete="off" spellcheck="false" />
       </label>
       <p id="urlHint" class="note warn"></p>
       <label class="field">

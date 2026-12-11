@@ -102,26 +102,34 @@ h1 {
 .status-line {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--border-subtle);
 }
 
-.status-dot {
+/* 状态图标：未连接=空心圈；已连接=绿圈+对勾；连接中=琥珀色圈脉冲。 */
+.status-icon {
   flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-pill);
-  background: var(--text-muted);
+  width: 16px;
+  height: 16px;
+  color: var(--text-muted);
+  transition: color 150ms ease;
 }
 
-.status-dot.ok {
-  background: var(--accent-brand-fill);
+.status-icon .status-tick {
+  opacity: 0;
+  transition: opacity 150ms ease;
 }
 
-.status-dot.connecting {
-  background: var(--status-warn-text);
+.status-icon.ok {
+  color: var(--accent-brand-fill);
+}
+
+.status-icon.ok .status-tick {
+  opacity: 1;
+}
+
+.status-icon.connecting {
+  color: var(--status-warn-text);
   animation: pibot-pulse 1.4s ease-in-out infinite;
 }
 
@@ -132,8 +140,17 @@ h1 {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
+}
+
+.status-line.ok .status-text {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.status-line.connecting .status-text {
+  color: var(--status-warn-text);
 }
 
 .link-btn {
@@ -165,7 +182,9 @@ h1 {
 }
 
 .connect-panel {
-  padding-top: 12px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
 }
 
 .row {

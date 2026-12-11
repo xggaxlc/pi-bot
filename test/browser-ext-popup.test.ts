@@ -33,7 +33,7 @@ test('popup: single column, no folded or nested card', () => {
 
 test('popup: status line is dot + one-line text + disconnect, address from SW', () => {
   const line = html.slice(html.indexOf('class="status-line"'), html.indexOf('id="stopRow"'));
-  assert.ok(line.includes('id="statusDot"'), '状态行应有圆点');
+  assert.ok(line.includes('id="statusIcon"'), '状态行应有可切换的状态图标（未连接空心圈 / 已连接对勾）');
   assert.ok(line.includes('id="status"'), '状态行应有文案');
   assert.ok(line.includes('id="disconnectBtn"'), '已连接时应有断开连接');
   assert.match(line, />断开连接</, '断开连接文案应存在');
