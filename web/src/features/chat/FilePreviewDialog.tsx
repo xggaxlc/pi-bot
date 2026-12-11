@@ -5,6 +5,7 @@ import { DialogShell } from '../../ui/DialogShell';
 import { SegmentedControl } from '../../ui/SegmentedControl';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { attachmentDownloadHref } from '../../lib/attachments';
+import { copyText } from '../../lib/clipboard';
 import { MessageRenderer } from './MessageRenderer';
 import { type MessageKey, useI18n } from '../../lib/i18n';
 
@@ -144,7 +145,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
   const [viewTab, setViewTab] = useState<ViewTab>('preview');
   const [loadState, setLoadState] = useState<LoadState>({ status: 'loading' });
   const [videoError, setVideoError] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const copyTimerRef = useRef<number | null>(null);
 
   const name = attachment?.name ?? '';
@@ -166,7 +167,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
     if (!open || !attachment) return;
     setViewTab('preview');
     setVideoError(false);
-    setCopied(false);
+    setCopyState('idle');
 
     if (isVideo || initialContent !== undefined || kind === null || !url || tooLarge) {
       return;
@@ -245,32 +246,24 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
   const sizeText = formatAttachmentSize(bytes);
   const subtitle = [sizeText, kind ? t(KIND_LABEL_KEYS[kind]) : null].filter(Boolean).join(' · ');
 
+  /**
+   * 复制正文。**只报真实结果**：剪贴板写不进去（局域网 http 的非安全上下文、权限被拒、
+   * execCommand 返回 false）时按钮显示「复制失败」并把原因摊在 footer 上，不再假装成功。
+   */
   const handleCopy = async () => {
     if (readyContent === null) return;
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(readyContent);
-      } else {
-        const textarea = document.createElement('textarea');
-        textarea.value = readyContent;
-        textarea.style.position = 'fixed';
-        textarea.style.opacity = '0';
-        document.body.appendChild(textarea);
-        textarea.select();
-        document.execCommand('copy');
-        document.body.removeChild(textarea);
-      }
-      setCopied(true);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopied(false);
-        copyTimerRef.current = null;
-      }, 2000);
-    } catch (err) {
-      console.error('Failed to copy preview content:', err);
+    const ok = await copyText(readyContent);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
     }
+    setCopyState(ok ? 'copied' : 'failed');
+    copyTimerRef.current = window.setTimeout(
+      () => {
+        setCopyState('idle');
+        copyTimerRef.current = null;
+      },
+      ok ? 2000 : 5000,
+    );
   };
 
   return (
@@ -297,13 +290,35 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
       }
       footer={
         <div className="flex w-full items-center justify-end gap-2">
+          {copyState === 'failed' && (
+            <span className="mr-auto text-[11px] text-amber-600 dark:text-amber-400">
+              {t('chat.preview.copyFailedHint')}
+            </span>
+          )}
           <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
             {t('chat.preview.close')}
           </Button>
           {readyContent !== null && (
-            <Button variant="secondary" size="sm" onClick={handleCopy}>
-              {copied ? <Check className="w-3.5 h-3.5 text-[var(--accent-brand-fill,var(--accent-brand))]" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copied ? t('chat.preview.copied') : t('chat.preview.copy')}</span>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={handleCopy}
+              title={copyState === 'failed' ? t('chat.preview.copyFailedHint') : undefined}
+            >
+              {copyState === 'copied' ? (
+                <Check className="w-3.5 h-3.5 text-[var(--accent-brand-fill,var(--accent-brand))]" />
+              ) : copyState === 'failed' ? (
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {copyState === 'copied'
+                  ? t('chat.preview.copied')
+                  : copyState === 'failed'
+                    ? t('chat.preview.copyFailed')
+                    : t('chat.preview.copy')}
+              </span>
             </Button>
           )}
           {url && (

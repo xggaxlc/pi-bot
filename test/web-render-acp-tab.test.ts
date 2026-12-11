@@ -13,10 +13,23 @@ const { AcpTab, AcpTabView } = await importWeb<{ AcpTab: any; AcpTabView: any }>
   'features/settings/AcpTab',
 );
 const { EditAcpModal } = await importWeb<{ EditAcpModal: any }>('features/settings/EditAcpModal');
-const { AcpAuthModalView, safeAcpAuthUrl, sortAcpAuthMethods } = await importWeb<{
+const { AcpAuthModalView, safeAcpAuthUrl, sortAcpAuthMethods, startAcpAuthPolling } = await importWeb<{
   AcpAuthModalView: any;
   safeAcpAuthUrl: (raw?: string) => string | null;
   sortAcpAuthMethods: (methods: any[]) => any[];
+  startAcpAuthPolling: (options: {
+    poll: () => Promise<any>;
+    onUpdate: (view: any) => void;
+    onAuthorized: (view: any) => Promise<void> | void;
+    onTerminal: (view: any) => void;
+    onExpired: (err: unknown) => void;
+    intervalMs?: number;
+    doc?: {
+      visibilityState: string;
+      addEventListener: (type: 'visibilitychange', listener: () => void) => void;
+      removeEventListener: (type: 'visibilitychange', listener: () => void) => void;
+    };
+  }) => () => void;
 }>('features/settings/AcpAuthModal');
 const { filterSlashMenuItems } = await importWeb<{
   filterSlashMenuItems: (params: any) => any[];
@@ -1001,4 +1014,98 @@ test('SidebarBotRow：ACP 平台标签移至名称下方副标题行，并将 an
   assert.equal(plainHtml.includes('data-bot-acp-label='), false, '普通 Bot 不渲染外部平台短名');
   assert.equal(plainHtml.includes('>·</span>'), false, '普通 Bot 副标题行不应多出分隔点');
   assert.ok(plainHtml.includes('>正在思考与回复…</span>'));
+});
+
+test('startAcpAuthPolling 在 document 隐藏早退时续上轮询链，恢复可见与 visibilitychange 均可收口', async () => {
+  const createFakeDoc = (initialState: 'hidden' | 'visible') => {
+    const listeners = new Set<() => void>();
+    return {
+      visibilityState: initialState as string,
+      addEventListener(_type: 'visibilitychange', fn: () => void) {
+        listeners.add(fn);
+      },
+      removeEventListener(_type: 'visibilitychange', fn: () => void) {
+        listeners.delete(fn);
+      },
+      emitVisibilityChange() {
+        for (const fn of listeners) fn();
+      },
+      listenerCount: () => listeners.size,
+    };
+  };
+
+  // 1. hidden 期间不打请求，但定时器链不断；仅将 visibilityState 切回 visible（不触发 visibilitychange）仍能续上并收口
+  const doc1 = createFakeDoc('hidden');
+  let polls1 = 0;
+  let authorizedView1: any = null;
+  const updates1: string[] = [];
+  const stop1 = startAcpAuthPolling({
+    intervalMs: 20,
+    doc: doc1,
+    poll: async () => {
+      polls1 += 1;
+      if (polls1 === 1) {
+        return { attemptId: 'a1', agentId: 'codebuddy', methodId: 'internal', methodType: 'agent', status: 'pending' };
+      }
+      return { attemptId: 'a1', agentId: 'codebuddy', methodId: 'internal', methodType: 'agent', status: 'authorized' };
+    },
+    onUpdate: (v) => updates1.push(v.status),
+    onAuthorized: (v) => {
+      authorizedView1 = v;
+    },
+    onTerminal: () => {},
+    onExpired: () => {},
+  });
+
+  try {
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(polls1, 0, 'hidden 期间不应发起轮询请求');
+
+    doc1.visibilityState = 'visible';
+    const deadline1 = Date.now() + 1000;
+    while (Date.now() < deadline1 && !authorizedView1) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(authorizedView1?.status, 'authorized');
+    assert.deepEqual(updates1, ['pending']);
+    assert.equal(polls1, 2);
+  } finally {
+    stop1();
+    assert.equal(doc1.listenerCount(), 0);
+  }
+
+  // 2. visibilitychange 切回 visible 时立即触发一次轮询收口
+  const doc2 = createFakeDoc('hidden');
+  let polls2 = 0;
+  let authorizedView2: any = null;
+  const stop2 = startAcpAuthPolling({
+    intervalMs: 5000,
+    doc: doc2,
+    poll: async () => {
+      polls2 += 1;
+      return { attemptId: 'a2', agentId: 'codebuddy', methodId: 'internal', methodType: 'agent', status: 'authorized' };
+    },
+    onUpdate: () => {},
+    onAuthorized: (v) => {
+      authorizedView2 = v;
+    },
+    onTerminal: () => {},
+    onExpired: () => {},
+  });
+
+  try {
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(polls2, 0);
+    doc2.visibilityState = 'visible';
+    doc2.emitVisibilityChange();
+    const deadline2 = Date.now() + 1000;
+    while (Date.now() < deadline2 && !authorizedView2) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(authorizedView2?.status, 'authorized');
+    assert.equal(polls2, 1);
+  } finally {
+    stop2();
+    assert.equal(doc2.listenerCount(), 0);
+  }
 });

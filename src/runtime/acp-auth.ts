@@ -5,8 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { AGENT_METHODS } from '@agentclientprotocol/sdk/unstable';
-import type { AcpAgentConfig, AcpAuthAttemptView, AcpAuthMethodView } from '../contracts/acp.js';
+import type {
+  AcpAgentConfig,
+  AcpAgentStatus,
+  AcpAuthAttemptView,
+  AcpAuthMethodView,
+} from '../contracts/acp.js';
 import { filterSafeTerminalAuthEnv, loadAcpConfig } from '../domain/acp-config.js';
+import { createLogger } from '../log.js';
 import { resolveAcpSpawnSpec } from './acp/bundled-command.js';
 import {
   AcpClientError,
@@ -17,8 +23,13 @@ import {
   registerAcpAuthCleanupHooks,
 } from './acp-manager.js';
 
+const log = createLogger('acp-auth');
+
 const ATTEMPT_TTL_MS = 10 * 60_000;
 const INITIAL_URL_WAIT_MS = 4_000;
+const AGENT_PROBE_INITIAL_DELAY_MS = 2_000;
+const AGENT_PROBE_MAX_DELAY_MS = 5_000;
+const AGENT_AUTHENTICATE_TIMEOUT_MS = 120_000;
 const MAX_CODE_BYTES = 4096;
 // Intentionally strip ANSI CSI escape sequences emitted by interactive terminal login CLIs.
 // oxlint-disable-next-line eslint/no-control-regex -- intentionally strip ANSI CSI escape sequences
@@ -44,6 +55,9 @@ export interface AcpAuthFlowDeps {
   clearTimer?: typeof clearTimeout;
   attemptTtlMs?: number;
   initialUrlWaitMs?: number;
+  agentProbeInitialDelayMs?: number;
+  agentProbeMaxDelayMs?: number;
+  authenticateTimeoutMs?: number;
 }
 
 interface ActiveAuthAttempt {
@@ -90,6 +104,61 @@ function lastMeaningfulLine(text: string): string {
   return lines[lines.length - 1] ?? '';
 }
 
+function safeUrlHost(rawUrl: string): string | undefined {
+  try {
+    return new URL(rawUrl).host || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isProbeReady(status: AcpAgentStatus | undefined): boolean {
+  return Boolean(
+    status &&
+    status.connected &&
+    !status.needsAuth &&
+    status.authenticated === true,
+  );
+}
+
+/**
+ * 本次授权的起点状态（#817）：`first_login` = 开始时该智能体没有可用登录，探测就绪只能是本次登录造成的，
+ * 所以 #816 允许网页登录完成、`authenticate` 不返回时凭探测收口；`reauth` = 开始时已有可用登录（用户在旧账号
+ * 上点「重新授权」换号），探测一直是就绪的、不能证明换号完成，只能以 `authenticate` 返回为成功依据。
+ * 探测失败/不可判定时按首次登录处理，因为反过来会让首次登录在探测偶发失败时永远收不了口
+ * （见 test/acp-codebuddy.test.ts 的 probe 抛错用例）。terminal 类型不走这条路径：它本就以登录进程退出码为准。
+ */
+type AcpAuthLoginState = 'first_login' | 'reauth';
+
+function applyAuthUrlNotification(
+  attempt: ActiveAuthAttempt,
+  attemptPrefix: string,
+  methodId: string,
+  params: unknown,
+): boolean {
+  const rawAuthUrl =
+    params && typeof params === 'object' && !Array.isArray(params)
+      ? (params as { authUrl?: unknown }).authUrl
+      : undefined;
+  if (typeof rawAuthUrl !== 'string') return false;
+  const safeUrl = extractHttpsUrl(rawAuthUrl);
+  if (!safeUrl) return false;
+  const isNewUrl = attempt.authorizationUrl !== safeUrl;
+  attempt.authorizationUrl = safeUrl;
+  attempt.promptMessage =
+    '请点击下方按钮在当前浏览器打开官方授权页面完成登录（支持跨设备/手机扫码，无需在部署机操作），完成后此处将自动就绪。';
+  if (isNewUrl) {
+    const host = safeUrlHost(safeUrl);
+    log.info('ACP 授权 authUrl 已捕获', {
+      agentId: attempt.agentId,
+      attemptId: attemptPrefix,
+      methodId,
+      ...(host ? { host } : {}),
+    });
+  }
+  return true;
+}
+
 /**
  * The terminal login process starts in the agent's configured cwd; a path that no longer exists is an error rather than
  * a silent fall-back to `process.cwd()` (which would run the login CLI inside the server's own checkout).
@@ -119,6 +188,9 @@ export class AcpAuthFlow {
   private readonly clearTimer: typeof clearTimeout;
   private readonly attemptTtlMs: number;
   private readonly initialUrlWaitMs: number;
+  private readonly agentProbeInitialDelayMs: number;
+  private readonly agentProbeMaxDelayMs: number;
+  private readonly authenticateTimeoutMs: number;
   private readonly attempts = new Map<string, ActiveAuthAttempt>();
 
   constructor(deps: AcpAuthFlowDeps = {}) {
@@ -128,6 +200,18 @@ export class AcpAuthFlow {
     this.clearTimer = deps.clearTimer ?? clearTimeout;
     this.attemptTtlMs = deps.attemptTtlMs ?? ATTEMPT_TTL_MS;
     this.initialUrlWaitMs = deps.initialUrlWaitMs ?? INITIAL_URL_WAIT_MS;
+    this.agentProbeInitialDelayMs = Math.max(
+      10,
+      deps.agentProbeInitialDelayMs ?? AGENT_PROBE_INITIAL_DELAY_MS,
+    );
+    this.agentProbeMaxDelayMs = Math.max(
+      this.agentProbeInitialDelayMs,
+      deps.agentProbeMaxDelayMs ?? AGENT_PROBE_MAX_DELAY_MS,
+    );
+    this.authenticateTimeoutMs = Math.max(
+      10,
+      deps.authenticateTimeoutMs ?? AGENT_AUTHENTICATE_TIMEOUT_MS,
+    );
   }
 
   private toView(attempt: ActiveAuthAttempt): AcpAuthAttemptView {
@@ -266,16 +350,144 @@ export class AcpAuthFlow {
     return this.toView(attempt);
   }
 
+  private async probeStatusSafe(agentId: string, customPath?: string): Promise<AcpAgentStatus | undefined> {
+    try {
+      return await this.manager.probeAgent(agentId, customPath);
+    } catch {
+      return undefined;
+    }
+  }
+
   private launchAgentAuth(
     attempt: ActiveAuthAttempt,
     config: AcpAgentConfig,
     method: AcpAuthMethodView,
   ): void {
+    const attemptPrefix = attempt.attemptId.slice(0, 8);
+    const logMeta = { agentId: attempt.agentId, attemptId: attemptPrefix, methodId: method.id };
+    // #817：先记下本次授权开始时是否已有可用登录（与 authenticate 并发，不阻塞 startAuth 返回），
+    // 它决定探测能否作为成功依据，见 AcpAuthLoginState。
+    const loginStatePromise = this.probeStatusSafe(attempt.agentId, attempt.customPath).then((status) => {
+      const loginState: AcpAuthLoginState = isProbeReady(status) ? 'reauth' : 'first_login';
+      log.info('ACP 授权开始前登录状态', { ...logMeta, loginState });
+      return loginState;
+    });
     const abortController = new AbortController();
-    let closeSpawned: (() => Promise<void>) | undefined;
+    let closeSpawnedOnce: (() => Promise<void>) | undefined;
+    let probeTimer: ReturnType<typeof setTimeout> | undefined;
+    let authTimeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    let stopped = false;
+    let probeStarted = false;
+    let currentProbeDelayMs = this.agentProbeInitialDelayMs;
+    let activeProbe: Promise<void> | undefined;
+
+    const clearAgentTimers = () => {
+      if (probeTimer !== undefined) {
+        this.clearTimer(probeTimer);
+        probeTimer = undefined;
+      }
+      if (authTimeoutTimer !== undefined) {
+        this.clearTimer(authTimeoutTimer);
+        authTimeoutTimer = undefined;
+      }
+    };
+
+    const isAbortedOrDone = () =>
+      stopped || settled || this.isCancelled(attempt) || this.isSettled(attempt);
+
+    const tryBeginSettle = (): boolean => {
+      if (isAbortedOrDone()) return false;
+      settled = true;
+      return true;
+    };
+
     attempt.cancelRuntime = () => {
+      if (stopped) return;
+      stopped = true;
+      clearAgentTimers();
       abortController.abort();
-      void closeSpawned?.();
+      void closeSpawnedOnce?.();
+    };
+
+    const settleSuccess = async (source: 'authenticate' | 'probe') => {
+      if (!tryBeginSettle()) return;
+      clearAgentTimers();
+      if (source === 'probe') abortController.abort();
+      await closeSpawnedOnce?.();
+      if (this.isCancelled(attempt)) return;
+      if (source === 'authenticate' && activeProbe) {
+        await activeProbe.catch(() => {});
+        if (this.isCancelled(attempt)) return;
+      }
+      try {
+        await this.finalizeSuccessfulAuth(attempt, '授权流程已结束，但校验登录状态仍未通过');
+        if (source === 'probe' && attempt.status === 'authorized') {
+          log.info('ACP 授权探测收口成功', logMeta);
+        }
+      } catch (error) {
+        if (!this.isCancelled(attempt)) {
+          attempt.status = 'error';
+          attempt.error = error instanceof Error ? error.message : String(error);
+        }
+      }
+    };
+
+    const settleError = async (message: string, abortRpc = false) => {
+      if (!tryBeginSettle()) return;
+      clearAgentTimers();
+      if (abortRpc) abortController.abort();
+      await closeSpawnedOnce?.();
+      if (!this.isCancelled(attempt)) {
+        attempt.status = 'error';
+        attempt.error = message;
+      }
+    };
+
+    const scheduleNextProbe = (delayMs: number) => {
+      if (isAbortedOrDone()) return;
+      if (probeTimer !== undefined) this.clearTimer(probeTimer);
+      probeTimer = this.setTimer(() => {
+        probeTimer = undefined;
+        void runProbeTick();
+      }, delayMs);
+      probeTimer.unref?.();
+    };
+
+    const runProbeTick = async () => {
+      if (isAbortedOrDone()) return;
+      const probePromise = (async () => {
+        const status = await this.probeStatusSafe(attempt.agentId, attempt.customPath);
+        if (isAbortedOrDone()) return;
+        if (isProbeReady(status)) {
+          await settleSuccess('probe');
+          return;
+        }
+        currentProbeDelayMs = Math.min(
+          this.agentProbeMaxDelayMs,
+          Math.max(this.agentProbeInitialDelayMs, Math.round(currentProbeDelayMs * 1.25)),
+        );
+        scheduleNextProbe(currentProbeDelayMs);
+      })();
+      activeProbe = probePromise;
+      try {
+        await probePromise;
+      } finally {
+        if (activeProbe === probePromise) activeProbe = undefined;
+      }
+    };
+
+    const startProbeLoop = () => {
+      if (probeStarted || isAbortedOrDone()) return;
+      probeStarted = true;
+      // 探测循环只在首次登录时启动（#816）：重新授权时旧登录此刻仍然就绪，探测就绪不能证明换号完成（#817）。
+      void loginStatePromise.then((loginState) => {
+        if (loginState !== 'first_login') {
+          log.info('ACP 授权为重新授权，不凭探测就绪收口', { ...logMeta, loginState });
+          return;
+        }
+        scheduleNextProbe(currentProbeDelayMs);
+      });
     };
 
     void (async () => {
@@ -283,40 +495,92 @@ export class AcpAuthFlow {
         const spawned = await this.manager.spawnAndInitialize(config, {
           signal: abortController.signal,
           onCustomNotification: (methodName, params) => {
-            if (this.isCancelled(attempt) || attempt.status !== 'pending') return;
+            if (isAbortedOrDone() || attempt.status !== 'pending') return;
             if (methodName !== '_codebuddy.ai/authUrl') return;
-            const rawAuthUrl =
-              params && typeof params === 'object' && !Array.isArray(params)
-                ? (params as { authUrl?: unknown }).authUrl
-                : undefined;
-            if (typeof rawAuthUrl !== 'string') return;
-            const safeUrl = extractHttpsUrl(rawAuthUrl);
-            if (!safeUrl) return;
-            attempt.authorizationUrl = safeUrl;
-            attempt.promptMessage =
-              '请点击下方按钮在当前浏览器打开官方授权页面完成登录（支持跨设备/手机扫码，无需在部署机操作），完成后此处将自动就绪。';
+            if (applyAuthUrlNotification(attempt, attemptPrefix, method.id, params)) {
+              startProbeLoop();
+            }
           },
         });
-        closeSpawned = spawned.close;
-        if (this.isCancelled(attempt)) {
-          await spawned.close();
+        let closePromise: Promise<void> | undefined;
+        closeSpawnedOnce = () => (closePromise ??= spawned.close().catch(() => {}));
+        if (stopped || this.isCancelled(attempt)) {
+          clearAgentTimers();
+          await closeSpawnedOnce();
           return;
         }
-        await spawned.connection.agent.request(
+
+        log.info('ACP 授权 authenticate 开始', logMeta);
+        const authRequestPromise = spawned.connection.agent.request(
           AGENT_METHODS.authenticate,
           { methodId: method.id },
           { cancellationSignal: abortController.signal, stopWaitingOnCancel: true },
         );
-        await spawned.close();
-        if (this.isCancelled(attempt)) return;
+        startProbeLoop();
 
-        await this.finalizeSuccessfulAuth(attempt, '授权流程已结束，但校验登录状态仍未通过');
+        const authOutcome = await new Promise<
+          { kind: 'resolved' } | { kind: 'rejected'; error: unknown } | { kind: 'timeout' }
+        >((resolve) => {
+          authTimeoutTimer = this.setTimer(() => {
+            authTimeoutTimer = undefined;
+            resolve({ kind: 'timeout' });
+          }, this.authenticateTimeoutMs);
+          authTimeoutTimer.unref?.();
+          authRequestPromise.then(
+            () => resolve({ kind: 'resolved' }),
+            (error) => resolve({ kind: 'rejected', error }),
+          );
+        });
+
+        if (isAbortedOrDone()) return;
+
+        if (authOutcome.kind === 'resolved') {
+          log.info('ACP 授权 authenticate 返回', logMeta);
+          await settleSuccess('authenticate');
+          return;
+        }
+
+        if (authOutcome.kind === 'timeout') {
+          const loginState = await loginStatePromise;
+          log.info('ACP 授权 authenticate 超时', {
+            ...logMeta,
+            loginState,
+            timeoutMs: this.authenticateTimeoutMs,
+            hasAuthUrl: Boolean(attempt.authorizationUrl),
+          });
+          if (isAbortedOrDone()) return;
+          if (loginState === 'reauth') {
+            // 重新授权时旧登录本就可用，探测就绪不构成「换号完成」的证据：超时即按失败收口并提示重试（#817）。
+            await settleError('等待智能体确认换号完成超时，请重试', true);
+            return;
+          }
+          if (attempt.authorizationUrl) {
+            // 已拿到授权链接时仅结束对 authenticate RPC 的阻塞等待，保留 spawned 与探测循环直至探测收口或 TTL/取消。
+            return;
+          }
+          clearAgentTimers();
+          if (activeProbe) await activeProbe.catch(() => {});
+          if (isAbortedOrDone()) return;
+          const probeStatus = await this.probeStatusSafe(attempt.agentId, attempt.customPath);
+          if (isAbortedOrDone()) return;
+          if (isProbeReady(probeStatus)) {
+            await settleSuccess('probe');
+            return;
+          }
+          await settleError('ACP 授权等待超时，请重试', true);
+          return;
+        }
+
+        await settleError(
+          authOutcome.error instanceof Error ? authOutcome.error.message : String(authOutcome.error),
+        );
       } catch (error) {
-        if (this.isCancelled(attempt)) return;
-        attempt.status = 'error';
-        attempt.error = error instanceof Error ? error.message : String(error);
+        await settleError(error instanceof Error ? error.message : String(error));
       } finally {
-        await closeSpawned?.();
+        if (isAbortedOrDone()) {
+          clearAgentTimers();
+          await closeSpawnedOnce?.();
+        }
       }
     })();
   }
@@ -334,7 +598,7 @@ export class AcpAuthFlow {
 
     const status = await this.manager.probeAgent(attempt.agentId, attempt.customPath);
     if (this.isCancelled(attempt)) return;
-    if (status.needsAuth) {
+    if (!isProbeReady(status)) {
       attempt.status = 'error';
       attempt.error = status.error || unauthFallbackMessage;
       return;
