@@ -405,14 +405,16 @@ test('TAB_GROUPS 完备：TABS 每个 id 出现且仅一次', () => {
   assert.deepEqual([...seen.keys()].sort(), [...tabIds].sort(), 'TAB_GROUPS 必须覆盖 TABS 的全部 id，且不多不少');
 });
 
-test('页签接线与守卫：`TABS` 16 项（15 → 16 新增 `transfer`「迁移」页签），只读页隐藏底部保存栏', () => {
+test('页签接线与守卫：`TABS` 17 项（16 → 17 新增 `browser`「浏览器」页签），只读页隐藏底部保存栏', () => {
   // 11 → 12 定时任务；12 → 13 功能扩展；13 → 14 从「数据」拆出独立「用量」页签（usage）；
-  // 14 → 15 新增「外部智能体」页签（acp）；15 → 16 是 Bot 批量导出 / 导入的「迁移」（transfer，`web/src/features/transfer/`）。
-  assert.equal(TABS.length, 16, '页签数变了：15 → 16 新增迁移页签');
+  // 14 → 15 新增「外部智能体」页签（acp）；15 → 16 是 Bot 批量导出 / 导入的「迁移」（transfer）；
+  // 16 → 17 把浏览器扩展从「功能扩展」拆成独立「浏览器」页签（browser）。
+  assert.equal(TABS.length, 17, '页签数变了：16 → 17 新增浏览器页签');
   const ids = TABS.map((item) => item.id);
   assert.ok(ids.includes('data'), 'data 页签还在');
   assert.ok(ids.includes('usage'), 'usage 页签已独立');
   assert.ok(ids.includes('extensions'), 'extensions 页签在位');
+  assert.ok(ids.includes('browser'), 'browser 页签在位');
   assert.ok(ids.includes('transfer'), 'transfer 页签在位');
   assert.ok(
     TABS.some((item) => item.id === 'usage' && item.label === '用量'),
@@ -421,6 +423,7 @@ test('页签接线与守卫：`TABS` 16 项（15 → 16 新增 `transfer`「迁�
   const dataGroup = TAB_GROUPS.find((g) => g.title === '数据管理');
   assert.deepEqual(dataGroup?.tabIds, ['data', 'usage', 'transfer'], '「用量」「迁移」都归属「数据管理」分组');
   assert.equal(TABS_WITHOUT_FOOTER.has('usage'), true, '只读用量页不显示「保存更改」底栏');
+  assert.equal(TABS_WITHOUT_FOOTER.has('browser'), true, '浏览器页有自己的操作，不显示「保存更改」底栏');
 
   // 独立页签接线：React.lazy + 不静态 import + SettingsTabContent 早退分支 + TabSkeleton + SETTINGS_TABS
   assertSettingsTabWiring({

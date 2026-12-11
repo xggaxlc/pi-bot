@@ -144,6 +144,16 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/bg_job_logs',
   'tools/bg_job_stop',
   'events/bg-job-done',
+  // 浏览器扩展工具（经扩展中继操作用户真实浏览器）
+  'tools/browser_snapshot',
+  'tools/browser_click',
+  'tools/browser_fill',
+  'tools/browser_upload',
+  'tools/browser_read',
+  'tools/browser_scroll',
+  'tools/browser_navigate',
+  'tools/browser_close',
+  'tools/browser_screenshot',
   // 外部智能体后台任务的完成通知（按 kind 区分文案）
   'events/bg-acp-job-done',
   // 外部 Webhook 收件箱批量投递提示

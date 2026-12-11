@@ -123,9 +123,10 @@ interface FakeProvider {
 function startFakeProvider(): Promise<FakeProvider> {
   const captured: CapturedRequest[] = [];
   const server = http.createServer((req, res) => {
-    let raw = '';
-    req.on('data', (part) => (raw += part));
+    const parts: Buffer[] = [];
+    req.on('data', (part: Buffer) => parts.push(part));
     req.on('end', () => {
+      const raw = Buffer.concat(parts).toString('utf8');
       let body: any = {};
       try {
         body = JSON.parse(raw);

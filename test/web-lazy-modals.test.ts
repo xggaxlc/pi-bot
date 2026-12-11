@@ -90,6 +90,7 @@ const NO_RENDER_CASE_YET: Record<string, string> = {
   'features/settings/modal/SettingsTabContent.tsx#SkillsTab': '技能页：列表',
   'features/settings/modal/SettingsTabContent.tsx#TemplatesPanel': '模板页：列表',
   'features/settings/modal/SettingsTabContent.tsx#AboutTab': '关于页：纯文案',
+  'features/settings/modal/SettingsTabContent.tsx#BrowserTab': '浏览器设置页：安装扩展 + 本机/远程连接列表',
   'features/settings/modal/ContextTab.tsx#ModelCompactionTable': '按模型覆盖表：纯展示 + 草稿态',
 };
 

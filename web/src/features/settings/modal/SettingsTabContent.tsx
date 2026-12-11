@@ -13,6 +13,7 @@ const ProvidersTab = lazy(() => import('../ProvidersTab').then((m) => ({ default
 const EnvironmentsTab = lazy(() => import('../EnvironmentsTab').then((m) => ({ default: m.EnvironmentsTab })));
 const McpTab = lazy(() => import('../McpTab').then((m) => ({ default: m.McpTab })));
 const AcpTab = lazy(() => import('../AcpTab').then((m) => ({ default: m.AcpTab })));
+const BrowserTab = lazy(() => import('../BrowserTab').then((m) => ({ default: m.BrowserTab })));
 const ExtensionsTab = lazy(() => import('../ExtensionsTab').then((m) => ({ default: m.ExtensionsTab })));
 const SecurityTab = lazy(() => import('../SecurityTab').then((m) => ({ default: m.SecurityTab })));
 const SkillsTab = lazy(() => import('../SkillsTab').then((m) => ({ default: m.SkillsTab })));
@@ -72,6 +73,13 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
     return (
       <Suspense fallback={<TabSkeleton label={t('settings.skeleton.acp')} />}>
         <AcpTab />
+      </Suspense>
+    );
+  }
+  if (tab === 'browser') {
+    return (
+      <Suspense fallback={<TabSkeleton label={t('settings.skeleton.browser')} />}>
+        <BrowserTab />
       </Suspense>
     );
   }

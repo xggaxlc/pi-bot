@@ -1,0 +1,502 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+import WebSocket from 'ws';
+
+// 同一口径：先设定临时数据目录再动态 import（prompts 清单自检与 config 都在 import 期读环境）。
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-browser-ext-plugin-'));
+process.env.PI_BOT_DATA = dataDir;
+
+const { createApprovals } = await import('../src/runtime/approvals.js');
+const { createBrowserExtPlugin } = await import('../src/plugins/browser-ext.js');
+const { BrowserExtRelay } = await import('../src/runtime/browser-ext-relay.js');
+const { prepareBrowserUploadFile, mimeTypeForUploadFile, BROWSER_UPLOAD_MAX_BYTES } = await import(
+  '../src/runtime/browser-ext-upload.js'
+);
+const { effectiveRules } = await import('../src/domain/security.js');
+const { renderPrompt } = await import('../src/prompts/render.js');
+
+after(() => {
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+function textOf(result: { output: Array<{ type: string; text?: string }> }): string {
+  return result.output
+    .filter((b) => b.type === 'text')
+    .map((b) => b.text ?? '')
+    .join('\n');
+}
+
+test('approval classification: click/fill/navigate/upload/close -> extension.tool.write (ask under standard, allow under open); read tools unclassified', () => {
+  const approvals = createApprovals({
+    db: {},
+    events: { publish: () => {} },
+    store: {},
+    whoIs: async () => {
+      throw new Error('capabilityOf 不应调用 whoIs');
+    },
+  } as never);
+  for (const tool of ['browser_click', 'browser_fill', 'browser_navigate', 'browser_upload', 'browser_close']) {
+    const cap = approvals.capabilityOf(
+      tool,
+      { uid: 'e3', url: 'http://example.test/', filePath: 'a/b-report.pdf', tabId: 42 },
+      dataDir,
+      dataDir,
+      [],
+    );
+    assert.equal(cap.capability, 'extension.tool.write', tool);
+    assert.match(cap.reason, /浏览器写操作/);
+    if (tool === 'browser_upload') assert.match(cap.reason, /上传 b-report\.pdf/);
+    if (tool === 'browser_close') assert.match(cap.reason, /标签页 42/);
+  }
+  const closeWithoutTab = approvals.capabilityOf('browser_close', {}, dataDir, dataDir, []);
+  assert.match(closeWithoutTab.reason, /本对话工作标签页/);
+  for (const tool of ['browser_snapshot', 'browser_read', 'browser_scroll', 'browser_screenshot']) {
+    const cap = approvals.capabilityOf(tool, {}, dataDir, dataDir, []);
+    assert.equal(cap.capability, undefined, `${tool} 只读应直接放行`);
+  }
+
+  const standard = effectiveRules({ preset: 'standard' }).rules['extension.tool.write'];
+  const open = effectiveRules({ preset: 'open' }).rules['extension.tool.write'];
+  assert.equal(standard, 'ask');
+  assert.equal(open, 'allow');
+});
+
+test('plugin: without relay service, tools fail with a clear message', async () => {
+  const plugin = createBrowserExtPlugin({} as never);
+  const tool = plugin.tools!.find((t) => t.name === 'browser_snapshot')!;
+  const result = await tool.execute({}, { conversationId: 'dm:x' } as never, {} as never);
+  assert.equal(result.isError, true);
+  assert.match(textOf(result), /浏览器扩展服务未启用/);
+});
+
+test('plugin r15: registers nine browser tools and browser_close uses its prompt file', () => {
+  const plugin = createBrowserExtPlugin({} as never);
+  const names = plugin.tools!.map((t) => t.name).sort();
+  assert.deepEqual(names, [
+    'browser_click',
+    'browser_close',
+    'browser_fill',
+    'browser_navigate',
+    'browser_read',
+    'browser_screenshot',
+    'browser_scroll',
+    'browser_snapshot',
+    'browser_upload',
+  ]);
+  const close = plugin.tools!.find((t) => t.name === 'browser_close')!;
+  assert.equal(close.description, renderPrompt('tools/browser_close'));
+  assert.match(close.description, /收尾/, '提示可以收尾关闭，但不写成硬规则');
+});
+
+test('plugin r15: browser_close formats no-work-tab, already-closed and closed results', async () => {
+  const calls: Array<{ tool: string; params: Record<string, unknown> }> = [];
+  let result: Record<string, unknown> = { noWorkTab: true, scope: 'dm:x' };
+  const services = {
+    browserExtCall: async (input: { tool: string; params: Record<string, unknown> }) => {
+      calls.push(input);
+      return { ok: true as const, assetId: 'asset_test', label: '测试资产', result };
+    },
+  };
+  const plugin = createBrowserExtPlugin(services as never);
+  const close = plugin.tools!.find((t) => t.name === 'browser_close')!;
+  const api = { conversationId: 'dm:x' } as never;
+
+  const none = await close.execute({}, api, {} as never);
+  assert.equal(none.isError, undefined, textOf(none));
+  assert.match(textOf(none), /当前没有可关闭的工作标签页/);
+  assert.deepEqual(none.details, { closed: false, noWorkTab: true });
+  assert.deepEqual(calls[0]!.params, { tabId: undefined, assetId: undefined });
+
+  result = { closed: false, alreadyClosed: true, tabId: 7, unbound: true };
+  const already = await close.execute({ tabId: 7 }, api, {} as never);
+  assert.equal(already.isError, undefined, textOf(already));
+  assert.match(textOf(already), /tabId=7 已经关闭，无需再关/);
+  assert.match(textOf(already), /绑定已解除/);
+
+  result = { closed: true, tabId: 7, unbound: true };
+  const closed = await close.execute({ tabId: 7 }, api, {} as never);
+  assert.equal(closed.isError, undefined, textOf(closed));
+  assert.match(textOf(closed), /已关闭标签页 tabId=7/);
+  assert.match(textOf(closed), /下次 browser_navigate 会新建工作标签页/);
+  assert.deepEqual(closed.details, { closed: true, tabId: 7, unbound: true });
+});
+
+test('plugin r15: browser_close surfaces scope/group rejection from the extension as an error', async () => {
+  const services = {
+    browserExtCall: async () => ({
+      ok: false as const,
+      assetId: 'asset_test',
+      code: 'extension_error',
+      message: 'tabId 9 属于其他对话的浏览器标签分组，不是当前对话的标签页，未关闭。',
+    }),
+  };
+  const plugin = createBrowserExtPlugin(services as never);
+  const close = plugin.tools!.find((t) => t.name === 'browser_close')!;
+  const res = await close.execute({ tabId: 9 }, { conversationId: 'dm:x' } as never, {} as never);
+  assert.equal(res.isError, true);
+  assert.match(textOf(res), /属于其他对话的浏览器标签分组/);
+});
+
+test('plugin: snapshot wraps page text as untrusted external content and lists uids/tabs/console errors', async () => {
+  const services = {
+    browserExtCall: async () => ({
+      ok: true as const,
+      assetId: 'asset_test',
+      label: '测试资产',
+      result: {
+        url: 'http://example.test/form',
+        title: 'Test <form>',
+        currentTabId: 42,
+        tabs: [{ tabId: 42, url: 'http://example.test/form', title: 'Test', active: true }],
+        elements: [
+          { uid: 'e1', tag: 'button', role: 'button', name: '提交', type: '', disabled: false, inViewport: true },
+          { uid: 'e2', tag: 'input', role: 'textbox', name: '名字', type: 'text', disabled: false, inViewport: false, isValueSettable: true },
+          { uid: 'e3', tag: 'input', role: 'textbox', name: '只读框', type: 'text', disabled: false, readOnly: true, inViewport: false },
+        ],
+        totalElements: 3,
+        revision: 'rev-test-1',
+        frames: [{ frameId: 9, url: 'http://example.test/frame', reachable: false, count: 0 }],
+        truncated: false,
+        consoleErrors: [{ level: 'error', message: 'boom on page' }],
+      },
+    }),
+  };
+  const plugin = createBrowserExtPlugin(services as never);
+  const tool = plugin.tools!.find((t) => t.name === 'browser_snapshot')!;
+  const result = await tool.execute({}, { conversationId: 'dm:x' } as never, {} as never);
+  assert.equal(result.isError, undefined);
+  const text = textOf(result);
+  assert.match(text, /浏览器名称：测试资产/);
+  assert.equal(text.includes('asset_test'), false, '快照正文不得出现资产 ID');
+  assert.equal(text.includes('浏览器资产'), false, '快照正文不再使用「浏览器资产」措辞');
+  assert.match(text, /e1 button/);
+  assert.match(text, /e2 textbox/);
+  assert.match(text, /boom on page/);
+  assert.match(text, /\[可填\]/);
+  assert.match(text, /\[只读\]/);
+  assert.match(text, /rev-test-1/);
+  assert.match(text, /不可达框架 1 个/);
+  assert.match(text, /<untrusted_data[^>]*source="browser_ext"/);
+});
+
+test('plugin: fill does not echo filled text back; missing uid rejected before dispatch', async () => {
+  let dispatched = 0;
+  const services = {
+    browserExtCall: async () => {
+      dispatched += 1;
+      return { ok: true as const, assetId: 'asset_test', result: { uid: 'e2', tag: 'input', type: 'text', valueLength: 4 } };
+    },
+  };
+  const plugin = createBrowserExtPlugin(services as never);
+  const fill = plugin.tools!.find((t) => t.name === 'browser_fill')!;
+  const noUid = await fill.execute({ text: '四字文本' }, { conversationId: 'dm:x' } as never, {} as never);
+  assert.equal(noUid.isError, true);
+  assert.equal(dispatched, 0, '缺 uid 不应下发到扩展');
+  const ok = await fill.execute({ uid: 'e2', text: '四字文本' }, { conversationId: 'dm:x' } as never, {} as never);
+  assert.equal(ok.isError, undefined);
+  const text = textOf(ok);
+  assert.match(text, /已填写 e2/);
+  assert.equal(text.includes('四字文本'), false, '结果不得回显已填内容');
+});
+
+test('plugin+relay: two different bots (conversations) share one connected asset, scopes stay separate', async () => {
+  const tokensFile = path.join(dataDir, `relay-${Math.random().toString(36).slice(2)}.json`);
+  const relay = new BrowserExtRelay({ tokensFile });
+  const server = http.createServer();
+  const detach = relay.attach(server);
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const port = (server.address() as { port: number }).port;
+  const minted = relay.issueBrowserLoginToken('instance-plugin-shared');
+  const receivedParams: Array<Record<string, unknown>> = [];
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/api/ext/ws`, [`pibot.token.${minted.token}`]);
+  await new Promise<void>((resolve, reject) => {
+    ws.once('error', reject);
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(String(raw)) as { kind: string; id?: string; params?: Record<string, unknown> };
+      if (msg.kind === 'welcome') resolve();
+      if (msg.kind === 'command' && msg.id) {
+        receivedParams.push(msg.params ?? {});
+        ws.send(
+          JSON.stringify({
+            kind: 'result',
+            id: msg.id,
+            ok: true,
+            result: { url: 'http://example.test/', title: 'T', currentTabId: 7, tabs: [], elements: [], totalElements: 0, consoleErrors: [] },
+          }),
+        );
+      }
+    });
+  });
+  try {
+    // 与 platform-services 同一映射：对话 id 作作用域、params.assetId 作路由。
+    const services = {
+      browserExtCall: async (input: { conversationId: string; tool: string; params?: Record<string, unknown> }) => {
+        const params = input.params ?? {};
+        const assetId = typeof params.assetId === 'string' ? params.assetId : undefined;
+        return relay.call(input.tool, params, { assetId, scope: input.conversationId });
+      },
+    };
+    const plugin = createBrowserExtPlugin(services as never);
+    const snapshot = plugin.tools!.find((t) => t.name === 'browser_snapshot')!;
+    const r1 = await snapshot.execute({}, { conversationId: 'dm:bot-a' } as never, {} as never);
+    const r2 = await snapshot.execute({}, { conversationId: 'dm:bot-b' } as never, {} as never);
+    assert.equal(r1.isError, undefined, textOf(r1));
+    assert.equal(r2.isError, undefined, textOf(r2));
+    assert.equal(receivedParams.length, 2);
+    assert.match(String(receivedParams[0]!.scope), /bot-a/);
+    assert.match(String(receivedParams[1]!.scope), /bot-b/);
+    assert.notEqual(receivedParams[0]!.scope, receivedParams[1]!.scope);
+  } finally {
+    ws.close();
+    await detach();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test('upload file prep: reads workspace bytes, guesses mime, rejects outside/missing/dir/oversize/symlink-escape', async () => {
+  const wsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-upload-ws-'));
+  try {
+    const content = Buffer.from('上传内容-marker-123\n第二行', 'utf8');
+    fs.writeFileSync(path.join(wsRoot, 'hello.txt'), content);
+    const ok = await prepareBrowserUploadFile({ workspaceRoot: wsRoot, filePath: 'hello.txt' });
+    if (!('fileData' in ok)) assert.fail('expected fileData');
+    assert.equal(ok.fileData.filename, 'hello.txt');
+    assert.equal(ok.fileData.mimeType, 'text/plain');
+    assert.equal(ok.fileData.size, content.length);
+    assert.deepEqual(Buffer.from(ok.fileData.dataBase64, 'base64'), content);
+    assert.equal(mimeTypeForUploadFile('a.PNG'), 'image/png');
+    assert.equal(mimeTypeForUploadFile('a.unknownext'), 'application/octet-stream');
+    const outside = await prepareBrowserUploadFile({ workspaceRoot: wsRoot, filePath: '../outside.txt' });
+    if (!('error' in outside)) assert.fail('expected outside error');
+    assert.match(outside.error, /越界/);
+    const missing = await prepareBrowserUploadFile({ workspaceRoot: wsRoot, filePath: 'nope.txt' });
+    if (!('error' in missing)) assert.fail('expected missing error');
+    assert.match(missing.error, /不存在/);
+    fs.mkdirSync(path.join(wsRoot, 'subdir'));
+    const dir = await prepareBrowserUploadFile({ workspaceRoot: wsRoot, filePath: 'subdir' });
+    if (!('error' in dir)) assert.fail('expected dir error');
+    assert.match(dir.error, /目录/);
+    fs.writeFileSync(path.join(wsRoot, 'big.bin'), Buffer.alloc(BROWSER_UPLOAD_MAX_BYTES + 1));
+    const big = await prepareBrowserUploadFile({ workspaceRoot: wsRoot, filePath: 'big.bin' });
+    if (!('error' in big)) assert.fail('expected oversize error');
+    assert.match(big.error, /过大.*10MB/);
+    const outsideFile = path.join(dataDir, 'outside-secret.txt');
+    fs.writeFileSync(outsideFile, 'secret');
+    fs.symlinkSync(outsideFile, path.join(wsRoot, 'link.txt'));
+    const link = await prepareBrowserUploadFile({ workspaceRoot: wsRoot, filePath: 'link.txt' });
+    if (!('error' in link)) assert.fail('expected symlink-escape error');
+    assert.match(link.error, /越界/);
+  } finally {
+    fs.rmSync(wsRoot, { recursive: true, force: true });
+  }
+});
+
+test('plugin+relay: browser_upload relays workspace bytes to extension; non-file uid error passes through', async () => {
+  const wsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-upload-ws-'));
+  const content = Buffer.from('UPLOAD-MARKER-42 fake pdf bytes', 'utf8');
+  fs.writeFileSync(path.join(wsRoot, 'report.pdf'), content);
+  const tokensFile = path.join(dataDir, `relay-${Math.random().toString(36).slice(2)}.json`);
+  const relay = new BrowserExtRelay({ tokensFile });
+  const server = http.createServer();
+  const detach = relay.attach(server);
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const port = (server.address() as { port: number }).port;
+  const minted = relay.issueBrowserLoginToken('instance-plugin-upload');
+  const received: Array<{ tool: string; params: Record<string, unknown> }> = [];
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/api/ext/ws`, [`pibot.token.${minted.token}`]);
+  await new Promise<void>((resolve, reject) => {
+    ws.once('error', reject);
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(String(raw)) as { kind: string; id?: string; tool?: string; params?: Record<string, unknown> };
+      if (msg.kind === 'welcome') resolve();
+      if (msg.kind === 'command' && msg.id) {
+        received.push({ tool: String(msg.tool), params: msg.params ?? {} });
+        if (msg.params?.uid === 'e-text') {
+          ws.send(
+            JSON.stringify({
+              kind: 'result',
+              id: msg.id,
+              ok: false,
+              error: {
+                code: 'not_file_input',
+                message: '编号 e-text 不是文件控件（实际是 input type=text），无法上传文件。请重新取快照，找到标为文件控件的元素再试。',
+              },
+            }),
+          );
+        } else {
+          ws.send(
+            JSON.stringify({
+              kind: 'result',
+              id: msg.id,
+              ok: true,
+              result: { uid: msg.params?.uid, files: [{ name: 'report.pdf', size: content.length, type: 'application/pdf' }] },
+            }),
+          );
+        }
+      }
+    });
+  });
+  try {
+    const services = {
+      browserExtCall: async (input: { conversationId: string; tool: string; params?: Record<string, unknown> }) => {
+        const params = input.params ?? {};
+        const assetId = typeof params.assetId === 'string' ? params.assetId : undefined;
+        return relay.call(input.tool, params, { assetId, scope: input.conversationId });
+      },
+    };
+    const plugin = createBrowserExtPlugin(services as never);
+    const upload = plugin.tools!.find((t) => t.name === 'browser_upload')!;
+    const api = {
+      conversationId: 'dm:bot-a',
+      env: { absolutePath: async (p: string) => ({ ok: true as const, value: path.resolve(wsRoot, p) }) },
+    } as never;
+    const noEnv = await upload.execute({ uid: 'e-file', filePath: 'report.pdf' }, { conversationId: 'dm:bot-a' } as never, {} as never);
+    assert.equal(noEnv.isError, true);
+    assert.match(textOf(noEnv), /文件执行环境/);
+    const ok = await upload.execute({ uid: 'e-file', filePath: 'report.pdf' }, api, {} as never);
+    assert.equal(ok.isError, undefined, textOf(ok));
+    assert.match(textOf(ok), /report\.pdf/);
+    assert.equal(textOf(ok).includes('UPLOAD-MARKER-42'), false, '结果不得回显文件内容');
+    assert.equal(received.length, 1);
+    assert.equal(received[0]!.tool, 'upload');
+    const fd = received[0]!.params.fileData as { filename: string; mimeType: string; size: number; dataBase64: string };
+    assert.equal(fd.filename, 'report.pdf');
+    assert.equal(fd.mimeType, 'application/pdf');
+    assert.equal(fd.size, content.length);
+    assert.deepEqual(Buffer.from(fd.dataBase64, 'base64'), content);
+    const bad = await upload.execute({ uid: 'e-text', filePath: 'report.pdf' }, api, {} as never);
+    assert.equal(bad.isError, true);
+    assert.match(textOf(bad), /不是文件控件/);
+    const missing = await upload.execute({ uid: 'e-file', filePath: 'nope.pdf' }, api, {} as never);
+    assert.equal(missing.isError, true);
+    assert.match(textOf(missing), /不存在/);
+    const outside = await upload.execute({ uid: 'e-file', filePath: '../x.pdf' }, api, {} as never);
+    assert.equal(outside.isError, true);
+    assert.match(textOf(outside), /越界/);
+    const noUid = await upload.execute({ filePath: 'report.pdf' }, api, {} as never);
+    assert.equal(noUid.isError, true);
+    assert.match(textOf(noUid), /缺少 uid/);
+    assert.equal(received.length, 2, '本地校验未过的调用不应下发到扩展');
+  } finally {
+    ws.close();
+    await detach();
+    await new Promise<void>((r) => server.close(() => r()));
+    fs.rmSync(wsRoot, { recursive: true, force: true });
+  }
+});
+
+test('plugin: browser_click returns structured browser_upload guidance when file chooser is blocked, and prompt warns against clicking file inputs', async () => {
+  const services = {
+    browserExtCall: async () => ({
+      ok: true as const,
+      assetId: 'asset_test',
+      label: '测试资产',
+      result: {
+        uid: 'e5',
+        clicked: false,
+        blocked: true,
+        blockedReason: 'file_chooser',
+        trigger: 'label_for_file',
+        suggestedTool: 'browser_upload',
+        message: '该元素是文件选择口，请改用 browser_upload 工具并提供工作区文件路径。',
+        accept: '.pdf,.png',
+        inputId: 'file-up',
+      },
+    }),
+  };
+  const plugin = createBrowserExtPlugin(services as never);
+  const click = plugin.tools!.find((t) => t.name === 'browser_click')!;
+  const res = await click.execute({ uid: 'e5' }, { conversationId: 'dm:x' } as never, {} as never);
+  assert.equal(res.isError, undefined);
+  const txt = textOf(res);
+  assert.equal(txt.includes('已点击 e5'), false, '被拦截时不得误报已点击');
+  assert.match(txt, /该元素是文件选择口，请改用 browser_upload 工具并提供工作区文件路径/);
+  assert.match(txt, /未触发点击 e5/);
+  assert.deepEqual(res.details, {
+    uid: 'e5',
+    clicked: false,
+    blocked: true,
+    blockedReason: 'file_chooser',
+    trigger: 'label_for_file',
+    suggestedTool: 'browser_upload',
+    inputId: 'file-up',
+    accept: '.pdf,.png',
+  });
+  assert.match(click.description, /文件选择/);
+  assert.match(click.description, /browser_upload/);
+});
+
+test('plugin r8: hidden file input renders [文件控件][隐藏]; click notes auto-scroll', async () => {
+  const services = {
+    browserExtCall: async (input: { tool: string }) => {
+      if (input.tool === 'snapshot') {
+        return {
+          ok: true as const,
+          assetId: 'asset_test',
+          label: '测试资产',
+          result: {
+            url: 'http://example.test/up',
+            title: 'Up',
+            currentTabId: 1,
+            tabs: [],
+            elements: [
+              { uid: 'e1', tag: 'input', role: 'button', name: '传图', type: 'file', kind: 'file', fileHidden: true, accept: 'image/*', disabled: false, inViewport: false },
+              { uid: 'e2', tag: 'input', role: 'button', name: '可见文件口', type: 'file', kind: 'file', disabled: false, inViewport: true },
+            ],
+            totalElements: 2,
+            truncated: false,
+            consoleErrors: [],
+          },
+        };
+      }
+      return {
+        ok: true as const,
+        assetId: 'asset_test',
+        result: {
+          uid: 'e9',
+          scrolledIntoView: true,
+          changed: { urlBefore: 'http://example.test/up', urlAfter: 'http://example.test/up', urlChanged: false, textChanged: false },
+          newTextSnippet: '',
+        },
+      };
+    },
+  };
+  const plugin = createBrowserExtPlugin(services as never);
+  const snapshot = plugin.tools!.find((t) => t.name === 'browser_snapshot')!;
+  const snap = await snapshot.execute({}, { conversationId: 'dm:x' } as never, {} as never);
+  assert.equal(snap.isError, undefined, textOf(snap));
+  const snapText = textOf(snap);
+  assert.match(snapText, /\[文件控件 accept=image\/\*\] \[隐藏\]/);
+  assert.equal((snapText.match(/\[隐藏\]/g) || []).length, 1, '只有被藏起来的文件口带 [隐藏]');
+  const click = plugin.tools!.find((t) => t.name === 'browser_click')!;
+  const res = await click.execute({ uid: 'e9' }, { conversationId: 'dm:x' } as never, {} as never);
+  assert.equal(res.isError, undefined, textOf(res));
+  assert.match(textOf(res), /已自动滚动后操作/);
+});
+
+test('plugin r8: upload result wording switches for drop mode', async () => {
+  const wsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-r8-upload-'));
+  try {
+    fs.writeFileSync(path.join(wsRoot, 'up.txt'), 'abc');
+    const services = {
+      browserExtCall: async () => ({
+        ok: true as const,
+        assetId: 'asset_test',
+        result: { uid: 'e3', mode: 'drop', files: [{ name: 'up.txt', size: 3, type: 'text/plain' }] },
+      }),
+    };
+    const plugin = createBrowserExtPlugin(services as never);
+    const upload = plugin.tools!.find((t) => t.name === 'browser_upload')!;
+    const api = { conversationId: 'dm:x', env: { absolutePath: async () => ({ ok: true, value: wsRoot }) } };
+    const res = await upload.execute({ uid: 'e3', filePath: 'up.txt' }, api as never, {} as never);
+    assert.equal(res.isError, undefined, textOf(res));
+    assert.match(textOf(res), /通过拖放投放给元素 e3/);
+    assert.match(textOf(res), /页面回读：up\.txt（3 字节）/);
+  } finally {
+    fs.rmSync(wsRoot, { recursive: true, force: true });
+  }
+});

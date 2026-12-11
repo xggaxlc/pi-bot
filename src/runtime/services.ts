@@ -27,6 +27,7 @@ import type { EnvironmentsPool } from './environments-pool.js';
 import type { StopAllResult } from './work.js';
 import type { ApprovalInput, ApprovalWaitResult, DeferApprovalResult } from './approvals.js';
 import type { ExtensionAuthoringService } from './extension-authoring.js';
+import type { BrowserExtCallResult } from './browser-ext-relay.js';
 
 /** What a plugin needs from the platform. Implemented by `Platform`; plugins never import it. */
 export interface PluginServices {
@@ -428,6 +429,14 @@ export interface PluginServices {
     | { ok: true; job: BackgroundJobRecord }
     | { ok: false; code: 'invalid_id' | 'not_found' | 'not_running'; message: string }
   >;
+
+  // ------------------------------------------------------- browser extension
+  /** 下发一条浏览器扩展命令（`browser_*` 工具的唯一中继入口；按资产路由，对话 id 作作用域）。 */
+  browserExtCall?(input: {
+    conversationId: string;
+    tool: string;
+    params?: Record<string, unknown>;
+  }): Promise<BrowserExtCallResult>;
 
   // ------------------------------------------------------- feature extensions
   readonly extensionAuthoring?: ExtensionAuthoringService;

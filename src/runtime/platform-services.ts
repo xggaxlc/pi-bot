@@ -20,6 +20,7 @@ import type { LiveStateView } from './live-view.js';
 import type { ModelManager } from './models.js';
 import type { SecretRequests } from './secret-requests.js';
 import type { BackgroundJobService } from './background-jobs.js';
+import type { BrowserExtRelay } from './browser-ext-relay.js';
 import type { FollowUpService } from './followups.js';
 import type { ApprovalInput, ApprovalWaitResult, DeferApprovalResult } from './approvals.js';
 import type { ExtensionAuthoringService } from './extension-authoring.js';
@@ -105,6 +106,7 @@ export interface BuildPluginServicesDeps {
   readonly secretRequests: SecretRequests;
   readonly followUps: FollowUpService;
   readonly backgroundJobs?: BackgroundJobService;
+  readonly browserExt?: BrowserExtRelay;
   readonly deferApproval: (input: ApprovalInput) => Promise<DeferApprovalResult>;
   readonly waitForApprovalDecision?: (
     approvalId: string,
@@ -121,6 +123,24 @@ export interface BuildPluginServicesDeps {
 
 export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServices {
   const { platform } = deps;
+  // Bot 显示名解析（扩展标签组标题用，平台注入单点）：由对话反查 botId 再取 bot 名，
+  // 取不到回退 botId，再兜底线程索引；仍取不到留空由扩展回退默认组标题，不阻断命令。
+  const resolveBrowserExtBotLabel = async (conversationId: string): Promise<string | undefined> => {
+    try {
+      const botId = deps.threads().botIdOf(conversationId);
+      const byBot = (botId ? deps.store.getBot(botId)?.name : undefined) || botId || undefined;
+      if (byBot) return byBot;
+    } catch {
+      // threads() 未就绪时走线程索引兜底
+    }
+    try {
+      const rows = await platform.listThreads();
+      const row = rows.find((r) => r.conversationId === conversationId);
+      return row ? deps.store.getBot(row.botId)?.name || row.botId : undefined;
+    } catch {
+      return undefined;
+    }
+  };
   return {
     store: deps.store,
     db: deps.db,
@@ -227,6 +247,21 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
           listBackgroundJobs: (input) => deps.backgroundJobs!.listJobs(input),
           readBackgroundJobLogs: (input) => deps.backgroundJobs!.readLogs(input),
           stopBackgroundJob: (input) => deps.backgroundJobs!.stopJob(input),
+        }
+      : {}),
+    ...(deps.browserExt
+      ? {
+          browserExtCall: async (input: {
+            conversationId: string;
+            tool: string;
+            params?: Record<string, unknown>;
+          }) => {
+            // 不再按调用方 bot 绑定：任意 Bot 都能用已连接资产；对话 id 作扩展侧作用域。
+            const params = input.params ?? {};
+            const assetId = typeof params.assetId === 'string' ? params.assetId : undefined;
+            const botLabel = await resolveBrowserExtBotLabel(input.conversationId);
+            return deps.browserExt!.call(input.tool, params, { assetId, scope: input.conversationId, botLabel });
+          },
         }
       : {}),
     refreshBotThreads: async (botId: string) => {

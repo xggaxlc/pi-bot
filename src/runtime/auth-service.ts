@@ -20,6 +20,7 @@ export const AUTH_EXEMPT_API_PATHS: ReadonlySet<string> = new Set([
   '/api/auth/status',
   '/api/auth/login',
   '/api/auth/logout',
+  '/api/auth/browser-pair',
 ]);
 
 const WEBHOOK_INGRESS_PATH = /^\/api\/webhooks\/in\/[^/]+$/;
@@ -41,6 +42,16 @@ export interface AuthOptions {
   rateLimitWindowMs?: number;
   /** 窗口内允许的最大连续失败次数，默认 10 次。 */
   rateLimitMaxFailures?: number;
+  /**
+   * 浏览器扩展「登录换令牌」的签发钩子：按扩展 instanceId 复用/新建资产并返回新 token。
+   * `label` 是弹窗里的浏览器名称，`baseLabel` 是扩展本地记录的上次同步名（三态改名用）。
+   * 不注入时 `/api/auth/browser-pair` 返回 503（生产由 server.ts 注入中继实现）。
+   */
+  browserPair?: (
+    instanceId: string,
+    label?: string,
+    baseLabel?: string,
+  ) => { assetId: string; token: string; label: string };
 }
 
 // ---------------------------------------------------------------- 凭据存储（明文兼容 + scrypt 哈希）

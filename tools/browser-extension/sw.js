@@ -1,0 +1,96 @@
+// pi-bot 浏览器扩展 service worker 入口：只负责按依赖序装配模块与注册监听。
+// 拆分说明：原单文件 sw.js 按职责切分为 sw/*.js，模块间只许通过全局函数在调用时协作、禁止循环
+// 顶层执行依赖；全部 const/let 状态集中在 sw/state.js 且最先加载。页面内函数必须自包含
+// （经 scripting.executeScript 的 func 序列化进页面，不能引用扩展作用域）。纯逻辑在 lib/logic.js。
+importScripts('lib/logic.js', 'lib/cursor-motion.js', 'content/collector.js', 'sw/state.js', 'sw/groups.js', 'sw/page-probe.js', 'sw/upload.js', 'sw/cursor.js', 'sw/guard.js', 'sw/runtime.js', 'sw/task.js', 'sw/commands.js', 'sw/connection.js');
+
+if (chrome.commands && chrome.commands.onCommand) {
+  chrome.commands.onCommand.addListener((command) => {
+    if (command === 'pi-bot-stop') stopCurrentBrowserTask().catch(() => {});
+  });
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || typeof msg !== 'object') return undefined;
+  if (msg.type === 'pibext:console' && sender.tab && typeof sender.tab.id === 'number') {
+    const key = consoleKey(sender.tab.id);
+    chrome.storage.session
+      .get(key)
+      .then((s) => chrome.storage.session.set({ [key]: L.pushConsoleError(s[key] || [], msg.entry || {}, 50) }))
+      .catch(() => {});
+    return undefined;
+  }
+  if (msg.type === 'pibot:status') {
+    chrome.storage.local
+      .get(LOCAL_SERVER_URL_KEY)
+      .then((stored) => {
+        sendResponse({
+          connected: !!ws && ws.readyState === 1,
+          connecting: !!ws && ws.readyState === 0,
+          assetId: confirmedAssetId || '',
+          label: confirmedLabel || '',
+          serverUrl: typeof stored[LOCAL_SERVER_URL_KEY] === 'string' ? stored[LOCAL_SERVER_URL_KEY] : '',
+          taskRunning: !!currentTask,
+          taskTool: currentTask ? currentTask.tool : '',
+        });
+      })
+      .catch(() =>
+        sendResponse({
+          connected: false,
+          connecting: false,
+          assetId: '',
+          label: '',
+          serverUrl: '',
+          taskRunning: !!currentTask,
+          taskTool: currentTask ? currentTask.tool : '',
+        }),
+      );
+    return true;
+  }
+  if (msg.type === 'pibot:connect') {
+    ensureConnection();
+    sendResponse({ ok: true });
+    return undefined;
+  }
+  if (msg.type === 'pibot:login') {
+    loginAndConnect(msg.serverUrl, msg.password, msg.label)
+      .then((r) => sendResponse(r))
+      .catch((e) => sendResponse({ ok: false, code: 'error', error: e && e.message ? e.message : String(e) }));
+    return true;
+  }
+  if (msg.type === 'pibot:disconnect') {
+    disconnectLocal()
+      .then((r) => sendResponse(r))
+      .catch((e) => sendResponse({ ok: false, error: e && e.message ? e.message : String(e) }));
+    return true;
+  }
+  if (msg.type === 'pibot:stop') {
+    stopCurrentBrowserTask()
+      .then((r) => sendResponse({ ok: true, ...r }))
+      .catch((e) => sendResponse({ ok: false, error: e && e.message ? e.message : String(e) }));
+    return true;
+  }
+  return undefined;
+});
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.alarms.create('pibot:keepalive', { periodInMinutes: 0.5 });
+  ensureConnection();
+});
+chrome.runtime.onStartup.addListener(() => ensureConnection());
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === 'pibot:keepalive') ensureConnection();
+});
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.url) {
+    chrome.storage.session.remove(uidmapKey(tabId)).catch(() => {});
+  }
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  chrome.storage.session
+    .remove([uidmapKey(tabId), consoleKey(tabId)])
+    .catch(() => {});
+  clearWorkTabRecord(null, tabId).catch(() => {});
+});
+
+ensureConnection();

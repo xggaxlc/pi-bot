@@ -29,6 +29,7 @@ import { registerApprovals } from './routes/approvals.js';
 import { authGuard, isAuthEnabled, registerAuth } from './routes/auth.js';
 import { registerAudit } from './routes/audit.js';
 import { registerBotTransfer } from './routes/bot-transfer.js';
+import { registerBrowserExt } from './routes/browser-ext.js';
 import { registerBots } from './routes/bots.js';
 import { attachDesktopWebSocket, registerDesktop, type DesktopWebSocketHandle } from './routes/desktop.js';
 import { registerEditor } from './routes/editor.js';
@@ -201,7 +202,10 @@ const healthProbes: HealthProbes = {
 };
 
 // ---------------------------------------------------------------- bootstrap
-registerAuth(app);
+registerAuth(app, {
+  browserPair: (instanceId, label, baseLabel) =>
+    platform.browserExt.issueBrowserLoginToken(instanceId, label, baseLabel),
+});
 registerProviderAuth(app, platform.models);
 
 app.get('/api/bootstrap', async (c) => {
@@ -409,6 +413,9 @@ registerExtensions(app, platform);
 // ------------------------------------------------------------------ desktop
 const desktopService = new DesktopService();
 registerDesktop(app, desktopService);
+
+// 浏览器扩展：资产管理 HTTP 面（token 由 /api/auth/browser-pair 签发）；WS 中继在 listen 后 attach 到同一台 http server。
+registerBrowserExt(app, { relay: platform.browserExt });
 
 // /api/security 属于设置屏，随 registerSettings 注册（src/routes/settings.ts）
 
@@ -688,6 +695,7 @@ assertPrompts();
 
 const port = DEFAULTS.port;
 let desktopWs: DesktopWebSocketHandle | undefined;
+let browserExtWsClose: (() => Promise<void>) | undefined;
 // In-process tests import this module and drive `app.request()` directly; listening would try to bind the
 // live instance's port. Production never sets this.
 if (!process.env.PI_BOT_NO_SERVE) {
@@ -724,6 +732,7 @@ if (!process.env.PI_BOT_NO_SERVE) {
     allowedHosts: extraAllowedHosts,
     allowedOrigins,
   });
+  browserExtWsClose = platform.browserExt.attach(httpServer);
 }
 
 export { app, platform, maintenance, desktopService };
@@ -734,6 +743,7 @@ const shutdown = async (signal: string) => {
   staleWork.stop();
   alarmAudit.stop();
   await desktopWs?.close();
+  await browserExtWsClose?.();
   await desktopService.stop();
   await platform.stop();
   process.exit(0);
@@ -751,6 +761,7 @@ installCrashHandlers({
     staleWork.stop();
     alarmAudit.stop();
     await desktopWs?.close();
+    await browserExtWsClose?.();
     await desktopService.stop();
     await platform.stop();
   },
