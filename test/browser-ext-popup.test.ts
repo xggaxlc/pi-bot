@@ -133,7 +133,11 @@ test('popup & manifest: platform logo in header, real 16/32/48/128 PNG icons reg
   );
   assert.ok(hasMainGuard, '应注册全框架 MAIN world 文件选择口守卫');
   const hasLogicBeforeContent = manifest.content_scripts?.some(
-    (cs) => cs.all_frames === true && cs.js?.[0] === 'lib/logic.js' && cs.js?.[1] === 'content.js',
+    (cs) =>
+      cs.all_frames === true &&
+      cs.js?.[0] === 'lib/logic.js' &&
+      cs.js?.[1] === 'content/collector.js' &&
+      cs.js?.[2] === 'content.js',
   );
-  assert.ok(hasLogicBeforeContent, 'content.js 之前应加载共享纯逻辑 lib/logic.js');
+  assert.ok(hasLogicBeforeContent, 'content.js 之前应依次加载共享纯逻辑 lib/logic.js 与单一源采集器 collector.js');
 });

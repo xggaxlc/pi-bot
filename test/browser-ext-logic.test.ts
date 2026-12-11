@@ -175,7 +175,10 @@ test('logic: isSupportedUrl only http/https/about:blank', () => {
 test('sw page functions are self-contained (no cross pibext helper calls)', () => {
   // scripting.executeScript 只序列化 func 本身进页面，SW 作用域的辅助函数在页面里不存在；
   // 页面函数互相调用会在真实 Chrome 里静默炸成空结果（mac 冒烟实测踩过）。
-  const sw = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw.js'), 'utf8');
+  // r9：页面函数分布为 collector.js（快照采集）+ sw.js，按加载序拼接后逐函数检查不互调，断言语义不变。
+  const collector = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content/collector.js'), 'utf8');
+  const sw =
+    collector + '\n' + fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw.js'), 'utf8');
   const names = [...sw.matchAll(/function (pibext\w+)\(/g)].map((m) => m[1]);
   assert.ok(names.length >= 6, `expected page functions, got: ${names.join(',')}`);
   const starts = names.map((n) => sw.indexOf(`function ${n}(`));
@@ -290,7 +293,8 @@ test('sw: upload command wired, DataTransfer assignment, hidden file inputs stay
   const sw = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw.js'), 'utf8');
   assert.match(sw, /function pibextUploadPage\(/);
   assert.match(sw, /case 'upload': return cmdUpload\(params\);/);
-  assert.match(sw, /hidden && type !== 'file'/);
+  const collector = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content/collector.js'), 'utf8');
+  assert.match(collector, /hidden && type !== 'file'/);
   assert.match(sw, /new DataTransfer\(\)/);
   assert.match(sw, /el\.files = dt\.files;/);
   assert.match(sw, /not_settable/);
@@ -776,6 +780,26 @@ test('logic r8: sw wires per-scope groups, botLabel, scroll-into-view and drop d
   assert.match(sw, /new DragEvent\(types\[i\]/);
   assert.match(sw, /mode: 'drop'/);
   assert.match(sw, /mode: 'input'/);
+  const collector = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content/collector.js'), 'utf8');
+  assert.match(collector, /fileHidden: type === 'file'/);
+});
+
+test('collector single source r9: one implementation referenced by content_scripts and SW importScripts', () => {
+  const collector = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content/collector.js'), 'utf8');
   const content = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content.js'), 'utf8');
-  assert.match(content, /fileHidden: type === 'file'/);
+  const sw = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw.js'), 'utf8');
+  assert.match(collector, /function pibextSnapshotPage\(opts\)/);
+  assert.match(collector, /fileHidden: type === 'file'/);
+  assert.equal(content.includes('function collectSnapshot'), false, 'content.js 不得再持 collector 副本（已删函数头）');
+  assert.equal(content.includes('fileHidden:'), false, 'content.js 不得再持 collector 实现（已删 fileHidden 输出）');
+  assert.equal(sw.includes('function pibextSnapshotPage'), false, 'sw.js 不得再持 collector 副本（走 importScripts 同源）');
+  assert.match(sw, /importScripts\('lib\/logic\.js', 'lib\/cursor-motion\.js', 'content\/collector\.js'\)/);
+  assert.match(content, /pibextSnapshotPage\(msg\.opts/);
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(here, '..', 'tools', 'browser-extension', 'manifest.json'), 'utf8'),
+  ) as { content_scripts: Array<{ js?: string[] }> };
+  const entry = manifest.content_scripts.find((cs) => (cs.js || []).includes('content.js'))!;
+  const js = entry.js!;
+  assert.ok(js.indexOf('lib/logic.js') < js.indexOf('content/collector.js'), 'logic 应在 collector 之前');
+  assert.ok(js.indexOf('content/collector.js') < js.indexOf('content.js'), 'collector 应在 content.js 之前');
 });
