@@ -238,8 +238,10 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
             tool: string;
             params?: Record<string, unknown>;
           }) => {
-            const { bot } = await platform.whoIs(input.conversationId);
-            return deps.browserExt!.call(bot.id, input.tool, input.params ?? {});
+            // 不再按调用方 bot 绑定：任意 Bot 都能用已连接资产；对话 id 作扩展侧作用域。
+            const params = input.params ?? {};
+            const assetId = typeof params.assetId === 'string' ? params.assetId : undefined;
+            return deps.browserExt!.call(input.tool, params, { assetId, scope: input.conversationId });
           },
         }
       : {}),

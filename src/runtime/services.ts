@@ -431,7 +431,7 @@ export interface PluginServices {
   >;
 
   // ------------------------------------------------------- browser extension
-  /** 按调用会话的 bot 下发一条浏览器扩展命令（`browser_*` 工具的唯一中继入口）。 */
+  /** 下发一条浏览器扩展命令（`browser_*` 工具的唯一中继入口；按资产路由，对话 id 作作用域）。 */
   browserExtCall?(input: {
     conversationId: string;
     tool: string;
