@@ -1,5 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, Globe, Loader2, Plus, RefreshCw, Server, Trash2 } from 'lucide-react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Globe,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Server,
+  Trash2,
+} from 'lucide-react';
 import { api } from '../../lib/api/client';
 import { useI18n } from '../../lib/i18n';
 import { Select } from '../../ui/Select';
@@ -81,6 +92,71 @@ const dotClass = {
   offline: `${statusDot} bg-[var(--border-strong)]`,
 } as const;
 
+/**
+ * 「手动连接」默认是否折叠：只要已有一台已连接的本机浏览器（非远程资产）就折叠，
+ * 没有才展开，保证未配对的首屏仍能看到手动入口。折叠状态只存在页面内，不持久化。
+ */
+export function isManualSectionCollapsed(assets: BrowserAsset[]): boolean {
+  return assets.some((a) => !a.machineId && !a.revoked && a.connected);
+}
+
+export interface ManualConnectionSectionProps {
+  expanded: boolean;
+  token: string;
+  busy: boolean;
+  onToggle: () => void;
+  onGenerate: () => void;
+}
+
+/** 「手动连接」小节：标题行可点击折叠/展开，展开后内容与之前一致。 */
+export function ManualConnectionSection({
+  expanded,
+  token,
+  busy,
+  onToggle,
+  onGenerate,
+}: ManualConnectionSectionProps) {
+  const { t } = useI18n();
+  const Chevron = expanded ? ChevronDown : ChevronRight;
+  return (
+    <div
+      className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-1.5"
+      data-testid="browser-manual-section"
+      data-expanded={expanded ? 'true' : 'false'}
+    >
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={expanded}
+        className="flex w-full items-center gap-2 flex-wrap text-left cursor-pointer"
+        data-testid="browser-manual-toggle"
+      >
+        <Chevron className="size-3.5 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+        <span className="text-xs font-medium text-[var(--text-secondary)]">{t('settings.browser.manualTitle')}</span>
+        <span className={`${badgeBase} ${badgeTone.idle}`}>{t('settings.browser.manualLocalOnly')}</span>
+      </button>
+      {expanded && (
+        <>
+          <p className="text-xs text-[var(--text-muted)] leading-relaxed">{t('settings.browser.manualDesc')}</p>
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              readOnly
+              value={token}
+              placeholder="pbt_…"
+              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs text-[var(--text-primary)] font-mono"
+              data-testid="browser-manual-token"
+            />
+            <button type="button" disabled={busy} onClick={onGenerate} className={btnClass}>
+              {t('settings.browser.generate')}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function BrowserPairingCard() {
   const { t } = useI18n();
   const [assets, setAssets] = useState<BrowserAsset[]>([]);
@@ -92,6 +168,7 @@ export function BrowserPairingCard() {
   const [pairError, setPairError] = useState('');
   const [manualToken, setManualToken] = useState('');
   const [manualBusy, setManualBusy] = useState(false);
+  const [manualOpen, setManualOpen] = useState<boolean | undefined>(undefined);
   const [revokingId, setRevokingId] = useState('');
 
   const [machines, setMachines] = useState<MachineOption[]>([]);
@@ -348,6 +425,7 @@ export function BrowserPairingCard() {
   const localAssets = visibleAssets.filter((a) => !a.machineId);
   const remoteAssets = visibleAssets.filter((a) => a.machineId);
   const usedMachineIds = new Set(remoteAssets.map((a) => a.machineId).filter(Boolean));
+  const manualExpanded = manualOpen ?? !isManualSectionCollapsed(assets);
   const pairAsset = assets.find((a) => a.assetId === pairAssetId);
   const pairRemoteUrl = pairAsset?.remoteUrl ?? (pairAsset?.tunnelPort ? `http://127.0.0.1:${pairAsset.tunnelPort}` : '');
 
@@ -455,26 +533,13 @@ export function BrowserPairingCard() {
           </ul>
         )}
 
-        <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-1.5">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-xs font-medium text-[var(--text-secondary)]">{t('settings.browser.manualTitle')}</span>
-            <span className={`${badgeBase} ${badgeTone.idle}`}>{t('settings.browser.manualLocalOnly')}</span>
-          </div>
-          <p className="text-xs text-[var(--text-muted)] leading-relaxed">{t('settings.browser.manualDesc')}</p>
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              readOnly
-              value={manualToken}
-              placeholder="pbt_…"
-              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs text-[var(--text-primary)] font-mono"
-              data-testid="browser-manual-token"
-            />
-            <button type="button" disabled={manualBusy} onClick={() => void generateManual()} className={btnClass}>
-              {t('settings.browser.generate')}
-            </button>
-          </div>
-        </div>
+        <ManualConnectionSection
+          expanded={manualExpanded}
+          token={manualToken}
+          busy={manualBusy}
+          onToggle={() => setManualOpen(!manualExpanded)}
+          onGenerate={() => void generateManual()}
+        />
       </div>
 
       {/* 远程浏览器 */}
