@@ -81,6 +81,8 @@ export const zhHansWorkspacePanels = {
   'ws.prompt.copySystemAria': "复制系统提示词",
   'ws.prompt.copied': "已复制",
   'ws.prompt.copy': "复制",
+  'ws.prompt.copyFailed': "复制失败",
+  'ws.prompt.copyFailedHint': "浏览器没让写剪贴板，请手动选中上面的内容复制",
   'ws.prompt.turnTitle': "本轮提示词",
   'ws.prompt.loadErrorPrefix': "读取本轮提示词失败：",
   'ws.prompt.copyTurnAria': "复制本轮提示词",

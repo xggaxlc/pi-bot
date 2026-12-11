@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Check, ChevronRight, Copy } from 'lucide-react';
+import { AlertTriangle, Check, ChevronRight, Copy } from 'lucide-react';
 import type { PromptPreviewView } from '../../types';
+import { copyText } from '../../lib/clipboard';
 import { t as translate, useI18n } from '../../lib/i18n';
 
 interface PromptPreviewSectionProps {
@@ -57,7 +58,7 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
   error = null,
 }) => {
   const { t } = useI18n();
-  const [copiedTarget, setCopiedTarget] = useState<'turn' | 'system' | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<{ target: 'turn' | 'system'; ok: boolean } | null>(null);
 
   if (!developerMode) return null;
 
@@ -66,15 +67,19 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
   const label = promptPreviewLabel(preview);
   const systemLabel = systemPromptPreviewLabel(preview);
 
+  /**
+   * 复制整段提示词。以前 `navigator.clipboard` 不存在就直接 `return`、reject 也没人管 —— 用户看到的是
+   * 「点了没反应」。现在统一走 `copyText`，成功显示「已复制」，失败显示「复制失败」并说明可以手动选中。
+   */
   const handleCopy = (value: string, target: 'turn' | 'system', e?: React.MouseEvent) => {
     e?.preventDefault();
     e?.stopPropagation();
-    if (!value || typeof navigator === 'undefined' || !navigator.clipboard) return;
-    void navigator.clipboard.writeText(value).then(() => {
-      setCopiedTarget(target);
+    if (!value) return;
+    void copyText(value).then((ok) => {
+      setCopyFeedback({ target, ok });
       setTimeout(() => {
-        setCopiedTarget((prev) => (prev === target ? null : prev));
-      }, 1500);
+        setCopyFeedback((prev) => (prev?.target === target ? null : prev));
+      }, ok ? 1500 : 4000);
     });
   };
 
@@ -102,13 +107,21 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
                 type="button"
                 aria-label={t('ws.prompt.copySystemAria')}
                 onClick={(e) => handleCopy(systemPrompt, 'system', e)}
+                title={copyFeedback?.target === 'system' && !copyFeedback.ok ? t('ws.prompt.copyFailedHint') : undefined}
                 className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-2)] transition-colors cursor-pointer shrink-0"
               >
-                {copiedTarget === 'system' ? (
-                  <>
-                    <Check className="w-2.5 h-2.5 text-emerald-500" />
-                    <span>{t('ws.prompt.copied')}</span>
-                  </>
+                {copyFeedback?.target === 'system' ? (
+                  copyFeedback.ok ? (
+                    <>
+                      <Check className="w-2.5 h-2.5 text-emerald-500" />
+                      <span>{t('ws.prompt.copied')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <AlertTriangle className="w-2.5 h-2.5 text-amber-500" />
+                      <span>{t('ws.prompt.copyFailed')}</span>
+                    </>
+                  )
                 ) : (
                   <>
                     <Copy className="w-2.5 h-2.5" />
@@ -157,13 +170,21 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
                 type="button"
                 aria-label={t('ws.prompt.copyTurnAria')}
                 onClick={(e) => handleCopy(text, 'turn', e)}
+                title={copyFeedback?.target === 'turn' && !copyFeedback.ok ? t('ws.prompt.copyFailedHint') : undefined}
                 className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-2)] transition-colors cursor-pointer shrink-0"
               >
-                {copiedTarget === 'turn' ? (
-                  <>
-                    <Check className="w-2.5 h-2.5 text-emerald-500" />
-                    <span>{t('ws.prompt.copied')}</span>
-                  </>
+                {copyFeedback?.target === 'turn' ? (
+                  copyFeedback.ok ? (
+                    <>
+                      <Check className="w-2.5 h-2.5 text-emerald-500" />
+                      <span>{t('ws.prompt.copied')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <AlertTriangle className="w-2.5 h-2.5 text-amber-500" />
+                      <span>{t('ws.prompt.copyFailed')}</span>
+                    </>
+                  )
                 ) : (
                   <>
                     <Copy className="w-2.5 h-2.5" />

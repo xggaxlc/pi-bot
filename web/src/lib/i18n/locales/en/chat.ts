@@ -80,6 +80,8 @@ export const enChat = {
   'chat.preview.close': "Close",
   'chat.preview.copied': "Copied",
   'chat.preview.copy': "Copy",
+  'chat.preview.copyFailed': "Copy failed",
+  'chat.preview.copyFailedHint': "Your browser blocked clipboard access — select the text above and copy it manually",
   'chat.preview.loading': "Loading preview…",
   'chat.preview.downloadFile': "Download file",
   'chat.preview.videoAria': "Preview video {name}",

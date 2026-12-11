@@ -80,6 +80,8 @@ export const zhHantChat = {
   'chat.preview.close': "關閉",
   'chat.preview.copied': "已複製",
   'chat.preview.copy': "複製",
+  'chat.preview.copyFailed': "複製失敗",
+  'chat.preview.copyFailedHint': "瀏覽器未允許寫入剪貼簿，請手動選取上面的內容複製",
   'chat.preview.loading': "正在載入預覽…",
   'chat.preview.downloadFile': "下載檔案",
   'chat.preview.videoAria': "預覽影片 {name}",
