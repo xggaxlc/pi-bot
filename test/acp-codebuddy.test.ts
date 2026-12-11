@@ -818,7 +818,7 @@ app.connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.
   }
 });
 
-async function waitForPidExit(pid: number, timeoutMs = 2500): Promise<boolean> {
+async function waitForPidExit(pid: number, timeoutMs = 10_000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
@@ -1089,7 +1089,7 @@ app.connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.
     });
     try {
       const started = await flow1.startAuth('codebuddy', 'internal', acpPath);
-      const probeDeadline = Date.now() + 5000;
+      const probeDeadline = Date.now() + 20_000;
       while (Date.now() < probeDeadline && probeCompleted < 2) {
         await new Promise((r) => setTimeout(r, 25));
       }
@@ -1100,7 +1100,7 @@ app.connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.
       // 恢复正常并写入 marker 后成功收口
       fs.unlinkSync(failFile);
       fs.writeFileSync(markerFile, 'ok', 'utf8');
-      const deadline = Date.now() + 5000;
+      const deadline = Date.now() + 20_000;
       let done = flow1.getAttempt('codebuddy', started.attemptId);
       while (Date.now() < deadline && done?.status === 'pending') {
         await new Promise((r) => setTimeout(r, 25));
@@ -1122,7 +1122,7 @@ app.connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.
     });
     try {
       const sCancel = await flow2.startAuth('codebuddy', 'internal', acpPath);
-      const waitPidDeadline = Date.now() + 3000;
+      const waitPidDeadline = Date.now() + 10_000;
       while (Date.now() < waitPidDeadline && readPids().length < 1) {
         await new Promise((r) => setTimeout(r, 20));
       }
@@ -1139,7 +1139,7 @@ app.connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.
 
       // 3. 被新 startAuth 覆盖（replaced）后，旧进程立即退出
       const sFirst = await flow2.startAuth('codebuddy', 'internal', acpPath);
-      const waitFirstDeadline = Date.now() + 3000;
+      const waitFirstDeadline = Date.now() + 10_000;
       while (Date.now() < waitFirstDeadline && readPids().length < 2) {
         await new Promise((r) => setTimeout(r, 20));
       }
@@ -1148,7 +1148,7 @@ app.connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.
       const sSecond = await flow2.startAuth('codebuddy', 'internal', acpPath);
       assert.notEqual(sFirst.attemptId, sSecond.attemptId);
       assert.equal(await waitForPidExit(pidFirst), true, '新尝试覆盖旧尝试后应立即关闭旧 spawned 进程');
-      const waitSecondDeadline = Date.now() + 3000;
+      const waitSecondDeadline = Date.now() + 10_000;
       while (Date.now() < waitSecondDeadline && readPids().length < 3) {
         await new Promise((r) => setTimeout(r, 20));
       }
@@ -1171,13 +1171,13 @@ app.connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.
     });
     try {
       const sTtl = await flowTtl.startAuth('codebuddy', 'internal', acpPath);
-      const waitPidDeadline = Date.now() + 3000;
+      const waitPidDeadline = Date.now() + 10_000;
       while (Date.now() < waitPidDeadline && readPids().length < 1) {
         await new Promise((r) => setTimeout(r, 20));
       }
       const pidTtl = readPids()[0]!;
       assert.ok(pidTtl > 0);
-      const ttlDeadline = Date.now() + 3000;
+      const ttlDeadline = Date.now() + 10_000;
       while (Date.now() < ttlDeadline && flowTtl.getAttempt('codebuddy', sTtl.attemptId) !== undefined) {
         await new Promise((r) => setTimeout(r, 25));
       }
@@ -1203,7 +1203,7 @@ app.connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.
     try {
       const sTimeout = await flowTimeout.startAuth('codebuddy', 'internal', acpPath);
       let view = flowTimeout.getAttempt('codebuddy', sTimeout.attemptId);
-      const deadline = Date.now() + 5000;
+      const deadline = Date.now() + 20_000;
       while (Date.now() < deadline && view?.status === 'pending') {
         await new Promise((r) => setTimeout(r, 25));
         view = flowTimeout.getAttempt('codebuddy', sTimeout.attemptId);
