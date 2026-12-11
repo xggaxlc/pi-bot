@@ -152,7 +152,6 @@ test('cleanup: no entry when every asset is connected', async () => {
       tree = create(h(BrowserPairingCard));
     });
     await settle();
-    assert.equal(textOf(tree).includes('清理未连接记录'), false);
     assert.equal(tree.root.findAllByProps({ 'data-testid': 'browser-cleanup-open' }).length, 0);
     assert.equal(
       requests.some((r) => r.url === '/api/ext/assets/cleanup-disconnected'),

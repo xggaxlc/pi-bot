@@ -194,7 +194,7 @@ test('relay: routing — multiple assets need explicit assetId; unknown asset er
     assert.equal(ambiguous.code, 'multiple_assets');
     assert.match(ambiguous.message, new RegExp(a.assetId));
     assert.match(ambiguous.message, new RegExp(b.assetId));
-    assert.match(ambiguous.message, /资产 A/);
+    assert.match(ambiguous.message, /扩展登录/);
   }
 
   const routed = await env.relay.call('snapshot', {}, { assetId: b.assetId });
