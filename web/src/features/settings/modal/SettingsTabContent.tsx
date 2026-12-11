@@ -8,6 +8,7 @@ import { ContextTab } from './ContextTab';
 import { LimitsTab } from './LimitsTab';
 import { DataTab } from './DataTab';
 import type { useSettingsForm } from './useSettingsForm';
+import { BrowserPairingCard } from '../BrowserPairingCard';
 
 const ProvidersTab = lazy(() => import('../ProvidersTab').then((m) => ({ default: m.ProvidersTab })));
 const EnvironmentsTab = lazy(() => import('../EnvironmentsTab').then((m) => ({ default: m.EnvironmentsTab })));
@@ -77,9 +78,12 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
   }
   if (tab === 'extensions') {
     return (
-      <Suspense fallback={<TabSkeleton label={t('settings.skeleton.extensions')} />}>
-        <ExtensionsTab bots={form.bots} />
-      </Suspense>
+      <>
+        <Suspense fallback={<TabSkeleton label={t('settings.skeleton.extensions')} />}>
+          <ExtensionsTab bots={form.bots} />
+        </Suspense>
+        <BrowserPairingCard />
+      </>
     );
   }
   if (tab === 'skills') {
