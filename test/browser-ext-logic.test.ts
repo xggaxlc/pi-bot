@@ -109,3 +109,21 @@ test('logic: isSupportedUrl only http/https/about:blank', () => {
   assert.equal(L.isSupportedUrl('file:///etc/passwd'), false);
   assert.equal(L.isSupportedUrl(42), false);
 });
+
+test('sw page functions are self-contained (no cross pibext helper calls)', () => {
+  // scripting.executeScript 只序列化 func 本身进页面，SW 作用域的辅助函数在页面里不存在；
+  // 页面函数互相调用会在真实 Chrome 里静默炸成空结果（mac 冒烟实测踩过）。
+  const sw = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw.js'), 'utf8');
+  const names = [...sw.matchAll(/function (pibext\w+)\(/g)].map((m) => m[1]);
+  assert.ok(names.length >= 6, `expected page functions, got: ${names.join(',')}`);
+  const starts = names.map((n) => sw.indexOf(`function ${n}(`));
+  names.forEach((name, i) => {
+    const from = starts[i]!;
+    const to = i + 1 < starts.length ? starts[i + 1]! : sw.length;
+    const body = sw.slice(from, to);
+    for (const other of names) {
+      if (other === name) continue;
+      assert.equal(body.includes(`${other}(`), false, `${name} must not call ${other}`);
+    }
+  });
+});
