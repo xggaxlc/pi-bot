@@ -21,7 +21,7 @@ token 绑「浏览器资产」（这台浏览器的扩展），不再绑单个 B
 2. 页面把一次性配对凭证直接发给扩展，扩展自动连接；状态显示「已连接」即成功。
    需在同一浏览器、且平台页以 `http://localhost` 或 `http://127.0.0.1` 打开。
 
-### 手动兜底（粘 token）
+### 手动连接（粘 token）
 
 1. 在同一分区点「生成手动 token」复制，或登录后调 `POST /api/ext/pairing-token`（body 可带 `{"label":"名称"}`），
    或在测试机上用 `node scripts/mint-browser-ext-token.mjs --out <文件>`。

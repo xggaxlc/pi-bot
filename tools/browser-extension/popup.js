@@ -1,9 +1,18 @@
-// popup：填 ws 地址 / 配对 token（兜底）并保存，连接与状态全走 service worker。
+// popup：默认只显示连接状态（配对去平台网页点「连接此浏览器」）；
+// ws 地址 / 配对 token 的手动连接与「把当前页交给 Bot 操作」收在折叠区里，连接状态全走 service worker。
 (function () {
   const wsUrlEl = document.getElementById('wsUrl');
   const tokenEl = document.getElementById('token');
   const statusEl = document.getElementById('status');
   const tabInfoEl = document.getElementById('tabInfo');
+  const disconnectBtn = document.getElementById('disconnectBtn');
+  const takeoverBtn = document.getElementById('takeoverBtn');
+  const takeoverHintEl = document.getElementById('takeoverHint');
+
+  // 与扩展侧 isSupportedUrl 同口径：仅 http/https 与 about:blank 可操作，其余页（如 chrome://）不可接管。
+  function isOperableTabUrl(url) {
+    return url === 'about:blank' || url.startsWith('http://') || url.startsWith('https://');
+  }
 
   function setStatus(text, ok) {
     statusEl.textContent = `状态：${text}`;
@@ -14,11 +23,17 @@
     try {
       const res = await chrome.runtime.sendMessage({ type: 'pibot:status' });
       if (res && res.connected) {
+        disconnectBtn.style.display = '';
+        disconnectBtn.disabled = false;
         setStatus(`已连接${res.label ? `（${res.label}）` : res.assetId ? `（资产 ${res.assetId}）` : ''}`, true);
       } else if (res && res.connecting) {
+        disconnectBtn.style.display = '';
+        disconnectBtn.disabled = false;
         setStatus('连接中…（地址或 token 不对时会持续重试）', false);
       } else {
-        setStatus('未连接', false);
+        disconnectBtn.style.display = 'none';
+        disconnectBtn.disabled = true;
+        setStatus('未连接：在平台网页点「连接此浏览器」即可配对', false);
       }
     } catch {
       setStatus('service worker 未响应', false);
@@ -30,6 +45,9 @@
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (tab) {
         tabInfoEl.textContent = `当前标签页：${tab.title || ''} ${tab.url || ''}`;
+        const operable = typeof tab.url === 'string' && isOperableTabUrl(tab.url);
+        takeoverBtn.disabled = !operable;
+        takeoverHintEl.textContent = operable ? '' : '当前页面不可操作（仅支持 http/https 页面），无法交给 Bot 操作。';
       }
     } catch {
       // ignore
@@ -45,12 +63,12 @@
     setTimeout(refreshStatus, 700);
   });
 
-  document.getElementById('disconnectBtn').addEventListener('click', async () => {
+  disconnectBtn.addEventListener('click', async () => {
     await chrome.runtime.sendMessage({ type: 'pibot:disconnect' });
     refreshStatus();
   });
 
-  document.getElementById('takeoverBtn').addEventListener('click', async () => {
+  takeoverBtn.addEventListener('click', async () => {
     const res = await chrome.runtime.sendMessage({ type: 'pibot:takeover' });
     if (res && res.ok) {
       tabInfoEl.textContent = `已接管：${res.title || ''} ${res.url || ''}（tabId=${res.tabId}，组=${res.groupId}）`;
