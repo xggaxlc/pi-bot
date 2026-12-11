@@ -1164,20 +1164,22 @@ app.connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.
     fs.rmSync(pidSeqFile, { force: true });
     const flowTtl = new AcpAuthFlow({
       manager,
-      attemptTtlMs: 600,
+      // Spawning the mock ACP process takes seconds on a loaded CI runner, so a sub-second TTL
+      // expires before any pid is recorded and the scenario never gets to assert process cleanup.
+      attemptTtlMs: 8_000,
       agentProbeInitialDelayMs: 50,
       agentProbeMaxDelayMs: 80,
       authenticateTimeoutMs: 5_000,
     });
     try {
       const sTtl = await flowTtl.startAuth('codebuddy', 'internal', acpPath);
-      const waitPidDeadline = Date.now() + 10_000;
+      const waitPidDeadline = Date.now() + 20_000;
       while (Date.now() < waitPidDeadline && readPids().length < 1) {
         await new Promise((r) => setTimeout(r, 20));
       }
       const pidTtl = readPids()[0]!;
       assert.ok(pidTtl > 0);
-      const ttlDeadline = Date.now() + 10_000;
+      const ttlDeadline = Date.now() + 20_000;
       while (Date.now() < ttlDeadline && flowTtl.getAttempt('codebuddy', sTtl.attemptId) !== undefined) {
         await new Promise((r) => setTimeout(r, 25));
       }
