@@ -285,6 +285,7 @@ test('sw: upload command wired, DataTransfer assignment, hidden file inputs stay
   assert.match(sw, /mergeFrameSnapshots/);
   assert.match(sw, /requestContentSnapshot/);
   assert.match(sw, /parentOffsetX/);
+  assert.match(sw, /tabs\.update\(tab\.id, \{ active: true \}\)/);
   assert.match(sw, /frameX/);
   const manifest = JSON.parse(
     fs.readFileSync(path.join(here, '..', 'tools', 'browser-extension', 'manifest.json'), 'utf8'),
