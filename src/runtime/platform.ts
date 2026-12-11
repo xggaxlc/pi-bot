@@ -39,6 +39,7 @@ import { EventBus, type DmActivity } from './events.js';
 import { ExtensionHostService } from './extension-host.js';
 import { ExtensionAuthoringService } from './extension-authoring.js';
 import type { BackgroundJobService } from './background-jobs.js';
+import type { BrowserExtRelay } from './browser-ext-relay.js';
 import type { FollowUpService } from './followups.js';
 import { CardHoldService } from './card-hold.js';
 import { conversationIdOf, entryIdOf } from '../domain/conversation-id.js';
@@ -142,6 +143,7 @@ export class Platform {
   readonly webhooks: WebhookInboxService;
   readonly followUps: FollowUpService;
   readonly backgroundJobs: BackgroundJobService;
+  readonly browserExt: BrowserExtRelay;
   private readonly cardHold: CardHoldService;
   readonly extensionHost: ExtensionHostService;
   readonly extensionAuthoring: ExtensionAuthoringService;
@@ -273,6 +275,7 @@ export class Platform {
     this.secretRequests = c.secretRequests;
     this.followUps = c.followUps;
     this.backgroundJobs = c.backgroundJobs;
+    this.browserExt = c.browserExt;
     this.webhooks = c.webhooks;
     this.collab = c.collab;
     this.memoryService = c.memoryService;
@@ -470,6 +473,7 @@ export class Platform {
       secretRequests: this.secretRequests,
       followUps: this.followUps,
       backgroundJobs: this.backgroundJobs,
+      browserExt: this.browserExt,
       deferApproval: (input) => this.approvals.deferApproval(input),
       waitForApprovalDecision: (approvalId, opts) => this.approvals.waitForDecision(approvalId, opts),
       releaseApprovals: (conversationId) => this.approvals.releaseApprovals(conversationId),

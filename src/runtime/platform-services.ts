@@ -20,6 +20,7 @@ import type { LiveStateView } from './live-view.js';
 import type { ModelManager } from './models.js';
 import type { SecretRequests } from './secret-requests.js';
 import type { BackgroundJobService } from './background-jobs.js';
+import type { BrowserExtRelay } from './browser-ext-relay.js';
 import type { FollowUpService } from './followups.js';
 import type { ApprovalInput, ApprovalWaitResult, DeferApprovalResult } from './approvals.js';
 import type { ExtensionAuthoringService } from './extension-authoring.js';
@@ -105,6 +106,7 @@ export interface BuildPluginServicesDeps {
   readonly secretRequests: SecretRequests;
   readonly followUps: FollowUpService;
   readonly backgroundJobs?: BackgroundJobService;
+  readonly browserExt?: BrowserExtRelay;
   readonly deferApproval: (input: ApprovalInput) => Promise<DeferApprovalResult>;
   readonly waitForApprovalDecision?: (
     approvalId: string,
@@ -227,6 +229,18 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
           listBackgroundJobs: (input) => deps.backgroundJobs!.listJobs(input),
           readBackgroundJobLogs: (input) => deps.backgroundJobs!.readLogs(input),
           stopBackgroundJob: (input) => deps.backgroundJobs!.stopJob(input),
+        }
+      : {}),
+    ...(deps.browserExt
+      ? {
+          browserExtCall: async (input: {
+            conversationId: string;
+            tool: string;
+            params?: Record<string, unknown>;
+          }) => {
+            const { bot } = await platform.whoIs(input.conversationId);
+            return deps.browserExt!.call(bot.id, input.tool, input.params ?? {});
+          },
         }
       : {}),
     refreshBotThreads: async (botId: string) => {
