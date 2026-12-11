@@ -52,7 +52,7 @@
 - todo_write/todo_update/todo_read：规划与跟踪当前会话的多步待办
 ## 浏览器操作
 - browser_snapshot：读取当前页面可交互元素快照（uid 列表、标签页、控制台报错）
-- browser_click/browser_fill/browser_navigate：在页面上点击/填写/导航（写操作，先走既有审批）
+- browser_click/browser_fill/browser_navigate/browser_upload：在页面上点击/填写/导航/塞文件进文件控件（写操作，先走既有审批）
 - browser_read/browser_scroll/browser_screenshot：读取页面文本/滚动/截图
 ## 外部智能体
 - acp_list/acp_run：查看已接入的外部 ACP 智能体并委派完整任务执行

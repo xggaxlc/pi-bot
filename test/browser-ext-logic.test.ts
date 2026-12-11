@@ -26,6 +26,9 @@ const L = sandbox.BrowserExtLogic as {
   workTabForScope: (map: unknown, scope: string) => { tabId: number; groupId?: number } | null;
   isAllowedPairingOrigin: (url: unknown) => boolean;
   validatePairMessage: (msg: unknown) => { ok: boolean; token?: string; wsUrl?: string; message?: string };
+  isFileInput: (raw: unknown) => boolean;
+  summarizeFileSelection: (files: unknown) => Array<{ name: string; size: number; type: string }>;
+  decodeBase64Chunked: (b64: string, atobFn?: (s: string) => string) => Uint8Array;
 };
 
 test('logic: password fields are excluded from name/value', () => {
@@ -179,4 +182,61 @@ test('logic: validatePairMessage requires type/token/wsUrl shape', () => {
   assert.equal(L.validatePairMessage({ type: 'pibext:pair', token: ' ', wsUrl: 'ws://x' }).ok, false);
   assert.equal(L.validatePairMessage({ type: 'pibext:pair', token: 't', wsUrl: 'http://x.test/ws' }).ok, false);
   assert.equal(L.validatePairMessage({ type: 'pibext:pair', token: 't' }).ok, false);
+});
+
+test('logic: isFileInput and serialize mark file inputs with kind/accept only', () => {
+  assert.equal(L.isFileInput({ tag: 'input', type: 'file' }), true);
+  assert.equal(L.isFileInput({ tag: 'INPUT', type: 'FILE' }), true);
+  assert.equal(L.isFileInput({ tag: 'input', type: 'text' }), false);
+  assert.equal(L.isFileInput(null), false);
+  const el = L.serializeSnapshotElement(
+    { tag: 'input', type: 'file', role: 'button', accept: '.png,image/*', labelText: '附件', ariaLabel: '', placeholder: '', value: 'C:\\fakepath\\x.png' },
+    'e9',
+  );
+  assert.equal(el.kind, 'file');
+  assert.equal(el.accept, '.png,image/*');
+  assert.equal(el.type, 'file');
+  const txt = L.serializeSnapshotElement({ tag: 'input', type: 'text', role: 'textbox', accept: '.png' }, 'e2');
+  assert.equal('kind' in txt, false);
+  assert.equal('accept' in txt, false);
+});
+
+test('logic: summarizeFileSelection sanitizes readback files', () => {
+  const picked = L.summarizeFileSelection([
+    { name: 'a.txt', size: 12, type: 'text/plain' },
+    { name: '', size: 1 },
+    { size: 2 },
+    null,
+    'x',
+  ]);
+  assert.equal(picked.length, 1);
+  assert.equal(picked[0]!.name, 'a.txt');
+  assert.equal(picked[0]!.size, 12);
+  assert.equal(picked[0]!.type, 'text/plain');
+  assert.equal(L.summarizeFileSelection(undefined).length, 0);
+  const neg = L.summarizeFileSelection([{ name: 'b.bin', size: -3 }]);
+  assert.equal(neg.length, 1);
+  assert.equal(neg[0]!.size, 0);
+  assert.equal(neg[0]!.type, '');
+});
+
+test('logic: decodeBase64Chunked decodes large payloads chunk-wise', () => {
+  const bytes = new Uint8Array(40000);
+  for (let i = 0; i < bytes.length; i += 1) bytes[i] = i % 251;
+  const b64 = Buffer.from(bytes).toString('base64');
+  const fakeAtob = (str: string) => Buffer.from(str, 'base64').toString('binary');
+  const out = L.decodeBase64Chunked(b64, fakeAtob);
+  assert.equal(out.length, bytes.length);
+  assert.deepEqual(Array.from(out.slice(0, 10)), Array.from(bytes.slice(0, 10)));
+  assert.equal(out[39999], bytes[39999]);
+  assert.equal(L.decodeBase64Chunked('', fakeAtob).length, 0);
+});
+
+test('sw: upload command wired, DataTransfer assignment, hidden file inputs stay in snapshot', () => {
+  const sw = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw.js'), 'utf8');
+  assert.match(sw, /function pibextUploadPage\(/);
+  assert.match(sw, /case 'upload': return cmdUpload\(params\);/);
+  assert.match(sw, /hidden && type !== 'file'/);
+  assert.match(sw, /new DataTransfer\(\)/);
+  assert.match(sw, /el\.files = dt\.files;/);
 });

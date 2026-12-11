@@ -4,10 +4,11 @@ import { conversationKey } from '../domain/conversation-id.js';
 import { renderPrompt } from '../prompts/render.js';
 import type { PluginServices } from '../runtime/services.js';
 import { wrapExternal } from '../security/external-content.js';
+import { prepareBrowserUploadFile } from '../runtime/browser-ext-upload.js';
 
 /**
- * 浏览器扩展工具：Bot 的一次调用 = 给扩展下发一条单步命令（snapshot/click/fill/read/scroll/navigate/screenshot）。
- * 没有批量原语——Bot 自己凭一次快照的 uid 组合单步。写操作（click/fill/navigate）的审批不在这里拦，
+ * 浏览器扩展工具：Bot 的一次调用 = 给扩展下发一条单步命令（snapshot/click/fill/upload/read/scroll/navigate/screenshot）。
+ * 没有批量原语——Bot 自己凭一次快照的 uid 组合单步。写操作（click/fill/navigate/upload）的审批不在这里拦，
  * 走平台既有 `beforeTool` 审批链（见 `approvals.ts` 的分类）；只读类直接执行。
  *
  * 页面回来的文本一律经 `wrapExternal` 包裹后进上下文，且结果只回摘要/片段，不回整页。
@@ -64,9 +65,13 @@ function tabLine(tab: Record<string, unknown>): string {
 function elementLine(el: Record<string, unknown>): string {
   const name = oneLine(asString(el.name), 120);
   const type = asString(el.type);
+  const fileNote =
+    asString(el.kind) === 'file'
+      ? ` [文件控件${asString(el.accept) ? ` accept=${oneLine(asString(el.accept), 80)}` : ''}]`
+      : '';
   return (
     `- ${asString(el.uid)} ${asString(el.role) || asString(el.tag)}` +
-    `${name ? `「${name}」` : ''}${type ? ` type=${type}` : ''}` +
+    `${name ? `「${name}」` : ''}${type ? ` type=${type}` : ''}${fileNote}` +
     ` disabled=${el.disabled === true ? 'true' : 'false'} viewport=${el.inViewport === true ? 'true' : 'false'}`
   );
 }
@@ -185,6 +190,49 @@ export function createBrowserExtPlugin(services: PluginServices) {
     },
   });
 
+  const uploadTool = defineTool({
+    name: 'browser_upload',
+    deferred: true,
+    description: renderPrompt('tools/browser_upload'),
+    parameters: obj({
+      uid: str({ description: '快照返回的文件控件 uid（input[type=file]，快照里标为文件控件）。' }),
+      filePath: str({ description: '要上传的平台侧文件路径，相对当前工作区或绝对路径，但必须在工作区内；上限 10MB。' }),
+      tabId: tabIdParam,
+      assetId: assetIdParam,
+    }),
+    execute: async (rawArgs, api, ctx) => {
+      const args = (rawArgs ?? {}) as { uid?: string; filePath?: string; tabId?: number; assetId?: string };
+      if (!args.uid) return errorResult('browser_upload 缺少 uid：先取快照找到文件控件的 uid。');
+      const filePath = (args.filePath ?? '').trim();
+      if (!filePath) return errorResult('browser_upload 缺少 filePath：给出要上传的平台侧文件路径。');
+      const env = api.env;
+      if (!env) return errorResult('当前会话没有文件执行环境，无法读取要上传的文件。');
+      const rootRes = await env.absolutePath('.', ctx);
+      if (!rootRes || rootRes.ok === false) return errorResult('无法确定当前工作区路径，上传已取消。');
+      const prepared = await prepareBrowserUploadFile({ workspaceRoot: rootRes.value, filePath });
+      if ('error' in prepared) return errorResult(prepared.error);
+      const res = await callBrowser(services, api, 'upload', {
+        uid: args.uid,
+        tabId: args.tabId,
+        assetId: args.assetId,
+        fileData: prepared.fileData,
+      });
+      if (!res.ok) return errorResult(res.message);
+      const files = Array.isArray(res.result.files) ? res.result.files.map(asRecord) : [];
+      const readback = files
+        .map((f) => `${oneLine(asString(f.name), 120) || '?'}（${String(f.size ?? '?')} 字节）`)
+        .join('、');
+      return {
+        output: [
+          {
+            type: 'text' as const,
+            text: `已把 ${prepared.fileData.filename}（${prepared.fileData.size} 字节）塞进文件控件 ${args.uid}${readback ? `，页面回读：${readback}` : ''}。文件内容未回显。`,
+          },
+        ],
+      };
+    },
+  });
+
   const readTool = defineTool({
     name: 'browser_read',
     deferred: true,
@@ -291,6 +339,6 @@ export function createBrowserExtPlugin(services: PluginServices) {
 
   return defineExtension({
     name: 'browser-ext',
-    tools: [snapshotTool, clickTool, fillTool, readTool, scrollTool, navigateTool, screenshotTool],
+    tools: [snapshotTool, clickTool, fillTool, uploadTool, readTool, scrollTool, navigateTool, screenshotTool],
   });
 }
