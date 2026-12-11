@@ -15,6 +15,7 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-browser-login-'));
 process.env.PI_BOT_DATA = dataDir;
 
 const { registerAuth, authGuard } = await import('../src/routes/auth.js');
+const { writeGuard } = await import('../src/routes/write-guard.js');
 const { BrowserExtRelay } = await import('../src/runtime/browser-ext-relay.js');
 
 after(() => {
@@ -42,15 +43,16 @@ function buildApp(options: { password?: string; maxFailures?: number } = {}): Bu
     browserPair: (instanceId: string) => relay.issueBrowserLoginToken(instanceId),
   };
   const app = new Hono();
+  app.use('*', writeGuard());
   app.use('*', authGuard(authOpts));
   registerAuth(app, authOpts);
   return { app, relay };
 }
 
-function postPair(app: Hono, body: Record<string, unknown>) {
+function postPair(app: Hono, body: Record<string, unknown>, origin?: string) {
   return app.request('http://localhost/api/auth/browser-pair', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: origin ? { 'content-type': 'application/json', origin } : { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
 }
@@ -153,4 +155,29 @@ test('browser-pair: same instanceId reuses assetId and invalidates the previous 
   assert.notEqual(third.assetId, first.assetId, '已撤销实例再登录应新建资产');
   assert.equal(relay.tokens.list().length, 1);
   assert.equal(relay.tokens.list({ includeRevoked: true }).length, 2);
+});
+
+test('browser-pair: chrome-extension origin from the extension is accepted; other cross-site origins stay blocked', async () => {
+  const { app } = buildApp({ password: PASSWORD });
+  const extId = 'mkdjchmmpggknnjmnnijedpmfbnlgpgp';
+  const fromExtension = await postPair(app, { instanceId: 'instance-ext', password: PASSWORD }, `chrome-extension://${extId}`);
+  assert.equal(fromExtension.status, 200, await fromExtension.clone().text());
+
+  // 只认 32 位扩展 ID 形状：形状不对的 chrome-extension 来源仍按跨站拒绝。
+  const badShape = await postPair(app, { instanceId: 'instance-ext', password: PASSWORD }, 'chrome-extension://not-an-id');
+  assert.equal(badShape.status, 403);
+  assert.equal(((await badShape.json()) as { code: string }).code, 'forbidden_origin');
+
+  // 普通网页跨站来源不受这条例外影响。
+  const foreignSite = await postPair(app, { instanceId: 'instance-ext', password: PASSWORD }, 'https://evil.invalid');
+  assert.equal(foreignSite.status, 403);
+  assert.equal(((await foreignSite.json()) as { code: string }).code, 'forbidden_origin');
+
+  // 扩展来源的例外只覆盖这一条路由：别的写接口仍拒绝 chrome-extension 来源。
+  const otherRoute = await app.request('http://localhost/api/auth/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: `chrome-extension://${extId}` },
+    body: JSON.stringify({ password: PASSWORD }),
+  });
+  assert.equal(otherRoute.status, 403);
 });
