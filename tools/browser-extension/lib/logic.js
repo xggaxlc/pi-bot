@@ -22,7 +22,64 @@
     );
   }
 
-  // 快照行序列化：只留 Bot 需要的字段，定位信息（locator）不外泄到结果里。
+  // 可填写判定（纯函数）：文本类输入框/textarea/select/contenteditable 且未禁用、未只读。
+  // 密码框、文件框、勾选/按钮类不算可填（密码有单独拒绝、文件走上传路径）。
+  const TEXTUAL_INPUT_TYPES = new Set([
+    '',
+    'text',
+    'search',
+    'email',
+    'tel',
+    'url',
+    'number',
+    'date',
+    'month',
+    'week',
+    'time',
+    'datetime-local',
+  ]);
+  function isValueSettableField(raw) {
+    if (!raw || typeof raw !== 'object') return false;
+    if (raw.disabled === true || raw.readOnly === true) return false;
+    const ce = raw.contentEditable === true || ['true', 'plaintext-only'].includes(String(raw.contentEditable || '').toLowerCase());
+    if (ce) return true;
+    const tag = String(raw.tag || '').toLowerCase();
+    if (tag === 'textarea' || tag === 'select') return true;
+    if (tag === 'input') return TEXTUAL_INPUT_TYPES.has(String(raw.type || '').toLowerCase());
+    return false;
+  }
+
+  // 稳定 identity（纯函数）：role|type|name|结构路径——快照数值 uid 之外，给 Bot 一个跨快照可对照的稳定组合。
+  function stableIdentityForElement(raw) {
+    const r = raw && typeof raw === 'object' ? raw : {};
+    const role = String(r.role || '').toLowerCase() || String(r.tag || '').toLowerCase();
+    const type = String(r.type || '').toLowerCase();
+    const name = elementName(r).replace(/[|\n]/g, '/').slice(0, 60);
+    let structure = '';
+    if (Array.isArray(r.segments) && r.segments.length) {
+      structure = r.segments
+        .map((seg) => {
+          const tag = String((seg && seg.tag) || '').toLowerCase();
+          if (!tag) return '';
+          if (seg.id) return `${tag}#${seg.id}`;
+          return typeof seg.nth === 'number' && seg.nth > 1 ? `${tag}:nth-of-type(${seg.nth})` : tag;
+        })
+        .filter(Boolean)
+        .join('>');
+    } else if (typeof r.locatorPath === 'string' && r.locatorPath) {
+      const parts = r.locatorPath.split(' >>> ');
+      structure = parts[parts.length - 1] || '';
+    }
+    return `${role}|${type}|${name}|${structure.slice(0, 160)}`;
+  }
+
+  // 定位路径（纯函数）：页面侧给的 locatorPath（含影子穿透的 >>> 分隔）优先，否则由祖先链段拼 CSS 路径。
+  function locatorCssPathForElement(spec) {
+    if (spec && typeof spec.locatorPath === 'string' && spec.locatorPath) return spec.locatorPath;
+    return cssPathFromSegments(spec && spec.segments);
+  }
+
+  // 快照行序列化：只留 Bot 需要的字段，定位信息（locator 字符串本身不外泄，稳定 identity 供跨快照对照）。
   function serializeSnapshotElement(raw, uid) {
     const base = {
       uid,
@@ -31,6 +88,9 @@
       name: elementName(raw),
       type: String(raw.type || ''),
       disabled: raw.disabled === true,
+      readOnly: raw.readOnly === true,
+      isValueSettable: isValueSettableField(raw),
+      identity: stableIdentityForElement(raw),
       inViewport: raw.inViewport === true,
     };
     if (base.type === 'file') {
@@ -194,10 +254,66 @@
     return bytes;
   }
 
+  // 快照时间盒（纯函数）：软预算到达后停在已收集部分并标截断；硬上限是单帧遍历的绝对天花板。
+  const SNAPSHOT_SOFT_BUDGET_MS = 1500;
+  const SNAPSHOT_HARD_BUDGET_MS = 3000;
+  function snapshotBudgetState(elapsedMs) {
+    const elapsed = typeof elapsedMs === 'number' && Number.isFinite(elapsedMs) && elapsedMs > 0 ? elapsedMs : 0;
+    if (elapsed >= SNAPSHOT_HARD_BUDGET_MS) return { phase: 'hard', exceeded: true };
+    if (elapsed >= SNAPSHOT_SOFT_BUDGET_MS) return { phase: 'soft', exceeded: true };
+    return { phase: 'within', exceeded: false };
+  }
+
+  // 多框架快照聚合（纯函数）：各框架元素规格合并成一份；主框架 uid 为 eN、子框架为 f{frameId}eN；
+  // 超上限截断并标记；不可达框架只记账不失败。行内保留 locatorPath 供 background 存 uid 映射（background 下发前删掉）。
+  function mergeFrameSnapshots(frameResults, maxElements) {
+    const cap = typeof maxElements === 'number' && maxElements > 0 ? Math.floor(maxElements) : 200;
+    const list = Array.isArray(frameResults) ? frameResults : [];
+    const elements = [];
+    const frames = [];
+    let counter = 0;
+    let truncated = false;
+    let totalElements = 0;
+    for (const fr of list) {
+      const frameId = fr && typeof fr.frameId === 'number' ? fr.frameId : 0;
+      const url = fr && typeof fr.url === 'string' ? fr.url : '';
+      const reachable = !!(fr && fr.reachable);
+      const specs = reachable && Array.isArray(fr.elements) ? fr.elements : [];
+      totalElements += fr && typeof fr.totalElements === 'number' ? fr.totalElements : specs.length;
+      if (fr && fr.truncated === true) truncated = true;
+      let count = 0;
+      for (const spec of specs) {
+        if (!spec || typeof spec !== 'object' || isPasswordField(spec)) continue;
+        if (elements.length >= cap) {
+          truncated = true;
+          continue;
+        }
+        counter += 1;
+        const uid = frameId === 0 ? `e${counter}` : `f${frameId}e${counter}`;
+        const row = serializeSnapshotElement(spec, uid);
+        row.frameId = frameId;
+        if (frameId !== 0) row.frameUrl = url;
+        row.locatorPath = locatorCssPathForElement(spec);
+        elements.push(row);
+        count += 1;
+      }
+      frames.push({ frameId, url, reachable, count });
+    }
+    if (elements.length >= cap && totalElements > elements.length) truncated = true;
+    return { elements, frames, truncated, totalElements };
+  }
+
   global.BrowserExtLogic = {
     isPasswordField,
     elementName,
     serializeSnapshotElement,
+    isValueSettableField,
+    stableIdentityForElement,
+    locatorCssPathForElement,
+    SNAPSHOT_SOFT_BUDGET_MS,
+    SNAPSHOT_HARD_BUDGET_MS,
+    snapshotBudgetState,
+    mergeFrameSnapshots,
     isFileInput,
     summarizeFileSelection,
     decodeBase64Chunked,

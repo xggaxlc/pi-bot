@@ -1,7 +1,7 @@
 // pi-bot 浏览器扩展 service worker：WebSocket 中继连接 + 页面原语执行。
 // 纯逻辑（URL 拼装、退避、快照序列化、密码过滤）在 lib/logic.js，页面内函数必须自包含
 // （经 scripting.executeScript 的 func 序列化进页面，不能引用本文件作用域）。
-importScripts('lib/logic.js');
+importScripts('lib/logic.js', 'lib/cursor-motion.js');
 
 const L = globalThis.BrowserExtLogic;
 const SESSION_GROUP_KEY = 'pibot:groupId';
@@ -16,7 +16,7 @@ const consoleKey = (tabId) => `pibot:console:${tabId}`;
 // 以下函数会被序列化进页面执行，禁止引用外层变量。
 
 function pibextSnapshotPage(opts) {
-  // 自包含：注入页面后没有外层作用域，辅助逻辑必须全在这个函数体内。
+  // 自包含：注入页面后没有外层作用域，辅助逻辑必须全在这个函数体内；content.js 里有同口径副本，改一处同步另一处。
   function implicitRole(el) {
     const t = el.tagName.toLowerCase();
     if (t === 'button') return 'button';
@@ -54,6 +54,18 @@ function pibextSnapshotPage(opts) {
     }
     return segs;
   }
+  function segsToCss(segs) {
+    const parts = [];
+    for (let i = 0; i < (segs || []).length; i += 1) {
+      const seg = segs[i];
+      const tag = String(seg.tag || '').toLowerCase();
+      if (!tag) continue;
+      if (seg.id) parts.push(tag + '#' + String(seg.id).replace(/[^a-zA-Z0-9_-]/g, (c) => '\\' + c));
+      else if (typeof seg.nth === 'number' && seg.nth > 1) parts.push(tag + ':nth-of-type(' + seg.nth + ')');
+      else parts.push(tag);
+    }
+    return parts.join(' > ');
+  }
   function labelText(el) {
     try {
       if (el.labels && el.labels[0]) return el.labels[0].innerText || '';
@@ -72,13 +84,30 @@ function pibextSnapshotPage(opts) {
     return '';
   }
   const maxElements = (opts && opts.maxElements) || 200;
+  const SOFT_MS = 1500;
+  const startedAt = Date.now();
   const selector =
     'a[href],button,input,select,textarea,summary,[role],[tabindex]:not([tabindex="-1"]),[contenteditable="true"]';
-  const nodes = document.querySelectorAll(selector);
+  const collected = [];
+  function walk(root, prefix) {
+    const nodes = root.querySelectorAll(selector);
+    for (let i = 0; i < nodes.length; i += 1) collected.push({ el: nodes[i], prefix });
+    const hosts = root.querySelectorAll('*');
+    for (let i = 0; i < hosts.length; i += 1) {
+      const h = hosts[i];
+      if (h.shadowRoot) walk(h.shadowRoot, prefix.concat([segsToCss(segments(h))]));
+    }
+  }
+  walk(document, []);
   const out = [];
   let total = 0;
-  for (let i = 0; i < nodes.length; i += 1) {
-    const el = nodes[i];
+  let budgetHit = false;
+  for (let i = 0; i < collected.length; i += 1) {
+    if ((i & 7) === 0 && Date.now() - startedAt >= SOFT_MS) {
+      budgetHit = true;
+      break;
+    }
+    const el = collected[i].el;
     const tag = el.tagName.toLowerCase();
     const type = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
     if (type === 'password' || type === 'hidden') continue;
@@ -92,6 +121,7 @@ function pibextSnapshotPage(opts) {
     if (out.length >= maxElements) continue;
     const inViewport =
       rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
+    const elSegs = segments(el);
     out.push({
       tag,
       type,
@@ -102,18 +132,35 @@ function pibextSnapshotPage(opts) {
       placeholder: el.getAttribute('placeholder') || '',
       value: tag === 'input' || tag === 'textarea' ? String(el.value || '').slice(0, 80) : '',
       disabled: el.disabled === true || el.getAttribute('aria-disabled') === 'true',
+      readOnly: el.readOnly === true,
+      contentEditable: el.isContentEditable === true,
       accept: type === 'file' ? (el.getAttribute('accept') || '') : '',
       inViewport,
-      segments: segments(el),
+      segments: elSegs,
+      locatorPath: collected[i].prefix.concat([segsToCss(elSegs)]).join(' >>> '),
     });
   }
-  return { elements: out, totalElements: total, truncated: total > out.length };
+  return { elements: out, totalElements: total, truncated: budgetHit || total > out.length };
 }
 
 function pibextLocatePage(locator) {
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
   let el = null;
   try {
-    el = document.querySelector(locator.cssPath);
+    el = resolvePierced(locator.cssPath);
   } catch (e) {
     return { found: false, error: String(e) };
   }
@@ -129,13 +176,29 @@ function pibextLocatePage(locator) {
     y: r.top + r.height / 2,
     isPassword: el.tagName === 'INPUT' && type === 'password',
     valueLength: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? String(el.value || '').length : null,
+    rect: { left: r.left, top: r.top, width: r.width, height: r.height },
+    viewport: { width: window.innerWidth, height: window.innerHeight },
   };
 }
 
 function pibextFocusPage(locator) {
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
   let el = null;
   try {
-    el = document.querySelector(locator.cssPath);
+    el = resolvePierced(locator.cssPath);
   } catch (e) {
     return { found: false, error: String(e) };
   }
@@ -154,14 +217,41 @@ function pibextFocusPage(locator) {
       // 有的元素不支持选区，聚焦成功就算填入前置完成
     }
   }
-  return { found: true, tag: el.tagName.toLowerCase(), type, isPassword };
+  const formField =
+    el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable === true;
+  const badType =
+    type === 'file' ||
+    type === 'hidden' ||
+    type === 'checkbox' ||
+    type === 'radio' ||
+    type === 'button' ||
+    type === 'submit' ||
+    type === 'reset' ||
+    type === 'image' ||
+    type === 'range';
+  const isValueSettable = !isPassword && formField && !badType && el.disabled !== true && el.readOnly !== true;
+  return { found: true, tag: el.tagName.toLowerCase(), type, isPassword, isValueSettable };
 }
 
 function pibextReadPage(arg) {
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
   let target = null;
   if (arg && arg.cssPath) {
     try {
-      target = document.querySelector(arg.cssPath);
+      target = resolvePierced(arg.cssPath);
     } catch (e) {
       return { found: false, text: '' };
     }
@@ -184,10 +274,24 @@ function pibextReadPage(arg) {
 }
 
 function pibextScrollPage(arg) {
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
   if (arg && arg.cssPath) {
     let el = null;
     try {
-      el = document.querySelector(arg.cssPath);
+      el = resolvePierced(arg.cssPath);
     } catch (e) {
       return { found: false };
     }
@@ -345,10 +449,24 @@ async function resolveTargetTab(params) {
 }
 
 function pibextUploadPage(arg) {
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
   // 自包含：base64 分块解码与赋值全在本函数内（注入页面后没有外层作用域）。
   let el = null;
   try {
-    el = document.querySelector(arg.cssPath);
+    el = resolvePierced(arg.cssPath);
   } catch (e) {
     return { found: false, error: String(e) };
   }
@@ -381,10 +499,198 @@ function pibextUploadPage(arg) {
   return { found: true, isFile: true, files };
 }
 
-async function runInPage(tabId, func, arg) {
+function pibextCursorMovePage(arg) {
+  // 自包含：虚拟光标的创建与移动在本函数内完成（注入页面后没有外层作用域）。
+  const pts = (arg && arg.points) || [];
+  if (!pts.length) return { moved: false };
+  let box = document.getElementById('pibot-cursor');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'pibot-cursor';
+    box.innerHTML =
+      '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4 2 L20 12 L11.2 13.2 L8 22 Z" fill="#047857" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+    box.style.cssText =
+      'position:fixed;z-index:2147483647;pointer-events:none;width:22px;height:22px;left:0;top:0;will-change:transform;';
+    document.documentElement.appendChild(box);
+  }
+  if (window.__pibotCursorTimer) clearInterval(window.__pibotCursorTimer);
+  const startedAt = performance.now();
+  function step() {
+    const elapsed = performance.now() - startedAt;
+    let pt = pts[pts.length - 1];
+    for (let i = 0; i < pts.length; i += 1) {
+      if (pts[i].atMs >= elapsed) {
+        pt = pts[i];
+        break;
+      }
+    }
+    box.style.transform = 'translate(' + (pt.x - 3) + 'px,' + (pt.y - 2) + 'px)';
+    if (elapsed >= pts[pts.length - 1].atMs) clearInterval(window.__pibotCursorTimer);
+  }
+  step();
+  window.__pibotCursorTimer = setInterval(step, 16);
+  return { moved: true, points: pts.length };
+}
+
+function pibextCursorFxPage(arg) {
+  // 自包含：目标高亮环的创建与淡出在本函数内完成，淡出后自删，不留残留节点。
+  const x = arg && typeof arg.x === 'number' ? arg.x : 0;
+  const y = arg && typeof arg.y === 'number' ? arg.y : 0;
+  const old = document.getElementById('pibot-cursor-ring');
+  if (old) old.remove();
+  const ring = document.createElement('div');
+  ring.id = 'pibot-cursor-ring';
+  ring.style.cssText =
+    'position:fixed;z-index:2147483646;pointer-events:none;width:38px;height:38px;left:0;top:0;box-sizing:border-box;border:2px solid #047857;border-radius:9999px;opacity:0.95;transform:translate(' +
+    (x - 19) +
+    'px,' +
+    (y - 19) +
+    'px) scale(1.25);transition:transform 650ms cubic-bezier(0.16,1,0.3,1),opacity 650ms cubic-bezier(0.4,0,1,1);';
+  document.documentElement.appendChild(ring);
+  requestAnimationFrame(() => {
+    ring.style.transform = 'translate(' + (x - 19) + 'px,' + (y - 19) + 'px) scale(1)';
+    ring.style.opacity = '0';
+  });
+  setTimeout(() => {
+    if (ring.parentNode) ring.remove();
+  }, 750);
+  return { highlighted: true };
+}
+
+function pibextCursorCleanupPage(arg) {
+  // 自包含：清掉虚拟光标与高亮环、停掉移动计时器；重复调用安全。
+  const mode = (arg && arg.mode) || 'all';
+  if (window.__pibotCursorTimer) {
+    clearInterval(window.__pibotCursorTimer);
+    window.__pibotCursorTimer = null;
+  }
+  if (mode === 'all' || mode === 'cursor') {
+    const box = document.getElementById('pibot-cursor');
+    if (box) box.remove();
+  }
+  if (mode === 'all' || mode === 'ring') {
+    const ring = document.getElementById('pibot-cursor-ring');
+    if (ring) ring.remove();
+  }
+  return { cleaned: true };
+}
+
+// ------------------------------------------------------------------ task state / stop
+
+let currentTask = null;
+let snapshotRevisionSeq = 0;
+const lastCursorPos = new Map();
+
+function throwIfCancelled(task) {
+  if (task && task.cancelled) throw extError('cancelled', '操作已停止。');
+}
+
+async function sleepCancellable(ms) {
+  const endAt = Date.now() + Math.max(0, ms || 0);
+  for (;;) {
+    if (currentTask && currentTask.cancelled) throw extError('cancelled', '操作已停止。');
+    const left = endAt - Date.now();
+    if (left <= 0) return;
+    await new Promise((r) => setTimeout(r, Math.min(25, left)));
+  }
+}
+
+async function cursorFxEnabled() {
+  try {
+    const s = await chrome.storage.local.get('pibot:cursorFx');
+    return s['pibot:cursorFx'] !== false;
+  } catch {
+    return true;
+  }
+}
+
+async function moveCursorFx(tabId, frameId, loc) {
+  if (!loc || typeof loc.x !== 'number' || typeof loc.y !== 'number') return;
+  if (!(await cursorFxEnabled())) return;
+  throwIfCancelled(currentTask);
+  const key = `${tabId}:${typeof frameId === 'number' ? frameId : 0}`;
+  const vw = loc.viewport && typeof loc.viewport.width === 'number' ? loc.viewport.width : 800;
+  const vh = loc.viewport && typeof loc.viewport.height === 'number' ? loc.viewport.height : 600;
+  const from = lastCursorPos.get(key) || { x: vw / 2, y: vh / 2 };
+  const plan = BrowserExtMotion.planCursorPath(from, { x: loc.x, y: loc.y });
+  lastCursorPos.set(key, { x: loc.x, y: loc.y });
+  if (plan.totalMs <= 0) return;
+  let moved = false;
+  try {
+    await runInPage(tabId, pibextCursorMovePage, { points: plan.points }, frameId);
+    moved = true;
+  } catch {
+    moved = false;
+  }
+  if (moved) await sleepCancellable(plan.totalMs);
+}
+
+async function highlightFx(tabId, frameId, loc) {
+  if (!loc || typeof loc.x !== 'number' || typeof loc.y !== 'number') return;
+  if (!(await cursorFxEnabled())) return;
+  try {
+    await runInPage(tabId, pibextCursorFxPage, { x: loc.x, y: loc.y }, frameId);
+  } catch {
+    return;
+  }
+  setTimeout(() => {
+    runInPage(tabId, pibextCursorCleanupPage, { mode: 'ring' }, frameId).catch(() => {});
+  }, 950);
+}
+
+async function stopCurrentBrowserTask() {
+  const task = currentTask;
+  if (!task) return { stopped: false };
+  task.cancelled = true;
+  if (typeof task.tabId === 'number') {
+    try {
+      await chrome.debugger.detach({ tabId: task.tabId });
+    } catch {
+      // ignore
+    }
+    try {
+      await runInPage(task.tabId, pibextCursorCleanupPage, { mode: 'all' }, typeof task.frameId === 'number' ? task.frameId : undefined);
+    } catch {
+      // ignore
+    }
+  }
+  return { stopped: true, tool: task.tool };
+}
+
+async function listTabFrames(tabId, fallbackUrl) {
+  try {
+    const frames = await chrome.webNavigation.getAllFrames({ tabId });
+    if (Array.isArray(frames) && frames.length) {
+      return frames
+        .filter((f) => f && typeof f.frameId === 'number')
+        .sort((a, b) => a.frameId - b.frameId)
+        .map((f) => ({ frameId: f.frameId, url: typeof f.url === 'string' ? f.url : '' }));
+    }
+  } catch {
+    // webNavigation 不可用时退回主框架单帧
+  }
+  return [{ frameId: 0, url: fallbackUrl || '' }];
+}
+
+async function requestContentSnapshot(tabId, frameId) {
+  const message = { type: 'pibext:snapshot-request', opts: { maxElements: 200 } };
+  const options = typeof frameId === 'number' ? { frameId } : undefined;
+  const replyP = chrome.tabs.sendMessage(tabId, message, options);
+  const timeoutP = new Promise((resolve) => setTimeout(() => resolve(null), 4000));
+  const reply = await Promise.race([Promise.resolve(replyP).catch(() => null), timeoutP]);
+  if (!reply || !Array.isArray(reply.elements)) return null;
+  return reply;
+}
+
+async function runInPage(tabId, func, arg, frameId) {
+  if (currentTask) {
+    if (!currentTask.tabId) currentTask.tabId = tabId;
+    if (typeof frameId === 'number') currentTask.frameId = frameId;
+  }
   let results;
   try {
-    results = await chrome.scripting.executeScript({ target: { tabId }, func, args: [arg] });
+    const target = typeof frameId === 'number' ? { tabId, frameIds: [frameId] } : { tabId };
+    results = await chrome.scripting.executeScript({ target, func, args: [arg] });
   } catch (e) {
     throw extError('script_failed', `页面脚本执行失败（${e && e.message ? e.message : String(e)}）：该页面可能不允许扩展脚本注入（如浏览器商店页）。`);
   }
@@ -455,12 +761,12 @@ async function insertText(tabId, text) {
   }
 }
 
-async function waitForChange(tabId, before, timeoutMs) {
+async function waitForChange(tabId, before, timeoutMs, frameId) {
   const deadline = Date.now() + (timeoutMs || 2000);
   let last = before;
   for (;;) {
     try {
-      last = await runInPage(tabId, pibextSummaryPage, null);
+      last = await runInPage(tabId, pibextSummaryPage, null, frameId);
     } catch {
       break;
     }
@@ -476,16 +782,41 @@ async function waitForChange(tabId, before, timeoutMs) {
 
 async function cmdSnapshot(params) {
   const tab = await resolveTargetTab(params);
-  const raw = await runInPage(tab.id, pibextSnapshotPage, { maxElements: 200 });
-  const elements = [];
+  if (currentTask && !currentTask.tabId) currentTask.tabId = tab.id;
+  const framesList = await listTabFrames(tab.id, tab.url || '');
+  const frameResults = [];
+  for (const fr of framesList.slice(0, 12)) {
+    throwIfCancelled(currentTask);
+    let res = null;
+    try {
+      res = await requestContentSnapshot(tab.id, fr.frameId);
+    } catch {
+      res = null;
+    }
+    if (!res) {
+      try {
+        res = await runInPage(tab.id, pibextSnapshotPage, { maxElements: 200 }, fr.frameId);
+      } catch {
+        res = null;
+      }
+    }
+    if (res && Array.isArray(res.elements)) {
+      frameResults.push({
+        frameId: fr.frameId,
+        url: fr.url || res.url || '',
+        reachable: true,
+        elements: res.elements,
+        totalElements: res.totalElements,
+        truncated: res.truncated === true,
+      });
+    } else {
+      frameResults.push({ frameId: fr.frameId, url: fr.url || '', reachable: false, elements: [] });
+    }
+  }
+  const merged = L.mergeFrameSnapshots(frameResults, 200);
   const uids = {};
-  let counter = 0;
-  for (const el of (raw && raw.elements) || []) {
-    if (L.isPasswordField(el)) continue;
-    counter += 1;
-    const uid = `e${counter}`;
-    uids[uid] = { cssPath: L.cssPathFromSegments(el.segments) };
-    elements.push(L.serializeSnapshotElement(el, uid));
+  for (const el of merged.elements) {
+    uids[el.uid] = { cssPath: el.locatorPath, frameId: el.frameId };
   }
   try {
     await chrome.storage.session.set({
@@ -503,29 +834,39 @@ async function cmdSnapshot(params) {
   } catch {
     consoleErrors = [];
   }
+  snapshotRevisionSeq += 1;
+  const revision = `${Date.now().toString(36)}-${snapshotRevisionSeq}`;
+  const elements = merged.elements.map((el) => {
+    const copy = { ...el };
+    delete copy.locatorPath;
+    return copy;
+  });
   return {
     url: tab.url || '',
     title: tab.title || '',
     currentTabId: tab.id,
-    tabs: tabs.map((t) => ({ tabId: t.id, url: t.url || '', title: t.title || '', active: t.active === true })),
+    tabs: tabs.map((t) => ({ tabId: t.id, title: t.title || '', url: t.url || '', active: t.active === true })),
     elements,
-    totalElements: raw ? raw.totalElements : elements.length,
-    truncated: !!(raw && raw.truncated),
+    totalElements: merged.totalElements,
+    truncated: merged.truncated,
+    revision,
+    frames: merged.frames,
     consoleErrors,
   };
 }
-
 async function cmdClick(params) {
   const tab = await resolveTargetTab(params);
   const uid = params.uid;
   const locator = await getLocator(tab.id, uid);
-  const before = await runInPage(tab.id, pibextSummaryPage, null);
-  const loc = await runInPage(tab.id, pibextLocatePage, locator);
+  const before = await runInPage(tab.id, pibextSummaryPage, null, locator.frameId);
+  const loc = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
   if (!loc || !loc.found) {
     throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
   }
+  await moveCursorFx(tab.id, locator.frameId, loc);
   await dispatchClick(tab.id, loc.x, loc.y);
-  const after = await waitForChange(tab.id, before);
+  await highlightFx(tab.id, locator.frameId, loc);
+  const after = await waitForChange(tab.id, before, undefined, locator.frameId);
   const urlChanged = after.url !== before.url;
   const textChanged = after.snippet !== before.snippet || after.textLength !== before.textLength;
   return {
@@ -544,16 +885,31 @@ async function cmdFill(params) {
   const tab = await resolveTargetTab(params);
   const uid = params.uid;
   const locator = await getLocator(tab.id, uid);
-  const focused = await runInPage(tab.id, pibextFocusPage, locator);
+  const loc = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
+  if (!loc || !loc.found) {
+    throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
+  }
+  if (loc.isPassword) {
+    throw extError('password_refused', '目标是密码框，扩展拒绝填写。');
+  }
+  await moveCursorFx(tab.id, locator.frameId, loc);
+  const focused = await runInPage(tab.id, pibextFocusPage, locator, locator.frameId);
   if (!focused || !focused.found) {
     throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
   }
   if (focused.isPassword) {
     throw extError('password_refused', '目标是密码框，扩展拒绝填写。');
   }
+  if (!focused.isValueSettable) {
+    throw extError(
+      'not_settable',
+      `元素 ${uid} 不可填写：它不是可填写的输入框，或已禁用/只读。请重新取快照，找带「可填」标记的元素。`,
+    );
+  }
   const text = typeof params.text === 'string' ? params.text : '';
   await insertText(tab.id, text);
-  const after = await runInPage(tab.id, pibextLocatePage, locator);
+  await highlightFx(tab.id, locator.frameId, loc);
+  const after = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
   return {
     uid,
     tag: focused.tag,
@@ -561,7 +917,6 @@ async function cmdFill(params) {
     valueLength: after && typeof after.valueLength === 'number' ? after.valueLength : text.length,
   };
 }
-
 async function cmdUpload(params) {
   const tab = await resolveTargetTab(params);
   const uid = params.uid;
@@ -570,7 +925,7 @@ async function cmdUpload(params) {
     throw extError('bad_file_data', '缺少文件数据：平台侧应先读好文件字节再下发，扩展无法直接读平台文件。');
   }
   const locator = await getLocator(tab.id, uid);
-  const res = await runInPage(tab.id, pibextUploadPage, { cssPath: locator.cssPath, fileData });
+  const res = await runInPage(tab.id, pibextUploadPage, { cssPath: locator.cssPath, fileData }, locator.frameId);
   if (!res || !res.found) {
     throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
   }
@@ -594,7 +949,7 @@ async function cmdRead(params) {
   const tab = await resolveTargetTab(params);
   let arg = {};
   if (params.uid) arg = await getLocator(tab.id, params.uid);
-  const res = await runInPage(tab.id, pibextReadPage, arg);
+  const res = await runInPage(tab.id, pibextReadPage, arg, arg && typeof arg.frameId === 'number' ? arg.frameId : undefined);
   if (!res || !res.found) {
     throw extError('stale_uid', '要读的元素在当前页面找不到（可能已变更），请重新取快照。');
   }
@@ -609,7 +964,7 @@ async function cmdScroll(params) {
   const tab = await resolveTargetTab(params);
   if (params.uid) {
     const locator = await getLocator(tab.id, params.uid);
-    const res = await runInPage(tab.id, pibextScrollPage, locator);
+    const res = await runInPage(tab.id, pibextScrollPage, locator, locator.frameId);
     if (!res || !res.found) {
       throw extError('stale_uid', `元素 ${params.uid} 在当前页面找不到（可能已变更），请重新取快照。`);
     }
@@ -705,17 +1060,23 @@ async function cmdScreenshot(params) {
 }
 
 async function handleCommand(cmd) {
-  const params = cmd.params || {};
-  switch (cmd.tool) {
-    case 'snapshot': return cmdSnapshot(params);
-    case 'click': return cmdClick(params);
-    case 'fill': return cmdFill(params);
-    case 'upload': return cmdUpload(params);
-    case 'read': return cmdRead(params);
-    case 'scroll': return cmdScroll(params);
-    case 'navigate': return cmdNavigate(params);
-    case 'screenshot': return cmdScreenshot(params);
-    default: throw extError('unknown_tool', `未知命令：${cmd.tool}`);
+  const task = { tool: cmd.tool, tabId: null, frameId: null, cancelled: false, startedAt: Date.now() };
+  currentTask = task;
+  try {
+    const params = cmd.params || {};
+    switch (cmd.tool) {
+      case 'snapshot': return cmdSnapshot(params);
+      case 'click': return cmdClick(params);
+      case 'fill': return cmdFill(params);
+      case 'upload': return cmdUpload(params);
+      case 'read': return cmdRead(params);
+      case 'scroll': return cmdScroll(params);
+      case 'navigate': return cmdNavigate(params);
+      case 'screenshot': return cmdScreenshot(params);
+      default: throw extError('unknown_tool', `未知命令：${cmd.tool}`);
+    }
+  } finally {
+    if (currentTask === task) currentTask = null;
   }
 }
 
@@ -835,6 +1196,12 @@ async function takeoverActiveTab() {
   return { tabId: tab.id, groupId, url: tab.url || '', title: tab.title || '' };
 }
 
+if (chrome.commands && chrome.commands.onCommand) {
+  chrome.commands.onCommand.addListener((command) => {
+    if (command === 'pi-bot-stop') stopCurrentBrowserTask().catch(() => {});
+  });
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return undefined;
   if (msg.type === 'pibext:console' && sender.tab && typeof sender.tab.id === 'number') {
@@ -852,6 +1219,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       assetId: confirmedAssetId || '',
       label: confirmedLabel || '',
       manualDisconnect,
+      taskRunning: !!currentTask,
+      taskTool: currentTask ? currentTask.tool : '',
     });
     return undefined;
   }
@@ -878,6 +1247,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     sendResponse({ ok: true });
     return undefined;
+  }
+  if (msg.type === 'pibot:stop') {
+    stopCurrentBrowserTask()
+      .then((r) => sendResponse({ ok: true, ...r }))
+      .catch((e) => sendResponse({ ok: false, error: e && e.message ? e.message : String(e) }));
+    return true;
   }
   if (msg.type === 'pibot:takeover') {
     takeoverActiveTab()

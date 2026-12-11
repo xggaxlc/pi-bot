@@ -8,6 +8,8 @@
   const disconnectBtn = document.getElementById('disconnectBtn');
   const takeoverBtn = document.getElementById('takeoverBtn');
   const takeoverHintEl = document.getElementById('takeoverHint');
+  const cursorFxToggle = document.getElementById('cursorFxToggle');
+  const stopBtn = document.getElementById('stopBtn');
 
   // 与扩展侧 isSupportedUrl 同口径：仅 http/https 与 about:blank 可操作，其余页（如 chrome://）不可接管。
   function isOperableTabUrl(url) {
@@ -16,12 +18,13 @@
 
   function setStatus(text, ok) {
     statusEl.textContent = `状态：${text}`;
-    statusEl.className = ok ? 'ok' : '';
+    statusEl.className = ok ? 'pill ok' : 'pill';
   }
 
   async function refreshStatus() {
+    let res = null;
     try {
-      const res = await chrome.runtime.sendMessage({ type: 'pibot:status' });
+      res = await chrome.runtime.sendMessage({ type: 'pibot:status' });
       if (res && res.connected) {
         disconnectBtn.style.display = '';
         disconnectBtn.disabled = false;
@@ -38,6 +41,7 @@
     } catch {
       setStatus('service worker 未响应', false);
     }
+    stopBtn.disabled = !(res && res.taskRunning);
   }
 
   async function showActiveTab() {
@@ -68,6 +72,16 @@
     refreshStatus();
   });
 
+  stopBtn.addEventListener('click', async () => {
+    stopBtn.disabled = true;
+    await chrome.runtime.sendMessage({ type: 'pibot:stop' });
+    setTimeout(refreshStatus, 300);
+  });
+
+  cursorFxToggle.addEventListener('change', async () => {
+    await chrome.storage.local.set({ 'pibot:cursorFx': cursorFxToggle.checked });
+  });
+
   takeoverBtn.addEventListener('click', async () => {
     const res = await chrome.runtime.sendMessage({ type: 'pibot:takeover' });
     if (res && res.ok) {
@@ -78,10 +92,12 @@
   });
 
   (async () => {
-    const s = await chrome.storage.local.get(['pibot:wsUrl', 'pibot:token']);
+    const s = await chrome.storage.local.get(['pibot:wsUrl', 'pibot:token', 'pibot:cursorFx']);
     wsUrlEl.value = s['pibot:wsUrl'] || '';
     tokenEl.value = s['pibot:token'] || '';
+    cursorFxToggle.checked = s['pibot:cursorFx'] !== false;
     await refreshStatus();
     await showActiveTab();
+    setInterval(refreshStatus, 1200);
   })();
 })();

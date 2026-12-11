@@ -10,7 +10,8 @@
     "debugger",
     "scripting",
     "storage",
-    "alarms"
+    "alarms",
+    "webNavigation"
   ],
   "host_permissions": [
     "http://*/*",
@@ -44,8 +45,27 @@
         "content/console-bridge.js"
       ],
       "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
     }
   ],
+  "commands": {
+    "pi-bot-stop": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "停止 Bot 当前正在执行的浏览器操作"
+    }
+  },
   "externally_connectable": {
     "matches": [
       "http://localhost/*",

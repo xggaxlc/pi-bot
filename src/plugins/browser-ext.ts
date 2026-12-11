@@ -69,9 +69,11 @@ function elementLine(el: Record<string, unknown>): string {
     asString(el.kind) === 'file'
       ? ` [文件控件${asString(el.accept) ? ` accept=${oneLine(asString(el.accept), 80)}` : ''}]`
       : '';
+  const settableNote = el.isValueSettable === true ? ' [可填]' : el.readOnly === true ? ' [只读]' : '';
+  const frameNote = typeof el.frameId === 'number' && el.frameId !== 0 ? ` frame=${el.frameId}` : '';
   return (
     `- ${asString(el.uid)} ${asString(el.role) || asString(el.tag)}` +
-    `${name ? `「${name}」` : ''}${type ? ` type=${type}` : ''}${fileNote}` +
+    `${name ? `「${name}」` : ''}${type ? ` type=${type}` : ''}${fileNote}${settableNote}${frameNote}` +
     ` disabled=${el.disabled === true ? 'true' : 'false'} viewport=${el.inViewport === true ? 'true' : 'false'}`
   );
 }
@@ -87,6 +89,19 @@ function formatSnapshot(result: Record<string, unknown>): ToolExecutionResult {
   ];
   if (asString(result._assetId)) {
     lines.push(`浏览器资产：${asString(result._assetLabel) || '?'} (${asString(result._assetId)})`);
+  }
+  if (asString(result.revision)) {
+    lines.push(`快照版本（revision）：${asString(result.revision)}`);
+  }
+  const unreachableFrames = (Array.isArray(result.frames) ? result.frames.map(asRecord) : []).filter(
+    (f) => f.reachable === false,
+  );
+  if (unreachableFrames.length) {
+    lines.push(
+      `不可达框架 ${unreachableFrames.length} 个（已跳过，不影响其余元素）：${unreachableFrames
+        .map((f) => oneLine(asString(f.url) || `frame ${String(f.frameId ?? '?')}`, 120))
+        .join('、')}`,
+    );
   }
   if (tabs.length > 0) {
     lines.push('标签组内标签页：', ...tabs.map(tabLine));
