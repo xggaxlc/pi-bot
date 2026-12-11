@@ -1,0 +1,111 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+
+// 扩展的 lib/logic.js 是给经典 service worker 的脚本（挂 globalThis.BrowserExtLogic），
+// 这里用 vm 原样执行同一份文件验证纯逻辑，不复制实现。
+const here = path.dirname(fileURLToPath(import.meta.url));
+const logicSource = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/lib/logic.js'), 'utf8');
+const sandbox: Record<string, unknown> = { URL };
+vm.runInNewContext(logicSource, sandbox);
+const L = sandbox.BrowserExtLogic as {
+  isPasswordField: (f: Record<string, unknown>) => boolean;
+  elementName: (f: Record<string, unknown>) => string;
+  serializeSnapshotElement: (raw: Record<string, unknown>, uid: string) => Record<string, unknown>;
+  cssPathFromSegments: (segs: Array<{ tag: string; id?: string; nth?: number }>) => string;
+  truncateText: (t: string, max: number) => { text: string; truncated: boolean };
+  pushConsoleError: (buf: unknown[], e: unknown, cap?: number) => unknown[];
+  backoffDelay: (attempt: number, base?: number, max?: number) => number;
+  isSupportedUrl: (u: unknown) => boolean;
+  buildWsUrl: (base: string, token?: string, botId?: string) => string;
+};
+
+test('logic: password fields are excluded from name/value', () => {
+  assert.equal(L.isPasswordField({ tag: 'input', type: 'password' }), true);
+  assert.equal(L.isPasswordField({ tag: 'input', type: 'text' }), false);
+  assert.equal(L.elementName({ tag: 'input', type: 'password', ariaLabel: '密码', value: 'secret' }), '');
+});
+
+test('logic: elementName priority aria > label > text > placeholder > value', () => {
+  assert.equal(L.elementName({ tag: 'button', ariaLabel: ' A ', labelText: 'B', text: 'C' }), 'A');
+  assert.equal(L.elementName({ tag: 'button', labelText: ' B ', text: 'C' }), 'B');
+  assert.equal(L.elementName({ tag: 'a', text: ' 链 接 ' }), '链 接');
+  assert.equal(L.elementName({ tag: 'input', type: 'text', placeholder: '搜', value: 'v' }), '搜');
+  assert.equal(L.elementName({ tag: 'input', type: 'text', value: 'v' }), 'v');
+  assert.equal(L.elementName({ tag: 'div', value: 'v' }), '');
+});
+
+test('logic: serializeSnapshotElement strips locator and keeps bot-facing fields', () => {
+  const row = L.serializeSnapshotElement(
+    { tag: 'BUTTON', role: 'button', text: '提交', type: 'submit', disabled: false, inViewport: true, segments: [{ tag: 'button' }] },
+    'e7',
+  );
+  assert.equal(
+    JSON.stringify(row),
+    JSON.stringify({ uid: 'e7', tag: 'button', role: 'button', name: '提交', type: 'submit', disabled: false, inViewport: true }),
+  );
+  assert.equal('segments' in row, false);
+});
+
+test('logic: cssPathFromSegments uses #id shortcut and nth-of-type', () => {
+  assert.equal(
+    L.cssPathFromSegments([
+      { tag: 'html', nth: 1 },
+      { tag: 'body', nth: 1 },
+      { tag: 'main', id: 'app', nth: 1 },
+    ]),
+    'html > body > main#app',
+  );
+  assert.equal(
+    L.cssPathFromSegments([
+      { tag: 'html', nth: 1 },
+      { tag: 'body', nth: 1 },
+      { tag: 'div', nth: 3 },
+      { tag: 'button', nth: 2 },
+    ]),
+    'html > body > div:nth-of-type(3) > button:nth-of-type(2)',
+  );
+});
+
+test('logic: truncateText and pushConsoleError caps', () => {
+  const t1 = L.truncateText('abc', 3);
+  assert.equal(t1.text, 'abc');
+  assert.equal(t1.truncated, false);
+  const t2 = L.truncateText('abcdef', 3);
+  assert.equal(t2.text, 'abc');
+  assert.equal(t2.truncated, true);
+  const buf = L.pushConsoleError([{ m: 1 }, { m: 2 }], { m: 3 }, 2);
+  assert.equal(JSON.stringify(buf), '[{"m":2},{"m":3}]');
+  assert.equal(L.pushConsoleError([], { m: 1 }).length, 1);
+});
+
+test('logic: backoffDelay grows exponentially and caps', () => {
+  assert.equal(L.backoffDelay(0), 1000);
+  assert.equal(L.backoffDelay(1), 2000);
+  assert.equal(L.backoffDelay(2), 4000);
+  assert.equal(L.backoffDelay(99), 30000);
+});
+
+test('logic: buildWsUrl normalizes host-only input and adds token params', () => {
+  assert.equal(
+    L.buildWsUrl('ws://127.0.0.1:3214/api/ext/ws', 'pbt_x', 'bot-1'),
+    'ws://127.0.0.1:3214/api/ext/ws?token=pbt_x&botId=bot-1',
+  );
+  assert.equal(
+    L.buildWsUrl('http://127.0.0.1:3214', 'pbt_y'),
+    'ws://127.0.0.1:3214/api/ext/ws?token=pbt_y',
+  );
+  assert.throws(() => L.buildWsUrl('::bad', 't'));
+});
+
+test('logic: isSupportedUrl only http/https/about:blank', () => {
+  assert.equal(L.isSupportedUrl('https://example.test/a'), true);
+  assert.equal(L.isSupportedUrl('http://127.0.0.1:8765/x'), true);
+  assert.equal(L.isSupportedUrl('about:blank'), true);
+  assert.equal(L.isSupportedUrl('javascript:alert(1)'), false);
+  assert.equal(L.isSupportedUrl('file:///etc/passwd'), false);
+  assert.equal(L.isSupportedUrl(42), false);
+});
