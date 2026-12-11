@@ -62,15 +62,17 @@ function ensureConnection() {
       if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
       if (!wsUrl || !token) return;
       let url;
+      let protocols;
       try {
-        url = L.buildWsUrl(wsUrl, token);
+        url = L.buildWsUrl(wsUrl);
+        protocols = [L.wsTokenProtocol(token)];
       } catch {
         scheduleReconnect();
         return;
       }
       let sock;
       try {
-        sock = new WebSocket(url);
+        sock = new WebSocket(url, protocols);
       } catch {
         scheduleReconnect();
         return;

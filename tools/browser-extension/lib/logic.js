@@ -7,7 +7,92 @@
     return !!field && String(field.tag || '').toLowerCase() === 'input' && String(field.type || '').toLowerCase() === 'password';
   }
 
-  // 元素可见名称：aria-label > 关联 label > 自身文本 > placeholder > value（密码框永不取 value，也不取任何文本）。
+  // 敏感字段（纯函数，快照隐藏与填写/读取跳过共用）：
+  // 1) type=password；
+  // 2) autocomplete 精确命中支付/验证码语义（current-password/new-password/cc-number/cc-csc/cc-exp/one-time-code）；
+  // 3) name/id/placeholder 的整词或连写命中（otp/mfa/2fa/captcha/cvv/cvc/ssn/passport/verification-code/
+  //    verify-code/security-code/id-card/idcard/card-number，以及常见的 cc-number/cc-csc/cc-exp 写法）。
+  // `code` 不单独算敏感：只有 name/id 里同时出现 otp/verify/sms 等语义时才算（避免优惠码 discount-code、
+  // 邮编 postal-code 这类正常业务字段被误伤）；placeholder 不参与 `code` 规则。
+  const SENSITIVE_AUTOCOMPLETE = new Set([
+    'current-password',
+    'new-password',
+    'cc-number',
+    'cc-csc',
+    'cc-exp',
+    'one-time-code',
+  ]);
+  const SENSITIVE_WORDS = new Set(['otp', 'mfa', '2fa', 'captcha', 'cvv', 'cvc', 'ssn', 'passport']);
+  const SENSITIVE_PHRASES = new Set([
+    'verification-code',
+    'verify-code',
+    'security-code',
+    'card-number',
+    'cardnumber',
+    'cc-number',
+    'cc-csc',
+    'cc-exp',
+    'id-card',
+    'idcard',
+  ]);
+  const CODE_CONTEXT_WORDS = new Set(['otp', 'verify', 'verification', 'sms', 'mfa', '2fa', 'onetime', 'one-time']);
+  const SENSITIVE_VALUE_MASK = '[已隐藏]';
+
+  function splitFieldWords(value) {
+    return String(value == null ? '' : value)
+      .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean);
+  }
+
+  function containsWordPhrase(words, phrase) {
+    const parts = phrase.split('-');
+    for (let i = 0; i + parts.length <= words.length; i += 1) {
+      let matched = true;
+      for (let j = 0; j < parts.length; j += 1) {
+        if (words[i + j] !== parts[j]) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) return true;
+    }
+    return false;
+  }
+
+  function looksLikeVerificationCode(words) {
+    return words.includes('code') && words.some((word) => CODE_CONTEXT_WORDS.has(word));
+  }
+
+  function isSensitiveField(field) {
+    if (!field || typeof field !== 'object') return false;
+    const tag = String(field.tag || '').toLowerCase();
+    if (tag === 'input' && String(field.type || '').toLowerCase() === 'password') return true;
+
+    const autocomplete = String(field.autocomplete || '').toLowerCase();
+    if (
+      autocomplete &&
+      autocomplete
+        .split(/\s+/)
+        .some((token) => SENSITIVE_AUTOCOMPLETE.has(token) || token.startsWith('cc-exp-'))
+    ) {
+      return true;
+    }
+
+    for (const source of [field.nameAttr, field.domId, field.placeholder]) {
+      const words = splitFieldWords(source);
+      if (!words.length) continue;
+      if (words.some((word) => SENSITIVE_WORDS.has(word))) return true;
+      for (const phrase of SENSITIVE_PHRASES) {
+        if (containsWordPhrase(words, phrase)) return true;
+      }
+    }
+    return looksLikeVerificationCode([...splitFieldWords(field.nameAttr), ...splitFieldWords(field.domId)]);
+  }
+
+  // 元素可见名称：aria-label > 关联 label > 自身文本 > placeholder > value（密码框永不取 value，也不取任何文本；
+  // 其它敏感字段保留标签/占位符，但不把当前值当作名称回显）。
   function elementName(field) {
     if (isPasswordField(field)) return '';
     const pick = (v) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
@@ -16,7 +101,8 @@
       pick(field.labelText) ||
       pick(field.text) ||
       pick(field.placeholder) ||
-      (String(field.tag || '').toLowerCase() === 'input' || String(field.tag || '').toLowerCase() === 'textarea'
+      (!isSensitiveField(field) &&
+      (String(field.tag || '').toLowerCase() === 'input' || String(field.tag || '').toLowerCase() === 'textarea')
         ? pick(field.value)
         : '')
     );
@@ -80,7 +166,9 @@
   }
 
   // 快照行序列化：只留 Bot 需要的字段，定位信息（locator 字符串本身不外泄，稳定 identity 供跨快照对照）。
+  // 敏感字段的值统一打码成 [已隐藏]；普通字段沿用名称回退（值可读）。
   function serializeSnapshotElement(raw, uid) {
+    const sensitive = isSensitiveField(raw);
     const base = {
       uid,
       tag: String(raw.tag || '').toLowerCase(),
@@ -93,6 +181,10 @@
       identity: stableIdentityForElement(raw),
       inViewport: raw.inViewport === true,
     };
+    if (sensitive) {
+      base.sensitive = true;
+      base.value = SENSITIVE_VALUE_MASK;
+    }
     if (base.type === 'file') {
       base.kind = 'file';
       base.accept = String(raw.accept || '').slice(0, 120);
@@ -146,7 +238,9 @@
   }
 
   // popup 里填的地址可能是完整 ws 地址、也可能只填到主机部分；统一成完整连接地址。
-  function buildWsUrl(baseUrl, token, botId) {
+  // 令牌走 WebSocket 子协议（见 wsTokenProtocol），地址里不再携带任何令牌：
+  // 旧地址残留的 query/hash（包括历史遗留的 token 参数）一律清掉，避免明文进 URL/日志。
+  function buildWsUrl(baseUrl, botId) {
     const raw = String(baseUrl || '').trim();
     if (!raw) throw new Error('ws 地址不能为空');
     const normalized = raw
@@ -162,9 +256,19 @@
       throw new Error(`ws 地址协议不支持：${url.protocol}`);
     }
     if (url.pathname === '/' || url.pathname === '') url.pathname = '/api/ext/ws';
-    if (token) url.searchParams.set('token', String(token));
+    url.search = '';
+    url.hash = '';
     if (botId) url.searchParams.set('botId', String(botId));
     return url.toString();
+  }
+
+  // WebSocket 子协议承载资产令牌：pibot.token.<token>。令牌形如 pbt_<base64url>，
+  // 符合 RFC6455 子协议（HTTP token）字符集；非法字符直接拒绝，避免构造出坏握手。
+  const WS_TOKEN_PROTOCOL_PREFIX = 'pibot.token.';
+  function wsTokenProtocol(token) {
+    const value = String(token == null ? '' : token).trim();
+    if (!/^[A-Za-z0-9._~-]+$/.test(value)) throw new Error('资产 token 格式不合法');
+    return `${WS_TOKEN_PROTOCOL_PREFIX}${value}`;
   }
 
   // 目标标签页决策（纯逻辑）：有工作页就复用；没有时只有 navigate 自动新建，
@@ -501,6 +605,8 @@
 
   global.BrowserExtLogic = {
     isPasswordField,
+    isSensitiveField,
+    SENSITIVE_VALUE_MASK,
     elementName,
     serializeSnapshotElement,
     isValueSettableField,
@@ -523,6 +629,8 @@
     backoffDelay,
     isSupportedUrl,
     buildWsUrl,
+    WS_TOKEN_PROTOCOL_PREFIX,
+    wsTokenProtocol,
     decideWorkTabAction,
     scopeKeyForConversation,
     workTabForScope,

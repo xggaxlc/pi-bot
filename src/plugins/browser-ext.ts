@@ -66,6 +66,7 @@ function tabLine(tab: Record<string, unknown>): string {
 // 快照标记字面量单点：与扩展侧带出的 kind/isValueSettable/readOnly/fileHidden 字段对应，改文案只改这里（逻辑测试有对齐守卫）。
 const SNAPSHOT_FILE_MARKER = '[文件控件';
 const SNAPSHOT_HIDDEN_MARKER = ' [隐藏]';
+const SNAPSHOT_SENSITIVE_MARKER = ' [敏感]';
 const SNAPSHOT_SETTABLE_MARKER = ' [可填]';
 const SNAPSHOT_READONLY_MARKER = ' [只读]';
 
@@ -79,10 +80,11 @@ function elementLine(el: Record<string, unknown>): string {
   const settableNote =
     el.isValueSettable === true ? SNAPSHOT_SETTABLE_MARKER : el.readOnly === true ? SNAPSHOT_READONLY_MARKER : '';
   const hiddenNote = asString(el.kind) === 'file' && el.fileHidden === true ? SNAPSHOT_HIDDEN_MARKER : '';
+  const sensitiveNote = el.sensitive === true ? SNAPSHOT_SENSITIVE_MARKER : '';
   const frameNote = typeof el.frameId === 'number' && el.frameId !== 0 ? ` frame=${el.frameId}` : '';
   return (
     `- ${asString(el.uid)} ${asString(el.role) || asString(el.tag)}` +
-    `${name ? `「${name}」` : ''}${type ? ` type=${type}` : ''}${fileNote}${hiddenNote}${settableNote}${frameNote}` +
+    `${name ? `「${name}」` : ''}${type ? ` type=${type}` : ''}${fileNote}${hiddenNote}${sensitiveNote}${settableNote}${frameNote}` +
     ` disabled=${el.disabled === true ? 'true' : 'false'} viewport=${el.inViewport === true ? 'true' : 'false'}`
   );
 }
@@ -266,7 +268,7 @@ export function createBrowserExtPlugin(services: PluginServices) {
     description: renderPrompt('tools/browser_fill'),
     parameters: obj({
       uid: str({ description: '快照返回的元素 uid（仅当次快照内有效）。' }),
-      text: str({ description: '要填进该输入框的文本（整段替换）。密码框会被扩展直接拒绝，不回显已填内容。' }),
+      text: str({ description: '要填进该输入框的文本（整段替换）。密码/验证码/银行卡/证件号等敏感字段会被扩展跳过，不回显已填内容。' }),
       tabId: tabIdParam,
       assetId: assetIdParam,
     }),
@@ -276,6 +278,18 @@ export function createBrowserExtPlugin(services: PluginServices) {
       const res = await callBrowser(services, api, 'fill', { uid: args.uid, text: args.text ?? '', tabId: args.tabId, assetId: args.assetId });
       if (!res.ok) return errorResult(res.message);
       const r = res.result;
+      const skippedSensitive = typeof r.skippedSensitive === 'number' ? r.skippedSensitive : 0;
+      if (r.skipped === true || skippedSensitive > 0) {
+        return {
+          output: [
+            {
+              type: 'text' as const,
+              text: `已跳过 ${skippedSensitive || 1} 个敏感字段（uid=${args.uid}）：密码/验证码/银行卡/证件号等不填写、不回显。`,
+            },
+          ],
+          details: { uid: args.uid, skipped: true, skippedSensitive: skippedSensitive || 1 },
+        };
+      }
       return {
         output: [
           {

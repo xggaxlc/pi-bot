@@ -25,6 +25,10 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 公网地址必须用 `https://`；`http://` 只允许 loopback、私有网段或 `.local` 地址（局域网明文）。
 同一浏览器重复登录会复用同一条资产记录（assetId 不变），旧 token 立即失效。
 
+令牌只放在 WebSocket 子协议里（`pibot.token.<token>`），不再拼进连接地址的查询参数；
+地址、日志和错误信息里都不会出现令牌明文。已连接的浏览器重新加载扩展后会自动用新方式重连，
+**不需要重新登录**（token 未变）；平台侧旧 token 不受影响。
+
 ### 工作标签页（按对话隔离）
 
 每个对话在扩展里有自己的工作标签页（作用域按对话隔离、互不覆盖），
@@ -41,7 +45,9 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
   最近控制台报错。uid 只在当次快照内有效，页面导航后失效、须重取。
 - 文件选择口（`input[type=file]`、关联 `<label>` 或 JS 调起 `input.click()`）在 Bot `browser_click` 前布防拦截，
   不弹出系统原生选择器，直接提示改用 `browser_upload`。
-- 密码框（`type=password`）不进快照、不可读不可填；cookie/session 不上传。
+- 密码框（`type=password`）不进快照、不可读不可填；验证码（OTP/MFA）、银行卡号/CVV/有效期、
+  证件号（SSN/身份证/护照）等敏感字段在快照里标 `[敏感]`、值显示为 `[已隐藏]`，`browser_fill` 跳过、
+  `browser_read` 不读出；cookie/session 不上传。
 - 控制台报错由 MAIN world 缓冲（上限 50 条/标签页），随快照一起回。
 - `browser_close` 只关闭本对话 pi-bot 标签组内的工作页（省略 `tabId` 时关绑定的那一页）；用户自己的标签页永不关闭，
   目标页已不存在按「已经关闭」返回。
@@ -51,7 +57,7 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 - `manifest.json`：MV3 清单（固定 key；私钥在仓库外，不入库）
 - `icons/`：平台 logo SVG 与 16/32/48/128 PNG 扩展图标
 - `sw.js`：service worker（WebSocket 保活/重连、登录换令牌、tab 组、九个原语执行）
-- `lib/logic.js`：纯逻辑（地址归一、退避、快照序列化、密码过滤、文件选择口判定），有 node 单测
+- `lib/logic.js`：纯逻辑（地址归一、令牌子协议、退避、快照序列化、敏感字段判定、文件选择口判定），有 node 单测
 - `lib/cursor-motion.js`：虚拟光标弧线运动规划，有 node 单测
 - `popup.html/css/js`：单列连接状态、按需停止按钮、登录表单
 - `content.js`：全框架快照采集与 click 文件选择口一次性捕获拦截（ISOLATED world）

@@ -113,7 +113,7 @@ function pibextSnapshotPage(opts) {
     const inViewport =
       rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
     const elSegs = segments(el);
-    out.push({
+    const spec = {
       tag,
       type,
       role: el.getAttribute('role') || implicitRole(el),
@@ -121,6 +121,9 @@ function pibextSnapshotPage(opts) {
       labelText: labelText(el),
       text: tag === 'input' || tag === 'textarea' ? '' : (el.innerText || el.textContent || '').trim().slice(0, 200),
       placeholder: el.getAttribute('placeholder') || '',
+      nameAttr: el.getAttribute('name') || '',
+      domId: el.id || '',
+      autocomplete: el.getAttribute('autocomplete') || '',
       value: tag === 'input' || tag === 'textarea' ? String(el.value || '').slice(0, 80) : '',
       disabled: el.disabled === true || el.getAttribute('aria-disabled') === 'true',
       readOnly: el.readOnly === true,
@@ -130,7 +133,14 @@ function pibextSnapshotPage(opts) {
       inViewport,
       segments: elSegs,
       locatorPath: collected[i].prefix.concat([segsToCss(elSegs)]).join(' >>> '),
-    });
+    };
+    // 敏感字段在页面侧就先打码（lib/logic.js 是 content_scripts 先加载的同一份纯函数）；
+    // 按需注入路径拿不到 BrowserExtLogic 时保留原值，由 SW 的 mergeFrameSnapshots 统一再打码。
+    const logic = globalThis.BrowserExtLogic;
+    if (logic && typeof logic.isSensitiveField === 'function' && logic.isSensitiveField(spec)) {
+      spec.value = logic.SENSITIVE_VALUE_MASK || '[已隐藏]';
+    }
+    out.push(spec);
   }
   return { elements: out, totalElements: total, truncated: budgetHit || total > out.length };
 }

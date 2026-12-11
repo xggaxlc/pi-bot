@@ -97,6 +97,17 @@ function pibextLocatePage(locator) {
     }
     return hit;
   }
+  // 敏感字段判定所需的 DOM 元信息；判定本身在 SW 侧用 lib/logic.js 的同一份纯函数做。
+  function fieldMetaOf(node) {
+    return {
+      tag: node.tagName.toLowerCase(),
+      type: node.tagName === 'INPUT' ? (node.getAttribute('type') || 'text').toLowerCase() : '',
+      nameAttr: node.getAttribute('name') || '',
+      domId: node.id || '',
+      placeholder: node.getAttribute('placeholder') || '',
+      autocomplete: node.getAttribute('autocomplete') || '',
+    };
+  }
   let el = null;
   try {
     el = resolvePierced(locator.cssPath);
@@ -151,6 +162,7 @@ function pibextLocatePage(locator) {
     frameX,
     frameY,
     isPassword: el.tagName === 'INPUT' && type === 'password',
+    fieldMeta: fieldMetaOf(el),
     fileChooserTrigger,
     valueLength: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? String(el.value || '').length : null,
     rect: { left: r.left, top: r.top, width: r.width, height: r.height },
@@ -249,6 +261,16 @@ function pibextFocusPage(locator) {
     }
     return el;
   }
+  function fieldMetaOf(node) {
+    return {
+      tag: node.tagName.toLowerCase(),
+      type: node.tagName === 'INPUT' ? (node.getAttribute('type') || 'text').toLowerCase() : '',
+      nameAttr: node.getAttribute('name') || '',
+      domId: node.id || '',
+      placeholder: node.getAttribute('placeholder') || '',
+      autocomplete: node.getAttribute('autocomplete') || '',
+    };
+  }
   let el = null;
   try {
     el = resolvePierced(locator.cssPath);
@@ -283,7 +305,7 @@ function pibextFocusPage(locator) {
     type === 'image' ||
     type === 'range';
   const isValueSettable = !isPassword && formField && !badType && el.disabled !== true && el.readOnly !== true;
-  return { found: true, tag: el.tagName.toLowerCase(), type, isPassword, isValueSettable };
+  return { found: true, tag: el.tagName.toLowerCase(), type, isPassword, isValueSettable, fieldMeta: fieldMetaOf(el) };
 }
 
 function pibextReadPage(arg) {
@@ -301,6 +323,16 @@ function pibextReadPage(arg) {
     }
     return el;
   }
+  function fieldMetaOf(node) {
+    return {
+      tag: node.tagName.toLowerCase(),
+      type: node.tagName === 'INPUT' ? (node.getAttribute('type') || 'text').toLowerCase() : '',
+      nameAttr: node.getAttribute('name') || '',
+      domId: node.id || '',
+      placeholder: node.getAttribute('placeholder') || '',
+      autocomplete: node.getAttribute('autocomplete') || '',
+    };
+  }
   let target = null;
   if (arg && arg.cssPath) {
     try {
@@ -315,7 +347,7 @@ function pibextReadPage(arg) {
     target.tagName === 'INPUT' &&
     (target.getAttribute('type') || '').toLowerCase() === 'password'
   ) {
-    return { found: true, isPassword: true, text: '' };
+    return { found: true, isPassword: true, fieldMeta: fieldMetaOf(target), text: '' };
   }
   let text = '';
   if (target) {
@@ -323,7 +355,7 @@ function pibextReadPage(arg) {
   } else {
     text = document.body ? document.body.innerText || '' : '';
   }
-  return { found: true, text: String(text) };
+  return { found: true, text: String(text), fieldMeta: target ? fieldMetaOf(target) : null };
 }
 
 function pibextScrollPage(arg) {

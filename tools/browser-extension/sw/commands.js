@@ -148,8 +148,13 @@ async function cmdFill(params) {
   if (!loc || !loc.found) {
     throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
   }
-  if (loc.isPassword) {
-    throw extError('password_refused', '目标是密码框，扩展拒绝填写。');
+  if (L.isSensitiveField(loc.fieldMeta)) {
+    return {
+      uid,
+      skipped: true,
+      skippedSensitive: 1,
+      message: '目标是敏感字段（密码/验证码/银行卡/证件号等），已跳过 1 个敏感字段：未填写、未回显。',
+    };
   }
   let scrolledIntoView = false;
   if (L.needsScrollIntoView(loc.rect, loc.viewport)) {
@@ -165,8 +170,13 @@ async function cmdFill(params) {
   if (!focused || !focused.found) {
     throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
   }
-  if (focused.isPassword) {
-    throw extError('password_refused', '目标是密码框，扩展拒绝填写。');
+  if (L.isSensitiveField(focused.fieldMeta)) {
+    return {
+      uid,
+      skipped: true,
+      skippedSensitive: 1,
+      message: '目标是敏感字段（密码/验证码/银行卡/证件号等），已跳过 1 个敏感字段：未填写、未回显。',
+    };
   }
   if (!focused.isValueSettable) {
     throw extError(
@@ -235,8 +245,8 @@ async function cmdRead(params) {
   if (!res || !res.found) {
     throw extError('stale_uid', '要读的元素在当前页面找不到（可能已变更），请重新取快照。');
   }
-  if (res.isPassword) {
-    throw extError('password_refused', '密码框内容不读出。');
+  if (L.isSensitiveField(res.fieldMeta)) {
+    throw extError('sensitive_refused', '目标是敏感字段（密码/验证码/银行卡/证件号等），内容不读出。');
   }
   const clipped = L.truncateText(typeof res.text === 'string' ? res.text : '', 20000);
   return { text: clipped.text, truncated: clipped.truncated, url: tab.url || '' };

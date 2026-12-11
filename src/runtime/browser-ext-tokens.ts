@@ -1,6 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createLogger } from '../log.js';
+
+const log = createLogger('browser-ext-tokens');
 
 /**
  * 浏览器扩展资产 token 的落盘存储（只存哈希）。
@@ -11,6 +14,10 @@ import path from 'node:path';
  * （旧哈希作废、assetId 保留），无则新建「扩展登录」资产并把 instanceId 落记录。
  * 明文 token 只在签发时返回一次；文件只存 sha256 哈希与资产元信息。
  * 长期资产 token 撤销前一直有效。
+ *
+ * 容量：未撤销的活跃资产最多 20 条；超限时淘汰 lastSeenAt 最旧的一条（token 立即失效）。
+ * 已撤销记录保留 7 天用于拒绝旧 token，之后在 load/save 时顺手剪枝；记录删除后旧 token
+ * 的哈希不再匹配，校验结果同样是 bad_token（不会复活）。
  *
  * 文件格式 v2。读取旧 JSON 时多余字段（历史配对/远程资产字段）直接忽略，
  * 不写迁移；旧记录只要 hash 还在，原有长期 token 继续可用。
@@ -42,6 +49,12 @@ export type BrowserExtTokenVerifyResult =
 /** 扩展 WebSocket 端点；扩展弹窗登录后由平台地址推导为 ws(s)://<host>/api/ext/ws。 */
 export const BROWSER_EXT_WS_PATH = '/api/ext/ws';
 
+/** 未撤销活跃资产的保留上限；超限淘汰 lastSeenAt 最旧的一条。 */
+export const BROWSER_EXT_MAX_ACTIVE_ASSETS = 20;
+
+/** 已撤销记录的保留时长；超过后剪枝（删除记录，旧 token 变 bad_token）。 */
+export const BROWSER_EXT_REVOKED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
 export function hashBrowserExtToken(token: string): string {
   return createHash('sha256').update(token, 'utf8').digest('hex');
 }
@@ -72,6 +85,38 @@ function digestEquals(aHex: string, bHex: string): boolean {
   const a = Buffer.from(aHex, 'hex');
   const b = Buffer.from(bHex, 'hex');
   return a.length === b.length && a.length > 0 && timingSafeEqual(a, b);
+}
+
+/** 剪掉超过保留期的已撤销记录；返回新对象（无变化时原样返回）。 */
+function pruneRevokedAssets(
+  data: BrowserExtTokenFile,
+  now: number,
+): { data: BrowserExtTokenFile; removed: number } {
+  const assets = data.assets.filter(
+    (a) => a.revokedAt == null || now - a.revokedAt < BROWSER_EXT_REVOKED_RETENTION_MS,
+  );
+  const removed = data.assets.length - assets.length;
+  return removed > 0 ? { data: { version: 2, assets }, removed } : { data, removed: 0 };
+}
+
+/** 活跃资产超上限时按 lastSeenAt 从旧到新淘汰；返回被淘汰的记录（调用方负责断开其连接）。 */
+function evictOverCap(data: BrowserExtTokenFile, protectedAssetId: string): BrowserExtAssetRecord[] {
+  const evicted: BrowserExtAssetRecord[] = [];
+  for (;;) {
+    const active = data.assets.filter((a) => a.revokedAt == null);
+    if (active.length <= BROWSER_EXT_MAX_ACTIVE_ASSETS) break;
+    let oldest: BrowserExtAssetRecord | undefined;
+    for (const asset of active) {
+      if (asset.assetId === protectedAssetId) continue;
+      if (!oldest || asset.lastSeenAt < oldest.lastSeenAt) oldest = asset;
+    }
+    if (!oldest) break;
+    const index = data.assets.indexOf(oldest);
+    if (index < 0) break;
+    data.assets.splice(index, 1);
+    evicted.push(oldest);
+  }
+  return evicted;
 }
 
 /** 基础字段校验；历史记录里的多余字段（配对窗口、远程隧道等）一律忽略。 */
@@ -111,16 +156,26 @@ export class BrowserExtTokenStore {
       const parsed = JSON.parse(raw) as Partial<BrowserExtTokenFile>;
       // v1 老文件（bot 绑定 tokens 数组）在此按空 v2 处理：旧 token 失效属预期。
       if (!parsed || parsed.version !== 2 || !Array.isArray(parsed.assets)) return emptyTokenFile();
-      return {
+      const data: BrowserExtTokenFile = {
         version: 2,
         assets: parsed.assets.map(normalizeAssetRecord).filter((a): a is BrowserExtAssetRecord => !!a),
       };
+      // 撤销记录过期即剪枝；顺手回写，避免只读路径（status）永远留着过期记录。
+      const pruned = pruneRevokedAssets(data, this.now());
+      if (pruned.removed > 0) {
+        try {
+          this.write(pruned.data);
+        } catch {
+          // 回写失败不影响本次读取：内存里已是剪枝后的视图。
+        }
+      }
+      return pruned.data;
     } catch {
       return emptyTokenFile();
     }
   }
 
-  private save(data: BrowserExtTokenFile): void {
+  private write(data: BrowserExtTokenFile): void {
     const dir = path.dirname(this.file);
     fs.mkdirSync(dir, { recursive: true });
     const tmp = `${this.file}.tmp-${process.pid}`;
@@ -128,15 +183,20 @@ export class BrowserExtTokenStore {
     fs.renameSync(tmp, this.file);
   }
 
+  private save(data: BrowserExtTokenFile): void {
+    this.write(pruneRevokedAssets(data, this.now()).data);
+  }
+
   /**
    * 登录换令牌：按 instanceId 找未撤销资产。
    * 命中则轮换 hash（旧 token 立即失效）并保留 assetId；不更新 lastSeenAt
-   * （它是扩展 WS 真正连上的时间，由 verify 维护）。没有命中时新建「扩展登录」资产。
+   * （它是扩展 WS 真正连上的时间，由 verify 维护）。没有命中时新建「扩展登录」资产，
+   * 活跃资产超过上限时淘汰 lastSeenAt 最旧的一条并在结果里返回其 assetId（供中继断开连接）。
    */
   issueForInstance(
     instanceId: string,
     label: string = '扩展登录',
-  ): { token: string; assetId: string; label: string } {
+  ): { token: string; assetId: string; label: string; evicted?: string[] } {
     const id = instanceId.trim();
     if (!isBrowserExtInstanceId(id)) throw new Error(`浏览器扩展实例 ID 不合法：${instanceId}`);
     const data = this.load();
@@ -157,8 +217,21 @@ export class BrowserExtTokenStore {
       instanceId: id,
     };
     data.assets.push(created);
+    const evicted = evictOverCap(data, created.assetId);
     this.save(data);
-    return { token, assetId: created.assetId, label: created.label };
+    for (const asset of evicted) {
+      // 只记资产元信息，绝不打印令牌/哈希。
+      log.warn(
+        `browser-ext active asset cap (${BROWSER_EXT_MAX_ACTIVE_ASSETS}) reached: evicted asset ${asset.assetId} ` +
+          `(label ${asset.label}, lastSeenAt ${asset.lastSeenAt})`,
+      );
+    }
+    return {
+      token,
+      assetId: created.assetId,
+      label: created.label,
+      ...(evicted.length ? { evicted: evicted.map((a) => a.assetId) } : {}),
+    };
   }
 
   /** 撤销资产：其 token 校验立即失败（中继侧连接由调用方一并断开）。 */

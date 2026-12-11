@@ -34,10 +34,11 @@ interface FakeExtension {
 
 function connectFakeExtension(
   url: string,
+  token: string,
   onCommand: (cmd: Command, reply: (result: unknown) => void, replyError: (code: string, message: string) => void) => void,
 ): Promise<FakeExtension> {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(url, [`pibot.token.${token}`]);
     const received: Command[] = [];
     let settled = false;
     const timer = setTimeout(() => {
@@ -79,6 +80,26 @@ function connectFakeExtension(
         clearTimeout(timer);
         reject(err);
       }
+    });
+  });
+}
+
+/** 不提供子协议、只带查询参数等负对照：期望握手被拒并返回状态码。 */
+function expectUpgradeRejected(url: string, protocols?: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url, protocols);
+    const timer = setTimeout(() => {
+      ws.terminate();
+      reject(new Error('expected upgrade rejection, but connection hung'));
+    }, 5000);
+    ws.once('open', () => {
+      clearTimeout(timer);
+      ws.close();
+      reject(new Error('expected upgrade rejection, but connection opened'));
+    });
+    ws.once('error', (err) => {
+      clearTimeout(timer);
+      resolve(String(err.message));
     });
   });
 }
@@ -167,10 +188,60 @@ test('token store: same instance reuses assetId and rotates the old token; revok
   assert.equal(store.list({ includeRevoked: true }).length, 2, '撤销记录应保留（拒绝旧 token）');
 });
 
+test('token store r16: active cap 20 evicts oldest lastSeenAt; latest stays valid', () => {
+  const file = path.join(dataDir, `cap-${Math.random().toString(36).slice(2)}.json`);
+  let now = 1_000_000;
+  const store = new BrowserExtTokenStore(file, () => now);
+  const issued: Array<{ token: string; assetId: string }> = [];
+  for (let i = 0; i < 20; i += 1) {
+    issued.push(store.issueForInstance(`instance-cap-${i}`));
+    now += 1000;
+  }
+  assert.equal(store.list().length, 20);
+  // 第 5 条模拟「最近连接过」，淘汰必须落在最久未连接的第 0 条，而不是创建最早的任意一条。
+  assert.equal(store.verify(issued[5]!.token).ok, true);
+  const extra = store.issueForInstance('instance-cap-20');
+  assert.equal(store.list().length, 20, '活跃资产不得超过 20 条');
+  assert.deepEqual(extra.evicted, [issued[0]!.assetId], '应淘汰 lastSeenAt 最旧的一条');
+  const evicted = store.verify(issued[0]!.token);
+  assert.equal(evicted.ok, false);
+  if (!evicted.ok) assert.equal(evicted.code, 'bad_token', '被淘汰资产的 token 必须立即失效');
+  assert.equal(store.verify(issued[5]!.token).ok, true, '最近连接过的资产不能被误淘汰');
+  assert.equal(store.verify(extra.token).ok, true, '最新登录的资产必须有效');
+  assert.equal(store.list({ includeRevoked: true }).length, 20);
+  const disk = JSON.parse(fs.readFileSync(file, 'utf8')) as { version: number; assets: unknown[] };
+  assert.equal(disk.version, 2);
+  assert.equal(disk.assets.length, 20);
+  assert.equal(fs.readFileSync(file, 'utf8').includes(extra.token), false, '磁盘仍只存哈希');
+});
+
+test('token store r16: revoked records pruned after 7 days; old token then bad_token (no resurrection)', () => {
+  const file = path.join(dataDir, `prune-${Math.random().toString(36).slice(2)}.json`);
+  let now = 5_000_000;
+  const store = new BrowserExtTokenStore(file, () => now);
+  const minted = store.issueForInstance('instance-prune');
+  assert.equal(store.revoke(minted.assetId), true);
+
+  now += 6 * 24 * 60 * 60 * 1000;
+  const still = store.verify(minted.token);
+  assert.equal(still.ok, false);
+  if (!still.ok) assert.equal(still.code, 'revoked', '保留期内仍按 revoked 拒绝');
+  assert.equal(store.list({ includeRevoked: true }).length, 1, '7 天内撤销记录必须保留');
+
+  now += 24 * 60 * 60 * 1000 + 1;
+  const pruned = store.verify(minted.token);
+  assert.equal(pruned.ok, false);
+  if (!pruned.ok) assert.equal(pruned.code, 'bad_token', '记录删除后旧 token 只能是 bad_token，不能复活');
+  assert.equal(store.list({ includeRevoked: true }).length, 0, '满 7 天后撤销记录应被剪枝');
+  const disk = JSON.parse(fs.readFileSync(file, 'utf8')) as { assets: unknown[] };
+  assert.equal(disk.assets.length, 0);
+});
+
 test('relay: valid token connects, welcome carries assetId/label, command roundtrip, scope injected', async () => {
   const env = await startRelay();
   const minted = issue(env.relay);
-  const ext = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, echoOk);
+  const ext = await connectFakeExtension(env.wsBase, minted.token, echoOk);
+  assert.equal(ext.ws.protocol, `pibot.token.${minted.token}`, '服务端必须回显令牌子协议');
   assert.equal(ext.welcome.assetId, minted.assetId);
   assert.equal(ext.welcome.label, '扩展登录');
   const res = await env.relay.call('snapshot', { scope: 'model-forged' }, { scope: 'dm:conv-1' });
@@ -191,19 +262,32 @@ test('relay: valid token connects, welcome carries assetId/label, command roundt
   await env.close();
 });
 
+test('relay r16: token in query string is rejected; only Sec-WebSocket-Protocol is accepted', async () => {
+  const env = await startRelay();
+  const minted = issue(env.relay);
+  // 负对照：令牌再有效，只要放在查询参数里（且没有子协议）就必须 401。
+  const legacy = await expectUpgradeRejected(`${env.wsBase}?token=${encodeURIComponent(minted.token)}`);
+  assert.match(legacy, /401/);
+  // 查询参数 + 合法子协议：子协议为准（查询参数被忽略），能连上。
+  const ext = await connectFakeExtension(`${env.wsBase}?token=ignored`, minted.token, echoOk);
+  assert.equal(ext.welcome.assetId, minted.assetId);
+  ext.close();
+  await env.close();
+});
+
 test('relay: bad token rejected at upgrade; revoked asset rejected and kicks live connection', async () => {
   const env = await startRelay();
   await assert.rejects(
-    connectFakeExtension(`${env.wsBase}?token=pbt_nope`, echoOk),
+    connectFakeExtension(env.wsBase, 'pbt_nope', echoOk),
     /401|Unexpected/,
   );
   const minted = issue(env.relay);
-  const ext = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, echoOk);
+  const ext = await connectFakeExtension(env.wsBase, minted.token, echoOk);
   assert.equal(env.relay.revokeAsset(minted.assetId), true);
   const closed = await ext.closed;
   assert.equal(closed.code, 4403);
   await assert.rejects(
-    connectFakeExtension(`${env.wsBase}?token=${minted.token}`, echoOk),
+    connectFakeExtension(env.wsBase, minted.token, echoOk),
     /403|Unexpected/,
   );
   const status = env.relay.status();
@@ -215,8 +299,8 @@ test('relay: routing — multiple assets need explicit assetId; unknown asset er
   const env = await startRelay();
   const a = issue(env.relay);
   const b = issue(env.relay);
-  const extA = await connectFakeExtension(`${env.wsBase}?token=${a.token}`, echoOk);
-  const extB = await connectFakeExtension(`${env.wsBase}?token=${b.token}`, echoOk);
+  const extA = await connectFakeExtension(env.wsBase, a.token, echoOk);
+  const extB = await connectFakeExtension(env.wsBase, b.token, echoOk);
 
   const ambiguous = await env.relay.call('snapshot', {});
   assert.equal(ambiguous.ok, false);
@@ -252,7 +336,7 @@ test('relay: not-connected error is human-readable; extension error surfaces; ti
     assert.match(none.message, /扩展弹窗/);
   }
   const minted = issue(env.relay);
-  const ext = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, (cmd, reply, replyError) => {
+  const ext = await connectFakeExtension(env.wsBase, minted.token, (cmd, reply, replyError) => {
     if (cmd.tool === 'snapshot') replyError('stale_uid', 'uid e9 已失效，请重新取快照');
     // click 不回执，用于超时断言
   });
@@ -275,13 +359,13 @@ test('relay: not-connected error is human-readable; extension error surfaces; ti
 test('relay: a newer connection replaces the old one; disconnect fails pending commands', async () => {
   const env = await startRelay();
   const minted = issue(env.relay);
-  const first = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, echoOk);
-  const second = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, echoOk);
+  const first = await connectFakeExtension(env.wsBase, minted.token, echoOk);
+  const second = await connectFakeExtension(env.wsBase, minted.token, echoOk);
   const closedFirst = await first.closed;
   assert.equal(closedFirst.code, 4001);
   assert.equal(env.relay.status().assets[0]!.connected, true);
 
-  const silent = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, (_cmd, _reply) => {});
+  const silent = await connectFakeExtension(env.wsBase, minted.token, (_cmd, _reply) => {});
   assert.equal((await second.closed).code, 4001);
   const pendingCall = env.relay.call('snapshot', {});
   silent.close();
@@ -297,7 +381,7 @@ test('relay: a newer connection replaces the old one; disconnect fails pending c
 test('relay r8: botLabel injected by platform options, model-supplied value overridden or stripped', async () => {
   const env = await startRelay();
   const minted = issue(env.relay);
-  const ext = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, echoOk);
+  const ext = await connectFakeExtension(env.wsBase, minted.token, echoOk);
   const res = await env.relay.call(
     'navigate',
     { url: 'http://example.test/', botLabel: 'model-forged' },

@@ -210,7 +210,7 @@ test('plugin+relay: two different bots (conversations) share one connected asset
   const port = (server.address() as { port: number }).port;
   const minted = relay.issueBrowserLoginToken('instance-plugin-shared');
   const receivedParams: Array<Record<string, unknown>> = [];
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/api/ext/ws?token=${minted.token}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/api/ext/ws`, [`pibot.token.${minted.token}`]);
   await new Promise<void>((resolve, reject) => {
     ws.once('error', reject);
     ws.on('message', (raw) => {
@@ -305,7 +305,7 @@ test('plugin+relay: browser_upload relays workspace bytes to extension; non-file
   const port = (server.address() as { port: number }).port;
   const minted = relay.issueBrowserLoginToken('instance-plugin-upload');
   const received: Array<{ tool: string; params: Record<string, unknown> }> = [];
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/api/ext/ws?token=${minted.token}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/api/ext/ws`, [`pibot.token.${minted.token}`]);
   await new Promise<void>((resolve, reject) => {
     ws.once('error', reject);
     ws.on('message', (raw) => {

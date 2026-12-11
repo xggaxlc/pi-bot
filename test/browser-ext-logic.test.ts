@@ -13,6 +13,8 @@ const sandbox: Record<string, unknown> = { URL };
 vm.runInNewContext(logicSource, sandbox);
 const L = sandbox.BrowserExtLogic as {
   isPasswordField: (f: Record<string, unknown>) => boolean;
+  isSensitiveField: (f: Record<string, unknown> | null | undefined) => boolean;
+  SENSITIVE_VALUE_MASK: string;
   elementName: (f: Record<string, unknown>) => string;
   serializeSnapshotElement: (raw: Record<string, unknown>, uid: string) => Record<string, unknown>;
   cssPathFromSegments: (segs: Array<{ tag: string; id?: string; nth?: number }>) => string;
@@ -20,7 +22,9 @@ const L = sandbox.BrowserExtLogic as {
   pushConsoleError: (buf: unknown[], e: unknown, cap?: number) => unknown[];
   backoffDelay: (attempt: number, base?: number, max?: number) => number;
   isSupportedUrl: (u: unknown) => boolean;
-  buildWsUrl: (base: string, token?: string, botId?: string) => string;
+  buildWsUrl: (base: string, botId?: string) => string;
+  WS_TOKEN_PROTOCOL_PREFIX: string;
+  wsTokenProtocol: (token: string) => string;
   decideWorkTabAction: (input: { hasWorkTab?: boolean; tool?: string }) => string;
   scopeKeyForConversation: (conversationId: unknown) => string;
   workTabForScope: (map: unknown, scope: string) => { tabId: number; groupId?: number } | null;
@@ -96,6 +100,76 @@ test('logic: password fields are excluded from name/value', () => {
   assert.equal(L.elementName({ tag: 'input', type: 'password', ariaLabel: '密码', value: 'secret' }), '');
 });
 
+test('logic r16: sensitive fields by type/autocomplete/keyword; normal business fields stay readable', () => {
+  // 1) type=password
+  assert.equal(L.isSensitiveField({ tag: 'input', type: 'password' }), true);
+  // 2) autocomplete 精确命中（多 token 也认）
+  for (const autocomplete of [
+    'current-password',
+    'new-password',
+    'cc-number',
+    'cc-csc',
+    'cc-exp',
+    'one-time-code',
+  ]) {
+    assert.equal(L.isSensitiveField({ tag: 'input', type: 'text', autocomplete }), true, autocomplete);
+  }
+  assert.equal(L.isSensitiveField({ tag: 'input', type: 'text', autocomplete: 'section-blue shipping cc-number' }), true);
+  assert.equal(L.isSensitiveField({ tag: 'input', type: 'text', autocomplete: 'cc-exp-month' }), true);
+  // 3) name/id/placeholder 整词或连写命中
+  const hit = (field: Record<string, unknown>) => L.isSensitiveField({ tag: 'input', type: 'text', ...field });
+  for (const nameAttr of ['otp', 'user_mfa', '2fa', 'loginCaptcha', 'cvv', 'billing_cvc', 'ssn', 'passportNo']) {
+    assert.equal(hit({ nameAttr }), true, nameAttr);
+  }
+  for (const nameAttr of ['verification-code', 'verifyCode', 'security_code', 'card-number', 'cardNumber', 'id-card', 'idCard', 'idcard']) {
+    assert.equal(hit({ nameAttr }), true, nameAttr);
+  }
+  assert.equal(hit({ domId: 'cc-number' }), true);
+  assert.equal(hit({ placeholder: 'Card number' }), true);
+  assert.equal(hit({ placeholder: 'CVV' }), true);
+  // `code` 只有在 name/id 里同时有 otp/verify/sms 语义时才算敏感；优惠码/邮编不算
+  assert.equal(hit({ nameAttr: 'verificationCode' }), true);
+  assert.equal(hit({ nameAttr: 'smsCode' }), true);
+  assert.equal(hit({ nameAttr: 'code', domId: 'otp-input' }), true);
+  assert.equal(hit({ nameAttr: 'code' }), false, '普通 code 字段不能一律隐藏');
+  assert.equal(hit({ nameAttr: 'discount-code' }), false);
+  assert.equal(hit({ domId: 'postal_code' }), false);
+  assert.equal(hit({ placeholder: 'Enter code' }), false, 'placeholder 里的裸 code 不算');
+  // 正常业务字段必须照常可读
+  for (const nameAttr of ['phone', 'email', 'name', 'address', 'amount', 'userName', 'shippingAddress', 'totalAmount']) {
+    assert.equal(hit({ nameAttr }), false, nameAttr);
+  }
+  assert.equal(hit({ placeholder: 'Phone number' }), false);
+  assert.equal(L.isSensitiveField(null), false);
+});
+
+test('logic r16: snapshot masks sensitive values, keeps labels and normal values readable', () => {
+  const otp = L.serializeSnapshotElement(
+    { tag: 'input', type: 'text', nameAttr: 'otp', labelText: '验证码', value: '123456', segments: [{ tag: 'input', id: 'otp' }] },
+    'e1',
+  );
+  assert.equal(otp.sensitive, true);
+  assert.equal(otp.value, '[已隐藏]');
+  assert.equal(otp.name, '验证码', '敏感字段的标签保留，便于定位');
+  assert.equal(JSON.stringify(otp).includes('123456'), false, '快照不得漏出敏感值');
+
+  const card = L.serializeSnapshotElement(
+    { tag: 'input', type: 'text', autocomplete: 'cc-number', value: '4111111111111111' },
+    'e2',
+  );
+  assert.equal(card.value, '[已隐藏]');
+  assert.equal(JSON.stringify(card).includes('4111111111111111'), false);
+
+  const phone = L.serializeSnapshotElement(
+    { tag: 'input', type: 'tel', nameAttr: 'phone', ariaLabel: '手机号', value: '13800138000' },
+    'e3',
+  );
+  assert.equal(phone.sensitive, undefined);
+  assert.equal('value' in phone, false, '普通字段保持原行为（值通过名称回退可读）');
+  assert.equal(phone.name, '手机号');
+  assert.equal(L.elementName({ tag: 'input', type: 'text', nameAttr: 'amount', value: '99.00' }), '99.00');
+});
+
 test('logic: elementName priority aria > label > text > placeholder > value', () => {
   assert.equal(L.elementName({ tag: 'button', ariaLabel: ' A ', labelText: 'B', text: 'C' }), 'A');
   assert.equal(L.elementName({ tag: 'button', labelText: ' B ', text: 'C' }), 'B');
@@ -163,16 +237,19 @@ test('logic: backoffDelay grows exponentially and caps', () => {
   assert.equal(L.backoffDelay(99), 30000);
 });
 
-test('logic: buildWsUrl normalizes host-only input and adds token params', () => {
-  assert.equal(
-    L.buildWsUrl('ws://127.0.0.1:3214/api/ext/ws', 'pbt_x', 'bot-1'),
-    'ws://127.0.0.1:3214/api/ext/ws?token=pbt_x&botId=bot-1',
-  );
-  assert.equal(
-    L.buildWsUrl('http://127.0.0.1:3214', 'pbt_y'),
-    'ws://127.0.0.1:3214/api/ext/ws?token=pbt_y',
-  );
-  assert.throws(() => L.buildWsUrl('::bad', 't'));
+test('logic r16: buildWsUrl never carries token; wsTokenProtocol formats subprotocol', () => {
+  assert.equal(L.buildWsUrl('ws://127.0.0.1:3214/api/ext/ws', 'bot-1'), 'ws://127.0.0.1:3214/api/ext/ws?botId=bot-1');
+  assert.equal(L.buildWsUrl('http://127.0.0.1:3214'), 'ws://127.0.0.1:3214/api/ext/ws');
+  // 旧地址里残留的 ?token= 必须在构造时清掉，不能带进新连接
+  const cleaned = L.buildWsUrl('ws://127.0.0.1:3214/api/ext/ws?token=pbt_legacy&x=1');
+  assert.equal(cleaned, 'ws://127.0.0.1:3214/api/ext/ws');
+  assert.equal(cleaned.includes('token'), false);
+  assert.equal(cleaned.includes('pbt_legacy'), false);
+  assert.throws(() => L.buildWsUrl('::bad'));
+  assert.equal(L.WS_TOKEN_PROTOCOL_PREFIX, 'pibot.token.');
+  assert.equal(L.wsTokenProtocol('pbt_abc-123_XYZ'), 'pibot.token.pbt_abc-123_XYZ');
+  assert.throws(() => L.wsTokenProtocol('bad token'));
+  assert.throws(() => L.wsTokenProtocol(''));
 });
 
 test('logic: isSupportedUrl only http/https/about:blank', () => {
@@ -494,16 +571,26 @@ test('logic: snapshot budget phases', () => {
   assert.equal(L.snapshotBudgetState(Number.NaN).phase, 'within');
 });
 
-test('logic: mergeFrameSnapshots aggregates frames, skips passwords, degrades unreachable', () => {
+test('logic: mergeFrameSnapshots aggregates frames, skips passwords, masks sensitive, degrades unreachable', () => {
   const frames = [
     {
       frameId: 0,
       url: 'http://example.test/',
       reachable: true,
-      totalElements: 3,
+      totalElements: 4,
       elements: [
         { tag: 'input', type: 'text', role: 'textbox', ariaLabel: '名字', segments: [{ tag: 'input', id: 'namebox' }], locatorPath: 'input#namebox' },
         { tag: 'input', type: 'password', role: 'textbox', segments: [{ tag: 'input', id: 'pw' }], locatorPath: 'input#pw' },
+        {
+          tag: 'input',
+          type: 'text',
+          role: 'textbox',
+          nameAttr: 'otp',
+          ariaLabel: '验证码',
+          value: '123456',
+          segments: [{ tag: 'input', id: 'otp' }],
+          locatorPath: 'input#otp',
+        },
         { tag: 'input', type: 'file', role: 'button', accept: '.txt', segments: [{ tag: 'input', id: 'fu' }], locatorPath: 'input#fu' },
       ],
     },
@@ -519,17 +606,21 @@ test('logic: mergeFrameSnapshots aggregates frames, skips passwords, degrades un
     { frameId: 9, url: 'https://other.test/', reachable: false, elements: [] },
   ];
   const merged = L.mergeFrameSnapshots(frames);
-  assert.equal(merged.elements.length, 3);
+  assert.equal(merged.elements.length, 4);
   assert.equal(merged.elements[0].uid, 'e1');
   assert.equal(merged.elements[0].frameId, 0);
   assert.equal('frameUrl' in merged.elements[0], false);
   assert.equal(merged.elements[0].locatorPath, 'input#namebox');
   assert.equal(merged.elements[1].uid, 'e2');
-  assert.equal(merged.elements[1].kind, 'file');
-  assert.equal(merged.elements[1].accept, '.txt');
-  assert.equal(merged.elements[2].uid, 'f3e3');
-  assert.equal(merged.elements[2].frameId, 3);
-  assert.equal(merged.elements[2].frameUrl, 'http://example.test/frame');
+  assert.equal(merged.elements[1].sensitive, true);
+  assert.equal(merged.elements[1].value, '[已隐藏]');
+  assert.equal(JSON.stringify(merged.elements[1]).includes('123456'), false);
+  assert.equal(merged.elements[2].uid, 'e3');
+  assert.equal(merged.elements[2].kind, 'file');
+  assert.equal(merged.elements[2].accept, '.txt');
+  assert.equal(merged.elements[3].uid, 'f3e4');
+  assert.equal(merged.elements[3].frameId, 3);
+  assert.equal(merged.elements[3].frameUrl, 'http://example.test/frame');
   assert.equal(merged.frames.length, 3);
   assert.equal(merged.frames[1].count, 1);
   assert.equal(merged.frames[2].reachable, false);
@@ -968,6 +1059,7 @@ test('constants alignment r9: storage keys + snapshot markers single-sourced, SW
   const plugin = fs.readFileSync(path.join(here, '..', 'src/plugins/browser-ext.ts'), 'utf8');
   assert.match(plugin, /SNAPSHOT_FILE_MARKER = '\[文件控件'/);
   assert.match(plugin, /SNAPSHOT_HIDDEN_MARKER = ' \[隐藏\]'/);
+  assert.match(plugin, /SNAPSHOT_SENSITIVE_MARKER = ' \[敏感\]'/);
   assert.match(plugin, /SNAPSHOT_SETTABLE_MARKER = ' \[可填\]'/);
   assert.match(plugin, /SNAPSHOT_READONLY_MARKER = ' \[只读\]'/);
   const codes = [...new Set([...swAll.matchAll(/extError\(\s*'([a-z_]+)'/g)].map((m) => m[1]))].sort();
@@ -981,13 +1073,36 @@ test('constants alignment r9: storage keys + snapshot markers single-sourced, SW
     'no_active_tab',
     'no_work_tab',
     'not_settable',
-    'password_refused',
     'screenshot_failed',
     'script_failed',
+    'sensitive_refused',
     'stale_uid',
     'tab_not_in_group',
     'tab_not_in_scope',
     'unknown_tool',
     'upload_failed',
   ]);
+});
+
+test('r16 wiring: subprotocol token, sensitive fill/read, collector metadata', () => {
+  const sw = readSwSources();
+  const connection = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw/connection.js'), 'utf8');
+  const commands = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw/commands.js'), 'utf8');
+  const collector = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content/collector.js'), 'utf8');
+  assert.match(connection, /L\.buildWsUrl\(wsUrl\)/);
+  assert.match(connection, /L\.wsTokenProtocol\(token\)/);
+  assert.match(connection, /new WebSocket\(url, protocols\)/);
+  assert.equal(sw.includes("searchParams.get('token')"), false);
+  assert.match(commands, /L\.isSensitiveField\(loc\.fieldMeta\)/);
+  assert.match(commands, /L\.isSensitiveField\(focused\.fieldMeta\)/);
+  assert.match(commands, /L\.isSensitiveField\(res\.fieldMeta\)/);
+  assert.match(commands, /skippedSensitive: 1/);
+  assert.match(collector, /nameAttr: el\.getAttribute\('name'\)/);
+  assert.match(collector, /domId: el\.id/);
+  assert.match(collector, /autocomplete: el\.getAttribute\('autocomplete'\)/);
+  assert.match(collector, /logic\.isSensitiveField\(spec\)/);
+  const relay = fs.readFileSync(path.join(here, '..', 'src/runtime/browser-ext-relay.ts'), 'utf8');
+  assert.equal(relay.includes("searchParams.get('token')"), false);
+  assert.match(relay, /browserExtTokenFromProtocols\(req\.headers\['sec-websocket-protocol'\]\)/);
+  assert.match(relay, /handleProtocols/);
 });

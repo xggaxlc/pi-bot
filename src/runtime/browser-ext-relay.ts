@@ -116,10 +116,23 @@ function rejectUpgrade(socket: Duplex, status: number, statusText: string, body:
  * 任意 Bot 都能用已连接资产（多资产时须用 assetId 指定）。
  *
  * 协议（扩展侧实现见 `tools/browser-extension/`）：
- * - 连接：`GET /api/ext/ws?token=<资产 token>`
+ * - 连接：`GET /api/ext/ws`，资产令牌只走 WebSocket 子协议 `pibot.token.<资产 token>`
+ *   （`Sec-WebSocket-Protocol`）；地址查询参数不承载令牌，查询参数里的 token 一律按无效令牌拒绝。
  * - 服务端 → 扩展：`{kind:'command', id, tool, params}`
  * - 扩展 → 服务端：`{kind:'result', id, ok:true, result}` 或 `{kind:'result', id, ok:false, error:{code,message}}`
  */
+const WS_TOKEN_PROTOCOL_PREFIX = 'pibot.token.';
+
+/** 从 `Sec-WebSocket-Protocol` 里取资产令牌：只认 `pibot.token.` 前缀的子协议项。 */
+export function browserExtTokenFromProtocols(header: string | string[] | undefined): string {
+  const raw = Array.isArray(header) ? header.join(',') : header ?? '';
+  for (const part of raw.split(',')) {
+    const protocol = part.trim();
+    if (protocol.startsWith(WS_TOKEN_PROTOCOL_PREFIX)) return protocol.slice(WS_TOKEN_PROTOCOL_PREFIX.length);
+  }
+  return '';
+}
+
 export class BrowserExtRelay {
   readonly tokens: BrowserExtTokenStore;
   private readonly commandTimeoutMs: number;
@@ -136,7 +149,11 @@ export class BrowserExtRelay {
 
   /** 弹窗登录换令牌：按扩展 instanceId 复用未撤销资产并轮换 token，或新建「扩展登录」资产。 */
   issueBrowserLoginToken(instanceId: string): { token: string; assetId: string; label: string } {
-    return this.tokens.issueForInstance(instanceId);
+    const issued = this.tokens.issueForInstance(instanceId);
+    for (const assetId of issued.evicted ?? []) {
+      this.disconnectAsset(assetId, '该浏览器资产已被新的登录淘汰（活跃资产超过上限），请重新登录。');
+    }
+    return { token: issued.token, assetId: issued.assetId, label: issued.label };
   }
 
   /** 断开指定资产的扩展连接（停用/删除/撤销时用）；返回是否有活动连接。 */
@@ -264,7 +281,16 @@ export class BrowserExtRelay {
 
   /** 把 `/api/ext/ws` 的 upgrade 接到这台 http server 上；返回 close（摘监听并断开全部连接）。 */
   attach(server: BrowserExtUpgradeServerLike): () => Promise<void> {
-    const wss = new WebSocketServer({ noServer: true });
+    const wss = new WebSocketServer({
+      noServer: true,
+      // 浏览器请求了子协议而服务端不回显会直接失败：选中并回显 `pibot.token.` 那一项。
+      handleProtocols: (protocols) => {
+        for (const protocol of protocols) {
+          if (protocol.startsWith(WS_TOKEN_PROTOCOL_PREFIX)) return protocol;
+        }
+        return false;
+      },
+    });
     this.wss = wss;
 
     const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
@@ -277,7 +303,8 @@ export class BrowserExtRelay {
       }
       if (url.pathname !== BROWSER_EXT_WS_PATH) return;
 
-      const token = url.searchParams.get('token') ?? '';
+      // 令牌只从子协议取；查询参数（含历史遗留的 token 参数）不参与校验。
+      const token = browserExtTokenFromProtocols(req.headers['sec-websocket-protocol']);
       const verdict = this.tokens.verify(token);
       if (!verdict.ok) {
         const status = verdict.code === 'revoked' ? 403 : 401;
