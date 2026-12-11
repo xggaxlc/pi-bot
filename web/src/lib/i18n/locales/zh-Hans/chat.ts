@@ -80,6 +80,8 @@ export const zhHansChat = {
   'chat.preview.close': "关闭",
   'chat.preview.copied': "已复制",
   'chat.preview.copy': "复制",
+  'chat.preview.copyFailed': "复制失败",
+  'chat.preview.copyFailedHint': "浏览器没让写剪贴板，请手动选中上面的内容复制",
   'chat.preview.loading': "正在加载预览…",
   'chat.preview.downloadFile': "下载文件",
   'chat.preview.videoAria': "预览视频 {name}",
