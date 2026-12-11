@@ -76,9 +76,12 @@ test('plugin: snapshot wraps page text as untrusted external content and lists u
         tabs: [{ tabId: 42, url: 'http://example.test/form', title: 'Test', active: true }],
         elements: [
           { uid: 'e1', tag: 'button', role: 'button', name: '提交', type: '', disabled: false, inViewport: true },
-          { uid: 'e2', tag: 'input', role: 'textbox', name: '名字', type: 'text', disabled: false, inViewport: false },
+          { uid: 'e2', tag: 'input', role: 'textbox', name: '名字', type: 'text', disabled: false, inViewport: false, isValueSettable: true },
+          { uid: 'e3', tag: 'input', role: 'textbox', name: '只读框', type: 'text', disabled: false, readOnly: true, inViewport: false },
         ],
-        totalElements: 2,
+        totalElements: 3,
+        revision: 'rev-test-1',
+        frames: [{ frameId: 9, url: 'http://example.test/frame', reachable: false, count: 0 }],
         truncated: false,
         consoleErrors: [{ level: 'error', message: 'boom on page' }],
       },
@@ -93,6 +96,10 @@ test('plugin: snapshot wraps page text as untrusted external content and lists u
   assert.match(text, /e1 button/);
   assert.match(text, /e2 textbox/);
   assert.match(text, /boom on page/);
+  assert.match(text, /\[可填\]/);
+  assert.match(text, /\[只读\]/);
+  assert.match(text, /rev-test-1/);
+  assert.match(text, /不可达框架 1 个/);
   assert.match(text, /<untrusted_data[^>]*source="browser_ext"/);
 });
 

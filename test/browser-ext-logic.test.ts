@@ -29,6 +29,38 @@ const L = sandbox.BrowserExtLogic as {
   isFileInput: (raw: unknown) => boolean;
   summarizeFileSelection: (files: unknown) => Array<{ name: string; size: number; type: string }>;
   decodeBase64Chunked: (b64: string, atobFn?: (s: string) => string) => Uint8Array;
+  isValueSettableField: (raw: unknown) => boolean;
+  stableIdentityForElement: (raw: unknown) => string;
+  locatorCssPathForElement: (spec: unknown) => string;
+  SNAPSHOT_SOFT_BUDGET_MS: number;
+  SNAPSHOT_HARD_BUDGET_MS: number;
+  snapshotBudgetState: (elapsedMs: number) => { phase: string; exceeded: boolean };
+  mergeFrameSnapshots: (frames: unknown, maxElements?: number) => {
+    elements: Array<Record<string, unknown>>;
+    frames: Array<{ frameId: number; url: string; reachable: boolean; count: number }>;
+    truncated: boolean;
+    totalElements: number;
+  };
+};
+
+const motionSandbox: Record<string, unknown> = {};
+vm.runInNewContext(
+  fs.readFileSync(path.join(here, '..', 'tools', 'browser-extension', 'lib', 'cursor-motion.js'), 'utf8'),
+  motionSandbox,
+  { filename: 'cursor-motion.js' },
+);
+const M = motionSandbox.BrowserExtMotion as {
+  planCursorPath: (
+    from: { x: number; y: number },
+    to: { x: number; y: number },
+  ) => {
+    points: Array<{ x: number; y: number; atMs: number }>;
+    totalMs: number;
+    durationMs: number;
+    distance: number;
+    steps: number;
+  };
+  CURSOR_MOTION_PARAMS: Record<string, number>;
 };
 
 test('logic: password fields are excluded from name/value', () => {
@@ -51,11 +83,18 @@ test('logic: serializeSnapshotElement strips locator and keeps bot-facing fields
     { tag: 'BUTTON', role: 'button', text: '提交', type: 'submit', disabled: false, inViewport: true, segments: [{ tag: 'button' }] },
     'e7',
   );
-  assert.equal(
-    JSON.stringify(row),
-    JSON.stringify({ uid: 'e7', tag: 'button', role: 'button', name: '提交', type: 'submit', disabled: false, inViewport: true }),
-  );
+  assert.equal(row.uid, 'e7');
+  assert.equal(row.tag, 'button');
+  assert.equal(row.role, 'button');
+  assert.equal(row.name, '提交');
+  assert.equal(row.type, 'submit');
+  assert.equal(row.disabled, false);
+  assert.equal(row.readOnly, false);
+  assert.equal(row.isValueSettable, false);
+  assert.equal(row.identity, 'button|submit|提交|button');
+  assert.equal(row.inViewport, true);
   assert.equal('segments' in row, false);
+  assert.equal('locatorPath' in row, false);
 });
 
 test('logic: cssPathFromSegments uses #id shortcut and nth-of-type', () => {
@@ -239,4 +278,157 @@ test('sw: upload command wired, DataTransfer assignment, hidden file inputs stay
   assert.match(sw, /hidden && type !== 'file'/);
   assert.match(sw, /new DataTransfer\(\)/);
   assert.match(sw, /el\.files = dt\.files;/);
+  assert.match(sw, /not_settable/);
+  assert.match(sw, /function pibextCursorMovePage\(/);
+  assert.match(sw, /function pibextCursorCleanupPage\(/);
+  assert.match(sw, /stopCurrentBrowserTask/);
+  assert.match(sw, /mergeFrameSnapshots/);
+  assert.match(sw, /requestContentSnapshot/);
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(here, '..', 'tools', 'browser-extension', 'manifest.json'), 'utf8'),
+  ) as {
+    commands: Record<string, { suggested_key: { default: string } }>;
+    content_scripts: Array<{ all_frames?: boolean; js?: string[] }>;
+    permissions: string[];
+  };
+  assert.equal(manifest.commands['pi-bot-stop'].suggested_key.default, 'Alt+Shift+S');
+  assert.ok(manifest.content_scripts.some((c) => c.all_frames === true && (c.js || []).includes('content.js')));
+  assert.ok(manifest.permissions.includes('webNavigation'));
+});
+
+test('logic: isValueSettableField matrix', () => {
+  assert.equal(L.isValueSettableField({ tag: 'input', type: 'text' }), true);
+  assert.equal(L.isValueSettableField({ tag: 'input', type: '' }), true);
+  assert.equal(L.isValueSettableField({ tag: 'input', type: 'email' }), true);
+  assert.equal(L.isValueSettableField({ tag: 'input', type: 'password' }), false);
+  assert.equal(L.isValueSettableField({ tag: 'input', type: 'file' }), false);
+  assert.equal(L.isValueSettableField({ tag: 'input', type: 'checkbox' }), false);
+  assert.equal(L.isValueSettableField({ tag: 'input', type: 'number' }), true);
+  assert.equal(L.isValueSettableField({ tag: 'textarea', type: '' }), true);
+  assert.equal(L.isValueSettableField({ tag: 'select', type: '' }), true);
+  assert.equal(L.isValueSettableField({ tag: 'div', contentEditable: true }), true);
+  assert.equal(L.isValueSettableField({ tag: 'input', type: 'text', readOnly: true }), false);
+  assert.equal(L.isValueSettableField({ tag: 'input', type: 'text', disabled: true }), false);
+  assert.equal(L.isValueSettableField({ tag: 'textarea', readOnly: true }), false);
+  assert.equal(L.isValueSettableField({ tag: 'button', type: 'submit' }), false);
+  assert.equal(L.isValueSettableField(null), false);
+});
+
+test('logic: stable identity is deterministic and locator path prefers pierced path', () => {
+  const spec = {
+    tag: 'input',
+    type: 'text',
+    role: 'textbox',
+    ariaLabel: '名字',
+    segments: [
+      { tag: 'form', id: 'f1' },
+      { tag: 'input', nth: 2 },
+    ],
+  };
+  assert.equal(L.stableIdentityForElement(spec), 'textbox|text|名字|form#f1>input:nth-of-type(2)');
+  assert.equal(L.stableIdentityForElement(spec), L.stableIdentityForElement(spec));
+  assert.equal(
+    L.locatorCssPathForElement({ locatorPath: 'div#host >>> input#x', segments: [{ tag: 'input', id: 'x' }] }),
+    'div#host >>> input#x',
+  );
+  assert.equal(
+    L.locatorCssPathForElement({ segments: [{ tag: 'div', id: 'a' }, { tag: 'input', nth: 3 }] }),
+    'div#a > input:nth-of-type(3)',
+  );
+});
+
+test('logic: snapshot budget phases', () => {
+  assert.equal(L.SNAPSHOT_SOFT_BUDGET_MS, 1500);
+  assert.equal(L.SNAPSHOT_HARD_BUDGET_MS, 3000);
+  assert.equal(L.snapshotBudgetState(0).phase, 'within');
+  assert.equal(L.snapshotBudgetState(0).exceeded, false);
+  assert.equal(L.snapshotBudgetState(1499).phase, 'within');
+  assert.equal(L.snapshotBudgetState(1500).phase, 'soft');
+  assert.equal(L.snapshotBudgetState(1500).exceeded, true);
+  assert.equal(L.snapshotBudgetState(2999).phase, 'soft');
+  assert.equal(L.snapshotBudgetState(3000).phase, 'hard');
+  assert.equal(L.snapshotBudgetState(Number.NaN).phase, 'within');
+});
+
+test('logic: mergeFrameSnapshots aggregates frames, skips passwords, degrades unreachable', () => {
+  const frames = [
+    {
+      frameId: 0,
+      url: 'http://example.test/',
+      reachable: true,
+      totalElements: 3,
+      elements: [
+        { tag: 'input', type: 'text', role: 'textbox', ariaLabel: '名字', segments: [{ tag: 'input', id: 'namebox' }], locatorPath: 'input#namebox' },
+        { tag: 'input', type: 'password', role: 'textbox', segments: [{ tag: 'input', id: 'pw' }], locatorPath: 'input#pw' },
+        { tag: 'input', type: 'file', role: 'button', accept: '.txt', segments: [{ tag: 'input', id: 'fu' }], locatorPath: 'input#fu' },
+      ],
+    },
+    {
+      frameId: 3,
+      url: 'http://example.test/frame',
+      reachable: true,
+      totalElements: 1,
+      elements: [
+        { tag: 'button', type: '', role: 'button', text: '框架按钮', segments: [{ tag: 'button' }], locatorPath: 'div > button' },
+      ],
+    },
+    { frameId: 9, url: 'https://other.test/', reachable: false, elements: [] },
+  ];
+  const merged = L.mergeFrameSnapshots(frames);
+  assert.equal(merged.elements.length, 3);
+  assert.equal(merged.elements[0].uid, 'e1');
+  assert.equal(merged.elements[0].frameId, 0);
+  assert.equal('frameUrl' in merged.elements[0], false);
+  assert.equal(merged.elements[0].locatorPath, 'input#namebox');
+  assert.equal(merged.elements[1].uid, 'e2');
+  assert.equal(merged.elements[1].kind, 'file');
+  assert.equal(merged.elements[1].accept, '.txt');
+  assert.equal(merged.elements[2].uid, 'f3e3');
+  assert.equal(merged.elements[2].frameId, 3);
+  assert.equal(merged.elements[2].frameUrl, 'http://example.test/frame');
+  assert.equal(merged.frames.length, 3);
+  assert.equal(merged.frames[1].count, 1);
+  assert.equal(merged.frames[2].reachable, false);
+  assert.equal(merged.frames[2].count, 0);
+  assert.equal(merged.truncated, false);
+  const capped = L.mergeFrameSnapshots(frames, 2);
+  assert.equal(capped.elements.length, 2);
+  assert.equal(capped.truncated, true);
+});
+
+test('motion: constants and clamps', () => {
+  const params = M.CURSOR_MOTION_PARAMS;
+  assert.equal(params.baseMs, 80);
+  assert.equal(params.perBitMs, 70);
+  assert.equal(params.minMs, 140);
+  assert.equal(params.maxMs, 380);
+  assert.equal(params.arc, 0.1);
+  assert.equal(params.steps, 16);
+  assert.equal(params.leanDeg, 9);
+  const same = M.planCursorPath({ x: 5, y: 5 }, { x: 5, y: 5 });
+  assert.equal(same.totalMs, 0);
+  assert.equal(same.points.length, 1);
+  const far = M.planCursorPath({ x: 0, y: 0 }, { x: 5000, y: 3000 });
+  assert.equal(far.totalMs, 380);
+  assert.ok(far.points.length <= 17);
+  const near = M.planCursorPath({ x: 0, y: 0 }, { x: 10, y: 4 });
+  assert.ok(near.totalMs >= 140 && near.totalMs <= 380);
+});
+
+test('motion: path endpoints, monotonic timing, arc deviation, determinism', () => {
+  const plan = M.planCursorPath({ x: 0, y: 0 }, { x: 200, y: 0 });
+  assert.equal(plan.points[0].x, 0);
+  assert.equal(plan.points[0].y, 0);
+  assert.equal(plan.points[0].atMs, 0);
+  const last = plan.points[plan.points.length - 1];
+  assert.equal(last.x, 200);
+  assert.equal(last.y, 0);
+  assert.equal(last.atMs, plan.totalMs);
+  for (let i = 1; i < plan.points.length; i += 1) {
+    assert.ok(plan.points[i].atMs >= plan.points[i - 1].atMs);
+  }
+  const mid = plan.points[Math.floor(plan.points.length / 2)];
+  assert.ok(Math.abs(mid.y) > 1, '弧线应偏离直线');
+  const again = M.planCursorPath({ x: 0, y: 0 }, { x: 200, y: 0 });
+  assert.equal(JSON.stringify(plan), JSON.stringify(again));
 });

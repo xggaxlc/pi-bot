@@ -2,51 +2,45 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <style>
-      body { width: 320px; margin: 0; padding: 12px; font: 13px/1.5 system-ui, sans-serif; color: #1a1a1a; }
-      h1 { font-size: 14px; margin: 0 0 8px; }
-      label { display: block; margin-top: 8px; color: #444; }
-      input { width: 100%; box-sizing: border-box; padding: 6px 8px; margin-top: 2px; border: 1px solid #ccc; border-radius: 4px; }
-      .row { display: flex; gap: 8px; margin-top: 10px; }
-      button { flex: 1; padding: 6px 0; border: 1px solid #888; border-radius: 4px; background: #f5f5f5; cursor: pointer; }
-      button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
-      button:disabled { opacity: 0.5; cursor: default; }
-      #status { margin-top: 10px; padding: 6px 8px; border-radius: 4px; background: #f0f0f0; word-break: break-all; }
-      #status.ok { background: #e3f5e6; }
-      #tabInfo { margin-top: 8px; color: #555; word-break: break-all; }
-      details { margin-top: 10px; border: 1px solid #ddd; border-radius: 4px; padding: 6px 8px; }
-      summary { cursor: pointer; color: #444; }
-      .note { margin: 8px 0 0; color: #555; }
-    </style>
+    <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
     <h1>pi-bot 浏览器扩展</h1>
-    <div id="status">状态：未连接</div>
+    <div id="status" class="pill">状态：未连接</div>
     <div class="row">
-      <button id="disconnectBtn" type="button" style="display:none">断开</button>
+      <button id="disconnectBtn" class="btn" type="button" style="display:none">断开</button>
     </div>
     <div id="tabInfo"></div>
     <details id="manualPairing">
       <summary>手动连接</summary>
-      <label>
+      <label class="field">
         平台 WebSocket 地址
         <input id="wsUrl" type="text" placeholder="ws://127.0.0.1:3214/api/ext/ws" />
       </label>
-      <label>
+      <label class="field">
         配对 token
         <input id="token" type="password" placeholder="pbt_…" autocomplete="off" />
       </label>
       <div class="row">
-        <button id="connectBtn" class="primary" type="button">连接</button>
+        <button id="connectBtn" class="btn primary" type="button">连接</button>
       </div>
     </details>
     <details id="advanced">
       <summary>高级</summary>
       <div class="row">
-        <button id="takeoverBtn" type="button">把当前页交给 Bot 操作</button>
+        <button id="takeoverBtn" class="btn" type="button">把当前页交给 Bot 操作</button>
       </div>
       <p class="note">仅当要操作当前已打开的页面时需要；让 Bot 打开新网址直接在对话里说即可，不用接管。接管绑入默认作用域。</p>
       <p id="takeoverHint" class="note"></p>
+      <label class="checkrow">
+        <input id="cursorFxToggle" type="checkbox" checked />
+        <span>显示操作光标和高亮</span>
+      </label>
+      <p class="note">Bot 点击、填写时会在页面上移动虚拟光标并高亮目标，操作完自动消失；关掉则全程不显示。</p>
+      <div class="row">
+        <button id="stopBtn" class="btn danger" type="button" disabled>停止当前操作</button>
+      </div>
+      <p class="note">Bot 的浏览器操作卡住时点这里，或按快捷键 Alt+Shift+S 立即停止。</p>
     </details>
     <script src="popup.js"></script>
   </body>

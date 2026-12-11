@@ -86,3 +86,17 @@ test('web card: revoked assets filtered out of the list; browser copy avoids the
     assert.equal(browserLines.some((l) => l.includes('兜底')), false, `${loc} 浏览器分区文案不得含「兜底」`);
   }
 });
+
+test('popup: cursor toggle and stop button live in advanced section; styles follow DESIGN tokens', () => {
+  const advanced = detailsSegment('advanced');
+  assert.ok(advanced.includes('id="cursorFxToggle"'), '光标开关应在高级折叠区内');
+  assert.ok(advanced.includes('id="stopBtn"'), '停止按钮应在高级折叠区内');
+  assert.match(advanced, />停止当前操作</, '停止按钮文案应存在');
+  assert.ok(js.includes('pibot:cursorFx'), '光标开关应读写 cursorFx 存储键');
+  assert.ok(js.includes('pibot:stop'), '停止按钮应走停止消息');
+  assert.ok(js.includes('taskRunning'), '停止按钮应按在飞任务状态置灰');
+  const css = fs.readFileSync(path.join(extDir, 'popup.css'), 'utf8');
+  assert.ok(css.includes('#047857'), '应用 DESIGN 品牌填充色');
+  assert.ok(css.includes('prefers-color-scheme: dark'), '跟随系统深色');
+  assert.ok(html.includes('href="popup.css"'), '弹窗应引用独立样式表');
+});
