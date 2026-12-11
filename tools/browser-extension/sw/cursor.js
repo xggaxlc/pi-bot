@@ -81,8 +81,8 @@ function pibextCursorCleanupPage(arg) {
 
 async function cursorFxEnabled() {
   try {
-    const s = await chrome.storage.local.get('pibot:cursorFx');
-    return s['pibot:cursorFx'] !== false;
+    const s = await chrome.storage.local.get(LOCAL_CURSOR_FX_KEY);
+    return s[LOCAL_CURSOR_FX_KEY] !== false;
   } catch {
     return true;
   }

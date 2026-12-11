@@ -63,15 +63,22 @@ function tabLine(tab: Record<string, unknown>): string {
   return `- tabId=${String(tab.tabId ?? '?')}「${title}」${url}${tab.active === true ? '（当前）' : ''}`;
 }
 
+// 快照标记字面量单点：与扩展侧带出的 kind/isValueSettable/readOnly/fileHidden 字段对应，改文案只改这里（逻辑测试有对齐守卫）。
+const SNAPSHOT_FILE_MARKER = '[文件控件';
+const SNAPSHOT_HIDDEN_MARKER = ' [隐藏]';
+const SNAPSHOT_SETTABLE_MARKER = ' [可填]';
+const SNAPSHOT_READONLY_MARKER = ' [只读]';
+
 function elementLine(el: Record<string, unknown>): string {
   const name = oneLine(asString(el.name), 120);
   const type = asString(el.type);
   const fileNote =
     asString(el.kind) === 'file'
-      ? ` [文件控件${asString(el.accept) ? ` accept=${oneLine(asString(el.accept), 80)}` : ''}]`
+      ? ` ${SNAPSHOT_FILE_MARKER}${asString(el.accept) ? ` accept=${oneLine(asString(el.accept), 80)}` : ''}]`
       : '';
-  const settableNote = el.isValueSettable === true ? ' [可填]' : el.readOnly === true ? ' [只读]' : '';
-  const hiddenNote = asString(el.kind) === 'file' && el.fileHidden === true ? ' [隐藏]' : '';
+  const settableNote =
+    el.isValueSettable === true ? SNAPSHOT_SETTABLE_MARKER : el.readOnly === true ? SNAPSHOT_READONLY_MARKER : '';
+  const hiddenNote = asString(el.kind) === 'file' && el.fileHidden === true ? SNAPSHOT_HIDDEN_MARKER : '';
   const frameNote = typeof el.frameId === 'number' && el.frameId !== 0 ? ` frame=${el.frameId}` : '';
   return (
     `- ${asString(el.uid)} ${asString(el.role) || asString(el.tag)}` +

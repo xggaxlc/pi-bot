@@ -846,3 +846,41 @@ test('sw split r9: entry imports modules in dependency order, page fn definition
   assert.ok(names.length >= 10, `expected page functions, got: ${names.join(',')}`);
   assert.equal(names.length, new Set(names).size, `页面函数定义不得在模块间重复：${names.join(',')}`);
 });
+
+test('constants alignment r9: storage keys + snapshot markers single-sourced, SW error code inventory locked', () => {
+  const popup = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/popup.js'), 'utf8');
+  const swAll = readSwSources();
+  const grab = (src: string, name: string) => src.match(new RegExp(`${name} = '([^']+)'`))?.[1];
+  for (const [swName, popupName, lit] of [
+    ['LOCAL_WS_URL_KEY', 'WS_URL_KEY', 'pibot:wsUrl'],
+    ['LOCAL_TOKEN_KEY', 'TOKEN_KEY', 'pibot:token'],
+    ['LOCAL_CURSOR_FX_KEY', 'CURSOR_FX_KEY', 'pibot:cursorFx'],
+  ] as const) {
+    assert.equal(grab(swAll, swName), lit, swName);
+    assert.equal(grab(popup, popupName), lit, popupName);
+    assert.equal(swAll.split(`'${lit}'`).length - 1, 1, `${lit} should appear once in SW sources (definition)`);
+    assert.equal(popup.split(`'${lit}'`).length - 1, 1, `${lit} should appear once in popup (definition)`);
+  }
+  const plugin = fs.readFileSync(path.join(here, '..', 'src/plugins/browser-ext.ts'), 'utf8');
+  assert.match(plugin, /SNAPSHOT_FILE_MARKER = '\[文件控件'/);
+  assert.match(plugin, /SNAPSHOT_HIDDEN_MARKER = ' \[隐藏\]'/);
+  assert.match(plugin, /SNAPSHOT_SETTABLE_MARKER = ' \[可填\]'/);
+  assert.match(plugin, /SNAPSHOT_READONLY_MARKER = ' \[只读\]'/);
+  const codes = [...new Set([...swAll.matchAll(/extError\(\s*'([a-z_]+)'/g)].map((m) => m[1]))].sort();
+  assert.deepEqual(codes, [
+    'bad_file_data',
+    'bad_url',
+    'cancelled',
+    'debugger_attach_failed',
+    'missing_uid',
+    'no_work_tab',
+    'not_settable',
+    'password_refused',
+    'screenshot_failed',
+    'script_failed',
+    'stale_uid',
+    'tab_not_in_group',
+    'unknown_tool',
+    'upload_failed',
+  ]);
+});

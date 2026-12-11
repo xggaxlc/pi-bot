@@ -2,10 +2,10 @@
 // 依赖（调用时）：task 的 handleCommand、groups 的接管绑定。连接状态变量在 state.js 单一声明。
 
 async function readSettings() {
-  const s = await chrome.storage.local.get(['pibot:wsUrl', 'pibot:token']);
+  const s = await chrome.storage.local.get([LOCAL_WS_URL_KEY, LOCAL_TOKEN_KEY]);
   return {
-    wsUrl: typeof s['pibot:wsUrl'] === 'string' ? s['pibot:wsUrl'] : '',
-    token: typeof s['pibot:token'] === 'string' ? s['pibot:token'] : '',
+    wsUrl: typeof s[LOCAL_WS_URL_KEY] === 'string' ? s[LOCAL_WS_URL_KEY] : '',
+    token: typeof s[LOCAL_TOKEN_KEY] === 'string' ? s[LOCAL_TOKEN_KEY] : '',
   };
 }
 

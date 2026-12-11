@@ -83,7 +83,7 @@ chrome.runtime.onMessageExternal.addListener((msg, sender, sendResponse) => {
     return;
   }
   (async () => {
-    await chrome.storage.local.set({ 'pibot:wsUrl': checked.wsUrl, 'pibot:token': checked.token });
+    await chrome.storage.local.set({ [LOCAL_WS_URL_KEY]: checked.wsUrl, [LOCAL_TOKEN_KEY]: checked.token });
     manualDisconnect = false;
     if (ws) {
       const sock = ws;

@@ -12,6 +12,9 @@ const NO_WORK_TAB_MESSAGE =
   '还没有工作标签页：先用 browser_navigate 打开网址（会自动新建工作标签页），或在扩展弹窗点「接管当前标签页」。';
 const uidmapKey = (tabId) => `pibot:uidmap:${tabId}`;
 const consoleKey = (tabId) => `pibot:console:${tabId}`;
+const LOCAL_WS_URL_KEY = 'pibot:wsUrl';
+const LOCAL_TOKEN_KEY = 'pibot:token';
+const LOCAL_CURSOR_FX_KEY = 'pibot:cursorFx';
 
 // ------------------------------------------------------------------ helpers
 

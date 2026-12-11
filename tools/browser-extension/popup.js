@@ -1,6 +1,9 @@
 // popup：默认只显示连接状态（配对去平台网页点「连接此浏览器」）；
 // ws 地址 / 配对 token 的手动连接与「把当前页交给 Bot 操作」收在折叠区里，连接状态全走 service worker。
 (function () {
+  const WS_URL_KEY = 'pibot:wsUrl';
+  const TOKEN_KEY = 'pibot:token';
+  const CURSOR_FX_KEY = 'pibot:cursorFx';
   const wsUrlEl = document.getElementById('wsUrl');
   const tokenEl = document.getElementById('token');
   const statusEl = document.getElementById('status');
@@ -60,8 +63,8 @@
 
   document.getElementById('connectBtn').addEventListener('click', async () => {
     await chrome.storage.local.set({
-      'pibot:wsUrl': wsUrlEl.value.trim(),
-      'pibot:token': tokenEl.value.trim(),
+      [WS_URL_KEY]: wsUrlEl.value.trim(),
+      [TOKEN_KEY]: tokenEl.value.trim(),
     });
     await chrome.runtime.sendMessage({ type: 'pibot:connect' });
     setTimeout(refreshStatus, 700);
@@ -79,7 +82,7 @@
   });
 
   cursorFxToggle.addEventListener('change', async () => {
-    await chrome.storage.local.set({ 'pibot:cursorFx': cursorFxToggle.checked });
+    await chrome.storage.local.set({ [CURSOR_FX_KEY]: cursorFxToggle.checked });
   });
 
   takeoverBtn.addEventListener('click', async () => {
@@ -92,10 +95,10 @@
   });
 
   (async () => {
-    const s = await chrome.storage.local.get(['pibot:wsUrl', 'pibot:token', 'pibot:cursorFx']);
-    wsUrlEl.value = s['pibot:wsUrl'] || '';
-    tokenEl.value = s['pibot:token'] || '';
-    cursorFxToggle.checked = s['pibot:cursorFx'] !== false;
+    const s = await chrome.storage.local.get([WS_URL_KEY, TOKEN_KEY, CURSOR_FX_KEY]);
+    wsUrlEl.value = s[WS_URL_KEY] || '';
+    tokenEl.value = s[TOKEN_KEY] || '';
+    cursorFxToggle.checked = s[CURSOR_FX_KEY] !== false;
     await refreshStatus();
     await showActiveTab();
     setInterval(refreshStatus, 1200);
