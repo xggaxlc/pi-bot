@@ -25,6 +25,14 @@ const MULTIPART_ROUTES: Array<{ method: string; path: RegExp }> = [
   { method: 'POST', path: /^\/api\/bots\/transfer\/preview$/ },
 ];
 
+/**
+ * 浏览器扩展登录签发接口：来源是 `chrome-extension://<id>`，不是 http(s)，`normalizeOrigin` 会直接判非法。
+ * 只对这一条路由认扩展来源，且只认 32 位 Chrome 扩展 ID 形状——该接口自带密码校验与登录限流、
+ * 只签发浏览器资产令牌（不下发 Cookie），所以放行扩展 Origin 不削弱 CSRF 语义。
+ */
+const BROWSER_PAIR_ROUTE = /^\/api\/auth\/browser-pair$/;
+const CHROME_EXTENSION_ORIGIN = /^chrome-extension:\/\/[a-p]{32}$/;
+
 /** 收流式二进制直传（application/octet-stream）的写接口。 */
 const STREAM_UPLOAD_ROUTES: Array<{ method: string; path: RegExp }> = [
   { method: 'POST', path: /^\/api\/bots\/[^/]+\/uploads\/stage$/ },
@@ -110,7 +118,13 @@ export function writeGuard(options: WriteGuardOptions = {}): MiddlewareHandler {
     if (method === 'POST' && WEBHOOK_INGRESS_ROUTE.test(c.req.path)) return next();
 
     const host = c.req.header('host') ?? new URL(c.req.url).host;
-    if (!isOriginAllowed({ origin: c.req.header('origin'), host, allowedOrigins: allowed })) {
+    const origin = c.req.header('origin')?.trim().toLowerCase();
+    const extensionOriginOk =
+      method === 'POST' &&
+      BROWSER_PAIR_ROUTE.test(c.req.path) &&
+      origin !== undefined &&
+      CHROME_EXTENSION_ORIGIN.test(origin);
+    if (!extensionOriginOk && !isOriginAllowed({ origin, host, allowedOrigins: allowed })) {
       return c.json({ error: '跨站请求被拒绝：Origin 与 Host 不一致，且不在 PI_BOT_ALLOWED_ORIGINS 白名单里', code: 'forbidden_origin' }, 403);
     }
 

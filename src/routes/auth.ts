@@ -48,6 +48,7 @@ import {
   type VerifiedSessionToken,
 } from '../runtime/auth-service.js';
 import { parseJsonBody } from './http.js';
+import { BROWSER_EXT_WS_PATH, isBrowserExtInstanceId } from '../runtime/browser-ext-tokens.js';
 
 export {
   AUTH_COOKIE_NAME,
@@ -107,6 +108,25 @@ const PASSWORD_BODY_SCHEMA = obj(
   },
   { open: true },
 );
+
+const BROWSER_PAIR_BODY_SCHEMA = obj(
+  {
+    instanceId: opt(str()),
+    password: opt(str()),
+    /** 弹窗里的浏览器名称（必填；旧客户端缺失时服务端兜底「浏览器」）。 */
+    label: opt(str()),
+    /** 扩展本地记录的上次同步名（用于三态改名，防止覆盖设置页的改名）。 */
+    baseLabel: opt(str()),
+  },
+  { open: true },
+);
+
+/** 扩展登录后要连的 WS 地址：以本次请求的协议与 Host 为准（https → wss）。 */
+function browserPairWsUrl(c: Context): string {
+  const forwardedHost = c.req.header('x-forwarded-host')?.split(',')[0]?.trim();
+  const host = forwardedHost || c.req.header('host')?.trim() || 'localhost';
+  return `${isSecureRequest(c) ? 'wss' : 'ws'}://${host}${BROWSER_EXT_WS_PATH}`;
+}
 
 export function isSecureRequest(c: Context): boolean {
   const forwardedProto = c.req.header('x-forwarded-proto');
@@ -297,6 +317,65 @@ export function registerAuth(app: Hono, options: AuthOptions = {}): void {
       { append: true },
     );
     return c.json({ ok: true, enabled: true });
+  });
+
+  /**
+   * 浏览器扩展「登录换令牌」：与网页登录共用同一个限流器与 clientIpKey 桶，
+   * 校验登录密码后按扩展 instanceId 签发长期资产 token；不注册/下发登录会话 Cookie。
+   * 未配置密码的实例直接签发（enabled:false），密码留空即可。
+   */
+  app.post('/api/auth/browser-pair', async (c) => {
+    const body = await parseJsonBody(c, BROWSER_PAIR_BODY_SCHEMA, { fallback: {} });
+    const instanceId = typeof body.instanceId === 'string' ? body.instanceId.trim() : '';
+    if (!instanceId) {
+      return c.json({ error: '缺少浏览器实例标识', code: 'instance_required' }, 400);
+    }
+    if (!isBrowserExtInstanceId(instanceId)) {
+      return c.json({ error: '浏览器实例标识格式不正确', code: 'invalid_instance' }, 400);
+    }
+    const issue = options.browserPair;
+    if (!issue) {
+      return c.json({ error: '浏览器扩展登录暂不可用', code: 'browser_pair_unavailable' }, 503);
+    }
+
+    const password = resolveConfiguredPassword(options.password);
+    const enabled = !!password;
+    if (password) {
+      const nowMs = nowFn();
+      const ipKey = clientIpKey(c);
+      if (rateLimiter.isLimited(ipKey, nowMs)) {
+        log.warn(`浏览器扩展登录尝试次数过多（来源：${ipKey}）`);
+        return c.json({ error: '密码尝试次数过多，请稍后再试', code: 'too_many_attempts' }, 429);
+      }
+      const inputPassword = typeof body.password === 'string' ? body.password.trim() : '';
+      if (!inputPassword) {
+        return c.json({ error: '请输入访问密码', code: 'password_required' }, 400);
+      }
+      if (!verifyCredential(inputPassword, password)) {
+        rateLimiter.recordFailure(ipKey, nowMs);
+        log.warn(`浏览器扩展登录密码校验失败（来源：${ipKey}）`);
+        return c.json({ error: '密码错误，请重试', code: 'invalid_password' }, 401);
+      }
+      rateLimiter.clear(ipKey);
+    }
+
+    let issued: { assetId: string; token: string; label: string };
+    try {
+      const label = typeof body.label === 'string' ? body.label : undefined;
+      const baseLabel = typeof body.baseLabel === 'string' ? body.baseLabel : undefined;
+      issued = issue(instanceId, label, baseLabel);
+    } catch (err) {
+      log.error('浏览器扩展登录换令牌失败', err);
+      return c.json({ error: '浏览器扩展登录暂不可用', code: 'browser_pair_unavailable' }, 503);
+    }
+    log.info(`issued browser-ext login token for asset ${issued.assetId}`);
+    return c.json({
+      assetId: issued.assetId,
+      token: issued.token,
+      label: issued.label,
+      wsUrl: browserPairWsUrl(c),
+      enabled,
+    });
   });
 
   app.post('/api/auth/logout', (c) => {

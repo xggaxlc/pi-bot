@@ -8,6 +8,7 @@ import {
   Cpu,
   Database,
   Gauge,
+  Globe,
   Info,
   LayoutTemplate,
   Puzzle,
@@ -34,6 +35,7 @@ export const TABS: Array<{
   { id: 'mcp', label: 'MCP 服务', labelKey: 'settings.tab.mcp', icon: Boxes },
   { id: 'acp', label: 'ACP 智能体', labelKey: 'settings.tab.acp', icon: Bot },
   { id: 'extensions', label: '功能扩展', labelKey: 'settings.tab.extensions', icon: Puzzle },
+  { id: 'browser', label: '浏览器', labelKey: 'settings.tab.browser', icon: Globe },
   { id: 'context', label: '上下文', labelKey: 'settings.tab.context', icon: Gauge },
   { id: 'limits', label: '运行限制', labelKey: 'settings.tab.limits', icon: Timer },
   { id: 'schedule', label: '定时任务', labelKey: 'settings.tab.schedule', icon: CalendarClock },
@@ -49,7 +51,7 @@ export const TABS: Array<{
 export const TAB_GROUPS: Array<{ title: string; titleKey: MessageKey; tabIds: TabId[] }> = [
   { title: '外观与通用', titleKey: 'settings.group.appearance', tabIds: ['general', 'about'] },
   { title: '模型与算力', titleKey: 'settings.group.models', tabIds: ['providers', 'context', 'limits'] },
-  { title: '自动化与能力', titleKey: 'settings.group.automation', tabIds: ['schedule', 'skills', 'templates', 'mcp', 'acp', 'extensions'] },
+  { title: '自动化与能力', titleKey: 'settings.group.automation', tabIds: ['schedule', 'skills', 'templates', 'mcp', 'acp', 'extensions', 'browser'] },
   { title: '环境与安全', titleKey: 'settings.group.env', tabIds: ['environments', 'security'] },
   { title: '数据管理', titleKey: 'settings.group.data', tabIds: ['data', 'usage', 'transfer'] },
 ];
@@ -63,6 +65,7 @@ export const TABS_WITHOUT_FOOTER = new Set<TabId>([
   'schedule',
   'acp',
   'extensions',
+  'browser',
   'usage',
   'transfer',
 ]);

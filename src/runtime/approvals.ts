@@ -711,6 +711,32 @@ export function createApprovals(deps: ApprovalsDeps) {
         };
       }
 
+      // 浏览器写操作（click/fill/navigate/upload/close）：挂到既有 `extension.tool.write` 分类上，
+      // 跟着预设走——standard 问、open 放行、strict 拒绝，不另发明一套确认机制。
+      // 只读类（snapshot/read/scroll/screenshot）不进任何分类，直接放行（见函数末尾的 undefined）。
+      if (BROWSER_WRITE_TOOLS.has(tool)) {
+        const uid = typeof args.uid === 'string' ? args.uid : '';
+        const url = typeof args.url === 'string' ? args.url : '';
+        const fileBase = typeof args.filePath === 'string' ? args.filePath.split(/[\\/]/).pop() || '' : '';
+        const tabId = typeof args.tabId === 'number' ? String(args.tabId) : '';
+        const detail =
+          tool === 'browser_navigate'
+            ? `导航到 ${url}`
+            : tool === 'browser_upload'
+              ? `上传 ${fileBase}`
+              : tool === 'browser_close'
+                ? tabId
+                  ? `标签页 ${tabId}`
+                  : '本对话工作标签页'
+                : uid
+                  ? `元素 ${uid}`
+                  : '';
+        return {
+          capability: 'extension.tool.write',
+          reason: `浏览器写操作：${tool}${detail ? `（${detail}）` : ''}`,
+        };
+      }
+
       if (tool.startsWith('ext__')) {
         const risk = deps.extensionToolRisk?.(tool);
         if (risk === 'read') {
@@ -763,4 +789,11 @@ const FS_READ_TOOLS = new Set(['read', 'list_dir', 'grep', 'glob']);
 const FS_WRITE_TOOLS = new Set(['write', 'edit']);
 const SHELL_TOOLS = new Set(['bash', 'powershell']);
 const NETWORK_TOOLS = new Set(['web_fetch']);
+const BROWSER_WRITE_TOOLS = new Set([
+  'browser_click',
+  'browser_fill',
+  'browser_navigate',
+  'browser_upload',
+  'browser_close',
+]);
 const BOT_TOOLS = new Set(['assign_task', 'message_task', 'cancel_task', 'send_message', 'report_to_user', 'send_file']);

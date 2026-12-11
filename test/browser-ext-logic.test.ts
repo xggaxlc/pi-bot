@@ -1,0 +1,1163 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+
+// 扩展的 lib/logic.js 是给经典 service worker 的脚本（挂 globalThis.BrowserExtLogic），
+// 这里用 vm 原样执行同一份文件验证纯逻辑，不复制实现。
+const here = path.dirname(fileURLToPath(import.meta.url));
+const logicSource = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/lib/logic.js'), 'utf8');
+const sandbox: Record<string, unknown> = { URL };
+vm.runInNewContext(logicSource, sandbox);
+const L = sandbox.BrowserExtLogic as {
+  isPasswordField: (f: Record<string, unknown>) => boolean;
+  isSensitiveField: (f: Record<string, unknown> | null | undefined) => boolean;
+  SENSITIVE_VALUE_MASK: string;
+  elementName: (f: Record<string, unknown>) => string;
+  serializeSnapshotElement: (raw: Record<string, unknown>, uid: string) => Record<string, unknown>;
+  cssPathFromSegments: (segs: Array<{ tag: string; id?: string; nth?: number }>) => string;
+  truncateText: (t: string, max: number) => { text: string; truncated: boolean };
+  pushConsoleError: (buf: unknown[], e: unknown, cap?: number) => unknown[];
+  backoffDelay: (attempt: number, base?: number, max?: number) => number;
+  isSupportedUrl: (u: unknown) => boolean;
+  buildWsUrl: (base: string, botId?: string) => string;
+  WS_TOKEN_PROTOCOL_PREFIX: string;
+  wsTokenProtocol: (token: string) => string;
+  decideWorkTabAction: (input: { hasWorkTab?: boolean; tool?: string }) => string;
+  scopeKeyForConversation: (conversationId: unknown) => string;
+  workTabForScope: (map: unknown, scope: string) => { tabId: number; groupId?: number } | null;
+  TAB_GROUP_COLORS: string[];
+  sanitizeGroupLabel: (label: unknown) => string;
+  groupColorForLabel: (label: unknown) => string;
+  needsScrollIntoView: (rect: unknown, viewport: unknown) => boolean;
+  fileInputHiddenState: (raw: unknown) => boolean;
+  decideTabResolution: (input: unknown) => string;
+  classifyCloseTarget: (input: unknown) => string;
+  decideCloseAction: (input: unknown) => string;
+  shouldUnbindAfterClose: (input: unknown) => boolean;
+  isPrivateHost: (host: unknown) => boolean;
+  normalizeServerUrl: (input: unknown) => {
+    ok: boolean;
+    code?: string;
+    baseUrl?: string;
+    wsUrl?: string;
+    insecureLan?: boolean;
+    privateHost?: boolean;
+  };
+  serverAddressLabel: (input: unknown) => string;
+  BROWSER_NAME_MAX_LENGTH: number;
+  normalizeBrowserName: (input: unknown) => { ok: boolean; name?: string; code?: string };
+  pickBrowserBrand: (brands: unknown) => string;
+  defaultBrowserName: (userAgentData: unknown) => string;
+  buildPairRequestBody: (input: unknown) => {
+    instanceId: string;
+    password: string;
+    label: string;
+    baseLabel: string;
+  };
+  isFileInput: (raw: unknown) => boolean;
+  FILE_CHOOSER_MESSAGE: string;
+  isInteractiveLabelBarrier: (raw: unknown) => boolean;
+  classifyFileChooserPath: (chain: unknown) => {
+    blocked: boolean;
+    trigger: string;
+    accept: string;
+    inputId: string;
+    disabled: boolean;
+  } | null;
+  buildFileChooserBlockedResult: (input: unknown) => Record<string, unknown>;
+  summarizeFileSelection: (files: unknown) => Array<{ name: string; size: number; type: string }>;
+  decodeBase64Chunked: (b64: string, atobFn?: (s: string) => string) => Uint8Array;
+  isValueSettableField: (raw: unknown) => boolean;
+  stableIdentityForElement: (raw: unknown) => string;
+  locatorCssPathForElement: (spec: unknown) => string;
+  SNAPSHOT_SOFT_BUDGET_MS: number;
+  SNAPSHOT_HARD_BUDGET_MS: number;
+  snapshotBudgetState: (elapsedMs: number) => { phase: string; exceeded: boolean };
+  mergeFrameSnapshots: (frames: unknown, maxElements?: number) => {
+    elements: Array<Record<string, unknown>>;
+    frames: Array<{ frameId: number; url: string; reachable: boolean; count: number }>;
+    truncated: boolean;
+    totalElements: number;
+  };
+};
+
+const motionSandbox: Record<string, unknown> = {};
+vm.runInNewContext(
+  fs.readFileSync(path.join(here, '..', 'tools', 'browser-extension', 'lib', 'cursor-motion.js'), 'utf8'),
+  motionSandbox,
+  { filename: 'cursor-motion.js' },
+);
+const M = motionSandbox.BrowserExtMotion as {
+  planCursorPath: (
+    from: { x: number; y: number },
+    to: { x: number; y: number },
+  ) => {
+    points: Array<{ x: number; y: number; atMs: number }>;
+    totalMs: number;
+    durationMs: number;
+    distance: number;
+    steps: number;
+  };
+  CURSOR_MOTION_PARAMS: Record<string, number>;
+};
+
+test('logic: password fields are excluded from name/value', () => {
+  assert.equal(L.isPasswordField({ tag: 'input', type: 'password' }), true);
+  assert.equal(L.isPasswordField({ tag: 'input', type: 'text' }), false);
+  assert.equal(L.elementName({ tag: 'input', type: 'password', ariaLabel: '密码', value: 'secret' }), '');
+});
+
+test('logic r16: sensitive fields by type/autocomplete/keyword; normal business fields stay readable', () => {
+  // 1) type=password
+  assert.equal(L.isSensitiveField({ tag: 'input', type: 'password' }), true);
+  // 2) autocomplete 精确命中（多 token 也认）
+  for (const autocomplete of [
+    'current-password',
+    'new-password',
+    'cc-number',
+    'cc-csc',
+    'cc-exp',
+    'one-time-code',
+  ]) {
+    assert.equal(L.isSensitiveField({ tag: 'input', type: 'text', autocomplete }), true, autocomplete);
+  }
+  assert.equal(L.isSensitiveField({ tag: 'input', type: 'text', autocomplete: 'section-blue shipping cc-number' }), true);
+  assert.equal(L.isSensitiveField({ tag: 'input', type: 'text', autocomplete: 'cc-exp-month' }), true);
+  // 3) name/id/placeholder 整词或连写命中
+  const hit = (field: Record<string, unknown>) => L.isSensitiveField({ tag: 'input', type: 'text', ...field });
+  for (const nameAttr of ['otp', 'user_mfa', '2fa', 'loginCaptcha', 'cvv', 'billing_cvc', 'ssn', 'passportNo']) {
+    assert.equal(hit({ nameAttr }), true, nameAttr);
+  }
+  for (const nameAttr of ['verification-code', 'verifyCode', 'security_code', 'card-number', 'cardNumber', 'id-card', 'idCard', 'idcard']) {
+    assert.equal(hit({ nameAttr }), true, nameAttr);
+  }
+  assert.equal(hit({ domId: 'cc-number' }), true);
+  assert.equal(hit({ placeholder: 'Card number' }), true);
+  assert.equal(hit({ placeholder: 'CVV' }), true);
+  // `code` 只有在 name/id 里同时有 otp/verify/sms 语义时才算敏感；优惠码/邮编不算
+  assert.equal(hit({ nameAttr: 'verificationCode' }), true);
+  assert.equal(hit({ nameAttr: 'smsCode' }), true);
+  assert.equal(hit({ nameAttr: 'code', domId: 'otp-input' }), true);
+  assert.equal(hit({ nameAttr: 'code' }), false, '普通 code 字段不能一律隐藏');
+  assert.equal(hit({ nameAttr: 'discount-code' }), false);
+  assert.equal(hit({ domId: 'postal_code' }), false);
+  assert.equal(hit({ placeholder: 'Enter code' }), false, 'placeholder 里的裸 code 不算');
+  // 正常业务字段必须照常可读
+  for (const nameAttr of ['phone', 'email', 'name', 'address', 'amount', 'userName', 'shippingAddress', 'totalAmount']) {
+    assert.equal(hit({ nameAttr }), false, nameAttr);
+  }
+  assert.equal(hit({ placeholder: 'Phone number' }), false);
+  assert.equal(L.isSensitiveField(null), false);
+});
+
+test('logic r16: snapshot masks sensitive values, keeps labels and normal values readable', () => {
+  const otp = L.serializeSnapshotElement(
+    { tag: 'input', type: 'text', nameAttr: 'otp', labelText: '验证码', value: '123456', segments: [{ tag: 'input', id: 'otp' }] },
+    'e1',
+  );
+  assert.equal(otp.sensitive, true);
+  assert.equal(otp.value, '[已隐藏]');
+  assert.equal(otp.name, '验证码', '敏感字段的标签保留，便于定位');
+  assert.equal(JSON.stringify(otp).includes('123456'), false, '快照不得漏出敏感值');
+
+  const card = L.serializeSnapshotElement(
+    { tag: 'input', type: 'text', autocomplete: 'cc-number', value: '4111111111111111' },
+    'e2',
+  );
+  assert.equal(card.value, '[已隐藏]');
+  assert.equal(JSON.stringify(card).includes('4111111111111111'), false);
+
+  const phone = L.serializeSnapshotElement(
+    { tag: 'input', type: 'tel', nameAttr: 'phone', ariaLabel: '手机号', value: '13800138000' },
+    'e3',
+  );
+  assert.equal(phone.sensitive, undefined);
+  assert.equal('value' in phone, false, '普通字段保持原行为（值通过名称回退可读）');
+  assert.equal(phone.name, '手机号');
+  assert.equal(L.elementName({ tag: 'input', type: 'text', nameAttr: 'amount', value: '99.00' }), '99.00');
+});
+
+test('logic: elementName priority aria > label > text > placeholder > value', () => {
+  assert.equal(L.elementName({ tag: 'button', ariaLabel: ' A ', labelText: 'B', text: 'C' }), 'A');
+  assert.equal(L.elementName({ tag: 'button', labelText: ' B ', text: 'C' }), 'B');
+  assert.equal(L.elementName({ tag: 'a', text: ' 链 接 ' }), '链 接');
+  assert.equal(L.elementName({ tag: 'input', type: 'text', placeholder: '搜', value: 'v' }), '搜');
+  assert.equal(L.elementName({ tag: 'input', type: 'text', value: 'v' }), 'v');
+  assert.equal(L.elementName({ tag: 'div', value: 'v' }), '');
+});
+
+test('logic: serializeSnapshotElement strips locator and keeps bot-facing fields', () => {
+  const row = L.serializeSnapshotElement(
+    { tag: 'BUTTON', role: 'button', text: '提交', type: 'submit', disabled: false, inViewport: true, segments: [{ tag: 'button' }] },
+    'e7',
+  );
+  assert.equal(row.uid, 'e7');
+  assert.equal(row.tag, 'button');
+  assert.equal(row.role, 'button');
+  assert.equal(row.name, '提交');
+  assert.equal(row.type, 'submit');
+  assert.equal(row.disabled, false);
+  assert.equal(row.readOnly, false);
+  assert.equal(row.isValueSettable, false);
+  assert.equal(row.identity, 'button|submit|提交|button');
+  assert.equal(row.inViewport, true);
+  assert.equal('segments' in row, false);
+  assert.equal('locatorPath' in row, false);
+});
+
+test('logic: cssPathFromSegments uses #id shortcut and nth-of-type', () => {
+  assert.equal(
+    L.cssPathFromSegments([
+      { tag: 'html', nth: 1 },
+      { tag: 'body', nth: 1 },
+      { tag: 'main', id: 'app', nth: 1 },
+    ]),
+    'html > body > main#app',
+  );
+  assert.equal(
+    L.cssPathFromSegments([
+      { tag: 'html', nth: 1 },
+      { tag: 'body', nth: 1 },
+      { tag: 'div', nth: 3 },
+      { tag: 'button', nth: 2 },
+    ]),
+    'html > body > div:nth-of-type(3) > button:nth-of-type(2)',
+  );
+});
+
+test('logic: truncateText and pushConsoleError caps', () => {
+  const t1 = L.truncateText('abc', 3);
+  assert.equal(t1.text, 'abc');
+  assert.equal(t1.truncated, false);
+  const t2 = L.truncateText('abcdef', 3);
+  assert.equal(t2.text, 'abc');
+  assert.equal(t2.truncated, true);
+  const buf = L.pushConsoleError([{ m: 1 }, { m: 2 }], { m: 3 }, 2);
+  assert.equal(JSON.stringify(buf), '[{"m":2},{"m":3}]');
+  assert.equal(L.pushConsoleError([], { m: 1 }).length, 1);
+});
+
+test('logic: backoffDelay grows exponentially and caps', () => {
+  assert.equal(L.backoffDelay(0), 1000);
+  assert.equal(L.backoffDelay(1), 2000);
+  assert.equal(L.backoffDelay(2), 4000);
+  assert.equal(L.backoffDelay(99), 30000);
+});
+
+test('logic r16: buildWsUrl never carries token; wsTokenProtocol formats subprotocol', () => {
+  assert.equal(L.buildWsUrl('ws://127.0.0.1:3214/api/ext/ws', 'bot-1'), 'ws://127.0.0.1:3214/api/ext/ws?botId=bot-1');
+  assert.equal(L.buildWsUrl('http://127.0.0.1:3214'), 'ws://127.0.0.1:3214/api/ext/ws');
+  // 旧地址里残留的 ?token= 必须在构造时清掉，不能带进新连接
+  const cleaned = L.buildWsUrl('ws://127.0.0.1:3214/api/ext/ws?token=pbt_legacy&x=1');
+  assert.equal(cleaned, 'ws://127.0.0.1:3214/api/ext/ws');
+  assert.equal(cleaned.includes('token'), false);
+  assert.equal(cleaned.includes('pbt_legacy'), false);
+  assert.throws(() => L.buildWsUrl('::bad'));
+  assert.equal(L.WS_TOKEN_PROTOCOL_PREFIX, 'pibot.token.');
+  assert.equal(L.wsTokenProtocol('pbt_abc-123_XYZ'), 'pibot.token.pbt_abc-123_XYZ');
+  assert.throws(() => L.wsTokenProtocol('bad token'));
+  assert.throws(() => L.wsTokenProtocol(''));
+});
+
+test('logic: isSupportedUrl only http/https/about:blank', () => {
+  assert.equal(L.isSupportedUrl('https://example.test/a'), true);
+  assert.equal(L.isSupportedUrl('http://127.0.0.1:8765/x'), true);
+  assert.equal(L.isSupportedUrl('about:blank'), true);
+  assert.equal(L.isSupportedUrl('javascript:alert(1)'), false);
+  assert.equal(L.isSupportedUrl('file:///etc/passwd'), false);
+  assert.equal(L.isSupportedUrl(42), false);
+});
+
+function readSwSources(): string {
+  // r9 加载适配：按 entry 的 importScripts 顺序拼接（collector 在页面函数首位，与拆分前单文件内相对顺序一致），
+  // 既有静态断言仍对同一拼接文本扫描，语义不变；页面函数重复定义/跨文件互调由守卫测试拦截。
+  const files = [
+    'content/collector.js',
+    'sw.js',
+    'sw/state.js',
+    'sw/groups.js',
+    'sw/page-probe.js',
+    'sw/upload.js',
+    'sw/cursor.js',
+    'sw/guard.js',
+    'sw/runtime.js',
+    'sw/task.js',
+    'sw/commands.js',
+    'sw/connection.js',
+  ];
+  return files.map((f) => fs.readFileSync(path.join(here, '..', 'tools/browser-extension', f), 'utf8')).join('\n');
+}
+
+test('sw page functions are self-contained (no cross pibext helper calls)', () => {
+  // scripting.executeScript 只序列化 func 本身进页面，SW 作用域的辅助函数在页面里不存在；
+  // 页面函数互相调用会在真实 Chrome 里静默炸成空结果（mac 冒烟实测踩过）。
+  const sw = readSwSources();
+  const names = [...sw.matchAll(/function (pibext\w+)\(/g)].map((m) => m[1]);
+  assert.ok(names.length >= 6, `expected page functions, got: ${names.join(',')}`);
+  const starts = names.map((n) => sw.indexOf(`function ${n}(`));
+  names.forEach((name, i) => {
+    const from = starts[i]!;
+    const to = i + 1 < starts.length ? starts[i + 1]! : sw.length;
+    const body = sw.slice(from, to);
+    for (const other of names) {
+      if (other === name) continue;
+      assert.equal(body.includes(`${other}(`), false, `${name} must not call ${other}`);
+    }
+  });
+});
+
+test('logic: decideWorkTabAction — navigate creates when no work tab, everything else reuses or errors', () => {
+  assert.equal(L.decideWorkTabAction({ hasWorkTab: false, tool: 'navigate' }), 'create');
+  assert.equal(L.decideWorkTabAction({ hasWorkTab: true, tool: 'navigate' }), 'use');
+  assert.equal(L.decideWorkTabAction({ hasWorkTab: false, tool: 'snapshot' }), 'error');
+  assert.equal(L.decideWorkTabAction({ hasWorkTab: false, tool: 'click' }), 'error');
+  assert.equal(L.decideWorkTabAction({ hasWorkTab: true, tool: 'snapshot' }), 'use');
+  assert.equal(L.decideWorkTabAction({}), 'error');
+});
+
+test('logic: scopeKeyForConversation falls back to default and keeps conversation ids', () => {
+  assert.equal(L.scopeKeyForConversation(undefined), 'default');
+  assert.equal(L.scopeKeyForConversation(null), 'default');
+  assert.equal(L.scopeKeyForConversation('  '), 'default');
+  assert.equal(L.scopeKeyForConversation('dm:bot-a'), 'dm:bot-a');
+  assert.equal(L.scopeKeyForConversation(42), '42');
+});
+
+test('logic: workTabForScope isolates scopes (no cross-talk)', () => {
+  const map = { 'dm:a': { tabId: 11, groupId: 1 }, 'dm:b': { tabId: 22, groupId: 1 } };
+  assert.equal(L.workTabForScope(map, 'dm:a')!.tabId, 11);
+  assert.equal(L.workTabForScope(map, 'dm:b')!.tabId, 22);
+  assert.equal(L.workTabForScope(map, 'dm:c'), null);
+  assert.equal(L.workTabForScope(null, 'dm:a'), null);
+  assert.equal(L.workTabForScope({ x: { tabId: 'no' } }, 'x'), null);
+});
+
+test('logic: normalizeServerUrl derives ws(s) and enforces https for public hosts', () => {
+  const https = L.normalizeServerUrl('https://pi-bot.example.com');
+  assert.equal(https.ok, true);
+  assert.equal(https.baseUrl, 'https://pi-bot.example.com');
+  assert.equal(https.wsUrl, 'wss://pi-bot.example.com/api/ext/ws');
+  assert.equal(https.insecureLan, false);
+
+  const publicHttp = L.normalizeServerUrl('http://pi-bot.example.com');
+  assert.equal(publicHttp.ok, false);
+  assert.equal(publicHttp.code, 'public_http_forbidden');
+
+  for (const url of ['http://127.0.0.1:3214', 'http://localhost:3214/', 'http://192.168.1.5:3214', 'http://10.0.0.8:3214', 'http://172.16.9.9:3214', 'http://example.local']) { // deploy-facts: allow
+    const ok = L.normalizeServerUrl(url);
+    assert.equal(ok.ok, true, `${url} 应允许`);
+    assert.equal(ok.insecureLan, true, `${url} 应提示局域网明文`);
+    assert.match(ok.wsUrl!, /^ws:\/\/.*\/api\/ext\/ws$/);
+  }
+  assert.equal(L.normalizeServerUrl('https://127.0.0.1:3214').wsUrl, 'wss://127.0.0.1:3214/api/ext/ws');
+  assert.equal(L.normalizeServerUrl('127.0.0.1:3214').baseUrl, 'http://127.0.0.1:3214');
+  assert.equal(L.normalizeServerUrl('').code, 'empty');
+  assert.equal(L.normalizeServerUrl('not a url').code, 'invalid_url');
+  assert.equal(L.normalizeServerUrl('ws://127.0.0.1:3214/api/ext/ws').code, 'unsupported_protocol');
+  assert.equal(L.normalizeServerUrl('http://user:pass@127.0.0.1:3214').code, 'invalid_url');
+});
+
+test('logic: serverAddressLabel shows host:port without scheme or path', () => {
+  assert.equal(L.serverAddressLabel('http://127.0.0.1:3214'), '127.0.0.1:3214');
+  assert.equal(L.serverAddressLabel('https://pi-bot.example.com/'), 'pi-bot.example.com');
+  assert.equal(L.serverAddressLabel('127.0.0.1:3214'), '127.0.0.1:3214');
+  assert.equal(L.serverAddressLabel(''), '');
+  assert.equal(L.serverAddressLabel('ws://127.0.0.1:3214'), '');
+});
+
+test('logic: isPrivateHost covers loopback, RFC1918, CGNAT and .local', () => {
+  for (const host of ['localhost', 'app.localhost', '127.0.0.1', '10.9.9.9', '192.168.0.9', '172.16.0.1', '172.31.255.255', '100.64.0.1', '169.254.1.1', '::1', '[::1]', 'example.local']) { // deploy-facts: allow
+    assert.equal(L.isPrivateHost(host), true, `${host} 应视为私有`);
+  }
+  for (const host of ['example.com', '8.8.8.8', '172.32.0.1', '100.128.0.1', '192.169.0.1']) {
+    assert.equal(L.isPrivateHost(host), false, `${host} 应视为公网`);
+  }
+});
+
+test('logic: decideTabResolution auto-takes over only when the scope has no binding', () => {
+  assert.equal(L.decideTabResolution({ hasWorkTab: true }), 'use');
+  assert.equal(L.decideTabResolution({ hasWorkTab: true, hasScope: true, hasExplicitTab: true }), 'reject');
+  assert.equal(L.decideTabResolution({ hasWorkTab: true, hasScope: true, hasExplicitTab: true, inWorkGroup: true }), 'use');
+  assert.equal(L.decideTabResolution({ hasWorkTab: false, hasScope: true, hasExplicitTab: true }), 'takeover');
+  assert.equal(L.decideTabResolution({ hasWorkTab: false, hasScope: true }), 'takeover_active');
+  assert.equal(L.decideTabResolution({ hasWorkTab: false, hasScope: false, hasExplicitTab: true, knownGroupCount: 0 }), 'use');
+  assert.equal(L.decideTabResolution({ hasWorkTab: false, hasScope: false, hasExplicitTab: true, knownGroupCount: 2 }), 'reject');
+  assert.equal(L.decideTabResolution({ hasWorkTab: false, hasScope: false }), 'reject');
+  assert.equal(L.decideTabResolution({}), 'reject');
+});
+
+test('sw: target tab resolution auto-binds the scope instead of requiring a popup takeover', () => {
+  const groups = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw/groups.js'), 'utf8');
+  assert.match(groups, /L\.decideTabResolution\(/, 'resolveTargetTab 应走纯决策函数');
+  assert.match(groups, /bindTabToScope\(/, '自动接管应归组并绑定 scope');
+  assert.equal(groups.includes('弹窗接管'), false, '错误文案不得再让人去弹窗接管');
+  assert.equal(readSwSources().includes('takeoverActiveTab'), false, '旧的手动接管函数应删除');
+});
+
+test('logic: close target classification only accepts the scope’s own pi-bot group', () => {
+  assert.equal(L.classifyCloseTarget({ tabGroupId: -1, scopeGroupId: 7 }), 'user_tab');
+  assert.equal(L.classifyCloseTarget({ tabGroupId: 8, scopeGroupId: 7 }), 'other_group');
+  assert.equal(L.classifyCloseTarget({ tabGroupId: 7, scopeGroupId: null }), 'no_scope_group');
+  assert.equal(L.classifyCloseTarget({ tabGroupId: 7, scopeGroupId: 7 }), 'in_scope_group');
+  assert.equal(L.classifyCloseTarget({}), 'user_tab');
+});
+
+test('logic: close decision is idempotent for gone tabs and rejects out-of-scope targets', () => {
+  assert.equal(
+    L.decideCloseAction({ tabExists: false, explicitTab: true, hasWorkTab: false, target: 'user_tab' }),
+    'already_closed',
+    '用户已关掉的页按已关闭返回',
+  );
+  assert.equal(
+    L.decideCloseAction({ tabExists: true, explicitTab: false, hasWorkTab: false, target: 'in_scope_group' }),
+    'no_work_tab',
+    '没有绑定工作页时不算错误',
+  );
+  assert.equal(
+    L.decideCloseAction({ tabExists: true, explicitTab: true, hasWorkTab: true, target: 'user_tab' }),
+    'reject',
+    '用户自己的标签页永不关闭',
+  );
+  assert.equal(
+    L.decideCloseAction({ tabExists: true, explicitTab: true, hasWorkTab: true, target: 'other_group' }),
+    'reject',
+    '别的对话分组不动',
+  );
+  assert.equal(
+    L.decideCloseAction({ tabExists: true, explicitTab: true, hasWorkTab: true, target: 'in_scope_group' }),
+    'close',
+  );
+});
+
+test('logic: closing the bound work tab unbinds its scope, closing another group tab does not', () => {
+  assert.equal(L.shouldUnbindAfterClose({ closedTabId: 12, boundTabId: 12 }), true);
+  assert.equal(L.shouldUnbindAfterClose({ closedTabId: 13, boundTabId: 12 }), false);
+  assert.equal(L.shouldUnbindAfterClose({ closedTabId: 12, boundTabId: null }), false);
+  assert.equal(L.shouldUnbindAfterClose({}), false);
+});
+
+test('sw: close command is wired to cmdClose', () => {
+  const sources = readSwSources();
+  assert.match(sources, /case 'close': return cmdClose\(params\);/);
+  assert.match(sources, /L\.classifyCloseTarget\(/);
+  assert.match(sources, /L\.shouldUnbindAfterClose\(/);
+});
+
+test('logic: isFileInput and serialize mark file inputs with kind/accept only', () => {
+  assert.equal(L.isFileInput({ tag: 'input', type: 'file' }), true);
+  assert.equal(L.isFileInput({ tag: 'INPUT', type: 'FILE' }), true);
+  assert.equal(L.isFileInput({ tag: 'input', type: 'text' }), false);
+  assert.equal(L.isFileInput(null), false);
+  const el = L.serializeSnapshotElement(
+    { tag: 'input', type: 'file', role: 'button', accept: '.png,image/*', labelText: '附件', ariaLabel: '', placeholder: '', value: 'C:\\fakepath\\x.png' },
+    'e9',
+  );
+  assert.equal(el.kind, 'file');
+  assert.equal(el.accept, '.png,image/*');
+  assert.equal(el.type, 'file');
+  const txt = L.serializeSnapshotElement({ tag: 'input', type: 'text', role: 'textbox', accept: '.png' }, 'e2');
+  assert.equal('kind' in txt, false);
+  assert.equal('accept' in txt, false);
+});
+
+test('logic: summarizeFileSelection sanitizes readback files', () => {
+  const picked = L.summarizeFileSelection([
+    { name: 'a.txt', size: 12, type: 'text/plain' },
+    { name: '', size: 1 },
+    { size: 2 },
+    null,
+    'x',
+  ]);
+  assert.equal(picked.length, 1);
+  assert.equal(picked[0]!.name, 'a.txt');
+  assert.equal(picked[0]!.size, 12);
+  assert.equal(picked[0]!.type, 'text/plain');
+  assert.equal(L.summarizeFileSelection(undefined).length, 0);
+  const neg = L.summarizeFileSelection([{ name: 'b.bin', size: -3 }]);
+  assert.equal(neg.length, 1);
+  assert.equal(neg[0]!.size, 0);
+  assert.equal(neg[0]!.type, '');
+});
+
+test('logic: decodeBase64Chunked decodes large payloads chunk-wise', () => {
+  const bytes = new Uint8Array(40000);
+  for (let i = 0; i < bytes.length; i += 1) bytes[i] = i % 251;
+  const b64 = Buffer.from(bytes).toString('base64');
+  const fakeAtob = (str: string) => Buffer.from(str, 'base64').toString('binary');
+  const out = L.decodeBase64Chunked(b64, fakeAtob);
+  assert.equal(out.length, bytes.length);
+  assert.deepEqual(Array.from(out.slice(0, 10)), Array.from(bytes.slice(0, 10)));
+  assert.equal(out[39999], bytes[39999]);
+  assert.equal(L.decodeBase64Chunked('', fakeAtob).length, 0);
+});
+
+test('sw: upload command wired, DataTransfer assignment, hidden file inputs stay in snapshot', () => {
+  const sw = readSwSources();
+  assert.match(sw, /function pibextUploadPage\(/);
+  assert.match(sw, /case 'upload': return cmdUpload\(params\);/);
+  const collector = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content/collector.js'), 'utf8');
+  assert.match(collector, /hidden && type !== 'file'/);
+  assert.match(sw, /new DataTransfer\(\)/);
+  assert.match(sw, /el\.files = dt\.files;/);
+  assert.match(sw, /not_settable/);
+  assert.match(sw, /function pibextCursorMovePage\(/);
+  assert.match(sw, /function pibextCursorCleanupPage\(/);
+  assert.match(sw, /stopCurrentBrowserTask/);
+  assert.match(sw, /mergeFrameSnapshots/);
+  assert.match(sw, /requestContentSnapshot/);
+  assert.match(sw, /parentOffsetX/);
+  assert.match(sw, /tabs\.update\(tab\.id, \{ active: true \}\)/);
+  assert.match(sw, /!tab\.active/);
+  assert.match(sw, /return await run\(\);/);
+  assert.match(sw, /armFileChooserGuardForTab/);
+  assert.match(sw, /buildFileChooserBlockedResult/);
+  assert.match(sw, /frameX/);
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(here, '..', 'tools', 'browser-extension', 'manifest.json'), 'utf8'),
+  ) as {
+    commands: Record<string, { suggested_key: { default: string } }>;
+    content_scripts: Array<{ all_frames?: boolean; js?: string[] }>;
+    permissions: string[];
+  };
+  assert.equal(manifest.commands['pi-bot-stop'].suggested_key.default, 'Alt+Shift+S');
+  assert.ok(manifest.content_scripts.some((c) => c.all_frames === true && (c.js || []).includes('content.js')));
+  assert.ok(manifest.permissions.includes('webNavigation'));
+});
+
+test('logic: isValueSettableField matrix', () => {
+  assert.equal(L.isValueSettableField({ tag: 'input', type: 'text' }), true);
+  assert.equal(L.isValueSettableField({ tag: 'input', type: '' }), true);
+  assert.equal(L.isValueSettableField({ tag: 'input', type: 'email' }), true);
+  assert.equal(L.isValueSettableField({ tag: 'input', type: 'password' }), false);
+  assert.equal(L.isValueSettableField({ tag: 'input', type: 'file' }), false);
+  assert.equal(L.isValueSettableField({ tag: 'input', type: 'checkbox' }), false);
+  assert.equal(L.isValueSettableField({ tag: 'input', type: 'number' }), true);
+  assert.equal(L.isValueSettableField({ tag: 'textarea', type: '' }), true);
+  assert.equal(L.isValueSettableField({ tag: 'select', type: '' }), true);
+  assert.equal(L.isValueSettableField({ tag: 'div', contentEditable: true }), true);
+  assert.equal(L.isValueSettableField({ tag: 'input', type: 'text', readOnly: true }), false);
+  assert.equal(L.isValueSettableField({ tag: 'input', type: 'text', disabled: true }), false);
+  assert.equal(L.isValueSettableField({ tag: 'textarea', readOnly: true }), false);
+  assert.equal(L.isValueSettableField({ tag: 'button', type: 'submit' }), false);
+  assert.equal(L.isValueSettableField(null), false);
+});
+
+test('logic: stable identity is deterministic and locator path prefers pierced path', () => {
+  const spec = {
+    tag: 'input',
+    type: 'text',
+    role: 'textbox',
+    ariaLabel: '名字',
+    segments: [
+      { tag: 'form', id: 'f1' },
+      { tag: 'input', nth: 2 },
+    ],
+  };
+  assert.equal(L.stableIdentityForElement(spec), 'textbox|text|名字|form#f1>input:nth-of-type(2)');
+  assert.equal(L.stableIdentityForElement(spec), L.stableIdentityForElement(spec));
+  assert.equal(
+    L.locatorCssPathForElement({ locatorPath: 'div#host >>> input#x', segments: [{ tag: 'input', id: 'x' }] }),
+    'div#host >>> input#x',
+  );
+  assert.equal(
+    L.locatorCssPathForElement({ segments: [{ tag: 'div', id: 'a' }, { tag: 'input', nth: 3 }] }),
+    'div#a > input:nth-of-type(3)',
+  );
+});
+
+test('logic: snapshot budget phases', () => {
+  assert.equal(L.SNAPSHOT_SOFT_BUDGET_MS, 1500);
+  assert.equal(L.SNAPSHOT_HARD_BUDGET_MS, 3000);
+  assert.equal(L.snapshotBudgetState(0).phase, 'within');
+  assert.equal(L.snapshotBudgetState(0).exceeded, false);
+  assert.equal(L.snapshotBudgetState(1499).phase, 'within');
+  assert.equal(L.snapshotBudgetState(1500).phase, 'soft');
+  assert.equal(L.snapshotBudgetState(1500).exceeded, true);
+  assert.equal(L.snapshotBudgetState(2999).phase, 'soft');
+  assert.equal(L.snapshotBudgetState(3000).phase, 'hard');
+  assert.equal(L.snapshotBudgetState(Number.NaN).phase, 'within');
+});
+
+test('logic: mergeFrameSnapshots aggregates frames, skips passwords, masks sensitive, degrades unreachable', () => {
+  const frames = [
+    {
+      frameId: 0,
+      url: 'http://example.test/',
+      reachable: true,
+      totalElements: 4,
+      elements: [
+        { tag: 'input', type: 'text', role: 'textbox', ariaLabel: '名字', segments: [{ tag: 'input', id: 'namebox' }], locatorPath: 'input#namebox' },
+        { tag: 'input', type: 'password', role: 'textbox', segments: [{ tag: 'input', id: 'pw' }], locatorPath: 'input#pw' },
+        {
+          tag: 'input',
+          type: 'text',
+          role: 'textbox',
+          nameAttr: 'otp',
+          ariaLabel: '验证码',
+          value: '123456',
+          segments: [{ tag: 'input', id: 'otp' }],
+          locatorPath: 'input#otp',
+        },
+        { tag: 'input', type: 'file', role: 'button', accept: '.txt', segments: [{ tag: 'input', id: 'fu' }], locatorPath: 'input#fu' },
+      ],
+    },
+    {
+      frameId: 3,
+      url: 'http://example.test/frame',
+      reachable: true,
+      totalElements: 1,
+      elements: [
+        { tag: 'button', type: '', role: 'button', text: '框架按钮', segments: [{ tag: 'button' }], locatorPath: 'div > button' },
+      ],
+    },
+    { frameId: 9, url: 'https://other.test/', reachable: false, elements: [] },
+  ];
+  const merged = L.mergeFrameSnapshots(frames);
+  assert.equal(merged.elements.length, 4);
+  assert.equal(merged.elements[0].uid, 'e1');
+  assert.equal(merged.elements[0].frameId, 0);
+  assert.equal('frameUrl' in merged.elements[0], false);
+  assert.equal(merged.elements[0].locatorPath, 'input#namebox');
+  assert.equal(merged.elements[1].uid, 'e2');
+  assert.equal(merged.elements[1].sensitive, true);
+  assert.equal(merged.elements[1].value, '[已隐藏]');
+  assert.equal(JSON.stringify(merged.elements[1]).includes('123456'), false);
+  assert.equal(merged.elements[2].uid, 'e3');
+  assert.equal(merged.elements[2].kind, 'file');
+  assert.equal(merged.elements[2].accept, '.txt');
+  assert.equal(merged.elements[3].uid, 'f3e4');
+  assert.equal(merged.elements[3].frameId, 3);
+  assert.equal(merged.elements[3].frameUrl, 'http://example.test/frame');
+  assert.equal(merged.frames.length, 3);
+  assert.equal(merged.frames[1].count, 1);
+  assert.equal(merged.frames[2].reachable, false);
+  assert.equal(merged.frames[2].count, 0);
+  assert.equal(merged.truncated, false);
+  const capped = L.mergeFrameSnapshots(frames, 2);
+  assert.equal(capped.elements.length, 2);
+  assert.equal(capped.truncated, true);
+});
+
+test('motion: constants and clamps', () => {
+  const params = M.CURSOR_MOTION_PARAMS;
+  assert.equal(params.baseMs, 80);
+  assert.equal(params.perBitMs, 70);
+  assert.equal(params.minMs, 140);
+  assert.equal(params.maxMs, 380);
+  assert.equal(params.arc, 0.1);
+  assert.equal(params.steps, 16);
+  assert.equal(params.leanDeg, 9);
+  const same = M.planCursorPath({ x: 5, y: 5 }, { x: 5, y: 5 });
+  assert.equal(same.totalMs, 0);
+  assert.equal(same.points.length, 1);
+  const far = M.planCursorPath({ x: 0, y: 0 }, { x: 5000, y: 3000 });
+  assert.equal(far.totalMs, 380);
+  assert.ok(far.points.length <= 17);
+  const near = M.planCursorPath({ x: 0, y: 0 }, { x: 10, y: 4 });
+  assert.ok(near.totalMs >= 140 && near.totalMs <= 380);
+});
+
+test('motion: path endpoints, monotonic timing, arc deviation, determinism', () => {
+  const plan = M.planCursorPath({ x: 0, y: 0 }, { x: 200, y: 0 });
+  assert.equal(plan.points[0].x, 0);
+  assert.equal(plan.points[0].y, 0);
+  assert.equal(plan.points[0].atMs, 0);
+  const last = plan.points[plan.points.length - 1];
+  assert.equal(last.x, 200);
+  assert.equal(last.y, 0);
+  assert.equal(last.atMs, plan.totalMs);
+  for (let i = 1; i < plan.points.length; i += 1) {
+    assert.ok(plan.points[i].atMs >= plan.points[i - 1].atMs);
+  }
+  const mid = plan.points[Math.floor(plan.points.length / 2)];
+  assert.ok(Math.abs(mid.y) > 1, '弧线应偏离直线');
+  const again = M.planCursorPath({ x: 0, y: 0 }, { x: 200, y: 0 });
+  assert.equal(JSON.stringify(plan), JSON.stringify(again));
+});
+
+test('logic: classifyFileChooserPath detects file inputs, non-barrier label controls, and ignores regular controls', () => {
+  assert.equal(L.classifyFileChooserPath(null), null);
+  assert.equal(L.classifyFileChooserPath([]), null);
+
+  const direct = L.classifyFileChooserPath([{ tag: 'INPUT', type: 'FILE', accept: '.png,.jpg', id: 'avatar', disabled: false }]);
+  assert.deepEqual({ ...direct }, {
+    blocked: true,
+    trigger: 'file_input',
+    accept: '.png,.jpg',
+    inputId: 'avatar',
+    disabled: false,
+  });
+
+  const labelDirect = L.classifyFileChooserPath([
+    { tag: 'span' },
+    { tag: 'label', control: { tag: 'input', type: 'file', accept: '.pdf', id: 'doc', disabled: false } },
+    { tag: 'form' },
+  ]);
+  assert.deepEqual({ ...labelDirect }, {
+    blocked: true,
+    trigger: 'label_for_file',
+    accept: '.pdf',
+    inputId: 'doc',
+    disabled: false,
+  });
+
+  // 按钮在 <label> 内部时属于交互截断：直接点按钮不会激活 <label>.control（若按钮 JS 再调 input.click 由运行时捕获拦截）。
+  const buttonInsideLabel = L.classifyFileChooserPath([
+    { tag: 'button' },
+    { tag: 'label', control: { tag: 'input', type: 'file', accept: '.pdf', id: 'doc', disabled: false } },
+  ]);
+  assert.equal(buttonInsideLabel, null);
+
+  const linkInsideLabel = L.classifyFileChooserPath([
+    { tag: 'a', hasHref: true },
+    { tag: 'label', control: { tag: 'input', type: 'file', accept: '.pdf', id: 'doc' } },
+  ]);
+  assert.equal(linkInsideLabel, null);
+
+  const textLabel = L.classifyFileChooserPath([
+    { tag: 'label', control: { tag: 'input', type: 'text', id: 'name' } },
+  ]);
+  assert.equal(textLabel, null);
+
+  const normalBtn = L.classifyFileChooserPath([{ tag: 'span' }, { tag: 'button' }, { tag: 'body' }]);
+  assert.equal(normalBtn, null);
+
+  const res = L.buildFileChooserBlockedResult({
+    uid: 'e7',
+    hit: { trigger: 'label_for_file', accept: '.txt', inputId: 'file1', disabled: false },
+    urlBefore: 'http://127.0.0.1:3214/upload',
+  });
+  assert.equal(res.uid, 'e7');
+  assert.equal(res.clicked, false);
+  assert.equal(res.blocked, true);
+  assert.equal(res.blockedReason, 'file_chooser');
+  assert.equal(res.suggestedTool, 'browser_upload');
+  assert.equal(res.message, L.FILE_CHOOSER_MESSAGE);
+  assert.match(String(res.message), /browser_upload/);
+});
+
+test('file-chooser guard: content.js + file-guard-main.js intercept armed clicks once and never block normal user clicks', () => {
+  const contentSrc = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content.js'), 'utf8');
+  const mainGuardSrc = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content/file-guard-main.js'), 'utf8');
+
+  class FakeHTMLElement {}
+  class FakeHTMLInputElement extends FakeHTMLElement {}
+  class FakeHTMLLabelElement extends FakeHTMLElement {}
+  let nativeClicks = 0;
+  let nativeShowPicker = 0;
+  let nativeOpenPicker = 0;
+  FakeHTMLElement.prototype.click = function () {
+    nativeClicks += 1;
+  };
+  FakeHTMLInputElement.prototype.showPicker = function () {
+    nativeShowPicker += 1;
+  };
+
+  const listeners = new Map<string, Array<(ev: unknown) => void>>();
+  const runtimeListeners: Array<(msg: unknown, sender: unknown, sendResponse: (r: unknown) => void) => unknown> = [];
+  const fakeWindow: Record<string, unknown> = {
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    dispatchEvent(ev: { type: string; detail?: unknown }) {
+      for (const fn of listeners.get(ev.type) ?? []) fn(ev);
+      return true;
+    },
+    showOpenFilePicker: async () => {
+      nativeOpenPicker += 1;
+      return [];
+    },
+  };
+  class FakeCustomEvent {
+    type: string;
+    detail: unknown;
+    constructor(type: string, init?: { detail?: unknown }) {
+      this.type = type;
+      this.detail = init?.detail;
+    }
+  }
+
+  const sharedEnv: Record<string, unknown> = {
+    window: fakeWindow,
+    document: { getElementById: () => null },
+    location: { href: 'http://example.test/' },
+    HTMLElement: FakeHTMLElement,
+    HTMLInputElement: FakeHTMLInputElement,
+    HTMLLabelElement: FakeHTMLLabelElement,
+    CustomEvent: FakeCustomEvent,
+    DOMException,
+    BrowserExtLogic: L,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Math,
+    chrome: {
+      runtime: {
+        onMessage: {
+          addListener(fn: (msg: unknown, sender: unknown, sendResponse: (r: unknown) => void) => unknown) {
+            runtimeListeners.push(fn);
+          },
+        },
+      },
+    },
+  };
+  sharedEnv.globalThis = sharedEnv;
+
+  vm.runInNewContext(mainGuardSrc, sharedEnv, { filename: 'file-guard-main.js' });
+  vm.runInNewContext(contentSrc, sharedEnv, { filename: 'content.js' });
+
+  const sendMsg = (msg: Record<string, unknown>) => {
+    let reply: Record<string, unknown> | undefined;
+    for (const fn of runtimeListeners) {
+      fn(msg, {}, (r) => {
+        reply = r as Record<string, unknown>;
+      });
+    }
+    return reply;
+  };
+  const makeClickEvent = (chain: Array<Record<string, unknown>>) => {
+    const ev = {
+      type: 'click',
+      defaultPrevented: false,
+      stopped: false,
+      immediateStopped: false,
+      composedPath: () => chain,
+      preventDefault() {
+        ev.defaultPrevented = true;
+      },
+      stopPropagation() {
+        ev.stopped = true;
+      },
+      stopImmediatePropagation() {
+        ev.immediateStopped = true;
+      },
+    };
+    return ev;
+  };
+
+  // 1) 未布防时：用户自己点文件选择口和调 input.click() 完全放行。
+  const userInputEv = makeClickEvent([{ nodeType: 1, tagName: 'INPUT', getAttribute: (k: string) => (k === 'type' ? 'file' : '') }]);
+  (fakeWindow.dispatchEvent as (e: unknown) => void)(userInputEv);
+  assert.equal(userInputEv.defaultPrevented, false);
+
+  const fileInput = new FakeHTMLInputElement() as unknown as Record<string, unknown> & { click: () => void; showPicker: () => void };
+  fileInput.id = 'up1';
+  fileInput.type = 'file';
+  fileInput.disabled = false;
+  fileInput.getAttribute = (k: string) => (k === 'type' ? 'file' : k === 'accept' ? '.png' : '');
+  fileInput.click();
+  assert.equal(nativeClicks, 1);
+
+  // 2) 布防后命中 capture 阶段 file input：拦截并立即解除布防（一次性），随后用户再点不受影响。
+  assert.equal(sendMsg({ type: 'pibext:arm-file-guard', ttlMs: 2000 })?.armed, true);
+  const botFileEv = makeClickEvent([
+    { nodeType: 1, tagName: 'INPUT', id: 'up1', disabled: false, getAttribute: (k: string) => (k === 'type' ? 'file' : k === 'accept' ? '.png' : '') },
+  ]);
+  (fakeWindow.dispatchEvent as (e: unknown) => void)(botFileEv);
+  assert.equal(botFileEv.defaultPrevented, true);
+  assert.equal(botFileEv.stopped, true);
+  assert.equal(botFileEv.immediateStopped, true);
+
+  // 一次命中后已自动解除：同一时刻再点不再拦截。
+  const afterHitEv = makeClickEvent([
+    { nodeType: 1, tagName: 'INPUT', id: 'up1', disabled: false, getAttribute: (k: string) => (k === 'type' ? 'file' : '') },
+  ]);
+  (fakeWindow.dispatchEvent as (e: unknown) => void)(afterHitEv);
+  assert.equal(afterHitEv.defaultPrevented, false);
+
+  const disarmRes1 = sendMsg({ type: 'pibext:disarm-file-guard' });
+  assert.equal(disarmRes1?.intercepted, true);
+  assert.equal((disarmRes1?.hit as Record<string, unknown>)?.trigger, 'file_input');
+
+  // 3) 布防后命中关联 label。
+  sendMsg({ type: 'pibext:arm-file-guard', ttlMs: 2000 });
+  const labelEv = makeClickEvent([
+    { nodeType: 1, tagName: 'SPAN', getAttribute: () => '' },
+    {
+      nodeType: 1,
+      tagName: 'LABEL',
+      control: { nodeType: 1, tagName: 'INPUT', id: 'up1', disabled: false, getAttribute: (k: string) => (k === 'type' ? 'file' : k === 'accept' ? '.pdf' : '') },
+      getAttribute: () => '',
+    },
+  ]);
+  (fakeWindow.dispatchEvent as (e: unknown) => void)(labelEv);
+  assert.equal(labelEv.defaultPrevented, true);
+  const disarmRes2 = sendMsg({ type: 'pibext:disarm-file-guard' });
+  assert.equal(disarmRes2?.intercepted, true);
+  assert.equal((disarmRes2?.hit as Record<string, unknown>)?.trigger, 'label_for_file');
+
+  // 4) 布防后先点普通按钮（放行），按钮 JS 再调 fileInput.click()（含游离 input）：拦截且不调原生 click。
+  sendMsg({ type: 'pibext:arm-file-guard', ttlMs: 2000 });
+  const btnEv = makeClickEvent([{ nodeType: 1, tagName: 'BUTTON', getAttribute: () => '' }]);
+  (fakeWindow.dispatchEvent as (e: unknown) => void)(btnEv);
+  assert.equal(btnEv.defaultPrevented, false, '普通按钮点击必须放行');
+  fileInput.click();
+  assert.equal(nativeClicks, 1, '布防期间 fileInput.click() 不得走原生 click');
+  const disarmRes3 = sendMsg({ type: 'pibext:disarm-file-guard' });
+  assert.equal(disarmRes3?.intercepted, true);
+  assert.equal((disarmRes3?.hit as Record<string, unknown>)?.trigger, 'js_file_input_click');
+
+  // 5) 伪造 token 的 pibext:file-guard-hit 不得生效；正常 disarm 后用户调用 showPicker / click 照常放行。
+  sendMsg({ type: 'pibext:arm-file-guard', ttlMs: 2000 });
+  (fakeWindow.dispatchEvent as (e: unknown) => void)(new FakeCustomEvent('pibext:file-guard-hit', { detail: { token: 'forged', trigger: 'js_file_input_click' } }));
+  const disarmSpoof = sendMsg({ type: 'pibext:disarm-file-guard' });
+  assert.equal(disarmSpoof?.intercepted, false);
+
+  fileInput.click();
+  fileInput.showPicker();
+  assert.equal(nativeClicks, 2);
+  assert.equal(nativeShowPicker, 1);
+  assert.equal(nativeOpenPicker, 0);
+});
+
+test('logic r8: sanitizeGroupLabel cleans controls, trims, caps at 40, falls back to pi-bot', () => {
+  assert.equal(L.sanitizeGroupLabel('  Pi Bot  '), 'Pi Bot');
+  const withControls =
+    'A' + String.fromCharCode(7) + 'B' + String.fromCharCode(0) + String.fromCharCode(27) + 'C' + String.fromCharCode(127) + 'D';
+  assert.equal(L.sanitizeGroupLabel(withControls), 'ABCD');
+  assert.equal(L.sanitizeGroupLabel('x'.repeat(50)).length, 40);
+  assert.equal(L.sanitizeGroupLabel('a'.repeat(39) + ' b'), 'a'.repeat(39));
+  assert.equal(L.sanitizeGroupLabel(''), 'pi-bot');
+  assert.equal(L.sanitizeGroupLabel('   '), 'pi-bot');
+  assert.equal(L.sanitizeGroupLabel(null), 'pi-bot');
+  assert.equal(L.sanitizeGroupLabel(undefined), 'pi-bot');
+  assert.equal(L.sanitizeGroupLabel(String.fromCharCode(1, 2, 3)), 'pi-bot');
+});
+
+test('logic r8: groupColorForLabel is deterministic and from the tab-group palette', () => {
+  const colors = ['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan'];
+  assert.equal(Array.from(L.TAB_GROUP_COLORS).join(','), colors.join(','));
+  for (const label of ['Pi Bot', '浏览器冒烟测试', 'pi-bot', '', 'x']) {
+    assert.equal(L.groupColorForLabel(label), L.groupColorForLabel(label));
+    assert.ok(colors.includes(L.groupColorForLabel(label)), label);
+  }
+  assert.equal(L.groupColorForLabel(''), L.groupColorForLabel('pi-bot'));
+  assert.equal(L.groupColorForLabel('  Pi Bot '), L.groupColorForLabel('Pi Bot'));
+});
+
+test('logic r8: needsScrollIntoView viewport containment matrix', () => {
+  const vp = { width: 1000, height: 800 };
+  assert.equal(L.needsScrollIntoView({ left: 10, top: 10, width: 100, height: 40 }, vp), false);
+  assert.equal(L.needsScrollIntoView({ left: 10, top: 900, width: 100, height: 40 }, vp), true);
+  assert.equal(L.needsScrollIntoView({ left: -50, top: 10, width: 100, height: 40 }, vp), true);
+  assert.equal(L.needsScrollIntoView({ left: 950, top: 10, width: 100, height: 40 }, vp), true);
+  assert.equal(L.needsScrollIntoView({ left: 900, top: 760, width: 99, height: 40 }, vp), false);
+  assert.equal(L.needsScrollIntoView({ left: 900, top: 760, right: 1001, bottom: 800 }, vp), false);
+  assert.equal(L.needsScrollIntoView({ left: 900, top: 760, right: 1002, bottom: 800 }, vp), true);
+  assert.equal(L.needsScrollIntoView({ left: 0, top: 0, width: 0, height: 0 }, vp), false);
+  assert.equal(L.needsScrollIntoView(null, vp), false);
+  assert.equal(L.needsScrollIntoView({ left: 10, top: 10, width: 10, height: 10 }, null), false);
+  assert.equal(L.needsScrollIntoView({ left: 10, top: 10, width: 10, height: 10 }, { width: 0, height: 0 }), false);
+});
+
+test('logic r8: fileInputHiddenState catches display/visibility/opacity/zero-size', () => {
+  const visible = { display: 'block', visibility: 'visible', opacity: '1', width: 10, height: 10 };
+  assert.equal(L.fileInputHiddenState(visible), false);
+  assert.equal(L.fileInputHiddenState({ ...visible, display: 'none' }), true);
+  assert.equal(L.fileInputHiddenState({ ...visible, visibility: 'hidden' }), true);
+  assert.equal(L.fileInputHiddenState({ ...visible, visibility: 'collapse' }), true);
+  assert.equal(L.fileInputHiddenState({ ...visible, opacity: '0' }), true);
+  assert.equal(L.fileInputHiddenState({ ...visible, width: 0 }), true);
+  assert.equal(L.fileInputHiddenState({ ...visible, height: 0 }), true);
+});
+
+test('logic r8: serializeSnapshotElement passes fileHidden only for hidden file inputs', () => {
+  const hidden = L.serializeSnapshotElement(
+    { tag: 'input', type: 'file', fileHidden: true, role: 'button', labelText: '传图' },
+    'e9',
+  );
+  assert.equal(hidden.kind, 'file');
+  assert.equal(hidden.fileHidden, true);
+  const shown = L.serializeSnapshotElement(
+    { tag: 'input', type: 'file', fileHidden: false, role: 'button', labelText: '传图' },
+    'e9',
+  );
+  assert.equal('fileHidden' in shown, false);
+  const other = L.serializeSnapshotElement(
+    { tag: 'input', type: 'text', fileHidden: true, role: 'textbox', labelText: 'x' },
+    'e9',
+  );
+  assert.equal('fileHidden' in other, false);
+});
+
+test('logic r8: sw wires per-scope groups, botLabel, scroll-into-view and drop dispatch', () => {
+  const sw = readSwSources();
+  assert.match(sw, /function ensureTabInWorkGroup\(tab, scope, rawLabel\)/);
+  assert.match(sw, /ensureTabInWorkGroup\(tab, scope, params\.botLabel\)/);
+  assert.match(sw, /knownWorkGroupIds\(\)/);
+  assert.match(sw, /SESSION_SCOPE_GROUPS_KEY/);
+  assert.match(sw, /function pibextScrollIntoViewPage/);
+  assert.match(sw, /behavior: 'instant'/);
+  assert.match(sw, /needsScrollIntoView\(loc\.rect, loc\.viewport\)/);
+  assert.match(sw, /scrolledIntoView,/);
+  assert.match(sw, /function pibextDropPage/);
+  assert.match(sw, /new DragEvent\(types\[i\]/);
+  assert.match(sw, /mode: 'drop'/);
+  assert.match(sw, /mode: 'input'/);
+  const collector = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content/collector.js'), 'utf8');
+  assert.match(collector, /fileHidden: type === 'file'/);
+});
+
+test('collector single source r9: one implementation referenced by content_scripts and SW importScripts', () => {
+  const collector = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content/collector.js'), 'utf8');
+  const content = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content.js'), 'utf8');
+  const sw = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw.js'), 'utf8');
+  assert.match(collector, /function pibextSnapshotPage\(opts\)/);
+  assert.match(collector, /fileHidden: type === 'file'/);
+  assert.equal(content.includes('function collectSnapshot'), false, 'content.js 不得再持 collector 副本（已删函数头）');
+  assert.equal(content.includes('fileHidden:'), false, 'content.js 不得再持 collector 实现（已删 fileHidden 输出）');
+  assert.equal(sw.includes('function pibextSnapshotPage'), false, 'sw.js 不得再持 collector 副本（走 importScripts 同源）');
+  assert.match(sw, /importScripts\('lib\/logic\.js', 'lib\/cursor-motion\.js', 'content\/collector\.js'/);
+  assert.match(content, /pibextSnapshotPage\(msg\.opts/);
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(here, '..', 'tools', 'browser-extension', 'manifest.json'), 'utf8'),
+  ) as { content_scripts: Array<{ js?: string[] }> };
+  const entry = manifest.content_scripts.find((cs) => (cs.js || []).includes('content.js'))!;
+  const js = entry.js!;
+  assert.ok(js.indexOf('lib/logic.js') < js.indexOf('content/collector.js'), 'logic 应在 collector 之前');
+  assert.ok(js.indexOf('content/collector.js') < js.indexOf('content.js'), 'collector 应在 content.js 之前');
+});
+
+test('sw split r9: entry imports modules in dependency order, page fn definitions unique across sources', () => {
+  const entry = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw.js'), 'utf8');
+  const m = entry.match(/importScripts\(([^)]*)\)/);
+  assert.ok(m, 'entry 应有 importScripts 装配行');
+  const args = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
+  assert.deepEqual(args, [
+    'lib/logic.js',
+    'lib/cursor-motion.js',
+    'content/collector.js',
+    'sw/state.js',
+    'sw/groups.js',
+    'sw/page-probe.js',
+    'sw/upload.js',
+    'sw/cursor.js',
+    'sw/guard.js',
+    'sw/runtime.js',
+    'sw/task.js',
+    'sw/commands.js',
+    'sw/connection.js',
+  ]);
+  const all = readSwSources();
+  const names = [...all.matchAll(/function (pibext\w+)\(/g)].map((x) => x[1]);
+  assert.ok(names.length >= 10, `expected page functions, got: ${names.join(',')}`);
+  assert.equal(names.length, new Set(names).size, `页面函数定义不得在模块间重复：${names.join(',')}`);
+});
+
+test('constants alignment r9: storage keys + snapshot markers single-sourced, SW error code inventory locked', () => {
+  const popup = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/popup.js'), 'utf8');
+  const state = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw/state.js'), 'utf8');
+  const swAll = readSwSources();
+  const grab = (src: string, name: string) => src.match(new RegExp(`${name} = '([^']+)'`))?.[1];
+  assert.equal(grab(state, 'LOCAL_SERVER_URL_KEY'), 'pibot:serverUrl');
+  assert.equal(grab(popup, 'SERVER_URL_KEY'), 'pibot:serverUrl');
+  for (const [name, lit] of [
+    ['LOCAL_WS_URL_KEY', 'pibot:wsUrl'],
+    ['LOCAL_TOKEN_KEY', 'pibot:token'],
+    ['LOCAL_INSTANCE_ID_KEY', 'pibot:instanceId'],
+  ] as const) {
+    assert.equal(grab(state, name), lit, name);
+    assert.equal(state.split(`'${lit}'`).length - 1, 1, `${lit} should appear once in SW state (definition)`);
+  }
+  assert.equal(popup.split("'pibot:serverUrl'").length - 1, 1, 'pibot:serverUrl should appear once in popup (definition)');
+  assert.equal(swAll.includes('pibot:cursorFx'), false, '光标开关存储键应删除');
+  const plugin = fs.readFileSync(path.join(here, '..', 'src/plugins/browser-ext.ts'), 'utf8');
+  assert.match(plugin, /SNAPSHOT_FILE_MARKER = '\[文件控件'/);
+  assert.match(plugin, /SNAPSHOT_HIDDEN_MARKER = ' \[隐藏\]'/);
+  assert.match(plugin, /SNAPSHOT_SENSITIVE_MARKER = ' \[敏感\]'/);
+  assert.match(plugin, /SNAPSHOT_SETTABLE_MARKER = ' \[可填\]'/);
+  assert.match(plugin, /SNAPSHOT_READONLY_MARKER = ' \[只读\]'/);
+  const codes = [...new Set([...swAll.matchAll(/extError\(\s*'([a-z_]+)'/g)].map((m) => m[1]))].sort();
+  assert.deepEqual(codes, [
+    'bad_file_data',
+    'bad_url',
+    'cancelled',
+    'close_failed',
+    'debugger_attach_failed',
+    'missing_uid',
+    'no_active_tab',
+    'no_work_tab',
+    'not_settable',
+    'screenshot_failed',
+    'script_failed',
+    'sensitive_refused',
+    'stale_uid',
+    'tab_not_in_group',
+    'tab_not_in_scope',
+    'unknown_tool',
+    'upload_failed',
+  ]);
+});
+
+test('r16 wiring: subprotocol token, sensitive fill/read, collector metadata', () => {
+  const sw = readSwSources();
+  const connection = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw/connection.js'), 'utf8');
+  const commands = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw/commands.js'), 'utf8');
+  const collector = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content/collector.js'), 'utf8');
+  assert.match(connection, /L\.buildWsUrl\(wsUrl\)/);
+  assert.match(connection, /L\.wsTokenProtocol\(token\)/);
+  assert.match(connection, /new WebSocket\(url, protocols\)/);
+  assert.equal(sw.includes("searchParams.get('token')"), false);
+  assert.match(commands, /L\.isSensitiveField\(loc\.fieldMeta\)/);
+  assert.match(commands, /L\.isSensitiveField\(focused\.fieldMeta\)/);
+  assert.match(commands, /L\.isSensitiveField\(res\.fieldMeta\)/);
+  assert.match(commands, /skippedSensitive: 1/);
+  assert.match(collector, /nameAttr: el\.getAttribute\('name'\)/);
+  assert.match(collector, /domId: el\.id/);
+  assert.match(collector, /autocomplete: el\.getAttribute\('autocomplete'\)/);
+  assert.match(collector, /logic\.isSensitiveField\(spec\)/);
+  const relay = fs.readFileSync(path.join(here, '..', 'src/runtime/browser-ext-relay.ts'), 'utf8');
+  assert.equal(relay.includes("searchParams.get('token')"), false);
+  assert.match(relay, /browserExtTokenFromProtocols\(req\.headers\['sec-websocket-protocol'\]\)/);
+  assert.match(relay, /handleProtocols/);
+});
+
+test('r17 logic: browser name normalize, UA-CH default and pair body carries label/baseLabel', () => {
+  assert.equal(L.BROWSER_NAME_MAX_LENGTH, 30);
+  const blank = L.normalizeBrowserName('   ');
+  assert.equal(blank.ok, false);
+  assert.equal(blank.code, 'name_required');
+  const missing = L.normalizeBrowserName(null);
+  assert.equal(missing.ok, false);
+  assert.equal(missing.code, 'name_required');
+
+  const long = L.normalizeBrowserName('名'.repeat(40));
+  assert.equal(long.ok, true);
+  assert.equal(Array.from(long.name!).length, 30);
+
+  const spaced = L.normalizeBrowserName('  办公室   Mac 的 Chrome  ');
+  assert.equal(spaced.ok, true);
+  assert.equal(spaced.name, '办公室 Mac 的 Chrome');
+
+  assert.equal(L.defaultBrowserName(undefined), '浏览器');
+  assert.equal(
+    L.defaultBrowserName({ platform: 'macOS', brands: [{ brand: 'Chromium', version: '120' }, { brand: 'Google Chrome', version: '120' }] }),
+    'macOS · Chrome',
+  );
+  assert.equal(
+    L.defaultBrowserName({ platform: 'Windows', brands: [{ brand: 'Microsoft Edge', version: '120' }] }),
+    'Windows · Microsoft Edge',
+  );
+  assert.equal(L.defaultBrowserName({ platform: 'Linux', brands: [{ brand: 'Brave' }] }), 'Linux · Brave');
+  assert.equal(L.defaultBrowserName({ platform: 'Chrome OS', brands: [{ brand: 'Opera' }] }), 'Chrome OS · Opera');
+  assert.equal(L.defaultBrowserName({ platform: 'macOS', brands: [{ brand: 'Chromium' }] }), '浏览器');
+  assert.equal(L.defaultBrowserName({ brands: [{ brand: 'Google Chrome' }] }), '浏览器');
+
+  const body = L.buildPairRequestBody({
+    instanceId: 'inst',
+    password: 'pw',
+    label: 'macOS · Chrome',
+    baseLabel: '旧名字',
+  });
+  assert.equal(body.instanceId, 'inst');
+  assert.equal(body.password, 'pw');
+  assert.equal(body.label, 'macOS · Chrome');
+  assert.equal(body.baseLabel, '旧名字');
+  assert.equal(L.buildPairRequestBody({ instanceId: 'inst' }).baseLabel, '');
+  assert.equal(L.buildPairRequestBody(undefined).label, '');
+});

@@ -19,6 +19,8 @@ import { AppThread, type ThreadDoc } from '../domain/docs.js';
 import type { EnvironmentsPool } from './environments-pool.js';
 import type { EventBus } from './events.js';
 import { BackgroundJobService } from './background-jobs.js';
+import { PATHS } from '../config.js';
+import { BrowserExtRelay } from './browser-ext-relay.js';
 import { FollowUpService, toFollowUpView } from './followups.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 import { createLiveView, type LiveStateView, type ThreadEntry } from './live-view.js';
@@ -129,6 +131,7 @@ export interface PlatformCollaborators {
   readonly secretRequests: SecretRequests;
   readonly followUps: FollowUpService;
   readonly backgroundJobs: BackgroundJobService;
+  readonly browserExt: BrowserExtRelay;
   readonly webhooks: WebhookInboxService;
   readonly collab: CollabService;
   readonly memoryService: MemoryService;
@@ -362,6 +365,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
       await globalAcpManager.evictSession(agentId, sessionId);
     },
   });
+  const browserExt = new BrowserExtRelay({ tokensFile: PATHS.browserExtTokens });
   const webhooks = new WebhookInboxService({
     db: host.db,
     store: host.store,
@@ -590,6 +594,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     secretRequests,
     followUps,
     backgroundJobs,
+    browserExt,
     webhooks,
     collab,
     memoryService,

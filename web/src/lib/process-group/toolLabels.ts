@@ -25,6 +25,16 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   // 联网
   web_search: '搜索网页',
   web_fetch: '抓取网页',
+  // 浏览器
+  browser_snapshot: '查看浏览器页面',
+  browser_click: '点击网页元素',
+  browser_fill: '填写网页表单',
+  browser_upload: '上传文件到网页',
+  browser_read: '读取网页内容',
+  browser_scroll: '滚动网页',
+  browser_navigate: '打开网页',
+  browser_close: '关闭网页标签',
+  browser_screenshot: '截图网页',
   // 记忆与历史
   memory: '读写记忆',
   memory_files: '读写记忆文件',

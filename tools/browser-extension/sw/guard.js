@@ -1,0 +1,56 @@
+// // 文件选择口守卫：click 前布防一次性捕获拦截，派发后恢复，防止原生文件选择框被触发。
+// 依赖（调用时）：runtime 的注入/帧消息通道。拦截语义与布防窗口见 content/file-guard-main.js。
+
+async function injectFileGuardIntoFrame(tabId, frameId) {
+  const target = typeof frameId === 'number' ? { tabId, frameIds: [frameId] } : { tabId };
+  try {
+    await chrome.scripting.executeScript({ target, files: ['lib/logic.js', 'content.js'] });
+    await chrome.scripting.executeScript({ target, world: 'MAIN', files: ['content/file-guard-main.js'] });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function armFileChooserGuardForTab(tabId, primaryFrameId, fallbackUrl) {
+  const primary = typeof primaryFrameId === 'number' ? primaryFrameId : 0;
+  const armedFrameIds = [];
+  let primaryReply = await sendFrameMessage(tabId, primary, { type: 'pibext:arm-file-guard', ttlMs: 3000 }, 1500);
+  if (!primaryReply || !primaryReply.armed) {
+    const injected = await injectFileGuardIntoFrame(tabId, primary);
+    if (injected) {
+      primaryReply = await sendFrameMessage(tabId, primary, { type: 'pibext:arm-file-guard', ttlMs: 3000 }, 1500);
+    }
+  }
+  if (primaryReply && primaryReply.armed) armedFrameIds.push(primary);
+  const framesList = await listTabFrames(tabId, fallbackUrl);
+  const others = framesList
+    .map((f) => f.frameId)
+    .filter((fid) => fid !== primary)
+    .slice(0, 11);
+  if (others.length) {
+    const replies = await Promise.all(
+      others.map(async (fid) => {
+        const r = await sendFrameMessage(tabId, fid, { type: 'pibext:arm-file-guard', ttlMs: 3000 }, 600);
+        return r && r.armed ? fid : null;
+      }),
+    );
+    for (const fid of replies) {
+      if (typeof fid === 'number') armedFrameIds.push(fid);
+    }
+  }
+  return armedFrameIds;
+}
+
+async function disarmFileChooserGuardForTab(tabId, frameIds) {
+  if (!Array.isArray(frameIds) || frameIds.length === 0) {
+    return { ok: true, intercepted: false, hit: null };
+  }
+  const replies = await Promise.all(
+    frameIds.map((fid) => sendFrameMessage(tabId, fid, { type: 'pibext:disarm-file-guard' }, 800)),
+  );
+  for (const r of replies) {
+    if (r && r.intercepted && r.hit) return r;
+  }
+  return { ok: true, intercepted: false, hit: null };
+}

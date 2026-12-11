@@ -28,6 +28,7 @@ export const SETTINGS_TABS = [
   'mcp',
   'acp',
   'extensions',
+  'browser',
   'context',
   'limits',
   'schedule',
