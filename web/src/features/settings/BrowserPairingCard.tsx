@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, Globe, Loader2, Plus, RefreshCw, Server, Trash2 } from 'lucide-react';
 import { api } from '../../lib/api/client';
 import { useI18n } from '../../lib/i18n';
+import { BrowserExtensionPackageCard } from './BrowserExtensionPackageCard';
 
 /**
  * 设置 → 功能扩展 页里的「浏览器扩展」卡片。
@@ -37,6 +38,7 @@ interface MachineOption {
   name: string;
   enabled: boolean;
 }
+
 
 interface PairResponse {
   ok: boolean;
@@ -354,6 +356,8 @@ export function BrowserPairingCard() {
         </h3>
         <p className="mt-1 text-xs text-[var(--text-secondary)] leading-relaxed">{t('settings.browser.desc')}</p>
       </div>
+
+      <BrowserExtensionPackageCard />
 
       <div className="space-y-1.5">
         <div className="text-xs font-medium text-[var(--text-secondary)]">{t('settings.browser.assets')}</div>
@@ -712,7 +716,6 @@ export function BrowserPairingCard() {
             {t('settings.browser.generate')}
           </button>
         </div>
-        <p className="text-xs text-[var(--text-muted)] leading-relaxed">{t('settings.browser.installHint')}</p>
       </div>
     </section>
   );

@@ -4,6 +4,11 @@ import { getEnvironment } from '../domain/environments.js';
 import { createLogger } from '../log.js';
 import type { BrowserExtAssetStatus, BrowserExtRelay } from '../runtime/browser-ext-relay.js';
 import {
+  browserExtPackageInfo,
+  browserExtensionPackageRoot,
+  buildBrowserExtPackage,
+} from '../runtime/browser-ext-package.js';
+import {
   isLoopbackAddress,
   sanitizeBrowserExtAssetLabel,
   sanitizeBrowserExtAssetTag,
@@ -20,6 +25,12 @@ export interface BrowserExtRouteDeps {
   relay: BrowserExtRelay;
   /** 远程浏览器隧道管理器；未启用远程功能时可为空。 */
   tunnels?: BrowserExtTunnelManager;
+  /** 扩展源目录；默认取部署仓库的 tools/browser-extension（测试可注入）。 */
+  extensionDir?: string;
+}
+
+function extensionRoot(deps: BrowserExtRouteDeps): string {
+  return deps.extensionDir ?? browserExtensionPackageRoot();
 }
 
 export interface BrowserExtAssetView extends BrowserExtAssetStatus {
@@ -156,6 +167,32 @@ export function registerBrowserExt(app: Hono, deps: BrowserExtRouteDeps): void {
     const minted = deps.relay.mintAsset(label);
     log.info(`minted a browser-ext asset token for asset ${minted.assetId} (${label})`);
     return c.json({ ok: true, assetId: minted.assetId, label: minted.label, token: minted.token });
+  });
+
+  // 扩展安装包：沿用全局登录鉴权（/api/* 默认受 authGuard 保护），不新增匿名下载面。
+  app.get('/api/ext/extension/info', (c) => {
+    try {
+      return c.json({ ok: true, ...browserExtPackageInfo(extensionRoot(deps)) });
+    } catch (err) {
+      log.warn('browser-ext package info unavailable', err);
+      return c.json({ ok: false, error: '扩展安装包暂不可用' }, 500);
+    }
+  });
+
+  app.get('/api/ext/extension/download', (c) => {
+    try {
+      const pkg = buildBrowserExtPackage(extensionRoot(deps));
+      c.header('Content-Type', 'application/zip');
+      c.header('Content-Disposition', `attachment; filename="${pkg.filename}"`);
+      c.header('Content-Length', String(pkg.buffer.length));
+      c.header('Cache-Control', 'no-store');
+      c.header('X-Content-Type-Options', 'nosniff');
+      log.info(`downloaded browser-ext package ${pkg.filename} (${pkg.files.length} files, ${pkg.buffer.length} bytes)`);
+      return c.body(pkg.buffer as unknown as ArrayBuffer);
+    } catch (err) {
+      log.warn('browser-ext package build failed', err);
+      return c.json({ ok: false, error: '扩展安装包暂不可用' }, 500);
+    }
   });
 
   app.get('/api/ext/status', (c) =>
