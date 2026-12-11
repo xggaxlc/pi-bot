@@ -224,6 +224,8 @@ const DEFERRED_TOOLS = [
   'browser_navigate',
   'browser_close',
   'browser_screenshot',
+  'browser_wait',
+  'browser_act',
 ];
 
 /** 一个用例的请求，按发生顺序。 */

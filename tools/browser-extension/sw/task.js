@@ -44,6 +44,10 @@ async function handleCommand(cmd) {
       case 'find': return cmdFind(params);
       case 'select': return cmdSelect(params);
       case 'click': return cmdClick(params);
+      case 'press': return cmdPress(params);
+      case 'hover': return cmdHover(params);
+      case 'wait': return cmdWait(params);
+      case 'act': return cmdAct(params);
       case 'fill': return cmdFill(params);
       case 'upload': return cmdUpload(params);
       case 'read': return cmdRead(params);

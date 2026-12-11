@@ -50,11 +50,15 @@ async function buildSnapshotState(tab, opts) {
   const plan = L.planSnapshotGeneration(previous, merged.elements);
   const rows = L.applyUidGeneration(merged.elements, plan.generation);
   const uids = {};
+  const anchors = {};
   for (const el of rows) {
     uids[el.uid] = { cssPath: el.locatorPath, frameId: el.frameId };
+    // 重锚锚点：uid 失效时按 role + 可访问名 + DOM 路径在当前页面重新找（见 resolveLocator）。
+    anchors[el.uid] = L.snapshotAnchorForRow(el);
   }
   const saved = await writeUidMapRecord(tab.id, {
     uids,
+    anchors,
     url: tab.url || '',
     savedAt: Date.now(),
     generation: plan.generation,
@@ -114,12 +118,13 @@ async function cmdSnapshot(params) {
 async function cmdClick(params) {
   const tab = await resolveTargetTab(params);
   const uid = params.uid;
-  const locator = await getLocator(tab.id, uid);
+  let locator = await resolveLocator(tab, uid);
   const before = await runInPage(tab.id, pibextSummaryPage, null, locator.frameId);
-  let loc = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
-  if (!loc || !loc.found) {
-    throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
-  }
+  const at = await locateWithReanchor(tab, uid, locator);
+  locator = at.locator;
+  const reanchored = locator.reanchored === true;
+  let loc = at.loc;
+  if (!loc || !loc.found) throw staleUidError(uid, at.re);
   if (loc.fileChooserTrigger) {
     return L.buildFileChooserBlockedResult({ uid, hit: loc.fileChooserTrigger, urlBefore: before.url });
   }
@@ -139,6 +144,10 @@ async function cmdClick(params) {
       const loc2 = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
       if (loc2 && loc2.found) loc = loc2;
     }
+  }
+  // 中心点被别的元素盖住：点下去只会点到遮挡物，直接说清是谁挡着，别让 Bot 以为点成功了。
+  if (loc.covered === true) {
+    throw extError('covered', describeCoveredError(uid, loc));
   }
   await moveCursorFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
   const armedFrames = await armFileChooserGuardForTab(tab.id, locator.frameId, tab.url || '');
@@ -162,6 +171,8 @@ async function cmdClick(params) {
   const textChanged = after.snippet !== before.snippet || after.textLength !== before.textLength;
   return {
     uid,
+    reanchored,
+    reanchoredBy: reanchored ? String(locator.matchedBy || '') : '',
     scrolledIntoView,
     changed: {
       urlBefore: before.url,
@@ -170,17 +181,19 @@ async function cmdClick(params) {
       textChanged,
     },
     newTextSnippet: textChanged ? String(after.snippet || '').slice(0, 300) : '',
+    errorClass: urlChanged ? L.classifyBrowserError({ navigated: true }).errorClass : '',
   };
 }
 
 async function cmdFill(params) {
   const tab = await resolveTargetTab(params);
   const uid = params.uid;
-  const locator = await getLocator(tab.id, uid);
-  let loc = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
-  if (!loc || !loc.found) {
-    throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
-  }
+  let locator = await resolveLocator(tab, uid);
+  const at = await locateWithReanchor(tab, uid, locator);
+  locator = at.locator;
+  const reanchored = locator.reanchored === true;
+  let loc = at.loc;
+  if (!loc || !loc.found) throw staleUidError(uid, at.re);
   if (L.isSensitiveField(loc.fieldMeta)) {
     return {
       uid,
@@ -223,6 +236,8 @@ async function cmdFill(params) {
   const after = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
   return {
     uid,
+    reanchored,
+    reanchoredBy: reanchored ? String(locator.matchedBy || '') : '',
     scrolledIntoView,
     tag: focused.tag,
     type: focused.type,
@@ -298,11 +313,12 @@ async function cmdSelect(params) {
   if (query.label === undefined && query.value === undefined && query.index === undefined) {
     throw extError('missing_selector', 'browser_select 需要 label / value / index 之一。');
   }
-  const locator = await getLocator(tab.id, uid);
-  const info = await runInPage(tab.id, pibextSelectInfoPage, locator, locator.frameId);
-  if (!info || !info.found) {
-    throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
-  }
+  let locator = await resolveLocator(tab, uid);
+  const at = await locateWithReanchor(tab, uid, locator, pibextSelectInfoPage);
+  locator = at.locator;
+  const reanchored = locator.reanchored === true;
+  const info = at.loc;
+  if (!info || !info.found) throw staleUidError(uid, at.re);
   if (info.multiple === true) {
     throw extError('multiple_select_unsupported', `元素 ${uid} 是多选下拉（multiple），本工具只支持单选下拉。`);
   }
@@ -323,9 +339,7 @@ async function cmdSelect(params) {
     const choice = L.resolveSelectOption(info.options, query);
     if (!choice.ok) throw selectChoiceError(uid, info.options, choice);
     let loc = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
-    if (!loc || !loc.found) {
-      throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
-    }
+    if (!loc || !loc.found) throw staleUidError(uid, at.re);
     if (L.needsScrollIntoView(loc.rect, loc.viewport)) {
       await runInPage(tab.id, pibextScrollIntoViewPage, locator, locator.frameId).catch(() => null);
       const loc2 = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
@@ -357,6 +371,7 @@ async function cmdSelect(params) {
     await highlightFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
     return {
       uid,
+      reanchored,
       mode: 'native',
       committed: true,
       selected: choice.option,
@@ -376,9 +391,7 @@ async function cmdSelect(params) {
     }
   }
   let loc = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
-  if (!loc || !loc.found) {
-    throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
-  }
+  if (!loc || !loc.found) throw staleUidError(uid, at.re);
   if (L.needsScrollIntoView(loc.rect, loc.viewport)) {
     await runInPage(tab.id, pibextScrollIntoViewPage, locator, locator.frameId).catch(() => null);
     const loc2 = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
@@ -405,9 +418,12 @@ async function cmdSelect(params) {
   });
   return {
     uid,
+    reanchored,
     mode: 'custom',
     committed: verdict.committed,
     highlighted: verdict.committed !== true,
+    errorClass: verdict.committed === true ? '' : 'not_committed',
+    advice: verdict.committed === true ? '' : L.classifyBrowserError({ code: 'not_committed' }).advice,
     reason: verdict.reason,
     selected: choice.option,
     matchedBy: choice.matchedBy,
@@ -459,11 +475,16 @@ async function cmdUpload(params) {
 async function cmdRead(params) {
   const tab = await resolveTargetTab(params);
   let arg = {};
-  if (params.uid) arg = await getLocator(tab.id, params.uid);
-  const res = await runInPage(tab.id, pibextReadPage, arg, arg && typeof arg.frameId === 'number' ? arg.frameId : undefined);
-  if (!res || !res.found) {
-    throw extError('stale_uid', '要读的元素在当前页面找不到（可能已变更），请重新取快照。');
+  let pre = null;
+  if (params.uid) {
+    const locator = await resolveLocator(tab, params.uid);
+    const at = await locateWithReanchor(tab, params.uid, locator, pibextReadPage);
+    arg = at.locator;
+    pre = at.loc;
+    if (!pre || !pre.found) throw staleUidError(params.uid, at.re);
   }
+  const res =
+    pre || (await runInPage(tab.id, pibextReadPage, arg, arg && typeof arg.frameId === 'number' ? arg.frameId : undefined));
   if (L.isSensitiveField(res.fieldMeta)) {
     throw extError('sensitive_refused', '目标是敏感字段（密码/验证码/银行卡/证件号等），内容不读出。');
   }
@@ -474,11 +495,10 @@ async function cmdRead(params) {
 async function cmdScroll(params) {
   const tab = await resolveTargetTab(params);
   if (params.uid) {
-    const locator = await getLocator(tab.id, params.uid);
-    const res = await runInPage(tab.id, pibextScrollPage, locator, locator.frameId);
-    if (!res || !res.found) {
-      throw extError('stale_uid', `元素 ${params.uid} 在当前页面找不到（可能已变更），请重新取快照。`);
-    }
+    const locator = await resolveLocator(tab, params.uid);
+    const at = await locateWithReanchor(tab, params.uid, locator, pibextScrollPage);
+    const res = at.loc;
+    if (!res || !res.found) throw staleUidError(params.uid, at.re);
     return { message: `已把元素 ${params.uid} 滚动到视口中央。` };
   }
   const direction = params.direction === 'up' ? 'up' : 'down';
@@ -640,4 +660,447 @@ async function cmdClose(params) {
   const unbound = L.shouldUnbindAfterClose({ closedTabId: targetTabId, boundTabId });
   if (unbound) await clearWorkTabRecord(scope, targetTabId);
   return { closed: true, tabId: targetTabId, scope, unbound };
+}
+
+// ------------------------------------------------------------------ 引用失效重锚
+// uid 失效不再直接报错：记录里存了 role + 可访问名 + DOM 路径，先按它在当前页面重新找一次，
+// 唯一命中就继续操作（结果标注「已按名称重新定位」），零命中/多命中才报过期。
+
+function staleUidError(uid, re) {
+  if (re && re.code === 'ambiguous') {
+    return extError(
+      'stale_uid',
+      `uid ${uid} 已失效，按名称重新定位时页面上有 ${re.count} 个同名元素，无法确定是哪一个：请重新取快照后再操作。`,
+    );
+  }
+  if (re && re.anchor && re.anchor.name) {
+    return extError(
+      'stale_uid',
+      `uid ${uid} 已失效，页面上的「${String(re.anchor.name).slice(0, 40)}」也找不到了（可能已删除或换页）：请重新取快照。`,
+    );
+  }
+  return extError('stale_uid', `uid ${uid} 已失效或不存在（页面可能已导航），请重新取快照。`);
+}
+
+// 只快照某一个框架（重锚用）：不落盘、不推进世代，避免把同批其它步骤的 uid 弄失效。
+async function snapshotSingleFrame(tab, frameId) {
+  const fid = typeof frameId === 'number' ? frameId : 0;
+  let res = null;
+  try {
+    res = await requestContentSnapshot(tab.id, fid, {});
+  } catch {
+    res = null;
+  }
+  if (!res) {
+    try {
+      res = await runInPage(tab.id, pibextSnapshotPage, {}, fid);
+    } catch {
+      res = null;
+    }
+  }
+  const merged = L.mergeFrameSnapshots([
+    {
+      frameId: fid,
+      url: tab.url || '',
+      reachable: !!res,
+      elements: res && Array.isArray(res.elements) ? res.elements : [],
+      totalElements: res && typeof res.totalElements === 'number' ? res.totalElements : undefined,
+    },
+  ]);
+  return merged.elements;
+}
+
+async function reanchorLocator(tab, uid) {
+  const record = await readUidMapRecord(tab.id);
+  const anchors = record && record.anchors && typeof record.anchors === 'object' ? record.anchors : null;
+  const anchor = anchors && anchors[uid] && typeof anchors[uid] === 'object' ? anchors[uid] : null;
+  if (!anchor) return { ok: false, code: 'no_anchor', anchor: null };
+  const frameId = typeof anchor.frameId === 'number' ? anchor.frameId : 0;
+  const rows = await snapshotSingleFrame(tab, frameId);
+  const decision = L.reanchorDecision(anchor, rows);
+  if (!decision.ok) {
+    return { ok: false, code: decision.code, count: decision.candidateCount, anchor };
+  }
+  return {
+    ok: true,
+    anchor,
+    locator: {
+      cssPath: decision.row.locatorPath,
+      frameId: typeof decision.row.frameId === 'number' ? decision.row.frameId : frameId,
+      reanchored: true,
+      matchedBy: decision.matchedBy,
+    },
+  };
+}
+
+// 所有按 uid 操作的命令统一走这里：先查映射，失效了再试一次重锚。
+async function resolveLocator(tab, uid) {
+  let locator;
+  try {
+    locator = await getLocator(tab.id, uid);
+  } catch (err) {
+    const code = err && err.extCode;
+    if (code !== 'stale_uid' && code !== 'stale_generation') throw err;
+    const re = await reanchorLocator(tab, uid).catch(() => null);
+    if (re && re.ok) return re.locator;
+    if (code === 'stale_generation' && (!re || re.code === 'no_anchor')) {
+      throw extError('stale_generation', `页面已更新，uid ${uid} 来自上一版快照，请重新取快照后再操作。`);
+    }
+    throw staleUidError(uid, re);
+  }
+  return { ...locator, reanchored: false };
+}
+
+// 定位 + 「同代 uid 但节点已被换掉」时的重锚：React 式重渲染后 uid 世代没变，
+// 旧 cssPath 已指向不存在的节点；按 role + 名称再找一次，唯一命中就继续（结果标「已按名称重新定位」）。
+async function locateWithReanchor(tab, uid, locator, probe) {
+  const call = (loc) => runInPage(tab.id, probe || pibextLocatePage, loc, loc.frameId);
+  const first = await call(locator);
+  if (first && first.found) return { loc: first, locator, re: null };
+  const re = await reanchorLocator(tab, uid).catch(() => null);
+  if (re && re.ok) {
+    const retry = await call(re.locator);
+    if (retry && retry.found) return { loc: retry, locator: re.locator, re };
+  }
+  return { loc: first || { found: false }, locator, re };
+}
+
+function describeCoveredError(uid, loc) {
+  const name = loc && loc.name ? `「${String(loc.name).slice(0, 40)}」` : ` ${uid}`;
+  const by = loc && loc.coveredBy ? loc.coveredBy : '其他元素';
+  return (
+    `元素${name}的中心点被 ${by} 挡住，点下去只会点到它上面。` +
+    '先关掉浮层/弹窗，或把元素滚到可见位置再试；也可以先用 browser_read 看看挡着的是什么。'
+  );
+}
+
+// ------------------------------------------------------------------ 等待收敛（browser_wait）
+
+// 等待是只读操作：不 attach 调试通道、不派发输入，只采样页面事实。
+async function runInMainPage(tabId, func, arg, frameId) {
+  const target = typeof frameId === 'number' ? { tabId, frameIds: [frameId] } : { tabId };
+  let results;
+  try {
+    results = await chrome.scripting.executeScript({ target, func, args: [arg], world: 'MAIN' });
+  } catch {
+    return null;
+  }
+  const injected = results && results[0];
+  if (injected && injected.exceptionDetails) return null;
+  return injected ? injected.result : undefined;
+}
+
+async function sampleWaitState(tab, condition, opts) {
+  if (condition === 'load') {
+    return (await runInPage(tab.id, pibextWaitLoadPage, { budgetMs: opts.budgetMs })) || { readyState: '' };
+  }
+  if (condition === 'networkIdle') {
+    const res = await runInMainPage(tab.id, pibextWaitNetIdlePage, { budgetMs: opts.budgetMs, idleMs: opts.idleMs });
+    if (!res) return { available: false, inflight: 0, quietMs: 0, pending: [] };
+    return res;
+  }
+  if (condition === 'domSettled') {
+    return (await runInPage(tab.id, pibextWaitDomSettledPage, { budgetMs: opts.budgetMs, idleMs: opts.idleMs })) || {
+      quietMs: 0,
+      mutations: 0,
+    };
+  }
+  const loc = opts.locator;
+  const frameId = loc && typeof loc.frameId === 'number' ? loc.frameId : undefined;
+  const res = await runInPage(
+    tab.id,
+    pibextWaitElementPage,
+    { locator: { cssPath: loc ? loc.cssPath : '', noScroll: true }, budgetMs: opts.budgetMs },
+    frameId,
+  );
+  return res || { found: false };
+}
+
+// 结构化「当前状态」：超时回执与详情字段都用它，别只给一句「超时」。
+function waitStateFacts(condition, sample) {
+  const s = sample && typeof sample === 'object' ? sample : {};
+  if (condition === 'load') return { readyState: String(s.readyState || '') };
+  if (condition === 'networkIdle') {
+    return {
+      trackingAvailable: s.available !== false,
+      inflight: Number(s.inflight) || 0,
+      quietMs: Math.round(Number(s.quietMs) || 0),
+      pending: Array.isArray(s.pending) ? s.pending.slice(0, 5) : [],
+    };
+  }
+  if (condition === 'domSettled') {
+    return { quietMs: Math.round(Number(s.quietMs) || 0), mutations: Number(s.mutations) || 0 };
+  }
+  const verdict = L.elementReadyVerdict(s);
+  return {
+    ready: verdict.ready,
+    blocked: L.describeElementBlock(verdict),
+    found: s.found === true,
+    visible: s.visible === true,
+    disabled: s.disabled === true,
+    covered: s.covered === true,
+    coveredBy: String(s.coveredBy || ''),
+    name: String(s.name || ''),
+  };
+}
+
+async function cmdWait(params) {
+  const tab = await resolveTargetTab(params);
+  if (currentTask && !currentTask.tabId) currentTask.tabId = tab.id;
+  const condition = L.normalizeWaitCondition(params.condition);
+  if (!condition) {
+    throw extError(
+      'bad_condition',
+      `condition 只能是 load / networkIdle / domSettled / elementReady（收到「${String(params.condition || '空')}」）。`,
+    );
+  }
+  const timeoutMs = L.clampWaitTimeout(params.timeoutMs);
+  const idleMs = L.waitQuietMs(condition, params.idleMs);
+  let locator = null;
+  let reanchored = false;
+  if (condition === 'elementReady') {
+    if (!params.uid) throw extError('missing_uid', 'elementReady 需要 uid：先取快照拿到元素 uid。');
+    locator = await resolveLocator(tab, params.uid);
+    reanchored = locator.reanchored === true;
+  }
+  const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs;
+  let sample = null;
+  let verdict = null;
+  for (;;) {
+    throwIfCancelled(currentTask);
+    const left = deadline - Date.now();
+    const budgetMs = Math.max(0, Math.min(1000, left));
+    sample = await sampleWaitState(tab, condition, { budgetMs, idleMs, locator });
+    verdict = L.waitVerdict(condition, condition === 'elementReady' ? { facts: sample } : sample, { idleMs });
+    if (verdict.done) break;
+    if (Date.now() >= deadline) break;
+    await sleepCancellable(40);
+  }
+  const elapsedMs = Date.now() - startedAt;
+  const timedOut = !verdict || verdict.done !== true;
+  return {
+    condition,
+    reason: timedOut ? 'timeout' : verdict.reason,
+    elapsedMs,
+    timeoutMs,
+    idleMs,
+    detail: timedOut ? String((verdict && verdict.detail) || '') : String((verdict && verdict.detail) || ''),
+    state: waitStateFacts(condition, sample),
+    uid: params.uid || '',
+    reanchored,
+    url: (await chrome.tabs.get(tab.id).catch(() => null) || {}).url || tab.url || '',
+  };
+}
+
+// ------------------------------------------------------------------ 批量操作（browser_act）
+
+const KEY_SPECS = {
+  Enter: { key: 'Enter', code: 'Enter', vk: 13, text: '\r' },
+  Tab: { key: 'Tab', code: 'Tab', vk: 9 },
+  Escape: { key: 'Escape', code: 'Escape', vk: 27 },
+  Backspace: { key: 'Backspace', code: 'Backspace', vk: 8 },
+  Delete: { key: 'Delete', code: 'Delete', vk: 46 },
+  Space: { key: ' ', code: 'Space', vk: 32, text: ' ' },
+  ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', vk: 38 },
+  ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', vk: 40 },
+  ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', vk: 37 },
+  ArrowRight: { key: 'ArrowRight', code: 'ArrowRight', vk: 39 },
+  Home: { key: 'Home', code: 'Home', vk: 36 },
+  End: { key: 'End', code: 'End', vk: 35 },
+};
+
+function keySpecFor(key) {
+  const raw = String(key || '').trim();
+  if (!raw) return null;
+  if (KEY_SPECS[raw]) return KEY_SPECS[raw];
+  const upper = raw.length === 1 ? raw.toUpperCase() : raw;
+  if (KEY_SPECS[upper]) return KEY_SPECS[upper];
+  if (raw.length === 1) {
+    const code = /[a-zA-Z]/.test(raw) ? `Key${raw.toUpperCase()}` : /[0-9]/.test(raw) ? `Digit${raw}` : '';
+    return { key: raw, code, vk: upper.charCodeAt(0), text: raw };
+  }
+  return null;
+}
+
+async function dispatchKey(tab, spec) {
+  await attachDebugger(tab.id);
+  try {
+    const base = { key: spec.key, code: spec.code || '', windowsVirtualKeyCode: spec.vk, nativeVirtualKeyCode: spec.vk };
+    await chrome.debugger.sendCommand({ tabId: tab.id }, 'Input.dispatchKeyEvent', {
+      type: spec.text ? 'keyDown' : 'rawKeyDown',
+      ...base,
+      ...(spec.text ? { text: spec.text } : {}),
+    });
+    await chrome.debugger.sendCommand({ tabId: tab.id }, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+  } finally {
+    await detachDebugger(tab.id);
+  }
+}
+
+async function dispatchHover(tab, x, y) {
+  await attachDebugger(tab.id);
+  try {
+    await chrome.debugger.sendCommand({ tabId: tab.id }, 'Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x,
+      y,
+      button: 'none',
+    });
+  } finally {
+    await detachDebugger(tab.id);
+  }
+}
+
+async function cmdPress(params) {
+  const tab = await resolveTargetTab(params);
+  const key = String(params.key || '').trim();
+  if (!key) throw extError('missing_key', 'press 需要 key：例如 Enter / Tab / Escape。');
+  const spec = keySpecFor(key);
+  if (!spec) {
+    throw extError(
+      'bad_key',
+      `不支持的按键「${key}」：支持 Enter / Tab / Escape / Backspace / Delete / Space / 方向键 / Home / End，或单个字符。`,
+    );
+  }
+  let reanchored = false;
+  if (params.uid) {
+    const locator = await resolveLocator(tab, params.uid);
+    const at = await locateWithReanchor(tab, params.uid, locator, pibextFocusPage);
+    reanchored = at.locator.reanchored === true;
+    const focused = at.loc;
+    if (!focused || !focused.found) throw staleUidError(params.uid, at.re);
+  }
+  await dispatchKey(tab, spec);
+  return { key: spec.key, uid: params.uid || '', reanchored };
+}
+
+async function cmdHover(params) {
+  const tab = await resolveTargetTab(params);
+  const uid = params.uid;
+  const locator = await resolveLocator(tab, uid);
+  const at = await locateWithReanchor(tab, uid, locator);
+  const reanchored = at.locator.reanchored === true;
+  const loc = at.loc;
+  if (!loc || !loc.found) throw staleUidError(uid, at.re);
+  if (loc.covered === true) throw extError('covered', describeCoveredError(uid, loc));
+  if (!tab.active) {
+    try {
+      await chrome.tabs.update(tab.id, { active: true });
+    } catch {
+      // ignore
+    }
+  }
+  await moveCursorFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
+  await dispatchHover(tab.id, loc.x, loc.y);
+  await highlightFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
+  return { uid, reanchored, hovered: true };
+}
+
+async function runActStep(tab, step, shared) {
+  const base = { ...shared };
+  if (step.action === 'click') return cmdClick({ ...base, uid: step.uid });
+  if (step.action === 'fill') return cmdFill({ ...base, uid: step.uid, text: step.text });
+  if (step.action === 'select') {
+    const result = await cmdSelect({ ...base, uid: step.uid, label: step.label, value: step.value, index: step.index });
+    if (result && result.committed === false) {
+      const label = result.selected && typeof result.selected === 'object' ? String(result.selected.label || '') : '';
+      throw extError(
+        'not_committed',
+        `「${label}」只高亮未提交：触发器显示值没有变化。` + L.classifyBrowserError({ code: 'not_committed' }).advice,
+      );
+    }
+    return result;
+  }
+  if (step.action === 'press') return cmdPress({ ...base, uid: step.uid, key: step.key });
+  if (step.action === 'hover') return cmdHover({ ...base, uid: step.uid });
+  if (step.action === 'scroll') {
+    return cmdScroll({ ...base, uid: step.uid, direction: step.direction, amount: step.amount });
+  }
+  if (step.action === 'wait') {
+    const res = await cmdWait({
+      ...base,
+      condition: step.condition,
+      uid: step.uid,
+      timeoutMs: step.timeoutMs,
+      idleMs: step.idleMs,
+    });
+    if (res.reason === 'timeout') {
+      throw extError('timeout', `等待 ${res.condition} 超时（${res.timeoutMs}ms）：${res.detail || '条件没有在限定时间内满足'}。`);
+    }
+    return res;
+  }
+  throw extError('bad_step', `不支持的步骤动作：${step.action}`);
+}
+
+async function cmdAct(params) {
+  const tab = await resolveTargetTab(params);
+  if (currentTask && !currentTask.tabId) currentTask.tabId = tab.id;
+  const plan = L.normalizeActSteps(params.steps);
+  if (!plan.ok) throw extError(plan.code || 'bad_steps', plan.message);
+  const stopOnError = params.stopOnError !== false;
+  const shared = { scope: params.scope, botLabel: params.botLabel, tabId: tab.id, assetId: params.assetId };
+  const results = [];
+  let navigatedUrl = '';
+  const readUrl = async () => {
+    const t = await chrome.tabs.get(tab.id).catch(() => null);
+    return t && t.url ? t.url : '';
+  };
+  for (let i = 0; i < plan.steps.length; i += 1) {
+    throwIfCancelled(currentTask);
+    const step = plan.steps[i];
+    const beforeUrl = await readUrl();
+    try {
+      const result = await runActStep(tab, step, shared);
+      const afterUrl = await readUrl();
+      const navigated = !!navigatedUrl || (!!afterUrl && !!beforeUrl && afterUrl !== beforeUrl);
+      if (navigated) navigatedUrl = afterUrl || navigatedUrl;
+      results.push({
+        index: i + 1,
+        action: step.action,
+        uid: step.uid || '',
+        ok: true,
+        navigated,
+        summary: L.actStepSummary(step.action, result),
+        result: result || {},
+      });
+    } catch (err) {
+      if (err && err.extCode === 'cancelled') throw err;
+      const afterUrl = await readUrl();
+      const navigated = !!navigatedUrl || (!!afterUrl && !!beforeUrl && afterUrl !== beforeUrl);
+      if (navigated) navigatedUrl = afterUrl || navigatedUrl;
+      const classified = L.classifyBrowserError({ code: err && err.extCode, navigated });
+      results.push({
+        index: i + 1,
+        action: step.action,
+        uid: step.uid || '',
+        ok: false,
+        code: (err && err.extCode) || 'error',
+        errorClass: classified.errorClass,
+        message: String((err && err.message) || err),
+        advice: classified.advice,
+        navigated,
+      });
+      if (stopOnError) break;
+    }
+  }
+  const completed = results.filter((r) => r.ok === true).length;
+  const failed = results.filter((r) => r.ok !== true)[0] || null;
+  const out = {
+    steps: results,
+    planned: plan.steps.length,
+    completed,
+    failed,
+    stopOnError,
+    navigatedUrl,
+    url: await readUrl(),
+  };
+  if (params.includeSnapshot === true) {
+    try {
+      out.snapshot = await cmdSnapshot({ scope: params.scope, botLabel: params.botLabel, tabId: tab.id });
+    } catch {
+      out.snapshot = null;
+    }
+  }
+  return out;
 }

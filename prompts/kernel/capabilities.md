@@ -55,6 +55,8 @@
 - browser_click/browser_fill/browser_select/browser_navigate/browser_upload/browser_close：在页面上点击/填写/选择下拉项/导航/塞文件进文件控件/关闭工作标签页（写操作，先走既有审批）
 - browser_find：按 text/role/label/placeholder/testid 语义查找页面元素并返回 uid，供 click/fill/select 使用
 - browser_read/browser_scroll/browser_screenshot：读取页面文本/滚动/截图
+- browser_wait：等待页面就绪（加载完成/网络空闲/DOM 稳定/元素可用），超时报当前状态
+- browser_act：按顺序批量操作 1–20 步，整批一次审批、逐步回执
 ## 外部智能体
 - acp_list/acp_run：查看已接入的外部 ACP 智能体并委派完整任务执行
 ## 工具发现

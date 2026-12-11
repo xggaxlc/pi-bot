@@ -138,6 +138,42 @@ const L = sandbox.BrowserExtLogic as {
   };
   suggestFindRows: (rows: unknown, criteria: unknown, max?: number) => Array<Record<string, unknown>>;
   summarizeFindRow: (row: unknown) => Record<string, unknown>;
+  WAIT_CONDITIONS: string[];
+  WAIT_TIMEOUT_DEFAULT_MS: number;
+  WAIT_TIMEOUT_MAX_MS: number;
+  WAIT_QUIET_DEFAULT_MS: Record<string, number>;
+  normalizeWaitCondition: (value: unknown) => string | null;
+  clampWaitTimeout: (ms: unknown) => number;
+  waitQuietMs: (condition: string, ms: unknown) => number;
+  elementReadyVerdict: (facts: unknown) => { ready: boolean; reasons: string[]; coveredBy: string };
+  describeElementBlock: (verdict: unknown) => string;
+  describeWaitState: (condition: string, sample: unknown) => string;
+  waitVerdict: (
+    condition: string,
+    sample: unknown,
+    opts?: { idleMs?: number },
+  ) => { done: boolean; reason: string; detail: string };
+  normalizeNameForMatch: (value: unknown) => string;
+  snapshotAnchorForRow: (row: unknown) => { role: string; name: string; path: string; tag: string; frameId: number };
+  reanchorDecision: (
+    anchor: unknown,
+    rows: unknown,
+  ) => {
+    ok: boolean;
+    code: string;
+    matchedBy: string;
+    count: number;
+    candidateCount: number;
+    row?: Record<string, unknown>;
+  };
+  ACT_ACTIONS: string[];
+  ACT_MAX_STEPS: number;
+  normalizeActSteps: (
+    steps: unknown,
+  ) => { ok: boolean; code?: string; message?: string; index?: number; steps?: Array<Record<string, unknown>> };
+  actStepSummary: (action: string, result: unknown) => string;
+  BROWSER_ERROR_CLASSES: string[];
+  classifyBrowserError: (input: unknown) => { errorClass: string; advice: string };
 };
 
 const motionSandbox: Record<string, unknown> = {};
@@ -1122,7 +1158,11 @@ test('constants alignment r9: storage keys + snapshot markers single-sourced, SW
   }
   assert.equal(popup.split("'pibot:serverUrl'").length - 1, 1, 'pibot:serverUrl should appear once in popup (definition)');
   assert.equal(swAll.includes('pibot:cursorFx'), false, '光标开关存储键应删除');
-  const plugin = fs.readFileSync(path.join(here, '..', 'src/plugins/browser-ext.ts'), 'utf8');
+  // 快照标记字面量挪到了 browser-ext-format.ts（与工具表分开），守卫要覆盖两个文件。
+  const plugin = [
+    fs.readFileSync(path.join(here, '..', 'src/plugins/browser-ext.ts'), 'utf8'),
+    fs.readFileSync(path.join(here, '..', 'src/plugins/browser-ext-format.ts'), 'utf8'),
+  ].join('\n');
   assert.match(plugin, /SNAPSHOT_FILE_MARKER = '\[文件控件'/);
   assert.match(plugin, /SNAPSHOT_HIDDEN_MARKER = ' \[隐藏\]'/);
   assert.match(plugin, /SNAPSHOT_SENSITIVE_MARKER = ' \[敏感\]'/);
@@ -1130,17 +1170,23 @@ test('constants alignment r9: storage keys + snapshot markers single-sourced, SW
   assert.match(plugin, /SNAPSHOT_READONLY_MARKER = ' \[只读\]'/);
   const codes = [...new Set([...swAll.matchAll(/extError\(\s*'([a-z_]+)'/g)].map((m) => m[1]))].sort();
   assert.deepEqual(codes, [
+    'bad_condition',
     'bad_file_data',
+    'bad_key',
+    'bad_step',
     'bad_url',
     'cancelled',
     'close_failed',
+    'covered',
     'debugger_attach_failed',
     'missing_criteria',
+    'missing_key',
     'missing_selector',
     'missing_uid',
     'multiple_select_unsupported',
     'no_active_tab',
     'no_work_tab',
+    'not_committed',
     'not_selectable',
     'not_settable',
     'option_disabled',
@@ -1155,6 +1201,7 @@ test('constants alignment r9: storage keys + snapshot markers single-sourced, SW
     'stale_uid',
     'tab_not_in_group',
     'tab_not_in_scope',
+    'timeout',
     'unknown_tool',
     'upload_failed',
   ]);
@@ -1556,4 +1603,308 @@ test('page fn r18: native select applies value by index and dispatches input/cha
 
   // 找不到元素
   assert.equal(apply({ cssPath: '#nope', index: 1 }).found, false);
+});
+
+// ---------------------------------------------------------------- r19：等待收敛 / 批量操作 / 重锚
+
+/** vm 里造出来的对象/数组原型不同，deepStrictEqual 会判不等；先过一遍 JSON 再比。 */
+const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+
+test('logic r19: wait 条件归一化、超时上限与静默窗口默认值', () => {
+  assert.deepEqual(plain(L.WAIT_CONDITIONS), ['load', 'networkIdle', 'domSettled', 'elementReady']);
+  assert.equal(L.WAIT_TIMEOUT_DEFAULT_MS, 5000);
+  assert.equal(L.WAIT_TIMEOUT_MAX_MS, 30000);
+  assert.equal(L.normalizeWaitCondition('networkIdle'), 'networkIdle');
+  assert.equal(L.normalizeWaitCondition(' networkIdle '), 'networkIdle');
+  assert.equal(L.normalizeWaitCondition('idle'), null);
+  assert.equal(L.normalizeWaitCondition(undefined), null);
+  assert.equal(L.clampWaitTimeout(undefined), 5000);
+  assert.equal(L.clampWaitTimeout(999999), 30000);
+  assert.equal(L.clampWaitTimeout(50), 200);
+  assert.equal(L.clampWaitTimeout(777), 777);
+  assert.equal(L.waitQuietMs('networkIdle', undefined), 500);
+  assert.equal(L.waitQuietMs('domSettled', undefined), 150);
+  assert.equal(L.waitQuietMs('domSettled', 400), 400);
+  assert.equal(L.waitQuietMs('load', 400), 0);
+});
+
+test('logic r19: 四类 condition 的判定与 reason（含超时状态描述）', () => {
+  // load：已加载直接完成，没加载完要说清 readyState
+  assert.deepEqual(plain(L.waitVerdict('load', { readyState: 'complete' }, {})), { done: true, reason: 'load', detail: '' });
+  const loading = L.waitVerdict('load', { readyState: 'interactive' }, {});
+  assert.equal(loading.done, false);
+  assert.match(loading.detail, /readyState=interactive/);
+
+  // networkIdle：在飞 > 0 一律不算；归零后必须満静默窗口；超时文案要点出在飞请求
+  const busy = L.waitVerdict(
+    'networkIdle',
+    {
+      available: true,
+      inflight: 2,
+      quietMs: 0,
+      pending: [{ url: 'https://x.test/api/slow?ms=3000', method: 'GET', ageMs: 1200 }],
+    },
+    { idleMs: 500 },
+  );
+  assert.equal(busy.done, false);
+  assert.match(busy.detail, /还有 2 个请求没结束/);
+  assert.match(busy.detail, /\/api\/slow\?ms=3000/);
+  assert.match(busy.detail, /已 1200ms/);
+  assert.equal(L.waitVerdict('networkIdle', { available: true, inflight: 0, quietMs: 120 }, { idleMs: 500 }).done, false);
+  assert.deepEqual(plain(L.waitVerdict('networkIdle', { available: true, inflight: 0, quietMs: 620 }, { idleMs: 500 })), {
+    done: true,
+    reason: 'idle',
+    detail: '',
+  });
+  // 页面没有请求计数时如实说明，不假装精确
+  const untracked = L.waitVerdict('networkIdle', { available: false, inflight: 0, quietMs: 0 }, { idleMs: 500 });
+  assert.equal(untracked.done, true);
+  assert.equal(untracked.reason, 'idle');
+  assert.match(untracked.detail, /没有请求计数/);
+
+  // domSettled：必须等到静默窗口满
+  assert.equal(L.waitVerdict('domSettled', { quietMs: 40 }, { idleMs: 150 }).done, false);
+  assert.match(L.waitVerdict('domSettled', { quietMs: 40 }, { idleMs: 150 }).detail, /最后一次 DOM 变更在 40ms 前/);
+  assert.deepEqual(plain(L.waitVerdict('domSettled', { quietMs: 151 }, { idleMs: 150 })), {
+    done: true,
+    reason: 'settled',
+    detail: '',
+  });
+
+  // elementReady：禁用/遮挡都算没就绪，文案给出卡在哪一项
+  const disabled = { found: true, visible: true, disabled: true, centerInViewport: true, covered: false, name: '提交' };
+  const pending = L.waitVerdict('elementReady', { facts: disabled }, {});
+  assert.equal(pending.done, false);
+  assert.match(pending.detail, /「提交」/);
+  assert.match(pending.detail, /禁用/);
+  const covered = {
+    found: true,
+    visible: true,
+    disabled: false,
+    centerInViewport: true,
+    covered: true,
+    coveredBy: '<div#mask.mask>「加载中」',
+    name: '提交',
+  };
+  assert.match(L.waitVerdict('elementReady', { facts: covered }, {}).detail, /挡住它的是 <div#mask\.mask>「加载中」/);
+  const ready = { found: true, visible: true, disabled: false, centerInViewport: true, covered: false, name: '提交' };
+  assert.deepEqual(plain(L.waitVerdict('elementReady', { facts: ready }, {})), { done: true, reason: 'ready', detail: '' });
+});
+
+test('logic r19: elementReadyVerdict 逐项给原因（存在/可见/禁用/视口/遮挡）', () => {
+  assert.deepEqual(plain(L.elementReadyVerdict({ found: false })), { ready: false, reasons: ['missing'], coveredBy: '' });
+  const covered = L.elementReadyVerdict({
+    found: true,
+    visible: true,
+    disabled: false,
+    centerInViewport: true,
+    covered: true,
+    coveredBy: '<div.mask>「提示」',
+  });
+  assert.deepEqual(plain(covered.reasons), ['covered']);
+  assert.match(L.describeElementBlock(covered), /元素中心点被其他元素盖住；挡住它的是 <div\.mask>「提示」/);
+  assert.deepEqual(
+    plain(
+      L.elementReadyVerdict({ found: true, visible: false, disabled: true, centerInViewport: false, covered: false })
+        .reasons,
+    ),
+    ['hidden', 'disabled', 'out_of_view'],
+  );
+  assert.equal(L.elementReadyVerdict({ found: true, visible: true, disabled: false, centerInViewport: true }).ready, true);
+});
+
+test('logic r19: 重锚只接受唯一命中（零命中/多命中都判过期）', () => {
+  const anchor = { role: 'button', name: '提交', path: 'div > button:nth-of-type(2)', frameId: 0 };
+  const rows = [
+    { uid: 'e1g1', role: 'button', name: '提交', locatorPath: 'form > div:nth-of-type(3) > button', frameId: 0 },
+    { uid: 'e2g1', role: 'button', name: '取消', locatorPath: 'form > div > button:nth-of-type(2)', frameId: 0 },
+  ];
+  const one = L.reanchorDecision(anchor, rows);
+  assert.equal(one.ok, true);
+  assert.equal(one.matchedBy, 'name');
+  assert.equal(one.row!.uid, 'e1g1');
+
+  const zero = L.reanchorDecision(anchor, [rows[1]]);
+  assert.deepEqual([zero.ok, zero.code, zero.candidateCount], [false, 'no_match', 0]);
+
+  const dup = [...rows, { uid: 'e3g1', role: 'button', name: ' 提交 ', locatorPath: 'section > button', frameId: 0 }];
+  const ambiguous = L.reanchorDecision(anchor, dup);
+  assert.deepEqual([ambiguous.ok, ambiguous.code, ambiguous.candidateCount], [false, 'ambiguous', 2]);
+
+  // 同名多个时，路径也唯一对上才用
+  const byPath = L.reanchorDecision({ ...anchor, path: 'section > button' }, dup);
+  assert.equal(byPath.ok, true);
+  assert.equal(byPath.matchedBy, 'name+path');
+  assert.equal(byPath.row!.uid, 'e3g1');
+
+  // role 不一致不算命中；没有可访问名就不重锚（宁可让 Bot 重取快照）
+  assert.equal(L.reanchorDecision(anchor, [{ uid: 'e9g1', role: 'link', name: '提交', locatorPath: 'x > a' }]).code, 'no_match');
+  assert.equal(L.reanchorDecision({ role: 'button', name: '', path: 'a' }, rows).code, 'no_match');
+  assert.deepEqual(plain(L.snapshotAnchorForRow({ role: 'button', name: '提交', locatorPath: 'a > b', tag: 'button', frameId: 3 })), {
+    role: 'button',
+    name: '提交',
+    path: 'a > b',
+    tag: 'button',
+    frameId: 3,
+  });
+});
+
+test('logic r19: normalizeActSteps 校验步数/动作/参数并回带第几步', () => {
+  const ok = L.normalizeActSteps([
+    { action: 'click', uid: 'e1g1' },
+    { action: 'fill', uid: 'e2g1', text: 'x' },
+    { action: 'select', uid: 'e3g1', label: '美国' },
+    { action: 'press', key: 'Enter' },
+    { action: 'scroll', direction: 'down', amount: 300 },
+    { action: 'wait', condition: 'networkIdle', timeoutMs: 4000 },
+  ]);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.steps!.length, 6);
+  assert.equal(ok.steps![2].uid, 'e3g1');
+
+  assert.equal(L.normalizeActSteps([]).code, 'missing_steps');
+  assert.equal(L.normalizeActSteps('nope').code, 'missing_steps');
+  const tooMany = L.normalizeActSteps(Array.from({ length: L.ACT_MAX_STEPS + 1 }, () => ({ action: 'press', key: 'Tab' })));
+  assert.equal(tooMany.code, 'too_many_steps');
+  const badAction = L.normalizeActSteps([{ action: 'click', uid: 'e1' }, { action: 'drag', uid: 'e2' }]);
+  assert.equal(badAction.code, 'bad_step');
+  assert.equal(badAction.index, 2);
+  assert.match(badAction.message!, /第 2 步/);
+  assert.equal(L.normalizeActSteps([{ action: 'click' }]).code, 'bad_step');
+  assert.match(L.normalizeActSteps([{ action: 'fill', uid: 'e1' }]).message!, /缺 text/);
+  assert.match(L.normalizeActSteps([{ action: 'select', uid: 'e1' }]).message!, /label \/ value \/ index/);
+  assert.match(L.normalizeActSteps([{ action: 'wait', condition: 'idle' }]).message!, /condition 只能是/);
+  assert.match(L.normalizeActSteps([{ action: 'wait', condition: 'elementReady' }]).message!, /需要 uid/);
+  assert.equal(L.normalizeActSteps([{ action: 'scroll' }]).code, 'bad_step');
+  assert.match(L.normalizeActSteps([{ action: 'press' }]).message!, /缺 key/);
+});
+
+test('logic r19: actStepSummary 每步一行，带关键回读与重锚/导航标注', () => {
+  assert.equal(
+    L.actStepSummary('click', { uid: 'e1g1', changed: { urlChanged: false, textChanged: true } }),
+    '已点击 e1g1（可见文本有变化）',
+  );
+  assert.match(
+    L.actStepSummary('click', { uid: 'e2g1', reanchored: true, changed: { urlChanged: false, textChanged: false } }),
+    /已点击 e2g1（已按名称重新定位；/,
+  );
+  assert.match(
+    L.actStepSummary('click', { uid: 'e3g1', changed: { urlChanged: true, urlAfter: 'https://x.test/next?q=1' } }),
+    /页面已导航到 \/next\?q=1/,
+  );
+  assert.equal(L.actStepSummary('fill', { uid: 'e4g1', valueLength: 12 }), '已填写 e4g1（12 字符）');
+  assert.match(L.actStepSummary('fill', { uid: 'e5g1', skipped: true }), /已跳过 e5g1（敏感字段/);
+  assert.equal(L.actStepSummary('select', { uid: 'e6g1', committed: true, selected: { label: '美国' } }), '已选中「美国」');
+  assert.equal(
+    L.actStepSummary('select', { uid: 'e6g1', committed: false, selected: { label: '美国' } }),
+    '已高亮「美国」但未提交',
+  );
+  assert.equal(L.actStepSummary('press', { key: 'Enter' }), '已按下 Enter');
+  assert.equal(L.actStepSummary('hover', { uid: 'e7g1' }), '已悬停 e7g1');
+  assert.equal(L.actStepSummary('scroll', { message: '已向下滚动 600 像素。' }), '已向下滚动 600 像素。');
+  assert.match(
+    L.actStepSummary('wait', { condition: 'networkIdle', elapsedMs: 3520, reason: 'idle' }),
+    /等待结束：networkIdle（3520ms，idle）/,
+  );
+});
+
+test('logic r19: 五类错误分类与可执行建议', () => {
+  assert.deepEqual(plain(L.BROWSER_ERROR_CLASSES), ['covered', 'not_committed', 'timeout', 'navigated', 'stale_uid']);
+  const cases: Array<[string, Record<string, unknown>, string]> = [
+    ['covered', { code: 'covered' }, 'covered'],
+    ['not_committed', { code: 'not_committed' }, 'not_committed'],
+    ['select_not_applied', { code: 'select_not_applied' }, 'not_committed'],
+    ['timeout', { code: 'timeout' }, 'timeout'],
+    ['navigated', { code: 'stale_uid', navigated: true }, 'navigated'],
+    ['navigated_only', { navigated: true }, 'navigated'],
+    ['stale_uid', { code: 'stale_uid' }, 'stale_uid'],
+    ['stale_generation', { code: 'stale_generation' }, 'stale_uid'],
+  ];
+  for (const [label, input, expected] of cases) {
+    const got = L.classifyBrowserError(input);
+    assert.equal(got.errorClass, expected, label);
+    assert.ok(got.advice.length > 8, `${label} 必须给一句可执行建议`);
+  }
+});
+
+// 页面函数在真实 Chrome 里被序列化进页面执行：这里用最小假 DOM 验证「就绪事实 / 遮挡判定」同一口径。
+test('page fn r19: 元素就绪事实与遮挡判定（locate / waitElement 同一口径）', async () => {
+  const probeSource = fs.readFileSync(path.join(here, '..', 'tools', 'browser-extension', 'sw', 'page-probe.js'), 'utf8');
+  const makeButton = (opts: { disabled?: boolean } = {}) => {
+    const attrs: Record<string, string> = {};
+    const el: Record<string, unknown> = {
+      nodeType: 1,
+      tagName: 'BUTTON',
+      disabled: opts.disabled === true,
+      id: '',
+      textContent: '提交',
+      innerText: '提交',
+      value: '',
+      isContentEditable: false,
+      getAttribute(name: string) {
+        return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null;
+      },
+      getBoundingClientRect() {
+        return { left: 100, top: 100, width: 80, height: 30, right: 180, bottom: 130 };
+      },
+      scrollIntoView() {},
+      contains(other: unknown) {
+        return other === el;
+      },
+    };
+    return el;
+  };
+  const overlay = {
+    nodeType: 1,
+    tagName: 'DIV',
+    id: 'mask',
+    innerText: '加载中',
+    textContent: '加载中',
+    getAttribute(name: string) {
+      return name === 'class' ? 'mask show' : null;
+    },
+  };
+  const button = makeButton();
+  let hit: unknown = overlay;
+  const sandbox: Record<string, unknown> = {
+    window: { innerWidth: 1000, innerHeight: 800, top: { innerWidth: 1000, innerHeight: 800 } },
+    document: {
+      querySelector: (sel: string) => (String(sel).includes('#submit') ? button : null),
+      getElementById: () => null,
+      elementFromPoint: () => hit,
+      documentElement: {},
+    },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    setInterval: (fn: () => void, ms: number) => setInterval(fn, ms),
+    clearInterval: (id: ReturnType<typeof setInterval>) => clearInterval(id),
+  };
+  vm.runInNewContext(probeSource, sandbox);
+
+  const locate = sandbox.pibextLocatePage as (locator: unknown) => Record<string, unknown>;
+  const covered = locate({ cssPath: '#submit' });
+  assert.equal(covered.found, true);
+  assert.equal(covered.covered, true);
+  assert.match(String(covered.coveredBy), /<div#mask\.mask/);
+  assert.match(String(covered.coveredBy), /加载中/);
+  assert.equal(covered.visible, true);
+  assert.equal(covered.disabled, false);
+  assert.equal(covered.name, '提交');
+
+  hit = button;
+  const clear = locate({ cssPath: '#submit' });
+  assert.equal(clear.covered, false);
+  assert.equal(clear.coveredBy, '');
+
+  const waitElement = sandbox.pibextWaitElementPage as (arg: unknown) => Promise<Record<string, unknown>>;
+  hit = overlay;
+  const blockedFacts = await waitElement({ locator: { cssPath: '#submit', noScroll: true }, budgetMs: 0 });
+  assert.equal(blockedFacts.found, true);
+  assert.equal(blockedFacts.covered, true);
+  assert.match(String(blockedFacts.coveredBy), /mask/);
+  assert.equal(L.elementReadyVerdict(blockedFacts).ready, false);
+
+  hit = button;
+  const readyFacts = await waitElement({ locator: { cssPath: '#submit', noScroll: true }, budgetMs: 0 });
+  assert.equal(readyFacts.covered, false);
+  assert.equal(L.elementReadyVerdict(readyFacts).ready, true);
 });

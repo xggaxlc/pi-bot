@@ -108,6 +108,50 @@ function pibextLocatePage(locator) {
       autocomplete: node.getAttribute('autocomplete') || '',
     };
   }
+  // 覆盖判定用的人话描述：标签 + id/class + 可见名称，够 Bot 认出「挡路的是谁」。
+  function describeNode(node) {
+    if (!node || node.nodeType !== 1) return '';
+    const tag = String(node.tagName || '').toLowerCase();
+    const id = node.id ? '#' + String(node.id).slice(0, 40) : '';
+    let cls = '';
+    const raw = node.getAttribute ? String(node.getAttribute('class') || '') : '';
+    if (raw) cls = '.' + raw.trim().split(/\s+/).slice(0, 2).join('.');
+    const label =
+      (node.getAttribute && (node.getAttribute('aria-label') || node.getAttribute('title'))) ||
+      (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 30);
+    return '<' + tag + id + cls + '>' + (label ? '「' + label + '」' : '');
+  }
+  // 可访问名称的近似：aria-label > aria-labelledby > label > 文本 > placeholder > value。
+  function nameOf(node) {
+    if (!node || node.nodeType !== 1) return '';
+    const pick = (v) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+    const aria = pick(node.getAttribute && node.getAttribute('aria-label'));
+    if (aria) return aria.slice(0, 200);
+    const labelledby = pick(node.getAttribute && node.getAttribute('aria-labelledby'));
+    if (labelledby) {
+      let text = '';
+      labelledby.split(/\s+/).forEach((id) => {
+        const n = document.getElementById(id);
+        if (n) text += ' ' + pick(n.innerText || n.textContent);
+      });
+      if (text.trim()) return text.trim().slice(0, 200);
+    }
+    try {
+      if (node.labels && node.labels[0]) {
+        const t = pick(node.labels[0].innerText || node.labels[0].textContent);
+        if (t) return t.slice(0, 200);
+      }
+    } catch (e) {
+      // ignore
+    }
+    const tag = String(node.tagName || '').toLowerCase();
+    const text = pick(tag === 'input' || tag === 'textarea' ? '' : node.innerText || node.textContent);
+    if (text) return text.slice(0, 200);
+    const placeholder = pick(node.getAttribute && node.getAttribute('placeholder'));
+    if (placeholder) return placeholder.slice(0, 200);
+    const value = pick(tag === 'input' || tag === 'textarea' ? node.value : '');
+    return value.slice(0, 200);
+  }
   let el = null;
   try {
     el = resolvePierced(locator.cssPath);
@@ -115,7 +159,8 @@ function pibextLocatePage(locator) {
     return { found: false, error: String(e) };
   }
   if (!el) return { found: false };
-  el.scrollIntoView({ block: 'center', inline: 'center' });
+  // 等待类探测（noScroll）不该挪动页面：只读地看元素在哪儿。
+  if (!locator || locator.noScroll !== true) el.scrollIntoView({ block: 'center', inline: 'center' });
   const r = el.getBoundingClientRect();
   const type = el.tagName === 'INPUT' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
   // 父框架偏移：定位跑在本元素所属框架里，debugger 的 Input 事件却按顶层框架坐标投递；
@@ -153,6 +198,31 @@ function pibextLocatePage(locator) {
       // ignore
     }
   }
+  // 就绪事实（存在/可见/可用/中心点被谁挡住）与点击前的遮挡判定共用同一次命中测试。
+  const cs = getComputedStyle(el);
+  const visible =
+    !!r &&
+    r.width > 0 &&
+    r.height > 0 &&
+    cs.display !== 'none' &&
+    cs.visibility !== 'hidden' &&
+    cs.visibility !== 'collapse' &&
+    Number(cs.opacity) !== 0;
+  const disabled = el.disabled === true || (el.getAttribute && el.getAttribute('aria-disabled') === 'true');
+  const centerInViewport = frameX >= 0 && frameY >= 0 && frameX <= window.innerWidth && frameY <= window.innerHeight;
+  let hit = null;
+  let hitInfo = null;
+  if (visible && centerInViewport) {
+    try {
+      hit = deepElementFromPoint(frameX, frameY);
+    } catch {
+      hit = null;
+    }
+    if (hit) {
+      const inside = hit === el || (typeof el.contains === 'function' && el.contains(hit));
+      hitInfo = { self: hit === el, inside, described: describeNode(hit) };
+    }
+  }
   return {
     found: true,
     tag: el.tagName.toLowerCase(),
@@ -167,6 +237,12 @@ function pibextLocatePage(locator) {
     valueLength: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? String(el.value || '').length : null,
     rect: { left: r.left, top: r.top, width: r.width, height: r.height },
     viewport: { width: window.innerWidth, height: window.innerHeight },
+    visible,
+    disabled,
+    centerInViewport,
+    covered: !!(hitInfo && !hitInfo.inside),
+    coveredBy: hitInfo && !hitInfo.inside ? hitInfo.described : '',
+    name: nameOf(el),
   };
 }
 
@@ -609,4 +685,253 @@ function pibextTriggerValuePage(locator) {
     (tag === 'input' ? el.value : '') ||
     String(el.innerText || el.textContent || '');
   return { found: true, display: String(display).replace(/\s+/g, ' ').trim().slice(0, 200) };
+}
+
+// ------------------------------------------------------------------ 等待收敛（browser_wait）
+// 四个函数都只做「一个切片内的采样」：到点或条件满足就返回事实，判定与超时文案在 SW 侧用
+// lib/logic.js 的纯函数做（waitVerdict / describeWaitState），这样判定逻辑可以在 node 里直接测。
+
+function pibextWaitLoadPage(arg) {
+  // 自包含：等到 document.readyState=complete / load 事件，或本切片时间用完。
+  const budgetMs = arg && typeof arg.budgetMs === 'number' ? Math.max(0, arg.budgetMs) : 0;
+  const startedAt = Date.now();
+  return new Promise((resolve) => {
+    let timer = null;
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      try {
+        document.removeEventListener('readystatechange', onStateChange);
+        window.removeEventListener('load', finish);
+      } catch (e) {
+        // ignore
+      }
+      if (timer) clearInterval(timer);
+      resolve({ readyState: document.readyState, url: location.href, elapsedMs: Date.now() - startedAt });
+    };
+    const onStateChange = () => {
+      if (document.readyState === 'complete') finish();
+    };
+    try {
+      document.addEventListener('readystatechange', onStateChange);
+      window.addEventListener('load', finish);
+    } catch (e) {
+      // ignore
+    }
+    timer = setInterval(() => {
+      if (document.readyState === 'complete' || Date.now() - startedAt >= budgetMs) finish();
+    }, 25);
+    if (document.readyState === 'complete' || budgetMs <= 0) finish();
+  });
+}
+
+function pibextWaitNetIdlePage(arg) {
+  // 自包含：读页面里的请求计数（content/net-main.js 在 document_start 打的补丁）。
+  // 切片内等到「在飞 0 且静默 ≥ idleMs」就提前返回；否则切片结束把当前事实带回去。
+  const budgetMs = arg && typeof arg.budgetMs === 'number' ? Math.max(0, arg.budgetMs) : 0;
+  const idleMs = arg && typeof arg.idleMs === 'number' ? Math.max(0, arg.idleMs) : 0;
+  const startedAt = Date.now();
+  const net = window.__pibextNet;
+  if (!net || typeof net.inflight !== 'number') {
+    return { available: false, inflight: 0, quietMs: 0, pending: [], elapsedMs: 0 };
+  }
+  const sample = () => {
+    const now = Date.now();
+    const inflight = Math.max(0, Number(net.inflight) || 0);
+    const lastAt = Math.max(Number(net.lastStartAt) || 0, Number(net.lastEndAt) || 0);
+    const pending = Array.isArray(net.pending)
+      ? net.pending.slice(0, 5).map((p) => ({
+          url: String((p && p.url) || ''),
+          method: String((p && p.method) || 'GET'),
+          ageMs: Math.max(0, now - (Number(p && p.startedAt) || now)),
+        }))
+      : [];
+    return {
+      available: true,
+      inflight,
+      quietMs: inflight > 0 ? 0 : Math.max(0, now - (lastAt || Number(net.patchedAt) || now)),
+      pending: inflight > 0 ? pending : [],
+      elapsedMs: now - startedAt,
+    };
+  };
+  return new Promise((resolve) => {
+    let timer = null;
+    const tick = () => {
+      const st = sample();
+      if (st.inflight === 0 && st.quietMs >= idleMs) {
+        if (timer) clearInterval(timer);
+        resolve(st);
+        return;
+      }
+      if (Date.now() - startedAt >= budgetMs) {
+        if (timer) clearInterval(timer);
+        resolve(st);
+      }
+    };
+    timer = setInterval(tick, 50);
+    tick();
+  });
+}
+
+function pibextWaitDomSettledPage(arg) {
+  // 自包含：MutationObserver 只装一次（跨切片复用同一个「最后一次变更时间」），不在 SW 里轮询 DOM。
+  const budgetMs = arg && typeof arg.budgetMs === 'number' ? Math.max(0, arg.budgetMs) : 0;
+  const idleMs = arg && typeof arg.idleMs === 'number' ? Math.max(0, arg.idleMs) : 0;
+  const startedAt = Date.now();
+  if (!window.__pibextDomSettle || typeof window.__pibextDomSettle !== 'object') {
+    window.__pibextDomSettle = { installed: false, lastAt: Date.now(), mutations: 0 };
+  }
+  const state = window.__pibextDomSettle;
+  if (state.installed !== true) {
+    state.installed = true;
+    state.lastAt = Date.now();
+    state.mutations = 0;
+    try {
+      const observer = new MutationObserver((records) => {
+        state.lastAt = Date.now();
+        state.mutations += Array.isArray(records) ? records.length : 1;
+      });
+      const root = document.documentElement || document;
+      observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+      window.__pibextDomSettleObserver = observer;
+    } catch (e) {
+      state.installed = false;
+    }
+  }
+  const sample = () => ({
+    quietMs: Math.max(0, Date.now() - (Number(state.lastAt) || Date.now())),
+    mutations: Number(state.mutations) || 0,
+    elapsedMs: Date.now() - startedAt,
+  });
+  return new Promise((resolve) => {
+    let timer = null;
+    const tick = () => {
+      const st = sample();
+      if (st.quietMs >= idleMs || Date.now() - startedAt >= budgetMs) {
+        if (timer) clearInterval(timer);
+        resolve(st);
+      }
+    };
+    timer = setInterval(tick, 50);
+    tick();
+  });
+}
+
+function pibextWaitElementPage(arg) {
+  // 自包含：按 cssPath（含影子穿透）反复探测「存在 + 可见 + 未禁用 + 中心点没被盖住」。
+  // 只报事实，结论（ready / 哪一项不满足）由 SW 侧 elementReadyVerdict 统一给。
+  const locator = (arg && arg.locator) || {};
+  const budgetMs = arg && typeof arg.budgetMs === 'number' ? Math.max(0, arg.budgetMs) : 0;
+  const intervalMs = arg && typeof arg.intervalMs === 'number' ? Math.max(20, arg.intervalMs) : 60;
+  const startedAt = Date.now();
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
+  function nameOf(node) {
+    const pick = (v) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+    const aria = pick(node.getAttribute && node.getAttribute('aria-label'));
+    if (aria) return aria.slice(0, 200);
+    const tag = String(node.tagName || '').toLowerCase();
+    const text = pick(tag === 'input' || tag === 'textarea' ? '' : node.innerText || node.textContent);
+    if (text) return text.slice(0, 200);
+    const placeholder = pick(node.getAttribute && node.getAttribute('placeholder'));
+    if (placeholder) return placeholder.slice(0, 200);
+    return pick(tag === 'input' || tag === 'textarea' ? node.value : '').slice(0, 200);
+  }
+  function deepElementFromPoint(x, y) {
+    let root = document;
+    let hit = null;
+    for (let d = 0; d < 8 && root && typeof root.elementFromPoint === 'function'; d += 1) {
+      const cand = root.elementFromPoint(x, y);
+      if (!cand || cand === hit) break;
+      hit = cand;
+      if (!cand.shadowRoot) break;
+      root = cand.shadowRoot;
+    }
+    return hit;
+  }
+  function describeNode(node) {
+    if (!node || node.nodeType !== 1) return '';
+    const tag = String(node.tagName || '').toLowerCase();
+    const id = node.id ? '#' + String(node.id).slice(0, 40) : '';
+    const raw = node.getAttribute ? String(node.getAttribute('class') || '') : '';
+    const cls = raw ? '.' + raw.trim().split(/\s+/).slice(0, 2).join('.') : '';
+    const label =
+      (node.getAttribute && (node.getAttribute('aria-label') || node.getAttribute('title'))) ||
+      (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 30);
+    return '<' + tag + id + cls + '>' + (label ? '「' + label + '」' : '');
+  }
+  function facts() {
+    let el = null;
+    try {
+      el = resolvePierced(locator.cssPath);
+    } catch (e) {
+      return { found: false, name: '', covered: false, coveredBy: '', visible: false, disabled: false, centerInViewport: false };
+    }
+    if (!el) {
+      return { found: false, name: '', covered: false, coveredBy: '', visible: false, disabled: false, centerInViewport: false };
+    }
+    const rect = el.getBoundingClientRect();
+    let cs = null;
+    try {
+      cs = getComputedStyle(el);
+    } catch (e) {
+      cs = null;
+    }
+    const visible =
+      !!rect &&
+      rect.width > 0 &&
+      rect.height > 0 &&
+      (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden' && cs.visibility !== 'collapse' && Number(cs.opacity) !== 0));
+    const disabled = el.disabled === true || (el.getAttribute && el.getAttribute('aria-disabled') === 'true');
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const centerInViewport = cx >= 0 && cy >= 0 && cx <= window.innerWidth && cy <= window.innerHeight;
+    let covered = false;
+    let coveredBy = '';
+    if (visible && centerInViewport) {
+      let hit = null;
+      try {
+        hit = deepElementFromPoint(cx, cy);
+      } catch (e) {
+        hit = null;
+      }
+      if (hit && hit !== el && !(typeof el.contains === 'function' && el.contains(hit))) {
+        covered = true;
+        coveredBy = describeNode(hit);
+      }
+    }
+    return { found: true, name: nameOf(el), covered, coveredBy, visible, disabled, centerInViewport };
+  }
+  return new Promise((resolve) => {
+    let timer = null;
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearInterval(timer);
+      resolve(value);
+    };
+    const tick = () => {
+      const f = facts();
+      const ready = f.found && f.visible && !f.disabled && f.centerInViewport && !f.covered;
+      if (ready || Date.now() - startedAt >= budgetMs) {
+        finish({ ...f, elapsedMs: Date.now() - startedAt });
+      }
+    };
+    timer = setInterval(tick, intervalMs);
+    tick();
+  });
 }

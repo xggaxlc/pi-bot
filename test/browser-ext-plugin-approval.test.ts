@@ -39,7 +39,15 @@ test('approval classification: click/fill/select/navigate/upload/close -> extens
       throw new Error('capabilityOf 不应调用 whoIs');
     },
   } as never);
-  for (const tool of ['browser_click', 'browser_fill', 'browser_select', 'browser_navigate', 'browser_upload', 'browser_close']) {
+  for (const tool of [
+    'browser_click',
+    'browser_fill',
+    'browser_select',
+    'browser_act',
+    'browser_navigate',
+    'browser_upload',
+    'browser_close',
+  ]) {
     const cap = approvals.capabilityOf(
       tool,
       { uid: 'e3', url: 'http://example.test/', filePath: 'a/b-report.pdf', tabId: 42 },
@@ -54,7 +62,28 @@ test('approval classification: click/fill/select/navigate/upload/close -> extens
   }
   const closeWithoutTab = approvals.capabilityOf('browser_close', {}, dataDir, dataDir, []);
   assert.match(closeWithoutTab.reason, /本对话工作标签页/);
-  for (const tool of ['browser_snapshot', 'browser_find', 'browser_read', 'browser_scroll', 'browser_screenshot']) {
+  // 批量操作：审批文案要看得出这批要做什么，不能折叠成一句没信息的话。
+  const act = approvals.capabilityOf(
+    'browser_act',
+    {
+      steps: [
+        { action: 'click', uid: 'e1' },
+        { action: 'fill', uid: 'e2', text: 'a' },
+        { action: 'fill', uid: 'e3', text: 'b' },
+        { action: 'select', uid: 'e4', label: '美国' },
+        { action: 'press', key: 'Enter' },
+        { action: 'wait', condition: 'networkIdle' },
+      ],
+    },
+    dataDir,
+    dataDir,
+    [],
+  );
+  assert.equal(act.capability, 'extension.tool.write');
+  assert.match(act.reason, /批量操作 6 步/);
+  assert.match(act.reason, /点击、填写×2、选择、按键、等待/);
+
+  for (const tool of ['browser_snapshot', 'browser_find', 'browser_read', 'browser_scroll', 'browser_screenshot', 'browser_wait']) {
     const cap = approvals.capabilityOf(tool, {}, dataDir, dataDir, []);
     assert.equal(cap.capability, undefined, `${tool} 只读应直接放行`);
   }
@@ -73,10 +102,11 @@ test('plugin: without relay service, tools fail with a clear message', async () 
   assert.match(textOf(result), /浏览器扩展服务未启用/);
 });
 
-test('plugin r18: registers eleven browser tools and browser_close uses its prompt file', () => {
+test('plugin r19: registers thirteen browser tools and browser_close uses its prompt file', () => {
   const plugin = createBrowserExtPlugin({} as never);
   const names = plugin.tools!.map((t) => t.name).sort();
   assert.deepEqual(names, [
+    'browser_act',
     'browser_click',
     'browser_close',
     'browser_fill',
@@ -88,6 +118,7 @@ test('plugin r18: registers eleven browser tools and browser_close uses its prom
     'browser_select',
     'browser_snapshot',
     'browser_upload',
+    'browser_wait',
   ]);
   const close = plugin.tools!.find((t) => t.name === 'browser_close')!;
   assert.equal(close.description, renderPrompt('tools/browser_close'));
@@ -746,4 +777,156 @@ test('plugin r18: browser_select forwards selector and reports native/custom out
   assert.equal(badIndex.isError, true);
   assert.match(textOf(badIndex), /从 0 开始的整数/);
   assert.equal(calls.length, 4, '无效参数不应下发扩展');
+});
+
+test('plugin r19: browser_wait 回执说明为什么停，超时把当前状态一起带回', async () => {
+  const calls: Array<{ tool: string; params?: Record<string, unknown>; timeoutMs?: number }> = [];
+  let result: Record<string, unknown> = {
+    condition: 'networkIdle',
+    reason: 'idle',
+    elapsedMs: 3520,
+    timeoutMs: 5000,
+    idleMs: 500,
+    detail: '',
+    state: { trackingAvailable: true, inflight: 0, quietMs: 520, pending: [] },
+    url: 'https://x.test/',
+  };
+  const services = {
+    browserExtCall: async (input: { tool: string; params?: Record<string, unknown>; timeoutMs?: number }) => {
+      calls.push(input);
+      return { ok: true as const, assetId: 'asset_test', label: '测试资产', result };
+    },
+  };
+  const plugin = createBrowserExtPlugin(services as never);
+  const wait = plugin.tools!.find((t) => t.name === 'browser_wait')!;
+  const api = { conversationId: 'dm:x' } as never;
+
+  const ok = await wait.execute({ condition: 'networkIdle', timeoutMs: 6000 }, api, {} as never);
+  assert.equal(ok.isError, undefined, textOf(ok));
+  assert.match(textOf(ok), /网络空闲（networkIdle）/);
+  assert.match(textOf(ok), /耗时 3520ms/);
+  assert.equal(calls[0]!.params!.condition, 'networkIdle');
+  assert.ok((calls[0]!.timeoutMs ?? 0) > 6000, '中继超时要按这次等待的上限放宽，不能被默认 30s 掐断');
+
+  result = {
+    condition: 'networkIdle',
+    reason: 'timeout',
+    elapsedMs: 5000,
+    timeoutMs: 5000,
+    idleMs: 500,
+    detail: '还有 2 个请求没结束：/api/a（已 4800ms）',
+    state: {
+      trackingAvailable: true,
+      inflight: 2,
+      quietMs: 0,
+      pending: [{ url: 'https://x.test/api/a', method: 'GET', ageMs: 4800 }],
+    },
+  };
+  const timedOut = await wait.execute({ condition: 'networkIdle' }, api, {} as never);
+  assert.equal(timedOut.isError, true);
+  assert.match(textOf(timedOut), /等待超时/);
+  assert.match(textOf(timedOut), /还有 2 个请求没结束/);
+  assert.match(textOf(timedOut), /调大 timeoutMs/);
+
+  const before = calls.length;
+  const missing = await wait.execute({ condition: 'elementReady' }, api, {} as never);
+  assert.equal(missing.isError, true);
+  assert.match(textOf(missing), /需要 uid/);
+  const bad = await wait.execute({ condition: 'idle' }, api, {} as never);
+  assert.equal(bad.isError, true);
+  assert.match(textOf(bad), /load \/ networkIdle/);
+  assert.equal(calls.length, before, '参数不合法时不发命令');
+});
+
+test('plugin r19: browser_act 逐步回执、失败定位与 stopOnError:false', async () => {
+  const calls: Array<{ tool: string; params?: Record<string, unknown>; timeoutMs?: number }> = [];
+  let result: Record<string, unknown> = {};
+  const services = {
+    browserExtCall: async (input: { tool: string; params?: Record<string, unknown>; timeoutMs?: number }) => {
+      calls.push(input);
+      return { ok: true as const, assetId: 'asset_test', label: '测试资产', result };
+    },
+  };
+  const plugin = createBrowserExtPlugin(services as never);
+  const act = plugin.tools!.find((t) => t.name === 'browser_act')!;
+  const api = { conversationId: 'dm:x' } as never;
+  const steps = [
+    { action: 'click', uid: 'e1g1' },
+    { action: 'fill', uid: 'e2g1', text: '张三' },
+    { action: 'select', uid: 'e3g1', label: '美国' },
+    { action: 'fill', uid: 'e4g1', text: '必填' },
+    { action: 'press', key: 'Enter' },
+    { action: 'wait', condition: 'networkIdle' },
+  ];
+
+  result = {
+    steps: [
+      { index: 1, action: 'click', ok: true, summary: '已点击 e1g1（可见文本有变化）' },
+      { index: 2, action: 'fill', ok: true, summary: '已填写 e2g1（2 字符）' },
+      { index: 3, action: 'select', ok: true, summary: '已选中「美国」' },
+      { index: 4, action: 'fill', ok: true, summary: '已填写 e4g1（2 字符）' },
+      { index: 5, action: 'press', ok: true, summary: '已按下 Enter' },
+      { index: 6, action: 'wait', ok: true, summary: '等待结束：networkIdle（860ms，idle）' },
+    ],
+    planned: 6,
+    completed: 6,
+    failed: null,
+    stopOnError: true,
+    navigatedUrl: '',
+    url: 'https://x.test/',
+  };
+  const allOk = await act.execute({ steps }, api, {} as never);
+  assert.equal(allOk.isError, undefined, textOf(allOk));
+  assert.match(textOf(allOk), /批量操作 6 步：全部完成（6 步）/);
+  assert.match(textOf(allOk), /1\. 已点击 e1g1（可见文本有变化）/);
+  assert.match(textOf(allOk), /6\. 等待结束：networkIdle（860ms，idle）/);
+  assert.equal(calls[0]!.params!.stopOnError, true);
+  assert.ok((calls[0]!.timeoutMs ?? 0) > 30_000, '一批多步要按步数放宽中继超时');
+
+  result = {
+    steps: [
+      { index: 1, action: 'click', ok: true, summary: '已点击 e1g1（未检测到变化）' },
+      { index: 2, action: 'fill', ok: true, summary: '已填写 e2g1（2 字符）' },
+      { index: 3, action: 'select', ok: true, summary: '已选中「美国」' },
+      {
+        index: 4,
+        action: 'fill',
+        ok: false,
+        code: 'not_settable',
+        errorClass: 'not_committed',
+        message: '元素 e4g1 不可填写：它不是可填写的输入框，或已禁用/只读。',
+        advice: '下拉只高亮没提交：改用键盘方向键/回车确认，或先 browser_click 展开再点选项。',
+      },
+    ],
+    planned: 6,
+    completed: 3,
+    stopOnError: false,
+    navigatedUrl: '',
+    failed: {
+      index: 4,
+      action: 'fill',
+      errorClass: 'not_committed',
+      message: '元素 e4g1 不可填写：它不是可填写的输入框，或已禁用/只读。',
+      advice: '下拉只高亮没提交：改用键盘方向键/回车确认，或先 browser_click 展开再点选项。',
+    },
+    url: 'https://x.test/',
+  };
+  const partial = await act.execute({ steps, stopOnError: false }, api, {} as never);
+  assert.equal(partial.isError, true);
+  assert.match(textOf(partial), /完成 3 步，第 4 步（填写）失败/);
+  assert.match(textOf(partial), /4\. 失败（填写）：元素 e4g1 不可填写/);
+  assert.match(textOf(partial), /错误分类：只高亮未提交/);
+  assert.match(textOf(partial), /建议：/);
+  assert.equal(calls[1]!.params!.stopOnError, false);
+
+  const empty = await act.execute({ steps: [] }, api, {} as never);
+  assert.equal(empty.isError, true);
+  assert.match(textOf(empty), /至少 1 步/);
+  const tooMany = await act.execute(
+    { steps: Array.from({ length: 21 }, () => ({ action: 'press', key: 'Tab' })) },
+    api,
+    {} as never,
+  );
+  assert.equal(tooMany.isError, true);
+  assert.match(textOf(tooMany), /最多 20 步/);
 });
