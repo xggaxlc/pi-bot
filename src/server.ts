@@ -412,7 +412,7 @@ const desktopService = new DesktopService();
 registerDesktop(app, desktopService);
 
 // 浏览器扩展：配对 token 铸造 / 状态查询（HTTP 面）；WS 中继在 listen 后 attach 到同一台 http server。
-registerBrowserExt(app, { relay: platform.browserExt });
+registerBrowserExt(app, { relay: platform.browserExt, tunnels: platform.browserExt.tunnels });
 
 // /api/security 属于设置屏，随 registerSettings 注册（src/routes/settings.ts）
 
@@ -698,6 +698,7 @@ let browserExtWsClose: (() => Promise<void>) | undefined;
 if (!process.env.PI_BOT_NO_SERVE) {
   const httpServer = serve({ fetch: app.fetch, port }, () => {
     log.info(`listening on http://localhost:${port} (data: ${PATHS.data})`);
+    void platform.browserExt.tunnels?.start().catch((err) => log.warn('start browser-ext tunnels failed', err));
   });
   // Allow 500 MB streaming uploads over slower/remote links without Node's default 5-minute requestTimeout
   // cutting off `/api/bots/:id/uploads/stage`, while preserving the 5-minute body timeout for every other route.

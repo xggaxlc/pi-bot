@@ -430,7 +430,7 @@ export class Platform {
     this.waitingConversations.clear();
     this.publishedBotStatuses.clear();
     await this.backgroundJobs.stopAllOnShutdown();
-    this.environmentsPool.closeAll();
+    this.environmentsPool.closeAll(); await this.browserExt.tunnels?.stop();
     this.scheduler.stop();
     this.followUps.stop();
     await this.webhooks.stop();
