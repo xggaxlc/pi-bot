@@ -250,6 +250,9 @@ test('BackgroundJobsPanel 展开态：展示输出尾部与操作按钮', async 
   assert.ok(html.includes('data-bg-jobs-list'));
   assert.ok(html.includes('PASS test/foo.test.ts'));
   assert.ok(html.includes('4.0 KB'));
+  const secondaryTag = /<p[^>]*data-bg-job-secondary="bg_1111aaaa"[^>]*>/.exec(html)?.[0] ?? '';
+  assert.ok(secondaryTag, '展开行次行必须标记，便于断言全文入口');
+  assert.ok(secondaryTag.includes('title="PASS test/foo.test.ts"'), '次行被截断时悬停要能看到全文');
 });
 
 test('BackgroundJobsSection：工作台同时展示运行中与近期已结束记录', async () => {
@@ -393,6 +396,10 @@ test('BackgroundJobLogModal SSR 渲染与 handleBgJob SSE 状态更新', async (
   assert.ok(modalHtml.includes('全量回归测试'));
   assert.ok(modalHtml.includes('运行中'));
   assert.ok(modalHtml.includes('npm test'));
+  assert.ok(/<div[^>]*data-bg-job-command[^>]*>/.test(modalHtml), '日志弹窗必须标记命令区');
+  assert.ok(modalHtml.includes('复制命令'), '命令区复用工具面板样式，带复制命令');
+  assert.ok(modalHtml.includes('输出结果'), '输出区有独立小节标题');
+  assert.ok(modalHtml.includes('复制输出'), '输出区提供复制输出');
   assert.ok(modalHtml.includes('PASS test/foo.test.ts'));
   assert.ok(modalHtml.includes('终止'));
   assert.equal(modalHtml.includes('data-bg-job-session-row'), false, 'shell 任务没有 sessionId 行');
