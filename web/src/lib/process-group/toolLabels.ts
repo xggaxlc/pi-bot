@@ -39,6 +39,9 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   browser_navigate: '打开网页',
   browser_close: '关闭网页标签',
   browser_screenshot: '截图网页',
+  browser_network: '查看网络请求',
+  browser_network_detail: '查看请求详情',
+  browser_har: '导出 HAR',
   // 记忆与历史
   memory: '读写记忆',
   memory_files: '读写记忆文件',

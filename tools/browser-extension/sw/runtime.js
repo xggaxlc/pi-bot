@@ -85,23 +85,14 @@ async function getLocator(tabId, uid) {
   throw extError('stale_uid', `uid ${uid} 已失效或不存在（页面可能已导航），请重新取快照。`);
 }
 
+// 调试图会话（sw/cdp.js 引用计数）：同一个标签页只 attach 一次，最后一个使用者释放时才 detach。
+// 这样抓包常驻 attach 期间，点击/填写/截图只是复用同一个会话，不再反复 attach/detach。
 async function attachDebugger(tabId) {
-  try {
-    await chrome.debugger.attach({ tabId }, '1.3');
-  } catch (e) {
-    const msg = e && e.message ? e.message : String(e);
-    if (!/already attached/i.test(msg)) {
-      throw extError('debugger_attach_failed', `无法接管调试通道（${msg}）。若浏览器弹出调试提示请点允许后重试。`);
-    }
-  }
+  await cdpAcquire(tabId, CDP_OWNER_INPUT);
 }
 
 async function detachDebugger(tabId) {
-  try {
-    await chrome.debugger.detach({ tabId });
-  } catch {
-    // ignore
-  }
+  await cdpRelease(tabId, CDP_OWNER_INPUT);
 }
 
 async function dispatchClick(tabId, x, y) {

@@ -1,11 +1,9 @@
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { arr, bool, num, obj, opt, str } from '@earendil-works/pi-schema';
-import { conversationKey } from '../domain/conversation-id.js';
 import { renderPrompt } from '../prompts/render.js';
 import type { PluginServices } from '../runtime/services.js';
 import { wrapExternal } from '../security/external-content.js';
 import { prepareBrowserUploadFile } from '../runtime/browser-ext-upload.js';
-import { BROWSER_EXT_CODE_EXTENSION_ERROR } from '../runtime/browser-ext-relay.js';
 import {
   MAX_PAGE_TEXT_CHARS,
   asRecord,
@@ -20,50 +18,18 @@ import {
   formatWaitResult,
   oneLine,
 } from './browser-ext-format.js';
+import { assetIdParam, callBrowser, tabIdParam } from './browser-ext-kit.js';
+import { createBrowserExtNetworkTools } from './browser-ext-net.js';
 
 /**
- * 浏览器扩展工具：Bot 的一次调用 = 给扩展下发一条单步命令（snapshot/click/fill/upload/read/scroll/navigate/screenshot/close）。
+ * 浏览器扩展工具：Bot 的一次调用 = 给扩展下发一条单步命令（snapshot/click/fill/upload/read/scroll/navigate/screenshot/close/wait/act/network/networkDetail/har）。
  * 没有批量原语——Bot 自己凭一次快照的 uid 组合单步。写操作（click/fill/navigate/upload/close）的审批不在这里拦，
  * 走平台既有 `beforeTool` 审批链（见 `approvals.ts` 的分类）；只读类直接执行。
  *
  * 页面回来的文本一律经 `wrapExternal` 包裹后进上下文，且结果只回摘要/片段，不回整页。
  */
 
-type ToolApi = Parameters<Parameters<typeof defineTool>[0]['execute']>[1];
-
-async function callBrowser(
-  services: PluginServices,
-  api: ToolApi,
-  tool: string,
-  params: Record<string, unknown>,
-  options?: { timeoutMs?: number },
-): Promise<{ ok: true; result: Record<string, unknown> } | { ok: false; message: string }> {
-  if (!services.browserExtCall) return { ok: false, message: '浏览器扩展服务未启用。' };
-  const res = await services.browserExtCall({
-    conversationId: conversationKey(api.conversationId),
-    tool,
-    params,
-    ...(options?.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
-  });
-  if (!res.ok) {
-    return {
-      ok: false,
-      message: res.code === BROWSER_EXT_CODE_EXTENSION_ERROR ? `浏览器扩展执行失败：${res.message}` : res.message,
-    };
-  }
-  return { ok: true, result: { ...asRecord(res.result), _assetId: res.assetId, _assetLabel: res.label } };
-}
-
-
 export function createBrowserExtPlugin(services: PluginServices) {
-  const tabIdParam = opt(num({ description: '可选。标签页 ID；省略时用本对话的工作标签页。' }));
-  const assetIdParam = opt(
-    str({
-      description:
-        '可选。浏览器名称或资产 ID；留空且只有一个已连接浏览器时直接用它。多个浏览器连接时用名称指定（见快照里的「浏览器名称」或报错列出的名字）。',
-    }),
-  );
-
   const snapshotTool = defineTool({
     name: 'browser_snapshot',
     deferred: true,
@@ -522,6 +488,7 @@ export function createBrowserExtPlugin(services: PluginServices) {
       navigateTool,
       closeTool,
       screenshotTool,
+      ...createBrowserExtNetworkTools(services),
     ],
   });
 }
