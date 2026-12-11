@@ -2,7 +2,7 @@
  * 浏览器扩展中继：WS 接入、资产路由、命令下发与回执等待。
  *
  * 职责边界：只管「哪条已连接资产、命令怎么送达、回执怎么回来」，不管 token
- * 铸造校验（browser-ext-tokens.ts）、不读平台文件（browser-ext-upload.ts）、
+ * 签发与校验（browser-ext-tokens.ts）、不读平台文件（browser-ext-upload.ts）、
  * 不拼工具文案（plugins/browser-ext.ts）。scope/botLabel 的平台注入与模型值
  * 剤除只在本文件 call() 的 wireParams 组装处发生（单点），见 BrowserExtCallOptions。
  */
@@ -11,17 +11,11 @@ import type { Duplex } from 'node:stream';
 import { randomBytes } from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { createLogger } from '../log.js';
-import {
-  BrowserExtTokenStore,
-  BROWSER_EXT_PAIRING_TTL_MS,
-  type BrowserExtPairingState,
-} from './browser-ext-tokens.js';
-import type { BrowserExtTunnelManager } from './browser-ext-tunnels.js';
+import { BrowserExtTokenStore, BROWSER_EXT_WS_PATH } from './browser-ext-tokens.js';
 
 const log = createLogger('browser-ext-relay');
 
-/** 扩展 WebSocket 端点（仿 `/api/desktop/ws` 的挂法，但鉴权走配对 token 而不是登录 Cookie）。 */
-export const BROWSER_EXT_WS_PATH = '/api/ext/ws';
+export { BROWSER_EXT_WS_PATH };
 
 /** 一条命令等扩展回执的上限；超时报人话让 Bot 重取快照，而不是无限等。 */
 export const BROWSER_EXT_COMMAND_TIMEOUT_MS = 30_000;
@@ -46,18 +40,6 @@ export interface BrowserExtAssetStatus {
   createdAt: number;
   lastSeenAt: number;
   revoked: boolean;
-  /** 远程资产绑定机器；本机资产不带该字段。 */
-  machineId?: string;
-  /** 远程资产标签。 */
-  tag?: string;
-  /** 远程资产启用状态；本机资产不带该字段。 */
-  enabled?: boolean;
-  /** 远程资产配对状态；本机资产不带该字段。 */
-  pairingState?: BrowserExtPairingState;
-  /** 平台分配的远程映射端口（目标机 loopback）。 */
-  tunnelPort?: number;
-  /** 最近一次隧道/配对错误（用户可读）。 */
-  lastError?: string;
 }
 
 export interface BrowserExtStatus {
@@ -75,7 +57,7 @@ export interface BrowserExtCallOptions {
 }
 
 export interface BrowserExtRelayOptions {
-  /** 配对 token 落盘文件（`PATHS.browserExtTokens`）。只存哈希。 */
+  /** 资产 token 落盘文件（`PATHS.browserExtTokens`）。只存哈希。 */
   tokensFile: string;
   commandTimeoutMs?: number;
   now?: () => number;
@@ -118,18 +100,6 @@ function rejectUpgrade(socket: Duplex, status: number, statusText: string, body:
   socket.destroy();
 }
 
-function hostParts(hostHeader: string | undefined): { hostname?: string; port?: number } {
-  const raw = (hostHeader ?? '').trim();
-  if (!raw) return {};
-  try {
-    const url = new URL(`http://${raw}`);
-    const hostname = url.hostname.replace(/^\[|\]$/g, '');
-    return { hostname, port: url.port ? Number(url.port) : 80 };
-  } catch {
-    return {};
-  }
-}
-
 /**
  * 浏览器扩展中继：一个浏览器资产至多一个活跃扩展连接（新连顶掉旧连），
  * 工具调用按资产路由下发 JSON 命令并等回执；调用方 Bot 不再被绑定限制，
@@ -142,8 +112,6 @@ function hostParts(hostHeader: string | undefined): { hostname?: string; port?: 
  */
 export class BrowserExtRelay {
   readonly tokens: BrowserExtTokenStore;
-  /** 远程浏览器隧道管理器；由 platform-wiring 注入，本机资产不依赖。 */
-  tunnels?: BrowserExtTunnelManager;
   private readonly commandTimeoutMs: number;
   private readonly now: () => number;
   private readonly connections = new Map<string, BrowserExtConnection>();
@@ -156,29 +124,9 @@ export class BrowserExtRelay {
     this.now = options.now ?? (() => Date.now());
   }
 
-  mintAsset(label?: string): { token: string; assetId: string; label: string } {
-    return this.tokens.mintAsset(label);
-  }
-
-  mintPairing(label?: string, ttlMs: number = BROWSER_EXT_PAIRING_TTL_MS): { token: string; assetId: string; label: string; expiresAt: number } {
-    return this.tokens.mintPairing(label, ttlMs);
-  }
-
-  /** 同一浏览器重配：按旧 token 哈希复用本机资产记录并轮换 token。 */
-  reusePairingAsset(
-    previousToken: string,
-    previousAssetId?: string,
-    ttlMs: number = BROWSER_EXT_PAIRING_TTL_MS,
-  ): { token: string; assetId: string; label: string; expiresAt: number } | undefined {
-    return this.tokens.reusePairingAsset(previousToken, previousAssetId, ttlMs);
-  }
-
-  /** 为预建的远程资产铸造一次性配对 token（绑定既有 assetId，不新建资产）。 */
-  mintPairingForAsset(
-    assetId: string,
-    ttlMs: number = BROWSER_EXT_PAIRING_TTL_MS,
-  ): { token: string; assetId: string; label: string; expiresAt: number } | undefined {
-    return this.tokens.mintPairingForAsset(assetId, ttlMs);
+  /** 弹窗登录换令牌：按扩展 instanceId 复用未撤销资产并轮换 token，或新建「扩展登录」资产。 */
+  issueBrowserLoginToken(instanceId: string): { token: string; assetId: string; label: string } {
+    return this.tokens.issueForInstance(instanceId);
   }
 
   /** 断开指定资产的扩展连接（停用/删除/撤销时用）；返回是否有活动连接。 */
@@ -193,12 +141,6 @@ export class BrowserExtRelay {
       // ignore
     }
     return true;
-  }
-
-  /** 删除资产：断开现有连接并移除记录（旧 token 随之失效）。 */
-  forgetAsset(assetId: string): boolean {
-    this.disconnectAsset(assetId, '该浏览器资产已删除，连接已断开。');
-    return this.tokens.delete(assetId);
   }
 
   /** 撤销资产：token 立即失效，现有连接同步断开。 */
@@ -220,12 +162,6 @@ export class BrowserExtRelay {
         createdAt: a.createdAt,
         lastSeenAt: a.lastSeenAt,
         revoked: a.revokedAt != null,
-        ...(a.machineId != null ? { machineId: a.machineId } : {}),
-        ...(a.tag != null ? { tag: a.tag } : {}),
-        ...(a.machineId != null ? { enabled: a.enabled !== false } : {}),
-        ...(a.pairingState != null ? { pairingState: a.pairingState } : {}),
-        ...(a.tunnelPort != null ? { tunnelPort: a.tunnelPort } : {}),
-        ...(a.lastError != null ? { lastError: a.lastError } : {}),
       };
     });
     return { assets };
@@ -256,7 +192,7 @@ export class BrowserExtRelay {
           code: BROWSER_EXT_CODE_ASSET_NOT_CONNECTED,
           message: open.length
             ? `浏览器资产 ${wanted} 未连接（当前已连接：${this.describeAssets(open)}）。`
-            : `浏览器资产 ${wanted} 未连接，且当前没有任何浏览器资产在线。请在平台网页点「连接此浏览器」完成配对。`,
+            : `浏览器资产 ${wanted} 未连接，且当前没有任何浏览器资产在线。请在浏览器扩展弹窗里登录 pi-bot。`,
         };
       }
     } else {
@@ -265,7 +201,7 @@ export class BrowserExtRelay {
         return {
           ok: false,
           code: BROWSER_EXT_CODE_NOT_CONNECTED,
-          message: '浏览器扩展未连接：请在平台网页里点「连接此浏览器」完成配对（或打开扩展弹窗确认已连接），然后重试。',
+          message: '浏览器扩展未连接：请打开扩展弹窗，填 pi-bot 地址和登录密码连接，然后重试。',
         };
       }
       if (open.length > 1) {
@@ -330,18 +266,11 @@ export class BrowserExtRelay {
       if (url.pathname !== BROWSER_EXT_WS_PATH) return;
 
       const token = url.searchParams.get('token') ?? '';
-      const { hostname, port: hostPort } = hostParts(req.headers.host);
-      const remoteAddress = (socket as Duplex & { remoteAddress?: string }).remoteAddress;
-      const verdict = this.tokens.verify(token, { hostname, hostPort, remoteAddress });
+      const verdict = this.tokens.verify(token);
       if (!verdict.ok) {
-        const status =
-          verdict.code === 'revoked' || verdict.code === 'disabled' || verdict.code === 'port_mismatch'
-            ? 403
-            : verdict.code === 'tunnel_not_ready'
-              ? 503
-              : 401;
+        const status = verdict.code === 'revoked' ? 403 : 401;
         log.warn(`rejected browser-ext WebSocket upgrade (${verdict.code})`);
-        rejectUpgrade(socket, status, status === 401 ? 'Unauthorized' : status === 503 ? 'Service Unavailable' : 'Forbidden', {
+        rejectUpgrade(socket, status, status === 401 ? 'Unauthorized' : 'Forbidden', {
           error: verdict.message,
           code: verdict.code,
         });
@@ -363,7 +292,6 @@ export class BrowserExtRelay {
   }
 
   async close(): Promise<void> {
-    await this.tunnels?.stop();
     for (const conn of this.connections.values()) {
       this.failPending(conn, 'disconnected', '浏览器扩展连接已断开（服务正在关闭）。');
       try {

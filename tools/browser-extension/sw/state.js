@@ -9,13 +9,13 @@ const SESSION_WORK_TAB_KEY = 'pibot:workTab';
 const SESSION_WORK_TABS_KEY = 'pibot:workTabs';
 const SESSION_SCOPE_GROUPS_KEY = 'pibot:scopeGroups';
 const NO_WORK_TAB_MESSAGE =
-  '还没有工作标签页：先用 browser_navigate 打开网址（会自动新建工作标签页），或在扩展弹窗点「接管当前标签页」。';
+  '还没有工作标签页：直接用 browser_navigate 打开网址即可（扩展会自动为本对话新建工作标签页并归组）。';
 const uidmapKey = (tabId) => `pibot:uidmap:${tabId}`;
 const consoleKey = (tabId) => `pibot:console:${tabId}`;
+const LOCAL_SERVER_URL_KEY = 'pibot:serverUrl';
 const LOCAL_WS_URL_KEY = 'pibot:wsUrl';
 const LOCAL_TOKEN_KEY = 'pibot:token';
-const LOCAL_ASSET_ID_KEY = 'pibot:assetId';
-const LOCAL_CURSOR_FX_KEY = 'pibot:cursorFx';
+const LOCAL_INSTANCE_ID_KEY = 'pibot:instanceId';
 
 // ------------------------------------------------------------------ helpers
 
@@ -32,6 +32,5 @@ const lastCursorPos = new Map();
 let ws = null;
 let reconnectTimer = null;
 let reconnectAttempt = 0;
-let manualDisconnect = false;
 let confirmedAssetId = '';
 let confirmedLabel = '';

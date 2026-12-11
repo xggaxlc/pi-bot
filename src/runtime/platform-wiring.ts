@@ -19,9 +19,8 @@ import { AppThread, type ThreadDoc } from '../domain/docs.js';
 import type { EnvironmentsPool } from './environments-pool.js';
 import type { EventBus } from './events.js';
 import { BackgroundJobService } from './background-jobs.js';
-import { DEFAULTS, PATHS } from '../config.js';
+import { PATHS } from '../config.js';
 import { BrowserExtRelay } from './browser-ext-relay.js';
-import { BrowserExtTunnelManager } from './browser-ext-tunnels.js';
 import { FollowUpService, toFollowUpView } from './followups.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 import { createLiveView, type LiveStateView, type ThreadEntry } from './live-view.js';
@@ -367,10 +366,6 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     },
   });
   const browserExt = new BrowserExtRelay({ tokensFile: PATHS.browserExtTokens });
-  browserExt.tunnels = new BrowserExtTunnelManager({
-    tokens: browserExt.tokens,
-    platformPort: DEFAULTS.port,
-  });
   const webhooks = new WebhookInboxService({
     db: host.db,
     store: host.store,

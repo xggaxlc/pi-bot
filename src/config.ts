@@ -73,7 +73,7 @@ export const PATHS = {
   secrets: path.join(DATA_DIR, 'secrets'),
   /** Redacted streaming logs of managed background shell jobs. */
   bgJobs: path.join(DATA_DIR, 'bg-jobs'),
-  /** 浏览器扩展配对 token（只存哈希，明文只在铸造时返回一次）。 */
+  /** 浏览器扩展资产 token（只存哈希，明文只在签发时返回一次）。 */
   browserExtTokens: path.join(DATA_DIR, 'browser-ext-tokens.json'),
 } as const;
 

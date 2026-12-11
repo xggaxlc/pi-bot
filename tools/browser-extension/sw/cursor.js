@@ -1,4 +1,4 @@
-// // 光标动画：页面绘制函数（箭头/圆环/高亮）+ SW 侧驱动（移动、收尾清理、开关读取）。
+// // 光标动画：页面绘制函数（箭头/圆环/高亮）+ SW 侧驱动（移动、收尾清理）。
 // 依赖（调用时）：runtime 的 runInPage、task 的 sleepCancellable/throwIfCancelled、state 的 lastCursorPos。
 
 function pibextCursorMovePage(arg) {
@@ -79,18 +79,8 @@ function pibextCursorCleanupPage(arg) {
 
 // ------------------------------------------------------------------ task state / stop
 
-async function cursorFxEnabled() {
-  try {
-    const s = await chrome.storage.local.get(LOCAL_CURSOR_FX_KEY);
-    return s[LOCAL_CURSOR_FX_KEY] !== false;
-  } catch {
-    return true;
-  }
-}
-
 async function moveCursorFx(tabId, frameId, loc) {
   if (!loc || typeof loc.x !== 'number' || typeof loc.y !== 'number') return;
-  if (!(await cursorFxEnabled())) return;
   throwIfCancelled(currentTask);
   const key = `${tabId}:${typeof frameId === 'number' ? frameId : 0}`;
   const vw = loc.viewport && typeof loc.viewport.width === 'number' ? loc.viewport.width : 800;
@@ -111,7 +101,6 @@ async function moveCursorFx(tabId, frameId, loc) {
 
 async function highlightFx(tabId, frameId, loc) {
   if (!loc || typeof loc.x !== 'number' || typeof loc.y !== 'number') return;
-  if (!(await cursorFxEnabled())) return;
   try {
     await runInPage(tabId, pibextCursorFxPage, { x: loc.x, y: loc.y }, frameId);
   } catch {

@@ -1,21 +1,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, Globe, Loader2, Plus, RefreshCw, Server, Trash2 } from 'lucide-react';
+import { AlertCircle, Globe, Loader2 } from 'lucide-react';
 import { api } from '../../lib/api/client';
-import { useI18n } from '../../lib/i18n';
-import { Select } from '../../ui/Select';
+import { formatShortDateTime, useI18n } from '../../lib/i18n';
 import { BrowserExtensionPackageCard } from './BrowserExtensionPackageCard';
-import { DisconnectedCleanupSection, ManualConnectionSection, badgeBase, badgeTone, btnClass, isManualSectionCollapsed } from './BrowserPairingSections';
 
 /**
- * 设置 → 浏览器 页：安装扩展、连接本机浏览器、管理远程浏览器。
+ * 设置 → 浏览器：安装包下载 + 已连接浏览器资产管理。
  *
- * 资产/token 绑浏览器资产（不绑单个 Bot）：一键配对把一次性配对凭证发给扩展，
- * 手动 token 只服务本机未绑定配对路径。远程浏览器资产额外绑定一台已登记的远程
- * 机器，由平台建立 SSH 反向隧道后再从目标机完成配对。
+ * 连接入口只有扩展弹窗里的「登录 pi-bot」（地址 + 登录密码）；本页不再签发 token，
+ * 只展示全部未撤销资产（label、连接状态、上次连接时间），支持撤销与清理未连接记录。
  */
-
-type TunnelStatus = 'disabled' | 'connecting' | 'established' | 'failed';
-type PairingState = 'pending' | 'pairing' | 'paired' | 'failed';
 
 interface BrowserAsset {
   assetId: string;
@@ -24,133 +18,34 @@ interface BrowserAsset {
   createdAt: number;
   lastSeenAt: number;
   revoked: boolean;
-  machineId?: string;
-  machineName?: string;
-  tag?: string;
-  enabled?: boolean;
-  pairingState?: PairingState;
-  tunnelPort?: number;
-  tunnelStatus?: TunnelStatus;
-  remoteUrl?: string;
-  lastError?: string;
-}
-
-interface MachineOption {
-  id: string;
-  name: string;
-  enabled: boolean;
-}
-
-
-interface PairResponse {
-  ok: boolean;
-  error?: string;
-}
-
-interface PairCredentialsResponse {
-  ok: boolean;
-  token?: string;
-  assetId?: string;
-  error?: string;
-}
-
-interface ChromeRuntimeLike {
-  sendMessage: (extensionId: string, message: unknown, callback: (resp: unknown) => void) => void;
-  lastError?: { message?: string };
-}
-
-function chromeRuntime(): ChromeRuntimeLike | undefined {
-  const w = window as unknown as { chrome?: { runtime?: ChromeRuntimeLike } };
-  return w.chrome?.runtime;
 }
 
 interface BrowserStatusResponse {
   ok: boolean;
-  extId?: string;
   assets: BrowserAsset[];
 }
 
-async function fetchStatus(): Promise<BrowserStatusResponse> {
-  const data = await api<BrowserStatusResponse>('/api/ext/status', { cache: 'no-store' });
-  return { ok: data.ok, extId: data.extId, assets: Array.isArray(data.assets) ? data.assets : [] };
-}
+const btnClass =
+  'px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default';
 
-async function fetchAssets(): Promise<BrowserAsset[]> {
-  return (await fetchStatus()).assets;
-}
-
-/**
- * 向扩展询问上一次的长期 token（同一浏览器重配凭据）。
- * 老版本扩展不认识这条消息时会回错误，按「无旧凭据」处理，继续走新建路径。
- */
-async function readPreviousPairing(
-  runtime: ChromeRuntimeLike,
-  extensionId: string,
-): Promise<{ token: string; assetId?: string } | undefined> {
-  if (!extensionId) return undefined;
-  const resp = await new Promise<PairCredentialsResponse | undefined>((resolve) => {
-    try {
-      runtime.sendMessage(extensionId, { type: 'pibext:pair-credentials' }, (r) =>
-        resolve(r as PairCredentialsResponse | undefined),
-      );
-    } catch {
-      resolve(undefined);
-    }
-  });
-  if (!resp?.ok || typeof resp.token !== 'string' || !resp.token) return undefined;
-  return { token: resp.token, assetId: typeof resp.assetId === 'string' ? resp.assetId : undefined };
-}
-
-/** 与「远程机器」列表一致的状态点：在线绿点、建立中琥珀点、其余灰点。 */
 const statusDot = 'w-2.5 h-2.5 rounded-full shrink-0';
-const dotClass = {
-  online: `${statusDot} bg-emerald-500`,
-  busy: `${statusDot} bg-amber-500 animate-pulse`,
-  offline: `${statusDot} bg-[var(--border-strong)]`,
-} as const;
 
 export function BrowserPairingCard() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [assets, setAssets] = useState<BrowserAsset[]>([]);
-  const [extId, setExtId] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [pairing, setPairing] = useState(false);
-  const [pairDone, setPairDone] = useState(false);
-  const [pairError, setPairError] = useState('');
-  const [manualToken, setManualToken] = useState('');
-  const [manualBusy, setManualBusy] = useState(false);
-  const [manualOpen, setManualOpen] = useState<boolean | undefined>(undefined);
   const [revokingId, setRevokingId] = useState('');
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [cleanupBusy, setCleanupBusy] = useState(false);
   const [cleanupError, setCleanupError] = useState('');
 
-  const [machines, setMachines] = useState<MachineOption[]>([]);
-  const [machinesLoading, setMachinesLoading] = useState(false);
-  const [machinesError, setMachinesError] = useState('');
-  const [addOpen, setAddOpen] = useState(false);
-  const [addMachineId, setAddMachineId] = useState('');
-  const [addBusy, setAddBusy] = useState(false);
-  const [addError, setAddError] = useState('');
-  const [remoteError, setRemoteError] = useState('');
-  const [busyId, setBusyId] = useState('');
-  const [deleteId, setDeleteId] = useState('');
-  const [pairAssetId, setPairAssetId] = useState('');
-  const [pairMaterial, setPairMaterial] = useState<
-    { token: string; wsUrl: string; remoteUrl: string; expiresAt: number } | undefined
-  >(undefined);
-  const [materialBusy, setMaterialBusy] = useState(false);
-  const [materialError, setMaterialError] = useState('');
-
   const reload = useCallback(async () => {
     setLoading(true);
     setLoadError('');
     try {
-      const status = await fetchStatus();
-      setAssets(status.assets);
-      setExtId(status.extId ?? '');
+      const data = await api<BrowserStatusResponse>('/api/ext/status', { cache: 'no-store' });
+      setAssets(Array.isArray(data.assets) ? data.assets : []);
     } catch {
       setLoadError(t('settings.browser.loadFailed'));
     } finally {
@@ -161,89 +56,6 @@ export function BrowserPairingCard() {
   useEffect(() => {
     void reload();
   }, [reload]);
-
-  // 只轮询平台状态（不探测远端机器）；全部远程资产已连接/未在建立中时停止。
-  const shouldPollStatus = assets.some(
-    (a) => a.machineId && (!a.connected || a.tunnelStatus === 'connecting'),
-  );
-  useEffect(() => {
-    if (!shouldPollStatus) return;
-    const timer = window.setInterval(() => {
-      void fetchAssets()
-        .then(setAssets)
-        .catch(() => {});
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [shouldPollStatus]);
-
-  const doPair = useCallback(async () => {
-    setConfirmOpen(false);
-    setPairing(true);
-    setPairDone(false);
-    setPairError('');
-    try {
-      const runtime = chromeRuntime();
-      if (!runtime) {
-        throw new Error('extension not found');
-      }
-      // 扩展若已配对过，带上旧 token/assetId：平台按哈希复用原本机资产，避免留下孤儿记录。
-      // 状态尚未加载完（extId 为空）时先补一次，避免刚进页面就点连接而漏掉旧凭据。
-      const extensionId = extId || (await fetchStatus()).extId || '';
-      const previous = await readPreviousPairing(runtime, extensionId);
-      const minted = await api<{ ok: boolean; token: string; assetId?: string; extId: string; wsPath: string }>(
-        '/api/ext/pairing',
-        {
-          method: 'POST',
-          body: {
-            label: '网页一键配对',
-            ...(previous ? { previousToken: previous.token, previousAssetId: previous.assetId } : {}),
-          },
-        },
-      );
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${proto}//${window.location.host}${minted.wsPath}`;
-      const resp = await new Promise<PairResponse | undefined>((resolve) => {
-        runtime.sendMessage(
-          minted.extId,
-          { type: 'pibext:pair', token: minted.token, wsUrl, assetId: minted.assetId },
-          (r) => resolve(r as PairResponse | undefined),
-        );
-      });
-      if (!resp?.ok) {
-        throw new Error(resp?.error || 'pair rejected');
-      }
-      for (let i = 0; i < 12; i += 1) {
-        await new Promise((r) => setTimeout(r, 500));
-        const list = await fetchAssets();
-        setAssets(list);
-        const target = minted.assetId ? list.find((a) => a.assetId === minted.assetId) : list.find((a) => a.connected);
-        if (target?.connected) {
-          setPairDone(true);
-          return;
-        }
-      }
-      throw new Error('pair timeout');
-    } catch {
-      setPairError(t('settings.browser.pairFailed'));
-    } finally {
-      setPairing(false);
-    }
-  }, [t]);
-
-  const generateManual = useCallback(async () => {
-    setManualBusy(true);
-    try {
-      const minted = await api<{ ok: boolean; token: string }>('/api/ext/pairing-token', {
-        method: 'POST',
-        body: { label: '手动 token' },
-      });
-      setManualToken(minted.token);
-    } catch {
-      setPairError(t('settings.browser.pairFailed'));
-    } finally {
-      setManualBusy(false);
-    }
-  }, [t]);
 
   const revokeAsset = useCallback(
     async (assetId: string) => {
@@ -274,147 +86,8 @@ export function BrowserPairingCard() {
     }
   }, [reload, t]);
 
-  const loadMachines = useCallback(async () => {
-    setMachinesLoading(true);
-    setMachinesError('');
-    try {
-      const list = await api<MachineOption[]>('/api/environments');
-      setMachines(list.filter((m) => m.enabled));
-    } catch {
-      setMachinesError(t('settings.browser.remoteMachinesFailed'));
-    } finally {
-      setMachinesLoading(false);
-    }
-  }, [t]);
-
-  const openAdd = useCallback(() => {
-    setAddOpen(true);
-    setAddError('');
-    setAddMachineId('');
-    void loadMachines();
-  }, [loadMachines]);
-
-  const createRemote = useCallback(async () => {
-    if (!addMachineId) {
-      setAddError(t('settings.browser.remoteMachineRequired'));
-      return;
-    }
-    setAddBusy(true);
-    setAddError('');
-    try {
-      await api('/api/ext/assets', {
-        method: 'POST',
-        body: { machineId: addMachineId },
-      });
-      setAddOpen(false);
-      await reload();
-    } catch (err) {
-      setAddError(err instanceof Error ? err.message : t('settings.browser.remoteAddFailed'));
-    } finally {
-      setAddBusy(false);
-    }
-  }, [addMachineId, reload, t]);
-
-  const toggleRemote = useCallback(
-    async (asset: BrowserAsset) => {
-      setBusyId(asset.assetId);
-      setRemoteError('');
-      try {
-        const action = asset.enabled === false ? 'enable' : 'disable';
-        await api(`/api/ext/assets/${encodeURIComponent(asset.assetId)}/${action}`, { method: 'POST' });
-        await reload();
-      } catch (err) {
-        setRemoteError(err instanceof Error ? err.message : t('settings.browser.remoteActionFailed'));
-      } finally {
-        setBusyId('');
-      }
-    },
-    [reload, t],
-  );
-
-  const deleteRemote = useCallback(
-    async (asset: BrowserAsset) => {
-      setBusyId(asset.assetId);
-      setRemoteError('');
-      try {
-        await api(`/api/ext/assets/${encodeURIComponent(asset.assetId)}`, { method: 'DELETE' });
-        if (pairAssetId === asset.assetId) {
-          setPairAssetId('');
-          setPairMaterial(undefined);
-        }
-        setDeleteId('');
-        await reload();
-      } catch (err) {
-        setRemoteError(err instanceof Error ? err.message : t('settings.browser.remoteActionFailed'));
-      } finally {
-        setBusyId('');
-      }
-    },
-    [pairAssetId, reload, t],
-  );
-
-  const generateMaterial = useCallback(
-    async (assetId: string) => {
-      setMaterialBusy(true);
-      setMaterialError('');
-      setPairMaterial(undefined);
-      try {
-        const minted = await api<{
-          ok: boolean;
-          token: string;
-          wsUrl: string;
-          remoteUrl: string;
-          expiresAt: number;
-        }>(`/api/ext/assets/${encodeURIComponent(assetId)}/pairing`, { method: 'POST' });
-        setPairMaterial({
-          token: minted.token,
-          wsUrl: minted.wsUrl,
-          remoteUrl: minted.remoteUrl,
-          expiresAt: minted.expiresAt,
-        });
-      } catch (err) {
-        setMaterialError(err instanceof Error ? err.message : t('settings.browser.remotePairFailed'));
-      } finally {
-        setMaterialBusy(false);
-      }
-    },
-    [t],
-  );
-
-  const tunnelBadge = (status: TunnelStatus | undefined) => {
-    switch (status) {
-      case 'established':
-        return { text: t('settings.browser.remoteTunnelEstablished'), tone: badgeTone.ok };
-      case 'connecting':
-        return { text: t('settings.browser.remoteTunnelConnecting'), tone: badgeTone.info };
-      case 'failed':
-        return { text: t('settings.browser.remoteTunnelFailed'), tone: badgeTone.err };
-      default:
-        return { text: t('settings.browser.remoteTunnelDisabled'), tone: badgeTone.idle };
-    }
-  };
-
-  const pairingBadge = (state: PairingState | undefined) => {
-    switch (state) {
-      case 'paired':
-        return { text: t('settings.browser.remotePairPaired'), tone: badgeTone.ok };
-      case 'pairing':
-        return { text: t('settings.browser.remotePairPairing'), tone: badgeTone.info };
-      case 'failed':
-        return { text: t('settings.browser.remotePairFailed'), tone: badgeTone.err };
-      default:
-        return { text: t('settings.browser.remotePairPending'), tone: badgeTone.warn };
-    }
-  };
-
   const visibleAssets = assets.filter((a) => !a.revoked);
-  const localAssets = visibleAssets.filter((a) => !a.machineId);
-  const remoteAssets = visibleAssets.filter((a) => a.machineId);
-  const usedMachineIds = new Set(remoteAssets.map((a) => a.machineId).filter(Boolean));
-  const manualExpanded = manualOpen ?? !isManualSectionCollapsed(assets);
-  const disconnectedLocalCount = localAssets.filter((a) => !a.connected).length;
-  const pairAsset = assets.find((a) => a.assetId === pairAssetId);
-  const pairRemoteUrl = pairAsset?.remoteUrl ?? (pairAsset?.tunnelPort ? `http://127.0.0.1:${pairAsset.tunnelPort}` : '');
+  const disconnectedCount = visibleAssets.filter((a) => !a.connected).length;
 
   return (
     <section className="space-y-5" data-testid="browser-pairing-card">
@@ -428,53 +101,11 @@ export function BrowserPairingCard() {
 
       <BrowserExtensionPackageCard />
 
-      {/* 本机浏览器 */}
       <div className="space-y-2.5 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] p-3">
         <div>
-          <h4 className="text-xs font-semibold text-[var(--text-primary)]">{t('settings.browser.localTitle')}</h4>
-          <p className="mt-1 text-xs text-[var(--text-muted)] leading-relaxed">{t('settings.browser.localDesc')}</p>
+          <h4 className="text-xs font-semibold text-[var(--text-primary)]">{t('settings.browser.listTitle')}</h4>
+          <p className="mt-1 text-xs text-[var(--text-muted)] leading-relaxed">{t('settings.browser.listDesc')}</p>
         </div>
-
-        {confirmOpen ? (
-          <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-2.5" data-testid="browser-pair-confirm">
-            <p className="text-xs text-[var(--text-primary)]">{t('settings.browser.confirmTitle')}</p>
-            <div className="flex gap-2">
-              <button type="button" disabled={pairing} onClick={() => void doPair()} className={btnClass} data-testid="browser-pair-allow">
-                {t('settings.browser.allow')}
-              </button>
-              <button type="button" disabled={pairing} onClick={() => setConfirmOpen(false)} className={btnClass}>
-                {t('settings.browser.cancel')}
-              </button>
-            </div>
-          </div>
-        ) : (
-          <button
-            type="button"
-            disabled={pairing}
-            onClick={() => {
-              setPairDone(false);
-              setPairError('');
-              setConfirmOpen(true);
-            }}
-            className={btnClass}
-            data-testid="browser-pair-connect"
-          >
-            {pairing ? t('settings.browser.working') : t('settings.browser.connectThis')}
-          </button>
-        )}
-
-        {pairDone && (
-          <p className="flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400" data-testid="browser-pair-done">
-            <CheckCircle2 className="size-3.5" />
-            {t('settings.browser.paired')}
-          </p>
-        )}
-        {pairError && (
-          <p className="flex items-center gap-1.5 text-xs text-rose-600 dark:text-rose-400" data-testid="browser-pair-error">
-            <AlertCircle className="size-3.5" />
-            {pairError}
-          </p>
-        )}
 
         {loading ? (
           <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
@@ -490,22 +121,22 @@ export function BrowserPairingCard() {
               {t('settings.reload')}
             </button>
           </div>
-        ) : localAssets.length === 0 ? (
-          <p className="text-xs text-[var(--text-muted)]">{t('settings.browser.localNoAssets')}</p>
+        ) : visibleAssets.length === 0 ? (
+          <p className="text-xs text-[var(--text-muted)]">{t('settings.browser.noAssets')}</p>
         ) : (
           <ul className="space-y-1.5">
-            {localAssets.map((a) => (
+            {visibleAssets.map((a) => (
               <li
                 key={a.assetId}
-                className="flex items-center gap-2 text-xs rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
-                data-testid={`browser-local-asset-${a.assetId}`}
+                className="text-xs rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 space-y-1"
+                data-testid={`browser-asset-${a.assetId}`}
               >
-                <span className={a.connected ? dotClass.online : dotClass.offline} aria-hidden="true" />
-                <span className="font-medium text-[var(--text-primary)] truncate">{a.label}</span>
-                <span className={a.connected ? 'text-emerald-600 dark:text-emerald-400 shrink-0' : 'text-[var(--text-muted)] shrink-0'}>
-                  {a.connected ? t('settings.browser.connected') : t('settings.browser.disconnected')}
-                </span>
-                {!a.revoked && (
+                <div className="flex items-center gap-2">
+                  <span className={a.connected ? `${statusDot} bg-emerald-500` : `${statusDot} bg-[var(--border-strong)]`} aria-hidden="true" />
+                  <span className="font-medium text-[var(--text-primary)] truncate">{a.label}</span>
+                  <span className={a.connected ? 'text-emerald-600 dark:text-emerald-400 shrink-0' : 'text-[var(--text-muted)] shrink-0'}>
+                    {a.connected ? t('settings.browser.connected') : t('settings.browser.disconnected')}
+                  </span>
                   <button
                     type="button"
                     disabled={revokingId === a.assetId}
@@ -514,278 +145,54 @@ export function BrowserPairingCard() {
                   >
                     {t('settings.browser.revoke')}
                   </button>
-                )}
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)] pl-[18px]">
+                  {t('settings.browser.lastSeen', {
+                    time: formatShortDateTime(new Date(a.lastSeenAt), false, locale),
+                  })}
+                </p>
               </li>
             ))}
           </ul>
         )}
 
-        {!loading && !loadError && disconnectedLocalCount > 0 && (
-          <DisconnectedCleanupSection
-            open={cleanupOpen}
-            busy={cleanupBusy}
-            error={cleanupError}
-            onOpen={() => {
-              setCleanupError('');
-              setCleanupOpen(true);
-            }}
-            onConfirm={() => void cleanupDisconnected()}
-            onCancel={() => setCleanupOpen(false)}
-          />
-        )}
-
-        <ManualConnectionSection
-          expanded={manualExpanded}
-          token={manualToken}
-          busy={manualBusy}
-          onToggle={() => setManualOpen(!manualExpanded)}
-          onGenerate={() => void generateManual()}
-        />
-      </div>
-
-      {/* 远程浏览器 */}
-      <div className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <h4 className="text-xs font-semibold text-[var(--text-primary)]">{t('settings.browser.remoteTitle')}</h4>
-          {!addOpen && (
-            <button type="button" onClick={openAdd} className={btnClass} data-testid="browser-remote-add">
-              <Plus className="size-3 inline mr-1" />
-              {t('settings.browser.addRemote')}
-            </button>
-          )}
-        </div>
-        <p className="text-xs text-[var(--text-muted)] leading-relaxed">{t('settings.browser.remoteDesc')}</p>
-        {remoteAssets.length === 0 ? (
-          <p className="text-xs text-[var(--text-muted)]">{t('settings.browser.remoteNoAssets')}</p>
-        ) : (
-          <ul className="space-y-1.5">
-            {remoteAssets.map((a) => {
-              const tunnel = tunnelBadge(a.tunnelStatus);
-              const pairingState = pairingBadge(a.pairingState);
-              const busy = busyId === a.assetId;
-              const connectedTone = a.connected ? dotClass.online : a.tunnelStatus === 'connecting' ? dotClass.busy : dotClass.offline;
-              const title = a.machineName || a.label;
-              return (
-                <li
-                  key={a.assetId}
-                  className="text-xs rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 space-y-1.5"
-                  data-testid={`browser-remote-asset-${a.assetId}`}
+        {!loading && !loadError && disconnectedCount > 0 && (
+          <div className="flex items-center gap-2 flex-wrap" data-testid="browser-cleanup">
+            {cleanupOpen ? (
+              <>
+                <span className="text-[11px] text-[var(--text-muted)]">{t('settings.browser.cleanupHint')}</span>
+                <button
+                  type="button"
+                  disabled={cleanupBusy}
+                  onClick={() => void cleanupDisconnected()}
+                  className={btnClass}
+                  data-testid="browser-cleanup-confirm"
                 >
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <Server className="size-3.5 text-[var(--text-muted)] shrink-0" />
-                    <span className="font-medium text-[var(--text-primary)] truncate">{title}</span>
-                    {a.label && a.label !== title && (
-                      <span className="text-[var(--text-muted)] truncate">{a.label}</span>
-                    )}
-                    {a.tag && (
-                      <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[var(--bg-subtle)] text-[var(--text-muted)] shrink-0">
-                        {a.tag}
-                      </span>
-                    )}
-                    <span className={connectedTone} aria-hidden="true" />
-                    <span className={a.connected ? 'text-emerald-600 dark:text-emerald-400 shrink-0' : 'text-[var(--text-muted)] shrink-0'}>
-                      {a.connected ? t('settings.browser.remoteConnected') : t('settings.browser.remoteDisconnected')}
-                    </span>
-                    <div className="ml-auto flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void toggleRemote(a)}
-                        className={btnClass}
-                        data-testid={`browser-remote-toggle-${a.assetId}`}
-                      >
-                        {a.enabled === false ? t('settings.browser.remoteEnable') : t('settings.browser.remoteDisable')}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy || a.enabled === false}
-                        onClick={() => {
-                          setPairAssetId(a.assetId);
-                          setPairMaterial(undefined);
-                          setMaterialError('');
-                        }}
-                        className={btnClass}
-                        data-testid={`browser-remote-repair-${a.assetId}`}
-                      >
-                        <RefreshCw className="size-3 inline mr-1" />
-                        {t('settings.browser.remoteRepair')}
-                      </button>
-                      {deleteId === a.assetId ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void deleteRemote(a)}
-                            className={btnClass}
-                            data-testid={`browser-remote-delete-confirm-${a.assetId}`}
-                          >
-                            {t('settings.browser.remoteDeleteConfirm')}
-                          </button>
-                          <button type="button" disabled={busy} onClick={() => setDeleteId('')} className={btnClass}>
-                            {t('settings.browser.cancel')}
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => setDeleteId(a.assetId)}
-                          className={btnClass}
-                          data-testid={`browser-remote-delete-${a.assetId}`}
-                        >
-                          <Trash2 className="size-3 inline mr-1" />
-                          {t('settings.browser.remoteDelete')}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="text-[11px] text-[var(--text-muted)] leading-relaxed flex items-center gap-1.5 flex-wrap">
-                    <span className={`${badgeBase} ${tunnel.tone}`}>
-                      {t('settings.browser.remoteTunnelLabel')}：{tunnel.text}
-                    </span>
-                    <span className={`${badgeBase} ${pairingState.tone}`}>
-                      {t('settings.browser.remotePairLabel')}：{pairingState.text}
-                    </span>
-                    <span>
-                      {t('settings.browser.remotePortLabel')}：{a.tunnelPort ?? '—'}
-                    </span>
-                  </div>
-                  {a.lastError && (
-                    <p className="flex items-start gap-1.5 text-[11px] text-rose-600 dark:text-rose-400">
-                      <AlertCircle className="size-3 mt-0.5 shrink-0" />
-                      <span>{a.lastError}</span>
-                    </p>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        {remoteError && (
-          <p className="flex items-center gap-1.5 text-xs text-rose-600 dark:text-rose-400" data-testid="browser-remote-error">
-            <AlertCircle className="size-3.5" />
-            {remoteError}
-          </p>
-        )}
-
-        {addOpen && (
-          <div
-            className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-2.5"
-            data-testid="browser-remote-add-form"
-          >
-            <label className="space-y-1 block">
-              <span className="block text-[11px] text-[var(--text-secondary)]">{t('settings.browser.remoteMachine')}</span>
-              <Select
-                value={addMachineId}
-                onChange={(e) => setAddMachineId(e.target.value)}
-                data-testid="browser-remote-machine"
-                disabled={machinesLoading}
-              >
-                <option value="">{t('settings.browser.remoteMachinePlaceholder')}</option>
-                {machines.map((m) => {
-                  const added = usedMachineIds.has(m.id);
-                  return (
-                    <option key={m.id} value={m.id} disabled={added}>
-                      {m.name}
-                      {added ? ` · ${t('settings.browser.remoteAlreadyAdded')}` : ''}
-                    </option>
-                  );
-                })}
-              </Select>
-            </label>
-            {machinesLoading && (
-              <p className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                <Loader2 className="size-3 animate-spin" />
-                {t('settings.browser.remoteMachinesLoading')}
-              </p>
-            )}
-            {!machinesLoading && machinesError && (
-              <p className="text-[11px] text-rose-600 dark:text-rose-400">{machinesError}</p>
-            )}
-            {!machinesLoading && !machinesError && machines.length === 0 && (
-              <p className="text-[11px] text-[var(--text-muted)]">{t('settings.browser.remoteNoMachines')}</p>
-            )}
-            {addError && (
-              <p className="flex items-center gap-1.5 text-[11px] text-rose-600 dark:text-rose-400">
-                <AlertCircle className="size-3.5" />
-                {addError}
-              </p>
-            )}
-            <div className="flex gap-2">
-              <button
-                type="button"
-                disabled={addBusy || machinesLoading || !addMachineId}
-                onClick={() => void createRemote()}
-                className={btnClass}
-                data-testid="browser-remote-save"
-              >
-                {addBusy ? t('settings.browser.remoteSaving') : t('settings.browser.remoteSave')}
-              </button>
-              <button type="button" disabled={addBusy} onClick={() => setAddOpen(false)} className={btnClass}>
-                {t('settings.browser.cancel')}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {pairAsset && (
-          <div
-            className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-2.5"
-            data-testid="browser-remote-pair-panel"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-medium text-[var(--text-primary)]">
-                {t('settings.browser.remotePairTitle')}「{pairAsset.machineName || pairAsset.label}」
-              </p>
-              <button type="button" onClick={() => setPairAssetId('')} className={btnClass}>
-                {t('settings.browser.remotePairClose')}
-              </button>
-            </div>
-            {pairRemoteUrl ? (
-              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                {t('settings.browser.remotePairHint', { url: pairRemoteUrl })}
-              </p>
+                  {cleanupBusy ? t('settings.browser.working') : t('settings.browser.cleanupConfirm')}
+                </button>
+                <button type="button" disabled={cleanupBusy} onClick={() => setCleanupOpen(false)} className={btnClass}>
+                  {t('settings.browser.cancel')}
+                </button>
+              </>
             ) : (
-              <p className="text-xs text-[var(--text-muted)]">{t('settings.browser.remoteNoPort')}</p>
-            )}
-            <div className="space-y-1.5">
-              <p className="text-xs text-[var(--text-secondary)]">{t('settings.browser.remotePairManual')}</p>
               <button
                 type="button"
-                disabled={materialBusy || pairAsset.enabled === false || !pairAsset.tunnelPort}
-                onClick={() => void generateMaterial(pairAsset.assetId)}
+                onClick={() => {
+                  setCleanupError('');
+                  setCleanupOpen(true);
+                }}
                 className={btnClass}
-                data-testid="browser-remote-generate-material"
+                data-testid="browser-cleanup-open"
               >
-                {materialBusy ? t('settings.browser.remotePairGenerating') : t('settings.browser.remotePairGenerate')}
+                {t('settings.browser.cleanupDisconnected')}
               </button>
-              {pairMaterial && (
-                <div className="space-y-1.5" data-testid="browser-remote-pair-material">
-                  <input
-                    type="text"
-                    readOnly
-                    value={pairMaterial.wsUrl}
-                    className="w-full px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-primary)] font-mono"
-                    data-testid="browser-remote-ws-url"
-                  />
-                  <input
-                    type="text"
-                    readOnly
-                    value={pairMaterial.token}
-                    autoComplete="off"
-                    className="w-full px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-primary)] font-mono"
-                    data-testid="browser-remote-pair-token"
-                  />
-                  <p className="text-[11px] text-[var(--text-muted)]">{t('settings.browser.remotePairExpires')}</p>
-                </div>
-              )}
-              {materialError && (
-                <p className="flex items-center gap-1.5 text-[11px] text-rose-600 dark:text-rose-400">
-                  <AlertCircle className="size-3.5" />
-                  {materialError}
-                </p>
-              )}
-            </div>
+            )}
+            {cleanupError && (
+              <span className="flex items-center gap-1.5 text-[11px] text-rose-600 dark:text-rose-400">
+                <AlertCircle className="size-3" />
+                {cleanupError}
+              </span>
+            )}
           </div>
         )}
       </div>

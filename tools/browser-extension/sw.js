@@ -26,35 +26,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       connecting: !!ws && ws.readyState === 0,
       assetId: confirmedAssetId || '',
       label: confirmedLabel || '',
-      manualDisconnect,
       taskRunning: !!currentTask,
       taskTool: currentTask ? currentTask.tool : '',
     });
     return undefined;
   }
   if (msg.type === 'pibot:connect') {
-    manualDisconnect = false;
     ensureConnection();
     sendResponse({ ok: true });
     return undefined;
   }
-  if (msg.type === 'pibot:disconnect') {
-    manualDisconnect = true;
-    if (reconnectTimer) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
-    }
-    if (ws) {
-      const sock = ws;
-      ws = null;
-      try {
-        sock.close();
-      } catch {
-        // ignore
-      }
-    }
-    sendResponse({ ok: true });
-    return undefined;
+  if (msg.type === 'pibot:login') {
+    loginAndConnect(msg.serverUrl, msg.password)
+      .then((r) => sendResponse(r))
+      .catch((e) => sendResponse({ ok: false, code: 'error', error: e && e.message ? e.message : String(e) }));
+    return true;
   }
   if (msg.type === 'pibot:stop') {
     stopCurrentBrowserTask()
@@ -62,64 +48,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch((e) => sendResponse({ ok: false, error: e && e.message ? e.message : String(e) }));
     return true;
   }
-  if (msg.type === 'pibot:takeover') {
-    takeoverActiveTab()
-      .then((r) => sendResponse({ ok: true, ...r }))
-      .catch((e) => sendResponse({ ok: false, error: e && e.message ? e.message : String(e) }));
-    return true;
-  }
   return undefined;
-});
-
-// 网页一键配对：只接受本机平台页（externally_connectable matches 已限定，这里再验 sender.url 与消息结构）。
-chrome.runtime.onMessageExternal.addListener((msg, sender, sendResponse) => {
-  if (!L.isAllowedPairingOrigin(sender && sender.url)) {
-    sendResponse({ ok: false, error: '配对来源不被允许：仅本机平台页（localhost / 127.0.0.1）可发起配对' });
-    return;
-  }
-  // 同浏览器重配凭据：只交给与已存 wsUrl 同端口的平台页，避免其它本地页面读到旧 token。
-  if (msg && msg.type === 'pibext:pair-credentials') {
-    chrome.storage.local
-      .get([LOCAL_WS_URL_KEY, LOCAL_TOKEN_KEY, LOCAL_ASSET_ID_KEY])
-      .then((s) => {
-        const token = typeof s[LOCAL_TOKEN_KEY] === 'string' ? s[LOCAL_TOKEN_KEY] : '';
-        const wsUrl = typeof s[LOCAL_WS_URL_KEY] === 'string' ? s[LOCAL_WS_URL_KEY] : '';
-        if (!token || !L.isSameLoopbackOrigin(sender.url, wsUrl)) {
-          sendResponse({ ok: true });
-          return;
-        }
-        sendResponse({
-          ok: true,
-          token,
-          assetId: typeof s[LOCAL_ASSET_ID_KEY] === 'string' ? s[LOCAL_ASSET_ID_KEY] : '',
-        });
-      })
-      .catch((e) => sendResponse({ ok: false, error: e && e.message ? e.message : String(e) }));
-    return true;
-  }
-  const checked = L.validatePairMessage(msg);
-  if (!checked.ok) {
-    sendResponse({ ok: false, error: checked.message });
-    return;
-  }
-  (async () => {
-    const next = { [LOCAL_WS_URL_KEY]: checked.wsUrl, [LOCAL_TOKEN_KEY]: checked.token };
-    if (checked.assetId) next[LOCAL_ASSET_ID_KEY] = checked.assetId;
-    await chrome.storage.local.set(next);
-    manualDisconnect = false;
-    if (ws) {
-      const sock = ws;
-      ws = null;
-      try {
-        sock.close();
-      } catch {
-        // ignore
-      }
-    }
-    ensureConnection();
-    sendResponse({ ok: true });
-  })().catch((e) => sendResponse({ ok: false, error: e && e.message ? e.message : String(e) }));
-  return true;
 });
 
 chrome.runtime.onInstalled.addListener(() => {

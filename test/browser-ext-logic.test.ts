@@ -29,9 +29,16 @@ const L = sandbox.BrowserExtLogic as {
   groupColorForLabel: (label: unknown) => string;
   needsScrollIntoView: (rect: unknown, viewport: unknown) => boolean;
   fileInputHiddenState: (raw: unknown) => boolean;
-  isAllowedPairingOrigin: (url: unknown) => boolean;
-  isSameLoopbackOrigin: (pageUrl: unknown, wsUrl: unknown) => boolean;
-  validatePairMessage: (msg: unknown) => { ok: boolean; token?: string; wsUrl?: string; assetId?: string; message?: string };
+  decideTabResolution: (input: unknown) => string;
+  isPrivateHost: (host: unknown) => boolean;
+  normalizeServerUrl: (input: unknown) => {
+    ok: boolean;
+    code?: string;
+    baseUrl?: string;
+    wsUrl?: string;
+    insecureLan?: boolean;
+    privateHost?: boolean;
+  };
   isFileInput: (raw: unknown) => boolean;
   FILE_CHOOSER_MESSAGE: string;
   isInteractiveLabelBarrier: (raw: unknown) => boolean;
@@ -237,38 +244,58 @@ test('logic: workTabForScope isolates scopes (no cross-talk)', () => {
   assert.equal(L.workTabForScope({ x: { tabId: 'no' } }, 'x'), null);
 });
 
-test('logic: isAllowedPairingOrigin only allows local platform origins', () => {
-  assert.equal(L.isAllowedPairingOrigin('http://localhost:3214/settings'), true);
-  assert.equal(L.isAllowedPairingOrigin('http://127.0.0.1:3214/'), true);
-  assert.equal(L.isAllowedPairingOrigin('http://evil.example/phish'), false);
-  assert.equal(L.isAllowedPairingOrigin('https://localhost:3214/'), false);
-  assert.equal(L.isAllowedPairingOrigin('http://sub.localhost:3214/'), false);
-  assert.equal(L.isAllowedPairingOrigin('not a url'), false);
-  assert.equal(L.isAllowedPairingOrigin(undefined), false);
+test('logic: normalizeServerUrl derives ws(s) and enforces https for public hosts', () => {
+  const https = L.normalizeServerUrl('https://pi-bot.example.com');
+  assert.equal(https.ok, true);
+  assert.equal(https.baseUrl, 'https://pi-bot.example.com');
+  assert.equal(https.wsUrl, 'wss://pi-bot.example.com/api/ext/ws');
+  assert.equal(https.insecureLan, false);
+
+  const publicHttp = L.normalizeServerUrl('http://pi-bot.example.com');
+  assert.equal(publicHttp.ok, false);
+  assert.equal(publicHttp.code, 'public_http_forbidden');
+
+  for (const url of ['http://127.0.0.1:3214', 'http://localhost:3214/', 'http://192.168.1.5:3214', 'http://10.0.0.8:3214', 'http://172.20.1.2:3214', 'http://mac-mini.local']) {
+    const ok = L.normalizeServerUrl(url);
+    assert.equal(ok.ok, true, `${url} 应允许`);
+    assert.equal(ok.insecureLan, true, `${url} 应提示局域网明文`);
+    assert.match(ok.wsUrl!, /^ws:\/\/.*\/api\/ext\/ws$/);
+  }
+  assert.equal(L.normalizeServerUrl('https://127.0.0.1:3214').wsUrl, 'wss://127.0.0.1:3214/api/ext/ws');
+  assert.equal(L.normalizeServerUrl('127.0.0.1:3214').baseUrl, 'http://127.0.0.1:3214');
+  assert.equal(L.normalizeServerUrl('').code, 'empty');
+  assert.equal(L.normalizeServerUrl('not a url').code, 'invalid_url');
+  assert.equal(L.normalizeServerUrl('ws://127.0.0.1:3214/api/ext/ws').code, 'unsupported_protocol');
+  assert.equal(L.normalizeServerUrl('http://user:pass@127.0.0.1:3214').code, 'invalid_url');
 });
 
-test('logic: isSameLoopbackOrigin only matches the paired platform port', () => {
-  assert.equal(L.isSameLoopbackOrigin('http://127.0.0.1:3214/#/b/x/settings/browser', 'ws://127.0.0.1:3214/api/ext/ws'), true);
-  assert.equal(L.isSameLoopbackOrigin('http://localhost:3214/', 'ws://127.0.0.1:3214/api/ext/ws'), true);
-  assert.equal(L.isSameLoopbackOrigin('http://127.0.0.1:9999/', 'ws://127.0.0.1:3214/api/ext/ws'), false);
-  assert.equal(L.isSameLoopbackOrigin('http://evil.example:3214/', 'ws://127.0.0.1:3214/api/ext/ws'), false);
-  assert.equal(L.isSameLoopbackOrigin('http://127.0.0.1:3214/', 'ws://remote.example/api/ext/ws'), false);
-  assert.equal(L.isSameLoopbackOrigin('http://127.0.0.1/', 'ws://127.0.0.1/api/ext/ws'), true);
-  assert.equal(L.isSameLoopbackOrigin(undefined, 'ws://127.0.0.1:3214/api/ext/ws'), false);
+test('logic: isPrivateHost covers loopback, RFC1918, CGNAT and .local', () => {
+  for (const host of ['localhost', 'app.localhost', '127.0.0.1', '10.1.2.3', '192.168.0.9', '172.16.0.1', '172.31.255.255', '100.64.0.1', '169.254.1.1', '::1', '[::1]', 'mac-mini.local']) {
+    assert.equal(L.isPrivateHost(host), true, `${host} 应视为私有`);
+  }
+  for (const host of ['example.com', '8.8.8.8', '172.32.0.1', '100.128.0.1', '192.169.0.1']) {
+    assert.equal(L.isPrivateHost(host), false, `${host} 应视为公网`);
+  }
 });
 
-test('logic: validatePairMessage requires type/token/wsUrl shape', () => {
-  const okPair = L.validatePairMessage({ type: 'pibext:pair', token: ' pbt_x ', wsUrl: 'ws://127.0.0.1:3214/api/ext/ws' });
-  assert.equal(okPair.ok, true);
-  assert.equal(okPair.token, 'pbt_x');
-  assert.equal(okPair.wsUrl, 'ws://127.0.0.1:3214/api/ext/ws');
-  assert.equal(okPair.assetId, '');
-  assert.equal(L.validatePairMessage({ type: 'pibext:pair', token: 't', wsUrl: 'ws://127.0.0.1:3214/api/ext/ws', assetId: ' asset_1 ' }).assetId, 'asset_1');
-  assert.equal(L.validatePairMessage(null).ok, false);
-  assert.equal(L.validatePairMessage({ type: 'other', token: 't', wsUrl: 'ws://x' }).ok, false);
-  assert.equal(L.validatePairMessage({ type: 'pibext:pair', token: ' ', wsUrl: 'ws://x' }).ok, false);
-  assert.equal(L.validatePairMessage({ type: 'pibext:pair', token: 't', wsUrl: 'http://x.test/ws' }).ok, false);
-  assert.equal(L.validatePairMessage({ type: 'pibext:pair', token: 't' }).ok, false);
+test('logic: decideTabResolution auto-takes over only when the scope has no binding', () => {
+  assert.equal(L.decideTabResolution({ hasWorkTab: true }), 'use');
+  assert.equal(L.decideTabResolution({ hasWorkTab: true, hasScope: true, hasExplicitTab: true }), 'reject');
+  assert.equal(L.decideTabResolution({ hasWorkTab: true, hasScope: true, hasExplicitTab: true, inWorkGroup: true }), 'use');
+  assert.equal(L.decideTabResolution({ hasWorkTab: false, hasScope: true, hasExplicitTab: true }), 'takeover');
+  assert.equal(L.decideTabResolution({ hasWorkTab: false, hasScope: true }), 'takeover_active');
+  assert.equal(L.decideTabResolution({ hasWorkTab: false, hasScope: false, hasExplicitTab: true, knownGroupCount: 0 }), 'use');
+  assert.equal(L.decideTabResolution({ hasWorkTab: false, hasScope: false, hasExplicitTab: true, knownGroupCount: 2 }), 'reject');
+  assert.equal(L.decideTabResolution({ hasWorkTab: false, hasScope: false }), 'reject');
+  assert.equal(L.decideTabResolution({}), 'reject');
+});
+
+test('sw: target tab resolution auto-binds the scope instead of requiring a popup takeover', () => {
+  const groups = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw/groups.js'), 'utf8');
+  assert.match(groups, /L\.decideTabResolution\(/, 'resolveTargetTab 应走纯决策函数');
+  assert.match(groups, /bindTabToScope\(/, '自动接管应归组并绑定 scope');
+  assert.equal(groups.includes('弹窗接管'), false, '错误文案不得再让人去弹窗接管');
+  assert.equal(readSwSources().includes('takeoverActiveTab'), false, '旧的手动接管函数应删除');
 });
 
 test('logic: isFileInput and serialize mark file inputs with kind/accept only', () => {
@@ -862,18 +889,21 @@ test('sw split r9: entry imports modules in dependency order, page fn definition
 
 test('constants alignment r9: storage keys + snapshot markers single-sourced, SW error code inventory locked', () => {
   const popup = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/popup.js'), 'utf8');
+  const state = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw/state.js'), 'utf8');
   const swAll = readSwSources();
   const grab = (src: string, name: string) => src.match(new RegExp(`${name} = '([^']+)'`))?.[1];
-  for (const [swName, popupName, lit] of [
-    ['LOCAL_WS_URL_KEY', 'WS_URL_KEY', 'pibot:wsUrl'],
-    ['LOCAL_TOKEN_KEY', 'TOKEN_KEY', 'pibot:token'],
-    ['LOCAL_CURSOR_FX_KEY', 'CURSOR_FX_KEY', 'pibot:cursorFx'],
+  assert.equal(grab(state, 'LOCAL_SERVER_URL_KEY'), 'pibot:serverUrl');
+  assert.equal(grab(popup, 'SERVER_URL_KEY'), 'pibot:serverUrl');
+  for (const [name, lit] of [
+    ['LOCAL_WS_URL_KEY', 'pibot:wsUrl'],
+    ['LOCAL_TOKEN_KEY', 'pibot:token'],
+    ['LOCAL_INSTANCE_ID_KEY', 'pibot:instanceId'],
   ] as const) {
-    assert.equal(grab(swAll, swName), lit, swName);
-    assert.equal(grab(popup, popupName), lit, popupName);
-    assert.equal(swAll.split(`'${lit}'`).length - 1, 1, `${lit} should appear once in SW sources (definition)`);
-    assert.equal(popup.split(`'${lit}'`).length - 1, 1, `${lit} should appear once in popup (definition)`);
+    assert.equal(grab(state, name), lit, name);
+    assert.equal(state.split(`'${lit}'`).length - 1, 1, `${lit} should appear once in SW state (definition)`);
   }
+  assert.equal(popup.split("'pibot:serverUrl'").length - 1, 1, 'pibot:serverUrl should appear once in popup (definition)');
+  assert.equal(swAll.includes('pibot:cursorFx'), false, '光标开关存储键应删除');
   const plugin = fs.readFileSync(path.join(here, '..', 'src/plugins/browser-ext.ts'), 'utf8');
   assert.match(plugin, /SNAPSHOT_FILE_MARKER = '\[文件控件'/);
   assert.match(plugin, /SNAPSHOT_HIDDEN_MARKER = ' \[隐藏\]'/);
@@ -886,6 +916,7 @@ test('constants alignment r9: storage keys + snapshot markers single-sourced, SW
     'cancelled',
     'debugger_attach_failed',
     'missing_uid',
+    'no_active_tab',
     'no_work_tab',
     'not_settable',
     'password_refused',

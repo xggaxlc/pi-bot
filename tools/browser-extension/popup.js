@@ -1,27 +1,46 @@
-// popup：默认只显示连接状态（配对去平台网页点「连接此浏览器」）；
-// ws 地址 / 配对 token 的手动连接与「把当前页交给 Bot 操作」收在折叠区里，连接状态全走 service worker。
+// popup：状态卡（点 + 文案）、停止按钮、连接 pi-bot 折叠小节。
+// 登录 = 填 pi-bot 地址 + 登录密码；换 token、存地址、连接全部交给 service worker，密码不落 storage。
 (function () {
-  const WS_URL_KEY = 'pibot:wsUrl';
-  const TOKEN_KEY = 'pibot:token';
-  const CURSOR_FX_KEY = 'pibot:cursorFx';
-  const wsUrlEl = document.getElementById('wsUrl');
-  const tokenEl = document.getElementById('token');
+  const SERVER_URL_KEY = 'pibot:serverUrl';
+  const L = globalThis.BrowserExtLogic;
+  const serverUrlEl = document.getElementById('serverUrl');
+  const passwordEl = document.getElementById('password');
   const statusEl = document.getElementById('status');
-  const tabInfoEl = document.getElementById('tabInfo');
-  const disconnectBtn = document.getElementById('disconnectBtn');
-  const takeoverBtn = document.getElementById('takeoverBtn');
-  const takeoverHintEl = document.getElementById('takeoverHint');
-  const cursorFxToggle = document.getElementById('cursorFxToggle');
   const stopBtn = document.getElementById('stopBtn');
+  const connectBtn = document.getElementById('connectBtn');
+  const connectPanel = document.getElementById('connectPanel');
+  const urlHintEl = document.getElementById('urlHint');
+  const loginErrorEl = document.getElementById('loginError');
 
-  // 与扩展侧 isSupportedUrl 同口径：仅 http/https 与 about:blank 可操作，其余页（如 chrome://）不可接管。
-  function isOperableTabUrl(url) {
-    return url === 'about:blank' || url.startsWith('http://') || url.startsWith('https://');
-  }
+  const ERROR_TEXT = {
+    empty: '请填写 pi-bot 地址',
+    invalid_url: '地址格式不正确',
+    unsupported_protocol: '地址必须以 http:// 或 https:// 开头',
+    public_http_forbidden: '公网地址必须使用 https://（http 仅允许本机或局域网地址）',
+    password_required: '请输入访问密码',
+    invalid_password: '密码错误，请重试',
+    too_many_attempts: '密码尝试次数过多，请稍后再试',
+    instance_required: '扩展实例标识缺失，请重新加载扩展',
+    invalid_instance: '扩展实例标识异常，请重新加载扩展',
+    browser_pair_unavailable: '平台暂不支持扩展登录，请升级 pi-bot',
+    unreachable: '地址不可达：请确认 pi-bot 地址可访问、服务已启动',
+    bad_response: '平台返回异常，请确认地址指向 pi-bot',
+    storage_failed: '扩展存储不可用，请重新加载扩展',
+    http_error: '连接失败，请检查地址和密码',
+  };
 
   function setStatus(text, state) {
     statusEl.textContent = `状态：${text}`;
     statusEl.className = state === 'ok' ? 'pill ok' : state === 'connecting' ? 'pill connecting' : 'pill';
+  }
+
+  function updateUrlHint() {
+    const normalized = L.normalizeServerUrl(serverUrlEl.value);
+    if (!normalized.ok) {
+      urlHintEl.textContent = normalized.code === 'public_http_forbidden' ? ERROR_TEXT.public_http_forbidden : '';
+      return;
+    }
+    urlHintEl.textContent = normalized.insecureLan ? '局域网明文连接（http），仅建议在可信网络使用。' : '';
   }
 
   async function refreshStatus() {
@@ -29,17 +48,11 @@
     try {
       res = await chrome.runtime.sendMessage({ type: 'pibot:status' });
       if (res && res.connected) {
-        disconnectBtn.style.display = '';
-        disconnectBtn.disabled = false;
-        setStatus(`已连接${res.label ? `（${res.label}）` : res.assetId ? `（资产 ${res.assetId}）` : ''}`, 'ok');
+        setStatus(`已连接${res.label ? `（${res.label}）` : ''}`, 'ok');
       } else if (res && res.connecting) {
-        disconnectBtn.style.display = '';
-        disconnectBtn.disabled = false;
-        setStatus('连接中…（地址或 token 不对时会持续重试）', 'connecting');
+        setStatus('连接中…', 'connecting');
       } else {
-        disconnectBtn.style.display = 'none';
-        disconnectBtn.disabled = true;
-        setStatus('未连接：在平台网页点「连接此浏览器」即可配对', 'idle');
+        setStatus('未连接', 'idle');
       }
     } catch {
       setStatus('service worker 未响应', 'idle');
@@ -47,32 +60,46 @@
     stopBtn.disabled = !(res && res.taskRunning);
   }
 
-  async function showActiveTab() {
-    try {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (tab) {
-        tabInfoEl.textContent = `当前标签页：${tab.title || ''} ${tab.url || ''}`;
-        const operable = typeof tab.url === 'string' && isOperableTabUrl(tab.url);
-        takeoverBtn.disabled = !operable;
-        takeoverHintEl.textContent = operable ? '' : '当前页面不可操作（仅支持 http/https 页面），无法交给 Bot 操作。';
-      }
-    } catch {
-      // ignore
+  async function login() {
+    loginErrorEl.textContent = '';
+    const normalized = L.normalizeServerUrl(serverUrlEl.value);
+    if (!normalized.ok) {
+      loginErrorEl.textContent = ERROR_TEXT[normalized.code] || ERROR_TEXT.invalid_url;
+      return;
     }
+    connectBtn.disabled = true;
+    connectBtn.textContent = '连接中…';
+    let res = null;
+    try {
+      res = await chrome.runtime.sendMessage({
+        type: 'pibot:login',
+        serverUrl: normalized.baseUrl,
+        password: passwordEl.value,
+      });
+    } catch {
+      res = { ok: false, code: 'unreachable' };
+    } finally {
+      passwordEl.value = '';
+      connectBtn.disabled = false;
+      connectBtn.textContent = '连接';
+    }
+    if (res && res.ok) {
+      connectPanel.open = false;
+      setStatus('连接中…', 'connecting');
+      setTimeout(refreshStatus, 500);
+      return;
+    }
+    const code = res && res.code ? res.code : 'http_error';
+    loginErrorEl.textContent = ERROR_TEXT[code] || (res && res.error) || ERROR_TEXT.http_error;
   }
 
-  document.getElementById('connectBtn').addEventListener('click', async () => {
-    await chrome.storage.local.set({
-      [WS_URL_KEY]: wsUrlEl.value.trim(),
-      [TOKEN_KEY]: tokenEl.value.trim(),
-    });
-    await chrome.runtime.sendMessage({ type: 'pibot:connect' });
-    setTimeout(refreshStatus, 700);
-  });
-
-  disconnectBtn.addEventListener('click', async () => {
-    await chrome.runtime.sendMessage({ type: 'pibot:disconnect' });
-    refreshStatus();
+  connectBtn.addEventListener('click', () => void login());
+  serverUrlEl.addEventListener('input', updateUrlHint);
+  passwordEl.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      void login();
+    }
   });
 
   stopBtn.addEventListener('click', async () => {
@@ -81,26 +108,11 @@
     setTimeout(refreshStatus, 300);
   });
 
-  cursorFxToggle.addEventListener('change', async () => {
-    await chrome.storage.local.set({ [CURSOR_FX_KEY]: cursorFxToggle.checked });
-  });
-
-  takeoverBtn.addEventListener('click', async () => {
-    const res = await chrome.runtime.sendMessage({ type: 'pibot:takeover' });
-    if (res && res.ok) {
-      tabInfoEl.textContent = `已接管：${res.title || ''} ${res.url || ''}（tabId=${res.tabId}，组=${res.groupId}）`;
-    } else {
-      tabInfoEl.textContent = `接管失败：${(res && res.error) || '未知错误'}`;
-    }
-  });
-
   (async () => {
-    const s = await chrome.storage.local.get([WS_URL_KEY, TOKEN_KEY, CURSOR_FX_KEY]);
-    wsUrlEl.value = s[WS_URL_KEY] || '';
-    tokenEl.value = s[TOKEN_KEY] || '';
-    cursorFxToggle.checked = s[CURSOR_FX_KEY] !== false;
+    const s = await chrome.storage.local.get(SERVER_URL_KEY);
+    if (typeof s[SERVER_URL_KEY] === 'string') serverUrlEl.value = s[SERVER_URL_KEY];
+    updateUrlHint();
     await refreshStatus();
-    await showActiveTab();
     setInterval(refreshStatus, 1200);
   })();
 })();

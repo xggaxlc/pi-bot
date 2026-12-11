@@ -91,11 +91,5 @@
       },
       "description": "停止 Bot 当前正在执行的浏览器操作"
     }
-  },
-  "externally_connectable": {
-    "matches": [
-      "http://localhost/*",
-      "http://127.0.0.1/*"
-    ]
   }
 }

@@ -190,56 +190,68 @@
     return rec && typeof rec.tabId === 'number' ? rec : null;
   }
 
-  // 网页配对来源校验：只放行本机平台页（http://localhost[:port] / http://127.0.0.1[:port]）。
-  function isAllowedPairingOrigin(urlString) {
-    let u;
-    try {
-      u = new URL(String(urlString || ''));
-    } catch {
+  // 目标标签解析决策（纯函数）：带 scope 且该 scope 尚无绑定、要操作非 Bot 组标签页时自动接管。
+  // 返回 'use'（直接用）/ 'takeover'（接管显式 tab）/ 'takeover_active'（接管活动页）/ 'reject'。
+  function decideTabResolution(input) {
+    const s = input && typeof input === 'object' ? input : {};
+    const hasWorkTab = s.hasWorkTab === true;
+    const hasScope = s.hasScope === true;
+    if (s.hasExplicitTab === true) {
+      if (s.inWorkGroup === true) return 'use';
+      if (!hasWorkTab && hasScope) return 'takeover';
+      if (!hasWorkTab && !hasScope && (Number(s.knownGroupCount) || 0) === 0) return 'use';
+      return 'reject';
+    }
+    if (hasWorkTab) return 'use';
+    return hasScope ? 'takeover_active' : 'reject';
+  }
+
+  // 私有/本机地址判定（纯函数）：loopback、RFC1918、CGNAT（Tailscale 100.64/10）、
+  // 链路本地与 .local/.localhost 视为局域网；其余按公网处理。
+  function isPrivateHost(hostname) {
+    const host = String(hostname == null ? '' : hostname).trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host) return false;
+    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
+    if (host === '::1' || host === '0:0:0:0:0:0:0:1') return true;
+    const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (v4) {
+      const octets = v4.slice(1).map(Number);
+      if (octets.some((n) => n > 255)) return false;
+      const [a, b] = octets;
+      if (a === 127 || a === 10) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true;
       return false;
     }
-    if (u.protocol !== 'http:') return false;
-    return u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+    if (/^f[cd][0-9a-f]{0,2}:/.test(host) || /^fe[89ab][0-9a-f]?:/.test(host)) return true;
+    return false;
   }
 
-  // 配对消息结构校验（平台页 → 扩展 onMessageExternal）：{type:'pibext:pair', token, wsUrl}。
-  function validatePairMessage(msg) {
-    if (!msg || typeof msg !== 'object') return { ok: false, message: '配对消息为空' };
-    if (msg.type !== 'pibext:pair') return { ok: false, message: '配对消息类型不对' };
-    if (typeof msg.token !== 'string' || !msg.token.trim()) return { ok: false, message: '配对 token 缺失' };
-    if (typeof msg.wsUrl !== 'string' || !msg.wsUrl.trim()) return { ok: false, message: 'wsUrl 缺失' };
+  // 弹窗登录地址归一（纯函数）：接受带/不带协议的主机，仅允许 http/https。
+  // 公网地址强制 https；loopback/私有网段/.local 的 http 放行并标记 insecureLan（局域网明文）。
+  function normalizeServerUrl(input) {
+    const raw = String(input == null ? '' : input).trim();
+    if (!raw) return { ok: false, code: 'empty' };
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`;
     let u;
     try {
-      u = new URL(msg.wsUrl);
+      u = new URL(withScheme);
     } catch {
-      return { ok: false, message: 'wsUrl 不合法' };
+      return { ok: false, code: 'invalid_url' };
     }
-    if (u.protocol !== 'ws:' && u.protocol !== 'wss:') {
-      return { ok: false, message: 'wsUrl 必须以 ws:// 或 wss:// 开头' };
-    }
-    return { ok: true, token: msg.token.trim(), wsUrl: msg.wsUrl.trim(), assetId: typeof msg.assetId === 'string' ? msg.assetId.trim() : '' };
-  }
-
-  // loopback 页面地址与已存 wsUrl 是否同一平台实例：主机都算 loopback（localhost / 127.0.0.1 / [::1]），端口必须一致。
-  // 用于「把旧 token 交给页面」这类读取操作，避免任意其它本地端口页面也能拿到凭据。
-  function isSameLoopbackOrigin(pageUrl, wsUrl) {
-    const page = loopbackPort(pageUrl, ['http:', 'https:']);
-    const sock = loopbackPort(wsUrl, ['ws:', 'wss:']);
-    return page != null && sock != null && page === sock;
-  }
-
-  function loopbackPort(raw, protocols) {
-    let u;
-    try {
-      u = new URL(String(raw || ''));
-    } catch {
-      return null;
-    }
-    if (!protocols.includes(u.protocol)) return null;
-    const host = u.hostname.toLowerCase();
-    if (host !== 'localhost' && host !== '127.0.0.1' && host !== '::1' && host !== '[::1]') return null;
-    const secure = u.protocol === 'https:' || u.protocol === 'wss:';
-    return u.port || (secure ? '443' : '80');
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return { ok: false, code: 'unsupported_protocol' };
+    if (!u.hostname || u.username || u.password) return { ok: false, code: 'invalid_url' };
+    const privateHost = isPrivateHost(u.hostname);
+    if (u.protocol === 'http:' && !privateHost) return { ok: false, code: 'public_http_forbidden' };
+    return {
+      ok: true,
+      baseUrl: `${u.protocol}//${u.host}`,
+      wsUrl: `${u.protocol === 'https:' ? 'wss:' : 'ws:'}//${u.host}/api/ext/ws`,
+      insecureLan: u.protocol === 'http:',
+      privateHost,
+    };
   }
 
   // 文件控件判定（纯函数）：tag=input 且 type=file（大小写不敏感）。
@@ -482,8 +494,8 @@
     groupColorForLabel,
     needsScrollIntoView,
     fileInputHiddenState,
-    isAllowedPairingOrigin,
-    isSameLoopbackOrigin,
-    validatePairMessage,
+    decideTabResolution,
+    isPrivateHost,
+    normalizeServerUrl,
   };
 })(globalThis);

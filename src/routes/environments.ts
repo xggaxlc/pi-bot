@@ -14,12 +14,10 @@ import {
   validateEnvironmentConfig,
   type RemoteEnvironmentConfig,
 } from '../domain/environments.js';
-import { createLogger } from '../log.js';
 import type { Platform } from '../runtime/platform.js';
 import { HostKeyConfirmationRequiredError, HostKeyMismatchError } from '../runtime/environments-pool.js';
 import { parseJsonBody } from './http.js';
 
-const log = createLogger('environments-route');
 const upsertEnvironmentSchema = obj({}, { open: true });
 
 const acceptHostKeySchema = obj(
@@ -80,7 +78,6 @@ export function registerEnvironments(app: Hono, platform: Platform): void {
     }
     platform.closeEnvironmentConnection(id);
     const saved = upsertEnvironment(candidate);
-    void platform.browserExt.tunnels?.reconcileMachine(id).catch((err) => log.warn('reconcile browser-ext tunnels failed', err));
     return c.json(maskEnvironment(saved));
   });
 
@@ -92,7 +89,6 @@ export function registerEnvironments(app: Hono, platform: Platform): void {
     }
     platform.closeEnvironmentConnection(id);
     deleteEnvironment(id);
-    void platform.browserExt.tunnels?.reconcileMachine(id).catch((err) => log.warn('reconcile browser-ext tunnels failed', err));
     return c.json({ ok: true });
   });
 

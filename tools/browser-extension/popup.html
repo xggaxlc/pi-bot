@@ -11,53 +11,31 @@
       <h1>pi-bot 浏览器扩展</h1>
     </header>
     <section class="status-card" aria-label="连接状态">
-      <div class="status-row">
-        <div id="status" class="pill">状态：未连接</div>
-        <button id="disconnectBtn" class="btn compact" type="button" style="display:none">断开</button>
-      </div>
-      <div id="tabInfo"></div>
+      <div id="status" class="pill">状态：未连接</div>
     </section>
-    <details id="manualPairing">
-      <summary>手动连接</summary>
+    <div class="row stop-row">
+      <button id="stopBtn" class="btn danger" type="button" disabled>停止当前操作</button>
+    </div>
+    <details id="connectPanel">
+      <summary>连接 pi-bot</summary>
       <div class="details-body">
         <label class="field">
-          平台 WebSocket 地址
-          <input id="wsUrl" type="text" placeholder="ws://127.0.0.1:3214/api/ext/ws" />
+          pi-bot 地址
+          <input id="serverUrl" type="text" placeholder="http://127.0.0.1:3214" autocomplete="off" spellcheck="false" />
         </label>
+        <p id="urlHint" class="note warn"></p>
         <label class="field">
-          配对 token
-          <input id="token" type="password" placeholder="pbt_…" autocomplete="off" />
+          登录密码
+          <input id="password" type="password" placeholder="没设密码的 pi-bot 可留空" autocomplete="off" />
         </label>
+        <p class="note">填 pi-bot 地址和登录密码连接；没设密码的 pi-bot 密码留空。</p>
+        <p id="loginError" class="note warn"></p>
         <div class="row">
           <button id="connectBtn" class="btn primary" type="button">连接</button>
         </div>
       </div>
     </details>
-    <details id="advanced">
-      <summary>高级</summary>
-      <div class="details-body">
-        <div class="adv-group">
-          <div class="row first">
-            <button id="takeoverBtn" class="btn" type="button">把当前页交给 Bot 操作</button>
-          </div>
-          <p class="note">仅当要操作当前已打开的页面时需要；让 Bot 打开新网址直接在对话里说即可，不用接管。接管绑入默认作用域。</p>
-          <p id="takeoverHint" class="note warn"></p>
-        </div>
-        <div class="adv-group">
-          <label class="checkrow" for="cursorFxToggle">
-            <span>显示操作光标和高亮</span>
-            <input id="cursorFxToggle" type="checkbox" checked />
-          </label>
-          <p class="note">Bot 点击、填写时会在页面上移动虚拟光标并高亮目标，操作完自动消失；关掉则全程不显示。</p>
-        </div>
-        <div class="adv-group">
-          <div class="row first">
-            <button id="stopBtn" class="btn danger" type="button" disabled>停止当前操作</button>
-          </div>
-          <p class="note">Bot 的浏览器操作卡住时点这里，或按快捷键 Alt+Shift+S 立即停止。</p>
-        </div>
-      </div>
-    </details>
+    <script src="lib/logic.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

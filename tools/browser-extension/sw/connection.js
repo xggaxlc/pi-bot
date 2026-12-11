@@ -1,5 +1,5 @@
-// // 中继连接：设置读取、WebSocket 收发、退避重连、首次连接弹窗接管。
-// 依赖（调用时）：task 的 handleCommand、groups 的接管绑定。连接状态变量在 state.js 单一声明。
+// // 中继连接：设置读取、登录换令牌、WebSocket 收发、退避重连。
+// 依赖（调用时）：task 的 handleCommand、logic 的地址归一与 buildWsUrl。连接状态变量在 state.js 单一声明。
 
 async function readSettings() {
   const s = await chrome.storage.local.get([LOCAL_WS_URL_KEY, LOCAL_TOKEN_KEY]);
@@ -10,7 +10,6 @@ async function readSettings() {
 }
 
 function scheduleReconnect() {
-  if (manualDisconnect) return;
   if (reconnectTimer) return;
   const delay = L.backoffDelay(reconnectAttempt, 1000, 30000);
   reconnectAttempt += 1;
@@ -41,10 +40,6 @@ function onWsMessage(ev) {
   if (msg.kind === 'welcome') {
     confirmedAssetId = typeof msg.assetId === 'string' ? msg.assetId : '';
     confirmedLabel = typeof msg.label === 'string' ? msg.label : '';
-    // 记住平台确认的资产，下次一键配对时作为同浏览器凭据的提示（真正校验靠 token 哈希）。
-    if (confirmedAssetId) {
-      chrome.storage.local.set({ [LOCAL_ASSET_ID_KEY]: confirmedAssetId }).catch(() => {});
-    }
     return;
   }
   if (msg.kind !== 'command' || typeof msg.id !== 'string') return;
@@ -61,11 +56,9 @@ function onWsMessage(ev) {
 }
 
 function ensureConnection() {
-  if (manualDisconnect) return;
   if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
   readSettings()
     .then(({ wsUrl, token }) => {
-      if (manualDisconnect) return;
       if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
       if (!wsUrl || !token) return;
       let url;
@@ -102,12 +95,82 @@ function ensureConnection() {
     .catch(() => scheduleReconnect());
 }
 
-// ------------------------------------------------------------------ takeover + lifecycle
+// ------------------------------------------------------------------ login + lifecycle
 
-async function takeoverActiveTab() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab) throw new Error('找不到当前活跃标签页。');
-  const groupId = await ensureTabInWorkGroup(tab, 'default', null);
-  await setWorkTabRecord('default', tab.id, groupId);
-  return { tabId: tab.id, groupId, url: tab.url || '', title: tab.title || '' };
+function newInstanceId() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function getOrCreateInstanceId() {
+  const s = await chrome.storage.local.get(LOCAL_INSTANCE_ID_KEY);
+  const existing = typeof s[LOCAL_INSTANCE_ID_KEY] === 'string' ? s[LOCAL_INSTANCE_ID_KEY].trim() : '';
+  if (/^[A-Za-z0-9_-]{8,128}$/.test(existing)) return existing;
+  const generated = newInstanceId();
+  await chrome.storage.local.set({ [LOCAL_INSTANCE_ID_KEY]: generated });
+  return generated;
+}
+
+/**
+ * 弹窗登录：用 pi-bot 地址 + 登录密码换资产 token，存 wsUrl/token 后立刻连接。
+ * 密码只在本次消息与请求体里出现，不落 storage；地址存 pibot:serverUrl 供下次预填。
+ */
+async function loginAndConnect(rawServerUrl, rawPassword) {
+  const normalized = L.normalizeServerUrl(rawServerUrl);
+  if (!normalized.ok) return { ok: false, code: normalized.code };
+  let instanceId;
+  try {
+    instanceId = await getOrCreateInstanceId();
+  } catch {
+    return { ok: false, code: 'storage_failed' };
+  }
+  let resp;
+  try {
+    resp = await fetch(`${normalized.baseUrl}/api/auth/browser-pair`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ instanceId, password: typeof rawPassword === 'string' ? rawPassword : '' }),
+      credentials: 'omit',
+    });
+  } catch {
+    return { ok: false, code: 'unreachable' };
+  }
+  let body = null;
+  try {
+    body = await resp.json();
+  } catch {
+    body = null;
+  }
+  if (!resp.ok) {
+    return {
+      ok: false,
+      status: resp.status,
+      code: body && typeof body.code === 'string' ? body.code : 'http_error',
+      error: body && typeof body.error === 'string' ? body.error : '',
+    };
+  }
+  const token = body && typeof body.token === 'string' ? body.token.trim() : '';
+  if (!token) return { ok: false, code: 'bad_response' };
+  await chrome.storage.local.set({
+    [LOCAL_SERVER_URL_KEY]: normalized.baseUrl,
+    [LOCAL_WS_URL_KEY]: normalized.wsUrl,
+    [LOCAL_TOKEN_KEY]: token,
+  });
+  reconnectAttempt = 0;
+  if (ws) {
+    const sock = ws;
+    ws = null;
+    try {
+      sock.close();
+    } catch {
+      // ignore
+    }
+  }
+  ensureConnection();
+  return {
+    ok: true,
+    assetId: body && typeof body.assetId === 'string' ? body.assetId : '',
+    enabled: !body || body.enabled !== false,
+  };
 }

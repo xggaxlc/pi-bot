@@ -159,20 +159,50 @@ async function ensureTabInWorkGroup(tab, scope, rawLabel) {
   return groupId;
 }
 
+// 把标签页绑进本对话作用域：归组 + 记录 scope→tabId（自动接管复用同一套逻辑）。
+async function bindTabToScope(tab, scope, rawLabel) {
+  const groupId = await ensureTabInWorkGroup(tab, scope, rawLabel);
+  await setWorkTabRecord(scope, tab.id, groupId, rawLabel);
+  return { tab, groupId };
+}
+
 async function resolveTargetTab(params) {
   const scope = scopeOf(params);
+  const hasScope = !!(params && params.scope != null && String(params.scope).trim());
   const workTab = await getValidWorkTab(scope);
-  if (params && typeof params.tabId === 'number') {
-    const tab = await chrome.tabs.get(params.tabId);
+  const explicitTab = params && typeof params.tabId === 'number';
+  let tab = null;
+  if (explicitTab) {
+    tab = await chrome.tabs.get(params.tabId);
     if (workTab && tab.id === workTab.id) return tab;
-    const groupIds = await knownWorkGroupIds();
-    if (groupIds.has(tab.groupId)) return tab;
-    if (!workTab && groupIds.size === 0) return tab;
+  }
+  const groupIds = await knownWorkGroupIds();
+  const decision = L.decideTabResolution({
+    hasWorkTab: !!workTab,
+    hasScope,
+    hasExplicitTab: explicitTab,
+    inWorkGroup: !!(tab && groupIds.has(tab.groupId)),
+    knownGroupCount: groupIds.size,
+  });
+  if (decision === 'use') {
+    if (tab) return tab;
+    if (workTab) return workTab;
+  }
+  if (decision === 'takeover') {
+    // 本对话还没有工作页、命令点名了组外标签页：自动按原接管逻辑归组并绑定该页。
+    return (await bindTabToScope(tab, scope, params.botLabel)).tab;
+  }
+  if (decision === 'takeover_active') {
+    // 本对话还没有工作页且没点名 tabId：接管当前活动页，不再需要弹窗里的「接管」按钮。
+    const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!active) throw extError('no_active_tab', '找不到当前活动标签页，无法自动接管。');
+    return (await bindTabToScope(active, scope, params.botLabel)).tab;
+  }
+  if (explicitTab) {
     throw extError(
       'tab_not_in_group',
-      `tabId ${params.tabId} 不在 Bot 的工作标签组里（Bot 只操作组内页面）。要操作它请先在弹窗接管该页，或改用本对话的工作标签页。`,
+      `tabId ${params.tabId} 不在本对话的 Bot 工作标签组里（已有绑定不改绑）。请改用本对话的工作标签页。`,
     );
   }
-  if (!workTab) throw extError('no_work_tab', NO_WORK_TAB_MESSAGE);
-  return workTab;
+  throw extError('no_work_tab', NO_WORK_TAB_MESSAGE);
 }

@@ -95,14 +95,20 @@ async function startRelay() {
 
 const echoOk = (_cmd: Command, reply: (r: unknown) => void) => reply({ done: true });
 
-test('token store: asset mint/verify roundtrip, disk holds only hash, bad/revoked rejected', () => {
+let instanceSeq = 0;
+function issue(relay: InstanceType<typeof BrowserExtRelay>): { token: string; assetId: string; label: string } {
+  instanceSeq += 1;
+  return relay.issueBrowserLoginToken(`instance-${instanceSeq}`);
+}
+
+test('token store: instance login issues label, disk holds only hash, bad/revoked rejected', () => {
   const file = path.join(dataDir, `store-${Math.random().toString(36).slice(2)}.json`);
   const store = new BrowserExtTokenStore(file);
-  const minted = store.mintAsset('我的 Mac');
+  const minted = store.issueForInstance('instance-roundtrip');
   assert.match(minted.assetId, /^asset_/);
-  assert.equal(minted.label, '我的 Mac');
+  assert.equal(minted.label, '扩展登录');
   const verdict = store.verify(minted.token);
-  assert.deepEqual(verdict, { ok: true, assetId: minted.assetId, label: '我的 Mac' });
+  assert.deepEqual(verdict, { ok: true, assetId: minted.assetId, label: '扩展登录' });
   const disk = fs.readFileSync(file, 'utf8');
   assert.equal(disk.includes(minted.token), false, '磁盘不得含明文 token');
   assert.equal(store.verify('pbt_wrong').ok, false);
@@ -115,31 +121,30 @@ test('token store: asset mint/verify roundtrip, disk holds only hash, bad/revoke
   assert.equal(store.revoke('asset_missing'), false);
 });
 
-test('token store: one-time pairing token expires unconsumed, and stays valid after consumption', () => {
-  const file = path.join(dataDir, `pairing-${Math.random().toString(36).slice(2)}.json`);
-  let now = 1_700_000_000_000;
-  const store = new BrowserExtTokenStore(file, () => now);
-  const stale = store.mintPairing('网页一键配对', 1000);
-  now += 2000;
-  const expired = store.verify(stale.token);
-  assert.equal(expired.ok, false);
-  assert.equal(expired.ok === false && expired.code, 'expired');
+test('token store: same instance reuses assetId and rotates the old token; revoked instance creates a new asset', () => {
+  const file = path.join(dataDir, `reuse-${Math.random().toString(36).slice(2)}.json`);
+  const store = new BrowserExtTokenStore(file);
+  const first = store.issueForInstance('instance-rotate');
+  const second = store.issueForInstance('instance-rotate');
+  assert.equal(second.assetId, first.assetId, '同一实例必须复用 assetId');
+  assert.notEqual(second.token, first.token, '每次登录都应轮换 token');
+  assert.equal(store.verify(first.token).ok, false, '旧 token 必须立即失效');
+  assert.equal(store.verify(second.token).ok, true);
+  assert.equal(store.list().length, 1, '同一实例只保留一条资产记录');
 
-  const fresh = store.mintPairing('网页一键配对', 1000);
-  assert.equal(store.verify(fresh.token).ok, true, '窗口内首次使用应通过并消费');
-  now += 60_000;
-  assert.equal(store.verify(fresh.token).ok, true, '消费后按长期资产 token 使用，不再受配对窗口限制');
-  const record = store.list().find((a) => a.assetId === fresh.assetId);
-  assert.ok(record?.consumedAt, '应记录消费时间');
-  assert.equal(record?.pairingExpiresAt, undefined);
+  assert.equal(store.revoke(first.assetId), true);
+  const third = store.issueForInstance('instance-rotate');
+  assert.notEqual(third.assetId, first.assetId, '已撤销实例再登录应新建资产');
+  assert.equal(store.list().length, 1, '未撤销列表只应剩新资产');
+  assert.equal(store.list({ includeRevoked: true }).length, 2, '撤销记录应保留（拒绝旧 token）');
 });
 
 test('relay: valid token connects, welcome carries assetId/label, command roundtrip, scope injected', async () => {
   const env = await startRelay();
-  const minted = env.relay.mintAsset('测试浏览器');
+  const minted = issue(env.relay);
   const ext = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, echoOk);
   assert.equal(ext.welcome.assetId, minted.assetId);
-  assert.equal(ext.welcome.label, '测试浏览器');
+  assert.equal(ext.welcome.label, '扩展登录');
   const res = await env.relay.call('snapshot', { scope: 'model-forged' }, { scope: 'dm:conv-1' });
   assert.equal(res.ok, true);
   if (res.ok) {
@@ -151,7 +156,7 @@ test('relay: valid token connects, welcome carries assetId/label, command roundt
   const status = env.relay.status();
   assert.equal(status.assets.length, 1);
   assert.equal(status.assets[0]!.connected, true);
-  assert.equal(status.assets[0]!.label, '测试浏览器');
+  assert.equal(status.assets[0]!.label, '扩展登录');
   ext.close();
   await env.close();
 });
@@ -162,7 +167,7 @@ test('relay: bad token rejected at upgrade; revoked asset rejected and kicks liv
     connectFakeExtension(`${env.wsBase}?token=pbt_nope`, echoOk),
     /401|Unexpected/,
   );
-  const minted = env.relay.mintAsset('将被撤销');
+  const minted = issue(env.relay);
   const ext = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, echoOk);
   assert.equal(env.relay.revokeAsset(minted.assetId), true);
   const closed = await ext.closed;
@@ -178,8 +183,8 @@ test('relay: bad token rejected at upgrade; revoked asset rejected and kicks liv
 
 test('relay: routing — multiple assets need explicit assetId; unknown asset errors human-readably', async () => {
   const env = await startRelay();
-  const a = env.relay.mintAsset('资产 A');
-  const b = env.relay.mintAsset('资产 B');
+  const a = issue(env.relay);
+  const b = issue(env.relay);
   const extA = await connectFakeExtension(`${env.wsBase}?token=${a.token}`, echoOk);
   const extB = await connectFakeExtension(`${env.wsBase}?token=${b.token}`, echoOk);
 
@@ -214,9 +219,9 @@ test('relay: not-connected error is human-readable; extension error surfaces; ti
   assert.equal(none.ok, false);
   if (!none.ok) {
     assert.equal(none.code, 'not_connected');
-    assert.match(none.message, /连接此浏览器/);
+    assert.match(none.message, /扩展弹窗/);
   }
-  const minted = env.relay.mintAsset('会回错误');
+  const minted = issue(env.relay);
   const ext = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, (cmd, reply, replyError) => {
     if (cmd.tool === 'snapshot') replyError('stale_uid', 'uid e9 已失效，请重新取快照');
     // click 不回执，用于超时断言
@@ -239,7 +244,7 @@ test('relay: not-connected error is human-readable; extension error surfaces; ti
 
 test('relay: a newer connection replaces the old one; disconnect fails pending commands', async () => {
   const env = await startRelay();
-  const minted = env.relay.mintAsset('会被顶替');
+  const minted = issue(env.relay);
   const first = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, echoOk);
   const second = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, echoOk);
   const closedFirst = await first.closed;
@@ -261,7 +266,7 @@ test('relay: a newer connection replaces the old one; disconnect fails pending c
 
 test('relay r8: botLabel injected by platform options, model-supplied value overridden or stripped', async () => {
   const env = await startRelay();
-  const minted = env.relay.mintAsset('R8浏览器');
+  const minted = issue(env.relay);
   const ext = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, echoOk);
   const res = await env.relay.call(
     'navigate',

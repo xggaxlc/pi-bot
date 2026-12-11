@@ -10,30 +10,26 @@
    日常使用建议拷一份到仓库外稳定路径，见测试验收记录）。
 3. 固定 `key` 在 manifest 里，手动加载的扩展 ID 因此稳定（重装不变）。
 
-## 连接平台（配对一次，任意 Bot 可用）
+## 连接平台（登录一次，任意 Bot 可用）
 
-token 绑「浏览器资产」（这台浏览器的扩展），不再绑单个 Bot：配对一次后，
-平台里任何 Bot 都能经中继使用已连接的资产。
+token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑单个 Bot：登录一次后，
+平台里任何 Bot 都能经中继使用已连接的资产。本机/远程浏览器一视同仁。
 
-### 网页一键配对（推荐）
+1. 点扩展图标打开 popup，展开「连接 pi-bot」。
+2. 填 pi-bot 地址（如 `http://127.0.0.1:3214` 或 `https://pi-bot.example.com`）和登录密码。
+   没设访问密码的 pi-bot 密码留空。
+3. 点「连接」；状态卡显示「已连接」即成功。密码只在这次请求里使用，不写 storage。
+4. 设置 → 浏览器 页只负责查看/撤销已连接资产与下载安装包，不再有连接按钮。
 
-1. 在平台 Web 页打开「设置 → 功能扩展 → 浏览器」分区，点「连接此浏览器」→「允许」。
-2. 页面把一次性配对凭证直接发给扩展，扩展自动连接；状态显示「已连接」即成功。
-   需在同一浏览器、且平台页以 `http://localhost` 或 `http://127.0.0.1` 打开。
-
-### 手动连接（粘 token）
-
-1. 在同一分区点「生成手动 token」复制，或登录后调 `POST /api/ext/pairing-token`（body 可带 `{"label":"名称"}`），
-   或在测试机上用 `node scripts/mint-browser-ext-token.mjs --out <文件>`。
-2. 点扩展图标打开 popup，填平台 WebSocket 地址（默认 `ws://127.0.0.1:3214/api/ext/ws`）
-   与资产 token（`pbt_…`），点「连接」。
+公网地址必须用 `https://`；`http://` 只允许 loopback、私有网段或 `.local` 地址（局域网明文）。
+同一浏览器重复登录会复用同一条资产记录（assetId 不变），旧 token 立即失效。
 
 ### 工作标签页（按对话隔离）
 
 每个对话在扩展里有自己的工作标签页（作用域按对话隔离、互不覆盖），
 在同一个 `pi-bot` 标签组内。直接对 Bot 说网址，`browser_navigate` 会为本对话
-自动新建工作页；popup 的「接管当前标签页」把当前页绑到默认作用域，
-仅当要操作已打开页面（且不用对话上下文）时才需要。
+自动新建工作页；带 scope 的 Bot 命令要操作组外页面（显式 tabId 或当前活动页）时，
+扩展会自动接管并归组，不需要在 popup 里手动点「接管」。
 
 ## 工具（Bot 侧）
 
@@ -51,10 +47,10 @@ token 绑「浏览器资产」（这台浏览器的扩展），不再绑单个 B
 
 - `manifest.json`：MV3 清单（固定 key；私钥在仓库外，不入库）
 - `icons/`：平台 logo SVG 与 16/32/48/128 PNG 扩展图标
-- `sw.js`：service worker（WebSocket 保活/重连、tab 组、八个原语执行）
-- `lib/logic.js`：纯逻辑（URL 拼装、退避、快照序列化、密码过滤、文件选择口判定），有 node 单测
+- `sw.js`：service worker（WebSocket 保活/重连、登录换令牌、tab 组、八个原语执行）
+- `lib/logic.js`：纯逻辑（地址归一、退避、快照序列化、密码过滤、文件选择口判定），有 node 单测
 - `lib/cursor-motion.js`：虚拟光标弧线运动规划，有 node 单测
-- `popup.html/css/js`：连接状态、手动连接/高级折叠区、接管当前页、光标开关与停止按钮
+- `popup.html/css/js`：连接状态、停止按钮、登录 pi-bot 折叠区
 - `content.js`：全框架快照采集与 click 文件选择口一次性捕获拦截（ISOLATED world）
 - `content/file-guard-main.js`：Bot click 短窗口内拦截 JS 调起的 `input.click()` / `showPicker()`（MAIN world）
 - `content/console-main.js`：页面 console.error / window 错误缓冲（MAIN world）
