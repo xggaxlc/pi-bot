@@ -22,6 +22,10 @@ const L = sandbox.BrowserExtLogic as {
   isSupportedUrl: (u: unknown) => boolean;
   buildWsUrl: (base: string, token?: string, botId?: string) => string;
   decideWorkTabAction: (input: { hasWorkTab?: boolean; tool?: string }) => string;
+  scopeKeyForConversation: (conversationId: unknown) => string;
+  workTabForScope: (map: unknown, scope: string) => { tabId: number; groupId?: number } | null;
+  isAllowedPairingOrigin: (url: unknown) => boolean;
+  validatePairMessage: (msg: unknown) => { ok: boolean; token?: string; wsUrl?: string; message?: string };
 };
 
 test('logic: password fields are excluded from name/value', () => {
@@ -136,4 +140,43 @@ test('logic: decideWorkTabAction — navigate creates when no work tab, everythi
   assert.equal(L.decideWorkTabAction({ hasWorkTab: false, tool: 'click' }), 'error');
   assert.equal(L.decideWorkTabAction({ hasWorkTab: true, tool: 'snapshot' }), 'use');
   assert.equal(L.decideWorkTabAction({}), 'error');
+});
+
+test('logic: scopeKeyForConversation falls back to default and keeps conversation ids', () => {
+  assert.equal(L.scopeKeyForConversation(undefined), 'default');
+  assert.equal(L.scopeKeyForConversation(null), 'default');
+  assert.equal(L.scopeKeyForConversation('  '), 'default');
+  assert.equal(L.scopeKeyForConversation('dm:bot-a'), 'dm:bot-a');
+  assert.equal(L.scopeKeyForConversation(42), '42');
+});
+
+test('logic: workTabForScope isolates scopes (no cross-talk)', () => {
+  const map = { 'dm:a': { tabId: 11, groupId: 1 }, 'dm:b': { tabId: 22, groupId: 1 } };
+  assert.equal(L.workTabForScope(map, 'dm:a')!.tabId, 11);
+  assert.equal(L.workTabForScope(map, 'dm:b')!.tabId, 22);
+  assert.equal(L.workTabForScope(map, 'dm:c'), null);
+  assert.equal(L.workTabForScope(null, 'dm:a'), null);
+  assert.equal(L.workTabForScope({ x: { tabId: 'no' } }, 'x'), null);
+});
+
+test('logic: isAllowedPairingOrigin only allows local platform origins', () => {
+  assert.equal(L.isAllowedPairingOrigin('http://localhost:3214/settings'), true);
+  assert.equal(L.isAllowedPairingOrigin('http://127.0.0.1:3214/'), true);
+  assert.equal(L.isAllowedPairingOrigin('http://evil.example/phish'), false);
+  assert.equal(L.isAllowedPairingOrigin('https://localhost:3214/'), false);
+  assert.equal(L.isAllowedPairingOrigin('http://sub.localhost:3214/'), false);
+  assert.equal(L.isAllowedPairingOrigin('not a url'), false);
+  assert.equal(L.isAllowedPairingOrigin(undefined), false);
+});
+
+test('logic: validatePairMessage requires type/token/wsUrl shape', () => {
+  const okPair = L.validatePairMessage({ type: 'pibext:pair', token: ' pbt_x ', wsUrl: 'ws://127.0.0.1:3214/api/ext/ws' });
+  assert.equal(okPair.ok, true);
+  assert.equal(okPair.token, 'pbt_x');
+  assert.equal(okPair.wsUrl, 'ws://127.0.0.1:3214/api/ext/ws');
+  assert.equal(L.validatePairMessage(null).ok, false);
+  assert.equal(L.validatePairMessage({ type: 'other', token: 't', wsUrl: 'ws://x' }).ok, false);
+  assert.equal(L.validatePairMessage({ type: 'pibext:pair', token: ' ', wsUrl: 'ws://x' }).ok, false);
+  assert.equal(L.validatePairMessage({ type: 'pibext:pair', token: 't', wsUrl: 'http://x.test/ws' }).ok, false);
+  assert.equal(L.validatePairMessage({ type: 'pibext:pair', token: 't' }).ok, false);
 });

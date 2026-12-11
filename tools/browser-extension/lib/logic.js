@@ -110,6 +110,50 @@
     return tool === 'navigate' ? 'create' : 'error';
   }
 
+  // 作用域键：调用方对话 id 原样用（平台注入）；拿不到时退回固定 default 作用域。
+  function scopeKeyForConversation(conversationId) {
+    if (conversationId == null) return 'default';
+    const text = String(conversationId).trim();
+    return text ? text.slice(0, 120) : 'default';
+  }
+
+  // 作用域 → 工作页记录的纯决策：命中作用域且记录合法才返回记录，否则 null。
+  function workTabForScope(map, scope) {
+    if (!map || typeof map !== 'object') return null;
+    const rec = map[scope];
+    return rec && typeof rec.tabId === 'number' ? rec : null;
+  }
+
+  // 网页配对来源校验：只放行本机平台页（http://localhost[:port] / http://127.0.0.1[:port]）。
+  function isAllowedPairingOrigin(urlString) {
+    let u;
+    try {
+      u = new URL(String(urlString || ''));
+    } catch {
+      return false;
+    }
+    if (u.protocol !== 'http:') return false;
+    return u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+  }
+
+  // 配对消息结构校验（平台页 → 扩展 onMessageExternal）：{type:'pibext:pair', token, wsUrl}。
+  function validatePairMessage(msg) {
+    if (!msg || typeof msg !== 'object') return { ok: false, message: '配对消息为空' };
+    if (msg.type !== 'pibext:pair') return { ok: false, message: '配对消息类型不对' };
+    if (typeof msg.token !== 'string' || !msg.token.trim()) return { ok: false, message: '配对 token 缺失' };
+    if (typeof msg.wsUrl !== 'string' || !msg.wsUrl.trim()) return { ok: false, message: 'wsUrl 缺失' };
+    let u;
+    try {
+      u = new URL(msg.wsUrl);
+    } catch {
+      return { ok: false, message: 'wsUrl 不合法' };
+    }
+    if (u.protocol !== 'ws:' && u.protocol !== 'wss:') {
+      return { ok: false, message: 'wsUrl 必须以 ws:// 或 wss:// 开头' };
+    }
+    return { ok: true, token: msg.token.trim(), wsUrl: msg.wsUrl.trim() };
+  }
+
   global.BrowserExtLogic = {
     isPasswordField,
     elementName,
@@ -121,5 +165,9 @@
     isSupportedUrl,
     buildWsUrl,
     decideWorkTabAction,
+    scopeKeyForConversation,
+    workTabForScope,
+    isAllowedPairingOrigin,
+    validatePairMessage,
   };
 })(globalThis);

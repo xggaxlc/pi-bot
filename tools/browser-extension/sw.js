@@ -6,6 +6,7 @@ importScripts('lib/logic.js');
 const L = globalThis.BrowserExtLogic;
 const SESSION_GROUP_KEY = 'pibot:groupId';
 const SESSION_WORK_TAB_KEY = 'pibot:workTab';
+const SESSION_WORK_TABS_KEY = 'pibot:workTabs';
 const NO_WORK_TAB_MESSAGE =
   '还没有工作标签页：先用 browser_navigate 打开网址（会自动新建工作标签页），或在扩展弹窗点「接管当前标签页」。';
 const uidmapKey = (tabId) => `pibot:uidmap:${tabId}`;
@@ -209,59 +210,84 @@ function extError(code, message) {
   return err;
 }
 
-async function getWorkTabRecord() {
-  try {
-    const s = await chrome.storage.session.get(SESSION_WORK_TAB_KEY);
-    const v = s[SESSION_WORK_TAB_KEY];
-    if (v && typeof v.tabId === 'number') {
-      return { tabId: v.tabId, groupId: typeof v.groupId === 'number' ? v.groupId : null };
-    }
-  } catch {
-    // ignore：无记录按无工作页处理
-  }
-  return null;
+function scopeOf(params) {
+  return L.scopeKeyForConversation(params && params.scope);
 }
 
-async function setWorkTabRecord(tabId, groupId) {
+async function readWorkTabsMap() {
   try {
-    await chrome.storage.session.set({
-      [SESSION_WORK_TAB_KEY]: { tabId, groupId },
-      [SESSION_GROUP_KEY]: groupId,
-    });
+    const s = await chrome.storage.session.get(SESSION_WORK_TABS_KEY);
+    const v = s[SESSION_WORK_TABS_KEY];
+    if (v && typeof v === 'object') return v;
+  } catch {
+    // ignore
+  }
+  // 迁移：上一版单工作页记录视作 default 作用域。
+  try {
+    const legacy = await chrome.storage.session.get(SESSION_WORK_TAB_KEY);
+    const rec = legacy[SESSION_WORK_TAB_KEY];
+    if (rec && typeof rec.tabId === 'number') return { default: rec };
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+async function getWorkTabRecord(scope) {
+  const map = await readWorkTabsMap();
+  return L.workTabForScope(map, scope);
+}
+
+async function setWorkTabRecord(scope, tabId, groupId) {
+  try {
+    const map = await readWorkTabsMap();
+    map[scope] = { tabId, groupId };
+    await chrome.storage.session.set({ [SESSION_WORK_TABS_KEY]: map, [SESSION_GROUP_KEY]: groupId });
   } catch {
     // ignore：session 不可用时后续命令会报无工作页，navigate 仍可重建
   }
 }
 
-async function clearWorkTabRecord() {
+// scope 给定时清该作用域；scope 为 null 时清所有指向 tabId 的作用域记录。
+async function clearWorkTabRecord(scope, tabId) {
   try {
-    await chrome.storage.session.remove(SESSION_WORK_TAB_KEY);
+    const map = await readWorkTabsMap();
+    if (scope) {
+      if (tabId == null || (map[scope] && map[scope].tabId === tabId)) delete map[scope];
+    } else {
+      for (const k of Object.keys(map)) {
+        if (map[k] && map[k].tabId === tabId) delete map[k];
+      }
+    }
+    await chrome.storage.session.set({ [SESSION_WORK_TABS_KEY]: map });
   } catch {
     // ignore
   }
 }
 
-// 有效的工作标签页：记录里的 tab 还在、且仍在记录的组里（用户把页拖出组视为脱离）；无效时清记录。
-async function getValidWorkTab() {
-  const rec = await getWorkTabRecord();
+// 有效的工作页：该作用域记录的 tab 还在、且仍在记录的组里；无效时清掉该作用域记录。
+async function getValidWorkTab(scope) {
+  const rec = await getWorkTabRecord(scope);
   if (!rec) return null;
   let tab;
   try {
     tab = await chrome.tabs.get(rec.tabId);
   } catch {
-    await clearWorkTabRecord();
+    await clearWorkTabRecord(scope, rec.tabId);
     return null;
   }
   if (rec.groupId != null && tab.groupId !== rec.groupId) {
-    await clearWorkTabRecord();
+    await clearWorkTabRecord(scope, rec.tabId);
     return null;
   }
   return tab;
 }
 
 async function getGroupId() {
-  const rec = await getWorkTabRecord();
-  if (rec && typeof rec.groupId === 'number') return rec.groupId;
+  const map = await readWorkTabsMap();
+  for (const rec of Object.values(map)) {
+    if (rec && typeof rec.groupId === 'number') return rec.groupId;
+  }
   try {
     const s = await chrome.storage.session.get(SESSION_GROUP_KEY);
     const v = s[SESSION_GROUP_KEY];
@@ -271,7 +297,7 @@ async function getGroupId() {
   }
 }
 
-// 把 tab 放进本连接的标签组（有旧组就复用，没有就新建并命名 pi-bot），只动这一页。
+// 把 tab 放进本连接共享的标签组（有旧组就复用，没有就新建并命名 pi-bot），只动这一页。
 async function ensureTabInWorkGroup(tab) {
   const existing = await getGroupId();
   let groupId = null;
@@ -297,16 +323,17 @@ async function ensureTabInWorkGroup(tab) {
 }
 
 async function resolveTargetTab(params) {
-  const workTab = await getValidWorkTab();
+  const scope = scopeOf(params);
+  const workTab = await getValidWorkTab(scope);
   if (params && typeof params.tabId === 'number') {
     const tab = await chrome.tabs.get(params.tabId);
     if (workTab && tab.id === workTab.id) return tab;
-    const groupId = workTab && typeof workTab.groupId === 'number' ? workTab.groupId : await getGroupId();
+    const groupId = await getGroupId();
     if (groupId != null && tab.groupId === groupId) return tab;
     if (!workTab && groupId == null) return tab;
     throw extError(
       'tab_not_in_group',
-      `tabId ${params.tabId} 不在 Bot 的工作标签组里（Bot 只操作组内页面）。要操作它请先在弹窗接管该页，或改用工作标签页。`,
+      `tabId ${params.tabId} 不在 Bot 的工作标签组里（Bot 只操作组内页面）。要操作它请先在弹窗接管该页，或改用本对话的工作标签页。`,
     );
   }
   if (!workTab) throw extError('no_work_tab', NO_WORK_TAB_MESSAGE);
@@ -552,17 +579,19 @@ async function cmdNavigate(params) {
   if (!L.isSupportedUrl(url)) {
     throw extError('bad_url', `只支持 http/https 地址（${url || '空'}）。`);
   }
-  const workTab = await getValidWorkTab();
+  const scope = scopeOf(params);
+  const workTab = await getValidWorkTab(scope);
   const action = L.decideWorkTabAction({ hasWorkTab: !!workTab, tool: 'navigate' });
   if (action === 'create') {
-    // 免接管：自动新建工作标签页（不抢焦点）、入组并记住，之后其余动作默认作用于它。
+    // 免接管：为本作用域自动新建工作标签页（不抢焦点）、入组并记住，之后本对话动作默认作用于它。
     const tab = await chrome.tabs.create({ url, active: false });
     const groupId = await ensureTabInWorkGroup(tab);
-    await setWorkTabRecord(tab.id, groupId);
+    await setWorkTabRecord(scope, tab.id, groupId);
     await waitTabComplete(tab.id, 10000);
     const afterTab = await chrome.tabs.get(tab.id).catch(() => null);
     return {
       created: true,
+      scope,
       tabId: tab.id,
       groupId,
       urlBefore: '',
@@ -581,6 +610,7 @@ async function cmdNavigate(params) {
   const afterTab = await chrome.tabs.get(tab.id).catch(() => null);
   return {
     created: false,
+    scope,
     tabId: tab.id,
     groupId: tab.groupId,
     urlBefore: before,
@@ -625,14 +655,14 @@ let ws = null;
 let reconnectTimer = null;
 let reconnectAttempt = 0;
 let manualDisconnect = false;
-let confirmedBotId = '';
+let confirmedAssetId = '';
+let confirmedLabel = '';
 
 async function readSettings() {
-  const s = await chrome.storage.local.get(['pibot:wsUrl', 'pibot:token', 'pibot:botId']);
+  const s = await chrome.storage.local.get(['pibot:wsUrl', 'pibot:token']);
   return {
     wsUrl: typeof s['pibot:wsUrl'] === 'string' ? s['pibot:wsUrl'] : '',
     token: typeof s['pibot:token'] === 'string' ? s['pibot:token'] : '',
-    botId: typeof s['pibot:botId'] === 'string' ? s['pibot:botId'] : '',
   };
 }
 
@@ -666,7 +696,8 @@ function onWsMessage(ev) {
   }
   if (!msg || typeof msg !== 'object') return;
   if (msg.kind === 'welcome') {
-    confirmedBotId = typeof msg.botId === 'string' ? msg.botId : '';
+    confirmedAssetId = typeof msg.assetId === 'string' ? msg.assetId : '';
+    confirmedLabel = typeof msg.label === 'string' ? msg.label : '';
     return;
   }
   if (msg.kind !== 'command' || typeof msg.id !== 'string') return;
@@ -686,13 +717,13 @@ function ensureConnection() {
   if (manualDisconnect) return;
   if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
   readSettings()
-    .then(({ wsUrl, token, botId }) => {
+    .then(({ wsUrl, token }) => {
       if (manualDisconnect) return;
       if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
       if (!wsUrl || !token) return;
       let url;
       try {
-        url = L.buildWsUrl(wsUrl, token, botId || undefined);
+        url = L.buildWsUrl(wsUrl, token);
       } catch {
         scheduleReconnect();
         return;
@@ -730,7 +761,7 @@ async function takeoverActiveTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab) throw new Error('找不到当前活跃标签页。');
   const groupId = await ensureTabInWorkGroup(tab);
-  await setWorkTabRecord(tab.id, groupId);
+  await setWorkTabRecord('default', tab.id, groupId);
   return { tabId: tab.id, groupId, url: tab.url || '', title: tab.title || '' };
 }
 
@@ -748,7 +779,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse({
       connected: !!ws && ws.readyState === 1,
       connecting: !!ws && ws.readyState === 0,
-      botId: confirmedBotId || '',
+      assetId: confirmedAssetId || '',
+      label: confirmedLabel || '',
       manualDisconnect,
     });
     return undefined;
@@ -786,6 +818,35 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return undefined;
 });
 
+// 网页一键配对：只接受本机平台页（externally_connectable matches 已限定，这里再验 sender.url 与消息结构）。
+chrome.runtime.onMessageExternal.addListener((msg, sender, sendResponse) => {
+  if (!L.isAllowedPairingOrigin(sender && sender.url)) {
+    sendResponse({ ok: false, error: '配对来源不被允许：仅本机平台页（localhost / 127.0.0.1）可发起配对' });
+    return;
+  }
+  const checked = L.validatePairMessage(msg);
+  if (!checked.ok) {
+    sendResponse({ ok: false, error: checked.message });
+    return;
+  }
+  (async () => {
+    await chrome.storage.local.set({ 'pibot:wsUrl': checked.wsUrl, 'pibot:token': checked.token });
+    manualDisconnect = false;
+    if (ws) {
+      const sock = ws;
+      ws = null;
+      try {
+        sock.close();
+      } catch {
+        // ignore
+      }
+    }
+    ensureConnection();
+    sendResponse({ ok: true });
+  })().catch((e) => sendResponse({ ok: false, error: e && e.message ? e.message : String(e) }));
+  return true;
+});
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create('pibot:keepalive', { periodInMinutes: 0.5 });
   ensureConnection();
@@ -803,12 +864,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   chrome.storage.session
     .remove([uidmapKey(tabId), consoleKey(tabId)])
     .catch(() => {});
-  getWorkTabRecord()
-    .then((rec) => {
-      if (rec && rec.tabId === tabId) return clearWorkTabRecord();
-      return undefined;
-    })
-    .catch(() => {});
+  clearWorkTabRecord(null, tabId).catch(() => {});
 });
 
 ensureConnection();

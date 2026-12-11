@@ -22,10 +22,6 @@
       <input id="wsUrl" type="text" placeholder="ws://127.0.0.1:3214/api/ext/ws" />
     </label>
     <label>
-      绑定 Bot ID（可选，填了必须与 token 绑定一致）
-      <input id="botId" type="text" placeholder="平台里的 Bot id" />
-    </label>
-    <label>
       配对 token
       <input id="token" type="password" placeholder="pbt_…" autocomplete="off" />
     </label>
@@ -36,7 +32,7 @@
     <div class="row">
       <button id="takeoverBtn" type="button">接管当前标签页</button>
     </div>
-    <p style="margin:8px 0 0;color:#555">「接管当前标签页」仅当要操作当前已打开的页面时才需要；让 Bot 打开新网址直接在对话里说即可，不用接管。</p>
+    <p style="margin:8px 0 0;color:#555">「接管当前标签页」仅当要操作当前已打开的页面时才需要；让 Bot 打开新网址直接在对话里说即可，不用接管。接管绑入默认作用域。</p>
     <div id="status">状态：未连接</div>
     <div id="tabInfo"></div>
     <script src="popup.js"></script>
