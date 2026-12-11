@@ -178,7 +178,11 @@ export class BrowserExtTunnelManager {
     this.started = true;
     for (const record of this.tokens.list()) {
       if (record.machineId == null || record.enabled === false || record.tunnelDesired === 'down') continue;
-      await this.startAsset(record.assetId);
+      try {
+        await this.startAsset(record.assetId);
+      } catch (err) {
+        this.failAsset(record.assetId, err instanceof Error ? err.message : String(err), { retry: true });
+      }
     }
   }
 
@@ -254,22 +258,26 @@ export class BrowserExtTunnelManager {
     const env = this.envLookup(machineId);
     for (const record of this.tokens.list()) {
       if (record.machineId !== machineId) continue;
-      if (record.enabled === false || record.tunnelDesired === 'down') {
-        await this.stopAsset(record.assetId);
-        continue;
+      try {
+        if (record.enabled === false || record.tunnelDesired === 'down') {
+          await this.stopAsset(record.assetId);
+          continue;
+        }
+        if (!env || env.enabled === false) {
+          await this.stopAsset(record.assetId);
+          this.failAsset(record.assetId, env ? '绑定机器已停用，隧道已停止。' : '绑定的远程机器已删除，隧道已停止。', {
+            retry: false,
+          });
+          continue;
+        }
+        const runtime = this.runtimes.get(record.assetId);
+        const key = this.envKey(env);
+        if (runtime?.child && !runtime.stopping && runtime.envKey === key) continue;
+        if (runtime?.child && !runtime.stopping) await this.stopAsset(record.assetId, { clearPort: false });
+        await this.startAsset(record.assetId);
+      } catch (err) {
+        this.failAsset(record.assetId, err instanceof Error ? err.message : String(err), { retry: false });
       }
-      if (!env || env.enabled === false) {
-        await this.stopAsset(record.assetId);
-        this.failAsset(record.assetId, env ? '绑定机器已停用，隧道已停止。' : '绑定的远程机器已删除，隧道已停止。', {
-          retry: false,
-        });
-        continue;
-      }
-      const runtime = this.runtimes.get(record.assetId);
-      const key = this.envKey(env);
-      if (runtime?.child && !runtime.stopping && runtime.envKey === key) continue;
-      if (runtime?.child && !runtime.stopping) await this.stopAsset(record.assetId, { clearPort: false });
-      await this.startAsset(record.assetId);
     }
   }
 
