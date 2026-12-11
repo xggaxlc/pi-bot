@@ -86,11 +86,13 @@ function assetView(deps: BrowserExtRouteDeps, assetId: string): BrowserExtAssetV
  * 浏览器扩展的平台侧 HTTP 面（都走全局登录鉴权 `authGuard`，扩展本身连的是 WS 中继）：
  *
  * 本机资产（旧行为不变）：
- * - `POST /api/ext/pairing` {label?} → 一次性配对 token（5 分钟窗口、首次连接消费），
+ * - `POST /api/ext/pairing` {label?, previousToken?, previousAssetId?} → 一次性配对 token（5 分钟窗口、首次连接消费），
  *   明文只在这一次返回，落盘只存哈希。网页一键配对拿到后经扩展消息送达浏览器。
+ *   带上一轮 token 时按哈希复用原本机资产记录（同一浏览器重配不新增记录）。
  * - `POST /api/ext/pairing-token` {label?} → 长期资产 token（手动粘贴兜底，明文只返回一次）。
  * - `GET /api/ext/status` / `GET /api/ext/assets` → 资产列表与连接状态。
  * - `POST /api/ext/assets/:assetId/revoke` → 撤销资产（token 与现有连接立即失效）。
+ * - `POST /api/ext/assets/cleanup-disconnected` → 用户主动清理：撤销全部未连接的本机资产。
  *
  * 远程资产：
  * - `POST /api/ext/assets` {label, tag?, machineId} → 手动预建资产；保存即待配对。
@@ -106,7 +108,7 @@ function assetView(deps: BrowserExtRouteDeps, assetId: string): BrowserExtAssetV
  */
 export function registerBrowserExt(app: Hono, deps: BrowserExtRouteDeps): void {
   app.post('/api/ext/pairing', async (c) => {
-    const body = await parseJsonBody<{ label?: unknown }>(c, {});
+    const body = await parseJsonBody<{ label?: unknown; previousToken?: unknown; previousAssetId?: unknown }>(c, {});
     const host = hostPort(c);
     const bound = deps.tunnels?.assetByHostPort(host);
     if (bound) {
@@ -148,8 +150,17 @@ export function registerBrowserExt(app: Hono, deps: BrowserExtRouteDeps): void {
     }
 
     const label = sanitizeBrowserExtAssetLabel(typeof body.label === 'string' ? body.label : undefined, '网页一键配对');
-    const minted = deps.relay.mintPairing(label);
-    log.info(`minted a one-time browser-ext pairing token for asset ${minted.assetId} (${label})`);
+    // 同一浏览器重配：扩展带来上一次的长期 token（assetId 仅作查找提示），
+    // 平台按哈希确认是原本机资产后复用记录并轮换 token；校验不通过就按原路径新建。
+    const previousToken = typeof body.previousToken === 'string' ? body.previousToken : '';
+    const previousAssetId = typeof body.previousAssetId === 'string' ? body.previousAssetId.trim() : '';
+    const reused = previousToken
+      ? deps.relay.reusePairingAsset(previousToken, previousAssetId || undefined)
+      : undefined;
+    const minted = reused ?? deps.relay.mintPairing(label);
+    log.info(
+      `minted a one-time browser-ext pairing token for asset ${minted.assetId} (${label})${reused ? ', reused previous local asset' : ''}`,
+    );
     return c.json({
       ok: true,
       assetId: minted.assetId,
@@ -158,6 +169,7 @@ export function registerBrowserExt(app: Hono, deps: BrowserExtRouteDeps): void {
       expiresAt: minted.expiresAt,
       extId: BROWSER_EXT_ID,
       wsPath: '/api/ext/ws',
+      ...(reused ? { reused: true } : {}),
     });
   });
 
@@ -198,6 +210,7 @@ export function registerBrowserExt(app: Hono, deps: BrowserExtRouteDeps): void {
   app.get('/api/ext/status', (c) =>
     c.json({
       ok: true,
+      extId: BROWSER_EXT_ID,
       assets: deps.relay.status().assets.map((asset) => decorateAsset(asset, deps.tunnels)),
     }),
   );
@@ -208,6 +221,25 @@ export function registerBrowserExt(app: Hono, deps: BrowserExtRouteDeps): void {
       assets: deps.relay.status().assets.map((asset) => decorateAsset(asset, deps.tunnels)),
     }),
   );
+
+  /**
+   * 用户自助清理：撤销所有**未连接的本机**资产记录（远程绑定资产不参与）。
+   * 只由用户在设置页点确认触发，平台不做任何自动/定时清理。
+   */
+  app.post('/api/ext/assets/cleanup-disconnected', (c) => {
+    const connected = new Set(
+      deps.relay.status().assets.filter((asset) => asset.connected).map((asset) => asset.assetId),
+    );
+    const targets = deps.relay.tokens
+      .list()
+      .filter((asset) => asset.machineId == null && asset.revokedAt == null && !connected.has(asset.assetId));
+    let revoked = 0;
+    for (const asset of targets) {
+      if (deps.relay.revokeAsset(asset.assetId)) revoked += 1;
+    }
+    log.info(`revoked ${revoked} disconnected local browser asset(s) on user request`);
+    return c.json({ ok: true, revoked });
+  });
 
   app.post('/api/ext/assets', async (c) => {
     const body = await parseJsonBody<{ label?: unknown; tag?: unknown; machineId?: unknown }>(c, {});

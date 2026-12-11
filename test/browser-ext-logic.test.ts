@@ -30,7 +30,8 @@ const L = sandbox.BrowserExtLogic as {
   needsScrollIntoView: (rect: unknown, viewport: unknown) => boolean;
   fileInputHiddenState: (raw: unknown) => boolean;
   isAllowedPairingOrigin: (url: unknown) => boolean;
-  validatePairMessage: (msg: unknown) => { ok: boolean; token?: string; wsUrl?: string; message?: string };
+  isSameLoopbackOrigin: (pageUrl: unknown, wsUrl: unknown) => boolean;
+  validatePairMessage: (msg: unknown) => { ok: boolean; token?: string; wsUrl?: string; assetId?: string; message?: string };
   isFileInput: (raw: unknown) => boolean;
   FILE_CHOOSER_MESSAGE: string;
   isInteractiveLabelBarrier: (raw: unknown) => boolean;
@@ -246,11 +247,23 @@ test('logic: isAllowedPairingOrigin only allows local platform origins', () => {
   assert.equal(L.isAllowedPairingOrigin(undefined), false);
 });
 
+test('logic: isSameLoopbackOrigin only matches the paired platform port', () => {
+  assert.equal(L.isSameLoopbackOrigin('http://127.0.0.1:3214/#/b/x/settings/browser', 'ws://127.0.0.1:3214/api/ext/ws'), true);
+  assert.equal(L.isSameLoopbackOrigin('http://localhost:3214/', 'ws://127.0.0.1:3214/api/ext/ws'), true);
+  assert.equal(L.isSameLoopbackOrigin('http://127.0.0.1:9999/', 'ws://127.0.0.1:3214/api/ext/ws'), false);
+  assert.equal(L.isSameLoopbackOrigin('http://evil.example:3214/', 'ws://127.0.0.1:3214/api/ext/ws'), false);
+  assert.equal(L.isSameLoopbackOrigin('http://127.0.0.1:3214/', 'ws://remote.example/api/ext/ws'), false);
+  assert.equal(L.isSameLoopbackOrigin('http://127.0.0.1/', 'ws://127.0.0.1/api/ext/ws'), true);
+  assert.equal(L.isSameLoopbackOrigin(undefined, 'ws://127.0.0.1:3214/api/ext/ws'), false);
+});
+
 test('logic: validatePairMessage requires type/token/wsUrl shape', () => {
   const okPair = L.validatePairMessage({ type: 'pibext:pair', token: ' pbt_x ', wsUrl: 'ws://127.0.0.1:3214/api/ext/ws' });
   assert.equal(okPair.ok, true);
   assert.equal(okPair.token, 'pbt_x');
   assert.equal(okPair.wsUrl, 'ws://127.0.0.1:3214/api/ext/ws');
+  assert.equal(okPair.assetId, '');
+  assert.equal(L.validatePairMessage({ type: 'pibext:pair', token: 't', wsUrl: 'ws://127.0.0.1:3214/api/ext/ws', assetId: ' asset_1 ' }).assetId, 'asset_1');
   assert.equal(L.validatePairMessage(null).ok, false);
   assert.equal(L.validatePairMessage({ type: 'other', token: 't', wsUrl: 'ws://x' }).ok, false);
   assert.equal(L.validatePairMessage({ type: 'pibext:pair', token: ' ', wsUrl: 'ws://x' }).ok, false);

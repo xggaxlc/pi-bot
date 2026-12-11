@@ -1,20 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import {
-  AlertCircle,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Globe,
-  Loader2,
-  Plus,
-  RefreshCw,
-  Server,
-  Trash2,
-} from 'lucide-react';
+import { AlertCircle, CheckCircle2, Globe, Loader2, Plus, RefreshCw, Server, Trash2 } from 'lucide-react';
 import { api } from '../../lib/api/client';
 import { useI18n } from '../../lib/i18n';
 import { Select } from '../../ui/Select';
 import { BrowserExtensionPackageCard } from './BrowserExtensionPackageCard';
+import { DisconnectedCleanupSection, ManualConnectionSection, badgeBase, badgeTone, btnClass, isManualSectionCollapsed } from './BrowserPairingSections';
 
 /**
  * 设置 → 浏览器 页：安装扩展、连接本机浏览器、管理远程浏览器。
@@ -57,8 +47,15 @@ interface PairResponse {
   error?: string;
 }
 
+interface PairCredentialsResponse {
+  ok: boolean;
+  token?: string;
+  assetId?: string;
+  error?: string;
+}
+
 interface ChromeRuntimeLike {
-  sendMessage: (extensionId: string, message: unknown, callback: (resp: PairResponse | undefined) => void) => void;
+  sendMessage: (extensionId: string, message: unknown, callback: (resp: unknown) => void) => void;
   lastError?: { message?: string };
 }
 
@@ -67,22 +64,42 @@ function chromeRuntime(): ChromeRuntimeLike | undefined {
   return w.chrome?.runtime;
 }
 
-async function fetchAssets(): Promise<BrowserAsset[]> {
-  const data = await api<{ ok: boolean; assets: BrowserAsset[] }>('/api/ext/status', { cache: 'no-store' });
-  return Array.isArray(data.assets) ? data.assets : [];
+interface BrowserStatusResponse {
+  ok: boolean;
+  extId?: string;
+  assets: BrowserAsset[];
 }
 
-const btnClass =
-  'px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default';
+async function fetchStatus(): Promise<BrowserStatusResponse> {
+  const data = await api<BrowserStatusResponse>('/api/ext/status', { cache: 'no-store' });
+  return { ok: data.ok, extId: data.extId, assets: Array.isArray(data.assets) ? data.assets : [] };
+}
 
-const badgeBase = 'px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0';
-const badgeTone = {
-  ok: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
-  info: 'bg-sky-500/10 text-sky-700 dark:text-sky-300',
-  warn: 'bg-amber-500/10 text-amber-700 dark:text-amber-300',
-  err: 'bg-rose-500/10 text-rose-700 dark:text-rose-300',
-  idle: 'bg-[var(--bg-subtle)] text-[var(--text-muted)]',
-} as const;
+async function fetchAssets(): Promise<BrowserAsset[]> {
+  return (await fetchStatus()).assets;
+}
+
+/**
+ * 向扩展询问上一次的长期 token（同一浏览器重配凭据）。
+ * 老版本扩展不认识这条消息时会回错误，按「无旧凭据」处理，继续走新建路径。
+ */
+async function readPreviousPairing(
+  runtime: ChromeRuntimeLike,
+  extensionId: string,
+): Promise<{ token: string; assetId?: string } | undefined> {
+  if (!extensionId) return undefined;
+  const resp = await new Promise<PairCredentialsResponse | undefined>((resolve) => {
+    try {
+      runtime.sendMessage(extensionId, { type: 'pibext:pair-credentials' }, (r) =>
+        resolve(r as PairCredentialsResponse | undefined),
+      );
+    } catch {
+      resolve(undefined);
+    }
+  });
+  if (!resp?.ok || typeof resp.token !== 'string' || !resp.token) return undefined;
+  return { token: resp.token, assetId: typeof resp.assetId === 'string' ? resp.assetId : undefined };
+}
 
 /** 与「远程机器」列表一致的状态点：在线绿点、建立中琥珀点、其余灰点。 */
 const statusDot = 'w-2.5 h-2.5 rounded-full shrink-0';
@@ -92,74 +109,10 @@ const dotClass = {
   offline: `${statusDot} bg-[var(--border-strong)]`,
 } as const;
 
-/**
- * 「手动连接」默认是否折叠：只要已有一台已连接的本机浏览器（非远程资产）就折叠，
- * 没有才展开，保证未配对的首屏仍能看到手动入口。折叠状态只存在页面内，不持久化。
- */
-export function isManualSectionCollapsed(assets: BrowserAsset[]): boolean {
-  return assets.some((a) => !a.machineId && !a.revoked && a.connected);
-}
-
-export interface ManualConnectionSectionProps {
-  expanded: boolean;
-  token: string;
-  busy: boolean;
-  onToggle: () => void;
-  onGenerate: () => void;
-}
-
-/** 「手动连接」小节：标题行可点击折叠/展开，展开后内容与之前一致。 */
-export function ManualConnectionSection({
-  expanded,
-  token,
-  busy,
-  onToggle,
-  onGenerate,
-}: ManualConnectionSectionProps) {
-  const { t } = useI18n();
-  const Chevron = expanded ? ChevronDown : ChevronRight;
-  return (
-    <div
-      className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-1.5"
-      data-testid="browser-manual-section"
-      data-expanded={expanded ? 'true' : 'false'}
-    >
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={expanded}
-        className="flex w-full items-center gap-2 flex-wrap text-left cursor-pointer"
-        data-testid="browser-manual-toggle"
-      >
-        <Chevron className="size-3.5 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
-        <span className="text-xs font-medium text-[var(--text-secondary)]">{t('settings.browser.manualTitle')}</span>
-        <span className={`${badgeBase} ${badgeTone.idle}`}>{t('settings.browser.manualLocalOnly')}</span>
-      </button>
-      {expanded && (
-        <>
-          <p className="text-xs text-[var(--text-muted)] leading-relaxed">{t('settings.browser.manualDesc')}</p>
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              readOnly
-              value={token}
-              placeholder="pbt_…"
-              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs text-[var(--text-primary)] font-mono"
-              data-testid="browser-manual-token"
-            />
-            <button type="button" disabled={busy} onClick={onGenerate} className={btnClass}>
-              {t('settings.browser.generate')}
-            </button>
-          </div>
-        </>
-      )}
-    </div>
-  );
-}
-
 export function BrowserPairingCard() {
   const { t } = useI18n();
   const [assets, setAssets] = useState<BrowserAsset[]>([]);
+  const [extId, setExtId] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -170,6 +123,9 @@ export function BrowserPairingCard() {
   const [manualBusy, setManualBusy] = useState(false);
   const [manualOpen, setManualOpen] = useState<boolean | undefined>(undefined);
   const [revokingId, setRevokingId] = useState('');
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [cleanupBusy, setCleanupBusy] = useState(false);
+  const [cleanupError, setCleanupError] = useState('');
 
   const [machines, setMachines] = useState<MachineOption[]>([]);
   const [machinesLoading, setMachinesLoading] = useState(false);
@@ -192,7 +148,9 @@ export function BrowserPairingCard() {
     setLoading(true);
     setLoadError('');
     try {
-      setAssets(await fetchAssets());
+      const status = await fetchStatus();
+      setAssets(status.assets);
+      setExtId(status.extId ?? '');
     } catch {
       setLoadError(t('settings.browser.loadFailed'));
     } finally {
@@ -224,18 +182,32 @@ export function BrowserPairingCard() {
     setPairDone(false);
     setPairError('');
     try {
-      const minted = await api<{ ok: boolean; token: string; assetId?: string; extId: string; wsPath: string }>(
-        '/api/ext/pairing',
-        { method: 'POST', body: { label: '网页一键配对' } },
-      );
       const runtime = chromeRuntime();
       if (!runtime) {
         throw new Error('extension not found');
       }
+      // 扩展若已配对过，带上旧 token/assetId：平台按哈希复用原本机资产，避免留下孤儿记录。
+      // 状态尚未加载完（extId 为空）时先补一次，避免刚进页面就点连接而漏掉旧凭据。
+      const extensionId = extId || (await fetchStatus()).extId || '';
+      const previous = await readPreviousPairing(runtime, extensionId);
+      const minted = await api<{ ok: boolean; token: string; assetId?: string; extId: string; wsPath: string }>(
+        '/api/ext/pairing',
+        {
+          method: 'POST',
+          body: {
+            label: '网页一键配对',
+            ...(previous ? { previousToken: previous.token, previousAssetId: previous.assetId } : {}),
+          },
+        },
+      );
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${proto}//${window.location.host}${minted.wsPath}`;
       const resp = await new Promise<PairResponse | undefined>((resolve) => {
-        runtime.sendMessage(minted.extId, { type: 'pibext:pair', token: minted.token, wsUrl }, (r) => resolve(r));
+        runtime.sendMessage(
+          minted.extId,
+          { type: 'pibext:pair', token: minted.token, wsUrl, assetId: minted.assetId },
+          (r) => resolve(r as PairResponse | undefined),
+        );
       });
       if (!resp?.ok) {
         throw new Error(resp?.error || 'pair rejected');
@@ -287,6 +259,20 @@ export function BrowserPairingCard() {
     },
     [reload, t],
   );
+
+  const cleanupDisconnected = useCallback(async () => {
+    setCleanupBusy(true);
+    setCleanupError('');
+    try {
+      await api('/api/ext/assets/cleanup-disconnected', { method: 'POST' });
+      setCleanupOpen(false);
+      await reload();
+    } catch {
+      setCleanupError(t('settings.browser.cleanupFailed'));
+    } finally {
+      setCleanupBusy(false);
+    }
+  }, [reload, t]);
 
   const loadMachines = useCallback(async () => {
     setMachinesLoading(true);
@@ -426,6 +412,7 @@ export function BrowserPairingCard() {
   const remoteAssets = visibleAssets.filter((a) => a.machineId);
   const usedMachineIds = new Set(remoteAssets.map((a) => a.machineId).filter(Boolean));
   const manualExpanded = manualOpen ?? !isManualSectionCollapsed(assets);
+  const disconnectedLocalCount = localAssets.filter((a) => !a.connected).length;
   const pairAsset = assets.find((a) => a.assetId === pairAssetId);
   const pairRemoteUrl = pairAsset?.remoteUrl ?? (pairAsset?.tunnelPort ? `http://127.0.0.1:${pairAsset.tunnelPort}` : '');
 
@@ -531,6 +518,20 @@ export function BrowserPairingCard() {
               </li>
             ))}
           </ul>
+        )}
+
+        {!loading && !loadError && disconnectedLocalCount > 0 && (
+          <DisconnectedCleanupSection
+            open={cleanupOpen}
+            busy={cleanupBusy}
+            error={cleanupError}
+            onOpen={() => {
+              setCleanupError('');
+              setCleanupOpen(true);
+            }}
+            onConfirm={() => void cleanupDisconnected()}
+            onCancel={() => setCleanupOpen(false)}
+          />
         )}
 
         <ManualConnectionSection

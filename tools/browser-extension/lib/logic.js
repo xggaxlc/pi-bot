@@ -217,7 +217,29 @@
     if (u.protocol !== 'ws:' && u.protocol !== 'wss:') {
       return { ok: false, message: 'wsUrl 必须以 ws:// 或 wss:// 开头' };
     }
-    return { ok: true, token: msg.token.trim(), wsUrl: msg.wsUrl.trim() };
+    return { ok: true, token: msg.token.trim(), wsUrl: msg.wsUrl.trim(), assetId: typeof msg.assetId === 'string' ? msg.assetId.trim() : '' };
+  }
+
+  // loopback 页面地址与已存 wsUrl 是否同一平台实例：主机都算 loopback（localhost / 127.0.0.1 / [::1]），端口必须一致。
+  // 用于「把旧 token 交给页面」这类读取操作，避免任意其它本地端口页面也能拿到凭据。
+  function isSameLoopbackOrigin(pageUrl, wsUrl) {
+    const page = loopbackPort(pageUrl, ['http:', 'https:']);
+    const sock = loopbackPort(wsUrl, ['ws:', 'wss:']);
+    return page != null && sock != null && page === sock;
+  }
+
+  function loopbackPort(raw, protocols) {
+    let u;
+    try {
+      u = new URL(String(raw || ''));
+    } catch {
+      return null;
+    }
+    if (!protocols.includes(u.protocol)) return null;
+    const host = u.hostname.toLowerCase();
+    if (host !== 'localhost' && host !== '127.0.0.1' && host !== '::1' && host !== '[::1]') return null;
+    const secure = u.protocol === 'https:' || u.protocol === 'wss:';
+    return u.port || (secure ? '443' : '80');
   }
 
   // 文件控件判定（纯函数）：tag=input 且 type=file（大小写不敏感）。
@@ -461,6 +483,7 @@
     needsScrollIntoView,
     fileInputHiddenState,
     isAllowedPairingOrigin,
+    isSameLoopbackOrigin,
     validatePairMessage,
   };
 })(globalThis);

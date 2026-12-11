@@ -248,6 +248,11 @@ export const enSettingsCore = {
   'settings.browser.connected': 'Connected',
   'settings.browser.disconnected': 'Not connected',
   'settings.browser.revoke': 'Revoke',
+  'settings.browser.cleanupDisconnected': 'Clean up disconnected pairings',
+  'settings.browser.cleanupConfirm': 'Confirm cleanup',
+  'settings.browser.cleanupHint':
+    'This revokes every disconnected browser on this machine. Connected browsers and remote browsers are unaffected.',
+  'settings.browser.cleanupFailed': 'Failed to clean up disconnected pairings',
   'settings.browser.connectThis': 'Connect this browser',
   'settings.browser.confirmTitle': 'Allow the browser extension to connect to your account?',
   'settings.browser.allow': 'Allow',

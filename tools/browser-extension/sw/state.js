@@ -14,6 +14,7 @@ const uidmapKey = (tabId) => `pibot:uidmap:${tabId}`;
 const consoleKey = (tabId) => `pibot:console:${tabId}`;
 const LOCAL_WS_URL_KEY = 'pibot:wsUrl';
 const LOCAL_TOKEN_KEY = 'pibot:token';
+const LOCAL_ASSET_ID_KEY = 'pibot:assetId';
 const LOCAL_CURSOR_FX_KEY = 'pibot:cursorFx';
 
 // ------------------------------------------------------------------ helpers

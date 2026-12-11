@@ -15,6 +15,8 @@ import path from 'node:path';
  * 扩展首次 WS 鉴权通过即消费（记 `consumedAt` 并清掉配对过期），此后同一
  * token 作为长期资产凭证使用，直到被撤销。未在窗口内首次使用的配对 token
  * 过期作废。手动铸造的资产 token 无配对窗口，铸出即可用、撤销前长期有效。
+ * 同一浏览器重新配对时，扩展把旧 token 一并带来，命中旧哈希就复用原本机
+ * 资产记录并轮换哈希（见 `reusePairingAsset`），不再新建第二条记录。
  *
  * 远程浏览器资产（v2 向后兼容扩展）：记录带 `machineId` 时，token 只允许经
  * 平台分配的 SSH 反向隧道端口接入；`enabled` / `tunnelPort` / `pairingState`
@@ -248,6 +250,42 @@ export class BrowserExtTokenStore {
   ): { token: string; assetId: string; label: string; expiresAt: number } {
     const expiresAt = this.now() + ttlMs;
     const { record, token } = this.mintRecord(label ?? '网页一键配对', expiresAt);
+    return { token, assetId: record.assetId, label: record.label, expiresAt };
+  }
+
+  /**
+   * 同一浏览器重新配对：复用上一次的本机资产记录并轮换 token。
+   *
+   * 凭据只认「旧 token 的哈希」——assetId 仅用于缩小查找范围，命中后仍必须
+   * `digestEquals(record.hash, sha256(previousToken))`；远端资产（machineId 非空）
+   * 与已撤销记录一律不参与复用。任何一步不满足都返回 undefined，由调用方按
+   * 现有新建路径继续（配对不能因为旧凭据失效而失败）。
+   */
+  reusePairingAsset(
+    previousToken: string,
+    previousAssetId?: string,
+    ttlMs: number = BROWSER_EXT_PAIRING_TTL_MS,
+  ): { token: string; assetId: string; label: string; expiresAt: number } | undefined {
+    const supplied = previousToken.trim();
+    if (!supplied) return undefined;
+    const previousHash = hashBrowserExtToken(supplied);
+    const data = this.prune(this.load());
+    const candidates = data.assets.filter((a) => a.machineId == null && a.revokedAt == null);
+    const hinted = previousAssetId ? candidates.find((a) => a.assetId === previousAssetId) : undefined;
+    const record = hinted && digestEquals(hinted.hash, previousHash)
+      ? hinted
+      : previousAssetId
+        ? undefined
+        : candidates.find((a) => digestEquals(a.hash, previousHash));
+    if (!record) return undefined;
+
+    const token = mintBrowserExtTokenValue();
+    const expiresAt = this.now() + ttlMs;
+    record.hash = hashBrowserExtToken(token);
+    record.pairingExpiresAt = expiresAt;
+    delete record.consumedAt;
+    delete record.lastError;
+    this.save(data);
     return { token, assetId: record.assetId, label: record.label, expiresAt };
   }
 

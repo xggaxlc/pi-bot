@@ -16,7 +16,7 @@ import { h, importWeb, renderUi } from './helpers/web.js';
 const { ManualConnectionSection, isManualSectionCollapsed } = await importWeb<{
   ManualConnectionSection: any;
   isManualSectionCollapsed: (assets: any[]) => boolean;
-}>('features/settings/BrowserPairingCard');
+}>('features/settings/BrowserPairingSections');
 
 const asset = (over: Record<string, unknown> = {}): any => ({
   assetId: 'a1',

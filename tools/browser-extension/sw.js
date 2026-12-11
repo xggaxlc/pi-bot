@@ -77,13 +77,35 @@ chrome.runtime.onMessageExternal.addListener((msg, sender, sendResponse) => {
     sendResponse({ ok: false, error: '配对来源不被允许：仅本机平台页（localhost / 127.0.0.1）可发起配对' });
     return;
   }
+  // 同浏览器重配凭据：只交给与已存 wsUrl 同端口的平台页，避免其它本地页面读到旧 token。
+  if (msg && msg.type === 'pibext:pair-credentials') {
+    chrome.storage.local
+      .get([LOCAL_WS_URL_KEY, LOCAL_TOKEN_KEY, LOCAL_ASSET_ID_KEY])
+      .then((s) => {
+        const token = typeof s[LOCAL_TOKEN_KEY] === 'string' ? s[LOCAL_TOKEN_KEY] : '';
+        const wsUrl = typeof s[LOCAL_WS_URL_KEY] === 'string' ? s[LOCAL_WS_URL_KEY] : '';
+        if (!token || !L.isSameLoopbackOrigin(sender.url, wsUrl)) {
+          sendResponse({ ok: true });
+          return;
+        }
+        sendResponse({
+          ok: true,
+          token,
+          assetId: typeof s[LOCAL_ASSET_ID_KEY] === 'string' ? s[LOCAL_ASSET_ID_KEY] : '',
+        });
+      })
+      .catch((e) => sendResponse({ ok: false, error: e && e.message ? e.message : String(e) }));
+    return true;
+  }
   const checked = L.validatePairMessage(msg);
   if (!checked.ok) {
     sendResponse({ ok: false, error: checked.message });
     return;
   }
   (async () => {
-    await chrome.storage.local.set({ [LOCAL_WS_URL_KEY]: checked.wsUrl, [LOCAL_TOKEN_KEY]: checked.token });
+    const next = { [LOCAL_WS_URL_KEY]: checked.wsUrl, [LOCAL_TOKEN_KEY]: checked.token };
+    if (checked.assetId) next[LOCAL_ASSET_ID_KEY] = checked.assetId;
+    await chrome.storage.local.set(next);
     manualDisconnect = false;
     if (ws) {
       const sock = ws;

@@ -41,6 +41,10 @@ function onWsMessage(ev) {
   if (msg.kind === 'welcome') {
     confirmedAssetId = typeof msg.assetId === 'string' ? msg.assetId : '';
     confirmedLabel = typeof msg.label === 'string' ? msg.label : '';
+    // 记住平台确认的资产，下次一键配对时作为同浏览器凭据的提示（真正校验靠 token 哈希）。
+    if (confirmedAssetId) {
+      chrome.storage.local.set({ [LOCAL_ASSET_ID_KEY]: confirmedAssetId }).catch(() => {});
+    }
     return;
   }
   if (msg.kind !== 'command' || typeof msg.id !== 'string') return;

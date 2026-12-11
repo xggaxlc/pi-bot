@@ -164,6 +164,15 @@ export class BrowserExtRelay {
     return this.tokens.mintPairing(label, ttlMs);
   }
 
+  /** 同一浏览器重配：按旧 token 哈希复用本机资产记录并轮换 token。 */
+  reusePairingAsset(
+    previousToken: string,
+    previousAssetId?: string,
+    ttlMs: number = BROWSER_EXT_PAIRING_TTL_MS,
+  ): { token: string; assetId: string; label: string; expiresAt: number } | undefined {
+    return this.tokens.reusePairingAsset(previousToken, previousAssetId, ttlMs);
+  }
+
   /** 为预建的远程资产铸造一次性配对 token（绑定既有 assetId，不新建资产）。 */
   mintPairingForAsset(
     assetId: string,
