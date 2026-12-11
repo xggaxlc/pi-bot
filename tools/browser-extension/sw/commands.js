@@ -3,27 +3,30 @@
 
 // ------------------------------------------------------------------ commands
 
-async function cmdSnapshot(params) {
-  const tab = await resolveTargetTab(params);
-  if (currentTask && !currentTask.tabId) currentTask.tabId = tab.id;
+async function collectPageSnapshot(tab, opts) {
   const framesList = await listTabFrames(tab.id, tab.url || '');
+  const scopeFrameId = opts && typeof opts.scopeFrameId === 'number' ? opts.scopeFrameId : null;
+  let scopeFound = true;
   const frameResults = [];
   for (const fr of framesList.slice(0, 12)) {
     throwIfCancelled(currentTask);
+    const frameOpts =
+      opts && opts.scopeCssPath && fr.frameId === scopeFrameId ? { scopeCssPath: opts.scopeCssPath } : {};
     let res = null;
     try {
-      res = await requestContentSnapshot(tab.id, fr.frameId);
+      res = await requestContentSnapshot(tab.id, fr.frameId, frameOpts);
     } catch {
       res = null;
     }
     if (!res) {
       try {
-        res = await runInPage(tab.id, pibextSnapshotPage, { maxElements: 200 }, fr.frameId);
+        res = await runInPage(tab.id, pibextSnapshotPage, frameOpts, fr.frameId);
       } catch {
         res = null;
       }
     }
     if (res && Array.isArray(res.elements)) {
+      if (frameOpts.scopeCssPath && res.scopeFound === false) scopeFound = false;
       frameResults.push({
         frameId: fr.frameId,
         url: fr.url || res.url || '',
@@ -36,18 +39,40 @@ async function cmdSnapshot(params) {
       frameResults.push({ frameId: fr.frameId, url: fr.url || '', reachable: false, elements: [] });
     }
   }
-  const merged = L.mergeFrameSnapshots(frameResults, 200);
+  return { merged: L.mergeFrameSnapshots(frameResults), scopeFound };
+}
+
+// 一次采集 + 世代决策 + 落盘 uid 映射：snapshot 与 find 共用，保证 find 返回的 uid 一定能点。
+async function buildSnapshotState(tab, opts) {
+  const collected = await collectPageSnapshot(tab, opts);
+  const merged = collected.merged;
+  const previous = await readUidMapRecord(tab.id);
+  const plan = L.planSnapshotGeneration(previous, merged.elements);
+  const rows = L.applyUidGeneration(merged.elements, plan.generation);
   const uids = {};
-  for (const el of merged.elements) {
+  for (const el of rows) {
     uids[el.uid] = { cssPath: el.locatorPath, frameId: el.frameId };
   }
-  try {
-    await chrome.storage.session.set({
-      [uidmapKey(tab.id)]: { uids, url: tab.url || '', savedAt: Date.now() },
-    });
-  } catch {
-    // session storage 不可用时命令仍返回快照，后续 uid 操作会提示失效
-  }
+  const saved = await writeUidMapRecord(tab.id, {
+    uids,
+    url: tab.url || '',
+    savedAt: Date.now(),
+    generation: plan.generation,
+    fingerprints: plan.fingerprints,
+  });
+  return { merged, rows, plan, saved, scopeFound: collected.scopeFound };
+}
+
+async function cmdSnapshot(params) {
+  const tab = await resolveTargetTab(params);
+  if (currentTask && !currentTask.tabId) currentTask.tabId = tab.id;
+  const state = await buildSnapshotState(tab, {});
+  const merged = state.merged;
+  const window = L.snapshotPageWindow(state.rows, {
+    offset: params.offset,
+    limit: params.limit,
+    budgetChars: L.SNAPSHOT_CHAR_BUDGET,
+  });
   const groupId = await getGroupId();
   let tabs = groupId != null ? await chrome.tabs.query({ groupId }) : [];
   if (!tabs.length) tabs = [tab];
@@ -59,7 +84,7 @@ async function cmdSnapshot(params) {
   }
   snapshotRevisionSeq += 1;
   const revision = `${Date.now().toString(36)}-${snapshotRevisionSeq}`;
-  const elements = merged.elements.map((el) => {
+  const elements = window.rows.map((el) => {
     const copy = { ...el };
     delete copy.locatorPath;
     return copy;
@@ -72,6 +97,14 @@ async function cmdSnapshot(params) {
     elements,
     totalElements: merged.totalElements,
     truncated: merged.truncated,
+    listTotal: window.total,
+    listStart: window.offset,
+    listEnd: window.endOffset,
+    nextOffset: window.nextOffset,
+    hasMore: window.hasMore,
+    budgetLimited: window.budgetLimited,
+    offsetOutOfRange: window.offsetOutOfRange,
+    generation: state.plan.generation,
     revision,
     frames: merged.frames,
     consoleErrors,
@@ -194,6 +227,192 @@ async function cmdFill(params) {
     tag: focused.tag,
     type: focused.type,
     valueLength: after && typeof after.valueLength === 'number' ? after.valueLength : text.length,
+  };
+}
+
+function selectChoiceError(uid, options, choice) {
+  const list = L.formatSelectOptions(options, 20).text;
+  if (choice.code === 'option_disabled') {
+    return extError('option_disabled', `选项「${choice.option.label}」已禁用，未选中。当前可见选项：${list}`);
+  }
+  if (choice.code === 'option_out_of_range') {
+    return extError(
+      'option_out_of_range',
+      `index=${choice.index} 超出范围（共 ${(options || []).length} 个选项），未选中。当前可见选项：${list}`,
+    );
+  }
+  const wanted = choice.field === 'value' ? `value=${choice.wanted}` : `标签「${choice.wanted}」`;
+  return extError('option_not_found', `没有找到 ${wanted} 对应的选项，未选中。当前可见选项：${list}`);
+}
+
+async function cmdFind(params) {
+  const tab = await resolveTargetTab(params);
+  const criteria = {
+    text: typeof params.text === 'string' ? params.text : '',
+    role: typeof params.role === 'string' ? params.role : '',
+    label: typeof params.label === 'string' ? params.label : '',
+    placeholder: typeof params.placeholder === 'string' ? params.placeholder : '',
+    testid: typeof params.testid === 'string' ? params.testid : '',
+  };
+  if (!Object.values(criteria).some((v) => v.trim())) {
+    throw extError('missing_criteria', 'browser_find 至少给一个匹配字段：text / role / label / placeholder / testid。');
+  }
+  let scopeLocator = null;
+  // wire 上的 scope 是平台注入的会话作用域（relay 会覆盖），容器限定走 scopeUid。
+  const scopeUid = typeof params.scopeUid === 'string' ? params.scopeUid.trim() : '';
+  if (scopeUid) {
+    scopeLocator = await getLocator(tab.id, scopeUid);
+  }
+  const state = await buildSnapshotState(
+    tab,
+    scopeLocator ? { scopeCssPath: scopeLocator.cssPath, scopeFrameId: scopeLocator.frameId } : {},
+  );
+  if (scopeLocator && state.scopeFound === false) {
+    throw extError('stale_uid', `scope 元素 ${scopeUid} 在当前页面找不到（可能已变更），请重新取快照。`);
+  }
+  const rows = scopeLocator
+    ? state.rows.filter((row) => row.frameId === scopeLocator.frameId && row.inScope !== false)
+    : state.rows;
+  const result = L.matchFindRows(rows, criteria, params.limit);
+  const suggestions = result.totalMatched === 0 ? L.suggestFindRows(state.rows, criteria, 3) : [];
+  return {
+    url: tab.url || '',
+    matches: result.matches,
+    totalMatched: result.totalMatched,
+    limited: result.limited,
+    scanned: rows.length,
+    suggestions,
+    generation: state.plan.generation,
+  };
+}
+
+async function cmdSelect(params) {
+  const tab = await resolveTargetTab(params);
+  const uid = params.uid;
+  if (!uid) throw extError('missing_uid', 'uid 必填：先取快照拿到选择框的 uid 再选。');
+  const query = {
+    label: typeof params.label === 'string' ? params.label : undefined,
+    value: typeof params.value === 'string' ? params.value : undefined,
+    index: Number.isInteger(params.index) ? params.index : undefined,
+  };
+  if (query.label === undefined && query.value === undefined && query.index === undefined) {
+    throw extError('missing_selector', 'browser_select 需要 label / value / index 之一。');
+  }
+  const locator = await getLocator(tab.id, uid);
+  const info = await runInPage(tab.id, pibextSelectInfoPage, locator, locator.frameId);
+  if (!info || !info.found) {
+    throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
+  }
+  if (info.multiple === true) {
+    throw extError('multiple_select_unsupported', `元素 ${uid} 是多选下拉（multiple），本工具只支持单选下拉。`);
+  }
+  if (info.disabled === true) {
+    throw extError('select_disabled', `元素 ${uid} 已禁用，不能选值。`);
+  }
+  const isNative = info.tag === 'select';
+  const isCustom =
+    !isNative && (info.role === 'combobox' || info.role === 'listbox' || info.hasPopup === 'listbox');
+  if (!isNative && !isCustom) {
+    throw extError(
+      'not_selectable',
+      `元素 ${uid} 不是下拉选择框（tag=${info.tag || '?'}，role=${info.role || '无'}）。输入框请用 browser_fill，按钮请用 browser_click。`,
+    );
+  }
+
+  if (isNative) {
+    const choice = L.resolveSelectOption(info.options, query);
+    if (!choice.ok) throw selectChoiceError(uid, info.options, choice);
+    let loc = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
+    if (!loc || !loc.found) {
+      throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
+    }
+    if (L.needsScrollIntoView(loc.rect, loc.viewport)) {
+      await runInPage(tab.id, pibextScrollIntoViewPage, locator, locator.frameId).catch(() => null);
+      const loc2 = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
+      if (loc2 && loc2.found) loc = loc2;
+    }
+    await moveCursorFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
+    const applied = await runInPage(
+      tab.id,
+      pibextApplySelectPage,
+      { cssPath: locator.cssPath, index: choice.option.index },
+      locator.frameId,
+    );
+    if (!applied || !applied.found) {
+      throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
+    }
+    if (applied.disabled === true) throw extError('select_disabled', `元素 ${uid} 已禁用，不能选值。`);
+    if (applied.missing === true || applied.disabledOption === true) {
+      throw extError('option_not_found', `选项在第 ${choice.option.index + 1} 项，但页面回读时选项已不存在或已禁用。`);
+    }
+    const valueMatches = String(applied.value) === String(choice.option.value);
+    const indexMatches = applied.selectedIndex === choice.option.index;
+    const labelMatches = L.normalizeOptionText(applied.label) === L.normalizeOptionText(choice.option.label);
+    if (!indexMatches || !valueMatches || !labelMatches) {
+      throw extError(
+        'select_not_applied',
+        `已设置第 ${choice.option.index + 1} 项，但回读不一致（期望 selectedIndex=${choice.option.index} value=${choice.option.value}，实际 selectedIndex=${applied.selectedIndex} value=${applied.value}）。页面脚本可能拦截了选择，未确认成功。`,
+      );
+    }
+    await highlightFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
+    return {
+      uid,
+      mode: 'native',
+      committed: true,
+      selected: choice.option,
+      matchedBy: choice.matchedBy,
+      previousValue: info.value,
+      previousLabel: info.displayValue,
+      readback: { index: applied.selectedIndex, value: applied.value, label: applied.label },
+    };
+  }
+
+  // 自定义下拉（antd / Element / ARIA combobox）：先点开触发器，再用真实鼠标点 role=option。
+  if (!tab.active) {
+    try {
+      await chrome.tabs.update(tab.id, { active: true });
+    } catch {
+      // ignore
+    }
+  }
+  let loc = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
+  if (!loc || !loc.found) {
+    throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
+  }
+  if (L.needsScrollIntoView(loc.rect, loc.viewport)) {
+    await runInPage(tab.id, pibextScrollIntoViewPage, locator, locator.frameId).catch(() => null);
+    const loc2 = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
+    if (loc2 && loc2.found) loc = loc2;
+  }
+  await moveCursorFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
+  await dispatchClick(tab.id, loc.x, loc.y);
+  await sleepCancellable(260);
+  const opened = await runInPage(tab.id, pibextDropdownOptionsPage, locator, locator.frameId);
+  if (!opened || !opened.found) {
+    throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
+  }
+  const choice = L.resolveSelectOption(opened.options, query);
+  if (!choice.ok) throw selectChoiceError(uid, opened.options, choice);
+  const target = opened.options[choice.option.index];
+  await dispatchClick(tab.id, target.x + opened.offsetX, target.y + opened.offsetY);
+  await sleepCancellable(260);
+  const after = await runInPage(tab.id, pibextTriggerValuePage, locator, locator.frameId);
+  const readback = after && after.found ? after.display : '';
+  const verdict = L.dropdownCommitVerdict({
+    before: info.displayValue,
+    after: readback,
+    label: choice.option.label,
+  });
+  return {
+    uid,
+    mode: 'custom',
+    committed: verdict.committed,
+    highlighted: verdict.committed !== true,
+    reason: verdict.reason,
+    selected: choice.option,
+    matchedBy: choice.matchedBy,
+    previousValue: info.displayValue,
+    readback: { display: readback },
   };
 }
 

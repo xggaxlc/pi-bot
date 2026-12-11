@@ -174,12 +174,19 @@
       tag: String(raw.tag || '').toLowerCase(),
       role: String(raw.role || ''),
       name: elementName(raw),
+      ariaLabel: String(raw.ariaLabel || '').replace(/\s+/g, ' ').trim().slice(0, 200),
       type: String(raw.type || ''),
       disabled: raw.disabled === true,
       readOnly: raw.readOnly === true,
       isValueSettable: isValueSettableField(raw),
       identity: stableIdentityForElement(raw),
       inViewport: raw.inViewport === true,
+      // find 匹配与摘要要用的可见文本/属性（快照正文不打印这些字段，只随行带出）。
+      text: String(raw.text || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+      labelText: String(raw.labelText || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+      placeholder: String(raw.placeholder || '').slice(0, 120),
+      testId: String(raw.testId || '').slice(0, 120),
+      inScope: raw.inScope !== false,
     };
     if (sensitive) {
       base.sensitive = true;
@@ -559,9 +566,11 @@
   }
 
   // 多框架快照聚合（纯函数）：各框架元素规格合并成一份；主框架 uid 为 eN、子框架为 f{frameId}eN；
-  // 超上限截断并标记；不可达框架只记账不失败。行内保留 locatorPath 供 background 存 uid 映射（background 下发前删掉）。
+  // 默认**不按个数截断**（uid 必须覆盖整页，后面靠字符预算裁剪列表）；只有显式传 maxElements 才截断。
+  // 行内保留 locatorPath 供 background 存 uid 映射（background 下发前删掉）。
   function mergeFrameSnapshots(frameResults, maxElements) {
-    const cap = typeof maxElements === 'number' && maxElements > 0 ? Math.floor(maxElements) : 200;
+    const cap =
+      typeof maxElements === 'number' && maxElements > 0 ? Math.floor(maxElements) : Number.POSITIVE_INFINITY;
     const list = Array.isArray(frameResults) ? frameResults : [];
     const elements = [];
     const frames = [];
@@ -595,6 +604,308 @@
     }
     if (elements.length >= cap && totalElements > elements.length) truncated = true;
     return { elements, frames, truncated, totalElements };
+  }
+
+  // ------------------------------------------------------------------ 快照分页 / uid 世代
+
+  // 快照列表的字符预算：只裁剪「列出」范围，不影响 uid 分配。按行估算（与平台格式化后的行宽接近）。
+  const SNAPSHOT_CHAR_BUDGET = 9000;
+
+  function estimateSnapshotRowChars(row) {
+    const r = row && typeof row === 'object' ? row : {};
+    let chars =
+      24 +
+      String(r.uid || '').length +
+      String(r.role || r.tag || '').length +
+      String(r.name || '').length +
+      (r.type ? 8 + String(r.type).length : 0) +
+      (r.kind === 'file' ? 12 + String(r.accept || '').length : 0) +
+      (r.sensitive ? 6 : 0) +
+      (r.isValueSettable ? 6 : 0) +
+      (r.readOnly ? 6 : 0) +
+      (typeof r.frameId === 'number' && r.frameId !== 0 ? 14 : 0);
+    return chars;
+  }
+
+  // 分页窗口（纯函数）：offset 只决定从第几个可交互元素开始列，uid 早已全量分配；
+  // 预算到达时停在上一行，并给出 nextOffset 供下一次继续。
+  function snapshotPageWindow(rows, opts) {
+    const list = Array.isArray(rows) ? rows : [];
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const total = list.length;
+    const offset = Number.isFinite(o.offset) && o.offset > 0 ? Math.floor(o.offset) : 0;
+    const limit = Number.isFinite(o.limit) && o.limit > 0 ? Math.floor(o.limit) : Number.POSITIVE_INFINITY;
+    const budget = Number.isFinite(o.budgetChars) && o.budgetChars > 0 ? Math.floor(o.budgetChars) : SNAPSHOT_CHAR_BUDGET;
+    const out = [];
+    let used = 0;
+    let i = offset;
+    const offsetOutOfRange = total > 0 && offset >= total;
+    for (; i < total && out.length < limit; i += 1) {
+      const cost = estimateSnapshotRowChars(list[i]);
+      if (out.length > 0 && used + cost > budget) break;
+      out.push(list[i]);
+      used += cost;
+    }
+    const nextOffset = i < total ? i : null;
+    return {
+      rows: out,
+      offset,
+      endOffset: i,
+      nextOffset,
+      total,
+      hasMore: nextOffset != null,
+      budgetLimited: nextOffset != null && out.length < limit,
+      offsetOutOfRange,
+    };
+  }
+
+  // uid 世代：uid 尾部带 g<世代号>（e12g3 / f2e7g3）。旧世代 uid 直接判过期，避免与新元素同名误点。
+  function uidGenerationOf(uid) {
+    const match = /g(\d+)$/.exec(String(uid == null ? '' : uid));
+    return match ? Number(match[1]) : null;
+  }
+
+  function applyUidGeneration(rows, generation) {
+    const gen = Number.isInteger(generation) && generation > 0 ? generation : 1;
+    return (Array.isArray(rows) ? rows : []).map((row) => ({ ...row, uid: `${row.uid}g${gen}` }));
+  }
+
+  // 元素身份指纹：role + 可访问名称 + 定位路径（不用坐标）。同代重取快照时指纹一致就沿用世代号。
+  function snapshotRowFingerprint(row) {
+    const r = row && typeof row === 'object' ? row : {};
+    const name = typeof r.name === 'string' && r.name ? r.name : elementName(r);
+    return [String(r.role || '').toLowerCase(), name, String(r.locatorPath || '')].join('|');
+  }
+
+  // uid 查找（纯函数）：命中返回 locator；未命中时区分「上一版快照的 uid」与「根本不存在的 uid」。
+  function classifyUidLookup(record, uid) {
+    const rec = record && typeof record === 'object' ? record : null;
+    const locator = rec && rec.uids ? rec.uids[uid] : undefined;
+    if (locator) return { ok: true, locator };
+    const generation = uidGenerationOf(uid);
+    const current = rec && Number.isInteger(rec.generation) ? rec.generation : null;
+    if (generation != null && current != null && generation !== current) {
+      return { ok: false, code: 'stale_generation', generation, current };
+    }
+    return { ok: false, code: 'stale_uid' };
+  }
+
+  // 世代决策（纯函数）：previous 是上一次快照落盘的 { generation, fingerprints }；
+  // 本轮行指纹与上一轮完全一致才沿用世代，否则 +1。
+  function planSnapshotGeneration(previous, rows) {
+    const prev = previous && typeof previous === 'object' ? previous : null;
+    const prevGen = prev && Number.isInteger(prev.generation) && prev.generation > 0 ? prev.generation : 0;
+    const prevFingerprints =
+      prev && prev.fingerprints && typeof prev.fingerprints === 'object' ? prev.fingerprints : null;
+    const list = Array.isArray(rows) ? rows : [];
+    const fingerprints = {};
+    let complete = true;
+    for (const row of list) {
+      if (!row || typeof row !== 'object' || !row.uid) {
+        complete = false;
+        continue;
+      }
+      fingerprints[row.uid] = snapshotRowFingerprint(row);
+    }
+    if (!prevGen || !prevFingerprints || !complete) {
+      return { generation: prevGen + 1, reused: false, fingerprints };
+    }
+    const prevKeys = Object.keys(prevFingerprints);
+    const currentKeys = Object.keys(fingerprints);
+    let same = prevKeys.length === currentKeys.length;
+    if (same) {
+      for (const key of currentKeys) {
+        if (prevFingerprints[key] !== fingerprints[key]) {
+          same = false;
+          break;
+        }
+      }
+    }
+    return { generation: same ? prevGen : prevGen + 1, reused: same, fingerprints };
+  }
+
+  // ------------------------------------------------------------------ 下拉选值
+
+  function normalizeOptionText(value) {
+    return String(value == null ? '' : value)
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  function normalizeSelectOption(option, index) {
+    const o = option && typeof option === 'object' ? option : {};
+    return {
+      index: typeof index === 'number' ? index : o.index,
+      label: String(o.label == null ? '' : o.label).replace(/\s+/g, ' ').trim(),
+      value: String(o.value == null ? '' : o.value),
+      disabled: o.disabled === true,
+    };
+  }
+
+  // 选项匹配（纯函数）：index 最直接；label 优先于 value；每类先原样精确、再归一化、最后包含。
+  // 命中的选项 disabled 时立刻拒绝，不继续往后找「长得像」的可选项。
+  function resolveSelectOption(options, query) {
+    const list = Array.isArray(options) ? options : [];
+    const q = query && typeof query === 'object' ? query : {};
+    if (Number.isInteger(q.index)) {
+      if (q.index < 0 || q.index >= list.length) {
+        return { ok: false, code: 'option_out_of_range', index: q.index };
+      }
+      const option = normalizeSelectOption(list[q.index], q.index);
+      if (option.disabled) return { ok: false, code: 'option_disabled', option };
+      return { ok: true, option, matchedBy: 'index' };
+    }
+    const hasLabel = typeof q.label === 'string' && q.label.trim() !== '';
+    const hasValue = typeof q.value === 'string' && q.value.trim() !== '';
+    if (!hasLabel && !hasValue) return { ok: false, code: 'missing_selector' };
+    const field = hasLabel ? 'label' : 'value';
+    const wanted = String(hasLabel ? q.label : q.value);
+    const wantedNorm = normalizeOptionText(wanted);
+    const stages = [
+      {
+        name: 'exact',
+        hit: (option) => String(field === 'label' ? option.label : option.value) === wanted,
+      },
+      {
+        name: 'normalized',
+        hit: (option) => normalizeOptionText(field === 'label' ? option.label : option.value) === wantedNorm,
+      },
+      {
+        name: 'contains',
+        hit: (option) => normalizeOptionText(field === 'label' ? option.label : option.value).includes(wantedNorm),
+      },
+    ];
+    for (const stage of stages) {
+      for (let i = 0; i < list.length; i += 1) {
+        const option = normalizeSelectOption(list[i], i);
+        if (!stage.hit(option)) continue;
+        if (option.disabled) return { ok: false, code: 'option_disabled', option };
+        return { ok: true, option, matchedBy: `${field}_${stage.name}` };
+      }
+    }
+    return { ok: false, code: 'option_not_found', field, wanted };
+  }
+
+  // 选项清单文案（找不到选项/自定义下拉打开后列候选）：最多列 max 个 + 总数。
+  function formatSelectOptions(options, max) {
+    const list = Array.isArray(options) ? options : [];
+    const limit = typeof max === 'number' && max > 0 ? Math.floor(max) : 20;
+    const shown = list.slice(0, limit).map((raw, i) => {
+      const option = normalizeSelectOption(raw, i);
+      return `「${option.label || '（空）'}」${option.value ? `(value=${option.value})` : ''}${option.disabled ? '[禁用]' : ''}`;
+    });
+    const head = shown.length ? shown.join('、') : '（没有可见选项）';
+    return {
+      total: list.length,
+      shown: shown.length,
+      text: list.length > shown.length ? `${head}…等共 ${list.length} 个` : `${head}（共 ${list.length} 个）`,
+    };
+  }
+
+  // 自定义下拉提交判定（纯函数）：触发器显示值没变 = 只高亮没提交；变了且包含目标文本 = 已提交。
+  function dropdownCommitVerdict(input) {
+    const s = input && typeof input === 'object' ? input : {};
+    const before = normalizeOptionText(s.before);
+    const after = normalizeOptionText(s.after);
+    const label = normalizeOptionText(s.label);
+    if (!after) return { committed: false, reason: 'no_display' };
+    if (after === before) return { committed: false, reason: 'unchanged' };
+    if (label && after.includes(label)) return { committed: true, reason: 'label_visible' };
+    return { committed: true, reason: 'changed' };
+  }
+
+  // ------------------------------------------------------------------ 语义查找
+
+  function containsLoose(haystack, needle) {
+    const text = normalizeOptionText(needle);
+    return !!text && normalizeOptionText(haystack).includes(text);
+  }
+
+  function findRowMatches(row, criteria) {
+    const r = row && typeof row === 'object' ? row : {};
+    const c = criteria && typeof criteria === 'object' ? criteria : {};
+    if (typeof c.text === 'string' && c.text.trim()) {
+      if (!containsLoose(r.text || '', c.text)) return false;
+    }
+    if (typeof c.role === 'string' && c.role.trim()) {
+      if (String(r.role || '').toLowerCase() !== c.role.trim().toLowerCase()) return false;
+    }
+    if (typeof c.label === 'string' && c.label.trim()) {
+      const labelText = [r.labelText, r.ariaLabel].filter(Boolean).join(' | ');
+      if (!containsLoose(labelText, c.label)) return false;
+    }
+    if (typeof c.placeholder === 'string' && c.placeholder.trim()) {
+      if (!containsLoose(r.placeholder || '', c.placeholder)) return false;
+    }
+    if (typeof c.testid === 'string' && c.testid.trim()) {
+      const ids = [r.testId, r.testid, r.dataTestId].filter(Boolean).map(String);
+      const wanted = c.testid.trim();
+      if (!ids.some((id) => id === wanted || containsLoose(id, wanted))) return false;
+    }
+    return true;
+  }
+
+  function summarizeFindRow(row) {
+    const r = row && typeof row === 'object' ? row : {};
+    return {
+      uid: String(r.uid || ''),
+      tag: String(r.tag || '').toLowerCase(),
+      role: String(r.role || ''),
+      name: elementName(r).slice(0, 120),
+      text: String(r.text || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+      type: String(r.type || ''),
+      disabled: r.disabled === true,
+      isValueSettable: isValueSettableField(r),
+      inViewport: r.inViewport === true,
+      testId: String(r.testId || ''),
+    };
+  }
+
+  // 查找（纯函数）：所有给定字段取交集；最多返回 limit 条，同时给出总命中数。
+  function matchFindRows(rows, criteria, limit) {
+    const list = Array.isArray(rows) ? rows : [];
+    const max = Number.isFinite(limit) && limit > 0 ? Math.min(50, Math.floor(limit)) : 10;
+    const matched = [];
+    let totalMatched = 0;
+    for (const row of list) {
+      if (!row || typeof row !== 'object') continue;
+      if (!findRowMatches(row, criteria)) continue;
+      totalMatched += 1;
+      if (matched.length < max) matched.push(summarizeFindRow(row));
+    }
+    return { matches: matched, totalMatched, limited: totalMatched > matched.length };
+  }
+
+  // 零命中的相近候选：同文本前缀优先，其次同 role 前几个；最多 3 条。
+  function suggestFindRows(rows, criteria, max) {
+    const list = Array.isArray(rows) ? rows : [];
+    const c = criteria && typeof criteria === 'object' ? criteria : {};
+    const limit = Number.isFinite(max) && max > 0 ? Math.floor(max) : 3;
+    const out = [];
+    const seen = new Set();
+    const push = (row) => {
+      if (!row || out.length >= limit) return;
+      const uid = String(row.uid || '');
+      if (!uid || seen.has(uid)) return;
+      seen.add(uid);
+      out.push(summarizeFindRow(row));
+    };
+    const text = typeof c.text === 'string' ? normalizeOptionText(c.text) : '';
+    if (text) {
+      for (const row of list) {
+        const name = normalizeOptionText(elementName(row));
+        const visible = normalizeOptionText(row.text || '');
+        if ((name && name.startsWith(text)) || (visible && visible.startsWith(text))) push(row);
+      }
+    }
+    const role = typeof c.role === 'string' ? c.role.trim().toLowerCase() : '';
+    if (role) {
+      for (const row of list) {
+        if (String(row.role || '').toLowerCase() === role) push(row);
+      }
+    }
+    return out;
   }
 
   const TAB_GROUP_COLORS = ['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan'];
@@ -666,6 +977,22 @@
     SNAPSHOT_HARD_BUDGET_MS,
     snapshotBudgetState,
     mergeFrameSnapshots,
+    SNAPSHOT_CHAR_BUDGET,
+    estimateSnapshotRowChars,
+    snapshotPageWindow,
+    uidGenerationOf,
+    classifyUidLookup,
+    applyUidGeneration,
+    snapshotRowFingerprint,
+    planSnapshotGeneration,
+    normalizeOptionText,
+    resolveSelectOption,
+    formatSelectOptions,
+    dropdownCommitVerdict,
+    findRowMatches,
+    matchFindRows,
+    suggestFindRows,
+    summarizeFindRow,
     isFileInput,
     FILE_CHOOSER_MESSAGE,
     isInteractiveLabelBarrier,

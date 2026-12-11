@@ -30,7 +30,7 @@ function textOf(result: { output: Array<{ type: string; text?: string }> }): str
     .join('\n');
 }
 
-test('approval classification: click/fill/navigate/upload/close -> extension.tool.write (ask under standard, allow under open); read tools unclassified', () => {
+test('approval classification: click/fill/select/navigate/upload/close -> extension.tool.write (ask under standard, allow under open); read/find tools unclassified', () => {
   const approvals = createApprovals({
     db: {},
     events: { publish: () => {} },
@@ -39,7 +39,7 @@ test('approval classification: click/fill/navigate/upload/close -> extension.too
       throw new Error('capabilityOf 不应调用 whoIs');
     },
   } as never);
-  for (const tool of ['browser_click', 'browser_fill', 'browser_navigate', 'browser_upload', 'browser_close']) {
+  for (const tool of ['browser_click', 'browser_fill', 'browser_select', 'browser_navigate', 'browser_upload', 'browser_close']) {
     const cap = approvals.capabilityOf(
       tool,
       { uid: 'e3', url: 'http://example.test/', filePath: 'a/b-report.pdf', tabId: 42 },
@@ -54,7 +54,7 @@ test('approval classification: click/fill/navigate/upload/close -> extension.too
   }
   const closeWithoutTab = approvals.capabilityOf('browser_close', {}, dataDir, dataDir, []);
   assert.match(closeWithoutTab.reason, /本对话工作标签页/);
-  for (const tool of ['browser_snapshot', 'browser_read', 'browser_scroll', 'browser_screenshot']) {
+  for (const tool of ['browser_snapshot', 'browser_find', 'browser_read', 'browser_scroll', 'browser_screenshot']) {
     const cap = approvals.capabilityOf(tool, {}, dataDir, dataDir, []);
     assert.equal(cap.capability, undefined, `${tool} 只读应直接放行`);
   }
@@ -73,17 +73,19 @@ test('plugin: without relay service, tools fail with a clear message', async () 
   assert.match(textOf(result), /浏览器扩展服务未启用/);
 });
 
-test('plugin r15: registers nine browser tools and browser_close uses its prompt file', () => {
+test('plugin r18: registers eleven browser tools and browser_close uses its prompt file', () => {
   const plugin = createBrowserExtPlugin({} as never);
   const names = plugin.tools!.map((t) => t.name).sort();
   assert.deepEqual(names, [
     'browser_click',
     'browser_close',
     'browser_fill',
+    'browser_find',
     'browser_navigate',
     'browser_read',
     'browser_screenshot',
     'browser_scroll',
+    'browser_select',
     'browser_snapshot',
     'browser_upload',
   ]);
@@ -499,4 +501,249 @@ test('plugin r8: upload result wording switches for drop mode', async () => {
   } finally {
     fs.rmSync(wsRoot, { recursive: true, force: true });
   }
+});
+
+test('plugin r18: snapshot forwards offset/limit and prints pagination hints', async () => {
+  const calls: Array<Record<string, unknown>> = [];
+  const services = {
+    browserExtCall: async (input: { params: Record<string, unknown> }) => {
+      calls.push(input.params);
+      return {
+        ok: true as const,
+        assetId: 'asset_test',
+        label: '测试资产',
+        result: {
+          url: 'http://example.test/list',
+          title: 'List',
+          currentTabId: 7,
+          tabs: [],
+          elements: Array.from({ length: 5 }, (_, i) => ({
+            uid: `e${251 + i}g2`,
+            tag: 'button',
+            role: 'button',
+            name: `按钮${251 + i}`,
+            type: '',
+            disabled: false,
+            inViewport: true,
+          })),
+          totalElements: 260,
+          listTotal: 260,
+          listStart: 250,
+          listEnd: 255,
+          nextOffset: 255,
+          hasMore: true,
+          budgetLimited: true,
+          truncated: false,
+        },
+      };
+    },
+  };
+  const plugin = createBrowserExtPlugin(services as never);
+  const tool = plugin.tools!.find((t) => t.name === 'browser_snapshot')!;
+  const result = await tool.execute({ offset: 250, limit: 5 }, { conversationId: 'dm:x' } as never, {} as never);
+  assert.equal(result.isError, undefined, textOf(result));
+  assert.equal(calls[0].offset, 250);
+  assert.equal(calls[0].limit, 5);
+  const text = textOf(result);
+  assert.match(text, /本次列出第 251–255 个（共 260 个），继续列表用 offset=255/);
+  assert.match(text, /e251g2 button/);
+  assert.match(text, /e255g2 button/);
+  assert.match(text, /还有 5 个未列出/);
+
+  // 末页（没有下一页）：仍要说清范围，不能让人误以为这是全量列表。
+  const lastPageServices = {
+    browserExtCall: async () => ({
+      ok: true as const,
+      assetId: 'asset_test',
+      result: {
+        url: 'http://example.test/list',
+        title: 'List',
+        currentTabId: 7,
+        tabs: [],
+        elements: [{ uid: 'e260g2', tag: 'button', role: 'button', name: '按钮259', disabled: false }],
+        totalElements: 260,
+        listTotal: 260,
+        listStart: 259,
+        listEnd: 260,
+        nextOffset: null,
+        hasMore: false,
+        truncated: false,
+      },
+    }),
+  };
+  const lastPlugin = createBrowserExtPlugin(lastPageServices as never);
+  const lastTool = lastPlugin.tools!.find((t) => t.name === 'browser_snapshot')!;
+  const lastPage = await lastTool.execute({ offset: 259 }, { conversationId: 'dm:x' } as never, {} as never);
+  assert.equal(lastPage.isError, undefined, textOf(lastPage));
+  assert.match(textOf(lastPage), /本次列出第 260–260 个（共 260 个），已到末尾/);
+  assert.doesNotMatch(textOf(lastPage), /继续列表用 offset/, '末页不该再提示 offset');
+});
+
+test('plugin r18: browser_find forwards semantic fields and formats matches/suggestions', async () => {
+  const calls: Array<Record<string, unknown>> = [];
+  let mode: 'match' | 'suggest' = 'match';
+  const services = {
+    browserExtCall: async (input: { params: Record<string, unknown> }) => {
+      calls.push(input.params);
+      const base = { url: 'http://example.test/form', scanned: 260, limited: false };
+      if (mode === 'match') {
+        return {
+          ok: true as const,
+          assetId: 'asset_test',
+          result: {
+            ...base,
+            matches: [{ uid: 'e12g3', role: 'combobox', name: '国家', tag: 'select', text: '中国 美国 日本' }],
+            totalMatched: 1,
+            suggestions: [],
+          },
+        };
+      }
+      return {
+        ok: true as const,
+        assetId: 'asset_test',
+        result: {
+          ...base,
+          matches: [],
+          totalMatched: 0,
+          suggestions: [{ uid: 'e4g3', role: 'button', name: '取消订单', tag: 'button', text: '取消订单' }],
+        },
+      };
+    },
+  };
+  const plugin = createBrowserExtPlugin(services as never);
+  const tool = plugin.tools!.find((t) => t.name === 'browser_find')!;
+  assert.equal(tool.description, renderPrompt('tools/browser_find'));
+
+  const hit = await tool.execute(
+    { role: 'combobox', label: '国家', scope: 'e1g3', limit: 5 },
+    { conversationId: 'dm:x' } as never,
+    {} as never,
+  );
+  assert.equal(hit.isError, undefined, textOf(hit));
+  assert.equal(calls[0].role, 'combobox');
+  assert.equal(calls[0].label, '国家');
+  // 容器限定走 scopeUid：wire 上的 scope 是平台注入的会话作用域，不得被模型参数占用。
+  assert.equal(calls[0].scopeUid, 'e1g3');
+  assert.equal(calls[0].scope, undefined, 'scope 保留给平台注入的会话作用域');
+  assert.equal(calls[0].limit, 5);
+  assert.match(textOf(hit), /e12g3 combobox「国家」/);
+  assert.match(textOf(hit), /browser_select/);
+
+  mode = 'suggest';
+  const miss = await tool.execute({ text: '登录' }, { conversationId: 'dm:x' } as never, {} as never);
+  assert.equal(miss.isError, undefined, textOf(miss));
+  assert.match(textOf(miss), /没有找到匹配元素/);
+  assert.match(textOf(miss), /相近候选/);
+  assert.match(textOf(miss), /e4g3 button「取消订单」/);
+
+  const empty = await tool.execute({}, { conversationId: 'dm:x' } as never, {} as never);
+  assert.equal(empty.isError, true);
+  assert.match(textOf(empty), /至少给一个匹配字段/);
+  assert.equal(calls.length, 2, '空条件不应下发扩展');
+});
+
+test('plugin r18: browser_select forwards selector and reports native/custom outcomes honestly', async () => {
+  const calls: Array<Record<string, unknown>> = [];
+  let result: Record<string, unknown> = {
+    uid: 'e12g3',
+    mode: 'native',
+    committed: true,
+    selected: { label: '美国', value: 'US', index: 243 },
+    previousValue: 'CN',
+    readback: { index: 243, value: 'US', label: '美国' },
+  };
+  const services = {
+    browserExtCall: async (input: { params: Record<string, unknown> }) => {
+      calls.push(input.params);
+      return { ok: true as const, assetId: 'asset_test', result };
+    },
+  };
+  const plugin = createBrowserExtPlugin(services as never);
+  const tool = plugin.tools!.find((t) => t.name === 'browser_select')!;
+  assert.equal(tool.description, renderPrompt('tools/browser_select'));
+
+  const native = await tool.execute(
+    { uid: 'e12g3', label: '美国', value: 'US' },
+    { conversationId: 'dm:x' } as never,
+    {} as never,
+  );
+  assert.equal(native.isError, undefined, textOf(native));
+  assert.equal(calls[0].uid, 'e12g3');
+  assert.equal(calls[0].label, '美国');
+  assert.equal(calls[0].value, 'US');
+  assert.match(textOf(native), /已选中「美国」（value=US）/);
+  assert.match(textOf(native), /原值：CN/);
+  assert.match(textOf(native), /selectedIndex=243/);
+
+  // 原生 select 带回可读的原值文本时优先用它（value 对人不友好）。
+  result = {
+    uid: 'e12g3',
+    mode: 'native',
+    committed: true,
+    selected: { label: '日本', value: 'JP', index: 2 },
+    previousValue: 'US',
+    previousLabel: '美国',
+    readback: { index: 2, value: 'JP', label: '日本' },
+  };
+  const readablePrev = await tool.execute(
+    { uid: 'e12g3', value: 'JP' },
+    { conversationId: 'dm:x' } as never,
+    {} as never,
+  );
+  assert.equal(readablePrev.isError, undefined, textOf(readablePrev));
+  assert.match(textOf(readablePrev), /原值：美国/);
+  assert.doesNotMatch(textOf(readablePrev), /原值：US/);
+
+  result = {
+    uid: 'e13g3',
+    mode: 'custom',
+    committed: true,
+    selected: { label: '美国', value: '' },
+    previousValue: '请选择',
+    readback: { display: '美国' },
+  };
+  const custom = await tool.execute(
+    { uid: 'e13g3', index: 243 },
+    { conversationId: 'dm:x' } as never,
+    {} as never,
+  );
+  assert.equal(custom.isError, undefined, textOf(custom));
+  assert.equal(calls[1].uid, 'e12g3');
+  assert.equal(calls[1].value, 'JP');
+  assert.equal(calls[2].index, 243);
+  assert.match(textOf(custom), /已选中「美国」/);
+  assert.match(textOf(custom), /触发器当前显示：美国/);
+
+  result = {
+    uid: 'e13g3',
+    mode: 'custom',
+    committed: false,
+    highlighted: true,
+    selected: { label: '美国', value: '' },
+    previousValue: '请选择',
+    readback: { display: '请选择' },
+  };
+  const uncommitted = await tool.execute(
+    { uid: 'e13g3', label: '美国' },
+    { conversationId: 'dm:x' } as never,
+    {} as never,
+  );
+  assert.equal(uncommitted.isError, true, '只高亮未提交不能回 ok');
+  assert.match(textOf(uncommitted), /没有变化/);
+  assert.match(textOf(uncommitted), /键盘方向键\/回车/);
+
+  const missingUid = await tool.execute({ label: '美国' }, { conversationId: 'dm:x' } as never, {} as never);
+  assert.equal(missingUid.isError, true);
+  assert.match(textOf(missingUid), /缺少 uid/);
+  const noSelector = await tool.execute({ uid: 'e12g3' }, { conversationId: 'dm:x' } as never, {} as never);
+  assert.equal(noSelector.isError, true);
+  assert.match(textOf(noSelector), /label \/ value \/ index/);
+  const badIndex = await tool.execute(
+    { uid: 'e12g3', index: -1 },
+    { conversationId: 'dm:x' } as never,
+    {} as never,
+  );
+  assert.equal(badIndex.isError, true);
+  assert.match(textOf(badIndex), /从 0 开始的整数/);
+  assert.equal(calls.length, 4, '无效参数不应下发扩展');
 });
