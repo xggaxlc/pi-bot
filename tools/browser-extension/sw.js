@@ -30,6 +30,7 @@ function pibextSnapshotPage(opts) {
       if (ty === 'radio') return 'radio';
       if (ty === 'button' || ty === 'submit' || ty === 'reset' || ty === 'image') return 'button';
       if (ty === 'range') return 'slider';
+      if (ty === 'file') return 'button';
       if (ty === 'number') return 'spinbutton';
       return 'textbox';
     }
@@ -82,9 +83,11 @@ function pibextSnapshotPage(opts) {
     const type = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
     if (type === 'password' || type === 'hidden') continue;
     const rect = el.getBoundingClientRect();
-    if (!rect || (rect.width === 0 && rect.height === 0)) continue;
     const cs = getComputedStyle(el);
-    if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+    const hidden =
+      !rect || (rect.width === 0 && rect.height === 0) || cs.display === 'none' || cs.visibility === 'hidden';
+    // 文件控件常被样式藏起来（自定义上传按钮背后是真实 input），藏起来的文件控件也要进快照、能被赋值。
+    if (hidden && type !== 'file') continue;
     total += 1;
     if (out.length >= maxElements) continue;
     const inViewport =
@@ -99,6 +102,7 @@ function pibextSnapshotPage(opts) {
       placeholder: el.getAttribute('placeholder') || '',
       value: tag === 'input' || tag === 'textarea' ? String(el.value || '').slice(0, 80) : '',
       disabled: el.disabled === true || el.getAttribute('aria-disabled') === 'true',
+      accept: type === 'file' ? (el.getAttribute('accept') || '') : '',
       inViewport,
       segments: segments(el),
     });
@@ -340,6 +344,43 @@ async function resolveTargetTab(params) {
   return workTab;
 }
 
+function pibextUploadPage(arg) {
+  // 自包含：base64 分块解码与赋值全在本函数内（注入页面后没有外层作用域）。
+  let el = null;
+  try {
+    el = document.querySelector(arg.cssPath);
+  } catch (e) {
+    return { found: false, error: String(e) };
+  }
+  if (!el) return { found: false };
+  const tag = el.tagName.toLowerCase();
+  const type = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
+  if (tag !== 'input' || type !== 'file') return { found: true, isFile: false, tag, type };
+  const fd = arg.fileData || {};
+  const bin = atob(typeof fd.dataBase64 === 'string' ? fd.dataBase64 : '');
+  const bytes = new Uint8Array(bin.length);
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bin.length; i += CHUNK) {
+    const sub = bin.slice(i, i + CHUNK);
+    for (let j = 0; j < sub.length; j += 1) bytes[i + j] = sub.charCodeAt(j);
+  }
+  const file = new File([bytes], typeof fd.filename === 'string' && fd.filename ? fd.filename : 'upload', {
+    type: typeof fd.mimeType === 'string' ? fd.mimeType : '',
+    lastModified: Date.now(),
+  });
+  const dt = new DataTransfer();
+  dt.items.add(file);
+  el.files = dt.files;
+  el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+  const files = [];
+  for (let i = 0; i < el.files.length; i += 1) {
+    const f = el.files[i];
+    files.push({ name: f.name, size: f.size, type: f.type });
+  }
+  return { found: true, isFile: true, files };
+}
+
 async function runInPage(tabId, func, arg) {
   let results;
   try {
@@ -521,6 +562,34 @@ async function cmdFill(params) {
   };
 }
 
+async function cmdUpload(params) {
+  const tab = await resolveTargetTab(params);
+  const uid = params.uid;
+  const fileData = params.fileData;
+  if (!fileData || typeof fileData.dataBase64 !== 'string' || !fileData.dataBase64) {
+    throw extError('bad_file_data', '缺少文件数据：平台侧应先读好文件字节再下发，扩展无法直接读平台文件。');
+  }
+  const locator = await getLocator(tab.id, uid);
+  const res = await runInPage(tab.id, pibextUploadPage, { cssPath: locator.cssPath, fileData });
+  if (!res || !res.found) {
+    throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
+  }
+  if (!res.isFile) {
+    throw extError(
+      'not_file_input',
+      `编号 ${uid} 不是文件控件（实际是 ${res.tag}${res.type ? ` type=${res.type}` : ''}），无法上传文件。请重新取快照，找到标为文件控件的元素再试。`,
+    );
+  }
+  const files = L.summarizeFileSelection(res.files);
+  if (!files.length) {
+    throw extError(
+      'upload_failed',
+      '赋值后文件控件为空：页面脚本可能接管了这个上传控件，赋值无效。请确认控件是原生文件输入，或改用页面上可见的上传方式。',
+    );
+  }
+  return { uid, files };
+}
+
 async function cmdRead(params) {
   const tab = await resolveTargetTab(params);
   let arg = {};
@@ -641,6 +710,7 @@ async function handleCommand(cmd) {
     case 'snapshot': return cmdSnapshot(params);
     case 'click': return cmdClick(params);
     case 'fill': return cmdFill(params);
+    case 'upload': return cmdUpload(params);
     case 'read': return cmdRead(params);
     case 'scroll': return cmdScroll(params);
     case 'navigate': return cmdNavigate(params);

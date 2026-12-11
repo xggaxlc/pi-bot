@@ -24,7 +24,7 @@
 
   // 快照行序列化：只留 Bot 需要的字段，定位信息（locator）不外泄到结果里。
   function serializeSnapshotElement(raw, uid) {
-    return {
+    const base = {
       uid,
       tag: String(raw.tag || '').toLowerCase(),
       role: String(raw.role || ''),
@@ -33,6 +33,11 @@
       disabled: raw.disabled === true,
       inViewport: raw.inViewport === true,
     };
+    if (base.type === 'file') {
+      base.kind = 'file';
+      base.accept = String(raw.accept || '').slice(0, 120);
+    }
+    return base;
   }
 
   // 页面侧返回的祖先链段 [{tag, id, nth}]（从当前元素往上）拼成 CSS 路径；带 id 的段用 #id 捷径。
@@ -154,10 +159,48 @@
     return { ok: true, token: msg.token.trim(), wsUrl: msg.wsUrl.trim() };
   }
 
+  // 文件控件判定（纯函数）：tag=input 且 type=file（大小写不敏感）。
+  function isFileInput(raw) {
+    return !!raw && String(raw.tag || '').toLowerCase() === 'input' && String(raw.type || '').toLowerCase() === 'file';
+  }
+
+  // 赋值后回读的文件列表归一化（纯函数）：只留 name/size/type，剔除无名条目。
+  function summarizeFileSelection(files) {
+    if (!Array.isArray(files)) return [];
+    const out = [];
+    for (const f of files) {
+      if (!f || typeof f !== 'object') continue;
+      const name = String(f.name || '');
+      if (!name) continue;
+      out.push({
+        name: name.slice(0, 255),
+        size: typeof f.size === 'number' && Number.isFinite(f.size) && f.size >= 0 ? f.size : 0,
+        type: String(f.type || ''),
+      });
+    }
+    return out;
+  }
+
+  // base64 分块解码为字节（atobFn 可注入便于测试）：先解成二进制字符串，再分块填 Uint8Array，避免大数组展开爆栈。
+  function decodeBase64Chunked(base64, atobFn) {
+    const decode = typeof atobFn === 'function' ? atobFn : globalThis.atob;
+    const bin = decode(String(base64 || ''));
+    const bytes = new Uint8Array(bin.length);
+    const CHUNK = 0x8000;
+    for (let i = 0; i < bin.length; i += CHUNK) {
+      const sub = bin.slice(i, i + CHUNK);
+      for (let j = 0; j < sub.length; j += 1) bytes[i + j] = sub.charCodeAt(j);
+    }
+    return bytes;
+  }
+
   global.BrowserExtLogic = {
     isPasswordField,
     elementName,
     serializeSnapshotElement,
+    isFileInput,
+    summarizeFileSelection,
+    decodeBase64Chunked,
     cssPathFromSegments,
     truncateText,
     pushConsoleError,

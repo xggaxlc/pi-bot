@@ -148,6 +148,7 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/browser_snapshot',
   'tools/browser_click',
   'tools/browser_fill',
+  'tools/browser_upload',
   'tools/browser_read',
   'tools/browser_scroll',
   'tools/browser_navigate',
