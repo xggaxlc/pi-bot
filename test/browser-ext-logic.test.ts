@@ -21,6 +21,7 @@ const L = sandbox.BrowserExtLogic as {
   backoffDelay: (attempt: number, base?: number, max?: number) => number;
   isSupportedUrl: (u: unknown) => boolean;
   buildWsUrl: (base: string, token?: string, botId?: string) => string;
+  decideWorkTabAction: (input: { hasWorkTab?: boolean; tool?: string }) => string;
 };
 
 test('logic: password fields are excluded from name/value', () => {
@@ -126,4 +127,13 @@ test('sw page functions are self-contained (no cross pibext helper calls)', () =
       assert.equal(body.includes(`${other}(`), false, `${name} must not call ${other}`);
     }
   });
+});
+
+test('logic: decideWorkTabAction — navigate creates when no work tab, everything else reuses or errors', () => {
+  assert.equal(L.decideWorkTabAction({ hasWorkTab: false, tool: 'navigate' }), 'create');
+  assert.equal(L.decideWorkTabAction({ hasWorkTab: true, tool: 'navigate' }), 'use');
+  assert.equal(L.decideWorkTabAction({ hasWorkTab: false, tool: 'snapshot' }), 'error');
+  assert.equal(L.decideWorkTabAction({ hasWorkTab: false, tool: 'click' }), 'error');
+  assert.equal(L.decideWorkTabAction({ hasWorkTab: true, tool: 'snapshot' }), 'use');
+  assert.equal(L.decideWorkTabAction({}), 'error');
 });

@@ -5,6 +5,9 @@ importScripts('lib/logic.js');
 
 const L = globalThis.BrowserExtLogic;
 const SESSION_GROUP_KEY = 'pibot:groupId';
+const SESSION_WORK_TAB_KEY = 'pibot:workTab';
+const NO_WORK_TAB_MESSAGE =
+  '还没有工作标签页：先用 browser_navigate 打开网址（会自动新建工作标签页），或在扩展弹窗点「接管当前标签页」。';
 const uidmapKey = (tabId) => `pibot:uidmap:${tabId}`;
 const consoleKey = (tabId) => `pibot:console:${tabId}`;
 
@@ -206,7 +209,59 @@ function extError(code, message) {
   return err;
 }
 
+async function getWorkTabRecord() {
+  try {
+    const s = await chrome.storage.session.get(SESSION_WORK_TAB_KEY);
+    const v = s[SESSION_WORK_TAB_KEY];
+    if (v && typeof v.tabId === 'number') {
+      return { tabId: v.tabId, groupId: typeof v.groupId === 'number' ? v.groupId : null };
+    }
+  } catch {
+    // ignore：无记录按无工作页处理
+  }
+  return null;
+}
+
+async function setWorkTabRecord(tabId, groupId) {
+  try {
+    await chrome.storage.session.set({
+      [SESSION_WORK_TAB_KEY]: { tabId, groupId },
+      [SESSION_GROUP_KEY]: groupId,
+    });
+  } catch {
+    // ignore：session 不可用时后续命令会报无工作页，navigate 仍可重建
+  }
+}
+
+async function clearWorkTabRecord() {
+  try {
+    await chrome.storage.session.remove(SESSION_WORK_TAB_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+// 有效的工作标签页：记录里的 tab 还在、且仍在记录的组里（用户把页拖出组视为脱离）；无效时清记录。
+async function getValidWorkTab() {
+  const rec = await getWorkTabRecord();
+  if (!rec) return null;
+  let tab;
+  try {
+    tab = await chrome.tabs.get(rec.tabId);
+  } catch {
+    await clearWorkTabRecord();
+    return null;
+  }
+  if (rec.groupId != null && tab.groupId !== rec.groupId) {
+    await clearWorkTabRecord();
+    return null;
+  }
+  return tab;
+}
+
 async function getGroupId() {
+  const rec = await getWorkTabRecord();
+  if (rec && typeof rec.groupId === 'number') return rec.groupId;
   try {
     const s = await chrome.storage.session.get(SESSION_GROUP_KEY);
     const v = s[SESSION_GROUP_KEY];
@@ -216,24 +271,46 @@ async function getGroupId() {
   }
 }
 
+// 把 tab 放进本连接的标签组（有旧组就复用，没有就新建并命名 pi-bot），只动这一页。
+async function ensureTabInWorkGroup(tab) {
+  const existing = await getGroupId();
+  let groupId = null;
+  if (existing != null) {
+    try {
+      const g = await chrome.tabGroups.get(existing);
+      if (g && g.windowId === tab.windowId) {
+        groupId = await chrome.tabs.group({ tabIds: [tab.id], groupId: existing });
+      }
+    } catch {
+      groupId = null;
+    }
+  }
+  if (groupId == null) {
+    groupId = await chrome.tabs.group({ createProperties: { windowId: tab.windowId }, tabIds: [tab.id] });
+  }
+  try {
+    await chrome.tabGroups.update(groupId, { title: 'pi-bot', color: 'blue', collapsed: false });
+  } catch {
+    // ignore
+  }
+  return groupId;
+}
+
 async function resolveTargetTab(params) {
-  const groupId = await getGroupId();
+  const workTab = await getValidWorkTab();
   if (params && typeof params.tabId === 'number') {
     const tab = await chrome.tabs.get(params.tabId);
-    if (groupId != null && tab.groupId !== groupId) {
-      throw extError('tab_not_in_group', `tabId ${params.tabId} 不在当前标签组里，请先在扩展弹窗接管该标签页。`);
-    }
-    return tab;
+    if (workTab && tab.id === workTab.id) return tab;
+    const groupId = workTab && typeof workTab.groupId === 'number' ? workTab.groupId : await getGroupId();
+    if (groupId != null && tab.groupId === groupId) return tab;
+    if (!workTab && groupId == null) return tab;
+    throw extError(
+      'tab_not_in_group',
+      `tabId ${params.tabId} 不在 Bot 的工作标签组里（Bot 只操作组内页面）。要操作它请先在弹窗接管该页，或改用工作标签页。`,
+    );
   }
-  let tabs = groupId != null ? await chrome.tabs.query({ groupId }) : [];
-  if (!tabs.length) {
-    const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
-    tabs = active ? [active] : [];
-  }
-  if (!tabs.length) {
-    throw extError('no_tab', '没有可用标签页：请先在扩展弹窗点「接管当前标签页」。');
-  }
-  return tabs.find((t) => t.active) || tabs[0];
+  if (!workTab) throw extError('no_work_tab', NO_WORK_TAB_MESSAGE);
+  return workTab;
 }
 
 async function runInPage(tabId, func, arg) {
@@ -471,11 +548,28 @@ function waitTabComplete(tabId, timeoutMs) {
 }
 
 async function cmdNavigate(params) {
-  const tab = await resolveTargetTab(params);
   const url = typeof params.url === 'string' ? params.url.trim() : '';
   if (!L.isSupportedUrl(url)) {
     throw extError('bad_url', `只支持 http/https 地址（${url || '空'}）。`);
   }
+  const workTab = await getValidWorkTab();
+  const action = L.decideWorkTabAction({ hasWorkTab: !!workTab, tool: 'navigate' });
+  if (action === 'create') {
+    // 免接管：自动新建工作标签页（不抢焦点）、入组并记住，之后其余动作默认作用于它。
+    const tab = await chrome.tabs.create({ url, active: false });
+    const groupId = await ensureTabInWorkGroup(tab);
+    await setWorkTabRecord(tab.id, groupId);
+    await waitTabComplete(tab.id, 10000);
+    const afterTab = await chrome.tabs.get(tab.id).catch(() => null);
+    return {
+      created: true,
+      tabId: tab.id,
+      groupId,
+      urlBefore: '',
+      urlAfter: afterTab && afterTab.url ? afterTab.url : url,
+    };
+  }
+  const tab = workTab;
   const before = tab.url || '';
   await chrome.tabs.update(tab.id, { url });
   await waitTabComplete(tab.id, 10000);
@@ -485,7 +579,13 @@ async function cmdNavigate(params) {
     // ignore
   }
   const afterTab = await chrome.tabs.get(tab.id).catch(() => null);
-  return { urlBefore: before, urlAfter: afterTab && afterTab.url ? afterTab.url : url };
+  return {
+    created: false,
+    tabId: tab.id,
+    groupId: tab.groupId,
+    urlBefore: before,
+    urlAfter: afterTab && afterTab.url ? afterTab.url : url,
+  };
 }
 
 async function cmdScreenshot(params) {
@@ -629,27 +729,8 @@ function ensureConnection() {
 async function takeoverActiveTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab) throw new Error('找不到当前活跃标签页。');
-  let groupId = null;
-  const existing = await getGroupId();
-  if (existing != null) {
-    try {
-      const g = await chrome.tabGroups.get(existing);
-      if (g && g.windowId === tab.windowId) {
-        groupId = await chrome.tabs.group({ tabIds: [tab.id], groupId: existing });
-      }
-    } catch {
-      groupId = null;
-    }
-  }
-  if (groupId == null) {
-    groupId = await chrome.tabs.group({ createProperties: { windowId: tab.windowId }, tabIds: [tab.id] });
-  }
-  try {
-    await chrome.tabGroups.update(groupId, { title: 'pi-bot', color: 'blue', collapsed: false });
-  } catch {
-    // ignore
-  }
-  await chrome.storage.session.set({ [SESSION_GROUP_KEY]: groupId });
+  const groupId = await ensureTabInWorkGroup(tab);
+  await setWorkTabRecord(tab.id, groupId);
   return { tabId: tab.id, groupId, url: tab.url || '', title: tab.title || '' };
 }
 
@@ -721,6 +802,12 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   chrome.storage.session
     .remove([uidmapKey(tabId), consoleKey(tabId)])
+    .catch(() => {});
+  getWorkTabRecord()
+    .then((rec) => {
+      if (rec && rec.tabId === tabId) return clearWorkTabRecord();
+      return undefined;
+    })
     .catch(() => {});
 });
 
