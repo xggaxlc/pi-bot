@@ -8,12 +8,12 @@ import { ContextTab } from './ContextTab';
 import { LimitsTab } from './LimitsTab';
 import { DataTab } from './DataTab';
 import type { useSettingsForm } from './useSettingsForm';
-import { BrowserPairingCard } from '../BrowserPairingCard';
 
 const ProvidersTab = lazy(() => import('../ProvidersTab').then((m) => ({ default: m.ProvidersTab })));
 const EnvironmentsTab = lazy(() => import('../EnvironmentsTab').then((m) => ({ default: m.EnvironmentsTab })));
 const McpTab = lazy(() => import('../McpTab').then((m) => ({ default: m.McpTab })));
 const AcpTab = lazy(() => import('../AcpTab').then((m) => ({ default: m.AcpTab })));
+const BrowserTab = lazy(() => import('../BrowserTab').then((m) => ({ default: m.BrowserTab })));
 const ExtensionsTab = lazy(() => import('../ExtensionsTab').then((m) => ({ default: m.ExtensionsTab })));
 const SecurityTab = lazy(() => import('../SecurityTab').then((m) => ({ default: m.SecurityTab })));
 const SkillsTab = lazy(() => import('../SkillsTab').then((m) => ({ default: m.SkillsTab })));
@@ -76,14 +76,18 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
       </Suspense>
     );
   }
+  if (tab === 'browser') {
+    return (
+      <Suspense fallback={<TabSkeleton label={t('settings.skeleton.browser')} />}>
+        <BrowserTab />
+      </Suspense>
+    );
+  }
   if (tab === 'extensions') {
     return (
-      <>
-        <Suspense fallback={<TabSkeleton label={t('settings.skeleton.extensions')} />}>
-          <ExtensionsTab bots={form.bots} />
-        </Suspense>
-        <BrowserPairingCard />
-      </>
+      <Suspense fallback={<TabSkeleton label={t('settings.skeleton.extensions')} />}>
+        <ExtensionsTab bots={form.bots} />
+      </Suspense>
     );
   }
   if (tab === 'skills') {

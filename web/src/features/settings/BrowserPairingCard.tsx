@@ -5,11 +5,11 @@ import { useI18n } from '../../lib/i18n';
 import { BrowserExtensionPackageCard } from './BrowserExtensionPackageCard';
 
 /**
- * 设置 → 功能扩展 页里的「浏览器扩展」卡片。
+ * 设置 → 浏览器 页：安装扩展、连接本机浏览器、管理远程浏览器。
  *
- * 资产/token 绑浏览器资产（不绑单个 Bot）：这里管一键配对（页面授权后把一次性
- * 配对凭证发给扩展）、手动连接、资产列表与撤销。远程浏览器资产额外绑定一台
- * 已登记的远程机器，由平台建立 SSH 反向隧道后再从目标机完成配对。
+ * 资产/token 绑浏览器资产（不绑单个 Bot）：一键配对把一次性配对凭证发给扩展，
+ * 手动 token 只服务本机未绑定配对路径。远程浏览器资产额外绑定一台已登记的远程
+ * 机器，由平台建立 SSH 反向隧道后再从目标机完成配对。
  */
 
 type TunnelStatus = 'disabled' | 'connecting' | 'established' | 'failed';
@@ -72,6 +72,14 @@ const badgeTone = {
   idle: 'bg-[var(--bg-subtle)] text-[var(--text-muted)]',
 } as const;
 
+/** 与「远程机器」列表一致的状态点：在线绿点、建立中琥珀点、其余灰点。 */
+const statusDot = 'w-2.5 h-2.5 rounded-full shrink-0';
+const dotClass = {
+  online: `${statusDot} bg-emerald-500`,
+  busy: `${statusDot} bg-amber-500 animate-pulse`,
+  offline: `${statusDot} bg-[var(--border-strong)]`,
+} as const;
+
 export function BrowserPairingCard() {
   const { t } = useI18n();
   const [assets, setAssets] = useState<BrowserAsset[]>([]);
@@ -89,8 +97,6 @@ export function BrowserPairingCard() {
   const [machinesLoading, setMachinesLoading] = useState(false);
   const [machinesError, setMachinesError] = useState('');
   const [addOpen, setAddOpen] = useState(false);
-  const [addLabel, setAddLabel] = useState('');
-  const [addTag, setAddTag] = useState('');
   const [addMachineId, setAddMachineId] = useState('');
   const [addBusy, setAddBusy] = useState(false);
   const [addError, setAddError] = useState('');
@@ -220,17 +226,11 @@ export function BrowserPairingCard() {
   const openAdd = useCallback(() => {
     setAddOpen(true);
     setAddError('');
-    setAddLabel('');
-    setAddTag('');
     setAddMachineId('');
     void loadMachines();
   }, [loadMachines]);
 
   const createRemote = useCallback(async () => {
-    if (!addLabel.trim()) {
-      setAddError(t('settings.browser.remoteNameRequired'));
-      return;
-    }
     if (!addMachineId) {
       setAddError(t('settings.browser.remoteMachineRequired'));
       return;
@@ -240,7 +240,7 @@ export function BrowserPairingCard() {
     try {
       await api('/api/ext/assets', {
         method: 'POST',
-        body: { label: addLabel.trim(), tag: addTag.trim() || undefined, machineId: addMachineId },
+        body: { machineId: addMachineId },
       });
       setAddOpen(false);
       await reload();
@@ -249,7 +249,7 @@ export function BrowserPairingCard() {
     } finally {
       setAddBusy(false);
     }
-  }, [addLabel, addMachineId, addTag, reload, t]);
+  }, [addMachineId, reload, t]);
 
   const toggleRemote = useCallback(
     async (asset: BrowserAsset) => {
@@ -344,11 +344,14 @@ export function BrowserPairingCard() {
   };
 
   const visibleAssets = assets.filter((a) => !a.revoked);
+  const localAssets = visibleAssets.filter((a) => !a.machineId);
+  const remoteAssets = visibleAssets.filter((a) => a.machineId);
+  const usedMachineIds = new Set(remoteAssets.map((a) => a.machineId).filter(Boolean));
   const pairAsset = assets.find((a) => a.assetId === pairAssetId);
   const pairRemoteUrl = pairAsset?.remoteUrl ?? (pairAsset?.tunnelPort ? `http://127.0.0.1:${pairAsset.tunnelPort}` : '');
 
   return (
-    <section className="pt-5 border-t border-[var(--border-subtle)] space-y-3" data-testid="browser-pairing-card">
+    <section className="space-y-5" data-testid="browser-pairing-card">
       <div>
         <h3 className="text-[13px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
           <Globe className="size-4 text-[var(--text-muted)] shrink-0" />
@@ -359,8 +362,54 @@ export function BrowserPairingCard() {
 
       <BrowserExtensionPackageCard />
 
-      <div className="space-y-1.5">
-        <div className="text-xs font-medium text-[var(--text-secondary)]">{t('settings.browser.assets')}</div>
+      {/* 本机浏览器 */}
+      <div className="space-y-2.5 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] p-3">
+        <div>
+          <h4 className="text-xs font-semibold text-[var(--text-primary)]">{t('settings.browser.localTitle')}</h4>
+          <p className="mt-1 text-xs text-[var(--text-muted)] leading-relaxed">{t('settings.browser.localDesc')}</p>
+        </div>
+
+        {confirmOpen ? (
+          <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-2.5" data-testid="browser-pair-confirm">
+            <p className="text-xs text-[var(--text-primary)]">{t('settings.browser.confirmTitle')}</p>
+            <div className="flex gap-2">
+              <button type="button" disabled={pairing} onClick={() => void doPair()} className={btnClass} data-testid="browser-pair-allow">
+                {t('settings.browser.allow')}
+              </button>
+              <button type="button" disabled={pairing} onClick={() => setConfirmOpen(false)} className={btnClass}>
+                {t('settings.browser.cancel')}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            disabled={pairing}
+            onClick={() => {
+              setPairDone(false);
+              setPairError('');
+              setConfirmOpen(true);
+            }}
+            className={btnClass}
+            data-testid="browser-pair-connect"
+          >
+            {pairing ? t('settings.browser.working') : t('settings.browser.connectThis')}
+          </button>
+        )}
+
+        {pairDone && (
+          <p className="flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400" data-testid="browser-pair-done">
+            <CheckCircle2 className="size-3.5" />
+            {t('settings.browser.paired')}
+          </p>
+        )}
+        {pairError && (
+          <p className="flex items-center gap-1.5 text-xs text-rose-600 dark:text-rose-400" data-testid="browser-pair-error">
+            <AlertCircle className="size-3.5" />
+            {pairError}
+          </p>
+        )}
+
         {loading ? (
           <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
             <Loader2 className="size-3.5 animate-spin" />
@@ -375,38 +424,80 @@ export function BrowserPairingCard() {
               {t('settings.reload')}
             </button>
           </div>
-        ) : visibleAssets.length === 0 ? (
-          <p className="text-xs text-[var(--text-muted)]">{t('settings.browser.noAssets')}</p>
+        ) : localAssets.length === 0 ? (
+          <p className="text-xs text-[var(--text-muted)]">{t('settings.browser.localNoAssets')}</p>
         ) : (
           <ul className="space-y-1.5">
-            {visibleAssets.map((a) => {
-              if (!a.machineId) {
-                return (
-                  <li
-                    key={a.assetId}
-                    className="flex items-center gap-2 text-xs rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
+            {localAssets.map((a) => (
+              <li
+                key={a.assetId}
+                className="flex items-center gap-2 text-xs rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
+                data-testid={`browser-local-asset-${a.assetId}`}
+              >
+                <span className={a.connected ? dotClass.online : dotClass.offline} aria-hidden="true" />
+                <span className="font-medium text-[var(--text-primary)] truncate">{a.label}</span>
+                <span className={a.connected ? 'text-emerald-600 dark:text-emerald-400 shrink-0' : 'text-[var(--text-muted)] shrink-0'}>
+                  {a.connected ? t('settings.browser.connected') : t('settings.browser.disconnected')}
+                </span>
+                {!a.revoked && (
+                  <button
+                    type="button"
+                    disabled={revokingId === a.assetId}
+                    onClick={() => void revokeAsset(a.assetId)}
+                    className={`${btnClass} ml-auto shrink-0`}
                   >
-                    <span className="font-medium text-[var(--text-primary)] truncate">{a.label}</span>
-                    <span className="text-[var(--text-muted)] shrink-0">
-                      {a.connected ? t('settings.browser.connected') : t('settings.browser.disconnected')}
-                    </span>
-                    {!a.revoked && (
-                      <button
-                        type="button"
-                        disabled={revokingId === a.assetId}
-                        onClick={() => void revokeAsset(a.assetId)}
-                        className={`${btnClass} ml-auto shrink-0`}
-                      >
-                        {t('settings.browser.revoke')}
-                      </button>
-                    )}
-                  </li>
-                );
-              }
+                    {t('settings.browser.revoke')}
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
 
+        <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-1.5">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-xs font-medium text-[var(--text-secondary)]">{t('settings.browser.manualTitle')}</span>
+            <span className={`${badgeBase} ${badgeTone.idle}`}>{t('settings.browser.manualLocalOnly')}</span>
+          </div>
+          <p className="text-xs text-[var(--text-muted)] leading-relaxed">{t('settings.browser.manualDesc')}</p>
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              readOnly
+              value={manualToken}
+              placeholder="pbt_…"
+              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs text-[var(--text-primary)] font-mono"
+              data-testid="browser-manual-token"
+            />
+            <button type="button" disabled={manualBusy} onClick={() => void generateManual()} className={btnClass}>
+              {t('settings.browser.generate')}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* 远程浏览器 */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="text-xs font-semibold text-[var(--text-primary)]">{t('settings.browser.remoteTitle')}</h4>
+          {!addOpen && (
+            <button type="button" onClick={openAdd} className={btnClass} data-testid="browser-remote-add">
+              <Plus className="size-3 inline mr-1" />
+              {t('settings.browser.addRemote')}
+            </button>
+          )}
+        </div>
+        <p className="text-xs text-[var(--text-muted)] leading-relaxed">{t('settings.browser.remoteDesc')}</p>
+        {remoteAssets.length === 0 ? (
+          <p className="text-xs text-[var(--text-muted)]">{t('settings.browser.remoteNoAssets')}</p>
+        ) : (
+          <ul className="space-y-1.5">
+            {remoteAssets.map((a) => {
               const tunnel = tunnelBadge(a.tunnelStatus);
               const pairingState = pairingBadge(a.pairingState);
               const busy = busyId === a.assetId;
+              const connectedTone = a.connected ? dotClass.online : a.tunnelStatus === 'connecting' ? dotClass.busy : dotClass.offline;
+              const title = a.machineName || a.label;
               return (
                 <li
                   key={a.assetId}
@@ -415,17 +506,19 @@ export function BrowserPairingCard() {
                 >
                   <div className="flex items-center gap-2 flex-wrap">
                     <Server className="size-3.5 text-[var(--text-muted)] shrink-0" />
-                    <span className="font-medium text-[var(--text-primary)] truncate">{a.label}</span>
+                    <span className="font-medium text-[var(--text-primary)] truncate">{title}</span>
+                    {a.label && a.label !== title && (
+                      <span className="text-[var(--text-muted)] truncate">{a.label}</span>
+                    )}
                     {a.tag && (
                       <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[var(--bg-subtle)] text-[var(--text-muted)] shrink-0">
                         {a.tag}
                       </span>
                     )}
-                    <span className={`${badgeBase} ${a.connected ? badgeTone.ok : badgeTone.idle}`}>
+                    <span className={connectedTone} aria-hidden="true" />
+                    <span className={a.connected ? 'text-emerald-600 dark:text-emerald-400 shrink-0' : 'text-[var(--text-muted)] shrink-0'}>
                       {a.connected ? t('settings.browser.remoteConnected') : t('settings.browser.remoteDisconnected')}
                     </span>
-                    <span className={`${badgeBase} ${tunnel.tone}`}>{tunnel.text}</span>
-                    <span className={`${badgeBase} ${pairingState.tone}`}>{pairingState.text}</span>
                     <div className="ml-auto flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
@@ -479,10 +572,16 @@ export function BrowserPairingCard() {
                       )}
                     </div>
                   </div>
-                  <div className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-                    {t('settings.browser.remoteMachineLabel')}：{a.machineName || a.machineId}
-                    <span className="mx-1.5">·</span>
-                    {t('settings.browser.remotePortLabel')}：{a.tunnelPort ?? '—'}
+                  <div className="text-[11px] text-[var(--text-muted)] leading-relaxed flex items-center gap-1.5 flex-wrap">
+                    <span className={`${badgeBase} ${tunnel.tone}`}>
+                      {t('settings.browser.remoteTunnelLabel')}：{tunnel.text}
+                    </span>
+                    <span className={`${badgeBase} ${pairingState.tone}`}>
+                      {t('settings.browser.remotePairLabel')}：{pairingState.text}
+                    </span>
+                    <span>
+                      {t('settings.browser.remotePortLabel')}：{a.tunnelPort ?? '—'}
+                    </span>
                   </div>
                   {a.lastError && (
                     <p className="flex items-start gap-1.5 text-[11px] text-rose-600 dark:text-rose-400">
@@ -501,50 +600,12 @@ export function BrowserPairingCard() {
             {remoteError}
           </p>
         )}
-      </div>
 
-      <div className="space-y-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="text-xs font-medium text-[var(--text-secondary)]">{t('settings.browser.remoteTitle')}</div>
-          {!addOpen && (
-            <button type="button" onClick={openAdd} className={btnClass} data-testid="browser-remote-add">
-              <Plus className="size-3 inline mr-1" />
-              {t('settings.browser.addRemote')}
-            </button>
-          )}
-        </div>
-        <p className="text-xs text-[var(--text-muted)] leading-relaxed">{t('settings.browser.remoteDesc')}</p>
         {addOpen && (
           <div
             className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-2.5"
             data-testid="browser-remote-add-form"
           >
-            <div className="grid gap-2 sm:grid-cols-2">
-              <label className="space-y-1">
-                <span className="block text-[11px] text-[var(--text-secondary)]">{t('settings.browser.remoteName')}</span>
-                <input
-                  type="text"
-                  value={addLabel}
-                  onChange={(e) => setAddLabel(e.target.value)}
-                  maxLength={60}
-                  placeholder={t('settings.browser.remoteNamePlaceholder')}
-                  className="w-full px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)]"
-                  data-testid="browser-remote-name"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="block text-[11px] text-[var(--text-secondary)]">{t('settings.browser.remoteTag')}</span>
-                <input
-                  type="text"
-                  value={addTag}
-                  onChange={(e) => setAddTag(e.target.value)}
-                  maxLength={40}
-                  placeholder={t('settings.browser.remoteTagPlaceholder')}
-                  className="w-full px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)]"
-                  data-testid="browser-remote-tag"
-                />
-              </label>
-            </div>
             <label className="space-y-1 block">
               <span className="block text-[11px] text-[var(--text-secondary)]">{t('settings.browser.remoteMachine')}</span>
               <select
@@ -555,11 +616,15 @@ export function BrowserPairingCard() {
                 disabled={machinesLoading}
               >
                 <option value="">{t('settings.browser.remoteMachinePlaceholder')}</option>
-                {machines.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
+                {machines.map((m) => {
+                  const added = usedMachineIds.has(m.id);
+                  return (
+                    <option key={m.id} value={m.id} disabled={added}>
+                      {m.name}
+                      {added ? ` · ${t('settings.browser.remoteAlreadyAdded')}` : ''}
+                    </option>
+                  );
+                })}
               </select>
             </label>
             {machinesLoading && (
@@ -583,7 +648,7 @@ export function BrowserPairingCard() {
             <div className="flex gap-2">
               <button
                 type="button"
-                disabled={addBusy || machinesLoading || machines.length === 0}
+                disabled={addBusy || machinesLoading || !addMachineId}
                 onClick={() => void createRemote()}
                 className={btnClass}
                 data-testid="browser-remote-save"
@@ -596,126 +661,67 @@ export function BrowserPairingCard() {
             </div>
           </div>
         )}
-      </div>
 
-      {pairAsset && (
-        <div
-          className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-2.5"
-          data-testid="browser-remote-pair-panel"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-medium text-[var(--text-primary)]">
-              {t('settings.browser.remotePairTitle')}「{pairAsset.label}」
-            </p>
-            <button type="button" onClick={() => setPairAssetId('')} className={btnClass}>
-              {t('settings.browser.remotePairClose')}
-            </button>
-          </div>
-          {pairRemoteUrl ? (
-            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-              {t('settings.browser.remotePairHint', { url: pairRemoteUrl })}
-            </p>
-          ) : (
-            <p className="text-xs text-[var(--text-muted)]">{t('settings.browser.remoteNoPort')}</p>
-          )}
-          <div className="space-y-1.5">
-            <p className="text-xs text-[var(--text-secondary)]">{t('settings.browser.remotePairManual')}</p>
-            <button
-              type="button"
-              disabled={materialBusy || pairAsset.enabled === false || !pairAsset.tunnelPort}
-              onClick={() => void generateMaterial(pairAsset.assetId)}
-              className={btnClass}
-              data-testid="browser-remote-generate-material"
-            >
-              {materialBusy ? t('settings.browser.remotePairGenerating') : t('settings.browser.remotePairGenerate')}
-            </button>
-            {pairMaterial && (
-              <div className="space-y-1.5" data-testid="browser-remote-pair-material">
-                <input
-                  type="text"
-                  readOnly
-                  value={pairMaterial.wsUrl}
-                  className="w-full px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-primary)] font-mono"
-                  data-testid="browser-remote-ws-url"
-                />
-                <input
-                  type="text"
-                  readOnly
-                  value={pairMaterial.token}
-                  autoComplete="off"
-                  className="w-full px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-primary)] font-mono"
-                  data-testid="browser-remote-pair-token"
-                />
-                <p className="text-[11px] text-[var(--text-muted)]">{t('settings.browser.remotePairExpires')}</p>
-              </div>
-            )}
-            {materialError && (
-              <p className="flex items-center gap-1.5 text-[11px] text-rose-600 dark:text-rose-400">
-                <AlertCircle className="size-3.5" />
-                {materialError}
+        {pairAsset && (
+          <div
+            className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-2.5"
+            data-testid="browser-remote-pair-panel"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-medium text-[var(--text-primary)]">
+                {t('settings.browser.remotePairTitle')}「{pairAsset.machineName || pairAsset.label}」
               </p>
+              <button type="button" onClick={() => setPairAssetId('')} className={btnClass}>
+                {t('settings.browser.remotePairClose')}
+              </button>
+            </div>
+            {pairRemoteUrl ? (
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                {t('settings.browser.remotePairHint', { url: pairRemoteUrl })}
+              </p>
+            ) : (
+              <p className="text-xs text-[var(--text-muted)]">{t('settings.browser.remoteNoPort')}</p>
             )}
+            <div className="space-y-1.5">
+              <p className="text-xs text-[var(--text-secondary)]">{t('settings.browser.remotePairManual')}</p>
+              <button
+                type="button"
+                disabled={materialBusy || pairAsset.enabled === false || !pairAsset.tunnelPort}
+                onClick={() => void generateMaterial(pairAsset.assetId)}
+                className={btnClass}
+                data-testid="browser-remote-generate-material"
+              >
+                {materialBusy ? t('settings.browser.remotePairGenerating') : t('settings.browser.remotePairGenerate')}
+              </button>
+              {pairMaterial && (
+                <div className="space-y-1.5" data-testid="browser-remote-pair-material">
+                  <input
+                    type="text"
+                    readOnly
+                    value={pairMaterial.wsUrl}
+                    className="w-full px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-primary)] font-mono"
+                    data-testid="browser-remote-ws-url"
+                  />
+                  <input
+                    type="text"
+                    readOnly
+                    value={pairMaterial.token}
+                    autoComplete="off"
+                    className="w-full px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-primary)] font-mono"
+                    data-testid="browser-remote-pair-token"
+                  />
+                  <p className="text-[11px] text-[var(--text-muted)]">{t('settings.browser.remotePairExpires')}</p>
+                </div>
+              )}
+              {materialError && (
+                <p className="flex items-center gap-1.5 text-[11px] text-rose-600 dark:text-rose-400">
+                  <AlertCircle className="size-3.5" />
+                  {materialError}
+                </p>
+              )}
+            </div>
           </div>
-        </div>
-      )}
-
-      {confirmOpen ? (
-        <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-2.5" data-testid="browser-pair-confirm">
-          <p className="text-xs text-[var(--text-primary)]">{t('settings.browser.confirmTitle')}</p>
-          <div className="flex gap-2">
-            <button type="button" disabled={pairing} onClick={() => void doPair()} className={btnClass} data-testid="browser-pair-allow">
-              {t('settings.browser.allow')}
-            </button>
-            <button type="button" disabled={pairing} onClick={() => setConfirmOpen(false)} className={btnClass}>
-              {t('settings.browser.cancel')}
-            </button>
-          </div>
-        </div>
-      ) : (
-        <button
-          type="button"
-          disabled={pairing}
-          onClick={() => {
-            setPairDone(false);
-            setPairError('');
-            setConfirmOpen(true);
-          }}
-          className={btnClass}
-          data-testid="browser-pair-connect"
-        >
-          {pairing ? t('settings.browser.working') : t('settings.browser.connectThis')}
-        </button>
-      )}
-
-      {pairDone && (
-        <p className="flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400" data-testid="browser-pair-done">
-          <CheckCircle2 className="size-3.5" />
-          {t('settings.browser.paired')}
-        </p>
-      )}
-      {pairError && (
-        <p className="flex items-center gap-1.5 text-xs text-rose-600 dark:text-rose-400" data-testid="browser-pair-error">
-          <AlertCircle className="size-3.5" />
-          {pairError}
-        </p>
-      )}
-
-      <div className="space-y-1.5 pt-1">
-        <div className="text-xs font-medium text-[var(--text-secondary)]">{t('settings.browser.manualTitle')}</div>
-        <p className="text-xs text-[var(--text-muted)] leading-relaxed">{t('settings.browser.manualDesc')}</p>
-        <div className="flex items-center gap-2">
-          <input
-            type="text"
-            readOnly
-            value={manualToken}
-            placeholder="pbt_…"
-            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs text-[var(--text-primary)] font-mono"
-            data-testid="browser-manual-token"
-          />
-          <button type="button" disabled={manualBusy} onClick={() => void generateManual()} className={btnClass}>
-            {t('settings.browser.generate')}
-          </button>
-        </div>
+        )}
       </div>
     </section>
   );

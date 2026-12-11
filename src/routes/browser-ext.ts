@@ -216,9 +216,11 @@ export function registerBrowserExt(app: Hono, deps: BrowserExtRouteDeps): void {
     const machine = getEnvironment(machineId);
     if (!machine) return c.json({ ok: false, error: `远程机器不存在：${machineId}` }, 400);
     if (machine.enabled === false) return c.json({ ok: false, error: `远程机器已停用：${machine.name}` }, 400);
+    const duplicate = deps.relay.tokens.list().find((a) => a.machineId === machineId);
+    if (duplicate) return c.json({ ok: false, error: `该远程机器已添加浏览器：${machine.name}` }, 409);
     const label = sanitizeBrowserExtAssetLabel(
       typeof body.label === 'string' ? body.label : undefined,
-      '远程浏览器',
+      machine.name,
     );
     const tag = typeof body.tag === 'string' ? sanitizeBrowserExtAssetTag(body.tag) : undefined;
     const record = deps.relay.tokens.createRemoteAsset({ label, tag, machineId });

@@ -18,6 +18,7 @@ const {
 const { BrowserExtRelay } = await import('../src/runtime/browser-ext-relay.js');
 const { registerBrowserExt } = await import('../src/routes/browser-ext.js');
 const { Hono } = await import('hono');
+const { saveEnvironments } = await import('../src/domain/environments.js');
 
 after(() => {
   fs.rmSync(dataDir, { recursive: true, force: true });
@@ -611,5 +612,49 @@ test('manager: environment host change restarts the tunnel with the same port', 
   } finally {
     await manager.stop();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('route: remote browser label defaults to machine name and duplicate machines are rejected', async () => {
+  const second = { ...environment, id: 'mac-second', name: 'Mac 第二台', identityFile: undefined };
+  const first = { ...environment, identityFile: undefined };
+  saveEnvironments({ [first.id]: first, [second.id]: second });
+  try {
+    const relay = new BrowserExtRelay({ tokensFile: path.join(dataDir, 'route-create.json') });
+    const fakeTunnels = {
+      startAsset: async () => {},
+      stopAsset: async () => {},
+      statusFor: () => undefined,
+    };
+    const app = new Hono();
+    registerBrowserExt(app, { relay, tunnels: fakeTunnels as never });
+
+    const create = await app.request('/api/ext/assets', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ machineId: environment.id }),
+    });
+    const createBody = (await create.json()) as { asset?: { label: string }; error?: string };
+    assert.equal(create.status, 200, JSON.stringify(createBody));
+    assert.equal(createBody.asset?.label, environment.name, '未传 label 时应复用远程机器名');
+
+    const duplicate = await app.request('/api/ext/assets', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ machineId: environment.id }),
+    });
+    assert.equal(duplicate.status, 409);
+    const duplicateBody = (await duplicate.json()) as { error: string };
+    assert.match(duplicateBody.error, /已添加浏览器/);
+    assert.equal(relay.tokens.list().filter((a) => a.machineId === environment.id).length, 1);
+
+    const other = await app.request('/api/ext/assets', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ machineId: second.id }),
+    });
+    assert.equal(other.status, 200, '不同机器仍可各建一个');
+  } finally {
+    saveEnvironments({});
   }
 });
