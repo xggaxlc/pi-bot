@@ -98,8 +98,8 @@ function formatSnapshot(result: Record<string, unknown>): ToolExecutionResult {
     `页面：${oneLine(asString(result.title), 120)} ${oneLine(url, 300)}`,
     `当前标签页 tabId=${String(result.currentTabId ?? '?')}`,
   ];
-  if (asString(result._assetId)) {
-    lines.push(`浏览器资产：${asString(result._assetLabel) || '?'} (${asString(result._assetId)})`);
+  if (asString(result._assetLabel)) {
+    lines.push(`浏览器名称：${asString(result._assetLabel)}`);
   }
   if (asString(result.revision)) {
     lines.push(`快照版本（revision）：${asString(result.revision)}`);
@@ -196,7 +196,10 @@ function formatCloseResult(result: Record<string, unknown>): ToolExecutionResult
 export function createBrowserExtPlugin(services: PluginServices) {
   const tabIdParam = opt(num({ description: '可选。标签页 ID；省略时用本对话的工作标签页。' }));
   const assetIdParam = opt(
-    str({ description: '可选。浏览器资产 ID，多个资产连接时指定（见快照中的资产标识或报错列出的可选资产）；省略时用唯一已连接资产。' }),
+    str({
+      description:
+        '可选。浏览器名称或资产 ID；留空且只有一个已连接浏览器时直接用它。多个浏览器连接时用名称指定（见快照里的「浏览器名称」或报错列出的名字）。',
+    }),
   );
 
   const snapshotTool = defineTool({

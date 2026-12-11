@@ -1,8 +1,10 @@
 import type { Hono } from 'hono';
+import { obj, opt, str } from '@earendil-works/pi-schema';
 import { createLogger } from '../log.js';
 import { listEnvironments } from '../domain/environments.js';
 import { matchBrowserExtRemoteMachine } from '../domain/browser-ext-origin.js';
 import type { BrowserExtRelay } from '../runtime/browser-ext-relay.js';
+import { parseJsonBody } from './http.js';
 import {
   browserExtPackageInfo,
   browserExtensionPackageRoot,
@@ -39,12 +41,15 @@ function remoteMachineNames(): { name: string; host: string }[] {
  * token 签发唯一入口是 `POST /api/auth/browser-pair`（见 routes/auth.ts），本文件只管管理面：
  *
  * - `GET /api/ext/status` → 全部未撤销资产与连接状态（含连接来源 remoteAddress/origin 与命中的远程机器名）。
+ * - `POST /api/ext/assets/:assetId/rename` → 改名（只改显示名，不轮换 token）。
  * - `POST /api/ext/assets/:assetId/revoke` → 撤销资产（token 与现有连接立即失效）。
  * - `POST /api/ext/assets/cleanup-disconnected` → 用户主动清理：撤销全部未连接资产。
  * - `GET /api/ext/extension/info|download` → 扩展安装包信息与下载。
  *
  * 日志里不打印 token。
  */
+const RENAME_BODY_SCHEMA = obj({ label: opt(str()) }, { open: true });
+
 export function registerBrowserExt(app: Hono, deps: BrowserExtRouteDeps): void {
   // 扩展安装包：沿用全局登录鉴权（/api/* 默认受 authGuard 保护），不新增匿名下载面。
   app.get('/api/ext/extension/info', (c) => {
@@ -104,6 +109,25 @@ export function registerBrowserExt(app: Hono, deps: BrowserExtRouteDeps): void {
     }
     log.info(`revoked ${revoked} disconnected browser asset(s) on user request`);
     return c.json({ ok: true, revoked });
+  });
+
+  app.post('/api/ext/assets/:assetId/rename', async (c) => {
+    const assetId = (c.req.param('assetId') ?? '').trim();
+    if (!assetId) return c.json({ ok: false, error: 'assetId 必填' }, 400);
+    const body = await parseJsonBody(c, RENAME_BODY_SCHEMA, { fallback: {} });
+    const label = typeof body.label === 'string' ? body.label : '';
+    const result = deps.relay.renameAsset(assetId, label);
+    if (!result.ok) {
+      if (result.code === 'invalid_label') {
+        return c.json({ ok: false, error: result.message, code: result.code }, 400);
+      }
+      if (result.code === 'revoked') {
+        return c.json({ ok: false, error: result.message, code: result.code }, 409);
+      }
+      return c.json({ ok: false, error: result.message, code: result.code }, 404);
+    }
+    log.info(`renamed browser-ext asset ${assetId}`);
+    return c.json({ ok: true, assetId, label: result.label });
   });
 
   app.post('/api/ext/assets/:assetId/revoke', (c) => {

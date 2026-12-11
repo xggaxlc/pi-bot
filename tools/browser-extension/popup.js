@@ -2,7 +2,10 @@
 // 登录 = 填 pi-bot 地址 + 登录密码；换 token、存地址、连接全部交给 service worker，密码不落 storage。
 (function () {
   const SERVER_URL_KEY = 'pibot:serverUrl';
+  const BROWSER_LABEL_KEY = 'pibot:browserLabel';
   const L = globalThis.BrowserExtLogic;
+  const nameEl = document.getElementById('browserName');
+  const nameErrorEl = document.getElementById('nameError');
   const serverUrlEl = document.getElementById('serverUrl');
   const passwordEl = document.getElementById('password');
   const statusEl = document.getElementById('status');
@@ -31,7 +34,9 @@
     bad_response: '平台返回异常，请确认地址指向 pi-bot',
     storage_failed: '扩展存储不可用，请重新加载扩展',
     http_error: '连接失败，请检查地址和密码',
+    name_required: '给这台浏览器起个名字，Bot 靠它找浏览器',
   };
+  const NAME_REQUIRED_TEXT = '给这台浏览器起个名字，Bot 靠它找浏览器';
 
   function setStatus(text, state) {
     statusEl.textContent = text;
@@ -58,9 +63,9 @@
       res = null;
     }
     const connected = !!(res && res.connected);
-    const address = res && res.serverUrl ? L.serverAddressLabel(res.serverUrl) : '';
+    const label = res && typeof res.label === 'string' ? res.label.trim() : '';
     if (connected) {
-      setStatus(address ? `已连接 · ${address}` : '已连接', 'ok');
+      setStatus(label ? `已连接 · ${label}` : '已连接', 'ok');
       connectPanel.hidden = true;
     } else if (res && res.connecting) {
       setStatus('连接中…', 'connecting');
@@ -76,6 +81,16 @@
 
   async function login() {
     loginErrorEl.textContent = '';
+    nameEl.removeAttribute('aria-invalid');
+    const nameResult = L.normalizeBrowserName(nameEl.value);
+    if (!nameResult.ok) {
+      nameErrorEl.textContent = NAME_REQUIRED_TEXT;
+      nameEl.setAttribute('aria-invalid', 'true');
+      nameEl.focus();
+      return;
+    }
+    nameErrorEl.textContent = '';
+    nameEl.value = nameResult.name;
     const normalized = L.normalizeServerUrl(serverUrlEl.value);
     if (!normalized.ok) {
       loginErrorEl.textContent = ERROR_TEXT[normalized.code] || ERROR_TEXT.invalid_url;
@@ -89,6 +104,7 @@
         type: 'pibot:login',
         serverUrl: normalized.baseUrl,
         password: passwordEl.value,
+        label: nameResult.name,
       });
     } catch {
       res = { ok: false, code: 'unreachable' };
@@ -104,10 +120,20 @@
       return;
     }
     const code = res && res.code ? res.code : 'http_error';
+    if (code === 'name_required') {
+      nameErrorEl.textContent = NAME_REQUIRED_TEXT;
+      nameEl.setAttribute('aria-invalid', 'true');
+      nameEl.focus();
+      return;
+    }
     loginErrorEl.textContent = ERROR_TEXT[code] || (res && res.error) || ERROR_TEXT.http_error;
   }
 
   connectBtn.addEventListener('click', () => void login());
+  nameEl.addEventListener('input', () => {
+    nameErrorEl.textContent = '';
+    nameEl.removeAttribute('aria-invalid');
+  });
   serverUrlEl.addEventListener('input', updateUrlHint);
   passwordEl.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') {
@@ -133,8 +159,10 @@
   });
 
   (async () => {
-    const s = await chrome.storage.local.get(SERVER_URL_KEY);
+    const s = await chrome.storage.local.get([SERVER_URL_KEY, BROWSER_LABEL_KEY]);
     if (typeof s[SERVER_URL_KEY] === 'string') serverUrlEl.value = s[SERVER_URL_KEY];
+    const storedName = L.normalizeBrowserName(s[BROWSER_LABEL_KEY]);
+    nameEl.value = storedName.ok ? storedName.name : L.defaultBrowserName(navigator.userAgentData);
     updateUrlHint();
     await refreshStatus();
     setInterval(refreshStatus, 1200);

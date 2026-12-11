@@ -11,7 +11,8 @@ const log = createLogger('browser-ext-tokens');
  * 模型：token 绑「浏览器资产」（一台浏览器里的一次扩展安装），任何 Bot 都能经中继
  * 使用已连接资产。唯一的签发入口是扩展弹窗用平台登录密码换令牌：
  * `POST /api/auth/browser-pair` 按扩展 instanceId 查找未撤销资产——有则轮换 token
- * （旧哈希作废、assetId 保留），无则新建「扩展登录」资产并把 instanceId 落记录。
+ * （旧哈希作废、assetId 保留），无则新建资产（名称由扩展传入，缺省「浏览器」）并把
+ * instanceId 落记录。相同名称的活跃资产自动加序号（`名称 2`、`名称 3`…）。
  * 明文 token 只在签发时返回一次；文件只存 sha256 哈希与资产元信息。
  * 长期资产 token 撤销前一直有效。
  *
@@ -67,10 +68,40 @@ export function mintBrowserExtAssetId(): string {
   return `asset_${randomBytes(9).toString('base64url')}`;
 }
 
-export function sanitizeBrowserExtAssetLabel(label: string | undefined, fallback = '浏览器扩展'): string {
-  const text = (label ?? '').trim().slice(0, 60);
+/** 浏览器名称上限（按码点计）。 */
+export const BROWSER_EXT_ASSET_LABEL_MAX = 30;
+
+export function sanitizeBrowserExtAssetLabel(label: string | undefined, fallback = '浏览器'): string {
+  const text = Array.from(String(label ?? '').replace(/\s+/g, ' ').trim())
+    .slice(0, BROWSER_EXT_ASSET_LABEL_MAX)
+    .join('')
+    .trim();
   return text || fallback;
 }
+
+/** 同名前缀的活跃资产依次加序号：`名称` → `名称 2` → `名称 3`…（大小写不敏感）。 */
+export function uniqueBrowserExtAssetLabel(
+  desired: string | undefined,
+  taken: Iterable<string>,
+  fallback = '浏览器',
+): string {
+  const base = sanitizeBrowserExtAssetLabel(desired, fallback);
+  const used = new Set(
+    Array.from(taken, (label) => String(label ?? '').replace(/\s+/g, ' ').trim().toLowerCase()),
+  );
+  if (!used.has(base.toLowerCase())) return base;
+  for (let n = 2; ; n += 1) {
+    const suffix = ` ${n}`;
+    const head = Array.from(base).slice(0, BROWSER_EXT_ASSET_LABEL_MAX - Array.from(suffix).length).join('').trim();
+    const candidate = `${head || fallback}${suffix}`;
+    if (!used.has(candidate.toLowerCase())) return candidate;
+  }
+}
+
+/** 把一个已存在的浏览器改名为 `label`（不改 token、不轮换连接）。 */
+export type BrowserExtRenameResult =
+  | { ok: true; label: string }
+  | { ok: false; code: 'invalid_label' | 'not_found' | 'revoked'; message: string };
 
 /** 扩展实例 ID：随机 UUID/随机串（字母数字与 `_`/`-`），长度 8–128。 */
 export function isBrowserExtInstanceId(value: unknown): value is string {
@@ -190,12 +221,20 @@ export class BrowserExtTokenStore {
   /**
    * 登录换令牌：按 instanceId 找未撤销资产。
    * 命中则轮换 hash（旧 token 立即失效）并保留 assetId；不更新 lastSeenAt
-   * （它是扩展 WS 真正连上的时间，由 verify 维护）。没有命中时新建「扩展登录」资产，
-   * 活跃资产超过上限时淘汰 lastSeenAt 最旧的一条并在结果里返回其 assetId（供中继断开连接）。
+   * （它是扩展 WS 真正连上的时间，由 verify 维护）。
+   *
+   * 名称三态（避免设置页刚改完名、被弹窗旧名字覆盖回去）：
+   * - `record.label === baseLabel` 且 `label === baseLabel`：保持不动；
+   * - `record.label === baseLabel` 且 `label !== baseLabel`：本机改了名，采用 `label`（重名加序号）；
+   * - `record.label !== baseLabel`：名字在别处（设置页）改过，保持 `record.label`。
+   *
+   * 没有命中时新建资产（`label` 缺省「浏览器」，重名自动加序号）；活跃资产超过上限时
+   * 淘汰 lastSeenAt 最旧的一条并在结果里返回其 assetId（供中继断开连接）。
    */
   issueForInstance(
     instanceId: string,
-    label: string = '扩展登录',
+    label?: string,
+    baseLabel?: string,
   ): { token: string; assetId: string; label: string; evicted?: string[] } {
     const id = instanceId.trim();
     if (!isBrowserExtInstanceId(id)) throw new Error(`浏览器扩展实例 ID 不合法：${instanceId}`);
@@ -203,14 +242,23 @@ export class BrowserExtTokenStore {
     const record = data.assets.find((a) => a.instanceId === id && a.revokedAt == null);
     const token = mintBrowserExtTokenValue();
     if (record) {
+      const desired = sanitizeBrowserExtAssetLabel(label);
+      const base = typeof baseLabel === 'string' ? baseLabel.trim() : '';
+      if (base && record.label === base && desired !== base) {
+        const taken = data.assets
+          .filter((a) => a.revokedAt == null && a !== record)
+          .map((a) => a.label);
+        record.label = uniqueBrowserExtAssetLabel(desired, taken);
+      }
       record.hash = hashBrowserExtToken(token);
       this.save(data);
       return { token, assetId: record.assetId, label: record.label };
     }
     const createdAt = this.now();
+    const taken = data.assets.filter((a) => a.revokedAt == null).map((a) => a.label);
     const created: BrowserExtAssetRecord = {
       assetId: mintBrowserExtAssetId(),
-      label: sanitizeBrowserExtAssetLabel(label, '扩展登录'),
+      label: uniqueBrowserExtAssetLabel(label, taken),
       hash: hashBrowserExtToken(token),
       createdAt,
       lastSeenAt: createdAt,
@@ -242,6 +290,27 @@ export class BrowserExtTokenStore {
     record.revokedAt = this.now();
     this.save(data);
     return true;
+  }
+
+  /**
+   * 改名（设置页用）：只改显示名，不轮换 token、不更新 lastSeenAt。
+   * 名称校验 1–30 字（按码点）；与其他活跃资产重名时自动加序号。
+   */
+  rename(assetId: string, label: string): BrowserExtRenameResult {
+    const text = String(label ?? '').replace(/\s+/g, ' ').trim();
+    if (!text || Array.from(text).length > BROWSER_EXT_ASSET_LABEL_MAX) {
+      return { ok: false, code: 'invalid_label', message: `浏览器名称需为 1–${BROWSER_EXT_ASSET_LABEL_MAX} 个字符` };
+    }
+    const data = this.load();
+    const record = data.assets.find((a) => a.assetId === assetId);
+    if (!record) return { ok: false, code: 'not_found', message: '未找到该浏览器' };
+    if (record.revokedAt != null) return { ok: false, code: 'revoked', message: '该浏览器已撤销，不能改名' };
+    const taken = data.assets
+      .filter((a) => a.revokedAt == null && a !== record)
+      .map((a) => a.label);
+    record.label = uniqueBrowserExtAssetLabel(text, taken);
+    this.save(data);
+    return { ok: true, label: record.label };
   }
 
   // 默认列表不含已撤销资产（status/界面只看未撤销）；记录保留，仅用于拒绝旧 token，不得删（删了旧 token 会复活）。

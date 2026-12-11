@@ -5,7 +5,9 @@ import { formatShortDateTime, useI18n } from '../../lib/i18n';
 import { BrowserExtensionPackageCard } from './BrowserExtensionPackageCard';
 import {
   becameVisible,
-  browserAssetShortCode,
+  browserAssetTitle,
+  normalizeBrowserNameInput,
+  renameBrowserAsset,
   shouldAutoRefresh,
   sortBrowserAssets,
   type BrowserAsset,
@@ -14,8 +16,9 @@ import {
 /**
  * 设置 → 浏览器：安装包下载 + 已连接浏览器管理。
  *
- * 连接入口只有扩展弹窗里的「登录 pi-bot」（地址 + 登录密码）；本页展示全部未撤销的
- * 浏览器（连接状态、来源、上次连接时间），支持手动/回到页面时刷新、撤销与清理未连接记录。
+ * 连接入口只有扩展弹窗里的「登录 pi-bot」（名称 + 地址 + 登录密码）；本页展示全部未撤销的
+ * 浏览器（名称、连接状态、来源、上次连接时间），支持改名、手动/回到页面时刷新、撤销与清理未连接记录。
+ * 列表只显示浏览器名称，不展示 assetId 片段。
  */
 
 interface BrowserStatusResponse {
@@ -37,6 +40,10 @@ export function BrowserPairingCard() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [revokingId, setRevokingId] = useState('');
+  const [renamingId, setRenamingId] = useState('');
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [renameError, setRenameError] = useState('');
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [cleanupBusy, setCleanupBusy] = useState(false);
   const [cleanupError, setCleanupError] = useState('');
@@ -95,6 +102,46 @@ export function BrowserPairingCard() {
       }
     },
     [reload, t],
+  );
+
+  const beginRename = useCallback((asset: BrowserAsset) => {
+    setRenamingId(asset.assetId);
+    setRenameDraft(browserAssetTitle(asset.label));
+    setRenameError('');
+  }, []);
+
+  const cancelRename = useCallback(() => {
+    setRenamingId('');
+    setRenameDraft('');
+    setRenameError('');
+  }, []);
+
+  const saveRename = useCallback(
+    async (asset: BrowserAsset) => {
+      const normalized = normalizeBrowserNameInput(renameDraft);
+      if (!normalized.ok) {
+        setRenameError(t('settings.browser.renameRequired'));
+        return;
+      }
+      setRenameBusy(true);
+      setRenameError('');
+      try {
+        const data = await api<{ label?: string }>(
+          `/api/ext/assets/${encodeURIComponent(asset.assetId)}/rename`,
+          { method: 'POST', body: { label: normalized.label } },
+        );
+        const label =
+          data && typeof data.label === 'string' && data.label.trim() ? data.label.trim() : normalized.label;
+        setAssets((prev) => renameBrowserAsset(prev, asset.assetId, label));
+        setRenamingId('');
+        setRenameDraft('');
+      } catch {
+        setRenameError(t('settings.browser.renameFailed'));
+      } finally {
+        setRenameBusy(false);
+      }
+    },
+    [renameDraft, t],
   );
 
   const cleanupDisconnected = useCallback(async () => {
@@ -190,30 +237,81 @@ export function BrowserPairingCard() {
                       className={a.connected ? `${statusDot} bg-emerald-500` : `${statusDot} bg-[var(--border-strong)]`}
                       aria-hidden="true"
                     />
-                    <span className="font-medium text-[var(--text-primary)] truncate">{a.label}</span>
-                    <span
-                      className="text-[11px] font-mono text-[var(--text-muted)] shrink-0"
-                      data-testid={`browser-asset-code-${a.assetId}`}
-                    >
-                      {browserAssetShortCode(a.assetId)}
-                    </span>
-                    <span
-                      className={
-                        a.connected
-                          ? 'text-emerald-600 dark:text-emerald-400 shrink-0'
-                          : 'text-[var(--text-muted)] shrink-0'
-                      }
-                    >
-                      {a.connected ? t('settings.browser.connected') : t('settings.browser.disconnected')}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={revokingId === a.assetId}
-                      onClick={() => void revokeAsset(a.assetId)}
-                      className={`${btnClass} ml-auto shrink-0`}
-                    >
-                      {t('settings.browser.revoke')}
-                    </button>
+                    {renamingId === a.assetId ? (
+                      <>
+                        <input
+                          type="text"
+                          value={renameDraft}
+                          maxLength={30}
+                          autoFocus
+                          disabled={renameBusy}
+                          onChange={(ev) => setRenameDraft(ev.target.value)}
+                          onKeyDown={(ev) => {
+                            if (ev.key === 'Enter') {
+                              ev.preventDefault();
+                              void saveRename(a);
+                            } else if (ev.key === 'Escape') {
+                              ev.preventDefault();
+                              cancelRename();
+                            }
+                          }}
+                          className="min-w-0 flex-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)]"
+                          aria-label={t('settings.browser.renamePlaceholder')}
+                          data-testid={`browser-asset-rename-input-${a.assetId}`}
+                        />
+                        <button
+                          type="button"
+                          disabled={renameBusy}
+                          onClick={() => void saveRename(a)}
+                          className={`${btnClass} shrink-0`}
+                          data-testid={`browser-asset-rename-save-${a.assetId}`}
+                        >
+                          {renameBusy ? t('settings.browser.working') : t('settings.browser.renameSave')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={renameBusy}
+                          onClick={cancelRename}
+                          className={`${btnClass} shrink-0`}
+                        >
+                          {t('settings.browser.cancel')}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span
+                          className="font-semibold text-[var(--text-primary)] truncate"
+                          data-testid={`browser-asset-name-${a.assetId}`}
+                        >
+                          {browserAssetTitle(a.label)}
+                        </span>
+                        <span
+                          className={
+                            a.connected
+                              ? 'text-emerald-600 dark:text-emerald-400 shrink-0'
+                              : 'text-[var(--text-muted)] shrink-0'
+                          }
+                        >
+                          {a.connected ? t('settings.browser.connected') : t('settings.browser.disconnected')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => beginRename(a)}
+                          className={`${btnClass} ml-auto shrink-0`}
+                          data-testid={`browser-asset-rename-${a.assetId}`}
+                        >
+                          {t('settings.browser.rename')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={revokingId === a.assetId}
+                          onClick={() => void revokeAsset(a.assetId)}
+                          className={`${btnClass} shrink-0`}
+                        >
+                          {t('settings.browser.revoke')}
+                        </button>
+                      </>
+                    )}
                   </div>
                   <p className="text-[11px] text-[var(--text-muted)] pl-[18px] flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                     <span>
@@ -224,6 +322,15 @@ export function BrowserPairingCard() {
                     {source && (
                       <span data-testid={`browser-asset-source-${a.assetId}`}>
                         · {t('settings.browser.source', { source })}
+                      </span>
+                    )}
+                    {renamingId === a.assetId && renameError && (
+                      <span
+                        className="flex items-center gap-1 text-rose-600 dark:text-rose-400"
+                        data-testid={`browser-asset-rename-error-${a.assetId}`}
+                      >
+                        <AlertCircle className="size-3" />
+                        {renameError}
                       </span>
                     )}
                   </p>

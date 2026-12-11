@@ -203,7 +203,8 @@ const healthProbes: HealthProbes = {
 
 // ---------------------------------------------------------------- bootstrap
 registerAuth(app, {
-  browserPair: (instanceId) => platform.browserExt.issueBrowserLoginToken(instanceId),
+  browserPair: (instanceId, label, baseLabel) =>
+    platform.browserExt.issueBrowserLoginToken(instanceId, label, baseLabel),
 });
 registerProviderAuth(app, platform.models);
 

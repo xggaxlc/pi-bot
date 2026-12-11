@@ -34,6 +34,19 @@
 
     <section id="connectPanel" class="connect-panel" aria-label="连接 pi-bot">
       <label class="field">
+        名称
+        <input
+          id="browserName"
+          type="text"
+          maxlength="30"
+          placeholder="例如：办公室 Mac 的 Chrome"
+          autocomplete="off"
+          spellcheck="false"
+          aria-describedby="nameError"
+        />
+      </label>
+      <p id="nameError" class="note error" role="alert"></p>
+      <label class="field">
         pi-bot 地址
         <input id="serverUrl" type="text" placeholder="http://127.0.0.1:3210" autocomplete="off" spellcheck="false" />
       </label>

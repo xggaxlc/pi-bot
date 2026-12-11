@@ -15,15 +15,18 @@
 token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑单个 Bot：登录一次后，
 平台里任何 Bot 都能经中继使用已连接的资产。本机/远程浏览器一视同仁。
 
-1. 点扩展图标打开 popup，填 pi-bot 地址和登录密码（表单默认直出，无需展开）。
+1. 点扩展图标打开 popup，最上面先填**名称**（必填，最多 30 字）。默认名由系统与浏览器自动生成
+   （如 `macOS · Chrome`），可改成「办公室 Mac 的 Chrome」这类好认的名字；留空不会发起连接。
 2. 填 pi-bot 地址（如 `http://127.0.0.1:3214` 或 `https://pi-bot.example.com`）和登录密码。
    没设访问密码的 pi-bot 密码留空。
 3. 点「连接」；状态行显示「已连接 · 127.0.0.1:3214」即成功。密码只在这次请求里使用，不写 storage。
+   名称会记在扩展本地：下次打开弹窗自动预填上次的名字。
 4. 已连接时点状态行右侧「断开连接」只清本地令牌（instanceId 保留，下次登录复用同一条记录）。
-5. 设置 → 浏览器 页只负责查看/撤销已连接资产与下载安装包，不再有连接按钮。
+5. 设置 → 浏览器 页显示浏览器名称（不显示 ID），可改名、撤销与下载安装包，不再有连接按钮。
 
 公网地址必须用 `https://`；`http://` 只允许 loopback、私有网段或 `.local` 地址（局域网明文）。
-同一浏览器重复登录会复用同一条资产记录（assetId 不变），旧 token 立即失效。
+同一浏览器重复登录会复用同一条资产记录（assetId 不变），旧 token 立即失效；新建时若名称
+与已有活跃浏览器重复会自动加序号（`名称 2`、`名称 3`…）。在设置页改名后，弹窗再次登录不会把名字覆盖回去。
 
 令牌只放在 WebSocket 子协议里（`pibot.token.<token>`），不再拼进连接地址的查询参数；
 地址、日志和错误信息里都不会出现令牌明文。已连接的浏览器重新加载扩展后会自动用新方式重连，
@@ -42,7 +45,9 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 `browser_scroll` / `browser_navigate` / `browser_close` / `browser_screenshot`（先 `tool_search` 再调）。
 
 - 快照返回元素 uid 列表（tag/role、名称、type、是否禁用、是否在视口内，文件控件标 `[文件控件]`）、标签页列表与
-  最近控制台报错。uid 只在当次快照内有效，页面导航后失效、须重取。
+  最近控制台报错。uid 只在当次快照内有效，页面导航后失效、须重取。快照里的浏览器行只显示名称。
+- 多浏览器连接时，`browser_*` 工具的 `assetId` 参数填**浏览器名称**（忽略大小写与首尾空白；旧 assetId 仍兼容）；
+  名称重复或找不到时，错误信息会列出当前已连接的浏览器名称，不会暴露内部 ID。
 - 文件选择口（`input[type=file]`、关联 `<label>` 或 JS 调起 `input.click()`）在 Bot `browser_click` 前布防拦截，
   不弹出系统原生选择器，直接提示改用 `browser_upload`。
 - 密码框（`type=password`）不进快照、不可读不可填；验证码（OTP/MFA）、银行卡号/CVV/有效期、
@@ -59,7 +64,7 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 - `sw.js`：service worker（WebSocket 保活/重连、登录换令牌、tab 组、九个原语执行）
 - `lib/logic.js`：纯逻辑（地址归一、令牌子协议、退避、快照序列化、敏感字段判定、文件选择口判定），有 node 单测
 - `lib/cursor-motion.js`：虚拟光标弧线运动规划，有 node 单测
-- `popup.html/css/js`：单列连接状态、按需停止按钮、登录表单
+- `popup.html/css/js`：单列连接状态、按需停止按钮、连接表单（名称 + 地址 + 密码）
 - `content.js`：全框架快照采集与 click 文件选择口一次性捕获拦截（ISOLATED world）
 - `content/file-guard-main.js`：Bot click 短窗口内拦截 JS 调起的 `input.click()` / `showPicker()`（MAIN world）
 - `content/console-main.js`：页面 console.error / window 错误缓冲（MAIN world）

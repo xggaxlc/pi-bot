@@ -395,6 +395,56 @@
     return normalized.baseUrl.replace(/^https?:\/\//i, '');
   }
 
+  // 浏览器名称（弹窗必填）：折叠空白、限长 30（按码点），空名返回 name_required。
+  const BROWSER_NAME_MAX_LENGTH = 30;
+  function normalizeBrowserName(input) {
+    const text = Array.from(String(input == null ? '' : input).replace(/\s+/g, ' ').trim())
+      .slice(0, BROWSER_NAME_MAX_LENGTH)
+      .join('')
+      .trim();
+    if (!text) return { ok: false, code: 'name_required' };
+    return { ok: true, name: text };
+  }
+
+  // UA-CH 品牌名归一：只认 Chrome / Microsoft Edge / Brave / Opera（Chromium 不算独立品牌）。
+  const BROWSER_BRAND_PATTERNS = [
+    [/^google chrome$/i, 'Chrome'],
+    [/^chrome$/i, 'Chrome'],
+    [/^microsoft edge$/i, 'Microsoft Edge'],
+    [/^brave$/i, 'Brave'],
+    [/^opera$/i, 'Opera'],
+  ];
+  function pickBrowserBrand(brands) {
+    if (!Array.isArray(brands)) return '';
+    for (const [pattern, label] of BROWSER_BRAND_PATTERNS) {
+      for (const entry of brands) {
+        const brand = String((entry && entry.brand) || '').trim();
+        if (brand && pattern.test(brand)) return label;
+      }
+    }
+    return '';
+  }
+
+  // 弹窗默认名：操作系统 + 浏览器品牌（如 `macOS · Chrome`）；接口不可用或拿不到品牌时退回「浏览器」。
+  function defaultBrowserName(userAgentData) {
+    const platform =
+      userAgentData && typeof userAgentData.platform === 'string' ? userAgentData.platform.trim() : '';
+    const brand = pickBrowserBrand(userAgentData && userAgentData.brands);
+    if (!platform || !brand) return '浏览器';
+    return `${platform} · ${brand}`;
+  }
+
+  // pair 请求体（单一构造点，便于测试断言 label/baseLabel 一定随请求发送）。
+  function buildPairRequestBody(input) {
+    const s = input && typeof input === 'object' ? input : {};
+    return {
+      instanceId: String(s.instanceId == null ? '' : s.instanceId),
+      password: typeof s.password === 'string' ? s.password : '',
+      label: String(s.label == null ? '' : s.label),
+      baseLabel: typeof s.baseLabel === 'string' ? s.baseLabel : '',
+    };
+  }
+
   // 文件控件判定（纯函数）：tag=input 且 type=file（大小写不敏感）。
   function isFileInput(raw) {
     return !!raw && String(raw.tag || '').toLowerCase() === 'input' && String(raw.type || '').toLowerCase() === 'file';
@@ -646,5 +696,10 @@
     isPrivateHost,
     normalizeServerUrl,
     serverAddressLabel,
+    BROWSER_NAME_MAX_LENGTH,
+    normalizeBrowserName,
+    pickBrowserBrand,
+    defaultBrowserName,
+    buildPairRequestBody,
   };
 })(globalThis);

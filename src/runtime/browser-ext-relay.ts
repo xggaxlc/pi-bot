@@ -16,7 +16,7 @@ import {
   normalizeBrowserExtPeerAddress,
   type BrowserExtConnectionOrigin,
 } from '../domain/browser-ext-origin.js';
-import { BrowserExtTokenStore, BROWSER_EXT_WS_PATH } from './browser-ext-tokens.js';
+import { BrowserExtTokenStore, BROWSER_EXT_WS_PATH, type BrowserExtRenameResult } from './browser-ext-tokens.js';
 
 const log = createLogger('browser-ext-relay');
 
@@ -57,7 +57,7 @@ export interface BrowserExtStatus {
 
 export interface BrowserExtCallOptions {
   timeoutMs?: number;
-  /** 指定浏览器资产；省略时仅当恰好一个资产连接才默认用它。 */
+  /** 浏览器名称或资产 ID；省略时仅当恰好一个资产连接才默认用它。 */
   assetId?: string;
   /** 调用方对话作用域（扩展按此隔离工作标签页，平台注入、不可由模型伪造）。 */
   scope?: string;
@@ -113,7 +113,7 @@ function rejectUpgrade(socket: Duplex, status: number, statusText: string, body:
 /**
  * 浏览器扩展中继：一个浏览器资产至多一个活跃扩展连接（新连顶掉旧连），
  * 工具调用按资产路由下发 JSON 命令并等回执；调用方 Bot 不再被绑定限制，
- * 任意 Bot 都能用已连接资产（多资产时须用 assetId 指定）。
+ * 任意 Bot 都能用已连接资产（多资产时须用浏览器名称指定；assetId 仍兼容）。
  *
  * 协议（扩展侧实现见 `tools/browser-extension/`）：
  * - 连接：`GET /api/ext/ws`，资产令牌只走 WebSocket 子协议 `pibot.token.<资产 token>`
@@ -147,13 +147,27 @@ export class BrowserExtRelay {
     this.now = options.now ?? (() => Date.now());
   }
 
-  /** 弹窗登录换令牌：按扩展 instanceId 复用未撤销资产并轮换 token，或新建「扩展登录」资产。 */
-  issueBrowserLoginToken(instanceId: string): { token: string; assetId: string; label: string } {
-    const issued = this.tokens.issueForInstance(instanceId);
+  /** 弹窗登录换令牌：按扩展 instanceId 复用未撤销资产并轮换 token，或新建资产（名称由弹窗传入）。 */
+  issueBrowserLoginToken(
+    instanceId: string,
+    label?: string,
+    baseLabel?: string,
+  ): { token: string; assetId: string; label: string } {
+    const issued = this.tokens.issueForInstance(instanceId, label, baseLabel);
     for (const assetId of issued.evicted ?? []) {
-      this.disconnectAsset(assetId, '该浏览器资产已被新的登录淘汰（活跃资产超过上限），请重新登录。');
+      this.disconnectAsset(assetId, '该浏览器已被新的登录淘汰（活跃资产超过上限），请重新登录。');
     }
     return { token: issued.token, assetId: issued.assetId, label: issued.label };
+  }
+
+  /** 设置页改名：store 改名成功后同步在线连接的显示名（不影响 token 与工作标签页）。 */
+  renameAsset(assetId: string, label: string): BrowserExtRenameResult {
+    const result = this.tokens.rename(assetId, label);
+    if (result.ok) {
+      const conn = this.connections.get(assetId);
+      if (conn) conn.label = result.label;
+    }
+    return result;
   }
 
   /** 断开指定资产的扩展连接（停用/删除/撤销时用）；返回是否有活动连接。 */
@@ -200,8 +214,15 @@ export class BrowserExtRelay {
     return [...this.connections.values()].filter((c) => c.ws.readyState === c.ws.OPEN);
   }
 
+  /** 供错误提示使用的已连接浏览器列表：只列名字与连接状态，不暴露 assetId。 */
   private describeAssets(conns: BrowserExtConnection[]): string {
-    return conns.map((c) => `${c.assetId}「${c.label}」`).join('、');
+    return conns.map((c) => `「${c.label}」（已连接）`).join('、');
+  }
+
+  /** 按名字（忽略大小写与首尾空白）找已连接浏览器；同名多条时返回全部候选。 */
+  private connectionsByName(name: string): BrowserExtConnection[] {
+    const wanted = name.trim().toLowerCase();
+    return this.openConnections().filter((c) => c.label.trim().toLowerCase() === wanted);
   }
 
   async call(
@@ -212,17 +233,37 @@ export class BrowserExtRelay {
     const wanted = typeof options.assetId === 'string' ? options.assetId.trim() : '';
     let conn: BrowserExtConnection | undefined;
     if (wanted) {
-      conn = this.connections.get(wanted);
-      if (!conn || conn.ws.readyState !== conn.ws.OPEN) {
-        const open = this.openConnections();
+      // 解析顺序：先按浏览器名称精确匹配（忽略大小写/首尾空白），再按 assetId。
+      const byName = this.connectionsByName(wanted);
+      if (byName.length === 1) {
+        conn = byName[0];
+      } else if (byName.length > 1) {
         return {
           ok: false,
-          assetId: wanted,
-          code: BROWSER_EXT_CODE_ASSET_NOT_CONNECTED,
-          message: open.length
-            ? `浏览器资产 ${wanted} 未连接（当前已连接：${this.describeAssets(open)}）。`
-            : `浏览器资产 ${wanted} 未连接，且当前没有任何浏览器资产在线。请在浏览器扩展弹窗里登录 pi-bot。`,
+          code: BROWSER_EXT_CODE_MULTIPLE_ASSETS,
+          message:
+            `有多个已连接浏览器同名「${wanted}」，请到设置页改名后再试。` +
+            `候选：${byName.map((c) => `「${c.label}」（已连接）`).join('、')}。`,
         };
+      } else {
+        const byId = this.connections.get(wanted);
+        if (byId && byId.ws.readyState === byId.ws.OPEN) {
+          conn = byId;
+        } else {
+          const open = this.openConnections();
+          const known = this.tokens.list().find((a) => a.assetId === wanted);
+          const reason = known
+            ? `浏览器「${known.label}」当前未连接`
+            : `没有找到名为「${wanted}」或 ID 为 ${wanted} 的已连接浏览器`;
+          return {
+            ok: false,
+            assetId: byId?.assetId ?? wanted,
+            code: BROWSER_EXT_CODE_ASSET_NOT_CONNECTED,
+            message: open.length
+              ? `${reason}；当前已连接：${this.describeAssets(open)}。`
+              : `${reason}，且当前没有任何浏览器在线。请在浏览器扩展弹窗里登录 pi-bot。`,
+          };
+        }
       }
     } else {
       const open = this.openConnections();
@@ -237,7 +278,7 @@ export class BrowserExtRelay {
         return {
           ok: false,
           code: BROWSER_EXT_CODE_MULTIPLE_ASSETS,
-          message: `有多个浏览器资产已连接，请指定 assetId 后重试：${this.describeAssets(open)}。`,
+          message: `有多个浏览器已连接，请指定浏览器名称后重试：${this.describeAssets(open)}。`,
         };
       }
       conn = open[0];
@@ -395,7 +436,7 @@ export class BrowserExtRelay {
       conn.pending.delete(parsed.id);
       clearTimeout(pending.timer);
       if (parsed.ok === true) {
-        pending.resolve({ ok: true, assetId, label, result: parsed.result });
+        pending.resolve({ ok: true, assetId, label: conn.label, result: parsed.result });
       } else {
         pending.resolve({
           ok: false,

@@ -53,7 +53,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return undefined;
   }
   if (msg.type === 'pibot:login') {
-    loginAndConnect(msg.serverUrl, msg.password)
+    loginAndConnect(msg.serverUrl, msg.password, msg.label)
       .then((r) => sendResponse(r))
       .catch((e) => sendResponse({ ok: false, code: 'error', error: e && e.message ? e.message : String(e) }));
     return true;

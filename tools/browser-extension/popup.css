@@ -345,6 +345,10 @@ input[type="password"]:focus {
   color: var(--status-warn-text);
 }
 
+.note.error {
+  color: var(--danger-fill);
+}
+
 .note:empty {
   display: none;
 }

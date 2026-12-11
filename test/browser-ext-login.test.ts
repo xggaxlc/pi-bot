@@ -15,6 +15,7 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-browser-login-'));
 process.env.PI_BOT_DATA = dataDir;
 
 const { registerAuth, authGuard } = await import('../src/routes/auth.js');
+const { registerBrowserExt } = await import('../src/routes/browser-ext.js');
 const { writeGuard } = await import('../src/routes/write-guard.js');
 const { BrowserExtRelay } = await import('../src/runtime/browser-ext-relay.js');
 
@@ -28,25 +29,34 @@ const SECRET = 'pair-test-secret';
 interface BuiltApp {
   app: Hono;
   relay: InstanceType<typeof BrowserExtRelay>;
+  tokensFile: string;
 }
 
 function buildApp(options: { password?: string; maxFailures?: number } = {}): BuiltApp {
-  const relay = new BrowserExtRelay({
-    tokensFile: path.join(dataDir, `tokens-${Math.random().toString(36).slice(2)}.json`),
-  });
+  const tokensFile = path.join(dataDir, `tokens-${Math.random().toString(36).slice(2)}.json`);
+  const relay = new BrowserExtRelay({ tokensFile });
   const password = options.password;
   const authOpts = {
     password: () => password,
     secret: () => SECRET,
     rateLimitWindowMs: 60_000,
     rateLimitMaxFailures: options.maxFailures ?? 10,
-    browserPair: (instanceId: string) => relay.issueBrowserLoginToken(instanceId),
+    browserPair: (instanceId: string, label?: string, baseLabel?: string) =>
+      relay.issueBrowserLoginToken(instanceId, label, baseLabel),
   };
   const app = new Hono();
   app.use('*', writeGuard());
   app.use('*', authGuard(authOpts));
   registerAuth(app, authOpts);
-  return { app, relay };
+  registerBrowserExt(app, { relay });
+  return { app, relay, tokensFile };
+}
+
+function storeLabels(tokensFile: string): Array<{ label: string; revoked?: boolean }> {
+  const data = JSON.parse(fs.readFileSync(tokensFile, 'utf8')) as {
+    assets: Array<{ label: string; revokedAt?: number }>;
+  };
+  return data.assets.map((a) => ({ label: a.label, ...(a.revokedAt != null ? { revoked: true } : {}) }));
 }
 
 function postPair(app: Hono, body: Record<string, unknown>, origin?: string) {
@@ -91,17 +101,24 @@ test('browser-pair: correct password returns only the asset token (no session co
   const res = await postPair(app, { instanceId: 'instance-ok', password: PASSWORD });
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('set-cookie'), null, '不得下发登录会话 Cookie');
-  const body = (await res.json()) as { assetId: string; token: string; wsUrl: string; enabled: boolean };
-  assert.deepEqual(Object.keys(body).sort(), ['assetId', 'enabled', 'token', 'wsUrl']);
+  const body = (await res.json()) as {
+    assetId: string;
+    token: string;
+    label: string;
+    wsUrl: string;
+    enabled: boolean;
+  };
+  assert.deepEqual(Object.keys(body).sort(), ['assetId', 'enabled', 'label', 'token', 'wsUrl']);
   assert.match(body.assetId, /^asset_/);
   assert.match(body.token, /^pbt_/);
+  assert.equal(body.label, '浏览器', '旧客户端不带 label 时服务端兜底「浏览器」');
   assert.equal(body.wsUrl, 'ws://localhost/api/ext/ws');
   assert.equal(body.enabled, true);
   const verdict = relay.tokens.verify(body.token);
   assert.equal(verdict.ok, true);
   const assets = relay.status().assets;
   assert.equal(assets.length, 1);
-  assert.equal(assets[0]!.label, '扩展登录');
+  assert.equal(assets[0]!.label, '浏览器');
   assert.equal(assets[0]!.connected, false);
 });
 
@@ -180,4 +197,140 @@ test('browser-pair: chrome-extension origin from the extension is accepted; othe
     body: JSON.stringify({ password: PASSWORD }),
   });
   assert.equal(otherRoute.status, 403);
+});
+
+async function loginCookie(app: Hono, password: string): Promise<string> {
+  const res = await postLogin(app, password);
+  assert.equal(res.status, 200);
+  const setCookie = res.headers.get('set-cookie') ?? '';
+  assert.ok(setCookie, '登录应下发会话 Cookie');
+  return setCookie.split(';')[0]!;
+}
+
+function postRename(app: Hono, cookie: string, assetId: string, label: string) {
+  return app.request(`http://localhost/api/ext/assets/${encodeURIComponent(assetId)}/rename`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie },
+    body: JSON.stringify({ label }),
+  });
+}
+
+test('browser-pair r17: new asset uses label; duplicate active labels get numeric suffixes; >30 clipped', async () => {
+  const { app, tokensFile } = buildApp({ password: PASSWORD });
+  const first = (await (
+    await postPair(app, { instanceId: 'inst-name-1', password: PASSWORD, label: '  macOS · Chrome  ' })
+  ).json()) as { label: string; assetId: string };
+  assert.equal(first.label, 'macOS · Chrome');
+
+  const second = (await (
+    await postPair(app, { instanceId: 'inst-name-2', password: PASSWORD, label: 'macOS · Chrome' })
+  ).json()) as { label: string };
+  const third = (await (
+    await postPair(app, { instanceId: 'inst-name-3', password: PASSWORD, label: 'macOS · Chrome' })
+  ).json()) as { label: string };
+  assert.equal(second.label, 'macOS · Chrome 2');
+  assert.equal(third.label, 'macOS · Chrome 3');
+  assert.deepEqual(storeLabels(tokensFile).map((a) => a.label), [
+    'macOS · Chrome',
+    'macOS · Chrome 2',
+    'macOS · Chrome 3',
+  ]);
+
+  const clipped = (await (
+    await postPair(app, { instanceId: 'inst-name-long', password: PASSWORD, label: '名'.repeat(40) })
+  ).json()) as { label: string };
+  assert.equal(Array.from(clipped.label).length, 30, '服务端名称上限 30 字');
+  const distinct = new Set(storeLabels(tokensFile).map((a) => a.label));
+  assert.equal(distinct.size, 4, '超长名称截断后仍作为独立名称落盘');
+
+  const seeded = buildApp({ password: PASSWORD });
+  await postPair(seeded.app, { instanceId: 'inst-no-label', password: PASSWORD });
+  const fallback = (await (
+    await postPair(seeded.app, { instanceId: 'inst-no-label-2', password: PASSWORD })
+  ).json()) as { label: string };
+  assert.equal(fallback.label, '浏览器 2', '缺失 label 的旧客户端兜底「浏览器」并按重名加序号');
+});
+
+test('browser-pair r17: three-state label rule (real store assertions)', async () => {
+  const { app, relay, tokensFile } = buildApp({ password: PASSWORD });
+  const pairAs = async (instanceId: string, label: string, baseLabel?: string) =>
+    (await (
+      await postPair(app, { instanceId, password: PASSWORD, label, ...(baseLabel !== undefined ? { baseLabel } : {}) })
+    ).json()) as { assetId: string; label: string };
+
+  const created = await pairAs('inst-tri', '办公室 Chrome');
+  assert.equal(created.label, '办公室 Chrome');
+
+  // 三态 1：record == base == label → 保持不动。
+  const same = await pairAs('inst-tri', '办公室 Chrome', '办公室 Chrome');
+  assert.equal(same.assetId, created.assetId);
+  assert.equal(same.label, '办公室 Chrome');
+  assert.deepEqual(storeLabels(tokensFile), [{ label: '办公室 Chrome' }]);
+
+  // 三态 2：record == base、label 不同 → 本机改名，采用新名。
+  const renamed = await pairAs('inst-tri', '会议室 Chrome', '办公室 Chrome');
+  assert.equal(renamed.assetId, created.assetId);
+  assert.equal(renamed.label, '会议室 Chrome');
+  assert.deepEqual(storeLabels(tokensFile), [{ label: '会议室 Chrome' }]);
+
+  // 三态 2 的重名：采用新名时与其他活跃资产重名 → 加序号。
+  const other = await pairAs('inst-other', '会议室 Chrome 2');
+  assert.equal(other.label, '会议室 Chrome 2');
+  const seq = await pairAs('inst-tri', '会议室 Chrome 2', '会议室 Chrome');
+  assert.equal(seq.label, '会议室 Chrome 2 2', '本机改名与其他活跃资产重名时加序号');
+  assert.equal(seq.assetId, created.assetId);
+
+  // 三态 3：设置页已改名（record != base）→ 弹窗旧名不能覆盖。
+  assert.equal(relay.renameAsset(created.assetId, '设置页改名').ok, true);
+  const stale = await pairAs('inst-tri', '会议室 Chrome 2 2', '会议室 Chrome 2');
+  assert.equal(stale.label, '设置页改名', '设置页改名必须保留，不能被弹窗旧 baseLabel 覆盖');
+  assert.deepEqual(storeLabels(tokensFile), [{ label: '设置页改名' }, { label: '会议室 Chrome 2' }]);
+});
+
+test('browser-pair r17: rename endpoint success/clip/dedupe/errors; token not rotated', async () => {
+  const { app, relay, tokensFile } = buildApp({ password: PASSWORD });
+  const cookie = await loginCookie(app, PASSWORD);
+  const a = (await (
+    await postPair(app, { instanceId: 'inst-rename-a', password: PASSWORD, label: 'A 浏览器' })
+  ).json()) as { assetId: string; token: string; label: string };
+  const b = (await (
+    await postPair(app, { instanceId: 'inst-rename-b', password: PASSWORD, label: 'B 浏览器' })
+  ).json()) as { assetId: string; token: string };
+
+  const ok = await postRename(app, cookie, a.assetId, '  A 新名  ');
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { ok: true, assetId: a.assetId, label: 'A 新名' });
+  assert.equal(relay.tokens.verify(a.token).ok, true, '改名不得轮换 token');
+
+  const dup = await postRename(app, cookie, b.assetId, 'A 新名');
+  assert.equal(dup.status, 200);
+  assert.equal(((await dup.json()) as { label: string }).label, 'A 新名 2', '与活跃资产重名自动加序号');
+
+  const tooLong = await postRename(app, cookie, b.assetId, 'x'.repeat(31));
+  assert.equal(tooLong.status, 400);
+  assert.equal(((await tooLong.json()) as { code: string }).code, 'invalid_label');
+
+  const empty = await postRename(app, cookie, b.assetId, '   ');
+  assert.equal(empty.status, 400);
+  assert.equal(((await empty.json()) as { code: string }).code, 'invalid_label');
+
+  const missing = await postRename(app, cookie, 'asset_missing', '任意');
+  assert.equal(missing.status, 404);
+  assert.equal(((await missing.json()) as { code: string }).code, 'not_found');
+
+  assert.equal(relay.revokeAsset(b.assetId), true);
+  const revoked = await postRename(app, cookie, b.assetId, '任意');
+  assert.equal(revoked.status, 409);
+  assert.equal(((await revoked.json()) as { code: string }).code, 'revoked');
+
+  const unauthorized = await app.request(`http://localhost/api/ext/assets/${encodeURIComponent(a.assetId)}/rename`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ label: '未登录' }),
+  });
+  assert.equal(unauthorized.status, 401, '改名必须走登录态');
+  assert.deepEqual(storeLabels(tokensFile), [
+    { label: 'A 新名' },
+    { label: 'A 新名 2', revoked: true },
+  ]);
 });

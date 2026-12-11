@@ -117,13 +117,20 @@ async function getOrCreateInstanceId() {
 /**
  * 弹窗登录：用 pi-bot 地址 + 登录密码换资产 token，存 wsUrl/token 后立刻连接。
  * 密码只在本次消息与请求体里出现，不落 storage；地址存 pibot:serverUrl 供下次预填。
+ * 浏览器名称随 pair 发送：`label` 是本次名称，`baseLabel` 是上次同步名（服务端三态改名用）；
+ * 服务端返回最终生效的 label，写回本地供下次弹窗预填与 baseLabel。
  */
-async function loginAndConnect(rawServerUrl, rawPassword) {
+async function loginAndConnect(rawServerUrl, rawPassword, rawLabel) {
   const normalized = L.normalizeServerUrl(rawServerUrl);
   if (!normalized.ok) return { ok: false, code: normalized.code };
+  const nameResult = L.normalizeBrowserName(rawLabel);
+  if (!nameResult.ok) return { ok: false, code: nameResult.code };
   let instanceId;
+  let baseLabel = '';
   try {
     instanceId = await getOrCreateInstanceId();
+    const stored = await chrome.storage.local.get(LOCAL_BROWSER_LABEL_KEY);
+    baseLabel = typeof stored[LOCAL_BROWSER_LABEL_KEY] === 'string' ? stored[LOCAL_BROWSER_LABEL_KEY] : '';
   } catch {
     return { ok: false, code: 'storage_failed' };
   }
@@ -132,7 +139,14 @@ async function loginAndConnect(rawServerUrl, rawPassword) {
     resp = await fetch(`${normalized.baseUrl}/api/auth/browser-pair`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ instanceId, password: typeof rawPassword === 'string' ? rawPassword : '' }),
+      body: JSON.stringify(
+        L.buildPairRequestBody({
+          instanceId,
+          password: typeof rawPassword === 'string' ? rawPassword : '',
+          label: nameResult.name,
+          baseLabel,
+        }),
+      ),
       credentials: 'omit',
     });
   } catch {
@@ -154,10 +168,13 @@ async function loginAndConnect(rawServerUrl, rawPassword) {
   }
   const token = body && typeof body.token === 'string' ? body.token.trim() : '';
   if (!token) return { ok: false, code: 'bad_response' };
+  const label =
+    body && typeof body.label === 'string' && body.label.trim() ? body.label.trim() : nameResult.name;
   await chrome.storage.local.set({
     [LOCAL_SERVER_URL_KEY]: normalized.baseUrl,
     [LOCAL_WS_URL_KEY]: normalized.wsUrl,
     [LOCAL_TOKEN_KEY]: token,
+    [LOCAL_BROWSER_LABEL_KEY]: label,
   });
   reconnectAttempt = 0;
   if (ws) {
@@ -173,6 +190,7 @@ async function loginAndConnect(rawServerUrl, rawPassword) {
   return {
     ok: true,
     assetId: body && typeof body.assetId === 'string' ? body.assetId : '',
+    label,
     enabled: !body || body.enabled !== false,
   };
 }

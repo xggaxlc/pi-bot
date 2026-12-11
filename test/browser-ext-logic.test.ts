@@ -47,6 +47,16 @@ const L = sandbox.BrowserExtLogic as {
     privateHost?: boolean;
   };
   serverAddressLabel: (input: unknown) => string;
+  BROWSER_NAME_MAX_LENGTH: number;
+  normalizeBrowserName: (input: unknown) => { ok: boolean; name?: string; code?: string };
+  pickBrowserBrand: (brands: unknown) => string;
+  defaultBrowserName: (userAgentData: unknown) => string;
+  buildPairRequestBody: (input: unknown) => {
+    instanceId: string;
+    password: string;
+    label: string;
+    baseLabel: string;
+  };
   isFileInput: (raw: unknown) => boolean;
   FILE_CHOOSER_MESSAGE: string;
   isInteractiveLabelBarrier: (raw: unknown) => boolean;
@@ -1105,4 +1115,49 @@ test('r16 wiring: subprotocol token, sensitive fill/read, collector metadata', (
   assert.equal(relay.includes("searchParams.get('token')"), false);
   assert.match(relay, /browserExtTokenFromProtocols\(req\.headers\['sec-websocket-protocol'\]\)/);
   assert.match(relay, /handleProtocols/);
+});
+
+test('r17 logic: browser name normalize, UA-CH default and pair body carries label/baseLabel', () => {
+  assert.equal(L.BROWSER_NAME_MAX_LENGTH, 30);
+  const blank = L.normalizeBrowserName('   ');
+  assert.equal(blank.ok, false);
+  assert.equal(blank.code, 'name_required');
+  const missing = L.normalizeBrowserName(null);
+  assert.equal(missing.ok, false);
+  assert.equal(missing.code, 'name_required');
+
+  const long = L.normalizeBrowserName('名'.repeat(40));
+  assert.equal(long.ok, true);
+  assert.equal(Array.from(long.name!).length, 30);
+
+  const spaced = L.normalizeBrowserName('  办公室   Mac 的 Chrome  ');
+  assert.equal(spaced.ok, true);
+  assert.equal(spaced.name, '办公室 Mac 的 Chrome');
+
+  assert.equal(L.defaultBrowserName(undefined), '浏览器');
+  assert.equal(
+    L.defaultBrowserName({ platform: 'macOS', brands: [{ brand: 'Chromium', version: '120' }, { brand: 'Google Chrome', version: '120' }] }),
+    'macOS · Chrome',
+  );
+  assert.equal(
+    L.defaultBrowserName({ platform: 'Windows', brands: [{ brand: 'Microsoft Edge', version: '120' }] }),
+    'Windows · Microsoft Edge',
+  );
+  assert.equal(L.defaultBrowserName({ platform: 'Linux', brands: [{ brand: 'Brave' }] }), 'Linux · Brave');
+  assert.equal(L.defaultBrowserName({ platform: 'Chrome OS', brands: [{ brand: 'Opera' }] }), 'Chrome OS · Opera');
+  assert.equal(L.defaultBrowserName({ platform: 'macOS', brands: [{ brand: 'Chromium' }] }), '浏览器');
+  assert.equal(L.defaultBrowserName({ brands: [{ brand: 'Google Chrome' }] }), '浏览器');
+
+  const body = L.buildPairRequestBody({
+    instanceId: 'inst',
+    password: 'pw',
+    label: 'macOS · Chrome',
+    baseLabel: '旧名字',
+  });
+  assert.equal(body.instanceId, 'inst');
+  assert.equal(body.password, 'pw');
+  assert.equal(body.label, 'macOS · Chrome');
+  assert.equal(body.baseLabel, '旧名字');
+  assert.equal(L.buildPairRequestBody({ instanceId: 'inst' }).baseLabel, '');
+  assert.equal(L.buildPairRequestBody(undefined).label, '');
 });

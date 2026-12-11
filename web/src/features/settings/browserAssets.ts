@@ -1,5 +1,5 @@
 /**
- * 设置 → 浏览器：列表排序、短 assetId 与自动刷新判定（纯函数，便于单测）。
+ * 设置 → 浏览器：列表排序、名称展示/改名与自动刷新判定（纯函数，便于单测）。
  */
 
 export interface BrowserAsset {
@@ -18,10 +18,33 @@ export interface BrowserAsset {
   remoteMachineName?: string;
 }
 
-/** 短 assetId 尾码：列表里区分同名浏览器，如 `…9tq2`。 */
-export function browserAssetShortCode(assetId: string): string {
-  const tail = assetId.trim().slice(-4);
-  return tail ? `…${tail}` : '';
+/** 浏览器名称上限（与扩展弹窗、服务端一致，按码点计）。 */
+export const BROWSER_NAME_MAX_LENGTH = 30;
+
+/** 列表标题：只显示名字（去首尾空白），空名兜底「浏览器」；不再拼接 assetId 片段。 */
+export function browserAssetTitle(label: string): string {
+  const text = String(label ?? '').replace(/\s+/g, ' ').trim();
+  return text || '浏览器';
+}
+
+/** 改名输入归一：折叠空白、限长 30；空白返回 invalid（前端不发请求）。 */
+export function normalizeBrowserNameInput(
+  raw: string,
+): { ok: true; label: string } | { ok: false; code: 'name_required' } {
+  const text = Array.from(String(raw ?? '').replace(/\s+/g, ' ').trim())
+    .slice(0, BROWSER_NAME_MAX_LENGTH)
+    .join('')
+    .trim();
+  return text ? { ok: true, label: text } : { ok: false, code: 'name_required' };
+}
+
+/** 改名成功后更新本地列表（服务端可能加序号，以返回值 label 为准）。 */
+export function renameBrowserAsset<T extends Pick<BrowserAsset, 'assetId' | 'label'>>(
+  assets: readonly T[],
+  assetId: string,
+  label: string,
+): T[] {
+  return assets.map((asset) => (asset.assetId === assetId ? { ...asset, label } : asset));
 }
 
 /** 已连接优先，其次上次连接时间倒序；同时间按 assetId 保证稳定顺序。 */

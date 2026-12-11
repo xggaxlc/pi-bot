@@ -170,7 +170,9 @@ test('plugin: snapshot wraps page text as untrusted external content and lists u
   const result = await tool.execute({}, { conversationId: 'dm:x' } as never, {} as never);
   assert.equal(result.isError, undefined);
   const text = textOf(result);
-  assert.match(text, /测试资产/);
+  assert.match(text, /浏览器名称：测试资产/);
+  assert.equal(text.includes('asset_test'), false, '快照正文不得出现资产 ID');
+  assert.equal(text.includes('浏览器资产'), false, '快照正文不再使用「浏览器资产」措辞');
   assert.match(text, /e1 button/);
   assert.match(text, /e2 textbox/);
   assert.match(text, /boom on page/);

@@ -113,6 +113,10 @@ const BROWSER_PAIR_BODY_SCHEMA = obj(
   {
     instanceId: opt(str()),
     password: opt(str()),
+    /** 弹窗里的浏览器名称（必填；旧客户端缺失时服务端兜底「浏览器」）。 */
+    label: opt(str()),
+    /** 扩展本地记录的上次同步名（用于三态改名，防止覆盖设置页的改名）。 */
+    baseLabel: opt(str()),
   },
   { open: true },
 );
@@ -357,7 +361,9 @@ export function registerAuth(app: Hono, options: AuthOptions = {}): void {
 
     let issued: { assetId: string; token: string; label: string };
     try {
-      issued = issue(instanceId);
+      const label = typeof body.label === 'string' ? body.label : undefined;
+      const baseLabel = typeof body.baseLabel === 'string' ? body.baseLabel : undefined;
+      issued = issue(instanceId, label, baseLabel);
     } catch (err) {
       log.error('浏览器扩展登录换令牌失败', err);
       return c.json({ error: '浏览器扩展登录暂不可用', code: 'browser_pair_unavailable' }, 503);
@@ -366,6 +372,7 @@ export function registerAuth(app: Hono, options: AuthOptions = {}): void {
     return c.json({
       assetId: issued.assetId,
       token: issued.token,
+      label: issued.label,
       wsUrl: browserPairWsUrl(c),
       enabled,
     });

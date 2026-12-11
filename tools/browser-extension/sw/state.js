@@ -16,6 +16,8 @@ const LOCAL_SERVER_URL_KEY = 'pibot:serverUrl';
 const LOCAL_WS_URL_KEY = 'pibot:wsUrl';
 const LOCAL_TOKEN_KEY = 'pibot:token';
 const LOCAL_INSTANCE_ID_KEY = 'pibot:instanceId';
+// 上次同步成功的浏览器名称：弹窗预填「上次名字」，pair 时作为 baseLabel 传给服务端。
+const LOCAL_BROWSER_LABEL_KEY = 'pibot:browserLabel';
 
 // ------------------------------------------------------------------ helpers
 

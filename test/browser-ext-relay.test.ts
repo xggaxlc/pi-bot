@@ -155,9 +155,9 @@ test('token store: instance login issues label, disk holds only hash, bad/revoke
   const store = new BrowserExtTokenStore(file);
   const minted = store.issueForInstance('instance-roundtrip');
   assert.match(minted.assetId, /^asset_/);
-  assert.equal(minted.label, '扩展登录');
+  assert.equal(minted.label, '浏览器');
   const verdict = store.verify(minted.token);
-  assert.deepEqual(verdict, { ok: true, assetId: minted.assetId, label: '扩展登录' });
+  assert.deepEqual(verdict, { ok: true, assetId: minted.assetId, label: '浏览器' });
   const disk = fs.readFileSync(file, 'utf8');
   assert.equal(disk.includes(minted.token), false, '磁盘不得含明文 token');
   assert.equal(store.verify('pbt_wrong').ok, false);
@@ -243,7 +243,7 @@ test('relay: valid token connects, welcome carries assetId/label, command roundt
   const ext = await connectFakeExtension(env.wsBase, minted.token, echoOk);
   assert.equal(ext.ws.protocol, `pibot.token.${minted.token}`, '服务端必须回显令牌子协议');
   assert.equal(ext.welcome.assetId, minted.assetId);
-  assert.equal(ext.welcome.label, '扩展登录');
+  assert.equal(ext.welcome.label, '浏览器');
   const res = await env.relay.call('snapshot', { scope: 'model-forged' }, { scope: 'dm:conv-1' });
   assert.equal(res.ok, true);
   if (res.ok) {
@@ -255,7 +255,7 @@ test('relay: valid token connects, welcome carries assetId/label, command roundt
   const status = env.relay.status();
   assert.equal(status.assets.length, 1);
   assert.equal(status.assets[0]!.connected, true);
-  assert.equal(status.assets[0]!.label, '扩展登录');
+  assert.equal(status.assets[0]!.label, '浏览器');
   assert.equal(status.assets[0]!.remoteAddress, '127.0.0.1');
   assert.equal(status.assets[0]!.origin, 'local');
   ext.close();
@@ -295,7 +295,7 @@ test('relay: bad token rejected at upgrade; revoked asset rejected and kicks liv
   await env.close();
 });
 
-test('relay: routing — multiple assets need explicit assetId; unknown asset errors human-readably', async () => {
+test('relay: routing — multiple assets need an explicit browser name; unknown name errors human-readably', async () => {
   const env = await startRelay();
   const a = issue(env.relay);
   const b = issue(env.relay);
@@ -306,9 +306,10 @@ test('relay: routing — multiple assets need explicit assetId; unknown asset er
   assert.equal(ambiguous.ok, false);
   if (!ambiguous.ok) {
     assert.equal(ambiguous.code, 'multiple_assets');
-    assert.match(ambiguous.message, new RegExp(a.assetId));
-    assert.match(ambiguous.message, new RegExp(b.assetId));
-    assert.match(ambiguous.message, /扩展登录/);
+    assert.match(ambiguous.message, /「浏览器」（已连接）/);
+    assert.match(ambiguous.message, /「浏览器 2」（已连接）/);
+    assert.equal(ambiguous.message.includes(a.assetId), false, '提示不得出现 assetId');
+    assert.equal(ambiguous.message.includes(b.assetId), false, '提示不得出现 assetId');
   }
 
   const routed = await env.relay.call('snapshot', {}, { assetId: b.assetId });
@@ -321,10 +322,80 @@ test('relay: routing — multiple assets need explicit assetId; unknown asset er
   if (!unknown.ok) {
     assert.equal(unknown.code, 'asset_not_connected');
     assert.match(unknown.message, /当前已连接/);
+    assert.match(unknown.message, /「浏览器」/);
   }
   extA.close();
   extB.close();
   await env.close();
+});
+
+test('relay r17: name routing is case/space insensitive, unique match wins, miss lists names, rename applies live', async () => {
+  const env = await startRelay();
+  const a = env.relay.issueBrowserLoginToken('inst-name-a', '办公室 Mac 的 Chrome');
+  const b = env.relay.issueBrowserLoginToken('inst-name-b', '家用 Windows 的 Edge');
+  const extA = await connectFakeExtension(env.wsBase, a.token, echoOk);
+  const extB = await connectFakeExtension(env.wsBase, b.token, echoOk);
+
+  try {
+    const byName = await env.relay.call('snapshot', {}, { assetId: '  办公室 mac 的 CHROME ' });
+    assert.equal(byName.ok, true);
+    if (byName.ok) assert.equal(byName.label, '办公室 Mac 的 Chrome');
+    assert.equal(extA.received.length, 1, '名称应路由到 A');
+    assert.equal(extB.received.length, 0, '不应误发给 B');
+
+    const miss = await env.relay.call('snapshot', {}, { assetId: '不存在的浏览器' });
+    assert.equal(miss.ok, false);
+    if (!miss.ok) {
+      assert.equal(miss.code, 'asset_not_connected');
+      assert.match(miss.message, /办公室 Mac 的 Chrome/);
+      assert.match(miss.message, /家用 Windows 的 Edge/);
+      assert.equal(miss.message.includes(a.assetId), false, '未命中提示不得出现 assetId');
+    }
+
+    const idStillWorks = await env.relay.call('snapshot', {}, { assetId: b.assetId });
+    assert.equal(idStillWorks.ok, true, 'assetId 仍兼容');
+    assert.equal(extB.received.length, 1);
+
+    assert.equal(env.relay.renameAsset(a.assetId, '改名后的 Chrome').ok, true);
+    const renamed = await env.relay.call('snapshot', {}, { assetId: '改名后的 Chrome' });
+    assert.equal(renamed.ok, true);
+    if (renamed.ok) assert.equal(renamed.label, '改名后的 Chrome', '在线连接应同步新名字');
+    const oldName = await env.relay.call('snapshot', {}, { assetId: '办公室 Mac 的 Chrome' });
+    assert.equal(oldName.ok, false, '旧名字不再命中');
+    assert.equal(extA.received.length, 2);
+  } finally {
+    extA.close();
+    extB.close();
+    await env.close();
+  }
+});
+
+test('relay r17: duplicate connected names are an explicit error listing candidates', async () => {
+  const env = await startRelay();
+  const a = env.relay.issueBrowserLoginToken('inst-dup-a', '第一个');
+  const b = env.relay.issueBrowserLoginToken('inst-dup-b', '第二个');
+  // API 会自动加序号；这里直接改存档模拟历史数据里的同名资产。
+  const data = JSON.parse(fs.readFileSync(env.tokensFile, 'utf8')) as { assets: Array<{ label: string }> };
+  for (const asset of data.assets) asset.label = '同名浏览器';
+  fs.writeFileSync(env.tokensFile, JSON.stringify(data), 'utf8');
+  const extA = await connectFakeExtension(env.wsBase, a.token, echoOk);
+  const extB = await connectFakeExtension(env.wsBase, b.token, echoOk);
+
+  try {
+    const dup = await env.relay.call('snapshot', {}, { assetId: '同名浏览器' });
+    assert.equal(dup.ok, false);
+    if (!dup.ok) {
+      assert.equal(dup.code, 'multiple_assets');
+      assert.match(dup.message, /同名/);
+      assert.match(dup.message, /同名浏览器/);
+      assert.equal(dup.message.includes(a.assetId), false);
+      assert.equal(dup.message.includes(b.assetId), false);
+    }
+  } finally {
+    extA.close();
+    extB.close();
+    await env.close();
+  }
 });
 
 test('relay: not-connected error is human-readable; extension error surfaces; timeout fires', async () => {
