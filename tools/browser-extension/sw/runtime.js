@@ -16,8 +16,8 @@ async function listTabFrames(tabId, fallbackUrl) {
   return [{ frameId: 0, url: fallbackUrl || '' }];
 }
 
-async function requestContentSnapshot(tabId, frameId) {
-  const message = { type: 'pibext:snapshot-request', opts: { maxElements: 200 } };
+async function requestContentSnapshot(tabId, frameId, opts) {
+  const message = { type: 'pibext:snapshot-request', opts: opts || {} };
   const options = typeof frameId === 'number' ? { frameId } : undefined;
   const replyP = chrome.tabs.sendMessage(tabId, message, options);
   const timeoutP = new Promise((resolve) => setTimeout(() => resolve(null), 4000));
@@ -54,20 +54,35 @@ async function runInPage(tabId, func, arg, frameId) {
   return injected ? injected.result : undefined;
 }
 
+async function readUidMapRecord(tabId) {
+  const key = uidmapKey(tabId);
+  try {
+    const stored = (await chrome.storage.session.get(key))[key];
+    return stored && typeof stored === 'object' ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeUidMapRecord(tabId, record) {
+  try {
+    await chrome.storage.session.set({ [uidmapKey(tabId)]: record });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function getLocator(tabId, uid) {
   if (!uid) throw extError('missing_uid', 'uid 必填：先取快照拿到元素 uid 再操作。');
-  const key = uidmapKey(tabId);
-  let stored;
-  try {
-    stored = (await chrome.storage.session.get(key))[key];
-  } catch {
-    stored = undefined;
+  const stored = await readUidMapRecord(tabId);
+  const verdict = L.classifyUidLookup(stored, uid);
+  if (verdict.ok) return verdict.locator;
+  // uid 带世代号：世代对不上说明是上一版快照，明确说过期，不静默落到别的元素。
+  if (verdict.code === 'stale_generation') {
+    throw extError('stale_generation', `页面已更新，uid ${uid} 来自上一版快照，请重新取快照后再操作。`);
   }
-  const locator = stored && stored.uids ? stored.uids[uid] : undefined;
-  if (!locator) {
-    throw extError('stale_uid', `uid ${uid} 已失效或不存在（页面可能已导航），请重新取快照。`);
-  }
-  return locator;
+  throw extError('stale_uid', `uid ${uid} 已失效或不存在（页面可能已导航），请重新取快照。`);
 }
 
 async function attachDebugger(tabId) {

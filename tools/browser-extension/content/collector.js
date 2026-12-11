@@ -71,7 +71,38 @@ function pibextSnapshotPage(opts) {
     }
     return '';
   }
-  const maxElements = (opts && opts.maxElements) || 200;
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
+  // 作用域判定要穿透影子边界：parentElement 走不到 shadow host 时换 getRootNode().host。
+  function isInsideScope(node, scopeEl) {
+    if (!scopeEl) return true;
+    let cur = node;
+    let depth = 0;
+    while (cur && depth < 64) {
+      if (cur === scopeEl) return true;
+      if (cur.parentElement) cur = cur.parentElement;
+      else {
+        const root = typeof cur.getRootNode === 'function' ? cur.getRootNode() : null;
+        cur = root && root.host ? root.host : null;
+      }
+      depth += 1;
+    }
+    return false;
+  }
+  const maxElements = (opts && opts.maxElements) || Number.POSITIVE_INFINITY;
+  const scopeEl = opts && typeof opts.scopeCssPath === 'string' && opts.scopeCssPath ? resolvePierced(opts.scopeCssPath) : null;
   const SOFT_MS = 1500;
   const startedAt = Date.now();
   const selector =
@@ -124,6 +155,7 @@ function pibextSnapshotPage(opts) {
       nameAttr: el.getAttribute('name') || '',
       domId: el.id || '',
       autocomplete: el.getAttribute('autocomplete') || '',
+      testId: el.getAttribute('data-testid') || el.getAttribute('data-test-id') || '',
       value: tag === 'input' || tag === 'textarea' ? String(el.value || '').slice(0, 80) : '',
       disabled: el.disabled === true || el.getAttribute('aria-disabled') === 'true',
       readOnly: el.readOnly === true,
@@ -131,6 +163,7 @@ function pibextSnapshotPage(opts) {
       accept: type === 'file' ? (el.getAttribute('accept') || '') : '',
       fileHidden: type === 'file' ? fileHidden === true : false,
       inViewport,
+      inScope: isInsideScope(el, scopeEl),
       segments: elSegs,
       locatorPath: collected[i].prefix.concat([segsToCss(elSegs)]).join(' >>> '),
     };
@@ -142,5 +175,5 @@ function pibextSnapshotPage(opts) {
     }
     out.push(spec);
   }
-  return { elements: out, totalElements: total, truncated: budgetHit || total > out.length };
+  return { elements: out, totalElements: total, truncated: budgetHit || total > out.length, scopeFound: !scopeEl || !opts || !opts.scopeCssPath };
 }

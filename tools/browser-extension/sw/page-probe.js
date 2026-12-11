@@ -394,3 +394,219 @@ function pibextSummaryPage() {
   const text = document.body ? document.body.innerText || '' : '';
   return { url: location.href, title: document.title, textLength: text.length, snippet: text.slice(0, 300) };
 }
+
+// ---- 下拉选值（原生 select 不点 option，自定义下拉用真实鼠标点 role=option）----
+
+function pibextSelectInfoPage(locator) {
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
+  function displayValueOf(el) {
+    const aria = el.getAttribute('aria-valuetext');
+    if (aria) return String(aria).replace(/\s+/g, ' ').trim().slice(0, 200);
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'input' || tag === 'textarea') return String(el.value == null ? '' : el.value).slice(0, 200);
+    if (tag === 'select') {
+      const opt = el.options[el.selectedIndex];
+      return opt ? String(opt.label || opt.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+    }
+    return String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  }
+  let el = null;
+  try {
+    el = resolvePierced(locator.cssPath);
+  } catch (e) {
+    return { found: false, error: String(e) };
+  }
+  if (!el) return { found: false };
+  const tag = el.tagName.toLowerCase();
+  const role = el.getAttribute('role') || (tag === 'select' ? 'combobox' : '');
+  const options = [];
+  if (tag === 'select') {
+    for (let i = 0; i < el.options.length; i += 1) {
+      const opt = el.options[i];
+      options.push({
+        index: i,
+        label: String(opt.label || opt.textContent || '').replace(/\s+/g, ' ').trim(),
+        value: String(opt.value == null ? '' : opt.value),
+        disabled: opt.disabled === true,
+      });
+    }
+  }
+  return {
+    found: true,
+    tag,
+    role,
+    multiple: el.multiple === true,
+    disabled: el.disabled === true || el.getAttribute('aria-disabled') === 'true',
+    value: tag === 'select' ? String(el.value == null ? '' : el.value) : '',
+    selectedIndex: tag === 'select' ? el.selectedIndex : -1,
+    options,
+    displayValue: displayValueOf(el),
+    hasPopup: String(el.getAttribute('aria-haspopup') || '').toLowerCase(),
+  };
+}
+
+function pibextApplySelectPage(arg) {
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
+  let el = null;
+  try {
+    el = resolvePierced(arg && arg.cssPath);
+  } catch (e) {
+    return { found: false, error: String(e) };
+  }
+  if (!el || el.tagName.toLowerCase() !== 'select') return { found: false };
+  if (el.disabled === true) return { found: true, disabled: true };
+  const index = arg && Number.isInteger(arg.index) ? arg.index : -1;
+  const opt = el.options[index];
+  if (!opt) return { found: true, missing: true };
+  if (opt.disabled === true) return { found: true, disabledOption: true };
+  try {
+    el.focus();
+  } catch {
+    // ignore
+  }
+  el.selectedIndex = index;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  const selected = el.options[el.selectedIndex] || null;
+  return {
+    found: true,
+    selectedIndex: el.selectedIndex,
+    value: String(el.value == null ? '' : el.value),
+    label: selected ? String(selected.label || selected.textContent || '').replace(/\s+/g, ' ').trim() : '',
+  };
+}
+
+function pibextDropdownOptionsPage(locator) {
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
+  function collectOptions(root, out) {
+    const nodes = root.querySelectorAll('[role="option"]');
+    for (let i = 0; i < nodes.length; i += 1) out.push(nodes[i]);
+    const hosts = root.querySelectorAll('*');
+    for (let i = 0; i < hosts.length; i += 1) {
+      if (hosts[i].shadowRoot) collectOptions(hosts[i].shadowRoot, out);
+    }
+  }
+  let trigger = null;
+  try {
+    trigger = resolvePierced(locator && locator.cssPath);
+  } catch (e) {
+    return { found: false, error: String(e) };
+  }
+  if (!trigger) return { found: false };
+  const triggerTag = trigger.tagName.toLowerCase();
+  const display =
+    trigger.getAttribute('aria-valuetext') ||
+    (triggerTag === 'input' ? trigger.value : '') ||
+    String(trigger.innerText || trigger.textContent || '');
+  let offsetX = 0;
+  let offsetY = 0;
+  try {
+    let cur = window;
+    while (cur !== cur.top && cur.frameElement) {
+      const fr = cur.frameElement.getBoundingClientRect();
+      offsetX += fr.left;
+      offsetY += fr.top;
+      cur = cur.parent;
+    }
+  } catch {
+    // ignore
+  }
+  const nodes = [];
+  collectOptions(document, nodes);
+  const options = [];
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    const r = node.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0)) continue;
+    const cs = getComputedStyle(node);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue;
+    options.push({
+      index: options.length,
+      label: String(node.getAttribute('aria-label') || node.innerText || node.textContent || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 200),
+      value: String(node.getAttribute('data-value') || node.getAttribute('value') || ''),
+      disabled: node.getAttribute('aria-disabled') === 'true',
+      x: r.left + r.width / 2,
+      y: r.top + r.height / 2,
+    });
+  }
+  return {
+    found: true,
+    options,
+    displayValue: String(display).replace(/\s+/g, ' ').trim().slice(0, 200),
+    offsetX,
+    offsetY,
+    viewport: { width: window.innerWidth, height: window.innerHeight },
+  };
+}
+
+function pibextTriggerValuePage(locator) {
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
+  let el = null;
+  try {
+    el = resolvePierced(locator && locator.cssPath);
+  } catch (e) {
+    return { found: false, error: String(e) };
+  }
+  if (!el) return { found: false };
+  const tag = el.tagName.toLowerCase();
+  const display =
+    el.getAttribute('aria-valuetext') ||
+    (tag === 'input' ? el.value : '') ||
+    String(el.innerText || el.textContent || '');
+  return { found: true, display: String(display).replace(/\s+/g, ' ').trim().slice(0, 200) };
+}

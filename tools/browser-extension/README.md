@@ -1,7 +1,8 @@
 # pi-bot 浏览器扩展（MVP）
 
 给 pi-bot 平台的 Bot 一双手：扩展连上平台后，Bot 可以对**当前标签组**里的页面取快照、
-点击、填写、读取、滚动、导航、截图。写操作（click/fill/navigate）走平台既有工具审批。
+查找元素、点击、填写、选择下拉项、读取、滚动、导航、截图。写操作（click/fill/select/navigate/upload/close）
+走平台既有工具审批。
 
 ## 安装（开发者模式加载已解压）
 
@@ -41,11 +42,21 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 
 ## 工具（Bot 侧）
 
-`browser_snapshot` / `browser_click` / `browser_fill` / `browser_upload` / `browser_read` /
-`browser_scroll` / `browser_navigate` / `browser_close` / `browser_screenshot`（先 `tool_search` 再调）。
+`browser_snapshot` / `browser_find` / `browser_select` / `browser_click` / `browser_fill` /
+`browser_upload` / `browser_read` / `browser_scroll` / `browser_navigate` / `browser_close` /
+`browser_screenshot`（先 `tool_search` 再调）。
 
 - 快照返回元素 uid 列表（tag/role、名称、type、是否禁用、是否在视口内，文件控件标 `[文件控件]`）、标签页列表与
-  最近控制台报错。uid 只在当次快照内有效，页面导航后失效、须重取。快照里的浏览器行只显示名称。
+  最近控制台报错。uid 一次给整页可交互元素编好（不受列表分页影响），但只在当次快照内有效：
+  页面更新后拿旧 uid 操作会明确提示「页面已更新，请重新取快照」，不会误点到别的元素。
+  列表按字符预算分页，超出时提示已列出多少、用 `offset` 继续（可选 `limit`）。快照里的浏览器行只显示名称。
+- `browser_find` 按语义查找元素：`text`（可见文本包含，不区分大小写）/`role`（ARIA role，含 HTML 隐式 role）/
+  `label`/`placeholder`/`testid` 至少给一个，可用 `scope`（某个元素 uid）限定范围，`limit` 默认 10、上限 50；
+  返回 uid + role + 名称，零命中给相近候选。只读、不审批；不接受 CSS/XPath（避免任意选择器注入）。
+- `browser_select` 给选择框选值：`uid` 指向原生 `select` 或 `role=combobox/listbox` 的自定义下拉，
+  `label`/`value`/`index` 至少给一个（`label` 优先）。原生 `select` **不点 option**（系统弹层点不到），
+  而是校验选项存在后设值、派发 `input`/`change` 并回读确认；自定义下拉点开后用真实鼠标点选项、
+  回读触发器显示值，只高亮未提交会如实报；禁用项拒绝，找不到选项时列出当前可见选项。
 - 多浏览器连接时，`browser_*` 工具的 `assetId` 参数填**浏览器名称**（忽略大小写与首尾空白；旧 assetId 仍兼容）；
   名称重复或找不到时，错误信息会列出当前已连接的浏览器名称，不会暴露内部 ID。
 - 文件选择口（`input[type=file]`、关联 `<label>` 或 JS 调起 `input.click()`）在 Bot `browser_click` 前布防拦截，
@@ -61,7 +72,7 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 
 - `manifest.json`：MV3 清单（固定 key；私钥在仓库外，不入库）
 - `icons/`：平台 logo SVG 与 16/32/48/128 PNG 扩展图标
-- `sw.js`：service worker（WebSocket 保活/重连、登录换令牌、tab 组、九个原语执行）
+- `sw.js`：service worker（WebSocket 保活/重连、登录换令牌、tab 组、十一个工具的命令编排）
 - `lib/logic.js`：纯逻辑（地址归一、令牌子协议、退避、快照序列化、敏感字段判定、文件选择口判定），有 node 单测
 - `lib/cursor-motion.js`：虚拟光标弧线运动规划，有 node 单测
 - `popup.html/css/js`：单列连接状态、按需停止按钮、连接表单（名称 + 地址 + 密码）

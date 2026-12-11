@@ -212,8 +212,10 @@ const DEFERRED_TOOLS = [
   'skill_save',
   // P-c 漏掉的那个（D168 决定 5 把它推到 P-d），跟 MCP 块一起做。
   'env_list',
-  // 浏览器扩展的九个工具（deferred：按需搜索载入，见 src/plugins/browser-ext.ts）。
+  // 浏览器扩展的十一个工具（deferred：按需搜索载入，见 src/plugins/browser-ext.ts）。
   'browser_snapshot',
+  'browser_find',
+  'browser_select',
   'browser_click',
   'browser_fill',
   'browser_upload',

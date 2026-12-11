@@ -792,6 +792,7 @@ const NETWORK_TOOLS = new Set(['web_fetch']);
 const BROWSER_WRITE_TOOLS = new Set([
   'browser_click',
   'browser_fill',
+  'browser_select',
   'browser_navigate',
   'browser_upload',
   'browser_close',

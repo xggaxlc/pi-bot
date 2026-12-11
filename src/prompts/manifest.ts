@@ -146,6 +146,8 @@ export const PROMPT_NAMES: readonly string[] = [
   'events/bg-job-done',
   // 浏览器扩展工具（经扩展中继操作用户真实浏览器）
   'tools/browser_snapshot',
+  'tools/browser_find',
+  'tools/browser_select',
   'tools/browser_click',
   'tools/browser_fill',
   'tools/browser_upload',

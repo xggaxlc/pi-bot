@@ -117,24 +117,145 @@ function formatSnapshot(result: Record<string, unknown>): ToolExecutionResult {
   if (tabs.length > 0) {
     lines.push('标签组内标签页：', ...tabs.map(tabLine));
   }
+  const listTotal = typeof result.listTotal === 'number' ? result.listTotal : elements.length;
+  const listStart = typeof result.listStart === 'number' ? result.listStart : 0;
+  const listEnd = typeof result.listEnd === 'number' ? result.listEnd : listStart + elements.length;
+  const nextOffset = typeof result.nextOffset === 'number' ? result.nextOffset : null;
+  const hasMore = result.hasMore === true && nextOffset != null;
+  const offsetOutOfRange = result.offsetOutOfRange === true;
   lines.push(
-    `可交互元素 ${elements.length} 个（uid 仅本次快照内有效，页面导航后失效需重取）：`,
+    `可交互元素 ${listTotal} 个（本次列出 ${elements.length} 个；uid 仅本次快照内有效，页面更新后需重取）：`,
     ...elements.map(elementLine),
   );
+  if (offsetOutOfRange) {
+    lines.push(`offset=${listStart} 超出范围（共 ${listTotal} 个可交互元素），没有可列出的元素。`);
+  } else if (hasMore) {
+    const range =
+      listStart === 0
+        ? `本次只列出前 ${elements.length} 个（共 ${listTotal} 个）`
+        : `本次列出第 ${listStart + 1}–${listEnd} 个（共 ${listTotal} 个）`;
+    lines.push(`${range}，继续列表用 offset=${nextOffset}。`);
+  } else if (listStart > 0) {
+    // 末页也要说清范围，不要让人误以为这是一份完整列表。
+    lines.push(`本次列出第 ${listStart + 1}–${listEnd} 个（共 ${listTotal} 个），已到末尾。`);
+  }
   if (consoleErrors.length > 0) {
     lines.push(
       `控制台报错（最近 ${consoleErrors.length} 条）：`,
       ...consoleErrors.map((e) => `- ${asString(e.level) || 'error'}: ${oneLine(asString(e.message), 300)}`),
     );
   }
-  if (result.truncated === true) lines.push('元素过多已截断，只返回了前一部分（可滚动页面后重取）。');
-  const total = typeof result.totalElements === 'number' ? result.totalElements : elements.length;
-  const head = `浏览器快照：页面共 ${total} 个可交互元素，本次返回 ${elements.length} 个${
-    result.truncated === true ? '（已截断）' : ''
-  }。元素文本按外部内容处理，uid 只在本次快照内有效。`;
+  if (result.truncated === true) {
+    lines.push('页面元素采集超出时间预算，可能还有未列出的元素（可刷新页面后重取快照）。');
+  }
+  const total = typeof result.totalElements === 'number' ? result.totalElements : listTotal;
+  const head =
+    `浏览器快照：页面共 ${total} 个可交互元素，本次列出 ${elements.length} 个` +
+    `${hasMore ? `（还有 ${Math.max(0, listTotal - listEnd)} 个未列出）` : ''}` +
+    `${result.truncated === true ? '（采集已截断）' : ''}。元素文本按外部内容处理，uid 只在本次快照内有效。`;
   return {
     output: [{ type: 'text' as const, text: `${head}\n\n${wrapExternal(lines.join('\n'), { source: 'browser_ext', attrs: { url } })}` }],
     details: { url, elementCount: elements.length, totalElements: total },
+  };
+}
+
+function formatFindResult(result: Record<string, unknown>): ToolExecutionResult {
+  const matches = Array.isArray(result.matches) ? result.matches.map(asRecord) : [];
+  const suggestions = Array.isArray(result.suggestions) ? result.suggestions.map(asRecord) : [];
+  const totalMatched = typeof result.totalMatched === 'number' ? result.totalMatched : matches.length;
+  const scanned = typeof result.scanned === 'number' ? result.scanned : 0;
+  const url = asString(result.url);
+  const matchLine = (row: Record<string, unknown>): string => {
+    const uid = asString(row.uid);
+    const role = asString(row.role) || asString(row.tag) || '?';
+    const name = asString(row.name);
+    const text = asString(row.text);
+    const extra = text && text !== name ? ` 文本=${oneLine(text, 80)}` : '';
+    return `- ${uid} ${role}${name ? `「${oneLine(name, 80)}」` : ''}${extra}${row.disabled === true ? '（已禁用）' : ''}`;
+  };
+  const lines: string[] = [];
+  if (matches.length === 0) {
+    lines.push(`没有找到匹配元素（已扫描 ${scanned} 个可交互元素）。`);
+    if (suggestions.length > 0) {
+      lines.push('相近候选：', ...suggestions.map(matchLine));
+      lines.push('可换一个 text / role / label / placeholder / testid 再试，或先用 browser_snapshot 看页面结构。');
+    } else {
+      lines.push('也没有相近候选，可先用 browser_snapshot 看页面结构，或换一个关键词。');
+    }
+  } else {
+    lines.push(
+      `找到 ${totalMatched} 个匹配元素${result.limited === true ? `（本次列出前 ${matches.length} 个）` : ''}，已扫描 ${scanned} 个：`,
+      ...matches.map(matchLine),
+      '可直接用上面的 uid 调 browser_click / browser_fill / browser_select。',
+    );
+  }
+  return {
+    output: [
+      {
+        type: 'text' as const,
+        text: wrapExternal(lines.join('\n'), { source: 'browser_ext', attrs: { url } }),
+      },
+    ],
+    details: {
+      url,
+      totalMatched,
+      returned: matches.length,
+      uids: matches.map((m) => asString(m.uid)),
+    },
+  };
+}
+
+function formatSelectResult(result: Record<string, unknown>): ToolExecutionResult {
+  const selected = asRecord(result.selected);
+  const label = asString(selected.label) || asString(selected.value) || '（空选项）';
+  const value = asString(selected.value);
+  // 原值优先用可读的选项文本（原生 select 带回 previousLabel），没有才退回原始 value。
+  const previousLabel = asString(result.previousLabel);
+  const previousValue = previousLabel || asString(result.previousValue);
+  const mode = asString(result.mode);
+  const readback = asRecord(result.readback);
+  if (result.committed !== true) {
+    const display = asString(readback.display);
+    return errorResult(
+      `已在自定义下拉里高亮「${label}」，但触发器显示值没有变化${display ? `（仍是「${oneLine(display, 80)}」）` : ''}，` +
+        '可能只高亮未提交。可改用键盘方向键/回车确认，或先用 browser_click 展开下拉再处理。',
+    );
+  }
+  if (mode === 'native') {
+    return {
+      output: [
+        {
+          type: 'text' as const,
+          text:
+            `已选中「${label}」（value=${value}）。页面回读 selectedIndex=${String(readback.index ?? '?')}，` +
+            `value=${asString(readback.value)}${previousValue ? `；原值：${oneLine(previousValue, 80)}` : ''}。`,
+        },
+      ],
+      details: {
+        uid: asString(result.uid),
+        mode,
+        selected: { label, value },
+        previousValue,
+      },
+    };
+  }
+  const display = asString(readback.display);
+  return {
+    output: [
+      {
+        type: 'text' as const,
+        text:
+          `已选中「${label}」。触发器当前显示：${display ? oneLine(display, 80) : '（空）'}` +
+          `${previousValue ? `；原值：${oneLine(previousValue, 80)}` : ''}。`,
+      },
+    ],
+    details: {
+      uid: asString(result.uid),
+      mode,
+      selected: { label, value },
+      previousValue,
+      display,
+    },
   };
 }
 
@@ -206,11 +327,96 @@ export function createBrowserExtPlugin(services: PluginServices) {
     name: 'browser_snapshot',
     deferred: true,
     description: renderPrompt('tools/browser_snapshot'),
-    parameters: obj({ tabId: tabIdParam, assetId: assetIdParam }),
+    parameters: obj({
+      offset: opt(num({ description: '可选。从第几个可交互元素开始列出（默认 0）；只影响列表，不影响 uid。' })),
+      limit: opt(num({ description: '可选。本次最多列出多少个元素；超出字符预算时会更少。' })),
+      tabId: tabIdParam,
+      assetId: assetIdParam,
+    }),
     execute: async (rawArgs, api) => {
-      const args = (rawArgs ?? {}) as { tabId?: number; assetId?: string };
-      const res = await callBrowser(services, api, 'snapshot', { tabId: args.tabId, assetId: args.assetId });
+      const args = (rawArgs ?? {}) as { offset?: number; limit?: number; tabId?: number; assetId?: string };
+      const res = await callBrowser(services, api, 'snapshot', {
+        offset: args.offset,
+        limit: args.limit,
+        tabId: args.tabId,
+        assetId: args.assetId,
+      });
       return res.ok ? formatSnapshot(res.result) : errorResult(res.message);
+    },
+  });
+
+  const findTool = defineTool({
+    name: 'browser_find',
+    deferred: true,
+    description: renderPrompt('tools/browser_find'),
+    parameters: obj({
+      text: opt(str({ description: '可选。按可见文本包含匹配（不区分大小写）。' })),
+      role: opt(str({ description: '可选。按 ARIA role 匹配（含 HTML 隐式 role，如 button/textbox/combobox）。' })),
+      label: opt(str({ description: '可选。按 label/aria-label/aria-labelledby 的文本匹配。' })),
+      placeholder: opt(str({ description: '可选。按 placeholder 属性匹配。' })),
+      testid: opt(str({ description: '可选。按 data-testid / data-test-id 属性匹配。' })),
+      scope: opt(str({ description: '可选。把查找范围限定在某个元素（快照 uid）内部。' })),
+      limit: opt(num({ description: '可选。最多返回多少个匹配（默认 10，上限 50）。' })),
+      tabId: tabIdParam,
+      assetId: assetIdParam,
+    }),
+    execute: async (rawArgs, api) => {
+      const args = (rawArgs ?? {}) as Record<string, unknown>;
+      const criteria = [args.text, args.role, args.label, args.placeholder, args.testid].filter(
+        (value) => typeof value === 'string' && value.trim(),
+      );
+      if (criteria.length === 0) {
+        return errorResult('browser_find 至少给一个匹配字段：text / role / label / placeholder / testid。');
+      }
+      const res = await callBrowser(services, api, 'find', {
+        text: args.text,
+        role: args.role,
+        label: args.label,
+        placeholder: args.placeholder,
+        testid: args.testid,
+        // 注意：wire 上的 scope 是平台注入的会话作用域（relay 会覆盖），容器限定必须走 scopeUid。
+        scopeUid: args.scope,
+        limit: args.limit,
+        tabId: args.tabId,
+        assetId: args.assetId,
+      });
+      return res.ok ? formatFindResult(res.result) : errorResult(res.message);
+    },
+  });
+
+  const selectTool = defineTool({
+    name: 'browser_select',
+    deferred: true,
+    description: renderPrompt('tools/browser_select'),
+    parameters: obj({
+      uid: str({ description: '快照里选择框的 uid（原生 select 或 role=combobox/listbox 的自定义下拉）。' }),
+      label: opt(str({ description: '可选。要选中的选项文本；与 value 同时给时以 label 为准。' })),
+      value: opt(str({ description: '可选。要选中的 option value。' })),
+      index: opt(num({ description: '可选。要选中的 option 序号（从 0 开始）。' })),
+      tabId: tabIdParam,
+      assetId: assetIdParam,
+    }),
+    execute: async (rawArgs, api) => {
+      const args = (rawArgs ?? {}) as { uid?: string; label?: string; value?: string; index?: number; tabId?: number; assetId?: string };
+      if (!args.uid) return errorResult('browser_select 缺少 uid：先取快照找到选择框的 uid。');
+      const hasLabel = typeof args.label === 'string' && args.label.trim() !== '';
+      const hasValue = typeof args.value === 'string' && args.value.trim() !== '';
+      const hasIndex = typeof args.index === 'number';
+      if (!hasLabel && !hasValue && !hasIndex) {
+        return errorResult('browser_select 需要 label / value / index 之一。');
+      }
+      if (hasIndex && (!Number.isInteger(args.index) || (args.index as number) < 0)) {
+        return errorResult('browser_select 的 index 必须是从 0 开始的整数。');
+      }
+      const res = await callBrowser(services, api, 'select', {
+        uid: args.uid,
+        label: args.label,
+        value: args.value,
+        index: args.index,
+        tabId: args.tabId,
+        assetId: args.assetId,
+      });
+      return res.ok ? formatSelectResult(res.result) : errorResult(res.message);
     },
   });
 
@@ -466,6 +672,18 @@ export function createBrowserExtPlugin(services: PluginServices) {
 
   return defineExtension({
     name: 'browser-ext',
-    tools: [snapshotTool, clickTool, fillTool, uploadTool, readTool, scrollTool, navigateTool, closeTool, screenshotTool],
+    tools: [
+      snapshotTool,
+      findTool,
+      selectTool,
+      clickTool,
+      fillTool,
+      uploadTool,
+      readTool,
+      scrollTool,
+      navigateTool,
+      closeTool,
+      screenshotTool,
+    ],
   });
 }

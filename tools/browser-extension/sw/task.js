@@ -41,6 +41,8 @@ async function handleCommand(cmd) {
     const params = cmd.params || {};
     switch (cmd.tool) {
       case 'snapshot': return cmdSnapshot(params);
+      case 'find': return cmdFind(params);
+      case 'select': return cmdSelect(params);
       case 'click': return cmdClick(params);
       case 'fill': return cmdFill(params);
       case 'upload': return cmdUpload(params);

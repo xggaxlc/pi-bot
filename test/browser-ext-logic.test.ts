@@ -82,6 +82,62 @@ const L = sandbox.BrowserExtLogic as {
     truncated: boolean;
     totalElements: number;
   };
+  SNAPSHOT_CHAR_BUDGET: number;
+  estimateSnapshotRowChars: (row: unknown) => number;
+  snapshotPageWindow: (
+    rows: unknown,
+    opts?: { offset?: number; limit?: number; budgetChars?: number },
+  ) => {
+    rows: Array<Record<string, unknown>>;
+    offset: number;
+    endOffset: number;
+    nextOffset: number | null;
+    total: number;
+    hasMore: boolean;
+    budgetLimited: boolean;
+    offsetOutOfRange: boolean;
+  };
+  uidGenerationOf: (uid: unknown) => number | null;
+  classifyUidLookup: (
+    record: unknown,
+    uid: string,
+  ) =>
+    | { ok: true; locator: Record<string, unknown> }
+    | { ok: false; code: 'stale_generation' | 'stale_uid'; generation?: number; current?: number | null };
+  applyUidGeneration: (rows: Array<Record<string, unknown>>, generation: number) => Array<Record<string, unknown>>;
+  snapshotRowFingerprint: (row: unknown) => string;
+  planSnapshotGeneration: (
+    previous: unknown,
+    rows: unknown,
+  ) => { generation: number; reused: boolean; fingerprints: Record<string, string> };
+  normalizeOptionText: (value: unknown) => string;
+  resolveSelectOption: (
+    options: unknown,
+    query: unknown,
+  ) =>
+    | { ok: true; option: { index: number; label: string; value: string; disabled: boolean }; matchedBy: string }
+    | {
+        ok: false;
+        code: string;
+        option?: { index: number; label: string; value: string; disabled: boolean };
+        index?: number;
+        field?: string;
+        wanted?: string;
+      };
+  formatSelectOptions: (options: unknown, max?: number) => { total: number; shown: number; text: string };
+  dropdownCommitVerdict: (input: unknown) => { committed: boolean; reason: string };
+  findRowMatches: (row: unknown, criteria: unknown) => boolean;
+  matchFindRows: (
+    rows: unknown,
+    criteria: unknown,
+    limit?: number,
+  ) => {
+    matches: Array<Record<string, unknown>>;
+    totalMatched: number;
+    limited: boolean;
+  };
+  suggestFindRows: (rows: unknown, criteria: unknown, max?: number) => Array<Record<string, unknown>>;
+  summarizeFindRow: (row: unknown) => Record<string, unknown>;
 };
 
 const motionSandbox: Record<string, unknown> = {};
@@ -1079,13 +1135,23 @@ test('constants alignment r9: storage keys + snapshot markers single-sourced, SW
     'cancelled',
     'close_failed',
     'debugger_attach_failed',
+    'missing_criteria',
+    'missing_selector',
     'missing_uid',
+    'multiple_select_unsupported',
     'no_active_tab',
     'no_work_tab',
+    'not_selectable',
     'not_settable',
+    'option_disabled',
+    'option_not_found',
+    'option_out_of_range',
     'screenshot_failed',
     'script_failed',
+    'select_disabled',
+    'select_not_applied',
     'sensitive_refused',
+    'stale_generation',
     'stale_uid',
     'tab_not_in_group',
     'tab_not_in_scope',
@@ -1160,4 +1226,235 @@ test('r17 logic: browser name normalize, UA-CH default and pair body carries lab
   assert.equal(body.baseLabel, '旧名字');
   assert.equal(L.buildPairRequestBody({ instanceId: 'inst' }).baseLabel, '');
   assert.equal(L.buildPairRequestBody(undefined).label, '');
+});
+
+test('logic r18: snapshot uid covers the whole page (no 200 cap) and paginates by character budget', () => {
+  const specs = Array.from({ length: 260 }, (_, i) => ({
+    tag: 'button',
+    type: '',
+    role: 'button',
+    text: `按钮 ${i + 1}`,
+    segments: [{ tag: 'button' }],
+    locatorPath: `div > button:nth-of-type(${i + 1})`,
+  }));
+  const merged = L.mergeFrameSnapshots([{ frameId: 0, reachable: true, elements: specs, totalElements: 260 }]);
+  assert.equal(merged.elements.length, 260, 'uid 必须覆盖 200 之后的元素');
+  assert.equal(merged.elements[243].uid, 'e244', '第 244 个元素也要有 uid');
+  assert.equal(merged.truncated, false);
+
+  const rows = merged.elements.map((row, i) => ({ ...row, uid: `e${i + 1}g2` }));
+  const page1 = L.snapshotPageWindow(rows, { budgetChars: 600 });
+  assert.ok(page1.rows.length > 0 && page1.rows.length < rows.length, `预算应裁剪列表，实际 ${page1.rows.length}`);
+  assert.equal(page1.offset, 0);
+  assert.equal(page1.nextOffset, page1.rows.length);
+  assert.equal(page1.hasMore, true);
+  assert.equal(page1.budgetLimited, true);
+  assert.equal(page1.rows[0].uid, 'e1g2');
+
+  const page2 = L.snapshotPageWindow(rows, { offset: page1.nextOffset!, budgetChars: 600 });
+  assert.equal(page2.rows[0].uid, rows[page1.nextOffset!].uid, 'offset 从下一页的第一个元素开始');
+  assert.equal(page2.offset, page1.nextOffset);
+
+  const limited = L.snapshotPageWindow(rows, { limit: 5 });
+  assert.equal(limited.rows.length, 5);
+  assert.equal(limited.nextOffset, 5);
+  assert.equal(limited.hasMore, true);
+
+  const beyond = L.snapshotPageWindow(rows, { offset: 999 });
+  assert.equal(beyond.rows.length, 0);
+  assert.equal(beyond.offsetOutOfRange, true);
+  assert.equal(beyond.hasMore, false);
+});
+
+test('logic r18: uid generation reuses identical snapshots and expires old generations', () => {
+  const baseRows = [
+    { uid: 'e1', tag: 'select', role: 'combobox', name: '国家', locatorPath: 'div > select' },
+    { uid: 'e2', tag: 'button', role: 'button', name: '提交', locatorPath: 'div > button' },
+  ];
+  const first = L.planSnapshotGeneration(null, baseRows);
+  assert.equal(first.generation, 1);
+  assert.equal(first.reused, false);
+
+  const same = L.planSnapshotGeneration({ generation: 1, fingerprints: first.fingerprints }, baseRows);
+  assert.equal(same.generation, 1, '同代重取且身份一致应沿用');
+  assert.equal(same.reused, true);
+
+  const changed = baseRows.map((row, i) => (i === 0 ? { ...row, name: '国家/地区' } : row));
+  const bumped = L.planSnapshotGeneration({ generation: 1, fingerprints: first.fingerprints }, changed);
+  assert.equal(bumped.generation, 2);
+  assert.equal(bumped.reused, false);
+
+  const generated = L.applyUidGeneration(baseRows, 3);
+  assert.equal(generated[0].uid, 'e1g3');
+  assert.equal(generated[1].uid, 'e2g3');
+  assert.equal(L.uidGenerationOf('e1g3'), 3);
+  assert.equal(L.uidGenerationOf('f2e7g12'), 12);
+  assert.equal(L.uidGenerationOf('e1'), null);
+
+  const record = { generation: 2, uids: { e1g2: { cssPath: 'select', frameId: 0 } } };
+  const hit = L.classifyUidLookup(record, 'e1g2');
+  assert.equal(hit.ok, true);
+  const stale = L.classifyUidLookup(record, 'e1g1');
+  assert.equal(stale.ok, false);
+  assert.equal(!stale.ok && stale.code, 'stale_generation', '旧代 uid 必须判过期');
+  const missing = L.classifyUidLookup(record, 'e9g2');
+  assert.equal(!missing.ok && missing.code, 'stale_uid');
+  const noRecord = L.classifyUidLookup(null, 'e1g1');
+  assert.equal(!noRecord.ok && noRecord.code, 'stale_uid');
+});
+
+test('logic r18: select option matching priority, disabled rejection, and candidate listing', () => {
+  const options = [
+    { index: 0, label: '请选择', value: '', disabled: true },
+    { index: 1, label: '美国', value: 'US' },
+    { index: 2, label: 'United States', value: 'USA' },
+    { index: 3, label: ' 中国 ', value: 'CN' },
+    { index: 4, label: '中国香港', value: 'HK' },
+  ];
+  const exact = L.resolveSelectOption(options, { label: '美国' });
+  assert.equal(exact.ok, true);
+  assert.equal(exact.ok && exact.option.index, 1);
+  assert.equal(exact.ok && exact.matchedBy, 'label_exact');
+
+  const normalized = L.resolveSelectOption(options, { label: 'UNITED STATES' });
+  assert.equal(normalized.ok, true);
+  assert.equal(normalized.ok && normalized.option.index, 2, '大小写/空白归一后精确命中');
+  assert.equal(normalized.ok && normalized.matchedBy, 'label_normalized');
+
+  const contains = L.resolveSelectOption(options, { label: '香港' });
+  assert.equal(contains.ok, true);
+  assert.equal(contains.ok && contains.option.index, 4);
+  assert.equal(contains.ok && contains.matchedBy, 'label_contains');
+
+  const byValue = L.resolveSelectOption(options, { value: 'USA' });
+  assert.equal(byValue.ok, true);
+  assert.equal(byValue.ok && byValue.option.index, 2);
+  assert.equal(byValue.ok && byValue.matchedBy, 'value_exact');
+
+  const labelWins = L.resolveSelectOption(options, { label: '美国', value: 'USA' });
+  assert.equal(labelWins.ok, true);
+  assert.equal(labelWins.ok && labelWins.option.index, 1, 'label 与 value 同时给时 label 优先');
+
+  const disabled = L.resolveSelectOption(options, { label: '请选择' });
+  assert.equal(disabled.ok, false);
+  assert.equal(!disabled.ok && disabled.code, 'option_disabled');
+
+  const byIndex = L.resolveSelectOption(options, { index: 4 });
+  assert.equal(byIndex.ok, true);
+  assert.equal(byIndex.ok && byIndex.option.value, 'HK');
+
+  const disabledIndex = L.resolveSelectOption(options, { index: 0 });
+  assert.equal(!disabledIndex.ok && disabledIndex.code, 'option_disabled');
+
+  const outOfRange = L.resolveSelectOption(options, { index: 99 });
+  assert.equal(!outOfRange.ok && outOfRange.code, 'option_out_of_range');
+
+  const notFound = L.resolveSelectOption(options, { label: '火星' });
+  assert.equal(!notFound.ok && notFound.code, 'option_not_found');
+
+  const missing = L.resolveSelectOption(options, {});
+  assert.equal(!missing.ok && missing.code, 'missing_selector');
+
+  const list = L.formatSelectOptions(options, 3);
+  assert.equal(list.total, 5);
+  assert.equal(list.shown, 3);
+  assert.match(list.text, /请选择/);
+  assert.match(list.text, /等共 5 个/);
+
+  assert.equal(L.dropdownCommitVerdict({ before: '请选择', after: '美国', label: '美国' }).committed, true);
+  assert.equal(L.dropdownCommitVerdict({ before: '请选择', after: '请选择', label: '美国' }).committed, false);
+  assert.equal(L.dropdownCommitVerdict({ before: '', after: '', label: '美国' }).reason, 'no_display');
+});
+
+test('logic r18: browser_find matches by text/role/label/placeholder/testid and suggests near candidates', () => {
+  const rows = [
+    {
+      uid: 'e1g1',
+      tag: 'select',
+      role: 'combobox',
+      name: '国家',
+      labelText: '国家',
+      ariaLabel: '',
+      text: '中国 美国 日本',
+      placeholder: '',
+      testId: 'country-select',
+      disabled: false,
+      type: '',
+    },
+    {
+      uid: 'e2g1',
+      tag: 'button',
+      role: 'button',
+      name: '提交订单',
+      labelText: '',
+      ariaLabel: '',
+      text: '提交订单',
+      placeholder: '',
+      testId: '',
+      disabled: false,
+      type: '',
+    },
+    {
+      uid: 'e3g1',
+      tag: 'input',
+      role: 'textbox',
+      name: '邮箱',
+      labelText: '邮箱',
+      ariaLabel: '',
+      text: '',
+      placeholder: 'you@example.com',
+      testId: 'email',
+      disabled: false,
+      type: 'email',
+    },
+    {
+      uid: 'e4g1',
+      tag: 'button',
+      role: 'button',
+      name: '取消订单',
+      labelText: '',
+      ariaLabel: '取消',
+      text: '取消订单',
+      placeholder: '',
+      testId: '',
+      disabled: false,
+      type: '',
+    },
+  ];
+  const byText = L.matchFindRows(rows, { text: '订单' }, 10);
+  assert.deepEqual([...byText.matches].map((m) => m.uid), ['e2g1', 'e4g1']);
+  assert.equal(byText.totalMatched, 2);
+
+  const byRole = L.matchFindRows(rows, { role: 'textbox' }, 10);
+  assert.equal(byRole.matches.length, 1);
+  assert.equal(byRole.matches[0].uid, 'e3g1');
+
+  const byLabel = L.matchFindRows(rows, { label: '邮箱' }, 10);
+  assert.equal(byLabel.matches[0].uid, 'e3g1');
+  const byAria = L.matchFindRows(rows, { label: '取消' }, 10);
+  assert.equal(byAria.matches[0].uid, 'e4g1', 'aria-label 也算 label');
+
+  const byPlaceholder = L.matchFindRows(rows, { placeholder: 'example' }, 10);
+  assert.equal(byPlaceholder.matches[0].uid, 'e3g1');
+
+  const byTestId = L.matchFindRows(rows, { testid: 'country-select' }, 10);
+  assert.equal(byTestId.matches[0].uid, 'e1g1');
+  const byTestIdPartial = L.matchFindRows(rows, { testid: 'email' }, 10);
+  assert.equal(byTestIdPartial.matches[0].uid, 'e3g1');
+
+  const combined = L.matchFindRows(rows, { role: 'combobox', label: '国家' }, 10);
+  assert.equal(combined.matches[0].uid, 'e1g1');
+
+  const zero = L.matchFindRows(rows, { text: '登录' }, 10);
+  assert.equal(zero.totalMatched, 0);
+  const suggestions = L.suggestFindRows(rows, { role: 'link', text: '取消' }, 3);
+  assert.equal(suggestions[0].uid, 'e4g1', '零命中给同文本前缀的相近候选');
+  const roleSuggestions = L.suggestFindRows(rows, { role: 'button', label: '不存在' }, 3);
+  assert.equal(roleSuggestions.length, 2);
+  assert.equal(roleSuggestions[0].role, 'button');
+
+  const capped = L.matchFindRows(rows, { role: 'button' }, 1);
+  assert.equal(capped.matches.length, 1);
+  assert.equal(capped.totalMatched, 2);
+  assert.equal(capped.limited, true);
 });
