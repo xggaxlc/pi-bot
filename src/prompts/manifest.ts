@@ -152,6 +152,7 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/browser_read',
   'tools/browser_scroll',
   'tools/browser_navigate',
+  'tools/browser_close',
   'tools/browser_screenshot',
   // 外部智能体后台任务的完成通知（按 kind 区分文案）
   'events/bg-acp-job-done',

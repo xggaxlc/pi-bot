@@ -35,7 +35,7 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 ## 工具（Bot 侧）
 
 `browser_snapshot` / `browser_click` / `browser_fill` / `browser_upload` / `browser_read` /
-`browser_scroll` / `browser_navigate` / `browser_screenshot`（先 `tool_search` 再调）。
+`browser_scroll` / `browser_navigate` / `browser_close` / `browser_screenshot`（先 `tool_search` 再调）。
 
 - 快照返回元素 uid 列表（tag/role、名称、type、是否禁用、是否在视口内，文件控件标 `[文件控件]`）、标签页列表与
   最近控制台报错。uid 只在当次快照内有效，页面导航后失效、须重取。
@@ -43,12 +43,14 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
   不弹出系统原生选择器，直接提示改用 `browser_upload`。
 - 密码框（`type=password`）不进快照、不可读不可填；cookie/session 不上传。
 - 控制台报错由 MAIN world 缓冲（上限 50 条/标签页），随快照一起回。
+- `browser_close` 只关闭本对话 pi-bot 标签组内的工作页（省略 `tabId` 时关绑定的那一页）；用户自己的标签页永不关闭，
+  目标页已不存在按「已经关闭」返回。
 
 ## 文件
 
 - `manifest.json`：MV3 清单（固定 key；私钥在仓库外，不入库）
 - `icons/`：平台 logo SVG 与 16/32/48/128 PNG 扩展图标
-- `sw.js`：service worker（WebSocket 保活/重连、登录换令牌、tab 组、八个原语执行）
+- `sw.js`：service worker（WebSocket 保活/重连、登录换令牌、tab 组、九个原语执行）
 - `lib/logic.js`：纯逻辑（地址归一、退避、快照序列化、密码过滤、文件选择口判定），有 node 单测
 - `lib/cursor-motion.js`：虚拟光标弧线运动规划，有 node 单测
 - `popup.html/css/js`：单列连接状态、按需停止按钮、登录表单

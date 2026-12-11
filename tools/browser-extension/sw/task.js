@@ -47,6 +47,7 @@ async function handleCommand(cmd) {
       case 'read': return cmdRead(params);
       case 'scroll': return cmdScroll(params);
       case 'navigate': return cmdNavigate(params);
+      case 'close': return cmdClose(params);
       case 'screenshot': return cmdScreenshot(params);
       default: throw extError('unknown_tool', `未知命令：${cmd.tool}`);
     }

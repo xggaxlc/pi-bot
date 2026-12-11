@@ -8,8 +8,8 @@ import { prepareBrowserUploadFile } from '../runtime/browser-ext-upload.js';
 import { BROWSER_EXT_CODE_EXTENSION_ERROR } from '../runtime/browser-ext-relay.js';
 
 /**
- * 浏览器扩展工具：Bot 的一次调用 = 给扩展下发一条单步命令（snapshot/click/fill/upload/read/scroll/navigate/screenshot）。
- * 没有批量原语——Bot 自己凭一次快照的 uid 组合单步。写操作（click/fill/navigate/upload）的审批不在这里拦，
+ * 浏览器扩展工具：Bot 的一次调用 = 给扩展下发一条单步命令（snapshot/click/fill/upload/read/scroll/navigate/screenshot/close）。
+ * 没有批量原语——Bot 自己凭一次快照的 uid 组合单步。写操作（click/fill/navigate/upload/close）的审批不在这里拦，
  * 走平台既有 `beforeTool` 审批链（见 `approvals.ts` 的分类）；只读类直接执行。
  *
  * 页面回来的文本一律经 `wrapExternal` 包裹后进上下文，且结果只回摘要/片段，不回整页。
@@ -151,6 +151,44 @@ function formatChangeSummary(verb: string, result: Record<string, unknown>): Too
     ? `${base}\n\n变化摘要（新增文本片段）：\n${wrapExternal(oneLine(snippet, MAX_PAGE_TEXT_CHARS), { source: 'browser_ext', attrs: { url: urlAfter } })}`
     : base;
   return { output: [{ type: 'text' as const, text }] };
+}
+
+function formatCloseResult(result: Record<string, unknown>): ToolExecutionResult {
+  const tabId = typeof result.tabId === 'number' ? String(result.tabId) : '';
+  const unbound = result.unbound === true;
+  if (result.noWorkTab === true) {
+    return {
+      output: [{ type: 'text' as const, text: '当前没有可关闭的工作标签页。' }],
+      details: { closed: false, noWorkTab: true },
+    };
+  }
+  if (result.alreadyClosed === true) {
+    return {
+      output: [
+        {
+          type: 'text' as const,
+          text: `标签页${tabId ? ` tabId=${tabId} ` : ''}已经关闭，无需再关。${unbound ? '本对话的工作页绑定已解除。' : ''}`,
+        },
+      ],
+      details: { closed: false, alreadyClosed: true, ...(tabId ? { tabId: Number(tabId) } : {}), unbound },
+    };
+  }
+  if (result.closed === true) {
+    return {
+      output: [
+        {
+          type: 'text' as const,
+          text:
+            `已关闭标签页${tabId ? ` tabId=${tabId}` : ''}。` +
+            (unbound
+              ? '本对话的工作页绑定已解除，下次 browser_navigate 会新建工作标签页。'
+              : '本对话的工作页绑定保持不变。'),
+        },
+      ],
+      details: { closed: true, ...(tabId ? { tabId: Number(tabId) } : {}), unbound },
+    };
+  }
+  return errorResult('浏览器扩展没有返回关闭结果。');
 }
 
 export function createBrowserExtPlugin(services: PluginServices) {
@@ -374,6 +412,19 @@ export function createBrowserExtPlugin(services: PluginServices) {
     },
   });
 
+  const closeTool = defineTool({
+    name: 'browser_close',
+    deferred: true,
+    description: renderPrompt('tools/browser_close'),
+    parameters: obj({ tabId: tabIdParam, assetId: assetIdParam }),
+    execute: async (rawArgs, api) => {
+      const args = (rawArgs ?? {}) as { tabId?: number; assetId?: string };
+      const res = await callBrowser(services, api, 'close', { tabId: args.tabId, assetId: args.assetId });
+      if (!res.ok) return errorResult(res.message);
+      return formatCloseResult(res.result);
+    },
+  });
+
   const screenshotTool = defineTool({
     name: 'browser_screenshot',
     deferred: true,
@@ -398,6 +449,6 @@ export function createBrowserExtPlugin(services: PluginServices) {
 
   return defineExtension({
     name: 'browser-ext',
-    tools: [snapshotTool, clickTool, fillTool, uploadTool, readTool, scrollTool, navigateTool, screenshotTool],
+    tools: [snapshotTool, clickTool, fillTool, uploadTool, readTool, scrollTool, navigateTool, closeTool, screenshotTool],
   });
 }

@@ -111,6 +111,15 @@ async function setScopeGroup(scope, groupId) {
   }
 }
 
+// 本对话自己的标签组 id：优先作用域组记录，其次工作页记录；都没有返回 null。
+async function getScopeGroupId(scope) {
+  const scopeKey = L.scopeKeyForConversation(scope);
+  const groups = await readScopeGroupsMap();
+  if (typeof groups[scopeKey] === 'number') return groups[scopeKey];
+  const rec = await getWorkTabRecord(scopeKey).catch(() => null);
+  return rec && typeof rec.groupId === 'number' ? rec.groupId : null;
+}
+
 // 全部工作组 id 集合：各作用域组 + 工作页记录里的组 + 旧版单组（同名多组并存时逐个放行）。
 async function knownWorkGroupIds() {
   const ids = new Set();

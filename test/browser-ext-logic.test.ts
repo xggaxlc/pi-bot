@@ -30,6 +30,9 @@ const L = sandbox.BrowserExtLogic as {
   needsScrollIntoView: (rect: unknown, viewport: unknown) => boolean;
   fileInputHiddenState: (raw: unknown) => boolean;
   decideTabResolution: (input: unknown) => string;
+  classifyCloseTarget: (input: unknown) => string;
+  decideCloseAction: (input: unknown) => string;
+  shouldUnbindAfterClose: (input: unknown) => boolean;
   isPrivateHost: (host: unknown) => boolean;
   normalizeServerUrl: (input: unknown) => {
     ok: boolean;
@@ -305,6 +308,55 @@ test('sw: target tab resolution auto-binds the scope instead of requiring a popu
   assert.match(groups, /bindTabToScope\(/, '自动接管应归组并绑定 scope');
   assert.equal(groups.includes('弹窗接管'), false, '错误文案不得再让人去弹窗接管');
   assert.equal(readSwSources().includes('takeoverActiveTab'), false, '旧的手动接管函数应删除');
+});
+
+test('logic: close target classification only accepts the scope’s own pi-bot group', () => {
+  assert.equal(L.classifyCloseTarget({ tabGroupId: -1, scopeGroupId: 7 }), 'user_tab');
+  assert.equal(L.classifyCloseTarget({ tabGroupId: 8, scopeGroupId: 7 }), 'other_group');
+  assert.equal(L.classifyCloseTarget({ tabGroupId: 7, scopeGroupId: null }), 'no_scope_group');
+  assert.equal(L.classifyCloseTarget({ tabGroupId: 7, scopeGroupId: 7 }), 'in_scope_group');
+  assert.equal(L.classifyCloseTarget({}), 'user_tab');
+});
+
+test('logic: close decision is idempotent for gone tabs and rejects out-of-scope targets', () => {
+  assert.equal(
+    L.decideCloseAction({ tabExists: false, explicitTab: true, hasWorkTab: false, target: 'user_tab' }),
+    'already_closed',
+    '用户已关掉的页按已关闭返回',
+  );
+  assert.equal(
+    L.decideCloseAction({ tabExists: true, explicitTab: false, hasWorkTab: false, target: 'in_scope_group' }),
+    'no_work_tab',
+    '没有绑定工作页时不算错误',
+  );
+  assert.equal(
+    L.decideCloseAction({ tabExists: true, explicitTab: true, hasWorkTab: true, target: 'user_tab' }),
+    'reject',
+    '用户自己的标签页永不关闭',
+  );
+  assert.equal(
+    L.decideCloseAction({ tabExists: true, explicitTab: true, hasWorkTab: true, target: 'other_group' }),
+    'reject',
+    '别的对话分组不动',
+  );
+  assert.equal(
+    L.decideCloseAction({ tabExists: true, explicitTab: true, hasWorkTab: true, target: 'in_scope_group' }),
+    'close',
+  );
+});
+
+test('logic: closing the bound work tab unbinds its scope, closing another group tab does not', () => {
+  assert.equal(L.shouldUnbindAfterClose({ closedTabId: 12, boundTabId: 12 }), true);
+  assert.equal(L.shouldUnbindAfterClose({ closedTabId: 13, boundTabId: 12 }), false);
+  assert.equal(L.shouldUnbindAfterClose({ closedTabId: 12, boundTabId: null }), false);
+  assert.equal(L.shouldUnbindAfterClose({}), false);
+});
+
+test('sw: close command is wired to cmdClose', () => {
+  const sources = readSwSources();
+  assert.match(sources, /case 'close': return cmdClose\(params\);/);
+  assert.match(sources, /L\.classifyCloseTarget\(/);
+  assert.match(sources, /L\.shouldUnbindAfterClose\(/);
 });
 
 test('logic: isFileInput and serialize mark file inputs with kind/accept only', () => {
@@ -923,6 +975,7 @@ test('constants alignment r9: storage keys + snapshot markers single-sourced, SW
     'bad_file_data',
     'bad_url',
     'cancelled',
+    'close_failed',
     'debugger_attach_failed',
     'missing_uid',
     'no_active_tab',
@@ -933,6 +986,7 @@ test('constants alignment r9: storage keys + snapshot markers single-sourced, SW
     'script_failed',
     'stale_uid',
     'tab_not_in_group',
+    'tab_not_in_scope',
     'unknown_tool',
     'upload_failed',
   ]);

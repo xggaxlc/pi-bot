@@ -1,4 +1,4 @@
-// // 命令实现：navigate/snapshot/click/fill/upload/read/scroll/screenshot 的编排逻辑。
+// // 命令实现：navigate/snapshot/click/fill/upload/read/scroll/screenshot/close 的编排逻辑。
 // 依赖（调用时）：groups（作用域/工作页）、runtime（注入与派发）、cursor、guard、task、logic。
 
 // ------------------------------------------------------------------ commands
@@ -343,4 +343,72 @@ async function cmdScreenshot(params) {
   }
   if (!data) throw extError('screenshot_failed', '截图没有返回数据。');
   return { data, mimeType: 'image/png' };
+}
+
+function closeRejectMessage(target, tabId, released) {
+  const tail = released ? '绑定已解除，下次 browser_navigate 会新建工作标签页。' : '';
+  if (target === 'user_tab') {
+    return `tabId ${tabId} 是用户自己的标签页（不在任何 pi-bot 标签分组里），不会关闭。${tail}`;
+  }
+  if (target === 'other_group') {
+    return `tabId ${tabId} 属于其他对话的浏览器标签分组，不是当前对话的标签页，未关闭。${tail}`;
+  }
+  return `tabId ${tabId} 不在当前对话的浏览器标签分组里，未关闭。${tail}`;
+}
+
+async function cmdClose(params) {
+  const scope = scopeOf(params);
+  const hasExplicitTab = typeof params.tabId === 'number';
+  const rec = await getWorkTabRecord(scope).catch(() => null);
+  const boundTabId = rec && typeof rec.tabId === 'number' ? rec.tabId : null;
+  const targetTabId = hasExplicitTab ? params.tabId : boundTabId;
+
+  if (targetTabId == null) {
+    return { closed: false, noWorkTab: true, scope };
+  }
+
+  const readTab = () => chrome.tabs.get(targetTabId).catch(() => null);
+  const alreadyClosed = async () => {
+    const unbound = boundTabId === targetTabId;
+    if (unbound) await clearWorkTabRecord(scope, targetTabId);
+    return { closed: false, alreadyClosed: true, tabId: targetTabId, scope, unbound };
+  };
+
+  let tab = await readTab();
+  if (!tab) return alreadyClosed();
+
+  const scopeGroupId = await getScopeGroupId(scope);
+  const target = L.classifyCloseTarget({ tabGroupId: tab.groupId, scopeGroupId });
+  const action = L.decideCloseAction({
+    explicitTab: hasExplicitTab,
+    hasWorkTab: boundTabId != null,
+    tabExists: true,
+    target,
+  });
+  if (action === 'no_work_tab') return { closed: false, noWorkTab: true, scope };
+  if (action !== 'close') {
+    const released = boundTabId === targetTabId;
+    if (released) await clearWorkTabRecord(scope, targetTabId);
+    throw extError('tab_not_in_scope', closeRejectMessage(target, targetTabId, released));
+  }
+
+  // 关闭前再取一次，缩小「用户刚好把标签页拖出分组」的竞态窗口。
+  tab = await readTab();
+  if (!tab) return alreadyClosed();
+  const confirmTarget = L.classifyCloseTarget({ tabGroupId: tab.groupId, scopeGroupId });
+  if (confirmTarget !== 'in_scope_group') {
+    const released = boundTabId === targetTabId;
+    if (released) await clearWorkTabRecord(scope, targetTabId);
+    throw extError('tab_not_in_scope', closeRejectMessage(confirmTarget, targetTabId, released));
+  }
+
+  try {
+    await chrome.tabs.remove(targetTabId);
+  } catch (err) {
+    if (/No tab with id/i.test(String(err && err.message))) return alreadyClosed();
+    throw extError('close_failed', `关闭标签页失败：${err && err.message ? err.message : String(err)}`);
+  }
+  const unbound = L.shouldUnbindAfterClose({ closedTabId: targetTabId, boundTabId });
+  if (unbound) await clearWorkTabRecord(scope, targetTabId);
+  return { closed: true, tabId: targetTabId, scope, unbound };
 }

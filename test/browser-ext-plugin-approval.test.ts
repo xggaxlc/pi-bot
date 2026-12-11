@@ -17,6 +17,7 @@ const { prepareBrowserUploadFile, mimeTypeForUploadFile, BROWSER_UPLOAD_MAX_BYTE
   '../src/runtime/browser-ext-upload.js'
 );
 const { effectiveRules } = await import('../src/domain/security.js');
+const { renderPrompt } = await import('../src/prompts/render.js');
 
 after(() => {
   fs.rmSync(dataDir, { recursive: true, force: true });
@@ -29,7 +30,7 @@ function textOf(result: { output: Array<{ type: string; text?: string }> }): str
     .join('\n');
 }
 
-test('approval classification: click/fill/navigate/upload -> extension.tool.write (ask under standard, allow under open); read tools unclassified', () => {
+test('approval classification: click/fill/navigate/upload/close -> extension.tool.write (ask under standard, allow under open); read tools unclassified', () => {
   const approvals = createApprovals({
     db: {},
     events: { publish: () => {} },
@@ -38,12 +39,21 @@ test('approval classification: click/fill/navigate/upload -> extension.tool.writ
       throw new Error('capabilityOf 不应调用 whoIs');
     },
   } as never);
-  for (const tool of ['browser_click', 'browser_fill', 'browser_navigate', 'browser_upload']) {
-    const cap = approvals.capabilityOf(tool, { uid: 'e3', url: 'http://example.test/', filePath: 'a/b-report.pdf' }, dataDir, dataDir, []);
+  for (const tool of ['browser_click', 'browser_fill', 'browser_navigate', 'browser_upload', 'browser_close']) {
+    const cap = approvals.capabilityOf(
+      tool,
+      { uid: 'e3', url: 'http://example.test/', filePath: 'a/b-report.pdf', tabId: 42 },
+      dataDir,
+      dataDir,
+      [],
+    );
     assert.equal(cap.capability, 'extension.tool.write', tool);
     assert.match(cap.reason, /浏览器写操作/);
     if (tool === 'browser_upload') assert.match(cap.reason, /上传 b-report\.pdf/);
+    if (tool === 'browser_close') assert.match(cap.reason, /标签页 42/);
   }
+  const closeWithoutTab = approvals.capabilityOf('browser_close', {}, dataDir, dataDir, []);
+  assert.match(closeWithoutTab.reason, /本对话工作标签页/);
   for (const tool of ['browser_snapshot', 'browser_read', 'browser_scroll', 'browser_screenshot']) {
     const cap = approvals.capabilityOf(tool, {}, dataDir, dataDir, []);
     assert.equal(cap.capability, undefined, `${tool} 只读应直接放行`);
@@ -61,6 +71,74 @@ test('plugin: without relay service, tools fail with a clear message', async () 
   const result = await tool.execute({}, { conversationId: 'dm:x' } as never, {} as never);
   assert.equal(result.isError, true);
   assert.match(textOf(result), /浏览器扩展服务未启用/);
+});
+
+test('plugin r15: registers nine browser tools and browser_close uses its prompt file', () => {
+  const plugin = createBrowserExtPlugin({} as never);
+  const names = plugin.tools!.map((t) => t.name).sort();
+  assert.deepEqual(names, [
+    'browser_click',
+    'browser_close',
+    'browser_fill',
+    'browser_navigate',
+    'browser_read',
+    'browser_screenshot',
+    'browser_scroll',
+    'browser_snapshot',
+    'browser_upload',
+  ]);
+  const close = plugin.tools!.find((t) => t.name === 'browser_close')!;
+  assert.equal(close.description, renderPrompt('tools/browser_close'));
+  assert.match(close.description, /收尾/, '提示可以收尾关闭，但不写成硬规则');
+});
+
+test('plugin r15: browser_close formats no-work-tab, already-closed and closed results', async () => {
+  const calls: Array<{ tool: string; params: Record<string, unknown> }> = [];
+  let result: Record<string, unknown> = { noWorkTab: true, scope: 'dm:x' };
+  const services = {
+    browserExtCall: async (input: { tool: string; params: Record<string, unknown> }) => {
+      calls.push(input);
+      return { ok: true as const, assetId: 'asset_test', label: '测试资产', result };
+    },
+  };
+  const plugin = createBrowserExtPlugin(services as never);
+  const close = plugin.tools!.find((t) => t.name === 'browser_close')!;
+  const api = { conversationId: 'dm:x' } as never;
+
+  const none = await close.execute({}, api, {} as never);
+  assert.equal(none.isError, undefined, textOf(none));
+  assert.match(textOf(none), /当前没有可关闭的工作标签页/);
+  assert.deepEqual(none.details, { closed: false, noWorkTab: true });
+  assert.deepEqual(calls[0]!.params, { tabId: undefined, assetId: undefined });
+
+  result = { closed: false, alreadyClosed: true, tabId: 7, unbound: true };
+  const already = await close.execute({ tabId: 7 }, api, {} as never);
+  assert.equal(already.isError, undefined, textOf(already));
+  assert.match(textOf(already), /tabId=7 已经关闭，无需再关/);
+  assert.match(textOf(already), /绑定已解除/);
+
+  result = { closed: true, tabId: 7, unbound: true };
+  const closed = await close.execute({ tabId: 7 }, api, {} as never);
+  assert.equal(closed.isError, undefined, textOf(closed));
+  assert.match(textOf(closed), /已关闭标签页 tabId=7/);
+  assert.match(textOf(closed), /下次 browser_navigate 会新建工作标签页/);
+  assert.deepEqual(closed.details, { closed: true, tabId: 7, unbound: true });
+});
+
+test('plugin r15: browser_close surfaces scope/group rejection from the extension as an error', async () => {
+  const services = {
+    browserExtCall: async () => ({
+      ok: false as const,
+      assetId: 'asset_test',
+      code: 'extension_error',
+      message: 'tabId 9 属于其他对话的浏览器标签分组，不是当前对话的标签页，未关闭。',
+    }),
+  };
+  const plugin = createBrowserExtPlugin(services as never);
+  const close = plugin.tools!.find((t) => t.name === 'browser_close')!;
+  const res = await close.execute({ tabId: 9 }, { conversationId: 'dm:x' } as never, {} as never);
+  assert.equal(res.isError, true);
+  assert.match(textOf(res), /属于其他对话的浏览器标签分组/);
 });
 
 test('plugin: snapshot wraps page text as untrusted external content and lists uids/tabs/console errors', async () => {
