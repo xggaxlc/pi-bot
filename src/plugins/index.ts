@@ -9,6 +9,7 @@ import { createCodingPlugin } from './coding.js';
 import { sharpImageProcessor } from './coding/image-read.js';
 import { createShellPlugin } from './shell.js';
 import { createWebPlugin } from './web.js';
+import { createBrowserExtPlugin } from './browser-ext.js';
 import { createTodoPlugin } from './todo.js';
 import { createMemoryPlugin } from './memory.js';
 import { createSkillsPlugin } from './skills.js';
@@ -56,6 +57,7 @@ export const PLUGIN_META: PluginMeta[] = [
   { id: 'shell' },
   { id: 'remote-tools', alwaysOn: true },
   { id: 'web' },
+  { id: 'browser-ext', alwaysOn: true },
   { id: 'todo' },
   { id: 'skills' },
   { id: 'bot-comm' },
@@ -189,6 +191,7 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   add(createShellPlugin(services));
   add(createRemoteToolsPlugin(services));
   add(createWebPlugin());
+  add(createBrowserExtPlugin(services));
   add(createTodoPlugin());
   add(createSkillsPlugin(services));
   add(createBotCommPlugin(services));

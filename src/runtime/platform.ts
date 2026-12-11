@@ -29,21 +29,19 @@ import { closeAllMcpClients, initMcp } from './mcp-manager.js';
 import type { ActivityFeed } from './activity-feed.js';
 import type { ApprovalInput, ApprovalsController, Decision, EvaluationInput } from './approvals.js';
 import type { CollabService, ReportToUserInput } from './collab-service.js';
-import { shareWorkspace as shareWorkspaceImpl } from './workspace-share.js';
-import type { WorkspaceShareInput, WorkspaceShareResult } from './workspace-share.js';
+import { shareWorkspace as shareWorkspaceImpl, type WorkspaceShareInput, type WorkspaceShareResult } from './workspace-share.js';
 import type { CompactionGate } from './compaction-gate.js';
 import type { ConversationService, ThreadSubscription } from './conversation-service.js';
-import type { EnvironmentsPool } from './environments-pool.js';
-import { EnvironmentsPool as EnvironmentsPoolImpl } from './environments-pool.js';
+import { EnvironmentsPool as EnvironmentsPoolImpl, type EnvironmentsPool } from './environments-pool.js';
 import { EventBus, type DmActivity } from './events.js';
 import { ExtensionHostService } from './extension-host.js';
 import { ExtensionAuthoringService } from './extension-authoring.js';
 import type { BackgroundJobService } from './background-jobs.js';
+import type { BrowserExtRelay } from './browser-ext-relay.js';
 import type { FollowUpService } from './followups.js';
 import { CardHoldService } from './card-hold.js';
 import { conversationIdOf, entryIdOf } from '../domain/conversation-id.js';
-import type { LiveStateView, PromptPreviewView, ThreadEntry, ThreadListener } from './live-view.js';
-import type { createLiveView } from './live-view.js';
+import type { LiveStateView, PromptPreviewView, ThreadEntry, ThreadListener, createLiveView } from './live-view.js';
 import type { createMigrations } from './migrations.js';
 import { ModelManager } from './models.js';
 import {
@@ -87,8 +85,7 @@ import type { SecretRequests } from './secret-requests.js';
 import type { PluginServices } from './services.js';
 import type { StopAll } from './stop-all.js';
 import { DecodeTimingStore } from './stream-timing.js';
-import type { ThreadQuery } from './thread-query.js';
-import { TOPIC_MAX_RECORDS, TRANSCRIPT_LIMIT } from './thread-query.js';
+import { TOPIC_MAX_RECORDS, TRANSCRIPT_LIMIT, type ThreadQuery } from './thread-query.js';
 import type { ThreadService } from './threads.js';
 import type { UploadsRetentionResult, UploadsService } from './uploads-service.js';
 import type { UsagePost } from './usage-post.js';
@@ -142,6 +139,7 @@ export class Platform {
   readonly webhooks: WebhookInboxService;
   readonly followUps: FollowUpService;
   readonly backgroundJobs: BackgroundJobService;
+  readonly browserExt: BrowserExtRelay;
   private readonly cardHold: CardHoldService;
   readonly extensionHost: ExtensionHostService;
   readonly extensionAuthoring: ExtensionAuthoringService;
@@ -273,6 +271,7 @@ export class Platform {
     this.secretRequests = c.secretRequests;
     this.followUps = c.followUps;
     this.backgroundJobs = c.backgroundJobs;
+    this.browserExt = c.browserExt;
     this.webhooks = c.webhooks;
     this.collab = c.collab;
     this.memoryService = c.memoryService;
@@ -470,6 +469,7 @@ export class Platform {
       secretRequests: this.secretRequests,
       followUps: this.followUps,
       backgroundJobs: this.backgroundJobs,
+      browserExt: this.browserExt,
       deferApproval: (input) => this.approvals.deferApproval(input),
       waitForApprovalDecision: (approvalId, opts) => this.approvals.waitForDecision(approvalId, opts),
       releaseApprovals: (conversationId) => this.approvals.releaseApprovals(conversationId),

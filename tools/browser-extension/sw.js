@@ -1,0 +1,724 @@
+// pi-bot 浏览器扩展 service worker：WebSocket 中继连接 + 页面原语执行。
+// 纯逻辑（URL 拼装、退避、快照序列化、密码过滤）在 lib/logic.js，页面内函数必须自包含
+// （经 scripting.executeScript 的 func 序列化进页面，不能引用本文件作用域）。
+importScripts('lib/logic.js');
+
+const L = globalThis.BrowserExtLogic;
+const SESSION_GROUP_KEY = 'pibot:groupId';
+const uidmapKey = (tabId) => `pibot:uidmap:${tabId}`;
+const consoleKey = (tabId) => `pibot:console:${tabId}`;
+
+// ------------------------------------------------------------------ page functions
+// 以下函数会被序列化进页面执行，禁止引用外层变量。
+
+function pibextImplicitRole(el) {
+  const t = el.tagName.toLowerCase();
+  if (t === 'button') return 'button';
+  if (t === 'a') return 'link';
+  if (t === 'select') return 'combobox';
+  if (t === 'textarea') return 'textbox';
+  if (t === 'summary') return 'button';
+  if (t === 'input') {
+    const ty = (el.getAttribute('type') || 'text').toLowerCase();
+    if (ty === 'checkbox') return 'checkbox';
+    if (ty === 'radio') return 'radio';
+    if (ty === 'button' || ty === 'submit' || ty === 'reset' || ty === 'image') return 'button';
+    if (ty === 'range') return 'slider';
+    if (ty === 'number') return 'spinbutton';
+    return 'textbox';
+  }
+  return '';
+}
+
+function pibextSegments(el) {
+  const segs = [];
+  let cur = el;
+  let depth = 0;
+  while (cur && cur.nodeType === 1 && depth < 10) {
+    const tag = cur.tagName.toLowerCase();
+    let nth = 1;
+    if (cur.parentElement) {
+      const sibs = Array.prototype.filter.call(cur.parentElement.children, (s) => s.tagName === cur.tagName);
+      nth = sibs.indexOf(cur) + 1;
+    }
+    segs.unshift({ tag, id: cur.id || '', nth });
+    if (cur.id) break;
+    cur = cur.parentElement;
+    depth += 1;
+  }
+  return segs;
+}
+
+function pibextLabelText(el) {
+  try {
+    if (el.labels && el.labels[0]) return el.labels[0].innerText || '';
+  } catch (e) {
+    // ignore
+  }
+  const labelledby = el.getAttribute && el.getAttribute('aria-labelledby');
+  if (labelledby) {
+    let t = '';
+    labelledby.split(/\s+/).forEach((id) => {
+      const n = document.getElementById(id);
+      if (n) t += `${n.innerText || ''} `;
+    });
+    return t;
+  }
+  return '';
+}
+
+function pibextSnapshotPage(opts) {
+  const maxElements = (opts && opts.maxElements) || 200;
+  const selector =
+    'a[href],button,input,select,textarea,summary,[role],[tabindex]:not([tabindex="-1"]),[contenteditable="true"]';
+  const nodes = document.querySelectorAll(selector);
+  const out = [];
+  let total = 0;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const el = nodes[i];
+    const tag = el.tagName.toLowerCase();
+    const type = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
+    if (type === 'password' || type === 'hidden') continue;
+    const rect = el.getBoundingClientRect();
+    if (!rect || (rect.width === 0 && rect.height === 0)) continue;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+    total += 1;
+    if (out.length >= maxElements) continue;
+    const inViewport =
+      rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
+    out.push({
+      tag,
+      type,
+      role: el.getAttribute('role') || pibextImplicitRole(el),
+      ariaLabel: el.getAttribute('aria-label') || '',
+      labelText: pibextLabelText(el),
+      text: tag === 'input' || tag === 'textarea' ? '' : (el.innerText || el.textContent || '').trim().slice(0, 200),
+      placeholder: el.getAttribute('placeholder') || '',
+      value: tag === 'input' || tag === 'textarea' ? String(el.value || '').slice(0, 80) : '',
+      disabled: el.disabled === true || el.getAttribute('aria-disabled') === 'true',
+      inViewport,
+      segments: pibextSegments(el),
+    });
+  }
+  return { elements: out, totalElements: total, truncated: total > out.length };
+}
+
+function pibextIsPassword(el) {
+  return el.tagName === 'INPUT' && (el.getAttribute('type') || '').toLowerCase() === 'password';
+}
+
+function pibextLocatePage(locator) {
+  let el = null;
+  try {
+    el = document.querySelector(locator.cssPath);
+  } catch (e) {
+    return { found: false, error: String(e) };
+  }
+  if (!el) return { found: false };
+  el.scrollIntoView({ block: 'center', inline: 'center' });
+  const r = el.getBoundingClientRect();
+  return {
+    found: true,
+    tag: el.tagName.toLowerCase(),
+    type: el.tagName === 'INPUT' ? (el.getAttribute('type') || 'text').toLowerCase() : '',
+    x: r.left + r.width / 2,
+    y: r.top + r.height / 2,
+    isPassword: pibextIsPassword(el),
+    valueLength: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? String(el.value || '').length : null,
+  };
+}
+
+function pibextFocusPage(locator) {
+  let el = null;
+  try {
+    el = document.querySelector(locator.cssPath);
+  } catch (e) {
+    return { found: false, error: String(e) };
+  }
+  if (!el) return { found: false };
+  const isPassword = pibextIsPassword(el);
+  if (!isPassword) {
+    el.focus();
+    try {
+      if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+        el.setSelectionRange(0, String(el.value || '').length);
+      } else if (el.isContentEditable) {
+        document.execCommand('selectAll', false, null);
+      }
+    } catch (e) {
+      // 有的元素不支持选区，聚焦成功就算填入前置完成
+    }
+  }
+  return {
+    found: true,
+    tag: el.tagName.toLowerCase(),
+    type: el.tagName === 'INPUT' ? (el.getAttribute('type') || 'text').toLowerCase() : '',
+    isPassword,
+  };
+}
+
+function pibextReadPage(arg) {
+  let target = null;
+  if (arg && arg.cssPath) {
+    try {
+      target = document.querySelector(arg.cssPath);
+    } catch (e) {
+      return { found: false, text: '' };
+    }
+    if (!target) return { found: false, text: '' };
+  }
+  if (target && pibextIsPassword(target)) return { found: true, isPassword: true, text: '' };
+  let text = '';
+  if (target) {
+    text = target.innerText || target.value || target.getAttribute('aria-label') || target.textContent || '';
+  } else {
+    text = document.body ? document.body.innerText || '' : '';
+  }
+  return { found: true, text: String(text) };
+}
+
+function pibextScrollPage(arg) {
+  if (arg && arg.cssPath) {
+    let el = null;
+    try {
+      el = document.querySelector(arg.cssPath);
+    } catch (e) {
+      return { found: false };
+    }
+    if (!el) return { found: false };
+    el.scrollIntoView({ block: 'center' });
+    return { found: true, mode: 'element' };
+  }
+  const amt = arg && typeof arg.amount === 'number' && arg.amount > 0 ? arg.amount : 600;
+  const dy = arg && arg.direction === 'up' ? -amt : amt;
+  window.scrollBy(0, dy);
+  return { found: true, mode: 'direction', dy };
+}
+
+function pibextSummaryPage() {
+  const text = document.body ? document.body.innerText || '' : '';
+  return { url: location.href, title: document.title, textLength: text.length, snippet: text.slice(0, 300) };
+}
+
+// ------------------------------------------------------------------ helpers
+
+function extError(code, message) {
+  const err = new Error(message);
+  err.extCode = code;
+  return err;
+}
+
+async function getGroupId() {
+  try {
+    const s = await chrome.storage.session.get(SESSION_GROUP_KEY);
+    const v = s[SESSION_GROUP_KEY];
+    return typeof v === 'number' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveTargetTab(params) {
+  const groupId = await getGroupId();
+  if (params && typeof params.tabId === 'number') {
+    const tab = await chrome.tabs.get(params.tabId);
+    if (groupId != null && tab.groupId !== groupId) {
+      throw extError('tab_not_in_group', `tabId ${params.tabId} 不在当前标签组里，请先在扩展弹窗接管该标签页。`);
+    }
+    return tab;
+  }
+  let tabs = groupId != null ? await chrome.tabs.query({ groupId }) : [];
+  if (!tabs.length) {
+    const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+    tabs = active ? [active] : [];
+  }
+  if (!tabs.length) {
+    throw extError('no_tab', '没有可用标签页：请先在扩展弹窗点「接管当前标签页」。');
+  }
+  return tabs.find((t) => t.active) || tabs[0];
+}
+
+async function runInPage(tabId, func, arg) {
+  let results;
+  try {
+    results = await chrome.scripting.executeScript({ target: { tabId }, func, args: [arg] });
+  } catch (e) {
+    throw extError('script_failed', `页面脚本执行失败（${e && e.message ? e.message : String(e)}）：该页面可能不允许扩展脚本注入（如浏览器商店页）。`);
+  }
+  return results && results[0] ? results[0].result : undefined;
+}
+
+async function getLocator(tabId, uid) {
+  if (!uid) throw extError('missing_uid', 'uid 必填：先取快照拿到元素 uid 再操作。');
+  const key = uidmapKey(tabId);
+  let stored;
+  try {
+    stored = (await chrome.storage.session.get(key))[key];
+  } catch {
+    stored = undefined;
+  }
+  const locator = stored && stored.uids ? stored.uids[uid] : undefined;
+  if (!locator) {
+    throw extError('stale_uid', `uid ${uid} 已失效或不存在（页面可能已导航），请重新取快照。`);
+  }
+  return locator;
+}
+
+async function attachDebugger(tabId) {
+  try {
+    await chrome.debugger.attach({ tabId }, '1.3');
+  } catch (e) {
+    const msg = e && e.message ? e.message : String(e);
+    if (!/already attached/i.test(msg)) {
+      throw extError('debugger_attach_failed', `无法接管调试通道（${msg}）。若浏览器弹出调试提示请点允许后重试。`);
+    }
+  }
+}
+
+async function detachDebugger(tabId) {
+  try {
+    await chrome.debugger.detach({ tabId });
+  } catch {
+    // ignore
+  }
+}
+
+async function dispatchClick(tabId, x, y) {
+  await attachDebugger(tabId);
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', {
+      type: 'mousePressed', x, y, button: 'left', clickCount: 1,
+    });
+    await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', {
+      type: 'mouseReleased', x, y, button: 'left', clickCount: 1,
+    });
+  } finally {
+    await detachDebugger(tabId);
+  }
+}
+
+async function insertText(tabId, text) {
+  await attachDebugger(tabId);
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Input.insertText', { text });
+  } finally {
+    await detachDebugger(tabId);
+  }
+}
+
+async function waitForChange(tabId, before, timeoutMs) {
+  const deadline = Date.now() + (timeoutMs || 2000);
+  let last = before;
+  for (;;) {
+    try {
+      last = await runInPage(tabId, pibextSummaryPage, null);
+    } catch {
+      break;
+    }
+    if (!last) break;
+    if (last.url !== before.url || last.snippet !== before.snippet || last.textLength !== before.textLength) break;
+    if (Date.now() >= deadline) break;
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  return last || before;
+}
+
+// ------------------------------------------------------------------ commands
+
+async function cmdSnapshot(params) {
+  const tab = await resolveTargetTab(params);
+  const raw = await runInPage(tab.id, pibextSnapshotPage, { maxElements: 200 });
+  const elements = [];
+  const uids = {};
+  let counter = 0;
+  for (const el of (raw && raw.elements) || []) {
+    if (L.isPasswordField(el)) continue;
+    counter += 1;
+    const uid = `e${counter}`;
+    uids[uid] = { cssPath: L.cssPathFromSegments(el.segments) };
+    elements.push(L.serializeSnapshotElement(el, uid));
+  }
+  try {
+    await chrome.storage.session.set({
+      [uidmapKey(tab.id)]: { uids, url: tab.url || '', savedAt: Date.now() },
+    });
+  } catch {
+    // session storage 不可用时命令仍返回快照，后续 uid 操作会提示失效
+  }
+  const groupId = await getGroupId();
+  let tabs = groupId != null ? await chrome.tabs.query({ groupId }) : [];
+  if (!tabs.length) tabs = [tab];
+  let consoleErrors = [];
+  try {
+    consoleErrors = (await chrome.storage.session.get(consoleKey(tab.id)))[consoleKey(tab.id)] || [];
+  } catch {
+    consoleErrors = [];
+  }
+  return {
+    url: tab.url || '',
+    title: tab.title || '',
+    currentTabId: tab.id,
+    tabs: tabs.map((t) => ({ tabId: t.id, url: t.url || '', title: t.title || '', active: t.active === true })),
+    elements,
+    totalElements: raw ? raw.totalElements : elements.length,
+    truncated: !!(raw && raw.truncated),
+    consoleErrors,
+  };
+}
+
+async function cmdClick(params) {
+  const tab = await resolveTargetTab(params);
+  const uid = params.uid;
+  const locator = await getLocator(tab.id, uid);
+  const before = await runInPage(tab.id, pibextSummaryPage, null);
+  const loc = await runInPage(tab.id, pibextLocatePage, locator);
+  if (!loc || !loc.found) {
+    throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
+  }
+  await dispatchClick(tab.id, loc.x, loc.y);
+  const after = await waitForChange(tab.id, before);
+  const urlChanged = after.url !== before.url;
+  const textChanged = after.snippet !== before.snippet || after.textLength !== before.textLength;
+  return {
+    uid,
+    changed: {
+      urlBefore: before.url,
+      urlAfter: after.url,
+      urlChanged,
+      textChanged,
+    },
+    newTextSnippet: textChanged ? String(after.snippet || '').slice(0, 300) : '',
+  };
+}
+
+async function cmdFill(params) {
+  const tab = await resolveTargetTab(params);
+  const uid = params.uid;
+  const locator = await getLocator(tab.id, uid);
+  const focused = await runInPage(tab.id, pibextFocusPage, locator);
+  if (!focused || !focused.found) {
+    throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
+  }
+  if (focused.isPassword) {
+    throw extError('password_refused', '目标是密码框，扩展拒绝填写。');
+  }
+  const text = typeof params.text === 'string' ? params.text : '';
+  await insertText(tab.id, text);
+  const after = await runInPage(tab.id, pibextLocatePage, locator);
+  return {
+    uid,
+    tag: focused.tag,
+    type: focused.type,
+    valueLength: after && typeof after.valueLength === 'number' ? after.valueLength : text.length,
+  };
+}
+
+async function cmdRead(params) {
+  const tab = await resolveTargetTab(params);
+  let arg = {};
+  if (params.uid) arg = await getLocator(tab.id, params.uid);
+  const res = await runInPage(tab.id, pibextReadPage, arg);
+  if (!res || !res.found) {
+    throw extError('stale_uid', '要读的元素在当前页面找不到（可能已变更），请重新取快照。');
+  }
+  if (res.isPassword) {
+    throw extError('password_refused', '密码框内容不读出。');
+  }
+  const clipped = L.truncateText(typeof res.text === 'string' ? res.text : '', 20000);
+  return { text: clipped.text, truncated: clipped.truncated, url: tab.url || '' };
+}
+
+async function cmdScroll(params) {
+  const tab = await resolveTargetTab(params);
+  if (params.uid) {
+    const locator = await getLocator(tab.id, params.uid);
+    const res = await runInPage(tab.id, pibextScrollPage, locator);
+    if (!res || !res.found) {
+      throw extError('stale_uid', `元素 ${params.uid} 在当前页面找不到（可能已变更），请重新取快照。`);
+    }
+    return { message: `已把元素 ${params.uid} 滚动到视口中央。` };
+  }
+  const direction = params.direction === 'up' ? 'up' : 'down';
+  const amount = typeof params.amount === 'number' && params.amount > 0 ? params.amount : 600;
+  await runInPage(tab.id, pibextScrollPage, { direction, amount });
+  return { message: `已向${direction === 'up' ? '上' : '下'}滚动 ${amount} 像素。` };
+}
+
+function waitTabComplete(tabId, timeoutMs) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      resolve(v);
+    };
+    const onUpdated = (id, changeInfo) => {
+      if (id === tabId && changeInfo.status === 'complete') finish(true);
+    };
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    setTimeout(() => finish(false), timeoutMs);
+    chrome.tabs.get(tabId)
+      .then((tab) => {
+        if (tab && tab.status === 'complete') finish(true);
+      })
+      .catch(() => finish(false));
+  });
+}
+
+async function cmdNavigate(params) {
+  const tab = await resolveTargetTab(params);
+  const url = typeof params.url === 'string' ? params.url.trim() : '';
+  if (!L.isSupportedUrl(url)) {
+    throw extError('bad_url', `只支持 http/https 地址（${url || '空'}）。`);
+  }
+  const before = tab.url || '';
+  await chrome.tabs.update(tab.id, { url });
+  await waitTabComplete(tab.id, 10000);
+  try {
+    await chrome.storage.session.remove(uidmapKey(tab.id));
+  } catch {
+    // ignore
+  }
+  const afterTab = await chrome.tabs.get(tab.id).catch(() => null);
+  return { urlBefore: before, urlAfter: afterTab && afterTab.url ? afterTab.url : url };
+}
+
+async function cmdScreenshot(params) {
+  const tab = await resolveTargetTab(params);
+  await attachDebugger(tab.id);
+  let data;
+  try {
+    const res = await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.captureScreenshot', {
+      format: 'png',
+      fromSurface: true,
+    });
+    data = res && res.data;
+  } finally {
+    await detachDebugger(tab.id);
+  }
+  if (!data) throw extError('screenshot_failed', '截图没有返回数据。');
+  return { data, mimeType: 'image/png' };
+}
+
+async function handleCommand(cmd) {
+  const params = cmd.params || {};
+  switch (cmd.tool) {
+    case 'snapshot': return cmdSnapshot(params);
+    case 'click': return cmdClick(params);
+    case 'fill': return cmdFill(params);
+    case 'read': return cmdRead(params);
+    case 'scroll': return cmdScroll(params);
+    case 'navigate': return cmdNavigate(params);
+    case 'screenshot': return cmdScreenshot(params);
+    default: throw extError('unknown_tool', `未知命令：${cmd.tool}`);
+  }
+}
+
+// ------------------------------------------------------------------ connection
+
+let ws = null;
+let reconnectTimer = null;
+let reconnectAttempt = 0;
+let manualDisconnect = false;
+let confirmedBotId = '';
+
+async function readSettings() {
+  const s = await chrome.storage.local.get(['pibot:wsUrl', 'pibot:token', 'pibot:botId']);
+  return {
+    wsUrl: typeof s['pibot:wsUrl'] === 'string' ? s['pibot:wsUrl'] : '',
+    token: typeof s['pibot:token'] === 'string' ? s['pibot:token'] : '',
+    botId: typeof s['pibot:botId'] === 'string' ? s['pibot:botId'] : '',
+  };
+}
+
+function scheduleReconnect() {
+  if (manualDisconnect) return;
+  if (reconnectTimer) return;
+  const delay = L.backoffDelay(reconnectAttempt, 1000, 30000);
+  reconnectAttempt += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    ensureConnection();
+  }, delay);
+}
+
+function sendWs(payload) {
+  if (ws && ws.readyState === 1) {
+    try {
+      ws.send(JSON.stringify(payload));
+    } catch {
+      // ignore：close 事件会触发重连
+    }
+  }
+}
+
+function onWsMessage(ev) {
+  let msg;
+  try {
+    msg = JSON.parse(String(ev.data));
+  } catch {
+    return;
+  }
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.kind === 'welcome') {
+    confirmedBotId = typeof msg.botId === 'string' ? msg.botId : '';
+    return;
+  }
+  if (msg.kind !== 'command' || typeof msg.id !== 'string') return;
+  handleCommand(msg)
+    .then((result) => sendWs({ kind: 'result', id: msg.id, ok: true, result }))
+    .catch((e) =>
+      sendWs({
+        kind: 'result',
+        id: msg.id,
+        ok: false,
+        error: { code: (e && e.extCode) || 'error', message: e && e.message ? e.message : String(e) },
+      }),
+    );
+}
+
+function ensureConnection() {
+  if (manualDisconnect) return;
+  if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
+  readSettings()
+    .then(({ wsUrl, token, botId }) => {
+      if (manualDisconnect) return;
+      if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
+      if (!wsUrl || !token) return;
+      let url;
+      try {
+        url = L.buildWsUrl(wsUrl, token, botId || undefined);
+      } catch {
+        scheduleReconnect();
+        return;
+      }
+      let sock;
+      try {
+        sock = new WebSocket(url);
+      } catch {
+        scheduleReconnect();
+        return;
+      }
+      ws = sock;
+      sock.onopen = () => {
+        reconnectAttempt = 0;
+      };
+      sock.onmessage = onWsMessage;
+      sock.onclose = () => {
+        if (ws === sock) ws = null;
+        scheduleReconnect();
+      };
+      sock.onerror = () => {
+        try {
+          sock.close();
+        } catch {
+          // ignore
+        }
+      };
+    })
+    .catch(() => scheduleReconnect());
+}
+
+// ------------------------------------------------------------------ takeover + lifecycle
+
+async function takeoverActiveTab() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab) throw new Error('找不到当前活跃标签页。');
+  let groupId = null;
+  const existing = await getGroupId();
+  if (existing != null) {
+    try {
+      const g = await chrome.tabGroups.get(existing);
+      if (g && g.windowId === tab.windowId) {
+        groupId = await chrome.tabs.group({ tabIds: [tab.id], groupId: existing });
+      }
+    } catch {
+      groupId = null;
+    }
+  }
+  if (groupId == null) {
+    groupId = await chrome.tabs.group({ createProperties: { windowId: tab.windowId }, tabIds: [tab.id] });
+  }
+  try {
+    await chrome.tabGroups.update(groupId, { title: 'pi-bot', color: 'blue', collapsed: false });
+  } catch {
+    // ignore
+  }
+  await chrome.storage.session.set({ [SESSION_GROUP_KEY]: groupId });
+  return { tabId: tab.id, groupId, url: tab.url || '', title: tab.title || '' };
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || typeof msg !== 'object') return undefined;
+  if (msg.type === 'pibext:console' && sender.tab && typeof sender.tab.id === 'number') {
+    const key = consoleKey(sender.tab.id);
+    chrome.storage.session
+      .get(key)
+      .then((s) => chrome.storage.session.set({ [key]: L.pushConsoleError(s[key] || [], msg.entry || {}, 50) }))
+      .catch(() => {});
+    return undefined;
+  }
+  if (msg.type === 'pibot:status') {
+    sendResponse({
+      connected: !!ws && ws.readyState === 1,
+      connecting: !!ws && ws.readyState === 0,
+      botId: confirmedBotId || '',
+      manualDisconnect,
+    });
+    return undefined;
+  }
+  if (msg.type === 'pibot:connect') {
+    manualDisconnect = false;
+    ensureConnection();
+    sendResponse({ ok: true });
+    return undefined;
+  }
+  if (msg.type === 'pibot:disconnect') {
+    manualDisconnect = true;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (ws) {
+      const sock = ws;
+      ws = null;
+      try {
+        sock.close();
+      } catch {
+        // ignore
+      }
+    }
+    sendResponse({ ok: true });
+    return undefined;
+  }
+  if (msg.type === 'pibot:takeover') {
+    takeoverActiveTab()
+      .then((r) => sendResponse({ ok: true, ...r }))
+      .catch((e) => sendResponse({ ok: false, error: e && e.message ? e.message : String(e) }));
+    return true;
+  }
+  return undefined;
+});
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.alarms.create('pibot:keepalive', { periodInMinutes: 0.5 });
+  ensureConnection();
+});
+chrome.runtime.onStartup.addListener(() => ensureConnection());
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === 'pibot:keepalive') ensureConnection();
+});
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.url) {
+    chrome.storage.session.remove(uidmapKey(tabId)).catch(() => {});
+  }
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  chrome.storage.session
+    .remove([uidmapKey(tabId), consoleKey(tabId)])
+    .catch(() => {});
+});
+
+ensureConnection();

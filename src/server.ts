@@ -29,6 +29,7 @@ import { registerApprovals } from './routes/approvals.js';
 import { authGuard, isAuthEnabled, registerAuth } from './routes/auth.js';
 import { registerAudit } from './routes/audit.js';
 import { registerBotTransfer } from './routes/bot-transfer.js';
+import { registerBrowserExt } from './routes/browser-ext.js';
 import { registerBots } from './routes/bots.js';
 import { attachDesktopWebSocket, registerDesktop, type DesktopWebSocketHandle } from './routes/desktop.js';
 import { registerEditor } from './routes/editor.js';
@@ -410,6 +411,9 @@ registerExtensions(app, platform);
 const desktopService = new DesktopService();
 registerDesktop(app, desktopService);
 
+// 浏览器扩展：配对 token 铸造 / 状态查询（HTTP 面）；WS 中继在 listen 后 attach 到同一台 http server。
+registerBrowserExt(app, { relay: platform.browserExt, store: platform.store });
+
 // /api/security 属于设置屏，随 registerSettings 注册（src/routes/settings.ts）
 
 // --------------------------------------------------------------------- SSE
@@ -688,6 +692,7 @@ assertPrompts();
 
 const port = DEFAULTS.port;
 let desktopWs: DesktopWebSocketHandle | undefined;
+let browserExtWsClose: (() => Promise<void>) | undefined;
 // In-process tests import this module and drive `app.request()` directly; listening would try to bind the
 // live instance's port. Production never sets this.
 if (!process.env.PI_BOT_NO_SERVE) {
@@ -724,6 +729,7 @@ if (!process.env.PI_BOT_NO_SERVE) {
     allowedHosts: extraAllowedHosts,
     allowedOrigins,
   });
+  browserExtWsClose = platform.browserExt.attach(httpServer);
 }
 
 export { app, platform, maintenance, desktopService };
@@ -734,6 +740,7 @@ const shutdown = async (signal: string) => {
   staleWork.stop();
   alarmAudit.stop();
   await desktopWs?.close();
+  await browserExtWsClose?.();
   await desktopService.stop();
   await platform.stop();
   process.exit(0);
@@ -751,6 +758,7 @@ installCrashHandlers({
     staleWork.stop();
     alarmAudit.stop();
     await desktopWs?.close();
+    await browserExtWsClose?.();
     await desktopService.stop();
     await platform.stop();
   },

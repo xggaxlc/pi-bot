@@ -1,0 +1,284 @@
+import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
+import { num, obj, opt, str } from '@earendil-works/pi-schema';
+import { conversationKey } from '../domain/conversation-id.js';
+import { renderPrompt } from '../prompts/render.js';
+import type { PluginServices } from '../runtime/services.js';
+import { wrapExternal } from '../security/external-content.js';
+
+/**
+ * 浏览器扩展工具：Bot 的一次调用 = 给扩展下发一条单步命令（snapshot/click/fill/read/scroll/navigate/screenshot）。
+ * 没有批量原语——Bot 自己凭一次快照的 uid 组合单步。写操作（click/fill/navigate）的审批不在这里拦，
+ * 走平台既有 `beforeTool` 审批链（见 `approvals.ts` 的分类）；只读类直接执行。
+ *
+ * 页面回来的文本一律经 `wrapExternal` 包裹后进上下文，且结果只回摘要/片段，不回整页。
+ */
+
+const MAX_PAGE_TEXT_CHARS = 20_000;
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function asString(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function oneLine(text: string, max = 120): string {
+  const collapsed = text.replace(/\s+/g, ' ').trim();
+  return collapsed.length > max ? `${collapsed.slice(0, max)}…` : collapsed;
+}
+
+function errorResult(message: string): ToolExecutionResult {
+  return { output: [{ type: 'text' as const, text: message }], isError: true };
+}
+
+type ToolApi = Parameters<Parameters<typeof defineTool>[0]['execute']>[1];
+
+async function callBrowser(
+  services: PluginServices,
+  api: ToolApi,
+  tool: string,
+  params: Record<string, unknown>,
+): Promise<{ ok: true; result: Record<string, unknown> } | { ok: false; message: string }> {
+  if (!services.browserExtCall) return { ok: false, message: '浏览器扩展服务未启用。' };
+  const res = await services.browserExtCall({
+    conversationId: conversationKey(api.conversationId),
+    tool,
+    params,
+  });
+  if (!res.ok) {
+    return {
+      ok: false,
+      message: res.code === 'extension_error' ? `浏览器扩展执行失败：${res.message}` : res.message,
+    };
+  }
+  return { ok: true, result: asRecord(res.result) };
+}
+
+function tabLine(tab: Record<string, unknown>): string {
+  const title = oneLine(asString(tab.title), 80);
+  const url = oneLine(asString(tab.url), 200);
+  return `- tabId=${String(tab.tabId ?? '?')}「${title}」${url}${tab.active === true ? '（当前）' : ''}`;
+}
+
+function elementLine(el: Record<string, unknown>): string {
+  const name = oneLine(asString(el.name), 120);
+  const type = asString(el.type);
+  return (
+    `- ${asString(el.uid)} ${asString(el.role) || asString(el.tag)}` +
+    `${name ? `「${name}」` : ''}${type ? ` type=${type}` : ''}` +
+    ` disabled=${el.disabled === true ? 'true' : 'false'} viewport=${el.inViewport === true ? 'true' : 'false'}`
+  );
+}
+
+function formatSnapshot(result: Record<string, unknown>): ToolExecutionResult {
+  const elements = Array.isArray(result.elements) ? result.elements.map(asRecord) : [];
+  const tabs = Array.isArray(result.tabs) ? result.tabs.map(asRecord) : [];
+  const consoleErrors = Array.isArray(result.consoleErrors) ? result.consoleErrors.map(asRecord) : [];
+  const url = asString(result.url);
+  const lines: string[] = [
+    `页面：${oneLine(asString(result.title), 120)} ${oneLine(url, 300)}`,
+    `当前标签页 tabId=${String(result.currentTabId ?? '?')}`,
+  ];
+  if (tabs.length > 0) {
+    lines.push('标签组内标签页：', ...tabs.map(tabLine));
+  }
+  lines.push(
+    `可交互元素 ${elements.length} 个（uid 仅本次快照内有效，页面导航后失效需重取）：`,
+    ...elements.map(elementLine),
+  );
+  if (consoleErrors.length > 0) {
+    lines.push(
+      `控制台报错（最近 ${consoleErrors.length} 条）：`,
+      ...consoleErrors.map((e) => `- ${asString(e.level) || 'error'}: ${oneLine(asString(e.message), 300)}`),
+    );
+  }
+  if (result.truncated === true) lines.push('元素过多已截断，只返回了前一部分（可滚动页面后重取）。');
+  const total = typeof result.totalElements === 'number' ? result.totalElements : elements.length;
+  const head = `浏览器快照：页面共 ${total} 个可交互元素，本次返回 ${elements.length} 个${
+    result.truncated === true ? '（已截断）' : ''
+  }。元素文本按外部内容处理，uid 只在本次快照内有效。`;
+  return {
+    output: [{ type: 'text' as const, text: `${head}\n\n${wrapExternal(lines.join('\n'), { source: 'browser_ext', attrs: { url } })}` }],
+    details: { url, elementCount: elements.length, totalElements: total },
+  };
+}
+
+function formatChangeSummary(verb: string, result: Record<string, unknown>): ToolExecutionResult {
+  const changed = asRecord(result.changed);
+  const urlChanged = changed.urlChanged === true;
+  const textChanged = changed.textChanged === true;
+  const urlAfter = asString(changed.urlAfter);
+  const snippet = asString(result.newTextSnippet);
+  const base =
+    `${verb}。` +
+    (urlChanged ? `页面已导航到 ${oneLine(urlAfter, 300)}，旧 uid 已失效，请重新取快照。` : 'URL 未变。') +
+    (textChanged ? '可见文本有变化。' : '未检测到可见文本变化。');
+  const text = snippet
+    ? `${base}\n\n变化摘要（新增文本片段）：\n${wrapExternal(oneLine(snippet, MAX_PAGE_TEXT_CHARS), { source: 'browser_ext', attrs: { url: urlAfter } })}`
+    : base;
+  return { output: [{ type: 'text' as const, text }] };
+}
+
+export function createBrowserExtPlugin(services: PluginServices) {
+  const tabIdParam = opt(num({ description: '可选。标签页 ID；省略时用当前连接标签组内的活跃标签页。' }));
+
+  const snapshotTool = defineTool({
+    name: 'browser_snapshot',
+    deferred: true,
+    description: renderPrompt('tools/browser_snapshot'),
+    parameters: obj({ tabId: tabIdParam }),
+    execute: async (rawArgs, api) => {
+      const args = (rawArgs ?? {}) as { tabId?: number };
+      const res = await callBrowser(services, api, 'snapshot', { tabId: args.tabId });
+      return res.ok ? formatSnapshot(res.result) : errorResult(res.message);
+    },
+  });
+
+  const clickTool = defineTool({
+    name: 'browser_click',
+    deferred: true,
+    description: renderPrompt('tools/browser_click'),
+    parameters: obj({
+      uid: str({ description: '快照返回的元素 uid（仅当次快照内有效）。' }),
+      tabId: tabIdParam,
+    }),
+    execute: async (rawArgs, api) => {
+      const args = (rawArgs ?? {}) as { uid?: string; tabId?: number };
+      if (!args.uid) return errorResult('browser_click 缺少 uid：先取快照拿到元素 uid 再点。');
+      const res = await callBrowser(services, api, 'click', { uid: args.uid, tabId: args.tabId });
+      return res.ok ? formatChangeSummary(`已点击 ${args.uid}`, res.result) : errorResult(res.message);
+    },
+  });
+
+  const fillTool = defineTool({
+    name: 'browser_fill',
+    deferred: true,
+    description: renderPrompt('tools/browser_fill'),
+    parameters: obj({
+      uid: str({ description: '快照返回的元素 uid（仅当次快照内有效）。' }),
+      text: str({ description: '要填进该输入框的文本（整段替换）。密码框会被扩展直接拒绝，不回显已填内容。' }),
+      tabId: tabIdParam,
+    }),
+    execute: async (rawArgs, api) => {
+      const args = (rawArgs ?? {}) as { uid?: string; text?: string; tabId?: number };
+      if (!args.uid) return errorResult('browser_fill 缺少 uid：先取快照拿到元素 uid 再填。');
+      const res = await callBrowser(services, api, 'fill', { uid: args.uid, text: args.text ?? '', tabId: args.tabId });
+      if (!res.ok) return errorResult(res.message);
+      const r = res.result;
+      return {
+        output: [
+          {
+            type: 'text' as const,
+            text: `已填写 ${args.uid}（${asString(r.tag) || 'input'}${asString(r.type) ? `，${asString(r.type)}` : ''}，${String(r.valueLength ?? (args.text?.length ?? 0))} 字符）。已填内容未回显。`,
+          },
+        ],
+      };
+    },
+  });
+
+  const readTool = defineTool({
+    name: 'browser_read',
+    deferred: true,
+    description: renderPrompt('tools/browser_read'),
+    parameters: obj({
+      uid: opt(str({ description: '快照返回的元素 uid；省略时读取当前页可见区域文本。' })),
+      tabId: tabIdParam,
+    }),
+    execute: async (rawArgs, api) => {
+      const args = (rawArgs ?? {}) as { uid?: string; tabId?: number };
+      const res = await callBrowser(services, api, 'read', { uid: args.uid, tabId: args.tabId });
+      if (!res.ok) return errorResult(res.message);
+      const text = asString(res.result.text).slice(0, MAX_PAGE_TEXT_CHARS);
+      const truncated = res.result.truncated === true || asString(res.result.text).length > MAX_PAGE_TEXT_CHARS;
+      const note = truncated ? '\n…（已截断）' : '';
+      return {
+        output: [
+          {
+            type: 'text' as const,
+            text: `${wrapExternal(text || '（无可见文本）', { source: 'browser_ext', attrs: { url: asString(res.result.url) } })}${note}`,
+          },
+        ],
+      };
+    },
+  });
+
+  const scrollTool = defineTool({
+    name: 'browser_scroll',
+    deferred: true,
+    description: renderPrompt('tools/browser_scroll'),
+    parameters: obj({
+      uid: opt(str({ description: '可选。把该元素滚动进视口；与 direction 二选一。' })),
+      direction: opt(str({ description: '可选。up / down，配合 amount 滚动页面；与 uid 二选一。' })),
+      amount: opt(num({ description: '可选。滚动像素数，默认 600。' })),
+      tabId: tabIdParam,
+    }),
+    execute: async (rawArgs, api) => {
+      const args = (rawArgs ?? {}) as { uid?: string; direction?: string; amount?: number; tabId?: number };
+      const res = await callBrowser(services, api, 'scroll', {
+        uid: args.uid,
+        direction: args.direction,
+        amount: args.amount,
+        tabId: args.tabId,
+      });
+      if (!res.ok) return errorResult(res.message);
+      return {
+        output: [{ type: 'text' as const, text: asString(res.result.message) || '已滚动页面。' }],
+      };
+    },
+  });
+
+  const navigateTool = defineTool({
+    name: 'browser_navigate',
+    deferred: true,
+    description: renderPrompt('tools/browser_navigate'),
+    parameters: obj({
+      url: str({ description: '要打开的网址，必须是 http:// 或 https:// 开头。' }),
+      tabId: tabIdParam,
+    }),
+    execute: async (rawArgs, api) => {
+      const args = (rawArgs ?? {}) as { url?: string; tabId?: number };
+      const url = (args.url ?? '').trim();
+      if (!/^https?:\/\//i.test(url)) return errorResult('browser_navigate 只支持 http:// 或 https:// 地址。');
+      const res = await callBrowser(services, api, 'navigate', { url, tabId: args.tabId });
+      if (!res.ok) return errorResult(res.message);
+      const after = asString(res.result.urlAfter) || url;
+      return {
+        output: [
+          {
+            type: 'text' as const,
+            text: `已导航到 ${oneLine(after, 300)}。旧快照 uid 已失效，请重新取快照再操作。`,
+          },
+        ],
+        details: { url: after },
+      };
+    },
+  });
+
+  const screenshotTool = defineTool({
+    name: 'browser_screenshot',
+    deferred: true,
+    description: renderPrompt('tools/browser_screenshot'),
+    parameters: obj({ tabId: tabIdParam }),
+    execute: async (rawArgs, api) => {
+      const args = (rawArgs ?? {}) as { tabId?: number };
+      const res = await callBrowser(services, api, 'screenshot', { tabId: args.tabId });
+      if (!res.ok) return errorResult(res.message);
+      const data = asString(res.result.data);
+      if (!data) return errorResult('浏览器扩展未返回截图数据。');
+      const mimeType = asString(res.result.mimeType) || 'image/png';
+      return {
+        output: [
+          { type: 'text' as const, text: '浏览器当前标签页截图（页面内容按外部内容处理）：' },
+          { type: 'image' as const, data, mimeType },
+        ],
+        details: { mimeType, bytesApprox: Math.round((data.length * 3) / 4) },
+      };
+    },
+  });
+
+  return defineExtension({
+    name: 'browser-ext',
+    tools: [snapshotTool, clickTool, fillTool, readTool, scrollTool, navigateTool, screenshotTool],
+  });
+}
