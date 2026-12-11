@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, Copy, Download } from 'lucide-react';
 import { api } from '../../lib/api/client';
 import { useI18n } from '../../lib/i18n';
+import { copyText } from '../../lib/clipboard';
 
 interface PackageInfo {
   version: string;
@@ -23,6 +24,7 @@ export function BrowserExtensionPackageCard() {
   const [packageInfo, setPackageInfo] = useState<PackageInfo | undefined>(undefined);
   const [packageError, setPackageError] = useState('');
   const [copiedPath, setCopiedPath] = useState(false);
+  const [copyFailedPath, setCopyFailedPath] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -45,13 +47,14 @@ export function BrowserExtensionPackageCard() {
   const copyLocalPath = useCallback(async () => {
     const localPath = packageInfo?.localPath;
     if (!localPath) return;
-    try {
-      await navigator.clipboard.writeText(localPath);
-      setCopiedPath(true);
-      window.setTimeout(() => setCopiedPath(false), 1500);
-    } catch {
+    // 统一走 `lib/clipboard`：非安全上下文也能复制；失败显示「复制失败」而不是静默。
+    const ok = await copyText(localPath);
+    setCopiedPath(ok);
+    setCopyFailedPath(!ok);
+    window.setTimeout(() => {
       setCopiedPath(false);
-    }
+      setCopyFailedPath(false);
+    }, ok ? 1500 : 2200);
   }, [packageInfo?.localPath]);
 
   return (
@@ -81,11 +84,21 @@ export function BrowserExtensionPackageCard() {
             type="button"
             onClick={() => void copyLocalPath()}
             className={btnClass}
-            title={packageInfo.localPath}
+            title={copyFailedPath ? t('common.copyFailedHint') : packageInfo.localPath}
             data-testid="browser-extension-copy-path"
           >
-            {copiedPath ? <CheckCircle2 className="size-3.5 inline mr-1" /> : <Copy className="size-3.5 inline mr-1" />}
-            {copiedPath ? t('settings.browser.copied') : t('settings.browser.copyLocalPath')}
+            {copiedPath ? (
+              <CheckCircle2 className="size-3.5 inline mr-1" />
+            ) : copyFailedPath ? (
+              <AlertCircle className="size-3.5 inline mr-1 text-rose-600 dark:text-rose-400" />
+            ) : (
+              <Copy className="size-3.5 inline mr-1" />
+            )}
+            {copiedPath
+              ? t('settings.browser.copied')
+              : copyFailedPath
+                ? t('common.copyFailed')
+                : t('settings.browser.copyLocalPath')}
           </button>
         )}
       </div>

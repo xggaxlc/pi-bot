@@ -13,6 +13,8 @@ export const enCommon = {
   'common.retry': 'Retry',
   'common.copy': 'Copy',
   'common.copied': 'Copied',
+  'common.copyFailed': 'Copy failed',
+  'common.copyFailedHint': 'The browser blocked clipboard access — select the text and copy it manually',
   'common.loading': 'Loading…',
   'common.unknownError': 'Unknown error',
   'common.auto': 'Auto',

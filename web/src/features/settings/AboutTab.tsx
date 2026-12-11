@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { mergeChangelogForDisplay } from '../../../../src/contracts/changelog.js';
 import { PiBotLogo } from '../../components/PiBotLogo';
+import { copyText } from '../../lib/clipboard';
 import { StaleWorkNotice } from './StaleWorkNotice';
 import { ChangelogDialog } from './about/ChangelogDialog';
 import { SystemVersionGrid } from './about/SystemVersionGrid';
@@ -80,6 +81,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copyFailedKey, setCopyFailedKey] = useState<string | null>(null);
 
   // Upgrade state
   const { t } = useI18n();
@@ -168,37 +170,18 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
     };
   }, []);
 
+  /**
+   * 复制提交号 / 数据目录。写入统一走 `lib/clipboard` 的 `copyText`：
+   * 局域网 http（非安全上下文）也能成功，且失败会如实回 `false`（这里再显示一次「复制失败」）。
+   */
   const copyToClipboard = async (text: string, key: string) => {
-    let copied = false;
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      try {
-        await navigator.clipboard.writeText(text);
-        copied = true;
-      } catch {
-        // Fallback to execCommand below
-      }
-    }
-    if (!copied && typeof document !== 'undefined') {
-      try {
-        const textarea = document.createElement('textarea');
-        textarea.value = text;
-        textarea.style.position = 'fixed';
-        textarea.style.opacity = '0';
-        textarea.style.pointerEvents = 'none';
-        document.body.appendChild(textarea);
-        textarea.select();
-        copied = document.execCommand('copy');
-        document.body.removeChild(textarea);
-      } catch {
-        // Ignore fallback failure
-      }
-    }
-    if (copied) {
-      setCopiedKey(key);
-      setTimeout(() => {
-        setCopiedKey((curr) => (curr === key ? null : curr));
-      }, 1800);
-    }
+    const ok = await copyText(text);
+    setCopiedKey(ok ? key : null);
+    setCopyFailedKey(ok ? null : key);
+    setTimeout(() => {
+      setCopiedKey((curr) => (curr === key ? null : curr));
+      setCopyFailedKey((curr) => (curr === key ? null : curr));
+    }, ok ? 1800 : 2200);
   };
 
   const handleStartUpgrade = async (target: 'latest' | 'master' | `v${string}` = 'latest') => {
@@ -513,6 +496,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
       <SystemVersionGrid
         versionInfo={versionInfo}
         copiedKey={copiedKey}
+        failedKey={copyFailedKey}
         onCopy={(text, key) => void copyToClipboard(text, key)}
       />
 

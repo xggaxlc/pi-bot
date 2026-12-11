@@ -15,6 +15,8 @@ export const zhHansCommon: Record<keyof typeof enCommon, string> = {
   'common.retry': '重试',
   'common.copy': '复制',
   'common.copied': '已复制',
+  'common.copyFailed': '复制失败',
+  'common.copyFailedHint': '浏览器没让写剪贴板，请手动选中上面的内容复制',
   'common.loading': '加载中…',
   'common.unknownError': '未知错误',
   'common.auto': '自动',

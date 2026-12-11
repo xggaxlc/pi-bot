@@ -5,7 +5,7 @@ import { cn } from '../../../lib/utils';
 import type { BackgroundJobView } from '../../../types';
 import { DialogShell } from '../../../ui/DialogShell';
 import { bgJobAcpSessionId, bgJobIsAcp, bgJobKind, bgJobLogTitle, bgJobStatusMeta, BgJobKindIcon, formatBgJobBytes, formatBgJobElapsed } from './BackgroundJobsPanel';
-import { ToolInputSection, useCopyFeedback } from '../ToolInvocationPanel';
+import { ToolInputSection, copyFeedbackState, useCopyFeedback } from '../ToolInvocationPanel';
 import { useI18n } from '../../../lib/i18n';
 
 export interface BackgroundJobLogModalProps {
@@ -35,14 +35,15 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
   const [stopping, setStopping] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [stopError, setStopError] = useState<string | null>(null);
-  const [sessionCopied, setSessionCopied] = useState(false);
   const [followTail, setFollowTail] = useState(true);
   const { t } = useI18n();
-  const { copiedKey, copyText } = useCopyFeedback();
+  const { copiedKey, failedKey, copyText } = useCopyFeedback();
+  const commandCopyState = copyFeedbackState(copiedKey, failedKey, 'command');
+  const sessionCopyState = copyFeedbackState(copiedKey, failedKey, 'session');
+  const outputCopyState = copyFeedbackState(copiedKey, failedKey, 'output');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const logBoxRef = useRef<HTMLPreElement | null>(null);
   const requestSeqRef = useRef(0);
-  const sessionCopyTimerRef = useRef<number | null>(null);
   const openRef = useRef(open);
   openRef.current = open;
 
@@ -59,22 +60,7 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
     setStopError(null);
     setStopping(false);
     setLoading(false);
-    setSessionCopied(false);
-    if (sessionCopyTimerRef.current !== null) {
-      window.clearTimeout(sessionCopyTimerRef.current);
-      sessionCopyTimerRef.current = null;
-    }
   }, [open, job?.id, conversationId]);
-
-  useEffect(
-    () => () => {
-      if (sessionCopyTimerRef.current !== null) {
-        window.clearTimeout(sessionCopyTimerRef.current);
-        sessionCopyTimerRef.current = null;
-      }
-    },
-    [],
-  );
 
   const effectiveJob = (liveJob && job && liveJob.id === job.id ? liveJob : null) ?? job;
   const isRunning = effectiveJob?.status === 'running';
@@ -164,21 +150,8 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
   /** 显示与复制用同一份文本：content 未到时退回 tailPreview，避免「看得到却复制不了」。 */
   const logText = content || effectiveJob?.tailPreview || '';
 
-  const handleCopySession = async () => {
-    if (!acpSessionId) return;
-    try {
-      await navigator.clipboard.writeText(acpSessionId);
-      setSessionCopied(true);
-      if (sessionCopyTimerRef.current !== null) {
-        window.clearTimeout(sessionCopyTimerRef.current);
-      }
-      sessionCopyTimerRef.current = window.setTimeout(() => {
-        sessionCopyTimerRef.current = null;
-        setSessionCopied(false);
-      }, 1800);
-    } catch {
-      // ignore clipboard errors
-    }
+  const handleCopySession = () => {
+    copyText(acpSessionId, 'session');
   };
 
   return (
@@ -247,14 +220,21 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
                   <button
                     type="button"
                     onClick={() => copyText(effectiveJob.command, 'command')}
+                    title={commandCopyState === 'failed' ? t('common.copyFailedHint') : undefined}
                     className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                   >
-                    {copiedKey === 'command' ? (
+                    {commandCopyState === 'copied' ? (
                       <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                    ) : (
+                    ) : commandCopyState === 'failed' ? null : (
                       <Copy className="w-3 h-3" />
                     )}
-                    <span>{copiedKey === 'command' ? t('chat.copy.copied') : t('chat.toolPanel.copyCmd')}</span>
+                    <span>
+                      {commandCopyState === 'copied'
+                        ? t('chat.copy.copied')
+                        : commandCopyState === 'failed'
+                          ? t('common.copyFailed')
+                          : t('chat.toolPanel.copyCmd')}
+                    </span>
                   </button>
                 </div>
                 <pre className="m-0 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 font-mono text-[11px] leading-[1.55] text-[var(--text-primary)] whitespace-pre-wrap [overflow-wrap:anywhere] select-text detail-scrollbar max-h-36 overflow-auto">
@@ -267,7 +247,8 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
                   toolName="bash"
                   toolArgs={{ command: effectiveJob.command }}
                   onCopyInput={(val) => copyText(val, 'command')}
-                  copied={copiedKey === 'command'}
+                  copied={commandCopyState === 'copied'}
+                  failed={commandCopyState === 'failed'}
                 />
               </div>
             )}
@@ -317,14 +298,24 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
                 </code>
                 <button
                   type="button"
-                  onClick={() => void handleCopySession()}
+                  onClick={handleCopySession}
                   data-bg-job-copy-session=""
                   aria-label={t('chat.bg.copySessionAria')}
-                  title={t('chat.bg.copySessionAria')}
+                  title={sessionCopyState === 'failed' ? t('common.copyFailedHint') : t('chat.bg.copySessionAria')}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
                 >
-                  {sessionCopied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                  <span>{sessionCopied ? t('chat.copy.copied') : t('chat.bg.copySession')}</span>
+                  {sessionCopyState === 'copied' ? (
+                    <Check className="w-3 h-3 text-emerald-600" />
+                  ) : sessionCopyState === 'failed' ? null : (
+                    <Copy className="w-3 h-3" />
+                  )}
+                  <span>
+                    {sessionCopyState === 'copied'
+                      ? t('chat.copy.copied')
+                      : sessionCopyState === 'failed'
+                        ? t('common.copyFailed')
+                        : t('chat.bg.copySession')}
+                  </span>
                 </button>
               </div>
             ) : null}
@@ -345,14 +336,21 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
             type="button"
             onClick={() => copyText(logText, 'output')}
             disabled={!logText}
+            title={outputCopyState === 'failed' ? t('common.copyFailedHint') : undefined}
             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default"
           >
-            {copiedKey === 'output' ? (
+            {outputCopyState === 'copied' ? (
               <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-            ) : (
+            ) : outputCopyState === 'failed' ? null : (
               <Copy className="w-3 h-3" />
             )}
-            <span>{copiedKey === 'output' ? t('chat.copy.copied') : t('chat.stepDialog.copyOutput')}</span>
+            <span>
+              {outputCopyState === 'copied'
+                ? t('chat.copy.copied')
+                : outputCopyState === 'failed'
+                  ? t('common.copyFailed')
+                  : t('chat.stepDialog.copyOutput')}
+            </span>
           </button>
         </div>
         {truncated ? (

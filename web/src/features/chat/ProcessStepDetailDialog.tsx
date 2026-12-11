@@ -23,6 +23,7 @@ import {
   StatusTag,
   ToolInputSection,
   ToolStepIcon,
+  copyFeedbackState,
   useCopyFeedback,
 } from './ToolInvocationPanel';
 import { useI18n } from '../../lib/i18n';
@@ -51,7 +52,10 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
   const safeInitial = items.length > 0 ? Math.min(Math.max(0, initialIndex), items.length - 1) : 0;
   const [activeIndex, setActiveIndex] = useState(safeInitial);
   const [wrapOutput, setWrapOutput] = useState(true);
-  const { copiedKey, copyText } = useCopyFeedback();
+  const { copiedKey, failedKey, copyText } = useCopyFeedback();
+  const copyAllState = copyFeedbackState(copiedKey, failedKey, 'modal-all');
+  const copyInputState = copyFeedbackState(copiedKey, failedKey, 'modal-input');
+  const copyOutputState = copyFeedbackState(copiedKey, failedKey, 'modal-output');
 
   useEffect(() => {
     if (open) {
@@ -173,13 +177,20 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
                 variant="outline"
                 size="sm"
                 onClick={() => copyText(copyAllPayload, 'modal-all')}
+                title={copyAllState === 'failed' ? t('common.copyFailedHint') : undefined}
               >
-                {copiedKey === 'modal-all' ? (
+                {copyAllState === 'copied' ? (
                   <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                ) : (
+                ) : copyAllState === 'failed' ? null : (
                   <Copy className="w-3.5 h-3.5" />
                 )}
-                <span>{copiedKey === 'modal-all' ? t('chat.copy.copied') : t('chat.copy.copyAll')}</span>
+                <span>
+                  {copyAllState === 'copied'
+                    ? t('chat.copy.copied')
+                    : copyAllState === 'failed'
+                      ? t('common.copyFailed')
+                      : t('chat.copy.copyAll')}
+                </span>
               </Button>
             )}
           </div>
@@ -203,7 +214,8 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
               spacious
               incomplete={argsIncomplete}
               onCopyInput={(val) => copyText(val, 'modal-input')}
-              copied={copiedKey === 'modal-input'}
+              copied={copyInputState === 'copied'}
+              failed={copyInputState === 'failed'}
             />
             {argsNotice && (
               <div className="flex items-center gap-2 px-4 pb-2.5 text-[11px] text-[var(--text-muted)]">
@@ -243,14 +255,21 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
                   <button
                     type="button"
                     onClick={() => copyText(resolvedThinkingOrText, 'modal-output')}
+                    title={copyOutputState === 'failed' ? t('common.copyFailedHint') : undefined}
                     className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                   >
-                    {copiedKey === 'modal-output' ? (
+                    {copyOutputState === 'copied' ? (
                       <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                    ) : (
+                    ) : copyOutputState === 'failed' ? null : (
                       <Copy className="w-3 h-3" />
                     )}
-                    <span>{copiedKey === 'modal-output' ? t('chat.copy.copied') : t('chat.stepDialog.copyOutput')}</span>
+                    <span>
+                      {copyOutputState === 'copied'
+                        ? t('chat.copy.copied')
+                        : copyOutputState === 'failed'
+                          ? t('common.copyFailed')
+                          : t('chat.stepDialog.copyOutput')}
+                    </span>
                   </button>
                 )}
               </div>

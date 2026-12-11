@@ -13,6 +13,7 @@ import {
 } from '../../lib/toolDisplay';
 import { cn } from '../../lib/utils';
 import { useI18n } from '../../lib/i18n';
+import { copyText as writeClipboard } from '../../lib/clipboard';
 
 export function ToolStepIcon({ toolName }: { toolName?: string }) {
   switch (toolName) {
@@ -148,8 +149,21 @@ export function NestedToolsList({
   );
 }
 
+type CopyFeedbackState = 'copied' | 'failed' | null;
+
+/** 浮层里「已复制 / 复制失败」短态的停留时长（毫秒）。失败停留稍久一点，让用户来得及看见。 */
+const COPY_FEEDBACK_MS = { copied: 1600, failed: 1800 } as const;
+
+/**
+ * 复制按钮的短态反馈：`copiedKey` / `failedKey` 指出哪个 key 刚刚成功 / 失败，到时自清。
+ *
+ * 真正的写入交给 `lib/clipboard` 的 `copyText`：非安全上下文（局域网 http 地址）没有
+ * `navigator.clipboard`，那里直接走 execCommand 兜底，所以点了不再「没反应」；
+ * 失败时返回 `false` 而不是静默 —— 调用点据此显示「复制失败」，不再谎报「已复制」。
+ */
 export function useCopyFeedback() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -159,15 +173,31 @@ export function useCopyFeedback() {
   }, []);
 
   const copyText = (value: string, key = 'default') => {
-    if (!value || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
-    void navigator.clipboard.writeText(value).then(() => {
-      setCopiedKey(key);
-      if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(() => setCopiedKey(null), 1600);
-    }).catch(() => {});
+    if (!value) return;
+    if (timerRef.current) clearTimeout(timerRef.current);
+    void writeClipboard(value).then((ok) => {
+      setCopiedKey(ok ? key : null);
+      setFailedKey(ok ? null : key);
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        setCopiedKey(null);
+        setFailedKey(null);
+      }, ok ? COPY_FEEDBACK_MS.copied : COPY_FEEDBACK_MS.failed);
+    });
   };
 
-  return { copiedKey, copyText };
+  return { copiedKey, failedKey, copyText };
+}
+
+/** 按 key 取短态：三个状态互斥，省得每个调用点自己拼两份 key。 */
+export function copyFeedbackState(
+  copiedKey: string | null,
+  failedKey: string | null,
+  key: string,
+): CopyFeedbackState {
+  if (copiedKey === key) return 'copied';
+  if (failedKey === key) return 'failed';
+  return null;
 }
 
 export function ToolInputSection({
@@ -177,6 +207,7 @@ export function ToolInputSection({
   spacious = false,
   onCopyInput,
   copied = false,
+  failed = false,
   incomplete = false,
 }: {
   toolName?: string;
@@ -185,6 +216,8 @@ export function ToolInputSection({
   spacious?: boolean;
   onCopyInput?: (text: string) => void;
   copied?: boolean;
+  /** 刚刚复制失败：按钮改显「复制失败」，title 提示手动选中（`lib/clipboard` 回报的真实结果）。 */
+  failed?: boolean;
   /**
    * 手里这份参数不完整（截断预览 / 只拿到长度）：**不提供复制**。
    * 复制出去的若是截断值，用户会以为那是真参数（#567 P2）。
@@ -229,9 +262,10 @@ export function ToolInputSection({
               type="button"
               onClick={() => onCopyInput(copyPayload)}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              title={failed ? t('common.copyFailedHint') : undefined}
             >
-              {copied ? <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3 h-3" />}
-              <span>{copied ? t('chat.copy.copied') : t('chat.toolPanel.copyCmd')}</span>
+              {copied ? <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" /> : failed ? null : <Copy className="w-3 h-3" />}
+              <span>{copied ? t('chat.copy.copied') : failed ? t('common.copyFailed') : t('chat.toolPanel.copyCmd')}</span>
             </button>
           )}
         </div>
@@ -285,9 +319,10 @@ export function ToolInputSection({
               type="button"
               onClick={() => onCopyInput(copyPayload)}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              title={failed ? t('common.copyFailedHint') : undefined}
             >
-              {copied ? <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3 h-3" />}
-              <span>{copied ? t('chat.copy.copied') : t('chat.toolPanel.copyArgs')}</span>
+              {copied ? <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" /> : failed ? null : <Copy className="w-3 h-3" />}
+              <span>{copied ? t('chat.copy.copied') : failed ? t('common.copyFailed') : t('chat.toolPanel.copyArgs')}</span>
             </button>
           )}
         </div>
@@ -312,9 +347,10 @@ export function ToolInputSection({
             type="button"
             onClick={() => onCopyInput(copyPayload)}
             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            title={failed ? t('common.copyFailedHint') : undefined}
           >
-            {copied ? <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3 h-3" />}
-            <span>{copied ? t('chat.copy.copied') : t('chat.toolPanel.copyArgs')}</span>
+            {copied ? <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" /> : failed ? null : <Copy className="w-3 h-3" />}
+            <span>{copied ? t('chat.copy.copied') : failed ? t('common.copyFailed') : t('chat.toolPanel.copyArgs')}</span>
           </button>
         )}
       </div>
@@ -386,7 +422,10 @@ export const ToolInvocationPanel: React.FC<ToolInvocationPanelProps> = ({
   showNestedTools = false,
 }) => {
   const { t } = useI18n();
-  const { copiedKey, copyText } = useCopyFeedback();
+  const { copiedKey, failedKey, copyText } = useCopyFeedback();
+  const copyAllState = copyFeedbackState(copiedKey, failedKey, 'all');
+  const copyInputState = copyFeedbackState(copiedKey, failedKey, 'input');
+  const copyOutputState = copyFeedbackState(copiedKey, failedKey, 'output');
   // 入参不完整时也要渲染参数区（否则截断/延迟状态只剩一片空白，用户看不出还有内容）。
   const hasInput = hasToolArgsContent(toolArgs, toolArgsChars) || argsIncomplete;
   const hasOutputText = Boolean(output.trim());
@@ -418,14 +457,21 @@ export const ToolInvocationPanel: React.FC<ToolInvocationPanelProps> = ({
             <button
               type="button"
               onClick={() => copyText(combinedCopyText, 'all')}
+              title={copyAllState === 'failed' ? t('common.copyFailedHint') : undefined}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
             >
-              {copiedKey === 'all' ? (
+              {copyAllState === 'copied' ? (
                 <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-              ) : (
+              ) : copyAllState === 'failed' ? null : (
                 <Copy className="w-3 h-3" />
               )}
-              <span>{copiedKey === 'all' ? t('chat.copy.copied') : t('chat.md.copy')}</span>
+              <span>
+                {copyAllState === 'copied'
+                  ? t('chat.copy.copied')
+                  : copyAllState === 'failed'
+                    ? t('common.copyFailed')
+                    : t('chat.md.copy')}
+              </span>
             </button>
           )}
           {onEnlarge && (
@@ -455,7 +501,8 @@ export const ToolInvocationPanel: React.FC<ToolInvocationPanelProps> = ({
             toolArgs={toolArgs}
             loadingArgs={loading && (!toolArgs || Object.keys(toolArgs).length === 0)}
             onCopyInput={(val) => copyText(val, 'input')}
-            copied={copiedKey === 'input'}
+            copied={copyInputState === 'copied'}
+            failed={copyInputState === 'failed'}
             incomplete={argsIncomplete}
           />
           {argsNotice && (
@@ -491,14 +538,21 @@ export const ToolInvocationPanel: React.FC<ToolInvocationPanelProps> = ({
               <button
                 type="button"
                 onClick={() => copyText(output, 'output')}
+                title={copyOutputState === 'failed' ? t('common.copyFailedHint') : undefined}
                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
               >
-                {copiedKey === 'output' ? (
+                {copyOutputState === 'copied' ? (
                   <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                ) : (
+                ) : copyOutputState === 'failed' ? null : (
                   <Copy className="w-3 h-3" />
                 )}
-                <span>{copiedKey === 'output' ? t('chat.copy.copied') : t('chat.stepDialog.copyOutput')}</span>
+                <span>
+                  {copyOutputState === 'copied'
+                    ? t('chat.copy.copied')
+                    : copyOutputState === 'failed'
+                      ? t('common.copyFailed')
+                      : t('chat.stepDialog.copyOutput')}
+                </span>
               </button>
             </div>
           )}

@@ -1,6 +1,7 @@
 import type { EditorOpenTarget } from '../../types';
 import { api } from './client';
 import { t } from '../i18n';
+import { copyText } from '../clipboard';
 
 /**
  * 「工作区」区与命令面板「在 VS Code 中打开当前工作区」的取数与跳转（同目录其它 `api/*` 的写法：薄封装 + JSDoc）。
@@ -163,36 +164,10 @@ export function resolveProjectOpenMode(options: { touch?: boolean; width?: numbe
 }
 
 /**
- * 写剪贴板：先 `navigator.clipboard`，失败再退回 `document.execCommand('copy')`（老浏览器 / 非安全上下文）。
- * 仍失败就返回 `false`，由调用方把链接摊出来让用户手动复制 —— 不弹浏览器原生弹窗。
+ * 写剪贴板（工作区链接）：统一走 `lib/clipboard` 的 `copyText` —— 非安全上下文直接 execCommand，
+ * 并且回报浏览器的真实结果。仍失败就返回 `false`，由调用方把链接摊出来让用户手动复制。
  */
 export async function copyProjectLink(uri: string): Promise<boolean> {
   if (!uri) return false;
-
-  const nav = typeof navigator === 'undefined' ? undefined : navigator;
-  try {
-    if (nav?.clipboard?.writeText) {
-      await nav.clipboard.writeText(uri);
-      return true;
-    }
-  } catch {
-    // 继续走 execCommand 兜底
-  }
-
-  if (typeof document === 'undefined' || typeof document.execCommand !== 'function') return false;
-  try {
-    const area = document.createElement('textarea');
-    area.value = uri;
-    area.setAttribute('readonly', '');
-    area.style.position = 'fixed';
-    area.style.top = '-1000px';
-    area.style.opacity = '0';
-    document.body.appendChild(area);
-    area.select();
-    const ok = document.execCommand('copy');
-    document.body.removeChild(area);
-    return ok;
-  } catch {
-    return false;
-  }
+  return copyText(uri);
 }

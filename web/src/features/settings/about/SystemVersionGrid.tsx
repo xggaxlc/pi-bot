@@ -1,17 +1,20 @@
 import React from 'react';
-import { Check, Clock, Copy, Cpu, GitCommit, HardDrive, Layers, Network } from 'lucide-react';
+import { AlertCircle, Check, Clock, Copy, Cpu, GitCommit, HardDrive, Layers, Network } from 'lucide-react';
 import type { SystemVersionInfo } from '../../../types';
 import { formatUptime, useI18n } from '../../../lib/i18n';
 
 interface SystemVersionGridProps {
   versionInfo: SystemVersionInfo | null;
   copiedKey: string | null;
+  /** 刚刚复制失败的那个 key：图标转成警示，title 提示手动复制（`lib/clipboard` 的真实结果）。 */
+  failedKey?: string | null;
   onCopy: (text: string, key: string) => void;
 }
 
 export const SystemVersionGrid: React.FC<SystemVersionGridProps> = ({
   versionInfo,
   copiedKey,
+  failedKey = null,
   onCopy,
 }) => {
   const { t, locale } = useI18n();
@@ -89,10 +92,12 @@ export const SystemVersionGrid: React.FC<SystemVersionGridProps> = ({
               type="button"
               onClick={() => onCopy(versionInfo.commit, 'commit')}
               className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] rounded transition-colors cursor-pointer shrink-0"
-              title={t('settings.about.copyCommit')}
+              title={failedKey === 'commit' ? t('common.copyFailedHint') : t('settings.about.copyCommit')}
             >
               {copiedKey === 'commit' ? (
                 <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              ) : failedKey === 'commit' ? (
+                <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
               ) : (
                 <Copy className="w-3.5 h-3.5" />
               )}
@@ -116,10 +121,12 @@ export const SystemVersionGrid: React.FC<SystemVersionGridProps> = ({
               type="button"
               onClick={() => onCopy(versionInfo.dataDir, 'dataDir')}
               className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] rounded transition-colors flex-shrink-0 cursor-pointer"
-              title={t('settings.about.copyDataDir')}
+              title={failedKey === 'dataDir' ? t('common.copyFailedHint') : t('settings.about.copyDataDir')}
             >
               {copiedKey === 'dataDir' ? (
                 <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              ) : failedKey === 'dataDir' ? (
+                <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
               ) : (
                 <Copy className="w-3.5 h-3.5" />
               )}
