@@ -101,6 +101,15 @@
     return url.toString();
   }
 
+  // 目标标签页决策（纯逻辑）：有工作页就复用；没有时只有 navigate 自动新建，
+  // 其余动作回人话错误（由扩展文案给出下一步）。
+  function decideWorkTabAction(input) {
+    const hasWorkTab = !!(input && input.hasWorkTab);
+    const tool = input && typeof input.tool === 'string' ? input.tool : '';
+    if (hasWorkTab) return 'use';
+    return tool === 'navigate' ? 'create' : 'error';
+  }
+
   global.BrowserExtLogic = {
     isPasswordField,
     elementName,
@@ -111,5 +120,6 @@
     backoffDelay,
     isSupportedUrl,
     buildWsUrl,
+    decideWorkTabAction,
   };
 })(globalThis);
