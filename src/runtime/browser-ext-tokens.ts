@@ -165,8 +165,11 @@ export class BrowserExtTokenStore {
     return true;
   }
 
-  list(): BrowserExtAssetRecord[] {
-    return this.load().assets.map((a) => ({ ...a }));
+  // 默认列表不含已撤销资产（status/界面只看未撤销）；记录保留，仅用于拒绝旧 token，不得删（删了旧 token 会复活）。
+  list(options: { includeRevoked?: boolean } = {}): BrowserExtAssetRecord[] {
+    return this.load()
+      .assets.filter((a) => options.includeRevoked === true || a.revokedAt == null)
+      .map((a) => ({ ...a }));
   }
 
   /**

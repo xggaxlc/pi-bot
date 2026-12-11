@@ -7,7 +7,7 @@ import { useI18n } from '../../lib/i18n';
  * 设置 → 功能扩展 页里的「浏览器扩展」卡片。
  *
  * 资产/token 绑浏览器资产（不绑单个 Bot）：这里管一键配对（页面授权后把一次性
- * 配对凭证发给扩展）、手动 token 兜底、资产列表与撤销。写操作审批走平台既有流程。
+ * 配对凭证发给扩展）、手动连接、资产列表与撤销。写操作审批走平台既有流程。
  */
 
 interface BrowserAsset {
@@ -141,6 +141,8 @@ export function BrowserPairingCard() {
     [reload, t],
   );
 
+  const visibleAssets = assets.filter((a) => !a.revoked);
+
   return (
     <section className="pt-5 border-t border-[var(--border-subtle)] space-y-3" data-testid="browser-pairing-card">
       <div>
@@ -167,22 +169,18 @@ export function BrowserPairingCard() {
               {t('settings.reload')}
             </button>
           </div>
-        ) : assets.length === 0 ? (
+        ) : visibleAssets.length === 0 ? (
           <p className="text-xs text-[var(--text-muted)]">{t('settings.browser.noAssets')}</p>
         ) : (
           <ul className="space-y-1.5">
-            {assets.map((a) => (
+            {visibleAssets.map((a) => (
               <li
                 key={a.assetId}
                 className="flex items-center gap-2 text-xs rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
               >
                 <span className="font-medium text-[var(--text-primary)] truncate">{a.label}</span>
                 <span className="text-[var(--text-muted)] shrink-0">
-                  {a.revoked
-                    ? t('settings.browser.revoked')
-                    : a.connected
-                      ? t('settings.browser.connected')
-                      : t('settings.browser.disconnected')}
+                  {a.connected ? t('settings.browser.connected') : t('settings.browser.disconnected')}
                 </span>
                 {!a.revoked && (
                   <button

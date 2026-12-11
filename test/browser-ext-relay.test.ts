@@ -110,6 +110,8 @@ test('token store: asset mint/verify roundtrip, disk holds only hash, bad/revoke
   const afterRevoke = store.verify(minted.token);
   assert.equal(afterRevoke.ok, false);
   if (!afterRevoke.ok) assert.equal(afterRevoke.code, 'revoked');
+  assert.equal(store.list().some((a) => a.assetId === minted.assetId), false, '列表默认不得包含已撤销资产');
+  assert.equal(store.list({ includeRevoked: true }).some((a) => a.assetId === minted.assetId), true, '已撤销记录应保留在存储中（仅拒绝旧 token）');
   assert.equal(store.revoke('asset_missing'), false);
 });
 
@@ -170,8 +172,7 @@ test('relay: bad token rejected at upgrade; revoked asset rejected and kicks liv
     /403|Unexpected/,
   );
   const status = env.relay.status();
-  assert.equal(status.assets.find((a) => a.assetId === minted.assetId)?.revoked, true);
-  assert.equal(status.assets.find((a) => a.assetId === minted.assetId)?.connected, false);
+  assert.equal(status.assets.some((a) => a.assetId === minted.assetId), false, 'status 不得列出已撤销资产');
   await env.close();
 });
 
