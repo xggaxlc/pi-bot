@@ -81,6 +81,8 @@ export const enWorkspacePanels = {
   'ws.prompt.copySystemAria': "Copy system prompt",
   'ws.prompt.copied': "Copied",
   'ws.prompt.copy': "Copy",
+  'ws.prompt.copyFailed': "Copy failed",
+  'ws.prompt.copyFailedHint': "Your browser blocked clipboard access — select the text above and copy it manually",
   'ws.prompt.turnTitle': "Turn prompt",
   'ws.prompt.loadErrorPrefix': "Failed to load turn prompt: ",
   'ws.prompt.copyTurnAria': "Copy turn prompt",
