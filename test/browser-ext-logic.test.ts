@@ -172,10 +172,30 @@ test('logic: isSupportedUrl only http/https/about:blank', () => {
   assert.equal(L.isSupportedUrl(42), false);
 });
 
+function readSwSources(): string {
+  // r9 加载适配：按 entry 的 importScripts 顺序拼接（collector 在页面函数首位，与拆分前单文件内相对顺序一致），
+  // 既有静态断言仍对同一拼接文本扫描，语义不变；页面函数重复定义/跨文件互调由守卫测试拦截。
+  const files = [
+    'content/collector.js',
+    'sw.js',
+    'sw/state.js',
+    'sw/groups.js',
+    'sw/page-probe.js',
+    'sw/upload.js',
+    'sw/cursor.js',
+    'sw/guard.js',
+    'sw/runtime.js',
+    'sw/task.js',
+    'sw/commands.js',
+    'sw/connection.js',
+  ];
+  return files.map((f) => fs.readFileSync(path.join(here, '..', 'tools/browser-extension', f), 'utf8')).join('\n');
+}
+
 test('sw page functions are self-contained (no cross pibext helper calls)', () => {
   // scripting.executeScript 只序列化 func 本身进页面，SW 作用域的辅助函数在页面里不存在；
   // 页面函数互相调用会在真实 Chrome 里静默炸成空结果（mac 冒烟实测踩过）。
-  const sw = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw.js'), 'utf8');
+  const sw = readSwSources();
   const names = [...sw.matchAll(/function (pibext\w+)\(/g)].map((m) => m[1]);
   assert.ok(names.length >= 6, `expected page functions, got: ${names.join(',')}`);
   const starts = names.map((n) => sw.indexOf(`function ${n}(`));
@@ -287,10 +307,11 @@ test('logic: decodeBase64Chunked decodes large payloads chunk-wise', () => {
 });
 
 test('sw: upload command wired, DataTransfer assignment, hidden file inputs stay in snapshot', () => {
-  const sw = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw.js'), 'utf8');
+  const sw = readSwSources();
   assert.match(sw, /function pibextUploadPage\(/);
   assert.match(sw, /case 'upload': return cmdUpload\(params\);/);
-  assert.match(sw, /hidden && type !== 'file'/);
+  const collector = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content/collector.js'), 'utf8');
+  assert.match(collector, /hidden && type !== 'file'/);
   assert.match(sw, /new DataTransfer\(\)/);
   assert.match(sw, /el\.files = dt\.files;/);
   assert.match(sw, /not_settable/);
@@ -763,7 +784,7 @@ test('logic r8: serializeSnapshotElement passes fileHidden only for hidden file 
 });
 
 test('logic r8: sw wires per-scope groups, botLabel, scroll-into-view and drop dispatch', () => {
-  const sw = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw.js'), 'utf8');
+  const sw = readSwSources();
   assert.match(sw, /function ensureTabInWorkGroup\(tab, scope, rawLabel\)/);
   assert.match(sw, /ensureTabInWorkGroup\(tab, scope, params\.botLabel\)/);
   assert.match(sw, /knownWorkGroupIds\(\)/);
@@ -776,6 +797,90 @@ test('logic r8: sw wires per-scope groups, botLabel, scroll-into-view and drop d
   assert.match(sw, /new DragEvent\(types\[i\]/);
   assert.match(sw, /mode: 'drop'/);
   assert.match(sw, /mode: 'input'/);
+  const collector = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content/collector.js'), 'utf8');
+  assert.match(collector, /fileHidden: type === 'file'/);
+});
+
+test('collector single source r9: one implementation referenced by content_scripts and SW importScripts', () => {
+  const collector = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content/collector.js'), 'utf8');
   const content = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content.js'), 'utf8');
-  assert.match(content, /fileHidden: type === 'file'/);
+  const sw = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw.js'), 'utf8');
+  assert.match(collector, /function pibextSnapshotPage\(opts\)/);
+  assert.match(collector, /fileHidden: type === 'file'/);
+  assert.equal(content.includes('function collectSnapshot'), false, 'content.js 不得再持 collector 副本（已删函数头）');
+  assert.equal(content.includes('fileHidden:'), false, 'content.js 不得再持 collector 实现（已删 fileHidden 输出）');
+  assert.equal(sw.includes('function pibextSnapshotPage'), false, 'sw.js 不得再持 collector 副本（走 importScripts 同源）');
+  assert.match(sw, /importScripts\('lib\/logic\.js', 'lib\/cursor-motion\.js', 'content\/collector\.js'/);
+  assert.match(content, /pibextSnapshotPage\(msg\.opts/);
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(here, '..', 'tools', 'browser-extension', 'manifest.json'), 'utf8'),
+  ) as { content_scripts: Array<{ js?: string[] }> };
+  const entry = manifest.content_scripts.find((cs) => (cs.js || []).includes('content.js'))!;
+  const js = entry.js!;
+  assert.ok(js.indexOf('lib/logic.js') < js.indexOf('content/collector.js'), 'logic 应在 collector 之前');
+  assert.ok(js.indexOf('content/collector.js') < js.indexOf('content.js'), 'collector 应在 content.js 之前');
+});
+
+test('sw split r9: entry imports modules in dependency order, page fn definitions unique across sources', () => {
+  const entry = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw.js'), 'utf8');
+  const m = entry.match(/importScripts\(([^)]*)\)/);
+  assert.ok(m, 'entry 应有 importScripts 装配行');
+  const args = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
+  assert.deepEqual(args, [
+    'lib/logic.js',
+    'lib/cursor-motion.js',
+    'content/collector.js',
+    'sw/state.js',
+    'sw/groups.js',
+    'sw/page-probe.js',
+    'sw/upload.js',
+    'sw/cursor.js',
+    'sw/guard.js',
+    'sw/runtime.js',
+    'sw/task.js',
+    'sw/commands.js',
+    'sw/connection.js',
+  ]);
+  const all = readSwSources();
+  const names = [...all.matchAll(/function (pibext\w+)\(/g)].map((x) => x[1]);
+  assert.ok(names.length >= 10, `expected page functions, got: ${names.join(',')}`);
+  assert.equal(names.length, new Set(names).size, `页面函数定义不得在模块间重复：${names.join(',')}`);
+});
+
+test('constants alignment r9: storage keys + snapshot markers single-sourced, SW error code inventory locked', () => {
+  const popup = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/popup.js'), 'utf8');
+  const swAll = readSwSources();
+  const grab = (src: string, name: string) => src.match(new RegExp(`${name} = '([^']+)'`))?.[1];
+  for (const [swName, popupName, lit] of [
+    ['LOCAL_WS_URL_KEY', 'WS_URL_KEY', 'pibot:wsUrl'],
+    ['LOCAL_TOKEN_KEY', 'TOKEN_KEY', 'pibot:token'],
+    ['LOCAL_CURSOR_FX_KEY', 'CURSOR_FX_KEY', 'pibot:cursorFx'],
+  ] as const) {
+    assert.equal(grab(swAll, swName), lit, swName);
+    assert.equal(grab(popup, popupName), lit, popupName);
+    assert.equal(swAll.split(`'${lit}'`).length - 1, 1, `${lit} should appear once in SW sources (definition)`);
+    assert.equal(popup.split(`'${lit}'`).length - 1, 1, `${lit} should appear once in popup (definition)`);
+  }
+  const plugin = fs.readFileSync(path.join(here, '..', 'src/plugins/browser-ext.ts'), 'utf8');
+  assert.match(plugin, /SNAPSHOT_FILE_MARKER = '\[文件控件'/);
+  assert.match(plugin, /SNAPSHOT_HIDDEN_MARKER = ' \[隐藏\]'/);
+  assert.match(plugin, /SNAPSHOT_SETTABLE_MARKER = ' \[可填\]'/);
+  assert.match(plugin, /SNAPSHOT_READONLY_MARKER = ' \[只读\]'/);
+  const codes = [...new Set([...swAll.matchAll(/extError\(\s*'([a-z_]+)'/g)].map((m) => m[1]))].sort();
+  assert.deepEqual(codes, [
+    'bad_file_data',
+    'bad_url',
+    'cancelled',
+    'debugger_attach_failed',
+    'missing_uid',
+    'no_work_tab',
+    'not_settable',
+    'password_refused',
+    'screenshot_failed',
+    'script_failed',
+    'stale_uid',
+    'tab_not_in_group',
+    'unknown_tool',
+    'upload_failed',
+  ]);
 });

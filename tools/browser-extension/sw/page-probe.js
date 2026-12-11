@@ -1,0 +1,364 @@
+// // 页面内探测原语：定位（点击坐标系）、滚入视口、聚焦、读取、滚动、摘要。
+// 每个 pibext* 函数经 scripting.executeScript 的 func 序列化进页面执行，必须自包含：
+// 禁止调用彼此、禁止引用本文件外任何变量（测试有守卫）。依赖：无（纯函数声明）。
+
+// ------------------------------------------------------------------ page functions
+// 以下函数会被序列化进页面执行，禁止引用外层变量。
+
+function pibextLocatePage(locator) {
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
+  function detectFileTrigger(node) {
+    let cur = node;
+    let depth = 0;
+    while (cur && cur.nodeType === 1 && depth < 16) {
+      const t = String(cur.tagName || '').toLowerCase();
+      if (t === 'input' && String(cur.getAttribute('type') || 'text').toLowerCase() === 'file') {
+        return {
+          blocked: true,
+          trigger: cur === node ? 'file_input' : 'file_input_descendant',
+          accept: cur.getAttribute('accept') || '',
+          inputId: cur.id || '',
+          disabled: cur.disabled === true,
+        };
+      }
+      if (
+        t === 'button' ||
+        t === 'select' ||
+        t === 'textarea' ||
+        t === 'summary' ||
+        (t === 'a' && cur.hasAttribute('href')) ||
+        (t === 'input' && String(cur.getAttribute('type') || 'text').toLowerCase() !== 'file')
+      ) {
+        break;
+      }
+      if (t === 'label') {
+        let ctrl = null;
+        try {
+          ctrl = cur.control || null;
+        } catch {
+          ctrl = null;
+        }
+        if (!ctrl && cur.htmlFor) {
+          try {
+            const root = typeof cur.getRootNode === 'function' ? cur.getRootNode() : document;
+            if (root && typeof root.getElementById === 'function') ctrl = root.getElementById(cur.htmlFor);
+          } catch {
+            ctrl = null;
+          }
+        }
+        if (!ctrl && !cur.getAttribute('for')) {
+          try {
+            ctrl = cur.querySelector('input[type="file"]');
+          } catch {
+            ctrl = null;
+          }
+        }
+        if (ctrl && ctrl.nodeType === 1 && String(ctrl.tagName || '').toLowerCase() === 'input') {
+          const ct = String(ctrl.getAttribute('type') || 'text').toLowerCase();
+          if (ct === 'file') {
+            return {
+              blocked: true,
+              trigger: 'label_for_file',
+              accept: ctrl.getAttribute('accept') || '',
+              inputId: ctrl.id || '',
+              disabled: ctrl.disabled === true,
+            };
+          }
+        }
+      }
+      const root = !cur.parentElement && typeof cur.getRootNode === 'function' ? cur.getRootNode() : null;
+      cur = cur.parentElement || (root && root.host) || null;
+      depth += 1;
+    }
+    return null;
+  }
+  function deepElementFromPoint(x, y) {
+    let root = document;
+    let hit = null;
+    for (let d = 0; d < 8 && root && typeof root.elementFromPoint === 'function'; d += 1) {
+      const cand = root.elementFromPoint(x, y);
+      if (!cand || cand === hit) break;
+      hit = cand;
+      if (!cand.shadowRoot) break;
+      root = cand.shadowRoot;
+    }
+    return hit;
+  }
+  let el = null;
+  try {
+    el = resolvePierced(locator.cssPath);
+  } catch (e) {
+    return { found: false, error: String(e) };
+  }
+  if (!el) return { found: false };
+  el.scrollIntoView({ block: 'center', inline: 'center' });
+  const r = el.getBoundingClientRect();
+  const type = el.tagName === 'INPUT' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
+  // 父框架偏移：定位跑在本元素所属框架里，debugger 的 Input 事件却按顶层框架坐标投递；
+  // 逐层累加 frameElement 的位置得到顶层坐标（x/y），框架内坐标另存 frameX/frameY 供光标动画用。
+  // 跨域父框架访问 frameElement 会被拒，偏移停在已累加部分（点击可能落偏，填写/读取不受影响）。
+  let parentOffsetX = 0;
+  let parentOffsetY = 0;
+  try {
+    let cur = window;
+    while (cur !== cur.top && cur.frameElement) {
+      const fr = cur.frameElement.getBoundingClientRect();
+      parentOffsetX += fr.left;
+      parentOffsetY += fr.top;
+      cur = cur.parent;
+    }
+  } catch {
+    // ignore
+  }
+  const frameX = r.left + r.width / 2;
+  const frameY = r.top + r.height / 2;
+  let fileChooserTrigger = detectFileTrigger(el);
+  if (
+    !fileChooserTrigger &&
+    r.width > 0 &&
+    r.height > 0 &&
+    frameX >= 0 &&
+    frameY >= 0 &&
+    frameX <= window.innerWidth &&
+    frameY <= window.innerHeight
+  ) {
+    try {
+      const hit = deepElementFromPoint(frameX, frameY);
+      if (hit && hit !== el) fileChooserTrigger = detectFileTrigger(hit);
+    } catch {
+      // ignore
+    }
+  }
+  return {
+    found: true,
+    tag: el.tagName.toLowerCase(),
+    type,
+    x: frameX + parentOffsetX,
+    y: frameY + parentOffsetY,
+    frameX,
+    frameY,
+    isPassword: el.tagName === 'INPUT' && type === 'password',
+    fileChooserTrigger,
+    valueLength: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? String(el.value || '').length : null,
+    rect: { left: r.left, top: r.top, width: r.width, height: r.height },
+    viewport: { width: window.innerWidth, height: window.innerHeight },
+  };
+}
+
+function pibextScrollIntoViewPage(locator) {
+  // 自包含：先 instant scrollIntoView 把元素滚到视口中心；仍不在视口内再逐层滚可滚动祖先+窗口兜底。
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
+  let el = null;
+  try {
+    el = resolvePierced(locator.cssPath);
+  } catch (e) {
+    return { found: false, error: String(e) };
+  }
+  if (!el) return { found: false };
+  function fullyInside(rect) {
+    return (
+      !!rect &&
+      rect.width > 0 &&
+      rect.height > 0 &&
+      rect.left >= 0 &&
+      rect.top >= 0 &&
+      rect.right <= window.innerWidth &&
+      rect.bottom <= window.innerHeight
+    );
+  }
+  let scrolled = false;
+  try {
+    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    scrolled = true;
+  } catch {
+    try {
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      scrolled = true;
+    } catch {
+      // ignore
+    }
+  }
+  if (!fullyInside(el.getBoundingClientRect())) {
+    try {
+      let node = el.parentElement;
+      while (node && node !== document.body) {
+        const cs = getComputedStyle(node);
+        const canY = /(auto|scroll|overlay)/.test(cs.overflowY) && node.scrollHeight > node.clientHeight;
+        const canX = /(auto|scroll|overlay)/.test(cs.overflowX) && node.scrollWidth > node.clientWidth;
+        if (canY || canX) {
+          const nr = el.getBoundingClientRect();
+          const dy = canY ? nr.top + nr.height / 2 - (node.getBoundingClientRect().top + node.clientHeight / 2) : 0;
+          const dx = canX ? nr.left + nr.width / 2 - (node.getBoundingClientRect().left + node.clientWidth / 2) : 0;
+          node.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+          scrolled = true;
+        }
+        node = node.parentElement;
+      }
+      const wr = el.getBoundingClientRect();
+      const wdx = wr.left + wr.width / 2 - window.innerWidth / 2;
+      const wdy = wr.top + wr.height / 2 - window.innerHeight / 2;
+      if (wdx !== 0 || wdy !== 0) {
+        window.scrollBy({ left: wdx, top: wdy, behavior: 'instant' });
+        scrolled = true;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return { found: true, scrolled, inViewport: fullyInside(el.getBoundingClientRect()) };
+}
+
+function pibextFocusPage(locator) {
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
+  let el = null;
+  try {
+    el = resolvePierced(locator.cssPath);
+  } catch (e) {
+    return { found: false, error: String(e) };
+  }
+  if (!el) return { found: false };
+  const type = el.tagName === 'INPUT' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
+  const isPassword = el.tagName === 'INPUT' && type === 'password';
+  if (!isPassword) {
+    el.focus();
+    try {
+      if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+        el.setSelectionRange(0, String(el.value || '').length);
+      } else if (el.isContentEditable) {
+        document.execCommand('selectAll', false, null);
+      }
+    } catch (e) {
+      // 有的元素不支持选区，聚焦成功就算填入前置完成
+    }
+  }
+  const formField =
+    el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable === true;
+  const badType =
+    type === 'file' ||
+    type === 'hidden' ||
+    type === 'checkbox' ||
+    type === 'radio' ||
+    type === 'button' ||
+    type === 'submit' ||
+    type === 'reset' ||
+    type === 'image' ||
+    type === 'range';
+  const isValueSettable = !isPassword && formField && !badType && el.disabled !== true && el.readOnly !== true;
+  return { found: true, tag: el.tagName.toLowerCase(), type, isPassword, isValueSettable };
+}
+
+function pibextReadPage(arg) {
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
+  let target = null;
+  if (arg && arg.cssPath) {
+    try {
+      target = resolvePierced(arg.cssPath);
+    } catch (e) {
+      return { found: false, text: '' };
+    }
+    if (!target) return { found: false, text: '' };
+  }
+  if (
+    target &&
+    target.tagName === 'INPUT' &&
+    (target.getAttribute('type') || '').toLowerCase() === 'password'
+  ) {
+    return { found: true, isPassword: true, text: '' };
+  }
+  let text = '';
+  if (target) {
+    text = target.innerText || target.value || target.getAttribute('aria-label') || target.textContent || '';
+  } else {
+    text = document.body ? document.body.innerText || '' : '';
+  }
+  return { found: true, text: String(text) };
+}
+
+function pibextScrollPage(arg) {
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
+  if (arg && arg.cssPath) {
+    let el = null;
+    try {
+      el = resolvePierced(arg.cssPath);
+    } catch (e) {
+      return { found: false };
+    }
+    if (!el) return { found: false };
+    el.scrollIntoView({ block: 'center' });
+    return { found: true, mode: 'element' };
+  }
+  const amt = arg && typeof arg.amount === 'number' && arg.amount > 0 ? arg.amount : 600;
+  const dy = arg && arg.direction === 'up' ? -amt : amt;
+  window.scrollBy(0, dy);
+  return { found: true, mode: 'direction', dy };
+}
+
+function pibextSummaryPage() {
+  const text = document.body ? document.body.innerText || '' : '';
+  return { url: location.href, title: document.title, textLength: text.length, snippet: text.slice(0, 300) };
+}
