@@ -1,5 +1,15 @@
 
 
+## v0.40.54 — 2026-12-11
+
+### 更新内容
+
+- fix(update): re-sample lockfile baseline after half-merge recovery (#813)
+- fix(web): keep provider form messages in sync with locale (#814)
+- fix(acp): CodeBuddy 授权网页登录后凭据就绪即收口，不再等 authenticate 返回 (#816)
+- fix(web): 复制按钮只在真正写入剪贴板后才报成功 (#815)
+- fix(acp): 重新授权时不再凭旧登录探测就绪提前报成功 (#818)
+
 ## v0.40.53 — 2026-12-10
 
 ### 更新内容
