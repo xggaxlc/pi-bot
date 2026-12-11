@@ -121,6 +121,15 @@ function isProbeReady(status: AcpAgentStatus | undefined): boolean {
   );
 }
 
+/**
+ * 本次授权的起点状态（#817）：`first_login` = 开始时该智能体没有可用登录，探测就绪只能是本次登录造成的，
+ * 所以 #816 允许网页登录完成、`authenticate` 不返回时凭探测收口；`reauth` = 开始时已有可用登录（用户在旧账号
+ * 上点「重新授权」换号），探测一直是就绪的、不能证明换号完成，只能以 `authenticate` 返回为成功依据。
+ * 探测失败/不可判定时按首次登录处理，因为反过来会让首次登录在探测偶发失败时永远收不了口
+ * （见 test/acp-codebuddy.test.ts 的 probe 抛错用例）。terminal 类型不走这条路径：它本就以登录进程退出码为准。
+ */
+type AcpAuthLoginState = 'first_login' | 'reauth';
+
 function applyAuthUrlNotification(
   attempt: ActiveAuthAttempt,
   attemptPrefix: string,
@@ -356,6 +365,13 @@ export class AcpAuthFlow {
   ): void {
     const attemptPrefix = attempt.attemptId.slice(0, 8);
     const logMeta = { agentId: attempt.agentId, attemptId: attemptPrefix, methodId: method.id };
+    // #817：先记下本次授权开始时是否已有可用登录（与 authenticate 并发，不阻塞 startAuth 返回），
+    // 它决定探测能否作为成功依据，见 AcpAuthLoginState。
+    const loginStatePromise = this.probeStatusSafe(attempt.agentId, attempt.customPath).then((status) => {
+      const loginState: AcpAuthLoginState = isProbeReady(status) ? 'reauth' : 'first_login';
+      log.info('ACP 授权开始前登录状态', { ...logMeta, loginState });
+      return loginState;
+    });
     const abortController = new AbortController();
     let closeSpawnedOnce: (() => Promise<void>) | undefined;
     let probeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -464,7 +480,14 @@ export class AcpAuthFlow {
     const startProbeLoop = () => {
       if (probeStarted || isAbortedOrDone()) return;
       probeStarted = true;
-      scheduleNextProbe(currentProbeDelayMs);
+      // 探测循环只在首次登录时启动（#816）：重新授权时旧登录此刻仍然就绪，探测就绪不能证明换号完成（#817）。
+      void loginStatePromise.then((loginState) => {
+        if (loginState !== 'first_login') {
+          log.info('ACP 授权为重新授权，不凭探测就绪收口', { ...logMeta, loginState });
+          return;
+        }
+        scheduleNextProbe(currentProbeDelayMs);
+      });
     };
 
     void (async () => {
@@ -518,11 +541,19 @@ export class AcpAuthFlow {
         }
 
         if (authOutcome.kind === 'timeout') {
+          const loginState = await loginStatePromise;
           log.info('ACP 授权 authenticate 超时', {
             ...logMeta,
+            loginState,
             timeoutMs: this.authenticateTimeoutMs,
             hasAuthUrl: Boolean(attempt.authorizationUrl),
           });
+          if (isAbortedOrDone()) return;
+          if (loginState === 'reauth') {
+            // 重新授权时旧登录本就可用，探测就绪不构成「换号完成」的证据：超时即按失败收口并提示重试（#817）。
+            await settleError('等待智能体确认换号完成超时，请重试', true);
+            return;
+          }
           if (attempt.authorizationUrl) {
             // 已拿到授权链接时仅结束对 authenticate RPC 的阻塞等待，保留 spawned 与探测循环直至探测收口或 TTL/取消。
             return;
