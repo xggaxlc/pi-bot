@@ -579,19 +579,56 @@ async function cmdNavigate(params) {
 
 async function cmdScreenshot(params) {
   const tab = await resolveTargetTab(params);
+  const fullPage = !!(params && params.fullPage === true);
   await attachDebugger(tab.id);
   let data;
+  let plan = null;
+  let png = null;
   try {
-    const res = await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.captureScreenshot', {
-      format: 'png',
-      fromSurface: true,
-    });
-    data = res && res.data;
+    const capture = async (extra) => {
+      const res = await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.captureScreenshot', {
+        format: 'png',
+        fromSurface: true,
+        ...extra,
+      });
+      return res && res.data;
+    };
+    if (fullPage) {
+      // 整页：先量 CSS 内容尺寸，再按它取景（captureBeyondViewport 才能拍到视口外的部分）。
+      const metrics = await chrome.debugger
+        .sendCommand({ tabId: tab.id }, 'Page.getLayoutMetrics', {})
+        .catch(() => null);
+      const content = (metrics && (metrics.cssContentSize || metrics.contentSize)) || {};
+      plan = L.planFullPageCapture({ width: content.width, height: content.height });
+      data = await capture({ clip: plan.clip, captureBeyondViewport: true });
+      png = L.pngSizeFromBase64(data || '');
+      // 输出像素可能被 devicePixelRatio 放大（模拟成手机时 dpr 3）：实际超过上限就叠一层缩放重拍。
+      if (png && Math.max(png.width, png.height) > L.FULL_PAGE_MAX_SIDE) {
+        const fit = L.planFullPageCapture({ width: png.width, height: png.height });
+        const scale = Math.round(plan.clip.scale * fit.clip.scale * 10000) / 10000;
+        plan = { ...plan, clip: { ...plan.clip, scale }, scaled: true };
+        data = await capture({ clip: plan.clip, captureBeyondViewport: true });
+        png = L.pngSizeFromBase64(data || '');
+      }
+    } else {
+      data = await capture({});
+      png = L.pngSizeFromBase64(data || '');
+    }
   } finally {
     await detachDebugger(tab.id);
   }
   if (!data) throw extError('screenshot_failed', '截图没有返回数据。');
-  return { data, mimeType: 'image/png' };
+  return {
+    data,
+    mimeType: 'image/png',
+    fullPage,
+    width: png ? png.width : null,
+    height: png ? png.height : null,
+    contentWidth: plan ? plan.width : null,
+    contentHeight: plan ? plan.height : null,
+    clipScale: plan ? plan.clip.scale : 1,
+    scaled: plan ? plan.scaled === true : false,
+  };
 }
 
 function closeRejectMessage(target, tabId, released) {

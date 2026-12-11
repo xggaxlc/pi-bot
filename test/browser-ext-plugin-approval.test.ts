@@ -113,13 +113,14 @@ test('plugin: without relay service, tools fail with a clear message', async () 
   assert.match(textOf(result), /浏览器扩展服务未启用/);
 });
 
-test('plugin r19: registers sixteen browser tools and browser_close uses its prompt file', () => {
+test('plugin r19: registers seventeen browser tools and browser_close uses its prompt file', () => {
   const plugin = createBrowserExtPlugin({} as never);
   const names = plugin.tools!.map((t) => t.name).sort();
   assert.deepEqual(names, [
     'browser_act',
     'browser_click',
     'browser_close',
+    'browser_emulate',
     'browser_fill',
     'browser_find',
     'browser_har',

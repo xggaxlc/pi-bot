@@ -379,6 +379,7 @@ function readSwSources(): string {
     'sw/runtime.js',
     'sw/task.js',
     'sw/net.js',
+    'sw/emulate.js',
     'sw/commands.js',
     'sw/connection.js',
   ];
@@ -1137,6 +1138,7 @@ test('sw split r9: entry imports modules in dependency order, page fn definition
     'sw/runtime.js',
     'sw/task.js',
     'sw/net.js',
+    'sw/emulate.js',
     'sw/commands.js',
     'sw/connection.js',
   ]);
@@ -1176,6 +1178,7 @@ test('constants alignment r9: storage keys + snapshot markers single-sourced, SW
   const codes = [...new Set([...swAll.matchAll(/extError\(\s*'([a-z_]+)'/g)].map((m) => m[1]))].sort();
   assert.deepEqual(codes, [
     'bad_condition',
+    'bad_emulate',
     'bad_file_data',
     'bad_filter',
     'bad_key',

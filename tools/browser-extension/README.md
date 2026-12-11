@@ -45,7 +45,7 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 `browser_snapshot` / `browser_find` / `browser_select` / `browser_click` / `browser_fill` /
 `browser_upload` / `browser_read` / `browser_scroll` / `browser_navigate` / `browser_close` /
 `browser_screenshot` / `browser_wait` / `browser_act` / `browser_network` / `browser_network_detail` /
-`browser_har`（先 `tool_search` 再调）。
+`browser_har` / `browser_emulate`（先 `tool_search` 再调）。
 
 - 快照返回元素 uid 列表（tag/role、名称、type、是否禁用、是否在视口内，文件控件标 `[文件控件]`）、标签页列表与
   最近控制台报错。uid 一次给整页可交互元素编好（不受列表分页影响），但只在当次快照内有效：
@@ -94,6 +94,20 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
   `Proxy-Authorization` 等头的值与 URL 里 token/access_token/api_key/password/sign 这类参数一律显示 `[已隐藏]`；
   绝不读 cookie 库（不调 `Network.getAllCookies`/`Storage.getCookies`），也不做请求/响应篡改。
 - 抓包数据按 tabId 分桶：每个对话只看自己标签组里的页面，模型传进来的 `tabId` 不属于本对话标签组会被拒绝。
+- `browser_screenshot` 默认只截当前可视区域；`fullPage: true` 按页面内容尺寸截整页（`Page.getLayoutMetrics` +
+  `captureBeyondViewport`），任一边超过 4000px 会整体等比缩小并在回执里写明「已缩放」与原尺寸，图片像素尺寸
+  从 PNG 的 IHDR 回读，不靠参数猜。
+- `browser_emulate` 把**本对话的工作标签页**模拟成手机/桌面尺寸（只读，不审批）：`device` 预设
+  `iphone-14`（390×844 dpr3 触摸）/`ipad`（768×1024 dpr2 触摸）/`desktop-1280`/`desktop-1920`，
+  也可以直接给 `width`/`height`（200–4000 CSS px）+ `deviceScaleFactor`（1–3）/`mobile`/`orientation`，
+  `userAgent` 会连带补 `userAgentMetadata`（platform/mobile 跟着 UA 走，不让 Client Hints 与 UA 打架）。
+  结果回读页面里的 `innerWidth`/`innerHeight`/`devicePixelRatio`/`hasTouch`/UA，并明示这是「模拟视口」不是窗口大小。
+  同一标签页连续调用会先清旧 override 再设新的（Chrome 会忽略完全相同的 override）；`reset: true` 恢复真实视口，
+  关闭标签页或调试通道断开（开 DevTools、急停）时扩展自动清掉记录。模拟要常驻调试会话，所以调试提示条会一直在，
+  属正常；用户自己的标签页不受影响。
+  已知 Chrome 行为：`reset` 清掉 override 后，**后台标签页不会立刻重排**（页面 JS 里还是旧尺寸，截图也还是旧视口），
+  要等这个标签页被切到前台才按真实窗口重排；回执在这种情况下会如实标注 `probePending`（「等切到前台才重排」），
+  不当成已恢复。要马上看到真实尺寸就先切到那个标签页。
 
 ## 文件
 
@@ -102,6 +116,7 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 - `sw.js`：service worker 入口（按依赖序装配模块、注册 chrome 监听、WebSocket 保活/重连、登录换令牌、tab 组）
 - `sw/cdp.js`：调试通道会话（引用计数 attach/detach：抓包常驻 attach 期间点击/填写复用同一会话）
 - `sw/net.js`：抓请求（Network 域事件 → 每标签页环形缓冲 → 三个只读命令）
+- `sw/emulate.js`：设备模拟（`Emulation.*` 覆盖视口/DPR/触摸/UA，常驻会话 + 断开即清）
 - `lib/logic.js`：纯逻辑（地址归一、令牌子协议、退避、快照序列化、敏感字段判定、文件选择口判定），有 node 单测
 - `lib/net-logic.js`：抓请求的纯逻辑（环形缓冲、增量/过滤、脱敏、HAR 1.2、自动停条件），有 node 单测
 - `lib/cursor-motion.js`：虚拟光标弧线运动规划，有 node 单测
