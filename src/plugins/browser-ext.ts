@@ -5,6 +5,7 @@ import { renderPrompt } from '../prompts/render.js';
 import type { PluginServices } from '../runtime/services.js';
 import { wrapExternal } from '../security/external-content.js';
 import { prepareBrowserUploadFile } from '../runtime/browser-ext-upload.js';
+import { BROWSER_EXT_CODE_EXTENSION_ERROR } from '../runtime/browser-ext-relay.js';
 
 /**
  * 浏览器扩展工具：Bot 的一次调用 = 给扩展下发一条单步命令（snapshot/click/fill/upload/read/scroll/navigate/screenshot）。
@@ -50,7 +51,7 @@ async function callBrowser(
   if (!res.ok) {
     return {
       ok: false,
-      message: res.code === 'extension_error' ? `浏览器扩展执行失败：${res.message}` : res.message,
+      message: res.code === BROWSER_EXT_CODE_EXTENSION_ERROR ? `浏览器扩展执行失败：${res.message}` : res.message,
     };
   }
   return { ok: true, result: { ...asRecord(res.result), _assetId: res.assetId, _assetLabel: res.label } };

@@ -1,3 +1,11 @@
+/**
+ * 浏览器扩展中继：WS 接入、资产路由、命令下发与回执等待。
+ *
+ * 职责边界：只管「哪条已连接资产、命令怎么送达、回执怎么回来」，不管 token
+ * 铸造校验（browser-ext-tokens.ts）、不读平台文件（browser-ext-upload.ts）、
+ * 不拼工具文案（plugins/browser-ext.ts）。scope/botLabel 的平台注入与模型值
+ * 剤除只在本文件 call() 的 wireParams 组装处发生（单点），见 BrowserExtCallOptions。
+ */
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { randomBytes } from 'node:crypto';
@@ -12,6 +20,14 @@ export const BROWSER_EXT_WS_PATH = '/api/ext/ws';
 
 /** 一条命令等扩展回执的上限；超时报人话让 Bot 重取快照，而不是无限等。 */
 export const BROWSER_EXT_COMMAND_TIMEOUT_MS = 30_000;
+
+/** 中继产生的错误码（单点定义；扩展侧回传的 code 原样透传，缺省时用 extension_error）。 */
+export const BROWSER_EXT_CODE_ASSET_NOT_CONNECTED = 'asset_not_connected';
+export const BROWSER_EXT_CODE_NOT_CONNECTED = 'not_connected';
+export const BROWSER_EXT_CODE_MULTIPLE_ASSETS = 'multiple_assets';
+export const BROWSER_EXT_CODE_TIMEOUT = 'timeout';
+export const BROWSER_EXT_CODE_SEND_FAILED = 'send_failed';
+export const BROWSER_EXT_CODE_EXTENSION_ERROR = 'extension_error';
 
 export type BrowserExtCallResult =
   | { ok: true; assetId: string; label?: string; result: unknown }
@@ -171,7 +187,7 @@ export class BrowserExtRelay {
         return {
           ok: false,
           assetId: wanted,
-          code: 'asset_not_connected',
+          code: BROWSER_EXT_CODE_ASSET_NOT_CONNECTED,
           message: open.length
             ? `浏览器资产 ${wanted} 未连接（当前已连接：${this.describeAssets(open)}）。`
             : `浏览器资产 ${wanted} 未连接，且当前没有任何浏览器资产在线。请在平台网页点「连接此浏览器」完成配对。`,
@@ -182,20 +198,21 @@ export class BrowserExtRelay {
       if (open.length === 0) {
         return {
           ok: false,
-          code: 'not_connected',
+          code: BROWSER_EXT_CODE_NOT_CONNECTED,
           message: '浏览器扩展未连接：请在平台网页里点「连接此浏览器」完成配对（或打开扩展弹窗确认已连接），然后重试。',
         };
       }
       if (open.length > 1) {
         return {
           ok: false,
-          code: 'multiple_assets',
+          code: BROWSER_EXT_CODE_MULTIPLE_ASSETS,
           message: `有多个浏览器资产已连接，请指定 assetId 后重试：${this.describeAssets(open)}。`,
         };
       }
       conn = open[0];
     }
     const { assetId, label } = conn;
+    // 平台注入单点：scope/botLabel 只由 options（平台侧）写入 wire，模型经 params 自传的值在此被覆盖/剤除；assetId 只用于路由、永不下发。
     const wireParams: Record<string, unknown> = { ...params };
     if (options.scope !== undefined) wireParams.scope = options.scope;
     if (typeof options.botLabel === 'string' && options.botLabel) wireParams.botLabel = options.botLabel;
@@ -210,7 +227,7 @@ export class BrowserExtRelay {
         resolve({
           ok: false,
           assetId,
-          code: 'timeout',
+          code: BROWSER_EXT_CODE_TIMEOUT,
           message: `浏览器扩展在 ${Math.round(timeoutMs / 1000)} 秒内没有返回 ${tool} 的结果（可能页面已导航或扩展被挂起），请重新取快照后再试。`,
         });
       }, timeoutMs);
@@ -224,7 +241,7 @@ export class BrowserExtRelay {
         resolve({
           ok: false,
           assetId,
-          code: 'send_failed',
+          code: BROWSER_EXT_CODE_SEND_FAILED,
           message: `向浏览器扩展下发 ${tool} 命令失败：${err instanceof Error ? err.message : String(err)}`,
         });
       }
@@ -325,7 +342,7 @@ export class BrowserExtRelay {
         pending.resolve({
           ok: false,
           assetId,
-          code: parsed.error?.code || 'extension_error',
+          code: parsed.error?.code || BROWSER_EXT_CODE_EXTENSION_ERROR,
           message: parsed.error?.message || `浏览器扩展执行 ${pending.tool} 失败（无详情）。`,
         });
       }
