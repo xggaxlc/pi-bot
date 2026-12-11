@@ -396,11 +396,10 @@ test('BackgroundJobLogModal SSR 渲染与 handleBgJob SSE 状态更新', async (
   assert.ok(modalHtml.includes('全量回归测试'));
   assert.ok(modalHtml.includes('运行中'));
   assert.ok(modalHtml.includes('npm test'));
-  const modalCommandTag = /<code[^>]*data-bg-job-command[^>]*>/.exec(modalHtml)?.[0] ?? '';
-  assert.ok(modalCommandTag, '日志弹窗必须标记命令条');
-  assert.ok(modalCommandTag.includes('whitespace-pre-wrap'), '完整命令必须换行展示，不能单行省略');
-  assert.ok(modalCommandTag.includes('[overflow-wrap:anywhere]'), '超长无空格命令也要能断行');
-  assert.equal(modalCommandTag.includes('truncate'), false, '命令条不再用 truncate 截断');
+  assert.ok(/<div[^>]*data-bg-job-command[^>]*>/.test(modalHtml), '日志弹窗必须标记命令区');
+  assert.ok(modalHtml.includes('复制命令'), '命令区复用工具面板样式，带复制命令');
+  assert.ok(modalHtml.includes('输出结果'), '输出区有独立小节标题');
+  assert.ok(modalHtml.includes('复制输出'), '输出区提供复制输出');
   assert.ok(modalHtml.includes('PASS test/foo.test.ts'));
   assert.ok(modalHtml.includes('终止'));
   assert.equal(modalHtml.includes('data-bg-job-session-row'), false, 'shell 任务没有 sessionId 行');
