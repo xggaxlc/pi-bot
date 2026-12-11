@@ -6,6 +6,8 @@
  * 且本次授权流程（spawned 连接）不得被主动关闭。
  * 同时守护 #816：首次登录（开始时未就绪）在网页登录完成、authenticate 不返回时仍要凭探测就绪收口。
  * #818：登录状态判定改为读取缓存（listStatuses，不 spawn），不得再为判定并发探测而与 authenticate 抢连接。
+ * #819 回归：首次登录时网页登录完成得比初始探测快、首探即就绪，不得被改判为重新授权而等不到探测收口、
+ * 直至报「等待换号完成超时」；用于判定的状态必须是本次登录开始之前的缓存（#822 同步读缓存后分类只在开头定一次）。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -62,6 +64,12 @@ interface FakeScenario {
   /** authenticate RPC 返回前的耗时（ms）。 */
   authDelayMs?: number;
   /**
+   * listStatuses 缓存的就绪状态，独立于 probeAgent 的探测结果；缺省跟随 isReadyNow。
+   * #819 用例把它冻结：首次登录开始前缓存未就绪，此后网页登录完成、探测立即就绪，
+   * 分类不得因后续探测翻转为重新授权。
+   */
+  cacheReady?: boolean;
+  /**
    * 模拟 #818 的真实竞争：authenticate 的 spawn 与在途探测争抢同一个 agent/CLI 时直接失败。
    * 旧实现会在判定登录状态时并发探测，从而在 authenticate spawn 时命中这里。
    */
@@ -94,8 +102,8 @@ function createFakeManager(scenario: FakeScenario) {
     return scenario.readyFromStart;
   };
 
-  const buildStatus = (): AcpAgentStatus => {
-    const ready = isReadyNow();
+  const buildStatus = (readyOverride?: boolean): AcpAgentStatus => {
+    const ready = readyOverride ?? isReadyNow();
     return {
       id: 'codebuddy',
       name: 'CodeBuddy Code',
@@ -120,7 +128,7 @@ function createFakeManager(scenario: FakeScenario) {
   const manager = {
     getCachedAuthMethods: (agentId: string) => (agentId === 'codebuddy' ? [...AUTH_METHODS] : []),
     // 缓存状态（不 spawn）：startAuth 用它同步判定首次登录 / 重新授权（#818）。
-    listStatuses: () => [buildStatus()],
+    listStatuses: () => [buildStatus(scenario.cacheReady)],
     probeAgent: async () => {
       recorder.probeCalls += 1;
       recorder.inFlightProbes += 1;
@@ -359,6 +367,66 @@ test('#818 回归：重新授权时 probeAgent 慢/就绪也不凭探测结算�
     assert.ok(view);
     assert.equal(view.status, 'authorized', view.error);
     assert.equal(recorder.authenticateCalls, 1);
+  } finally {
+    flow.cancelAllAttempts();
+  }
+});
+
+test('#819 回归：首次登录缓存未就绪、首探已就绪（网页比初始探测快）、authenticate 挂起 → 不改判 reauth，凭探测收口 authorized', async () => {
+  const { manager, recorder } = createFakeManager({
+    readyFromStart: false,
+    // 第一次探测就已就绪：网页登录在初始探测采样之前完成（#819 的真实形态）。
+    readyAfterProbes: 1,
+    // 本次登录开始前的缓存冻结为未就绪：分类只能依据它，不得被后续探测翻转成重新授权。
+    cacheReady: false,
+    authenticate: 'hang',
+    notifyAuthUrl: true,
+  });
+  // authenticate 超时设短：若被误判为重新授权，会在 1.5s 以「等待换号完成超时」收口，本用例即以此判红。
+  const flow = newFlow(manager, { authenticateTimeoutMs: 1_500 });
+  try {
+    const started = await flow.startAuth('codebuddy', 'internal', ACP_PATH);
+    assert.equal(started.status, 'pending');
+
+    const view = await waitForView(flow, started.attemptId, (status) => status !== 'pending', 5_000);
+    assert.ok(view);
+    assert.equal(view.status, 'authorized', view.error);
+    assert.doesNotMatch(view.error ?? '', /换号完成超时/, '首次登录不得被改判为重新授权而报换号超时');
+    assert.equal(view.agentStatus?.authenticated, true);
+    assert.ok(recorder.probeCalls >= 1, `应由首探就绪收口（实际探测次数 ${recorder.probeCalls}）`);
+    assert.equal(recorder.authenticateCalls, 1);
+    assert.equal(recorder.spawnedCloses, 1, '探测收口后应关闭仍挂起的 spawned authenticate 连接');
+    assert.equal(recorder.closeSessionsCalls, 1, '收口后应清理旧热会话');
+  } finally {
+    flow.cancelAllAttempts();
+  }
+});
+
+test('#819 对照（#817 守护）：起始缓存已就绪（重新授权）且探测立即就绪、authenticate 挂起 → 不得凭探测收口，超时按换号未完成失败', async () => {
+  const { manager, recorder } = createFakeManager({
+    readyFromStart: true,
+    readyAfterProbes: 1,
+    cacheReady: true,
+    authenticate: 'hang',
+    notifyAuthUrl: true,
+  });
+  const flow = newFlow(manager, { authenticateTimeoutMs: 400 });
+  try {
+    const started = await flow.startAuth('codebuddy', 'internal', ACP_PATH);
+    assert.equal(started.status, 'pending');
+
+    // 跑过数轮探测周期（15–25ms）：若误走首次登录探测收口，此刻早已 authorized。
+    await sleep(150);
+    const mid = flow.getAttempt('codebuddy', started.attemptId);
+    assert.ok(mid);
+    assert.equal(mid.status, 'pending', `重新授权不得凭探测就绪收口（实际 ${mid.status}）`);
+
+    const view = await waitForView(flow, started.attemptId, (status) => status !== 'pending', 5_000);
+    assert.ok(view);
+    assert.equal(view.status, 'error', '换号未完成且 authenticate 超时必须按失败收口，不得报成功');
+    assert.match(view.error ?? '', /换号完成超时/);
+    assert.equal(recorder.spawnedCloses, 1, '超时收口后应关闭 spawned authenticate 连接');
+    assert.equal(recorder.closeSessionsCalls, 0, '未确认换号完成不得清理旧热会话');
   } finally {
     flow.cancelAllAttempts();
   }
