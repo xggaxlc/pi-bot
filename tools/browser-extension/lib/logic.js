@@ -96,6 +96,7 @@
     if (base.type === 'file') {
       base.kind = 'file';
       base.accept = String(raw.accept || '').slice(0, 120);
+      if (raw.fileHidden === true) base.fileHidden = true;
     }
     return base;
   }
@@ -371,6 +372,62 @@
     return { elements, frames, truncated, totalElements };
   }
 
+  const TAB_GROUP_COLORS = ['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan'];
+
+  // 标签组标题（展开自 Bot 显示名）：剔控制字符、去首尾空白、限长 40 字；为空回退 'pi-bot'。
+  function sanitizeGroupLabel(label) {
+    const text = String(label == null ? '' : label);
+    let kept = '';
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      if (code >= 32 && code !== 127) kept += text[i];
+    }
+    const cleaned = kept.trim().slice(0, 40).trim();
+    return cleaned || 'pi-bot';
+  }
+
+  // 按组标题稳定选色（FNV-1a 低字节哈希）：同名同色，重启不变。
+  function groupColorForLabel(label) {
+    const s = sanitizeGroupLabel(label);
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i += 1) {
+      h ^= s.charCodeAt(i) & 0xff;
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return TAB_GROUP_COLORS[h % TAB_GROUP_COLORS.length];
+  }
+
+  // 目标矩形是否已完整落在视口内（容忍 1px 误差）；零尺寸/非法入参视为无需滚动。
+  function needsScrollIntoView(rect, viewport) {
+    if (!rect || !viewport) return false;
+    const width = Number(viewport.width) || 0;
+    const height = Number(viewport.height) || 0;
+    if (!(width > 0 && height > 0)) return false;
+    const left = Number(rect.left);
+    const top = Number(rect.top);
+    const right = rect.right != null ? Number(rect.right) : left + Number(rect.width);
+    const bottom = rect.bottom != null ? Number(rect.bottom) : top + Number(rect.height);
+    if (![left, top, right, bottom].every(Number.isFinite)) return false;
+    if (!(right > left && bottom > top)) return false;
+    const EPS = 1;
+    return left < -EPS || top < -EPS || right > width + EPS || bottom > height + EPS;
+  }
+
+  // 文件控件是否被藏起来（display:none / visibility 隐藏 / opacity 0 / 零尺寸，任一命中即隐藏）。
+  function fileInputHiddenState(raw) {
+    const r = raw || {};
+    const w = Number(r.width);
+    const h = Number(r.height);
+    return (
+      r.display === 'none' ||
+      r.visibility === 'hidden' ||
+      r.visibility === 'collapse' ||
+      Number(r.opacity) === 0 ||
+      !(w > 0) ||
+      !(h > 0)
+    );
+  }
+
   global.BrowserExtLogic = {
     isPasswordField,
     elementName,
@@ -398,6 +455,11 @@
     decideWorkTabAction,
     scopeKeyForConversation,
     workTabForScope,
+    TAB_GROUP_COLORS,
+    sanitizeGroupLabel,
+    groupColorForLabel,
+    needsScrollIntoView,
+    fileInputHiddenState,
     isAllowedPairingOrigin,
     validatePairMessage,
   };

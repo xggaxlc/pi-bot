@@ -24,6 +24,11 @@ const L = sandbox.BrowserExtLogic as {
   decideWorkTabAction: (input: { hasWorkTab?: boolean; tool?: string }) => string;
   scopeKeyForConversation: (conversationId: unknown) => string;
   workTabForScope: (map: unknown, scope: string) => { tabId: number; groupId?: number } | null;
+  TAB_GROUP_COLORS: string[];
+  sanitizeGroupLabel: (label: unknown) => string;
+  groupColorForLabel: (label: unknown) => string;
+  needsScrollIntoView: (rect: unknown, viewport: unknown) => boolean;
+  fileInputHiddenState: (raw: unknown) => boolean;
   isAllowedPairingOrigin: (url: unknown) => boolean;
   validatePairMessage: (msg: unknown) => { ok: boolean; token?: string; wsUrl?: string; message?: string };
   isFileInput: (raw: unknown) => boolean;
@@ -685,4 +690,92 @@ test('file-chooser guard: content.js + file-guard-main.js intercept armed clicks
   assert.equal(nativeClicks, 2);
   assert.equal(nativeShowPicker, 1);
   assert.equal(nativeOpenPicker, 0);
+});
+
+test('logic r8: sanitizeGroupLabel cleans controls, trims, caps at 40, falls back to pi-bot', () => {
+  assert.equal(L.sanitizeGroupLabel('  Pi Bot  '), 'Pi Bot');
+  const withControls =
+    'A' + String.fromCharCode(7) + 'B' + String.fromCharCode(0) + String.fromCharCode(27) + 'C' + String.fromCharCode(127) + 'D';
+  assert.equal(L.sanitizeGroupLabel(withControls), 'ABCD');
+  assert.equal(L.sanitizeGroupLabel('x'.repeat(50)).length, 40);
+  assert.equal(L.sanitizeGroupLabel('a'.repeat(39) + ' b'), 'a'.repeat(39));
+  assert.equal(L.sanitizeGroupLabel(''), 'pi-bot');
+  assert.equal(L.sanitizeGroupLabel('   '), 'pi-bot');
+  assert.equal(L.sanitizeGroupLabel(null), 'pi-bot');
+  assert.equal(L.sanitizeGroupLabel(undefined), 'pi-bot');
+  assert.equal(L.sanitizeGroupLabel(String.fromCharCode(1, 2, 3)), 'pi-bot');
+});
+
+test('logic r8: groupColorForLabel is deterministic and from the tab-group palette', () => {
+  const colors = ['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan'];
+  assert.equal(Array.from(L.TAB_GROUP_COLORS).join(','), colors.join(','));
+  for (const label of ['Pi Bot', '浏览器冒烟测试', 'pi-bot', '', 'x']) {
+    assert.equal(L.groupColorForLabel(label), L.groupColorForLabel(label));
+    assert.ok(colors.includes(L.groupColorForLabel(label)), label);
+  }
+  assert.equal(L.groupColorForLabel(''), L.groupColorForLabel('pi-bot'));
+  assert.equal(L.groupColorForLabel('  Pi Bot '), L.groupColorForLabel('Pi Bot'));
+});
+
+test('logic r8: needsScrollIntoView viewport containment matrix', () => {
+  const vp = { width: 1000, height: 800 };
+  assert.equal(L.needsScrollIntoView({ left: 10, top: 10, width: 100, height: 40 }, vp), false);
+  assert.equal(L.needsScrollIntoView({ left: 10, top: 900, width: 100, height: 40 }, vp), true);
+  assert.equal(L.needsScrollIntoView({ left: -50, top: 10, width: 100, height: 40 }, vp), true);
+  assert.equal(L.needsScrollIntoView({ left: 950, top: 10, width: 100, height: 40 }, vp), true);
+  assert.equal(L.needsScrollIntoView({ left: 900, top: 760, width: 99, height: 40 }, vp), false);
+  assert.equal(L.needsScrollIntoView({ left: 900, top: 760, right: 1001, bottom: 800 }, vp), false);
+  assert.equal(L.needsScrollIntoView({ left: 900, top: 760, right: 1002, bottom: 800 }, vp), true);
+  assert.equal(L.needsScrollIntoView({ left: 0, top: 0, width: 0, height: 0 }, vp), false);
+  assert.equal(L.needsScrollIntoView(null, vp), false);
+  assert.equal(L.needsScrollIntoView({ left: 10, top: 10, width: 10, height: 10 }, null), false);
+  assert.equal(L.needsScrollIntoView({ left: 10, top: 10, width: 10, height: 10 }, { width: 0, height: 0 }), false);
+});
+
+test('logic r8: fileInputHiddenState catches display/visibility/opacity/zero-size', () => {
+  const visible = { display: 'block', visibility: 'visible', opacity: '1', width: 10, height: 10 };
+  assert.equal(L.fileInputHiddenState(visible), false);
+  assert.equal(L.fileInputHiddenState({ ...visible, display: 'none' }), true);
+  assert.equal(L.fileInputHiddenState({ ...visible, visibility: 'hidden' }), true);
+  assert.equal(L.fileInputHiddenState({ ...visible, visibility: 'collapse' }), true);
+  assert.equal(L.fileInputHiddenState({ ...visible, opacity: '0' }), true);
+  assert.equal(L.fileInputHiddenState({ ...visible, width: 0 }), true);
+  assert.equal(L.fileInputHiddenState({ ...visible, height: 0 }), true);
+});
+
+test('logic r8: serializeSnapshotElement passes fileHidden only for hidden file inputs', () => {
+  const hidden = L.serializeSnapshotElement(
+    { tag: 'input', type: 'file', fileHidden: true, role: 'button', labelText: '传图' },
+    'e9',
+  );
+  assert.equal(hidden.kind, 'file');
+  assert.equal(hidden.fileHidden, true);
+  const shown = L.serializeSnapshotElement(
+    { tag: 'input', type: 'file', fileHidden: false, role: 'button', labelText: '传图' },
+    'e9',
+  );
+  assert.equal('fileHidden' in shown, false);
+  const other = L.serializeSnapshotElement(
+    { tag: 'input', type: 'text', fileHidden: true, role: 'textbox', labelText: 'x' },
+    'e9',
+  );
+  assert.equal('fileHidden' in other, false);
+});
+
+test('logic r8: sw wires per-scope groups, botLabel, scroll-into-view and drop dispatch', () => {
+  const sw = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw.js'), 'utf8');
+  assert.match(sw, /function ensureTabInWorkGroup\(tab, scope, rawLabel\)/);
+  assert.match(sw, /ensureTabInWorkGroup\(tab, scope, params\.botLabel\)/);
+  assert.match(sw, /knownWorkGroupIds\(\)/);
+  assert.match(sw, /SESSION_SCOPE_GROUPS_KEY/);
+  assert.match(sw, /function pibextScrollIntoViewPage/);
+  assert.match(sw, /behavior: 'instant'/);
+  assert.match(sw, /needsScrollIntoView\(loc\.rect, loc\.viewport\)/);
+  assert.match(sw, /scrolledIntoView,/);
+  assert.match(sw, /function pibextDropPage/);
+  assert.match(sw, /new DragEvent\(types\[i\]/);
+  assert.match(sw, /mode: 'drop'/);
+  assert.match(sw, /mode: 'input'/);
+  const content = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content.js'), 'utf8');
+  assert.match(content, /fileHidden: type === 'file'/);
 });

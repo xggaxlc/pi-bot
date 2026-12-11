@@ -107,6 +107,9 @@ function collectSnapshot(opts) {
       !rect || (rect.width === 0 && rect.height === 0) || cs.display === 'none' || cs.visibility === 'hidden';
     // 文件控件常被样式藏起来（自定义上传按钮背后是真实 input），藏起来的文件控件也要进快照、能被赋值。
     if (hidden && type !== 'file') continue;
+    const fileHidden =
+      type === 'file' &&
+      (!rect || rect.width === 0 || rect.height === 0 || cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || Number(cs.opacity) === 0);
     total += 1;
     if (out.length >= maxElements) continue;
     const inViewport =
@@ -125,6 +128,7 @@ function collectSnapshot(opts) {
       readOnly: el.readOnly === true,
       contentEditable: el.isContentEditable === true,
       accept: type === 'file' ? (el.getAttribute('accept') || '') : '',
+      fileHidden: type === 'file' ? fileHidden === true : false,
       inViewport,
       segments: elSegs,
       locatorPath: collected[i].prefix.concat([segsToCss(elSegs)]).join(' >>> '),

@@ -258,3 +258,25 @@ test('relay: a newer connection replaces the old one; disconnect fails pending c
   silent.ws.terminate();
   await env.close();
 });
+
+test('relay r8: botLabel injected by platform options, model-supplied value overridden or stripped', async () => {
+  const env = await startRelay();
+  const minted = env.relay.mintAsset('R8浏览器');
+  const ext = await connectFakeExtension(`${env.wsBase}?token=${minted.token}`, echoOk);
+  const res = await env.relay.call(
+    'navigate',
+    { url: 'http://example.test/', botLabel: 'model-forged' },
+    { scope: '106', botLabel: '平台维护' },
+  );
+  assert.equal(res.ok, true);
+  assert.equal(ext.received[0]!.params.botLabel, '平台维护', '平台注入的 botLabel 应覆盖模型传入值');
+  const res2 = await env.relay.call(
+    'navigate',
+    { url: 'http://example.test/', botLabel: 'model-forged' },
+    { scope: '106' },
+  );
+  assert.equal(res2.ok, true);
+  assert.equal(ext.received[1]!.params.botLabel, undefined, '无平台注入时模型自传的 botLabel 必须被剔除');
+  ext.close();
+  await env.close();
+});
