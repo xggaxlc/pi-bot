@@ -20,11 +20,8 @@ async function stopCurrentBrowserTask() {
   if (!task) return { stopped: false };
   task.cancelled = true;
   if (typeof task.tabId === 'number') {
-    try {
-      await chrome.debugger.detach({ tabId: task.tabId });
-    } catch {
-      // ignore
-    }
+    // 急停：不管还有几个使用者，直接断开调试通道（抓包会话也因此结束）。
+    await cdpForceDetach(task.tabId).catch(() => {});
     try {
       await runInPage(task.tabId, pibextCursorCleanupPage, { mode: 'all' }, typeof task.frameId === 'number' ? task.frameId : undefined);
     } catch {
@@ -55,6 +52,10 @@ async function handleCommand(cmd) {
       case 'navigate': return cmdNavigate(params);
       case 'close': return cmdClose(params);
       case 'screenshot': return cmdScreenshot(params);
+      // 抓请求（只读）：列表 / 详情 / 导出 HAR。命令名与平台侧 wire 的 tool 名一致。
+      case 'network': return cmdNetwork(params);
+      case 'networkDetail': return cmdNetworkDetail(params);
+      case 'har': return cmdHar(params);
       default: throw extError('unknown_tool', `未知命令：${cmd.tool}`);
     }
   };

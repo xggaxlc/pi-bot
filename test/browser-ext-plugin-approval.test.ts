@@ -83,7 +83,18 @@ test('approval classification: click/fill/select/navigate/upload/close -> extens
   assert.match(act.reason, /批量操作 6 步/);
   assert.match(act.reason, /点击、填写×2、选择、按键、等待/);
 
-  for (const tool of ['browser_snapshot', 'browser_find', 'browser_read', 'browser_scroll', 'browser_screenshot', 'browser_wait']) {
+  // 只读工具一律不弹审批：单步只读、收敛等待，以及抓请求三个工具。
+  for (const tool of [
+    'browser_snapshot',
+    'browser_find',
+    'browser_read',
+    'browser_scroll',
+    'browser_screenshot',
+    'browser_wait',
+    'browser_network',
+    'browser_network_detail',
+    'browser_har',
+  ]) {
     const cap = approvals.capabilityOf(tool, {}, dataDir, dataDir, []);
     assert.equal(cap.capability, undefined, `${tool} 只读应直接放行`);
   }
@@ -102,7 +113,7 @@ test('plugin: without relay service, tools fail with a clear message', async () 
   assert.match(textOf(result), /浏览器扩展服务未启用/);
 });
 
-test('plugin r19: registers thirteen browser tools and browser_close uses its prompt file', () => {
+test('plugin r19: registers sixteen browser tools and browser_close uses its prompt file', () => {
   const plugin = createBrowserExtPlugin({} as never);
   const names = plugin.tools!.map((t) => t.name).sort();
   assert.deepEqual(names, [
@@ -111,7 +122,10 @@ test('plugin r19: registers thirteen browser tools and browser_close uses its pr
     'browser_close',
     'browser_fill',
     'browser_find',
+    'browser_har',
     'browser_navigate',
+    'browser_network',
+    'browser_network_detail',
     'browser_read',
     'browser_screenshot',
     'browser_scroll',

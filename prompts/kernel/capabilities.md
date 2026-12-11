@@ -57,6 +57,7 @@
 - browser_read/browser_scroll/browser_screenshot：读取页面文本/滚动/截图
 - browser_wait：等待页面就绪（加载完成/网络空闲/DOM 稳定/元素可用），超时报当前状态
 - browser_act：按顺序批量操作 1–20 步，整批一次审批、逐步回执
+- browser_network/browser_network_detail/browser_har：查看页面网络请求列表/单个请求详情（含响应体）/导出 HAR（只读，首次调用自动开始记录）
 ## 外部智能体
 - acp_list/acp_run：查看已接入的外部 ACP 智能体并委派完整任务执行
 ## 工具发现

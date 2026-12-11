@@ -375,8 +375,10 @@ function readSwSources(): string {
     'sw/upload.js',
     'sw/cursor.js',
     'sw/guard.js',
+    'sw/cdp.js',
     'sw/runtime.js',
     'sw/task.js',
+    'sw/net.js',
     'sw/commands.js',
     'sw/connection.js',
   ];
@@ -1104,7 +1106,7 @@ test('collector single source r9: one implementation referenced by content_scrip
   assert.equal(content.includes('function collectSnapshot'), false, 'content.js 不得再持 collector 副本（已删函数头）');
   assert.equal(content.includes('fileHidden:'), false, 'content.js 不得再持 collector 实现（已删 fileHidden 输出）');
   assert.equal(sw.includes('function pibextSnapshotPage'), false, 'sw.js 不得再持 collector 副本（走 importScripts 同源）');
-  assert.match(sw, /importScripts\('lib\/logic\.js', 'lib\/cursor-motion\.js', 'content\/collector\.js'/);
+  assert.match(sw, /importScripts\('lib\/logic\.js', 'lib\/cursor-motion\.js', 'lib\/net-logic\.js', 'content\/collector\.js'/);
   assert.match(content, /pibextSnapshotPage\(msg\.opts/);
   const manifest = JSON.parse(
     fs.readFileSync(path.join(here, '..', 'tools', 'browser-extension', 'manifest.json'), 'utf8'),
@@ -1123,6 +1125,7 @@ test('sw split r9: entry imports modules in dependency order, page fn definition
   assert.deepEqual(args, [
     'lib/logic.js',
     'lib/cursor-motion.js',
+    'lib/net-logic.js',
     'content/collector.js',
     'sw/state.js',
     'sw/groups.js',
@@ -1130,8 +1133,10 @@ test('sw split r9: entry imports modules in dependency order, page fn definition
     'sw/upload.js',
     'sw/cursor.js',
     'sw/guard.js',
+    'sw/cdp.js',
     'sw/runtime.js',
     'sw/task.js',
+    'sw/net.js',
     'sw/commands.js',
     'sw/connection.js',
   ]);
@@ -1172,18 +1177,27 @@ test('constants alignment r9: storage keys + snapshot markers single-sourced, SW
   assert.deepEqual(codes, [
     'bad_condition',
     'bad_file_data',
+    'bad_filter',
     'bad_key',
+    'bad_seq',
     'bad_step',
     'bad_url',
     'cancelled',
     'close_failed',
     'covered',
     'debugger_attach_failed',
+    'debugger_busy',
+    'debugger_command_failed',
+    'debugger_detached',
+    'debugger_not_attached',
+    'debugger_unavailable',
     'missing_criteria',
     'missing_key',
     'missing_selector',
     'missing_uid',
     'multiple_select_unsupported',
+    'net_empty',
+    'net_not_started',
     'no_active_tab',
     'no_work_tab',
     'not_committed',
@@ -1197,6 +1211,7 @@ test('constants alignment r9: storage keys + snapshot markers single-sourced, SW
     'select_disabled',
     'select_not_applied',
     'sensitive_refused',
+    'seq_not_found',
     'stale_generation',
     'stale_uid',
     'tab_not_in_group',

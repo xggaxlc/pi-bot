@@ -1,8 +1,8 @@
 # pi-bot 浏览器扩展（MVP）
 
 给 pi-bot 平台的 Bot 一双手：扩展连上平台后，Bot 可以对**当前标签组**里的页面取快照、
-查找元素、点击、填写、选择下拉项、读取、滚动、导航、截图。写操作（click/fill/select/navigate/upload/close）
-走平台既有工具审批。
+查找元素、点击、填写、选择下拉项、读取、滚动、导航、截图，还能抓取页面发出的网络请求（列表 / 单个请求详情 / 导出 HAR）。
+写操作（click/fill/select/navigate/upload/close）走平台既有工具审批；抓请求是只读的，不弹审批。
 
 ## 安装（开发者模式加载已解压）
 
@@ -44,7 +44,8 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 
 `browser_snapshot` / `browser_find` / `browser_select` / `browser_click` / `browser_fill` /
 `browser_upload` / `browser_read` / `browser_scroll` / `browser_navigate` / `browser_close` /
-`browser_screenshot` / `browser_wait` / `browser_act`（先 `tool_search` 再调）。
+`browser_screenshot` / `browser_wait` / `browser_act` / `browser_network` / `browser_network_detail` /
+`browser_har`（先 `tool_search` 再调）。
 
 - 快照返回元素 uid 列表（tag/role、名称、type、是否禁用、是否在视口内，文件控件标 `[文件控件]`）、标签页列表与
   最近控制台报错。uid 一次给整页可交互元素编好（不受列表分页影响），但只在当次快照内有效：
@@ -84,13 +85,25 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 - 错误分类（click/fill/select/act 统一）：`covered`（中心点被遮挡，报遮挡元素是什么）、`not_committed`
   （自定义下拉只高亮未提交）、`timeout`（等待类）、`navigated`（动作触发导航，提示重新取快照）、
   `stale_uid`（重锚失败），每类都给一句可执行建议。
+- 抓请求走 `chrome.debugger` + CDP `Network` 域（只有它能拿响应体）：第一个 `browser_network` 调用会隐式开始记录，
+  浏览器顶部出现「pi-bot 已开始调试此浏览器」提示条属正常；同一标签页只能挂一个调试器，**开着 F12 时会拒绝**并提示
+  换个新标签页。每标签页保留最近 500 条元数据（响应体惰性拉取，WebSocket 只记握手与帧数），tab 关闭或 10 分钟没有
+  network 调用自动停止。`browser_network` 列表（`#序号 方法 URL → 状态 类型 耗时`，支持 filter/since/limit）→
+  `browser_network_detail` 看请求头/响应头/时序/请求体/响应体（默认截 64KB）→ `browser_har` 把缓冲导成 HAR 1.2
+  写到工作区 `scratch/browser-har/`（1 小时后由下一次导出顺手清理）。`Authorization`/`Cookie`/`Set-Cookie`/`X-Api-Key`/
+  `Proxy-Authorization` 等头的值与 URL 里 token/access_token/api_key/password/sign 这类参数一律显示 `[已隐藏]`；
+  绝不读 cookie 库（不调 `Network.getAllCookies`/`Storage.getCookies`），也不做请求/响应篡改。
+- 抓包数据按 tabId 分桶：每个对话只看自己标签组里的页面，模型传进来的 `tabId` 不属于本对话标签组会被拒绝。
 
 ## 文件
 
 - `manifest.json`：MV3 清单（固定 key；私钥在仓库外，不入库）
 - `icons/`：平台 logo SVG 与 16/32/48/128 PNG 扩展图标
-- `sw.js`：service worker（WebSocket 保活/重连、登录换令牌、tab 组、十三个工具的命令编排）
+- `sw.js`：service worker 入口（按依赖序装配模块、注册 chrome 监听、WebSocket 保活/重连、登录换令牌、tab 组）
+- `sw/cdp.js`：调试通道会话（引用计数 attach/detach：抓包常驻 attach 期间点击/填写复用同一会话）
+- `sw/net.js`：抓请求（Network 域事件 → 每标签页环形缓冲 → 三个只读命令）
 - `lib/logic.js`：纯逻辑（地址归一、令牌子协议、退避、快照序列化、敏感字段判定、文件选择口判定），有 node 单测
+- `lib/net-logic.js`：抓请求的纯逻辑（环形缓冲、增量/过滤、脱敏、HAR 1.2、自动停条件），有 node 单测
 - `lib/cursor-motion.js`：虚拟光标弧线运动规划，有 node 单测
 - `popup.html/css/js`：单列连接状态、按需停止按钮、连接表单（名称 + 地址 + 密码）
 - `content.js`：全框架快照采集与 click 文件选择口一次性捕获拦截（ISOLATED world）
