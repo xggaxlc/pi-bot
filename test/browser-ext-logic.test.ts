@@ -1458,3 +1458,102 @@ test('logic r18: browser_find matches by text/role/label/placeholder/testid and 
   assert.equal(capped.totalMatched, 2);
   assert.equal(capped.limited, true);
 });
+
+// 页面函数（pibext*）在真实 Chrome 里被序列化进页面执行，这里用最小假 DOM 直接跑同一份源码：
+// 原生 select 必须「设值 + 派发 input/change + 回读」而不是去点 option（系统弹层点不到）。
+test('page fn r18: native select applies value by index and dispatches input/change, never clicks options', () => {
+  const probeSource = fs.readFileSync(
+    path.join(here, '..', 'tools/browser-extension', 'sw', 'page-probe.js'),
+    'utf8',
+  );
+
+  class FakeEvent {
+    type: string;
+    bubbles: boolean;
+    constructor(type: string, init?: { bubbles?: boolean }) {
+      this.type = type;
+      this.bubbles = init?.bubbles === true;
+    }
+  }
+
+  const makeSelect = (opts: { disabled?: boolean; multiple?: boolean; selectedIndex?: number } = {}) => {
+    const options = [
+      { label: '请选择', textContent: '请选择', value: '', disabled: false },
+      { label: '美国', textContent: '美国', value: 'US', disabled: false },
+      { label: '日本', textContent: '日本', value: 'JP', disabled: false },
+      { label: '禁用国家', textContent: '禁用国家', value: 'DISA', disabled: true },
+    ];
+    const el: Record<string, unknown> = {
+      tagName: 'SELECT',
+      disabled: opts.disabled === true,
+      multiple: opts.multiple === true,
+      selectedIndex: opts.selectedIndex ?? 0,
+      options,
+      events: [] as FakeEvent[],
+      attrs: {} as Record<string, string>,
+      getAttribute(name: string) {
+        const attrs = el.attrs as Record<string, string>;
+        return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null;
+      },
+      focused: false,
+      focus() {
+        el.focused = true;
+      },
+      dispatchEvent(ev: FakeEvent) {
+        (el.events as FakeEvent[]).push(ev);
+        return true;
+      },
+    };
+    Object.defineProperty(el, 'value', {
+      get() {
+        const picked = options[el.selectedIndex as number];
+        return picked ? picked.value : '';
+      },
+    });
+    return el;
+  };
+
+  const select = makeSelect();
+  const sandbox: Record<string, unknown> = {
+    document: { querySelector: (sel: string) => (String(sel).includes('country') ? select : null) },
+    Event: FakeEvent,
+    window: {},
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+  };
+  vm.runInNewContext(probeSource, sandbox);
+
+  const info = (sandbox.pibextSelectInfoPage as (l: unknown) => Record<string, unknown>)({ cssPath: '#country' });
+  assert.equal(info.found, true);
+  assert.equal(info.tag, 'select');
+  assert.equal(info.role, 'combobox');
+  assert.equal(info.value, '');
+  assert.equal(info.displayValue, '请选择');
+  assert.equal((info.options as unknown[]).length, 4);
+  assert.equal((info.options as Array<{ disabled: boolean }>)[3].disabled, true);
+
+  const apply = sandbox.pibextApplySelectPage as (arg: unknown) => Record<string, unknown>;
+  const applied = apply({ cssPath: '#country', index: 2 });
+  assert.equal(applied.found, true);
+  assert.equal(applied.selectedIndex, 2, '必须真的设置 selectedIndex');
+  assert.equal(applied.value, 'JP');
+  assert.equal(applied.label, '日本');
+  assert.equal(select.selectedIndex, 2);
+  assert.equal(select.value, 'JP', '页面上的 select.value 必须真的变了');
+  assert.equal(select.focused, true);
+  const events = select.events as FakeEvent[];
+  assert.deepEqual(events.map((e) => e.type), ['input', 'change'], '必须派发 input 和 change');
+  assert.ok(events.every((e) => e.bubbles === true), '事件必须 bubbles:true 才能被框架监听器收到');
+
+  // 禁用项：拒绝且不改选择
+  const disabled = apply({ cssPath: '#country', index: 3 });
+  assert.equal(disabled.disabledOption, true);
+  assert.equal(select.selectedIndex, 2, '禁用项不得改变当前选择');
+
+  // 越界：报 missing，不抛
+  const missing = apply({ cssPath: '#country', index: 99 });
+  assert.equal(missing.missing, true);
+  assert.equal(select.selectedIndex, 2);
+
+  // 找不到元素
+  assert.equal(apply({ cssPath: '#nope', index: 1 }).found, false);
+});
