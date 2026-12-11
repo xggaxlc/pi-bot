@@ -255,7 +255,7 @@ test('logic: normalizeServerUrl derives ws(s) and enforces https for public host
   assert.equal(publicHttp.ok, false);
   assert.equal(publicHttp.code, 'public_http_forbidden');
 
-  for (const url of ['http://127.0.0.1:3214', 'http://localhost:3214/', 'http://192.168.1.5:3214', 'http://10.0.0.8:3214', 'http://172.20.1.2:3214', 'http://mac-mini.local']) {
+  for (const url of ['http://127.0.0.1:3214', 'http://localhost:3214/', 'http://192.168.1.5:3214', 'http://10.0.0.8:3214', 'http://172.16.9.9:3214', 'http://example.local']) { // deploy-facts: allow
     const ok = L.normalizeServerUrl(url);
     assert.equal(ok.ok, true, `${url} 应允许`);
     assert.equal(ok.insecureLan, true, `${url} 应提示局域网明文`);
@@ -270,7 +270,7 @@ test('logic: normalizeServerUrl derives ws(s) and enforces https for public host
 });
 
 test('logic: isPrivateHost covers loopback, RFC1918, CGNAT and .local', () => {
-  for (const host of ['localhost', 'app.localhost', '127.0.0.1', '10.1.2.3', '192.168.0.9', '172.16.0.1', '172.31.255.255', '100.64.0.1', '169.254.1.1', '::1', '[::1]', 'mac-mini.local']) {
+  for (const host of ['localhost', 'app.localhost', '127.0.0.1', '10.9.9.9', '192.168.0.9', '172.16.0.1', '172.31.255.255', '100.64.0.1', '169.254.1.1', '::1', '[::1]', 'example.local']) { // deploy-facts: allow
     assert.equal(L.isPrivateHost(host), true, `${host} 应视为私有`);
   }
   for (const host of ['example.com', '8.8.8.8', '172.32.0.1', '100.128.0.1', '192.169.0.1']) {
