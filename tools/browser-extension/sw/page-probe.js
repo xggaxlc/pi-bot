@@ -935,3 +935,31 @@ function pibextWaitElementPage(arg) {
     tick();
   });
 }
+// 设备模拟的回读：只读取当前页面「真实生效」的视口与客户端能力（innerWidth/DPR/触摸/UA），
+// 不写任何东西。模拟是 CDP Emulation 层的效果，只有页面自己量出来的数才算数。
+function pibextEmulateProbePage() {
+  const nav = navigator;
+  let uaDataMobile = null;
+  try {
+    uaDataMobile = nav.userAgentData ? nav.userAgentData.mobile === true : null;
+  } catch {
+    uaDataMobile = null;
+  }
+  const maxTouchPoints = Number(nav.maxTouchPoints) || 0;
+  return {
+    innerWidth: window.innerWidth,
+    innerHeight: window.innerHeight,
+    devicePixelRatio: window.devicePixelRatio,
+    // 用 maxTouchPoints 判定：Chrome 关掉触摸模拟后 maxTouchPoints 会回到 0，
+    // 但 'ontouchstart' 一旦被打开会留在文档上（页面生命周期内不撤销），拿它判定会永远 true。
+    hasTouch: maxTouchPoints > 0,
+    maxTouchPoints,
+    touchEvents: 'ontouchstart' in window,
+    userAgent: String(nav.userAgent || ''),
+    platform: String(nav.platform || ''),
+    uaDataMobile,
+    screenWidth: window.screen ? window.screen.width : null,
+    screenHeight: window.screen ? window.screen.height : null,
+    orientation: (window.screen && window.screen.orientation && window.screen.orientation.type) || '',
+  };
+}

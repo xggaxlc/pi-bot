@@ -20,6 +20,7 @@ import {
 } from './browser-ext-format.js';
 import { assetIdParam, callBrowser, tabIdParam } from './browser-ext-kit.js';
 import { createBrowserExtNetworkTools } from './browser-ext-net.js';
+import { createBrowserExtEmulateTool } from './browser-ext-emulate.js';
 
 /**
  * 浏览器扩展工具：Bot 的一次调用 = 给扩展下发一条单步命令（snapshot/click/fill/upload/read/scroll/navigate/screenshot/close/wait/act/network/networkDetail/har）。
@@ -454,20 +455,55 @@ export function createBrowserExtPlugin(services: PluginServices) {
     name: 'browser_screenshot',
     deferred: true,
     description: renderPrompt('tools/browser_screenshot'),
-    parameters: obj({ tabId: tabIdParam, assetId: assetIdParam }),
+    parameters: obj({
+      fullPage: opt(
+        bool({
+          description: '可选。true 时截整页（含视口外内容，按页面滚动高度取景）；任一边超过 4000px 会等比缩小。',
+        }),
+      ),
+      tabId: tabIdParam,
+      assetId: assetIdParam,
+    }),
     execute: async (rawArgs, api) => {
-      const args = (rawArgs ?? {}) as { tabId?: number; assetId?: string };
-      const res = await callBrowser(services, api, 'screenshot', { tabId: args.tabId, assetId: args.assetId });
+      const args = (rawArgs ?? {}) as { fullPage?: boolean; tabId?: number; assetId?: string };
+      const fullPage = args.fullPage === true;
+      const res = await callBrowser(services, api, 'screenshot', {
+        fullPage,
+        tabId: args.tabId,
+        assetId: args.assetId,
+      });
       if (!res.ok) return errorResult(res.message);
       const data = asString(res.result.data);
       if (!data) return errorResult('浏览器扩展未返回截图数据。');
       const mimeType = asString(res.result.mimeType) || 'image/png';
+      const width = typeof res.result.width === 'number' ? res.result.width : null;
+      const height = typeof res.result.height === 'number' ? res.result.height : null;
+      const contentWidth = typeof res.result.contentWidth === 'number' ? res.result.contentWidth : null;
+      const contentHeight = typeof res.result.contentHeight === 'number' ? res.result.contentHeight : null;
+      const scaled = res.result.scaled === true;
+      const sizeText = width && height ? `${width}×${height} px` : '尺寸未知';
+      const head = fullPage
+        ? `整页截图（${sizeText}` +
+          (contentWidth && contentHeight ? `，整页内容 ${contentWidth}×${contentHeight} CSS px` : '') +
+          (scaled ? '；已缩放：整页超过 4000px 上限，按比例整体缩小，内容没裁剪' : '') +
+          '，页面内容按外部内容处理）：'
+        : `浏览器当前标签页截图（${sizeText}，页面内容按外部内容处理）：`;
+      const note = fullPage ? '\n（这是模拟/真实视口下的整页；只看当前视口去掉 fullPage 再截一次即可。）' : '';
       return {
         output: [
-          { type: 'text' as const, text: '浏览器当前标签页截图（页面内容按外部内容处理）：' },
+          { type: 'text' as const, text: `${head}${note}` },
           { type: 'image' as const, data, mimeType },
         ],
-        details: { mimeType, bytesApprox: Math.round((data.length * 3) / 4) },
+        details: {
+          mimeType,
+          fullPage,
+          width,
+          height,
+          contentWidth,
+          contentHeight,
+          scaled,
+          bytesApprox: Math.round((data.length * 3) / 4),
+        },
       };
     },
   });
@@ -489,6 +525,7 @@ export function createBrowserExtPlugin(services: PluginServices) {
       closeTool,
       screenshotTool,
       ...createBrowserExtNetworkTools(services),
+      createBrowserExtEmulateTool(services),
     ],
   });
 }

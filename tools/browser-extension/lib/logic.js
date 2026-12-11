@@ -1286,6 +1286,281 @@
     return { errorClass, advice: BROWSER_ERROR_ADVICE[errorClass] || '可以先用 browser_snapshot 看看页面当前状态。' };
   }
 
+  // ------------------------------------------------------------------ 设备模拟（第 17 个工具）
+  // 只算「该下发哪些 CDP 命令」「参数合不合法」，不碰 chrome.*：SW 侧（sw/emulate.js）照着命令发，
+  // node 单测直接断言命令序列。预设里的宽高是**竖屏基准**，orientation=landscape 时由这里对调。
+
+  const EMULATE_MIN_SIDE = 200;
+  const EMULATE_MAX_SIDE = 4000;
+  const EMULATE_MIN_DPR = 1;
+  const EMULATE_MAX_DPR = 3;
+  /** 整页截图的输出边长上限（像素）：超过就整体等比缩小，不裁掉内容。 */
+  const FULL_PAGE_MAX_SIDE = 4000;
+  const EMULATE_UA_MAX_LENGTH = 512;
+
+  const EMULATE_PRESETS = {
+    'iphone-14': { label: 'iPhone 14', width: 390, height: 844, deviceScaleFactor: 3, mobile: true },
+    ipad: { label: 'iPad', width: 768, height: 1024, deviceScaleFactor: 2, mobile: true },
+    'desktop-1280': { label: '桌面 1280×800', width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+    'desktop-1920': { label: '桌面 1920×1080', width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false },
+  };
+
+  function emulatePresetNames() {
+    return Object.keys(EMULATE_PRESETS);
+  }
+
+  function emulatePreset(name) {
+    const key = String(name == null ? '' : name).trim().toLowerCase();
+    if (!key) return null;
+    const found = EMULATE_PRESETS[key];
+    if (!found) return null;
+    return {
+      device: key,
+      label: found.label,
+      width: found.width,
+      height: found.height,
+      deviceScaleFactor: found.deviceScaleFactor,
+      mobile: found.mobile,
+    };
+  }
+
+  function emulateIntInRange(value, min, max) {
+    return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
+  }
+
+  /**
+   * 归一化模拟参数：只做校验与换算，返回 `{ ok:true, reset }` 或 `{ ok:true, spec }`。
+   * 口径：`device` 给了就忽略 width/height（预设自带 DPR/触摸）；显式 width/height 就是你想要的
+   * 视口，orientation 只改 `screen.orientation` 上报，不再对调（不然调用方给横屏尺寸会被反向转回去）。
+   */
+  function normalizeEmulateParams(input) {
+    const raw = input && typeof input === 'object' ? input : {};
+    const fail = (message) => ({ ok: false, code: 'bad_emulate', message });
+    if (raw.reset === true) return { ok: true, reset: true, spec: null };
+
+    const orientationRaw = raw.orientation == null ? '' : String(raw.orientation).trim().toLowerCase();
+    if (orientationRaw && orientationRaw !== 'portrait' && orientationRaw !== 'landscape') {
+      return fail('orientation 只能是 portrait 或 landscape。');
+    }
+    const orientation = orientationRaw === 'landscape' ? 'landscape' : 'portrait';
+
+    const deviceRaw = raw.device == null ? '' : String(raw.device).trim();
+    let width;
+    let height;
+    let deviceScaleFactor;
+    let mobile;
+    let device = '';
+    if (deviceRaw) {
+      const preset = emulatePreset(deviceRaw);
+      if (!preset) return fail(`未知设备预设 ${deviceRaw}：可选 ${emulatePresetNames().join(' / ')}。`);
+      device = preset.device;
+      width = preset.width;
+      height = preset.height;
+      deviceScaleFactor = preset.deviceScaleFactor;
+      mobile = preset.mobile;
+      // 预设只定基准尺寸/DPR/触摸；显式给了 DPR 或 mobile 就以调用方为准（方便微调）。
+      if (raw.deviceScaleFactor != null) deviceScaleFactor = raw.deviceScaleFactor;
+      if (raw.mobile != null) mobile = raw.mobile;
+    } else {
+      if (!emulateIntInRange(raw.width, EMULATE_MIN_SIDE, EMULATE_MAX_SIDE)) {
+        return fail(`width 必须是 ${EMULATE_MIN_SIDE}–${EMULATE_MAX_SIDE} 的整数（收到 ${String(raw.width)}）；或用 device 预设。`);
+      }
+      if (!emulateIntInRange(raw.height, EMULATE_MIN_SIDE, EMULATE_MAX_SIDE)) {
+        return fail(`height 必须是 ${EMULATE_MIN_SIDE}–${EMULATE_MAX_SIDE} 的整数（收到 ${String(raw.height)}）；或用 device 预设。`);
+      }
+      width = raw.width;
+      height = raw.height;
+      deviceScaleFactor = raw.deviceScaleFactor == null ? 1 : raw.deviceScaleFactor;
+      mobile = raw.mobile == null ? false : raw.mobile;
+    }
+
+    if (
+      typeof deviceScaleFactor !== 'number' ||
+      !Number.isFinite(deviceScaleFactor) ||
+      deviceScaleFactor < EMULATE_MIN_DPR ||
+      deviceScaleFactor > EMULATE_MAX_DPR
+    ) {
+      return fail(`deviceScaleFactor 必须是 ${EMULATE_MIN_DPR}–${EMULATE_MAX_DPR} 之间的数（收到 ${String(deviceScaleFactor)}）。`);
+    }
+    if (typeof mobile !== 'boolean') return fail('mobile 必须是布尔值。');
+
+    let userAgent = '';
+    if (raw.userAgent != null) {
+      if (typeof raw.userAgent !== 'string') return fail('userAgent 必须是字符串。');
+      const trimmed = raw.userAgent.trim();
+      if (trimmed.length > EMULATE_UA_MAX_LENGTH) return fail(`userAgent 太长（上限 ${EMULATE_UA_MAX_LENGTH} 字符）。`);
+      if (/[\r\n]/.test(trimmed)) return fail('userAgent 不能包含换行。');
+      userAgent = trimmed;
+    }
+
+    // 横屏预设：把竖屏基准的长短边对调（390×844 → 844×390）。
+    const landscape = orientation === 'landscape' && device;
+    return {
+      ok: true,
+      reset: false,
+      spec: {
+        device,
+        label: device ? EMULATE_PRESETS[device].label : '',
+        width: landscape ? height : width,
+        height: landscape ? width : height,
+        deviceScaleFactor,
+        mobile,
+        orientation,
+        userAgent,
+      },
+    };
+  }
+
+  /** 按 UA 推导平台口径（navigator.platform 与 userAgentMetadata 的 platform），保证 Client Hints 不打架。 */
+  function emulateUserAgentProfile(userAgent, options) {
+    const ua = String(userAgent || '');
+    const mobile = !!(options && options.mobile === true);
+    let platform = 'Linux x86_64';
+    let metadataPlatform = 'Linux';
+    let model = '';
+    if (/iPhone/i.test(ua)) {
+      platform = 'iPhone';
+      metadataPlatform = 'iOS';
+      model = 'iPhone';
+    } else if (/iPad/i.test(ua)) {
+      platform = 'iPad';
+      metadataPlatform = 'iOS';
+      model = 'iPad';
+    } else if (/Android/i.test(ua)) {
+      platform = 'Linux armv8l';
+      metadataPlatform = 'Android';
+      const androidModel = /Android[^;)]*;\s*([^;)]+?)\s*(?:Build|Mobile|\))/i.exec(ua);
+      model = androidModel ? androidModel[1] : 'Android';
+    } else if (/Macintosh|Mac OS X/i.test(ua)) {
+      platform = 'MacIntel';
+      metadataPlatform = 'macOS';
+    } else if (/Windows/i.test(ua)) {
+      platform = 'Win32';
+      metadataPlatform = 'Windows';
+    }
+    const major = /(?:Chrome|Chromium)\/(\d+)/.exec(ua);
+    return {
+      platform,
+      metadata: {
+        brands: major ? [{ brand: 'Chromium', version: major[1] }, { brand: 'Google Chrome', version: major[1] }] : [],
+        platform: metadataPlatform,
+        platformVersion: '',
+        architecture: '',
+        model,
+        mobile,
+      },
+    };
+  }
+
+  /**
+   * 状态机（纯函数）：给定当前模拟状态与目标 spec，算出要下发的 CDP 命令与新状态。
+   * 关键点：**每次都先 clear 再 set**——Chrome 会忽略「与现有完全一样」的 override，
+   * 不先清的话同尺寸连续调用会看起来没生效；reset 从「没在模拟」调用也是幂等的（命令为空）。
+   */
+  function emulateNextState(prev, spec) {
+    const state = prev && typeof prev === 'object' ? prev : null;
+    if (!spec || spec.reset === true) {
+      if (!state) return { state: null, commands: [] };
+      const commands = [
+        { method: 'Emulation.clearDeviceMetricsOverride', params: {} },
+        { method: 'Emulation.setTouchEmulationEnabled', params: { enabled: false } },
+      ];
+      if (state.userAgent) commands.push({ method: 'Emulation.setUserAgentOverride', params: { userAgent: '' } });
+      return { state: null, commands };
+    }
+    const commands = [{ method: 'Emulation.clearDeviceMetricsOverride', params: {} }];
+    const metrics = {
+      width: spec.width,
+      height: spec.height,
+      deviceScaleFactor: spec.deviceScaleFactor,
+      mobile: spec.mobile,
+    };
+    // 桌面（mobile=false）不传 screenOrientation：那是移动设备的口径，桌面塞进去反而报参数错。
+    if (spec.mobile) {
+      metrics.screenOrientation =
+        spec.orientation === 'landscape'
+          ? { type: 'landscapePrimary', angle: 90 }
+          : { type: 'portraitPrimary', angle: 0 };
+    }
+    commands.push({ method: 'Emulation.setDeviceMetricsOverride', params: metrics });
+    commands.push({
+      method: 'Emulation.setTouchEmulationEnabled',
+      params: spec.mobile ? { enabled: true, maxTouchPoints: 5 } : { enabled: false },
+    });
+    if (spec.userAgent) {
+      const profile = emulateUserAgentProfile(spec.userAgent, { mobile: spec.mobile });
+      commands.push({
+        method: 'Emulation.setUserAgentOverride',
+        params: { userAgent: spec.userAgent, platform: profile.platform, userAgentMetadata: profile.metadata },
+      });
+    } else if (state && state.userAgent) {
+      // 上一次覆盖过 UA、这次没给：恢复默认，别让 UA 残留。
+      commands.push({ method: 'Emulation.setUserAgentOverride', params: { userAgent: '' } });
+    }
+    return {
+      state: {
+        device: spec.device || '',
+        label: spec.label || '',
+        width: spec.width,
+        height: spec.height,
+        deviceScaleFactor: spec.deviceScaleFactor,
+        mobile: spec.mobile,
+        orientation: spec.orientation,
+        userAgent: spec.userAgent || '',
+      },
+      commands,
+    };
+  }
+
+  /**
+   * 整页截图的取景计划：按 CSS 内容尺寸算 clip；输出边长超过上限时整体等比缩小（不裁内容）。
+   * `pixelRatio` 是当前 devicePixelRatio —— 模拟成手机（dpr 3）时输出像素是 CSS 的 3 倍，上限按输出像素算。
+   */
+  function planFullPageCapture(input) {
+    const i = input && typeof input === 'object' ? input : {};
+    const width = Math.max(1, Math.ceil(Number(i.width) || 0));
+    const height = Math.max(1, Math.ceil(Number(i.height) || 0));
+    const maxSide = Number(i.maxSide) > 0 ? Number(i.maxSide) : FULL_PAGE_MAX_SIDE;
+    const ratio = Number(i.pixelRatio) > 0 ? Number(i.pixelRatio) : 1;
+    const rawScale = Math.min(1, maxSide / (width * ratio), maxSide / (height * ratio));
+    const scale = Math.round(rawScale * 10000) / 10000;
+    return {
+      clip: { x: 0, y: 0, width, height, scale },
+      scaled: scale < 1,
+      width,
+      height,
+      pixelRatio: ratio,
+      outputWidth: Math.max(1, Math.round(width * ratio * scale)),
+      outputHeight: Math.max(1, Math.round(height * ratio * scale)),
+    };
+  }
+
+  /** PNG 像素尺寸（读 IHDR）：返回 null 表示不是合法 PNG。截图回执用它报「真实产物尺寸」。 */
+  function pngSizeFromBase64(base64) {
+    if (typeof base64 !== 'string' || base64.length < 44) return null;
+    let head;
+    try {
+      head = atob(base64.slice(0, 32));
+    } catch {
+      return null;
+    }
+    if (head.length < 24) return null;
+    const signature = [137, 80, 78, 71, 13, 10, 26, 10];
+    for (let i = 0; i < signature.length; i += 1) {
+      if (head.charCodeAt(i) !== signature[i]) return null;
+    }
+    const be32 = (offset) =>
+      ((head.charCodeAt(offset) << 24) |
+        (head.charCodeAt(offset + 1) << 16) |
+        (head.charCodeAt(offset + 2) << 8) |
+        head.charCodeAt(offset + 3)) >>>
+      0;
+    const width = be32(16);
+    const height = be32(20);
+    if (!width || !height) return null;
+    return { width, height };
+  }
+
   global.BrowserExtLogic = {
     isPasswordField,
     isSensitiveField,
@@ -1371,5 +1646,17 @@
     BROWSER_ERROR_CLASSES,
     BROWSER_ERROR_ADVICE,
     classifyBrowserError,
+    EMULATE_PRESETS,
+    EMULATE_MIN_SIDE,
+    EMULATE_MAX_SIDE,
+    EMULATE_MAX_DPR,
+    FULL_PAGE_MAX_SIDE,
+    emulatePresetNames,
+    emulatePreset,
+    normalizeEmulateParams,
+    emulateUserAgentProfile,
+    emulateNextState,
+    planFullPageCapture,
+    pngSizeFromBase64,
   };
 })(globalThis);
