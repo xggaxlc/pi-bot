@@ -158,6 +158,83 @@ function pibextLocatePage(locator) {
     }
     return el;
   }
+  function detectFileTrigger(node) {
+    let cur = node;
+    let depth = 0;
+    while (cur && cur.nodeType === 1 && depth < 16) {
+      const t = String(cur.tagName || '').toLowerCase();
+      if (t === 'input' && String(cur.getAttribute('type') || 'text').toLowerCase() === 'file') {
+        return {
+          blocked: true,
+          trigger: cur === node ? 'file_input' : 'file_input_descendant',
+          accept: cur.getAttribute('accept') || '',
+          inputId: cur.id || '',
+          disabled: cur.disabled === true,
+        };
+      }
+      if (
+        t === 'button' ||
+        t === 'select' ||
+        t === 'textarea' ||
+        t === 'summary' ||
+        (t === 'a' && cur.hasAttribute('href')) ||
+        (t === 'input' && String(cur.getAttribute('type') || 'text').toLowerCase() !== 'file')
+      ) {
+        break;
+      }
+      if (t === 'label') {
+        let ctrl = null;
+        try {
+          ctrl = cur.control || null;
+        } catch {
+          ctrl = null;
+        }
+        if (!ctrl && cur.htmlFor) {
+          try {
+            const root = typeof cur.getRootNode === 'function' ? cur.getRootNode() : document;
+            if (root && typeof root.getElementById === 'function') ctrl = root.getElementById(cur.htmlFor);
+          } catch {
+            ctrl = null;
+          }
+        }
+        if (!ctrl && !cur.getAttribute('for')) {
+          try {
+            ctrl = cur.querySelector('input[type="file"]');
+          } catch {
+            ctrl = null;
+          }
+        }
+        if (ctrl && ctrl.nodeType === 1 && String(ctrl.tagName || '').toLowerCase() === 'input') {
+          const ct = String(ctrl.getAttribute('type') || 'text').toLowerCase();
+          if (ct === 'file') {
+            return {
+              blocked: true,
+              trigger: 'label_for_file',
+              accept: ctrl.getAttribute('accept') || '',
+              inputId: ctrl.id || '',
+              disabled: ctrl.disabled === true,
+            };
+          }
+        }
+      }
+      const root = !cur.parentElement && typeof cur.getRootNode === 'function' ? cur.getRootNode() : null;
+      cur = cur.parentElement || (root && root.host) || null;
+      depth += 1;
+    }
+    return null;
+  }
+  function deepElementFromPoint(x, y) {
+    let root = document;
+    let hit = null;
+    for (let d = 0; d < 8 && root && typeof root.elementFromPoint === 'function'; d += 1) {
+      const cand = root.elementFromPoint(x, y);
+      if (!cand || cand === hit) break;
+      hit = cand;
+      if (!cand.shadowRoot) break;
+      root = cand.shadowRoot;
+    }
+    return hit;
+  }
   let el = null;
   try {
     el = resolvePierced(locator.cssPath);
@@ -186,6 +263,23 @@ function pibextLocatePage(locator) {
   }
   const frameX = r.left + r.width / 2;
   const frameY = r.top + r.height / 2;
+  let fileChooserTrigger = detectFileTrigger(el);
+  if (
+    !fileChooserTrigger &&
+    r.width > 0 &&
+    r.height > 0 &&
+    frameX >= 0 &&
+    frameY >= 0 &&
+    frameX <= window.innerWidth &&
+    frameY <= window.innerHeight
+  ) {
+    try {
+      const hit = deepElementFromPoint(frameX, frameY);
+      if (hit && hit !== el) fileChooserTrigger = detectFileTrigger(hit);
+    } catch {
+      // ignore
+    }
+  }
   return {
     found: true,
     tag: el.tagName.toLowerCase(),
@@ -195,6 +289,7 @@ function pibextLocatePage(locator) {
     frameX,
     frameY,
     isPassword: el.tagName === 'INPUT' && type === 'password',
+    fileChooserTrigger,
     valueLength: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? String(el.value || '').length : null,
     rect: { left: r.left, top: r.top, width: r.width, height: r.height },
     viewport: { width: window.innerWidth, height: window.innerHeight },
@@ -702,6 +797,67 @@ async function requestContentSnapshot(tabId, frameId) {
   return reply;
 }
 
+async function sendFrameMessage(tabId, frameId, message, timeoutMs) {
+  const options = typeof frameId === 'number' ? { frameId } : undefined;
+  const replyP = chrome.tabs.sendMessage(tabId, message, options);
+  const timeoutP = new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs || 1500));
+  return Promise.race([Promise.resolve(replyP).catch(() => null), timeoutP]);
+}
+
+async function injectFileGuardIntoFrame(tabId, frameId) {
+  const target = typeof frameId === 'number' ? { tabId, frameIds: [frameId] } : { tabId };
+  try {
+    await chrome.scripting.executeScript({ target, files: ['lib/logic.js', 'content.js'] });
+    await chrome.scripting.executeScript({ target, world: 'MAIN', files: ['content/file-guard-main.js'] });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function armFileChooserGuardForTab(tabId, primaryFrameId, fallbackUrl) {
+  const primary = typeof primaryFrameId === 'number' ? primaryFrameId : 0;
+  const armedFrameIds = [];
+  let primaryReply = await sendFrameMessage(tabId, primary, { type: 'pibext:arm-file-guard', ttlMs: 3000 }, 1500);
+  if (!primaryReply || !primaryReply.armed) {
+    const injected = await injectFileGuardIntoFrame(tabId, primary);
+    if (injected) {
+      primaryReply = await sendFrameMessage(tabId, primary, { type: 'pibext:arm-file-guard', ttlMs: 3000 }, 1500);
+    }
+  }
+  if (primaryReply && primaryReply.armed) armedFrameIds.push(primary);
+  const framesList = await listTabFrames(tabId, fallbackUrl);
+  const others = framesList
+    .map((f) => f.frameId)
+    .filter((fid) => fid !== primary)
+    .slice(0, 11);
+  if (others.length) {
+    const replies = await Promise.all(
+      others.map(async (fid) => {
+        const r = await sendFrameMessage(tabId, fid, { type: 'pibext:arm-file-guard', ttlMs: 3000 }, 600);
+        return r && r.armed ? fid : null;
+      }),
+    );
+    for (const fid of replies) {
+      if (typeof fid === 'number') armedFrameIds.push(fid);
+    }
+  }
+  return armedFrameIds;
+}
+
+async function disarmFileChooserGuardForTab(tabId, frameIds) {
+  if (!Array.isArray(frameIds) || frameIds.length === 0) {
+    return { ok: true, intercepted: false, hit: null };
+  }
+  const replies = await Promise.all(
+    frameIds.map((fid) => sendFrameMessage(tabId, fid, { type: 'pibext:disarm-file-guard' }, 800)),
+  );
+  for (const r of replies) {
+    if (r && r.intercepted && r.hit) return r;
+  }
+  return { ok: true, intercepted: false, hit: null };
+}
+
 async function runInPage(tabId, func, arg, frameId) {
   if (currentTask) {
     if (!currentTask.tabId) currentTask.tabId = tabId;
@@ -785,6 +941,7 @@ async function waitForChange(tabId, before, timeoutMs, frameId) {
   const deadline = Date.now() + (timeoutMs || 2000);
   let last = before;
   for (;;) {
+    throwIfCancelled(currentTask);
     try {
       last = await runInPage(tabId, pibextSummaryPage, null, frameId);
     } catch {
@@ -793,7 +950,7 @@ async function waitForChange(tabId, before, timeoutMs, frameId) {
     if (!last) break;
     if (last.url !== before.url || last.snippet !== before.snippet || last.textLength !== before.textLength) break;
     if (Date.now() >= deadline) break;
-    await new Promise((r) => setTimeout(r, 120));
+    await sleepCancellable(120);
   }
   return last || before;
 }
@@ -883,8 +1040,11 @@ async function cmdClick(params) {
   if (!loc || !loc.found) {
     throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
   }
-  // 影子/iframe 目标在后台标签页里命中测试会落空（事件只到顶层文档）：点击前先把工作页切到前台。
-  if (locator.frameId !== 0 || String(locator.cssPath || '').includes(' >>> ')) {
+  if (loc.fileChooserTrigger) {
+    return L.buildFileChooserBlockedResult({ uid, hit: loc.fileChooserTrigger, urlBefore: before.url });
+  }
+  // 后台标签页或影子/iframe 目标在 macOS Chrome 下命中测试容易落空：真正派发点击前确保工作页在前台。
+  if (!tab.active || locator.frameId !== 0 || String(locator.cssPath || '').includes(' >>> ')) {
     try {
       await chrome.tabs.update(tab.id, { active: true });
     } catch {
@@ -892,7 +1052,21 @@ async function cmdClick(params) {
     }
   }
   await moveCursorFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
-  await dispatchClick(tab.id, loc.x, loc.y);
+  const armedFrames = await armFileChooserGuardForTab(tab.id, locator.frameId, tab.url || '');
+  let disarmRes = null;
+  try {
+    await dispatchClick(tab.id, loc.x, loc.y);
+    await sleepCancellable(45);
+  } catch (err) {
+    await runInPage(tab.id, pibextCursorCleanupPage, { mode: 'all' }, locator.frameId).catch(() => {});
+    throw err;
+  } finally {
+    disarmRes = await disarmFileChooserGuardForTab(tab.id, armedFrames);
+  }
+  if (disarmRes && disarmRes.intercepted) {
+    await runInPage(tab.id, pibextCursorCleanupPage, { mode: 'all' }, locator.frameId).catch(() => {});
+    return L.buildFileChooserBlockedResult({ uid, hit: disarmRes.hit, urlBefore: before.url });
+  }
   await highlightFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
   const after = await waitForChange(tab.id, before, undefined, locator.frameId);
   const urlChanged = after.url !== before.url;
@@ -1090,7 +1264,7 @@ async function cmdScreenshot(params) {
 async function handleCommand(cmd) {
   const task = { tool: cmd.tool, tabId: null, frameId: null, cancelled: false, startedAt: Date.now() };
   currentTask = task;
-  try {
+  const run = async () => {
     const params = cmd.params || {};
     switch (cmd.tool) {
       case 'snapshot': return cmdSnapshot(params);
@@ -1103,6 +1277,9 @@ async function handleCommand(cmd) {
       case 'screenshot': return cmdScreenshot(params);
       default: throw extError('unknown_tool', `未知命令：${cmd.tool}`);
     }
+  };
+  try {
+    return await run();
   } finally {
     if (currentTask === task) currentTask = null;
   }

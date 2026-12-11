@@ -224,6 +224,74 @@
     return !!raw && String(raw.tag || '').toLowerCase() === 'input' && String(raw.type || '').toLowerCase() === 'file';
   }
 
+  const FILE_CHOOSER_MESSAGE = '该元素是文件选择口，请改用 browser_upload 工具并提供工作区文件路径。';
+
+  // 会截断 <label> 激活链路的交互控件：点击这些子元素时不会激活外层 <label>.control。
+  function isInteractiveLabelBarrier(raw) {
+    if (!raw || typeof raw !== 'object') return false;
+    const tag = String(raw.tag || '').toLowerCase();
+    if (tag === 'button' || tag === 'select' || tag === 'textarea' || tag === 'summary') return true;
+    if (tag === 'a') return raw.hasHref !== false;
+    if (tag === 'input') return !isFileInput(raw);
+    return false;
+  }
+
+  // 点击目标链命中判定（纯函数）：入参为由内到外（如 composedPath）的轻量元素描述符数组；
+  // 命中 <input type="file"> 本身/内部、或非交互子元素包裹的关联 <label>（其 control 为 file input）时返回拦截描述。
+  function classifyFileChooserPath(chain) {
+    if (!Array.isArray(chain) || chain.length === 0) return null;
+    for (let i = 0; i < chain.length; i += 1) {
+      const node = chain[i];
+      if (!node || typeof node !== 'object') continue;
+      if (isFileInput(node)) {
+        return {
+          blocked: true,
+          trigger: i === 0 ? 'file_input' : 'file_input_descendant',
+          accept: String(node.accept || ''),
+          inputId: String(node.id || ''),
+          disabled: node.disabled === true,
+        };
+      }
+      if (isInteractiveLabelBarrier(node)) break;
+      if (String(node.tag || '').toLowerCase() === 'label' && isFileInput(node.control)) {
+        return {
+          blocked: true,
+          trigger: 'label_for_file',
+          accept: String(node.control.accept || ''),
+          inputId: String(node.control.id || ''),
+          disabled: node.control.disabled === true,
+        };
+      }
+    }
+    return null;
+  }
+
+  // 组装被拦截后的 browser_click 结构化结果，避免上层把未执行的点击误判为已点击。
+  function buildFileChooserBlockedResult(input) {
+    const opts = input && typeof input === 'object' ? input : {};
+    const hit = opts.hit && typeof opts.hit === 'object' ? opts.hit : {};
+    const urlBefore = typeof opts.urlBefore === 'string' ? opts.urlBefore : '';
+    return {
+      uid: typeof opts.uid === 'string' ? opts.uid : '',
+      clicked: false,
+      blocked: true,
+      blockedReason: 'file_chooser',
+      trigger: typeof hit.trigger === 'string' && hit.trigger ? hit.trigger : 'file_input',
+      suggestedTool: 'browser_upload',
+      message: FILE_CHOOSER_MESSAGE,
+      accept: typeof hit.accept === 'string' ? hit.accept : '',
+      inputId: typeof hit.inputId === 'string' ? hit.inputId : '',
+      disabled: hit.disabled === true,
+      changed: {
+        urlBefore,
+        urlAfter: urlBefore,
+        urlChanged: false,
+        textChanged: false,
+      },
+      newTextSnippet: '',
+    };
+  }
+
   // 赋值后回读的文件列表归一化（纯函数）：只留 name/size/type，剔除无名条目。
   function summarizeFileSelection(files) {
     if (!Array.isArray(files)) return [];
@@ -315,6 +383,10 @@
     snapshotBudgetState,
     mergeFrameSnapshots,
     isFileInput,
+    FILE_CHOOSER_MESSAGE,
+    isInteractiveLabelBarrier,
+    classifyFileChooserPath,
+    buildFileChooserBlockedResult,
     summarizeFileSelection,
     decodeBase64Chunked,
     cssPathFromSegments,

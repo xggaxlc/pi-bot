@@ -27,6 +27,16 @@ const L = sandbox.BrowserExtLogic as {
   isAllowedPairingOrigin: (url: unknown) => boolean;
   validatePairMessage: (msg: unknown) => { ok: boolean; token?: string; wsUrl?: string; message?: string };
   isFileInput: (raw: unknown) => boolean;
+  FILE_CHOOSER_MESSAGE: string;
+  isInteractiveLabelBarrier: (raw: unknown) => boolean;
+  classifyFileChooserPath: (chain: unknown) => {
+    blocked: boolean;
+    trigger: string;
+    accept: string;
+    inputId: string;
+    disabled: boolean;
+  } | null;
+  buildFileChooserBlockedResult: (input: unknown) => Record<string, unknown>;
   summarizeFileSelection: (files: unknown) => Array<{ name: string; size: number; type: string }>;
   decodeBase64Chunked: (b64: string, atobFn?: (s: string) => string) => Uint8Array;
   isValueSettableField: (raw: unknown) => boolean;
@@ -286,6 +296,10 @@ test('sw: upload command wired, DataTransfer assignment, hidden file inputs stay
   assert.match(sw, /requestContentSnapshot/);
   assert.match(sw, /parentOffsetX/);
   assert.match(sw, /tabs\.update\(tab\.id, \{ active: true \}\)/);
+  assert.match(sw, /!tab\.active/);
+  assert.match(sw, /return await run\(\);/);
+  assert.match(sw, /armFileChooserGuardForTab/);
+  assert.match(sw, /buildFileChooserBlockedResult/);
   assert.match(sw, /frameX/);
   const manifest = JSON.parse(
     fs.readFileSync(path.join(here, '..', 'tools', 'browser-extension', 'manifest.json'), 'utf8'),
@@ -434,4 +448,241 @@ test('motion: path endpoints, monotonic timing, arc deviation, determinism', () 
   assert.ok(Math.abs(mid.y) > 1, '弧线应偏离直线');
   const again = M.planCursorPath({ x: 0, y: 0 }, { x: 200, y: 0 });
   assert.equal(JSON.stringify(plan), JSON.stringify(again));
+});
+
+test('logic: classifyFileChooserPath detects file inputs, non-barrier label controls, and ignores regular controls', () => {
+  assert.equal(L.classifyFileChooserPath(null), null);
+  assert.equal(L.classifyFileChooserPath([]), null);
+
+  const direct = L.classifyFileChooserPath([{ tag: 'INPUT', type: 'FILE', accept: '.png,.jpg', id: 'avatar', disabled: false }]);
+  assert.deepEqual({ ...direct }, {
+    blocked: true,
+    trigger: 'file_input',
+    accept: '.png,.jpg',
+    inputId: 'avatar',
+    disabled: false,
+  });
+
+  const labelDirect = L.classifyFileChooserPath([
+    { tag: 'span' },
+    { tag: 'label', control: { tag: 'input', type: 'file', accept: '.pdf', id: 'doc', disabled: false } },
+    { tag: 'form' },
+  ]);
+  assert.deepEqual({ ...labelDirect }, {
+    blocked: true,
+    trigger: 'label_for_file',
+    accept: '.pdf',
+    inputId: 'doc',
+    disabled: false,
+  });
+
+  // 按钮在 <label> 内部时属于交互截断：直接点按钮不会激活 <label>.control（若按钮 JS 再调 input.click 由运行时捕获拦截）。
+  const buttonInsideLabel = L.classifyFileChooserPath([
+    { tag: 'button' },
+    { tag: 'label', control: { tag: 'input', type: 'file', accept: '.pdf', id: 'doc', disabled: false } },
+  ]);
+  assert.equal(buttonInsideLabel, null);
+
+  const linkInsideLabel = L.classifyFileChooserPath([
+    { tag: 'a', hasHref: true },
+    { tag: 'label', control: { tag: 'input', type: 'file', accept: '.pdf', id: 'doc' } },
+  ]);
+  assert.equal(linkInsideLabel, null);
+
+  const textLabel = L.classifyFileChooserPath([
+    { tag: 'label', control: { tag: 'input', type: 'text', id: 'name' } },
+  ]);
+  assert.equal(textLabel, null);
+
+  const normalBtn = L.classifyFileChooserPath([{ tag: 'span' }, { tag: 'button' }, { tag: 'body' }]);
+  assert.equal(normalBtn, null);
+
+  const res = L.buildFileChooserBlockedResult({
+    uid: 'e7',
+    hit: { trigger: 'label_for_file', accept: '.txt', inputId: 'file1', disabled: false },
+    urlBefore: 'http://127.0.0.1:3214/upload',
+  });
+  assert.equal(res.uid, 'e7');
+  assert.equal(res.clicked, false);
+  assert.equal(res.blocked, true);
+  assert.equal(res.blockedReason, 'file_chooser');
+  assert.equal(res.suggestedTool, 'browser_upload');
+  assert.equal(res.message, L.FILE_CHOOSER_MESSAGE);
+  assert.match(String(res.message), /browser_upload/);
+});
+
+test('file-chooser guard: content.js + file-guard-main.js intercept armed clicks once and never block normal user clicks', () => {
+  const contentSrc = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content.js'), 'utf8');
+  const mainGuardSrc = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/content/file-guard-main.js'), 'utf8');
+
+  class FakeHTMLElement {}
+  class FakeHTMLInputElement extends FakeHTMLElement {}
+  class FakeHTMLLabelElement extends FakeHTMLElement {}
+  let nativeClicks = 0;
+  let nativeShowPicker = 0;
+  let nativeOpenPicker = 0;
+  FakeHTMLElement.prototype.click = function () {
+    nativeClicks += 1;
+  };
+  FakeHTMLInputElement.prototype.showPicker = function () {
+    nativeShowPicker += 1;
+  };
+
+  const listeners = new Map<string, Array<(ev: unknown) => void>>();
+  const runtimeListeners: Array<(msg: unknown, sender: unknown, sendResponse: (r: unknown) => void) => unknown> = [];
+  const fakeWindow: Record<string, unknown> = {
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    dispatchEvent(ev: { type: string; detail?: unknown }) {
+      for (const fn of listeners.get(ev.type) ?? []) fn(ev);
+      return true;
+    },
+    showOpenFilePicker: async () => {
+      nativeOpenPicker += 1;
+      return [];
+    },
+  };
+  class FakeCustomEvent {
+    type: string;
+    detail: unknown;
+    constructor(type: string, init?: { detail?: unknown }) {
+      this.type = type;
+      this.detail = init?.detail;
+    }
+  }
+
+  const sharedEnv: Record<string, unknown> = {
+    window: fakeWindow,
+    document: { getElementById: () => null },
+    location: { href: 'http://example.test/' },
+    HTMLElement: FakeHTMLElement,
+    HTMLInputElement: FakeHTMLInputElement,
+    HTMLLabelElement: FakeHTMLLabelElement,
+    CustomEvent: FakeCustomEvent,
+    DOMException,
+    BrowserExtLogic: L,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Math,
+    chrome: {
+      runtime: {
+        onMessage: {
+          addListener(fn: (msg: unknown, sender: unknown, sendResponse: (r: unknown) => void) => unknown) {
+            runtimeListeners.push(fn);
+          },
+        },
+      },
+    },
+  };
+  sharedEnv.globalThis = sharedEnv;
+
+  vm.runInNewContext(mainGuardSrc, sharedEnv, { filename: 'file-guard-main.js' });
+  vm.runInNewContext(contentSrc, sharedEnv, { filename: 'content.js' });
+
+  const sendMsg = (msg: Record<string, unknown>) => {
+    let reply: Record<string, unknown> | undefined;
+    for (const fn of runtimeListeners) {
+      fn(msg, {}, (r) => {
+        reply = r as Record<string, unknown>;
+      });
+    }
+    return reply;
+  };
+  const makeClickEvent = (chain: Array<Record<string, unknown>>) => {
+    const ev = {
+      type: 'click',
+      defaultPrevented: false,
+      stopped: false,
+      immediateStopped: false,
+      composedPath: () => chain,
+      preventDefault() {
+        ev.defaultPrevented = true;
+      },
+      stopPropagation() {
+        ev.stopped = true;
+      },
+      stopImmediatePropagation() {
+        ev.immediateStopped = true;
+      },
+    };
+    return ev;
+  };
+
+  // 1) 未布防时：用户自己点文件选择口和调 input.click() 完全放行。
+  const userInputEv = makeClickEvent([{ nodeType: 1, tagName: 'INPUT', getAttribute: (k: string) => (k === 'type' ? 'file' : '') }]);
+  (fakeWindow.dispatchEvent as (e: unknown) => void)(userInputEv);
+  assert.equal(userInputEv.defaultPrevented, false);
+
+  const fileInput = new FakeHTMLInputElement() as unknown as Record<string, unknown> & { click: () => void; showPicker: () => void };
+  fileInput.id = 'up1';
+  fileInput.type = 'file';
+  fileInput.disabled = false;
+  fileInput.getAttribute = (k: string) => (k === 'type' ? 'file' : k === 'accept' ? '.png' : '');
+  fileInput.click();
+  assert.equal(nativeClicks, 1);
+
+  // 2) 布防后命中 capture 阶段 file input：拦截并立即解除布防（一次性），随后用户再点不受影响。
+  assert.equal(sendMsg({ type: 'pibext:arm-file-guard', ttlMs: 2000 })?.armed, true);
+  const botFileEv = makeClickEvent([
+    { nodeType: 1, tagName: 'INPUT', id: 'up1', disabled: false, getAttribute: (k: string) => (k === 'type' ? 'file' : k === 'accept' ? '.png' : '') },
+  ]);
+  (fakeWindow.dispatchEvent as (e: unknown) => void)(botFileEv);
+  assert.equal(botFileEv.defaultPrevented, true);
+  assert.equal(botFileEv.stopped, true);
+  assert.equal(botFileEv.immediateStopped, true);
+
+  // 一次命中后已自动解除：同一时刻再点不再拦截。
+  const afterHitEv = makeClickEvent([
+    { nodeType: 1, tagName: 'INPUT', id: 'up1', disabled: false, getAttribute: (k: string) => (k === 'type' ? 'file' : '') },
+  ]);
+  (fakeWindow.dispatchEvent as (e: unknown) => void)(afterHitEv);
+  assert.equal(afterHitEv.defaultPrevented, false);
+
+  const disarmRes1 = sendMsg({ type: 'pibext:disarm-file-guard' });
+  assert.equal(disarmRes1?.intercepted, true);
+  assert.equal((disarmRes1?.hit as Record<string, unknown>)?.trigger, 'file_input');
+
+  // 3) 布防后命中关联 label。
+  sendMsg({ type: 'pibext:arm-file-guard', ttlMs: 2000 });
+  const labelEv = makeClickEvent([
+    { nodeType: 1, tagName: 'SPAN', getAttribute: () => '' },
+    {
+      nodeType: 1,
+      tagName: 'LABEL',
+      control: { nodeType: 1, tagName: 'INPUT', id: 'up1', disabled: false, getAttribute: (k: string) => (k === 'type' ? 'file' : k === 'accept' ? '.pdf' : '') },
+      getAttribute: () => '',
+    },
+  ]);
+  (fakeWindow.dispatchEvent as (e: unknown) => void)(labelEv);
+  assert.equal(labelEv.defaultPrevented, true);
+  const disarmRes2 = sendMsg({ type: 'pibext:disarm-file-guard' });
+  assert.equal(disarmRes2?.intercepted, true);
+  assert.equal((disarmRes2?.hit as Record<string, unknown>)?.trigger, 'label_for_file');
+
+  // 4) 布防后先点普通按钮（放行），按钮 JS 再调 fileInput.click()（含游离 input）：拦截且不调原生 click。
+  sendMsg({ type: 'pibext:arm-file-guard', ttlMs: 2000 });
+  const btnEv = makeClickEvent([{ nodeType: 1, tagName: 'BUTTON', getAttribute: () => '' }]);
+  (fakeWindow.dispatchEvent as (e: unknown) => void)(btnEv);
+  assert.equal(btnEv.defaultPrevented, false, '普通按钮点击必须放行');
+  fileInput.click();
+  assert.equal(nativeClicks, 1, '布防期间 fileInput.click() 不得走原生 click');
+  const disarmRes3 = sendMsg({ type: 'pibext:disarm-file-guard' });
+  assert.equal(disarmRes3?.intercepted, true);
+  assert.equal((disarmRes3?.hit as Record<string, unknown>)?.trigger, 'js_file_input_click');
+
+  // 5) 伪造 token 的 pibext:file-guard-hit 不得生效；正常 disarm 后用户调用 showPicker / click 照常放行。
+  sendMsg({ type: 'pibext:arm-file-guard', ttlMs: 2000 });
+  (fakeWindow.dispatchEvent as (e: unknown) => void)(new FakeCustomEvent('pibext:file-guard-hit', { detail: { token: 'forged', trigger: 'js_file_input_click' } }));
+  const disarmSpoof = sendMsg({ type: 'pibext:disarm-file-guard' });
+  assert.equal(disarmSpoof?.intercepted, false);
+
+  fileInput.click();
+  fileInput.showPicker();
+  assert.equal(nativeClicks, 2);
+  assert.equal(nativeShowPicker, 1);
+  assert.equal(nativeOpenPicker, 0);
 });

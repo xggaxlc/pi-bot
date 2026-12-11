@@ -16,9 +16,9 @@
     return url === 'about:blank' || url.startsWith('http://') || url.startsWith('https://');
   }
 
-  function setStatus(text, ok) {
+  function setStatus(text, state) {
     statusEl.textContent = `状态：${text}`;
-    statusEl.className = ok ? 'pill ok' : 'pill';
+    statusEl.className = state === 'ok' ? 'pill ok' : state === 'connecting' ? 'pill connecting' : 'pill';
   }
 
   async function refreshStatus() {
@@ -28,18 +28,18 @@
       if (res && res.connected) {
         disconnectBtn.style.display = '';
         disconnectBtn.disabled = false;
-        setStatus(`已连接${res.label ? `（${res.label}）` : res.assetId ? `（资产 ${res.assetId}）` : ''}`, true);
+        setStatus(`已连接${res.label ? `（${res.label}）` : res.assetId ? `（资产 ${res.assetId}）` : ''}`, 'ok');
       } else if (res && res.connecting) {
         disconnectBtn.style.display = '';
         disconnectBtn.disabled = false;
-        setStatus('连接中…（地址或 token 不对时会持续重试）', false);
+        setStatus('连接中…（地址或 token 不对时会持续重试）', 'connecting');
       } else {
         disconnectBtn.style.display = 'none';
         disconnectBtn.disabled = true;
-        setStatus('未连接：在平台网页点「连接此浏览器」即可配对', false);
+        setStatus('未连接：在平台网页点「连接此浏览器」即可配对', 'idle');
       }
     } catch {
-      setStatus('service worker 未响应', false);
+      setStatus('service worker 未响应', 'idle');
     }
     stopBtn.disabled = !(res && res.taskRunning);
   }

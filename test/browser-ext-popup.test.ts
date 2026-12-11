@@ -98,5 +98,42 @@ test('popup: cursor toggle and stop button live in advanced section; styles foll
   const css = fs.readFileSync(path.join(extDir, 'popup.css'), 'utf8');
   assert.ok(css.includes('#047857'), '应用 DESIGN 品牌填充色');
   assert.ok(css.includes('prefers-color-scheme: dark'), '跟随系统深色');
+  assert.ok(css.includes(':focus-visible'), '交互控件应有聚焦态样式');
+  assert.ok(css.includes('details[open]'), '折叠区应有展开态样式细节');
   assert.ok(html.includes('href="popup.css"'), '弹窗应引用独立样式表');
+});
+
+test('popup & manifest: platform logo in header, real 16/32/48/128 PNG icons registered, key preserved', () => {
+  const firstDetails = html.indexOf('<details');
+  assert.ok(firstDetails > 0);
+  const main = html.slice(0, firstDetails);
+  assert.ok(main.includes('icons/logo.svg'), '弹窗标题区应引用平台 logo');
+  const manifest = JSON.parse(fs.readFileSync(path.join(extDir, 'manifest.json'), 'utf8')) as {
+    key?: string;
+    icons?: Record<string, string>;
+    action?: { default_icon?: Record<string, string> };
+    content_scripts?: Array<{ js?: string[]; world?: string; all_frames?: boolean }>;
+  };
+  assert.ok(manifest.key && manifest.key.startsWith('MIIBIjAN'), 'manifest key 不得改动');
+  for (const size of ['16', '32', '48', '128']) {
+    const rel = `icons/icon-${size}.png`;
+    assert.equal(manifest.icons?.[size], rel, `manifest.icons[${size}] 应指向 ${rel}`);
+    assert.equal(manifest.action?.default_icon?.[size], rel, `action.default_icon[${size}] 应指向 ${rel}`);
+    const pngPath = path.join(extDir, rel);
+    assert.ok(fs.existsSync(pngPath), `${rel} 应存在`);
+    const buf = fs.readFileSync(pngPath);
+    assert.equal(buf.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', `${rel} 必须是合法 PNG`);
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    assert.equal(width, Number(size), `${rel} 宽度应为 ${size}`);
+    assert.equal(height, Number(size), `${rel} 高度应为 ${size}`);
+  }
+  const hasMainGuard = manifest.content_scripts?.some(
+    (cs) => cs.world === 'MAIN' && cs.all_frames === true && cs.js?.includes('content/file-guard-main.js'),
+  );
+  assert.ok(hasMainGuard, '应注册全框架 MAIN world 文件选择口守卫');
+  const hasLogicBeforeContent = manifest.content_scripts?.some(
+    (cs) => cs.all_frames === true && cs.js?.[0] === 'lib/logic.js' && cs.js?.[1] === 'content.js',
+  );
+  assert.ok(hasLogicBeforeContent, 'content.js 之前应加载共享纯逻辑 lib/logic.js');
 });
