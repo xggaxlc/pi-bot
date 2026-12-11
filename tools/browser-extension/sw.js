@@ -11,63 +11,61 @@ const consoleKey = (tabId) => `pibot:console:${tabId}`;
 // ------------------------------------------------------------------ page functions
 // 以下函数会被序列化进页面执行，禁止引用外层变量。
 
-function pibextImplicitRole(el) {
-  const t = el.tagName.toLowerCase();
-  if (t === 'button') return 'button';
-  if (t === 'a') return 'link';
-  if (t === 'select') return 'combobox';
-  if (t === 'textarea') return 'textbox';
-  if (t === 'summary') return 'button';
-  if (t === 'input') {
-    const ty = (el.getAttribute('type') || 'text').toLowerCase();
-    if (ty === 'checkbox') return 'checkbox';
-    if (ty === 'radio') return 'radio';
-    if (ty === 'button' || ty === 'submit' || ty === 'reset' || ty === 'image') return 'button';
-    if (ty === 'range') return 'slider';
-    if (ty === 'number') return 'spinbutton';
-    return 'textbox';
-  }
-  return '';
-}
-
-function pibextSegments(el) {
-  const segs = [];
-  let cur = el;
-  let depth = 0;
-  while (cur && cur.nodeType === 1 && depth < 10) {
-    const tag = cur.tagName.toLowerCase();
-    let nth = 1;
-    if (cur.parentElement) {
-      const sibs = Array.prototype.filter.call(cur.parentElement.children, (s) => s.tagName === cur.tagName);
-      nth = sibs.indexOf(cur) + 1;
-    }
-    segs.unshift({ tag, id: cur.id || '', nth });
-    if (cur.id) break;
-    cur = cur.parentElement;
-    depth += 1;
-  }
-  return segs;
-}
-
-function pibextLabelText(el) {
-  try {
-    if (el.labels && el.labels[0]) return el.labels[0].innerText || '';
-  } catch (e) {
-    // ignore
-  }
-  const labelledby = el.getAttribute && el.getAttribute('aria-labelledby');
-  if (labelledby) {
-    let t = '';
-    labelledby.split(/\s+/).forEach((id) => {
-      const n = document.getElementById(id);
-      if (n) t += `${n.innerText || ''} `;
-    });
-    return t;
-  }
-  return '';
-}
-
 function pibextSnapshotPage(opts) {
+  // 自包含：注入页面后没有外层作用域，辅助逻辑必须全在这个函数体内。
+  function implicitRole(el) {
+    const t = el.tagName.toLowerCase();
+    if (t === 'button') return 'button';
+    if (t === 'a') return 'link';
+    if (t === 'select') return 'combobox';
+    if (t === 'textarea') return 'textbox';
+    if (t === 'summary') return 'button';
+    if (t === 'input') {
+      const ty = (el.getAttribute('type') || 'text').toLowerCase();
+      if (ty === 'checkbox') return 'checkbox';
+      if (ty === 'radio') return 'radio';
+      if (ty === 'button' || ty === 'submit' || ty === 'reset' || ty === 'image') return 'button';
+      if (ty === 'range') return 'slider';
+      if (ty === 'number') return 'spinbutton';
+      return 'textbox';
+    }
+    return '';
+  }
+  function segments(el) {
+    const segs = [];
+    let cur = el;
+    let depth = 0;
+    while (cur && cur.nodeType === 1 && depth < 10) {
+      const tag = cur.tagName.toLowerCase();
+      let nth = 1;
+      if (cur.parentElement) {
+        const sibs = Array.prototype.filter.call(cur.parentElement.children, (n) => n.tagName === cur.tagName);
+        nth = sibs.indexOf(cur) + 1;
+      }
+      segs.unshift({ tag, id: cur.id || '', nth });
+      if (cur.id) break;
+      cur = cur.parentElement;
+      depth += 1;
+    }
+    return segs;
+  }
+  function labelText(el) {
+    try {
+      if (el.labels && el.labels[0]) return el.labels[0].innerText || '';
+    } catch (e) {
+      // ignore
+    }
+    const labelledby = el.getAttribute && el.getAttribute('aria-labelledby');
+    if (labelledby) {
+      let t = '';
+      labelledby.split(/\s+/).forEach((id) => {
+        const n = document.getElementById(id);
+        if (n) t += `${n.innerText || ''} `;
+      });
+      return t;
+    }
+    return '';
+  }
   const maxElements = (opts && opts.maxElements) || 200;
   const selector =
     'a[href],button,input,select,textarea,summary,[role],[tabindex]:not([tabindex="-1"]),[contenteditable="true"]';
@@ -90,22 +88,18 @@ function pibextSnapshotPage(opts) {
     out.push({
       tag,
       type,
-      role: el.getAttribute('role') || pibextImplicitRole(el),
+      role: el.getAttribute('role') || implicitRole(el),
       ariaLabel: el.getAttribute('aria-label') || '',
-      labelText: pibextLabelText(el),
+      labelText: labelText(el),
       text: tag === 'input' || tag === 'textarea' ? '' : (el.innerText || el.textContent || '').trim().slice(0, 200),
       placeholder: el.getAttribute('placeholder') || '',
       value: tag === 'input' || tag === 'textarea' ? String(el.value || '').slice(0, 80) : '',
       disabled: el.disabled === true || el.getAttribute('aria-disabled') === 'true',
       inViewport,
-      segments: pibextSegments(el),
+      segments: segments(el),
     });
   }
   return { elements: out, totalElements: total, truncated: total > out.length };
-}
-
-function pibextIsPassword(el) {
-  return el.tagName === 'INPUT' && (el.getAttribute('type') || '').toLowerCase() === 'password';
 }
 
 function pibextLocatePage(locator) {
@@ -118,13 +112,14 @@ function pibextLocatePage(locator) {
   if (!el) return { found: false };
   el.scrollIntoView({ block: 'center', inline: 'center' });
   const r = el.getBoundingClientRect();
+  const type = el.tagName === 'INPUT' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
   return {
     found: true,
     tag: el.tagName.toLowerCase(),
-    type: el.tagName === 'INPUT' ? (el.getAttribute('type') || 'text').toLowerCase() : '',
+    type,
     x: r.left + r.width / 2,
     y: r.top + r.height / 2,
-    isPassword: pibextIsPassword(el),
+    isPassword: el.tagName === 'INPUT' && type === 'password',
     valueLength: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? String(el.value || '').length : null,
   };
 }
@@ -137,7 +132,8 @@ function pibextFocusPage(locator) {
     return { found: false, error: String(e) };
   }
   if (!el) return { found: false };
-  const isPassword = pibextIsPassword(el);
+  const type = el.tagName === 'INPUT' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
+  const isPassword = el.tagName === 'INPUT' && type === 'password';
   if (!isPassword) {
     el.focus();
     try {
@@ -150,12 +146,7 @@ function pibextFocusPage(locator) {
       // 有的元素不支持选区，聚焦成功就算填入前置完成
     }
   }
-  return {
-    found: true,
-    tag: el.tagName.toLowerCase(),
-    type: el.tagName === 'INPUT' ? (el.getAttribute('type') || 'text').toLowerCase() : '',
-    isPassword,
-  };
+  return { found: true, tag: el.tagName.toLowerCase(), type, isPassword };
 }
 
 function pibextReadPage(arg) {
@@ -168,7 +159,13 @@ function pibextReadPage(arg) {
     }
     if (!target) return { found: false, text: '' };
   }
-  if (target && pibextIsPassword(target)) return { found: true, isPassword: true, text: '' };
+  if (
+    target &&
+    target.tagName === 'INPUT' &&
+    (target.getAttribute('type') || '').toLowerCase() === 'password'
+  ) {
+    return { found: true, isPassword: true, text: '' };
+  }
   let text = '';
   if (target) {
     text = target.innerText || target.value || target.getAttribute('aria-label') || target.textContent || '';
@@ -246,7 +243,13 @@ async function runInPage(tabId, func, arg) {
   } catch (e) {
     throw extError('script_failed', `页面脚本执行失败（${e && e.message ? e.message : String(e)}）：该页面可能不允许扩展脚本注入（如浏览器商店页）。`);
   }
-  return results && results[0] ? results[0].result : undefined;
+  const injected = results && results[0];
+  if (injected && injected.exceptionDetails) {
+    const d = injected.exceptionDetails;
+    const msg = (d.exception && (d.exception.description || d.exception.value)) || d.text || 'unknown';
+    throw extError('script_failed', `页面脚本执行异常：${String(msg).slice(0, 300)}`);
+  }
+  return injected ? injected.result : undefined;
 }
 
 async function getLocator(tabId, uid) {
