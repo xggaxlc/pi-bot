@@ -389,7 +389,13 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
                       {itemPrimary}
                     </span>
                   </p>
-                  <p className="text-[11px] font-mono text-[var(--text-muted)] truncate">{itemSecondary}</p>
+                  <p
+                    data-bg-job-secondary={item.id}
+                    className="text-[11px] font-mono text-[var(--text-muted)] truncate"
+                    title={itemSecondary}
+                  >
+                    {itemSecondary}
+                  </p>
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
