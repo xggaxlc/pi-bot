@@ -1,0 +1,413 @@
+import type { ToolExecutionResult } from '@earendil-works/pi-durable';
+import { wrapExternal } from '../security/external-content.js';
+
+/**
+ * 浏览器扩展回执的格式化：把扩展回来的 JSON 变成给人看的短文本。
+ * 与工具定义分开：这里是纯函数（无 IO、无服务依赖），改文案/排版不必翻工具表。
+ */
+
+export const MAX_PAGE_TEXT_CHARS = 20_000;
+
+export function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+export function asString(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+export function oneLine(text: string, max = 120): string {
+  const collapsed = text.replace(/\s+/g, ' ').trim();
+  return collapsed.length > max ? `${collapsed.slice(0, max)}…` : collapsed;
+}
+
+export function errorResult(message: string): ToolExecutionResult {
+  return { output: [{ type: 'text' as const, text: message }], isError: true };
+}
+
+
+function tabLine(tab: Record<string, unknown>): string {
+  const title = oneLine(asString(tab.title), 80);
+  const url = oneLine(asString(tab.url), 200);
+  return `- tabId=${String(tab.tabId ?? '?')}「${title}」${url}${tab.active === true ? '（当前）' : ''}`;
+}
+
+// 快照标记字面量单点：与扩展侧带出的 kind/isValueSettable/readOnly/fileHidden 字段对应，改文案只改这里（逻辑测试有对齐守卫）。
+const SNAPSHOT_FILE_MARKER = '[文件控件';
+const SNAPSHOT_HIDDEN_MARKER = ' [隐藏]';
+const SNAPSHOT_SENSITIVE_MARKER = ' [敏感]';
+const SNAPSHOT_SETTABLE_MARKER = ' [可填]';
+const SNAPSHOT_READONLY_MARKER = ' [只读]';
+
+function elementLine(el: Record<string, unknown>): string {
+  const name = oneLine(asString(el.name), 120);
+  const type = asString(el.type);
+  const fileNote =
+    asString(el.kind) === 'file'
+      ? ` ${SNAPSHOT_FILE_MARKER}${asString(el.accept) ? ` accept=${oneLine(asString(el.accept), 80)}` : ''}]`
+      : '';
+  const settableNote =
+    el.isValueSettable === true ? SNAPSHOT_SETTABLE_MARKER : el.readOnly === true ? SNAPSHOT_READONLY_MARKER : '';
+  const hiddenNote = asString(el.kind) === 'file' && el.fileHidden === true ? SNAPSHOT_HIDDEN_MARKER : '';
+  const sensitiveNote = el.sensitive === true ? SNAPSHOT_SENSITIVE_MARKER : '';
+  const frameNote = typeof el.frameId === 'number' && el.frameId !== 0 ? ` frame=${el.frameId}` : '';
+  return (
+    `- ${asString(el.uid)} ${asString(el.role) || asString(el.tag)}` +
+    `${name ? `「${name}」` : ''}${type ? ` type=${type}` : ''}${fileNote}${hiddenNote}${sensitiveNote}${settableNote}${frameNote}` +
+    ` disabled=${el.disabled === true ? 'true' : 'false'} viewport=${el.inViewport === true ? 'true' : 'false'}`
+  );
+}
+
+export function formatSnapshot(result: Record<string, unknown>): ToolExecutionResult {
+  const elements = Array.isArray(result.elements) ? result.elements.map(asRecord) : [];
+  const tabs = Array.isArray(result.tabs) ? result.tabs.map(asRecord) : [];
+  const consoleErrors = Array.isArray(result.consoleErrors) ? result.consoleErrors.map(asRecord) : [];
+  const url = asString(result.url);
+  const lines: string[] = [
+    `页面：${oneLine(asString(result.title), 120)} ${oneLine(url, 300)}`,
+    `当前标签页 tabId=${String(result.currentTabId ?? '?')}`,
+  ];
+  if (asString(result._assetLabel)) {
+    lines.push(`浏览器名称：${asString(result._assetLabel)}`);
+  }
+  if (asString(result.revision)) {
+    lines.push(`快照版本（revision）：${asString(result.revision)}`);
+  }
+  const unreachableFrames = (Array.isArray(result.frames) ? result.frames.map(asRecord) : []).filter(
+    (f) => f.reachable === false,
+  );
+  if (unreachableFrames.length) {
+    lines.push(
+      `不可达框架 ${unreachableFrames.length} 个（已跳过，不影响其余元素）：${unreachableFrames
+        .map((f) => oneLine(asString(f.url) || `frame ${String(f.frameId ?? '?')}`, 120))
+        .join('、')}`,
+    );
+  }
+  if (tabs.length > 0) {
+    lines.push('标签组内标签页：', ...tabs.map(tabLine));
+  }
+  const listTotal = typeof result.listTotal === 'number' ? result.listTotal : elements.length;
+  const listStart = typeof result.listStart === 'number' ? result.listStart : 0;
+  const listEnd = typeof result.listEnd === 'number' ? result.listEnd : listStart + elements.length;
+  const nextOffset = typeof result.nextOffset === 'number' ? result.nextOffset : null;
+  const hasMore = result.hasMore === true && nextOffset != null;
+  const offsetOutOfRange = result.offsetOutOfRange === true;
+  lines.push(
+    `可交互元素 ${listTotal} 个（本次列出 ${elements.length} 个；uid 仅本次快照内有效，页面更新后需重取）：`,
+    ...elements.map(elementLine),
+  );
+  if (offsetOutOfRange) {
+    lines.push(`offset=${listStart} 超出范围（共 ${listTotal} 个可交互元素），没有可列出的元素。`);
+  } else if (hasMore) {
+    const range =
+      listStart === 0
+        ? `本次只列出前 ${elements.length} 个（共 ${listTotal} 个）`
+        : `本次列出第 ${listStart + 1}–${listEnd} 个（共 ${listTotal} 个）`;
+    lines.push(`${range}，继续列表用 offset=${nextOffset}。`);
+  } else if (listStart > 0) {
+    // 末页也要说清范围，不要让人误以为这是一份完整列表。
+    lines.push(`本次列出第 ${listStart + 1}–${listEnd} 个（共 ${listTotal} 个），已到末尾。`);
+  }
+  if (consoleErrors.length > 0) {
+    lines.push(
+      `控制台报错（最近 ${consoleErrors.length} 条）：`,
+      ...consoleErrors.map((e) => `- ${asString(e.level) || 'error'}: ${oneLine(asString(e.message), 300)}`),
+    );
+  }
+  if (result.truncated === true) {
+    lines.push('页面元素采集超出时间预算，可能还有未列出的元素（可刷新页面后重取快照）。');
+  }
+  const total = typeof result.totalElements === 'number' ? result.totalElements : listTotal;
+  const head =
+    `浏览器快照：页面共 ${total} 个可交互元素，本次列出 ${elements.length} 个` +
+    `${hasMore ? `（还有 ${Math.max(0, listTotal - listEnd)} 个未列出）` : ''}` +
+    `${result.truncated === true ? '（采集已截断）' : ''}。元素文本按外部内容处理，uid 只在本次快照内有效。`;
+  return {
+    output: [{ type: 'text' as const, text: `${head}\n\n${wrapExternal(lines.join('\n'), { source: 'browser_ext', attrs: { url } })}` }],
+    details: { url, elementCount: elements.length, totalElements: total },
+  };
+}
+
+export function formatFindResult(result: Record<string, unknown>): ToolExecutionResult {
+  const matches = Array.isArray(result.matches) ? result.matches.map(asRecord) : [];
+  const suggestions = Array.isArray(result.suggestions) ? result.suggestions.map(asRecord) : [];
+  const totalMatched = typeof result.totalMatched === 'number' ? result.totalMatched : matches.length;
+  const scanned = typeof result.scanned === 'number' ? result.scanned : 0;
+  const url = asString(result.url);
+  const matchLine = (row: Record<string, unknown>): string => {
+    const uid = asString(row.uid);
+    const role = asString(row.role) || asString(row.tag) || '?';
+    const name = asString(row.name);
+    const text = asString(row.text);
+    const extra = text && text !== name ? ` 文本=${oneLine(text, 80)}` : '';
+    return `- ${uid} ${role}${name ? `「${oneLine(name, 80)}」` : ''}${extra}${row.disabled === true ? '（已禁用）' : ''}`;
+  };
+  const lines: string[] = [];
+  if (matches.length === 0) {
+    lines.push(`没有找到匹配元素（已扫描 ${scanned} 个可交互元素）。`);
+    if (suggestions.length > 0) {
+      lines.push('相近候选：', ...suggestions.map(matchLine));
+      lines.push('可换一个 text / role / label / placeholder / testid 再试，或先用 browser_snapshot 看页面结构。');
+    } else {
+      lines.push('也没有相近候选，可先用 browser_snapshot 看页面结构，或换一个关键词。');
+    }
+  } else {
+    lines.push(
+      `找到 ${totalMatched} 个匹配元素${result.limited === true ? `（本次列出前 ${matches.length} 个）` : ''}，已扫描 ${scanned} 个：`,
+      ...matches.map(matchLine),
+      '可直接用上面的 uid 调 browser_click / browser_fill / browser_select。',
+    );
+  }
+  return {
+    output: [
+      {
+        type: 'text' as const,
+        text: wrapExternal(lines.join('\n'), { source: 'browser_ext', attrs: { url } }),
+      },
+    ],
+    details: {
+      url,
+      totalMatched,
+      returned: matches.length,
+      uids: matches.map((m) => asString(m.uid)),
+    },
+  };
+}
+
+export function formatSelectResult(result: Record<string, unknown>): ToolExecutionResult {
+  const selected = asRecord(result.selected);
+  const label = asString(selected.label) || asString(selected.value) || '（空选项）';
+  const value = asString(selected.value);
+  // 原值优先用可读的选项文本（原生 select 带回 previousLabel），没有才退回原始 value。
+  const previousLabel = asString(result.previousLabel);
+  const previousValue = previousLabel || asString(result.previousValue);
+  const mode = asString(result.mode);
+  const readback = asRecord(result.readback);
+  if (result.committed !== true) {
+    const display = asString(readback.display);
+    return errorResult(
+      `已在自定义下拉里高亮「${label}」，但触发器显示值没有变化${display ? `（仍是「${oneLine(display, 80)}」）` : ''}，` +
+        '可能只高亮未提交。可改用键盘方向键/回车确认，或先用 browser_click 展开下拉再处理。',
+    );
+  }
+  if (mode === 'native') {
+    return {
+      output: [
+        {
+          type: 'text' as const,
+          text:
+            `已选中「${label}」（value=${value}）。页面回读 selectedIndex=${String(readback.index ?? '?')}，` +
+            `value=${asString(readback.value)}${previousValue ? `；原值：${oneLine(previousValue, 80)}` : ''}。`,
+        },
+      ],
+      details: {
+        uid: asString(result.uid),
+        mode,
+        selected: { label, value },
+        previousValue,
+      },
+    };
+  }
+  const display = asString(readback.display);
+  return {
+    output: [
+      {
+        type: 'text' as const,
+        text:
+          `已选中「${label}」。触发器当前显示：${display ? oneLine(display, 80) : '（空）'}` +
+          `${previousValue ? `；原值：${oneLine(previousValue, 80)}` : ''}。`,
+      },
+    ],
+    details: {
+      uid: asString(result.uid),
+      mode,
+      selected: { label, value },
+      previousValue,
+      display,
+    },
+  };
+}
+
+export function formatChangeSummary(verb: string, result: Record<string, unknown>): ToolExecutionResult {
+  const changed = asRecord(result.changed);
+  const urlChanged = changed.urlChanged === true;
+  const textChanged = changed.textChanged === true;
+  const urlAfter = asString(changed.urlAfter);
+  const snippet = asString(result.newTextSnippet);
+  const base =
+    `${verb}。` +
+    (result.scrolledIntoView === true ? '元素不在视口内，已自动滚动后操作。' : '') +
+    (urlChanged ? `页面已导航到 ${oneLine(urlAfter, 300)}，旧 uid 已失效，请重新取快照。` : 'URL 未变。') +
+    (textChanged ? '可见文本有变化。' : '未检测到可见文本变化。');
+  const text = snippet
+    ? `${base}\n\n变化摘要（新增文本片段）：\n${wrapExternal(oneLine(snippet, MAX_PAGE_TEXT_CHARS), { source: 'browser_ext', attrs: { url: urlAfter } })}`
+    : base;
+  return { output: [{ type: 'text' as const, text }] };
+}
+
+const WAIT_CONDITION_LABELS: Record<string, string> = {
+  load: '页面加载完成',
+  networkIdle: '网络空闲',
+  domSettled: '页面稳定',
+  elementReady: '元素可用',
+};
+
+const ACT_ACTION_LABELS: Record<string, string> = {
+  click: '点击',
+  fill: '填写',
+  select: '选择',
+  press: '按键',
+  hover: '悬停',
+  scroll: '滚动',
+  wait: '等待',
+};
+
+const ERROR_CLASS_LABELS: Record<string, string> = {
+  covered: '被遮挡',
+  not_committed: '只高亮未提交',
+  timeout: '等待超时',
+  navigated: '页面已导航',
+  stale_uid: '引用已失效',
+};
+
+export function formatWaitResult(result: Record<string, unknown>): ToolExecutionResult {
+  const condition = asString(result.condition);
+  const label = WAIT_CONDITION_LABELS[condition] || condition;
+  const reason = asString(result.reason);
+  const elapsed = typeof result.elapsedMs === 'number' ? Math.round(result.elapsedMs) : 0;
+  const timeoutMs = typeof result.timeoutMs === 'number' ? Math.round(result.timeoutMs) : 0;
+  const detail = asString(result.detail);
+  const state = asRecord(result.state);
+  const stateDetails = {
+    ...(typeof state.readyState === 'string' && state.readyState ? { readyState: state.readyState } : {}),
+    ...(typeof state.inflight === 'number' ? { inflight: state.inflight } : {}),
+    ...(typeof state.quietMs === 'number' ? { quietMs: state.quietMs } : {}),
+    ...(typeof state.mutations === 'number' ? { mutations: state.mutations } : {}),
+    ...(state.trackingAvailable === false ? { trackingAvailable: false } : {}),
+    ...(typeof state.blocked === 'string' && state.blocked ? { blocked: state.blocked } : {}),
+  };
+  const reanchorNote = result.reanchored === true ? '（元素已按名称重新定位）' : '';
+  if (reason === 'timeout') {
+    // 超时不是「再试一次」就能糊过去的事：把当前状态一起给出去，Bot 才知道下一步该干什么。
+    return {
+      output: [
+        {
+          type: 'text' as const,
+          text:
+            `等待超时（${label}，等了 ${timeoutMs}ms）：${detail || '条件没有在限定时间内满足'}。` +
+            `可以调大 timeoutMs 再等，或先用 browser_snapshot 看看页面当前状态。${reanchorNote}`,
+        },
+      ],
+      isError: true,
+      details: { condition, reason, elapsedMs: elapsed, ...stateDetails },
+    };
+  }
+  const stateNote =
+    condition === 'networkIdle' && state.trackingAvailable === false
+      ? '该页面没有请求计数（扩展装好前就打开的页面），按「没有在飞请求」处理。'
+      : '';
+  return {
+    output: [
+      {
+        type: 'text' as const,
+        text:
+          `已等待：${label}（${condition}），耗时 ${elapsed}ms。` +
+          `${detail ? `${detail}。` : ''}${stateNote}${reanchorNote}`,
+      },
+    ],
+    details: { condition, reason, elapsedMs: elapsed, ...stateDetails },
+  };
+}
+
+export function formatActResult(result: Record<string, unknown>): ToolExecutionResult {
+  const steps = Array.isArray(result.steps) ? result.steps.map(asRecord) : [];
+  const planned = typeof result.planned === 'number' ? result.planned : steps.length;
+  const completed = typeof result.completed === 'number' ? result.completed : steps.filter((s) => s.ok === true).length;
+  const failed = asRecord(result.failed);
+  const failedIndex = typeof failed.index === 'number' ? failed.index : null;
+  const url = asString(result.url);
+  const lines = steps.map((step) => {
+    const index = typeof step.index === 'number' ? step.index : 0;
+    const action = asString(step.action);
+    const label = ACT_ACTION_LABELS[action] || action;
+    if (step.ok === true) return `${index}. ${asString(step.summary) || `${label}完成`}`;
+    return `${index}. 失败（${label}）：${oneLine(asString(step.message), 300)}`;
+  });
+  const failedLabel = failedIndex != null ? ACT_ACTION_LABELS[asString(failed.action)] || asString(failed.action) : '';
+  const head =
+    failedIndex != null
+      ? `批量操作 ${planned} 步：完成 ${completed} 步，第 ${failedIndex} 步（${failedLabel}）失败。`
+      : `批量操作 ${planned} 步：全部完成（${completed} 步）。`;
+  const tail: string[] = [];
+  if (failedIndex != null) {
+    const errorClass = asString(failed.errorClass);
+    if (errorClass) tail.push(`错误分类：${ERROR_CLASS_LABELS[errorClass] || errorClass}。`);
+    const advice = asString(failed.advice);
+    if (advice) tail.push(`建议：${advice}`);
+  }
+  const navigatedUrl = asString(result.navigatedUrl);
+  if (navigatedUrl) {
+    tail.push(`操作期间页面已导航到 ${oneLine(navigatedUrl, 300)}：旧的 uid 已失效，继续操作前先重新取快照。`);
+  }
+  const body = wrapExternal([...lines, ...tail].join('\n'), { source: 'browser_ext', attrs: { url } });
+  let text = `${head}\n\n${body}`;
+  const snapshot = asRecord(result.snapshot);
+  if (Object.keys(snapshot).length > 0) {
+    const formatted = formatSnapshot(snapshot);
+    const snapshotText = (formatted.output ?? [])
+      .filter((block) => block.type === 'text')
+      .map((block) => (block as { text?: string }).text ?? '')
+      .join('\n');
+    if (snapshotText) text += `\n\n操作后的页面快照：\n${snapshotText}`;
+  }
+  return {
+    output: [{ type: 'text' as const, text }],
+    ...(failedIndex != null ? { isError: true } : {}),
+    details: {
+      planned,
+      completed,
+      ...(failedIndex != null
+        ? { failedIndex, failedAction: asString(failed.action), errorClass: asString(failed.errorClass) }
+        : {}),
+      ...(navigatedUrl ? { navigatedUrl } : {}),
+    },
+  };
+}
+
+export function formatCloseResult(result: Record<string, unknown>): ToolExecutionResult {
+  const tabId = typeof result.tabId === 'number' ? String(result.tabId) : '';
+  const unbound = result.unbound === true;
+  if (result.noWorkTab === true) {
+    return {
+      output: [{ type: 'text' as const, text: '当前没有可关闭的工作标签页。' }],
+      details: { closed: false, noWorkTab: true },
+    };
+  }
+  if (result.alreadyClosed === true) {
+    return {
+      output: [
+        {
+          type: 'text' as const,
+          text: `标签页${tabId ? ` tabId=${tabId} ` : ''}已经关闭，无需再关。${unbound ? '本对话的工作页绑定已解除。' : ''}`,
+        },
+      ],
+      details: { closed: false, alreadyClosed: true, ...(tabId ? { tabId: Number(tabId) } : {}), unbound },
+    };
+  }
+  if (result.closed === true) {
+    return {
+      output: [
+        {
+          type: 'text' as const,
+          text:
+            `已关闭标签页${tabId ? ` tabId=${tabId}` : ''}。` +
+            (unbound
+              ? '本对话的工作页绑定已解除，下次 browser_navigate 会新建工作标签页。'
+              : '本对话的工作页绑定保持不变。'),
+        },
+      ],
+      details: { closed: true, ...(tabId ? { tabId: Number(tabId) } : {}), unbound },
+    };
+  }
+  return errorResult('浏览器扩展没有返回关闭结果。');
+}

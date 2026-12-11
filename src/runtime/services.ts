@@ -436,6 +436,8 @@ export interface PluginServices {
     conversationId: string;
     tool: string;
     params?: Record<string, unknown>;
+    /** 可选：等扩展回执的上限（等待/批量操作可能比默认 30s 长）。 */
+    timeoutMs?: number;
   }): Promise<BrowserExtCallResult>;
 
   // ------------------------------------------------------- feature extensions

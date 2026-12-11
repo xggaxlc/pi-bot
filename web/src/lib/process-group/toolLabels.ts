@@ -30,6 +30,8 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   browser_click: '点击网页元素',
   browser_fill: '填写网页表单',
   browser_select: '选择下拉项',
+  browser_wait: '等待页面就绪',
+  browser_act: '批量操作页面',
   browser_find: '查找页面元素',
   browser_upload: '上传文件到网页',
   browser_read: '读取网页内容',

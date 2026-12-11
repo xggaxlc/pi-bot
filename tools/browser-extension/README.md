@@ -44,7 +44,7 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 
 `browser_snapshot` / `browser_find` / `browser_select` / `browser_click` / `browser_fill` /
 `browser_upload` / `browser_read` / `browser_scroll` / `browser_navigate` / `browser_close` /
-`browser_screenshot`（先 `tool_search` 再调）。
+`browser_screenshot` / `browser_wait` / `browser_act`（先 `tool_search` 再调）。
 
 - 快照返回元素 uid 列表（tag/role、名称、type、是否禁用、是否在视口内，文件控件标 `[文件控件]`）、标签页列表与
   最近控制台报错。uid 一次给整页可交互元素编好（不受列表分页影响），但只在当次快照内有效：
@@ -67,12 +67,29 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 - 控制台报错由 MAIN world 缓冲（上限 50 条/标签页），随快照一起回。
 - `browser_close` 只关闭本对话 pi-bot 标签组内的工作页（省略 `tabId` 时关绑定的那一页）；用户自己的标签页永不关闭，
   目标页已不存在按「已经关闭」返回。
+- `browser_wait` 先等页面收敛再动手（只读、不审批）：`condition` 四选一——`load`（页面加载完成）、
+  `networkIdle`（在飞请求归零并静默 `idleMs`，默认 500ms）、`domSettled`（DOM 变更停止，默认 150ms）、
+  `elementReady`（元素存在 + 可见 + 未禁用 + 中心点没被遮挡，需 `uid`）；`timeoutMs` 默认 5000、上限 30000。
+  回执一定给 `reason`（load/idle/settled/ready/timeout）与 `elapsedMs`；**超时会报当前实际状态**——还有几个
+  请求在飞（带 URL 与已等时长）、最后一次 DOM 变更距今多少毫秒、元素具体卡在哪一项（不可见/禁用/不在视口/被谁挡住）。
+  网络空闲靠页面侧计数（`content/net-main.js` 在 document_start 包一层 fetch/XMLHttpRequest，只计数不改请求），
+  扩展装好前就打开的旧页面没有计数，回执会如实说明「按没有在飞请求处理」。
+- `browser_act` 按顺序批量操作（写操作，整批一次审批）：`steps` 1–20 步，动作复用单步工具语义
+  （`click`/`fill`/`select`/`press`/`hover`/`scroll`/`wait`），每步回一行结果；失败默认**立即停**，
+  回执给第几步、动作、可读原因、已完成步骤，`stopOnError: false` 则继续并汇总；`includeSnapshot: true`
+  带回操作后的新快照。审批提示会写出「批量操作 N 步：点击×2、填写×3、选择」。
+- 引用失效重锚：uid 失效时不再直接报错——用快照时记下的 role + 可访问名 + DOM 路径在当前页面重新找一次，
+  **唯一命中才用**（同页有多个同名元素时还要路径唯一对上），命中就在结果里标「已按名称重新定位」；
+  零命中或多命中才报过期，要求重取快照。
+- 错误分类（click/fill/select/act 统一）：`covered`（中心点被遮挡，报遮挡元素是什么）、`not_committed`
+  （自定义下拉只高亮未提交）、`timeout`（等待类）、`navigated`（动作触发导航，提示重新取快照）、
+  `stale_uid`（重锚失败），每类都给一句可执行建议。
 
 ## 文件
 
 - `manifest.json`：MV3 清单（固定 key；私钥在仓库外，不入库）
 - `icons/`：平台 logo SVG 与 16/32/48/128 PNG 扩展图标
-- `sw.js`：service worker（WebSocket 保活/重连、登录换令牌、tab 组、十一个工具的命令编排）
+- `sw.js`：service worker（WebSocket 保活/重连、登录换令牌、tab 组、十三个工具的命令编排）
 - `lib/logic.js`：纯逻辑（地址归一、令牌子协议、退避、快照序列化、敏感字段判定、文件选择口判定），有 node 单测
 - `lib/cursor-motion.js`：虚拟光标弧线运动规划，有 node 单测
 - `popup.html/css/js`：单列连接状态、按需停止按钮、连接表单（名称 + 地址 + 密码）
@@ -80,3 +97,4 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 - `content/file-guard-main.js`：Bot click 短窗口内拦截 JS 调起的 `input.click()` / `showPicker()`（MAIN world）
 - `content/console-main.js`：页面 console.error / window 错误缓冲（MAIN world）
 - `content/console-bridge.js`：把缓冲转给 service worker（ISOLATED world）
+- `content/net-main.js`：统计页面 fetch / XMLHttpRequest 的在飞请求（MAIN world，`browser_wait(networkIdle)` 读）

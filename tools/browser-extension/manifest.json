@@ -76,6 +76,18 @@
         "https://*/*"
       ],
       "js": [
+        "content/net-main.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
         "lib/logic.js",
         "content/collector.js",
         "content.js"

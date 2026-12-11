@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { BROWSER_WRITE_TOOLS, summarizeBrowserActSteps } from './browser-approval.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import { LiveDoc, defineSignal, type Conversation, type Harness, type SubmissionDraft, type TaskId } from '@earendil-works/pi-durable';
@@ -720,17 +721,19 @@ export function createApprovals(deps: ApprovalsDeps) {
         const fileBase = typeof args.filePath === 'string' ? args.filePath.split(/[\\/]/).pop() || '' : '';
         const tabId = typeof args.tabId === 'number' ? String(args.tabId) : '';
         const detail =
-          tool === 'browser_navigate'
-            ? `导航到 ${url}`
-            : tool === 'browser_upload'
-              ? `上传 ${fileBase}`
-              : tool === 'browser_close'
-                ? tabId
-                  ? `标签页 ${tabId}`
-                  : '本对话工作标签页'
-                : uid
-                  ? `元素 ${uid}`
-                  : '';
+          tool === 'browser_act'
+            ? summarizeBrowserActSteps(args.steps)
+            : tool === 'browser_navigate'
+              ? `导航到 ${url}`
+              : tool === 'browser_upload'
+                ? `上传 ${fileBase}`
+                : tool === 'browser_close'
+                  ? tabId
+                    ? `标签页 ${tabId}`
+                    : '本对话工作标签页'
+                  : uid
+                    ? `元素 ${uid}`
+                    : '';
         return {
           capability: 'extension.tool.write',
           reason: `浏览器写操作：${tool}${detail ? `（${detail}）` : ''}`,
@@ -789,12 +792,4 @@ const FS_READ_TOOLS = new Set(['read', 'list_dir', 'grep', 'glob']);
 const FS_WRITE_TOOLS = new Set(['write', 'edit']);
 const SHELL_TOOLS = new Set(['bash', 'powershell']);
 const NETWORK_TOOLS = new Set(['web_fetch']);
-const BROWSER_WRITE_TOOLS = new Set([
-  'browser_click',
-  'browser_fill',
-  'browser_select',
-  'browser_navigate',
-  'browser_upload',
-  'browser_close',
-]);
 const BOT_TOOLS = new Set(['assign_task', 'message_task', 'cancel_task', 'send_message', 'report_to_user', 'send_file']);

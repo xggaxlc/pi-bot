@@ -255,12 +255,18 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
             conversationId: string;
             tool: string;
             params?: Record<string, unknown>;
+            timeoutMs?: number;
           }) => {
             // 不再按调用方 bot 绑定：任意 Bot 都能用已连接资产；对话 id 作扩展侧作用域。
             const params = input.params ?? {};
             const assetId = typeof params.assetId === 'string' ? params.assetId : undefined;
             const botLabel = await resolveBrowserExtBotLabel(input.conversationId);
-            return deps.browserExt!.call(input.tool, params, { assetId, scope: input.conversationId, botLabel });
+            return deps.browserExt!.call(input.tool, params, {
+              assetId,
+              scope: input.conversationId,
+              botLabel,
+              ...(typeof input.timeoutMs === 'number' ? { timeoutMs: input.timeoutMs } : {}),
+            });
           },
         }
       : {}),
