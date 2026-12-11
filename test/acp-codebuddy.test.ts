@@ -817,3 +817,406 @@ app.connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.
     await manager.closeAll();
   }
 });
+
+async function waitForPidExit(pid: number, timeoutMs = 2500): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ESRCH') return true;
+    }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return false;
+}
+
+function captureAcpAuthLogs(): { lines: string[]; restore: () => void } {
+  const lines: string[] = [];
+  const originalWrite = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+    const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+    for (const line of text.split(/\r?\n/)) {
+      if (line.includes('acp-auth:')) lines.push(line);
+    }
+    return (originalWrite as (...args: unknown[]) => boolean)(chunk, ...rest);
+  }) as typeof process.stdout.write;
+  return {
+    lines,
+    restore: () => {
+      process.stdout.write = originalWrite;
+    },
+  };
+}
+
+test('AcpAuthFlow: authenticate 发出 authUrl 后永不返回但延迟写 marker 时，probeAgent 竞速收口 authorized 且不重复关会话', async () => {
+  const sdkUrl = import.meta.resolve('@agentclientprotocol/sdk/unstable');
+  const mockScript = path.join(testRoot, 'mock-codebuddy-hang-auth.mjs');
+  const markerFile = path.join(testRoot, 'cb-hang-auth.marker');
+  const pidFile = path.join(testRoot, 'cb-hang-auth.pid');
+  fs.writeFileSync(
+    mockScript,
+    `
+import fs from 'node:fs';
+import { Readable, Writable } from 'node:stream';
+import { AGENT_METHODS, PROTOCOL_VERSION, RequestError, agent, ndJsonStream } from ${JSON.stringify(sdkUrl)};
+
+const marker = process.argv[2];
+const pidFile = process.argv[3];
+const app = agent({ name: 'mock-codebuddy-hang-auth' })
+  .onRequest(AGENT_METHODS.initialize, async () => ({
+    protocolVersion: PROTOCOL_VERSION,
+    agentCapabilities: { loadSession: true },
+    authMethods: [
+      { id: 'internal', name: 'Login with WeChat', description: null },
+    ],
+  }))
+  .onRequest(AGENT_METHODS.authenticate, async (ctx) => {
+    fs.writeFileSync(pidFile, String(process.pid), 'utf8');
+    await ctx.client.notify('_codebuddy.ai/authUrl', {
+      authUrl: 'https://copilot.tencent.com/login?platform=CLI&state=secret-state-xyz',
+      provider: ctx.params.methodId,
+    });
+    const timer = setTimeout(() => {
+      fs.writeFileSync(marker, 'ok', 'utf8');
+    }, 150);
+    timer.unref?.();
+    await new Promise(() => {});
+  })
+  .onRequest(AGENT_METHODS.session_new, async () => {
+    if (!fs.existsSync(marker)) throw RequestError.authRequired();
+    return {
+      sessionId: 'cb-hang-s1',
+      configOptions: [
+        {
+          type: 'select',
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          currentValue: 'hy4std',
+          options: [{ value: 'hy4std', name: 'Hy4', description: 'x0.29 credits' }],
+        },
+      ],
+    };
+  });
+
+app.connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)));
+`,
+    'utf8',
+  );
+
+  const acpPath = path.join(testRoot, 'hang-auth-acp.json');
+  saveAcpConfig(
+    {
+      acpAgents: {
+        codebuddy: {
+          name: 'CodeBuddy Code',
+          command: process.execPath,
+          args: [mockScript, markerFile, pidFile],
+          cwd: workspaceDir,
+        },
+      },
+    },
+    acpPath,
+  );
+
+  const manager = new AcpClientManager({ probeTimeoutMs: 5000, sessionCreateTimeoutMs: 5000 });
+  let closeCalls = 0;
+  let probeCalls = 0;
+  const origClose = manager.closeSessionsForAgent.bind(manager);
+  const origProbe = manager.probeAgent.bind(manager);
+  manager.closeSessionsForAgent = async (agentId: string) => {
+    closeCalls += 1;
+    return await origClose(agentId);
+  };
+  manager.probeAgent = async (id: string, customPath?: string) => {
+    probeCalls += 1;
+    return await origProbe(id, customPath);
+  };
+
+  const flow = new AcpAuthFlow({
+    manager,
+    agentProbeInitialDelayMs: 60,
+    agentProbeMaxDelayMs: 120,
+    authenticateTimeoutMs: 5_000,
+  });
+  const logs = captureAcpAuthLogs();
+  try {
+    const started = await flow.startAuth('codebuddy', 'internal', acpPath);
+    assert.equal(started.status, 'pending');
+
+    let sawAuthUrl = false;
+    let finalView = started;
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      const current = flow.getAttempt('codebuddy', started.attemptId);
+      assert.ok(current);
+      if (
+        current.status === 'pending' &&
+        current.authorizationUrl === 'https://copilot.tencent.com/login?platform=CLI&state=secret-state-xyz'
+      ) {
+        sawAuthUrl = true;
+      }
+      if (current.status === 'authorized' || current.status === 'error') {
+        finalView = current;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    assert.equal(sawAuthUrl, true, 'pending 期间应捕获 _codebuddy.ai/authUrl');
+    assert.equal(finalView.status, 'authorized', finalView.error);
+    assert.equal(finalView.agentStatus?.authenticated, true);
+    assert.equal(finalView.agentStatus?.models[0]?.description, 'x0.29 credits');
+    assert.equal(closeCalls, 1, '探测收口只应清理一次旧热会话');
+    assert.ok(probeCalls >= 2, `至少应包含探测轮询与收口复核两次 probeAgent，实际 ${probeCalls}`);
+
+    const spawnedPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    assert.ok(Number.isFinite(spawnedPid) && spawnedPid > 0);
+    assert.equal(await waitForPidExit(spawnedPid), true, '收口后应关闭 spawned authenticate 进程');
+
+    const joined = logs.lines.join('\n');
+    const prefix = started.attemptId.slice(0, 8);
+    assert.ok(joined.includes('authUrl 已捕获') && joined.includes(prefix), joined);
+    assert.ok(joined.includes('authenticate 开始') && joined.includes(prefix), joined);
+    assert.ok(joined.includes('探测收口成功') && joined.includes(prefix), joined);
+    assert.equal(joined.includes('secret-state-xyz'), false, '日志不得打印 authUrl 的 state/query');
+    assert.equal(joined.includes('platform=CLI'), false, '日志不得打印 authUrl 的 query');
+  } finally {
+    logs.restore();
+    flow.cancelAllAttempts();
+    await manager.closeAll();
+  }
+});
+
+test('AcpAuthFlow: probe 失败/抛错不误判成功；cancel/覆盖/TTL/无 authUrl 超时均停止探测并清理进程', async () => {
+  const sdkUrl = import.meta.resolve('@agentclientprotocol/sdk/unstable');
+  const mockScript = path.join(testRoot, 'mock-codebuddy-edge.mjs');
+  const markerFile = path.join(testRoot, 'cb-edge.marker');
+  const failFile = path.join(testRoot, 'cb-edge.fail');
+  const silentModeFile = path.join(testRoot, 'cb-edge.silent');
+  const pidSeqFile = path.join(testRoot, 'cb-edge.pids');
+
+  fs.writeFileSync(
+    mockScript,
+    `
+import fs from 'node:fs';
+import { Readable, Writable } from 'node:stream';
+import { AGENT_METHODS, PROTOCOL_VERSION, RequestError, agent, ndJsonStream } from ${JSON.stringify(sdkUrl)};
+
+const [, , marker, failFlag, silentFlag, pidSeq] = process.argv;
+const app = agent({ name: 'mock-codebuddy-edge' })
+  .onRequest(AGENT_METHODS.initialize, async () => ({
+    protocolVersion: PROTOCOL_VERSION,
+    agentCapabilities: { loadSession: true },
+    authMethods: [{ id: 'internal', name: 'Login with WeChat', description: null }],
+  }))
+  .onRequest(AGENT_METHODS.authenticate, async (ctx) => {
+    fs.appendFileSync(pidSeq, String(process.pid) + '\\n', 'utf8');
+    if (!fs.existsSync(silentFlag)) {
+      await ctx.client.notify('_codebuddy.ai/authUrl', {
+        authUrl: 'https://copilot.tencent.com/login?platform=CLI&state=edge-secret',
+        provider: ctx.params.methodId,
+      });
+    }
+    await new Promise(() => {});
+  })
+  .onRequest(AGENT_METHODS.session_new, async () => {
+    if (fs.existsSync(failFlag)) {
+      throw new Error('transient probe upstream failure');
+    }
+    if (!fs.existsSync(marker)) throw RequestError.authRequired();
+    return { sessionId: 'cb-edge-s1', configOptions: [] };
+  });
+
+app.connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)));
+`,
+    'utf8',
+  );
+
+  const acpPath = path.join(testRoot, 'edge-auth-acp.json');
+  saveAcpConfig(
+    {
+      acpAgents: {
+        codebuddy: {
+          name: 'CodeBuddy Code',
+          command: process.execPath,
+          args: [mockScript, markerFile, failFile, silentModeFile, pidSeqFile],
+          cwd: workspaceDir,
+        },
+      },
+    },
+    acpPath,
+  );
+
+  const readPids = () =>
+    fs.existsSync(pidSeqFile)
+      ? fs
+          .readFileSync(pidSeqFile, 'utf8')
+          .trim()
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .map(Number)
+      : [];
+
+  const manager = new AcpClientManager({ probeTimeoutMs: 5000, sessionCreateTimeoutMs: 5000 });
+  const origProbe = manager.probeAgent.bind(manager);
+  let throwNextProbe = false;
+  let probeCalls = 0;
+  let probeCompleted = 0;
+  manager.probeAgent = async (id: string, customPath?: string) => {
+    probeCalls += 1;
+    try {
+      if (throwNextProbe) {
+        throwNextProbe = false;
+        throw new Error('simulated probe exception');
+      }
+      return await origProbe(id, customPath);
+    } finally {
+      probeCompleted += 1;
+    }
+  };
+
+  try {
+    // 1. probe 失败（connected=false, needsAuth=false）或抛错时绝不误判为 authorized
+    fs.writeFileSync(failFile, '1', 'utf8');
+    throwNextProbe = true;
+    const flow1 = new AcpAuthFlow({
+      manager,
+      agentProbeInitialDelayMs: 50,
+      agentProbeMaxDelayMs: 80,
+      authenticateTimeoutMs: 5_000,
+    });
+    try {
+      const started = await flow1.startAuth('codebuddy', 'internal', acpPath);
+      const probeDeadline = Date.now() + 5000;
+      while (Date.now() < probeDeadline && probeCompleted < 2) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      const midView = flow1.getAttempt('codebuddy', started.attemptId);
+      assert.equal(midView?.status, 'pending', 'probe 抛错或返回 connected=false 时必须保持 pending');
+      assert.ok(probeCompleted >= 2, `应经过抛错与失败探测重试（实际完成 ${probeCompleted}）`);
+
+      // 恢复正常并写入 marker 后成功收口
+      fs.unlinkSync(failFile);
+      fs.writeFileSync(markerFile, 'ok', 'utf8');
+      const deadline = Date.now() + 5000;
+      let done = flow1.getAttempt('codebuddy', started.attemptId);
+      while (Date.now() < deadline && done?.status === 'pending') {
+        await new Promise((r) => setTimeout(r, 25));
+        done = flow1.getAttempt('codebuddy', started.attemptId);
+      }
+      assert.equal(done?.status, 'authorized', done?.error);
+    } finally {
+      flow1.cancelAllAttempts();
+    }
+
+    // 2. cancel 后立即停探测并关闭 spawned 进程
+    fs.rmSync(markerFile, { force: true });
+    fs.rmSync(pidSeqFile, { force: true });
+    const flow2 = new AcpAuthFlow({
+      manager,
+      agentProbeInitialDelayMs: 40,
+      agentProbeMaxDelayMs: 60,
+      authenticateTimeoutMs: 5_000,
+    });
+    try {
+      const sCancel = await flow2.startAuth('codebuddy', 'internal', acpPath);
+      const waitPidDeadline = Date.now() + 3000;
+      while (Date.now() < waitPidDeadline && readPids().length < 1) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const pidCancel = readPids()[0]!;
+      assert.ok(pidCancel > 0);
+      assert.equal(flow2.cancelAttempt('codebuddy', sCancel.attemptId), true);
+      assert.equal(await waitForPidExit(pidCancel), true, 'cancel 后应立即终止 spawned 进程');
+      const callsAfterCancel = probeCalls;
+      await new Promise((r) => setTimeout(r, 200));
+      assert.ok(
+        probeCalls <= callsAfterCancel + 1,
+        `cancel 后不应继续循环探测（cancel=${callsAfterCancel}, later=${probeCalls}）`,
+      );
+
+      // 3. 被新 startAuth 覆盖（replaced）后，旧进程立即退出
+      const sFirst = await flow2.startAuth('codebuddy', 'internal', acpPath);
+      const waitFirstDeadline = Date.now() + 3000;
+      while (Date.now() < waitFirstDeadline && readPids().length < 2) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const pidFirst = readPids()[1]!;
+      assert.ok(pidFirst > 0);
+      const sSecond = await flow2.startAuth('codebuddy', 'internal', acpPath);
+      assert.notEqual(sFirst.attemptId, sSecond.attemptId);
+      assert.equal(await waitForPidExit(pidFirst), true, '新尝试覆盖旧尝试后应立即关闭旧 spawned 进程');
+      const waitSecondDeadline = Date.now() + 3000;
+      while (Date.now() < waitSecondDeadline && readPids().length < 3) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      flow2.cancelAllAttempts();
+      for (const pid of readPids()) {
+        assert.equal(await waitForPidExit(pid), true);
+      }
+    } finally {
+      flow2.cancelAllAttempts();
+    }
+
+    // 4. TTL 过期后停探测并关闭进程
+    fs.rmSync(pidSeqFile, { force: true });
+    const flowTtl = new AcpAuthFlow({
+      manager,
+      attemptTtlMs: 600,
+      agentProbeInitialDelayMs: 50,
+      agentProbeMaxDelayMs: 80,
+      authenticateTimeoutMs: 5_000,
+    });
+    try {
+      const sTtl = await flowTtl.startAuth('codebuddy', 'internal', acpPath);
+      const waitPidDeadline = Date.now() + 3000;
+      while (Date.now() < waitPidDeadline && readPids().length < 1) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const pidTtl = readPids()[0]!;
+      assert.ok(pidTtl > 0);
+      const ttlDeadline = Date.now() + 3000;
+      while (Date.now() < ttlDeadline && flowTtl.getAttempt('codebuddy', sTtl.attemptId) !== undefined) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.equal(flowTtl.getAttempt('codebuddy', sTtl.attemptId), undefined);
+      assert.equal(await waitForPidExit(pidTtl), true, 'TTL 过期后应关闭 spawned 进程');
+      const callsAfterTtl = probeCalls;
+      await new Promise((r) => setTimeout(r, 150));
+      assert.ok(probeCalls <= callsAfterTtl + 1, 'TTL 过期后应停止周期探测');
+    } finally {
+      flowTtl.cancelAllAttempts();
+    }
+
+    // 5. 无 authUrl 且 authenticate 超时时收口 error 并记录超时日志
+    fs.writeFileSync(silentModeFile, '1', 'utf8');
+    fs.rmSync(pidSeqFile, { force: true });
+    const flowTimeout = new AcpAuthFlow({
+      manager,
+      agentProbeInitialDelayMs: 50,
+      agentProbeMaxDelayMs: 80,
+      authenticateTimeoutMs: 220,
+    });
+    const logs = captureAcpAuthLogs();
+    try {
+      const sTimeout = await flowTimeout.startAuth('codebuddy', 'internal', acpPath);
+      let view = flowTimeout.getAttempt('codebuddy', sTimeout.attemptId);
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline && view?.status === 'pending') {
+        await new Promise((r) => setTimeout(r, 25));
+        view = flowTimeout.getAttempt('codebuddy', sTimeout.attemptId);
+      }
+      assert.equal(view?.status, 'error');
+      const pidTimeout = readPids()[0]!;
+      assert.equal(await waitForPidExit(pidTimeout), true, 'authenticate 超时收口 error 后应关闭进程');
+      assert.ok(logs.lines.join('\n').includes('authenticate 超时'), '应输出 authenticate 超时日志');
+    } finally {
+      logs.restore();
+      flowTimeout.cancelAllAttempts();
+    }
+  } finally {
+    await manager.closeAll();
+  }
+});

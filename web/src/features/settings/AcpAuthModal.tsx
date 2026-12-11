@@ -359,6 +359,92 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
   );
 };
 
+export interface AcpAuthPollingDocument {
+  readonly visibilityState: string;
+  addEventListener: (type: 'visibilitychange', listener: () => void) => void;
+  removeEventListener: (type: 'visibilitychange', listener: () => void) => void;
+}
+
+export interface AcpAuthPollingOptions {
+  poll: () => Promise<AcpAuthAttemptView>;
+  onUpdate: (view: AcpAuthAttemptView) => void;
+  onAuthorized: (view: AcpAuthAttemptView) => Promise<void> | void;
+  onTerminal: (view: AcpAuthAttemptView) => void;
+  onExpired: (err: unknown) => void;
+  intervalMs?: number;
+  doc?: AcpAuthPollingDocument;
+}
+
+export function startAcpAuthPolling(options: AcpAuthPollingOptions): () => void {
+  const intervalMs = options.intervalMs ?? 1200;
+  const doc = options.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  let stopped = false;
+  let inFlight = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const scheduleNext = () => {
+    if (stopped) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      void pollOnce();
+    }, intervalMs);
+  };
+
+  const pollOnce = async () => {
+    if (stopped || inFlight) return;
+    if (doc && doc.visibilityState !== 'visible') {
+      scheduleNext();
+      return;
+    }
+    inFlight = true;
+    try {
+      const view = await options.poll();
+      if (stopped) return;
+      if (view.status === 'authorized') {
+        stopped = true;
+        if (timer) clearTimeout(timer);
+        await options.onAuthorized(view);
+        return;
+      }
+      options.onUpdate(view);
+      if (view.status === 'error' || view.status === 'cancelled') {
+        stopped = true;
+        if (timer) clearTimeout(timer);
+        options.onTerminal(view);
+        return;
+      }
+    } catch (err) {
+      if (stopped) return;
+      const status = (err as { status?: number } | null)?.status;
+      if (status === 404 || status === 400) {
+        stopped = true;
+        if (timer) clearTimeout(timer);
+        options.onExpired(err);
+        return;
+      }
+    } finally {
+      inFlight = false;
+    }
+    scheduleNext();
+  };
+
+  const handleVisibility = () => {
+    if (doc?.visibilityState === 'visible') {
+      if (timer) clearTimeout(timer);
+      void pollOnce();
+    }
+  };
+
+  scheduleNext();
+  doc?.addEventListener('visibilitychange', handleVisibility);
+
+  return () => {
+    stopped = true;
+    if (timer) clearTimeout(timer);
+    doc?.removeEventListener('visibilitychange', handleVisibility);
+  };
+}
+
 export interface AcpAuthModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -461,71 +547,20 @@ export const AcpAuthModal: React.FC<AcpAuthModalProps> = ({
     if (!open || !agentId || !attempt) return;
     if (attempt.status !== 'pending' && attempt.status !== 'waiting_code') return;
 
-    let stopped = false;
-    let inFlight = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    const scheduleNext = () => {
-      if (stopped) return;
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        void pollOnce();
-      }, 1200);
-    };
-
-    const pollOnce = async () => {
-      if (stopped || inFlight) return;
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
-        return;
-      }
-      inFlight = true;
-      try {
-        const view = await getAcpAuthAttempt(agentId, attempt.attemptId);
-        if (stopped) return;
-        if (view.status === 'authorized') {
-          await finishSuccess(view);
-          return;
-        }
-        setAttempt(view);
-        if (view.status === 'error' || view.status === 'cancelled') {
-          activeAttemptRef.current = null;
-          setError(view.error || t('acp.auth.cancelledOrFailed'));
-          return;
-        }
-      } catch (err) {
-        if (stopped) return;
-        const status = (err as { status?: number } | null)?.status;
-        if (status === 404 || status === 400) {
-          activeAttemptRef.current = null;
-          setError(err instanceof Error ? err.message : t('acp.auth.expired'));
-          setAttempt((prev) => (prev ? { ...prev, status: 'error', error: t('acp.auth.expired') } : null));
-          return;
-        }
-      } finally {
-        inFlight = false;
-      }
-      scheduleNext();
-    };
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        if (timer) clearTimeout(timer);
-        void pollOnce();
-      }
-    };
-
-    scheduleNext();
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleVisibility);
-    }
-
-    return () => {
-      stopped = true;
-      if (timer) clearTimeout(timer);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibility);
-      }
-    };
+    return startAcpAuthPolling({
+      poll: () => getAcpAuthAttempt(agentId, attempt.attemptId),
+      onAuthorized: finishSuccess,
+      onUpdate: (view) => setAttempt(view),
+      onTerminal: (view) => {
+        activeAttemptRef.current = null;
+        setError(view.error || t('acp.auth.cancelledOrFailed'));
+      },
+      onExpired: (err) => {
+        activeAttemptRef.current = null;
+        setError(err instanceof Error ? err.message : t('acp.auth.expired'));
+        setAttempt((prev) => (prev ? { ...prev, status: 'error', error: t('acp.auth.expired') } : null));
+      },
+    });
   }, [open, agentId, attempt?.attemptId, attempt?.status, finishSuccess]);
 
   const handleSubmitCode = async (e: React.FormEvent) => {
