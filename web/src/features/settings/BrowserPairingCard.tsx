@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, Globe, Loader2, Plus, RefreshCw, Server, Trash2 } from 'lucide-react';
 import { api } from '../../lib/api/client';
 import { useI18n } from '../../lib/i18n';
+import { Select } from '../../ui/Select';
 import { BrowserExtensionPackageCard } from './BrowserExtensionPackageCard';
 
 /**
@@ -608,10 +609,9 @@ export function BrowserPairingCard() {
           >
             <label className="space-y-1 block">
               <span className="block text-[11px] text-[var(--text-secondary)]">{t('settings.browser.remoteMachine')}</span>
-              <select
+              <Select
                 value={addMachineId}
                 onChange={(e) => setAddMachineId(e.target.value)}
-                className="w-full px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)]"
                 data-testid="browser-remote-machine"
                 disabled={machinesLoading}
               >
@@ -625,7 +625,7 @@ export function BrowserPairingCard() {
                     </option>
                   );
                 })}
-              </select>
+              </Select>
             </label>
             {machinesLoading && (
               <p className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
