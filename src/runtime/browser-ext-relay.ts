@@ -11,6 +11,11 @@ import type { Duplex } from 'node:stream';
 import { randomBytes } from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { createLogger } from '../log.js';
+import {
+  browserExtConnectionOrigin,
+  normalizeBrowserExtPeerAddress,
+  type BrowserExtConnectionOrigin,
+} from '../domain/browser-ext-origin.js';
 import { BrowserExtTokenStore, BROWSER_EXT_WS_PATH } from './browser-ext-tokens.js';
 
 const log = createLogger('browser-ext-relay');
@@ -40,6 +45,10 @@ export interface BrowserExtAssetStatus {
   createdAt: number;
   lastSeenAt: number;
   revoked: boolean;
+  /** 当前连接的对端地址（仅已连接时有值，IPv4-mapped IPv6 已归一化）。 */
+  remoteAddress?: string;
+  /** 由 remoteAddress 派生的来源；未连接时无值。 */
+  origin?: BrowserExtConnectionOrigin;
 }
 
 export interface BrowserExtStatus {
@@ -80,6 +89,7 @@ interface BrowserExtConnection {
   assetId: string;
   label: string;
   connectedAt: number;
+  remoteAddress?: string;
   pending: Map<string, PendingCommand>;
 }
 
@@ -162,6 +172,8 @@ export class BrowserExtRelay {
         createdAt: a.createdAt,
         lastSeenAt: a.lastSeenAt,
         revoked: a.revokedAt != null,
+        remoteAddress: conn?.remoteAddress,
+        origin: conn ? browserExtConnectionOrigin(conn.remoteAddress) : undefined,
       };
     });
     return { assets };
@@ -278,7 +290,12 @@ export class BrowserExtRelay {
       }
 
       wss.handleUpgrade(req, socket, head, (ws) => {
-        this.registerConnection(ws, verdict.assetId, verdict.label);
+        this.registerConnection(
+          ws,
+          verdict.assetId,
+          verdict.label,
+          normalizeBrowserExtPeerAddress(req.socket.remoteAddress),
+        );
       });
     };
 
@@ -310,7 +327,12 @@ export class BrowserExtRelay {
     }
   }
 
-  private registerConnection(ws: WebSocket, assetId: string, label: string): void {
+  private registerConnection(
+    ws: WebSocket,
+    assetId: string,
+    label: string,
+    remoteAddress?: string,
+  ): void {
     const previous = this.connections.get(assetId);
     if (previous && previous.ws !== ws) {
       this.failPending(previous, 'replaced', '浏览器扩展连接已被新的连接顶替。');
@@ -320,9 +342,16 @@ export class BrowserExtRelay {
         // ignore
       }
     }
-    const conn: BrowserExtConnection = { ws, assetId, label, connectedAt: this.now(), pending: new Map() };
+    const conn: BrowserExtConnection = {
+      ws,
+      assetId,
+      label,
+      connectedAt: this.now(),
+      remoteAddress,
+      pending: new Map(),
+    };
     this.connections.set(assetId, conn);
-    log.info(`browser extension connected for asset ${assetId} (${label})`);
+    log.info(`browser extension connected for asset ${assetId} (${label}) from ${remoteAddress ?? 'unknown'}`);
 
     ws.on('message', (data) => {
       let parsed: { kind?: string; id?: string; ok?: boolean; result?: unknown; error?: { code?: string; message?: string } };

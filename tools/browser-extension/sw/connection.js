@@ -174,3 +174,29 @@ async function loginAndConnect(rawServerUrl, rawPassword) {
     enabled: !body || body.enabled !== false,
   };
 }
+
+/**
+ * 弹窗「断开连接」：只清本地连接状态（token/wsUrl），平台侧随 WS 关闭变为未连接。
+ * instanceId 保留，下次登录复用同一浏览器记录；serverUrl 保留用于预填地址。
+ */
+async function disconnectLocal() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  reconnectAttempt = 0;
+  const sock = ws;
+  ws = null;
+  confirmedAssetId = '';
+  confirmedLabel = '';
+  // 先删 token 再关连接：避免 onclose 触发重连时又用旧 token 连回去。
+  await chrome.storage.local.remove([LOCAL_TOKEN_KEY, LOCAL_WS_URL_KEY]);
+  if (sock) {
+    try {
+      sock.close();
+    } catch {
+      // ignore
+    }
+  }
+  return { ok: true };
+}

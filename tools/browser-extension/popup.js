@@ -1,4 +1,4 @@
-// popup：状态卡（点 + 文案）、停止按钮、连接 pi-bot 折叠小节。
+// popup：单列状态行（点 + 一行式文案 + 断开连接）、按需显示的停止按钮、直出的连接表单。
 // 登录 = 填 pi-bot 地址 + 登录密码；换 token、存地址、连接全部交给 service worker，密码不落 storage。
 (function () {
   const SERVER_URL_KEY = 'pibot:serverUrl';
@@ -6,6 +6,9 @@
   const serverUrlEl = document.getElementById('serverUrl');
   const passwordEl = document.getElementById('password');
   const statusEl = document.getElementById('status');
+  const statusDot = document.getElementById('statusDot');
+  const disconnectBtn = document.getElementById('disconnectBtn');
+  const stopRow = document.getElementById('stopRow');
   const stopBtn = document.getElementById('stopBtn');
   const connectBtn = document.getElementById('connectBtn');
   const connectPanel = document.getElementById('connectPanel');
@@ -30,8 +33,9 @@
   };
 
   function setStatus(text, state) {
-    statusEl.textContent = `状态：${text}`;
-    statusEl.className = state === 'ok' ? 'pill ok' : state === 'connecting' ? 'pill connecting' : 'pill';
+    statusEl.textContent = text;
+    statusDot.className =
+      state === 'ok' ? 'status-dot ok' : state === 'connecting' ? 'status-dot connecting' : 'status-dot';
   }
 
   function updateUrlHint() {
@@ -47,16 +51,23 @@
     let res = null;
     try {
       res = await chrome.runtime.sendMessage({ type: 'pibot:status' });
-      if (res && res.connected) {
-        setStatus(`已连接${res.label ? `（${res.label}）` : ''}`, 'ok');
-      } else if (res && res.connecting) {
-        setStatus('连接中…', 'connecting');
-      } else {
-        setStatus('未连接', 'idle');
-      }
     } catch {
-      setStatus('service worker 未响应', 'idle');
+      res = null;
     }
+    const connected = !!(res && res.connected);
+    const address = res && res.serverUrl ? L.serverAddressLabel(res.serverUrl) : '';
+    if (connected) {
+      setStatus(address ? `已连接 · ${address}` : '已连接', 'ok');
+      connectPanel.hidden = true;
+    } else if (res && res.connecting) {
+      setStatus('连接中…', 'connecting');
+      connectPanel.hidden = true;
+    } else {
+      setStatus(res ? '未连接' : 'service worker 未响应', 'idle');
+      connectPanel.hidden = false;
+    }
+    disconnectBtn.hidden = !connected;
+    stopRow.hidden = !(res && res.taskRunning);
     stopBtn.disabled = !(res && res.taskRunning);
   }
 
@@ -84,7 +95,7 @@
       connectBtn.textContent = '连接';
     }
     if (res && res.ok) {
-      connectPanel.open = false;
+      connectPanel.hidden = true;
       setStatus('连接中…', 'connecting');
       setTimeout(refreshStatus, 500);
       return;
@@ -99,6 +110,16 @@
     if (ev.key === 'Enter') {
       ev.preventDefault();
       void login();
+    }
+  });
+
+  disconnectBtn.addEventListener('click', async () => {
+    disconnectBtn.disabled = true;
+    try {
+      await chrome.runtime.sendMessage({ type: 'pibot:disconnect' });
+    } finally {
+      disconnectBtn.disabled = false;
+      await refreshStatus();
     }
   });
 

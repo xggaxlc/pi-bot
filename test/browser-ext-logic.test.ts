@@ -39,6 +39,7 @@ const L = sandbox.BrowserExtLogic as {
     insecureLan?: boolean;
     privateHost?: boolean;
   };
+  serverAddressLabel: (input: unknown) => string;
   isFileInput: (raw: unknown) => boolean;
   FILE_CHOOSER_MESSAGE: string;
   isInteractiveLabelBarrier: (raw: unknown) => boolean;
@@ -267,6 +268,14 @@ test('logic: normalizeServerUrl derives ws(s) and enforces https for public host
   assert.equal(L.normalizeServerUrl('not a url').code, 'invalid_url');
   assert.equal(L.normalizeServerUrl('ws://127.0.0.1:3214/api/ext/ws').code, 'unsupported_protocol');
   assert.equal(L.normalizeServerUrl('http://user:pass@127.0.0.1:3214').code, 'invalid_url');
+});
+
+test('logic: serverAddressLabel shows host:port without scheme or path', () => {
+  assert.equal(L.serverAddressLabel('http://127.0.0.1:3214'), '127.0.0.1:3214');
+  assert.equal(L.serverAddressLabel('https://pi-bot.example.com/'), 'pi-bot.example.com');
+  assert.equal(L.serverAddressLabel('127.0.0.1:3214'), '127.0.0.1:3214');
+  assert.equal(L.serverAddressLabel(''), '');
+  assert.equal(L.serverAddressLabel('ws://127.0.0.1:3214'), '');
 });
 
 test('logic: isPrivateHost covers loopback, RFC1918, CGNAT and .local', () => {

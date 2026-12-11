@@ -15,11 +15,12 @@
 token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑单个 Bot：登录一次后，
 平台里任何 Bot 都能经中继使用已连接的资产。本机/远程浏览器一视同仁。
 
-1. 点扩展图标打开 popup，展开「连接 pi-bot」。
+1. 点扩展图标打开 popup，填 pi-bot 地址和登录密码（表单默认直出，无需展开）。
 2. 填 pi-bot 地址（如 `http://127.0.0.1:3214` 或 `https://pi-bot.example.com`）和登录密码。
    没设访问密码的 pi-bot 密码留空。
-3. 点「连接」；状态卡显示「已连接」即成功。密码只在这次请求里使用，不写 storage。
-4. 设置 → 浏览器 页只负责查看/撤销已连接资产与下载安装包，不再有连接按钮。
+3. 点「连接」；状态行显示「已连接 · 127.0.0.1:3214」即成功。密码只在这次请求里使用，不写 storage。
+4. 已连接时点状态行右侧「断开连接」只清本地令牌（instanceId 保留，下次登录复用同一条记录）。
+5. 设置 → 浏览器 页只负责查看/撤销已连接资产与下载安装包，不再有连接按钮。
 
 公网地址必须用 `https://`；`http://` 只允许 loopback、私有网段或 `.local` 地址（局域网明文）。
 同一浏览器重复登录会复用同一条资产记录（assetId 不变），旧 token 立即失效。
@@ -50,7 +51,7 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 - `sw.js`：service worker（WebSocket 保活/重连、登录换令牌、tab 组、八个原语执行）
 - `lib/logic.js`：纯逻辑（地址归一、退避、快照序列化、密码过滤、文件选择口判定），有 node 单测
 - `lib/cursor-motion.js`：虚拟光标弧线运动规划，有 node 单测
-- `popup.html/css/js`：连接状态、停止按钮、登录 pi-bot 折叠区
+- `popup.html/css/js`：单列连接状态、按需停止按钮、登录表单
 - `content.js`：全框架快照采集与 click 文件选择口一次性捕获拦截（ISOLATED world）
 - `content/file-guard-main.js`：Bot click 短窗口内拦截 JS 调起的 `input.click()` / `showPicker()`（MAIN world）
 - `content/console-main.js`：页面 console.error / window 错误缓冲（MAIN world）

@@ -12,6 +12,11 @@ process.env.PI_BOT_DATA = dataDir;
 
 const { BrowserExtRelay } = await import('../src/runtime/browser-ext-relay.js');
 const { BrowserExtTokenStore } = await import('../src/runtime/browser-ext-tokens.js');
+const {
+  browserExtConnectionOrigin,
+  matchBrowserExtRemoteMachine,
+  normalizeBrowserExtPeerAddress,
+} = await import('../src/domain/browser-ext-origin.js');
 
 after(() => {
   fs.rmSync(dataDir, { recursive: true, force: true });
@@ -101,8 +106,31 @@ function issue(relay: InstanceType<typeof BrowserExtRelay>): { token: string; as
   return relay.issueBrowserLoginToken(`instance-${instanceSeq}`);
 }
 
-test('token store: instance login issues label, disk holds only hash, bad/revoked rejected', () => {
-  const file = path.join(dataDir, `store-${Math.random().toString(36).slice(2)}.json`);
+test('origin: loopback, IPv4-mapped loopback and remote IPs', () => {
+  assert.equal(normalizeBrowserExtPeerAddress('::ffff:127.0.0.1'), '127.0.0.1');
+  assert.equal(normalizeBrowserExtPeerAddress('::FFFF:127.0.0.1'), '127.0.0.1');
+  assert.equal(normalizeBrowserExtPeerAddress('[::1]'), '::1');
+  for (const address of ['127.0.0.1', '127.0.0.9', '::1', '::ffff:127.0.0.1', '0:0:0:0:0:0:0:1']) {
+    assert.equal(browserExtConnectionOrigin(address), 'local', `${address} 应判定为本机`);
+  }
+  for (const address of ['198.51.100.8', '203.0.113.11', '2001:db8::1', '::ffff:198.51.100.8']) {
+    assert.equal(browserExtConnectionOrigin(address), 'remote', `${address} 应判定为远程`);
+  }
+  assert.equal(browserExtConnectionOrigin(undefined), undefined);
+});
+
+test('origin: remote machine name matches registered host only', () => {
+  const machines = [
+    { name: 'jp-arm', host: '203.0.113.10' },
+    { name: 'mac', host: 'mac-mini.example.ts.net' },
+  ];
+  assert.equal(matchBrowserExtRemoteMachine('203.0.113.10', machines), 'jp-arm');
+  assert.equal(matchBrowserExtRemoteMachine('::ffff:203.0.113.10', machines), 'jp-arm');
+  assert.equal(matchBrowserExtRemoteMachine('203.0.113.99', machines), undefined);
+  assert.equal(matchBrowserExtRemoteMachine('127.0.0.1', machines), undefined);
+});
+
+test('token store: instance login issues label, disk holds only hash, bad/revoked rejected', () => {  const file = path.join(dataDir, `store-${Math.random().toString(36).slice(2)}.json`);
   const store = new BrowserExtTokenStore(file);
   const minted = store.issueForInstance('instance-roundtrip');
   assert.match(minted.assetId, /^asset_/);
@@ -157,6 +185,8 @@ test('relay: valid token connects, welcome carries assetId/label, command roundt
   assert.equal(status.assets.length, 1);
   assert.equal(status.assets[0]!.connected, true);
   assert.equal(status.assets[0]!.label, '扩展登录');
+  assert.equal(status.assets[0]!.remoteAddress, '127.0.0.1');
+  assert.equal(status.assets[0]!.origin, 'local');
   ext.close();
   await env.close();
 });

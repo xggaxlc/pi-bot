@@ -254,6 +254,13 @@
     };
   }
 
+  // 弹窗状态行的地址展示：只保留 host[:port]，不带协议与路径。
+  function serverAddressLabel(input) {
+    const normalized = normalizeServerUrl(input);
+    if (!normalized.ok) return '';
+    return normalized.baseUrl.replace(/^https?:\/\//i, '');
+  }
+
   // 文件控件判定（纯函数）：tag=input 且 type=file（大小写不敏感）。
   function isFileInput(raw) {
     return !!raw && String(raw.tag || '').toLowerCase() === 'input' && String(raw.type || '').toLowerCase() === 'file';
@@ -497,5 +504,6 @@
     decideTabResolution,
     isPrivateHost,
     normalizeServerUrl,
+    serverAddressLabel,
   };
 })(globalThis);

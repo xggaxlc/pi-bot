@@ -21,15 +21,31 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return undefined;
   }
   if (msg.type === 'pibot:status') {
-    sendResponse({
-      connected: !!ws && ws.readyState === 1,
-      connecting: !!ws && ws.readyState === 0,
-      assetId: confirmedAssetId || '',
-      label: confirmedLabel || '',
-      taskRunning: !!currentTask,
-      taskTool: currentTask ? currentTask.tool : '',
-    });
-    return undefined;
+    chrome.storage.local
+      .get(LOCAL_SERVER_URL_KEY)
+      .then((stored) => {
+        sendResponse({
+          connected: !!ws && ws.readyState === 1,
+          connecting: !!ws && ws.readyState === 0,
+          assetId: confirmedAssetId || '',
+          label: confirmedLabel || '',
+          serverUrl: typeof stored[LOCAL_SERVER_URL_KEY] === 'string' ? stored[LOCAL_SERVER_URL_KEY] : '',
+          taskRunning: !!currentTask,
+          taskTool: currentTask ? currentTask.tool : '',
+        });
+      })
+      .catch(() =>
+        sendResponse({
+          connected: false,
+          connecting: false,
+          assetId: '',
+          label: '',
+          serverUrl: '',
+          taskRunning: !!currentTask,
+          taskTool: currentTask ? currentTask.tool : '',
+        }),
+      );
+    return true;
   }
   if (msg.type === 'pibot:connect') {
     ensureConnection();
@@ -40,6 +56,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     loginAndConnect(msg.serverUrl, msg.password)
       .then((r) => sendResponse(r))
       .catch((e) => sendResponse({ ok: false, code: 'error', error: e && e.message ? e.message : String(e) }));
+    return true;
+  }
+  if (msg.type === 'pibot:disconnect') {
+    disconnectLocal()
+      .then((r) => sendResponse(r))
+      .catch((e) => sendResponse({ ok: false, error: e && e.message ? e.message : String(e) }));
     return true;
   }
   if (msg.type === 'pibot:stop') {
