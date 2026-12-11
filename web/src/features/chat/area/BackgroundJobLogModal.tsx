@@ -264,8 +264,11 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
       subheader={
         effectiveJob ? (
           <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-2 flex flex-col gap-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <code className="text-[11px] font-mono text-[var(--text-secondary)] truncate block flex-1">
+            <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:justify-between sm:gap-2">
+              <code
+                data-bg-job-command=""
+                className="text-[11px] font-mono text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] block flex-1 min-w-0 max-h-24 overflow-y-auto detail-scrollbar"
+              >
                 {effectiveJob.command}
               </code>
               <div className="flex items-center gap-1.5 shrink-0">

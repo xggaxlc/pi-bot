@@ -250,6 +250,9 @@ test('BackgroundJobsPanel 展开态：展示输出尾部与操作按钮', async 
   assert.ok(html.includes('data-bg-jobs-list'));
   assert.ok(html.includes('PASS test/foo.test.ts'));
   assert.ok(html.includes('4.0 KB'));
+  const secondaryTag = /<p[^>]*data-bg-job-secondary="bg_1111aaaa"[^>]*>/.exec(html)?.[0] ?? '';
+  assert.ok(secondaryTag, '展开行次行必须标记，便于断言全文入口');
+  assert.ok(secondaryTag.includes('title="PASS test/foo.test.ts"'), '次行被截断时悬停要能看到全文');
 });
 
 test('BackgroundJobsSection：工作台同时展示运行中与近期已结束记录', async () => {
@@ -393,6 +396,11 @@ test('BackgroundJobLogModal SSR 渲染与 handleBgJob SSE 状态更新', async (
   assert.ok(modalHtml.includes('全量回归测试'));
   assert.ok(modalHtml.includes('运行中'));
   assert.ok(modalHtml.includes('npm test'));
+  const modalCommandTag = /<code[^>]*data-bg-job-command[^>]*>/.exec(modalHtml)?.[0] ?? '';
+  assert.ok(modalCommandTag, '日志弹窗必须标记命令条');
+  assert.ok(modalCommandTag.includes('whitespace-pre-wrap'), '完整命令必须换行展示，不能单行省略');
+  assert.ok(modalCommandTag.includes('[overflow-wrap:anywhere]'), '超长无空格命令也要能断行');
+  assert.equal(modalCommandTag.includes('truncate'), false, '命令条不再用 truncate 截断');
   assert.ok(modalHtml.includes('PASS test/foo.test.ts'));
   assert.ok(modalHtml.includes('终止'));
   assert.equal(modalHtml.includes('data-bg-job-session-row'), false, 'shell 任务没有 sessionId 行');
