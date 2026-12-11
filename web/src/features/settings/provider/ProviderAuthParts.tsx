@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Check, Copy, ExternalLink } from 'lucide-react';
+import { AlertCircle, Check, Copy, ExternalLink } from 'lucide-react';
 import { SecretInput } from '../../../components/SecretInput';
 import { useI18n } from '../../../lib/i18n';
+import { copyText } from '../../../lib/clipboard';
 import {
   extraStoredKeyProviders,
   oauthAuthProviders,
@@ -90,6 +91,7 @@ export function ProviderAuthPrompt({
 export function ProviderAuthEvent({ event }: { event: AuthEvent }) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
 
   if (event.type === 'auth_url') {
     const url = safeAuthorizationUrl(event.url);
@@ -119,13 +121,15 @@ export function ProviderAuthEvent({ event }: { event: AuthEvent }) {
   if (event.type === 'device_code') {
     const url = safeAuthorizationUrl(event.verificationUri);
     const copyCode = () => {
-      try {
-        void navigator.clipboard?.writeText(event.userCode);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1800);
-      } catch {
-        // ignore clipboard failure
-      }
+      // 统一走 `lib/clipboard`：非安全上下文也能复制；写不进去就显示「复制失败」。
+      void copyText(event.userCode).then((ok) => {
+        setCopied(ok);
+        setCopyFailed(!ok);
+        setTimeout(() => {
+          setCopied(false);
+          setCopyFailed(false);
+        }, ok ? 1800 : 2200);
+      });
     };
     return (
       <div className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-2">
@@ -141,8 +145,14 @@ export function ProviderAuthEvent({ event }: { event: AuthEvent }) {
               className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
               title={t('prov.auth.copyCodeTitle')}
             >
-              {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-              <span>{copied ? t('prov.auth.copied') : t('prov.auth.copy')}</span>
+              {copied ? (
+                <Check className="w-3 h-3 text-emerald-500" />
+              ) : copyFailed ? (
+                <AlertCircle className="w-3 h-3 text-rose-500" />
+              ) : (
+                <Copy className="w-3 h-3" />
+              )}
+              <span>{copied ? t('prov.auth.copied') : copyFailed ? t('common.copyFailed') : t('prov.auth.copy')}</span>
             </button>
           </div>
           {url && (

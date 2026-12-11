@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Terminal } from 'lucide-react';
+import { AlertCircle, Check, Copy, Terminal } from 'lucide-react';
 import type { DesktopStatus } from '../../types';
 import { cn } from '../../lib/utils';
 import { Button } from '../../ui/Button';
 import type { DesktopActionBusy } from './useDesktopConnection';
 import { useI18n } from '../../lib/i18n';
+import { copyText } from '../../lib/clipboard';
 
 export interface DesktopSetupGuideProps {
   status: DesktopStatus;
@@ -19,6 +20,7 @@ export const DesktopSetupGuide: React.FC<DesktopSetupGuideProps> = ({
 }) => {
   const { t } = useI18n();
   const [copiedCmd, setCopiedCmd] = useState<'cli' | 'apt' | null>(null);
+  const [failedCmd, setFailedCmd] = useState<'cli' | 'apt' | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -31,19 +33,18 @@ export const DesktopSetupGuide: React.FC<DesktopSetupGuideProps> = ({
   }, []);
 
   const handleCopyCommand = async (kind: 'cli' | 'apt', text: string) => {
-    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedCmd(kind);
-      if (typeof window !== 'undefined') {
-        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = window.setTimeout(() => {
-          setCopiedCmd((curr) => (curr === kind ? null : curr));
-          copyTimerRef.current = null;
-        }, 1800);
-      }
-    } catch {
-      // ignore clipboard failures
+    // 统一走 `lib/clipboard`：非安全上下文（局域网 http）退 execCommand，
+    // 写不进去就把「复制失败」显示出来，不再点了没反应。
+    const ok = await copyText(text);
+    setCopiedCmd(ok ? kind : null);
+    setFailedCmd(ok ? null : kind);
+    if (typeof window !== 'undefined') {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedCmd((curr) => (curr === kind ? null : curr));
+        setFailedCmd((curr) => (curr === kind ? null : curr));
+        copyTimerRef.current = null;
+      }, ok ? 1800 : 2200);
     }
   };
 
@@ -124,8 +125,20 @@ export const DesktopSetupGuide: React.FC<DesktopSetupGuideProps> = ({
                   onClick={() => void handleCopyCommand('cli', status.installCommand)}
                   aria-label={t('ws.desktop.copyInstallAria')}
                 >
-                  {copiedCmd === 'cli' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedCmd === 'cli' ? t('ws.project.copied') : t('ws.prompt.copy')}</span>
+                  {copiedCmd === 'cli' ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-500" />
+                  ) : failedCmd === 'cli' ? (
+                    <AlertCircle className="w-3.5 h-3.5 text-rose-500" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {copiedCmd === 'cli'
+                      ? t('ws.project.copied')
+                      : failedCmd === 'cli'
+                        ? t('common.copyFailed')
+                        : t('ws.prompt.copy')}
+                  </span>
                 </Button>
               </div>
             </div>
@@ -141,9 +154,16 @@ export const DesktopSetupGuide: React.FC<DesktopSetupGuideProps> = ({
                     variant="ghost"
                     size="xs"
                     onClick={() => void handleCopyCommand('apt', status.aptCommand)}
-                    aria-label={t('ws.desktop.copyAptAria')}
+                    aria-label={failedCmd === 'apt' ? t('common.copyFailed') : t('ws.desktop.copyAptAria')}
+                    title={failedCmd === 'apt' ? t('common.copyFailedHint') : undefined}
                   >
-                    {copiedCmd === 'apt' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedCmd === 'apt' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-500" />
+                    ) : failedCmd === 'apt' ? (
+                      <AlertCircle className="w-3.5 h-3.5 text-rose-500" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
                   </Button>
                 </div>
               </div>

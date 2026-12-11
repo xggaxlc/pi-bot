@@ -13,6 +13,7 @@ import { api } from '../../lib/api';
 import { thinkingPath } from '../../lib/entryThinking';
 import { patchEntryThinking } from '../../app/appStore';
 import { useCopyFeedback } from './ToolInvocationPanel';
+import { copyText as writeClipboard } from '../../lib/clipboard';
 import { ProcessStepDetailDialog } from './ProcessStepDetailDialog';
 import { t as translate, useI18n } from '../../lib/i18n';
 
@@ -190,7 +191,7 @@ function MessageRendererImpl({
   const [thinkingError, setThinkingError] = useState<string | null>(null);
   const [fetchedThinking, setFetchedThinking] = useState<string | null>(null);
   const [thinkingRetryNonce, setThinkingRetryNonce] = useState(0);
-  const { copiedKey, copyText } = useCopyFeedback();
+  const { copiedKey, failedKey, copyText } = useCopyFeedback();
 
   useEffect(() => {
     setFetchedThinking(null);
@@ -299,14 +300,21 @@ function MessageRendererImpl({
                     <button
                       type="button"
                       onClick={() => copyText(reasoningText || fetchedThinking || '', 'mr-thinking')}
+                      title={failedKey === 'mr-thinking' ? t('common.copyFailedHint') : undefined}
                       className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                     >
                       {copiedKey === 'mr-thinking' ? (
                         <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                      ) : (
+                      ) : failedKey === 'mr-thinking' ? null : (
                         <Copy className="w-3 h-3" />
                       )}
-                      <span>{copiedKey === 'mr-thinking' ? t('chat.copy.copied') : t('chat.md.copy')}</span>
+                      <span>
+                        {copiedKey === 'mr-thinking'
+                          ? t('chat.copy.copied')
+                          : failedKey === 'mr-thinking'
+                            ? t('common.copyFailed')
+                            : t('chat.md.copy')}
+                      </span>
                     </button>
                   )}
                   <button
@@ -432,7 +440,7 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
   const { SyntaxHighlighter, codeStyle, resolveCodeLanguage } = readMarkdownRuntime();
   const { t } = useI18n();
   const themedCodeStyle = useMemo(() => buildThemedCodeStyle(codeStyle), [codeStyle]);
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 只有已注册语言才交给 refractor；判不出来（mermaid / toml / text / 空标签…）走纯文本，不抛异常（W-b）。
   const resolvedLanguage = resolveCodeLanguage(language);
@@ -444,17 +452,14 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
   }, []);
 
   const onCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        setCopied(false);
-        copyTimerRef.current = null;
-      }, 2000);
-    } catch {
-      // ignore
-    }
+    // 走公共 `copyText`：局域网 http 也能复制，写不进去就如实显示「复制失败」。
+    const ok = await writeClipboard(value);
+    setCopyState(ok ? 'copied' : 'failed');
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      setCopyState('idle');
+      copyTimerRef.current = null;
+    }, ok ? 2000 : 1800);
   };
 
   return (
@@ -470,18 +475,20 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
           <FileCode className="w-3.5 h-3.5 text-[var(--text-code-muted,#a8a29e)]" />
           {language || 'code'}
         </span>
-        <Hint label={t('chat.md.copyCode')}>
+        <Hint label={copyState === 'failed' ? t('common.copyFailedHint') : t('chat.md.copyCode')}>
           <button
-            aria-label={t('chat.md.copyCode')}
+            aria-label={copyState === 'failed' ? t('common.copyFailed') : t('chat.md.copyCode')}
             type="button"
             onClick={onCopy}
             className="flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-xs)] text-[11px] hover:bg-white/10 text-[var(--text-code-muted,#a8a29e)] hover:text-[var(--text-code,#e7e5e4)] transition-colors cursor-pointer"
           >
-            {copied ? (
+            {copyState === 'copied' ? (
               <>
                 <Check className="w-3 h-3 text-[var(--text-code,#e7e5e4)]" />
                 <span className="text-[var(--text-code,#e7e5e4)] font-medium">{t('chat.copy.copied')}</span>
               </>
+            ) : copyState === 'failed' ? (
+              <span className="font-medium">{t('common.copyFailed')}</span>
             ) : (
               <>
                 <Copy className="w-3 h-3" />

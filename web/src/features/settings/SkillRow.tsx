@@ -2,17 +2,18 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Copy } from 'lucide-react';
 import type { SkillEntry } from '../../types';
 import { useI18n } from '../../lib/i18n';
+import { copyText } from '../../lib/clipboard';
 
 /** 与后端 `src/domain/skills-index.ts` 的 `SKILL_INDEX_NAME_ONLY_ABOVE` 保持一致：可见技能超过 100 个时只列名字。 */
 export const SKILL_INDEX_NAME_ONLY_ABOVE = 100;
 
 /**
- * A path shown as clickable monospace text: one click copies it, and the label flips to 已复制 for a moment.
- * The repo had no shared helper (`MessageRenderer`'s copy lives inside a code block), so this is the small one.
+ * A path shown as clickable monospace text: one click copies it, and the label flips to 已复制 for a moment
+ * (or 复制失败 when the browser refused the write — see `lib/clipboard`).
  */
 export const CopyPath: React.FC<{ value: string; className?: string }> = ({ value, className = '' }) => {
   const { t } = useI18n();
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -22,30 +23,33 @@ export const CopyPath: React.FC<{ value: string; className?: string }> = ({ valu
   }, []);
 
   const onCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopied(false);
-        copyTimerRef.current = null;
-      }, 1600);
-    } catch {
-      // clipboard blocked (insecure origin / denied): the path is still selectable text
-    }
+    // 统一走 `lib/clipboard`：局域网 http 也能复制；写不进去就显示「复制失败」（路径仍可手动选中）。
+    const ok = await copyText(value);
+    setCopyState(ok ? 'copied' : 'failed');
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopyState('idle');
+      copyTimerRef.current = null;
+    }, ok ? 1600 : 2200);
   };
 
   return (
     <button
       type="button"
       onClick={() => void onCopy()}
-      title={t('settings.skills.copyItem', { value })}
-      aria-label={t('settings.skills.copyPathAria', { value })}
+      title={copyState === 'failed' ? t('common.copyFailedHint') : t('settings.skills.copyItem', { value })}
+      aria-label={
+        copyState === 'failed'
+          ? t('common.copyFailed')
+          : t('settings.skills.copyPathAria', { value })
+      }
       className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${className}`}
     >
       <span className="truncate">{value}</span>
-      {copied ? (
+      {copyState === 'copied' ? (
         <span className="flex-shrink-0 text-emerald-600 dark:text-emerald-400">{t('ws.project.copied')}</span>
+      ) : copyState === 'failed' ? (
+        <span className="flex-shrink-0 text-rose-600 dark:text-rose-400">{t('common.copyFailed')}</span>
       ) : (
         <Copy className="h-3 w-3 flex-shrink-0 opacity-60" />
       )}

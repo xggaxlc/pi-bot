@@ -15,6 +15,8 @@ export const zhHantCommon: Record<keyof typeof enCommon, string> = {
   'common.retry': '重試',
   'common.copy': '複製',
   'common.copied': '已複製',
+  'common.copyFailed': '複製失敗',
+  'common.copyFailedHint': '瀏覽器未允許寫入剪貼簿，請手動選取上面的內容複製',
   'common.loading': '載入中…',
   'common.unknownError': '未知錯誤',
   'common.auto': '自動',

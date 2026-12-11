@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { AlertCircle, Check, Copy } from 'lucide-react';
 import type { UiBlock } from '../../../types';
 import { useI18n } from '../../../lib/i18n';
+import { copyText } from '../../../lib/clipboard';
 
 export const KvBlockView: React.FC<{ items: Extract<UiBlock, { type: 'kv' }>['items'] }> = ({ items }) => {
   const { t } = useI18n();
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [failedIdx, setFailedIdx] = useState<number | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -15,21 +17,17 @@ export const KvBlockView: React.FC<{ items: Extract<UiBlock, { type: 'kv' }>['it
   }, []);
 
   const handleCopy = (value: string, idx: number) => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      void navigator.clipboard
-        .writeText(value)
-        .then(() => {
-          setCopiedIdx(idx);
-          if (timerRef.current) clearTimeout(timerRef.current);
-          timerRef.current = setTimeout(() => {
-            timerRef.current = null;
-            setCopiedIdx((cur) => (cur === idx ? null : cur));
-          }, 1500);
-        })
-        .catch(() => {
-          // Clipboard permission may be denied in insecure contexts; fail quietly.
-        });
-    }
+    // 统一走 `lib/clipboard`：非安全上下文（局域网 http）也会退 execCommand；失败显示警示图标。
+    void copyText(value).then((ok) => {
+      setCopiedIdx(ok ? idx : null);
+      setFailedIdx(ok ? null : idx);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        setCopiedIdx((cur) => (cur === idx ? null : cur));
+        setFailedIdx((cur) => (cur === idx ? null : cur));
+      }, ok ? 1500 : 2200);
+    });
   };
 
   return (
@@ -45,10 +43,18 @@ export const KvBlockView: React.FC<{ items: Extract<UiBlock, { type: 'kv' }>['it
               <button
                 type="button"
                 onClick={() => handleCopy(item.value, idx)}
-                aria-label={t('ws.ext.copyKeyAria', { key: item.key })}
+                aria-label={failedIdx === idx ? t('common.copyFailed') : t('ws.ext.copyKeyAria', { key: item.key })}
+                title={failedIdx === idx ? t('common.copyFailedHint') : undefined}
+                data-copy-failed={failedIdx === idx ? '' : undefined}
                 className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
               >
-                {copiedIdx === idx ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                {copiedIdx === idx ? (
+                  <Check className="w-3 h-3 text-emerald-500" />
+                ) : failedIdx === idx ? (
+                  <AlertCircle className="w-3 h-3 text-rose-500" />
+                ) : (
+                  <Copy className="w-3 h-3" />
+                )}
               </button>
             ) : null}
           </dd>

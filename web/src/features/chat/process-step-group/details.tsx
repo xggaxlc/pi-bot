@@ -22,6 +22,7 @@ import {
   StatusTag,
   ToolInvocationPanel,
   ToolStepIcon,
+  copyFeedbackState,
   useCopyFeedback,
 } from '../ToolInvocationPanel';
 import { t as translate, useI18n } from '../../../lib/i18n';
@@ -434,7 +435,8 @@ function ThinkingContentBox({
   maxHeightClassName?: string;
 }) {
   const { t } = useI18n();
-  const { copiedKey, copyText } = useCopyFeedback();
+  const { copiedKey, failedKey, copyText } = useCopyFeedback();
+  const copyState = copyFeedbackState(copiedKey, failedKey, 'thinking');
 
   return (
     <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden shadow-xs">
@@ -445,14 +447,21 @@ function ThinkingContentBox({
             <button
               type="button"
               onClick={() => copyText(text, 'thinking')}
+              title={copyState === 'failed' ? t('common.copyFailedHint') : undefined}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
             >
-              {copiedKey === 'thinking' ? (
+              {copyState === 'copied' ? (
                 <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-              ) : (
+              ) : copyState === 'failed' ? null : (
                 <Copy className="w-3 h-3" />
               )}
-              <span>{copiedKey === 'thinking' ? t('chat.copy.copied') : t('chat.md.copy')}</span>
+              <span>
+                {copyState === 'copied'
+                  ? t('chat.copy.copied')
+                  : copyState === 'failed'
+                    ? t('common.copyFailed')
+                    : t('chat.md.copy')}
+              </span>
             </button>
           )}
           <button

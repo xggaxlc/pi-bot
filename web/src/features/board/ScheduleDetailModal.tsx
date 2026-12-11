@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { BotConfig, ScheduledTask } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
+import { copyText } from '../../lib/clipboard';
 import { Button } from '../../ui/Button';
 import { DialogShell } from '../../ui/DialogShell';
 import { Surface } from '../../ui/Surface';
@@ -60,6 +61,7 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
 }) => {
   const { t } = useI18n();
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [copyFailedPrompt, setCopyFailedPrompt] = useState(false);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
   const copyTimerRef = useRef<number | null>(null);
@@ -68,6 +70,7 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
 
   useEffect(() => {
     setCopiedPrompt(false);
+    setCopyFailedPrompt(false);
     setActionError('');
   }, [open, schedule?.id]);
 
@@ -99,18 +102,18 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
         : 'bg-[var(--text-muted)] opacity-60';
 
   const handleCopyPrompt = async () => {
-    if (!schedule.prompt || typeof navigator === 'undefined' || !navigator.clipboard) return;
-    try {
-      await navigator.clipboard.writeText(schedule.prompt);
-      setCopiedPrompt(true);
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopiedPrompt(false);
-        copyTimerRef.current = null;
-      }, 1500);
-    } catch {
-      // clipboard denied: prompt text remains selectable
-    }
+    if (!schedule.prompt) return;
+    // 统一走 `lib/clipboard`：局域网 http 也能复制，写不进去就把「复制失败」显示出来
+    // （正文仍可选中，用户还能手动复制）。
+    const ok = await copyText(schedule.prompt);
+    setCopiedPrompt(ok);
+    setCopyFailedPrompt(!ok);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedPrompt(false);
+      setCopyFailedPrompt(false);
+      copyTimerRef.current = null;
+    }, ok ? 1500 : 2200);
   };
 
   const runAction = async (fn?: () => Promise<void>) => {
@@ -289,12 +292,18 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
             <button
               type="button"
               onClick={() => void handleCopyPrompt()}
+              title={copyFailedPrompt ? t('common.copyFailedHint') : undefined}
               className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] px-2 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
             >
               {copiedPrompt ? (
                 <>
                   <Check className="w-3 h-3 text-emerald-500" />
                   <span className="text-emerald-600 dark:text-emerald-400">{t('ws.sched.copied')}</span>
+                </>
+              ) : copyFailedPrompt ? (
+                <>
+                  <AlertCircle className="w-3 h-3 text-rose-500" />
+                  <span className="text-rose-600 dark:text-rose-400">{t('common.copyFailed')}</span>
                 </>
               ) : (
                 <>
