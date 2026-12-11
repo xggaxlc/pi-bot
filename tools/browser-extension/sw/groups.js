@@ -1,6 +1,8 @@
 // // 分组与作用域管理：按对话 scope 维护工作标签页与标签组（建组/命名/颜色、目标标签解析）。
 // 职责边界：只管 storage.session 里的分组记录与 chrome.tabGroups 操作，不管命令执行。
-// 依赖（调用时）：state（键常量）、logic（scopeKeyForConversation/标签清洗/颜色哈希）。
+// 两个映射（pibot:workTabs / pibot:scopeGroups）都是整张读改写，必须经 state.js 的
+// withStorageWrite 按 key 排队，否则并发保存会丢绑定（#824）。
+// 依赖（调用时）：state（键常量、写队列）、logic（scopeKeyForConversation/标签清洗/颜色哈希）。
 
 function scopeOf(params) {
   return L.scopeKeyForConversation(params && params.scope);
@@ -30,12 +32,16 @@ async function getWorkTabRecord(scope) {
   return L.workTabForScope(map, scope);
 }
 
+// 写路径统一走 withStorageWrite(同 key 排队)：映射是「读整张 → 改一项 → 整体写回」，
+// 不排队时两个对话并发保存会互相覆盖（#824）。
 async function setWorkTabRecord(scope, tabId, groupId, rawLabel) {
   try {
-    const map = await readWorkTabsMap();
-    map[scope] = { tabId, groupId };
-    if (rawLabel != null) map[scope].label = L.sanitizeGroupLabel(rawLabel);
-    await chrome.storage.session.set({ [SESSION_WORK_TABS_KEY]: map, [SESSION_GROUP_KEY]: groupId });
+    await withStorageWrite(SESSION_WORK_TABS_KEY, async () => {
+      const map = await readWorkTabsMap();
+      map[scope] = { tabId, groupId };
+      if (rawLabel != null) map[scope].label = L.sanitizeGroupLabel(rawLabel);
+      await chrome.storage.session.set({ [SESSION_WORK_TABS_KEY]: map, [SESSION_GROUP_KEY]: groupId });
+    });
   } catch {
     // ignore：session 不可用时后续命令会报无工作页，navigate 仍可重建
   }
@@ -44,15 +50,17 @@ async function setWorkTabRecord(scope, tabId, groupId, rawLabel) {
 // scope 给定时清该作用域；scope 为 null 时清所有指向 tabId 的作用域记录。
 async function clearWorkTabRecord(scope, tabId) {
   try {
-    const map = await readWorkTabsMap();
-    if (scope) {
-      if (tabId == null || (map[scope] && map[scope].tabId === tabId)) delete map[scope];
-    } else {
-      for (const k of Object.keys(map)) {
-        if (map[k] && map[k].tabId === tabId) delete map[k];
+    await withStorageWrite(SESSION_WORK_TABS_KEY, async () => {
+      const map = await readWorkTabsMap();
+      if (scope) {
+        if (tabId == null || (map[scope] && map[scope].tabId === tabId)) delete map[scope];
+      } else {
+        for (const k of Object.keys(map)) {
+          if (map[k] && map[k].tabId === tabId) delete map[k];
+        }
       }
-    }
-    await chrome.storage.session.set({ [SESSION_WORK_TABS_KEY]: map });
+      await chrome.storage.session.set({ [SESSION_WORK_TABS_KEY]: map });
+    });
   } catch {
     // ignore
   }
@@ -103,9 +111,11 @@ async function readScopeGroupsMap() {
 
 async function setScopeGroup(scope, groupId) {
   try {
-    const map = await readScopeGroupsMap();
-    map[scope] = groupId;
-    await chrome.storage.session.set({ [SESSION_SCOPE_GROUPS_KEY]: map });
+    await withStorageWrite(SESSION_SCOPE_GROUPS_KEY, async () => {
+      const map = await readScopeGroupsMap();
+      map[scope] = groupId;
+      await chrome.storage.session.set({ [SESSION_SCOPE_GROUPS_KEY]: map });
+    });
   } catch {
     // ignore
   }
