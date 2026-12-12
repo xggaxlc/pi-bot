@@ -9,7 +9,7 @@
  *   3. **直接调用未提供的工具记 `unoffered`，不自动 `addTools`**：一次幻觉不许把工具永久挂上。
  *   4. **`tool-search` 插件 `alwaysOn`，且不出现在 `plugins.json` 的开关里**：关掉它等于把延迟工具藏死。
  *
- * 为什么用真 harness 而不是对 `control.addTools` 打桩：加载写的是会话的 `modelTools.add`，压缩后仍在；只在请求体上
+ * 为什么用真 harness 而不是对 `control.addTools` 打桩：加载写的是会话的 `modelTools.add`，压缩后仍在（同一任务），但新话题会清；只在请求体上
  * 能看出「下一轮真的多了一个工具」，桩调用证明不了这件事（spec 的原话是「载入下一次 `agent().tools`」）。
  */
 import assert from 'node:assert/strict';
@@ -98,7 +98,7 @@ function textOf(content: unknown): string {
 function routeKey(messages: { role?: string; content?: unknown }[]): string {
   const first = messages.find((message) => message.role === 'user');
   const text = textOf(first?.content);
-  const marker = text.match(/LOAD-1|UNOFFERED-1/);
+  const marker = text.match(/LOAD-1|UNOFFERED-1|RESET-1|HANG-1/);
   return marker ? marker[0] : 'background';
 }
 
@@ -126,9 +126,32 @@ const provider = http.createServer((req, res) => {
       toolCall(res, { name: 'tool_search', args: { query: 'fetch a web page url' } });
       return;
     }
+    if (key === 'RESET-1' && index === 1) {
+      // 跟 LOAD-1 一样：先 tool_search 把 web_fetch 载入，再回答。
+      toolCall(res, { name: 'tool_search', args: { query: 'fetch a web page url' } });
+      return;
+    }
     if (key === 'UNOFFERED-1' && index === 1) {
       // 反面：跳过搜索直接调一个当轮没有的工具。它必须被记成 unoffered，且**不许**因此被挂上。
       toolCall(res, { name: 'web_fetch', args: { url: 'https://example.com' } });
+      return;
+    }
+    if (key === 'HANG-1' && index === 1) {
+      // 正跑着开新话题：首个请求先挂住，不要立刻回 tool_search。这个挂起点必须跨过 resetThread——
+      // resetThread 能在挂起期间返回，靠的是它先 abort 把这次生成取消掉（连接关闭）。只清 add、不先停
+      // 的话，reset 只会排进 inbox 等这一轮结束；这一轮结束后补回的 tool_search 会让下一轮带上
+      // web_fetch。所以不要把挂起点挪到 reset 返回之后（那测不到「先停」），也不要在 reset 返回后才回。
+      // 看到连接关闭就结束挂起：socket 已没，不回 tool_search，abort 也不会死等。
+      const release = () => {
+        // 兜底只管 socket 还开着的泄漏情形（after 清理也要靠它收尾）；abort 关掉连接后
+        // res.destroyed 为真，这里什么都不写——正确的那条路径上它不会补回 tool_search。
+        if (!res.destroyed && !res.writableEnded) {
+          toolCall(res, { name: 'tool_search', args: { query: 'fetch a web page url' } });
+        }
+      };
+      const fallback = setTimeout(release, 20_000);
+      fallback.unref?.();
+      res.on('close', () => clearTimeout(fallback));
       return;
     }
     answer(res, '好。');
@@ -275,6 +298,58 @@ test('tool_search 把延迟工具载入下一次请求：搜索前没有 web_fet
   await runOnce(bot.id, 'LOAD-1 再说一句');
   await waitFor('第三次请求', () => requestsOf('LOAD-1').length >= 3);
   assert.ok(requestsOf('LOAD-1')[2].tools.includes('web_fetch'), '载入之后同一会话的下一轮仍提供');
+});
+
+// ---------------------------------------------------------------- 1b. 新话题清掉已载入的延迟工具
+
+test('新话题清掉已载入的延迟工具：reset 后不再提供 web_fetch，常驻工具仍在', async () => {
+  const bot = platform.store.createBot({ name: 'Deferred-Reset', model: fakeModel });
+  const conversationId = await runOnce(bot.id, 'RESET-1 查个网页，读一下 example.com 的说明');
+
+  await waitFor('RESET-1 两次请求都到位', () => requestsOf('RESET-1').length >= 2);
+  const [, afterSearch] = requestsOf('RESET-1');
+  assert.ok(afterSearch.tools.includes('web_fetch'), `搜索后应载入 web_fetch（当轮 tools：${afterSearch.tools.join(', ')}）`);
+  assert.ok(afterSearch.tools.includes('tool_search'), 'tool_search 常驻');
+  assert.ok(afterSearch.tools.includes('bash'), 'bash 常驻');
+
+  await platform.resetThread(conversationId);
+  await runOnce(bot.id, 'RESET-1 新话题再说一句');
+
+  // reset 会顺带排队记忆提炼，它的请求正文带着上一话题的转录、也会被认成 RESET-1，
+  // 所以认第二条消息本身，不要按「第几条 RESET-1 请求」数。
+  await waitFor('reset 后的请求到位', () => requestsOf('RESET-1').some((request) => request.messages.includes('新话题再说一句')));
+  const afterReset = requestsOf('RESET-1').findLast((request) => request.messages.includes('新话题再说一句'));
+  assert.ok(afterReset, '应有一条带着新话题消息的请求');
+  assert.equal(afterReset.tools.includes('web_fetch'), false, `新话题不该还带着上一话题搜索载入的 web_fetch（当轮 tools：${afterReset.tools.join(', ')}）`);
+  assert.ok(afterReset.tools.includes('tool_search'), `tool_search 常驻，新话题后仍在（当轮 tools：${afterReset.tools.join(', ')}）`);
+  assert.ok(afterReset.tools.includes('bash'), `bash 常驻，新话题后仍在（当轮 tools：${afterReset.tools.join(', ')}）`);
+});
+
+// ---------------------------------------------------------------- 1c. 正跑着开新话题：先停再清
+
+test('正跑着开新话题：挂起期间 resetThread 先停掉这一轮，tool_search 不会漏进新话题', async () => {
+  const bot = platform.store.createBot({ name: 'Deferred-Busy-Reset', model: fakeModel });
+  const conversation = await platform.ensureDmThread(bot.id);
+  const conversationId = String(conversation.id);
+  const handle = await platform.harnessInstance.conversation(conversation.id, ctx);
+  await handle!.submit({ type: 'input', content: 'HANG-1 查个网页，读一下 example.com 的说明' }, ctx);
+
+  // 首个请求先挂在 provider 上（见上面 HANG-1 分支）：等请求到了、且这一轮确实在跑，再开新话题。
+  await waitFor('HANG-1 首个请求到达 provider', () => requestsOf('HANG-1').length >= 1);
+  await waitFor('HANG-1 这一轮正在跑', async () => (await platform.liveState(conversationId)).running);
+
+  // provider 还挂着时 resetThread 就必须返回：它先 abort 取消这次生成，然后 reset 立刻落上、再清 add。
+  await platform.resetThread(conversationId);
+
+  await runOnce(bot.id, 'HANG-1 新话题再说一句');
+
+  // reset 的记忆提炼请求正文带着上一话题的转录、也会被认成 HANG-1，所以认第二条消息本身，不要按请求数。
+  await waitFor('reset 后的请求到位', () => requestsOf('HANG-1').some((request) => request.messages.includes('HANG-1 新话题再说一句')));
+  const afterReset = requestsOf('HANG-1').findLast((request) => request.messages.includes('HANG-1 新话题再说一句'));
+  assert.ok(afterReset, '应有一条带着新话题消息的请求');
+  assert.equal(afterReset.tools.includes('web_fetch'), false, `先停再清后新话题不该带上被取消那一轮的 tool_search 结果（当轮 tools：${afterReset.tools.join(', ')}）`);
+  assert.ok(afterReset.tools.includes('tool_search'), `tool_search 常驻，新话题后仍在（当轮 tools：${afterReset.tools.join(', ')}）`);
+  assert.ok(afterReset.tools.includes('bash'), `bash 常驻，新话题后仍在（当轮 tools：${afterReset.tools.join(', ')}）`);
 });
 
 // ---------------------------------------------------------------- 2. unoffered
