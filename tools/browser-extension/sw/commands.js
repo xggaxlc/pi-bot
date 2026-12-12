@@ -547,7 +547,7 @@ async function probeNavDocument(tabId, tab) {
 }
 
 // 有界等待导航就绪（判据在 sw/nav-wait.js 的纯函数里，浏览器侧只负责取事实）。
-function waitForNavReady(tabId, targetUrl, commit, opts) {
+function waitForNavReady(tabId, targetUrl, commit) {
   return navWaitReady(
     {
       now: () => Date.now(),
@@ -556,7 +556,7 @@ function waitForNavReady(tabId, targetUrl, commit, opts) {
       getCommitUrl: () => commit.url(),
       probe: (tab) => probeNavDocument(tabId, tab),
     },
-    { targetUrl, ...opts },
+    { targetUrl },
   );
 }
 
@@ -579,7 +579,6 @@ function navTimeoutError(ready, url) {
     waiting_blank_navigation: '标签页还没切到空白页',
     document_loading: '目标文档还在加载',
     not_committed: '新文档还没提交（地址还没换过来）',
-    stale_document: '还停在上一页文档',
     probe_pending: '页面里探测不到（可能还不允许注入）',
     no_content: '文档已加载但页面上还没有任何可见内容',
     still_rendering: '页面到点了还在持续变化，没能稳定下来',
@@ -609,7 +608,7 @@ async function cmdNavigate(params) {
     const commit = watchTabCommit(tab.id);
     let ready;
     try {
-      ready = await waitForNavReady(tab.id, url, commit, { fresh: true });
+      ready = await waitForNavReady(tab.id, url, commit);
     } finally {
       commit.off();
     }
@@ -627,13 +626,12 @@ async function cmdNavigate(params) {
   }
   const tab = workTab;
   const before = tab.url || '';
-  // 同 URL 复用：不再重新加载（导航本来就是幂等的），但仍然确认一次页面真的渲染出来了。
-  const sameUrl = navUrlMatches(before, url);
+  // 始终发起导航（同 URL 也是重新加载：模型用 navigate(当前地址) 表达「刷新/重取数据」）。
   const commit = watchTabCommit(tab.id);
   let ready;
   try {
-    if (!sameUrl) await chrome.tabs.update(tab.id, { url });
-    ready = await waitForNavReady(tab.id, url, commit, { fresh: !sameUrl });
+    await chrome.tabs.update(tab.id, { url });
+    ready = await waitForNavReady(tab.id, url, commit);
   } finally {
     commit.off();
   }
@@ -650,7 +648,6 @@ async function cmdNavigate(params) {
   const afterTab = await chrome.tabs.get(tab.id).catch(() => null);
   return {
     created: false,
-    reused: sameUrl,
     scope,
     tabId: tab.id,
     groupId: tab.groupId,

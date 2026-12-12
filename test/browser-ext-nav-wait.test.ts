@@ -45,7 +45,7 @@ type NavModule = {
   navReadinessVerdict: (input: Record<string, unknown>) => ReadyReport & Record<string, unknown>;
   navWaitReady: (
     deps: Record<string, unknown>,
-    opts: { targetUrl?: string; fresh?: boolean; windowMs?: number; pollMs?: number },
+    opts: { targetUrl?: string; windowMs?: number; pollMs?: number },
   ) => Promise<ReadyReport>;
 };
 
@@ -103,6 +103,69 @@ const ready = (url: string, extra: Partial<NonNullable<Probe>> = {}): NonNullabl
   ...extra,
 });
 
+// ---------------------------------------------------------------- cmdNavigate 的假 chrome 装配
+// sw/commands.js 也是经典脚本：只加载它本身，把 chrome.* 与跨模块函数全部替身化，
+// 用来断言「同 URL 也真的发起导航」（复核要求：不许退化成静默复用）。
+type CommandsModule = {
+  cmdNavigate: (params: Record<string, unknown>) => Promise<Record<string, unknown>>;
+};
+
+function loadCommands(options: {
+  workTab: { id: number; url: string; groupId?: number } | null;
+  ready: Record<string, unknown>;
+  captured: { updates: Array<{ tabId: number; url: string }>; creates: string[]; waitOpts: unknown[] };
+}): CommandsModule {
+  const { captured } = options;
+  const chrome = {
+    tabs: {
+      create: async (props: { url: string }) => {
+        captured.creates.push(props.url);
+        return { id: 9, url: props.url, groupId: 3, active: false };
+      },
+      update: async (tabId: number, props: { url: string }) => {
+        captured.updates.push({ tabId, url: props.url });
+        return { id: tabId, url: props.url };
+      },
+      get: async (tabId: number) => ({ id: tabId, url: captured.updates.at(-1)?.url || '', groupId: 3, status: 'complete' }),
+    },
+    storage: { session: { remove: async () => {} } },
+    webNavigation: {
+      onCommitted: { addListener: () => {}, removeListener: () => {} },
+    },
+  };
+  const sandbox: Record<string, unknown> = {
+    URL,
+    console,
+    chrome,
+    currentTask: null,
+    L: {
+      isSupportedUrl: (u: unknown) => typeof u === 'string' && /^https?:\/\//.test(u),
+      decideWorkTabAction: (input: { hasWorkTab?: boolean }) => (input && input.hasWorkTab ? 'use' : 'create'),
+    },
+    extError: (code: string, message: string) => Object.assign(new Error(message), { extCode: code }),
+    scopeOf: () => 'scope-smoke',
+    getValidWorkTab: async () => options.workTab,
+    ensureTabInWorkGroup: async (_tab: { id: number }) => 3,
+    setWorkTabRecord: async () => {},
+    uidmapKey: (tabId: number) => `uidmap:${tabId}`,
+    runInPage: async () => null,
+    pibextNavProbePage: () => null,
+    sleepCancellable: async () => {},
+    navWaitReady: async (_deps: unknown, opts: unknown) => {
+      captured.waitOpts.push(opts);
+      return options.ready;
+    },
+    navIsBlankUrl: N.navIsBlankUrl,
+    navUrlMatches: N.navUrlMatches,
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  const source = `${fs.readFileSync(path.join(extDir, 'sw/commands.js'), 'utf8')}
+;globalThis.__cmd = { cmdNavigate };`;
+  vm.runInContext(source, sandbox, { filename: 'browser-extension/sw/commands.js' });
+  return sandbox.__cmd as CommandsModule;
+}
+
 test('nav-wait: 地址归一与空白页判定', () => {
   assert.equal(N.navNormalizeUrl('  https://a.test/x  '), 'https://a.test/x');
   assert.equal(N.navNormalizeUrl(''), '');
@@ -125,7 +188,6 @@ test('nav-wait: 判据顺序——空白目标 vs 非空白目标', () => {
     tabUrl: 'about:blank',
     probe: null,
     probeFailed: 0,
-    fresh: true,
   });
   assert.equal(loadingOldPage.ready, false, '初始 about:blank 绝不能当就绪（#829 根因）');
   assert.equal(loadingOldPage.reason, 'initial_document');
@@ -135,7 +197,6 @@ test('nav-wait: 判据顺序——空白目标 vs 非空白目标', () => {
     tabStatus: 'complete',
     tabUrl: 'about:blank',
     probe: null,
-    fresh: true,
   });
   assert.equal(blankTarget.ready, true);
   assert.equal(blankTarget.blank, true, '目标就是空白页：正常返回空白，不是「没渲染完」');
@@ -145,7 +206,6 @@ test('nav-wait: 判据顺序——空白目标 vs 非空白目标', () => {
     tabStatus: 'complete',
     tabUrl: 'https://a.test/',
     probe: null,
-    fresh: true,
   });
   assert.equal(blankStillOnOldPage.ready, false, '还没切到空白页时不能提前返回');
 });
@@ -165,23 +225,27 @@ test('nav-wait #829: 新建标签页先报 status=complete 但文档为空 → �
     // 稳定了
     { tab: { status: 'complete', url: target }, probe: ready(target, { elementCount: 9, visibleCount: 2, quietMs: 180 }) },
   ]);
-  const result = await N.navWaitReady(h.deps, { targetUrl: target, fresh: true });
+  const result = await N.navWaitReady(h.deps, { targetUrl: target });
   assert.equal(result.ready, true);
   assert.equal(result.reason, 'rendered');
   assert.equal(result.polls, 6, '必须连等 6 轮：前 5 轮都不能提前返回');
   assert.equal(result.timedOut, undefined);
   assert.equal(h.sleeps(), 5);
   assert.ok(result.waitedMs <= N.NAV_READY_WINDOW_MS, `不该超出等待窗口，实际 ${result.waitedMs}ms`);
+  assert.equal(N.NAV_READY_WINDOW_MS, 10000, '窗口与 master 原来的 10s 预算对齐');
 });
 
-test('nav-wait: 复用同 URL 标签页直接可用，不多等', async () => {
+test('nav-wait: 页面已渲染好就一次采样返回，不额外等满窗口', async () => {
   const target = 'https://done.test/page';
   const h = makeHarness([
-    { tab: { status: 'complete', url: target }, probe: ready(target, { elementCount: 12, visibleCount: 1, textLength: 30, quietMs: 0 }) },
+    {
+      tab: { status: 'complete', url: target },
+      probe: ready(target, { elementCount: 12, visibleCount: 1, textLength: 30, quietMs: 900 }),
+    },
   ]);
-  const result = await N.navWaitReady(h.deps, { targetUrl: target, fresh: false });
+  const result = await N.navWaitReady(h.deps, { targetUrl: target });
   assert.equal(result.ready, true);
-  assert.equal(result.polls, 1, '同 URL 复用：一次采样就回');
+  assert.equal(result.polls, 1, '就绪即刻返回');
   assert.equal(h.sleeps(), 0, '不得插入等待');
   assert.equal(result.waitedMs, 0);
 });
@@ -194,7 +258,7 @@ test('nav-wait: SPA pushState（无提交事件、状态一直是 complete）也
     // pushState 换了地址，没有新的提交事件
     { tab: { status: 'complete', url: target }, probe: ready(target, { visibleCount: 1, textLength: 10, quietMs: 200 }) },
   ]);
-  const result = await N.navWaitReady(h.deps, { targetUrl: target, fresh: true });
+  const result = await N.navWaitReady(h.deps, { targetUrl: target });
   assert.equal(result.ready, true);
   assert.equal(result.reason, 'rendered');
   assert.equal(result.polls, 2, '第一轮不能因为「上一页有内容」就返回');
@@ -202,7 +266,7 @@ test('nav-wait: SPA pushState（无提交事件、状态一直是 complete）也
 
 test('nav-wait: 真空白页（about:blank）正常返回空白，不等满窗口', async () => {
   const h = makeHarness([{ tab: { status: 'complete', url: 'about:blank' }, probe: null }]);
-  const result = await N.navWaitReady(h.deps, { targetUrl: 'about:blank', fresh: true });
+  const result = await N.navWaitReady(h.deps, { targetUrl: 'about:blank' });
   assert.equal(result.ready, true);
   assert.equal(result.blank, true);
   assert.equal(result.reason, 'blank_page');
@@ -216,29 +280,69 @@ test('nav-wait: http 空页（文档已加载但什么都没有）静默够长�
     { tab: { status: 'complete', url: target }, probe: ready(target, { elementCount: 2, quietMs: 0 }) },
     { tab: { status: 'complete', url: target }, probe: ready(target, { elementCount: 2, quietMs: N.NAV_EMPTY_QUIET_MS + 50 }) },
   ]);
-  const result = await N.navWaitReady(h.deps, { targetUrl: target, fresh: true });
+  const result = await N.navWaitReady(h.deps, { targetUrl: target });
   assert.equal(result.ready, true);
   assert.equal(result.empty, true);
   assert.equal(result.reason, 'empty_document');
 });
 
-test('nav-wait: 一直等不到就如实超时（不静默成功）', async () => {
+test('nav-wait: 一直等不到就如实超时（不静默成功），窗口 10s', async () => {
   const h = makeHarness([{ tab: { status: 'complete', url: 'about:blank' }, probe: null }]);
-  const result = await N.navWaitReady(h.deps, { targetUrl: 'https://never.test/', fresh: true });
+  const result = await N.navWaitReady(h.deps, { targetUrl: 'https://never.test/' });
   assert.equal(result.ready, false);
   assert.equal(result.timedOut, true);
   assert.equal(result.reason, 'initial_document');
   assert.ok(result.waitedMs >= N.NAV_READY_WINDOW_MS, `应等满窗口，实际 ${result.waitedMs}ms`);
-  assert.ok(result.polls > 1, '窗口内要持续轮询');
+  assert.equal(N.NAV_READY_WINDOW_MS, 10000);
+  assert.equal(result.polls, 101, '10s / 100ms 轮询');
 });
 
 test('nav-wait: 页面不允许注入（探测一直失败）时放行，不把导航卡死', async () => {
   const target = 'https://chrome.google.com/webstore/x'; // deploy-facts: allow
   const h = makeHarness([{ tab: { status: 'complete', url: target }, probe: null }]);
-  const result = await N.navWaitReady(h.deps, { targetUrl: target, fresh: true });
+  const result = await N.navWaitReady(h.deps, { targetUrl: target });
   assert.equal(result.ready, true);
   assert.equal(result.probeUnavailable, true);
   assert.equal(result.polls, 3, '容忍 3 次探测失败后放行');
+});
+
+test('cmdNavigate: 同 URL 也真的重新加载（必须调用 tabs.update，且不再有 reused 字段）', async () => {
+  const target = 'https://same.test/page';
+  const captured = { updates: [] as Array<{ tabId: number; url: string }>, creates: [] as string[], waitOpts: [] as unknown[] };
+  const cmd = loadCommands({
+    workTab: { id: 7, url: target, groupId: 3 },
+    ready: { ready: true, blank: false, empty: false, probeUnavailable: false, waitedMs: 12, polls: 1, reason: 'rendered' },
+    captured,
+  });
+  const result = await cmd.cmdNavigate({ url: target });
+  assert.deepEqual(captured.updates, [{ tabId: 7, url: target }], '同 URL 必须走 chrome.tabs.update（刷新），不许静默复用');
+  assert.equal(captured.creates.length, 0, '已有工作标签页时不该新建');
+  assert.equal('reused' in result, false, 'reused 字段已删除');
+  assert.equal(result.created, false);
+  assert.equal(result.ready, true);
+  assert.equal(result.waitedMs, 12);
+  const opts = captured.waitOpts[0] as Record<string, unknown>;
+  assert.equal(opts.targetUrl, target);
+  assert.equal('fresh' in opts, false, 'fresh 参数已删除');
+});
+
+test('cmdNavigate: 换地址同样只调一次 tabs.update；没有工作标签页时才新建', async () => {
+  const captured = { updates: [] as Array<{ tabId: number; url: string }>, creates: [] as string[], waitOpts: [] as unknown[] };
+  const readyReport = { ready: true, blank: false, empty: false, probeUnavailable: false, waitedMs: 5, polls: 1, reason: 'rendered' };
+  const withTab = loadCommands({
+    workTab: { id: 7, url: 'https://old.test/', groupId: 3 },
+    ready: readyReport,
+    captured,
+  });
+  await withTab.cmdNavigate({ url: 'https://new.test/x' });
+  assert.deepEqual(captured.updates, [{ tabId: 7, url: 'https://new.test/x' }]);
+
+  const created = { updates: [] as Array<{ tabId: number; url: string }>, creates: [] as string[], waitOpts: [] as unknown[] };
+  const noTab = loadCommands({ workTab: null, ready: readyReport, captured: created });
+  const result = await noTab.cmdNavigate({ url: 'https://fresh.test/' });
+  assert.deepEqual(created.updates, [], '新建分支不该再 update');
+  assert.deepEqual(created.creates, ['https://fresh.test/']);
+  assert.equal(result.created, true);
 });
 
 test('nav-wait wiring: cmdNavigate 走 navWaitReady，不再只看 tab.status', () => {

@@ -9,8 +9,8 @@
 // ③ 文档 readyState=complete；④ 已经有可见内容且 DOM 静默 ≥ NAV_QUIET_MS（或者确实是个空文档，
 // 且静默 ≥ NAV_EMPTY_QUIET_MS）。窗口内没等到就如实报「还没渲染出元素」，不静默返回空成功。
 
-/** 导航后最多等多久（毫秒）。超时如实报错，调用方可以再取快照或改用 browser_wait。 */
-const NAV_READY_WINDOW_MS = 2500;
+/** 导航后最多等多久（毫秒）。与 master 原来的 10s 预算对齐：慢站点不被判失败，就绪即刻返回。 */
+const NAV_READY_WINDOW_MS = 10000;
 /** 轮询间隔（毫秒）。探测是注入一小段页面脚本，100ms 对页面负担可忽略。 */
 const NAV_POLL_MS = 100;
 /** 已经有可见内容后，要求 DOM 静默多久才算渲染稳定（避免拿到「刚换了一半」的 DOM）。 */
@@ -53,7 +53,6 @@ function navUrlMatches(a, b) {
  * - commitUrl       webNavigation 观察到的「本次导航提交」地址（没观察到就是空串；SPA/hash 不会触发）
  * - probe           页面探测结果；null 表示探测不到（初始空白页 / 不允许注入的页面）
  * - probeFailed     连续探测失败次数
- * - fresh           true=这次确实发起了导航；false=同 URL 复用（没有发起导航，页面本来就在）
  */
 function navReadinessVerdict(input) {
   const i = input && typeof input === 'object' ? input : {};
@@ -63,7 +62,6 @@ function navReadinessVerdict(input) {
   const commitUrl = navNormalizeUrl(i.commitUrl);
   const probe = i.probe && typeof i.probe === 'object' ? i.probe : null;
   const probeFailed = Math.max(0, Number(i.probeFailed) || 0);
-  const fresh = i.fresh !== false;
   const probeUrl = navNormalizeUrl(probe && probe.url);
   const docUrl = probeUrl || tabUrl;
   const facts = { docUrl, commitUrl, ready: false, blank: false, empty: false, probeUnavailable: false, reason: '' };
@@ -102,12 +100,12 @@ function navReadinessVerdict(input) {
   // 没有任何「本次导航」的证据：URL 没对上也还没看到提交事件 → 现在看到的多半是上一页，继续等。
   const committed = !!commitUrl || navUrlMatches(docUrl, targetUrl);
   if (!committed) {
-    return { ...withFacts, reason: fresh === false ? 'stale_document' : 'not_committed' };
+    return { ...withFacts, reason: 'not_committed' };
   }
   if (!hasContent && quietMs < NAV_EMPTY_QUIET_MS) {
     return { ...withFacts, reason: 'no_content' };
   }
-  if (hasContent && fresh && quietMs < NAV_QUIET_MS) {
+  if (hasContent && quietMs < NAV_QUIET_MS) {
     return { ...withFacts, reason: 'still_rendering' };
   }
   return { ...withFacts, ready: true, empty: !hasContent, reason: hasContent ? 'rendered' : 'empty_document' };
@@ -149,7 +147,6 @@ async function navWaitReady(deps, opts) {
       commitUrl,
       probe,
       probeFailed,
-      fresh: o.fresh !== false,
     });
     const waitedMs = Math.max(0, d.now() - startedAt);
     const report = { ...verdict, polls, waitedMs, probeFailed };
