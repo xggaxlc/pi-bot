@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "pi-bot 浏览器扩展",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "把当前标签组页面接给 pi-bot：快照、点击、填写、读取、滚动、导航、关闭、截图（写操作走平台审批）。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4lW1euizGq7JbJ4ZR2OFaYYxo8F1NvEZlDF54BBTcq5HUC1Ji+/UoYNWVILDGt+yN3d9BhajdcS0NRR2cQE3mKg9Rcy+86e0iW5E5yioppC5JO6CjzM+oXKABq73x5X1F6e0ru5qcihTCRdokSFtehH8GDLvoxAkA7FQ6IJ9BvbTjIBlCWcTFwLz5O9MoPBuS8Bn3djCg1Sh13opVuVLfeTC5Ixu1FKyedDKCEQ84cLAfELkSb7wJthD2pD2ioQcYr3AuZmg9A8AdGaYDvYdWafkNEsCyGIJ7Q26zxW16Dh/Vx4b7BqNmS6u2smugr7CgbvHJD9RGFuslWKkDXsgTQIDAQAB",
   "icons": {
