@@ -43,28 +43,12 @@ async function collectPageSnapshot(tab, opts) {
 }
 
 // 一次采集 + 世代决策 + 落盘 uid 映射：snapshot 与 find 共用，保证 find 返回的 uid 一定能点。
+// 采集在锁外（慢、不共享状态）；世代决策与落盘整段交给 state.js 的 persistUidMap 在同一把 storage
+// 写队列里完成：拆开做的话两次交错快照会各自基于同一份旧记录算世代（丢更新）。
 async function buildSnapshotState(tab, opts) {
   const collected = await collectPageSnapshot(tab, opts);
-  const merged = collected.merged;
-  const previous = await readUidMapRecord(tab.id);
-  const plan = L.planSnapshotGeneration(previous, merged.elements);
-  const rows = L.applyUidGeneration(merged.elements, plan.generation);
-  const uids = {};
-  const anchors = {};
-  for (const el of rows) {
-    uids[el.uid] = { cssPath: el.locatorPath, frameId: el.frameId };
-    // 重锚锚点：uid 失效时按 role + 可访问名 + DOM 路径在当前页面重新找（见 resolveLocator）。
-    anchors[el.uid] = L.snapshotAnchorForRow(el);
-  }
-  const saved = await writeUidMapRecord(tab.id, {
-    uids,
-    anchors,
-    url: tab.url || '',
-    savedAt: Date.now(),
-    generation: plan.generation,
-    fingerprints: plan.fingerprints,
-  });
-  return { merged, rows, plan, saved, scopeFound: collected.scopeFound };
+  const { rows, plan, saved } = await persistUidMap(tab.id, tab.url || '', collected.merged.elements);
+  return { merged: collected.merged, rows, plan, saved, scopeFound: collected.scopeFound };
 }
 
 async function cmdSnapshot(params) {
@@ -80,12 +64,7 @@ async function cmdSnapshot(params) {
   });
   // 只列本对话作用域组内的页：别的对话的组绝不写进快照（否则模型会拿到别人的 tabId）。
   const tabs = await listScopeTabs(scope, tab);
-  let consoleErrors = [];
-  try {
-    consoleErrors = (await chrome.storage.session.get(consoleKey(tab.id)))[consoleKey(tab.id)] || [];
-  } catch {
-    consoleErrors = [];
-  }
+  const consoleErrors = await readConsoleErrors(tab.id);
   snapshotRevisionSeq += 1;
   const revision = `${Date.now().toString(36)}-${snapshotRevisionSeq}`;
   const elements = window.rows.map((el) => {
@@ -643,11 +622,8 @@ async function cmdNavigate(params) {
     const gid = await ensureTabInWorkGroup(tab, scope, params.botLabel).catch(() => null);
     if (gid != null) await setWorkTabRecord(scope, tab.id, gid, params.botLabel);
   }
-  try {
-    await chrome.storage.session.remove(uidmapKey(tab.id));
-  } catch {
-    // ignore
-  }
+  // 导航后旧页面的 uid 映射作废；删除也进同一把键队列，避免和进行中的快照写交错（删完又被写回）。
+  await removeUidMapRecord(tab.id);
   if (ready.ready !== true) throw navTimeoutError(ready, url);
   const afterTab = await chrome.tabs.get(tab.id).catch(() => null);
   return {

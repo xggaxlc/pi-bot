@@ -17,11 +17,8 @@ if (chrome.commands && chrome.commands.onCommand) {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return undefined;
   if (msg.type === 'pibext:console' && sender.tab && typeof sender.tab.id === 'number') {
-    const key = consoleKey(sender.tab.id);
-    chrome.storage.session
-      .get(key)
-      .then((s) => chrome.storage.session.set({ [key]: L.pushConsoleError(s[key] || [], msg.entry || {}, 50) }))
-      .catch(() => {});
+    // 环形缓冲是「读 → 截断 → 写回」：两条错误几乎同时到达时不排队，后写会覆盖先写（丢一条）。
+    recordConsoleError(sender.tab.id, msg.entry || {}).catch(() => {});
     return undefined;
   }
   if (msg.type === 'pibot:status') {
@@ -87,15 +84,15 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.url) {
-    chrome.storage.session.remove(uidmapKey(tabId)).catch(() => {});
+    // 地址变了旧 uid 映射作废；删除走同键写队列，否则会和进行中的快照写交错（删完又被写回）。
+    removeUidMapRecord(tabId).catch(() => {});
   }
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
   netOnTabRemoved(tabId);
   emulateOnTabRemoved(tabId);
-  chrome.storage.session
-    .remove([uidmapKey(tabId), consoleKey(tabId)])
-    .catch(() => {});
+  removeUidMapRecord(tabId).catch(() => {});
+  removeConsoleRecord(tabId).catch(() => {});
   clearWorkTabRecord(null, tabId).catch(() => {});
 });
 

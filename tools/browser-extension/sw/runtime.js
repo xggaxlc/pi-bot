@@ -54,24 +54,8 @@ async function runInPage(tabId, func, arg, frameId) {
   return injected ? injected.result : undefined;
 }
 
-async function readUidMapRecord(tabId) {
-  const key = uidmapKey(tabId);
-  try {
-    const stored = (await chrome.storage.session.get(key))[key];
-    return stored && typeof stored === 'object' ? stored : null;
-  } catch {
-    return null;
-  }
-}
-
-async function writeUidMapRecord(tabId, record) {
-  try {
-    await chrome.storage.session.set({ [uidmapKey(tabId)]: record });
-    return true;
-  } catch {
-    return false;
-  }
-}
+// uid 映射（pibot:uidmap:<tabId>）的读写全在 sw/state.js：写与删都必须和世代决策待在同一个
+// storage 写队列里（persistUidMap），别的模块裸 set/remove 会丢更新。这里只用到读。
 
 async function getLocator(tabId, uid) {
   if (!uid) throw extError('missing_uid', 'uid 必填：先取快照拿到元素 uid 再操作。');

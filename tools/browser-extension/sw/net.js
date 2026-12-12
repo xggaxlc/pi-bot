@@ -175,7 +175,9 @@ function netDecodeBody(body, base64Encoded) {
 
 /**
  * 平台开关 `browser.revealSensitive` 是否打开：每个命令都带下来（平台在每次调用时现读设置）。
- * 不开（默认）时所有输出一律打码；打开时原样返回，由平台在结果里明说「这是明文」。
+ * 它只决定请求/响应头打不打码：不开（默认）时标准敏感头的值显示 `[已隐藏]`，打开时原样返回，
+ * 由平台在结果里明说「这是明文」。列表行的 URL/query（netListRow）与 HAR 的 URL 本来就原样，
+ * 不随这个开关变 —— 打码只做在头部这一条线上（见 lib/net-logic.js 文件头的设计口径）。
  * 不管哪种，都不碰 cookie 库（见文件头的关键约束）。
  */
 function netRevealSensitive(params) {
