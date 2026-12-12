@@ -2,9 +2,10 @@
 // 为什么集中在这里：这些 const/let 被多个模块的函数跨文件读写（currentTask 由 task 分发写入、
 // 各命令读取），声明必须唯一且在其他模块执行前初始化，避免 TDZ 与双份状态；
 // 其余模块只引用、不重新声明。L 为 lib/logic.js 的纯逻辑入口（须先于本文件加载）。
-// session 记录（pibot:uidmap:* / pibot:console:*）也在这里：键与会话状态同源，读改写成对出现，
-// 写（含删）一律经 withStorageWrite 按同一个键排队；别的模块直接调 chrome.storage.session.set/remove
-// 就绕过了队列，两次操作交错时后写覆盖先写（丢世代号 / 丢 uid / 丢错误条目）。
+// session 记录（pibot:uidmap:* / pibot:uidgen:* / pibot:console:*）也在这里：键与会话状态同源，
+// 读改写成对出现，写（含删）一律经 withStorageWrite 按同一个键排队；别的模块直接调
+// chrome.storage.session.set/remove 就绕过了队列，两次操作交错时后写覆盖先写（丢世代号 / 丢 uid /
+// 丢错误条目）。uid 表（uidmap）与世代计数器（uidgen）是同一份状态的两半，都在 uidmap 键的队列里改。
 
 const L = globalThis.BrowserExtLogic;
 const SESSION_GROUP_KEY = 'pibot:groupId';
@@ -14,6 +15,7 @@ const SESSION_SCOPE_GROUPS_KEY = 'pibot:scopeGroups';
 const NO_WORK_TAB_MESSAGE =
   '还没有工作标签页：直接用 browser_navigate 打开网址即可（扩展会自动为本对话新建工作标签页并归组）。';
 const uidmapKey = (tabId) => `pibot:uidmap:${tabId}`;
+const uidgenKey = (tabId) => `pibot:uidgen:${tabId}`;
 const consoleKey = (tabId) => `pibot:console:${tabId}`;
 const LOCAL_SERVER_URL_KEY = 'pibot:serverUrl';
 const LOCAL_WS_URL_KEY = 'pibot:wsUrl';
@@ -88,7 +90,57 @@ async function setUidMapRecordUnlocked(tabId, record) {
   }
 }
 
+// 世代计数器（pibot:uidgen:<tabId>）：本标签页当前文档的世代号（= 已发放的最高世代）。
+// 为什么单独存一条：uid 表在导航时整份删掉（旧 uid 的定位信息已无意义），但「发到第几代」不能
+// 跟着丢 —— 丢了新文档就从第 1 代重新开始，导航前后同一元素的 uid 字符串完全相同（都是 e1g1），
+// 旧 uid 会解析成功并点到新页元素，stale 检测失效（#842）。计数器跟着 tabId 走，
+// 导航时推进、关标签页时删除。
+async function readUidGenerationCounter(tabId) {
+  const key = uidgenKey(tabId);
+  try {
+    const stored = (await chrome.storage.session.get(key))[key];
+    return Number.isInteger(stored) && stored > 0 ? stored : 0;
+  } catch {
+    return 0;
+  }
+}
+
+// 裸写：只给「已经持有 uidmap 键写队列」的内部函数用（persistUidMap / invalidateUidMapForNavigation）。
+async function setUidGenerationCounterUnlocked(tabId, generation) {
+  try {
+    await chrome.storage.session.set({ [uidgenKey(tabId)]: generation });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// 导航作废：清 uid 表，同时把世代计数器推进到「旧文档最后一代 + 1」。两件事在同一把写队列里，
+// 顺序是「先推进计数器、再删表」：中途失败或 SW 被回收，最坏是留下旧表 + 更大的计数器，
+// 下一次快照算出的世代仍严格大于旧文档（旧 uid 必然 stale）；反过来先删表就可能丢世代。
+// 返回是否删表成功（失败与否都不影响「下一代更大」）。
+async function invalidateUidMapForNavigation(tabId) {
+  return withStorageWrite(uidmapKey(tabId), async () => {
+    const record = await readUidMapRecord(tabId);
+    const lastGeneration = record && Number.isInteger(record.generation) && record.generation > 0 ? record.generation : 0;
+    if (lastGeneration) {
+      const counter = await readUidGenerationCounter(tabId);
+      const reserved = Math.max(counter, lastGeneration + 1);
+      // 计数器写失败也不阻断删除：先保证「旧 uid 查不到」，世代由 base = max(计数器, 旧记录) 兜底。
+      if (reserved > counter) await setUidGenerationCounterUnlocked(tabId, reserved);
+    }
+    try {
+      await chrome.storage.session.remove(uidmapKey(tabId));
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+// 关标签页：uid 表与世代计数器一起删（计数器按 tabId 存在，留着就是垃圾）。
 async function removeUidMapRecord(tabId) {
+  await withStorageRemove(uidgenKey(tabId));
   return withStorageRemove(uidmapKey(tabId));
 }
 
@@ -100,7 +152,8 @@ async function removeUidMapRecord(tabId) {
 async function persistUidMap(tabId, pageUrl, elements) {
   return withStorageWrite(uidmapKey(tabId), async () => {
     const previous = await readUidMapRecord(tabId);
-    const plan = L.planSnapshotGeneration(previous, elements);
+    const counter = await readUidGenerationCounter(tabId);
+    const plan = L.planSnapshotGeneration(previous, elements, counter);
     const rows = L.applyUidGeneration(elements, plan.generation);
     const uids = {};
     const anchors = {};
@@ -117,6 +170,9 @@ async function persistUidMap(tabId, pageUrl, elements) {
       generation: plan.generation,
       fingerprints: plan.fingerprints,
     });
+    // 计数器只在前进时写：同代复取（reused）不产生多余写；记录先落盘、计数器后写，
+    // 中途失败时 base = max(计数器, 旧记录世代) 仍能兜住单调性。
+    if (saved && plan.generation > counter) await setUidGenerationCounterUnlocked(tabId, plan.generation);
     return { rows, plan, saved };
   });
 }

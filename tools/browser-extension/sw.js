@@ -84,13 +84,15 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.url) {
-    // 地址变了旧 uid 映射作废；删除走同键写队列，否则会和进行中的快照写交错（删完又被写回）。
-    removeUidMapRecord(tabId).catch(() => {});
+    // 地址变了旧 uid 映射作废：删表 + 推进世代计数器（走同键写队列，否则会和进行中的快照写交错）；
+    // 计数器跨导航保留，新页第一个元素是 e1g<旧世代+1>，导航前的 uid 一定 stale（#842）。
+    invalidateUidMapForNavigation(tabId).catch(() => {});
   }
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
   netOnTabRemoved(tabId);
   emulateOnTabRemoved(tabId);
+  // 关标签页：uid 表与世代计数器（pibot:uidgen:*）一起删。
   removeUidMapRecord(tabId).catch(() => {});
   removeConsoleRecord(tabId).catch(() => {});
   clearWorkTabRecord(null, tabId).catch(() => {});

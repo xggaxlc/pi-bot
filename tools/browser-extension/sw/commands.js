@@ -657,8 +657,9 @@ async function cmdNavigate(params) {
     const gid = await ensureTabInWorkGroup(tab, scope, params.botLabel).catch(() => null);
     if (gid != null) await setWorkTabRecord(scope, tab.id, gid, params.botLabel);
   }
-  // 导航后旧页面的 uid 映射作废；删除也进同一把键队列，避免和进行中的快照写交错（删完又被写回）。
-  await removeUidMapRecord(tab.id);
+  // 导航后旧页面的 uid 映射作废：删表 + 推进世代计数器（同一把键队列），新页第一次快照从下一代起，
+  // 旧 uid 必然 stale（#842）。队列顺序也保证不会和进行中的快照写交错（删完又被写回）。
+  await invalidateUidMapForNavigation(tab.id);
   if (ready.ready !== true) throw navTimeoutError(ready, url);
   const afterTab = await chrome.tabs.get(tab.id).catch(() => null);
   return {

@@ -109,6 +109,7 @@ const L = sandbox.BrowserExtLogic as {
   planSnapshotGeneration: (
     previous: unknown,
     rows: unknown,
+    counterGeneration?: number,
   ) => { generation: number; reused: boolean; fingerprints: Record<string, string> };
   normalizeOptionText: (value: unknown) => string;
   resolveSelectOption: (

@@ -719,11 +719,19 @@
     return { ok: false, code: 'stale_uid' };
   }
 
-  // 世代决策（纯函数）：previous 是上一次快照落盘的 { generation, fingerprints }；
-  // 本轮行指纹与上一轮完全一致才沿用世代，否则 +1。
-  function planSnapshotGeneration(previous, rows) {
+  // 世代决策（纯函数）：previous 是上一次快照落盘的 { generation, fingerprints }，
+  // counterGeneration 是该标签页的世代计数器（pibot:uidgen:<tabId>，见 sw/state.js）。
+  // 计数器跨导航保留：导航清掉 uid 表时把它推进到「旧文档最后一代 + 1」，新文档第一次取快照
+  // 直接消费这个号，而不是从 1 重新开始（#842：导航前后同一元素的 uid 字符串完全相同，
+  // 旧 uid 会解析成功并点到新页元素，stale 检测形同虚设）。
+  // 规则：base = max(计数器, 上一份记录的世代)；没有上一份记录时返回 base（导航预留的号，
+  // 全新标签页 base 为 0 → 第 1 代）；有记录且世代 == base、行指纹完全一致才沿用，否则 base + 1。
+  // 记录世代 < base（导航推进了计数器，但旧记录没删掉/删失败）时绝不沿用：那些 uid 属于旧文档。
+  function planSnapshotGeneration(previous, rows, counterGeneration) {
     const prev = previous && typeof previous === 'object' ? previous : null;
+    const counter = Number.isInteger(counterGeneration) && counterGeneration > 0 ? counterGeneration : 0;
     const prevGen = prev && Number.isInteger(prev.generation) && prev.generation > 0 ? prev.generation : 0;
+    const base = Math.max(counter, prevGen);
     const prevFingerprints =
       prev && prev.fingerprints && typeof prev.fingerprints === 'object' ? prev.fingerprints : null;
     const list = Array.isArray(rows) ? rows : [];
@@ -736,8 +744,9 @@
       }
       fingerprints[row.uid] = snapshotRowFingerprint(row);
     }
+    if (!prev) return { generation: Math.max(base, 1), reused: false, fingerprints };
     if (!prevGen || !prevFingerprints || !complete) {
-      return { generation: prevGen + 1, reused: false, fingerprints };
+      return { generation: base + 1, reused: false, fingerprints };
     }
     const prevKeys = Object.keys(prevFingerprints);
     const currentKeys = Object.keys(fingerprints);
@@ -750,7 +759,8 @@
         }
       }
     }
-    return { generation: same ? prevGen : prevGen + 1, reused: same, fingerprints };
+    if (same && prevGen === base) return { generation: base, reused: true, fingerprints };
+    return { generation: base + 1, reused: false, fingerprints };
   }
 
   // ------------------------------------------------------------------ 下拉选值
