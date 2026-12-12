@@ -65,9 +65,43 @@ function enqueueCommand(run) {
   return next;
 }
 
+/**
+ * 平台下发的回执期限 → 本地时钟上的截止时刻。
+ * 平台随命令下发 `sentAt` / `deadlineAt`（都是平台时钟）：两者之差就是预算时长，
+ * 跟两端时钟是否同步无关；收到命令的那一刻按本地时钟换算成截止时刻。
+ * 老平台不带这两个字段时返回 null（不做排队作废，保持原有行为）。
+ */
+function commandDeadlineAt(cmd) {
+  if (!cmd || typeof cmd.deadlineAt !== 'number' || !Number.isFinite(cmd.deadlineAt)) return null;
+  const sentAt = cmd.sentAt;
+  if (typeof sentAt === 'number' && Number.isFinite(sentAt)) {
+    const budget = cmd.deadlineAt - sentAt;
+    if (!(budget > 0)) return null;
+    return Date.now() + budget;
+  }
+  return cmd.deadlineAt;
+}
+
+/** 排队等过了回执期限：直接作废，一行命令都不执行。 */
+function queuedTimeoutError(tool) {
+  return extError(
+    'queued_timeout',
+    `排队超时：${tool} 还没开始执行就超过了回执期限（前面的命令一直占着队列），已作废、不会执行。` +
+      '可以重试；如果前一条命令还在跑，先等它结束。',
+  );
+}
+
 /** 命令分发入口：先排队，轮到了才认领 currentTask 并执行。 */
 async function handleCommand(cmd) {
-  const task = { tool: cmd.tool, tabId: null, frameId: null, cancelled: false, startedAt: Date.now() };
+  const task = {
+    tool: cmd.tool,
+    tabId: null,
+    frameId: null,
+    cancelled: false,
+    startedAt: Date.now(),
+    // 收到命令时就把期限换算成本地时刻：排队期间平台可能已经按超时放弃等回执，出队时不能再执行。
+    deadlineAt: commandDeadlineAt(cmd),
+  };
   queuedCommands.add(task);
   return enqueueCommand(async () => {
     queuedCommands.delete(task);
@@ -76,6 +110,10 @@ async function handleCommand(cmd) {
         'cancelled',
         task.cancelReason === 'disconnected' ? '连接已断开，排队中的操作没有执行。' : '操作已停止。',
       );
+    }
+    // 排队等到期：平台早已按 timeout 回执了，这时再执行只会白改页面（而且结果也送不回去）。
+    if (task.deadlineAt != null && Date.now() > task.deadlineAt) {
+      throw queuedTimeoutError(cmd.tool);
     }
     // 出队才开始算「当前任务」：排队期间它还没碰任何页面。
     task.startedAt = Date.now();

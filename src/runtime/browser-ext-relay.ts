@@ -25,11 +25,66 @@ export { BROWSER_EXT_WS_PATH };
 /** 一条命令等扩展回执的上限；超时报人话让 Bot 重取快照，而不是无限等。 */
 export const BROWSER_EXT_COMMAND_TIMEOUT_MS = 30_000;
 
+/**
+ * browser_act 单批的总执行上限：批量里的 wait 步骤也会占满执行时间。
+ * 超过这个上限就在下发前拒绝（指出哪一步装不下），不让中继在批次中途撒手——
+ * 中继超时不会取消扩展端操作，不能据此判定后续步骤已经停止。
+ */
+export const BROWSER_EXT_ACT_TIMEOUT_CAP_MS = 180_000;
+
+/** 与 browser-ext.ts 原有的「20s + 8s/步」口径一致：一批步骤的固定开销。 */
+const ACT_BASE_MS = 20_000;
+const ACT_STEP_MS = 8_000;
+/** 与扩展侧 tools/browser-extension/lib/logic.js 的 WAIT_TIMEOUT_* 对齐：wait 步骤超时夹在 [200, 30000]，缺省 5000。 */
+const ACT_WAIT_DEFAULT_MS = 5_000;
+const ACT_WAIT_MIN_MS = 200;
+const ACT_WAIT_MAX_MS = 30_000;
+
+function actStepWaitMs(step: unknown): number {
+  if (!step || typeof step !== 'object') return 0;
+  const record = step as Record<string, unknown>;
+  if (record.action !== 'wait') return 0;
+  const raw = record.timeoutMs;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return ACT_WAIT_DEFAULT_MS;
+  return Math.min(ACT_WAIT_MAX_MS, Math.max(ACT_WAIT_MIN_MS, Math.floor(raw)));
+}
+
+export interface BrowserExtActBudget {
+  ok: boolean;
+  /** 需要的中继回执预算（固定开销 + 各步等待上限；封顶到单批上限）。 */
+  budgetMs: number;
+  /** 不封顶的实际需求（拒绝时用于说明差多少）。 */
+  totalMs: number;
+  waitMs: number;
+  /** 第一个装不下的步骤（1 起）；ok=true 时为 null。 */
+  overflowStep: number | null;
+}
+
+/**
+ * 按 steps 核算 browser_act 需要的回执预算：#832——单步 wait 可以等 30s，
+ * 而固定预算只给 28s，等待还在跑、调用方已经先失去回执。
+ */
+export function browserExtActBudget(steps: unknown): BrowserExtActBudget {
+  const list = Array.isArray(steps) ? steps : [];
+  let waitMs = 0;
+  let overflowStep: number | null = null;
+  for (let i = 0; i < list.length; i += 1) {
+    waitMs += actStepWaitMs(list[i]);
+    if (overflowStep == null && ACT_BASE_MS + (i + 1) * ACT_STEP_MS + waitMs > BROWSER_EXT_ACT_TIMEOUT_CAP_MS) {
+      overflowStep = i + 1;
+    }
+  }
+  const totalMs = ACT_BASE_MS + list.length * ACT_STEP_MS + waitMs;
+  const budgetMs = Math.min(BROWSER_EXT_ACT_TIMEOUT_CAP_MS, totalMs);
+  return { ok: overflowStep == null, budgetMs, totalMs, waitMs, overflowStep };
+}
+
 /** 中继产生的错误码（单点定义；扩展侧回传的 code 原样透传，缺省时用 extension_error）。 */
 export const BROWSER_EXT_CODE_ASSET_NOT_CONNECTED = 'asset_not_connected';
 export const BROWSER_EXT_CODE_NOT_CONNECTED = 'not_connected';
 export const BROWSER_EXT_CODE_MULTIPLE_ASSETS = 'multiple_assets';
 export const BROWSER_EXT_CODE_TIMEOUT = 'timeout';
+export const BROWSER_EXT_CODE_ACT_TOO_LONG = 'act_too_long';
 export const BROWSER_EXT_CODE_SEND_FAILED = 'send_failed';
 export const BROWSER_EXT_CODE_EXTENSION_ERROR = 'extension_error';
 
@@ -122,7 +177,9 @@ function rejectUpgrade(socket: Duplex, status: number, statusText: string, body:
  * 协议（扩展侧实现见 `tools/browser-extension/`）：
  * - 连接：`GET /api/ext/ws`，资产令牌只走 WebSocket 子协议 `pibot.token.<资产 token>`
  *   （`Sec-WebSocket-Protocol`）；地址查询参数不承载令牌，查询参数里的 token 一律按无效令牌拒绝。
- * - 服务端 → 扩展：`{kind:'command', id, tool, params}`
+ * - 服务端 → 扩展：`{kind:'command', id, tool, params, sentAt, deadlineAt}`
+ *   （`sentAt`/`deadlineAt` 是平台时钟的毫秒时间戳；扩展用两者的差换算出本地回执期限，
+ *   排队等过了期限的命令出队时直接作废、不执行——见 #844）
  * - 扩展 → 服务端：`{kind:'hello', version}`（连上第一帧，报自己的 manifest.version；老版本不发）
  * - 扩展 → 服务端：`{kind:'result', id, ok:true, result}` 或 `{kind:'result', id, ok:false, error:{code,message}}`
  * 未知 `kind` 一律忽略，不断连也不报错（给未来帧留余地）。
@@ -297,9 +354,29 @@ export class BrowserExtRelay {
     if (typeof options.botLabel === 'string' && options.botLabel) wireParams.botLabel = options.botLabel;
     else delete wireParams.botLabel;
     delete wireParams.assetId;
+    let timeoutMs = options.timeoutMs ?? this.commandTimeoutMs;
+    if (tool === 'act') {
+      // 批量步骤的等待时长会占满执行时间：按 steps 核算预算，别让等待中的批次先被中继判超时。
+      const budget = browserExtActBudget(wireParams.steps);
+      if (!budget.ok) {
+        return {
+          ok: false,
+          assetId,
+          code: BROWSER_EXT_CODE_ACT_TOO_LONG,
+          message:
+            `这批 browser_act 需要的执行预算约 ${Math.ceil(budget.totalMs / 1000)} 秒` +
+            `（其中等待最多 ${Math.ceil(budget.waitMs / 1000)} 秒），超过单次调用上限 ` +
+            `${BROWSER_EXT_ACT_TIMEOUT_CAP_MS / 1000} 秒：第 ${budget.overflowStep} 步之后就装不下了。` +
+            '请把 wait 拆成多次 browser_act（或先用 browser_wait 等好，再执行剩余步骤）。',
+        };
+      }
+      timeoutMs = Math.max(timeoutMs, budget.budgetMs);
+    }
     this.seq += 1;
     const id = `cmd_${this.seq.toString(36)}_${randomBytes(6).toString('hex')}`;
-    const timeoutMs = options.timeoutMs ?? this.commandTimeoutMs;
+    // 回执期限随命令下发：扩展在收到时换算成本地时刻，排队等过期的命令出队时直接作废（#844）。
+    const sentAt = this.now();
+    const deadlineAt = sentAt + timeoutMs;
     return new Promise<BrowserExtCallResult>((resolve) => {
       const timer = setTimeout(() => {
         conn!.pending.delete(id);
@@ -313,7 +390,7 @@ export class BrowserExtRelay {
       timer.unref?.();
       conn!.pending.set(id, { tool, resolve, timer });
       try {
-        conn!.ws.send(JSON.stringify({ kind: 'command', id, tool, params: wireParams }));
+        conn!.ws.send(JSON.stringify({ kind: 'command', id, tool, params: wireParams, sentAt, deadlineAt }));
       } catch (err) {
         conn!.pending.delete(id);
         clearTimeout(timer);

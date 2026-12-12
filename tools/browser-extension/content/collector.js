@@ -188,5 +188,8 @@ function pibextSnapshotPage(opts) {
     }
     out.push(spec);
   }
-  return { elements: out, totalElements: total, truncated: budgetHit || total > out.length, scopeFound: !scopeEl || !opts || !opts.scopeCssPath };
+  // scopeFound 只回答「点了名的容器在不在」：没点名容器一律 true；点名了就必须真的解析到（否则上层按 stale_uid 报错）。
+  const scopeRequested = !!(opts && typeof opts.scopeCssPath === 'string' && opts.scopeCssPath);
+  const scopeFound = scopeRequested ? scopeEl !== null : true;
+  return { elements: out, totalElements: total, truncated: budgetHit || total > out.length, scopeFound };
 }
