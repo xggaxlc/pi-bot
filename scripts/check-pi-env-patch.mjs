@@ -1,5 +1,5 @@
 /**
- * The patch in `patches/@earendil-works+pi-env+1.8.0.patch` keeps every `ssh` / `ssh-keygen` child process hidden on
+ * The patch in `patches/@earendil-works+pi-env+1.10.0.patch` keeps every `ssh` / `ssh-keygen` child process hidden on
  * Windows (P1, 2026-12-04): `spawn()` without `windowsHide: true` allocates a new console window for each console
  * program, so every remote command, every probe of a remote environment and every long-lived daemon connection popped
  * up a black `C:\WINDOWS\System32\OpenSSH\ssh.exe` window. Closing such a window killed the daemon connection, and the
@@ -16,7 +16,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const EXPECTED_VERSION = '1.8.0';
+const EXPECTED_VERSION = '1.10.0';
 const root = process.argv[2] ?? process.cwd();
 const failures = [];
 

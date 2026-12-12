@@ -53,7 +53,7 @@ const OVER_LIMIT: Record<string, { limit: number; reason: string }> = {
       'PR #779 后台命令托管：需同时保留「返回合并的 stdout/stderr / 危险命令拦截 / 不回退本机 / 不带 Bot 凭据 / 需要时用会话绑定的 bash」旧语义，并点名 background / waitSec / daemon 三个后台参数；压到 90 做不到',
   },
   codemode: {
-    limit: 2445,
+    limit: 1978,
     reason:
       '上游 @earendil-works/pi-durable 提供的 QuickJS 沙盒编程工具，描述含 globals/store/load/models 完整 API 契约（英文原样保留以防翻译漂移），仅在启用 codemode 插件时暴露给模型',
   },
