@@ -32,6 +32,14 @@ interface ThemePresetMeta {
     md: number;
     lg: number;
   };
+  iconPack: {
+    surface: 'solid' | 'tinted-duotone' | 'mono-hairline';
+    strokeScale?: number;
+    duotoneFillOpacity?: number;
+  };
+  chrome?: {
+    cardTopAccent?: boolean;
+  };
   light: ThemePresetPalette;
   dark: ThemePresetPalette;
   themeColorLight: string;
@@ -46,6 +54,7 @@ const themeMod = await importWeb<{
   THEME_PRESET_STORAGE_KEY: string;
   THEME_PRESETS: readonly ThemePresetMeta[];
   isValidThemePreset: (value: unknown) => boolean;
+  getThemePack: (preset: string) => ThemePresetMeta;
   getStoredThemePreset: () => string;
   setStoredThemePreset: (preset: string) => void;
   applyThemePresetToDocument: (preset: string, mode?: 'auto' | 'light' | 'dark') => void;
@@ -57,6 +66,7 @@ const { ThemeSwitcher, ThemePresetPicker } = await importWeb<{
   ThemeSwitcher: any;
   ThemePresetPicker: any;
 }>('ui/ThemeSwitcher');
+const { BotAvatarIcon } = await importWeb<{ BotAvatarIcon: any }>('components/BotAvatarIcon');
 const { GeneralTab } = await importWeb<{ GeneralTab: any }>('features/settings/modal/GeneralTab');
 const { CommandPalette } = await importWeb<{ CommandPalette: any }>('shell/CommandPalette');
 
@@ -166,7 +176,7 @@ test('THEME_PRESETS 元数据完整，包含 warm-neutral 作为默认主题与�
   assert.equal(themeMod.THEME_PRESET_STORAGE_KEY, 'pibot:theme-preset');
 
   const ids = themeMod.THEME_PRESETS.map((item) => item.id);
-  assert.deepEqual(ids, ['warm-neutral', 'cool-slate', 'ocean-indigo', 'plum-violet']);
+  assert.deepEqual(ids, ['warm-neutral', 'cool-slate', 'ocean-indigo', 'plum-violet', 'air-editorial']);
 
   for (const item of themeMod.THEME_PRESETS) {
     assert.ok(item.label.trim().length > 0, `${item.id} 应有中文名称`);
@@ -398,6 +408,8 @@ test('web/src/index.css 全预设浅/深主题变量完整，且全部表面/侧
     { label: 'ocean-indigo dark', selector: ':root.dark[data-theme-preset="ocean-indigo"]' },
     { label: 'plum-violet light', selector: ':root[data-theme-preset="plum-violet"]' },
     { label: 'plum-violet dark', selector: ':root.dark[data-theme-preset="plum-violet"]' },
+    { label: 'air-editorial light', selector: ':root[data-theme-preset="air-editorial"]' },
+    { label: 'air-editorial dark', selector: ':root.dark[data-theme-preset="air-editorial"]' },
   ];
 
   for (const block of blocks) {
@@ -523,17 +535,19 @@ const THEME_BLOCK_LIST: ThemeBlock[] = [
   { label: 'ocean-indigo dark', selector: ':root.dark[data-theme-preset="ocean-indigo"]', preset: 'ocean-indigo', mode: 'dark' },
   { label: 'plum-violet light', selector: ':root[data-theme-preset="plum-violet"]', preset: 'plum-violet', mode: 'light' },
   { label: 'plum-violet dark', selector: ':root.dark[data-theme-preset="plum-violet"]', preset: 'plum-violet', mode: 'dark' },
+  { label: 'air-editorial light', selector: ':root[data-theme-preset="air-editorial"]', preset: 'air-editorial', mode: 'light' },
+  { label: 'air-editorial dark', selector: ':root.dark[data-theme-preset="air-editorial"]', preset: 'air-editorial', mode: 'dark' },
 ];
 
 /**
  * 曾只写在 `:root` 基础块的几何 token 列表。
  *
  * 现在 `--radius*` 随主题预设独立调校（cool-slate 锐利 / ocean-indigo 圆润等），
- * 8 个主题块必须全部显式定义，不再允许只在基础块存在差异键。
+ * 全部主题块必须全部显式定义，不再允许只在基础块存在差异键。
  */
 const GEOMETRY_ONLY_TOKENS: readonly string[] = [];
 
-/** 不是主题 token、但会以 `var()` 形式出现的变量：逐个写明为什么允许它不在 8 个主题块里。 */
+/** 不是主题 token、但会以 `var()` 形式出现的变量：逐个写明为什么允许它不在主题块里。 */
 const NON_THEME_VARS: Record<string, string> = {
   '--inspector-w': '右侧任务面板宽度，由 RightTaskPanel 用内联 style 注入（拖拽改宽），使用处带 var(--inspector-w,360px)',
   '--desktop-panel-w': '桌面面板宽度，由 DesktopPanel 用内联 style 注入，使用处带 var(--desktop-panel-w,640px)',
@@ -577,7 +591,7 @@ test('4 套预设的浅色块、深色块之间以及浅/深之间的变量键�
   }
 
   const baseExtras = keySet(blockOf(blocks, 'warm-neutral', 'light').vars).filter((key) => !core.includes(key));
-  assert.deepEqual(baseExtras, [...GEOMETRY_ONLY_TOKENS].sort(), '8 个主题块之间不应存在仅单块声明的多余变量');
+  assert.deepEqual(baseExtras, [...GEOMETRY_ONLY_TOKENS].sort(), '全部主题块之间不应存在仅单块声明的多余变量');
 });
 
 test('web/src 与 index.html 里出现的每个 var(--x) 都在 8 种预设/明暗组合下有定义（例外逐条注明）', () => {
@@ -596,7 +610,7 @@ test('web/src 与 index.html 里出现的每个 var(--x) 都在 8 种预设/明�
       }
     });
   }
-  assert.deepEqual(offenders, [], '这些 var() 在 index.css 的 8 个主题块里都没有定义；若确属 JS 内联注入/带 fallback 的私有变量，请加进 NON_THEME_VARS 并写明理由');
+  assert.deepEqual(offenders, [], '这些 var() 在 index.css 的主题块里都没有定义；若确属 JS 内联注入/带 fallback 的私有变量，请加进 NON_THEME_VARS 并写明理由');
 });
 
 test('index.html 首屏 themeColors 与 THEME_PRESETS 的 themeColorLight/Dark 逐项一致', () => {
@@ -635,14 +649,14 @@ test('SYNCED_THEME_CSS_VARS 含 --accent-brand-fill / --bg-sidebar / --bg-code /
 
 test('4 套预设在色相/明度、侧栏与代码块表面、边框阴影对比度与圆角锐度上具备可量化差异', () => {
   const blocks = readThemeBlocks();
-  const presetIds = ['warm-neutral', 'cool-slate', 'ocean-indigo', 'plum-violet'] as const;
+  const presetIds = ['warm-neutral', 'cool-slate', 'ocean-indigo', 'plum-violet', 'air-editorial'] as const;
 
-  // 1. 浅/深模式下四套预设的画布/侧栏/主表面/代码块互相区分，且每套预设内部侧栏与主表面分离
+  // 1. 浅/深模式下全部预设的画布/侧栏/主表面/代码块互相区分，且每套预设内部侧栏与主表面分离
   for (const mode of ['light', 'dark'] as const) {
     const modeBlocks = presetIds.map((id) => blockOf(blocks, id, mode));
     for (const token of ['--bg-canvas', '--bg-sidebar', '--bg-surface', '--bg-code', '--shadow-sm'] as const) {
       const unique = new Set(modeBlocks.map((b) => b.vars[token]!.toLowerCase()));
-      assert.equal(unique.size, 4, `${mode} 模式下 4 套预设的 ${token} 必须各不相同`);
+      assert.equal(unique.size, presetIds.length, `${mode} 模式下 ${presetIds.length} 套预设的 ${token} 必须各不相同`);
     }
     for (const b of modeBlocks) {
       assert.notEqual(
@@ -705,7 +719,7 @@ test('4 套预设在色相/明度、侧栏与代码块表面、边框阴影对�
       const [wr, wg, wb] = parseHexRgb(warm.vars['--bg-canvas']!);
       assert.ok(wr >= wg && wg > wb, 'warm-neutral 浅色画布应维持暖米纸色倾向');
       const lums = modeBlocks.map((b) => relativeLuminance(parseHexRgb(b.vars['--bg-canvas']!)));
-      assert.ok(Math.max(...lums) - Math.min(...lums) >= 0.1, '浅色画布在 4 套预设间应具备明显明度层级差');
+      assert.ok(Math.max(...lums) - Math.min(...lums) >= 0.1, '浅色画布在多套预设间应具备明显明度层级差');
     }
 
     // 2. 卡片边框对比度（alpha）与阴影差异：cool-slate / plum-violet / ocean-indigo 边框强于 warm-neutral 柔纸边框
@@ -944,7 +958,7 @@ test('Switch 原语与全站开关、表单勾选框及非状态交互控件统�
 
 test('UI 圆角尺度收紧、组件禁用大号硬编码圆角且三栏/设置弹窗顶栏对齐', () => {
   const blocks = readThemeBlocks();
-  for (const id of ['warm-neutral', 'cool-slate', 'ocean-indigo', 'plum-violet'] as const) {
+  for (const id of ['warm-neutral', 'cool-slate', 'ocean-indigo', 'plum-violet', 'air-editorial'] as const) {
     const vars = blockOf(blocks, id, 'light').vars;
     assert.ok(
       parseCssPixels(vars['--radius-xl']!) <= 14,
@@ -1004,4 +1018,25 @@ test('UI 圆角尺度收紧、组件禁用大号硬编码圆角且三栏/设置�
     settingsSrc.includes('hidden sm:flex items-center justify-between h-12 px-7 border-b'),
     'SettingsModal 右侧内容区应具备对齐的 h-12 顶栏',
   );
+});
+
+test('ThemePack 主题包支持按主题定制 Bot 图标渲染风格（solid / tinted-duotone）并保持向后兼容', async () => {
+  assert.equal(themeMod.getThemePack('warm-neutral').iconPack.surface, 'solid');
+  assert.equal(themeMod.getThemePack('air-editorial').iconPack.surface, 'tinted-duotone');
+  assert.equal(themeMod.getThemePack('air-editorial').chrome?.cardTopAccent, true);
+
+  const solidHtml = await renderUi(
+    h(BotAvatarIcon, { avatar: { icon: 'code', color: '#4f46e5' }, name: 'Coder' }),
+  );
+  assert.ok(solidHtml.includes('data-avatar-surface="solid"'), '默认 warm-neutral 下应渲染 solid 实底头像');
+
+  const duotoneHtml = await renderUi(
+    h(BotAvatarIcon, {
+      avatar: { icon: 'code', color: '#4f46e5' },
+      name: 'Coder',
+      surfaceOverride: 'tinted-duotone',
+    }),
+  );
+  assert.ok(duotoneHtml.includes('data-avatar-surface="tinted-duotone"'), 'air-editorial 主题包应渲染 tinted-duotone 头像');
+  assert.ok(duotoneHtml.includes('fill-opacity='), 'tinted-duotone 图标应启用双色调 fillOpacity');
 });
