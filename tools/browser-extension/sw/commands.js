@@ -183,6 +183,21 @@ async function cmdClick(params) {
   };
 }
 
+/**
+ * 填写回读：核验值取探针的完整值 `valueFull`（老内容脚本没有它就退回预览 `value`）。
+ * 预览 `value` 只用来回显——拿它当完整值比对，长文本会被误判成「实际只有 200 字符」（#849）。
+ */
+function fillReadbackOf(probe) {
+  const p = probe || {};
+  if (typeof p.valueFull === 'string') return p.valueFull;
+  return typeof p.value === 'string' ? p.value : '';
+}
+
+/** 回执里回显的实际值：截断预览，避免把整段长文本刷进上下文。 */
+function fillPreviewOf(probe) {
+  return probe && typeof probe.value === 'string' ? probe.value : '';
+}
+
 async function cmdFill(params) {
   const tab = await resolveTargetTab(params);
   const uid = params.uid;
@@ -235,15 +250,25 @@ async function cmdFill(params) {
   // 回读比对：`Input.insertText` 本身不会因为「格式不对」或「超长」失败（后者会被 maxlength 静默截断），
   // 只有把页面上的实际值读回来，才知道这次到底填进去了多少——不然「已填写 N 字符」就是假成功。
   let after = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
-  let readback = after && typeof after.value === 'string' ? after.value : '';
-  let verdict = L.compareFillValue({ expected: text, actual: readback, type: focused.type || '' });
+  let readback = fillReadbackOf(after);
+  let verdict = L.compareFillValue({
+    expected: text,
+    actual: readback,
+    preview: fillPreviewOf(after),
+    type: focused.type || '',
+  });
   // 日期/时间类控件不吃 Input.insertText（它只往可编辑文本里插字，日期单元格不会变）：
   // 读回不一致时改用直接赋值再读一次；仍然不一致就如实报 fill_mismatch。
   if (!verdict.ok && L.FILL_VALUE_FORMATS[String(focused.type || '').toLowerCase()]) {
     await runInPage(tab.id, pibextSetValuePage, { ...locator, value: text }, locator.frameId);
     after = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
-    readback = after && typeof after.value === 'string' ? after.value : '';
-    verdict = L.compareFillValue({ expected: text, actual: readback, type: focused.type || '' });
+    readback = fillReadbackOf(after);
+    verdict = L.compareFillValue({
+      expected: text,
+      actual: readback,
+      preview: fillPreviewOf(after),
+      type: focused.type || '',
+    });
   }
   const valueLength =
     after && typeof after.valueLength === 'number' ? after.valueLength : Array.from(readback).length;

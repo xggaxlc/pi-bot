@@ -1365,6 +1365,9 @@
     const i = input && typeof input === 'object' ? input : {};
     const expected = String(i.expected == null ? '' : i.expected);
     const actual = String(i.actual == null ? '' : i.actual);
+    // 比对用完整值（actual），回执里回显用预览（preview，截断）：长文本不该把整段刷进上下文，
+    // 但长度判定必须按完整值来，否则「240 字正常填入」会被预览的 200 字符判成没填够（#849）。
+    const preview = String(i.preview == null ? actual : i.preview);
     const type = String(i.type || '').toLowerCase();
     const hint = fillValueFormatHint(type);
     // contenteditable 会带回行尾换行：只抹掉尾部空白，不做别的归一化（免得把真差异抹掉）。
@@ -1375,7 +1378,7 @@
       return {
         ok: false,
         code: 'fill_mismatch',
-        message: `页面值是「${got}」，与期望「${want}」不同：${type} 只认 ${hint} 格式，控件不接受其它写法`,
+        message: `页面值是「${preview}」，与期望「${want}」不同：${type} 只认 ${hint} 格式，控件不接受其它写法`,
       };
     }
     if (!got) {
@@ -1389,10 +1392,10 @@
       return {
         ok: false,
         code: 'fill_mismatch',
-        message: `期望 ${want.length} 字符，页面实际只有 ${got.length} 字符（多半被 maxlength 截断）：实际值「${got}」`,
+        message: `期望 ${want.length} 字符，页面实际只有 ${got.length} 字符（多半被 maxlength 截断）：实际值「${preview}」`,
       };
     }
-    return { ok: false, code: 'fill_mismatch', message: `页面值是「${got}」，与期望「${want}」不同` };
+    return { ok: false, code: 'fill_mismatch', message: `页面值是「${preview}」，与期望「${want}」不同` };
   }
 
   // ------------------------------------------------------------------ 设备模拟（第 17 个工具）
