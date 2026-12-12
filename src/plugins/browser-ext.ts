@@ -31,6 +31,34 @@ import { isBrowserEvalEnabled } from '../domain/browser-capability.js';
  *
  * 页面回来的文本一律经 `wrapExternal` 包裹后进上下文，且结果只回摘要/片段，不回整页。
  */
+/**
+ * 这个插件声明的全部浏览器工具名（静态清单，含被开关关掉、本次未注册的 browser_eval）。
+ *
+ * 为什么需要它：工具注册是启动时快照，开关关着时 browser_eval 不在注册表里，但它仍是真实工具——
+ * 界面标签表（web TOOL_LABELS）是静态的，标签不随开关消失。标签测试若拿运行时注册表做孤儿判据，
+ * 开关一关就误报孤儿标签，逼人删标签或把工具无条件注册，两条都错。所以孤儿检查以本清单为准；
+ * 同时开态注册表必须与本清单恰好一致（由 test/browser-ext-eval.test.ts 钉住，防清单漂移）。
+ */
+export const BROWSER_EXT_DECLARED_TOOL_NAMES: readonly string[] = [
+  'browser_snapshot',
+  'browser_find',
+  'browser_select',
+  'browser_click',
+  'browser_fill',
+  'browser_upload',
+  'browser_wait',
+  'browser_act',
+  'browser_read',
+  'browser_scroll',
+  'browser_navigate',
+  'browser_close',
+  'browser_screenshot',
+  'browser_network',
+  'browser_network_detail',
+  'browser_har',
+  'browser_emulate',
+  'browser_eval',
+];
 
 export function createBrowserExtPlugin(services: PluginServices) {
   const snapshotTool = defineTool({

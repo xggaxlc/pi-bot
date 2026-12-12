@@ -29,7 +29,7 @@ const repoRoot = path.resolve(here, '..');
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-browser-eval-'));
 process.env.PI_BOT_DATA = dataDir;
 
-const { createBrowserExtPlugin } = await import('../src/plugins/browser-ext.js');
+const { createBrowserExtPlugin, BROWSER_EXT_DECLARED_TOOL_NAMES } = await import('../src/plugins/browser-ext.js');
 const { getSpec, resolveSettings, writeGlobalSettings } = await import('../src/domain/settings.js');
 const { isBrowserCapabilityEnabled } = await import('../src/domain/browser-capability.js');
 const {
@@ -125,6 +125,13 @@ test('打开后：browser_eval 是高危档、描述合规、延迟载入、参�
   const plugin = withAllowEval(true, () => buildPlugin({ current: {} }));
   const tool = plugin.tools!.find((entry) => entry.name === 'browser_eval')!;
   assert.ok(tool, '开关打开后必须能找到 browser_eval');
+  const registeredBrowser = (plugin.tools ?? []).map((item) => item.name).filter((name) => name.startsWith('browser_'));
+  assert.deepEqual(
+    [...registeredBrowser].sort(),
+    [...BROWSER_EXT_DECLARED_TOOL_NAMES].sort(),
+    '静态声明清单必须与开关打开时注册的浏览器工具恰好一致（含被开关控制的 browser_eval）',
+  );
+  assert.ok(BROWSER_EXT_DECLARED_TOOL_NAMES.includes('browser_eval'), '静态声明清单必须包含 browser_eval（关着时标签孤儿检查靠它）');
 
   assert.equal(BROWSER_TOOL_RISK['browser_eval'], 'dangerous');
   assert.deepEqual(browserToolsOfTier('dangerous'), ['browser_eval'], '高危档由 browser_eval 填上');
