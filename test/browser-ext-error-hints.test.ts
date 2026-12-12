@@ -107,10 +107,11 @@ function loadCommands(opts: Options = {}): Harness {
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
-  vm.runInContext(fs.readFileSync(path.join(extDir, 'lib/logic.js'), 'utf8'), sandbox, {
-    filename: 'browser-extension/lib/logic.js',
-  });
-  // commands.js 里的 L.* 就是真身 logic.js 的命名空间。
+  // 纯逻辑已按职责拆成 4 个文件：装载顺序与 sw.js / manifest.json 的装配顺序一致，合并成同一份 BrowserExtLogic。
+  for (const file of ['lib/logic-fields.js', 'lib/logic-snapshot.js', 'lib/logic-interact.js', 'lib/logic.js']) {
+    vm.runInContext(fs.readFileSync(path.join(extDir, file), 'utf8'), sandbox, { filename: `browser-extension/${file}` });
+  }
+  // commands.js 里的 L.* 就是真身纯逻辑的命名空间。
   sandbox.L = sandbox.BrowserExtLogic;
   const commands = fs.readFileSync(path.join(extDir, 'sw/commands.js'), 'utf8');
   vm.runInContext(`${commands}\n;globalThis.__cmd = { cmdNavigate, cmdSelect };`, sandbox, {

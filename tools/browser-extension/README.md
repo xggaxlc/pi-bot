@@ -163,7 +163,7 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 - `sw/net.js`：抓请求（Network 域事件 → 每标签页环形缓冲 → 三个只读命令）
 - `sw/emulate.js`：设备模拟（`Emulation.*` 覆盖视口/DPR/触摸/UA，常驻会话 + 断开即清）
 - `sw/nav-wait.js`：导航就绪等待（新文档提交 + 渲染出内容才算就绪；初始空白页、复用页、SPA 路由各有判据），有 node 单测
-- `lib/logic.js`：纯逻辑（地址归一、令牌子协议、退避、快照序列化、敏感字段判定、文件选择口判定），有 node 单测
+- `lib/logic.js` + `lib/logic-fields.js` / `lib/logic-snapshot.js` / `lib/logic-interact.js`：纯逻辑（地址归一、令牌子协议、退避、快照序列化、敏感字段判定、交互辅助），四个文件合并为同一份 `globalThis.BrowserExtLogic`（装配顺序见 sw.js / manifest.json），有 node 单测
 - `lib/net-logic.js`：抓请求的纯逻辑（环形缓冲、增量/过滤、脱敏、HAR 1.2、自动停条件），有 node 单测
 - `lib/cursor-motion.js`：虚拟光标弧线运动规划，有 node 单测
 - `popup.html/css/js`：单列连接状态、按需停止按钮、连接表单（名称 + 地址 + 密码）

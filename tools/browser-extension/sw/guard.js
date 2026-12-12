@@ -4,7 +4,7 @@
 async function injectFileGuardIntoFrame(tabId, frameId) {
   const target = typeof frameId === 'number' ? { tabId, frameIds: [frameId] } : { tabId };
   try {
-    await chrome.scripting.executeScript({ target, files: ['lib/logic.js', 'content.js'] });
+    await chrome.scripting.executeScript({ target, files: ['lib/logic-fields.js', 'lib/logic-snapshot.js', 'lib/logic-interact.js', 'lib/logic.js', 'content.js'] });
     await chrome.scripting.executeScript({ target, world: 'MAIN', files: ['content/file-guard-main.js'] });
     return true;
   } catch {

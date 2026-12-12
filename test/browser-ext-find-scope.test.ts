@@ -144,7 +144,7 @@ function loadFind(
   tabId: number,
   hooks: { failScopeFrame?: boolean } = {},
 ): FindApi {
-  const sources = ['lib/logic.js', 'content/collector.js', 'sw/state.js', 'sw/commands.js']
+  const sources = ['lib/logic-fields.js', 'lib/logic-snapshot.js', 'lib/logic-interact.js', 'lib/logic.js', 'content/collector.js', 'sw/state.js', 'sw/commands.js']
     .map((rel) => fs.readFileSync(path.join(extDir, rel), 'utf8'))
     .join('\n;\n');
 

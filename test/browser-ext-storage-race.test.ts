@@ -121,7 +121,7 @@ function createHarness(hooks: StorageHooks = {}) {
   };
 
   const sandbox: Record<string, unknown> = { chrome, setTimeout, clearTimeout, URL, console };
-  const sources = ['lib/logic.js', 'sw/state.js', 'sw/groups.js']
+  const sources = ['lib/logic-fields.js', 'lib/logic-snapshot.js', 'lib/logic-interact.js', 'lib/logic.js', 'sw/state.js', 'sw/groups.js']
     .map((file) => fs.readFileSync(path.join(extDir, file), 'utf8'))
     .join('\n');
   vm.runInNewContext(sources, sandbox, { filename: 'browser-ext-groups-harness.js' });
@@ -318,7 +318,7 @@ function createRecordHarness(hooks: RecordStorageHooks = {}) {
 
   const chrome = { storage: { session: storageSession } };
   const sandbox: Record<string, unknown> = { chrome, setTimeout, clearTimeout, URL, console };
-  const sources = ['lib/logic.js', 'sw/state.js']
+  const sources = ['lib/logic-fields.js', 'lib/logic-snapshot.js', 'lib/logic-interact.js', 'lib/logic.js', 'sw/state.js']
     .map((file) => fs.readFileSync(path.join(extDir, file), 'utf8'))
     .join('\n');
   vm.runInNewContext(sources, sandbox, { filename: 'browser-ext-records-harness.js' });

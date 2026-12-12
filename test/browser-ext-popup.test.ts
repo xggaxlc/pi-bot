@@ -9,7 +9,7 @@ import vm from 'node:vm';
 const extDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'browser-extension');
 const html = fs.readFileSync(path.join(extDir, 'popup.html'), 'utf8');
 const js = fs.readFileSync(path.join(extDir, 'popup.js'), 'utf8');
-const logic = fs.readFileSync(path.join(extDir, 'lib', 'logic.js'), 'utf8');
+const logic = ['lib/logic-fields.js', 'lib/logic-snapshot.js', 'lib/logic-interact.js', 'lib/logic.js'].map((f) => fs.readFileSync(path.join(extDir, f), 'utf8')).join('\n');
 const sw = fs.readFileSync(path.join(extDir, 'sw.js'), 'utf8');
 const state = fs.readFileSync(path.join(extDir, 'sw', 'state.js'), 'utf8');
 
@@ -297,9 +297,12 @@ test('manifest: no externally_connectable, key and runtime icons preserved', () 
   const hasLogicBeforeContent = manifest.content_scripts?.some(
     (cs) =>
       cs.all_frames === true &&
-      cs.js?.[0] === 'lib/logic.js' &&
-      cs.js?.[1] === 'content/collector.js' &&
-      cs.js?.[2] === 'content.js',
+      cs.js?.[0] === 'lib/logic-fields.js' &&
+      cs.js?.[1] === 'lib/logic-snapshot.js' &&
+      cs.js?.[2] === 'lib/logic-interact.js' &&
+      cs.js?.[3] === 'lib/logic.js' &&
+      cs.js?.[4] === 'content/collector.js' &&
+      cs.js?.[5] === 'content.js',
   );
   assert.ok(hasLogicBeforeContent, 'content.js 之前应依次加载共享纯逻辑 lib/logic.js 与单一源采集器 collector.js');
 });

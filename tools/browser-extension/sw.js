@@ -1,8 +1,8 @@
 // pi-bot 浏览器扩展 service worker 入口：只负责按依赖序装配模块与注册监听。
 // 拆分说明：原单文件 sw.js 按职责切分为 sw/*.js，模块间只许通过全局函数在调用时协作、禁止循环
 // 顶层执行依赖；全部 const/let 状态集中在 sw/state.js 且最先加载。页面内函数必须自包含
-// （经 scripting.executeScript 的 func 序列化进页面，不能引用扩展作用域）。纯逻辑在 lib/logic.js。
-importScripts('lib/logic.js', 'lib/cursor-motion.js', 'lib/net-logic.js', 'content/collector.js', 'sw/state.js', 'sw/groups.js', 'sw/page-probe.js', 'sw/upload.js', 'sw/cursor.js', 'sw/guard.js', 'sw/cdp.js', 'sw/runtime.js', 'sw/task.js', 'sw/net.js', 'sw/emulate.js', 'sw/cmd-eval.js', 'sw/nav-wait.js', 'sw/commands.js', 'sw/connection.js');
+// （经 scripting.executeScript 的 func 序列化进页面，不能引用扩展作用域）。纯逻辑在 lib/logic-fields.js、lib/logic-snapshot.js、lib/logic-interact.js、lib/logic.js（合并为同一份 BrowserExtLogic）。
+importScripts('lib/logic-fields.js', 'lib/logic-snapshot.js', 'lib/logic-interact.js', 'lib/logic.js', 'lib/cursor-motion.js', 'lib/net-logic.js', 'content/collector.js', 'sw/state.js', 'sw/groups.js', 'sw/page-probe.js', 'sw/upload.js', 'sw/cursor.js', 'sw/guard.js', 'sw/cdp.js', 'sw/runtime.js', 'sw/task.js', 'sw/net.js', 'sw/emulate.js', 'sw/cmd-eval.js', 'sw/nav-wait.js', 'sw/commands.js', 'sw/connection.js');
 
 // 调试通道事件：会话层（sw/cdp.js）负责引用计数与 attach/detach，抓包（sw/net.js）负责 Network 域。
 chrome.debugger.onDetach.addListener((source, reason) => cdpHandleDetach(source, reason));

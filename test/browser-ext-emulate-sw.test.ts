@@ -46,7 +46,7 @@ function fakeChrome(calls: Call[], shouldFail: (method: string) => boolean = () 
 }
 
 function loadEmulate(chrome: unknown): EmulateApi {
-  const sources = ['lib/logic.js', 'sw/state.js', 'sw/cdp.js', 'sw/emulate.js']
+  const sources = ['lib/logic-fields.js', 'lib/logic-snapshot.js', 'lib/logic-interact.js', 'lib/logic.js', 'sw/state.js', 'sw/cdp.js', 'sw/emulate.js']
     .map((rel) => fs.readFileSync(path.join(extDir, rel), 'utf8'))
     .join('\n;\n');
   const sandbox: Record<string, unknown> = {

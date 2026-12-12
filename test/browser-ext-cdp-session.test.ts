@@ -244,7 +244,7 @@ function tinyPngBase64(): string {
  * chrome.debugger.sendCommand 由 gates 控制先后（每次发送等对应闸门放行）。
  */
 function loadScreenshot(gates: Array<Promise<void>>): ShotApi {
-  const sources = ['lib/logic.js', 'sw/state.js', 'sw/cdp.js', 'sw/commands.js']
+  const sources = ['lib/logic-fields.js', 'lib/logic-snapshot.js', 'lib/logic-interact.js', 'lib/logic.js', 'sw/state.js', 'sw/cdp.js', 'sw/commands.js']
     .map((rel) => fs.readFileSync(path.join(extDir, rel), 'utf8'))
     .join('\n;\n');
   let sendIndex = 0;
