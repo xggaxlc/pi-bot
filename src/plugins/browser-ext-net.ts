@@ -1,8 +1,9 @@
 /**
  * 浏览器扩展「抓请求」三个只读工具：列表 / 详情 / 导出 HAR。
  *
- * 数据由扩展侧常驻的调试会话采集（`sw/net.js`），平台这边只做参数校验、格式化与落盘；
- * 脱敏在扩展侧入库时完成，这里不再二次处理。页面回来的内容一律经 `wrapExternal` 包裹。
+ * 数据由扩展侧常驻的调试会话采集（`sw/net.js`），平台这边只做参数校验、格式化与落盘。
+ * 头在扩展侧**按原样缓冲、输出时才按开关打码**（`lib/net-logic.js` 的 `outputHeaders`），这里不再二次处理；
+ * 页面回来的内容一律经 `wrapExternal` 包裹。
  */
 import { defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';

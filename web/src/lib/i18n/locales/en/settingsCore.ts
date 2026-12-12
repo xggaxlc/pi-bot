@@ -264,7 +264,7 @@ export const enSettingsCore = {
   'settings.browser.cleanupFailed': 'Failed to clean up disconnected records',
   'settings.browser.capabilityTitle': 'Browser capabilities',
   'settings.browser.capabilityDesc':
-    'All off by default. These switches decide what the bot can obtain, not what it can click on the page; changes apply immediately, so there is no Save button.',
+    'Off by default. While off, only standard sensitive header values are hidden (URLs, query strings, request and response bodies stay plaintext). Revealed values also enter the conversation record and are sent to the model provider in later turns. Changes apply immediately, so there is no Save button.',
   'settings.browser.capabilityOn': 'On',
   'settings.browser.capabilityOff': 'Off',
   'settings.browser.capabilityError': 'Could not save the switch ({error})',

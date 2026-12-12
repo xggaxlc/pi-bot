@@ -103,7 +103,7 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 - `browser_screenshot` 默认只截当前可视区域；`fullPage: true` 按页面内容尺寸截整页（`Page.getLayoutMetrics` +
   `captureBeyondViewport`），任一边超过 4000px 会整体等比缩小并在回执里写明「已缩放」与原尺寸，图片像素尺寸
   从 PNG 的 IHDR 回读，不靠参数猜。
-- `browser_emulate` 把**本对话的工作标签页**模拟成手机/桌面尺寸（只读，不审批）：`device` 预设
+- `browser_emulate` 把**本对话的工作标签页**模拟成手机/桌面尺寸（按写操作标注，但**不弹审批**）：`device` 预设
   `iphone-14`（390×844 dpr3 触摸）/`ipad`（768×1024 dpr2 触摸）/`desktop-1280`/`desktop-1920`，
   也可以直接给 `width`/`height`（200–4000 CSS px）+ `deviceScaleFactor`（1–3）/`mobile`/`orientation`，
   `userAgent` 会连带补 `userAgentMetadata`（platform/mobile 跟着 UA 走，不让 Client Hints 与 UA 打架）。
@@ -119,19 +119,19 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 
 工具按三档标注，描述里带 `〔只读〕`/`〔写操作〕`/`〔高危〕` 前缀：
 
-- **只读**：`browser_snapshot`、`browser_find`、`browser_read`、`browser_screenshot`、`browser_wait`、
+- **只读**：`browser_snapshot`、`browser_find`、`browser_read`、`browser_scroll`、`browser_screenshot`、`browser_wait`、
   `browser_network`、`browser_network_detail`、`browser_har`。不改页面、不改请求，直接执行、不弹审批。
 - **写操作**：`browser_click`、`browser_fill`、`browser_select`、`browser_act`、`browser_navigate`、
   `browser_upload`、`browser_close`、`browser_emulate`。会改变页面（或浏览器）状态，审批**完全交给平台既有的
-  写入审批**（`extension.tool.write` 安全预设）：能力层不另加提示行、不改审批语义（`browser_emulate` 只改渲染、
-  不动页面数据，不弹审批）。
+  写入审批**（`extension.tool.write` 安全预设）：能力层不另加提示行、不改审批语义。`browser_emulate` 按写操作
+  标注但不弹审批（只改渲染、不动页面数据）。
 - **高危**：这一档留给「用登录态做有副作用的事」；当前没有注册任何高危工具。
 
 敏感信息只有**一个**开关：设置 → 浏览器 → 「显示完整敏感信息」（`browser.revealSensitive`），默认关闭。
 
 - **关闭时（默认）**：`Authorization` / `Cookie` / `Set-Cookie` / `X-Api-Key` / `Proxy-Authorization` 等**标准敏感头**的
   值，在列表、详情、HAR 里一律是 `[已隐藏]`。URL 原样保留（不按参数名猜着打码，也不再截断 URL）。
-  Bot 只能看到请求结构（几条 Cookie、哪些头），不能据此发出同样的请求。
+  URL 与 query、请求体、响应体**仍是明文**（这里只打码标准敏感头，不做靠猜的过滤）。
 - **打开时**：这些值原样返回，进入抓包结果与对话记录；Bot 可以据此在它自己那台机器上用 curl / node / python
   复现、修改并重发这些请求 —— 等同于把当前站点的登录态交给它。导出的 HAR 文件里同样是明文，落盘结果会附一行
   「本文件包含明文凭据，请勿分享」。

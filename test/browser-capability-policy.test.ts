@@ -99,8 +99,12 @@ test('只有一个浏览器开关：browser.revealSensitive 默认关闭、全�
   const capability = BROWSER_CAPABILITIES[0]!;
   assert.equal(capability.setting, 'browser.revealSensitive');
   const lines = capability.lines.join('\n');
-  for (const must of ['登录态', '重发', '无法撤回', '用完立刻关掉', '[已隐藏]']) {
+  for (const must of ['登录态', '重发', '无法撤回', '用完立刻关掉', '标准敏感头', 'URL 与 query、请求体、响应体仍是明文', '模型服务商']) {
     assert.ok(lines.includes(must), `开关说明里少了「${must}」：${lines}`);
+  }
+  // 反向断言：不能承诺「关掉就发不出请求」—— 只打码标准敏感头，URL/query/body 仍明文。
+  for (const banned of ['只能看到请求结构', '不能据此发请求', '不能据此', '只能看到结构']) {
+    assert.equal(lines.includes(banned), false, `开关说明里不要出现假承诺「${banned}」：${lines}`);
   }
 });
 
@@ -147,7 +151,7 @@ test('开关关闭（默认）：列表与详情带「已隐藏」口径行，�
   const listPlugin = buildPlugin(HIDDEN_NETWORK_RESULT, calls);
   const listText = textOf(await toolOf(listPlugin, 'browser_network').execute({}, api, {} as never));
   assert.equal(calls[0]!.params.revealSensitive, false, '关闭时下行参数必须是 false');
-  assert.match(listText, /敏感信息：已隐藏/, '结果里要有一行当前口径');
+  assert.match(listText, /敏感信息：标准敏感头已隐藏/, '结果里要有一行当前口径');
   assert.match(listText, /设置 → 浏览器/);
 
   const detailPlugin = buildPlugin(
@@ -171,7 +175,7 @@ test('开关关闭（默认）：列表与详情带「已隐藏」口径行，�
   const detailText = textOf(await toolOf(detailPlugin, 'browser_network_detail').execute({ seq: 1 }, api, {} as never));
   assert.equal(calls[1]!.params.revealSensitive, false);
   assert.equal((detailText.match(/set-cookie: \[已隐藏\]/g) ?? []).length, 2, '多条 Set-Cookie 各占一行、值都打码');
-  assert.match(detailText, /敏感信息：已隐藏/);
+  assert.match(detailText, /敏感信息：标准敏感头已隐藏/);
 });
 
 test('开关打开：下行参数是 true，结果明说「明文」，HAR 落盘带「请勿分享」', async () => {
@@ -361,8 +365,13 @@ test('关闭状态：列表 / 详情 / HAR 三份导出内容里都搜不到测�
 test('HAR 明文提示与口径行：开关开/关各一份固定文案，文案里说清后果', () => {
   assert.match(BROWSER_SENSITIVE_NOTICE.hidden, /已隐藏/);
   assert.match(BROWSER_SENSITIVE_NOTICE.hidden, /设置 → 浏览器/);
+  assert.match(BROWSER_SENSITIVE_NOTICE.hidden, /URL 与 query、请求体、响应体仍是明文/);
   assert.match(BROWSER_SENSITIVE_NOTICE.shown, /明文/);
+  assert.match(BROWSER_SENSITIVE_NOTICE.shown, /模型服务商/);
   assert.match(BROWSER_SENSITIVE_NOTICE.shown, /无法撤回/);
+  for (const text of [BROWSER_SENSITIVE_NOTICE.hidden, BROWSER_SENSITIVE_NOTICE.shown]) {
+    assert.equal(/只能看到请求结构|不能据此/.test(text), false, `口径行不要出现假承诺：${text}`);
+  }
   assert.match(BROWSER_HAR_PLAINTEXT_WARNING, /明文凭据/);
   assert.match(BROWSER_HAR_PLAINTEXT_WARNING, /请勿分享/);
 });
@@ -395,4 +404,12 @@ test('设置页：读不到设置按关闭显示；只发被点的那一个键',
   assert.deepEqual(webCapability.browserCapabilityPatch('browser.revealSensitive', true), {
     values: { 'browser.revealSensitive': true },
   });
+});
+
+test('命令层不自己判开关：sw/net.js 只调 outputHeaders，不再写 reveal ? … : …', () => {
+  const source = fs.readFileSync(path.join(repoRoot, 'tools/browser-extension/sw/net.js'), 'utf8');
+  assert.match(source, /NETL\.outputHeaders\(entry\.requestHeaders, reveal\)/, '请求头要走纯函数');
+  assert.match(source, /NETL\.outputHeaders\(entry\.responseHeaders, reveal\)/, '响应头要走纯函数');
+  assert.equal(source.includes('NETL.maskHeaderRows'), false, '命令层不该自己决定打不打码');
+  assert.equal(/reveal\s*\?\s*entry\.requestHeaders/.test(source), false, '不要再用三元表达式自己判开关');
 });

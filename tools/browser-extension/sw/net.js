@@ -253,8 +253,8 @@ async function cmdNetworkDetail(params) {
     framesSent: entry.framesSent || 0,
     framesReceived: entry.framesReceived || 0,
     revealSensitive: reveal,
-    requestHeaders: reveal ? entry.requestHeaders || [] : NETL.maskHeaderRows(entry.requestHeaders),
-    responseHeaders: reveal ? entry.responseHeaders || [] : NETL.maskHeaderRows(entry.responseHeaders),
+    requestHeaders: NETL.outputHeaders(entry.requestHeaders, reveal),
+    responseHeaders: NETL.outputHeaders(entry.responseHeaders, reveal),
     timing: {
       queued: typeof timing.queued === 'number' ? timing.queued : null,
       dns: typeof timing.dns === 'number' ? timing.dns : null,

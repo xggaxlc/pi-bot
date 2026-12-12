@@ -265,7 +265,7 @@ export const zhHantSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'settings.browser.cleanupHint': '將撤銷所有未連線的瀏覽器記錄；已連線的瀏覽器不受影響。',
   'settings.browser.cleanupFailed': '清理未連線記錄失敗',
   'settings.browser.capabilityTitle': '瀏覽器能力',
-  'settings.browser.capabilityDesc': '預設全部關閉。開關決定 Bot 能拿到什麼，不是頁面上能點什麼；改完立刻生效，沒有「儲存」按鈕。',
+  'settings.browser.capabilityDesc': '預設關閉。關著時只隱藏標準敏感頭的值（URL、query、請求體、回應體仍是明文）；開啟後這些值會進入對話記錄，後續回合隨對話送給模型服務商；改完立刻生效，沒有「儲存」按鈕。',
   'settings.browser.capabilityOn': '已開啟',
   'settings.browser.capabilityOff': '已關閉',
   'settings.browser.capabilityError': '開關沒能儲存（{error}）',

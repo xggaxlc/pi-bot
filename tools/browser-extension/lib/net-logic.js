@@ -130,6 +130,19 @@
     return headerRows(Array.isArray(rows) ? rows : [], true);
   }
 
+  /**
+   * 详情里该输出什么头：**唯一判定点**。
+   *
+   * `reveal` 是平台开关（`browser.revealSensitive`）下发的值：
+   *   - `true`：原样输出（明文，平台会在结果里提示后果）；
+   *   - 其余（含未传 / 脏值）：标准敏感头的值打码，其余头原样。
+   *
+   * `sw/net.js` 只调用这个函数，不自己判开关 —— 判定逻辑留在可单测的纯函数里。
+   */
+  function outputHeaders(rows, reveal) {
+    return reveal === true ? rawHeaders(rows) : maskHeaderRows(rows);
+  }
+
   /** URL 的 query 拆成 HAR 的 queryString 形态；值**原样**（不猜参数名、不改写）。 */
   function parseQueryString(rawUrl) {
     const text = String(rawUrl == null ? '' : rawUrl);
@@ -672,6 +685,7 @@
     redactHeaders,
     rawHeaders,
     maskHeaderRows,
+    outputHeaders,
     parseQueryString,
     parseStatusSpec,
     matchFilter,

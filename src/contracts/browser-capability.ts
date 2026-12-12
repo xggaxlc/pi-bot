@@ -46,7 +46,7 @@ export const BROWSER_TOOL_RISK: Readonly<Record<string, BrowserRiskTier>> = {
   browser_network: 'read',
   browser_network_detail: 'read',
   browser_har: 'read',
-  // 写操作：会改变页面状态，走既有审批（`extension.tool.write`）
+  // 写操作：会改变页面状态；除设备模拟（browser_emulate）外都走既有审批（`extension.tool.write`）
   browser_click: 'write',
   browser_fill: 'write',
   browser_select: 'write',
@@ -93,9 +93,9 @@ export const BROWSER_CAPABILITIES: readonly BrowserCapabilitySpec[] = [
     setting: 'browser.revealSensitive',
     label: '显示完整敏感信息',
     lines: [
-      '打开后：Cookie、Authorization 等会以明文出现在抓包结果和对话记录里；Bot 可以据此在它自己那台机器上用命令行复现、修改并重发这些请求（等同于把当前站点的登录态交给它）。',
-      '关闭时（默认）：这些值统一显示为 [已隐藏]，Bot 只能看到请求结构，不能据此发请求。',
-      '切换只影响之后的抓包；已经进入对话记录的值无法撤回。建议用完立刻关掉。',
+      '打开后：标准敏感头（Authorization / Cookie / Set-Cookie 等）的值以明文出现在抓包结果与对话记录里，后续回合会连同对话一起发给所使用的模型服务商；Bot 可以据此在它自己那台机器上用命令行复现、修改并重发这些请求（等同于把当前站点的登录态交给它）。',
+      '关闭时（默认）：只隐藏标准敏感头（Authorization / Cookie / Set-Cookie 等）的值；URL 与 query、请求体、响应体仍是明文。',
+      '切换只影响之后的抓包：已经进入对话记录的值无法撤回，已经导出的 HAR 不会因为事后关掉开关而被改写。建议用完立刻关掉。',
     ],
   },
 ];
@@ -113,9 +113,10 @@ export function browserCapabilitySpec(id: BrowserCapabilityId): BrowserCapabilit
  * 无论开关开还是关，Cookie 库（`Network.getAllCookies` / `Storage.getCookies`）都不读 —— 开关不放宽这一条。
  */
 export const BROWSER_SENSITIVE_NOTICE: Readonly<{ hidden: string; shown: string }> = {
-  hidden: '敏感信息：已隐藏（Cookie、Authorization 等显示为 [已隐藏]，Bot 只能看到请求结构；可在 设置 → 浏览器 打开完整显示）',
+  hidden:
+    '敏感信息：标准敏感头已隐藏（Authorization / Cookie / Set-Cookie 等显示为 [已隐藏]）；URL 与 query、请求体、响应体仍是明文。可在 设置 → 浏览器 打开完整显示',
   shown:
-    '敏感信息：明文（Bot 可以据此在自己机器上重发请求；已进入对话记录的值无法撤回，建议用完立刻在 设置 → 浏览器 关闭）',
+    '敏感信息：明文（标准敏感头也不再隐藏；后续回合会连同对话发给模型服务商，已进入对话记录的值无法撤回，建议用完立刻在 设置 → 浏览器 关闭）',
 };
 
 /** 抓包口径提示行（`reveal` = 开关打开时）。 */

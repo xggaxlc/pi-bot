@@ -62,6 +62,7 @@ const N = (globalThis as unknown as { BrowserExtNet: unknown }).BrowserExtNet as
   validateFilter: (filter: Filter | null) => string | null;
   rawHeaders: (headers: unknown) => Array<{ name: string; value: string }>;
   maskHeaderRows: (rows: unknown) => Array<{ name: string; value: string }>;
+  outputHeaders: (rows: unknown, reveal?: boolean) => Array<{ name: string; value: string }>;
   buildHar: (entries: Entry[], options: { version?: string; pageUrl?: string; revealSensitive?: boolean }) => Har;
 };
 
@@ -206,6 +207,39 @@ test('net r19: 敏感头一律脱敏，头名与顺序（含多条 Set-Cookie）
     { name: 'set-cookie', value: '[已隐藏]' },
     { name: 'set-cookie', value: '[已隐藏]' },
   ]);
+});
+
+test('net r19: outputHeaders 是唯一判定点 —— 关着打码、打开明文，多条与大小写都各自处理', () => {
+  const value = 'TESTONLY';
+  const rows = [
+    { name: 'Content-Type', value: 'application/json' },
+    { name: 'Authorization', value: `Bearer ${value}` },
+    { name: 'set-cookie', value: `a=${value}; Path=/` },
+    { name: 'Set-Cookie', value: `b=${value}; Path=/` },
+    { name: 'COOKIE', value: `c=${value}` },
+    { name: 'x-api-key', value: value },
+  ];
+
+  // 关着（默认）：标准敏感头的值打码，其余原样；同名多值逐条处理
+  const off = N.outputHeaders(rows, false);
+  assert.deepEqual(
+    off.map((row) => [row.name, row.value]),
+    [
+      ['Content-Type', 'application/json'],
+      ['Authorization', N.NET_REDACTED],
+      ['set-cookie', N.NET_REDACTED],
+      ['Set-Cookie', N.NET_REDACTED],
+      ['COOKIE', N.NET_REDACTED],
+      ['x-api-key', N.NET_REDACTED],
+    ],
+  );
+  // 脏值 / 未传一律按关闭处理（fail closed）
+  assert.deepEqual(N.outputHeaders(rows).map((row) => row.value), off.map((row) => row.value));
+  assert.deepEqual(N.outputHeaders(rows, 'yes' as unknown as boolean).map((row) => row.value), off.map((row) => row.value));
+
+  // 打开：全部原样（含多条 Set-Cookie 与大小写混合的头名）
+  const on = N.outputHeaders(rows, true);
+  assert.deepEqual(on.map((row) => [row.name, row.value]), rows.map((row) => [row.name, row.value]));
 });
 
 test('net r19: URL 原样保留，不猜参数名打码（靠猜的假防护不做）', () => {

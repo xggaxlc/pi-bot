@@ -55,11 +55,11 @@
 - browser_find：按 text/role/label/placeholder/testid 语义查找页面元素并返回 uid，供 click/fill/select 使用
 - browser_read/browser_scroll/browser_screenshot：读页面文本 / 滚动 / 截图（screenshot 加 fullPage 截整页，超高自动等比缩小）
 - browser_wait：等页面就绪（加载完成/网络空闲/DOM 稳定/元素可用），超时报当前状态
-- browser_network/browser_network_detail/browser_har：看网络请求列表 / 单个请求详情（含响应体）/ 导出 HAR；首次调用自动开始记录；Cookie、Authorization 等敏感值默认显示 [已隐藏]（Bot 只能看到结构，不能据此重发请求）
+- browser_network/browser_network_detail/browser_har：看网络请求列表 / 单个请求详情（含响应体）/ 导出 HAR；首次调用自动开始记录；标准敏感头（Authorization / Cookie / Set-Cookie 等）默认显示 [已隐藏]，URL 与 query、请求体、响应体仍是明文
 ## 浏览器操作（写操作）
 - browser_click/browser_fill/browser_select/browser_navigate/browser_upload/browser_close：点击 / 填写 / 选下拉项 / 导航 / 塞文件进文件控件 / 关工作页；会改变页面状态，走平台既有的写入审批
 - browser_act：按顺序批量 1–20 步，整批一次审批、逐步回执；失败默认停在第 N 步
-- browser_emulate：把工作标签页模拟成手机/桌面尺寸（视口、DPR、触摸、UA），reset 恢复；只改渲染、不动页面数据
+- browser_emulate：把工作标签页模拟成手机/桌面尺寸（视口、DPR、触摸、UA），reset 恢复；只改渲染、不动页面数据，不弹审批
 ## 外部智能体
 - acp_list/acp_run：查看已接入的外部 ACP 智能体并委派完整任务执行
 ## 工具发现
