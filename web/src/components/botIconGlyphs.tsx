@@ -62,13 +62,12 @@ export const BotGlyph = createBotGlyph('BotGlyph', (op) => (
   </>
 ));
 
-/** 02. 研发编程 — 利落尖括号与内衬代码卡面 */
+/** 02. 研发编程 — 利落尖括号与斜杠（无底框） */
 export const CodeGlyph = createBotGlyph('CodeGlyph', (op) => (
   <>
-    <rect x="3" y="4.75" width="18" height="14.5" rx="2.5" fill="currentColor" fillOpacity={op} stroke="none" />
-    <path d="M8.5 8.5 4.75 12l3.75 3.5" />
-    <path d="M15.5 8.5 19.25 12l-3.75 3.5" />
-    <path d="m13.25 7.25-2.5 9.5" />
+    <path d="M8 8.25 4 12l4 3.75" />
+    <path d="M16 8.25 20 12l-4 3.75" />
+    <path d="m13.5 6.75-3 10.5" fill="currentColor" fillOpacity={op} />
   </>
 ));
 
