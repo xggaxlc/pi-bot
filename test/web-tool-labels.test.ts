@@ -18,6 +18,7 @@ process.env.HOME = home;
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 const { platform } = await import('../src/server.js');
+const { BROWSER_EXT_DECLARED_TOOL_NAMES } = await import('../src/plugins/browser-ext.js');
 const { TOOL_LABELS, getToolLabel } = await importWeb<{
   TOOL_LABELS: Readonly<Record<string, string>>;
   getToolLabel: (name?: string, args?: Record<string, unknown>) => string;
@@ -53,11 +54,28 @@ test('注册表里每个工具都有中文标签，标签表里没有已经不�
   assert.ok(tools.length > 30, `注册表看起来没读到（只有 ${tools.length} 个工具）`);
   const missing = tools.filter((name) => !Object.prototype.hasOwnProperty.call(TOOL_LABELS, name));
   assert.deepEqual(missing, [], `这些工具在界面上没有中文标签（web/src/lib/processGroup.ts 的 TOOL_LABELS）：${missing.join(', ')}`);
-  const stale = Object.keys(TOOL_LABELS).filter((name) => !tools.includes(name) && !ALIASES.has(name));
-  assert.deepEqual(stale, [], `标签表里有注册表已经没有的工具：${stale.join(', ')}`);
+  // 孤儿标签的判据是「静态声明清单」不是运行时注册表：被开关关掉、本次未注册的工具（如 browser_eval）
+  // 仍然是真实工具、标签必须保留。用注册表判会逼人删标签或把工具无条件注册，两条都错。
+  const declared = new Set<string>([...tools, ...BROWSER_EXT_DECLARED_TOOL_NAMES]);
+  const stale = Object.keys(TOOL_LABELS).filter((name) => !declared.has(name) && !ALIASES.has(name));
+  assert.deepEqual(stale, [], `标签表里有静态声明清单也没有的工具：${stale.join(', ')}`);
+  // 静态声明里的每个工具都必须有标签——包括开关关掉、这次没注册的（标签是静态的，不随开关消失）。
+  const missingDeclared = BROWSER_EXT_DECLARED_TOOL_NAMES.filter((name) => !Object.prototype.hasOwnProperty.call(TOOL_LABELS, name));
+  assert.deepEqual(missingDeclared, [], `静态声明的工具在界面上没有中文标签：${missingDeclared.join(', ')}`);
   for (const [name, label] of Object.entries(TOOL_LABELS)) {
     assert.doesNotMatch(label, /[a-z]+_[a-z]+/, `${name} 的标签不该再带工具原名：${label}`);
   }
+});
+
+test('开关关闭时：browser_eval 未注册但标签仍在，孤儿检查按静态声明清单通过', () => {
+  // 本测试的平台用临时数据目录启动，browser.allowEval 默认关闭。
+  const tools = registeredTools();
+  assert.equal(tools.includes('browser_eval'), false, '开关默认关闭时 browser_eval 不应进注册表');
+  assert.ok(BROWSER_EXT_DECLARED_TOOL_NAMES.includes('browser_eval'), '静态声明清单必须包含被开关关掉的 browser_eval');
+  assert.equal(TOOL_LABELS['browser_eval'], '在页面内执行脚本');
+  const declared = new Set<string>([...tools, ...BROWSER_EXT_DECLARED_TOOL_NAMES]);
+  const stale = Object.keys(TOOL_LABELS).filter((name) => !declared.has(name) && !ALIASES.has(name));
+  assert.deepEqual(stale, [], `开关关闭时不应有孤儿标签：${stale.join(', ')}`);
 });
 
 test('不认识的工具不露原名：MCP 工具叫「外部工具调用」，其余叫「工具调用」', () => {

@@ -263,8 +263,7 @@ export const enSettingsCore = {
   'settings.browser.cleanupHint': 'Revokes every disconnected browser record. Connected browsers are unaffected.',
   'settings.browser.cleanupFailed': 'Failed to clean up disconnected records',
   'settings.browser.capabilityTitle': 'Browser capabilities',
-  'settings.browser.capabilityDesc':
-    'Off by default. While off, only standard sensitive header values are hidden (URLs, query strings, request and response bodies stay plaintext). Revealed values also enter the conversation record and are sent to the model provider in later turns. Changes apply immediately, so there is no Save button.',
+  'settings.browser.capabilityDesc': 'All switches are off by default; what each one does once turned on is spelled out on its card.',
   'settings.browser.capabilityOn': 'On',
   'settings.browser.capabilityOff': 'Off',
   'settings.browser.capabilityError': 'Could not save the switch ({error})',

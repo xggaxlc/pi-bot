@@ -12,6 +12,7 @@ process.env.PI_BOT_DATA = dataDir;
 
 const { createApprovals } = await import('../src/runtime/approvals.js');
 const { createBrowserExtPlugin } = await import('../src/plugins/browser-ext.js');
+const { writeGlobalSettings } = await import('../src/domain/settings.js');
 const { BrowserExtRelay } = await import('../src/runtime/browser-ext-relay.js');
 const { prepareBrowserUploadFile, mimeTypeForUploadFile, BROWSER_UPLOAD_MAX_BYTES } = await import(
   '../src/runtime/browser-ext-upload.js'
@@ -60,6 +61,11 @@ test('approval classification: click/fill/select/navigate/upload/close -> extens
     if (tool === 'browser_upload') assert.match(cap.reason, /上传 b-report\.pdf/);
     if (tool === 'browser_close') assert.match(cap.reason, /标签页 42/);
   }
+  // 页面内执行脚本：第 22 轮的高危工具，审批只挂既有写入预设，reason 不另造风险文案、也不把脚本塞进 reason。
+  const evalCap = approvals.capabilityOf('browser_eval', { script: 'document.title' }, dataDir, dataDir, []);
+  assert.equal(evalCap.capability, 'extension.tool.write');
+  assert.equal(evalCap.reason, '浏览器写操作：browser_eval');
+
   const closeWithoutTab = approvals.capabilityOf('browser_close', {}, dataDir, dataDir, []);
   assert.match(closeWithoutTab.reason, /本对话工作标签页/);
   // 批量操作：审批文案要看得出这批要做什么，不能折叠成一句没信息的话。
@@ -113,7 +119,8 @@ test('plugin: without relay service, tools fail with a clear message', async () 
   assert.match(textOf(result), /浏览器扩展服务未启用/);
 });
 
-test('plugin r19: registers seventeen browser tools and browser_close uses its prompt file', () => {
+test('plugin r22: allowEval 打开时 registers eighteen browser tools (incl. browser_eval) and browser_close uses its prompt file', () => {
+  writeGlobalSettings({ 'browser.allowEval': true });
   const plugin = createBrowserExtPlugin({} as never);
   const names = plugin.tools!.map((t) => t.name).sort();
   assert.deepEqual(names, [
@@ -121,6 +128,7 @@ test('plugin r19: registers seventeen browser tools and browser_close uses its p
     'browser_click',
     'browser_close',
     'browser_emulate',
+    'browser_eval',
     'browser_fill',
     'browser_find',
     'browser_har',
@@ -138,6 +146,7 @@ test('plugin r19: registers seventeen browser tools and browser_close uses its p
   const close = plugin.tools!.find((t) => t.name === 'browser_close')!;
   assert.equal(close.description, renderPrompt('tools/browser_close'));
   assert.match(close.description, /收尾/, '提示可以收尾关闭，但不写成硬规则');
+  writeGlobalSettings({ 'browser.allowEval': false });
 });
 
 test('plugin r15: browser_close formats no-work-tab, already-closed and closed results', async () => {

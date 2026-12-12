@@ -1,9 +1,11 @@
 /**
  * 第 21 轮：浏览器能力的**通用开关**与**三档风险标注**。
  *
- * 这一轮只有**一个**开关：`browser.revealSensitive`（显示完整敏感信息），默认关闭。为什么不做「允许重放」这类
- * 第二个开关：Bot 拿到明文 Cookie / Authorization 之后，**不需要**平台提供重放工具 —— 它可以在自己那台机器上
- * 用 curl / node / python 直接构造并发出请求。所以门禁只有一条：要不要把凭据明文交出去。
+ * 开关一共两个、都默认关闭：`browser.revealSensitive`（显示完整敏感信息，第 21 轮）与
+ * `browser.allowEval`（允许在页面内执行脚本，第 22 轮）。前者为什么不做「允许重放」这类开关：
+ * Bot 拿到明文 Cookie / Authorization 之后，**不需要**平台提供重放工具 —— 它可以在自己那台机器上
+ * 用 curl / node / python 直接构造并发出请求。所以抓包那条门禁只有一条：要不要把凭据明文交出去；
+ * allowEval 是另一条线：要不要让 Bot 在页面里直接执行任意脚本（关时工具根本不注册）。
  *
  * 本文件盯四件事：
  *   1. 开关默认关闭、走既有设置机制、改完下一次调用就生效；
@@ -75,12 +77,12 @@ const api = { conversationId: 'dm:policy' } as never;
 
 // ---------------------------------------------------------------- 开关本身
 
-test('只有一个浏览器开关：browser.revealSensitive 默认关闭、全局生效、走既有设置注册表', () => {
+test('浏览器开关只有两个且都默认关闭：revealSensitive 与 allowEval 都全局生效、走既有设置注册表', () => {
   const specs = SETTINGS.filter((spec) => spec.key.startsWith('browser.'));
   assert.deepEqual(
     specs.map((spec) => spec.key),
-    ['browser.revealSensitive'],
-    '只做这一个通用开关；不要加第二个（真正的门禁是「要不要把凭据明文交出去」）',
+    ['browser.revealSensitive', 'browser.allowEval'],
+    '两个通用开关：抓包打码（revealSensitive）与页面内执行脚本注册（allowEval）；不要再加第三个',
   );
   const spec = getSpec('browser.revealSensitive')!;
   assert.equal(spec.type, 'boolean');
@@ -88,6 +90,17 @@ test('只有一个浏览器开关：browser.revealSensitive 默认关闭、全�
   assert.equal(spec.overridable, false, '实例级口径，不允许单 Bot 覆盖出「用户以为关了其实开着」的分叉');
   assert.equal(spec.group, 'browser');
   assert.equal(resolveSettings().values['browser.revealSensitive'], false);
+
+  // 第二个开关：同样默认关闭、全局 only；管的是工具注册（见 browser-ext-eval.test.ts 的注册表断言）。
+  const evalSpec = getSpec('browser.allowEval')!;
+  assert.equal(evalSpec.type, 'boolean');
+  assert.equal(evalSpec.default, false, '页面内执行脚本默认必须是关闭');
+  assert.equal(evalSpec.overridable, false, '同样全局 only，不允许单 Bot 覆盖');
+  assert.equal(evalSpec.group, 'browser');
+  assert.equal(resolveSettings().values['browser.allowEval'], false);
+  for (const must of ['不注册', '主世界', '审批', '完整脚本', '立刻关掉']) {
+    assert.ok(evalSpec.hint.includes(must), `allowEval 设置项说明里少了「${must}」：${evalSpec.hint}`);
+  }
 
   // 文案要点：说清后果、切换范围与建议，不写「开发者工具默认怎样」这种对比句。
   for (const must of ['[已隐藏]', '对话记录', '重发', '无法撤回', '用完立刻关掉']) {
@@ -105,6 +118,16 @@ test('只有一个浏览器开关：browser.revealSensitive 默认关闭、全�
   // 反向断言：不能承诺「关掉就发不出请求」—— 只打码标准敏感头，URL/query/body 仍明文。
   for (const banned of ['只能看到请求结构', '不能据此发请求', '不能据此', '只能看到结构']) {
     assert.equal(lines.includes(banned), false, `开关说明里不要出现假承诺「${banned}」：${lines}`);
+  }
+
+  // allowEval 的契约分点：说清主世界执行、页面能看到脚本、审批走既有预设、关时不注册。
+  const evalCapability = BROWSER_CAPABILITIES.find((entry) => entry.id === 'allowEval')!;
+  assert.ok(evalCapability, '契约里要有 allowEval');
+  assert.equal(evalCapability.setting, 'browser.allowEval');
+  assert.equal(evalCapability.label, '允许在页面内执行脚本');
+  const evalLines = evalCapability.lines.join('\n');
+  for (const must of ['主世界', '发出请求', '页面也能看到', '既有的写入审批', '完整脚本', '不注册', '设置 → 浏览器']) {
+    assert.ok(evalLines.includes(must), `allowEval 说明里少了「${must}」：${evalLines}`);
   }
 });
 
@@ -232,27 +255,32 @@ function fakeEnv(root: string) {
 
 // ---------------------------------------------------------------- 三档标注
 
-test('三档档位定义齐全；注册的每个浏览器工具都落在只读/写操作两档', () => {
+test('三档档位定义齐全；注册的每个浏览器工具都恰好落在一档（allowEval 打开时共 18 个）', () => {
+  writeGlobalSettings({ 'browser.allowEval': true });
   const plugin = buildPlugin({});
   const registered = (plugin.tools ?? []).map((tool) => tool.name).filter((name) => name.startsWith('browser_'));
-  assert.ok(registered.length >= 17, `注册的浏览器工具只有 ${registered.length} 个`);
+  assert.ok(registered.length >= 18, `allowEval 打开时注册的浏览器工具只有 ${registered.length} 个`);
 
   for (const name of registered) {
     assert.ok(BROWSER_TOOL_RISK[name], `${name} 没有风险档`);
   }
-  assert.deepEqual(browserToolsOfTier('dangerous'), [], '高危档只留档位定义；没实现的工具不在这里占位');
-  // 只读 / 写操作 两档都要有工具，且互不重叠
+  assert.deepEqual(browserToolsOfTier('dangerous'), ['browser_eval'], '高危档由页面内执行脚本填上');
+  // 三档都要有工具，且互不重叠（三档并集恰好等于已注册名单）
   const read = browserToolsOfTier('read');
   const write = browserToolsOfTier('write');
+  const dangerous = browserToolsOfTier('dangerous');
   assert.ok(read.length >= 8);
   assert.ok(write.length >= 8);
-  assert.deepEqual(read.filter((name) => write.includes(name)), []);
-  assert.equal(read.length + write.length, registered.length, '已注册的工具必须恰好落在只读或写操作一档');
+  assert.deepEqual(read.filter((name) => [...write, ...dangerous].includes(name)), []);
+  assert.deepEqual(write.filter((name) => dangerous.includes(name)), []);
+  assert.equal(read.length + write.length + dangerous.length, registered.length, '已注册的工具必须恰好落在一档');
+  writeGlobalSettings({ 'browser.allowEval': false });
   assert.deepEqual(Object.keys(BROWSER_RISK_LABEL), ['read', 'write', 'dangerous']);
   assert.deepEqual(BROWSER_RISK_TAG, { read: '〔只读〕', write: '〔写操作〕', dangerous: '〔高危〕' });
 });
 
 test('每个浏览器工具的描述都带风险前缀、单行、≤90 字', () => {
+  writeGlobalSettings({ 'browser.allowEval': true });
   const plugin = buildPlugin({});
   const tools = (plugin.tools ?? []).filter((tool) => tool.name.startsWith('browser_'));
   for (const tool of tools) {
@@ -263,6 +291,7 @@ test('每个浏览器工具的描述都带风险前缀、单行、≤90 字', ()
     const length = Array.from(description).length;
     assert.ok(length <= 90, `${tool.name} 的描述 ${length} 字，超过 90`);
   }
+  writeGlobalSettings({ 'browser.allowEval': false });
 });
 
 // ---------------------------------------------------------------- 静态底线
@@ -391,9 +420,11 @@ const webCapability = await importWeb<{
 
 test('设置页：读不到设置按关闭显示；只发被点的那一个键', () => {
   const empty = webCapability.browserCapabilityRows(null);
-  assert.equal(empty.length, 1);
+  assert.equal(empty.length, 2, '两个浏览器开关');
   assert.equal(empty[0]!.setting, 'browser.revealSensitive');
   assert.equal(empty[0]!.enabled, false, '默认关闭');
+  assert.equal(empty[1]!.setting, 'browser.allowEval');
+  assert.equal(empty[1]!.enabled, false, '页面内执行脚本默认关闭');
 
   const dirty = webCapability.browserCapabilityRows({ values: { 'browser.revealSensitive': 'yes' } });
   assert.equal(dirty[0]!.enabled, false, '非布尔值按关闭处理');
@@ -403,6 +434,9 @@ test('设置页：读不到设置按关闭显示；只发被点的那一个键',
 
   assert.deepEqual(webCapability.browserCapabilityPatch('browser.revealSensitive', true), {
     values: { 'browser.revealSensitive': true },
+  });
+  assert.deepEqual(webCapability.browserCapabilityPatch('browser.allowEval', true), {
+    values: { 'browser.allowEval': true },
   });
 });
 

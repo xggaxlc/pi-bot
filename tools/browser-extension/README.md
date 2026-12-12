@@ -52,7 +52,7 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 `browser_snapshot` / `browser_find` / `browser_select` / `browser_click` / `browser_fill` /
 `browser_upload` / `browser_read` / `browser_scroll` / `browser_navigate` / `browser_close` /
 `browser_screenshot` / `browser_wait` / `browser_act` / `browser_network` / `browser_network_detail` /
-`browser_har` / `browser_emulate`（先 `tool_search` 再调）。
+`browser_har` / `browser_emulate` / `browser_eval`（`browser_eval` 仅当设置里打开「允许在页面内执行脚本」时才会注册；先 `tool_search` 再调）。
 
 - 快照返回元素 uid 列表（tag/role、名称、type、是否禁用、是否在视口内，文件控件标 `[文件控件]`）、标签页列表与
   最近控制台报错。uid 一次给整页可交互元素编好（不受列表分页影响），但只在当次快照内有效：
@@ -116,6 +116,13 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
   已知 Chrome 行为：`reset` 清掉 override 后，**后台标签页不会立刻重排**（页面 JS 里还是旧尺寸，截图也还是旧视口），
   要等这个标签页被切到前台才按真实窗口重排；回执在这种情况下会如实标注 `probePending`（「等切到前台才重排」），
   不当成已恢复。要马上看到真实尺寸就先切到那个标签页。
+- `browser_eval` 在页面**主世界**执行一段 JavaScript（CDP `Runtime.evaluate`，`awaitPromise` + `returnByValue`），
+  页面能看到脚本本身；脚本能读页面数据、改页面，也能以页面身份发出请求。没有长度上限，也不走页面
+  CSP/`new Function` 那条路（那会被 CSP 拦）。返回值按 JSON 回传：`undefined` 回「(无返回值)」，
+  不可序列化（如 DOM 节点、函数）会说明类型与原因，抛错回 `eval_error` 并带错误信息；返回值太长时
+  截断到 20000 字符并报总长度。Promise 结果会被 await。开关 `browser.allowEval` 默认关闭：关时工具不注册，
+  已载入工具的会话再次调用会被拒并提示去 设置 → 浏览器 打开开关。审批与其它写操作同一套
+  （`extension.tool.write` 预设：开放不弹、标准弹出、严格拒绝），审批卡完整展示脚本且可滚动。
 
 ## 能力分级与敏感信息口径
 
@@ -127,9 +134,11 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
   `browser_upload`、`browser_close`、`browser_emulate`。会改变页面（或浏览器）状态，审批**完全交给平台既有的
   写入审批**（`extension.tool.write` 安全预设）：能力层不另加提示行、不改审批语义。`browser_emulate` 按写操作
   标注但不弹审批（只改渲染、不动页面数据）。
-- **高危**：这一档留给「用登录态做有副作用的事」；当前没有注册任何高危工具。
+- **高危**：`browser_eval`。在页面主世界执行任意脚本（能读页面数据、改页面、以页面身份发请求），
+  开关默认关闭、关时不注册；打开后审批与写操作同一套（`extension.tool.write` 预设），审批卡完整展示脚本。
 
 敏感信息只有**一个**开关：设置 → 浏览器 → 「显示完整敏感信息」（`browser.revealSensitive`），默认关闭。
+页面内执行脚本另有自己的开关「允许在页面内执行脚本」（`browser.allowEval`），默认关闭，见上。
 
 - **关闭时（默认）**：`Authorization` / `Cookie` / `Set-Cookie` / `X-Api-Key` / `Proxy-Authorization` 等**标准敏感头**的
   值，在列表、详情、HAR 里一律是 `[已隐藏]`。URL 原样保留（不按参数名猜着打码，也不再截断 URL）。

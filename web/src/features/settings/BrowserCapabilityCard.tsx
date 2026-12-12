@@ -9,9 +9,9 @@ import { browserCapabilityPatch, browserCapabilityRows } from './browserCapabili
 /**
  * 设置 → 浏览器：能力开关（第 21 轮）。
  *
- * 只有一个开关「显示完整敏感信息」，默认关闭。为什么只有一个：
- * Bot 拿到明文 Cookie / Authorization 之后，**不需要**在页面里发请求 —— 它可以在自己那台机器上用
- * curl / node / python 直接构造并发出请求。所以门禁不在「有没有重放工具」，而在「要不要把凭据明文交出去」。
+ * 两组开关都默认关闭：「显示完整敏感信息」管抓包里要不要打码标准敏感头（真正的发请求门禁在这里——
+ * Bot 拿到明文后可以在自己机器上用 curl / node / python 直接重发请求）；「允许在页面内执行脚本」管
+ * browser_eval 工具要不要注册（关时不在注册表里，执行层还会拒残留调用）。
  *
  * 读完写口径：`GET /api/settings` 拿值，`PUT /api/settings` 只发被点的那一个键；改完立刻生效（工具在每次
  * 调用时现读设置），所以这一页没有「保存」按钮。

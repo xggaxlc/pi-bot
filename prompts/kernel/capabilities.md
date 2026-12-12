@@ -60,6 +60,8 @@
 - browser_click/browser_fill/browser_select/browser_navigate/browser_upload/browser_close：点击 / 填写 / 选下拉项 / 导航 / 塞文件进文件控件 / 关工作页；会改变页面状态，走平台既有的写入审批
 - browser_act：按顺序批量 1–20 步，整批一次审批、逐步回执；失败默认停在第 N 步
 - browser_emulate：把工作标签页模拟成手机/桌面尺寸（视口、DPR、触摸、UA），reset 恢复；只改渲染、不动页面数据，不弹审批
+## 浏览器操作（高危）
+- browser_eval：在页面主世界执行脚本（可读页面数据、改页面、发请求），开关默认关、走既有写入审批
 ## 外部智能体
 - acp_list/acp_run：查看已接入的外部 ACP 智能体并委派完整任务执行
 ## 工具发现

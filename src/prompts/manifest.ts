@@ -162,6 +162,7 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/browser_network_detail',
   'tools/browser_har',
   'tools/browser_emulate',
+  'tools/browser_eval',
   // 外部智能体后台任务的完成通知（按 kind 区分文案）
   'events/bg-acp-job-done',
   // 外部 Webhook 收件箱批量投递提示

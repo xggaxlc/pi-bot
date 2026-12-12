@@ -21,14 +21,44 @@ import {
 import { assetIdParam, callBrowser, tabIdParam } from './browser-ext-kit.js';
 import { createBrowserExtNetworkTools } from './browser-ext-net.js';
 import { createBrowserExtEmulateTool } from './browser-ext-emulate.js';
+import { createBrowserExtEvalTool } from './browser-ext-eval.js';
+import { isBrowserEvalEnabled } from '../domain/browser-capability.js';
 
 /**
- * 浏览器扩展工具：Bot 的一次调用 = 给扩展下发一条单步命令（snapshot/click/fill/upload/read/scroll/navigate/screenshot/close/wait/act/network/networkDetail/har）。
+ * 浏览器扩展工具：Bot 的一次调用 = 给扩展下发一条单步命令（snapshot/click/fill/upload/read/scroll/navigate/screenshot/close/wait/act/network/networkDetail/har；eval 受开关控制，见下）。
  * 没有批量原语——Bot 自己凭一次快照的 uid 组合单步。写操作（click/fill/navigate/upload/close）的审批不在这里拦，
  * 走平台既有 `beforeTool` 审批链（见 `approvals.ts` 的分类）；只读类直接执行。
  *
  * 页面回来的文本一律经 `wrapExternal` 包裹后进上下文，且结果只回摘要/片段，不回整页。
  */
+/**
+ * 这个插件声明的全部浏览器工具名（静态清单，含被开关关掉、本次未注册的 browser_eval）。
+ *
+ * 为什么需要它：工具注册是启动时快照，开关关着时 browser_eval 不在注册表里，但它仍是真实工具——
+ * 界面标签表（web TOOL_LABELS）是静态的，标签不随开关消失。标签测试若拿运行时注册表做孤儿判据，
+ * 开关一关就误报孤儿标签，逼人删标签或把工具无条件注册，两条都错。所以孤儿检查以本清单为准；
+ * 同时开态注册表必须与本清单恰好一致（由 test/browser-ext-eval.test.ts 钉住，防清单漂移）。
+ */
+export const BROWSER_EXT_DECLARED_TOOL_NAMES: readonly string[] = [
+  'browser_snapshot',
+  'browser_find',
+  'browser_select',
+  'browser_click',
+  'browser_fill',
+  'browser_upload',
+  'browser_wait',
+  'browser_act',
+  'browser_read',
+  'browser_scroll',
+  'browser_navigate',
+  'browser_close',
+  'browser_screenshot',
+  'browser_network',
+  'browser_network_detail',
+  'browser_har',
+  'browser_emulate',
+  'browser_eval',
+];
 
 export function createBrowserExtPlugin(services: PluginServices) {
   const snapshotTool = defineTool({
@@ -536,6 +566,8 @@ export function createBrowserExtPlugin(services: PluginServices) {
       screenshotTool,
       ...createBrowserExtNetworkTools(services),
       createBrowserExtEmulateTool(services),
+      // 页面内执行脚本：开关关时不注册（注册表里就不存在这个工具）；开着时执行层还会再复检一次，拒残留调用。
+      ...(isBrowserEvalEnabled() ? [createBrowserExtEvalTool(services)] : []),
     ],
   });
 }

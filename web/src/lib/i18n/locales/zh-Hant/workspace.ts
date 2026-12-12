@@ -52,6 +52,7 @@ export const zhHantWorkspace = {
   'ws.approval.permLabel': "權限類別: ",
   'ws.approval.dangerous': "危險呼叫",
   'ws.approval.paramsDetail': "詳細參數",
+  'ws.approval.scriptLabel': "頁面內執行的腳本: ",
   'ws.approval.allowing': "允許中…",
   'ws.approval.allow': "允許",
   'ws.approval.setting': "設定中…",

@@ -43,6 +43,7 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   browser_network_detail: '查看请求详情',
   browser_har: '导出 HAR',
   browser_emulate: '模拟设备尺寸',
+  browser_eval: '在页面内执行脚本',
   // 记忆与历史
   memory: '读写记忆',
   memory_files: '读写记忆文件',
