@@ -1,10 +1,11 @@
 import { AgentDoc, type Conversation, type ConversationId, type Cursor, type TaskId, type Tx } from '@earendil-works/pi-durable';
-import type { BotConfig, ModelRef, ThinkingLevel } from '../../domain/types.js';
+import type { BoardTask, BotConfig, ModelRef, ThinkingLevel } from '../../domain/types.js';
 import { AppThread, AppTodos } from '../../domain/docs.js';
 import type { ThreadDoc } from '../../domain/docs.js';
 import { conversationIdOf, conversationKey } from '../../domain/conversation-id.js';
 import { countsAsUnread } from '../live-view.js';
 import type { DmActivity } from '../events.js';
+import type { QueuedInput } from '../conversation-queue.js';
 import { threadIndexRows } from '../../db/thread-index.js';
 import type { ThreadSummary } from '../threads.js';
 import type { TodoItemView } from '../../contracts/thread.js';
@@ -206,6 +207,20 @@ export async function resetThread(this: ConversationServiceInternal, conversatio
   const cid = conversationIdOf(conversationId);
   const conversation = await this.deps.harness().conversation(cid, ctx);
   if (!conversation) throw new Error(`会话不存在: ${conversationId}`);
+  // 正跑着开新话题必须先停、再清：否则排队的 reset 要等这一轮结束才落，这一轮的 tool_search
+  // 返回后 endToolRound 会先 addTools 把延迟工具写回、再应用 reset，清掉的 add 会被写回来。
+  // abort 路径不走 addTools（只补 aborted 结果并 endRun），停掉后会话立刻空闲，reset 本身也能立刻落上。
+  // 压缩不走这里，所以同一任务压缩后故意保留的已载入工具不受影响。
+  // 只在 live.running 时停——空闲时走 abort 的恢复路径还会 releaseApprovals / 标 handoff，新话题不该碰。
+  // ACP 的 resetSession 自己已经会 abort，这里不重复套一层。
+  // 被 abort 撤下来的排队消息先攥在手里，等 reset 落上、add 清完再放回（见下面 commit 之后）：
+  // 它们进的就是新话题，和原来 reset 写在前、排队用户消息落在新话题一致；先放回会把会话重新跑
+  // 起来，reset 又变回排队，刚才那个洞就还在。
+  let interrupted: BoardTask[] = [];
+  let withdrawn: QueuedInput[] = [];
+  if (!bot?.acpAgentId && (await this.liveState(conversationId)).running) {
+    ({ interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId));
+  }
   await conversation.reset(handoff?.trim() ? handoff : undefined, ctx);
   // 新话题开始时清空上一话题残留的待办清单，并让 commit observer 实时通知前端隐藏面板。
   await this.deps.harness().commit(async (tx) => {
@@ -221,6 +236,11 @@ export async function resetThread(this: ConversationServiceInternal, conversatio
       agent.modelTools = modelTools.remove?.length ? { remove: [...modelTools.remove], add: [] } : { add: [] };
     }
   }, ctx);
+  // reset 已落上、add 已清完，这时才把撤下来的排队消息放回去（顺序见上面停这一轮的注释）。
+  if (withdrawn.length > 0 || interrupted.length > 0) {
+    await this.requeueWithdrawn(conversation, withdrawn, ctx);
+    await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
+  }
   this.deps.onConversationReset?.(conversationId);
 }
 
