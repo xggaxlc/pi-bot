@@ -1,0 +1,257 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+
+// sw/nav-wait.js 是经典 service worker 脚本（靠全局 URL，chrome.* 全由 deps 注入），这里用 vm 原样执行
+// 同一份文件、用假 deps 驱动同一份状态机：验证 #829「导航后立刻取快照拿到空列表」的判据——
+// 新建标签页的初始 about:blank 自称 complete 不能当就绪，必须等到新文档提交 + 页面真的渲染出内容。
+const here = path.dirname(fileURLToPath(import.meta.url));
+const extDir = path.join(here, '..', 'tools/browser-extension');
+
+type Probe = {
+  url?: string;
+  readyState?: string;
+  elementCount?: number;
+  visibleCount?: number;
+  textLength?: number;
+  quietMs?: number;
+} | null;
+
+type Step = { tab?: { status?: string; url?: string } | null; probe?: Probe; commitUrl?: string };
+
+type ReadyReport = {
+  ready: boolean;
+  blank: boolean;
+  empty: boolean;
+  probeUnavailable: boolean;
+  reason: string;
+  timedOut?: boolean;
+  polls: number;
+  waitedMs: number;
+  docUrl?: string;
+};
+
+type NavModule = {
+  NAV_READY_WINDOW_MS: number;
+  NAV_POLL_MS: number;
+  NAV_QUIET_MS: number;
+  NAV_EMPTY_QUIET_MS: number;
+  navNormalizeUrl: (raw: unknown) => string;
+  navIsBlankUrl: (raw: unknown) => boolean;
+  navUrlMatches: (a: unknown, b: unknown) => boolean;
+  navReadinessVerdict: (input: Record<string, unknown>) => ReadyReport & Record<string, unknown>;
+  navWaitReady: (
+    deps: Record<string, unknown>,
+    opts: { targetUrl?: string; fresh?: boolean; windowMs?: number; pollMs?: number },
+  ) => Promise<ReadyReport>;
+};
+
+function loadNavWait(): NavModule {
+  const sandbox: Record<string, unknown> = { URL, console };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  const source = `${fs.readFileSync(path.join(extDir, 'sw/nav-wait.js'), 'utf8')}
+;globalThis.__nav = {
+  NAV_READY_WINDOW_MS, NAV_POLL_MS, NAV_QUIET_MS, NAV_EMPTY_QUIET_MS,
+  navNormalizeUrl, navIsBlankUrl, navUrlMatches, navReadinessVerdict, navWaitReady,
+};`;
+  vm.runInContext(source, sandbox, { filename: 'browser-extension/sw/nav-wait.js' });
+  return sandbox.__nav as NavModule;
+}
+
+const N = loadNavWait();
+
+// 假时钟 + 分步采样：每一轮轮询拿同一份 Step（getTab → probe → getCommitUrl），sleep 才推进到下一步。
+// commit 一旦观测到就保持（真实 webNavigation 监听是粘性的），与生产行为一致。
+function makeHarness(steps: Step[]) {
+  let clock = 0;
+  let index = 0;
+  let commit = '';
+  let sleeps = 0;
+  const current = (): Step => steps[Math.min(index, steps.length - 1)]!;
+  const deps = {
+    now: () => clock,
+    sleep: async (ms: number) => {
+      sleeps += 1;
+      clock += ms;
+      index += 1;
+    },
+    getTab: async () => {
+      const step = current();
+      if (step.commitUrl && !commit) commit = step.commitUrl;
+      return step.tab ?? null;
+    },
+    probe: async () => {
+      const step = current();
+      return step.probe ?? null;
+    },
+    getCommitUrl: () => commit,
+  };
+  return { deps, sleeps: () => sleeps, clock: () => clock };
+}
+
+const ready = (url: string, extra: Partial<NonNullable<Probe>> = {}): NonNullable<Probe> => ({
+  url,
+  readyState: 'complete',
+  elementCount: 1,
+  visibleCount: 0,
+  textLength: 0,
+  quietMs: 0,
+  ...extra,
+});
+
+test('nav-wait: 地址归一与空白页判定', () => {
+  assert.equal(N.navNormalizeUrl('  https://a.test/x  '), 'https://a.test/x');
+  assert.equal(N.navNormalizeUrl(''), '');
+  assert.equal(N.navNormalizeUrl(null), '');
+  assert.equal(N.navNormalizeUrl('about:blank'), 'about:blank');
+  assert.equal(N.navIsBlankUrl('about:blank'), true);
+  assert.equal(N.navIsBlankUrl(' about:blank '), true);
+  assert.equal(N.navIsBlankUrl('https://a.test/'), false);
+  assert.equal(N.navIsBlankUrl(''), false);
+  assert.equal(N.navUrlMatches('https://a.test/x', ' https://a.test/x '), true);
+  assert.equal(N.navUrlMatches('https://a.test/x', 'https://a.test/y'), false);
+  // 空串不能当「匹配」：新建标签页在提交前 URL 可能是空串，不能因此判就绪。
+  assert.equal(N.navUrlMatches('', ''), false);
+});
+
+test('nav-wait: 判据顺序——空白目标 vs 非空白目标', () => {
+  const loadingOldPage = N.navReadinessVerdict({
+    targetUrl: 'https://slow.test/',
+    tabStatus: 'complete',
+    tabUrl: 'about:blank',
+    probe: null,
+    probeFailed: 0,
+    fresh: true,
+  });
+  assert.equal(loadingOldPage.ready, false, '初始 about:blank 绝不能当就绪（#829 根因）');
+  assert.equal(loadingOldPage.reason, 'initial_document');
+
+  const blankTarget = N.navReadinessVerdict({
+    targetUrl: 'about:blank',
+    tabStatus: 'complete',
+    tabUrl: 'about:blank',
+    probe: null,
+    fresh: true,
+  });
+  assert.equal(blankTarget.ready, true);
+  assert.equal(blankTarget.blank, true, '目标就是空白页：正常返回空白，不是「没渲染完」');
+
+  const blankStillOnOldPage = N.navReadinessVerdict({
+    targetUrl: 'about:blank',
+    tabStatus: 'complete',
+    tabUrl: 'https://a.test/',
+    probe: null,
+    fresh: true,
+  });
+  assert.equal(blankStillOnOldPage.ready, false, '还没切到空白页时不能提前返回');
+});
+
+test('nav-wait #829: 新建标签页先报 status=complete 但文档为空 → 继续等，直到渲染出内容', async () => {
+  const target = 'https://slow.test/';
+  const h = makeHarness([
+    // 初始 about:blank：chrome.tabs 说 complete，但这不是目标文档
+    { tab: { status: 'complete', url: 'about:blank' }, probe: null },
+    { tab: { status: 'complete', url: 'about:blank' }, probe: null },
+    // 新文档开始加载：地址换过来了，还没东西可探
+    { tab: { status: 'loading', url: target }, probe: null },
+    // 文档 complete，但 body 只有空壳（没有可见内容）→ 仍不算就绪
+    { tab: { status: 'complete', url: target }, probe: ready(target, { elementCount: 1, quietMs: 0 }) },
+    // 出现可见内容，但 DOM 刚变过 → 等静默
+    { tab: { status: 'complete', url: target }, probe: ready(target, { elementCount: 6, visibleCount: 1, quietMs: 40 }) },
+    // 稳定了
+    { tab: { status: 'complete', url: target }, probe: ready(target, { elementCount: 9, visibleCount: 2, quietMs: 180 }) },
+  ]);
+  const result = await N.navWaitReady(h.deps, { targetUrl: target, fresh: true });
+  assert.equal(result.ready, true);
+  assert.equal(result.reason, 'rendered');
+  assert.equal(result.polls, 6, '必须连等 6 轮：前 5 轮都不能提前返回');
+  assert.equal(result.timedOut, undefined);
+  assert.equal(h.sleeps(), 5);
+  assert.ok(result.waitedMs <= N.NAV_READY_WINDOW_MS, `不该超出等待窗口，实际 ${result.waitedMs}ms`);
+});
+
+test('nav-wait: 复用同 URL 标签页直接可用，不多等', async () => {
+  const target = 'https://done.test/page';
+  const h = makeHarness([
+    { tab: { status: 'complete', url: target }, probe: ready(target, { elementCount: 12, visibleCount: 1, textLength: 30, quietMs: 0 }) },
+  ]);
+  const result = await N.navWaitReady(h.deps, { targetUrl: target, fresh: false });
+  assert.equal(result.ready, true);
+  assert.equal(result.polls, 1, '同 URL 复用：一次采样就回');
+  assert.equal(h.sleeps(), 0, '不得插入等待');
+  assert.equal(result.waitedMs, 0);
+});
+
+test('nav-wait: SPA pushState（无提交事件、状态一直是 complete）也能判就绪', async () => {
+  const target = 'https://app.test/b';
+  const h = makeHarness([
+    // 客户端路由还没换地址：当前还是 a 页的文档
+    { tab: { status: 'complete', url: 'https://app.test/a' }, probe: ready('https://app.test/a', { visibleCount: 1, textLength: 10, quietMs: 900 }) },
+    // pushState 换了地址，没有新的提交事件
+    { tab: { status: 'complete', url: target }, probe: ready(target, { visibleCount: 1, textLength: 10, quietMs: 200 }) },
+  ]);
+  const result = await N.navWaitReady(h.deps, { targetUrl: target, fresh: true });
+  assert.equal(result.ready, true);
+  assert.equal(result.reason, 'rendered');
+  assert.equal(result.polls, 2, '第一轮不能因为「上一页有内容」就返回');
+});
+
+test('nav-wait: 真空白页（about:blank）正常返回空白，不等满窗口', async () => {
+  const h = makeHarness([{ tab: { status: 'complete', url: 'about:blank' }, probe: null }]);
+  const result = await N.navWaitReady(h.deps, { targetUrl: 'about:blank', fresh: true });
+  assert.equal(result.ready, true);
+  assert.equal(result.blank, true);
+  assert.equal(result.reason, 'blank_page');
+  assert.equal(result.polls, 1);
+  assert.equal(h.sleeps(), 0);
+});
+
+test('nav-wait: http 空页（文档已加载但什么都没有）静默够长后按空页返回，不报错', async () => {
+  const target = 'https://empty.test/';
+  const h = makeHarness([
+    { tab: { status: 'complete', url: target }, probe: ready(target, { elementCount: 2, quietMs: 0 }) },
+    { tab: { status: 'complete', url: target }, probe: ready(target, { elementCount: 2, quietMs: N.NAV_EMPTY_QUIET_MS + 50 }) },
+  ]);
+  const result = await N.navWaitReady(h.deps, { targetUrl: target, fresh: true });
+  assert.equal(result.ready, true);
+  assert.equal(result.empty, true);
+  assert.equal(result.reason, 'empty_document');
+});
+
+test('nav-wait: 一直等不到就如实超时（不静默成功）', async () => {
+  const h = makeHarness([{ tab: { status: 'complete', url: 'about:blank' }, probe: null }]);
+  const result = await N.navWaitReady(h.deps, { targetUrl: 'https://never.test/', fresh: true });
+  assert.equal(result.ready, false);
+  assert.equal(result.timedOut, true);
+  assert.equal(result.reason, 'initial_document');
+  assert.ok(result.waitedMs >= N.NAV_READY_WINDOW_MS, `应等满窗口，实际 ${result.waitedMs}ms`);
+  assert.ok(result.polls > 1, '窗口内要持续轮询');
+});
+
+test('nav-wait: 页面不允许注入（探测一直失败）时放行，不把导航卡死', async () => {
+  const target = 'https://chrome.google.com/webstore/x'; // deploy-facts: allow
+  const h = makeHarness([{ tab: { status: 'complete', url: target }, probe: null }]);
+  const result = await N.navWaitReady(h.deps, { targetUrl: target, fresh: true });
+  assert.equal(result.ready, true);
+  assert.equal(result.probeUnavailable, true);
+  assert.equal(result.polls, 3, '容忍 3 次探测失败后放行');
+});
+
+test('nav-wait wiring: cmdNavigate 走 navWaitReady，不再只看 tab.status', () => {
+  const commands = fs.readFileSync(path.join(extDir, 'sw/commands.js'), 'utf8');
+  const probe = fs.readFileSync(path.join(extDir, 'sw/page-probe.js'), 'utf8');
+  const entry = fs.readFileSync(path.join(extDir, 'sw.js'), 'utf8');
+  assert.match(commands, /waitForNavReady\(/, 'navigate 必须走新的就绪等待');
+  assert.match(commands, /navWaitReady\(/, '就绪等待用 nav-wait.js 的状态机');
+  assert.match(commands, /watchTabCommit\(/, '要观察 webNavigation 提交事件');
+  assert.match(commands, /pibextNavProbePage/, '要探测页面是否渲染出内容');
+  assert.equal(commands.includes('waitTabComplete'), false, '只看 status==complete 的旧等待必须删掉');
+  assert.equal(/chrome\.tabs\.onUpdated\.addListener/.test(commands), false, '不得再用 onUpdated 的 status 事件当就绪判据');
+  assert.match(probe, /function pibextNavProbePage\(\)/);
+  assert.ok(entry.indexOf("'sw/nav-wait.js'") > entry.indexOf("'sw/emulate.js'"), 'nav-wait 要在 commands 之前装配');
+  assert.ok(entry.indexOf("'sw/nav-wait.js'") < entry.indexOf("'sw/commands.js'"), 'nav-wait 要在 commands 之前装配');
+});
