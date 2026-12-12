@@ -3,7 +3,11 @@
 // 设计口径：
 //   - 缓冲按 tabId 分桶（store.tabs），跨标签页互不可见；
 //   - 条目在请求开始时就进环形缓冲并分配单调递增 seq，完成事件原地补齐，因此 `since` 增量是「大于这个序号」；
-//   - 请求/响应头在**入库时**脱敏（敏感头值换占位、URL 敏感 query 值换占位），输出层不再二次处理；
+//   - 请求/响应头存**原样**（只活在浏览器内存的环形缓冲里，不落盘），输出层按平台开关
+//     `browser.revealSensitive` 决定打不打码：关着（默认）时列表 / 详情 / HAR 里**标准敏感头**的值显示
+//     `[已隐藏]`，打开时原样返回并明说「这是明文」；
+//   - URL **原样保留**（不截断、不改写）：靠猜参数名（token / api_key / password …）打码漏的概率高，
+//     那种「假防护」不做 —— 能拿到明文的地方只有头部，门禁就在头部这一条线上；
 //   - 响应/请求体不入库（只在 detail 里惰性向 CDP 要），HAR 只带 metadata。
 (function (global) {
   'use strict';
@@ -31,25 +35,6 @@
     'x-csrf-token',
     'x-xsrf-token',
     'x-amz-security-token',
-  ]);
-  /** URL query 里一律脱敏的参数名（不区分大小写）。 */
-  const NET_SENSITIVE_QUERY_KEYS = new Set([
-    'token',
-    'access_token',
-    'refresh_token',
-    'id_token',
-    'api_key',
-    'apikey',
-    'password',
-    'passwd',
-    'pwd',
-    'sign',
-    'signature',
-    'secret',
-    'client_secret',
-    'sessionid',
-    'session_id',
-    'ticket',
   ]);
   /** CDP resourceType → 工具里用的类型名。 */
   const RESOURCE_TYPE_ALIASES = {
@@ -90,19 +75,22 @@
     return NET_SENSITIVE_HEADERS.has(String(name == null ? '' : name).trim().toLowerCase());
   }
 
-  function isSensitiveQueryKey(key) {
-    return NET_SENSITIVE_QUERY_KEYS.has(String(key == null ? '' : key).trim().toLowerCase());
-  }
-
   /**
-   * 脱敏一组头，返回 `[{name, value}]`：名字与顺序（含同名多值，例如多条 Set-Cookie）保留，敏感头的值换成占位。
+   * 头归一成 `[{name, value}]`：名字与顺序（含同名多值，例如多条 Set-Cookie）保留。
+   *
+   * `mask` 决定敏感头的值怎么处理：
+   *   - `true`（默认，输出层用）：值换成占位 —— 平台开关关着时看到的就是这个；
+   *   - `false`（入库用）：原样保留。原始头只活在浏览器内存的环形缓冲里（不落盘、不跨标签页），
+   *     要不要打码由输出层按平台开关（`browser.revealSensitive`）在**每次取数时**决定。
+   *
    * 既接受 CDP 的对象形态（`{ 'content-type': '...' }`），也接受数组形态（`[{name, value}]`）。
    */
-  function redactHeaders(headers) {
+  function headerRows(headers, mask) {
+    const redact = mask !== false;
     const rows = [];
     const push = (name, value) => {
       const values = Array.isArray(value) ? value : [value];
-      const sensitive = isSensitiveHeaderName(name);
+      const sensitive = redact && isSensitiveHeaderName(name);
       for (const v of values) {
         const text = String(v == null ? '' : v);
         // 同名多值在 CDP 里可能被拼成一行（Set-Cookie 之间用 \n 分隔）：拆成多条，
@@ -127,26 +115,35 @@
     return rows;
   }
 
-  /** URL 里敏感 query 参数的值换成占位（参数名与其余部分原样保留）。 */
-  function redactUrl(rawUrl) {
-    const text = String(rawUrl == null ? '' : rawUrl);
-    const qIndex = text.indexOf('?');
-    if (qIndex < 0) return text;
-    const hashIndex = text.indexOf('#', qIndex);
-    const head = text.slice(0, qIndex);
-    const query = text.slice(qIndex + 1, hashIndex < 0 ? text.length : hashIndex);
-    const tail = hashIndex < 0 ? '' : text.slice(hashIndex);
-    if (!query) return text;
-    const parts = query.split('&').map((pair) => {
-      const eq = pair.indexOf('=');
-      if (eq < 0) return pair;
-      const key = pair.slice(0, eq);
-      return isSensitiveQueryKey(safeDecode(key)) ? `${key}=${NET_REDACTED}` : pair;
-    });
-    return `${head}?${parts.join('&')}${tail}`;
+  /** 打码版（默认）：输出层没打开开关时用它。 */
+  function redactHeaders(headers) {
+    return headerRows(headers, true);
   }
 
-  /** URL 的 query 拆成 HAR 的 queryString 形态（敏感参数值已脱敏）。 */
+  /** 原样版：只给缓冲入库用（见 headerRows 的说明）。 */
+  function rawHeaders(headers) {
+    return headerRows(headers, false);
+  }
+
+  /** 把已归一的头行打码（缓冲里存的是原样，输出时按开关决定要不要过这一步）。 */
+  function maskHeaderRows(rows) {
+    return headerRows(Array.isArray(rows) ? rows : [], true);
+  }
+
+  /**
+   * 详情里该输出什么头：**唯一判定点**。
+   *
+   * `reveal` 是平台开关（`browser.revealSensitive`）下发的值：
+   *   - `true`：原样输出（明文，平台会在结果里提示后果）；
+   *   - 其余（含未传 / 脏值）：标准敏感头的值打码，其余头原样。
+   *
+   * `sw/net.js` 只调用这个函数，不自己判开关 —— 判定逻辑留在可单测的纯函数里。
+   */
+  function outputHeaders(rows, reveal) {
+    return reveal === true ? rawHeaders(rows) : maskHeaderRows(rows);
+  }
+
+  /** URL 的 query 拆成 HAR 的 queryString 形态；值**原样**（不猜参数名、不改写）。 */
   function parseQueryString(rawUrl) {
     const text = String(rawUrl == null ? '' : rawUrl);
     const qIndex = text.indexOf('?');
@@ -160,7 +157,7 @@
       const eq = pair.indexOf('=');
       const name = safeDecode(eq < 0 ? pair : pair.slice(0, eq));
       const value = eq < 0 ? '' : safeDecode(pair.slice(eq + 1));
-      rows.push({ name, value: isSensitiveQueryKey(name) ? NET_REDACTED : value });
+      rows.push({ name, value });
     }
     return rows;
   }
@@ -326,7 +323,7 @@
       // WebSocket 握手：Chrome 可能先发 webSocketCreated 再发这条，不新建条目，只补齐方法与头。
       if (previous && previous.ws) {
         previous.method = String(request.method || previous.method || 'GET').toUpperCase();
-        if (!previous.requestHeaders.length) previous.requestHeaders = redactHeaders(request.headers);
+        if (!previous.requestHeaders.length) previous.requestHeaders = rawHeaders(request.headers);
         previous.url = previous.url || String(request.url || '');
         return previous;
       }
@@ -336,10 +333,10 @@
         previous.status = redirect && typeof redirect.status === 'number' ? redirect.status : previous.status;
         previous.statusText = redirect && redirect.statusText ? String(redirect.statusText) : previous.statusText;
         previous.mimeType = redirect && redirect.mimeType ? String(redirect.mimeType) : previous.mimeType;
-        if (redirect) previous.responseHeaders = redactHeaders(redirect.headers);
+        if (redirect) previous.responseHeaders = rawHeaders(redirect.headers);
         previous.endedAt = at;
         previous.durationMs = eventDuration(previous, p, at);
-        previous.redirectUrl = request.url ? redactUrl(String(request.url)) : '';
+        previous.redirectUrl = request.url ? String(request.url) : '';
         state.active.delete(requestId);
       }
       const extra = state.extra.get(requestId) || null;
@@ -359,7 +356,7 @@
         status: 0,
         statusText: '',
         mimeType: '',
-        requestHeaders: extra && extra.requestHeaders ? extra.requestHeaders : redactHeaders(request.headers),
+        requestHeaders: extra && extra.requestHeaders ? extra.requestHeaders : rawHeaders(request.headers),
         responseHeaders: [],
         hasPostData: request.hasPostData === true,
         postDataSize: typeof request.postData === 'string' ? request.postData.length : null,
@@ -380,7 +377,7 @@
     }
 
     if (method === 'Network.requestWillBeSentExtraInfo') {
-      const headers = redactHeaders(p.headers);
+      const headers = rawHeaders(p.headers);
       const entry = state.active.get(requestId);
       if (entry) {
         if (headers.length) entry.requestHeaders = headers;
@@ -393,7 +390,7 @@
     }
 
     if (method === 'Network.responseReceivedExtraInfo') {
-      const headers = redactHeaders(p.headers);
+      const headers = rawHeaders(p.headers);
       const entry = state.active.get(requestId);
       if (entry) {
         if (headers.length) entry.responseHeaders = headers;
@@ -416,7 +413,7 @@
       const headers =
         (extra && extra.responseHeaders && extra.responseHeaders.length ? extra.responseHeaders : null) ||
         (entry.responseHeaders && entry.responseHeaders.length ? entry.responseHeaders : null) ||
-        redactHeaders(response.headers);
+        rawHeaders(response.headers);
       entry.status = typeof response.status === 'number' ? response.status : entry.status || (extra && extra.statusCode) || 0;
       entry.statusText = String(response.statusText || '');
       entry.mimeType = String(response.mimeType || '');
@@ -498,7 +495,7 @@
       const request = p.request || {};
       entry.method = String(request.method || 'GET').toUpperCase();
       entry.url = entry.url || String(request.url || '');
-      const headers = redactHeaders(request.headers);
+      const headers = rawHeaders(request.headers);
       if (headers.length) entry.requestHeaders = headers;
       if (typeof p.wallTime === 'number') entry.startedAt = Math.round(p.wallTime * 1000);
       if (typeof p.timestamp === 'number') entry.startedMono = p.timestamp * 1000;
@@ -511,7 +508,7 @@
       const response = p.response || {};
       if (typeof response.status === 'number') entry.status = response.status;
       entry.statusText = String(response.statusText || '');
-      const headers = redactHeaders(response.headers);
+      const headers = rawHeaders(response.headers);
       if (headers.length) entry.responseHeaders = headers;
       return entry;
     }
@@ -605,8 +602,10 @@
     return 0;
   }
 
-  /** 一条记录 → HAR 1.2 的 entry（响应/请求体不内嵌：content 里写清怎么取）。 */
-  function harEntry(entry) {
+  /** 一条记录 → HAR 1.2 的 entry（响应/请求体不内嵌：content 里写清怎么取）。
+   *  `reveal` 为 true 时 URL / query / 头原样写入（平台开关打开时的预期行为，平台会在落盘结果里提示「含明文凭据」）。
+   */
+  function harEntry(entry, reveal) {
     const time = harTime(entry);
     const timing = entry.timing || {};
     const wait = typeof timing.ttfb === 'number' ? Math.max(0, round1(timing.ttfb)) : -1;
@@ -617,7 +616,7 @@
       statusText: String(entry.statusText || ''),
       httpVersion: String(entry.protocol || 'HTTP/1.1'),
       cookies: [],
-      headers: entry.responseHeaders || [],
+      headers: reveal ? entry.responseHeaders || [] : maskHeaderRows(entry.responseHeaders),
       content: {
         size: typeof entry.encodedDataLength === 'number' ? entry.encodedDataLength : 0,
         mimeType: String(entry.mimeType || ''),
@@ -634,10 +633,10 @@
       time,
       request: {
         method: String(entry.method || 'GET'),
-        url: redactUrl(entry.url || ''),
+        url: String(entry.url || ''),
         httpVersion: String(entry.protocol || 'HTTP/1.1'),
         cookies: [],
-        headers: entry.requestHeaders || [],
+        headers: reveal ? entry.requestHeaders || [] : maskHeaderRows(entry.requestHeaders),
         queryString: parseQueryString(entry.url || ''),
         headersSize: -1,
         bodySize: typeof entry.postDataSize === 'number' ? entry.postDataSize : 0,
@@ -658,16 +657,17 @@
     };
   }
 
-  /** 缓冲 → HAR 1.2（log.version/creator/entries 齐备，body 不内嵌）。 */
+  /** 缓冲 → HAR 1.2（log.version/creator/entries 齐备，body 不内嵌）。`options.revealSensitive` 打开时头/URL 保留明文。 */
   function buildHar(entries, options) {
     const opts = options || {};
+    const reveal = opts.revealSensitive === true;
     const rows = Array.isArray(entries) ? entries : [];
     return {
       log: {
         version: '1.2',
         creator: { name: 'pi-bot browser extension', version: String(opts.version || '1.0') },
-        comment: opts.pageUrl ? `导出页面：${redactUrl(opts.pageUrl)}` : undefined,
-        entries: rows.map((entry) => harEntry(entry)),
+        comment: opts.pageUrl ? `导出页面：${String(opts.pageUrl)}` : undefined,
+        entries: rows.map((entry) => harEntry(entry, reveal)),
       },
     };
   }
@@ -680,11 +680,12 @@
     NET_IDLE_STOP_MS,
     NET_REDACTED,
     NET_SENSITIVE_HEADERS,
-    NET_SENSITIVE_QUERY_KEYS,
     NET_STATUS_SPEC_HELP,
     normalizeType,
     redactHeaders,
-    redactUrl,
+    rawHeaders,
+    maskHeaderRows,
+    outputHeaders,
     parseQueryString,
     parseStatusSpec,
     matchFilter,

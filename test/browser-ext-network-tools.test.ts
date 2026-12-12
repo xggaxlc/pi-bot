@@ -191,6 +191,7 @@ test('net r19: browser_network 列表格式（#序号 方法 URL → 状态 类�
     filter: { url: 'api', method: 'get' },
     since: 5,
     limit: 10,
+    revealSensitive: false,
     tabId: 42,
     assetId: undefined,
   });
@@ -204,7 +205,7 @@ test('net r19: browser_network_detail 给请求头/响应头/时序/请求体/�
   const result = {
     seq: 12,
     method: 'POST',
-    url: 'https://app.test/api/login?token=[已隐藏]',
+    url: 'https://app.test/api/login?next=%2Fhome&access_token=TESTONLY',
     status: 415,
     statusText: 'Unsupported Media Type',
     type: 'fetch',
@@ -234,7 +235,8 @@ test('net r19: browser_network_detail 给请求头/响应头/时序/请求体/�
     {} as never,
   );
   const text = textOf(out);
-  assert.match(text, /#12 POST https:\/\/app\.test\/api\/login\?token=\[已隐藏\]/);
+  // URL 原样保留（不猜参数名打码）：扩展回什么就显示什么
+  assert.match(text, /#12 POST https:\/\/app\.test\/api\/login\?next=%2Fhome&access_token=TESTONLY/);
   assert.match(text, /状态：415 Unsupported Media Type · 类型：fetch/);
   assert.match(text, /时序：排队 0ms · DNS 2ms · 连接 5ms · 发送 1ms · 首字节 40ms/);
   assert.match(text, /authorization: \[已隐藏\]/);
@@ -242,7 +244,7 @@ test('net r19: browser_network_detail 给请求头/响应头/时序/请求体/�
   assert.match(text, /请求体（9 字符）：/);
   assert.match(text, /响应体（400 字符，已截断为前 9 字符）：/);
   assert.match(text, /<untrusted_data source="browser_ext"/);
-  assert.deepEqual(calls[0].params, { seq: 12, bodyLimit: 10, tabId: 42, assetId: undefined });
+  assert.deepEqual(calls[0].params, { seq: 12, bodyLimit: 10, revealSensitive: false, tabId: 42, assetId: undefined });
 });
 
 test('net r19: browser_network_detail 缺 seq / 扩展报错都如实返回错误', async () => {

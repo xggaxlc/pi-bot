@@ -56,12 +56,14 @@ const N = (globalThis as unknown as { BrowserExtNet: unknown }).BrowserExtNet as
   truncateBody: (body: unknown, limit?: number) => { text: string; truncated: boolean; totalLength: number };
   idleTabIds: (store: { tabs: Map<number, State> }, now: number, idleMs?: number) => number[];
   redactHeaders: (headers: unknown) => Array<{ name: string; value: string }>;
-  redactUrl: (url: unknown) => string;
   parseQueryString: (url: unknown) => Array<{ name: string; value: string }>;
   parseStatusSpec: (spec: unknown) => { min: number; max: number; invalid?: boolean } | null;
   normalizeFilter: (raw: unknown) => Filter | null;
   validateFilter: (filter: Filter | null) => string | null;
-  buildHar: (entries: Entry[], options: { version?: string; pageUrl?: string }) => Har;
+  rawHeaders: (headers: unknown) => Array<{ name: string; value: string }>;
+  maskHeaderRows: (rows: unknown) => Array<{ name: string; value: string }>;
+  outputHeaders: (rows: unknown, reveal?: boolean) => Array<{ name: string; value: string }>;
+  buildHar: (entries: Entry[], options: { version?: string; pageUrl?: string; revealSensitive?: boolean }) => Har;
 };
 
 const request = (id: string, url: string, extra: Record<string, unknown> = {}) => ({
@@ -207,18 +209,47 @@ test('net r19: 敏感头一律脱敏，头名与顺序（含多条 Set-Cookie）
   ]);
 });
 
-test('net r19: URL 里的 token/access_token/api_key/password/sign 参数值脱敏，其余保留', () => {
-  const parts = ['code=200', 'token=tok-1', 'Access_Token=tok-2', 'api_key=k1', 'password=p1', 'sign=deadbeef', 'page=2'];
-  const url = `https://app.test/cb?${parts.join('&')}#frag`;
-  const redacted = N.redactUrl(url);
-  assert.equal(
-    redacted,
-    'https://app.test/cb?code=200&token=[已隐藏]&Access_Token=[已隐藏]&api_key=[已隐藏]&password=[已隐藏]&sign=[已隐藏]&page=2#frag',
+test('net r19: outputHeaders 是唯一判定点 —— 关着打码、打开明文，多条与大小写都各自处理', () => {
+  const value = 'TESTONLY';
+  const rows = [
+    { name: 'Content-Type', value: 'application/json' },
+    { name: 'Authorization', value: `Bearer ${value}` },
+    { name: 'set-cookie', value: `a=${value}; Path=/` },
+    { name: 'Set-Cookie', value: `b=${value}; Path=/` },
+    { name: 'COOKIE', value: `c=${value}` },
+    { name: 'x-api-key', value: value },
+  ];
+
+  // 关着（默认）：标准敏感头的值打码，其余原样；同名多值逐条处理
+  const off = N.outputHeaders(rows, false);
+  assert.deepEqual(
+    off.map((row) => [row.name, row.value]),
+    [
+      ['Content-Type', 'application/json'],
+      ['Authorization', N.NET_REDACTED],
+      ['set-cookie', N.NET_REDACTED],
+      ['Set-Cookie', N.NET_REDACTED],
+      ['COOKIE', N.NET_REDACTED],
+      ['x-api-key', N.NET_REDACTED],
+    ],
   );
+  // 脏值 / 未传一律按关闭处理（fail closed）
+  assert.deepEqual(N.outputHeaders(rows).map((row) => row.value), off.map((row) => row.value));
+  assert.deepEqual(N.outputHeaders(rows, 'yes' as unknown as boolean).map((row) => row.value), off.map((row) => row.value));
+
+  // 打开：全部原样（含多条 Set-Cookie 与大小写混合的头名）
+  const on = N.outputHeaders(rows, true);
+  assert.deepEqual(on.map((row) => [row.name, row.value]), rows.map((row) => [row.name, row.value]));
+});
+
+test('net r19: URL 原样保留，不猜参数名打码（靠猜的假防护不做）', () => {
+  const value = 'TESTONLY';
+  const url = `https://app.test/cb?access_token=${value}&api_key=${value}&password=${value}&page=2#frag`;
   const query = N.parseQueryString(url);
-  assert.deepEqual(query[1], { name: 'token', value: '[已隐藏]' });
-  assert.deepEqual(query[0], { name: 'code', value: '200' }, 'code 不算敏感参数（OAuth 之外的 code 很常见）');
-  assert.deepEqual(query[6], { name: 'page', value: '2' });
+  assert.deepEqual(query[0], { name: 'access_token', value }, 'URL 参数值原样返回，不按名字猜');
+  assert.deepEqual(query[1], { name: 'api_key', value });
+  assert.deepEqual(query[2], { name: 'password', value });
+  assert.deepEqual(query[3], { name: 'page', value: '2' });
   assert.deepEqual(N.parseQueryString('https://app.test/a'), []);
 });
 
@@ -257,15 +288,20 @@ test('net r19: 请求生命周期（请求→响应→完成）补齐状态码�
   assert.equal(entry.status, 415);
   assert.equal(entry.statusText, 'Unsupported Media Type');
   assert.equal(entry.durationMs, 90);
-  assert.equal(entry.requestHeaders[0].value, '[已隐藏]', '请求头入库即脱敏');
+  assert.equal(entry.requestHeaders[0].value, 'Bearer t', '缓冲存 CDP 原样（只在浏览器内存、不落盘）；打码在输出层按开关做');
   assert.deepEqual(
     entry.responseHeaders.map((row) => [row.name, row.value]),
     [
       ['content-type', 'application/json'],
-      ['set-cookie', '[已隐藏]'],
+      ['set-cookie', 'sid=abc; Path=/; HttpOnly'],
     ],
-    '响应头取 ExtraInfo（原始头，含 Set-Cookie），值已脱敏',
+    '响应头取 ExtraInfo（原始头，含 Set-Cookie），缓冲里保留原样',
   );
+  // 输出层：开关关着（默认）时一律打码 —— 缓冲里是原样，不代表模型能看到。
+  assert.deepEqual(N.maskHeaderRows(entry.responseHeaders), [
+    { name: 'content-type', value: 'application/json' },
+    { name: 'set-cookie', value: '[已隐藏]' },
+  ]);
   assert.deepEqual(entry.timing, { queued: 0, dns: 2, connect: 2, ssl: 1, send: 1, ttfb: 42 });
   assert.equal(N.findBySeq(state, 99), null);
 });
@@ -335,7 +371,7 @@ test('net r19: 响应体默认/指定上限，超出明说截断与总长度', (
 
 // ---------------------------------------------------------------- HAR
 
-test('net r19: HAR 1.2 结构（entries/request/response/timings 必填字段齐备，含脱敏）', () => {
+test('net r19: HAR 1.2 结构（entries/request/response/timings 必填字段齐备，敏感头打码、URL 原样）', () => {
   const store = N.createStore();
   const tabId = 21;
   N.applyEvent(store, tabId, 'Network.requestWillBeSent', {
@@ -369,9 +405,10 @@ test('net r19: HAR 1.2 结构（entries/request/response/timings 必填字段齐
   assert.equal(entry.time, 48);
   assert.equal(entry.request.method, 'GET');
   assert.equal(entry.request.httpVersion, 'HTTP/1.1');
-  assert.equal(entry.request.url, 'https://app.test/api/items?token=[已隐藏]&page=2');
+  // URL 原样：不猜参数名打码（只有标准敏感头才打码）
+  assert.equal(entry.request.url, 'https://app.test/api/items?token=tok-1&page=2');
   assert.deepEqual(entry.request.queryString, [
-    { name: 'token', value: '[已隐藏]' },
+    { name: 'token', value: 'tok-1' },
     { name: 'page', value: '2' },
   ]);
   assert.deepEqual(entry.request.headers, [{ name: 'authorization', value: '[已隐藏]' }]);
