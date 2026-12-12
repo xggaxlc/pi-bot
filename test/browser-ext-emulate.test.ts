@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const logicSource = ['lib/logic-fields.js', 'lib/logic-snapshot.js', 'lib/logic.js'].map((f) => fs.readFileSync(path.join(here, '..', 'tools/browser-extension', f), 'utf8')).join('\n');
+const logicSource = ['lib/logic-fields.js', 'lib/logic-snapshot.js', 'lib/logic-interact.js', 'lib/logic.js'].map((f) => fs.readFileSync(path.join(here, '..', 'tools/browser-extension', f), 'utf8')).join('\n');
 const sandbox: Record<string, unknown> = { URL, atob };
 vm.runInNewContext(logicSource, sandbox);
 
