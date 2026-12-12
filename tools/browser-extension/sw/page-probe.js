@@ -330,6 +330,52 @@ function pibextScrollIntoViewPage(locator) {
   return { found: true, scrolled, inViewport: fullyInside(el.getBoundingClientRect()) };
 }
 
+// 日期/时间类控件不吃 Input.insertText（它只往可编辑文本里插字，date 单元格不会变），
+// 要直接赋值 + 派发 input/change。值不合法时浏览器会把它置空，由调用方读回校验。
+function pibextSetValuePage(arg) {
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
+  let el = null;
+  try {
+    el = resolvePierced(arg && arg.cssPath);
+  } catch (e) {
+    return { found: false, error: String(e) };
+  }
+  if (!el) return { found: false };
+  const wanted = String(arg && arg.value != null ? arg.value : '');
+  const before = String(el.value == null ? '' : el.value);
+  try {
+    el.focus();
+  } catch (e) {
+    // 聚焦失败不影响赋值
+  }
+  try {
+    el.value = wanted;
+  } catch (e) {
+    return { found: true, applied: false, before, value: String(el.value == null ? '' : el.value), error: String(e) };
+  }
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  return {
+    found: true,
+    applied: String(el.value == null ? '' : el.value) === wanted,
+    before,
+    value: String(el.value == null ? '' : el.value).slice(0, 200),
+  };
+}
+
 function pibextFocusPage(locator) {
   function resolvePierced(cssPath) {
     const parts = String(cssPath || '').split(' >>> ');

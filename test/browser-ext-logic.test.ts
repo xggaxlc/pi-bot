@@ -2065,3 +2065,53 @@ test('ux 6: 快照字符预算按「默认值不打印」重估，同预算能�
   assert.ok(win.rows.length >= 190, `9000 字符预算只装了 ${win.rows.length} 个元素`);
   assert.ok(win.rows.length < rows.length, '预算仍要生效（不是无限装）');
 });
+
+// 日期/时间控件不吃 Input.insertText：回归护栏钉住「直接赋值 + 派发 input/change + 读回」这条兜底。
+test('page fn ux: pibextSetValuePage 赋值并派发 input/change，非法值如实回落', () => {
+  const probeSource = fs.readFileSync(path.join(here, '..', 'tools', 'browser-extension', 'sw', 'page-probe.js'), 'utf8');
+  const makeSandbox = (accepts: (v: string) => boolean) => {
+    const events: string[] = [];
+    let stored = '';
+    const el = {
+      nodeType: 1,
+      tagName: 'INPUT',
+      focus() {},
+      dispatchEvent(ev: { type: string }) {
+        events.push(String(ev.type));
+        return true;
+      },
+    };
+    Object.defineProperty(el, 'value', {
+      get: () => stored,
+      set: (v: string) => {
+        stored = accepts(String(v)) ? String(v) : '';
+      },
+    });
+    const box: Record<string, unknown> = {
+      document: { querySelector: () => el },
+      Event: class {
+        type: string;
+        constructor(type: string) {
+          this.type = type;
+        }
+      },
+    };
+    vm.runInNewContext(probeSource, box);
+    return { box, events };
+  };
+
+  const good = makeSandbox((v) => /^\d{4}-\d{2}-\d{2}$/.test(v));
+  const set = good.box.pibextSetValuePage as (arg: unknown) => Record<string, unknown>;
+  const applied = set({ cssPath: '#birthday', value: '2026-12-13' });
+  assert.equal(applied.found, true);
+  assert.equal(applied.applied, true);
+  assert.equal(applied.value, '2026-12-13');
+  assert.deepEqual(plain(good.events), ['input', 'change'], '要派发 input+change，页面框架才认');
+
+  const bad = makeSandbox((v) => /^\d{4}-\d{2}-\d{2}$/.test(v));
+  const setBad = bad.box.pibextSetValuePage as (arg: unknown) => Record<string, unknown>;
+  const rejected = setBad({ cssPath: '#birthday', value: '2026/12/13' });
+  assert.equal(rejected.found, true);
+  assert.equal(rejected.applied, false, '非法格式浏览器会置空，必须如实报 applied=false');
+  assert.equal(rejected.value, '');
+});

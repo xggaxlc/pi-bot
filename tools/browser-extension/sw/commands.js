@@ -225,12 +225,20 @@ async function cmdFill(params) {
   await highlightFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
   // 回读比对：`Input.insertText` 本身不会因为「格式不对」或「超长」失败（后者会被 maxlength 静默截断），
   // 只有把页面上的实际值读回来，才知道这次到底填进去了多少——不然「已填写 N 字符」就是假成功。
-  const after = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
-  const readback = after && typeof after.value === 'string' ? after.value : '';
+  let after = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
+  let readback = after && typeof after.value === 'string' ? after.value : '';
+  let verdict = L.compareFillValue({ expected: text, actual: readback, type: focused.type || '' });
+  // 日期/时间类控件不吃 Input.insertText（它只往可编辑文本里插字，日期单元格不会变）：
+  // 读回不一致时改用直接赋值再读一次；仍然不一致就如实报 fill_mismatch。
+  if (!verdict.ok && L.FILL_VALUE_FORMATS[String(focused.type || '').toLowerCase()]) {
+    await runInPage(tab.id, pibextSetValuePage, { ...locator, value: text }, locator.frameId);
+    after = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
+    readback = after && typeof after.value === 'string' ? after.value : '';
+    verdict = L.compareFillValue({ expected: text, actual: readback, type: focused.type || '' });
+  }
   const valueLength =
     after && typeof after.valueLength === 'number' ? after.valueLength : Array.from(readback).length;
   const elementName = after && typeof after.name === 'string' ? after.name : '';
-  const verdict = L.compareFillValue({ expected: text, actual: readback, type: focused.type || '' });
   if (!verdict.ok) {
     throw extError(
       'fill_mismatch',
