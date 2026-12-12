@@ -14,6 +14,7 @@ const { BrowserSessions } = await import('../src/runtime/browser-sessions.js');
 const { registerBrowserExt, BROWSER_EXT_ID } = await import('../src/routes/browser-ext.js');
 const { AUTH_COOKIE_NAME, authGuard, createSessionToken } = await import('../src/routes/auth.js');
 const {
+  browserExtBuiltinVersion,
   browserExtensionPackageRoot,
   buildBrowserExtPackage,
   extensionIdFromManifestKey,
@@ -27,6 +28,9 @@ after(() => {
 const PASSWORD = 'test-only-password';
 const SECRET = 'test-only-secret';
 const EXT_DIR = browserExtensionPackageRoot();
+/** 读真 manifest 的版本：升版本是常态，测试不该每次跟着改字面量。 */
+const MANIFEST_VERSION = (JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8')) as { version: string })
+  .version;
 
 function readZipEntries(buffer: Buffer): Map<string, Buffer> {
   let eocd = -1;
@@ -96,9 +100,9 @@ test('download: authGuard blocks anonymous and wrong credentials, authenticated 
     downloadUrl: string;
   };
   assert.equal(infoBody.ok, true);
-  assert.equal(infoBody.version, '0.1.0');
+  assert.equal(infoBody.version, MANIFEST_VERSION);
   assert.equal(infoBody.extId, BROWSER_EXT_ID);
-  assert.match(infoBody.filename, /^pi-bot-browser-extension-0\.1\.0\.zip$/);
+  assert.match(infoBody.filename, new RegExp(`^pi-bot-browser-extension-${MANIFEST_VERSION.replace(/\./g, '\\.')}\\.zip$`));
   assert.equal(infoBody.localPath, EXT_DIR);
   assert.equal(infoBody.downloadUrl, '/api/ext/extension/download');
 
@@ -107,7 +111,7 @@ test('download: authGuard blocks anonymous and wrong credentials, authenticated 
   });
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type') ?? '', /^application\/zip/);
-  assert.match(res.headers.get('content-disposition') ?? '', /attachment; filename="pi-bot-browser-extension-0\.1\.0\.zip"/);
+  assert.match(res.headers.get('content-disposition') ?? '', new RegExp(`filename="pi-bot-browser-extension-${MANIFEST_VERSION.replace(/\./g, '\\.')}\\.zip"`));
   assert.equal(res.headers.get('cache-control'), 'no-store');
   assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
   const zip = Buffer.from(await res.arrayBuffer());
@@ -181,4 +185,20 @@ test('zip: planted test/secret files in a copied directory are filtered out', ()
   assert.ok(!names.includes('token.txt'));
   assert.ok(!names.some((name) => name.startsWith('tests/')));
   fs.rmSync(fixture, { recursive: true, force: true });
+});
+
+test('builtin version: 平台内置版本读 manifest.json，状态接口带出来（设置页「最新版本」的来源）', async () => {
+  assert.equal(browserExtBuiltinVersion(EXT_DIR), MANIFEST_VERSION);
+  // 目录不在 / manifest 坏了：返回 undefined 而不是抛，状态接口不能因此 500。
+  assert.equal(browserExtBuiltinVersion(path.join(dataDir, 'missing-extension-dir')), undefined);
+
+  const app = buildApp();
+  const res = await app.request('http://localhost/api/ext/status', {
+    headers: { authorization: `Bearer ${PASSWORD}` },
+  });
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { ok: boolean; builtinVersion: string; assets: unknown[] };
+  assert.equal(body.ok, true);
+  assert.equal(body.builtinVersion, MANIFEST_VERSION);
+  assert.deepEqual(body.assets, []);
 });
