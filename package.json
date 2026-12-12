@@ -1,6 +1,6 @@
 {
   "name": "pi-bot",
-  "version": "0.40.54",
+  "version": "0.40.55",
   "description": "A self-hosted platform for running a long-lived team of AI agents — first-class Bots, durable runtime, remote execution.",
   "main": "index.js",
   "bin": {
