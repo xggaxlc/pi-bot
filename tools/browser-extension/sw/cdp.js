@@ -2,14 +2,16 @@
 // 为什么要有这一层：抓包（sw/net.js）要常驻 attach；点击/填写如果还按老写法「每次 attach→send→detach」，
 // 就会把抓包会话顶掉（同一标签页只能挂一个调试器），而且 detach/attach 的竞态会互相报「已被占用」。
 // 依赖（调用时）：state（extError）。监听器由 sw.js 统一注册（本文件只提供处理函数）。
-// 使用者用 owner 字符串登记（'input' 点击/填写、'net' 抓包）：同一个 owner 重复 acquire 是幂等的（不重复计数）。
+// 使用者用 owner 字符串登记（'input' 点击/填写、'net' 抓包），**按次计数**：同一个 owner 取用几次就要释放几次。
+// 为什么必须按次：两条并发命令都用 'input' 时，先结束的那条 release 若直接把 owner 划掉，
+// 就会把另一条还在用的会话 detach 掉（实测 attach → detach → detach）。
 
 /** 标签页已被别的调试器（开发者工具）占用时的可读错误。 */
 const CDP_BUSY_MESSAGE = '该页面已被开发者工具占用，请在同一地址打开新标签页再试。';
 const CDP_OWNER_INPUT = 'input';
 const CDP_OWNER_NET = 'net';
 
-/** tabId -> { tabId, owners:Set<string>, attached:boolean, lock:Promise, lastUsedAt:number } */
+/** tabId -> { tabId, owners:Map<string, number>, attached:boolean, lock:Promise, lastUsedAt:number } */
 const cdpSessions = new Map();
 /** 会话消失（tab 关闭、用户开 DevTools、浏览器断连）时的通知钩子：抓包靠它清状态。 */
 const cdpDetachHooks = new Set();
@@ -17,7 +19,7 @@ const cdpDetachHooks = new Set();
 function cdpRecord(tabId) {
   let record = cdpSessions.get(tabId);
   if (!record) {
-    record = { tabId, owners: new Set(), attached: false, lock: Promise.resolve(), lastUsedAt: Date.now() };
+    record = { tabId, owners: new Map(), attached: false, lock: Promise.resolve(), lastUsedAt: Date.now() };
     cdpSessions.set(tabId, record);
   }
   return record;
@@ -59,25 +61,33 @@ async function cdpDetachRecord(record) {
   }
 }
 
-/** 取用会话：必要时 attach；同一 owner 重复取用不会加计数。 */
+/** 取用会话：必要时 attach；同一 owner 每次取用都加一次计数（配对的 release 必须一样多）。 */
 async function cdpAcquire(tabId, owner) {
   return cdpLocked(tabId, async () => {
     const record = cdpRecord(tabId);
-    if (record.owners.has(owner)) {
+    const held = record.owners.get(owner) || 0;
+    if (held > 0) {
+      record.owners.set(owner, held + 1);
       record.lastUsedAt = Date.now();
       return;
     }
     await cdpAttachRecord(record);
-    record.owners.add(owner);
+    record.owners.set(owner, 1);
     record.lastUsedAt = Date.now();
   });
 }
 
-/** 释放会话：最后一个使用者走了才真正 detach。 */
+/** 释放会话：这个 owner 的次数减到 0、且没有别的 owner，才真正 detach。 */
 async function cdpRelease(tabId, owner) {
   return cdpLocked(tabId, async () => {
     const record = cdpSessions.get(tabId);
     if (!record) return;
+    const held = record.owners.get(owner) || 0;
+    if (held <= 0) return;
+    if (held > 1) {
+      record.owners.set(owner, held - 1);
+      return;
+    }
     record.owners.delete(owner);
     if (record.owners.size > 0) return;
     await cdpDetachRecord(record);

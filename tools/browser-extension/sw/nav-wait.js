@@ -98,17 +98,23 @@ function navReadinessVerdict(input) {
     return { ...withFacts, reason: 'document_loading' };
   }
   // 没有任何「本次导航」的证据：URL 没对上也还没看到提交事件 → 现在看到的多半是上一页，继续等。
-  const committed = !!commitUrl || navUrlMatches(docUrl, targetUrl);
+  // 提交事件必须和这轮看到的东西对得上（#829 的竞态就在这条）：提交到别的地址、探针还停在旧文档时，
+  // 「收到过提交」不等于「目标文档到了」。接受两种一致：与目标一致（正常导航），或与本轮探针看到的
+  // location.href 一致（目标重定向到了别处，最终地址本来就不等于目标）。
+  const commitMatchesTarget = navUrlMatches(commitUrl, targetUrl);
+  const commitMatchesDoc = !!commitUrl && navUrlMatches(commitUrl, docUrl);
+  const committed = commitMatchesTarget || commitMatchesDoc || navUrlMatches(docUrl, targetUrl);
+  const commitFacts = { ...withFacts, commitMatches: commitMatchesTarget || commitMatchesDoc };
   if (!committed) {
-    return { ...withFacts, reason: 'not_committed' };
+    return { ...commitFacts, reason: 'not_committed' };
   }
   if (!hasContent && quietMs < NAV_EMPTY_QUIET_MS) {
-    return { ...withFacts, reason: 'no_content' };
+    return { ...commitFacts, reason: 'no_content' };
   }
   if (hasContent && quietMs < NAV_QUIET_MS) {
-    return { ...withFacts, reason: 'still_rendering' };
+    return { ...commitFacts, reason: 'still_rendering' };
   }
-  return { ...withFacts, ready: true, empty: !hasContent, reason: hasContent ? 'rendered' : 'empty_document' };
+  return { ...commitFacts, ready: true, empty: !hasContent, reason: hasContent ? 'rendered' : 'empty_document' };
 }
 
 /**

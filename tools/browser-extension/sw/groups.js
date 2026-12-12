@@ -130,6 +130,36 @@ async function getScopeGroupId(scope) {
   return rec && typeof rec.groupId === 'number' ? rec.groupId : null;
 }
 
+// 某个标签组归哪个作用域：只认作用域记录（scopeGroups → 工作页记录），不做任何数值/名称猜测。
+// 用来回答「这个标签页是别的对话的工作页，还是用户自己的页」。
+async function scopeKeyOwningGroup(groupId) {
+  if (typeof groupId !== 'number' || groupId < 0) return null;
+  const groups = await readScopeGroupsMap();
+  for (const [key, value] of Object.entries(groups)) {
+    if (value === groupId) return key;
+  }
+  const workTabs = await readWorkTabsMap();
+  for (const [key, rec] of Object.entries(workTabs)) {
+    if (rec && rec.groupId === groupId) return key;
+  }
+  return null;
+}
+
+// 快照里列出的标签页：只列本对话作用域组内的页（别的对话的组一律不列，快照不暴露别人的页）。
+async function listScopeTabs(scope, fallbackTab) {
+  const groupId = await getScopeGroupId(scope);
+  let tabs = [];
+  if (groupId != null) {
+    try {
+      tabs = await chrome.tabs.query({ groupId });
+    } catch {
+      tabs = [];
+    }
+  }
+  if (!tabs.length && fallbackTab) return [fallbackTab];
+  return tabs;
+}
+
 // 全部工作组 id 集合：各作用域组 + 工作页记录里的组 + 旧版单组（同名多组并存时逐个放行）。
 async function knownWorkGroupIds() {
   const ids = new Set();
@@ -190,18 +220,24 @@ async function resolveTargetTab(params) {
   const hasScope = !!(params && params.scope != null && String(params.scope).trim());
   const workTab = await getValidWorkTab(scope);
   const explicitTab = params && typeof params.tabId === 'number';
+  const scopeGroupId = await getScopeGroupId(scope);
   let tab = null;
+  let tabGroupOwner = null;
   if (explicitTab) {
     tab = await chrome.tabs.get(params.tabId);
     if (workTab && tab.id === workTab.id) return tab;
+    // 归属只按作用域记录算：别的对话记着的组分绝不能当成「本对话的页」。
+    tabGroupOwner = await scopeKeyOwningGroup(tab.groupId);
   }
-  const groupIds = await knownWorkGroupIds();
+  const inScopeGroup = !!(tab && scopeGroupId != null && tab.groupId === scopeGroupId);
+  const inOtherScopeGroup = !!(tab && tabGroupOwner != null && tabGroupOwner !== scope);
   const decision = L.decideTabResolution({
     hasWorkTab: !!workTab,
     hasScope,
     hasExplicitTab: explicitTab,
-    inWorkGroup: !!(tab && groupIds.has(tab.groupId)),
-    knownGroupCount: groupIds.size,
+    inScopeGroup,
+    inOtherScopeGroup,
+    knownGroupCount: explicitTab && !hasScope && !workTab ? (await knownWorkGroupIds()).size : 0,
   });
   if (decision === 'use') {
     if (tab) return tab;
@@ -212,10 +248,23 @@ async function resolveTargetTab(params) {
     return (await bindTabToScope(tab, scope, params.botLabel)).tab;
   }
   if (decision === 'takeover_active') {
-    // 本对话还没有工作页且没点名 tabId：接管当前活动页，不再需要弹窗里的「接管」按钮。
+    // 本对话还没有工作页且没点名 tabId：接管当前活动页，但绝不抢别的对话已经在用的工作页。
     const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!active) throw extError('no_active_tab', '找不到当前活动标签页，无法自动接管。');
+    const owner = await scopeKeyOwningGroup(active.groupId);
+    if (owner != null && owner !== scope) {
+      throw extError(
+        'tab_not_in_scope',
+        '当前活动标签页属于其他对话的浏览器标签分组，本对话还没有工作页：用 browser_navigate 打开自己的页（会自动新建并归组），不要占用别的对话的页。',
+      );
+    }
     return (await bindTabToScope(active, scope, params.botLabel)).tab;
+  }
+  if (inOtherScopeGroup) {
+    throw extError(
+      'tab_not_in_scope',
+      `tabId ${params.tabId} 这个标签页不属于本对话（是其他对话的工作页）：用 browser_navigate 打开自己的页，或不传 tabId 用当前工作页。`,
+    );
   }
   if (explicitTab) {
     throw extError(

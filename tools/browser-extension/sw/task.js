@@ -17,6 +17,8 @@ async function sleepCancellable(ms) {
 
 async function stopCurrentBrowserTask() {
   const task = currentTask;
+  // 排队中的命令一并作废：急停之后不该再接着跑积压的命令。
+  cancelQueuedCommands('stopped');
   if (!task) return { stopped: false };
   task.cancelled = true;
   if (typeof task.tabId === 'number') {
@@ -31,41 +33,86 @@ async function stopCurrentBrowserTask() {
   return { stopped: true, tool: task.tool };
 }
 
+// ------------------------------------------------------------------ 命令串行
+
+// 同一时刻只允许一条命令在执行（队列按到达顺序跑）。
+// 为什么必须串行：① currentTask 是单例，后到的命令会覆盖前一条的取消/标签页上下文；
+// ② 调试通道按 owner 复用，两条 ''input'' 命令重叠时，先结束的那条会把另一条还在用的会话 detach 掉。
+// 排队不是拒绝：后来的命令等前一条跑完就执行；但排队期间被急停/断连作废的命令，出队时直接返回 cancelled，不执行。
+let commandChain = Promise.resolve();
+/** 已入队、还没轮到执行的命令：急停/断连时在这里打上作废标记。 */
+const queuedCommands = new Set();
+
+/** 作废所有排队中的命令（急停 / 断连），返回作废条数。已经在跑的那条不受影响。 */
+function cancelQueuedCommands(reason) {
+  let count = 0;
+  for (const task of queuedCommands) {
+    task.cancelled = true;
+    task.cancelReason = String(reason || 'cancelled');
+    count += 1;
+  }
+  queuedCommands.clear();
+  return count;
+}
+
+function enqueueCommand(run) {
+  // 前一条失败也要继续排队：否则一次报错会把后面所有命令永久卡住。
+  const next = commandChain.then(run, run);
+  commandChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+/** 命令分发入口：先排队，轮到了才认领 currentTask 并执行。 */
 async function handleCommand(cmd) {
   const task = { tool: cmd.tool, tabId: null, frameId: null, cancelled: false, startedAt: Date.now() };
-  currentTask = task;
-  const run = async () => {
-    const params = cmd.params || {};
-    switch (cmd.tool) {
-      case 'snapshot': return cmdSnapshot(params);
-      case 'find': return cmdFind(params);
-      case 'select': return cmdSelect(params);
-      case 'click': return cmdClick(params);
-      case 'press': return cmdPress(params);
-      case 'hover': return cmdHover(params);
-      case 'wait': return cmdWait(params);
-      case 'act': return cmdAct(params);
-      case 'fill': return cmdFill(params);
-      case 'upload': return cmdUpload(params);
-      case 'read': return cmdRead(params);
-      case 'scroll': return cmdScroll(params);
-      case 'navigate': return cmdNavigate(params);
-      case 'close': return cmdClose(params);
-      case 'screenshot': return cmdScreenshot(params);
-      // 设备模拟（只读：只改渲染与客户端能力上报，不动页面数据）。命令名与平台侧 wire 的 tool 名一致。
-      case 'emulate': return cmdEmulate(params);
-      // 抓请求（只读）：列表 / 详情 / 导出 HAR。命令名与平台侧 wire 的 tool 名一致。
-      case 'network': return cmdNetwork(params);
-      case 'networkDetail': return cmdNetworkDetail(params);
-      case 'har': return cmdHar(params);
-      default: throw extError('unknown_tool', `未知命令：${cmd.tool}`);
+  queuedCommands.add(task);
+  return enqueueCommand(async () => {
+    queuedCommands.delete(task);
+    if (task.cancelled) {
+      throw extError(
+        'cancelled',
+        task.cancelReason === 'disconnected' ? '连接已断开，排队中的操作没有执行。' : '操作已停止。',
+      );
     }
-  };
-  try {
-    return await run();
-  } finally {
-    if (currentTask === task) currentTask = null;
-  }
+    // 出队才开始算「当前任务」：排队期间它还没碰任何页面。
+    task.startedAt = Date.now();
+    currentTask = task;
+    const run = async () => {
+      const params = cmd.params || {};
+      switch (cmd.tool) {
+        case 'snapshot': return cmdSnapshot(params);
+        case 'find': return cmdFind(params);
+        case 'select': return cmdSelect(params);
+        case 'click': return cmdClick(params);
+        case 'press': return cmdPress(params);
+        case 'hover': return cmdHover(params);
+        case 'wait': return cmdWait(params);
+        case 'act': return cmdAct(params);
+        case 'fill': return cmdFill(params);
+        case 'upload': return cmdUpload(params);
+        case 'read': return cmdRead(params);
+        case 'scroll': return cmdScroll(params);
+        case 'navigate': return cmdNavigate(params);
+        case 'close': return cmdClose(params);
+        case 'screenshot': return cmdScreenshot(params);
+        // 设备模拟（只读：只改渲染与客户端能力上报，不动页面数据）。命令名与平台侧 wire 的 tool 名一致。
+        case 'emulate': return cmdEmulate(params);
+        // 抓请求（只读）：列表 / 详情 / 导出 HAR。命令名与平台侧 wire 的 tool 名一致。
+        case 'network': return cmdNetwork(params);
+        case 'networkDetail': return cmdNetworkDetail(params);
+        case 'har': return cmdHar(params);
+        default: throw extError('unknown_tool', `未知命令：${cmd.tool}`);
+      }
+    };
+    try {
+      return await run();
+    } finally {
+      if (currentTask === task) currentTask = null;
+    }
+  });
 }
 
 // ------------------------------------------------------------------ connection
