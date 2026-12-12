@@ -82,6 +82,26 @@ interface UsageBody {
     cacheHitRatio: number | null;
   }>;
   total: UsageBody['rows'][number];
+  bots: Array<{
+    botId: string;
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    calls: number;
+    totalTokens: number;
+    cacheHitRatio: number | null;
+  }>;
+  models: Array<{
+    model: string;
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    calls: number;
+    totalTokens: number;
+    cacheHitRatio: number | null;
+  }>;
 }
 
 async function get(query = ''): Promise<{ status: number; body: UsageBody }> {
@@ -204,6 +224,66 @@ test('?botId= 只筛 Bot、不换分组；未知 Bot 是空结果不是报错', 
   assert.deepEqual(unknown.body.rows, []);
   assert.equal(unknown.body.total.totalTokens, 0);
   assert.equal(unknown.body.total.cacheHitRatio, null);
+});
+
+test('排名：bots / models 按窗口总 token 从高到低（同分按 id 升序），?botId= 后两边只剩该 Bot', async () => {
+  // 跨两天、三个 Bot、三个模型。bot-b 与 bot-c 总 token 同为 200（bot-b 在前）；
+  // mid/model-c 与 zeta/model-b 同为 200（mid 在前）。数字特意让「各天比例平均」与「求和后重算」不等。
+  plant({ day: '2026-04-10', botId: 'bot-a', model: 'alpha/model-a', input: 100, output: 20, cacheRead: 30, cacheWrite: 5, calls: 2 });
+  plant({ day: '2026-04-10', botId: 'bot-b', model: 'zeta/model-b', input: 50, output: 10, cacheRead: 40, cacheWrite: 0, calls: 2 });
+  plant({ day: '2026-04-10', botId: 'bot-c', model: 'mid/model-c', input: 0, output: 100, cacheRead: 0, cacheWrite: 0, calls: 5 });
+  plant({ day: '2026-04-11', botId: 'bot-a', model: 'zeta/model-b', input: 10, output: 5, cacheRead: 85, cacheWrite: 0, calls: 1 });
+  plant({ day: '2026-04-11', botId: 'bot-c', model: 'alpha/model-a', input: 100, output: 0, cacheRead: 0, cacheWrite: 0, calls: 1 });
+  plant({ day: '2026-04-11', botId: 'bot-b', model: 'mid/model-c', input: 20, output: 20, cacheRead: 60, cacheWrite: 0, calls: 4 });
+
+  const { status, body } = await get('?from=2026-04-10&to=2026-04-11');
+  assert.equal(status, 200);
+
+  // 按天的 rows 仍是原来的倒序与合计，不因新增排名而改变。
+  assert.deepEqual(body.rows.map((row) => row.day), ['2026-04-11', '2026-04-10']);
+  assert.equal(body.rows[1]!.totalTokens, 355);
+  assert.equal(body.rows[0]!.totalTokens, 300);
+  assert.equal(body.total.totalTokens, 655);
+  assert.equal(body.total.calls, 15);
+
+  assert.deepEqual(
+    body.bots.map((bot) => bot.botId),
+    ['bot-a', 'bot-b', 'bot-c'],
+    'bots 按总 token 从高到低；bot-b / bot-c 同为 200 时按 botId 升序',
+  );
+  assert.deepEqual(body.bots.map((bot) => bot.totalTokens), [255, 200, 200]);
+  assert.equal(body.bots[0]!.input, 110);
+  assert.equal(body.bots[0]!.cacheRead, 115);
+  assert.equal(body.bots[0]!.calls, 3);
+  assert.equal(body.bots[0]!.cacheHitRatio, 0.5, '命中率由窗口求和的分子分母重算（115 / 230），不是各天比例平均');
+  assert.equal(body.bots[1]!.cacheHitRatio, 100 / 170);
+  assert.equal(body.bots[2]!.cacheHitRatio, 0, '分母大于 0 但零命中是真 0，不是 null');
+
+  assert.deepEqual(
+    body.models.map((model) => model.model),
+    ['alpha/model-a', 'mid/model-c', 'zeta/model-b'],
+    'models 按总 token 从高到低；同为 200 时按 model 字符串升序；名字是库里存的供应商/模型原样',
+  );
+  assert.deepEqual(body.models.map((model) => model.totalTokens), [255, 200, 200]);
+  assert.equal(body.models[0]!.calls, 3);
+  assert.equal(body.models[1]!.cacheHitRatio, 0.75);
+  assert.equal(body.models[2]!.cacheHitRatio, 125 / 185);
+
+  // ?botId= 只是筛选：按天、bots、models 三边都只剩这个 Bot 的数（bots 只剩一行）。
+  const filtered = await get('?from=2026-04-10&to=2026-04-11&botId=bot-a');
+  assert.equal(filtered.status, 200);
+  assert.deepEqual(filtered.body.bots.map((bot) => bot.botId), ['bot-a']);
+  assert.equal(filtered.body.bots[0]!.totalTokens, 255);
+  assert.deepEqual(
+    filtered.body.models.map((model) => [model.model, model.totalTokens]),
+    [
+      ['alpha/model-a', 155],
+      ['zeta/model-b', 100],
+    ],
+    '筛了 bot-a 后，models 只算 bot-a 的用量（alpha 不再是跨 Bot 的 255）',
+  );
+  assert.deepEqual(filtered.body.rows.map((row) => row.day), ['2026-04-11', '2026-04-10']);
+  assert.equal(filtered.body.total.totalTokens, 255);
 });
 
 test('from / to 非法 → 400 + 固定 code（invalid_from / invalid_to）', async () => {

@@ -2,8 +2,9 @@
  * G-7 用量视图的形状、格式化与趋势序列工具。
  *
  * 唯一数据源是 `GET /api/usage?from=&to=&botId=`（R-02 / D191，`src/routes/settings.ts`）：`{ timezone, from, to,
- * botId?, rows[], total }`，`rows` 一天一行**倒序**，行与 `total` 都带 `totalTokens` / `cacheHitRatio`。两个派生值
- * 由服务端算好（`src/runtime/usage-ledger.ts`），前端不再算第二套数字。
+ * botId?, rows[], total, bots?, models? }`，`rows` 一天一行**倒序**，行与 `total` 都带 `totalTokens` /
+ * `cacheHitRatio`；`bots` / `models` 是窗口内的排名（总 token 从高到低），只是多了 `botId` / `model` 两个键。
+ * 派生值由服务端算好（`src/runtime/usage-ledger.ts`），前端不再算第二套数字。
  *
  * 两条口径写歪了就会骗人：
  * 1. `cacheHitRatio === null` = 「这段窗口里没有调用」，显示 `—`。**不是 `0%`**：零分母不等于零命中，写成 0% 会让
@@ -32,6 +33,16 @@ export interface UsageDayRow extends UsageCounters {
   day: string;
 }
 
+/** 窗口内按 Bot 的一行（服务端已按总 token 从高到低、同分按 `botId` 升序排好）。 */
+export interface UsageBotRow extends UsageCounters {
+  botId: string;
+}
+
+/** 窗口内按供应商/模型的一行（`model` 是库里存的 `供应商/模型` 字符串，前端不拆开再拼）。 */
+export interface UsageModelRow extends UsageCounters {
+  model: string;
+}
+
 export interface UsagePayload {
   timezone: string;
   /** 实际生效的窗口（闭区间，`YYYY-MM-DD`）；没给 `from` / `to` 时是服务端的默认窗口。 */
@@ -41,6 +52,9 @@ export interface UsagePayload {
   botId?: string;
   rows: UsageDayRow[];
   total: UsageCounters;
+  /** 窗口内排名。老响应可能没有这两个键，页面按空数组处理、不要打崩。 */
+  bots?: UsageBotRow[];
+  models?: UsageModelRow[];
 }
 
 /** 服务端默认窗口长度（`resolveUsageWindow`：`from` / `to` 缺省均为今天）。前端补默认日期时照这个口径，不另立一套。 */

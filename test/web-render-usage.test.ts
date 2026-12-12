@@ -347,6 +347,84 @@ test('空态：没有数据给一句人话，不画空图和空表', async () =>
   assert.ok(filteredEmpty.includes('重置筛选'));
 });
 
+test('排名表：有数据时按 Bot / 按供应商模型两张表在趋势图与每日明细之间，未知 Bot 显示 id', async () => {
+  const botsRank = [
+    {
+      botId: 'bot-gc2k',
+      ...counters({ input: 1_000, output: 500, cacheRead: 2_000, cacheWrite: 100, calls: 4, cacheHitRatio: 2_000 / 3_100 }),
+    },
+    {
+      botId: 'bot-ghost',
+      ...counters({ input: 100, output: 50, cacheRead: 0, cacheWrite: 0, calls: 1, cacheHitRatio: 0 }),
+    },
+    {
+      botId: 'bot-dj7z',
+      ...counters({ input: 10, output: 5, cacheRead: 20, cacheWrite: 0, calls: 1, cacheHitRatio: 20 / 30 }),
+    },
+  ];
+  const modelsRank = [
+    {
+      model: 'zeta/model-b',
+      ...counters({ input: 2_000, output: 1_000, cacheRead: 4_000, cacheWrite: 0, calls: 6, cacheHitRatio: 4_000 / 6_000 }),
+    },
+    {
+      model: 'alpha/model-a',
+      ...counters({ input: 100, output: 20, cacheRead: 30, cacheWrite: 5, calls: 2, cacheHitRatio: 30 / 135 }),
+    },
+  ];
+  const payload = { ...payloadOf(WEEK), bots: botsRank, models: modelsRank };
+  const html = await render({ status: 'ready', payload });
+
+  assert.ok(html.includes('按 Bot'), '按 Bot 标题在');
+  assert.ok(html.includes('按供应商/模型'), '按供应商/模型标题在');
+  assert.ok(html.includes('3 个'), '按 Bot 标题旁有个数');
+  assert.ok(html.includes('2 个'), '按供应商/模型标题旁有个数');
+  assert.equal(countOf(html, 'data-testid="usage-by-bot-row"'), 3, '按 Bot 表三行');
+  assert.equal(countOf(html, 'data-testid="usage-by-model-row"'), 2, '按供应商/模型表两行');
+
+  // 位置：趋势图之后、每日明细之前。
+  const chartAt = html.indexOf('data-testid="usage-chart"');
+  const byBotAt = html.indexOf('data-testid="usage-by-bot"');
+  const byModelAt = html.indexOf('data-testid="usage-by-model"');
+  const dailyAt = html.indexOf('data-testid="usage-table"');
+  assert.ok(chartAt >= 0 && byBotAt > chartAt, '按 Bot 表在趋势图之后');
+  assert.ok(byModelAt > byBotAt, '按供应商/模型表在按 Bot 表之后');
+  assert.ok(dailyAt > byModelAt, '两张排名表都在每日明细之前');
+
+  // Bot 表顺序照服务端排好的来：已知 Bot 显示名字，未知 Bot 显示 id 本身、不写「已删除」。
+  const byBotHtml = html.slice(byBotAt, byModelAt);
+  const botPositions = ['AI对话采集', 'bot-ghost', '豆见'].map((label) => byBotHtml.indexOf(`>${label}<`));
+  assert.ok(botPositions.every((at) => at >= 0), `Bot 表第一列要能找到名字/id：${JSON.stringify(botPositions)}`);
+  assert.deepEqual([...botPositions].sort((a, b) => a - b), botPositions, 'Bot 表行序与接口一致');
+  assert.ok(!html.includes('已删除'), '未知 Bot 不许写成已删除');
+  assert.ok(
+    byBotHtml.includes(`>${usageLib.formatCompactTokens(botsRank[0]!.totalTokens)}</td>`),
+    '排名行复用每日明细的数字列（总 token 简写在第一数字列）',
+  );
+
+  const byModelHtml = html.slice(byModelAt, dailyAt);
+  const modelPositions = ['zeta/model-b', 'alpha/model-a'].map((label) => byModelHtml.indexOf(`>${label}<`));
+  assert.ok(modelPositions.every((at) => at >= 0), '模型名是库里存的字符串原样显示');
+  assert.deepEqual([...modelPositions].sort((a, b) => a - b), modelPositions, '模型表行序与接口一致');
+});
+
+test('排名表缺席：空窗口仍是原来的空状态；老响应缺 bots / models 当空数组不打崩', async () => {
+  const rank = {
+    bots: [{ botId: 'bot-dj7z', ...counters() }],
+    models: [{ model: 'alpha/model-a', ...counters() }],
+  };
+  const emptyHtml = await render({ status: 'ready', payload: { ...payloadOf([]), ...rank } });
+  assert.ok(emptyHtml.includes('data-testid="usage-empty"'), '空窗口还是原来的空状态');
+  assert.ok(!emptyHtml.includes('data-testid="usage-by-bot"'), '空窗口不另画按 Bot 空表');
+  assert.ok(!emptyHtml.includes('data-testid="usage-by-model"'), '空窗口不另画按供应商/模型空表');
+  assert.ok(!emptyHtml.includes('<table'), '空窗口不渲染任何表格');
+
+  const legacyHtml = await render({ status: 'ready', payload: payloadOf(WEEK) });
+  assert.ok(legacyHtml.includes('data-testid="usage-table"'), '每日明细照常渲染');
+  assert.ok(!legacyHtml.includes('data-testid="usage-by-bot"'), '缺 bots 时不画按 Bot 表');
+  assert.ok(!legacyHtml.includes('data-testid="usage-by-model"'), '缺 models 时不画按供应商/模型表');
+});
+
 test('500 `usage_unavailable`：只说「稍后重试」，SQLite 原文一个字都不许进页面', async () => {
   const html = await render({ status: 'error', code: 'usage_unavailable' });
 

@@ -122,6 +122,69 @@ function UsageRowCells({ row }: { row: UsageCounters }) {
   );
 }
 
+/** 排名表的一行展示数据：第一列是已解析好的标签（Bot 名或模型字符串），其余列与每日明细共用 `UsageRowCells`。 */
+interface UsageRankDisplayRow {
+  key: string;
+  label: string;
+  counters: UsageCounters;
+}
+
+/** 窗口内排名表（按 Bot / 按供应商模型共用一个骨架）：服务端已排好序，前端照单渲染、不再重排。 */
+const UsageRankTable: React.FC<{
+  title: string;
+  count: number;
+  columns: readonly string[];
+  testId: string;
+  rowTestId: string;
+  rows: readonly UsageRankDisplayRow[];
+}> = ({ title, count, columns, testId, rowTestId, rows }) => {
+  const { t } = useI18n();
+  return (
+    <div className="space-y-2">
+      <div className="flex items-baseline gap-2">
+        <h3 className="text-xs font-semibold text-[var(--text-primary)]">{title}</h3>
+        <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums">
+          {t('settings.usage.rankCount', { count })}
+        </span>
+      </div>
+      <div
+        tabIndex={0}
+        role="region"
+        aria-label={title}
+        className="overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-xs)]"
+      >
+        <table className="w-full text-[11.5px]" data-testid={testId}>
+          <thead className="bg-[var(--bg-surface-2)] text-[var(--text-secondary)] select-none">
+            <tr>
+              {columns.map((label, index) => (
+                <th
+                  key={label}
+                  scope="col"
+                  className={`${HEAD_CLASS} ${index === 0 ? 'text-left' : 'text-right'}`}
+                >
+                  {label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr
+                key={row.key}
+                className="border-t border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] transition-colors"
+                data-testid={rowTestId}
+              >
+                <td className="px-2.5 py-1.5 whitespace-nowrap text-[var(--text-primary)]">{row.label}</td>
+                <UsageRowCells row={row.counters} />
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+};
+
 /** 3 格汇总指标条（用 `gap-px` 生成精确十字发丝线，避免 2×2 移动端出现半截顶边线）。 */
 const UsageSummaryStrip: React.FC<{ total: UsageCounters; activeDays: number }> = ({ total, activeDays }) => {
   const { t } = useI18n();
@@ -195,6 +258,18 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
   };
   const payload = view.status === 'ready' ? view.payload : null;
   const rows = payload?.rows ?? [];
+  const botNameById = new Map(bots.map((bot) => [bot.id, bot.name]));
+  // 老响应可能没有 bots / models：缺了当空数组。Bot 已不在列表里时没有名字，第一列就显示 id 本身。
+  const botRankRows: UsageRankDisplayRow[] = (payload?.bots ?? []).map((row) => ({
+    key: row.botId,
+    label: botNameById.get(row.botId) ?? row.botId,
+    counters: row,
+  }));
+  const modelRankRows: UsageRankDisplayRow[] = (payload?.models ?? []).map((row) => ({
+    key: row.model,
+    label: row.model,
+    counters: row,
+  }));
   const change = (patch: Partial<UsageFilters>) => onQuery?.({ ...filters, ...patch });
 
   // 计算快捷窗口时对齐服务端时区，防止跨零点本地与服务端差一天。
@@ -369,6 +444,28 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
           <UsageSummaryStrip total={payload.total} activeDays={rows.length} />
 
           <UsageChart payload={payload} metric={chartMetric} onMetricChange={onChartMetricChange} />
+
+          {botRankRows.length > 0 && (
+            <UsageRankTable
+              title={t('settings.usage.byBot')}
+              count={botRankRows.length}
+              columns={[t('settings.usage.colBot'), ...columns.slice(1)]}
+              testId="usage-by-bot"
+              rowTestId="usage-by-bot-row"
+              rows={botRankRows}
+            />
+          )}
+
+          {modelRankRows.length > 0 && (
+            <UsageRankTable
+              title={t('settings.usage.byModel')}
+              count={modelRankRows.length}
+              columns={[t('settings.usage.colModel'), ...columns.slice(1)]}
+              testId="usage-by-model"
+              rowTestId="usage-by-model-row"
+              rows={modelRankRows}
+            />
+          )}
 
           <div className="space-y-2">
             <div className="flex items-baseline gap-2">

@@ -93,14 +93,28 @@ export interface UsageQuery {
   readonly botId?: string;
 }
 
-/** 一行 SQL 的原始结果（`SUM` 可能给 `NULL`）。 */
-export interface RawUsageDayRow {
-  day: string;
+/** 一组求和后的原始数字（`SUM` 可能给 `NULL`）。 */
+export interface RawUsageSumRow {
   input: number | null;
   output: number | null;
   cache_read: number | null;
   cache_write: number | null;
   calls: number | null;
+}
+
+/** 按天的一行 SQL 原始结果。 */
+export interface RawUsageDayRow extends RawUsageSumRow {
+  day: string;
+}
+
+/** 按 Bot 排名的一行 SQL 原始结果。 */
+export interface RawUsageBotRow extends RawUsageSumRow {
+  bot_id: string;
+}
+
+/** 按供应商/模型排名的一行 SQL 原始结果（`model` 就是库里存的 `供应商/模型` 字符串，不拆）。 */
+export interface RawUsageModelRow extends RawUsageSumRow {
+  model: string;
 }
 
 export function readUsageCursorRow(
@@ -329,13 +343,19 @@ export function writeAcpCumulativeUsageBatch(
   return result;
 }
 
-export function queryUsageDailyRows(query: UsageQuery): RawUsageDayRow[] {
+/** 按天 / 按 Bot / 按模型三条读共用的窗口条件：`day` 闭区间 + 可选 `bot_id` 筛选。 */
+function usageWindowWhere(query: UsageQuery): { where: string; params: string[] } {
   const where = ['day >= ?', 'day <= ?'];
   const params: string[] = [query.from, query.to];
   if (query.botId !== undefined) {
     where.push('bot_id = ?');
     params.push(query.botId);
   }
+  return { where: where.join(' AND '), params };
+}
+
+export function queryUsageDailyRows(query: UsageQuery): RawUsageDayRow[] {
+  const { where, params } = usageWindowWhere(query);
   return query.db
     .prepare(
       `SELECT day,
@@ -343,9 +363,46 @@ export function queryUsageDailyRows(query: UsageQuery): RawUsageDayRow[] {
          SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write,
          SUM(calls) AS calls
        FROM ${USAGE_DAILY_TABLE}
-       WHERE ${where.join(' AND ')}
+       WHERE ${where}
        GROUP BY day
        ORDER BY day DESC`,
     )
     .all(...params) as unknown as RawUsageDayRow[];
+}
+
+/**
+ * 窗口内按 `bot_id` 求和（排名用）。WHERE 与按天那条相同；SQL 先按总 token 降序、`bot_id` 升序给一个
+ * 稳定顺序，rank 的最终排序由 runtime 层在算出派生值后复核一遍（同一口径）。
+ */
+export function queryUsageByBotRows(query: UsageQuery): RawUsageBotRow[] {
+  const { where, params } = usageWindowWhere(query);
+  return query.db
+    .prepare(
+      `SELECT bot_id,
+         SUM(input) AS input, SUM(output) AS output,
+         SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write,
+         SUM(calls) AS calls
+       FROM ${USAGE_DAILY_TABLE}
+       WHERE ${where}
+       GROUP BY bot_id
+       ORDER BY (SUM(input) + SUM(output) + SUM(cache_read) + SUM(cache_write)) DESC, bot_id ASC`,
+    )
+    .all(...params) as unknown as RawUsageBotRow[];
+}
+
+/** 窗口内按 `model` 求和（排名用）。`model` 是库里存的 `供应商/模型` 原样字符串，不拆开再拼。 */
+export function queryUsageByModelRows(query: UsageQuery): RawUsageModelRow[] {
+  const { where, params } = usageWindowWhere(query);
+  return query.db
+    .prepare(
+      `SELECT model,
+         SUM(input) AS input, SUM(output) AS output,
+         SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write,
+         SUM(calls) AS calls
+       FROM ${USAGE_DAILY_TABLE}
+       WHERE ${where}
+       GROUP BY model
+       ORDER BY (SUM(input) + SUM(output) + SUM(cache_read) + SUM(cache_write)) DESC, model ASC`,
+    )
+    .all(...params) as unknown as RawUsageModelRow[];
 }
