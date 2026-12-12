@@ -1,7 +1,28 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
-export type ThemePresetId = 'warm-neutral' | 'cool-slate' | 'ocean-indigo' | 'plum-violet';
+export type ThemePresetId =
+  | 'warm-neutral'
+  | 'cool-slate'
+  | 'ocean-indigo'
+  | 'plum-violet'
+  | 'air-editorial';
+
+export type ThemeBotIconSurface = 'solid' | 'tinted-duotone' | 'mono-hairline';
+
+export interface ThemeIconPackConfig {
+  /** Bot 头像图标容器渲染风格：solid 实底反白 / tinted-duotone 轻浅色底双色调 / mono-hairline 单色发丝描边 */
+  surface: ThemeBotIconSurface;
+  /** 图标描边粗细比例（默认 1） */
+  strokeScale?: number;
+  /** tinted-duotone 模式下 SVG 内部双色调填充透明度 */
+  duotoneFillOpacity?: number;
+}
+
+export interface ThemeChromeConfig {
+  /** 是否在决策/审批卡片顶部启用 2px 轻盈叙事强调细条 */
+  cardTopAccent?: boolean;
+}
 
 export interface ThemePresetPalette {
   canvas: string;
@@ -22,11 +43,15 @@ export interface ThemePresetMeta {
     md: number;
     lg: number;
   };
+  iconPack: ThemeIconPackConfig;
+  chrome?: ThemeChromeConfig;
   light: ThemePresetPalette;
   dark: ThemePresetPalette;
   themeColorLight: string;
   themeColorDark: string;
 }
+
+export type ThemePack = ThemePresetMeta;
 
 export const THEME_STORAGE_KEY = 'pibot:theme';
 export const THEME_COLOR_LIGHT = '#f5f3ee';
@@ -41,6 +66,7 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     label: '暖调纸墨',
     description: '暖米灰纸感画布与克制翡翠绿强调',
     radii: { sm: 6, md: 8, lg: 10 },
+    iconPack: { surface: 'solid' },
     light: {
       canvas: '#f5f3ee',
       sidebar: '#edeae2',
@@ -67,6 +93,7 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     label: '极简纯白',
     description: '纯净雪白工作区与极简发丝分割，近似 Antigravity 的通透桌面质感',
     radii: { sm: 4, md: 6, lg: 8 },
+    iconPack: { surface: 'solid' },
     light: {
       canvas: '#fafafa',
       sidebar: '#f6f7f9',
@@ -93,6 +120,7 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     label: '深海蔚蓝',
     description: '清澈蔚蓝浅底与深潜海蓝夜色调',
     radii: { sm: 7, md: 9, lg: 12 },
+    iconPack: { surface: 'solid' },
     light: {
       canvas: '#d8e6f8',
       sidebar: '#e4eefb',
@@ -119,6 +147,7 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     label: '暮光紫韵',
     description: '淡紫雾感浅底与黑曜梅紫高对比层次',
     radii: { sm: 5, md: 7, lg: 9 },
+    iconPack: { surface: 'solid' },
     light: {
       canvas: '#ece4f8',
       sidebar: '#e5daf6',
@@ -139,6 +168,40 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     },
     themeColorLight: '#ece4f8',
     themeColorDark: '#0e0917',
+  },
+  {
+    id: 'air-editorial',
+    label: '轻盈叙事',
+    description: '空气感浅底、靛蓝微强调，配套双色调平直智能体图标包',
+    radii: { sm: 5, md: 6, lg: 8 },
+    iconPack: {
+      surface: 'tinted-duotone',
+      strokeScale: 0.95,
+      duotoneFillOpacity: 0.14,
+    },
+    chrome: {
+      cardTopAccent: true,
+    },
+    light: {
+      canvas: '#f3f5fb',
+      sidebar: '#f7f8fc',
+      surface: '#fdfeff',
+      accent: '#4f46e5',
+      userBubble: '#eef0ff',
+      code: '#141624',
+      border: 'rgba(19, 23, 43, 0.19)',
+    },
+    dark: {
+      canvas: '#0c0e16',
+      sidebar: '#121521',
+      surface: '#161a28',
+      accent: '#818cf8',
+      userBubble: '#23284a',
+      code: '#090b12',
+      border: 'rgba(203, 213, 245, 0.24)',
+    },
+    themeColorLight: '#f3f5fb',
+    themeColorDark: '#0c0e16',
   },
 ] as const;
 
@@ -161,12 +224,17 @@ export function isValidThemePreset(value: unknown): value is ThemePresetId {
     value === 'warm-neutral' ||
     value === 'cool-slate' ||
     value === 'ocean-indigo' ||
-    value === 'plum-violet'
+    value === 'plum-violet' ||
+    value === 'air-editorial'
   );
 }
 
 function getThemePresetMeta(preset: ThemePresetId): ThemePresetMeta {
   return THEME_PRESETS.find((item) => item.id === preset) ?? THEME_PRESETS[0];
+}
+
+export function getThemePack(preset: ThemePresetId): ThemePack {
+  return getThemePresetMeta(preset);
 }
 
 function getSystemPrefersDark(): boolean {
@@ -423,4 +491,12 @@ export function useThemePreset(): { preset: ThemePresetId; setPreset: (next: The
   }, []);
 
   return { preset, setPreset };
+}
+
+/**
+ * SSR-safe hook returning the active ThemePack (palette, radii, iconPack, chrome).
+ */
+export function useThemePack(): ThemePack {
+  const { preset } = useThemePreset();
+  return getThemePack(preset);
 }

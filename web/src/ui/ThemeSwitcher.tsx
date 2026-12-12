@@ -151,10 +151,18 @@ export const ThemePresetPicker: React.FC<ThemePresetPickerProps> = ({ className 
                 <div className="flex items-center gap-1">
                   <span
                     className="w-2 h-2 shrink-0"
-                    style={{
-                      backgroundColor: palette.accent,
-                      borderRadius: `${Math.max(2, Math.round(chipRadius * 0.75))}px`,
-                    }}
+                    style={
+                      item.iconPack.surface === 'tinted-duotone'
+                        ? {
+                            backgroundColor: `color-mix(in srgb, ${palette.accent} 18%, ${palette.surface})`,
+                            border: `1px solid ${palette.accent}`,
+                            borderRadius: `${Math.max(2, Math.round(chipRadius * 0.75))}px`,
+                          }
+                        : {
+                            backgroundColor: palette.accent,
+                            borderRadius: `${Math.max(2, Math.round(chipRadius * 0.75))}px`,
+                          }
+                    }
                   />
                   <span
                     className="h-1 flex-1 rounded-full opacity-95"
@@ -180,6 +188,7 @@ export const ThemePresetPicker: React.FC<ThemePresetPickerProps> = ({ className 
                   backgroundColor: palette.surface,
                   borderColor,
                   borderRadius: `${paneRadius}px`,
+                  ...(item.chrome?.cardTopAccent ? { borderTop: `2px solid ${palette.accent}` } : {}),
                 }}
               >
                 <div className="flex justify-end">

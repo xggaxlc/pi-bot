@@ -1,6 +1,7 @@
 import React from 'react';
 import { BotAvatar } from '../types';
 import { getBotIcon, DEFAULT_BOT_COLOR } from '../lib/botIcons';
+import { useThemeMode, useThemePack, type ThemeBotIconSurface } from '../lib/theme';
 
 interface BotAvatarIconProps {
   avatar?: BotAvatar;
@@ -8,12 +9,13 @@ interface BotAvatarIconProps {
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   className?: string;
   badge?: number | string;
+  surfaceOverride?: ThemeBotIconSurface;
 }
 
 /**
  * 智能体统一头像组件：
- * 所有 Bot 保持一致的圆角方（squircle）容器风格，没有形状差异，
- * 通过同风格图标集（icon）与主题色（color）展现不同 Bot 的职能与个性。
+ * 所有 Bot 保持一致的圆角方（squircle）容器几何，同时支持主题包（ThemePack）
+ * 按主题切换容器材质与图标渲染风格（solid / tinted-duotone / mono-hairline）。
  */
 export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
   avatar,
@@ -21,9 +23,16 @@ export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
   size = 'md',
   className = '',
   badge,
+  surfaceOverride,
 }) => {
   const color = avatar?.color || DEFAULT_BOT_COLOR;
   const IconComponent = getBotIcon(avatar?.icon);
+  const themePack = useThemePack();
+  const { isDark } = useThemeMode();
+
+  const surface: ThemeBotIconSurface = surfaceOverride ?? themePack.iconPack.surface;
+  const strokeScale = surfaceOverride ? 1 : (themePack.iconPack.strokeScale ?? 1);
+  const duotoneFillOpacity = themePack.iconPack.duotoneFillOpacity ?? 0.14;
 
   const containerSizes = {
     xs: 'w-4 h-4 rounded-[4px]',
@@ -41,7 +50,7 @@ export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
     xl: 'w-8 h-8',
   }[size];
 
-  const strokeWidths = {
+  const baseStrokeWidth = {
     xs: 2.4,
     sm: 2.2,
     md: 2,
@@ -49,17 +58,58 @@ export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
     xl: 2,
   }[size];
 
+  const effectiveStrokeWidth = Number((baseStrokeWidth * strokeScale).toFixed(2));
+
+  const containerClassName =
+    surface === 'solid'
+      ? `${containerSizes} flex items-center justify-center text-white shadow-xs ring-1 ring-black/10 dark:ring-white/12 transition-transform`
+      : `${containerSizes} flex items-center justify-center border transition-transform`;
+
+  const containerStyle: React.CSSProperties =
+    surface === 'solid'
+      ? { backgroundColor: color }
+      : surface === 'tinted-duotone'
+        ? isDark
+          ? {
+              backgroundColor: `color-mix(in srgb, ${color} 22%, var(--bg-surface))`,
+              borderColor: `color-mix(in srgb, ${color} 42%, transparent)`,
+              color: `color-mix(in srgb, ${color} 78%, #ffffff)`,
+            }
+          : {
+              backgroundColor: `color-mix(in srgb, ${color} 12%, var(--bg-surface))`,
+              borderColor: `color-mix(in srgb, ${color} 28%, transparent)`,
+              color: `color-mix(in srgb, ${color} 88%, #0f172a)`,
+            }
+        : {
+            backgroundColor: 'var(--bg-surface-2)',
+            borderColor: 'var(--border-strong)',
+            color: 'var(--text-primary)',
+          };
+
   return (
     <div
       className={`relative inline-flex items-center justify-center flex-shrink-0 select-none ${className}`}
       title={name}
     >
       <div
-        className={`${containerSizes} flex items-center justify-center text-white shadow-xs ring-1 ring-black/10 dark:ring-white/12 transition-transform`}
-        style={{ backgroundColor: color }}
+        className={containerClassName}
+        style={containerStyle}
+        data-avatar-surface={surface}
         aria-hidden="true"
       >
-        <IconComponent className={`${iconSizes} text-white flex-shrink-0`} strokeWidth={strokeWidths} />
+        {surface === 'tinted-duotone' ? (
+          <IconComponent
+            className={`${iconSizes} flex-shrink-0`}
+            strokeWidth={effectiveStrokeWidth}
+            fill="currentColor"
+            fillOpacity={duotoneFillOpacity}
+          />
+        ) : (
+          <IconComponent
+            className={`${iconSizes} ${surface === 'solid' ? 'text-white ' : ''}flex-shrink-0`}
+            strokeWidth={effectiveStrokeWidth}
+          />
+        )}
       </div>
 
       {badge !== undefined && (
