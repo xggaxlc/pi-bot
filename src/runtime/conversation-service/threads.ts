@@ -1,4 +1,4 @@
-import type { Conversation, ConversationId, Cursor, TaskId, Tx } from '@earendil-works/pi-durable';
+import { AgentDoc, type Conversation, type ConversationId, type Cursor, type TaskId, type Tx } from '@earendil-works/pi-durable';
 import type { BotConfig, ModelRef, ThinkingLevel } from '../../domain/types.js';
 import { AppThread, AppTodos } from '../../domain/docs.js';
 import type { ThreadDoc } from '../../domain/docs.js';
@@ -212,6 +212,13 @@ export async function resetThread(this: ConversationServiceInternal, conversatio
     const doc = await tx.doc(AppTodos, cid);
     if (Array.isArray(doc.items) && doc.items.length > 0) {
       doc.items = [];
+    }
+    // 新话题同时清掉上一话题里 tool_search 载入的延迟工具：它们只写在 modelTools.add 里，
+    // 常驻工具不在这份名单里、本来就会随新话题继续提供。压缩不走这里，所以同一任务压缩后故意保留。
+    const agent = await tx.doc(AgentDoc, cid);
+    const modelTools = agent.modelTools;
+    if (modelTools && !Array.isArray(modelTools) && Array.isArray(modelTools.add) && modelTools.add.length > 0) {
+      agent.modelTools = modelTools.remove?.length ? { remove: [...modelTools.remove], add: [] } : { add: [] };
     }
   }, ctx);
   this.deps.onConversationReset?.(conversationId);
