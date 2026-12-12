@@ -11,6 +11,8 @@ import vm from 'node:vm';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const extDir = path.join(here, '..', 'tools/browser-extension');
 
+const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
+
 type Call = { op: 'attach' | 'detach' | 'send'; tabId: number; method?: string };
 
 type Cdp = {
@@ -214,4 +216,97 @@ test('cdp r19x: 调试会话只由 sw/cdp.js 直接 attach/detach，批量与抓
   const net = fs.readFileSync(path.join(extDir, 'sw/net.js'), 'utf8');
   assert.match(net, /await cdpAcquire\(tabId, NET_CDP_OWNER\)/);
   assert.equal(/chrome\.debugger\.detach\s*\(/.test(net), false, '抓包模块自己不许 detach');
+});
+
+// ---------------------------------------------------------------- #835：同标签页并发截图
+
+type ShotApi = {
+  cmdScreenshot: (params: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  cdpIsAttached: (tabId: number) => boolean;
+};
+
+/** 最小合法 PNG 头：cmdScreenshot 会从返回的 base64 里读宽高，不给数据会按 screenshot_failed 报错。 */
+function tinyPngBase64(): string {
+  const head = Buffer.alloc(33);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(head, 0);
+  head.writeUInt32BE(13, 8);
+  head.write('IHDR', 12, 'ascii');
+  head.writeUInt32BE(64, 16);
+  head.writeUInt32BE(48, 20);
+  head[24] = 8;
+  head[25] = 6;
+  return head.toString('base64');
+}
+
+/**
+ * 跑真身 cmdScreenshot（logic.js + state.js + cdp.js + commands.js）。
+ * attachDebugger/detachDebugger 按 runtime.js 的同一实现补上（cdpAcquire/cdpRelease 的 'input' owner）；
+ * chrome.debugger.sendCommand 由 gates 控制先后（每次发送等对应闸门放行）。
+ */
+function loadScreenshot(gates: Array<Promise<void>>): ShotApi {
+  const sources = ['lib/logic.js', 'sw/state.js', 'sw/cdp.js', 'sw/commands.js']
+    .map((rel) => fs.readFileSync(path.join(extDir, rel), 'utf8'))
+    .join('\n;\n');
+  let sendIndex = 0;
+  const chrome = {
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: async () => {
+        const gate = gates[sendIndex];
+        sendIndex += 1;
+        if (gate) await gate;
+        return { data: tinyPngBase64() };
+      },
+    },
+    storage: { session: { get: async () => ({}), set: async () => {}, remove: async () => {} } },
+  };
+  const sandbox: Record<string, unknown> = {
+    console,
+    chrome,
+    netHandleCdpEvent: () => {},
+    resolveTargetTab: async (params: Record<string, unknown>) => ({
+      id: params.tabId,
+      url: 'http://example.test/',
+      active: true,
+    }),
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${sources}
+;async function attachDebugger(tabId) { await cdpAcquire(tabId, CDP_OWNER_INPUT); }
+;async function detachDebugger(tabId) { await cdpRelease(tabId, CDP_OWNER_INPUT); }
+;globalThis.__shot = { cmdScreenshot, cdpIsAttached };`,
+    sandbox,
+    { filename: 'browser-extension/sw/commands.js' },
+  );
+  return sandbox.__shot as ShotApi;
+}
+
+test('#835 同标签页并发截图：先完成的那张不许拆掉另一张还在用的会话（两张都成功）', async () => {
+  let releaseFirst: () => void = () => {};
+  let releaseSecond: () => void = () => {};
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  const secondGate = new Promise<void>((resolve) => {
+    releaseSecond = resolve;
+  });
+  const api = loadScreenshot([firstGate, secondGate]);
+
+  const first = api.cmdScreenshot({ tabId: 3 });
+  const second = api.cmdScreenshot({ tabId: 3 });
+  await tick();
+  assert.equal(api.cdpIsAttached(3), true, '两张截图共用一条调试会话');
+
+  releaseFirst(); // 第一张完成
+  const firstResult = await first;
+  assert.equal(firstResult.mimeType, 'image/png');
+  assert.equal(api.cdpIsAttached(3), true, '第一张完成时第二张还在截图：会话不许断开（旧实现这里就 detach 了）');
+
+  releaseSecond();
+  const secondResult = await second;
+  assert.equal(secondResult.mimeType, 'image/png', '第二张必须能正常完成');
+  assert.equal(api.cdpIsAttached(3), false, '两张都完成后才释放');
 });

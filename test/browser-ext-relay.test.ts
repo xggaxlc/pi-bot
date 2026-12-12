@@ -10,7 +10,9 @@ import WebSocket from 'ws';
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-browser-ext-'));
 process.env.PI_BOT_DATA = dataDir;
 
-const { BrowserExtRelay } = await import('../src/runtime/browser-ext-relay.js');
+const { BrowserExtRelay, browserExtActBudget, BROWSER_EXT_ACT_TIMEOUT_CAP_MS } = await import(
+  '../src/runtime/browser-ext-relay.js',
+);
 const { BrowserExtTokenStore } = await import('../src/runtime/browser-ext-tokens.js');
 const {
   browserExtConnectionOrigin,
@@ -22,7 +24,15 @@ after(() => {
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
-type Command = { kind: string; id: string; tool: string; params: Record<string, unknown> };
+type Command = {
+  kind: string;
+  id: string;
+  tool: string;
+  params: Record<string, unknown>;
+  /** #844：回执期限随命令下发（平台时钟毫秒）。 */
+  sentAt?: number;
+  deadlineAt?: number;
+};
 
 interface FakeExtension {
   ws: WebSocket;
@@ -495,4 +505,87 @@ test('relay: hello 帧把扩展版本记进 status；老扩展不发 hello 不�
 
   ext.close();
   await env.close();
+});
+
+// ---------------------------------------------------------------- #832：browser_act 的回执预算按步骤等待核算
+
+test('relay r20: browser_act 预算按 steps 里的等待时长核算（单步 30s wait 不再先被中继判超时）', () => {
+  // 单步 wait 30s：固定 20s + 8s/步 = 28s 装不下，按需求算至少 28s + 30s = 58s。
+  const single = browserExtActBudget([{ action: 'wait', condition: 'load', timeoutMs: 30_000 }]);
+  assert.equal(single.ok, true);
+  assert.equal(single.waitMs, 30_000);
+  assert.ok(single.budgetMs >= 58_000, `预算 ${single.budgetMs}ms 必须覆盖 30s 的等待本身`);
+
+  // 没给 timeoutMs 的 wait 按扩展侧默认 5s 计；非 wait 步骤不计等待。
+  const defaults = browserExtActBudget([
+    { action: 'click', uid: 'e1' },
+    { action: 'wait', condition: 'networkIdle' },
+  ]);
+  assert.equal(defaults.waitMs, 5_000);
+  assert.equal(defaults.budgetMs, 20_000 + 2 * 8_000 + 5_000);
+
+  // 超上限：指出第一个装不下的步骤（不是笼统报「太大」）。
+  const tooLong = browserExtActBudget(
+    Array.from({ length: 20 }, () => ({ action: 'wait', condition: 'load', timeoutMs: 30_000 })),
+  );
+  assert.equal(tooLong.ok, false);
+  assert.ok(tooLong.overflowStep != null && tooLong.overflowStep >= 1 && tooLong.overflowStep <= 20);
+  assert.ok(tooLong.totalMs > BROWSER_EXT_ACT_TIMEOUT_CAP_MS);
+});
+
+test('relay r20: 含 30s wait 的 browser_act 真的下发时带足预算（负对照：固定预算只有 28s）', async () => {
+  const env = await startRelay();
+  const ext = await connectFakeExtension(env.wsBase, issue(env.relay).token, echoOk);
+  try {
+    const res = await env.relay.call(
+      'act',
+      { steps: [{ action: 'wait', condition: 'load', timeoutMs: 30_000 }] },
+      // 平台工具层给的是固定 20s + 8s/步 = 28s：中继必须按步骤等待把它抬到 58s。
+      { timeoutMs: 28_000 },
+    );
+    assert.equal(res.ok, true);
+    const frame = ext.received[0]!;
+    assert.equal(frame.tool, 'act');
+    const budget = (frame.deadlineAt as number) - (frame.sentAt as number);
+    assert.ok(budget >= 58_000, `实际下发预算 ${budget}ms，必须覆盖 30s 等待；固定 28s 预算会先失去回执`);
+  } finally {
+    ext.close();
+    await env.close();
+  }
+});
+
+test('relay r20: 等待预算超过单批上限时提前拒绝，并点名哪一步装不下（不下发、不执行）', async () => {
+  const env = await startRelay();
+  const ext = await connectFakeExtension(env.wsBase, issue(env.relay).token, echoOk);
+  try {
+    const steps = Array.from({ length: 20 }, () => ({ action: 'wait', condition: 'load', timeoutMs: 30_000 }));
+    const res = await env.relay.call('act', { steps }, { timeoutMs: 28_000 });
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.equal(res.code, 'act_too_long');
+      assert.match(res.message, /超过单次调用上限/);
+      assert.match(res.message, /第 \d+ 步之后就装不下了/);
+      assert.match(res.message, /拆成多次 browser_act/);
+    }
+    assert.equal(ext.received.length, 0, '超预算的批次不许下发');
+  } finally {
+    ext.close();
+    await env.close();
+  }
+});
+
+test('relay r20: 命令帧带 sentAt/deadlineAt（老扩展不认识就忽略；新扩展据此作废排队过期的命令）', async () => {
+  const env = await startRelay();
+  const ext = await connectFakeExtension(env.wsBase, issue(env.relay).token, echoOk);
+  try {
+    const res = await env.relay.call('snapshot', {});
+    assert.equal(res.ok, true);
+    const frame = ext.received[0]!;
+    assert.equal(typeof frame.sentAt, 'number');
+    assert.equal(typeof frame.deadlineAt, 'number');
+    assert.ok((frame.deadlineAt as number) > (frame.sentAt as number));
+  } finally {
+    ext.close();
+    await env.close();
+  }
 });
