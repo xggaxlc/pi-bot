@@ -120,6 +120,8 @@ type Captured = {
   updateListening: boolean[];
   /** 就绪等待开始时 getCommitUrl() 读到的值。 */
   commitAtWait: string[];
+  /** 导航后作废 uid 映射的调用（走 state.js 的排队版 removeUidMapRecord）。 */
+  uidMapRemovals: number[];
 };
 
 const newCaptured = (): Captured => ({
@@ -129,6 +131,7 @@ const newCaptured = (): Captured => ({
   events: [],
   updateListening: [],
   commitAtWait: [],
+  uidMapRemovals: [],
 });
 
 function loadCommands(options: {
@@ -185,7 +188,11 @@ function loadCommands(options: {
     getValidWorkTab: async () => options.workTab,
     ensureTabInWorkGroup: async (_tab: { id: number }) => 3,
     setWorkTabRecord: async () => {},
-    uidmapKey: (tabId: number) => `uidmap:${tabId}`,
+    // uid 映射的删除已收到 state.js 的排队入口（removeUidMapRecord）；这里只要确认导航会调它。
+    removeUidMapRecord: async (tabId: number) => {
+      captured.uidMapRemovals.push(tabId);
+      return true;
+    },
     runInPage: async () => null,
     pibextNavProbePage: () => null,
     sleepCancellable: async () => {},
@@ -414,6 +421,7 @@ test('cmdNavigate: 同 URL 也真的重新加载（必须调用 tabs.update，�
   });
   const result = await cmd.cmdNavigate({ url: target });
   assert.deepEqual(captured.updates, [{ tabId: 7, url: target }], '同 URL 必须走 chrome.tabs.update（刷新），不许静默复用');
+  assert.deepEqual(captured.uidMapRemovals, [7], '导航后必须作废本页的 uid 映射（走 removeUidMapRecord 排队版）');
   assert.equal(captured.creates.length, 0, '已有工作标签页时不该新建');
   assert.equal('reused' in result, false, 'reused 字段已删除');
   assert.equal(result.created, false);

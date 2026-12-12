@@ -4,8 +4,8 @@
 //   - 缓冲按 tabId 分桶（store.tabs），跨标签页互不可见；
 //   - 条目在请求开始时就进环形缓冲并分配单调递增 seq，完成事件原地补齐，因此 `since` 增量是「大于这个序号」；
 //   - 请求/响应头存**原样**（只活在浏览器内存的环形缓冲里，不落盘），输出层按平台开关
-//     `browser.revealSensitive` 决定打不打码：关着（默认）时列表 / 详情 / HAR 里**标准敏感头**的值显示
-//     `[已隐藏]`，打开时原样返回并明说「这是明文」；
+//     `browser.revealSensitive` 决定打不打码：关着（默认）时详情 / HAR 里**标准敏感头**的值显示
+//     `[已隐藏]`，打开时原样返回并明说「这是明文」（列表行不带头，不受影响）；
 //   - URL **原样保留**（不截断、不改写）：靠猜参数名（token / api_key / password …）打码漏的概率高，
 //     那种「假防护」不做 —— 能拿到明文的地方只有头部，门禁就在头部这一条线上；
 //   - 响应/请求体不入库（只在 detail 里惰性向 CDP 要），HAR 只带 metadata。
@@ -23,7 +23,7 @@
   const NET_IDLE_STOP_MS = 10 * 60 * 1000;
   /** 脱敏占位：与快照里敏感字段的占位同字。 */
   const NET_REDACTED = '[已隐藏]';
-  /** 请求/响应头里一律脱敏的头名（不区分大小写）。 */
+  /** 算「敏感头」的头名名单（不区分大小写）：入库一律存原样（rawHeaders），只在输出层按 reveal 开关打码。 */
   const NET_SENSITIVE_HEADERS = new Set([
     'authorization',
     'proxy-authorization',
@@ -603,7 +603,8 @@
   }
 
   /** 一条记录 → HAR 1.2 的 entry（响应/请求体不内嵌：content 里写清怎么取）。
-   *  `reveal` 为 true 时 URL / query / 头原样写入（平台开关打开时的预期行为，平台会在落盘结果里提示「含明文凭据」）。
+   *  URL / query **始终原样**写入（不做靠猜参数名的打码）；`reveal` 只决定请求/响应头打不打码：
+   *  关着时标准敏感头的值写 `[已隐藏]`，打开时原样（平台会在落盘结果里提示「含明文凭据」）。
    */
   function harEntry(entry, reveal) {
     const time = harTime(entry);
@@ -657,7 +658,8 @@
     };
   }
 
-  /** 缓冲 → HAR 1.2（log.version/creator/entries 齐备，body 不内嵌）。`options.revealSensitive` 打开时头/URL 保留明文。 */
+  /** 缓冲 → HAR 1.2（log.version/creator/entries 齐备，body 不内嵌）。`options.revealSensitive` 只影响头：
+   *  打开时头原样，关着时标准敏感头打码；URL / query 始终原样，不随开关变。 */
   function buildHar(entries, options) {
     const opts = options || {};
     const reveal = opts.revealSensitive === true;

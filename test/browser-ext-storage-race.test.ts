@@ -249,3 +249,180 @@ test('#824: 一个保存失败不影响另一个，且不留下半写状态、�
   assert.deepEqual(Object.keys(h.workTabs()).sort(), ['dm:boom', 'dm:ok']);
   assert.equal(h.workTabs()['dm:boom']!.tabId, tabBoom.id);
 });
+
+// ------------------------------------------------------------------ session 记录：uid 映射 / 控制台缓冲（写队列）
+//
+// 另一类「读改写」发生在两条 session 记录上：pibot:uidmap:<tabId>（快照世代 + uids/anchors）与
+// pibot:console:<tabId>（错误环形缓冲）。它们的读和写跨在页面采集、消息投递这类 await 两侧，
+// 不排队时后写整份覆盖先写：世代号丢（两份快照落在同一代 → stale 检测随即失效）、上一版 uid 丢、
+// 错误丢一条。这里同样用内存 storage 替身（get/set/remove 都异步且深拷贝）跑真身
+// （lib/logic.js + sw/state.js），不复制实现。
+
+interface UidRow {
+  uid: string;
+  role?: string;
+  name?: string;
+  locatorPath?: string;
+  frameId?: number;
+}
+interface UidMapRecord {
+  uids: Record<string, { cssPath: string; frameId: number }>;
+  anchors: Record<string, { role: string; name: string; path: string; tag: string; frameId: number }>;
+  url: string;
+  savedAt: number;
+  generation: number;
+  fingerprints: Record<string, string>;
+}
+interface RecordApi {
+  persistUidMap: (
+    tabId: number,
+    pageUrl: string,
+    elements: UidRow[],
+  ) => Promise<{ rows: UidRow[]; plan: { generation: number }; saved: boolean }>;
+  readUidMapRecord: (tabId: number) => Promise<UidMapRecord | null>;
+  removeUidMapRecord: (tabId: number) => Promise<boolean>;
+  readConsoleErrors: (tabId: number) => Promise<Array<Record<string, unknown>>>;
+  recordConsoleError: (tabId: number, entry: Record<string, unknown>) => Promise<Array<Record<string, unknown>>>;
+  removeConsoleRecord: (tabId: number) => Promise<boolean>;
+}
+
+interface RecordStorageHooks {
+  getDelayMs?: number;
+  setDelayMs?: number;
+  removeDelayMs?: number;
+}
+
+function createRecordHarness(hooks: RecordStorageHooks = {}) {
+  const session: StoragePayload = {};
+
+  const storageSession = {
+    async get(keys: string | string[] | null | undefined): Promise<StoragePayload> {
+      await delay(hooks.getDelayMs ?? 1);
+      if (keys == null) return clone(session);
+      const wanted = typeof keys === 'string' ? [keys] : keys;
+      const out: StoragePayload = {};
+      for (const key of wanted) if (key in session) out[key] = clone(session[key]);
+      return out;
+    },
+    async set(payload: StoragePayload): Promise<void> {
+      await delay(hooks.setDelayMs ?? 1);
+      const staged = Object.entries(payload).map(([key, value]) => [key, clone(value)] as const);
+      for (const [key, value] of staged) session[key] = value;
+    },
+    async remove(keys: string | string[]): Promise<void> {
+      await delay(hooks.removeDelayMs ?? 1);
+      for (const key of typeof keys === 'string' ? [keys] : keys) delete session[key];
+    },
+  };
+
+  const chrome = { storage: { session: storageSession } };
+  const sandbox: Record<string, unknown> = { chrome, setTimeout, clearTimeout, URL, console };
+  const sources = ['lib/logic.js', 'sw/state.js']
+    .map((file) => fs.readFileSync(path.join(extDir, file), 'utf8'))
+    .join('\n');
+  vm.runInNewContext(sources, sandbox, { filename: 'browser-ext-records-harness.js' });
+  const api = sandbox as unknown as RecordApi;
+
+  const uidRecord = (tabId: number): UidMapRecord | undefined => clone(session[`pibot:uidmap:${tabId}`] as UidMapRecord | undefined);
+  const consoleErrors = (tabId: number): Array<Record<string, unknown>> | undefined =>
+    clone(session[`pibot:console:${tabId}`] as Array<Record<string, unknown>> | undefined);
+
+  return { api, uidRecord, consoleErrors };
+}
+
+const uidRow = (uid: string, name: string): UidRow => ({
+  uid,
+  role: 'button',
+  name,
+  locatorPath: `#${name}`,
+  frameId: 0,
+});
+
+test('uid 映射写队列: 两次快照交错，世代号与 uid 映射都不丢（落盘是最后一次快照的完整结果）', async () => {
+  // get 慢 / set 快：不排队时两次都会在对方落盘前读到「没有旧记录」，各自算出第 1 代。
+  const h = createRecordHarness({ getDelayMs: 6, setDelayMs: 1 });
+  const [first, second] = await Promise.all([
+    h.api.persistUidMap(7, 'https://a.example/', [uidRow('e1', 'a')]),
+    h.api.persistUidMap(7, 'https://b.example/', [uidRow('e2', 'b')]),
+  ]);
+
+  assert.equal(first.plan.generation, 1, '第一份快照从第 1 代开始');
+  assert.equal(
+    second.plan.generation,
+    2,
+    '第二份快照必须看到第一份已落盘（世代 +1）；两次都算出第 1 代就是丢更新，uid 的 stale 检测会失效',
+  );
+
+  const record = h.uidRecord(7)!;
+  assert.equal(record.generation, 2, '落盘世代是最后一次快照的世代');
+  assert.equal(record.url, 'https://b.example/', '落盘 URL 是最后一次快照的页');
+  assert.deepEqual(Object.keys(record.uids), ['e2g2'], '只留最后一版的 uid（上一版 uid 不能混进同一代）');
+  assert.deepEqual(
+    first.rows.map((row) => row.uid),
+    ['e1g1'],
+  );
+  assert.deepEqual(
+    second.rows.map((row) => row.uid),
+    ['e2g2'],
+  );
+});
+
+test('uid 映射写队列: 快照写与导航后删除交错，删除是最后一次操作就不能被写回', async () => {
+  // set 慢 / remove 快：不排队时 remove 先落地、迟迟没写完的 set 再把旧映射写回去。
+  const h = createRecordHarness({ getDelayMs: 2, setDelayMs: 8, removeDelayMs: 1 });
+  await h.api.persistUidMap(7, 'https://a.example/', [uidRow('e1', 'a')]);
+
+  const writing = h.api.persistUidMap(7, 'https://b.example/', [uidRow('e2', 'b')]);
+  const removing = h.api.removeUidMapRecord(7); // 导航发生在写还没落盘时
+  await Promise.all([writing, removing]);
+
+  assert.equal(h.uidRecord(7), undefined, '按调用顺序删除在后：不能留下「删完又被写回」的旧映射');
+
+  // 反向：删除先完成，之后到来的快照从第 1 代重新开始（不沿用上一页的世代）。
+  const removedAgain = h.api.removeUidMapRecord(7);
+  const rewrite = h.api.persistUidMap(7, 'https://c.example/', [uidRow('e3', 'c')]);
+  await Promise.all([removedAgain, rewrite]);
+
+  const record = h.uidRecord(7)!;
+  assert.equal(record.generation, 1, '删除之后的第一次快照从第 1 代起');
+  assert.deepEqual(Object.keys(record.uids), ['e3g1']);
+  assert.equal(record.url, 'https://c.example/');
+});
+
+test('控制台缓冲写队列: 两条错误几乎同时到达，两条都要留下（环形缓冲读改写排队）', async () => {
+  // 两条消息在同一个 tick 里进来，get 慢于 set：不排队时两边都读到空缓冲，后写覆盖先写。
+  const h = createRecordHarness({ getDelayMs: 4, setDelayMs: 1 });
+  await Promise.all([
+    h.api.recordConsoleError(9, { message: 'boom-1' }),
+    h.api.recordConsoleError(9, { message: 'boom-2' }),
+  ]);
+
+  const list = h.consoleErrors(9)!;
+  assert.deepEqual(
+    list.map((entry) => entry.message),
+    ['boom-1', 'boom-2'],
+    '两条错误都要在（丢一条说明读改写没排队）',
+  );
+});
+
+test('控制台缓冲写队列: 排队后仍按 50 条环形截断，只留最新 50 条', async () => {
+  const h = createRecordHarness({ getDelayMs: 0, setDelayMs: 0 });
+  const pending = [];
+  for (let i = 1; i <= 60; i += 1) pending.push(h.api.recordConsoleError(9, { message: `e${i}` }));
+  await Promise.all(pending);
+
+  const list = h.consoleErrors(9)!;
+  assert.equal(list.length, 50, '环形上限不变');
+  assert.equal(list[0]!.message, 'e11');
+  assert.equal(list[49]!.message, 'e60');
+});
+
+test('记录写队列: 两类记录的键与 session.remove 只在 sw/state.js 出现（禁止绕过写队列）', () => {
+  const candidates = ['sw.js', ...fs.readdirSync(path.join(extDir, 'sw')).filter((name) => name.endsWith('.js')).map((name) => `sw/${name}`)];
+  const offenders = candidates.filter((rel) => {
+    if (rel === 'sw/state.js') return false; // 唯一的定义点 + 唯一的 set/remove 落点
+    const source = fs.readFileSync(path.join(extDir, rel), 'utf8');
+    return /uidmapKey\(|consoleKey\(/.test(source) || /chrome\.storage\.session\.remove\(/.test(source);
+  });
+  assert.deepEqual(offenders, [], '其它模块只经 readUidMapRecord/persistUidMap/removeUidMapRecord 与 readConsoleErrors/recordConsoleError');
+});
