@@ -281,6 +281,7 @@ interface RecordApi {
   ) => Promise<{ rows: UidRow[]; plan: { generation: number }; saved: boolean }>;
   readUidMapRecord: (tabId: number) => Promise<UidMapRecord | null>;
   removeUidMapRecord: (tabId: number) => Promise<boolean>;
+  invalidateUidMapForNavigation: (tabId: number) => Promise<boolean>;
   readConsoleErrors: (tabId: number) => Promise<Array<Record<string, unknown>>>;
   recordConsoleError: (tabId: number, entry: Record<string, unknown>) => Promise<Array<Record<string, unknown>>>;
   removeConsoleRecord: (tabId: number) => Promise<boolean>;
@@ -373,19 +374,20 @@ test('uid 映射写队列: 快照写与导航后删除交错，删除是最后�
   await h.api.persistUidMap(7, 'https://a.example/', [uidRow('e1', 'a')]);
 
   const writing = h.api.persistUidMap(7, 'https://b.example/', [uidRow('e2', 'b')]);
-  const removing = h.api.removeUidMapRecord(7); // 导航发生在写还没落盘时
+  const removing = h.api.invalidateUidMapForNavigation(7); // 导航发生在写还没落盘时
   await Promise.all([writing, removing]);
 
   assert.equal(h.uidRecord(7), undefined, '按调用顺序删除在后：不能留下「删完又被写回」的旧映射');
 
-  // 反向：删除先完成，之后到来的快照从第 1 代重新开始（不沿用上一页的世代）。
-  const removedAgain = h.api.removeUidMapRecord(7);
+  // 反向：导航先完成，之后到来的快照从「旧世代 + 1」起（#842：不许回到第 1 代，
+  // 否则导航前后的 uid 字符串相同，旧 uid 会解析到新页元素）。
+  const removedAgain = h.api.invalidateUidMapForNavigation(7);
   const rewrite = h.api.persistUidMap(7, 'https://c.example/', [uidRow('e3', 'c')]);
   await Promise.all([removedAgain, rewrite]);
 
   const record = h.uidRecord(7)!;
-  assert.equal(record.generation, 1, '删除之后的第一次快照从第 1 代起');
-  assert.deepEqual(Object.keys(record.uids), ['e3g1']);
+  assert.equal(record.generation, 3, '导航（旧记录第 2 代）之后的第一次快照从第 3 代起，绝不回到第 1 代');
+  assert.deepEqual(Object.keys(record.uids), ['e3g3']);
   assert.equal(record.url, 'https://c.example/');
 });
 
