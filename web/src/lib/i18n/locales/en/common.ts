@@ -65,6 +65,8 @@ export const enCommon = {
   'theme.preset.ocean-indigo.desc': 'Clear azure light surface and deep navy dark mode',
   'theme.preset.plum-violet.label': 'Twilight Plum',
   'theme.preset.plum-violet.desc': 'Soft violet mist in light mode with obsidian plum contrast',
+  'theme.preset.air-editorial.label': 'Air Editorial',
+  'theme.preset.air-editorial.desc': 'Airy light canvas with crisp indigo accents and a matching flat duotone bot icon pack',
 
   'ui.dialog.close': 'Close dialog',
   'ui.inspector.loadingAria': 'Loading workspace panel',

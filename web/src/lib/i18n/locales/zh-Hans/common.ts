@@ -67,6 +67,8 @@ export const zhHansCommon: Record<keyof typeof enCommon, string> = {
   'theme.preset.ocean-indigo.desc': '清澈蔚蓝浅底与深潜海蓝夜色调',
   'theme.preset.plum-violet.label': '暮光紫韵',
   'theme.preset.plum-violet.desc': '淡紫雾感浅底与黑曜梅紫高对比层次',
+  'theme.preset.air-editorial.label': '轻盈叙事',
+  'theme.preset.air-editorial.desc': '空气感浅底、靛蓝微强调，配套双色调平直智能体图标包',
 
   'ui.dialog.close': '关闭弹窗',
   'ui.inspector.loadingAria': '正在加载工作台面板',
