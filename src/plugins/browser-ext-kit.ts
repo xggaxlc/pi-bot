@@ -9,7 +9,7 @@ import { num, opt, str } from '@earendil-works/pi-schema';
 import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
 import { BROWSER_EXT_CODE_EXTENSION_ERROR } from '../runtime/browser-ext-relay.js';
-import { asRecord } from './browser-ext-format.js';
+import { asRecord, formatExtensionError } from './browser-ext-format.js';
 
 type ToolApi = Parameters<Parameters<typeof defineTool>[0]['execute']>[1];
 type EnvApi = NonNullable<ToolApi['env']>;
@@ -31,9 +31,10 @@ async function callBrowser(
     ...(options?.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
   });
   if (!res.ok) {
+    // 错误码得原样带到回执里（见 formatExtensionError），模型才能复用已有应对策略。
     return {
       ok: false,
-      message: res.code === BROWSER_EXT_CODE_EXTENSION_ERROR ? `浏览器扩展执行失败：${res.message}` : res.message,
+      message: formatExtensionError(res.code, res.message, res.code === BROWSER_EXT_CODE_EXTENSION_ERROR),
     };
   }
   return { ok: true, result: { ...asRecord(res.result), _assetId: res.assetId, _assetLabel: res.label } };

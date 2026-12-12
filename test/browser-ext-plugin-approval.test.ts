@@ -226,7 +226,9 @@ test('plugin: snapshot wraps page text as untrusted external content and lists u
   assert.match(text, /boom on page/);
   assert.match(text, /\[可填\]/);
   assert.match(text, /\[只读\]/);
-  assert.match(text, /rev-test-1/);
+  // 快照版本不进正文（每行都印默认值/版本号会吃掉字符预算），改放 details。
+  assert.equal(text.includes('rev-test-1'), false);
+  assert.equal((result.details as { revision?: string }).revision, 'rev-test-1');
   assert.match(text, /不可达框架 1 个/);
   assert.match(text, /<untrusted_data[^>]*source="browser_ext"/);
 });
