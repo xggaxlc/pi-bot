@@ -12,7 +12,7 @@ import vm from 'node:vm';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const extDir = path.join(here, '..', 'tools/browser-extension');
 const probeSource = fs.readFileSync(path.join(extDir, 'sw/page-probe.js'), 'utf8');
-const logicSource = fs.readFileSync(path.join(extDir, 'lib/logic.js'), 'utf8');
+const logicSource = ['lib/logic-fields.js', 'lib/logic-snapshot.js', 'lib/logic.js'].map((f) => fs.readFileSync(path.join(extDir, f), 'utf8')).join('\n');
 const commandsSource = fs.readFileSync(path.join(extDir, 'sw/commands.js'), 'utf8');
 
 type FillOutcome = {

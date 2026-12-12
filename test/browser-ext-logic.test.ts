@@ -8,7 +8,7 @@ import vm from 'node:vm';
 // 扩展的 lib/logic.js 是给经典 service worker 的脚本（挂 globalThis.BrowserExtLogic），
 // 这里用 vm 原样执行同一份文件验证纯逻辑，不复制实现。
 const here = path.dirname(fileURLToPath(import.meta.url));
-const logicSource = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/lib/logic.js'), 'utf8');
+const logicSource = ['lib/logic-fields.js', 'lib/logic-snapshot.js', 'lib/logic.js'].map((f) => fs.readFileSync(path.join(here, '..', 'tools/browser-extension', f), 'utf8')).join('\n');
 const sandbox: Record<string, unknown> = { URL };
 vm.runInNewContext(logicSource, sandbox);
 const L = sandbox.BrowserExtLogic as {
@@ -1128,7 +1128,7 @@ test('collector single source r9: one implementation referenced by content_scrip
   assert.equal(content.includes('function collectSnapshot'), false, 'content.js 不得再持 collector 副本（已删函数头）');
   assert.equal(content.includes('fileHidden:'), false, 'content.js 不得再持 collector 实现（已删 fileHidden 输出）');
   assert.equal(sw.includes('function pibextSnapshotPage'), false, 'sw.js 不得再持 collector 副本（走 importScripts 同源）');
-  assert.match(sw, /importScripts\('lib\/logic\.js', 'lib\/cursor-motion\.js', 'lib\/net-logic\.js', 'content\/collector\.js'/);
+  assert.match(sw, /importScripts\('lib\/logic-fields\.js', 'lib\/logic-snapshot\.js', 'lib\/logic\.js', 'lib\/cursor-motion\.js', 'lib\/net-logic\.js', 'content\/collector\.js'/);
   assert.match(content, /pibextSnapshotPage\(msg\.opts/);
   const manifest = JSON.parse(
     fs.readFileSync(path.join(here, '..', 'tools', 'browser-extension', 'manifest.json'), 'utf8'),
@@ -1145,6 +1145,8 @@ test('sw split r9: entry imports modules in dependency order, page fn definition
   assert.ok(m, 'entry 应有 importScripts 装配行');
   const args = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
   assert.deepEqual(args, [
+    'lib/logic-fields.js',
+    'lib/logic-snapshot.js',
     'lib/logic.js',
     'lib/cursor-motion.js',
     'lib/net-logic.js',

@@ -12,7 +12,7 @@ import vm from 'node:vm';
 // ③ 快照里列出的标签页只来自本 scope 的组。
 const here = path.dirname(fileURLToPath(import.meta.url));
 const extDir = path.join(here, '..', 'tools/browser-extension');
-const logicSource = fs.readFileSync(path.join(extDir, 'lib/logic.js'), 'utf8');
+const logicSource = ['lib/logic-fields.js', 'lib/logic-snapshot.js', 'lib/logic.js'].map((f) => fs.readFileSync(path.join(extDir, f), 'utf8')).join('\n');
 const stateSource = fs.readFileSync(path.join(extDir, 'sw/state.js'), 'utf8');
 const groupsSource = fs.readFileSync(path.join(extDir, 'sw/groups.js'), 'utf8');
 

@@ -88,6 +88,8 @@
         "https://*/*"
       ],
       "js": [
+        "lib/logic-fields.js",
+        "lib/logic-snapshot.js",
         "lib/logic.js",
         "content/collector.js",
         "content.js"
