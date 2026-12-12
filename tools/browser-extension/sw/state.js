@@ -115,26 +115,50 @@ async function setUidGenerationCounterUnlocked(tabId, generation) {
   }
 }
 
+// 裸删 uid 表：只给「已经持有 uidmap 键写队列」的内部函数用（removeUidMapRecord 走 withStorageRemove）。
+async function removeUidMapKeyUnlocked(tabId) {
+  try {
+    await chrome.storage.session.remove(uidmapKey(tabId));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// 删不掉表时的降级写法：清掉 uids / anchors / fingerprints，只保留世代号。
+//   - uids 清空 → 旧 uid 立刻查不到（stale_uid），不会解析到新页元素；
+//   - fingerprints 清掉 → 下一次快照走 `!prevFingerprints → base + 1`（planSnapshotGeneration），
+//     即使新旧页面结构完全一致也不沿用旧世代。
+async function neutralizeUidMapRecordUnlocked(tabId, generation) {
+  return setUidMapRecordUnlocked(tabId, {
+    uids: {},
+    anchors: {},
+    url: '',
+    savedAt: Date.now(),
+    generation,
+  });
+}
+
 // 导航作废：清 uid 表，同时把世代计数器推进到「旧文档最后一代 + 1」。两件事在同一把写队列里，
-// 顺序是「先推进计数器、再删表」：中途失败或 SW 被回收，最坏是留下旧表 + 更大的计数器，
-// 下一次快照算出的世代仍严格大于旧文档（旧 uid 必然 stale）；反过来先删表就可能丢世代。
-// 返回是否删表成功（失败与否都不影响「下一代更大」）。
+// 顺序是「先推进计数器、确认它真写进去了、再删表」：
+//   - 计数器写失败就**不许删表**（旧实现把返回值丢了、照删）：删掉之后新页快照只能从旧计数器起号，
+//     同一个 uid 字符串（e1g1）在导航前后复用，旧 uid 解析成功、点到新页元素（#842 复发）；
+//   - 计数器写成功而删表失败：留下旧表 + 更大的计数器，下一次快照的世代仍严格大于旧文档。
+// 两种情况都把旧记录降级成「什么都不认」（neutralizeUidMapRecordUnlocked）：旧 uid 立刻 stale_uid，
+// 且下一代必涨。返回是否已经把旧 uid 作废（删表成功或降级写成功）；存储整个不可用时返回 false，
+// 由调用方重试并如实回执（别假称「旧 uid 已失效」）。
 async function invalidateUidMapForNavigation(tabId) {
   return withStorageWrite(uidmapKey(tabId), async () => {
     const record = await readUidMapRecord(tabId);
     const lastGeneration = record && Number.isInteger(record.generation) && record.generation > 0 ? record.generation : 0;
-    if (lastGeneration) {
-      const counter = await readUidGenerationCounter(tabId);
-      const reserved = Math.max(counter, lastGeneration + 1);
-      // 计数器写失败也不阻断删除：先保证「旧 uid 查不到」，世代由 base = max(计数器, 旧记录) 兜底。
-      if (reserved > counter) await setUidGenerationCounterUnlocked(tabId, reserved);
-    }
-    try {
-      await chrome.storage.session.remove(uidmapKey(tabId));
-      return true;
-    } catch {
-      return false;
-    }
+    // 没有旧世代（表本来就空 / 首次导航）：删掉即可，新快照本来就从计数器起号，没有世代可丢。
+    if (!lastGeneration) return removeUidMapKeyUnlocked(tabId);
+    const counter = await readUidGenerationCounter(tabId);
+    const reserved = Math.max(counter, lastGeneration + 1);
+    const counterOk = reserved > counter ? await setUidGenerationCounterUnlocked(tabId, reserved) : true;
+    if (counterOk && (await removeUidMapKeyUnlocked(tabId))) return true;
+    // 到这里说明「删表失败」或「计数器没写上（因此不能删表）」：降级旧记录，两条保证都留住。
+    return neutralizeUidMapRecordUnlocked(tabId, lastGeneration);
   });
 }
 

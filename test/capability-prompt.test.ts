@@ -397,3 +397,35 @@ test('codemode 与 platform 延迟说明进入能力清单，todo_write 与代�
     assert.ok(dmInstructions.includes(tag), `instructions 应包含 ${tag}`);
   }
 });
+
+// P1：`browser.allowEval` 默认关着时，能力清单里**不许**出现 `browser_eval`。
+// 能力清单是按「实际注册了哪些工具」渲染的（`renderCapabilityPrompt` 只列 residentMap/deferredMap 里的名字），
+// 所以开关一关，这一行（以及整类「浏览器操作（高危）」）自然消失——模型不会被告知一个它没有的工具。
+// 打开开关后不重启进程也要出现（`Platform.saveGlobalSettings` 重建 browser-ext 扩展，见
+// `browser-ext-eval-hot-register.test.ts`）。这条从提示词侧盯住同一个开关。
+test('browser.allowEval 关着时能力清单不列 browser_eval，打开后不重启就出现', () => {
+  const bot = platform.store.createBot({ name: 'EvalCapBot' });
+  const instructions = (): string =>
+    String(
+      platform.threadService.agentChangeFor(platform.store.getBot(bot.id)!, {
+        kind: 'dm',
+        title: 'EvalCapBot',
+        depth: 0,
+      }).instructions,
+    );
+
+  platform.saveGlobalSettings({ 'browser.allowEval': false });
+  const off = instructions();
+  assert.equal(off.includes('browser_eval'), false, '关着时模型不许看到 browser_eval（否则只会去调一个不存在的工具）');
+  assert.equal(off.includes('浏览器操作（高危）'), false, '这一类的工具全没注册时整类不列');
+  assert.ok(off.includes('浏览器操作（只读）'), '其他浏览器能力照常列出（负对照：别把整段浏览器能力都删了）');
+
+  platform.saveGlobalSettings({ 'browser.allowEval': true });
+  try {
+    const on = instructions();
+    assert.match(on, /browser_eval/, '打开开关后不重启进程，能力清单里就要出现 browser_eval');
+    assert.match(on, /浏览器操作（高危）/);
+  } finally {
+    platform.saveGlobalSettings({ 'browser.allowEval': false });
+  }
+});

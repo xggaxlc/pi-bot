@@ -62,6 +62,8 @@ interface Hooks {
   getDelayMs?: number;
   setDelayMs?: number;
   removeDelayMs?: number;
+  // 返回字符串表示这次 set 抛错（整批不写，与 chrome.storage 语义一致）。
+  beforeSet?: (payload: StoragePayload) => string | null;
   // 返回字符串表示这次 remove 抛错（整批不删，与 chrome.storage 语义一致）。
   beforeRemove?: (keys: string[]) => string | null;
 }
@@ -80,6 +82,8 @@ function createHarness(hooks: Hooks = {}) {
     },
     async set(payload: StoragePayload): Promise<void> {
       await delay(hooks.setDelayMs ?? 1);
+      const failure = hooks.beforeSet ? hooks.beforeSet(payload) : null;
+      if (failure) throw new Error(failure);
       const staged = Object.entries(payload).map(([key, value]) => [key, clone(value)] as const);
       for (const [key, value] of staged) session[key] = value;
     },
@@ -243,4 +247,74 @@ test('#842: 计数器是纯函数输入：planSnapshotGeneration 的第三种参
     h.L.planSnapshotGeneration({ generation: 2, fingerprints: fp }, [{ ...base[0], name: '另存为' }]).generation,
     3,
   );
+});
+
+// ---------------------------------------------------------------- 计数器写失败：不许照删 uid 表
+
+// 归因（P1）：`invalidateUidMapForNavigation` 把 `setUidGenerationCounterUnlocked` 的返回值丢了，
+// 计数器写失败（内部 catch 返回 false）照样删表 → 新页快照没有旧记录、计数器还是旧值，
+// 又从第 1 代发号 e1g1，旧 uid 解析成功、点到新页元素（#842 复发）。
+// 现有「删表失败」用例抓不到这条：它手动把计数器写成 2，覆盖的是另一条路径。
+function createFailureHarness() {
+  const fail = { uidgen: false, allSets: false, allRemoves: false };
+  const h = createHarness({
+    beforeSet: (payload) => {
+      if (fail.allSets) return '测试注入：storage.session.set 失败';
+      if (fail.uidgen && Object.keys(payload).some((key) => key.startsWith('pibot:uidgen:'))) {
+        return '测试注入：世代计数器写入失败';
+      }
+      return null;
+    },
+    beforeRemove: () => (fail.allRemoves ? '测试注入：storage.session.remove 失败' : null),
+  });
+  return { h, fail };
+}
+
+test('#842(P1): 计数器写失败 → 不删 uid 表，旧 uid 立刻 stale，下一次快照世代仍前进', async () => {
+  const { h, fail } = createFailureHarness();
+  const first = await h.api.persistUidMap(7, 'https://a.example/', rowsA);
+  assert.equal(first.plan.generation, 1);
+  assert.equal(h.raw('pibot:uidgen:7'), 1);
+
+  fail.uidgen = true; // 导航时计数器写不进去
+  const ok = await h.api.invalidateUidMapForNavigation(7);
+  assert.equal(ok, true, '降级写成功也算「旧 uid 已作废」');
+
+  // 关键 1：计数器没写进去就绝不能删表（旧实现照删 → 新页从第 1 代重新发号，uid 字符串复用）。
+  assert.equal(h.raw('pibot:uidgen:7'), 1, '计数器还是旧值（这次写失败了）');
+  const record = h.uidRecord(7);
+  assert.ok(record, '计数器写失败时 uid 表不许删（旧实现这里已经是 undefined）');
+  assert.deepEqual(record.uids, {}, '降级后旧 uid 查不到（不会解析到新页元素）');
+  assert.deepEqual(record.anchors, {}, '降级后没有重锚点（按名字也重锚不出来）');
+  assert.equal(record.fingerprints, undefined, '指纹清掉：下一次快照不许沿用旧世代');
+  const stale = h.L.classifyUidLookup(record, 'e1g1');
+  assert.equal(stale.ok, false, '导航前的 uid 绝不许解析成功');
+  assert.equal(stale.ok === false && stale.code, 'stale_uid');
+
+  // 关键 2：下一次快照（新旧页面结构完全一致）也必须换世代，旧 uid 必然 stale。
+  fail.uidgen = false;
+  const second = await h.api.persistUidMap(7, 'https://b.example/', rowsA);
+  assert.ok(
+    second.plan.generation > first.plan.generation,
+    `计数器没推进时，下一次快照也要靠「无指纹 → base+1」换世代（${second.plan.generation} vs ${first.plan.generation}）`,
+  );
+  assert.equal(second.plan.generation, 2);
+  assert.equal(second.plan.reused, false, '同结构页面也不许沿用旧世代');
+  const after = h.uidRecord(7)!;
+  assert.equal(h.L.classifyUidLookup(after, 'e1g1').ok, false, '旧 uid 在新世代下也 stale');
+  assert.equal(h.L.classifyUidLookup(after, 'e1g2').ok, true, '新世代 uid 正常可用');
+});
+
+test('#842(P1): 计数器与 uid 表都写不进去 → 返回 false（调用方要重试并如实回执，不许假称已作废）', async () => {
+  const { h, fail } = createFailureHarness();
+  await h.api.persistUidMap(8, 'https://a.example/', rowsA);
+
+  fail.uidgen = true;
+  fail.allSets = true;
+  fail.allRemoves = true;
+  const ok = await h.api.invalidateUidMapForNavigation(8);
+  assert.equal(ok, false, '两次写都失败必须返回 false（导航据此重试 / 回执如实说没作废）');
+  // 存储整个写不进去时什么都改不了：旧记录原样留着（这也是为什么调用方必须看返回值）。
+  const record = h.uidRecord(8)!;
+  assert.deepEqual(Object.keys(record.uids), ['e1g1', 'e2g1'], '写不进存储时旧记录只能原样留着');
 });

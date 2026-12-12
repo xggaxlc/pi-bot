@@ -23,6 +23,8 @@ type EmulateApi = {
   emulateStore: Map<number, Record<string, unknown>>;
   emulateHeldTabs: Set<number>;
   cdpIsAttached: (tabId: number) => boolean;
+  /** 注入 `cdpRelease` 失败（测「释放失败时记录不许先删」）。 */
+  failRelease: (fail: boolean) => void;
 };
 
 function fakeChrome(calls: Call[], shouldFail: (method: string) => boolean = () => false) {
@@ -77,7 +79,17 @@ function loadEmulate(chrome: unknown): EmulateApi {
     sandbox,
     { filename: 'browser-extension/sw/emulate.js' },
   );
-  return sandbox.__emulate as EmulateApi;
+  const api = sandbox.__emulate as EmulateApi;
+  // `cdpRelease` 在 realm 里是全局函数声明（= globalThis 上的可写属性），这里换成一个可切换的壳，
+  // 用来注入「释放失败」。真身照旧是 cdp.js 的实现，只在失败用例里拦一道。
+  const realRelease = sandbox.cdpRelease as (tabId: number, owner: string) => Promise<unknown>;
+  let releaseFails = false;
+  sandbox.cdpRelease = (tabId: number, owner: string) =>
+    releaseFails ? Promise.reject(new Error('测试注入：cdpRelease 失败')) : realRelease(tabId, owner);
+  api.failRelease = (fail: boolean) => {
+    releaseFails = fail;
+  };
+  return api;
 }
 
 const countOf = (calls: Call[], op: Call['op']) => calls.filter((call) => call.op === op).length;
@@ -137,4 +149,36 @@ test('#836 reset 的 CDP 命令失败：保留待清理状态并明确可重试�
   assert.equal(api.emulateHeldTabs.size, 0);
   assert.equal(api.cdpIsAttached(9), false);
   assert.equal(countOf(calls, 'detach'), 1, '只在真正清干净时 detach 一次');
+});
+
+test('#843(P2) 释放调试会话失败：保留租约记录，下一次 reset 再释放（不是永久留一条附着）', async () => {
+  // 归因（P2）：旧实现先把 tabId 从 emulateHeldTabs 删掉、再 await cdpRelease。
+  // cdpRelease 抛错时集合里已经没它了，下次 reset 直接 `if (!has) return` → 调试会话永久附着。
+  const calls: Call[] = [];
+  const api = loadEmulate(fakeChrome(calls));
+
+  await api.cmdEmulate({ device: 'iphone-14', tabId: 11 });
+  assert.equal(api.emulateHeldTabs.size, 1);
+
+  api.failRelease(true);
+  await assert.rejects(
+    () => api.cmdEmulate({ reset: true, tabId: 11 }),
+    (error: Error & { extCode?: string }) => {
+      assert.equal(error.extCode, 'emulate_release_failed', '释放失败要有独立错误码，不许假装已还原');
+      assert.match(error.message, /保留记录/);
+      return true;
+    },
+  );
+  // 关键：租约记录还在 → 下一次 reset 会重试释放。
+  assert.equal(api.emulateHeldTabs.size, 1, '释放失败时记录必须保留（旧实现这里已经是 0，永远不会再释放）');
+  assert.equal(api.cdpIsAttached(11), true, 'detach 没成功，会话仍然附着');
+  assert.equal(countOf(calls, 'detach'), 0);
+
+  // 第二次 reset：这次释放正常 → 真的 detach 一次，记录清空。
+  api.failRelease(false);
+  const retried = await api.cmdEmulate({ reset: true, tabId: 11 });
+  assert.equal(retried.reset, true);
+  assert.equal(api.emulateHeldTabs.size, 0, '释放成功后记录才删');
+  assert.equal(api.cdpIsAttached(11), false);
+  assert.equal(countOf(calls, 'detach'), 1, '只在真正释放成功时 detach 一次');
 });

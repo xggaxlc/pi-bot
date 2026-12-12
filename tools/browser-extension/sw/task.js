@@ -70,16 +70,16 @@ function enqueueCommand(run) {
  * 平台随命令下发 `sentAt` / `deadlineAt`（都是平台时钟）：两者之差就是预算时长，
  * 跟两端时钟是否同步无关；收到命令的那一刻按本地时钟换算成截止时刻。
  * 老平台不带这两个字段时返回 null（不做排队作废，保持原有行为）。
+ * 只有 `deadlineAt` 没有 `sentAt` 也返回 null：那是平台的**绝对**时间，拿它跟本地 `Date.now()` 比
+ * 相当于要求两端时钟同步，偏差一大就把排着队的命令误杀。宁可失效（提前执行）也不误杀。
  */
 function commandDeadlineAt(cmd) {
   if (!cmd || typeof cmd.deadlineAt !== 'number' || !Number.isFinite(cmd.deadlineAt)) return null;
   const sentAt = cmd.sentAt;
-  if (typeof sentAt === 'number' && Number.isFinite(sentAt)) {
-    const budget = cmd.deadlineAt - sentAt;
-    if (!(budget > 0)) return null;
-    return Date.now() + budget;
-  }
-  return cmd.deadlineAt;
+  if (typeof sentAt !== 'number' || !Number.isFinite(sentAt)) return null;
+  const budget = cmd.deadlineAt - sentAt;
+  if (!(budget > 0)) return null;
+  return Date.now() + budget;
 }
 
 /** 排队等过了回执期限：直接作废，一行命令都不执行。 */

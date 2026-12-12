@@ -63,18 +63,27 @@ export interface BrowserExtActBudget {
 /**
  * 按 steps 核算 browser_act 需要的回执预算：#832——单步 wait 可以等 30s，
  * 而固定预算只给 28s，等待还在跑、调用方已经先失去回执。
+ *
+ * 每一步的预算 = 固定 8s + 「大等待的整额」。wait ≤ 8s（默认 5s）的等待已经落在这一步自己的
+ * 8s 开销里，不再重复叠加：旧算法把 wait 每一步都加在 8s 之外，20 步就吃掉 160s+20s 基础开销，
+ * 再夹一个 5s 的默认 wait 就把整批顶到 180s 上限外、整批被 act_too_long 误拒（以前会下发）。
+ * 超过 8s 的等待（如 30s）仍整额计入 —— 等待本身必须装进预算（#832：单步 30s wait ≥ 58s），
+ * 否则等待还在跑、回执已经先超时。
  */
 export function browserExtActBudget(steps: unknown): BrowserExtActBudget {
   const list = Array.isArray(steps) ? steps : [];
   let waitMs = 0;
+  let chargedMs = 0;
   let overflowStep: number | null = null;
   for (let i = 0; i < list.length; i += 1) {
-    waitMs += actStepWaitMs(list[i]);
-    if (overflowStep == null && ACT_BASE_MS + (i + 1) * ACT_STEP_MS + waitMs > BROWSER_EXT_ACT_TIMEOUT_CAP_MS) {
+    const stepWait = actStepWaitMs(list[i]);
+    waitMs += stepWait;
+    chargedMs += ACT_STEP_MS + (stepWait > ACT_STEP_MS ? stepWait : 0);
+    if (overflowStep == null && ACT_BASE_MS + chargedMs > BROWSER_EXT_ACT_TIMEOUT_CAP_MS) {
       overflowStep = i + 1;
     }
   }
-  const totalMs = ACT_BASE_MS + list.length * ACT_STEP_MS + waitMs;
+  const totalMs = ACT_BASE_MS + chargedMs;
   const budgetMs = Math.min(BROWSER_EXT_ACT_TIMEOUT_CAP_MS, totalMs);
   return { ok: overflowStep == null, budgetMs, totalMs, waitMs, overflowStep };
 }
