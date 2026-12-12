@@ -1,6 +1,9 @@
 // // 命令实现：navigate/snapshot/click/fill/upload/read/scroll/screenshot/close 的编排逻辑。
 // 依赖（调用时）：groups（作用域/工作页）、runtime（注入与派发）、cursor、guard、task、logic。
 
+// 敏感字段跳过的统一后果说明：跳过不是「完成了」，提交时这个字段会是空的。
+const SENSITIVE_SKIPPED_CONSEQUENCE = '提交时该字段会为空，需要用户手工输入。';
+
 // ------------------------------------------------------------------ commands
 
 async function collectPageSnapshot(tab, opts) {
@@ -48,7 +51,14 @@ async function collectPageSnapshot(tab, opts) {
 async function buildSnapshotState(tab, opts) {
   const collected = await collectPageSnapshot(tab, opts);
   const { rows, plan, saved } = await persistUidMap(tab.id, tab.url || '', collected.merged.elements);
-  return { merged: collected.merged, rows, plan, saved, scopeFound: collected.scopeFound };
+  // 同名标注只影响回执展示（dupIndex/dupTotal），不参与落盘：在写队列之外给行补标。
+  return {
+    merged: collected.merged,
+    rows: L.markDuplicateNames(rows),
+    plan,
+    saved,
+    scopeFound: collected.scopeFound,
+  };
 }
 
 async function cmdSnapshot(params) {
@@ -178,7 +188,7 @@ async function cmdFill(params) {
       uid,
       skipped: true,
       skippedSensitive: 1,
-      message: '目标是敏感字段（密码/验证码/银行卡/证件号等），已跳过 1 个敏感字段：未填写、未回显。',
+      message: `目标是敏感字段（密码/验证码/银行卡/证件号等），已跳过 1 个敏感字段：未填写、未回显；${SENSITIVE_SKIPPED_CONSEQUENCE}`,
     };
   }
   let scrolledIntoView = false;
@@ -200,7 +210,7 @@ async function cmdFill(params) {
       uid,
       skipped: true,
       skippedSensitive: 1,
-      message: '目标是敏感字段（密码/验证码/银行卡/证件号等），已跳过 1 个敏感字段：未填写、未回显。',
+      message: `目标是敏感字段（密码/验证码/银行卡/证件号等），已跳过 1 个敏感字段：未填写、未回显；${SENSITIVE_SKIPPED_CONSEQUENCE}`,
     };
   }
   if (!focused.isValueSettable) {
@@ -210,17 +220,34 @@ async function cmdFill(params) {
     );
   }
   const text = typeof params.text === 'string' ? params.text : '';
+  const expectedLength = Array.from(text).length;
   await insertText(tab.id, text);
   await highlightFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
+  // 回读比对：`Input.insertText` 本身不会因为「格式不对」或「超长」失败（后者会被 maxlength 静默截断），
+  // 只有把页面上的实际值读回来，才知道这次到底填进去了多少——不然「已填写 N 字符」就是假成功。
   const after = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
+  const readback = after && typeof after.value === 'string' ? after.value : '';
+  const valueLength =
+    after && typeof after.valueLength === 'number' ? after.valueLength : Array.from(readback).length;
+  const elementName = after && typeof after.name === 'string' ? after.name : '';
+  const verdict = L.compareFillValue({ expected: text, actual: readback, type: focused.type || '' });
+  if (!verdict.ok) {
+    throw extError(
+      'fill_mismatch',
+      `元素 ${uid}${elementName ? `「${elementName}」` : ''}填写没生效：${verdict.message}` +
+        '。可以按正确格式重填，或先用 browser_read 看该字段的当前值。',
+    );
+  }
   return {
     uid,
+    name: elementName,
     reanchored,
     reanchoredBy: reanchored ? String(locator.matchedBy || '') : '',
     scrolledIntoView,
     tag: focused.tag,
     type: focused.type,
-    valueLength: after && typeof after.valueLength === 'number' ? after.valueLength : text.length,
+    expectedLength,
+    valueLength,
   };
 }
 

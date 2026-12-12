@@ -185,7 +185,10 @@ export function createBrowserExtPlugin(services: PluginServices) {
     description: renderPrompt('tools/browser_fill'),
     parameters: obj({
       uid: str({ description: '快照返回的元素 uid（仅当次快照内有效）。' }),
-      text: str({ description: '要填进该输入框的文本（整段替换）。密码/验证码/银行卡/证件号等敏感字段会被扩展跳过，不回显已填内容。' }),
+      text: str({
+        description:
+          '要填进该输入框的文本（整段替换）。日期/时间控件只认固定格式：date 用 YYYY-MM-DD、time 用 HH:mm、datetime-local 用 YYYY-MM-DDTHH:mm、month 用 YYYY-MM；格式不对或被 maxlength 截断会以 fill_mismatch 报错。密码/验证码/银行卡/证件号等敏感字段会被扩展跳过，不回显已填内容。',
+      }),
       tabId: tabIdParam,
       assetId: assetIdParam,
     }),
@@ -197,24 +200,31 @@ export function createBrowserExtPlugin(services: PluginServices) {
       const r = res.result;
       const skippedSensitive = typeof r.skippedSensitive === 'number' ? r.skippedSensitive : 0;
       if (r.skipped === true || skippedSensitive > 0) {
-        return {
+        const skippedReceipt: ToolExecutionResult = {
           output: [
             {
               type: 'text' as const,
-              text: `已跳过 ${skippedSensitive || 1} 个敏感字段（uid=${args.uid}）：密码/验证码/银行卡/证件号等不填写、不回显。`,
+              text: `已跳过 ${skippedSensitive || 1} 个敏感字段（uid=${args.uid}）：密码/验证码/银行卡/证件号等不填写、不回显。未填写，提交时该字段会为空，需要用户手工输入。`,
             },
           ],
-          details: { uid: args.uid, skipped: true, skippedSensitive: skippedSensitive || 1 },
+          details: { uid: args.uid, skipped: true, skippedSensitive: skippedSensitive || 1, name: '', valueLength: 0 },
         };
+        return skippedReceipt;
       }
-      return {
+      const elementName = asString(r.name);
+      const filled = typeof r.valueLength === 'number' ? r.valueLength : (args.text?.length ?? 0);
+      const filledReceipt: ToolExecutionResult = {
         output: [
           {
             type: 'text' as const,
-            text: `已填写 ${args.uid}（${asString(r.tag) || 'input'}${asString(r.type) ? `，${asString(r.type)}` : ''}，${String(r.valueLength ?? (args.text?.length ?? 0))} 字符）。已填内容未回显。`,
+            text:
+              `已填写 ${args.uid}${elementName ? `「${elementName}」` : ''}（${asString(r.tag) || 'input'}${asString(r.type) ? `，${asString(r.type)}` : ''}，${filled} 字符，已回读校对）。` +
+              '已填内容未回显。',
           },
         ],
+        details: { uid: args.uid, name: elementName, valueLength: filled },
       };
+      return filledReceipt;
     },
   });
 

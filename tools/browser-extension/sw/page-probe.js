@@ -235,6 +235,14 @@ function pibextLocatePage(locator) {
     fieldMeta: fieldMetaOf(el),
     fileChooserTrigger,
     valueLength: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? String(el.value || '').length : null,
+    // 回读值（填完比对用）：密码字段与敏感值一律不回传，contenteditable 读 innerText。
+    value: el.tagName === 'INPUT' && type === 'password'
+      ? ''
+      : el.tagName === 'INPUT' || el.tagName === 'TEXTAREA'
+        ? String(el.value || '').slice(0, 200)
+        : el.isContentEditable
+          ? String(el.innerText || '').slice(0, 200)
+          : '',
     rect: { left: r.left, top: r.top, width: r.width, height: r.height },
     viewport: { width: window.innerWidth, height: window.innerHeight },
     visible,
