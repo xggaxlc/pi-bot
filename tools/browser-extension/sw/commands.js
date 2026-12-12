@@ -9,12 +9,16 @@ const SENSITIVE_SKIPPED_CONSEQUENCE = '提交时该字段会为空，需要用�
 async function collectPageSnapshot(tab, opts) {
   const framesList = await listTabFrames(tab.id, tab.url || '');
   const scopeFrameId = opts && typeof opts.scopeFrameId === 'number' ? opts.scopeFrameId : null;
+  // 点名了容器（scopeCssPath）时，「容器到底在不在了」必须能被否掉：默认 true 只适用于没有点名的情况。
+  const scopeRequested = !!(opts && opts.scopeCssPath);
   let scopeFound = true;
+  let scopeFrameSeen = false;
   const frameResults = [];
   for (const fr of framesList.slice(0, 12)) {
     throwIfCancelled(currentTask);
     const frameOpts =
       opts && opts.scopeCssPath && fr.frameId === scopeFrameId ? { scopeCssPath: opts.scopeCssPath } : {};
+    if (frameOpts.scopeCssPath) scopeFrameSeen = true;
     let res = null;
     try {
       res = await requestContentSnapshot(tab.id, fr.frameId, frameOpts);
@@ -39,9 +43,14 @@ async function collectPageSnapshot(tab, opts) {
         truncated: res.truncated === true,
       });
     } else {
+      // 容器所在的 frame 没采到（跨域注入失败 / frame 被冻结 / 已经没了）：容器无法确认存在，算没解析到。
+      // 旧实现保持初始 true，于是「容器所在 frame 挂了」退化成 0 命中，而不是 stale_uid。
+      if (frameOpts.scopeCssPath) scopeFound = false;
       frameResults.push({ frameId: fr.frameId, url: fr.url || '', reachable: false, elements: [] });
     }
   }
+  // 点名的容器所在 frame 根本不在采集列表里（frame 已消失 / 超出采集上限）也同理：没解析到。
+  if (scopeRequested && !scopeFrameSeen) scopeFound = false;
   return { merged: L.mergeFrameSnapshots(frameResults), scopeFound };
 }
 
@@ -659,7 +668,9 @@ async function cmdNavigate(params) {
   }
   // 导航后旧页面的 uid 映射作废：删表 + 推进世代计数器（同一把键队列），新页第一次快照从下一代起，
   // 旧 uid 必然 stale（#842）。队列顺序也保证不会和进行中的快照写交错（删完又被写回）。
-  await invalidateUidMapForNavigation(tab.id);
+  // 返回 false = 存储写不进去：重试一次，仍失败就如实回执（uidInvalidation: 'failed'），不再无条件宣称旧 uid 已失效。
+  let invalidated = await invalidateUidMapForNavigation(tab.id);
+  if (!invalidated) invalidated = await invalidateUidMapForNavigation(tab.id);
   if (ready.ready !== true) throw navTimeoutError(ready, url);
   const afterTab = await chrome.tabs.get(tab.id).catch(() => null);
   return {
@@ -669,6 +680,7 @@ async function cmdNavigate(params) {
     groupId: tab.groupId,
     urlBefore: before,
     urlAfter: afterTab && afterTab.url ? afterTab.url : url,
+    uidInvalidation: invalidated ? 'ok' : 'failed',
     ...navReadyFields(ready),
   };
 }

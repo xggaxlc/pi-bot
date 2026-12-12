@@ -139,7 +139,11 @@ type FindApi = {
   pibextSnapshotPage: (opts?: Record<string, unknown>) => Record<string, unknown>;
 };
 
-function loadFind(dom: { document: Record<string, unknown>; body: FakeElement }, tabId: number): FindApi {
+function loadFind(
+  dom: { document: Record<string, unknown>; body: FakeElement },
+  tabId: number,
+  hooks: { failScopeFrame?: boolean } = {},
+): FindApi {
   const sources = ['lib/logic.js', 'content/collector.js', 'sw/state.js', 'sw/commands.js']
     .map((rel) => fs.readFileSync(path.join(extDir, rel), 'utf8'))
     .join('\n;\n');
@@ -171,8 +175,12 @@ function loadFind(dom: { document: Record<string, unknown>; body: FakeElement },
     listTabFrames: async () => [{ frameId: 0, url: 'http://example.test/' }],
     requestContentSnapshot: async () => null,
     // runInPage 直接调用传进来的采集器函数（同一份 content/collector.js 源码）。
-    runInPage: async (_tabId: number, fn: (opts: Record<string, unknown>) => unknown, opts: Record<string, unknown>) =>
-      fn(opts ?? {}),
+    runInPage: async (_tabId: number, fn: (opts: Record<string, unknown>) => unknown, opts: Record<string, unknown>) => {
+      // 模拟「容器所在的 frame 采不到」（跨域注入失败 / frame 被冻结 / 已经没了）：
+      // 只让带 scopeCssPath 的那一次失败，其他 frame 正常采。
+      if (hooks.failScopeFrame && opts && opts.scopeCssPath) throw new Error('测试注入：容器所在 frame 采集失败');
+      return fn(opts ?? {});
+    },
     throwIfCancelled: () => {},
   };
   sandbox.globalThis = sandbox;
@@ -236,4 +244,31 @@ test('#831 调用链：有效容器内 find 命中一次；容器消失后同一
       return true;
     },
   );
+});
+
+// ---------------------------------------------------------------- 容器所在 frame 没采到
+
+// 归因（P2）：`collectPageSnapshot` 的 `scopeFound` 初值是 true，只有「采到结果且 scopeFound===false」
+// 才会翻成 false。点了名的容器所在 frame 整个采集失败（res == null）时它一直是 true，
+// 于是 `cmdFind` 不报 stale_uid，而是静默返回 0 命中——模型会以为「容器里没有这个元素」。
+test('#831(P2) 容器所在 frame 采集失败：算没解析到容器，find 必须报 stale_uid（不是 0 命中）', async () => {
+  const page = buildPage();
+  const api = loadFind(page, 7, { failScopeFrame: true });
+
+  // 采集层：容器 frame 采不到 → scopeFound 必须是 false（旧实现这里是 true）。
+  const snap = api.pibextSnapshotPage({ scopeCssPath: 'div#box' });
+  assert.equal(snap.scopeFound, true, '采集器本身没问题（容器在就是 true）；出问题的是「frame 整段采不到」的编排层');
+
+  await assert.rejects(
+    () => api.cmdFind({ text: '保存', role: 'button', scopeUid: 'u_box', tabId: 7 }),
+    (error: Error & { extCode?: string }) => {
+      assert.equal(error.extCode, 'stale_uid', '容器 frame 采不到必须报 stale_uid，而不是 0 命中');
+      assert.match(error.message, /scope 元素 u_box/);
+      return true;
+    },
+  );
+
+  // 不点名容器时不受影响：这次采集正常（注入的失败只作用于带 scopeCssPath 的那次），照常命中。
+  const plain = await api.cmdFind({ text: '保存', role: 'button', tabId: 7 });
+  assert.equal(plain.totalMatched, 1, '没点名容器时不做 scopeFound 判定，命中照常返回');
 });

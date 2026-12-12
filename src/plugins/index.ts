@@ -10,6 +10,8 @@ import { sharpImageProcessor } from './coding/image-read.js';
 import { createShellPlugin } from './shell.js';
 import { createWebPlugin } from './web.js';
 import { createBrowserExtPlugin } from './browser-ext.js';
+// 「决定工具要不要注册」的开关（browser.allowEval）改完即时生效：不用重启进程。
+export { refreshBrowserExtToolsIfStale } from './browser-ext-refresh.js';
 import { createTodoPlugin } from './todo.js';
 import { createMemoryPlugin } from './memory.js';
 import { createSkillsPlugin } from './skills.js';

@@ -225,3 +225,31 @@ test('task queue r20: 期限没到就轮到的命令照常执行（不是一律�
   });
   assert.deepEqual(recorder, ['start:c', 'end:c', 'start:legacy', 'end:legacy']);
 });
+
+test('task queue r20: 只有 deadlineAt 没有 sentAt 时不当绝对时间用（平台时钟偏差不许误杀排队命令）', async () => {
+  // 归因（P2）：缺 sentAt 时旧实现直接返回 `cmd.deadlineAt`——那是**平台**的绝对时间戳，
+  // 拿去和本地 `Date.now()` 比就等于要求两端时钟同步，偏差一大（这里是平台慢 1 小时）就把排着队的命令误杀。
+  let now = 3_000_000;
+  const recorder: string[] = [];
+  const gate = makeGate();
+  gate.open();
+  const task = loadTask(recorder, gate, { now: () => now });
+
+  // 平台时钟比本地慢 1 小时：deadlineAt 在本地看来早就过期了。
+  const behind = await task.handleCommand({ tool: 'wait', params: { name: 'behind' }, deadlineAt: now - 3_600_000 });
+  assert.deepEqual(behind, { ok: true, name: 'behind' }, '缺 sentAt 时换算不出预算时长：不作废，照常执行');
+
+  // 平台时钟比本地快 1 小时：本来也不会被误杀，这里盯住「修复没顺手把这条也改坏」。
+  const ahead = await task.handleCommand({ tool: 'wait', params: { name: 'ahead' }, deadlineAt: now + 3_600_000 });
+  assert.deepEqual(ahead, { ok: true, name: 'ahead' });
+
+  // 两个字段都在时才换算成预算：sentAt/deadlineAt 明显对不上的（deadlineAt <= sentAt）也不作废。
+  const broken = await task.handleCommand({
+    tool: 'wait',
+    params: { name: 'broken' },
+    sentAt: now,
+    deadlineAt: now,
+  });
+  assert.deepEqual(broken, { ok: true, name: 'broken' });
+  assert.deepEqual(recorder, ['start:behind', 'end:behind', 'start:ahead', 'end:ahead', 'start:broken', 'end:broken']);
+});

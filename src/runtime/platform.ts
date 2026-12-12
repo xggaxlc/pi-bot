@@ -23,7 +23,7 @@ import type { MemoryService } from '../memory/service.js';
 import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
 import { closeCodemodeSandbox } from '../plugins/codemode.js';
-import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
+import { PLUGIN_META, buildExtensions, refreshBrowserExtToolsIfStale } from '../plugins/index.js';
 import { closeAllAcpClients } from './acp-manager.js';
 import { closeAllMcpClients, initMcp } from './mcp-manager.js';
 import type { ActivityFeed } from './activity-feed.js';
@@ -299,7 +299,7 @@ export class Platform {
     this.globalRevision += 1;
     this.events.publish({ type: 'global', data: { what, revision: this.globalRevision } });
   }
-  saveGlobalSettings(values: Record<string, unknown>): void { writeGlobalSettings(values); this.markGlobal('settings'); }
+  saveGlobalSettings(values: Record<string, unknown>): void { writeGlobalSettings(values); refreshBrowserExtToolsIfStale({ extensions: this.extensions, registry: this.registry, services: this.services }); this.markGlobal('settings'); }
   saveCompactionSettings(policy: CompactionPolicy): CompactionPolicy { const s = saveCompactionSettings(policy); this.markGlobal('settings'); return s; }
   saveModelCompaction(patch: Record<string, number | null>): Record<string, number> { const s = writeModelCompaction(patch); this.markGlobal('settings'); return s; }
   savePlugins(file: PluginsFile): PluginsFile { savePluginsFile(file); this.markGlobal('settings'); return file; }

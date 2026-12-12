@@ -522,7 +522,8 @@ test('relay r20: browser_act 预算按 steps 里的等待时长核算（单步 3
     { action: 'wait', condition: 'networkIdle' },
   ]);
   assert.equal(defaults.waitMs, 5_000);
-  assert.equal(defaults.budgetMs, 20_000 + 2 * 8_000 + 5_000);
+  // 5s 的默认等待落在这一步自己的 8s 开销里，不再重复叠加（旧公式给 41s；见下面 20 步的用例）。
+  assert.equal(defaults.budgetMs, 20_000 + 2 * 8_000);
 
   // 超上限：指出第一个装不下的步骤（不是笼统报「太大」）。
   const tooLong = browserExtActBudget(
@@ -584,6 +585,57 @@ test('relay r20: 命令帧带 sentAt/deadlineAt（老扩展不认识就忽略；
     assert.equal(typeof frame.sentAt, 'number');
     assert.equal(typeof frame.deadlineAt, 'number');
     assert.ok((frame.deadlineAt as number) > (frame.sentAt as number));
+  } finally {
+    ext.close();
+    await env.close();
+  }
+});
+
+// ---------------------------------------------------------------- P2：20 步夹一个 wait 不再被误拒
+
+// 归因（P2）：旧公式 `20s + 8s×步数 + 等待合计`：20 步就已经 180s 用满上限，再夹一个 5s 的默认 wait
+// 整批直接被 act_too_long 拒（这些批次以前是会下发的）。改法：wait ≤ 8s 的等待落在该步自己的 8s 开销里，
+// 不重复叠加；> 8s 的大等待仍整额计入（#832：单步 30s wait 仍要 ≥ 58s）。
+test('relay r26: 20 步（含一个 5s 默认 wait）不再被 act_too_long 误拒，大等待仍整额计入', () => {
+  const steps = [
+    ...Array.from({ length: 19 }, (_, index) => ({ action: 'click', uid: `e${index + 1}` })),
+    { action: 'wait', condition: 'networkIdle' }, // 没给 timeoutMs → 扩展侧默认 5s
+  ];
+  const budget = browserExtActBudget(steps);
+  assert.equal(budget.ok, true, `20 步含 5s wait 必须能下发（旧公式算出 ${20_000 + 20 * 8_000 + 5_000}ms > 上限）`);
+  assert.equal(budget.overflowStep, null);
+  assert.equal(budget.waitMs, 5_000, '等待总额仍如实统计（回执文案要用）');
+  assert.equal(budget.budgetMs, BROWSER_EXT_ACT_TIMEOUT_CAP_MS, '刚好顶到上限：20s + 20×8s');
+  assert.equal(budget.totalMs, 180_000);
+
+  // 负对照 1：大等待仍整额计入 —— 20 步里塞一个 30s wait 还是装不下（要拆批），并点名第 20 步。
+  const withBigWait = browserExtActBudget([
+    ...Array.from({ length: 19 }, () => ({ action: 'click', uid: 'e1' })),
+    { action: 'wait', condition: 'load', timeoutMs: 30_000 },
+  ]);
+  assert.equal(withBigWait.ok, false);
+  assert.equal(withBigWait.overflowStep, 20);
+  assert.equal(withBigWait.totalMs, 20_000 + 19 * 8_000 + 8_000 + 30_000);
+
+  // 负对照 2：单步 30s wait 的预算没被顺手改小（#832 的原始口径）。
+  const single = browserExtActBudget([{ action: 'wait', condition: 'load', timeoutMs: 30_000 }]);
+  assert.equal(single.budgetMs, 58_000);
+});
+
+test('relay r26: 20 步含 5s wait 的批次真的能下发（不报 act_too_long）', async () => {
+  const env = await startRelay();
+  const ext = await connectFakeExtension(env.wsBase, issue(env.relay).token, echoOk);
+  try {
+    const steps = [
+      ...Array.from({ length: 19 }, (_, index) => ({ action: 'click', uid: `e${index + 1}` })),
+      { action: 'wait', condition: 'networkIdle' },
+    ];
+    const res = await env.relay.call('act', { steps }, { timeoutMs: 28_000 });
+    assert.equal(res.ok, true, res.ok ? '' : res.message);
+    assert.equal(ext.received.length, 1, '批次必须真的下发');
+    const frame = ext.received[0]!;
+    const sentBudget = (frame.deadlineAt as number) - (frame.sentAt as number);
+    assert.equal(sentBudget, 180_000, `下发的回执预算应抬到上限 180s，实际 ${sentBudget}ms`);
   } finally {
     ext.close();
     await env.close();

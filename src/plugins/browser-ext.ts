@@ -466,6 +466,21 @@ export function createBrowserExtPlugin(services: PluginServices) {
       const res = await callBrowser(services, api, 'navigate', { url, tabId: args.tabId, assetId: args.assetId });
       if (!res.ok) return errorResult(res.message);
       const after = asString(res.result.urlAfter) || url;
+      // 扩展返回 uidInvalidation='failed'：旧 uid 没作废掉（存储写不进去）。
+      // 不能再说「旧快照 uid 已失效」——旧 uid 还可能解析到新页元素。
+      if (res.result.uidInvalidation === 'failed') {
+        return {
+          output: [
+            {
+              type: 'text' as const,
+              text:
+                `已导航到 ${oneLine(after, 300)}，但旧快照的 uid **没能作废**（扩展存储写入失败）：` +
+                '旧 uid 可能仍能定位到新页元素，不要复用导航前的 uid，重新取一次快照再操作。',
+            },
+          ],
+          details: { url: after, uidInvalidation: 'failed' },
+        };
+      }
       return {
         output: [
           {
@@ -473,7 +488,7 @@ export function createBrowserExtPlugin(services: PluginServices) {
             text: `已导航到 ${oneLine(after, 300)}。旧快照 uid 已失效，请重新取快照再操作。`,
           },
         ],
-        details: { url: after },
+        details: { url: after, uidInvalidation: 'ok' },
       };
     },
   });

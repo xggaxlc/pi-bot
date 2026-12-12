@@ -37,11 +37,21 @@ async function emulateAcquireResident(tabId) {
   emulateHeldTabs.add(tabId);
 }
 
-/** 释放常驻模拟租约（只释放这一份；没持有过就是空操作）。 */
+/** 释放常驻模拟租约（只释放这一份；没持有过就是空操作）。
+ *  顺序要紧：**先 release 成功、再从集合里删记录**。反过来的话 cdpRelease 抛错时集合里已经没它了，
+ *  下次 reset 不再释放 → 调试会话永久留着一条附着。失败时保留记录，下次 reset 会重试。 */
 async function emulateReleaseResident(tabId) {
   if (!emulateHeldTabs.has(tabId)) return;
+  try {
+    await cdpRelease(tabId, EMULATE_CDP_OWNER);
+  } catch (e) {
+    const detail = e && e.message ? String(e.message) : String(e);
+    throw extError(
+      'emulate_release_failed',
+      `设备模拟的调试会话没释放成功（${detail}）：已保留记录，再调一次 reset:true 会重试释放。`,
+    );
+  }
   emulateHeldTabs.delete(tabId);
-  await cdpRelease(tabId, EMULATE_CDP_OWNER).catch(() => undefined);
 }
 
 /** 回读页面真实生效值：注入一个固定的小函数（不是任意 JS），失败就返回 null 由上层如实说「没回读到」。 */
@@ -90,7 +100,8 @@ async function emulateRollback(tabId, state) {
     await cdpSend(tabId, cmd.method, cmd.params).catch(() => undefined);
   }
   emulateStore.delete(tabId);
-  await emulateReleaseResident(tabId);
+  // 回滚路径：释放失败不能盖住上面真正的失败原因（原错误在调用方继续 throw）。
+  await emulateReleaseResident(tabId).catch(() => undefined);
 }
 
 async function cmdEmulate(params) {
