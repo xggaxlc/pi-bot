@@ -262,6 +262,13 @@ export const enSettingsCore = {
   'settings.browser.cleanupConfirm': 'Confirm cleanup',
   'settings.browser.cleanupHint': 'Revokes every disconnected browser record. Connected browsers are unaffected.',
   'settings.browser.cleanupFailed': 'Failed to clean up disconnected records',
+  'settings.browser.capabilityTitle': 'Browser capabilities',
+  'settings.browser.capabilityDesc':
+    'All off by default. These switches decide what the bot can obtain, not what it can click on the page; changes apply immediately, so there is no Save button.',
+  'settings.browser.capabilityOn': 'On',
+  'settings.browser.capabilityOff': 'Off',
+  'settings.browser.capabilityError': 'Could not save the switch ({error})',
+  'settings.browser.capabilityLoading': 'Reading switches…',
   'settings.browser.cancel': 'Cancel',
   'settings.browser.working': 'Working…',
   'settings.browser.loadFailed': 'Failed to load browsers',

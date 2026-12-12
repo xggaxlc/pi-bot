@@ -134,11 +134,11 @@ function netHandleCdpEvent(tabId, method, params) {
 
 // ------------------------------------------------------------------ 输出整形
 
-function netListRow(entry) {
+function netListRow(entry, reveal) {
   return {
     seq: entry.seq,
     method: entry.method || 'GET',
-    url: NETL.redactUrl(entry.url || ''),
+    url: reveal ? String(entry.url || '') : NETL.redactUrl(entry.url || ''),
     status: typeof entry.status === 'number' ? entry.status : 0,
     type: NETL.normalizeType(entry.type),
     mimeType: entry.mimeType || '',
@@ -172,11 +172,21 @@ function netDecodeBody(body, base64Encoded) {
 
 // ------------------------------------------------------------------ 命令
 
+/**
+ * 平台开关 `browser.revealSensitive` 是否打开：每个命令都带下来（平台在每次调用时现读设置）。
+ * 不开（默认）时所有输出一律打码；打开时原样返回，由平台在结果里明说「这是明文」。
+ * 不管哪种，都不碰 cookie 库（见文件头的关键约束）。
+ */
+function netRevealSensitive(params) {
+  return !!(params && params.revealSensitive === true);
+}
+
 async function cmdNetwork(params) {
   const tab = await netResolveTab(params);
   const { started } = await netEnsureStarted(tab.id);
   const state = NETL.tabState(netStore, tab.id);
   state.lastUsedAt = Date.now();
+  const reveal = netRevealSensitive(params);
   const filter = NETL.normalizeFilter(params.filter);
   const problem = NETL.validateFilter(filter);
   if (problem) throw extError('bad_filter', problem);
@@ -195,7 +205,8 @@ async function cmdNetwork(params) {
     newestSeq: listed.newestSeq,
     since: listed.since,
     filter: listed.filter,
-    items: listed.items.map(netListRow),
+    revealSensitive: reveal,
+    items: listed.items.map((entry) => netListRow(entry, reveal)),
   };
 }
 
@@ -220,12 +231,13 @@ async function cmdNetworkDetail(params) {
     );
   }
   state.lastUsedAt = Date.now();
+  const reveal = netRevealSensitive(params);
   const limit = netBodyLimit(params);
   const timing = entry.timing || {};
   const detail = {
     seq: entry.seq,
     method: entry.method || 'GET',
-    url: NETL.redactUrl(entry.url || ''),
+    url: reveal ? String(entry.url || '') : NETL.redactUrl(entry.url || ''),
     status: typeof entry.status === 'number' ? entry.status : 0,
     statusText: entry.statusText || '',
     type: NETL.normalizeType(entry.type),
@@ -239,8 +251,9 @@ async function cmdNetworkDetail(params) {
     ws: entry.ws === true,
     framesSent: entry.framesSent || 0,
     framesReceived: entry.framesReceived || 0,
-    requestHeaders: entry.requestHeaders || [],
-    responseHeaders: entry.responseHeaders || [],
+    revealSensitive: reveal,
+    requestHeaders: reveal ? entry.requestHeaders || [] : NETL.maskHeaderRows(entry.requestHeaders),
+    responseHeaders: reveal ? entry.responseHeaders || [] : NETL.maskHeaderRows(entry.responseHeaders),
     timing: {
       queued: typeof timing.queued === 'number' ? timing.queued : null,
       dns: typeof timing.dns === 'number' ? timing.dns : null,
@@ -295,12 +308,14 @@ async function cmdHar(params) {
   }
   state.lastUsedAt = Date.now();
   const version = chrome.runtime && chrome.runtime.getManifest ? chrome.runtime.getManifest().version : '1.0';
-  const har = NETL.buildHar(state.entries, { version, pageUrl: tab.url || '' });
+  const reveal = netRevealSensitive(params);
+  const har = NETL.buildHar(state.entries, { version, pageUrl: tab.url || '', revealSensitive: reveal });
   return {
     tabId: tab.id,
     url: tab.url || '',
     title: tab.title || '',
     entries: har.log.entries.length,
+    revealSensitive: reveal,
     har,
   };
 }

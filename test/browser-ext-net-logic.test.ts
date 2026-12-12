@@ -57,11 +57,13 @@ const N = (globalThis as unknown as { BrowserExtNet: unknown }).BrowserExtNet as
   idleTabIds: (store: { tabs: Map<number, State> }, now: number, idleMs?: number) => number[];
   redactHeaders: (headers: unknown) => Array<{ name: string; value: string }>;
   redactUrl: (url: unknown) => string;
-  parseQueryString: (url: unknown) => Array<{ name: string; value: string }>;
+  parseQueryString: (url: unknown, reveal?: boolean) => Array<{ name: string; value: string }>;
   parseStatusSpec: (spec: unknown) => { min: number; max: number; invalid?: boolean } | null;
   normalizeFilter: (raw: unknown) => Filter | null;
   validateFilter: (filter: Filter | null) => string | null;
-  buildHar: (entries: Entry[], options: { version?: string; pageUrl?: string }) => Har;
+  rawHeaders: (headers: unknown) => Array<{ name: string; value: string }>;
+  maskHeaderRows: (rows: unknown) => Array<{ name: string; value: string }>;
+  buildHar: (entries: Entry[], options: { version?: string; pageUrl?: string; revealSensitive?: boolean }) => Har;
 };
 
 const request = (id: string, url: string, extra: Record<string, unknown> = {}) => ({
@@ -257,15 +259,20 @@ test('net r19: 请求生命周期（请求→响应→完成）补齐状态码�
   assert.equal(entry.status, 415);
   assert.equal(entry.statusText, 'Unsupported Media Type');
   assert.equal(entry.durationMs, 90);
-  assert.equal(entry.requestHeaders[0].value, '[已隐藏]', '请求头入库即脱敏');
+  assert.equal(entry.requestHeaders[0].value, 'Bearer t', '缓冲存 CDP 原样（只在浏览器内存、不落盘）；打码在输出层按开关做');
   assert.deepEqual(
     entry.responseHeaders.map((row) => [row.name, row.value]),
     [
       ['content-type', 'application/json'],
-      ['set-cookie', '[已隐藏]'],
+      ['set-cookie', 'sid=abc; Path=/; HttpOnly'],
     ],
-    '响应头取 ExtraInfo（原始头，含 Set-Cookie），值已脱敏',
+    '响应头取 ExtraInfo（原始头，含 Set-Cookie），缓冲里保留原样',
   );
+  // 输出层：开关关着（默认）时一律打码 —— 缓冲里是原样，不代表模型能看到。
+  assert.deepEqual(N.maskHeaderRows(entry.responseHeaders), [
+    { name: 'content-type', value: 'application/json' },
+    { name: 'set-cookie', value: '[已隐藏]' },
+  ]);
   assert.deepEqual(entry.timing, { queued: 0, dns: 2, connect: 2, ssl: 1, send: 1, ttfb: 42 });
   assert.equal(N.findBySeq(state, 99), null);
 });

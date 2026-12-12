@@ -38,6 +38,7 @@ test/bot-status-live.test.ts
 test/bot-transfer-export.test.ts
 test/bot-transfer-import.test.ts
 test/bots-tar-args.test.ts
+test/browser-capability-policy.test.ts
 test/browser-ext-emulate.test.ts
 test/builtin-skills.test.ts
 test/cached-prepare.test.ts

@@ -63,6 +63,12 @@ export const SETTINGS: SettingSpec[] = [
   { key: 'uploads.quotaMb', group: 'data', label: '附件总存储上限', hint: '所有 Bot 的附件文件总空间上限（MB），超出后将优先清理最早的文件（100–102400 MB）。', type: 'int', unit: 'count', default: 10240, overridable: false, min: 100, max: 102400, outOfRange: 'reject' },
   { key: 'uploads.botMaxFileMb', group: 'data', label: 'Bot 单个附件大小上限（MB）', hint: 'Bot 发送单个附件的最大体积（MB），默认 1024 MB（1 GB），范围 1–102400 MB；建议不超过附件总存储上限，否则可能触发自动清理。', type: 'int', unit: 'count', default: 1024, overridable: false, min: 1, max: 102400, outOfRange: 'reject' },
   { key: 'security.autoMode', group: 'security', label: '风险分类自动模式', hint: '在标准安全级别下启用风险评估器，对需要确认的操作进一步区分低风险与高危调用。', type: 'boolean', default: false, overridable: true },
+  // 浏览器能力开关（第 21 轮）：只有这一个，默认关闭，全局 only。
+  //
+  // 为什么全局 only：这是「要不要把凭据明文交给 Bot」的实例级口径。Bot 拿到明文 Cookie 之后可以在**它自己**
+  // 那台机器上用 curl / node / python 直接重发请求 —— 所以真正的门禁在这里，不在「有没有重放工具」。
+  // 允许单 Bot 覆盖会让「用户以为关了、某个 Bot 却开着」成为可能，这个分叉不值得。
+  { key: 'browser.revealSensitive', group: 'browser', label: '显示完整敏感信息', hint: '默认关闭：抓包里的 Cookie、Authorization 等显示为 [已隐藏]。打开后这些值以明文进入抓包结果与对话记录，Bot 可以据此在自己机器上重发请求；切换只影响之后的抓包，已进入对话记录的值无法撤回，建议用完立刻关掉。', type: 'boolean', default: false, overridable: false },
 ];
 
 const SPEC_BY_KEY = new Map(SETTINGS.map((spec) => [spec.key, spec]));

@@ -1,7 +1,10 @@
+import { browserActApprovalNote } from '../contracts/browser-capability.js';
+
 /**
  * 浏览器工具的审批口径：哪些算写操作（要过一次审批），以及批量操作那一步在审批卡上怎么念。
  *
  * 单独成文件是为了让 `approvals.ts` 只留「怎么判、怎么弹卡」，把这张会一直长的工具名单放一边。
+ * 风险档（只读 / 写操作 / 高危）与审批卡上的固定行在 `src/contracts/browser-capability.ts`。
  */
 
 export const BROWSER_WRITE_TOOLS = new Set([
@@ -35,5 +38,6 @@ export function summarizeBrowserActSteps(raw: unknown): string {
     counts.set(label, (counts.get(label) ?? 0) + 1);
   }
   const parts = [...counts.entries()].map(([label, n]) => (n > 1 ? `${label}×${n}` : label));
-  return `批量操作 ${steps.length} 步：${parts.join('、')}`;
+  // 第二行说清整批的后果：批量卡最容易被“一次审批”蒙混过关，把总量与影响写在摘要下面。
+  return `批量操作 ${steps.length} 步：${parts.join('、')}\n${browserActApprovalNote(steps.length)}`;
 }

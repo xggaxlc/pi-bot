@@ -8,6 +8,8 @@ import { defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { renderPrompt } from '../prompts/render.js';
 import type { PluginServices } from '../runtime/services.js';
+import { BROWSER_HAR_PLAINTEXT_WARNING, browserSensitiveNotice } from '../contracts/browser-capability.js';
+import { isBrowserRevealSensitive } from '../domain/browser-capability.js';
 import { wrapExternal } from '../security/external-content.js';
 import { asRecord, asString, errorResult, oneLine } from './browser-ext-format.js';
 import { assetIdParam, callBrowser, tabIdParam, type EnvApi, type ToolCtx } from './browser-ext-kit.js';
@@ -54,7 +56,7 @@ function bodyBlock(label: string, body: Record<string, unknown>): string {
   return `${head}\n${text}`;
 }
 
-function formatNetworkList(result: Record<string, unknown>): ToolExecutionResult {
+function formatNetworkList(result: Record<string, unknown>, reveal: boolean): ToolExecutionResult {
   const tabId = typeof result.tabId === 'number' ? String(result.tabId) : '?';
   const url = asString(result.url);
   const items = Array.isArray(result.items) ? result.items.map(asRecord) : [];
@@ -103,6 +105,7 @@ function formatNetworkList(result: Record<string, unknown>): ToolExecutionResult
   if (result.limited === true) notes.push(`匹配 ${matched} 条，只列出最新 ${items.length} 条。`);
   if (newestSeq > 0) notes.push(`只看之后的新请求：since=${newestSeq}。`);
   notes.push('看单个请求的请求头/响应头/时序/body 用 browser_network_detail（seq 填 # 后面的序号）；整份导出用 browser_har。');
+  notes.push(browserSensitiveNotice(reveal));
   return {
     output: [
       {
@@ -114,7 +117,7 @@ function formatNetworkList(result: Record<string, unknown>): ToolExecutionResult
   };
 }
 
-function formatNetworkDetail(result: Record<string, unknown>): ToolExecutionResult {
+function formatNetworkDetail(result: Record<string, unknown>, reveal: boolean): ToolExecutionResult {
   const url = asString(result.url);
   const attrs = { url };
   const seq = typeof result.seq === 'number' ? `#${result.seq}` : '#?';
@@ -165,7 +168,7 @@ function formatNetworkDetail(result: Record<string, unknown>): ToolExecutionResu
     output: [
       {
         type: 'text' as const,
-        text: `${lines.join('\n')}\n\n${wrapExternal(pageData.join('\n'), { source: 'browser_ext', attrs })}`,
+        text: `${lines.join('\n')}\n\n${wrapExternal(pageData.join('\n'), { source: 'browser_ext', attrs })}\n${browserSensitiveNotice(reveal)}`,
       },
     ],
     details: {
@@ -248,14 +251,17 @@ export function createBrowserExtNetworkTools(services: PluginServices) {
       }),
       execute: async (rawArgs, api) => {
         const args = (rawArgs ?? {}) as Record<string, unknown>;
+        // 开关现读：设置一改，下一次调用就换口径（不需要重启进程）。
+        const reveal = isBrowserRevealSensitive();
         const res = await callBrowser(services, api, 'network', {
           filter: args.filter,
           since: args.since,
           limit: args.limit,
+          revealSensitive: reveal,
           tabId: args.tabId,
           assetId: args.assetId,
         });
-        return res.ok ? formatNetworkList(res.result) : errorResult(res.message);
+        return res.ok ? formatNetworkList(res.result, reveal) : errorResult(res.message);
       },
     });
 
@@ -275,13 +281,15 @@ export function createBrowserExtNetworkTools(services: PluginServices) {
         if (!Number.isFinite(seq) || seq <= 0) {
           return errorResult('browser_network_detail 需要 seq：填 browser_network 列表里 # 后面的序号。');
         }
+        const reveal = isBrowserRevealSensitive();
         const res = await callBrowser(services, api, 'networkDetail', {
           seq: Math.floor(seq),
           bodyLimit: args.bodyLimit,
+          revealSensitive: reveal,
           tabId: args.tabId,
           assetId: args.assetId,
         });
-        return res.ok ? formatNetworkDetail(res.result) : errorResult(res.message);
+        return res.ok ? formatNetworkDetail(res.result, reveal) : errorResult(res.message);
       },
     });
 
@@ -294,7 +302,12 @@ export function createBrowserExtNetworkTools(services: PluginServices) {
         const args = (rawArgs ?? {}) as { tabId?: number; assetId?: string };
         const env = api.env;
         if (!env) return errorResult('当前会话没有文件执行环境，无法把 HAR 写到工作区。');
-        const res = await callBrowser(services, api, 'har', { tabId: args.tabId, assetId: args.assetId });
+        const reveal = isBrowserRevealSensitive();
+        const res = await callBrowser(services, api, 'har', {
+          revealSensitive: reveal,
+          tabId: args.tabId,
+          assetId: args.assetId,
+        });
         if (!res.ok) return errorResult(res.message);
         const har = res.result.har;
         if (!har || typeof har !== 'object') return errorResult('浏览器扩展没有返回 HAR 内容。');
@@ -308,11 +321,15 @@ export function createBrowserExtNetworkTools(services: PluginServices) {
               type: 'text' as const,
               text:
                 `已导出 HAR 1.2：${written.display}（${entries} 条记录，tabId=${tabId}）。` +
-                '可直接拖进 Chrome DevTools 的 Network 面板或其它 HAR 分析工具；文件含请求/响应头与 URL，敏感头值已脱敏，' +
-                '响应体未内嵌（要看 body 用 browser_network_detail）。临时文件 1 小时后由下一次导出顺手清理。',
+                '可直接拖进 Chrome DevTools 的 Network 面板或其它 HAR 分析工具；文件含请求/响应头与 URL，' +
+                (reveal
+                  ? `${BROWSER_HAR_PLAINTEXT_WARNING}（开关已打开，Cookie / Authorization 等是明文；`
+                  : '敏感头值已脱敏（要明文请先在 设置 → 浏览器 打开「显示完整敏感信息」；') +
+                '响应体未内嵌（要看 body 用 browser_network_detail）。临时文件 1 小时后由下一次导出顺手清理。\n' +
+                browserSensitiveNotice(reveal),
             },
           ],
-          details: { path: written.absolute, displayPath: written.display, entries, tabId },
+          details: { path: written.absolute, displayPath: written.display, entries, tabId, sensitiveRevealed: reveal },
         };
       },
     });

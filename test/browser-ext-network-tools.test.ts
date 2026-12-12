@@ -191,6 +191,7 @@ test('net r19: browser_network 列表格式（#序号 方法 URL → 状态 类�
     filter: { url: 'api', method: 'get' },
     since: 5,
     limit: 10,
+    revealSensitive: false,
     tabId: 42,
     assetId: undefined,
   });
@@ -242,7 +243,7 @@ test('net r19: browser_network_detail 给请求头/响应头/时序/请求体/�
   assert.match(text, /请求体（9 字符）：/);
   assert.match(text, /响应体（400 字符，已截断为前 9 字符）：/);
   assert.match(text, /<untrusted_data source="browser_ext"/);
-  assert.deepEqual(calls[0].params, { seq: 12, bodyLimit: 10, tabId: 42, assetId: undefined });
+  assert.deepEqual(calls[0].params, { seq: 12, bodyLimit: 10, revealSensitive: false, tabId: 42, assetId: undefined });
 });
 
 test('net r19: browser_network_detail 缺 seq / 扩展报错都如实返回错误', async () => {

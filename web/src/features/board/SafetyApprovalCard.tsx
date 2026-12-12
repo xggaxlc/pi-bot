@@ -2,6 +2,7 @@ import React from 'react';
 import { ApprovalRequest } from '../../types';
 import { ShieldAlert, Check, X, ShieldCheck, ChevronRight } from 'lucide-react';
 import { useI18n } from '../../lib/i18n';
+import { browserApprovalNoteFor } from '../../../../src/contracts/browser-capability.js';
 
 interface SafetyApprovalCardProps {
   approval: ApprovalRequest;
@@ -75,6 +76,14 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
           </span>
         </div>
       </div>
+
+      {/* 风险固定行（写操作必有）：标题下先说会改变什么，不让「一次审批」藏住后果 */}
+      {browserApprovalNoteFor(approval.tool) && (
+        <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-amber-700 dark:text-amber-300">
+          <ShieldAlert className="w-3.5 h-3.5 flex-shrink-0" aria-hidden="true" />
+          <span>{browserApprovalNoteFor(approval.tool)}</span>
+        </div>
+      )}
 
       {/* 命令描述或原因 */}
       <div className="text-xs text-[var(--text-secondary)] leading-relaxed">

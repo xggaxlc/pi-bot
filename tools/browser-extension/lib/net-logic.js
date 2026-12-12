@@ -3,7 +3,9 @@
 // 设计口径：
 //   - 缓冲按 tabId 分桶（store.tabs），跨标签页互不可见；
 //   - 条目在请求开始时就进环形缓冲并分配单调递增 seq，完成事件原地补齐，因此 `since` 增量是「大于这个序号」；
-//   - 请求/响应头在**入库时**脱敏（敏感头值换占位、URL 敏感 query 值换占位），输出层不再二次处理；
+//   - 请求/响应头存**原样**（只活在浏览器内存的环形缓冲里，不落盘），输出层按平台开关
+//     `browser.revealSensitive` 决定打不打码：关着（默认）时列表 / 详情 / HAR 里敏感头与 URL 敏感 query 一律显示
+//     `[已隐藏]`，打开时原样返回并明说「这是明文」；
 //   - 响应/请求体不入库（只在 detail 里惰性向 CDP 要），HAR 只带 metadata。
 (function (global) {
   'use strict';
@@ -95,14 +97,21 @@
   }
 
   /**
-   * 脱敏一组头，返回 `[{name, value}]`：名字与顺序（含同名多值，例如多条 Set-Cookie）保留，敏感头的值换成占位。
+   * 头归一成 `[{name, value}]`：名字与顺序（含同名多值，例如多条 Set-Cookie）保留。
+   *
+   * `mask` 决定敏感头的值怎么处理：
+   *   - `true`（默认，输出层用）：值换成占位 —— 平台开关关着时看到的就是这个；
+   *   - `false`（入库用）：原样保留。原始头只活在浏览器内存的环形缓冲里（不落盘、不跨标签页），
+   *     要不要打码由输出层按平台开关（`browser.revealSensitive`）在**每次取数时**决定。
+   *
    * 既接受 CDP 的对象形态（`{ 'content-type': '...' }`），也接受数组形态（`[{name, value}]`）。
    */
-  function redactHeaders(headers) {
+  function headerRows(headers, mask) {
+    const redact = mask !== false;
     const rows = [];
     const push = (name, value) => {
       const values = Array.isArray(value) ? value : [value];
-      const sensitive = isSensitiveHeaderName(name);
+      const sensitive = redact && isSensitiveHeaderName(name);
       for (const v of values) {
         const text = String(v == null ? '' : v);
         // 同名多值在 CDP 里可能被拼成一行（Set-Cookie 之间用 \n 分隔）：拆成多条，
@@ -127,6 +136,21 @@
     return rows;
   }
 
+  /** 打码版（默认）：输出层没打开开关时用它。 */
+  function redactHeaders(headers) {
+    return headerRows(headers, true);
+  }
+
+  /** 原样版：只给缓冲入库用（见 headerRows 的说明）。 */
+  function rawHeaders(headers) {
+    return headerRows(headers, false);
+  }
+
+  /** 把已归一的头行打码（缓冲里存的是原样，输出时按开关决定要不要过这一步）。 */
+  function maskHeaderRows(rows) {
+    return headerRows(Array.isArray(rows) ? rows : [], true);
+  }
+
   /** URL 里敏感 query 参数的值换成占位（参数名与其余部分原样保留）。 */
   function redactUrl(rawUrl) {
     const text = String(rawUrl == null ? '' : rawUrl);
@@ -146,8 +170,8 @@
     return `${head}?${parts.join('&')}${tail}`;
   }
 
-  /** URL 的 query 拆成 HAR 的 queryString 形态（敏感参数值已脱敏）。 */
-  function parseQueryString(rawUrl) {
+  /** URL 的 query 拆成 HAR 的 queryString 形态（默认敏感参数值脱敏；`reveal` 为 true 时原样）。 */
+  function parseQueryString(rawUrl, reveal) {
     const text = String(rawUrl == null ? '' : rawUrl);
     const qIndex = text.indexOf('?');
     if (qIndex < 0) return [];
@@ -160,7 +184,7 @@
       const eq = pair.indexOf('=');
       const name = safeDecode(eq < 0 ? pair : pair.slice(0, eq));
       const value = eq < 0 ? '' : safeDecode(pair.slice(eq + 1));
-      rows.push({ name, value: isSensitiveQueryKey(name) ? NET_REDACTED : value });
+      rows.push({ name, value: !reveal && isSensitiveQueryKey(name) ? NET_REDACTED : value });
     }
     return rows;
   }
@@ -326,7 +350,7 @@
       // WebSocket 握手：Chrome 可能先发 webSocketCreated 再发这条，不新建条目，只补齐方法与头。
       if (previous && previous.ws) {
         previous.method = String(request.method || previous.method || 'GET').toUpperCase();
-        if (!previous.requestHeaders.length) previous.requestHeaders = redactHeaders(request.headers);
+        if (!previous.requestHeaders.length) previous.requestHeaders = rawHeaders(request.headers);
         previous.url = previous.url || String(request.url || '');
         return previous;
       }
@@ -336,10 +360,10 @@
         previous.status = redirect && typeof redirect.status === 'number' ? redirect.status : previous.status;
         previous.statusText = redirect && redirect.statusText ? String(redirect.statusText) : previous.statusText;
         previous.mimeType = redirect && redirect.mimeType ? String(redirect.mimeType) : previous.mimeType;
-        if (redirect) previous.responseHeaders = redactHeaders(redirect.headers);
+        if (redirect) previous.responseHeaders = rawHeaders(redirect.headers);
         previous.endedAt = at;
         previous.durationMs = eventDuration(previous, p, at);
-        previous.redirectUrl = request.url ? redactUrl(String(request.url)) : '';
+        previous.redirectUrl = request.url ? String(request.url) : '';
         state.active.delete(requestId);
       }
       const extra = state.extra.get(requestId) || null;
@@ -359,7 +383,7 @@
         status: 0,
         statusText: '',
         mimeType: '',
-        requestHeaders: extra && extra.requestHeaders ? extra.requestHeaders : redactHeaders(request.headers),
+        requestHeaders: extra && extra.requestHeaders ? extra.requestHeaders : rawHeaders(request.headers),
         responseHeaders: [],
         hasPostData: request.hasPostData === true,
         postDataSize: typeof request.postData === 'string' ? request.postData.length : null,
@@ -380,7 +404,7 @@
     }
 
     if (method === 'Network.requestWillBeSentExtraInfo') {
-      const headers = redactHeaders(p.headers);
+      const headers = rawHeaders(p.headers);
       const entry = state.active.get(requestId);
       if (entry) {
         if (headers.length) entry.requestHeaders = headers;
@@ -393,7 +417,7 @@
     }
 
     if (method === 'Network.responseReceivedExtraInfo') {
-      const headers = redactHeaders(p.headers);
+      const headers = rawHeaders(p.headers);
       const entry = state.active.get(requestId);
       if (entry) {
         if (headers.length) entry.responseHeaders = headers;
@@ -416,7 +440,7 @@
       const headers =
         (extra && extra.responseHeaders && extra.responseHeaders.length ? extra.responseHeaders : null) ||
         (entry.responseHeaders && entry.responseHeaders.length ? entry.responseHeaders : null) ||
-        redactHeaders(response.headers);
+        rawHeaders(response.headers);
       entry.status = typeof response.status === 'number' ? response.status : entry.status || (extra && extra.statusCode) || 0;
       entry.statusText = String(response.statusText || '');
       entry.mimeType = String(response.mimeType || '');
@@ -498,7 +522,7 @@
       const request = p.request || {};
       entry.method = String(request.method || 'GET').toUpperCase();
       entry.url = entry.url || String(request.url || '');
-      const headers = redactHeaders(request.headers);
+      const headers = rawHeaders(request.headers);
       if (headers.length) entry.requestHeaders = headers;
       if (typeof p.wallTime === 'number') entry.startedAt = Math.round(p.wallTime * 1000);
       if (typeof p.timestamp === 'number') entry.startedMono = p.timestamp * 1000;
@@ -511,7 +535,7 @@
       const response = p.response || {};
       if (typeof response.status === 'number') entry.status = response.status;
       entry.statusText = String(response.statusText || '');
-      const headers = redactHeaders(response.headers);
+      const headers = rawHeaders(response.headers);
       if (headers.length) entry.responseHeaders = headers;
       return entry;
     }
@@ -605,8 +629,10 @@
     return 0;
   }
 
-  /** 一条记录 → HAR 1.2 的 entry（响应/请求体不内嵌：content 里写清怎么取）。 */
-  function harEntry(entry) {
+  /** 一条记录 → HAR 1.2 的 entry（响应/请求体不内嵌：content 里写清怎么取）。
+   *  `reveal` 为 true 时 URL / query / 头原样写入（平台开关打开时的预期行为，平台会在落盘结果里提示「含明文凭据」）。
+   */
+  function harEntry(entry, reveal) {
     const time = harTime(entry);
     const timing = entry.timing || {};
     const wait = typeof timing.ttfb === 'number' ? Math.max(0, round1(timing.ttfb)) : -1;
@@ -617,7 +643,7 @@
       statusText: String(entry.statusText || ''),
       httpVersion: String(entry.protocol || 'HTTP/1.1'),
       cookies: [],
-      headers: entry.responseHeaders || [],
+      headers: reveal ? entry.responseHeaders || [] : maskHeaderRows(entry.responseHeaders),
       content: {
         size: typeof entry.encodedDataLength === 'number' ? entry.encodedDataLength : 0,
         mimeType: String(entry.mimeType || ''),
@@ -634,11 +660,11 @@
       time,
       request: {
         method: String(entry.method || 'GET'),
-        url: redactUrl(entry.url || ''),
+        url: reveal ? String(entry.url || '') : redactUrl(entry.url || ''),
         httpVersion: String(entry.protocol || 'HTTP/1.1'),
         cookies: [],
-        headers: entry.requestHeaders || [],
-        queryString: parseQueryString(entry.url || ''),
+        headers: reveal ? entry.requestHeaders || [] : maskHeaderRows(entry.requestHeaders),
+        queryString: parseQueryString(entry.url || '', reveal),
         headersSize: -1,
         bodySize: typeof entry.postDataSize === 'number' ? entry.postDataSize : 0,
       },
@@ -658,16 +684,17 @@
     };
   }
 
-  /** 缓冲 → HAR 1.2（log.version/creator/entries 齐备，body 不内嵌）。 */
+  /** 缓冲 → HAR 1.2（log.version/creator/entries 齐备，body 不内嵌）。`options.revealSensitive` 打开时头/URL 保留明文。 */
   function buildHar(entries, options) {
     const opts = options || {};
+    const reveal = opts.revealSensitive === true;
     const rows = Array.isArray(entries) ? entries : [];
     return {
       log: {
         version: '1.2',
         creator: { name: 'pi-bot browser extension', version: String(opts.version || '1.0') },
-        comment: opts.pageUrl ? `导出页面：${redactUrl(opts.pageUrl)}` : undefined,
-        entries: rows.map((entry) => harEntry(entry)),
+        comment: opts.pageUrl ? `导出页面：${reveal ? String(opts.pageUrl) : redactUrl(opts.pageUrl)}` : undefined,
+        entries: rows.map((entry) => harEntry(entry, reveal)),
       },
     };
   }
@@ -684,6 +711,8 @@
     NET_STATUS_SPEC_HELP,
     normalizeType,
     redactHeaders,
+    rawHeaders,
+    maskHeaderRows,
     redactUrl,
     parseQueryString,
     parseStatusSpec,
