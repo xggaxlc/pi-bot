@@ -183,6 +183,8 @@
       inViewport: raw.inViewport === true,
       // find 匹配与摘要要用的可见文本/属性（快照正文不打印这些字段，只随行带出）。
       text: String(raw.text || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+      // 同名控件（列表每行的「编辑」）靠附近行文本区分是哪一行；只在 find 正文里打印，快照正文不打印。
+      rowText: nearbyRowText(raw.rowText),
       labelText: String(raw.labelText || '').replace(/\s+/g, ' ').trim().slice(0, 200),
       placeholder: String(raw.placeholder || '').slice(0, 120),
       testId: String(raw.testId || '').slice(0, 120),
@@ -612,12 +614,14 @@
   // ------------------------------------------------------------------ 快照分页 / uid 世代
 
   // 快照列表的字符预算：只裁剪「列出」范围，不影响 uid 分配。按行估算（与平台格式化后的行宽接近）。
+  // 默认值（disabled=false / viewport=true）不再进正文，所以每行只算 uid/role/name 与分隔符的固定开销；
+  // 偏离默认值的那两个标记才计长度——估得准，同样的 9000 字符预算就能多列几个元素。
   const SNAPSHOT_CHAR_BUDGET = 9000;
 
   function estimateSnapshotRowChars(row) {
     const r = row && typeof row === 'object' ? row : {};
     let chars =
-      24 +
+      8 +
       String(r.uid || '').length +
       String(r.role || r.tag || '').length +
       String(r.name || '').length +
@@ -626,12 +630,34 @@
       (r.sensitive ? 6 : 0) +
       (r.isValueSettable ? 6 : 0) +
       (r.readOnly ? 6 : 0) +
+      (r.disabled === true ? 14 : 0) +
+      (r.inViewport === false ? 16 : 0) +
       (typeof r.frameId === 'number' && r.frameId !== 0 ? 14 : 0);
     return chars;
   }
 
   // 分页窗口（纯函数）：offset 只决定从第几个可交互元素开始列，uid 早已全量分配；
   // 预算到达时停在上一行，并给出 nextOffset 供下一次继续。
+  // 同名标注（纯函数）：收集完之后只对重复出现的 name 打标（一遍计数 + 一遍打标，不逐行重算整页）；
+  // 名字唯一的行不加字段，避免给快照正文和字符预算加噪音。
+  function markDuplicateNames(rows) {
+    const list = Array.isArray(rows) ? rows : [];
+    const counts = new Map();
+    for (const row of list) {
+      const name = String((row && row.name) || '').trim();
+      if (name) counts.set(name, (counts.get(name) || 0) + 1);
+    }
+    const seen = new Map();
+    return list.map((row) => {
+      const name = String((row && row.name) || '').trim();
+      const dupTotal = name ? counts.get(name) || 0 : 0;
+      if (dupTotal < 2) return row;
+      const dupIndex = (seen.get(name) || 0) + 1;
+      seen.set(name, dupIndex);
+      return { ...row, dupIndex, dupTotal };
+    });
+  }
+
   function snapshotPageWindow(rows, opts) {
     const list = Array.isArray(rows) ? rows : [];
     const o = opts && typeof opts === 'object' ? opts : {};
@@ -849,6 +875,15 @@
     return true;
   }
 
+  // 「附近行文本」：最近的祖先行文本，做一次性空白清理后截断。同名按钮光看名字分不出第几行，
+  // 模型靠这一行文本才知道点的是哪条记录。
+  const NEARBY_TEXT_MAX = 40;
+
+  function nearbyRowText(value) {
+    const text = String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
+    return text.length > NEARBY_TEXT_MAX ? text.slice(0, NEARBY_TEXT_MAX).trim() : text;
+  }
+
   function summarizeFindRow(row) {
     const r = row && typeof row === 'object' ? row : {};
     return {
@@ -862,10 +897,12 @@
       isValueSettable: isValueSettableField(r),
       inViewport: r.inViewport === true,
       testId: String(r.testId || ''),
+      nearby: nearbyRowText(r.rowText || r.nearby),
     };
   }
 
   // 查找（纯函数）：所有给定字段取交集；最多返回 limit 条，同时给出总命中数。
+  // 每条带「匹配 i/N」（按文档顺序，N 是真实命中数）：同名结果靠序号区分，避免点错。
   function matchFindRows(rows, criteria, limit) {
     const list = Array.isArray(rows) ? rows : [];
     const max = Number.isFinite(limit) && limit > 0 ? Math.min(50, Math.floor(limit)) : 10;
@@ -876,6 +913,10 @@
       if (!findRowMatches(row, criteria)) continue;
       totalMatched += 1;
       if (matched.length < max) matched.push(summarizeFindRow(row));
+    }
+    for (let i = 0; i < matched.length; i += 1) {
+      matched[i].matchIndex = i + 1;
+      matched[i].matchTotal = totalMatched;
     }
     return { matches: matched, totalMatched, limited: totalMatched > matched.length };
   }
@@ -1244,8 +1285,10 @@
       return `已点击 ${String(r.uid || '')}（${parts.join('；')}）`;
     }
     if (action === 'fill') {
-      if (r.skipped === true) return withNotes(`已跳过 ${String(r.uid || '')}（敏感字段，未填写）`);
-      return withNotes(`已填写 ${String(r.uid || '')}（${Number(r.valueLength) || 0} 字符）`);
+      if (r.skipped === true) return withNotes(`已跳过 ${String(r.uid || '')}（敏感字段，未填写，提交时该字段会为空）`);
+      const uid = String(r.uid || '');
+      const name = String(r.name || '');
+      return withNotes(`已填写 ${uid}${name ? `「${name}」` : ''}（${Number(r.valueLength) || 0} 字符）`);
     }
     if (action === 'select') {
       const label = r.selected && typeof r.selected === 'object' ? String(r.selected.label || r.selected.value || '') : '';
@@ -1263,13 +1306,14 @@
 
   // ------------------------------------------------------------------ 错误分类（click/fill/select/act 统一）
 
-  const BROWSER_ERROR_CLASSES = ['covered', 'not_committed', 'timeout', 'navigated', 'stale_uid'];
+  const BROWSER_ERROR_CLASSES = ['covered', 'not_committed', 'timeout', 'navigated', 'stale_uid', 'fill_mismatch'];
   const BROWSER_ERROR_ADVICE = {
     covered: '先关掉浮层/弹窗，或把元素滚到可见位置再试。',
     not_committed: '下拉只高亮没提交：改用键盘方向键/回车确认，或先 browser_click 展开再点选项。',
     timeout: '可以调大 timeoutMs，或先用 browser_snapshot 看看页面卡在哪一步。',
     navigated: '页面已经换掉，重新取快照后再继续。',
     stale_uid: '元素已不在页面上，重新取快照后再试。',
+    fill_mismatch: '填入的值没落到页面上：核对格式（日期/时间要固定写法）或字段长度限制（maxlength）后再试。',
   };
 
   // 错误分类（纯函数）：code 来自扩展，navigated 表示「这一步期间页面换了地址」。
@@ -1282,11 +1326,63 @@
     else if (code === 'not_committed' || code === 'select_not_applied' || code === 'option_disabled' || code === 'option_not_found') {
       errorClass = code === 'not_committed' || code === 'select_not_applied' ? 'not_committed' : 'failed';
     } else if (code === 'timeout' || code === 'wait_timeout') errorClass = 'timeout';
+    else if (code === 'fill_mismatch') errorClass = 'fill_mismatch';
     else if (code === 'stale_uid' || code === 'stale_generation' || code === 'missing_uid') {
       errorClass = navigated ? 'navigated' : 'stale_uid';
     }
     if (navigated && errorClass === 'failed') errorClass = 'navigated';
     return { errorClass, advice: BROWSER_ERROR_ADVICE[errorClass] || '可以先用 browser_snapshot 看看页面当前状态。' };
+  }
+
+  // ------------------------------------------------------------------ 填写回读比对（fill）
+
+  // 日期/时间输入框只认固定格式：参数说明与回读校验共用这张表。
+  const FILL_VALUE_FORMATS = {
+    date: 'YYYY-MM-DD',
+    time: 'HH:mm',
+    'datetime-local': 'YYYY-MM-DDTHH:mm',
+    month: 'YYYY-MM',
+    week: 'YYYY-Www',
+  };
+
+  function fillValueFormatHint(type) {
+    return FILL_VALUE_FORMATS[String(type || '').toLowerCase()] || '';
+  }
+
+  // 填写回读比对（纯函数）：`insertText` 自己不会报错，日期格式不对 / 被 maxlength 截断 / 整段没进去
+  // 都只能靠回读值发现；否则「已填写 N 字符」就是假成功。
+  function compareFillValue(input) {
+    const i = input && typeof input === 'object' ? input : {};
+    const expected = String(i.expected == null ? '' : i.expected);
+    const actual = String(i.actual == null ? '' : i.actual);
+    const type = String(i.type || '').toLowerCase();
+    const hint = fillValueFormatHint(type);
+    // contenteditable 会带回行尾换行：只抹掉尾部空白，不做别的归一化（免得把真差异抹掉）。
+    const want = expected.replace(/\s+$/, '');
+    const got = actual.replace(/\s+$/, '');
+    if (got === want) return { ok: true, code: '', message: '' };
+    if (hint) {
+      return {
+        ok: false,
+        code: 'fill_mismatch',
+        message: `页面值是「${got}」，与期望「${want}」不同：${type} 只认 ${hint} 格式，控件不接受其它写法`,
+      };
+    }
+    if (!got) {
+      return {
+        ok: false,
+        code: 'fill_mismatch',
+        message: `页面回读是空的：期望 ${want.length} 字符，实际一个字也没进去`,
+      };
+    }
+    if (got.length < want.length) {
+      return {
+        ok: false,
+        code: 'fill_mismatch',
+        message: `期望 ${want.length} 字符，页面实际只有 ${got.length} 字符（多半被 maxlength 截断）：实际值「${got}」`,
+      };
+    }
+    return { ok: false, code: 'fill_mismatch', message: `页面值是「${got}」，与期望「${want}」不同` };
   }
 
   // ------------------------------------------------------------------ 设备模拟（第 17 个工具）
@@ -1593,6 +1689,12 @@
     matchFindRows,
     suggestFindRows,
     summarizeFindRow,
+    NEARBY_TEXT_MAX,
+    nearbyRowText,
+    markDuplicateNames,
+    FILL_VALUE_FORMATS,
+    fillValueFormatHint,
+    compareFillValue,
     isFileInput,
     FILE_CHOOSER_MESSAGE,
     isInteractiveLabelBarrier,

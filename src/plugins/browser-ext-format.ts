@@ -25,6 +25,16 @@ export function errorResult(message: string): ToolExecutionResult {
   return { output: [{ type: 'text' as const, text: message }], isError: true };
 }
 
+/**
+ * 扩展失败回执：保留扩展回传的 code（covered / stale_uid / fill_mismatch …）。
+ * 只给中文 message 模型会丢掉错误分类，得重新猜该不该重试；code 为空或已写在正文里时退化为原文。
+ */
+export function formatExtensionError(code: string, message: string, isExtensionError: boolean): string {
+  if (isExtensionError) return `浏览器扩展执行失败：${message}`;
+  const trimmed = code.trim();
+  return trimmed && !message.includes(trimmed) ? `${message}（code=${trimmed}）` : message;
+}
+
 
 function tabLine(tab: Record<string, unknown>): string {
   const title = oneLine(asString(tab.title), 80);
@@ -51,10 +61,16 @@ function elementLine(el: Record<string, unknown>): string {
   const hiddenNote = asString(el.kind) === 'file' && el.fileHidden === true ? SNAPSHOT_HIDDEN_MARKER : '';
   const sensitiveNote = el.sensitive === true ? SNAPSHOT_SENSITIVE_MARKER : '';
   const frameNote = typeof el.frameId === 'number' && el.frameId !== 0 ? ` frame=${el.frameId}` : '';
+  // 同名控件（列表每行的「编辑」）只回 uid+名称分不清是哪一条，行尾标出同名序号。
+  const dupNote =
+    typeof el.dupIndex === 'number' && typeof el.dupTotal === 'number' && el.dupTotal > 1
+      ? `（同名第 ${el.dupIndex}/${el.dupTotal} 个）`
+      : '';
+  // 只写偏离默认值的标记：每行都跟 disabled=false viewport=true 会白吃 9000 字符预算。
+  const flagNote = `${el.disabled === true ? ' disabled=true' : ''}${el.inViewport === false ? ' viewport=false' : ''}`;
   return (
     `- ${asString(el.uid)} ${asString(el.role) || asString(el.tag)}` +
-    `${name ? `「${name}」` : ''}${type ? ` type=${type}` : ''}${fileNote}${hiddenNote}${sensitiveNote}${settableNote}${frameNote}` +
-    ` disabled=${el.disabled === true ? 'true' : 'false'} viewport=${el.inViewport === true ? 'true' : 'false'}`
+    `${name ? `「${name}」` : ''}${type ? ` type=${type}` : ''}${fileNote}${hiddenNote}${sensitiveNote}${settableNote}${frameNote}${dupNote}${flagNote}`
   );
 }
 
@@ -70,9 +86,7 @@ export function formatSnapshot(result: Record<string, unknown>): ToolExecutionRe
   if (asString(result._assetLabel)) {
     lines.push(`浏览器名称：${asString(result._assetLabel)}`);
   }
-  if (asString(result.revision)) {
-    lines.push(`快照版本（revision）：${asString(result.revision)}`);
-  }
+  const revision = asString(result.revision);
   const unreachableFrames = (Array.isArray(result.frames) ? result.frames.map(asRecord) : []).filter(
     (f) => f.reachable === false,
   );
@@ -93,7 +107,7 @@ export function formatSnapshot(result: Record<string, unknown>): ToolExecutionRe
   const hasMore = result.hasMore === true && nextOffset != null;
   const offsetOutOfRange = result.offsetOutOfRange === true;
   lines.push(
-    `可交互元素 ${listTotal} 个（本次列出 ${elements.length} 个；uid 仅本次快照内有效，页面更新后需重取）：`,
+    `可交互元素（uid 仅本次快照内有效，页面更新后需重取）：`,
     ...elements.map(elementLine),
   );
   if (offsetOutOfRange) {
@@ -124,7 +138,7 @@ export function formatSnapshot(result: Record<string, unknown>): ToolExecutionRe
     `${result.truncated === true ? '（采集已截断）' : ''}。元素文本按外部内容处理，uid 只在本次快照内有效。`;
   return {
     output: [{ type: 'text' as const, text: `${head}\n\n${wrapExternal(lines.join('\n'), { source: 'browser_ext', attrs: { url } })}` }],
-    details: { url, elementCount: elements.length, totalElements: total },
+    details: { url, elementCount: elements.length, totalElements: total, ...(revision ? { revision } : {}) },
   };
 }
 
@@ -140,7 +154,14 @@ export function formatFindResult(result: Record<string, unknown>): ToolExecution
     const name = asString(row.name);
     const text = asString(row.text);
     const extra = text && text !== name ? ` 文本=${oneLine(text, 80)}` : '';
-    return `- ${uid} ${role}${name ? `「${oneLine(name, 80)}」` : ''}${extra}${row.disabled === true ? '（已禁用）' : ''}`;
+    // 同名结果靠「匹配 i/N」+ 附近行文本区分：没有这两项，模型只知道有 3 个「编辑」而不知道点哪个。
+    const ordinal =
+      typeof row.matchIndex === 'number' && typeof row.matchTotal === 'number'
+        ? ` [匹配 ${row.matchIndex}/${row.matchTotal}]`
+        : '';
+    const nearby = oneLine(asString(row.nearby), 40);
+    const nearbyNote = nearby && nearby !== name ? ` 附近=「${nearby}」` : '';
+    return `- ${uid} ${role}${name ? `「${oneLine(name, 80)}」` : ''}${extra}${row.disabled === true ? '（已禁用）' : ''}${ordinal}${nearbyNote}`;
   };
   const lines: string[] = [];
   if (matches.length === 0) {
@@ -234,10 +255,25 @@ export function formatChangeSummary(verb: string, result: Record<string, unknown
   const textChanged = changed.textChanged === true;
   const urlAfter = asString(changed.urlAfter);
   const snippet = asString(result.newTextSnippet);
+  // 导航回执要带事实：等了多久、是不是新建了标签页、有没有只拿到空白页。
+  // 只说「页面已导航到 X / URL 未变」，读的人既判断不了成没成，也不知道要不要再等等。
+  const waitedMs = typeof result.waitedMs === 'number' ? Math.round(result.waitedMs) : null;
+  const tabId = typeof result.tabId === 'number' ? String(result.tabId) : '';
+  const facts = [
+    result.created === true ? `新建工作标签页${tabId ? ` tabId=${tabId}` : ''}` : '',
+    waitedMs != null && waitedMs > 0 ? `等了 ${waitedMs}ms` : '',
+    result.blankPage === true
+      ? '只拿到空白页，可能还没加载完'
+      : result.emptyPage === true
+        ? '页面还是空的，可能还没渲染完'
+        : '',
+  ].filter(Boolean);
   const base =
     `${verb}。` +
     (result.scrolledIntoView === true ? '元素不在视口内，已自动滚动后操作。' : '') +
-    (urlChanged ? `页面已导航到 ${oneLine(urlAfter, 300)}，旧 uid 已失效，请重新取快照。` : 'URL 未变。') +
+    (urlChanged
+      ? `页面已导航到 ${oneLine(urlAfter, 300)}${facts.length ? `（${facts.join('；')}）` : ''}，旧 uid 已失效，请重新取快照。`
+      : `URL 未变${facts.length ? `，${facts.join('；')}` : ''}。`) +
     (textChanged ? '可见文本有变化。' : '未检测到可见文本变化。');
   const text = snippet
     ? `${base}\n\n变化摘要（新增文本片段）：\n${wrapExternal(oneLine(snippet, MAX_PAGE_TEXT_CHARS), { source: 'browser_ext', attrs: { url: urlAfter } })}`
@@ -268,6 +304,7 @@ const ERROR_CLASS_LABELS: Record<string, string> = {
   timeout: '等待超时',
   navigated: '页面已导航',
   stale_uid: '引用已失效',
+  fill_mismatch: '填入未生效',
 };
 
 export function formatWaitResult(result: Record<string, unknown>): ToolExecutionResult {

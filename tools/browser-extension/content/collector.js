@@ -71,6 +71,18 @@ function pibextSnapshotPage(opts) {
     }
     return '';
   }
+  // 同名控件靠「附近行文本」区分（列表每行的「编辑」）：往上找第一个有文字、且不等于控件自身文字的祖先。
+  // 截 200 字只是为了不把整页大块文本带上 wire，平台侧再收到 40 字。
+  function nearestRowText(el, ownText) {
+    const own = String(ownText || '').replace(/\s+/g, ' ').trim();
+    let node = el.parentElement;
+    for (let depth = 0; node && depth < 8; depth += 1) {
+      const text = String(node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
+      if (text && text !== own) return text.slice(0, 200);
+      node = node.parentElement;
+    }
+    return '';
+  }
   function resolvePierced(cssPath) {
     const parts = String(cssPath || '').split(' >>> ');
     let root = document;
@@ -151,6 +163,7 @@ function pibextSnapshotPage(opts) {
       ariaLabel: el.getAttribute('aria-label') || '',
       labelText: labelText(el),
       text: tag === 'input' || tag === 'textarea' ? '' : (el.innerText || el.textContent || '').trim().slice(0, 200),
+      rowText: nearestRowText(el, tag === 'input' || tag === 'textarea' ? '' : el.innerText || el.textContent || ''),
       placeholder: el.getAttribute('placeholder') || '',
       nameAttr: el.getAttribute('name') || '',
       domId: el.id || '',

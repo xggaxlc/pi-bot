@@ -138,6 +138,12 @@ const L = sandbox.BrowserExtLogic as {
   };
   suggestFindRows: (rows: unknown, criteria: unknown, max?: number) => Array<Record<string, unknown>>;
   summarizeFindRow: (row: unknown) => Record<string, unknown>;
+  NEARBY_TEXT_MAX: number;
+  nearbyRowText: (value: unknown) => string;
+  markDuplicateNames: (rows: unknown) => Array<Record<string, unknown>>;
+  FILL_VALUE_FORMATS: Record<string, string>;
+  fillValueFormatHint: (type: unknown) => string;
+  compareFillValue: (input: unknown) => { ok: boolean; code: string; message: string };
   WAIT_CONDITIONS: string[];
   WAIT_TIMEOUT_DEFAULT_MS: number;
   WAIT_TIMEOUT_MAX_MS: number;
@@ -1208,6 +1214,7 @@ test('constants alignment r9: storage keys + snapshot markers single-sourced, SW
     'debugger_detached',
     'debugger_not_attached',
     'debugger_unavailable',
+    'fill_mismatch',
     'missing_criteria',
     'missing_key',
     'missing_selector',
@@ -1841,7 +1848,7 @@ test('logic r19: actStepSummary 每步一行，带关键回读与重锚/导航�
 });
 
 test('logic r19: 五类错误分类与可执行建议', () => {
-  assert.deepEqual(plain(L.BROWSER_ERROR_CLASSES), ['covered', 'not_committed', 'timeout', 'navigated', 'stale_uid']);
+  assert.deepEqual(plain(L.BROWSER_ERROR_CLASSES), ['covered', 'not_committed', 'timeout', 'navigated', 'stale_uid', 'fill_mismatch']);
   const cases: Array<[string, Record<string, unknown>, string]> = [
     ['covered', { code: 'covered' }, 'covered'],
     ['not_committed', { code: 'not_committed' }, 'not_committed'],
@@ -1939,4 +1946,172 @@ test('page fn r19: 元素就绪事实与遮挡判定（locate / waitElement 同�
   const readyFacts = await waitElement({ locator: { cssPath: '#submit', noScroll: true }, budgetMs: 0 });
   assert.equal(readyFacts.covered, false);
   assert.equal(L.elementReadyVerdict(readyFacts).ready, true);
+});
+
+// 易用性（同名按钮 + fill 回读）：列表每行都有「编辑」，光看 uid+名称模型不知道点第几行；
+// fill 只发 Input.insertText、从不回读，「已填写 N 字符」会把截断和日期格式错报成成功。
+const sameNameRow = (uid: string, rowText: string): Record<string, unknown> => ({
+  uid,
+  tag: 'button',
+  role: 'button',
+  name: '编辑',
+  text: '编辑',
+  rowText,
+  disabled: false,
+  type: '',
+  inViewport: true,
+});
+
+test('ux 1: 同名按钮 find 给「匹配 i/N」与附近行文本', () => {
+  const rows = [
+    sameNameRow('e1g1', '  张三\n zhangsan@example.com  编辑 '),
+    sameNameRow('e2g1', '李四 lisi@example.com 编辑'),
+    sameNameRow('e3g1', '王五 wangwu@example.com 编辑'),
+  ];
+  const res = L.matchFindRows(rows, { text: '编辑' }, 10);
+  assert.deepEqual(
+    plain(res.matches).map((m) => [m.uid, m.matchIndex, m.matchTotal]),
+    [
+      ['e1g1', 1, 3],
+      ['e2g1', 2, 3],
+      ['e3g1', 3, 3],
+    ],
+  );
+  assert.match(String(res.matches[0].nearby), /^张三 zhangsan@example\.com 编辑$/, '换行要一次性清理');
+  assert.match(String(res.matches[2].nearby), /王五/);
+  // 一条命中也是 1/1，但格式化层只在 gather 后决定要不要打印，纯逻辑照实给。
+  const one = L.matchFindRows([sameNameRow('e1g1', '张三')], { text: '编辑' }, 10);
+  assert.equal(one.matches[0].matchIndex, 1);
+  assert.equal(one.matches[0].matchTotal, 1);
+  // limit 截断时 N 仍是真实命中数，序号按文档顺序数。
+  const capped = L.matchFindRows(rows, { text: '编辑' }, 2);
+  assert.deepEqual(plain(capped.matches).map((m) => m.matchIndex), [1, 2]);
+  assert.equal(capped.matches[0].matchTotal, 3);
+});
+
+test('ux 1: 附近行文本一次清理 + 40 字上限', () => {
+  assert.equal(L.NEARBY_TEXT_MAX, 40);
+  assert.equal(L.nearbyRowText('  a\n\n b\t c  '), 'a b c');
+  assert.equal(L.nearbyRowText(''), '');
+  assert.equal(L.nearbyRowText(null), '');
+  assert.equal(Array.from(L.nearbyRowText('行'.repeat(80))).length, 40);
+});
+
+test('ux 1: 快照同名标注只对重复 name 打标（唯一名字不加噪音）', () => {
+  const marked = L.markDuplicateNames([
+    { uid: 'e1g1', name: '编辑' },
+    { uid: 'e2g1', name: '编辑' },
+    { uid: 'e3g1', name: '保存' },
+    { uid: 'e4g1', name: '' },
+  ]);
+  assert.deepEqual(
+    plain(marked).map((r) => [r.dupIndex ?? null, r.dupTotal ?? null]),
+    [
+      [1, 2],
+      [2, 2],
+      [null, null],
+      [null, null],
+    ],
+  );
+  assert.equal('dupIndex' in marked[2], false, '唯一的 name 不加字段');
+});
+
+test('ux 3: fill 回读比对（正常 / 截断 / 日期格式 / 空）', () => {
+  const ok = L.compareFillValue({ expected: 'abc', actual: 'abc', type: 'text' });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.code, '');
+
+  const truncated = L.compareFillValue({ expected: 'abcdef', actual: 'abc', type: 'text' });
+  assert.equal(truncated.ok, false);
+  assert.equal(truncated.code, 'fill_mismatch');
+  assert.match(truncated.message, /期望 6 字符，页面实际只有 3 字符/);
+  assert.match(truncated.message, /截断/);
+
+  const date = L.compareFillValue({ expected: '2026/12/13', actual: '2026-12-13', type: 'date' });
+  assert.equal(date.ok, false);
+  assert.equal(date.code, 'fill_mismatch');
+  assert.match(date.message, /YYYY-MM-DD/);
+  const okDate = L.compareFillValue({ expected: '2026-12-13', actual: '2026-12-13', type: 'date' });
+  assert.equal(okDate.ok, true);
+
+  const empty = L.compareFillValue({ expected: 'hello', actual: '', type: 'text' });
+  assert.equal(empty.ok, false);
+  assert.match(empty.message, /空的/);
+
+  // contenteditable 带回的行尾换行不算差异
+  assert.equal(L.compareFillValue({ expected: '你好', actual: '你好\n', type: '' }).ok, true);
+
+  assert.equal(L.fillValueFormatHint('month'), 'YYYY-MM');
+  assert.equal(L.fillValueFormatHint('time'), 'HH:mm');
+  assert.equal(L.fillValueFormatHint('datetime-local'), 'YYYY-MM-DDTHH:mm');
+  assert.equal(L.fillValueFormatHint('text'), '');
+  assert.deepEqual(plain(L.FILL_VALUE_FORMATS).date, 'YYYY-MM-DD');
+
+  // 敏感字段：跳过回执要写明后果；成功回执带元素名称
+  assert.match(String(L.actStepSummary('fill', { uid: 'e2g1', skipped: true })), /未填写，提交时该字段会为空/);
+  assert.equal(L.actStepSummary('fill', { uid: 'e3g1', name: '邮箱', valueLength: 12 }), '已填写 e3g1「邮箱」（12 字符）');
+});
+
+test('ux 6: 快照字符预算按「默认值不打印」重估，同预算能多装元素', () => {
+  assert.equal(L.estimateSnapshotRowChars({ uid: 'e1g1', role: 'button', name: '编辑' }), 20);
+  assert.equal(L.estimateSnapshotRowChars({ uid: 'e1g1', role: 'button', name: '编辑', disabled: true }), 34);
+  const rows = Array.from({ length: 400 }, (_, i) => ({
+    uid: `e${i + 1}g1`,
+    role: 'button',
+    name: `第${i + 1}行的操作按钮`,
+  }));
+  const win = L.snapshotPageWindow(rows, { budgetChars: L.SNAPSHOT_CHAR_BUDGET });
+  // 老估算（固定 24 + 不扣默认标记）同预算下约 150 行；重估后必须明显更多，且绝不能更少。
+  assert.ok(win.rows.length >= 190, `9000 字符预算只装了 ${win.rows.length} 个元素`);
+  assert.ok(win.rows.length < rows.length, '预算仍要生效（不是无限装）');
+});
+
+// 日期/时间控件不吃 Input.insertText：回归护栏钉住「直接赋值 + 派发 input/change + 读回」这条兜底。
+test('page fn ux: pibextSetValuePage 赋值并派发 input/change，非法值如实回落', () => {
+  const probeSource = fs.readFileSync(path.join(here, '..', 'tools', 'browser-extension', 'sw', 'page-probe.js'), 'utf8');
+  const makeSandbox = (accepts: (v: string) => boolean) => {
+    const events: string[] = [];
+    let stored = '';
+    const el = {
+      nodeType: 1,
+      tagName: 'INPUT',
+      focus() {},
+      dispatchEvent(ev: { type: string }) {
+        events.push(String(ev.type));
+        return true;
+      },
+    };
+    Object.defineProperty(el, 'value', {
+      get: () => stored,
+      set: (v: string) => {
+        stored = accepts(String(v)) ? String(v) : '';
+      },
+    });
+    const box: Record<string, unknown> = {
+      document: { querySelector: () => el },
+      Event: class {
+        type: string;
+        constructor(type: string) {
+          this.type = type;
+        }
+      },
+    };
+    vm.runInNewContext(probeSource, box);
+    return { box, events };
+  };
+
+  const good = makeSandbox((v) => /^\d{4}-\d{2}-\d{2}$/.test(v));
+  const set = good.box.pibextSetValuePage as (arg: unknown) => Record<string, unknown>;
+  const applied = set({ cssPath: '#birthday', value: '2026-12-13' });
+  assert.equal(applied.found, true);
+  assert.equal(applied.applied, true);
+  assert.equal(applied.value, '2026-12-13');
+  assert.deepEqual(plain(good.events), ['input', 'change'], '要派发 input+change，页面框架才认');
+
+  const bad = makeSandbox((v) => /^\d{4}-\d{2}-\d{2}$/.test(v));
+  const setBad = bad.box.pibextSetValuePage as (arg: unknown) => Record<string, unknown>;
+  const rejected = setBad({ cssPath: '#birthday', value: '2026/12/13' });
+  assert.equal(rejected.found, true);
+  assert.equal(rejected.applied, false, '非法格式浏览器会置空，必须如实报 applied=false');
+  assert.equal(rejected.value, '');
 });
