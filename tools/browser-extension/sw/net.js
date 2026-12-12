@@ -134,11 +134,12 @@ function netHandleCdpEvent(tabId, method, params) {
 
 // ------------------------------------------------------------------ 输出整形
 
-function netListRow(entry, reveal) {
+function netListRow(entry) {
   return {
     seq: entry.seq,
     method: entry.method || 'GET',
-    url: reveal ? String(entry.url || '') : NETL.redactUrl(entry.url || ''),
+    // URL 原样保留：靠猜参数名打码是假防护（门禁只在标准敏感头上）。
+    url: String(entry.url || ''),
     status: typeof entry.status === 'number' ? entry.status : 0,
     type: NETL.normalizeType(entry.type),
     mimeType: entry.mimeType || '',
@@ -206,7 +207,7 @@ async function cmdNetwork(params) {
     since: listed.since,
     filter: listed.filter,
     revealSensitive: reveal,
-    items: listed.items.map((entry) => netListRow(entry, reveal)),
+    items: listed.items.map((entry) => netListRow(entry)),
   };
 }
 
@@ -237,7 +238,7 @@ async function cmdNetworkDetail(params) {
   const detail = {
     seq: entry.seq,
     method: entry.method || 'GET',
-    url: reveal ? String(entry.url || '') : NETL.redactUrl(entry.url || ''),
+    url: String(entry.url || ''),
     status: typeof entry.status === 'number' ? entry.status : 0,
     statusText: entry.statusText || '',
     type: NETL.normalizeType(entry.type),

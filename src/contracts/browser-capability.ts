@@ -6,12 +6,13 @@
  *      的细粒度开关，也**不**做「允许重放」这类第二个开关 —— 真正的门禁不是「能不能在页面里发请求」：
  *      Bot 拿到明文 Cookie / Authorization 之后，可以在它自己那台机器上用 curl / node / python 直接构造请求，
  *      所以「是否把凭据以明文交给 Bot」才是那条线。
- *   2. 三档：`只读` / `写操作` / `高危`。写操作走既有审批；高危当前不开放（重发请求、在页面里执行脚本）。
- *   3. 每个工具的描述带一个短前缀（`〔只读〕` 等），执行前就知道是哪一档；细节（审批、前置条件、敏感信息口径）
+ *   2. 三档：`只读` / `写操作` / `高危`。写操作**只挂平台既有的写入审批**（`extension.tool.write` 安全预设），
+ *      这里不另写审批文案、不改审批语义；高危档目前没有工具（真有工具时再补口径与文案）。
+ *   3. 每个工具的描述带一个短前缀（`〔只读〕` 等），执行前就知道是哪一档；细节（前置条件、敏感信息口径）
  *      写在 `prompts/kernel/capabilities.md` 与 `tools/browser-extension/README.md`。
  *
  * 这个文件只放**数据与纯函数**：不读设置、不碰磁盘。判定函数在 `src/domain/browser-capability.ts`，
- * 这样前端（审批卡、设置页）能直接 import 同一份文案，不用复制一份。
+ * 这样前端（设置页）能直接 import 同一份文案，不用复制一份。
  */
 
 /** 三档风险。`dangerous` 是「用登录态做有副作用的事」：重发请求、在页面里执行脚本。 */
@@ -32,8 +33,7 @@ export const BROWSER_RISK_TAG: Record<BrowserRiskTier, string> = {
 };
 
 /**
- * 工具 → 风险档。前 17 个是今天注册的；最后两个是**高危占位**：当前不实现、不注册工具，
- * 先把名字与档位定下来（能力清单里标「未开放」），实现时不用重新讨论口径。
+ * 工具 → 风险档。只登记**当前真的注册了**的工具：没实现的工具不在这里占位。
  */
 export const BROWSER_TOOL_RISK: Readonly<Record<string, BrowserRiskTier>> = {
   // 只读：不改页面、不改请求，直接放行
@@ -55,9 +55,6 @@ export const BROWSER_TOOL_RISK: Readonly<Record<string, BrowserRiskTier>> = {
   browser_upload: 'write',
   browser_close: 'write',
   browser_emulate: 'write',
-  // 高危：当前未开放（没有工具、没有开关）
-  browser_replay_request: 'dangerous',
-  browser_eval: 'dangerous',
 };
 
 /** 某一档的全部工具名（保持 `BROWSER_TOOL_RISK` 的书写顺序）。 */
@@ -68,24 +65,6 @@ export function browserToolsOfTier(tier: BrowserRiskTier): string[] {
 /** 工具的风险档（不在表里返回 undefined：调用方按「不认识」处理，不要猜成只读）。 */
 export function browserRiskTierOf(tool: string): BrowserRiskTier | undefined {
   return BROWSER_TOOL_RISK[tool];
-}
-
-// ---------------------------------------------------------------------------
-// 审批卡上的固定行
-// ---------------------------------------------------------------------------
-
-/** 写操作审批卡标题下固定一行：先说会改变什么，再说是什么工具。 */
-export const BROWSER_WRITE_APPROVAL_NOTE = '这会改变页面状态';
-
-/** 审批卡上该写的那一行：写操作才有（只读不弹卡、高危当前未开放），其余返回空串。 */
-export function browserApprovalNoteFor(tool: string): string {
-  return browserRiskTierOf(tool) === 'write' ? BROWSER_WRITE_APPROVAL_NOTE : '';
-}
-
-/** `browser_act` 的批量审批：步骤摘要之外再一行说清整批的后果。 */
-export function browserActApprovalNote(steps: number): string {
-  const n = Number.isFinite(steps) && steps > 0 ? Math.floor(steps) : 0;
-  return `整批共 ${n} 步，都会改变页面状态`;
 }
 
 // ---------------------------------------------------------------------------

@@ -56,8 +56,7 @@ const N = (globalThis as unknown as { BrowserExtNet: unknown }).BrowserExtNet as
   truncateBody: (body: unknown, limit?: number) => { text: string; truncated: boolean; totalLength: number };
   idleTabIds: (store: { tabs: Map<number, State> }, now: number, idleMs?: number) => number[];
   redactHeaders: (headers: unknown) => Array<{ name: string; value: string }>;
-  redactUrl: (url: unknown) => string;
-  parseQueryString: (url: unknown, reveal?: boolean) => Array<{ name: string; value: string }>;
+  parseQueryString: (url: unknown) => Array<{ name: string; value: string }>;
   parseStatusSpec: (spec: unknown) => { min: number; max: number; invalid?: boolean } | null;
   normalizeFilter: (raw: unknown) => Filter | null;
   validateFilter: (filter: Filter | null) => string | null;
@@ -209,18 +208,14 @@ test('net r19: 敏感头一律脱敏，头名与顺序（含多条 Set-Cookie）
   ]);
 });
 
-test('net r19: URL 里的 token/access_token/api_key/password/sign 参数值脱敏，其余保留', () => {
-  const parts = ['code=200', 'token=tok-1', 'Access_Token=tok-2', 'api_key=k1', 'password=p1', 'sign=deadbeef', 'page=2'];
-  const url = `https://app.test/cb?${parts.join('&')}#frag`;
-  const redacted = N.redactUrl(url);
-  assert.equal(
-    redacted,
-    'https://app.test/cb?code=200&token=[已隐藏]&Access_Token=[已隐藏]&api_key=[已隐藏]&password=[已隐藏]&sign=[已隐藏]&page=2#frag',
-  );
+test('net r19: URL 原样保留，不猜参数名打码（靠猜的假防护不做）', () => {
+  const value = 'TESTONLY';
+  const url = `https://app.test/cb?access_token=${value}&api_key=${value}&password=${value}&page=2#frag`;
   const query = N.parseQueryString(url);
-  assert.deepEqual(query[1], { name: 'token', value: '[已隐藏]' });
-  assert.deepEqual(query[0], { name: 'code', value: '200' }, 'code 不算敏感参数（OAuth 之外的 code 很常见）');
-  assert.deepEqual(query[6], { name: 'page', value: '2' });
+  assert.deepEqual(query[0], { name: 'access_token', value }, 'URL 参数值原样返回，不按名字猜');
+  assert.deepEqual(query[1], { name: 'api_key', value });
+  assert.deepEqual(query[2], { name: 'password', value });
+  assert.deepEqual(query[3], { name: 'page', value: '2' });
   assert.deepEqual(N.parseQueryString('https://app.test/a'), []);
 });
 
@@ -342,7 +337,7 @@ test('net r19: 响应体默认/指定上限，超出明说截断与总长度', (
 
 // ---------------------------------------------------------------- HAR
 
-test('net r19: HAR 1.2 结构（entries/request/response/timings 必填字段齐备，含脱敏）', () => {
+test('net r19: HAR 1.2 结构（entries/request/response/timings 必填字段齐备，敏感头打码、URL 原样）', () => {
   const store = N.createStore();
   const tabId = 21;
   N.applyEvent(store, tabId, 'Network.requestWillBeSent', {
@@ -376,9 +371,10 @@ test('net r19: HAR 1.2 结构（entries/request/response/timings 必填字段齐
   assert.equal(entry.time, 48);
   assert.equal(entry.request.method, 'GET');
   assert.equal(entry.request.httpVersion, 'HTTP/1.1');
-  assert.equal(entry.request.url, 'https://app.test/api/items?token=[已隐藏]&page=2');
+  // URL 原样：不猜参数名打码（只有标准敏感头才打码）
+  assert.equal(entry.request.url, 'https://app.test/api/items?token=tok-1&page=2');
   assert.deepEqual(entry.request.queryString, [
-    { name: 'token', value: '[已隐藏]' },
+    { name: 'token', value: 'tok-1' },
     { name: 'page', value: '2' },
   ]);
   assert.deepEqual(entry.request.headers, [{ name: 'authorization', value: '[已隐藏]' }]);

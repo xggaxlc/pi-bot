@@ -4,8 +4,10 @@
 //   - 缓冲按 tabId 分桶（store.tabs），跨标签页互不可见；
 //   - 条目在请求开始时就进环形缓冲并分配单调递增 seq，完成事件原地补齐，因此 `since` 增量是「大于这个序号」；
 //   - 请求/响应头存**原样**（只活在浏览器内存的环形缓冲里，不落盘），输出层按平台开关
-//     `browser.revealSensitive` 决定打不打码：关着（默认）时列表 / 详情 / HAR 里敏感头与 URL 敏感 query 一律显示
+//     `browser.revealSensitive` 决定打不打码：关着（默认）时列表 / 详情 / HAR 里**标准敏感头**的值显示
 //     `[已隐藏]`，打开时原样返回并明说「这是明文」；
+//   - URL **原样保留**（不截断、不改写）：靠猜参数名（token / api_key / password …）打码漏的概率高，
+//     那种「假防护」不做 —— 能拿到明文的地方只有头部，门禁就在头部这一条线上；
 //   - 响应/请求体不入库（只在 detail 里惰性向 CDP 要），HAR 只带 metadata。
 (function (global) {
   'use strict';
@@ -33,25 +35,6 @@
     'x-csrf-token',
     'x-xsrf-token',
     'x-amz-security-token',
-  ]);
-  /** URL query 里一律脱敏的参数名（不区分大小写）。 */
-  const NET_SENSITIVE_QUERY_KEYS = new Set([
-    'token',
-    'access_token',
-    'refresh_token',
-    'id_token',
-    'api_key',
-    'apikey',
-    'password',
-    'passwd',
-    'pwd',
-    'sign',
-    'signature',
-    'secret',
-    'client_secret',
-    'sessionid',
-    'session_id',
-    'ticket',
   ]);
   /** CDP resourceType → 工具里用的类型名。 */
   const RESOURCE_TYPE_ALIASES = {
@@ -90,10 +73,6 @@
 
   function isSensitiveHeaderName(name) {
     return NET_SENSITIVE_HEADERS.has(String(name == null ? '' : name).trim().toLowerCase());
-  }
-
-  function isSensitiveQueryKey(key) {
-    return NET_SENSITIVE_QUERY_KEYS.has(String(key == null ? '' : key).trim().toLowerCase());
   }
 
   /**
@@ -151,27 +130,8 @@
     return headerRows(Array.isArray(rows) ? rows : [], true);
   }
 
-  /** URL 里敏感 query 参数的值换成占位（参数名与其余部分原样保留）。 */
-  function redactUrl(rawUrl) {
-    const text = String(rawUrl == null ? '' : rawUrl);
-    const qIndex = text.indexOf('?');
-    if (qIndex < 0) return text;
-    const hashIndex = text.indexOf('#', qIndex);
-    const head = text.slice(0, qIndex);
-    const query = text.slice(qIndex + 1, hashIndex < 0 ? text.length : hashIndex);
-    const tail = hashIndex < 0 ? '' : text.slice(hashIndex);
-    if (!query) return text;
-    const parts = query.split('&').map((pair) => {
-      const eq = pair.indexOf('=');
-      if (eq < 0) return pair;
-      const key = pair.slice(0, eq);
-      return isSensitiveQueryKey(safeDecode(key)) ? `${key}=${NET_REDACTED}` : pair;
-    });
-    return `${head}?${parts.join('&')}${tail}`;
-  }
-
-  /** URL 的 query 拆成 HAR 的 queryString 形态（默认敏感参数值脱敏；`reveal` 为 true 时原样）。 */
-  function parseQueryString(rawUrl, reveal) {
+  /** URL 的 query 拆成 HAR 的 queryString 形态；值**原样**（不猜参数名、不改写）。 */
+  function parseQueryString(rawUrl) {
     const text = String(rawUrl == null ? '' : rawUrl);
     const qIndex = text.indexOf('?');
     if (qIndex < 0) return [];
@@ -184,7 +144,7 @@
       const eq = pair.indexOf('=');
       const name = safeDecode(eq < 0 ? pair : pair.slice(0, eq));
       const value = eq < 0 ? '' : safeDecode(pair.slice(eq + 1));
-      rows.push({ name, value: !reveal && isSensitiveQueryKey(name) ? NET_REDACTED : value });
+      rows.push({ name, value });
     }
     return rows;
   }
@@ -660,11 +620,11 @@
       time,
       request: {
         method: String(entry.method || 'GET'),
-        url: reveal ? String(entry.url || '') : redactUrl(entry.url || ''),
+        url: String(entry.url || ''),
         httpVersion: String(entry.protocol || 'HTTP/1.1'),
         cookies: [],
         headers: reveal ? entry.requestHeaders || [] : maskHeaderRows(entry.requestHeaders),
-        queryString: parseQueryString(entry.url || '', reveal),
+        queryString: parseQueryString(entry.url || ''),
         headersSize: -1,
         bodySize: typeof entry.postDataSize === 'number' ? entry.postDataSize : 0,
       },
@@ -693,7 +653,7 @@
       log: {
         version: '1.2',
         creator: { name: 'pi-bot browser extension', version: String(opts.version || '1.0') },
-        comment: opts.pageUrl ? `导出页面：${reveal ? String(opts.pageUrl) : redactUrl(opts.pageUrl)}` : undefined,
+        comment: opts.pageUrl ? `导出页面：${String(opts.pageUrl)}` : undefined,
         entries: rows.map((entry) => harEntry(entry, reveal)),
       },
     };
@@ -707,13 +667,11 @@
     NET_IDLE_STOP_MS,
     NET_REDACTED,
     NET_SENSITIVE_HEADERS,
-    NET_SENSITIVE_QUERY_KEYS,
     NET_STATUS_SPEC_HELP,
     normalizeType,
     redactHeaders,
     rawHeaders,
     maskHeaderRows,
-    redactUrl,
     parseQueryString,
     parseStatusSpec,
     matchFilter,

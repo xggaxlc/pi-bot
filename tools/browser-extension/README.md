@@ -91,8 +91,8 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
   network 调用自动停止。`browser_network` 列表（`#序号 方法 URL → 状态 类型 耗时`，支持 filter/since/limit）→
   `browser_network_detail` 看请求头/响应头/时序/请求体/响应体（默认截 64KB）→ `browser_har` 把缓冲导成 HAR 1.2
   写到工作区 `scratch/browser-har/`（1 小时后由下一次导出顺手清理）。`Authorization`/`Cookie`/`Set-Cookie`/`X-Api-Key`/
-  `Proxy-Authorization` 等头的值与 URL 里 token/access_token/api_key/password/sign 这类参数**默认**一律显示 `[已隐藏]`
-  （打开「显示完整敏感信息」后才是明文，见下一节）；
+  `Proxy-Authorization` 等**标准敏感头**的值**默认**显示 `[已隐藏]`（打开「显示完整敏感信息」后才是明文，见下一节）；
+  URL **原样保留**、不截断不改写 —— 靠猜参数名（token / api_key / password …）打码漏的概率高，那种假防护不做；
   绝不读 cookie 库（不调 `Network.getAllCookies`/`Storage.getCookies`），也不做请求/响应篡改。
 - 抓包数据按 tabId 分桶：每个对话只看自己标签组里的页面，模型传进来的 `tabId` 不属于本对话标签组会被拒绝。
 - `browser_screenshot` 默认只截当前可视区域；`fullPage: true` 按页面内容尺寸截整页（`Page.getLayoutMetrics` +
@@ -117,15 +117,15 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 - **只读**：`browser_snapshot`、`browser_find`、`browser_read`、`browser_screenshot`、`browser_wait`、
   `browser_network`、`browser_network_detail`、`browser_har`。不改页面、不改请求，直接执行、不弹审批。
 - **写操作**：`browser_click`、`browser_fill`、`browser_select`、`browser_act`、`browser_navigate`、
-  `browser_upload`、`browser_close`、`browser_emulate`。会改变页面（或浏览器）状态：审批卡标题下固定写一行
-  「这会改变页面状态」，`browser_act` 的批量卡另写「整批共 N 步，都会改变页面状态」（`browser_emulate` 只改渲染、
+  `browser_upload`、`browser_close`、`browser_emulate`。会改变页面（或浏览器）状态，审批**完全交给平台既有的
+  写入审批**（`extension.tool.write` 安全预设）：能力层不另加提示行、不改审批语义（`browser_emulate` 只改渲染、
   不动页面数据，不弹审批）。
-- **高危**：带登录态重发请求、在页面里执行脚本。**当前没有实现**（不注册工具），调用不存在。
+- **高危**：这一档留给「用登录态做有副作用的事」；当前没有注册任何高危工具。
 
 敏感信息只有**一个**开关：设置 → 浏览器 → 「显示完整敏感信息」（`browser.revealSensitive`），默认关闭。
 
-- **关闭时（默认）**：`Authorization` / `Cookie` / `Set-Cookie` / `X-Api-Key` / `Proxy-Authorization` 等头的值，
-  以及 URL 里 token / access_token / api_key / password / sign 这类参数，在列表、详情、HAR 里一律是 `[已隐藏]`。
+- **关闭时（默认）**：`Authorization` / `Cookie` / `Set-Cookie` / `X-Api-Key` / `Proxy-Authorization` 等**标准敏感头**的
+  值，在列表、详情、HAR 里一律是 `[已隐藏]`。URL 原样保留（不按参数名猜着打码，也不再截断 URL）。
   Bot 只能看到请求结构（几条 Cookie、哪些头），不能据此发出同样的请求。
 - **打开时**：这些值原样返回，进入抓包结果与对话记录；Bot 可以据此在它自己那台机器上用 curl / node / python
   复现、修改并重发这些请求 —— 等同于把当前站点的登录态交给它。导出的 HAR 文件里同样是明文，落盘结果会附一行

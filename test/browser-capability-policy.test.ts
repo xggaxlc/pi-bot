@@ -8,7 +8,7 @@
  * 本文件盯四件事：
  *   1. 开关默认关闭、走既有设置机制、改完下一次调用就生效；
  *   2. 关闭时抓包输出（列表 / 详情 / HAR）里搜不到测试用的假凭据串；打开时才原样出现，且结果里明说是明文；
- *   3. 三档标注（只读 / 写操作 / 高危）与工具描述前缀、审批固定行；
+ *   3. 三档标注（只读 / 写操作 / 高危）与工具描述前缀；审批完全交给平台既有写入审批，这里不另造文案；
  *   4. 静态底线：仓库里不存在读 cookie 库的调用（`Network.getAllCookies` / `Storage.getCookies`）。
  */
 import assert from 'node:assert/strict';
@@ -31,16 +31,13 @@ process.env.PI_BOT_DATA = dataDir;
 const { createBrowserExtPlugin } = await import('../src/plugins/browser-ext.js');
 const { SETTINGS, getSpec, resolveSettings, writeGlobalSettings } = await import('../src/domain/settings.js');
 const { isBrowserCapabilityEnabled } = await import('../src/domain/browser-capability.js');
-const { summarizeBrowserActSteps } = await import('../src/runtime/browser-approval.js');
 const {
   BROWSER_CAPABILITIES,
   BROWSER_RISK_LABEL,
   BROWSER_RISK_TAG,
   BROWSER_TOOL_RISK,
-  BROWSER_WRITE_APPROVAL_NOTE,
   BROWSER_SENSITIVE_NOTICE,
   BROWSER_HAR_PLAINTEXT_WARNING,
-  browserApprovalNoteFor,
   browserToolsOfTier,
 } = await import('../src/contracts/browser-capability.js');
 
@@ -136,7 +133,7 @@ const HIDDEN_NETWORK_RESULT = {
     {
       seq: 1,
       method: 'GET',
-      url: 'https://app.test/api/items?token=[已隐藏]&page=2',
+      url: 'https://app.test/api/items?access_token=TESTONLY&page=2',
       status: 200,
       type: 'xhr',
       durationMs: 12,
@@ -157,7 +154,7 @@ test('开关关闭（默认）：列表与详情带「已隐藏」口径行，�
     {
       seq: 1,
       method: 'GET',
-      url: 'https://app.test/api/items?token=[已隐藏]',
+      url: 'https://app.test/api/items?access_token=TESTONLY',
       status: 200,
       type: 'xhr',
       requestHeaders: [
@@ -231,7 +228,7 @@ function fakeEnv(root: string) {
 
 // ---------------------------------------------------------------- 三档标注
 
-test('三档齐全：三个档位各自有工具，注册表里的每个浏览器工具都有档位', () => {
+test('三档档位定义齐全；注册的每个浏览器工具都落在只读/写操作两档', () => {
   const plugin = buildPlugin({});
   const registered = (plugin.tools ?? []).map((tool) => tool.name).filter((name) => name.startsWith('browser_'));
   assert.ok(registered.length >= 17, `注册的浏览器工具只有 ${registered.length} 个`);
@@ -239,10 +236,7 @@ test('三档齐全：三个档位各自有工具，注册表里的每个浏览�
   for (const name of registered) {
     assert.ok(BROWSER_TOOL_RISK[name], `${name} 没有风险档`);
   }
-  assert.deepEqual(browserToolsOfTier('dangerous'), ['browser_replay_request', 'browser_eval']);
-  for (const name of browserToolsOfTier('dangerous')) {
-    assert.equal(registered.includes(name), false, `${name} 是高危占位，本轮不应该注册`);
-  }
+  assert.deepEqual(browserToolsOfTier('dangerous'), [], '高危档只留档位定义；没实现的工具不在这里占位');
   // 只读 / 写操作 两档都要有工具，且互不重叠
   const read = browserToolsOfTier('read');
   const write = browserToolsOfTier('write');
@@ -252,21 +246,6 @@ test('三档齐全：三个档位各自有工具，注册表里的每个浏览�
   assert.equal(read.length + write.length, registered.length, '已注册的工具必须恰好落在只读或写操作一档');
   assert.deepEqual(Object.keys(BROWSER_RISK_LABEL), ['read', 'write', 'dangerous']);
   assert.deepEqual(BROWSER_RISK_TAG, { read: '〔只读〕', write: '〔写操作〕', dangerous: '〔高危〕' });
-});
-
-test('写操作审批卡固定行：写操作有、只读没有；browser_act 批量另说整批步数', () => {
-  assert.equal(BROWSER_WRITE_APPROVAL_NOTE, '这会改变页面状态');
-  for (const name of browserToolsOfTier('write')) {
-    assert.equal(browserApprovalNoteFor(name), BROWSER_WRITE_APPROVAL_NOTE, `${name} 是写操作，审批卡要有固定行`);
-  }
-  for (const name of browserToolsOfTier('read')) {
-    assert.equal(browserApprovalNoteFor(name), '', `${name} 是只读，不该有写操作风险行`);
-  }
-
-  const summary = summarizeBrowserActSteps([{ action: 'click' }, { action: 'fill' }, { action: 'click' }]);
-  assert.match(summary, /批量操作 3 步：点击×2、填写/);
-  assert.match(summary, /整批共 3 步，都会改变页面状态/, `批量审批要另说整批后果：${summary}`);
-  assert.match(summary, /\n/, '整批那句要单独一行');
 });
 
 test('每个浏览器工具的描述都带风险前缀、单行、≤90 字', () => {
@@ -319,7 +298,6 @@ type NetLogic = {
   applyEvent: (store: { tabs: Map<number, unknown> }, tabId: number, method: string, params: unknown, now?: number) => unknown;
   tabState: (store: { tabs: Map<number, unknown> }, tabId: number) => { entries: unknown[] } | null;
   findBySeq: (state: unknown, seq: number) => Record<string, unknown> | null;
-  redactUrl: (url: unknown) => string;
   maskHeaderRows: (rows: unknown) => Array<{ name: string; value: string }>;
   buildHar: (entries: unknown[], options: { version?: string; pageUrl?: string; revealSensitive?: boolean }) => unknown;
 };
@@ -336,7 +314,7 @@ test('关闭状态：列表 / 详情 / HAR 三份导出内容里都搜不到测�
       type: 'XHR',
       request: {
         method: 'GET',
-        url: 'https://app.test/api/items?token=FAKE_QUERY_VALUE&page=2',
+        url: 'https://app.test/api/items?access_token=TESTONLY',
         headers: { authorization: 'Bearer FAKE_AUTH_VALUE', cookie: 'sid=FAKE_COOKIE_VALUE' },
         hasPostData: false,
       },
@@ -358,19 +336,21 @@ test('关闭状态：列表 / 详情 / HAR 三份导出内容里都搜不到测�
   const state = N.tabState(store, 21)!;
   const entry = N.findBySeq(state, 1)!;
 
-  // 平台在开关关闭时给模型的三样东西：列表行（URL 打码）、详情头（逐行打码）、HAR 全文。
-  const listRow = { url: N.redactUrl(entry.url) };
+  // 平台在开关关闭时给模型的三样东西：列表行（URL 原样）、详情头（逐行打码）、HAR 全文。
+  const listRow = { url: String(entry.url) };
   const detailHeaders = N.maskHeaderRows(entry.requestHeaders);
   const harText = JSON.stringify(N.buildHar(state.entries, { version: '1.0', pageUrl: 'https://app.test/' }));
   const exported = JSON.stringify({ listRow, detailHeaders, harText });
 
-  for (const secret of ['FAKE_AUTH_VALUE', 'FAKE_COOKIE_VALUE', 'FAKE_SETCOOKIE_VALUE', 'FAKE_QUERY_VALUE']) {
+  for (const secret of ['FAKE_AUTH_VALUE', 'FAKE_COOKIE_VALUE', 'FAKE_SETCOOKIE_VALUE']) {
     assert.equal(exported.includes(secret), false, `关闭状态下导出内容里出现了假凭据 ${secret}：${exported}`);
   }
+  // 反向断言：URL 不猜参数名，`access_token=TESTONLY` 原样返回（宁可原样，也不做靠猜的假防护）。
+  assert.ok(exported.includes('access_token=TESTONLY'), `URL 里的参数应原样保留：${exported}`);
   assert.ok(exported.includes('[已隐藏]'), '关闭时至少要看到打码占位，证明敏感头确实被处理过');
   // 结构仍然可读：知道有几条 Cookie、什么头，才能决定要不要打开开关。
   assert.equal(detailHeaders.filter((row) => row.name.toLowerCase() === 'cookie').length, 1);
-  assert.equal(listRow.url.includes('page=2'), true, '非敏感参数原样保留');
+  assert.equal(listRow.url.includes('access_token=TESTONLY'), true, 'URL 原样保留（不截断、不改写）');
 
   // 正对照：开关打开时才原样出现（证明上面那条不是「因为压根没数据」而通过的）。
   const revealedHar = JSON.stringify(N.buildHar(state.entries, { version: '1.0', revealSensitive: true }));
@@ -415,13 +395,4 @@ test('设置页：读不到设置按关闭显示；只发被点的那一个键',
   assert.deepEqual(webCapability.browserCapabilityPatch('browser.revealSensitive', true), {
     values: { 'browser.revealSensitive': true },
   });
-});
-
-test('审批卡组件：风险行来自单一来源，页面里不手写文案', () => {
-  const source = stripComments(
-    fs.readFileSync(path.join(repoRoot, 'web/src/features/board/SafetyApprovalCard.tsx'), 'utf8'),
-  );
-  assert.match(source, /browserApprovalNoteFor/, '审批卡要调 browserApprovalNoteFor 才有关键行');
-  assert.match(source, /browserApprovalNoteFor\(approval\.tool\)/, '风险行要按工具名取');
-  assert.equal(source.includes('这会改变页面状态'), false, '文案只能来自 contracts，组件里不要手写一份');
 });
