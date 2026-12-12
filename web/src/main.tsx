@@ -4,6 +4,9 @@ import App from './app/App';
 import { applyLocaleToDocument, getActiveLocale } from './lib/i18n';
 import { loadMarkdownRuntime } from './lib/markdownRuntime';
 import { registerServiceWorker } from './lib/notifications';
+// 主题包 token 块单独成文件（`index.css` 已到单文件行数棘轮），先于 `index.css` 引入：
+// 预设块靠 `:root[data-theme-preset=…]` 的特异性胜出，与顺序无关，但先加载能让首帧就拿到预设变量。
+import './styles/theme-packs.css';
 import './index.css';
 
 applyLocaleToDocument(getActiveLocale());

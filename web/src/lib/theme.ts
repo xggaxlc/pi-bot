@@ -273,7 +273,7 @@ export function resolveIsDark(mode: ThemeMode, systemDark?: boolean): boolean {
 }
 
 function syncDocumentThemeColor(preset: ThemePresetId, isDark: boolean): void {
-  if (typeof document === 'undefined') return;
+  if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
     const presetMeta = getThemePresetMeta(preset);
@@ -281,11 +281,25 @@ function syncDocumentThemeColor(preset: ThemePresetId, isDark: boolean): void {
   }
 }
 
+/**
+ * 真正能写主题的 `<html>`。
+ *
+ * SSR 没有 `document`；测试里的最小 DOM 桩可能只有空 `documentElement`（没有 `dataset` / `classList` /
+ * `style`）。这些宿主下返回 null，调用方直接跳过写 DOM —— 主题状态本身已写进内存与 localStorage，
+ * 少写一次属性不该让整棵组件树崩掉。**不用 try/catch 兜**：缺什么就判什么，出别的错照样炸出来。
+ */
+function getThemeDocumentRoot(): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  const root = document.documentElement;
+  if (!root || !root.classList || !root.dataset || !root.style) return null;
+  return root;
+}
+
 export function applyThemeToDocument(mode: ThemeMode, systemDark?: boolean): boolean {
   const isDark = resolveIsDark(mode, systemDark);
-  if (typeof document === 'undefined') return isDark;
+  const root = getThemeDocumentRoot();
+  if (!root) return isDark;
 
-  const root = document.documentElement;
   const preset = getStoredThemePreset();
   root.classList.toggle('dark', isDark);
   root.dataset.theme = mode;
@@ -298,9 +312,9 @@ export function applyThemeToDocument(mode: ThemeMode, systemDark?: boolean): boo
 
 export function applyThemePresetToDocument(preset: ThemePresetId, mode?: ThemeMode): void {
   const normalized = isValidThemePreset(preset) ? preset : DEFAULT_THEME_PRESET;
-  if (typeof document === 'undefined') return;
+  const root = getThemeDocumentRoot();
+  if (!root) return;
 
-  const root = document.documentElement;
   root.dataset.themePreset = normalized;
 
   const storedMode = getStoredTheme();

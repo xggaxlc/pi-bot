@@ -1,7 +1,7 @@
 import React from 'react';
 import { BotAvatar } from '../types';
 import { getBotIcon, DEFAULT_BOT_COLOR } from '../lib/botIcons';
-import { useThemeMode, useThemePack, type ThemeBotIconSurface } from '../lib/theme';
+import { useThemeMode, useThemePack, type ThemeBotIconSurface, type ThemePack } from '../lib/theme';
 
 interface BotAvatarIconProps {
   avatar?: BotAvatar;
@@ -10,6 +10,62 @@ interface BotAvatarIconProps {
   className?: string;
   badge?: number | string;
   surfaceOverride?: ThemeBotIconSurface;
+}
+
+/** 主题包里能缺字段的那部分：老主题 / 手写 ThemePack 都可能没有 `iconPack`。 */
+type AvatarIconPackInput = { iconPack?: Partial<ThemePack['iconPack']> } | null | undefined;
+
+export interface ResolvedAvatarIconSurface {
+  surface: ThemeBotIconSurface;
+  strokeScale: number;
+  duotoneFillOpacity: number;
+}
+
+/**
+ * tinted-duotone 保留多少色相，余量混进主题墨色 `--text-primary`。
+ *
+ * 这个比例是「颜色可辨认」与「描边过 WCAG 1.4.11」的折中：58% 色相 + 42% 墨色时，
+ * `BOT_COLORS` 10 色在 air-editorial 浅/深两套底色上的图标与描边对比度都 >= 3.7:1（最差是深色底暮夜黑 3.78:1）
+ * （见 `test/web-theme.test.ts` 的双色调对比度用例）。
+ */
+const DUOTONE_HUE_SHARE = 58;
+
+/**
+ * 双色调头像的三处颜色（底色 / 描边 / 图标色）。
+ *
+ * 墨色一律混向主题变量，不写死 `#0f172a` / `#ffffff`：写死就绕开了主题，浅底上的
+ * 翡翠绿与琥珀只有 2.76:1 / 2.42:1，深底上的暮夜黑只有 2.00:1（WCAG 非文本对比要求 3:1）。
+ */
+export function duotoneSurfaceStyle(
+  color: string,
+  isDark: boolean,
+): { backgroundColor: string; borderColor: string; color: string } {
+  const ink = `color-mix(in srgb, ${color} ${DUOTONE_HUE_SHARE}%, var(--text-primary))`;
+  return {
+    backgroundColor: `color-mix(in srgb, ${color} ${isDark ? 22 : 12}%, var(--bg-surface))`,
+    borderColor: ink,
+    color: ink,
+  };
+}
+
+/**
+ * 解析当前主题包给出的图标渲染风格。
+ *
+ * `iconPack` 缺字段（老主题、外部/手写 ThemePack）一律回落 `solid` + 1 + 0.14，不再整颗头像崩掉；
+ * 显式 `surfaceOverride` 只覆盖 surface（strokeScale 归 1，避免小尺寸图标用细描边糊成一团）。
+ */
+export function resolveAvatarIconSurface(
+  pack: AvatarIconPackInput,
+  override?: ThemeBotIconSurface,
+): ResolvedAvatarIconSurface {
+  const iconPack = pack?.iconPack;
+  const duotoneFillOpacity = iconPack?.duotoneFillOpacity ?? 0.14;
+  if (override) return { surface: override, strokeScale: 1, duotoneFillOpacity };
+  return {
+    surface: iconPack?.surface ?? 'solid',
+    strokeScale: iconPack?.strokeScale ?? 1,
+    duotoneFillOpacity,
+  };
 }
 
 /**
@@ -30,9 +86,7 @@ export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
   const themePack = useThemePack();
   const { isDark } = useThemeMode();
 
-  const surface: ThemeBotIconSurface = surfaceOverride ?? themePack.iconPack.surface;
-  const strokeScale = surfaceOverride ? 1 : (themePack.iconPack.strokeScale ?? 1);
-  const duotoneFillOpacity = themePack.iconPack.duotoneFillOpacity ?? 0.14;
+  const { surface, strokeScale, duotoneFillOpacity } = resolveAvatarIconSurface(themePack, surfaceOverride);
 
   const containerSizes = {
     xs: 'w-4 h-4 rounded-[4px]',
@@ -69,17 +123,7 @@ export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
     surface === 'solid'
       ? { backgroundColor: color }
       : surface === 'tinted-duotone'
-        ? isDark
-          ? {
-              backgroundColor: `color-mix(in srgb, ${color} 22%, var(--bg-surface))`,
-              borderColor: `color-mix(in srgb, ${color} 42%, transparent)`,
-              color: `color-mix(in srgb, ${color} 78%, #ffffff)`,
-            }
-          : {
-              backgroundColor: `color-mix(in srgb, ${color} 12%, var(--bg-surface))`,
-              borderColor: `color-mix(in srgb, ${color} 28%, transparent)`,
-              color: `color-mix(in srgb, ${color} 88%, #0f172a)`,
-            }
+        ? duotoneSurfaceStyle(color, isDark)
         : {
             backgroundColor: 'var(--bg-surface-2)',
             borderColor: 'var(--border-strong)',
