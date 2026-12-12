@@ -380,6 +380,7 @@ function readSwSources(): string {
     'sw/task.js',
     'sw/net.js',
     'sw/emulate.js',
+    'sw/nav-wait.js',
     'sw/commands.js',
     'sw/connection.js',
   ];
@@ -1139,6 +1140,7 @@ test('sw split r9: entry imports modules in dependency order, page fn definition
     'sw/task.js',
     'sw/net.js',
     'sw/emulate.js',
+    'sw/nav-wait.js',
     'sw/commands.js',
     'sw/connection.js',
   ]);

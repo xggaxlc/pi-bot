@@ -507,26 +507,89 @@ async function cmdScroll(params) {
   return { message: `已向${direction === 'up' ? '上' : '下'}滚动 ${amount} 像素。` };
 }
 
-function waitTabComplete(tabId, timeoutMs) {
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = (v) => {
-      if (done) return;
-      done = true;
-      chrome.tabs.onUpdated.removeListener(onUpdated);
-      resolve(v);
-    };
-    const onUpdated = (id, changeInfo) => {
-      if (id === tabId && changeInfo.status === 'complete') finish(true);
-    };
-    chrome.tabs.onUpdated.addListener(onUpdated);
-    setTimeout(() => finish(false), timeoutMs);
-    chrome.tabs.get(tabId)
-      .then((tab) => {
-        if (tab && tab.status === 'complete') finish(true);
-      })
-      .catch(() => finish(false));
-  });
+// 导航的「提交」事实：webNavigation 的 onCommitted（只认主框架）告诉我们「新文档已经到了」。
+// 必须在发起 create/update **之前**挂监听，否则提交可能先发生；返回的 off 一定要在结束后摘掉。
+function watchTabCommit(tabId) {
+  let committedUrl = '';
+  const listener = (details) => {
+    if (!details || details.tabId !== tabId || details.frameId !== 0) return;
+    committedUrl = typeof details.url === 'string' ? details.url : '';
+  };
+  let attached = false;
+  try {
+    chrome.webNavigation.onCommitted.addListener(listener);
+    attached = true;
+  } catch {
+    attached = false;
+  }
+  return {
+    url: () => committedUrl,
+    off: () => {
+      if (!attached) return;
+      try {
+        chrome.webNavigation.onCommitted.removeListener(listener);
+      } catch {
+        // ignore
+      }
+    },
+  };
+}
+
+// 页面里探测「渲染出东西了没」：初始 about:blank 不允许注入（也不该注入），按「探不到」交给状态机继续等。
+async function probeNavDocument(tabId, tab) {
+  const tabUrl = tab && typeof tab.url === 'string' ? tab.url : '';
+  if (!tabUrl || navIsBlankUrl(tabUrl)) return null;
+  try {
+    return await runInPage(tabId, pibextNavProbePage, null);
+  } catch {
+    return null;
+  }
+}
+
+// 有界等待导航就绪（判据在 sw/nav-wait.js 的纯函数里，浏览器侧只负责取事实）。
+function waitForNavReady(tabId, targetUrl, commit) {
+  return navWaitReady(
+    {
+      now: () => Date.now(),
+      sleep: (ms) => sleepCancellable(ms),
+      getTab: () => chrome.tabs.get(tabId).catch(() => null),
+      getCommitUrl: () => commit.url(),
+      probe: (tab) => probeNavDocument(tabId, tab),
+    },
+    { targetUrl },
+  );
+}
+
+// 导航结果里带上的事实：就绪与否、是不是空白页、等了多久（平台侧格式化用不到也不碍事）。
+function navReadyFields(ready) {
+  return {
+    ready: ready.ready === true,
+    blankPage: ready.blank === true,
+    emptyPage: ready.empty === true,
+    probeUnavailable: ready.probeUnavailable === true,
+    waitedMs: Math.round(Number(ready.waitedMs) || 0),
+    polls: Number(ready.polls) || 0,
+  };
+}
+
+// 超时：如实报「还没渲染出任何元素」+ 建议，不静默返回空成功（#829）。
+function navTimeoutError(ready, url) {
+  const reasons = {
+    initial_document: '当前文档还是初始空白页（新文档还没提交）',
+    waiting_blank_navigation: '标签页还没切到空白页',
+    document_loading: '目标文档还在加载',
+    not_committed: '新文档还没提交（地址还没换过来）',
+    probe_pending: '页面里探测不到（可能还不允许注入）',
+    no_content: '文档已加载但页面上还没有任何可见内容',
+    still_rendering: '页面到点了还在持续变化，没能稳定下来',
+  };
+  const waited = Math.round(Number(ready.waitedMs) || 0);
+  const why = reasons[ready.reason] || `导航后等待超时（${String(ready.reason || 'unknown')}）`;
+  return extError(
+    'timeout',
+    `页面还没渲染出任何元素：${why}（等了 ${waited}ms，地址 ${url}）。` +
+      '可能还在加载或渲染：稍等后重新 browser_snapshot，或用 browser_wait（condition=domSettled）等页面稳定后再取快照。',
+  );
 }
 
 async function cmdNavigate(params) {
@@ -542,7 +605,14 @@ async function cmdNavigate(params) {
     const tab = await chrome.tabs.create({ url, active: false });
     const groupId = await ensureTabInWorkGroup(tab, scope, params.botLabel);
     await setWorkTabRecord(scope, tab.id, groupId, params.botLabel);
-    await waitTabComplete(tab.id, 10000);
+    const commit = watchTabCommit(tab.id);
+    let ready;
+    try {
+      ready = await waitForNavReady(tab.id, url, commit);
+    } finally {
+      commit.off();
+    }
+    if (ready.ready !== true) throw navTimeoutError(ready, url);
     const afterTab = await chrome.tabs.get(tab.id).catch(() => null);
     return {
       created: true,
@@ -551,12 +621,20 @@ async function cmdNavigate(params) {
       groupId,
       urlBefore: '',
       urlAfter: afterTab && afterTab.url ? afterTab.url : url,
+      ...navReadyFields(ready),
     };
   }
   const tab = workTab;
   const before = tab.url || '';
-  await chrome.tabs.update(tab.id, { url });
-  await waitTabComplete(tab.id, 10000);
+  // 始终发起导航（同 URL 也是重新加载：模型用 navigate(当前地址) 表达「刷新/重取数据」）。
+  const commit = watchTabCommit(tab.id);
+  let ready;
+  try {
+    await chrome.tabs.update(tab.id, { url });
+    ready = await waitForNavReady(tab.id, url, commit);
+  } finally {
+    commit.off();
+  }
   if (params.botLabel != null) {
     const gid = await ensureTabInWorkGroup(tab, scope, params.botLabel).catch(() => null);
     if (gid != null) await setWorkTabRecord(scope, tab.id, gid, params.botLabel);
@@ -566,6 +644,7 @@ async function cmdNavigate(params) {
   } catch {
     // ignore
   }
+  if (ready.ready !== true) throw navTimeoutError(ready, url);
   const afterTab = await chrome.tabs.get(tab.id).catch(() => null);
   return {
     created: false,
@@ -574,6 +653,7 @@ async function cmdNavigate(params) {
     groupId: tab.groupId,
     urlBefore: before,
     urlAfter: afterTab && afterTab.url ? afterTab.url : url,
+    ...navReadyFields(ready),
   };
 }
 

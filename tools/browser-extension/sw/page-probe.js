@@ -691,6 +691,70 @@ function pibextTriggerValuePage(locator) {
 // 四个函数都只做「一个切片内的采样」：到点或条件满足就返回事实，判定与超时文案在 SW 侧用
 // lib/logic.js 的纯函数做（waitVerdict / describeWaitState），这样判定逻辑可以在 node 里直接测。
 
+function pibextNavProbePage() {
+  // 自包含：只回报事实（文档地址 / readyState / 内容规模 / DOM 静默时长），结论由 sw/nav-wait.js 的状态机给。
+  // 观察器只装一次（与 pibextWaitDomSettledPage 共用 window.__pibextDomSettle），跨轮询复用「最后一次变更时间」。
+  const now = Date.now();
+  if (!window.__pibextDomSettle || typeof window.__pibextDomSettle !== 'object') {
+    window.__pibextDomSettle = { installed: false, lastAt: now, mutations: 0 };
+  }
+  const state = window.__pibextDomSettle;
+  if (state.installed !== true) {
+    state.installed = true;
+    state.lastAt = now;
+    state.mutations = 0;
+    try {
+      const observer = new MutationObserver((records) => {
+        state.lastAt = Date.now();
+        state.mutations += Array.isArray(records) ? records.length : 1;
+      });
+      observer.observe(document.documentElement || document, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        characterData: true,
+      });
+      window.__pibextDomSettleObserver = observer;
+    } catch (e) {
+      state.installed = false;
+    }
+  }
+  const body = document.body || null;
+  let elementCount = 0;
+  let visibleCount = 0;
+  let textLength = 0;
+  try {
+    if (body) {
+      const all = body.querySelectorAll('*');
+      elementCount = all.length;
+      // 只关心「有没有东西真的占了版面」：空壳 <div id="root"> 不算渲染完成，扫到第一个有盒子就停。
+      const scan = Math.min(all.length, 3000);
+      for (let i = 0; i < scan && visibleCount === 0; i += 1) {
+        try {
+          const rect = all[i].getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) visibleCount += 1;
+        } catch (e) {
+          // ignore：个别元素取盒子会抛（已卸载的 iframe 等），跳过即可
+        }
+      }
+      textLength = String(body.innerText || '').trim().length;
+    }
+  } catch (e) {
+    elementCount = 0;
+    visibleCount = 0;
+    textLength = 0;
+  }
+  return {
+    url: String(location.href || ''),
+    readyState: String(document.readyState || ''),
+    elementCount,
+    visibleCount,
+    textLength,
+    quietMs: Math.max(0, now - (Number(state.lastAt) || now)),
+    mutations: Number(state.mutations) || 0,
+  };
+}
+
 function pibextWaitLoadPage(arg) {
   // 自包含：等到 document.readyState=complete / load 事件，或本切片时间用完。
   const budgetMs = arg && typeof arg.budgetMs === 'number' ? Math.max(0, arg.budgetMs) : 0;
