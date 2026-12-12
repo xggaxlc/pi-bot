@@ -21,9 +21,11 @@ import {
 import { assetIdParam, callBrowser, tabIdParam } from './browser-ext-kit.js';
 import { createBrowserExtNetworkTools } from './browser-ext-net.js';
 import { createBrowserExtEmulateTool } from './browser-ext-emulate.js';
+import { createBrowserExtEvalTool } from './browser-ext-eval.js';
+import { isBrowserEvalEnabled } from '../domain/browser-capability.js';
 
 /**
- * 浏览器扩展工具：Bot 的一次调用 = 给扩展下发一条单步命令（snapshot/click/fill/upload/read/scroll/navigate/screenshot/close/wait/act/network/networkDetail/har）。
+ * 浏览器扩展工具：Bot 的一次调用 = 给扩展下发一条单步命令（snapshot/click/fill/upload/read/scroll/navigate/screenshot/close/wait/act/network/networkDetail/har；eval 受开关控制，见下）。
  * 没有批量原语——Bot 自己凭一次快照的 uid 组合单步。写操作（click/fill/navigate/upload/close）的审批不在这里拦，
  * 走平台既有 `beforeTool` 审批链（见 `approvals.ts` 的分类）；只读类直接执行。
  *
@@ -536,6 +538,8 @@ export function createBrowserExtPlugin(services: PluginServices) {
       screenshotTool,
       ...createBrowserExtNetworkTools(services),
       createBrowserExtEmulateTool(services),
+      // 页面内执行脚本：开关关时不注册（注册表里就不存在这个工具）；开着时执行层还会再复检一次，拒残留调用。
+      ...(isBrowserEvalEnabled() ? [createBrowserExtEvalTool(services)] : []),
     ],
   });
 }

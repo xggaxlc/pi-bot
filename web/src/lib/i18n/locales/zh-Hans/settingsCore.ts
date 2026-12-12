@@ -265,7 +265,7 @@ export const zhHansSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'settings.browser.cleanupHint': '将撤销所有未连接的浏览器记录；已连接的浏览器不受影响。',
   'settings.browser.cleanupFailed': '清理未连接记录失败',
   'settings.browser.capabilityTitle': '浏览器能力',
-  'settings.browser.capabilityDesc': '默认关闭。关着时只隐藏标准敏感头的值（URL、query、请求体、响应体仍是明文）；打开后这些值会进入对话记录，后续回合随对话发给模型服务商；改完立刻生效，没有「保存」按钮。',
+  'settings.browser.capabilityDesc': '所有开关默认关闭；每一项开启后的实际后果都写在卡片里。',
   'settings.browser.capabilityOn': '已打开',
   'settings.browser.capabilityOff': '已关闭',
   'settings.browser.capabilityError': '开关没能保存（{error}）',

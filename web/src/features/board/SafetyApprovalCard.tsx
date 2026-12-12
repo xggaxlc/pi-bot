@@ -38,6 +38,9 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
       ? approval.args.cmd
       : null;
 
+  const evalScript =
+    approval.tool === 'browser_eval' && typeof approval.args?.script === 'string' ? approval.args.script : null;
+
   const sourceBadge =
     approval.source?.kind === 'subagent'
       ? `${t('ws.approval.srcSubagent')}${approval.source.title ? ` · ${approval.source.title}` : ''}`
@@ -97,6 +100,16 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
           </div>
         )}
       </div>
+
+      {/* 页面内执行脚本：脚本完整展示且限高滚动，不截断——没有长度上限，看不完就在框里滚 */}
+      {evalScript !== null && (
+        <div className="space-y-1">
+          <div className="text-[11px] text-[var(--text-muted)]">{t('ws.approval.scriptLabel')}</div>
+          <pre className="max-h-[40vh] overflow-auto whitespace-pre-wrap break-all rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[11.5px] font-mono text-[var(--text-primary)] leading-normal select-text">
+            {evalScript}
+          </pre>
+        </div>
+      )}
 
       {/* 详细参数：已有命令展示时默认折叠；非命令类工具目标路径/URL全在 args 里，默认展开供核查 */}
       <details

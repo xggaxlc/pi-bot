@@ -20,6 +20,9 @@ process.env.HOME = home;
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
+// browser_eval 受 browser.allowEval 开关控制（关时不注册）：本用例要验注册表与 prompts/tools 的双向对应，先在临时数据目录里把开关打开。
+fs.writeFileSync(path.join(data, 'settings.yaml'), "keys:\n  'browser.allowEval': true\n");
+
 const { platform } = await import('../src/server.js');
 const { SKILL_SAVE_HINT } = await import('../src/domain/skills-index.js');
 const { TODO_MAX_ITEMS } = await import('../src/plugins/todo.js');

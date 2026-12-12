@@ -12,6 +12,7 @@ export const BROWSER_WRITE_TOOLS = new Set([
   'browser_navigate',
   'browser_upload',
   'browser_close',
+  'browser_eval',
 ]);
 
 /** 批量操作审批文案：把 20 步压成「点击×2、填写×3、选择」，既不折叠成一句话没信息，也不逐条念。 */

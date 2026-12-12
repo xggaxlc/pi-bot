@@ -5,9 +5,11 @@
  *   1. 只做**一个**通用开关 `browser.revealSensitive`，默认关闭，走平台设置。**不**做按请求 / 按字段 / 按头
  *      的细粒度开关，也**不**做「允许重放」这类第二个开关 —— 真正的门禁不是「能不能在页面里发请求」：
  *      Bot 拿到明文 Cookie / Authorization 之后，可以在它自己那台机器上用 curl / node / python 直接构造请求，
- *      所以「是否把凭据以明文交给 Bot」才是那条线。
+ *      所以「是否把凭据以明文交给 Bot」才是那条线。第 22 轮的页面内执行脚本是另一条线：
+ *      它默认不注册工具，管的是「要不要让 Bot 在页面里直接执行任意脚本」，与重放无关。
  *   2. 三档：`只读` / `写操作` / `高危`。写操作**只挂平台既有的写入审批**（`extension.tool.write` 安全预设），
- *      这里不另写审批文案、不改审批语义；高危档目前没有工具（真有工具时再补口径与文案）。
+ *      这里不另写审批文案、不改审批语义；高危档在第 22 轮起有 `browser_eval`（页面内执行脚本），
+ *      审批同样只挂那套既有写入审批，不另判。
  *   3. 每个工具的描述带一个短前缀（`〔只读〕` 等），执行前就知道是哪一档；细节（前置条件、敏感信息口径）
  *      写在 `prompts/kernel/capabilities.md` 与 `tools/browser-extension/README.md`。
  *
@@ -55,6 +57,8 @@ export const BROWSER_TOOL_RISK: Readonly<Record<string, BrowserRiskTier>> = {
   browser_upload: 'write',
   browser_close: 'write',
   browser_emulate: 'write',
+  // 高危：页面主世界执行任意脚本（开关关时根本不注册这个工具，见下面 allowEval）
+  browser_eval: 'dangerous',
 };
 
 /** 某一档的全部工具名（保持 `BROWSER_TOOL_RISK` 的书写顺序）。 */
@@ -68,11 +72,11 @@ export function browserRiskTierOf(tool: string): BrowserRiskTier | undefined {
 }
 
 // ---------------------------------------------------------------------------
-// 通用开关：显示完整敏感信息
+// 通用开关：显示完整敏感信息 + 允许在页面内执行脚本
 // ---------------------------------------------------------------------------
 
-/** 通用开关的 id。只此一个 —— 再加开关之前先读文件头那段「真正的门禁是凭据」。 */
-export type BrowserCapabilityId = 'revealSensitive';
+/** 通用开关的 id：先读文件头——真正的发请求门禁在 revealSensitive；allowEval 管工具要不要注册。 */
+export type BrowserCapabilityId = 'revealSensitive' | 'allowEval';
 
 export interface BrowserCapabilitySpec {
   id: BrowserCapabilityId;
@@ -98,11 +102,25 @@ export const BROWSER_CAPABILITIES: readonly BrowserCapabilitySpec[] = [
       '切换只影响之后的抓包：已经进入对话记录的值无法撤回，已经导出的 HAR 不会因为事后关掉开关而被改写。建议用完立刻关掉。',
     ],
   },
+  {
+    id: 'allowEval',
+    setting: 'browser.allowEval',
+    label: '允许在页面内执行脚本',
+    lines: [
+      '打开后：Bot 可以通过 browser_eval 在当前标签页的主世界执行任意 JavaScript 脚本——能读取页面数据、修改页面，并以页面身份发出请求；脚本本身页面也能看到。执行仍走平台既有的写入审批（开放预设不弹、标准预设弹出、严格预设拒绝），审批卡里展示完整脚本，脚本没有长度上限。',
+      '关闭时（默认）：browser_eval 工具不注册，Bot 无法调用；已经载入该工具的会话再次调用会被拒绝，并提示去 设置 → 浏览器 打开这个开关。',
+      '脚本一旦执行，产生的影响（改了页面、发出了请求）与普通页面操作一样立即发生，事后关掉开关不会撤销已经执行过的脚本。建议用完立刻关掉。',
+    ],
+  },
 ];
 
 export function browserCapabilitySpec(id: BrowserCapabilityId): BrowserCapabilitySpec | undefined {
   return BROWSER_CAPABILITIES.find((spec) => spec.id === id);
 }
+
+/** `browser_eval` 开关关时残留调用的拒因文案（工具不注册，但会话缓存里可能还留着它的定义）。 */
+export const BROWSER_EVAL_DISABLED_MESSAGE =
+  'browser_eval 开关未开启，去 设置 → 浏览器 → 允许在页面内执行脚本 打开。';
 
 // ---------------------------------------------------------------------------
 // 抓包结果里的敏感信息口径

@@ -3,6 +3,7 @@
  *
  * 开关落在 `settings.yaml`（`src/domain/settings.ts` 的注册表），这里是**唯一的判定函数**：
  * 抓包输出层（列表 / 详情 / HAR）调它，不要各自去读 `resolveSettings().values['browser.revealSensitive']`。
+ * `browser_eval` 的插件文件用 `isBrowserEvalEnabled` 做注册与执行复检，同样不要各处直读设置键。
  *
  * 两条口径：
  *   1. 默认关闭：没有设置项 → `false`，不需要额外兜底。
@@ -37,4 +38,11 @@ export function isBrowserCapabilityEnabled(
 /** 「显示完整敏感信息」当前是否开启（抓包输出层的唯一判据）。 */
 export function isBrowserRevealSensitive(values?: Record<string, SettingValue>): boolean {
   return isBrowserCapabilityEnabled('revealSensitive', values);
+}
+
+/** 「允许在页面内执行脚本」当前是否开启（browser_eval 注册与每次执行的唯一判据）。 */
+export function isBrowserEvalEnabled(
+  values?: Record<string, SettingValue> | Readonly<Record<string, SettingValue>>,
+): boolean {
+  return isBrowserCapabilityEnabled('allowEval', values);
 }

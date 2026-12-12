@@ -52,6 +52,7 @@ export const zhHansWorkspace = {
   'ws.approval.permLabel': "权限类别: ",
   'ws.approval.dangerous': "危险调用",
   'ws.approval.paramsDetail': "详细参数",
+  'ws.approval.scriptLabel': "页面内执行的脚本: ",
   'ws.approval.allowing': "允许中…",
   'ws.approval.allow': "允许",
   'ws.approval.setting': "设置中…",

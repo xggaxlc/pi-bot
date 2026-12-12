@@ -52,6 +52,7 @@ export const enWorkspace = {
   'ws.approval.permLabel': "Permission: ",
   'ws.approval.dangerous': "Sensitive operation",
   'ws.approval.paramsDetail': "Arguments",
+  'ws.approval.scriptLabel': "Script to run in the page: ",
   'ws.approval.allowing': "Allowing…",
   'ws.approval.allow': "Allow",
   'ws.approval.setting': "Saving…",

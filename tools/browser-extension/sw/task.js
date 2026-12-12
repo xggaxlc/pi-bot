@@ -138,6 +138,8 @@ async function handleCommand(cmd) {
         case 'screenshot': return cmdScreenshot(params);
         // 设备模拟（只读：只改渲染与客户端能力上报，不动页面数据）。命令名与平台侧 wire 的 tool 名一致。
         case 'emulate': return cmdEmulate(params);
+        // 页面内执行脚本（高危；开关与审批都在平台侧，这里只执行并回传）。命令名与平台侧 wire 的 tool 名一致。
+        case 'eval': return cmdEval(params);
         // 抓请求（只读）：列表 / 详情 / 导出 HAR。命令名与平台侧 wire 的 tool 名一致。
         case 'network': return cmdNetwork(params);
         case 'networkDetail': return cmdNetworkDetail(params);
