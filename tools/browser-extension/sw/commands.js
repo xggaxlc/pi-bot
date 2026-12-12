@@ -293,19 +293,29 @@ async function cmdFill(params) {
   };
 }
 
+// 一个可见选项都没读到，是另一种情况：无论传 label 还是 index 都选不中，重复调 browser_select 只会白跑。
+// 自定义下拉（Google / antd 这类）收起时本来就读不到 role=option。这里只说「可能不是原生 select」并给出去处，
+// 不猜控件类型，也不自动改走点击——下一步由模型自己决定。
+const SELECT_NO_VISIBLE_OPTIONS_HINT =
+  '该控件可能不是原生 select；可以点开后再用 browser_find 定位选项、browser_click 选择。';
+
 function selectChoiceError(uid, options, choice) {
   const list = L.formatSelectOptions(options, 20).text;
+  const emptyNote = (Array.isArray(options) ? options : []).length === 0 ? `。${SELECT_NO_VISIBLE_OPTIONS_HINT}` : '';
   if (choice.code === 'option_disabled') {
-    return extError('option_disabled', `选项「${choice.option.label}」已禁用，未选中。当前可见选项：${list}`);
+    return extError(
+      'option_disabled',
+      `选项「${choice.option.label}」已禁用，未选中。当前可见选项：${list}${emptyNote}`,
+    );
   }
   if (choice.code === 'option_out_of_range') {
     return extError(
       'option_out_of_range',
-      `index=${choice.index} 超出范围（共 ${(options || []).length} 个选项），未选中。当前可见选项：${list}`,
+      `index=${choice.index} 超出范围（共 ${(options || []).length} 个选项），未选中。当前可见选项：${list}${emptyNote}`,
     );
   }
   const wanted = choice.field === 'value' ? `value=${choice.wanted}` : `标签「${choice.wanted}」`;
-  return extError('option_not_found', `没有找到 ${wanted} 对应的选项，未选中。当前可见选项：${list}`);
+  return extError('option_not_found', `没有找到 ${wanted} 对应的选项，未选中。当前可见选项：${list}${emptyNote}`);
 }
 
 async function cmdFind(params) {
@@ -620,8 +630,14 @@ function navReadyFields(ready) {
   };
 }
 
+// 导航失败/超时时，「旧快照 uid 到底作废了没」这条事实不能被超时盖住：成功回执由平台按 uidInvalidation
+// 字段渲染（formatNavigateResult），失败路径只有 message 会到模型眼前，所以存储写不进去时必须在正文里说清，
+// 否则模型只看到超时，不知道旧 uid 可能还能定位到新页元素。
+const NAV_UID_NOT_INVALIDATED_HINT =
+  '另外：旧快照的 uid 没能作废（扩展存储写入失败），不要复用导航前的 uid，请重新取快照再操作。';
+
 // 超时：如实报「还没渲染出任何元素」+ 建议，不静默返回空成功（#829）。
-function navTimeoutError(ready, url) {
+function navTimeoutError(ready, url, uidInvalidation) {
   const reasons = {
     initial_document: '当前文档还是初始空白页（新文档还没提交）',
     waiting_blank_navigation: '标签页还没切到空白页',
@@ -636,7 +652,8 @@ function navTimeoutError(ready, url) {
   return extError(
     'timeout',
     `页面还没渲染出任何元素：${why}（等了 ${waited}ms，地址 ${url}）。` +
-      '可能还在加载或渲染：稍等后重新 browser_snapshot，或用 browser_wait（condition=domSettled）等页面稳定后再取快照。',
+      '可能还在加载或渲染：稍等后重新 browser_snapshot，或用 browser_wait（condition=domSettled）等页面稳定后再取快照。' +
+      (uidInvalidation === 'failed' ? NAV_UID_NOT_INVALIDATED_HINT : ''),
   );
 }
 
@@ -696,7 +713,7 @@ async function cmdNavigate(params) {
   // 返回 false = 存储写不进去：重试一次，仍失败就如实回执（uidInvalidation: 'failed'），不再无条件宣称旧 uid 已失效。
   let invalidated = await invalidateUidMapForNavigation(tab.id);
   if (!invalidated) invalidated = await invalidateUidMapForNavigation(tab.id);
-  if (ready.ready !== true) throw navTimeoutError(ready, url);
+  if (ready.ready !== true) throw navTimeoutError(ready, url, invalidated ? 'ok' : 'failed');
   const afterTab = await chrome.tabs.get(tab.id).catch(() => null);
   return {
     created: false,
