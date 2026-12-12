@@ -46,6 +46,17 @@ jobs:
         env:
           PI_BOT_DEPLOY_DENY: ${{ secrets.DEPLOY_FACT_TERMS }}
 
+      # 扩展版本守卫：改了 tools/browser-extension 的运行代码却没 bump manifest.version 就红。
+      # checkout 是浅克隆、PR 上没有 origin/<base>，先把目标分支取一层（脚本自己不发请求，只 git diff）。
+      - name: Fetch base branch (browser extension version guard)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: git fetch --no-tags --depth=1 origin "$BASE_REF"
+
+      - name: Browser extension version guard
+        run: npm run check:browser-ext-version
+
       - name: Typecheck
         run: npm run typecheck
 

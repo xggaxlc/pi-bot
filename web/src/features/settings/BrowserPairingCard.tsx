@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, Globe, Loader2, RefreshCw } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Globe, Loader2, RefreshCw } from 'lucide-react';
 import { api } from '../../lib/api/client';
 import { formatShortDateTime, useI18n } from '../../lib/i18n';
 import { BrowserExtensionPackageCard } from './BrowserExtensionPackageCard';
@@ -11,6 +11,7 @@ import {
   shouldAutoRefresh,
   sortBrowserAssets,
   type BrowserAsset,
+  type BrowserExtVersionState,
 } from './browserAssets';
 
 /**
@@ -23,6 +24,8 @@ import {
 
 interface BrowserStatusResponse {
   ok: boolean;
+  /** 当前平台内置的扩展版本（设置页显示「最新版本」，跟每条连接上报的版本比）。 */
+  builtinVersion?: string;
   assets: BrowserAsset[];
 }
 
@@ -33,6 +36,14 @@ const iconBtnClass =
   'inline-flex items-center justify-center size-7 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default';
 
 const statusDot = 'w-2.5 h-2.5 rounded-full shrink-0';
+
+/** 版本提示行的配色：需要更新用琥珀色（显眼但不等同于错误），已最新用绿色，未知用静默灰。 */
+function versionHintClass(state: BrowserExtVersionState): string {
+  const base = 'pl-[18px] flex items-start gap-1 text-[11px] leading-relaxed';
+  if (state === 'outdated') return `${base} font-medium text-amber-700 dark:text-amber-400`;
+  if (state === 'upToDate') return `${base} text-emerald-600 dark:text-emerald-400`;
+  return `${base} text-[var(--text-muted)]`;
+}
 
 export function BrowserPairingCard() {
   const { t, locale } = useI18n();
@@ -47,6 +58,7 @@ export function BrowserPairingCard() {
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [cleanupBusy, setCleanupBusy] = useState(false);
   const [cleanupError, setCleanupError] = useState('');
+  const [builtinVersion, setBuiltinVersion] = useState('');
   const lastAutoRefreshAt = useRef(0);
 
   const reload = useCallback(async () => {
@@ -55,6 +67,7 @@ export function BrowserPairingCard() {
     try {
       const data = await api<BrowserStatusResponse>('/api/ext/status', { cache: 'no-store' });
       setAssets(Array.isArray(data.assets) ? data.assets : []);
+      setBuiltinVersion(typeof data.builtinVersion === 'string' ? data.builtinVersion : '');
     } catch {
       setLoadError(t('settings.browser.loadFailed'));
     } finally {
@@ -189,6 +202,14 @@ export function BrowserPairingCard() {
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <h4 className="text-xs font-semibold text-[var(--text-primary)]">{t('settings.browser.listTitle')}</h4>
+            {builtinVersion && (
+              <p
+                className="mt-0.5 text-[11px] text-[var(--text-muted)]"
+                data-testid="browser-builtin-version"
+              >
+                {t('settings.browser.builtinVersion', { version: builtinVersion })}
+              </p>
+            )}
             <p className="mt-1 text-xs text-[var(--text-muted)] leading-relaxed">{t('settings.browser.listDesc')}</p>
           </div>
           <button
@@ -226,6 +247,8 @@ export function BrowserPairingCard() {
           <ul className="space-y-1.5">
             {visibleAssets.map((a) => {
               const source = sourceLabel(a);
+              // 版本只对活着的连接有意义（断开后扩展没在上报），未连接的行不显示版本。
+              const versionState: BrowserExtVersionState = a.versionState ?? 'unknown';
               return (
                 <li
                   key={a.assetId}
@@ -324,6 +347,15 @@ export function BrowserPairingCard() {
                         · {t('settings.browser.source', { source })}
                       </span>
                     )}
+                    {a.connected && (
+                      <span data-testid={`browser-asset-version-${a.assetId}`}>
+                        ·{' '}
+                        {a.version
+                          ? t('settings.browser.currentVersion', { version: a.version })
+                          : t('settings.browser.currentVersionUnknown')}
+                        {versionState === 'newer' && ` ${t('settings.browser.builtinOlder')}`}
+                      </span>
+                    )}
                     {renamingId === a.assetId && renameError && (
                       <span
                         className="flex items-center gap-1 text-rose-600 dark:text-rose-400"
@@ -334,10 +366,35 @@ export function BrowserPairingCard() {
                       </span>
                     )}
                   </p>
+                  {a.connected && versionState !== 'newer' && (
+                    <p
+                      className={versionHintClass(versionState)}
+                      data-testid={`browser-asset-version-hint-${a.assetId}`}
+                    >
+                      {versionState === 'outdated' ? (
+                        <AlertCircle className="size-3 shrink-0 mt-px" />
+                      ) : versionState === 'upToDate' ? (
+                        <CheckCircle2 className="size-3 shrink-0" />
+                      ) : null}
+                      <span>
+                        {versionState === 'outdated'
+                          ? t('settings.browser.versionOutdated')
+                          : versionState === 'upToDate'
+                            ? t('settings.browser.versionUpToDate')
+                            : t('settings.browser.versionUnknownHint')}
+                      </span>
+                    </p>
+                  )}
                 </li>
               );
             })}
           </ul>
+        )}
+
+        {builtinVersion && (
+          <p className="text-[11px] text-[var(--text-muted)] leading-relaxed" data-testid="browser-builtin-version-note">
+            {t('settings.browser.builtinVersionNote')}
+          </p>
         )}
 
         {!loading && !loadError && disconnectedCount > 0 && (

@@ -6,10 +6,12 @@ import { matchBrowserExtRemoteMachine } from '../domain/browser-ext-origin.js';
 import type { BrowserExtRelay } from '../runtime/browser-ext-relay.js';
 import { parseJsonBody } from './http.js';
 import {
+  browserExtBuiltinVersion,
   browserExtPackageInfo,
   browserExtensionPackageRoot,
   buildBrowserExtPackage,
 } from '../runtime/browser-ext-package.js';
+import { browserExtVersionState } from '../runtime/version-compare.js';
 
 const log = createLogger('browser-ext-route');
 
@@ -40,7 +42,8 @@ function remoteMachineNames(): { name: string; host: string }[] {
  * 浏览器扩展的平台侧 HTTP 面（都走全局登录鉴权 `authGuard`，扩展本身连的是 WS 中继）。
  * token 签发唯一入口是 `POST /api/auth/browser-pair`（见 routes/auth.ts），本文件只管管理面：
  *
- * - `GET /api/ext/status` → 全部未撤销资产与连接状态（含连接来源 remoteAddress/origin 与命中的远程机器名）。
+ * - `GET /api/ext/status` → 全部未撤销资产与连接状态（含连接来源 remoteAddress/origin、命中的远程机器名、
+ *   扩展上报的 `version` 与对照平台内置版本的 `versionState`），以及平台内置版本 `builtinVersion`。
  * - `POST /api/ext/assets/:assetId/rename` → 改名（只改显示名，不轮换 token）。
  * - `POST /api/ext/assets/:assetId/revoke` → 撤销资产（token 与现有连接立即失效）。
  * - `POST /api/ext/assets/cleanup-disconnected` → 用户主动清理：撤销全部未连接资产。
@@ -79,8 +82,11 @@ export function registerBrowserExt(app: Hono, deps: BrowserExtRouteDeps): void {
 
   app.get('/api/ext/status', (c) => {
     const machines = remoteMachineNames();
+    // 内置版本只读一次 manifest：每条资产拿它比，设置页用它显示「最新版本」。
+    const builtinVersion = browserExtBuiltinVersion(extensionRoot(deps)) ?? '';
     const assets = deps.relay.status().assets.map((asset) => ({
       ...asset,
+      versionState: browserExtVersionState(asset.version, builtinVersion),
       ...(asset.origin === 'remote' && asset.remoteAddress
         ? { remoteMachineName: matchBrowserExtRemoteMachine(asset.remoteAddress, machines) }
         : {}),
@@ -88,6 +94,7 @@ export function registerBrowserExt(app: Hono, deps: BrowserExtRouteDeps): void {
     return c.json({
       ok: true,
       extId: BROWSER_EXT_ID,
+      builtinVersion,
       assets,
     });
   });

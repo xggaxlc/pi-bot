@@ -130,6 +130,20 @@ export function browserExtPackageInfo(root = browserExtensionPackageRoot()): Bro
   };
 }
 
+/**
+ * 当前平台**内置**的扩展版本（读 `tools/browser-extension/manifest.json` 的 `version`）。
+ *
+ * 设置页拿它和扩展连上来时上报的版本比：旧了提示更新，新的不催。读不到（目录不在 / manifest 坏了）
+ * 返回 undefined 而不是抛：状态接口少一个版本号远比整张设置页打不开好。
+ */
+export function browserExtBuiltinVersion(root = browserExtensionPackageRoot()): string | undefined {
+  try {
+    return readBrowserExtManifest(root).version.trim();
+  } catch {
+    return undefined;
+  }
+}
+
 function collectRuntimeFiles(root: string): string[] {
   const files: string[] = [];
   const walk = (dir: string, prefix: string): void => {

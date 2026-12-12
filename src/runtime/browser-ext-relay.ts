@@ -49,6 +49,8 @@ export interface BrowserExtAssetStatus {
   remoteAddress?: string;
   /** 由 remoteAddress 派生的来源；未连接时无值。 */
   origin?: BrowserExtConnectionOrigin;
+  /** 扩展上报的自身版本（`hello` 帧）；老版本扩展不上报或未连接时无值。 */
+  version?: string;
 }
 
 export interface BrowserExtStatus {
@@ -90,6 +92,8 @@ interface BrowserExtConnection {
   label: string;
   connectedAt: number;
   remoteAddress?: string;
+  /** 扩展在 `hello` 帧里上报的 `manifest.version`；老版本扩展没有这一帧。 */
+  version?: string;
   pending: Map<string, PendingCommand>;
 }
 
@@ -119,7 +123,9 @@ function rejectUpgrade(socket: Duplex, status: number, statusText: string, body:
  * - 连接：`GET /api/ext/ws`，资产令牌只走 WebSocket 子协议 `pibot.token.<资产 token>`
  *   （`Sec-WebSocket-Protocol`）；地址查询参数不承载令牌，查询参数里的 token 一律按无效令牌拒绝。
  * - 服务端 → 扩展：`{kind:'command', id, tool, params}`
+ * - 扩展 → 服务端：`{kind:'hello', version}`（连上第一帧，报自己的 manifest.version；老版本不发）
  * - 扩展 → 服务端：`{kind:'result', id, ok:true, result}` 或 `{kind:'result', id, ok:false, error:{code,message}}`
+ * 未知 `kind` 一律忽略，不断连也不报错（给未来帧留余地）。
  */
 const WS_TOKEN_PROTOCOL_PREFIX = 'pibot.token.';
 
@@ -205,6 +211,7 @@ export class BrowserExtRelay {
         revoked: a.revokedAt != null,
         remoteAddress: conn?.remoteAddress,
         origin: conn ? browserExtConnectionOrigin(conn.remoteAddress) : undefined,
+        version: conn?.version,
       };
     });
     return { assets };
@@ -422,12 +429,26 @@ export class BrowserExtRelay {
     log.info(`browser extension connected for asset ${assetId} (${label}) from ${remoteAddress ?? 'unknown'}`);
 
     ws.on('message', (data) => {
-      let parsed: { kind?: string; id?: string; ok?: boolean; result?: unknown; error?: { code?: string; message?: string } };
+      let parsed: {
+        kind?: string;
+        id?: string;
+        ok?: boolean;
+        version?: string;
+        result?: unknown;
+        error?: { code?: string; message?: string };
+      };
       try {
         parsed = JSON.parse(
           typeof data === 'string' ? data : Buffer.isBuffer(data) ? data.toString('utf8') : String(data),
         );
       } catch {
+        return;
+      }
+      if (parsed.kind === 'hello') {
+        // 扩展连上后的第一帧：只记版本，不当未知命令报错。老版本扩展不发这一帧，版本留空即可。
+        const version = typeof parsed.version === 'string' ? parsed.version.trim().slice(0, 32) : '';
+        conn.version = version || undefined;
+        if (version) log.info(`browser extension version ${version} for asset ${assetId}`);
         return;
       }
       if (parsed.kind !== 'result' || typeof parsed.id !== 'string') return;

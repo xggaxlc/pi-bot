@@ -22,6 +22,8 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
    没设访问密码的 pi-bot 密码留空。
 3. 点「连接」；状态行显示「已连接 · 127.0.0.1:3214」即成功。密码只在这次请求里使用，不写 storage。
    名称会记在扩展本地：下次打开弹窗自动预填上次的名字。
+   连上后扩展会先给平台发一帧 `hello`，内容是自己的 `manifest.version`；设置页拿它显示「当前版本」，
+   跟平台内置包版本比较，旧了就提示更新（老版本扩展不发这一帧，平台显示「当前版本未知」，不报错）。
 4. 已连接时点状态行右侧「断开连接」只清本地令牌（instanceId 保留，下次登录复用同一条记录）。
 5. 设置 → 浏览器 页显示浏览器名称（不显示 ID），可改名、撤销与下载安装包，不再有连接按钮。
 
@@ -132,3 +134,17 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 - `content/console-main.js`：页面 console.error / window 错误缓冲（MAIN world）
 - `content/console-bridge.js`：把缓冲转给 service worker（ISOLATED world）
 - `content/net-main.js`：统计页面 fetch / XMLHttpRequest 的在飞请求（MAIN world，`browser_wait(networkIdle)` 读）
+
+## 版本（改扩展代码必须 bump `manifest.version`）
+
+`manifest.json` 的 `version` 是用户判断「要不要更新扩展」的唯一依据：设置 → 浏览器 里每条连接显示
+「当前版本」（扩展自己上报的）和「最新版本」（当前平台内置的），旧的会提示更新。**版本不 bump，用户永远
+不知道自己装的是旧的。**
+
+- 改**运行代码**（`sw/**`、`content/**`、`lib/**`、`sw.js`、`content.js`、`popup.js`、`popup.html`、
+  `popup.css`，以及 `manifest.json` 的权限 / 命令 / content_scripts 等）→ **必须同时 bump `manifest.version`**：
+  能力新增或行为变化用 minor（`0.2.0`），只修 bug 用 patch（`0.2.1`）。
+- 纯文档改动（本 README）不 bump。
+- 忘了会怎样：`npm run check:fast` 里的 `check:browser-ext-version` 直接红（CI 也跑），PR 过不去；
+  提示会指出改哪个文件、`manifest.json` 哪一行要改。
+

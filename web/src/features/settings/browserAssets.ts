@@ -16,7 +16,14 @@ export interface BrowserAsset {
   origin?: 'local' | 'remote';
   /** 远程地址命中已注册机器时的机器名。 */
   remoteMachineName?: string;
+  /** 扩展连上来时上报的自身版本（`manifest.version`）；老版本扩展或未连接时缺省。 */
+  version?: string;
+  /** 服务端拿 `version` 跟平台内置版本比的结论（见 `src/runtime/version-compare.ts`）。 */
+  versionState?: BrowserExtVersionState;
 }
+
+/** 与 `src/runtime/version-compare.ts` 的四种状态对齐（前端不自己比版本字符串）。 */
+export type BrowserExtVersionState = 'upToDate' | 'outdated' | 'newer' | 'unknown';
 
 /** 浏览器名称上限（与扩展弹窗、服务端一致，按码点计）。 */
 export const BROWSER_NAME_MAX_LENGTH = 30;

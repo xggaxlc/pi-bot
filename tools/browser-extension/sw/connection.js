@@ -80,6 +80,9 @@ function ensureConnection() {
       ws = sock;
       sock.onopen = () => {
         reconnectAttempt = 0;
+        // 连上第一帧就把自己这份 manifest 的版本报给平台：设置页据此显示「当前版本」并与
+        // 平台内置包版本比较，旧了提示更新。老版本扩展不发这一帧，平台按 unknown 处理。
+        sendWs({ kind: 'hello', version: chrome.runtime.getManifest().version });
       };
       sock.onmessage = onWsMessage;
       sock.onclose = () => {
