@@ -25,6 +25,8 @@ import type { ConversationId, Cursor, EntryId, Tx } from '@earendil-works/pi-dur
 import { UsageDoc } from '@earendil-works/pi-durable';
 import {
   ACP_USAGE_TOKEN_FIELDS,
+  queryUsageByBotRows,
+  queryUsageByModelRows,
   queryUsageDailyRows,
   readUsageCursorRow,
   writeAcpCumulativeUsageBatch,
@@ -32,7 +34,7 @@ import {
   writeUsageBatch as writeBatch,
   writeUsageCursor as writeCursor,
   type AcpUsageBaseline,
-  type RawUsageDayRow,
+  type RawUsageSumRow,
   type UsageDeltaRow,
   type UsageQuery,
 } from '../db/usage-ledger.js';
@@ -549,12 +551,22 @@ export interface UsageDayRow extends UsageCounters {
   day: string;
 }
 
+/** 窗口内按 Bot 的排名一行（数字列与每日明细相同，另带 `botId`）。 */
+export interface UsageBotRow extends UsageCounters {
+  botId: string;
+}
+
+/** 窗口内按供应商/模型的排名一行（`model` 是库里存的 `供应商/模型` 字符串，不拆开再拼）。 */
+export interface UsageModelRow extends UsageCounters {
+  model: string;
+}
+
 function finite(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
 /** 四个 token 列 + 两个派生值。分母为 0 → `null`，这是本函数存在的唯一理由。 */
-function countersOfRow(row: RawUsageDayRow): UsageCounters {
+function countersOfRow(row: RawUsageSumRow): UsageCounters {
   const input = finite(row.input);
   const output = finite(row.output);
   const cacheRead = finite(row.cache_read);
@@ -598,11 +610,34 @@ export function sumUsageCounters(rows: readonly UsageCounters[]): UsageCounters 
 /**
  * 读窗口内的日表，按天聚合（`ORDER BY day DESC`，最新的一天在最前）。
  *
+ * 按天的 `rows` 与此前完全一致；另附窗口内按 Bot（`bots`）、按供应商/模型（`models`）的排名，两份都按
+ * 总 token 从高到低排（总 token 相同按 `botId` / `model` 字符串字典序升序）。排名的数字先在窗口内求和、
+ * 再由同一套派生值重算（缓存命中率不取各天或各行比例的平均）。
+ *
  * 读失败**不在这里兜**：`usage_daily` 读不出来（表被删、库忙、文件坏）是路由那一层的事 —— 它要把 SQLite 原文
  * 咽下去、换成固定 `code`（G-16 的教训）。这里让异常照常抛，不吞、不静默返回空行（空行会被读成「这段时间没用量」）。
  */
-export function readUsageDaily(query: UsageQuery): { rows: UsageDayRow[]; total: UsageCounters } {
+export function readUsageDaily(query: UsageQuery): {
+  rows: UsageDayRow[];
+  total: UsageCounters;
+  bots: UsageBotRow[];
+  models: UsageModelRow[];
+} {
   const raw = queryUsageDailyRows(query);
   const rows = raw.map((row) => ({ day: String(row.day), ...countersOfRow(row) }));
-  return { rows, total: sumUsageCounters(rows) };
+  const bots: UsageBotRow[] = queryUsageByBotRows(query).map((row) => ({
+    botId: String(row.bot_id),
+    ...countersOfRow(row),
+  }));
+  bots.sort(
+    (a, b) => b.totalTokens - a.totalTokens || (a.botId < b.botId ? -1 : a.botId > b.botId ? 1 : 0),
+  );
+  const models: UsageModelRow[] = queryUsageByModelRows(query).map((row) => ({
+    model: String(row.model),
+    ...countersOfRow(row),
+  }));
+  models.sort(
+    (a, b) => b.totalTokens - a.totalTokens || (a.model < b.model ? -1 : a.model > b.model ? 1 : 0),
+  );
+  return { rows, total: sumUsageCounters(rows), bots, models };
 }

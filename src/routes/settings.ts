@@ -127,7 +127,8 @@ export function registerSettings(app: Hono, platform: Platform): void {
    * G-7 用量（R-02）：`GET /api/usage?from=YYYY-MM-DD&to=YYYY-MM-DD&botId=`（09-spec §2 的接口形状）。
    *
    * `rows` 一天一行（`day` 倒序），`total` 是各列求和（09-spec §2 说「不要按 Bot 过滤成另一条路由」，`botId` 只是
-   * 筛选器，不换分组）。行只含四个 token 列、`calls` 与两个派生值（`totalTokens` / `cacheHitRatio` 由这些列
+   * 筛选器，不换分组）。按天的 `rows` 与此前完全不变；另附 `bots` / `models` 两份窗口内排名（按总 token 从高
+   * 到低，数字列与每日明细相同），仍在同一条接口上、仍受同一个 `botId` 筛选约束。行只含四个 token 列、`calls` 与两个派生值（`totalTokens` / `cacheHitRatio` 由这些列
    * 算出来、不落库）；表里遗留的 `cost` / `estimated` 列不再读出。窗口默认今天（当天闭区间），按服务端时区
    * 切天，`timezone` / `from` / `to` 原样带回去（调用方不用猜实际窗口）。
    *
@@ -140,13 +141,13 @@ export function registerSettings(app: Hono, platform: Platform): void {
     if (resolved.ok === false) return c.json({ error: resolved.error, code: resolved.code }, 400);
     const botId = (c.req.query('botId') ?? '').trim() || undefined;
     try {
-      const { rows, total } = readUsageDaily({
+      const { rows, total, bots, models } = readUsageDaily({
         db: platform.db.db,
         from: resolved.window.from,
         to: resolved.window.to,
         ...(botId === undefined ? {} : { botId }),
       });
-      return c.json({ ...resolved.window, ...(botId === undefined ? {} : { botId }), rows, total });
+      return c.json({ ...resolved.window, ...(botId === undefined ? {} : { botId }), rows, total, bots, models });
     } catch (error) {
       log.error('usage query failed', error);
       return c.json(
