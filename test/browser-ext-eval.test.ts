@@ -141,12 +141,12 @@ test('打开后：browser_eval 是高危档、描述合规、延迟载入、参�
   assert.ok(description.startsWith(BROWSER_RISK_TAG['dangerous']), `描述要带高危前缀：${description}`);
   assert.equal(description.includes('\n'), false, '描述单行');
   assert.ok(Array.from(description).length <= 90, `描述 ${Array.from(description).length} 字，超过 90：${description}`);
-  for (const must of ['主世界', '页面能看到', 'JSON', '不可序列化', '错误与行号']) {
+  for (const must of ['主世界', '页面能看到', 'JSON', '不可序列化', '错误与行号', '超时']) {
     assert.ok(description.includes(must), `描述里少了「${must}」：${description}`);
   }
 
   const schemaText = JSON.stringify(tool.parameters ?? {});
-  for (const must of ['没有长度上限', '主世界', '发请求', 'JSON']) {
+  for (const must of ['没有长度上限', '主世界', '发请求', 'JSON', 'eval_timeout']) {
     assert.ok(schemaText.includes(must), `参数说明里少了「${must}」：${schemaText}`);
   }
 });
@@ -251,10 +251,26 @@ interface EvalCall {
   params: Record<string, unknown>;
 }
 
-/** 用桩依赖加载真命令层文件：只替换 cdpSend 的回执，其余（参数、映射、截断）跑真代码。 */
-function loadCmdEval(nextResponse: () => unknown) {
+/**
+ * 用桩依赖加载真命令层文件：只替换 cdpSend 的回执，其余（参数、映射、截断）跑真代码。
+ * options.timeoutMs：给 currentTask 一个假时钟上的 deadlineAt（offset 假时钟，随真实时间推进），
+ *   命令层算出的 timeout 应精确等于该值附近；options.cdpSendImpl：完全接管假 CDP 行为
+ *   （永不返回 / 到点以 Internal error 拒绝）。sessionEvents 记录会话的 acquire/release，
+ *   断言超时后会话确实在 finally 里释放。
+ */
+function loadCmdEval(
+  nextResponse: () => unknown,
+  options: {
+    timeoutMs?: number;
+    cdpSendImpl?: (tabId: number, method: string, params: Record<string, unknown>) => Promise<unknown>;
+  } = {},
+) {
   const calls: EvalCall[] = [];
+  const sessionEvents: string[] = [];
   const sandbox: Record<string, unknown> = {
+    // vm 新上下文没有宿主计时器，命令层的本地竞速需要它们（真实 SW 里有）。
+    setTimeout,
+    clearTimeout,
     currentTask: null,
     extError: (code: string, message: string) => {
       const err = new Error(message) as Error & { extCode: string };
@@ -262,16 +278,30 @@ function loadCmdEval(nextResponse: () => unknown) {
       return err;
     },
     resolveTargetTab: async () => ({ id: 42 }),
-    cdpWithSession: async (_tabId: number, _owner: string, task: () => Promise<unknown>) => task(),
+    cdpWithSession: async (_tabId: number, _owner: string, task: () => Promise<unknown>) => {
+      sessionEvents.push('acquire');
+      try {
+        return await task();
+      } finally {
+        sessionEvents.push('release');
+      }
+    },
     cdpSend: async (tabId: number, method: string, params: Record<string, unknown>) => {
       calls.push({ tabId, method, params });
+      if (options.cdpSendImpl) return options.cdpSendImpl(tabId, method, params);
       return nextResponse();
     },
   };
+  if (options.timeoutMs != null) {
+    const realBase = Date.now();
+    const fakeBase = 1_700_000_000_000;
+    sandbox['currentTask'] = { deadlineAt: fakeBase + options.timeoutMs };
+    sandbox['Date'] = { now: () => fakeBase + (Date.now() - realBase) };
+  }
   vm.runInNewContext(cmdEvalSource, sandbox, { filename: 'tools/browser-extension/sw/cmd-eval.js' });
   const cmdEval = sandbox['cmdEval'] as (params: Record<string, unknown>) => Promise<any>;
   assert.equal(typeof cmdEval, 'function', 'cmd-eval.js 应定义 cmdEval');
-  return { cmdEval, calls };
+  return { cmdEval, calls, sessionEvents };
 }
 
 /** vm 里造出来的对象原型在另一个 realm，deepEqual 前先拍平。 */
@@ -279,19 +309,77 @@ function plain<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-test('命令层正常返回：Runtime.evaluate 的参数精确（awaitPromise/returnByValue/userGesture），结果按 JSON 回传', async () => {
+test('命令层正常返回：Runtime.evaluate 的参数精确（awaitPromise/returnByValue/userGesture:false、无期限时不带 timeout），结果按 JSON 回传', async () => {
   const { cmdEval, calls } = loadCmdEval(() => ({ result: { type: 'number', value: 2 } }));
   const wire = await cmdEval({ script: '1+1' });
   assert.deepEqual(plain(wire), { tabId: 42, hasValue: true, valueText: '2', truncated: false, totalChars: 1 });
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.tabId, 42);
   assert.equal(calls[0]!.method, 'Runtime.evaluate');
+  // userGesture 必须 false：不模拟用户手势，也不靠它承诺能过弹窗/剪贴板类限制。
   assert.deepEqual(plain(calls[0]!.params), {
     expression: '1+1',
     awaitPromise: true,
     returnByValue: true,
-    userGesture: true,
+    userGesture: false,
   });
+  assert.equal('timeout' in calls[0]!.params, false, '老平台不带 deadlineAt 时不传 timeout，保持原行为');
+});
+
+test('命令层执行期限：currentTask.deadlineAt 的剩余时间原样传给 Runtime.evaluate 的 timeout', async () => {
+  const { cmdEval, calls } = loadCmdEval(() => ({ result: { type: 'number', value: 2 } }), { timeoutMs: 30_000 });
+  await cmdEval({ script: '1+1' });
+  const timeout = calls[0]!.params['timeout'];
+  assert.equal(typeof timeout, 'number');
+  assert.ok((timeout as number) > 29_000 && (timeout as number) <= 30_000, `timeout 应为剩余期限附近：${timeout}`);
+});
+
+test('命令层执行超时（同步死循环）：CDP 到点以 Internal error 中止 → 映射 eval_timeout 并释放会话', async () => {
+  // 真机（Chrome 158）实测：同步死循环 + timeout 到点后 sendCommand 以 Internal error 拒绝。
+  const { cmdEval, calls, sessionEvents } = loadCmdEval(() => ({ result: { type: 'number', value: 2 } }), {
+    timeoutMs: 150,
+    cdpSendImpl: (_tabId, _method, params) =>
+      new Promise((_resolve, reject) => {
+        setTimeout(
+          () => reject(Object.assign(new Error('Runtime.evaluate 失败：Internal error'), { extCode: 'debugger_command_failed' })),
+          params['timeout'] as number,
+        );
+      }),
+  });
+  const startedAt = Date.now();
+  let caught: any;
+  try {
+    await cmdEval({ script: 'while (true) {}' });
+  } catch (err) {
+    caught = err;
+  }
+  const elapsedMs = Date.now() - startedAt;
+  assert.equal(caught?.extCode, 'eval_timeout', `到点中止必须映射 eval_timeout，实际：${caught?.message}`);
+  assert.ok(elapsedMs >= 100 && elapsedMs < 3_000, `应在期限附近中止而不是等到宽限/无限等：${elapsedMs}ms`);
+  assert.equal(typeof calls[0]!.params['timeout'], 'number', '期限必须传进 Runtime.evaluate');
+  assert.deepEqual(sessionEvents, ['acquire', 'release'], '超时后会话必须在 finally 里释放');
+});
+
+test('命令层执行超时（未 settle 的 Promise）：假 CDP 永不返回 → 本地竞速在期限附近中止并释放会话（负对照：去掉 timeout 链路本例会挂死）', async () => {
+  // 真机实测 CDP timeout 打不断未 settle 的 Promise：无限等的防线是本地竞速。
+  // 负对照：删掉 evalCdpEvaluate 的 timeout 传参+竞速后，假 CDP 永不返回 → 本例永远不 settle（外层 timeout 跑红）。
+  const { cmdEval, calls, sessionEvents } = loadCmdEval(() => ({ result: { type: 'number', value: 2 } }), {
+    timeoutMs: 120,
+    cdpSendImpl: () => new Promise(() => {}),
+  });
+  const startedAt = Date.now();
+  let caught: any;
+  try {
+    await cmdEval({ script: 'new Promise(() => {})' });
+  } catch (err) {
+    caught = err;
+  }
+  const elapsedMs = Date.now() - startedAt;
+  assert.equal(caught?.extCode, 'eval_timeout', `永不返回必须被期限中止，实际：${caught?.message}`);
+  assert.ok(elapsedMs >= 120 && elapsedMs < 4_000, `假时钟期限 120ms 应在宽限内中止：${elapsedMs}ms`);
+  const timeout = calls[0]!.params['timeout'] as number;
+  assert.ok(timeout > 0 && timeout <= 120, `timeout 应传剩余期限：${timeout}`);
+  assert.deepEqual(sessionEvents, ['acquire', 'release'], '本地竞速超时后会话必须在 finally 里释放');
 });
 
 test('命令层异常映射：exceptionDetails → eval_error，错误信息原样带回', async () => {
@@ -331,6 +419,28 @@ test('命令层不可序列化：函数返回值如实说明类型，不假装�
   assert.equal(wire.valueText, null);
   assert.match(String(wire.unserializableReason), /无法序列化为 JSON/);
   assert.match(String(wire.unserializableReason), /function/);
+});
+
+test('命令层不可序列化：NaN/Infinity/-0/BigInt 带上 CDP 的 unserializableValue 原文，不止说「无法序列化」', async () => {
+  // 真机 CDP 形状：这类值没有 `value`，原文在 `unserializableValue`（如 "NaN"、"-0"、"10n"）。
+  const cases: Array<{ result: Record<string, unknown>; uv: string; source: string }> = [
+    { result: { type: 'number', unserializableValue: 'NaN', description: 'NaN' }, uv: 'NaN', source: 'NaN' },
+    { result: { type: 'number', unserializableValue: 'Infinity', description: 'Infinity' }, uv: 'Infinity', source: 'Infinity' },
+    { result: { type: 'number', unserializableValue: '-Infinity', description: '-Infinity' }, uv: '-Infinity', source: '-Infinity' },
+    { result: { type: 'number', unserializableValue: '-0', description: '-0' }, uv: '-0', source: '-0' },
+    { result: { type: 'bigint', unserializableValue: '10n', description: '10n' }, uv: '10n', source: '10n' },
+  ];
+  for (const entry of cases) {
+    const { cmdEval } = loadCmdEval(() => ({ result: entry.result }));
+    const wire = await cmdEval({ script: entry.source });
+    assert.equal(wire.hasValue, true, entry.uv);
+    assert.equal(wire.valueText, null, `不可序列化值不能假装回了值：${entry.uv}`);
+    assert.match(String(wire.unserializableReason), /无法序列化为 JSON/, entry.uv);
+    assert.ok(
+      String(wire.unserializableReason).includes(`unserializableValue: ${entry.uv}`),
+      `${entry.uv} 的原因必须带 unserializableValue 原文：${wire.unserializableReason}`,
+    );
+  }
 });
 
 test('命令层超长截断：按 20000 字符截断并报总长度（JSON 文本长度）', async () => {
@@ -377,8 +487,20 @@ test('审批卡：browser_eval 的脚本完整展示且限高滚动（长脚本�
   );
   assert.ok(html.includes('页面内执行的脚本'), '审批卡要有脚本区标题');
   assert.ok(html.includes('a'.repeat(1000)), '脚本中段不能被截掉');
-  assert.ok(html.includes(tailMarker), `长脚本尾部不能被截断（脚本共 ${script.length} 字符）：${html.slice(0, 400)}…`);
-  assert.ok(html.includes('overflow-auto'), '脚本区要可滚动');
-  assert.ok(html.includes('max-h-[40vh]'), '脚本区要限高滚动而不是把卡片无限撑长');
+  // 只锁脚本框那一段：尾部标记在脚本 <pre> 里、该段带限高滚动类（旧断言只看整页，参数 JSON 里也有一份，抓不住撑爆）。
+  const tailIndex = html.indexOf(tailMarker);
+  assert.ok(tailIndex >= 0, `长脚本尾部不能被截断（脚本共 ${script.length} 字符）`);
+  const scriptBox = html.slice(html.lastIndexOf('<pre', tailIndex), html.indexOf('</pre>', tailIndex));
+  assert.ok(scriptBox.includes(tailMarker), '尾部标记必须落在脚本框这一段里');
+  assert.ok(scriptBox.includes('overflow-auto'), '脚本框要可滚动');
+  assert.ok(scriptBox.includes('max-h-[40vh]'), '脚本框要限高滚动而不是把卡片无限撑长');
+  // 折叠+省略后脚本全文只能出现一次：参数详情不再重复整段脚本（未修复时整页会出现两份）。
+  assert.equal(html.split(tailMarker).length - 1, 1, '脚本尾部标记整页只应出现一次（脚本框），参数 JSON 不许重复脚本');
+  assert.ok(scriptBox.includes('a'.repeat(1000)), '脚本中段必须落在脚本框这一段里（纯 a 串本身无法计数，用所在段断言）');
+  // 详细参数默认折叠，且参数区同样限高滚动。
+  const detailsTag = html.match(/<details[^>]*>/)?.[0] ?? '';
+  assert.ok(detailsTag, '要有详细参数的 details');
+  assert.equal(/\bopen(?=[\s=>])/.test(detailsTag), false, `browser_eval 的参数详情应默认折叠：${detailsTag}`);
+  assert.ok((html.match(/max-h-\[40vh\]/g) ?? []).length >= 2, '脚本框与参数区都要限高（至少两处 max-h-[40vh]）');
   assert.equal(html.includes('建议拆分'), false, '不要给用户「建议拆分」之类的提示行');
 });

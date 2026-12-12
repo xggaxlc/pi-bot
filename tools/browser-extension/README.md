@@ -119,10 +119,10 @@ token 绑「浏览器资产」（这台浏览器的扩展安装），不再绑�
 - `browser_eval` 在页面**主世界**执行一段 JavaScript（CDP `Runtime.evaluate`，`awaitPromise` + `returnByValue`），
   页面能看到脚本本身；脚本能读页面数据、改页面，也能以页面身份发出请求。没有长度上限，也不走页面
   CSP/`new Function` 那条路（那会被 CSP 拦）。返回值按 JSON 回传：`undefined` 回「(无返回值)」，
-  不可序列化（如 DOM 节点、函数）会说明类型与原因，抛错回 `eval_error` 并带错误信息；返回值太长时
-  截断到 20000 字符并报总长度。Promise 结果会被 await。开关 `browser.allowEval` 默认关闭：关时工具不注册，
+  不可序列化（如 DOM 节点、函数）会说明类型与原因，`NaN`/`Infinity`/`-0`/`BigInt` 会带上 CDP 的 `unserializableValue` 原文，抛错回 `eval_error` 并带错误信息；返回值太长时
+  截断到 20000 字符并报总长度。Promise 结果会被 await，但只在回执期限内：期限取当前命令 `deadlineAt` 的剩余时间，同时传给 CDP 的 `timeout` 并加本地竞速兜底，死循环或未 settle 的 Promise 到点回 `eval_timeout` 并释放串行队列。`userGesture: false`，不模拟用户手势、不承诺能过弹窗/剪贴板限制。开关 `browser.allowEval` 默认关闭：关时工具不注册，
   已载入工具的会话再次调用会被拒并提示去 设置 → 浏览器 打开开关。审批与其它写操作同一套
-  （`extension.tool.write` 预设：开放不弹、标准弹出、严格拒绝），审批卡完整展示脚本且可滚动。
+  （`extension.tool.write` 预设：开放不弹、标准弹出、严格拒绝），审批卡完整展示脚本且可滚动；「详细参数」默认折叠且不重复脚本，参数区同样限高滚动。
 
 ## 能力分级与敏感信息口径
 

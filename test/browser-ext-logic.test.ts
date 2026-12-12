@@ -1220,6 +1220,7 @@ test('constants alignment r9: storage keys + snapshot markers single-sourced, SW
     'debugger_unavailable',
     'emulate_cleanup_failed',
     'eval_error',
+    'eval_timeout',
     'fill_mismatch',
     'missing_criteria',
     'missing_key',
