@@ -87,6 +87,8 @@ function ensureConnection() {
       sock.onmessage = onWsMessage;
       sock.onclose = () => {
         if (ws === sock) ws = null;
+        // 断连后排队中的命令即使跑完也送不回去，且可能作用在已经换人的页面上：直接作废。
+        cancelQueuedCommands('disconnected');
         scheduleReconnect();
       };
       sock.onerror = () => {

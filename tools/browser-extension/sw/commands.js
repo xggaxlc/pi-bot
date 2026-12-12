@@ -68,6 +68,7 @@ async function buildSnapshotState(tab, opts) {
 }
 
 async function cmdSnapshot(params) {
+  const scope = scopeOf(params);
   const tab = await resolveTargetTab(params);
   if (currentTask && !currentTask.tabId) currentTask.tabId = tab.id;
   const state = await buildSnapshotState(tab, {});
@@ -77,9 +78,8 @@ async function cmdSnapshot(params) {
     limit: params.limit,
     budgetChars: L.SNAPSHOT_CHAR_BUDGET,
   });
-  const groupId = await getGroupId();
-  let tabs = groupId != null ? await chrome.tabs.query({ groupId }) : [];
-  if (!tabs.length) tabs = [tab];
+  // 只列本对话作用域组内的页：别的对话的组绝不写进快照（否则模型会拿到别人的 tabId）。
+  const tabs = await listScopeTabs(scope, tab);
   let consoleErrors = [];
   try {
     consoleErrors = (await chrome.storage.session.get(consoleKey(tab.id)))[consoleKey(tab.id)] || [];
@@ -602,17 +602,21 @@ async function cmdNavigate(params) {
   const action = L.decideWorkTabAction({ hasWorkTab: !!workTab, tool: 'navigate' });
   if (action === 'create') {
     // 免接管：为本作用域自动新建工作标签页（不抢焦点）、入组并记住，之后本对话动作默认作用于它。
-    const tab = await chrome.tabs.create({ url, active: false });
-    const groupId = await ensureTabInWorkGroup(tab, scope, params.botLabel);
-    await setWorkTabRecord(scope, tab.id, groupId, params.botLabel);
+    // 先把提交监听挂上，再发起导航：新建时带 url 的页可能「创建即提交」（快重定向），后挂监听会漏听，
+    // 而最终 URL 又不等目标，只能空等满窗口报超时。所以先开 about:blank，挂好监听再 update。
+    const tab = await chrome.tabs.create({ url: 'about:blank', active: false });
     const commit = watchTabCommit(tab.id);
-    let ready;
+    let ready = null;
+    let groupId = null;
     try {
+      groupId = await ensureTabInWorkGroup(tab, scope, params.botLabel);
+      await setWorkTabRecord(scope, tab.id, groupId, params.botLabel);
+      await chrome.tabs.update(tab.id, { url });
       ready = await waitForNavReady(tab.id, url, commit);
     } finally {
       commit.off();
     }
-    if (ready.ready !== true) throw navTimeoutError(ready, url);
+    if (!ready || ready.ready !== true) throw navTimeoutError(ready || {}, url);
     const afterTab = await chrome.tabs.get(tab.id).catch(() => null);
     return {
       created: true,

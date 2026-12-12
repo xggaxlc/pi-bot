@@ -476,7 +476,7 @@ test('logic: isPrivateHost covers loopback, RFC1918, CGNAT and .local', () => {
 test('logic: decideTabResolution auto-takes over only when the scope has no binding', () => {
   assert.equal(L.decideTabResolution({ hasWorkTab: true }), 'use');
   assert.equal(L.decideTabResolution({ hasWorkTab: true, hasScope: true, hasExplicitTab: true }), 'reject');
-  assert.equal(L.decideTabResolution({ hasWorkTab: true, hasScope: true, hasExplicitTab: true, inWorkGroup: true }), 'use');
+  assert.equal(L.decideTabResolution({ hasWorkTab: true, hasScope: true, hasExplicitTab: true, inScopeGroup: true }), 'use');
   assert.equal(L.decideTabResolution({ hasWorkTab: false, hasScope: true, hasExplicitTab: true }), 'takeover');
   assert.equal(L.decideTabResolution({ hasWorkTab: false, hasScope: true }), 'takeover_active');
   assert.equal(L.decideTabResolution({ hasWorkTab: false, hasScope: false, hasExplicitTab: true, knownGroupCount: 0 }), 'use');
@@ -485,12 +485,24 @@ test('logic: decideTabResolution auto-takes over only when the scope has no bind
   assert.equal(L.decideTabResolution({}), 'reject');
 });
 
+test('logic r19a: 别的对话的标签页一律拒绝，不是「用完就接管」', () => {
+  // 跨 scope 的 tabId：即使本对话还没绑定，也不许接管（不然就是替别的对话换工作页）。
+  assert.equal(L.decideTabResolution({ hasWorkTab: false, hasScope: true, hasExplicitTab: true, inOtherScopeGroup: true }), 'reject_foreign');
+  // 已绑定也一样拒。
+  assert.equal(L.decideTabResolution({ hasWorkTab: true, hasScope: true, hasExplicitTab: true, inOtherScopeGroup: true }), 'reject_foreign');
+  // 本 scope 自己组里的页照常可用；用户自己的页（不属于任何 scope）保留自动接管。
+  assert.equal(L.decideTabResolution({ hasWorkTab: false, hasScope: true, hasExplicitTab: true, inScopeGroup: true }), 'use');
+  assert.equal(L.decideTabResolution({ hasWorkTab: false, hasScope: true, hasExplicitTab: true, inScopeGroup: false }), 'takeover');
+});
+
 test('sw: target tab resolution auto-binds the scope instead of requiring a popup takeover', () => {
   const groups = fs.readFileSync(path.join(here, '..', 'tools/browser-extension/sw/groups.js'), 'utf8');
   assert.match(groups, /L\.decideTabResolution\(/, 'resolveTargetTab 应走纯决策函数');
   assert.match(groups, /bindTabToScope\(/, '自动接管应归组并绑定 scope');
   assert.equal(groups.includes('弹窗接管'), false, '错误文案不得再让人去弹窗接管');
   assert.equal(readSwSources().includes('takeoverActiveTab'), false, '旧的手动接管函数应删除');
+  assert.match(groups, /scopeKeyOwningGroup\(/, '归属判断只认 scope 记录');
+  assert.equal(groups.includes('knownWorkGroupIds()'), true, '旧版无 scope 的兼容分支还在（只用在没有 scope 时）');
 });
 
 test('logic: close target classification only accepts the scope’s own pi-bot group', () => {

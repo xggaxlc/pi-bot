@@ -302,13 +302,16 @@
   }
 
   // 目标标签解析决策（纯函数）：带 scope 且该 scope 尚无绑定、要操作非 Bot 组标签页时自动接管。
-  // 返回 'use'（直接用）/ 'takeover'（接管显式 tab）/ 'takeover_active'（接管活动页）/ 'reject'。
+  // inScopeGroup：这个 tab 在本 scope 自己的组里；inOtherScopeGroup：它记在别的对话名下（跨对话越权，必须拒）。
+  // 返回 'use'（直接用）/ 'takeover'（接管显式 tab）/ 'takeover_active'（接管活动页）/
+  // 'reject_foreign'（别的对话的工作页）/ 'reject'。
   function decideTabResolution(input) {
     const s = input && typeof input === 'object' ? input : {};
     const hasWorkTab = s.hasWorkTab === true;
     const hasScope = s.hasScope === true;
     if (s.hasExplicitTab === true) {
-      if (s.inWorkGroup === true) return 'use';
+      if (s.inScopeGroup === true) return 'use';
+      if (s.inOtherScopeGroup === true) return 'reject_foreign';
       if (!hasWorkTab && hasScope) return 'takeover';
       if (!hasWorkTab && !hasScope && (Number(s.knownGroupCount) || 0) === 0) return 'use';
       return 'reject';

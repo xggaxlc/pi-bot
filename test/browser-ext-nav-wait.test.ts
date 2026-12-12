@@ -65,7 +65,7 @@ function loadNavWait(): NavModule {
 const N = loadNavWait();
 
 // 假时钟 + 分步采样：每一轮轮询拿同一份 Step（getTab → probe → getCommitUrl），sleep 才推进到下一步。
-// commit 一旦观测到就保持（真实 webNavigation 监听是粘性的），与生产行为一致。
+// commit 一直保留最新观测到的那个（真实 webNavigation 监听会覆盖）：重定向时先提交 A 再提交 B，B 才是最终文档。
 function makeHarness(steps: Step[]) {
   let clock = 0;
   let index = 0;
@@ -81,7 +81,7 @@ function makeHarness(steps: Step[]) {
     },
     getTab: async () => {
       const step = current();
-      if (step.commitUrl && !commit) commit = step.commitUrl;
+      if (step.commitUrl) commit = step.commitUrl;
       return step.tab ?? null;
     },
     probe: async () => {
@@ -110,27 +110,65 @@ type CommandsModule = {
   cmdNavigate: (params: Record<string, unknown>) => Promise<Record<string, unknown>>;
 };
 
+type Captured = {
+  updates: Array<{ tabId: number; url: string }>;
+  creates: string[];
+  waitOpts: unknown[];
+  /** 调用顺序：create:<url> / watch（挂提交监听）/ update:<url>。 */
+  events: string[];
+  /** 每次 tabs.update 发生时「提交监听挂了没」。 */
+  updateListening: boolean[];
+  /** 就绪等待开始时 getCommitUrl() 读到的值。 */
+  commitAtWait: string[];
+};
+
+const newCaptured = (): Captured => ({
+  updates: [],
+  creates: [],
+  waitOpts: [],
+  events: [],
+  updateListening: [],
+  commitAtWait: [],
+});
+
 function loadCommands(options: {
   workTab: { id: number; url: string; groupId?: number } | null;
   ready: Record<string, unknown>;
-  captured: { updates: Array<{ tabId: number; url: string }>; creates: string[]; waitOpts: unknown[] };
+  captured: Captured;
 }): CommandsModule {
   const { captured } = options;
+  let listening = false;
+  let listener: ((details: { tabId: number; frameId: number; url: string }) => void) | null = null;
   const chrome = {
     tabs: {
       create: async (props: { url: string }) => {
         captured.creates.push(props.url);
+        captured.events.push(`create:${props.url}`);
         return { id: 9, url: props.url, groupId: 3, active: false };
       },
       update: async (tabId: number, props: { url: string }) => {
         captured.updates.push({ tabId, url: props.url });
+        captured.updateListening.push(listening);
+        captured.events.push(`update:${props.url}`);
+        // 真实浏览器里提交可能紧跟 update 立刻发生（快重定向）：同步派发一次，模拟「导航即提交」。
+        if (listener) listener({ tabId, frameId: 0, url: props.url });
         return { id: tabId, url: props.url };
       },
       get: async (tabId: number) => ({ id: tabId, url: captured.updates.at(-1)?.url || '', groupId: 3, status: 'complete' }),
     },
     storage: { session: { remove: async () => {} } },
     webNavigation: {
-      onCommitted: { addListener: () => {}, removeListener: () => {} },
+      onCommitted: {
+        addListener: (fn: (details: { tabId: number; frameId: number; url: string }) => void) => {
+          listener = fn;
+          listening = true;
+          captured.events.push('watch');
+        },
+        removeListener: () => {
+          listener = null;
+          listening = false;
+        },
+      },
     },
   };
   const sandbox: Record<string, unknown> = {
@@ -151,8 +189,9 @@ function loadCommands(options: {
     runInPage: async () => null,
     pibextNavProbePage: () => null,
     sleepCancellable: async () => {},
-    navWaitReady: async (_deps: unknown, opts: unknown) => {
+    navWaitReady: async (deps: { getCommitUrl?: () => string }, opts: unknown) => {
       captured.waitOpts.push(opts);
+      captured.commitAtWait.push(typeof deps?.getCommitUrl === 'function' ? deps.getCommitUrl() : '');
       return options.ready;
     },
     navIsBlankUrl: N.navIsBlankUrl,
@@ -306,9 +345,68 @@ test('nav-wait: 页面不允许注入（探测一直失败）时放行，不把�
   assert.equal(result.polls, 3, '容忍 3 次探测失败后放行');
 });
 
+test('nav-wait #841: 提交到别的地址、探针还停在旧文档 → 不算提交，不返回 ready', () => {
+  const verdict = N.navReadinessVerdict({
+    targetUrl: 'https://new.test/',
+    tabStatus: 'complete',
+    tabUrl: 'https://old.test/',
+    commitUrl: 'https://unrelated.test/',
+    probe: ready('https://old.test/', { visibleCount: 1, textLength: 400, quietMs: 900 }),
+  });
+  assert.equal(verdict.ready, false, '旧文档有内容也不许就绪：提交的不是这次要去的地址');
+  assert.equal(verdict.reason, 'not_committed');
+  assert.equal(verdict.commitMatches, false, '提交与目标、与本轮探针地址都对不上');
+});
+
+test('nav-wait #841: 提交与目标一致 → ready；提交与本轮探针地址一致（重定向）→ ready', () => {
+  const target = 'https://new.test/';
+  const direct = N.navReadinessVerdict({
+    targetUrl: target,
+    tabStatus: 'complete',
+    tabUrl: target,
+    commitUrl: target,
+    probe: ready(target, { visibleCount: 1, textLength: 120, quietMs: 400 }),
+  });
+  assert.equal(direct.ready, true);
+  assert.equal(direct.commitMatches, true);
+
+  const shortLink = 'https://short.test/x';
+  const finalUrl = 'https://final.test/y';
+  const redirected = N.navReadinessVerdict({
+    targetUrl: shortLink,
+    tabStatus: 'complete',
+    tabUrl: finalUrl,
+    commitUrl: finalUrl,
+    probe: ready(finalUrl, { visibleCount: 1, textLength: 120, quietMs: 400 }),
+  });
+  assert.equal(redirected.ready, true, '目标重定向到别处：提交与最终文档一致就算到了');
+  assert.equal(redirected.commitMatches, true);
+});
+
+test('nav-wait #841: 先来一个无关提交、随后才真提交目标 → 不提前返回，也不空等', async () => {
+  const target = 'https://new.test/';
+  const oldPage = 'https://old.test/';
+  const h = makeHarness([
+    {
+      tab: { status: 'complete', url: oldPage },
+      commitUrl: 'https://unrelated.test/',
+      probe: ready(oldPage, { visibleCount: 1, textLength: 400, quietMs: 900 }),
+    },
+    {
+      tab: { status: 'complete', url: target },
+      commitUrl: target,
+      probe: ready(target, { visibleCount: 2, textLength: 800, quietMs: 300 }),
+    },
+  ]);
+  const result = await N.navWaitReady(h.deps, { targetUrl: target });
+  assert.equal(result.ready, true);
+  assert.equal(result.polls, 2, '第一轮的无关提交不能放行，第二轮提交对上目标才就绪');
+  assert.equal(result.reason, 'rendered');
+});
+
 test('cmdNavigate: 同 URL 也真的重新加载（必须调用 tabs.update，且不再有 reused 字段）', async () => {
   const target = 'https://same.test/page';
-  const captured = { updates: [] as Array<{ tabId: number; url: string }>, creates: [] as string[], waitOpts: [] as unknown[] };
+  const captured = newCaptured();
   const cmd = loadCommands({
     workTab: { id: 7, url: target, groupId: 3 },
     ready: { ready: true, blank: false, empty: false, probeUnavailable: false, waitedMs: 12, polls: 1, reason: 'rendered' },
@@ -327,7 +425,7 @@ test('cmdNavigate: 同 URL 也真的重新加载（必须调用 tabs.update，�
 });
 
 test('cmdNavigate: 换地址同样只调一次 tabs.update；没有工作标签页时才新建', async () => {
-  const captured = { updates: [] as Array<{ tabId: number; url: string }>, creates: [] as string[], waitOpts: [] as unknown[] };
+  const captured = newCaptured();
   const readyReport = { ready: true, blank: false, empty: false, probeUnavailable: false, waitedMs: 5, polls: 1, reason: 'rendered' };
   const withTab = loadCommands({
     workTab: { id: 7, url: 'https://old.test/', groupId: 3 },
@@ -337,12 +435,31 @@ test('cmdNavigate: 换地址同样只调一次 tabs.update；没有工作标签�
   await withTab.cmdNavigate({ url: 'https://new.test/x' });
   assert.deepEqual(captured.updates, [{ tabId: 7, url: 'https://new.test/x' }]);
 
-  const created = { updates: [] as Array<{ tabId: number; url: string }>, creates: [] as string[], waitOpts: [] as unknown[] };
+  const created = newCaptured();
   const noTab = loadCommands({ workTab: null, ready: readyReport, captured: created });
   const result = await noTab.cmdNavigate({ url: 'https://fresh.test/' });
-  assert.deepEqual(created.updates, [], '新建分支不该再 update');
-  assert.deepEqual(created.creates, ['https://fresh.test/']);
+  // 新建分两步：先开 about:blank（拿到 tabId），挂好提交监听再 update 到目标。
+  assert.deepEqual(created.creates, ['about:blank'], '新建时先开一个空页拿 tabId');
+  assert.deepEqual(created.updates, [{ tabId: 9, url: 'https://fresh.test/' }], '真正导航只 update 一次');
   assert.equal(result.created, true);
+});
+
+test('cmdNavigate #841: 新建工作页先挂提交监听再导航（快重定向不漏听、不空等）', async () => {
+  const target = 'https://fast.test/';
+  const captured = newCaptured();
+  const cmd = loadCommands({
+    workTab: null,
+    ready: { ready: true, blank: false, empty: false, probeUnavailable: false, waitedMs: 8, polls: 1, reason: 'rendered' },
+    captured,
+  });
+  await cmd.cmdNavigate({ url: target });
+  assert.deepEqual(
+    captured.events,
+    ['create:about:blank', 'watch', `update:${target}`],
+    '顺序必须是：建空页 → 挂监听 → 才发起导航',
+  );
+  assert.deepEqual(captured.updateListening, [true], 'tabs.update 发生时监听已经挂着（快提交不会漏听）');
+  assert.deepEqual(captured.commitAtWait, [target], '就绪等待一开始就能读到这次提交');
 });
 
 test('nav-wait wiring: cmdNavigate 走 navWaitReady，不再只看 tab.status', () => {

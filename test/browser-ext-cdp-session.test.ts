@@ -98,19 +98,50 @@ test('cdp r19x: 抓包常驻时，browser_act 里的 select/wait 步骤复用同
   assert.equal(cdp.cdpIsAttached(7), false);
 });
 
-test('cdp r19x: 同一 owner 重复取用是幂等的，别的 owner 进来也不会二次 attach', async () => {
+test('cdp r19a: 同一 owner 按次计数——两条并发 input 命令重叠时，先结束的那条不许拆掉会话', async () => {
   const calls: Call[] = [];
   const cdp = loadCdp(fakeChrome(calls));
+  // 两条命令都用 'input'（点击/填写/截图都是这个 owner），重叠执行
   await cdp.cdpAcquire(9, cdp.CDP_OWNER_INPUT);
   await cdp.cdpAcquire(9, cdp.CDP_OWNER_INPUT);
-  await cdp.cdpAcquire(9, cdp.CDP_OWNER_NET);
-  assert.equal(countOf(calls, 'attach'), 1);
-  // 释放一次 input：net 还在，不 detach
+  assert.equal(countOf(calls, 'attach'), 1, '同一标签页只 attach 一次');
+
+  // 第一条命令结束：另一条 input 还在用 → 不许 detach（旧实现就是在这里把会话拆掉的）
   await cdp.cdpRelease(9, cdp.CDP_OWNER_INPUT);
-  assert.equal(countOf(calls, 'detach'), 0);
+  assert.equal(countOf(calls, 'detach'), 0, '还有一条 input 在跑，不许拆会话');
   assert.equal(cdp.cdpIsAttached(9), true);
-  await cdp.cdpRelease(9, cdp.CDP_OWNER_NET);
-  assert.equal(countOf(calls, 'detach'), 1);
+
+  // 第二条命令结束：计数归零 → 才 detach
+  await cdp.cdpRelease(9, cdp.CDP_OWNER_INPUT);
+  assert.equal(countOf(calls, 'detach'), 1, '最后一个使用者释放才 detach');
+  assert.equal(cdp.cdpIsAttached(9), false);
+});
+
+test('cdp r19a: 重叠的两个 cdpWithSession（同 owner）→ attach 一次，最后只 detach 一次', async () => {
+  const calls: Call[] = [];
+  const cdp = loadCdp(fakeChrome(calls));
+  let releaseFirst: () => void = () => {};
+  const first = cdp.cdpWithSession(7, cdp.CDP_OWNER_INPUT, async () => {
+    await new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    await cdp.cdpSend(7, 'Input.dispatchMouseEvent', { type: 'mousePressed' });
+    return 'first';
+  });
+  const second = cdp.cdpWithSession(7, cdp.CDP_OWNER_INPUT, async () => {
+    await cdp.cdpSend(7, 'Input.insertText', { text: 'x' });
+    return 'second';
+  });
+  assert.equal(await second, 'second');
+  assert.deepEqual(
+    calls.map((call) => call.op),
+    ['attach', 'send'],
+    '后开始先结束的那条 release 之后不能 detach（另一条还在用）',
+  );
+  assert.equal(cdp.cdpIsAttached(7), true);
+  releaseFirst();
+  assert.equal(await first, 'first');
+  assert.deepEqual(calls.map((call) => call.op), ['attach', 'send', 'send', 'detach'], '整段只有一次 attach 一次 detach');
 });
 
 test('cdp r19x: 页面被开发者工具占用时给可读错误（debugger_busy）', async () => {
