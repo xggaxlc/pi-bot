@@ -1,67 +1,71 @@
 import { tDynamic } from './i18n';
-import type { LucideIcon } from 'lucide-react';
 import {
-  BarChart3,
-  BookOpen,
-  Bot,
-  Brain,
-  Briefcase,
-  Code,
-  Coffee,
-  Compass,
-  Cpu,
-  Eye,
-  Layers,
-  MessageSquare,
-  PenTool,
-  Rocket,
-  Search,
-  Shield,
-  Sparkles,
-  Terminal,
-  Wrench,
-  Zap,
-} from 'lucide-react';
+  BookGlyph,
+  BotGlyph,
+  BrainGlyph,
+  BriefcaseGlyph,
+  ChartGlyph,
+  CodeGlyph,
+  CoffeeGlyph,
+  CompassGlyph,
+  CpuGlyph,
+  EyeGlyph,
+  LayersGlyph,
+  MessageGlyph,
+  PenGlyph,
+  RocketGlyph,
+  SearchGlyph,
+  ShieldGlyph,
+  SparklesGlyph,
+  TerminalGlyph,
+  WrenchGlyph,
+  ZapGlyph,
+  type BotIconComponent,
+  type BotIconProps,
+} from '../components/botIconGlyphs';
+
+export type { BotIconComponent, BotIconProps };
 
 export interface BotIconMeta {
   id: string;
   label: string;
-  icon: LucideIcon;
+  icon: BotIconComponent;
 }
 
 /**
- * 保持风格统一的 Bot 头像图标集：
- * 采用统一的 24x24 视口与标准轮廓风格，覆盖典型 Bot 的职能与个性。
+ * 建筑几何双层（Architectural Duotone）Bot 头像图标集：
+ * 全套 20 枚原生 24×24 SVG 图标全部基于 `currentColor` 着色（主描边 + 局部闭合半透面层），
+ * 可随所选 Bot 主题色与全部主题包（solid / tinted-duotone / mono-hairline 及浅/深模式）实时自适应。
  */
 export const BOT_ICONS: BotIconMeta[] = [
-  { id: 'bot', label: '智能助手', icon: Bot },
-  { id: 'code', label: '研发编程', icon: Code },
-  { id: 'terminal', label: '运维终端', icon: Terminal },
-  { id: 'brain', label: '架构思考', icon: Brain },
-  { id: 'chart', label: '产品度量', icon: BarChart3 },
-  { id: 'search', label: '资料调研', icon: Search },
-  { id: 'shield', label: '安全审查', icon: Shield },
-  { id: 'wrench', label: '工程工具', icon: Wrench },
-  { id: 'sparkles', label: '灵感创意', icon: Sparkles },
-  { id: 'message', label: '问答沟通', icon: MessageSquare },
-  { id: 'compass', label: '目标规划', icon: Compass },
-  { id: 'rocket', label: '发布部署', icon: Rocket },
-  { id: 'cpu', label: '底层系统', icon: Cpu },
-  { id: 'layers', label: '任务编排', icon: Layers },
-  { id: 'pen', label: '写作创作', icon: PenTool },
-  { id: 'book', label: '知识文档', icon: BookOpen },
-  { id: 'eye', label: '监控巡检', icon: Eye },
-  { id: 'briefcase', label: '商务管理', icon: Briefcase },
-  { id: 'zap', label: '极速执行', icon: Zap },
-  { id: 'coffee', label: '生活陪伴', icon: Coffee },
+  { id: 'bot', label: '智能助手', icon: BotGlyph },
+  { id: 'code', label: '研发编程', icon: CodeGlyph },
+  { id: 'terminal', label: '运维终端', icon: TerminalGlyph },
+  { id: 'brain', label: '架构思考', icon: BrainGlyph },
+  { id: 'chart', label: '产品度量', icon: ChartGlyph },
+  { id: 'search', label: '资料调研', icon: SearchGlyph },
+  { id: 'shield', label: '安全审查', icon: ShieldGlyph },
+  { id: 'wrench', label: '工程工具', icon: WrenchGlyph },
+  { id: 'sparkles', label: '灵感创意', icon: SparklesGlyph },
+  { id: 'message', label: '问答沟通', icon: MessageGlyph },
+  { id: 'compass', label: '目标规划', icon: CompassGlyph },
+  { id: 'rocket', label: '发布部署', icon: RocketGlyph },
+  { id: 'cpu', label: '底层系统', icon: CpuGlyph },
+  { id: 'layers', label: '任务编排', icon: LayersGlyph },
+  { id: 'pen', label: '写作创作', icon: PenGlyph },
+  { id: 'book', label: '知识文档', icon: BookGlyph },
+  { id: 'eye', label: '监控巡检', icon: EyeGlyph },
+  { id: 'briefcase', label: '商务管理', icon: BriefcaseGlyph },
+  { id: 'zap', label: '极速执行', icon: ZapGlyph },
+  { id: 'coffee', label: '生活陪伴', icon: CoffeeGlyph },
 ];
 
 export const DEFAULT_BOT_ICON = 'bot';
 
-export function getBotIcon(iconId?: string): LucideIcon {
-  if (!iconId) return Bot;
+export function getBotIcon(iconId?: string): BotIconComponent {
+  if (!iconId) return BotGlyph;
   const match = BOT_ICONS.find((item) => item.id === iconId);
-  return match ? match.icon : Bot;
+  return match ? match.icon : BotGlyph;
 }
 
 export interface BotColorMeta {

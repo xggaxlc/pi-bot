@@ -1,7 +1,8 @@
 import React from 'react';
-import { BotAvatarIcon } from './BotAvatarIcon';
-import { BOT_COLORS, BOT_ICONS, getBotColorLabel, getBotIconLabel } from '../lib/botIcons';
+import { BotAvatarIcon, duotoneSurfaceStyle } from './BotAvatarIcon';
+import { BOT_COLORS, BOT_ICONS, DEFAULT_BOT_COLOR, getBotColorLabel, getBotIconLabel } from '../lib/botIcons';
 import { useI18n } from '../lib/i18n';
+import { useThemeMode } from '../lib/theme';
 
 interface AvatarColorPickerProps {
   icon: string;
@@ -14,7 +15,8 @@ interface AvatarColorPickerProps {
 
 /**
  * 智能体头像与主题色挑选组件：
- * 统一圆角方风格（无形状差异），支持切换同风格头像图标与精选主题色。
+ * 统一圆角方风格（无形状差异），支持切换同风格双层头像图标与精选主题色，
+ * 选中态图标格子随所选主题色实时联动。
  */
 export const AvatarColorPicker: React.FC<AvatarColorPickerProps> = ({
   icon,
@@ -25,13 +27,17 @@ export const AvatarColorPicker: React.FC<AvatarColorPickerProps> = ({
   className = '',
 }) => {
   const { t } = useI18n();
+  const { isDark } = useThemeMode();
+  const activeColor = color || DEFAULT_BOT_COLOR;
+  const selectedIconStyle = duotoneSurfaceStyle(activeColor, isDark);
+
   return (
     <div
       className={`flex flex-row items-start gap-3 p-2.5 sm:p-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_60%,transparent)] ${className}`}
     >
       {/* 实时头像预览 */}
       <div className="flex flex-col items-center gap-1 flex-shrink-0 pt-0.5">
-        <BotAvatarIcon avatar={{ icon, color }} name={botName || 'Bot'} size="lg" />
+        <BotAvatarIcon avatar={{ icon, color: activeColor }} name={botName || 'Bot'} size="lg" />
         <span className="text-[10px] text-[var(--text-muted)] font-medium">{t('dialogs.avatar.preview')}</span>
       </div>
 
@@ -61,13 +67,18 @@ export const AvatarColorPicker: React.FC<AvatarColorPickerProps> = ({
                   aria-label={getBotIconLabel(item.id, item.label)}
                   aria-checked={selected}
                   role="radio"
-                  className={`w-8 h-8 sm:w-7 sm:h-7 rounded-[7px] flex items-center justify-center transition-all cursor-pointer ${
+                  style={selected ? selectedIconStyle : undefined}
+                  className={`w-8 h-8 sm:w-7 sm:h-7 rounded-[7px] flex items-center justify-center transition-all cursor-pointer border ${
                     selected
-                      ? 'bg-[var(--text-primary)] text-[var(--bg-elevated)] shadow-xs scale-105 ring-2 ring-[var(--border-strong)]'
-                      : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                      ? 'shadow-xs scale-105'
+                      : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" strokeWidth={selected ? 2.3 : 2} />
+                  <Icon
+                    className="w-4 h-4"
+                    strokeWidth={selected ? 2 : 1.8}
+                    fillOpacity={selected ? 0.18 : 0.12}
+                  />
                 </button>
               );
             })}

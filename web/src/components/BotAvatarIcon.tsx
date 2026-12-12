@@ -152,6 +152,7 @@ export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
           <IconComponent
             className={`${iconSizes} ${surface === 'solid' ? 'text-white ' : ''}flex-shrink-0`}
             strokeWidth={effectiveStrokeWidth}
+            fillOpacity={surface === 'solid' ? 0.22 : 0.12}
           />
         )}
       </div>
