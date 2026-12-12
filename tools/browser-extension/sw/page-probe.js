@@ -223,6 +223,17 @@ function pibextLocatePage(locator) {
       hitInfo = { self: hit === el, inside, described: describeNode(hit) };
     }
   }
+  // 回读值分两份：`value` 是给人看的预览（截断，免得快照/详情每行背一整段文本）；
+  // `valueFull` 是核验用的完整值——填写回读必须拿它比，否则长文本会被「预览只有 200 字符」判成没填够（#849）。
+  // 密码字段两份都不回传（敏感值不出页面）。
+  const readbackRaw =
+    el.tagName === 'INPUT' && type === 'password'
+      ? ''
+      : el.tagName === 'INPUT' || el.tagName === 'TEXTAREA'
+        ? String(el.value || '')
+        : el.isContentEditable
+          ? String(el.innerText || '')
+          : '';
   return {
     found: true,
     tag: el.tagName.toLowerCase(),
@@ -235,14 +246,9 @@ function pibextLocatePage(locator) {
     fieldMeta: fieldMetaOf(el),
     fileChooserTrigger,
     valueLength: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? String(el.value || '').length : null,
-    // 回读值（填完比对用）：密码字段与敏感值一律不回传，contenteditable 读 innerText。
-    value: el.tagName === 'INPUT' && type === 'password'
-      ? ''
-      : el.tagName === 'INPUT' || el.tagName === 'TEXTAREA'
-        ? String(el.value || '').slice(0, 200)
-        : el.isContentEditable
-          ? String(el.innerText || '').slice(0, 200)
-          : '',
+    // 预览（回执/详情用，截断）；核验用完整值见 valueFull。
+    value: readbackRaw.slice(0, 200),
+    valueFull: readbackRaw,
     rect: { left: r.left, top: r.top, width: r.width, height: r.height },
     viewport: { width: window.innerWidth, height: window.innerHeight },
     visible,
@@ -368,11 +374,14 @@ function pibextSetValuePage(arg) {
   }
   el.dispatchEvent(new Event('input', { bubbles: true }));
   el.dispatchEvent(new Event('change', { bubbles: true }));
+  const afterValue = String(el.value == null ? '' : el.value);
   return {
     found: true,
-    applied: String(el.value == null ? '' : el.value) === wanted,
+    applied: afterValue === wanted,
     before,
-    value: String(el.value == null ? '' : el.value).slice(0, 200),
+    // 与 pibextLocatePage 同一口径：value 是预览，valueFull 才是完整值。
+    value: afterValue.slice(0, 200),
+    valueFull: afterValue,
   };
 }
 

@@ -249,17 +249,14 @@ export function formatSelectResult(result: Record<string, unknown>): ToolExecuti
   };
 }
 
-export function formatChangeSummary(verb: string, result: Record<string, unknown>): ToolExecutionResult {
-  const changed = asRecord(result.changed);
-  const urlChanged = changed.urlChanged === true;
-  const textChanged = changed.textChanged === true;
-  const urlAfter = asString(changed.urlAfter);
-  const snippet = asString(result.newTextSnippet);
-  // 导航回执要带事实：等了多久、是不是新建了标签页、有没有只拿到空白页。
-  // 只说「页面已导航到 X / URL 未变」，读的人既判断不了成没成，也不知道要不要再等等。
+/**
+ * 导航事实（新建标签页 / 等了多久 / 有没有只拿到空白页）：browser_navigate 与 browser_act 共用一套措辞，
+ * 免得两条路各写一份、改一处漏一处。只印扩展真的报了的事实，没报就不加噪音。
+ */
+function navigationFacts(result: Record<string, unknown>): string[] {
   const waitedMs = typeof result.waitedMs === 'number' ? Math.round(result.waitedMs) : null;
   const tabId = typeof result.tabId === 'number' ? String(result.tabId) : '';
-  const facts = [
+  return [
     result.created === true ? `新建工作标签页${tabId ? ` tabId=${tabId}` : ''}` : '',
     waitedMs != null && waitedMs > 0 ? `等了 ${waitedMs}ms` : '',
     result.blankPage === true
@@ -268,6 +265,44 @@ export function formatChangeSummary(verb: string, result: Record<string, unknown
         ? '页面还是空的，可能还没渲染完'
         : '',
   ].filter(Boolean);
+}
+
+/**
+ * browser_navigate 的回执：目标 URL + 导航事实 + 旧 uid 作废状态。
+ * 事实必须来自扩展上报的 created/waitedMs/blankPage/emptyPage——固定文案等于把眼睛蒙上，
+ * 读的人既判断不了这次导航成没成，也不知道该不该再等等。
+ */
+export function formatNavigateResult(result: Record<string, unknown>, requestedUrl: string): ToolExecutionResult {
+  const url = asString(result.urlAfter) || requestedUrl;
+  const facts = navigationFacts(result);
+  const uidInvalidation = asString(result.uidInvalidation) === 'failed' ? 'failed' : 'ok';
+  const head = `已导航到 ${oneLine(url, 300)}${facts.length ? `（${facts.join('；')}）` : ''}`;
+  // uidInvalidation='failed'：旧 uid 没作废掉（存储写不进去），不能说「旧快照 uid 已失效」。
+  const text =
+    uidInvalidation === 'failed'
+      ? `${head}，但旧快照的 uid **没能作废**（扩展存储写入失败）：` +
+        '旧 uid 可能仍能定位到新页元素，不要复用导航前的 uid，重新取一次快照再操作。'
+      : `${head}。旧快照 uid 已失效，请重新取快照再操作。`;
+  return {
+    output: [{ type: 'text' as const, text }],
+    details: {
+      url,
+      uidInvalidation,
+      created: result.created === true,
+      waitedMs: typeof result.waitedMs === 'number' ? Math.round(result.waitedMs) : null,
+      blankPage: result.blankPage === true,
+      emptyPage: result.emptyPage === true,
+    },
+  };
+}
+
+export function formatChangeSummary(verb: string, result: Record<string, unknown>): ToolExecutionResult {
+  const changed = asRecord(result.changed);
+  const urlChanged = changed.urlChanged === true;
+  const textChanged = changed.textChanged === true;
+  const urlAfter = asString(changed.urlAfter);
+  const snippet = asString(result.newTextSnippet);
+  const facts = navigationFacts(result);
   const base =
     `${verb}。` +
     (result.scrolledIntoView === true ? '元素不在视口内，已自动滚动后操作。' : '') +
