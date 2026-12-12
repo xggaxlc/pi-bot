@@ -41,6 +41,13 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
   const evalScript =
     approval.tool === 'browser_eval' && typeof approval.args?.script === 'string' ? approval.args.script : null;
 
+  // 参数详情不再重复整段脚本：脚本已在上方完整展示，这里只留 tabId 等其余参数。
+  // 只折叠不省略挡不住撑爆——折叠的 <details> 内容仍在 DOM 里，整页高度照样被长脚本拉爆。
+  const paramsDetailArgs =
+    evalScript !== null && approval.args && typeof approval.args === 'object'
+      ? Object.fromEntries(Object.entries(approval.args).filter(([key]) => key !== 'script'))
+      : approval.args;
+
   const sourceBadge =
     approval.source?.kind === 'subagent'
       ? `${t('ws.approval.srcSubagent')}${approval.source.title ? ` · ${approval.source.title}` : ''}`
@@ -111,9 +118,10 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
         </div>
       )}
 
-      {/* 详细参数：已有命令展示时默认折叠；非命令类工具目标路径/URL全在 args 里，默认展开供核查 */}
+      {/* 详细参数：已有命令展示时默认折叠；browser_eval 脚本已单独展示、详情里也不重复脚本，默认折叠；
+          非命令类工具目标路径/URL全在 args 里，默认展开供核查 */}
       <details
-        open={!command}
+        open={!command && evalScript === null}
         className="group rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
       >
         <summary className="cursor-pointer select-none list-none flex items-center gap-1.5 px-3 py-2 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] marker:content-none [&::-webkit-details-marker]:hidden">
@@ -121,8 +129,8 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
           <span>{t('ws.approval.paramsDetail')}</span>
         </summary>
         <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-code,#191816)] text-[var(--text-code,#e7e5e4)] px-3 pb-3 overflow-x-auto text-[11.5px] font-mono select-text">
-          <pre className="whitespace-pre-wrap break-all leading-normal pt-2">
-            {JSON.stringify(approval.args, null, 2)}
+          <pre className="max-h-[40vh] overflow-auto whitespace-pre-wrap break-all leading-normal pt-2">
+            {JSON.stringify(paramsDetailArgs, null, 2)}
           </pre>
         </div>
       </details>

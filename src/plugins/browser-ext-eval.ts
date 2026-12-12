@@ -68,7 +68,7 @@ export function createBrowserExtEvalTool(services: PluginServices) {
     parameters: obj({
       script: str({
         description:
-          '要在页面里执行的 JavaScript 脚本，没有长度上限；在页面主世界运行，页面能看到脚本本身，能读页面数据、改页面、用页面身份发请求。返回值按 JSON 回传，不可序列化会说明原因；Promise 会被 await；抛错时回执带错误信息与行号。',
+          '要在页面里执行的 JavaScript 脚本，没有长度上限；在页面主世界运行，页面能看到脚本本身，能读页面数据、改页面、用页面身份发请求。返回值按 JSON 回传，不可序列化会说明原因；Promise 会被 await，但超过回执期限会被中止（eval_timeout）；抛错时回执带错误信息与行号。',
       }),
       tabId: tabIdParam,
       assetId: assetIdParam,
