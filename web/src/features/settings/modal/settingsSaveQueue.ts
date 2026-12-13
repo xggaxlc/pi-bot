@@ -77,3 +77,38 @@ export function planSettingFailure(
   }
   return { rollback: false, target, intent };
 }
+
+/**
+ * 手动保存后的重新加载闸门（#875）。
+ *
+ * `useSettingsForm.handleSave` 保存完会 `await load()` 重新读服务端快照。若此时即时保存队列
+ * （`saveChainRef`）上还有在途的 `saveSetting` 请求，快照会**早于**这些请求：典型时序是切模型 B 的
+ * 请求在途、随后手动保存限制先落盘，`load()` 读到的模型仍是旧值 A，把界面刷回 A；再有 B 的成功
+ * 响应只更新 `savedValuesRef`、不刷新界面，于是界面显示 A、服务端却是 B（issue #875）。
+ *
+ * 这里在 `reload` 之前把队列等干净：先 `await` 当前链，若等待期间用户又点了开关（链被追加新请求），
+ * 再等下一轮，最多 `maxRounds` 轮避免和持续点击形成无限等待；队列稳定后才 `reload`。若 `reload`
+ * 期间又入队了新请求，旧快照可能覆盖队列里的值，于是再等一轮重读，直到链在加载前后都不再变化。
+ *
+ * `readChain` 返回当前的串行链（每次 `saveSetting` 入队都会换一个新 Promise）；`reload` 就是 `load`。读取方
+ * 必须保证「链没变就返回同一个 Promise 引用」——生产里 `saveChainRef.current` 正是如此；这里用引用比较判断
+ * 队列在等待 / 加载期间是否又被追加了新请求。
+ */
+export async function settleSaveQueueThenReload(
+  readChain: () => Promise<void>,
+  reload: () => Promise<void>,
+  maxRounds = 3,
+): Promise<void> {
+  for (let round = 0; round < maxRounds; round += 1) {
+    const pending = readChain();
+    await pending;
+    // 等待期间又有新请求入队：等它落盘再判断，别用旧链的快照收尾。
+    if (readChain() !== pending) continue;
+    await reload();
+    // `load()` 期间用户又点了开关：这份快照可能早于新请求，再等一轮重读。
+    if (readChain() === pending) return;
+  }
+  // 持续点击导致链一直变化时的兜底：最后一轮再等一次并重读（不无限循环）。
+  await readChain();
+  await reload();
+}
