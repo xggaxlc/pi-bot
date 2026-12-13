@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronLeft, ChevronRight, Download, ExternalLink, X } from 'lucide-react';
 import { Hint } from '../../components/Tooltip';
-import { attachmentDownloadHref } from '../../lib/attachments';
+import { attachmentDownloadHref, isDirectDownloadable } from '../../lib/attachments';
 import { usePresence, usePresenceValue } from '../../lib/usePresence';
 import { cn } from '../../lib/utils';
 import { useI18n } from '../../lib/i18n';
@@ -107,11 +107,12 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
                 </a>
               </Hint>
             )}
-            {current && (
+            {/* 跨域图片的 `download` 会被浏览器忽略并改成当前页导航，只保留「原图」新标签入口。 */}
+            {current && isDirectDownloadable(displayUrl) && (
               <Hint label={t('dialogs.lightbox.downloadAria')}>
                 <a
                   href={attachmentDownloadHref(displayUrl, current.name)}
-                  download={current.name}
+                  download={current.name || ''}
                   aria-label={t('dialogs.lightbox.downloadAria')}
                   className="w-8 h-8 rounded-full flex items-center justify-center border border-white/25 bg-black/65 text-white shadow-md backdrop-blur-md hover:bg-black/85 transition-colors cursor-pointer"
                 >

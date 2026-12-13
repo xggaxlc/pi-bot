@@ -507,3 +507,24 @@ export function attachmentDownloadHref(url: string | undefined, name?: string): 
   const sep = base.includes('?') ? '&' : '?';
   return `${base}${sep}filename=${encodeURIComponent(name)}${hash}`;
 }
+
+/**
+ * 判断 `<a download>` 在这个 URL 上是否真的会下载，而不是把当前页导航走。
+ *
+ * 浏览器会忽略**跨域** http(s) 链接上的 `download` 属性，直接在当前页打开资源 —— 灯箱/弹窗的上下文
+ * 就丢了。相对路径（`/` 开头，但排除 `//host` 协议相对地址）与 `blob:` 一定可下载；绝对 http(s)
+ * 必须与当前站点同源。SSR / 无 `window` 时按 URL 形态保守判断：绝对地址一律当作跨域。
+ */
+export function isDirectDownloadable(url: string | undefined): boolean {
+  if (!url) return false;
+  if (EXECUTABLE_URL_SCHEME_RE.test(url)) return false;
+  if (url.startsWith('blob:')) return true;
+  if (url.startsWith('/') && !url.startsWith('//')) return true;
+  const origin = typeof window !== 'undefined' ? window.location?.origin : undefined;
+  if (!origin) return false;
+  try {
+    return new URL(url, origin).origin === origin;
+  } catch {
+    return false;
+  }
+}

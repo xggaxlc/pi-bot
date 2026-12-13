@@ -24,6 +24,7 @@ const {
   emptyFileError,
   extractDroppedFiles,
   hasFileDataTransfer,
+  isDirectDownloadable,
   isServerTranscodedImage,
   materializeReadableFile,
   probeFileReadable,
@@ -38,6 +39,9 @@ const { prepareAttachments } = await importWeb<typeof import('../web/src/lib/pre
 const { shrinkImage } = await importWeb<typeof import('../web/src/lib/imageShrink.js')>('lib/imageShrink');
 const { AttachmentList } = await importWeb<typeof import('../web/src/features/chat/AttachmentList.js')>(
   'features/chat/AttachmentList',
+);
+const { ImageLightbox } = await importWeb<typeof import('../web/src/features/dialogs/ImageLightbox.js')>(
+  'features/dialogs/ImageLightbox',
 );
 const {
   FilePreviewDialog,
@@ -1236,4 +1240,70 @@ test('attachmentDownloadHref：可执行 / 不可信 scheme 一律不给 href，
   assert.ok(!html.includes('javascript:alert'), `恶意 URL 还在渲染结果里：${html}`);
   assert.ok(html.includes('evil.html'), '附件本身仍要显示（只是不可点）');
   assert.ok(html.includes('/api/bots/b1/uploads/abcdef.png?filename=ok.png'), '正常附件仍要能下载');
+});
+
+// ---------------------------------------------------------------- 下载入口：同源/跨域判断
+
+// 浏览器会忽略跨域 http(s) 链接上的 `download`，直接在当前页打开；SSR（无 window）时只能按 URL 形态保守判断。
+test('isDirectDownloadable：相对路径 / blob / 同源可下载，跨域绝对地址不可下载', () => {
+  for (const url of ['/api/bots/b1/uploads/a.png', '/a.png', 'blob:http://localhost/1']) {
+    assert.equal(isDirectDownloadable(url), true, `${url} 应可下载`);
+  }
+  for (const url of [
+    'https://example.com/x.png',
+    'http://example.com/x.png',
+    '//example.com/x.png',
+    'javascript:alert(1)',
+    'data:image/png;base64,AAAA',
+    '',
+    undefined,
+  ]) {
+    assert.equal(isDirectDownloadable(url), false, `${String(url)} 不该直接下载`);
+  }
+});
+
+test('AttachmentList：缩略图下载钮带 data-attachment-download 与 ?filename=', async () => {
+  const html = await renderUi(
+    h(AttachmentList, {
+      attachments: [
+        { name: 'shot.png', kind: 'image', url: '/api/bots/b1/uploads/abc123.png', bytes: 10 },
+      ],
+    }),
+  );
+  assert.match(html, /data-attachment-download="0"/);
+  assert.match(html, /href="\/api\/bots\/b1\/uploads\/abc123\.png\?filename=shot\.png"/);
+});
+
+test('ImageLightbox：跨域图片不渲染下载钮，「原图」入口保留；同源图片仍可下载（含无 name 兜底）', async () => {
+  const crossOrigin = await renderUi(
+    h(ImageLightbox, {
+      images: [{ url: 'https://example.com/x.png', name: 'x.png' }],
+      index: 0,
+      onIndexChange: () => {},
+    }),
+  );
+  assert.match(crossOrigin, /<img[^>]*src="https:\/\/example\.com\/x\.png"/);
+  assert.ok(!crossOrigin.includes('aria-label="下载原图"'), `跨域图不该有下载钮：${crossOrigin}`);
+  assert.ok(crossOrigin.includes('href="https://example.com/x.png"'), '「原图」新标签入口应保留');
+
+  const sameOrigin = await renderUi(
+    h(ImageLightbox, {
+      images: [{ url: '/api/bots/b1/uploads/abc123.png', name: 'shot.png' }],
+      index: 0,
+      onIndexChange: () => {},
+    }),
+  );
+  assert.match(sameOrigin, /aria-label="下载原图"/);
+  assert.match(sameOrigin, /href="\/api\/bots\/b1\/uploads\/abc123\.png\?filename=shot\.png"/);
+  assert.match(sameOrigin, /download="shot\.png"/);
+
+  // name 缺失时也要保留 download 属性：空值让浏览器从 URL / Content-Disposition 推断文件名。
+  const unnamed = await renderUi(
+    h(ImageLightbox, {
+      images: [{ url: '/api/bots/b1/uploads/abc123.png' }],
+      index: 0,
+      onIndexChange: () => {},
+    }),
+  );
+  assert.match(unnamed, /\bdownload=""/, `无 name 时丢掉了 download 属性：${unnamed}`);
 });

@@ -178,9 +178,11 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
     }
   };
 
-  // 缩略图右上角的圆钮共用一个底座：黑底白图标 + backdrop-blur，移动端常显、桌面端悬浮才出现。
+  // 缩略图右上角的圆钮共用一个底座：黑底白图标 + backdrop-blur，无 hover 设备常显、桌面端悬浮才出现。
+  // 显隐按输入设备能力（`@media (hover: hover)`）而不是视口断点：≥640px 的触屏（横屏手机 / 平板）
+  // 以前会「透明但仍可点」。`after:-inset-1` 在视觉 24px 不变的前提下把命中区扩到约 32px。
   const imageActionClass =
-    'flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-white/90 border border-white/20 backdrop-blur-xs shadow-xs transition-colors cursor-pointer sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100';
+    'relative flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-white/90 border border-white/20 backdrop-blur-xs shadow-xs transition-colors cursor-pointer after:absolute after:-inset-1 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:focus-visible:opacity-100';
 
   const imageDownloadButton = (index: number, name: string, url: string) => (
     <Hint label={t('chat.attach.downloadAria', { name })}>
@@ -255,7 +257,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                     />
                   </button>
                 </Hint>
-                <span className="absolute right-1.5 top-1.5 flex items-center gap-1.5">
+                <span className="absolute right-1.5 top-1.5 flex items-center gap-2">
                   {imageDownloadButton(index, att.name, att.url!)}
                   {canDelete && imageDeleteButton(index, att.name)}
                 </span>
