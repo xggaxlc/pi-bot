@@ -13,6 +13,7 @@
  * 4. `renameBotDir` 的平台策略：非 Windows 不重试、Windows 先等 500ms 重试一次、仍失败才 409。
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -30,7 +31,7 @@ const SELF_PID = 700;
 test('isPathInside：win32 比大小写与分隔符，但按分隔符对齐（bots/x 不含 bots/x2）', () => {
   // 同一个目录的三种写法
   assert.equal(isPathInside(DIR, 'c:\\users\\TIDER\\pi-bot\\bots\\demo', 'win32'), true);
-  assert.equal(isPathInside(DIR, 'C:/Users/tider/pi-bot/bots/demo/home', 'win32'), true);
+  assert.equal(isPathInside(DIR, `${DIR.replace(/\\/g, '/')}/home`, 'win32'), true);
   assert.equal(isPathInside(`${DIR}\\`, `${DIR}\\home\\a.txt`, 'win32'), true);
   // 只差一个字符的兄弟目录不是「里面」
   assert.equal(isPathInside(DIR, 'C:\\Users\\tider\\pi-bot\\bots\\demo2', 'win32'), false);
@@ -43,6 +44,21 @@ test('isPathInside：win32 比大小写与分隔符，但按分隔符对齐（bo
   assert.equal(isPathInside('D:\\', 'C:\\Users', 'win32'), false);
 });
 
+test('isPathInside：win32 先归一化 `.` 与 `..`（目录外的写法骗不过去，P2-7）', () => {
+  // `..` 逃出去：字符串前缀看着像在 demo 里，磁盘上是兄弟目录 demo2
+  assert.equal(isPathInside(DIR, `${DIR}\\..\\demo2`, 'win32'), false);
+  assert.equal(isPathInside(DIR, `${DIR}\\..\\demo2\\home`, 'win32'), false);
+  assert.equal(isPathInside(DIR, `${DIR}\\home\\..\\..\\..`, 'win32'), false);
+  // 绕一圈回到原处：仍算在里面
+  assert.equal(isPathInside(DIR, `${DIR}\\home\\..\\home\\a.txt`, 'win32'), true);
+  // `.` 段两种写法是同一个目录（相等 → 里面）
+  assert.equal(isPathInside('C:\\a\\b\\.\\c', 'C:\\a\\b\\c', 'win32'), true);
+  assert.equal(isPathInside('C:\\a\\b\\c', 'C:\\a\\b\\.\\c', 'win32'), true);
+  // posix 侧同样先归一化；末尾分隔符不影响「相等」
+  assert.equal(isPathInside('/w/bots/x', '/w/bots/x/../x2', 'linux'), false);
+  assert.equal(isPathInside('/w/bots/x/', '/w/bots/x', 'linux'), true);
+});
+
 test('isPathInside / relativeToDir：posix 行为照旧', () => {
   assert.equal(isPathInside('/w/bots/x', '/w/bots/x/home/a.txt', 'linux'), true);
   assert.equal(isPathInside('/w/bots/x', '/w/bots/x', 'linux'), true);
@@ -50,6 +66,18 @@ test('isPathInside / relativeToDir：posix 行为照旧', () => {
   assert.equal(isPathInside('/w/bots/x', '/w/bots', 'linux'), false);
   assert.equal(relativeToDir('/w/bots/x', '/w/bots/x/home/a.txt', 'linux'), 'home/a.txt');
   assert.equal(relativeToDir(DIR, `${DIR}\\home\\a.txt`, 'win32'), 'home/a.txt');
+});
+
+test('relativeToDir：目录外的绝对路径回空串，相对路径原样给（P2-6）', () => {
+  assert.equal(relativeToDir(DIR, 'C:\\other\\secret.txt', 'win32'), '', '别的目录的文件不该进 files');
+  assert.equal(relativeToDir(DIR, 'C:\\Users\\tider\\pi-bot\\bots\\demo2\\home\\a.txt', 'win32'), '', '兄弟目录也不行');
+  assert.equal(relativeToDir(DIR, 'D:\\bots\\demo\\home\\a.txt', 'win32'), '', '盘符不同也不行');
+  // 已经是相对路径（`scan.ps1` 输出的就是这个形状）：原样给，分隔符统一成 `/`
+  assert.equal(relativeToDir(DIR, 'home\\a.txt', 'win32'), 'home/a.txt');
+  assert.equal(relativeToDir(DIR, 'home\\sub\\b.txt', 'win32'), 'home/sub/b.txt');
+  // 相对路径借 `..` 往上爬：不许可
+  assert.equal(relativeToDir(DIR, '..\\demo2\\home\\a.txt', 'win32'), '');
+  assert.equal(relativeToDir('/w/bots/x', '/other/secret.txt', 'linux'), '');
 });
 
 /** 一份形状正确、内容刁钻的 `scan.ps1` 输出：重复 pid、多种证据、祖先、系统进程、越界 pid。 */
@@ -164,6 +192,28 @@ test('buildLockers：命令行截断到 300 字符，files 最多 5 个', () => 
   assert.equal(lockers[0].commandLine!.length, 300);
   assert.equal(lockers[0].files.length, 5);
   assert.deepEqual(lockers[0].files, ['a', 'b', 'c', 'd', 'e']);
+});
+
+test('buildLockers：目录外的绝对路径不进 files（不把用户名与其它目录带给前端，P2-6）', () => {
+  const lockers = buildLockers({
+    dir: DIR,
+    selfPid: SELF_PID,
+    platform: 'win32',
+    processes: [
+      {
+        pid: 4242,
+        name: 'mcode.exe',
+        reasons: ['handle'],
+        files: [
+          'home/a.txt',
+          'C:\\other\\secret.txt',
+          'C:\\Users\\tider\\pi-bot\\bots\\demo2\\home\\z.txt',
+          '..\\escape.txt',
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(lockers[0].files, ['home/a.txt'], '只留 Bot 目录里的相对路径');
 });
 
 test('buildLockers：自己 / 祖先即使被 RM 报成 handle，也只能是 self + 不能结束', () => {
@@ -429,6 +479,85 @@ test('scan.ps1 与 scan.js 同目录（`import.meta.url` 定位，不靠 cwd）'
   assert.match(scanScriptPath(), /runtime[\\/]delete-lockers[\\/]scan\.ps1$/);
 });
 
+/**
+ * P2-5：`truncated` 只在「后面确实还有没扫的文件」时为 true。
+ *
+ * Linux 上没有 PowerShell（`AGENTS.local.md`），跑不了脚本本体，所以这里钉两件事：从 `scan.ps1` 里**读出**
+ * 那条判据的运算符（不是在本用例里重写一遍），再用几组 `(offset, count, 文件总数)` 求值；以及命中那一段里
+ * 不许再出现无条件的 `$result.truncated = $true`。P2-2 另加一条：`RmRegisterResources` 某一批抛错走了
+ * `catch { continue }` 时，列表也可能不完整，catch 里必须按同一条判据标 `truncated`。真机跑脚本仍归
+ * pi-bot-windows 的验收项。
+ */
+test('scan.ps1：单批内扫完不许报 truncated，后面还有文件才报（P2-5）', () => {
+  const source = fs.readFileSync(scanScriptPath(), 'utf8');
+  const guard = /\(\$offset \+ \$count\)\s*(-[a-z]{2})\s*\$files\.Count/.exec(source);
+  assert.ok(guard, 'scan.ps1 里必须有「这一批是不是最后一批」的判据');
+  const operator = guard![1];
+  const compare = (left: number, right: number): boolean => {
+    if (operator === '-lt') return left < right;
+    if (operator === '-le') return left <= right;
+    if (operator === '-gt') return left > right;
+    if (operator === '-ge') return left >= right;
+    throw new Error(`scan.ps1 的判据换成了本用例没覆盖的运算符：${operator}`);
+  };
+  // 文件总数 ≤ 单批（400）：第一批就扫完了 → 不许报 truncated
+  assert.equal(compare(0 + 50, 50), false);
+  assert.equal(compare(0 + 400, 400), false);
+  // 1000 个文件、第一批就命中：后面还有 600 个没扫 → true
+  assert.equal(compare(0 + 400, 1000), true);
+  assert.equal(compare(400 + 400, 1000), true);
+  // 最后一批命中：全都扫过了 → false
+  assert.equal(compare(800 + 200, 1000), false);
+  // 旧写法（命中后无条件标 true）会让小目录也显示「列表可能不全」
+  const batchLoop = source.slice(source.indexOf('$batchSize = 400'), source.indexOf('# 5.'));
+  assert.equal(
+    /^\s*\$result\.truncated\s*=\s*\$true\s*$/m.test(batchLoop),
+    false,
+    '命中一批之后不许无条件标 truncated',
+  );
+  // P2-2：这一批注册失败（catch → continue）时列表也可能不完整，catch 里也要按同一条判据标 truncated
+  const failedBatch = /\} catch \{([\s\S]*?)\n\s*continue\n/.exec(batchLoop);
+  assert.ok(failedBatch, '批次循环里必须有「注册失败 → continue」的 catch');
+  assert.match(
+    failedBatch![1],
+    /\(\$offset \+ \$count\)\s*-lt\s*\$files\.Count[^\n]*\$result\.truncated\s*=\s*\$true/,
+    '注册失败那一批也要按「后面还有没扫的文件」标 truncated（P2-2）',
+  );
+});
+
+/**
+ * 真机矩阵（PS 5.1，ACP=gb2312）：同一份内容 LF/无 BOM → 3 个 parseErrors（`MissingCatchOrFinally` 等，
+ * gb2312 解码吃掉多字节字符里 27 个换行）；LF/有 BOM → 0。即「没有 BOM 就不可依赖」。这里同时钉两件事：
+ * 头 3 字节必须是 BOM；除 BOM 外必须纯 ASCII（谁把 BOM 剥掉了，纯 ASCII 还能救一次；谁又往脚本里写中文，
+ * 第二条会先红）。
+ */
+test('scan.ps1：UTF-8 with BOM + 除 BOM 外纯 ASCII（真机无 BOM 会 parse error）', () => {
+  const raw = fs.readFileSync(scanScriptPath());
+  assert.deepEqual(
+    Array.from(raw.subarray(0, 3)),
+    [0xef, 0xbb, 0xbf],
+    'scan.ps1 头 3 字节必须是 UTF-8 BOM（EF BB BF）',
+  );
+  const text = raw.toString('utf8').replace(/^\uFEFF/, '');
+  // oxlint-disable-next-line eslint/no-control-regex -- 要检测的正是非 ASCII 字节
+  assert.match(text, /^[\x00-\x7F]*$/, 'scan.ps1 除 BOM 外必须纯 ASCII');
+});
+
+test('scan.ps1：不许用 `@()` 包 List[object] / ValueCollection / HashSet（真机上必抛 ArgumentException）', () => {
+  const source = fs.readFileSync(scanScriptPath(), 'utf8');
+  // 真机已证明「`@()` 包 List[object]」必抛；同一形状的 ValueCollection / HashSet 也别再踩
+  for (const shape of ['@($processes)', '@($processTable.Values)', '@($matchPids)']) {
+    assert.equal(
+      source.includes(shape),
+      false,
+      `\`${shape}\` 在真机 PowerShell 5.1 与 pwsh 7.6 上都抛 ArgumentException（报错行号指向这一行）`,
+    );
+  }
+  assert.ok(source.includes('$processes.ToArray()'), '必须用 `$processes.ToArray()`');
+  // 给 C# 传 string[] 是另一回事：`@('单个字符串')` 是 string[]，保留
+  assert.ok(source.includes('FindLockers(@($Dir))'), 'FindLockers 的 string[] 入参继续用 @()');
+});
+
 test('WarmSessionPool.sessionsUnderDir：只认 cwd 真的在这个目录里的会话（bots/x 不含 bots/x2）', async () => {
   const { WarmSessionPool } = await import('../src/runtime/acp/process-pool.js');
   const pool = new WarmSessionPool(60_000, 8, () => 0);
@@ -463,4 +592,26 @@ test('scanBotDirLockers：报告 ok:false 时不当 500，只回 supported:false
   assert.equal(scan.supported, false);
   assert.equal(scan.error, '枚举占用进程失败（服务端日志里有原文）');
   assert.deepEqual(scan.lockers, []);
+});
+
+test('scanBotDirLockers：枚举脚本直接抛错 → supported:false + 人话，异常原文不外泄（P2-4）', async () => {
+  const scan = await scanBotDirLockers(DIR, {
+    platform: 'win32',
+    runPowerShellScan: async () => {
+      throw new Error('boom-scan');
+    },
+    getPlatformSessionLockers: async () => [{ pid: 8888, cwd: `${DIR}\\home`, agentId: 'mcode', sessionId: 's-1' }],
+    selfPid: SELF_PID,
+    now: () => 7,
+  });
+  assert.equal(scan.supported, false);
+  assert.match(scan.error ?? '', /枚举占用进程失败/);
+  assert.equal((scan.error ?? '').includes('boom-scan'), false, '异常原文只进服务端日志');
+  assert.deepEqual(
+    scan.lockers.map((locker) => [locker.pid, locker.kind, locker.reason]),
+    [[8888, 'platform', 'cwd']],
+    '系统层枚举挂了，平台自己的 ACP 会话仍要列出来',
+  );
+  assert.equal(scan.truncated, false);
+  assert.equal(scan.scannedAt, 7);
 });

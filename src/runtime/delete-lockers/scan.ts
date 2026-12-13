@@ -354,6 +354,23 @@ async function safePlatformSessions(
 }
 
 /**
+ * 跑枚举脚本，**任何抛错都翻成一句人话**（P2-4）。
+ *
+ * `runPowerShellScan` 的默认实现自己已经把「找不到 PowerShell / 超时 / JSON 解析失败」收成 `ok:false`，
+ * 但注入点（`deps`）与将来的实现都可能直接抛：一抛，`GET /dir-lockers` 与 `DELETE` 就变成 500 +
+ * `{"error":"<原文>"}`，既违反规格 §2.2（枚举不了也是 200 + `supported:false`），也把可能带绝对路径的
+ * 异常原文交给了前端（§3.3）。原文只进日志。
+ */
+async function safePowerShellScan(deps: ScanDeps, dir: string): Promise<PowerShellScanOutcome> {
+  try {
+    return await deps.runPowerShellScan({ dir, selfPid: deps.selfPid, timeoutMs: SCAN_TIMEOUT_MS });
+  } catch (error) {
+    log.warn(`枚举 Bot 目录占用进程抛错：${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+    return { ok: false, error: '枚举占用进程失败（服务端日志里有原文）' };
+  }
+}
+
+/**
  * 扫一次（规格 §2.2 / §3）。
  *
  * 非 Windows 只回 `supported:false`，**不列**平台会话：规格 §8 明确本次不做 POSIX 的枚举/结束。Windows 上
@@ -366,7 +383,7 @@ export async function scanBotDirLockers(dir: string, deps: ScanDeps): Promise<Bo
     return { supported: false, lockers: [], truncated: false, error: DIR_LOCKERS_UNSUPPORTED_MESSAGE, scannedAt };
   }
   const platformSessions = await safePlatformSessions(deps, dir);
-  const run = await deps.runPowerShellScan({ dir, selfPid: deps.selfPid, timeoutMs: SCAN_TIMEOUT_MS });
+  const run = await safePowerShellScan(deps, dir);
   if (!run.ok || !run.report) {
     return {
       supported: false,

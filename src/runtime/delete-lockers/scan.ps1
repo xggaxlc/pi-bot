@@ -1,36 +1,46 @@
-<#
+﻿<#
 .SYNOPSIS
-  枚举「谁占着这个目录」，把结果写成一份 JSON 文件供 pi-bot 读取。
+  Enumerate who holds this directory and write the result to a JSON file for pi-bot to read.
 
 .DESCRIPTION
-  规格见仓库 `scratch/win-bot-delete-lockers-spec.md` §3.1。三件事：
+  Spec: `scratch/win-bot-delete-lockers-spec.md` section 3.1. Three things:
 
-  1. **文件句柄**：内联 C# P/Invoke `rstrtmgr.dll`（Restart Manager）注册 Bot 目录里的文件，问出占用它们的
-     pid。文件枚举按「顶层文件 → home/memory/skills/uploads 一层 → 其余目录递归」排，跳过 node_modules /
-     .git / .venv / __pycache__，总数上限 `-MaxFiles`；注册分批（400 个一批），**某一批命中就停止后续批次**
-     并把 `truncated` 标 true（还有没扫的文件）。
-  2. **命令行**：`Win32_Process.CommandLine` 里出现这个目录的进程 —— 终端 `cd` 进去再跑东西就是这个形状。
-     没有文件句柄，只能算「可能」。
-  3. **祖先链**：从 `-SelfPid` 往上爬，脚本自己算好 `ancestors`（含自己），Node 侧据此保证「永不结束
-     pi-bot 自己或它的祖先进程」。
+  1. **File handles**: inline C# P/Invoke on `rstrtmgr.dll` (Restart Manager) registers the files under the Bot
+     directory and asks which pid holds them. File enumeration goes "top-level files -> one level of
+     home/memory/skills/uploads -> recursive over the rest", skipping node_modules / .git / .venv / __pycache__,
+     capped at `-MaxFiles` in total. Registration goes in batches (400 per batch) and **a batch that hits stops
+     the later batches** - but `truncated` is only set to true when "files are really left unscanned" (i.e. this
+     batch is not the last one): when the file count does not exceed one batch, that first batch already scanned
+     everything, and reporting true would be a false alarm.
+  2. **Command line**: processes whose `Win32_Process.CommandLine` contains this directory - a terminal that did
+     `cd` into it and then ran something has this shape. There is no file handle, so this only counts as "maybe".
+  3. **Ancestor chain**: walk up from `-SelfPid`; the script computes `ancestors` itself (including itself), and
+     the Node side uses it to guarantee "never end pi-bot itself or any of its ancestors".
 
-  任何异常都写成 `{ "ok": false, "error": "..." }` 并 **exit 0**：调用方只看 JSON，不看退出码，也不看
-  stdout/stderr（PowerShell 的异常行里有绝对路径，不该回给前端）。
+  Any exception is written as `{ "ok": false, "error": "..." }` and the script **exits 0**: the caller only reads
+  the JSON, never the exit code, and never stdout/stderr (PowerShell exception lines carry absolute paths, which
+  must not be handed to the front end).
+
+  This file must stay **pure ASCII** and be saved as **UTF-8 with BOM**. Windows PowerShell 5.1 decodes a BOM-less
+  script with the ANSI code page, which eats the LF bytes inside multi-byte characters and turns the whole script
+  into a parse error; pure ASCII keeps it safe even if a tool later strips the BOM. `test/delete-lockers.test.ts`
+  pins both.
 
 .PARAMETER Dir
-  Bot 目录的绝对路径。
+  Absolute path of the Bot directory.
 
 .PARAMETER OutFile
-  结果 JSON 的路径（UTF-8 无 BOM，`ConvertTo-Json -Compress`）。
+  Path of the result JSON (UTF-8 without BOM, `ConvertTo-Json -Compress`).
 
 .PARAMETER SelfPid
-  pi-bot 服务自己的 pid（算祖先链的起点）。
+  pid of the pi-bot service itself (the start of the ancestor chain).
 
 .PARAMETER MaxFiles
-  参与 Restart Manager 注册的文件数上限。
+  Upper bound on the number of files registered with Restart Manager.
 
 .PARAMETER TimeBudgetMs
-  脚本内部的总时长护栏：到点就用已经扫到的结果收工，并把 `truncated` 标 true。调用方另有 15s 硬超时。
+  In-script total time guard: when it fires, wrap up with what has been scanned so far and set `truncated` to
+  true. The caller has its own hard timeout of 15s.
 #>
 [CmdletBinding()]
 param(
@@ -62,7 +72,8 @@ function Write-Result {
     $json = $Payload | ConvertTo-Json -Depth 6 -Compress
     [System.IO.File]::WriteAllText($OutFile, $json, $utf8)
   } catch {
-    # 连结果都写不出去时，调用方看到的是「脚本没有写出结果」，这里再抛也没人接。
+    # When even the result cannot be written, the caller just sees "the script wrote no result";
+    # throwing here has no receiver.
   }
 }
 
@@ -125,7 +136,8 @@ public static class PiBotRestartManager
     private static extern int RmEndSession(uint pSessionHandle);
 
     /// <summary>
-    /// 返回 "pid|appName" 形式的命中项。Rm 调用失败时抛异常，由 PowerShell 决定是跳过这一批还是整份作废。
+    /// Returns the hits as "pid|appName". When an Rm call fails it throws, and PowerShell decides whether to
+    /// skip this batch or drop the whole run.
     /// </summary>
     public static string[] FindLockers(string[] files)
     {
@@ -179,7 +191,7 @@ public static class PiBotRestartManager
 
 try {
   $Dir = [System.IO.Path]::GetFullPath($Dir)
-  if (-not [System.IO.Directory]::Exists($Dir)) { throw "Bot 目录不存在：$Dir" }
+  if (-not [System.IO.Directory]::Exists($Dir)) { throw "Bot directory does not exist: $Dir" }
 
   if (-not ('PiBotRestartManager' -as [type])) {
     Add-Type -TypeDefinition $restartManagerSource -Language CSharp -ErrorAction Stop
@@ -200,12 +212,13 @@ try {
     $files.Add($file)
   }
 
-  # 1. 顶层文件：最可能是 bot.yaml / SOUL.md 这类「一打开就锁住整个目录」的东西。
+  # 1. Top-level files: most likely things like bot.yaml / SOUL.md that lock the whole directory just by
+  #    being open.
   foreach ($item in @(Get-ChildItem -LiteralPath $Dir -File -Force -ErrorAction SilentlyContinue)) {
     Add-ScanFile $item.FullName
   }
 
-  # 2. 工作目录里的第一层文件（home / memory / skills / uploads）。
+  # 2. The first level of files inside the working dirs (home / memory / skills / uploads).
   foreach ($name in $priorityDirs) {
     $sub = Join-Path $Dir $name
     if (-not [System.IO.Directory]::Exists($sub)) { continue }
@@ -214,7 +227,7 @@ try {
     }
   }
 
-  # 3. 其余的递归扫（BFS，跳过依赖/缓存目录），总时长护栏用一半预算。
+  # 3. Recursively walk the rest (BFS, skipping dependency/cache dirs); the walk gets half of the time budget.
   $queue = New-Object System.Collections.Generic.Queue[string]
   foreach ($item in @(Get-ChildItem -LiteralPath $Dir -Directory -Force -ErrorAction SilentlyContinue)) {
     if ($skipNames -contains $item.Name) { continue }
@@ -237,8 +250,9 @@ try {
   }
   if ($script:overflowed) { $result.truncated = $true }
 
-  # 目录本身也注册一次：有的程序占的是目录句柄。RmRegisterResources 对目录可能直接报错，忽略即可
-  #（这里单独一个短命 session，失败不会污染后面按文件注册的那一批）。
+  # The directory itself is registered too: some programs hold a handle on the directory instead of a file.
+  # RmRegisterResources may fail on a directory outright, which is fine: this is a short-lived session of its
+  # own, so a failure here cannot pollute the per-file batch that follows.
   try {
     $dirHits = @([PiBotRestartManager]::FindLockers(@($Dir)))
   } catch {
@@ -261,7 +275,9 @@ try {
 
   foreach ($hit in $dirHits) { Add-Hit $hit }
 
-  # 4. 分批注册（每批 400），某一批命中就停：后面的批次没扫，truncated 必须为 true。
+  # 4. Register in batches (400 each), stop at the first batch that hits. truncated is only true when "files
+  #    are really left unscanned": when the last batch hits, the whole directory was scanned, so a small
+  #    directory (file count <= one batch) must not be reported as "the list may be incomplete".
   $batchSize = 400
   for ($offset = 0; $offset -lt $files.Count; $offset += $batchSize) {
     if ($stopwatch.ElapsedMilliseconds -gt $TimeBudgetMs) { $result.truncated = $true; break }
@@ -272,17 +288,20 @@ try {
     try {
       $hits = @([PiBotRestartManager]::FindLockers($slice))
     } catch {
-      # 这一批注册失败（权限、路径消失）：跳过，继续扫下一批；不把异常原文交给调用方。
+      # This batch failed to register (permissions, path vanished): the list can be incomplete here too, so
+      # apply the same "are files really left unscanned" rule as the hit branch and keep scanning. The raw
+      # exception never reaches the caller.
+      if (($offset + $count) -lt $files.Count) { $result.truncated = $true }
       continue
     }
     if ($hits.Count -eq 0) { continue }
     foreach ($hit in $hits) { Add-Hit $hit }
     $hitBatchFiles.AddRange($slice)
-    $result.truncated = $true
+    if (($offset + $count) -lt $files.Count) { $result.truncated = $true }
     break
   }
 
-  # 5. 命中之后逐个文件定位一次，让界面能说清「占用了 home/a.txt」。有预算和条数上限。
+  # 5. After a hit, locate each file once so the UI can say "holding home/a.txt". Bounded by time and count.
   $attributed = @{}
   if ($hitPids.Count -gt 0 -and $hitBatchFiles.Count -gt 0) {
     $refineLimit = [Math]::Min($hitBatchFiles.Count, 80)
@@ -306,8 +325,9 @@ try {
     }
   }
 
-  # 6. 一次取全进程快照：祖先链、命令行匹配、以及最后组装都从这份表里读。
-  # 每个 pid 单独查一次 CIM 会把这 15s 预算吃光（一次查询 ~100ms × 祖先/命中/匹配几十个 pid）。
+  # 6. One full process snapshot: the ancestor chain, the command-line match and the final assembly all read
+  # from this single table. Querying CIM once per pid would eat the whole 15s budget (~100ms per query times
+  # dozens of ancestor/hit/matched pids).
   $processTable = @{}
   try {
     foreach ($process in @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue)) {
@@ -318,7 +338,7 @@ try {
     $processTable = @{}
   }
 
-  # 6a. 祖先链（含自己）：从 SelfPid 往上，最多 64 层。
+  # 6a. Ancestor chain (including itself): walk up from SelfPid, at most 64 levels.
   $ancestors = New-Object System.Collections.Generic.List[int]
   $cursor = $SelfPid
   $guard = 0
@@ -332,12 +352,16 @@ try {
     $cursor = $parent
     $guard++
   }
-  $result.ancestors = @($ancestors)
+  # List[int].ToArray(): `@($ancestors)` is the shape that throws ArgumentException on a real Windows box for
+  # List[object] and is not worth trusting here either.
+  $result.ancestors = $ancestors.ToArray()
 
-  # 7. 命令行里出现这个目录的进程（弱证据）。
+  # 7. Processes whose command line mentions this directory (weak evidence).
+  # No `@()` around `$processTable.Values`: a Dictionary.ValueCollection wrapped in `@()` hits the same
+  # ArgumentException shape as List[object] on a real Windows box, and `foreach` enumerates it as-is.
   $matchPids = New-Object 'System.Collections.Generic.HashSet[int]'
   foreach ($hitPid in $hitPids.Keys) { [void]$matchPids.Add([int]$hitPid) }
-  foreach ($process in @($processTable.Values)) {
+  foreach ($process in $processTable.Values) {
     if ($null -eq $process -or $null -eq $process.CommandLine) { continue }
     if ($process.CommandLine.IndexOf($Dir, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
     $candidatePid = [int]$process.ProcessId
@@ -345,9 +369,10 @@ try {
     [void]$matchPids.Add($candidatePid)
   }
 
-  # 8. 组装：pid / 名字 / 命令行 / 时间 / 证据 / 命中的文件（相对 Bot 目录）。
+  # 8. Assemble: pid / name / command line / time / reasons / hit files (relative to the Bot directory).
   $processes = New-Object System.Collections.Generic.List[object]
-  foreach ($pidValue in @($matchPids)) {
+  # Same here: a HashSet[int] enumerates directly in `foreach`; adding `@()` back is the crashing shape.
+  foreach ($pidValue in $matchPids) {
     if ($pidValue -eq $PID) { continue }
     $info = $processTable[$pidValue]
 
@@ -375,6 +400,7 @@ try {
     }
     if (-not $name -and $hitPids.ContainsKey($pidValue)) { $name = $hitPids[$pidValue] }
 
+    # $fileList is a plain object[] (built with @() + +=), so it is already an array; no @() wrapper needed.
     $fileList = @()
     if ($attributed.ContainsKey($pidValue)) {
       foreach ($file in $attributed[$pidValue]) {
@@ -394,13 +420,13 @@ try {
       exePath     = $exePath
       commandLine = $commandLine
       startedAt   = $startedAt
-      reasons     = @($reasons)
-      files       = @($fileList)
+      reasons     = $reasons.ToArray()
+      files       = $fileList
     })
   }
 
   $result.ok = $true
-  $result.processes = @($processes)
+  $result.processes = $processes.ToArray()
   Write-Result $result
   exit 0
 } catch {

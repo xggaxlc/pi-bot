@@ -208,6 +208,56 @@ test('GET /api/bots/:id/dir-lockers：404 / 200（win32 列表）/ 200（非 Win
   assert.equal(unsupportedBody.error, '只有 Windows 支持枚举占用进程');
 });
 
+test('GET/DELETE：枚举脚本直接抛错 → 不 500、不回异常原文，平台会话仍列出来（P2-4）', async (t) => {
+  const bot = createBot('Dir Scan Throws');
+  const dir = botDir(bot.id);
+  useDeps(t, {
+    platform: 'win32',
+    sleep: async () => {},
+    runPowerShellScan: async () => {
+      throw new Error('boom-scan');
+    },
+    getPlatformSessionLockers: async () => [{ pid: 8888, cwd: `${dir}/home`, agentId: 'mcode', sessionId: 's-1' }],
+  });
+
+  const res = await app.request(`http://localhost/api/bots/${bot.id}/dir-lockers`);
+  assert.equal(res.status, 200, '枚举失败是「这个环境看不到」，不是 HTTP 错误');
+  const scan = (await res.json()) as {
+    supported: boolean;
+    lockers: Array<{ pid: number; kind: string; reason: string }>;
+    truncated: boolean;
+    error: string;
+  };
+  assert.equal(scan.supported, false);
+  assert.equal(scan.truncated, false);
+  assert.deepEqual(
+    scan.lockers.map((locker) => [locker.pid, locker.kind, locker.reason]),
+    [[8888, 'platform', 'cwd']],
+    '系统层枚举挂了，平台自己记着的 ACP 会话仍要列出来',
+  );
+  assert.match(scan.error, /枚举占用进程失败/);
+  assert.equal(JSON.stringify(scan).includes('boom-scan'), false, '异常原文只进服务端日志');
+
+  // 同一条注入走 DELETE：rename EPERM → 409，`scanError` 也必须是同一句人话。
+  useDeleteBot(t, (botId) => {
+    throw permissionError(botId);
+  });
+  const del = await app.request(`http://localhost/api/bots/${bot.id}`, { method: 'DELETE' });
+  assert.equal(del.status, 409);
+  const body = (await del.json()) as {
+    code: string;
+    error: string;
+    lockers: Array<{ pid: number }>;
+    scanError?: string;
+  };
+  assert.equal(body.code, 'bot_dir_locked');
+  assert.match(body.error, /1 个进程占用/);
+  assert.deepEqual(body.lockers.map((locker) => locker.pid), [8888]);
+  assert.match(body.scanError ?? '', /枚举占用进程失败/);
+  assert.equal(JSON.stringify(body).includes('boom-scan'), false, '409 里也不许出现异常原文');
+  assert.equal(platform.store.getBot(bot.id)?.id, bot.id, '被占用时 Bot 必须还在原处');
+});
+
 test('POST /api/bots/:id/dir-lockers/kill：404 / 400 invalid_pids / 400 unsupported / 200', async (t) => {
   const bot = createBot('Dir Lockers Kill');
   const url = `http://localhost/api/bots/${bot.id}/dir-lockers/kill`;

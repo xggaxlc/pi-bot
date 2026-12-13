@@ -15,6 +15,9 @@
  * 列表。那条不是「失败」而是「还差用户点一下」：这里把它翻成 {@link BotDirLockedError}，界面切成「被占用」
  * 视图；结束进程（{@link killBotDirLockers}）之后由 {@link killLockersThenDelete} **自动重试同一次删除**。
  * 判定谁能结束（`canKill`）是服务端的事，这里只照着画、照着发请求。
+ *
+ * 列表本身可能不全：服务端扫描有上限 / 超时，超过就把 `truncated` 标 true（409 body 里带上来）。前端不重新扫，
+ * 只把这句话交给界面说清楚 —— 「没列出来」不等于「没占用」。
  */
 import { api } from './api';
 import { t, type MessageKey } from './i18n';
@@ -116,13 +119,22 @@ export class BotDirLockedError extends Error {
   readonly scanError?: string;
   /** 服务端原始的 rename 报错（`EPERM: operation not permitted…`），排查用，界面上不主动展示。 */
   readonly detail?: string;
+  /**
+   * 这一份列表是否被截断（目录里文件太多 / 扫描超时，服务端只扫了一部分）：
+   * `true` = 列表可能不全，没列出来的进程也可能占着目录。缺省 `false`（服务端没给这个字段时按「完整」看）。
+   */
+  readonly truncated: boolean;
 
-  constructor(message: string, init: { lockers?: BotDirLocker[]; scanError?: string; detail?: string } = {}) {
+  constructor(
+    message: string,
+    init: { lockers?: BotDirLocker[]; scanError?: string; detail?: string; truncated?: boolean } = {},
+  ) {
     super(message);
     this.name = 'BotDirLockedError';
     this.lockers = init.lockers ?? [];
     this.scanError = init.scanError;
     this.detail = init.detail;
+    this.truncated = init.truncated === true;
   }
 }
 
@@ -141,13 +153,20 @@ export function isBotDirLockedError(error: unknown): error is BotDirLockedError 
 /** `api()` 抛出来的那个 409 → {@link BotDirLockedError}（只在这个文件里用：形状解析只有一处）。 */
 function botDirLockedErrorFrom(error: unknown): BotDirLockedError {
   const source = (error ?? {}) as { message?: unknown; body?: unknown };
-  const body = (source.body ?? {}) as { lockers?: unknown; scanError?: unknown; detail?: unknown };
+  const body = (source.body ?? {}) as {
+    lockers?: unknown;
+    scanError?: unknown;
+    detail?: unknown;
+    truncated?: unknown;
+  };
   const message =
     typeof source.message === 'string' && source.message ? source.message : t('dialogs.botData.deleteFailed');
   return new BotDirLockedError(message, {
     lockers: Array.isArray(body.lockers) ? (body.lockers as BotDirLocker[]) : [],
     scanError: typeof body.scanError === 'string' && body.scanError ? body.scanError : undefined,
     detail: typeof body.detail === 'string' && body.detail ? body.detail : undefined,
+    // 认 `true` 一个字面量：服务端发布尔；旧服务端 / 别的 body 没这个字段时按「完整」看。
+    truncated: body.truncated === true,
   });
 }
 

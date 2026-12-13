@@ -85,6 +85,9 @@ const apiClient = await importWeb<{
   };
 }>('lib/api/client');
 
+/** 切界面语言：`DeleteBotView` 里的说明都走 `useI18n()`，断言「英文界面不出中文」只能真的换一次语言。 */
+const i18n = await importWeb<{ setLocalePreference: (pref: string) => void }>('lib/i18n');
+
 const BOT = { id: 'bot-dj7z', name: '豆见' };
 const noop = () => {};
 const asyncNoop = async () => {};
@@ -681,6 +684,60 @@ test('被占用视图：扫不到进程也要说清楚，并给「重试删除�
   assert.ok(html.includes('data-testid="bot-delete-purge-warning"'), '勾着就还显示危险说明');
 });
 
+/**
+ * 唯一一种「全都不能结束」的列表：只有 pi-bot 服务自身（`kind:'self'` 且 `canKill:false`）。
+ * 旧实现里这里是一行也勾不了、结束按钮永远 disabled、也没有别的入口 —— 用户只能取消，等于死路。
+ */
+const ONLY_SELF: LockerFixture[] = [{ pid: 1, name: 'pi-bot', kind: 'self', reason: 'cwd', files: [], canKill: false }];
+
+test('被占用视图：一条能结束的都没有 → 底部换成「重试删除」，不是永远灰着的结束按钮', async () => {
+  // 默认勾选仍然从纯函数来（这里即使有坑也应当是全不勾）。
+  const html = await renderLocked({ lockers: ONLY_SELF, selectedPids: data.defaultSelectedPids(ONLY_SELF) });
+
+  assert.ok(html.includes('data-testid="bot-delete-lockers"'), '仍然是锁视图（不是「删掉了」）');
+  assert.ok(!html.includes('data-testid="bot-delete-scan-empty"'), '列表非空就不说「扫不到人」');
+  assert.ok(html.includes('data-testid="bot-delete-locker-1"'), '那一行照旧画出来');
+  assert.ok(lockerRow(html, 1).includes('无法结束：会中断 pi-bot 本身'), '行内那句解释保留');
+  assert.match(/<input[^>]*>/.exec(lockerRow(html, 1))?.[0] ?? '', /\bdisabled=""/, '自身行不许勾');
+
+  assert.ok(
+    !html.includes('data-testid="bot-delete-kill"'),
+    '一条能结束的都没有就不摆结束按钮（用户永远勾不了任何行，它只会永远灰着）',
+  );
+  const retry = buttonTag(html, 'bot-delete-retry');
+  assert.doesNotMatch(retry, /\bdisabled=""/, '「重试删除」必须能点，否则还是死路');
+  assert.ok(retry.includes('data-purge-intent="0"'), '重试的是原来那次删除（勾选由用户原来选的）');
+  assert.ok(html.includes('重试删除'), '按钮文案复用现有那一句');
+  assert.ok(!html.includes('先勾选要结束的进程'), '不再给一个永远点不动的引导语');
+
+  // 勾着「连对话一起删」时同样如此，而且重试那一次要带上同一份勾选。
+  const purging = await renderLocked({ lockers: ONLY_SELF, purgeConversations: true });
+  assert.ok(buttonTag(purging, 'bot-delete-retry').includes('data-purge-intent="1"'), '重试删除带的是用户原来那份勾选');
+  assert.ok(!purging.includes('data-testid="bot-delete-kill"'), '勾了「连对话一起删」也不是结束按钮');
+  assert.match(purgeInputTag(purging), /\bchecked=""/, '锁视图保留用户的勾选');
+  assert.match(purgeInputTag(purging), /\bdisabled=""/, '但不能改');
+});
+
+test('被占用视图：还有能结束的进程（平台 + 外部程序）→ 仍是「结束选中的 N 个进程」', async () => {
+  const killableOnly = LOCKERS.filter((locker) => data.lockerKillable(locker));
+  assert.deepEqual(
+    killableOnly.map((locker) => locker.kind),
+    ['platform', 'external'],
+    'fixture 里能结束的正好是平台进程与外部程序两行',
+  );
+
+  const html = await renderLocked({ lockers: killableOnly, selectedPids: [4242] });
+  assert.ok(html.includes('data-testid="bot-delete-kill"'), '有能勾的行就是结束按钮');
+  assert.ok(!html.includes('data-testid="bot-delete-retry"'), '不许偷偷换成「重试删除」（那会绕过结束进程）');
+  assert.ok(buttonTag(html, 'bot-delete-kill').includes('data-purge-intent="0"'), '带着这次删除的勾选意图');
+  assert.ok(html.includes('结束选中的 1 个进程并继续删除'));
+
+  // 混着一行不能结束的（explorer / self）也照旧是结束按钮：能勾的行存在就够了。
+  const mixed = await renderLocked({ lockers: LOCKERS });
+  assert.ok(mixed.includes('data-testid="bot-delete-kill"'));
+  assert.ok(!mixed.includes('data-testid="bot-delete-retry"'));
+});
+
 test('被占用视图：结束中按钮 loading、取消禁用、文案不跳', async () => {
   const html = await renderLocked({ lockers: LOCKERS, selectedPids: [5151], phase: 'killing' });
 
@@ -708,6 +765,96 @@ test('被占用视图：逐项失败原因与「列表已更新」都说得出�
   assert.ok(request.includes('data-testid="bot-delete-kill-error"'));
   assert.ok(request.includes('只有 Windows 支持结束占用进程'), '请求本身失败时显示服务端那句话');
   assert.ok(!request.includes('data-testid="bot-delete-lockers-refreshed"'), '没重试过就不说「列表已更新」');
+});
+
+test('被占用视图：列表被截断时说一句「可能不完整」，没截断就一个字都不多说', async () => {
+  const truncated = await renderLocked({ lockers: LOCKERS, truncated: true });
+  assert.ok(truncated.includes('data-testid="bot-delete-lockers-truncated"'), '截断提示要有自己的容器');
+  assert.ok(
+    truncated.includes('目录里文件太多，列表可能不完整；没列出来的进程也可能占着目录。'),
+    `文案要说清「没列出来的也可能佔着」：${truncated.slice(0, 400)}`,
+  );
+  assert.ok(truncated.includes('data-testid="bot-delete-lockers"'), '列表照旧照画');
+
+  // 不传 / 显式 false：不出现（默认态就是完整列表，不多吓一句）。
+  for (const override of [{}, { truncated: false }]) {
+    const normal = await renderLocked({ lockers: LOCKERS, ...override });
+    assert.ok(!normal.includes('data-testid="bot-delete-lockers-truncated"'), '没截断就不出现截断提示');
+    assert.ok(!normal.includes('列表可能不完整'), '文案也不许出现');
+  }
+
+  // 空列表 + truncated：已经有「没能确定是谁」那句，不叠两遍。
+  const empty = await renderLocked({ lockers: [], truncated: true });
+  assert.ok(empty.includes('data-testid="bot-delete-scan-empty"'));
+  assert.ok(!empty.includes('data-testid="bot-delete-lockers-truncated"'), '空列表不叠截断提示');
+});
+
+/**
+ * 服务端的 `locker.note` 是**中文字面量**（给工具 / 日志看）：平台进程那句「pi-bot 的 ACP 进程」、弱证据那句
+ * 「命令行里出现了这个目录」。直接渲染它，英文 / 繁体界面就会漏出中文 —— 所以视图一个字都不读 `note`：
+ * 平台行改用 `dialogs.botData.lockerPlatformNote`，`command-line` 的行已经由行内原因说了一遍，不叠第二句。
+ *
+ * 断言用哨兵 note 而不是「pi-bot 的 ACP 进程」：后者和 zh-Hans 译文一模一样，写错了也看不出来。
+ */
+test('被占用视图：平台行的说明走 i18n，服务端 note 原文不进 UI，命令行行不叠第二句', async () => {
+  const PLATFORM_SERVER_NOTE = 'SERVER-NOTE-PLATFORM-不该进UI';
+  const CMDLINE_SERVER_NOTE = 'SERVER-NOTE-CMDLINE-不该进UI';
+  const lockers: LockerFixture[] = [
+    {
+      pid: 4242,
+      name: 'mcode.exe',
+      kind: 'platform',
+      reason: 'cwd',
+      files: [],
+      canKill: true,
+      note: PLATFORM_SERVER_NOTE,
+    },
+    {
+      pid: 6262,
+      name: 'explorer.exe',
+      kind: 'possible',
+      reason: 'command-line',
+      files: [],
+      canKill: false,
+      note: CMDLINE_SERVER_NOTE,
+    },
+  ];
+
+  const zh = await renderLocked({ lockers });
+  const platformRow = lockerRow(zh, 4242);
+  assert.ok(platformRow.includes('data-testid="bot-delete-locker-note-4242"'), '平台行要有自己那句说明');
+  assert.ok(platformRow.includes('pi-bot 的 ACP 进程'), `平台行说的是本地化文案：${platformRow}`);
+  assert.ok(!zh.includes('SERVER-NOTE-PLATFORM'), '服务端 note 原文一个字都不许进界面');
+
+  const cmdlineRow = lockerRow(zh, 6262);
+  assert.ok(!cmdlineRow.includes('data-testid="bot-delete-locker-note-6262"'), '命令行行不额外加 note');
+  assert.equal((cmdlineRow.match(/命令行里出现了这个目录/g) ?? []).length, 1, '那句话说一遍就够');
+  assert.ok(!zh.includes('SERVER-NOTE-CMDLINE'), '命令行行的服务端 note 同样不进界面');
+
+  // 同一份列表、英文界面：平台行说英文，而且整行里一个汉字都没有（note 漏进来就会在这里红）。
+  try {
+    i18n.setLocalePreference('en');
+    const en = await renderLocked({ lockers });
+    const enPlatformRow = lockerRow(en, 4242);
+    assert.ok(enPlatformRow.includes('data-testid="bot-delete-locker-note-4242"'), '英文界面同样有那句说明');
+    assert.match(enPlatformRow, /ACP process/, `英文界面下平台行要说英文：${enPlatformRow}`);
+    assert.doesNotMatch(enPlatformRow, /[\u4e00-\u9fff]/, `英文界面的平台行不许出现中文：${enPlatformRow}`);
+    assert.doesNotMatch(lockerRow(en, 6262), /[\u4e00-\u9fff]/, '命令行那一行同样不许出现中文');
+    assert.ok(!en.includes('SERVER-NOTE'), '英文界面里也不许出现服务端 note 原文');
+  } finally {
+    i18n.setLocalePreference('zh-Hans');
+  }
+});
+
+test('接线：409 的 truncated 从 BotDirLockedError 进锁视图（state 每次 showLocked 覆盖）', () => {
+  // SSR 不跑 effect、点不了按钮：state → view 这一跳只能从源码钉（行为侧已由上面的受控视图用例盖住）。
+  const source = readWebSource('features/dialogs/BotDataDialogs.tsx');
+  assert.match(
+    source,
+    /setTruncated\(locked\.truncated === true\)/,
+    'showLocked 必须把这一份列表的 truncated 记下来（每次覆盖，不带上一份）',
+  );
+  assert.match(source, /truncated=\{truncated\}/, 'DeleteBotDialog 必须把它交给锁视图；不然提示永远不出现');
 });
 
 test('结束进程：POST /dir-lockers/kill，body 只有 pids，结果原样交回', async () => {
@@ -792,6 +939,55 @@ test('删除被占用：409 但扫不到进程 / 普通 500 —— 两种都别�
   } finally {
     plain.restore();
   }
+});
+
+test('删除被占用：409 body 里的 truncated 进 BotDirLockedError（没这个字段时是 false）', async () => {
+  const stub = stubFetch(() => ({
+    status: 409,
+    body: {
+      error: '删除失败：Bot 目录被很多进程占用。结束它们后可以继续删除。',
+      code: 'bot_dir_locked',
+      lockers: LOCKERS,
+      truncated: true,
+    },
+  }));
+  try {
+    await assert.rejects(
+      () => data.deleteBot(BOT.id, false),
+      (err: any) => {
+        assert.ok(data.isBotDirLockedError(err));
+        assert.equal(err.truncated, true, 'body 说只扫了一部分，前端就得知道（否则界面会当它是完整列表）');
+        assert.deepEqual(err.lockers, LOCKERS, '列表照旧完整带上来');
+        return true;
+      },
+    );
+    assert.equal(stub.calls.length, 1, '不重试、不预检');
+    assert.equal(stub.calls[0].url, '/api/bots/bot-dj7z', '被占用也是同一次 DELETE');
+  } finally {
+    stub.restore();
+  }
+
+  // 旧服务端 / body 里没这个字段：缺省 false，不编一个 true 出来。
+  const plain = stubFetch(() => ({
+    status: 409,
+    body: { error: '删除失败：Bot 目录被占用，但没能确定是哪个进程。', code: 'bot_dir_locked', lockers: [] },
+  }));
+  try {
+    await assert.rejects(
+      () => data.deleteBot(BOT.id, false),
+      (err: any) => {
+        assert.equal(err.truncated, false, '没给就是「完整」（不是「可能不全」）');
+        return true;
+      },
+    );
+  } finally {
+    plain.restore();
+  }
+
+  // 构造函数本身：只认 `true` 字面量。
+  assert.equal(new data.BotDirLockedError('x').truncated, false, '不传就是 false');
+  assert.equal(new data.BotDirLockedError('x', { truncated: true }).truncated, true);
+  assert.equal(new data.BotDirLockedError('x', { truncated: 'yes' as any }).truncated, false, '字符串不算真');
 });
 
 test('结束进程后自动重试同一次删除：一次点击 = 一次 kill + 一次 DELETE', async () => {

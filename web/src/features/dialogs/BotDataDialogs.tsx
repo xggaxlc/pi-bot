@@ -13,6 +13,14 @@
  * 从 `confirm` 走到 `locked`（列出占用进程，**默认全不勾**，自身/祖先整行禁用），点结束走到 `killing`，
  * 结束后由 `killLockersThenDelete` 自动重试**同一次删除**（同样的 `purgeConversations`）：删掉了就关弹窗、
  * 还 409 就换服务端新扫的列表并说一句「列表已更新」。勾选与列表都是受控 props，视图里不自己算状态。
+ *
+ * 锁视图不能是死路：**一条能结束的都没有**（列表空，或全是自身/祖先这类 `canKill:false`）时，底部给的是
+ * 「重试删除」而不是那个永远灰着的「结束选中的 N 个进程」。列表被截断（服务端只扫了一部分）时多说一句
+ * —— 没列出来的进程也可能占着目录。
+ *
+ * **服务端的 `locker.note` 不进 UI**：它是给工具 / 日志看的中文字面量（「pi-bot 的 ACP 进程」），英文或繁体
+ * 界面会直接漏出中文。行里的那点说明一律由 `locker.kind` / `locker.reason` 翻成本地化文案（`lockerReasonText`
+ * 与 `dialogs.botData.lockerPlatformNote`）；类型上保留 `note` 字段只是为了跟服务端同形。
  */
 import React, { useState } from 'react';
 import { AlertTriangle, Download, Trash2 } from 'lucide-react';
@@ -112,6 +120,11 @@ export interface DeleteBotViewProps {
   killFailures?: KillLockersFailure[];
   /** 结束进程并自动重试删除后**仍然**是 409：列表是服务端刚扫的。 */
   stillLocked?: boolean;
+  /**
+   * 服务端扫描被截断（目录里文件太多 / 扫描超时，只扫了一部分）：列表可能不全。
+   * 只在列表非空时画那一行 —— 空列表已经有「没能确定是谁」那句，不叠两遍。
+   */
+  truncated?: boolean;
 }
 
 export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
@@ -132,6 +145,7 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
   killError = '',
   killFailures = [],
   stillLocked = false,
+  truncated = false,
 }) => {
   const { t } = useI18n();
   // 「被占用」视图：确认按钮让位给结束按钮（或空列表时的重试删除），勾选与正文也都换成占用那一套。
@@ -141,6 +155,9 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
   const selectedCount = lockers.filter(
     (locker) => lockerKillable(locker) && selectedPids.includes(locker.pid),
   ).length;
+  // 有没有「真的能点下去」的东西：一条能结束的都没有时（含列表为空），底部换成「重试删除」，
+  // 否则那个按钮永远 disabled、用户也永远勾不了任何行 —— 那就是一条死路。
+  const killableCount = lockers.filter(lockerKillable).length;
   // 只有「外部程序」那一句警告：列表里有平台自己/可疑进程时才出现，纯平台进程时不吓人。
   const hasExternalLocker = lockers.some(
     (locker) => locker.kind === 'external' || locker.kind === 'possible',
@@ -158,7 +175,7 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
         <Button variant="outline" size="sm" onClick={() => onOpenChange(false)} disabled={busy || killing}>
           {t('common.cancel')}
         </Button>
-        {locked && lockers.length > 0 ? (
+        {locked && killableCount > 0 ? (
           <Button
             variant="danger"
             size="sm"
@@ -171,7 +188,8 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
             <span>{killButtonText(selectedCount)}</span>
           </Button>
         ) : locked ? (
-          // 空列表没有可勾的东西：给「重试删除」这一条路（用户关掉终端/杀毒后再点一次）。
+          // 没有可勾的东西（列表为空，或一条都不能结束）：给「重试删除」这一条路（用户关掉终端/杀毒后再点一次），
+          // 与用户原来的勾选一致 —— 否则用户永远点不动那颗「结束选中的 N 个进程」。
           <Button
             variant="danger"
             size="sm"
@@ -214,6 +232,12 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
             <p className="text-[var(--text-primary)]">
               {t('dialogs.botData.lockerDesc', { count: lockers.length })}
             </p>
+            {truncated ? (
+              // 「列表可能不全」与「扫不到人」是两件事：这里是「扫到一些，但没扫完」。
+              <p data-testid="bot-delete-lockers-truncated" className="mt-1 text-[var(--text-muted)]">
+                {t('dialogs.botData.lockerTruncated')}
+              </p>
+            ) : null}
             <ul className="mt-2 space-y-1.5">
               {lockers.map((locker) => {
                 const killable = lockerKillable(locker);
@@ -241,7 +265,17 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
                         </span>
                       </div>
                       <p className="text-[var(--text-secondary)]">{lockerReasonText(locker, t)}</p>
-                      {locker.note ? <p className="text-[var(--text-muted)]">{locker.note}</p> : null}
+                      {/* `locker.note` 不渲染（只给工具/日志）：这里是按 kind 补的本地化说明 —— 平台自己的
+                          ACP 进程光有「工作目录在这个 Bot 的目录里」说不清是谁。`command-line` 的行已经由上面
+                          那句原因说了「命令行里出现了这个目录」，不再叠第二遍。 */}
+                      {locker.kind === 'platform' && locker.reason !== 'command-line' ? (
+                        <p
+                          data-testid={`bot-delete-locker-note-${locker.pid}`}
+                          className="text-[var(--text-muted)]"
+                        >
+                          {t('dialogs.botData.lockerPlatformNote')}
+                        </p>
+                      ) : null}
                       {killable ? null : (
                         <p
                           data-testid={`bot-delete-locker-blocked-${locker.pid}`}
@@ -351,6 +385,8 @@ export const DeleteBotDialog: React.FC<DeleteBotDialogProps> = ({ open, onOpenCh
   const [killError, setKillError] = useState('');
   const [killFailures, setKillFailures] = useState<KillLockersFailure[]>([]);
   const [stillLocked, setStillLocked] = useState(false);
+  // 这一份列表是不是被截断（服务端每次扫的都可能不一样，所以每次 `showLocked` 都覆盖）。
+  const [truncated, setTruncated] = useState(false);
 
   const resetAll = () => {
     setPurgeConversations(false);
@@ -363,6 +399,7 @@ export const DeleteBotDialog: React.FC<DeleteBotDialogProps> = ({ open, onOpenCh
     setKillError('');
     setKillFailures([]);
     setStillLocked(false);
+    setTruncated(false);
   };
 
   // 关掉就复位：下次打开还是「默认不勾」，不会记住上一次的勾；被占用的列表也不带过去。
@@ -378,6 +415,8 @@ export const DeleteBotDialog: React.FC<DeleteBotDialogProps> = ({ open, onOpenCh
     setSelectedPids(defaultSelectedPids(locked.lockers));
     setScanError(locked.scanError ?? '');
     setStillLocked(refreshed);
+    // `=== true`：`isBotDirLockedError` 认形状而不只认 `instanceof`，隔一个模块实例拿到的旧对象可能没这个字段。
+    setTruncated(locked.truncated === true);
     setPhase('locked');
   };
 
@@ -465,6 +504,7 @@ export const DeleteBotDialog: React.FC<DeleteBotDialogProps> = ({ open, onOpenCh
       killError={killError}
       killFailures={killFailures}
       stillLocked={stillLocked}
+      truncated={truncated}
     />
   );
 };
