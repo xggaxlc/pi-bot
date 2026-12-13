@@ -1,5 +1,15 @@
 
 
+## v0.40.62 — 2026-12-14
+
+### 更新内容
+
+- Windows 上删除 Bot 时，如果目录被别的程序占用，会列出占用进程，可勾选结束后再继续删除；删除前也会先关掉工作目录在该 Bot 目录下的 ACP 会话（所有平台生效）。
+- 修复手动保存设置后、通用页即时保存请求仍在途中时，界面可能被旧配置覆盖的问题。
+
+- 5448255e fix(web): wait for immediate-save queue before reloading after manual save (#876)
+- aed4f37a feat(bots): Windows 删除 Bot 被占用时列出进程，确认后结束并继续删除 (#877)
+
 ## v0.40.61 — 2026-12-13
 
 ### 更新内容
