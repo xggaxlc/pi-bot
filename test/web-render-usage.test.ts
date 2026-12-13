@@ -502,6 +502,7 @@ test('页签接线与守卫：`TABS` 17 项（16 → 17 新增 `browser`「浏�
   assert.deepEqual(dataGroup?.tabIds, ['data', 'usage', 'transfer'], '「用量」「迁移」都归属「数据管理」分组');
   assert.equal(TABS_WITHOUT_FOOTER.has('usage'), true, '只读用量页不显示「保存更改」底栏');
   assert.equal(TABS_WITHOUT_FOOTER.has('browser'), true, '浏览器页有自己的操作，不显示「保存更改」底栏');
+  assert.equal(TABS_WITHOUT_FOOTER.has('security'), true, '安全策略点击即保存，不再显示「保存更改」底栏');
 
   // 独立页签接线：React.lazy + 不静态 import + SettingsTabContent 早退分支 + TabSkeleton + SETTINGS_TABS
   assertSettingsTabWiring({

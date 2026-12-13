@@ -205,12 +205,14 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
     return (
       <Suspense fallback={<TabSkeleton label={t('settings.skeleton.security')} />}>
         <SecurityTab
-          policy={form.securityDraft}
+          policy={form.securityPayload?.policy ?? null}
           presets={form.securityPayload?.presets ?? null}
           loading={form.securityLoading}
           error={form.securityError}
-          disabled={form.saving}
-          onChange={form.updateSecurityDraft}
+          saving={form.securitySaving}
+          saveError={form.securitySaveError}
+          disabled={form.securitySaving}
+          onSave={(next) => void form.saveSecurity(next)}
           onRetry={() => void form.loadSecurity()}
         />
       </Suspense>

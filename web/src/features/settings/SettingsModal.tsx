@@ -274,12 +274,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   error={form.error}
                   saved={form.saved}
                   saving={form.saving}
-                  disabled={
-                    form.saving ||
-                    (tab === 'security'
-                      ? form.securityLoading || Boolean(form.securityError)
-                      : form.loading || Boolean(form.loadError))
-                  }
+                  disabled={form.saving || form.loading || Boolean(form.loadError)}
                   onSave={(confirm) => void form.handleSave(confirm)}
                 />
               )}

@@ -59,9 +59,11 @@ export function useSettingsForm({
   const [drafts, setDrafts] = useState<Record<string, string | boolean>>({});
   const [overrideDrafts, setOverrideDrafts] = useState<Record<string, string>>({});
   const [securityPayload, setSecurityPayload] = useState<SecurityPayload | null>(null);
-  const [securityDraft, setSecurityDraft] = useState<SecurityPolicy | null>(null);
   const [securityLoading, setSecurityLoading] = useState(false);
   const [securityError, setSecurityError] = useState('');
+  /** 保存安全策略时的状态：卡片据此禁用（防连点），失败文案单独显示在页内，不覆盖已加载的 policy。 */
+  const [securitySaving, setSecuritySaving] = useState(false);
+  const [securitySaveError, setSecuritySaveError] = useState('');
   const [pluginsPayload, setPluginsPayload] = useState<PluginsFile | null>(null);
   const [codemodeScope, setCodemodeScope] = useState<'global' | 'selected' | 'off'>('off');
   const [bots, setBots] = useState<BotConfig[]>([]);
@@ -175,16 +177,32 @@ export function useSettingsForm({
   const loadSecurity = useCallback(async () => {
     setSecurityLoading(true);
     setSecurityError('');
+    setSecuritySaveError('');
     try {
       const sec = await api<SecurityPayload>('/api/security');
       setSecurityPayload(sec);
-      setSecurityDraft(sec.policy);
     } catch (err) {
       setSecurityError(err instanceof Error ? err.message : t('settings.save.readSecurityFailed'));
       setSecurityPayload(null);
-      setSecurityDraft(null);
     } finally {
       setSecurityLoading(false);
+    }
+  }, []);
+
+  /**
+   * 安全页点击即写：不做乐观更新，等 PUT 成功后才用响应里的 policy 移动选中态。
+   * 失败时保留旧 policy，错误就地显示在安全页内 —— 避免「界面已切换、实际没保存」。
+   */
+  const saveSecurity = useCallback(async (next: SecurityPolicy) => {
+    setSecuritySaving(true);
+    setSecuritySaveError('');
+    try {
+      const updated = await api<SecurityPolicy>('/api/security', { method: 'PUT', body: next });
+      setSecurityPayload((prev) => (prev ? { ...prev, policy: updated } : null));
+    } catch (err) {
+      setSecuritySaveError(err instanceof Error ? err.message : t('settings.security.saveFailed'));
+    } finally {
+      setSecuritySaving(false);
     }
   }, []);
 
@@ -305,11 +323,6 @@ export function useSettingsForm({
     setOverrideDrafts((prev) => ({ ...prev, [modelKey]: next }));
   }, []);
 
-  const updateSecurityDraft = useCallback((next: SecurityPolicy) => {
-    setSaved(false);
-    setSecurityDraft(next);
-  }, []);
-
   const collectValuePatch = (): Record<string, number | boolean | string> => {
     if (!payload) return {};
     const patch: Record<string, number | boolean | string> = {};
@@ -368,14 +381,6 @@ export function useSettingsForm({
       if (Object.keys(modelPatch).length > 0) {
         await api('/api/settings/model-compaction', { method: 'PUT', body: { modelCompaction: modelPatch } });
       }
-      if (securityDraft && securityPayload) {
-        const isSecurityChanged = JSON.stringify(securityDraft) !== JSON.stringify(securityPayload.policy);
-        if (isSecurityChanged) {
-          const updated = await api<SecurityPolicy>('/api/security', { method: 'PUT', body: securityDraft });
-          setSecurityPayload((prev) => (prev ? { ...prev, policy: updated } : null));
-          setSecurityDraft(updated);
-        }
-      }
       if (pluginsPayload) {
         const currentCodemodeScope = pluginsPayload.codemode?.scope ?? 'off';
         if (codemodeScope !== currentCodemodeScope) {
@@ -413,9 +418,10 @@ export function useSettingsForm({
     drafts,
     overrideDrafts,
     securityPayload,
-    securityDraft,
     securityLoading,
     securityError,
+    securitySaving,
+    securitySaveError,
     pluginsLoaded: pluginsPayload !== null,
     codemodeScope,
     setCodemodeScope: updateCodemodeScope,
@@ -451,7 +457,7 @@ export function useSettingsForm({
     reloadBots,
     setDraft,
     setOverrideDraft,
-    updateSecurityDraft,
+    saveSecurity,
     handleSave,
   };
 }

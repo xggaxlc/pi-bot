@@ -15,8 +15,12 @@ export interface SecurityTabProps {
   presets?: Record<SecurityPreset, Record<Capability, Decision>> | null;
   loading: boolean;
   error?: string;
+  /** 保存中：禁用卡片防连点，并显示「保存中…」。 */
+  saving?: boolean;
+  /** 上一次保存失败的文案；保留旧 policy，只在页内提示。 */
+  saveError?: string;
   disabled?: boolean;
-  onChange: (next: SecurityPolicy) => void;
+  onSave: (next: SecurityPolicy) => void;
   onRetry?: () => void;
 }
 
@@ -101,8 +105,10 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
   policy,
   loading,
   error,
+  saving = false,
+  saveError,
   disabled = false,
-  onChange,
+  onSave,
   onRetry,
 }) => {
   const { t } = useI18n();
@@ -134,15 +140,17 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
 
   const currentPreset = policy.preset;
   const currentBackground = policy.backgroundApproval ?? 'auto_allow';
+  const busy = disabled || saving;
 
   const handleSelectPreset = (preset: SecurityPreset) => {
-    if (disabled || preset === currentPreset) return;
-    onChange({ ...policy, preset });
+    if (busy || preset === currentPreset) return;
+    // 点击即写：不做乐观更新，等 PUT 成功后由外层用响应里的 policy 移动选中态。
+    onSave({ ...policy, preset });
   };
 
   const handleSelectBackground = (backgroundApproval: BackgroundApprovalPolicy) => {
-    if (disabled || backgroundApproval === currentBackground) return;
-    onChange({ ...policy, backgroundApproval });
+    if (busy || backgroundApproval === currentBackground) return;
+    onSave({ ...policy, backgroundApproval });
   };
 
   return (
@@ -154,6 +162,25 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
         </p>
       </div>
 
+      {(saving || saveError) && (
+        <div
+          data-testid="security-save-status"
+          role={saving ? undefined : 'alert'}
+          className={`flex items-center gap-1.5 text-xs ${
+            saving ? 'text-[var(--text-muted)]' : 'text-rose-600 dark:text-rose-400'
+          }`}
+        >
+          {saving ? (
+            <span>{t('settings.security.saving')}</span>
+          ) : (
+            <>
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{saveError}</span>
+            </>
+          )}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
         {PRESET_OPTIONS.map((item) => {
           const isSelected = currentPreset === item.id;
@@ -164,7 +191,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
             <button
               key={item.id}
               type="button"
-              disabled={disabled}
+              disabled={busy}
               onClick={() => handleSelectPreset(item.id)}
               className={`relative flex flex-col text-left p-4 rounded-[var(--radius-lg)] border transition-colors cursor-pointer select-none ${
                 isSelected
@@ -242,13 +269,13 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                 type="button"
                 role="radio"
                 aria-checked={selected}
-                disabled={disabled}
+                disabled={busy}
                 onClick={() => handleSelectBackground(opt.value)}
                 className={`text-left rounded-[var(--radius-md)] border p-3 transition-colors ${
                   selected
                     ? 'border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand-soft)_50%,transparent)]'
                     : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-surface)]'
-                } ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                } ${busy ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
               >
                 <div className="flex items-center gap-1.5">
                   <span className="text-xs font-medium text-[var(--text-primary)]">{bgCopy.label}</span>
