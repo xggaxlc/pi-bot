@@ -162,24 +162,24 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
         </p>
       </div>
 
-      {(saving || saveError) && (
-        <div
-          data-testid="security-save-status"
-          role={saving ? undefined : 'alert'}
-          className={`flex items-center gap-1.5 text-xs ${
-            saving ? 'text-[var(--text-muted)]' : 'text-rose-600 dark:text-rose-400'
-          }`}
-        >
-          {saving ? (
-            <span>{t('settings.security.saving')}</span>
-          ) : (
-            <>
-              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-              <span>{saveError}</span>
-            </>
-          )}
-        </div>
-      )}
+      {/* 状态区始终渲染并固定高度：出现/消失不撑开布局，下方卡片不会上下抖动。 */}
+      <div
+        data-testid="security-save-status"
+        className="flex h-5 items-center gap-1.5 overflow-hidden text-xs"
+      >
+        {saving ? (
+          <span className="text-[var(--text-muted)]">{t('settings.security.saving')}</span>
+        ) : saveError ? (
+          <span
+            role="alert"
+            title={saveError}
+            className="flex min-w-0 items-center gap-1.5 text-rose-600 dark:text-rose-400"
+          >
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{saveError}</span>
+          </span>
+        ) : null}
+      </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
         {PRESET_OPTIONS.map((item) => {
