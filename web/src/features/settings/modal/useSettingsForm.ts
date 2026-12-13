@@ -16,6 +16,12 @@ import type {
 } from '../../../types';
 import { displayValue, toStoredValue } from '../SettingControl';
 import { buildInitialDrafts, buildInitialOverrideDrafts, computeSettingsDirty } from './settingsDirty';
+import {
+  decideSettingSave,
+  planSettingFailure,
+  settingValuesEqual,
+  type SettingStoredValue,
+} from './settingsSaveQueue';
 import { PINNED_CONTEXT_KEYS, type TabId } from './tabs';
 
 const modelKeyOf = (ref?: { provider: string; modelId: string } | null): string =>
@@ -60,11 +66,14 @@ export function useSettingsForm({
    * 通用页改成点击即保存后，`saveSetting` 只发一个 key。快速连点开关 / 连续改两个字段会同时产生多个
    * `PUT /api/settings`：这里用 promise 链把它们串行，保证落盘顺序与用户操作顺序一致。
    *
-   * `savedValuesRef` 记已确认落盘的存储值（`displayValue` 的反向），失败回滚以它为基准 —— 只回滚到
-   * 「上一次真正保存成功」的值，而不是上一步的乐观值。
+   * `savedValuesRef` 记**已确认落盘**的存储值（失败回滚读它，保证回到「最近一次真正成功」的值）；
+   * `intentValuesRef` 记**最新意向值**（点击/排队/在途的最新值，入队判重读它）。两者分开是 #871 的修复核心：
+   * 判重若用已确认值，连续两次点击的第二次会与尚未返回的第一次比较而漏发；回滚若用入队时捕获的旧快照，
+   * 并发排队时会覆盖掉中间已经成功写入服务端的值。
    */
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
-  const savedValuesRef = useRef<Record<string, number | boolean | string>>({});
+  const savedValuesRef = useRef<Record<string, SettingStoredValue>>({});
+  const intentValuesRef = useRef<Record<string, SettingStoredValue | undefined>>({});
   const [payload, setPayload] = useState<SettingsPayload | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string | boolean>>({});
   const [overrideDrafts, setOverrideDrafts] = useState<Record<string, string>>({});
@@ -126,8 +135,10 @@ export function useSettingsForm({
     try {
       const data = await api<SettingsPayload>('/api/settings');
       setPayload(data);
-      // 服务端返回的就是已落盘值：作为即时保存失败回滚的基准。
+      // 服务端返回的就是已落盘值：作为即时保存失败回滚的基准；同时也把意向值收回这里，
+      // 避免上一次打开残留的意向影响重新加载后的判重。
       savedValuesRef.current = { ...data.values };
+      intentValuesRef.current = {};
       setDrafts(buildInitialDrafts(data));
       setOverrideDrafts(buildInitialOverrideDrafts(data));
     } catch (err) {
@@ -374,8 +385,10 @@ export function useSettingsForm({
    * 通用页单键即时保存：把显示值经 `toStoredValue` 转成存储值后，只 `PUT` 这一个 key。
    *
    * - 控件先乐观更新（点了开关立刻反馈，`payload.values` 同步更新，避免底栏为瞬时脏值闪一下）；
-   * - 失败时若这个 key 没有再被改过（`drafts[key] === next`），回滚到上一次确认保存的值，并把错误
-   *   显示在通用页内；如果用户已经继续改了更新的值，就交给后面那次请求，不覆盖它；
+   * - 入队判重基于**最新意向值**（`intentValuesRef`），连续 `false → true → false` 会依次发出两个请求，
+   *   最后一次选择一定落库（#871 时序 1）；
+   * - 失败回滚读**失败时刻的最新已确认值**（`savedValuesRef.current[key]`），`A → B(成功) → C(失败)` 回到 B
+   *   而不是 A（#871 时序 2）；若失败时用户已继续改成更新的值，则只由那次请求负责，不覆盖更新的界面值；
    * - 请求串在 `saveChainRef` 上，连点 / 连改多个字段也按顺序落盘。
    */
   const saveSetting = useCallback(
@@ -391,15 +404,15 @@ export function useSettingsForm({
         return;
       }
 
-      const prevSaved = savedValuesRef.current[key];
-      const unchanged =
-        typeof stored === 'boolean' ? prevSaved === stored : String(prevSaved ?? '') === String(stored);
+      const confirmed = savedValuesRef.current[key];
+      const { enqueue, intent } = decideSettingSave(confirmed, intentValuesRef.current[key], stored);
       setSettingSaveError('');
-      if (unchanged) {
-        // 值没变：只把显示值对齐（比如用户改回原值），不必再发请求。
+      if (!enqueue) {
+        // 与最新意向相同：只把显示值对齐（比如重复点同一个值），不必再发请求。
         setDrafts((prev) => ({ ...prev, [key]: next }));
         return;
       }
+      intentValuesRef.current[key] = intent;
 
       setSaved(false);
       // 乐观更新：草稿与 payload.values 一起前进，`dirty` 只在真正未保存时才有值。
@@ -411,13 +424,19 @@ export function useSettingsForm({
           await api<SettingsPayload>('/api/settings', { method: 'PUT', body: { values: { [key]: stored } } });
           savedValuesRef.current = { ...savedValuesRef.current, [key]: stored };
         } catch (err) {
-          setDrafts((prev) =>
-            prev[key] === next ? { ...prev, [key]: displayValue(spec, prevSaved ?? spec.default) } : prev,
-          );
-          setPayload((prev) => {
-            if (!prev || prev.values[key] !== stored) return prev; // 已被后续乐观值取代，不覆盖它
-            return { ...prev, values: { ...prev.values, [key]: prevSaved ?? spec.default } };
-          });
+          const fallback = (spec.default ?? '') as SettingStoredValue;
+          const plan = planSettingFailure(savedValuesRef.current[key], intentValuesRef.current[key], stored, fallback);
+          if (plan.rollback) {
+            // 这次请求仍是最新意向：回滚到失败时刻的最新确认值，并把意向收回，供后续判重使用。
+            intentValuesRef.current[key] = plan.intent;
+            setDrafts((prev) =>
+              prev[key] === next ? { ...prev, [key]: displayValue(spec, plan.target) } : prev,
+            );
+            setPayload((prev) => {
+              if (!prev || !settingValuesEqual(prev.values[key], stored)) return prev; // 已被后续乐观值取代
+              return { ...prev, values: { ...prev.values, [key]: plan.target } };
+            });
+          }
           setSettingSaveError(err instanceof Error ? err.message : t('settings.save.failed'));
         }
       };
