@@ -197,7 +197,8 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
         sources={form.payload?.sources}
         models={form.models}
         disabled={form.saving || form.loading}
-        onDraftChange={form.setDraft}
+        onDraftChange={form.saveSetting}
+        saveError={form.settingSaveError}
       />
     );
   }

@@ -470,6 +470,8 @@ const { TABS, TAB_GROUPS, TABS_WITHOUT_FOOTER } = await importWeb<{
   TABS_WITHOUT_FOOTER: Set<string>;
 }>('features/settings/modal/tabs');
 
+const { SettingsFooter } = await importWeb<{ SettingsFooter: any }>('features/settings/modal/SettingsFooter');
+
 
 test('TAB_GROUPS 完备：TABS 每个 id 出现且仅一次', () => {
   const seen = new Map<string, string>();
@@ -503,6 +505,8 @@ test('页签接线与守卫：`TABS` 17 项（16 → 17 新增 `browser`「浏�
   assert.equal(TABS_WITHOUT_FOOTER.has('usage'), true, '只读用量页不显示「保存更改」底栏');
   assert.equal(TABS_WITHOUT_FOOTER.has('browser'), true, '浏览器页有自己的操作，不显示「保存更改」底栏');
   assert.equal(TABS_WITHOUT_FOOTER.has('security'), true, '安全策略点击即保存，不再显示「保存更改」底栏');
+  assert.equal(TABS_WITHOUT_FOOTER.has('mcp'), true, 'MCP 服务增删改与 OAuth 全部即时自管，不显示「保存更改」底栏');
+  assert.equal(TABS_WITHOUT_FOOTER.has('general'), true, '通用页四项改为即时保存，不显示「保存更改」底栏');
 
   // 独立页签接线：React.lazy + 不静态 import + SettingsTabContent 早退分支 + TabSkeleton + SETTINGS_TABS
   assertSettingsTabWiring({
@@ -515,6 +519,37 @@ test('页签接线与守卫：`TABS` 17 项（16 → 17 新增 `browser`「浏�
   // DataTab 里不再挂载旧的 UsageSection
   assert.deepEqual(findMounts('features/settings/modal/DataTab.tsx', 'UsageSection'), []);
   assert.deepEqual(findMounts('features/settings/modal/DataTab.tsx', 'UsageTab'), []);
+});
+
+test('有未保存草稿时，无按钮页签也临时出现保存条，提示「有未保存的修改」', async () => {
+  const formSrc = readWebSource('features/settings/modal/useSettingsForm.ts');
+  assert.match(formSrc, /const dirty = useMemo\(/, 'useSettingsForm 要算出 dirty 供底栏判断');
+  assert.match(formSrc, /body: \{ values: \{ \[key\]: stored \} \}/, '通用页单键保存只 PUT 这一个 key');
+
+  const modalSrc = readWebSource('features/settings/SettingsModal.tsx');
+  assert.match(
+    modalSrc,
+    /!TABS_WITHOUT_FOOTER\.has\(tab\) \|\| form\.dirty/,
+    '底栏条件：无按钮页签在 dirty 时也要出现',
+  );
+  assert.match(modalSrc, /transient=\{TABS_WITHOUT_FOOTER\.has\(tab\)\}/, '临时底栏要标记 transient 以换文案');
+
+  const tabContentSrc = readWebSource('features/settings/modal/SettingsTabContent.tsx');
+  assert.match(tabContentSrc, /onDraftChange=\{form\.saveSetting\}/, '通用页的控件改动直接走单键即时保存');
+  assert.match(tabContentSrc, /saveError=\{form\.settingSaveError\}/, '通用页要接收页内保存错误');
+
+  const html = await renderUi(
+    h(SettingsFooter, {
+      retentionConfirm: '',
+      error: '',
+      saved: false,
+      saving: false,
+      disabled: false,
+      transient: true,
+      onSave: () => {},
+    }),
+  );
+  assert.ok(html.includes('有未保存的修改'), '临时底栏显示「有未保存的修改」而不是默认提示');
 });
 
 test('懒加载与分层：展示层和图表组件不发请求，UsageTab SSR 首帧是加载态', async () => {

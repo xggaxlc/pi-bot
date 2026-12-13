@@ -54,6 +54,7 @@ export const zhHansSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'settings.footer.saveFailedAria': '保存失败',
   'settings.footer.saved': '已保存',
   'settings.footer.hint': '更改将写入全局配置',
+  'settings.footer.unsavedHint': '有未保存的修改',
   'settings.footer.saving': '保存中…',
   'settings.footer.save': '保存更改',
 
@@ -83,7 +84,7 @@ export const zhHansSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'settings.general.notificationsSendTest': '发送测试通知',
   'settings.general.notificationsToggleAria': '切换浏览器通知开关',
   'settings.general.modelBehaviorTitle': '模型与默认行为',
-  'settings.general.modelBehaviorDesc': '新对话将使用以下默认配置；你仍可在具体对话窗口中随时切换模型。',
+  'settings.general.modelBehaviorDesc': '新对话将使用以下默认配置；修改后立即生效，你仍可在具体对话窗口中随时切换模型。',
   'settings.general.timezoneServer': '跟随服务器系统时区',
   'settings.general.currentModel': '当前：{value}',
   'settings.general.empty': '暂无可用的通用设置项。',

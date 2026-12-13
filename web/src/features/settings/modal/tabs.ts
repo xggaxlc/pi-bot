@@ -69,6 +69,10 @@ export const TABS_WITHOUT_FOOTER = new Set<TabId>([
   'browser',
   'usage',
   'transfer',
+  // MCP 服务的新增/编辑/删除与 OAuth 全部即时自管，底栏对本页没有作用。
+  'mcp',
+  // 通用页的默认模型、时区与两个展示开关改为点击即保存，不再需要底栏。
+  'general',
 ]);
 
 /** 上下文 tab 里单独摆放的两个键，其余同组项进「高级」。 */

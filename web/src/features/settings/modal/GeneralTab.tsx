@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronDown, Languages, Palette } from 'lucide-react';
+import { AlertCircle, ChevronDown, Languages, Palette } from 'lucide-react';
 import type { SettingSpec, SettingsPayload } from '../../../types';
 import { SettingsModelPicker, type SettingsModelOption } from '../../../components/SettingsModelPicker';
 import { useI18n } from '../../../lib/i18n';
@@ -15,6 +15,8 @@ interface GeneralTabProps {
   models: SettingsModelOption[];
   disabled: boolean;
   onDraftChange: (key: string, next: string | boolean) => void;
+  /** 即时保存失败时的页内错误（不依赖底栏）。 */
+  saveError?: string;
 }
 
 const FALLBACK_TIMEZONES = [
@@ -54,6 +56,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   models,
   disabled,
   onDraftChange,
+  saveError,
 }) => {
   const { t, tDynamic } = useI18n();
   const timezoneOptions = React.useMemo(() => getTimezoneOptions(), []);
@@ -174,6 +177,15 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
             {t('settings.general.modelBehaviorDesc')}
           </p>
+          {saveError && (
+            <p
+              role="alert"
+              className="mt-2 flex items-start gap-1.5 text-[11.5px] text-rose-600 dark:text-rose-400"
+            >
+              <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+              <span>{saveError}</span>
+            </p>
+          )}
         </div>
         <div className="space-y-4">
           {specs.map((spec) =>
