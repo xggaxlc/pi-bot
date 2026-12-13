@@ -606,17 +606,19 @@ test('buildLockers：同一 pid 的合并（platform+handle）、reason 取强�
   assert.ok(lockers.every((locker) => locker.pid <= 4 || locker.kind !== 'self' || locker.canKill === false));
 });
 
-test('buildLockers：命令行截断到 300 字符；没名字时给「pid N」而不是空串', () => {
+test('buildLockers：命令行 / 可执行路径不下发（P7）；没名字时给「pid N」而不是空串', () => {
   const lockers = buildLockers({
     dir: WIN_DIR,
     selfPid: 700,
     processes: [
-      { pid: 9100, name: 'Code.exe', reasons: ['handle'], commandLine: `Code.exe ${'y'.repeat(400)}`, files: [] },
+      { pid: 9100, name: 'Code.exe', reasons: ['handle'], commandLine: `Code.exe --token abc ${WIN_DIR}`, files: [] },
       { pid: 9101, reasons: ['command-line'], files: [] },
     ],
     platform: 'win32',
   });
-  assert.equal(lockers.find((locker) => locker.pid === 9100)!.commandLine!.length, 300);
+  assert.equal('commandLine' in lockers.find((locker) => locker.pid === 9100)!, false, '命令行不下发');
+  assert.equal('exePath' in lockers.find((locker) => locker.pid === 9100)!, false, '可执行文件路径不下发');
+  assert.equal(JSON.stringify(lockers).includes('abc'), false, '响应 JSON 里不许出现命令行内容');
   assert.equal(lockers.find((locker) => locker.pid === 9101)!.name, 'pid 9101');
 });
 
@@ -882,7 +884,11 @@ test('键盘外的前端验收：锁视图默认全不勾、自身行禁用、�
     const kill = byTestId(root, 'bot-delete-kill');
     assert.ok(kill, '锁视图的按钮是「结束选中的…」，不是确认删除');
     assert.equal(nodes(root, (node) => node.props?.['data-testid'] === 'bot-delete-kill').length, 1, '结束按钮只能有一个');
-    assert.equal(byTestId(root, 'bot-delete-retry'), undefined, '有能结束的行时不该同时出现「重试删除」');
+    // P8：一个都没勾时「重试删除」作为次要入口并列显示 —— 用户可能已经在外面把进程关掉了。
+    const retry = byTestId(root, 'bot-delete-retry');
+    assert.ok(retry, '0 选中时要给「重试删除」，不能只能取消重开');
+    assert.equal(retry.props.disabled, false, '次要入口要能点');
+    assert.equal(nodes(root, (node) => node.props?.['data-testid'] === 'bot-delete-retry').length, 1, '重试按钮只能有一个');
     assert.equal(byTestId(root, 'bot-delete-confirm'), undefined, '确认按钮必须让位');
     assert.equal(kill.props.disabled, true, '默认 0 个选中：按钮必须禁用（默认勾上就会在这里变红）');
     assert.equal(textOf(kill), '先勾选要结束的进程');
@@ -954,6 +960,7 @@ test('前端验收：self 行点了不变；勾外部程序后按钮变「结束
     assert.equal(lockerCheckbox(root, 4242).props.checked, true);
     assert.equal(textOf(kill()), '结束选中的 1 个进程并继续删除');
     assert.equal(kill().props.disabled, false);
+    assert.equal(byTestId(root, 'bot-delete-retry'), undefined, '勾上进程后「重试删除」让位给「结束选中的…」');
 
     // 平台自己的 ACP 也在列表里，同样可以勾（canKill:true）→ 2 个。
     await renderer.act(async () => {
@@ -1011,7 +1018,9 @@ test('前端验收：点「结束…」→ killing（disabled + aria-busy）→ 
     assert.equal(busy.props['aria-busy'], true, 'killing 时必须有 aria-busy');
     assert.equal(lockerCheckbox(root, 9001).props.disabled, true, 'killing 时其它行也不许改');
     assert.equal(lockerCheckbox(root, 4242).props.disabled, true);
-    assert.equal(byTestId(root, 'bot-delete-kill-cancel'), undefined);
+    const cancel = byTestId(root, 'bot-delete-cancel');
+    assert.ok(cancel, 'killing 阶段取消按钮还要在（loading 里不能消失）');
+    assert.equal(cancel.props.disabled, true, 'killing 时取消必须禁用（不许关掉等待中的弹窗）');
 
     releaseKill();
     await flush();

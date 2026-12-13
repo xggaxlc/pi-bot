@@ -34,7 +34,6 @@ const log = createLogger('bot-dir-lockers');
 export const SCAN_TIMEOUT_MS = 15_000;
 /** 文件枚举上限。够覆盖真实的 Bot 目录，又不至于让 RM 注册跑上一分钟。 */
 export const MAX_SCAN_FILES = 2000;
-export const MAX_COMMAND_LINE_CHARS = 300;
 export const MAX_LOCKER_FILES = 5;
 
 export const DIR_LOCKERS_UNSUPPORTED_MESSAGE = '只有 Windows 支持枚举占用进程';
@@ -90,6 +89,42 @@ function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
 }
 
+/**
+ * 命令行里**真的提到了这个目录**：命中处两侧必须是路径分隔符、引号、空白或行首/行尾。
+ *
+ * 只做裸子串会把它当成「可能占用」：`...\bots\demo2` 含 `...\bots\demo`，而 `possible` 在界面上可勾选，
+ * 一勾就是 `taskkill /T /F` 打到了兄弟 Bot 的进程。Windows 的路径大小写不敏感、正反斜杠等价，两样都认。
+ * 这是 `scan.ps1` 里同一条规则的防御性复算：脚本回归时，列表也不会把兄弟目录的进程收进来。
+ */
+export function commandLineMentionsDir(
+  commandLine: string,
+  dir: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!commandLine) return false;
+  const windows = platform === 'win32';
+  const line = windows ? commandLine.replace(/\//g, '\\') : commandLine;
+  const rawNeedle = windows ? dir.replace(/\//g, '\\') : dir;
+  const needle = windows ? rawNeedle.replace(/\\+$/, '') : rawNeedle.replace(/\/+$/, '');
+  if (!needle) return false;
+  const boundaries = windows ? ['\\', '"', "'"] : ['/', '"', "'"];
+  const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), windows ? 'gi' : 'g');
+  for (const match of line.matchAll(pattern)) {
+    const index = match.index ?? 0;
+    if (index > 0) {
+      const before = line[index - 1];
+      if (!boundaries.includes(before) && !/\s/.test(before)) continue;
+    }
+    const afterIndex = index + needle.length;
+    if (afterIndex < line.length) {
+      const after = line[afterIndex];
+      if (!boundaries.includes(after) && !/\s/.test(after)) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 function parseReportProcess(raw: unknown): ScanReportProcess | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const record = raw as Record<string, unknown>;
@@ -104,7 +139,6 @@ function parseReportProcess(raw: unknown): ScanReportProcess | undefined {
     pid: record.pid,
     parentPid: isPidLike(record.parentPid) ? record.parentPid : undefined,
     name: asString(record.name),
-    exePath: asString(record.exePath),
     commandLine: asString(record.commandLine),
     startedAt: asString(record.startedAt),
     reasons,
@@ -140,8 +174,6 @@ export function parseScanReport(raw: unknown): ScanReport | undefined {
 interface LockerDraft {
   pid: number;
   name: string;
-  exePath?: string;
-  commandLine?: string;
   startedAt?: string;
   kind: BotDirLockerKind;
   reason: BotDirLockerReason;
@@ -154,8 +186,6 @@ function mergeDraft(draft: LockerDraft, incoming: Omit<LockerDraft, 'pid' | 'fil
   if (REASON_RANK[incoming.reason] > REASON_RANK[draft.reason]) draft.reason = incoming.reason;
   // 平台会话先入表（只有我们知道它是 ACP 进程），随后 RM/CIM 报上来的才是真正的进程名：让后者覆盖占位名。
   if (incoming.name && (!draft.name || draft.name === PLATFORM_PROCESS_NAME)) draft.name = incoming.name;
-  if (!draft.exePath && incoming.exePath) draft.exePath = incoming.exePath;
-  if (!draft.commandLine && incoming.commandLine) draft.commandLine = incoming.commandLine;
   if (!draft.startedAt && incoming.startedAt) draft.startedAt = incoming.startedAt;
   if (!draft.note && incoming.note) draft.note = incoming.note;
   for (const file of incoming.files ?? []) {
@@ -197,13 +227,16 @@ export function buildLockers(options: BuildLockersOptions): BotDirLocker[] {
   for (const process of options.processes ?? []) {
     if (!isPidLike(process.pid)) continue;
     const handle = (process.reasons ?? []).includes('handle');
+    // 命令行只是弱证据，而且只认「按路径边界命中这个目录」：兄弟目录（demo vs demo2 / demo-old）不算。
+    // 报告里没有命令行（老报告 / fixture）时沿用脚本给的 reasons，避免把真实占用者漏掉。
+    if (!handle && process.commandLine && !commandLineMentionsDir(process.commandLine, options.dir, platform)) {
+      continue;
+    }
     const kind: BotDirLockerKind = isSelf(process.pid) ? 'self' : handle ? 'external' : 'possible';
     mergeDraft(draftOf(process.pid), {
       name: process.name ?? '',
       kind,
       reason: handle ? 'handle' : 'command-line',
-      exePath: process.exePath,
-      commandLine: process.commandLine,
       startedAt: process.startedAt,
       files: (process.files ?? []).map((file) => relativeToDir(options.dir, file, platform)),
       note: handle ? undefined : '命令行里出现了这个目录',
@@ -215,8 +248,6 @@ export function buildLockers(options: BuildLockersOptions): BotDirLocker[] {
     return {
       pid: draft.pid,
       name: draft.name || `pid ${draft.pid}`,
-      ...(draft.exePath ? { exePath: draft.exePath } : {}),
-      ...(draft.commandLine ? { commandLine: draft.commandLine.slice(0, MAX_COMMAND_LINE_CHARS) } : {}),
       ...(draft.startedAt ? { startedAt: draft.startedAt } : {}),
       kind: draft.kind,
       reason: draft.reason,

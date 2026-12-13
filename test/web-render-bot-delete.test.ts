@@ -735,7 +735,10 @@ test('被占用视图：还有能结束的进程（平台 + 外部程序）→ �
   // 混着一行不能结束的（explorer / self）也照旧是结束按钮：能勾的行存在就够了。
   const mixed = await renderLocked({ lockers: LOCKERS });
   assert.ok(mixed.includes('data-testid="bot-delete-kill"'));
-  assert.ok(!mixed.includes('data-testid="bot-delete-retry"'));
+  // P8：0 选中时「重试删除」作为次要按钮并列显示（用户已经在外面把进程关掉了），但它不替代结束按钮。
+  assert.ok(mixed.includes('data-testid="bot-delete-retry"'), '0 选中时要给次要的「重试删除」');
+  assert.match(buttonTag(mixed, 'bot-delete-kill'), /\bdisabled=""/, '0 选中时结束按钮仍是禁用的');
+  assert.doesNotMatch(buttonTag(mixed, 'bot-delete-retry'), /\bdisabled=""/, '次要入口要能点');
 });
 
 test('被占用视图：结束中按钮 loading、取消禁用、文案不跳', async () => {

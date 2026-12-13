@@ -10,13 +10,16 @@ export type BotDirLockerKind = 'platform' | 'external' | 'possible' | 'self';
 /** `handle`（文件句柄）> `cwd`（工作目录）> `command-line`（只是命令行里出现了这个路径）。 */
 export type BotDirLockerReason = 'handle' | 'cwd' | 'command-line';
 
+/**
+ * 前端唯一会看到的一种「占用者」。
+ *
+ * 刻意**不含** `commandLine` / `exePath`：这两项会带 token、用户名与安装路径，而界面从来没有渲染过它们；
+ * 扫描报告里的命令行只在服务端用于边界复核（`commandLineMentionsDir`），不随 409 / GET 下发。
+ */
 export interface BotDirLocker {
   pid: number;
   /** `Code.exe` / `mcode.exe` / `pi-bot`。 */
   name: string;
-  exePath?: string;
-  /** 服务端截断到 300 字符。 */
-  commandLine?: string;
   /** ISO 8601。 */
   startedAt?: string;
   kind: BotDirLockerKind;
@@ -67,7 +70,7 @@ export interface ScanReportProcess {
   pid: number;
   parentPid?: number;
   name?: string;
-  exePath?: string;
+  /** 只在服务端用于边界复核，不进 API 响应。 */
   commandLine?: string;
   startedAt?: string;
   /** `handle` / `command-line`，脚本自己给的证据种类。 */

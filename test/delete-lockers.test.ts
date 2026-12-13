@@ -18,7 +18,9 @@ import path from 'node:path';
 import test from 'node:test';
 
 const { isPathInside, relativeToDir } = await import('../src/runtime/delete-lockers/paths.js');
-const { buildLockers, parseScanReport, scanBotDirLockers } = await import('../src/runtime/delete-lockers/scan.js');
+const { buildLockers, commandLineMentionsDir, parseScanReport, scanBotDirLockers } = await import(
+  '../src/runtime/delete-lockers/scan.js'
+);
 const { MAX_KILL_PIDS, parseKillPids, validateKillTargets } = await import('../src/runtime/delete-lockers/kill.js');
 const { BotDirLockersService, LOCK_RETRY_DELAY_MS, lockedMessage } = await import(
   '../src/runtime/delete-lockers/service.js'
@@ -107,7 +109,6 @@ function fixtureReport() {
         pid: 4242,
         parentPid: 700,
         name: 'mcode.exe',
-        exePath: 'C:\\Tools\\mcode.exe',
         commandLine: 'mcode --cwd C:\\Users\\tider\\pi-bot\\bots\\demo',
         startedAt: '2026-01-01T00:00:00.000Z',
         reasons: ['handle', 'command-line'],
@@ -172,7 +173,6 @@ test('buildLockers：合并、排序、files 并集与相对化、kind/reason �
   assert.deepEqual(merged.files, ['home/a.txt', 'home/b.txt', 'home/c.txt', 'home/d.txt']);
   assert.equal(merged.name, 'mcode.exe', 'RM/CIM 报上来的真实进程名盖掉 platform 的占位名');
   assert.equal(merged.note, 'pi-bot 的 ACP 进程');
-  assert.equal(merged.exePath, 'C:\\Tools\\mcode.exe');
   assert.equal(merged.canKill, true);
 
   const sessionOnly = lockers.find((locker) => locker.pid === 8888)!;
@@ -188,8 +188,8 @@ test('buildLockers：合并、排序、files 并集与相对化、kind/reason �
   // 但即使它出现了也只能是 `self` + `canKill:false` —— 见下一条用例。
 });
 
-test('buildLockers：命令行截断到 300 字符，files 最多 5 个', () => {
-  const longCommandLine = `Code.exe ${'x'.repeat(400)}`;
+test('buildLockers：commandLine / exePath 不下发（P7），files 最多 5 个', () => {
+  const longCommandLine = `Code.exe --token super-secret ${DIR} ${'x'.repeat(400)}`;
   const lockers = buildLockers({
     dir: DIR,
     selfPid: SELF_PID,
@@ -204,9 +204,67 @@ test('buildLockers：命令行截断到 300 字符，files 最多 5 个', () => 
     ],
     platform: 'win32',
   });
-  assert.equal(lockers[0].commandLine!.length, 300);
   assert.equal(lockers[0].files.length, 5);
   assert.deepEqual(lockers[0].files, ['a', 'b', 'c', 'd', 'e']);
+  // 409 body / GET 响应就是这个数组：命令行可能带 token、用户名，安装路径也在其中，UI 从来不渲染它们。
+  assert.equal('commandLine' in lockers[0], false, '命令行不许进 API 响应');
+  assert.equal('exePath' in lockers[0], false, '可执行文件路径不许进 API 响应');
+  assert.equal(JSON.stringify(lockers).includes('super-secret'), false, 'JSON 里也不能有命令行原文');
+});
+
+test('commandLineMentionsDir：按路径边界匹配，demo2 / demo-old / demo.old 不算（P1）', () => {
+  const matches = (commandLine: string): boolean => commandLineMentionsDir(commandLine, DIR, 'win32');
+
+  for (const commandLine of [
+    `mcode --cwd ${DIR}`,
+    `Code.exe "${DIR}"`,
+    `pwsh -Command cd '${DIR}'`,
+    `node ${DIR}\\home\\a.js`,
+    `node ${DIR.replace(/\\/g, '/')}/home/a.js`,
+    `${DIR.replace(/\\/g, '/')}`,
+  ]) {
+    assert.equal(matches(commandLine), true, `应当命中：${commandLine}`);
+  }
+
+  for (const commandLine of [
+    'mcode --cwd C:\\Users\\tider\\pi-bot\\bots\\demo2',
+    'mcode --cwd C:\\Users\\tider\\pi-bot\\bots\\demo2\\home',
+    'mcode --cwd C:\\Users\\tider\\pi-bot\\bots\\demo-old',
+    'mcode --cwd C:\\Users\\tider\\pi-bot\\bots\\demo.old',
+    'mcode --cwd C:\\Users\\tider\\pi-bot\\bots\\xdemo',
+    'mcode --cwd C:/Users/tider/pi-bot/bots/demo2/home',
+  ]) {
+    assert.equal(matches(commandLine), false, `兄弟前缀不许命中：${commandLine}`);
+  }
+
+  // 目录本身带结尾分隔符时，规则不变（TrimEnd 之后再判边界）。
+  assert.equal(commandLineMentionsDir(`Code.exe ${DIR}\\home`, `${DIR}\\`, 'win32'), true);
+  assert.equal(commandLineMentionsDir('Code.exe C:\\Users\\tider\\pi-bot\\bots\\demo2', `${DIR}\\`, 'win32'), false);
+  // 大小写不敏感（Windows 路径语义）。
+  assert.equal(matches(`CODE.EXE C:\\USERS\\TIDER\\PI-BOT\\BOTS\\DEMO`), true);
+  // 空命令行不算。
+  assert.equal(matches(''), false);
+});
+
+test('buildLockers：只有兄弟前缀命令行的进程不进列表（P1 夹具级）', () => {
+  const lockers = buildLockers({
+    dir: DIR,
+    selfPid: SELF_PID,
+    platform: 'win32',
+    processes: [
+      { pid: 4242, name: 'Code.exe', reasons: ['command-line'], commandLine: 'Code.exe C:\\Users\\tider\\pi-bot\\bots\\demo2' },
+      { pid: 4243, name: 'Code.exe', reasons: ['command-line'], commandLine: 'Code.exe C:\\Users\\tider\\pi-bot\\bots\\demo-old' },
+      { pid: 4244, name: 'Code.exe', reasons: ['command-line'], commandLine: `Code.exe ${DIR}` },
+      // 有真实文件句柄的进程，命令行提到的是兄弟目录也不影响它进列表（证据以 handle 为准）。
+      { pid: 4245, name: 'Code.exe', reasons: ['handle'], commandLine: 'Code.exe C:\\Users\\tider\\pi-bot\\bots\\demo2' },
+    ],
+  });
+  assert.deepEqual(
+    lockers.map((locker) => locker.pid),
+    [4245, 4244],
+    'demo2 / demo-old 的命令行不算「占着 demo」；排序仍是 external → possible',
+  );
+  assert.equal(lockers.find((locker) => locker.pid === 4244)!.kind, 'possible');
 });
 
 test('buildLockers：目录外的绝对路径不进 files（不把用户名与其它目录带给前端，P2-6）', () => {
@@ -517,13 +575,13 @@ test('readScriptSource：CRLF 工作树也归一成 LF（Windows core.autocrlf �
 });
 
 /**
- * P2-5：`truncated` 只在「后面确实还有没扫的文件」时为 true。
+ * P2：`truncated` 的三个漏报点 —— BFS 提前收工（时间预算 / MaxFiles 上限 / 队列还有目录）、RM 注册某一批
+ * 抛错、以及命中一批但后面还有没扫的文件。
  *
- * Linux 上没有 PowerShell（`AGENTS.local.md`），跑不了脚本本体，所以这里钉两件事：从 `scan.ps1` 里**读出**
- * 那条判据的运算符（不是在本用例里重写一遍），再用几组 `(offset, count, 文件总数)` 求值；以及命中那一段里
- * 不许再出现无条件的 `$result.truncated = $true`。P2-2 另加一条：`RmRegisterResources` 某一批抛错走了
- * `catch { continue }` 时，列表也可能不完整，catch 里必须按同一条判据标 `truncated`。真机跑脚本仍归
- * pi-bot-windows 的验收项。
+ * Linux 上没有 PowerShell（`AGENTS.local.md`），跑不了脚本本体，所以这里钉判据本身：从 `scan.ps1` 里
+ * **读出**「这一批是不是最后一批」的运算符（不是在本用例里重写一遍）再求值；BFS 结束后必须有
+ * `$queue.Count -gt 0 -or $files.Count -ge $MaxFiles` 的检查；注册失败的 catch 必须**无条件**标 truncated
+ * （失败的那一批自己就没扫完，跟它是不是最后一批无关）。真机跑脚本仍归 pi-bot-windows 的验收项。
  */
 test('scan.ps1：单批内扫完不许报 truncated，后面还有文件才报（P2-5）', () => {
   const source = readScriptSource();
@@ -545,21 +603,55 @@ test('scan.ps1：单批内扫完不许报 truncated，后面还有文件才报�
   assert.equal(compare(400 + 400, 1000), true);
   // 最后一批命中：全都扫过了 → false
   assert.equal(compare(800 + 200, 1000), false);
-  // 旧写法（命中后无条件标 true）会让小目录也显示「列表可能不全」
+
+  // 命中那一段里不许再出现无条件的 `$result.truncated = $true`；注册失败的 catch 是唯一例外（下面单独钉）。
   const batchLoop = source.slice(source.indexOf('$batchSize = 400'), source.indexOf('# 5.'));
-  assert.equal(
-    /^\s*\$result\.truncated\s*=\s*\$true\s*$/m.test(batchLoop),
-    false,
-    '命中一批之后不许无条件标 truncated',
-  );
-  // P2-2：这一批注册失败（catch → continue）时列表也可能不完整，catch 里也要按同一条判据标 truncated
   const failedBatch = /\} catch \{([\s\S]*?)\n\s*continue\n/.exec(batchLoop);
   assert.ok(failedBatch, '批次循环里必须有「注册失败 → continue」的 catch');
-  assert.match(
-    failedBatch![1],
-    /\(\$offset \+ \$count\)\s*-lt\s*\$files\.Count[^\n]*\$result\.truncated\s*=\s*\$true/,
-    '注册失败那一批也要按「后面还有没扫的文件」标 truncated（P2-2）',
+  const hitBranch = batchLoop.replace(failedBatch![0], '');
+  assert.equal(
+    /^\s*\$result\.truncated\s*=\s*\$true\s*$/m.test(hitBranch),
+    false,
+    '命中一批之后不许无条件标 truncated（最后一批命中 = 全扫完了）',
   );
+
+  // P2：注册失败的那一批整个没扫过，必须无条件标 truncated；不能再按「后面还有没有文件」判断，
+  // 那正是「最后一批失败 → truncated 仍是 false」的漏报。
+  const failedBody = failedBatch![1];
+  assert.match(failedBody, /^\s*\$result\.truncated\s*=\s*\$true\s*$/m, '注册失败必须标 truncated（P2）');
+  assert.doesNotMatch(failedBody, /\$files\.Count/, '注册失败不许再按「后面还有没有文件」判断（P2）');
+});
+
+test('scan.ps1：BFS 因预算 / MaxFiles / 队列未清空而收工时要标 truncated（P2）', () => {
+  const source = readScriptSource();
+  const walk = source.slice(source.indexOf('$walkBudgetMs'), source.indexOf('# The directory itself'));
+  assert.match(
+    walk,
+    /if\s*\(\s*\$queue\.Count\s*-gt\s*0\s*-or\s*\$files\.Count\s*-ge\s*\$MaxFiles\s*\)\s*\{\s*\$result\.truncated\s*=\s*\$true\s*\}/,
+    'BFS 收工时队列非空或已到 MaxFiles 上限，都必须标 truncated（P2）',
+  );
+  // 旧的 overflowed 开关不再使用：它只在「再塞第 MaxFiles+1 个文件」时才置位，刚好停在上限时会漏报。
+  assert.equal(source.includes('overflowed'), false, '旧的 overflowed 开关必须删掉（它漏报刚好到上限的情况）');
+});
+
+test('scan.ps1：命令行匹配必须按路径边界调用 Test-CommandLineMentionsDir（P1）', () => {
+  const source = readScriptSource();
+  const definition = /function Test-CommandLineMentionsDir\([\s\S]*?\n\}/.exec(source);
+  assert.ok(definition, 'scan.ps1 里必须有命令行边界匹配函数');
+  const body = definition![0];
+  // 边界字符集：分隔符、双引号、单引号；空白由 IsWhiteSpace 认；正斜杠先归一成反斜杠。
+  assert.ok(
+    body.includes(String.raw`$boundaries = @('\', '/', '"', "'")`),
+    '边界字符集必须覆盖正反斜杠与两种引号',
+  );
+  for (const fragment of ['TrimEnd', 'OrdinalIgnoreCase', '[char]::IsWhiteSpace', '$index + 1']) {
+    assert.ok(body.includes(fragment), `边界函数缺少关键片段：${fragment}`);
+  }
+  // 两处匹配（收集候选 + 组装 reasons）都必须走这个函数，且不再有裸子串 IndexOf($Dir)。
+  const calls = source.match(/Test-CommandLineMentionsDir\s+\$/g)?.length ?? 0;
+  assert.ok(calls >= 2, `命令行匹配必须两处都走边界函数（实际调用 ${calls} 处）`);
+  assert.equal(/CommandLine\.IndexOf\(\s*\$Dir/.test(source), false, '不许再对命令行做裸子串匹配');
+  assert.equal(/commandLine\.IndexOf\(\s*\$Dir/.test(source), false, '不许再对命令行做裸子串匹配');
 });
 
 /**

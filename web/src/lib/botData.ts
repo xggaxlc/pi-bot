@@ -92,8 +92,6 @@ export type BotDirLockerReason = 'cwd' | 'handle' | 'command-line';
 export interface BotDirLocker {
   pid: number;
   name: string;
-  exePath?: string;
-  commandLine?: string;
   /** ISO 8601。 */
   startedAt?: string;
   kind: BotDirLockerKind;

@@ -15,8 +15,9 @@
  * 还 409 就换服务端新扫的列表并说一句「列表已更新」。勾选与列表都是受控 props，视图里不自己算状态。
  *
  * 锁视图不能是死路：**一条能结束的都没有**（列表空，或全是自身/祖先这类 `canKill:false`）时，底部给的是
- * 「重试删除」而不是那个永远灰着的「结束选中的 N 个进程」。列表被截断（服务端只扫了一部分）时多说一句
- * —— 没列出来的进程也可能占着目录。
+ * 「重试删除」而不是那个永远灰着的「结束选中的 N 个进程」。有可结束的行但一个都没勾（用户已经在外面把
+ * 进程关掉了）时，「重试删除」作为次要按钮并列显示，勾上任何一行后它就让位。列表被截断（服务端只扫了
+ * 一部分）时多说一句 —— 没列出来的进程也可能占着目录。
  *
  * **服务端的 `locker.note` 不进 UI**：它是给工具 / 日志看的中文字面量（「pi-bot 的 ACP 进程」），英文或繁体
  * 界面会直接漏出中文。行里的那点说明一律由 `locker.kind` / `locker.reason` 翻成本地化文案（`lockerReasonText`
@@ -172,21 +173,44 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
     title={t('dialogs.botData.deleteTitle', { name: botName })}
     footer={
       <>
-        <Button variant="outline" size="sm" onClick={() => onOpenChange(false)} disabled={busy || killing}>
+        <Button
+          variant="outline"
+          size="sm"
+          data-testid="bot-delete-cancel"
+          onClick={() => onOpenChange(false)}
+          disabled={busy || killing}
+        >
           {t('common.cancel')}
         </Button>
         {locked && killableCount > 0 ? (
-          <Button
-            variant="danger"
-            size="sm"
-            loading={killing}
-            data-testid="bot-delete-kill"
-            data-purge-intent={purgeConversations ? '1' : '0'}
-            disabled={selectedCount === 0}
-            onClick={() => void onKillSelected()}
-          >
-            <span>{killButtonText(selectedCount)}</span>
-          </Button>
+          <>
+            {/* 一条都没勾（默认态，或用户已经在外面把进程关了）时，别逼用户先取消再重开：
+                「重试删除」作为次要按钮与「结束选中的 N 个进程」并列，勾上进程后它就让位。 */}
+            {selectedCount === 0 ? (
+              <Button
+                variant="outline"
+                size="sm"
+                loading={busy}
+                data-testid="bot-delete-retry"
+                data-purge-intent={purgeConversations ? '1' : '0'}
+                disabled={killing}
+                onClick={() => void onConfirm()}
+              >
+                <span>{t('dialogs.botData.lockerRetry')}</span>
+              </Button>
+            ) : null}
+            <Button
+              variant="danger"
+              size="sm"
+              loading={killing}
+              data-testid="bot-delete-kill"
+              data-purge-intent={purgeConversations ? '1' : '0'}
+              disabled={selectedCount === 0}
+              onClick={() => void onKillSelected()}
+            >
+              <span>{killButtonText(selectedCount)}</span>
+            </Button>
+          </>
         ) : locked ? (
           // 没有可勾的东西（列表为空，或一条都不能结束）：给「重试删除」这一条路（用户关掉终端/杀毒后再点一次），
           // 与用户原来的勾选一致 —— 否则用户永远点不动那颗「结束选中的 N 个进程」。

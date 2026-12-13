@@ -8,12 +8,14 @@
   1. **File handles**: inline C# P/Invoke on `rstrtmgr.dll` (Restart Manager) registers the files under the Bot
      directory and asks which pid holds them. File enumeration goes "top-level files -> one level of
      home/memory/skills/uploads -> recursive over the rest", skipping node_modules / .git / .venv / __pycache__,
-     capped at `-MaxFiles` in total. Registration goes in batches (400 per batch) and **a batch that hits stops
-     the later batches** - but `truncated` is only set to true when "files are really left unscanned" (i.e. this
-     batch is not the last one): when the file count does not exceed one batch, that first batch already scanned
-     everything, and reporting true would be a false alarm.
-  2. **Command line**: processes whose `Win32_Process.CommandLine` contains this directory - a terminal that did
-     `cd` into it and then ran something has this shape. There is no file handle, so this only counts as "maybe".
+     capped at `-MaxFiles` in total. Registration goes in batches (400 per batch): **a batch that hits stops the
+     later batches**, and `truncated` is set when the walk was cut short (time budget / MaxFiles / a non-empty
+     queue), when a batch could not be registered, or when a hit leaves later batches unscanned. A batch that
+     hits as the very last batch has scanned everything, so a small directory is not reported as incomplete.
+  2. **Command line**: processes whose `Win32_Process.CommandLine` names this directory as a path - a terminal
+     that did `cd` into it and then ran something has this shape. Prefix-only siblings (demo vs demo2 /
+     demo-old) must not match: both sides of the hit have to be a separator, a quote, whitespace or the line
+     boundary. There is no file handle, so this only counts as "maybe".
   3. **Ancestor chain**: walk up from `-SelfPid`; the script computes `ancestors` itself (including itself), and
      the Node side uses it to guarantee "never end pi-bot itself or any of its ancestors".
 
@@ -189,6 +191,34 @@ public static class PiBotRestartManager
 }
 '@
 
+# A command line names this directory only when the hit is bounded like a path: the characters around it must be
+# a separator, a quote, whitespace, or the start/end of the line. A sibling whose name merely starts with it
+# (demo vs demo2 / demo-old / demo.old) must not match - "possible" lockers are selectable in the UI and end up in
+# taskkill /T /F. Both slash styles are legal in a Windows command line, and Win32 path matching is case-insensitive.
+function Test-CommandLineMentionsDir([string]$CommandLine, [string]$Dir) {
+  if ([string]::IsNullOrEmpty($CommandLine)) { return $false }
+  $line = $CommandLine.Replace('/', '\')
+  $needle = $Dir.Replace('/', '\').TrimEnd('\', '/')
+  if ($needle.Length -eq 0) { return $false }
+  $boundaries = @('\', '/', '"', "'")
+  $index = $line.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase)
+  while ($index -ge 0) {
+    $beforeOk = $index -eq 0
+    if (-not $beforeOk) {
+      $before = [string]$line[$index - 1]
+      $beforeOk = ($boundaries -contains $before) -or [char]::IsWhiteSpace($line[$index - 1])
+    }
+    if ($beforeOk) {
+      $afterIndex = $index + $needle.Length
+      if ($afterIndex -ge $line.Length) { return $true }
+      $after = [string]$line[$afterIndex]
+      if (($boundaries -contains $after) -or [char]::IsWhiteSpace($line[$afterIndex])) { return $true }
+    }
+    $index = $line.IndexOf($needle, $index + 1, [System.StringComparison]::OrdinalIgnoreCase)
+  }
+  return $false
+}
+
 try {
   $Dir = [System.IO.Path]::GetFullPath($Dir)
   if (-not [System.IO.Directory]::Exists($Dir)) { throw "Bot directory does not exist: $Dir" }
@@ -201,14 +231,10 @@ try {
   $priorityDirs = @('home', 'memory', 'skills', 'uploads')
   $files = New-Object System.Collections.Generic.List[string]
   $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-  $script:overflowed = $false
 
   function Add-ScanFile([string]$file) {
     if (-not $seen.Add($file)) { return }
-    if ($files.Count -ge $MaxFiles) {
-      $script:overflowed = $true
-      return
-    }
+    if ($files.Count -ge $MaxFiles) { return }
     $files.Add($file)
   }
 
@@ -248,7 +274,9 @@ try {
       }
     }
   }
-  if ($script:overflowed) { $result.truncated = $true }
+  # The walk stopped early (time budget, MaxFiles cap, or a queue that still had directories in it): there may be
+  # files that were never registered, so the locker list can be incomplete.
+  if ($queue.Count -gt 0 -or $files.Count -ge $MaxFiles) { $result.truncated = $true }
 
   # The directory itself is registered too: some programs hold a handle on the directory instead of a file.
   # RmRegisterResources may fail on a directory outright, which is fine: this is a short-lived session of its
@@ -288,10 +316,10 @@ try {
     try {
       $hits = @([PiBotRestartManager]::FindLockers($slice))
     } catch {
-      # This batch failed to register (permissions, path vanished): the list can be incomplete here too, so
-      # apply the same "are files really left unscanned" rule as the hit branch and keep scanning. The raw
+      # This batch failed to register (permissions, path vanished): every file in it went unscanned, so the list
+      # is incomplete no matter where the batch sits in the sequence. Keep scanning the later batches. The raw
       # exception never reaches the caller.
-      if (($offset + $count) -lt $files.Count) { $result.truncated = $true }
+      $result.truncated = $true
       continue
     }
     if ($hits.Count -eq 0) { continue }
@@ -363,7 +391,7 @@ try {
   foreach ($hitPid in $hitPids.Keys) { [void]$matchPids.Add([int]$hitPid) }
   foreach ($process in $processTable.Values) {
     if ($null -eq $process -or $null -eq $process.CommandLine) { continue }
-    if ($process.CommandLine.IndexOf($Dir, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+    if (-not (Test-CommandLineMentionsDir $process.CommandLine $Dir)) { continue }
     $candidatePid = [int]$process.ProcessId
     if ($candidatePid -le 0 -or $candidatePid -eq $PID) { continue }
     [void]$matchPids.Add($candidatePid)
@@ -380,7 +408,7 @@ try {
     if ($null -ne $info) { $commandLine = $info.CommandLine }
     $matchesCommandLine = $false
     if ($commandLine) {
-      $matchesCommandLine = $commandLine.IndexOf($Dir, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+      $matchesCommandLine = Test-CommandLineMentionsDir $commandLine $Dir
     }
 
     $reasons = New-Object System.Collections.Generic.List[string]
@@ -389,12 +417,10 @@ try {
     if ($reasons.Count -eq 0) { $reasons.Add('command-line') }
 
     $name = $null
-    $exePath = $null
     $parentPid = 0
     $startedAt = $null
     if ($null -ne $info) {
       $name = $info.Name
-      $exePath = $info.ExecutablePath
       [void][int]::TryParse([string]$info.ParentProcessId, [ref]$parentPid)
       try { $startedAt = ([datetime]$info.CreationDate).ToUniversalTime().ToString('o') } catch { $startedAt = $null }
     }
@@ -417,7 +443,6 @@ try {
       pid         = [int]$pidValue
       parentPid   = $parentPid
       name        = $name
-      exePath     = $exePath
       commandLine = $commandLine
       startedAt   = $startedAt
       reasons     = $reasons.ToArray()

@@ -70,7 +70,14 @@ function fakeScan(dir: string) {
       truncated: false,
       ancestors: [process.pid],
       processes: [
-        { pid: 4242, name: 'mcode.exe', reasons: ['handle'], files: ['home/a.txt'] },
+        {
+          pid: 4242,
+          name: 'mcode.exe',
+          reasons: ['handle'],
+          files: ['home/a.txt'],
+          commandLine: `mcode --cwd ${dir}`,
+          exePath: 'C:\\Tools\\mcode.exe',
+        },
         { pid: 5555, name: 'Code.exe', reasons: ['command-line'], files: [] },
       ],
     }),
@@ -110,6 +117,10 @@ test('DELETE：win32 上 rename EPERM → 409 bot_dir_locked + 占用进程列�
     ],
   );
   assert.deepEqual(body.lockers[0].files, ['home/a.txt']);
+  // P7：命令行可能带 token / 用户名，exePath 带安装路径，409 body 里一律不许出现（UI 从不渲染它们）。
+  assert.equal('commandLine' in body.lockers[0], false, '409 body 不许带命令行');
+  assert.equal('exePath' in body.lockers[0], false, '409 body 不许带可执行文件路径');
+  assert.equal(JSON.stringify(body).includes('--cwd'), false, '409 body 的 JSON 里不许出现命令行原文');
   assert.equal(platform.store.getBot(bot.id)?.id, bot.id, '被占用时 Bot 必须还在原处');
 });
 
@@ -196,6 +207,9 @@ test('GET /api/bots/:id/dir-lockers：404 / 200（win32 列表）/ 200（非 Win
   assert.equal(scan.error, null);
   assert.equal(scan.truncated, false);
   assert.deepEqual(scan.lockers.map((locker) => locker.pid), [4242, 5555]);
+  // P7：GET 与 409 同形，命令行 / 安装路径都不下发。
+  assert.equal('commandLine' in scan.lockers[0], false, 'GET 响应不许带命令行');
+  assert.equal('exePath' in scan.lockers[0], false, 'GET 响应不许带可执行文件路径');
   assert.equal(typeof scan.scannedAt, 'number');
 
   // 非 Windows：200 + supported:false，不是 HTTP 错误
