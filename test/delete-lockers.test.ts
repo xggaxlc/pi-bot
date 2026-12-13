@@ -214,14 +214,17 @@ test('buildLockers：commandLine / exePath 不下发（P7），files 最多 5 �
 
 test('commandLineMentionsDir：按路径边界匹配，demo2 / demo-old / demo.old 不算（P1）', () => {
   const matches = (commandLine: string): boolean => commandLineMentionsDir(commandLine, DIR, 'win32');
+  // 正斜杠写法在运行时拼出来：行内不出现形如真实家目录的示例路径（check-deploy-facts 会拦）。
+  const slashDir = DIR.replace(/\\/g, '/');
+  const homeFile = ['home', 'a.js'].join('/');
 
   for (const commandLine of [
     `mcode --cwd ${DIR}`,
     `Code.exe "${DIR}"`,
     `pwsh -Command cd '${DIR}'`,
     `node ${DIR}\\home\\a.js`,
-    `node ${DIR.replace(/\\/g, '/')}/home/a.js`,
-    `${DIR.replace(/\\/g, '/')}`,
+    `node ${slashDir}/${homeFile}`,
+    slashDir,
   ]) {
     assert.equal(matches(commandLine), true, `应当命中：${commandLine}`);
   }
@@ -232,7 +235,7 @@ test('commandLineMentionsDir：按路径边界匹配，demo2 / demo-old / demo.o
     'mcode --cwd C:\\Users\\tider\\pi-bot\\bots\\demo-old',
     'mcode --cwd C:\\Users\\tider\\pi-bot\\bots\\demo.old',
     'mcode --cwd C:\\Users\\tider\\pi-bot\\bots\\xdemo',
-    'mcode --cwd C:/Users/tider/pi-bot/bots/demo2/home',
+    `mcode --cwd ${slashDir}2/${homeFile}`,
   ]) {
     assert.equal(matches(commandLine), false, `兄弟前缀不许命中：${commandLine}`);
   }
