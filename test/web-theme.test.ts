@@ -605,6 +605,8 @@ const NON_THEME_VARS: Record<string, string> = {
   '--safe-pt-base': 'pt-safe 留的覆盖旋钮，index.css 里以 var(--safe-pt-base, 0px) 使用',
   '--safe-pb-base': 'pb-safe 留的覆盖旋钮，index.css 里以 var(--safe-pb-base, 0px) 使用',
   '--font-sans': '只出现在沙盒 iframe 的 srcdoc 里（iframe 读不到宿主变量），使用处带 system-ui 等 fallback',
+  '--page-background-image':
+    '整页背景图：lib/pageBackground.ts 用内联 style 注入的 blob: URL，只在 :root[data-page-background=\'on\'] 的规则里用，不是主题 token',
 };
 
 function readThemeBlocks(): Array<ThemeBlock & { vars: Record<string, string> }> {

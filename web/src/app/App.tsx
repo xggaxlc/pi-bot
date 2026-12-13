@@ -551,7 +551,7 @@ export default function App() {
 
   return (
     <TooltipProvider delayDuration={120} skipDelayDuration={300}>
-      <div className="flex h-full h-[100dvh] w-full overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] font-sans relative">
+      <div className="page-chrome-canvas flex h-full h-[100dvh] w-full overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] font-sans relative">
         <Sidebar
           version={systemVersion}
           bots={bots}

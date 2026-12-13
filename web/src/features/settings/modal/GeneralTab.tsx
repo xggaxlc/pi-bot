@@ -7,6 +7,7 @@ import { LocaleSwitcher } from '../../../ui/LocaleSwitcher';
 import { ThemePresetPicker, ThemeSwitcher } from '../../../ui/ThemeSwitcher';
 import { SettingControl, displayValue } from '../SettingControl';
 import { NotificationSettingsCard } from './NotificationSettingsCard';
+import { PageBackgroundCard } from './PageBackgroundCard';
 
 interface GeneralTabProps {
   specs: SettingSpec[];
@@ -141,6 +142,10 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
             </span>
           </div>
           <ThemePresetPicker />
+        </div>
+
+        <div className="pt-3 border-t border-[var(--border-subtle)]">
+          <PageBackgroundCard />
         </div>
       </section>
 

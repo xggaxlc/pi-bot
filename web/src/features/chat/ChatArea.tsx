@@ -673,7 +673,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             }
           : undefined
       }
-      className="flex-1 h-full bg-[var(--bg-surface)] text-[var(--text-primary)] flex overflow-hidden min-w-0 relative"
+      className="page-chrome-surface flex-1 h-full bg-[var(--bg-surface)] text-[var(--text-primary)] flex overflow-hidden min-w-0 relative"
     >
       <div className="flex-1 flex flex-col min-w-0 h-full">
         <ChatHeaderBar
