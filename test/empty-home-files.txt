@@ -70,6 +70,8 @@ test/daemon.test.ts
 test/daily-backup.test.ts
 test/deferred-approval.test.ts
 test/delete-bot-cascade.test.ts
+test/delete-bot-lockers-route.test.ts
+test/delete-lockers-independent.test.ts
 test/desktop-service-and-routes.test.ts
 test/dialog-assign-guards.test.ts
 test/dialog-batch3-cli.test.ts

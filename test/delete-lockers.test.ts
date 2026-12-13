@@ -25,6 +25,21 @@ const { BotDirLockersService, LOCK_RETRY_DELAY_MS, lockedMessage } = await impor
 );
 const { scanScriptPath } = await import('../src/runtime/delete-lockers/scan.js');
 
+/**
+ * 换行归一：CRLF → LF。只动 CRLF 里的 `\r`，单个 `\r`（老 Mac）与其它字节原样保留。
+ *
+ * 为什么需要：`scan.ps1` 的断言判据（`continue\n`、`^...$` 等）都是按 LF 写的，而 Windows 工作树
+ * `core.autocrlf=true` 会把 checkout 写成 CRLF —— 脚本本身没问题，是读源码的测试误红。
+ */
+function normalizeScriptNewlines(raw: string): string {
+  return raw.replace(/\r\n/g, '\n');
+}
+
+/** 读脚本源码：统一成 LF 再断言（Windows 的 core.autocrlf 会把工作树写成 CRLF）。 */
+function readScriptSource(): string {
+  return normalizeScriptNewlines(fs.readFileSync(scanScriptPath(), 'utf8'));
+}
+
 const DIR = 'C:\\Users\\tider\\pi-bot\\bots\\demo';
 const SELF_PID = 700;
 
@@ -480,6 +495,28 @@ test('scan.ps1 与 scan.js 同目录（`import.meta.url` 定位，不靠 cwd）'
 });
 
 /**
+ * 防回归：Windows 工作树 `core.autocrlf=true` 会把 `scan.ps1` checkout 成 CRLF，而下面几条断言全是按 LF 写的
+ * （`continue\n`、`^...$` 等），真机复验时就因此误红过一条（脚本本身没有缺陷）。这里钉住 helper 本身：CRLF
+ * 输入必须得到 LF，已经是 LF 的必须原样通过。以后再加「读源码再断言」的用例，一律走 `readScriptSource()`。
+ */
+test('readScriptSource：CRLF 工作树也归一成 LF（Windows core.autocrlf 防回归）', () => {
+  // 构造字符串直接验归一规则：CRLF → LF
+  assert.equal(normalizeScriptNewlines('a\r\nb\r\n'), 'a\nb\n');
+  assert.equal(normalizeScriptNewlines('a\r\nb'), 'a\nb');
+  // 已经是 LF 的原样通过；单个 CR 不是 CRLF，不该被动（别把“顺手全清 CR”写成行为）
+  assert.equal(normalizeScriptNewlines('a\nb'), 'a\nb');
+  assert.equal(normalizeScriptNewlines('a\rb'), 'a\rb');
+  // 端到端：把真源码人工 \r\n 化（模拟 Windows 工作树）再走 helper 的归一，必须与 readScriptSource() 逐字相等
+  const source = readScriptSource();
+  assert.equal(source.includes('\r'), false, 'readScriptSource() 的结果里不许残留 CR');
+  assert.equal(
+    normalizeScriptNewlines(source.replace(/\n/g, '\r\n')),
+    source,
+    'CRLF 工作树（core.autocrlf=true）上，归一后的源码必须与 LF 工作树完全一致',
+  );
+});
+
+/**
  * P2-5：`truncated` 只在「后面确实还有没扫的文件」时为 true。
  *
  * Linux 上没有 PowerShell（`AGENTS.local.md`），跑不了脚本本体，所以这里钉两件事：从 `scan.ps1` 里**读出**
@@ -489,7 +526,7 @@ test('scan.ps1 与 scan.js 同目录（`import.meta.url` 定位，不靠 cwd）'
  * pi-bot-windows 的验收项。
  */
 test('scan.ps1：单批内扫完不许报 truncated，后面还有文件才报（P2-5）', () => {
-  const source = fs.readFileSync(scanScriptPath(), 'utf8');
+  const source = readScriptSource();
   const guard = /\(\$offset \+ \$count\)\s*(-[a-z]{2})\s*\$files\.Count/.exec(source);
   assert.ok(guard, 'scan.ps1 里必须有「这一批是不是最后一批」的判据');
   const operator = guard![1];
@@ -544,7 +581,7 @@ test('scan.ps1：UTF-8 with BOM + 除 BOM 外纯 ASCII（真机无 BOM 会 parse
 });
 
 test('scan.ps1：不许用 `@()` 包 List[object] / ValueCollection / HashSet（真机上必抛 ArgumentException）', () => {
-  const source = fs.readFileSync(scanScriptPath(), 'utf8');
+  const source = readScriptSource();
   // 真机已证明「`@()` 包 List[object]」必抛；同一形状的 ValueCollection / HashSet 也别再踩
   for (const shape of ['@($processes)', '@($processTable.Values)', '@($matchPids)']) {
     assert.equal(
