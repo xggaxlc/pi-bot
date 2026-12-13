@@ -1,5 +1,24 @@
 
 
+## v0.40.61 — 2026-12-13
+
+### 更新内容
+
+- 聊天里的图片新增「下载原图」入口：缩略图右上角和大图预览里都能直接下载；外链图片在大图里保留新标签打开。
+- 设置页改为点击即保存：安全策略、通用页的默认模型/时区/展示开关选完就生效，不用再点保存。
+- 有未保存的修改时，底部会浮出保存胶囊：显示改动项数和涉及的页签，可一键重置或保存，保存成功短暂提示；侧栏页签带未保存小圆点。
+- 修复把设置改回原值后仍提示「有未保存的修改」的问题。
+- 修复连续修改同一项设置时，最后一次选择可能没有保存、或保存失败后回退到旧值的问题。
+
+- ce476678 fix(web): add download original image entry for image attachments (#866)
+- 0928c405 fix(web): skip lightbox download for cross-origin images and widen thumbnail hit area (#867)
+- a6307f86 fix(web): save security policy immediately on click (#868)
+- 163d05b6 fix(web): save general settings immediately and show unsaved bar globally (#869)
+- 3c76af67 fix(web): keep security save status from shifting layout (#870)
+- 441e604f fix(web): show unsaved hint on current settings tab immediately (#872)
+- f62e97f3 feat(web): 设置页改为底部悬浮保存胶囊并修复改回原值仍判脏的问题 (#873)
+- 20eb31a2 fix(web): 修复通用设置即时保存的排队与回滚时序 (#874)
+
 ## v0.40.60 — 2026-12-13
 
 ### 更新内容
