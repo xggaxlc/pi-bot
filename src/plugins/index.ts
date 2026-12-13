@@ -97,9 +97,11 @@ export const TOOL_SEARCH_TRUNCATED_HINT =
   '提示：结果已截断至 12 个工具；没找到需要的工具时，请用更精确的关键词（换更准的词）再搜，不要据此判断工具不存在。';
 
 /**
- * 工具没挂在这一轮工具表里时的英文下一步说明（`tool_unavailable` 的 `afterTool` 追加）。
+ * 工具没挂在这一轮工具表里时的英文下一步说明（`tool_unavailable` 的 `afterTool` 追加一条 `info` 诊断）。
  * 原句 `Tool <name> is not available` 由 harness 写在 diagnostics 里、原样保留；这句只补「没载入
  * 也可能没被删、先 `tool_search`」两个分支，整段不混中文（诊断块本身就是英文）。
+ * 必须走 diagnostics 而不是 `output`：harness 先落 `output`、再把 diagnostics 渲染成末尾的
+ * `<harness>` 块，放进 `output` 就会排到原句前面。
  */
 export const TOOL_UNAVAILABLE_HINT =
   "Not in this turn's tool list. If it is deferred or MCP, call tool_search and retry next turn. If search finds nothing, it does not exist.";
@@ -189,25 +191,19 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
               loadedDeferredNames(doc?.modelTools),
             );
           } catch {
-            // 快照读不到就跳过：落地后观察器对不上快照，会在 `beforeRequest` 按当前文档名单全清。
+            // 快照读不到就跳过：落地后观察器对不上快照，什么都不清（名单保持不动），
+            // 等下一次压缩自己的快照来清。
           }
           return undefined;
         },
       }),
       hook(GenerationTask, {
-        beforeRequest: async ({ messages }, api, context) => {
+        beforeRequest: async ({ messages }, api) => {
           const key = conversationKey(api.conversationId);
-          const pending = peekPendingToolClear(key);
-          if (pending === undefined) return undefined;
-          let names: readonly string[] = pending ?? [];
-          if (pending === null) {
-            try {
-              const doc = await api.snapshot(AgentDoc, api.conversationId, context);
-              names = loadedDeferredNames(doc?.modelTools);
-            } catch {
-              return undefined;
-            }
-          }
+          // 只有快照对得上才有「待清」；名单由快照给定，这里绝不按当前文档名单全清
+          // （压缩期间新搜进来的工具不在快照里，全清会连坐）。
+          const names = peekPendingToolClear(key);
+          if (names === undefined) return undefined;
           if (names.length === 0) {
             completePendingToolClear(key);
             return undefined;
@@ -238,11 +234,18 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
               diagnostic.message === `Tool ${call.name} is not available`,
           );
           if (!unavailable) return result;
-          const output = result.output ?? [];
-          if (output.some((item) => item.type === 'text' && item.text.includes(TOOL_UNAVAILABLE_HINT))) {
+          const diagnostics = result.diagnostics ?? [];
+          if (diagnostics.some((diagnostic) => diagnostic.message === TOOL_UNAVAILABLE_HINT)) {
             return result;
           }
-          return { ...result, output: [...output, { type: 'text' as const, text: TOOL_UNAVAILABLE_HINT }] };
+          // 排在原 error 之后：同一次工具结果的 `<harness>` 块里，先「没有这个工具」，再「下一步」。
+          return {
+            ...result,
+            diagnostics: [
+              ...diagnostics,
+              { severity: 'info' as const, message: TOOL_UNAVAILABLE_HINT },
+            ],
+          };
         },
       }),
     ],

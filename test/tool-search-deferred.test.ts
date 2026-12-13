@@ -7,7 +7,7 @@
  *   2. **常驻的那一档不许被顺手延迟**：`stop_all_work` / `list_tasks` / `assign_task` … 仍在当轮 tools 里
  *      （评测「全部停掉」直接调 `stop_all_work`，不是先搜索）。
  *   3. **直接调用未提供的工具记 `unoffered`，不自动 `addTools`**：一次幻觉不许把工具永久挂上；
- *      结果在原句后追加一句英文「先 `tool_search` 再调」的说明（`afterTool`，原句保留）。
+ *      结果在原句后追加一条英文「先 `tool_search` 再调」的 `info` 诊断（`afterTool`，原句保留）。
  *   4. **`tool-search` 插件 `alwaysOn`，且不出现在 `plugins.json` 的开关里**：关掉它等于把延迟工具藏死。
  *
  * 为什么用真 harness 而不是对 `control.addTools` 打桩：加载写的是会话的 `modelTools.add`，压缩成功后在下一次请求前清掉压缩开始前载入的（同一任务），新话题在 reset 时清；压缩没落地（切不出/失败）不清；只在请求体上
@@ -99,7 +99,7 @@ function textOf(content: unknown): string {
 function routeKey(messages: { role?: string; content?: unknown }[]): string {
   const first = messages.find((message) => message.role === 'user');
   const text = textOf(first?.content);
-  const marker = text.match(/COMPACTFAIL-1|COMPACTNONE-1|COMPACT-1|LOAD-1|UNOFFERED-1|RESET-1|HANG-1/);
+  const marker = text.match(/COMPACTFAIL-1|COMPACTNONE-1|COMPACT-1|NOSNAP-1|LOAD-1|UNOFFERED-1|RESET-1|HANG-1/);
   return marker ? marker[0] : 'background';
 }
 
@@ -146,6 +146,7 @@ const provider = http.createServer((req, res) => {
       (lastUserText.startsWith('COMPACT-1 加载阶段') ||
         lastUserText.startsWith('COMPACT-1 重新搜索') ||
         lastUserText.startsWith('COMPACTFAIL-1 加载阶段') ||
+        lastUserText.startsWith('NOSNAP-1 加载阶段') ||
         lastUserText.startsWith('COMPACTNONE-1 加载阶段'))
     ) {
       toolCall(res, { name: 'tool_search', args: { query: 'fetch a web page url' } });
@@ -480,6 +481,48 @@ test('压缩没落地（切不出摘要 / 摘要生成失败）：已载入的�
   }
 });
 
+// ---------------------------------------------------------------- 1f. 快照缺失 / 对不上：不清
+
+test('快照缺失或 firstKept 对不上：已载入的延迟工具原封不动（不按当前名单全清）', async () => {
+  const { conversationIdOf, conversationKey } = await import('../src/domain/conversation-id.js');
+  const { noteCompactionPlaced, recordCompactionToolSnapshot } = await import('../src/runtime/deferred-tool-clear.js');
+
+  const bot = platform.store.createBot({ name: 'Deferred-NoSnapshot', model: fakeModel });
+  const conversationId = await runOnce(bot.id, 'NOSNAP-1 加载阶段 查个网页，读一下 example.com 的说明');
+  await waitFor('NOSNAP-1 载入后的请求到位', () => requestsOf('NOSNAP-1').length >= 2);
+  assert.ok(requestsOf('NOSNAP-1')[1]!.tools.includes('web_fetch'), '前提：web_fetch 已载入');
+  const key = conversationKey(conversationIdOf(conversationId));
+
+  // (a) 没有快照：进程重启后内存表本来就是空的。压缩条目落地不该产生任何「待清」，
+  //     旧实现会在这时排一个「全清」，下一次请求按当前文档名单把 web_fetch 摘掉。
+  noteCompactionPlaced(key, 1);
+  await runOnce(bot.id, 'NOSNAP-1 没有快照后检查 再说一句');
+  await waitFor('没有快照后的请求到位', () =>
+    requestsOf('NOSNAP-1').some((request) => request.messages.includes('没有快照后检查')),
+  );
+  const noSnapshot = requestsOf('NOSNAP-1').findLast((request) => request.messages.includes('没有快照后检查'));
+  assert.ok(noSnapshot, '应有一条带「没有快照后检查」的请求');
+  assert.ok(
+    noSnapshot.tools.includes('web_fetch'),
+    `没有快照时不许清名单（当轮 tools：${noSnapshot.tools.join(', ')}）`,
+  );
+
+  // (b) 快照对不上：记下的 firstKept 和落地的 head 不是同一条压缩（重启 / 两次压缩重叠 / 读快照失败）。
+  recordCompactionToolSnapshot(key, 999, ['web_fetch']);
+  noteCompactionPlaced(key, 3);
+  await runOnce(bot.id, 'NOSNAP-1 对不上后检查 再说一句');
+  await waitFor('对不上后的请求到位', () =>
+    requestsOf('NOSNAP-1').some((request) => request.messages.includes('对不上后检查')),
+  );
+  const mismatch = requestsOf('NOSNAP-1').findLast((request) => request.messages.includes('对不上后检查'));
+  assert.ok(mismatch, '应有一条带「对不上后检查」的请求');
+  assert.ok(
+    mismatch.tools.includes('web_fetch'),
+    `firstKept 对不上时不许清名单（当轮 tools：${mismatch.tools.join(', ')}）`,
+  );
+  assert.ok(mismatch.tools.includes('tool_search'), 'tool_search 常驻，不受影响');
+});
+
 // ---------------------------------------------------------------- 2. unoffered
 
 test('直接调用未提供的工具：记 unoffered、报 not available、不自动挂上', async () => {
@@ -492,14 +535,19 @@ test('直接调用未提供的工具：记 unoffered、报 not available、不�
   assert.match(before.messages, /UNOFFERED-1/);
 
   // 模型看到的是一个明确的「没有这个工具」，不是成功、也不是静默空结果。
-  assert.match(after_.messages, /Tool web_fetch is not available/, 'unoffered 的调用要以 tool_unavailable 回给模型');
+  const unavailableAt = after_.messages.indexOf('Tool web_fetch is not available');
+  assert.ok(unavailableAt >= 0, 'unoffered 的调用要以 tool_unavailable 回给模型');
   // 原句之后还要有一句英文下一步：没挂载不等于被删，用 tool_search 载入；搜不到才是不存在。整段不混中文。
   const hint = "Not in this turn's tool list. If it is deferred or MCP, call tool_search and retry next turn. If search finds nothing, it does not exist.";
-  assert.ok(after_.messages.includes(hint), 'tool_unavailable 结果里要带英文的 tool_search 再载入说明');
   const hintAt = after_.messages.indexOf(hint);
+  assert.ok(hintAt > unavailableAt, '英文说明要排在原句之后，不能抢在 Tool … is not available 前面');
+  const harnessStart = after_.messages.lastIndexOf('<harness>', hintAt);
   const harnessEnd = after_.messages.indexOf('</harness>', hintAt);
-  assert.ok(hintAt >= 0 && harnessEnd > hintAt, '说明应与原句在同一条工具结果里');
-  assert.equal(/[\u4e00-\u9fff]/.test(after_.messages.slice(hintAt, harnessEnd)), false, '这段工具结果不要混中文');
+  assert.ok(
+    harnessStart >= 0 && harnessStart < unavailableAt && harnessEnd > hintAt,
+    '原句与说明要在同一条工具结果的 <harness> 块里',
+  );
+  assert.equal(/[\u4e00-\u9fff]/.test(after_.messages.slice(unavailableAt, harnessEnd)), false, '这段工具结果不要混中文');
   // 关键：**不因为被调过一次就挂上**（一次幻觉会把工具永久留在 `modelTools.add` 里）。
   assert.equal(after_.tools.includes('web_fetch'), false, `不许自动 addTools（当轮 tools：${after_.tools.join(', ')}）`);
   assert.equal(after_.tools.length, before.tools.length, '工具名单一个都没变');
