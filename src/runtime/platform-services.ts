@@ -195,6 +195,7 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     sessionRead: (input) => platform.sessionRead(input),
     lastUserMessage: (conversationId) => platform.lastUserMessage(conversationId),
     refreshThreadMemory: (conversationId) => platform.refreshMemory(conversationId),
+    clearLoadedDeferredTools: (conversationId, names) => deps.threads().clearLoadedDeferredTools(conversationId, names),
     markTaskDriver: (conversationId, taskId) => platform.markTaskDriver(conversationId, taskId),
     clearTaskDriver: (conversationId, taskId) => platform.clearTaskDriver(conversationId, taskId),
     allowThresholdCompaction: (conversationId) => platform.allowThresholdCompaction(conversationId),

@@ -297,6 +297,12 @@ export interface PluginServices {
   lastUserMessage(conversationId: string): Promise<string>;
   /** Re-freeze the memory snapshot: after a compaction or a reset, where the prompt changes anyway. */
   refreshThreadMemory(conversationId: string): Promise<void>;
+  /**
+   * 压缩落地后的第一次请求前：从该会话 `modelTools.add` 里删掉指定名字（压缩开始前已载入的
+   * 延迟工具），常驻工具不在名单里、不受影响。只由 tool-search 扩展在压缩真正提交后调用；
+   * 压缩被拒绝/失败根本不会走到。Optional：单元测试桩可不实现，钩子按「已清」处理。
+   */
+  clearLoadedDeferredTools?(conversationId: string, names: readonly string[]): Promise<void>;
   /** Register / clear the board task driving a conversation's current run (depth accounting, D36). */
   markTaskDriver(conversationId: string, taskId: string): void;
   clearTaskDriver(conversationId: string, taskId: string): void;

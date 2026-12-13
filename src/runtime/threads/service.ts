@@ -71,6 +71,7 @@ import {
   refreshMemory as refreshMemoryImpl,
   freezeSkillIndex as freezeSkillIndexImpl,
 } from './freeze.js';
+import { clearLoadedDeferredTools as clearLoadedDeferredToolsImpl } from './deferred-tools.js';
 import { setThreadAgentOverrides as setThreadAgentOverridesImpl } from './overrides.js';
 
 /**
@@ -405,6 +406,10 @@ export class ThreadService {
 
   async refreshMemory(conversationId: string): Promise<void> {
     return refreshMemoryImpl.call(this as unknown as ThreadServiceInternal, conversationId);
+  }
+
+  async clearLoadedDeferredTools(conversationId: string, names: readonly string[]): Promise<void> {
+    return clearLoadedDeferredToolsImpl.call(this as unknown as ThreadServiceInternal, conversationId, names);
   }
 
   private async freezeSkillIndex(tx: Tx, conversationId: ConversationId, botId: string): Promise<void> {

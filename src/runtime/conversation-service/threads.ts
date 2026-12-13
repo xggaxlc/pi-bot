@@ -210,7 +210,7 @@ export async function resetThread(this: ConversationServiceInternal, conversatio
   // 正跑着开新话题必须先停、再清：否则排队的 reset 要等这一轮结束才落，这一轮的 tool_search
   // 返回后 endToolRound 会先 addTools 把延迟工具写回、再应用 reset，清掉的 add 会被写回来。
   // abort 路径不走 addTools（只补 aborted 结果并 endRun），停掉后会话立刻空闲，reset 本身也能立刻落上。
-  // 压缩不走这里，所以同一任务压缩后故意保留的已载入工具不受影响。
+  // 压缩不走这里：同一任务的压缩场景由 tool-search 扩展在压缩落地后的第一次请求前清（只清压缩开始前已载入的，见 deferred-tool-clear），这里只管新话题。
   // 只在 live.running 时停——空闲时走 abort 的恢复路径还会 releaseApprovals / 标 handoff，新话题不该碰。
   // ACP 的 resetSession 自己已经会 abort，这里不重复套一层。
   // 被 abort 撤下来的排队消息先攥在手里，等 reset 落上、add 清完再放回（见下面 commit 之后）：
@@ -229,7 +229,8 @@ export async function resetThread(this: ConversationServiceInternal, conversatio
       doc.items = [];
     }
     // 新话题同时清掉上一话题里 tool_search 载入的延迟工具：它们只写在 modelTools.add 里，
-    // 常驻工具不在这份名单里、本来就会随新话题继续提供。压缩不走这里，所以同一任务压缩后故意保留。
+    // 常驻工具不在这份名单里、本来就会随新话题继续提供。同一任务内的压缩不走这里，
+    // 由 tool-search 扩展在压缩落地后的第一次请求前清掉压缩开始前已载入的名字。
     const agent = await tx.doc(AgentDoc, cid);
     const modelTools = agent.modelTools;
     if (modelTools && !Array.isArray(modelTools) && Array.isArray(modelTools.add) && modelTools.add.length > 0) {
