@@ -199,10 +199,14 @@ test('安全策略点击即保存：未选完不乐观切换、保存中禁用�
   const idle = await renderUi(h(SecurityTab, base));
   assert.match(idle, /✓ 当前生效/);
   assert.match(idle, /点击切换并立即保存/);
-  assert.doesNotMatch(idle, /data-testid="security-save-status"/);
+  // 状态区始终渲染并固定高度（h-5），空闲时为空 —— 出现/消失不推动下方卡片布局
+  assert.match(idle, /data-testid="security-save-status"[^>]*class="[^"]*\bh-5\b/);
+  assert.doesNotMatch(idle, /保存中…/);
+  assert.doesNotMatch(idle, /role="alert"/);
 
   const saving = await renderUi(h(SecurityTab, { ...base, saving: true }));
   assert.match(saving, /data-testid="security-save-status"/);
+  assert.match(saving, /data-testid="security-save-status"[^>]*class="[^"]*\bh-5\b/);
   assert.match(saving, /保存中…/);
   assert.match(saving, /disabled=""/);
 
@@ -210,6 +214,8 @@ test('安全策略点击即保存：未选完不乐观切换、保存中禁用�
   const failed = await renderUi(
     h(SecurityTab, { ...base, policy: { preset: 'standard' }, saveError: 'HTTP 500' }),
   );
+  assert.match(failed, /data-testid="security-save-status"[^>]*class="[^"]*\bh-5\b/);
+  assert.match(failed, /role="alert"/);
   assert.match(failed, /HTTP 500/);
   assert.match(failed, /安全级别预设/);
   assert.match(failed, /访问密码/);
