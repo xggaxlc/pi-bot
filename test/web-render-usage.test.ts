@@ -533,6 +533,7 @@ test('有未保存草稿时，无按钮页签也临时出现保存条，提示�
     '底栏条件：无按钮页签在 dirty 时也要出现',
   );
   assert.match(modalSrc, /transient=\{TABS_WITHOUT_FOOTER\.has\(tab\)\}/, '临时底栏要标记 transient 以换文案');
+  assert.match(modalSrc, /dirty=\{form\.dirty\}/, '底栏要拿到当前页签的 dirty，改动即提示未保存修改');
 
   const tabContentSrc = readWebSource('features/settings/modal/SettingsTabContent.tsx');
   assert.match(tabContentSrc, /onDraftChange=\{form\.saveSetting\}/, '通用页的控件改动直接走单键即时保存');
@@ -550,6 +551,32 @@ test('有未保存草稿时，无按钮页签也临时出现保存条，提示�
     }),
   );
   assert.ok(html.includes('有未保存的修改'), '临时底栏显示「有未保存的修改」而不是默认提示');
+
+  const dirtyHtml = await renderUi(
+    h(SettingsFooter, {
+      retentionConfirm: '',
+      error: '',
+      saved: false,
+      saving: false,
+      disabled: false,
+      dirty: true,
+      onSave: () => {},
+    }),
+  );
+  assert.ok(dirtyHtml.includes('有未保存的修改'), '当前页签 dirty 时就提示「有未保存的修改」而不是默认提示');
+
+  const cleanHtml = await renderUi(
+    h(SettingsFooter, {
+      retentionConfirm: '',
+      error: '',
+      saved: false,
+      saving: false,
+      disabled: false,
+      dirty: false,
+      onSave: () => {},
+    }),
+  );
+  assert.ok(cleanHtml.includes('更改将写入全局配置'), '无改动时显示默认提示「更改将写入全局配置」');
 });
 
 test('懒加载与分层：展示层和图表组件不发请求，UsageTab SSR 首帧是加载态', async () => {

@@ -275,6 +275,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   saved={form.saved}
                   saving={form.saving}
                   disabled={form.saving || form.loading || Boolean(form.loadError)}
+                  dirty={form.dirty}
                   transient={TABS_WITHOUT_FOOTER.has(tab)}
                   onSave={(confirm) => void form.handleSave(confirm)}
                 />
