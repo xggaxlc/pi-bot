@@ -159,7 +159,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
 
       <aside
         style={{ '--inspector-w': `${width}px` } as React.CSSProperties}
-        className={`fixed inset-y-0 right-0 z-40 w-[340px] max-w-[85vw] h-[100dvh] flex flex-col bg-[var(--bg-sidebar,var(--bg-surface))] text-[var(--text-primary)] border-l border-[var(--border-subtle)] shadow-lg md:relative md:inset-auto md:h-full md:w-[var(--inspector-w,360px)] md:max-w-none md:shadow-none md:z-20 md:flex-shrink-0 select-none ${
+        className={`page-chrome-clear fixed inset-y-0 right-0 z-40 w-[340px] max-w-[85vw] h-[100dvh] flex flex-col bg-[var(--bg-sidebar,var(--bg-surface))] text-[var(--text-primary)] border-l border-[var(--border-subtle)] shadow-lg md:relative md:inset-auto md:h-full md:w-[var(--inspector-w,360px)] md:max-w-none md:shadow-none md:z-20 md:flex-shrink-0 select-none ${
           visible
             ? 'animate-sheet-right md:animate-in md:fade-in'
             : 'animate-sheet-right-out md:animate-out md:fade-out pointer-events-none'

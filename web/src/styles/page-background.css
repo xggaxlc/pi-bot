@@ -1,19 +1,14 @@
 /**
- * 整页背景图（设置 → 外观主题 → 背景图）的页面级样式。
+ * 整页背景图（设置 → 外观主题 → 背景图）。
  *
- * **每条规则都以 `:root[data-page-background='on']` 开头**：只有当前浏览器里真的存了图，
- * `lib/pageBackground.ts` 才会挂上这个属性。没有图时这整份文件一条都不生效，外观与加这个功能之前
- * 完全一致，也不会多一层空的遮罩。
+ * 每条规则都以 `:root[data-page-background='on']` 开头。没有图时这份文件一条都不生效。
  *
- * 层级：`html::before` 用负 z-index，铺在画布色之上、所有应用内容之下 —— 不参与任何弹窗/浮层的堆叠，
- * 也不吃鼠标事件。`position: fixed` 保证它跟着视口走（页面本身不滚，滚的是聊天面板），不是背景图跟着内容滚。
- *
- * 应用层：有图时页面外壳（根容器 / 侧栏 / 聊天区底）降到 60% 不透明度的原色，让图透出来。
- * 聊天区那层直接用 `transparent` —— 根容器已经在它下面铺了一层 60% 的原色，两层各 60% 叠起来是 84%，
- * 图会被压成一层很淡的影子。卡片、消息气泡、输入框、弹窗都不在这里，继续保持各自的实底。
+ * 图铺在 `html::before`，固定盖住整个视口，压在应用内容后面。有图时页面外壳
+ * （根容器、侧栏、聊天区、顶栏、侧栏底、右侧栏）背景改为透明，不再铺一层半透明色。
+ * 消息气泡、输入框卡片、设置弹窗不在这里，继续用各自的实底。
  */
 :root[data-page-background='on'] {
-  background-color: var(--bg-canvas);
+  background-color: transparent;
 }
 
 :root[data-page-background='on'] body {
@@ -32,14 +27,12 @@
   pointer-events: none;
 }
 
-:root[data-page-background='on'] .page-chrome-canvas {
-  background-color: color-mix(in srgb, var(--bg-canvas) 60%, transparent);
-}
-
-:root[data-page-background='on'] .page-chrome-sidebar {
-  background-color: color-mix(in srgb, var(--bg-sidebar, var(--bg-surface)) 60%, transparent);
-}
-
-:root[data-page-background='on'] .page-chrome-surface {
+:root[data-page-background='on'] .page-chrome-canvas,
+:root[data-page-background='on'] .page-chrome-sidebar,
+:root[data-page-background='on'] .page-chrome-surface,
+:root[data-page-background='on'] .page-chrome-clear {
   background-color: transparent;
+  background-image: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }

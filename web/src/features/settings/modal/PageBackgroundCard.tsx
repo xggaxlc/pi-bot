@@ -27,7 +27,7 @@ const ERROR_KEYS: Record<PageBackgroundError, MessageKey> = {
  */
 export const PageBackgroundCard: React.FC = () => {
   const { t } = useI18n();
-  const { hasImage } = usePageBackground();
+  const { hasImage, previewUrl } = usePageBackground();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<PageBackgroundError | null>(null);
@@ -104,6 +104,15 @@ export const PageBackgroundCard: React.FC = () => {
           )}
         </div>
       </div>
+
+
+      {previewUrl !== null && (
+        <img
+          src={previewUrl}
+          alt={t('settings.general.pageBackgroundTitle')}
+          className="h-16 w-28 rounded-[var(--radius-md)] border border-[var(--border-subtle)] object-cover"
+        />
+      )}
 
       <p className="text-[11px] text-[var(--text-muted)]">
         {hasImage

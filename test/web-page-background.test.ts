@@ -101,12 +101,17 @@ test('没图时不留任何痕迹：页面级 CSS 的每条规则都以「有图
 test('外壳三处（根容器 / 侧栏 / 聊天区底）与设置里的「背景图」接线齐全', () => {
   const css = stripComments(readPageBackgroundCss());
 
-  assert.match(readWebSource('app/App'), /page-chrome-canvas/, '根容器要挂降透明度用的 class');
-  assert.match(readWebSource('features/sidebar/Sidebar'), /page-chrome-sidebar/, '侧栏要挂降透明度用的 class');
+  assert.match(readWebSource('app/App'), /page-chrome-canvas/, '根容器要挂让出背景的 class');
+  assert.match(readWebSource('features/sidebar/Sidebar'), /page-chrome-sidebar/, '侧栏要挂让出背景的 class');
   assert.match(readWebSource('features/chat/ChatArea'), /page-chrome-surface/, '聊天区底要挂让位用的 class');
-  for (const name of ['page-chrome-canvas', 'page-chrome-sidebar', 'page-chrome-surface']) {
+  for (const name of ['page-chrome-canvas', 'page-chrome-sidebar', 'page-chrome-surface', 'page-chrome-clear']) {
     assert.ok(css.includes(`.${name}`), `样式里缺少 .${name}`);
   }
+  assert.match(css, /background-color:\s*transparent/);
+  assert.equal(css.includes('60%'), false, '有图时不要再铺一层半透明底色');
+  assert.match(readWebSource('features/chat/area/ChatHeaderBar'), /page-chrome-clear/);
+  assert.match(readWebSource('features/sidebar/SidebarFooter'), /page-chrome-clear/);
+  assert.match(readWebSource('features/settings/modal/PageBackgroundCard'), /previewUrl/);
 
   assert.match(readWebSource('features/settings/modal/GeneralTab'), /PageBackgroundCard/);
   for (const locale of ['en', 'zh-Hans', 'zh-Hant']) {

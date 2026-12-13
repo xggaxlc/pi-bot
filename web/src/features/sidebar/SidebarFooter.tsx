@@ -33,7 +33,7 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
   return (
   <div
     className={cn(
-      'p-2.5 pb-[calc(0.625rem_+_env(safe-area-inset-bottom,0px))] border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar,var(--bg-surface))] space-y-2',
+      'page-chrome-clear p-2.5 pb-[calc(0.625rem_+_env(safe-area-inset-bottom,0px))] border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar,var(--bg-surface))] space-y-2',
       desktopCollapsed && 'md:px-1.5',
     )}
   >

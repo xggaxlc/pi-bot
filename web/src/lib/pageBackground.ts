@@ -47,6 +47,8 @@ export interface PageBackgroundState {
   /** 第一次读库已经跑完。此之前一律按「没有图」显示，界面是第一帧纯色。 */
   loaded: boolean;
   hasImage: boolean;
+  /** 当前图的 `blob:` 地址，给设置里的缩略图用。没有图时是 null。 */
+  previewUrl: string | null;
 }
 
 interface StoredPageBackground {
@@ -212,7 +214,7 @@ export async function clearStoredPageBackground(): Promise<boolean> {
   }
 }
 
-const EMPTY_STATE: PageBackgroundState = { loaded: false, hasImage: false };
+const EMPTY_STATE: PageBackgroundState = { loaded: false, hasImage: false, previewUrl: null };
 
 let state: PageBackgroundState = EMPTY_STATE;
 const listeners = new Set<() => void>();
@@ -221,7 +223,13 @@ let loadPromise: Promise<void> | null = null;
 let mutationSeq = 0;
 
 function publish(next: PageBackgroundState): void {
-  if (next.loaded === state.loaded && next.hasImage === state.hasImage) return;
+  if (
+    next.loaded === state.loaded &&
+    next.hasImage === state.hasImage &&
+    next.previewUrl === state.previewUrl
+  ) {
+    return;
+  }
   state = next;
   for (const listener of listeners) {
     listener();
@@ -254,9 +262,9 @@ export function ensurePageBackgroundLoaded(): Promise<void> {
     const blob = await readStoredPageBackground();
     if (seq !== mutationSeq) return;
     applyToDocument(blob);
-    publish({ loaded: true, hasImage: blob !== null });
+    publish({ loaded: true, hasImage: blob !== null, previewUrl: currentObjectUrl });
   })().catch(() => {
-    if (mutationSeq === 0) publish({ loaded: true, hasImage: false });
+    if (mutationSeq === 0) publish({ loaded: true, hasImage: false, previewUrl: null });
   });
   return loadPromise;
 }
@@ -274,7 +282,7 @@ export async function setPageBackground(file: File | Blob): Promise<PageBackgrou
 
   mutationSeq += 1;
   applyToDocument(file);
-  publish({ loaded: true, hasImage: true });
+  publish({ loaded: true, hasImage: true, previewUrl: currentObjectUrl });
   return null;
 }
 
@@ -283,7 +291,7 @@ export async function removePageBackground(): Promise<PageBackgroundError | null
   const cleared = await clearStoredPageBackground();
   mutationSeq += 1;
   applyToDocument(null);
-  publish({ loaded: true, hasImage: false });
+  publish({ loaded: true, hasImage: false, previewUrl: null });
   return cleared ? null : 'remove-failed';
 }
 

@@ -85,7 +85,7 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
 }) => {
   const { t } = useI18n();
   return (
-  <header className="h-12 px-3 sm:px-5 pt-safe border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_85%,transparent)] backdrop-blur-md flex items-center justify-between gap-2 select-none z-30 shrink-0">
+  <header className="page-chrome-clear h-12 px-3 sm:px-5 pt-safe border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_85%,transparent)] backdrop-blur-md flex items-center justify-between gap-2 select-none z-30 shrink-0">
     <div className="flex items-center gap-2 min-w-0 overflow-hidden">
       <Hint label={t('chat.header.openBotsHint')}>
         <button
