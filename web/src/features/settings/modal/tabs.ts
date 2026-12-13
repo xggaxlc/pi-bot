@@ -61,6 +61,7 @@ export const TABS_WITHOUT_FOOTER = new Set<TabId>([
   'templates',
   'providers',
   'environments',
+  'security',
   'about',
   'schedule',
   'acp',

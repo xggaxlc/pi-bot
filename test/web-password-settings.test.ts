@@ -185,10 +185,53 @@ test('安全页把访问密码卡片挂上了（与安全级别预设同一个�
     h(SecurityTab, {
       policy: { preset: 'standard' },
       loading: false,
-      onChange: NOOP,
+      onSave: NOOP,
     }),
   );
   assert.match(html, /安全级别预设/);
   assert.match(html, /访问密码/);
   assert.match(html, /data-testid="password-status-loading"/);
+});
+
+test('安全策略点击即保存：未选完不乐观切换、保存中禁用并提示、失败保留旧策略就地报错', async () => {
+  const base = { policy: { preset: 'standard' }, loading: false, onSave: NOOP };
+
+  const idle = await renderUi(h(SecurityTab, base));
+  assert.match(idle, /✓ 当前生效/);
+  assert.match(idle, /点击切换并立即保存/);
+  assert.doesNotMatch(idle, /data-testid="security-save-status"/);
+
+  const saving = await renderUi(h(SecurityTab, { ...base, saving: true }));
+  assert.match(saving, /data-testid="security-save-status"/);
+  assert.match(saving, /保存中…/);
+  assert.match(saving, /disabled=""/);
+
+  // 失败时 policy 仍是旧值（标准），卡片照常渲染，错误只做页内提示
+  const failed = await renderUi(
+    h(SecurityTab, { ...base, policy: { preset: 'standard' }, saveError: 'HTTP 500' }),
+  );
+  assert.match(failed, /HTTP 500/);
+  assert.match(failed, /安全级别预设/);
+  assert.match(failed, /访问密码/);
+});
+
+test('安全页接线：点击直接 onSave，不再有草稿态，也不走底部「保存更改」', () => {
+  const tab = readWebSource('features/settings/SecurityTab.tsx');
+  assert.match(tab, /onSave\(\{ \.\.\.policy, preset \}\)/);
+  assert.match(tab, /onSave\(\{ \.\.\.policy, backgroundApproval \}\)/);
+  assert.doesNotMatch(tab, /onChange/);
+  assert.doesNotMatch(tab, /securityDraft/);
+  // 没有本地选中态：选中态只读 policy（等 PUT 成功后才由外层更新）
+  assert.match(tab, /const currentPreset = policy\.preset;/);
+
+  const form = readWebSource('features/settings/modal/useSettingsForm.ts');
+  assert.match(form, /\/api\/security', \{ method: 'PUT'/);
+  assert.match(form, /securitySaving/);
+  assert.doesNotMatch(form, /securityDraft|updateSecurityDraft/);
+  // 底部保存不再顺带 PUT 安全策略
+  const handleSave = form.slice(form.indexOf('const handleSave'));
+  assert.doesNotMatch(handleSave, /\/api\/security/);
+
+  const tabs = readWebSource('features/settings/modal/tabs.ts');
+  assert.match(tabs, /TABS_WITHOUT_FOOTER[\s\S]*?'security'/);
 });
