@@ -282,6 +282,8 @@ export const enDialogs = {
   'dialogs.lightbox.aria': 'View image',
   'dialogs.lightbox.openNewTab': 'Open original in new tab',
   'dialogs.lightbox.original': 'Original',
+  'dialogs.lightbox.download': 'Download',
+  'dialogs.lightbox.downloadAria': 'Download original image',
   'dialogs.lightbox.prev': 'Previous',
   'dialogs.lightbox.next': 'Next',
 

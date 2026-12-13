@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { ChevronLeft, ChevronRight, ExternalLink, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, ExternalLink, X } from 'lucide-react';
 import { Hint } from '../../components/Tooltip';
 import { attachmentDownloadHref } from '../../lib/attachments';
 import { usePresence, usePresenceValue } from '../../lib/usePresence';
@@ -92,7 +92,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
         >
           <Dialog.Title className="sr-only">{current?.name || t('dialogs.lightbox.aria')}</Dialog.Title>
 
-          {/* 右上角：原图 / 关闭 */}
+          {/* 右上角：原图 / 下载 / 关闭 */}
           <div className="absolute top-3 right-3 flex items-center gap-1.5 z-10 pt-safe pr-safe">
             {current && (
               <Hint label={t('dialogs.lightbox.openNewTab')}>
@@ -104,6 +104,18 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">{t('dialogs.lightbox.original')}</span>
+                </a>
+              </Hint>
+            )}
+            {current && (
+              <Hint label={t('dialogs.lightbox.downloadAria')}>
+                <a
+                  href={attachmentDownloadHref(displayUrl, current.name)}
+                  download={current.name}
+                  aria-label={t('dialogs.lightbox.downloadAria')}
+                  className="w-8 h-8 rounded-full flex items-center justify-center border border-white/25 bg-black/65 text-white shadow-md backdrop-blur-md hover:bg-black/85 transition-colors cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
                 </a>
               </Hint>
             )}

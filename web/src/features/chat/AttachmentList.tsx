@@ -178,6 +178,25 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
     }
   };
 
+  // 缩略图右上角的圆钮共用一个底座：黑底白图标 + backdrop-blur，移动端常显、桌面端悬浮才出现。
+  const imageActionClass =
+    'flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-white/90 border border-white/20 backdrop-blur-xs shadow-xs transition-colors cursor-pointer sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100';
+
+  const imageDownloadButton = (index: number, name: string, url: string) => (
+    <Hint label={t('chat.attach.downloadAria', { name })}>
+      <a
+        href={attachmentDownloadHref(url, name)}
+        download={name}
+        data-attachment-download={index}
+        aria-label={t('chat.attach.downloadAria', { name })}
+        onClick={(event) => event.stopPropagation()}
+        className={`${imageActionClass} hover:bg-[var(--accent-brand)] hover:border-[var(--accent-brand)] hover:text-[var(--accent-brand-fg)]`}
+      >
+        <Download className="w-3 h-3" />
+      </a>
+    </Hint>
+  );
+
   const imageDeleteButton = (index: number, name: string) => (
     <Hint label={t('chat.attach.deleteAria', { name })}>
       <button
@@ -189,7 +208,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
           event.preventDefault();
           setTarget({ index, name });
         }}
-        className="flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-white/90 border border-white/20 backdrop-blur-xs shadow-xs hover:bg-rose-600 hover:border-rose-500 hover:text-white transition-colors cursor-pointer sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+        className={`${imageActionClass} hover:bg-rose-600 hover:border-rose-500 hover:text-white`}
       >
         <Trash2 className="w-3 h-3" />
       </button>
@@ -236,9 +255,10 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                     />
                   </button>
                 </Hint>
-                {canDelete && (
-                  <span className="absolute right-1.5 top-1.5">{imageDeleteButton(index, att.name)}</span>
-                )}
+                <span className="absolute right-1.5 top-1.5 flex items-center gap-1.5">
+                  {imageDownloadButton(index, att.name, att.url!)}
+                  {canDelete && imageDeleteButton(index, att.name)}
+                </span>
               </li>
             );
           }

@@ -285,6 +285,8 @@ export const zhHantDialogs: Record<keyof typeof enDialogs, string> = {
   'dialogs.lightbox.aria': '查看圖片',
   'dialogs.lightbox.openNewTab': '在新分頁開啟原圖',
   'dialogs.lightbox.original': '原圖',
+  'dialogs.lightbox.download': '下載',
+  'dialogs.lightbox.downloadAria': '下載原圖',
   'dialogs.lightbox.prev': '上一張',
   'dialogs.lightbox.next': '下一張',
 
