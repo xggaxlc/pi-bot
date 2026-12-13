@@ -10,6 +10,8 @@ interface SettingsFooterProps {
   saved: boolean;
   saving: boolean;
   disabled: boolean;
+  /** 该页签本身不带保存按钮，底栏是因存在未保存草稿而临时出现。 */
+  transient?: boolean;
   onSave: (confirmRetention?: boolean) => void;
 }
 
@@ -19,6 +21,7 @@ export const SettingsFooter: React.FC<SettingsFooterProps> = ({
   saved,
   saving,
   disabled,
+  transient = false,
   onSave,
 }) => {
   const { t } = useI18n();
@@ -54,6 +57,8 @@ export const SettingsFooter: React.FC<SettingsFooterProps> = ({
           <Check className="w-3.5 h-3.5 flex-shrink-0 text-emerald-600 dark:text-emerald-400" />
           <span className="text-emerald-700 dark:text-emerald-300 font-medium">{t('settings.footer.saved')}</span>
         </>
+      ) : transient ? (
+        <span className="text-amber-700 dark:text-amber-300 truncate">{t('settings.footer.unsavedHint')}</span>
       ) : (
         <span className="text-[var(--text-muted)]">{t('settings.footer.hint')}</span>
       )}

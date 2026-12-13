@@ -55,6 +55,15 @@ export function useSettingsForm({
    * 弹窗里抢走 —— 只在这种情况下 preventDefault，正常 Esc 关闭保持默认行为。
    */
   const handoffRef = useRef(false);
+  /**
+   * 通用页改成点击即保存后，`saveSetting` 只发一个 key。快速连点开关 / 连续改两个字段会同时产生多个
+   * `PUT /api/settings`：这里用 promise 链把它们串行，保证落盘顺序与用户操作顺序一致。
+   *
+   * `savedValuesRef` 记已确认落盘的存储值（`displayValue` 的反向），失败回滚以它为基准 —— 只回滚到
+   * 「上一次真正保存成功」的值，而不是上一步的乐观值。
+   */
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const savedValuesRef = useRef<Record<string, number | boolean | string>>({});
   const [payload, setPayload] = useState<SettingsPayload | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string | boolean>>({});
   const [overrideDrafts, setOverrideDrafts] = useState<Record<string, string>>({});
@@ -86,6 +95,8 @@ export function useSettingsForm({
   const [restoring, setRestoring] = useState('');
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
+  /** 通用页即时保存的失败文案：显示在通用页内，不依赖底栏。 */
+  const [settingSaveError, setSettingSaveError] = useState('');
   /**
    * 把附件保留天数调小时服务端要一句确认（P-e 后半 / D180）：409 的文案放这里，按「确认并保存」才会带
    * `?confirm=1` 重发。只在有人点保存时出现——自动扫描永远不走这条路由，夜间不会弹窗。
@@ -104,6 +115,8 @@ export function useSettingsForm({
     try {
       const data = await api<SettingsPayload>('/api/settings');
       setPayload(data);
+      // 服务端返回的就是已落盘值：作为即时保存失败回滚的基准。
+      savedValuesRef.current = { ...data.values };
       setDrafts(
         Object.fromEntries(
           data.schema.map((spec) => [spec.key, displayValue(spec, data.values[spec.key] ?? spec.default)]),
@@ -323,6 +336,62 @@ export function useSettingsForm({
     setOverrideDrafts((prev) => ({ ...prev, [modelKey]: next }));
   }, []);
 
+  /**
+   * 通用页单键即时保存：把显示值经 `toStoredValue` 转成存储值后，只 `PUT` 这一个 key。
+   *
+   * - 控件先乐观更新（点了开关立刻反馈，`payload.values` 同步更新，避免底栏为瞬时脏值闪一下）；
+   * - 失败时若这个 key 没有再被改过（`drafts[key] === next`），回滚到上一次确认保存的值，并把错误
+   *   显示在通用页内；如果用户已经继续改了更新的值，就交给后面那次请求，不覆盖它；
+   * - 请求串在 `saveChainRef` 上，连点 / 连改多个字段也按顺序落盘。
+   */
+  const saveSetting = useCallback(
+    (key: string, next: string | boolean) => {
+      const spec = specByKey.get(key);
+      if (!spec) return;
+
+      let stored: number | boolean | string;
+      try {
+        stored = toStoredValue(spec, next);
+      } catch (err) {
+        setSettingSaveError(err instanceof Error ? err.message : t('settings.save.failed'));
+        return;
+      }
+
+      const prevSaved = savedValuesRef.current[key];
+      const unchanged =
+        typeof stored === 'boolean' ? prevSaved === stored : String(prevSaved ?? '') === String(stored);
+      setSettingSaveError('');
+      if (unchanged) {
+        // 值没变：只把显示值对齐（比如用户改回原值），不必再发请求。
+        setDrafts((prev) => ({ ...prev, [key]: next }));
+        return;
+      }
+
+      setSaved(false);
+      // 乐观更新：草稿与 payload.values 一起前进，`dirty` 只在真正未保存时才有值。
+      setDrafts((prev) => ({ ...prev, [key]: next }));
+      setPayload((prev) => (prev ? { ...prev, values: { ...prev.values, [key]: stored } } : prev));
+
+      const run = async () => {
+        try {
+          await api<SettingsPayload>('/api/settings', { method: 'PUT', body: { values: { [key]: stored } } });
+          savedValuesRef.current = { ...savedValuesRef.current, [key]: stored };
+        } catch (err) {
+          setDrafts((prev) =>
+            prev[key] === next ? { ...prev, [key]: displayValue(spec, prevSaved ?? spec.default) } : prev,
+          );
+          setPayload((prev) => {
+            if (!prev || prev.values[key] !== stored) return prev; // 已被后续乐观值取代，不覆盖它
+            return { ...prev, values: { ...prev.values, [key]: prevSaved ?? spec.default } };
+          });
+          setSettingSaveError(err instanceof Error ? err.message : t('settings.save.failed'));
+        }
+      };
+      saveChainRef.current = saveChainRef.current.then(run, run);
+    },
+    [specByKey],
+  );
+
   const collectValuePatch = (): Record<string, number | boolean | string> => {
     if (!payload) return {};
     const patch: Record<string, number | boolean | string> = {};
@@ -362,6 +431,51 @@ export function useSettingsForm({
     }
     return patch;
   };
+
+  /**
+   * 是否存在未保存的修改。底栏在「本身没带保存按钮」的页签上据此临时出现（见 `SettingsModal`）。
+   *
+   * 复用 `collectValuePatch` / `collectModelPatch` 的比较口径，但只比较、不抛错：校验不通过的草稿
+   * 也算脏 —— 用户确实改了、只是还没能落盘。
+   */
+  const dirty = useMemo(() => {
+    if (!payload) return false;
+    for (const spec of payload.schema) {
+      const draft = drafts[spec.key];
+      if (draft === undefined) continue;
+      let stored: number | boolean | string;
+      try {
+        stored = toStoredValue(spec, draft);
+      } catch {
+        return true;
+      }
+      const initial = payload.values[spec.key];
+      if (typeof stored === 'string') {
+        if (stored !== String(initial ?? '')) return true;
+        continue;
+      }
+      if (typeof stored === 'boolean' || typeof initial === 'boolean') {
+        if (Boolean(stored) !== Boolean(initial)) return true;
+        continue;
+      }
+      if (Number(stored) !== Number(initial)) return true;
+    }
+    // 模型压缩草稿：留空表示不覆盖；非法值同样算脏。
+    for (const modelKey of overrideModels) {
+      const raw = (overrideDrafts[modelKey] ?? '').trim();
+      const current = payload.modelCompaction?.[modelKey];
+      if (raw === '') {
+        if (current !== undefined) return true;
+        continue;
+      }
+      const tokens = Math.round(Number(raw) * 1000);
+      if (!Number.isFinite(tokens) || !Number.isInteger(tokens) || tokens <= 0) return true;
+      if (tokens !== current) return true;
+    }
+    // 功能扩展里的 codemode 作用域：只有插件配置加载后才比较，否则会把默认值误判成脏。
+    if (pluginsPayload && codemodeScope !== (pluginsPayload.codemode?.scope ?? 'off')) return true;
+    return false;
+  }, [payload, drafts, overrideModels, overrideDrafts, pluginsPayload, codemodeScope]);
 
   const handleSave = async (confirmRetention = false) => {
     setError('');
@@ -439,6 +553,8 @@ export function useSettingsForm({
     restoring,
     saved,
     error,
+    dirty,
+    settingSaveError,
     retentionConfirm,
     specByKey,
     limitSpecs,
@@ -457,6 +573,7 @@ export function useSettingsForm({
     reloadBots,
     setDraft,
     setOverrideDraft,
+    saveSetting,
     saveSecurity,
     handleSave,
   };

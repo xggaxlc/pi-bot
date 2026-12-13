@@ -52,6 +52,7 @@ export const enSettingsCore = {
   'settings.footer.saveFailedAria': 'Save failed',
   'settings.footer.saved': 'Saved',
   'settings.footer.hint': 'Changes apply to global config',
+  'settings.footer.unsavedHint': 'You have unsaved changes',
   'settings.footer.saving': 'Saving…',
   'settings.footer.save': 'Save Changes',
 
@@ -81,7 +82,7 @@ export const enSettingsCore = {
   'settings.general.notificationsSendTest': 'Send Test',
   'settings.general.notificationsToggleAria': 'Toggle browser notifications',
   'settings.general.modelBehaviorTitle': 'Models & Defaults',
-  'settings.general.modelBehaviorDesc': 'New chats use these defaults; you can still switch models per conversation.',
+  'settings.general.modelBehaviorDesc': 'New chats use these defaults and changes apply immediately; you can still switch models per conversation.',
   'settings.general.timezoneServer': 'Follow server timezone',
   'settings.general.currentModel': 'Current: {value}',
   'settings.general.empty': 'No general settings available.',

@@ -54,6 +54,7 @@ export const zhHantSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'settings.footer.saveFailedAria': '儲存失敗',
   'settings.footer.saved': '已儲存',
   'settings.footer.hint': '變更將寫入全域設定',
+  'settings.footer.unsavedHint': '有未儲存的變更',
   'settings.footer.saving': '儲存中…',
   'settings.footer.save': '儲存變更',
 
@@ -83,7 +84,7 @@ export const zhHantSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'settings.general.notificationsSendTest': '發送測試通知',
   'settings.general.notificationsToggleAria': '切換瀏覽器通知開關',
   'settings.general.modelBehaviorTitle': '模型與預設行為',
-  'settings.general.modelBehaviorDesc': '新對話將使用以下預設設定；你仍可在具體對話視窗中隨時切換模型。',
+  'settings.general.modelBehaviorDesc': '新對話將使用以下預設設定；修改後立即生效，你仍可在具體對話視窗中隨時切換模型。',
   'settings.general.timezoneServer': '跟隨伺服器系統時區',
   'settings.general.currentModel': '目前：{value}',
   'settings.general.empty': '暫無可用的通用設定項。',
