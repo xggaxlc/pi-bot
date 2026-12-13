@@ -19,6 +19,7 @@ import {
   WarmSessionPool,
   type SpawnedConnection,
   type WarmSessionEntry,
+  type WarmSessionProcess,
 } from '../process-pool.js';
 import type { ParsedConfigChoices } from '../protocol-options.js';
 import {
@@ -50,6 +51,8 @@ import {
   evictSession as evictSessionImpl,
   closeSessionsForAgent as closeSessionsForAgentImpl,
   closeAll as closeAllImpl,
+  sessionsUnderDir as sessionsUnderDirImpl,
+  closeSessionsUnderDir as closeSessionsUnderDirImpl,
 } from './registry.js';
 import {
   runPrompt as runPromptImpl,
@@ -166,6 +169,16 @@ export class AcpClientManager {
 
   async closeSessionsForAgent(agentId: string): Promise<void> {
     return closeSessionsForAgentImpl.call(this as unknown as AcpClientManagerInternal, agentId);
+  }
+
+  /** 还活着且 cwd 在这个目录里的热会话。删 Bot 前先看是谁占着（规格 §3.2）。 */
+  sessionsUnderDir(dir: string): WarmSessionProcess[] {
+    return sessionsUnderDirImpl.call(this as unknown as AcpClientManagerInternal, dir);
+  }
+
+  /** 关掉 cwd 在这个目录里的会话，返回关掉的数量。 */
+  async closeSessionsUnderDir(dir: string): Promise<number> {
+    return await closeSessionsUnderDirImpl.call(this as unknown as AcpClientManagerInternal, dir);
   }
 
   async closeAll(): Promise<void> {

@@ -25,10 +25,15 @@ export interface ApiOptions extends Omit<RequestInit, 'body'> {
  *
  * 文案仍用服务端那句（前端不重写后端能改的东西），但 `code` 让调用方能把「没配模型」和一次普通失败区分开：
  * 前者该引导去设置，后者该重试。不改 `api()` 的返回/抛出形状，老调用方不受影响。
+ *
+ * `body` 是**原样**挂上去的整个响应体（G-12 / 删 Bot 被占用）：有些 409 的价值不在那一句话上，而在数据里
+ * （`bot_dir_locked` 的 `lockers` 列表），只给 `code` 的话调用方还得自己再发一次请求去拿同一份东西。
+ * 除了多这一个字段，`message` / `code` / `status` 的行为与以前逐字一致。
  */
 export function withErrorCode(error: Error, body: unknown, status?: number): Error {
   const code = (body as { code?: unknown } | null)?.code;
-  const enriched = error as Error & { code?: string; status?: number };
+  const enriched = error as Error & { code?: string; status?: number; body?: unknown };
+  enriched.body = body;
   if (typeof code === 'string' && code) enriched.code = code;
   if (typeof status === 'number') enriched.status = status;
   if (status === 401 && code === 'unauthorized') {

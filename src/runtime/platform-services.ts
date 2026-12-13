@@ -10,6 +10,8 @@ import type { BotDb } from '../db.js';
 import type { PluginMeta } from '../domain/plugins.js';
 import { BotDeletionConflictError, type DomainStore } from '../domain/store.js';
 import { createLogger } from '../log.js';
+import { botDirLockers, lockedMessageForTool } from './delete-lockers/service.js';
+import { prepareBotDirForDelete } from './delete-lockers/release.js';
 import { resolveMemoryConfig } from '../memory/config.js';
 import type { MemoryStore } from '../memory/store.js';
 import type { CollabService } from './collab-service.js';
@@ -229,7 +231,17 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
           const { settled } = await platform.settleTasksOfDeletedBot({ botId, botName: existing.name });
           const deletedSchedules = await platform.deleteScheduledTasksForBot(botId);
           await deps.backgroundJobs?.stopForBot(botId, 'Bot 已删除');
-          deps.store.deleteBot(botId);
+          // 和 HTTP 删除同一套顺序：先把 cwd 在这个目录里的 ACP 会话关掉，再搬目录。
+          await prepareBotDirForDelete(botId);
+          const outcome = await botDirLockers.renameBotDir(botId, () => {
+            if (!deps.store.getBot(botId)) return;
+            deps.store.deleteBot(botId);
+          });
+          if (!outcome.ok) {
+            // 工具调用没有网页的勾选框：把 pid 直接写进 message，让人看得懂该关哪个程序。
+            if (outcome.kind === 'locked') return { ok: false as const, message: lockedMessageForTool(outcome) };
+            throw outcome.error;
+          }
           return { ok: true as const, settledTasks: settled, deletedSchedules };
         });
       } catch (error) {

@@ -46,7 +46,44 @@ const data = await importWeb<{
   exportBotPath: (botId: string) => string;
   exportFileName: (header: string | null | undefined) => string | null;
   exportBotZip: (botId: string) => Promise<{ filename: string; fromHeader: boolean }>;
+  BotDirLockedError: any;
+  isBotDirLockedError: (error: unknown) => boolean;
+  killBotDirLockersPath: (botId: string) => string;
+  killBotDirLockers: (
+    botId: string,
+    pids: number[],
+  ) => Promise<{ ok: boolean; killed: number[]; failed: Array<{ pid: number; message: string }> }>;
+  defaultSelectedPids: (lockers: any[]) => number[];
+  lockerKillable: (locker: any) => boolean;
+  lockerReasonText: (locker: any) => string;
+  killButtonText: (selectedCount: number) => string;
+  killLockersThenDelete: (input: {
+    botId: string;
+    pids: number[];
+    lockers: any[];
+    retryDelete: () => Promise<void>;
+    kill?: (botId: string, pids: number[]) => Promise<{
+      ok: boolean;
+      killed: number[];
+      failed: Array<{ pid: number; message: string }>;
+    }>;
+  }) => Promise<{
+    deleted: boolean;
+    killed: number[];
+    failures: Array<{ pid: number; name: string; message: string }>;
+    locked?: any;
+    error?: Error;
+  }>;
 }>('lib/botData');
+
+/** `withErrorCode` 也在这里测：它挂在 Error 上的 `body` 正是 409 那条路的地基。 */
+const apiClient = await importWeb<{
+  withErrorCode: (error: Error, body: unknown, status?: number) => Error & {
+    code?: string;
+    status?: number;
+    body?: unknown;
+  };
+}>('lib/api/client');
 
 const BOT = { id: 'bot-dj7z', name: '豆见' };
 const noop = () => {};
@@ -485,4 +522,387 @@ test('接线：App 的删除函数把「勾没勾」原样交给 lib/botData，�
   } finally {
     stubFail.restore();
   }
+});
+
+// --------------------------------------------------------------- 被占用（Windows）
+
+/**
+ * 锁视图的 fixture：四种 kind 各一行，其中两行不能结束（`self` 与平台判了 `canKill:false` 的外部进程）。
+ * 顺序就是服务端给的顺序（platform → external → possible → self），前端不再排一遍。
+ */
+interface LockerFixture {
+  pid: number;
+  name: string;
+  kind: string;
+  reason: string;
+  files: string[];
+  canKill: boolean;
+  note?: string;
+}
+
+const LOCKERS: LockerFixture[] = [
+  { pid: 4242, name: 'mcode.exe', kind: 'platform', reason: 'cwd', files: [], canKill: true, note: 'pi-bot 的 ACP 进程' },
+  { pid: 5151, name: 'Code.exe', kind: 'external', reason: 'handle', files: ['home/a.txt', 'home/b.txt'], canKill: true },
+  { pid: 6262, name: 'explorer.exe', kind: 'possible', reason: 'command-line', files: [], canKill: false },
+  { pid: 1, name: 'pi-bot', kind: 'self', reason: 'cwd', files: [], canKill: false },
+];
+
+const renderLocked = (over: Record<string, unknown> = {}): Promise<string> =>
+  renderUi(
+    h(dialogs.DeleteBotView, {
+      open: true,
+      onOpenChange: noop,
+      botName: BOT.name,
+      purgeConversations: false,
+      onPurgeChange: noop,
+      onConfirm: noop,
+      phase: 'locked',
+      lockers: [],
+      ...over,
+    }),
+  );
+
+/** 一行占用者的 HTML（`<li data-testid="bot-delete-locker-<pid>">…</li>`）。 */
+function lockerRow(html: string, pid: number): string {
+  const matched = new RegExp(`<li[^>]*data-testid="bot-delete-locker-${pid}"[\\s\\S]*?<\\/li>`).exec(html);
+  assert.ok(matched, `渲染结果里找不到 pid ${pid} 那一行：${html.slice(0, 400)}`);
+  return matched[0];
+}
+
+/** 某个按钮自己的开标签（只有这里读 `disabled`，别被 className 里的 `disabled:opacity-50` 骗了）。 */
+function buttonTag(html: string, testId: string): string {
+  const matched = new RegExp(`<button[^>]*data-testid="${testId}"[^>]*>`).exec(html);
+  assert.ok(matched, `渲染结果里找不到 ${testId} 按钮：${html.slice(0, 400)}`);
+  return matched[0];
+}
+
+/** 「连对话一起删」那个勾选框自己的开标签。 */
+function purgeInputTag(html: string): string {
+  const label = /<label[^>]*data-testid="bot-delete-purge"[\s\S]*?<\/label>/.exec(html)?.[0] ?? '';
+  const input = /<input[^>]*>/.exec(label)?.[0];
+  assert.ok(input, `渲染结果里找不到「连对话一起删」的勾选框：${html.slice(0, 400)}`);
+  return input;
+}
+
+test('被占用视图：列出进程、默认一个都不勾、按钮是「先勾选要结束的进程」且禁用', async () => {
+  // 默认勾选来自**纯函数**，再喂给受控视图 —— 渲染出来的 DOM 就是用户在 Windows 上第一眼看到的东西。
+  const html = await renderLocked({ lockers: LOCKERS, selectedPids: data.defaultSelectedPids(LOCKERS) });
+
+  assert.ok(html.includes('role="dialog"'), '弹窗本体要真的渲染出来（不是空字符串）');
+  assert.ok(html.includes('删除智能体「豆见」'), '标题不变');
+  assert.ok(html.includes('data-testid="bot-delete-lockers"'), '被占用视图要有自己的容器');
+  assert.ok(
+    html.includes('删除被阻止：4 个进程正在使用这个 Bot 的目录'),
+    `说明里要写清有几个进程：${html.slice(0, 400)}`,
+  );
+
+  // 每行：进程名、pid、原因（reason 三种写法各一句）。
+  assert.ok(lockerRow(html, 4242).includes('mcode.exe'));
+  assert.ok(lockerRow(html, 4242).includes('pid 4242'));
+  assert.ok(lockerRow(html, 4242).includes('工作目录在这个 Bot 的目录里'));
+  assert.ok(lockerRow(html, 5151).includes('占用了 home/a.txt'), '有文件时说占用了哪个文件');
+  assert.ok(lockerRow(html, 6262).includes('命令行里出现了这个目录'));
+
+  // 默认全不勾 —— 从 DOM 读，不看测试自己的变量。
+  assert.doesNotMatch(html, /<input[^>]*\bchecked=""/, '默认态一个勾都不许有');
+  assert.equal(
+    (html.match(/<input[^>]*type="checkbox"/g) ?? []).length,
+    5,
+    '四个进程 + 「连对话一起删」共 5 个勾选框',
+  );
+
+  // 结束按钮：没勾时是那句引导语，而且点不动。
+  assert.ok(buttonTag(html, 'bot-delete-kill').includes('disabled=""'), '没勾时按钮要禁用');
+  assert.equal(data.killButtonText(0), '先勾选要结束的进程');
+  assert.ok(html.includes(data.killButtonText(0)), '按钮文案来自 killButtonText（同一份）');
+  assert.ok(!html.includes('结束选中的 0 个进程'), 'N=0 时不该说「结束选中的 0 个」');
+  assert.ok(!html.includes('bot-delete-confirm'), '锁视图里确认按钮让位给结束按钮');
+  assert.ok(!html.includes('data-testid="bot-delete-error"'), '刚进锁视图时没有错误行');
+
+  // 自身 / 服务端判 canKill:false 的行：勾选框禁用 + 那句解释。
+  for (const pid of [1, 6262]) {
+    const row = lockerRow(html, pid);
+    assert.match(/<input[^>]*>/.exec(row)?.[0] ?? '', /\bdisabled=""/, `pid ${pid} 不许勾`);
+    assert.ok(row.includes('无法结束：会中断 pi-bot 本身'), `pid ${pid} 要有不能结束的解释`);
+  }
+  assert.doesNotMatch(
+    /<input[^>]*>/.exec(lockerRow(html, 5151))?.[0] ?? '',
+    /\bdisabled=""/,
+    '能结束的行必须能勾',
+  );
+
+  // 外部程序的警告（有 external / possible 才出现）。
+  assert.ok(html.includes('data-testid="bot-delete-locker-external-warning"'));
+  assert.ok(html.includes('结束其他程序可能丢失它未保存的数据。'));
+
+  // 「连对话一起删」：保留当前勾选但禁用（锁视图里改它，会让重试的删除与用户看到的不一致）。
+  assert.match(purgeInputTag(html), /\bdisabled=""/, '锁视图里勾选不能改');
+  assert.doesNotMatch(purgeInputTag(html), /\bchecked=""/, '默认不勾的铁律在锁视图里也成立');
+});
+
+test('被占用视图：勾选状态只由 props 决定，按钮文案与 killButtonText 同源，自身行伪造不生效', async () => {
+  const html = await renderLocked({ lockers: LOCKERS, selectedPids: [5151, 6262] });
+
+  assert.match(/<input[^>]*>/.exec(lockerRow(html, 5151))?.[0] ?? '', /\bchecked=""/, '勾了的那行 DOM 上要有 checked');
+  assert.doesNotMatch(/<input[^>]*>/.exec(lockerRow(html, 4242))?.[0] ?? '', /\bchecked=""/);
+  // canKill:false 的行就算被塞进 selectedPids 也不许画成勾上（这一行的 checkbox 是 disabled 的）。
+  assert.doesNotMatch(
+    /<input[^>]*>/.exec(lockerRow(html, 6262))?.[0] ?? '',
+    /\bchecked=""/,
+    'canKill:false 的行不许画成勾上',
+  );
+
+  assert.doesNotMatch(buttonTag(html, 'bot-delete-kill'), /\bdisabled=""/, '勾了就能点');
+  assert.equal(data.killButtonText(2), '结束选中的 2 个进程并继续删除');
+  assert.ok(html.includes(data.killButtonText(1)), '按钮文案与 killButtonText 同源（只数能结束的那一个）');
+  assert.ok(buttonTag(html, 'bot-delete-kill').includes('data-purge-intent="0"'), '锁视图带着这次删除的勾选意图');
+
+  // 就算调用方把「自身」的 pid 混进 selectedPids：DOM 里不许勾上，按钮也只数真的能结束的行。
+  const forged = await renderLocked({ lockers: LOCKERS, selectedPids: [1, 5151] });
+  assert.doesNotMatch(/<input[^>]*>/.exec(lockerRow(forged, 1))?.[0] ?? '', /\bchecked=""/, '自身行永远不会是勾上的');
+  assert.ok(forged.includes('结束选中的 1 个进程并继续删除'), '按钮只数能结束的行');
+});
+
+test('被占用视图：扫不到进程也要说清楚，并给「重试删除」（勾选保留但禁用）', async () => {
+  const html = await renderLocked({ lockers: [], purgeConversations: true });
+
+  assert.ok(html.includes('data-testid="bot-delete-lockers"'), '扫不到人也是锁视图（不是「删掉了」）');
+  assert.ok(html.includes('data-testid="bot-delete-scan-empty"'), '空列表要有自己的那句');
+  assert.ok(html.includes('没能确定是哪个进程在占用'), '文案说清可能是终端/杀毒/权限');
+  assert.ok(!html.includes('data-testid="bot-delete-kill"'), '没东西可勾就不摆结束按钮');
+
+  const retry = buttonTag(html, 'bot-delete-retry');
+  assert.doesNotMatch(retry, /\bdisabled=""/, '重试删除要能点（用户关掉占用后再点一次）');
+  assert.ok(retry.includes('data-purge-intent="1"'), '重试的删除带的是用户原来那份勾选');
+  assert.ok(html.includes('重试删除'));
+
+  assert.match(purgeInputTag(html), /\bchecked=""/, '锁视图保留用户的勾选');
+  assert.match(purgeInputTag(html), /\bdisabled=""/, '但不能改');
+  assert.ok(html.includes('data-testid="bot-delete-purge-warning"'), '勾着就还显示危险说明');
+});
+
+test('被占用视图：结束中按钮 loading、取消禁用、文案不跳', async () => {
+  const html = await renderLocked({ lockers: LOCKERS, selectedPids: [5151], phase: 'killing' });
+
+  const kill = buttonTag(html, 'bot-delete-kill');
+  assert.match(kill, /aria-busy="true"/, '结束中要有 loading');
+  assert.match(kill, /\bdisabled=""/, '结束中不许连点（一次点击一次请求）');
+  assert.ok(html.includes('结束选中的 1 个进程并继续删除'), 'loading 时文案不跳');
+  assert.match(html, /<button[^>]*\bdisabled=""[^>]*>取消<\/button>/, '结束中不许关弹窗');
+  assert.match(purgeInputTag(html), /\bdisabled=""/, '结束中勾选也不许改');
+});
+
+test('被占用视图：逐项失败原因与「列表已更新」都说得出来', async () => {
+  const failed = await renderLocked({
+    lockers: LOCKERS,
+    killFailures: [{ pid: 5151, name: 'Code.exe', message: '权限不足' }],
+    stillLocked: true,
+  });
+  assert.ok(failed.includes('data-testid="bot-delete-kill-error"'), '失败要有一块可断言的区域');
+  assert.ok(failed.includes('data-testid="bot-delete-kill-failure-5151"'), '逐项失败各占一行');
+  assert.ok(failed.includes('Code.exe（pid 5151）没能结束：权限不足'), '逐项原因用服务端那句话');
+  assert.ok(failed.includes('data-testid="bot-delete-lockers-refreshed"'));
+  assert.ok(failed.includes('还有进程占用，列表已更新。'));
+
+  const request = await renderLocked({ lockers: LOCKERS, killError: '结束进程失败：只有 Windows 支持结束占用进程' });
+  assert.ok(request.includes('data-testid="bot-delete-kill-error"'));
+  assert.ok(request.includes('只有 Windows 支持结束占用进程'), '请求本身失败时显示服务端那句话');
+  assert.ok(!request.includes('data-testid="bot-delete-lockers-refreshed"'), '没重试过就不说「列表已更新」');
+});
+
+test('结束进程：POST /dir-lockers/kill，body 只有 pids，结果原样交回', async () => {
+  const reply = { ok: false, killed: [4242], failed: [{ pid: 5151, message: '权限不足' }] };
+  const stub = stubFetch(() => ({ status: 200, body: reply }));
+  try {
+    const result = await data.killBotDirLockers(BOT.id, [4242, 5151]);
+
+    assert.equal(stub.calls.length, 1, '一次点击一次请求');
+    assert.equal(stub.calls[0].url, '/api/bots/bot-dj7z/dir-lockers/kill');
+    assert.equal(stub.calls[0].method, 'POST');
+    assert.deepEqual(stub.calls[0].body, { pids: [4242, 5151] }, 'body 只有 pids');
+    assert.deepEqual(result, reply, '逐项结果原样交回（不吞 failed）');
+    assert.equal(data.killBotDirLockersPath('bot-a/b'), '/api/bots/bot-a%2Fb/dir-lockers/kill', 'id 要编码');
+  } finally {
+    stub.restore();
+  }
+});
+
+test('删除被占用：409 转成 BotDirLockedError（列表完整、请求只有一次、purge 选择不变）', async () => {
+  const body = {
+    error: '删除失败：Bot 目录被 4 个进程占用。结束它们后可以继续删除。',
+    code: 'bot_dir_locked',
+    detail: "EPERM: operation not permitted, rename 'C:\\pi-bot\\bots\\bot-dj7z' -> 'C:\\pi-bot\\trash\\x'",
+    lockers: LOCKERS,
+  };
+  const stub = stubFetch(() => ({ status: 409, body }));
+  try {
+    await assert.rejects(
+      () => data.deleteBot(BOT.id, true),
+      (err: any) => {
+        assert.ok(data.isBotDirLockedError(err), '要认得出这是「被占用」而不是普通失败');
+        assert.ok(err instanceof data.BotDirLockedError);
+        assert.equal(err.name, 'BotDirLockedError');
+        assert.equal(err.message, body.error, '文案还是服务端那句');
+        assert.equal(err.detail, body.detail, '原始 rename 报错留着排查');
+        assert.deepEqual(err.lockers, LOCKERS, '进程列表完整带上来');
+        assert.equal(err.scanError, undefined, '没扫错就没有 scanError');
+        return true;
+      },
+    );
+    assert.equal(stub.calls.length, 1, '不重试、不预检');
+    assert.equal(stub.calls[0].url, '/api/bots/bot-dj7z?purgeConversations=1', '被占用也是同一次 DELETE，参数不变');
+    assert.equal(stub.calls[0].method, 'DELETE');
+  } finally {
+    stub.restore();
+  }
+});
+
+test('删除被占用：409 但扫不到进程 / 普通 500 —— 两种都别认错', async () => {
+  // 扫不到：仍然是被占用（空列表），不是「删掉了」。
+  const empty = stubFetch(() => ({
+    status: 409,
+    body: { error: '删除失败：Bot 目录被占用，但没能确定是哪个进程。', code: 'bot_dir_locked', lockers: [] },
+  }));
+  try {
+    await assert.rejects(
+      () => data.deleteBot(BOT.id, false),
+      (err: any) => {
+        assert.ok(data.isBotDirLockedError(err));
+        assert.deepEqual(err.lockers, [], '空列表照实交出去（界面走「重试删除」）');
+        assert.equal(err.message, '删除失败：Bot 目录被占用，但没能确定是哪个进程。');
+        return true;
+      },
+    );
+  } finally {
+    empty.restore();
+  }
+
+  // 普通失败（非 Windows / 别的错误码）：还是原来那种 Error，不许被当成「可结束进程」。
+  const plain = stubFetch(() => ({ status: 500, body: { error: '删除失败：磁盘满' } }));
+  try {
+    await assert.rejects(
+      () => data.deleteBot(BOT.id, false),
+      (err: any) => {
+        assert.equal(data.isBotDirLockedError(err), false, '500 不是被占用');
+        assert.equal(err.message, '删除失败：磁盘满');
+        assert.equal(err.lockers, undefined);
+        return true;
+      },
+    );
+  } finally {
+    plain.restore();
+  }
+});
+
+test('结束进程后自动重试同一次删除：一次点击 = 一次 kill + 一次 DELETE', async () => {
+  let deletes = 0;
+  const kills: Array<{ botId: string; pids: number[] }> = [];
+  const ok = await data.killLockersThenDelete({
+    botId: BOT.id,
+    pids: [4242],
+    lockers: LOCKERS,
+    retryDelete: async () => {
+      deletes += 1;
+    },
+    kill: async (botId: string, pids: number[]) => {
+      kills.push({ botId, pids });
+      return { ok: true, killed: pids.slice(), failed: [] };
+    },
+  });
+
+  assert.deepEqual(kills, [{ botId: BOT.id, pids: [4242] }], '只结束勾选的那一个');
+  assert.equal(deletes, 1, '结束成功后自动重试一次删除（不用用户再点）');
+  assert.deepEqual(ok, { deleted: true, killed: [4242], failures: [] });
+});
+
+test('结束进程后仍然 409 / 重试删除报错 / kill 请求失败：三种都交回去，不吞', async () => {
+  const next = new data.BotDirLockedError('还有进程占用', {
+    lockers: [{ pid: 9999, name: 'node.exe', kind: 'external', reason: 'cwd', files: [], canKill: true }],
+  });
+  const stillLocked = await data.killLockersThenDelete({
+    botId: BOT.id,
+    pids: [5151],
+    lockers: LOCKERS,
+    kill: async () => ({ ok: false, killed: [], failed: [{ pid: 5151, message: '权限不足' }] }),
+    retryDelete: async () => {
+      throw next;
+    },
+  });
+  assert.equal(stillLocked.deleted, false);
+  assert.equal(stillLocked.locked?.lockers[0]?.pid, 9999, '换的是服务端新扫的列表');
+  assert.deepEqual(
+    stillLocked.failures,
+    [{ pid: 5151, name: 'Code.exe', message: '权限不足' }],
+    '失败项要配上名字（服务端只回 pid）',
+  );
+
+  let deletes = 0;
+  const other = await data.killLockersThenDelete({
+    botId: BOT.id,
+    pids: [4242],
+    lockers: LOCKERS,
+    kill: async () => ({ ok: true, killed: [4242], failed: [] }),
+    retryDelete: async () => {
+      deletes += 1;
+      throw new Error('删除失败：磁盘满');
+    },
+  });
+  assert.equal(other.deleted, false);
+  assert.equal(other.error?.message, '删除失败：磁盘满', '非占用失败原样带出（界面显示服务端那句话）');
+  assert.equal(deletes, 1);
+
+  let killRequests = 0;
+  await assert.rejects(
+    () =>
+      data.killLockersThenDelete({
+        botId: BOT.id,
+        pids: [4242],
+        lockers: LOCKERS,
+        kill: async () => {
+          killRequests += 1;
+          throw new Error('结束进程失败：只有 Windows 支持结束占用进程');
+        },
+        retryDelete: async () => {
+          deletes += 1;
+        },
+      }),
+    /只有 Windows 支持结束占用进程/,
+    'kill 请求本身失败要往上抛（弹窗显示原因）',
+  );
+  assert.equal(killRequests, 1);
+  assert.equal(deletes, 1, 'kill 失败时不许再去删一次');
+});
+
+test('纯函数：默认全不勾、能不能结束、行内原因、按钮文案', () => {
+  assert.deepEqual(data.defaultSelectedPids(LOCKERS), [], '默认一个都不勾（含平台自己的 ACP 进程）');
+  assert.deepEqual(data.defaultSelectedPids([]), []);
+
+  assert.equal(data.lockerKillable(LOCKERS[0]), true);
+  assert.equal(data.lockerKillable(LOCKERS[2]), false, 'canKill:false 的行不许结束');
+  assert.equal(data.lockerKillable(LOCKERS[3]), false, 'self 永远不许结束');
+  assert.equal(data.lockerKillable({ ...LOCKERS[0], kind: 'self' }), false, 'kind:self 即使 canKill:true 也不许');
+
+  assert.equal(data.lockerReasonText(LOCKERS[1]), '占用了 home/a.txt');
+  assert.equal(data.lockerReasonText(LOCKERS[0]), '工作目录在这个 Bot 的目录里');
+  assert.equal(data.lockerReasonText(LOCKERS[2]), '命令行里出现了这个目录');
+  assert.equal(data.lockerReasonText({ ...LOCKERS[1], files: [] }), '占用了这个 Bot 目录里的文件');
+
+  assert.equal(data.killButtonText(0), '先勾选要结束的进程');
+  assert.equal(data.killButtonText(1), '结束选中的 1 个进程并继续删除');
+});
+
+test('withErrorCode 多挂一个 body（message / code / status 行为不变）', () => {
+  const body = { error: 'x', code: 'bot_dir_locked', lockers: [4242] };
+  const err = apiClient.withErrorCode(new Error('服务端那句话'), body, 409);
+
+  assert.equal(err.body, body, 'body 是原样挂上去的（同一个对象，不复制不裁剪）');
+  assert.equal(err.code, 'bot_dir_locked');
+  assert.equal(err.status, 409);
+  assert.equal(err.message, '服务端那句话', '文案还是那一句');
+  assert.equal(err.name, 'Error', '不换类型，老调用方不受影响');
+
+  const plain = apiClient.withErrorCode(new Error('y'), null);
+  assert.equal(plain.body, null, '没有响应体时是明确的 null');
+  assert.equal(plain.code, undefined);
+  assert.equal(plain.status, undefined);
 });

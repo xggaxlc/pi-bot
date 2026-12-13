@@ -9,7 +9,12 @@ import { normalizeBotSecurityPatch } from '../domain/security.js';
 import { BotDeletionConflictError, BotIdExistsError, BotIdInvalidError, TemplateExistsError } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import type { Platform } from '../runtime/platform.js';
+import { botDir } from '../config.js';
 import { listAcpAgentsStatus } from '../runtime/acp-manager.js';
+import { closeBotSessionsUnderDir } from '../runtime/delete-lockers/release.js';
+import { parseKillPids } from '../runtime/delete-lockers/kill.js';
+import { botDirLockers, DIR_LOCKERS_KILL_UNSUPPORTED_MESSAGE } from '../runtime/delete-lockers/service.js';
+import { InvalidKillPidsError } from '../runtime/delete-lockers/types.js';
 import { buildBotExport, exportFileName } from '../runtime/bot-export.js';
 import type { BotPurgeResult } from '../runtime/delete-cascade.js';
 import { createZip } from '../util/zip.js';
@@ -89,6 +94,13 @@ const reorderBotsSchema = obj({
   groupId: opt(nullable(str())),
   botIds: arr(str(), { minItems: 1, uniqueItems: true }),
 });
+
+/** `POST /api/bots/:id/dir-lockers/kill` 的 body：`pids` 自己校（1–20 个正整数，`parseKillPids`）。
+ *
+ * `pids` 用 `opt()`：缺字段也要回 400 `invalid_pids`（而不是 schema 那套 `bad_request`）—— 两者对调用方
+ * 是同一种错误，前端只需要认一个 code。
+ */
+const killLockersSchema = obj({ pids: opt(unknown()) }, { open: true });
 
 /**
  * `?purgeConversations=` 的解析（R-17 段 2 / D204）。
@@ -404,8 +416,13 @@ export function registerBots(app: Hono, platform: Platform): void {
    * `runtime.db` 的正文物理删。为什么不给正文也留标记位，见 `delete-cascade.ts` 的
    * `purgeRuntimeConversations()` 头注。
    *
-   * 顺序：结算工单 → 删定时任务 → **清理对话** → 目录进回收站。清理失败就 500 且目录**不动**：那句话
-   * 是真的（Bot 还在原处），而重试是安全的（标记不覆盖已标记的行、DELETE 已删的行是 no-op）。
+   * 顺序：结算工单 → 删定时任务 → 停后台任务 → 关掉 ACP 会话（cwd 在这个目录里的）→ **清理对话** → 目录进
+   * 回收站。清理失败就 500 且目录**不动**：那句话是真的（Bot 还在原处），而重试是安全的（标记不覆盖已标记的
+   * 行、DELETE 已删的行是 no-op）。
+   *
+   * Windows 上目录 rename 会被占用挡住（`EPERM` / `EACCES` / `EBUSY`）：先等 500ms 重试一次，仍失败则**不抛
+   * 500**，而是 409 `code:'bot_dir_locked'` + 占用进程列表，前端据此给「结束选中的进程并继续删除」。非
+   * Windows 与其它错误码的响应与今天逐字一致。
    */
   app.delete('/api/bots/:id', async (c) => {
     const id = c.req.param('id');
@@ -425,6 +442,10 @@ export function registerBots(app: Hono, platform: Platform): void {
         await platform.settleTasksOfDeletedBot({ botId: id, botName: bot.name });
         await platform.deleteScheduledTasksForBot(id);
         await platform.backgroundJobs.stopForBot(id, 'Bot 已删除');
+        // 平台自己的 ACP 子进程把工作目录顶在 `bots/<id>` 里时，Windows 的 `rename` 永远 EPERM，而 Restart
+        // Manager 查不到这种占用（没有文件句柄）。所以在清正文与搬目录之前，先把 cwd 在这个目录里的会话关掉
+        // 并等进程退出；放在 purge 之前，是为了不让一个还活着的进程往已经删掉的会话里写。
+        await closeBotSessionsUnderDir(botDir(id));
         let purged: BotPurgeResult | undefined;
         if (purge) {
           try {
@@ -435,20 +456,79 @@ export function registerBots(app: Hono, platform: Platform): void {
             return c.json({ error: `清理对话失败，Bot 仍保留在原处（重试是安全的）：${message}` }, 500);
           }
         }
-        try {
-          // G-5 / D152: the directory moves into `trash/`. A failed move leaves the bot in place, so the caller must
-          // see it: a 200 here while the bot is still listed would look like the settle above already committed.
+        // G-5 / D152: the directory moves into `trash/`. A failed move leaves the bot in place, so the caller must
+        // see it: a 200 here while the bot is still listed would look like the settle above already committed.
+        //
+        // Windows 上这一步还会被别的进程挡住（编辑器 / 杀毒 / 停在目录里的终端）。「认哪种错误码算占用、要不要
+        // 先等 500ms 重试一次」都在 service 里，这里只看结果：`locked` → 409 + 占用列表，其余 → 今天的 500。
+        const outcome = await botDirLockers.renameBotDir(id, () => {
+          // 第二次之前确认 Bot 还在：`store.deleteBot` 对不存在的 id 本来就是 no-op，这一步只是不让「已经搬走
+          // 了之后又搬一次」留下第二个回收站条目。
+          if (!platform.store.getBot(id)) return;
           platform.store.deleteBot(id);
-        } catch (error) {
-          if (error instanceof BotDeletionConflictError) throw error;
-          const message = error instanceof Error ? error.message : String(error);
-          return c.json({ error: `删除失败，Bot 仍保留在原处：${message}` }, 500);
+        });
+        if (!outcome.ok) {
+          if (outcome.kind === 'failed') {
+            if (outcome.error instanceof BotDeletionConflictError) throw outcome.error;
+            const message = outcome.error instanceof Error ? outcome.error.message : String(outcome.error);
+            return c.json({ error: `删除失败，Bot 仍保留在原处：${message}` }, 500);
+          }
+          return c.json(
+            {
+              error: outcome.error,
+              code: outcome.code,
+              detail: outcome.detail,
+              lockers: outcome.lockers,
+              truncated: outcome.truncated,
+              ...(outcome.scanError ? { scanError: outcome.scanError } : {}),
+            },
+            409,
+          );
         }
         // 没传参数时响应与今天逐字一致：`{"ok":true}`。
         return purge ? c.json({ ok: true, purge: purged }) : c.json({ ok: true });
       });
     } catch (error) {
       if (error instanceof BotDeletionConflictError) return c.json({ error: error.message }, 409);
+      throw error;
+    }
+  });
+
+  /**
+   * 列出「谁占着这个 Bot 的目录」（规格 §2.2）。只读，不结束任何进程。
+   *
+   * Bot 不存在 404；其余一律 200 —— 枚举不了（非 Windows / 没 PowerShell / 超时）也是 200 +
+   * `supported:false`：那不是 HTTP 错误，是「这个环境看不到」，前端靠它区分「没人占用」与「查不出来」。
+   */
+  app.get('/api/bots/:id/dir-lockers', async (c) => {
+    const id = c.req.param('id');
+    if (!platform.store.getBot(id)) return c.json({ error: 'Bot 不存在' }, 404);
+    return c.json(await botDirLockers.scan(id));
+  });
+
+  /**
+   * 结束占用进程（规格 §2.3）。**不在这里执行删除**：前端拿到结果自己重试 `DELETE`，这样「删到一半」的状态
+   * 只有一个来源。
+   *
+   * 授权只用**新扫描**的结果：客户端那份 pid 列表只是候选，不在新列表里、`canKill:false`、以及 pi-bot 自己/它
+   * 的祖先链一律进 `failed`。`"哪些 pid 能杀"` 的判断在 `delete-lockers/kill.ts`，路由只管 HTTP。
+   */
+  app.post('/api/bots/:id/dir-lockers/kill', async (c) => {
+    const id = c.req.param('id');
+    if (!platform.store.getBot(id)) return c.json({ error: 'Bot 不存在' }, 404);
+    const body = await parseJsonBody(c, killLockersSchema);
+    const parsed = parseKillPids(body.pids);
+    if (!parsed.ok) return c.json({ code: 'invalid_pids', error: parsed.message }, 400);
+    if (!botDirLockers.supportsLockers()) {
+      return c.json({ code: 'unsupported', error: DIR_LOCKERS_KILL_UNSUPPORTED_MESSAGE }, 400);
+    }
+    try {
+      return c.json(await botDirLockers.kill(id, parsed.pids));
+    } catch (error) {
+      // service 会再校一次（它也是直接调用方，不只路由）：两边不一致时以 400 收口，不可能变成 500。
+      if (error instanceof InvalidKillPidsError) {
+        return c.json({ code: 'invalid_pids', error: error.message }, 400);
+      }
       throw error;
     }
   });

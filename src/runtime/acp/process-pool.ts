@@ -24,6 +24,9 @@ import type {
 import { ACP_AUTH_REQUIRED_MESSAGE } from '../../domain/acp-config.js';
 import { createLogger } from '../../log.js';
 import { applyBundledAcpEnvDefaults, resolveAcpSpawnSpec } from './bundled-command.js';
+// 路径归属判据只有一份（`delete-lockers/paths.ts`，只依赖 `node:path`）：Windows 的大小写/分隔符细节两边
+// 各写一遍迟早会漂开，而这里判错的后果是「该关的 ACP 会话没关，删 Bot 还是 EPERM」。
+import { isPathInside } from '../delete-lockers/paths.js';
 import {
   AcpClientError,
   buildUsageCommandArgs,
@@ -151,6 +154,47 @@ export function killAcpProcessGroup(
   }
 }
 
+/**
+ * `taskkill /PID <pid> /T /F`：`/T` 连子进程树一起，`/F` 强制。
+ *
+ * Windows 没有负 pid 的进程组语义，`child.kill()` 只能结束直接子进程 —— 而 ACP 的真实 CLI 通常是 `npx`
+ * 包装器 fork 出来的孙进程，它活下来就把工作目录顶在 Bot 目录里，删除时的 `rename` 一直 EPERM（规格 §3.2）。
+ * 参数走数组、不拼 shell；失败（命令不在、权限不足）就当没发生，由调用方回落 `child.kill`。
+ */
+function killWindowsProcessTree(pid: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+        shell: false,
+      });
+    } catch {
+      resolve(false);
+      return;
+    }
+    let settled = false;
+    const finish = (ok: boolean): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // 已经退出
+      }
+      finish(false);
+    }, 3000);
+    timer.unref?.();
+    child.once('error', () => finish(false));
+    child.once('exit', (code) => finish(code === 0));
+  });
+}
+
 export async function terminateProcess(child: AcpChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
   try {
@@ -172,7 +216,13 @@ export async function terminateProcess(child: AcpChildProcess): Promise<void> {
       done();
       return;
     }
-    killAcpProcessGroup(child, 'SIGTERM');
+    if (process.platform === 'win32') {
+      void killWindowsProcessTree(child.pid).then((ok) => {
+        if (!ok && child.exitCode === null && child.signalCode === null) killAcpProcessGroup(child, 'SIGTERM');
+      });
+    } else {
+      killAcpProcessGroup(child, 'SIGTERM');
+    }
     killTimer = setTimeout(() => {
       if (child.exitCode === null && child.signalCode === null) {
         killAcpProcessGroup(child, 'SIGKILL');
@@ -590,4 +640,51 @@ export class WarmSessionPool {
     const keys = [...this.sessions.keys()];
     await Promise.all(keys.map((key) => this.evictWarmSession(key)));
   }
+
+  /**
+   * 还活着、且 cwd 落在这个目录里的会话（只读）。
+   *
+   * 「cwd 在目录里」这一种占用**没有文件句柄**，Restart Manager 查不到；只有平台自己记着的这些会话进程
+   * 能被指认出来，所以删 Bot 时它是必查的一项（规格 §3.2）。
+   */
+  sessionsUnderDir(dir: string): WarmSessionProcess[] {
+    const found: WarmSessionProcess[] = [];
+    for (const entry of this.sessions.values()) {
+      if (!isLiveEntry(entry)) continue;
+      if (!isPathInside(dir, entry.cwd)) continue;
+      found.push({
+        pid: entry.child.pid as number,
+        cwd: entry.cwd,
+        agentId: entry.agentId,
+        sessionId: entry.sessionId,
+      });
+    }
+    return found;
+  }
+
+  /**
+   * 关掉 cwd 落在这个目录里的会话，返回关掉的数量。
+   *
+   * 走 `evictWarmSession`：先 `session/close`、再 `connection.close()`、最后 `terminateProcess`。Windows 上
+   * 最后一步是 `taskkill /T /F`，`npx` 包装器和它 fork 出来的真正的 CLI 会一起退出 —— 少关一个，目录就还锁着。
+   */
+  async closeSessionsUnderDir(dir: string): Promise<number> {
+    const keys = [...this.sessions.values()]
+      .filter((entry) => isLiveEntry(entry) && isPathInside(dir, entry.cwd))
+      .map((entry) => entry.key);
+    await Promise.all(keys.map((key) => this.evictWarmSession(key)));
+    return keys.length;
+  }
+}
+
+/** 一个还活着、且 cwd 落在某个 Bot 目录里的热会话进程。 */
+export interface WarmSessionProcess {
+  pid: number;
+  cwd: string;
+  agentId: string;
+  sessionId: string;
+}
+
+function isLiveEntry(entry: WarmSessionEntry): boolean {
+  return entry.child.pid !== undefined && entry.child.exitCode === null && entry.child.signalCode === null;
 }
