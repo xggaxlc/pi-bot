@@ -55,6 +55,10 @@ export const zhHansSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'settings.footer.saved': '已保存',
   'settings.footer.hint': '更改将写入全局配置',
   'settings.footer.unsavedHint': '有未保存的修改',
+  'settings.footer.unsavedOne': '有 1 项未保存的修改',
+  'settings.footer.unsavedCount': '有 {count} 项未保存的修改',
+  'settings.footer.unsavedOtherTab': '{tabs}有未保存的修改',
+  'settings.footer.reset': '重置',
   'settings.footer.saving': '保存中…',
   'settings.footer.save': '保存更改',
 

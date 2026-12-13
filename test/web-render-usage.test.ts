@@ -471,6 +471,10 @@ const { TABS, TAB_GROUPS, TABS_WITHOUT_FOOTER } = await importWeb<{
 }>('features/settings/modal/tabs');
 
 const { SettingsFooter } = await importWeb<{ SettingsFooter: any }>('features/settings/modal/SettingsFooter');
+const { buildInitialDrafts, computeSettingsDirty } = await importWeb<{
+  buildInitialDrafts: (payload: any) => Record<string, string | boolean>;
+  computeSettingsDirty: (input: any) => { dirty: boolean; dirtyCount: number; dirtyTabs: Set<string> };
+}>('features/settings/modal/settingsDirty');
 
 
 test('TAB_GROUPS 完备：TABS 每个 id 出现且仅一次', () => {
@@ -521,37 +525,68 @@ test('页签接线与守卫：`TABS` 17 项（16 → 17 新增 `browser`「浏�
   assert.deepEqual(findMounts('features/settings/modal/DataTab.tsx', 'UsageTab'), []);
 });
 
-test('有未保存草稿时，无按钮页签也临时出现保存条，提示「有未保存的修改」', async () => {
+test('设置页悬浮保存胶囊条与判脏口径：改回原值即清脏、带重置按钮与跨页签提示', async () => {
   const formSrc = readWebSource('features/settings/modal/useSettingsForm.ts');
-  assert.match(formSrc, /const dirty = useMemo\(/, 'useSettingsForm 要算出 dirty 供底栏判断');
+  assert.match(formSrc, /computeSettingsDirty\(/, 'useSettingsForm 要通过 computeSettingsDirty 计算 dirty / dirtyCount / dirtyTabs');
+  assert.match(formSrc, /const resetDrafts = useCallback\(/, 'useSettingsForm 要提供 resetDrafts 一键重置草稿');
   assert.match(formSrc, /body: \{ values: \{ \[key\]: stored \} \}/, '通用页单键保存只 PUT 这一个 key');
 
   const modalSrc = readWebSource('features/settings/SettingsModal.tsx');
-  assert.match(
-    modalSrc,
-    /!TABS_WITHOUT_FOOTER\.has\(tab\) \|\| form\.dirty/,
-    '底栏条件：无按钮页签在 dirty 时也要出现',
-  );
-  assert.match(modalSrc, /transient=\{TABS_WITHOUT_FOOTER\.has\(tab\)\}/, '临时底栏要标记 transient 以换文案');
-  assert.match(modalSrc, /dirty=\{form\.dirty\}/, '底栏要拿到当前页签的 dirty，改动即提示未保存修改');
+  assert.match(modalSrc, /const showFooter =/, '设置弹窗按 showFooter 按需浮出底部保存胶囊，平时不占底栏');
+  assert.match(modalSrc, /onReset=\{form\.resetDrafts\}/, '悬浮胶囊条要接入 resetDrafts 重置按钮');
+  assert.match(modalSrc, /form\.dirtyTabs\.has\(item\.id\)/, '侧边栏与移动端页签要显示未保存圆点');
 
   const tabContentSrc = readWebSource('features/settings/modal/SettingsTabContent.tsx');
   assert.match(tabContentSrc, /onDraftChange=\{form\.saveSetting\}/, '通用页的控件改动直接走单键即时保存');
   assert.match(tabContentSrc, /saveError=\{form\.settingSaveError\}/, '通用页要接收页内保存错误');
 
-  const html = await renderUi(
-    h(SettingsFooter, {
-      retentionConfirm: '',
-      error: '',
-      saved: false,
-      saving: false,
-      disabled: false,
-      transient: true,
-      onSave: () => {},
-    }),
-  );
-  assert.ok(html.includes('有未保存的修改'), '临时底栏显示「有未保存的修改」而不是默认提示');
+  // 1. 判脏纯函数：200 → 201 → 200 立即恢复干净；values 缺省走 default 也不误判脏。
+  const samplePayload = {
+    schema: [
+      { key: 'runtime.maxTurns', group: 'limits', label: '上限', type: 'int', default: 200, min: 1, max: 2000 },
+      { key: 'compaction.triggerTokens', group: 'context', label: '阈值', type: 'int', unit: 'k', default: 400000, min: 8192, max: 2_000_000 },
+    ],
+    values: { 'compaction.triggerTokens': 204850 },
+    sources: {},
+    modelCompaction: {},
+  };
+  const initialDrafts = buildInitialDrafts(samplePayload);
+  const clean = computeSettingsDirty({
+    payload: samplePayload,
+    drafts: initialDrafts,
+    overrideModels: [],
+    overrideDrafts: {},
+    pluginsPayload: null,
+    codemodeScope: 'off',
+  });
+  assert.equal(clean.dirty, false, '初始快照（含缺省回退 default 与非整千 k 值）必须干净');
+  assert.equal(clean.dirtyCount, 0);
 
+  const edited = computeSettingsDirty({
+    payload: samplePayload,
+    drafts: { ...initialDrafts, 'runtime.maxTurns': '201' },
+    overrideModels: [],
+    overrideDrafts: {},
+    pluginsPayload: null,
+    codemodeScope: 'off',
+  });
+  assert.equal(edited.dirty, true, '200 改成 201 应判脏');
+  assert.equal(edited.dirtyCount, 1);
+  assert.equal(edited.dirtyTabs.has('limits'), true);
+
+  const reverted = computeSettingsDirty({
+    payload: samplePayload,
+    drafts: { ...initialDrafts, 'runtime.maxTurns': '200' },
+    overrideModels: [],
+    overrideDrafts: {},
+    pluginsPayload: null,
+    codemodeScope: 'off',
+  });
+  assert.equal(reverted.dirty, false, '201 改回 200 必须立刻恢复不脏');
+  assert.equal(reverted.dirtyCount, 0);
+  assert.equal(reverted.dirtyTabs.size, 0);
+
+  // 2. 悬浮胶囊条 SSR：有改动时带「重置」与「保存更改」，跨页签点名页签，保存成功只显绿色胶囊。
   const dirtyHtml = await renderUi(
     h(SettingsFooter, {
       retentionConfirm: '',
@@ -560,23 +595,47 @@ test('有未保存草稿时，无按钮页签也临时出现保存条，提示�
       saving: false,
       disabled: false,
       dirty: true,
+      dirtyCount: 1,
+      currentTabDirty: true,
       onSave: () => {},
+      onReset: () => {},
     }),
   );
-  assert.ok(dirtyHtml.includes('有未保存的修改'), '当前页签 dirty 时就提示「有未保存的修改」而不是默认提示');
+  assert.ok(dirtyHtml.includes('data-testid="settings-unsaved-bar"'));
+  assert.ok(dirtyHtml.includes('有 1 项未保存的修改'), '单条修改时显示精确计数');
+  assert.ok(dirtyHtml.includes('重置'), '有未保存改动时提供重置按钮');
+  assert.ok(dirtyHtml.includes('保存更改'));
 
-  const cleanHtml = await renderUi(
+  const otherTabHtml = await renderUi(
     h(SettingsFooter, {
       retentionConfirm: '',
       error: '',
       saved: false,
       saving: false,
       disabled: false,
+      dirty: true,
+      dirtyCount: 1,
+      currentTabDirty: false,
+      otherDirtyTabLabels: ['上下文'],
+      onSave: () => {},
+      onReset: () => {},
+    }),
+  );
+  assert.ok(otherTabHtml.includes('上下文有未保存的修改'), '切到别的页签时指明哪个页签有未保存修改');
+
+  const savedHtml = await renderUi(
+    h(SettingsFooter, {
+      retentionConfirm: '',
+      error: '',
+      saved: true,
+      saving: false,
+      disabled: false,
       dirty: false,
       onSave: () => {},
     }),
   );
-  assert.ok(cleanHtml.includes('更改将写入全局配置'), '无改动时显示默认提示「更改将写入全局配置」');
+  assert.ok(savedHtml.includes('已保存'), '保存成功后展示绿色已保存轻提示');
+  assert.ok(!savedHtml.includes('保存更改'), '仅展示已保存轻提示时不带冗余保存按钮');
 });
 
 test('懒加载与分层：展示层和图表组件不发请求，UsageTab SSR 首帧是加载态', async () => {

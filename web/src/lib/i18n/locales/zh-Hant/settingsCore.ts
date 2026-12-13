@@ -55,6 +55,10 @@ export const zhHantSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'settings.footer.saved': '已儲存',
   'settings.footer.hint': '變更將寫入全域設定',
   'settings.footer.unsavedHint': '有未儲存的變更',
+  'settings.footer.unsavedOne': '有 1 項未儲存的變更',
+  'settings.footer.unsavedCount': '有 {count} 項未儲存的變更',
+  'settings.footer.unsavedOtherTab': '{tabs}有未儲存的變更',
+  'settings.footer.reset': '重設',
   'settings.footer.saving': '儲存中…',
   'settings.footer.save': '儲存變更',
 

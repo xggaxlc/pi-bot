@@ -53,6 +53,10 @@ export const enSettingsCore = {
   'settings.footer.saved': 'Saved',
   'settings.footer.hint': 'Changes apply to global config',
   'settings.footer.unsavedHint': 'You have unsaved changes',
+  'settings.footer.unsavedOne': '1 unsaved change',
+  'settings.footer.unsavedCount': '{count} unsaved changes',
+  'settings.footer.unsavedOtherTab': 'Unsaved changes in {tabs}',
+  'settings.footer.reset': 'Reset',
   'settings.footer.saving': 'Saving…',
   'settings.footer.save': 'Save Changes',
 

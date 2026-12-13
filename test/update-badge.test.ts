@@ -151,7 +151,7 @@ test('打开设置-关于真的落在「关于」（D126 顺手修的既有 bug�
   const modal = readSource('features/settings/SettingsModal.tsx');
   assert.match(modal, /useSettingsForm\(\{ open, initialTab,/);
   // 「打开时」那个 effect 必须尊重调用方的 initialTab：无条件 setTab('general') 会把刚设好的 'about' 盖掉。
-  const openEffect = formHook.slice(formHook.indexOf('useEffect(() => {\n    if (!open) return;'));
+  const openEffect = formHook.slice(formHook.indexOf('useEffect(() => {\n    if (!open)'));
   assert.match(openEffect.slice(0, 400), /setTab\(initialTabRef\.current \?\? 'general'\)/);
   assert.equal(formHook.includes("    setTab('general');\n    setError('')"), false, '不许再把 tab 无条件重置成通用');
   // 不传 tab 的入口（侧栏齿轮）仍然回到通用。
