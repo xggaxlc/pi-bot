@@ -76,6 +76,27 @@ const WEB_SEARCH_QUERY_RE = /\bweb[_\s-]?search\b|搜索网页|联网搜索/i;
 const WEB_SEARCH_HINT =
   '提示：内置 web_search 已移除；如需联网搜索，请用 tool_search 搜索已接入的联网 MCP 服务（如 exa）。';
 
+export const TOOL_SEARCH_DEFAULT_LIMIT = 8;
+export const TOOL_SEARCH_MAX_LIMIT = 12;
+export const TOOL_SEARCH_TRUNCATED_HINT =
+  '提示：结果已截断至 12 个工具；没找到需要的工具时，请用更精确的关键词（换更准的词）再搜，不要据此判断工具不存在。';
+
+/**
+ * 一次 `tool_search` 最多载入 12 个延迟工具：模型要得多也不会把上百个 MCP 工具挂进整个话题。
+ * 缺省、非整数或小于等于 0 按默认 8 走（也绕开上游对非正整数的报错），1–12 用模型给的数，大于 12 钳到 12。
+ */
+export function clampToolSearchLimit(limit: unknown): number {
+  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit <= 0) {
+    return TOOL_SEARCH_DEFAULT_LIMIT;
+  }
+  return Math.min(limit, TOOL_SEARCH_MAX_LIMIT);
+}
+
+/** 只有这次实际载入的新延迟工具顶到上限 12 才提示截断；要了 200 但总共只有几个、或默认 8 个搜满都不提示。 */
+export function toolSearchTruncationHint(loadedCount: number): string | null {
+  return loadedCount >= TOOL_SEARCH_MAX_LIMIT ? TOOL_SEARCH_TRUNCATED_HINT : null;
+}
+
 /**
  * Match already-offered resident tools by query tokens and substring against tool name and description
  * (case-insensitive), returning up to `limit` best matches in score order.
@@ -135,20 +156,27 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
       parameters: obj(
         {
           query: str({ description: '要搜的关键词，不能为空。' }),
-          limit: opt(num({ description: '最多返回几个工具，默认 8。' })),
+          limit: opt(num({ description: '最多返回几个工具，默认 8，上限 12。' })),
         },
         { open: true },
       ),
       async execute(rawArgs, api, context) {
-        const result = await tool.execute(rawArgs as never, api, context);
+        const args = (rawArgs ?? {}) as { query?: string; limit?: unknown };
+        const limit = clampToolSearchLimit(args.limit);
+        const result = await tool.execute({ ...args, limit } as never, api, context);
         if ('kind' in result) return result;
+        if (result.isError) return result;
         const loaded = (result.details as { loaded?: string[] } | undefined)?.loaded;
-        if (loaded && loaded.length > 0) return result;
+        if (loaded && loaded.length > 0) {
+          const hint = toolSearchTruncationHint(loaded.length);
+          if (!hint) return result;
+          return {
+            ...result,
+            output: [...(result.output ?? []), { type: 'text' as const, text: hint }],
+          };
+        }
 
-        const args = (rawArgs ?? {}) as { query?: string; limit?: number };
         const query = String(args.query ?? '').trim();
-        const max =
-          typeof args.limit === 'number' && Number.isInteger(args.limit) && args.limit > 0 ? args.limit : 8;
         // `api.agent` 会抛错：拿不到当前可用工具列表时保留上游返回，别让一条本来成功的 `result` 跟着丢掉。
         let agent: Awaited<ReturnType<typeof api.agent>> | undefined;
         try {
@@ -157,7 +185,7 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
           return result;
         }
         const offered = (agent?.tools ?? []).filter((candidate) => candidate.name !== tool.name);
-        const matches = matchOfferedTools(query, offered, max);
+        const matches = matchOfferedTools(query, offered, limit);
         const isWebSearch = WEB_SEARCH_QUERY_RE.test(query);
 
         if (matches.length === 0 && !isWebSearch) return result;

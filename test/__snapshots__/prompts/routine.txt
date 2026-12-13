@@ -150,7 +150,7 @@
 </guidelines>
 </instructions>
 
-=== tools（26 个，紧凑 JSON 13936 字符；下面是格式化后的同一份）===
+=== tools（26 个，紧凑 JSON 13942 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -166,7 +166,7 @@
           },
           "limit": {
             "type": "number",
-            "description": "最多返回几个工具，默认 8。"
+            "description": "最多返回几个工具，默认 8，上限 12。"
           }
         },
         "required": [
