@@ -8,15 +8,39 @@
  * **默认不勾是铁律**，而且它只住在这里：`DeleteBotDialog` 的 `useState(false)`，调用方没有 `defaultPurge`
  * 这种口子。当前意图以 `data-purge-intent="0|1"` 落在 DOM 上，测试从**真实渲染出来的默认态**读它、再喂给
  * `deleteBotPath()` —— 谁把默认改成勾上，那条「URL 里不许有 `purgeConversations`」的断言当场变红。
+ *
+ * 第三层（Windows 删除被占用）：`onDelete` 抛 `BotDirLockedError` 时不是「失败」，而是换视图 —— `phase`
+ * 从 `confirm` 走到 `locked`（列出占用进程，**默认全不勾**，自身/祖先整行禁用），点结束走到 `killing`，
+ * 结束后由 `killLockersThenDelete` 自动重试**同一次删除**（同样的 `purgeConversations`）：删掉了就关弹窗、
+ * 还 409 就换服务端新扫的列表并说一句「列表已更新」。勾选与列表都是受控 props，视图里不自己算状态。
+ *
+ * 锁视图不能是死路：**一条能结束的都没有**（列表空，或全是自身/祖先这类 `canKill:false`）时，底部给的是
+ * 「重试删除」而不是那个永远灰着的「结束选中的 N 个进程」。有可结束的行但一个都没勾（用户已经在外面把
+ * 进程关掉了）时，「重试删除」作为次要按钮并列显示，勾上任何一行后它就让位。列表被截断（服务端只扫了
+ * 一部分）时多说一句 —— 没列出来的进程也可能占着目录。
+ *
+ * **服务端的 `locker.note` 不进 UI**：它是给工具 / 日志看的中文字面量（「pi-bot 的 ACP 进程」），英文或繁体
+ * 界面会直接漏出中文。行里的那点说明一律由 `locker.kind` / `locker.reason` 翻成本地化文案（`lockerReasonText`
+ * 与 `dialogs.botData.lockerPlatformNote`）；类型上保留 `note` 字段只是为了跟服务端同形。
  */
 import React, { useState } from 'react';
 import { AlertTriangle, Download, Trash2 } from 'lucide-react';
 import {
+  defaultSelectedPids,
   deleteButtonText,
   exportBotZip,
   getPurgeHint,
   getPurgeLabel,
+  isBotDirLockedError,
+  killButtonText,
+  killLockersThenDelete,
+  lockerKillable,
+  lockerReasonText,
+  type BotDirLocker,
+  type BotDirLockedError,
   type BotExportFile,
+  type KillLockersFailure,
+  type KillThenDeleteResult,
 } from '../../lib/botData';
 import { cn } from '../../lib/utils';
 import { useI18n } from '../../lib/i18n';
@@ -67,6 +91,9 @@ const Shell: React.FC<ShellProps> = ({ open, onOpenChange, title, tone, icon, ch
 
 // ------------------------------------------------------------------ 删除
 
+/** 删除弹窗的三态：确认 → 被占用（列出进程）→ 正在结束（结束后自动重试删除）。 */
+export type DeletePhase = 'confirm' | 'locked' | 'killing';
+
 export interface DeleteBotViewProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -78,6 +105,27 @@ export interface DeleteBotViewProps {
   busy?: boolean;
   /** 删除失败时那一行（服务端那句话）。 */
   error?: string;
+  /** 被占用视图的阶段。默认 `confirm`（今天的删除确认）。 */
+  phase?: DeletePhase;
+  /** 占用者列表（服务端给的；`canKill` 前端不改写）。 */
+  lockers?: BotDirLocker[];
+  /** 勾了哪些 pid（受控 —— 默认全不勾由 `defaultSelectedPids` 给）。 */
+  selectedPids?: number[];
+  onToggleLocker?: (pid: number) => void;
+  onKillSelected?: () => void | Promise<void>;
+  /** 扫描本身失败的说明（「扫不到」≠「没占用」）。 */
+  scanError?: string;
+  /** 结束进程整体失败（请求本身失败）的那一句。 */
+  killError?: string;
+  /** 逐项结束失败（服务端 `failed[]`，名字已配好）。 */
+  killFailures?: KillLockersFailure[];
+  /** 结束进程并自动重试删除后**仍然**是 409：列表是服务端刚扫的。 */
+  stillLocked?: boolean;
+  /**
+   * 服务端扫描被截断（目录里文件太多 / 扫描超时，只扫了一部分）：列表可能不全。
+   * 只在列表非空时画那一行 —— 空列表已经有「没能确定是谁」那句，不叠两遍。
+   */
+  truncated?: boolean;
 }
 
 export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
@@ -89,8 +137,33 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
   onConfirm,
   busy = false,
   error = '',
+  phase = 'confirm',
+  lockers = [],
+  selectedPids = [],
+  onToggleLocker = noopToggle,
+  onKillSelected = noopKill,
+  scanError = '',
+  killError = '',
+  killFailures = [],
+  stillLocked = false,
+  truncated = false,
 }) => {
   const { t } = useI18n();
+  // 「被占用」视图：确认按钮让位给结束按钮（或空列表时的重试删除），勾选与正文也都换成占用那一套。
+  const locked = phase !== 'confirm';
+  const killing = phase === 'killing';
+  // 只数「真的能结束、而且真的画成勾选」的那些行：调用方就算塞了自身/祖先的 pid，按钮也不跟着变。
+  const selectedCount = lockers.filter(
+    (locker) => lockerKillable(locker) && selectedPids.includes(locker.pid),
+  ).length;
+  // 有没有「真的能点下去」的东西：一条能结束的都没有时（含列表为空），底部换成「重试删除」，
+  // 否则那个按钮永远 disabled、用户也永远勾不了任何行 —— 那就是一条死路。
+  const killableCount = lockers.filter(lockerKillable).length;
+  // 只有「外部程序」那一句警告：列表里有平台自己/可疑进程时才出现，纯平台进程时不吓人。
+  const hasExternalLocker = lockers.some(
+    (locker) => locker.kind === 'external' || locker.kind === 'possible',
+  );
+
   return (
   <Shell
     open={open}
@@ -100,32 +173,191 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
     title={t('dialogs.botData.deleteTitle', { name: botName })}
     footer={
       <>
-        <Button variant="outline" size="sm" onClick={() => onOpenChange(false)} disabled={busy}>
+        <Button
+          variant="outline"
+          size="sm"
+          data-testid="bot-delete-cancel"
+          onClick={() => onOpenChange(false)}
+          disabled={busy || killing}
+        >
           {t('common.cancel')}
         </Button>
-        <Button
-          variant="danger"
-          size="sm"
-          loading={busy}
-          data-testid="bot-delete-confirm"
-          data-purge-intent={purgeConversations ? '1' : '0'}
-          onClick={() => void onConfirm()}
-          className={purgeConversations ? 'ring-2 ring-rose-500/30' : undefined}
-        >
-          <span>{deleteButtonText(purgeConversations)}</span>
-        </Button>
+        {locked && killableCount > 0 ? (
+          <>
+            {/* 一条都没勾（默认态，或用户已经在外面把进程关了）时，别逼用户先取消再重开：
+                「重试删除」作为次要按钮与「结束选中的 N 个进程」并列，勾上进程后它就让位。 */}
+            {selectedCount === 0 ? (
+              <Button
+                variant="outline"
+                size="sm"
+                loading={busy}
+                data-testid="bot-delete-retry"
+                data-purge-intent={purgeConversations ? '1' : '0'}
+                disabled={killing}
+                onClick={() => void onConfirm()}
+              >
+                <span>{t('dialogs.botData.lockerRetry')}</span>
+              </Button>
+            ) : null}
+            <Button
+              variant="danger"
+              size="sm"
+              loading={killing}
+              data-testid="bot-delete-kill"
+              data-purge-intent={purgeConversations ? '1' : '0'}
+              disabled={selectedCount === 0}
+              onClick={() => void onKillSelected()}
+            >
+              <span>{killButtonText(selectedCount)}</span>
+            </Button>
+          </>
+        ) : locked ? (
+          // 没有可勾的东西（列表为空，或一条都不能结束）：给「重试删除」这一条路（用户关掉终端/杀毒后再点一次），
+          // 与用户原来的勾选一致 —— 否则用户永远点不动那颗「结束选中的 N 个进程」。
+          <Button
+            variant="danger"
+            size="sm"
+            loading={busy}
+            data-testid="bot-delete-retry"
+            data-purge-intent={purgeConversations ? '1' : '0'}
+            onClick={() => void onConfirm()}
+          >
+            <span>{t('dialogs.botData.lockerRetry')}</span>
+          </Button>
+        ) : (
+          <Button
+            variant="danger"
+            size="sm"
+            loading={busy}
+            data-testid="bot-delete-confirm"
+            data-purge-intent={purgeConversations ? '1' : '0'}
+            onClick={() => void onConfirm()}
+            className={purgeConversations ? 'ring-2 ring-rose-500/30' : undefined}
+          >
+            <span>{deleteButtonText(purgeConversations)}</span>
+          </Button>
+        )}
       </>
     }
   >
-    <p>{t('dialogs.botData.deleteConfirmDesc')}</p>
+    {locked ? null : <p>{t('dialogs.botData.deleteConfirmDesc')}</p>}
+
+    {locked ? (
+      <Surface
+        variant="inset"
+        data-testid="bot-delete-lockers"
+        className="mt-3 rounded-[var(--radius-md)] border-rose-500/25 bg-rose-500/10 px-3 py-2"
+      >
+        {lockers.length === 0 ? (
+          // 扫不到人也得说清楚：这不是「没占用」，只是「不知道是谁」。
+          <p data-testid="bot-delete-scan-empty">{t('dialogs.botData.lockerScanEmpty')}</p>
+        ) : (
+          <>
+            <p className="text-[var(--text-primary)]">
+              {t('dialogs.botData.lockerDesc', { count: lockers.length })}
+            </p>
+            {truncated ? (
+              // 「列表可能不全」与「扫不到人」是两件事：这里是「扫到一些，但没扫完」。
+              <p data-testid="bot-delete-lockers-truncated" className="mt-1 text-[var(--text-muted)]">
+                {t('dialogs.botData.lockerTruncated')}
+              </p>
+            ) : null}
+            <ul className="mt-2 space-y-1.5">
+              {lockers.map((locker) => {
+                const killable = lockerKillable(locker);
+                return (
+                  <li
+                    key={locker.pid}
+                    data-testid={`bot-delete-locker-${locker.pid}`}
+                    data-locker-kind={locker.kind}
+                    data-locker-can-kill={killable ? '1' : '0'}
+                    className="flex items-start gap-2"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={killable && selectedPids.includes(locker.pid)}
+                      disabled={!killable || killing}
+                      onChange={() => onToggleLocker(locker.pid)}
+                      aria-label={t('dialogs.botData.lockerCheckAria', { name: locker.name, pid: locker.pid })}
+                      className="mt-0.5 w-3.5 h-3.5 flex-shrink-0 rounded border-[var(--border-strong)] accent-rose-600 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-baseline gap-x-1.5">
+                        <span className="text-[var(--text-primary)]">{locker.name}</span>
+                        <span className="text-[var(--text-muted)]">
+                          {t('dialogs.botData.lockerPid', { pid: locker.pid })}
+                        </span>
+                      </div>
+                      <p className="text-[var(--text-secondary)]">{lockerReasonText(locker, t)}</p>
+                      {/* `locker.note` 不渲染（只给工具/日志）：这里是按 kind 补的本地化说明 —— 平台自己的
+                          ACP 进程光有「工作目录在这个 Bot 的目录里」说不清是谁。`command-line` 的行已经由上面
+                          那句原因说了「命令行里出现了这个目录」，不再叠第二遍。 */}
+                      {locker.kind === 'platform' && locker.reason !== 'command-line' ? (
+                        <p
+                          data-testid={`bot-delete-locker-note-${locker.pid}`}
+                          className="text-[var(--text-muted)]"
+                        >
+                          {t('dialogs.botData.lockerPlatformNote')}
+                        </p>
+                      ) : null}
+                      {killable ? null : (
+                        <p
+                          data-testid={`bot-delete-locker-blocked-${locker.pid}`}
+                          className="text-rose-600 dark:text-rose-400"
+                        >
+                          {t('dialogs.botData.lockerSelf')}
+                        </p>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+            {hasExternalLocker ? (
+              <p data-testid="bot-delete-locker-external-warning" className="mt-2 text-[var(--text-muted)]">
+                {t('dialogs.botData.lockerExternalWarning')}
+              </p>
+            ) : null}
+          </>
+        )}
+
+        {scanError ? (
+          <p data-testid="bot-delete-scan-error" className="mt-2 text-[var(--text-muted)]">
+            {scanError}
+          </p>
+        ) : null}
+
+        {stillLocked ? (
+          <p data-testid="bot-delete-lockers-refreshed" className="mt-2 text-[var(--text-muted)]">
+            {t('dialogs.botData.lockerStillLocked')}
+          </p>
+        ) : null}
+
+        {killError || killFailures.length > 0 ? (
+          <div data-testid="bot-delete-kill-error" role="alert" className="mt-2 text-rose-600 dark:text-rose-400">
+            {killError ? <p>{killError}</p> : null}
+            {killFailures.map((failure) => (
+              <p key={failure.pid} data-testid={`bot-delete-kill-failure-${failure.pid}`}>
+                {t('dialogs.botData.lockerKillItemFailed', {
+                  name: failure.name,
+                  pid: failure.pid,
+                  message: failure.message,
+                })}
+              </p>
+            ))}
+          </div>
+        ) : null}
+      </Surface>
+    ) : null}
 
     <label data-testid="bot-delete-purge" className="mt-3 flex items-start gap-2 cursor-pointer select-none">
       <input
         type="checkbox"
         checked={purgeConversations}
         onChange={(event) => onPurgeChange(event.target.checked)}
-        disabled={busy}
-        className="mt-0.5 w-3.5 h-3.5 flex-shrink-0 rounded border-[var(--border-strong)] accent-rose-600 cursor-pointer"
+        // 锁着的时候勾选**保留但不动**：重试的那一次删除必须与用户原来选的一致。
+        disabled={busy || locked}
+        className="mt-0.5 w-3.5 h-3.5 flex-shrink-0 rounded border-[var(--border-strong)] accent-rose-600 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
       />
       <span className="text-[var(--text-primary)]">{getPurgeLabel()}</span>
     </label>
@@ -151,6 +383,10 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
   );
 };
 
+/** 受控视图的默认回调：不给也不该有可点的东西（父组件总是会传）；给 `undefined` 会炸。 */
+function noopToggle(): void {}
+function noopKill(): void {}
+
 export interface DeleteBotDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -165,29 +401,112 @@ export const DeleteBotDialog: React.FC<DeleteBotDialogProps> = ({ open, onOpenCh
   const [purgeConversations, setPurgeConversations] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // 「被占用」那一套状态：锁视图的列表、勾选、逐项失败与「列表已更新」都从这里出。
+  const [phase, setPhase] = useState<DeletePhase>('confirm');
+  const [lockers, setLockers] = useState<BotDirLocker[]>([]);
+  const [selectedPids, setSelectedPids] = useState<number[]>([]);
+  const [scanError, setScanError] = useState('');
+  const [killError, setKillError] = useState('');
+  const [killFailures, setKillFailures] = useState<KillLockersFailure[]>([]);
+  const [stillLocked, setStillLocked] = useState(false);
+  // 这一份列表是不是被截断（服务端每次扫的都可能不一样，所以每次 `showLocked` 都覆盖）。
+  const [truncated, setTruncated] = useState(false);
 
-  // 关掉就复位：下次打开还是「默认不勾」，不会记住上一次的勾。
+  const resetAll = () => {
+    setPurgeConversations(false);
+    setError('');
+    setBusy(false);
+    setPhase('confirm');
+    setLockers([]);
+    setSelectedPids([]);
+    setScanError('');
+    setKillError('');
+    setKillFailures([]);
+    setStillLocked(false);
+    setTruncated(false);
+  };
+
+  // 关掉就复位：下次打开还是「默认不勾」，不会记住上一次的勾；被占用的列表也不带过去。
   const handleOpenChange = (next: boolean) => {
-    if (!next) {
-      setPurgeConversations(false);
-      setError('');
-      setBusy(false);
-    }
+    if (!next) resetAll();
     onOpenChange(next);
+  };
+
+  /** 切到锁视图。`refreshed` = 结束进程之后的自动重试又 409：要提示「列表已更新」。 */
+  const showLocked = (locked: BotDirLockedError, refreshed: boolean) => {
+    setLockers(locked.lockers);
+    // 每次换新列表都清空勾选（旧 pid 可能已经不在了，更不该默认勾上）。
+    setSelectedPids(defaultSelectedPids(locked.lockers));
+    setScanError(locked.scanError ?? '');
+    setStillLocked(refreshed);
+    // `=== true`：`isBotDirLockedError` 认形状而不只认 `instanceof`，隔一个模块实例拿到的旧对象可能没这个字段。
+    setTruncated(locked.truncated === true);
+    setPhase('locked');
   };
 
   const handleConfirm = async () => {
     if (!bot || busy) return;
     setBusy(true);
     setError('');
+    setKillError('');
+    setKillFailures([]);
+    setStillLocked(false);
     try {
       await onDelete(bot.id, { purgeConversations });
       handleOpenChange(false);
     } catch (err) {
+      if (isBotDirLockedError(err)) {
+        // 不是失败：Bot 还在，但原因可操作 —— 换成锁视图，让用户挑进程。
+        showLocked(err, false);
+        setBusy(false);
+        return;
+      }
       // 失败留在弹窗里：Bot 还在原地，关掉会让人以为删掉了。
       setError(err instanceof Error && err.message ? err.message : t('dialogs.botData.deleteFailed'));
       setBusy(false);
     }
+  };
+
+  const handleKillSelected = async () => {
+    if (!bot || phase === 'killing' || selectedPids.length === 0) return;
+    setPhase('killing');
+    setKillError('');
+    setKillFailures([]);
+    setError('');
+    setStillLocked(false);
+    let outcome: KillThenDeleteResult;
+    try {
+      outcome = await killLockersThenDelete({
+        botId: bot.id,
+        pids: selectedPids,
+        lockers,
+        // 同一次删除：勾选在锁视图里是禁用的，这里原样带上（不重置、不改成默认）。
+        retryDelete: () => onDelete(bot.id, { purgeConversations }),
+      });
+    } catch (err) {
+      // kill 请求本身失败（400/500/断网）：原因留在锁视图里，用户可以再试。
+      setKillError(err instanceof Error && err.message ? err.message : t('dialogs.botData.lockerKillFailed'));
+      setPhase('locked');
+      return;
+    }
+    setKillFailures(outcome.failures);
+    if (outcome.deleted) {
+      handleOpenChange(false);
+      return;
+    }
+    if (outcome.locked) {
+      showLocked(outcome.locked, true);
+      return;
+    }
+    setError(outcome.error?.message || t('dialogs.botData.deleteFailed'));
+    setPhase('locked');
+  };
+
+  const handleToggleLocker = (pid: number) => {
+    const locker = lockers.find((item) => item.pid === pid);
+    // 不能结束的行在视图里本来就是 disabled 的，这里再挡一次：能勾的集合只有一个来源。
+    if (!locker || !lockerKillable(locker)) return;
+    setSelectedPids((prev) => (prev.includes(pid) ? prev.filter((item) => item !== pid) : [...prev, pid]));
   };
 
   return (
@@ -200,6 +519,16 @@ export const DeleteBotDialog: React.FC<DeleteBotDialogProps> = ({ open, onOpenCh
       onConfirm={handleConfirm}
       busy={busy}
       error={error}
+      phase={phase}
+      lockers={lockers}
+      selectedPids={selectedPids}
+      onToggleLocker={handleToggleLocker}
+      onKillSelected={handleKillSelected}
+      scanError={scanError}
+      killError={killError}
+      killFailures={killFailures}
+      stillLocked={stillLocked}
+      truncated={truncated}
     />
   );
 };

@@ -18,6 +18,7 @@ import type {
   WarmSessionEntry,
 } from '../process-pool.js';
 import type { ParsedConfigChoices } from '../protocol-options.js';
+import type { WarmSessionProcess } from '../process-pool.js';
 import type {
   AcpRunPromptInput,
   AcpRunPromptResult,
@@ -87,6 +88,10 @@ export interface AcpClientManagerInternal {
   evictSession(agentId: string, sessionId: string, sessionScope?: string): Promise<void>;
 
   closeSessionsForAgent(agentId: string): Promise<void>;
+
+  sessionsUnderDir(dir: string): WarmSessionProcess[];
+
+  closeSessionsUnderDir(dir: string): Promise<number>;
 
   closeAll(): Promise<void>;
 

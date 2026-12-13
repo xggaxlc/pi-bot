@@ -15,6 +15,7 @@ import {
 } from '../probe-cache.js';
 import { AcpClientError } from '../protocol-options.js';
 import { runWithTimeout } from '../turn-watchdog.js';
+import type { WarmSessionProcess } from '../process-pool.js';
 import {
   removeCleanupHooks,
   disableCleanupHooks,
@@ -106,6 +107,16 @@ export async function evictSession(this: AcpClientManagerInternal, agentId: stri
 
 export async function closeSessionsForAgent(this: AcpClientManagerInternal, agentId: string): Promise<void> {
     await this.pool.closeSessionsForAgent(agentId);
+  }
+
+/** 还活着且 cwd 在这个目录里的会话（删 Bot 目录前先看是谁占着，规格 §3.2）。 */
+export function sessionsUnderDir(this: AcpClientManagerInternal, dir: string): WarmSessionProcess[] {
+    return this.pool.sessionsUnderDir(dir);
+  }
+
+/** 关掉 cwd 在这个目录里的会话，返回关闭的数量。 */
+export async function closeSessionsUnderDir(this: AcpClientManagerInternal, dir: string): Promise<number> {
+    return await this.pool.closeSessionsUnderDir(dir);
   }
 
 export async function closeAll(this: AcpClientManagerInternal): Promise<void> {
