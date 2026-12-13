@@ -14,7 +14,8 @@ import type {
   TrashPayload,
   UploadsUsagePayload,
 } from '../../../types';
-import { displayValue, formatTokensAsK, toStoredValue } from '../SettingControl';
+import { displayValue, toStoredValue } from '../SettingControl';
+import { buildInitialDrafts, buildInitialOverrideDrafts, computeSettingsDirty } from './settingsDirty';
 import { PINNED_CONTEXT_KEYS, type TabId } from './tabs';
 
 const modelKeyOf = (ref?: { provider: string; modelId: string } | null): string =>
@@ -94,6 +95,7 @@ export function useSettingsForm({
   const [trashError, setTrashError] = useState('');
   const [restoring, setRestoring] = useState('');
   const [saved, setSaved] = useState(false);
+  const savedTimerRef = useRef<number | null>(null);
   const [error, setError] = useState('');
   /** 通用页即时保存的失败文案：显示在通用页内，不依赖底栏。 */
   const [settingSaveError, setSettingSaveError] = useState('');
@@ -109,6 +111,15 @@ export function useSettingsForm({
   const initialTabRef = useRef(initialTab);
   initialTabRef.current = initialTab;
 
+  const clearSavedTimer = useCallback(() => {
+    if (savedTimerRef.current !== null) {
+      window.clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearSavedTimer(), [clearSavedTimer]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError('');
@@ -117,16 +128,8 @@ export function useSettingsForm({
       setPayload(data);
       // 服务端返回的就是已落盘值：作为即时保存失败回滚的基准。
       savedValuesRef.current = { ...data.values };
-      setDrafts(
-        Object.fromEntries(
-          data.schema.map((spec) => [spec.key, displayValue(spec, data.values[spec.key] ?? spec.default)]),
-        ),
-      );
-      setOverrideDrafts(
-        Object.fromEntries(
-          Object.entries(data.modelCompaction ?? {}).map(([modelKey, tokens]) => [modelKey, formatTokensAsK(tokens)]),
-        ),
-      );
+      setDrafts(buildInitialDrafts(data));
+      setOverrideDrafts(buildInitialOverrideDrafts(data));
     } catch (err) {
       // 设置读不到也要能把弹窗打开，至少让用户看到失败原因。
       setLoadError(err instanceof Error ? err.message : t('settings.save.readSettingsFailed'));
@@ -248,10 +251,15 @@ export function useSettingsForm({
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      clearSavedTimer();
+      return;
+    }
     // 必须尊重调用方指定的 tab：「点击版本号看更新」给的就是 'about'。
     setTab(initialTabRef.current ?? 'general');
+    clearSavedTimer();
     setError('');
+    setRetentionConfirm('');
     setSaved(false);
     void load();
     void loadSecurity();
@@ -326,15 +334,41 @@ export function useSettingsForm({
     }
   }, [specByKey, drafts]);
 
-  const setDraft = useCallback((key: string, next: string | boolean) => {
-    setSaved(false);
-    setDrafts((prev) => ({ ...prev, [key]: next }));
-  }, []);
+  const setDraft = useCallback(
+    (key: string, next: string | boolean) => {
+      clearSavedTimer();
+      setSaved(false);
+      setError('');
+      setRetentionConfirm('');
+      setDrafts((prev) => ({ ...prev, [key]: next }));
+    },
+    [clearSavedTimer],
+  );
 
-  const setOverrideDraft = useCallback((modelKey: string, next: string) => {
+  const setOverrideDraft = useCallback(
+    (modelKey: string, next: string) => {
+      clearSavedTimer();
+      setSaved(false);
+      setError('');
+      setOverrideDrafts((prev) => ({ ...prev, [modelKey]: next }));
+    },
+    [clearSavedTimer],
+  );
+
+  /** 一键放弃所有未保存的草稿，恢复到最近一次加载/保存的基线值。 */
+  const resetDrafts = useCallback(() => {
+    clearSavedTimer();
     setSaved(false);
-    setOverrideDrafts((prev) => ({ ...prev, [modelKey]: next }));
-  }, []);
+    setError('');
+    setRetentionConfirm('');
+    if (payload) {
+      setDrafts(buildInitialDrafts(payload));
+      setOverrideDrafts(buildInitialOverrideDrafts(payload));
+    }
+    if (pluginsPayload) {
+      setCodemodeScope(pluginsPayload.codemode?.scope ?? 'off');
+    }
+  }, [clearSavedTimer, payload, pluginsPayload]);
 
   /**
    * 通用页单键即时保存：把显示值经 `toStoredValue` 转成存储值后，只 `PUT` 这一个 key。
@@ -399,7 +433,7 @@ export function useSettingsForm({
       const draft = drafts[spec.key];
       if (draft === undefined) continue;
       const stored = toStoredValue(spec, draft);
-      const initial = payload.values[spec.key];
+      const initial = payload.values[spec.key] ?? spec.default;
       if (typeof stored === 'string') {
         if (stored !== String(initial ?? '')) patch[spec.key] = stored;
         continue;
@@ -433,49 +467,22 @@ export function useSettingsForm({
   };
 
   /**
-   * 是否存在未保存的修改。底栏在「本身没带保存按钮」的页签上据此临时出现（见 `SettingsModal`）。
-   *
-   * 复用 `collectValuePatch` / `collectModelPatch` 的比较口径，但只比较、不抛错：校验不通过的草稿
-   * 也算脏 —— 用户确实改了、只是还没能落盘。
+   * 计算未保存修改状态、改动项数与涉及页签（见 `computeSettingsDirty`）。
+   * 改回原值后 `dirty` 会立刻回到 `false`，悬浮保存条随之收起。
    */
-  const dirty = useMemo(() => {
-    if (!payload) return false;
-    for (const spec of payload.schema) {
-      const draft = drafts[spec.key];
-      if (draft === undefined) continue;
-      let stored: number | boolean | string;
-      try {
-        stored = toStoredValue(spec, draft);
-      } catch {
-        return true;
-      }
-      const initial = payload.values[spec.key];
-      if (typeof stored === 'string') {
-        if (stored !== String(initial ?? '')) return true;
-        continue;
-      }
-      if (typeof stored === 'boolean' || typeof initial === 'boolean') {
-        if (Boolean(stored) !== Boolean(initial)) return true;
-        continue;
-      }
-      if (Number(stored) !== Number(initial)) return true;
-    }
-    // 模型压缩草稿：留空表示不覆盖；非法值同样算脏。
-    for (const modelKey of overrideModels) {
-      const raw = (overrideDrafts[modelKey] ?? '').trim();
-      const current = payload.modelCompaction?.[modelKey];
-      if (raw === '') {
-        if (current !== undefined) return true;
-        continue;
-      }
-      const tokens = Math.round(Number(raw) * 1000);
-      if (!Number.isFinite(tokens) || !Number.isInteger(tokens) || tokens <= 0) return true;
-      if (tokens !== current) return true;
-    }
-    // 功能扩展里的 codemode 作用域：只有插件配置加载后才比较，否则会把默认值误判成脏。
-    if (pluginsPayload && codemodeScope !== (pluginsPayload.codemode?.scope ?? 'off')) return true;
-    return false;
-  }, [payload, drafts, overrideModels, overrideDrafts, pluginsPayload, codemodeScope]);
+  const dirtyState = useMemo(
+    () =>
+      computeSettingsDirty({
+        payload,
+        drafts,
+        overrideModels,
+        overrideDrafts,
+        pluginsPayload,
+        codemodeScope,
+      }),
+    [payload, drafts, overrideModels, overrideDrafts, pluginsPayload, codemodeScope],
+  );
+  const { dirty, dirtyCount, dirtyTabs } = dirtyState;
 
   const handleSave = async (confirmRetention = false) => {
     setError('');
@@ -512,6 +519,11 @@ export function useSettingsForm({
       }
       if (Object.keys(values).length > 0 || Object.keys(modelPatch).length > 0) await load();
       setSaved(true);
+      clearSavedTimer();
+      savedTimerRef.current = window.setTimeout(() => {
+        setSaved(false);
+        savedTimerRef.current = null;
+      }, 1800);
     } catch (err) {
       // 409 = 要把附件保留天数调小，服务端问了一次；不是错误，是一句待确认的话。
       if ((err as { code?: string }).code === 'uploads.retention.confirm') {
@@ -554,6 +566,8 @@ export function useSettingsForm({
     saved,
     error,
     dirty,
+    dirtyCount,
+    dirtyTabs,
     settingSaveError,
     retentionConfirm,
     specByKey,
@@ -573,6 +587,7 @@ export function useSettingsForm({
     reloadBots,
     setDraft,
     setOverrideDraft,
+    resetDrafts,
     saveSetting,
     saveSecurity,
     handleSave,

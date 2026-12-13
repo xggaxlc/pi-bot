@@ -5,7 +5,7 @@ import type { BotConfig, BotTemplateSummary, CompactionPolicy } from '../../type
 import { useI18n } from '../../lib/i18n';
 import { usePresence } from '../../lib/usePresence';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
-import { TABS, TAB_GROUPS, TABS_WITHOUT_FOOTER, type TabId } from './modal/tabs';
+import { TABS, TAB_GROUPS, type TabId } from './modal/tabs';
 import { useSettingsForm } from './modal/useSettingsForm';
 import { SettingsTabContent } from './modal/SettingsTabContent';
 import { SettingsFooter } from './modal/SettingsFooter';
@@ -54,6 +54,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const tabById = new Map(TABS.map((item) => [item.id, item]));
   const activeGroup =
     TAB_GROUPS.find((group) => group.tabIds.includes(tab)) ?? TAB_GROUPS[0];
+  const showFooter =
+    form.dirty || form.saving || form.saved || Boolean(form.error) || Boolean(form.retentionConfirm);
+  const currentTabDirty = form.dirtyTabs.has(tab);
+  const otherDirtyTabLabels = [...form.dirtyTabs]
+    .filter((id) => id !== tab)
+    .map((id) => {
+      const meta = tabById.get(id);
+      return meta ? t(meta.labelKey) : id;
+    });
   const activeGroupBtnRef = React.useRef<HTMLButtonElement>(null);
   const activeChipBtnRef = React.useRef<HTMLButtonElement>(null);
 
@@ -161,6 +170,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     if (!item) return null;
                     const Icon = item.icon;
                     const active = tab === item.id;
+                    const tabDirty = form.dirtyTabs.has(item.id);
                     return (
                       <button
                         key={item.id}
@@ -176,6 +186,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       >
                         <Icon className="w-3.5 h-3.5 shrink-0" />
                         <span>{t(item.labelKey)}</span>
+                        {tabDirty && (
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${active ? 'bg-amber-300' : 'bg-amber-500'}`}
+                            aria-hidden="true"
+                          />
+                        )}
                       </button>
                     );
                   })}
@@ -206,6 +222,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     if (!item) return null;
                     const Icon = item.icon;
                     const active = tab === item.id;
+                    const tabDirty = form.dirtyTabs.has(item.id);
                     return (
                       <button
                         key={item.id}
@@ -222,7 +239,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             active ? 'text-[var(--accent-brand)]' : 'text-[var(--text-muted)]'
                           }`}
                         />
-                        <span className="truncate">{t(item.labelKey)}</span>
+                        <span className="truncate flex-1">{t(item.labelKey)}</span>
+                        {tabDirty && (
+                          <span
+                            className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
                       </button>
                     );
                   })}
@@ -231,8 +254,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </nav>
           </div>
 
-          {/* Right main content pane + matching h-12 header + sticky save footer */}
-          <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-[var(--bg-surface)]">
+          {/* Right main content pane + matching h-12 header + floating unsaved capsule */}
+          <div className="relative flex-1 min-w-0 min-h-0 flex flex-col bg-[var(--bg-surface)]">
             <div className="hidden sm:flex items-center justify-between h-12 px-7 border-b border-[var(--border-subtle)] flex-shrink-0">
               <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
                 {activeTabLabel}
@@ -247,39 +270,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </Dialog.Close>
             </div>
-              <div
-                role="region"
-                aria-label={activeTabLabel}
-                className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-7 py-5 text-[13px]"
-              >
-                <div className="max-w-3xl mx-auto">
-                  <ErrorBoundary key={tab} title={t('settings.tabErrorTitle', { tab: activeTabLabel })}>
-                    <div key={tab} className="animate-in fade-in">
-                      <SettingsTabContent
-                        form={form}
-                        activeBot={activeBot}
-                        templates={templates}
-                        onTemplatesChanged={onTemplatesChanged}
-                        onProvidersChanged={onProvidersChanged}
-                        onUseTemplate={onUseTemplate}
-                      />
-                    </div>
-                  </ErrorBoundary>
-                </div>
+            <div
+              role="region"
+              aria-label={activeTabLabel}
+              className={`flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-7 py-5 text-[13px] ${
+                showFooter ? 'pb-24' : ''
+              }`}
+            >
+              <div className="max-w-3xl mx-auto">
+                <ErrorBoundary key={tab} title={t('settings.tabErrorTitle', { tab: activeTabLabel })}>
+                  <div key={tab} className="animate-in fade-in">
+                    <SettingsTabContent
+                      form={form}
+                      activeBot={activeBot}
+                      templates={templates}
+                      onTemplatesChanged={onTemplatesChanged}
+                      onProvidersChanged={onProvidersChanged}
+                      onUseTemplate={onUseTemplate}
+                    />
+                  </div>
+                </ErrorBoundary>
               </div>
+            </div>
 
-              {(!TABS_WITHOUT_FOOTER.has(tab) || form.dirty) && (
-                <SettingsFooter
-                  retentionConfirm={form.retentionConfirm}
-                  error={form.error}
-                  saved={form.saved}
-                  saving={form.saving}
-                  disabled={form.saving || form.loading || Boolean(form.loadError)}
-                  dirty={form.dirty}
-                  transient={TABS_WITHOUT_FOOTER.has(tab)}
-                  onSave={(confirm) => void form.handleSave(confirm)}
-                />
-              )}
+            {showFooter && (
+              <SettingsFooter
+                retentionConfirm={form.retentionConfirm}
+                error={form.error}
+                saved={form.saved}
+                saving={form.saving}
+                disabled={form.saving || form.loading || Boolean(form.loadError)}
+                dirty={form.dirty}
+                dirtyCount={form.dirtyCount}
+                currentTabDirty={currentTabDirty}
+                otherDirtyTabLabels={otherDirtyTabLabels}
+                onSave={(confirm) => void form.handleSave(confirm)}
+                onReset={form.resetDrafts}
+              />
+            )}
           </div>
         </Dialog.Content>
       </Dialog.Portal>
