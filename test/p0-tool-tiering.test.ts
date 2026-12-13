@@ -13,7 +13,8 @@ process.env.HOME = home;
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { buildExtensions } = await import('../src/plugins/index.js');
+const { buildExtensions, clampToolSearchLimit, toolSearchTruncationHint } =
+  await import('../src/plugins/index.js');
 const { executeRemoteBash } = await import('../src/plugins/remote-tools.js');
 const { saveEnvironments } = await import('../src/domain/environments.js');
 const { Platform } = await import('../src/runtime/platform.js');
@@ -136,6 +137,79 @@ test('tool_search: includes web_search removal hint for web_search / 搜索网�
       `query="${query}" should trigger web_search hint`,
     );
   }
+});
+
+test('tool_search limit: clampToolSearchLimit 钳到 12，非法值回默认 8；截断提示只在顶满 12 时出现', () => {
+  assert.equal(clampToolSearchLimit(undefined), 8, '缺省回默认 8');
+  assert.equal(clampToolSearchLimit(null), 8);
+  assert.equal(clampToolSearchLimit('12'), 8, '非数字回默认 8');
+  assert.equal(clampToolSearchLimit(0), 8);
+  assert.equal(clampToolSearchLimit(-3), 8);
+  assert.equal(clampToolSearchLimit(1.5), 8, '非整数回默认 8');
+  assert.equal(clampToolSearchLimit(Number.NaN), 8);
+  assert.equal(clampToolSearchLimit(1), 1);
+  assert.equal(clampToolSearchLimit(8), 8);
+  assert.equal(clampToolSearchLimit(12), 12);
+  assert.equal(clampToolSearchLimit(200), 12, '大于 12 钳到 12');
+
+  const hint = toolSearchTruncationHint(12);
+  assert.ok(hint, '顶满 12 需要提示');
+  assert.match(hint, /已截断至 12 个/);
+  assert.match(hint, /更精确的关键词（换更准的词）再搜/);
+  assert.match(hint, /不要据此判断工具不存在/);
+  assert.equal(toolSearchTruncationHint(11), null, '11 个不提示');
+  assert.equal(toolSearchTruncationHint(8), null, '默认 8 个搜满不提示');
+  assert.equal(toolSearchTruncationHint(0), null);
+});
+
+test('tool_search limit: 一次最多载入 12 个延迟工具，顶满 12 才追加截断提示', async () => {
+  const toolSearch = getTool('tool-search', 'tool_search');
+  const fakeTool = (name: string, description: string) => ({ name, description }) as never;
+  const manyDeferred = Array.from({ length: 20 }, (_, i) => fakeTool(`alpha_tool_${i}`, `alpha helper tool ${i}`));
+  const fakeApi = {
+    agent: async () => ({ tools: [toolSearch], deferred: manyDeferred }),
+  } as never;
+  const loadedOf = (res: Awaited<ReturnType<typeof toolSearch.execute>>) =>
+    (res.details as { loaded?: string[] } | undefined)?.loaded ?? [];
+
+  const clamped = await toolSearch.execute({ query: 'alpha', limit: 200 }, fakeApi, BACKGROUND_CONTEXT);
+  assert.equal(loadedOf(clamped).length, 12, 'limit 200 只载入 12 个');
+  assert.equal(clamped.control?.addTools?.length, 12);
+  assert.match(textOf(clamped), /已截断至 12 个/);
+  assert.ok(textOf(clamped).endsWith(String(toolSearchTruncationHint(12))), '提示追加在输出末尾');
+
+  const defaulted = await toolSearch.execute({ query: 'alpha' }, fakeApi, BACKGROUND_CONTEXT);
+  assert.equal(loadedOf(defaulted).length, 8, '缺省仍是 8');
+  assert.equal(textOf(defaulted).includes('已截断至 12 个'), false, '默认 8 个搜满不提示截断');
+
+  for (const badLimit of [0, 1.5]) {
+    const res = await toolSearch.execute({ query: 'alpha', limit: badLimit }, fakeApi, BACKGROUND_CONTEXT);
+    assert.equal(loadedOf(res).length, 8, `limit ${badLimit} 回默认 8 而不是把上游报错抛给模型`);
+  }
+
+  const fewApi = {
+    agent: async () => ({ tools: [toolSearch], deferred: manyDeferred.slice(0, 3) }),
+  } as never;
+  const few = await toolSearch.execute({ query: 'alpha', limit: 200 }, fewApi, BACKGROUND_CONTEXT);
+  assert.equal(loadedOf(few).length, 3);
+  assert.equal(textOf(few).includes('已截断至 12 个'), false, '要了 200 但总共只有 3 个，没有截断就不提示');
+});
+
+test('tool_search limit: 本地已挂工具提示路径同样封顶 12', async () => {
+  const toolSearch = getTool('tool-search', 'tool_search');
+  const offered = [
+    toolSearch,
+    ...Array.from({ length: 20 }, (_, i) => ({ name: `alpha_resident_${i}`, description: `alpha resident tool ${i}` }) as never),
+  ];
+  const fakeApi = {
+    agent: async () => ({ tools: offered, deferred: [] }),
+  } as never;
+
+  const res = await toolSearch.execute({ query: 'alpha', limit: 200 }, fakeApi, BACKGROUND_CONTEXT);
+  const lines = textOf(res)
+    .split('\n')
+    .filter((line) => line.startsWith('- alpha_resident_'));
+  assert.equal(lines.length, 12, '本地 matchOfferedTools 路径也只返回 12 条');
 });
 
 test('remote_bash: heuristic validation rejects shell-like machine, empty machine, and empty command', async () => {
