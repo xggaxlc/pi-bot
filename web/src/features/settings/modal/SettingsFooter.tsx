@@ -89,7 +89,7 @@ export const SettingsFooter: React.FC<SettingsFooterProps> = ({
         role={error || retentionConfirm ? 'alert' : 'status'}
         className={`pointer-events-auto flex items-center justify-between gap-3 max-w-full sm:max-w-[560px] border bg-[color-mix(in_srgb,var(--bg-elevated)_94%,transparent)] backdrop-blur-md shadow-[var(--shadow-lg)] animate-in fade-in slide-in-from-bottom-2 duration-150 ${
           isExpandedCard
-            ? 'w-full sm:w-auto rounded-2xl px-3.5 py-2'
+            ? 'w-full sm:w-auto rounded-[var(--radius-lg)] px-3.5 py-2'
             : 'rounded-full pl-3.5 pr-1.5 py-1.5'
         } ${
           error
