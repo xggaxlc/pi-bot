@@ -6,10 +6,11 @@
  *      请求体：第一次 tools 里没有 `web_fetch`，第二次有。这条用例的断言消息就是「搜索前 / 搜索后」两份名单。
  *   2. **常驻的那一档不许被顺手延迟**：`stop_all_work` / `list_tasks` / `assign_task` … 仍在当轮 tools 里
  *      （评测「全部停掉」直接调 `stop_all_work`，不是先搜索）。
- *   3. **直接调用未提供的工具记 `unoffered`，不自动 `addTools`**：一次幻觉不许把工具永久挂上。
+ *   3. **直接调用未提供的工具记 `unoffered`，不自动 `addTools`**：一次幻觉不许把工具永久挂上；
+ *      结果在原句后追加一句英文「先 `tool_search` 再调」的说明（`afterTool`，原句保留）。
  *   4. **`tool-search` 插件 `alwaysOn`，且不出现在 `plugins.json` 的开关里**：关掉它等于把延迟工具藏死。
  *
- * 为什么用真 harness 而不是对 `control.addTools` 打桩：加载写的是会话的 `modelTools.add`，压缩后仍在（同一任务），但新话题会清；只在请求体上
+ * 为什么用真 harness 而不是对 `control.addTools` 打桩：加载写的是会话的 `modelTools.add`，压缩成功后在下一次请求前清掉压缩开始前载入的（同一任务），新话题在 reset 时清；压缩没落地（切不出/失败）不清；只在请求体上
  * 能看出「下一轮真的多了一个工具」，桩调用证明不了这件事（spec 的原话是「载入下一次 `agent().tools`」）。
  */
 import assert from 'node:assert/strict';
@@ -98,7 +99,7 @@ function textOf(content: unknown): string {
 function routeKey(messages: { role?: string; content?: unknown }[]): string {
   const first = messages.find((message) => message.role === 'user');
   const text = textOf(first?.content);
-  const marker = text.match(/LOAD-1|UNOFFERED-1|RESET-1|HANG-1/);
+  const marker = text.match(/COMPACTFAIL-1|COMPACTNONE-1|COMPACT-1|LOAD-1|UNOFFERED-1|RESET-1|HANG-1/);
   return marker ? marker[0] : 'background';
 }
 
@@ -120,6 +121,36 @@ const provider = http.createServer((req, res) => {
       .map((tool: any) => tool?.function?.name)
       .filter((name: unknown): name is string => typeof name === 'string');
     captured.push({ key, index, tools, messages: JSON.stringify(messages) });
+
+    // 摘要请求（压缩的 summarizer 调用）：系统提示是 summarizer，只答摘要文本、绝不调工具
+    // （否则会把 tool_search 误触发进摘要）。COMPACTFAIL-1 故意回空正文让摘要生成失败。
+    const isSummary = messages.some(
+      (message) => message?.role === 'system' && textOf(message.content).includes('summarization assistant'),
+    );
+    if (isSummary) {
+      if (key === 'COMPACTFAIL-1') {
+        sse(res);
+        chunk(res, { role: 'assistant', content: '' }, null);
+        chunk(res, {}, 'stop');
+        res.write('data: [DONE]\n\n');
+        res.end();
+        return;
+      }
+      answer(res, '## Goal\n测试摘要');
+      return;
+    }
+    // 压缩三组用例的载入/重搜：认最后一条 user 消息的开头（转录里引用了旧文本不算数）。
+    const lastUserText = textOf([...messages].reverse().find((message) => message?.role === 'user')?.content);
+    if (
+      messages.at(-1)?.role === 'user' &&
+      (lastUserText.startsWith('COMPACT-1 加载阶段') ||
+        lastUserText.startsWith('COMPACT-1 重新搜索') ||
+        lastUserText.startsWith('COMPACTFAIL-1 加载阶段') ||
+        lastUserText.startsWith('COMPACTNONE-1 加载阶段'))
+    ) {
+      toolCall(res, { name: 'tool_search', args: { query: 'fetch a web page url' } });
+      return;
+    }
 
     if (key === 'LOAD-1' && index === 1) {
       // 模型按提示词那句「列表里没有的先 tool_search」先搜索，而不是直接编一个 web_fetch。
@@ -352,6 +383,103 @@ test('正跑着开新话题：挂起期间 resetThread 先停掉这一轮，tool
   assert.ok(afterReset.tools.includes('bash'), `bash 常驻，新话题后仍在（当轮 tools：${afterReset.tools.join(', ')}）`);
 });
 
+// ---------------------------------------------------------------- 1d. 压缩成功后清掉压缩前载入的
+
+/** 长文本填充：把转录量推过 `keepRecentTokens`，太短时 `selectCut` 切不出摘要（`compact()` 直接完成、不写条目）。 */
+const BULK = 'lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor '.repeat(80);
+
+/** 真实手动压缩：`Conversation.compact()` 等摘要任务终结（成功写条目 / 失败都没有下一次请求同步的信号，只能等它收尾）。 */
+async function compactNow(botId: string): Promise<void> {
+  const conversation = await platform.ensureDmThread(botId);
+  const handle = await platform.harnessInstance.conversation(conversation.id, ctx);
+  assert.ok(handle, '会话应该在');
+  const taskId = await handle!.compact(undefined, ctx);
+  await platform.harnessInstance.waitForTask(taskId, ctx);
+}
+
+test('压缩成功后清掉压缩前载入的延迟工具：下一次请求没有 web_fetch，重新 tool_search 又回来', async () => {
+  const { loadCompactionSettings, saveCompactionSettings } = await import('../src/domain/compaction.js');
+  const original = loadCompactionSettings();
+  // keepRecentTokens 压到下限 1000（再小会被钳回去）才切得出摘要；下面用填充消息把转录推过这条线。
+  saveCompactionSettings({ ...original, enabled: true, keepRecentTokens: 1000, backgroundTokens: 0 });
+  try {
+    const bot = platform.store.createBot({ name: 'Deferred-Compact', model: fakeModel });
+    await runOnce(bot.id, 'COMPACT-1 加载阶段 查个网页，读一下 example.com 的说明');
+    await waitFor('COMPACT-1 载入后的请求到位', () => requestsOf('COMPACT-1').length >= 2);
+    assert.ok(requestsOf('COMPACT-1')[1]!.tools.includes('web_fetch'), '前提：压缩前 web_fetch 已载入');
+    await runOnce(bot.id, `COMPACT-1 填充一 ${BULK}`);
+    await runOnce(bot.id, `COMPACT-1 填充二 ${BULK}`);
+
+    await compactNow(bot.id);
+
+    await runOnce(bot.id, 'COMPACT-1 压缩后检查 再说一句');
+    // 压缩后第一条 user 消息变成摘要本身，routeKey 按第一条 user 认标记会落到 background，
+    // 所以这两段按消息文本本身在全部捕获里找（文本是本用例独有的）。
+    await waitFor('压缩后检查的请求到位', () => captured.some((r) => r.messages.includes('压缩后检查')));
+    const afterCompact = captured.findLast((r) => r.messages.includes('压缩后检查'));
+    assert.ok(afterCompact, '应有一条压缩后检查的请求');
+    assert.equal(
+      afterCompact.tools.includes('web_fetch'),
+      false,
+      `压缩成功后的下一次请求不该带压缩前载入的 web_fetch（当轮 tools：${afterCompact.tools.join(', ')}）`,
+    );
+    assert.ok(afterCompact.tools.includes('tool_search'), `tool_search 常驻，压缩后仍在（当轮 tools：${afterCompact.tools.join(', ')}）`);
+    assert.ok(afterCompact.tools.includes('bash'), `bash 常驻，压缩后仍在（当轮 tools：${afterCompact.tools.join(', ')}）`);
+
+    await runOnce(bot.id, 'COMPACT-1 重新搜索 查个网页');
+    await waitFor('重新搜索的两条请求到位', () => captured.filter((r) => r.messages.includes('重新搜索')).length >= 2);
+    const research = captured.filter((r) => r.messages.includes('重新搜索'));
+    assert.equal(research[0]!.tools.includes('web_fetch'), false, '重新搜索前这一轮还没有 web_fetch');
+    assert.ok(
+      research.at(-1)!.tools.includes('web_fetch'),
+      `tool_search 之后 web_fetch 回来（当轮 tools：${research.at(-1)!.tools.join(', ')}）`,
+    );
+  } finally {
+    saveCompactionSettings(original);
+  }
+});
+
+// ---------------------------------------------------------------- 1e. 压缩没落地：不清
+
+test('压缩没落地（切不出摘要 / 摘要生成失败）：已载入的工具都还在', async () => {
+  const { loadCompactionSettings, saveCompactionSettings } = await import('../src/domain/compaction.js');
+  const original = loadCompactionSettings();
+  try {
+    // (a) 切不出摘要：keepRecentTokens 拉满 → selectCut 无解，压缩任务直接完成、不写摘要条目。
+    saveCompactionSettings({ ...original, enabled: true, keepRecentTokens: 500_000, backgroundTokens: 0 });
+    const noneBot = platform.store.createBot({ name: 'Deferred-CompactNone', model: fakeModel });
+    await runOnce(noneBot.id, 'COMPACTNONE-1 加载阶段 查个网页');
+    await waitFor('COMPACTNONE-1 载入到位', () => requestsOf('COMPACTNONE-1').length >= 2);
+    await compactNow(noneBot.id);
+    await runOnce(noneBot.id, 'COMPACTNONE-1 检查还在 再说一句');
+    await waitFor('COMPACTNONE-1 检查请求到位', () => requestsOf('COMPACTNONE-1').some((r) => r.messages.includes('检查还在')));
+    const noneAfter = requestsOf('COMPACTNONE-1').findLast((r) => r.messages.includes('检查还在'));
+    assert.ok(noneAfter, '应有一条检查请求');
+    assert.ok(
+      noneAfter.tools.includes('web_fetch'),
+      `没落地的压缩不该清名单（当轮 tools：${noneAfter.tools.join(', ')}）`,
+    );
+
+    // (b) 摘要生成失败：provider 对摘要请求回空正文 → 任务失败、不写条目。
+    saveCompactionSettings({ ...original, enabled: true, keepRecentTokens: 1000, backgroundTokens: 0 });
+    const failBot = platform.store.createBot({ name: 'Deferred-CompactFail', model: fakeModel });
+    await runOnce(failBot.id, 'COMPACTFAIL-1 加载阶段 查个网页');
+    await waitFor('COMPACTFAIL-1 载入到位', () => requestsOf('COMPACTFAIL-1').length >= 2);
+    await runOnce(failBot.id, `COMPACTFAIL-1 填充 ${BULK}`);
+    await compactNow(failBot.id);
+    await runOnce(failBot.id, 'COMPACTFAIL-1 检查还在 再说一句');
+    await waitFor('COMPACTFAIL-1 检查请求到位', () => requestsOf('COMPACTFAIL-1').some((r) => r.messages.includes('检查还在')));
+    const failAfter = requestsOf('COMPACTFAIL-1').findLast((r) => r.messages.includes('检查还在'));
+    assert.ok(failAfter, '应有一条检查请求');
+    assert.ok(
+      failAfter.tools.includes('web_fetch'),
+      `摘要失败不该清名单（当轮 tools：${failAfter.tools.join(', ')}）`,
+    );
+  } finally {
+    saveCompactionSettings(original);
+  }
+});
+
 // ---------------------------------------------------------------- 2. unoffered
 
 test('直接调用未提供的工具：记 unoffered、报 not available、不自动挂上', async () => {
@@ -365,6 +493,13 @@ test('直接调用未提供的工具：记 unoffered、报 not available、不�
 
   // 模型看到的是一个明确的「没有这个工具」，不是成功、也不是静默空结果。
   assert.match(after_.messages, /Tool web_fetch is not available/, 'unoffered 的调用要以 tool_unavailable 回给模型');
+  // 原句之后还要有一句英文下一步：没挂载不等于被删，用 tool_search 载入；搜不到才是不存在。整段不混中文。
+  const hint = "Not in this turn's tool list. If it is deferred or MCP, call tool_search and retry next turn. If search finds nothing, it does not exist.";
+  assert.ok(after_.messages.includes(hint), 'tool_unavailable 结果里要带英文的 tool_search 再载入说明');
+  const hintAt = after_.messages.indexOf(hint);
+  const harnessEnd = after_.messages.indexOf('</harness>', hintAt);
+  assert.ok(hintAt >= 0 && harnessEnd > hintAt, '说明应与原句在同一条工具结果里');
+  assert.equal(/[\u4e00-\u9fff]/.test(after_.messages.slice(hintAt, harnessEnd)), false, '这段工具结果不要混中文');
   // 关键：**不因为被调过一次就挂上**（一次幻觉会把工具永久留在 `modelTools.add` 里）。
   assert.equal(after_.tools.includes('web_fetch'), false, `不许自动 addTools（当轮 tools：${after_.tools.join(', ')}）`);
   assert.equal(after_.tools.length, before.tools.length, '工具名单一个都没变');

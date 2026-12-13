@@ -90,6 +90,7 @@ export interface ThreadServiceInternal {
   markArchived(conversationId: string, archived: boolean): Promise<void>;
   hideLegacyTaskThreads(): Promise<{ hidden: number }>;
   refreshMemory(conversationId: string): Promise<void>;
+  clearLoadedDeferredTools(conversationId: string, names: readonly string[]): Promise<void>;
   freezeSkillIndex(tx: Tx, conversationId: ConversationId, botId: string): Promise<void>;
   setThreadAgentOverrides(
     conversationId: string,

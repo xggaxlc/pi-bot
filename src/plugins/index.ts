@@ -1,4 +1,12 @@
-import type { Extension, ToolRegistration } from '@earendil-works/pi-durable';
+import {
+  AgentDoc,
+  CompactionTask,
+  GenerationTask,
+  ToolTask,
+  hook,
+  type Extension,
+  type ToolRegistration,
+} from '@earendil-works/pi-durable';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search';
 import { createFitImagesExtension } from '@earendil-works/pi-durable/images/fit';
@@ -28,6 +36,13 @@ import { createFollowUpPlugin } from './followup.js';
 import { createBackgroundJobsPlugin } from './background-jobs.js';
 import { createExtensionsMgmtPlugin } from './extensions-mgmt.js';
 import { renderPrompt } from '../prompts/render.js';
+import { conversationKey } from '../domain/conversation-id.js';
+import {
+  completePendingToolClear,
+  loadedDeferredNames,
+  peekPendingToolClear,
+  recordCompactionToolSnapshot,
+} from '../runtime/deferred-tool-clear.js';
 
 /**
  * Order is significant three times over:
@@ -80,6 +95,14 @@ export const TOOL_SEARCH_DEFAULT_LIMIT = 8;
 export const TOOL_SEARCH_MAX_LIMIT = 12;
 export const TOOL_SEARCH_TRUNCATED_HINT =
   '提示：结果已截断至 12 个工具；没找到需要的工具时，请用更精确的关键词（换更准的词）再搜，不要据此判断工具不存在。';
+
+/**
+ * 工具没挂在这一轮工具表里时的英文下一步说明（`tool_unavailable` 的 `afterTool` 追加）。
+ * 原句 `Tool <name> is not available` 由 harness 写在 diagnostics 里、原样保留；这句只补「没载入
+ * 也可能没被删、先 `tool_search`」两个分支，整段不混中文（诊断块本身就是英文）。
+ */
+export const TOOL_UNAVAILABLE_HINT =
+  "Not in this turn's tool list. If it is deferred or MCP, call tool_search and retry next turn. If search finds nothing, it does not exist.";
 
 /**
  * 一次 `tool_search` 最多载入 12 个延迟工具：模型要得多也不会把上百个 MCP 工具挂进整个话题。
@@ -150,6 +173,79 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   const search = createToolSearchExtension();
   add({
     ...search,
+    // 压缩后清延迟工具的三步钩子 + `tool_unavailable` 的英文下一步说明，状态见 deferred-tool-clear。
+    // 这里的 `beforeCompact` 只记快照、绝不清文档：拒绝/失败不误清。清的动作落在下一次请求前的
+    // `beforeRequest`：先用一条 `toolsRemoved` 系统消息把这一轮的工具表摘干净（prepare 已按旧
+    // 名单规划、改文档来不及），再提交文档删除已载入名单里对应的名字。
+    hooks: [
+      ...(search.hooks ?? []),
+      hook(CompactionTask, {
+        beforeCompact: async (compaction, api, context) => {
+          try {
+            const doc = await api.snapshot(AgentDoc, api.conversationId, context);
+            recordCompactionToolSnapshot(
+              conversationKey(api.conversationId),
+              compaction.firstKept,
+              loadedDeferredNames(doc?.modelTools),
+            );
+          } catch {
+            // 快照读不到就跳过：落地后观察器对不上快照，会在 `beforeRequest` 按当前文档名单全清。
+          }
+          return undefined;
+        },
+      }),
+      hook(GenerationTask, {
+        beforeRequest: async ({ messages }, api, context) => {
+          const key = conversationKey(api.conversationId);
+          const pending = peekPendingToolClear(key);
+          if (pending === undefined) return undefined;
+          let names: readonly string[] = pending ?? [];
+          if (pending === null) {
+            try {
+              const doc = await api.snapshot(AgentDoc, api.conversationId, context);
+              names = loadedDeferredNames(doc?.modelTools);
+            } catch {
+              return undefined;
+            }
+          }
+          if (names.length === 0) {
+            completePendingToolClear(key);
+            return undefined;
+          }
+          const next = [
+            ...messages,
+            {
+              role: 'system' as const,
+              content: '',
+              toolsRemoved: names.map((name) => ({ name })),
+              timestamp: api.now(),
+            },
+          ];
+          try {
+            await services.clearLoadedDeferredTools?.(key, names);
+            completePendingToolClear(key);
+          } catch {
+            // 文档没清成：待清留着下一轮请求再试；这一轮的工具表已由 `toolsRemoved` 摘干净。
+          }
+          return { messages: next };
+        },
+      }),
+      hook(ToolTask, {
+        afterTool: async (call, result) => {
+          const unavailable = result.diagnostics?.some(
+            (diagnostic) =>
+              diagnostic.code === 'tool_unavailable' ||
+              diagnostic.message === `Tool ${call.name} is not available`,
+          );
+          if (!unavailable) return result;
+          const output = result.output ?? [];
+          if (output.some((item) => item.type === 'text' && item.text.includes(TOOL_UNAVAILABLE_HINT))) {
+            return result;
+          }
+          return { ...result, output: [...output, { type: 'text' as const, text: TOOL_UNAVAILABLE_HINT }] };
+        },
+      }),
+    ],
     tools: (search.tools ?? []).map((tool) => ({
       ...tool,
       description: renderPrompt('tools/tool_search'),

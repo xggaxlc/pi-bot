@@ -5,6 +5,7 @@ import type { TodosDoc } from '../../domain/docs.js';
 import { isUnknownConversation } from '../delete-cascade.js';
 import { conversationIdOf, conversationKey, entryIdOf } from '../../domain/conversation-id.js';
 import { countsAsUnread, lastEntryUsage, parkedOnSleepingTool, promptTokensOf } from '../live-view.js';
+import { noteCompactionPlaced } from '../deferred-tool-clear.js';
 import { log, ctx } from './shared.js';
 import type { ConversationServiceInternal } from './internal.js';
 
@@ -95,6 +96,12 @@ export function startCommitObserver(this: ConversationServiceInternal): void {
             if (change.type === 'entry') {
               const record = change.value;
               const cid = conversationKey(record.conversationId);
+              // 压缩摘要落地：把压缩开始前记的快照转成「待清」（只写内存表、不碰文档），
+              // 真清在下一次请求发出前的 beforeRequest（tool-search 扩展）。摘要没落地
+              // （拒绝/失败/无可压缩）时条目根本不存在，这里就不会触发。
+              if (record.kind === 'pi.compaction' && typeof record.head === 'number') {
+                noteCompactionPlaced(cid, record.head);
+              }
               this.indexEntry(cid, record);
               const tokens = promptTokensOf(lastEntryUsage([record]));
               if (tokens > 0) {
