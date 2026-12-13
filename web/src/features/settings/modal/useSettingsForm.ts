@@ -20,6 +20,7 @@ import {
   decideSettingSave,
   planSettingFailure,
   settingValuesEqual,
+  settleSaveQueueThenReload,
   type SettingStoredValue,
 } from './settingsSaveQueue';
 import { PINNED_CONTEXT_KEYS, type TabId } from './tabs';
@@ -536,7 +537,14 @@ export function useSettingsForm({
           setCodemodeScope(updatedPlugins?.codemode?.scope ?? 'off');
         }
       }
-      if (Object.keys(values).length > 0 || Object.keys(modelPatch).length > 0) await load();
+      if (Object.keys(values).length > 0 || Object.keys(modelPatch).length > 0) {
+        // 重新加载前先等即时保存队列清空，避免 `load()` 用早于在途请求的服务端快照把界面刷回旧值
+        // （#875：切模型 B 在途、手动保存限制先落盘，load 读到的模型仍是旧值 A）。
+        await settleSaveQueueThenReload(
+          () => saveChainRef.current,
+          load,
+        );
+      }
       setSaved(true);
       clearSavedTimer();
       savedTimerRef.current = window.setTimeout(() => {
