@@ -18,6 +18,7 @@ import { usePresence } from '../../lib/usePresence';
 import type {
   McpOAuthClientRegistration,
   McpOAuthConfig,
+  McpServerProtocol,
   McpServerStatus,
 } from '../../types';
 import { SegmentedControl } from '../../ui/SegmentedControl';
@@ -73,6 +74,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
   const [url, setUrl] = useState(initialFields.url);
   const [headersStr, setHeadersStr] = useState(initialFields.headersStr);
   const [callTimeoutMs, setCallTimeoutMs] = useState(initialFields.callTimeoutMs ?? '');
+  const [protocol, setProtocol] = useState<McpServerProtocol>(initialFields.protocol ?? 'auto');
 
   // OAuth Fields (HTTP / SSE)
   const initialHasMaskedSecret = server?.oauth?.clientSecret === MCP_MASKED_SECRET;
@@ -147,6 +149,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
       url,
       headersStr,
       callTimeoutMs,
+      protocol,
       oauthEnabled,
       oauthClientId,
       oauthClientSecret,
@@ -174,6 +177,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
       setUrl(next.url);
       setHeadersStr(next.headersStr);
       setCallTimeoutMs(next.callTimeoutMs ?? '');
+      setProtocol(next.protocol ?? 'auto');
       applyOAuthFields(server?.oauth);
       setRawJson(server ? buildInitialMcpJson(server) : '');
       setMode('form');
@@ -207,6 +211,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
       setName(result.targetKey);
     }
     setCallTimeoutMs(result.callTimeoutMs !== undefined ? String(result.callTimeoutMs) : '');
+    setProtocol(result.protocol ?? 'auto');
     if (result.type === 'stdio') {
       setType('stdio');
       setCommand(result.command);
@@ -558,6 +563,26 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                     />
                   </>
                 )}
+
+                {/* MCP Protocol */}
+                <div className="space-y-1">
+                  <label htmlFor="mcp-protocol" className="block font-medium text-[var(--text-secondary)]">
+                    {t('mcp.edit.protocolLabel')}
+                  </label>
+                  <select
+                    id="mcp-protocol"
+                    name="mcp-protocol"
+                    value={protocol}
+                    onChange={(e) => setProtocol(e.target.value as McpServerProtocol)}
+                    className="w-full h-8 px-2 text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)] transition-colors"
+                  >
+                    <option value="auto">{t('mcp.edit.protocolAuto')}</option>
+                    <option value="2026-07-28">{t('mcp.edit.protocolStateless')}</option>
+                  </select>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    {t('mcp.edit.protocolHint')}
+                  </p>
+                </div>
 
                 {/* Call Timeout */}
                 <div className="space-y-1">

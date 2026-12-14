@@ -12,6 +12,7 @@ import {
   formatMcpErrorMessage,
   loadMcpConfig,
   normalizeMcpCallTimeoutMs,
+  normalizeMcpProtocol,
   sanitizeMcpToolName,
   saveMcpConfig,
 } from '../../domain/mcp-config.js';
@@ -190,6 +191,8 @@ export function listMcpServersStatus(customPath?: string): McpServerStatus[] {
       typeof serverConfig.callTimeoutMs === 'number' && Number.isFinite(serverConfig.callTimeoutMs)
         ? serverConfig.callTimeoutMs
         : undefined;
+    const protocol =
+      serverConfig.protocol === '2026-07-28' ? ('2026-07-28' as const) : undefined;
 
     result.push({
       name,
@@ -204,6 +207,7 @@ export function listMcpServersStatus(customPath?: string): McpServerStatus[] {
       ...(sse?.oauth ? { oauth: sse.oauth } : {}),
       ...(rawSse ? { oauthStatus: buildOAuthStatusForServer(name, rawSse) } : {}),
       ...(callTimeoutMs !== undefined ? { callTimeoutMs } : {}),
+      ...(protocol !== undefined ? { protocol } : {}),
       connected,
       error: enabled ? globalMcpManager.getServerError(name) : undefined,
       tools: enabled ? globalMcpManager.getServerTools(name) : [],
@@ -299,6 +303,12 @@ async function applyUpsertMcpServer(
   } else {
     delete effectiveConfig.callTimeoutMs;
   }
+  const normalizedProtocol = normalizeMcpProtocol(effectiveConfig.protocol);
+  if (normalizedProtocol === '2026-07-28') {
+    effectiveConfig.protocol = normalizedProtocol;
+  } else {
+    delete effectiveConfig.protocol;
+  }
   if (effectiveConfig.enabled === undefined && existingConfig?.enabled === false) {
     effectiveConfig.enabled = false;
   } else if (effectiveConfig.enabled === true) {
@@ -337,6 +347,7 @@ async function applyUpsertMcpServer(
     ...(effectiveConfig.callTimeoutMs !== undefined
       ? { callTimeoutMs: effectiveConfig.callTimeoutMs }
       : {}),
+    ...(effectiveConfig.protocol === '2026-07-28' ? { protocol: '2026-07-28' as const } : {}),
     connected: false,
     tools: [],
   };
