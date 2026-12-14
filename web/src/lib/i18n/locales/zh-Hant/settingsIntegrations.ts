@@ -482,4 +482,13 @@ export const zhHantSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'mcp.form.errNoServer': '未辨識到有效的 MCP 服務設定物件',
   'mcp.form.errNoCmdOrUrl': 'JSON 中未包含有效的 command 或 url 欄位',
   'mcp.form.errInvalidJson': 'JSON 格式有誤，請檢查括號與引號',
+  'mcp.elicitation.title': 'MCP 操作確認',
+  'mcp.elicitation.server': '服務：{name}',
+  'mcp.elicitation.queue': '{current} / {total}',
+  'mcp.elicitation.allow': '允許',
+  'mcp.elicitation.decline': '拒絕',
+  'mcp.elicitation.submitting': '提交中...',
+  'mcp.elicitation.required': '必填',
+  'mcp.elicitation.selectPlaceholder': '請選擇...',
+  'mcp.elicitation.validationError': '請填寫所有必填項並確保格式有效。',
 };

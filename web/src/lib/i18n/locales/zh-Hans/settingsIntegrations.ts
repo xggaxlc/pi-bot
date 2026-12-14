@@ -482,4 +482,13 @@ export const zhHansSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'mcp.form.errNoServer': '未识别到有效的 MCP 服务配置对象',
   'mcp.form.errNoCmdOrUrl': 'JSON 中未包含有效的 command 或 url 字段',
   'mcp.form.errInvalidJson': 'JSON 格式有误，请检查括号与引号',
+  'mcp.elicitation.title': 'MCP 操作确认',
+  'mcp.elicitation.server': '服务：{name}',
+  'mcp.elicitation.queue': '{current} / {total}',
+  'mcp.elicitation.allow': '允许',
+  'mcp.elicitation.decline': '拒绝',
+  'mcp.elicitation.submitting': '提交中...',
+  'mcp.elicitation.required': '必填',
+  'mcp.elicitation.selectPlaceholder': '请选择...',
+  'mcp.elicitation.validationError': '请填写所有必填项并确保格式有效。',
 };

@@ -20,6 +20,7 @@ import {
   testMcpServer,
   upsertMcpServer,
 } from '../runtime/mcp-manager.js';
+import { globalMcpElicitationManager } from '../runtime/mcp-elicitation.js';
 import { McpOAuthHttpError, globalMcpOAuthFlow } from '../runtime/mcp-oauth.js';
 import type { Platform } from '../runtime/platform.js';
 import { parseJsonBody } from './http.js';
@@ -80,7 +81,16 @@ function decodeParam(raw: string | undefined): string | undefined {
   }
 }
 
-export function registerMcp(app: Hono, _platform: Platform): void {
+const mcpElicitationDecisionSchema = obj(
+  {
+    action: union([lit('accept'), lit('decline'), lit('cancel')]),
+    content: opt(map(union([str(), bool(), num()]))),
+  },
+  { open: true },
+);
+
+export function registerMcp(app: Hono, platform: Platform): void {
+  globalMcpElicitationManager.setEventBus(platform.events);
   app.get('/api/mcp', (c) => {
     return c.json(listMcpServersStatus());
   });
@@ -277,5 +287,21 @@ export function registerMcp(app: Hono, _platform: Platform): void {
     } catch (error) {
       return c.json({ ok: false, error: error instanceof Error ? error.message : String(error) }, 500);
     }
+  });
+
+  app.get('/api/mcp/elicitations', (c) => {
+    return c.json(globalMcpElicitationManager.listPending());
+  });
+
+  app.post('/api/mcp/elicitations/:id/decide', async (c) => {
+    const id = decodeParam(c.req.param('id'));
+    if (!id) return c.json({ error: 'Elicitation ID is required' }, 400);
+
+    const parsed = await parseJsonBody(c, mcpElicitationDecisionSchema);
+    const result = globalMcpElicitationManager.decide(id, parsed);
+    if (!result.ok) {
+      return c.json({ error: result.error }, 404);
+    }
+    return c.json({ ok: true, id, action: result.action });
   });
 }
