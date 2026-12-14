@@ -513,7 +513,7 @@ async function withMountedElicitationModal(
   }
 }
 
-test('McpElicitationModal accepts numeric enum options', async () => {
+test('McpElicitationModal accepts numeric enum options via radio button group', async () => {
   await withMountedElicitationModal(
     {
       id: 'elicit-num-enum',
@@ -529,11 +529,20 @@ test('McpElicitationModal accepts numeric enum options', async () => {
         required: ['level'],
       },
     },
-    async ({ root, calls, clickAllow }) => {
-      const select = root.findByType('select');
+    async ({ root, calls, clickAllow, textOf }) => {
+      const group = root.find((node: any) => node.props?.role === 'radiogroup');
+      assert.ok(group, 'radiogroup should exist for numeric enum');
+      const radios = root.findAll((node: any) => node.type === 'button' && node.props?.role === 'radio');
+      assert.deepEqual(radios.map(textOf), ['1', '2']);
+      assert.deepEqual(radios.map((r: any) => r.props['aria-checked']), [false, false]);
+
       await renderer.act(async () => {
-        select.props.onChange({ target: { value: '2' } });
+        radios[1].props.onClick();
       });
+      const updatedRadios = root.findAll((node: any) => node.type === 'button' && node.props?.role === 'radio');
+      assert.deepEqual(updatedRadios.map((r: any) => r.props['aria-checked']), [false, true]);
+      assert.ok(String(updatedRadios[1].props.className).includes('border-[var(--accent-brand)]'));
+
       await clickAllow();
       assert.equal(calls.length, 1);
       assert.deepEqual(calls[0].body, { action: 'accept', content: { level: 2 } });
@@ -541,32 +550,45 @@ test('McpElicitationModal accepts numeric enum options', async () => {
   );
 });
 
-test('McpElicitationModal accepts boolean enum options', async () => {
-  await withMountedElicitationModal(
-    {
-      id: 'elicit-bool-enum',
-      serverName: 'srv',
-      message: 'Pick a boolean',
-      createdAt: Date.now(),
-      expiresAt: Date.now() + 60_000,
-      requestedSchema: {
-        type: 'object',
-        properties: {
-          enabled: { type: 'boolean', title: 'Enabled', enum: [true, false] },
+test('McpElicitationModal accepts boolean enum options via radio button group', async () => {
+  for (const targetBool of [false, true] as const) {
+    await withMountedElicitationModal(
+      {
+        id: `elicit-bool-enum-${String(targetBool)}`,
+        serverName: 'srv',
+        message: 'Pick a boolean',
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+        requestedSchema: {
+          type: 'object',
+          properties: {
+            enabled: { type: 'boolean', title: 'Enabled', enum: [true, false] },
+          },
+          required: ['enabled'],
         },
-        required: ['enabled'],
       },
-    },
-    async ({ root, calls, clickAllow }) => {
-      const checkbox = root.findByType('input');
-      await renderer.act(async () => {
-        checkbox.props.onChange({ target: { checked: true } });
-      });
-      await clickAllow();
-      assert.equal(calls.length, 1);
-      assert.deepEqual(calls[0].body, { action: 'accept', content: { enabled: true } });
-    },
-  );
+      async ({ root, calls, clickAllow, textOf }) => {
+        const radios = root.findAll((node: any) => node.type === 'button' && node.props?.role === 'radio');
+        assert.deepEqual(radios.map(textOf), ['true', 'false']);
+        assert.deepEqual(radios.map((r: any) => r.props['aria-checked']), [false, false]);
+
+        const targetBtn = radios.find((r: any) => textOf(r) === String(targetBool));
+        assert.ok(targetBtn);
+        await renderer.act(async () => {
+          targetBtn.props.onClick();
+        });
+        const updatedRadios = root.findAll((node: any) => node.type === 'button' && node.props?.role === 'radio');
+        assert.equal(
+          updatedRadios.find((r: any) => textOf(r) === String(targetBool))?.props['aria-checked'],
+          true,
+        );
+
+        await clickAllow();
+        assert.equal(calls.length, 1);
+        assert.deepEqual(calls[0].body, { action: 'accept', content: { enabled: targetBool } });
+      },
+    );
+  }
 });
 
 test('McpElicitationModal omits untouched optional boolean without default, preserves default, sends touched, and requires required boolean', async () => {
@@ -652,7 +674,7 @@ test('McpElicitationModal omits untouched optional boolean without default, pres
   );
 });
 
-test('McpElicitationModal renders DialogShell layout, Select, 3 footer buttons, inline bold markdown, and zero legacy broken classes', async () => {
+test('McpElicitationModal renders DialogShell layout, enum option button group, 3 footer buttons, inline bold markdown, and zero legacy broken classes', async () => {
   setMcpElicitations([
     {
       id: 'elicit-ssr-1',
@@ -666,6 +688,7 @@ test('McpElicitationModal renders DialogShell layout, Select, 3 footer buttons, 
           mode: {
             type: 'string',
             title: 'Deletion mode',
+            description: 'Choose how the target file should be removed.',
             enum: ['trash', 'purge'],
             enumNames: ['Move to Trash', 'Permanent Delete'],
           },
@@ -702,7 +725,13 @@ test('McpElicitationModal renders DialogShell layout, Select, 3 footer buttons, 
     assert.ok(html.includes('p-3'), 'message card p-3');
     assert.ok(html.includes('space-y-3'), 'fields space-y-3');
     assert.ok(html.includes('h-9'), 'h-9 control height');
-    assert.ok(html.includes('<select') && html.includes('lucide-chevron-down'), 'should use ui/Select with ChevronDown');
+    assert.equal(html.includes('<select'), false, 'enum must not render <select>');
+    assert.ok(html.includes('role="radiogroup"'), 'enum field must use role="radiogroup"');
+    assert.ok(html.includes('role="radio"'), 'enum options must use role="radio"');
+    assert.ok(html.includes('aria-checked="false"'), 'enum options must default to unselected');
+    assert.ok(html.includes('Deletion mode'), 'field title preserved');
+    assert.ok(html.includes('Choose how the target file should be removed.'), 'field description preserved');
+    assert.ok(html.includes('Move to Trash') && html.includes('Permanent Delete'), 'enum option labels rendered directly');
     assert.ok(html.includes('取消') || html.includes('Cancel'), 'cancel button');
     assert.ok(html.includes('拒绝') || html.includes('Decline'), 'decline button');
     assert.ok(html.includes('允许') || html.includes('Allow'), 'allow button');
@@ -715,7 +744,60 @@ test('McpElicitationModal renders DialogShell layout, Select, 3 footer buttons, 
   }
 });
 
-test('McpElicitationModal keeps Allow clickable when required enum is unselected, shows prompt on click, and handles 3 footer buttons + DialogShell cancel', async () => {
+test('McpElicitationModal SSR renders numeric enum radio buttons and wraps >6 / long-text options without truncation', async () => {
+  const longLabel = 'Allow temporary read-only access for workspace inspection without modifying any files';
+  setMcpElicitations([
+    {
+      id: 'elicit-ssr-num-and-wrap',
+      serverName: 'drive',
+      message: 'Configure options',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          retries: {
+            type: 'number',
+            title: 'Retry count',
+            description: 'Number of attempts',
+            enum: [1, 3, 5],
+          },
+          scope: {
+            type: 'string',
+            title: 'Access scope',
+            enum: ['r', 'w', 'l', 's', 'sh', 'ex', 'au', 'long'],
+            enumNames: ['Read', 'Write', 'List', 'Search', 'Share', 'Export', 'Audit', longLabel],
+          },
+        },
+        required: ['retries', 'scope'],
+      },
+    },
+  ]);
+
+  try {
+    const html = await renderUi(h(McpElicitationModal));
+    const radioMatches = html.match(/role="radio"/g) ?? [];
+    assert.equal(radioMatches.length, 11, 'expected 3 numeric + 8 scope radio buttons');
+    assert.ok(html.includes('Retry count') && html.includes('Number of attempts'));
+    for (const numText of ['>1</button>', '>3</button>', '>5</button>']) {
+      assert.ok(html.includes(numText), `numeric option missing: ${numText}`);
+    }
+    assert.ok(html.includes('flex-wrap'), 'option button group must wrap when >6 options');
+    for (const label of ['Read', 'Write', 'List', 'Search', 'Share', 'Export', 'Audit', longLabel]) {
+      assert.ok(html.includes(label), `option label missing in SSR: ${label}`);
+    }
+    const radioButtonHtmls = html.match(/<button[^>]*role="radio"[^>]*>/g) ?? [];
+    assert.equal(radioButtonHtmls.length, 11);
+    for (const tag of radioButtonHtmls) {
+      assert.ok(tag.includes('whitespace-normal') && tag.includes('break-words'), `radio button must allow wrapping: ${tag}`);
+      assert.equal(tag.includes('truncate') || tag.includes('text-ellipsis') || tag.includes('whitespace-nowrap'), false, `radio button must not truncate text: ${tag}`);
+    }
+  } finally {
+    setMcpElicitations([]);
+  }
+});
+
+test('McpElicitationModal keeps Allow clickable when required enum is unselected, shows prompt on click, supports keyboard navigation, and handles 3 footer buttons + DialogShell cancel', async () => {
   await withMountedElicitationModal(
     {
       id: 'elicit-enum-prompt',
@@ -743,16 +825,38 @@ test('McpElicitationModal keeps Allow clickable when required enum is unselected
       assert.ok(allowBtn && declineBtn && cancelBtn, 'all 3 footer buttons should exist');
       assert.equal(Boolean(allowBtn.props.disabled), false, 'Allow must remain clickable when enum is unselected');
 
+      const radiogroup = root.find((node: any) => node.props?.role === 'radiogroup');
+      assert.ok(radiogroup, 'radiogroup should exist');
+      const radios = root.findAll((node: any) => node.type === 'button' && node.props?.role === 'radio');
+      assert.deepEqual(radios.map(textOf), ['trash', 'purge']);
+      assert.deepEqual(radios.map((r: any) => r.props['aria-checked']), [false, false]);
+
       await clickAllow();
       assert.equal(calls.length, 0, 'unselected required enum should not submit');
       const alerts = root.findAll((node: any) => node.type === 'p' && node.props?.role === 'alert');
       assert.equal(alerts.length, 1);
       assert.ok(textOf(alerts[0]).includes('请先选择') || textOf(alerts[0]).includes('Please select'), `unexpected prompt: ${textOf(alerts[0])}`);
 
-      const select = root.findByType('select');
       await renderer.act(async () => {
-        select.props.onChange({ target: { value: 'trash' } });
+        radios[0].props.onClick();
       });
+      const afterClick = root.findAll((node: any) => node.type === 'button' && node.props?.role === 'radio');
+      assert.deepEqual(afterClick.map((r: any) => r.props['aria-checked']), [true, false]);
+      assert.ok(String(afterClick[0].props.className).includes('border-[var(--accent-brand)]'), 'selected option must apply brand border');
+      assert.ok(String(afterClick[0].props.className).includes('bg-[var(--accent-brand-soft)]'), 'selected option must apply brand soft background');
+
+      await renderer.act(async () => {
+        afterClick[0].props.onKeyDown({ key: 'ArrowRight', preventDefault() {} });
+      });
+      const afterArrowRight = root.findAll((node: any) => node.type === 'button' && node.props?.role === 'radio');
+      assert.deepEqual(afterArrowRight.map((r: any) => r.props['aria-checked']), [false, true]);
+
+      await renderer.act(async () => {
+        afterArrowRight[1].props.onKeyDown({ key: 'ArrowLeft', preventDefault() {} });
+      });
+      const afterArrowLeft = root.findAll((node: any) => node.type === 'button' && node.props?.role === 'radio');
+      assert.deepEqual(afterArrowLeft.map((r: any) => r.props['aria-checked']), [true, false]);
+
       await clickAllow();
       assert.equal(calls.length, 1);
       assert.deepEqual(calls[0].body, { action: 'accept', content: { mode: 'trash' } });

@@ -1,12 +1,12 @@
-import React, { Suspense, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import type { McpElicitationAction, McpElicitationPropertySchema, McpElicitationRequest } from '../../../src/contracts/mcp';
 import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
+import { cn } from '../lib/utils';
 import { removeMcpElicitation, useMcpElicitations } from '../app/mcpElicitationStore';
 import { Button } from '../ui/Button';
 import { DialogShell } from '../ui/DialogShell';
-import { Select } from '../ui/Select';
 import { ErrorBoundary } from './ErrorBoundary';
 import { InlineMarkdown } from './InlineMarkdown';
 
@@ -19,7 +19,7 @@ function buildInitialValues(request: McpElicitationRequest | undefined): Record<
   for (const [key, prop] of Object.entries(request.requestedSchema.properties)) {
     if (prop.default !== undefined) {
       initial[key] = prop.default;
-    } else if (prop.type !== 'boolean') {
+    } else if ((prop.enum && prop.enum.length > 0) || prop.type !== 'boolean') {
       initial[key] = '';
     }
   }
@@ -34,12 +34,14 @@ export const McpElicitationModal: React.FC = () => {
   const [touched, setTouched] = useState<Set<string>>(() => new Set());
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const radioRefs = useRef<Record<string, Array<HTMLButtonElement | null>>>({});
 
   useEffect(() => {
     setValues(buildInitialValues(current));
     setTouched(new Set());
     setError(null);
     setSubmitting(false);
+    radioRefs.current = {};
   }, [current?.id]);
 
   const properties = useMemo(() => {
@@ -66,6 +68,19 @@ export const McpElicitationModal: React.FC = () => {
         const isRequired = requiredSet.has(key);
         const label = prop.title || key;
 
+        if (prop.enum && prop.enum.length > 0) {
+          if (rawVal === '' || rawVal === undefined) {
+            if (isRequired) {
+              setError(t('mcp.elicitation.selectRequired', { label }));
+              return;
+            }
+            continue;
+          }
+          const matched = prop.enum.find((item) => String(item) === String(rawVal));
+          nextContent[key] = matched !== undefined ? matched : rawVal;
+          continue;
+        }
+
         if (prop.type === 'boolean') {
           if (prop.default === undefined && !touched.has(key)) {
             if (isRequired) {
@@ -75,14 +90,6 @@ export const McpElicitationModal: React.FC = () => {
             continue;
           }
           nextContent[key] = Boolean(rawVal);
-          continue;
-        }
-
-        if (prop.enum && prop.enum.length > 0 && (rawVal === '' || rawVal === undefined)) {
-          if (isRequired) {
-            setError(t('mcp.elicitation.selectRequired', { label }));
-            return;
-          }
           continue;
         }
 
@@ -189,6 +196,92 @@ export const McpElicitationModal: React.FC = () => {
     const val = values[key];
     const fieldId = `mcp-elicitation-field-${key}`;
 
+    if (prop.enum && prop.enum.length > 0) {
+      const options = prop.enum;
+      const hasSelection = val !== undefined && val !== '';
+      const selectedIndex = hasSelection
+        ? options.findIndex((item) => String(item) === String(val))
+        : -1;
+      const labelId = `${fieldId}-label`;
+      const descId = `${fieldId}-desc`;
+
+      const selectEnumOption = (optionValue: string | number | boolean) => {
+        const matched = options.find((item) => String(item) === String(optionValue));
+        updateFieldValue(key, matched !== undefined ? matched : optionValue);
+      };
+
+      const handleRadioKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentIdx: number) => {
+        if (submitting || options.length === 0) return;
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+          nextIdx = (currentIdx + 1) % options.length;
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+          nextIdx = (currentIdx - 1 + options.length) % options.length;
+        } else if (e.key === 'Home') {
+          nextIdx = 0;
+        } else if (e.key === 'End') {
+          nextIdx = options.length - 1;
+        }
+        if (nextIdx >= 0) {
+          e.preventDefault?.();
+          selectEnumOption(options[nextIdx]!);
+          radioRefs.current[key]?.[nextIdx]?.focus?.();
+        }
+      };
+
+      return (
+        <div key={key} className="space-y-1.5">
+          <div id={labelId} className="block text-xs font-medium text-[var(--text-secondary)]">
+            {label}
+            {isRequired && <span className="ml-1 text-[var(--danger-fill,#e11d48)]">*</span>}
+          </div>
+          <div
+            id={fieldId}
+            role="radiogroup"
+            aria-labelledby={labelId}
+            aria-describedby={prop.description ? descId : undefined}
+            aria-required={isRequired || undefined}
+            className="flex flex-wrap gap-2"
+          >
+            {options.map((optVal, idx) => {
+              const selected = selectedIndex === idx;
+              const optionLabel = prop.enumNames?.[idx] ?? String(optVal);
+              const isTabStop = selectedIndex >= 0 ? selected : idx === 0;
+              return (
+                <button
+                  key={`${idx}-${String(optVal)}`}
+                  ref={(el) => {
+                    if (!radioRefs.current[key]) radioRefs.current[key] = [];
+                    radioRefs.current[key][idx] = el;
+                  }}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  tabIndex={isTabStop ? 0 : -1}
+                  disabled={submitting}
+                  onClick={() => selectEnumOption(optVal)}
+                  onKeyDown={(e) => handleRadioKeyDown(e, idx)}
+                  className={cn(
+                    'inline-flex min-h-9 max-w-full items-center justify-center rounded-[var(--radius-md)] border px-3 py-1.5 text-left text-xs font-medium whitespace-normal break-words leading-snug transition-colors select-none cursor-pointer',
+                    'active:scale-[0.98] disabled:active:scale-100 disabled:opacity-50 disabled:cursor-not-allowed',
+                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-elevated)]',
+                    selected
+                      ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)] shadow-xs'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
+                  )}
+                >
+                  {optionLabel}
+                </button>
+              );
+            })}
+          </div>
+          {prop.description && (
+            <p id={descId} className="text-[11px] leading-relaxed text-[var(--text-muted)]">{prop.description}</p>
+          )}
+        </div>
+      );
+    }
+
     if (prop.type === 'boolean') {
       return (
         <label
@@ -212,36 +305,6 @@ export const McpElicitationModal: React.FC = () => {
             )}
           </div>
         </label>
-      );
-    }
-
-    if (prop.enum && prop.enum.length > 0) {
-      return (
-        <div key={key} className="space-y-1.5">
-          <label htmlFor={fieldId} className="block text-xs font-medium text-[var(--text-secondary)]">
-            {label}
-            {isRequired && <span className="ml-1 text-[var(--danger-fill,#e11d48)]">*</span>}
-          </label>
-          <Select
-            id={fieldId}
-            value={val === undefined ? '' : String(val)}
-            disabled={submitting}
-            onChange={(e) => {
-              const selected = prop.enum?.find((item) => String(item) === e.target.value);
-              updateFieldValue(key, selected !== undefined ? selected : e.target.value);
-            }}
-          >
-            <option value="">{t('mcp.elicitation.selectPlaceholder')}</option>
-            {prop.enum.map((optVal, idx) => (
-              <option key={String(optVal)} value={String(optVal)}>
-                {prop.enumNames?.[idx] ?? String(optVal)}
-              </option>
-            ))}
-          </Select>
-          {prop.description && (
-            <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">{prop.description}</p>
-          )}
-        </div>
       );
     }
 
