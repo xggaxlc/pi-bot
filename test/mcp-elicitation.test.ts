@@ -205,7 +205,7 @@ test('McpClientManager.connectServer registers elicitation capability/handler an
     }
   });
 
-  await manager.connectServer('prod-srv', { command: 'echo' }, { transport });
+  await manager.connectServer('prod-srv', { command: 'echo' }, { transport: () => transport });
   assert.deepEqual((seenCapabilities as { elicitation?: unknown })?.elicitation, { form: {} });
 
   // Server sends elicitation/create over production transport
@@ -309,7 +309,7 @@ test('URL mode sends JSON-RPC error code -32602 over the wire via connectServer 
     }
   });
 
-  await manager.connectServer('wire-url-srv', { command: 'echo' }, { transport });
+  await manager.connectServer('wire-url-srv', { command: 'echo' }, { transport: () => transport });
   try {
     (transport as unknown as { __emit: (m: JsonRpcMessage) => void }).__emit({
       jsonrpc: '2.0',

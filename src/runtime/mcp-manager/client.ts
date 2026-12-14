@@ -255,7 +255,7 @@ export class McpClientManager {
   async connectServer(
     serverName: string,
     config: McpServerConfig,
-    options?: { transport?: McpTransport | (() => McpTransport) },
+    options?: { transport?: () => McpTransport },
   ): Promise<McpClient> {
     let callTimeoutMs: number | undefined;
     let protocol: McpServerProtocol;
@@ -318,7 +318,7 @@ export class McpClientManager {
     const buildAttemptResources = (): { transport: McpTransport; authProvider?: McpAuthProvider } => {
       if (options?.transport) {
         return {
-          transport: typeof options.transport === 'function' ? options.transport() : options.transport,
+          transport: options.transport(),
         };
       }
       if (isStdio) {
@@ -424,7 +424,13 @@ export class McpClientManager {
       }
     };
 
-    const reportAndThrow = (err: unknown): never => {
+    const reportAndThrow = (err: unknown, aborted = false): never => {
+      if (aborted) {
+        if (err instanceof McpOAuthAuthorizationRequiredError) {
+          throw err;
+        }
+        throw new Error(formatMcpErrorMessage(err, usedSecretValues));
+      }
       if (err instanceof McpOAuthAuthorizationRequiredError) {
         this.needsSignInServers.add(serverName);
       }
@@ -449,14 +455,15 @@ export class McpClientManager {
         return second.client;
       }
       if (second.aborted) {
+        return reportAndThrow(second.err, true);
+      }
+      if (second.err instanceof McpOAuthAuthorizationRequiredError) {
         return reportAndThrow(second.err);
       }
-      if (!(first.err instanceof McpOAuthAuthorizationRequiredError)) {
-        this.lastChallenges.delete(serverName);
-      }
+      this.lastChallenges.delete(serverName);
     }
 
-    return reportAndThrow(first.err);
+    return reportAndThrow(first.err, first.aborted);
   }
 
   async closeAll(): Promise<void> {

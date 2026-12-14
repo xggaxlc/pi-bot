@@ -6,6 +6,7 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 import './helpers/hermetic-models.js';
 import { McpClient, McpError, type McpTransport } from '@earendil-works/pi-mcp';
+import { McpOAuthAuthorizationRequiredError } from '@earendil-works/pi-mcp/oauth';
 import type { PlatformEvent } from '../src/runtime/events.js';
 import { h, importWeb, installSsrDialogPortal, renderUi } from './helpers/web.js';
 
@@ -92,6 +93,7 @@ const {
   DEFAULT_MCP_PROTOCOL,
   VALID_MCP_PROTOCOLS,
   loadMcpConfig,
+  OAUTH_REQUIRED_MESSAGE,
   normalizeMcpProtocol,
 } = await import('../src/domain/mcp-config.js');
 const {
@@ -163,11 +165,18 @@ function createMockTransport(
 }
 
 async function startLocalStatelessHttpServer(options: {
-  mode: 'stateless-strict' | 'reject-discover-too' | 'reject-32602';
+  mode:
+    | 'stateless-strict'
+    | 'reject-discover-too'
+    | 'reject-32602'
+    | 'oauth-on-stateless'
+    | 'http200-32601-same-conn'
+    | 'http200-32601-fallback';
   seenHeaders?: Array<http.IncomingHttpHeaders>;
   seenMethods?: string[];
 }): Promise<{ url: string; close: () => Promise<void> }> {
   let sawInitialize = false;
+  let boundPort = 0;
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', (c: Buffer) => chunks.push(c));
@@ -180,7 +189,9 @@ async function startLocalStatelessHttpServer(options: {
       if (body.method === 'initialize') {
         sawInitialize = true;
         const code = options.mode === 'reject-32602' ? -32602 : -32601;
-        res.writeHead(400, { 'content-type': 'application/json' });
+        const status =
+          options.mode === 'http200-32601-same-conn' || options.mode === 'http200-32601-fallback' ? 200 : 400;
+        res.writeHead(status, { 'content-type': 'application/json' });
         res.end(
           JSON.stringify({
             jsonrpc: '2.0',
@@ -195,11 +206,13 @@ async function startLocalStatelessHttpServer(options: {
       }
 
       if (body.method === 'server/discover') {
-        if (options.mode === 'reject-discover-too' || (options.mode === 'stateless-strict' && sawInitialize)) {
-          // Reset sawInitialize only if we want attempt 2 to succeed vs fail:
-          // For 'stateless-strict', fail only the first connection's follow-up discover if sawInitialize was true,
-          // then allow fresh attempt (or test with mode 'reject-discover-too' to fail always).
-          if (options.mode === 'stateless-strict') {
+        const rejectSameSession =
+          (options.mode === 'stateless-strict' ||
+            options.mode === 'oauth-on-stateless' ||
+            options.mode === 'http200-32601-fallback') &&
+          sawInitialize;
+        if (options.mode === 'reject-discover-too' || rejectSameSession) {
+          if (rejectSameSession) {
             sawInitialize = false;
             res.writeHead(500, { 'content-type': 'text/plain' });
             res.end('discover rejected after initialize on same session');
@@ -207,6 +220,14 @@ async function startLocalStatelessHttpServer(options: {
           }
           res.writeHead(500, { 'content-type': 'text/plain' });
           res.end('discover always failed');
+          return;
+        }
+        if (options.mode === 'oauth-on-stateless') {
+          res.writeHead(401, {
+            'content-type': 'application/json',
+            'www-authenticate': `Bearer resource_metadata="http://127.0.0.1:${boundPort}/.well-known/oauth-protected-resource"`,
+          });
+          res.end(JSON.stringify({ error: 'unauthorized' }));
           return;
         }
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -254,6 +275,7 @@ async function startLocalStatelessHttpServer(options: {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const addr = server.address();
   if (!addr || typeof addr === 'string') throw new Error('failed to bind local http server');
+  boundPort = addr.port;
   return {
     url: `http://127.0.0.1:${addr.port}/mcp`,
     close: () => new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve()))),
@@ -380,7 +402,7 @@ test('McpClientManager.connectServer forwards protocol=2026-07-28 to McpClient (
       });
 
       const name = 'command' in serverCfg ? 'stdio_stateless' : 'http_stateless';
-      const client = await manager.connectServer(name, serverCfg, { transport });
+      const client = await manager.connectServer(name, serverCfg, { transport: () => transport });
       assert.equal(client.options.protocol, '2026-07-28');
       assert.equal(client.protocolVersion, '2026-07-28');
       assert.deepEqual(sentMethods, ['server/discover']);
@@ -403,7 +425,7 @@ test('McpClientManager.connectServer forwards protocol=2026-07-28 to McpClient (
         });
       }
     });
-    const autoClient = await manager.connectServer('auto_legacy', { command: 'echo' }, { transport: autoTransport });
+    const autoClient = await manager.connectServer('auto_legacy', { command: 'echo' }, { transport: () => autoTransport });
     assert.equal(autoClient.options.protocol, undefined);
     assert.equal(autoMethods[0], 'initialize');
   } finally {
@@ -762,7 +784,7 @@ test('stateless MRTR: tools/call receives input_required -> triggers elicitation
     const client = await manager.connectServer(
       'drive_mock',
       { url: 'https://drivemcp.googleapis.com/mcp/v1', protocol: '2026-07-28' },
-      { transport },
+      { transport: () => transport },
     );
     const tools = await client.listTools();
     assert.equal(tools.length, 1);
@@ -835,6 +857,12 @@ test('Web UI helpers, EditMcpModal, and McpServerCard support protocol across en
   assert.equal(parsed.ok, true);
   assert.equal(parsed.protocol, '2026-07-28');
 
+  const nullProtocolParsed = mcpFormHelpers.parseMcpJsonPaste(
+    JSON.stringify({ drive: { url: 'https://example.com/mcp', protocol: null } }),
+  );
+  assert.equal(nullProtocolParsed.ok, true);
+  assert.equal(nullProtocolParsed.protocol, 'auto');
+
   const badParsed = mcpFormHelpers.parseMcpJsonPaste(
     JSON.stringify({ drive: { url: 'https://example.com/mcp', protocol: 'invalid' } }),
   );
@@ -879,6 +907,370 @@ test('Web UI helpers, EditMcpModal, and McpServerCard support protocol across en
     }),
   );
   assert.ok(cardHtml.includes('2026-07-28'));
+});
+
+test('auto fallback preserves McpOAuthAuthorizationRequiredError and lastChallenge when 2026-07-28 requires OAuth (N1)', async () => {
+  const manager = new McpClientManager();
+  const seenMethods: string[] = [];
+  const srv = await startLocalStatelessHttpServer({
+    mode: 'oauth-on-stateless',
+    seenMethods,
+  });
+
+  try {
+    await assert.rejects(
+      () =>
+        manager.connectServer('stateless_oauth_srv', {
+          url: srv.url,
+          oauth: { clientId: 'cid' },
+        }),
+      (err: unknown) => err instanceof McpOAuthAuthorizationRequiredError,
+    );
+    assert.deepEqual(seenMethods, ['initialize', 'server/discover', 'server/discover']);
+    assert.equal(manager.needsSignIn('stateless_oauth_srv'), true);
+    const challenge = manager.getLastChallenge('stateless_oauth_srv');
+    assert.ok(challenge, 'lastChallenge from 2026-07-28 attempt must be preserved');
+    assert.ok(
+      challenge.resourceMetadataUrl?.href.includes('/.well-known/oauth-protected-resource'),
+      `expected resourceMetadataUrl in challenge, got ${challenge.resourceMetadataUrl}`,
+    );
+    assert.equal(manager.getServerError('stateless_oauth_srv'), OAUTH_REQUIRED_MESSAGE);
+    assert.equal(manager.getClient('stateless_oauth_srv'), undefined);
+    assert.equal((manager as any).pendingClients.size, 0);
+    assert.equal((manager as any).authProviders.size, 0);
+  } finally {
+    await srv.close();
+    await manager.closeAll();
+  }
+});
+
+test('HTTP 200 + JSON-RPC -32601 on initialize connects once directly or falls back once without duplicate connections (N5)', async () => {
+  const manager = new McpClientManager();
+
+  // Case A: HTTP 200 + -32601 on initialize, server/discover succeeds on the same connection -> 1 attempt only
+  const directMethods: string[] = [];
+  const srvDirect = await startLocalStatelessHttpServer({
+    mode: 'http200-32601-same-conn',
+    seenMethods: directMethods,
+  });
+  try {
+    const client = await manager.connectServer('http200_direct', { url: srvDirect.url });
+    assert.equal(client.protocolVersion, '2026-07-28');
+    assert.equal(client.options.protocol, undefined, 'succeeded in auto mode without fallback');
+    assert.deepEqual(directMethods, ['initialize', 'server/discover']);
+  } finally {
+    await srvDirect.close();
+  }
+
+  // Case B: HTTP 200 + -32601 on initialize, same-session discover fails -> falls back to 2026-07-28 exactly once
+  const fallbackMethods: string[] = [];
+  const srvFallback = await startLocalStatelessHttpServer({
+    mode: 'http200-32601-fallback',
+    seenMethods: fallbackMethods,
+  });
+  try {
+    const client = await manager.connectServer('http200_fallback', { url: srvFallback.url });
+    assert.equal(client.protocolVersion, '2026-07-28');
+    assert.equal(client.options.protocol, '2026-07-28');
+    assert.deepEqual(fallbackMethods, ['initialize', 'server/discover', 'server/discover']);
+  } finally {
+    await srvFallback.close();
+    await manager.closeAll();
+  }
+});
+
+test('aborted and concurrent connectServer calls do not retry or overwrite established connections (N5)', async () => {
+  const manager = new McpClientManager();
+
+  try {
+    // 1. disconnectServer during attempt 1 does NOT trigger 2026-07-28 retry even if attempt 1 rejects with -32601
+    let attempt1Count = 0;
+    let initSentResolve: (() => void) | undefined;
+    const initSent = new Promise<void>((r) => {
+      initSentResolve = r;
+    });
+    let lateEmit: ((msg: JsonRpcMessage) => void) | undefined;
+    let lateInitId: unknown;
+
+    const pAbortFirst = manager.connectServer(
+      'abort_first',
+      { command: 'echo' },
+      {
+        transport: () => {
+          attempt1Count += 1;
+          return createMockTransport((msg, emit) => {
+            if (msg.method === 'initialize') {
+              lateInitId = msg.id;
+              lateEmit = emit;
+              initSentResolve?.();
+            }
+          });
+        },
+      },
+    );
+
+    await initSent;
+    await manager.disconnectServer('abort_first');
+    lateEmit?.({
+      jsonrpc: '2.0',
+      id: lateInitId,
+      error: { code: -32601, message: 'Late -32601 after disconnect' },
+    });
+
+    await assert.rejects(() => pAbortFirst);
+    assert.equal(attempt1Count, 1, 'aborted first attempt must not trigger 2026-07-28 fallback');
+    assert.equal(manager.getClient('abort_first'), undefined);
+    assert.equal((manager as any).pendingClients.size, 0);
+
+    // 2. closeAll during fallback attempt 2 aborts cleanly without leaving client or stale serverInfo
+    let fallbackReachedResolve: (() => void) | undefined;
+    const fallbackReached = new Promise<void>((r) => {
+      fallbackReachedResolve = r;
+    });
+    let fallbackAttempts = 0;
+    const pAbortFallback = manager.connectServer(
+      'abort_fallback',
+      { command: 'echo' },
+      {
+        transport: () => {
+          fallbackAttempts += 1;
+          const idx = fallbackAttempts;
+          return createMockTransport((msg, emit) => {
+            if (idx === 1 && msg.method === 'initialize') {
+              emit({
+                jsonrpc: '2.0',
+                id: msg.id,
+                error: { code: -32601, message: 'Method not found' },
+              });
+              return;
+            }
+            if (idx === 1 && msg.method === 'server/discover') {
+              emit({
+                jsonrpc: '2.0',
+                id: msg.id,
+                error: { code: -32000, message: 'Reject discover on attempt 1' },
+              });
+              return;
+            }
+            if (idx === 2 && msg.method === 'server/discover') {
+              fallbackReachedResolve?.();
+              // Hold until closeAll() closes transport
+            }
+          });
+        },
+      },
+    );
+
+    await fallbackReached;
+    await manager.closeAll();
+    await assert.rejects(() => pAbortFallback);
+    assert.equal(fallbackAttempts, 2);
+    assert.equal(manager.getClient('abort_fallback'), undefined);
+    assert.equal(manager.getServerError('abort_fallback'), undefined);
+    assert.equal((manager as any).pendingClients.size, 0);
+
+    // 3. Concurrent connectServer while earlier call is mid-fallback must not overwrite the newer connection
+    let slowAttempts = 0;
+    let slowDiscoverReadyResolve: (() => void) | undefined;
+    const slowDiscoverReady = new Promise<void>((r) => {
+      slowDiscoverReadyResolve = r;
+    });
+    let finishSlowDiscover: (() => void) | undefined;
+
+    const pSlow = manager.connectServer(
+      'race_srv',
+      { command: 'echo' },
+      {
+        transport: () => {
+          slowAttempts += 1;
+          const idx = slowAttempts;
+          return createMockTransport((msg, emit) => {
+            if (idx === 1 && msg.method === 'initialize') {
+              emit({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
+              return;
+            }
+            if (idx === 1 && msg.method === 'server/discover') {
+              emit({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Reject discover' } });
+              return;
+            }
+            if (idx === 2 && msg.method === 'server/discover') {
+              finishSlowDiscover = () => {
+                emit({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  result: {
+                    supportedVersions: ['2026-07-28'],
+                    capabilities: {},
+                    _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'stale-slow', version: '0.1' } },
+                  },
+                });
+              };
+              slowDiscoverReadyResolve?.();
+            }
+          });
+        },
+      },
+    );
+
+    await slowDiscoverReady;
+
+    const fastClient = await manager.connectServer(
+      'race_srv',
+      { command: 'echo' },
+      {
+        transport: () =>
+          createMockTransport((msg, emit) => {
+            if (msg.method === 'initialize') {
+              emit({
+                jsonrpc: '2.0',
+                id: msg.id,
+                result: {
+                  protocolVersion: '2025-11-25',
+                  capabilities: {},
+                  serverInfo: { name: 'winner-fast', version: '1.0' },
+                },
+              });
+            }
+          }),
+      },
+    );
+    manager.setServerInfo('race_srv', { tools: [{ name: 'fast_tool' }], error: undefined });
+
+    finishSlowDiscover?.();
+    await assert.rejects(() => pSlow, /aborted/);
+
+    assert.equal(manager.getClient('race_srv'), fastClient);
+    assert.equal(fastClient.connectionState, 'connected');
+    assert.equal(fastClient.serverInfo?.name, 'winner-fast');
+    assert.deepEqual(manager.getServerTools('race_srv'), [{ name: 'fast_tool' }]);
+    assert.equal(manager.getServerError('race_srv'), undefined);
+    assert.equal((manager as any).pendingClients.size, 0);
+  } finally {
+    await manager.closeAll();
+  }
+});
+
+test('stateless MRTR negative controls: decline and cancel send inputResponses without executing completion (N5)', async () => {
+  for (const decision of ['decline', 'cancel'] as const) {
+    globalMcpElicitationManager.clearAll();
+    const bus = new EventBus();
+    const events: PlatformEvent[] = [];
+    const unsubscribe = bus.subscribe((event) => {
+      events.push(event);
+      if (event.type === 'mcp_elicitation') {
+        const req = event.data as { id: string };
+        queueMicrotask(() => {
+          globalMcpElicitationManager.decide(req.id, { action: decision });
+        });
+      }
+    });
+    globalMcpElicitationManager.setEventBus(bus);
+
+    const manager = new McpClientManager();
+    const toolCallRequests: Array<Record<string, unknown>> = [];
+    let round = 0;
+
+    const transport = createMockTransport((msg, emit) => {
+      if (msg.method === 'server/discover') {
+        emit({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            supportedVersions: ['2026-07-28'],
+            capabilities: { tools: {} },
+            _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'drivemcp', version: 'ESF' } },
+          },
+        });
+        return;
+      }
+      if (msg.method === 'tools/list') {
+        emit({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            tools: [
+              {
+                name: 'trash_file',
+                description: 'Move file to trash',
+                inputSchema: { type: 'object', properties: { fileId: { type: 'string' } }, required: ['fileId'] },
+              },
+            ],
+          },
+        });
+        return;
+      }
+      if (msg.method === 'tools/call') {
+        round += 1;
+        const params = (msg.params ?? {}) as Record<string, unknown>;
+        toolCallRequests.push(params);
+        if (round === 1) {
+          emit({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              resultType: 'input_required',
+              requestState: `state-${decision}`,
+              inputRequests: {
+                elicitation: {
+                  method: 'elicitation/create',
+                  params: {
+                    mode: 'form',
+                    message: 'Confirm moving file_123 to trash?',
+                    requestedSchema: {
+                      type: 'object',
+                      properties: { confirm: { type: 'boolean' } },
+                      required: ['confirm'],
+                    },
+                  },
+                },
+              },
+            },
+          });
+          return;
+        }
+        const action = ((params.inputResponses as Record<string, { action?: string }> | undefined)?.elicitation)?.action;
+        emit({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            resultType: 'complete',
+            isError: action !== 'accept',
+            content: [{ type: 'text', text: `Action aborted by user: ${action}` }],
+          },
+        });
+      }
+    });
+
+    try {
+      const client = await manager.connectServer(
+        `drive_mock_${decision}`,
+        { url: 'https://drivemcp.googleapis.com/mcp/v1', protocol: '2026-07-28' },
+        { transport: () => transport },
+      );
+      const tools = await client.listTools();
+      const durableTool = mcpToolToDurableTool(`drive_mock_${decision}`, tools[0]!, client, manager);
+      const result = await (durableTool as any).execute({ fileId: 'file_123' }, undefined, undefined);
+
+      assert.equal(toolCallRequests.length, 2);
+      assert.equal(toolCallRequests[1]!.requestState, `state-${decision}`);
+      assert.deepEqual(toolCallRequests[1]!.inputResponses, {
+        elicitation: { action: decision },
+      });
+      assert.equal(
+        events.some((e) => e.type === 'mcp_elicitation_resolved' && e.data.action === decision),
+        true,
+        `expected mcp_elicitation_resolved for ${decision}`,
+      );
+      assert.equal(result.isError, true);
+      assert.ok(JSON.stringify(result.output).includes(`Action aborted by user: ${decision}`));
+      assert.equal(JSON.stringify(result.output).includes('File moved to trash'), false);
+    } finally {
+      unsubscribe();
+      globalMcpElicitationManager.clearAll();
+      globalMcpElicitationManager.setEventBus(undefined);
+      await manager.closeAll();
+    }
+  }
 });
 
 test(

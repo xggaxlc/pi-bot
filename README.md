@@ -171,7 +171,7 @@ Pi-Bot reads `~/.pi/agent/models.json` (or `$PI_MODELS_PATH`). Minimal OpenAI an
 
 - Built-in coding and file tools (`read`, `write`, `edit`, `list_dir`, `glob`, `grep`), shell execution, background jobs, and `web_fetch`.
 - Remote machines: a shared SSH pool, `remote_bash`, session-scoped remote execution, explicit SSH host-key verification, and a remote desktop viewer (RFB/VNC).
-- MCP servers (including OAuth; stateless servers such as Google Drive MCP can set `protocol: "2026-07-28"` in `mcp.json` or the settings UI, while default `auto` also retries stateless on `-32601`) and a QuickJS `codemode` sandbox for multi-step tool scripting.
+- MCP servers (including OAuth; stateless-only servers can set `protocol: "2026-07-28"` in `mcp.json` or the settings UI, while default `auto` also retries stateless on `-32601`) and a QuickJS `codemode` sandbox for multi-step tool scripting.
 - External coding agents via ACP, plus an extension system for custom tools, UI cards, and inspector panels.
 - Deferred tool loading: low-frequency tools are discovered on demand via `tool_search` instead of bloating every prompt.
 
