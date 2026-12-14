@@ -457,7 +457,7 @@ async function withMountedElicitationModal(
   run: (ctx: {
     root: any;
     calls: Array<{ url: string; method: string; body: any }>;
-    clickAllow: () => Promise<void>;
+    clickConfirm: () => Promise<void>;
     textOf: (node: any) => string;
   }) => Promise<void>,
 ): Promise<void> {
@@ -489,18 +489,18 @@ async function withMountedElicitationModal(
     await renderer.act(async () => {
       tree = renderer.create(h(McpElicitationModal));
     });
-    const clickAllow = async () => {
+    const clickConfirm = async () => {
       const buttons = tree.root.findAllByType('button');
-      const allowBtn = buttons.find((btn: any) => {
+      const confirmBtn = buttons.find((btn: any) => {
         const label = textOf(btn);
-        return label === '允许' || label === 'Allow';
+        return label === '确定' || label === '確定' || label === 'Confirm';
       });
-      assert.ok(allowBtn, 'Allow button should exist');
+      assert.ok(confirmBtn, 'Confirm button should exist');
       await renderer.act(async () => {
-        await allowBtn.props.onClick();
+        await confirmBtn.props.onClick();
       });
     };
-    await run({ root: tree.root, calls, clickAllow, textOf });
+    await run({ root: tree.root, calls, clickConfirm, textOf });
   } finally {
     if (tree) {
       await renderer.act(async () => {
@@ -529,7 +529,7 @@ test('McpElicitationModal accepts numeric enum options via radio button group', 
         required: ['level'],
       },
     },
-    async ({ root, calls, clickAllow, textOf }) => {
+    async ({ root, calls, clickConfirm, textOf }) => {
       const group = root.find((node: any) => node.props?.role === 'radiogroup');
       assert.ok(group, 'radiogroup should exist for >4 numeric enum');
       const radios = root.findAll((node: any) => node.type === 'button' && node.props?.role === 'radio');
@@ -543,7 +543,7 @@ test('McpElicitationModal accepts numeric enum options via radio button group', 
       assert.deepEqual(updatedRadios.map((r: any) => r.props['aria-checked']), [false, true, false, false, false]);
       assert.ok(String(updatedRadios[1].props.className).includes('border-[var(--accent-brand)]'));
 
-      await clickAllow();
+      await clickConfirm();
       assert.equal(calls.length, 1);
       assert.deepEqual(calls[0].body, { action: 'accept', content: { level: 2 } });
     },
@@ -568,7 +568,7 @@ test('McpElicitationModal accepts boolean enum options via radio button group', 
           required: ['enabled'],
         },
       },
-      async ({ root, calls, clickAllow, textOf }) => {
+      async ({ root, calls, clickConfirm, textOf }) => {
         const radios = root.findAll((node: any) => node.type === 'button' && node.props?.role === 'radio');
         assert.deepEqual(radios.map(textOf), ['true', 'false']);
         assert.deepEqual(radios.map((r: any) => r.props['aria-checked']), [false, false]);
@@ -584,7 +584,7 @@ test('McpElicitationModal accepts boolean enum options via radio button group', 
           true,
         );
 
-        await clickAllow();
+        await clickConfirm();
         assert.equal(calls.length, 1);
         assert.deepEqual(calls[0].body, { action: 'accept', content: { enabled: targetBool } });
       },
@@ -610,7 +610,7 @@ test('McpElicitationModal omits untouched optional boolean without default, pres
         },
       },
     },
-    async ({ root, calls, clickAllow }) => {
+    async ({ root, calls, clickConfirm }) => {
       const inputs = root.findAllByType('input');
       assert.equal(inputs.length, 3);
       assert.equal(inputs[0].props.checked, false);
@@ -625,7 +625,7 @@ test('McpElicitationModal omits untouched optional boolean without default, pres
         root.findAllByType('input')[2].props.onChange({ target: { checked: false } });
       });
 
-      await clickAllow();
+      await clickConfirm();
       assert.equal(calls.length, 1);
       assert.deepEqual(calls[0].body, {
         action: 'accept',
@@ -654,8 +654,8 @@ test('McpElicitationModal omits untouched optional boolean without default, pres
         required: ['mustConfirm'],
       },
     },
-    async ({ root, calls, clickAllow, textOf }) => {
-      await clickAllow();
+    async ({ root, calls, clickConfirm, textOf }) => {
+      await clickConfirm();
       assert.equal(calls.length, 0, 'untouched required boolean should fail validation');
       const alerts = root.findAll((node: any) => node.type === 'p' && node.props?.role === 'alert');
       assert.equal(alerts.length, 1, 'expected validation alert paragraph');
@@ -665,7 +665,7 @@ test('McpElicitationModal omits untouched optional boolean without default, pres
       await renderer.act(async () => {
         checkbox.props.onChange({ target: { checked: true } });
       });
-      await clickAllow();
+      await clickConfirm();
       assert.equal(calls.length, 1);
       assert.deepEqual(calls[0].body, {
         action: 'accept',
@@ -675,7 +675,7 @@ test('McpElicitationModal omits untouched optional boolean without default, pres
   );
 });
 
-test('McpElicitationModal renders DialogShell layout, enum option button group, 3 footer buttons, inline bold markdown, and zero legacy broken classes', async () => {
+test('McpElicitationModal renders DialogShell layout, enum option button group, 2 footer buttons (Cancel/Confirm), inline bold markdown, and zero legacy broken classes', async () => {
   setMcpElicitations([
     {
       id: 'elicit-ssr-1',
@@ -734,8 +734,9 @@ test('McpElicitationModal renders DialogShell layout, enum option button group, 
     assert.ok(html.includes('Choose how the target file should be removed.'), 'field description preserved');
     assert.ok(html.includes('Move to Trash') && html.includes('Permanent Delete'), 'enum option labels rendered directly');
     assert.ok(html.includes('取消') || html.includes('Cancel'), 'cancel button');
-    assert.ok(html.includes('拒绝') || html.includes('Decline'), 'decline button');
-    assert.ok(html.includes('允许') || html.includes('Allow'), 'allow button');
+    assert.ok(html.includes('确定') || html.includes('Confirm'), 'confirm button');
+    assert.equal(html.includes('拒绝') || html.includes('Decline'), false, 'decline button must not render');
+    assert.equal(html.includes('>允许<') || html.includes('>Allow<'), false, 'allow button must not render');
 
     for (const invalidClass of ['bg-panel', 'bg-surface', 'text-ink', 'text-muted', 'border-border', 'text-danger', 'accent-accent', 'ring-accent', 'bg-accent']) {
       assert.equal(new RegExp('(?:^|[\\"\\s])' + invalidClass + '(?:$|[\\"\\s/])').test(html), false, `must not contain legacy class: ${invalidClass}`);
@@ -798,7 +799,7 @@ test('McpElicitationModal SSR renders numeric enum radio buttons and wraps >6 / 
   }
 });
 
-test('McpElicitationModal keeps Allow clickable when required enum is unselected, shows prompt on click, supports keyboard navigation, and handles 3 footer buttons + DialogShell cancel', async () => {
+test('McpElicitationModal keeps Confirm clickable when required enum is unselected, shows prompt on click, supports keyboard navigation, and handles 2 footer buttons + DialogShell cancel', async () => {
   await withMountedElicitationModal(
     {
       id: 'elicit-enum-prompt',
@@ -822,13 +823,16 @@ test('McpElicitationModal keeps Allow clickable when required enum is unselected
         required: ['mode'],
       },
     },
-    async ({ root, calls, clickAllow, textOf }) => {
+    async ({ root, calls, clickConfirm, textOf }) => {
       const buttons = root.findAllByType('button');
-      const allowBtn = buttons.find((b: any) => ['允许', 'Allow'].includes(textOf(b)));
-      const declineBtn = buttons.find((b: any) => ['拒绝', 'Decline'].includes(textOf(b)));
+      const confirmBtn = buttons.find((b: any) => ['确定', '確定', 'Confirm'].includes(textOf(b)));
+      const declineBtn = buttons.find((b: any) => ['拒绝', '拒絕', 'Decline'].includes(textOf(b)));
+      const allowBtn = buttons.find((b: any) => ['允许', '允許', 'Allow'].includes(textOf(b)));
       const cancelBtn = buttons.find((b: any) => ['取消', 'Cancel'].includes(textOf(b)));
-      assert.ok(allowBtn && declineBtn && cancelBtn, 'all 3 footer buttons should exist');
-      assert.equal(Boolean(allowBtn.props.disabled), false, 'Allow must remain clickable when enum is unselected');
+      assert.ok(confirmBtn && cancelBtn, 'Cancel and Confirm footer buttons should exist');
+      assert.equal(declineBtn, undefined, 'Decline footer button must be removed');
+      assert.equal(allowBtn, undefined, 'Allow footer button must be removed');
+      assert.equal(Boolean(confirmBtn.props.disabled), false, 'Confirm must remain clickable when enum is unselected');
 
       const radiogroup = root.find((node: any) => node.props?.role === 'radiogroup');
       assert.ok(radiogroup, 'radiogroup should exist');
@@ -836,7 +840,7 @@ test('McpElicitationModal keeps Allow clickable when required enum is unselected
       assert.deepEqual(radios.map(textOf), ['trash', 'purge']);
       assert.deepEqual(radios.map((r: any) => r.props['aria-checked']), [false, false]);
 
-      await clickAllow();
+      await clickConfirm();
       assert.equal(calls.length, 0, 'unselected required enum should not submit');
       const alerts = root.findAll((node: any) => node.type === 'p' && node.props?.role === 'alert');
       assert.equal(alerts.length, 1);
@@ -862,33 +866,38 @@ test('McpElicitationModal keeps Allow clickable when required enum is unselected
       const afterArrowLeft = root.findAll((node: any) => node.type === 'button' && node.props?.role === 'radio');
       assert.deepEqual(afterArrowLeft.map((r: any) => r.props['aria-checked']), [true, false]);
 
-      await clickAllow();
+      await clickConfirm();
       assert.equal(calls.length, 1);
       assert.deepEqual(calls[0].body, { action: 'accept', content: { mode: 'trash' } });
     },
   );
 
-  // Test Cancel button, Decline button, and DialogShell onOpenChange(false) -> cancel (disabled while submitting)
-  for (const [btnLabel, expectedAction] of [['取消', 'cancel'], ['拒绝', 'decline']] as const) {
-    await withMountedElicitationModal(
-      {
-        id: `elicit-btn-${expectedAction}`,
-        serverName: 'drive',
-        message: 'Confirm',
-        createdAt: Date.now(),
-        expiresAt: Date.now() + 60_000,
-      },
-      async ({ root, calls, textOf }) => {
-        const btn = root.findAllByType('button').find((b: any) => textOf(b) === btnLabel || (btnLabel === '取消' && textOf(b) === 'Cancel') || (btnLabel === '拒绝' && textOf(b) === 'Decline'));
-        assert.ok(btn, `button ${btnLabel} should exist`);
-        await renderer.act(async () => {
-          await btn.props.onClick();
-        });
-        assert.equal(calls.length, 1);
-        assert.deepEqual(calls[0].body, { action: expectedAction });
-      },
-    );
-  }
+  // Test Cancel button and DialogShell onOpenChange(false) -> cancel
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-btn-cancel',
+      serverName: 'drive',
+      message: 'Confirm',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    },
+    async ({ root, calls, textOf }) => {
+      const buttons = root.findAllByType('button');
+      const cancelBtn = buttons.find((b: any) => ['取消', 'Cancel'].includes(textOf(b)));
+      const confirmBtn = buttons.find((b: any) => ['确定', '確定', 'Confirm'].includes(textOf(b)));
+      assert.ok(cancelBtn && confirmBtn, 'Cancel and Confirm buttons should exist');
+      assert.equal(
+        buttons.some((b: any) => ['拒绝', '拒絕', 'Decline', '允许', '允許', 'Allow'].includes(textOf(b))),
+        false,
+        'Decline/Allow buttons must not exist',
+      );
+      await renderer.act(async () => {
+        await cancelBtn.props.onClick();
+      });
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].body, { action: 'cancel' });
+    },
+  );
 
   await withMountedElicitationModal(
     {
@@ -952,18 +961,18 @@ test('McpElicitationModal disables buttons/inputs and ignores DialogShell onOpen
       return walk(node?.props?.children).replace(/\s+/g, ' ').trim();
     };
     const buttonsBefore = tree.root.findAllByType('button');
-    const allowBtn = buttonsBefore.find((b: any) => ['允许', 'Allow'].includes(textOf(b)));
-    assert.ok(allowBtn);
+    const confirmBtn = buttonsBefore.find((b: any) => ['确定', '確定', 'Confirm'].includes(textOf(b)));
+    assert.ok(confirmBtn);
 
     let clickPromise: Promise<void> | undefined;
     await renderer.act(async () => {
-      clickPromise = allowBtn.props.onClick();
+      clickPromise = confirmBtn.props.onClick();
     });
 
-    // While fetch is pending, all 3 footer buttons and input should be disabled, and onOpenChange(false) ignored
+    // While fetch is pending, both footer buttons and input should be disabled, and onOpenChange(false) ignored
     const buttonsDuring = tree.root.findAllByType('button');
-    const footerBtns = buttonsDuring.filter((b: any) => ['取消', 'Cancel', '拒绝', 'Decline', '提交中...', 'Submitting...', '允许', 'Allow'].includes(textOf(b)));
-    assert.equal(footerBtns.length, 3, 'all 3 footer buttons present');
+    const footerBtns = buttonsDuring.filter((b: any) => ['取消', 'Cancel', '提交中...', 'Submitting...', '确定', '確定', 'Confirm'].includes(textOf(b)));
+    assert.equal(footerBtns.length, 2, 'both footer buttons present');
     for (const btn of footerBtns) {
       assert.equal(btn.props.disabled, true, `footer button ${textOf(btn)} disabled while submitting`);
     }
@@ -992,7 +1001,7 @@ test('McpElicitationModal disables buttons/inputs and ignores DialogShell onOpen
   }
 });
 
-test('McpElicitationModal quick confirmation mode auto-submits accept for Allow and Deny options and hides Decline/Allow footer buttons', async () => {
+test('McpElicitationModal quick confirmation mode auto-submits accept for Allow and Deny options and hides Confirm/Decline/Allow footer buttons', async () => {
   const driveSchema = {
     type: 'object' as const,
     properties: {
@@ -1025,11 +1034,13 @@ test('McpElicitationModal quick confirmation mode auto-submits accept for Allow 
       const allowOnceBtn = buttons.find((b: any) => textOf(b) === 'Allow once');
       const dontAllowBtn = buttons.find((b: any) => textOf(b) === "Don't allow");
       const cancelBtn = buttons.find((b: any) => ['取消', 'Cancel'].includes(textOf(b)));
+      const confirmBtn = buttons.find((b: any) => ['确定', '確定', 'Confirm'].includes(textOf(b)));
       const legacyDecline = buttons.find((b: any) => ['拒绝', 'Decline'].includes(textOf(b)));
       const legacyAllow = buttons.find((b: any) => ['允许', 'Allow'].includes(textOf(b)));
 
       assert.ok(allowOnceBtn && dontAllowBtn, 'quick action buttons should exist');
       assert.ok(cancelBtn, 'footer cancel button should exist');
+      assert.equal(confirmBtn, undefined, 'quick mode must hide Confirm button');
       assert.equal(legacyDecline, undefined, 'quick mode must hide Decline button');
       assert.equal(legacyAllow, undefined, 'quick mode must hide Allow button');
       assert.ok(String(allowOnceBtn.props.className).includes('bg-[var(--accent-brand-fill,var(--accent-brand))]'), 'first option should be primary');
@@ -1159,7 +1170,7 @@ test('McpElicitationModal quick mode supports oneOf, 3+ option variant order, _m
     },
   );
 
-  // 2. 5 options WITHOUT _meta.isConfirmation -> normal mode (radiogroup + 3 footer buttons)
+  // 2. 5 options WITHOUT _meta.isConfirmation -> normal mode (radiogroup + 2 footer buttons)
   await withMountedElicitationModal(
     {
       id: 'elicit-5-opt-normal',
@@ -1181,9 +1192,9 @@ test('McpElicitationModal quick mode supports oneOf, 3+ option variant order, _m
     async ({ root, textOf }) => {
       assert.equal(root.findAll((node: any) => node.props?.role === 'radiogroup').length, 1);
       const buttons = root.findAllByType('button');
-      assert.ok(buttons.some((b: any) => ['允许', 'Allow'].includes(textOf(b))));
-      assert.ok(buttons.some((b: any) => ['拒绝', 'Decline'].includes(textOf(b))));
+      assert.ok(buttons.some((b: any) => ['确定', '確定', 'Confirm'].includes(textOf(b))));
       assert.ok(buttons.some((b: any) => ['取消', 'Cancel'].includes(textOf(b))));
+      assert.equal(buttons.some((b: any) => ['拒绝', '拒絕', 'Decline', '允许', '允許', 'Allow'].includes(textOf(b))), false);
     },
   );
 
@@ -1209,7 +1220,7 @@ test('McpElicitationModal quick mode supports oneOf, 3+ option variant order, _m
     async ({ root, calls, textOf }) => {
       assert.equal(root.findAll((node: any) => node.props?.role === 'radiogroup').length, 0);
       const buttons = root.findAllByType('button');
-      assert.equal(buttons.some((b: any) => ['允许', 'Allow'].includes(textOf(b))), false);
+      assert.equal(buttons.some((b: any) => ['确定', '確定', 'Confirm', '允许', 'Allow'].includes(textOf(b))), false);
       const btnE = buttons.find((b: any) => textOf(b) === 'E');
       assert.ok(btnE);
       await renderer.act(async () => {
@@ -1358,4 +1369,258 @@ test('McpElicitationManager and validateAndSanitizeElicitationContent support on
     action: 'accept',
     content: { approval_choice: 'DENY_ONCE' },
   });
+});
+
+test('McpElicitationModal quick mode wraps long labels without whitespace-nowrap class conflict', async () => {
+  const longLabels = [
+    'Allow once for this exact workspace file inspection operation without modifying disk contents',
+    'Allow for the entire current session across all read-only repository directories',
+    'Deny this single request and prompt again next time the MCP server requests access',
+    'Deny permanently for this workspace unless manually re-enabled in MCP settings',
+  ];
+  const req = {
+    id: 'elicit-quick-long-labels',
+    serverName: 'drive',
+    message: 'Choose an action',
+    createdAt: Date.now(),
+    expiresAt: Date.now() + 60_000,
+    requestedSchema: {
+      type: 'object' as const,
+      properties: {
+        decision: {
+          type: 'string' as const,
+          enum: ['ONCE', 'SESSION', 'DENY_ONCE', 'DENY_ALWAYS'],
+          enumNames: longLabels,
+        },
+      },
+      required: ['decision'],
+    },
+  };
+
+  setMcpElicitations([req]);
+  try {
+    const html = await renderUi(h(McpElicitationModal));
+    for (const label of longLabels) {
+      assert.ok(html.includes(label), `quick mode SSR should include long label: ${label}`);
+    }
+  } finally {
+    setMcpElicitations([]);
+  }
+
+  await withMountedElicitationModal(req, async ({ root, calls, textOf }) => {
+    assert.equal(root.findAll((node: any) => node.props?.role === 'radiogroup').length, 0, '4 options must use quick mode');
+    const buttons = root.findAllByType('button');
+    const cancelBtn = buttons.find((b: any) => ['取消', 'Cancel'].includes(textOf(b)));
+    assert.ok(cancelBtn, 'footer cancel button should exist');
+    // Normal footer cancel button keeps whitespace-nowrap
+    assert.ok(String(cancelBtn.props.className).split(/\s+/).includes('whitespace-nowrap'));
+
+    for (const label of longLabels) {
+      const optBtn = buttons.find((b: any) => textOf(b) === label);
+      assert.ok(optBtn, `quick option button should exist: ${label}`);
+      const tokens = String(optBtn.props.className).split(/\s+/);
+      const hasWrapClass = tokens.includes('!whitespace-normal') || (tokens.includes('whitespace-normal') && !tokens.includes('whitespace-nowrap'));
+      assert.ok(hasWrapClass, `quick button must wrap without nowrap conflict: ${optBtn.props.className}`);
+      assert.ok(tokens.includes('break-words'), 'quick button should allow break-words');
+      assert.ok(tokens.includes('h-auto') && tokens.includes('min-h-9'), 'quick button should grow vertically');
+    }
+
+    const fourthBtn = buttons.find((b: any) => textOf(b) === longLabels[3]);
+    await renderer.act(async () => {
+      await fourthBtn.props.onClick();
+    });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].body, { action: 'accept', content: { decision: 'DENY_ALWAYS' } });
+  });
+});
+
+test('McpElicitationModal handles quick/normal boundaries: 0-option fallback, numeric/boolean oneOf, enum+oneOf precedence, and non-object _meta', async () => {
+  // 1a. Single non-enum field (0 options) -> falls back to normal mode (input + Cancel/Confirm)
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-0-opt-text',
+      serverName: 'drive',
+      message: 'Enter reason',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          reason: { type: 'string', title: 'Reason' },
+        },
+        required: ['reason'],
+      },
+    },
+    async ({ root, calls, clickConfirm, textOf }) => {
+      const inputs = root.findAllByType('input');
+      assert.equal(inputs.length, 1);
+      const buttons = root.findAllByType('button');
+      assert.ok(buttons.some((b: any) => ['确定', '確定', 'Confirm'].includes(textOf(b))));
+      assert.ok(buttons.some((b: any) => ['取消', 'Cancel'].includes(textOf(b))));
+      await clickConfirm();
+      assert.equal(calls.length, 0, 'empty required string should fail validation');
+    },
+  );
+
+  // 1b. Single field with empty enum/oneOf (0 options) -> falls back to normal mode
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-0-opt-empty-enum',
+      serverName: 'drive',
+      message: 'Empty enum',
+      _meta: { isConfirmation: true },
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          tag: { type: 'string', title: 'Tag', enum: [], oneOf: [] },
+        },
+      },
+    },
+    async ({ root, textOf }) => {
+      assert.equal(root.findAllByType('input').length, 1);
+      const buttons = root.findAllByType('button');
+      assert.ok(buttons.some((b: any) => ['确定', '確定', 'Confirm'].includes(textOf(b))));
+    },
+  );
+
+  // 2a. Numeric oneOf const in quick mode preserves number type
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-oneof-number',
+      serverName: 'drive',
+      message: 'Pick numeric level',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          level: {
+            type: 'number',
+            oneOf: [
+              { const: 1, title: 'Low (1)' },
+              { const: 2, title: 'High (2)' },
+            ],
+          },
+        },
+        required: ['level'],
+      },
+    },
+    async ({ root, calls, textOf }) => {
+      const highBtn = root.findAllByType('button').find((b: any) => textOf(b) === 'High (2)');
+      assert.ok(highBtn);
+      await renderer.act(async () => {
+        await highBtn.props.onClick();
+      });
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].body, { action: 'accept', content: { level: 2 } });
+      assert.equal(typeof calls[0].body.content.level, 'number');
+    },
+  );
+
+  // 2b. Boolean oneOf const in quick mode preserves boolean false
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-oneof-bool',
+      serverName: 'drive',
+      message: 'Confirm boolean',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          proceed: {
+            type: 'boolean',
+            oneOf: [
+              { const: true, title: 'Yes' },
+              { const: false, title: 'No' },
+            ],
+          },
+        },
+        required: ['proceed'],
+      },
+    },
+    async ({ root, calls, textOf }) => {
+      const noBtn = root.findAllByType('button').find((b: any) => textOf(b) === 'No');
+      assert.ok(noBtn);
+      await renderer.act(async () => {
+        await noBtn.props.onClick();
+      });
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].body, { action: 'accept', content: { proceed: false } });
+      assert.equal(typeof calls[0].body.content.proceed, 'boolean');
+    },
+  );
+
+  // 3. enum + oneOf mixed -> enum takes precedence (consistent with validateAndSanitizeElicitationContent)
+  const mixedSchema = {
+    type: 'object' as const,
+    properties: {
+      mode: {
+        type: 'string' as const,
+        enum: ['a', 'b'],
+        enumNames: ['Alpha', 'Beta'],
+        oneOf: [{ const: 'x', title: 'X-Ray' }],
+      },
+    },
+    required: ['mode'],
+  };
+  assert.deepEqual(validateAndSanitizeElicitationContent(mixedSchema, { mode: 'b' }), { mode: 'b' });
+  assert.equal(validateAndSanitizeElicitationContent(mixedSchema, { mode: 'x' }), null);
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-enum-plus-oneof',
+      serverName: 'drive',
+      message: 'Mixed enum and oneOf',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: mixedSchema,
+    },
+    async ({ root, calls, textOf }) => {
+      const buttons = root.findAllByType('button');
+      assert.ok(buttons.some((b: any) => textOf(b) === 'Alpha'));
+      const betaBtn = buttons.find((b: any) => textOf(b) === 'Beta');
+      assert.ok(betaBtn);
+      assert.equal(buttons.some((b: any) => textOf(b) === 'X-Ray'), false, 'enum must take precedence over oneOf');
+      await renderer.act(async () => {
+        await betaBtn.props.onClick();
+      });
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].body, { action: 'accept', content: { mode: 'b' } });
+    },
+  );
+
+  // 4. Non-object _meta or non-boolean isConfirmation with >4 options -> falls back to normal mode
+  for (const [idx, badMeta] of [
+    'invalid-string',
+    ['isConfirmation'],
+    123,
+    null,
+    { isConfirmation: 'true' },
+    { isConfirmation: 1 },
+    { isConfirmation: false },
+  ].entries()) {
+    await withMountedElicitationModal(
+      {
+        id: `elicit-bad-meta-${idx}`,
+        serverName: 'drive',
+        message: '5 options with non-confirm meta',
+        _meta: badMeta as any,
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+        requestedSchema: {
+          type: 'object',
+          properties: {
+            pick: { type: 'string', enum: ['1', '2', '3', '4', '5'] },
+          },
+          required: ['pick'],
+        },
+      },
+      async ({ root, textOf }) => {
+        assert.equal(root.findAll((node: any) => node.props?.role === 'radiogroup').length, 1, `badMeta #${idx} must use normal mode radiogroup`);
+        assert.ok(root.findAllByType('button').some((b: any) => ['确定', '確定', 'Confirm'].includes(textOf(b))));
+      },
+    );
+  }
 });
