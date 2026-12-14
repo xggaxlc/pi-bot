@@ -12,9 +12,7 @@ function buildInitialValues(request: McpElicitationRequest | undefined): Record<
   for (const [key, prop] of Object.entries(request.requestedSchema.properties)) {
     if (prop.default !== undefined) {
       initial[key] = prop.default;
-    } else if (prop.type === 'boolean') {
-      initial[key] = false;
-    } else {
+    } else if (prop.type !== 'boolean') {
       initial[key] = '';
     }
   }
@@ -25,12 +23,14 @@ export const McpElicitationModal: React.FC = () => {
   const elicitations = useMcpElicitations();
   const current = elicitations[0];
   const [values, setValues] = useState<Record<string, string | boolean | number>>(() => buildInitialValues(current));
+  const [touched, setTouched] = useState<Set<string>>(() => new Set());
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setValues(buildInitialValues(current));
+    setTouched(new Set());
     setError(null);
     setSubmitting(false);
     if (current?.id) {
@@ -74,6 +74,13 @@ export const McpElicitationModal: React.FC = () => {
         const isRequired = requiredSet.has(key);
 
         if (prop.type === 'boolean') {
+          if (prop.default === undefined && !touched.has(key)) {
+            if (isRequired) {
+              setError(t('mcp.elicitation.validationError'));
+              return;
+            }
+            continue;
+          }
           nextContent[key] = Boolean(rawVal);
           continue;
         }
@@ -113,7 +120,7 @@ export const McpElicitationModal: React.FC = () => {
         const val = payloadContent[key];
         if (val === undefined) continue;
         const label = prop.title || key;
-        if (prop.enum && !prop.enum.includes(String(val))) {
+        if (prop.enum && !prop.enum.some((x) => String(x) === String(val))) {
           setError(`${label}: invalid option`);
           return;
         }
@@ -164,6 +171,16 @@ export const McpElicitationModal: React.FC = () => {
     }
   };
 
+  const updateFieldValue = (key: string, nextValue: string | boolean | number) => {
+    setValues((prev) => ({ ...prev, [key]: nextValue }));
+    setTouched((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  };
+
   const renderField = (key: string, prop: McpElicitationPropertySchema) => {
     const label = prop.title || key;
     const isRequired = requiredSet.has(key);
@@ -176,7 +193,7 @@ export const McpElicitationModal: React.FC = () => {
             type="checkbox"
             checked={Boolean(val)}
             disabled={submitting}
-            onChange={(e) => setValues((prev) => ({ ...prev, [key]: e.target.checked }))}
+            onChange={(e) => updateFieldValue(key, e.target.checked)}
             className="mt-0.5 h-4 w-4 rounded border-border accent-accent"
           />
           <div className="min-w-0 flex-1">
@@ -203,7 +220,7 @@ export const McpElicitationModal: React.FC = () => {
             disabled={submitting}
             onChange={(e) => {
               const selected = prop.enum?.find((item) => String(item) === e.target.value);
-              setValues((prev) => ({ ...prev, [key]: selected !== undefined ? selected : e.target.value }));
+              updateFieldValue(key, selected !== undefined ? selected : e.target.value);
             }}
             className="w-full rounded-[var(--radius-md)] border border-border bg-surface px-3 py-1.5 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent"
           >
@@ -231,7 +248,7 @@ export const McpElicitationModal: React.FC = () => {
           step={prop.type === 'integer' ? 1 : undefined}
           value={val === undefined ? '' : String(val)}
           disabled={submitting}
-          onChange={(e) => setValues((prev) => ({ ...prev, [key]: e.target.value }))}
+          onChange={(e) => updateFieldValue(key, e.target.value)}
           className="w-full rounded-[var(--radius-md)] border border-border bg-surface px-3 py-1.5 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent"
         />
       </div>

@@ -1,18 +1,28 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Hono } from 'hono';
-import { McpClient } from '@earendil-works/pi-mcp';
+import { McpClient, McpError } from '@earendil-works/pi-mcp';
 import { registerMcp } from '../src/routes/mcp.js';
 import { EventBus, type PlatformEvent } from '../src/runtime/events.js';
 import {
   MAX_PENDING_ELICITATIONS_PER_SERVER,
   McpElicitationManager,
-  McpElicitationProtocolError,
   globalMcpElicitationManager,
   validateAndSanitizeElicitationContent,
 } from '../src/runtime/mcp-elicitation.js';
 import { McpClientManager } from '../src/runtime/mcp-manager/client.js';
 import type { Platform } from '../src/runtime/platform.js';
+import { h, importWeb, preloadMarkdownRuntime } from './helpers/web.js';
+
+await preloadMarkdownRuntime();
+import { installMinimalDom, renderer } from './helpers/web-render.js';
+
+(globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const { McpElicitationModal } = await importWeb<{ McpElicitationModal: any }>('components/McpElicitationModal');
+const { setMcpElicitations } = await importWeb<{
+  setMcpElicitations: (next: Array<Record<string, unknown>>) => void;
+}>('app/mcpElicitationStore');
 
 type Transport = Parameters<McpClient['connect']>[0];
 type JsonRpcMessage = Record<string, unknown>;
@@ -264,8 +274,64 @@ test('URL mode is rejected with -32602 McpError', async () => {
   const manager = new McpElicitationManager(500);
   await assert.rejects(
     () => manager.handleCreate('srv-url', { mode: 'url', message: 'Open URL', url: 'https://example.com' }),
-    (err: unknown) => err instanceof McpElicitationProtocolError && err.code === -32602,
+    (err: unknown) => err instanceof McpError && err.code === -32602,
   );
+});
+
+test('URL mode sends JSON-RPC error code -32602 over the wire via connectServer + mock transport', async () => {
+  globalMcpElicitationManager.clearAll();
+  const manager = new McpClientManager();
+  const responses: JsonRpcMessage[] = [];
+
+  const transport = createMockTransport((msg, emit) => {
+    if ('method' in msg && msg.method === 'initialize') {
+      emit({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          protocolVersion: ((msg.params as { protocolVersion?: string })?.protocolVersion ?? '2025-11-25'),
+          capabilities: {},
+          serverInfo: { name: 'mock-server', version: '1.0.0' },
+        },
+      });
+      return;
+    }
+    if ('method' in msg && msg.method === 'tools/list') {
+      emit({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: { tools: [] },
+      });
+      return;
+    }
+    if ('id' in msg && !('method' in msg)) {
+      responses.push(msg);
+    }
+  });
+
+  await manager.connectServer('wire-url-srv', { command: 'echo' }, { transport });
+  try {
+    (transport as unknown as { __emit: (m: JsonRpcMessage) => void }).__emit({
+      jsonrpc: '2.0',
+      id: 202,
+      method: 'elicitation/create',
+      params: {
+        mode: 'url',
+        message: 'Open URL',
+        url: 'https://example.com',
+      },
+    } as JsonRpcMessage);
+
+    await new Promise((r) => setTimeout(r, 20));
+    const errResp = responses.find((r) => r.id === 202) as
+      | { id: number; error?: { code?: number; message?: string } }
+      | undefined;
+    assert.ok(errResp, 'expected JSON-RPC error response for id 202');
+    assert.equal(errResp.error?.code, -32602);
+    assert.equal(globalMcpElicitationManager.listPending().length, 0);
+  } finally {
+    await manager.disconnectServer('wire-url-srv');
+  }
 });
 
 test('abort signal, cross-server clearServer isolation, and per-server pending limit', async () => {
@@ -290,7 +356,7 @@ test('abort signal, cross-server clearServer isolation, and per-server pending l
   }
   await assert.rejects(
     () => manager.handleCreate('srv-limit', { message: 'overflow' }),
-    (err: unknown) => err instanceof McpElicitationProtocolError && err.code === -32600,
+    (err: unknown) => err instanceof McpError && err.code === -32600,
   );
   manager.clearServer('srv-limit');
   await Promise.all(limitPromises);
@@ -326,4 +392,251 @@ test('HTTP routes GET /api/mcp/elicitations and POST /api/mcp/elicitations/:id/d
   assert.deepEqual(await decideRes.json(), { ok: true, id: listBody[0].id, action: 'accept' });
   assert.deepEqual(await p, { action: 'accept', content: { token: 'abc' } });
   globalMcpElicitationManager.setEventBus(undefined);
+});
+
+test('validateAndSanitizeElicitationContent supports numeric and boolean enums', () => {
+  const schema = {
+    type: 'object' as const,
+    properties: {
+      level: { type: 'number' as const, enum: [1, 2] },
+      count: { type: 'integer' as const, enum: [10, 20] },
+      flag: { type: 'boolean' as const, enum: [true, false] },
+      onlyTrue: { type: 'boolean' as const, enum: [true] },
+    },
+    required: ['level', 'flag'],
+  };
+
+  assert.deepEqual(
+    validateAndSanitizeElicitationContent(schema, { level: 2, count: '10', flag: false, onlyTrue: true }),
+    { level: 2, count: 10, flag: false, onlyTrue: true },
+  );
+  assert.equal(validateAndSanitizeElicitationContent(schema, { level: 3, flag: true }), null);
+  assert.equal(validateAndSanitizeElicitationContent(schema, { level: 1, flag: true, onlyTrue: false }), null);
+});
+
+test('McpClientManager.setCallTimeoutMs does not clear pending elicitations', async () => {
+  globalMcpElicitationManager.clearAll();
+  const manager = new McpClientManager();
+  const pendingPromise = globalMcpElicitationManager.handleCreate('srv', {
+    message: 'Pending across setCallTimeoutMs',
+  });
+
+  const before = globalMcpElicitationManager.listPending();
+  assert.equal(before.length, 1);
+  const pendingId = before[0].id;
+
+  manager.setCallTimeoutMs('srv', 5000);
+  assert.equal(manager.getCallTimeoutMs('srv'), 5000);
+  assert.equal(globalMcpElicitationManager.listPending().length, 1);
+  assert.equal(globalMcpElicitationManager.listPending()[0].id, pendingId);
+
+  manager.setCallTimeoutMs('srv', undefined);
+  assert.equal(manager.getCallTimeoutMs('srv'), undefined);
+  assert.equal(globalMcpElicitationManager.listPending().length, 1);
+  assert.equal(globalMcpElicitationManager.listPending()[0].id, pendingId);
+
+  globalMcpElicitationManager.decide(pendingId, { action: 'cancel' });
+  assert.deepEqual(await pendingPromise, { action: 'cancel' });
+});
+
+async function withMountedElicitationModal(
+  request: Record<string, unknown>,
+  run: (ctx: {
+    root: any;
+    calls: Array<{ url: string; method: string; body: any }>;
+    clickAllow: () => Promise<void>;
+    textOf: (node: any) => string;
+  }) => Promise<void>,
+): Promise<void> {
+  const restoreDom = installMinimalDom();
+  const originalFetch = (globalThis as unknown as Record<string, unknown>).fetch;
+  const calls: Array<{ url: string; method: string; body: any }> = [];
+  (globalThis as unknown as Record<string, unknown>).fetch = async (input: unknown, init?: any) => {
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
+    calls.push({ url: String(input), method: init?.method ?? 'GET', body });
+    const payload = { ok: true, id: request.id, action: body?.action ?? 'accept' };
+    const text = JSON.stringify(payload);
+    return { ok: true, status: 200, json: async () => payload, text: async () => text };
+  };
+
+  const textOf = (node: any): string => {
+    const walk = (child: any): string => {
+      if (child === null || child === undefined || typeof child === 'boolean') return '';
+      if (typeof child === 'string' || typeof child === 'number') return String(child);
+      if (Array.isArray(child)) return child.map(walk).join('');
+      if (typeof child === 'object' && child.props) return walk(child.props.children);
+      return '';
+    };
+    return walk(node?.props?.children).replace(/\s+/g, ' ').trim();
+  };
+
+  let tree: any;
+  try {
+    setMcpElicitations([request]);
+    await renderer.act(async () => {
+      tree = renderer.create(h(McpElicitationModal));
+    });
+    const clickAllow = async () => {
+      const buttons = tree.root.findAllByType('button');
+      const allowBtn = buttons.find((btn: any) => {
+        const label = textOf(btn);
+        return label === '允许' || label === 'Allow';
+      });
+      assert.ok(allowBtn, 'Allow button should exist');
+      await renderer.act(async () => {
+        await allowBtn.props.onClick();
+      });
+    };
+    await run({ root: tree.root, calls, clickAllow, textOf });
+  } finally {
+    if (tree) {
+      await renderer.act(async () => {
+        tree.unmount();
+      });
+    }
+    setMcpElicitations([]);
+    (globalThis as unknown as Record<string, unknown>).fetch = originalFetch;
+    restoreDom();
+  }
+}
+
+test('McpElicitationModal accepts numeric enum options', async () => {
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-num-enum',
+      serverName: 'srv',
+      message: 'Pick a number',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          level: { type: 'number', title: 'Level', enum: [1, 2] },
+        },
+        required: ['level'],
+      },
+    },
+    async ({ root, calls, clickAllow }) => {
+      const select = root.findByType('select');
+      await renderer.act(async () => {
+        select.props.onChange({ target: { value: '2' } });
+      });
+      await clickAllow();
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].body, { action: 'accept', content: { level: 2 } });
+    },
+  );
+});
+
+test('McpElicitationModal accepts boolean enum options', async () => {
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-bool-enum',
+      serverName: 'srv',
+      message: 'Pick a boolean',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          enabled: { type: 'boolean', title: 'Enabled', enum: [true, false] },
+        },
+        required: ['enabled'],
+      },
+    },
+    async ({ root, calls, clickAllow }) => {
+      const checkbox = root.findByType('input');
+      await renderer.act(async () => {
+        checkbox.props.onChange({ target: { checked: true } });
+      });
+      await clickAllow();
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].body, { action: 'accept', content: { enabled: true } });
+    },
+  );
+});
+
+test('McpElicitationModal omits untouched optional boolean without default, preserves default, sends touched, and requires required boolean', async () => {
+  // 1. Optional without default untouched -> omitted; optional with default -> included; optional touched on->off -> false included
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-bool-semantics-1',
+      serverName: 'srv',
+      message: 'Boolean semantics',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          untouchedOpt: { type: 'boolean', title: 'Untouched Opt' },
+          withDefaultTrue: { type: 'boolean', title: 'Default True', default: true },
+          toggledOpt: { type: 'boolean', title: 'Toggled Opt' },
+        },
+      },
+    },
+    async ({ root, calls, clickAllow }) => {
+      const inputs = root.findAllByType('input');
+      assert.equal(inputs.length, 3);
+      assert.equal(inputs[0].props.checked, false);
+      assert.equal(inputs[1].props.checked, true);
+      assert.equal(inputs[2].props.checked, false);
+
+      // Toggle toggledOpt on then back off so it is touched with value false
+      await renderer.act(async () => {
+        inputs[2].props.onChange({ target: { checked: true } });
+      });
+      await renderer.act(async () => {
+        root.findAllByType('input')[2].props.onChange({ target: { checked: false } });
+      });
+
+      await clickAllow();
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].body, {
+        action: 'accept',
+        content: {
+          withDefaultTrue: true,
+          toggledOpt: false,
+        },
+      });
+      assert.equal('untouchedOpt' in calls[0].body.content, false);
+    },
+  );
+
+  // 2. Required boolean without default: untouched is rejected with validation error; once touched it submits
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-bool-semantics-2',
+      serverName: 'srv',
+      message: 'Required boolean',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          mustConfirm: { type: 'boolean', title: 'Must Confirm' },
+        },
+        required: ['mustConfirm'],
+      },
+    },
+    async ({ root, calls, clickAllow, textOf }) => {
+      await clickAllow();
+      assert.equal(calls.length, 0, 'untouched required boolean should fail validation');
+      const errorText = root
+        .findAllByType('p')
+        .map((p: any) => textOf(p))
+        .join(' ');
+      assert.ok(errorText.length > 0, 'expected validation error message');
+
+      const checkbox = root.findByType('input');
+      await renderer.act(async () => {
+        checkbox.props.onChange({ target: { checked: true } });
+      });
+      await clickAllow();
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].body, {
+        action: 'accept',
+        content: { mustConfirm: true },
+      });
+    },
+  );
 });

@@ -1,12 +1,5 @@
 import { randomUUID } from 'node:crypto';
-export class McpElicitationProtocolError extends Error {
-  readonly code: number;
-  constructor(code: number, message: string) {
-    super(message);
-    this.name = 'McpElicitationProtocolError';
-    this.code = code;
-  }
-}
+import { McpError } from '@earendil-works/pi-mcp';
 import type {
   McpElicitationAction,
   McpElicitationDecisionInput,
@@ -186,7 +179,7 @@ export class McpElicitationManager {
 
     const raw = isPlainObject(params) ? params : {};
     if (raw.mode !== undefined && raw.mode !== 'form') {
-      throw new McpElicitationProtocolError(-32602,
+      throw new McpError(-32602,
         `Unsupported elicitation mode: ${String(raw.mode)}`,
       );
     }
@@ -198,7 +191,7 @@ export class McpElicitationManager {
       }
     }
     if (serverPendingCount >= MAX_PENDING_ELICITATIONS_PER_SERVER) {
-      throw new McpElicitationProtocolError(-32600,
+      throw new McpError(-32600,
         `Too many pending elicitation requests for server "${serverName}"`,
       );
     }
@@ -289,7 +282,7 @@ export class McpElicitationManager {
   }
 
   clearServer(serverName: string): void {
-    for (const [id, entry] of this.pending.entries()) {
+    for (const entry of this.pending.values()) {
       if (entry.request.serverName === serverName) {
         entry.resolve({ action: 'cancel' });
       }
