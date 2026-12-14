@@ -1,5 +1,22 @@
 
 
+## v0.40.63 — 2026-12-14
+
+### 更新内容
+
+- MCP 确认（elicitation）：外部 MCP 服务（如 Google Drive）要求用户确认的敏感操作会在 Web 界面弹出确认窗口。
+- 支持 MCP 2026-07-28 stateless 协议：MCP 服务设置新增「协议」选项；自动模式下，服务端不支持 initialize 时自动回退到 stateless。
+- MCP 确认弹窗使用平台统一的弹窗外壳与控件，字段以选项按钮呈现，多字段表单底部为「取消 / 确定」。
+
+- feat(mcp): 支持 elicitation（form）能力，Drive MCP 敏感操作可弹窗确认 (#880)
+- feat(mcp): 支持 stateless 2026-07-28 协议配置与 -32601 自动回退 (#882)
+- fix(mcp): 跟进 #882 复审项（OAuth 回退、transport factory、null 协议、测试） (#883)
+- fix(web): MCP 确认弹窗改用 DialogShell 与平台 Select (#884)
+- fix(bots): 确认 ACP 进程真的退出后再删；锁视图勾选上限 20 (#881)
+- fix(web): MCP enum 改为选项按钮组 (#885)
+- fix(web): 单 enum 确认改为点选即提交 (#886)
+- fix(web): 多字段底部取消/确定 + 长标签换行 (#887)
+
 ## v0.40.62 — 2026-12-14
 
 ### 更新内容
