@@ -81,7 +81,6 @@ function decodeParam(raw: string | undefined): string | undefined {
   }
 }
 
-
 const mcpElicitationDecisionSchema = obj(
   {
     action: union([lit('accept'), lit('decline'), lit('cancel')]),
@@ -90,7 +89,8 @@ const mcpElicitationDecisionSchema = obj(
   { open: true },
 );
 
-export function registerMcp(app: Hono, _platform: Platform): void {
+export function registerMcp(app: Hono, platform: Platform): void {
+  globalMcpElicitationManager.setEventBus(platform.events);
   app.get('/api/mcp', (c) => {
     return c.json(listMcpServersStatus());
   });

@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X, ShieldAlert } from 'lucide-react';
 import type { McpElicitationAction, McpElicitationPropertySchema, McpElicitationRequest } from '../../../src/contracts/mcp';
 import { api } from '../lib/api';
 import { t } from '../lib/i18n';
 import { removeMcpElicitation, useMcpElicitations } from '../app/mcpElicitationStore';
+import { InlineMarkdown } from './InlineMarkdown';
 
 function buildInitialValues(request: McpElicitationRequest | undefined): Record<string, string | boolean | number> {
   if (!request?.requestedSchema?.properties) return {};
@@ -26,12 +27,28 @@ export const McpElicitationModal: React.FC = () => {
   const [values, setValues] = useState<Record<string, string | boolean | number>>(() => buildInitialValues(current));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setValues(buildInitialValues(current));
     setError(null);
     setSubmitting(false);
+    if (current?.id) {
+      dialogRef.current?.focus();
+    }
   }, [current?.id]);
+
+  useEffect(() => {
+    if (!current) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        e.preventDefault();
+        void submitDecision('cancel');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [current?.id, submitting]);
 
   const properties = useMemo(() => {
     if (!current?.requestedSchema?.properties) return [];
@@ -91,15 +108,55 @@ export const McpElicitationModal: React.FC = () => {
       payloadContent = nextContent;
     }
 
+    if (action === 'accept' && payloadContent && current.requestedSchema?.properties) {
+      for (const [key, prop] of Object.entries(current.requestedSchema.properties)) {
+        const val = payloadContent[key];
+        if (val === undefined) continue;
+        const label = prop.title || key;
+        if (prop.enum && !prop.enum.includes(String(val))) {
+          setError(`${label}: invalid option`);
+          return;
+        }
+        if (typeof val === 'string') {
+          if (prop.minLength !== undefined && val.length < prop.minLength) {
+            setError(`${label}: minLength ${prop.minLength}`);
+            return;
+          }
+          if (prop.maxLength !== undefined && val.length > prop.maxLength) {
+            setError(`${label}: maxLength ${prop.maxLength}`);
+            return;
+          }
+        }
+        if (typeof val === 'number') {
+          if (prop.minimum !== undefined && val < prop.minimum) {
+            setError(`${label}: minimum ${prop.minimum}`);
+            return;
+          }
+          if (prop.maximum !== undefined && val > prop.maximum) {
+            setError(`${label}: maximum ${prop.maximum}`);
+            return;
+          }
+        }
+      }
+    }
+
     setSubmitting(true);
     try {
-      await api(`/api/mcp/elicitations/${encodeURIComponent(current.id)}/decide`, {
-        method: 'POST',
-        body: JSON.stringify({
-          action,
-          ...(payloadContent ? { content: payloadContent } : {}),
-        }),
-      });
+      const res = await api<{ ok?: boolean; action?: McpElicitationAction }>(
+        `/api/mcp/elicitations/${encodeURIComponent(current.id)}/decide`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            action,
+            ...(payloadContent ? { content: payloadContent } : {}),
+          }),
+        },
+      );
+      if (action === 'accept' && res?.action === 'decline') {
+        setError('输入不合法，已拒绝');
+        setSubmitting(false);
+        return;
+      }
       removeMcpElicitation(current.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -187,13 +244,18 @@ export const McpElicitationModal: React.FC = () => {
       onClick={() => void submitDecision('cancel')}
     >
       <div
-        className="w-full max-w-md rounded-[var(--radius-lg)] border border-border bg-panel shadow-xl overflow-hidden"
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="mcp-elicitation-title"
+        className="w-full max-w-md rounded-[var(--radius-lg)] border border-border bg-panel shadow-xl overflow-hidden focus:outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div className="flex items-center gap-2 min-w-0">
             <ShieldAlert className="h-4 w-4 text-accent shrink-0" />
-            <h3 className="text-sm font-semibold text-ink truncate">{t('mcp.elicitation.title')}</h3>
+            <h3 id="mcp-elicitation-title" className="text-sm font-semibold text-ink truncate">{t('mcp.elicitation.title')}</h3>
             {elicitations.length > 1 && (
               <span className="rounded-full bg-surface px-2 py-0.5 text-xs text-muted">
                 {t('mcp.elicitation.queue', { current: 1, total: elicitations.length })}
@@ -216,7 +278,7 @@ export const McpElicitationModal: React.FC = () => {
             {t('mcp.elicitation.server', { name: current.serverName })}
           </div>
           {current.message && (
-            <p className="text-sm text-ink whitespace-pre-wrap break-words">{current.message}</p>
+            <div className="text-sm text-ink break-words"><InlineMarkdown text={current.message} /></div>
           )}
           {properties.length > 0 && (
             <div className="space-y-3 pt-1">

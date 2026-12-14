@@ -1,4 +1,12 @@
 import { randomUUID } from 'node:crypto';
+export class McpElicitationProtocolError extends Error {
+  readonly code: number;
+  constructor(code: number, message: string) {
+    super(message);
+    this.name = 'McpElicitationProtocolError';
+    this.code = code;
+  }
+}
 import type {
   McpElicitationAction,
   McpElicitationDecisionInput,
@@ -10,6 +18,7 @@ import type {
 import type { EventBus } from './events.js';
 
 export const MCP_ELICITATION_TIMEOUT_MS = 5 * 60 * 1000;
+export const MAX_PENDING_ELICITATIONS_PER_SERVER = 20;
 
 interface PendingElicitation {
   request: McpElicitationRequest;
@@ -176,6 +185,24 @@ export class McpElicitationManager {
     }
 
     const raw = isPlainObject(params) ? params : {};
+    if (raw.mode !== undefined && raw.mode !== 'form') {
+      throw new McpElicitationProtocolError(-32602,
+        `Unsupported elicitation mode: ${String(raw.mode)}`,
+      );
+    }
+
+    let serverPendingCount = 0;
+    for (const item of this.pending.values()) {
+      if (item.request.serverName === serverName) {
+        serverPendingCount++;
+      }
+    }
+    if (serverPendingCount >= MAX_PENDING_ELICITATIONS_PER_SERVER) {
+      throw new McpElicitationProtocolError(-32600,
+        `Too many pending elicitation requests for server "${serverName}"`,
+      );
+    }
+
     const message = typeof raw.message === 'string' ? raw.message : '';
     const requestedSchema = normalizeRequestedSchema(raw.requestedSchema);
     const now = Date.now();
@@ -197,11 +224,15 @@ export class McpElicitationManager {
         this.pending.delete(id);
         clearTimeout(entry.timer);
         entry.cleanupAbort?.();
-        this.events?.publish({
-          type: 'mcp_elicitation_resolved',
-          data: { id, action: result.action },
-        });
         resolve(result);
+        try {
+          this.events?.publish({
+            type: 'mcp_elicitation_resolved',
+            data: { id, action: result.action },
+          });
+        } catch {
+          // Ignore subscriber errors so the elicitation promise still settles cleanly.
+        }
       };
 
       const timer = setTimeout(() => {
@@ -261,8 +292,13 @@ export class McpElicitationManager {
     for (const [id, entry] of this.pending.entries()) {
       if (entry.request.serverName === serverName) {
         entry.resolve({ action: 'cancel' });
-        this.pending.delete(id);
       }
+    }
+  }
+
+  clearAll(): void {
+    for (const entry of this.pending.values()) {
+      entry.resolve({ action: 'cancel' });
     }
   }
 }

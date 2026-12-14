@@ -1,14 +1,51 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Hono } from 'hono';
 import { McpClient } from '@earendil-works/pi-mcp';
-import type { McpTransport } from '@earendil-works/pi-mcp/dist/transports/transport.js';
-import type { JsonRpcMessage } from '@earendil-works/pi-mcp/dist/protocol/jsonrpc.js';
+import { registerMcp } from '../src/routes/mcp.js';
 import { EventBus, type PlatformEvent } from '../src/runtime/events.js';
 import {
+  MAX_PENDING_ELICITATIONS_PER_SERVER,
   McpElicitationManager,
+  McpElicitationProtocolError,
   globalMcpElicitationManager,
   validateAndSanitizeElicitationContent,
 } from '../src/runtime/mcp-elicitation.js';
+import { McpClientManager } from '../src/runtime/mcp-manager/client.js';
+import type { Platform } from '../src/runtime/platform.js';
+
+type Transport = Parameters<McpClient['connect']>[0];
+type JsonRpcMessage = Record<string, unknown>;
+
+function createMockTransport(onSend: (msg: JsonRpcMessage, emit: (m: JsonRpcMessage) => void) => void): Transport {
+  const msgHandlers = new Set<(msg: JsonRpcMessage) => void>();
+  const closeHandlers = new Set<() => void>();
+  const emit = (msg: JsonRpcMessage) => {
+    queueMicrotask(() => {
+      for (const cb of msgHandlers) cb(msg);
+    });
+  };
+  const transport = {
+    onMessage(cb: (msg: JsonRpcMessage) => void) {
+      msgHandlers.add(cb);
+      return () => { msgHandlers.delete(cb); };
+    },
+    onClose(cb: () => void) {
+      closeHandlers.add(cb);
+      return () => { closeHandlers.delete(cb); };
+    },
+    onError() { return () => {}; },
+    async start() {},
+    async send(msg: JsonRpcMessage) {
+      onSend(msg, emit);
+    },
+    async close() {
+      for (const cb of closeHandlers) cb();
+    },
+  };
+  (transport as unknown as { __emit: typeof emit }).__emit = emit;
+  return transport as unknown as Transport;
+}
 
 test('validateAndSanitizeElicitationContent validates types, defaults, enums, and strips unknown fields', () => {
   const schema = {
@@ -22,201 +59,242 @@ test('validateAndSanitizeElicitationContent validates types, defaults, enums, an
     required: ['confirm', 'reason'],
   };
 
-  // Missing required field -> null
   assert.equal(validateAndSanitizeElicitationContent(schema, { confirm: true }), null);
-
-  // Invalid integer -> null
   assert.equal(
     validateAndSanitizeElicitationContent(schema, { confirm: true, reason: 'ok', count: 1.5 }),
     null,
   );
-
-  // Invalid enum -> null
   assert.equal(
-    validateAndSanitizeElicitationContent(schema, { confirm: true, reason: 'ok', mode: 'other' }),
+    validateAndSanitizeElicitationContent(schema, { confirm: true, reason: 'ok', mode: 'invalid' }),
     null,
   );
 
-  // Valid with default + extra unknown field stripped
-  const sanitized = validateAndSanitizeElicitationContent(schema, {
-    reason: 'cleanup',
-    count: '3',
-    mode: 'soft',
-    extraUnknown: 'should-be-stripped',
-  });
-  assert.deepEqual(sanitized, {
-    confirm: true,
-    reason: 'cleanup',
+  const valid = validateAndSanitizeElicitationContent(schema, {
+    reason: 'approved',
     count: 3,
-    mode: 'soft',
+    mode: 'hard',
+    extraField: 'should-be-stripped',
+  });
+  assert.deepEqual(valid, {
+    confirm: true,
+    reason: 'approved',
+    count: 3,
+    mode: 'hard',
   });
 });
 
 test('McpElicitationManager handles accept, decline, cancel, timeout, and concurrent isolation', async () => {
-  const bus = new EventBus();
-  const events: PlatformEvent[] = [];
-  const unsub = bus.subscribe((e) => events.push(e));
   const manager = new McpElicitationManager(80);
+  const events: PlatformEvent[] = [];
+  const bus = new EventBus();
+  bus.subscribe((event) => events.push(event));
   manager.setEventBus(bus);
 
-  // Concurrent requests on the same server
-  const p1 = manager.handleCreate('gdrive', {
-    message: 'Trash file A?',
-    requestedSchema: { type: 'object', properties: { confirm: { type: 'boolean' } }, required: ['confirm'] },
+  const p1 = manager.handleCreate('srv-a', {
+    message: 'Confirm A',
+    requestedSchema: {
+      type: 'object',
+      properties: { ok: { type: 'boolean' } },
+      required: ['ok'],
+    },
   });
-  const p2 = manager.handleCreate('gdrive', {
-    message: 'Share file B?',
+  const p2 = manager.handleCreate('srv-b', {
+    message: 'Confirm B',
+    requestedSchema: {
+      type: 'object',
+      properties: { note: { type: 'string' } },
+    },
   });
 
   const pending = manager.listPending();
   assert.equal(pending.length, 2);
-  const [req1, req2] = pending;
-  assert.notEqual(req1.id, req2.id);
 
-  // Decide req2 as decline, req1 as accept
-  assert.deepEqual(manager.decide(req2.id, { action: 'decline' }), { ok: true, action: 'decline' });
-  assert.deepEqual(manager.decide(req1.id, { action: 'accept', content: { confirm: true } }), {
-    ok: true,
-    action: 'accept',
-  });
+  const reqA = pending.find((r) => r.serverName === 'srv-a')!;
+  const reqB = pending.find((r) => r.serverName === 'srv-b')!;
 
-  const [res1, res2] = await Promise.all([p1, p2]);
-  assert.deepEqual(res1, { action: 'accept', content: { confirm: true } });
-  assert.deepEqual(res2, { action: 'decline' });
+  const resA = manager.decide(reqA.id, { action: 'accept', content: { ok: true } });
+  assert.deepEqual(resA, { ok: true, action: 'accept' });
+  assert.deepEqual(await p1, { action: 'accept', content: { ok: true } });
+
+  // Duplicate decide returns error
+  const dupA = manager.decide(reqA.id, { action: 'cancel' });
+  assert.equal(dupA.ok, false);
+
+  const resB = manager.decide(reqB.id, { action: 'decline' });
+  assert.deepEqual(resB, { ok: true, action: 'decline' });
+  assert.deepEqual(await p2, { action: 'decline' });
+
+  const p3 = manager.handleCreate('srv-c', { message: 'Timeout C' });
+  assert.deepEqual(await p3, { action: 'cancel' });
+
   assert.equal(manager.listPending().length, 0);
-
-  // Timeout -> cancel
-  const pTimeout = manager.handleCreate('gdrive', { message: 'Timeout test' });
-  const resTimeout = await pTimeout;
-  assert.deepEqual(resTimeout, { action: 'cancel' });
-  assert.equal(manager.listPending().length, 0);
-
-  // Verify events published
-  assert.ok(events.some((e) => e.type === 'mcp_elicitation' && e.data.id === req1.id));
-  assert.ok(events.some((e) => e.type === 'mcp_elicitation_resolved' && e.data.id === req1.id && e.data.action === 'accept'));
-
-  unsub();
+  assert.equal(events.filter((e) => e.type === 'mcp_elicitation').length, 3);
+  assert.equal(events.filter((e) => e.type === 'mcp_elicitation_resolved').length, 3);
 });
 
-test('Mock MCP server: -32021 without capability vs elicitation/create roundtrip with capability', async () => {
-  function createMockTransport(requireElicitation: boolean): McpTransport {
-    let onMessage: ((msg: JsonRpcMessage) => void) | undefined;
-    let clientHasElicitation = false;
+test('boot-wiring: registerMcp wires platform.events to globalMcpElicitationManager', async () => {
+  globalMcpElicitationManager.clearAll();
+  globalMcpElicitationManager.setEventBus(undefined);
 
-    const transport: McpTransport = {
-      onMessage(handler) {
-        onMessage = handler;
-        return () => { onMessage = undefined; };
-      },
-      onError() { return () => {}; },
-      onClose() { return () => {}; },
-      async start() {},
-      async send(msg) {
-        if (!('method' in msg)) return;
-        const req = msg as { id?: string | number; method: string; params?: Record<string, unknown> };
+  const bus = new EventBus();
+  const events: PlatformEvent[] = [];
+  bus.subscribe((e) => events.push(e));
 
-        if (req.method === 'initialize' && req.id !== undefined) {
-          const caps = (req.params?.capabilities ?? {}) as Record<string, unknown>;
-          clientHasElicitation = Boolean(caps.elicitation);
-          onMessage?.({
-            jsonrpc: '2.0',
-            id: req.id,
-            result: {
-              protocolVersion: '2025-03-26',
-              capabilities: { tools: {} },
-              serverInfo: { name: 'mock-gdrive', version: '1.0.0' },
-            },
-          });
-          return;
-        }
+  const app = new Hono();
+  registerMcp(app, { events: bus } as unknown as Platform);
 
-        if (req.method === 'tools/call' && req.id !== undefined) {
-          if (requireElicitation && !clientHasElicitation) {
-            onMessage?.({
-              jsonrpc: '2.0',
-              id: req.id,
-              error: {
-                code: -32021,
-                message: 'Client lacks elicitation capability',
-                data: { requiredCapabilities: { elicitation: { form: {} } } },
-              },
-            });
-            return;
-          }
-
-          // Trigger elicitation/create from server to client
-          const elicitId = 'elicit-1';
-          const originalSend = transport.send;
-          transport.send = async (replyMsg) => {
-            if ('id' in replyMsg && replyMsg.id === elicitId) {
-              transport.send = originalSend;
-              const result = (replyMsg as { result?: { action?: string; content?: Record<string, unknown> } }).result;
-              onMessage?.({
-                jsonrpc: '2.0',
-                id: req.id!,
-                result: {
-                  content: [{ type: 'text', text: `trashed:${result?.action}:${String(result?.content?.confirm)}` }],
-                },
-              });
-              return;
-            }
-            return originalSend(replyMsg);
-          };
-
-          onMessage?.({
-            jsonrpc: '2.0',
-            id: elicitId,
-            method: 'elicitation/create',
-            params: {
-              message: 'Confirm trashing file?',
-              requestedSchema: {
-                type: 'object',
-                properties: { confirm: { type: 'boolean', default: true } },
-                required: ['confirm'],
-              },
-            },
-          });
-        }
-      },
-      async close() {},
-    };
-    return transport;
-  }
-
-  // 1) Without capability -> -32021
-  const clientWithout = new McpClient({ name: 'test-no-cap', version: '1.0.0' });
-  await clientWithout.connect(createMockTransport(true));
-  await assert.rejects(
-    () => clientWithout.request('tools/call', { name: 'trash_file', arguments: { fileId: '123' } }),
-    (err: unknown) => err instanceof Error && (err as { code?: number }).code === -32021,
-  );
-  await clientWithout.close();
-
-  // 2) With capability + handler -> elicitation/create -> accept -> tool succeeds
-  const clientWith = new McpClient({
-    name: 'test-with-cap',
-    version: '1.0.0',
-    capabilities: { elicitation: { form: {} } },
-  });
-  clientWith.setRequestHandler('elicitation/create', (params, context) =>
-    globalMcpElicitationManager.handleCreate('mock-gdrive', params, context.signal),
-  );
-  await clientWith.connect(createMockTransport(true));
-
-  const callPromise = clientWith.request<{ content: Array<{ type: string; text: string }> }>('tools/call', {
-    name: 'trash_file',
-    arguments: { fileId: '123' },
-  });
-
-  // Wait a tick for elicitation to be registered
-  await new Promise((r) => setTimeout(r, 10));
+  const p = globalMcpElicitationManager.handleCreate('boot-srv', { message: 'Boot check' });
   const pending = globalMcpElicitationManager.listPending();
   assert.equal(pending.length, 1);
-  assert.equal(pending[0].serverName, 'mock-gdrive');
+  assert.equal(events.some((e) => e.type === 'mcp_elicitation' && e.data.id === pending[0].id), true);
 
-  globalMcpElicitationManager.decide(pending[0].id, { action: 'accept', content: { confirm: true } });
-  const toolResult = await callPromise;
-  assert.equal(toolResult.content[0]?.text, 'trashed:accept:true');
+  globalMcpElicitationManager.decide(pending[0].id, { action: 'cancel' });
+  assert.deepEqual(await p, { action: 'cancel' });
+  assert.equal(
+    events.some((e) => e.type === 'mcp_elicitation_resolved' && e.data.id === pending[0].id),
+    true,
+  );
+  globalMcpElicitationManager.setEventBus(undefined);
+});
 
-  await clientWith.close();
+test('McpClientManager.connectServer registers elicitation capability/handler and disconnectServer/closeAll clear pending', async () => {
+  globalMcpElicitationManager.clearAll();
+  const bus = new EventBus();
+  const events: PlatformEvent[] = [];
+  bus.subscribe((e) => events.push(e));
+  globalMcpElicitationManager.setEventBus(bus);
+
+  const manager = new McpClientManager();
+  let seenCapabilities: unknown;
+  const responses: JsonRpcMessage[] = [];
+
+  const transport = createMockTransport((msg, emit) => {
+    if ('method' in msg && msg.method === 'initialize') {
+      seenCapabilities = (msg.params as { capabilities?: unknown })?.capabilities;
+      emit({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          protocolVersion: ((msg.params as { protocolVersion?: string })?.protocolVersion ?? '2025-11-25'),
+          capabilities: {},
+          serverInfo: { name: 'mock-server', version: '1.0.0' },
+        },
+      });
+      return;
+    }
+    if ('method' in msg && msg.method === 'tools/list') {
+      emit({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: { tools: [] },
+      });
+      return;
+    }
+    if ('id' in msg && !('method' in msg)) {
+      responses.push(msg);
+    }
+  });
+
+  await manager.connectServer('prod-srv', { command: 'echo' }, { transport });
+  assert.deepEqual((seenCapabilities as { elicitation?: unknown })?.elicitation, { form: {} });
+
+  // Server sends elicitation/create over production transport
+  (transport as unknown as { __emit: (m: JsonRpcMessage) => void }).__emit({
+    jsonrpc: '2.0',
+    id: 101,
+    method: 'elicitation/create',
+    params: {
+      message: 'Approve production action?',
+      requestedSchema: { type: 'object', properties: { ok: { type: 'boolean' } } },
+    },
+  } as JsonRpcMessage);
+
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(globalMcpElicitationManager.listPending().length, 1);
+
+  // disconnectServer must clear pending with cancel and publish resolved event
+  await manager.disconnectServer('prod-srv');
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(globalMcpElicitationManager.listPending().length, 0);
+  assert.equal(
+    events.some((e) => e.type === 'mcp_elicitation_resolved' && e.data.action === 'cancel'),
+    true,
+  );
+  assert.deepEqual((responses[0] as { result?: unknown })?.result, { action: 'cancel' });
+
+  // Also verify closeAll clears pending
+  const p = globalMcpElicitationManager.handleCreate('other-srv', { message: 'Pending before closeAll' });
+  await manager.closeAll();
+  assert.deepEqual(await p, { action: 'cancel' });
+  assert.equal(globalMcpElicitationManager.listPending().length, 0);
+  globalMcpElicitationManager.setEventBus(undefined);
+});
+
+test('URL mode is rejected with -32602 McpError', async () => {
+  const manager = new McpElicitationManager(500);
+  await assert.rejects(
+    () => manager.handleCreate('srv-url', { mode: 'url', message: 'Open URL', url: 'https://example.com' }),
+    (err: unknown) => err instanceof McpElicitationProtocolError && err.code === -32602,
+  );
+});
+
+test('abort signal, cross-server clearServer isolation, and per-server pending limit', async () => {
+  const manager = new McpElicitationManager(5000);
+  const ac = new AbortController();
+  const pAbort = manager.handleCreate('srv-abort', { message: 'Abort me' }, ac.signal);
+  ac.abort();
+  assert.deepEqual(await pAbort, { action: 'cancel' });
+
+  const pA = manager.handleCreate('srv-a', { message: 'A' });
+  const pB = manager.handleCreate('srv-b', { message: 'B' });
+  manager.clearServer('srv-a');
+  assert.deepEqual(await pA, { action: 'cancel' });
+  assert.equal(manager.listPending().length, 1);
+  assert.equal(manager.listPending()[0].serverName, 'srv-b');
+  manager.decide(manager.listPending()[0].id, { action: 'cancel' });
+  await pB;
+
+  const limitPromises: Promise<unknown>[] = [];
+  for (let i = 0; i < MAX_PENDING_ELICITATIONS_PER_SERVER; i++) {
+    limitPromises.push(manager.handleCreate('srv-limit', { message: `req-${i}` }));
+  }
+  await assert.rejects(
+    () => manager.handleCreate('srv-limit', { message: 'overflow' }),
+    (err: unknown) => err instanceof McpElicitationProtocolError && err.code === -32600,
+  );
+  manager.clearServer('srv-limit');
+  await Promise.all(limitPromises);
+});
+
+test('HTTP routes GET /api/mcp/elicitations and POST /api/mcp/elicitations/:id/decide', async () => {
+  globalMcpElicitationManager.clearAll();
+  const app = new Hono();
+  const bus = new EventBus();
+  registerMcp(app, { events: bus } as unknown as Platform);
+
+  const p = globalMcpElicitationManager.handleCreate('http-srv', {
+    message: 'Confirm via HTTP',
+    requestedSchema: {
+      type: 'object',
+      properties: { token: { type: 'string' } },
+      required: ['token'],
+    },
+  });
+
+  const listRes = await app.request('/api/mcp/elicitations');
+  assert.equal(listRes.status, 200);
+  const listBody = (await listRes.json()) as Array<{ id: string; serverName: string }>;
+  assert.equal(listBody.length, 1);
+  assert.equal(listBody[0].serverName, 'http-srv');
+
+  const decideRes = await app.request(`/api/mcp/elicitations/${listBody[0].id}/decide`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'accept', content: { token: 'abc' } }),
+  });
+  assert.equal(decideRes.status, 200);
+  assert.deepEqual(await decideRes.json(), { ok: true, id: listBody[0].id, action: 'accept' });
+  assert.deepEqual(await p, { action: 'accept', content: { token: 'abc' } });
+  globalMcpElicitationManager.setEventBus(undefined);
 });

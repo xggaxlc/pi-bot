@@ -75,6 +75,8 @@ export function mcpToolToDurableTool(
         const timeoutMs = manager
           ? manager.getCallTimeoutMs(serverName)
           : normalizeMcpCallTimeoutMs(config?.callTimeoutMs);
+        // Note: stateful MCP servers that block tool execution on a 5-minute elicitation
+        // confirmation must configure a larger callTimeoutMs (pi-mcp defaults to 30s).
         const result = await activeClient.callTool(
           tool.name,
           args,
@@ -146,6 +148,7 @@ export class McpClientManager {
       this.serverCallTimeouts.set(serverName, timeoutMs);
     } else {
       this.serverCallTimeouts.delete(serverName);
+    globalMcpElicitationManager.clearServer(serverName);
     }
   }
 
@@ -219,7 +222,11 @@ export class McpClientManager {
     ]);
   }
 
-  async connectServer(serverName: string, config: McpServerConfig): Promise<McpClient> {
+  async connectServer(
+    serverName: string,
+    config: McpServerConfig,
+    options?: { transport?: Parameters<McpClient["connect"]>[0] },
+  ): Promise<McpClient> {
     let callTimeoutMs: number | undefined;
     try {
       callTimeoutMs = normalizeMcpCallTimeoutMs(config.callTimeoutMs);
@@ -259,7 +266,9 @@ export class McpClientManager {
 
     let transport;
     let authProvider: McpAuthProvider | undefined;
-    if ('command' in resolved && typeof resolved.command === 'string' && resolved.command.trim()) {
+    if (options?.transport) {
+      transport = options.transport;
+    } else if ('command' in resolved && typeof resolved.command === 'string' && resolved.command.trim()) {
       this.lastChallenges.delete(serverName);
       transport = new StdioTransport({
         command: resolved.command,
@@ -369,6 +378,7 @@ export class McpClientManager {
     this.serverCallTimeouts.clear();
     this.lastChallenges.clear();
     this.needsSignInServers.clear();
+    globalMcpElicitationManager.clearAll();
     await Promise.allSettled([
       ...providers.map((provider) => provider.settled()),
       ...entries.map(async ([name, client]) => {

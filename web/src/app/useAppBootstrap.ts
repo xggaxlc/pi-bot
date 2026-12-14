@@ -1,5 +1,5 @@
 import type { McpElicitationRequest } from '../../../src/contracts/mcp';
-import { setMcpElicitations } from './mcpElicitationStore';
+import { mergeMcpElicitationSnapshot } from './mcpElicitationStore';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import { t } from '../lib/i18n';
@@ -62,6 +62,7 @@ export async function refreshTasksAndApprovals(): Promise<void> {
   const seq = ++boardRefreshSeq;
   // 打开「在途窗口」：这一发落地之前 SSE 改过的行会被记账，写快照时重放上去（#657）。
   // 不能改成「有增量就丢快照」—— 首屏 store 是空的，丢掉快照就只剩 SSE 送来的那一条，其余要等下一次全量。
+  const snapshotStartedAt = Date.now();
   beginBoardSnapshot();
   try {
     const [tasksResult, approvalsResult, elicitationsResult] = await Promise.allSettled([
@@ -96,7 +97,7 @@ export async function refreshTasksAndApprovals(): Promise<void> {
     }
 
     if (elicitationsResult.status === 'fulfilled') {
-      setMcpElicitations(elicitationsResult.value);
+      mergeMcpElicitationSnapshot(elicitationsResult.value, snapshotStartedAt);
     } else if (!isUnauthorizedError(elicitationsResult.reason)) {
       console.error('Failed to load MCP elicitations:', elicitationsResult.reason);
     }
