@@ -318,15 +318,18 @@ export function parseMcpJsonPaste(val: string): ParsedMcpJsonResult {
         : undefined;
     if (
       targetConfig.protocol !== undefined &&
+      targetConfig.protocol !== null &&
       targetConfig.protocol !== 'auto' &&
       targetConfig.protocol !== '2026-07-28'
     ) {
       return { ok: false, error: { key: 'mcp.form.errProtocol' } };
     }
     const protocol: McpServerProtocol | undefined =
-      targetConfig.protocol === '2026-07-28' || targetConfig.protocol === 'auto'
-        ? targetConfig.protocol
-        : undefined;
+      targetConfig.protocol === '2026-07-28'
+        ? '2026-07-28'
+        : targetConfig.protocol === 'auto' || targetConfig.protocol === null
+          ? 'auto'
+          : undefined;
 
     if (typeof targetConfig.command === 'string') {
       return {
