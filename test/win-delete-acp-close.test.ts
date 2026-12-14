@@ -382,14 +382,17 @@ test('同一 key 新旧共存：两个 pid 都列出、新的 graceful 不受旧
     '旧 pending 还活着，新进程也在：两个都要列出来，按 pid 去重而不是按 key',
   );
 
-  await pool.evictWarmSession('k');
+  // 返回值按 **pid** 计数：同一 key 下的新旧两个活进程是两个占用者，按 key 数只会报 1。
+  assert.equal(await pool.closeSessionsUnderDir(dir), 2, '两个活进程都要算，不能按 key 去重');
 
   assert.deepEqual(
     fresh.closes,
     [{ method: 'session/close', params: { sessionId: 'session-k' } }, 'connection'],
     '新进程的 graceful 必须真的发生（旧 pending 不该把 `session/close` 挡掉）',
   );
-  assert.deepEqual(terminates, [4501, 4502, 4501], '先终止新的，再把调用前已存在的旧 pending 重试一次');
+  // entry 自己那一段与该 key 的其它 pending 现在是并行跑的：只钉次数，不钉先后。
+  assert.equal(terminates.filter((pid) => pid === 4502).length, 1, '新进程终止一次');
+  assert.equal(terminates.filter((pid) => pid === 4501).length, 2, '旧 pending：淘汰时一次 + 这一轮重试一次');
   assert.deepEqual(
     pool.sessionsUnderDir(dir).map((session) => session.pid).sort((a, b) => a - b),
     [4501, 4502],
@@ -408,7 +411,30 @@ test('同一 key 新旧共存：两个 pid 都列出、新的 graceful 不受旧
   assert.equal(((pool as any).pendingExits as Map<string, unknown>).size, 0, '摘干净后 pending 归零');
 });
 
-test('graceful 每个 entry 只做一次：连续两次 evictWarmSession 只发一次 session/close', async () => {
+test('register 同一 key：整轮淘汰旧的再登记，两个活进程都不会丢', async () => {
+  const dir = '/w/bots/register-guard';
+  const terminates: number[] = [];
+  const pool = new WarmSessionPool(60_000, 8, () => 0, {
+    terminate: async (child) => {
+      terminates.push((child as unknown as FakeChild).pid ?? -1);
+      return false; // 旧进程没确认退出 → 留在 pending
+    },
+  });
+
+  await pool.register('r', fakeEntry('r', 5001, `${dir}/home`) as never);
+  const fresh = fakeEntry('r', 5002, `${dir}/home`);
+  await pool.register('r', fresh as never); // 同一 key 再登记一条活的
+
+  assert.deepEqual(terminates, [5001], '登记前必须先把旧的整轮淘汰完（含终止），再 sessions.set');
+  assert.deepEqual(
+    pool.sessionsUnderDir(dir).map((session) => session.pid).sort((a, b) => a - b),
+    [5001, 5002],
+    '旧的进 pending、新的进 sessions：两个都要列得出来（直接覆盖会丢掉旧的）',
+  );
+  assert.equal((pool.get('r') as unknown as FakeEntry).child.pid, 5002, '可复用的必须是新登记的这条');
+});
+
+test('重复淘汰只重试终止、不重复 graceful：第二次 evictWarmSession 不再发 session/close', async () => {
   const dir = '/w/bots/graceful-once';
   let terminates = 0;
   const pool = new WarmSessionPool(60_000, 8, () => 0, {
@@ -540,4 +566,72 @@ test('closeSessionsForAgent：pending 里的旧进程也要收（agent 都删了
   await pool.closeSessionsForAgent('mcode');
 
   assert.deepEqual(terminates, [4951, 4951], 'pending 也要重试一次终止');
+});
+
+test('prunePending：exit 事件漏了也按进程状态摘掉，摘掉之后不再 terminate', async () => {
+  const dir = '/w/bots/prune';
+  let terminates = 0;
+  const pool = new WarmSessionPool(60_000, 8, () => 0, {
+    terminate: async () => {
+      terminates += 1;
+      return false;
+    },
+  });
+  const entry = fakeEntry('pr', 5101, `${dir}/home`);
+  await pool.register('pr', entry as never);
+  await pool.evictWarmSession('pr');
+  assert.equal(pool.sessionsUnderDir(dir).length, 1, '没确认退出的进程还在册');
+
+  // 模拟 exit 事件漏了：进程状态变了，但池子没收到通知。
+  entry.child.exitCode = 0;
+
+  assert.deepEqual(pool.sessionsUnderDir(dir), [], '不 live 的 pending 不该再列出来');
+  assert.equal(
+    ((pool as any).pendingExits as Map<string, unknown>).size,
+    0,
+    'prune 必须把它从 pending 里摘掉（进程已经没了，留着只会一直重试）',
+  );
+  assert.equal(await pool.closeSessionsUnderDir(dir), 0);
+  assert.equal(terminates, 1, 'prune 之后不该再 terminate 它');
+});
+
+test('pending 积压超阈值：只 warn 一次、条目不丢；回落到 0 之后还能再提醒', async () => {
+  const dir = '/w/bots/overflow';
+  const warns: string[] = [];
+  const originalWrite = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: unknown) => {
+    warns.push(String(chunk));
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    const pool = new WarmSessionPool(60_000, 8, () => 0, { terminate: async () => false });
+    // 阈值是 64：每轮 65 条 fake pending（terminate 一律不确认退出）。
+    const fill = async (base: number): Promise<FakeEntry[]> => {
+      const added: FakeEntry[] = [];
+      for (let i = 0; i < 65; i += 1) {
+        const entry = fakeEntry(`o${base + i}`, base + i, `${dir}/h${base + i}`);
+        added.push(entry);
+        await pool.register(`o${base + i}`, entry as never);
+        await pool.evictWarmSession(`o${base + i}`);
+      }
+      return added;
+    };
+    const overflowWarns = (): number => warns.filter((line) => line.includes('待确认退出的进程累计')).length;
+
+    const first = await fill(6000);
+    assert.equal(pool.sessionsUnderDir(dir).length, 65, '超过阈值也一条都不丢');
+    assert.equal(overflowWarns(), 1, '积压提醒只打一次');
+    pool.sessionsUnderDir(dir);
+    assert.equal(overflowWarns(), 1, '持续积压不重复刷日志');
+
+    for (const entry of first) entry.child.exit(0);
+    assert.deepEqual(pool.sessionsUnderDir(dir), [], '全部退出之后 pending 归零');
+
+    const second = await fill(7000);
+    assert.equal(pool.sessionsUnderDir(dir).length, 65, '第二波同样一条不丢');
+    assert.equal(overflowWarns(), 2, '归零重置之后新一波积压还能再提醒（不是永久静音）');
+    for (const entry of second) entry.child.exit(0);
+  } finally {
+    process.stderr.write = originalWrite;
+  }
 });

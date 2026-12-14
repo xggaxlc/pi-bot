@@ -560,8 +560,7 @@ export class WarmSessionPool {
    * 挡住新的），两个都能从列表里消失。只收 live（有 pid）的条目。
    */
   private readonly pendingExits = new Map<string, Map<number, WarmSessionEntry>>();
-  /** 每个 entry 只做一次 `session/close` + `connection.close()`；重复淘汰只重试终止。 */
-  private readonly gracefulClosed = new WeakSet<WarmSessionEntry>();
+  /** 积压超过 `MAX_PENDING_TRACKED` 已经提醒过；总数回落到 0 时重置，再来一波还能再提醒。 */
   private pendingOverflowWarned = false;
 
   private readonly terminate: (child: AcpChildProcess) => Promise<boolean>;
@@ -595,31 +594,35 @@ export class WarmSessionPool {
   }
 
   /**
-   * 淘汰一条热会话：`session/close` → `connection.close()` → 终止并确认退出。graceful 每个 entry 只做一次，重复
-   * 淘汰只重试终止。同一 key 现在可能挂着几个进程（旧 pending + 新进程），只处理一个就会漏掉还活着的那个。
+   * 淘汰一条热会话：`session/close` → `connection.close()` → 终止并确认退出。`sessions.delete` 在每个 await
+   * 之前同步做完，同一 entry 只会进一次这段逻辑：graceful 天然一次，重复淘汰只重试终止。entry 自己那一段与该
+   * key 其它 pending 的重试互不依赖 —— 并行跑，最坏耗时取 max 而不是相加；同一 key 的进程一个都不能漏。
    */
   async evictWarmSession(key: string): Promise<void> {
     this.prunePending();
     const entry = this.sessions.get(key);
-    const others = [...(this.pendingExits.get(key)?.values() ?? [])];
+    const others = [...(this.pendingExits.get(key)?.values() ?? [])].filter((pending) => pending !== entry);
     if (entry) {
       this.sessions.delete(key);
       if (entry.idleTimer) {
         clearTimeout(entry.idleTimer);
         entry.idleTimer = undefined;
       }
-      await this.closeSessionGracefully(entry);
-      await this.terminateTracked(key, entry);
     }
-    await Promise.all(
-      others.filter((pending) => pending !== entry).map((pending) => this.terminateTracked(key, pending)),
-    );
+    await Promise.all([
+      ...(entry ? [this.closeThenTerminate(key, entry)] : []),
+      ...others.map((pending) => this.terminateTracked(key, pending)),
+    ]);
+  }
+
+  /** entry 自己那一段：先 graceful（`session/close` 要走完），再终止并确认退出。 */
+  private async closeThenTerminate(key: string, entry: WarmSessionEntry): Promise<void> {
+    await this.closeSessionGracefully(entry);
+    await this.terminateTracked(key, entry);
   }
 
   /** 一次性清理：`session/close` + `connection.close()`，失败都吞掉（淘汰路径不因对端不客气而抛）。 */
   private async closeSessionGracefully(entry: WarmSessionEntry): Promise<void> {
-    if (this.gracefulClosed.has(entry)) return;
-    this.gracefulClosed.add(entry);
     if (entry.supportsCloseSession) {
       try {
         await runWithTimeout(1500, (signal) =>
@@ -669,7 +672,7 @@ export class WarmSessionPool {
     if (bucket.size === 0) this.pendingExits.delete(key);
   }
 
-  /** 摘掉已经不在的 pending（漏掉的 exit 事件、没起来的进程），积压太多时提示一次。 */
+  /** 摘掉已经不在的 pending（漏掉的 exit 事件、没起来的进程），积压太多时提示一次；回落到 0 之后重新计数。 */
   private prunePending(): void {
     let total = 0;
     for (const [key, bucket] of this.pendingExits) {
@@ -679,6 +682,7 @@ export class WarmSessionPool {
       if (bucket.size === 0) this.pendingExits.delete(key);
       else total += bucket.size;
     }
+    if (total === 0) this.pendingOverflowWarned = false;
     if (total > MAX_PENDING_TRACKED && !this.pendingOverflowWarned) {
       this.pendingOverflowWarned = true;
       log.warn(`ACP 待确认退出的进程累计 ${total} 个（> ${MAX_PENDING_TRACKED}）：仍逐个列出与重试，不丢弃`);
