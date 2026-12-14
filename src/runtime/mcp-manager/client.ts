@@ -1,3 +1,4 @@
+import { globalMcpElicitationManager } from '../mcp-elicitation.js';
 import { defineTool } from '@earendil-works/pi-durable';
 import type {
   ToolExecutionResult,
@@ -313,7 +314,13 @@ export class McpClientManager {
     const client = new McpClient({
       name: `pi-bot-${serverName.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
       version: '1.0.0',
+      capabilities: {
+        elicitation: { form: {} },
+      },
     });
+    client.setRequestHandler('elicitation/create', (params, context) =>
+      globalMcpElicitationManager.handleCreate(serverName, params, context.signal),
+    );
 
     this.pendingClients.set(serverName, client);
     try {

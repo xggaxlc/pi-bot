@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { ApprovalRequest } from '../db.js';
+import type { McpElicitationAction, McpElicitationRequest } from '../contracts/mcp.js';
 import type { BackgroundJobEventPayload } from '../contracts/background-jobs.js';
 import type { ExtensionCardEventPayload, ExtensionStateEventPayload } from '../contracts/extensions.js';
 import type { FollowUpEventPayload } from '../contracts/followup.js';
@@ -60,6 +61,8 @@ export type PlatformEvent =
   | { type: 'schedule'; data: { botId: string; schedule?: ScheduledTask; deletedId?: string } }
   | { type: 'approval'; data: ApprovalRequest }
   | { type: 'approval_resolved'; data: { id: string; status: string } }
+  | { type: 'mcp_elicitation'; data: McpElicitationRequest }
+  | { type: 'mcp_elicitation_resolved'; data: { id: string; action: McpElicitationAction } }
   | {
       type: 'secret_request_resolved';
       data: { id: string; botId: string; conversationId: string; keyName: string; status: SecretRequestStatus; resolvedAt: number };
