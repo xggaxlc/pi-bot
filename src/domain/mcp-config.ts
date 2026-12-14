@@ -11,6 +11,7 @@ import type {
   McpOAuthConfig,
   McpOAuthStatus,
   McpServerConfig,
+  McpServerProtocol,
   McpServerStatus,
   McpStdioServerConfig,
   McpToolDetails,
@@ -24,6 +25,7 @@ export type {
   McpOAuthConfig,
   McpOAuthStatus,
   McpServerConfig,
+  McpServerProtocol,
   McpServerStatus,
   McpStdioServerConfig,
   McpToolDetails,
@@ -37,6 +39,8 @@ export const OAUTH_REQUIRED_MESSAGE =
 export const DEFAULT_MCP_CALL_TIMEOUT_MS = 30_000;
 export const MIN_MCP_CALL_TIMEOUT_MS = 1_000;
 export const MAX_MCP_CALL_TIMEOUT_MS = 600_000;
+export const DEFAULT_MCP_PROTOCOL: McpServerProtocol = 'auto';
+export const VALID_MCP_PROTOCOLS: readonly McpServerProtocol[] = ['auto', '2026-07-28'];
 
 /**
  * Validates and normalizes an optional per-server MCP tool call timeout (in milliseconds).
@@ -55,6 +59,19 @@ export function normalizeMcpCallTimeoutMs(value: unknown): number | undefined {
     );
   }
   return value;
+}
+
+/**
+ * Validates and normalizes an optional MCP protocol setting ('auto' or '2026-07-28').
+ * Defaults to 'auto' when unset (`undefined` or `null`); throws a descriptive error otherwise.
+ */
+export function normalizeMcpProtocol(value: unknown): McpServerProtocol {
+  if (value === undefined || value === null) return DEFAULT_MCP_PROTOCOL;
+  if (value === 'auto' || value === '2026-07-28') {
+    return value;
+  }
+  const display = typeof value === 'string' ? `"${value}"` : String(value);
+  throw new Error(`protocol 只支持 "auto" 或 "2026-07-28"（当前为 ${display}）`);
 }
 
 function isLoopbackHostname(hostname: string): boolean {

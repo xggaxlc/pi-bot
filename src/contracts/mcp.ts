@@ -1,5 +1,8 @@
 export type McpOAuthClientRegistration = 'auto' | 'dcr' | 'cimd';
 
+/** MCP handshake/transport protocol mode. Default 'auto' negotiates initialize first; '2026-07-28' skips initialize and uses stateless server/discover. */
+export type McpServerProtocol = 'auto' | '2026-07-28';
+
 export interface McpOAuthConfig {
   clientId?: string;
   clientSecret?: string;
@@ -27,6 +30,7 @@ export interface McpStdioServerConfig {
   cwd?: string;
   enabled?: boolean;
   callTimeoutMs?: number;
+  protocol?: McpServerProtocol;
 }
 
 export interface McpHttpServerConfig {
@@ -35,6 +39,7 @@ export interface McpHttpServerConfig {
   oauth?: McpOAuthConfig;
   enabled?: boolean;
   callTimeoutMs?: number;
+  protocol?: McpServerProtocol;
 }
 
 export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig;
@@ -57,6 +62,7 @@ export interface McpServerStatus {
   oauth?: McpOAuthConfig;
   oauthStatus?: McpOAuthStatus;
   callTimeoutMs?: number;
+  protocol?: McpServerProtocol;
   connected: boolean;
   error?: string;
   tools: Array<{ name: string; description?: string }>;
@@ -72,6 +78,7 @@ export interface McpServerInput {
   oauth?: McpOAuthConfig;
   enabled?: boolean;
   callTimeoutMs?: number;
+  protocol?: McpServerProtocol;
 }
 
 export type McpOAuthStartResult =

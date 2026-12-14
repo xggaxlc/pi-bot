@@ -3,6 +3,7 @@ import type {
   McpOAuthClientRegistration,
   McpOAuthConfig,
   McpServerInput,
+  McpServerProtocol,
   McpServerStatus,
 } from '../../../types';
 
@@ -115,6 +116,7 @@ export interface McpFormFields {
   url: string;
   headersStr: string;
   callTimeoutMs?: string;
+  protocol?: McpServerProtocol;
   oauthEnabled: boolean;
   oauthClientId: string;
   oauthClientSecret: string;
@@ -143,6 +145,7 @@ export function buildMcpFormFieldsFromServer(server?: McpServerStatus | null): M
     url: server?.url ?? '',
     headersStr: stringifyHeaders(server?.headers),
     callTimeoutMs: server?.callTimeoutMs !== undefined ? String(server.callTimeoutMs) : '',
+    protocol: server?.protocol === '2026-07-28' ? '2026-07-28' : 'auto',
     oauthEnabled: Boolean(oauth),
     oauthClientId: oauth?.clientId ?? '',
     oauthClientSecret: isMasked ? '' : (oauth?.clientSecret ?? ''),
@@ -164,6 +167,9 @@ export function buildMcpPayloadFromForm(fields: McpFormFields): McpServerInput {
     if (Number.isFinite(parsedTimeout)) {
       payload.callTimeoutMs = parsedTimeout;
     }
+  }
+  if (fields.protocol === '2026-07-28') {
+    payload.protocol = '2026-07-28';
   }
   if (fields.type === 'stdio') {
     const cmd = fields.command.trim();
@@ -221,6 +227,7 @@ export function buildMcpPayloadFromForm(fields: McpFormFields): McpServerInput {
 export function buildInitialMcpJson(server: McpServerStatus): string {
   const initialJsonObj: Record<string, unknown> = {};
   const timeoutPart = server.callTimeoutMs !== undefined ? { callTimeoutMs: server.callTimeoutMs } : {};
+  const protocolPart = server.protocol === '2026-07-28' ? { protocol: server.protocol } : {};
   if (server.type === 'stdio') {
     initialJsonObj[server.name] = {
       command: server.command,
@@ -228,6 +235,7 @@ export function buildInitialMcpJson(server: McpServerStatus): string {
       ...(server.env && Object.keys(server.env).length > 0 ? { env: server.env } : {}),
       ...(server.cwd ? { cwd: server.cwd } : {}),
       ...timeoutPart,
+      ...protocolPart,
     };
   } else {
     initialJsonObj[server.name] = {
@@ -235,6 +243,7 @@ export function buildInitialMcpJson(server: McpServerStatus): string {
       ...(server.headers && Object.keys(server.headers).length > 0 ? { headers: server.headers } : {}),
       ...(server.oauth ? { oauth: server.oauth } : {}),
       ...timeoutPart,
+      ...protocolPart,
     };
   }
   return JSON.stringify(initialJsonObj, null, 2);
@@ -250,6 +259,7 @@ export type ParsedMcpJsonResult =
       envStr: string;
       cwd: string;
       callTimeoutMs?: number;
+      protocol?: McpServerProtocol;
     }
   | {
       ok: true;
@@ -259,6 +269,7 @@ export type ParsedMcpJsonResult =
       headersStr: string;
       oauth?: McpOAuthConfig;
       callTimeoutMs?: number;
+      protocol?: McpServerProtocol;
     }
   | {
       ok: false;
@@ -305,6 +316,17 @@ export function parseMcpJsonPaste(val: string): ParsedMcpJsonResult {
       typeof targetConfig.callTimeoutMs === 'number' && Number.isFinite(targetConfig.callTimeoutMs)
         ? targetConfig.callTimeoutMs
         : undefined;
+    if (
+      targetConfig.protocol !== undefined &&
+      targetConfig.protocol !== 'auto' &&
+      targetConfig.protocol !== '2026-07-28'
+    ) {
+      return { ok: false, error: { key: 'mcp.form.errProtocol' } };
+    }
+    const protocol: McpServerProtocol | undefined =
+      targetConfig.protocol === '2026-07-28' || targetConfig.protocol === 'auto'
+        ? targetConfig.protocol
+        : undefined;
 
     if (typeof targetConfig.command === 'string') {
       return {
@@ -319,6 +341,7 @@ export function parseMcpJsonPaste(val: string): ParsedMcpJsonResult {
             : '',
         cwd: typeof targetConfig.cwd === 'string' ? targetConfig.cwd : '',
         ...(callTimeoutMs !== undefined ? { callTimeoutMs } : {}),
+        ...(protocol !== undefined ? { protocol } : {}),
       };
     }
 
@@ -337,6 +360,7 @@ export function parseMcpJsonPaste(val: string): ParsedMcpJsonResult {
             ? (targetConfig.oauth as McpOAuthConfig)
             : undefined,
         ...(callTimeoutMs !== undefined ? { callTimeoutMs } : {}),
+        ...(protocol !== undefined ? { protocol } : {}),
       };
     }
 

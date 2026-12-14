@@ -88,6 +88,15 @@ export const McpServerCard: React.FC<McpServerCardProps> = ({
               {isStdio ? 'stdio' : 'sse'}
             </span>
 
+            {s.protocol === '2026-07-28' && (
+              <span
+                className="px-1.5 py-0.5 rounded bg-[var(--bg-surface-2)] text-[10px] font-mono text-[var(--text-muted)] whitespace-nowrap shrink-0"
+                title={tr('mcp.card.statelessTitle')}
+              >
+                2026-07-28
+              </span>
+            )}
+
             {s.callTimeoutMs !== undefined && (
               <span
                 className="px-1.5 py-0.5 rounded bg-[var(--bg-surface-2)] text-[10px] font-mono text-[var(--text-muted)] whitespace-nowrap shrink-0"
