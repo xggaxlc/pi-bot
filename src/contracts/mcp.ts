@@ -110,6 +110,11 @@ export interface McpToolDetails {
 
 export type McpElicitationPropertyType = 'string' | 'boolean' | 'number' | 'integer';
 
+export interface McpElicitationEnumOption {
+  const: string | number | boolean;
+  title?: string;
+}
+
 export interface McpElicitationPropertySchema {
   type?: McpElicitationPropertyType;
   title?: string;
@@ -117,6 +122,7 @@ export interface McpElicitationPropertySchema {
   default?: string | boolean | number;
   enum?: Array<string | number | boolean>;
   enumNames?: string[];
+  oneOf?: McpElicitationEnumOption[];
   format?: string;
   minLength?: number;
   maxLength?: number;
@@ -137,6 +143,7 @@ export interface McpElicitationRequest {
   serverName: string;
   message: string;
   requestedSchema?: McpElicitationRequestedSchema;
+  _meta?: Record<string, unknown>;
   createdAt: number;
   expiresAt: number;
 }

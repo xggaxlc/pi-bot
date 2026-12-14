@@ -5,7 +5,7 @@ import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import { cn } from '../lib/utils';
 import { removeMcpElicitation, useMcpElicitations } from '../app/mcpElicitationStore';
-import { Button } from '../ui/Button';
+import { Button, type ButtonVariant } from '../ui/Button';
 import { DialogShell } from '../ui/DialogShell';
 import { ErrorBoundary } from './ErrorBoundary';
 import { InlineMarkdown } from './InlineMarkdown';
@@ -13,13 +13,51 @@ import { InlineMarkdown } from './InlineMarkdown';
 const FIELD_INPUT_CLASS =
   'w-full h-9 px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)] hover:border-[var(--border-strong)] transition-colors disabled:opacity-60 disabled:cursor-not-allowed';
 
+interface EnumOptionItem {
+  value: string | number | boolean;
+  label: string;
+}
+
+function getEnumOptions(prop: McpElicitationPropertySchema): EnumOptionItem[] {
+  if (prop.enum && prop.enum.length > 0) {
+    return prop.enum.map((value, idx) => ({
+      value,
+      label: prop.enumNames?.[idx] ?? String(value),
+    }));
+  }
+  if (prop.oneOf && prop.oneOf.length > 0) {
+    return prop.oneOf.map((option) => ({
+      value: option.const,
+      label: option.title ?? String(option.const),
+    }));
+  }
+  return [];
+}
+
+function isQuickConfirmationElicitation(
+  request: McpElicitationRequest | undefined,
+  properties: Array<[string, McpElicitationPropertySchema]>,
+): boolean {
+  if (!request || properties.length !== 1) return false;
+  const [, singleProp] = properties[0];
+  const options = getEnumOptions(singleProp);
+  if (options.length === 0) return false;
+  return options.length <= 4 || request._meta?.isConfirmation === true;
+}
+
+function getQuickActionVariant(index: number): ButtonVariant {
+  if (index === 0) return 'primary';
+  if (index === 1) return 'secondary';
+  return 'outline';
+}
+
 function buildInitialValues(request: McpElicitationRequest | undefined): Record<string, string | boolean | number> {
   if (!request?.requestedSchema?.properties) return {};
   const initial: Record<string, string | boolean | number> = {};
   for (const [key, prop] of Object.entries(request.requestedSchema.properties)) {
     if (prop.default !== undefined) {
       initial[key] = prop.default;
-    } else if ((prop.enum && prop.enum.length > 0) || prop.type !== 'boolean') {
+    } else if (getEnumOptions(prop).length > 0 || prop.type !== 'boolean') {
       initial[key] = '';
     }
   }
@@ -33,6 +71,7 @@ export const McpElicitationModal: React.FC = () => {
   const [values, setValues] = useState<Record<string, string | boolean | number>>(() => buildInitialValues(current));
   const [touched, setTouched] = useState<Set<string>>(() => new Set());
   const [submitting, setSubmitting] = useState(false);
+  const [submittingOptionIndex, setSubmittingOptionIndex] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const radioRefs = useRef<Record<string, Array<HTMLButtonElement | null>>>({});
 
@@ -41,6 +80,7 @@ export const McpElicitationModal: React.FC = () => {
     setTouched(new Set());
     setError(null);
     setSubmitting(false);
+    setSubmittingOptionIndex(null);
     radioRefs.current = {};
   }, [current?.id]);
 
@@ -54,21 +94,30 @@ export const McpElicitationModal: React.FC = () => {
     [current],
   );
 
+  const isQuickMode = isQuickConfirmationElicitation(current, properties);
+
   if (!current) return null;
 
-  const submitDecision = async (action: McpElicitationAction) => {
+  const submitDecision = async (
+    action: McpElicitationAction,
+    directContent?: Record<string, unknown>,
+    optionIndex?: number,
+  ) => {
     if (submitting) return;
     setError(null);
 
     let payloadContent: Record<string, unknown> | undefined;
-    if (action === 'accept' && properties.length > 0) {
+    if (action === 'accept' && directContent !== undefined) {
+      payloadContent = directContent;
+    } else if (action === 'accept' && properties.length > 0) {
       const nextContent: Record<string, unknown> = {};
       for (const [key, prop] of properties) {
         const rawVal = values[key];
         const isRequired = requiredSet.has(key);
         const label = prop.title || key;
 
-        if (prop.enum && prop.enum.length > 0) {
+        const enumOptions = getEnumOptions(prop);
+        if (enumOptions.length > 0) {
           if (rawVal === '' || rawVal === undefined) {
             if (isRequired) {
               setError(t('mcp.elicitation.selectRequired', { label }));
@@ -76,8 +125,8 @@ export const McpElicitationModal: React.FC = () => {
             }
             continue;
           }
-          const matched = prop.enum.find((item) => String(item) === String(rawVal));
-          nextContent[key] = matched !== undefined ? matched : rawVal;
+          const matched = enumOptions.find((item) => String(item.value) === String(rawVal));
+          nextContent[key] = matched !== undefined ? matched.value : rawVal;
           continue;
         }
 
@@ -128,7 +177,8 @@ export const McpElicitationModal: React.FC = () => {
         const val = payloadContent[key];
         if (val === undefined) continue;
         const label = prop.title || key;
-        if (prop.enum && !prop.enum.some((x) => String(x) === String(val))) {
+        const enumOptions = getEnumOptions(prop);
+        if (enumOptions.length > 0 && !enumOptions.some((x) => String(x.value) === String(val))) {
           setError(`${label}: invalid option`);
           return;
         }
@@ -155,6 +205,7 @@ export const McpElicitationModal: React.FC = () => {
       }
     }
 
+    setSubmittingOptionIndex(optionIndex ?? null);
     setSubmitting(true);
     try {
       const res = await api<{ ok?: boolean; action?: McpElicitationAction }>(
@@ -170,12 +221,14 @@ export const McpElicitationModal: React.FC = () => {
       if (action === 'accept' && res?.action === 'decline') {
         setError('输入不合法，已拒绝');
         setSubmitting(false);
+        setSubmittingOptionIndex(null);
         return;
       }
       removeMcpElicitation(current.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setSubmitting(false);
+      setSubmittingOptionIndex(null);
     }
   };
 
@@ -196,35 +249,35 @@ export const McpElicitationModal: React.FC = () => {
     const val = values[key];
     const fieldId = `mcp-elicitation-field-${key}`;
 
-    if (prop.enum && prop.enum.length > 0) {
-      const options = prop.enum;
+    const enumOptions = getEnumOptions(prop);
+    if (enumOptions.length > 0) {
       const hasSelection = val !== undefined && val !== '';
       const selectedIndex = hasSelection
-        ? options.findIndex((item) => String(item) === String(val))
+        ? enumOptions.findIndex((item) => String(item.value) === String(val))
         : -1;
       const labelId = `${fieldId}-label`;
       const descId = `${fieldId}-desc`;
 
       const selectEnumOption = (optionValue: string | number | boolean) => {
-        const matched = options.find((item) => String(item) === String(optionValue));
-        updateFieldValue(key, matched !== undefined ? matched : optionValue);
+        const matched = enumOptions.find((item) => String(item.value) === String(optionValue));
+        updateFieldValue(key, matched !== undefined ? matched.value : optionValue);
       };
 
       const handleRadioKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentIdx: number) => {
-        if (submitting || options.length === 0) return;
+        if (submitting || enumOptions.length === 0) return;
         let nextIdx = -1;
         if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-          nextIdx = (currentIdx + 1) % options.length;
+          nextIdx = (currentIdx + 1) % enumOptions.length;
         } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-          nextIdx = (currentIdx - 1 + options.length) % options.length;
+          nextIdx = (currentIdx - 1 + enumOptions.length) % enumOptions.length;
         } else if (e.key === 'Home') {
           nextIdx = 0;
         } else if (e.key === 'End') {
-          nextIdx = options.length - 1;
+          nextIdx = enumOptions.length - 1;
         }
         if (nextIdx >= 0) {
           e.preventDefault?.();
-          selectEnumOption(options[nextIdx]!);
+          selectEnumOption(enumOptions[nextIdx]!.value);
           radioRefs.current[key]?.[nextIdx]?.focus?.();
         }
       };
@@ -243,13 +296,13 @@ export const McpElicitationModal: React.FC = () => {
             aria-required={isRequired || undefined}
             className="flex flex-wrap gap-2"
           >
-            {options.map((optVal, idx) => {
+            {enumOptions.map((opt, idx) => {
               const selected = selectedIndex === idx;
-              const optionLabel = prop.enumNames?.[idx] ?? String(optVal);
+              const optionLabel = opt.label;
               const isTabStop = selectedIndex >= 0 ? selected : idx === 0;
               return (
                 <button
-                  key={`${idx}-${String(optVal)}`}
+                  key={`${idx}-${String(opt.value)}`}
                   ref={(el) => {
                     if (!radioRefs.current[key]) radioRefs.current[key] = [];
                     radioRefs.current[key][idx] = el;
@@ -259,7 +312,7 @@ export const McpElicitationModal: React.FC = () => {
                   aria-checked={selected}
                   tabIndex={isTabStop ? 0 : -1}
                   disabled={submitting}
-                  onClick={() => selectEnumOption(optVal)}
+                  onClick={() => selectEnumOption(opt.value)}
                   onKeyDown={(e) => handleRadioKeyDown(e, idx)}
                   className={cn(
                     'inline-flex min-h-9 max-w-full items-center justify-center rounded-[var(--radius-md)] border px-3 py-1.5 text-left text-xs font-medium whitespace-normal break-words leading-snug transition-colors select-none cursor-pointer',
@@ -355,7 +408,7 @@ export const McpElicitationModal: React.FC = () => {
       }
       description={t('mcp.elicitation.server', { name: current.serverName })}
       footer={
-        <>
+        isQuickMode ? (
           <Button
             type="button"
             variant="ghost"
@@ -365,26 +418,38 @@ export const McpElicitationModal: React.FC = () => {
           >
             {t('common.cancel')}
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={submitting}
-            onClick={() => void submitDecision('decline')}
-          >
-            {t('mcp.elicitation.decline')}
-          </Button>
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            loading={submitting}
-            disabled={submitting}
-            onClick={() => void submitDecision('accept')}
-          >
-            {submitting ? t('mcp.elicitation.submitting') : t('mcp.elicitation.allow')}
-          </Button>
-        </>
+        ) : (
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={submitting}
+              onClick={() => void submitDecision('cancel')}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={submitting}
+              onClick={() => void submitDecision('decline')}
+            >
+              {t('mcp.elicitation.decline')}
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              loading={submitting}
+              disabled={submitting}
+              onClick={() => void submitDecision('accept')}
+            >
+              {submitting ? t('mcp.elicitation.submitting') : t('mcp.elicitation.allow')}
+            </Button>
+          </>
+        )
       }
     >
       <div className="space-y-4">
@@ -397,10 +462,47 @@ export const McpElicitationModal: React.FC = () => {
             </ErrorBoundary>
           </div>
         )}
-        {properties.length > 0 && (
-          <div className="space-y-3">
-            {properties.map(([key, prop]) => renderField(key, prop))}
-          </div>
+        {isQuickMode ? (
+          (() => {
+            const [singleKey, singleProp] = properties[0]!;
+            const quickOptions = getEnumOptions(singleProp);
+            return (
+              <div className="space-y-2">
+                {singleProp.title && (
+                  <div className="text-xs font-medium text-[var(--text-secondary)]">
+                    {singleProp.title}
+                  </div>
+                )}
+                {singleProp.description && (
+                  <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                    {singleProp.description}
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  {quickOptions.map((opt, idx) => (
+                    <Button
+                      key={`${idx}-${String(opt.value)}`}
+                      type="button"
+                      variant={getQuickActionVariant(idx)}
+                      size="sm"
+                      loading={submitting && submittingOptionIndex === idx}
+                      disabled={submitting}
+                      onClick={() => void submitDecision('accept', { [singleKey]: opt.value }, idx)}
+                      className="min-h-9 h-auto max-w-full py-1.5 whitespace-normal break-words text-center"
+                    >
+                      {opt.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            );
+          })()
+        ) : (
+          properties.length > 0 && (
+            <div className="space-y-3">
+              {properties.map(([key, prop]) => renderField(key, prop))}
+            </div>
+          )
         )}
         {error && (
           <p
