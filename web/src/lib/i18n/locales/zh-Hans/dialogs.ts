@@ -258,6 +258,7 @@ export const zhHansDialogs: Record<keyof typeof enDialogs, string> = {
   'dialogs.botData.lockerDesc': '删除被阻止：{count} 个进程正在使用这个 Bot 的目录。选中的进程会被结束，然后继续删除。',
   'dialogs.botData.lockerScanEmpty': '删除被阻止，但没能确定是哪个进程在占用。可能是终端或资源管理器停在这个目录、杀毒软件正在扫描，或目录权限不允许。关闭它们后重试。',
   'dialogs.botData.lockerTruncated': '目录里文件太多，列表可能不完整；没列出来的进程也可能占着目录。',
+  'dialogs.botData.lockerLimitHint': '一次最多结束 {count} 个进程。先处理这些；删除仍被占用时再处理下一批。',
   'dialogs.botData.lockerReasonHandle': '占用了 {file}',
   'dialogs.botData.lockerReasonHandleNoFile': '占用了这个 Bot 目录里的文件',
   'dialogs.botData.lockerReasonCwd': '工作目录在这个 Bot 的目录里',

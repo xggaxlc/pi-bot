@@ -255,6 +255,7 @@ export const enDialogs = {
   'dialogs.botData.lockerDesc': 'Delete blocked: {count} process(es) are using this Bot’s directory. Selected processes will be ended, then the delete continues.',
   'dialogs.botData.lockerScanEmpty': 'Delete blocked, but the process holding this directory could not be identified. It may be a terminal or Explorer sitting in this folder, antivirus scanning it, or a permission problem. Close them and retry.',
   'dialogs.botData.lockerTruncated': 'Too many files in the directory — the list may be incomplete; processes that are not listed may also be holding the directory.',
+  'dialogs.botData.lockerLimitHint': 'At most {count} processes can be ended at a time. Handle these first; if the delete is still blocked, do the next batch.',
   'dialogs.botData.lockerReasonHandle': 'has {file} open',
   'dialogs.botData.lockerReasonHandleNoFile': 'has a file in this Bot directory open',
   'dialogs.botData.lockerReasonCwd': 'working directory is inside this Bot directory',

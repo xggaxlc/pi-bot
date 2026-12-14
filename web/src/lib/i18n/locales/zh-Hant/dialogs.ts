@@ -258,6 +258,7 @@ export const zhHantDialogs: Record<keyof typeof enDialogs, string> = {
   'dialogs.botData.lockerDesc': '刪除被阻止：{count} 個程序正在使用這個 Bot 的目錄。選中的程序會被結束，然後繼續刪除。',
   'dialogs.botData.lockerScanEmpty': '刪除被阻止，但沒能確定是哪個程序在佔用。可能是終端機或檔案總管停在這個目錄、防毒軟體正在掃描，或目錄權限不允許。關閉它們後重試。',
   'dialogs.botData.lockerTruncated': '目錄裡檔案太多，清單可能不完整；沒列出來的程序也可能佔著目錄。',
+  'dialogs.botData.lockerLimitHint': '一次最多結束 {count} 個程序。先處理這些；刪除仍被佔用時再處理下一批。',
   'dialogs.botData.lockerReasonHandle': '佔用了 {file}',
   'dialogs.botData.lockerReasonHandleNoFile': '佔用了這個 Bot 目錄裡的檔案',
   'dialogs.botData.lockerReasonCwd': '工作目錄在這個 Bot 的目錄裡',
