@@ -204,6 +204,42 @@ export function lockerKillable(locker: BotDirLocker): boolean {
   return locker.canKill && locker.kind !== 'self';
 }
 
+/**
+ * 一次最多能结束几个进程 —— **与后端 `src/runtime/delete-lockers/kill.ts` 的 `MAX_KILL_PIDS` 对齐**：
+ * 服务端按去重后的 pid 数判，超过就**整单** 400 `invalid_pids`（`一次最多结束 20 个进程`），一个都不结束。
+ * 所以勾选阶段就得挡住：让用户勾满 21 个再整单被拒，等于「点了没反应还丢了一次操作」。
+ *
+ * 刻意不从后端 import：`web/` 与仓库根是两套 tsconfig，前端只搬这个数字（改一边必须改另一边）。
+ */
+export const MAX_KILL_LOCKERS = 20;
+
+/** 勾上了几个**能结束**的行（视图的按钮文案与结束上限共用这一份计数，别再各数一遍）。 */
+export function selectedLockerCount(lockers: BotDirLocker[], selectedPids: number[]): number {
+  return lockers.filter((locker) => lockerKillable(locker) && selectedPids.includes(locker.pid)).length;
+}
+
+/**
+ * 勾一个 / 取消勾一个 —— 锁视图勾选的唯一实现（`DeleteBotDialog` 只把 state 交给它）。
+ *
+ * 三条规则：
+ * 1. 不能结束的行点了不算（视图里那个 checkbox 本来就是 disabled，这里再挡一次：能勾的集合只有一个来源）；
+ * 2. 取消勾选**任何时候都行** —— 到上限后连改主意都不允许，用户就被锁死在满格上了；
+ * 3. 「新增」到 {@link MAX_KILL_LOCKERS} 就忽略：保持「用户确认多少就是多少」，不自动截断、不自动改选。
+ *
+ * 没变化时返回**同一份数组**：`setState` 拿到的引用不变，React 直接跳过重渲染。
+ */
+export function toggleLockerSelection(
+  lockers: BotDirLocker[],
+  selectedPids: number[],
+  pid: number,
+): number[] {
+  const locker = lockers.find((item) => item.pid === pid);
+  if (!locker || !lockerKillable(locker)) return selectedPids;
+  if (selectedPids.includes(pid)) return selectedPids.filter((item) => item !== pid);
+  if (selectedLockerCount(lockers, selectedPids) >= MAX_KILL_LOCKERS) return selectedPids;
+  return [...selectedPids, pid];
+}
+
 /** 结束按钮：没勾时告诉用户下一步做什么，勾了才说「会结束几个」。 */
 export function killButtonText(selectedCount: number): string {
   return selectedCount > 0

@@ -1,0 +1,320 @@
+/**
+ * #878：ACP 关闭流程必须在**进程真的退出之后**才算结束。
+ *
+ * 现场有两个洞：
+ *
+ * 1. `terminateProcess` 在 `exit` 之外还有个 1 秒计时器，到点发 SIGKILL 就 resolve，`taskkill` 更是
+ *    fire-and-forget —— 「终止请求发出去了」被当成「进程已经没了」，删除流程继续往下走，`rename` 照样 EPERM。
+ * 2. `evictWarmSession` 在终止**之前**把条目从 `sessions` 删掉，没确认退出的进程从 `sessionsUnderDir()`
+ *    里消失，删除流程 409 那一步列不出这个占用者。
+ *
+ * 钉住的判据：`true` 只代表「看到过 exit」，`false` 是「请求发了但没确认」；没确认的条目必须留在池子里
+ * （能被 `sessionsUnderDir` 列出来、能被 `closeSessionsUnderDir` 再试一次），进程真退出后自己摘掉。
+ *
+ * 这里全部用假 child（EventEmitter + `pid` / `exitCode` / `signalCode` / `stdin.end` / `kill`），不 spawn
+ * 真进程、不发真信号：平台、`killTree`、`killGroup`、时限、`terminate` 全部注入。
+ */
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import test from 'node:test';
+
+const { terminateProcess, WarmSessionPool } = await import('../src/runtime/acp/process-pool.js');
+
+interface FakeChild extends EventEmitter {
+  pid?: number;
+  exitCode: number | null;
+  signalCode: NodeJS.Signals | null;
+  stdin: { end: () => void };
+  kill: (signal?: NodeJS.Signals | number) => boolean;
+  /** 假进程「真的退出」：先写退出码，再 emit `exit`（和真 ChildProcess 的顺序一致）。 */
+  exit: (code?: number | null, signal?: NodeJS.Signals | null) => void;
+}
+
+function fakeChild(pid: number | undefined = 4242): FakeChild {
+  const child = new EventEmitter() as FakeChild;
+  child.pid = pid;
+  child.exitCode = null;
+  child.signalCode = null;
+  child.stdin = { end: () => undefined };
+  child.kill = () => true;
+  child.exit = (code = 0, signal = null) => {
+    child.exitCode = code;
+    child.signalCode = signal;
+    child.emit('exit', code, signal);
+  };
+  return child;
+}
+
+/** 收集 `killGroup` 收到的信号，顺便确认没有用真信号（测试里绝不碰 `process.kill`）。 */
+function signalSpy(): { signals: NodeJS.Signals[]; killGroup: (_child: unknown, signal: NodeJS.Signals) => void } {
+  const signals: NodeJS.Signals[] = [];
+  return {
+    signals,
+    killGroup: (_child: unknown, signal: NodeJS.Signals) => {
+      signals.push(signal);
+    },
+  };
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 顶住事件循环。
+ *
+ * `waitForExit` 的计时器是 `unref()` 的（服务里不该因为等一个进程退出而拖着进程不关），纯计时器的
+ * 用例在测试进程里会被判定为「事件循环空了但 promise 还挂着」，反而等不到结果。
+ */
+function keepAlive(ms: number): () => void {
+  const timer = setTimeout(() => undefined, ms);
+  return () => clearTimeout(timer);
+}
+
+test('terminateProcess：已经退出 → true，且一个信号都不发', async () => {
+  const child = fakeChild(4101);
+  child.exitCode = 0;
+  let treeCalls = 0;
+  const { signals, killGroup } = signalSpy();
+
+  const ok = await terminateProcess(child as never, {
+    platform: 'win32',
+    killTree: async () => {
+      treeCalls += 1;
+      return true;
+    },
+    killGroup,
+  });
+
+  assert.equal(ok, true);
+  assert.equal(treeCalls, 0, '已经退出的进程不该再 taskkill');
+  assert.deepEqual(signals, [], '已经退出的进程不该再发信号');
+});
+
+test('terminateProcess（win32）：等 taskkill 跑完才返回，不提前 resolve', async () => {
+  const child = fakeChild(4102);
+  let treeCalls = 0;
+  let treeResolvedAt = 0;
+  let settledAt = 0;
+  const { signals, killGroup } = signalSpy();
+
+  const promise = terminateProcess(child as never, {
+    platform: 'win32',
+    killTree: async () => {
+      treeCalls += 1;
+      await sleep(30);
+      treeResolvedAt = Date.now();
+      return true;
+    },
+    killGroup,
+    termWaitMs: 500,
+    killWaitMs: 500,
+  });
+  // 进程在 taskkill 还在跑的时候就退出了：结果必须是 true，但不能在 taskkill 返回之前就 resolve。
+  setTimeout(() => child.exit(0), 10);
+
+  const ok = await promise.then((value) => {
+    settledAt = Date.now();
+    return value;
+  });
+
+  assert.equal(ok, true);
+  assert.equal(treeCalls, 1);
+  assert.ok(treeResolvedAt > 0, 'killTree 必须真的被调用');
+  assert.ok(
+    settledAt >= treeResolvedAt,
+    `terminateProcess 在 taskkill 之前就返回了（settled=${settledAt}, taskkill=${treeResolvedAt}）`,
+  );
+  assert.deepEqual(signals, [], 'taskkill 成功时不该再补 SIGTERM');
+});
+
+test('terminateProcess：进程永不退出 → 期限内返回 false，SIGKILL 只补一次', async () => {
+  const child = fakeChild(4103);
+  const { signals, killGroup } = signalSpy();
+  const release = keepAlive(2000);
+  const startedAt = Date.now();
+
+  const ok = await terminateProcess(child as never, {
+    platform: 'win32',
+    killTree: async () => true,
+    killGroup,
+    termWaitMs: 20,
+    killWaitMs: 20,
+  });
+  const elapsed = Date.now() - startedAt;
+  release();
+
+  assert.equal(ok, false, '没看到 exit 就不能说结束成功');
+  assert.deepEqual(signals, ['SIGKILL'], 'graceful 成功时只补一次 SIGKILL');
+  assert.ok(elapsed >= 35, `总预算约 20+20ms，实际 ${elapsed}ms`);
+  assert.ok(elapsed < 1000, `期限到了就该返回，实际 ${elapsed}ms`);
+});
+
+test('terminateProcess（非 win32）：先 SIGTERM，进程一退出就立刻返回 true', async () => {
+  const child = fakeChild(4104);
+  const { signals, killGroup } = signalSpy();
+  let treeCalls = 0;
+  const startedAt = Date.now();
+
+  const promise = terminateProcess(child as never, {
+    platform: 'linux',
+    killTree: async () => {
+      treeCalls += 1;
+      return true;
+    },
+    killGroup,
+    termWaitMs: 5000,
+    killWaitMs: 5000,
+  });
+  setTimeout(() => child.exit(null, 'SIGTERM'), 5);
+  const ok = await promise;
+  const elapsed = Date.now() - startedAt;
+
+  assert.equal(ok, true);
+  assert.deepEqual(signals, ['SIGTERM'], '等到 exit 之后不该再补 SIGKILL');
+  assert.equal(treeCalls, 0, '非 win32 不走 taskkill');
+  assert.ok(elapsed < 1000, `退出事件到了就该返回，实际 ${elapsed}ms`);
+});
+
+test('terminateProcess（win32）：taskkill 返回 false 或抛错 → 回落 SIGTERM', async () => {
+  for (const mode of ['false', 'throw'] as const) {
+    const child = fakeChild(4105);
+    const { signals, killGroup } = signalSpy();
+    const promise = terminateProcess(child as never, {
+      platform: 'win32',
+      killTree: async () => {
+        if (mode === 'throw') throw new Error('taskkill 不可用');
+        return false;
+      },
+      killGroup,
+      termWaitMs: 200,
+      killWaitMs: 200,
+    });
+    setTimeout(() => child.exit(0), 10);
+    const ok = await promise;
+    assert.equal(ok, true, mode);
+    assert.deepEqual(signals, ['SIGTERM'], `${mode}: taskkill 没成必须用 SIGTERM 兜底`);
+  }
+});
+
+interface FakeEntry {
+  key: string;
+  agentId: string;
+  sessionId: string;
+  cwd: string;
+  child: FakeChild;
+  connection: { close: () => void; signal: AbortSignal };
+  supportsCloseSession: boolean;
+  lastUsedAt: number;
+  tail: Promise<void>;
+  permissionMode: 'follow_policy';
+}
+
+function fakeEntry(key: string, pid: number, cwd: string): FakeEntry {
+  return {
+    key,
+    agentId: 'mcode',
+    sessionId: `session-${key}`,
+    cwd,
+    child: fakeChild(pid),
+    connection: { close: () => undefined, signal: new AbortController().signal },
+    supportsCloseSession: false,
+    lastUsedAt: 0,
+    tail: Promise.resolve(),
+    permissionMode: 'follow_policy',
+  };
+}
+
+test('pending 保留：终止没确认退出的会话仍然出现在 sessionsUnderDir 里（否则 409 列不出它）', async () => {
+  const dir = '/w/bots/pending';
+  const pool = new WarmSessionPool(60_000, 8, () => 0, { terminate: async () => false });
+  const entry = fakeEntry('k1', 4201, `${dir}/home`);
+  await pool.register('k1', entry as never);
+
+  await pool.evictWarmSession('k1');
+
+  assert.equal(pool.get('k1'), undefined, '淘汰后不能再被新 turn 复用');
+  assert.deepEqual(
+    pool.sessionsUnderDir(dir).map((session) => session.pid),
+    [4201],
+    '没确认退出的进程必须还能被列出来，否则删除流程会报一个「没有占用者」的 EPERM',
+  );
+
+  entry.child.exit(0);
+
+  assert.deepEqual(pool.sessionsUnderDir(dir), [], 'exit 一到就自己摘掉');
+});
+
+test('pending 重试：closeSessionsUnderDir 会再调一次 terminate，确认退出后不再列入', async () => {
+  const dir = '/w/bots/retry';
+  let calls = 0;
+  const pool = new WarmSessionPool(60_000, 8, () => 0, {
+    terminate: async () => {
+      calls += 1;
+      return calls > 1;
+    },
+  });
+  const entry = fakeEntry('k2', 4202, `${dir}/home`);
+  await pool.register('k2', entry as never);
+  await pool.evictWarmSession('k2');
+  assert.equal(calls, 1);
+  assert.equal(pool.sessionsUnderDir(dir).length, 1);
+
+  const closed = await pool.closeSessionsUnderDir(dir);
+
+  assert.equal(closed, 1, '返回值仍然是处理的会话数');
+  assert.equal(calls, 2, 'pending 的会话必须再试一次 terminate');
+  assert.deepEqual(pool.sessionsUnderDir(dir), [], '确认退出后不再列入');
+  // 已经从 pending 摘掉：再点一次不会再 terminate。
+  assert.equal(await pool.closeSessionsUnderDir(dir), 0);
+  assert.equal(calls, 2);
+});
+
+test('正常路径：进程立刻退出 → 确认成功，不进 pending', async () => {
+  const dir = '/w/bots/normal';
+  let calls = 0;
+  const pool = new WarmSessionPool(60_000, 8, () => 0, {
+    terminate: async (child) => {
+      calls += 1;
+      (child as unknown as FakeChild).exit(0);
+      return true;
+    },
+  });
+  const entry = fakeEntry('k3', 4203, `${dir}/home`);
+  await pool.register('k3', entry as never);
+
+  await pool.evictWarmSession('k3');
+
+  assert.deepEqual(pool.sessionsUnderDir(dir), []);
+  assert.equal(await pool.closeSessionsUnderDir(dir), 0, '已确认退出的会话不该留在 pending 里');
+  assert.equal(calls, 1);
+});
+
+test('pending 不计入热会话上限：限流与 closeAll 都不会卡住', async () => {
+  const dir = '/w/bots/limit';
+  const pool = new WarmSessionPool(60_000, 1, () => 0, { terminate: async () => false });
+  const stuck = fakeEntry('stuck', 4301, `${dir}/home`);
+  await pool.register('stuck', stuck as never);
+  await pool.evictWarmSession('stuck'); // → pending，sessions 空
+
+  await pool.register('keep', fakeEntry('keep', 4302, `${dir}/keep`) as never);
+  await pool.register('other', fakeEntry('other', 4303, `${dir}/other`) as never);
+
+  await pool.enforceWarmSessionLimit('keep');
+
+  assert.equal(pool.get('keep')?.key, 'keep', 'keepKey 不该被挤掉');
+  assert.equal(pool.get('other'), undefined, '上限 1 时要挤掉最久未用的那一路');
+  assert.deepEqual(
+    pool.sessionsUnderDir(dir).map((session) => session.pid).sort((a, b) => a - b),
+    [4301, 4302, 4303],
+    'pending 的进程依旧可列（4301 是 pending，4303 是被挤掉但没确认退出的那个），活着的 keep 也在',
+  );
+
+  const startedAt = Date.now();
+  await pool.closeAll();
+  assert.ok(Date.now() - startedAt < 2000, 'closeAll 不能因为 pending 卡死');
+  assert.equal(pool.get('keep'), undefined, 'closeAll 之后不再有可复用的热会话');
+  assert.deepEqual(
+    pool.sessionsUnderDir(dir).map((session) => session.pid).sort((a, b) => a - b),
+    [4301, 4302, 4303],
+    '一条也没确认退出：三个进程都要留在列表里，否则删除流程看不见它们',
+  );
+});

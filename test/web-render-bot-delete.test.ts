@@ -56,6 +56,9 @@ const data = await importWeb<{
   defaultSelectedPids: (lockers: any[]) => number[];
   lockerKillable: (locker: any) => boolean;
   lockerReasonText: (locker: any) => string;
+  MAX_KILL_LOCKERS: number;
+  selectedLockerCount: (lockers: any[], selectedPids: number[]) => number;
+  toggleLockerSelection: (lockers: any[], selectedPids: number[], pid: number) => number[];
   killButtonText: (selectedCount: number) => string;
   killLockersThenDelete: (input: {
     botId: string;
@@ -790,6 +793,187 @@ test('被占用视图：列表被截断时说一句「可能不完整」，没�
   const empty = await renderLocked({ lockers: [], truncated: true });
   assert.ok(empty.includes('data-testid="bot-delete-scan-empty"'));
   assert.ok(!empty.includes('data-testid="bot-delete-lockers-truncated"'), '空列表不叠截断提示');
+});
+
+// --------------------------------------------------------------- 勾选上限（#879）
+
+/**
+ * 21 条**都能结束**的占用者：服务端全给 `canKill:true`，前端一条都不拦 —— 正是 issue #879 的现场
+ * （列表 21 行全勾得动，接口最多 20 个，勾满就是整单 400 `invalid_pids`）。
+ */
+const MANY_KILLABLE: LockerFixture[] = Array.from({ length: data.MAX_KILL_LOCKERS + 1 }, (_, index) => ({
+  pid: 7000 + index,
+  name: `worker-${index + 1}.exe`,
+  kind: 'external',
+  reason: 'cwd',
+  files: [],
+  canKill: true,
+}));
+
+/** 从头依次勾 `count` 个 —— 走真正的勾选函数，不是测试自己 `slice` 出一份状态。 */
+function selectFirst(lockers: LockerFixture[], count: number): number[] {
+  let selected: number[] = data.defaultSelectedPids(lockers);
+  for (const locker of lockers.slice(0, count)) {
+    selected = data.toggleLockerSelection(lockers, selected, locker.pid);
+  }
+  return selected;
+}
+
+test('勾选上限：21 条能结束的进程只勾得进 20 个，第 21 个 checkbox 是禁用的', async () => {
+  assert.equal(MANY_KILLABLE.length, 21, 'fixture 是 21 条能结束的进程（20 + 1）');
+
+  // 默认 0 选中：一个勾都没有，也没到上限（提示与禁用都不许提前出现）。
+  const fresh = await renderLocked({
+    lockers: MANY_KILLABLE,
+    selectedPids: data.defaultSelectedPids(MANY_KILLABLE),
+  });
+  assert.doesNotMatch(fresh, /<input[^>]*type="checkbox"[^>]*\bchecked=""/, '默认一个都不勾');
+  assert.ok(fresh.includes(data.killButtonText(0)), '没勾时还是那句引导语');
+  assert.ok(!fresh.includes('data-testid="bot-delete-lockers-limit"'), '没到上限就不出现提示');
+  assert.doesNotMatch(
+    /<input[^>]*>/.exec(lockerRow(fresh, 7020))?.[0] ?? '',
+    /\bdisabled=""/,
+    '没到上限时第 21 个也勾得动（不能提前全灰）',
+  );
+
+  // 勾满 20 个（勾选状态由真正的纯函数算出来，再喂给受控视图）。
+  const twenty = selectFirst(MANY_KILLABLE, data.MAX_KILL_LOCKERS);
+  assert.equal(twenty.length, 20, '前 20 条都勾上了');
+  const full = await renderLocked({ lockers: MANY_KILLABLE, selectedPids: twenty });
+
+  const last = /<input[^>]*>/.exec(lockerRow(full, 7020))?.[0] ?? '';
+  assert.match(last, /\bdisabled=""/, '到上限后第 21 个勾不动');
+  assert.doesNotMatch(last, /\bchecked=""/, '第 21 个没勾上');
+  // 已勾的行必须还能取消（否则用户被锁死在满格上）。
+  assert.doesNotMatch(
+    /<input[^>]*>/.exec(lockerRow(full, 7000))?.[0] ?? '',
+    /\bdisabled=""/,
+    '已勾的行随时能取消',
+  );
+  assert.ok(full.includes('结束选中的 20 个进程并继续删除'), '按钮还是 20 个（不多不少）');
+
+  // 真的点一下第 21 个：选中数不变。
+  const afterClick = data.toggleLockerSelection(MANY_KILLABLE, twenty, 7020);
+  assert.deepEqual(afterClick, twenty, '到上限之后「新增」被忽略');
+  assert.equal(afterClick.length, 20);
+  const clicked = await renderLocked({ lockers: MANY_KILLABLE, selectedPids: afterClick });
+  assert.ok(clicked.includes('结束选中的 20 个进程并继续删除'), '点完按钮文案仍是 20');
+  assert.equal(data.killButtonText(afterClick.length), '结束选中的 20 个进程并继续删除');
+});
+
+test('上限提示：勾满 20 个才出现，取消一个就消失（英文界面也不漏中文）', async () => {
+  const twenty = selectFirst(MANY_KILLABLE, data.MAX_KILL_LOCKERS);
+  const full = await renderLocked({ lockers: MANY_KILLABLE, selectedPids: twenty });
+
+  assert.ok(full.includes('data-testid="bot-delete-lockers-limit"'), '到上限要有那行提示');
+  const limitTag =
+    /<p[^>]*data-testid="bot-delete-lockers-limit"[^>]*>/.exec(full)?.[0] ?? '';
+  assert.match(limitTag, /\brole="status"/, `上限提示要 role=status，读屏才念：${limitTag}`);
+  assert.doesNotMatch(limitTag, /aria-live=/, '不叠加 aria-live（role=status 已是 polite）');
+  assert.ok(
+    full.includes('一次最多结束 20 个进程。先处理这些；删除仍被占用时再处理下一批。'),
+    `提示要说清上限与「下一批」：${full.slice(0, 500)}`,
+  );
+  assert.ok(full.includes('data-testid="bot-delete-lockers"'), '列表照旧照画');
+
+  // 取消一个：提示消失，腾出一格后第 21 个又能勾。
+  const nineteen = data.toggleLockerSelection(MANY_KILLABLE, twenty, twenty[0]);
+  assert.equal(nineteen.length, 19);
+  const relaxed = await renderLocked({ lockers: MANY_KILLABLE, selectedPids: nineteen });
+  assert.ok(!relaxed.includes('data-testid="bot-delete-lockers-limit"'), '没到上限就不出现');
+  assert.equal(
+    /<p[^>]*data-testid="bot-delete-lockers-limit"/.test(relaxed),
+    false,
+    '未到上限时这个节点根本不存在（不留 role=status 空壳）',
+  );
+  assert.ok(!relaxed.includes('一次最多结束 20 个进程'), '文案也不许留着');
+  assert.doesNotMatch(
+    /<input[^>]*>/.exec(lockerRow(relaxed, 7020))?.[0] ?? '',
+    /\bdisabled=""/,
+    '腾出一格后第 21 个勾得动',
+  );
+  assert.equal(data.toggleLockerSelection(MANY_KILLABLE, nineteen, 7020).length, 20, '19 + 1 = 20');
+
+  // 英文界面：提示照出现，而且不漏中文。
+  try {
+    i18n.setLocalePreference('en');
+    const en = await renderLocked({ lockers: MANY_KILLABLE, selectedPids: twenty });
+    const hint = /<p[^>]*data-testid="bot-delete-lockers-limit"[^>]*>[\s\S]*?<\/p>/.exec(en)?.[0] ?? '';
+    assert.ok(hint.includes('At most 20 processes'), `英文提示要说清上限：${hint}`);
+    assert.doesNotMatch(hint, /[\u4e00-\u9fff]/, `英文界面不漏中文：${hint}`);
+  } finally {
+    i18n.setLocalePreference('zh-Hans');
+  }
+});
+
+test('提交路径：勾满 20 个时提交的 pids 恰好 20（不截断、不自动改选、一次点击一次请求）', async () => {
+  // 21 条全点一遍：第 21 个进不去。
+  let selection: number[] = data.defaultSelectedPids(MANY_KILLABLE);
+  for (const locker of MANY_KILLABLE) {
+    selection = data.toggleLockerSelection(MANY_KILLABLE, selection, locker.pid);
+  }
+  assert.equal(selection.length, 20, '21 条全点一遍只进去 20 个');
+  assert.deepEqual(
+    selection,
+    MANY_KILLABLE.slice(0, 20).map((locker) => locker.pid),
+    '先进去的 20 个，不自动改选',
+  );
+
+  const stub = stubFetch(() => ({ status: 200, body: { ok: true, killed: selection, failed: [] } }));
+  try {
+    const outcome = await data.killLockersThenDelete({
+      botId: BOT.id,
+      pids: selection,
+      lockers: MANY_KILLABLE,
+      // 重试删除由桩接住：这里只数 kill 那条请求。
+      retryDelete: async () => {},
+    });
+    assert.equal(stub.calls.length, 1, '一次点击一次请求（kill 一次）');
+    assert.equal(stub.calls[0].url, '/api/bots/bot-dj7z/dir-lockers/kill', '路由不变');
+    assert.equal(stub.calls[0].method, 'POST');
+    assert.deepEqual(Object.keys(stub.calls[0].body), ['pids'], 'body 只有 pids');
+    assert.equal(stub.calls[0].body.pids.length, 20, '发出去的正好 20 个');
+    assert.ok(stub.calls[0].body.pids.length <= data.MAX_KILL_LOCKERS, '永远不超过服务端上限');
+    assert.equal(outcome.deleted, true, '结束后自动重试同一次删除并成功');
+  } finally {
+    stub.restore();
+  }
+});
+
+test('MAX_KILL_LOCKERS = 20：20 之后拒绝新增，取消与不能结束的行不受限', () => {
+  assert.equal(data.MAX_KILL_LOCKERS, 20, '服务端 MAX_KILL_PIDS = 20，前端多一个就整单 400');
+
+  // 常量只住在前端这一处，且不 import 后端实现（web/ 与根是两套 tsconfig）。
+  const source = readWebSource('lib/botData.ts');
+  assert.match(source, /export const MAX_KILL_LOCKERS = 20;/, '常量就在 lib/botData');
+  assert.doesNotMatch(source, /from ['"][^'"]*delete-lockers/, '不从后端 import（值靠对齐，不靠耦合）');
+
+  const twenty = selectFirst(MANY_KILLABLE, 20);
+  assert.deepEqual(data.toggleLockerSelection(MANY_KILLABLE, twenty, 7020), twenty, '第 21 个：勾选原样返回');
+  assert.equal(
+    data.toggleLockerSelection(MANY_KILLABLE, twenty, 7020),
+    twenty,
+    '没变化就返回同一份（引用不变，React 不白重渲染）',
+  );
+  assert.deepEqual(data.toggleLockerSelection(MANY_KILLABLE, twenty, 7000), twenty.slice(1), '到上限也能取消');
+  assert.deepEqual(data.toggleLockerSelection(LOCKERS, [], 6262), [], 'canKill:false 的行点了不算');
+  assert.deepEqual(data.toggleLockerSelection(LOCKERS, [], 1), [], 'self 行点了也不算');
+  assert.deepEqual(data.toggleLockerSelection(LOCKERS, [], 4242), [4242], '能结束的行照常勾');
+
+  // 计数只数「能结束且勾上」的行（按钮文案与上限共用这一份）。
+  assert.equal(data.selectedLockerCount(LOCKERS, [4242, 6262, 1]), 1, 'canKill:false / self 不算数');
+  assert.equal(data.selectedLockerCount(MANY_KILLABLE, twenty), 20);
+  assert.equal(data.selectedLockerCount(MANY_KILLABLE, []), 0);
+
+  // 接线：弹窗的勾选走这个纯函数，视图的 disabled 与行为同一份判定。
+  const dialogsSource = readWebSource('features/dialogs/BotDataDialogs.tsx');
+  assert.match(
+    dialogsSource,
+    /setSelectedPids\(\(prev\) => toggleLockerSelection\(lockers, prev, pid\)\)/,
+    'onToggleLocker 必须走纯函数（视图禁用与实际行为同源）',
+  );
+  assert.match(dialogsSource, /const atKillLimit = selectedCount >= MAX_KILL_LOCKERS;/, '上限判定用同一个常量');
+  assert.match(dialogsSource, /disabled=\{!killable \|\| killing \|\| cappedOut\}/, '勾满后未勾的行 disabled');
 });
 
 /**

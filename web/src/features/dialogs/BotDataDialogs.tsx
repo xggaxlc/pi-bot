@@ -19,6 +19,11 @@
  * 进程关掉了）时，「重试删除」作为次要按钮并列显示，勾上任何一行后它就让位。列表被截断（服务端只扫了
  * 一部分）时多说一句 —— 没列出来的进程也可能占着目录。
  *
+ * 勾选有上限（{@link MAX_KILL_LOCKERS} = 20，与后端 `MAX_KILL_PIDS` 对齐）：服务端按**整单**判，超了
+ * 400 一个都不结束。勾满之后就地把没勾的 checkbox 禁用，并在列表下面说一句「先处理这些，下一批再处理」——
+ * 已勾的仍能取消（否则用户被锁死在满格上）。判定本身住 `lib/botData` 的 `toggleLockerSelection`，
+ * 视图只负责画 disabled 与那句提示，不自己再数一遍上限。
+ *
  * **服务端的 `locker.note` 不进 UI**：它是给工具 / 日志看的中文字面量（「pi-bot 的 ACP 进程」），英文或繁体
  * 界面会直接漏出中文。行里的那点说明一律由 `locker.kind` / `locker.reason` 翻成本地化文案（`lockerReasonText`
  * 与 `dialogs.botData.lockerPlatformNote`）；类型上保留 `note` 字段只是为了跟服务端同形。
@@ -36,6 +41,9 @@ import {
   killLockersThenDelete,
   lockerKillable,
   lockerReasonText,
+  MAX_KILL_LOCKERS,
+  selectedLockerCount,
+  toggleLockerSelection,
   type BotDirLocker,
   type BotDirLockedError,
   type BotExportFile,
@@ -153,9 +161,10 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
   const locked = phase !== 'confirm';
   const killing = phase === 'killing';
   // 只数「真的能结束、而且真的画成勾选」的那些行：调用方就算塞了自身/祖先的 pid，按钮也不跟着变。
-  const selectedCount = lockers.filter(
-    (locker) => lockerKillable(locker) && selectedPids.includes(locker.pid),
-  ).length;
+  // 计数函数与勾选上限共用同一个（`lib/botData` 的 `selectedLockerCount`），两边不会各数一套。
+  const selectedCount = selectedLockerCount(lockers, selectedPids);
+  // 勾满了：没勾的能结束行也勾不动（服务端按整单判 20，多一个就是整单 400）。
+  const atKillLimit = selectedCount >= MAX_KILL_LOCKERS;
   // 有没有「真的能点下去」的东西：一条能结束的都没有时（含列表为空），底部换成「重试删除」，
   // 否则那个按钮永远 disabled、用户也永远勾不了任何行 —— 那就是一条死路。
   const killableCount = lockers.filter(lockerKillable).length;
@@ -265,6 +274,9 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
             <ul className="mt-2 space-y-1.5">
               {lockers.map((locker) => {
                 const killable = lockerKillable(locker);
+                const checked = killable && selectedPids.includes(locker.pid);
+                // 到上限后只禁「还没勾上」的行：已勾的必须能取消，否则用户被锁死在满格上。
+                const cappedOut = killable && !checked && atKillLimit;
                 return (
                   <li
                     key={locker.pid}
@@ -275,8 +287,8 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
                   >
                     <input
                       type="checkbox"
-                      checked={killable && selectedPids.includes(locker.pid)}
-                      disabled={!killable || killing}
+                      checked={checked}
+                      disabled={!killable || killing || cappedOut}
                       onChange={() => onToggleLocker(locker.pid)}
                       aria-label={t('dialogs.botData.lockerCheckAria', { name: locker.name, pid: locker.pid })}
                       className="mt-0.5 w-3.5 h-3.5 flex-shrink-0 rounded border-[var(--border-strong)] accent-rose-600 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
@@ -313,6 +325,17 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
                 );
               })}
             </ul>
+            {atKillLimit ? (
+              // 到上限：不是失败，只是「这一批先到这里」。不自动截断 pids，也不自动改选。
+              // `role="status"`（隐含 polite）让读屏在勾满那一刻念出来；不叠加 aria-live。
+              <p
+                data-testid="bot-delete-lockers-limit"
+                role="status"
+                className="mt-2 text-[var(--text-muted)]"
+              >
+                {t('dialogs.botData.lockerLimitHint', { count: MAX_KILL_LOCKERS })}
+              </p>
+            ) : null}
             {hasExternalLocker ? (
               <p data-testid="bot-delete-locker-external-warning" className="mt-2 text-[var(--text-muted)]">
                 {t('dialogs.botData.lockerExternalWarning')}
@@ -503,10 +526,8 @@ export const DeleteBotDialog: React.FC<DeleteBotDialogProps> = ({ open, onOpenCh
   };
 
   const handleToggleLocker = (pid: number) => {
-    const locker = lockers.find((item) => item.pid === pid);
-    // 不能结束的行在视图里本来就是 disabled 的，这里再挡一次：能勾的集合只有一个来源。
-    if (!locker || !lockerKillable(locker)) return;
-    setSelectedPids((prev) => (prev.includes(pid) ? prev.filter((item) => item !== pid) : [...prev, pid]));
+    // 能不能勾、到没到上限，全在纯函数里（视图的 disabled 与实际行为同一份判定）。
+    setSelectedPids((prev) => toggleLockerSelection(lockers, prev, pid));
   };
 
   return (
