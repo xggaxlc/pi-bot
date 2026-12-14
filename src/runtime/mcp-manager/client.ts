@@ -148,7 +148,6 @@ export class McpClientManager {
       this.serverCallTimeouts.set(serverName, timeoutMs);
     } else {
       this.serverCallTimeouts.delete(serverName);
-    globalMcpElicitationManager.clearServer(serverName);
     }
   }
 
@@ -206,6 +205,7 @@ export class McpClientManager {
     this.serverInfo.delete(serverName);
     this.serverResolvedSecrets.delete(serverName);
     this.serverCallTimeouts.delete(serverName);
+    globalMcpElicitationManager.clearServer(serverName);
 
     await Promise.allSettled([
       provider ? provider.settled() : Promise.resolve(),

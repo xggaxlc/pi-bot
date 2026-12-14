@@ -231,6 +231,35 @@ test('McpClientManager.connectServer registers elicitation capability/handler an
   globalMcpElicitationManager.setEventBus(undefined);
 });
 
+test('disconnectServer clears stateless pending without transport abort and calls clearServer', async (t) => {
+  globalMcpElicitationManager.clearAll();
+  const bus = new EventBus();
+  const events: PlatformEvent[] = [];
+  bus.subscribe((e) => events.push(e));
+  globalMcpElicitationManager.setEventBus(bus);
+
+  const manager = new McpClientManager();
+  const clearSpy = t.mock.method(globalMcpElicitationManager, 'clearServer');
+
+  // Directly create a pending elicitation without transport/abort signal (simulating stateless SDK behavior)
+  const p = globalMcpElicitationManager.handleCreate('prod-srv', {
+    message: 'Stateless pending approval',
+  });
+  assert.equal(globalMcpElicitationManager.listPending().length, 1);
+
+  await manager.disconnectServer('prod-srv');
+
+  assert.equal(clearSpy.mock.callCount(), 1);
+  assert.deepEqual(clearSpy.mock.calls[0]?.arguments, ['prod-srv']);
+  assert.equal(globalMcpElicitationManager.listPending().length, 0);
+  assert.deepEqual(await p, { action: 'cancel' });
+  assert.equal(
+    events.some((e) => e.type === 'mcp_elicitation_resolved' && e.data.action === 'cancel'),
+    true,
+  );
+  globalMcpElicitationManager.setEventBus(undefined);
+});
+
 test('URL mode is rejected with -32602 McpError', async () => {
   const manager = new McpElicitationManager(500);
   await assert.rejects(
