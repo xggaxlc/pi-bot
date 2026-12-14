@@ -47,6 +47,7 @@ import {
   TASK_TIMEOUT_TEXT,
   SUBAGENT_TIMEOUT_TEXT,
   carryInto,
+  isInterruptedSettle,
   reportFromRun,
   sessionProbeOf,
   stopSession,
@@ -76,13 +77,15 @@ async function settleAssignmentRun(
     return;
   }
 
-  const carry = await settleCarryOf(deps, conversationId, waited.settled, ctx, after);
-  const maxTurns = carry.failureReason === TURN_LIMIT_REASON ? await deps.maxTurnsOf?.(conversationId) : undefined;
+  const interrupted = isInterruptedSettle(waited.settled);
+  const carry = interrupted ? {} : await settleCarryOf(deps, conversationId, waited.settled, ctx, after);
+  const maxTurns =
+    !interrupted && carry.failureReason === TURN_LIMIT_REASON ? await deps.maxTurnsOf?.(conversationId) : undefined;
   const next: WorkSettleCarry = {};
   carryInto(next, carry);
   if (maxTurns !== undefined) next.maxTurns = maxTurns;
 
-  if ((await sessionBusy(session, conversationId)) || deps.hasPendingApprovals?.(conversationId)) {
+  if (interrupted || (await sessionBusy(session, conversationId)) || deps.hasPendingApprovals?.(conversationId)) {
     await runtime.sleepUntil(now() + WORK_DRAIN_POLL_MS, { ...checkpoint, ...next, phase: 'drain' }, ctx);
     return;
   }
@@ -339,7 +342,11 @@ async function runSubagent(
     );
     return;
   }
-  if ((await sessionBusy(session, conversationId)) || deps.hasPendingApprovals?.(conversationId)) {
+  if (
+    isInterruptedSettle(waited.settled) ||
+    (await sessionBusy(session, conversationId)) ||
+    deps.hasPendingApprovals?.(conversationId)
+  ) {
     await runtime.sleepUntil(now() + WORK_DRAIN_POLL_MS, { ...checkpoint, phase: 'drain' }, ctx);
     return;
   }

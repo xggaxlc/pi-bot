@@ -211,7 +211,7 @@ test('2. ACP 分身 continueId：运行中插话（spawn_subagent + messageSubag
   const dm = await platform.ensureDmThread(botId);
   const dmCid = String(dm.id);
   const work = (platform as any).work as {
-    spawnSubagent: (input: { conversationId: string; title?: string; spec: string; continueId?: string }) => Promise<{ ok: boolean; message: string; runId?: string }>;
+    spawnSubagent: (input: { conversationId: string; title?: string; spec: string; continueId?: string; mode?: string }) => Promise<{ ok: boolean; message: string; runId?: string }>;
   };
 
   // Start slow round 1
@@ -234,6 +234,7 @@ test('2. ACP 分身 continueId：运行中插话（spawn_subagent + messageSubag
     conversationId: dmCid,
     continueId: run1Id,
     spec: 'LIVE_CONTINUE_STEER_1',
+    mode: 'steer',
   });
   assert.equal(liveSteer.ok, true);
   assert.ok(liveSteer.message.includes('已插话到分身'));

@@ -52,7 +52,7 @@ export async function runMessageTaskTool(
   conversationId: string,
   args: Record<string, unknown>,
 ): Promise<BridgeToolResult> {
-  const mode = args.mode === 'followUp' || args.mode === 'interrupt' ? args.mode : 'steer';
+  const mode = args.mode === 'steer' || args.mode === 'followUp' || args.mode === 'interrupt' ? args.mode : 'interrupt';
   const result = await services.messageTask({
     taskId: typeof args.taskId === 'string' ? args.taskId.trim() : '',
     text: typeof args.text === 'string' ? args.text.trim() : '',
@@ -81,12 +81,14 @@ export async function runSpawnSubagentTool(
   conversationId: string,
   args: Record<string, unknown>,
 ): Promise<BridgeToolResult> {
+  const mode = args.mode === 'steer' || args.mode === 'followUp' || args.mode === 'interrupt' ? args.mode : 'interrupt';
   const result = await services.spawnSubagent({
     conversationId,
     spec: typeof args.spec === 'string' ? args.spec.trim() : '',
     title: typeof args.title === 'string' ? args.title : undefined,
     done: typeof args.done === 'string' ? args.done : undefined,
     continueId: typeof args.continueId === 'string' ? args.continueId : undefined,
+    mode,
     model: typeof args.model === 'string' ? args.model : undefined,
     thinkingLevel: typeof args.thinkingLevel === 'string' ? args.thinkingLevel : undefined,
   });

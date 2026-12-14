@@ -41,7 +41,11 @@ export function messageTaskToolDefinition(): McpToolDef {
       properties: {
         taskId: { type: 'string', description: '任务 id。' },
         text: { type: 'string', description: '要追加的话，可以借此改需求。' },
-        mode: { type: 'string', description: 'steer / followUp / interrupt，默认 steer。' },
+        mode: {
+          type: 'string',
+          description:
+            '默认 interrupt：任务未开跑时撤回派单，在跑时打断当前轮并立即处理；steer 在下一个工具边界改计划；followUp 等这一轮结束再说。',
+        },
       },
       required: ['taskId', 'text'],
     },
@@ -75,7 +79,11 @@ export function spawnSubagentToolDefinition(): McpToolDef {
         done: { type: 'string', description: '做完的判据，写给分身看。' },
         continueId: {
           type: 'string',
-          description: '向运行中分身追加说明（插话），或把已结束（完成/失败/超时/取消）的分身在原分身会话里重新拉起接着做下一轮；填该分身最新一轮的 runId（sa…），优先续用而非重开。',
+          description: '向运行中分身插话（默认打断当前轮立即处理，可配 mode 选 steer/followUp），或把已结束（完成/失败/超时/取消）的分身在原分身会话里重新拉起接着做下一轮；填该分身最新一轮的 runId（sa…），优先续用而非重开。',
+        },
+        mode: {
+          type: 'string',
+          description: '仅运行中插话生效：interrupt 打断当前轮并立即处理（默认）；steer 在下一个工具边界改计划；followUp 等这一轮结束再说。',
         },
         model: { type: 'string', description: '可选（外部 ACP 分身默认继承当前 Bot，不支持覆写）。' },
         thinkingLevel: { type: 'string', description: '可选（外部 ACP 分身默认继承当前 Bot，不支持覆写）。' },

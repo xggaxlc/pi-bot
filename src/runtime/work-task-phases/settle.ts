@@ -1,6 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import {
   readSessionAnswer,
+  readSessionProviderError,
   sessionBusy,
 } from '../session-probe.js';
 import { failureCopy } from '../turn-limit.js';
@@ -75,8 +76,13 @@ async function drainAssignment(
   if (!session) return;
 
   const result = await readSessionAnswer(session, checkpoint.sessionConversationId, ctx);
+  const providerError = await readSessionProviderError(
+    session.conversationById,
+    checkpoint.sessionConversationId,
+    ctx,
+  );
   const copy = failureCopy(checkpoint);
-  const status: WorkTerminalStatus = copy ? 'failed' : result.trim() ? 'completed' : 'failed';
+  const status: WorkTerminalStatus = copy || providerError ? 'failed' : result.trim() ? 'completed' : 'failed';
   await toReport(
     runtime,
     ctx,
@@ -102,7 +108,12 @@ async function drainSubagent(
   if (!session) return;
 
   const result = await readSessionAnswer(session, checkpoint.sessionConversationId, ctx);
-  const status: WorkTerminalStatus = result.trim() ? 'completed' : 'failed';
+  const providerError = await readSessionProviderError(
+    session.conversationById,
+    checkpoint.sessionConversationId,
+    ctx,
+  );
+  const status: WorkTerminalStatus = providerError || !result.trim() ? 'failed' : 'completed';
   await toReport(
     runtime,
     ctx,

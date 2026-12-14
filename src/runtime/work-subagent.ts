@@ -21,6 +21,7 @@ import { configuredInt, tryAbortTask } from './work-reconcile.js';
 import type { WorkTaskInput } from './work-task.js';
 import { neutralizeIdentityPrefixes } from '../security/external-content.js';
 import { buildUserChatEntry, buildUserModelText } from './user-message-format.js';
+import { submissionStatusOf } from './work/shared.js';
 import {
   ASSIGNMENT_SPAWN_REFUSAL,
   SUBAGENT_SPAWN_REFUSAL,
@@ -261,17 +262,19 @@ async function startSubagentRun(
  * Interject into a live subagent session (D149 §1). No row, no task, no `round`: the text joins the round that is
  * already running and the answer comes back through that round's report.
  *
- * `steer` injects at the next tool boundary; `ConversationBusy` means another run owns the session right now, so the
- * text is queued as `followUp` instead and the answer says so. `foldChange` is deliberately not copied from
+ * `interrupt` (the default) aborts the current turn and puts the text at the head of the queue; `steer` injects at
+ * the next tool boundary; `followUp` queues behind the current turn. `foldChange` is deliberately not copied from
  * `message_task`: an interjection does not withdraw the previous one.
  */
 export async function steerSubagentRun(input: {
   runId: string;
+  conversationId?: string;
   conversation: Conversation;
   botId: string;
   text: string;
-  mode?: 'steer' | 'followUp';
+  mode?: 'steer' | 'followUp' | 'interrupt';
   source?: 'bot' | 'user';
+  interruptQueueItem?: WorkDeps['interruptQueueItem'];
   acp?: {
     conversationId: string;
     bot: BotConfig;
@@ -281,7 +284,8 @@ export async function steerSubagentRun(input: {
 }): Promise<{ ok: boolean; message: string; runId?: string }> {
   // One token for both attempts: the busy one was never admitted, so the retry must not look like a second message.
   const requestId = subagentSteerRequestId(input.runId, randomUUID());
-  const requestedMode: 'steer' | 'followUp' = input.mode === 'followUp' ? 'followUp' : 'steer';
+  const requestedMode: 'steer' | 'followUp' | 'interrupt' =
+    input.mode === 'steer' || input.mode === 'followUp' || input.mode === 'interrupt' ? input.mode : 'interrupt';
   const idleRefusal = (): { ok: boolean; message: string } => ({
     ok: false,
     message:
@@ -319,21 +323,24 @@ export async function steerSubagentRun(input: {
       origin: isUser ? 'user' : 'bot',
       deferredEntry: { ...entry, requestId },
     });
+    const label = requestedMode === 'interrupt' ? 'interrupt' : 'followUp';
     const when =
-      requestedMode === 'steer'
-        ? '外部 ACP 智能体不支持回合中干预，已改为排队，会在这一轮结束后被处理。'
-        : '它会在这一轮结束后被处理。';
+      requestedMode === 'interrupt'
+        ? '已打断它当前这一轮，立即处理。'
+        : requestedMode === 'steer'
+          ? '外部 ACP 智能体不支持回合中干预，已改为排队，会在这一轮结束后被处理。'
+          : '它会在这一轮结束后被处理。';
     if (isUser) {
       return {
         ok: true,
         runId: input.runId,
-        message: `已向分身 #${input.runId} 追加指示（followUp）。${when}`,
+        message: `已向分身 #${input.runId} 追加指示（${label}）。${when}`,
       };
     }
     return {
       ok: true,
       runId: input.runId,
-      message: `已插话到分身 #${input.runId}（followUp）。${when}${SUBAGENT_STOP}`,
+      message: `已插话到分身 #${input.runId}（${label}）。${when}${SUBAGENT_STOP}`,
     };
   }
   const send = (whenBusy: 'steer' | 'followUp') =>
@@ -349,10 +356,29 @@ export async function steerSubagentRun(input: {
       },
       ctx,
     );
-  let used: 'steer' | 'followUp' = requestedMode;
+  let used: 'steer' | 'followUp' | 'interrupt' = requestedMode;
+  let interrupted = false;
+  let immediate = false;
   try {
     if (requestedMode === 'followUp') {
       await send('followUp');
+    } else if (requestedMode === 'interrupt') {
+      const submission = await send('followUp');
+      const status = await submissionStatusOf(submission, ctx);
+      if (status === 'queued') {
+        const conversationId =
+          input.conversationId ??
+          (typeof (input.conversation as { id?: unknown }).id === 'number'
+            ? String((input.conversation as { id: number }).id)
+            : '');
+        interrupted = input.interruptQueueItem
+          ? await input.interruptQueueItem(conversationId, String(submission.id))
+          : false;
+        used = interrupted ? 'interrupt' : 'followUp';
+      } else {
+        immediate = true;
+        used = 'interrupt';
+      }
     } else {
       try {
         await send('steer');
@@ -366,7 +392,16 @@ export async function steerSubagentRun(input: {
     if (error instanceof ConversationIdle) return idleRefusal();
     throw error;
   }
-  const when = used === 'steer' ? '它会在当前工具轮结束后看到。' : '它会在这一轮结束后被处理。';
+  const when =
+    used === 'interrupt'
+      ? interrupted
+        ? '已打断它当前这一轮，立即处理。'
+        : immediate
+          ? '它当前空闲，已立即开始处理。'
+          : '它会在这一轮结束后被处理。'
+      : used === 'steer'
+        ? '它会在当前工具轮结束后看到。'
+        : '它会在这一轮结束后被处理。';
   const queued =
     used === 'followUp' && requestedMode === 'steer' ? '分身正忙，已改为排队，不会插进当前工具轮。' : '';
   if (input.source === 'user') {
@@ -391,8 +426,8 @@ export async function steerSubagentRun(input: {
  */
 export async function messageSubagentRun(
   deps: Pick<WorkDeps, 'db' | 'harness' | 'threads' | 'refreshBeforeDispatch'> &
-    Partial<Pick<WorkDeps, 'store' | 'hasActiveAcpRun' | 'deliverAcpSubagentMessage'>>,
-  input: { runId: string; text: string; mode?: 'steer' | 'followUp' },
+    Partial<Pick<WorkDeps, 'store' | 'hasActiveAcpRun' | 'deliverAcpSubagentMessage' | 'interruptQueueItem'>>,
+  input: { runId: string; text: string; mode?: 'steer' | 'followUp' | 'interrupt' },
 ): Promise<{ ok: boolean; message: string; runId?: string }> {
   const run = deps.db.getSubagent(input.runId);
   if (!run) return { ok: false, message: `没有分身 ${input.runId}` };
@@ -439,11 +474,13 @@ export async function messageSubagentRun(
       : undefined;
   return steerSubagentRun({
     runId: latest.id,
+    conversationId: latest.subagentConversationId ?? run.subagentConversationId ?? '',
     conversation,
     botId: latest.botId,
     text,
     mode: input.mode,
     source: 'user',
+    ...(deps.interruptQueueItem ? { interruptQueueItem: deps.interruptQueueItem } : {}),
     ...(acp ? { acp } : {}),
   });
 }
@@ -464,7 +501,7 @@ export async function messageSubagentRun(
  * order not terminal → tip of its chain → session still there.
  */
 export async function spawnSubagentRun(
-  deps: Pick<WorkDeps, 'db' | 'harness' | 'whoIs' | 'models' | 'events'> &
+  deps: Pick<WorkDeps, 'db' | 'harness' | 'whoIs' | 'models' | 'events' | 'interruptQueueItem'> &
     Partial<Pick<WorkDeps, 'hasActiveAcpRun' | 'deliverAcpSubagentMessage'>>,
   handlers: SubagentHandlers,
   input: {
@@ -473,6 +510,7 @@ export async function spawnSubagentRun(
     title?: string;
     done?: string;
     continueId?: string;
+    mode?: 'steer' | 'followUp' | 'interrupt';
     model?: string;
     thinkingLevel?: string;
   },
@@ -591,7 +629,16 @@ export async function spawnSubagentRun(
             deliver: deps.deliverAcpSubagentMessage,
           }
         : undefined;
-    return steerSubagentRun({ runId: prev.id, conversation, botId: bot.id, text: fullSpec, ...(acp ? { acp } : {}) });
+    return steerSubagentRun({
+      runId: prev.id,
+      conversationId: prev.subagentConversationId,
+      conversation,
+      botId: bot.id,
+      text: fullSpec,
+      ...(input.mode !== undefined ? { mode: input.mode } : {}),
+      interruptQueueItem: deps.interruptQueueItem,
+      ...(acp ? { acp } : {}),
+    });
   }
 
   const resolved = resolveSubagentModelAndThinking({

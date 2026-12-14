@@ -46,6 +46,8 @@ export interface WorkDeps {
   ensureDmThread(botId: string): Promise<Conversation>;
   /** D37's re-freeze hook, owned by `Platform` (it also serves bot messages). */
   refreshBeforeDispatch(conversationId: string): Promise<void>;
+  /** Abort a busy conversation's current turn and run this queued submission next (`conversations.interruptQueueItem`). */
+  interruptQueueItem(conversationId: string, submissionId: string): Promise<boolean>;
   /**
    * R-07（D198）：状态变了，让侧栏知道。同步签名、平台侧 fire-and-forget —— 这里的状态写手很多是同步的，
    * 一个「只是提示」的事件不该把它们变成 async。
@@ -71,7 +73,7 @@ export interface WorkDeps {
     bot: BotConfig;
     modelPrompt: string;
     displayText: string;
-    mode: 'steer' | 'followUp';
+    mode: 'steer' | 'followUp' | 'interrupt';
     fromBotId: string;
     origin?: 'user' | 'bot';
     deferredEntry?: { kind: string; data: JsonValue; requestId?: string };

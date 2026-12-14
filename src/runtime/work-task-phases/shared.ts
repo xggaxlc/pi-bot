@@ -30,6 +30,12 @@ import type {
 
 export const log = createLogger('work');
 
+/** A turn cut short by an interrupt (or a context reset) is not a failure of the work item. */
+export function isInterruptedSettle(settled: SettledSubmissionRecord | undefined): boolean {
+  if (!settled || settled.status !== 'unanswered' || !('reason' in settled)) return false;
+  return settled.reason === 'aborted' || settled.reason === 'reset';
+}
+
 /**
  * `drain` 相位两次检查之间最长的等待：2 秒，与 `assignment.ts` / `subagent.ts` 各写一份的 `DRAIN_POLL_MS` 同一个数。
  *

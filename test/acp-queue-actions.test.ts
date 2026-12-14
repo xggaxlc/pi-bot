@@ -407,6 +407,109 @@ test('5. ACP 分身会话中取消排队追加指示不写入时间线也不执�
   await waitForThread(String(dm.id), (d) => !d?.live?.running);
 });
 
+test('7. ACP 任务 message_task 默认 interrupt 打断当前轮并把新输入插到队首', async () => {
+  const { botId } = await setupAcpBot('fake-task-interrupt', 'ACP任务打断测试');
+  const delegator = platform.store.createBot({
+    name: 'ACP任务委托方',
+    model: { provider: 'nope', modelId: 'nope' },
+  });
+  const delegatorDm = String((await platform.ensureDmThread(delegator.id)).id);
+  const assigned = await platform.assignTask({
+    fromConversationId: delegatorDm,
+    toBotId: botId,
+    title: 'ACP 任务打断',
+    spec: 'SLEEP_FOR_CANCEL OLD_ACP_TASK',
+  });
+  assert.equal(assigned.ok, true, assigned.message);
+  const taskId = assigned.task!.id;
+
+  const running = await waitFor(async () => {
+    const row = platform.db.getTask(taskId);
+    if (!row?.taskConversationId) return false;
+    const live = await platform.liveState(row.taskConversationId);
+    return live.running ? row : false;
+  }, 'ACP task running');
+  const taskConvId = running.taskConversationId!;
+
+  const res = await platform.messageTask({
+    taskId,
+    text: 'NEW_ACP_TASK_JUMP',
+    fromBotId: delegator.id,
+    fromConversationId: delegatorDm,
+  });
+  assert.equal(res.ok, true, res.message);
+  assert.match(res.message, /（interrupt）/);
+  assert.match(res.message, /已打断它当前这一轮/);
+
+  await waitFor(() => {
+    const row = platform.db.getTask(taskId);
+    return row && row.status === 'completed' ? row : false;
+  }, 'ACP task completed after interrupt');
+  const done = platform.db.getTask(taskId)!;
+  assert.ok(done.result.includes('NEW_ACP_TASK_JUMP'), done.result);
+  assert.equal(done.result.includes('OLD_ACP_TASK'), false, '被打断的旧轮不应产出回答');
+
+  await waitForThread(
+    taskConvId,
+    (d) =>
+      !d?.live?.running &&
+      Array.isArray(d?.entries) &&
+      d.entries.some((e: any) => e.role === 'note' && String(e.text).includes('已停止外部 ACP 智能体执行')),
+  );
+});
+
+test('8. ACP 分身 continueId 默认 interrupt 打断当前轮并把新输入插到队首', async () => {
+  const { botId } = await setupAcpBot('fake-sub-interrupt', 'ACP分身打断测试');
+  const dm = await platform.ensureDmThread(botId);
+  const dmCid = String(dm.id);
+  const work = (platform as any).work as {
+    spawnSubagent: (input: {
+      conversationId: string;
+      title?: string;
+      spec: string;
+      continueId?: string;
+    }) => Promise<{ ok: boolean; message: string; runId?: string }>;
+  };
+
+  const spawned = await work.spawnSubagent({
+    conversationId: dmCid,
+    title: '慢分身打断',
+    spec: 'SLEEP_FOR_CANCEL OLD_ACP_SUB',
+  });
+  assert.equal(spawned.ok, true, spawned.message);
+  const runId = spawned.runId!;
+  const runningRow = await waitFor(async () => {
+    const row = platform.db.getSubagent(runId);
+    if (!row || row.status !== 'running' || !row.subagentConversationId) return false;
+    return (await platform.liveState(row.subagentConversationId)).running ? row : false;
+  }, 'ACP subagent running');
+
+  const res = await work.spawnSubagent({
+    conversationId: dmCid,
+    continueId: runId,
+    title: '追加要求',
+    spec: 'NEW_ACP_SUB_JUMP',
+  });
+  assert.equal(res.ok, true, res.message);
+  assert.match(res.message, /（interrupt）/);
+  assert.match(res.message, /已打断它当前这一轮/);
+
+  await waitFor(() => {
+    const row = platform.db.getSubagent(runId);
+    return row && row.status === 'completed' ? row : false;
+  }, 'ACP subagent completed after interrupt');
+  const done = platform.db.getSubagent(runId)!;
+  assert.ok(done.result.includes('NEW_ACP_SUB_JUMP'), done.result);
+  assert.equal(done.result.includes('OLD_ACP_SUB'), false, '被打断的旧轮不应产出回答');
+  await waitForThread(
+    runningRow.subagentConversationId!,
+    (d) =>
+      !d?.live?.running &&
+      Array.isArray(d?.entries) &&
+      d.entries.some((e: any) => e.role === 'note' && String(e.text).includes('已停止外部 ACP 智能体执行')),
+  );
+});
+
 test('6. 前端：ACP Bot 隐藏干预按钮并严格校验队列接口 ok 状态', async () => {
   const chatArea = readWebSource('features/chat/ChatArea.tsx');
   assert.match(chatArea, /onSteerQueue=\{activeBot\?\.acpAgentId \? undefined : onSteerQueue\}/);

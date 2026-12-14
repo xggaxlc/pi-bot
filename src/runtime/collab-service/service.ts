@@ -119,7 +119,7 @@ export class CollabService {
   async messageTask(input: {
     taskId: string;
     text: string;
-    mode: 'steer' | 'followUp' | 'interrupt';
+    mode?: 'steer' | 'followUp' | 'interrupt';
     fromBotId: string;
     fromConversationId?: string;
     source?: 'bot' | 'user';
@@ -229,7 +229,7 @@ export class CollabService {
   async messageSubagent(input: {
     runId: string;
     text: string;
-    mode?: 'steer' | 'followUp';
+    mode?: 'steer' | 'followUp' | 'interrupt';
   }): Promise<{ ok: boolean; message: string; runId?: string }> {
     return this.deps.work.messageSubagent(input);
   }

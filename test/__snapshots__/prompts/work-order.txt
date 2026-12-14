@@ -149,7 +149,7 @@
 </guidelines>
 </instructions>
 
-=== tools（25 个，紧凑 JSON 13492 字符；下面是格式化后的同一份）===
+=== tools（25 个，紧凑 JSON 13636 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -708,7 +708,7 @@
     "type": "function",
     "function": {
       "name": "spawn_subagent",
-      "description": "开一个私有分身并立刻返回，跑完结果回到这个会话，用来挪走会卡住窗口的多步活。任务会话、分身会话和定时任务里不能调用；定时任务剩下的交主对话。spec 必须自包含。调用后对用户说“已转到后台，完成后会回来”，然后停止。",
+      "description": "开私有分身并立刻返回，跑完回到本会话。任务会话、分身会话和定时任务里不能调用；spec 必须自包含。插话默认直接打断当前轮，温和传 steer/followUp。调用后对用户说“已转到后台，完成后会回来”，然后停止。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -726,7 +726,11 @@
           },
           "continueId": {
             "type": "string",
-            "description": "向运行中分身追加说明（插话），或把已结束（完成/失败/超时/取消）的分身在原分身会话里重新拉起接着做下一轮；填该分身最新一轮的 runId（sa…），优先续用而非重开。"
+            "description": "向运行中分身插话（默认打断当前轮立即处理，可配 mode 选 steer/followUp），或把已结束（完成/失败/超时/取消）的分身在原分身会话里重新拉起接着做下一轮；填该分身最新一轮的 runId（sa…），优先续用而非重开。"
+          },
+          "mode": {
+            "type": "string",
+            "description": "仅运行中插话生效：interrupt 打断当前轮并立即处理（默认）；steer 在下一个工具边界改计划；followUp 等这一轮结束再说。"
           },
           "model": {
             "type": "string",

@@ -211,6 +211,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     whoIs: host.whoIs,
     ensureDmThread: host.ensureDmThread,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
+    interruptQueueItem: (conversationId, submissionId) => conversations.interruptQueueItem(conversationId, submissionId),
     noteActivity: (botIds) => activityFeed.noteActivity(botIds, 'task'),
     deliverAcpTaskMessage: (input) => conversations.deliverAcpTaskMessage(input),
     abortAcpConversation: (conversationId) => conversations.abortAcpIfActive(conversationId),

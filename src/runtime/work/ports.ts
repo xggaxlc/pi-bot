@@ -49,11 +49,21 @@ export async function stopInitiated(this: WorkServiceInternal, input: {
 /** Kept for direct unit-test coverage of the `ConversationBusy` fallback (`test/subagent-continue.test.ts`). */
 export function steerSubagent(this: WorkServiceInternal, input: {
   runId: string;
+  conversationId?: string;
   conversation: Conversation;
   botId: string;
   text: string;
+  mode?: 'steer' | 'followUp' | 'interrupt';
 }): Promise<{ ok: boolean; message: string; runId?: string }> {
-  return steerSubagentRun(input);
+  return steerSubagentRun({
+    ...input,
+    conversationId:
+      input.conversationId ??
+      (typeof (input.conversation as { id?: unknown }).id === 'number'
+        ? String((input.conversation as { id: number }).id)
+        : ''),
+    interruptQueueItem: this.deps.interruptQueueItem,
+  });
 }
 
 export async function spawnSubagent(this: WorkServiceInternal, input: {
@@ -62,6 +72,7 @@ export async function spawnSubagent(this: WorkServiceInternal, input: {
   title?: string;
   done?: string;
   continueId?: string;
+  mode?: 'steer' | 'followUp' | 'interrupt';
   model?: string;
   thinkingLevel?: string;
 }): Promise<{ ok: boolean; message: string; runId?: string }> {
@@ -90,7 +101,7 @@ export async function cancelSubagent(this: WorkServiceInternal, input: { runId: 
 export async function messageSubagent(this: WorkServiceInternal, input: {
   runId: string;
   text: string;
-  mode?: 'steer' | 'followUp';
+  mode?: 'steer' | 'followUp' | 'interrupt';
 }): Promise<{ ok: boolean; message: string; runId?: string }> {
   return messageSubagentRun(this.deps, input);
 }

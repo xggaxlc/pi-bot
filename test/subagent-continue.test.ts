@@ -319,7 +319,7 @@ test('已结束的分身再用 continueId：同一会话开新一轮，新行、
 });
 
 // ------------------------------------------------------------------ 3 + 4. live round → steer, ordering
-test('运行中的分身：continueId 变成插话，不建行；插话先于回报，回报里是插话之后的回答', async () => {
+test('运行中的分身：显式 mode=steer 仍走温和插话，不建行；插话先于回报，回报里是插话之后的回答', async () => {
   const alpha = bot('STEER-ALPHA');
   const alphaDm = await dmOf(alpha.id);
 
@@ -331,7 +331,13 @@ test('运行中的分身：continueId 变成插话，不建行；插话先于回
   const rowsBefore = platform.db.listSubagents({ botId: alpha.id, limit: 100 }).length;
   const roundBefore = runOf(runId).round;
 
-  const steered = await continueRun(alphaDm, runId, 'STEER-TEXT 把范围缩小到 C1-e ANSWER:STEER-ANSWER 插话后的结论');
+  const steered = await platform.work.spawnSubagent({
+    conversationId: alphaDm,
+    continueId: runId,
+    title: 'STEER-TEXT',
+    spec: 'STEER-TEXT 把范围缩小到 C1-e ANSWER:STEER-ANSWER 插话后的结论',
+    mode: 'steer',
+  });
   assert.equal(steered.ok, true, steered.message);
   assert.equal(steered.runId, runId, '插话不产生新 runId');
   assert.match(steered.message, /已插话到分身/);
@@ -366,7 +372,7 @@ test('运行中的分身：continueId 变成插话，不建行；插话先于回
 // ------------------------------------------------------------------ 4b. the busy fallback（替身会话）
 test('插话提交撞上 ConversationBusy：改发 followUp，文案说明已排队，requestId 不变', async () => {
   const work = platform.work as unknown as {
-    steerSubagent(input: { runId: string; conversation: unknown; botId: string; text: string }): Promise<{
+    steerSubagent(input: { runId: string; conversation: unknown; botId: string; text: string; mode?: string }): Promise<{
       ok: boolean;
       message: string;
       runId?: string;
@@ -381,7 +387,7 @@ test('插话提交撞上 ConversationBusy：改发 followUp，文案说明已排
     },
   };
 
-  const result = await work.steerSubagent({ runId: 'sa-stub', conversation, botId: 'bot-a', text: '插话正文' });
+  const result = await work.steerSubagent({ runId: 'sa-stub', conversation, botId: 'bot-a', text: '插话正文', mode: 'steer' });
   assert.deepEqual(
     attempts.map((attempt) => attempt.whenBusy),
     ['steer', 'followUp'],

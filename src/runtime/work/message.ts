@@ -18,20 +18,22 @@ import { withdrawAssignmentHandoff } from '../work-stop-all.js';
 import type { WorkTaskInput } from '../work-task.js';
 import { neutralizeIdentityPrefixes } from '../../security/external-content.js';
 import { ASSIGNMENT_MESSAGE_TASK_REFUSAL, SUBAGENT_MESSAGE_TASK_REFUSAL, isAssignmentSession, isRoutineWorkerSession, isSubagentSession } from '../session-kind.js';
-import { log, ctx, positiveNumberSetting } from './shared.js';
+import { log, ctx, positiveNumberSetting, submissionStatusOf } from './shared.js';
 import { ROUTINE_MESSAGE_TASK_REFUSAL, TERMINAL_TASK_STATUSES } from './types.js';
 import type { WorkServiceInternal } from './internal.js';
 
 export async function messageTask(this: WorkServiceInternal, input: {
   taskId: string;
   text: string;
-  mode: 'steer' | 'followUp' | 'interrupt';
+  mode?: 'steer' | 'followUp' | 'interrupt';
   fromBotId: string;
   /** The calling session, when the call comes from a tool. Absent for the UI / HTTP path (a person). */
   fromConversationId?: string;
   /** 区分人工控制台插话与 Bot 调工具追加要求；默认按 Bot 处理以兼容现有调用方。 */
   source?: 'bot' | 'user';
 }): Promise<{ ok: boolean; message: string }> {
+  const requestedMode: 'steer' | 'followUp' | 'interrupt' =
+    input.mode === 'steer' || input.mode === 'followUp' || input.mode === 'interrupt' ? input.mode : 'interrupt';
   // D231 (supplements D230): a routine worker session (`sched:`) neither steers a task nor resumes one stopped at
   // the tool-round cap — either starts work that outlives the run. Same gate as `assignTask`, checked before the
   // task is even looked up, so nothing is written. The DM a routine wakes is not `sched:` and is unaffected.
@@ -109,7 +111,7 @@ export async function messageTask(this: WorkServiceInternal, input: {
 
   const executor = this.deps.store.getBot(task.toBotId);
   if (executor?.acpAgentId?.trim()) {
-    const mode = input.mode === 'followUp' ? 'followUp' : input.mode === 'interrupt' ? 'interrupt' : 'steer';
+    const mode = requestedMode;
     const reqId = changeRequestId(task.id, randomUUID());
     const acpEntry = isUser
       ? buildUserChatEntry(input.text)
@@ -143,19 +145,23 @@ export async function messageTask(this: WorkServiceInternal, input: {
       );
     }
     const effectiveMode = mode === 'interrupt' ? 'interrupt' : 'followUp';
-    const steerNote =
-      mode === 'steer' ? '外部 ACP 智能体不支持回合中干预，已改为排队，会在这一轮结束后被处理。' : '';
+    const modeNote =
+      mode === 'interrupt'
+        ? '已打断它当前这一轮，立即处理。'
+        : mode === 'steer'
+          ? '外部 ACP 智能体不支持回合中干预，已改为排队，会在这一轮结束后被处理。'
+          : '';
     return {
       ok: true,
-      message: `已投递到任务 #${task.id} 的任务会话（${effectiveMode}）。${steerNote}`,
+      message: `已投递到任务 #${task.id} 的任务会话（${effectiveMode}）。${modeNote}`,
     };
   }
 
-  let mode: 'steer' | 'followUp' = input.mode === 'followUp' ? 'followUp' : 'steer';
+  const interruptRequested = requestedMode === 'interrupt';
+  const mode: 'steer' | 'followUp' = requestedMode === 'steer' ? 'steer' : 'followUp';
   let handoff: 'aborted' | 'already_placed' | 'settled' | 'not_found' = 'not_found';
-  if (input.mode === 'interrupt') {
+  if (interruptRequested) {
     handoff = await withdrawAssignmentHandoff(this.deps, execConversation, task.id, true);
-    mode = handoff === 'aborted' ? 'followUp' : 'steer';
   } else {
     await this.deps.refreshBeforeDispatch(execConversation);
   }
@@ -163,6 +169,18 @@ export async function messageTask(this: WorkServiceInternal, input: {
   const token = randomUUID();
   const change = await this.admitChange(conversation, execConversation, input, token, mode, ctx, text);
   this.recordPendingChange(task.id, token);
+
+  const interruptRound = interruptRequested && handoff !== 'aborted';
+  let interrupted = false;
+  let immediate = false;
+  if (interruptRound) {
+    const status = await submissionStatusOf(change.submission, ctx);
+    if (status === 'queued') {
+      interrupted = await this.deps.interruptQueueItem(execConversation, String(change.submission.id));
+    } else if (status === 'placed' || status === 'done' || status === undefined) {
+      immediate = true;
+    }
+  }
 
   const previous =
     change.previous === 'aborted'
@@ -174,10 +192,23 @@ export async function messageTask(this: WorkServiceInternal, input: {
           : '';
   const withdrawnHandoff =
     handoff === 'aborted' ? `已撤回任务 #${task.id} 排队中的派发（原指令未执行）。` : '';
-  const when = change.used === 'steer' ? '它会在当前工具轮结束后看到。' : '它会在这一轮结束后被处理。';
+  const deliveredMode: 'steer' | 'followUp' | 'interrupt' = interruptRound
+    ? interrupted || immediate
+      ? 'interrupt'
+      : 'followUp'
+    : change.used;
+  const when = interruptRound
+    ? interrupted
+      ? '已打断它当前这一轮，立即处理。'
+      : immediate
+        ? '它当前空闲，已立即开始处理。'
+        : '它会在这一轮结束后被处理。'
+    : change.used === 'steer'
+      ? '它会在当前工具轮结束后看到。'
+      : '它会在这一轮结束后被处理。';
   return {
     ok: true,
-    message: [`已投递到任务 #${task.id} 的任务会话（${change.used}）。`, withdrawnHandoff, previous, when]
+    message: [`已投递到任务 #${task.id} 的任务会话（${deliveredMode}）。`, withdrawnHandoff, previous, when]
       .filter(Boolean)
       .join(''),
   };

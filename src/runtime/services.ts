@@ -90,7 +90,7 @@ export interface PluginServices {
   messageTask(input: {
     taskId: string;
     text: string;
-    mode: 'steer' | 'followUp' | 'interrupt';
+    mode?: 'steer' | 'followUp' | 'interrupt';
     fromBotId: string;
     fromConversationId?: string;
     source?: 'bot' | 'user';
@@ -171,6 +171,7 @@ export interface PluginServices {
     title?: string;
     done?: string;
     continueId?: string;
+    mode?: 'steer' | 'followUp' | 'interrupt';
     model?: string;
     thinkingLevel?: string;
   }): Promise<{ ok: boolean; message: string; runId?: string }>;

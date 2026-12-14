@@ -517,6 +517,32 @@ test('工单 run：结算时会话还忙 → 进 drain，原因随 checkpoint �
   assert.equal(h.submissions.length, 1, 'drain 不重新 submit spec');
 });
 
+test('工单 run：本轮被 interrupt 打断（unanswered/aborted 或 reset）即使会话暂时空闲也进 drain，不直接判 failed', async () => {
+  for (const reason of ['aborted', 'reset']) {
+    const h = harness({
+      busy: false,
+      answer: '新轮结论',
+      settled: { status: 'unanswered', reason },
+    });
+
+    await h.runPhase('run', runCheckpoint());
+
+    assert.deepEqual(h.slept, [
+      {
+        until: T0 + WORK_DRAIN_POLL_MS,
+        checkpoint: {
+          phase: 'drain',
+          sessionConversationId: ASSIGNMENT_CID,
+          dmConversationId: DM_CID,
+          startedAt: T0,
+          failureReason: '',
+        },
+      },
+    ]);
+    assert.deepEqual(h.commits, [], `${reason}：不在 run 相位直接写终态`);
+  }
+});
+
 // ------------------------------------------------------------------ 工单：drain
 
 test('工单 drain：会话还忙就原样睡（checkpoint 一个字不改、不重新 submit）', async () => {
@@ -869,6 +895,27 @@ test('分身 run：spec 用 subagent:<runId>、不注册 driver、墙钟从这�
       },
     },
   ]);
+});
+
+test('分身 run：本轮被 interrupt 打断（unanswered/aborted 或 reset）即使会话暂时空闲也进 drain，不直接判「没有产出文本」', async () => {
+  for (const reason of ['aborted', 'reset']) {
+    const h = harness({
+      input: subagentInput(),
+      busy: false,
+      answer: '新轮结论',
+      settled: { status: 'unanswered', reason },
+    });
+
+    await h.runPhase('run', subagentRunCheckpoint());
+
+    assert.deepEqual(h.slept, [
+      {
+        until: T0 + WORK_DRAIN_POLL_MS,
+        checkpoint: { phase: 'drain', sessionConversationId: SUBAGENT_CID, startedAt: T0 },
+      },
+    ]);
+    assert.deepEqual(h.commits, [], `${reason}：不在 run 相位直接判 failed`);
+  }
 });
 
 test('分身 drain：排空后只看文本（空 → failed），不给分身发明 failureReason', async () => {

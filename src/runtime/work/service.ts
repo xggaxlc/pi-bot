@@ -48,7 +48,7 @@ export class WorkService {
   async messageTask(input: {
     taskId: string;
     text: string;
-    mode: 'steer' | 'followUp' | 'interrupt';
+    mode?: 'steer' | 'followUp' | 'interrupt';
     fromBotId: string;
     /** The calling session, when the call comes from a tool. Absent for the UI / HTTP path (a person). */
     fromConversationId?: string;
@@ -175,9 +175,11 @@ export class WorkService {
 
   private steerSubagent(input: {
     runId: string;
+    conversationId?: string;
     conversation: Conversation;
     botId: string;
     text: string;
+    mode?: 'steer' | 'followUp' | 'interrupt';
   }): Promise<{ ok: boolean; message: string; runId?: string }> {
     return steerSubagentImpl.call(this as unknown as WorkServiceInternal, input);
   }
@@ -188,6 +190,7 @@ export class WorkService {
     title?: string;
     done?: string;
     continueId?: string;
+    mode?: 'steer' | 'followUp' | 'interrupt';
     model?: string;
     thinkingLevel?: string;
   }): Promise<{ ok: boolean; message: string; runId?: string }> {
@@ -201,7 +204,7 @@ export class WorkService {
   async messageSubagent(input: {
     runId: string;
     text: string;
-    mode?: 'steer' | 'followUp';
+    mode?: 'steer' | 'followUp' | 'interrupt';
   }): Promise<{ ok: boolean; message: string; runId?: string }> {
     return messageSubagentImpl.call(this as unknown as WorkServiceInternal, input);
   }

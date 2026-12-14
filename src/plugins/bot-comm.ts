@@ -56,13 +56,15 @@ export function createBotCommPlugin(services: PluginServices) {
       text: str({ description: '要追加的话，可以借此改需求。' }),
       mode: opt(
         str({
-          description: 'steer 在下一个工具边界改计划；followUp 等这一轮结束再说；interrupt 撤回还没开始的派单。默认 steer。',
+          description:
+            '默认 interrupt：任务未开跑时撤回派单，在跑时打断当前轮并立即处理；steer 在下一个工具边界改计划；followUp 等这一轮结束再说。',
         }),
       ),
     }),
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { taskId?: string; text?: string; mode?: string };
-      const mode = args.mode === 'followUp' || args.mode === 'interrupt' ? args.mode : 'steer';
+      const mode =
+        args.mode === 'steer' || args.mode === 'followUp' || args.mode === 'interrupt' ? args.mode : 'interrupt';
       const conversationId = conversationKey(api.conversationId);
       const thread = await services.whoIs(conversationId);
       const result = await services.messageTask({
@@ -157,7 +159,13 @@ export function createBotCommPlugin(services: PluginServices) {
       title: opt(str({ description: '一句话标题，显示在工作卡上。' })),
       done: opt(str({ description: '做完的判据，写给分身看。' })),
       continueId: opt(
-        str({ description: '向运行中分身追加说明（插话），或把已结束（完成/失败/超时/取消）的分身在原分身会话里重新拉起接着做下一轮；填该分身最新一轮的 runId（sa…），优先续用而非重开。' }),
+        str({ description: '向运行中分身插话（默认打断当前轮立即处理，可配 mode 选 steer/followUp），或把已结束（完成/失败/超时/取消）的分身在原分身会话里重新拉起接着做下一轮；填该分身最新一轮的 runId（sa…），优先续用而非重开。' }),
+      ),
+      mode: opt(
+        str({
+          description:
+            '仅运行中插话生效：interrupt 打断当前轮并立即处理（默认）；steer 在下一个工具边界改计划；followUp 等这一轮结束再说。',
+        }),
       ),
       model: opt(str({ description: '可选，指定分身使用的模型（如 provider/modelId 或模型 id）；省略则继承当前 Bot 的模型。' })),
       thinkingLevel: opt(
@@ -170,15 +178,19 @@ export function createBotCommPlugin(services: PluginServices) {
         title?: string;
         done?: string;
         continueId?: string;
+        mode?: string;
         model?: string;
         thinkingLevel?: string;
       };
+      const mode =
+        args.mode === 'steer' || args.mode === 'followUp' || args.mode === 'interrupt' ? args.mode : 'interrupt';
       const result = await services.spawnSubagent({
         conversationId: conversationKey(api.conversationId),
         spec: (args.spec ?? '').trim(),
         title: args.title,
         done: args.done,
         continueId: args.continueId,
+        mode,
         model: args.model,
         thinkingLevel: args.thinkingLevel,
       });
