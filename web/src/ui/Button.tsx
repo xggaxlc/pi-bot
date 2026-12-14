@@ -8,6 +8,7 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
   variant?: ButtonVariant;
   size?: ButtonSize;
   loading?: boolean;
+  wrap?: boolean;
 }
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
@@ -31,7 +32,7 @@ const SIZE_CLASSES: Record<ButtonSize, string> = {
 };
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ variant = 'secondary', size = 'sm', loading = false, disabled, className, type = 'button', children, ...rest }, ref) => {
+  ({ variant = 'secondary', size = 'sm', loading = false, wrap = false, disabled, className, type = 'button', children, ...rest }, ref) => {
     const isDisabled = disabled || loading;
     return (
       <button
@@ -40,7 +41,8 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         disabled={isDisabled}
         aria-busy={loading || undefined}
         className={cn(
-          'inline-flex items-center justify-center font-medium select-none whitespace-nowrap transition-[color,background-color,border-color,transform,opacity] duration-150',
+          'inline-flex items-center justify-center font-medium select-none transition-[color,background-color,border-color,transform,opacity] duration-150',
+          wrap ? 'whitespace-normal' : 'whitespace-nowrap',
           'active:scale-[0.98] disabled:active:scale-100',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-canvas)]',
           'disabled:opacity-50 disabled:pointer-events-none cursor-pointer',

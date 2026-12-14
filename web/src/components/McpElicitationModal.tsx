@@ -42,7 +42,12 @@ function isQuickConfirmationElicitation(
   const [, singleProp] = properties[0];
   const options = getEnumOptions(singleProp);
   if (options.length === 0) return false;
-  return options.length <= 4 || request._meta?.isConfirmation === true;
+  const isExplicitConfirmation =
+    typeof request._meta === 'object' &&
+    request._meta !== null &&
+    !Array.isArray(request._meta) &&
+    request._meta.isConfirmation === true;
+  return options.length <= 4 || isExplicitConfirmation;
 }
 
 function getQuickActionVariant(index: number): ButtonVariant {
@@ -431,22 +436,13 @@ export const McpElicitationModal: React.FC = () => {
             </Button>
             <Button
               type="button"
-              variant="ghost"
-              size="sm"
-              disabled={submitting}
-              onClick={() => void submitDecision('decline')}
-            >
-              {t('mcp.elicitation.decline')}
-            </Button>
-            <Button
-              type="button"
               variant="primary"
               size="sm"
               loading={submitting}
               disabled={submitting}
               onClick={() => void submitDecision('accept')}
             >
-              {submitting ? t('mcp.elicitation.submitting') : t('mcp.elicitation.allow')}
+              {submitting ? t('mcp.elicitation.submitting') : t('mcp.elicitation.confirm')}
             </Button>
           </>
         )
@@ -485,10 +481,11 @@ export const McpElicitationModal: React.FC = () => {
                       type="button"
                       variant={getQuickActionVariant(idx)}
                       size="sm"
+                      wrap
                       loading={submitting && submittingOptionIndex === idx}
                       disabled={submitting}
                       onClick={() => void submitDecision('accept', { [singleKey]: opt.value }, idx)}
-                      className="min-h-9 h-auto max-w-full py-1.5 whitespace-normal break-words text-center"
+                      className="min-h-9 h-auto max-w-full py-1.5 break-words text-center"
                     >
                       {opt.label}
                     </Button>
