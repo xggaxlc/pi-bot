@@ -100,3 +100,46 @@ export interface McpToolDetails {
   isError: boolean;
   error?: string;
 }
+
+export type McpElicitationPropertyType = 'string' | 'boolean' | 'number' | 'integer';
+
+export interface McpElicitationPropertySchema {
+  type?: McpElicitationPropertyType;
+  title?: string;
+  description?: string;
+  default?: string | boolean | number;
+  enum?: Array<string | number | boolean>;
+  enumNames?: string[];
+  format?: string;
+  minLength?: number;
+  maxLength?: number;
+  minimum?: number;
+  maximum?: number;
+}
+
+export interface McpElicitationRequestedSchema {
+  type: 'object';
+  properties: Record<string, McpElicitationPropertySchema>;
+  required?: string[];
+}
+
+export type McpElicitationAction = 'accept' | 'decline' | 'cancel';
+
+export interface McpElicitationRequest {
+  id: string;
+  serverName: string;
+  message: string;
+  requestedSchema?: McpElicitationRequestedSchema;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface McpElicitationDecisionInput {
+  action: McpElicitationAction;
+  content?: Record<string, unknown>;
+}
+
+export interface McpElicitationResult {
+  action: McpElicitationAction;
+  content?: Record<string, unknown>;
+}

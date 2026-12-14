@@ -1,3 +1,5 @@
+import type { McpElicitationAction, McpElicitationRequest } from '../../../src/contracts/mcp';
+import { removeMcpElicitation, upsertMcpElicitation } from './mcpElicitationStore';
 import { useCallback, useEffect, useRef, type MutableRefObject } from 'react';
 import { getAuthState } from '../lib/auth';
 import { attachNotificationClickHandler, dispatchNotification } from '../lib/notifications';
@@ -306,6 +308,22 @@ export function useAppEvents({
       });
       es.addEventListener('approval_resolved', (event: MessageEvent) => {
         handleApprovalResolved(event, ctx, scope);
+      });
+      es.addEventListener('mcp_elicitation', (event: MessageEvent) => {
+        try {
+          const data = JSON.parse(event.data) as McpElicitationRequest;
+          upsertMcpElicitation(data);
+        } catch {
+          // ignore malformed payload
+        }
+      });
+      es.addEventListener('mcp_elicitation_resolved', (event: MessageEvent) => {
+        try {
+          const data = JSON.parse(event.data) as { id: string; action: McpElicitationAction };
+          removeMcpElicitation(data.id);
+        } catch {
+          // ignore malformed payload
+        }
       });
       es.addEventListener('secret_request_resolved', (event: MessageEvent) => {
         handleSecretResolved(event, ctx, scope);

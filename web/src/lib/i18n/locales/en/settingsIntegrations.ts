@@ -480,4 +480,13 @@ export const enSettingsIntegrations = {
   'mcp.form.errNoServer': 'No valid MCP server config object recognized',
   'mcp.form.errNoCmdOrUrl': 'JSON is missing valid command or url field',
   'mcp.form.errInvalidJson': 'Invalid JSON syntax; check brackets and quotes',
+  'mcp.elicitation.title': 'MCP Confirmation',
+  'mcp.elicitation.server': 'Server: {name}',
+  'mcp.elicitation.queue': '{current} / {total}',
+  'mcp.elicitation.allow': 'Allow',
+  'mcp.elicitation.decline': 'Decline',
+  'mcp.elicitation.submitting': 'Submitting...',
+  'mcp.elicitation.required': 'Required',
+  'mcp.elicitation.selectPlaceholder': 'Select an option...',
+  'mcp.elicitation.validationError': 'Please fill in all required fields with valid values.',
 } as const;

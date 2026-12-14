@@ -1,3 +1,4 @@
+import { McpElicitationModal } from '../components/McpElicitationModal';
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { Sidebar } from '../features/sidebar/Sidebar';
@@ -792,6 +793,7 @@ export default function App() {
             </button>
           </div>
         ) : null}
+        <McpElicitationModal />
       </div>
     </TooltipProvider>
   );
