@@ -798,6 +798,23 @@ test('被占用视图：列表被截断时说一句「可能不完整」，没�
 // --------------------------------------------------------------- 勾选上限（#879）
 
 /**
+ * 上限提示那个 `<p>` 的开标签。它是**常驻**的 live region（未到上限也在，只是文本为空），
+ * 所以「找不到」本身就是失败 —— 不能用 `includes` 判存在。
+ */
+function limitNoticeTag(html: string): string {
+  const matched = /<p[^>]*data-testid="bot-delete-lockers-limit"[^>]*>/.exec(html);
+  assert.ok(matched, `渲染结果里找不到常驻的上限提示节点：${html.slice(0, 400)}`);
+  return matched[0];
+}
+
+/** 上限提示节点的文本：未到上限时为空串（节点仍在，`role=status` 一直在无障碍树里）。 */
+function limitNoticeText(html: string): string {
+  const matched = /<p[^>]*data-testid="bot-delete-lockers-limit"[^>]*>([\s\S]*?)<\/p>/.exec(html);
+  assert.ok(matched, `渲染结果里找不到常驻的上限提示节点：${html.slice(0, 400)}`);
+  return matched[1];
+}
+
+/**
  * 21 条**都能结束**的占用者：服务端全给 `canKill:true`，前端一条都不拦 —— 正是 issue #879 的现场
  * （列表 21 行全勾得动，接口最多 20 个，勾满就是整单 400 `invalid_pids`）。
  */
@@ -829,7 +846,15 @@ test('勾选上限：21 条能结束的进程只勾得进 20 个，第 21 个 ch
   });
   assert.doesNotMatch(fresh, /<input[^>]*type="checkbox"[^>]*\bchecked=""/, '默认一个都不勾');
   assert.ok(fresh.includes(data.killButtonText(0)), '没勾时还是那句引导语');
-  assert.ok(!fresh.includes('data-testid="bot-delete-lockers-limit"'), '没到上限就不出现提示');
+  // live region 常驻：未到上限时节点就在、`role=status` 也在，只是文本为空（否则 NVDA / JAWS 在文本出现那一刻
+  // 才看到节点，会漏播）。未到上限时用 `sr-only` 收掉视觉占位，不用 `hidden`（那会退出无障碍树）。
+  assert.ok(fresh.includes('data-testid="bot-delete-lockers-limit"'), '未到上限时节点也在（live region 常驻）');
+  assert.equal(limitNoticeText(fresh), '', '未到上限时文本为空');
+  assert.match(limitNoticeTag(fresh), /\brole="status"/, '未到上限时节点仍是 role=status');
+  assert.match(limitNoticeTag(fresh), /\bsr-only\b/, '空文本用 sr-only 收掉视觉占位');
+  assert.doesNotMatch(limitNoticeTag(fresh), /\bmt-2\b/, '空文本不占视觉间距');
+  assert.doesNotMatch(limitNoticeTag(fresh), /\bhidden\b/, '不用 hidden（会退出无障碍树）');
+  assert.doesNotMatch(limitNoticeTag(fresh), /aria-live=/, '不叠加 aria-live');
   assert.doesNotMatch(
     /<input[^>]*>/.exec(lockerRow(fresh, 7020))?.[0] ?? '',
     /\bdisabled=""/,
@@ -861,31 +886,30 @@ test('勾选上限：21 条能结束的进程只勾得进 20 个，第 21 个 ch
   assert.equal(data.killButtonText(afterClick.length), '结束选中的 20 个进程并继续删除');
 });
 
-test('上限提示：勾满 20 个才出现，取消一个就消失（英文界面也不漏中文）', async () => {
+test('上限提示：勾满 20 个文本出现，取消一个文本变空但节点仍在（英文界面也不漏中文）', async () => {
   const twenty = selectFirst(MANY_KILLABLE, data.MAX_KILL_LOCKERS);
   const full = await renderLocked({ lockers: MANY_KILLABLE, selectedPids: twenty });
 
   assert.ok(full.includes('data-testid="bot-delete-lockers-limit"'), '到上限要有那行提示');
-  const limitTag =
-    /<p[^>]*data-testid="bot-delete-lockers-limit"[^>]*>/.exec(full)?.[0] ?? '';
+  const limitTag = limitNoticeTag(full);
   assert.match(limitTag, /\brole="status"/, `上限提示要 role=status，读屏才念：${limitTag}`);
   assert.doesNotMatch(limitTag, /aria-live=/, '不叠加 aria-live（role=status 已是 polite）');
+  assert.match(limitTag, /\bmt-2\b/, '有文本时用原来的间距');
+  assert.doesNotMatch(limitTag, /\bsr-only\b/, '有文本时不套 sr-only（要看得见）');
   assert.ok(
-    full.includes('一次最多结束 20 个进程。先处理这些；删除仍被占用时再处理下一批。'),
+    limitNoticeText(full).includes('一次最多结束 20 个进程。先处理这些；删除仍被占用时再处理下一批。'),
     `提示要说清上限与「下一批」：${full.slice(0, 500)}`,
   );
   assert.ok(full.includes('data-testid="bot-delete-lockers"'), '列表照旧照画');
 
-  // 取消一个：提示消失，腾出一格后第 21 个又能勾。
+  // 取消一个：**文本**变空，但节点仍在、`role=status` 仍在（这次修的就是这个：live region 不跟着文案走）。
   const nineteen = data.toggleLockerSelection(MANY_KILLABLE, twenty, twenty[0]);
   assert.equal(nineteen.length, 19);
   const relaxed = await renderLocked({ lockers: MANY_KILLABLE, selectedPids: nineteen });
-  assert.ok(!relaxed.includes('data-testid="bot-delete-lockers-limit"'), '没到上限就不出现');
-  assert.equal(
-    /<p[^>]*data-testid="bot-delete-lockers-limit"/.test(relaxed),
-    false,
-    '未到上限时这个节点根本不存在（不留 role=status 空壳）',
-  );
+  assert.ok(relaxed.includes('data-testid="bot-delete-lockers-limit"'), '未到上限时节点仍在');
+  assert.equal(limitNoticeText(relaxed), '', '未到上限时文本变空（不是节点消失）');
+  assert.match(limitNoticeTag(relaxed), /\brole="status"/, '节点仍在无障碍树里且仍是 role=status');
+  assert.match(limitNoticeTag(relaxed), /\bsr-only\b/, '空文本用 sr-only 收掉视觉占位');
   assert.ok(!relaxed.includes('一次最多结束 20 个进程'), '文案也不许留着');
   assert.doesNotMatch(
     /<input[^>]*>/.exec(lockerRow(relaxed, 7020))?.[0] ?? '',

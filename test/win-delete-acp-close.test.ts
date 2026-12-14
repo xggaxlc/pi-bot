@@ -45,6 +45,13 @@ function fakeChild(pid: number | undefined = 4242): FakeChild {
   return child;
 }
 
+/** 没有 pid 的假 child（spawn 失败那条路径）。`delete` 而不是传 `undefined`：形参默认值会把 undefined 换成 4242。 */
+function fakeChildWithoutPid(): FakeChild {
+  const child = fakeChild();
+  delete child.pid;
+  return child;
+}
+
 /** 收集 `killGroup` 收到的信号，顺便确认没有用真信号（测试里绝不碰 `process.kill`）。 */
 function signalSpy(): { signals: NodeJS.Signals[]; killGroup: (_child: unknown, signal: NodeJS.Signals) => void } {
   const signals: NodeJS.Signals[] = [];
@@ -201,25 +208,50 @@ interface FakeEntry {
   sessionId: string;
   cwd: string;
   child: FakeChild;
-  connection: { close: () => void; signal: AbortSignal };
+  connection: {
+    close: () => void;
+    signal: AbortSignal;
+    agent: { request: (method: string, params: unknown) => Promise<unknown> };
+  };
   supportsCloseSession: boolean;
   lastUsedAt: number;
   tail: Promise<void>;
   permissionMode: 'follow_policy';
 }
 
-function fakeEntry(key: string, pid: number, cwd: string): FakeEntry {
+/** 一个 entry 收到的 graceful 动作，按发生顺序记：`session/close` 的入参，或 `connection.close()`。 */
+type GracefulCalls = { closes: ({ method: string; params: unknown } | 'connection')[] };
+
+function fakeEntry(
+  key: string,
+  pid: number | undefined,
+  cwd: string,
+  options: { supportsCloseSession?: boolean } = {},
+): FakeEntry & GracefulCalls {
+  const closes: ({ method: string; params: unknown } | 'connection')[] = [];
   return {
     key,
     agentId: 'mcode',
     sessionId: `session-${key}`,
     cwd,
-    child: fakeChild(pid),
-    connection: { close: () => undefined, signal: new AbortController().signal },
-    supportsCloseSession: false,
+    child: pid === undefined ? fakeChildWithoutPid() : fakeChild(pid),
+    connection: {
+      close: () => {
+        closes.push('connection');
+      },
+      signal: new AbortController().signal,
+      agent: {
+        request: async (method: string, params: unknown) => {
+          closes.push({ method, params });
+          return {};
+        },
+      },
+    },
+    supportsCloseSession: options.supportsCloseSession ?? false,
     lastUsedAt: 0,
     tail: Promise.resolve(),
     permissionMode: 'follow_policy',
+    closes,
   };
 }
 
@@ -317,4 +349,195 @@ test('pending 不计入热会话上限：限流与 closeAll 都不会卡住', as
     [4301, 4302, 4303],
     '一条也没确认退出：三个进程都要留在列表里，否则删除流程看不见它们',
   );
+});
+
+/**
+ * P1：同一 warmKey 下「旧 pending + 新进程」互相遮蔽。
+ *
+ * 一条会话再发一条消息，新进程会落到同一个 key。按 key 记一份 pending 时：新进程 evict 会被旧 pending 的
+ * `has(key)` 挡掉 graceful、终止没确认时又因为「这个 key 已经有待退出进程」被直接丢掉 —— 新进程从两张表里
+ * 同时消失，删除流程又回到「列不出占用者」。判据：两张表都按**进程身份**（pid）记账，一个都不能丢。
+ */
+test('同一 key 新旧共存：两个 pid 都列出、新的 graceful 不受旧的 pending 影响、cap 各占一格', async () => {
+  const dir = '/w/bots/samekey';
+  const terminates: number[] = [];
+  const pool = new WarmSessionPool(60_000, 8, () => 0, {
+    terminate: async (child) => {
+      terminates.push((child as unknown as FakeChild).pid ?? -1);
+      return false; // 谁也不确认退出，两个都得留在 pending 里
+    },
+  });
+
+  const stale = fakeEntry('k', 4501, `${dir}/home`);
+  await pool.register('k', stale as never);
+  await pool.evictWarmSession('k'); // 旧进程 → pending
+  assert.deepEqual(terminates, [4501]);
+
+  const fresh = fakeEntry('k', 4502, `${dir}/home`, { supportsCloseSession: true });
+  await pool.register('k', fresh as never); // 新进程落到同一个 key
+
+  assert.deepEqual(
+    pool.sessionsUnderDir(dir).map((session) => session.pid).sort((a, b) => a - b),
+    [4501, 4502],
+    '旧 pending 还活着，新进程也在：两个都要列出来，按 pid 去重而不是按 key',
+  );
+
+  await pool.evictWarmSession('k');
+
+  assert.deepEqual(
+    fresh.closes,
+    [{ method: 'session/close', params: { sessionId: 'session-k' } }, 'connection'],
+    '新进程的 graceful 必须真的发生（旧 pending 不该把 `session/close` 挡掉）',
+  );
+  assert.deepEqual(terminates, [4501, 4502, 4501], '先终止新的，再把调用前已存在的旧 pending 重试一次');
+  assert.deepEqual(
+    pool.sessionsUnderDir(dir).map((session) => session.pid).sort((a, b) => a - b),
+    [4501, 4502],
+    '两个都没确认退出：一个都不能从列表里消失',
+  );
+  assert.equal(((pool as any).pendingExits as Map<string, Map<number, unknown>>).get('k')?.size, 2, '同 key 两个槽位');
+
+  stale.child.exit(0);
+  assert.deepEqual(
+    pool.sessionsUnderDir(dir).map((session) => session.pid),
+    [4502],
+    '旧进程退出只能摘掉自己（按身份摘），新进程还在 pending 里',
+  );
+  fresh.child.exit(0);
+  assert.deepEqual(pool.sessionsUnderDir(dir), [], 'exit 一到就各自摘掉');
+  assert.equal(((pool as any).pendingExits as Map<string, unknown>).size, 0, '摘干净后 pending 归零');
+});
+
+test('graceful 每个 entry 只做一次：连续两次 evictWarmSession 只发一次 session/close', async () => {
+  const dir = '/w/bots/graceful-once';
+  let terminates = 0;
+  const pool = new WarmSessionPool(60_000, 8, () => 0, {
+    terminate: async () => {
+      terminates += 1;
+      return false;
+    },
+  });
+  const entry = fakeEntry('g', 4701, `${dir}/home`, { supportsCloseSession: true });
+  await pool.register('g', entry as never);
+
+  await pool.evictWarmSession('g');
+  await pool.evictWarmSession('g');
+
+  assert.deepEqual(
+    entry.closes,
+    [{ method: 'session/close', params: { sessionId: 'session-g' } }, 'connection'],
+    'session/close 与 connection.close() 各只做一次',
+  );
+  assert.equal(terminates, 2, '重复淘汰只重试终止，不重复 graceful');
+});
+
+test('pid === undefined：terminateProcess 返回 false，且绝不进 pending', async () => {
+  const child = fakeChildWithoutPid();
+  const ok = await terminateProcess(child as never, { platform: 'linux' });
+  assert.equal(ok, false, '没有 pid 就是「没确认退出」');
+  child.exit(0);
+  assert.equal(child.listenerCount('exit'), 0);
+
+  const dir = '/w/bots/nopid';
+  const pool = new WarmSessionPool(60_000, 8, () => 0); // 真 terminateProcess：无 pid 的路径不碰信号
+  await pool.register('nopid', fakeEntry('nopid', undefined, `${dir}/home`) as never);
+  await pool.evictWarmSession('nopid');
+
+  assert.deepEqual(pool.sessionsUnderDir(dir), [], '本来就没进程可列');
+  assert.equal(((pool as any).pendingExits as Map<string, unknown>).size, 0, '没有 pid 的条目不该入册');
+});
+
+test('terminateProcess：true / false / 早退三条路径都不留 exit 监听', async () => {
+  // true：termWait 之内退出
+  {
+    const child = fakeChild(4601);
+    const { killGroup } = signalSpy();
+    const promise = terminateProcess(child as never, { platform: 'linux', killGroup, termWaitMs: 500, killWaitMs: 500 });
+    setTimeout(() => child.exit(null, 'SIGTERM'), 5);
+    assert.equal(await promise, true);
+    assert.equal(child.listenerCount('exit'), 0, '看到 exit 之后必须摘掉自己的监听');
+  }
+  // false：一直不退出
+  {
+    const child = fakeChild(4602);
+    const { killGroup } = signalSpy();
+    const release = keepAlive(2000);
+    const ok = await terminateProcess(child as never, {
+      platform: 'win32',
+      killTree: async () => true,
+      killGroup,
+      termWaitMs: 20,
+      killWaitMs: 20,
+    });
+    release();
+    assert.equal(ok, false);
+    assert.equal(child.listenerCount('exit'), 0, '超时返回也不能留下 exit 监听');
+  }
+  // 早退：已经退出
+  {
+    const child = fakeChild(4603);
+    child.exitCode = 0;
+    assert.equal(await terminateProcess(child as never, { platform: 'linux' }), true);
+    assert.equal(child.listenerCount('exit'), 0);
+  }
+});
+
+test('phase-2 才退出：termWait 超时、SIGKILL 之后 exit → true（看结果，不看耗时）', async () => {
+  const child = fakeChild(4801);
+  const signals: NodeJS.Signals[] = [];
+  const release = keepAlive(2000);
+  const ok = await terminateProcess(child as never, {
+    platform: 'linux',
+    killGroup: (_child, signal) => {
+      signals.push(signal);
+      // 第二阶段（SIGKILL）才真的走：事件在 killWait 之内到达
+      if (signal === 'SIGKILL') setTimeout(() => child.exit(null, 'SIGKILL'), 10);
+    },
+    termWaitMs: 20,
+    killWaitMs: 500,
+  });
+  release();
+  assert.equal(ok, true, '第二阶段看到 exit 才是确认退出');
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL'], 'graceful 超时后才补 SIGKILL');
+});
+
+test('pending 在 exit 之后摘干净：pendingExits 归零，之后不再重试', async () => {
+  const dir = '/w/bots/pending-done';
+  let terminates = 0;
+  const pool = new WarmSessionPool(60_000, 8, () => 0, {
+    terminate: async () => {
+      terminates += 1;
+      return false;
+    },
+  });
+  const entry = fakeEntry('p', 4901, `${dir}/home`);
+  await pool.register('p', entry as never);
+  await pool.evictWarmSession('p');
+  assert.equal(((pool as any).pendingExits as Map<string, unknown>).size, 1);
+
+  entry.child.exit(0);
+
+  assert.equal(((pool as any).pendingExits as Map<string, unknown>).size, 0, '退出事件一到就从 bucket 里摘掉');
+  assert.deepEqual(pool.sessionsUnderDir(dir), []);
+  assert.equal(await pool.closeSessionsUnderDir(dir), 0, '已经不在的进程不该再算一次');
+  assert.equal(terminates, 1, '摘掉之后不该再 terminate');
+});
+
+test('closeSessionsForAgent：pending 里的旧进程也要收（agent 都删了，不能只剩 sessions）', async () => {
+  const dir = '/w/bots/agent-pending';
+  const terminates: number[] = [];
+  const pool = new WarmSessionPool(60_000, 8, () => 0, {
+    terminate: async (child) => {
+      terminates.push((child as unknown as FakeChild).pid ?? -1);
+      return false;
+    },
+  });
+  const stale = fakeEntry('mcode::old', 4951, `${dir}/home`);
+  await pool.register('mcode::old', stale as never);
+  await pool.evictWarmSession('mcode::old');
+  assert.deepEqual(terminates, [4951]);
+
+  await pool.closeSessionsForAgent('mcode');
+
+  assert.deepEqual(terminates, [4951, 4951], 'pending 也要重试一次终止');
 });

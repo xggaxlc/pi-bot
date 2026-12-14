@@ -44,15 +44,12 @@ const log = createLogger('acp-manager');
 export const DEFAULT_IDLE_TTL_MS = 15 * 60_000;
 /** How many hot ACP sessions one manager keeps alive. Each is a whole external CLI process. */
 export const DEFAULT_MAX_WARM_SESSIONS = 8;
+/** 待确认退出的进程超过这个数就提醒一次：只提示，不丢弃（丢了就等于从占用者列表里抹掉一个还活着的进程）。 */
+const MAX_PENDING_TRACKED = 64;
 const MAX_STDERR_BYTES = 4096;
 const MAX_USAGE_STDOUT_BYTES = 256 * 1024;
 
-/**
- * Environment keys that belong to the platform and must never reach an external ACP CLI. `PI_BOT_DATA` alone hands it
- * every bot's memory, the secrets vault and the runtime DB; `PI_MODELS_PATH` / `PI_ACP_CONFIG_PATH` are our config
- * pointers; `PI_BOT_EXT_*` are extension trust boundaries. Provider keys (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, …) are
- * deliberately kept: the CLI needs its own login. Pattern-matched so future `PI_BOT_*` additions are covered by default.
- */
+/** 平台私有 env 一律不下发给 ACP CLI：`PI_BOT_*`（数据目录、扩展信任边界）与 `PI_MODELS_PATH` / `PI_*_CONFIG_PATH`；provider key 保留，CLI 要自己登录。 */
 export function isPlatformOnlyEnvKey(key: string): boolean {
   const upper = key.toUpperCase();
   return (
@@ -130,9 +127,8 @@ function appendBounded(current: string, chunk: string, maxLen: number): string {
 }
 
 /**
- * Signals the child's **whole process group**. Spawned with `detached: true` it is its own group leader, so `kill(-pid)`
- * reaches `npx`/shell wrappers and every process they forked — killing only the direct child used to leave the real
- * agent (and its file watchers) behind. Windows has no negative-pid semantics; there we fall back to the direct child.
+ * 给子进程**整个进程组**发信号（`detached: true` 让它当组长）：`npx`/shell 包装器和它们 fork 的孙进程都要收到，
+ * 只杀直接子进程会把真正的 CLI 留下。Windows 没有负 pid 语义，回落直接子进程。
  */
 export function killAcpProcessGroup(
   child: { pid?: number; kill(signal?: NodeJS.Signals | number): boolean },
@@ -155,10 +151,8 @@ export function killAcpProcessGroup(
 }
 
 /**
- * `taskkill /PID <pid> /T /F`：`/T` 连子进程树一起，`/F` 强制。
- *
- * Windows 没有负 pid 的进程组语义，`child.kill()` 只能结束直接子进程 —— 而 ACP 的真实 CLI 通常是 `npx`
- * 包装器 fork 出来的孙进程，它活下来就把工作目录顶在 Bot 目录里，删除时的 `rename` 一直 EPERM（规格 §3.2）。
+ * `taskkill /PID <pid> /T /F`：`/T` 连子进程树一起，`/F` 强制。Windows 没有负 pid 的进程组语义，而 ACP 的真实 CLI
+ * 通常是 `npx` 包装器 fork 出来的孙进程 —— 它活下来就把工作目录顶在 Bot 目录里，删除时 `rename` 一直 EPERM。
  * 参数走数组、不拼 shell；失败（命令不在、权限不足）就当没发生，由调用方回落 `child.kill`。
  */
 function killWindowsProcessTree(pid: number): Promise<boolean> {
@@ -240,10 +234,10 @@ async function waitForExit(child: AcpChildProcess, ms: number): Promise<boolean>
 }
 
 /**
- * 结束一个 ACP 子进程，并**确认它真的走了**（#878）：`true` = 看到了 exit（或本来已退出），`false` = 终止
- * 请求已发出但期限内没确认退出。以前这里 1 秒计时器到点就 resolve、`taskkill` 更是 fire-and-forget，
- * 「进程还活着」被当成「已结束」，删 Bot 时目录照样 EPERM。分阶段、总预算有界：先 graceful（win32 先
- * await `taskkill /T /F`，其余 SIGTERM）等 `termWaitMs`，还活着再补 SIGKILL 等 `killWaitMs`。
+ * 结束一个 ACP 子进程，并**确认它真的走了**（#878）：`true` = 看到了 exit（或本来已退出），`false` = 终止请求已
+ * 发出但期限内没确认退出。以前 1 秒计时器到点就 resolve、`taskkill` 更是 fire-and-forget，「还活着」被当成「已
+ * 结束」，删 Bot 照样 EPERM。分阶段、总预算有界：先 graceful（win32 先 await `taskkill /T /F`，其余 SIGTERM）
+ * 等 `termWaitMs`，还活着再补 SIGKILL 等 `killWaitMs`。
  */
 export async function terminateProcess(
   child: AcpChildProcess,
@@ -258,9 +252,7 @@ export async function terminateProcess(
 
   try {
     child.stdin.end();
-  } catch {
-    // ignore
-  }
+  } catch { /* ignore */ }
 
   const pid = child.pid;
   // 没有 pid 就发不出信号（spawn 失败那条路径）：只能承认「没确认退出」。
@@ -284,10 +276,8 @@ export async function terminateProcess(
 }
 
 /**
- * The working directory of an ACP child process. A configured path must exist and be a directory; a wrong path is an
- * error, never a silent `process.cwd()` (that used to hand the server's own repo to an external CLI). Only when
- * nothing is configured at all do we fall back to a neutral scratch dir — `session/new` requires one, and probing an
- * agent before its first edit must stay possible.
+ * ACP 子进程的工作目录：配了就必须存在且是目录，绝不静默回落 `process.cwd()`（那会把服务自己的仓库交给外部 CLI）；
+ * 完全没配才用中立 scratch 目录（`session/new` 要一个，探测 agent 也不能没目录）。
  */
 export function resolveWorkingDir(preferred?: string): string {
   const wanted = preferred?.trim();
@@ -350,7 +340,6 @@ export async function spawnAndInitializeProcess(
   child.stdin.on('error', () => {
     // Ignore EPIPE when child exits mid-write
   });
-
   const spawnExitPromise = new Promise<never>((_resolve, reject) => {
     child.once('error', (err) => reject(err));
     child.once('exit', (code, signal) => {
@@ -475,18 +464,10 @@ export async function runUsageCliCommand(
 
     const killChild = () => {
       if (child.exitCode !== null || child.signalCode !== null) return;
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
+      try { child.kill('SIGTERM'); } catch { /* ignore */ }
       const forceTimer = setTimeout(() => {
         if (child.exitCode === null && child.signalCode === null) {
-          try {
-            child.kill('SIGKILL');
-          } catch {
-            // ignore
-          }
+          try { child.kill('SIGKILL'); } catch { /* ignore */ }
         }
       }, 800);
       forceTimer.unref?.();
@@ -502,19 +483,11 @@ export async function runUsageCliCommand(
     timeoutTimer.unref?.();
 
     child.stdout?.on('data', (chunk: Buffer | string) => {
-      if (stdout.length >= MAX_USAGE_STDOUT_BYTES) return;
-      stdout += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-      if (stdout.length > MAX_USAGE_STDOUT_BYTES) {
-        stdout = stdout.slice(0, MAX_USAGE_STDOUT_BYTES);
-      }
+      if (stdout.length < MAX_USAGE_STDOUT_BYTES) stdout = (stdout + String(chunk)).slice(0, MAX_USAGE_STDOUT_BYTES);
     });
 
     child.stderr?.on('data', (chunk: Buffer | string) => {
-      if (stderr.length >= MAX_STDERR_BYTES) return;
-      stderr += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-      if (stderr.length > MAX_STDERR_BYTES) {
-        stderr = stderr.slice(-MAX_STDERR_BYTES);
-      }
+      if (stderr.length < MAX_STDERR_BYTES) stderr = (stderr + String(chunk)).slice(-MAX_STDERR_BYTES);
     });
 
     child.once('error', (err: NodeJS.ErrnoException) => {
@@ -568,7 +541,7 @@ export async function runUsageCliCommand(
   });
 }
 
-/** `WarmSessionPool` 的可注入项：只给测试。 */
+/** `WarmSessionPool` 的可注入项：只给测试（换掉真正的 `terminateProcess` 才能验「没确认退出」那条分支）。 */
 export interface WarmSessionPoolOptions {
   /**
    * 怎么结束子进程并**确认**退出，默认 `terminateProcess`。测试里的子进程是假的，真实现会往
@@ -581,12 +554,15 @@ export class WarmSessionPool {
   private readonly sessions = new Map<string, WarmSessionEntry>();
 
   /**
-   * 「终止请求已发出、但没确认退出」的会话（#878），key 同 `sessions`。淘汰时条目必须先离开 `sessions`
-   * （不能被新 turn 复用），但进程可能还活着、cwd 还顶着 Bot 目录；丢掉它 = 409 扫描看不见这个占用者，
-   * 删除流程只能看到一个「没人占着」的 EPERM。留档后：`sessionsUnderDir` 会列出来，
-   * `closeSessionsUnderDir` 会再试一次，真退出时由一次性 `exit` 监听摘掉。不计入 `sessions.size`。
+   * 「终止请求已发出、但没确认退出」的会话（#878）：key → pid → entry。它们已经离开 `sessions`（不能被新 turn
+   * 复用），但进程可能还活着、cwd 还顶着 Bot 目录；丢掉它 = 409 扫描看不见这个占用者。按 **pid** 而不是按 key
+   * 记账：同一条会话再发一条消息，新进程会落到同一个 key，一 key 一个槽位时新旧互相遮蔽（新的顶掉旧的、旧的又
+   * 挡住新的），两个都能从列表里消失。只收 live（有 pid）的条目。
    */
-  private readonly pendingExits = new Map<string, WarmSessionEntry>();
+  private readonly pendingExits = new Map<string, Map<number, WarmSessionEntry>>();
+  /** 每个 entry 只做一次 `session/close` + `connection.close()`；重复淘汰只重试终止。 */
+  private readonly gracefulClosed = new WeakSet<WarmSessionEntry>();
+  private pendingOverflowWarned = false;
 
   private readonly terminate: (child: AcpChildProcess) => Promise<boolean>;
 
@@ -608,43 +584,42 @@ export class WarmSessionPool {
   }
 
   isReusable(entry: WarmSessionEntry, cwd: string): boolean {
-    return (
-      !entry.connection.signal.aborted &&
-      entry.child.exitCode === null &&
-      entry.cwd === cwd
-    );
+    return !entry.connection.signal.aborted && entry.child.exitCode === null && entry.cwd === cwd;
   }
 
   armIdleTimer(entry: WarmSessionEntry): void {
     if (entry.idleTimer) clearTimeout(entry.idleTimer);
     entry.lastUsedAt = this.now();
-    entry.idleTimer = setTimeout(() => {
-      void this.evictWarmSession(entry.key);
-    }, this.idleTtlMs);
+    entry.idleTimer = setTimeout(() => void this.evictWarmSession(entry.key), this.idleTtlMs);
     entry.idleTimer.unref?.();
   }
 
+  /**
+   * 淘汰一条热会话：`session/close` → `connection.close()` → 终止并确认退出。graceful 每个 entry 只做一次，重复
+   * 淘汰只重试终止。同一 key 现在可能挂着几个进程（旧 pending + 新进程），只处理一个就会漏掉还活着的那个。
+   */
   async evictWarmSession(key: string): Promise<void> {
+    this.prunePending();
     const entry = this.sessions.get(key);
-    if (!entry) {
-      // 只有 pending：上一轮已经发过终止、没确认退出，这次只重试终止，不再重复 `session/close` 与
-      // `connection.close()`（第一次已经做过了）。
-      const pending = this.pendingExits.get(key);
-      if (pending) await this.terminateTracked(key, pending);
-      return;
+    const others = [...(this.pendingExits.get(key)?.values() ?? [])];
+    if (entry) {
+      this.sessions.delete(key);
+      if (entry.idleTimer) {
+        clearTimeout(entry.idleTimer);
+        entry.idleTimer = undefined;
+      }
+      await this.closeSessionGracefully(entry);
+      await this.terminateTracked(key, entry);
     }
-    this.sessions.delete(key);
-    if (entry.idleTimer) {
-      clearTimeout(entry.idleTimer);
-      entry.idleTimer = undefined;
-    }
-    // 首次淘汰才做 graceful；同一个 key 还挂在 pending 上时说明这两步已经走过一遍。
-    if (!this.pendingExits.has(key)) await this.closeSessionGracefully(entry);
-    await this.terminateTracked(key, entry);
+    await Promise.all(
+      others.filter((pending) => pending !== entry).map((pending) => this.terminateTracked(key, pending)),
+    );
   }
 
   /** 一次性清理：`session/close` + `connection.close()`，失败都吞掉（淘汰路径不因对端不客气而抛）。 */
   private async closeSessionGracefully(entry: WarmSessionEntry): Promise<void> {
+    if (this.gracefulClosed.has(entry)) return;
+    this.gracefulClosed.add(entry);
     if (entry.supportsCloseSession) {
       try {
         await runWithTimeout(1500, (signal) =>
@@ -665,27 +640,55 @@ export class WarmSessionPool {
     }
   }
 
-  /** 终止并按结果决定要不要留在 `pendingExits`；摘除一律按身份，同一 key 已有新进程时不连累新条目。 */
+  /**
+   * 终止并按结果决定要不要留在 pending。摘除一律按 entry **身份**（pid 槽位 + 条目对照）：同一 key 下的新旧进程
+   * 互不连累 —— 旧 pending 还活着时新进程照样要能入册，新进程确认退出了也不能顺手删掉旧的。
+   */
   private async terminateTracked(key: string, entry: WarmSessionEntry): Promise<void> {
     const confirmed = await this.terminate(entry.child);
-    const tracked = this.pendingExits.get(key);
+    const pid = entry.child.pid;
     // 确认退出，或者本来就没有可跟踪的 pid（spawn 失败）：不留档。
-    if (confirmed || !isLiveEntry(entry)) {
-      if (tracked === entry) this.pendingExits.delete(key);
+    if (confirmed || pid === undefined || !isLiveEntry(entry)) {
+      this.untrackPending(key, entry);
       return;
     }
+    const bucket = this.pendingExits.get(key) ?? new Map<number, WarmSessionEntry>();
     // 已在册：监听早挂好了，只重试终止（重挂监听会撞 MaxListeners）。
-    if (tracked === entry) return;
-    if (tracked) {
-      log.warn(
-        `ACP 进程未确认退出，但 ${key} 已有待退出进程 pid=${String(tracked.child.pid)}：pid=${String(entry.child.pid)} 不再跟踪`,
-      );
-      return;
+    if (bucket.get(pid) === entry) return;
+    bucket.set(pid, entry);
+    this.pendingExits.set(key, bucket);
+    entry.child.once('exit', () => this.untrackPending(key, entry));
+  }
+
+  /** 按 entry 身份从该 key 的 bucket 里摘掉（pid 被复用时别动别人的槽位）。 */
+  private untrackPending(key: string, entry: WarmSessionEntry): void {
+    const bucket = this.pendingExits.get(key);
+    const pid = entry.child.pid;
+    if (!bucket || pid === undefined || bucket.get(pid) !== entry) return;
+    bucket.delete(pid);
+    if (bucket.size === 0) this.pendingExits.delete(key);
+  }
+
+  /** 摘掉已经不在的 pending（漏掉的 exit 事件、没起来的进程），积压太多时提示一次。 */
+  private prunePending(): void {
+    let total = 0;
+    for (const [key, bucket] of this.pendingExits) {
+      for (const [pid, entry] of bucket) {
+        if (!isLiveEntry(entry)) bucket.delete(pid);
+      }
+      if (bucket.size === 0) this.pendingExits.delete(key);
+      else total += bucket.size;
     }
-    this.pendingExits.set(key, entry);
-    entry.child.once('exit', () => {
-      if (this.pendingExits.get(key) === entry) this.pendingExits.delete(key);
-    });
+    if (total > MAX_PENDING_TRACKED && !this.pendingOverflowWarned) {
+      this.pendingOverflowWarned = true;
+      log.warn(`ACP 待确认退出的进程累计 ${total} 个（> ${MAX_PENDING_TRACKED}）：仍逐个列出与重试，不丢弃`);
+    }
+  }
+
+  /** `sessions` + 所有 pending 里的条目，同一个 entry 只出现一次。 */
+  private entries(): WarmSessionEntry[] {
+    const buckets = [this.sessions.values(), ...[...this.pendingExits.values()].map((bucket) => bucket.values())];
+    return [...new Set(buckets.flatMap((bucket) => [...bucket]))];
   }
 
   async enforceWarmSessionLimit(keepKey?: string): Promise<void> {
@@ -702,18 +705,11 @@ export class WarmSessionPool {
       );
       await this.evictWarmSession(victim.key);
     }
-    if (this.sessions.size > this.maxWarmSessions) {
-      log.warn(
-        `ACP warm sessions still ${this.sessions.size} > ${this.maxWarmSessions}: every candidate is busy`,
-      );
-    }
+    if (this.sessions.size > this.maxWarmSessions) log.warn(`ACP warm sessions still ${this.sessions.size} > ${this.maxWarmSessions}: every candidate is busy`);
   }
 
   async register(key: string, entry: WarmSessionEntry): Promise<void> {
-    const previous = this.sessions.get(key);
-    if (previous) {
-      await this.evictWarmSession(key);
-    }
+    if (this.sessions.has(key)) await this.evictWarmSession(key);
     this.sessions.set(key, entry);
     entry.child.once('exit', () => {
       if (this.sessions.get(key) === entry) {
@@ -725,10 +721,7 @@ export class WarmSessionPool {
 
   enqueue<T>(entry: WarmSessionEntry, fn: () => Promise<T>): Promise<T> {
     const run = entry.tail.then(() => fn());
-    entry.tail = run.then(
-      () => undefined,
-      () => undefined,
-    );
+    entry.tail = run.then(() => undefined, () => undefined);
     return run;
   }
 
@@ -737,50 +730,54 @@ export class WarmSessionPool {
   }
 
   async closeSessionsForAgent(agentId: string): Promise<void> {
-    const keys = [...this.sessions.values()]
-      .filter((entry) => entry.agentId === agentId)
-      .map((entry) => entry.key);
-    await Promise.all(keys.map((key) => this.evictWarmSession(key)));
+    // pending 也要收进来：agent 都删了，还顶着他目录的旧进程不能因为已经不在 `sessions` 里就漏掉。
+    const keys = new Set<string>();
+    for (const entry of this.entries()) {
+      if (entry.agentId === agentId || entry.key.startsWith(`${agentId}::`)) keys.add(entry.key);
+    }
+    await Promise.all([...keys].map((key) => this.evictWarmSession(key)));
   }
 
   async closeAll(): Promise<void> {
-    // pending 也再试一次（关服务时多一次机会），但每个 key 只做一次尝试，不在这里循环等。
+    // 每个 key 一次 evict（evict 内部会把该 key 下所有 pending 各重试一次），不在这里循环等。
     const keys = [...new Set([...this.sessions.keys(), ...this.pendingExits.keys()])];
     await Promise.all(keys.map((key) => this.evictWarmSession(key)));
   }
 
   /**
-   * 还活着、且 cwd 落在这个目录里的会话（只读）。「cwd 在目录里」这种占用**没有文件句柄**，Restart Manager
-   * 查不到，只有平台自己记着的会话进程能被指认（规格 §3.2）；已发终止但没确认退出的也要列（#878）：
-   * 进程还活着就还锁着目录，从列表里消失只会让用户看到一个没有任何占用者的 EPERM。
+   * 还活着、且 cwd 落在这个目录里的会话（只读），**按 pid 去重**。「cwd 在目录里」这种占用没有文件句柄，Restart
+   * Manager 查不到，只有平台自己记着的会话进程能被指认；已发终止但没确认退出的也要列（#878）：进程还活着就还
+   * 锁着目录，从列表里消失只会让用户看到一个没有任何占用者的 EPERM。同一 key 下的新旧进程是两个进程，都要列。
    */
   sessionsUnderDir(dir: string): WarmSessionProcess[] {
-    const found = new Map<string, WarmSessionProcess>();
-    for (const entry of [...this.sessions.values(), ...this.pendingExits.values()]) {
-      if (found.has(entry.key)) continue;
-      if (!isLiveEntry(entry)) continue;
+    this.prunePending();
+    const found = new Map<number, WarmSessionProcess>();
+    for (const entry of this.entries()) {
+      const pid = entry.child.pid;
+      if (pid === undefined || found.has(pid) || !isLiveEntry(entry)) continue;
       if (!isPathInside(dir, entry.cwd)) continue;
-      found.set(entry.key, { pid: entry.child.pid as number, cwd: entry.cwd, agentId: entry.agentId, sessionId: entry.sessionId });
+      found.set(pid, { pid, cwd: entry.cwd, agentId: entry.agentId, sessionId: entry.sessionId });
     }
     return [...found.values()];
   }
 
   /**
-   * 关掉 cwd 落在这个目录里的会话，返回处理的会话数。
-   *
-   * 走 `evictWarmSession`：先 `session/close`、再 `connection.close()`、最后 `terminateProcess`。Windows 上
-   * 最后一步是 `taskkill /T /F`，`npx` 包装器和它 fork 出来的真正的 CLI 会一起退出 —— 少关一个，目录就还锁着。
-   * pending 里的条目也会再试一次终止（不再重复 graceful）。
+   * 关掉 cwd 落在这个目录里的会话，返回处理的**进程数**（同一 pid 只算一次）。走 `evictWarmSession`：先
+   * `session/close`、再 `connection.close()`、最后 `terminateProcess`（win32 是 `taskkill /T /F`，`npx` 包装器
+   * 和它 fork 出来的真正的 CLI 一起退）—— 少关一个，目录就还锁着。pending 也重试（不再重复 graceful）。
    */
   async closeSessionsUnderDir(dir: string): Promise<number> {
+    this.prunePending();
+    const pids = new Set<number>();
     const keys = new Set<string>();
-    for (const entry of [...this.sessions.values(), ...this.pendingExits.values()]) {
-      if (!isLiveEntry(entry)) continue;
-      if (!isPathInside(dir, entry.cwd)) continue;
+    for (const entry of this.entries()) {
+      const pid = entry.child.pid;
+      if (pid === undefined || !isLiveEntry(entry) || !isPathInside(dir, entry.cwd)) continue;
+      pids.add(pid);
       keys.add(entry.key);
     }
     await Promise.all([...keys].map((key) => this.evictWarmSession(key)));
-    return keys.size;
+    return pids.size;
   }
 }
 

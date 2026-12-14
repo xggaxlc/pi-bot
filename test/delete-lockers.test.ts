@@ -322,6 +322,17 @@ test('parseKillPids：只接受 1–20 个正整数，去重保序', () => {
   assert.equal(parseKillPids(tooMany.slice(0, MAX_KILL_PIDS)).ok, true);
 });
 
+/**
+ * P2-6：前端勾选上限与后端整单上限必须相等。两套 tsconfig，前端只能搬数字（`MAX_KILL_LOCKERS`），乘了一边
+ * 就是「勾满 21 行 → 整单 400 `invalid_pids` → 一条都没结束」。就地对源码取值，靠值对齐而不是靠 import 耦合。
+ */
+test('勾选上限与 MAX_KILL_PIDS 一致：前端 MAX_KILL_LOCKERS === 后端上限', () => {
+  const webSource = fs.readFileSync(path.join(import.meta.dirname, '..', 'web', 'src', 'lib', 'botData.ts'), 'utf8');
+  const declared = /export const MAX_KILL_LOCKERS = (\d+);/.exec(webSource);
+  assert.ok(declared, 'web/src/lib/botData.ts 里必须有 `export const MAX_KILL_LOCKERS = <n>;`');
+  assert.equal(Number(declared[1]), MAX_KILL_PIDS, '前端勾选上限与后端整单上限必须相等');
+});
+
 test('validateKillTargets：不在新扫描里 / canKill:false / self / 祖先 / pid≤4 全部拒绝', () => {
   const lockers = buildLockers({
     dir: DIR,

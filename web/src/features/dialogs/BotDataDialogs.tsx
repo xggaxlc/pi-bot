@@ -325,17 +325,17 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
                 );
               })}
             </ul>
-            {atKillLimit ? (
-              // 到上限：不是失败，只是「这一批先到这里」。不自动截断 pids，也不自动改选。
-              // `role="status"`（隐含 polite）让读屏在勾满那一刻念出来；不叠加 aria-live。
-              <p
-                data-testid="bot-delete-lockers-limit"
-                role="status"
-                className="mt-2 text-[var(--text-muted)]"
-              >
-                {t('dialogs.botData.lockerLimitHint', { count: MAX_KILL_LOCKERS })}
-              </p>
-            ) : null}
+            {/* 到上限：不是失败，只是「这一批先到这里」。不自动截断 pids，也不自动改选。
+                live region 必须常驻：`role="status"`（隐含 polite）挂在条件渲染的节点上时，节点要到文本出现那一刻
+                才进无障碍树，NVDA / JAWS 会漏播 —— 所以这里节点一直在、只切文本。没有文本时用 `sr-only`
+                收掉视觉占位（不能用 `hidden`：那会把节点一起移出无障碍树）。不叠加 aria-live。 */}
+            <p
+              data-testid="bot-delete-lockers-limit"
+              role="status"
+              className={atKillLimit ? 'mt-2 text-[var(--text-muted)]' : 'sr-only'}
+            >
+              {atKillLimit ? t('dialogs.botData.lockerLimitHint', { count: MAX_KILL_LOCKERS }) : ''}
+            </p>
             {hasExternalLocker ? (
               <p data-testid="bot-delete-locker-external-warning" className="mt-2 text-[var(--text-muted)]">
                 {t('dialogs.botData.lockerExternalWarning')}
