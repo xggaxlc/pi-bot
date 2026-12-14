@@ -494,5 +494,6 @@ export const enSettingsIntegrations = {
   'mcp.elicitation.submitting': 'Submitting...',
   'mcp.elicitation.required': 'Required',
   'mcp.elicitation.selectPlaceholder': 'Select an option...',
+  'mcp.elicitation.selectRequired': 'Please select "{label}" first.',
   'mcp.elicitation.validationError': 'Please fill in all required fields with valid values.',
 } as const;
