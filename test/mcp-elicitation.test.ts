@@ -524,23 +524,23 @@ test('McpElicitationModal accepts numeric enum options via radio button group', 
       requestedSchema: {
         type: 'object',
         properties: {
-          level: { type: 'number', title: 'Level', enum: [1, 2] },
+          level: { type: 'number', title: 'Level', enum: [1, 2, 3, 4, 5] },
         },
         required: ['level'],
       },
     },
     async ({ root, calls, clickAllow, textOf }) => {
       const group = root.find((node: any) => node.props?.role === 'radiogroup');
-      assert.ok(group, 'radiogroup should exist for numeric enum');
+      assert.ok(group, 'radiogroup should exist for >4 numeric enum');
       const radios = root.findAll((node: any) => node.type === 'button' && node.props?.role === 'radio');
-      assert.deepEqual(radios.map(textOf), ['1', '2']);
-      assert.deepEqual(radios.map((r: any) => r.props['aria-checked']), [false, false]);
+      assert.deepEqual(radios.map(textOf), ['1', '2', '3', '4', '5']);
+      assert.deepEqual(radios.map((r: any) => r.props['aria-checked']), [false, false, false, false, false]);
 
       await renderer.act(async () => {
         radios[1].props.onClick();
       });
       const updatedRadios = root.findAll((node: any) => node.type === 'button' && node.props?.role === 'radio');
-      assert.deepEqual(updatedRadios.map((r: any) => r.props['aria-checked']), [false, true]);
+      assert.deepEqual(updatedRadios.map((r: any) => r.props['aria-checked']), [false, true, false, false, false]);
       assert.ok(String(updatedRadios[1].props.className).includes('border-[var(--accent-brand)]'));
 
       await clickAllow();
@@ -563,6 +563,7 @@ test('McpElicitationModal accepts boolean enum options via radio button group', 
           type: 'object',
           properties: {
             enabled: { type: 'boolean', title: 'Enabled', enum: [true, false] },
+            note: { type: 'string', title: 'Note' },
           },
           required: ['enabled'],
         },
@@ -813,6 +814,10 @@ test('McpElicitationModal keeps Allow clickable when required enum is unselected
             title: 'Deletion mode',
             enum: ['trash', 'purge'],
           },
+          reason: {
+            type: 'string',
+            title: 'Reason',
+          },
         },
         required: ['mode'],
       },
@@ -985,4 +990,372 @@ test('McpElicitationModal disables buttons/inputs and ignores DialogShell onOpen
     (globalThis as unknown as Record<string, unknown>).fetch = originalFetch;
     restoreDom();
   }
+});
+
+test('McpElicitationModal quick confirmation mode auto-submits accept for Allow and Deny options and hides Decline/Allow footer buttons', async () => {
+  const driveSchema = {
+    type: 'object' as const,
+    properties: {
+      approval_choice: {
+        type: 'string' as const,
+        enum: ['ALLOW_ONCE', 'DENY_ONCE'],
+        enumNames: ['Allow once', "Don't allow"],
+      },
+    },
+    required: ['approval_choice'],
+  };
+
+  // 1. Clicking "Allow once" immediately POSTs accept + ALLOW_ONCE, footer has only Cancel
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-quick-allow',
+      serverName: 'google-drive',
+      message: "Move **Budget.xlsx** to Trash?",
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: driveSchema,
+    },
+    async ({ root, calls, textOf }) => {
+      assert.equal(
+        root.findAll((node: any) => node.props?.role === 'radiogroup').length,
+        0,
+        'quick mode must not render radiogroup',
+      );
+      const buttons = root.findAllByType('button');
+      const allowOnceBtn = buttons.find((b: any) => textOf(b) === 'Allow once');
+      const dontAllowBtn = buttons.find((b: any) => textOf(b) === "Don't allow");
+      const cancelBtn = buttons.find((b: any) => ['取消', 'Cancel'].includes(textOf(b)));
+      const legacyDecline = buttons.find((b: any) => ['拒绝', 'Decline'].includes(textOf(b)));
+      const legacyAllow = buttons.find((b: any) => ['允许', 'Allow'].includes(textOf(b)));
+
+      assert.ok(allowOnceBtn && dontAllowBtn, 'quick action buttons should exist');
+      assert.ok(cancelBtn, 'footer cancel button should exist');
+      assert.equal(legacyDecline, undefined, 'quick mode must hide Decline button');
+      assert.equal(legacyAllow, undefined, 'quick mode must hide Allow button');
+      assert.ok(String(allowOnceBtn.props.className).includes('bg-[var(--accent-brand-fill,var(--accent-brand))]'), 'first option should be primary');
+      assert.ok(String(dontAllowBtn.props.className).includes('bg-[var(--bg-surface-2)]'), 'second option should be secondary');
+
+      await renderer.act(async () => {
+        await allowOnceBtn.props.onClick();
+      });
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].body, {
+        action: 'accept',
+        content: { approval_choice: 'ALLOW_ONCE' },
+      });
+      assert.equal(
+        root.findAll((node: any) => node.type === 'p' && node.props?.role === 'alert').length,
+        0,
+        'quick mode must not show selectRequired alert',
+      );
+    },
+  );
+
+  // 2. Clicking "Don't allow" MUST submit action: 'accept' with DENY_ONCE (not action: 'decline')
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-quick-deny',
+      serverName: 'google-drive',
+      message: "Move **Budget.xlsx** to Trash?",
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: driveSchema,
+    },
+    async ({ root, calls, textOf }) => {
+      const dontAllowBtn = root.findAllByType('button').find((b: any) => textOf(b) === "Don't allow");
+      assert.ok(dontAllowBtn);
+      await renderer.act(async () => {
+        await dontAllowBtn.props.onClick();
+      });
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].body, {
+        action: 'accept',
+        content: { approval_choice: 'DENY_ONCE' },
+      });
+    },
+  );
+
+  // 3. Footer Cancel and DialogShell close both send cancel
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-quick-cancel',
+      serverName: 'google-drive',
+      message: "Move **Budget.xlsx** to Trash?",
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: driveSchema,
+    },
+    async ({ root, calls, textOf }) => {
+      const cancelBtn = root.findAllByType('button').find((b: any) => ['取消', 'Cancel'].includes(textOf(b)));
+      assert.ok(cancelBtn);
+      await renderer.act(async () => {
+        await cancelBtn.props.onClick();
+      });
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].body, { action: 'cancel' });
+    },
+  );
+
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-quick-shell-close',
+      serverName: 'google-drive',
+      message: "Move **Budget.xlsx** to Trash?",
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: driveSchema,
+    },
+    async ({ root, calls }) => {
+      const dialogShell = root.find((node: any) => typeof node.props?.onOpenChange === 'function' && node.props?.open === true);
+      await renderer.act(async () => {
+        dialogShell.props.onOpenChange(false);
+      });
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].body, { action: 'cancel' });
+    },
+  );
+});
+
+test('McpElicitationModal quick mode supports oneOf, 3+ option variant order, _meta.isConfirmation override, and non-quick fallback', async () => {
+  // 1. oneOf with 3 options -> primary / secondary / outline order, label fallback to const when title omitted
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-quick-oneof',
+      serverName: 'drive',
+      message: 'Choose permission scope',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          scope: {
+            type: 'string',
+            title: 'Permission',
+            oneOf: [
+              { const: 'ALLOW_ONCE', title: 'Allow once' },
+              { const: 'ALLOW_SESSION', title: 'Allow for session' },
+              { const: 'DENY_ONCE' },
+            ],
+          },
+        },
+        required: ['scope'],
+      },
+    },
+    async ({ root, calls, textOf }) => {
+      const buttons = root.findAllByType('button');
+      const opt1 = buttons.find((b: any) => textOf(b) === 'Allow once');
+      const opt2 = buttons.find((b: any) => textOf(b) === 'Allow for session');
+      const opt3 = buttons.find((b: any) => textOf(b) === 'DENY_ONCE');
+      assert.ok(opt1 && opt2 && opt3, 'all 3 oneOf quick action buttons should render');
+      assert.ok(String(opt1.props.className).includes('bg-[var(--accent-brand-fill,var(--accent-brand))]'));
+      assert.ok(String(opt2.props.className).includes('bg-[var(--bg-surface-2)]'));
+      assert.ok(String(opt3.props.className).includes('border-[var(--border-strong)]'));
+
+      await renderer.act(async () => {
+        await opt3.props.onClick();
+      });
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].body, { action: 'accept', content: { scope: 'DENY_ONCE' } });
+    },
+  );
+
+  // 2. 5 options WITHOUT _meta.isConfirmation -> normal mode (radiogroup + 3 footer buttons)
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-5-opt-normal',
+      serverName: 'drive',
+      message: 'Pick one of five',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          choice: {
+            type: 'string',
+            enum: ['A', 'B', 'C', 'D', 'E'],
+          },
+        },
+        required: ['choice'],
+      },
+    },
+    async ({ root, textOf }) => {
+      assert.equal(root.findAll((node: any) => node.props?.role === 'radiogroup').length, 1);
+      const buttons = root.findAllByType('button');
+      assert.ok(buttons.some((b: any) => ['允许', 'Allow'].includes(textOf(b))));
+      assert.ok(buttons.some((b: any) => ['拒绝', 'Decline'].includes(textOf(b))));
+      assert.ok(buttons.some((b: any) => ['取消', 'Cancel'].includes(textOf(b))));
+    },
+  );
+
+  // 3. 5 options WITH _meta.isConfirmation === true -> quick confirmation mode
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-5-opt-meta-quick',
+      serverName: 'drive',
+      message: 'Confirm one of five',
+      _meta: { isConfirmation: true },
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          choice: {
+            type: 'string',
+            enum: ['A', 'B', 'C', 'D', 'E'],
+          },
+        },
+      },
+    },
+    async ({ root, calls, textOf }) => {
+      assert.equal(root.findAll((node: any) => node.props?.role === 'radiogroup').length, 0);
+      const buttons = root.findAllByType('button');
+      assert.equal(buttons.some((b: any) => ['允许', 'Allow'].includes(textOf(b))), false);
+      const btnE = buttons.find((b: any) => textOf(b) === 'E');
+      assert.ok(btnE);
+      await renderer.act(async () => {
+        await btnE.props.onClick();
+      });
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].body, { action: 'accept', content: { choice: 'E' } });
+    },
+  );
+});
+
+test('McpElicitationModal quick mode disables all buttons and prevents duplicate submit while submitting', async () => {
+  const restoreDom = installMinimalDom();
+  const originalFetch = (globalThis as unknown as Record<string, unknown>).fetch;
+  let resolveFetch: ((val: any) => void) | null = null;
+  const calls: Array<{ body: any }> = [];
+  (globalThis as unknown as Record<string, unknown>).fetch = async (_input: unknown, init?: any) => {
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
+    calls.push({ body });
+    return await new Promise((resolve) => {
+      resolveFetch = resolve;
+    });
+  };
+
+  let tree: any;
+  try {
+    setMcpElicitations([
+      {
+        id: 'elicit-quick-submitting',
+        serverName: 'drive',
+        message: 'Trash file?',
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+        requestedSchema: {
+          type: 'object',
+          properties: {
+            approval_choice: {
+              type: 'string',
+              enum: ['ALLOW_ONCE', 'DENY_ONCE'],
+              enumNames: ['Allow once', "Don't allow"],
+            },
+          },
+          required: ['approval_choice'],
+        },
+      },
+    ]);
+    await renderer.act(async () => {
+      tree = renderer.create(h(McpElicitationModal));
+    });
+
+    const textOf = (node: any): string => {
+      const walk = (child: any): string => {
+        if (child === null || child === undefined || typeof child === 'boolean') return '';
+        if (typeof child === 'string' || typeof child === 'number') return String(child);
+        if (Array.isArray(child)) return child.map(walk).join('');
+        if (typeof child === 'object' && child.props) return walk(child.props.children);
+        return '';
+      };
+      return walk(node?.props?.children).replace(/\s+/g, ' ').trim();
+    };
+
+    const allowOnceBtn = tree.root.findAllByType('button').find((b: any) => textOf(b) === 'Allow once');
+    assert.ok(allowOnceBtn);
+
+    let clickPromise: Promise<void> | undefined;
+    await renderer.act(async () => {
+      clickPromise = allowOnceBtn.props.onClick();
+    });
+
+    const buttonsDuring = tree.root.findAllByType('button');
+    const actionAndFooterBtns = buttonsDuring.filter((b: any) =>
+      ['Allow once', "Don't allow", '取消', 'Cancel'].includes(textOf(b)),
+    );
+    assert.equal(actionAndFooterBtns.length, 3);
+    for (const btn of actionAndFooterBtns) {
+      assert.equal(btn.props.disabled, true, `button ${textOf(btn)} should be disabled while submitting`);
+    }
+
+    // Attempt second click on Don't allow while pending -> ignored
+    const denyDuring = actionAndFooterBtns.find((b: any) => textOf(b) === "Don't allow");
+    await renderer.act(async () => {
+      await denyDuring.props.onClick();
+    });
+    assert.equal(calls.length, 1, 'duplicate submit must be ignored while in flight');
+
+    const payload = { ok: true, id: 'elicit-quick-submitting', action: 'accept' };
+    await renderer.act(async () => {
+      resolveFetch?.({ ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) });
+      await clickPromise;
+    });
+  } finally {
+    if (tree) {
+      await renderer.act(async () => {
+        tree.unmount();
+      });
+    }
+    setMcpElicitations([]);
+    (globalThis as unknown as Record<string, unknown>).fetch = originalFetch;
+    restoreDom();
+  }
+});
+
+test('McpElicitationManager and validateAndSanitizeElicitationContent support oneOf and _meta passthrough', async () => {
+  const manager = new McpElicitationManager();
+  const pendingPromise = manager.handleCreate('drive', {
+    message: 'Confirm action',
+    _meta: { isConfirmation: true },
+    requestedSchema: {
+      type: 'object',
+      properties: {
+        approval_choice: {
+          type: 'string',
+          oneOf: [
+            { const: 'ALLOW_ONCE', title: 'Allow once' },
+            { const: 'DENY_ONCE', title: "Don't allow" },
+          ],
+        },
+      },
+      required: ['approval_choice'],
+    },
+  });
+
+  const pending = manager.listPending();
+  assert.equal(pending.length, 1);
+  assert.deepEqual(pending[0]._meta, { isConfirmation: true });
+  assert.deepEqual(pending[0].requestedSchema?.properties.approval_choice.oneOf, [
+    { const: 'ALLOW_ONCE', title: 'Allow once' },
+    { const: 'DENY_ONCE', title: "Don't allow" },
+  ]);
+
+  assert.equal(
+    validateAndSanitizeElicitationContent(pending[0].requestedSchema, { approval_choice: 'INVALID' }),
+    null,
+  );
+  assert.deepEqual(
+    validateAndSanitizeElicitationContent(pending[0].requestedSchema, { approval_choice: 'DENY_ONCE' }),
+    { approval_choice: 'DENY_ONCE' },
+  );
+
+  const decided = manager.decide(pending[0].id, {
+    action: 'accept',
+    content: { approval_choice: 'DENY_ONCE' },
+  });
+  assert.deepEqual(decided, { ok: true, action: 'accept' });
+  assert.deepEqual(await pendingPromise, {
+    action: 'accept',
+    content: { approval_choice: 'DENY_ONCE' },
+  });
 });

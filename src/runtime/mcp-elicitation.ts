@@ -53,6 +53,28 @@ function normalizeRequestedSchema(raw: unknown): McpElicitationRequestedSchema |
     if (Array.isArray(prop.enumNames)) {
       normalized.enumNames = prop.enumNames.filter((item): item is string => typeof item === 'string');
     }
+    if (Array.isArray(prop.oneOf)) {
+      const oneOf = prop.oneOf
+        .filter((item): item is Record<string, unknown> => isPlainObject(item))
+        .flatMap((item) => {
+          const val = item.const;
+          if (
+            typeof val !== 'string' &&
+            typeof val !== 'boolean' &&
+            !(typeof val === 'number' && Number.isFinite(val))
+          ) {
+            return [];
+          }
+          return [
+            typeof item.title === 'string'
+              ? { const: val, title: item.title }
+              : { const: val },
+          ];
+        });
+      if (oneOf.length > 0) {
+        normalized.oneOf = oneOf;
+      }
+    }
     if (typeof prop.format === 'string') normalized.format = prop.format;
     if (typeof prop.minLength === 'number') normalized.minLength = prop.minLength;
     if (typeof prop.maxLength === 'number') normalized.maxLength = prop.maxLength;
@@ -102,6 +124,10 @@ function coerceAndValidateField(
 
   if (schema.enum && schema.enum.length > 0) {
     if (!schema.enum.includes(value as string | number | boolean)) {
+      return { valid: false };
+    }
+  } else if (schema.oneOf && schema.oneOf.length > 0) {
+    if (!schema.oneOf.some((item) => item.const === value)) {
       return { valid: false };
     }
   }
@@ -198,6 +224,7 @@ export class McpElicitationManager {
 
     const message = typeof raw.message === 'string' ? raw.message : '';
     const requestedSchema = normalizeRequestedSchema(raw.requestedSchema);
+    const meta = isPlainObject(raw._meta) ? raw._meta : undefined;
     const now = Date.now();
     const id = randomUUID();
 
@@ -206,6 +233,7 @@ export class McpElicitationManager {
       serverName,
       message,
       ...(requestedSchema ? { requestedSchema } : {}),
+      ...(meta ? { _meta: meta } : {}),
       createdAt: now,
       expiresAt: now + this.timeoutMs,
     };
