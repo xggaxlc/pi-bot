@@ -6,7 +6,8 @@ import {
   SecretValidationError,
   assertValidSecretName,
 } from '../domain/secrets.js';
-import { normalizeMcpCallTimeoutMs } from '../domain/mcp-config.js';
+import type { McpServerProtocol } from '../contracts/mcp.js';
+import { normalizeMcpCallTimeoutMs, normalizeMcpProtocol } from '../domain/mcp-config.js';
 import {
   deleteMcpSecret,
   listMcpSecrets,
@@ -50,6 +51,7 @@ const mcpServerSchema = obj(
     oauth: opt(mcpOAuthSchema),
     enabled: opt(bool()),
     callTimeoutMs: opt(num()),
+    protocol: opt(str()),
   },
   { open: true },
 );
@@ -225,8 +227,10 @@ export function registerMcp(app: Hono, platform: Platform): void {
     }
 
     let callTimeoutMs: number | undefined;
+    let protocol: McpServerProtocol;
     try {
       callTimeoutMs = normalizeMcpCallTimeoutMs(body.callTimeoutMs);
+      protocol = normalizeMcpProtocol(body.protocol);
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
@@ -236,6 +240,11 @@ export function registerMcp(app: Hono, platform: Platform): void {
       nextInput.callTimeoutMs = callTimeoutMs;
     } else {
       delete nextInput.callTimeoutMs;
+    }
+    if (protocol === '2026-07-28') {
+      nextInput.protocol = protocol;
+    } else {
+      delete nextInput.protocol;
     }
 
     try {

@@ -88,6 +88,7 @@ export type {
   McpOAuthStatus,
   McpServerConfig,
   McpServerInput,
+  McpServerProtocol,
   McpServerStatus,
   McpStdioServerConfig,
   McpToolDetails,

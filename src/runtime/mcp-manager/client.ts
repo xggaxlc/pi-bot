@@ -5,12 +5,17 @@ import type {
   ToolRegistration,
 } from '@earendil-works/pi-durable';
 import {
+  JSON_RPC_ERROR_CODES,
   McpClient,
+  McpError,
+  McpHttpError,
+  McpInitializeRejectedError,
   StdioTransport,
   StreamableHttpTransport,
   toLlmContent,
+  type McpTransport,
+  type Tool as McpTool,
 } from '@earendil-works/pi-mcp';
-import type { Tool as McpTool } from '@earendil-works/pi-mcp';
 import {
   McpOAuthAuthorizationRequiredError,
   createMcpAuthProvider,
@@ -20,10 +25,12 @@ import {
 import type {
   McpHttpServerConfig,
   McpServerConfig,
+  McpServerProtocol,
 } from '../../contracts/mcp.js';
 import {
   formatMcpErrorMessage,
   normalizeMcpCallTimeoutMs,
+  normalizeMcpProtocol,
   sanitizeMcpToolName,
   toMcpOAuthSettings,
 } from '../../domain/mcp-config.js';
@@ -41,6 +48,29 @@ const log = createLogger('mcp');
 function hasStaticAuthorizationHeader(headers?: Record<string, string>): boolean {
   if (!headers) return false;
   return Object.keys(headers).some((key) => key.toLowerCase() === 'authorization');
+}
+
+function isMethodNotFoundError(err: unknown): boolean {
+  if (err instanceof McpError) {
+    return err.code === JSON_RPC_ERROR_CODES.methodNotFound;
+  }
+  if (err instanceof McpHttpError && err.status === 400) {
+    try {
+      const parsed = JSON.parse(err.body) as { jsonrpc?: unknown; error?: { code?: unknown } };
+      return parsed?.jsonrpc === '2.0' && parsed?.error?.code === JSON_RPC_ERROR_CODES.methodNotFound;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function isMethodNotFoundConnectError(err: unknown): boolean {
+  if (isMethodNotFoundError(err)) return true;
+  if (err instanceof McpInitializeRejectedError) {
+    return isMethodNotFoundError(err.rejection);
+  }
+  return false;
 }
 
 /**
@@ -225,11 +255,13 @@ export class McpClientManager {
   async connectServer(
     serverName: string,
     config: McpServerConfig,
-    options?: { transport?: Parameters<McpClient["connect"]>[0] },
+    options?: { transport?: () => McpTransport },
   ): Promise<McpClient> {
     let callTimeoutMs: number | undefined;
+    let protocol: McpServerProtocol;
     try {
       callTimeoutMs = normalizeMcpCallTimeoutMs(config.callTimeoutMs);
+      protocol = normalizeMcpProtocol(config.protocol);
     } catch (err) {
       const message = formatMcpErrorMessage(err);
       this.serverInfo.set(serverName, { tools: [], error: message });
@@ -264,40 +296,59 @@ export class McpClientManager {
       throw new Error(message);
     }
 
-    let transport;
-    let authProvider: McpAuthProvider | undefined;
-    if (options?.transport) {
-      transport = options.transport;
-    } else if ('command' in resolved && typeof resolved.command === 'string' && resolved.command.trim()) {
-      this.lastChallenges.delete(serverName);
-      transport = new StdioTransport({
-        command: resolved.command,
-        args: resolved.args,
-        env: resolved.env,
-        cwd: resolved.cwd,
-      });
-    } else if ('url' in resolved && typeof resolved.url === 'string' && resolved.url.trim()) {
-      const httpRaw = config as McpHttpServerConfig;
-      const validOAuthId = isValidMcpServerId(serverName);
-      if (resolved.oauth !== undefined && !validOAuthId) {
+    const isStdio = 'command' in resolved && typeof resolved.command === 'string' && resolved.command.trim().length > 0;
+    const isHttp = !isStdio && 'url' in resolved && typeof resolved.url === 'string' && resolved.url.trim().length > 0;
+
+    if (!options?.transport && !isStdio && !isHttp) {
+      const err = new Error(`MCP server "${serverName}" configuration must include "command" or "url"`);
+      this.serverInfo.set(serverName, { tools: [], error: err.message });
+      throw err;
+    }
+
+    const validOAuthId = isHttp ? isValidMcpServerId(serverName) : false;
+    if (!options?.transport && isHttp) {
+      const httpResolved = resolved as McpHttpServerConfig;
+      if (httpResolved.oauth !== undefined && !validOAuthId) {
         const err = new Error('启用 OAuth 的 MCP 服务 ID 只允许英文字母、数字、下划线与连字符（最多 64 位）');
         this.serverInfo.set(serverName, { tools: [], error: err.message });
         throw err;
       }
+    }
 
+    const buildAttemptResources = (): { transport: McpTransport; authProvider?: McpAuthProvider } => {
+      if (options?.transport) {
+        return {
+          transport: options.transport(),
+        };
+      }
+      if (isStdio) {
+        const stdioResolved = resolved as Extract<McpServerConfig, { command: string }>;
+        this.lastChallenges.delete(serverName);
+        return {
+          transport: new StdioTransport({
+            command: stdioResolved.command,
+            args: stdioResolved.args,
+            env: stdioResolved.env ? { ...stdioResolved.env } : undefined,
+            cwd: stdioResolved.cwd,
+          }),
+        };
+      }
+      const httpRaw = config as McpHttpServerConfig;
+      const httpResolved = resolved as McpHttpServerConfig;
+      let authProvider: McpAuthProvider | undefined;
       const shouldAttachOAuth =
         validOAuthId &&
-        (resolved.oauth !== undefined ||
-          !hasStaticAuthorizationHeader(resolved.headers) ||
-          readMcpOAuthStatusSync(serverName, resolved.url).authorized);
+        (httpResolved.oauth !== undefined ||
+          !hasStaticAuthorizationHeader(httpResolved.headers) ||
+          readMcpOAuthStatusSync(serverName, httpResolved.url).authorized);
 
       if (shouldAttachOAuth) {
         const store = getMcpOAuthStore(serverName);
         authProvider = createMcpAuthProvider({
-          serverUrl: resolved.url,
+          serverUrl: httpResolved.url,
           store,
           clientName: 'pi-bot',
-          redirectUrl: resolved.oauth?.callbackUrl,
+          redirectUrl: httpResolved.oauth?.callbackUrl,
           settings: () => {
             const latest = resolveMcpServerConfig(serverName, httpRaw).config as McpHttpServerConfig;
             return toMcpOAuthSettings(latest.oauth);
@@ -309,46 +360,76 @@ export class McpClientManager {
         this.authProviders.set(serverName, authProvider);
       }
 
-      transport = new StreamableHttpTransport({
-        url: resolved.url,
-        headers: resolved.headers,
+      return {
         authProvider,
+        transport: new StreamableHttpTransport({
+          url: httpResolved.url,
+          headers: httpResolved.headers ? { ...httpResolved.headers } : undefined,
+          authProvider,
+        }),
+      };
+    };
+
+    const attemptConnect = async (
+      attemptProtocol: McpServerProtocol,
+    ): Promise<{ ok: true; client: McpClient } | { ok: false; err: unknown; aborted: boolean }> => {
+      const { transport, authProvider } = buildAttemptResources();
+      const client = new McpClient({
+        name: `pi-bot-${serverName.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+        version: '1.0.0',
+        capabilities: {
+          elicitation: { form: {} },
+        },
+        protocol: attemptProtocol === '2026-07-28' ? '2026-07-28' : undefined,
       });
-    } else {
-      const err = new Error(`MCP server "${serverName}" configuration must include "command" or "url"`);
-      this.serverInfo.set(serverName, { tools: [], error: err.message });
-      throw err;
-    }
+      client.setRequestHandler('elicitation/create', (params, context) =>
+        globalMcpElicitationManager.handleCreate(serverName, params, context.signal),
+      );
 
-    const client = new McpClient({
-      name: `pi-bot-${serverName.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
-      version: '1.0.0',
-      capabilities: {
-        elicitation: { form: {} },
-      },
-    });
-    client.setRequestHandler('elicitation/create', (params, context) =>
-      globalMcpElicitationManager.handleCreate(serverName, params, context.signal),
-    );
-
-    this.pendingClients.set(serverName, client);
-    try {
-      await client.connect(transport);
-      if (this.pendingClients.get(serverName) !== client) {
-        await client.close().catch(() => {});
-        throw new Error(`MCP server "${serverName}" connection aborted`);
-      }
-      this.clients.set(serverName, client);
-      this.needsSignInServers.delete(serverName);
-      this.lastChallenges.delete(serverName);
-      return client;
-    } catch (err) {
-      await client.close().catch(() => {});
-      if (authProvider) {
-        await authProvider.settled().catch(() => {});
-        if (this.authProviders.get(serverName) === authProvider) {
-          this.authProviders.delete(serverName);
+      this.pendingClients.set(serverName, client);
+      try {
+        await client.connect(transport);
+        if (this.pendingClients.get(serverName) !== client) {
+          await client.close().catch(() => {});
+          if (authProvider) {
+            await authProvider.settled().catch(() => {});
+            if (this.authProviders.get(serverName) === authProvider) {
+              this.authProviders.delete(serverName);
+            }
+          }
+          return {
+            ok: false,
+            err: new Error(`MCP server "${serverName}" connection aborted`),
+            aborted: true,
+          };
         }
+        this.clients.set(serverName, client);
+        this.needsSignInServers.delete(serverName);
+        this.lastChallenges.delete(serverName);
+        return { ok: true, client };
+      } catch (err) {
+        const aborted = this.pendingClients.get(serverName) !== client;
+        await client.close().catch(() => {});
+        if (authProvider) {
+          await authProvider.settled().catch(() => {});
+          if (this.authProviders.get(serverName) === authProvider) {
+            this.authProviders.delete(serverName);
+          }
+        }
+        return { ok: false, err, aborted };
+      } finally {
+        if (this.pendingClients.get(serverName) === client) {
+          this.pendingClients.delete(serverName);
+        }
+      }
+    };
+
+    const reportAndThrow = (err: unknown, aborted = false): never => {
+      if (aborted) {
+        if (err instanceof McpOAuthAuthorizationRequiredError) {
+          throw err;
+        }
+        throw new Error(formatMcpErrorMessage(err, usedSecretValues));
       }
       if (err instanceof McpOAuthAuthorizationRequiredError) {
         this.needsSignInServers.add(serverName);
@@ -359,11 +440,30 @@ export class McpClientManager {
         throw err;
       }
       throw new Error(message);
-    } finally {
-      if (this.pendingClients.get(serverName) === client) {
-        this.pendingClients.delete(serverName);
-      }
+    };
+
+    const first = await attemptConnect(protocol);
+    if (first.ok) {
+      return first.client;
     }
+
+    if (!first.aborted && protocol === 'auto' && isMethodNotFoundConnectError(first.err)) {
+      this.lastChallenges.delete(serverName);
+      const second = await attemptConnect('2026-07-28');
+      if (second.ok) {
+        log.info(`MCP server "${serverName}" connected via stateless protocol (2026-07-28) fallback after -32601`);
+        return second.client;
+      }
+      if (second.aborted) {
+        return reportAndThrow(second.err, true);
+      }
+      if (second.err instanceof McpOAuthAuthorizationRequiredError) {
+        return reportAndThrow(second.err);
+      }
+      this.lastChallenges.delete(serverName);
+    }
+
+    return reportAndThrow(first.err, first.aborted);
   }
 
   async closeAll(): Promise<void> {

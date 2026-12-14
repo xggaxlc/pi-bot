@@ -1,10 +1,17 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { X, ShieldAlert } from 'lucide-react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
+import { ShieldAlert } from 'lucide-react';
 import type { McpElicitationAction, McpElicitationPropertySchema, McpElicitationRequest } from '../../../src/contracts/mcp';
 import { api } from '../lib/api';
-import { t } from '../lib/i18n';
+import { useI18n } from '../lib/i18n';
 import { removeMcpElicitation, useMcpElicitations } from '../app/mcpElicitationStore';
+import { Button } from '../ui/Button';
+import { DialogShell } from '../ui/DialogShell';
+import { Select } from '../ui/Select';
+import { ErrorBoundary } from './ErrorBoundary';
 import { InlineMarkdown } from './InlineMarkdown';
+
+const FIELD_INPUT_CLASS =
+  'w-full h-9 px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)] hover:border-[var(--border-strong)] transition-colors disabled:opacity-60 disabled:cursor-not-allowed';
 
 function buildInitialValues(request: McpElicitationRequest | undefined): Record<string, string | boolean | number> {
   if (!request?.requestedSchema?.properties) return {};
@@ -20,35 +27,20 @@ function buildInitialValues(request: McpElicitationRequest | undefined): Record<
 }
 
 export const McpElicitationModal: React.FC = () => {
+  const { t } = useI18n();
   const elicitations = useMcpElicitations();
   const current = elicitations[0];
   const [values, setValues] = useState<Record<string, string | boolean | number>>(() => buildInitialValues(current));
   const [touched, setTouched] = useState<Set<string>>(() => new Set());
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const dialogRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setValues(buildInitialValues(current));
     setTouched(new Set());
     setError(null);
     setSubmitting(false);
-    if (current?.id) {
-      dialogRef.current?.focus();
-    }
   }, [current?.id]);
-
-  useEffect(() => {
-    if (!current) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !submitting) {
-        e.preventDefault();
-        void submitDecision('cancel');
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [current?.id, submitting]);
 
   const properties = useMemo(() => {
     if (!current?.requestedSchema?.properties) return [];
@@ -72,6 +64,7 @@ export const McpElicitationModal: React.FC = () => {
       for (const [key, prop] of properties) {
         const rawVal = values[key];
         const isRequired = requiredSet.has(key);
+        const label = prop.title || key;
 
         if (prop.type === 'boolean') {
           if (prop.default === undefined && !touched.has(key)) {
@@ -82,6 +75,14 @@ export const McpElicitationModal: React.FC = () => {
             continue;
           }
           nextContent[key] = Boolean(rawVal);
+          continue;
+        }
+
+        if (prop.enum && prop.enum.length > 0 && (rawVal === '' || rawVal === undefined)) {
+          if (isRequired) {
+            setError(t('mcp.elicitation.selectRequired', { label }));
+            return;
+          }
           continue;
         }
 
@@ -172,6 +173,7 @@ export const McpElicitationModal: React.FC = () => {
   };
 
   const updateFieldValue = (key: string, nextValue: string | boolean | number) => {
+    setError(null);
     setValues((prev) => ({ ...prev, [key]: nextValue }));
     setTouched((prev) => {
       if (prev.has(key)) return prev;
@@ -185,23 +187,29 @@ export const McpElicitationModal: React.FC = () => {
     const label = prop.title || key;
     const isRequired = requiredSet.has(key);
     const val = values[key];
+    const fieldId = `mcp-elicitation-field-${key}`;
 
     if (prop.type === 'boolean') {
       return (
-        <label key={key} className="flex items-start gap-2.5 cursor-pointer select-none py-1">
+        <label
+          key={key}
+          className="flex min-h-9 items-start gap-2.5 cursor-pointer select-none rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 hover:border-[var(--border-strong)] transition-colors"
+        >
           <input
             type="checkbox"
             checked={Boolean(val)}
             disabled={submitting}
             onChange={(e) => updateFieldValue(key, e.target.checked)}
-            className="mt-0.5 h-4 w-4 rounded border-border accent-accent"
+            className="mt-0.5 h-4 w-4 shrink-0 rounded-[var(--radius-xs)] border-[var(--border-strong)] accent-[var(--accent-brand)] cursor-pointer disabled:cursor-not-allowed"
           />
           <div className="min-w-0 flex-1">
-            <div className="text-sm font-medium text-ink">
+            <div className="text-xs font-medium text-[var(--text-primary)]">
               {label}
-              {isRequired && <span className="ml-1 text-xs text-danger">*</span>}
+              {isRequired && <span className="ml-1 text-[var(--danger-fill,#e11d48)]">*</span>}
             </div>
-            {prop.description && <p className="text-xs text-muted mt-0.5">{prop.description}</p>}
+            {prop.description && (
+              <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-muted)]">{prop.description}</p>
+            )}
           </div>
         </label>
       );
@@ -209,20 +217,19 @@ export const McpElicitationModal: React.FC = () => {
 
     if (prop.enum && prop.enum.length > 0) {
       return (
-        <div key={key} className="space-y-1">
-          <label className="block text-sm font-medium text-ink">
+        <div key={key} className="space-y-1.5">
+          <label htmlFor={fieldId} className="block text-xs font-medium text-[var(--text-secondary)]">
             {label}
-            {isRequired && <span className="ml-1 text-xs text-danger">*</span>}
+            {isRequired && <span className="ml-1 text-[var(--danger-fill,#e11d48)]">*</span>}
           </label>
-          {prop.description && <p className="text-xs text-muted">{prop.description}</p>}
-          <select
+          <Select
+            id={fieldId}
             value={val === undefined ? '' : String(val)}
             disabled={submitting}
             onChange={(e) => {
               const selected = prop.enum?.find((item) => String(item) === e.target.value);
               updateFieldValue(key, selected !== undefined ? selected : e.target.value);
             }}
-            className="w-full rounded-[var(--radius-md)] border border-border bg-surface px-3 py-1.5 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent"
           >
             <option value="">{t('mcp.elicitation.selectPlaceholder')}</option>
             {prop.enum.map((optVal, idx) => (
@@ -230,100 +237,117 @@ export const McpElicitationModal: React.FC = () => {
                 {prop.enumNames?.[idx] ?? String(optVal)}
               </option>
             ))}
-          </select>
+          </Select>
+          {prop.description && (
+            <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">{prop.description}</p>
+          )}
         </div>
       );
     }
 
     const inputType = prop.type === 'number' || prop.type === 'integer' ? 'number' : 'text';
     return (
-      <div key={key} className="space-y-1">
-        <label className="block text-sm font-medium text-ink">
+      <div key={key} className="space-y-1.5">
+        <label htmlFor={fieldId} className="block text-xs font-medium text-[var(--text-secondary)]">
           {label}
-          {isRequired && <span className="ml-1 text-xs text-danger">*</span>}
+          {isRequired && <span className="ml-1 text-[var(--danger-fill,#e11d48)]">*</span>}
         </label>
-        {prop.description && <p className="text-xs text-muted">{prop.description}</p>}
         <input
+          id={fieldId}
           type={inputType}
           step={prop.type === 'integer' ? 1 : undefined}
           value={val === undefined ? '' : String(val)}
           disabled={submitting}
           onChange={(e) => updateFieldValue(key, e.target.value)}
-          className="w-full rounded-[var(--radius-md)] border border-border bg-surface px-3 py-1.5 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent"
+          className={FIELD_INPUT_CLASS}
         />
+        {prop.description && (
+          <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">{prop.description}</p>
+        )}
       </div>
     );
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-      onClick={() => void submitDecision('cancel')}
-    >
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="mcp-elicitation-title"
-        className="w-full max-w-md rounded-[var(--radius-lg)] border border-border bg-panel shadow-xl overflow-hidden focus:outline-none"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <ShieldAlert className="h-4 w-4 text-accent shrink-0" />
-            <h3 id="mcp-elicitation-title" className="text-sm font-semibold text-ink truncate">{t('mcp.elicitation.title')}</h3>
-            {elicitations.length > 1 && (
-              <span className="rounded-full bg-surface px-2 py-0.5 text-xs text-muted">
-                {t('mcp.elicitation.queue', { current: 1, total: elicitations.length })}
-              </span>
-            )}
-          </div>
-          <button
+    <DialogShell
+      open={Boolean(current)}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && !submitting) {
+          void submitDecision('cancel');
+        }
+      }}
+      maxWidthClassName="max-w-md"
+      title={
+        <span className="flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2 min-w-0">
+            <ShieldAlert className="h-4 w-4 text-[var(--accent-brand)] shrink-0" />
+            <span className="truncate">{t('mcp.elicitation.title')}</span>
+          </span>
+          {elicitations.length > 1 && (
+            <span className="shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] tabular-nums">
+              {t('mcp.elicitation.queue', { current: 1, total: elicitations.length })}
+            </span>
+          )}
+        </span>
+      }
+      description={t('mcp.elicitation.server', { name: current.serverName })}
+      footer={
+        <>
+          <Button
             type="button"
-            onClick={() => void submitDecision('cancel')}
+            variant="ghost"
+            size="sm"
             disabled={submitting}
-            className="rounded-[var(--radius-md)] p-1 text-muted hover:bg-surface hover:text-ink transition-colors"
-            aria-label="Close"
+            onClick={() => void submitDecision('cancel')}
           >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="p-4 space-y-4 max-h-[70vh] overflow-y-auto">
-          <div className="text-xs font-medium text-muted">
-            {t('mcp.elicitation.server', { name: current.serverName })}
-          </div>
-          {current.message && (
-            <div className="text-sm text-ink break-words"><InlineMarkdown text={current.message} /></div>
-          )}
-          {properties.length > 0 && (
-            <div className="space-y-3 pt-1">
-              {properties.map(([key, prop]) => renderField(key, prop))}
-            </div>
-          )}
-          {error && <p className="text-xs text-danger">{error}</p>}
-        </div>
-
-        <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3 bg-surface/40">
-          <button
+            {t('common.cancel')}
+          </Button>
+          <Button
             type="button"
+            variant="ghost"
+            size="sm"
             disabled={submitting}
             onClick={() => void submitDecision('decline')}
-            className="rounded-[var(--radius-md)] border border-border bg-surface px-3 py-1.5 text-sm font-medium text-ink hover:bg-panel transition-colors disabled:opacity-50"
           >
             {t('mcp.elicitation.decline')}
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant="primary"
+            size="sm"
+            loading={submitting}
             disabled={submitting}
             onClick={() => void submitDecision('accept')}
-            className="rounded-[var(--radius-md)] bg-accent px-3 py-1.5 text-sm font-medium text-white hover:opacity-90 transition-opacity disabled:opacity-50"
           >
             {submitting ? t('mcp.elicitation.submitting') : t('mcp.elicitation.allow')}
-          </button>
-        </div>
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        {current.message && (
+          <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-[13px] leading-relaxed text-[var(--text-primary)] break-words">
+            <ErrorBoundary fallback={<p className="m-0 whitespace-pre-wrap">{current.message}</p>}>
+              <Suspense fallback={<p className="m-0 whitespace-pre-wrap">{current.message}</p>}>
+                <InlineMarkdown text={current.message} />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
+        )}
+        {properties.length > 0 && (
+          <div className="space-y-3">
+            {properties.map(([key, prop]) => renderField(key, prop))}
+          </div>
+        )}
+        {error && (
+          <p
+            role="alert"
+            className="rounded-[var(--radius-md)] border border-rose-500/20 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-400"
+          >
+            {error}
+          </p>
+        )}
       </div>
-    </div>
+    </DialogShell>
   );
 };

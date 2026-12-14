@@ -16,7 +16,9 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 
-import { h, importWeb, react, readWebSource, renderUi, webRoot, webSrcRoot } from './helpers/web.js';
+import { h, importWeb, installSsrDialogPortal, react, readWebSource, renderUi, webRoot, webSrcRoot } from './helpers/web.js';
+
+installSsrDialogPortal();
 
 const HEAVY = [/from 'react-markdown'/, /from 'remark-gfm'/, /from 'react-syntax-highlighter[^']*'/, /from '[./]*\/?lib\/codeLanguages'|from '\.\/codeLanguages'/];
 
@@ -51,8 +53,30 @@ test('库没到：MessageRenderer 挂起，Suspense 只画占位，正文一个�
   assert.equal(runtime.getMarkdownRuntimeState().status, 'loading', '本文件里此前没人加载过');
 
   const { MessageRenderer } = await importWeb<any>('features/chat/MessageRenderer');
+  const { McpElicitationModal } = await importWeb<any>('components/McpElicitationModal');
+  const { setMcpElicitations } = await importWeb<any>('app/mcpElicitationStore');
   const { renderToStaticMarkup } = createRequire(path.join(webRoot, 'package.json'))('react-dom/server');
   const { TooltipProvider } = await importWeb<any>('components/Tooltip');
+
+  assert.equal(runtime.getMarkdownRuntimeState().status, 'loading', 'import 组件本身不触发加载');
+
+  // McpElicitationModal 挂在根节点，自带 Suspense 边界，库未就绪时不抛出未捕获挂起而是安全回退文本。
+  setMcpElicitations([
+    {
+      id: 'elicit-pending-md',
+      serverName: 'drive',
+      message: '**This will be recoverable for 30 days.**',
+      createdAt: 1,
+      expiresAt: 2,
+    },
+  ]);
+  try {
+    const modalHtml = renderToStaticMarkup(h(TooltipProvider, null, h(McpElicitationModal)));
+    assert.ok(modalHtml.includes('This will be recoverable for 30 days.'), '挂起期应安全展示原文而非崩溃');
+  } finally {
+    setMcpElicitations([]);
+  }
+
   const html = renderToStaticMarkup(
     h(TooltipProvider, null,
       h(react().Suspense, { fallback: h('div', { 'data-testid': 'md-placeholder' }) },

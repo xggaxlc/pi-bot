@@ -171,7 +171,7 @@ Pi-Bot 默认读取 `~/.pi/agent/models.json`（可通过 `PI_MODELS_PATH` 覆�
 
 - 内置编码与文件工具（`read`、`write`、`edit`、`list_dir`、`glob`、`grep`）、shell 执行、后台作业与网页抓取（`web_fetch`）。
 - 远程机器池：共享 SSH 主机池、`remote_bash`、会话级远端执行、SSH 主机指纹核验与远程桌面视图（RFB/VNC）。
-- 支持 MCP 服务（含 OAuth 登录）与 QuickJS `codemode` 沙箱，用于多步工具脚本编排。
+- 支持 MCP 服务（含 OAuth 登录；仅支持 stateless 协议的服务端可在 `mcp.json` 或界面配置中设 `protocol: "2026-07-28"`，默认 `auto` 也会在 `-32601` 时自动尝试回退）与 QuickJS `codemode` 沙箱，用于多步工具脚本编排。
 - 通过 ACP 接入外部编码智能体，并提供支持自定义工具、UI 卡片与检查面板的扩展系统。
 - 延迟工具加载：低频工具通过 `tool_search` 按需发现，避免挤占每轮提示词上下文。
 

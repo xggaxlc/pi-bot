@@ -105,6 +105,7 @@ test/list-tasks-bot-id.test.ts
 test/log-context.test.ts
 test/mcp-call-timeout.test.ts
 test/mcp-plugin.test.ts
+test/mcp-stateless.test.ts
 test/mcp-vars-oauth.test.ts
 test/memory-capacity.test.ts
 test/memory-closing-audit.test.ts
