@@ -496,5 +496,6 @@ export const zhHantSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'mcp.elicitation.submitting': '提交中...',
   'mcp.elicitation.required': '必填',
   'mcp.elicitation.selectPlaceholder': '請選擇...',
+  'mcp.elicitation.selectRequired': '請先選擇「{label}」',
   'mcp.elicitation.validationError': '請填寫所有必填項並確保格式有效。',
 };

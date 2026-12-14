@@ -12,7 +12,20 @@ import {
 } from '../src/runtime/mcp-elicitation.js';
 import { McpClientManager } from '../src/runtime/mcp-manager/client.js';
 import type { Platform } from '../src/runtime/platform.js';
-import { h, importWeb, preloadMarkdownRuntime } from './helpers/web.js';
+import module from 'node:module';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { h, importWeb, preloadMarkdownRuntime, renderUi } from './helpers/web.js';
+
+const dialogStubUrl = pathToFileURL(
+  path.join(path.dirname(fileURLToPath(import.meta.url)), 'helpers', 'renderer-dialog-stub.mjs'),
+).href;
+module.registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === '@radix-ui/react-dialog') return { url: dialogStubUrl, shortCircuit: true };
+    return nextResolve(specifier, context);
+  },
+});
 
 await preloadMarkdownRuntime();
 import { installMinimalDom, renderer } from './helpers/web-render.js';
@@ -621,11 +634,9 @@ test('McpElicitationModal omits untouched optional boolean without default, pres
     async ({ root, calls, clickAllow, textOf }) => {
       await clickAllow();
       assert.equal(calls.length, 0, 'untouched required boolean should fail validation');
-      const errorText = root
-        .findAllByType('p')
-        .map((p: any) => textOf(p))
-        .join(' ');
-      assert.ok(errorText.length > 0, 'expected validation error message');
+      const alerts = root.findAll((node: any) => node.type === 'p' && node.props?.role === 'alert');
+      assert.equal(alerts.length, 1, 'expected validation alert paragraph');
+      assert.ok(textOf(alerts[0]).length > 0, 'expected validation error message');
 
       const checkbox = root.findByType('input');
       await renderer.act(async () => {
@@ -639,4 +650,235 @@ test('McpElicitationModal omits untouched optional boolean without default, pres
       });
     },
   );
+});
+
+test('McpElicitationModal renders DialogShell layout, Select, 3 footer buttons, inline bold markdown, and zero legacy broken classes', async () => {
+  setMcpElicitations([
+    {
+      id: 'elicit-ssr-1',
+      serverName: 'drive',
+      message: 'Delete file? **This will be recoverable for 30 days.**',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          mode: {
+            type: 'string',
+            title: 'Deletion mode',
+            enum: ['trash', 'purge'],
+            enumNames: ['Move to Trash', 'Permanent Delete'],
+          },
+          reason: {
+            type: 'string',
+            title: 'Reason',
+          },
+          confirm: {
+            type: 'boolean',
+            title: 'Confirm action',
+          },
+        },
+        required: ['mode', 'confirm'],
+      },
+    },
+    {
+      id: 'elicit-ssr-2',
+      serverName: 'drive',
+      message: 'Second item',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    },
+  ]);
+
+  try {
+    const html = await renderUi(h(McpElicitationModal));
+    assert.ok(html.includes('MCP 操作确认') || html.includes('MCP Confirmation'), 'expected elicitation title');
+    assert.ok(html.includes('服务：drive') || html.includes('Server: drive'), 'expected server description');
+    assert.ok(html.includes('1 / 2'), 'expected queue badge');
+    assert.match(html, /<strong[^>]*class="font-semibold"[^>]*>This will be recoverable for 30 days\.<\/strong>/, 'InlineMarkdown must render **...** as bold');
+    assert.ok(html.includes('bg-[var(--bg-elevated)]'), 'DialogShell elevated bg token');
+    assert.ok(html.includes('bg-[var(--bg-surface)]'), 'surface token for message card / controls');
+    assert.ok(html.includes('rounded-[var(--radius-md)]'), 'radius-md token');
+    assert.ok(html.includes('p-3'), 'message card p-3');
+    assert.ok(html.includes('space-y-3'), 'fields space-y-3');
+    assert.ok(html.includes('h-9'), 'h-9 control height');
+    assert.ok(html.includes('<select') && html.includes('lucide-chevron-down'), 'should use ui/Select with ChevronDown');
+    assert.ok(html.includes('取消') || html.includes('Cancel'), 'cancel button');
+    assert.ok(html.includes('拒绝') || html.includes('Decline'), 'decline button');
+    assert.ok(html.includes('允许') || html.includes('Allow'), 'allow button');
+
+    for (const invalidClass of ['bg-panel', 'bg-surface', 'text-ink', 'text-muted', 'border-border', 'text-danger', 'accent-accent', 'ring-accent', 'bg-accent']) {
+      assert.equal(new RegExp('(?:^|[\\"\\s])' + invalidClass + '(?:$|[\\"\\s/])').test(html), false, `must not contain legacy class: ${invalidClass}`);
+    }
+  } finally {
+    setMcpElicitations([]);
+  }
+});
+
+test('McpElicitationModal keeps Allow clickable when required enum is unselected, shows prompt on click, and handles 3 footer buttons + DialogShell cancel', async () => {
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-enum-prompt',
+      serverName: 'drive',
+      message: 'Pick option',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          mode: {
+            type: 'string',
+            title: 'Deletion mode',
+            enum: ['trash', 'purge'],
+          },
+        },
+        required: ['mode'],
+      },
+    },
+    async ({ root, calls, clickAllow, textOf }) => {
+      const buttons = root.findAllByType('button');
+      const allowBtn = buttons.find((b: any) => ['允许', 'Allow'].includes(textOf(b)));
+      const declineBtn = buttons.find((b: any) => ['拒绝', 'Decline'].includes(textOf(b)));
+      const cancelBtn = buttons.find((b: any) => ['取消', 'Cancel'].includes(textOf(b)));
+      assert.ok(allowBtn && declineBtn && cancelBtn, 'all 3 footer buttons should exist');
+      assert.equal(Boolean(allowBtn.props.disabled), false, 'Allow must remain clickable when enum is unselected');
+
+      await clickAllow();
+      assert.equal(calls.length, 0, 'unselected required enum should not submit');
+      const alerts = root.findAll((node: any) => node.type === 'p' && node.props?.role === 'alert');
+      assert.equal(alerts.length, 1);
+      assert.ok(textOf(alerts[0]).includes('请先选择') || textOf(alerts[0]).includes('Please select'), `unexpected prompt: ${textOf(alerts[0])}`);
+
+      const select = root.findByType('select');
+      await renderer.act(async () => {
+        select.props.onChange({ target: { value: 'trash' } });
+      });
+      await clickAllow();
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].body, { action: 'accept', content: { mode: 'trash' } });
+    },
+  );
+
+  // Test Cancel button, Decline button, and DialogShell onOpenChange(false) -> cancel (disabled while submitting)
+  for (const [btnLabel, expectedAction] of [['取消', 'cancel'], ['拒绝', 'decline']] as const) {
+    await withMountedElicitationModal(
+      {
+        id: `elicit-btn-${expectedAction}`,
+        serverName: 'drive',
+        message: 'Confirm',
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      },
+      async ({ root, calls, textOf }) => {
+        const btn = root.findAllByType('button').find((b: any) => textOf(b) === btnLabel || (btnLabel === '取消' && textOf(b) === 'Cancel') || (btnLabel === '拒绝' && textOf(b) === 'Decline'));
+        assert.ok(btn, `button ${btnLabel} should exist`);
+        await renderer.act(async () => {
+          await btn.props.onClick();
+        });
+        assert.equal(calls.length, 1);
+        assert.deepEqual(calls[0].body, { action: expectedAction });
+      },
+    );
+  }
+
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-dialog-close',
+      serverName: 'drive',
+      message: 'Close via DialogShell',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    },
+    async ({ root, calls }) => {
+      const dialogShell = root.find((node: any) => typeof node.props?.onOpenChange === 'function' && node.props?.open === true);
+      await renderer.act(async () => {
+        dialogShell.props.onOpenChange(false);
+      });
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].body, { action: 'cancel' });
+    },
+  );
+});
+
+test('McpElicitationModal disables buttons/inputs and ignores DialogShell onOpenChange(false) while submitting', async () => {
+  const restoreDom = installMinimalDom();
+  const originalFetch = (globalThis as unknown as Record<string, unknown>).fetch;
+  let resolveFetch: ((val: any) => void) | null = null;
+  const calls: Array<{ body: any }> = [];
+  (globalThis as unknown as Record<string, unknown>).fetch = async (_input: unknown, init?: any) => {
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
+    calls.push({ body });
+    return await new Promise((resolve) => {
+      resolveFetch = resolve;
+    });
+  };
+
+  let tree: any;
+  try {
+    setMcpElicitations([
+      {
+        id: 'elicit-submitting',
+        serverName: 'drive',
+        message: 'Wait for submit',
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+        requestedSchema: {
+          type: 'object',
+          properties: { reason: { type: 'string', title: 'Reason' } },
+        },
+      },
+    ]);
+    await renderer.act(async () => {
+      tree = renderer.create(h(McpElicitationModal));
+    });
+
+    const textOf = (node: any): string => {
+      const walk = (child: any): string => {
+        if (child === null || child === undefined || typeof child === 'boolean') return '';
+        if (typeof child === 'string' || typeof child === 'number') return String(child);
+        if (Array.isArray(child)) return child.map(walk).join('');
+        if (typeof child === 'object' && child.props) return walk(child.props.children);
+        return '';
+      };
+      return walk(node?.props?.children).replace(/\s+/g, ' ').trim();
+    };
+    const buttonsBefore = tree.root.findAllByType('button');
+    const allowBtn = buttonsBefore.find((b: any) => ['允许', 'Allow'].includes(textOf(b)));
+    assert.ok(allowBtn);
+
+    let clickPromise: Promise<void> | undefined;
+    await renderer.act(async () => {
+      clickPromise = allowBtn.props.onClick();
+    });
+
+    // While fetch is pending, all 3 footer buttons and input should be disabled, and onOpenChange(false) ignored
+    const buttonsDuring = tree.root.findAllByType('button');
+    const footerBtns = buttonsDuring.filter((b: any) => ['取消', 'Cancel', '拒绝', 'Decline', '提交中...', 'Submitting...', '允许', 'Allow'].includes(textOf(b)));
+    assert.equal(footerBtns.length, 3, 'all 3 footer buttons present');
+    for (const btn of footerBtns) {
+      assert.equal(btn.props.disabled, true, `footer button ${textOf(btn)} disabled while submitting`);
+    }
+    const input = tree.root.findByType('input');
+    assert.equal(input.props.disabled, true, 'input disabled while submitting');
+    const dialogShell = tree.root.find((node: any) => typeof node.props?.onOpenChange === 'function' && node.props?.open === true);
+    await renderer.act(async () => {
+      dialogShell.props.onOpenChange(false);
+    });
+    assert.equal(calls.length, 1, 'should not fire cancel while submitting');
+
+    const payload = { ok: true, id: 'elicit-submitting', action: 'accept' };
+    await renderer.act(async () => {
+      resolveFetch?.({ ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) });
+      await clickPromise;
+    });
+  } finally {
+    if (tree) {
+      await renderer.act(async () => {
+        tree.unmount();
+      });
+    }
+    setMcpElicitations([]);
+    (globalThis as unknown as Record<string, unknown>).fetch = originalFetch;
+    restoreDom();
+  }
 });
