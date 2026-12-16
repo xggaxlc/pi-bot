@@ -293,11 +293,17 @@ export async function assignExternalTask(this: WorkServiceInternal, input: {
   if (!input.title.trim() || !input.spec.trim()) return { ok: false, message: 'title 和 spec 不能为空。' };
 
   const settings = resolveSettings(target.id).values;
-  let executorDmId: string | null = null;
+  let executorDmId: string;
   try {
     const targetDm = await this.deps.ensureDmThread(target.id);
     executorDmId = String(targetDm.id);
-    await this.deps.refreshBeforeDispatch(String(targetDm.id));
+  } catch (error) {
+    const msg = errorMessage(error);
+    log.warn(`creating main thread for ${target.id} before external dispatch failed`, error);
+    return { ok: false, message: `准备目标会话失败：${msg}` };
+  }
+  try {
+    await this.deps.refreshBeforeDispatch(executorDmId);
   } catch (error) {
     log.warn(`refreshing ${target.id}'s memory before dispatch failed`, error);
   }

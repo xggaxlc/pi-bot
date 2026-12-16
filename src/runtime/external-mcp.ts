@@ -25,6 +25,7 @@ export const SUPPORTED_PROTOCOL_VERSIONS = [
   '2024-11-05',
 ] as const;
 
+export const MAX_MCP_BATCH_SIZE = 100;
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled', 'timeout']);
 
 export interface ExternalMcpPlatform {
@@ -149,7 +150,11 @@ export function buildExternalMcpToolDefinitions(): Array<Record<string, unknown>
           to: { type: 'string', description: '目标 Bot id，可用 list_bots 查看。' },
           title: { type: 'string', description: '一句话标题。' },
           spec: { type: 'string', description: '自包含的任务说明书：需求、验收标准、相关文件路径。' },
-          priority: { type: 'string', description: 'low / normal / high，默认 normal。' },
+          priority: {
+            type: 'string',
+            enum: ['low', 'normal', 'high'],
+            description: 'low / normal / high，默认 normal。',
+          },
           taskId: { type: 'string', description: '已派任务 id；用于续等、查状态或取消。' },
           action: {
             type: 'string',
@@ -231,6 +236,12 @@ export class ExternalMcpService {
     ) {
       return { status: 400, body: jsonRpcError(null, -32600, 'Invalid Request') };
     }
+    if (isBatch && messages.length > MAX_MCP_BATCH_SIZE) {
+      return {
+        status: 400,
+        body: jsonRpcError(null, -32600, `Invalid Request: batch size exceeds maximum of ${MAX_MCP_BATCH_SIZE}`),
+      };
+    }
     const settled = await Promise.all(messages.map((rawMsg) => this.dispatchSingle(rawMsg)));
     const responses = settled.filter((entry): entry is Record<string, unknown> => entry !== undefined);
     if (responses.length === 0) return { status: 202 };
@@ -263,13 +274,16 @@ export class ExternalMcpService {
     if (!hasId) return undefined;
     const id = msg.id;
     const method = msg.method;
+    if (Object.prototype.hasOwnProperty.call(msg, 'params') && msg.params !== undefined && !isRecord(msg.params)) {
+      return jsonRpcError(id, -32602, 'Invalid params: params must be an object');
+    }
     const params = isRecord(msg.params) ? msg.params : {};
     try {
       if (method === 'initialize') {
-        const protocolVersion =
-          typeof params.protocolVersion === 'string' && params.protocolVersion
-            ? params.protocolVersion
-            : '2025-11-25';
+        const requestedVersion = typeof params.protocolVersion === 'string' ? params.protocolVersion.trim() : '';
+        const protocolVersion = (SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(requestedVersion)
+          ? requestedVersion
+          : SUPPORTED_PROTOCOL_VERSIONS[0];
         return {
           jsonrpc: '2.0',
           id,
@@ -370,7 +384,15 @@ export class ExternalMcpService {
     const spec = typeof args.spec === 'string' ? args.spec.trim() : '';
     if (!to) return textResult('to 必填（目标 Bot id，可用 list_bots 查看）', true);
     if (!title || !spec) return textResult('title 和 spec 不能为空', true);
-    const priority =
+    if (
+      args.priority !== undefined &&
+      args.priority !== 'low' &&
+      args.priority !== 'normal' &&
+      args.priority !== 'high'
+    ) {
+      return textResult('priority 仅支持 low / normal / high', true);
+    }
+    const priority: BoardTask['priority'] =
       args.priority === 'low' || args.priority === 'high' ? args.priority : 'normal';
     const created = await this.platform.assignExternalTask({ toBotId: to, title, spec, priority });
     if (!created.ok || !created.task) {

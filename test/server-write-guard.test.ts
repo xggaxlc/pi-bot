@@ -234,3 +234,14 @@ test('GET / HEAD / OPTIONS 与 SSE 不受影响，即使是跨站 Origin', async
   assert.match(sse.headers.get('content-type') ?? '', /text\/event-stream/);
   assert.match(await sse.text(), /event: connected/);
 });
+
+test('parseAllowedOrigins 自动并入合法 PI_BOT_PUBLIC_ORIGIN 并忽略非法值', () => {
+  assert.deepEqual(
+    parseAllowedOrigins('https://a.example.com', 'https://pub.example.com:8443/path'),
+    ['https://a.example.com', 'https://pub.example.com:8443'],
+  );
+  assert.deepEqual(
+    parseAllowedOrigins('https://a.example.com', 'not-an-origin'),
+    ['https://a.example.com'],
+  );
+});

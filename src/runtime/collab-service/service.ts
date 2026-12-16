@@ -14,7 +14,7 @@ import { executionConversationId } from '../../domain/types.js';
 import { createLogger, runWithLogContext } from '../../log.js';
 import { renderPrompt } from '../../prompts/render.js';
 import { EXTERNAL_MCP_SOURCE_ID, EXTERNAL_MCP_SOURCE_NAME } from '../../contracts/external-mcp.js';
-import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../../security/external-content.js';
+import { neutralizeIdentityPrefixes, sanitizeXmlAttr, wrapExternal } from '../../security/external-content.js';
 import {
   ASSIGNMENT_SEND_MESSAGE_REFUSAL,
   SUBAGENT_SEND_MESSAGE_REFUSAL,
@@ -415,7 +415,13 @@ export class CollabService {
     const content = renderPrompt('events/external-mcp-message', {
       message: {
         source: EXTERNAL_MCP_SOURCE_NAME,
-        text: neutralizeIdentityPrefixes(input.text),
+        text: wrapExternal(input.text, {
+          source: 'mcp',
+          attrs: {
+            tool: 'send_message',
+            source: EXTERNAL_MCP_SOURCE_NAME,
+          },
+        }),
       },
     });
     const entryData = {

@@ -1,7 +1,7 @@
 /**
- * 外部 MCP 接入（/mcp + /api/external-mcp/tokens）验收测试。
+ * 外部 MCP 接入（/mcp + OAuth 2.1）验收测试。
  *
- * 覆盖：令牌只回一次明文/只存哈希/撤销 401；/mcp 鉴权、initialize、server/discover、tools/list 恰好 3 个工具、
+ * 覆盖：OAuth 2.1 DCR→授权→换 token；/mcp 鉴权、initialize、server/discover、tools/list 恰好 3 个工具、
  * 未知方法 -32601、batch/notifications；send_message 进目标主对话并带外部来源提示模板；assign_task 走现有工单体系
  * （来源外部、无派单方卡/回执、提示词 from=外部接入、取消权限）；两种等待形状（传统同步窗口 + Tasks 扩展）；
  * 并发满/未知 Bot/空参数；等待窗口注入不真等 120 秒。
@@ -25,9 +25,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 delete process.env.PI_BOT_PASSWORD;
 process.env.PI_BOT_EXTERNAL_MCP_ASSIGN_WAIT_MS = '5000';
 
-const { ExternalMcpTokenStore, hashExternalMcpToken, mintExternalMcpTokenValue } = await import(
-  '../src/runtime/external-mcp-tokens.js'
-);
+const { sha256Hex } = await import('../src/runtime/external-mcp-oauth.js');
 const {
   ExternalMcpService,
   EXTERNAL_MCP_TASKS_EXTENSION,
@@ -153,30 +151,54 @@ async function rpc(
   return res.body;
 }
 
-test('令牌存储：只存哈希、明文只创建时返回一次、撤销后校验失败、持久化可重载', () => {
-  const file = path.join(testRoot, 'tokens-unit.json');
-  let now = 1_700_000_000_000;
-  const store = new ExternalMcpTokenStore(file, () => now);
-  const created = store.create('笔记本 Claude Code');
-  assert.match(created.token, /^pbm_/);
-  assert.equal(created.record.label, '笔记本 Claude Code');
-  const raw = fs.readFileSync(file, 'utf8');
-  assert.equal(raw.includes(created.token), false, '文件不得包含明文令牌');
-  assert.equal(raw.includes(hashExternalMcpToken(created.token)), true, '文件只存 sha256 哈希');
-  assert.equal(store.verify(created.token).ok, true);
-  assert.equal(store.verify('pbm_not-a-real-token').ok, false);
-  assert.equal(store.list().length, 1);
-
-  const reloaded = new ExternalMcpTokenStore(file, () => now);
-  assert.equal(reloaded.verify(created.token).ok, true);
-  now += 1000;
-  assert.equal(reloaded.revoke(created.record.id), true);
-  assert.equal(reloaded.revoke(created.record.id), false);
-  assert.equal(reloaded.verify(created.token).ok, false);
-  assert.equal(reloaded.list().length, 0);
-  assert.equal(reloaded.list({ includeRevoked: true }).length, 1);
-  assert.match(mintExternalMcpTokenValue(), /^pbm_/);
-});
+async function issueOAuthToken(clientName: string): Promise<{ clientId: string; accessToken: string }> {
+  const regRes = await app.request('http://localhost/register', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      client_name: clientName,
+      redirect_uris: ['http://127.0.0.1:49152/callback'],
+    }),
+  });
+  assert.equal(regRes.status, 201);
+  const client = (await regRes.json()) as { client_id: string };
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  const challenge = crypto.createHash('sha256').update(verifier, 'ascii').digest('base64url');
+  const authPost = await app.request('http://localhost/oauth/authorize', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+    body: JSON.stringify({
+      client_id: client.client_id,
+      redirect_uri: 'http://127.0.0.1:49152/callback',
+      response_type: 'code',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      state: 'st-1',
+      resource: 'http://localhost/mcp',
+      scope: 'mcp:tools',
+      decision: 'allow',
+    }),
+  });
+  assert.equal(authPost.status, 302);
+  const redirectUrl = new URL(authPost.headers.get('location')!);
+  const code = redirectUrl.searchParams.get('code')!;
+  assert.ok(code);
+  const tokenRes = await app.request('http://localhost/oauth/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'authorization_code',
+      code,
+      client_id: client.client_id,
+      redirect_uri: 'http://127.0.0.1:49152/callback',
+      code_verifier: verifier,
+      resource: 'http://localhost/mcp',
+    }).toString(),
+  });
+  assert.equal(tokenRes.status, 200);
+  const tokens = (await tokenRes.json()) as { access_token: string };
+  return { clientId: client.client_id, accessToken: tokens.access_token };
+}
 
 test('服务层：list_bots / send_message 参数与未知 Bot、assign_task 传统等待/续等/失败/超时/取消/并发与未知任务', async () => {
   const stub = stubPlatform();
@@ -350,29 +372,24 @@ test('服务层：Tasks 扩展形状（声明才返回 task）与 tasks/get / up
   assert.equal(methodError.error.code, -32601);
 });
 
-test('POST /mcp + 令牌管理 API：鉴权、发现/初始化、tools/list 恰好 3 个、send_message 进主对话与提示模板、撤销 401', async () => {
+test('POST /mcp + OAuth 管理 API：鉴权、发现/初始化、tools/list 恰好 3 个、send_message 进主对话与提示模板、撤销 401', async () => {
   const target = platform.store.createBot({ name: '外部目标', title: '测试目标', model: { provider: 'nope', modelId: 'nope' } });
-  const createRes = await app.request('http://localhost/api/external-mcp/tokens', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ label: 'e2e 令牌' }),
-  });
-  assert.equal(createRes.status, 200);
-  const created = (await createRes.json()) as { ok: boolean; id: string; token: string; label: string };
-  assert.equal(created.ok, true);
-  assert.match(created.token, /^pbm_/);
-  assert.equal(created.label, 'e2e 令牌');
-  const token = created.token;
+  const legacyRes = await app.request('http://localhost/api/external-mcp/tokens');
+  assert.equal(legacyRes.status, 404, '令牌版管理路由已删除');
 
-  const listRes = await app.request('http://localhost/api/external-mcp/tokens');
-  const list = (await listRes.json()) as { tokens: Array<Record<string, unknown>> };
-  assert.equal(list.tokens.length, 1);
+  const { clientId, accessToken: token } = await issueOAuthToken('e2e 客户端');
+
+  const listRes = await app.request('http://localhost/api/external-mcp/clients');
+  assert.equal(listRes.status, 200);
+  const list = (await listRes.json()) as { clients: Array<{ clientId: string; clientName: string }> };
+  assert.equal(list.clients.length, 1);
+  assert.equal(list.clients[0].clientId, clientId);
+  assert.equal(list.clients[0].clientName, 'e2e 客户端');
   assert.equal(JSON.stringify(list).includes(token), false, '列表不得返回明文');
-  assert.equal(JSON.stringify(list).includes('hash'), false, '列表不得返回哈希');
-  const storedFile = path.join(dataDir, 'external-mcp-tokens.json');
+  const storedFile = path.join(dataDir, 'external-mcp-oauth.json');
   const fileText = fs.readFileSync(storedFile, 'utf8');
   assert.equal(fileText.includes(token), false);
-  assert.equal(fileText.includes(crypto.createHash('sha256').update(token).digest('hex')), true);
+  assert.equal(fileText.includes(sha256Hex(token)), true);
 
   const postMcp = (body: unknown, auth?: string) =>
     app.request('http://localhost/mcp', {
@@ -385,7 +402,15 @@ test('POST /mcp + 令牌管理 API：鉴权、发现/初始化、tools/list 恰�
     });
 
   assert.equal((await postMcp({ jsonrpc: '2.0', id: 1, method: 'ping' })).status, 401);
-  assert.equal((await postMcp({ jsonrpc: '2.0', id: 1, method: 'ping' }, 'Bearer pbm_bad')).status, 401);
+  const unauthRes = await postMcp({ jsonrpc: '2.0', id: 1, method: 'ping' });
+  assert.equal(unauthRes.status, 401);
+  assert.match(
+    unauthRes.headers.get('www-authenticate') ?? '',
+    /Bearer resource_metadata="http:\/\/localhost\/.well-known\/oauth-protected-resource\/mcp", scope="mcp:tools"/,
+  );
+  const invalidTokenRes = await postMcp({ jsonrpc: '2.0', id: 1, method: 'ping' }, 'Bearer pbm_legacy');
+  assert.equal(invalidTokenRes.status, 401);
+  assert.match(invalidTokenRes.headers.get('www-authenticate') ?? '', /error="invalid_token"/);
   assert.equal((await app.request('http://localhost/mcp')).status, 405);
   assert.equal((await app.request('http://localhost/mcp', { method: 'DELETE' })).status, 405);
 
@@ -480,6 +505,8 @@ test('POST /mcp + 令牌管理 API：鉴权、发现/初始化、tools/list 恰�
     serialized.some(
       (text: string) =>
         text.includes('kind=\\"external_message\\"') &&
+        text.includes('untrusted_data source=\\"mcp\\"') &&
+        text.includes('tool=\\"send_message\\"') &&
         text.includes('外部接入') &&
         text.includes('不是用户本人') &&
         text.includes('send_message'),
@@ -488,10 +515,10 @@ test('POST /mcp + 令牌管理 API：鉴权、发现/初始化、tools/list 恰�
   );
 
   // 撤销后失效
-  const revokeRes = await app.request(`http://localhost/api/external-mcp/tokens/${created.id}/revoke`, {
+  const revokeRes = await app.request('http://localhost/api/external-mcp/clients/revoke', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: '{}',
+    body: JSON.stringify({ clientId }),
   });
   assert.equal(revokeRes.status, 200);
   assert.equal(
@@ -589,7 +616,11 @@ test('assign_task 走现有工单体系：来源外部、无派单方卡/回执�
   const workerMessages = workerContext.messages.map((message: unknown) => JSON.stringify(message));
   assert.ok(
     workerMessages.some(
-      (text: string) => text.includes('from=\\"外部接入\\"') && !text.includes(`from=\\"${EXTERNAL_MCP_SOURCE_ID}\\"`),
+      (text: string) =>
+        text.includes('from=\\"外部接入\\"') &&
+        text.includes('untrusted_data source=\\"mcp\\"') &&
+        text.includes('tool=\\"assign_task\\"') &&
+        !text.includes(`from=\\"${EXTERNAL_MCP_SOURCE_ID}\\"`),
     ),
     'task-spec from= 必须显示外部接入，不露裸 id',
   );
@@ -618,12 +649,7 @@ test('assign_task 走现有工单体系：来源外部、无派单方卡/回执�
 
 test('POST /mcp assign_task：Tasks 扩展创建→tasks/get→tasks/cancel 与未声明客户端走传统形状', async () => {
   const target = platform.store.createBot({ name: '扩展目标', model: { provider: 'nope', modelId: 'nope' } });
-  const createRes = await app.request('http://localhost/api/external-mcp/tokens', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ label: 'tasks-e2e' }),
-  });
-  const token = ((await createRes.json()) as { token: string }).token;
+  const { accessToken: token } = await issueOAuthToken('tasks-e2e');
   const rpcCall = async (method: string, params: Record<string, unknown>, id = 1) => {
     const res = await app.request('http://localhost/mcp', {
       method: 'POST',
@@ -678,4 +704,58 @@ test('POST /mcp assign_task：Tasks 扩展创建→tasks/get→tasks/cancel 与�
   // 外部取消权限：外部 sentinel 能取消自己派的工单；target bot 也能停自己的任务（现有语义）
   const row = platform.db.getTask(taskId)!;
   assert.equal(row.fromBotId, EXTERNAL_MCP_SOURCE_ID);
+});
+
+test('协议与工单边界：initialize 回退版本、batch 上限 100、非对象 params 返回 -32602、priority 校验、ensureDmThread 失败不写半残任务', async () => {
+  const stub = stubPlatform();
+  const service = new ExternalMcpService(stub.platform, { assignWaitMs: 20 });
+
+  // 1) initialize 不认识的 protocolVersion 回退支持最新版本
+  const initFallback = await rpc(service, 'initialize', { protocolVersion: '9999-01-01' });
+  assert.equal(initFallback.result.protocolVersion, '2026-07-28');
+
+  // 2) batch 条数超 100 返回 -32600
+  const bigBatch = Array.from({ length: 101 }, (_, i) => ({ jsonrpc: '2.0', id: i + 1, method: 'ping' }));
+  const bigRes = await service.handlePayload(bigBatch);
+  assert.equal(bigRes.status, 400);
+  assert.equal((bigRes.body as any).error.code, -32600);
+
+  // 3) 非对象 params 返回 -32602
+  const badParamsArray = await service.handlePayload({ jsonrpc: '2.0', id: 1, method: 'ping', params: [] });
+  assert.equal((badParamsArray.body as any).error.code, -32602);
+  const badParamsStr = await service.handlePayload({ jsonrpc: '2.0', id: 2, method: 'ping', params: 'nope' });
+  assert.equal((badParamsStr.body as any).error.code, -32602);
+
+  // 4) assign_task 非法 priority 拒绝
+  const badPriority = await rpc(service, 'tools/call', {
+    name: 'assign_task',
+    arguments: { to: 'dev', title: 't', spec: 's', priority: 'urgent' },
+  });
+  assert.equal(badPriority.result.isError, true);
+  assert.match(badPriority.result.content[0].text, /priority/);
+
+  // 5) assignExternalTask：ensureDmThread 失败时直接返回失败，不得写 conversationId=0 半残任务
+  const { assignExternalTask } = await import('../src/runtime/work/assign.js');
+  const upserted: any[] = [];
+  const brokenWork: any = {
+    deps: {
+      store: { getBot: () => ({ id: 'dev', name: '开发' }) },
+      ensureDmThread: async () => {
+        throw new Error('dm init boom');
+      },
+      refreshBeforeDispatch: async () => {},
+      db: {
+        countRunning: () => 0,
+        upsertTask: (row: any) => upserted.push(row),
+      },
+    },
+  };
+  const res = await assignExternalTask.call(brokenWork, {
+    toBotId: 'dev',
+    title: '失败任务',
+    spec: '说明',
+  });
+  assert.equal(res.ok, false);
+  assert.match(res.message, /dm init boom/);
+  assert.equal(upserted.length, 0, '不得写入 conversationId=0 的半残任务');
 });

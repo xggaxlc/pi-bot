@@ -96,7 +96,7 @@ app.use('*', hostGuard({ allowedHosts: extraAllowedHosts }));
 log.info(`Host 白名单：${[...defaultAllowedHosts(), ...extraAllowedHosts].join(', ')}（IP 直连一律放行；/health 豁免）`);
 
 // 写请求闸门（G-1，D132）：必须在所有路由之前注册。跨站 Origin → 403，非 JSON 请求体 → 415；GET / SSE 不受影响。
-const allowedOrigins = parseAllowedOrigins(process.env.PI_BOT_ALLOWED_ORIGINS);
+const allowedOrigins = parseAllowedOrigins(process.env.PI_BOT_ALLOWED_ORIGINS, process.env.PI_BOT_PUBLIC_ORIGIN);
 app.use('*', writeGuard({ allowedOrigins }));
 
 // 单密码访问闸门：未配置 PI_BOT_PASSWORD（及 auth.password）时完全透明放行；配置后保护所有 /api/*（除 /api/auth/*），
@@ -418,7 +418,7 @@ registerDesktop(app, desktopService);
 // 浏览器扩展：资产管理 HTTP 面（token 由 /api/auth/browser-pair 签发）；WS 中继在 listen 后 attach 到同一台 http server。
 registerBrowserExt(app, { relay: platform.browserExt });
 
-// 外部 MCP 接入：/api/external-mcp/tokens 管长期令牌，POST /mcp 是标准 MCP 服务端入口（Bearer 令牌鉴权）。
+// 外部 MCP 接入：OAuth 2.1 授权服务器（/.well-known/*、/register、/oauth/*、/api/external-mcp/clients*）与 POST /mcp 资源服务端。
 registerExternalMcp(app, platform);
 
 // /api/security 属于设置屏，随 registerSettings 注册（src/routes/settings.ts）
@@ -677,7 +677,7 @@ app.use('/*', async (c, next) => {
   const path = c.req.path;
   if (path.startsWith('/api/') || path === '/api' || path === '/health' || path === '/healthz') return;
 
-  if (c.res && c.res.status < 400) {
+  if (c.res && c.res.status < 400 && !c.res.headers.has('Cache-Control')) {
     if (path.startsWith('/assets/')) {
       c.res.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
     } else {
