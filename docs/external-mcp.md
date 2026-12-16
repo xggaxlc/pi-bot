@@ -52,7 +52,7 @@ url = "https://<host>/mcp"
 
 ## 4. 工具
 
-只暴露 3 个工具，其它平台工具（memory、routine、remote_bash、文件、spawn_subagent、send_file、report_to_user 等）都不开放。
+只暴露 6 个工具：`list_bots`、`send_message`、`assign_task`、`get_task`、`wait_task`、`cancel_task`，其它平台工具（memory、routine、remote_bash、文件、spawn_subagent、send_file、report_to_user 等）都不开放。
 
 ### `list_bots`
 
@@ -66,18 +66,33 @@ url = "https://<host>/mcp"
 
 ### `assign_task`
 
-创建：`{ "to": "<bot id>", "title": "...", "spec": "..." }`。走现有工单体系：在目标 Bot 的独立工单会话里执行，
+创建：`{ "to": "<bot id>", "title": "...", "spec": "..." }`，`priority` 可选（`low` / `normal` / `high`）。
+只负责创建，立即返回回执（`taskId`、状态、目标 Bot、标题与下一步提示）。走现有工单体系：在目标 Bot 的独立工单会话里执行，
 并发上限（`runtime.concurrency`，默认 2）、超时（`runtime.taskTimeoutMin`，默认 180 分钟）、`depth=1` 照旧生效。
 目标 Bot 主对话显示 inbound 工单卡（完成时更新为完成卡），右侧任务面板可见；外部没有派单方会话，因此不产生派单方任务卡或回执。
 
-续等 / 查状态 / 取消：`{ "taskId": "<id>", "action": "wait" | "status" | "cancel" }`（`action` 缺省为 `wait`）。
+### `get_task`
+
+入参 `{ "taskId": "<id>" }`。立即返回外部来源的任务摘要：id、标题、状态、目标 Bot、进度、结果或错误、创建时间等；
+终态直接带 `result`（或错误）。只认外部来源的任务，查不到返回「没有任务 <id>」。
+
+### `wait_task`
+
+入参 `{ "taskId": "<id>" }`。等待任务到终态，单次最多 30 秒：完成返回 `task.result` 文本；
+失败/超时返回错误文本；取消返回已取消；未完成返回当前状态与再次调用 `wait_task({ taskId })` 的提示。
+只认外部来源的任务，查不到返回「没有任务 <id>」。
+
+### `cancel_task`
+
+入参 `{ "taskId": "<id>", "reason"?: "..." }`。取消外部来源的任务并做权限校验（仅外部接入来源可取消），
+`reason` 缺省为「外部接入取消」。
 
 两种等待形状：
 
 - **传统模式**（客户端未声明 tasks 能力）：`tools/call assign_task` 创建立即返回回执（`taskId`、状态、
-  目标 Bot、标题与下一步提示），不再同步等待。之后用 `assign_task({ taskId, action: "wait" })` 轮询等待，
-  单次最多 30 秒：完成返回 `task.result` 文本；未完成返回 `taskId` + 状态 + 再次 `wait` 的提示；
-  失败/超时返回错误文本；取消返回已取消。也可用 `action: "status"` 查看状态、`action: "cancel"` 取消。
+  目标 Bot、标题与下一步提示），不再同步等待。之后用 `wait_task({ taskId })` 轮询等待，单次最多 30 秒：
+  完成返回 `task.result` 文本；未完成返回 `taskId` + 状态 + 再次 `wait_task` 的提示；
+  失败/超时返回错误文本；取消返回已取消。也可用 `get_task({ taskId })` 查看状态、`cancel_task({ taskId })` 取消。
 - **MCP Tasks 扩展**（请求 `_meta["io.modelcontextprotocol/clientCapabilities"].extensions["io.modelcontextprotocol/tasks"]`）：
   `tools/call assign_task` 立即返回 `CreateTaskResult`：`resultType: "task"`、`taskId`、`status: "working"`、
   `createdAt` / `lastUpdatedAt`（ISO 8601）、`ttlMs`、`pollIntervalMs`。之后用 `tasks/get` 轮询：
