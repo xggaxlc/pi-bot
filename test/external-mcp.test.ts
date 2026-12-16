@@ -650,6 +650,13 @@ test('POST /mcp + OAuth 管理 API：鉴权、发现/初始化、tools/list 恰�
   assert.equal(init.result.protocolVersion, '2025-11-25');
   assert.equal(init.result.capabilities.extensions[EXTERNAL_MCP_TASKS_EXTENSION].constructor, Object);
   assert.equal(init.result.serverInfo.name, 'pi-bot');
+  assert.equal(init.result.serverInfo.title, 'Pi Bot');
+  assert.ok(typeof init.result.serverInfo.description === 'string' && init.result.serverInfo.description.length > 0);
+  assert.equal(init.result.serverInfo.websiteUrl, 'http://localhost/');
+  assert.deepEqual(init.result.serverInfo.icons, [
+    { src: 'http://localhost/icons/icon-192.png', mimeType: 'image/png', sizes: ['192x192'] },
+    { src: 'http://localhost/icons/icon-512.png', mimeType: 'image/png', sizes: ['512x512'] },
+  ]);
 
   const discoverRes = await postMcp(
     { jsonrpc: '2.0', id: 2, method: 'server/discover', params: {} },
@@ -658,6 +665,15 @@ test('POST /mcp + OAuth 管理 API：鉴权、发现/初始化、tools/list 恰�
   const discover = (await discoverRes.json()) as any;
   assert.ok(discover.result.supportedVersions.includes('2026-07-28'));
   assert.ok(discover.result.capabilities.extensions[EXTERNAL_MCP_TASKS_EXTENSION]);
+  const discoverInfo = discover.result._meta['io.modelcontextprotocol/serverInfo'];
+  assert.equal(discoverInfo.name, 'pi-bot');
+  assert.equal(discoverInfo.title, 'Pi Bot');
+  assert.ok(typeof discoverInfo.description === 'string' && discoverInfo.description.length > 0);
+  assert.equal(discoverInfo.websiteUrl, 'http://localhost/');
+  assert.deepEqual(discoverInfo.icons, [
+    { src: 'http://localhost/icons/icon-192.png', mimeType: 'image/png', sizes: ['192x192'] },
+    { src: 'http://localhost/icons/icon-512.png', mimeType: 'image/png', sizes: ['512x512'] },
+  ]);
 
   const toolsRes = await postMcp({ jsonrpc: '2.0', id: 3, method: 'tools/list' }, `Bearer ${token}`);
   const tools = (await toolsRes.json()) as any;

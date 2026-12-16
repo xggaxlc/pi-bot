@@ -16,6 +16,31 @@ import {
 export const EXTERNAL_MCP_TASKS_EXTENSION = 'io.modelcontextprotocol/tasks';
 export const EXTERNAL_MCP_SERVER_NAME = 'pi-bot';
 export const EXTERNAL_MCP_SERVER_VERSION = '1.0.0';
+export const EXTERNAL_MCP_SERVER_TITLE = 'Pi Bot';
+export const EXTERNAL_MCP_SERVER_DESCRIPTION = 'Pi-Bot 多智能体平台的外部 MCP 接入';
+
+export function buildExternalMcpServerInfo(origin?: string): Record<string, unknown> {
+  const base = normalizeServerOrigin(origin);
+  const info: Record<string, unknown> = {
+    name: EXTERNAL_MCP_SERVER_NAME,
+    version: EXTERNAL_MCP_SERVER_VERSION,
+    title: EXTERNAL_MCP_SERVER_TITLE,
+    description: EXTERNAL_MCP_SERVER_DESCRIPTION,
+  };
+  if (base) {
+    info.websiteUrl = `${base}/`;
+    info.icons = [
+      { src: `${base}/icons/icon-192.png`, mimeType: 'image/png', sizes: ['192x192'] },
+      { src: `${base}/icons/icon-512.png`, mimeType: 'image/png', sizes: ['512x512'] },
+    ];
+  }
+  return info;
+}
+
+function normalizeServerOrigin(origin: string | undefined): string | undefined {
+  const trimmed = origin?.trim().replace(/\/+$/, '');
+  return trimmed ? trimmed : undefined;
+}
 export const DEFAULT_EXTERNAL_ASSIGN_WAIT_MS = 30 * 1000;
 export const DEFAULT_EXTERNAL_TASK_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_EXTERNAL_TASK_POLL_INTERVAL_MS = 1000;
@@ -291,7 +316,7 @@ export class ExternalMcpService {
     };
   }
 
-  async handleText(rawText: string): Promise<JsonRpcHttpResult> {
+  async handleText(rawText: string, origin?: string): Promise<JsonRpcHttpResult> {
     if (!rawText.trim()) {
       return {
         status: 400,
@@ -304,10 +329,10 @@ export class ExternalMcpService {
     } catch {
       return { status: 400, body: jsonRpcError(null, -32700, 'Parse error') };
     }
-    return await this.handlePayload(parsed);
+    return await this.handlePayload(parsed, origin);
   }
 
-  async handlePayload(rawBody: unknown): Promise<JsonRpcHttpResult> {
+  async handlePayload(rawBody: unknown, origin?: string): Promise<JsonRpcHttpResult> {
     const isBatch = Array.isArray(rawBody);
     const messages: unknown[] = isBatch ? (rawBody as unknown[]) : [rawBody];
     if (
@@ -322,13 +347,13 @@ export class ExternalMcpService {
         body: jsonRpcError(null, -32600, `Invalid Request: batch size exceeds maximum of ${MAX_MCP_BATCH_SIZE}`),
       };
     }
-    const settled = await Promise.all(messages.map((rawMsg) => this.dispatchSingle(rawMsg)));
+    const settled = await Promise.all(messages.map((rawMsg) => this.dispatchSingle(rawMsg, origin)));
     const responses = settled.filter((entry): entry is Record<string, unknown> => entry !== undefined);
     if (responses.length === 0) return { status: 202 };
     return { status: 200, body: isBatch ? responses : responses[0] };
   }
 
-  private async dispatchSingle(rawMsg: unknown): Promise<Record<string, unknown> | undefined> {
+  private async dispatchSingle(rawMsg: unknown, origin?: string): Promise<Record<string, unknown> | undefined> {
     if (!rawMsg || typeof rawMsg !== 'object' || Array.isArray(rawMsg)) {
       return jsonRpcError(null, -32600, 'Invalid Request');
     }
@@ -370,7 +395,7 @@ export class ExternalMcpService {
           result: {
             protocolVersion,
             capabilities: serverCapabilities(),
-            serverInfo: { name: EXTERNAL_MCP_SERVER_NAME, version: EXTERNAL_MCP_SERVER_VERSION },
+            serverInfo: buildExternalMcpServerInfo(origin),
           },
         };
       }
@@ -382,10 +407,7 @@ export class ExternalMcpService {
             supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
             capabilities: serverCapabilities(),
             _meta: {
-              'io.modelcontextprotocol/serverInfo': {
-                name: EXTERNAL_MCP_SERVER_NAME,
-                version: EXTERNAL_MCP_SERVER_VERSION,
-              },
+              'io.modelcontextprotocol/serverInfo': buildExternalMcpServerInfo(origin),
             },
           },
         };

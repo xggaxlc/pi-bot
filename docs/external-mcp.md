@@ -48,6 +48,7 @@ url = "https://<host>/mcp"
 - `2026-07-28` 无状态：`server/discover`，每个请求的 `_meta` 带
   `io.modelcontextprotocol/protocolVersion` / `clientInfo` / `clientCapabilities`。
 - 服务端 capabilities 声明 `extensions: { "io.modelcontextprotocol/tasks": {} }`。
+- `serverInfo`（`initialize` 的 `result.serverInfo` 与 `server/discover` 的 `_meta['io.modelcontextprotocol/serverInfo']` 同源）带 `name: "pi-bot"`、`version`、`title: "Pi Bot"`、`description`、`websiteUrl` 与 `icons`（`<origin>/icons/icon-192.png`、`<origin>/icons/icon-512.png`），供外部客户端展示 Logo。
 - 未知方法返回 `-32601`；任务不存在返回 `-32602`；未声明 tasks 扩展却调用 `tasks/*` 返回 `-32021`。
 
 ## 4. 工具
