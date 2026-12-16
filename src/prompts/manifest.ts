@@ -82,6 +82,8 @@ export const PROMPT_NAMES: readonly string[] = [
   'events/routine-wake',
   // Bot 之间的单向传话（原先内联在 collab-service.ts 的 sendBotMessage）：标记带发送方显示名与 id
   'events/bot-message',
+  // 外部 MCP 接入的单向消息（来源固定为「外部接入」）
+  'events/external-mcp-message',
   // 主对话内 `app.task-card` 写入模型上下文的被动知情事件
   'events/task-card-context',
   // 提交 10：distill.ts 的工作记忆提炼器 system 提示（§1.3 #32）

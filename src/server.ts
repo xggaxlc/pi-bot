@@ -35,6 +35,7 @@ import { attachDesktopWebSocket, registerDesktop, type DesktopWebSocketHandle } 
 import { registerEditor } from './routes/editor.js';
 import { registerEnvironments } from './routes/environments.js';
 import { registerExtensions } from './routes/extensions.js';
+import { registerExternalMcp } from './routes/external-mcp.js';
 import { registerGroups } from './routes/groups.js';
 import { registerMcp } from './routes/mcp.js';
 import { registerMemory } from './routes/memory.js';
@@ -416,6 +417,9 @@ registerDesktop(app, desktopService);
 
 // 浏览器扩展：资产管理 HTTP 面（token 由 /api/auth/browser-pair 签发）；WS 中继在 listen 后 attach 到同一台 http server。
 registerBrowserExt(app, { relay: platform.browserExt });
+
+// 外部 MCP 接入：/api/external-mcp/tokens 管长期令牌，POST /mcp 是标准 MCP 服务端入口（Bearer 令牌鉴权）。
+registerExternalMcp(app, platform);
 
 // /api/security 属于设置屏，随 registerSettings 注册（src/routes/settings.ts）
 

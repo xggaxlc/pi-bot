@@ -1,4 +1,4 @@
-import { markTaskDriver as markTaskDriverImpl, clearTaskDriver as clearTaskDriverImpl, dispatchDepth as dispatchDepthImpl, assignTask as assignTaskImpl } from './assign.js';
+import { markTaskDriver as markTaskDriverImpl, clearTaskDriver as clearTaskDriverImpl, dispatchDepth as dispatchDepthImpl, assignTask as assignTaskImpl, assignExternalTask as assignExternalTaskImpl } from './assign.js';
 import { messageTask as messageTaskImpl, continueTask as continueTaskImpl, admitChange as admitChangeImpl, admitTaskMessage as admitTaskMessageImpl, recordPendingChange as recordPendingChangeImpl } from './message.js';
 import { publishTaskUpdate as publishTaskUpdateImpl, updateTaskProgress as updateTaskProgressImpl, noteProgress as noteProgressImpl, failDispatch as failDispatchImpl, markInterrupted as markInterruptedImpl, markRunning as markRunningImpl, markSettled as markSettledImpl, markCancelled as markCancelledImpl, markFailed as markFailedImpl } from './status.js';
 import { stopHandlers as stopHandlersImpl, cancelTask as cancelTaskImpl, listInitiated as listInitiatedImpl, stopInitiated as stopInitiatedImpl, steerSubagent as steerSubagentImpl, spawnSubagent as spawnSubagentImpl, cancelSubagent as cancelSubagentImpl, messageSubagent as messageSubagentImpl, settleTasksOfDeletedBot as settleTasksOfDeletedBotImpl, reconcileBoardTasks as reconcileBoardTasksImpl, reconcileSubagentRuns as reconcileSubagentRunsImpl, staleRunningWork as staleRunningWorkImpl, tasks as tasksImpl } from './ports.js';
@@ -43,6 +43,15 @@ export class WorkService {
     fromTool?: boolean;
   }): Promise<{ ok: boolean; message: string; task?: BoardTask }> {
     return assignTaskImpl.call(this as unknown as WorkServiceInternal, input);
+  }
+
+  async assignExternalTask(input: {
+    toBotId: string;
+    title: string;
+    spec: string;
+    priority?: BoardTask['priority'];
+  }): Promise<{ ok: boolean; message: string; task?: BoardTask }> {
+    return assignExternalTaskImpl.call(this as unknown as WorkServiceInternal, input);
   }
 
   async messageTask(input: {

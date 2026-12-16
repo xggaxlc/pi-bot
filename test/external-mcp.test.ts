@@ -1,0 +1,681 @@
+/**
+ * 外部 MCP 接入（/mcp + /api/external-mcp/tokens）验收测试。
+ *
+ * 覆盖：令牌只回一次明文/只存哈希/撤销 401；/mcp 鉴权、initialize、server/discover、tools/list 恰好 3 个工具、
+ * 未知方法 -32601、batch/notifications；send_message 进目标主对话并带外部来源提示模板；assign_task 走现有工单体系
+ * （来源外部、无派单方卡/回执、提示词 from=外部接入、取消权限）；两种等待形状（传统同步窗口 + Tasks 扩展）；
+ * 并发满/未知 Bot/空参数；等待窗口注入不真等 120 秒。
+ */
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+import './helpers/hermetic-models.js';
+
+const testRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-external-mcp-'));
+const homeDir = path.join(testRoot, 'home');
+const dataDir = path.join(testRoot, 'data');
+fs.mkdirSync(homeDir, { recursive: true });
+fs.mkdirSync(dataDir, { recursive: true });
+process.env.HOME = homeDir;
+process.env.PI_BOT_DATA = dataDir;
+process.env.PI_BOT_NO_SERVE = '1';
+delete process.env.PI_BOT_PASSWORD;
+process.env.PI_BOT_EXTERNAL_MCP_ASSIGN_WAIT_MS = '5000';
+
+const { ExternalMcpTokenStore, hashExternalMcpToken, mintExternalMcpTokenValue } = await import(
+  '../src/runtime/external-mcp-tokens.js'
+);
+const {
+  ExternalMcpService,
+  EXTERNAL_MCP_TASKS_EXTENSION,
+} = await import('../src/runtime/external-mcp.js');
+const { EXTERNAL_MCP_SOURCE_ID } = await import('../src/contracts/external-mcp.js');
+const { app, platform } = await import('../src/server.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
+const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const ctx = BACKGROUND_CONTEXT;
+
+after(async () => {
+  await platform.stop();
+  fs.rmSync(testRoot, { recursive: true, force: true });
+});
+
+async function waitFor<T>(fn: () => T | Promise<T | undefined>, label: string, timeoutMs = 8000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let last: T | undefined;
+  while (Date.now() < deadline) {
+    last = await fn();
+    if (last !== undefined) return last;
+    await sleep(50);
+  }
+  throw new Error(`timeout waiting for ${label}`);
+}
+
+function tasksMeta(declared = true): Record<string, unknown> {
+  return {
+    _meta: {
+      'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+      'io.modelcontextprotocol/clientInfo': { name: 'test-client', version: '1.0.0' },
+      'io.modelcontextprotocol/clientCapabilities': {
+        extensions: declared ? { [EXTERNAL_MCP_TASKS_EXTENSION]: {} } : {},
+      },
+    },
+  };
+}
+
+function stubPlatform() {
+  const bots = [
+    { id: 'dev', name: '开发', title: '研发工程师' },
+    { id: 'qa', name: '测试', title: '质量保障' },
+  ];
+  const tasks = new Map<string, any>();
+  const sent: any[] = [];
+  const cancelled: any[] = [];
+  const listeners = new Set<(event: { type: string; data: unknown }) => void>();
+  let seq = 0;
+  const platform = {
+    store: {
+      listBots: () => bots as any,
+    },
+    db: {
+      getTask: (id: string) => tasks.get(id) as any,
+    },
+    events: {
+      subscribe: (listener: (event: { type: string; data: unknown }) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+    sendExternalBotMessage: async (input: { toBotId: string; text: string }) => {
+      sent.push(input);
+      return { ok: true, message: `已发送给 ${input.toBotId}。外部单向消息已投进对方主对话。` };
+    },
+    assignExternalTask: async (input: { toBotId: string; title: string; spec: string; priority?: string }) => {
+      if (!bots.some((bot) => bot.id === input.toBotId)) return { ok: false, message: `未知 Bot「${input.toBotId}」` };
+      if (!input.title.trim() || !input.spec.trim()) return { ok: false, message: 'title 和 spec 不能为空。' };
+      seq += 1;
+      const now = Date.now();
+      const task: any = {
+        id: `t${seq}`,
+        title: input.title,
+        spec: input.spec,
+        priority: input.priority ?? 'normal',
+        status: 'queued',
+        fromBotId: EXTERNAL_MCP_SOURCE_ID,
+        fromConversationId: '',
+        toBotId: input.toBotId,
+        conversationId: 'dm-target',
+        runtimeTaskId: null,
+        depth: 1,
+        progress: '排队中',
+        result: '',
+        error: '',
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null,
+      };
+      tasks.set(task.id, task);
+      return { ok: true, message: `任务 #${task.id} 已派给 ${input.toBotId}`, task };
+    },
+    cancelTask: async (input: { taskId: string; reason: string; fromBotId: string }) => {
+      cancelled.push(input);
+      const task = tasks.get(input.taskId);
+      if (!task) return { ok: false, message: `没有任务 ${input.taskId}` };
+      if (task.status === 'cancelled') return { ok: false, message: `任务 #${input.taskId} 已结束（cancelled），不能再取消。` };
+      task.status = 'cancelled';
+      task.updatedAt = Date.now();
+      return { ok: true, message: `任务 #${input.taskId} 已中止。` };
+    },
+  };
+  const setTask = (task: any) => {
+    tasks.set(task.id, task);
+  };
+  const emitTask = (task: any) => {
+    setTask(task);
+    for (const listener of listeners) listener({ type: 'task', data: task });
+  };
+  return { platform: platform as any, tasks, sent, cancelled, setTask, emitTask, seq: () => seq };
+}
+
+async function rpc(
+  service: ExternalMcpService,
+  method: string,
+  params: Record<string, unknown> = {},
+  id: number | string = 1,
+): Promise<any> {
+  const res = await service.handlePayload({ jsonrpc: '2.0', id, method, params });
+  assert.equal(res.status, 200, JSON.stringify(res));
+  return res.body;
+}
+
+test('令牌存储：只存哈希、明文只创建时返回一次、撤销后校验失败、持久化可重载', () => {
+  const file = path.join(testRoot, 'tokens-unit.json');
+  let now = 1_700_000_000_000;
+  const store = new ExternalMcpTokenStore(file, () => now);
+  const created = store.create('笔记本 Claude Code');
+  assert.match(created.token, /^pbm_/);
+  assert.equal(created.record.label, '笔记本 Claude Code');
+  const raw = fs.readFileSync(file, 'utf8');
+  assert.equal(raw.includes(created.token), false, '文件不得包含明文令牌');
+  assert.equal(raw.includes(hashExternalMcpToken(created.token)), true, '文件只存 sha256 哈希');
+  assert.equal(store.verify(created.token).ok, true);
+  assert.equal(store.verify('pbm_not-a-real-token').ok, false);
+  assert.equal(store.list().length, 1);
+
+  const reloaded = new ExternalMcpTokenStore(file, () => now);
+  assert.equal(reloaded.verify(created.token).ok, true);
+  now += 1000;
+  assert.equal(reloaded.revoke(created.record.id), true);
+  assert.equal(reloaded.revoke(created.record.id), false);
+  assert.equal(reloaded.verify(created.token).ok, false);
+  assert.equal(reloaded.list().length, 0);
+  assert.equal(reloaded.list({ includeRevoked: true }).length, 1);
+  assert.match(mintExternalMcpTokenValue(), /^pbm_/);
+});
+
+test('服务层：list_bots / send_message 参数与未知 Bot、assign_task 传统等待/续等/失败/超时/取消/并发与未知任务', async () => {
+  const stub = stubPlatform();
+  const service = new ExternalMcpService(stub.platform, { assignWaitMs: 20, now: () => 1_700_000_000_000 });
+
+  const tools = await rpc(service, 'tools/list');
+  assert.deepEqual(
+    tools.result.tools.map((tool: any) => tool.name),
+    ['list_bots', 'send_message', 'assign_task'],
+  );
+
+  const bots = await rpc(service, 'tools/call', { name: 'list_bots', arguments: {} });
+  assert.equal(bots.result.isError, false);
+  assert.match(bots.result.content[0].text, /dev（开发 · 研发工程师）/);
+  assert.deepEqual(bots.result.structuredContent.bots[0], { id: 'dev', name: '开发', title: '研发工程师' });
+
+  const emptySend = await rpc(service, 'tools/call', { name: 'send_message', arguments: { to: 'dev', text: ' ' } });
+  assert.equal(emptySend.result.isError, true);
+  const sent = await rpc(service, 'tools/call', { name: 'send_message', arguments: { to: 'dev', text: '你好' } });
+  assert.equal(sent.result.isError, false);
+  assert.deepEqual(stub.sent, [{ toBotId: 'dev', text: '你好' }]);
+
+  const bad = await rpc(service, 'tools/call', { name: 'assign_task', arguments: { to: 'ghost', title: 'x', spec: 'y' } });
+  assert.equal(bad.result.isError, true);
+  assert.match(bad.result.content[0].text, /未知 Bot/);
+  const empty = await rpc(service, 'tools/call', { name: 'assign_task', arguments: { to: 'dev', title: '', spec: '' } });
+  assert.equal(empty.result.isError, true);
+
+  // 传统模式（无 tasks 能力）：先创建，同步窗口内没完成 → 返回 taskId + 状态 + 续等提示（不是 task 形状）
+  const created = await rpc(service, 'tools/call', {
+    name: 'assign_task',
+    arguments: { to: 'dev', title: '做件事', spec: '细节' },
+  });
+  assert.equal(created.result.isError, false);
+  assert.equal(created.result.resultType, undefined, '未声明 tasks 能力不得收到 task 形状');
+  assert.match(created.result.content[0].text, /任务 #t1 尚未完成（状态: queued/);
+  assert.match(created.result.content[0].text, /action: "wait"/);
+  assert.equal(created.result.structuredContent.taskId, 't1');
+
+  const status = await rpc(service, 'tools/call', {
+    name: 'assign_task',
+    arguments: { taskId: 't1', action: 'status' },
+  });
+  assert.match(status.result.content[0].text, /状态: queued/);
+
+  // 事件驱完成：wait 立刻拿到 completed result
+  const pending = stub.tasks.get('t1')!;
+  stub.emitTask({ ...pending, status: 'running', updatedAt: Date.now() });
+  setTimeout(() => {
+    stub.emitTask({ ...pending, status: 'completed', result: '最终答案', progress: '已完成', completedAt: Date.now(), updatedAt: Date.now() });
+  }, 10);
+  const waited = await rpc(service, 'tools/call', {
+    name: 'assign_task',
+    arguments: { taskId: 't1', action: 'wait' },
+  });
+  assert.equal(waited.result.isError, false);
+  assert.equal(waited.result.content[0].text, '最终答案');
+
+  // failed / timeout / cancelled 文本
+  stub.emitTask({ ...pending, id: 't2', status: 'failed', error: '执行炸了', updatedAt: Date.now() });
+  const failed = await rpc(service, 'tools/call', { name: 'assign_task', arguments: { taskId: 't2', action: 'wait' } });
+  assert.equal(failed.result.isError, true);
+  assert.equal(failed.result.content[0].text, '执行炸了');
+  stub.emitTask({ ...pending, id: 't3', status: 'timeout', error: '', updatedAt: Date.now() });
+  const timeout = await rpc(service, 'tools/call', { name: 'assign_task', arguments: { taskId: 't3', action: 'wait' } });
+  assert.equal(timeout.result.isError, true);
+  assert.match(timeout.result.content[0].text, /超时/);
+  stub.emitTask({ ...pending, id: 't4', status: 'cancelled', error: '', updatedAt: Date.now() });
+  const cancelled = await rpc(service, 'tools/call', { name: 'assign_task', arguments: { taskId: 't4', action: 'cancel' } });
+  assert.equal(cancelled.result.isError, true);
+  assert.match(cancelled.result.content[0].text, /已取消|已结束/);
+  assert.equal(stub.cancelled.length, 1);
+  assert.equal(stub.cancelled[0].fromBotId, EXTERNAL_MCP_SOURCE_ID);
+
+  const missing = await rpc(service, 'tools/call', { name: 'assign_task', arguments: { taskId: 't999', action: 'status' } });
+  assert.equal(missing.result.isError, true);
+  const badAction = await rpc(service, 'tools/call', {
+    name: 'assign_task',
+    arguments: { taskId: 't1', action: 'nope' },
+  });
+  assert.equal(badAction.result.isError, true);
+});
+
+test('服务层：Tasks 扩展形状（声明才返回 task）与 tasks/get / update / cancel / 错误码', async () => {
+  const stub = stubPlatform();
+  const service = new ExternalMcpService(stub.platform, {
+    assignWaitMs: 20,
+    taskTtlMs: 123456,
+    taskPollIntervalMs: 500,
+    now: () => 1_700_000_000_000,
+  });
+
+  // 未声明 tasks：走普通 CallToolResult
+  const plain = await rpc(service, 'tools/call', {
+    name: 'assign_task',
+    arguments: { to: 'qa', title: '普通', spec: '说明' },
+  });
+  assert.equal(plain.result.resultType, undefined);
+  assert.ok(Array.isArray(plain.result.content));
+
+  const createParams = {
+    name: 'assign_task',
+    arguments: { to: 'dev', title: '异步任务', spec: '说明' },
+    ...tasksMeta(true),
+  };
+  const created = await rpc(service, 'tools/call', createParams);
+  assert.equal(created.result.resultType, 'task');
+  assert.equal(created.result.status, 'working');
+  assert.equal(created.result.taskId, 't2');
+  assert.equal(created.result.ttlMs, 123456);
+  assert.equal(created.result.pollIntervalMs, 500);
+  assert.match(created.result.createdAt, /^\d{4}-\d{2}-\d{2}T/);
+  assert.match(created.result.lastUpdatedAt, /^\d{4}-\d{2}-\d{2}T/);
+
+  // 未声明能力调用 tasks/get → -32021
+  const forbidden = await rpc(service, 'tasks/get', { taskId: 't2' });
+  assert.equal(forbidden.error.code, -32021);
+  assert.ok(forbidden.error.data.requiredCapabilities.extensions[EXTERNAL_MCP_TASKS_EXTENSION]);
+
+  const working = await rpc(service, 'tasks/get', { taskId: 't2', ...tasksMeta(true) });
+  assert.equal(working.result.resultType, 'complete');
+  assert.equal(working.result.status, 'working');
+
+  const task = stub.tasks.get('t2')!;
+  stub.emitTask({ ...task, status: 'completed', result: '扩展结果', completedAt: Date.now(), updatedAt: Date.now() });
+  const done = await rpc(service, 'tasks/get', { taskId: 't2', ...tasksMeta(true) });
+  assert.equal(done.result.resultType, 'complete');
+  assert.equal(done.result.status, 'completed');
+  assert.deepEqual(done.result.result, { content: [{ type: 'text', text: '扩展结果' }], isError: false });
+
+  // failed 带 error（JSON-RPC error 对象）+ statusMessage
+  stub.emitTask({ ...task, id: 't_failed', status: 'failed', error: '模型服务出错', updatedAt: Date.now() });
+  const failed = await rpc(service, 'tasks/get', { taskId: 't_failed', ...tasksMeta(true) });
+  assert.equal(failed.result.status, 'failed');
+  assert.equal(failed.result.statusMessage, '模型服务出错');
+  assert.deepEqual(failed.result.error, { code: -32603, message: '模型服务出错' });
+
+  // timeout -> failed with 超时说明；cancelled -> cancelled
+  stub.emitTask({ ...task, id: 't_timeout', status: 'timeout', error: '', updatedAt: Date.now() });
+  const timed = await rpc(service, 'tasks/get', { taskId: 't_timeout', ...tasksMeta(true) });
+  assert.equal(timed.result.status, 'failed');
+  assert.match(timed.result.error.message, /超时/);
+  stub.emitTask({ ...task, id: 't_cancel', status: 'cancelled', error: '', updatedAt: Date.now() });
+  const cancelled = await rpc(service, 'tasks/get', { taskId: 't_cancel', ...tasksMeta(true) });
+  assert.equal(cancelled.result.status, 'cancelled');
+  assert.equal(cancelled.result.result, undefined);
+  assert.equal(cancelled.result.error, undefined);
+
+  // tasks/update / cancel 空 ack；cancel 尽力取消工单（传外部来源 id）
+  const upd = await rpc(service, 'tasks/update', {
+    taskId: 't2',
+    inputResponses: { unknown: { action: 'accept' } },
+    ...tasksMeta(true),
+  });
+  assert.deepEqual(upd.result, { resultType: 'complete' });
+
+  stub.emitTask({ ...task, id: 't_live', status: 'running', updatedAt: Date.now() });
+  const cancel = await rpc(service, 'tasks/cancel', { taskId: 't_live', ...tasksMeta(true) });
+  assert.deepEqual(cancel.result, { resultType: 'complete' });
+  assert.equal(stub.tasks.get('t_live').status, 'cancelled');
+  assert.equal(stub.cancelled.at(-1).fromBotId, EXTERNAL_MCP_SOURCE_ID);
+
+  const unknown = await rpc(service, 'tasks/get', { taskId: 'nope', ...tasksMeta(true) });
+  assert.equal(unknown.error.code, -32602);
+  const unknownUpdate = await rpc(service, 'tasks/update', { taskId: 'nope', ...tasksMeta(true) });
+  assert.equal(unknownUpdate.error.code, -32602);
+  const unknownCancel = await rpc(service, 'tasks/cancel', { taskId: 'nope', ...tasksMeta(true) });
+  assert.equal(unknownCancel.error.code, -32602);
+
+  const methodError = await rpc(service, 'unknown/method');
+  assert.equal(methodError.error.code, -32601);
+});
+
+test('POST /mcp + 令牌管理 API：鉴权、发现/初始化、tools/list 恰好 3 个、send_message 进主对话与提示模板、撤销 401', async () => {
+  const target = platform.store.createBot({ name: '外部目标', title: '测试目标', model: { provider: 'nope', modelId: 'nope' } });
+  const createRes = await app.request('http://localhost/api/external-mcp/tokens', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ label: 'e2e 令牌' }),
+  });
+  assert.equal(createRes.status, 200);
+  const created = (await createRes.json()) as { ok: boolean; id: string; token: string; label: string };
+  assert.equal(created.ok, true);
+  assert.match(created.token, /^pbm_/);
+  assert.equal(created.label, 'e2e 令牌');
+  const token = created.token;
+
+  const listRes = await app.request('http://localhost/api/external-mcp/tokens');
+  const list = (await listRes.json()) as { tokens: Array<Record<string, unknown>> };
+  assert.equal(list.tokens.length, 1);
+  assert.equal(JSON.stringify(list).includes(token), false, '列表不得返回明文');
+  assert.equal(JSON.stringify(list).includes('hash'), false, '列表不得返回哈希');
+  const storedFile = path.join(dataDir, 'external-mcp-tokens.json');
+  const fileText = fs.readFileSync(storedFile, 'utf8');
+  assert.equal(fileText.includes(token), false);
+  assert.equal(fileText.includes(crypto.createHash('sha256').update(token).digest('hex')), true);
+
+  const postMcp = (body: unknown, auth?: string) =>
+    app.request('http://localhost/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(auth === undefined ? {} : { authorization: auth }),
+      },
+      body: JSON.stringify(body),
+    });
+
+  assert.equal((await postMcp({ jsonrpc: '2.0', id: 1, method: 'ping' })).status, 401);
+  assert.equal((await postMcp({ jsonrpc: '2.0', id: 1, method: 'ping' }, 'Bearer pbm_bad')).status, 401);
+  assert.equal((await app.request('http://localhost/mcp')).status, 405);
+  assert.equal((await app.request('http://localhost/mcp', { method: 'DELETE' })).status, 405);
+
+  const initRes = await postMcp(
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } },
+    `Bearer ${token}`,
+  );
+  assert.equal(initRes.status, 200);
+  const init = (await initRes.json()) as any;
+  assert.equal(init.result.protocolVersion, '2025-11-25');
+  assert.equal(init.result.capabilities.extensions[EXTERNAL_MCP_TASKS_EXTENSION].constructor, Object);
+  assert.equal(init.result.serverInfo.name, 'pi-bot');
+
+  const discoverRes = await postMcp(
+    { jsonrpc: '2.0', id: 2, method: 'server/discover', params: {} },
+    `Bearer ${token}`,
+  );
+  const discover = (await discoverRes.json()) as any;
+  assert.ok(discover.result.supportedVersions.includes('2026-07-28'));
+  assert.ok(discover.result.capabilities.extensions[EXTERNAL_MCP_TASKS_EXTENSION]);
+
+  const toolsRes = await postMcp({ jsonrpc: '2.0', id: 3, method: 'tools/list' }, `Bearer ${token}`);
+  const tools = (await toolsRes.json()) as any;
+  assert.deepEqual(
+    tools.result.tools.map((tool: any) => tool.name).sort(),
+    ['assign_task', 'list_bots', 'send_message'],
+  );
+
+  const unknownRes = await postMcp(
+    { jsonrpc: '2.0', id: 4, method: 'no/such' },
+    `Bearer ${token}`,
+  );
+  const unknown = (await unknownRes.json()) as any;
+  assert.equal(unknown.error.code, -32601);
+
+  const notificationRes = await postMcp(
+    { jsonrpc: '2.0', method: 'notifications/initialized' },
+    `Bearer ${token}`,
+  );
+  assert.equal(notificationRes.status, 202);
+
+  const batchRes = await postMcp(
+    [
+      { jsonrpc: '2.0', id: 5, method: 'ping' },
+      { jsonrpc: '2.0', method: 'notifications/initialized' },
+    ],
+    `Bearer ${token}`,
+  );
+  assert.equal(batchRes.status, 200);
+  const batch = (await batchRes.json()) as any[];
+  assert.equal(batch.length, 1);
+  assert.equal(batch[0].id, 5);
+
+  const listBotsRes = await postMcp(
+    { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'list_bots', arguments: {} } },
+    `Bearer ${token}`,
+  );
+  const listBots = (await listBotsRes.json()) as any;
+  assert.match(listBots.result.content[0].text, new RegExp(`${target.id}（外部目标 · 测试目标）`));
+
+  const sendRes = await postMcp(
+    {
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'tools/call',
+      params: { name: 'send_message', arguments: { to: target.id, text: '外部来的单向消息' } },
+    },
+    `Bearer ${token}`,
+  );
+  const sent = (await sendRes.json()) as any;
+  assert.equal(sent.result.isError, false);
+
+  const dmId = String((await platform.ensureDmThread(target.id)).id);
+  const entries = await waitFor(async () => {
+    const list = await platform.transcript(dmId);
+    return list.some(
+      (entry) =>
+        entry.role === 'bot-message' &&
+        entry.from === EXTERNAL_MCP_SOURCE_ID &&
+        entry.to === target.id,
+    )
+      ? list
+      : undefined;
+  }, 'external message entry in target DM');
+  const externalEntry = entries.find((entry) => entry.role === 'bot-message' && entry.from === EXTERNAL_MCP_SOURCE_ID);
+  assert.equal(externalEntry?.text, '外部来的单向消息');
+
+  const handle = await platform.harnessInstance.conversation(conversationIdOf(dmId), ctx);
+  const context = await handle!.context(ctx);
+  const serialized = context.messages.map((message: unknown) => JSON.stringify(message));
+  assert.ok(
+    serialized.some(
+      (text: string) =>
+        text.includes('kind=\\"external_message\\"') &&
+        text.includes('外部接入') &&
+        text.includes('不是用户本人') &&
+        text.includes('send_message'),
+    ),
+    '目标 Bot 收到的提示模板必须说明外部 MCP 单向消息与不要用 send_message 回话',
+  );
+
+  // 撤销后失效
+  const revokeRes = await app.request(`http://localhost/api/external-mcp/tokens/${created.id}/revoke`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(revokeRes.status, 200);
+  assert.equal(
+    (await postMcp({ jsonrpc: '2.0', id: 9, method: 'ping' }, `Bearer ${token}`)).status,
+    401,
+  );
+});
+
+test('assign_task 走现有工单体系：来源外部、无派单方卡/回执、提示词 from=外部接入、取消/并发/未知 Bot', async () => {
+  const target = platform.store.createBot({ name: '外部工单目标', model: { provider: 'nope', modelId: 'nope' } });
+  const other = platform.store.createBot({ name: '旁观 Bot', model: { provider: 'nope', modelId: 'nope' } });
+  const otherDm = String((await platform.ensureDmThread(other.id)).id);
+
+  // 未知 Bot / 空参数 / 并发满
+  const unknownBot = await platform.assignExternalTask({ toBotId: 'ghost', title: 't', spec: 's' });
+  assert.equal(unknownBot.ok, false);
+  assert.match(unknownBot.message, /未知 Bot/);
+  const empty = await platform.assignExternalTask({ toBotId: target.id, title: ' ', spec: 's' });
+  assert.equal(empty.ok, false);
+
+  const blockerIds = ['t_blocker_external_test_a', 't_blocker_external_test_b'];
+  const now = Date.now();
+  const targetDmForBlocker = String((await platform.ensureDmThread(target.id)).id);
+  for (const blockerId of blockerIds) {
+    platform.db.upsertTask({
+      id: blockerId,
+      title: '占位任务',
+      spec: '',
+      priority: 'normal',
+      status: 'running',
+      fromBotId: EXTERNAL_MCP_SOURCE_ID,
+      fromConversationId: '',
+      toBotId: target.id,
+      conversationId: targetDmForBlocker,
+      runtimeTaskId: null,
+      depth: 1,
+      progress: '执行中',
+      result: '',
+      error: '',
+      createdAt: now,
+      updatedAt: now,
+      completedAt: null,
+    });
+  }
+  const full = await platform.assignExternalTask({ toBotId: target.id, title: '并发满', spec: '说明' });
+  assert.equal(full.ok, false);
+  assert.match(full.message, /并发上限/);
+  // 取消占位任务：外部来源有权限；无关 Bot 没有权限
+  const denied = await platform.cancelTask({ taskId: blockerIds[0]!, reason: 'x', fromBotId: other.id });
+  assert.equal(denied.ok, false);
+  for (const blockerId of blockerIds) {
+    const allowed = await platform.cancelTask({
+      taskId: blockerId,
+      reason: '清理',
+      fromBotId: EXTERNAL_MCP_SOURCE_ID,
+    });
+    assert.equal(allowed.ok, true);
+    assert.equal(platform.db.getTask(blockerId)?.status, 'cancelled');
+  }
+
+  // 正式外部派单（no model 目标会很快失败，但足够验证工单链路与卡片）
+  const dispatched = await platform.assignExternalTask({
+    toBotId: target.id,
+    title: '外部发来的工单',
+    spec: '验证来自外部接入的工单',
+  });
+  assert.equal(dispatched.ok, true, dispatched.message);
+  const task = dispatched.task!;
+  assert.equal(task.fromBotId, EXTERNAL_MCP_SOURCE_ID);
+  assert.equal(task.fromConversationId, '');
+  assert.equal(task.toBotId, target.id);
+  assert.equal(task.depth, 1);
+
+  const targetDm = String((await platform.ensureDmThread(target.id)).id);
+  const settled = await waitFor(() => {
+    const row = platform.db.getTask(task.id);
+    return row && ['completed', 'failed', 'cancelled', 'timeout'].includes(row.status) ? row : undefined;
+  }, 'external task settle');
+  assert.ok(['completed', 'failed', 'timeout'].includes(settled.status));
+
+  const dmEntries = await waitFor(async () => {
+    const list = await platform.transcript(targetDm);
+    const cards = list.filter((entry) => entry.kind === 'app.task-card' && entry.taskId === task.id);
+    return cards.length >= 2 ? list : undefined;
+  }, 'inbound open + delivered cards');
+  const cards = dmEntries.filter((entry) => entry.kind === 'app.task-card' && entry.taskId === task.id);
+  assert.equal(cards.length, 2);
+  assert.ok(cards.every((card) => card.cardDirection === 'inbound'));
+  assert.ok(cards.every((card) => card.from === EXTERNAL_MCP_SOURCE_ID));
+
+  const taskSession = settled.taskConversationId;
+  assert.ok(taskSession, '外部工单也应有独立任务会话');
+  const workerHandle = await platform.harnessInstance.conversation(conversationIdOf(taskSession!), ctx);
+  const workerContext = await workerHandle!.context(ctx);
+  const workerMessages = workerContext.messages.map((message: unknown) => JSON.stringify(message));
+  assert.ok(
+    workerMessages.some(
+      (text: string) => text.includes('from=\\"外部接入\\"') && !text.includes(`from=\\"${EXTERNAL_MCP_SOURCE_ID}\\"`),
+    ),
+    'task-spec from= 必须显示外部接入，不露裸 id',
+  );
+  // 提示词里也不应把内部 id 展示给执行方
+  const promptText = workerMessages.join('\n');
+  assert.equal(promptText.includes(EXTERNAL_MCP_SOURCE_ID), false, '执行方上下文不得出现外部来源裸 id');
+
+  // 无派单方回执：任何其他会话都不应出现这个任务的 bot-message 回复
+  const otherEntries = await platform.transcript(otherDm);
+  assert.equal(
+    otherEntries.some((entry) => entry.taskId === task.id),
+    false,
+    '外部工单不应向无关会话（外部无派单方会话）写回执',
+  );
+
+  // /api/tasks 列表里能查到这个工单（协作面板数据源）
+  const tasksRes = await app.request(
+    `http://localhost/api/tasks?botId=${encodeURIComponent(target.id)}&crossBot=1&paged=1`,
+  );
+  assert.equal(tasksRes.status, 200);
+  const page = (await tasksRes.json()) as any;
+  const listed = [...page.active, ...page.items].find((row: any) => row.id === task.id);
+  assert.ok(listed, '/api/tasks 应包含外部来源工单');
+  assert.equal(listed.fromBotId, EXTERNAL_MCP_SOURCE_ID);
+});
+
+test('POST /mcp assign_task：Tasks 扩展创建→tasks/get→tasks/cancel 与未声明客户端走传统形状', async () => {
+  const target = platform.store.createBot({ name: '扩展目标', model: { provider: 'nope', modelId: 'nope' } });
+  const createRes = await app.request('http://localhost/api/external-mcp/tokens', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ label: 'tasks-e2e' }),
+  });
+  const token = ((await createRes.json()) as { token: string }).token;
+  const rpcCall = async (method: string, params: Record<string, unknown>, id = 1) => {
+    const res = await app.request('http://localhost/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+    });
+    assert.equal(res.status, 200);
+    return (await res.json()) as any;
+  };
+
+  // 未声明 tasks：traditional 形状（同步等待窗口默认 5000ms，但 no-model 任务很快失败）
+  const plain = await rpcCall('tools/call', {
+    name: 'assign_task',
+    arguments: { to: target.id, title: '传统任务', spec: '说明' },
+  });
+  assert.notEqual(plain.result.resultType, 'task');
+  assert.ok(Array.isArray(plain.result.content));
+  assert.equal(plain.result.isError, true);
+
+  // 声明 tasks：立刻返回 CreateTaskResult
+  const created = await rpcCall('tools/call', {
+    name: 'assign_task',
+    arguments: { to: target.id, title: '扩展任务', spec: '说明' },
+    ...tasksMeta(true),
+  });
+  assert.equal(created.result.resultType, 'task');
+  const taskId = created.result.taskId as string;
+  assert.equal(created.result.status, 'working');
+  assert.ok(typeof created.result.ttlMs === 'number');
+  assert.ok(typeof created.result.pollIntervalMs === 'number');
+
+  const final = await waitFor(async () => {
+    const got = await rpcCall('tasks/get', { taskId, ...tasksMeta(true) }, 2);
+    if (got.result?.status === 'completed' || got.result?.status === 'failed' || got.result?.status === 'cancelled') {
+      return got;
+    }
+    if (got.error) throw new Error(JSON.stringify(got.error));
+    return undefined;
+  }, 'tasks/get terminal');
+  assert.equal(final.result.resultType, 'complete');
+  assert.equal(final.result.status, 'failed');
+  assert.ok(final.result.error && typeof final.result.error.message === 'string');
+
+  const cancel = await rpcCall('tasks/cancel', { taskId, ...tasksMeta(true) }, 3);
+  assert.deepEqual(cancel.result, { resultType: 'complete' });
+  const update = await rpcCall('tasks/update', { taskId, inputResponses: {}, ...tasksMeta(true) }, 4);
+  assert.deepEqual(update.result, { resultType: 'complete' });
+
+  const noCap = await rpcCall('tasks/get', { taskId }, 5);
+  assert.equal(noCap.error.code, -32021);
+
+  // 外部取消权限：外部 sentinel 能取消自己派的工单；target bot 也能停自己的任务（现有语义）
+  const row = platform.db.getTask(taskId)!;
+  assert.equal(row.fromBotId, EXTERNAL_MCP_SOURCE_ID);
+});

@@ -12,6 +12,7 @@ import {
   Bot,
   ChevronDown,
   ChevronRight,
+  Globe,
   Maximize2,
   MessageSquareText,
   Send,
@@ -26,6 +27,7 @@ import {
   getProgressLabel,
 } from './rowModel';
 import { useI18n } from '../../../lib/i18n';
+import { isExternalMcpSourceId } from '../../../lib/externalSource';
 
 /** 系统通知 / 跟进唤醒 / Webhook 等只读便签条目（不伪装成可点击的协作任务横幅）。 */
 export const SystemNoteRow: React.FC<{
@@ -119,6 +121,7 @@ export const BotMessageEntryRow: React.FC<{
     activeBotId,
     (id?: string) => findBot(allBots, id),
   );
+  const peerIsExternal = isExternalMcpSourceId(entry.from) || isExternalMcpSourceId(entry.to);
 
   return (
     <div className="my-2 pl-11 flex justify-start max-w-full min-w-0">
@@ -147,11 +150,15 @@ export const BotMessageEntryRow: React.FC<{
 
             {peerName && (
               <span className="inline-flex items-center gap-1 font-medium text-[var(--text-primary)] text-xs shrink-0 whitespace-nowrap">
-                <BotAvatarIcon
-                  avatar={peerBot?.avatar}
-                  name={peerName}
-                  size="xs"
-                />
+                {peerIsExternal ? (
+                  <Globe className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+                ) : (
+                  <BotAvatarIcon
+                    avatar={peerBot?.avatar}
+                    name={peerName}
+                    size="xs"
+                  />
+                )}
                 <span>{peerName}</span>
               </span>
             )}
@@ -180,8 +187,11 @@ export const TaskCardEntryRow: React.FC<{
   const taskId = entry.taskId || task?.id;
   const inbound = entry.cardDirection === 'inbound';
   const peerId = inbound ? entry.from || task?.fromBotId : entry.to || task?.toBotId;
+  const peerIsExternal = isExternalMcpSourceId(peerId);
   const targetBot = findBot(allBots, peerId);
-  const targetName = targetBot?.name || peerId || t('chat.live.agentFallback');
+  const targetName = peerIsExternal
+    ? t('common.externalAccess')
+    : targetBot?.name || peerId || t('chat.live.agentFallback');
   // 没有名字就叫它一项工作，不编「未命名任务」（D189）。
   const title = entry.title || entry.text || task?.title || t('chat.row.unnamedWork');
   const delivered = entry.phase === 'delivered';
@@ -239,7 +249,11 @@ export const TaskCardEntryRow: React.FC<{
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="text-[11px] font-medium text-[var(--text-muted)] flex-shrink-0">{lead}</span>
                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--text-primary)] truncate">
-                  <BotAvatarIcon avatar={targetBot?.avatar} name={targetName} size="xs" />
+                  {peerIsExternal ? (
+                    <Globe className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+                  ) : (
+                    <BotAvatarIcon avatar={targetBot?.avatar} name={targetName} size="xs" />
+                  )}
                   <span>{targetName}</span>
                 </span>
               </div>

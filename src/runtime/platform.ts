@@ -633,6 +633,7 @@ export class Platform {
   clearTaskDriver(conversationId: string, taskId: string): void { this.work.clearTaskDriver(conversationId, taskId); }
   dispatchDepth(fromConversationId: string): number { return this.work.dispatchDepth(fromConversationId); }
   async assignTask(input: Parameters<WorkService['assignTask']>[0]) { return await this.work.assignTask(input); }
+  async assignExternalTask(input: Parameters<WorkService['assignExternalTask']>[0]) { return await this.work.assignExternalTask(input); }
   async messageTask(input: Parameters<WorkService['messageTask']>[0]) { return await this.work.messageTask(input); }
   async continueTask(input: Parameters<WorkService['continueTask']>[0]) { return await this.work.continueTask(input); }
   async conversationBusy(conversationId: string): Promise<boolean> { return await this.collab.conversationBusy(conversationId); }
@@ -647,11 +648,10 @@ export class Platform {
   async settleTasksOfDeletedBot(input: { botId: string; botName: string }): Promise<{ settled: number }> { return await this.collab.settleTasksOfDeletedBot(input); }
   updateTaskProgress(taskId: string, progress: string): void { this.work.updateTaskProgress(taskId, progress); }
   async sendBotMessage(...args: Parameters<CollabService['sendBotMessage']>) { return await this.collab.sendBotMessage(...args); }
+  async sendExternalBotMessage(...args: Parameters<CollabService['sendExternalBotMessage']>) { return await this.collab.sendExternalBotMessage(...args); }
   async reportToUser(input: ReportToUserInput, options: { now?: number } = {}) { return await this.collab.reportToUser(input, options); }
   /** `share_workspace`（V-1）：一条只显示的 `app.workspace-share` entry，落在 Bot 的主对话里；逻辑在 `workspace-share.ts`。 */
-  async shareWorkspace(input: WorkspaceShareInput, options: { now?: number } = {}): Promise<WorkspaceShareResult> {
-    return await shareWorkspaceImpl({ store: this.store, harness: () => this.harness }, input, options);
-  }
+  async shareWorkspace(input: WorkspaceShareInput, options: { now?: number } = {}): Promise<WorkspaceShareResult> { return await shareWorkspaceImpl({ store: this.store, harness: () => this.harness }, input, options); }
   decisionOf(...args: Parameters<WorkDecisions['decisionOf']>) { return this.decisions.decisionOf(...args); }
   async answerWorkDecision(input: Parameters<WorkDecisions['answerWorkDecision']>[0]) { return await this.decisions.answerWorkDecision(input); }
   async submitSecretRequest(input: Parameters<SecretRequests['submitSecretRequest']>[0]) { return await this.secretRequests.submitSecretRequest(input); }
