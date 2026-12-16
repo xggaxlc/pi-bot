@@ -7,14 +7,16 @@ import {
 /**
  * 外部 MCP 客户端（Claude Code / Codex 等）的标准 MCP 服务端入口。
  *
- * 只暴露 3 个工具：list_bots / send_message / assign_task。传输是 HTTP 上的无状态 JSON-RPC 2.0
+ * 只暴露 8 个工具：list_bots / get_bot / send_message / assign_task / get_task / wait_task /
+ * cancel_task / message_task。
+ * 传输是 HTTP 上的无状态 JSON-RPC 2.0
  * （POST /mcp，不开 SSE），支持老协议 initialize（≤2025-11-25）与 2026-07-28 无状态发现
  * （server/discover + 每请求 _meta），以及 MCP Tasks 扩展（io.modelcontextprotocol/tasks）。
  */
 export const EXTERNAL_MCP_TASKS_EXTENSION = 'io.modelcontextprotocol/tasks';
 export const EXTERNAL_MCP_SERVER_NAME = 'pi-bot';
 export const EXTERNAL_MCP_SERVER_VERSION = '1.0.0';
-export const DEFAULT_EXTERNAL_ASSIGN_WAIT_MS = 120 * 1000;
+export const DEFAULT_EXTERNAL_ASSIGN_WAIT_MS = 30 * 1000;
 export const DEFAULT_EXTERNAL_TASK_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_EXTERNAL_TASK_POLL_INTERVAL_MS = 1000;
 export const SUPPORTED_PROTOCOL_VERSIONS = [
@@ -29,8 +31,19 @@ export const MAX_MCP_BATCH_SIZE = 100;
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled', 'timeout']);
 
 export interface ExternalMcpPlatform {
-  store: { listBots(): BotConfig[] };
-  db: { getTask(taskId: string): BoardTask | undefined };
+  store: {
+    listBots(): BotConfig[];
+    getBot(botId: string): BotConfig | undefined;
+    listGroups(): Array<{ id: string; name: string }>;
+  };
+  db: {
+    getTask(taskId: string): BoardTask | undefined;
+    listTasks(filter: {
+      botId?: string;
+      status?: BoardTask['status'] | BoardTask['status'][];
+      limit?: number;
+    }): BoardTask[];
+  };
   events: { subscribe(listener: (event: { type: string; data: unknown }) => void): () => void };
   sendExternalBotMessage(input: { toBotId: string; text: string }): Promise<{ ok: boolean; message: string }>;
   assignExternalTask(input: {
@@ -39,11 +52,18 @@ export interface ExternalMcpPlatform {
     spec: string;
     priority?: BoardTask['priority'];
   }): Promise<{ ok: boolean; message: string; task?: BoardTask }>;
+  messageTask(input: {
+    taskId: string;
+    text: string;
+    mode?: 'steer' | 'followUp' | 'interrupt';
+    fromBotId: string;
+    fromConversationId?: string;
+  }): Promise<{ ok: boolean; message: string }>;
   cancelTask(input: { taskId: string; reason: string; fromBotId: string }): Promise<{ ok: boolean; message: string }>;
 }
 
 export interface ExternalMcpOptions {
-  /** 传统 tools/call assign_task 单次同步等待窗口（毫秒）。测试可注入小值。 */
+  /** wait_task 单次等待窗口（毫秒）。测试可注入小值。 */
   assignWaitMs?: number;
   /** MCP Tasks 扩展里回报的 ttlMs / pollIntervalMs。 */
   taskTtlMs?: number;
@@ -130,6 +150,17 @@ export function buildExternalMcpToolDefinitions(): Array<Record<string, unknown>
       },
     },
     {
+      name: 'get_bot',
+      description: '查看单个 Bot 的详细资料：分组、模型、思考等级、当前在跑/排队任务数等公开信息。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          botId: { type: 'string', description: '目标 Bot id，可用 list_bots 查看。' },
+        },
+        required: ['botId'],
+      },
+    },
+    {
       name: 'send_message',
       description: '给指定 Bot 的主对话发一条单向消息，不打断当前轮。',
       inputSchema: {
@@ -143,7 +174,8 @@ export function buildExternalMcpToolDefinitions(): Array<Record<string, unknown>
     },
     {
       name: 'assign_task',
-      description: '给指定 Bot 派任务并等待结果；用 taskId + action 续等、查状态或取消。',
+      description:
+        '给指定 Bot 派任务，创建后立即返回 taskId；之后用 wait_task 等待结果（单次最多 30 秒）、get_task 查看状态、cancel_task 取消。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -155,13 +187,61 @@ export function buildExternalMcpToolDefinitions(): Array<Record<string, unknown>
             enum: ['low', 'normal', 'high'],
             description: 'low / normal / high，默认 normal。',
           },
-          taskId: { type: 'string', description: '已派任务 id；用于续等、查状态或取消。' },
-          action: {
+        },
+      },
+    },
+    {
+      name: 'get_task',
+      description: '查看外部派出的任务摘要：id、标题、状态、目标 Bot、进度、结果或错误、创建时间等。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: 'assign_task 返回的任务 id。' },
+        },
+        required: ['taskId'],
+      },
+    },
+    {
+      name: 'wait_task',
+      description:
+        '等待任务到达终态，单次最多 30 秒；已完成返回结果文本，失败/超时返回错误文本，取消返回已取消，未完成返回当前状态与继续等待提示。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: 'assign_task 返回的任务 id。' },
+        },
+        required: ['taskId'],
+      },
+    },
+    {
+      name: 'cancel_task',
+      description: '取消外部派出的任务（仅限外部接入来源的任务），可选的取消原因。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: 'assign_task 返回的任务 id。' },
+          reason: { type: 'string', description: '取消原因，缺省为「外部接入取消」。' },
+        },
+        required: ['taskId'],
+      },
+    },
+    {
+      name: 'message_task',
+      description:
+        '给外部派出的任务追加说明或改需求（仅限外部接入来源的任务）。默认 interrupt：未开跑时撤回派单，在跑时打断当前轮立即处理；steer 在下一个工具边界改计划；followUp 等这一轮结束再说。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: 'assign_task 返回的任务 id。' },
+          text: { type: 'string', description: '要追加的话，可以借此改需求。' },
+          mode: {
             type: 'string',
-            enum: ['wait', 'status', 'cancel'],
-            description: '配合 taskId 使用：wait（默认，继续等）、status（查看状态）、cancel（取消）。',
+            enum: ['interrupt', 'steer', 'followUp'],
+            description:
+              '默认 interrupt：未开跑时撤回派单，在跑时打断当前轮立即处理；steer 在下一个工具边界改计划；followUp 等这一轮结束再说。',
           },
         },
+        required: ['taskId', 'text'],
       },
     },
   ];
@@ -339,8 +419,13 @@ export class ExternalMcpService {
     const name = typeof params.name === 'string' ? params.name : '';
     const args = isRecord(params.arguments) ? params.arguments : {};
     if (name === 'list_bots') return this.handleListBots();
+    if (name === 'get_bot') return this.handleGetBot(args);
     if (name === 'send_message') return await this.handleSendMessage(args);
     if (name === 'assign_task') return await this.handleAssignTask(params, args);
+    if (name === 'get_task') return this.handleGetTask(args);
+    if (name === 'wait_task') return await this.handleWaitTask(args);
+    if (name === 'cancel_task') return await this.handleCancelTask(args);
+    if (name === 'message_task') return await this.handleMessageTask(args);
     return textResult(`未知工具：${name}`, true);
   }
 
@@ -360,6 +445,45 @@ export class ExternalMcpService {
     return textResult(text, false, { bots: entries });
   }
 
+  private handleGetBot(args: Record<string, unknown>): CallToolResult {
+    const botId = typeof args.botId === 'string' ? args.botId.trim() : '';
+    if (!botId) return textResult('botId 必填', true);
+    const bot = this.platform.store.getBot(botId);
+    if (!bot) return textResult(`没有 Bot ${botId}`, true);
+    const group = bot.group
+      ? (this.platform.store.listGroups().find((entry) => entry.id === bot.group)?.name ?? bot.group)
+      : null;
+    const activeTasks = this.platform.db
+      .listTasks({ botId, status: ['queued', 'running'], limit: 1000 })
+      .filter((task) => task.toBotId === bot.id);
+    const runningTasks = activeTasks.filter((task) => task.status === 'running').length;
+    const queuedTasks = activeTasks.filter((task) => task.status === 'queued').length;
+    const model = bot.model
+      ? `${bot.model.provider}/${bot.model.modelId}`
+      : bot.acpAgentId?.trim()
+        ? `acp:${bot.acpAgentId.trim()}`
+        : '';
+    const lines = [
+      `- ${bot.id}（${bot.name}${bot.title ? ` · ${bot.title}` : ''}）`,
+      `分组: ${group ?? '未分组'}`,
+      `模型: ${model || '未配置'}`,
+    ];
+    if (bot.thinkingLevel) lines.push(`思考等级: ${bot.thinkingLevel}`);
+    lines.push(`在跑任务: ${runningTasks}`, `排队任务: ${queuedTasks}`);
+    return textResult(lines.join('\n'), false, {
+      bot: {
+        id: bot.id,
+        name: bot.name,
+        title: bot.title,
+        group,
+        model: bot.model ?? null,
+        thinkingLevel: bot.thinkingLevel ?? null,
+        runningTasks,
+        queuedTasks,
+      },
+    });
+  }
+
   private async handleSendMessage(args: Record<string, unknown>): Promise<CallToolResult> {
     const to = typeof args.to === 'string' ? args.to.trim() : '';
     const text = typeof args.text === 'string' ? args.text.trim() : '';
@@ -373,12 +497,6 @@ export class ExternalMcpService {
     params: Record<string, unknown>,
     args: Record<string, unknown>,
   ): Promise<unknown> {
-    const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
-    if (taskId) {
-      const action =
-        typeof args.action === 'string' && args.action.trim() ? args.action.trim() : 'wait';
-      return await this.handleTaskAction(taskId, action);
-    }
     const to = typeof args.to === 'string' ? args.to.trim() : '';
     const title = typeof args.title === 'string' ? args.title.trim() : '';
     const spec = typeof args.spec === 'string' ? args.spec.trim() : '';
@@ -402,30 +520,62 @@ export class ExternalMcpService {
     if (hasTasksExtension(params)) {
       return this.createTaskResult(task);
     }
-    const settled = await this.waitForTask(task.id, this.opts.assignWaitMs);
+    return this.createdResult(task);
+  }
+
+  private requireTaskId(args: Record<string, unknown>): string | CallToolResult {
+    const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
+    return taskId || textResult('taskId 必填', true);
+  }
+
+  private handleGetTask(args: Record<string, unknown>): CallToolResult {
+    const taskId = this.requireTaskId(args);
+    if (typeof taskId !== 'string') return taskId;
+    const task = this.externalTask(taskId);
+    if (!task) return textResult(`没有任务 ${taskId}`, true);
+    return this.summaryResult(task);
+  }
+
+  private async handleWaitTask(args: Record<string, unknown>): Promise<CallToolResult> {
+    const taskId = this.requireTaskId(args);
+    if (typeof taskId !== 'string') return taskId;
+    const task = this.externalTask(taskId);
+    if (!task) return textResult(`没有任务 ${taskId}`, true);
+    const settled = await this.waitForTask(taskId, this.opts.assignWaitMs);
     return this.waitResult(settled ?? task);
   }
 
-  private async handleTaskAction(taskId: string, action: string): Promise<CallToolResult> {
+  private async handleCancelTask(args: Record<string, unknown>): Promise<CallToolResult> {
+    const taskId = this.requireTaskId(args);
+    if (typeof taskId !== 'string') return taskId;
     const task = this.externalTask(taskId);
     if (!task) return textResult(`没有任务 ${taskId}`, true);
-    if (action === 'cancel') {
-      const res = await this.platform.cancelTask({
-        taskId,
-        reason: '外部接入取消',
-        fromBotId: EXTERNAL_MCP_SOURCE_ID,
-      });
-      return textResult(res.message, !res.ok);
-    }
-    if (action === 'status') {
-      if (TERMINAL_STATUSES.has(task.status)) return this.terminalResult(task);
-      return this.pendingResult(task);
-    }
-    if (action === 'wait') {
-      const settled = await this.waitForTask(taskId, this.opts.assignWaitMs);
-      return this.waitResult(settled ?? task);
-    }
-    return textResult(`不支持的 action="${action}"（仅支持 wait / status / cancel）`, true);
+    const customReason = typeof args.reason === 'string' ? args.reason.trim() : '';
+    const res = await this.platform.cancelTask({
+      taskId,
+      reason: customReason || '外部接入取消',
+      fromBotId: EXTERNAL_MCP_SOURCE_ID,
+    });
+    return textResult(res.message, !res.ok);
+  }
+
+  private async handleMessageTask(args: Record<string, unknown>): Promise<CallToolResult> {
+    const taskId = this.requireTaskId(args);
+    if (typeof taskId !== 'string') return taskId;
+    const task = this.externalTask(taskId);
+    if (!task) return textResult(`没有任务 ${taskId}`, true);
+    const text = typeof args.text === 'string' ? args.text.trim() : '';
+    const mode =
+      args.mode === 'steer' || args.mode === 'followUp' || args.mode === 'interrupt'
+        ? args.mode
+        : 'interrupt';
+    const res = await this.platform.messageTask({
+      taskId,
+      text,
+      mode,
+      fromBotId: EXTERNAL_MCP_SOURCE_ID,
+    });
+    return textResult(res.message, !res.ok);
   }
 
   private externalTask(taskId: string): BoardTask | undefined {
@@ -477,14 +627,54 @@ export class ExternalMcpService {
     return textResult(failureText(task), true);
   }
 
+  private createdResult(task: BoardTask): CallToolResult {
+    return textResult(
+      `任务 #${task.id} 已创建（状态: ${task.status}），目标 Bot: ${task.toBotId}，标题: ${task.title}。请调用 wait_task({ taskId: "${task.id}" }) 等待结果（单次最多等 30 秒）；也可用 get_task({ taskId: "${task.id}" }) 查看状态、cancel_task({ taskId: "${task.id}" }) 取消。`,
+      false,
+      { taskId: task.id, status: task.status, toBotId: task.toBotId, title: task.title },
+    );
+  }
+
   private pendingResult(task: BoardTask): CallToolResult {
     const progress = (task.progress ?? '').trim();
     const detail = progress ? `，当前进度：${progress}` : '';
     return textResult(
-      `任务 #${task.id} 尚未完成（状态: ${task.status}${detail}）。请调用 assign_task({ taskId: "${task.id}", action: "wait" }) 继续等待，或用 action: "status" 查看状态、action: "cancel" 取消。`,
+      `任务 #${task.id} 尚未完成（状态: ${task.status}${detail}）。请调用 wait_task({ taskId: "${task.id}" }) 继续等待，也可用 get_task({ taskId: "${task.id}" }) 查看状态、cancel_task({ taskId: "${task.id}" }) 取消。`,
       false,
       { taskId: task.id, status: task.status },
     );
+  }
+
+  private summaryResult(task: BoardTask): CallToolResult {
+    const progress = (task.progress ?? '').trim();
+    const lines = [
+      `任务 #${task.id}`,
+      `标题: ${task.title}`,
+      `状态: ${task.status}`,
+      `目标 Bot: ${task.toBotId}`,
+      `进度: ${progress || '（无）'}`,
+      `创建时间: ${isoOf(task.createdAt, this.opts.now())}`,
+    ];
+    const structured: Record<string, unknown> = {
+      taskId: task.id,
+      title: task.title,
+      status: task.status,
+      toBotId: task.toBotId,
+      progress,
+      createdAt: isoOf(task.createdAt, this.opts.now()),
+    };
+    if (task.status === 'completed') {
+      const result = completedText(task);
+      lines.push(`结果: ${result}`);
+      structured.result = result;
+    } else if (task.status === 'failed' || task.status === 'timeout' || task.status === 'cancelled') {
+      const error = failureText(task);
+      if (task.error?.trim() || task.status !== 'cancelled') {
+        lines.push(`错误: ${error}`);
+        structured.error = error;
+      }
+    }
+    return textResult(lines.join('\n'), false, structured);
   }
 
   private waitResult(task: BoardTask): CallToolResult {

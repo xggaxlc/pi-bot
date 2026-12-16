@@ -173,7 +173,7 @@ Pi-Bot 默认读取 `~/.pi/agent/models.json`（可通过 `PI_MODELS_PATH` 覆�
 - 远程机器池：共享 SSH 主机池、`remote_bash`、会话级远端执行、SSH 主机指纹核验与远程桌面视图（RFB/VNC）。
 - 支持 MCP 服务（含 OAuth 登录；仅支持 stateless 协议的服务端可在 `mcp.json` 或界面配置中设 `protocol: "2026-07-28"`，默认 `auto` 也会在 `-32601` 时自动尝试回退）与 QuickJS `codemode` 沙箱，用于多步工具脚本编排。
 - 通过 ACP 接入外部编码智能体，并提供支持自定义工具、UI 卡片与检查面板的扩展系统。
-- 外部接入（MCP）：把平台作为标准 MCP 服务端（`/mcp`，基于 OAuth 2.1 + PKCE / DCR / CIMD 授权）开放给 Claude Code、Codex 等外部客户端，只暴露 `list_bots`、`send_message`、`assign_task` 三个工具，并支持 MCP Tasks 扩展（详见 [docs/external-mcp.md](docs/external-mcp.md)）。
+- 外部接入（MCP）：把平台作为标准 MCP 服务端（`/mcp`，基于 OAuth 2.1 + PKCE / DCR / CIMD 授权）开放给 Claude Code、Codex 等外部客户端，只暴露 `list_bots`、`get_bot`、`send_message`、`assign_task`、`get_task`、`wait_task`、`cancel_task`、`message_task` 八个工具，并支持 MCP Tasks 扩展（详见 [docs/external-mcp.md](docs/external-mcp.md)）。
 - 延迟工具加载：低频工具通过 `tool_search` 按需发现，避免挤占每轮提示词上下文。
 
 ### 文件与数据
