@@ -6,6 +6,7 @@ export * from './changelog.js';
 export * from './desktop.js';
 export * from './environments.js';
 export * from './extensions.js';
+export * from './external-mcp.js';
 export * from './followup.js';
 export * from './mcp.js';
 export * from './memory.js';

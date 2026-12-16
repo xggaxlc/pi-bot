@@ -28,6 +28,7 @@ export const enCommon = {
   'common.off': 'Off',
   'common.show': 'Show',
   'common.hide': 'Hide',
+  'common.externalAccess': 'External access',
   'common.botFallback': 'Assistant',
 
   'status.queued': 'Queued',

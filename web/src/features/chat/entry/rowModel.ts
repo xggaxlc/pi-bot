@@ -36,6 +36,7 @@ import {
   workerRoundOutcomeLabel,
 } from '../../../lib/botMessageKind';
 import { formatShortDateTime, t as translate } from '../../../lib/i18n';
+import { isExternalMcpSourceId } from '../../../lib/externalSource';
 
 /** 一行在时间线上的渲染形态：除了 `entry` 本身，其它都是**按位置**算出来的。 */
 export interface ChatEntryRowModel {
@@ -421,8 +422,9 @@ export function describeBotMessage(
   const isOutgoing = Boolean(activeBotId && entry.from === activeBotId);
   const peerId = isOutgoing ? entry.to : entry.from;
   const kind = classifyBotMessage(entry);
-  const peerBot = getBot ? getBot(peerId) : undefined;
-  const peerName = peerBot?.name ?? peerId ?? '';
+  const peerIsExternal = isExternalMcpSourceId(peerId);
+  const peerBot = peerIsExternal ? undefined : getBot ? getBot(peerId) : undefined;
+  const peerName = peerIsExternal ? translate('common.externalAccess') : peerBot?.name ?? peerId ?? '';
 
   // Merged receipts are self-addressed too (from = to = the receiving bot, D222): one row stands for a whole window
   // of receipts. Naming a peer printed the same bot on both ends — 「已发消息给 pi-bot · PM」 read as if it had

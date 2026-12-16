@@ -329,7 +329,7 @@ export async function continueTask(this: WorkServiceInternal, input: {
         // Same shape as the original dispatch: the wall clock restarts here, and the run may outlive the
         // delegator's window (D131).
         ownership: { kind: 'conversation' },
-        conversationId: conversationIdOf(running.fromConversationId),
+        conversationId: conversationIdOf(running.fromConversationId || running.conversationId || ''),
         background: true,
       });
       return String(id);

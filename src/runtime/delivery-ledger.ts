@@ -135,7 +135,9 @@ export function applyWithReceipt(
       });
       if (receiptId !== undefined && (kind === 'assignment' || kind === 'subagent' || kind === 'routine_run')) {
         const origin = outcome.row.origin_conversation_id;
-        enqueueReceipt(db, {
+        // 外部 MCP 派的工单没有派单方会话：终态只写执行方主对话的卡片，不进出站回执账本。
+        const externalAssignment = kind === 'assignment' && (typeof origin !== 'string' || origin === '');
+        if (!externalAssignment) enqueueReceipt(db, {
           id: receiptId,
           kind: kind as ReceiptKind,
           conversationId: typeof origin === 'string' && origin !== '' ? origin : null,

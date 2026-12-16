@@ -1,6 +1,7 @@
 import { loadEnvironments } from '../domain/environments.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
+import { externalSourceDisplayName } from '../contracts/external-mcp.js';
 import { stripEntryMeta, type MemoryStore } from '../memory/store.js';
 import type { AcpBridgeSessionKind } from './acp-platform-bridge.js';
 
@@ -82,7 +83,7 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
     );
   } else if (sessionKind === 'assignment') {
     commonRules.push(
-      `- 当前是独立任务执行会话（任务 #${taskId || 'unknown'}${fromBotId ? `，由 ${fromBotId} 委派` : ''}）。`,
+      `- 当前是独立任务执行会话（任务 #${taskId || 'unknown'}${fromBotId ? `，由 ${externalSourceDisplayName(fromBotId)} 委派` : ''}）。`,
       '- 专注亲自完成本任务要求，不要再向外转发或给其他 Bot 派单/传话。',
       '- 如遇里程碑进度、阻塞或需要向用户提问拍板，可调用 `report_to_user`；最终请给出清晰、完整的结果答复，系统会自动把结果汇总交回给派单方。',
     );

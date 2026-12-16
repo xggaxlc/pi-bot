@@ -36,6 +36,7 @@ import { useBotHandoff } from './handoff/useBotHandoff';
 import { useAttachmentLightbox } from './useAttachmentLightbox';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
 import { useI18n } from '../../lib/i18n';
+import { isExternalMcpSourceId } from '../../lib/externalSource';
 
 // 灯箱在 `ChatAreaModals` 里已经是懒加载模块（`web-lazy-modals` 的硬约束）：这里同样按需拉，
 // 不要静态 import，否则会把那一整块拖进本弹窗的 chunk。
@@ -177,8 +178,13 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   if (!task || !current) return null;
 
   const { executorBot, executorName } = resolveExecutor(current, fromBot, toBot, allBots);
-  const delegatorBot = fromBot || allBots.find((b) => b.id === current.fromBotId) || null;
-  const delegatorName = delegatorBot?.name || t('chat.handoff.delegatorDefault');
+  const delegatorIsExternal = isExternalMcpSourceId(current.fromBotId);
+  const delegatorBot = delegatorIsExternal
+    ? null
+    : fromBot || allBots.find((b) => b.id === current.fromBotId) || null;
+  const delegatorName = delegatorIsExternal
+    ? t('common.externalAccess')
+    : delegatorBot?.name || t('chat.handoff.delegatorDefault');
   const executorDisplayBot = resolveExecutorDisplayBot(executorBot, executorName, subagent);
   const workModelLabel = resolveWorkModelLabel(workModel, catalogModels);
   const resolvedContextWindow = resolveWorkContextWindow(workModel, workContextWindow, catalogModels);
@@ -462,7 +468,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             cancelling={cancelling}
             instructionText={instructionText}
             actionError={actionError}
-            parentBotName={delegatorBot?.name}
+            parentBotName={delegatorIsExternal ? t('common.externalAccess') : delegatorBot?.name}
             onBackToParent={
               onOpenBot && delegatorBot
                 ? () => {

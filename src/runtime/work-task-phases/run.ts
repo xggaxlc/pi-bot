@@ -4,6 +4,7 @@ import type {
   SettledSubmissionRecord,
 } from '@earendil-works/pi-durable';
 import { renderPrompt } from '../../prompts/render.js';
+import { externalSourceDisplayName } from '../../contracts/external-mcp.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import {
   readSessionAnswer,
@@ -150,7 +151,7 @@ async function runAssignment(
         input.resume === true
           ? '请继续完成上一轮未完成的任务。'
           : renderPrompt('events/task-spec', {
-              task: { fromBotId, id: input.workId, spec: neutralizeIdentityPrefixes(spec) },
+              task: { fromBotId: externalSourceDisplayName(fromBotId), id: input.workId, spec: neutralizeIdentityPrefixes(spec) },
             });
       const remainingMs = Math.max(1, timeoutMsOf(input.timeoutMin) - (now() - checkpoint.startedAt));
       const outcome = await deps.runAcpAssignment({
@@ -208,7 +209,7 @@ async function runAssignment(
               type: 'input',
               content: renderPrompt('events/task-spec', {
                 // D233：同伴写的正文里伪造的来源标记降级；进 entry 的原文不动。
-                task: { fromBotId: requireText(input, 'fromBotId'), id: input.workId, spec: neutralizeIdentityPrefixes(requireText(input, 'spec')) },
+                task: { fromBotId: externalSourceDisplayName(requireText(input, 'fromBotId')), id: input.workId, spec: neutralizeIdentityPrefixes(requireText(input, 'spec')) },
               }),
               whenBusy: 'followUp',
               requestId: assignRequestId(input.workId),

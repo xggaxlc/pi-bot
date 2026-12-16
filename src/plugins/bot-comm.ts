@@ -8,6 +8,7 @@ import { listBotSecrets } from '../domain/secrets.js';
 import type { PluginServices } from '../runtime/services.js';
 import { stopAllMessage } from '../runtime/work.js';
 import { renderPrompt } from '../prompts/render.js';
+import { externalSourceDisplayName } from '../contracts/external-mcp.js';
 
 /**
  * The replacement for `delegate_task`: tasks are created immediately and report back through the
@@ -261,7 +262,7 @@ export function createBotCommPlugin(services: PluginServices) {
         .slice(0, 30)
         .map(
           (task) =>
-            `#${task.id} [${task.status}] ${task.title}\n  ${task.fromBotId} → ${task.toBotId} · ${new Date(task.createdAt).toLocaleString()}${
+            `#${task.id} [${task.status}] ${task.title}\n  ${externalSourceDisplayName(task.fromBotId)} → ${task.toBotId} · ${new Date(task.createdAt).toLocaleString()}${
               task.progress ? `\n  进度: ${task.progress}` : ''
             }${task.error ? `\n  错误: ${task.error}` : ''}`,
         )
@@ -309,7 +310,7 @@ export function createBotCommPlugin(services: PluginServices) {
           : trimmedSpec;
       const text = [
         `#${task.id} ${task.title} [${task.status}]`,
-        `发起: ${task.fromBotId} → 执行: ${task.toBotId}`,
+        `发起: ${externalSourceDisplayName(task.fromBotId)} → 执行: ${task.toBotId}`,
         `优先级: ${task.priority} · 深度: ${task.depth}`,
         specVisible && clippedSpec ? `说明:\n${clippedSpec}` : '',
         !specVisible && clippedSpec ? '说明仅参与者可见' : '',

@@ -88,6 +88,7 @@ test/extensions-authoring.test.ts
 test/extensions-foundation.test.ts
 test/extensions-phase3.test.ts
 test/external-content.test.ts
+test/external-mcp.test.ts
 test/fallback-model.test.ts
 test/fit-images.test.ts
 test/followup-timer.test.ts
