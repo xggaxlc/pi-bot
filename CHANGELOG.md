@@ -1,5 +1,20 @@
 
 
+## v0.40.64 — 2026-12-16
+
+### 更新内容
+
+- 新增「外部接入（MCP）」：平台作为标准 MCP 服务端（OAuth 2.1 授权，带同意页），Claude Code、Codex 等外部客户端可以查看 Bot、给 Bot 传话、派任务并取回结果。外部来源统一显示为「外部接入」，任务走现有工单体系。
+- 外部 MCP 提供 8 个工具：`list_bots`、`get_bot`、`send_message`、`assign_task`、`get_task`、`wait_task`、`cancel_task`、`message_task`。派任务后立即返回任务编号，用 `wait_task` 轮询结果（也支持 MCP Tasks 扩展）。
+- 设置 → MCP 服务新增「外部接入（MCP）」：查看接入地址和已授权客户端，可随时撤销授权；外部 MCP 服务信息带上名称与 Logo。
+- `message_task` 与 `spawn_subagent(continueId)` 默认改为打断当前轮并立即处理；被中断的任务 / 分身不再直接判失败。
+
+- feat(mcp): add external MCP endpoint with scoped tokens and Tasks extension (#888)
+- feat(mcp): OAuth authorization for external MCP (drop tokens) (#889)
+- feat(mcp): return assign_task immediately and poll with wait (#890)
+- feat(mcp): expose serverInfo title, description, websiteUrl and icons (#891)
+- feat(work): default subordinate interjection to interrupt
+
 ## v0.40.63 — 2026-12-14
 
 ### 更新内容
