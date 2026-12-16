@@ -3,7 +3,7 @@ import { mergeMcpElicitationSnapshot } from './mcpElicitationStore';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import { t } from '../lib/i18n';
-import { getAuthState, isUnauthorizedError, markAuthAuthenticated, markAuthRequired } from '../lib/auth';
+import { getAuthState, isUnauthorizedError, markAuthAuthenticated, markAuthRequired, redirectPendingOAuthReturn } from '../lib/auth';
 import { seedDmConversationIds } from '../lib/dmThreadCache';
 import { actions, pruneUnreadBots, store } from '../store/state';
 import type { ApprovalRequest, BoardTask, BootstrapData, TopicsPage } from '../types';
@@ -118,6 +118,7 @@ export function useAppBootstrap(conversationId: string | null) {
     try {
       const data = await api<BootstrapData>('/api/bootstrap');
       markAuthAuthenticated(Boolean(data.auth?.enabled));
+      if (redirectPendingOAuthReturn()) return;
       setBootstrapError(null);
       if (data.version) setSystemVersion(data.version);
       if (data.dmConversationIds && typeof data.dmConversationIds === 'object') {

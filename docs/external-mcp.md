@@ -1,47 +1,46 @@
 # 外部接入（MCP）
 
 Pi-Bot 提供一个标准 MCP 服务端入口 `POST /mcp`，供 Claude Code、Codex 等外部 MCP 客户端接入。
-外部接入不是 Bot：不绑定任何 Bot、不需要名字，消息与工单来源统一显示为「外部接入」。
+外部接入不是 Bot：不绑定任何 Bot、不需要名字，来源固定显示为「外部接入」。
 
-## 1. 创建令牌
+## 1. 授权方式（OAuth 2.1）
 
-在 **设置 → MCP 服务 → 外部接入（MCP）** 里新建长期令牌（`pbm_...`），可填写备注名。
-明文只在创建时显示一次；平台只保存 sha256 哈希，撤销后立即失效（`/mcp` 返回 401）。
+`/mcp` 仅接受标准 OAuth 2.1 授权签发的 Bearer access token（不支持长期静态令牌）：
 
-管理 API（走正常登录态）：
+- **资源服务端发现（RFC 9728）**：
+  - `GET /.well-known/oauth-protected-resource/mcp`（以及兜底 `GET /.well-known/oauth-protected-resource`）
+  - 未携带或携带无效/过期令牌访问 `POST /mcp` 返回 `401`，响应头带：
+    `WWW-Authenticate: Bearer resource_metadata="<origin>/.well-known/oauth-protected-resource/mcp", scope="mcp:tools"`
+- **授权服务器元数据（RFC 8414）**：`GET /.well-known/oauth-authorization-server`
+  - 支持 PKCE `S256`（拒绝 `plain`）、`authorization_code` + `refresh_token`、`iss` 响应参数（RFC 9207）、`resource` 参数校验（RFC 8707）
+- **客户端识别**：同时支持 **DCR**（`POST /register`，RFC 7591 public client）与 **CIMD**（Client ID Metadata Document，`https://` URL，带内网/回环 SSRF 防护与缓存）
+- **用户同意与登录态**：`GET /oauth/authorize` 复用平台现有网页登录态；未登录时跳回平台登录页并在登录后回跳；已登录展示中文同意页，点击「允许 / 拒绝」通过同源 `POST /oauth/authorize`（受 `writeGuard` CSRF 保护）完成授权
+- **令牌签发与撤销**：`POST /oauth/token`（`authorization_code` 换取短寿命 access token + 可轮换 refresh token；检测授权码重放与 refresh token 重用并吊销令牌家族）、`POST /oauth/revoke`（RFC 7009）
+- **公网反代**：`origin` / `issuer` / `resource` 自动根据请求 `x-forwarded-proto` 与 `x-forwarded-host`（或 `Host`，也可由 `PI_BOT_PUBLIC_ORIGIN` 显式覆盖）计算，保证发现文档、授权参数与令牌 `resource` 一致；使用反代域名时需将其加入 `PI_BOT_ALLOWED_HOSTS`
 
-- `GET /api/external-mcp/tokens`：列出有效令牌（不含明文/哈希）
-- `POST /api/external-mcp/tokens`：新建令牌（body 可带 `label`），响应里的 `token` 只返回这一次
-- `POST /api/external-mcp/tokens/:id/revoke`（或 `DELETE /api/external-mcp/tokens/:id`）：撤销
+管理 API（挂在 `/api/*`，受全局登录态 `authGuard` 保护）：
+
+- `GET /api/external-mcp/clients`：列出已授权的外部 OAuth 客户端（名称、类型、授权时间）
+- `POST /api/external-mcp/clients/revoke`（或 `POST /api/external-mcp/clients/:clientId/revoke`、`DELETE /api/external-mcp/clients/:clientId`）：撤销指定客户端授权并立即作废其所有令牌
+
+在 **设置 → MCP 服务 → 外部接入（MCP）** 中可查看接入地址、已授权客户端列表并随时撤销。
 
 ## 2. 接入地址与客户端配置
 
-接入地址：`http://<host>:<port>/mcp`（平台端口，默认 3210），所有请求带
-`Authorization: Bearer <token>`，`Content-Type: application/json`。
+接入地址：`https://<host>/mcp`（或本地开发 `http://localhost:3210/mcp`）。客户端无需手动填写令牌，连接时自动完成 OAuth 发现与浏览器授权。
 
-Claude Code（项目 `.mcp.json` 或用户配置）：
+Claude Code：
 
-```json
-{
-  "mcpServers": {
-    "pi-bot": {
-      "type": "http",
-      "url": "http://<host>:<port>/mcp",
-      "headers": { "Authorization": "Bearer ${PI_BOT_MCP_TOKEN}" }
-    }
-  }
-}
+```bash
+claude mcp add --transport http pi-bot https://<host>/mcp
 ```
 
 Codex（`~/.codex/config.toml`）：
 
 ```toml
 [mcp_servers.pi-bot]
-url = "http://<host>:<port>/mcp"
-bearer_token_env_var = "PI_BOT_MCP_TOKEN"
+url = "https://<host>/mcp"
 ```
-
-把令牌放进 `PI_BOT_MCP_TOKEN` 环境变量后再启动客户端，避免明文写进配置文件。
 
 ## 3. 协议
 

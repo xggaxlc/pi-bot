@@ -144,3 +144,27 @@ export async function logoutSession(fetchImpl: typeof fetch = fetch): Promise<vo
   }
   markAuthRequired();
 }
+
+export function resolveSafeOAuthReturnPath(search: string): string | null {
+  const raw = new URLSearchParams(search).get('next');
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/oauth/authorize') || trimmed.startsWith('//') || trimmed.includes('\\')) {
+    return null;
+  }
+  try {
+    const url = new URL(trimmed, 'http://localhost');
+    if (url.origin !== 'http://localhost' || url.pathname !== '/oauth/authorize') return null;
+    return `${url.pathname}${url.search}`;
+  } catch {
+    return null;
+  }
+}
+
+export function redirectPendingOAuthReturn(): boolean {
+  if (typeof window === 'undefined') return false;
+  const nextPath = resolveSafeOAuthReturnPath(window.location.search);
+  if (!nextPath) return false;
+  window.location.replace(nextPath);
+  return true;
+}

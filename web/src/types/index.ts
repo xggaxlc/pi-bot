@@ -202,7 +202,7 @@ export type {
 } from '../../../src/contracts/index.js';
 export { WORK_HISTORY_PAGE_SIZE, resolveThinkingValue } from '../../../src/contracts/index.js';
 
-export type { ExternalMcpTokenView, ExternalMcpTokenCreateResult } from '../../../src/contracts/external-mcp.js';
+export type { ExternalMcpOAuthClientType, ExternalMcpOAuthClientView } from '../../../src/contracts/external-mcp.js';
 
 export type {
   DesktopDependencyItem,

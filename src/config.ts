@@ -75,8 +75,8 @@ export const PATHS = {
   bgJobs: path.join(DATA_DIR, 'bg-jobs'),
   /** 浏览器扩展资产 token（只存哈希，明文只在签发时返回一次）。 */
   browserExtTokens: path.join(DATA_DIR, 'browser-ext-tokens.json'),
-  /** 外部 MCP 接入长期令牌（只存 sha256 哈希，明文只在创建时返回一次）。 */
-  externalMcpTokens: path.join(DATA_DIR, 'external-mcp-tokens.json'),
+  /** 外部 MCP 接入 OAuth 2.1 客户端、授权记录与令牌持久化文件。 */
+  externalMcpOAuth: path.join(DATA_DIR, 'external-mcp-oauth.json'),
 } as const;
 
 export const DEFAULTS = {

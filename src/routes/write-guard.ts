@@ -38,6 +38,12 @@ const STREAM_UPLOAD_ROUTES: Array<{ method: string; path: RegExp }> = [
   { method: 'POST', path: /^\/api\/bots\/[^/]+\/uploads\/stage$/ },
 ];
 
+/** OAuth 2.1 协议端点（RFC 6749 / RFC 7009）强制使用 application/x-www-form-urlencoded。 */
+const FORM_URLENCODED_ROUTES: Array<{ method: string; path: RegExp }> = [
+  { method: 'POST', path: /^\/oauth\/token$/ },
+  { method: 'POST', path: /^\/oauth\/revoke$/ },
+];
+
 export interface WriteGuardOptions {
   /** 额外允许的来源（完整 origin，如 `https://bot-host.example.ts.net`），默认空。 */
   allowedOrigins?: readonly string[];
@@ -135,7 +141,10 @@ export function writeGuard(options: WriteGuardOptions = {}): MiddlewareHandler {
       const streamOk =
         type === 'application/octet-stream' &&
         STREAM_UPLOAD_ROUTES.some((r) => r.method === method && r.path.test(c.req.path));
-      if (type !== 'application/json' && !multipartOk && !streamOk) {
+      const formOk =
+        type === 'application/x-www-form-urlencoded' &&
+        FORM_URLENCODED_ROUTES.some((r) => r.method === method && r.path.test(c.req.path));
+      if (type !== 'application/json' && !multipartOk && !streamOk && !formOk) {
         return c.json({ error: '写接口只接受 Content-Type: application/json', code: 'unsupported_media_type' }, 415);
       }
     }

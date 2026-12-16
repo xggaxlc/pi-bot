@@ -7,6 +7,7 @@
  */
 export const EXTERNAL_MCP_SOURCE_ID = 'external:mcp';
 export const EXTERNAL_MCP_SOURCE_NAME = '外部接入';
+export const EXTERNAL_MCP_OAUTH_SCOPE = 'mcp:tools';
 
 export function isExternalMcpSourceId(value: unknown): value is string {
   return value === EXTERNAL_MCP_SOURCE_ID;
@@ -17,14 +18,14 @@ export function externalSourceDisplayName(id: string): string {
   return isExternalMcpSourceId(id) ? EXTERNAL_MCP_SOURCE_NAME : id;
 }
 
-/** `GET /api/external-mcp/tokens` 返回的令牌元数据（永远不含哈希或明文）。 */
-export interface ExternalMcpTokenView {
-  id: string;
-  label: string;
-  createdAt: number;
-}
+export type ExternalMcpOAuthClientType = 'dcr' | 'cimd';
 
-/** `POST /api/external-mcp/tokens` 的响应：明文 `token` 只在这里出现一次。 */
-export interface ExternalMcpTokenCreateResult extends ExternalMcpTokenView {
-  token: string;
+/** `GET /api/external-mcp/clients` 返回的已授权 OAuth 客户端视图。 */
+export interface ExternalMcpOAuthClientView {
+  clientId: string;
+  clientName: string;
+  clientType: ExternalMcpOAuthClientType;
+  scope: string;
+  authorizedAt: number;
+  lastUsedAt?: number;
 }

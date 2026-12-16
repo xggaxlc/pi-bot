@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, KeyRound, ShieldCheck } from 'lucide-react';
 import { PiBotLogo } from '../../components/PiBotLogo';
-import { loginWithPassword } from '../../lib/auth';
+import { loginWithPassword, redirectPendingOAuthReturn } from '../../lib/auth';
 import { useI18n } from '../../lib/i18n';
 import { cn } from '../../lib/utils';
 
@@ -34,6 +34,7 @@ export const PasswordLoginScreen: React.FC<PasswordLoginScreenProps> = ({ onAuth
         return;
       }
       setPassword('');
+      if (redirectPendingOAuthReturn()) return;
       await onAuthenticated();
     } finally {
       setSubmitting(false);
