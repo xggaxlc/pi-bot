@@ -52,11 +52,16 @@ url = "https://<host>/mcp"
 
 ## 4. 工具
 
-只暴露 6 个工具：`list_bots`、`send_message`、`assign_task`、`get_task`、`wait_task`、`cancel_task`，其它平台工具（memory、routine、remote_bash、文件、spawn_subagent、send_file、report_to_user 等）都不开放。
+只暴露 8 个工具：`list_bots`、`get_bot`、`send_message`、`assign_task`、`get_task`、`wait_task`、`cancel_task`、`message_task`，其它平台工具（memory、routine、remote_bash、文件、spawn_subagent、send_file、report_to_user 等）都不开放。
 
 ### `list_bots`
 
 入参 `{}`。返回 Bot 列表（`id`、`name`、`title`）。
+
+### `get_bot`
+
+入参 `{ "botId": "<bot id>" }`。返回单个 Bot 的公开详细资料：id、名称、定位、所在分组、模型、思考等级、
+当前在跑 / 排队任务数（不返回 prompt、凭据、路径）。找不到返回错误。
 
 ### `send_message`
 
@@ -86,6 +91,13 @@ url = "https://<host>/mcp"
 
 入参 `{ "taskId": "<id>", "reason"?: "..." }`。取消外部来源的任务并做权限校验（仅外部接入来源可取消），
 `reason` 缺省为「外部接入取消」。
+
+### `message_task`
+
+入参 `{ "taskId": "<id>", "text": "...", "mode"?: "interrupt" | "steer" | "followUp" }`。
+给外部来源的任务追加说明 / 改需求，语义与内部同名工具一致：`mode` 默认 `interrupt`（未开跑时撤回派单，
+在跑时打断当前轮立即处理），可选 `steer`（下一个工具边界改计划）/ `followUp`（等这一轮结束再说）。
+仅限外部来源任务，查不到返回「没有任务 <id>」。
 
 两种等待形状：
 

@@ -1,10 +1,11 @@
 /**
  * 外部 MCP 接入（/mcp + OAuth 2.1）验收测试。
  *
- * 覆盖：OAuth 2.1 DCR→授权→换 token；/mcp 鉴权、initialize、server/discover、tools/list 恰好 6 个工具、
- * 未知方法 -32601、batch/notifications；send_message 进目标主对话并带外部来源提示模板；assign_task 走现有工单体系
+ * 覆盖：OAuth 2.1 DCR→授权→换 token；/mcp 鉴权、initialize、server/discover、tools/list 恰好 8 个工具、
+ * 未知方法 -32601、batch/notifications；get_bot 详细资料；send_message 进目标主对话并带外部来源提示模板；assign_task 走现有工单体系
  * （来源外部、无派单方卡/回执、提示词 from=外部接入、取消权限）；两种等待形状（传统模式立即返回 taskId + wait_task 轮询，
- * 单次最多 30 秒，get_task 查摘要，cancel_task 取消；Tasks 扩展）；并发满/未知 Bot/空参数；等待窗口注入不真等 30 秒。
+ * 单次最多 30 秒，get_task 查摘要，cancel_task 取消，message_task 追加说明/改需求；Tasks 扩展）；并发满/未知 Bot/空参数；
+ * 等待窗口注入不真等 30 秒。
  */
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -69,20 +70,52 @@ function tasksMeta(declared = true): Record<string, unknown> {
 
 function stubPlatform() {
   const bots = [
-    { id: 'dev', name: '开发', title: '研发工程师' },
-    { id: 'qa', name: '测试', title: '质量保障' },
+    {
+      id: 'dev',
+      name: '开发',
+      title: '研发工程师',
+      group: 'g-platform',
+      model: { provider: 'nope', modelId: 'dev-model' },
+      thinkingLevel: 'high',
+    },
+    {
+      id: 'qa',
+      name: '测试',
+      title: '质量保障',
+      group: null,
+      model: { provider: 'nope', modelId: 'qa-model' },
+      thinkingLevel: 'medium',
+    },
   ];
+  const groups = [{ id: 'g-platform', name: '平台维护' }];
   const tasks = new Map<string, any>();
   const sent: any[] = [];
+  const messages: any[] = [];
   const cancelled: any[] = [];
   const listeners = new Set<(event: { type: string; data: unknown }) => void>();
   let seq = 0;
   const platform = {
     store: {
       listBots: () => bots as any,
+      getBot: (id: string) => bots.find((bot) => bot.id === id) as any,
+      listGroups: () => groups,
     },
     db: {
       getTask: (id: string) => tasks.get(id) as any,
+      listTasks: (filter: { botId?: string; status?: string | string[]; limit?: number }) => {
+        const wanted = filter.status === undefined
+          ? undefined
+          : Array.isArray(filter.status)
+            ? filter.status
+            : [filter.status];
+        return [...tasks.values()]
+          .filter(
+            (task) =>
+              (!filter.botId || task.toBotId === filter.botId || task.fromBotId === filter.botId) &&
+              (!wanted || wanted.includes(task.status)),
+          )
+          .slice(0, filter.limit ?? 200);
+      },
     },
     events: {
       subscribe: (listener: (event: { type: string; data: unknown }) => void) => {
@@ -121,6 +154,13 @@ function stubPlatform() {
       tasks.set(task.id, task);
       return { ok: true, message: `任务 #${task.id} 已派给 ${input.toBotId}`, task };
     },
+    messageTask: async (input: { taskId: string; text: string; mode?: string; fromBotId: string }) => {
+      messages.push(input);
+      const task = tasks.get(input.taskId);
+      if (!task) return { ok: false, message: `没有任务 ${input.taskId}` };
+      if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
+      return { ok: true, message: `任务 #${input.taskId} 已追加说明（mode=${input.mode}）` };
+    },
     cancelTask: async (input: { taskId: string; reason: string; fromBotId: string }) => {
       cancelled.push(input);
       const task = tasks.get(input.taskId);
@@ -138,7 +178,7 @@ function stubPlatform() {
     setTask(task);
     for (const listener of listeners) listener({ type: 'task', data: task });
   };
-  return { platform: platform as any, tasks, sent, cancelled, setTask, emitTask, seq: () => seq };
+  return { platform: platform as any, tasks, sent, messages, cancelled, setTask, emitTask, seq: () => seq };
 }
 
 async function rpc(
@@ -209,7 +249,7 @@ test('服务层：list_bots / send_message 参数与未知 Bot、assign_task 传
   const tools = await rpc(service, 'tools/list');
   assert.deepEqual(
     tools.result.tools.map((tool: any) => tool.name),
-    ['list_bots', 'send_message', 'assign_task', 'get_task', 'wait_task', 'cancel_task'],
+    ['list_bots', 'get_bot', 'send_message', 'assign_task', 'get_task', 'wait_task', 'cancel_task', 'message_task'],
   );
   const assignSchema = tools.result.tools.find((tool: any) => tool.name === 'assign_task').inputSchema;
   assert.equal('taskId' in assignSchema.properties, false, 'assign_task 不再接受 taskId');
@@ -349,6 +389,126 @@ test('服务层：list_bots / send_message 参数与未知 Bot、assign_task 传
   }
 });
 
+test('服务层：get_bot 详细资料与 message_task 追加/改需求/模式/外部来源限制', async () => {
+  const stub = stubPlatform();
+  const service = new ExternalMcpService(stub.platform, { assignWaitMs: 20 });
+  const baseTask = {
+    title: '占位',
+    spec: '',
+    priority: 'normal',
+    fromConversationId: '',
+    conversationId: null,
+    runtimeTaskId: null,
+    depth: 1,
+    progress: '',
+    result: '',
+    error: '',
+    createdAt: 1,
+    updatedAt: 1,
+    completedAt: null,
+  };
+
+  const missingBotId = await rpc(service, 'tools/call', { name: 'get_bot', arguments: {} });
+  assert.equal(missingBotId.result.isError, true);
+  assert.match(missingBotId.result.content[0].text, /botId/);
+  const unknownBot = await rpc(service, 'tools/call', { name: 'get_bot', arguments: { botId: 'ghost' } });
+  assert.equal(unknownBot.result.isError, true);
+  assert.match(unknownBot.result.content[0].text, /没有 Bot ghost/);
+
+  stub.setTask({ ...baseTask, id: 't_run', toBotId: 'dev', fromBotId: 'other', status: 'running' });
+  stub.setTask({ ...baseTask, id: 't_queue', toBotId: 'dev', fromBotId: 'other', status: 'queued' });
+  stub.setTask({ ...baseTask, id: 't_other', toBotId: 'qa', fromBotId: 'other', status: 'running' });
+  stub.setTask({ ...baseTask, id: 't_done', toBotId: 'dev', fromBotId: 'other', status: 'completed' });
+
+  const dev = await rpc(service, 'tools/call', { name: 'get_bot', arguments: { botId: 'dev' } });
+  assert.equal(dev.result.isError, false);
+  assert.match(dev.result.content[0].text, /dev（开发 · 研发工程师）/);
+  assert.match(dev.result.content[0].text, /分组: 平台维护/);
+  assert.match(dev.result.content[0].text, /模型: nope\/dev-model/);
+  assert.match(dev.result.content[0].text, /思考等级: high/);
+  assert.match(dev.result.content[0].text, /在跑任务: 1/);
+  assert.match(dev.result.content[0].text, /排队任务: 1/);
+  assert.deepEqual(dev.result.structuredContent.bot, {
+    id: 'dev',
+    name: '开发',
+    title: '研发工程师',
+    group: '平台维护',
+    model: { provider: 'nope', modelId: 'dev-model' },
+    thinkingLevel: 'high',
+    runningTasks: 1,
+    queuedTasks: 1,
+  });
+
+  const qa = await rpc(service, 'tools/call', { name: 'get_bot', arguments: { botId: 'qa' } });
+  assert.equal(qa.result.isError, false);
+  assert.match(qa.result.content[0].text, /分组: 未分组/);
+  assert.match(qa.result.content[0].text, /模型: nope\/qa-model/);
+  assert.match(qa.result.content[0].text, /在跑任务: 1/);
+  assert.match(qa.result.content[0].text, /排队任务: 0/);
+
+  stub.setTask({ ...baseTask, id: 't_ext', toBotId: 'dev', fromBotId: EXTERNAL_MCP_SOURCE_ID, status: 'running' });
+  const added = await rpc(service, 'tools/call', {
+    name: 'message_task',
+    arguments: { taskId: 't_ext', text: '  改一下需求  ' },
+  });
+  assert.equal(added.result.isError, false);
+  assert.match(added.result.content[0].text, /任务 #t_ext 已追加说明（mode=interrupt）/);
+  assert.deepEqual(stub.messages.at(-1), {
+    taskId: 't_ext',
+    text: '改一下需求',
+    mode: 'interrupt',
+    fromBotId: EXTERNAL_MCP_SOURCE_ID,
+  });
+  assert.equal('fromConversationId' in stub.messages.at(-1), false);
+
+  const steered = await rpc(service, 'tools/call', {
+    name: 'message_task',
+    arguments: { taskId: 't_ext', text: '换方案', mode: 'steer' },
+  });
+  assert.equal(steered.result.isError, false);
+  assert.equal(stub.messages.at(-1).mode, 'steer');
+  const followed = await rpc(service, 'tools/call', {
+    name: 'message_task',
+    arguments: { taskId: 't_ext', text: '等这轮结束', mode: 'followUp' },
+  });
+  assert.equal(followed.result.isError, false);
+  assert.equal(stub.messages.at(-1).mode, 'followUp');
+  const invalidMode = await rpc(service, 'tools/call', {
+    name: 'message_task',
+    arguments: { taskId: 't_ext', text: '非法模式回落', mode: 'nope' },
+  });
+  assert.equal(invalidMode.result.isError, false);
+  assert.equal(stub.messages.at(-1).mode, 'interrupt');
+
+  const emptyText = await rpc(service, 'tools/call', {
+    name: 'message_task',
+    arguments: { taskId: 't_ext', text: '   ' },
+  });
+  assert.equal(emptyText.result.isError, true);
+  assert.match(emptyText.result.content[0].text, /不能为空/);
+
+  const before = stub.messages.length;
+  const unknownTask = await rpc(service, 'tools/call', {
+    name: 'message_task',
+    arguments: { taskId: 't_missing', text: 'x' },
+  });
+  assert.equal(unknownTask.result.isError, true);
+  assert.match(unknownTask.result.content[0].text, /没有任务 t_missing/);
+  const internalTask = await rpc(service, 'tools/call', {
+    name: 'message_task',
+    arguments: { taskId: 't_run', text: 'x' },
+  });
+  assert.equal(internalTask.result.isError, true);
+  assert.match(internalTask.result.content[0].text, /没有任务 t_run/);
+  const missingTaskId = await rpc(service, 'tools/call', {
+    name: 'message_task',
+    arguments: { text: 'x' },
+  });
+  assert.equal(missingTaskId.result.isError, true);
+  assert.match(missingTaskId.result.content[0].text, /taskId/);
+  assert.equal(stub.messages.length, before, '非外部来源/未知任务不得调用 platform.messageTask');
+});
+
 test('服务层：Tasks 扩展形状（声明才返回 task）与 tasks/get / update / cancel / 错误码', async () => {
   const stub = stubPlatform();
   const service = new ExternalMcpService(stub.platform, {
@@ -439,7 +599,7 @@ test('服务层：Tasks 扩展形状（声明才返回 task）与 tasks/get / up
   assert.equal(methodError.error.code, -32601);
 });
 
-test('POST /mcp + OAuth 管理 API：鉴权、发现/初始化、tools/list 恰好 6 个、send_message 进主对话与提示模板、撤销 401', async () => {
+test('POST /mcp + OAuth 管理 API：鉴权、发现/初始化、tools/list 恰好 8 个、send_message 进主对话与提示模板、撤销 401', async () => {
   const target = platform.store.createBot({ name: '外部目标', title: '测试目标', model: { provider: 'nope', modelId: 'nope' } });
   const legacyRes = await app.request('http://localhost/api/external-mcp/tokens');
   assert.equal(legacyRes.status, 404, '令牌版管理路由已删除');
@@ -503,7 +663,7 @@ test('POST /mcp + OAuth 管理 API：鉴权、发现/初始化、tools/list 恰�
   const tools = (await toolsRes.json()) as any;
   assert.deepEqual(
     tools.result.tools.map((tool: any) => tool.name).sort(),
-    ['assign_task', 'cancel_task', 'get_task', 'list_bots', 'send_message', 'wait_task'],
+    ['assign_task', 'cancel_task', 'get_bot', 'get_task', 'list_bots', 'message_task', 'send_message', 'wait_task'],
   );
 
   const unknownRes = await postMcp(
@@ -537,6 +697,17 @@ test('POST /mcp + OAuth 管理 API：鉴权、发现/初始化、tools/list 恰�
   );
   const listBots = (await listBotsRes.json()) as any;
   assert.match(listBots.result.content[0].text, new RegExp(`${target.id}（外部目标 · 测试目标）`));
+
+  const getBotRes = await postMcp(
+    { jsonrpc: '2.0', id: 60, method: 'tools/call', params: { name: 'get_bot', arguments: { botId: target.id } } },
+    `Bearer ${token}`,
+  );
+  const botInfo = (await getBotRes.json()) as any;
+  assert.equal(botInfo.result.isError, false);
+  assert.match(botInfo.result.content[0].text, new RegExp(`${target.id}（外部目标 · 测试目标）`));
+  assert.match(botInfo.result.content[0].text, /分组: 未分组/);
+  assert.match(botInfo.result.content[0].text, /在跑任务: 0/);
+  assert.equal(botInfo.result.structuredContent.bot.id, target.id);
 
   const sendRes = await postMcp(
     {
