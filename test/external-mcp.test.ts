@@ -3,8 +3,8 @@
  *
  * 覆盖：OAuth 2.1 DCR→授权→换 token；/mcp 鉴权、initialize、server/discover、tools/list 恰好 3 个工具、
  * 未知方法 -32601、batch/notifications；send_message 进目标主对话并带外部来源提示模板；assign_task 走现有工单体系
- * （来源外部、无派单方卡/回执、提示词 from=外部接入、取消权限）；两种等待形状（传统同步窗口 + Tasks 扩展）；
- * 并发满/未知 Bot/空参数；等待窗口注入不真等 120 秒。
+ * （来源外部、无派单方卡/回执、提示词 from=外部接入、取消权限）；两种等待形状（传统模式立即返回 taskId + wait 轮询，单次最多 30 秒；Tasks 扩展）；
+ * 并发满/未知 Bot/空参数；等待窗口注入不真等 30 秒。
  */
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -29,6 +29,7 @@ const { sha256Hex } = await import('../src/runtime/external-mcp-oauth.js');
 const {
   ExternalMcpService,
   EXTERNAL_MCP_TASKS_EXTENSION,
+  DEFAULT_EXTERNAL_ASSIGN_WAIT_MS,
 } = await import('../src/runtime/external-mcp.js');
 const { EXTERNAL_MCP_SOURCE_ID } = await import('../src/contracts/external-mcp.js');
 const { app, platform } = await import('../src/server.js');
@@ -200,7 +201,8 @@ async function issueOAuthToken(clientName: string): Promise<{ clientId: string; 
   return { clientId: client.client_id, accessToken: tokens.access_token };
 }
 
-test('服务层：list_bots / send_message 参数与未知 Bot、assign_task 传统等待/续等/失败/超时/取消/并发与未知任务', async () => {
+test('服务层：list_bots / send_message 参数与未知 Bot、assign_task 传统立即返回/续等/失败/超时/取消/并发与未知任务', async () => {
+  assert.equal(DEFAULT_EXTERNAL_ASSIGN_WAIT_MS, 30_000);
   const stub = stubPlatform();
   const service = new ExternalMcpService(stub.platform, { assignWaitMs: 20, now: () => 1_700_000_000_000 });
 
@@ -227,22 +229,37 @@ test('服务层：list_bots / send_message 参数与未知 Bot、assign_task 传
   const empty = await rpc(service, 'tools/call', { name: 'assign_task', arguments: { to: 'dev', title: '', spec: '' } });
   assert.equal(empty.result.isError, true);
 
-  // 传统模式（无 tasks 能力）：先创建，同步窗口内没完成 → 返回 taskId + 状态 + 续等提示（不是 task 形状）
+  // 传统模式（无 tasks 能力）：创建立即返回 taskId 回执（不等待结果，不是 task 形状）
   const created = await rpc(service, 'tools/call', {
     name: 'assign_task',
     arguments: { to: 'dev', title: '做件事', spec: '细节' },
   });
   assert.equal(created.result.isError, false);
   assert.equal(created.result.resultType, undefined, '未声明 tasks 能力不得收到 task 形状');
-  assert.match(created.result.content[0].text, /任务 #t1 尚未完成（状态: queued/);
-  assert.match(created.result.content[0].text, /action: "wait"/);
+  assert.match(created.result.content[0].text, /任务 #t1 已创建（状态: queued）/);
+  assert.match(created.result.content[0].text, /目标 Bot: dev/);
+  assert.match(created.result.content[0].text, /标题: 做件事/);
+  assert.match(created.result.content[0].text, /请调用 assign_task\(\{ taskId: "t1", action: "wait" \}\)/);
+  assert.match(created.result.content[0].text, /单次最多等 30 秒/);
   assert.equal(created.result.structuredContent.taskId, 't1');
+  assert.equal(created.result.structuredContent.status, 'queued');
 
   const status = await rpc(service, 'tools/call', {
     name: 'assign_task',
     arguments: { taskId: 't1', action: 'status' },
   });
   assert.match(status.result.content[0].text, /状态: queued/);
+
+  // wait 超时：返回 taskId + 状态 + 再次 wait 提示
+  const pendingWait = await rpc(service, 'tools/call', {
+    name: 'assign_task',
+    arguments: { taskId: 't1', action: 'wait' },
+  });
+  assert.equal(pendingWait.result.isError, false);
+  assert.match(pendingWait.result.content[0].text, /任务 #t1 尚未完成（状态: queued/);
+  assert.match(pendingWait.result.content[0].text, /请调用 assign_task\(\{ taskId: "t1", action: "wait" \}\) 继续等待/);
+  assert.equal(pendingWait.result.structuredContent.taskId, 't1');
+  assert.equal(pendingWait.result.structuredContent.status, 'queued');
 
   // 事件驱完成：wait 立刻拿到 completed result
   const pending = stub.tasks.get('t1')!;
@@ -272,6 +289,18 @@ test('服务层：list_bots / send_message 参数与未知 Bot、assign_task 传
   assert.match(cancelled.result.content[0].text, /已取消|已结束/);
   assert.equal(stub.cancelled.length, 1);
   assert.equal(stub.cancelled[0].fromBotId, EXTERNAL_MCP_SOURCE_ID);
+
+  // 活动任务 action: "cancel" 正常取消
+  stub.emitTask({ ...pending, id: 't5', status: 'running', updatedAt: Date.now() });
+  const cancelledActive = await rpc(service, 'tools/call', {
+    name: 'assign_task',
+    arguments: { taskId: 't5', action: 'cancel' },
+  });
+  assert.equal(cancelledActive.result.isError, false);
+  assert.match(cancelledActive.result.content[0].text, /已中止/);
+  assert.equal(stub.tasks.get('t5').status, 'cancelled');
+  assert.equal(stub.cancelled.length, 2);
+  assert.equal(stub.cancelled[1].fromBotId, EXTERNAL_MCP_SOURCE_ID);
 
   const missing = await rpc(service, 'tools/call', { name: 'assign_task', arguments: { taskId: 't999', action: 'status' } });
   assert.equal(missing.result.isError, true);
@@ -660,14 +689,26 @@ test('POST /mcp assign_task：Tasks 扩展创建→tasks/get→tasks/cancel 与�
     return (await res.json()) as any;
   };
 
-  // 未声明 tasks：traditional 形状（同步等待窗口默认 5000ms，但 no-model 任务很快失败）
+  // 未声明 tasks：traditional 形状（创建立即返回 taskId 回执；no-model 任务很快失败，用 wait 轮询结果）
   const plain = await rpcCall('tools/call', {
     name: 'assign_task',
     arguments: { to: target.id, title: '传统任务', spec: '说明' },
   });
   assert.notEqual(plain.result.resultType, 'task');
+  assert.equal(plain.result.isError, false);
   assert.ok(Array.isArray(plain.result.content));
-  assert.equal(plain.result.isError, true);
+  assert.match(plain.result.content[0].text, /已创建（状态: /);
+  const plainTaskId = plain.result.structuredContent?.taskId as string;
+  assert.ok(plainTaskId, '传统模式创建回执应带 taskId');
+  const plainSettled = await waitFor(async () => {
+    const waited = await rpcCall('tools/call', {
+      name: 'assign_task',
+      arguments: { taskId: plainTaskId, action: 'wait' },
+    }, 2);
+    if (waited.result.isError) return waited;
+    return undefined;
+  }, 'traditional wait settle');
+  assert.equal(plainSettled.result.isError, true);
 
   // 声明 tasks：立刻返回 CreateTaskResult
   const created = await rpcCall('tools/call', {

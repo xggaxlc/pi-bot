@@ -74,9 +74,10 @@ url = "https://<host>/mcp"
 
 两种等待形状：
 
-- **传统模式**（客户端未声明 tasks 能力）：`tools/call assign_task` 同步等待最多 120 秒；
-  完成直接返回结果，未完成返回 `taskId` + 状态 + 继续等待的提示（`taskId` + `action: "wait"`）。
-  完成返回 `task.result` 文本；失败/超时返回错误文本；取消返回已取消。
+- **传统模式**（客户端未声明 tasks 能力）：`tools/call assign_task` 创建立即返回回执（`taskId`、状态、
+  目标 Bot、标题与下一步提示），不再同步等待。之后用 `assign_task({ taskId, action: "wait" })` 轮询等待，
+  单次最多 30 秒：完成返回 `task.result` 文本；未完成返回 `taskId` + 状态 + 再次 `wait` 的提示；
+  失败/超时返回错误文本；取消返回已取消。也可用 `action: "status"` 查看状态、`action: "cancel"` 取消。
 - **MCP Tasks 扩展**（请求 `_meta["io.modelcontextprotocol/clientCapabilities"].extensions["io.modelcontextprotocol/tasks"]`）：
   `tools/call assign_task` 立即返回 `CreateTaskResult`：`resultType: "task"`、`taskId`、`status: "working"`、
   `createdAt` / `lastUpdatedAt`（ISO 8601）、`ttlMs`、`pollIntervalMs`。之后用 `tasks/get` 轮询：

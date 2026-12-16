@@ -14,7 +14,7 @@ import {
 export const EXTERNAL_MCP_TASKS_EXTENSION = 'io.modelcontextprotocol/tasks';
 export const EXTERNAL_MCP_SERVER_NAME = 'pi-bot';
 export const EXTERNAL_MCP_SERVER_VERSION = '1.0.0';
-export const DEFAULT_EXTERNAL_ASSIGN_WAIT_MS = 120 * 1000;
+export const DEFAULT_EXTERNAL_ASSIGN_WAIT_MS = 30 * 1000;
 export const DEFAULT_EXTERNAL_TASK_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_EXTERNAL_TASK_POLL_INTERVAL_MS = 1000;
 export const SUPPORTED_PROTOCOL_VERSIONS = [
@@ -43,7 +43,7 @@ export interface ExternalMcpPlatform {
 }
 
 export interface ExternalMcpOptions {
-  /** 传统 tools/call assign_task 单次同步等待窗口（毫秒）。测试可注入小值。 */
+  /** 传统 tools/call assign_task 的 wait 单次等待窗口（毫秒）。测试可注入小值。 */
   assignWaitMs?: number;
   /** MCP Tasks 扩展里回报的 ttlMs / pollIntervalMs。 */
   taskTtlMs?: number;
@@ -143,7 +143,8 @@ export function buildExternalMcpToolDefinitions(): Array<Record<string, unknown>
     },
     {
       name: 'assign_task',
-      description: '给指定 Bot 派任务并等待结果；用 taskId + action 续等、查状态或取消。',
+      description:
+        '给指定 Bot 派任务并立即返回 taskId；用 taskId + action: "wait" 等待结果（每次最多 30 秒）、action: "status" 查状态、action: "cancel" 取消。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -155,11 +156,11 @@ export function buildExternalMcpToolDefinitions(): Array<Record<string, unknown>
             enum: ['low', 'normal', 'high'],
             description: 'low / normal / high，默认 normal。',
           },
-          taskId: { type: 'string', description: '已派任务 id；用于续等、查状态或取消。' },
+          taskId: { type: 'string', description: '已派任务 id；用于等待结果、查状态或取消。' },
           action: {
             type: 'string',
             enum: ['wait', 'status', 'cancel'],
-            description: '配合 taskId 使用：wait（默认，继续等）、status（查看状态）、cancel（取消）。',
+            description: '配合 taskId 使用：wait（默认，等待结果，单次最多 30 秒）、status（查看状态）、cancel（取消）。',
           },
         },
       },
@@ -402,8 +403,7 @@ export class ExternalMcpService {
     if (hasTasksExtension(params)) {
       return this.createTaskResult(task);
     }
-    const settled = await this.waitForTask(task.id, this.opts.assignWaitMs);
-    return this.waitResult(settled ?? task);
+    return this.createdResult(task);
   }
 
   private async handleTaskAction(taskId: string, action: string): Promise<CallToolResult> {
@@ -475,6 +475,14 @@ export class ExternalMcpService {
       return textResult(task.error.trim() || `任务 #${task.id} 已取消`, true);
     }
     return textResult(failureText(task), true);
+  }
+
+  private createdResult(task: BoardTask): CallToolResult {
+    return textResult(
+      `任务 #${task.id} 已创建（状态: ${task.status}），目标 Bot: ${task.toBotId}，标题: ${task.title}。请调用 assign_task({ taskId: "${task.id}", action: "wait" }) 等待结果（单次最多等 30 秒）；未完成可再次调用，或用 action: "status" 查看状态、action: "cancel" 取消。`,
+      false,
+      { taskId: task.id, status: task.status, toBotId: task.toBotId, title: task.title },
+    );
   }
 
   private pendingResult(task: BoardTask): CallToolResult {
