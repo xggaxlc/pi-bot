@@ -642,7 +642,7 @@ export function registerExternalMcp(app: Hono, platform: Platform, options: Exte
     if (Buffer.byteLength(text, 'utf8') > MAX_MCP_BODY_BYTES) {
       return c.json({ error: 'Request body too large' }, 413);
     }
-    const result = await service.handleText(text);
+    const result = await service.handleText(text, origin);
     if (result.body === undefined) {
       return c.body(null, result.status as 202);
     }
