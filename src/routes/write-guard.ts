@@ -5,8 +5,10 @@
 //    一致放行；命中白名单放行；其余（含 `Origin: null`）一律 403。比较前两边都按 URL 规范化：小写、默认端口
 //    （http 80 / https 443）省略、IPv6 带方括号。不认任何 IP / 网段 / localhost 特例。
 // 2. Content-Type：带请求体的写请求只收 `application/json`（允许 charset 等参数），否则 415。
-//    例外：`POST /api/extensions/import` 收 `multipart/form-data`，`POST /api/bots/:id/uploads/stage`
-//    收 `application/octet-stream`（流式暂存上传，见 routes/threads.ts）。发消息接口只收 JSON。
+//    例外：`POST /api/extensions/import` 与 `POST /api/bots/transfer/preview` 收 `multipart/form-data`，
+//    `POST /api/bots/:id/uploads/stage` 收 `application/octet-stream`（流式暂存上传，见 routes/threads.ts），
+//    `POST /oauth/token` 与 `POST /oauth/revoke` 收 `application/x-www-form-urlencoded`（OAuth 2.1 协议要求）。
+//    发消息接口只收 JSON。
 //    没有请求体的写请求（Content-Length: 0、无 Content-Type）不看类型。
 import type { MiddlewareHandler } from 'hono';
 import { createLogger } from '../log.js';
@@ -73,16 +75,31 @@ function normalizeHost(host: string, protocol: string): string | null {
   }
 }
 
-/** 解析 `PI_BOT_ALLOWED_ORIGINS`：逗号或空白分隔的完整 origin；非法项告警后跳过。 */
-export function parseAllowedOrigins(raw: string | undefined): string[] {
-  if (!raw) return [];
+/**
+ * 解析 `PI_BOT_ALLOWED_ORIGINS`（逗号或空白分隔）并自动并入 `PI_BOT_PUBLIC_ORIGIN`（合法 http(s) origin）。
+ * 仅配 `PI_BOT_PUBLIC_ORIGIN` 且反代改写内网 `Host` 时，同意页等浏览器写请求仍可同源通过 `writeGuard`。
+ */
+export function parseAllowedOrigins(raw: string | undefined, publicOrigin?: string): string[] {
   const out: string[] = [];
-  for (const item of raw.split(/[\s,]+/)) {
-    if (!item) continue;
-    const normalized = normalizeOrigin(item);
-    if (normalized) out.push(normalized);
-    else log.warn(`PI_BOT_ALLOWED_ORIGINS 忽略非法项：${item}`);
+  const seen = new Set<string>();
+  const append = (value: string, label: string) => {
+    const normalized = normalizeOrigin(value);
+    if (normalized) {
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        out.push(normalized);
+      }
+    } else {
+      log.warn(`${label} 忽略非法项：${value}`);
+    }
+  };
+  if (raw) {
+    for (const item of raw.split(/[\s,]+/)) {
+      if (item) append(item, 'PI_BOT_ALLOWED_ORIGINS');
+    }
   }
+  const pub = publicOrigin?.trim();
+  if (pub) append(pub, 'PI_BOT_PUBLIC_ORIGIN');
   return out;
 }
 

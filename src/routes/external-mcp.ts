@@ -6,6 +6,7 @@ import { createLogger } from '../log.js';
 import {
   AUTH_RENEW_AFTER_SEC,
   authenticateHeaders,
+  createLoginRateLimiter,
   resolveConfiguredPassword,
   resolveInstanceSecret,
   type AuthOptions,
@@ -21,12 +22,16 @@ import {
 import { renderOAuthConsentPage, renderOAuthErrorPage } from '../runtime/external-mcp-oauth-ui.js';
 import { ExternalMcpService, type ExternalMcpOptions } from '../runtime/external-mcp.js';
 import type { Platform } from '../runtime/platform.js';
-import { isSecureRequest } from './auth.js';
+import { clientIpKey, isTrustedProxy } from './auth.js';
 import { parseJsonBody } from './http.js';
+import { normalizeOrigin } from './write-guard.js';
 
 const log = createLogger('external-mcp-route');
 const MAX_MCP_BODY_BYTES = 1024 * 1024;
 const MAX_FORM_BODY_BYTES = 64 * 1024;
+const MAX_DCR_BODY_BYTES = 16 * 1024;
+export const DCR_RATE_LIMIT_WINDOW_MS = 60_000;
+export const DCR_RATE_LIMIT_MAX_ATTEMPTS = 20;
 
 export interface ExternalMcpRouteOptions extends ExternalMcpOptions {
   oauth?: ExternalMcpOAuthStore;
@@ -34,6 +39,8 @@ export interface ExternalMcpRouteOptions extends ExternalMcpOptions {
   oauthOptions?: ExternalMcpOAuthOptions;
   publicOrigin?: string;
   auth?: AuthOptions;
+  dcrRateLimitWindowMs?: number;
+  dcrRateLimitMaxAttempts?: number;
 }
 
 const revokeClientSchema = obj({ clientId: opt(str()) }, { open: true });
@@ -71,34 +78,44 @@ type AuthorizeValidationResult =
       redirectTo: string;
     };
 
-function normalizePublicOrigin(raw: string | undefined): string | undefined {
-  const trimmed = raw?.trim();
-  if (!trimmed) return undefined;
-  try {
-    const url = new URL(trimmed);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
-    return url.origin;
-  } catch {
-    return undefined;
-  }
+function isValidHostHeader(host: string): boolean {
+  return Boolean(host) && !/[\s/\\@?#]/.test(host);
 }
 
 export function resolveRequestOrigin(c: Context, configuredOrigin?: string): string {
-  const override = normalizePublicOrigin(configuredOrigin ?? process.env.PI_BOT_PUBLIC_ORIGIN);
+  const override = normalizeOrigin(configuredOrigin ?? process.env.PI_BOT_PUBLIC_ORIGIN ?? '');
   if (override) return override;
-  const proto = isSecureRequest(c) ? 'https' : 'http';
-  const forwardedHost = c.req.header('x-forwarded-host')?.split(',')[0]?.trim();
+  const trustedProxy = isTrustedProxy(c);
+  let urlProto = 'http';
   let fallbackHost = 'localhost';
   try {
-    fallbackHost = new URL(c.req.url).host || 'localhost';
+    const reqUrl = new URL(c.req.url);
+    if (reqUrl.protocol === 'https:') urlProto = 'https';
+    fallbackHost = reqUrl.host || 'localhost';
   } catch {
     // ignore
   }
-  const host = forwardedHost || c.req.header('host')?.trim() || fallbackHost;
+  let proto = urlProto;
+  if (trustedProxy) {
+    const forwardedProto = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+    if (forwardedProto === 'https' || forwardedProto === 'http') {
+      proto = forwardedProto;
+    }
+  }
+  const forwardedHost = trustedProxy ? c.req.header('x-forwarded-host')?.split(',')[0]?.trim() : undefined;
+  const headerHost = c.req.header('host')?.trim();
+  const candidateHost =
+    (forwardedHost && isValidHostHeader(forwardedHost) ? forwardedHost : undefined) ||
+    (headerHost && isValidHostHeader(headerHost) ? headerHost : undefined) ||
+    fallbackHost;
   try {
-    return new URL(`${proto}://${host}`).origin;
+    return new URL(`${proto}://${candidateHost}`).origin;
   } catch {
-    return `${proto}://${host}`;
+    try {
+      return new URL(`${proto}://${fallbackHost}`).origin;
+    } catch {
+      return `${proto}://localhost`;
+    }
   }
 }
 
@@ -143,15 +160,29 @@ function mediaType(header: string | undefined): string {
   return (header ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
 }
 
-async function parseFormUrlEncoded(c: Context): Promise<URLSearchParams | null> {
+type FormParseResult =
+  | { ok: true; form: URLSearchParams }
+  | { ok: false; status: 400 | 413; error: string; description: string };
+
+async function parseFormUrlEncoded(c: Context): Promise<FormParseResult> {
   if (mediaType(c.req.header('content-type')) !== 'application/x-www-form-urlencoded') {
-    return null;
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_request',
+      description: 'Content-Type must be application/x-www-form-urlencoded',
+    };
   }
   const text = await c.req.text();
   if (Buffer.byteLength(text, 'utf8') > MAX_FORM_BODY_BYTES) {
-    return null;
+    return {
+      ok: false,
+      status: 413,
+      error: 'invalid_request',
+      description: `Request body exceeds ${MAX_FORM_BODY_BYTES} bytes`,
+    };
   }
-  return new URLSearchParams(text);
+  return { ok: true, form: new URLSearchParams(text) };
 }
 
 async function validateAuthorizeParams(
@@ -236,6 +267,10 @@ export function registerExternalMcp(app: Hono, platform: Platform, options: Exte
       now: options.oauthOptions?.now ?? options.now,
     });
   const service = new ExternalMcpService(platform, options);
+  const dcrRateLimiter = createLoginRateLimiter(
+    options.dcrRateLimitWindowMs ?? DCR_RATE_LIMIT_WINDOW_MS,
+    options.dcrRateLimitMaxAttempts ?? DCR_RATE_LIMIT_MAX_ATTEMPTS,
+  );
 
   // ------------------------------------------------------------------ OAuth 2.1 Discovery
   const protectedResourceMetadataHandler = (c: Context) => {
@@ -272,9 +307,28 @@ export function registerExternalMcp(app: Hono, platform: Platform, options: Exte
 
   // ------------------------------------------------------------------ DCR (RFC 7591)
   app.post('/register', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    const nowMs = (options.now ?? options.oauthOptions?.now ?? Date.now)();
+    const ipKey = clientIpKey(c);
+    if (dcrRateLimiter.isLimited(ipKey, nowMs)) {
+      log.warn(`外部 MCP DCR 注册过于频繁（来源：${ipKey}）`);
+      return c.json(
+        { error: 'invalid_client_metadata', error_description: 'Too many client registration requests' },
+        429,
+      );
+    }
+    dcrRateLimiter.recordFailure(ipKey, nowMs);
+
+    const text = await c.req.text();
+    if (Buffer.byteLength(text, 'utf8') > MAX_DCR_BODY_BYTES) {
+      return c.json(
+        { error: 'invalid_client_metadata', error_description: `Request body exceeds ${MAX_DCR_BODY_BYTES} bytes` },
+        413,
+      );
+    }
     let raw: unknown;
     try {
-      raw = await c.req.json();
+      raw = JSON.parse(text);
     } catch {
       return c.json(
         { error: 'invalid_client_metadata', error_description: 'Request body must be valid JSON' },
@@ -282,7 +336,6 @@ export function registerExternalMcp(app: Hono, platform: Platform, options: Exte
       );
     }
     const result = oauth.registerDcrClient(raw);
-    c.header('Cache-Control', 'no-store');
     if (!result.ok) {
       return c.json({ error: result.error, error_description: result.error_description }, 400);
     }
@@ -293,6 +346,14 @@ export function registerExternalMcp(app: Hono, platform: Platform, options: Exte
   app.get('/oauth/authorize', async (c) => {
     const origin = resolveRequestOrigin(c, options.publicOrigin);
     c.header('Cache-Control', 'no-store');
+    c.header('X-Frame-Options', 'DENY');
+    c.header('Content-Security-Policy', "frame-ancestors 'none'");
+
+    if (!isBrowserAuthenticated(c, options.auth)) {
+      const nextPath = requestPathAndSearch(c);
+      return c.redirect(`/?next=${encodeURIComponent(nextPath)}`, 302);
+    }
+
     const verdict = await validateAuthorizeParams(oauth, origin, {
       clientId: c.req.query('client_id') ?? '',
       redirectUri: c.req.query('redirect_uri') ?? '',
@@ -309,11 +370,6 @@ export function registerExternalMcp(app: Hono, platform: Platform, options: Exte
         return c.html(renderOAuthErrorPage('授权请求无效', verdict.description), 400);
       }
       return c.redirect(verdict.redirectTo, 302);
-    }
-
-    if (!isBrowserAuthenticated(c, options.auth)) {
-      const nextPath = requestPathAndSearch(c);
-      return c.redirect(`/?next=${encodeURIComponent(nextPath)}`, 302);
     }
 
     return c.html(
@@ -335,6 +391,8 @@ export function registerExternalMcp(app: Hono, platform: Platform, options: Exte
   app.post('/oauth/authorize', async (c) => {
     const origin = resolveRequestOrigin(c, options.publicOrigin);
     c.header('Cache-Control', 'no-store');
+    c.header('X-Frame-Options', 'DENY');
+    c.header('Content-Security-Policy', "frame-ancestors 'none'");
 
     if (!isBrowserAuthenticated(c, options.auth)) {
       return c.json({ error: '需要输入访问密码后继续', code: 'unauthorized' }, 401);
@@ -411,16 +469,17 @@ export function registerExternalMcp(app: Hono, platform: Platform, options: Exte
     c.header('Cache-Control', 'no-store');
     c.header('Pragma', 'no-cache');
 
-    const form = await parseFormUrlEncoded(c);
-    if (!form) {
+    const formResult = await parseFormUrlEncoded(c);
+    if (!formResult.ok) {
       return c.json(
         {
-          error: 'invalid_request',
-          error_description: 'Content-Type must be application/x-www-form-urlencoded',
+          error: formResult.error,
+          error_description: formResult.description,
         },
-        400,
+        formResult.status,
       );
     }
+    const form = formResult.form;
 
     const grantType = form.get('grant_type')?.trim() ?? '';
     if (!grantType) {
@@ -502,16 +561,17 @@ export function registerExternalMcp(app: Hono, platform: Platform, options: Exte
   app.post('/oauth/revoke', async (c) => {
     c.header('Cache-Control', 'no-store');
     c.header('Pragma', 'no-cache');
-    const form = await parseFormUrlEncoded(c);
-    if (!form) {
+    const formResult = await parseFormUrlEncoded(c);
+    if (!formResult.ok) {
       return c.json(
         {
-          error: 'invalid_request',
-          error_description: 'Content-Type must be application/x-www-form-urlencoded',
+          error: formResult.error,
+          error_description: formResult.description,
         },
-        400,
+        formResult.status,
       );
     }
+    const form = formResult.form;
     const token = form.get('token')?.trim() ?? '';
     if (!token) {
       return c.json({ error: 'invalid_request', error_description: 'Missing token' }, 400);
@@ -571,9 +631,10 @@ export function registerExternalMcp(app: Hono, platform: Platform, options: Exte
         );
         return c.json({ error: 'Forbidden' }, 403);
       }
+      const errorPart = supplied ? 'error="invalid_token", ' : '';
       c.header(
         'WWW-Authenticate',
-        `Bearer resource_metadata="${resourceMetadataUrl}", scope="${EXTERNAL_MCP_OAUTH_SCOPE}"`,
+        `Bearer ${errorPart}resource_metadata="${resourceMetadataUrl}", scope="${EXTERNAL_MCP_OAUTH_SCOPE}"`,
       );
       return c.json({ error: 'Unauthorized' }, 401);
     }

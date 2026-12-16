@@ -9,19 +9,18 @@ Pi-Bot 提供一个标准 MCP 服务端入口 `POST /mcp`，供 Claude Code、Co
 
 - **资源服务端发现（RFC 9728）**：
   - `GET /.well-known/oauth-protected-resource/mcp`（以及兜底 `GET /.well-known/oauth-protected-resource`）
-  - 未携带或携带无效/过期令牌访问 `POST /mcp` 返回 `401`，响应头带：
-    `WWW-Authenticate: Bearer resource_metadata="<origin>/.well-known/oauth-protected-resource/mcp", scope="mcp:tools"`
+  - 未携带令牌访问 `POST /mcp` 返回 `401`，响应头带 `WWW-Authenticate: Bearer resource_metadata="<origin>/.well-known/oauth-protected-resource/mcp", scope="mcp:tools"`；携带无效或过期令牌时附带 `error="invalid_token"`
 - **授权服务器元数据（RFC 8414）**：`GET /.well-known/oauth-authorization-server`
   - 支持 PKCE `S256`（拒绝 `plain`）、`authorization_code` + `refresh_token`、`iss` 响应参数（RFC 9207）、`resource` 参数校验（RFC 8707）
 - **客户端识别**：同时支持 **DCR**（`POST /register`，RFC 7591 public client）与 **CIMD**（Client ID Metadata Document，`https://` URL，带内网/回环 SSRF 防护与缓存）
 - **用户同意与登录态**：`GET /oauth/authorize` 复用平台现有网页登录态；未登录时跳回平台登录页并在登录后回跳；已登录展示中文同意页，点击「允许 / 拒绝」通过同源 `POST /oauth/authorize`（受 `writeGuard` CSRF 保护）完成授权
 - **令牌签发与撤销**：`POST /oauth/token`（`authorization_code` 换取短寿命 access token + 可轮换 refresh token；检测授权码重放与 refresh token 重用并吊销令牌家族）、`POST /oauth/revoke`（RFC 7009）
-- **公网反代**：`origin` / `issuer` / `resource` 自动根据请求 `x-forwarded-proto` 与 `x-forwarded-host`（或 `Host`，也可由 `PI_BOT_PUBLIC_ORIGIN` 显式覆盖）计算，保证发现文档、授权参数与令牌 `resource` 一致；使用反代域名时需将其加入 `PI_BOT_ALLOWED_HOSTS`
+- **公网反代**：仅在回环反代（本机 `127.0.0.1` / `::1`）时采信 `x-forwarded-proto` 与 `x-forwarded-host`，否则使用 `Host`（也可由 `PI_BOT_PUBLIC_ORIGIN` 显式覆盖），保证发现文档、授权参数与令牌 `resource` 一致。反代应保留 `Host`（并将公网域名加入 `PI_BOT_ALLOWED_HOSTS`）；若反代改写了 `Host`，须配置 `PI_BOT_ALLOWED_ORIGINS` 或 `PI_BOT_PUBLIC_ORIGIN`（合法 `http(s)` origin 会自动并入 `writeGuard` 允许列表），否则同意页 `POST /oauth/authorize` 会因跨站检查返回 `403`
 
 管理 API（挂在 `/api/*`，受全局登录态 `authGuard` 保护）：
 
 - `GET /api/external-mcp/clients`：列出已授权的外部 OAuth 客户端（名称、类型、授权时间）
-- `POST /api/external-mcp/clients/revoke`（或 `POST /api/external-mcp/clients/:clientId/revoke`、`DELETE /api/external-mcp/clients/:clientId`）：撤销指定客户端授权并立即作废其所有令牌
+- `POST /api/external-mcp/clients/revoke`（JSON 请求体 `{ "clientId": "..." }`）：撤销指定客户端授权并立即作废其所有令牌
 
 在 **设置 → MCP 服务 → 外部接入（MCP）** 中可查看接入地址、已授权客户端列表并随时撤销。
 

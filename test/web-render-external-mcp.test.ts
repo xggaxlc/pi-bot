@@ -13,6 +13,7 @@ const { BotMessageEntryRow, TaskCardEntryRow } = await importWeb<{
   TaskCardEntryRow: any;
 }>('features/chat/entry/StructuredEntryRows');
 const { describeBotMessage } = await importWeb<{ describeBotMessage: any }>('features/chat/entry/rowModel');
+const { describeBotMessageTitle } = await importWeb<{ describeBotMessageTitle: any }>('features/chat/area/chatTitles');
 const { McpTabView } = await importWeb<{ McpTabView: any }>('features/settings/McpTab');
 const { resolveSafeOAuthReturnPath } = await importWeb<{ resolveSafeOAuthReturnPath: (search: string) => string | null }>(
   'lib/auth',
@@ -30,6 +31,14 @@ test('describeBotMessage：外部来源显示「外部接入」，不露裸 id',
   assert.equal(info.peerName, '外部接入');
   assert.equal(info.peerBot, undefined);
   assert.equal(info.isOutgoing, false);
+
+  const title = describeBotMessageTitle(
+    { role: 'bot-message', from: EXTERNAL_MCP_SOURCE_ID, to: BOT.id, direction: 'request', text: '你好' } as any,
+    BOT.id,
+    (id?: string) => (id === BOT.id ? BOT : undefined),
+  );
+  assert.ok(title.includes('外部接入'), `弹窗标题必须折算为「外部接入」，实际：${title}`);
+  assert.equal(title.includes(EXTERNAL_MCP_SOURCE_ID), false, '弹窗标题不得暴露裸 id');
 });
 
 test('BotMessageEntryRow / TaskCardEntryRow：外部来源显示中性文字，不出现裸 id 与 Bot 头像', async () => {

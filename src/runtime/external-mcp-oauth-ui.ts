@@ -22,13 +22,19 @@ function escapeHtml(value: string): string {
 export function renderOAuthConsentPage(params: OAuthConsentPageParams): string {
   const safeClientName = escapeHtml(params.clientName);
   const safeClientId = escapeHtml(params.clientId);
+  const safeRedirectUri = escapeHtml(params.redirectUri);
   const safeResource = escapeHtml(params.resource);
   const safeScope = escapeHtml(params.scope);
-  const clientTypeLabel = params.clientType === 'cimd' ? 'CIMD URL' : '动态注册客户端';
+  const isDcr = params.clientType === 'dcr';
+  const clientTypeLabel = isDcr ? '动态注册客户端（未验证客户端）' : 'CIMD URL';
+  const unverifiedNotice = isDcr
+    ? '<p class="unverified-banner">未验证客户端：动态注册的名称由外部程序自行填写，请务必核对下方回调地址（redirect_uri）后再允许。</p>'
+    : '';
   // JSON.stringify inside <script> escapes `<` to prevent `</script>` breakout.
   const payloadJson = JSON.stringify({
     client_id: params.clientId,
     redirect_uri: params.redirectUri,
+    response_type: 'code',
     code_challenge: params.codeChallenge,
     code_challenge_method: params.codeChallengeMethod,
     state: params.state,
@@ -97,6 +103,27 @@ export function renderOAuthConsentPage(params: OAuthConsentPageParams): string {
     }
     .meta div + div { margin-top: 4px; }
     .meta strong { color: inherit; font-weight: 600; }
+    .redirect-highlight {
+      padding: 8px 10px;
+      border-radius: 7px;
+      background: rgba(37, 99, 235, 0.08);
+      border: 1px solid rgba(37, 99, 235, 0.28);
+      margin-top: 6px;
+      font-weight: 500;
+    }
+    .unverified-banner {
+      margin: 0 0 12px;
+      padding: 9px 11px;
+      border-radius: 8px;
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: #b45309;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    @media (prefers-color-scheme: dark) {
+      .unverified-banner { color: #fbbf24; }
+    }
     .actions {
       display: flex;
       gap: 10px;
@@ -144,8 +171,10 @@ export function renderOAuthConsentPage(params: OAuthConsentPageParams): string {
   <main class="card">
     <h1>MCP 授权确认</h1>
     <p class="prompt">外部客户端「${safeClientName}」申请接入 pi-bot 的 MCP（列 Bot / 传话 / 派任务）</p>
+    ${unverifiedNotice}
     <div class="meta">
       <div><strong>客户端 ID：</strong>${safeClientId}（${clientTypeLabel}）</div>
+      <div class="redirect-highlight"><strong>回调地址（redirect_uri）：</strong>${safeRedirectUri}</div>
       <div><strong>资源地址：</strong>${safeResource}</div>
       <div><strong>授权范围：</strong>${safeScope}</div>
     </div>

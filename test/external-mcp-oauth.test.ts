@@ -11,6 +11,7 @@
  */
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,9 +22,9 @@ import { EXTERNAL_MCP_OAUTH_SCOPE, EXTERNAL_MCP_SOURCE_ID } from '../src/contrac
 import { registerAuth, formatSessionCookie, createSessionToken, verifySessionToken } from '../src/routes/auth.js';
 import { registerExternalMcp } from '../src/routes/external-mcp.js';
 import { hostGuard } from '../src/routes/host-guard.js';
-import { writeGuard } from '../src/routes/write-guard.js';
+import { parseAllowedOrigins, writeGuard } from '../src/routes/write-guard.js';
 import { BrowserSessions } from '../src/runtime/browser-sessions.js';
-import { CimdFetchError, CimdResolver } from '../src/runtime/external-mcp-cimd.js';
+import { CimdFetchError, CimdResolver, decodeBody } from '../src/runtime/external-mcp-cimd.js';
 import { ExternalMcpOAuthStore } from '../src/runtime/external-mcp-oauth.js';
 import type { ExternalMcpPlatform } from '../src/runtime/external-mcp.js';
 
@@ -59,9 +60,15 @@ function createHarness(opts: {
   name: string;
   password?: string;
   allowedHosts?: string[];
+  allowedOrigins?: string[];
+  publicOrigin?: string;
+  remoteAddress?: string | null;
   fetchCimd?: (clientId: string) => Promise<unknown>;
   accessTokenTtlMs?: number;
   authCodeTtlMs?: number;
+  maxDcrClients?: number;
+  dcrRateLimitWindowMs?: number;
+  dcrRateLimitMaxAttempts?: number;
 } = { name: 'default' }) {
   let nowMs = 1_750_000_000_000;
   const oauthFile = path.join(testRoot, `${opts.name}-oauth.json`);
@@ -72,12 +79,25 @@ function createHarness(opts: {
     now: () => nowMs,
     accessTokenTtlMs: opts.accessTokenTtlMs,
     authCodeTtlMs: opts.authCodeTtlMs,
+    maxDcrClients: opts.maxDcrClients,
     cimd: opts.fetchCimd ? { fetchMetadata: opts.fetchCimd, now: () => nowMs } : { now: () => nowMs },
   });
 
   const app = new Hono();
+  if (opts.remoteAddress !== null) {
+    const addr = opts.remoteAddress ?? '127.0.0.1';
+    app.use('*', async (c, next) => {
+      (c as { env: unknown }).env = { incoming: { socket: { remoteAddress: addr } } };
+      await next();
+    });
+  }
   app.use('*', hostGuard({ defaults: ['localhost'], allowedHosts: opts.allowedHosts ?? ['bot.example.com'] }));
-  app.use('*', writeGuard());
+  app.use(
+    '*',
+    writeGuard({
+      allowedOrigins: parseAllowedOrigins(opts.allowedOrigins?.join(','), opts.publicOrigin),
+    }),
+  );
 
   const authOptions = {
     password: opts.password ?? '',
@@ -92,6 +112,9 @@ function createHarness(opts: {
   registerExternalMcp(app, createStubPlatform() as any, {
     oauth,
     now: () => nowMs,
+    publicOrigin: opts.publicOrigin,
+    dcrRateLimitWindowMs: opts.dcrRateLimitWindowMs,
+    dcrRateLimitMaxAttempts: opts.dcrRateLimitMaxAttempts,
     auth: opts.password ? authOptions : undefined,
   });
 
@@ -356,41 +379,13 @@ test('/oauth/authorize 参数校验、未登录跳转、同意页、CSRF 闸门�
       'x-forwarded-host': 'bot.example.com',
     };
 
-    // 1) 未知 client_id 或 redirect_uri 不一致 -> 400，不得 302 重定向
-    const badClient = await h.app.request(`http://localhost/oauth/authorize?${new URLSearchParams({ ...Object.fromEntries(baseQuery), client_id: 'unknown' })}`, {
-      headers: proxyHeaders,
-    });
-    assert.equal(badClient.status, 400);
-
-    const badRedirect = await h.app.request(`http://localhost/oauth/authorize?${new URLSearchParams({ ...Object.fromEntries(baseQuery), redirect_uri: 'http://127.0.0.1:9999/evil' })}`, {
-      headers: proxyHeaders,
-    });
-    assert.equal(badRedirect.status, 400);
-
-    // 2) client_id 和 redirect_uri 合法但 PKCE=plain / 缺 code_challenge / resource 错 / scope 错 -> 302 error
-    const plainPkce = await h.app.request(`http://localhost/oauth/authorize?${new URLSearchParams({ ...Object.fromEntries(baseQuery), code_challenge_method: 'plain' })}`, {
-      headers: proxyHeaders,
-    });
-    assert.equal(plainPkce.status, 302);
-    assert.equal(new URL(plainPkce.headers.get('location')!).searchParams.get('error'), 'invalid_request');
-
-    const badResource = await h.app.request(`http://localhost/oauth/authorize?${new URLSearchParams({ ...Object.fromEntries(baseQuery), resource: 'https://other.example.com/mcp' })}`, {
-      headers: proxyHeaders,
-    });
-    assert.equal(badResource.status, 302);
-    assert.equal(new URL(badResource.headers.get('location')!).searchParams.get('error'), 'invalid_target');
-
-    const badScope = await h.app.request(`http://localhost/oauth/authorize?${new URLSearchParams({ ...Object.fromEntries(baseQuery), scope: 'admin:all' })}`, {
-      headers: proxyHeaders,
-    });
-    assert.equal(badScope.status, 302);
-    assert.equal(new URL(badScope.headers.get('location')!).searchParams.get('error'), 'invalid_scope');
-
-    // 3) 未登录 -> 302 跳到现有登录页（/?next=...）
+    // 1) 未登录 -> 先 302 跳登录页（/?next=...），不提前解析 client_id / CIMD
     const unauth = await h.app.request(`http://localhost/oauth/authorize?${baseQuery.toString()}`, {
       headers: proxyHeaders,
     });
     assert.equal(unauth.status, 302);
+    assert.equal(unauth.headers.get('x-frame-options'), 'DENY');
+    assert.equal(unauth.headers.get('content-security-policy'), "frame-ancestors 'none'");
     const loginLoc = unauth.headers.get('location')!;
     assert.ok(loginLoc.startsWith('/?next='), `期望跳登录页并带回跳参数，实际：${loginLoc}`);
     const decodedNext = decodeURIComponent(loginLoc.slice('/?next='.length));
@@ -407,15 +402,53 @@ test('/oauth/authorize 参数校验、未登录跳转、同意页、CSRF 闸门�
       body: JSON.stringify({ ...Object.fromEntries(baseQuery), decision: 'allow' }),
     });
     assert.equal(unauthPost.status, 401);
+    assert.equal(unauthPost.headers.get('x-frame-options'), 'DENY');
+    assert.equal(unauthPost.headers.get('content-security-policy'), "frame-ancestors 'none'");
 
-    // 4) 已登录 -> 返回同意页（GET 不得直接发 code）
     const cookie = h.issueCookie();
+
+    // 2) 登录后：未知 client_id 或 redirect_uri 不一致 -> 400，不得 302 重定向
+    const badClient = await h.app.request(`http://localhost/oauth/authorize?${new URLSearchParams({ ...Object.fromEntries(baseQuery), client_id: 'unknown' })}`, {
+      headers: { ...proxyHeaders, cookie },
+    });
+    assert.equal(badClient.status, 400);
+
+    const badRedirect = await h.app.request(`http://localhost/oauth/authorize?${new URLSearchParams({ ...Object.fromEntries(baseQuery), redirect_uri: 'http://127.0.0.1:9999/evil' })}`, {
+      headers: { ...proxyHeaders, cookie },
+    });
+    assert.equal(badRedirect.status, 400);
+
+    // 3) client_id 和 redirect_uri 合法但 PKCE=plain / 缺 code_challenge / resource 错 / scope 错 -> 302 error
+    const plainPkce = await h.app.request(`http://localhost/oauth/authorize?${new URLSearchParams({ ...Object.fromEntries(baseQuery), code_challenge_method: 'plain' })}`, {
+      headers: { ...proxyHeaders, cookie },
+    });
+    assert.equal(plainPkce.status, 302);
+    assert.equal(new URL(plainPkce.headers.get('location')!).searchParams.get('error'), 'invalid_request');
+
+    const badResource = await h.app.request(`http://localhost/oauth/authorize?${new URLSearchParams({ ...Object.fromEntries(baseQuery), resource: 'https://other.example.com/mcp' })}`, {
+      headers: { ...proxyHeaders, cookie },
+    });
+    assert.equal(badResource.status, 302);
+    assert.equal(new URL(badResource.headers.get('location')!).searchParams.get('error'), 'invalid_target');
+
+    const badScope = await h.app.request(`http://localhost/oauth/authorize?${new URLSearchParams({ ...Object.fromEntries(baseQuery), scope: 'admin:all' })}`, {
+      headers: { ...proxyHeaders, cookie },
+    });
+    assert.equal(badScope.status, 302);
+    assert.equal(new URL(badScope.headers.get('location')!).searchParams.get('error'), 'invalid_scope');
+
+    // 4) 已登录 -> 返回同意页（GET 不得直接发 code；展示 redirect_uri 与 DCR 未验证提示；含 response_type=code）
     const consentRes = await h.app.request(`http://localhost/oauth/authorize?${baseQuery.toString()}`, {
       headers: { ...proxyHeaders, cookie },
     });
     assert.equal(consentRes.status, 200);
+    assert.equal(consentRes.headers.get('x-frame-options'), 'DENY');
+    assert.equal(consentRes.headers.get('content-security-policy'), "frame-ancestors 'none'");
     const html = await consentRes.text();
     assert.ok(html.includes('外部客户端「Codex CLI」申请接入 pi-bot 的 MCP（列 Bot / 传话 / 派任务）'));
+    assert.ok(html.includes('http://127.0.0.1:43210/callback'), '同意页必须醒目标出完整 redirect_uri');
+    assert.ok(html.includes('未验证客户端'), 'DCR 客户端必须展示未验证客户端提示');
+    assert.ok(html.includes('"response_type":"code"'), '同意页 payload 必须包含 response_type: code');
     assert.ok(html.includes('允许'));
     assert.ok(html.includes('拒绝'));
     assert.equal(html.includes('pbc_'), false, 'GET 不得直接签发授权码');
@@ -768,6 +801,350 @@ test('全链路（CIMD + DCR）：code→token、PKCE 校验、code 重放吊销
 
     // 确认没有泄露明文令牌，且外部来源常量仍保持不变
     assert.equal(EXTERNAL_MCP_SOURCE_ID, 'external:mcp');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('CIMD 加固：解压炸弹拦截、严格 client_id/Content-Type、并发 in-flight 合并、负缓存与总超时 deadline', async () => {
+  // 1) 伪造 gzip / deflate / br 解压炸弹必须失败（超过 maxBytes 被截断）
+  const bombPayload = Buffer.alloc(128 * 1024, 'A');
+  const gzipBomb = zlib.gzipSync(bombPayload);
+  const deflateBomb = zlib.deflateSync(bombPayload);
+  const brBomb = zlib.brotliCompressSync(bombPayload);
+  assert.ok(gzipBomb.byteLength < 2048);
+  assert.throws(() => decodeBody(gzipBomb, 'gzip', 4096));
+  assert.throws(() => decodeBody(deflateBomb, 'deflate', 4096));
+  assert.throws(() => decodeBody(brBomb, 'br', 4096));
+  assert.throws(() => decodeBody(Buffer.from('{}'), 'zstd', 4096));
+
+  // 2) 严格 client_id 与 Content-Type、并发合并、负缓存
+  let now = 1_750_000_000_000;
+  let hopCalls = 0;
+  let releaseConcurrent!: () => void;
+  const concurrentGate = new Promise<void>((resolve) => {
+    releaseConcurrent = resolve;
+  });
+
+  const resolver = new CimdResolver({
+    now: () => now,
+    negativeCacheTtlMs: 30_000,
+    hopRequest: async (url) => {
+      hopCalls += 1;
+      if (url.href === 'https://missing-id.example.com/c.json') {
+        return {
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ client_name: 'No Id', redirect_uris: ['http://127.0.0.1:8080/cb'] }),
+        };
+      }
+      if (url.href === 'https://bad-ct.example.com/c.json') {
+        return {
+          status: 200,
+          contentType: 'text/plain',
+          body: JSON.stringify({ client_id: url.href, redirect_uris: ['http://127.0.0.1:8080/cb'] }),
+        };
+      }
+      if (url.href === 'https://empty-ct.example.com/c.json') {
+        return {
+          status: 200,
+          contentType: '',
+          body: JSON.stringify({ client_id: url.href, redirect_uris: ['http://127.0.0.1:8080/cb'] }),
+        };
+      }
+      if (url.href === 'https://neg.example.com/c.json') {
+        return { status: 502, contentType: 'text/plain', body: 'bad gateway' };
+      }
+      if (url.href === 'https://concurrent.example.com/c.json') {
+        await concurrentGate;
+        return {
+          status: 200,
+          contentType: 'application/oauth-client-metadata+json',
+          body: JSON.stringify({
+            client_id: url.href,
+            client_name: 'Concurrent App',
+            redirect_uris: ['http://127.0.0.1:9999/cb'],
+          }),
+        };
+      }
+      throw new Error('unexpected url');
+    },
+  });
+
+  await assert.rejects(() => resolver.resolve('https://missing-id.example.com/c.json'), (err: any) => err?.code === 'invalid_metadata');
+  await assert.rejects(() => resolver.resolve('https://bad-ct.example.com/c.json'), (err: any) => err?.code === 'invalid_metadata');
+  await assert.rejects(() => resolver.resolve('https://empty-ct.example.com/c.json'), (err: any) => err?.code === 'invalid_metadata');
+
+  // 负缓存：首次失败记 1 次请求，TTL 内再次调用不触发网络，过期后再重试
+  const beforeNeg = hopCalls;
+  await assert.rejects(() => resolver.resolve('https://neg.example.com/c.json'), (err: any) => err?.code === 'fetch_failed');
+  await assert.rejects(() => resolver.resolve('https://neg.example.com/c.json'), (err: any) => err?.code === 'fetch_failed');
+  assert.equal(hopCalls, beforeNeg + 1, '负缓存期内不得重复抓取');
+  now += 31_000;
+  await assert.rejects(() => resolver.resolve('https://neg.example.com/c.json'), (err: any) => err?.code === 'fetch_failed');
+  assert.equal(hopCalls, beforeNeg + 2, '负缓存过期后允许重试');
+
+  // 并发 in-flight 合并：同时发起 5 个只触发 1 次网络抓取（且接受 *+json）
+  const beforeConcurrent = hopCalls;
+  const pAll = Promise.all(
+    Array.from({ length: 5 }, () => resolver.resolve('https://concurrent.example.com/c.json')),
+  );
+  releaseConcurrent();
+  const resolvedAll = await pAll;
+  assert.equal(hopCalls, beforeConcurrent + 1, '并发同 client_id 必须合并为一次请求');
+  assert.equal(resolvedAll[0]!.clientName, 'Concurrent App');
+
+  // 3) 整体 deadline 超时（覆盖多跳重定向 + DNS）
+  const slowResolver = new CimdResolver({
+    timeoutMs: 200,
+    deadlineMs: 40,
+    hopRequest: async () => {
+      await new Promise((r) => setTimeout(r, 80));
+      return { status: 200, contentType: 'application/json', body: '{}' };
+    },
+  });
+  await assert.rejects(() => slowResolver.resolve('https://slow.example.com/c.json'), (err: any) => err?.code === 'fetch_failed');
+});
+
+test('未登录 GET /oauth/authorize 不得触发 CIMD 抓取；反代 origin 仅认回环反代；PI_BOT_PUBLIC_ORIGIN 自动进 writeGuard', async () => {
+  // 1) 未登录请求即使带 CIMD client_id 也不得触发 fetchMetadata
+  let cimdFetchCount = 0;
+  const authH = createHarness({
+    name: 'unauth-no-cimd',
+    password: 'secret-password',
+    fetchCimd: async () => {
+      cimdFetchCount += 1;
+      return { client_id: 'https://evil-cimd.example.com/c.json', redirect_uris: ['http://127.0.0.1:4444/cb'] };
+    },
+  });
+  try {
+    const res = await authH.app.request(
+      'http://localhost/oauth/authorize?client_id=https%3A%2F%2Fevil-cimd.example.com%2Fc.json&redirect_uri=http%3A%2F%2F127.0.0.1%3A4444%2Fcb&response_type=code&code_challenge=abc&code_challenge_method=S256&state=1&resource=https%3A%2F%2Fbot.example.com%2Fmcp',
+      { headers: { host: 'bot.example.com', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'bot.example.com' } },
+    );
+    assert.equal(res.status, 302);
+    assert.ok(res.headers.get('location')!.startsWith('/?next='));
+    assert.equal(cimdFetchCount, 0, '未登录状态下不得触发 CIMD 外部请求');
+  } finally {
+    authH.cleanup();
+  }
+
+  // 2) 非回环对端伪造 x-forwarded-* 必须被忽略；非法 host 回落 fallbackHost
+  const directH = createHarness({
+    name: 'non-loopback-proxy',
+    remoteAddress: '203.0.113.10',
+  });
+  try {
+    const res = await directH.app.request('http://localhost/.well-known/oauth-authorization-server', {
+      headers: {
+        host: 'localhost',
+        'x-forwarded-proto': 'https',
+        'x-forwarded-host': 'attacker.example.com',
+      },
+    });
+    assert.equal(res.status, 200);
+    const meta = (await res.json()) as any;
+    assert.equal(meta.issuer, 'http://localhost', '非回环直连不得采信 x-forwarded-*');
+  } finally {
+    directH.cleanup();
+  }
+
+  const badHostH = createHarness({ name: 'bad-forwarded-host', allowedHosts: ['bot.example.com', 'bad host:99999'] });
+  try {
+    const res = await badHostH.app.request('http://localhost/.well-known/oauth-authorization-server', {
+      headers: {
+        host: 'localhost',
+        'x-forwarded-proto': 'https',
+        'x-forwarded-host': 'bad host:99999',
+      },
+    });
+    assert.equal(res.status, 200);
+    const meta = (await res.json()) as any;
+    assert.equal(meta.issuer, 'https://localhost', '非法 x-forwarded-host 应回落 fallbackHost');
+  } finally {
+    badHostH.cleanup();
+  }
+
+  // 3) 仅配 PI_BOT_PUBLIC_ORIGIN 且反代把 Host 改成内网 localhost 时，同意页 POST /oauth/authorize 仍过 writeGuard
+  const pubH = createHarness({
+    name: 'public-origin-writeguard',
+    publicOrigin: 'https://public.example.com',
+  });
+  try {
+    const reg = await pubH.app.request('http://localhost/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ client_name: 'PubApp', redirect_uris: ['http://127.0.0.1:41234/cb'] }),
+    });
+    const { client_id: cid } = (await reg.json()) as { client_id: string };
+    const { challenge } = pkcePair();
+    const allow = await pubH.app.request('http://localhost/oauth/authorize', {
+      method: 'POST',
+      headers: {
+        host: 'localhost',
+        origin: 'https://public.example.com',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        client_id: cid,
+        redirect_uri: 'http://127.0.0.1:41234/cb',
+        response_type: 'code',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        state: 's-pub',
+        resource: 'https://public.example.com/mcp',
+        decision: 'allow',
+        responseMode: 'json',
+      }),
+    });
+    assert.equal(allow.status, 200, 'PI_BOT_PUBLIC_ORIGIN 自动进 writeGuard，反代改写 Host 时不得 403');
+  } finally {
+    pubH.cleanup();
+  }
+});
+
+test('DCR 滥用边界与 OAuth P2：redirect_uris 上限/体大小/限流/淘汰清理、同 ms 撤销重授、401 invalid_token、refresh invalid_scope、form 413', async () => {
+  const h = createHarness({
+    name: 'dcr-limits-and-p2',
+    maxDcrClients: 3,
+    dcrRateLimitWindowMs: 60_000,
+    dcrRateLimitMaxAttempts: 5,
+  });
+  try {
+    // 1) redirect_uris 超过 16 个被拒
+    const tooManyUris = Array.from({ length: 17 }, (_, i) => `http://127.0.0.1:${40000 + i}/cb`);
+    const uriCapRes = await h.app.request('http://localhost/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ client_name: 'Many', redirect_uris: tooManyUris }),
+    });
+    assert.equal(uriCapRes.status, 400);
+    assert.equal(((await uriCapRes.json()) as any).error, 'invalid_redirect_uri');
+
+    // 2) POST /register 请求体超过 16KB 返回 413
+    const hugeBodyRes = await h.app.request('http://localhost/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ client_name: 'A'.repeat(17 * 1024), redirect_uris: ['http://127.0.0.1:41000/cb'] }),
+    });
+    assert.equal(hugeBodyRes.status, 413);
+
+    // 3) 注册限流（前 5 次内成功，第 6 次 429）
+    const regClient = async (name: string) =>
+      h.app.request('http://localhost/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ client_name: name, redirect_uris: ['http://127.0.0.1:41001/cb'] }),
+      });
+    const r1 = await regClient('C1');
+    assert.equal(r1.status, 201);
+    const c1 = ((await r1.json()) as any).client_id as string;
+    const r2 = await regClient('C2');
+    assert.equal(r2.status, 201);
+    const r3 = await regClient('C3');
+    assert.equal(r3.status, 201);
+    // 第 6 次触发 IP 限流 429（前面 uriCapRes + hugeBodyRes + r1 + r2 + r3 = 5 次）
+    const limited = await regClient('C4');
+    assert.equal(limited.status, 429);
+
+    // 推进窗口后，测试 DCR 上限淘汰最老未授权客户端（给 C1 先授权，再注册 C4/C5，C1 保留、C2 被淘汰）
+    h.advanceMs(61_000);
+    const pk1 = pkcePair();
+    const resolvedC1 = (await h.oauth.resolveClient(c1))!;
+    const code1 = h.oauth.issueAuthorizationCode({
+      client: resolvedC1,
+      redirectUri: 'http://127.0.0.1:41001/cb',
+      codeChallenge: pk1.challenge,
+      resource: 'http://localhost/mcp',
+      scope: EXTERNAL_MCP_OAUTH_SCOPE,
+    });
+    const tok1 = h.oauth.exchangeAuthorizationCode({
+      code: code1,
+      clientId: c1,
+      redirectUri: 'http://127.0.0.1:41001/cb',
+      codeVerifier: pk1.verifier,
+    });
+    assert.equal(tok1.ok, true);
+
+    const r4 = await regClient('C4');
+    assert.equal(r4.status, 201);
+    assert.ok(await h.oauth.resolveClient(c1), '已授权 DCR 客户端不能被淘汰');
+    assert.equal(h.oauth.load().clients.length, 3, '总量不得超过 maxDcrClients');
+
+    // 超过 24h 的未授权 DCR 客户端在保存时被清理
+    h.advanceMs(25 * 60 * 60 * 1000);
+    const r5 = await regClient('C5');
+    assert.equal(r5.status, 201);
+    assert.equal(h.oauth.load().clients.length, 2, '超 24h 未授权 DCR 客户端应被清理，只剩已授权 C1 和新注册 C5');
+
+    // 4) 同毫秒撤销后重新授权不应被误拒；撤销前发出的 code 仍被拒
+    const preRevokeCode = h.oauth.issueAuthorizationCode({
+      client: resolvedC1,
+      redirectUri: 'http://127.0.0.1:41001/cb',
+      codeChallenge: pk1.challenge,
+      resource: 'http://localhost/mcp',
+      scope: EXTERNAL_MCP_OAUTH_SCOPE,
+    });
+    assert.equal(h.oauth.revokeAuthorizedClient(c1), true);
+    const sameMsOldExchange = h.oauth.exchangeAuthorizationCode({
+      code: preRevokeCode,
+      clientId: c1,
+      redirectUri: 'http://127.0.0.1:41001/cb',
+      codeVerifier: pk1.verifier,
+    });
+    assert.equal(sameMsOldExchange.ok, false);
+
+    const pkReauth = pkcePair();
+    const postRevokeCode = h.oauth.issueAuthorizationCode({
+      client: resolvedC1,
+      redirectUri: 'http://127.0.0.1:41001/cb',
+      codeChallenge: pkReauth.challenge,
+      resource: 'http://localhost/mcp',
+      scope: EXTERNAL_MCP_OAUTH_SCOPE,
+    });
+    const sameMsNewExchange = h.oauth.exchangeAuthorizationCode({
+      code: postRevokeCode,
+      clientId: c1,
+      redirectUri: 'http://127.0.0.1:41001/cb',
+      codeVerifier: pkReauth.verifier,
+    });
+    assert.equal(sameMsNewExchange.ok, true, '同毫秒撤销后重新授权必须成功');
+
+    // 5) refresh scope 超限返回 invalid_scope
+    if (sameMsNewExchange.ok) {
+      const scopeErr = h.oauth.refreshTokens({
+        refreshToken: sameMsNewExchange.refresh_token,
+        clientId: c1,
+        scope: 'mcp:tools admin:all',
+      });
+      assert.equal(scopeErr.ok, false);
+      if (!scopeErr.ok) assert.equal(scopeErr.error, 'invalid_scope');
+    }
+
+    // 6) /mcp 401：无 token 不带 error，无效 token 带 error="invalid_token"
+    const noTok = await h.app.request('http://localhost/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(noTok.status, 401);
+    assert.equal((noTok.headers.get('www-authenticate') ?? '').includes('error="invalid_token"'), false);
+
+    const badTok = await h.app.request('http://localhost/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer pba_bad' },
+      body: '{}',
+    });
+    assert.equal(badTok.status, 401);
+    assert.match(badTok.headers.get('www-authenticate') ?? '', /error="invalid_token"/);
+
+    // 7) parseFormUrlEncoded 超 64KB 返回 413
+    const bigFormRes = await h.app.request('http://localhost/oauth/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: `grant_type=refresh_token&refresh_token=${'x'.repeat(65 * 1024)}`,
+    });
+    assert.equal(bigFormRes.status, 413);
   } finally {
     h.cleanup();
   }

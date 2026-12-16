@@ -96,7 +96,7 @@ app.use('*', hostGuard({ allowedHosts: extraAllowedHosts }));
 log.info(`Host 白名单：${[...defaultAllowedHosts(), ...extraAllowedHosts].join(', ')}（IP 直连一律放行；/health 豁免）`);
 
 // 写请求闸门（G-1，D132）：必须在所有路由之前注册。跨站 Origin → 403，非 JSON 请求体 → 415；GET / SSE 不受影响。
-const allowedOrigins = parseAllowedOrigins(process.env.PI_BOT_ALLOWED_ORIGINS);
+const allowedOrigins = parseAllowedOrigins(process.env.PI_BOT_ALLOWED_ORIGINS, process.env.PI_BOT_PUBLIC_ORIGIN);
 app.use('*', writeGuard({ allowedOrigins }));
 
 // 单密码访问闸门：未配置 PI_BOT_PASSWORD（及 auth.password）时完全透明放行；配置后保护所有 /api/*（除 /api/auth/*），

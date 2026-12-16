@@ -12,6 +12,8 @@ import {
 } from '../security/net-guard.js';
 
 export const CIMD_DEFAULT_TIMEOUT_MS = 5_000;
+export const CIMD_DEFAULT_DEADLINE_MS = 10_000;
+export const CIMD_NEGATIVE_CACHE_TTL_MS = 30_000;
 export const CIMD_MAX_BODY_BYTES = 64 * 1024;
 export const CIMD_MAX_REDIRECTS = 3;
 export const CIMD_DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -57,9 +59,11 @@ export interface CimdResolverOptions {
   /** 测试注入点：直接注入整个 CIMD 解析/抓取过程（绕过网络层）。 */
   fetchMetadata?: (clientId: string) => Promise<unknown>;
   timeoutMs?: number;
+  deadlineMs?: number;
   maxBytes?: number;
   maxRedirects?: number;
   defaultCacheTtlMs?: number;
+  negativeCacheTtlMs?: number;
   now?: () => number;
 }
 
@@ -140,12 +144,24 @@ export function isCimdClientId(clientId: string): boolean {
   return true;
 }
 
-function decodeBody(raw: Buffer, contentEncoding: string): string {
+export function decodeBody(raw: Buffer, contentEncoding: string, maxBytes = CIMD_MAX_BODY_BYTES): string {
   const encoding = contentEncoding.trim().toLowerCase();
-  if (encoding === 'gzip' || encoding === 'x-gzip') return zlib.gunzipSync(raw).toString('utf8');
-  if (encoding === 'deflate') return zlib.inflateSync(raw).toString('utf8');
-  if (encoding === 'br') return zlib.brotliDecompressSync(raw).toString('utf8');
-  return raw.toString('utf8');
+  let decoded: Buffer;
+  if (!encoding || encoding === 'identity') {
+    decoded = raw;
+  } else if (encoding === 'gzip' || encoding === 'x-gzip') {
+    decoded = zlib.gunzipSync(raw, { maxOutputLength: maxBytes });
+  } else if (encoding === 'deflate') {
+    decoded = zlib.inflateSync(raw, { maxOutputLength: maxBytes });
+  } else if (encoding === 'br') {
+    decoded = zlib.brotliDecompressSync(raw, { maxOutputLength: maxBytes });
+  } else {
+    throw new Error(`Unsupported CIMD content-encoding: ${encoding}`);
+  }
+  if (decoded.byteLength > maxBytes) {
+    throw new Error(`CIMD metadata exceeds ${maxBytes} bytes`);
+  }
+  return decoded.toString('utf8');
 }
 
 const defaultHttpsHopRequest: CimdHopRequest = (url, { lookup, headers, timeoutMs, maxBytes }) =>
@@ -154,6 +170,11 @@ const defaultHttpsHopRequest: CimdHopRequest = (url, { lookup, headers, timeoutM
       url,
       { method: 'GET', headers, lookup, timeout: timeoutMs },
       (response) => {
+        const encoding = String(response.headers['content-encoding'] ?? '').trim().toLowerCase();
+        if (encoding && encoding !== 'identity') {
+          request.destroy(new Error(`CIMD response must not use content-encoding: ${encoding}`));
+          return;
+        }
         const chunks: Buffer[] = [];
         let size = 0;
         let overflow = false;
@@ -172,6 +193,7 @@ const defaultHttpsHopRequest: CimdHopRequest = (url, { lookup, headers, timeoutM
             const body = decodeBody(
               Buffer.concat(chunks),
               String(response.headers['content-encoding'] ?? ''),
+              maxBytes,
             );
             resolve({
               status: response.statusCode ?? 0,
@@ -210,8 +232,8 @@ function parseCacheTtlMs(cacheControl: string | undefined, defaultTtlMs: number)
 
 function isJsonContentType(contentType: string): boolean {
   const mime = contentType.split(';')[0]?.trim().toLowerCase() ?? '';
-  if (!mime) return true;
-  return mime === 'application/json' || (mime.startsWith('application/') && mime.endsWith('+json'));
+  if (!mime) return false;
+  return mime === 'application/json' || /^[^/\s]+\/[^/\s]+\+json$/.test(mime);
 }
 
 export function validateCimdDocument(clientId: string, raw: unknown): CimdClientMetadata {
@@ -219,8 +241,8 @@ export function validateCimdDocument(clientId: string, raw: unknown): CimdClient
     throw new CimdFetchError('invalid_metadata', 'CIMD document must be a JSON object');
   }
   const doc = raw as Record<string, unknown>;
-  if (doc.client_id !== undefined && doc.client_id !== clientId) {
-    throw new CimdFetchError('invalid_metadata', 'CIMD client_id does not match URL');
+  if (typeof doc.client_id !== 'string' || doc.client_id !== clientId) {
+    throw new CimdFetchError('invalid_metadata', 'CIMD client_id must match URL');
   }
   if (doc.token_endpoint_auth_method !== undefined && doc.token_endpoint_auth_method !== 'none') {
     throw new CimdFetchError('invalid_metadata', 'CIMD client must use token_endpoint_auth_method=none');
@@ -274,11 +296,18 @@ export class CimdResolver {
   private readonly lookup: LookupFunction;
   private readonly fetchMetadata?: (clientId: string) => Promise<unknown>;
   private readonly timeoutMs: number;
+  private readonly deadlineMs: number;
   private readonly maxBytes: number;
   private readonly maxRedirects: number;
   private readonly defaultCacheTtlMs: number;
+  private readonly negativeCacheTtlMs: number;
   private readonly now: () => number;
   private readonly cache = new Map<string, { metadata: CimdClientMetadata; expiresAt: number }>();
+  private readonly negativeCache = new Map<
+    string,
+    { code: CimdFetchError['code']; message: string; expiresAt: number }
+  >();
+  private readonly inFlight = new Map<string, Promise<CimdClientMetadata>>();
 
   constructor(options: CimdResolverOptions = {}) {
     this.hopRequest = options.hopRequest ?? defaultHttpsHopRequest;
@@ -286,14 +315,17 @@ export class CimdResolver {
     this.lookup = createGuardedLookup(options.resolver, { allowPrivate: false });
     this.fetchMetadata = options.fetchMetadata;
     this.timeoutMs = options.timeoutMs ?? CIMD_DEFAULT_TIMEOUT_MS;
+    this.deadlineMs = options.deadlineMs ?? Math.max(this.timeoutMs, CIMD_DEFAULT_DEADLINE_MS);
     this.maxBytes = options.maxBytes ?? CIMD_MAX_BODY_BYTES;
     this.maxRedirects = options.maxRedirects ?? CIMD_MAX_REDIRECTS;
     this.defaultCacheTtlMs = options.defaultCacheTtlMs ?? CIMD_DEFAULT_CACHE_TTL_MS;
+    this.negativeCacheTtlMs = options.negativeCacheTtlMs ?? CIMD_NEGATIVE_CACHE_TTL_MS;
     this.now = options.now ?? Date.now;
   }
 
   clearCache(): void {
     this.cache.clear();
+    this.negativeCache.clear();
   }
 
   async resolve(clientId: string): Promise<CimdClientMetadata> {
@@ -310,11 +342,69 @@ export class CimdResolver {
       this.cache.delete(clientId);
     }
 
+    const neg = this.negativeCache.get(clientId);
+    if (neg && neg.expiresAt > nowMs) {
+      throw new CimdFetchError(neg.code, neg.message);
+    }
+    if (neg) {
+      this.negativeCache.delete(clientId);
+    }
+
+    const existing = this.inFlight.get(clientId);
+    if (existing) {
+      return await existing;
+    }
+
+    const promise = this.resolveWithDeadline(clientId)
+      .catch((error) => {
+        const cimdError =
+          error instanceof CimdFetchError
+            ? error
+            : new CimdFetchError('fetch_failed', error instanceof Error ? error.message : String(error));
+        this.storeNegativeCache(clientId, cimdError, this.now() + this.negativeCacheTtlMs);
+        throw cimdError;
+      })
+      .finally(() => {
+        if (this.inFlight.get(clientId) === promise) {
+          this.inFlight.delete(clientId);
+        }
+      });
+    this.inFlight.set(clientId, promise);
+    return await promise;
+  }
+
+  private async runWithDeadline<T>(
+    deadlineAt: number,
+    fn: (remainingMs: number) => Promise<T>,
+  ): Promise<T> {
+    const remainingMs = deadlineAt - this.now();
+    if (remainingMs <= 0) {
+      throw new CimdFetchError('fetch_failed', `CIMD fetch exceeded ${this.deadlineMs}ms deadline`);
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        fn(remainingMs),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(new CimdFetchError('fetch_failed', `CIMD fetch exceeded ${this.deadlineMs}ms deadline`));
+          }, remainingMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private async resolveWithDeadline(clientId: string): Promise<CimdClientMetadata> {
+    const deadlineAt = this.now() + this.deadlineMs;
+
     if (this.fetchMetadata) {
       assertPublicHttpsTarget(new URL(clientId));
-      const raw = await this.fetchMetadata(clientId);
+      const raw = await this.runWithDeadline(deadlineAt, () => this.fetchMetadata!(clientId));
       const metadata = validateCimdDocument(clientId, raw);
-      this.storeCache(clientId, metadata, nowMs + this.defaultCacheTtlMs);
+      this.storeCache(clientId, metadata, this.now() + this.defaultCacheTtlMs);
       return metadata;
     }
 
@@ -330,16 +420,21 @@ export class CimdResolver {
 
       let response: CimdHttpResponse;
       try {
-        response = await this.hopRequest(url, {
-          lookup: this.lookup,
-          headers: {
-            Accept: 'application/json',
-            'Accept-Encoding': 'identity',
-          },
-          timeoutMs: this.timeoutMs,
-          maxBytes: this.maxBytes,
-        });
+        response = await this.runWithDeadline(deadlineAt, (remainingMs) =>
+          this.hopRequest(url, {
+            lookup: this.lookup,
+            headers: {
+              Accept: 'application/json',
+              'Accept-Encoding': 'identity',
+            },
+            timeoutMs: Math.min(this.timeoutMs, remainingMs),
+            maxBytes: this.maxBytes,
+          }),
+        );
       } catch (error) {
+        if (error instanceof CimdFetchError) {
+          throw error;
+        }
         const code = (error as NodeJS.ErrnoException)?.code;
         const message = error instanceof Error ? error.message : String(error);
         if (code === PRIVATE_ADDRESS_CODE) {
@@ -376,7 +471,7 @@ export class CimdResolver {
       const metadata = validateCimdDocument(clientId, parsed);
       const ttlMs = parseCacheTtlMs(response.cacheControl, this.defaultCacheTtlMs);
       if (ttlMs !== null) {
-        this.storeCache(clientId, metadata, nowMs + ttlMs);
+        this.storeCache(clientId, metadata, this.now() + ttlMs);
       }
       return metadata;
     }
@@ -388,5 +483,18 @@ export class CimdResolver {
       if (oldestKey !== undefined) this.cache.delete(oldestKey);
     }
     this.cache.set(clientId, { metadata, expiresAt });
+  }
+
+  private storeNegativeCache(clientId: string, error: CimdFetchError, expiresAt: number): void {
+    if (this.negativeCacheTtlMs <= 0) return;
+    if (this.negativeCache.size >= CIMD_CACHE_MAX_ENTRIES) {
+      const oldestKey = this.negativeCache.keys().next().value;
+      if (oldestKey !== undefined) this.negativeCache.delete(oldestKey);
+    }
+    this.negativeCache.set(clientId, {
+      code: error.code,
+      message: error.message,
+      expiresAt,
+    });
   }
 }

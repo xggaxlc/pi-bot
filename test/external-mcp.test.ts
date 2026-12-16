@@ -408,7 +408,9 @@ test('POST /mcp + OAuth 管理 API：鉴权、发现/初始化、tools/list 恰�
     unauthRes.headers.get('www-authenticate') ?? '',
     /Bearer resource_metadata="http:\/\/localhost\/.well-known\/oauth-protected-resource\/mcp", scope="mcp:tools"/,
   );
-  assert.equal((await postMcp({ jsonrpc: '2.0', id: 1, method: 'ping' }, 'Bearer pbm_legacy')).status, 401);
+  const invalidTokenRes = await postMcp({ jsonrpc: '2.0', id: 1, method: 'ping' }, 'Bearer pbm_legacy');
+  assert.equal(invalidTokenRes.status, 401);
+  assert.match(invalidTokenRes.headers.get('www-authenticate') ?? '', /error="invalid_token"/);
   assert.equal((await app.request('http://localhost/mcp')).status, 405);
   assert.equal((await app.request('http://localhost/mcp', { method: 'DELETE' })).status, 405);
 
@@ -503,6 +505,8 @@ test('POST /mcp + OAuth 管理 API：鉴权、发现/初始化、tools/list 恰�
     serialized.some(
       (text: string) =>
         text.includes('kind=\\"external_message\\"') &&
+        text.includes('untrusted_data source=\\"mcp\\"') &&
+        text.includes('tool=\\"send_message\\"') &&
         text.includes('外部接入') &&
         text.includes('不是用户本人') &&
         text.includes('send_message'),
@@ -612,7 +616,11 @@ test('assign_task 走现有工单体系：来源外部、无派单方卡/回执�
   const workerMessages = workerContext.messages.map((message: unknown) => JSON.stringify(message));
   assert.ok(
     workerMessages.some(
-      (text: string) => text.includes('from=\\"外部接入\\"') && !text.includes(`from=\\"${EXTERNAL_MCP_SOURCE_ID}\\"`),
+      (text: string) =>
+        text.includes('from=\\"外部接入\\"') &&
+        text.includes('untrusted_data source=\\"mcp\\"') &&
+        text.includes('tool=\\"assign_task\\"') &&
+        !text.includes(`from=\\"${EXTERNAL_MCP_SOURCE_ID}\\"`),
     ),
     'task-spec from= 必须显示外部接入，不露裸 id',
   );
@@ -696,4 +704,58 @@ test('POST /mcp assign_task：Tasks 扩展创建→tasks/get→tasks/cancel 与�
   // 外部取消权限：外部 sentinel 能取消自己派的工单；target bot 也能停自己的任务（现有语义）
   const row = platform.db.getTask(taskId)!;
   assert.equal(row.fromBotId, EXTERNAL_MCP_SOURCE_ID);
+});
+
+test('协议与工单边界：initialize 回退版本、batch 上限 100、非对象 params 返回 -32602、priority 校验、ensureDmThread 失败不写半残任务', async () => {
+  const stub = stubPlatform();
+  const service = new ExternalMcpService(stub.platform, { assignWaitMs: 20 });
+
+  // 1) initialize 不认识的 protocolVersion 回退支持最新版本
+  const initFallback = await rpc(service, 'initialize', { protocolVersion: '9999-01-01' });
+  assert.equal(initFallback.result.protocolVersion, '2026-07-28');
+
+  // 2) batch 条数超 100 返回 -32600
+  const bigBatch = Array.from({ length: 101 }, (_, i) => ({ jsonrpc: '2.0', id: i + 1, method: 'ping' }));
+  const bigRes = await service.handlePayload(bigBatch);
+  assert.equal(bigRes.status, 400);
+  assert.equal((bigRes.body as any).error.code, -32600);
+
+  // 3) 非对象 params 返回 -32602
+  const badParamsArray = await service.handlePayload({ jsonrpc: '2.0', id: 1, method: 'ping', params: [] });
+  assert.equal((badParamsArray.body as any).error.code, -32602);
+  const badParamsStr = await service.handlePayload({ jsonrpc: '2.0', id: 2, method: 'ping', params: 'nope' });
+  assert.equal((badParamsStr.body as any).error.code, -32602);
+
+  // 4) assign_task 非法 priority 拒绝
+  const badPriority = await rpc(service, 'tools/call', {
+    name: 'assign_task',
+    arguments: { to: 'dev', title: 't', spec: 's', priority: 'urgent' },
+  });
+  assert.equal(badPriority.result.isError, true);
+  assert.match(badPriority.result.content[0].text, /priority/);
+
+  // 5) assignExternalTask：ensureDmThread 失败时直接返回失败，不得写 conversationId=0 半残任务
+  const { assignExternalTask } = await import('../src/runtime/work/assign.js');
+  const upserted: any[] = [];
+  const brokenWork: any = {
+    deps: {
+      store: { getBot: () => ({ id: 'dev', name: '开发' }) },
+      ensureDmThread: async () => {
+        throw new Error('dm init boom');
+      },
+      refreshBeforeDispatch: async () => {},
+      db: {
+        countRunning: () => 0,
+        upsertTask: (row: any) => upserted.push(row),
+      },
+    },
+  };
+  const res = await assignExternalTask.call(brokenWork, {
+    toBotId: 'dev',
+    title: '失败任务',
+    spec: '说明',
+  });
+  assert.equal(res.ok, false);
+  assert.match(res.message, /dm init boom/);
+  assert.equal(upserted.length, 0, '不得写入 conversationId=0 的半残任务');
 });

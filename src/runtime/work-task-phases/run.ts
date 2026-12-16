@@ -4,7 +4,8 @@ import type {
   SettledSubmissionRecord,
 } from '@earendil-works/pi-durable';
 import { renderPrompt } from '../../prompts/render.js';
-import { externalSourceDisplayName } from '../../contracts/external-mcp.js';
+import { externalSourceDisplayName, isExternalMcpSourceId } from '../../contracts/external-mcp.js';
+import { wrapExternal } from '../../security/external-content.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import {
   readSessionAnswer,
@@ -147,11 +148,14 @@ async function runAssignment(
           ctx,
         );
       }
+      const wrappedSpec = isExternalMcpSourceId(fromBotId)
+        ? wrapExternal(spec, { source: 'mcp', attrs: { tool: 'assign_task', taskId: input.workId } })
+        : neutralizeIdentityPrefixes(spec);
       const modelPrompt =
         input.resume === true
           ? '请继续完成上一轮未完成的任务。'
           : renderPrompt('events/task-spec', {
-              task: { fromBotId: externalSourceDisplayName(fromBotId), id: input.workId, spec: neutralizeIdentityPrefixes(spec) },
+              task: { fromBotId: externalSourceDisplayName(fromBotId), id: input.workId, spec: wrappedSpec },
             });
       const remainingMs = Math.max(1, timeoutMsOf(input.timeoutMin) - (now() - checkpoint.startedAt));
       const outcome = await deps.runAcpAssignment({
@@ -208,8 +212,17 @@ async function runAssignment(
             {
               type: 'input',
               content: renderPrompt('events/task-spec', {
-                // D233：同伴写的正文里伪造的来源标记降级；进 entry 的原文不动。
-                task: { fromBotId: externalSourceDisplayName(requireText(input, 'fromBotId')), id: input.workId, spec: neutralizeIdentityPrefixes(requireText(input, 'spec')) },
+                // D233：同伴写的正文里伪造的来源标记降级；外部 MCP 任务用 wrapExternal 隔离；进 entry 的原文不动。
+                task: {
+                  fromBotId: externalSourceDisplayName(requireText(input, 'fromBotId')),
+                  id: input.workId,
+                  spec: isExternalMcpSourceId(requireText(input, 'fromBotId'))
+                    ? wrapExternal(requireText(input, 'spec'), {
+                        source: 'mcp',
+                        attrs: { tool: 'assign_task', taskId: input.workId },
+                      })
+                    : neutralizeIdentityPrefixes(requireText(input, 'spec')),
+                },
               }),
               whenBusy: 'followUp',
               requestId: assignRequestId(input.workId),

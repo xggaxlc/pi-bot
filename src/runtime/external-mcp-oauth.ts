@@ -14,8 +14,10 @@ import {
   type CimdResolverOptions,
 } from './external-mcp-cimd.js';
 import {
+  DCR_CLIENT_MAX_ENTRIES,
   isStringArray,
   loadOAuthFile,
+  pruneDcrClients,
   saveOAuthFile,
   type AuthCodeRecord,
   type DcrClientRecord,
@@ -27,6 +29,8 @@ const log = createLogger('external-mcp-oauth');
 export const OAUTH_AUTH_CODE_TTL_MS = 5 * 60 * 1000;
 export const OAUTH_ACCESS_TOKEN_TTL_MS = 60 * 60 * 1000;
 export const OAUTH_REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const OAUTH_DCR_MAX_REDIRECT_URIS = 16;
+export const OAUTH_DCR_MAX_CLIENTS = DCR_CLIENT_MAX_ENTRIES;
 
 export const OAUTH_DCR_CLIENT_PREFIX = 'mcpc_';
 export const OAUTH_AUTH_CODE_PREFIX = 'pbc_';
@@ -51,6 +55,7 @@ export type OAuthTokenErrorCode =
   | 'invalid_request'
   | 'invalid_grant'
   | 'invalid_client'
+  | 'invalid_scope'
   | 'unsupported_grant_type';
 
 export type OAuthTokenExchangeResult =
@@ -96,6 +101,7 @@ export interface ExternalMcpOAuthOptions {
   authCodeTtlMs?: number;
   accessTokenTtlMs?: number;
   refreshTokenTtlMs?: number;
+  maxDcrClients?: number;
   cimd?: CimdResolver | CimdResolverOptions;
 }
 
@@ -170,6 +176,7 @@ export class ExternalMcpOAuthStore {
   private readonly authCodeTtlMs: number;
   private readonly accessTokenTtlMs: number;
   private readonly refreshTokenTtlMs: number;
+  private readonly maxDcrClients: number;
   readonly cimd: CimdResolver;
 
   constructor(
@@ -180,6 +187,7 @@ export class ExternalMcpOAuthStore {
     this.authCodeTtlMs = options.authCodeTtlMs ?? OAUTH_AUTH_CODE_TTL_MS;
     this.accessTokenTtlMs = options.accessTokenTtlMs ?? OAUTH_ACCESS_TOKEN_TTL_MS;
     this.refreshTokenTtlMs = options.refreshTokenTtlMs ?? OAUTH_REFRESH_TOKEN_TTL_MS;
+    this.maxDcrClients = Math.max(1, options.maxDcrClients ?? OAUTH_DCR_MAX_CLIENTS);
     this.cimd = options.cimd instanceof CimdResolver
       ? options.cimd
       : new CimdResolver({ ...options.cimd, now: options.cimd?.now ?? this.now });
@@ -190,7 +198,7 @@ export class ExternalMcpOAuthStore {
   }
 
   private save(data: ExternalMcpOAuthFile): void {
-    saveOAuthFile(this.file, data, this.now());
+    saveOAuthFile(this.file, data, this.now(), this.maxDcrClients);
   }
 
   registerDcrClient(raw: unknown): DcrRegistrationResult {
@@ -215,6 +223,13 @@ export class ExternalMcpOAuthStore {
         ok: false,
         error: 'invalid_redirect_uri',
         error_description: 'redirect_uris must be a non-empty array',
+      };
+    }
+    if (body.redirect_uris.length > OAUTH_DCR_MAX_REDIRECT_URIS) {
+      return {
+        ok: false,
+        error: 'invalid_redirect_uri',
+        error_description: `redirect_uris cannot exceed ${OAUTH_DCR_MAX_REDIRECT_URIS} entries`,
       };
     }
     const redirectUris: string[] = [];
@@ -270,6 +285,14 @@ export class ExternalMcpOAuthStore {
     };
 
     const data = this.load();
+    pruneDcrClients(data, nowMs, Math.max(0, this.maxDcrClients - 1));
+    if (data.clients.length >= this.maxDcrClients) {
+      return {
+        ok: false,
+        error: 'invalid_client_metadata',
+        error_description: 'Too many registered DCR clients',
+      };
+    }
     data.clients.push(record);
     this.save(data);
     log.info(`registered external MCP OAuth DCR client ${record.clientId} (${record.clientName})`);
@@ -392,7 +415,7 @@ export class ExternalMcpOAuthStore {
     }
 
     const existingAuth = data.authorizations.find((entry) => entry.clientId === codeRecord.clientId);
-    if (existingAuth?.revokedAt != null && existingAuth.revokedAt >= codeRecord.issuedAt) {
+    if (existingAuth?.revokedAt != null && existingAuth.revokedAt > codeRecord.issuedAt) {
       return { ok: false, error: 'invalid_grant', error_description: 'Client authorization was revoked' };
     }
 
@@ -474,7 +497,7 @@ export class ExternalMcpOAuthStore {
     if (params.scope !== undefined && params.scope.trim() !== '') {
       const parsedScope = parseRequestedScope(params.scope);
       if (!parsedScope.ok || !isScopeSubset(parsedScope.scope, refreshRecord.scope)) {
-        return { ok: false, error: 'invalid_grant', error_description: 'Requested scope exceeds granted scope' };
+        return { ok: false, error: 'invalid_scope', error_description: 'Requested scope exceeds granted scope' };
       }
       targetScope = parsedScope.scope;
     }

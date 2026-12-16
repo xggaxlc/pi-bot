@@ -5,6 +5,8 @@ import type { ExternalMcpOAuthClientType } from '../contracts/external-mcp.js';
 
 const STALE_CODE_GRACE_MS = 10 * 60 * 1000;
 const STALE_TOKEN_GRACE_MS = 24 * 60 * 60 * 1000;
+export const DCR_CLIENT_MAX_ENTRIES = 1000;
+export const DCR_STALE_CLIENT_TTL_MS = 24 * 60 * 60 * 1000;
 
 export interface DcrClientRecord {
   clientId: string;
@@ -240,7 +242,46 @@ export function loadOAuthFile(file: string): ExternalMcpOAuthFile {
   }
 }
 
-export function saveOAuthFile(file: string, data: ExternalMcpOAuthFile, nowMs: number): void {
+export function pruneDcrClients(
+  data: ExternalMcpOAuthFile,
+  nowMs: number,
+  maxEntries = DCR_CLIENT_MAX_ENTRIES,
+): void {
+  const authorizedIds = new Set(
+    data.authorizations.filter((entry) => entry.revokedAt == null).map((entry) => entry.clientId),
+  );
+  const latestRevokedAt = new Map<string, number>();
+  for (const auth of data.authorizations) {
+    if (auth.revokedAt != null) {
+      const prev = latestRevokedAt.get(auth.clientId) ?? 0;
+      if (auth.revokedAt > prev) latestRevokedAt.set(auth.clientId, auth.revokedAt);
+    }
+  }
+  data.clients = data.clients.filter((entry) => {
+    if (authorizedIds.has(entry.clientId)) return true;
+    const anchor = Math.max(entry.createdAt, latestRevokedAt.get(entry.clientId) ?? 0);
+    return anchor + DCR_STALE_CLIENT_TTL_MS > nowMs;
+  });
+  if (data.clients.length > maxEntries) {
+    const excess = data.clients.length - maxEntries;
+    const evictIds = new Set(
+      data.clients
+        .filter((entry) => !authorizedIds.has(entry.clientId))
+        .sort((a, b) => a.createdAt - b.createdAt)
+        .slice(0, excess)
+        .map((entry) => entry.clientId),
+    );
+    data.clients = data.clients.filter((entry) => !evictIds.has(entry.clientId));
+  }
+}
+
+export function saveOAuthFile(
+  file: string,
+  data: ExternalMcpOAuthFile,
+  nowMs: number,
+  maxDcrClients = DCR_CLIENT_MAX_ENTRIES,
+): void {
+  pruneDcrClients(data, nowMs, maxDcrClients);
   data.codes = data.codes.filter((entry) => entry.expiresAt + STALE_CODE_GRACE_MS > nowMs);
   data.accessTokens = data.accessTokens.filter(
     (entry) => (entry.revokedAt == null && entry.expiresAt > nowMs) || entry.expiresAt + STALE_TOKEN_GRACE_MS > nowMs,
