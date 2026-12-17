@@ -54,3 +54,7 @@ async function disarmFileChooserGuardForTab(tabId, frameIds) {
   }
   return { ok: true, intercepted: false, hit: null };
 }
+
+// oxlint：以下符号由 sw.js 经 importScripts 引入的其它模块（或注入页面的调用方）跨文件使用，
+// 单文件分析看不到引用；这里显式引用一次，仅为消除 no-unused-vars 误报，不改变行为。
+void [armFileChooserGuardForTab, disarmFileChooserGuardForTab];
