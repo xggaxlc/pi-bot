@@ -122,7 +122,7 @@ test('1. ACP 排队消息不提前写入 app.chat，取消后不复活且不执�
   const { botId, cid } = await setupAcpBot('fake-q-cancel', 'ACP取消队列测试');
 
   const first = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
-    text: 'DELAY_MS:1500 FIRST_TURN',
+    text: 'DELAY_MS:300 FIRST_TURN',
   });
   assert.equal(first.status, 200);
 
@@ -184,7 +184,7 @@ test('2. ACP steer 请求如实回落为排队，且 /queue/:id/steer 返回 ok:
   const { botId, cid } = await setupAcpBot('fake-q-steer', 'ACP-Steer诚实回落');
 
   const first = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
-    text: 'DELAY_MS:1500 TURN_ONE_STEER_CHECK',
+    text: 'DELAY_MS:300 TURN_ONE_STEER_CHECK',
   });
   assert.equal(first.status, 200);
   await waitForThread(cid, (d) => Boolean(d?.live?.running));
@@ -230,7 +230,7 @@ test('3. ACP 排队消息支持编辑文本与移除图片附件（PATCH /queue/
   const { botId, cid } = await setupAcpBot('fake-q-edit', 'ACP编辑队列测试');
 
   const first = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
-    text: 'DELAY_MS:1500 TURN_ONE_FOR_EDIT',
+    text: 'DELAY_MS:300 TURN_ONE_FOR_EDIT',
   });
   assert.equal(first.status, 200);
   await waitForThread(cid, (d) => Boolean(d?.live?.running));
@@ -354,7 +354,7 @@ test('5. ACP 分身会话中取消排队追加指示不写入时间线也不执�
   const spawned = await work.spawnSubagent({
     conversationId: String(dm.id),
     title: 'ACP排队取消测试分身',
-    spec: 'DELAY_MS:1500 SUBAGENT_PRIMARY_TURN',
+    spec: 'DELAY_MS:300 SUBAGENT_PRIMARY_TURN',
   });
   assert.equal(spawned.ok, true);
   const runId = spawned.runId!;

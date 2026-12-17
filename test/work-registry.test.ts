@@ -69,10 +69,11 @@ test('app.work 定义：name / version 1 / 没有 migrate()', () => {
 });
 
 test('注册表：4 个旧任务定义已退休，只保留蒸馏任务、app.work、app.routine 与 app.card_hold', () => {
-  const platform = source('src/runtime/platform.ts');
+  // 启动流程随 platform 拆分搬进 `platform-lifecycle.ts`（步骤原样，`this.` 改为 `p.`）。
+  const platform = source('src/runtime/platform-lifecycle.ts');
   // 装配块（`installTaskDefinitions`，实现在 `platform-boot.ts`）的入参数组仍写在 `start()` 里。
-  const block = /installTaskDefinitions\(this\.registry, \[[\s\S]*?\]\);/.exec(platform);
-  assert.ok(block != null, 'platform.ts 里找不到 installTaskDefinitions 的装配块');
+  const block = /installTaskDefinitions\(p\.registry, \[[\s\S]*?\]\);/.exec(platform);
+  assert.ok(block != null, 'platform-lifecycle.ts 里找不到 installTaskDefinitions 的装配块');
 
   const tasks = /\[([\s\S]*?)\]/.exec(block[0]);
   assert.ok(tasks != null, '装配块里找不到 tasks 数组');
@@ -84,11 +85,11 @@ test('注册表：4 个旧任务定义已退休，只保留蒸馏任务、app.wo
   assert.deepEqual(
     entries,
     [
-      'this.memoryDistillTask',
-      'this.dmDistillTask',
-      'this.workTask',
-      'this.scheduler.routineTask',
-      'this.cardHold.task',
+      'p.memoryDistillTask',
+      'p.dmDistillTask',
+      'p.workTask',
+      'p.scheduler.routineTask',
+      'p.cardHold.task',
     ],
     '4 个旧定义已退休；D259 增加 app.card_hold，与蒸馏任务、app.work、app.routine 一起注册',
   );
@@ -123,8 +124,8 @@ test('G4b-wire 换的四处：work.ts 三处 + routine-service.ts 一处都指�
 });
 
 test('平台把每个口都接上（没有一处 leave-throwing 的占位）', () => {
-  const platform = source('src/runtime/platform.ts');
-  assert.match(platform, /this\.workTask = this\.workRuntime\.buildWorkTask\(\);/, 'start() 里没有构造 workTask');
+  const platform = source('src/runtime/platform-lifecycle.ts');
+  assert.match(platform, /p\.workTask = p\.workRuntime\.buildWorkTask\(\)/, 'start() 里没有构造 workTask');
   // `buildWorkTask()` 随接线一起搬进 `work-runtime.ts`（platform 拆分，方法体原样）。
   const runtime = source('src/runtime/work-runtime.ts');
   const builder = /\n  buildWorkTask\(\): WorkTask \{[\s\S]*?\n  \}\n/.exec(runtime);

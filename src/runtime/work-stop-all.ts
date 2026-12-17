@@ -8,6 +8,7 @@ import { conversationIdOf } from '../domain/conversation-id.js';
 import type { WorkDeps } from './work.js';
 import { assignRequestId } from './work-ids.js';
 import { applyWorkStatus } from './work-status.js';
+import { isTaskParty } from './work/task-party.js';
 
 const log = createLogger('work');
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -226,7 +227,7 @@ export async function cancelBoardTask(
   if (!task) return { ok: false, message: `没有任务 ${input.taskId}` };
   // 只有当事人能得：派单方（收回自己的活）或执行方（自己停）。之前只认 taskId，
   // 任何 Bot 拿到 id 就能停掉别人的工单与它的下游。
-  if (input.fromBotId !== task.fromBotId && input.fromBotId !== task.toBotId) {
+  if (!isTaskParty(task, input)) {
     return { ok: false, message: `没有任务 ${input.taskId}` };
   }
   if (task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled' || task.status === 'timeout') {

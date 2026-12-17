@@ -11,6 +11,8 @@ import {
 
 const log = createLogger('bg-jobs');
 
+const RECONCILE_BATCH_SIZE = 500;
+
 /**
  * Boot reconciliation of `running` background jobs left over from a previous process lifetime:
  *
@@ -34,14 +36,36 @@ export async function reconcileStaleBackgroundJobs(deps: {
   isProcessAlive?: (pid: number) => boolean;
   readProcessIdentity?: (pid: number) => string | null;
   killOrphanProcessTree?: (pid: number, identity: string | null) => Promise<unknown>;
+  /** 分页批大小（1..500，默认 500）。测试可注入小值验证多页扫尽。 */
+  batchSize?: number;
 }): Promise<BackgroundJobRecord[]> {
   const isAlive = deps.isProcessAlive ?? isProcessAlive;
   const readIdentity = deps.readProcessIdentity ?? readProcessIdentity;
   const killOrphan = deps.killOrphanProcessTree ?? killOrphanProcessTree;
 
-  const candidates = deps.db
-    .listBackgroundJobs({ status: 'running', limit: 500 })
-    .filter((row) => !deps.activeIds.has(row.id));
+  const batchSize = Math.max(1, Math.min(RECONCILE_BATCH_SIZE, Math.trunc(deps.batchSize ?? RECONCILE_BATCH_SIZE)));
+  const listAllRunning = (): BackgroundJobRecord[] => {
+    const rows: BackgroundJobRecord[] = [];
+    const seen = new Set<string>();
+    let before: { createdAt: number; id: string } | undefined;
+    for (;;) {
+      const page = deps.db.listBackgroundJobs({ status: 'running', limit: batchSize, ...(before ? { before } : {}) });
+      let added = 0;
+      for (const row of page) {
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
+        rows.push(row);
+        added += 1;
+      }
+      // 不足一页说明扫尽；整页却没有新行说明游标没有前进，停止以防死循环。
+      if (page.length < batchSize || added === 0) break;
+      const last = page[page.length - 1]!;
+      before = { createdAt: last.createdAt, id: last.id };
+    }
+    return rows;
+  };
+
+  const candidates = listAllRunning().filter((row) => !deps.activeIds.has(row.id));
 
   for (const job of candidates) {
     if (!isLocalEnvId(job.envId) || !job.pid || !isAlive(job.pid)) continue;
@@ -62,7 +86,7 @@ export async function reconcileStaleBackgroundJobs(deps: {
     return [];
   }
 
-  const allRunning = deps.db.listBackgroundJobs({ status: 'running', limit: 500 });
+  const allRunning = listAllRunning();
   const exclude = new Set<string>(deps.activeIds);
   for (const row of allRunning) {
     if (!candidateIds.has(row.id)) {

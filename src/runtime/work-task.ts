@@ -49,6 +49,16 @@ export { WORK_DRAIN_POLL_MS, renderRoutineExecutionPrompt, routineExecRequestId,
  */
 export const ROUTINE_AWAIT_SLICE_MS = 5_000;
 
+let routineAwaitSliceMs = ROUTINE_AWAIT_SLICE_MS;
+
+/**
+ * 测试钩子：缩短 `await` 相位的轮询切片，让定时任务单测不必每次真实等满 5 秒。
+ * 生产代码不调用它，默认仍是 `ROUTINE_AWAIT_SLICE_MS`；传 `undefined` 恢复默认。
+ */
+export function setRoutineAwaitSliceMsForTest(ms: number | undefined): void {
+  routineAwaitSliceMs = ms === undefined ? ROUTINE_AWAIT_SLICE_MS : Math.max(1, Math.floor(ms));
+}
+
 export type {
   WorkTerminalStatus,
   WorkTaskInput,
@@ -118,7 +128,7 @@ export function defineWorkTask(deps: WorkTaskDeps): WorkTask {
     deadlineAt: number,
     ctx: Context,
   ): Promise<void> => {
-    await runtime.sleepUntil(Math.min(now() + ROUTINE_AWAIT_SLICE_MS, deadlineAt), checkpoint, ctx);
+    await runtime.sleepUntil(Math.min(now() + routineAwaitSliceMs, deadlineAt), checkpoint, ctx);
   };
 
   const env: WorkPhaseEnv = { deps, now, sleepSlice };

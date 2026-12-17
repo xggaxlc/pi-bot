@@ -1,5 +1,5 @@
 import { DEFAULTS } from '../../config.js';
-import { EXTERNAL_MCP_SOURCE_ID } from '../../contracts/external-mcp.js';
+import { externalMcpSourceIdForClient } from '../../contracts/external-mcp.js';
 import { resolveSettings } from '../../domain/settings.js';
 import { THINKING_LEVELS, type BoardTask, type BotConfig, type ModelRef, type ThinkingLevel } from '../../domain/types.js';
 import { renderPrompt } from '../../prompts/render.js';
@@ -284,7 +284,11 @@ export async function assignExternalTask(this: WorkServiceInternal, input: {
   title: string;
   spec: string;
   priority?: BoardTask['priority'];
+  /** 建单的 OAuth 客户端 id：工单来源绑定为 `external:mcp:<clientId>`，缺失时拒绝建单。 */
+  clientId: string;
 }): Promise<{ ok: boolean; message: string; task?: BoardTask }> {
+  const clientId = typeof input.clientId === 'string' ? input.clientId.trim() : '';
+  if (!clientId) return { ok: false, message: '缺少外部接入客户端标识，拒绝建单。' };
   const target = this.deps.store.getBot(input.toBotId);
   if (!target) {
     const candidates = this.deps.store.listBots().map((bot) => bot.id);
@@ -313,7 +317,7 @@ export async function assignExternalTask(this: WorkServiceInternal, input: {
   if (running >= limit) return concurrencyRefusal(target.id, running, limit);
 
   return await dispatchAssignment.call(this, {
-    fromBotId: EXTERNAL_MCP_SOURCE_ID,
+    fromBotId: externalMcpSourceIdForClient(clientId),
     fromConversationId: '',
     target,
     title: input.title,

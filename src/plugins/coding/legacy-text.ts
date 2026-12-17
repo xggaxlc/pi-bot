@@ -56,11 +56,20 @@ async function headBytes(env: ExecutionEnv, target: string, context: Context): P
 }
 
 /** Read the file and decide whether it is legacy text the tools cannot read on their own. */
+/**
+ * Test hook: pin the legacy code page instead of asking the OS. Production callers never pass it, so the default is
+ * still `legacyEncoding()`; tests use it to exercise the GBK/gb18030 path on Linux, where there is no code page.
+ */
+export interface LegacyTextOptions {
+  legacy?: string | null;
+}
+
 async function probeLegacyText(
   env: ExecutionEnv | undefined,
   rawPath: string,
   context: Context,
   maxBytes: number,
+  options: LegacyTextOptions = {},
 ): Promise<LegacyProbe> {
   if (!env || typeof env.readBinaryFile !== 'function') return { kind: 'skip' };
   // The upstream tool runs `normalizeToolPath` (strip a leading `@`, NBSP → space) before it touches the file, so the
@@ -70,7 +79,7 @@ async function probeLegacyText(
   // Only two kinds of file can need this module: one whose decode may fall back to the legacy code page (Windows), and
   // one that declares UTF-16 with a BOM. Four bytes answer the second question, and on POSIX they are all an ordinary
   // UTF-8 file ever costs — `read`/`edit` are hot paths, and the whole-file probe used to read every file twice.
-  const legacy = legacyEncoding();
+  const legacy = options.legacy === undefined ? legacyEncoding() : (options.legacy ?? undefined);
   const bom = bomEncoding((await headBytes(env, target, context)) ?? new Uint8Array());
   if (legacy === undefined && (bom === undefined || bom.encoding === 'utf-8')) return { kind: 'skip' };
   const info = await env.fileInfo(target, context);
@@ -244,8 +253,9 @@ export async function executeReadWithLegacyText<Args extends { path: string }>(
   args: Args,
   api: ToolApi,
   ctx: Context,
+  options: LegacyTextOptions = {},
 ): Promise<unknown | undefined> {
-  const probe = await probeLegacyText(api.env, args.path, ctx, MAX_READ_BYTES);
+  const probe = await probeLegacyText(api.env, args.path, ctx, MAX_READ_BYTES, options);
   if (probe.kind !== 'text') return undefined;
   const buffer = new TextEncoder().encode(probe.decoded.text);
   const env = withReader(api.env!, probe.abs, buffer);
@@ -271,8 +281,9 @@ export async function executeEditWithLegacyText<Args extends { path: string }>(
   args: Args,
   api: ToolApi,
   ctx: Context,
+  options: LegacyTextOptions = {},
 ): Promise<unknown | undefined> {
-  const probe = await probeLegacyText(api.env, args.path, ctx, MAX_EDIT_BYTES);
+  const probe = await probeLegacyText(api.env, args.path, ctx, MAX_EDIT_BYTES, options);
   if (probe.kind === 'skip') return undefined;
   if (probe.kind === 'binary') {
     throw new Error(`Could not edit file: ${args.path}. It is a binary file, and edit will not rewrite it as text.`);

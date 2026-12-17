@@ -43,6 +43,8 @@ export interface AcpAuthModalViewProps {
   loadingMethods: boolean;
   attempt: AcpAuthAttemptView | null;
   selectedMethodId: string | null;
+  /** 正在发起的登录方式 id；非空时禁用全部方式按钮并显示加载态。 */
+  startingMethodId?: string | null;
   code: string;
   submittingCode: boolean;
   error: string | null;
@@ -110,6 +112,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
   methods,
   loadingMethods,
   attempt,
+  startingMethodId = null,
   code,
   submittingCode,
   error,
@@ -202,7 +205,9 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
                       key={method.id}
                       type="button"
                       onClick={() => onSelectMethod(method.id)}
-                      className={`w-full text-left p-3 rounded-[var(--radius-md)] border transition-colors cursor-pointer ${
+                      disabled={Boolean(startingMethodId)}
+                      aria-busy={startingMethodId === method.id}
+                      className={`w-full text-left p-3 rounded-[var(--radius-md)] border transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default ${
                         isRecommended
                           ? 'border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand)_6%,transparent)] hover:bg-[color-mix(in_srgb,var(--accent-brand)_10%,transparent)]'
                           : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)]'
@@ -220,6 +225,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
                           )}
                         </div>
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-surface-2)] text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+                          {startingMethodId === method.id && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
                           {method.type === 'terminal' && <Terminal className="w-2.5 h-2.5" />}
                           <span>{method.id}</span>
                         </span>
@@ -463,6 +469,7 @@ export const AcpAuthModal: React.FC<AcpAuthModalProps> = ({
   const [loadingMethods, setLoadingMethods] = useState(false);
   const [attempt, setAttempt] = useState<AcpAuthAttemptView | null>(null);
   const [selectedMethodId, setSelectedMethodId] = useState<string | null>(null);
+  const [startingMethodId, setStartingMethodId] = useState<string | null>(null);
   const [code, setCode] = useState('');
   const [submittingCode, setSubmittingCode] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -524,7 +531,8 @@ export const AcpAuthModal: React.FC<AcpAuthModalProps> = ({
   }, [open, agentId, agent?.authMethods]);
 
   const handleSelectMethod = async (methodId: string) => {
-    if (!agentId) return;
+    if (!agentId || startingMethodId) return;
+    setStartingMethodId(methodId);
     setSelectedMethodId(methodId);
     setError(null);
     setCode('');
@@ -540,6 +548,8 @@ export const AcpAuthModal: React.FC<AcpAuthModalProps> = ({
       setAttempt(view);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('acp.auth.startFailed'));
+    } finally {
+      setStartingMethodId(null);
     }
   };
 
@@ -607,6 +617,7 @@ export const AcpAuthModal: React.FC<AcpAuthModalProps> = ({
       loadingMethods={loadingMethods}
       attempt={attempt}
       selectedMethodId={selectedMethodId}
+      startingMethodId={startingMethodId}
       code={code}
       submittingCode={submittingCode}
       error={error}

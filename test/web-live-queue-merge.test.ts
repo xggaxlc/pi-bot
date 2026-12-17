@@ -397,3 +397,11 @@ test('handleSendMessage 与 ChatInputBar 接线：传递 clientSubmissionId、�
   assert.match(barSrc, /sendingRef\.current \|\| !activeBot/);
   assert.match(barSrc, /sendingRef\.current = true/);
 });
+
+test('mergeLiveState：事件没带 live（null/undefined）时保留上一份状态', () => {
+  const prev = { conversationId: 'c1', running: true, queue: [{ id: 'q1', text: '排队' }] };
+  assert.equal(mergeLiveState(prev as any, null), prev);
+  assert.equal(mergeLiveState(prev as any, undefined), prev);
+  assert.equal(mergeLiveState(null, null), null);
+  assert.equal(mergeLiveState(null, undefined), null);
+});

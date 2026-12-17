@@ -217,9 +217,9 @@ test('#649：connected 处理器不再按「首连」早退，且恰好补拉一
 });
 
 test('App 的首屏 onLoaded 走 applyTranscriptLoad（不是整表替换）', () => {
-  const program = parseWebSource(APP);
+  const program = parseWebSource('app/useConversationLoader.ts');
   const onLoaded = findAll(program, 'Property', (node) => (node.key?.name ?? node.key?.value) === 'onLoaded');
-  assert.equal(onLoaded.length, 1, 'App.tsx 里应当只有一个 onLoaded（首屏加载的落点）');
+  assert.equal(onLoaded.length, 1, 'useConversationLoader.ts 里应当只有一个 onLoaded（首屏加载的落点）');
   const loader = onLoaded[0].value;
 
   assert.equal(
@@ -233,7 +233,7 @@ test('App 的首屏 onLoaded 走 applyTranscriptLoad（不是整表替换）', (
   const writes = findCalls(loader, 'setEntries');
   assert.ok(writes.length > 0, 'onLoaded 至少要把算好的 entries 写回状态');
   for (const write of writes) {
-    const written = textOf(APP, write.arguments?.[0]).replace(/\s+/g, '');
+    const written = textOf('app/useConversationLoader.ts', write.arguments?.[0]).replace(/\s+/g, '');
     assert.ok(
       written.startsWith('window.'),
       `onLoaded 里的 setEntries 只能写 applyTranscriptLoad 的结果，实际写的是 ${written}`,
