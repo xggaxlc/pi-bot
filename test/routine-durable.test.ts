@@ -81,6 +81,9 @@ fs.writeFileSync(
 );
 
 const { app, platform } = await import('../src/server.js');
+const { setRoutineAwaitSliceMsForTest } = await import('../src/runtime/work-task.js');
+// 提速：把定时运行 await 相位的 5 秒轮询切片缩短到 100ms（只影响本测试进程，生产默认不变）。
+setRoutineAwaitSliceMsForTest(100);
 const { MAX_CONCURRENT_SCHEDULED_RUNS, RESTART_CATCHUP_GRACE_MS, ROUTINE_TASK_NAME } = await import(
   '../src/runtime/scheduler.js'
 );
