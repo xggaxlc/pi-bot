@@ -348,12 +348,15 @@ test('the global cap holds the fourth due plan back (no row, no next_run_at chan
   assert.match(manualError, new RegExp(`当前已有 ${MAX_CONCURRENT_SCHEDULED_RUNS} 个定时任务在跑`));
   assert.equal(runRows(manualSchedule).length, 0, 'the refused manual run wrote nothing');
 
-  // 有空位之后的 tick 把第 4 个跑起来。
+  // 有空位之后的 tick 把第 4 个跑起来。切片缩到 100ms 后，这一轮可能在 `pumpRoutines` 返回前就已收尾，
+  // 所以等 run 行出现再断言，而不是同步盯 `runningRunId`（跑得快时它已经回到 null）。
   await releaseAll(running);
   await pumpRoutines(platform);
-  assert.ok(platform.db.getScheduledTask(waiting[0]!)!.runningRunId !== null, 'the held-back plan runs once there is room');
+  await waitFor(() => runRows(waiting[0]!).length === 1, 'the held-back plan runs once there is room');
+  const heldRun = runRows(waiting[0]!)[0]!;
   assert.equal(runRows(waiting[0]!).length, 1);
-  assert.equal(runRows(waiting[0]!)[0]!.scheduledAt, slot, 'on the slot it was waiting for');
+  assert.equal(heldRun.scheduledAt, slot, 'on the slot it was waiting for');
+  assert.notEqual(heldRun.status, 'skipped', 'the held-back plan really ran, not just recorded as skipped');
 
   await releaseAll(scheduleIds);
 });
