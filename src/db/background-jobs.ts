@@ -144,6 +144,11 @@ export function listBackgroundJobs(
     status?: BackgroundJobStatus | 'active' | 'all';
     limit?: number;
     offset?: number;
+    /**
+     * 键集游标：只取排序位于该 (createdAt, id) 之后的行（排序为 created_at DESC, id DESC）。
+     * 与 offset 不同，扫描期间前面插入新行也不会导致漏行或重复。仅用于单一状态（如 running）的扫描。
+     */
+    before?: { createdAt: number; id: string };
   } = {},
 ): BackgroundJobRecord[] {
   const clauses: string[] = [];
@@ -159,6 +164,10 @@ export function listBackgroundJobs(
   if (options.status && options.status !== 'all') {
     clauses.push('status = ?');
     params.push(options.status === 'active' ? 'running' : options.status);
+  }
+  if (options.before) {
+    clauses.push('(created_at < ? OR (created_at = ? AND id < ?))');
+    params.push(options.before.createdAt, options.before.createdAt, options.before.id);
   }
   const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
   const limit = Math.max(1, Math.min(500, options.limit ?? 100));
