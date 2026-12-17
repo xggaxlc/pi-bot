@@ -638,11 +638,23 @@ export function registerExternalMcp(app: Hono, platform: Platform, options: Exte
       );
       return c.json({ error: 'Unauthorized' }, 401);
     }
+    const clientId = typeof verdict.clientId === 'string' ? verdict.clientId.trim() : '';
+    if (!clientId) {
+      c.header(
+        'WWW-Authenticate',
+        `Bearer error="invalid_token", resource_metadata="${resourceMetadataUrl}", scope="${EXTERNAL_MCP_OAUTH_SCOPE}"`,
+      );
+      return c.json({ error: 'Unauthorized' }, 401);
+    }
+    if (!service.allowRequest(clientId)) {
+      c.header('Retry-After', '1');
+      return c.json({ error: 'Too Many Requests' }, 429);
+    }
     const text = await c.req.text();
     if (Buffer.byteLength(text, 'utf8') > MAX_MCP_BODY_BYTES) {
       return c.json({ error: 'Request body too large' }, 413);
     }
-    const result = await service.handleText(text, origin);
+    const result = await service.handleText(text, origin, { clientId });
     if (result.body === undefined) {
       return c.body(null, result.status as 202);
     }

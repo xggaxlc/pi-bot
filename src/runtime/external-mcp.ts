@@ -1,8 +1,14 @@
 import type { BoardTask, BotConfig } from '../domain/types.js';
+import { externalMcpSourceIdForClient } from '../contracts/external-mcp.js';
 import {
-  EXTERNAL_MCP_SOURCE_ID,
-  isExternalMcpSourceId,
-} from '../contracts/external-mcp.js';
+  ClientRateLimiter,
+  DEFAULT_MAX_WAITERS_GLOBAL,
+  DEFAULT_MAX_WAITERS_PER_BATCH,
+  DEFAULT_MAX_WAITERS_PER_CLIENT,
+  DEFAULT_MCP_RATE_LIMIT_BURST,
+  DEFAULT_MCP_RATE_LIMIT_PER_MINUTE,
+  WaiterGate,
+} from './external-mcp-limits.js';
 
 /**
  * 外部 MCP 客户端（Claude Code / Codex 等）的标准 MCP 服务端入口。
@@ -76,6 +82,8 @@ export interface ExternalMcpPlatform {
     title: string;
     spec: string;
     priority?: BoardTask['priority'];
+    /** 建单的 OAuth 客户端 id；工单来源写成 `external:mcp:<clientId>`。 */
+    clientId: string;
   }): Promise<{ ok: boolean; message: string; task?: BoardTask }>;
   messageTask(input: {
     taskId: string;
@@ -94,6 +102,25 @@ export interface ExternalMcpOptions {
   taskTtlMs?: number;
   taskPollIntervalMs?: number;
   now?: () => number;
+  /** wait_task 并发等待上限：每客户端 / 全局 / 单个 JSON-RPC batch。 */
+  maxWaitersPerClient?: number;
+  maxWaitersGlobal?: number;
+  maxWaitersPerBatch?: number;
+  /** POST /mcp 按 clientId 的令牌桶：容量与每分钟补充量；burst <= 0 关闭限流。 */
+  rateLimitBurst?: number;
+  rateLimitPerMinute?: number;
+}
+
+/** 每个 POST /mcp 请求的调用方上下文（service 是单例，不能存到实例上）。 */
+export interface ExternalMcpRequestContext {
+  /** OAuth 鉴权得到的 clientId；缺失时一律拒绝（fail-closed）。 */
+  clientId?: string;
+}
+
+interface CallScope {
+  clientId: string;
+  sourceId: string;
+  batchWaiters: number;
 }
 
 export interface JsonRpcHttpResult {
@@ -164,113 +191,10 @@ function serverCapabilities(): Record<string, unknown> {
   };
 }
 
-export function buildExternalMcpToolDefinitions(): Array<Record<string, unknown>> {
-  return [
-    {
-      name: 'list_bots',
-      description: '列出平台上可协作的 Bot（id、名称、定位）。',
-      inputSchema: {
-        type: 'object',
-        properties: {},
-      },
-    },
-    {
-      name: 'get_bot',
-      description: '查看单个 Bot 的详细资料：分组、模型、思考等级、当前在跑/排队任务数等公开信息。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          botId: { type: 'string', description: '目标 Bot id，可用 list_bots 查看。' },
-        },
-        required: ['botId'],
-      },
-    },
-    {
-      name: 'send_message',
-      description: '给指定 Bot 的主对话发一条单向消息，不打断当前轮。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          to: { type: 'string', description: '目标 Bot id，可用 list_bots 查看。' },
-          text: { type: 'string', description: '消息正文。' },
-        },
-        required: ['to', 'text'],
-      },
-    },
-    {
-      name: 'assign_task',
-      description:
-        '给指定 Bot 派任务，创建后立即返回 taskId；之后用 wait_task 等待结果（单次最多 30 秒）、get_task 查看状态、cancel_task 取消。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          to: { type: 'string', description: '目标 Bot id，可用 list_bots 查看。' },
-          title: { type: 'string', description: '一句话标题。' },
-          spec: { type: 'string', description: '自包含的任务说明书：需求、验收标准、相关文件路径。' },
-          priority: {
-            type: 'string',
-            enum: ['low', 'normal', 'high'],
-            description: 'low / normal / high，默认 normal。',
-          },
-        },
-      },
-    },
-    {
-      name: 'get_task',
-      description: '查看外部派出的任务摘要：id、标题、状态、目标 Bot、进度、结果或错误、创建时间等。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          taskId: { type: 'string', description: 'assign_task 返回的任务 id。' },
-        },
-        required: ['taskId'],
-      },
-    },
-    {
-      name: 'wait_task',
-      description:
-        '等待任务到达终态，单次最多 30 秒；已完成返回结果文本，失败/超时返回错误文本，取消返回已取消，未完成返回当前状态与继续等待提示。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          taskId: { type: 'string', description: 'assign_task 返回的任务 id。' },
-        },
-        required: ['taskId'],
-      },
-    },
-    {
-      name: 'cancel_task',
-      description: '取消外部派出的任务（仅限外部接入来源的任务），可选的取消原因。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          taskId: { type: 'string', description: 'assign_task 返回的任务 id。' },
-          reason: { type: 'string', description: '取消原因，缺省为「外部接入取消」。' },
-        },
-        required: ['taskId'],
-      },
-    },
-    {
-      name: 'message_task',
-      description:
-        '给外部派出的任务追加说明或改需求（仅限外部接入来源的任务）。默认 interrupt：未开跑时撤回派单，在跑时打断当前轮立即处理；steer 在下一个工具边界改计划；followUp 等这一轮结束再说。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          taskId: { type: 'string', description: 'assign_task 返回的任务 id。' },
-          text: { type: 'string', description: '要追加的话，可以借此改需求。' },
-          mode: {
-            type: 'string',
-            enum: ['interrupt', 'steer', 'followUp'],
-            description:
-              '默认 interrupt：未开跑时撤回派单，在跑时打断当前轮立即处理；steer 在下一个工具边界改计划；followUp 等这一轮结束再说。',
-          },
-        },
-        required: ['taskId', 'text'],
-      },
-    },
-  ];
-}
+
+import { buildExternalMcpToolDefinitions } from './external-mcp-tools.js';
+
+export { buildExternalMcpToolDefinitions };
 
 function mapTaskStatus(status: BoardTask['status']): string {
   if (status === 'queued' || status === 'running') return 'working';
@@ -299,7 +223,10 @@ export class ExternalMcpService {
     taskTtlMs: number;
     taskPollIntervalMs: number;
     now: () => number;
+    maxWaitersPerBatch: number;
   };
+  private readonly waiters: WaiterGate;
+  private readonly rateLimiter: ClientRateLimiter;
 
   constructor(
     private readonly platform: ExternalMcpPlatform,
@@ -313,10 +240,36 @@ export class ExternalMcpService {
       taskTtlMs: Math.max(1, options.taskTtlMs ?? DEFAULT_EXTERNAL_TASK_TTL_MS),
       taskPollIntervalMs: Math.max(1, options.taskPollIntervalMs ?? DEFAULT_EXTERNAL_TASK_POLL_INTERVAL_MS),
       now: options.now ?? (() => Date.now()),
+      maxWaitersPerBatch: Math.max(1, options.maxWaitersPerBatch ?? DEFAULT_MAX_WAITERS_PER_BATCH),
     };
+    this.waiters = new WaiterGate(
+      Math.max(1, options.maxWaitersPerClient ?? DEFAULT_MAX_WAITERS_PER_CLIENT),
+      Math.max(1, options.maxWaitersGlobal ?? DEFAULT_MAX_WAITERS_GLOBAL),
+    );
+    this.rateLimiter = new ClientRateLimiter(
+      options.rateLimitBurst ?? DEFAULT_MCP_RATE_LIMIT_BURST,
+      options.rateLimitPerMinute ?? DEFAULT_MCP_RATE_LIMIT_PER_MINUTE,
+      this.opts.now,
+    );
   }
 
-  async handleText(rawText: string, origin?: string): Promise<JsonRpcHttpResult> {
+  private scopeFor(context: ExternalMcpRequestContext | undefined): CallScope | undefined {
+    const clientId = typeof context?.clientId === 'string' ? context.clientId.trim() : '';
+    if (!clientId) return undefined;
+    return { clientId, sourceId: externalMcpSourceIdForClient(clientId), batchWaiters: 0 };
+  }
+
+  /** POST /mcp 入口的按客户端限流；false 表示应返回 429。 */
+  allowRequest(clientId: string): boolean {
+    return this.rateLimiter.allow(clientId);
+  }
+
+  async handleText(
+    rawText: string,
+    origin?: string,
+    context?: ExternalMcpRequestContext,
+  ): Promise<JsonRpcHttpResult> {
+    if (!this.scopeFor(context)) return { status: 401, body: { error: 'Unauthorized' } };
     if (!rawText.trim()) {
       return {
         status: 400,
@@ -329,10 +282,16 @@ export class ExternalMcpService {
     } catch {
       return { status: 400, body: jsonRpcError(null, -32700, 'Parse error') };
     }
-    return await this.handlePayload(parsed, origin);
+    return await this.handlePayload(parsed, origin, context);
   }
 
-  async handlePayload(rawBody: unknown, origin?: string): Promise<JsonRpcHttpResult> {
+  async handlePayload(
+    rawBody: unknown,
+    origin?: string,
+    context?: ExternalMcpRequestContext,
+  ): Promise<JsonRpcHttpResult> {
+    const scope = this.scopeFor(context);
+    if (!scope) return { status: 401, body: { error: 'Unauthorized' } };
     const isBatch = Array.isArray(rawBody);
     const messages: unknown[] = isBatch ? (rawBody as unknown[]) : [rawBody];
     if (
@@ -347,13 +306,13 @@ export class ExternalMcpService {
         body: jsonRpcError(null, -32600, `Invalid Request: batch size exceeds maximum of ${MAX_MCP_BATCH_SIZE}`),
       };
     }
-    const settled = await Promise.all(messages.map((rawMsg) => this.dispatchSingle(rawMsg, origin)));
+    const settled = await Promise.all(messages.map((rawMsg) => this.dispatchSingle(rawMsg, origin, scope)));
     const responses = settled.filter((entry): entry is Record<string, unknown> => entry !== undefined);
     if (responses.length === 0) return { status: 202 };
     return { status: 200, body: isBatch ? responses : responses[0] };
   }
 
-  private async dispatchSingle(rawMsg: unknown, origin?: string): Promise<Record<string, unknown> | undefined> {
+  private async dispatchSingle(rawMsg: unknown, origin: string | undefined, scope: CallScope): Promise<Record<string, unknown> | undefined> {
     if (!rawMsg || typeof rawMsg !== 'object' || Array.isArray(rawMsg)) {
       return jsonRpcError(null, -32600, 'Invalid Request');
     }
@@ -419,17 +378,17 @@ export class ExternalMcpService {
         return { jsonrpc: '2.0', id, result: { tools: buildExternalMcpToolDefinitions() } };
       }
       if (method === 'tools/call') {
-        const result = await this.handleToolCall(params);
+        const result = await this.handleToolCall(params, scope);
         return { jsonrpc: '2.0', id, result };
       }
       if (method === 'tasks/get') {
-        return await this.handleTasksGet(id, params);
+        return await this.handleTasksGet(id, params, scope);
       }
       if (method === 'tasks/update') {
-        return await this.handleTasksUpdate(id, params);
+        return await this.handleTasksUpdate(id, params, scope);
       }
       if (method === 'tasks/cancel') {
-        return await this.handleTasksCancel(id, params);
+        return await this.handleTasksCancel(id, params, scope);
       }
       return jsonRpcError(id, -32601, `Method not found: ${method}`);
     } catch (error) {
@@ -437,17 +396,17 @@ export class ExternalMcpService {
     }
   }
 
-  private async handleToolCall(params: Record<string, unknown>): Promise<unknown> {
+  private async handleToolCall(params: Record<string, unknown>, scope: CallScope): Promise<unknown> {
     const name = typeof params.name === 'string' ? params.name : '';
     const args = isRecord(params.arguments) ? params.arguments : {};
     if (name === 'list_bots') return this.handleListBots();
     if (name === 'get_bot') return this.handleGetBot(args);
     if (name === 'send_message') return await this.handleSendMessage(args);
-    if (name === 'assign_task') return await this.handleAssignTask(params, args);
-    if (name === 'get_task') return this.handleGetTask(args);
-    if (name === 'wait_task') return await this.handleWaitTask(args);
-    if (name === 'cancel_task') return await this.handleCancelTask(args);
-    if (name === 'message_task') return await this.handleMessageTask(args);
+    if (name === 'assign_task') return await this.handleAssignTask(params, args, scope);
+    if (name === 'get_task') return this.handleGetTask(args, scope);
+    if (name === 'wait_task') return await this.handleWaitTask(args, scope);
+    if (name === 'cancel_task') return await this.handleCancelTask(args, scope);
+    if (name === 'message_task') return await this.handleMessageTask(args, scope);
     return textResult(`未知工具：${name}`, true);
   }
 
@@ -518,6 +477,7 @@ export class ExternalMcpService {
   private async handleAssignTask(
     params: Record<string, unknown>,
     args: Record<string, unknown>,
+    scope: CallScope,
   ): Promise<unknown> {
     const to = typeof args.to === 'string' ? args.to.trim() : '';
     const title = typeof args.title === 'string' ? args.title.trim() : '';
@@ -534,7 +494,7 @@ export class ExternalMcpService {
     }
     const priority: BoardTask['priority'] =
       args.priority === 'low' || args.priority === 'high' ? args.priority : 'normal';
-    const created = await this.platform.assignExternalTask({ toBotId: to, title, spec, priority });
+    const created = await this.platform.assignExternalTask({ toBotId: to, title, spec, priority, clientId: scope.clientId });
     if (!created.ok || !created.task) {
       return textResult(created.message, true);
     }
@@ -550,41 +510,59 @@ export class ExternalMcpService {
     return taskId || textResult('taskId 必填', true);
   }
 
-  private handleGetTask(args: Record<string, unknown>): CallToolResult {
+  private handleGetTask(args: Record<string, unknown>, scope: CallScope): CallToolResult {
     const taskId = this.requireTaskId(args);
     if (typeof taskId !== 'string') return taskId;
-    const task = this.externalTask(taskId);
+    const task = this.externalTask(taskId, scope);
     if (!task) return textResult(`没有任务 ${taskId}`, true);
     return this.summaryResult(task);
   }
 
-  private async handleWaitTask(args: Record<string, unknown>): Promise<CallToolResult> {
+  private async handleWaitTask(args: Record<string, unknown>, scope: CallScope): Promise<CallToolResult> {
     const taskId = this.requireTaskId(args);
     if (typeof taskId !== 'string') return taskId;
-    const task = this.externalTask(taskId);
+    const task = this.externalTask(taskId, scope);
     if (!task) return textResult(`没有任务 ${taskId}`, true);
-    const settled = await this.waitForTask(taskId, this.opts.assignWaitMs);
-    return this.waitResult(settled ?? task);
+    if (TERMINAL_STATUSES.has(task.status)) return this.waitResult(task);
+    if (scope.batchWaiters >= this.opts.maxWaitersPerBatch) return this.busyWaitResult(task);
+    const release = this.waiters.tryAcquire(scope.clientId);
+    if (!release) return this.busyWaitResult(task);
+    scope.batchWaiters += 1;
+    try {
+      const settled = await this.waitForTask(taskId, this.opts.assignWaitMs);
+      return this.waitResult(settled ?? task);
+    } finally {
+      scope.batchWaiters -= 1;
+      release();
+    }
   }
 
-  private async handleCancelTask(args: Record<string, unknown>): Promise<CallToolResult> {
+  private busyWaitResult(task: BoardTask): CallToolResult {
+    return textResult(
+      `任务 #${task.id} 仍在运行（状态: ${task.status}），当前等待请求过多，请稍后重试 wait_task，或先用 get_task({ taskId: "${task.id}" }) 查看状态。`,
+      true,
+      { taskId: task.id, status: task.status, retry: true },
+    );
+  }
+
+  private async handleCancelTask(args: Record<string, unknown>, scope: CallScope): Promise<CallToolResult> {
     const taskId = this.requireTaskId(args);
     if (typeof taskId !== 'string') return taskId;
-    const task = this.externalTask(taskId);
+    const task = this.externalTask(taskId, scope);
     if (!task) return textResult(`没有任务 ${taskId}`, true);
     const customReason = typeof args.reason === 'string' ? args.reason.trim() : '';
     const res = await this.platform.cancelTask({
       taskId,
       reason: customReason || '外部接入取消',
-      fromBotId: EXTERNAL_MCP_SOURCE_ID,
+      fromBotId: scope.sourceId,
     });
     return textResult(res.message, !res.ok);
   }
 
-  private async handleMessageTask(args: Record<string, unknown>): Promise<CallToolResult> {
+  private async handleMessageTask(args: Record<string, unknown>, scope: CallScope): Promise<CallToolResult> {
     const taskId = this.requireTaskId(args);
     if (typeof taskId !== 'string') return taskId;
-    const task = this.externalTask(taskId);
+    const task = this.externalTask(taskId, scope);
     if (!task) return textResult(`没有任务 ${taskId}`, true);
     const text = typeof args.text === 'string' ? args.text.trim() : '';
     const mode =
@@ -595,14 +573,15 @@ export class ExternalMcpService {
       taskId,
       text,
       mode,
-      fromBotId: EXTERNAL_MCP_SOURCE_ID,
+      fromBotId: scope.sourceId,
     });
     return textResult(res.message, !res.ok);
   }
 
-  private externalTask(taskId: string): BoardTask | undefined {
+  /** 只认当前客户端自己建的工单：跨客户端、历史裸 `external:mcp` 一律视为未找到。 */
+  private externalTask(taskId: string, scope: CallScope): BoardTask | undefined {
     const task = this.platform.db.getTask(taskId);
-    if (!task || !isExternalMcpSourceId(task.fromBotId)) return undefined;
+    if (!task || task.fromBotId !== scope.sourceId) return undefined;
     return task;
   }
 
@@ -759,36 +738,36 @@ export class ExternalMcpService {
     return jsonRpcError(id, -32602, 'Failed to retrieve task: Task not found');
   }
 
-  private async handleTasksGet(id: unknown, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private async handleTasksGet(id: unknown, params: Record<string, unknown>, scope: CallScope): Promise<Record<string, unknown>> {
     const capabilityError = this.requireTasksCapability(id, params);
     if (capabilityError) return capabilityError;
     const taskId = typeof params.taskId === 'string' ? params.taskId.trim() : '';
-    const task = taskId ? this.externalTask(taskId) : undefined;
+    const task = taskId ? this.externalTask(taskId, scope) : undefined;
     if (!task) return this.taskLookupError(id);
     return { jsonrpc: '2.0', id, result: this.getTaskResult(task) };
   }
 
-  private async handleTasksUpdate(id: unknown, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private async handleTasksUpdate(id: unknown, params: Record<string, unknown>, scope: CallScope): Promise<Record<string, unknown>> {
     const capabilityError = this.requireTasksCapability(id, params);
     if (capabilityError) return capabilityError;
     const taskId = typeof params.taskId === 'string' ? params.taskId.trim() : '';
-    const task = taskId ? this.externalTask(taskId) : undefined;
+    const task = taskId ? this.externalTask(taskId, scope) : undefined;
     if (!task) return this.taskLookupError(id);
-    return { jsonrpc: '2.0', id, result: { resultType: 'complete' } };
+    return jsonRpcError(id, -32601, 'tasks/update 暂不支持输入写回，请改用 message_task 追加任务说明');
   }
 
-  private async handleTasksCancel(id: unknown, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private async handleTasksCancel(id: unknown, params: Record<string, unknown>, scope: CallScope): Promise<Record<string, unknown>> {
     const capabilityError = this.requireTasksCapability(id, params);
     if (capabilityError) return capabilityError;
     const taskId = typeof params.taskId === 'string' ? params.taskId.trim() : '';
-    const task = taskId ? this.externalTask(taskId) : undefined;
+    const task = taskId ? this.externalTask(taskId, scope) : undefined;
     if (!task) return this.taskLookupError(id);
     if (!TERMINAL_STATUSES.has(task.status)) {
       try {
         await this.platform.cancelTask({
           taskId,
           reason: '外部接入取消',
-          fromBotId: EXTERNAL_MCP_SOURCE_ID,
+          fromBotId: scope.sourceId,
         });
       } catch {
         // cancellation is cooperative; still acknowledge the request

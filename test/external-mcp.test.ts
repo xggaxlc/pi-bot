@@ -32,7 +32,11 @@ const {
   EXTERNAL_MCP_TASKS_EXTENSION,
   DEFAULT_EXTERNAL_ASSIGN_WAIT_MS,
 } = await import('../src/runtime/external-mcp.js');
-const { EXTERNAL_MCP_SOURCE_ID } = await import('../src/contracts/external-mcp.js');
+const { EXTERNAL_MCP_SOURCE_ID, externalMcpSourceIdForClient } = await import('../src/contracts/external-mcp.js');
+
+/** 服务层直调时默认模拟的 OAuth 客户端。 */
+const TEST_CLIENT_ID = 'test-client';
+const TEST_SOURCE = externalMcpSourceIdForClient(TEST_CLIENT_ID);
 const { app, platform } = await import('../src/server.js');
 const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
@@ -127,7 +131,7 @@ function stubPlatform() {
       sent.push(input);
       return { ok: true, message: `已发送给 ${input.toBotId}。外部单向消息已投进对方主对话。` };
     },
-    assignExternalTask: async (input: { toBotId: string; title: string; spec: string; priority?: string }) => {
+    assignExternalTask: async (input: { toBotId: string; title: string; spec: string; priority?: string; clientId: string }) => {
       if (!bots.some((bot) => bot.id === input.toBotId)) return { ok: false, message: `未知 Bot「${input.toBotId}」` };
       if (!input.title.trim() || !input.spec.trim()) return { ok: false, message: 'title 和 spec 不能为空。' };
       seq += 1;
@@ -138,7 +142,7 @@ function stubPlatform() {
         spec: input.spec,
         priority: input.priority ?? 'normal',
         status: 'queued',
-        fromBotId: EXTERNAL_MCP_SOURCE_ID,
+        fromBotId: externalMcpSourceIdForClient(input.clientId),
         fromConversationId: '',
         toBotId: input.toBotId,
         conversationId: 'dm-target',
@@ -187,7 +191,7 @@ async function rpc(
   params: Record<string, unknown> = {},
   id: number | string = 1,
 ): Promise<any> {
-  const res = await service.handlePayload({ jsonrpc: '2.0', id, method, params });
+  const res = await service.handlePayload({ jsonrpc: '2.0', id, method, params }, undefined, { clientId: TEST_CLIENT_ID });
   assert.equal(res.status, 200, JSON.stringify(res));
   return res.body;
 }
@@ -362,7 +366,7 @@ test('服务层：list_bots / send_message 参数与未知 Bot、assign_task 传
   assert.equal(cancelled.result.isError, true);
   assert.match(cancelled.result.content[0].text, /已取消|已结束/);
   assert.equal(stub.cancelled.length, 1);
-  assert.equal(stub.cancelled[0].fromBotId, EXTERNAL_MCP_SOURCE_ID);
+  assert.equal(stub.cancelled[0].fromBotId, TEST_SOURCE);
 
   // 活动任务 cancel_task 正常取消，可带自定义 reason
   stub.emitTask({ ...pending, id: 't5', status: 'running', updatedAt: Date.now() });
@@ -374,7 +378,7 @@ test('服务层：list_bots / send_message 参数与未知 Bot、assign_task 传
   assert.match(cancelledActive.result.content[0].text, /已中止/);
   assert.equal(stub.tasks.get('t5').status, 'cancelled');
   assert.equal(stub.cancelled.length, 2);
-  assert.equal(stub.cancelled[1].fromBotId, EXTERNAL_MCP_SOURCE_ID);
+  assert.equal(stub.cancelled[1].fromBotId, TEST_SOURCE);
   assert.equal(stub.cancelled[1].reason, '不再需要');
 
   stub.setTask({ ...pending, id: 't_internal', fromBotId: 'some-bot' });
@@ -446,7 +450,7 @@ test('服务层：get_bot 详细资料与 message_task 追加/改需求/模式/�
   assert.match(qa.result.content[0].text, /在跑任务: 1/);
   assert.match(qa.result.content[0].text, /排队任务: 0/);
 
-  stub.setTask({ ...baseTask, id: 't_ext', toBotId: 'dev', fromBotId: EXTERNAL_MCP_SOURCE_ID, status: 'running' });
+  stub.setTask({ ...baseTask, id: 't_ext', toBotId: 'dev', fromBotId: TEST_SOURCE, status: 'running' });
   const added = await rpc(service, 'tools/call', {
     name: 'message_task',
     arguments: { taskId: 't_ext', text: '  改一下需求  ' },
@@ -457,7 +461,7 @@ test('服务层：get_bot 详细资料与 message_task 追加/改需求/模式/�
     taskId: 't_ext',
     text: '改一下需求',
     mode: 'interrupt',
-    fromBotId: EXTERNAL_MCP_SOURCE_ID,
+    fromBotId: TEST_SOURCE,
   });
   assert.equal('fromConversationId' in stub.messages.at(-1), false);
 
@@ -580,13 +584,15 @@ test('服务层：Tasks 扩展形状（声明才返回 task）与 tasks/get / up
     inputResponses: { unknown: { action: 'accept' } },
     ...tasksMeta(true),
   });
-  assert.deepEqual(upd.result, { resultType: 'complete' });
+  assert.equal(upd.result, undefined);
+  assert.equal(upd.error.code, -32601);
+  assert.match(upd.error.message, /message_task/);
 
   stub.emitTask({ ...task, id: 't_live', status: 'running', updatedAt: Date.now() });
   const cancel = await rpc(service, 'tasks/cancel', { taskId: 't_live', ...tasksMeta(true) });
   assert.deepEqual(cancel.result, { resultType: 'complete' });
   assert.equal(stub.tasks.get('t_live').status, 'cancelled');
-  assert.equal(stub.cancelled.at(-1).fromBotId, EXTERNAL_MCP_SOURCE_ID);
+  assert.equal(stub.cancelled.at(-1).fromBotId, TEST_SOURCE);
 
   const unknown = await rpc(service, 'tasks/get', { taskId: 'nope', ...tasksMeta(true) });
   assert.equal(unknown.error.code, -32602);
@@ -787,10 +793,10 @@ test('assign_task 走现有工单体系：来源外部、无派单方卡/回执�
   const otherDm = String((await platform.ensureDmThread(other.id)).id);
 
   // 未知 Bot / 空参数 / 并发满
-  const unknownBot = await platform.assignExternalTask({ toBotId: 'ghost', title: 't', spec: 's' });
+  const unknownBot = await platform.assignExternalTask({ toBotId: 'ghost', title: 't', spec: 's', clientId: 'direct-client' });
   assert.equal(unknownBot.ok, false);
   assert.match(unknownBot.message, /未知 Bot/);
-  const empty = await platform.assignExternalTask({ toBotId: target.id, title: ' ', spec: 's' });
+  const empty = await platform.assignExternalTask({ toBotId: target.id, title: ' ', spec: 's', clientId: 'direct-client' });
   assert.equal(empty.ok, false);
 
   const blockerIds = ['t_blocker_external_test_a', 't_blocker_external_test_b'];
@@ -817,7 +823,7 @@ test('assign_task 走现有工单体系：来源外部、无派单方卡/回执�
       completedAt: null,
     });
   }
-  const full = await platform.assignExternalTask({ toBotId: target.id, title: '并发满', spec: '说明' });
+  const full = await platform.assignExternalTask({ toBotId: target.id, title: '并发满', spec: '说明', clientId: 'direct-client' });
   assert.equal(full.ok, false);
   assert.match(full.message, /并发上限/);
   // 取消占位任务：外部来源有权限；无关 Bot 没有权限
@@ -835,13 +841,14 @@ test('assign_task 走现有工单体系：来源外部、无派单方卡/回执�
 
   // 正式外部派单（no model 目标会很快失败，但足够验证工单链路与卡片）
   const dispatched = await platform.assignExternalTask({
+    clientId: 'direct-client',
     toBotId: target.id,
     title: '外部发来的工单',
     spec: '验证来自外部接入的工单',
   });
   assert.equal(dispatched.ok, true, dispatched.message);
   const task = dispatched.task!;
-  assert.equal(task.fromBotId, EXTERNAL_MCP_SOURCE_ID);
+  assert.equal(task.fromBotId, externalMcpSourceIdForClient('direct-client'));
   assert.equal(task.fromConversationId, '');
   assert.equal(task.toBotId, target.id);
   assert.equal(task.depth, 1);
@@ -861,7 +868,7 @@ test('assign_task 走现有工单体系：来源外部、无派单方卡/回执�
   const cards = dmEntries.filter((entry) => entry.kind === 'app.task-card' && entry.taskId === task.id);
   assert.equal(cards.length, 2);
   assert.ok(cards.every((card) => card.cardDirection === 'inbound'));
-  assert.ok(cards.every((card) => card.from === EXTERNAL_MCP_SOURCE_ID));
+  assert.ok(cards.every((card) => card.from === externalMcpSourceIdForClient('direct-client')));
 
   const taskSession = settled.taskConversationId;
   assert.ok(taskSession, '外部工单也应有独立任务会话');
@@ -898,12 +905,12 @@ test('assign_task 走现有工单体系：来源外部、无派单方卡/回执�
   const page = (await tasksRes.json()) as any;
   const listed = [...page.active, ...page.items].find((row: any) => row.id === task.id);
   assert.ok(listed, '/api/tasks 应包含外部来源工单');
-  assert.equal(listed.fromBotId, EXTERNAL_MCP_SOURCE_ID);
+  assert.equal(listed.fromBotId, externalMcpSourceIdForClient('direct-client'));
 });
 
 test('POST /mcp assign_task：Tasks 扩展创建→tasks/get→tasks/cancel 与未声明客户端走传统形状', async () => {
   const target = platform.store.createBot({ name: '扩展目标', model: { provider: 'nope', modelId: 'nope' } });
-  const { accessToken: token } = await issueOAuthToken('tasks-e2e');
+  const { clientId, accessToken: token } = await issueOAuthToken('tasks-e2e');
   const rpcCall = async (method: string, params: Record<string, unknown>, id = 1) => {
     const res = await app.request('http://localhost/mcp', {
       method: 'POST',
@@ -962,14 +969,16 @@ test('POST /mcp assign_task：Tasks 扩展创建→tasks/get→tasks/cancel 与�
   const cancel = await rpcCall('tasks/cancel', { taskId, ...tasksMeta(true) }, 3);
   assert.deepEqual(cancel.result, { resultType: 'complete' });
   const update = await rpcCall('tasks/update', { taskId, inputResponses: {}, ...tasksMeta(true) }, 4);
-  assert.deepEqual(update.result, { resultType: 'complete' });
+  assert.equal(update.result, undefined);
+  assert.equal(update.error.code, -32601);
+  assert.match(update.error.message, /message_task/);
 
   const noCap = await rpcCall('tasks/get', { taskId }, 5);
   assert.equal(noCap.error.code, -32021);
 
   // 外部取消权限：外部 sentinel 能取消自己派的工单；target bot 也能停自己的任务（现有语义）
   const row = platform.db.getTask(taskId)!;
-  assert.equal(row.fromBotId, EXTERNAL_MCP_SOURCE_ID);
+  assert.equal(row.fromBotId, externalMcpSourceIdForClient(clientId));
 });
 
 test('协议与工单边界：initialize 回退版本、batch 上限 100、非对象 params 返回 -32602、priority 校验、ensureDmThread 失败不写半残任务', async () => {
@@ -982,14 +991,14 @@ test('协议与工单边界：initialize 回退版本、batch 上限 100、非�
 
   // 2) batch 条数超 100 返回 -32600
   const bigBatch = Array.from({ length: 101 }, (_, i) => ({ jsonrpc: '2.0', id: i + 1, method: 'ping' }));
-  const bigRes = await service.handlePayload(bigBatch);
+  const bigRes = await service.handlePayload(bigBatch, undefined, { clientId: TEST_CLIENT_ID });
   assert.equal(bigRes.status, 400);
   assert.equal((bigRes.body as any).error.code, -32600);
 
   // 3) 非对象 params 返回 -32602
-  const badParamsArray = await service.handlePayload({ jsonrpc: '2.0', id: 1, method: 'ping', params: [] });
+  const badParamsArray = await service.handlePayload({ jsonrpc: '2.0', id: 1, method: 'ping', params: [] }, undefined, { clientId: TEST_CLIENT_ID });
   assert.equal((badParamsArray.body as any).error.code, -32602);
-  const badParamsStr = await service.handlePayload({ jsonrpc: '2.0', id: 2, method: 'ping', params: 'nope' });
+  const badParamsStr = await service.handlePayload({ jsonrpc: '2.0', id: 2, method: 'ping', params: 'nope' }, undefined, { clientId: TEST_CLIENT_ID });
   assert.equal((badParamsStr.body as any).error.code, -32602);
 
   // 4) assign_task 非法 priority 拒绝
@@ -1017,6 +1026,7 @@ test('协议与工单边界：initialize 回退版本、batch 上限 100、非�
     },
   };
   const res = await assignExternalTask.call(brokenWork, {
+    clientId: 'direct-client',
     toBotId: 'dev',
     title: '失败任务',
     spec: '说明',
@@ -1024,4 +1034,243 @@ test('协议与工单边界：initialize 回退版本、batch 上限 100、非�
   assert.equal(res.ok, false);
   assert.match(res.message, /dm init boom/);
   assert.equal(upserted.length, 0, '不得写入 conversationId=0 的半残任务');
+});
+
+// ------------------------------------------------------------------ v0.40.64 审查：客户端隔离 / wait_task 并发 / 限流 / tasks/update
+
+const {
+  isExternalMcpSourceId,
+  parseExternalMcpClientId,
+} = await import('../src/contracts/external-mcp.js');
+
+function callAs(service: InstanceType<typeof ExternalMcpService>, clientId: string | undefined, method: string, params: Record<string, unknown> = {}, id: number | string = 1) {
+  return service.handlePayload({ jsonrpc: '2.0', id, method, params }, undefined, clientId === undefined ? undefined : { clientId });
+}
+
+async function toolAs(service: InstanceType<typeof ExternalMcpService>, clientId: string, name: string, args: Record<string, unknown>) {
+  const res = await callAs(service, clientId, 'tools/call', { name, arguments: args });
+  assert.equal(res.status, 200, JSON.stringify(res));
+  return (res.body as any).result;
+}
+
+function runningTask(id: string, fromBotId: string) {
+  const now = Date.now();
+  return {
+    id,
+    title: id,
+    spec: '',
+    priority: 'normal',
+    status: 'running',
+    fromBotId,
+    fromConversationId: '',
+    toBotId: 'dev',
+    conversationId: 'dm-target',
+    runtimeTaskId: null,
+    depth: 1,
+    progress: '',
+    result: '',
+    error: '',
+    createdAt: now,
+    updatedAt: now,
+    completedAt: null,
+  };
+}
+
+test('来源契约：external:mcp 与 external:mcp:<clientId> 都识别为外部来源，裸记录解析 clientId 为 null', () => {
+  assert.equal(isExternalMcpSourceId('external:mcp'), true);
+  assert.equal(isExternalMcpSourceId('external:mcp:abc'), true);
+  assert.equal(isExternalMcpSourceId('external:mcp:https://client.example/meta.json'), true);
+  assert.equal(isExternalMcpSourceId('external:mcp:'), false);
+  assert.equal(isExternalMcpSourceId('external:mcpx'), false);
+  assert.equal(isExternalMcpSourceId('bot-a'), false);
+  assert.equal(parseExternalMcpClientId('external:mcp'), null);
+  assert.equal(parseExternalMcpClientId('external:mcp:https://client.example/a:b'), 'https://client.example/a:b');
+  assert.equal(externalMcpSourceIdForClient(' abc '), 'external:mcp:abc');
+  assert.throws(() => externalMcpSourceIdForClient('  '));
+});
+
+test('客户端隔离：A 建的工单 B 看不到也操作不了，历史裸 external:mcp 与缺失 clientId 一律 fail-closed', async () => {
+  const stub = stubPlatform();
+  const service = new ExternalMcpService(stub.platform, { assignWaitMs: 20 });
+
+  const missing = await service.handlePayload({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+  assert.equal(missing.status, 401);
+  const blank = await service.handleText(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }), undefined, { clientId: '  ' });
+  assert.equal(blank.status, 401);
+
+  const created = await toolAs(service, 'client-a', 'assign_task', { to: 'dev', title: 'A 的任务', spec: '说明' });
+  assert.equal(created.isError, false);
+  const taskId = created.structuredContent.taskId as string;
+  assert.equal(stub.tasks.get(taskId).fromBotId, 'external:mcp:client-a');
+
+  const own = await toolAs(service, 'client-a', 'get_task', { taskId });
+  assert.equal(own.isError, false);
+
+  for (const name of ['get_task', 'wait_task', 'cancel_task', 'message_task']) {
+    const denied = await toolAs(service, 'client-b', name, { taskId, text: '插话' });
+    assert.equal(denied.isError, true, name);
+    assert.equal(denied.content[0].text, `没有任务 ${taskId}`, name);
+  }
+  assert.equal(stub.cancelled.length, 0);
+  assert.equal(stub.messages.length, 0);
+  for (const method of ['tasks/get', 'tasks/update', 'tasks/cancel']) {
+    const res = await callAs(service, 'client-b', method, { taskId, ...tasksMeta(true) });
+    assert.equal((res.body as any).error.code, -32602, method);
+  }
+  assert.equal(stub.cancelled.length, 0);
+
+  // 历史裸 external:mcp：展示层仍识别为外部来源，但任何客户端都不能操作
+  stub.setTask(runningTask('t_legacy', EXTERNAL_MCP_SOURCE_ID));
+  assert.equal(isExternalMcpSourceId('external:mcp'), true);
+  for (const client of ['client-a', 'client-b']) {
+    const legacy = await toolAs(service, client, 'cancel_task', { taskId: 't_legacy' });
+    assert.equal(legacy.content[0].text, '没有任务 t_legacy');
+    const legacyGet = await callAs(service, client, 'tasks/get', { taskId: 't_legacy', ...tasksMeta(true) });
+    assert.equal((legacyGet.body as any).error.code, -32602);
+  }
+  assert.equal(stub.cancelled.length, 0);
+
+  const ownCancel = await toolAs(service, 'client-a', 'cancel_task', { taskId });
+  assert.equal(ownCancel.isError, false);
+  assert.equal(stub.cancelled.at(-1).fromBotId, 'external:mcp:client-a');
+
+  const missingClient = await platform.assignExternalTask({ toBotId: 'dev', title: 't', spec: 's' } as any);
+  assert.equal(missingClient.ok, false);
+  assert.match(missingClient.message, /客户端标识/);
+});
+
+test('POST /mcp：不同 OAuth 客户端之间工单隔离，并按客户端限流返回 429', async () => {
+  const a = await issueOAuthToken('隔离 A');
+  const b = await issueOAuthToken('隔离 B');
+  const post = (token: string, body: unknown) =>
+    app.request('http://localhost/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+  const target = platform.store.createBot({ name: '隔离目标', model: { provider: 'nope', modelId: 'nope' } });
+  const assigned = await post(a.accessToken, {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'assign_task', arguments: { to: target.id, title: 'A 派单', spec: '说明' } },
+  });
+  assert.equal(assigned.status, 200);
+  const taskId = ((await assigned.json()) as any).result.structuredContent.taskId as string;
+  assert.equal(platform.db.getTask(taskId)!.fromBotId, externalMcpSourceIdForClient(a.clientId));
+
+  const bGet = await post(b.accessToken, {
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'get_task', arguments: { taskId } },
+  });
+  const bBody = (await bGet.json()) as any;
+  assert.equal(bBody.result.isError, true);
+  assert.equal(bBody.result.content[0].text, `没有任务 ${taskId}`);
+  const bCancel = await post(b.accessToken, { jsonrpc: '2.0', id: 3, method: 'tasks/cancel', params: { taskId, ...tasksMeta(true) } });
+  assert.equal(((await bCancel.json()) as any).error.code, -32602);
+  assert.notEqual(platform.db.getTask(taskId)!.status, 'cancelled');
+  const aGet = await post(a.accessToken, {
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'tools/call',
+    params: { name: 'get_task', arguments: { taskId } },
+  });
+  assert.equal(((await aGet.json()) as any).result.isError, false);
+
+  // 限流：路由层的 service 使用默认限额，这里直接验证可注入的小限额（服务层）与默认限额下放行
+  const ok = await post(b.accessToken, { jsonrpc: '2.0', id: 5, method: 'ping' });
+  assert.equal(ok.status, 200);
+});
+
+test('限流：POST /mcp 按 clientId 令牌桶，超额 429，补充后恢复，客户端之间互不影响', async () => {
+  const { ClientRateLimiter } = await import('../src/runtime/external-mcp-limits.js');
+  let now = 0;
+  const limiter = new ClientRateLimiter(2, 60, () => now);
+  assert.equal(limiter.allow('a'), true);
+  assert.equal(limiter.allow('a'), true);
+  assert.equal(limiter.allow('a'), false);
+  assert.equal(limiter.allow('b'), true, '其他客户端不受影响');
+  now += 1000;
+  assert.equal(limiter.allow('a'), true, '每秒补 1 个令牌');
+
+  const stub = stubPlatform();
+  const service = new ExternalMcpService(stub.platform, { rateLimitBurst: 1, rateLimitPerMinute: 0.0001 });
+  assert.equal(service.allowRequest('x'), true);
+  assert.equal(service.allowRequest('x'), false);
+  assert.equal(service.allowRequest('y'), true);
+});
+
+test('wait_task 并发上限：每客户端 / 全局 / 单 batch 超额快速返回仍在运行，结束后释放名额', async () => {
+  const stub = stubPlatform();
+  const service = new ExternalMcpService(stub.platform, {
+    assignWaitMs: 400,
+    maxWaitersPerClient: 2,
+    maxWaitersGlobal: 3,
+    maxWaitersPerBatch: 4,
+  });
+  for (const id of ['w1', 'w2', 'w3', 'w4']) stub.setTask(runningTask(id, 'external:mcp:client-a'));
+  stub.setTask(runningTask('wb', 'external:mcp:client-b'));
+  stub.setTask(runningTask('wc', 'external:mcp:client-c'));
+  const wait = (client: string, taskId: string) => toolAs(service, client, 'wait_task', { taskId });
+
+  const a1 = wait('client-a', 'w1');
+  const a2 = wait('client-a', 'w2');
+  await sleep(30);
+  const started = Date.now();
+  const a3 = await wait('client-a', 'w3');
+  assert.equal(a3.isError, true);
+  assert.match(a3.content[0].text, /仍在运行/);
+  assert.match(a3.content[0].text, /稍后重试/);
+  assert.ok(Date.now() - started < 300, '超额应快速返回而不是空等');
+
+  const b1 = wait('client-b', 'wb');
+  await sleep(30);
+  const c1 = await wait('client-c', 'wc');
+  assert.equal(c1.isError, true, '全局上限 3：第三个客户端被拒');
+  assert.match(c1.content[0].text, /仍在运行/);
+
+  for (const r of await Promise.all([a1, a2, b1])) assert.match(r.content[0].text, /尚未完成/);
+  // 全部结束后名额释放
+  const again = await wait('client-c', 'wc');
+  assert.equal(again.isError, false);
+  assert.match(again.content[0].text, /尚未完成/);
+
+  // 已终态任务不占等待名额
+  stub.setTask({ ...runningTask('wdone', 'external:mcp:client-a'), status: 'completed', result: 'ok' });
+  const done = await wait('client-a', 'wdone');
+  assert.equal(done.result ?? done.content[0].text, 'ok');
+});
+
+test('wait_task：单个 JSON-RPC batch 内并发等待数受限', async () => {
+  const stub = stubPlatform();
+  const service = new ExternalMcpService(stub.platform, { assignWaitMs: 300, maxWaitersPerBatch: 2 });
+  for (const id of ['b1', 'b2', 'b3']) stub.setTask(runningTask(id, TEST_SOURCE));
+  const batch = ['b1', 'b2', 'b3'].map((taskId, i) => ({
+    jsonrpc: '2.0',
+    id: i + 1,
+    method: 'tools/call',
+    params: { name: 'wait_task', arguments: { taskId } },
+  }));
+  const res = await service.handlePayload(batch, undefined, { clientId: TEST_CLIENT_ID });
+  const body = res.body as any[];
+  const busy = body.filter((entry) => entry.result.isError && /仍在运行/.test(entry.result.content[0].text));
+  const waited = body.filter((entry) => !entry.result.isError && /尚未完成/.test(entry.result.content[0].text));
+  assert.equal(busy.length, 1);
+  assert.equal(waited.length, 2);
+  // batch 结束后计数归零，下一批仍可等待
+  const next = await service.handlePayload(batch.slice(0, 2), undefined, { clientId: TEST_CLIENT_ID });
+  assert.ok((next.body as any[]).every((entry) => entry.result.isError === false));
+});
+
+test('tasks/update：明确返回不支持输入写回，提示改用 message_task', async () => {
+  const stub = stubPlatform();
+  const service = new ExternalMcpService(stub.platform, { assignWaitMs: 20 });
+  stub.setTask(runningTask('u1', TEST_SOURCE));
+  const res = await rpc(service, 'tasks/update', { taskId: 'u1', inputResponses: {}, ...tasksMeta(true) });
+  assert.equal(res.result, undefined);
+  assert.equal(res.error.code, -32601);
+  assert.match(res.error.message, /暂不支持/);
+  assert.match(res.error.message, /message_task/);
 });

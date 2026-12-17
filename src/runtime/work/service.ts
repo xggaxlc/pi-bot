@@ -50,6 +50,7 @@ export class WorkService {
     title: string;
     spec: string;
     priority?: BoardTask['priority'];
+    clientId: string;
   }): Promise<{ ok: boolean; message: string; task?: BoardTask }> {
     return assignExternalTaskImpl.call(this as unknown as WorkServiceInternal, input);
   }
