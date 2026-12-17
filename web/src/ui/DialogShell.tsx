@@ -57,6 +57,10 @@ export const DialogShell: React.FC<DialogShellProps> = ({
             'data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none',
             hasMobileSheet &&
               'max-sm:data-[state=open]:animate-sheet-bottom max-sm:data-[state=closed]:animate-sheet-bottom-out',
+            // 移动端底部 sheet 没有 footer 时，由内容区自己让出底部安全区（有 footer 时由调用方的 footerClassName 处理）。
+            hasMobileSheet &&
+              footer === undefined &&
+              'max-sm:pb-[env(safe-area-inset-bottom,0px)]',
             maxWidthClassName,
             contentClassName,
           )}

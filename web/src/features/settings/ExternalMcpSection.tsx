@@ -33,6 +33,7 @@ export function ExternalMcpSection() {
   const [copiedEndpoint, setCopiedEndpoint] = useState(false);
   const [revokingId, setRevokingId] = useState('');
   const [revokeError, setRevokeError] = useState('');
+  const [revokeConfirmId, setRevokeConfirmId] = useState('');
   const [endpoint] = useState(initialEndpoint);
 
   const reload = useCallback(async () => {
@@ -67,6 +68,7 @@ export function ExternalMcpSection() {
           method: 'POST',
           body: { clientId },
         });
+        setRevokeConfirmId('');
         await reload();
       } catch (error) {
         setRevokeError(error instanceof Error ? error.message : t('settings.externalMcp.revokeFailed'));
@@ -195,8 +197,11 @@ export function ExternalMcpSection() {
                 </span>
                 <button
                   type="button"
-                  disabled={revokingId === client.clientId}
-                  onClick={() => void handleRevoke(client.clientId)}
+                  disabled={Boolean(revokingId)}
+                  onClick={() => {
+                    setRevokeError('');
+                    setRevokeConfirmId(client.clientId);
+                  }}
                   className={`${btnClass} inline-flex items-center gap-1 shrink-0`}
                   data-testid="external-mcp-revoke-client"
                 >
@@ -210,6 +215,36 @@ export function ExternalMcpSection() {
               </li>
             ))}
           </ul>
+        )}
+        {revokeConfirmId && clients.some((client) => client.clientId === revokeConfirmId) && (
+          <div
+            className="flex items-center gap-2 flex-wrap rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-2.5 py-1.5"
+            data-testid="external-mcp-revoke-confirm"
+          >
+            <span className="text-[11px] text-[var(--text-muted)] flex-1 min-w-0">
+              {t('settings.externalMcp.revokeHint', {
+                name: clients.find((client) => client.clientId === revokeConfirmId)?.clientName ?? revokeConfirmId,
+              })}
+            </span>
+            <button
+              type="button"
+              disabled={Boolean(revokingId)}
+              onClick={() => void handleRevoke(revokeConfirmId)}
+              className={`${btnClass} inline-flex items-center gap-1`}
+              data-testid="external-mcp-revoke-confirm-btn"
+            >
+              {revokingId === revokeConfirmId && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{t('settings.externalMcp.revokeConfirm')}</span>
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(revokingId)}
+              onClick={() => setRevokeConfirmId('')}
+              className={btnClass}
+            >
+              {t('settings.externalMcp.cancel')}
+            </button>
+          </div>
         )}
       </div>
 

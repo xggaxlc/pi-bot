@@ -128,7 +128,8 @@ export function mergeLiveState(
   data: LiveStateView | null | undefined,
   options?: { now?: number; claimedMap?: Map<string, number> },
 ): LiveStateView | null {
-  if (!data) return null;
+  // 事件没带 live（null/undefined）时保留上一份状态，与 backgroundJobs 缺字段保留的口径一致。
+  if (!data) return prev;
   const backendQueue = data.queue || [];
   const prevQueue = prev?.queue || [];
   const now = options?.now ?? Date.now();

@@ -51,6 +51,8 @@ export function BrowserPairingCard() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [revokingId, setRevokingId] = useState('');
+  const [revokeError, setRevokeError] = useState('');
+  const [revokeConfirmId, setRevokeConfirmId] = useState('');
   const [renamingId, setRenamingId] = useState('');
   const [renameDraft, setRenameDraft] = useState('');
   const [renameBusy, setRenameBusy] = useState(false);
@@ -105,11 +107,13 @@ export function BrowserPairingCard() {
   const revokeAsset = useCallback(
     async (assetId: string) => {
       setRevokingId(assetId);
+      setRevokeError('');
       try {
         await api(`/api/ext/assets/${encodeURIComponent(assetId)}/revoke`, { method: 'POST' });
+        setRevokeConfirmId('');
         await reload();
       } catch {
-        setLoadError(t('settings.browser.loadFailed'));
+        setRevokeError(t('settings.browser.revokeFailed'));
       } finally {
         setRevokingId('');
       }
@@ -225,6 +229,17 @@ export function BrowserPairingCard() {
           </button>
         </div>
 
+        {revokeError && (
+          <div
+            role="alert"
+            className="flex items-center gap-1.5 text-xs text-rose-600 dark:text-rose-400"
+            data-testid="browser-revoke-error"
+          >
+            <AlertCircle className="size-3.5" />
+            {revokeError}
+          </div>
+        )}
+
         {loadError && (
           <div className="flex items-center gap-2 text-xs" data-testid="browser-load-error">
             <span className="flex items-center gap-1.5 text-rose-600 dark:text-rose-400">
@@ -327,15 +342,46 @@ export function BrowserPairingCard() {
                         </button>
                         <button
                           type="button"
-                          disabled={revokingId === a.assetId}
-                          onClick={() => void revokeAsset(a.assetId)}
+                          disabled={Boolean(revokingId)}
+                          onClick={() => {
+                            setRevokeError('');
+                            setRevokeConfirmId(a.assetId);
+                          }}
                           className={`${btnClass} shrink-0`}
+                          data-testid={`browser-asset-revoke-${a.assetId}`}
                         >
-                          {t('settings.browser.revoke')}
+                          {revokingId === a.assetId ? t('settings.browser.working') : t('settings.browser.revoke')}
                         </button>
                       </>
                     )}
                   </div>
+                  {revokeConfirmId === a.assetId && renamingId !== a.assetId && (
+                    <div
+                      className="flex items-center gap-2 flex-wrap pl-[18px]"
+                      data-testid={`browser-asset-revoke-confirm-${a.assetId}`}
+                    >
+                      <span className="text-[11px] text-[var(--text-muted)]">
+                        {t('settings.browser.revokeHint', { name: browserAssetTitle(a.label) })}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={Boolean(revokingId)}
+                        onClick={() => void revokeAsset(a.assetId)}
+                        className={btnClass}
+                        data-testid={`browser-asset-revoke-confirm-btn-${a.assetId}`}
+                      >
+                        {revokingId === a.assetId ? t('settings.browser.working') : t('settings.browser.revokeConfirm')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(revokingId)}
+                        onClick={() => setRevokeConfirmId('')}
+                        className={btnClass}
+                      >
+                        {t('settings.browser.cancel')}
+                      </button>
+                    </div>
+                  )}
                   <p className="text-[11px] text-[var(--text-muted)] pl-[18px] flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                     <span>
                       {t('settings.browser.lastSeen', {

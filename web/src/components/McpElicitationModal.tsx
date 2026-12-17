@@ -184,26 +184,26 @@ export const McpElicitationModal: React.FC = () => {
         const label = prop.title || key;
         const enumOptions = getEnumOptions(prop);
         if (enumOptions.length > 0 && !enumOptions.some((x) => String(x.value) === String(val))) {
-          setError(`${label}: invalid option`);
+          setError(t('mcp.elicitation.invalidOption', { label }));
           return;
         }
         if (typeof val === 'string') {
           if (prop.minLength !== undefined && val.length < prop.minLength) {
-            setError(`${label}: minLength ${prop.minLength}`);
+            setError(t('mcp.elicitation.minLength', { label, min: prop.minLength }));
             return;
           }
           if (prop.maxLength !== undefined && val.length > prop.maxLength) {
-            setError(`${label}: maxLength ${prop.maxLength}`);
+            setError(t('mcp.elicitation.maxLength', { label, max: prop.maxLength }));
             return;
           }
         }
         if (typeof val === 'number') {
           if (prop.minimum !== undefined && val < prop.minimum) {
-            setError(`${label}: minimum ${prop.minimum}`);
+            setError(t('mcp.elicitation.minimum', { label, min: prop.minimum }));
             return;
           }
           if (prop.maximum !== undefined && val > prop.maximum) {
-            setError(`${label}: maximum ${prop.maximum}`);
+            setError(t('mcp.elicitation.maximum', { label, max: prop.maximum }));
             return;
           }
         }
@@ -224,7 +224,7 @@ export const McpElicitationModal: React.FC = () => {
         },
       );
       if (action === 'accept' && res?.action === 'decline') {
-        setError('输入不合法，已拒绝');
+        setError(t('mcp.elicitation.declinedInvalid'));
         setSubmitting(false);
         setSubmittingOptionIndex(null);
         return;
@@ -398,6 +398,8 @@ export const McpElicitationModal: React.FC = () => {
         }
       }}
       maxWidthClassName="max-w-md"
+      contentClassName="max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-t-[var(--radius-xl)] max-sm:rounded-b-none max-sm:animate-sheet-bottom"
+      footerClassName="max-sm:rounded-b-none max-sm:pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))]"
       title={
         <span className="flex items-center justify-between gap-2">
           <span className="flex items-center gap-2 min-w-0">
