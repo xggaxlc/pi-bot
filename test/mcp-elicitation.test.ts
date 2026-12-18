@@ -1937,6 +1937,113 @@ test('#894 McpElicitationModal renders multi-select checkboxes, defaults, limits
   );
 });
 
+test('#903 array required/minItems semantics follow JSON Schema in runtime validation and manager decisions', async () => {
+  const optionalSchema = {
+    type: 'object' as const,
+    properties: {
+      colors: {
+        type: 'array' as const,
+        minItems: 1,
+        maxItems: 2,
+        items: { type: 'string' as const, enum: ['red', 'blue'] },
+      },
+    },
+  };
+  assert.deepEqual(validateAndSanitizeElicitationContent(optionalSchema, {}), {});
+  assert.equal(validateAndSanitizeElicitationContent(optionalSchema, { colors: [] }), null, 'provided empty array still violates minItems');
+  assert.deepEqual(validateAndSanitizeElicitationContent(optionalSchema, { colors: ['red'] }), { colors: ['red'] });
+
+  const requiredSchema = {
+    type: 'object' as const,
+    properties: {
+      colors: {
+        type: 'array' as const,
+        items: { type: 'string' as const, enum: ['red', 'blue'] },
+      },
+    },
+    required: ['colors'],
+  };
+  assert.deepEqual(validateAndSanitizeElicitationContent(requiredSchema, { colors: [] }), { colors: [] });
+  assert.equal(validateAndSanitizeElicitationContent(requiredSchema, {}), null, 'required still requires the key to appear');
+
+  const requiredMinSchema = {
+    ...requiredSchema,
+    properties: {
+      colors: { ...requiredSchema.properties.colors, minItems: 1 },
+    },
+  };
+  assert.equal(validateAndSanitizeElicitationContent(requiredMinSchema, { colors: [] }), null, 'minItems >= 1 rejects an empty required array');
+
+  const manager = new McpElicitationManager(5_000);
+  const pOptional = manager.handleCreate('array-semantics-srv', { message: 'optional', requestedSchema: optionalSchema });
+  const optionalReq = manager.listPending().find((item) => item.message === 'optional')!;
+  assert.deepEqual(manager.decide(optionalReq.id, { action: 'accept', content: {} }), { ok: true, action: 'accept' });
+  assert.deepEqual(await pOptional, { action: 'accept', content: {} });
+
+  const pRequired = manager.handleCreate('array-semantics-srv', { message: 'required', requestedSchema: requiredSchema });
+  const requiredReq = manager.listPending().find((item) => item.message === 'required')!;
+  assert.deepEqual(manager.decide(requiredReq.id, { action: 'accept', content: { colors: [] } }), { ok: true, action: 'accept' });
+  assert.deepEqual(await pRequired, { action: 'accept', content: { colors: [] } });
+});
+
+test('#903 McpElicitationModal omits optional empty multi-select and submits [] for required without minItems', async () => {
+  const optionalSchema = {
+    type: 'object' as const,
+    properties: {
+      colors: {
+        type: 'array' as const,
+        title: 'Colors',
+        minItems: 1,
+        items: { type: 'string' as const, enum: ['red', 'blue'] },
+      },
+    },
+  };
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-903-optional',
+      serverName: 'drive',
+      message: 'Pick optional colors',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: optionalSchema,
+    },
+    async ({ root, calls, clickConfirm }) => {
+      assert.equal(root.findAll((node: any) => node.type === 'p' && node.props?.role === 'alert').length, 0);
+      await clickConfirm();
+      assert.equal(calls.length, 1, 'optional empty multi-select should submit without the key');
+      assert.deepEqual(calls[0].body, { action: 'accept', content: {} });
+    },
+  );
+
+  const requiredSchema = {
+    type: 'object' as const,
+    properties: {
+      colors: {
+        type: 'array' as const,
+        title: 'Colors',
+        items: { type: 'string' as const, enum: ['red', 'blue'] },
+      },
+    },
+    required: ['colors'],
+  };
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-903-required',
+      serverName: 'drive',
+      message: 'Pick required colors',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: requiredSchema,
+    },
+    async ({ root, calls, clickConfirm }) => {
+      assert.equal(root.findAll((node: any) => node.type === 'p' && node.props?.role === 'alert').length, 0);
+      await clickConfirm();
+      assert.equal(calls.length, 1, 'required empty multi-select without minItems should submit []');
+      assert.deepEqual(calls[0].body, { action: 'accept', content: { colors: [] } });
+    },
+  );
+});
+
 test('#895 string minLength/maxLength use Unicode code points in runtime validation and manager decisions', async () => {
   const maxSchema = {
     type: 'object' as const,

@@ -227,10 +227,12 @@ export function validateAndSanitizeElicitationContent(
     const hasProvided = Object.prototype.hasOwnProperty.call(input, key) && input[key] !== undefined;
     const candidate = hasProvided ? input[key] : propSchema.default;
 
+    // `required` only requires the key to be present. An empty array is a valid value unless
+    // `minItems` rejects it; empty strings keep their existing missing-value semantics.
     const isEmptyRequired =
       requiredSet.has(key) &&
-      ((propSchema.type === 'string' && candidate === '') ||
-        (propSchema.type === 'array' && Array.isArray(candidate) && candidate.length === 0));
+      propSchema.type === 'string' &&
+      candidate === '';
     if (candidate === undefined || candidate === null || isEmptyRequired) {
       if (requiredSet.has(key)) {
         return null;

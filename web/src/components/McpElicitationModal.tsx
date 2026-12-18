@@ -139,17 +139,9 @@ export const McpElicitationModal: React.FC = () => {
 
         if (prop.type === 'array') {
           const selectedValues = Array.isArray(rawVal) ? rawVal : [];
-          if (selectedValues.length === 0) {
-            if (prop.minItems !== undefined && prop.minItems > 0) {
-              setError(t('mcp.elicitation.minItems', { label, min: prop.minItems }));
-              return;
-            }
-            if (isRequired) {
-              setError(t('mcp.elicitation.selectRequired', { label }));
-              return;
-            }
-            continue;
-          }
+          // Optional with no selection: omit the key entirely (minItems only applies when provided).
+          if (selectedValues.length === 0 && !isRequired) continue;
+          // Required with no selection still submits [] unless minItems rejects it.
           if (prop.minItems !== undefined && selectedValues.length < prop.minItems) {
             setError(t('mcp.elicitation.minItems', { label, min: prop.minItems }));
             return;
