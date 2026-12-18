@@ -43,7 +43,8 @@ const sendAnswer = (res: http.ServerResponse, text: string) => {
 };
 const sendError = (res: http.ServerResponse) => {
   if (res.destroyed || res.writableEnded) return;
-  res.writeHead(500, { 'content-type': 'application/json' });
+  // 400 is not retryable for pi-ai (500/5xx would trigger 3 backoff retries, ~14s per test needlessly).
+  res.writeHead(400, { 'content-type': 'application/json' });
   res.end(JSON.stringify({ error: { message: 'scripted provider failure', type: 'invalid_request_error' } }));
 };
 
@@ -122,6 +123,22 @@ const { platform } = await import('../src/server.js');
 const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { LiveDoc } = await import('@earendil-works/pi-durable');
 const { changeRequestId } = await import('../src/runtime/work-ids.js');
+const { importWeb } = await import('./helpers/web.js');
+
+/**
+ * 卡片渲染的那一个入口（前端 `continueAffordance`）：失败行能不能给「重试」看的是它。
+ * 复用现有前端渲染逻辑（`web-render-workcard` / `web-render-workdetail` 已钉住 `provider_error` → 「重试」），
+ * 这里钉的是端到端落库的行与这个入口接得上（#897）。
+ */
+const { continueAffordance } = await importWeb<{
+  continueAffordance: (task: {
+    id: string;
+    status: string;
+    toBotId: string;
+    taskConversationId?: string;
+    failureReason?: string;
+  }) => { action: 'interject' | 'continue' | 'retry'; label: string; path: string } | null;
+}>('lib/continue');
 
 const ctx = BACKGROUND_CONTEXT;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -235,11 +252,33 @@ test('message_task 默认 interrupt：打断后新轮确实失败时才 failed',
   assert.equal(res.ok, true, res.message);
   assert.match(res.message, /已打断它当前这一轮/);
 
-  await waitFor('任务进入终态', () => {
-    const status = platform.db.getTask(taskId)?.status;
-    return status !== undefined && status !== 'queued' && status !== 'running';
+  await waitFor('任务进入终态（行上的进度已写成模型服务出错）', () => {
+    const row = platform.db.getTask(taskId);
+    return row?.status === 'failed' && row.progress === '模型服务出错';
   });
-  assert.equal(platform.db.getTask(taskId)!.status, 'failed');
+  const failed = platform.db.getTask(taskId)!;
+  assert.equal(failed.status, 'failed');
+  // #897：`drain` 里读到本轮供应商错误时，要按 D263 落成命名失败（而不再是 unknown +「运行未产出结果」）。
+  assert.equal(failed.failureReason, 'provider_error', 'drain 里的供应商错误要落成可重试的 provider_error');
+  assert.equal(failed.progress, '模型服务出错');
+  assert.match(failed.error, /^模型服务出错：/, '前缀与未打断的供应商失败同一句');
+  assert.match(failed.error, /scripted provider failure/, '供应商原文要留下来');
+  assert.notEqual(failed.error, '运行未产出结果', '不能落回通用兜底句');
+
+  // 卡片入口：行上的原因能直接喂给前端那个纯函数（`provider_error` → 「重试」，同一路由）。
+  const affordance = continueAffordance(failed);
+  assert.equal(affordance?.action, 'retry');
+  assert.equal(affordance?.label, '重试');
+  assert.equal(affordance?.path, `/api/tasks/${taskId}/continue`);
+
+  // 回执（work delivery）也带着同一个原因与原文到原任务会话（派单方 dm）。
+  await waitFor('原任务会话收到带原因的失败回执', async () => {
+    const entries = await platform.transcript(bossDm);
+    return entries.some(
+      (entry) =>
+        entry.text.includes(`[任务 #${taskId} 未完成]`) && entry.text.includes('模型服务出错：'),
+    );
+  });
 });
 
 test('message_task 默认 interrupt：任务未开跑时仍撤回排队中的派发', async () => {

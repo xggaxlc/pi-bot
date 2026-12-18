@@ -82,6 +82,10 @@ export interface WorkSettleCarry {
  * - `await`：只有 `routine_run` 走（墙钟两个绝对时刻 + `submitted`）。
  * - `run` / `drain`：工单 / 分身。`startedAt` 是这一轮起点；`dmConversationId` 只有工单有。
  * - `report`：终态与回执正文，`workerConversationId` 与 routine 同名。
+ *
+ * `afterEntryId` 只在续跑轮（`resume`）的 `drain` checkpoint 里出现：提交 `continue` 前会话的最后一条 entry，
+ * 也就是本轮的会话下界。entry id 单调递增，`drain` 读「本轮供应商错误」时用它把上一轮留在会话里的
+ * `stopReason:'error'` 挡在外面（#543 P1-2 / #897）。首轮会话是新的，不需要下界（字段缺席）。
  */
 export type WorkTaskCheckpoint =
   | { phase: 'open' }
@@ -92,8 +96,20 @@ export type WorkTaskCheckpoint =
       deadlineAt?: number;
       submitted?: boolean;
     }
-  | ({ phase: 'run'; sessionConversationId: string; dmConversationId?: string; startedAt: number } & WorkSettleCarry)
-  | ({ phase: 'drain'; sessionConversationId: string; dmConversationId?: string; startedAt: number } & WorkSettleCarry)
+  | ({
+      phase: 'run';
+      sessionConversationId: string;
+      dmConversationId?: string;
+      startedAt: number;
+      afterEntryId?: EntryId;
+    } & WorkSettleCarry)
+  | ({
+      phase: 'drain';
+      sessionConversationId: string;
+      dmConversationId?: string;
+      startedAt: number;
+      afterEntryId?: EntryId;
+    } & WorkSettleCarry)
   | ({
       phase: 'report';
       workerConversationId: string;

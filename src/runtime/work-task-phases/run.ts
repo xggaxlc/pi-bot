@@ -88,7 +88,11 @@ async function settleAssignmentRun(
   if (maxTurns !== undefined) next.maxTurns = maxTurns;
 
   if (interrupted || (await sessionBusy(session, conversationId)) || deps.hasPendingApprovals?.(conversationId)) {
-    await runtime.sleepUntil(now() + WORK_DRAIN_POLL_MS, { ...checkpoint, ...next, phase: 'drain' }, ctx);
+    // 续跑轮把本轮的下界带进 `drain`（#543 P1-2）：`drain` 读会话里的供应商错误时只认比它新的条目，
+    // 不把第 0 轮留在会话里的 `stopReason:'error'` 当成本轮（#897）。首轮会话是新的，没有下界，checkpoint 一字不变。
+    const drainCheckpoint: RunCheckpoint = { ...checkpoint, ...next, phase: 'drain' };
+    if (after !== undefined) drainCheckpoint.afterEntryId = after;
+    await runtime.sleepUntil(now() + WORK_DRAIN_POLL_MS, drainCheckpoint, ctx);
     return;
   }
 
