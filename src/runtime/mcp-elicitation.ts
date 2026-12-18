@@ -3,10 +3,12 @@ import { McpError } from '@earendil-works/pi-mcp';
 import type {
   McpElicitationAction,
   McpElicitationDecisionInput,
+  McpElicitationEnumOption,
   McpElicitationPropertySchema,
   McpElicitationRequest,
   McpElicitationRequestedSchema,
   McpElicitationResult,
+  McpElicitationValue,
 } from '../contracts/mcp.js';
 import type { EventBus } from './events.js';
 
@@ -24,6 +26,43 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function isElicitationScalar(value: unknown): value is McpElicitationValue {
+  return typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value));
+}
+
+function normalizeEnumOptions(raw: unknown): McpElicitationEnumOption[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const options = raw
+    .filter((item): item is Record<string, unknown> => isPlainObject(item))
+    .flatMap((item) => {
+      const val = item.const;
+      if (!isElicitationScalar(val)) return [];
+      return [typeof item.title === 'string' ? { const: val, title: item.title } : { const: val }];
+    });
+  return options.length > 0 ? options : undefined;
+}
+
+function normalizeArrayItemsSchema(raw: unknown): McpElicitationPropertySchema | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const items: McpElicitationPropertySchema = {};
+  if (raw.type === 'string' || raw.type === 'boolean' || raw.type === 'number' || raw.type === 'integer') {
+    items.type = raw.type;
+  }
+  if (typeof raw.title === 'string') items.title = raw.title;
+  if (typeof raw.description === 'string') items.description = raw.description;
+  if (Array.isArray(raw.enum)) {
+    items.enum = raw.enum.filter(isElicitationScalar);
+  }
+  if (Array.isArray(raw.enumNames)) {
+    items.enumNames = raw.enumNames.filter((item): item is string => typeof item === 'string');
+  }
+  const oneOf = normalizeEnumOptions(raw.oneOf);
+  if (oneOf) items.oneOf = oneOf;
+  const anyOf = normalizeEnumOptions(raw.anyOf);
+  if (anyOf) items.anyOf = anyOf;
+  return items;
+}
+
 function normalizeRequestedSchema(raw: unknown): McpElicitationRequestedSchema | undefined {
   if (!isPlainObject(raw)) return undefined;
   const rawProps = isPlainObject(raw.properties) ? raw.properties : {};
@@ -32,48 +71,38 @@ function normalizeRequestedSchema(raw: unknown): McpElicitationRequestedSchema |
   for (const [key, prop] of Object.entries(rawProps)) {
     if (!isPlainObject(prop)) continue;
     const normalized: McpElicitationPropertySchema = {};
-    if (prop.type === 'string' || prop.type === 'boolean' || prop.type === 'number' || prop.type === 'integer') {
+    if (
+      prop.type === 'string' ||
+      prop.type === 'boolean' ||
+      prop.type === 'number' ||
+      prop.type === 'integer' ||
+      prop.type === 'array'
+    ) {
       normalized.type = prop.type;
     }
     if (typeof prop.title === 'string') normalized.title = prop.title;
     if (typeof prop.description === 'string') normalized.description = prop.description;
-    if (
-      typeof prop.default === 'string' ||
-      typeof prop.default === 'boolean' ||
-      (typeof prop.default === 'number' && Number.isFinite(prop.default))
-    ) {
+    if (Array.isArray(prop.default)) {
+      const values = prop.default.filter(isElicitationScalar);
+      if (values.length === prop.default.length) normalized.default = values;
+    } else if (isElicitationScalar(prop.default)) {
       normalized.default = prop.default;
     }
     if (Array.isArray(prop.enum)) {
-      normalized.enum = prop.enum.filter(
-        (item): item is string | number | boolean =>
-          typeof item === 'string' || typeof item === 'boolean' || (typeof item === 'number' && Number.isFinite(item)),
-      );
+      normalized.enum = prop.enum.filter(isElicitationScalar);
     }
     if (Array.isArray(prop.enumNames)) {
       normalized.enumNames = prop.enumNames.filter((item): item is string => typeof item === 'string');
     }
-    if (Array.isArray(prop.oneOf)) {
-      const oneOf = prop.oneOf
-        .filter((item): item is Record<string, unknown> => isPlainObject(item))
-        .flatMap((item) => {
-          const val = item.const;
-          if (
-            typeof val !== 'string' &&
-            typeof val !== 'boolean' &&
-            !(typeof val === 'number' && Number.isFinite(val))
-          ) {
-            return [];
-          }
-          return [
-            typeof item.title === 'string'
-              ? { const: val, title: item.title }
-              : { const: val },
-          ];
-        });
-      if (oneOf.length > 0) {
-        normalized.oneOf = oneOf;
-      }
+    const oneOf = normalizeEnumOptions(prop.oneOf);
+    if (oneOf) normalized.oneOf = oneOf;
+    const anyOf = normalizeEnumOptions(prop.anyOf);
+    if (anyOf) normalized.anyOf = anyOf;
+    if (normalized.type === 'array') {
+      const items = normalizeArrayItemsSchema(prop.items);
+      if (items) normalized.items = items;
+      if (typeof prop.minItems === 'number') normalized.minItems = prop.minItems;
+      if (typeof prop.maxItems === 'number') normalized.maxItems = prop.maxItems;
     }
     if (typeof prop.format === 'string') normalized.format = prop.format;
     if (typeof prop.minLength === 'number') normalized.minLength = prop.minLength;
@@ -94,10 +123,10 @@ function normalizeRequestedSchema(raw: unknown): McpElicitationRequestedSchema |
   };
 }
 
-function coerceAndValidateField(
+function coerceAndValidateScalar(
   schema: McpElicitationPropertySchema,
   rawValue: unknown,
-): { valid: true; value: string | boolean | number } | { valid: false } {
+): { valid: true; value: McpElicitationValue } | { valid: false } {
   if (rawValue === undefined || rawValue === null) {
     return { valid: false };
   }
@@ -120,19 +149,55 @@ function coerceAndValidateField(
     if (targetType === 'integer' && !Number.isInteger(value)) return { valid: false };
     if (schema.minimum !== undefined && value < schema.minimum) return { valid: false };
     if (schema.maximum !== undefined && value > schema.maximum) return { valid: false };
+  } else if (targetType === 'array') {
+    return { valid: false };
   }
 
   if (schema.enum && schema.enum.length > 0) {
-    if (!schema.enum.includes(value as string | number | boolean)) {
+    if (!schema.enum.includes(value as McpElicitationValue)) {
       return { valid: false };
     }
   } else if (schema.oneOf && schema.oneOf.length > 0) {
     if (!schema.oneOf.some((item) => item.const === value)) {
       return { valid: false };
     }
+  } else if (schema.anyOf && schema.anyOf.length > 0) {
+    if (!schema.anyOf.some((item) => item.const === value)) {
+      return { valid: false };
+    }
   }
 
-  return { valid: true, value: value as string | boolean | number };
+  return { valid: true, value: value as McpElicitationValue };
+}
+
+function coerceAndValidateField(
+  schema: McpElicitationPropertySchema,
+  rawValue: unknown,
+): { valid: true; value: McpElicitationValue | McpElicitationValue[] } | { valid: false } {
+  if (rawValue === undefined || rawValue === null) {
+    return { valid: false };
+  }
+
+  if ((schema.type ?? 'string') !== 'array') {
+    return coerceAndValidateScalar(schema, rawValue);
+  }
+  if (!Array.isArray(rawValue)) return { valid: false };
+  if (schema.minItems !== undefined && rawValue.length < schema.minItems) return { valid: false };
+  if (schema.maxItems !== undefined && rawValue.length > schema.maxItems) return { valid: false };
+
+  const values: McpElicitationValue[] = [];
+  for (const item of rawValue) {
+    if (schema.items) {
+      const checked = coerceAndValidateScalar(schema.items, item);
+      if (!checked.valid) return { valid: false };
+      values.push(checked.value);
+    } else if (isElicitationScalar(item)) {
+      values.push(item);
+    } else {
+      return { valid: false };
+    }
+  }
+  return { valid: true, value: values };
 }
 
 /**
@@ -157,7 +222,11 @@ export function validateAndSanitizeElicitationContent(
     const hasProvided = Object.prototype.hasOwnProperty.call(input, key) && input[key] !== undefined;
     const candidate = hasProvided ? input[key] : propSchema.default;
 
-    if (candidate === undefined || candidate === null || (propSchema.type === 'string' && candidate === '' && requiredSet.has(key))) {
+    const isEmptyRequired =
+      requiredSet.has(key) &&
+      ((propSchema.type === 'string' && candidate === '') ||
+        (propSchema.type === 'array' && Array.isArray(candidate) && candidate.length === 0));
+    if (candidate === undefined || candidate === null || isEmptyRequired) {
       if (requiredSet.has(key)) {
         return null;
       }

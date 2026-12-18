@@ -1698,3 +1698,241 @@ test('#893 reconnect snapshot drops stale MCP elicitations and keeps concurrent 
     restoreDom();
   }
 });
+
+test('#894 multi-select enum schema normalization, validation, manager result, and HTTP decide array content', async () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      colors: {
+        type: 'array',
+        title: 'Colors',
+        minItems: 1,
+        maxItems: 2,
+        items: { type: 'string', enum: ['red', 'blue', 'green'] },
+      },
+      tags: {
+        type: 'array',
+        items: {
+          anyOf: [
+            { const: 'a', title: 'Alpha' },
+            { const: 'b', title: 'Beta' },
+          ],
+        },
+        default: ['b'],
+      },
+      priorities: {
+        type: 'array',
+        items: {
+          oneOf: [
+            { const: 'low', title: 'Low' },
+            { const: 'high', title: 'High' },
+          ],
+        },
+      },
+    },
+    required: ['colors'],
+  };
+
+  const manager = new McpElicitationManager(5_000);
+  const pending = manager.handleCreate('array-srv', { message: 'Pick colors', requestedSchema: schema });
+  const req = manager.listPending()[0]!;
+  assert.equal(req.requestedSchema?.properties.colors.type, 'array');
+  assert.deepEqual(req.requestedSchema?.properties.colors.items, { type: 'string', enum: ['red', 'blue', 'green'] });
+  assert.equal(req.requestedSchema?.properties.colors.minItems, 1);
+  assert.equal(req.requestedSchema?.properties.colors.maxItems, 2);
+  assert.deepEqual(req.requestedSchema?.properties.tags.items, {
+    anyOf: [
+      { const: 'a', title: 'Alpha' },
+      { const: 'b', title: 'Beta' },
+    ],
+  });
+  assert.deepEqual(req.requestedSchema?.properties.tags.default, ['b']);
+  assert.deepEqual(req.requestedSchema?.properties.priorities.items, {
+    oneOf: [
+      { const: 'low', title: 'Low' },
+      { const: 'high', title: 'High' },
+    ],
+  });
+
+  const normalized = req.requestedSchema!;
+  assert.equal(validateAndSanitizeElicitationContent(normalized, { colors: 'red' }), null);
+  assert.equal(validateAndSanitizeElicitationContent(normalized, { colors: [] }), null);
+  assert.equal(validateAndSanitizeElicitationContent(normalized, { colors: ['red', 'blue', 'green'] }), null);
+  assert.equal(validateAndSanitizeElicitationContent(normalized, { colors: ['purple'] }), null);
+  assert.equal(validateAndSanitizeElicitationContent(normalized, { colors: ['red'], tags: ['c'] }), null);
+  assert.equal(validateAndSanitizeElicitationContent(normalized, { colors: ['red'], priorities: ['urgent'] }), null);
+  assert.deepEqual(validateAndSanitizeElicitationContent(normalized, { colors: ['red', 'blue'] }), {
+    colors: ['red', 'blue'],
+    tags: ['b'],
+  });
+  assert.deepEqual(validateAndSanitizeElicitationContent(normalized, { colors: ['red'], tags: ['a'], priorities: ['high'] }), {
+    colors: ['red'],
+    tags: ['a'],
+    priorities: ['high'],
+  });
+
+  const decided = manager.decide(req.id, { action: 'accept', content: { colors: ['red', 'blue'] } });
+  assert.deepEqual(decided, { ok: true, action: 'accept' });
+  assert.deepEqual(await pending, { action: 'accept', content: { colors: ['red', 'blue'], tags: ['b'] } });
+
+  const pInvalid = manager.handleCreate('array-srv', { message: 'Reject scalar', requestedSchema: schema });
+  const invalidReq = manager.listPending().find((item) => item.id !== req.id)!;
+  assert.deepEqual(manager.decide(invalidReq.id, { action: 'accept', content: { colors: 'red' } }), {
+    ok: true,
+    action: 'decline',
+  });
+  assert.deepEqual(await pInvalid, { action: 'decline' });
+
+  const app = new Hono();
+  registerMcp(app, { events: new EventBus() } as unknown as Platform);
+  const pHttp = globalMcpElicitationManager.handleCreate('http-array-srv', {
+    message: 'Pick colors via HTTP',
+    requestedSchema: {
+      type: 'object',
+      properties: {
+        colors: {
+          type: 'array',
+          minItems: 1,
+          items: { type: 'string', enum: ['red', 'blue'] },
+        },
+      },
+      required: ['colors'],
+    },
+  });
+  const httpId = globalMcpElicitationManager.listPending()[0]!.id;
+  const res = await app.request(`/api/mcp/elicitations/${httpId}/decide`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'accept', content: { colors: ['red', 'blue'] } }),
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true, id: httpId, action: 'accept' });
+  assert.deepEqual(await pHttp, { action: 'accept', content: { colors: ['red', 'blue'] } });
+  globalMcpElicitationManager.setEventBus(undefined);
+});
+
+test('#894 McpElicitationModal renders multi-select checkboxes, defaults, limits, and submits arrays', async () => {
+  const inputSchema = {
+    type: 'object' as const,
+    properties: {
+      colors: {
+        type: 'array' as const,
+        title: 'Colors',
+        description: 'Choose up to two colors',
+        minItems: 1,
+        maxItems: 2,
+        items: { type: 'string' as const, enum: ['red', 'blue', 'green'] },
+      },
+    },
+    required: ['colors'],
+  };
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-894-enum',
+      serverName: 'drive',
+      message: 'Pick multiple colors',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: inputSchema,
+    },
+    async ({ root, calls, clickConfirm, textOf }) => {
+      assert.equal(root.findAllByType('input').length, 0, 'multi-select enum must not render text inputs');
+      assert.equal(root.findAll((node: any) => node.props?.role === 'group').length, 1);
+      const checkboxes = root.findAll((node: any) => node.type === 'button' && node.props?.role === 'checkbox');
+      assert.deepEqual(checkboxes.map(textOf), ['red', 'blue', 'green']);
+      assert.deepEqual(checkboxes.map((cb: any) => cb.props['aria-checked']), [false, false, false]);
+
+      await clickConfirm();
+      assert.equal(calls.length, 0, 'empty required multi-select should not submit');
+      const emptyAlerts = root.findAll((node: any) => node.type === 'p' && node.props?.role === 'alert');
+      assert.equal(emptyAlerts.length, 1);
+      assert.ok(
+        textOf(emptyAlerts[0]).includes('至少选择') || textOf(emptyAlerts[0]).includes('at least'),
+        `unexpected minItems alert: ${textOf(emptyAlerts[0])}`,
+      );
+
+      for (const idx of [0, 1, 2]) {
+        await renderer.act(async () => {
+          root.findAll((node: any) => node.props?.role === 'checkbox')[idx].props.onClick();
+        });
+      }
+      const allChecked = root.findAll((node: any) => node.props?.role === 'checkbox');
+      assert.deepEqual(allChecked.map((cb: any) => cb.props['aria-checked']), [true, true, true]);
+      await clickConfirm();
+      assert.equal(calls.length, 0, 'selection above maxItems should not submit');
+      const maxAlerts = root.findAll((node: any) => node.type === 'p' && node.props?.role === 'alert');
+      assert.equal(maxAlerts.length, 1);
+      assert.ok(
+        textOf(maxAlerts[0]).includes('最多选择') || textOf(maxAlerts[0]).includes('at most'),
+        `unexpected maxItems alert: ${textOf(maxAlerts[0])}`,
+      );
+
+      await renderer.act(async () => {
+        root.findAll((node: any) => node.props?.role === 'checkbox')[2].props.onClick();
+      });
+      await clickConfirm();
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].body, { action: 'accept', content: { colors: ['red', 'blue'] } });
+    },
+  );
+
+  const titledSchema = {
+    type: 'object' as const,
+    properties: {
+      colors: {
+        type: 'array' as const,
+        title: 'Colors',
+        minItems: 1,
+        items: {
+          anyOf: [
+            { const: '#FF0000', title: 'Red' },
+            { const: '#00FF00', title: 'Green' },
+            { const: '#0000FF', title: 'Blue' },
+          ],
+        },
+        default: ['#00FF00'],
+      },
+    },
+    required: ['colors'],
+  };
+  setMcpElicitations([
+    {
+      id: 'elicit-894-titled-ssr',
+      serverName: 'drive',
+      message: 'Pick titled colors',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: titledSchema,
+    },
+  ]);
+  try {
+    const html = await renderUi(h(McpElicitationModal));
+    assert.ok(html.includes('role="group"'));
+    assert.ok(html.includes('role="checkbox"'));
+    assert.ok(html.includes('Red') && html.includes('Green') && html.includes('Blue'));
+  } finally {
+    setMcpElicitations([]);
+  }
+
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-894-titled',
+      serverName: 'drive',
+      message: 'Pick titled colors',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: titledSchema,
+    },
+    async ({ root, calls, clickConfirm, textOf }) => {
+      const checkboxes = root.findAll((node: any) => node.type === 'button' && node.props?.role === 'checkbox');
+      assert.deepEqual(checkboxes.map(textOf), ['Red', 'Green', 'Blue']);
+      assert.deepEqual(checkboxes.map((cb: any) => cb.props['aria-checked']), [false, true, false]);
+      await renderer.act(async () => {
+        checkboxes[0].props.onClick();
+      });
+      await clickConfirm();
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].body, { action: 'accept', content: { colors: ['#00FF00', '#FF0000'] } });
+    },
+  );
+});

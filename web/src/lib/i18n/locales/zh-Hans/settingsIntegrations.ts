@@ -500,6 +500,8 @@ export const zhHansSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'mcp.elicitation.invalidOption': "「{label}」的选项无效，请重新选择。",
   'mcp.elicitation.minLength': "「{label}」至少需要 {min} 个字符。",
   'mcp.elicitation.maxLength': "「{label}」最多允许 {max} 个字符。",
+  'mcp.elicitation.minItems': "「{label}」至少选择 {min} 项。",
+  'mcp.elicitation.maxItems': "「{label}」最多选择 {max} 项。",
   'mcp.elicitation.minimum': "「{label}」不能小于 {min}。",
   'mcp.elicitation.maximum': "「{label}」不能大于 {max}。",
   'mcp.elicitation.declinedInvalid': "输入不合法，已被拒绝。",
