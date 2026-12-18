@@ -8,6 +8,7 @@ import {
   workBatchLead,
   workerRoundOutcomeLabel,
 } from '../../../lib/botMessageKind';
+import { isExternalMcpSourceId } from '../../../lib/externalSource';
 import { t as translate } from '../../../lib/i18n';
 
 export function describeBotMessageTitle(
@@ -18,8 +19,9 @@ export function describeBotMessageTitle(
   const isOutgoing = Boolean(activeBotId && entry.from === activeBotId);
   const peerId = isOutgoing ? entry.to : entry.from;
   const kind = classifyBotMessage(entry);
-  const peerBot = getBot ? getBot(peerId) : undefined;
-  const peerName = peerBot?.name ?? peerId ?? '';
+  const peerIsExternal = isExternalMcpSourceId(peerId);
+  const peerBot = peerIsExternal ? undefined : getBot ? getBot(peerId) : undefined;
+  const peerName = peerIsExternal ? translate('common.externalAccess') : peerBot?.name ?? peerId ?? '';
 
   // Same classification as the transcript row (D222): a merged-receipt window is not a message between two bots, so
   // the title must not read 「发给 <自己> 的消息」 either.

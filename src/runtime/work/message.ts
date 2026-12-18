@@ -21,6 +21,7 @@ import { ASSIGNMENT_MESSAGE_TASK_REFUSAL, SUBAGENT_MESSAGE_TASK_REFUSAL, isAssig
 import { log, ctx, positiveNumberSetting, submissionStatusOf } from './shared.js';
 import { ROUTINE_MESSAGE_TASK_REFUSAL, TERMINAL_TASK_STATUSES } from './types.js';
 import type { WorkServiceInternal } from './internal.js';
+import { isTaskParty } from './task-party.js';
 
 export async function messageTask(this: WorkServiceInternal, input: {
   taskId: string;
@@ -68,6 +69,11 @@ export async function messageTask(this: WorkServiceInternal, input: {
         message: `没有任务 ${input.taskId}。这是属于其他 Bot 或其他会话的私有分身（#${asSubagent.id}），不能从当前会话追加或插话。`,
       };
     }
+    return { ok: false, message: `没有任务 ${input.taskId}` };
+  }
+  // 与 cancel_task 同一条当事人校验：派单方 / 执行方 / 人工控制台之外一律按「没有任务」拒绝，
+  // 不泄漏任务是否存在，也不让第三方 Bot 往别人的工单里插话或借终态「继续」拉起任务。
+  if (!isTaskParty(task, input)) {
     return { ok: false, message: `没有任务 ${input.taskId}` };
   }
   if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
@@ -329,7 +335,7 @@ export async function continueTask(this: WorkServiceInternal, input: {
         // Same shape as the original dispatch: the wall clock restarts here, and the run may outlive the
         // delegator's window (D131).
         ownership: { kind: 'conversation' },
-        conversationId: conversationIdOf(running.fromConversationId),
+        conversationId: conversationIdOf(running.fromConversationId || running.conversationId || ''),
         background: true,
       });
       return String(id);

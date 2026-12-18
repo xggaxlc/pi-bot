@@ -314,9 +314,9 @@ test('切 Bot 进入加载态：旧记录 / 截断标记 / 运行指示 / 会话
 // ------------------------------------------------------------------ 组件接线（源码级守卫）
 
 test('App.tsx 的切 Bot 加载：清空逻辑只有一处（beginTranscriptSwitch）、有 loading/error 状态、不再静默吞异常', () => {
-  const source = readWebSource('app/App.tsx');
+  const source = readWebSource('app/useConversationLoader.ts');
   const start = source.indexOf('const loadConversation = useCallback');
-  assert.ok(start > 0, 'App.tsx 里应有可复用的 loadConversation');
+  assert.ok(start > 0, 'useConversationLoader.ts 里应有可复用的 loadConversation');
   const end = source.indexOf('\n  }, [', start);
   assert.ok(end > start, 'App.tsx 的 loadConversation 应有明确的 useCallback 结尾');
   const body = source.slice(start, end);
@@ -339,7 +339,7 @@ test('App.tsx 的切 Bot 加载：清空逻辑只有一处（beginTranscriptSwit
   assert.doesNotMatch(body, /\.catch\(\(\) => null\)/);
   // 重试入口与 initConversation 共用同一个函数
   assert.match(source, /handleRetryTranscript[\s\S]*?void loadConversation\(botId\)/);
-  assert.match(source, /onRetryTranscript=\{handleRetryTranscript\}/);
+  assert.match(readWebSource('app/App.tsx'), /onRetryTranscript=\{handleRetryTranscript\}/);
 });
 
 test('ChatArea.tsx：加载 / 失败 / 有数据三态的渲染由 resolveTranscriptView 决定，不会被写成死代码', () => {
@@ -850,7 +850,7 @@ test('syncHintVisible：未满 300ms 不显示、超过才显示、syncing 一 f
 });
 
 test('App.tsx / useAppEvents.ts 接线：水合不算 success，两条后台补拉都在 finally 里结算', () => {
-  const app = readWebSource('app/App.tsx');
+  const app = readWebSource('app/useConversationLoader.ts');
   const start = app.indexOf('const loadConversation = useCallback');
   const end = app.indexOf('\n  }, [', start);
   assert.ok(start > 0 && end > start);
@@ -1058,7 +1058,7 @@ test('fast path 作废的记账：stale reset 不动 generation，第二次水�
   assert.equal(second.loading, false);
 
   // 接线守卫：App 的 stale reset 必须走上面那个带 generation 的函数，不许自己再手写一次
-  const app = readWebSource('app/App.tsx');
+  const app = readWebSource('app/useConversationLoader.ts');
   const staleAt = app.indexOf('onStaleConversationId:');
   const staleBlock = app.slice(staleAt, app.indexOf('onLoaded:', staleAt)).replace(/\/\/[^\n]*/g, '');
   assert.match(staleBlock, /resetStaleTranscriptWindow\(generation\)/);

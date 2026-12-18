@@ -13,7 +13,8 @@ import type { BoardTask, BotConfig } from '../../domain/types.js';
 import { executionConversationId } from '../../domain/types.js';
 import { createLogger, runWithLogContext } from '../../log.js';
 import { renderPrompt } from '../../prompts/render.js';
-import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../../security/external-content.js';
+import { EXTERNAL_MCP_SOURCE_ID, EXTERNAL_MCP_SOURCE_NAME } from '../../contracts/external-mcp.js';
+import { neutralizeIdentityPrefixes, sanitizeXmlAttr, wrapExternal } from '../../security/external-content.js';
 import {
   ASSIGNMENT_SEND_MESSAGE_REFUSAL,
   SUBAGENT_SEND_MESSAGE_REFUSAL,
@@ -398,6 +399,71 @@ export class CollabService {
   }
 
   /**
+   * 外部 MCP 接入的单向消息（来源固定为「外部接入」）：投进目标 Bot 主对话（followUp，不打断当前轮）。
+   * 外部没有自己的会话，所以不写发送方副本、不做 Bot 对之间的连发熔断。
+   */
+  async sendExternalBotMessage(
+    input: { toBotId: string; text: string },
+    options: { now?: number } = {},
+  ): Promise<{ ok: boolean; message: string }> {
+    const target = this.deps.store.getBot(input.toBotId);
+    if (!target) return { ok: false, message: `未知 Bot「${input.toBotId}」` };
+    if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
+    const now = options.now ?? Date.now();
+    const conversation = await this.deps.threads.ensureDmThread(target.id);
+    await this.refreshBeforeDispatch(String(conversation.id));
+    const content = renderPrompt('events/external-mcp-message', {
+      message: {
+        source: EXTERNAL_MCP_SOURCE_NAME,
+        text: wrapExternal(input.text, {
+          source: 'mcp',
+          attrs: {
+            tool: 'send_message',
+            source: EXTERNAL_MCP_SOURCE_NAME,
+          },
+        }),
+      },
+    });
+    const entryData = {
+      from: EXTERNAL_MCP_SOURCE_ID,
+      to: target.id,
+      text: input.text,
+      direction: 'request',
+      at: now,
+    };
+    if (target.acpAgentId?.trim()) {
+      if (this.deps.deliverAcpBotMessage) {
+        await this.deps.deliverAcpBotMessage({
+          conversation,
+          conversationId: String(conversation.id),
+          bot: target,
+          modelPrompt: content,
+          displayText: input.text,
+          mode: 'followUp',
+          fromBotId: EXTERNAL_MCP_SOURCE_ID,
+          deferredEntry: { kind: 'app.bot-message', data: entryData },
+        });
+      } else {
+        await conversation.submit(
+          { type: 'write', entry: { kind: 'app.bot-message', data: entryData } },
+          ctx,
+        );
+      }
+    } else {
+      await conversation.submit(
+        {
+          type: 'input',
+          content,
+          whenBusy: 'followUp',
+          entry: { kind: 'app.bot-message', data: entryData },
+        },
+        ctx,
+      );
+    }
+    return { ok: true, message: `已发送给 ${target.id}。外部的单向消息已投进对方主对话。` };
+  }
+
+  /**
    * `report_to_user` (C1-d / D148): one display-only `app.work-progress` entry, written where the user can see it.
    *
    * Where it lands is the whole point of the change. A call from a worker session (a work order, a private
@@ -455,8 +521,7 @@ export class CollabService {
         workId = run.id;
         where = 'parent';
       } else if (task && executionConversationId(task) === source) {
-        if (!task.fromConversationId) return { ok: false, code: 'no_parent', message: NO_PARENT_MESSAGE };
-        target = task.fromConversationId;
+        target = task.fromConversationId || dmId;
         workId = task.id;
         where = 'parent';
       } else if (scheduled && scheduled.workerConversationId === source) {

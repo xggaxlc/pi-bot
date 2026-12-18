@@ -92,7 +92,7 @@
       XHR.prototype.open = function pibextTrackedOpen(method, url) {
         try {
           this.__pibextNetMeta = { method: String(method || 'GET'), url: String(url || '') };
-        } catch (e) {
+        } catch {
           // ignore
         }
         return originalOpen.apply(this, arguments);
@@ -109,7 +109,7 @@
         };
         try {
           xhr.addEventListener('loadend', () => finish(true));
-        } catch (e) {
+        } catch {
           // ignore
         }
         try {

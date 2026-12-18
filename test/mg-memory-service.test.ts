@@ -95,7 +95,7 @@ function publicMembers(relativePath: string): string[] {
 const PLATFORM_PUBLIC = [
   'abortThread', 'acceptEnvironmentHostKey', 'allowThresholdCompaction', 'answerWorkDecision',
   'appendJournal', 'applyRetention', 'applyTrashRetention', 'applyUploadsRetention', 'applyWorkItemRetention',
-  'archiveThread', 'assignTask', 'beginEditQueueItem', 'botStatuses', 'cancelQueueItem',
+  'archiveThread', 'assignExternalTask', 'assignTask', 'beginEditQueueItem', 'botStatuses', 'cancelQueueItem',
   'cancelScheduledTaskRun', 'cancelSubagent', 'cancelTask', 'clearQueueEditDraft', 'clearTaskDriver',
   'closeDecisionsAnsweredByText', 'closeEnvironmentConnection', 'continueTask', 'conversationBusy', 'createScheduledTask',
   'createTaskWorkerConversation', 'cursorBefore', 'decideApproval', 'decisionOf', 'deleteAttachment',
@@ -113,7 +113,7 @@ const PLATFORM_PUBLIC = [
   'runUploadsGcNow', 'saveBotOverrides', 'saveCompactionSettings', 'saveGlobalSettings',
   'saveModelCompaction', 'savePlugins', 'saveSecurity', 'saveSkill',
   'scanEnvironmentHostKey', 'scheduleTaskMemoryDistill', 'searchMemory',
-  'sendBotMessage', 'sendFile', 'sendUserMessage', 'sessionRead',
+  'sendBotMessage', 'sendExternalBotMessage', 'sendFile', 'sendUserMessage', 'sessionRead',
   'settleTasksOfDeletedBot', 'shareWorkspace', 'skillCatalog', 'specEntry', 'staleRunningWork', 'start',
   'startUploadsGc', 'steerQueueItem', 'stop', 'stopAllWork', 'submitSecretRequest',
   'subscribe', 'sweepReceiptsOnce', 'taskConversationId', 'tasks', 'thread',

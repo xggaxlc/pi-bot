@@ -4,6 +4,7 @@ import { Bot, Clock, Pencil, Sparkles, X, Zap } from 'lucide-react';
 import { stripStoredUserSlashCommand } from '../../../../src/contracts/thread.js';
 import { Hint } from '../../components/Tooltip';
 import { queuedRowLead } from '../../lib/botMessageKind';
+import { isExternalMcpSourceId } from '../../lib/externalSource';
 import { useI18n } from '../../lib/i18n';
 
 export interface QueuedMessageRowProps {
@@ -204,7 +205,9 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
   const fromName =
     origin === 'bot'
       ? item.from
-        ? allBots.find((bot) => bot.id === item.from)?.name ?? item.from
+        ? isExternalMcpSourceId(item.from)
+          ? t('common.externalAccess')
+          : allBots.find((bot) => bot.id === item.from)?.name ?? item.from
         : t('chat.queue.unknownSender')
       : '';
   const queueImages = (item.attachments ?? []).filter(

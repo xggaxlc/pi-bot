@@ -79,6 +79,7 @@ test/dialog-batch3-cron.test.ts
 test/dialog-send-message.test.ts
 test/direct-http.test.ts
 test/dm-topics-index.test.ts
+test/drain-provider-error-independent.test.ts
 test/editor-route.test.ts
 test/entries-page.test.ts
 test/env-routing.test.ts
@@ -88,6 +89,8 @@ test/extensions-authoring.test.ts
 test/extensions-foundation.test.ts
 test/extensions-phase3.test.ts
 test/external-content.test.ts
+test/external-mcp-oauth.test.ts
+test/external-mcp.test.ts
 test/fallback-model.test.ts
 test/fit-images.test.ts
 test/followup-timer.test.ts
@@ -123,6 +126,7 @@ test/memory-snapshot-dispatch.test.ts
 test/memory-sse-init-window.test.ts
 test/memory-tool-params.test.ts
 test/memory-write-notices.test.ts
+test/message-task-party.test.ts
 test/migrations.test.ts
 test/model-visibility.test.ts
 test/model-vision-input.test.ts

@@ -9,6 +9,7 @@ import {
   Cpu,
   ExternalLink,
   Gauge,
+  Globe,
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
@@ -31,6 +32,7 @@ import {
 import { InspectorSection, readInspectorSectionOpen } from './InspectorSection';
 import { WorkHistoryArchive } from './WorkHistoryArchive';
 import { useI18n } from '../../lib/i18n';
+import { isExternalMcpSourceId } from '../../lib/externalSource';
 
 export interface CollaborationsSectionProps {
   tasks: BoardTask[];
@@ -188,7 +190,8 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
   };
 
   const renderCollabCard = (task: BoardTask, isArchive = false) => {
-    const fromBot = allBots.find((b) => b.id === task.fromBotId);
+    const fromIsExternal = isExternalMcpSourceId(task.fromBotId);
+    const fromBot = fromIsExternal ? undefined : allBots.find((b) => b.id === task.fromBotId);
     const toBot = allBots.find((b) => b.id === task.toBotId);
     const modelLabel = resolveWorkModelLabel(task.model, catalogModels);
     const contextView = formatWorkContext(
@@ -218,8 +221,17 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
         {/* 智能体协作流向 (A ➔ B) */}
         <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
           <div className="flex items-center gap-1 font-medium text-[var(--text-secondary)] truncate max-w-[90px]">
-            <BotAvatarIcon avatar={fromBot?.avatar} name={fromBot?.name || task.fromBotId} size="xs" />
-            <span className="truncate">{fromBot?.name || task.fromBotId}</span>
+            {fromIsExternal ? (
+              <>
+                <Globe className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+                <span className="truncate">{t('common.externalAccess')}</span>
+              </>
+            ) : (
+              <>
+                <BotAvatarIcon avatar={fromBot?.avatar} name={fromBot?.name || task.fromBotId} size="xs" />
+                <span className="truncate">{fromBot?.name || task.fromBotId}</span>
+              </>
+            )}
           </div>
 
           <ArrowRight className="w-2.5 h-2.5 text-[var(--text-muted)] opacity-60 shrink-0" />

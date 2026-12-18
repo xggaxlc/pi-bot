@@ -1,5 +1,32 @@
 
 
+## v0.40.65 — 2026-12-18
+
+### 更新内容
+
+- 外部接入（MCP）权限收紧：每个已授权客户端只能查看并操作自己创建的任务，其它任务按不存在处理；缺少客户端标识的授权请求一律拒绝。`tasks/update` 不再返回空成功，改为返回错误并提示改用 `message_task` 追加说明。
+- MCP 确认弹窗支持多选枚举：按选项按钮组选择，提交字符串数组并遵守最少/最多选择数；字符串长度改按 Unicode 码点计算，emoji 等补充字符算 1 个字符。
+
+- fix: 落地 v0.40.64 审查全部问题与建议 (#892)
+- fix(acp): 淘汰在途会话保持占用可见并复用同一关闭流程 (#896) (#899)
+- fix(work): 插话打断后的模型供应商错误保留原因与重试入口 (#897) (#900)
+- fix(mcp): elicitation issues #893 #894 #895 #898 (#901)
+
+## v0.40.64 — 2026-12-16
+
+### 更新内容
+
+- 新增「外部接入（MCP）」：平台作为标准 MCP 服务端（OAuth 2.1 授权，带同意页），Claude Code、Codex 等外部客户端可以查看 Bot、给 Bot 传话、派任务并取回结果。外部来源统一显示为「外部接入」，任务走现有工单体系。
+- 外部 MCP 提供 8 个工具：`list_bots`、`get_bot`、`send_message`、`assign_task`、`get_task`、`wait_task`、`cancel_task`、`message_task`。派任务后立即返回任务编号，用 `wait_task` 轮询结果（也支持 MCP Tasks 扩展）。
+- 设置 → MCP 服务新增「外部接入（MCP）」：查看接入地址和已授权客户端，可随时撤销授权；外部 MCP 服务信息带上名称与 Logo。
+- `message_task` 与 `spawn_subagent(continueId)` 默认改为打断当前轮并立即处理；被中断的任务 / 分身不再直接判失败。
+
+- feat(mcp): add external MCP endpoint with scoped tokens and Tasks extension (#888)
+- feat(mcp): OAuth authorization for external MCP (drop tokens) (#889)
+- feat(mcp): return assign_task immediately and poll with wait (#890)
+- feat(mcp): expose serverInfo title, description, websiteUrl and icons (#891)
+- feat(work): default subordinate interjection to interrupt
+
 ## v0.40.63 — 2026-12-14
 
 ### 更新内容

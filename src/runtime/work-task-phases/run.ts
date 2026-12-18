@@ -4,6 +4,8 @@ import type {
   SettledSubmissionRecord,
 } from '@earendil-works/pi-durable';
 import { renderPrompt } from '../../prompts/render.js';
+import { externalSourceDisplayName, isExternalMcpSourceId } from '../../contracts/external-mcp.js';
+import { wrapExternal } from '../../security/external-content.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import {
   readSessionAnswer,
@@ -86,7 +88,11 @@ async function settleAssignmentRun(
   if (maxTurns !== undefined) next.maxTurns = maxTurns;
 
   if (interrupted || (await sessionBusy(session, conversationId)) || deps.hasPendingApprovals?.(conversationId)) {
-    await runtime.sleepUntil(now() + WORK_DRAIN_POLL_MS, { ...checkpoint, ...next, phase: 'drain' }, ctx);
+    // 续跑轮把本轮的下界带进 `drain`（#543 P1-2）：`drain` 读会话里的供应商错误时只认比它新的条目，
+    // 不把第 0 轮留在会话里的 `stopReason:'error'` 当成本轮（#897）。首轮会话是新的，没有下界，checkpoint 一字不变。
+    const drainCheckpoint: RunCheckpoint = { ...checkpoint, ...next, phase: 'drain' };
+    if (after !== undefined) drainCheckpoint.afterEntryId = after;
+    await runtime.sleepUntil(now() + WORK_DRAIN_POLL_MS, drainCheckpoint, ctx);
     return;
   }
 
@@ -146,11 +152,14 @@ async function runAssignment(
           ctx,
         );
       }
+      const wrappedSpec = isExternalMcpSourceId(fromBotId)
+        ? wrapExternal(spec, { source: 'mcp', attrs: { tool: 'assign_task', taskId: input.workId } })
+        : neutralizeIdentityPrefixes(spec);
       const modelPrompt =
         input.resume === true
           ? '请继续完成上一轮未完成的任务。'
           : renderPrompt('events/task-spec', {
-              task: { fromBotId, id: input.workId, spec: neutralizeIdentityPrefixes(spec) },
+              task: { fromBotId: externalSourceDisplayName(fromBotId), id: input.workId, spec: wrappedSpec },
             });
       const remainingMs = Math.max(1, timeoutMsOf(input.timeoutMin) - (now() - checkpoint.startedAt));
       const outcome = await deps.runAcpAssignment({
@@ -207,8 +216,17 @@ async function runAssignment(
             {
               type: 'input',
               content: renderPrompt('events/task-spec', {
-                // D233：同伴写的正文里伪造的来源标记降级；进 entry 的原文不动。
-                task: { fromBotId: requireText(input, 'fromBotId'), id: input.workId, spec: neutralizeIdentityPrefixes(requireText(input, 'spec')) },
+                // D233：同伴写的正文里伪造的来源标记降级；外部 MCP 任务用 wrapExternal 隔离；进 entry 的原文不动。
+                task: {
+                  fromBotId: externalSourceDisplayName(requireText(input, 'fromBotId')),
+                  id: input.workId,
+                  spec: isExternalMcpSourceId(requireText(input, 'fromBotId'))
+                    ? wrapExternal(requireText(input, 'spec'), {
+                        source: 'mcp',
+                        attrs: { tool: 'assign_task', taskId: input.workId },
+                      })
+                    : neutralizeIdentityPrefixes(requireText(input, 'spec')),
+                },
               }),
               whenBusy: 'followUp',
               requestId: assignRequestId(input.workId),

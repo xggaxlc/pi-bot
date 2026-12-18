@@ -9,7 +9,8 @@
  * 状态文案与颜色分别来自 `copy/status.ts` 与 `ui/StatusBadge`，不在这里另写一套。
  */
 import React from 'react';
-import { ChevronDown, Bot, Cpu, Sparkles, Gauge } from 'lucide-react';
+import { ChevronDown, Bot, Cpu, Sparkles, Gauge, Globe } from 'lucide-react';
+import { isExternalMcpSourceId } from '../../lib/externalSource';
 import type { BoardTask, BotConfig, ModelInfo, SubagentRun } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { useSlice } from '../../store/useStore';
@@ -146,7 +147,8 @@ export const WorkCard: React.FC<WorkCardProps> = ({
     now: nowMs,
   });
   const lead = card.direction === 'inbound' ? t('ws.work.dirFrom') : t('ws.work.dirTo');
-  const peerName = peerBot?.name ?? card.peerBotId;
+  const peerIsExternal = isExternalMcpSourceId(card.peerBotId);
+  const peerName = peerIsExternal ? t('common.externalAccess') : peerBot?.name ?? card.peerBotId;
   // 「插话 / 继续交代 / 重试」的**唯一来源**是 `continueAffordance()`（D190 / R-06 / D263）：这里只把回调接上，
   // 不再自己判 status —— 以前那行 `status === 'failed' && failureReason === '…'` 就是同一个判据的第二份。
   const affordance = workAffordance(card, task);
@@ -191,7 +193,11 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                   <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--text-primary)] truncate">
                     {peerName ? (
                       <>
-                        <BotAvatarIcon avatar={peerBot?.avatar} name={peerName} size="xs" />
+                        {peerIsExternal ? (
+                          <Globe className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+                        ) : (
+                          <BotAvatarIcon avatar={peerBot?.avatar} name={peerName} size="xs" />
+                        )}
                         <span>{peerName}</span>
                       </>
                     ) : (

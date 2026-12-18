@@ -684,3 +684,57 @@ test('win32 解析：git var 的位置没有 bin\\bash.exe（MinGit）时继续�
   assert.equal(resolution.path, fallback);
   assert.equal(resolution.transport, 'env');
 });
+
+test('启动对账：running 超过单页上限时分页扫尽，不漏杀孤儿也不漏标 interrupted', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-bg-reconcile-pages-'));
+  const db = new BotDb(path.join(dir, 'bot.db'));
+  createEmptyLedger(db.db);
+  try {
+    const now = Date.now();
+    const total = 1237;
+    for (let i = 0; i < total; i += 1) {
+      const id = 'bg_page_' + String(i).padStart(5, '0');
+      db.insertBackgroundJob({
+        id,
+        botId: 'bot-pages',
+        conversationId: '800002',
+        label: id,
+        command: 'sleep 60',
+        envId: 'local',
+        cwd: dir,
+        daemon: true,
+        notifyOnExit: false,
+        timeoutSec: 3600,
+        pid: 100000 + i,
+        pidIdentity: 'identity-' + i,
+        logPath: path.join(dir, id + '.log'),
+        // 故意让多行共享 created_at，验证同时间戳下按 id 的游标不会漏行或重复
+        createdAt: now - Math.floor(i / 7),
+        startedAt: now,
+      });
+    }
+    const activeId = 'bg_page_00003';
+    const killed: number[] = [];
+    const interrupted = await reconcileStaleBackgroundJobs({
+      db,
+      activeIds: new Set([activeId]),
+      now,
+      batchSize: 50,
+      isProcessAlive: () => true,
+      readProcessIdentity: (pid) => 'identity-' + (pid - 100000),
+      killOrphanProcessTree: async (pid) => {
+        killed.push(pid);
+      },
+    });
+    assert.equal(killed.length, total - 1, '除本进程活跃任务外，每个孤儿进程树都应被清理');
+    assert.equal(new Set(killed).size, killed.length, '不得重复清理');
+    assert.equal(killed.includes(100000 + 3), false, '活跃任务不清理');
+    assert.equal(interrupted.length, total - 1);
+    assert.equal(db.getBackgroundJob(activeId)?.status, 'running');
+    const remaining = db.listBackgroundJobs({ status: 'running', limit: 500 });
+    assert.deepEqual(remaining.map((row) => row.id), [activeId]);
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

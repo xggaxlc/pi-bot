@@ -159,6 +159,7 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
       open={open && Boolean(effectiveJob)}
       onOpenChange={onOpenChange}
       maxWidthClassName="max-w-3xl"
+      contentClassName="max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-t-[var(--radius-xl)] max-sm:rounded-b-none max-sm:animate-sheet-bottom"
       title={
         effectiveJob ? (
           <div className="flex flex-wrap items-center gap-2">

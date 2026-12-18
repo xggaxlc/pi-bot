@@ -4,7 +4,7 @@ import {
   readSessionProviderError,
   sessionBusy,
 } from '../session-probe.js';
-import { failureCopy } from '../turn-limit.js';
+import { PROVIDER_ERROR_REASON, failureCopy } from '../turn-limit.js';
 import { workKindPolicy } from '../work-kind.js';
 import {
   timeoutMsOf,
@@ -16,6 +16,7 @@ import {
 import type {
   WorkRuntime,
   WorkSessionProbe,
+  WorkSettleCarry,
   WorkTaskCheckpoint,
   WorkTaskDeps,
   WorkTaskInput,
@@ -63,7 +64,14 @@ async function drainWaitOrTimeout(
   return session;
 }
 
-/** 工单的 `drain`：排空后带着命名失败定终态。 */
+/**
+ * 工单的 `drain`：排空后带着命名失败定终态。
+ *
+ * 排空出来的是**本轮**的新一轮（`message_task` 打断后的插话），所以这里也可能撞上模型供应商错误。
+ * 那要和未打断的 `run`（`settleCarryOf` → `failureCopy`）走同一套（D263）：把 `provider_error` 与供应商原文
+ * 随 checkpoint 带进 `report`，卡片才会显示「模型服务出错：…」与「重试」；只写 `unknown` +「运行未产出结果」
+ * 会把可续跑的失败洗成不可续跑（#897）。
+ */
 async function drainAssignment(
   deps: WorkTaskDeps,
   input: WorkTaskInput,
@@ -76,21 +84,37 @@ async function drainAssignment(
   if (!session) return;
 
   const result = await readSessionAnswer(session, checkpoint.sessionConversationId, ctx);
-  const providerError = await readSessionProviderError(
-    session.conversationById,
-    checkpoint.sessionConversationId,
-    ctx,
-  );
+  // 命名失败的优先级：`run` 随 checkpoint 带过来的 `copy`（`turn_limit` / `provider_error`）最优先，
+  // 不被本轮会话里的供应商错误覆盖；没有 `copy` 才看本轮排空出来的那一次失败。
   const copy = failureCopy(checkpoint);
-  const status: WorkTerminalStatus = copy || providerError ? 'failed' : result.trim() ? 'completed' : 'failed';
+  // **只认本轮**（#543 P1-2 / D263）：续跑轮的会话里还留着第 0 轮的 `stopReason:'error'`，不设下界就会把上一条
+  // 429 认成本轮的失败。`afterEntryId` 是续跑轮提交 `continue` 前会话的最后一条 entry，首轮会话是新的、没有下界。
+  const providerError = copy
+    ? ''
+    : await readSessionProviderError(
+        session.conversationById,
+        checkpoint.sessionConversationId,
+        ctx,
+        checkpoint.afterEntryId,
+      );
+  const failure: WorkSettleCarry = providerError
+    ? { failureReason: PROVIDER_ERROR_REASON, errorText: providerError }
+    : {};
+  const named = copy ?? failureCopy(failure);
+  // 供应商错误时即使有文本也保持 `failed`（与未打断的 `run` 同一口径）；无错误、无结果仍是 `unknown`。
+  const status: WorkTerminalStatus = named ? 'failed' : result.trim() ? 'completed' : 'failed';
   await toReport(
     runtime,
     ctx,
-    reportFromRun(checkpoint, {
-      status,
-      result,
-      error: status === 'failed' ? copy?.error ?? TASK_FAILED_NO_RESULT : '',
-    }),
+    reportFromRun(
+      checkpoint,
+      {
+        status,
+        result,
+        error: status === 'failed' ? named?.error ?? TASK_FAILED_NO_RESULT : '',
+      },
+      failure,
+    ),
   );
 }
 

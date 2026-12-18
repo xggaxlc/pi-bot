@@ -162,7 +162,7 @@ function authenticateRequest(
 /**
  * 真实连接地址（来自 socket，不是请求头）；拿不到（测试里的 `app.request`、内部调用）时返回 `undefined`。
  */
-function remoteAddress(c: Context): string | undefined {
+export function remoteAddress(c: Context): string | undefined {
   try {
     const address = getConnInfo(c).remote.address;
     return typeof address === 'string' && address ? address : undefined;
@@ -172,7 +172,7 @@ function remoteAddress(c: Context): string | undefined {
 }
 
 /** 回环地址（含 IPv4-mapped IPv6）：只有这种对端才可能是本机反代。 */
-function isLoopbackAddress(address: string): boolean {
+export function isLoopbackAddress(address: string): boolean {
   const normalized = address.toLowerCase();
   if (normalized === '::1' || normalized === 'localhost') return true;
   if (normalized.startsWith('::ffff:')) return isLoopbackAddress(normalized.slice('::ffff:'.length));
@@ -188,7 +188,13 @@ function isLoopbackAddress(address: string): boolean {
  * 只有对端是回环地址（部署方在本机放了反代 / tailscale serve，它会把真实客户地址写进 XFF）时才读 XFF 第一段；
  * 其它情况（直连、远端反代、拿不到 socket）一律忽略该头，拿不到 socket 时所有请求共用一个桶。
  */
-function clientIpKey(c: Context): string {
+/** 对端是否为本机回环反代（此时才采信 x-forwarded-* 头）。 */
+export function isTrustedProxy(c: Context): boolean {
+  const remote = remoteAddress(c);
+  return remote !== undefined && isLoopbackAddress(remote);
+}
+
+export function clientIpKey(c: Context): string {
   const remote = remoteAddress(c);
   if (!remote) return 'local';
   if (!isLoopbackAddress(remote)) return remote;

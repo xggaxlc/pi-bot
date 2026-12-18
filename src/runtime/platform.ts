@@ -22,10 +22,7 @@ import type { createDmDistillTask, createMemoryDistillTask } from '../memory/dis
 import type { MemoryService } from '../memory/service.js';
 import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
-import { closeCodemodeSandbox } from '../plugins/codemode.js';
-import { PLUGIN_META, buildExtensions, refreshBrowserExtToolsIfStale } from '../plugins/index.js';
-import { closeAllAcpClients } from './acp-manager.js';
-import { closeAllMcpClients, initMcp } from './mcp-manager.js';
+import { PLUGIN_META, refreshBrowserExtToolsIfStale } from '../plugins/index.js';
 import type { ActivityFeed } from './activity-feed.js';
 import type { ApprovalInput, ApprovalsController, Decision, EvaluationInput } from './approvals.js';
 import type { CollabService, ReportToUserInput } from './collab-service.js';
@@ -44,18 +41,6 @@ import { conversationIdOf, entryIdOf } from '../domain/conversation-id.js';
 import type { LiveStateView, PromptPreviewView, ThreadEntry, ThreadListener, createLiveView } from './live-view.js';
 import type { createMigrations } from './migrations.js';
 import { ModelManager } from './models.js';
-import {
-  acquirePlatformLock,
-  buildExtensionConversationContext,
-  createPlatformThreads,
-  createPluginRegistry,
-  createTaskDefinitions,
-  installFollowUpTask,
-  installTaskDefinitions,
-  openPlatformHarness,
-  recoverFromStorageFailure,
-  runBootRepairs,
-} from './platform-boot.js';
 import {
   acceptEnvironmentHostKey as acceptEnvironmentHostKeyImpl,
   appendJournal as appendJournalImpl,
@@ -76,6 +61,7 @@ import {
   skillCatalog as skillCatalogImpl,
 } from './platform-facets.js';
 import { buildPluginServices } from './platform-services.js';
+import { startPlatform, stopPlatform } from './platform-lifecycle.js';
 import { createPlatformCollaborators } from './platform-wiring.js';
 import type { RetentionService } from './retention-service.js';
 import type { RiskClassifier } from './risk-classifier.js';
@@ -92,7 +78,6 @@ import type { UsagePost } from './usage-post.js';
 import type { WebhookInboxService } from './webhooks.js';
 import type { WorkService } from './work.js';
 import type { WorkDecisions } from './work-decisions.js';
-import { bootWorkItems } from './work-items-boot.js';
 import type { WorkRuntime } from './work-runtime.js';
 import type { WorkTask } from './work-task.js';
 import { INDEX_QUEUE_BACKPRESSURE } from './live-view.js';
@@ -311,145 +296,13 @@ export class Platform {
   // ------------------------------------------------------------------ boot
   /** Boot order is a hard constraint; step bodies live in `platform-boot.ts`. */
   async start(): Promise<void> {
-    this.runtimeLock = await acquirePlatformLock();
-    bootWorkItems(this.db.db, { dataDir: PATHS.data, log: (line) => log.info(line) });
-    await this.models.init();
-    this.extensions = buildExtensions(this.buildServices());
-    this.services = this.buildServices();
-    await initMcp();
-
-    this.registry = createPluginRegistry(this.extensions);
-    const tasks = createTaskDefinitions({
-      db: this.db,
-      store: this.store,
-      memory: this.memory,
-      memoryDb: this.memoryDb,
-      models: this.models,
-      harness: () => this.harness,
-    });
-    this.memoryDistillTask = tasks.memoryDistillTask;
-    this.dmDistillTask = tasks.dmDistillTask;
-    this.workTask = this.workRuntime.buildWorkTask();
-    installTaskDefinitions(this.registry, [
-      this.memoryDistillTask,
-      this.dmDistillTask,
-      this.workTask,
-      this.scheduler.routineTask,
-      this.cardHold.task,
-    ]);
-    installFollowUpTask(this.registry, this.followUps.followUpTask);
-
-    this.storage = await openNodeSqliteStorage(PATHS.runtimeDb);
-    this.harness = await openPlatformHarness(
-      this.storage,
-      {
-        models: this.models,
-        registry: this.registry,
-        store: this.store,
-        events: this.events,
-        environmentsPool: this.environmentsPool,
-        threads: () => this.threads,
-        compactionSettings: () => this.compaction.compactionSettings(),
-        decodeTiming: this.decodeTiming,
-      },
-      ctx,
-    );
-    this.threads = createPlatformThreads({
-      harness: this.harness,
-      store: this.store,
-      memory: this.memory,
-      extensions: this.extensions,
-      models: this.models,
-      db: this.db,
-      userExtensions: this.extensionHost,
-    });
-    // Prime ThreadService.botIds from bot.db before resuming durable tasks so commit observer resolves botId immediately.
-    await this.threads.threads();
-    await this.extensionHost.start({
-      registry: this.registry,
-      harness: () => this.harness,
-      botIdOf: (conversationId) => this.threads.botIdOf(conversationId),
-      botExists: (botId) => Boolean(this.store.getBot(botId)),
-      whoIs: (conversationId) => this.whoIs(conversationId),
-      conversationContextOf: (conversationId) =>
-        buildExtensionConversationContext(
-          { harness: this.harness, store: this.store, db: this.db, threads: this.threads },
-          conversationId,
-          ctx,
-        ),
-    });
-    this.conversations.startCommitObserver();
-    // Reconcile pre-boot orphans before harness.resume() so resumed/new jobs aren't marked interrupted.
-    await this.backgroundJobs.reconcileStaleOnBoot();
-    this.harness.resume();
-    await runBootRepairs({
-      threads: this.threads,
-      db: this.db,
-      memory: this.memory,
-      memoryDb: this.memoryDb,
-      migrateLegacyConfig: () => this.migrations.migrateLegacyConfig(),
-      migrateLegacyTeamsDir: () => this.migrations.migrateLegacyTeamsDir(),
-      migrateLegacyWorkspaces: () => this.migrations.migrateLegacyWorkspacesToHome(),
-      reindexThreads: () => this.reindexThreads(),
-    });
-    await this.collab.reconcileBoardTasks();
-    await this.collab.reconcileSubagentRuns();
-    await this.scheduler.reconcileScheduledTasks();
-    await this.followUps.reconcileFollowUps();
-    await this.backgroundJobs.deliverBootInterruptions();
-    await this.applyRetention();
-    this.scheduler.start();
-    this.webhooks.start();
-    // 升级首启的最后一道保险：这里抛出去就是「不 listen、`/health` 挂」。对账内部已逐行兜住，
-    // 外面再包一层，保证任何异常都只是日志 + 下次启动重试，绝不影响启动。
-    try {
-      await this.workRuntime.reconcileLegacyReceipts();
-    } catch (error) {
-      log.warn('升级遗留回执对账失败，剩余行留待下次启动重试', error);
-    }
-    this.workRuntime.startClocks();
-    this.startUploadsGc();
-
-    this.harness.closed.then((end) => {
-      if (end.kind !== 'failed') return;
-      log.error('harness failed', end.error);
-      recoverFromStorageFailure(end.error);
-    });
-    log.info('platform ready');
+    await startPlatform(this);
   }
 
   async reloadModels(): Promise<void> { await this.models.reload(); }
 
   async stop(): Promise<void> {
-    this.stopping = true;
-    this.reindexCancel?.();
-    this.reindexCancel = undefined;
-    this.eventsUnsub?.();
-    this.eventsUnsub = undefined;
-    this.runningConversations.clear();
-    this.waitingConversations.clear();
-    this.publishedBotStatuses.clear();
-    await this.backgroundJobs.stopAllOnShutdown();
-    this.environmentsPool.closeAll();
-    this.scheduler.stop();
-    this.followUps.stop();
-    await this.webhooks.stop();
-    this.workRuntime.stopClocks();
-    this.uploads.stop();
-    this.conversations.stopCommitObserver();
-    for (const subscription of this.subscriptions.values()) subscription.stop();
-    this.subscriptions.clear();
-    this.live.clearContextTokens();
-    // Bounded 10s flush (`PI_BOT_INDEX_STOP_FLUSH_MS`): leftovers stay queued & un-watermarked for next boot.
-    try { this.live.flushIndexNow(); } catch (error) { log.warn('flush index on stop failed', error); }
-    try { await this.extensionHost.stop(); } catch (error) { log.warn('extension host stop failed', error); }
-    try { await this.harness?.close(ctx); await this.storage?.close(ctx); } catch (error) { log.warn('shutdown error', error); }
-    this.db.close();
-    this.memoryDb.close();
-    await closeAllMcpClients();
-    await closeAllAcpClients();
-    await closeCodemodeSandbox(this.extensions?.get('codemode'));
-    this.runtimeLock?.release();
+    await stopPlatform(this);
   }
 
   get threadService(): ThreadService { return this.threads; }
@@ -633,6 +486,7 @@ export class Platform {
   clearTaskDriver(conversationId: string, taskId: string): void { this.work.clearTaskDriver(conversationId, taskId); }
   dispatchDepth(fromConversationId: string): number { return this.work.dispatchDepth(fromConversationId); }
   async assignTask(input: Parameters<WorkService['assignTask']>[0]) { return await this.work.assignTask(input); }
+  async assignExternalTask(input: Parameters<WorkService['assignExternalTask']>[0]) { return await this.work.assignExternalTask(input); }
   async messageTask(input: Parameters<WorkService['messageTask']>[0]) { return await this.work.messageTask(input); }
   async continueTask(input: Parameters<WorkService['continueTask']>[0]) { return await this.work.continueTask(input); }
   async conversationBusy(conversationId: string): Promise<boolean> { return await this.collab.conversationBusy(conversationId); }
@@ -647,11 +501,10 @@ export class Platform {
   async settleTasksOfDeletedBot(input: { botId: string; botName: string }): Promise<{ settled: number }> { return await this.collab.settleTasksOfDeletedBot(input); }
   updateTaskProgress(taskId: string, progress: string): void { this.work.updateTaskProgress(taskId, progress); }
   async sendBotMessage(...args: Parameters<CollabService['sendBotMessage']>) { return await this.collab.sendBotMessage(...args); }
+  async sendExternalBotMessage(...args: Parameters<CollabService['sendExternalBotMessage']>) { return await this.collab.sendExternalBotMessage(...args); }
   async reportToUser(input: ReportToUserInput, options: { now?: number } = {}) { return await this.collab.reportToUser(input, options); }
   /** `share_workspace`（V-1）：一条只显示的 `app.workspace-share` entry，落在 Bot 的主对话里；逻辑在 `workspace-share.ts`。 */
-  async shareWorkspace(input: WorkspaceShareInput, options: { now?: number } = {}): Promise<WorkspaceShareResult> {
-    return await shareWorkspaceImpl({ store: this.store, harness: () => this.harness }, input, options);
-  }
+  async shareWorkspace(input: WorkspaceShareInput, options: { now?: number } = {}): Promise<WorkspaceShareResult> { return await shareWorkspaceImpl({ store: this.store, harness: () => this.harness }, input, options); }
   decisionOf(...args: Parameters<WorkDecisions['decisionOf']>) { return this.decisions.decisionOf(...args); }
   async answerWorkDecision(input: Parameters<WorkDecisions['answerWorkDecision']>[0]) { return await this.decisions.answerWorkDecision(input); }
   async submitSecretRequest(input: Parameters<SecretRequests['submitSecretRequest']>[0]) { return await this.secretRequests.submitSecretRequest(input); }

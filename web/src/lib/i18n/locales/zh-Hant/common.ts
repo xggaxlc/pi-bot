@@ -30,6 +30,7 @@ export const zhHantCommon: Record<keyof typeof enCommon, string> = {
   'common.off': '關閉',
   'common.show': '顯示',
   'common.hide': '隱藏',
+  'common.externalAccess': '外部接入',
   'common.botFallback': '智能體',
 
   'status.queued': '排隊中',

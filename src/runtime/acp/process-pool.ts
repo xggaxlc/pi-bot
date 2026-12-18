@@ -560,6 +560,8 @@ export class WarmSessionPool {
    * 挡住新的），两个都能从列表里消失。只收 live（有 pid）的条目。
    */
   private readonly pendingExits = new Map<string, Map<number, WarmSessionEntry>>();
+  /** 在途关闭：已离开 `sessions`、graceful / terminate 还没走完的条目 → 关闭 Promise（#896）。期间 `entries()` 仍带出它，并发关闭 await 同一个 Promise，流程结束（确认退出或转入 pending）`.finally` 摘掉。 */
+  private readonly inFlightCloses = new Map<WarmSessionEntry, Promise<void>>();
   /** 积压超过 `MAX_PENDING_TRACKED` 已经提醒过；总数回落到 0 时重置，再来一波还能再提醒。 */
   private pendingOverflowWarned = false;
 
@@ -593,26 +595,24 @@ export class WarmSessionPool {
     entry.idleTimer.unref?.();
   }
 
-  /**
-   * 淘汰一条热会话：`session/close` → `connection.close()` → 终止并确认退出。`sessions.delete` 在每个 await
-   * 之前同步做完，同一 entry 只会进一次这段逻辑：graceful 天然一次，重复淘汰只重试终止。entry 自己那一段与该
-   * key 其它 pending 的重试互不依赖 —— 并行跑，最坏耗时取 max 而不是相加；同一 key 的进程一个都不能漏。
-   */
+  /** 淘汰热会话：`session/close` → `connection.close()` → 终止确认。删 `sessions` 与登记在途关闭同步做完（#896）：
+   *  在途期间 `entries()` / `sessionsUnderDir()` 仍看得见、并发关闭 await 同一 Promise；与同 key pending 重试并行。 */
   async evictWarmSession(key: string): Promise<void> {
     this.prunePending();
     const entry = this.sessions.get(key);
     const others = [...(this.pendingExits.get(key)?.values() ?? [])].filter((pending) => pending !== entry);
+    const work: Promise<void>[] = [];
     if (entry) {
       this.sessions.delete(key);
-      if (entry.idleTimer) {
-        clearTimeout(entry.idleTimer);
-        entry.idleTimer = undefined;
-      }
+      if (entry.idleTimer) { clearTimeout(entry.idleTimer); entry.idleTimer = undefined; }
+      const closing = this.closeThenTerminate(key, entry).finally(() => { if (this.inFlightCloses.get(entry) === closing) this.inFlightCloses.delete(entry); });
+      this.inFlightCloses.set(entry, closing);
+      work.push(closing);
     }
-    await Promise.all([
-      ...(entry ? [this.closeThenTerminate(key, entry)] : []),
-      ...others.map((pending) => this.terminateTracked(key, pending)),
-    ]);
+    // 同 key 别的在途条目（刚被淘汰的旧进程 / 被新进程顶掉的）：等同一份关闭流程，不重复发起。
+    for (const [closing, inFlight] of this.inFlightCloses) if (closing.key === key && closing !== entry) work.push(inFlight);
+    for (const pending of others) work.push(this.terminateTracked(key, pending));
+    await Promise.all(work);
   }
 
   /** entry 自己那一段：先 graceful（`session/close` 要走完），再终止并确认退出。 */
@@ -644,8 +644,8 @@ export class WarmSessionPool {
   }
 
   /**
-   * 终止并按结果决定要不要留在 pending。摘除一律按 entry **身份**（pid 槽位 + 条目对照）：同一 key 下的新旧进程
-   * 互不连累 —— 旧 pending 还活着时新进程照样要能入册，新进程确认退出了也不能顺手删掉旧的。
+   * 终止并按结果决定要不要留在 pending；`terminate` 返回前条目仍在 `inFlightCloses`，未确认才转入 `pendingExits`。
+   * 摘除按 entry **身份**：同 key 新旧进程互不连累，旧 pending 留着时新进程照样入册，新进程退出也不删旧的。
    */
   private async terminateTracked(key: string, entry: WarmSessionEntry): Promise<void> {
     const confirmed = await this.terminate(entry.child);
@@ -689,9 +689,9 @@ export class WarmSessionPool {
     }
   }
 
-  /** `sessions` + 所有 pending 里的条目，同一个 entry 只出现一次。 */
+  /** `sessions` + pending + 在途关闭，同一个 entry 只出现一次。 */
   private entries(): WarmSessionEntry[] {
-    const buckets = [this.sessions.values(), ...[...this.pendingExits.values()].map((bucket) => bucket.values())];
+    const buckets = [this.sessions.values(), ...[...this.pendingExits.values()].map((b) => b.values()), this.inFlightCloses.keys()];
     return [...new Set(buckets.flatMap((bucket) => [...bucket]))];
   }
 
@@ -734,7 +734,7 @@ export class WarmSessionPool {
   }
 
   async closeSessionsForAgent(agentId: string): Promise<void> {
-    // pending 也要收进来：agent 都删了，还顶着他目录的旧进程不能因为已经不在 `sessions` 里就漏掉。
+    // pending 与在途关闭也要收进来：agent 都删了，还顶着他目录的旧进程不能因为已经不在 `sessions` 里就漏掉。
     const keys = new Set<string>();
     for (const entry of this.entries()) {
       if (entry.agentId === agentId || entry.key.startsWith(`${agentId}::`)) keys.add(entry.key);
@@ -743,15 +743,15 @@ export class WarmSessionPool {
   }
 
   async closeAll(): Promise<void> {
-    // 每个 key 一次 evict（evict 内部会把该 key 下所有 pending 各重试一次），不在这里循环等。
-    const keys = [...new Set([...this.sessions.keys(), ...this.pendingExits.keys()])];
+    // 每个 key 一次 evict（evict 内部会把该 key 下所有 pending 各重试一次、并等在途关闭），不在这里循环等。
+    const keys = [...new Set([...this.entries()].map((entry) => entry.key))];
     await Promise.all(keys.map((key) => this.evictWarmSession(key)));
   }
 
   /**
-   * 还活着、且 cwd 落在这个目录里的会话（只读），**按 pid 去重**。「cwd 在目录里」这种占用没有文件句柄，Restart
-   * Manager 查不到，只有平台自己记着的会话进程能被指认；已发终止但没确认退出的也要列（#878）：进程还活着就还
-   * 锁着目录，从列表里消失只会让用户看到一个没有任何占用者的 EPERM。同一 key 下的新旧进程是两个进程，都要列。
+   * 还活着且 cwd 在这个目录里的会话（只读），**按 pid 去重**。cwd 占用没有文件句柄，Restart Manager 查不到，只有
+   * 平台记着的会话进程能被指认；已发终止未确认（#878）与关闭在途（#896，仍在 `inFlightCloses`）的也要列：进程
+   * 活着就还锁着目录。同一 key 下的新旧进程是两个进程，都要列。
    */
   sessionsUnderDir(dir: string): WarmSessionProcess[] {
     this.prunePending();
@@ -766,9 +766,9 @@ export class WarmSessionPool {
   }
 
   /**
-   * 关掉 cwd 落在这个目录里的会话，返回处理的**进程数**（同一 pid 只算一次）。走 `evictWarmSession`：先
-   * `session/close`、再 `connection.close()`、最后 `terminateProcess`（win32 是 `taskkill /T /F`，`npx` 包装器
-   * 和它 fork 出来的真正的 CLI 一起退）—— 少关一个，目录就还锁着。pending 也重试（不再重复 graceful）。
+   * 关掉 cwd 在这个目录里的会话，返回处理的**进程数**（同一 pid 只算一次）。走 `evictWarmSession`：先
+   * `session/close`、再 `connection.close()`、最后 `terminateProcess`（win32 `taskkill /T /F` 连包装器与 CLI 一起退）
+   * —— 少关一个，目录就还锁着。在途复用同一份 Promise，pending 按既有逻辑重试终止（不再重复 graceful）。
    */
   async closeSessionsUnderDir(dir: string): Promise<number> {
     this.prunePending();

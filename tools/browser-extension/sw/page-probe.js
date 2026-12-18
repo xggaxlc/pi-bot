@@ -141,7 +141,7 @@ function pibextLocatePage(locator) {
         const t = pick(node.labels[0].innerText || node.labels[0].textContent);
         if (t) return t.slice(0, 200);
       }
-    } catch (e) {
+    } catch {
       // ignore
     }
     const tag = String(node.tagName || '').toLowerCase();
@@ -364,7 +364,7 @@ function pibextSetValuePage(arg) {
   const before = String(el.value == null ? '' : el.value);
   try {
     el.focus();
-  } catch (e) {
+  } catch {
     // 聚焦失败不影响赋值
   }
   try {
@@ -427,7 +427,7 @@ function pibextFocusPage(locator) {
       } else if (el.isContentEditable) {
         document.execCommand('selectAll', false, null);
       }
-    } catch (e) {
+    } catch {
       // 有的元素不支持选区，聚焦成功就算填入前置完成
     }
   }
@@ -476,7 +476,7 @@ function pibextReadPage(arg) {
   if (arg && arg.cssPath) {
     try {
       target = resolvePierced(arg.cssPath);
-    } catch (e) {
+    } catch {
       return { found: false, text: '' };
     }
     if (!target) return { found: false, text: '' };
@@ -516,7 +516,7 @@ function pibextScrollPage(arg) {
     let el = null;
     try {
       el = resolvePierced(arg.cssPath);
-    } catch (e) {
+    } catch {
       return { found: false };
     }
     if (!el) return { found: false };
@@ -778,7 +778,7 @@ function pibextNavProbePage() {
         characterData: true,
       });
       window.__pibextDomSettleObserver = observer;
-    } catch (e) {
+    } catch {
       state.installed = false;
     }
   }
@@ -796,13 +796,13 @@ function pibextNavProbePage() {
         try {
           const rect = all[i].getBoundingClientRect();
           if (rect.width > 0 && rect.height > 0) visibleCount += 1;
-        } catch (e) {
+        } catch {
           // ignore：个别元素取盒子会抛（已卸载的 iframe 等），跳过即可
         }
       }
       textLength = String(body.innerText || '').trim().length;
     }
-  } catch (e) {
+  } catch {
     elementCount = 0;
     visibleCount = 0;
     textLength = 0;
@@ -831,7 +831,7 @@ function pibextWaitLoadPage(arg) {
       try {
         document.removeEventListener('readystatechange', onStateChange);
         window.removeEventListener('load', finish);
-      } catch (e) {
+      } catch {
         // ignore
       }
       if (timer) clearInterval(timer);
@@ -843,7 +843,7 @@ function pibextWaitLoadPage(arg) {
     try {
       document.addEventListener('readystatechange', onStateChange);
       window.addEventListener('load', finish);
-    } catch (e) {
+    } catch {
       // ignore
     }
     timer = setInterval(() => {
@@ -922,7 +922,7 @@ function pibextWaitDomSettledPage(arg) {
       const root = document.documentElement || document;
       observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
       window.__pibextDomSettleObserver = observer;
-    } catch (e) {
+    } catch {
       state.installed = false;
     }
   }
@@ -1004,7 +1004,7 @@ function pibextWaitElementPage(arg) {
     let el = null;
     try {
       el = resolvePierced(locator.cssPath);
-    } catch (e) {
+    } catch {
       return { found: false, name: '', covered: false, coveredBy: '', visible: false, disabled: false, centerInViewport: false };
     }
     if (!el) {
@@ -1014,7 +1014,7 @@ function pibextWaitElementPage(arg) {
     let cs = null;
     try {
       cs = getComputedStyle(el);
-    } catch (e) {
+    } catch {
       cs = null;
     }
     const visible =
@@ -1032,7 +1032,7 @@ function pibextWaitElementPage(arg) {
       let hit = null;
       try {
         hit = deepElementFromPoint(cx, cy);
-      } catch (e) {
+      } catch {
         hit = null;
       }
       if (hit && hit !== el && !(typeof el.contains === 'function' && el.contains(hit))) {
@@ -1090,3 +1090,7 @@ function pibextEmulateProbePage() {
     orientation: (window.screen && window.screen.orientation && window.screen.orientation.type) || '',
   };
 }
+
+// oxlint：以下符号由 sw.js 经 importScripts 引入的其它模块（或注入页面的调用方）跨文件使用，
+// 单文件分析看不到引用；这里显式引用一次，仅为消除 no-unused-vars 误报，不改变行为。
+void [pibextLocatePage, pibextScrollIntoViewPage, pibextSetValuePage, pibextFocusPage, pibextReadPage, pibextScrollPage, pibextSummaryPage, pibextSelectInfoPage, pibextApplySelectPage, pibextDropdownOptionsPage, pibextTriggerValuePage, pibextNavProbePage, pibextWaitLoadPage, pibextWaitNetIdlePage, pibextWaitDomSettledPage, pibextWaitElementPage, pibextEmulateProbePage];

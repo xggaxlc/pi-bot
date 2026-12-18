@@ -173,6 +173,7 @@ Pi-Bot reads `~/.pi/agent/models.json` (or `$PI_MODELS_PATH`). Minimal OpenAI an
 - Remote machines: a shared SSH pool, `remote_bash`, session-scoped remote execution, explicit SSH host-key verification, and a remote desktop viewer (RFB/VNC).
 - MCP servers (including OAuth; stateless-only servers can set `protocol: "2026-07-28"` in `mcp.json` or the settings UI, while default `auto` also retries stateless on `-32601`) and a QuickJS `codemode` sandbox for multi-step tool scripting.
 - External coding agents via ACP, plus an extension system for custom tools, UI cards, and inspector panels.
+- External access over MCP: expose the platform as a standard MCP server (`/mcp`, OAuth 2.1 with PKCE, DCR, and CIMD) for Claude Code, Codex, and other clients with only `list_bots`, `get_bot`, `send_message`, `assign_task`, `get_task`, `wait_task`, `cancel_task`, and `message_task`, including the MCP Tasks extension (see [docs/external-mcp.md](docs/external-mcp.md)).
 - Deferred tool loading: low-frequency tools are discovered on demand via `tool_search` instead of bloating every prompt.
 
 ### Files and data

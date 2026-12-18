@@ -1,4 +1,5 @@
 import type { PluginServices } from '../../services.js';
+import { externalSourceDisplayName } from '../../../contracts/external-mcp.js';
 import type { BridgeToolResult } from '../types.js';
 
 export function runListTasksTool(
@@ -22,7 +23,7 @@ export function runListTasksTool(
     .slice(0, 30)
     .map(
       (task) =>
-        `#${task.id} [${task.status}] ${task.title}\n  ${task.fromBotId} → ${task.toBotId} · ${new Date(task.createdAt).toLocaleString()}${
+        `#${task.id} [${task.status}] ${task.title}\n  ${externalSourceDisplayName(task.fromBotId)} → ${task.toBotId} · ${new Date(task.createdAt).toLocaleString()}${
           task.progress ? `\n  进度: ${task.progress}` : ''
         }${task.error ? `\n  错误: ${task.error}` : ''}`,
     )

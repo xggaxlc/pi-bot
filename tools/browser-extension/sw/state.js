@@ -235,3 +235,7 @@ let reconnectTimer = null;
 let reconnectAttempt = 0;
 let confirmedAssetId = '';
 let confirmedLabel = '';
+
+// oxlint：以下符号由 sw.js 经 importScripts 引入的其它模块（或注入页面的调用方）跨文件使用，
+// 单文件分析看不到引用；这里显式引用一次，仅为消除 no-unused-vars 误报，不改变行为。
+void [SESSION_GROUP_KEY, SESSION_WORK_TAB_KEY, SESSION_WORK_TABS_KEY, SESSION_SCOPE_GROUPS_KEY, NO_WORK_TAB_MESSAGE, LOCAL_SERVER_URL_KEY, LOCAL_WS_URL_KEY, LOCAL_TOKEN_KEY, LOCAL_INSTANCE_ID_KEY, LOCAL_BROWSER_LABEL_KEY, extError, invalidateUidMapForNavigation, removeUidMapRecord, persistUidMap, recordConsoleError, removeConsoleRecord, currentTask, snapshotRevisionSeq, lastCursorPos, ws, reconnectTimer, reconnectAttempt, confirmedAssetId, confirmedLabel];

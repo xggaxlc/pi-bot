@@ -23,6 +23,7 @@ import { EditMcpModal } from './EditMcpModal';
 import { McpOAuthModal } from './McpOAuthModal';
 import { McpSecretsSection } from './mcp/McpSecretsPanel';
 import { McpServerCard, type McpTestResult } from './mcp/McpServerCard';
+import { ExternalMcpSection } from './ExternalMcpSection';
 
 export type { McpTestResult };
 
@@ -192,6 +193,8 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
       onSaveSecret={onSaveSecret}
       onDeleteSecret={onDeleteSecret}
     />
+
+    <ExternalMcpSection />
   </div>
   );
 };

@@ -1,6 +1,7 @@
 import type { UserMessage } from '@earendil-works/pi-ai';
 import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../security/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
+import { EXTERNAL_MCP_SOURCE_NAME, isExternalMcpSourceId } from '../contracts/external-mcp.js';
 
 export interface TaskCardContextInput {
   direction: 'inbound' | 'outbound';
@@ -18,6 +19,7 @@ function singleLine(text: string): string {
 }
 
 function formatPeerDisplay(peerBotId: string, peerBotName?: string): string {
+  if (isExternalMcpSourceId(peerBotId)) return EXTERNAL_MCP_SOURCE_NAME;
   const trimmedName = (peerBotName ?? '').trim();
   if (trimmedName && trimmedName !== peerBotId) {
     return `${singleLine(neutralizeIdentityPrefixes(trimmedName))}（${peerBotId}）`;
@@ -46,6 +48,7 @@ function terminalStatusLabel(status: string): string {
 export function taskCardModelMessage(input: TaskCardContextInput): readonly UserMessage[] {
   const safeId = sanitizeXmlAttr(input.taskId);
   const peerDisplay = formatPeerDisplay(input.peerBotId, input.peerBotName);
+  const peerIdForAttr = isExternalMcpSourceId(input.peerBotId) ? EXTERNAL_MCP_SOURCE_NAME : input.peerBotId;
   const safeTitle = singleLine(neutralizeIdentityPrefixes(input.title.trim() || safeId));
 
   let summary: string;
@@ -62,7 +65,7 @@ export function taskCardModelMessage(input: TaskCardContextInput): readonly User
     card: {
       direction: sanitizeXmlAttr(input.direction),
       id: safeId,
-      peerId: sanitizeXmlAttr(input.peerBotId),
+      peerId: sanitizeXmlAttr(peerIdForAttr),
       status: sanitizeXmlAttr(input.status),
       summary,
     },
