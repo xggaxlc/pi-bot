@@ -79,6 +79,7 @@ test/dialog-batch3-cron.test.ts
 test/dialog-send-message.test.ts
 test/direct-http.test.ts
 test/dm-topics-index.test.ts
+test/drain-provider-error-independent.test.ts
 test/editor-route.test.ts
 test/entries-page.test.ts
 test/env-routing.test.ts
