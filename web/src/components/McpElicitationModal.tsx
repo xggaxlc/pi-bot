@@ -44,6 +44,10 @@ function getEnumOptions(prop: McpElicitationPropertySchema | undefined): EnumOpt
   return [];
 }
 
+function countUnicodeCodePoints(value: string): number {
+  return Array.from(value).length;
+}
+
 function isQuickConfirmationElicitation(
   request: McpElicitationRequest | undefined,
   properties: Array<[string, McpElicitationPropertySchema]>,
@@ -255,11 +259,12 @@ export const McpElicitationModal: React.FC = () => {
           return;
         }
         if (typeof val === 'string') {
-          if (prop.minLength !== undefined && val.length < prop.minLength) {
+          const length = countUnicodeCodePoints(val);
+          if (prop.minLength !== undefined && length < prop.minLength) {
             setError(t('mcp.elicitation.minLength', { label, min: prop.minLength }));
             return;
           }
-          if (prop.maxLength !== undefined && val.length > prop.maxLength) {
+          if (prop.maxLength !== undefined && length > prop.maxLength) {
             setError(t('mcp.elicitation.maxLength', { label, max: prop.maxLength }));
             return;
           }

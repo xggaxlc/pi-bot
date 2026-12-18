@@ -123,6 +123,10 @@ function normalizeRequestedSchema(raw: unknown): McpElicitationRequestedSchema |
   };
 }
 
+function countUnicodeCodePoints(value: string): number {
+  return Array.from(value).length;
+}
+
 function coerceAndValidateScalar(
   schema: McpElicitationPropertySchema,
   rawValue: unknown,
@@ -136,8 +140,9 @@ function coerceAndValidateScalar(
 
   if (targetType === 'string') {
     if (typeof value !== 'string') return { valid: false };
-    if (schema.minLength !== undefined && value.length < schema.minLength) return { valid: false };
-    if (schema.maxLength !== undefined && value.length > schema.maxLength) return { valid: false };
+    const length = countUnicodeCodePoints(value);
+    if (schema.minLength !== undefined && length < schema.minLength) return { valid: false };
+    if (schema.maxLength !== undefined && length > schema.maxLength) return { valid: false };
   } else if (targetType === 'boolean') {
     if (typeof value !== 'boolean') return { valid: false };
   } else if (targetType === 'number' || targetType === 'integer') {

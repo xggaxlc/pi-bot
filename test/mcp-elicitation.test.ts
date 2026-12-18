@@ -1936,3 +1936,126 @@ test('#894 McpElicitationModal renders multi-select checkboxes, defaults, limits
     },
   );
 });
+
+test('#895 string minLength/maxLength use Unicode code points in runtime validation and manager decisions', async () => {
+  const maxSchema = {
+    type: 'object' as const,
+    properties: { emoji: { type: 'string' as const, maxLength: 1 } },
+    required: ['emoji'],
+  };
+  assert.deepEqual(validateAndSanitizeElicitationContent(maxSchema, { emoji: '😀' }), { emoji: '😀' });
+  assert.equal(validateAndSanitizeElicitationContent(maxSchema, { emoji: '😀a' }), null);
+
+  const minSchema = {
+    type: 'object' as const,
+    properties: { emoji: { type: 'string' as const, minLength: 2 } },
+    required: ['emoji'],
+  };
+  assert.equal(validateAndSanitizeElicitationContent(minSchema, { emoji: '😀' }), null);
+  assert.deepEqual(validateAndSanitizeElicitationContent(minSchema, { emoji: '😀😀' }), { emoji: '😀😀' });
+
+  const manager = new McpElicitationManager(5_000);
+  const pAccept = manager.handleCreate('unicode-srv', {
+    message: 'emoji max',
+    requestedSchema: { type: 'object', properties: { emoji: { type: 'string', maxLength: 1 } }, required: ['emoji'] },
+  });
+  const reqAccept = manager.listPending()[0]!;
+  assert.deepEqual(manager.decide(reqAccept.id, { action: 'accept', content: { emoji: '😀' } }), {
+    ok: true,
+    action: 'accept',
+  });
+  assert.deepEqual(await pAccept, { action: 'accept', content: { emoji: '😀' } });
+
+  const pDecline = manager.handleCreate('unicode-srv', {
+    message: 'emoji min',
+    requestedSchema: { type: 'object', properties: { emoji: { type: 'string', minLength: 2 } }, required: ['emoji'] },
+  });
+  const reqDecline = manager.listPending().find((item) => item.id !== reqAccept.id)!;
+  assert.deepEqual(manager.decide(reqDecline.id, { action: 'accept', content: { emoji: '😀' } }), {
+    ok: true,
+    action: 'decline',
+  });
+  assert.deepEqual(await pDecline, { action: 'decline' });
+});
+
+test('#895 McpElicitationModal counts string length in Unicode code points (emoji)', async () => {
+  const setInputValue = async (root: any, value: string) => {
+    const input = root.findByType('input');
+    await renderer.act(async () => {
+      input.props.onChange({ target: { value } });
+    });
+  };
+
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-895-max-ok',
+      serverName: 'drive',
+      message: 'Single emoji within maxLength',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: {
+        type: 'object',
+        properties: { emoji: { type: 'string', title: 'Emoji', maxLength: 1 } },
+        required: ['emoji'],
+      },
+    },
+    async ({ root, calls, clickConfirm }) => {
+      await setInputValue(root, '😀');
+      await clickConfirm();
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].body, { action: 'accept', content: { emoji: '😀' } });
+    },
+  );
+
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-895-min-reject',
+      serverName: 'drive',
+      message: 'Single emoji below minLength',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: {
+        type: 'object',
+        properties: { emoji: { type: 'string', title: 'Emoji', minLength: 2 } },
+        required: ['emoji'],
+      },
+    },
+    async ({ root, calls, clickConfirm, textOf }) => {
+      await setInputValue(root, '😀');
+      await clickConfirm();
+      assert.equal(calls.length, 0);
+      const alerts = root.findAll((node: any) => node.type === 'p' && node.props?.role === 'alert');
+      assert.equal(alerts.length, 1);
+      assert.ok(
+        textOf(alerts[0]).includes('至少需要') || textOf(alerts[0]).includes('at least'),
+        `unexpected minLength alert: ${textOf(alerts[0])}`,
+      );
+    },
+  );
+
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-895-max-reject',
+      serverName: 'drive',
+      message: 'Two emojis above maxLength',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      requestedSchema: {
+        type: 'object',
+        properties: { emoji: { type: 'string', title: 'Emoji', maxLength: 1 } },
+        required: ['emoji'],
+      },
+    },
+    async ({ root, calls, clickConfirm, textOf }) => {
+      await setInputValue(root, '😀😀');
+      await clickConfirm();
+      assert.equal(calls.length, 0);
+      const alerts = root.findAll((node: any) => node.type === 'p' && node.props?.role === 'alert');
+      assert.equal(alerts.length, 1);
+      assert.ok(
+        textOf(alerts[0]).includes('最多允许') || textOf(alerts[0]).includes('at most'),
+        `unexpected maxLength alert: ${textOf(alerts[0])}`,
+      );
+    },
+  );
+});
