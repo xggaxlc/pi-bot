@@ -34,10 +34,11 @@ export function mergeMcpElicitationSnapshot(
   for (const existing of elicitations) {
     if (resolvedIds.has(existing.id)) continue;
     if (typeof existing.expiresAt === 'number' && existing.expiresAt <= now) continue;
-    if (existing.createdAt >= snapshotStartedAt || !byId.has(existing.id)) {
-      if (!byId.has(existing.id)) {
-        byId.set(existing.id, existing);
-      }
+    if (byId.has(existing.id)) continue;
+    // Only keep requests received after the snapshot fetch started (concurrent SSE arrivals).
+    // Anything older that is absent from the snapshot was already resolved elsewhere.
+    if (existing.createdAt >= snapshotStartedAt) {
+      byId.set(existing.id, existing);
     }
   }
 

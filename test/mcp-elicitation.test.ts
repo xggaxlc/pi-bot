@@ -33,8 +33,16 @@ import { installMinimalDom, renderer } from './helpers/web-render.js';
 (globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const { McpElicitationModal } = await importWeb<{ McpElicitationModal: any }>('components/McpElicitationModal');
-const { setMcpElicitations } = await importWeb<{
+const {
+  mergeMcpElicitationSnapshot,
+  setMcpElicitations,
+  upsertMcpElicitation,
+  useMcpElicitations,
+} = await importWeb<{
+  mergeMcpElicitationSnapshot: (snapshot: Array<Record<string, unknown>>, snapshotStartedAt: number) => void;
   setMcpElicitations: (next: Array<Record<string, unknown>>) => void;
+  upsertMcpElicitation: (item: Record<string, unknown>) => void;
+  useMcpElicitations: () => Array<Record<string, unknown>>;
 }>('app/mcpElicitationStore');
 
 type Transport = Parameters<McpClient['connect']>[0];
@@ -1622,5 +1630,71 @@ test('McpElicitationModal handles quick/normal boundaries: 0-option fallback, nu
         assert.ok(root.findAllByType('button').some((b: any) => ['确定', '確定', 'Confirm'].includes(textOf(b))));
       },
     );
+  }
+});
+
+test('#893 reconnect snapshot drops stale MCP elicitations and keeps concurrent arrivals (store + modal)', async () => {
+  const expiresAt = Date.now() + 60_000;
+  const make = (id: string, createdAt: number) => ({
+    id,
+    serverName: 'drive',
+    message: id,
+    createdAt,
+    expiresAt,
+    requestedSchema: { type: 'object', properties: {} },
+  });
+  const stale = make('elicit-893-stale', 1_000);
+  const concurrent = make('elicit-893-concurrent', 12_000);
+  const remote = make('elicit-893-remote', 11_000);
+
+  setMcpElicitations([stale, concurrent]);
+  mergeMcpElicitationSnapshot([remote], 10_000);
+
+  const Probe = () => {
+    const items = useMcpElicitations();
+    return h('div', null, items.map((item) => item.id).join(','));
+  };
+  const html = await renderUi(h(Probe));
+  assert.ok(
+    html.includes('elicit-893-remote,elicit-893-concurrent'),
+    `snapshot order should contain remote then concurrent, got: ${html}`,
+  );
+  assert.equal(html.includes('elicit-893-stale'), false, 'stale request missing from snapshot must be dropped');
+
+  mergeMcpElicitationSnapshot([], 20_000);
+  const emptyHtml = await renderUi(h(Probe));
+  assert.equal(emptyHtml.includes('elicit-893-'), false, 'missing requests older than snapshot start must be dropped');
+
+  const restoreDom = installMinimalDom();
+  let tree: any;
+  try {
+    const oldReq = make('elicit-893-render-old', Date.now() - 5_000);
+    setMcpElicitations([oldReq]);
+    await renderer.act(async () => {
+      tree = renderer.create(h(McpElicitationModal));
+    });
+    assert.ok(JSON.stringify(tree.toJSON()).includes('elicit-893-render-old'));
+
+    await renderer.act(async () => {
+      mergeMcpElicitationSnapshot([], Date.now());
+    });
+    assert.equal(tree.toJSON(), null, 'stale modal must disappear after reconnect snapshot');
+
+    const newReq = make('elicit-893-render-new', Date.now() + 5);
+    await renderer.act(async () => {
+      upsertMcpElicitation(newReq);
+    });
+    assert.ok(
+      JSON.stringify(tree.toJSON()).includes('elicit-893-render-new'),
+      'new request received after reconnect should render',
+    );
+  } finally {
+    if (tree) {
+      await renderer.act(async () => {
+        tree.unmount();
+      });
+    }
+    setMcpElicitations([]);
+    restoreDom();
   }
 });
