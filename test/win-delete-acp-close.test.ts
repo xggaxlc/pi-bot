@@ -11,6 +11,10 @@
  * 钉住的判据：`true` 只代表「看到过 exit」，`false` 是「请求发了但没确认」；没确认的条目必须留在池子里
  * （能被 `sessionsUnderDir` 列出来、能被 `closeSessionsUnderDir` 再试一次），进程真退出后自己摘掉。
  *
+ * #896 补上在途窗口：`session/close` / `connection.close()` / `terminate` 还没走完时条目在 `inFlightCloses` 里，
+ * `sessionsUnderDir()` 照样列出，`closeSessionsUnderDir()` 计入并 await 同一个关闭 Promise（不重复 graceful /
+ * terminate）；未确认退出才转入 pending，之后的重试语义不变。
+ *
  * 这里全部用假 child（EventEmitter + `pid` / `exitCode` / `signalCode` / `stdin.end` / `kill`），不 spawn
  * 真进程、不发真信号：平台、`killTree`、`killGroup`、时限、`terminate` 全部注入。
  */
@@ -74,6 +78,29 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 function keepAlive(ms: number): () => void {
   const timer = setTimeout(() => undefined, ms);
   return () => clearTimeout(timer);
+}
+
+/** 可手动放行的 Promise（模拟 session/close 或 terminate 卡住未返回）。 */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+/** 让出几轮 microtask，等 await 链走到挂起点。 */
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+}
+
+/** 等到条件成立（只推进事件循环，不靠真实时钟）；超时抛错而不是永远挂着。 */
+async function waitFor(predicate: () => boolean, label: string): Promise<void> {
+  for (let i = 0; i < 200; i += 1) {
+    if (predicate()) return;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  throw new Error(`waitFor 超时：${label}`);
 }
 
 test('terminateProcess：已经退出 → true，且一个信号都不发', async () => {
@@ -226,7 +253,11 @@ function fakeEntry(
   key: string,
   pid: number | undefined,
   cwd: string,
-  options: { supportsCloseSession?: boolean } = {},
+  options: {
+    supportsCloseSession?: boolean;
+    /** 替换 `session/close` 的返回，用来卡住 graceful 阶段。 */
+    request?: (method: string, params: unknown) => Promise<unknown>;
+  } = {},
 ): FakeEntry & GracefulCalls {
   const closes: ({ method: string; params: unknown } | 'connection')[] = [];
   return {
@@ -241,9 +272,9 @@ function fakeEntry(
       },
       signal: new AbortController().signal,
       agent: {
-        request: async (method: string, params: unknown) => {
+        request: (method: string, params: unknown) => {
           closes.push({ method, params });
-          return {};
+          return options.request ? options.request(method, params) : Promise.resolve({});
         },
       },
     },
@@ -634,4 +665,395 @@ test('pending 积压超阈值：只 warn 一次、条目不丢；回落到 0 之
   } finally {
     process.stderr.write = originalWrite;
   }
+});
+
+test('在途可见（graceful）：session/close 未返回时仍列出该 pid 且只一条，确认退出后不残留', async () => {
+  const dir = '/w/bots/inflight-graceful';
+  const gate = deferred<unknown>();
+  let requestStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    requestStarted = resolve;
+  });
+  let terminates = 0;
+  const pool = new WarmSessionPool(60_000, 8, () => 0, {
+    terminate: async (child) => {
+      terminates += 1;
+      (child as unknown as FakeChild).exit(0);
+      return true;
+    },
+  });
+  const entry = fakeEntry('ifg', 5201, `${dir}/home`, {
+    supportsCloseSession: true,
+    request: () => {
+      requestStarted();
+      return gate.promise;
+    },
+  });
+  await pool.register('ifg', entry as never);
+
+  const evicting = pool.evictWarmSession('ifg');
+  await started;
+
+  assert.equal(pool.get('ifg'), undefined, '开始淘汰后不再可复用');
+  assert.deepEqual(
+    pool.sessionsUnderDir(dir).map((session) => session.pid),
+    [5201],
+    'session/close 在途时进程还活着，必须仍被列出（且只一条）',
+  );
+  assert.equal(terminates, 0, 'graceful 还没走完，不该提前 terminate');
+
+  gate.resolve({});
+  await evicting;
+
+  assert.deepEqual(pool.sessionsUnderDir(dir), [], '确认退出后不再列出');
+  assert.equal(terminates, 1);
+  assert.equal(((pool as any).inFlightCloses as Map<unknown, unknown>).size, 0, '在途表摘干净');
+  assert.equal(((pool as any).pendingExits as Map<string, unknown>).size, 0, '确认退出不进 pending');
+  assert.deepEqual(entry.closes, [
+    { method: 'session/close', params: { sessionId: 'session-ifg' } },
+    'connection',
+  ]);
+});
+
+test('在途等待：terminate 卡住时 closeSessionsUnderDir 计入并复用同一关闭，不重复 graceful / terminate', async () => {
+  const dir = '/w/bots/inflight-terminate';
+  const gate = deferred<boolean>();
+  let terminateStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    terminateStarted = resolve;
+  });
+  let terminates = 0;
+  const pool = new WarmSessionPool(60_000, 8, () => 0, {
+    terminate: async () => {
+      terminates += 1;
+      terminateStarted();
+      return await gate.promise;
+    },
+  });
+  const entry = fakeEntry('ift', 5301, `${dir}/home`, { supportsCloseSession: true });
+  await pool.register('ift', entry as never);
+
+  const evicting = pool.evictWarmSession('ift');
+  await started;
+  assert.deepEqual(pool.sessionsUnderDir(dir).map((session) => session.pid), [5301]);
+
+  let settledCount = 0;
+  const closingA = pool.closeSessionsUnderDir(dir).then((count) => {
+    settledCount += 1;
+    return count;
+  });
+  const closingB = pool.closeSessionsUnderDir(dir).then((count) => {
+    settledCount += 1;
+    return count;
+  });
+  await flushMicrotasks();
+
+  assert.equal(settledCount, 0, 'closeSessionsUnderDir 必须等在途关闭，不能立刻返回 0');
+  assert.equal(terminates, 1, '在途期间不得并发发起第二次 terminate');
+  assert.deepEqual(
+    entry.closes,
+    [{ method: 'session/close', params: { sessionId: 'session-ift' } }, 'connection'],
+    '在途期间不得重复 session/close / connection.close()',
+  );
+
+  entry.child.exit(0);
+  assert.deepEqual(pool.sessionsUnderDir(dir), [], 'exit 事件一到就不再列出');
+
+  gate.resolve(false);
+  await evicting;
+  assert.deepEqual(await Promise.all([closingA, closingB]), [1, 1], '两次目录关闭都按 pid 计入，不是 0');
+  assert.equal(terminates, 1, '复用同一个在途 Promise，没有第二次 terminate');
+  assert.equal(((pool as any).inFlightCloses as Map<unknown, unknown>).size, 0);
+  assert.equal(((pool as any).pendingExits as Map<string, unknown>).size, 0, '进程已退出，不留在 pending');
+});
+
+test('在途未确认退出：转入 pending 仍可列，closeSessionsUnderDir 重试 terminate 且不重复 graceful', async () => {
+  const dir = '/w/bots/inflight-to-pending';
+  const gate = deferred<boolean>();
+  let terminateStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    terminateStarted = resolve;
+  });
+  const terminates: number[] = [];
+  const pool = new WarmSessionPool(60_000, 8, () => 0, {
+    terminate: async (child) => {
+      terminates.push((child as unknown as FakeChild).pid ?? -1);
+      if (terminates.length === 1) {
+        terminateStarted();
+        return await gate.promise;
+      }
+      return true;
+    },
+  });
+  const entry = fakeEntry('ifp', 5401, `${dir}/home`, { supportsCloseSession: true });
+  await pool.register('ifp', entry as never);
+
+  const evicting = pool.evictWarmSession('ifp');
+  await started;
+  assert.deepEqual(pool.sessionsUnderDir(dir).map((session) => session.pid), [5401], '在途期间仍列出');
+
+  gate.resolve(false);
+  await evicting;
+
+  assert.deepEqual(pool.sessionsUnderDir(dir).map((session) => session.pid), [5401], '未确认退出转入 pending 仍列出');
+  assert.equal(((pool as any).inFlightCloses as Map<unknown, unknown>).size, 0, '流程结束从在途表摘掉');
+  assert.equal(((pool as any).pendingExits as Map<string, Map<number, unknown>>).get('ifp')?.size, 1);
+
+  assert.equal(await pool.closeSessionsUnderDir(dir), 1);
+  assert.deepEqual(terminates, [5401, 5401], 'pending 按既有逻辑重试一次 terminate');
+  assert.deepEqual(
+    entry.closes,
+    [{ method: 'session/close', params: { sessionId: 'session-ifp' } }, 'connection'],
+    '重试只重试终止，不重复 graceful',
+  );
+  assert.deepEqual(pool.sessionsUnderDir(dir), [], '确认退出后不再列出');
+});
+
+test('并发 evictWarmSession：同一 entry 复用同一在途关闭，不重复 graceful / terminate', async () => {
+  const dir = '/w/bots/inflight-concurrent-evict';
+  const gate = deferred<boolean>();
+  let terminateStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    terminateStarted = resolve;
+  });
+  let terminates = 0;
+  const pool = new WarmSessionPool(60_000, 8, () => 0, {
+    terminate: async () => {
+      terminates += 1;
+      terminateStarted();
+      return await gate.promise;
+    },
+  });
+  const entry = fakeEntry('ice', 5501, `${dir}/home`, { supportsCloseSession: true });
+  await pool.register('ice', entry as never);
+
+  const first = pool.evictWarmSession('ice');
+  await started;
+  const second = pool.evictWarmSession('ice');
+  const third = pool.evictWarmSession('ice');
+  await flushMicrotasks();
+
+  assert.equal(terminates, 1, '在途期间并发淘汰不得重复 terminate');
+  assert.deepEqual(
+    entry.closes,
+    [{ method: 'session/close', params: { sessionId: 'session-ice' } }, 'connection'],
+    'graceful 只做一次',
+  );
+
+  gate.resolve(false);
+  await Promise.all([first, second, third]);
+
+  assert.equal(terminates, 1, '后两次调用复用第一份在途关闭');
+  assert.deepEqual(pool.sessionsUnderDir(dir).map((session) => session.pid), [5501], '未确认退出仍在 pending 里列出');
+  assert.equal(((pool as any).pendingExits as Map<string, Map<number, unknown>>).get('ice')?.size, 1, '只入册一次');
+});
+
+test('closeAll：覆盖在途 + pending + sessions，等在途同一 Promise、不重复关闭', async () => {
+  const dir = '/w/bots/closeall-inflight';
+  const gate = deferred<boolean>();
+  let inflightStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    inflightStarted = resolve;
+  });
+  const terminates: number[] = [];
+  const pool = new WarmSessionPool(60_000, 8, () => 0, {
+    terminate: async (child) => {
+      const pid = (child as unknown as FakeChild).pid ?? -1;
+      terminates.push(pid);
+      if (pid === 5601) {
+        inflightStarted();
+        return await gate.promise;
+      }
+      if (pid === 5603 && terminates.filter((item) => item === 5603).length === 1) return false;
+      (child as unknown as FakeChild).exit(0);
+      return true;
+    },
+  });
+
+  await pool.register('pending', fakeEntry('pending', 5603, `${dir}/pending`) as never);
+  await pool.evictWarmSession('pending');
+  assert.equal(terminates.filter((pid) => pid === 5603).length, 1, '先制造一条 pending');
+
+  await pool.register('live', fakeEntry('live', 5602, `${dir}/live`) as never);
+  const inflightEntry = fakeEntry('inflight', 5601, `${dir}/inflight`, { supportsCloseSession: true });
+  await pool.register('inflight', inflightEntry as never);
+  const inflightEvict = pool.evictWarmSession('inflight');
+  await started;
+
+  let closeAllDone = false;
+  const closingAll = pool.closeAll().then(() => {
+    closeAllDone = true;
+  });
+  await waitFor(
+    () =>
+      terminates.filter((pid) => pid === 5602).length === 1 &&
+      terminates.filter((pid) => pid === 5603).length === 2,
+    'closeAll 收起 pending 与 sessions',
+  );
+
+  assert.equal(closeAllDone, false, 'closeAll 要等在途关闭，不能先返回');
+  assert.equal(terminates.filter((pid) => pid === 5601).length, 1, '在途的进程不重复 terminate');
+  assert.deepEqual(
+    inflightEntry.closes,
+    [{ method: 'session/close', params: { sessionId: 'session-inflight' } }, 'connection'],
+    '在途 graceful 不重复',
+  );
+
+  gate.resolve(false);
+  await Promise.all([closingAll, inflightEvict]);
+
+  assert.equal(closeAllDone, true);
+  assert.equal(terminates.filter((pid) => pid === 5601).length, 1, 'closeAll 复用在途关闭，没有第二次 terminate');
+  assert.equal(pool.get('live'), undefined);
+  assert.equal(pool.get('pending'), undefined);
+  assert.deepEqual(
+    pool.sessionsUnderDir(dir).map((session) => session.pid),
+    [5601],
+    '只有没确认退出的 5601 还在列（5602/5603 已确认退出）',
+  );
+  assert.equal(((pool as any).inFlightCloses as Map<unknown, unknown>).size, 0);
+});
+
+test('closeSessionsForAgent：在途关闭也被覆盖，等同一 Promise 且不重复 terminate', async () => {
+  const dir = '/w/bots/agent-inflight';
+  const gate = deferred<boolean>();
+  let terminateStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    terminateStarted = resolve;
+  });
+  let terminates = 0;
+  const pool = new WarmSessionPool(60_000, 8, () => 0, {
+    terminate: async () => {
+      terminates += 1;
+      terminateStarted();
+      return await gate.promise;
+    },
+  });
+  const entry = fakeEntry('mcode::if', 5701, `${dir}/home`, { supportsCloseSession: true });
+  await pool.register('mcode::if', entry as never);
+  const evicting = pool.evictWarmSession('mcode::if');
+  await started;
+
+  let agentDone = false;
+  const closingAgent = pool.closeSessionsForAgent('mcode').then(() => {
+    agentDone = true;
+  });
+  await flushMicrotasks();
+
+  assert.equal(agentDone, false, 'closeSessionsForAgent 要等在途关闭');
+  assert.equal(terminates, 1, '在途期间不重复 terminate');
+  assert.deepEqual(entry.closes, [
+    { method: 'session/close', params: { sessionId: 'session-mcode::if' } },
+    'connection',
+  ]);
+
+  gate.resolve(false);
+  await Promise.all([closingAgent, evicting]);
+
+  assert.equal(agentDone, true);
+  assert.equal(terminates, 1);
+  assert.deepEqual(pool.sessionsUnderDir(dir).map((session) => session.pid), [5701], '未确认退出仍列');
+});
+
+test('在途关闭不计入热会话上限：enforceWarmSessionLimit 只挤 sessions，不等在途进程', async () => {
+  const dir = '/w/bots/limit-inflight';
+  const gate = deferred<boolean>();
+  let stuckStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    stuckStarted = resolve;
+  });
+  const calls: number[] = [];
+  const pool = new WarmSessionPool(60_000, 1, () => 0, {
+    terminate: async (child) => {
+      const pid = (child as unknown as FakeChild).pid ?? -1;
+      calls.push(pid);
+      if (pid === 5801) {
+        stuckStarted();
+        return await gate.promise;
+      }
+      (child as unknown as FakeChild).exit(0);
+      return true;
+    },
+  });
+  await pool.register('stuck', fakeEntry('stuck', 5801, `${dir}/stuck`) as never);
+  const stuckEvict = pool.evictWarmSession('stuck');
+  await started;
+
+  await pool.register('keep', fakeEntry('keep', 5802, `${dir}/keep`) as never);
+  await pool.register('other', fakeEntry('other', 5803, `${dir}/other`) as never);
+  await pool.enforceWarmSessionLimit('keep');
+
+  assert.equal(pool.get('keep')?.key, 'keep', 'keepKey 不被挤掉');
+  assert.equal(pool.get('other'), undefined, '上限 1 只按 sessions 计，在途不挡淘汰');
+  assert.deepEqual(calls, [5801, 5803], 'enforce 不会去碰在途的 stuck');
+  assert.deepEqual(
+    pool.sessionsUnderDir(dir).map((session) => session.pid).sort((a, b) => a - b),
+    [5801, 5802],
+    '在途的 5801 仍列出，被挤掉的 5803 已确认退出',
+  );
+
+  gate.resolve(false);
+  await stuckEvict;
+  assert.equal(calls.filter((pid) => pid === 5801).length, 1, '在途只有一次 terminate');
+});
+
+test('同 key 在途旧进程 + 新进程：两个都列出、按 pid 计 2，复用旧在途关闭不重复 terminate', async () => {
+  const dir = '/w/bots/samekey-inflight';
+  const gate = deferred<boolean>();
+  let oldStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    oldStarted = resolve;
+  });
+  const calls: number[] = [];
+  const pool = new WarmSessionPool(60_000, 8, () => 0, {
+    terminate: async (child) => {
+      const pid = (child as unknown as FakeChild).pid ?? -1;
+      calls.push(pid);
+      if (pid === 5901) {
+        oldStarted();
+        return await gate.promise;
+      }
+      (child as unknown as FakeChild).exit(0);
+      return true;
+    },
+  });
+  const old = fakeEntry('k', 5901, `${dir}/home`);
+  await pool.register('k', old as never);
+  const evicting = pool.evictWarmSession('k');
+  await started;
+
+  const fresh = fakeEntry('k', 5902, `${dir}/home`, { supportsCloseSession: true });
+  await pool.register('k', fresh as never); // 在途旧进程不在 sessions，新进程直接入册
+
+  assert.deepEqual(
+    pool.sessionsUnderDir(dir).map((session) => session.pid).sort((a, b) => a - b),
+    [5901, 5902],
+    '在途旧进程与新进程都要列出，不互相遮蔽',
+  );
+
+  let closedCount: number | undefined;
+  const closing = pool.closeSessionsUnderDir(dir).then((count) => {
+    closedCount = count;
+    return count;
+  });
+  await waitFor(() => calls.filter((pid) => pid === 5902).length === 1, '新进程关闭一次');
+  await flushMicrotasks();
+
+  assert.equal(closedCount, undefined, 'closeSessionsUnderDir 还要等旧进程的在途关闭');
+  assert.deepEqual(calls, [5901, 5902], '旧在途不重复 terminate，新进程只关闭一次');
+  assert.deepEqual(fresh.closes, [
+    { method: 'session/close', params: { sessionId: 'session-k' } },
+    'connection',
+  ]);
+
+  gate.resolve(false);
+  assert.equal(await closing, 2, '同一 key 下两个在途/存活进程按 pid 计 2');
+  await evicting;
+
+  assert.equal(calls.filter((pid) => pid === 5901).length, 1, '旧进程在途只 terminate 一次');
+  assert.deepEqual(
+    pool.sessionsUnderDir(dir).map((session) => session.pid),
+    [5901],
+    '旧进程未确认退出进 pending；新进程确认退出已摘掉',
+  );
 });
