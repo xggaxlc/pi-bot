@@ -13,8 +13,9 @@ export type BotDirLockerReason = 'handle' | 'cwd' | 'command-line';
 /**
  * 前端唯一会看到的一种「占用者」。
  *
- * 刻意**不含** `commandLine` / `exePath`：这两项会带 token、用户名与安装路径，而界面从来没有渲染过它们；
- * 扫描报告里的命令行只在服务端用于边界复核（`commandLineMentionsDir`），不随 409 / GET 下发。
+ * 刻意**不含** `commandLine` / `exePath` / `cwd`：这几项会带 token、用户名与安装路径，而界面从来没有渲染过
+ * 它们；扫描报告里的命令行只在服务端用于边界复核（`commandLineMentionsDir`），`cwd` 只在服务端用于
+ * `isPathInside` 复核，都不随 409 / GET 下发。
  */
 export interface BotDirLocker {
   pid: number;
@@ -72,8 +73,13 @@ export interface ScanReportProcess {
   name?: string;
   /** 只在服务端用于边界复核，不进 API 响应。 */
   commandLine?: string;
+  /**
+   * 进程的工作目录（`scan.ps1` 从 PEB 读到、已展开成 8.3 长路径）。只在服务端用于 `isPathInside` 复核：
+   * 兄弟目录 / `..` 逃出都不算，不进 `BotDirLocker` / API 响应。
+   */
+  cwd?: string;
   startedAt?: string;
-  /** `handle` / `command-line`，脚本自己给的证据种类。 */
+  /** `handle` / `cwd` / `command-line`，脚本自己给的证据种类。 */
   reasons?: string[];
   /** 相对 bot 目录。 */
   files?: string[];

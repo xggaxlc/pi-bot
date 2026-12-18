@@ -140,6 +140,22 @@ test('parseScanReport：形状不对返回 undefined，合法 fixture 归一化�
   assert.deepEqual(report!.processes![0].reasons, ['handle', 'command-line']);
 });
 
+test('parseScanReport：reasons 认 `cwd`，`cwd` 字段原样解析（服务端复核用）', () => {
+  const report = parseScanReport({
+    ok: true,
+    dir: DIR,
+    processes: [
+      { pid: 6666, name: 'node.exe', reasons: ['cwd'], cwd: `${DIR}\\home` },
+      { pid: 6667, name: 'node.exe', reasons: ['handle', 'cwd', 'bogus'], cwd: `${DIR}\\home` },
+      { pid: 6668, name: 'node.exe', reasons: ['cwd'], cwd: '   ' },
+    ],
+  })!;
+  assert.deepEqual(report.processes![0].reasons, ['cwd'], '`cwd` 必须在 reasons 白名单里，不许被过滤掉');
+  assert.equal(report.processes![0].cwd, `${DIR}\\home`);
+  assert.deepEqual(report.processes![1].reasons, ['handle', 'cwd'], '不认识的 reason 仍然丢掉');
+  assert.equal(report.processes![2].cwd, undefined, '空白的 cwd 当作缺失');
+});
+
 test('buildLockers：合并、排序、files 并集与相对化、kind/reason 取更强、截断', () => {
   const report = parseScanReport(fixtureReport())!;
   const lockers = buildLockers({
@@ -310,6 +326,140 @@ test('buildLockers：自己 / 祖先即使被 RM 报成 handle，也只能是 se
       [SELF_PID, 'self', 'handle', false],
     ],
   );
+});
+
+test('buildLockers：只有 cwd 证据的进程（nohup node serve.mjs，命令行只有相对路径）→ external / cwd / 可结束', () => {
+  const lockers = buildLockers({
+    dir: DIR,
+    selfPid: SELF_PID,
+    platform: 'win32',
+    processes: [{ pid: 7001, name: 'node.exe', reasons: ['cwd'], cwd: `${DIR}\\home` }],
+  });
+  assert.deepEqual(lockers, [
+    { pid: 7001, name: 'node.exe', kind: 'external', reason: 'cwd', files: [], canKill: true },
+  ]);
+  assert.equal('note' in lockers[0], false, 'cwd 不写 note：界面按 reason 自己渲染文案');
+});
+
+test('buildLockers：cwd 必须复核 —— 兄弟目录 / `..` 逃出 / cwd 缺失都不算占用', () => {
+  const lockers = buildLockers({
+    dir: DIR,
+    selfPid: SELF_PID,
+    platform: 'win32',
+    processes: [
+      { pid: 7101, name: 'node.exe', reasons: ['cwd'], cwd: `${DIR}2\\home` },
+      { pid: 7102, name: 'node.exe', reasons: ['cwd'], cwd: `${DIR}\\..\\demo2\\home` },
+      { pid: 7103, name: 'node.exe', reasons: ['cwd'], cwd: 'C:\\Windows\\System32' },
+      { pid: 7104, name: 'node.exe', reasons: ['cwd'] },
+      { pid: 7105, name: 'node.exe', reasons: ['cwd'], cwd: DIR },
+      { pid: 7106, name: 'node.exe', reasons: ['cwd'], cwd: `${DIR}\\` },
+    ],
+  });
+  assert.deepEqual(
+    lockers.map((locker) => locker.pid),
+    [7105, 7106],
+    '只有真的在目录里（含目录本身）的 cwd 才算；兄弟目录、`..` 逃出、缺失的 cwd 不能盲信 reasons',
+  );
+  assert.ok(lockers.every((locker) => locker.reason === 'cwd'));
+});
+
+test('buildLockers：cwd 与 handle / command-line 合并的优先级，self / 祖先只能是 self', () => {
+  const lockers = buildLockers({
+    dir: DIR,
+    selfPid: SELF_PID,
+    ancestors: [SELF_PID, 600],
+    platform: 'win32',
+    processes: [
+      { pid: 7201, name: 'Code.exe', reasons: ['cwd', 'handle'], cwd: `${DIR}\\home`, commandLine: `Code.exe ${DIR}` },
+      { pid: 7202, name: 'node.exe', reasons: ['cwd', 'command-line'], cwd: `${DIR}\\home`, commandLine: `node ${DIR}` },
+      { pid: 7203, name: 'node.exe', reasons: ['cwd'], cwd: `${DIR}\\home`, commandLine: `node ${DIR}` },
+      // 命令行没有提到这个目录，但 cwd 就在里面：cwd 是强证据，不能被命令行拖下去。
+      { pid: 7204, name: 'node.exe', reasons: ['cwd'], cwd: `${DIR}\\home`, commandLine: 'node serve.mjs' },
+      { pid: 600, name: 'explorer.exe', reasons: ['cwd'], cwd: `${DIR}\\home` },
+      { pid: SELF_PID, name: 'node.exe', reasons: ['cwd'], cwd: DIR },
+    ],
+  });
+  const byPid = new Map(lockers.map((locker) => [locker.pid, locker]));
+  assert.equal(byPid.get(7201)!.reason, 'handle', 'handle > cwd');
+  assert.equal(byPid.get(7201)!.kind, 'external');
+  assert.equal(byPid.get(7202)!.reason, 'cwd', 'cwd > command-line');
+  assert.equal(byPid.get(7202)!.kind, 'external');
+  assert.equal(byPid.get(7202)!.note, undefined, 'cwd 命中不写「命令行里出现了这个目录」的 note');
+  assert.equal(byPid.get(7203)!.reason, 'cwd');
+  assert.deepEqual([byPid.get(7204)!.kind, byPid.get(7204)!.reason], ['external', 'cwd']);
+  assert.deepEqual([byPid.get(600)!.kind, byPid.get(600)!.canKill], ['self', false], '祖先带 cwd 也只能是 self');
+  assert.deepEqual([byPid.get(SELF_PID)!.kind, byPid.get(SELF_PID)!.canKill], ['self', false]);
+});
+
+test('buildLockers：cwd 命中的 pid 同时在平台会话里 → 仍是 platform，reason 取 cwd', () => {
+  const lockers = buildLockers({
+    dir: DIR,
+    selfPid: SELF_PID,
+    platform: 'win32',
+    platformSessions: [{ pid: 7301, cwd: `${DIR}\\home`, agentId: 'mcode', sessionId: 's-1' }],
+    processes: [{ pid: 7301, name: 'node.exe', reasons: ['cwd'], cwd: `${DIR}\\home` }],
+  });
+  assert.deepEqual(
+    lockers.map((locker) => [locker.pid, locker.kind, locker.reason, locker.canKill]),
+    [[7301, 'platform', 'cwd', true]],
+    'KIND_RANK：platform 比 external 强，合并后仍是平台自己的进程',
+  );
+  assert.equal(lockers[0].name, 'node.exe', '真实进程名盖掉 platform 的占位名');
+});
+
+test('buildLockers：直传非字符串 cwd 不抛错（绕过 parseScanReport 的调用方）', () => {
+  const lockers = buildLockers({
+    dir: DIR,
+    selfPid: SELF_PID,
+    platform: 'win32',
+    processes: [
+      { pid: 7351, name: 'node.exe', reasons: ['cwd'], cwd: 123 as unknown as string },
+      { pid: 7352, name: 'node.exe', reasons: ['cwd'], cwd: `${DIR}\\home` },
+    ],
+  });
+  assert.deepEqual(
+    lockers.map((locker) => locker.pid),
+    [7352],
+    '非字符串 cwd 当缺失处理，合法的 cwd 仍列出',
+  );
+});
+
+test('buildLockers：command-line 条目先入表、cwd 条目后入表 → reason 升级为 cwd 且不留 command-line 的 note', () => {
+  const processEntries = [
+    { pid: 7361, name: 'node.exe', reasons: ['command-line'], commandLine: `node ${DIR}\\home\\serve.mjs` },
+    { pid: 7361, name: 'node.exe', reasons: ['cwd'], cwd: `${DIR}\\home` },
+  ];
+  for (const processes of [processEntries, [...processEntries].reverse()]) {
+    const lockers = buildLockers({ dir: DIR, selfPid: SELF_PID, platform: 'win32', processes });
+    assert.deepEqual(
+      lockers.map((locker) => [locker.pid, locker.kind, locker.reason, locker.note]),
+      [[7361, 'external', 'cwd', undefined]],
+      '最终证据是 cwd 时，command-line 的 note 必须清掉',
+    );
+  }
+});
+
+test('buildLockers：cwd 证据不下发（JSON 里没有 cwd 字段 / 命令行 / 绝对路径）', () => {
+  const lockers = buildLockers({
+    dir: DIR,
+    selfPid: SELF_PID,
+    platform: 'win32',
+    processes: [
+      {
+        pid: 7401,
+        name: 'node.exe',
+        reasons: ['cwd'],
+        cwd: `${DIR}\\home`,
+        commandLine: `node ${DIR}\\home\\serve.mjs`,
+      },
+    ],
+  });
+  const json = JSON.stringify(lockers);
+  assert.equal(json.includes('"cwd":'), false, 'cwd 只用于服务端复核，不进 API 响应');
+  assert.equal(json.includes('commandLine'), false, '命令行不进 API 响应');
+  assert.equal(json.includes('serve.mjs'), false);
+  assert.equal(json.includes('Users'), false, '绝对路径（带用户名）不许回给前端');
+  assert.deepEqual(Object.keys(lockers[0]).sort(), ['canKill', 'files', 'kind', 'name', 'pid', 'reason']);
 });
 
 test('parseKillPids：只接受 1–20 个正整数，去重保序', () => {
@@ -666,6 +816,58 @@ test('scan.ps1：命令行匹配必须按路径边界调用 Test-CommandLineMent
   assert.ok(calls >= 2, `命令行匹配必须两处都走边界函数（实际调用 ${calls} 处）`);
   assert.equal(/CommandLine\.IndexOf\(\s*\$Dir/.test(source), false, '不许再对命令行做裸子串匹配');
   assert.equal(/commandLine\.IndexOf\(\s*\$Dir/.test(source), false, '不许再对命令行做裸子串匹配');
+});
+
+test('scan.ps1：CWD 枚举走 PEB（WOW64 分支 + 32 位宿主跳过）且 Add-Type 有类型守卫', () => {
+  const source = readScriptSource();
+  // 同一个 session 重复 Add-Type 同名类会抛：两个类都必须先看类型在不在。
+  for (const name of ['PiBotRestartManager', 'PiBotPebCwd']) {
+    assert.ok(source.includes(`if (-not ('${name}' -as [type]))`), `${name} 的 Add-Type 必须有类型存在守卫`);
+  }
+  // PEB 读取的关键片段：两个 NtQueryInformationProcess 分支 + 两套偏移。
+  for (const fragment of [
+    'NtQueryInformationProcess',
+    'ProcessWow64Information = 26',
+    'ProcessBasicInformation = 0',
+    'PEB_PROCESS_PARAMETERS_64 = 0x20',
+    'PEB_PROCESS_PARAMETERS_32 = 0x10',
+    'PARAMS_CURRENT_DIRECTORY_64 = 0x38',
+    'PARAMS_CURRENT_DIRECTORY_32 = 0x24',
+    'GetLongPathName',
+    'ReadProcessMemory',
+    'OpenProcess',
+    'private const uint PROCESS_QUERY_INFORMATION = 0x0400;',
+    'private const uint PROCESS_VM_READ = 0x0010;',
+    'OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid)',
+    'return bytesRead.ToInt64() == (long)size;',
+    "if ($needleLong) { $needle = $needleLong.TrimEnd('\\') }",
+  ]) {
+    assert.ok(source.includes(fragment), `scan.ps1 缺少 PEB 读取关键片段：${fragment}`);
+  }
+  // 32 位宿主读不了 64 位 PEB：整段跳过，不做 CWD 扫描。
+  assert.ok(source.includes('[IntPtr]::Size -eq 8'), '32 位宿主必须跳过 CWD 扫描');
+  // 读不到的 cwd（ERR: / 空串）是「未知」，不是「未占用」：必须跳过。
+  assert.ok(source.includes("StartsWith('ERR:'"), 'ERR: 前缀的 cwd 必须跳过');
+  // 命中 cwd 的进程：reasons 加 'cwd'，JSON 带上规范后的长路径 cwd（服务端复核用）。
+  assert.ok(source.includes("$reasons.Add('cwd')"), '命中 cwd 要在 reasons 里加 cwd');
+  assert.ok(source.includes("$entry['cwd']"), '命中 cwd 要在 JSON 里带上规范后的 cwd');
+  // 兜底 `command-line` 仍只在没有其他理由时生效，不能把 cwd 盖掉。
+  assert.match(
+    source,
+    /if \(\$reasons\.Count -eq 0\) \{ \$reasons\.Add\('command-line'\) \}/,
+    'reasons 为空的兜底仍然只在空的时候生效',
+  );
+  // 进程来源不能只靠 CIM 表：Win32_Process 失败时它是空的。
+  assert.ok(
+    source.includes('[System.Diagnostics.Process]::GetProcesses()'),
+    'CWD 枚举要用 Process.GetProcesses() 兜底拿 pid',
+  );
+  // 进程快照失败时退回 CIM 表，不能把整份扫描拖成 ok:false（那样会丢掉 handle / 命令行命中）。
+  assert.match(
+    source,
+    /try \{\s*foreach \(\$live in \[System\.Diagnostics\.Process\]::GetProcesses\(\)\)/,
+    'Process.GetProcesses() 必须包在 try/catch 里',
+  );
 });
 
 /**
