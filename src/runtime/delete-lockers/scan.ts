@@ -76,6 +76,8 @@ export interface ScanDeps {
 
 export interface BuildLockersOptions {
   dir: string;
+  /** `scan.ps1` 回报的展开后目标目录（8.3 短路径展开）；与 `cwd` 用同一归一化口径复核。 */
+  resolvedDir?: string;
   selfPid: number;
   ancestors?: number[];
   platformSessions?: PlatformSessionLocker[];
@@ -217,6 +219,10 @@ function mergeDraft(draft: LockerDraft, incoming: Omit<LockerDraft, 'pid' | 'fil
  */
 export function buildLockers(options: BuildLockersOptions): BotDirLocker[] {
   const platform = options.platform ?? process.platform;
+  const compareDir =
+    typeof options.resolvedDir === 'string' && options.resolvedDir.trim()
+      ? options.resolvedDir
+      : options.dir;
   const ancestors = new Set((options.ancestors ?? []).filter(isPidLike));
   const drafts = new Map<number, LockerDraft>();
   const draftOf = (pid: number): LockerDraft => {
@@ -245,16 +251,18 @@ export function buildLockers(options: BuildLockersOptions): BotDirLocker[] {
     const handle = reasons.includes('handle');
     // cwd 是强证据，但脚本报上来的 `cwd` 必须再复核一次：`cwd` 缺失（老脚本 / fixture）、非字符串、
     // 兄弟目录（demo vs demo2）、`..` 逃出目录之外，一律不算 —— 不能只看 reasons 里的 `'cwd'`。
-    // 脚本已把 cwd 展开成 8.3 长路径；Node 侧只做路径归属复核，不做短名展开。
+    // 脚本已把目标目录与 cwd 都展开成 8.3 长路径并用同一个结果回报；Node 侧用展开后的目标复核，
+    // 不再拿原始的 8.3 短别名去比长 cwd。
     const cwdMatch =
       reasons.includes('cwd') &&
       typeof process.cwd === 'string' &&
-      isPathInside(options.dir, process.cwd, platform);
+      isPathInside(compareDir, process.cwd, platform);
     // 命令行只是弱证据，而且只认「按路径边界命中这个目录」：兄弟目录（demo vs demo2 / demo-old）不算。
     // 报告里没有命令行（老报告 / fixture）时沿用脚本给的 reasons，避免把真实占用者漏掉。
     if (!handle && !cwdMatch) {
       const mentions = process.commandLine
-        ? commandLineMentionsDir(process.commandLine, options.dir, platform)
+        ? commandLineMentionsDir(process.commandLine, compareDir, platform) ||
+          (compareDir !== options.dir && commandLineMentionsDir(process.commandLine, options.dir, platform))
         : reasons.includes('command-line');
       if (!mentions) continue;
     }
@@ -267,7 +275,11 @@ export function buildLockers(options: BuildLockersOptions): BotDirLocker[] {
       kind,
       reason,
       startedAt: process.startedAt,
-      files: (process.files ?? []).map((file) => relativeToDir(options.dir, file, platform)),
+      files: (process.files ?? []).map((file) => {
+        const relative = relativeToDir(compareDir, file, platform);
+        if (relative || compareDir === options.dir) return relative;
+        return relativeToDir(options.dir, file, platform);
+      }),
       // cwd 不写 note：界面已经按 reason 渲染「工作目录在这个 Bot 的目录里」。
       note: reason === 'command-line' ? COMMAND_LINE_NOTE : undefined,
     });
@@ -458,6 +470,7 @@ export async function scanBotDirLockers(dir: string, deps: ScanDeps): Promise<Bo
     supported: true,
     lockers: buildLockers({
       dir,
+      resolvedDir: run.report.dir,
       selfPid: deps.selfPid,
       ancestors: run.report.ancestors,
       platformSessions,
