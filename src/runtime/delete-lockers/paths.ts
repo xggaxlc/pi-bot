@@ -13,9 +13,22 @@
  */
 import path from 'node:path';
 
+/** Windows extended-length / NT object prefixes (`\\?\`, `\??\`, `\\??\`) normalized away for comparison. */
+function stripWindowsNamespacePrefix(input: string): string {
+  const unified = input.replace(/\//g, '\\');
+  let rest: string | undefined;
+  if (unified.startsWith('\\\\?\\')) rest = unified.slice(4);
+  else if (unified.startsWith('\\\\??\\')) rest = unified.slice(5);
+  else if (unified.startsWith('\\??\\')) rest = unified.slice(4);
+  if (rest === undefined) return unified;
+  // `\\?\UNC\server\share` is the extended spelling of `\\server\share`.
+  if (rest.slice(0, 4).toLowerCase() === 'unc\\') return `\\\\${rest.slice(4)}`;
+  return rest;
+}
+
 /**
- * 比较用的归一化：win32 先 `path.win32.normalize`（吃掉 `.` / `..` / 重复分隔符）、统一 `\`、去掉末尾
- * 分隔符、转小写；posix 统一 `/`、去掉末尾分隔符（大小写敏感，不动）。
+ * 比较用的归一化：win32 先去掉 `\\?\` / `\??\` 前缀、`path.win32.normalize`（吃掉 `.` / `..` / 重复分隔符）、
+ * 统一 `\`、去掉末尾分隔符、转小写；posix 统一 `/`、去掉末尾分隔符（大小写敏感，不动）。
  */
 export function normalizeComparePath(input: string, platform: NodeJS.Platform = process.platform): string {
   if (platform !== 'win32') {
@@ -23,7 +36,7 @@ export function normalizeComparePath(input: string, platform: NodeJS.Platform = 
     // `/` 自己就是根：去掉末尾分隔符会变成一个空串。
     return normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized;
   }
-  const unified = input.replace(/\//g, '\\');
+  const unified = stripWindowsNamespacePrefix(input);
   const normalized = path.win32.normalize(unified);
   // `C:\` 本身是根：把末尾的 `\` 去掉会写成一个盘符 + 冒号，`startsWith` 就再也不成立了。
   const trimmed = normalized.length > 3 ? normalized.replace(/\\+$/, '') : normalized;
@@ -68,8 +81,8 @@ export function relativeToDir(dir: string, target: string, platform: NodeJS.Plat
     if (isAbsolutePath(target, platform)) return '';
     return safeRelativePath(target, platform);
   }
-  const parent = platform === 'win32' ? dir.replace(/\//g, '\\') : dir.replace(/\\/g, '/');
-  const child = platform === 'win32' ? target.replace(/\//g, '\\') : target.replace(/\\/g, '/');
+  const parent = platform === 'win32' ? stripWindowsNamespacePrefix(dir) : dir.replace(/\\/g, '/');
+  const child = platform === 'win32' ? stripWindowsNamespacePrefix(target) : target.replace(/\\/g, '/');
   const relative = platform === 'win32' ? path.win32.relative(parent, child) : path.posix.relative(parent, child);
   return safeRelativePath(relative, platform);
 }

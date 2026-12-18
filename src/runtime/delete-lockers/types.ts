@@ -89,6 +89,7 @@ export interface ScanReportProcess {
 export interface ScanReport {
   ok: boolean;
   error?: string | null;
+  /** `scan.ps1` 回报的展开后目标目录（8.3 长路径）；只在服务端复核 cwd 时用，不下发。 */
   dir?: string;
   truncated?: boolean;
   /** 含 `-SelfPid` 自己，用于「祖先链永不 kill」。 */

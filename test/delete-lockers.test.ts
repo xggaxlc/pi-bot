@@ -76,6 +76,20 @@ test('isPathInside：win32 先归一化 `.` 与 `..`（目录外的写法骗不�
   assert.equal(isPathInside('/w/bots/x/', '/w/bots/x', 'linux'), true);
 });
 
+test('isPathInside：win32 去掉 `\\?\` / `\??\` 命名空间前缀后再比较（#905 顺手 P2-2）', () => {
+  assert.equal(isPathInside(DIR, `\\\\?\\${DIR}\\home`, 'win32'), true);
+  assert.equal(isPathInside(DIR, `\\??\\${DIR}\\home`, 'win32'), true);
+  assert.equal(isPathInside(`\\\\?\\${DIR}`, `\\\\?\\${DIR}\\home`, 'win32'), true);
+  assert.equal(isPathInside(`\\??\\${DIR}`, `\\??\\${DIR}\\home`, 'win32'), true);
+  assert.equal(isPathInside(DIR, `\\\\?\\${DIR}2\\home`, 'win32'), false, '前缀不改变兄弟目录边界');
+  assert.equal(isPathInside(DIR, `\\??\\${DIR}\\..\\demo2\\home`, 'win32'), false, '前缀下 `..` 逃出仍拒绝');
+  assert.equal(
+    isPathInside('\\\\srv\\share\\bots\\demo', '\\\\?\\UNC\\srv\\share\\bots\\demo\\home', 'win32'),
+    true,
+    '`\\?\UNC\` 前缀还原成 UNC 路径比较',
+  );
+});
+
 test('isPathInside / relativeToDir：posix 行为照旧', () => {
   assert.equal(isPathInside('/w/bots/x', '/w/bots/x/home/a.txt', 'linux'), true);
   assert.equal(isPathInside('/w/bots/x', '/w/bots/x', 'linux'), true);
@@ -851,6 +865,9 @@ test('scan.ps1：CWD 枚举走 PEB（WOW64 分支 + 32 位宿主跳过）且 Add
   // 命中 cwd 的进程：reasons 加 'cwd'，JSON 带上规范后的长路径 cwd（服务端复核用）。
   assert.ok(source.includes("$reasons.Add('cwd')"), '命中 cwd 要在 reasons 里加 cwd');
   assert.ok(source.includes("$entry['cwd']"), '命中 cwd 要在 JSON 里带上规范后的 cwd');
+  // 报告同时带上展开后的目标目录，Node 才能用同一归一化结果复核短别名目标的 cwd。
+  assert.ok(source.includes('$dirLong = [PiBotPebCwd]::ToLongPath($Dir)'), '脚本要展开目标目录');
+  assert.ok(source.includes('$result.dir = $dirLong'), '报告的 dir 必须是展开后的目标目录');
   // 兜底 `command-line` 仍只在没有其他理由时生效，不能把 cwd 盖掉。
   assert.match(
     source,
@@ -959,4 +976,43 @@ test('scanBotDirLockers：枚举脚本直接抛错 → supported:false + 人话�
   );
   assert.equal(scan.truncated, false);
   assert.equal(scan.scannedAt, 7);
+});
+
+test('scanBotDirLockers：8.3 短路径目标与展开后的报告目录用同一口径复核 cwd（#905）', async () => {
+  const LONG_DIR = 'C:\\Program Files\\PiData\\bots\\demo';
+  const SHORT_DIR = 'C:\\PROGRA~1\\PiData\\bots\\demo';
+  // 同一份 PowerShell 报告：脚本把目标目录与命中进程的 cwd 都展开成长路径。
+  const report = parseScanReport({
+    ok: true,
+    dir: LONG_DIR,
+    processes: [
+      { pid: 9101, name: 'node.exe', reasons: ['cwd'], cwd: `${LONG_DIR}\\home`, files: [`${LONG_DIR}\\home\\a.txt`] },
+      { pid: 9102, name: 'node.exe', reasons: ['cwd'], cwd: `${LONG_DIR}2\\home` },
+      { pid: 9103, name: 'node.exe', reasons: ['cwd'], cwd: `${LONG_DIR}\\..\\demo2\\home` },
+      { pid: 9104, name: 'node.exe', reasons: ['cwd'], cwd: `\\\\?\\${LONG_DIR}\\home` },
+    ],
+  });
+  for (const dir of [LONG_DIR, SHORT_DIR]) {
+    const scan = await scanBotDirLockers(dir, {
+      platform: 'win32',
+      runPowerShellScan: async () => ({ ok: true, report }),
+      getPlatformSessionLockers: async () => [],
+      selfPid: SELF_PID,
+      now: () => 1,
+    });
+    assert.equal(scan.supported, true);
+    assert.deepEqual(
+      scan.lockers.map((locker) => [locker.pid, locker.kind, locker.reason]),
+      [
+        [9101, 'external', 'cwd'],
+        [9104, 'external', 'cwd'],
+      ],
+      `目标 ${dir} 必须保留 cwd 命中，兄弟目录与 \`..\` 逃出不命中`,
+    );
+    assert.deepEqual(scan.lockers[0].files, ['home/a.txt']);
+    const json = JSON.stringify(scan);
+    assert.equal(json.includes('"cwd":'), false, 'cwd 字段不下发');
+    assert.equal(json.includes('Program Files'), false, '绝对路径不下发');
+    assert.equal(json.includes('PROGRA~1'), false, '短路径也不下发');
+  }
 });

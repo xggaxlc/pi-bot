@@ -406,6 +406,7 @@ function Test-CommandLineMentionsDir([string]$CommandLine, [string]$Dir) {
 
 try {
   $Dir = [System.IO.Path]::GetFullPath($Dir)
+  $result.dir = $Dir
   if (-not [System.IO.Directory]::Exists($Dir)) { throw "Bot directory does not exist: $Dir" }
 
   if (-not ('PiBotRestartManager' -as [type])) {
@@ -420,6 +421,14 @@ try {
     } catch {
       # Type stays absent; step 7b checks for it before reading any cwd.
     }
+  }
+
+  # Report the expanded target directory as well: the Node side re-checks the expanded cwd against
+  # it, so an 8.3 short target (PROGRA~1) is not compared with a long cwd. ToLongPath returns the
+  # input unchanged when it cannot resolve it.
+  if ('PiBotPebCwd' -as [type]) {
+    $dirLong = [PiBotPebCwd]::ToLongPath($Dir)
+    if ($dirLong) { $result.dir = $dirLong }
   }
 
   $skipNames = @('node_modules', '.git', '.venv', '__pycache__')
