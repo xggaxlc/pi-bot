@@ -83,10 +83,12 @@ function decodeParam(raw: string | undefined): string | undefined {
   }
 }
 
+const mcpElicitationContentValueSchema = union([str(), bool(), num(), arr(union([str(), bool(), num()]))]);
+
 const mcpElicitationDecisionSchema = obj(
   {
     action: union([lit('accept'), lit('decline'), lit('cancel')]),
-    content: opt(map(union([str(), bool(), num()]))),
+    content: opt(map(mcpElicitationContentValueSchema)),
   },
   { open: true },
 );

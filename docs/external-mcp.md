@@ -110,5 +110,6 @@ url = "https://<host>/mcp"
   `tools/call assign_task` 立即返回 `CreateTaskResult`：`resultType: "task"`、`taskId`、`status: "working"`、
   `createdAt` / `lastUpdatedAt`（ISO 8601）、`ttlMs`、`pollIntervalMs`。之后用 `tasks/get` 轮询：
   `resultType: "complete"` + 当前状态；`completed` 带 `result`（`{ content: [{ type: "text", text }], isError: false }`），
-  `failed` 带 `error`，进行中为 `working`，取消为 `cancelled`。`tasks/cancel` / `tasks/update` 返回空 ack。
+  `failed` 带 `error`，进行中为 `working`，取消为 `cancelled`。`tasks/cancel` 返回空 ack；
+  `tasks/update` 暂不支持输入写回，返回 JSON-RPC 错误 `-32601` 并提示改用 `message_task` 追加任务说明。
   未声明能力的客户端不会收到 task 形状。

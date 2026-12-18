@@ -498,6 +498,8 @@ export const enSettingsIntegrations = {
   'mcp.elicitation.invalidOption': "The option for \"{label}\" is invalid. Please choose again.",
   'mcp.elicitation.minLength': "\"{label}\" must be at least {min} characters.",
   'mcp.elicitation.maxLength': "\"{label}\" must be at most {max} characters.",
+  'mcp.elicitation.minItems': "\"{label}\" requires at least {min} selections.",
+  'mcp.elicitation.maxItems': "\"{label}\" allows at most {max} selections.",
   'mcp.elicitation.minimum': "\"{label}\" must be at least {min}.",
   'mcp.elicitation.maximum': "\"{label}\" must be at most {max}.",
   'mcp.elicitation.declinedInvalid': "The input was invalid and has been declined.",

@@ -13,12 +13,16 @@ import { InlineMarkdown } from './InlineMarkdown';
 const FIELD_INPUT_CLASS =
   'w-full h-9 px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)] hover:border-[var(--border-strong)] transition-colors disabled:opacity-60 disabled:cursor-not-allowed';
 
+type ElicitationScalarValue = string | number | boolean;
+type ElicitationFieldValue = ElicitationScalarValue | ElicitationScalarValue[];
+
 interface EnumOptionItem {
-  value: string | number | boolean;
+  value: ElicitationScalarValue;
   label: string;
 }
 
-function getEnumOptions(prop: McpElicitationPropertySchema): EnumOptionItem[] {
+function getEnumOptions(prop: McpElicitationPropertySchema | undefined): EnumOptionItem[] {
+  if (!prop) return [];
   if (prop.enum && prop.enum.length > 0) {
     return prop.enum.map((value, idx) => ({
       value,
@@ -31,7 +35,17 @@ function getEnumOptions(prop: McpElicitationPropertySchema): EnumOptionItem[] {
       label: option.title ?? String(option.const),
     }));
   }
+  if (prop.anyOf && prop.anyOf.length > 0) {
+    return prop.anyOf.map((option) => ({
+      value: option.const,
+      label: option.title ?? String(option.const),
+    }));
+  }
   return [];
+}
+
+function countUnicodeCodePoints(value: string): number {
+  return Array.from(value).length;
 }
 
 function isQuickConfirmationElicitation(
@@ -56,12 +70,14 @@ function getQuickActionVariant(index: number): ButtonVariant {
   return 'outline';
 }
 
-function buildInitialValues(request: McpElicitationRequest | undefined): Record<string, string | boolean | number> {
+function buildInitialValues(request: McpElicitationRequest | undefined): Record<string, ElicitationFieldValue> {
   if (!request?.requestedSchema?.properties) return {};
-  const initial: Record<string, string | boolean | number> = {};
+  const initial: Record<string, ElicitationFieldValue> = {};
   for (const [key, prop] of Object.entries(request.requestedSchema.properties)) {
     if (prop.default !== undefined) {
-      initial[key] = prop.default;
+      initial[key] = Array.isArray(prop.default) ? [...prop.default] : prop.default;
+    } else if (prop.type === 'array') {
+      initial[key] = [];
     } else if (getEnumOptions(prop).length > 0 || prop.type !== 'boolean') {
       initial[key] = '';
     }
@@ -73,7 +89,7 @@ export const McpElicitationModal: React.FC = () => {
   const { t } = useI18n();
   const elicitations = useMcpElicitations();
   const current = elicitations[0];
-  const [values, setValues] = useState<Record<string, string | boolean | number>>(() => buildInitialValues(current));
+  const [values, setValues] = useState<Record<string, ElicitationFieldValue>>(() => buildInitialValues(current));
   const [touched, setTouched] = useState<Set<string>>(() => new Set());
   const [submitting, setSubmitting] = useState(false);
   const [submittingOptionIndex, setSubmittingOptionIndex] = useState<number | null>(null);
@@ -120,6 +136,45 @@ export const McpElicitationModal: React.FC = () => {
         const rawVal = values[key];
         const isRequired = requiredSet.has(key);
         const label = prop.title || key;
+
+        if (prop.type === 'array') {
+          const selectedValues = Array.isArray(rawVal) ? rawVal : [];
+          if (selectedValues.length === 0) {
+            if (prop.minItems !== undefined && prop.minItems > 0) {
+              setError(t('mcp.elicitation.minItems', { label, min: prop.minItems }));
+              return;
+            }
+            if (isRequired) {
+              setError(t('mcp.elicitation.selectRequired', { label }));
+              return;
+            }
+            continue;
+          }
+          if (prop.minItems !== undefined && selectedValues.length < prop.minItems) {
+            setError(t('mcp.elicitation.minItems', { label, min: prop.minItems }));
+            return;
+          }
+          if (prop.maxItems !== undefined && selectedValues.length > prop.maxItems) {
+            setError(t('mcp.elicitation.maxItems', { label, max: prop.maxItems }));
+            return;
+          }
+          const itemOptions = getEnumOptions(prop.items);
+          if (itemOptions.length > 0) {
+            const mappedValues: ElicitationScalarValue[] = [];
+            for (const selected of selectedValues) {
+              const matched = itemOptions.find((item) => String(item.value) === String(selected));
+              if (matched === undefined) {
+                setError(t('mcp.elicitation.invalidOption', { label }));
+                return;
+              }
+              mappedValues.push(matched.value);
+            }
+            nextContent[key] = mappedValues;
+          } else {
+            nextContent[key] = selectedValues;
+          }
+          continue;
+        }
 
         const enumOptions = getEnumOptions(prop);
         if (enumOptions.length > 0) {
@@ -182,17 +237,34 @@ export const McpElicitationModal: React.FC = () => {
         const val = payloadContent[key];
         if (val === undefined) continue;
         const label = prop.title || key;
+        if (Array.isArray(val)) {
+          if (prop.minItems !== undefined && val.length < prop.minItems) {
+            setError(t('mcp.elicitation.minItems', { label, min: prop.minItems }));
+            return;
+          }
+          if (prop.maxItems !== undefined && val.length > prop.maxItems) {
+            setError(t('mcp.elicitation.maxItems', { label, max: prop.maxItems }));
+            return;
+          }
+          const itemOptions = getEnumOptions(prop.items);
+          if (itemOptions.length > 0 && !val.every((item) => itemOptions.some((x) => String(x.value) === String(item)))) {
+            setError(t('mcp.elicitation.invalidOption', { label }));
+            return;
+          }
+          continue;
+        }
         const enumOptions = getEnumOptions(prop);
         if (enumOptions.length > 0 && !enumOptions.some((x) => String(x.value) === String(val))) {
           setError(t('mcp.elicitation.invalidOption', { label }));
           return;
         }
         if (typeof val === 'string') {
-          if (prop.minLength !== undefined && val.length < prop.minLength) {
+          const length = countUnicodeCodePoints(val);
+          if (prop.minLength !== undefined && length < prop.minLength) {
             setError(t('mcp.elicitation.minLength', { label, min: prop.minLength }));
             return;
           }
-          if (prop.maxLength !== undefined && val.length > prop.maxLength) {
+          if (prop.maxLength !== undefined && length > prop.maxLength) {
             setError(t('mcp.elicitation.maxLength', { label, max: prop.maxLength }));
             return;
           }
@@ -237,7 +309,7 @@ export const McpElicitationModal: React.FC = () => {
     }
   };
 
-  const updateFieldValue = (key: string, nextValue: string | boolean | number) => {
+  const updateFieldValue = (key: string, nextValue: ElicitationFieldValue) => {
     setError(null);
     setValues((prev) => ({ ...prev, [key]: nextValue }));
     setTouched((prev) => {
@@ -253,6 +325,63 @@ export const McpElicitationModal: React.FC = () => {
     const isRequired = requiredSet.has(key);
     const val = values[key];
     const fieldId = `mcp-elicitation-field-${key}`;
+
+    if (prop.type === 'array') {
+      const itemOptions = getEnumOptions(prop.items);
+      const selectedValues = Array.isArray(val) ? val : [];
+      const labelId = `${fieldId}-label`;
+      const descId = `${fieldId}-desc`;
+      const toggleOption = (optionValue: ElicitationScalarValue) => {
+        const idx = selectedValues.findIndex((selected) => String(selected) === String(optionValue));
+        const nextValues = idx >= 0
+          ? selectedValues.filter((_, i) => i !== idx)
+          : [...selectedValues, optionValue];
+        updateFieldValue(key, nextValues);
+      };
+      return (
+        <div key={key} className="space-y-1.5">
+          <div id={labelId} className="block text-xs font-medium text-[var(--text-secondary)]">
+            {label}
+            {isRequired && <span className="ml-1 text-[var(--danger-fill,#e11d48)]">*</span>}
+          </div>
+          <div
+            id={fieldId}
+            role="group"
+            aria-labelledby={labelId}
+            aria-describedby={prop.description ? descId : undefined}
+            aria-required={isRequired || undefined}
+            className="flex flex-wrap gap-2"
+          >
+            {itemOptions.map((opt, idx) => {
+              const selected = selectedValues.some((value) => String(value) === String(opt.value));
+              return (
+                <button
+                  key={`${idx}-${String(opt.value)}`}
+                  type="button"
+                  role="checkbox"
+                  aria-checked={selected}
+                  disabled={submitting}
+                  onClick={() => toggleOption(opt.value)}
+                  className={cn(
+                    'inline-flex min-h-9 max-w-full items-center justify-center rounded-[var(--radius-md)] border px-3 py-1.5 text-left text-xs font-medium whitespace-normal break-words leading-snug transition-colors select-none cursor-pointer',
+                    'active:scale-[0.98] disabled:active:scale-100 disabled:opacity-50 disabled:cursor-not-allowed',
+                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-elevated)]',
+                    selected
+                      ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)] shadow-xs'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
+                  )}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+          {prop.description && (
+            <p id={descId} className="text-[11px] leading-relaxed text-[var(--text-muted)]">{prop.description}</p>
+          )}
+        </div>
+      );
+    }
 
     const enumOptions = getEnumOptions(prop);
     if (enumOptions.length > 0) {

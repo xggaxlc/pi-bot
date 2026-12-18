@@ -500,6 +500,8 @@ export const zhHantSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'mcp.elicitation.invalidOption': "「{label}」的選項無效，請重新選擇。",
   'mcp.elicitation.minLength': "「{label}」至少需要 {min} 個字元。",
   'mcp.elicitation.maxLength': "「{label}」最多允許 {max} 個字元。",
+  'mcp.elicitation.minItems': "「{label}」至少選擇 {min} 項。",
+  'mcp.elicitation.maxItems': "「{label}」最多選擇 {max} 項。",
   'mcp.elicitation.minimum': "「{label}」不能小於 {min}。",
   'mcp.elicitation.maximum': "「{label}」不能大於 {max}。",
   'mcp.elicitation.declinedInvalid': "輸入不合法，已被拒絕。",
