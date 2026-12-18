@@ -49,7 +49,7 @@ assert.equal(typeof (module as any).registerHooks, 'function', '需要 Node 的 
 const { app, platform } = await import('../src/server.js');
 const { botDir } = await import('../src/config.js');
 const { botDirLockers } = await import('../src/runtime/delete-lockers/service.js');
-const { parseScanReport, buildLockers } = await import('../src/runtime/delete-lockers/scan.js');
+const { parseScanReport, buildLockers, scanScriptPath } = await import('../src/runtime/delete-lockers/scan.js');
 const { isPathInside, relativeToDir } = await import('../src/runtime/delete-lockers/paths.js');
 const { parseKillPids, validateKillTargets, MAX_KILL_PIDS } = await import(
   '../src/runtime/delete-lockers/kill.js'
@@ -1286,4 +1286,469 @@ test('前端验收：409 的 truncated 真的进到锁视图，换一份「没�
     tree.unmount();
     restoreDom();
   }
+});
+
+// ------------------------------------------------------------------ 5. CWD 证据（批处理：Windows 占用扫描新增的 PEB 工作目录）
+
+/**
+ * 独立验收「Windows 删除 Bot 占用扫描新增 CWD 证据」这一段，判据自己重写，不复用开发自测里的断言：
+ *
+ *  - **Node 侧防御性复核**：`reasons:['cwd']` 不可盲信 —— `cwd` 缺失 / 空 / 空白 / 非字符串 / 兄弟目录 / `..` 逃出 /
+ *    别盘 / 相对路径，一律不能变成占用者。每条负例夹具里都同时放一个**真在目录里**的 cwd 作正对照，
+ *    否则实现若「把 cwd 理由整段丢掉」，负例也会全绿。
+ *  - **命中写作**：`cwd` 等于目录本身 / 子目录 / 尾斜杠 / 大小写 / 正反斜杠混用 / `.` 段 → `kind:'external'`、
+ *    `reason:'cwd'`、`canKill:true`、`files:[]`、没有 note。
+ *  - **合并优先级**：handle > cwd > command-line（与先后顺序无关）、platform > external、self / 祖先带 cwd
+ *    也只能是 `self` + `canKill:false`。
+ *  - **安全**：`cwd` 只给服务端 `isPathInside` 复核用 —— `BotDirLocker` / JSON / 409 body 里都没有 `cwd` 字段、
+ *    命令行或绝对路径；`parseScanReport` 对非字符串 `cwd` 当缺失；`reasons` 白名单只放行三个值。
+ *  - **`scan.ps1` 静态断言**（Linux 上没有 PowerShell，与 `test/delete-lockers.test.ts` 的判据刻意错开）：
+ *    字节级 BOM + 纯 ASCII、`@()` 禁用形状（含新增的 HashSet/Dictionary）、`PiBotPebCwd` 的类型存在守卫 +
+ *    失败静默降级、WOW64 分支排在 `ProcessBasicInformation` 之前、`ERR:` 语义、第 7b 步按分隔符对齐 +
+ *    跳过 ERR/空/自身 + 不受时间预算门限制、组装阶段 reasons 顺序与兜底。
+ */
+
+const CWD_DIR = 'C:\\Users\\tider\\pi-bot\\bots\\demo';
+const CWD_SELF_PID = 700;
+
+/** 独立用例自己定位 scan.ps1（不靠 cwd），再与 `scanScriptPath()` 对一次。 */
+function scanPs1Path(): string {
+  return path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'runtime', 'delete-lockers', 'scan.ps1');
+}
+
+/** 读脚本正文：剥 BOM、CRLF 归一成 LF（Windows 工作树 core.autocrlf=true 会把 checkout 写成 CRLF）。 */
+function readPs1Source(): string {
+  return fs.readFileSync(scanScriptPath(), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+}
+
+test('CWD 证据：reasons:["cwd"] 不可盲信 —— 兄弟目录 / `..` 逃出 / 别盘 / 相对 / 空 / 空白 / null / 缺失一个都不进列表（同夹具里放真命中做正对照）', () => {
+  const notInside: Array<[string, unknown]> = [
+    ['兄弟目录 demo2', `${CWD_DIR}2`],
+    ['兄弟目录 demo2 的子目录', `${CWD_DIR}2\\home`],
+    ['兄弟目录 demo-old', `${CWD_DIR}-old\\home`],
+    ['`..` 逃到兄弟目录', `${CWD_DIR}\\..\\demo2`],
+    ['`..` 逃到兄弟目录的子目录', `${CWD_DIR}\\..\\demo2\\home`],
+    ['`..` 一路爬到上级', `${CWD_DIR}\\home\\..\\..\\..`],
+    ['别的盘', 'D:\\bots\\demo'],
+    ['系统目录', 'C:\\Windows\\System32'],
+    ['相对路径', 'demo\\home'],
+    ['空串', ''],
+    ['纯空白', '   '],
+    ['null', null],
+    ['缺失', undefined],
+  ];
+  const processes = notInside.map(([, cwd], index) => ({
+    pid: 8100 + index,
+    name: 'node.exe',
+    reasons: ['cwd'],
+    cwd: cwd as string,
+  }));
+  // 正对照：同一份夹具里放一个真的落在目录里的 cwd —— 实现若「把 cwd 理由整段丢掉」，这条才会变红。
+  processes.push({ pid: 8199, name: 'node.exe', reasons: ['cwd'], cwd: `${CWD_DIR}\\home` });
+
+  const lockers = buildLockers({ dir: CWD_DIR, selfPid: CWD_SELF_PID, platform: 'win32', processes });
+  assert.deepEqual(
+    lockers.map((locker) => locker.pid),
+    [8199],
+    `只有真的在目录里（或子目录）的 cwd 才算占用者，其余 ${notInside.length} 种写法一个都不能出现`,
+  );
+  assert.deepEqual([lockers[0].kind, lockers[0].reason, lockers[0].canKill], ['external', 'cwd', true]);
+});
+
+test('parseScanReport：cwd 只认非空白字符串（数字 / null / 数组 / 对象 / 布尔 / 空白全当缺失），reasons 白名单只放行 handle / cwd / command-line', () => {
+  const report = parseScanReport({
+    ok: true,
+    dir: CWD_DIR,
+    processes: [
+      { pid: 8201, reasons: ['cwd'], cwd: 123 },
+      { pid: 8202, reasons: ['cwd'], cwd: null },
+      { pid: 8203, reasons: ['cwd'], cwd: [CWD_DIR] },
+      { pid: 8204, reasons: ['cwd'], cwd: { path: CWD_DIR } },
+      { pid: 8205, reasons: ['cwd'], cwd: true },
+      { pid: 8206, reasons: ['cwd'], cwd: '   ' },
+      { pid: 8207, reasons: ['cwd', 'CWD', 'cwd ', 'commandline', 'handle', 'command-line', 'shell'], cwd: `${CWD_DIR}\\home` },
+      { pid: 8208, reasons: 'cwd', cwd: `${CWD_DIR}\\home` },
+      { pid: 8209, reasons: ['cwd'], cwd: `${CWD_DIR}\\home` },
+    ],
+  });
+  assert.ok(report, '形状合法就必须解析得出来');
+  const items = report!.processes!;
+  assert.deepEqual(
+    items.map((item) => item.pid),
+    [8201, 8202, 8203, 8204, 8205, 8206, 8207, 8208, 8209],
+    'pid 都合法，一条都不许被丢掉（丢的是非法的 cwd 字段，不是进程）',
+  );
+  for (const pid of [8201, 8202, 8203, 8204, 8205, 8206]) {
+    const item = items.find((entry) => entry.pid === pid)!;
+    assert.equal(item.cwd, undefined, `非字符串 / 空白的 cwd 必须当缺失处理（pid ${pid}）`);
+  }
+  assert.equal(items.find((entry) => entry.pid === 8207)!.cwd, `${CWD_DIR}\\home`, '合法 cwd 原样保留（服务端复核用）');
+  assert.deepEqual(
+    items.find((entry) => entry.pid === 8207)!.reasons,
+    ['cwd', 'handle', 'command-line'],
+    'reasons 白名单只放行这三个值（大小写不同的 CWD / 带空格的 cwd / commandline 都丢掉）',
+  );
+  assert.deepEqual(items.find((entry) => entry.pid === 8208)!.reasons, [], 'reasons 不是数组时当空数组');
+
+  // 生产链路就是 parseScanReport → buildLockers：非字符串 cwd 一个都不能变成占用者，也不许抛错。
+  const lockers = buildLockers({ dir: CWD_DIR, selfPid: CWD_SELF_PID, platform: 'win32', processes: items });
+  assert.deepEqual(
+    lockers.map((locker) => [locker.pid, locker.kind, locker.reason]),
+    [
+      [8207, 'external', 'handle'],
+      [8209, 'external', 'cwd'],
+    ],
+    '8207 同时有 handle 与 cwd 时 reason 取 handle；8208 没有 reasons → 不进列表',
+  );
+});
+
+test('CWD 证据：cwd 等于目录本身 / 子目录 / 尾斜杠 / 大小写 / 正反斜杠混用 / `.` 段 —— 都算命中（external + cwd + canKill）', () => {
+  const inside: Array<[string, string]> = [
+    ['目录本身', CWD_DIR],
+    ['目录本身 + 尾斜杠', `${CWD_DIR}\\`],
+    ['一级子目录', `${CWD_DIR}\\home`],
+    ['深层子目录', `${CWD_DIR}\\home\\memory\\deep\\x`],
+    ['全小写', CWD_DIR.toLowerCase()],
+    ['全大写', CWD_DIR.toUpperCase()],
+    ['正斜杠子目录', `${CWD_DIR.replace(/\\/g, '/')}/home`],
+    ['正反混用', `${CWD_DIR.replace(/\\/g, '/')}\\home/memory`],
+    ['重复反斜杠', `${CWD_DIR}\\\\home`],
+    ['`.` 段', `${CWD_DIR}\\.\\home`],
+    ['绕一圈回到原处', `${CWD_DIR}\\home\\..\\home`],
+  ];
+  const processes = inside.map(([, cwd], index) => ({ pid: 8300 + index, name: 'node.exe', reasons: ['cwd'], cwd }));
+  const lockers = buildLockers({ dir: CWD_DIR, selfPid: CWD_SELF_PID, platform: 'win32', processes });
+  assert.deepEqual(
+    lockers.map((locker) => locker.pid),
+    inside.map((_, index) => 8300 + index),
+    `每一种写法都必须命中：${inside.map(([label]) => label).join('、')}`,
+  );
+  for (const locker of lockers) {
+    assert.deepEqual([locker.kind, locker.reason, locker.canKill], ['external', 'cwd', true]);
+    assert.deepEqual(locker.files, [], 'cwd 证据没有命中文件');
+    assert.equal('note' in locker, false, 'cwd 命中不挂 note（界面按 reason 自己渲染「工作目录」文案）');
+  }
+  // 目录参数自己带尾斜杠 / 正斜杠时，同一份 cwd 仍要命中
+  for (const dirSpelling of [`${CWD_DIR}\\`, CWD_DIR.replace(/\\/g, '/')]) {
+    const hit = buildLockers({
+      dir: dirSpelling,
+      selfPid: CWD_SELF_PID,
+      platform: 'win32',
+      processes: [{ pid: 8399, name: 'node.exe', reasons: ['cwd'], cwd: `${CWD_DIR}\\home` }],
+    });
+    assert.deepEqual(hit.map((locker) => locker.pid), [8399], `目录参数写成 ${dirSpelling} 也要命中`);
+  }
+});
+
+test('CWD 证据合并：handle 盖 cwd、cwd 盖 command-line（与先后顺序无关）、平台会话仍 platform、self / 祖先仍 self 且不可结束', () => {
+  const lockers = buildLockers({
+    dir: CWD_DIR,
+    selfPid: CWD_SELF_PID,
+    ancestors: [CWD_SELF_PID, 640],
+    platform: 'win32',
+    platformSessions: [
+      { pid: 8401, cwd: `${CWD_DIR}\\home`, agentId: 'mcode', sessionId: 's-1' },
+      { pid: 8402, cwd: `${CWD_DIR}\\home`, agentId: 'mcode', sessionId: 's-2' },
+    ],
+    processes: [
+      // 同一个 pid 分两条来：先 cwd 后 handle
+      { pid: 8403, name: 'Code.exe', reasons: ['cwd'], cwd: `${CWD_DIR}\\home` },
+      { pid: 8403, name: 'Code.exe', reasons: ['handle'], files: ['home/a.txt'] },
+      // 反过来：先 handle 后 cwd
+      { pid: 8404, name: 'Code.exe', reasons: ['handle'], files: [] },
+      { pid: 8404, name: 'Code.exe', reasons: ['cwd'], cwd: `${CWD_DIR}\\home` },
+      // command-line 与 cwd 分两条来：cwd 更强
+      { pid: 8405, name: 'node.exe', reasons: ['command-line'], commandLine: `node ${CWD_DIR}\\a.js` },
+      { pid: 8405, name: 'node.exe', reasons: ['cwd'], cwd: `${CWD_DIR}\\home` },
+      // 平台会话 + cwd 命中：kind 仍 platform，reason cwd，真实进程名盖掉占位名
+      { pid: 8401, name: 'node.exe', reasons: ['cwd'], cwd: `${CWD_DIR}\\home` },
+      // 平台会话 + handle + cwd：reason 取 handle
+      { pid: 8402, name: 'mcode.exe', reasons: ['handle', 'cwd'], cwd: `${CWD_DIR}\\home` },
+      // self / 祖先带 cwd 也只能是 self + 不可结束
+      { pid: CWD_SELF_PID, name: 'node.exe', reasons: ['cwd'], cwd: CWD_DIR },
+      { pid: 640, name: 'explorer.exe', reasons: ['cwd', 'handle'], cwd: `${CWD_DIR}\\home` },
+      // pid ≤ 4 即使 cwd 命中也不能结束
+      { pid: 4, name: 'System', reasons: ['cwd'], cwd: `${CWD_DIR}\\home` },
+      // 命令行只有相对路径（nohup node web/serve.mjs）：cwd 仍是强证据
+      { pid: 8406, name: 'node.exe', reasons: ['cwd'], cwd: `${CWD_DIR}\\home`, commandLine: 'node web/serve.mjs' },
+    ],
+  });
+  const byPid = new Map(lockers.map((locker) => [locker.pid, locker]));
+  assert.deepEqual(
+    lockers.map((locker) => locker.pid),
+    [8401, 8402, 4, 8403, 8404, 8405, 8406, 640, CWD_SELF_PID],
+    '排序：platform → external（含 pid 4）→ self，同类按 pid 升序',
+  );
+  assert.deepEqual(
+    [byPid.get(8403)!.kind, byPid.get(8403)!.reason, byPid.get(8403)!.files],
+    ['external', 'handle', ['home/a.txt']],
+    '先 cwd 后 handle：合并后 reason 取 handle，files 并集保留',
+  );
+  assert.deepEqual([byPid.get(8404)!.kind, byPid.get(8404)!.reason], ['external', 'handle'], '先 handle 后 cwd：仍是 handle');
+  assert.deepEqual([byPid.get(8405)!.kind, byPid.get(8405)!.reason], ['external', 'cwd'], 'cwd 盖过 command-line');
+  assert.deepEqual(
+    [byPid.get(8401)!.kind, byPid.get(8401)!.reason, byPid.get(8401)!.name, byPid.get(8401)!.canKill],
+    ['platform', 'cwd', 'node.exe', true],
+    '平台会话 + cwd：仍是 platform，真实进程名盖掉占位名',
+  );
+  assert.equal(byPid.get(8401)!.note, 'pi-bot 的 ACP 进程', '平台会话的 note 保留');
+  assert.deepEqual(
+    [byPid.get(8402)!.kind, byPid.get(8402)!.reason, byPid.get(8402)!.name],
+    ['platform', 'handle', 'mcode.exe'],
+  );
+  assert.deepEqual(
+    [byPid.get(CWD_SELF_PID)!.kind, byPid.get(CWD_SELF_PID)!.reason, byPid.get(CWD_SELF_PID)!.canKill],
+    ['self', 'cwd', false],
+    'self 自己带 cwd 也只能是 self + 不可结束',
+  );
+  assert.deepEqual(
+    [byPid.get(640)!.kind, byPid.get(640)!.reason, byPid.get(640)!.canKill],
+    ['self', 'handle', false],
+    '祖先带 cwd + handle：kind self、reason handle、不可结束',
+  );
+  assert.deepEqual(
+    [byPid.get(4)!.kind, byPid.get(4)!.reason, byPid.get(4)!.canKill],
+    ['external', 'cwd', false],
+    'pid ≤ 4 命中 cwd 也不可能结束',
+  );
+  assert.deepEqual([byPid.get(8406)!.kind, byPid.get(8406)!.reason, byPid.get(8406)!.canKill], ['external', 'cwd', true]);
+  assert.equal(byPid.get(8406)!.note, undefined, 'cwd 命中不挂「命令行里出现了这个目录」的 note');
+});
+
+test('CWD 证据不下发：BotDirLocker 只有 6 个字段，JSON 里没有 cwd 字段 / commandLine / 绝对路径', () => {
+  const marker = 'cwd-marker-5a7e';
+  const lockers = buildLockers({
+    dir: CWD_DIR,
+    selfPid: CWD_SELF_PID,
+    platform: 'win32',
+    processes: [
+      {
+        pid: 8501,
+        name: 'node.exe',
+        reasons: ['cwd'],
+        cwd: `${CWD_DIR}\\${marker}`,
+        commandLine: `node ${CWD_DIR}\\${marker}\\serve.mjs --token s3cr3t-token`,
+      },
+    ],
+  });
+  assert.equal(lockers.length, 1);
+  assert.deepEqual(
+    Object.keys(lockers[0]).sort(),
+    ['canKill', 'files', 'kind', 'name', 'pid', 'reason'],
+    'cwd / commandLine / 绝对路径都不在 BotDirLocker 里（只给服务端复核用）',
+  );
+  const json = JSON.stringify(lockers);
+  assert.equal(json.includes('"cwd":'), false, 'JSON 里不许出现 cwd 字段');
+  assert.equal(json.includes(marker), false, 'cwd 的绝对路径不许进 API 数据');
+  assert.equal(json.includes('commandLine'), false, '命令行不许进 API 数据');
+  assert.equal(json.includes('s3cr3t-token'), false, '命令行里的 token 不许进 API 数据');
+  assert.equal(json.includes('Users'), false, '带用户名的绝对路径不许进 API 数据');
+  assert.equal(json.includes('"reason":"cwd"'), true, 'reason 的取值 cwd 是要下发的（界面按它渲染「工作目录」文案）');
+});
+
+test('路由 409：cwd 强证据进 lockers（reason cwd / 可结束），但 cwd 字段 / 命令行 / 绝对路径不进响应体', async (t) => {
+  const bot = createBot('Ind Cwd Locker');
+  const dir = botDir(bot.id);
+  const marker = 'cwd-route-marker-91bc';
+  useDeleteBot(t, () => {
+    throw renameError(bot.id, 'EPERM');
+  });
+  useDeps(t, {
+    platform: 'win32',
+    sleep: async () => {},
+    runPowerShellScan: fakeScan(
+      scanReport(dir, {
+        processes: [
+          // 命令行只有相对路径、没有文件句柄：只有 cwd 强证据
+          { pid: 8601, name: 'node.exe', reasons: ['cwd'], cwd: `${dir}\\${marker}`, commandLine: 'node web/serve.mjs' },
+          // 兄弟目录的 cwd + 相对命令行：脚本误报也不能进列表
+          { pid: 8602, name: 'node.exe', reasons: ['cwd'], cwd: `${dir}2\\home`, commandLine: 'node web/serve.mjs' },
+          // 同一 pid 还有 handle：reason 取 handle
+          { pid: 8603, name: 'Code.exe', reasons: ['handle', 'cwd'], cwd: `${dir}\\home`, files: ['home/a.txt'] },
+        ],
+      }),
+    ),
+    getPlatformSessionLockers: async () => [],
+  });
+
+  const res = await app.request(`http://localhost/api/bots/${bot.id}`, { method: 'DELETE' });
+  assert.equal(res.status, 409);
+  const text = await res.text();
+  const body = JSON.parse(text) as any;
+  assert.equal(body.code, 'bot_dir_locked');
+  assert.deepEqual(
+    body.lockers.map((locker: any) => [locker.pid, locker.kind, locker.reason, locker.canKill]),
+    [
+      [8601, 'external', 'cwd', true],
+      [8603, 'external', 'handle', true],
+    ],
+    'cwd 命中进列表且可结束；兄弟目录的 cwd 不进；同 pid 有 handle 时 reason 取 handle',
+  );
+  assert.equal(text.includes('"cwd":'), false, '409 body 里不许有 cwd 字段');
+  assert.equal(text.includes(marker), false, 'cwd 的绝对路径不许进 409 body');
+  assert.equal(text.includes('serve.mjs'), false, '命令行不许进 409 body');
+  assert.equal(Object.keys(body.lockers[0]).sort().join(','), 'canKill,files,kind,name,pid,reason');
+  assert.match(body.error, /2 个进程占用/, '文案按合并后的 lockers 条数报数');
+  assert.equal(platform.store.getBot(bot.id)?.id, bot.id, '被占用时 Bot 必须还在原处');
+});
+
+test('scan.ps1（CWD）：字节级仍是 UTF-8 BOM + 除 BOM 外纯 ASCII（新增的 C# 与注释里没混进非 ASCII）', () => {
+  assert.equal(fs.realpathSync(scanPs1Path()), fs.realpathSync(scanScriptPath()), '独立用例读的必须是 scanScriptPath() 指向的同一份脚本');
+  const raw = fs.readFileSync(scanPs1Path());
+  assert.deepEqual([...raw.subarray(0, 3)], [0xef, 0xbb, 0xbf], '头 3 字节必须是 UTF-8 BOM（PS 5.1 没 BOM 会按 GB2312 解码，多字节字符吃换行 → parse error）');
+  const offenders: string[] = [];
+  for (let index = 3; index < raw.length; index += 1) {
+    if (raw[index] > 0x7f) offenders.push(`byte ${index}: 0x${raw[index].toString(16)}`);
+  }
+  assert.deepEqual(offenders.slice(0, 5), [], '除 BOM 外必须纯 ASCII（新增的 PEB 代码与注释也不许混进中文）');
+});
+
+test('scan.ps1（CWD）：`@()` 包集合的禁用形状（含新增的 HashSet / Dictionary）一个都不许回来', () => {
+  const source = readPs1Source();
+  for (const shape of [
+    '@($processes)',
+    '@($processTable.Values)',
+    '@($processTable.Keys)',
+    '@($matchPids)',
+    '@($candidatePids)',
+    '@($cwdHits)',
+    '@($processNames)',
+  ]) {
+    assert.equal(source.includes(shape), false, `\`${shape}\` 在 PS 5.1 / pwsh 7.6 真机上抛 ArgumentException`);
+  }
+  assert.equal(
+    /@\(\s*\$(?:processes|matchPids|candidatePids|cwdHits|processNames)\s*\)/.test(source),
+    false,
+    '带空格 / 换行的同一形状 `@($集合)` 也不许出现',
+  );
+  assert.ok(source.includes('$processes.ToArray()'), '结果数组继续走 List[object].ToArray()');
+  assert.ok(source.includes("$pebCwdSource = @'"), 'PEB 的 C# 源必须是单引号 here-string（不插值，$ 不会被 PowerShell 吃掉）');
+});
+
+test('scan.ps1（CWD）：PiBotPebCwd 的 Add-Type 有类型存在守卫、失败静默降级，第 7b 步只在「类型在 + 64 位宿主」时跑', () => {
+  const source = readPs1Source();
+  assert.ok(source.includes("if (-not ('PiBotPebCwd' -as [type]))"), '同名类在同一 session 重复 Add-Type 会抛：必须先看类型在不在');
+  const guarded = /if \(-not \('PiBotPebCwd' -as \[type\]\)\)\s*\{\s*try\s*\{\s*Add-Type -TypeDefinition \$pebCwdSource -Language CSharp -ErrorAction Stop\s*\}\s*catch\s*\{([\s\S]*?)\n\s*\}\s*\n\s*\}/.exec(source);
+  assert.ok(guarded, 'PiBotPebCwd 的 Add-Type 必须在 try/catch 里（编译失败要降级，不能打断整个扫描）');
+  assert.equal(/\bthrow\b/.test(guarded![1]), false, 'Add-Type 失败的 catch 不许再 throw（否则整次扫描变成 ok:false）');
+  assert.equal(guarded![1].includes('$result.ok'), false, 'Add-Type 失败不许把整次扫描标成失败');
+  assert.match(
+    source,
+    /if \(\('PiBotPebCwd' -as \[type\]\) -and \[IntPtr\]::Size -eq 8\) \{/,
+    '第 7b 步必须同时要求「类型在」与「64 位宿主」',
+  );
+  assert.ok(source.indexOf('Add-Type -TypeDefinition $pebCwdSource') < source.indexOf('# 7b.'), 'Add-Type 必须排在 7b 之前（反过来就永远读不到 cwd）');
+  assert.ok(
+    source.indexOf('# 7b.') > source.indexOf('# 7. Processes whose command line'),
+    '7b 排在命令行那一步之后：命令行证据不依赖 PEB，PEB 类型没了它照样要出',
+  );
+});
+
+test('scan.ps1（CWD）：PEB 读取顺序 —— WOW64 分支先于 ProcessBasicInformation，32 / 64 两套偏移与指针宽度各归其位，失败一律 ERR: 字符串', () => {
+  const source = readPs1Source();
+  const start = source.indexOf("$pebCwdSource = @'");
+  const end = source.indexOf("\n'@", start);
+  assert.ok(start > 0 && end > start, '必须能定位 $pebCwdSource 的 here-string');
+  const csharp = source.slice(start, end);
+
+  // 先试 WOW64（32 位进程），拿不到再走 64 位 PEB：顺序反了 64 位宿主读 32 位进程会得到一个看似合理的错路径。
+  const wow64 = csharp.indexOf('ProcessWow64Information, out wow64Peb');
+  const basic = csharp.indexOf('ProcessBasicInformation,');
+  assert.ok(wow64 > 0, '必须有 NtQueryWow64Peb(..., ProcessWow64Information, ...) 分支');
+  assert.ok(basic > wow64, 'WOW64 分支必须排在 ProcessBasicInformation 之前');
+  assert.ok(
+    csharp.includes('ReadCwd(handle, wow64Peb, PEB_PROCESS_PARAMETERS_32, PARAMS_CURRENT_DIRECTORY_32, 4)'),
+    'WOW64 分支用 32 位偏移 + 4 字节指针',
+  );
+  assert.ok(
+    csharp.includes('return ReadCwd(handle, basic.PebBaseAddress, PEB_PROCESS_PARAMETERS_64, PARAMS_CURRENT_DIRECTORY_64, 8)'),
+    '64 位分支用 64 位偏移 + 8 字节指针',
+  );
+  assert.ok(
+    csharp.indexOf('PEB_PROCESS_PARAMETERS_32, PARAMS_CURRENT_DIRECTORY_32, 4') <
+      csharp.indexOf('PEB_PROCESS_PARAMETERS_64, PARAMS_CURRENT_DIRECTORY_64, 8'),
+    'WOW64 的 ReadCwd 调用必须在前',
+  );
+  assert.ok(csharp.includes('pointerSize == 8 ? 8 : 4'), 'UNICODE_STRING.Buffer 的偏移必须按指针宽度分叉（Length 2 字节 + padding）');
+  assert.ok(csharp.includes('IntPtr.Size != 8') && csharp.includes('ERR:no-64bit-host'), '32 位宿主读不了 64 位 PEB：直接回 ERR:no-64bit-host');
+  assert.ok(csharp.includes('GetLongPathName'), '必须用 GetLongPathName 展开 8.3 短路径');
+  assert.ok(csharp.includes('if (length == 0) return path;'), 'GetLongPathName 失败（返回 0）时原样返回输入，不把 cwd 弄丢');
+
+  // 失败路径只许是 "ERR:..."（空串 / null 会被调用方当成「没读到」，语义必须是「未知」而不是「未占用」）。
+  const getCwdBody = csharp.slice(
+    csharp.indexOf('public static string GetCwd(int pid)'),
+    csharp.indexOf('private static string ReadCwd('),
+  );
+  const getCwdReturns = [...getCwdBody.matchAll(/return\s+([^;]+);/g)].map((match) => match[1].trim());
+  assert.ok(getCwdReturns.length >= 5, `GetCwd 里应当能抓到至少 5 条 return（实际 ${getCwdReturns.length}）`);
+  for (const value of getCwdReturns) {
+    assert.match(value, /^(?:"ERR:[^"]*"|ReadCwd\()/, `GetCwd 的 return 只能是 "ERR:..." 或 ReadCwd(...)：${value}`);
+  }
+  const readCwdBody = csharp.slice(
+    csharp.indexOf('private static string ReadCwd('),
+    csharp.indexOf('private static IntPtr Add('),
+  );
+  const readCwdReturns = [...readCwdBody.matchAll(/return\s+([^;]+);/g)].map((match) => match[1].trim());
+  assert.ok(readCwdReturns.length >= 6, `ReadCwd 的每条失败路径都要有 return（实际 ${readCwdReturns.length} 条）`);
+  for (const value of readCwdReturns) {
+    assert.match(value, /^(?:"ERR:[^"]*"|ToLongPath\(cwd\))/, `ReadCwd 的 return 只能是 "ERR:..." 或 ToLongPath(cwd)：${value}`);
+  }
+});
+
+test('scan.ps1（CWD）：第 7b 步按分隔符对齐、大小写不敏感、跳过 ERR:/空/自身，且不受时间预算门限制', () => {
+  const source = readPs1Source();
+  const start = source.indexOf('# 7b.');
+  const end = source.indexOf('# 8. Assemble:');
+  assert.ok(start > 0 && end > start, '必须能定位第 7b 步');
+  const step = source.slice(start, end);
+
+  assert.ok(step.includes("$needlePrefix = $needle + '\\'"), '必须构造带尾分隔符的前缀（bots/demo 不许命中 bots/demo2）');
+  assert.match(step, /\.StartsWith\(\s*\$needlePrefix\s*,/, '子目录匹配必须用带分隔符的前缀');
+  assert.equal(/\.StartsWith\(\s*\$needle\s*[,)]/.test(step), false, '不许裸 StartsWith($needle)：那会把兄弟目录算进来');
+  assert.ok(step.includes('Equals($needle'), 'cwd 等于目录本身也要算命中');
+  assert.ok((step.match(/OrdinalIgnoreCase/g) ?? []).length >= 2, '相等与前缀两条判定都要大小写不敏感（OrdinalIgnoreCase）');
+
+  assert.ok(step.includes("StartsWith('ERR:'"), '读不到 cwd（ERR:...）必须跳过：未知 ≠ 未占用');
+  assert.ok(step.includes('IsNullOrEmpty($cwd)'), '空 cwd 必须跳过');
+  assert.ok(step.includes('[PiBotPebCwd]::ToLongPath($needle)'), '目录参数也要展开 8.3 长路径后再比');
+  assert.ok(step.includes('$candidatePid -eq $PID'), '扫描器自己不许进候选');
+  assert.ok(step.indexOf('$candidatePid -eq $PID') < step.indexOf('GetCwd($candidatePid)'), '先排除自身再读它的 PEB');
+  assert.ok(step.includes('$cwdHits[$candidatePid] = $cwdTrim'), '命中的 cwd 写进 cwdHits（trim 后的长路径）');
+  assert.ok(step.includes('[void]$matchPids.Add($candidatePid)'), 'cwd 命中的 pid 必须进 matchPids，否则不会出现在报告里');
+  assert.equal(step.includes('ElapsedMilliseconds'), false, 'CWD 扫描约 20ms，注释承诺预算耗尽后仍要跑：不许被预算门挡住');
+
+  // 候选 pid 有两个来源：进程快照 + CIM 表（任意一个空 / 失败时另一个还在）。
+  assert.ok(step.includes('[System.Diagnostics.Process]::GetProcesses()'), '候选要覆盖 Process.GetProcesses()');
+  assert.ok(step.includes('foreach ($tableKey in $processTable.Keys)'), '候选也要覆盖 CIM 表');
+  assert.ok(step.includes('$processNames[$livePid] = $liveName'), '进程名表供组装阶段 name 兜底');
+});
+
+test('scan.ps1（CWD）：组装阶段 reasons 顺序 handle → cwd → command-line，兜底只在空时生效，cwd 字段只给 cwd 命中', () => {
+  const source = readPs1Source();
+  const start = source.indexOf('# 8. Assemble:');
+  const end = source.indexOf('$result.ok = $true', start);
+  assert.ok(start > 0 && end > start, '必须能定位组装阶段');
+  const step = source.slice(start, end);
+
+  const handleAdd = step.indexOf("$reasons.Add('handle')");
+  const cwdAdd = step.indexOf("$reasons.Add('cwd')");
+  const commandAdd = step.indexOf("$reasons.Add('command-line')");
+  assert.ok(handleAdd >= 0 && cwdAdd > handleAdd, 'reasons 先 handle 后 cwd');
+  assert.ok(commandAdd > cwdAdd, 'reasons 里 cwd 排在 command-line 之前');
+  assert.match(step, /if \(\$cwdHits\.ContainsKey\(\$pidValue\)\) \{ \$reasons\.Add\('cwd'\) \}/, '只有 cwd 命中才加 cwd 理由');
+  assert.match(
+    step,
+    /if \(\$reasons\.Count -eq 0\) \{ \$reasons\.Add\('command-line'\) \}/,
+    '兜底 command-line 只在一条理由都没有时生效（不能盖掉 cwd）',
+  );
+  assert.match(
+    step,
+    /if \(\$cwdHits\.ContainsKey\(\$pidValue\)\) \{ \$entry\['cwd'\] = \$cwdHits\[\$pidValue\] \}/,
+    'cwd 字段只在 cwd 命中时写进报告（Node 用它复核，不下发）',
+  );
+  assert.match(
+    step,
+    /if \(-not \$name -and \$processNames\.ContainsKey\(\$pidValue\)\) \{ \$name = \$processNames\[\$pidValue\] \}/,
+    'CIM 表没名字时用进程名表兜底（否则 cwd 命中的进程只剩「pid N」）',
+  );
 });

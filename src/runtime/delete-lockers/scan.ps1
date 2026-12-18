@@ -3,7 +3,7 @@
   Enumerate who holds this directory and write the result to a JSON file for pi-bot to read.
 
 .DESCRIPTION
-  Spec: `scratch/win-bot-delete-lockers-spec.md` section 3.1. Three things:
+  Spec: `scratch/win-bot-delete-lockers-spec.md` section 3.1. Four things:
 
   1. **File handles**: inline C# P/Invoke on `rstrtmgr.dll` (Restart Manager) registers the files under the Bot
      directory and asks which pid holds them. File enumeration goes "top-level files -> one level of
@@ -16,7 +16,14 @@
      that did `cd` into it and then ran something has this shape. Prefix-only siblings (demo vs demo2 /
      demo-old) must not match: both sides of the hit have to be a separator, a quote, whitespace or the line
      boundary. There is no file handle, so this only counts as "maybe".
-  3. **Ancestor chain**: walk up from `-SelfPid`; the script computes `ancestors` itself (including itself), and
+  3. **Working directory**: processes whose cwd is this directory or below it. A `nohup node web/serve.mjs`
+     started from the Bot home has a relative command line and holds no file handle, yet rename fails with
+     EPERM because the cwd is open. The cwd is read from the PEB (see `PiBotPebCwd`): the WOW64 branch is
+     mandatory, because a 64-bit host reading the 64-bit PEB of a 32-bit process gets a plausible but wrong
+     path. Both sides are expanded to long paths (8.3 short names), and the long cwd goes into the report so
+     the Node side can re-check it with `isPathInside`. Processes that cannot be opened (other user, protected)
+     are reported as `ERR:` and skipped - never treated as "not locking".
+  4. **Ancestor chain**: walk up from `-SelfPid`; the script computes `ancestors` itself (including itself), and
      the Node side uses it to guarantee "never end pi-bot itself or any of its ancestors".
 
   Any exception is written as `{ "ok": false, "error": "..." }` and the script **exits 0**: the caller only reads
@@ -191,6 +198,184 @@ public static class PiBotRestartManager
 }
 '@
 
+# Reads a process's current directory out of its PEB. The offsets and the WOW64 branch were verified on a real
+# Windows box (a 64-bit host reading the 64-bit PEB of a 32-bit process returns a system directory, 26 out of 26
+# processes in the measurement). Failures come back as "ERR:<where>" strings, never as an empty cwd.
+$pebCwdSource = @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class PiBotPebCwd
+{
+    private const uint PROCESS_QUERY_INFORMATION = 0x0400;
+    private const uint PROCESS_VM_READ = 0x0010;
+    private const int ProcessBasicInformation = 0;
+    private const int ProcessWow64Information = 26;
+    // PEB -> ProcessParameters, and RTL_USER_PROCESS_PARAMETERS -> CurrentDirectory.DosPath (a UNICODE_STRING).
+    // The native and the 32-bit (WOW64) layouts differ on both hops.
+    private const int PEB_PROCESS_PARAMETERS_64 = 0x20;
+    private const int PEB_PROCESS_PARAMETERS_32 = 0x10;
+    private const int PARAMS_CURRENT_DIRECTORY_64 = 0x38;
+    private const int PARAMS_CURRENT_DIRECTORY_32 = 0x24;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_BASIC_INFORMATION
+    {
+        public IntPtr ExitStatus;
+        public IntPtr PebBaseAddress;
+        public IntPtr AffinityMask;
+        public IntPtr BasePriority;
+        public IntPtr UniqueProcessId;
+        public IntPtr InheritedFromUniqueProcessId;
+    }
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(
+        IntPtr processHandle,
+        int processInformationClass,
+        out PROCESS_BASIC_INFORMATION processInformation,
+        int processInformationLength,
+        out int returnLength);
+
+    [DllImport("ntdll.dll", EntryPoint = "NtQueryInformationProcess")]
+    private static extern int NtQueryWow64Peb(
+        IntPtr processHandle,
+        int processInformationClass,
+        out IntPtr processInformation,
+        int processInformationLength,
+        out int returnLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint desiredAccess, bool inheritHandle, int processId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool ReadProcessMemory(
+        IntPtr processHandle,
+        IntPtr baseAddress,
+        byte[] buffer,
+        int size,
+        out IntPtr bytesRead);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetLongPathName(string shortPath, StringBuilder longPath, uint bufferLength);
+
+    /// <summary>
+    /// Long form of a path (8.3 short names expanded); the input comes back unchanged when Windows cannot
+    /// resolve it. Both sides of the directory comparison go through here, and the cwd written to the report
+    /// is the long one so the Node side compares the same spelling.
+    /// </summary>
+    public static string ToLongPath(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return path;
+        StringBuilder buffer = new StringBuilder(1024);
+        uint length = GetLongPathName(path, buffer, (uint)buffer.Capacity);
+        if (length == 0) return path;
+        if (length >= (uint)buffer.Capacity)
+        {
+            buffer = new StringBuilder((int)length + 1);
+            length = GetLongPathName(path, buffer, (uint)buffer.Capacity);
+            if (length == 0) return path;
+        }
+        string expanded = buffer.ToString();
+        return expanded.Length == 0 ? path : expanded;
+    }
+
+    /// <summary>
+    /// Current directory of the process, already expanded to its long form. Any failure is a string starting
+    /// with "ERR:": callers must skip those (and must not read them as "nothing locks the directory").
+    /// </summary>
+    public static string GetCwd(int pid)
+    {
+        if (pid <= 0) return "ERR:pid";
+        if (IntPtr.Size != 8) return "ERR:no-64bit-host";
+        IntPtr handle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid);
+        if (handle == IntPtr.Zero) return "ERR:open";
+        try
+        {
+            IntPtr wow64Peb;
+            int returnLength;
+            int status = NtQueryWow64Peb(handle, ProcessWow64Information, out wow64Peb, IntPtr.Size, out returnLength);
+            if (status == 0 && wow64Peb != IntPtr.Zero)
+            {
+                // 32-bit process on 64-bit Windows: only the 32-bit PEB holds the real CurrentDirectory.
+                return ReadCwd(handle, wow64Peb, PEB_PROCESS_PARAMETERS_32, PARAMS_CURRENT_DIRECTORY_32, 4);
+            }
+            PROCESS_BASIC_INFORMATION basic;
+            returnLength = 0;
+            status = NtQueryInformationProcess(
+                handle,
+                ProcessBasicInformation,
+                out basic,
+                Marshal.SizeOf(typeof(PROCESS_BASIC_INFORMATION)),
+                out returnLength);
+            if (status != 0 || basic.PebBaseAddress == IntPtr.Zero) return "ERR:query";
+            return ReadCwd(handle, basic.PebBaseAddress, PEB_PROCESS_PARAMETERS_64, PARAMS_CURRENT_DIRECTORY_64, 8);
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    private static string ReadCwd(IntPtr handle, IntPtr peb, int parametersOffset, int directoryOffset, int pointerSize)
+    {
+        long parameters;
+        if (!ReadPointer(handle, Add(peb, parametersOffset), pointerSize, out parameters)) return "ERR:parameters";
+        if (parameters == 0) return "ERR:parameters";
+        IntPtr unicodeString = Add(new IntPtr(parameters), directoryOffset);
+
+        byte[] header;
+        if (!ReadBytes(handle, unicodeString, 2, out header)) return "ERR:length";
+        int byteLength = BitConverter.ToUInt16(header, 0);
+        if (byteLength <= 0 || byteLength > 0x8000) return "ERR:length";
+
+        // UNICODE_STRING: Length (USHORT) then, after padding, the Buffer pointer.
+        long bufferAddress;
+        if (!ReadPointer(handle, Add(unicodeString, pointerSize == 8 ? 8 : 4), pointerSize, out bufferAddress)) return "ERR:buffer";
+        if (bufferAddress == 0) return "ERR:buffer";
+
+        byte[] text;
+        if (!ReadBytes(handle, new IntPtr(bufferAddress), byteLength, out text)) return "ERR:read";
+        string cwd = Encoding.Unicode.GetString(text);
+        if (cwd.Length == 0) return "ERR:empty";
+        return ToLongPath(cwd);
+    }
+
+    private static IntPtr Add(IntPtr address, int offset)
+    {
+        return new IntPtr(address.ToInt64() + (long)offset);
+    }
+
+    private static bool ReadBytes(IntPtr handle, IntPtr address, int size, out byte[] data)
+    {
+        data = new byte[size];
+        IntPtr bytesRead;
+        if (!ReadProcessMemory(handle, address, data, size, out bytesRead)) return false;
+        return bytesRead.ToInt64() == (long)size;
+    }
+
+    private static bool ReadPointer(IntPtr handle, IntPtr address, int pointerSize, out long value)
+    {
+        value = 0;
+        byte[] data;
+        if (!ReadBytes(handle, address, pointerSize, out data)) return false;
+        if (pointerSize == 8)
+        {
+            value = BitConverter.ToInt64(data, 0);
+        }
+        else
+        {
+            value = (long)(uint)BitConverter.ToInt32(data, 0);
+        }
+        return true;
+    }
+}
+'@
+
 # A command line names this directory only when the hit is bounded like a path: the characters around it must be
 # a separator, a quote, whitespace, or the start/end of the line. A sibling whose name merely starts with it
 # (demo vs demo2 / demo-old / demo.old) must not match - "possible" lockers are selectable in the UI and end up in
@@ -225,6 +410,16 @@ try {
 
   if (-not ('PiBotRestartManager' -as [type])) {
     Add-Type -TypeDefinition $restartManagerSource -Language CSharp -ErrorAction Stop
+  }
+
+  # Same-named classes cannot be added twice in one session, hence the guard. The PEB reader is optional: when
+  # it does not compile, the scan still reports handles and command lines and step 7b is skipped.
+  if (-not ('PiBotPebCwd' -as [type])) {
+    try {
+      Add-Type -TypeDefinition $pebCwdSource -Language CSharp -ErrorAction Stop
+    } catch {
+      # Type stays absent; step 7b checks for it before reading any cwd.
+    }
   }
 
   $skipNames = @('node_modules', '.git', '.venv', '__pycache__')
@@ -397,6 +592,60 @@ try {
     [void]$matchPids.Add($candidatePid)
   }
 
+  # 7b. Processes whose working directory is this directory or below it. A `nohup node web/serve.mjs` started
+  #     from the Bot home has a relative command line and no file handle, yet its cwd is what keeps rename
+  #     failing with EPERM. The cwd lives in the PEB and is read from user mode (PiBotPebCwd); ~40% of the
+  #     processes on a machine belong to other users or are protected, so OpenProcess is denied for them:
+  #     those come back as "ERR:..." and are skipped, never counted as "not locking". The pass is cheap (about
+  #     20ms for the whole machine), so it runs even when the time budget is already spent.
+  $cwdHits = New-Object 'System.Collections.Generic.Dictionary[int,string]'
+  $processNames = New-Object 'System.Collections.Generic.Dictionary[int,string]'
+  if (('PiBotPebCwd' -as [type]) -and [IntPtr]::Size -eq 8) {
+    $candidatePids = New-Object 'System.Collections.Generic.HashSet[int]'
+    # Process.GetProcesses() can fail (no process snapshot available). Keep the CIM table source below as
+    # the fallback instead of letting the whole scan turn into ok:false and drop handle / command-line hits.
+    try {
+      foreach ($live in [System.Diagnostics.Process]::GetProcesses()) {
+        if ($null -eq $live) { continue }
+        $livePid = 0
+        try { $livePid = [int]$live.Id } catch { $livePid = 0 }
+        if ($livePid -le 0 -or $livePid -eq $PID) { continue }
+        [void]$candidatePids.Add($livePid)
+        $liveName = $null
+        try { $liveName = [string]$live.ProcessName } catch { $liveName = $null }
+        if ($liveName) { $processNames[$livePid] = $liveName }
+      }
+    } catch {
+      # Fall back to the CIM table below.
+    }
+    # Second source: when Get-CimInstance Win32_Process answered, its table covers pids that left the
+    # Process.GetProcesses() snapshot (and the other way round).
+    foreach ($tableKey in $processTable.Keys) {
+      $tablePid = [int]$tableKey
+      if ($tablePid -le 0 -or $tablePid -eq $PID) { continue }
+      [void]$candidatePids.Add($tablePid)
+    }
+
+    $needle = $Dir.Replace('/', '\').TrimEnd('\')
+    $needleLong = [PiBotPebCwd]::ToLongPath($needle)
+    if ($needleLong) { $needle = $needleLong.TrimEnd('\') }
+    $needlePrefix = $needle + '\'
+    foreach ($candidatePid in $candidatePids) {
+      if ($candidatePid -eq $PID) { continue }
+      $cwd = $null
+      try { $cwd = [PiBotPebCwd]::GetCwd($candidatePid) } catch { $cwd = $null }
+      if ([string]::IsNullOrEmpty($cwd)) { continue }
+      if ($cwd.StartsWith('ERR:', [System.StringComparison]::Ordinal)) { continue }
+      $cwdTrim = $cwd
+      if ($cwdTrim.Length -gt 3) { $cwdTrim = $cwdTrim.TrimEnd('\') }
+      $inside = $cwdTrim.Equals($needle, [System.StringComparison]::OrdinalIgnoreCase)
+      if (-not $inside) { $inside = $cwdTrim.StartsWith($needlePrefix, [System.StringComparison]::OrdinalIgnoreCase) }
+      if (-not $inside) { continue }
+      $cwdHits[$candidatePid] = $cwdTrim
+      [void]$matchPids.Add($candidatePid)
+    }
+  }
+
   # 8. Assemble: pid / name / command line / time / reasons / hit files (relative to the Bot directory).
   $processes = New-Object System.Collections.Generic.List[object]
   # Same here: a HashSet[int] enumerates directly in `foreach`; adding `@()` back is the crashing shape.
@@ -413,7 +662,9 @@ try {
 
     $reasons = New-Object System.Collections.Generic.List[string]
     if ($hitPids.ContainsKey($pidValue)) { $reasons.Add('handle') }
+    if ($cwdHits.ContainsKey($pidValue)) { $reasons.Add('cwd') }
     if ($matchesCommandLine) { $reasons.Add('command-line') }
+    # Last resort only: a cwd hit already gave this process a reason, so the fallback must not paper over it.
     if ($reasons.Count -eq 0) { $reasons.Add('command-line') }
 
     $name = $null
@@ -425,6 +676,7 @@ try {
       try { $startedAt = ([datetime]$info.CreationDate).ToUniversalTime().ToString('o') } catch { $startedAt = $null }
     }
     if (-not $name -and $hitPids.ContainsKey($pidValue)) { $name = $hitPids[$pidValue] }
+    if (-not $name -and $processNames.ContainsKey($pidValue)) { $name = $processNames[$pidValue] }
 
     # $fileList is a plain object[] (built with @() + +=), so it is already an array; no @() wrapper needed.
     $fileList = @()
@@ -439,7 +691,7 @@ try {
       }
     }
 
-    $processes.Add([ordered]@{
+    $entry = [ordered]@{
       pid         = [int]$pidValue
       parentPid   = $parentPid
       name        = $name
@@ -447,7 +699,11 @@ try {
       startedAt   = $startedAt
       reasons     = $reasons.ToArray()
       files       = $fileList
-    })
+    }
+    # The cwd is carried for cwd hits only: the server re-checks it with isPathInside, and it never reaches the
+    # front end (the response only carries the relative hit files).
+    if ($cwdHits.ContainsKey($pidValue)) { $entry['cwd'] = $cwdHits[$pidValue] }
+    $processes.Add($entry)
   }
 
   $result.ok = $true

@@ -4,9 +4,11 @@
  * 证据有三个来源，强弱不同：
  *
  * 1. **文件句柄**（`handle`）：`scan.ps1` 用 Restart Manager 查，最硬的证据。
- * 2. **工作目录**（`cwd`）：只有平台自己记着的 ACP 会话我们知道 cwd；外部进程的 cwd 从用户态读不到，
- *    这也是「扫不到任何进程」那条文案存在的原因。`scan.ps1` 顺带把命令行里出现这个目录的进程报成
- *    `command-line`（终端 `cd` 进去再启动子进程就是这个形状），只能算「可能」。
+ * 2. **工作目录**（`cwd`）：`scan.ps1` 从每个进程的 PEB 读 cwd（WOW64 进程走 32 位分支），cwd 落在这个目录
+ *    或它的子目录里就是强证据 —— `nohup node web/serve.mjs` 这种命令行只有相对路径、也没有文件句柄的进程
+ *    就靠它。平台自己记着的 ACP 会话也按 cwd 记。
+ * 3. **命令行**（`command-line`）：`scan.ps1` 顺带把命令行里出现这个目录的进程报上来（终端 `cd` 进去再启动
+ *    子进程就是这个形状），只能算「可能」。
  *
  * 解析、合并、排序、`canKill` 全是纯函数：Linux 上直接喂 fixture JSON 就能把 Windows 的分支钉住，
  * 不需要 Windows 真机（规格 §5）。
@@ -17,7 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createLogger } from '../../log.js';
-import { relativeToDir } from './paths.js';
+import { isPathInside, relativeToDir } from './paths.js';
 import type {
   BotDirLocker,
   BotDirLockerKind,
@@ -130,7 +132,9 @@ function parseReportProcess(raw: unknown): ScanReportProcess | undefined {
   const record = raw as Record<string, unknown>;
   if (!isPidLike(record.pid)) return undefined;
   const reasons = Array.isArray(record.reasons)
-    ? record.reasons.filter((item): item is string => item === 'handle' || item === 'command-line')
+    ? record.reasons.filter(
+        (item): item is string => item === 'handle' || item === 'cwd' || item === 'command-line',
+      )
     : [];
   const files = Array.isArray(record.files)
     ? record.files.filter((item): item is string => typeof item === 'string' && item.length > 0)
@@ -140,6 +144,7 @@ function parseReportProcess(raw: unknown): ScanReportProcess | undefined {
     parentPid: isPidLike(record.parentPid) ? record.parentPid : undefined,
     name: asString(record.name),
     commandLine: asString(record.commandLine),
+    cwd: asString(record.cwd),
     startedAt: asString(record.startedAt),
     reasons,
     files,
@@ -181,13 +186,23 @@ interface LockerDraft {
   note?: string;
 }
 
+const COMMAND_LINE_NOTE = '命令行里出现了这个目录';
+
 function mergeDraft(draft: LockerDraft, incoming: Omit<LockerDraft, 'pid' | 'files'> & { files?: string[] }): void {
   if (KIND_RANK[incoming.kind] > KIND_RANK[draft.kind]) draft.kind = incoming.kind;
   if (REASON_RANK[incoming.reason] > REASON_RANK[draft.reason]) draft.reason = incoming.reason;
   // 平台会话先入表（只有我们知道它是 ACP 进程），随后 RM/CIM 报上来的才是真正的进程名：让后者覆盖占位名。
   if (incoming.name && (!draft.name || draft.name === PLATFORM_PROCESS_NAME)) draft.name = incoming.name;
   if (!draft.startedAt && incoming.startedAt) draft.startedAt = incoming.startedAt;
-  if (!draft.note && incoming.note) draft.note = incoming.note;
+  // command-line 的 note 只在它还是最终证据时成立：被 handle/cwd 升级后要清掉；平台会话的说明不受影响。
+  if (draft.note === COMMAND_LINE_NOTE && draft.reason !== 'command-line') draft.note = undefined;
+  if (
+    !draft.note &&
+    incoming.note &&
+    (incoming.note !== COMMAND_LINE_NOTE || draft.reason === 'command-line')
+  ) {
+    draft.note = incoming.note;
+  }
   for (const file of incoming.files ?? []) {
     if (!draft.files.includes(file)) draft.files.push(file);
   }
@@ -226,20 +241,35 @@ export function buildLockers(options: BuildLockersOptions): BotDirLocker[] {
 
   for (const process of options.processes ?? []) {
     if (!isPidLike(process.pid)) continue;
-    const handle = (process.reasons ?? []).includes('handle');
+    const reasons = process.reasons ?? [];
+    const handle = reasons.includes('handle');
+    // cwd 是强证据，但脚本报上来的 `cwd` 必须再复核一次：`cwd` 缺失（老脚本 / fixture）、非字符串、
+    // 兄弟目录（demo vs demo2）、`..` 逃出目录之外，一律不算 —— 不能只看 reasons 里的 `'cwd'`。
+    // 脚本已把 cwd 展开成 8.3 长路径；Node 侧只做路径归属复核，不做短名展开。
+    const cwdMatch =
+      reasons.includes('cwd') &&
+      typeof process.cwd === 'string' &&
+      isPathInside(options.dir, process.cwd, platform);
     // 命令行只是弱证据，而且只认「按路径边界命中这个目录」：兄弟目录（demo vs demo2 / demo-old）不算。
     // 报告里没有命令行（老报告 / fixture）时沿用脚本给的 reasons，避免把真实占用者漏掉。
-    if (!handle && process.commandLine && !commandLineMentionsDir(process.commandLine, options.dir, platform)) {
-      continue;
+    if (!handle && !cwdMatch) {
+      const mentions = process.commandLine
+        ? commandLineMentionsDir(process.commandLine, options.dir, platform)
+        : reasons.includes('command-line');
+      if (!mentions) continue;
     }
-    const kind: BotDirLockerKind = isSelf(process.pid) ? 'self' : handle ? 'external' : 'possible';
+    const strong = handle || cwdMatch;
+    const kind: BotDirLockerKind = isSelf(process.pid) ? 'self' : strong ? 'external' : 'possible';
+    // reason 取最强的那一个：handle > cwd > command-line（与 REASON_RANK 一致）。
+    const reason: BotDirLockerReason = handle ? 'handle' : cwdMatch ? 'cwd' : 'command-line';
     mergeDraft(draftOf(process.pid), {
       name: process.name ?? '',
       kind,
-      reason: handle ? 'handle' : 'command-line',
+      reason,
       startedAt: process.startedAt,
       files: (process.files ?? []).map((file) => relativeToDir(options.dir, file, platform)),
-      note: handle ? undefined : '命令行里出现了这个目录',
+      // cwd 不写 note：界面已经按 reason 渲染「工作目录在这个 Bot 的目录里」。
+      note: reason === 'command-line' ? COMMAND_LINE_NOTE : undefined,
     });
   }
 
