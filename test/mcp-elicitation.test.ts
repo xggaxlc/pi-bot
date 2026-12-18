@@ -34,12 +34,16 @@ import { installMinimalDom, renderer } from './helpers/web-render.js';
 
 const { McpElicitationModal } = await importWeb<{ McpElicitationModal: any }>('components/McpElicitationModal');
 const {
+  beginMcpElicitationSnapshot,
+  discardMcpElicitationSnapshot,
   mergeMcpElicitationSnapshot,
   setMcpElicitations,
   upsertMcpElicitation,
   useMcpElicitations,
 } = await importWeb<{
-  mergeMcpElicitationSnapshot: (snapshot: Array<Record<string, unknown>>, snapshotStartedAt: number) => void;
+  beginMcpElicitationSnapshot: () => number;
+  discardMcpElicitationSnapshot: (snapshotId: number) => void;
+  mergeMcpElicitationSnapshot: (snapshot: Array<Record<string, unknown>>, snapshotId: number) => void;
   setMcpElicitations: (next: Array<Record<string, unknown>>) => void;
   upsertMcpElicitation: (item: Record<string, unknown>) => void;
   useMcpElicitations: () => Array<Record<string, unknown>>;
@@ -1647,8 +1651,10 @@ test('#893 reconnect snapshot drops stale MCP elicitations and keeps concurrent 
   const concurrent = make('elicit-893-concurrent', 12_000);
   const remote = make('elicit-893-remote', 11_000);
 
-  setMcpElicitations([stale, concurrent]);
-  mergeMcpElicitationSnapshot([remote], 10_000);
+  setMcpElicitations([stale]);
+  const firstSnapshot = beginMcpElicitationSnapshot();
+  upsertMcpElicitation(concurrent);
+  mergeMcpElicitationSnapshot([remote], firstSnapshot);
 
   const Probe = () => {
     const items = useMcpElicitations();
@@ -1661,9 +1667,10 @@ test('#893 reconnect snapshot drops stale MCP elicitations and keeps concurrent 
   );
   assert.equal(html.includes('elicit-893-stale'), false, 'stale request missing from snapshot must be dropped');
 
-  mergeMcpElicitationSnapshot([], 20_000);
+  const secondSnapshot = beginMcpElicitationSnapshot();
+  mergeMcpElicitationSnapshot([], secondSnapshot);
   const emptyHtml = await renderUi(h(Probe));
-  assert.equal(emptyHtml.includes('elicit-893-'), false, 'missing requests older than snapshot start must be dropped');
+  assert.equal(emptyHtml.includes('elicit-893-'), false, 'requests not in snapshot nor received during fetch must be dropped');
 
   const restoreDom = installMinimalDom();
   let tree: any;
@@ -1676,7 +1683,7 @@ test('#893 reconnect snapshot drops stale MCP elicitations and keeps concurrent 
     assert.ok(JSON.stringify(tree.toJSON()).includes('elicit-893-render-old'));
 
     await renderer.act(async () => {
-      mergeMcpElicitationSnapshot([], Date.now());
+      mergeMcpElicitationSnapshot([], beginMcpElicitationSnapshot());
     });
     assert.equal(tree.toJSON(), null, 'stale modal must disappear after reconnect snapshot');
 
@@ -1697,6 +1704,75 @@ test('#893 reconnect snapshot drops stale MCP elicitations and keeps concurrent 
     setMcpElicitations([]);
     restoreDom();
   }
+});
+
+test('#904 reconnect snapshot keeps SSE arrivals when the browser clock leads the server', async () => {
+  const expiresAt = Date.now() + 60_000;
+  const make = (id: string, createdAt: number) => ({
+    id,
+    serverName: 'drive',
+    message: id,
+    createdAt,
+    expiresAt,
+    requestedSchema: { type: 'object', properties: {} },
+  });
+  // Browser clock is 30s ahead of the server, so this valid new request has createdAt < snapshot start.
+  const skewedArrival = make('elicit-904-skewed', Date.now() - 30_000);
+  const stale = make('elicit-904-stale', Date.now() - 120_000);
+
+  setMcpElicitations([stale]);
+  const snapshotId = beginMcpElicitationSnapshot();
+  upsertMcpElicitation(skewedArrival);
+  mergeMcpElicitationSnapshot([], snapshotId);
+
+  const Probe = () => {
+    const items = useMcpElicitations();
+    return h('div', null, items.map((item) => item.id).join(','));
+  };
+  const html = await renderUi(h(Probe));
+  assert.ok(html.includes('elicit-904-skewed'), 'SSE arrival during snapshot must survive regardless of clock skew');
+  assert.equal(html.includes('elicit-904-stale'), false, 'old request without an SSE arrival during the fetch must still drop');
+  setMcpElicitations([]);
+});
+
+test('#904 overlapping snapshots scope arrivals to the fetch that observed them', async () => {
+  const expiresAt = Date.now() + 60_000;
+  const make = (id: string) => ({
+    id,
+    serverName: 'drive',
+    message: id,
+    createdAt: Date.now() - 30_000,
+    expiresAt,
+    requestedSchema: { type: 'object', properties: {} },
+  });
+  const Probe = () => {
+    const items = useMcpElicitations();
+    return h('div', null, items.map((item) => item.id).join(','));
+  };
+
+  setMcpElicitations([]);
+  const olderSnapshot = beginMcpElicitationSnapshot();
+  upsertMcpElicitation(make('elicit-904-overlap'));
+  const newerSnapshot = beginMcpElicitationSnapshot();
+  // The older fetch keeps the arrival it observed; the newer fetch started afterwards and its
+  // empty snapshot drops the request because it was not observed during the newer window.
+  mergeMcpElicitationSnapshot([], olderSnapshot);
+  const afterOlder = await renderUi(h(Probe));
+  assert.ok(afterOlder.includes('elicit-904-overlap'));
+
+  mergeMcpElicitationSnapshot([], newerSnapshot);
+  const afterNewer = await renderUi(h(Probe));
+  assert.equal(afterNewer.includes('elicit-904-overlap'), false);
+
+  // Discarding a snapshot marker must not keep arrival state alive or affect a later merge.
+  const abandoned = beginMcpElicitationSnapshot();
+  upsertMcpElicitation(make('elicit-904-abandoned'));
+  discardMcpElicitationSnapshot(abandoned);
+  const later = beginMcpElicitationSnapshot();
+  mergeMcpElicitationSnapshot([], later);
+  const afterDiscard = await renderUi(h(Probe));
+  assert.equal(afterDiscard.includes('elicit-904-abandoned'), false);
+  setMcpElicitations([]);
 });
 
 test('#894 multi-select enum schema normalization, validation, manager result, and HTTP decide array content', async () => {

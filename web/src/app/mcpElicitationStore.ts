@@ -4,6 +4,8 @@ import type { McpElicitationRequest } from '../../../src/contracts/mcp';
 let elicitations: McpElicitationRequest[] = [];
 const resolvedIds = new Set<string>();
 const listeners = new Set<() => void>();
+let snapshotSeq = 0;
+const snapshotArrivals = new Map<number, Set<string>>();
 
 function notify(): void {
   for (const listener of listeners) {
@@ -16,11 +18,29 @@ export function setMcpElicitations(next: McpElicitationRequest[]): void {
   notify();
 }
 
+/**
+ * Mark the start of a snapshot fetch. Any request upserted while this snapshot is in flight is
+ * remembered by id, so the merge can keep concurrent SSE arrivals without comparing the browser
+ * and server clocks. Overlapping fetches each get their own arrival set.
+ */
+export function beginMcpElicitationSnapshot(): number {
+  const id = ++snapshotSeq;
+  snapshotArrivals.set(id, new Set());
+  return id;
+}
+
+/** Drop an in-flight snapshot marker when its response is discarded (stale / aborted refresh). */
+export function discardMcpElicitationSnapshot(snapshotId: number): void {
+  snapshotArrivals.delete(snapshotId);
+}
+
 export function mergeMcpElicitationSnapshot(
   snapshot: McpElicitationRequest[],
-  snapshotStartedAt: number,
+  snapshotId: number,
 ): void {
   const safeSnapshot = Array.isArray(snapshot) ? snapshot : [];
+  const arrivedDuringSnapshot = snapshotArrivals.get(snapshotId);
+  snapshotArrivals.delete(snapshotId);
   const now = Date.now();
   const byId = new Map<string, McpElicitationRequest>();
 
@@ -35,9 +55,9 @@ export function mergeMcpElicitationSnapshot(
     if (resolvedIds.has(existing.id)) continue;
     if (typeof existing.expiresAt === 'number' && existing.expiresAt <= now) continue;
     if (byId.has(existing.id)) continue;
-    // Only keep requests received after the snapshot fetch started (concurrent SSE arrivals).
-    // Anything older that is absent from the snapshot was already resolved elsewhere.
-    if (existing.createdAt >= snapshotStartedAt) {
+    // Keep requests that arrived over SSE while this snapshot was in flight. Anything absent
+    // from the snapshot with no arrival during the fetch was already resolved elsewhere.
+    if (arrivedDuringSnapshot?.has(existing.id)) {
       byId.set(existing.id, existing);
     }
   }
@@ -47,6 +67,9 @@ export function mergeMcpElicitationSnapshot(
 }
 
 export function upsertMcpElicitation(item: McpElicitationRequest): void {
+  for (const arrivals of snapshotArrivals.values()) {
+    arrivals.add(item.id);
+  }
   resolvedIds.delete(item.id);
   const idx = elicitations.findIndex((existing) => existing.id === item.id);
   if (idx >= 0) {
