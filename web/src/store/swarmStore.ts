@@ -139,6 +139,24 @@ function mergeMessages(existing: readonly SwarmMessageView[], incoming: readonly
   return merged;
 }
 
+/**
+ * Highest seq that is contiguous from the earliest cached message. SSE frames or a self-post can
+ * advance the cached maximum past a missed seq; using that maximum as the incremental cursor would
+ * skip the hole forever, so catch-up must resume after the contiguous frontier instead.
+ */
+function incrementalCursor(messages: readonly SwarmMessageView[]): number {
+  if (messages.length === 0) return 0;
+  let expected = messages[0]!.seq;
+  let cursor = expected - 1;
+  for (const msg of messages) {
+    if (msg.seq < expected) continue;
+    if (msg.seq !== expected) break;
+    cursor = msg.seq;
+    expected += 1;
+  }
+  return cursor;
+}
+
 export function upsertSwarmMessage(swarmId: string, message: SwarmMessageView): void {
   if (!swarmId || !message) return;
   setState((prev) => {
@@ -234,9 +252,8 @@ export async function fetchSwarmMessages(swarmId: string, afterSeq?: number): Pr
   if (!swarmId) return;
   const seq = nextReq(msgReqSeq, swarmId);
   const cached = state.messagesBySwarm[swarmId] ?? [];
-  const maxCachedSeq = cached.length > 0 ? cached[cached.length - 1]!.seq : 0;
   const initialTail = afterSeq === undefined && state.loadedInitialBySwarm[swarmId] !== true;
-  let cursor = afterSeq !== undefined ? afterSeq : maxCachedSeq;
+  let cursor = afterSeq !== undefined ? afterSeq : incrementalCursor(cached);
 
   try {
     if (initialTail) {

@@ -98,6 +98,65 @@ test('B1: initial fetch uses tail=1, incremental fetch uses afterSeq, loadOlder 
   assert.equal(swarmStore.getSwarmState().hasOlderBySwarm.sw1, false);
 });
 
+test('#929 incremental refresh backfills missed seq after SSE/self-post advances max seq', async () => {
+  const urls: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    urls.push(url);
+    if (url.includes('/api/swarms/sw_gap/messages')) {
+      if (url.includes('tail=1')) {
+        return jsonResponse({ messages: [makeMsg('sw_gap', 1), makeMsg('sw_gap', 2)] });
+      }
+      if (url.includes('afterSeq=2')) {
+        return jsonResponse({ messages: [makeMsg('sw_gap', 3), makeMsg('sw_gap', 4)] });
+      }
+      return jsonResponse({ messages: [] });
+    }
+    if (url.includes('/api/swarms/sw_tail_gap/messages')) {
+      if (url.includes('tail=1')) {
+        return jsonResponse({ messages: Array.from({ length: 200 }, (_, i) => makeMsg('sw_tail_gap', i + 41)) });
+      }
+      if (url.includes('afterSeq=240')) {
+        return jsonResponse({ messages: [makeMsg('sw_tail_gap', 241), makeMsg('sw_tail_gap', 242)] });
+      }
+      return jsonResponse({ messages: [] });
+    }
+    return jsonResponse({ messages: [] });
+  }) as typeof fetch;
+
+  await swarmStore.fetchSwarmMessages('sw_gap');
+  assert.deepEqual(swarmStore.getSwarmState().messagesBySwarm.sw_gap?.map((m) => m.seq), [1, 2]);
+
+  // Self-post entry arrives first and advances max cached seq to 4 while seq 3 was missed.
+  swarmStore.upsertSwarmMessage('sw_gap', makeMsg('sw_gap', 4));
+  assert.deepEqual(swarmStore.getSwarmState().messagesBySwarm.sw_gap?.map((m) => m.seq), [1, 2, 4]);
+
+  await swarmStore.fetchSwarmMessages('sw_gap');
+  assert.match(urls[urls.length - 1]!, /afterSeq=2/);
+  assert.deepEqual(swarmStore.getSwarmState().messagesBySwarm.sw_gap?.map((m) => m.seq), [1, 2, 3, 4]);
+
+  // SSE frame advances max cached seq beyond the contiguous tail frontier (240 -> 242).
+  await swarmStore.fetchSwarmMessages('sw_tail_gap');
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw_tail_gap',
+    kind: 'message',
+    swarm: makeSwarm('sw_tail_gap', 2000, 242),
+    message: makeMsg('sw_tail_gap', 242),
+  });
+  assert.equal(swarmStore.getSwarmState().messagesBySwarm.sw_tail_gap?.length, 201);
+  assert.equal(swarmStore.getSwarmState().messagesBySwarm.sw_tail_gap?.[200]?.seq, 242);
+
+  await swarmStore.fetchSwarmMessages('sw_tail_gap');
+  assert.match(urls[urls.length - 1]!, /afterSeq=240/);
+  const tailSeqs = swarmStore.getSwarmState().messagesBySwarm.sw_tail_gap?.map((m) => m.seq) ?? [];
+  assert.equal(tailSeqs.length, 202);
+  assert.equal(tailSeqs[0], 41);
+  assert.equal(tailSeqs[199], 240);
+  assert.deepEqual(tailSeqs.slice(200), [241, 242]);
+});
+
 test('B2/B5: stale GET never overwrites newer detail/SSE, openSwarmDrawer skips initial double fetch, and refreshActiveSwarmDrawer refreshes open drawer', async () => {
   const resolvers: Array<(res: Response) => void> = [];
   const requested: string[] = [];
