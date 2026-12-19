@@ -71,7 +71,6 @@ export const zhHansSwarm = {
   'swarm.members.loadingTranscript': '正在加载会话记录…',
   'swarm.members.emptyTranscript': '暂无消息。',
   'swarm.members.transcriptLoadError': '加载会话记录失败：{error}',
-  'swarm.members.forceKill': '强制终止并移除 worktree',
   'swarm.members.acpAgent': 'ACP · {agent}',
   'swarm.members.acpAgentTitle': 'ACP 智能体：{name}',
 } as const;

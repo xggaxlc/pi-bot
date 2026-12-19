@@ -164,6 +164,9 @@ test('1. buildToolDefinitions 末尾追加 4 个固定顺序的 Swarm 工具，s
   assert.deepEqual(schema.properties.groups.items.required, ['id', 'title', 'status']);
   assert.equal(schema.properties.action.type, 'string');
   assert.ok(schema.properties.acpAgentId.description.includes('antigravity'));
+  for (const removed of ['repoPath', 'workspace', 'force', 'envId']) {
+    assert.equal(Object.hasOwn(schema.properties, removed), false, `ACP bridge swarm 工具不应暴露 ${removed}`);
+  }
 
   const postDef = defs.find((d) => d.name === 'swarm_post')!;
   const postSchema = postDef.inputSchema as { properties: Record<string, unknown>; required?: string[] };
@@ -253,6 +256,9 @@ test('4. dispatch：dm 可调 swarm 管理/消息板工具，参数与 actor 正
   const status = await dispatch(services, dmCtx, 'swarm', { action: 'status' });
   assert.equal(status.isError, undefined);
   assert.ok(status.text.includes('示例 Swarm'));
+  assert.ok(status.text.includes('环境：mac'));
+  assert.equal(status.text.includes('repo='), false);
+  assert.equal(status.text.includes('worktree:'), false);
   assert.ok(status.text.includes('成员花名册'));
   const activeCall = harness.calls.find((c) => c.method === 'getActiveSwarm');
   assert.deepEqual(activeCall?.args, ['dm-cid']);
@@ -266,7 +272,6 @@ test('4. dispatch：dm 可调 swarm 管理/消息板工具，参数与 actor 正
     conversationId: 'dm-cid',
     goal: '做 ACP 支持',
     title: undefined,
-    repoPath: undefined,
     skipKickoff: true,
   });
 
@@ -281,7 +286,7 @@ test('4. dispatch：dm 可调 swarm 管理/消息板工具，参数与 actor 正
   const addCall = harness.calls.find((c) => c.method === 'addMembers') as { args: any[] };
   assert.equal(addCall.args[0].acpAgentId, 'codex');
   assert.equal(addCall.args[0].name, 'acp-1');
-  assert.equal(addCall.args[0].workspace, 'worktree');
+  assert.equal(Object.hasOwn(addCall.args[0], 'workspace'), false);
   assert.equal(addCall.args[0].role, 'worker');
 
   const posted = await dispatch(services, dmCtx, 'swarm_post', { body: 'hello board', kind: 'update' });

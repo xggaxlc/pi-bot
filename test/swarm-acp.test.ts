@@ -108,7 +108,7 @@ test('addMembers(acpAgentId): 原型链键（toString / constructor / valueOf / 
   assert.equal(platform.swarms.getSwarm(swarmId)!.members.length, 0, '原型链键不应落成员行');
 });
 
-test('addMembers(acpAgentId): 远程环境 Swarm 拒绝 ACP 成员（不落行、不建会话），workspace 两种模式与批量都一样', async () => {
+test('addMembers(acpAgentId): 远程环境 Swarm 拒绝 ACP 成员（不落行、不建会话），遗留 workspace 与批量都一样', async () => {
   saveEnvironments({
     'mock-swarm-remote': {
       id: 'mock-swarm-remote',
@@ -124,11 +124,13 @@ test('addMembers(acpAgentId): 远程环境 Swarm 拒绝 ACP 成员（不落行�
   const { swarmId } = await newSwarm('AcpRemoteEnv', 'mock-swarm-remote');
   assert.equal(platform.swarms.getSwarm(swarmId)!.envId, 'mock-swarm-remote', 'Swarm 确实建在远程环境上');
 
-  for (const workspace of ['inherit', 'worktree'] as const) {
+  for (const extra of [{}, { workspace: 'worktree' }] as const) {
+    const label = 'workspace' in extra ? 'legacy-worktree' : 'default';
     const rejected = await platform.swarms.addMembers({
-      swarmId, name: `acp-${workspace}`, brief: 'do acp work', acpAgentId: 'fake-acp-agent', workspace,
+      swarmId, name: `acp-${label}`, brief: 'do acp work', acpAgentId: 'fake-acp-agent',
+      ...(extra as Record<string, unknown>),
     });
-    assert.equal(rejected.ok, false, `远程环境 + ${workspace} 不应接受 ACP 成员`);
+    assert.equal(rejected.ok, false, `远程环境 (${label}) 不应接受 ACP 成员`);
     assert.match(rejected.message, /只支持本机环境（local）/);
     assert.match(rejected.message, /mock-swarm-remote/);
     assert.match(rejected.message, /model/);

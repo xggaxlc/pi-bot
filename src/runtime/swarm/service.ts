@@ -3,11 +3,9 @@ import type { JsonValue } from '@earendil-works/chord/json';
 import type {
   SwarmDetailView,
   SwarmMemberView,
-  SwarmMemberWorktreeStatus,
   SwarmMessageView,
   SwarmStatus,
   SwarmView,
-  SwarmWorkspaceMode,
 } from '../../contracts/swarm.js';
 import {
   appendSwarmMessageTx,
@@ -42,7 +40,6 @@ import {
   resolveMemberAcpAgent,
   resolveMemberModelAndThinking,
   resolveSwarmBudgets,
-  swarmMemberCleanupTarget,
 } from './member-spawn.js';
 import { SwarmStallMonitor } from './monitor.js';
 import { SwarmRouter } from './router.js';
@@ -54,12 +51,6 @@ import {
   resumeSwarmControl,
   type SwarmControlContext,
 } from './service-controls.js';
-import {
-  guardAndRemoveMemberWorktree,
-  inspectSwarmChanges,
-  prepareMemberWorktree,
-} from './workspace-ops.js';
-import { assertWritableWorkspaceTarget } from './worktree.js';
 import { createSwarmTurnTask, type SwarmTurnTask } from './turn-task.js';
 import {
   MAX_BOARD_BODY_CHARS,
@@ -153,8 +144,13 @@ export class SwarmService {
     return res;
   }
 
-  async getChanges(swarmId: string): Promise<{ changes: SwarmMemberWorktreeStatus[]; approvals: ApprovalRequest[] } | undefined> {
-    return await inspectSwarmChanges(this.deps, swarmId);
+  async getChanges(swarmId: string): Promise<{ changes: []; approvals: ApprovalRequest[] } | undefined> {
+    const swarm = getSwarmRow(this.deps.db.db, swarmId);
+    if (!swarm) return undefined;
+    const members = listSwarmMemberRows(this.deps.db.db, swarmId);
+    const memberConversationIds = members.map((m) => m.conversationId);
+    const approvals = this.deps.listPendingApprovals ? this.deps.listPendingApprovals(memberConversationIds) : [];
+    return { changes: [], approvals };
   }
 
   getSwarm(swarmId: string): SwarmDetailView | undefined {
@@ -248,13 +244,6 @@ export class SwarmService {
         return { ok: false, code: 'bad_args', message: `远程环境「${envCfg.name}」（${envId}）已标记为只读，不能开启 Swarm。` };
       }
     }
-    let repoPath = (input.repoPath ?? '').trim();
-    if (repoPath) {
-      const check = assertWritableWorkspaceTarget(envId, repoPath);
-      if (!check.ok) return { ok: false, code: 'bad_args', message: check.message };
-      repoPath = check.normalizedPath;
-    }
-
     try {
       insertSwarm(this.deps.db.db, {
         id,
@@ -263,7 +252,7 @@ export class SwarmService {
         title,
         goal,
         envId,
-        repoPath,
+        repoPath: '',
         maxMembers,
         maxConcurrent,
         maxBoardMessages,
@@ -437,14 +426,13 @@ export class SwarmService {
     }
 
     const role = input.role === 'verifier' ? 'verifier' : 'worker';
-    const workspaceMode: SwarmWorkspaceMode = input.workspace === 'worktree' ? 'worktree' : 'inherit';
     if (!isLocalEnvId(swarm.envId)) {
       const envCfg = getEnvironment(swarm.envId);
       if (!envCfg || envCfg.enabled === false) {
         return { ok: false, message: `远程环境「${swarm.envId}」不存在或已停用。` };
       }
-      if (envCfg.readOnly === true && workspaceMode === 'inherit') {
-        return { ok: false, message: `远程环境「${envCfg.name}」（${swarm.envId}）为只读环境，禁止添加可写 inherit 成员。` };
+      if (envCfg.readOnly === true) {
+        return { ok: false, message: `远程环境「${envCfg.name}」（${swarm.envId}）为只读环境，禁止添加成员。` };
       }
     }
     const createdMembers: SwarmMemberView[] = [];
@@ -453,19 +441,6 @@ export class SwarmService {
     for (let idx = 0; idx < names.length; idx += 1) {
       const memberName = names[idx]!;
       const shardBrief = tasks && tasks.length > 0 ? `${brief}\n\n本分片负责：${tasks[idx]}` : brief;
-      let workspacePath = '';
-      let workspaceBranch = '';
-      let baseCommit = '';
-      if (workspaceMode === 'worktree') {
-        const wtRes = await prepareMemberWorktree({ deps: this.deps, swarm, memberName });
-        if (!wtRes.ok) {
-          const createdNote = createdMembers.length > 0 ? `（此前已创建：${createdMembers.map((m) => m.name).join('、')}）` : '';
-          return { ok: false, message: `${wtRes.message}${createdNote}`, members: createdMembers };
-        }
-        workspacePath = wtRes.worktree.workspacePath;
-        workspaceBranch = wtRes.worktree.workspaceBranch;
-        baseCommit = wtRes.worktree.baseCommit;
-      }
       const memberEnv = swarm.envId.trim() || LOCAL_ENV_ID;
       let member: SwarmMemberView;
       try {
@@ -478,7 +453,6 @@ export class SwarmService {
           model: modelRes.model,
           thinkingLevel: modelRes.thinkingLevel,
           env: memberEnv,
-          cwd: workspacePath || undefined,
           forkSourceConversationId,
         });
         member = insertSwarmMemberRow(this.deps.db.db, {
@@ -493,25 +467,15 @@ export class SwarmService {
           thinkingLevel: modelRes.thinkingLevel ?? '',
           acpAgentId: acpRes.acpAgentId ?? '',
           forkedFrom: forkTarget,
-          workspaceMode,
-          workspacePath,
-          workspaceBranch,
-          baseCommit,
+          workspaceMode: 'inherit',
+          workspacePath: '',
+          workspaceBranch: '',
+          baseCommit: '',
           lastDeliveredSeq: swarm.boardSeq,
           lastReadSeq: swarm.boardSeq,
           now: at,
         });
       } catch (error) {
-        if (workspaceMode === 'worktree' && workspacePath) {
-          await guardAndRemoveMemberWorktree({
-            deps: this.deps,
-            swarm,
-            member: swarmMemberCleanupTarget({
-              swarmId: swarm.id, name: memberName, botId: bot.id, role, workspaceMode,
-              workspacePath, workspaceBranch, baseCommit, boardSeq: swarm.boardSeq, now: at,
-            }),
-          }).catch(() => {});
-        }
         const msg = error instanceof Error ? error.message : String(error);
         const createdNote = createdMembers.length > 0 ? `（此前已创建：${createdMembers.map((m) => m.name).join('、')}）` : '';
         return { ok: false, message: `添加成员「${memberName}」失败：${msg}${createdNote}`, members: createdMembers };
@@ -649,8 +613,7 @@ export class SwarmService {
     swarmId: string;
     name: string;
     reason?: string;
-    force?: boolean;
-  }): Promise<{ ok: boolean; message: string; member?: SwarmMemberView; blockedByChanges?: boolean; worktreeStatus?: SwarmMemberWorktreeStatus }> {
+  }): Promise<{ ok: boolean; message: string; member?: SwarmMemberView }> {
     const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
     if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
     if (swarm.status === 'completed' || swarm.status === 'cancelled') {
@@ -663,7 +626,7 @@ export class SwarmService {
     }
 
     const at = this.now();
-    // 先中止运行中任务与会话，避免成员边删边改造成 dirty 检查/worktree 删除竞态。
+    // 先中止运行中任务、审批、follow-up、后台任务与会话，再标记成员 killed。
     cancelQueuedSwarmWakesForMember(this.deps.db.db, swarm.id, member.name, at);
     await this.router.abortRuntimeTasksForMember(swarm.id, member.name);
     this.deps.releaseApprovals?.(member.conversationId);
@@ -675,30 +638,6 @@ export class SwarmService {
       await conv?.abort(bgCtx);
     } catch (error) {
       log.warn(`aborting killed swarm member ${member.name} conversation failed`, error);
-    }
-
-    const wtClean = await guardAndRemoveMemberWorktree({ deps: this.deps, swarm, member, force: input.force });
-    if (!wtClean.ok) {
-      let stopped = member;
-      if (member.state === 'working') {
-        const next = updateSwarmMemberStateRow(this.deps.db.db, swarm.id, member.name, {
-          state: 'stopped',
-          activeWakeId: '',
-          error: wtClean.message,
-          now: at,
-        });
-        if (next) {
-          stopped = next;
-          this.router.publishEvent(swarm.id, 'member', { member: next });
-        }
-      }
-      return {
-        ok: false,
-        message: wtClean.message,
-        member: stopped,
-        blockedByChanges: wtClean.blockedByChanges,
-        worktreeStatus: wtClean.worktreeStatus,
-      };
     }
 
     const updated = updateSwarmMemberStateRow(this.deps.db.db, swarm.id, member.name, {
@@ -715,12 +654,12 @@ export class SwarmService {
       author: 'system',
       kind: 'system',
       mentions: [],
-      body: `成员 ${member.name} 已被终止${input.reason ? `（原因：${input.reason}）` : ''}${wtClean.note ? `（${wtClean.note}）` : ''}。`,
+      body: `成员 ${member.name} 已被终止${input.reason ? `（原因：${input.reason}）` : ''}。`,
       now: at,
     });
     this.router.publishEvent(swarm.id, 'message', { message });
     await this.router.onWakeSettled(swarm.id, member.name);
-    return { ok: true, message: `已终止成员「${member.name}」${wtClean.note ? `（${wtClean.note}）` : ''}。`, member: updated };
+    return { ok: true, message: `已终止成员「${member.name}」。`, member: updated };
   }
 
   async pauseSwarm(

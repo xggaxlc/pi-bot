@@ -97,7 +97,6 @@ export interface ApprovalsDeps {
    * Returning `undefined` or anything other than `'read'` fails closed to `'extension.tool.write'`.
    */
   extensionToolRisk?: (toolName: string) => 'read' | 'write' | undefined;
-  swarmInfo?: (conversationId: string) => { envId: string; repoPath: string } | undefined;
   /** D259：主对话审批卡 hold 期间，恢复 input 要插到队列最前再放开 drain。 */
   withCardHoldDelivery?(conversationId: string, fn: () => Promise<void>): Promise<void>;
   submitPriorityInput?(conversation: Conversation, draft: SubmissionDraft): Promise<void>;
@@ -701,7 +700,7 @@ export function createApprovals(deps: ApprovalsDeps) {
         return { capability: undefined, reason: '' };
       }
 
-      if (tool === 'swarm') return classifySwarmCapability(args, conversationId ? deps.swarmInfo?.(conversationId) : undefined, remote?.id);
+      if (tool === 'swarm') return classifySwarmCapability();
       if (tool === 'ext_test' || tool === 'ext_apply' || tool === 'ext_manage') {
         const targetId = String(args.id ?? args.extId ?? '').trim();
         return {

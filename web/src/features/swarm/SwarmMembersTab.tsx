@@ -8,7 +8,6 @@ import {
   CirclePause,
   Clock,
   Cpu,
-  GitBranch,
   Loader2,
   MessageSquare,
   Skull,
@@ -138,7 +137,6 @@ export const SwarmMembersTab: React.FC<{
   const acpAgents = useSlice((state) => state.session.acpAgents);
   const [busyMember, setBusyMember] = useState<string | null>(null);
   const [error, setError] = useState('');
-  const [forceKillMember, setForceKillMember] = useState<string | null>(null);
   const [viewingMember, setViewingMember] = useState<SwarmMemberView | null>(null);
   const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>({});
 
@@ -149,20 +147,16 @@ export const SwarmMembersTab: React.FC<{
     setExpandedErrors((prev) => ({ ...prev, [memberName]: !prev[memberName] }));
   };
 
-  const handleKill = async (member: SwarmMemberView, force = false) => {
-    if (!force && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+  const handleKill = async (member: SwarmMemberView) => {
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
       if (!window.confirm(t('swarm.confirm.kill', { name: member.name }))) return;
     }
     setBusyMember(member.name);
     setError('');
     try {
-      await killSwarmMember(swarm.id, member.name, undefined, force);
-      setForceKillMember(null);
+      await killSwarmMember(swarm.id, member.name);
       await fetchSwarmDetail(swarm.id);
     } catch (err) {
-      const body = (err as { body?: { blockedByChanges?: boolean } })?.body;
-      if (body?.blockedByChanges) setForceKillMember(member.name);
-      else setForceKillMember(null);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyMember(null);
@@ -187,19 +181,6 @@ export const SwarmMembersTab: React.FC<{
       {error && (
         <div className="rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[11.5px] text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2 flex-wrap">
           <span className="break-words">{error}</span>
-          {isSwarmMutable && forceKillMember && (
-            <button
-              type="button"
-              disabled={busyMember === forceKillMember}
-              onClick={() => {
-                const target = swarm.members.find((m) => m.name === forceKillMember);
-                if (target) void handleKill(target, true);
-              }}
-              className="px-2 py-0.5 rounded-[var(--radius-sm)] bg-rose-600 text-white text-[11px] hover:opacity-90 cursor-pointer shrink-0"
-            >
-              {t('swarm.members.forceKill')}
-            </button>
-          )}
         </div>
       )}
       {swarm.members.length === 0 ? (
@@ -333,15 +314,6 @@ export const SwarmMembersTab: React.FC<{
                         title={t('swarm.members.forkedFrom', { name: member.forkedFrom })}
                       >
                         {t('swarm.members.forkedFrom', { name: member.forkedFrom })}
-                      </span>
-                    )}
-                    {member.workspaceMode === 'worktree' && member.workspaceBranch && (
-                      <span
-                        className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded-[var(--radius-xs)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] font-mono text-[9.5px] leading-none min-w-0 max-w-[140px]"
-                        title={member.workspacePath || member.workspaceBranch}
-                      >
-                        <GitBranch className="w-2.5 h-2.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-                        <span className="truncate">{member.workspaceBranch}</span>
                       </span>
                     )}
                     <span className="tabular-nums whitespace-nowrap shrink-0 ml-auto">

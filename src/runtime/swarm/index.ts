@@ -1,7 +1,6 @@
 export { SwarmService } from './service.js';
 export { SwarmRouter } from './router.js';
 export { SwarmStallMonitor, SWARM_STALL_TIMEOUT_MS, SWARM_STALL_CHECK_INTERVAL_MS } from './monitor.js';
-export { assertWritableWorkspaceTarget, createOrReuseMemberWorktree, inspectMemberWorktree, removeMemberWorktree, parseWorktreeListPorcelain } from './worktree.js';
 export { createSwarmTurnTask } from './turn-task.js';
 export { extractAndValidateMentions } from './mentions.js';
 export {

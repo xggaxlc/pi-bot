@@ -3,7 +3,6 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { Conversation, EntryId } from '@earendil-works/pi-durable';
 import { conversationIdOf, conversationKey } from '../../domain/conversation-id.js';
 import { loadAcpConfig } from '../../domain/acp-config.js';
-import type { SwarmMemberRole, SwarmMemberView, SwarmWorkspaceMode } from '../../contracts/swarm.js';
 import { THINKING_LEVELS, type BotConfig, type ModelRef, type ThinkingLevel } from '../../domain/types.js';
 import { resolveSettings } from '../../domain/settings.js';
 import { isLocalEnvId } from '../conversation-env.js';
@@ -109,7 +108,7 @@ export function resolveMemberAcpAgent(input: {
   const acpAgentId = typeof input.acpAgentId === 'string' ? input.acpAgentId.trim() : '';
   if (!acpAgentId) return { ok: true };
   const envId = (input.envId ?? '').trim();
-  // ACP 引擎（src/runtime/acp/**）没有 env 概念：远程 Swarm 里 inherit 会改本机工作区、worktree 拿到本机不存在的路径。
+  // ACP 引擎（src/runtime/acp/**）没有 env 概念：外部智能体只会在本机运行，不能接入远程 Swarm。
   if (!isLocalEnvId(envId)) {
     return {
       ok: false,
@@ -148,39 +147,6 @@ export function resolveMemberAcpAgent(input: {
 export function acpCoordinatorKickoffError(bot: BotConfig, skipKickoff?: boolean): string | undefined {
   if (!bot.acpAgentId?.trim() || skipKickoff) return undefined;
   return 'ACP Bot 的 Swarm 请在主对话用 /skill:swarm 或 swarm 工具创建（ACP 协调者不走原生 kickoff）。';
-}
-
-/** `addMembers` 建会话/落库失败时传给 `guardAndRemoveMemberWorktree` 的最小成员视图（复用行字段默认值）。 */
-export function swarmMemberCleanupTarget(input: {
-  swarmId: string;
-  name: string;
-  botId: string;
-  role: SwarmMemberRole;
-  workspaceMode: SwarmWorkspaceMode;
-  workspacePath: string;
-  workspaceBranch: string;
-  baseCommit: string;
-  boardSeq: number;
-  now: number;
-}): SwarmMemberView {
-  return {
-    swarmId: input.swarmId,
-    name: input.name,
-    botId: input.botId,
-    conversationId: '',
-    role: input.role,
-    state: 'waiting',
-    workspaceMode: input.workspaceMode,
-    workspacePath: input.workspacePath,
-    workspaceBranch: input.workspaceBranch,
-    baseCommit: input.baseCommit,
-    lastDeliveredSeq: input.boardSeq,
-    lastReadSeq: input.boardSeq,
-    wakeCount: 0,
-    error: '',
-    createdAt: input.now,
-    updatedAt: input.now,
-  };
 }
 
 export function resolveMemberModelAndThinking(

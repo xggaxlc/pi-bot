@@ -15,11 +15,11 @@ description: Swarm 多成员编排工作流（仅主对话可用，支持 ACP Bo
 - 当用户用 `/skill:swarm <任务>` 或明确要求开启 Swarm 时，协调者先备好 `swarm`（以及 `swarm_post`、`swarm_read`）工具——原生 Bot 用 `tool_search` 载入，ACP Bot 由平台 MCP 直接提供、无需 `tool_search`——第一步调用 `swarm({ action: "create", goal })` 开启。
 - **只有用户明确要求时才 `create`**，不能自作主张开 Swarm。
 - 若 `create` 返回冲突（当前主对话已有未结束的 Swarm），沿用现有的，不要重复创建。
-- 可选参数：用户提到仓库时才传 `repoPath`，没说就不绑仓库；预算走「设置 → Swarm」的默认值，工具不暴露预算参数。
+- 预算走「设置 → Swarm」的默认值，工具不暴露预算参数。
 
 ## 2. ACP 两向用法
 
-**ACP Bot 当协调者**：绑定了外部 ACP 智能体的 Bot（`acpAgentId` 非空）也能在自己的主对话里开启并管理 Swarm，不再被拒。
+**ACP Bot 当协调者**：绑定了外部 ACP 智能体的 Bot（`acpAgentId` 非空）也能在自己的主对话里开启并管理 Swarm。
 
 - 平台 MCP bridge 对主对话直接提供 `swarm` / `swarm_post` / `swarm_read` / `swarm_status`，**无需 `tool_search`**（原生 Bot 才需要）。
 - 用法与原生协调者一致：`create`、拆活、`add`、`overview`、`swarm_post`、`close` 照常；板面唤醒会作为会话输入送达。
@@ -29,11 +29,11 @@ description: Swarm 多成员编排工作流（仅主对话可用，支持 ACP Bo
 **ACP 智能体当成员**：`add` 支持可选参数 `acpAgentId`（外部 ACP 智能体 id，如 `antigravity` / `codex` / `codebuddy`，以平台「设置 → ACP 智能体」里启用的为准；原生协调者可用 `acp_list` 查）。
 
 ```js
-swarm({ action: "add", name: "antigravity-1", acpAgentId: "antigravity", brief: "……", workspace: "worktree" })
+swarm({ action: "add", name: "antigravity-1", acpAgentId: "antigravity", brief: "……" })
 ```
 
 - 限制：**ACP 成员 v1 只支持本机环境（local）的 Swarm**——远程环境里 `add acpAgentId` 会被拒绝，远程请用原生模型成员（`model`）；`acpAgentId` 与 `model` / `thinkingLevel` 互斥（ACP 成员的模型由外部智能体自己决定）；v1 不支持对 ACP 成员 `fork`；`swarm({ action: "model", ... })` 对 ACP 成员会被拒绝。
-- ACP 成员照常支持 `workspace: "worktree"` 独立 worktree 隔离，通过 `swarm_post` / `swarm_read` / `swarm_status` 在共享消息板协作；没有 `assign_task` / `spawn_subagent` / `send_message` / `message_task` / `report_to_user` 等工具。
+- ACP 成员与原生模型成员一样共用会话工作目录，通过 `swarm_post` / `swarm_read` / `swarm_status` 在共享消息板协作；没有 `assign_task` / `spawn_subagent` / `send_message` / `message_task` / `report_to_user` 等工具。
 - ACP 成员交卷同样在板面写清 commit hash / 改动 / 测试结论；若它没有发帖，平台会把本轮最终回复摘要代发给 `@coordinator`。
 - 成员卡只读展示 ACP 平台徽标（如 `ACP · agy`）。
 
@@ -50,7 +50,8 @@ swarm({ action: "add", name: "antigravity-1", acpAgentId: "antigravity", brief: 
 休眠态（`waiting`）成员零开销，真正占内存与模型并发限流的是**同时运行数（`maxConcurrent`）**，放心按工作量合理分片（默认上限可在「设置 → Swarm」调整）：
 
 - **先定契约再并行**：多个成员会依赖同一份类型、接口或数据结构时，先由协调者在主对话定稿，再并行派发实现分身。
-- **文件所有权严格互斥与 worktree 隔离**：每个 `brief` 必须写清**允许修改的文件**、**禁止改动的文件**与**可客观验证的完成判据**；若启动 Swarm 时绑定了仓库路径，并行写代码优先给成员传 `workspace: "worktree"` 做独立分支/目录隔离，避免互相覆盖；`kill` 遇到未提交改动或未合并 commit 时会默认拒绝，确认合拢或放弃后再传 `force: true`。
+- **按互不重叠的文件/模块拆分**：先由协调者按文件或模块边界拆好任务，尽量避免多名成员同时改同一文件；每个 `brief` 必须写清**允许修改的文件**、**禁止改动的文件**、**工作目录/分支**与**可客观验证的完成判据**。
+- **按需自备目录/分支隔离**：需要并行写代码隔离时，协调者在成员开始前先用 shell 或远程命令准备独立目录或 `git worktree` 与对应分支，并把路径和分支写进各自 `brief`；成员只在自己分配的目录与文件范围内工作、自测并提交。
 - **善用批量分片**：
   - 同质多份独立对象用 `tasks` 列表（自动生成 `<name>-1..k` 并把对应分片写进各自 `brief`）；
   - 相同指令的多个平行分身用 `n`（自动生成 `<name>-1..n`）。
@@ -79,7 +80,7 @@ swarm({ action: "add", name: "antigravity-1", acpAgentId: "antigravity", brief: 
 
 当所有成员进入 `waiting` / `stopped` 并收到系统待命通知后，**协调者必须亲自做最终合拢验收**，不能直接转述“成员说完成了”：
 
-1. 检查各分身改动之间的接口、导出、类型与边界是否一致；
+1. 统一 review 各成员改动，检查接口、导出、类型与边界是否一致；若此前自备了独立目录或分支，由协调者负责合并并清理临时目录/分支；
 2. 跑通必要的静态检查与集成/专项测试（如 `npm run typecheck` / `npm run check:fast` / 相关单测）；
 3. 更新最终 `overview`，调用 `swarm({ action: "close", outcome: "completed", summary: "..." })` 收口；若中途放弃则用 `outcome: "cancelled"`；
 4. 向用户简洁汇总交付内容、改动文件与实际跑过的验证结果。

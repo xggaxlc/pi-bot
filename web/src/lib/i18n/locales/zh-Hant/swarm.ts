@@ -71,7 +71,6 @@ export const zhHantSwarm = {
   'swarm.members.loadingTranscript': '正在載入對話紀錄…',
   'swarm.members.emptyTranscript': '暫無訊息。',
   'swarm.members.transcriptLoadError': '載入對話紀錄失敗：{error}',
-  'swarm.members.forceKill': '強制終止並移除 worktree',
   'swarm.members.acpAgent': 'ACP · {agent}',
   'swarm.members.acpAgentTitle': 'ACP 智能體：{name}',
 } as const;

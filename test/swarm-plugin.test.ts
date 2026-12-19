@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import test, { after } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import './helpers/hermetic-models.js';
@@ -120,36 +119,57 @@ test('create 在 DM 下按默认预算创建 Swarm，并让 active 生效', asyn
   );
 });
 
-test('create 支持 title / repoPath，工具 schema 不再暴露 envId，且冲突时返回服务端 message', async () => {
+test('工具 schema 不暴露 envId/repoPath/workspace/force，遗留参数忽略且所有成员统一 inherit', async () => {
   const { buildSwarmToolDefinitions } = await import('../src/runtime/acp-platform-bridge/tool-definitions/swarm.js');
-  assert.equal(Object.hasOwn(swarmTool.parameters?.properties ?? {}, 'envId'), false, '原生 swarm 工具不应暴露 envId');
+  const nativeProps = swarmTool.parameters?.properties ?? {};
   const bridgeSwarm = buildSwarmToolDefinitions().find((def) => def.name === 'swarm')!;
-  assert.equal(Object.hasOwn((bridgeSwarm.inputSchema as { properties?: Record<string, unknown> }).properties ?? {}, 'envId'), false, 'ACP bridge swarm 工具不应暴露 envId');
+  const bridgeProps = (bridgeSwarm.inputSchema as { properties?: Record<string, unknown> }).properties ?? {};
+  for (const key of ['envId', 'repoPath', 'workspace', 'force']) {
+    assert.equal(Object.hasOwn(nativeProps, key), false, `原生 swarm 工具不应暴露 ${key}`);
+    assert.equal(Object.hasOwn(bridgeProps, key), false, `ACP bridge swarm 工具不应暴露 ${key}`);
+  }
 
   const { dm } = await createBotDm('SwarmToolRepo');
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-swarm-plugin-repo-'));
-  try {
-    execFileSync('git', ['init', '-b', 'main'], { cwd: repo });
-    const res = await callSwarm(dm, {
-      action: 'create',
-      goal: 'Work inside repo',
-      title: 'Repo Room',
-      repoPath: repo,
-    });
-    assert.equal(Boolean(res.isError), false, textOf(res));
-    const active = platform.swarms.getActiveSwarm(dm);
-    assert.ok(active);
-    assert.equal(active.title, 'Repo Room');
-    assert.equal(active.envId, 'local');
-    assert.equal(active.repoPath, fs.realpathSync(repo));
-    assert.match(textOf(res), /仓库：/);
+  const res = await callSwarm(dm, {
+    action: 'create',
+    goal: 'Work without managed worktree',
+    title: 'Shared Room',
+    repoPath: '/tmp/legacy-ignored-repo',
+  });
+  assert.equal(Boolean(res.isError), false, textOf(res));
+  const active = platform.swarms.getActiveSwarm(dm);
+  assert.ok(active);
+  assert.equal(active.title, 'Shared Room');
+  assert.equal(active.envId, 'local');
+  assert.equal(active.repoPath, '');
+  assert.doesNotMatch(textOf(res), /仓库：/);
 
-    const conflict = await callSwarm(dm, { action: 'create', goal: 'duplicate' });
-    assert.equal(conflict.isError, true);
-    assert.match(textOf(conflict), /已有一个未结束的Swarm/);
-  } finally {
-    fs.rmSync(repo, { recursive: true, force: true });
-  }
+  const addRes = await callSwarm(dm, {
+    action: 'add',
+    name: 'worker-a',
+    brief: 'shared workspace',
+    workspace: 'worktree',
+  });
+  assert.equal(Boolean(addRes.isError), false, textOf(addRes));
+  const detail = platform.swarms.getActiveSwarm(dm)!;
+  const member = detail.members.find((m) => m.name === 'worker-a')!;
+  assert.equal(member.workspaceMode, 'inherit');
+  assert.equal(member.workspacePath, '');
+  assert.equal(member.workspaceBranch, '');
+
+  const statusRes = await callSwarm(dm, { action: 'status' });
+  assert.equal(Boolean(statusRes.isError), false, textOf(statusRes));
+  assert.match(textOf(statusRes), /环境：local/);
+  assert.doesNotMatch(textOf(statusRes), /worktree:/);
+  assert.doesNotMatch(textOf(statusRes), /repo=/);
+
+  const killRes = await callSwarm(dm, { action: 'kill', name: 'worker-a', force: true });
+  assert.equal(Boolean(killRes.isError), false, textOf(killRes));
+  assert.equal(platform.swarms.getActiveSwarm(dm)!.members.find((m) => m.name === 'worker-a')?.state, 'killed');
+
+  const conflict = await callSwarm(dm, { action: 'create', goal: 'duplicate' });
+  assert.equal(conflict.isError, true);
+  assert.match(textOf(conflict), /已有一个未结束的Swarm/);
 });
 
 test('任务 / 分身 / sw: 成员 / 定时会话拿不到 swarm 管理工具且 create 被拒', async () => {
@@ -294,22 +314,16 @@ test('create 在 ACP Bot 成功，在未知环境和空 goal 时拒绝，且忽�
   if (svcRes.ok) assert.equal(svcRes.swarm.envId, 'local');
 });
 
-test('A4: swarm write actions require platform.write approval while plain create/read/control pass', () => {
+test('A4: swarm tool actions no longer classify removed repoPath/worktree/force branches as platform.write', () => {
   const { approvals: createApprovals } = (platform as unknown as { approvals: { capabilityOf: (...args: unknown[]) => { capability?: string; reason: string } } });
   const capOf = (tool: string, args: Record<string, unknown>, remote?: unknown, cid?: string) =>
     createApprovals.capabilityOf(tool, args, '/tmp/ws', '/tmp/uploads', [], remote, cid);
 
-  const createRepo = capOf('swarm', { action: 'create', goal: 'g', repoPath: '/opt/repo' }, { id: 'dev-box' });
-  assert.equal(createRepo.capability, 'platform.write');
-  assert.match(createRepo.reason, /dev-box/);
-  assert.match(createRepo.reason, /\/opt\/repo/);
-
+  assert.equal(capOf('swarm', { action: 'create', goal: 'g', repoPath: '/opt/repo' }, { id: 'dev-box' }).capability, undefined);
   assert.equal(capOf('swarm', { action: 'create', goal: 'plain' }).capability, undefined);
-  const addWorktree = capOf('swarm', { action: 'add', name: 'w', brief: 'b', workspace: 'worktree', repoPath: '/opt/repo' }, { id: 'dev-box' });
-  assert.equal(addWorktree.capability, 'platform.write');
-  assert.match(addWorktree.reason, /dev-box/);
-  assert.equal(capOf('swarm', { action: 'add', name: 'w', brief: 'b', workspace: 'inherit' }).capability, undefined);
-  assert.equal(capOf('swarm', { action: 'kill', name: 'w', force: true }).capability, 'platform.write');
+  assert.equal(capOf('swarm', { action: 'add', name: 'w', brief: 'b', workspace: 'worktree', repoPath: '/opt/repo' }, { id: 'dev-box' }).capability, undefined);
+  assert.equal(capOf('swarm', { action: 'add', name: 'w', brief: 'b' }).capability, undefined);
+  assert.equal(capOf('swarm', { action: 'kill', name: 'w', force: true }).capability, undefined);
   assert.equal(capOf('swarm', { action: 'kill', name: 'w' }).capability, undefined);
   assert.equal(capOf('swarm', { action: 'status' }).capability, undefined);
   assert.equal(capOf('swarm', { action: 'close' }).capability, undefined);

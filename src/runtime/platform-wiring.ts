@@ -158,10 +158,6 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     harness: host.harness,
     whoIs: host.whoIs,
     extensionToolRisk: host.extensionToolRisk,
-    swarmInfo: (conversationId) => {
-      const s = swarms.getActiveSwarm(conversationId);
-      return s ? { envId: s.envId || 'local', repoPath: s.repoPath || '' } : undefined;
-    },
     withCardHoldDelivery: host.withCardHoldDelivery,
     submitPriorityInput: host.submitPriorityInput,
   });

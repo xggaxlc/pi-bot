@@ -350,7 +350,6 @@ test('swarm defaults follow global/bot settings and support large n > 16 batches
 });
 
 test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () => {
-  const { execFileSync } = await import('node:child_process');
   const { SWARM_MEMBER_CAPABILITY_VIEW } = await import('../src/runtime/capabilities.js');
   const { isHiddenInternalEntry } = await import('../src/runtime/live-view-entries.js');
   const { upsertEnvironment } = await import('../src/domain/environments.js');
@@ -383,26 +382,19 @@ test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () =
   const badRo = await platform.swarms.createSwarm({ botId: botRoEnv.id, conversationId: dmRoEnv, goal: 'ro env' });
   assert.equal(badRo.ok, false);
 
-  // F5: createSwarm with local git repo, add worktree worker, verify AgentDoc.cwd & refreshMemory, fork to inherit clears cwd.
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-sw-fix-repo-'));
-  try {
-    execFileSync('git', ['init'], { cwd: repo });
-    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
-    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo });
-    fs.writeFileSync(path.join(repo, 'README.md'), 'hi\n', 'utf8');
-    execFileSync('git', ['add', '.'], { cwd: repo });
-    execFileSync('git', ['commit', '-m', 'init'], { cwd: repo });
-
+  // F5: createSwarm ignores legacy repoPath, all members stay inherit without thread cwd.
+  {
     const created = await platform.swarms.createSwarm({
       botId: botFix.id,
       conversationId: dmFix,
       goal: 'verify fixes',
-      repoPath: repo,
+      ...({ repoPath: '/tmp/legacy-ignored-repo' } as Record<string, unknown>),
       maxBoardMessages: 10,
       maxAutoWakes: 4,
     });
     assert.equal(created.ok, true);
     if (!created.ok) return;
+    assert.equal(created.swarm.repoPath, '');
     const swarmId = created.swarm.id;
 
     // F13: direct UNIQUE collision handled cleanly if insertSwarm hits idx_swarms_active_dm.
@@ -420,17 +412,20 @@ test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () =
     const addedWt = await platform.swarms.addMembers({
       swarmId,
       name: 'wt',
-      brief: 'work in worktree',
-      workspace: 'worktree',
+      brief: 'work in shared dir',
+      ...({ workspace: 'worktree' } as Record<string, unknown>),
     });
     assert.equal(addedWt.ok, true, addedWt.message);
     const wtMember = addedWt.members![0]!;
-    const wtAgent = await platform.harnessInstance.snapshot(AgentDoc, conversationIdOf(wtMember.conversationId), ctx);
-    assert.equal(wtAgent?.cwd, wtMember.workspacePath);
+    assert.equal(wtMember.workspaceMode, 'inherit');
+    assert.equal(wtMember.workspacePath, '');
+    assert.equal(wtMember.workspaceBranch, '');
+    const wtThread = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(wtMember.conversationId), ctx);
+    assert.equal(wtThread?.cwd ?? '', '');
 
     await platform.threadService.refreshMemory(wtMember.conversationId);
     const wtAgentAfterRefresh = await platform.harnessInstance.snapshot(AgentDoc, conversationIdOf(wtMember.conversationId), ctx);
-    assert.equal(wtAgentAfterRefresh?.cwd, wtMember.workspacePath);
+    assert.ok(wtAgentAfterRefresh);
 
     // Seed an entry on wt member so fork works.
     const wtConv = await platform.harnessInstance.conversation(conversationIdOf(wtMember.conversationId), ctx);
@@ -440,15 +435,13 @@ test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () =
       swarmId,
       name: 'inh',
       brief: 'inherit mode',
-      workspace: 'inherit',
       fork: 'wt',
     });
     assert.equal(forkedInherit.ok, true, forkedInherit.message);
     const inhMember = forkedInherit.members![0]!;
+    assert.equal(inhMember.workspaceMode, 'inherit');
     const inhThread = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(inhMember.conversationId), ctx);
     assert.equal(inhThread?.cwd ?? '', '');
-    const inhAgent = await platform.harnessInstance.snapshot(AgentDoc, conversationIdOf(inhMember.conversationId), ctx);
-    assert.notEqual(inhAgent?.cwd, wtMember.workspacePath);
 
     // F2 + F18: tool guards refuse followup_*, cancel_task, cancel_subagent, platform, ext_inspect in sw: session.
     const fakeApi = {
@@ -531,17 +524,16 @@ test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () =
     });
     const changesRes = await platform.swarms.getChanges(swarmId);
     assert.ok(changesRes);
+    assert.deepEqual(changesRes!.changes, []);
     const enrichedAp = changesRes!.approvals.find((a) => a.conversationId === wtMember.conversationId);
     assert.equal(enrichedAp?.source?.kind, 'swarm');
     assert.equal(enrichedAp?.source?.id, `${swarmId}:wt`);
 
-    // F11: killMember on a working member with dirty worktree aborts it to 'stopped' before returning blockedByChanges.
-    fs.writeFileSync(path.join(wtMember.workspacePath, 'dirty.txt'), 'wip\n', 'utf8');
+    // F11: killMember on a working member aborts and marks it killed directly without force.
     platform.db.db.prepare("UPDATE swarm_members SET state = 'working' WHERE swarm_id = ? AND name = 'wt'").run(swarmId);
-    const killBlocked = await platform.swarms.killMember({ swarmId, name: 'wt' });
-    assert.equal(killBlocked.ok, false);
-    assert.equal(killBlocked.blockedByChanges, true);
-    assert.equal(platform.swarms.getSwarm(swarmId)!.members.find((m) => m.name === 'wt')?.state, 'stopped');
+    const killRes = await platform.swarms.killMember({ swarmId, name: 'wt' });
+    assert.equal(killRes.ok, true);
+    assert.equal(platform.swarms.getSwarm(swarmId)!.members.find((m) => m.name === 'wt')?.state, 'killed');
 
     // F9: decision card returns 409 on terminal swarm.
     const dmConv = await platform.harnessInstance.conversation(conversationIdOf(dmFix), ctx);
@@ -584,8 +576,6 @@ test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () =
     assert.equal(rbRes.status, 409);
     assert.equal(rbRes.body.error, 'budget exhausted');
     assert.equal(platform.db.getWorkDecision(rbId)?.answer, undefined);
-  } finally {
-    fs.rmSync(repo, { recursive: true, force: true });
   }
 });
 

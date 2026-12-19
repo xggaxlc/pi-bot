@@ -117,7 +117,6 @@ export interface CreateSwarmInput {
   conversationId: string;
   goal: string;
   title?: string;
-  repoPath?: string;
   maxMembers?: number;
   maxConcurrent?: number;
   maxBoardMessages?: number;
@@ -139,7 +138,6 @@ export interface AddSwarmMembersInput {
   fork?: string;
   n?: number;
   tasks?: string[];
-  workspace?: 'inherit' | 'worktree';
 }
 
 export interface SwarmPostInput {

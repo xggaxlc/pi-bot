@@ -13,7 +13,6 @@ export function registerSwarms(app: Hono, platform: Platform): void {
       conversationId?: string;
       title?: string;
       goal?: string;
-      repoPath?: string;
       maxMembers?: number;
       maxConcurrent?: number;
       maxBoardMessages?: number;
@@ -28,7 +27,6 @@ export function registerSwarms(app: Hono, platform: Platform): void {
       conversationId,
       title: typeof body.title === 'string' ? body.title : undefined,
       goal,
-      repoPath: typeof body.repoPath === 'string' ? body.repoPath : undefined,
       maxMembers: typeof body.maxMembers === 'number' ? body.maxMembers : undefined,
       maxConcurrent: typeof body.maxConcurrent === 'number' ? body.maxConcurrent : undefined,
       maxBoardMessages: typeof body.maxBoardMessages === 'number' ? body.maxBoardMessages : undefined,
@@ -162,19 +160,10 @@ export function registerSwarms(app: Hono, platform: Platform): void {
   app.post('/api/swarms/:id/members/:name/kill', async (c) => {
     const id = c.req.param('id');
     const name = c.req.param('name').trim().toLowerCase();
-    const body = await parseJsonBody<{ reason?: string; force?: boolean }>(c).catch(() => ({}));
+    const body = await parseJsonBody<{ reason?: string }>(c).catch(() => ({}));
     const reason = typeof (body as { reason?: unknown }).reason === 'string' ? (body as { reason: string }).reason : undefined;
-    const force = (body as { force?: unknown }).force === true;
-    const res = await platform.swarms.killMember({ swarmId: id, name, reason, force });
-    if (!res.ok) {
-      return c.json(
-        {
-          error: res.message,
-          ...(res.blockedByChanges ? { blockedByChanges: true, worktreeStatus: res.worktreeStatus } : {}),
-        },
-        res.blockedByChanges ? 409 : 400,
-      );
-    }
+    const res = await platform.swarms.killMember({ swarmId: id, name, reason });
+    if (!res.ok) return c.json({ error: res.message }, 400);
     return c.json(res);
   });
 
