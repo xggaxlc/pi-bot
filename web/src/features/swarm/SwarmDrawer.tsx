@@ -8,6 +8,7 @@ import {
   countPendingApprovalsForSwarm,
   fetchSwarmDetail,
   fetchSwarmMessages,
+  refreshActiveSwarmDrawer,
   setSwarmDrawerTab,
   useSwarmSelector,
 } from '../../store/swarmStore';
@@ -27,24 +28,54 @@ export const SwarmDrawer: React.FC<{
   const swarmId = useSwarmSelector((s) => s.activeDrawerSwarmId);
   const tab = useSwarmSelector((s) => s.activeDrawerTab);
   const swarm = useSwarmSelector((s) => (swarmId ? s.details[swarmId] : undefined));
+  const detailError = useSwarmSelector((s) => (swarmId ? s.detailErrors[swarmId] : undefined));
   const messages = useSwarmSelector((s) => (swarmId ? (s.messagesBySwarm[swarmId] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES));
   const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState('');
   const pendingCount = countPendingApprovalsForSwarm(swarm, approvals);
 
   useEffect(() => {
+    setActionError('');
     if (!swarmId) return;
     void fetchSwarmDetail(swarmId);
     void fetchSwarmMessages(swarmId);
   }, [swarmId]);
 
+  useEffect(() => {
+    if (!swarmId || typeof document === 'undefined') return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refreshActiveSwarmDrawer();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [swarmId]);
+
   if (!swarmId) return null;
 
-  const runAction = async (fn: () => Promise<unknown>) => {
+  const groupStatusLabel = (status: string): string => {
+    switch (status) {
+      case 'pending':
+      case 'in_progress':
+      case 'done':
+      case 'blocked':
+        return t(`swarm.groupStatus.${status}`);
+      default:
+        return status;
+    }
+  };
+
+  const runAction = async (fn: () => Promise<unknown>, confirmText?: string) => {
     if (busy) return;
+    if (confirmText && typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(confirmText)) {
+      return;
+    }
     setBusy(true);
+    setActionError('');
     try {
       await fn();
       await Promise.all([fetchSwarmDetail(swarmId), fetchSwarmMessages(swarmId)]);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -111,7 +142,7 @@ export const SwarmDrawer: React.FC<{
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => void runAction(() => closeSwarm(swarm.id, { outcome: 'completed' }))}
+                    onClick={() => void runAction(() => closeSwarm(swarm.id, { outcome: 'completed' }), t('swarm.confirm.complete'))}
                     className="inline-flex items-center gap-1 min-h-7 px-2.5 sm:px-2 py-1 rounded-[var(--radius-sm)] border border-emerald-500/30 text-[11.5px] text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
@@ -120,7 +151,7 @@ export const SwarmDrawer: React.FC<{
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => void runAction(() => closeSwarm(swarm.id, { outcome: 'cancelled' }))}
+                    onClick={() => void runAction(() => closeSwarm(swarm.id, { outcome: 'cancelled' }), t('swarm.confirm.cancel'))}
                     className="inline-flex items-center gap-1 min-h-7 px-2.5 sm:px-2 py-1 rounded-[var(--radius-sm)] border border-rose-500/25 text-[11.5px] text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <XCircle className="w-3.5 h-3.5 shrink-0" />
@@ -147,7 +178,7 @@ export const SwarmDrawer: React.FC<{
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] whitespace-nowrap shrink-0"
                 >
                   <span className="font-medium text-[var(--text-primary)]">{g.title}</span>
-                  <span className="text-[var(--text-muted)]">· {g.status}</span>
+                  <span className="text-[var(--text-muted)]">· {groupStatusLabel(g.status)}</span>
                 </span>
               ))}
             </div>
@@ -159,7 +190,7 @@ export const SwarmDrawer: React.FC<{
               onChange={setSwarmDrawerTab}
               className="w-full max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:w-auto sm:overflow-visible max-sm:[&>button]:flex-1 max-sm:[&>button]:px-1.5 max-sm:[&>button]:text-[11.5px] max-sm:[&>button]:focus-visible:outline-offset-[-2px]"
               options={[
-                { value: 'board', label: `${t('swarm.tabs.board')} (${messages.length})` },
+                { value: 'board', label: `${t('swarm.tabs.board')} (${swarm?.boardSeq ?? messages.length})` },
                 { value: 'members', label: `${t('swarm.tabs.members')} (${swarm?.members.length ?? 0})` },
                 { value: 'changes', label: pendingCount > 0 ? `${t('swarm.tabs.changes')} (${pendingCount})` : t('swarm.tabs.changes') },
               ]}
@@ -177,9 +208,34 @@ export const SwarmDrawer: React.FC<{
           </div>
         </div>
 
+        {actionError && (
+          <div className="mx-3.5 sm:mx-4 mt-2 rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-3 py-1.5 text-[11.5px] text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
+            <span className="break-words">{actionError}</span>
+            <button type="button" onClick={() => setActionError('')} className="shrink-0 cursor-pointer" aria-label={t('chat.preview.close')}>
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         <div className="flex-1 min-h-0">
           {!swarm ? (
-            <div className="p-6 text-[12px] text-[var(--text-muted)]">{t('swarm.drawer.loading')}</div>
+            detailError ? (
+              <div className="p-6 space-y-2 text-[12px] text-rose-600 dark:text-rose-400">
+                <p className="break-words">{t('swarm.drawer.loadError', { error: detailError })}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void fetchSwarmDetail(swarmId);
+                    void fetchSwarmMessages(swarmId);
+                  }}
+                  className="px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  {t('swarm.action.retry')}
+                </button>
+              </div>
+            ) : (
+              <div className="p-6 text-[12px] text-[var(--text-muted)]">{t('swarm.drawer.loading')}</div>
+            )
           ) : tab === 'board' ? (
             <SwarmBoardTab swarm={swarm} messages={messages} />
           ) : tab === 'members' ? (

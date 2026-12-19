@@ -60,7 +60,8 @@ export function registerSwarms(app: Hono, platform: Platform): void {
           .filter((s) => VALID_SWARM_STATUSES.has(s))
       : undefined;
     const rawLimit = Number(c.req.query('limit'));
-    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50;
+    const flooredLimit = Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 0;
+    const limit = flooredLimit >= 1 ? Math.min(200, flooredLimit) : 50;
     return c.json({
       swarms: platform.swarms.listSwarms({
         ...(conversationId ? { conversationId } : {}),
@@ -90,12 +91,19 @@ export function registerSwarms(app: Hono, platform: Platform): void {
     if (!swarm) return c.json({ error: 'Swarm不存在' }, 404);
     const rawAfter = Number(c.req.query('afterSeq'));
     const afterSeq = Number.isFinite(rawAfter) && rawAfter >= 0 ? Math.floor(rawAfter) : 0;
+    const rawBefore = c.req.query('beforeSeq');
+    const parsedBefore = rawBefore !== undefined && rawBefore !== '' ? Number(rawBefore) : Number.NaN;
+    const flooredBefore = Number.isFinite(parsedBefore) ? Math.floor(parsedBefore) : 0;
+    const beforeSeq = flooredBefore >= 1 ? flooredBefore : undefined;
+    const tailParam = c.req.query('tail');
+    const tail = tailParam === '1' || tailParam === 'true';
     const rawLimit = Number(c.req.query('limit'));
-    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 100;
+    const flooredLimit = Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 0;
+    const limit = flooredLimit >= 1 ? Math.min(200, flooredLimit) : 100;
     const author = c.req.query('author')?.trim().toLowerCase() || undefined;
     const mentionsMember = c.req.query('mentions')?.trim().toLowerCase() || undefined;
     return c.json({
-      messages: platform.swarms.listMessages(id, { afterSeq, limit, author, mentionsMember }),
+      messages: platform.swarms.listMessages(id, { afterSeq, beforeSeq, tail, limit, author, mentionsMember }),
     });
   });
 

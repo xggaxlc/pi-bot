@@ -257,3 +257,75 @@ test('F19: POST /api/swarms/:id/resume clamps extreme extendDeadlineMin instead 
   assert.ok((body.swarm?.deadlineAt ?? 0) <= Date.now() + (SWARM_MAX_DEADLINE_MIN + 1) * 60_000);
   await platform.swarms.closeSwarm({ swarmId: created.id, outcome: 'completed' });
 });
+
+test('B1: GET /api/swarms/:id/messages supports tail=1 and beforeSeq for >200 message boards', async () => {
+  const { appendSwarmMessageTx } = await import('../src/db/swarms.js');
+  const bot = platform.store.createBot({ name: 'SwarmRouteTail', model: { provider: 'pi-test', modelId: 'test-catalog-levels' } });
+  const dm = String((await platform.ensureDmThread(bot.id)).id);
+  const createdRes = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: bot.id, conversationId: dm, goal: 'tail paging test' }),
+  });
+  assert.equal(createdRes.status, 201);
+  const created = (await createdRes.json()) as { id: string };
+  const t0 = Date.now();
+  for (let i = 1; i <= 230; i += 1) {
+    appendSwarmMessageTx(platform.db.db, {
+      swarmId: created.id,
+      author: 'user',
+      kind: 'user_note',
+      mentions: [],
+      body: `msg-${i}`,
+      now: t0 + i,
+    });
+  }
+
+  const tailRes = await app.request(`/api/swarms/${created.id}/messages?tail=1&limit=200`);
+  assert.equal(tailRes.status, 200);
+  const tailBody = (await tailRes.json()) as { messages: Array<{ seq: number; body: string }> };
+  assert.equal(tailBody.messages.length, 200);
+  assert.equal(tailBody.messages[0]!.seq, 32);
+  assert.equal(tailBody.messages[199]!.seq, 231);
+
+  const olderRes = await app.request(`/api/swarms/${created.id}/messages?beforeSeq=32&limit=200`);
+  assert.equal(olderRes.status, 200);
+  const olderBody = (await olderRes.json()) as { messages: Array<{ seq: number; body: string }> };
+  assert.equal(olderBody.messages.length, 31);
+  assert.equal(olderBody.messages[0]!.seq, 1);
+  assert.equal(olderBody.messages[30]!.seq, 31);
+
+  const incRes = await app.request(`/api/swarms/${created.id}/messages?afterSeq=229&limit=200`);
+  assert.equal(incRes.status, 200);
+  const incBody = (await incRes.json()) as { messages: Array<{ seq: number; body: string }> };
+  assert.deepEqual(incBody.messages.map((m) => m.seq), [230, 231]);
+
+  await platform.swarms.closeSwarm({ swarmId: created.id, outcome: 'completed' });
+});
+
+test('P2: fractional beforeSeq and limit below 1 do not floor to 0', async () => {
+  const bot = platform.store.createBot({ name: 'SwarmFracRouteBot', model: { provider: 'pi-test', modelId: 'test-catalog-levels' } });
+  const convId = String((await platform.ensureDmThread(bot.id)).id);
+  const res = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: bot.id, conversationId: convId, title: 'Frac', goal: 'g' }),
+  });
+  assert.equal(res.status, 201);
+  const created = (await res.json()) as { id: string };
+  await platform.swarms.postHumanMessage({ swarmId: created.id, body: 'msg1' });
+  await platform.swarms.postHumanMessage({ swarmId: created.id, body: 'msg2' });
+
+  const listRes = await app.request(`/api/swarms?conversationId=${convId}&limit=0.5`);
+  assert.equal(listRes.status, 200);
+  const listBody = (await listRes.json()) as { swarms: Array<{ id: string }> };
+  assert.equal(listBody.swarms.some((s) => s.id === created.id), true);
+
+  const msgRes = await app.request(`/api/swarms/${created.id}/messages?beforeSeq=0.5&limit=0.5`);
+  assert.equal(msgRes.status, 200);
+  const msgBody = (await msgRes.json()) as { messages: Array<{ seq: number; body: string }> };
+  assert.equal(msgBody.messages.some((m) => m.body === 'msg1'), true);
+  assert.equal(msgBody.messages.some((m) => m.body === 'msg2'), true);
+
+  await platform.swarms.closeSwarm({ swarmId: created.id, outcome: 'completed' });
+});

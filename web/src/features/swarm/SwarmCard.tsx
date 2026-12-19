@@ -35,6 +35,12 @@ function statusStripeColor(status: SwarmStatus): string {
   }
 }
 
+function formatRepoLabel(envId: string | undefined, repoPath: string): string {
+  const parts = repoPath.replace(/[\\/]+$/, '').split(/[\\/]/);
+  const base = parts[parts.length - 1] || repoPath;
+  return envId && envId !== 'local' ? `${envId}:${base}` : base;
+}
+
 function lookupSwarm(swarmId: string, byConversation: Record<string, SwarmView[]>, details: Record<string, SwarmView>): SwarmView | undefined {
   if (details[swarmId]) return details[swarmId];
   for (const list of Object.values(byConversation)) {
@@ -52,6 +58,7 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
   const detail = useSwarmSelector((s) => (swarmId ? s.details[swarmId] : undefined));
   const approvals = useSwarmSelector((s) => s.approvals);
   const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState('');
   const botHasPending = Boolean(anchor && approvals.some((req) => req.status === 'pending' && req.botId === anchor.botId));
   const pendingCount = countPendingApprovalsForSwarm(detail, approvals);
 
@@ -63,20 +70,26 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
 
   if (!anchor) return null;
 
-  const status: SwarmStatus = live?.status ?? 'active';
+  const status: SwarmStatus | undefined = live?.status;
   const title = live?.title || anchor.title || t('swarm.title');
   const goal = live?.goal || anchor.goal;
   const counts = live?.memberCounts;
-  const wakeUsed = live?.autoWakeCount ?? 0;
-  const wakeCap = live?.maxAutoWakes ?? 80;
-  const wakePct = wakeCap > 0 ? Math.min(100, Math.round((wakeUsed / wakeCap) * 100)) : 0;
+  const wakeUsed = live?.autoWakeCount;
+  const wakeCap = live?.maxAutoWakes;
+  const wakePct = wakeUsed !== undefined && wakeCap !== undefined && wakeCap > 0
+    ? Math.min(100, Math.round((wakeUsed / wakeCap) * 100))
+    : 0;
 
   const togglePause = async () => {
-    if (busy || !swarmId) return;
+    if (busy || !swarmId || !status) return;
     setBusy(true);
+    setActionError('');
     try {
       if (status === 'active') await pauseSwarm(swarmId);
       else if (status === 'paused') await resumeSwarm(swarmId, { resetBudget: true });
+      await fetchSwarmDetail(swarmId);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -85,7 +98,7 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
   return (
     <div className="my-2 pl-11 flex justify-start max-w-full min-w-0" data-swarm-card={swarmId}>
       <div className="relative w-full max-w-xl overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-sm">
-        <div className={`absolute inset-y-0 left-0 w-1 ${statusStripeColor(status)}`} aria-hidden="true" />
+        <div className={`absolute inset-y-0 left-0 w-1 ${status ? statusStripeColor(status) : 'bg-[var(--border-subtle)]'}`} aria-hidden="true" />
         <div className="pl-4 pr-3.5 py-3">
           <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 sm:gap-3">
             <div className="flex items-start gap-2 min-w-0">
@@ -95,8 +108,8 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap sm:flex-nowrap min-w-0">
                   <span className="text-[13px] font-semibold text-[var(--text-primary)] break-words sm:truncate">{title}</span>
-                  <span className={`px-1.5 py-0.5 text-[10.5px] font-medium rounded-full border whitespace-nowrap shrink-0 ${statusBadgeClass(status)}`}>
-                    {t(`swarm.status.${status}`)}
+                  <span className={`px-1.5 py-0.5 text-[10.5px] font-medium rounded-full border whitespace-nowrap shrink-0 ${status ? statusBadgeClass(status) : 'bg-[var(--bg-hover)] text-[var(--text-muted)] border-[var(--border-subtle)]'}`}>
+                    {status ? t(`swarm.status.${status}`) : t('swarm.card.initializing')}
                   </span>
                   {pendingCount > 0 && (
                     <button
@@ -140,8 +153,8 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
                   {live?.repoPath && (
                     <>
                       <span>·</span>
-                      <span className="font-mono text-[10.5px] truncate max-w-[200px]" title={live.repoPath}>
-                        {live.envId || 'local'}
+                      <span className="font-mono text-[10.5px] truncate max-w-[200px]" title={`${live.envId || 'local'} · ${live.repoPath}`}>
+                        {formatRepoLabel(live.envId, live.repoPath)}
                       </span>
                     </>
                   )}
@@ -168,7 +181,7 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
           <div className="mt-2">
             <div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)] mb-1">
               <span>{t('swarm.card.wakeBudget')}</span>
-              <span className="tabular-nums">{wakeUsed}/{wakeCap}</span>
+              <span className="tabular-nums">{wakeUsed !== undefined && wakeCap !== undefined ? `${wakeUsed}/${wakeCap}` : '—'}</span>
             </div>
             <div className="h-1 w-full rounded-full bg-[var(--bg-hover)] overflow-hidden">
               <div
@@ -177,6 +190,7 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
               />
             </div>
           </div>
+          {actionError && <p className="mt-1.5 text-[11px] text-rose-600 dark:text-rose-400 break-words">{actionError}</p>}
         </div>
       </div>
     </div>

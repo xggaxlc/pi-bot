@@ -172,7 +172,7 @@ export class SwarmService {
 
   listMessages(
     swarmId: string,
-    options: { afterSeq?: number; limit?: number; author?: string; mentionsMember?: string } = {},
+    options: { afterSeq?: number; beforeSeq?: number; tail?: boolean; limit?: number; author?: string; mentionsMember?: string } = {},
   ): SwarmMessageView[] {
     return listSwarmMessageRows(this.deps.db.db, swarmId, options);
   }
