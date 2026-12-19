@@ -1318,4 +1318,33 @@ test('mapAcpToolKindToRegisteredName 与 AcpStreamProjector 解包 CodeBuddy Def
   });
   assert.equal(views.at(-1)?.tools?.[1]?.name, 'swarm_status');
   assert.equal(views.at(-1)?.tools?.[1]?.args, undefined);
+
+  // 多分片 params 嵌套合并：后片补字段时保留前片字段，且顶层 toolName 覆写行为不变
+  projector.applyUpdate('conv-cb-def', run, {
+    type: 'tool_call',
+    callId: 'c3',
+    name: 'DeferExecuteTool',
+    title: 'DeferExecuteTool',
+    kind: 'other',
+    status: 'in_progress',
+    rawInput: { toolName: 'mcp__pibot-platform__swarm_post', params: { kind: 'brief' } },
+  });
+  assert.equal(views.at(-1)?.tools?.[2]?.name, 'swarm_post');
+  assert.deepEqual(views.at(-1)?.tools?.[2]?.args, { kind: 'brief' });
+
+  projector.applyUpdate('conv-cb-def', run, {
+    type: 'tool_call_update',
+    callId: 'c3',
+    rawInput: { params: { body: 'hi' } },
+  });
+  assert.equal(views.at(-1)?.tools?.[2]?.name, 'swarm_post');
+  assert.deepEqual(views.at(-1)?.tools?.[2]?.args, { kind: 'brief', body: 'hi' });
+
+  projector.applyUpdate('conv-cb-def', run, {
+    type: 'tool_call_update',
+    callId: 'c3',
+    rawInput: { toolName: 'mcp__pibot-platform__swarm_status', params: { detail: 'full' } },
+  });
+  assert.equal(views.at(-1)?.tools?.[2]?.name, 'swarm_status');
+  assert.deepEqual(views.at(-1)?.tools?.[2]?.args, { kind: 'brief', body: 'hi', detail: 'full' });
 });

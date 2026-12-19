@@ -36,3 +36,31 @@ export function unwrapDeferExecuteToolInput(
   if (!isPlainObjectRecord(params)) return undefined;
   return { toolName, params };
 }
+
+export interface ShellFieldScan {
+  command: string;
+  commands: string[];
+  hasCommandKey: boolean;
+  hasCmdKey: boolean;
+  hasNestedShellKey: boolean;
+  hasNonStringShellValue: boolean;
+  suspicious: boolean;
+}
+
+/**
+ * 合并内层真实参数与外层包装层的 shell 字段扫描结果：
+ * 内层 `command` 优先成为评估与审批展示值，仅当内层无命令时才回退外层可疑命令；
+ * 异常标志与多命令冲突判定一律取并集，防止外层假命令遮蔽内层真命令或丢失 `forceAsk`。
+ */
+export function mergeShellFieldScans(inner: ShellFieldScan, wrapper: ShellFieldScan): ShellFieldScan {
+  const commands = [...inner.commands, ...wrapper.commands];
+  return {
+    command: inner.command || wrapper.command,
+    commands,
+    hasCommandKey: inner.hasCommandKey || wrapper.hasCommandKey,
+    hasCmdKey: inner.hasCmdKey || wrapper.hasCmdKey,
+    hasNestedShellKey: inner.hasNestedShellKey || wrapper.hasNestedShellKey,
+    hasNonStringShellValue: inner.hasNonStringShellValue || wrapper.hasNonStringShellValue,
+    suspicious: inner.suspicious || wrapper.suspicious || new Set(commands).size > 1,
+  };
+}

@@ -346,7 +346,7 @@ export function mergeTrackedToolInput(existing: PreviewableToolInput, rawInput: 
   const merged = serializePreviewArgs(rawInput, fallbackTitle);
   if (!merged.inputObj) return;
   const nextObj: Record<string, unknown> = { ...existing.inputObj, ...merged.inputObj };
-  for (const key of ['Arguments', 'arguments', 'args'] as const) {
+  for (const key of ['Arguments', 'arguments', 'args', 'params'] as const) {
     const prevNested = existing.inputObj?.[key];
     const nextNested = merged.inputObj[key];
     if (isPlainObject(prevNested) && isPlainObject(nextNested)) {

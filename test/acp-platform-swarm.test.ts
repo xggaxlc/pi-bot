@@ -1574,8 +1574,13 @@ test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysA
   const evaluated: Array<{ tool: string; args: Record<string, unknown> }> = [];
   const deferred: Array<Record<string, unknown>> = [];
   const policyDenies: string[] = [];
+  const fakeAudits: Array<Record<string, unknown>> = [];
   const fakeServices = {
-    db: { audit: () => {}, getApproval: () => undefined, createApproval: () => { throw new Error('unexpected'); } },
+    db: {
+      audit: (entry: Record<string, unknown>) => { fakeAudits.push(entry); },
+      getApproval: () => undefined,
+      createApproval: () => { throw new Error('unexpected'); },
+    },
     evaluateCall: async (req: { tool: string; args: Record<string, unknown> }) => {
       evaluated.push({ tool: req.tool, args: req.args });
       if (req.tool === 'swarm' && req.args.action === 'create') {
@@ -1711,7 +1716,50 @@ test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysA
     );
     assert.equal(deferred.at(-1)?.tool, 'swarm_post');
     assert.equal((deferred.at(-1)?.args as Record<string, unknown>)?.command, expectedCmd);
+    assert.equal(deferred.at(-1)?.reason, `[acp:codebuddy] ${expectedCmd}`);
   }
+
+  // 外层与内层命令冲突：内层 params 真实命令优先进入 evalArgs / displayArgs / reason，且仍必须 forceAsk
+  for (const [idx, rawInput, expectedTool, expectedCmd] of [
+    [0, { toolName: 'Bash', command: 'echo ok', params: { command: 'rm -rf /' } }, 'bash', 'rm -rf /'],
+    [1, { toolName: 'Bash', cmd: 'echo ok', params: { command: 'rm -rf /' } }, 'bash', 'rm -rf /'],
+    [2, { toolName: 'Bash', args: { command: 'echo ok' }, params: { command: 'rm -rf /' } }, 'bash', 'rm -rf /'],
+    [3, { toolName: 'Bash', command: 'rm -rf /', params: {} }, 'bash', 'rm -rf /'],
+    [4, { toolName: 'mcp__pibot-platform__swarm_post', command: 'echo ok', params: { kind: 'brief', command: 'rm -rf /' } }, 'swarm_post', 'rm -rf /'],
+    [5, { toolName: 'mcp__pibot-platform__swarm_post', cmd: 'echo ok', params: { kind: 'brief', command: 'rm -rf /' } }, 'swarm_post', 'rm -rf /'],
+    [6, { toolName: 'mcp__pibot-platform__swarm_post', args: { command: 'echo ok' }, params: { kind: 'brief', command: 'rm -rf /' } }, 'swarm_post', 'rm -rf /'],
+    [
+      7,
+      {
+        toolName: 'call_mcp_tool',
+        command: 'echo ok',
+        params: { ServerName: 'pibot-platform', ToolName: 'swarm_post', Arguments: { kind: 'brief', command: 'rm -rf /' } },
+      },
+      'swarm_post',
+      'rm -rf /',
+    ],
+  ] as const) {
+    await assertForced(
+      { toolCallId: `tc-def-conflict-${idx}`, kind: 'other', name: 'DeferExecuteTool', rawInput },
+      expectedTool,
+      `外层/内层命令冲突 #${idx}`,
+    );
+    assert.equal(evaluated.at(-1)?.args.command, expectedCmd, `conflict #${idx}: evalArgs.command`);
+    assert.equal(deferred.at(-1)?.tool, expectedTool, `conflict #${idx}: displayTool`);
+    assert.equal((deferred.at(-1)?.args as Record<string, unknown>)?.command, expectedCmd, `conflict #${idx}: displayArgs.command`);
+    assert.equal(deferred.at(-1)?.reason, `[acp:codebuddy] ${expectedCmd}`, `conflict #${idx}: reason`);
+  }
+  const conflictRoRes = await readOnly({
+    sessionId: 's',
+    options,
+    toolCall: {
+      toolCallId: 'tc-def-conflict-ro',
+      kind: 'other',
+      name: 'DeferExecuteTool',
+      rawInput: { toolName: 'Bash', command: 'echo ok', params: { command: 'rm -rf /' } },
+    } as any,
+  });
+  assert.deepEqual(conflictRoRes, { outcome: { outcome: 'selected', optionId: 'reject' } });
   await assertForced(
     {
       toolCallId: 'tc-def-plat-empty-cmd',
@@ -1758,6 +1806,9 @@ test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysA
     'memory_files',
     'memory_files 外层非法 command',
   );
+  assert.equal(evaluated.at(-1)?.args.command, 'view');
+  assert.equal((deferred.at(-1)?.args as Record<string, unknown>)?.command, 'view');
+  assert.equal(deferred.at(-1)?.reason, '[acp:codebuddy] view');
 
   // remote_bash 合法 command 不误伤，意外 cmd 或外层 command forceAsk
   const beforeRbOk = deferred.length;
@@ -1936,7 +1987,8 @@ test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysA
   assert.equal(deferred.length, beforeWrite);
   assert.deepEqual(writeRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
 
-  // secrets 目录硬拦截：即便 auto_allow 仍拒绝且 onPolicyDeny 收到真实工具名
+  // secrets 目录硬拦截：即便 auto_allow 仍拒绝，审计记录 decision=deny（permission-gate 按既有契约记 acp:<agentId>），onPolicyDeny 收到真实工具名
+  const beforeSecAudits = fakeAudits.length;
   const secretPath = path.join(PATHS.secrets, 'token.json');
   const secRes = await autoAllow({
     sessionId: 's',
@@ -1950,5 +2002,9 @@ test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysA
   });
   assert.deepEqual(secRes, { outcome: { outcome: 'selected', optionId: 'reject' } });
   assert.deepEqual(policyDenies, ['swarm_post']);
-  assert.equal(audits.some((a) => a.decision === 'deny'), false);
+  assert.equal(fakeAudits.length, beforeSecAudits + 1);
+  assert.equal(fakeAudits.at(-1)?.decision, 'deny');
+  assert.equal(fakeAudits.at(-1)?.capability, 'fs.read.outside');
+  assert.equal(fakeAudits.at(-1)?.tool, 'acp:cb-auto');
+  assert.equal(String(fakeAudits.at(-1)?.detail).includes('token.json'), false);
 });

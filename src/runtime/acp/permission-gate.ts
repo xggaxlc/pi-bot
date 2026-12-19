@@ -8,7 +8,9 @@ import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 import { isProtectedSecretsTarget } from '../approval-helpers.js';
 import type { PluginServices } from '../services.js';
 import {
+  mergeShellFieldScans,
   unwrapDeferExecuteToolInput,
+  type ShellFieldScan,
   type UnwrappedDeferExecuteToolCall,
 } from './deferred-tool.js';
 import {
@@ -183,16 +185,6 @@ const TOOL_KIND_SEVERITY: Readonly<Record<string, number>> = {
   switch_mode: 0,
 };
 
-interface ShellFieldScan {
-  command: string;
-  commands: string[];
-  hasCommandKey: boolean;
-  hasCmdKey: boolean;
-  hasNestedShellKey: boolean;
-  hasNonStringShellValue: boolean;
-  suspicious: boolean;
-}
-
 function scanShellFields(root: Record<string, unknown> | undefined): ShellFieldScan {
   const commands: string[] = [];
   const seen = new Set<object>();
@@ -270,19 +262,6 @@ function hasUnexpectedPlatformShellField(
     return false;
   }
   return outer.hasCommandKey || outer.hasCmdKey || outer.hasNonStringShellValue;
-}
-
-function mergeShellFieldScans(primary: ShellFieldScan, extra: ShellFieldScan): ShellFieldScan {
-  const commands = [...primary.commands, ...extra.commands];
-  return {
-    command: commands.length > 0 ? commands[commands.length - 1]! : '',
-    commands,
-    hasCommandKey: primary.hasCommandKey || extra.hasCommandKey,
-    hasCmdKey: primary.hasCmdKey || extra.hasCmdKey,
-    hasNestedShellKey: primary.hasNestedShellKey || extra.hasNestedShellKey,
-    hasNonStringShellValue: primary.hasNonStringShellValue || extra.hasNonStringShellValue,
-    suspicious: primary.suspicious || extra.suspicious || new Set(commands).size > 1,
-  };
 }
 
 function isSpoofableNonBuiltinName(rawName: string): boolean {
