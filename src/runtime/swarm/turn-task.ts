@@ -28,6 +28,9 @@ import {
   MAX_DELIVERY_MESSAGES,
   SWARM_TURN_TASK_NAME,
   SWARM_TURN_TIMEOUT_MS,
+  type SwarmAcpTurnHook,
+  type SwarmAcpTurnHookInput,
+  type SwarmAcpTurnHookOutcome,
   type SwarmRouterCallbacks,
   type SwarmTurnTaskCheckpoint,
   type SwarmTurnTaskInput,
@@ -38,34 +41,10 @@ const bgCtx: Context = BACKGROUND_CONTEXT;
 
 export type SwarmTurnTask = Task<SwarmTurnTaskInput, SwarmTurnTaskCheckpoint, { status: string }, object>;
 
-/** ACP 回合钩子：由 platform-wiring 注入，内部调 conversation-service 的 `runAcpWorkerTurn`。 */
-export interface SwarmAcpTurnInput {
-  conversationId: string;
-  botId: string;
-  acpAgentId: string;
-  modelPrompt: string;
-  displayText: string;
-  sessionKind: 'dm' | 'swarm';
-  taskId?: string;
-  timeoutMs: number;
-  signal?: AbortSignal;
-  cancelOnTimeout?: boolean;
-  fromBotId?: string;
-}
-
-export interface SwarmAcpTurnOutcome {
-  status: 'completed' | 'failed' | 'timeout' | 'cancelled';
-  text: string;
-  error?: string;
-}
-
-export type SwarmRunAcpTurn = (input: SwarmAcpTurnInput) => Promise<SwarmAcpTurnOutcome>;
-
-/** Swarm 的可选运行时钩子（由 platform-wiring 注入）：ACP 回合与 ACP 中止。 */
-export interface SwarmServiceHooks {
-  runAcpTurn?: SwarmRunAcpTurn;
-  abortAcpConversation?: (conversationId: string) => Promise<void>;
-}
+/** ACP 回合钩子契约（定义在 types.ts，由 platform-wiring 注入）。 */
+export type SwarmAcpTurnInput = SwarmAcpTurnHookInput;
+export type SwarmAcpTurnOutcome = SwarmAcpTurnHookOutcome;
+export type SwarmRunAcpTurn = SwarmAcpTurnHook;
 
 export interface SwarmTurnTaskDeps {
   readonly db: BotDb;
@@ -79,9 +58,8 @@ export interface SwarmTurnTaskDeps {
 }
 
 /** Swarm 成员行上的 `acpAgentId`（空串/缺省 = 原生成员）。字段由 schema v18 引入，旧库/旧类型下安全读空。 */
-export function acpAgentIdOfMember(member: unknown): string {
-  const raw = member && typeof member === 'object' ? (member as { acpAgentId?: unknown }).acpAgentId : undefined;
-  return typeof raw === 'string' ? raw.trim() : '';
+export function acpAgentIdOfMember(member: { acpAgentId?: string } | null | undefined): string {
+  return typeof member?.acpAgentId === 'string' ? member.acpAgentId.trim() : '';
 }
 
 /**

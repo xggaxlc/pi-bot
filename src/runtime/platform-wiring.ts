@@ -389,36 +389,32 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
       ...(input.cancelOnTimeout !== undefined ? { cancelOnTimeout: input.cancelOnTimeout } : {}),
     });
   };
-  const swarms = new SwarmService(
-    {
-      db: host.db,
-      store: host.store,
-      events: host.events,
-      models: host.models,
-      harness: host.harness,
-      threads: host.threads,
-      subscribe: host.subscribe,
-      releaseApprovals: host.releaseApprovals,
-      cancelFollowUpsForConversation: (conversationId) => followUps.cancelForConversation(conversationId),
-      stopBackgroundJobsForConversation: (conversationId, reason) =>
-        backgroundJobs.stopForConversation(conversationId, reason),
-      environmentsPool: host.environmentsPool,
-      listPendingApprovals: (conversationIds) => {
-        if (conversationIds.length === 0) return [];
-        const idSet = new Set(conversationIds);
-        return host.db
-          .listApprovals('pending')
-          .filter((req) => idSet.has(req.conversationId))
-          .map((req) => enrichApproval(host.db, req));
-      },
-      isBotDm: (botId, conversationId) => conversations.isBotDm(botId, conversationId),
-      now: host.workClock,
+  const swarms = new SwarmService({
+    db: host.db,
+    store: host.store,
+    events: host.events,
+    models: host.models,
+    harness: host.harness,
+    threads: host.threads,
+    runAcpTurn: runSwarmAcpTurn,
+    abortAcpConversation: (conversationId) => conversations.abortAcpIfActive(conversationId),
+    subscribe: host.subscribe,
+    releaseApprovals: host.releaseApprovals,
+    cancelFollowUpsForConversation: (conversationId) => followUps.cancelForConversation(conversationId),
+    stopBackgroundJobsForConversation: (conversationId, reason) =>
+      backgroundJobs.stopForConversation(conversationId, reason),
+    environmentsPool: host.environmentsPool,
+    listPendingApprovals: (conversationIds) => {
+      if (conversationIds.length === 0) return [];
+      const idSet = new Set(conversationIds);
+      return host.db
+        .listApprovals('pending')
+        .filter((req) => idSet.has(req.conversationId))
+        .map((req) => enrichApproval(host.db, req));
     },
-    {
-      runAcpTurn: runSwarmAcpTurn,
-      abortAcpConversation: (conversationId) => conversations.abortAcpIfActive(conversationId),
-    },
-  );
+    isBotDm: (botId, conversationId) => conversations.isBotDm(botId, conversationId),
+    now: host.workClock,
+  });
   backgroundJobs = new BackgroundJobService({
     db: host.db,
     store: host.store,

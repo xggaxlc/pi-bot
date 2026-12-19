@@ -82,12 +82,8 @@ export class SwarmRouter {
   constructor(
     private readonly deps: Pick<
       SwarmServiceDeps,
-      'db' | 'events' | 'harness' | 'now' | 'releaseApprovals' | 'cancelFollowUpsForConversation'
-    > & {
-      hasBot?: (botId: string) => boolean;
-      /** 中断会话上正在跑的 ACP 回合（原生会话无操作）；由 platform-wiring 注入。 */
-      abortAcpConversation?: (conversationId: string) => Promise<void>;
-    },
+      'db' | 'events' | 'harness' | 'now' | 'releaseApprovals' | 'cancelFollowUpsForConversation' | 'abortAcpConversation'
+    > & { hasBot?: (botId: string) => boolean },
     private readonly createTurnTask: (ownerConversationId: string, input: { swarmId: string; wakeId: string; memberName: string }) => Promise<string>,
   ) {
     this.callbacks = {

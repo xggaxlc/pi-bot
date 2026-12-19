@@ -61,7 +61,7 @@ import {
   resolveEffectiveSwarmEnvId,
 } from './workspace-ops.js';
 import { assertWritableWorkspaceTarget } from './worktree.js';
-import { createSwarmTurnTask, type SwarmServiceHooks, type SwarmTurnTask } from './turn-task.js';
+import { createSwarmTurnTask, type SwarmTurnTask } from './turn-task.js';
 import {
   MAX_BOARD_BODY_CHARS,
   MEMBER_NAME_RE,
@@ -84,7 +84,7 @@ export class SwarmService {
   readonly turnTask: SwarmTurnTask;
   readonly monitor: SwarmStallMonitor;
 
-  constructor(private readonly deps: SwarmServiceDeps, private readonly hooks: SwarmServiceHooks = {}) {
+  constructor(private readonly deps: SwarmServiceDeps) {
     this.router = new SwarmRouter(
       {
         db: deps.db,
@@ -93,7 +93,7 @@ export class SwarmService {
         now: deps.now,
         releaseApprovals: deps.releaseApprovals,
         cancelFollowUpsForConversation: deps.cancelFollowUpsForConversation,
-        abortAcpConversation: hooks.abortAcpConversation,
+        abortAcpConversation: deps.abortAcpConversation,
         hasBot: (botId) => Boolean(deps.store.getBot(botId)),
       },
       async (ownerConversationId, input) => {
@@ -115,7 +115,7 @@ export class SwarmService {
       harness: () => deps.harness(),
       threads: () => deps.threads(),
       callbacks: this.router.callbacks,
-      runAcpTurn: hooks.runAcpTurn,
+      runAcpTurn: deps.runAcpTurn,
       now: deps.now,
       turnTimeoutMs: deps.turnTimeoutMs,
     });
