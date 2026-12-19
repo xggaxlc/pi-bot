@@ -29,8 +29,8 @@ export const LIGHTBOX_MIN_SCALE = 1;
 export const LIGHTBOX_MAX_SCALE = 4;
 /** 双击 / 双指轻点放大到的倍率（再双击回 1×）。 */
 export const LIGHTBOX_DOUBLE_TAP_SCALE = 2.5;
-/** 单指位移超过这个像素数才算拖动/平移（同时压制松手后的 click）。 */
-export const LIGHTBOX_DRAG_THRESHOLD = 6;
+/** 单指位移超过这个像素数才算拖动/平移（同时压制松手后的 click）。真机轻点抖动偶尔 6px，留到 8px。 */
+export const LIGHTBOX_DRAG_THRESHOLD = 8;
 /** 两次轻点的最大间隔（毫秒）与最大位移（像素），用来识别双击。 */
 export const LIGHTBOX_DOUBLE_TAP_DELAY = 300;
 export const LIGHTBOX_DOUBLE_TAP_DISTANCE = 32;
