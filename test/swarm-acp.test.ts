@@ -172,6 +172,37 @@ test('swarm 管理工具 add 透传 acpAgentId（tool-actions 委托）', async 
   assert.equal(member.botId, botId);
 });
 
+test('createSwarm 对 ACP Bot 拒绝原生 kickoff 路径，skipKickoff 工具路径成功且不写原生 input', async () => {
+  const acpBot = platform.store.createBot({ name: 'AcpCoord', model, acpAgentId: 'fake-acp-agent' });
+  const acpDm = String((await platform.ensureDmThread(acpBot.id)).id);
+
+  const rejected = await platform.swarms.createSwarm({ botId: acpBot.id, conversationId: acpDm, goal: 'no native kickoff' });
+  assert.equal(rejected.ok, false);
+  if (!rejected.ok) {
+    assert.equal(rejected.code, 'bad_args');
+    assert.match(rejected.message, /\/skill:swarm/);
+    assert.match(rejected.message, /swarm 工具/);
+  }
+  assert.equal(platform.swarms.getActiveSwarm(acpDm), undefined);
+
+  const created = await platform.swarms.createSwarm({
+    botId: acpBot.id,
+    conversationId: acpDm,
+    goal: 'acp coordinator via tool',
+    skipKickoff: true,
+  });
+  assert.equal(created.ok, true, created.ok ? '' : created.message);
+  if (created.ok) assert.equal(created.swarm.botId, acpBot.id);
+  const conv = await platform.harnessInstance.conversation(
+    (await import('../src/domain/conversation-id.js')).conversationIdOf(acpDm),
+    ctx,
+  );
+  assert.ok(conv);
+  const entries = await conv!.entries({ order: 'ascending' }, 200, undefined, ctx);
+  assert.ok(entries.items.some((entry) => entry.kind === 'app.swarm-card'), '仍应写入锚点卡');
+  assert.equal(entries.items.some((entry) => entry.kind === 'app.swarm-kickoff'), false, 'ACP 协调者不得写原生 kickoff input');
+});
+
 test('共享工具动作按会话上下文分派：DM=coordinator，成员=成员名；killed 成员被拒', async () => {
   const { botId, dm, swarmId } = await newSwarm('AcpToolActions');
   const added = await platform.swarms.addMembers({
@@ -208,6 +239,7 @@ test('共享工具动作按会话上下文分派：DM=coordinator，成员=成�
   const memberStatus = await runSwarmStatusTool(platform.swarms as never, memberActor, {});
   assert.equal(memberStatus.isError, undefined, memberStatus.text);
   assert.match(memberStatus.text, /AcpToolActions/);
+  assert.match(memberStatus.text, /模型:ACP:fake-acp-agent/);
 
   const killed = await platform.swarms.killMember({ swarmId, name: 'acp-w', reason: 'done' });
   assert.equal(killed.ok, true, killed.message);

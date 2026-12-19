@@ -52,6 +52,32 @@ export interface SwarmTurnTaskCheckpoint {
   startedAt: number;
 }
 
+/**
+ * ACP 回合钩子（由 platform-wiring 注入；形状与 turn-task.ts 的 `SwarmAcpTurnInput` / `SwarmAcpTurnOutcome` 一致）。
+ * `sessionKind: 'dm'` 用于 ACP Bot 协调者回合（`cancelOnTimeout: false`，不得打断用户 DM）；`'swarm'` 用于 ACP 成员回合。
+ */
+export interface SwarmAcpTurnHookInput {
+  conversationId: string;
+  botId: string;
+  acpAgentId: string;
+  modelPrompt: string;
+  displayText: string;
+  sessionKind: 'dm' | 'swarm';
+  taskId?: string;
+  timeoutMs: number;
+  signal?: AbortSignal;
+  cancelOnTimeout?: boolean;
+  fromBotId?: string;
+}
+
+export interface SwarmAcpTurnHookOutcome {
+  status: 'completed' | 'failed' | 'timeout' | 'cancelled';
+  text: string;
+  error?: string;
+}
+
+export type SwarmAcpTurnHook = (input: SwarmAcpTurnHookInput) => Promise<SwarmAcpTurnHookOutcome>;
+
 export interface SwarmServiceDeps {
   readonly db: BotDb;
   readonly store: DomainStore;
@@ -59,6 +85,10 @@ export interface SwarmServiceDeps {
   readonly models?: ModelManager;
   harness(): Harness;
   threads(): ThreadService;
+  /** ACP 协调者 / ACP 成员回合（platform-wiring 注入）。 */
+  runAcpTurn?: SwarmAcpTurnHook;
+  /** 中止正在运行的 ACP 回合（kill / close / pause / stop_all 用）。 */
+  abortAcpConversation?: (conversationId: string) => void | Promise<void>;
   subscribe?(conversationId: string): unknown;
   releaseApprovals?(conversationId: string): void;
   cancelFollowUpsForConversation?(conversationId: string): Promise<number>;
