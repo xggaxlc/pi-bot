@@ -52,9 +52,9 @@ export const SwarmApprovalsChangesTab: React.FC<{
   };
 
   return (
-    <div className="flex flex-col h-full min-h-0 overflow-y-auto px-4 py-3 space-y-4">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11.5px] text-[var(--text-muted)]">
+    <div className="flex flex-col h-full min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-4 pt-2.5 sm:pt-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3 space-y-4">
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <span className="text-[11.5px] text-[var(--text-muted)] min-w-0 break-all">
           {swarm.repoPath
             ? t('swarm.changes.workspaceLabel', { env: swarm.envId || 'local', repo: swarm.repoPath })
             : t('swarm.changes.noRepo')}
@@ -90,10 +90,10 @@ export const SwarmApprovalsChangesTab: React.FC<{
                 key={req.id}
                 className="rounded-[var(--radius-md)] border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 space-y-1.5"
               >
-                <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                <div className="flex items-center justify-between flex-wrap gap-2 text-[11.5px]">
                   <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                    <span className="font-semibold text-[var(--text-primary)]">{memberName}</span>
-                    <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10.5px] text-[var(--text-secondary)]">
+                    <span className="font-semibold text-[var(--text-primary)] break-all">{memberName}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10.5px] text-[var(--text-secondary)] whitespace-nowrap">
                       {req.tool}
                     </span>
                   </div>
@@ -103,18 +103,18 @@ export const SwarmApprovalsChangesTab: React.FC<{
                         type="button"
                         disabled={isBusy}
                         onClick={() => void decide(req.id, 'allow')}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] bg-emerald-600 text-white text-[11px] hover:opacity-90 cursor-pointer disabled:opacity-50"
+                        className="inline-flex items-center gap-1 min-h-7 px-2.5 sm:px-2 py-1 sm:py-0.5 rounded-[var(--radius-sm)] bg-emerald-600 text-white text-[11px] hover:opacity-90 whitespace-nowrap cursor-pointer disabled:opacity-50"
                       >
-                        <Check className="w-3 h-3" />
+                        <Check className="w-3 h-3 shrink-0" />
                         <span>{t('swarm.changes.allow')}</span>
                       </button>
                       <button
                         type="button"
                         disabled={isBusy}
                         onClick={() => void decide(req.id, 'deny')}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-[11px] cursor-pointer disabled:opacity-50"
+                        className="inline-flex items-center gap-1 min-h-7 px-2.5 sm:px-2 py-1 sm:py-0.5 rounded-[var(--radius-sm)] border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-[11px] whitespace-nowrap cursor-pointer disabled:opacity-50"
                       >
-                        <X className="w-3 h-3" />
+                        <X className="w-3 h-3 shrink-0" />
                         <span>{t('swarm.changes.deny')}</span>
                       </button>
                     </div>
@@ -145,9 +145,9 @@ export const SwarmApprovalsChangesTab: React.FC<{
               className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 space-y-1.5 text-[11.5px]"
             >
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="font-semibold text-[var(--text-primary)]">{item.memberName}</span>
-                  <span className="font-mono text-[10.5px] text-[var(--text-secondary)] truncate">
+                <div className="flex items-center gap-x-2 gap-y-1 min-w-0 flex-wrap">
+                  <span className="font-semibold text-[var(--text-primary)] break-all">{item.memberName}</span>
+                  <span className="font-mono text-[10.5px] text-[var(--text-secondary)] truncate max-w-full">
                     {item.workspaceBranch}
                   </span>
                 </div>

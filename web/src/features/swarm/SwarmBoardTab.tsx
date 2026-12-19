@@ -72,11 +72,11 @@ export const SwarmBoardTab: React.FC<{
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      <div className="flex items-center gap-1.5 flex-wrap px-4 py-2 border-b border-[var(--border-subtle)] shrink-0">
+      <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto sm:flex-wrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden px-3.5 sm:px-4 py-1.5 sm:py-2 border-b border-[var(--border-subtle)] shrink-0">
         <button
           type="button"
           onClick={() => setFilterAuthor('all')}
-          className={`px-2 py-0.5 rounded-full text-[11px] border cursor-pointer transition-colors ${
+          className={`min-h-6 px-2.5 sm:px-2 py-1 sm:py-0.5 rounded-full text-[11px] border whitespace-nowrap shrink-0 cursor-pointer transition-colors focus-visible:outline-offset-[-2px] ${
             filterAuthor === 'all'
               ? 'bg-[var(--accent-brand)] text-white border-[var(--accent-brand)]'
               : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
@@ -89,7 +89,7 @@ export const SwarmBoardTab: React.FC<{
             key={name}
             type="button"
             onClick={() => setFilterAuthor(name)}
-            className={`px-2 py-0.5 rounded-full text-[11px] border cursor-pointer transition-colors ${
+            className={`min-h-6 px-2.5 sm:px-2 py-1 sm:py-0.5 rounded-full text-[11px] border whitespace-nowrap shrink-0 cursor-pointer transition-colors focus-visible:outline-offset-[-2px] ${
               filterAuthor === name
                 ? 'bg-[var(--accent-brand)] text-white border-[var(--accent-brand)]'
                 : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
@@ -100,7 +100,7 @@ export const SwarmBoardTab: React.FC<{
         ))}
       </div>
 
-      <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
+      <div className={`flex-1 min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-4 pt-2.5 sm:pt-3 space-y-2 sm:space-y-2.5 ${canPost ? 'pb-2.5 sm:pb-3' : 'pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3'}`}>
         {filtered.length === 0 ? (
           <p className="text-[12px] text-[var(--text-muted)] text-center py-8">{t('swarm.board.empty')}</p>
         ) : (
@@ -115,18 +115,18 @@ export const SwarmBoardTab: React.FC<{
                     : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
               }`}
             >
-              <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] mb-1">
-                <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+              <div className="flex items-start sm:items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] mb-1">
+                <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap">
                   <span className="font-mono text-[10.5px]">#{msg.seq}</span>
-                  <span className="font-semibold text-[var(--text-primary)]">{msg.author}</span>
-                  <span className="px-1.5 py-0.5 rounded bg-[var(--bg-hover)] text-[10px]">{msg.kind}</span>
+                  <span className="font-semibold text-[var(--text-primary)] break-all">{msg.author}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-[var(--bg-hover)] text-[10px] whitespace-nowrap shrink-0">{msg.kind}</span>
                   {msg.urgent && (
-                    <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-300 text-[10px]">
+                    <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-300 text-[10px] whitespace-nowrap shrink-0">
                       urgent
                     </span>
                   )}
                   {msg.mentions.length > 0 && (
-                    <span className="text-[var(--accent-brand)] truncate">→ @{msg.mentions.join(' @')}</span>
+                    <span className="text-[var(--accent-brand)] max-w-full truncate">→ @{msg.mentions.join(' @')}</span>
                   )}
                 </div>
                 <span className="tabular-nums shrink-0">
@@ -142,15 +142,15 @@ export const SwarmBoardTab: React.FC<{
       </div>
 
       {canPost && (
-        <div className="border-t border-[var(--border-subtle)] px-4 py-3 bg-[var(--bg-surface)] shrink-0">
-          <div className="flex items-center gap-1.5 flex-wrap mb-2">
-            <span className="text-[10.5px] text-[var(--text-muted)]">{t('swarm.board.quickMention')}</span>
+        <div className="border-t border-[var(--border-subtle)] px-3.5 sm:px-4 pt-2 sm:pt-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3 bg-[var(--bg-surface)] shrink-0">
+          <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto sm:flex-wrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden mb-1.5 sm:mb-2">
+            <span className="text-[10.5px] text-[var(--text-muted)] whitespace-nowrap shrink-0">{t('swarm.board.quickMention')}</span>
             {['coordinator', 'all', ...swarm.members.filter((m) => m.state !== 'killed').map((m) => m.name)].map((name) => (
               <button
                 key={name}
                 type="button"
                 onClick={() => insertMention(name)}
-                className="px-1.5 py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border-subtle)] text-[10.5px] text-[var(--text-secondary)] cursor-pointer"
+                className="min-h-6 px-2 sm:px-1.5 py-1 sm:py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border-subtle)] text-[10.5px] text-[var(--text-secondary)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-offset-[-2px]"
               >
                 @{name}
               </button>
@@ -168,19 +168,19 @@ export const SwarmBoardTab: React.FC<{
                 }
               }}
               placeholder={t('swarm.board.inputPlaceholder')}
-              className="flex-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)] resize-none"
+              className="flex-1 min-w-0 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[13px] sm:text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)] resize-none"
             />
             <button
               type="button"
               disabled={sending || !draft.trim()}
               onClick={() => void handleSend()}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-[var(--radius-md)] bg-[var(--accent-brand)] text-white text-[12px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1 min-h-9 px-3 py-2 rounded-[var(--radius-md)] bg-[var(--accent-brand)] text-white text-[12px] font-medium hover:opacity-90 disabled:opacity-50 whitespace-nowrap cursor-pointer shrink-0"
             >
-              <Send className="w-3.5 h-3.5" />
+              <Send className="w-3.5 h-3.5 shrink-0" />
               <span>{t('swarm.board.send')}</span>
             </button>
           </div>
-          <div className="mt-1.5 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+          <div className="mt-1.5 flex items-center justify-between flex-wrap gap-x-3 gap-y-1 text-[11px] text-[var(--text-muted)]">
             <span>{t('swarm.board.resetHint')}</span>
             {swarm.status === 'paused' && (
               <label className="inline-flex items-center gap-1.5 cursor-pointer">

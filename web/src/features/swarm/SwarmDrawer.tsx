@@ -53,35 +53,45 @@ export const SwarmDrawer: React.FC<{
   return (
     <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={t('swarm.title')}>
       <div className="absolute inset-0 bg-black/40 backdrop-blur-[1px]" onClick={closeSwarmDrawer} aria-hidden="true" />
-      <aside className="relative z-10 h-full w-[min(760px,94vw)] flex flex-col bg-[var(--bg-elevated)] text-[var(--text-primary)] border-l border-[var(--border-subtle)] shadow-2xl">
-        <div className="px-4 py-3 border-b border-[var(--border-subtle)] shrink-0 space-y-2">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-center gap-2 min-w-0">
-              <Network className="w-4 h-4 text-[var(--accent-brand)] shrink-0" />
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-[14px] font-semibold truncate">{swarm?.title ?? t('swarm.title')}</h2>
-                  {swarm && (
-                    <span className="px-1.5 py-0.5 rounded-full text-[10.5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] shrink-0">
-                      {t(`swarm.status.${swarm.status}`)}
-                    </span>
+      <aside className="relative z-10 h-[100dvh] w-full sm:h-full sm:w-[min(760px,94vw)] flex flex-col overscroll-contain bg-[var(--bg-elevated)] text-[var(--text-primary)] sm:border-l sm:border-[var(--border-subtle)] shadow-2xl">
+        <div className="px-3.5 sm:px-4 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] sm:pt-3 pb-2.5 sm:pb-3 border-b border-[var(--border-subtle)] shrink-0 space-y-2">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+            <div className="flex items-start justify-between gap-2 min-w-0">
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                <Network className="w-4 h-4 text-[var(--accent-brand)] shrink-0 mt-0.5" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap sm:flex-nowrap min-w-0">
+                    <h2 className="text-[14px] font-semibold leading-snug break-words sm:truncate">{swarm?.title ?? t('swarm.title')}</h2>
+                    {swarm && (
+                      <span className="px-1.5 py-0.5 rounded-full text-[10.5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] whitespace-nowrap shrink-0">
+                        {t(`swarm.status.${swarm.status}`)}
+                      </span>
+                    )}
+                  </div>
+                  {swarm?.goal && (
+                    <p className="text-[11.5px] text-[var(--text-muted)] line-clamp-2 sm:line-clamp-none sm:truncate mt-0.5">{swarm.goal}</p>
                   )}
                 </div>
-                {swarm?.goal && (
-                  <p className="text-[11.5px] text-[var(--text-muted)] truncate mt-0.5">{swarm.goal}</p>
-                )}
               </div>
+              <button
+                type="button"
+                aria-label={t('chat.preview.close')}
+                onClick={closeSwarmDrawer}
+                className="sm:hidden w-8 h-8 -mr-1 -mt-0.5 rounded-[var(--radius-sm)] flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center flex-wrap sm:flex-nowrap gap-1.5 shrink-0">
               {swarm && swarm.status === 'active' && (
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => void runAction(() => pauseSwarm(swarm.id))}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  className="inline-flex items-center gap-1 min-h-7 px-2.5 sm:px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <Pause className="w-3.5 h-3.5" />
+                  <Pause className="w-3.5 h-3.5 shrink-0" />
                   <span>{t('swarm.action.pause')}</span>
                 </button>
               )}
@@ -90,9 +100,9 @@ export const SwarmDrawer: React.FC<{
                   type="button"
                   disabled={busy}
                   onClick={() => void runAction(() => resumeSwarm(swarm.id, { resetBudget: true }))}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-white text-[11.5px] hover:opacity-90 cursor-pointer"
+                  className="inline-flex items-center gap-1 min-h-7 px-2.5 sm:px-2 py-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-white text-[11.5px] hover:opacity-90 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <Play className="w-3.5 h-3.5" />
+                  <Play className="w-3.5 h-3.5 shrink-0" />
                   <span>{t('swarm.action.resumeReset')}</span>
                 </button>
               )}
@@ -102,18 +112,18 @@ export const SwarmDrawer: React.FC<{
                     type="button"
                     disabled={busy}
                     onClick={() => void runAction(() => closeSwarm(swarm.id, { outcome: 'completed' }))}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-emerald-500/30 text-[11.5px] text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 cursor-pointer"
+                    className="inline-flex items-center gap-1 min-h-7 px-2.5 sm:px-2 py-1 rounded-[var(--radius-sm)] border border-emerald-500/30 text-[11.5px] text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                     <span>{t('swarm.action.complete')}</span>
                   </button>
                   <button
                     type="button"
                     disabled={busy}
                     onClick={() => void runAction(() => closeSwarm(swarm.id, { outcome: 'cancelled' }))}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-rose-500/25 text-[11.5px] text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                    className="inline-flex items-center gap-1 min-h-7 px-2.5 sm:px-2 py-1 rounded-[var(--radius-sm)] border border-rose-500/25 text-[11.5px] text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <XCircle className="w-3.5 h-3.5" />
+                    <XCircle className="w-3.5 h-3.5 shrink-0" />
                     <span>{t('swarm.action.cancel')}</span>
                   </button>
                 </>
@@ -122,7 +132,7 @@ export const SwarmDrawer: React.FC<{
                 type="button"
                 aria-label={t('chat.preview.close')}
                 onClick={closeSwarmDrawer}
-                className="w-7 h-7 rounded-[var(--radius-sm)] flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                className="hidden sm:flex w-7 h-7 rounded-[var(--radius-sm)] items-center justify-center text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -130,11 +140,11 @@ export const SwarmDrawer: React.FC<{
           </div>
 
           {swarm?.overview && swarm.overview.groups.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 pt-1">
+            <div className="flex flex-nowrap overflow-x-auto sm:flex-wrap gap-1.5 pt-0.5 sm:pt-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {swarm.overview.groups.map((g) => (
                 <span
                   key={g.id}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)]"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] whitespace-nowrap shrink-0"
                 >
                   <span className="font-medium text-[var(--text-primary)]">{g.title}</span>
                   <span className="text-[var(--text-muted)]">· {g.status}</span>
@@ -143,10 +153,11 @@ export const SwarmDrawer: React.FC<{
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-2 pt-1">
+          <div className="flex flex-col items-stretch gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-2 pt-0.5 sm:pt-1">
             <SegmentedControl<'board' | 'members' | 'changes'>
               value={tab}
               onChange={setSwarmDrawerTab}
+              className="w-full max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:w-auto sm:overflow-visible max-sm:[&>button]:flex-1 max-sm:[&>button]:px-1.5 max-sm:[&>button]:text-[11.5px] max-sm:[&>button]:focus-visible:outline-offset-[-2px]"
               options={[
                 { value: 'board', label: `${t('swarm.tabs.board')} (${messages.length})` },
                 { value: 'members', label: `${t('swarm.tabs.members')} (${swarm?.members.length ?? 0})` },
@@ -154,7 +165,7 @@ export const SwarmDrawer: React.FC<{
               ]}
             />
             {swarm && (
-              <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+              <span className="text-[11px] text-[var(--text-muted)] tabular-nums sm:text-right">
                 {t('swarm.drawer.budget', {
                   wakes: swarm.autoWakeCount,
                   maxWakes: swarm.maxAutoWakes,

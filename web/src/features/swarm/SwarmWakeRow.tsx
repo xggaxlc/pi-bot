@@ -16,11 +16,11 @@ export const SwarmWakeRow: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+        className="inline-flex items-center gap-1.5 max-w-full min-w-0 text-left px-2.5 py-1 rounded-[var(--radius-sm)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
       >
         {expanded ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
         <Network className="w-3 h-3 shrink-0 text-[var(--accent-brand)] opacity-80" />
-        <span>
+        <span className="whitespace-nowrap shrink-0">
           {t('swarm.wake.label', {
             count: wake.count || 1,
             from: wake.fromSeq,
@@ -28,7 +28,7 @@ export const SwarmWakeRow: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
           })}
         </span>
         {wake.authors.length > 0 && (
-          <span className="text-[var(--text-secondary)] truncate max-w-[180px]">
+          <span className="text-[var(--text-secondary)] truncate min-w-0 sm:max-w-[180px]">
             ({wake.authors.join(', ')})
           </span>
         )}
