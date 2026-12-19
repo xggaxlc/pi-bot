@@ -13,7 +13,7 @@ const GROUP_STATUSES = new Set<SwarmOverviewGroupStatus>(['pending', 'in_progres
 
 function formatSwarmStatusText(detail: NonNullable<ReturnType<NonNullable<PluginServices['swarms']>['getSwarm']>>): string {
   const lines = [
-    `协作房间：${detail.title}（\`${detail.id}\`）`,
+    `Swarm：${detail.title}（\`${detail.id}\`）`,
     `状态：${detail.status}${detail.pauseReason ? `（${detail.pauseReason}）` : ''}`,
     `目标：${detail.goal}`,
     `预算：成员 ${detail.memberCounts.total - detail.memberCounts.killed}/${detail.maxMembers} · 并发上限 ${detail.maxConcurrent} · Bot 消息 ${detail.botMessageCount}/${detail.maxBoardMessages} · 连续自动唤醒 ${detail.autoWakeCount}/${detail.maxAutoWakes} · 当前 seq=${detail.boardSeq}`,
@@ -100,7 +100,7 @@ export function createSwarmPlugin(services: PluginServices) {
     }),
     execute: async (rawArgs, api, ctx) => {
       const swarms = services.swarms;
-      if (!swarms) return { output: [{ type: 'text' as const, text: '协作房间服务未启用。' }], isError: true };
+      if (!swarms) return { output: [{ type: 'text' as const, text: 'Swarm服务未启用。' }], isError: true };
       const conversationId = conversationKey(api.conversationId);
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
       if (thread?.kind !== 'dm') {
@@ -110,7 +110,7 @@ export function createSwarmPlugin(services: PluginServices) {
       const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : '';
       if (action === 'create') {
         return {
-          output: [{ type: 'text' as const, text: '不支持由模型直接创建协作房间；请让用户在主对话使用 /swarm 开启。' }],
+          output: [{ type: 'text' as const, text: '不支持由模型直接创建Swarm；请让用户在主对话使用 /swarm 开启。' }],
           isError: true,
         };
       }
@@ -121,7 +121,7 @@ export function createSwarmPlugin(services: PluginServices) {
       const active = swarms.getActiveSwarm(conversationId);
       if (!active) {
         return {
-          output: [{ type: 'text' as const, text: '当前主对话没有进行中的协作房间。请提示用户通过 /swarm 开启。' }],
+          output: [{ type: 'text' as const, text: '当前主对话没有进行中的Swarm。请提示用户通过 /swarm 开启。' }],
           isError: true,
         };
       }
@@ -220,7 +220,7 @@ export function createSwarmPlugin(services: PluginServices) {
     }),
     execute: async (rawArgs, api, ctx) => {
       const swarms = services.swarms;
-      if (!swarms) return { output: [{ type: 'text' as const, text: '协作房间服务未启用。' }], isError: true };
+      if (!swarms) return { output: [{ type: 'text' as const, text: 'Swarm服务未启用。' }], isError: true };
       const conversationId = conversationKey(api.conversationId);
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
       if (thread?.kind !== 'dm') {
@@ -228,7 +228,7 @@ export function createSwarmPlugin(services: PluginServices) {
       }
       const active = swarms.getActiveSwarm(conversationId);
       if (!active) {
-        return { output: [{ type: 'text' as const, text: '当前主对话没有进行中的协作房间。' }], isError: true };
+        return { output: [{ type: 'text' as const, text: '当前主对话没有进行中的Swarm。' }], isError: true };
       }
       const args = (rawArgs ?? {}) as Record<string, unknown>;
       const res = await swarms.postMessage({
@@ -256,11 +256,11 @@ export function createSwarmPlugin(services: PluginServices) {
     }),
     execute: async (rawArgs, api) => {
       const swarms = services.swarms;
-      if (!swarms) return { output: [{ type: 'text' as const, text: '协作房间服务未启用。' }], isError: true };
+      if (!swarms) return { output: [{ type: 'text' as const, text: 'Swarm服务未启用。' }], isError: true };
       const conversationId = conversationKey(api.conversationId);
       const active = swarms.getActiveSwarm(conversationId);
       if (!active) {
-        return { output: [{ type: 'text' as const, text: '当前主对话没有进行中的协作房间。' }], isError: true };
+        return { output: [{ type: 'text' as const, text: '当前主对话没有进行中的Swarm。' }], isError: true };
       }
       const args = (rawArgs ?? {}) as Record<string, unknown>;
       const messages = swarms.listMessages(active.id, {
@@ -289,14 +289,14 @@ export function createSwarmWorkerPlugin(services: PluginServices) {
   ): Promise<{ swarmId: string; memberName: string } | { error: string }> => {
     const thread = await api.snapshot(AppThread, api.conversationId, ctx);
     if (!thread || thread.kind !== 'task' || !isSwarmMemberSession(thread)) {
-      return { error: '这个工具只能在协作房间成员会话里调用。' };
+      return { error: '这个工具只能在Swarm成员会话里调用。' };
     }
     const parsed = parseSwarmTaskId(thread.taskId);
-    if (!parsed) return { error: '无法解析当前成员会话所属的协作房间。' };
+    if (!parsed) return { error: '无法解析当前成员会话所属的Swarm。' };
     const detail = services.swarms?.getSwarm(parsed.swarmId);
-    if (!detail) return { error: '所属协作房间不存在。' };
+    if (!detail) return { error: '所属Swarm不存在。' };
     const member = detail.members.find((m) => m.name === parsed.memberName);
-    if (!member || member.state === 'killed') return { error: '当前成员已被终止，不能继续操作协作房间。' };
+    if (!member || member.state === 'killed') return { error: '当前成员已被终止，不能继续操作Swarm。' };
     return parsed;
   };
 
@@ -311,7 +311,7 @@ export function createSwarmWorkerPlugin(services: PluginServices) {
       urgent: opt(bool({ description: 'true 时对正在执行的成员尝试 steer 插话。' })),
     }),
     execute: async (rawArgs, api, ctx) => {
-      if (!services.swarms) return { output: [{ type: 'text' as const, text: '协作房间服务未启用。' }], isError: true };
+      if (!services.swarms) return { output: [{ type: 'text' as const, text: 'Swarm服务未启用。' }], isError: true };
       const id = await resolveIdentity(api, ctx);
       if ('error' in id) return { output: [{ type: 'text' as const, text: id.error }], isError: true };
       const args = (rawArgs ?? {}) as Record<string, unknown>;
@@ -338,7 +338,7 @@ export function createSwarmWorkerPlugin(services: PluginServices) {
       mentionsMe: opt(bool({ description: 'true 时仅看提及自己的消息。' })),
     }),
     execute: async (rawArgs, api, ctx) => {
-      if (!services.swarms) return { output: [{ type: 'text' as const, text: '协作房间服务未启用。' }], isError: true };
+      if (!services.swarms) return { output: [{ type: 'text' as const, text: 'Swarm服务未启用。' }], isError: true };
       const id = await resolveIdentity(api, ctx);
       if ('error' in id) return { output: [{ type: 'text' as const, text: id.error }], isError: true };
       const args = (rawArgs ?? {}) as Record<string, unknown>;
@@ -357,11 +357,11 @@ export function createSwarmWorkerPlugin(services: PluginServices) {
     description: renderPrompt('tools/swarm_status'),
     parameters: obj({}),
     execute: async (_rawArgs, api, ctx) => {
-      if (!services.swarms) return { output: [{ type: 'text' as const, text: '协作房间服务未启用。' }], isError: true };
+      if (!services.swarms) return { output: [{ type: 'text' as const, text: 'Swarm服务未启用。' }], isError: true };
       const id = await resolveIdentity(api, ctx);
       if ('error' in id) return { output: [{ type: 'text' as const, text: id.error }], isError: true };
       const detail = services.swarms.getSwarm(id.swarmId);
-      if (!detail) return { output: [{ type: 'text' as const, text: '所属协作房间不存在。' }], isError: true };
+      if (!detail) return { output: [{ type: 'text' as const, text: '所属Swarm不存在。' }], isError: true };
       return { output: [{ type: 'text' as const, text: formatSwarmStatusText(detail) }] };
     },
   });

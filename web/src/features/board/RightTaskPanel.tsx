@@ -242,7 +242,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             onSelectTask={onSelectTask}
           />
 
-          {/* 3.1 协作房间 */}
+          {/* 3.1 Swarm */}
           <SwarmSection
             activeBot={activeBot}
             conversationId={conversationId || liveState?.conversationId}

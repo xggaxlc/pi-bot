@@ -68,14 +68,14 @@ export function registerSwarms(app: Hono, platform: Platform): void {
 
   app.get('/api/swarms/:id', (c) => {
     const swarm = platform.swarms.getSwarm(c.req.param('id'));
-    if (!swarm) return c.json({ error: '协作房间不存在' }, 404);
+    if (!swarm) return c.json({ error: 'Swarm不存在' }, 404);
     return c.json(swarm);
   });
 
   app.get('/api/swarms/:id/messages', (c) => {
     const id = c.req.param('id');
     const swarm = platform.swarms.getSwarm(id);
-    if (!swarm) return c.json({ error: '协作房间不存在' }, 404);
+    if (!swarm) return c.json({ error: 'Swarm不存在' }, 404);
     const rawAfter = Number(c.req.query('afterSeq'));
     const afterSeq = Number.isFinite(rawAfter) && rawAfter >= 0 ? Math.floor(rawAfter) : 0;
     const rawLimit = Number(c.req.query('limit'));

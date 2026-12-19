@@ -207,7 +207,7 @@ export function stopAllMessage(input: {
       parts.push(`${bg} 个后台命令`);
     }
     if (swarms > 0) {
-      parts.push(`${swarms} 个协作房间`);
+      parts.push(`${swarms} 个Swarm`);
     }
     return `已停止：${parts.join('、')}。定时任务没有停。${tail}`;
   }

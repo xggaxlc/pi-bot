@@ -107,7 +107,7 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
           return;
         }
         if (!swarm || swarm.status !== 'active' || (!isCoordinator && (!member || member.state === 'killed'))) {
-          settleSwarmWake(deps.db.db, wakeId, 'cancelled', now(), '协作房间已暂停/结束或成员已终止');
+          settleSwarmWake(deps.db.db, wakeId, 'cancelled', now(), 'Swarm已暂停/结束或成员已终止');
           if (!isCoordinator && member && member.state === 'working') {
             const next = updateSwarmMemberStateRow(deps.db.db, swarmId, memberName, {
               state: 'stopped',

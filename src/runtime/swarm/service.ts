@@ -169,7 +169,7 @@ export class SwarmService {
       return {
         ok: false,
         code: 'acp_unsupported',
-        message: 'P0 阶段协作房间仅支持原生 Bot，暂不支持外部 ACP 智能体 Bot。',
+        message: 'P0 阶段Swarm仅支持原生 Bot，暂不支持外部 ACP 智能体 Bot。',
       };
     }
     const conversationId = (input.conversationId ?? '').trim();
@@ -178,20 +178,20 @@ export class SwarmService {
       return { ok: false, code: 'bad_args', message: 'conversationId 和 goal 不能为空。' };
     }
     if (this.deps.isBotDm && !(await this.deps.isBotDm(bot.id, conversationId))) {
-      return { ok: false, code: 'not_dm', message: '只能在 Bot 的主对话中开启协作房间。' };
+      return { ok: false, code: 'not_dm', message: '只能在 Bot 的主对话中开启Swarm。' };
     }
     const existing = getActiveSwarmByConversation(this.deps.db.db, conversationId);
     if (existing) {
       return {
         ok: false,
         code: 'conflict',
-        message: `当前主对话已有一个未结束的协作房间「${existing.title}」（${existing.id}），请先收口或取消。`,
+        message: `当前主对话已有一个未结束的Swarm「${existing.title}」（${existing.id}），请先收口或取消。`,
       };
     }
 
     const at = this.now();
     const id = newSwarmId();
-    const title = (input.title ?? '').trim().slice(0, 60) || goal.split('\n')[0]!.trim().slice(0, 40) || '协作房间';
+    const title = (input.title ?? '').trim().slice(0, 60) || goal.split('\n')[0]!.trim().slice(0, 40) || 'Swarm';
     const settings = resolveSettings(bot.id).values;
     const settingMaxMembers = clampPositiveInt(
       settings['swarm.maxMembers'],
@@ -259,7 +259,7 @@ export class SwarmService {
       author: 'system',
       kind: 'system',
       mentions: [],
-      body: `协作房间已开启。\n目标：${goal}`,
+      body: `Swarm已开启。\n目标：${goal}`,
       now: at,
     });
     this.router.publishEvent(id, 'message', { message });
@@ -319,9 +319,9 @@ export class SwarmService {
     input: AddSwarmMembersInput,
   ): Promise<{ ok: boolean; message: string; members?: SwarmMemberView[] }> {
     const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
-    if (!swarm) return { ok: false, message: `协作房间 ${input.swarmId} 不存在。` };
+    if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
     if (swarm.status !== 'active') {
-      return { ok: false, message: `协作房间当前状态为 ${swarm.status}，无法添加成员。` };
+      return { ok: false, message: `Swarm当前状态为 ${swarm.status}，无法添加成员。` };
     }
     const bot = this.deps.store.getBot(swarm.botId);
     if (!bot) return { ok: false, message: `所属 Bot「${swarm.botId}」不存在。` };
@@ -447,9 +447,9 @@ export class SwarmService {
     autoResume?: boolean;
   }): Promise<SwarmPostResult> {
     const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
-    if (!swarm) return { ok: false, message: `协作房间 ${input.swarmId} 不存在。` };
+    if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
     if (swarm.status === 'completed' || swarm.status === 'cancelled') {
-      return { ok: false, message: '协作房间已结束，无法继续插话。' };
+      return { ok: false, message: 'Swarm已结束，无法继续插话。' };
     }
     const at = this.now();
     resetSwarmAutoWakeCount(this.deps.db.db, swarm.id, at);
@@ -480,7 +480,7 @@ export class SwarmService {
     input: SwarmSwitchModelInput,
   ): Promise<{ ok: boolean; message: string; member?: SwarmMemberView }> {
     const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
-    if (!swarm) return { ok: false, message: `协作房间 ${input.swarmId} 不存在。` };
+    if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
     const member = getSwarmMemberRow(this.deps.db.db, swarm.id, input.name);
     if (!member) return { ok: false, message: `成员「${input.name}」不存在。` };
     if (member.state === 'working') {
@@ -523,7 +523,7 @@ export class SwarmService {
 
   updateOverview(input: SwarmOverviewInput): { ok: boolean; message: string; swarm?: SwarmView } {
     const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
-    if (!swarm) return { ok: false, message: `协作房间 ${input.swarmId} 不存在。` };
+    if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
     const at = this.now();
     updateSwarmOverviewRow(
       this.deps.db.db,
@@ -536,7 +536,7 @@ export class SwarmService {
       at,
     );
     this.router.publishEvent(swarm.id, 'updated');
-    return { ok: true, message: '已更新协作房间概览。', swarm: this.router.viewOf(swarm.id) };
+    return { ok: true, message: '已更新Swarm概览。', swarm: this.router.viewOf(swarm.id) };
   }
 
   async killMember(input: {
@@ -545,7 +545,7 @@ export class SwarmService {
     reason?: string;
   }): Promise<{ ok: boolean; message: string; member?: SwarmMemberView }> {
     const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
-    if (!swarm) return { ok: false, message: `协作房间 ${input.swarmId} 不存在。` };
+    if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
     const member = getSwarmMemberRow(this.deps.db.db, swarm.id, input.name);
     if (!member) return { ok: false, message: `成员「${input.name}」不存在。` };
     if (member.state === 'killed') {
@@ -589,9 +589,9 @@ export class SwarmService {
 
   async pauseSwarm(swarmId: string, reason = 'user_paused'): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
     const swarm = getSwarmRow(this.deps.db.db, swarmId);
-    if (!swarm) return { ok: false, message: `协作房间 ${swarmId} 不存在。` };
+    if (!swarm) return { ok: false, message: `Swarm ${swarmId} 不存在。` };
     if (swarm.status === 'completed' || swarm.status === 'cancelled') {
-      return { ok: false, message: '协作房间已结束，无法暂停。' };
+      return { ok: false, message: 'Swarm已结束，无法暂停。' };
     }
     const at = this.now();
     updateSwarmStatusRow(this.deps.db.db, swarmId, { status: 'paused', pauseReason: reason, now: at });
@@ -620,11 +620,11 @@ export class SwarmService {
       author: 'system',
       kind: 'system',
       mentions: [],
-      body: '协作房间已暂停。',
+      body: 'Swarm已暂停。',
       now: at,
     });
     this.router.publishEvent(swarmId, 'message', { message });
-    return { ok: true, message: '已暂停协作房间。', swarm: this.router.viewOf(swarmId) };
+    return { ok: true, message: '已暂停Swarm。', swarm: this.router.viewOf(swarmId) };
   }
 
   async resumeSwarm(
@@ -632,9 +632,9 @@ export class SwarmService {
     options: { resetBudget?: boolean; extendDeadlineMs?: number } = {},
   ): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
     const swarm = getSwarmRow(this.deps.db.db, swarmId);
-    if (!swarm) return { ok: false, message: `协作房间 ${swarmId} 不存在。` };
+    if (!swarm) return { ok: false, message: `Swarm ${swarmId} 不存在。` };
     if (swarm.status === 'completed' || swarm.status === 'cancelled') {
-      return { ok: false, message: '协作房间已结束，无法恢复。' };
+      return { ok: false, message: 'Swarm已结束，无法恢复。' };
     }
     const at = this.now();
     if (options.resetBudget) {
@@ -651,12 +651,12 @@ export class SwarmService {
       author: 'system',
       kind: 'system',
       mentions: [],
-      body: options.resetBudget ? '协作房间已恢复运行，自动唤醒预算已重置。' : '协作房间已恢复运行。',
+      body: options.resetBudget ? 'Swarm已恢复运行，自动唤醒预算已重置。' : 'Swarm已恢复运行。',
       now: at,
     });
     this.router.publishEvent(swarmId, 'message', { message });
     void this.router.pump(swarmId);
-    return { ok: true, message: '已恢复协作房间。', swarm: this.router.viewOf(swarmId) };
+    return { ok: true, message: '已恢复Swarm。', swarm: this.router.viewOf(swarmId) };
   }
 
   async closeSwarm(input: {
@@ -665,7 +665,7 @@ export class SwarmService {
     summary?: string;
   }): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
     const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
-    if (!swarm) return { ok: false, message: `协作房间 ${input.swarmId} 不存在。` };
+    if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
     const outcome: 'completed' | 'cancelled' = input.outcome === 'cancelled' ? 'cancelled' : 'completed';
     const at = this.now();
     cancelQueuedSwarmWakesForSwarm(this.deps.db.db, swarm.id, at);
@@ -675,7 +675,7 @@ export class SwarmService {
       await this.router.abortRuntimeTasksForMember(swarm.id, member.name);
       this.deps.releaseApprovals?.(member.conversationId);
       await this.deps.cancelFollowUpsForConversation?.(member.conversationId).catch(() => {});
-      await this.deps.stopBackgroundJobsForConversation?.(member.conversationId, '协作房间已结束').catch(() => {});
+      await this.deps.stopBackgroundJobsForConversation?.(member.conversationId, 'Swarm已结束').catch(() => {});
       if (member.state === 'working') {
         updateSwarmMemberStateRow(this.deps.db.db, swarm.id, member.name, {
           state: 'stopped',
@@ -705,11 +705,11 @@ export class SwarmService {
       author: 'system',
       kind: 'system',
       mentions: [],
-      body: `协作房间已${outcome === 'completed' ? '收口完成' : '取消'}${summaryText ? `：${summaryText}` : '。'}`,
+      body: `Swarm已${outcome === 'completed' ? '收口完成' : '取消'}${summaryText ? `：${summaryText}` : '。'}`,
       now: at,
     });
     this.router.publishEvent(swarm.id, 'message', { message });
-    return { ok: true, message: `协作房间已${outcome === 'completed' ? '完成并收口' : '取消'}。`, swarm: this.router.viewOf(swarm.id) };
+    return { ok: true, message: `Swarm已${outcome === 'completed' ? '完成并收口' : '取消'}。`, swarm: this.router.viewOf(swarm.id) };
   }
 
   async handleDecisionAnswer(swarmId: string, answer: WorkDecisionAnswer): Promise<void> {
@@ -718,7 +718,7 @@ export class SwarmService {
       return;
     }
     if (answer.optionId === 'close_swarm') {
-      await this.closeSwarm({ swarmId, outcome: 'completed', summary: '用户通过决定卡结束协作房间' });
+      await this.closeSwarm({ swarmId, outcome: 'completed', summary: '用户通过决定卡结束Swarm' });
       return;
     }
     if (answer.text?.trim()) {

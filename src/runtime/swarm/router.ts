@@ -56,17 +56,17 @@ function newWakeId(): string {
 function pauseReasonText(reason: string): string {
   switch (reason) {
     case 'auto_wake_limit':
-      return '连续自动唤醒次数已达上限，协作房间已自动暂停。';
+      return '连续自动唤醒次数已达上限，Swarm已自动暂停。';
     case 'board_limit':
-      return '消息板 Bot 发言次数已达上限，协作房间已自动暂停。';
+      return '消息板 Bot 发言次数已达上限，Swarm已自动暂停。';
     case 'deadline':
-      return '协作房间已到达截止时间，已自动暂停。';
+      return 'Swarm已到达截止时间，已自动暂停。';
     case 'stop_all':
-      return '已随「全部停止」暂停协作房间。';
+      return '已随「全部停止」暂停Swarm。';
     case 'topic_reset':
-      return '主对话重置前已自动暂停协作房间。';
+      return '主对话重置前已自动暂停Swarm。';
     default:
-      return '协作房间已暂停。';
+      return 'Swarm已暂停。';
   }
 }
 
@@ -141,7 +141,7 @@ export class SwarmRouter {
               options: [
                 { id: 'resume_reset', label: '继续运行（重置唤醒预算）', recommended: true },
                 { id: 'stay_paused', label: '保持暂停，我去消息板插话' },
-                { id: 'close_swarm', label: '收口并结束协作房间' },
+                { id: 'close_swarm', label: '收口并结束Swarm' },
               ],
               allowCustom: true,
               at,
@@ -192,15 +192,15 @@ export class SwarmRouter {
   async postMessage(input: SwarmPostInput): Promise<SwarmPostResult> {
     const at = this.now();
     const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
-    if (!swarm) return { ok: false, message: `协作房间 ${input.swarmId} 不存在。` };
+    if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
 
     const isHuman = input.author === 'user';
     const isSystem = input.author === 'system';
     if (!isHuman && !isSystem && swarm.status !== 'active') {
-      return { ok: false, message: `协作房间当前状态为 ${swarm.status}，暂时不能发消息。` };
+      return { ok: false, message: `Swarm当前状态为 ${swarm.status}，暂时不能发消息。` };
     }
     if (isHuman && (swarm.status === 'completed' || swarm.status === 'cancelled')) {
-      return { ok: false, message: '协作房间已结束，无法继续插话。' };
+      return { ok: false, message: 'Swarm已结束，无法继续插话。' };
     }
 
     const body = (input.body ?? '').trim();
@@ -272,7 +272,7 @@ export class SwarmRouter {
         await this.pauseWithDecisionCard(swarm.id, 'board_limit');
         return {
           ok: true,
-          message: `消息已发出（#${message.seq}），但已触达 Bot 消息上限（${updatedSwarm.maxBoardMessages}），协作房间已暂停等待用户拍板。`,
+          message: `消息已发出（#${message.seq}），但已触达 Bot 消息上限（${updatedSwarm.maxBoardMessages}），Swarm已暂停等待用户拍板。`,
           entry: message,
           paused: true,
           pauseReason: 'board_limit',
@@ -283,7 +283,7 @@ export class SwarmRouter {
         await this.pauseWithDecisionCard(swarm.id, 'deadline');
         return {
           ok: true,
-          message: `消息已发出（#${message.seq}），但协作房间已到达截止时间，已暂停等待用户拍板。`,
+          message: `消息已发出（#${message.seq}），但Swarm已到达截止时间，已暂停等待用户拍板。`,
           entry: message,
           paused: true,
           pauseReason: 'deadline',
@@ -331,7 +331,7 @@ export class SwarmRouter {
       await this.pauseWithDecisionCard(swarm.id, 'auto_wake_limit');
       return {
         ok: true,
-        message: `消息已发出（#${message.seq}），但连续自动唤醒次数已达上限（${updatedSwarm.maxAutoWakes}），协作房间已暂停等待用户拍板。`,
+        message: `消息已发出（#${message.seq}），但连续自动唤醒次数已达上限（${updatedSwarm.maxAutoWakes}），Swarm已暂停等待用户拍板。`,
         entry: message,
         paused: true,
         pauseReason: 'auto_wake_limit',

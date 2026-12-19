@@ -39,7 +39,7 @@ export const TABS: Array<{
   { id: 'browser', label: '浏览器', labelKey: 'settings.tab.browser', icon: Globe },
   { id: 'context', label: '上下文', labelKey: 'settings.tab.context', icon: Gauge },
   { id: 'limits', label: '运行限制', labelKey: 'settings.tab.limits', icon: Timer },
-  { id: 'swarm', label: '协作房间', labelKey: 'settings.tab.swarm', icon: Network },
+  { id: 'swarm', label: 'Swarm', labelKey: 'settings.tab.swarm', icon: Network },
   { id: 'schedule', label: '定时任务', labelKey: 'settings.tab.schedule', icon: CalendarClock },
   { id: 'security', label: '安全', labelKey: 'settings.tab.security', icon: ShieldAlert },
   { id: 'skills', label: '技能', labelKey: 'settings.tab.skills', icon: Sparkles },

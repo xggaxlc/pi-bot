@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Network, Pause, Play, X, XCircle } from 'lucide-react';
-import type { ModelInfo } from '../../types';
+import type { ModelInfo, SwarmMessageView } from '../../types';
 import { closeSwarm, pauseSwarm, resumeSwarm } from '../../lib/api/swarms';
 import { SegmentedControl } from '../../ui/SegmentedControl';
 import {
@@ -13,11 +13,13 @@ import { SwarmBoardTab } from './SwarmBoardTab';
 import { SwarmMembersTab } from './SwarmMembersTab';
 import { useI18n } from '../../lib/i18n';
 
+const EMPTY_MESSAGES: SwarmMessageView[] = [];
+
 export const SwarmDrawer: React.FC<{ availableModels: ModelInfo[] }> = ({ availableModels }) => {
   const { t } = useI18n();
   const swarmId = useSwarmSelector((s) => s.activeDrawerSwarmId);
   const swarm = useSwarmSelector((s) => (swarmId ? s.details[swarmId] : undefined));
-  const messages = useSwarmSelector((s) => (swarmId ? (s.messagesBySwarm[swarmId] ?? []) : []));
+  const messages = useSwarmSelector((s) => (swarmId ? (s.messagesBySwarm[swarmId] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES));
   const [tab, setTab] = useState<'board' | 'members'>('board');
   const [busy, setBusy] = useState(false);
 

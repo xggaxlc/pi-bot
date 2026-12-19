@@ -1,14 +1,16 @@
 import React from 'react';
 import { ArrowUpRight, Network } from 'lucide-react';
-import type { BotConfig } from '../../types';
+import type { BotConfig, SwarmView } from '../../types';
 import { openSwarmDrawer, useSwarmSelector } from '../../store/swarmStore';
 import { useI18n } from '../../lib/i18n';
+
+const EMPTY_SWARMS: SwarmView[] = [];
 
 export const SwarmSection: React.FC<{ activeBot: BotConfig | null; conversationId?: string | null }> = ({
   conversationId,
 }) => {
   const { t } = useI18n();
-  const swarms = useSwarmSelector((s) => (conversationId ? (s.byConversation[conversationId] ?? []) : []));
+  const swarms = useSwarmSelector((s) => (conversationId ? (s.byConversation[conversationId] ?? EMPTY_SWARMS) : EMPTY_SWARMS));
 
   if (!conversationId || swarms.length === 0) return null;
 

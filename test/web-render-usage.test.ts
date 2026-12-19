@@ -489,12 +489,12 @@ test('TAB_GROUPS 完备：TABS 每个 id 出现且仅一次', () => {
   assert.deepEqual([...seen.keys()].sort(), [...tabIds].sort(), 'TAB_GROUPS 必须覆盖 TABS 的全部 id，且不多不少');
 });
 
-test('页签接线与守卫：`TABS` 18 项（17 → 18 新增 `swarm`「协作房间」页签），只读页隐藏底部保存栏', () => {
+test('页签接线与守卫：`TABS` 18 项（17 → 18 新增 `swarm`「Swarm」页签），只读页隐藏底部保存栏', () => {
   // 11 → 12 定时任务；12 → 13 功能扩展；13 → 14 从「数据」拆出独立「用量」页签（usage）；
   // 14 → 15 新增「外部智能体」页签（acp）；15 → 16 是 Bot 批量导出 / 导入的「迁移」（transfer）；
   // 16 → 17 把浏览器扩展从「功能扩展」拆成独立「浏览器」页签（browser）；
-  // 17 → 18 新增「协作房间」页签（swarm）。
-  assert.equal(TABS.length, 18, '页签数变了：17 → 18 新增协作房间页签');
+  // 17 → 18 新增「Swarm」页签（swarm）。
+  assert.equal(TABS.length, 18, '页签数变了：17 → 18 新增 Swarm 页签');
   const ids = TABS.map((item) => item.id);
   assert.ok(ids.includes('data'), 'data 页签还在');
   assert.ok(ids.includes('usage'), 'usage 页签已独立');
