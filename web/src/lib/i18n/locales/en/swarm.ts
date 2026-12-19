@@ -67,8 +67,6 @@ export const enSwarm = {
   'swarm.members.transcript': 'Transcript',
   'swarm.members.kill': 'Terminate',
   'swarm.members.forkedFrom': 'forked from {name}',
-  'swarm.members.thinking': 'thinking: {level}',
-  'swarm.members.defaultModel': 'Default model',
   'swarm.members.stats': 'Wakes {wakes} · Read #{seq}',
   'swarm.members.loadingTranscript': 'Loading transcript…',
   'swarm.members.emptyTranscript': 'No messages yet.',

@@ -67,8 +67,6 @@ export const zhHantSwarm = {
   'swarm.members.transcript': '對話紀錄',
   'swarm.members.kill': '終止',
   'swarm.members.forkedFrom': '繼承自 {name}',
-  'swarm.members.thinking': '思考：{level}',
-  'swarm.members.defaultModel': '預設模型',
   'swarm.members.stats': '喚醒 {wakes} · 已讀 #{seq}',
   'swarm.members.loadingTranscript': '正在載入對話紀錄…',
   'swarm.members.emptyTranscript': '暫無訊息。',
