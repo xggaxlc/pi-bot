@@ -14,6 +14,7 @@ import {
   selectRejectPermissionOutcome,
 } from './protocol-options.js';
 import {
+  extractTrustedPlatformToolName,
   isPlatformMcpServerName,
   mapAcpToolKindToRegisteredName,
   unwrapMcpToolCallInput,
@@ -222,6 +223,11 @@ function mapAcpPermissionToolCall(
   const title = typeof toolCall?.title === 'string' && toolCall.title.trim() ? toolCall.title.trim() : '';
   const rawInput = asRecord(toolCall?.rawInput);
   const unwrappedMcp = unwrapMcpToolCallInput(rawName, title, rawInput);
+  // 有些客户端不经 `call_mcp_tool` 包装，直接把平台 MCP 工具名（`mcp__pibot-platform__x`、`pibot-platform/x`）
+  // 放在 name / title 里；不识别就会兜底成 bash，误判成 shell 审批。
+  const directPlatformTool = unwrappedMcp
+    ? undefined
+    : extractTrustedPlatformToolName(rawName) ?? extractTrustedPlatformToolName(title);
   const effectiveArgRec = unwrappedMcp?.arguments ?? rawInput;
   const paths = extractPaths(cwd, rawInput, toolCall?.locations);
   const primaryPath = paths[0];
@@ -235,7 +241,7 @@ function mapAcpPermissionToolCall(
   let evalArgs: Record<string, unknown> = { command: command || title || rawName || 'acp-tool' };
   let displayTool = unwrappedMcp
     ? mapAcpToolKindToRegisteredName(undefined, rawName, title, rawInput)
-    : rawName || kind || 'acp_tool';
+    : directPlatformTool ?? (rawName || kind || 'acp_tool');
 
   if (kind === 'execute') {
     evalTool = 'bash';
@@ -275,6 +281,9 @@ function mapAcpPermissionToolCall(
         ...(url ? { url } : {}),
       };
     }
+  } else if (directPlatformTool) {
+    evalTool = directPlatformTool;
+    evalArgs = rawInput ?? {};
   }
 
   const baseDisplayArgs: Record<string, unknown> = unwrappedMcp

@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import type { JsonValue } from '@earendil-works/chord/json';
+import { AppThread } from '../../../domain/docs.js';
+import { conversationIdOf } from '../../../domain/conversation-id.js';
 import type { AcpBridgeSessionKind, AcpBridgeSessionServers } from '../../acp-platform-bridge.js';
 import { buildAcpPlatformSystemPrompt } from '../../acp-platform-prompt.js';
 import { AcpClientError } from '../../acp-manager.js';
@@ -82,6 +84,10 @@ export function enqueueSystemInput(this: AcpDirectChatRunnerInternal, input: Acp
 export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome> {
     const submissionId = `acp-work-${crypto.randomUUID()}`;
     const timeoutMs = Math.max(1000, Math.floor(input.timeoutMs));
+    const cancelOnTimeout = input.cancelOnTimeout !== false;
+    // 调用方可能传「带 acpAgentId 的 bot 副本」（Swarm ACP 成员）：平台侧仍按 bot.id 归属，
+    // 但这一轮选外部智能体用副本上的 acpAgentId。
+    const agentIdOverride = input.bot.acpAgentId?.trim();
     const item: PendingDirectMessage = {
       id: submissionId,
       modelPrompt: input.modelPrompt,
@@ -89,7 +95,10 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
       displayText: input.displayText,
       origin: 'bot',
       fromBotId: input.fromBotId,
-      maxWallClockSec: Math.max(1, Math.ceil(timeoutMs / 1000)) + 1,
+      ...(agentIdOverride ? { agentIdOverride } : {}),
+      // cancelOnTimeout:false 时不能给这条加硬墙钟上限：那会在 timeoutMs 处把仍在跑（或排队）的对话回合
+      // 杀掉，违背「超时只结束等待、不打断会话」。
+      ...(cancelOnTimeout ? { maxWallClockSec: Math.max(1, Math.ceil(timeoutMs / 1000)) + 1 } : {}),
     };
 
     const active = this.enqueueTurn(
@@ -122,21 +131,32 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
       input.signal?.addEventListener('abort', onAbort, { once: true });
     }
 
+    // 超时只唤醒这次等待；`cancelOnTimeout:false` 时循环与当前回合不受影响（队列、排队用户消息原样保留）。
+    let wakeTimeoutWait!: () => void;
+    const timeoutWait = new Promise<void>((resolve) => {
+      wakeTimeoutWait = resolve;
+    });
     const timer = setTimeout(() => {
       timedOut = true;
-      stopRun();
+      if (cancelOnTimeout) stopRun();
+      wakeTimeoutWait();
     }, timeoutMs);
     timer.unref?.();
 
     try {
-      await active.loopPromise;
+      if (cancelOnTimeout) await active.loopPromise;
+      else await Promise.race([active.loopPromise, timeoutWait]);
     } finally {
       clearTimeout(timer);
       input.signal?.removeEventListener('abort', onAbort);
     }
 
     if (timedOut) {
-      return { status: 'timeout', text: '', error: '任务超时，已停止。' };
+      return {
+        status: 'timeout',
+        text: '',
+        error: cancelOnTimeout ? '任务超时，已停止。' : '任务超时。',
+      };
     }
     if (externallyAborted || input.signal?.aborted || active.lastTurnResult?.cancelled) {
       return { status: 'cancelled', text: active.lastTurnResult?.text ?? '' };
@@ -241,7 +261,22 @@ export async function executeOneTurn(
     item: PendingDirectMessage,
     abortController: AbortController,
   ): Promise<void> {
-    const bot = this.deps.store.getBot(run.botId);
+    const storedBot = this.deps.store.getBot(run.botId);
+    // 这一轮可以带一个 acpAgentId 覆写（Swarm ACP 成员传进来的 bot 副本）：平台侧 botId/记忆/会话归属
+    // 仍用 store 里的 Bot，只有外部智能体用覆写值。ACP 成员的模型/思考档由外部智能体自己决定，
+    // 不继承 owner Bot 的 acpModel/acpThinkingLevel（Swarm 成员会话一律不带，同 agent 也不带）。
+    const overrideAgentId = item.agentIdOverride?.trim() || undefined;
+    const dropOwnerAcpPrefs =
+      run.sessionKind === 'swarm' || (overrideAgentId !== undefined && overrideAgentId !== storedBot?.acpAgentId);
+    const bot =
+      storedBot && dropOwnerAcpPrefs
+        ? {
+            ...storedBot,
+            ...(overrideAgentId ? { acpAgentId: overrideAgentId } : {}),
+            acpModel: undefined,
+            acpThinkingLevel: undefined,
+          }
+        : storedBot;
     const agentId = bot?.acpAgentId?.trim();
     if (!bot || !agentId) {
       await run.conversation.submit(
@@ -259,7 +294,12 @@ export async function executeOneTurn(
 
     let cwd: string;
     try {
-      cwd = this.resolveWorkingDir(bot, agentId);
+      // 会话线程的 `cwd`（如 Swarm 成员的独立 worktree）优先于智能体配置 / Bot 工作区；边界校验与配置 cwd 同一套。
+      const threadDoc = await this.deps.harness()
+        .snapshot(AppThread, conversationIdOf(conversationId), ctx)
+        .catch(() => undefined);
+      const threadCwd = typeof threadDoc?.cwd === 'string' && threadDoc.cwd.trim() ? threadDoc.cwd.trim() : undefined;
+      cwd = this.resolveWorkingDir(bot, agentId, threadCwd);
     } catch (err) {
       await run.conversation.submit(
         {

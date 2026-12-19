@@ -72,4 +72,6 @@ export const enSwarm = {
   'swarm.members.emptyTranscript': 'No messages yet.',
   'swarm.members.transcriptLoadError': 'Failed to load transcript: {error}',
   'swarm.members.forceKill': 'Force terminate & remove worktree',
+  'swarm.members.acpAgent': 'ACP · {agent}',
+  'swarm.members.acpAgentTitle': 'ACP agent: {name}',
 } as const;

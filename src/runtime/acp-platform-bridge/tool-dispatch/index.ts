@@ -8,6 +8,13 @@ import {
   SUBAGENT_MESSAGE_TASK_REFUSAL,
   SUBAGENT_SEND_MESSAGE_REFUSAL,
   SUBAGENT_SPAWN_REFUSAL,
+  SWARM_ASSIGN_REFUSAL,
+  SWARM_CANCEL_REFUSAL,
+  SWARM_MESSAGE_TASK_REFUSAL,
+  SWARM_REPORT_TO_USER_REFUSAL,
+  SWARM_ROUTINE_REFUSAL,
+  SWARM_SEND_MESSAGE_REFUSAL,
+  SWARM_SPAWN_REFUSAL,
 } from '../../session-kind.js';
 import { allowedToolsForKind, ROUTINE_WRITE_TOOL_NAMES } from '../formatting.js';
 import type {
@@ -39,6 +46,15 @@ import {
   runMessageTaskTool,
   runSpawnSubagentTool,
 } from './tasks.js';
+import {
+  runSwarmManagementBridgeTool,
+  runSwarmPostBridgeTool,
+  runSwarmReadBridgeTool,
+  runSwarmStatusBridgeTool,
+  SWARM_BOARD_TOOL_REFUSAL,
+  SWARM_MANAGEMENT_DM_ONLY_REFUSAL,
+  SWARM_MEMBER_MANAGEMENT_REFUSAL,
+} from './swarm.js';
 
 const ROUTINE_WORKER_REFUSAL =
   '不能在定时任务执行会话内部新建、修改、触发或删除定时任务（防止递归衍生）。把建议怎么调整写进 routine_complete 的 summary（notify: true），交给主对话决定。';
@@ -58,9 +74,11 @@ function refuseDisallowedTool(sessionKind: AcpBridgeSessionKind, toolName: strin
       text:
         sessionKind === 'subagent'
           ? SUBAGENT_ASSIGN_REFUSAL
-          : sessionKind === 'routine'
-            ? ROUTINE_ASSIGN_REFUSAL_TEXT
-            : ASSIGNMENT_ASSIGN_REFUSAL,
+          : sessionKind === 'swarm'
+            ? SWARM_ASSIGN_REFUSAL
+            : sessionKind === 'routine'
+              ? ROUTINE_ASSIGN_REFUSAL_TEXT
+              : ASSIGNMENT_ASSIGN_REFUSAL,
       isError: true,
     };
   }
@@ -69,9 +87,11 @@ function refuseDisallowedTool(sessionKind: AcpBridgeSessionKind, toolName: strin
       text:
         sessionKind === 'subagent'
           ? SUBAGENT_MESSAGE_TASK_REFUSAL
-          : sessionKind === 'routine'
-            ? ROUTINE_MESSAGE_TASK_REFUSAL_TEXT
-            : ASSIGNMENT_MESSAGE_TASK_REFUSAL,
+          : sessionKind === 'swarm'
+            ? SWARM_MESSAGE_TASK_REFUSAL
+            : sessionKind === 'routine'
+              ? ROUTINE_MESSAGE_TASK_REFUSAL_TEXT
+              : ASSIGNMENT_MESSAGE_TASK_REFUSAL,
       isError: true,
     };
   }
@@ -80,9 +100,11 @@ function refuseDisallowedTool(sessionKind: AcpBridgeSessionKind, toolName: strin
       text:
         sessionKind === 'subagent'
           ? SUBAGENT_SEND_MESSAGE_REFUSAL
-          : sessionKind === 'routine'
-            ? ROUTINE_SEND_MESSAGE_REFUSAL_TEXT
-            : ASSIGNMENT_SEND_MESSAGE_REFUSAL,
+          : sessionKind === 'swarm'
+            ? SWARM_SEND_MESSAGE_REFUSAL
+            : sessionKind === 'routine'
+              ? ROUTINE_SEND_MESSAGE_REFUSAL_TEXT
+              : ASSIGNMENT_SEND_MESSAGE_REFUSAL,
       isError: true,
     };
   }
@@ -91,18 +113,22 @@ function refuseDisallowedTool(sessionKind: AcpBridgeSessionKind, toolName: strin
       text:
         sessionKind === 'subagent'
           ? SUBAGENT_SPAWN_REFUSAL
-          : sessionKind === 'routine'
-            ? ROUTINE_SPAWN_REFUSAL_TEXT
-            : ASSIGNMENT_SPAWN_REFUSAL,
+          : sessionKind === 'swarm'
+            ? SWARM_SPAWN_REFUSAL
+            : sessionKind === 'routine'
+              ? ROUTINE_SPAWN_REFUSAL_TEXT
+              : ASSIGNMENT_SPAWN_REFUSAL,
       isError: true,
     };
   }
   if (ROUTINE_WRITE_TOOL_NAMES.has(toolName)) {
     return {
       text:
-        sessionKind === 'routine'
-          ? ROUTINE_WORKER_REFUSAL
-          : '当前会话不能修改或触发定时任务，请在主对话中操作。',
+        sessionKind === 'swarm'
+          ? SWARM_ROUTINE_REFUSAL
+          : sessionKind === 'routine'
+            ? ROUTINE_WORKER_REFUSAL
+            : '当前会话不能修改或触发定时任务，请在主对话中操作。',
       isError: true,
     };
   }
@@ -111,6 +137,22 @@ function refuseDisallowedTool(sessionKind: AcpBridgeSessionKind, toolName: strin
       text: NON_ROUTINE_COMPLETE_REFUSAL,
       isError: true,
     };
+  }
+  if (toolName === 'report_to_user' && sessionKind === 'swarm') {
+    return { text: SWARM_REPORT_TO_USER_REFUSAL, isError: true };
+  }
+  if ((toolName === 'cancel_task' || toolName === 'cancel_subagent') && sessionKind === 'swarm') {
+    return { text: SWARM_CANCEL_REFUSAL, isError: true };
+  }
+  if (toolName === 'swarm') {
+    return {
+      text:
+        sessionKind === 'swarm' ? SWARM_MEMBER_MANAGEMENT_REFUSAL : SWARM_MANAGEMENT_DM_ONLY_REFUSAL,
+      isError: true,
+    };
+  }
+  if (toolName === 'swarm_post' || toolName === 'swarm_read' || toolName === 'swarm_status') {
+    return { text: SWARM_BOARD_TOOL_REFUSAL, isError: true };
   }
   return {
     text: `Error: 当前会话（${sessionKind}）不支持调用工具 ${toolName}`,
@@ -195,6 +237,14 @@ export async function dispatchBridgeTool(
       return runRoutineHistoryTool(services, bot, args);
     case 'routine_complete':
       return runRoutineCompleteTool(context.conversationId, args, deps.options.onRoutineComplete);
+    case 'swarm':
+      return await runSwarmManagementBridgeTool(services, context, args);
+    case 'swarm_post':
+      return await runSwarmPostBridgeTool(services, context, args);
+    case 'swarm_read':
+      return await runSwarmReadBridgeTool(services, context, args);
+    case 'swarm_status':
+      return await runSwarmStatusBridgeTool(services, context, args);
     default:
       return { text: `Error: 未知工具 ${toolName}`, isError: true };
   }

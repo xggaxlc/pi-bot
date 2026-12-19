@@ -95,6 +95,7 @@ export function createSwarmsSchema(db: DatabaseSync): void {
       model_provider TEXT NOT NULL DEFAULT '',
       model_id TEXT NOT NULL DEFAULT '',
       thinking_level TEXT NOT NULL DEFAULT '',
+      acp_agent_id TEXT NOT NULL DEFAULT '',
       forked_from TEXT NOT NULL DEFAULT '',
       workspace_mode TEXT NOT NULL DEFAULT 'inherit' CHECK (workspace_mode IN ('inherit', 'worktree')),
       workspace_path TEXT NOT NULL DEFAULT '',
@@ -218,6 +219,7 @@ function mapMemberRow(row: Record<string, unknown>): SwarmMemberView {
   const modelProvider = String(row.model_provider ?? '').trim();
   const modelId = String(row.model_id ?? '').trim();
   const thinkingLevel = String(row.thinking_level ?? '').trim();
+  const acpAgentId = String(row.acp_agent_id ?? '').trim();
   const forkedFrom = String(row.forked_from ?? '').trim();
   const activeWakeId = String(row.active_wake_id ?? '').trim();
   const killedAt = typeof row.killed_at === 'number' && Number.isFinite(row.killed_at) ? row.killed_at : undefined;
@@ -231,6 +233,7 @@ function mapMemberRow(row: Record<string, unknown>): SwarmMemberView {
     ...(modelProvider ? { modelProvider } : {}),
     ...(modelId ? { modelId } : {}),
     ...(thinkingLevel ? { thinkingLevel } : {}),
+    ...(acpAgentId ? { acpAgentId } : {}),
     ...(forkedFrom ? { forkedFrom } : {}),
     workspaceMode: String(row.workspace_mode ?? 'inherit') as SwarmWorkspaceMode,
     workspacePath: String(row.workspace_path ?? ''),
@@ -494,6 +497,7 @@ export interface InsertSwarmMemberInput {
   modelProvider?: string;
   modelId?: string;
   thinkingLevel?: string;
+  acpAgentId?: string;
   forkedFrom?: string;
   workspaceMode?: SwarmWorkspaceMode;
   workspacePath?: string;
@@ -509,11 +513,11 @@ export function insertSwarmMemberRow(db: DatabaseSync, input: InsertSwarmMemberI
     db,
     `INSERT INTO swarm_members (
       swarm_id, name, bot_id, conversation_id, role, state,
-      model_provider, model_id, thinking_level, forked_from,
+      model_provider, model_id, thinking_level, acp_agent_id, forked_from,
       workspace_mode, workspace_path, workspace_branch, base_commit,
       last_delivered_seq, last_read_seq, active_wake_id, wake_count,
       error, created_at, updated_at, killed_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, '', ?, ?, NULL)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, '', ?, ?, NULL)`,
   ).run(
     input.swarmId,
     input.name,
@@ -524,6 +528,7 @@ export function insertSwarmMemberRow(db: DatabaseSync, input: InsertSwarmMemberI
     input.modelProvider ?? '',
     input.modelId ?? '',
     input.thinkingLevel ?? '',
+    input.acpAgentId ?? '',
     input.forkedFrom ?? '',
     input.workspaceMode ?? 'inherit',
     input.workspacePath ?? '',

@@ -14,10 +14,16 @@ import {
 } from './shared.js';
 import type { AcpDirectChatRunnerInternal } from './internal.js';
 
-export function resolveWorkingDir(this: AcpDirectChatRunnerInternal, bot: BotConfig, agentId: string): string {
+export function resolveWorkingDir(
+    this: AcpDirectChatRunnerInternal,
+    bot: BotConfig,
+    agentId: string,
+    cwdOverride?: string,
+  ): string {
     const ownWorkspace = realpathOrResolved(this.deps.store.resolveCwd(bot));
     const cfg = loadAcpConfig(this.deps.customAcpPath).acpAgents?.[agentId];
-    const configuredCwd = cfg?.cwd?.trim();
+    // 会话线程显式 cwd（Swarm worktree 成员）优先；没配再看智能体配置，最后回落到 Bot 自己的工作区。
+    const configuredCwd = cwdOverride?.trim() || cfg?.cwd?.trim();
     if (!configuredCwd) return ownWorkspace;
 
     // 先判边界、再看存不存在：指到凭据目录 / 数据目录里的路径，哪怕目录还没建起来也是违规。

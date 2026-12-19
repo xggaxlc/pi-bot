@@ -10,7 +10,7 @@
 - spawn_subagent：在当前会话名下开一个私有分身，跑完自动回投
 - cancel_subagent：中止一个自己的私有分身
 ## Swarm
-- swarm/swarm_post/swarm_read/swarm_status：仅主对话可开启并管理 Swarm、成员分身与共享消息板
+- swarm/swarm_post/swarm_read/swarm_status：仅主对话可开启并管理 Swarm、成员分身与共享消息板（成员可为原生分身或 ACP 智能体）
 ## 定时任务
 - routine_list：列出属于你自己的定时任务；新建 / 改 / 触发先 tool_search
 - routine_complete：收尾这一次执行：说明要不要找主对话，附一句结论

@@ -24,6 +24,7 @@ import { PATHS } from '../config.js';
 import { BrowserExtRelay } from './browser-ext-relay.js';
 import { FollowUpService, toFollowUpView } from './followups.js';
 import { SwarmService } from './swarm/index.js';
+import type { SwarmAcpTurnInput, SwarmAcpTurnOutcome } from './swarm/turn-task.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 import { createLiveView, type LiveStateView, type ThreadEntry } from './live-view.js';
 import { createMigrations } from './migrations.js';
@@ -363,6 +364,30 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     onChanged: (payload) => host.events.publish({ type: 'followup', data: payload }),
   });
+  const runSwarmAcpTurn = async (input: SwarmAcpTurnInput): Promise<SwarmAcpTurnOutcome> => {
+    const bot = host.store.getBot(input.botId);
+    if (!bot) return { status: 'failed', text: '', error: `Bot ${input.botId} 不存在` };
+    const acpAgentId = input.acpAgentId.trim();
+    if (!acpAgentId) return { status: 'failed', text: '', error: `Bot ${input.botId} 未绑定 ACP 智能体` };
+    const conversation = await host.harness().conversation(conversationIdOf(input.conversationId), ctx);
+    if (!conversation) {
+      return { status: 'failed', text: '', error: `Swarm 会话丢失: ${input.conversationId}` };
+    }
+    return await conversations.runAcpWorkerTurn({
+      conversation,
+      conversationId: input.conversationId,
+      // 平台侧仍是原 Bot（botId/记忆/会话归属不变），只有外部智能体按成员的 acpAgentId 选。
+      bot: { ...bot, acpAgentId },
+      modelPrompt: input.modelPrompt,
+      displayText: input.displayText,
+      sessionKind: input.sessionKind,
+      ...(input.taskId ? { taskId: input.taskId } : {}),
+      ...(input.fromBotId ? { fromBotId: input.fromBotId } : {}),
+      timeoutMs: input.timeoutMs,
+      ...(input.signal ? { signal: input.signal } : {}),
+      ...(input.cancelOnTimeout !== undefined ? { cancelOnTimeout: input.cancelOnTimeout } : {}),
+    });
+  };
   const swarms = new SwarmService({
     db: host.db,
     store: host.store,
@@ -370,6 +395,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     models: host.models,
     harness: host.harness,
     threads: host.threads,
+    runAcpTurn: runSwarmAcpTurn,
+    abortAcpConversation: (conversationId) => conversations.abortAcpIfActive(conversationId),
     subscribe: host.subscribe,
     releaseApprovals: host.releaseApprovals,
     cancelFollowUpsForConversation: (conversationId) => followUps.cancelForConversation(conversationId),

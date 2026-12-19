@@ -38,7 +38,7 @@ export interface AcpDirectChatRunnerInternal {
   readonly projector: AcpStreamProjector;
   readonly unhookCleanup: () => void;
 
-  resolveWorkingDir(bot: BotConfig, agentId: string): string;
+  resolveWorkingDir(bot: BotConfig, agentId: string, cwdOverride?: string): string;
 
   readStoredSessionId(conversationId: string): Promise<string | undefined>;
 

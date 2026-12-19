@@ -30,14 +30,25 @@ function fakeConversation() {
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-acp-turns-ws-'));
 after(() => fs.rmSync(workspace, { recursive: true, force: true }));
 
-function makeRunner(runPrompt: (options: { signal?: AbortSignal; prompt: string }) => Promise<unknown>, bot: Record<string, unknown> | undefined = { id: 'bot-a', name: 'A', acpAgentId: 'agent-x' }) {
+function makeRunner(
+  runPrompt: (options: {
+    signal?: AbortSignal;
+    prompt: string;
+    agentId?: string;
+    cwd?: string;
+    model?: string;
+    thinkingLevel?: string;
+  }) => Promise<unknown>,
+  bot: Record<string, unknown> | undefined = { id: 'bot-a', name: 'A', acpAgentId: 'agent-x' },
+  threadDoc: Record<string, unknown> = {},
+) {
   const manager = { runPrompt } as never;
   const store = {
     getBot: (id: string) => (bot && id === bot.id ? bot : undefined),
     resolveCwd: () => workspace,
     listBots: () => (bot ? [bot] : []), readSoul: () => "", readMemory: () => "",
   } as never;
-  const harness = (() => ({ snapshot: async () => ({}), commit: async () => undefined })) as never;
+  const harness = (() => ({ snapshot: async () => threadDoc, commit: async () => undefined })) as never;
   return new AcpDirectChatRunner({ harness, store, manager, onLiveUpdate: () => {} });
 }
 
@@ -88,7 +99,10 @@ test('runWorkerTurn: 未绑定 ACP 智能体时失败而不是挂起', async () 
     called += 1;
     return { text: 'x' };
   }, { id: 'bot-a', name: 'A' });
-  const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-nobind'));
+  // 两者都没绑定 ACP 智能体（调用方可传带 acpAgentId 的 bot 副本；store 与副本都没有才失败）。
+  const outcome = await runner.runWorkerTurn(
+    workerInput(conversation, 'c-nobind', { bot: { id: 'bot-a', name: 'A' } as never }),
+  );
   assert.equal(called, 0);
   assert.equal(outcome.status, 'failed');
   assert.ok(entries.some((e) => e.kind === 'app.acp-reply' && /未绑定/.test(String(e.data.error))));
@@ -153,6 +167,129 @@ test('runWorkerTurn: 超时会中止 ACP 调用并返回 timeout', async () => {
   assert.equal(sawAbort, true);
   assert.ok(Date.now() - started < 5000);
   runner.dispose();
+});
+
+test('runWorkerTurn: cancelOnTimeout:false 超时只结束等待，不中止 ACP 回合、不清队列', async () => {
+  const { conversation, entries } = fakeConversation();
+  let releaseFirst!: () => void;
+  const gate = new Promise<void>((r) => (releaseFirst = r));
+  const prompts: string[] = [];
+  let firstSignalAborted = false;
+  const runner = makeRunner(async (options) => {
+    prompts.push(options.prompt);
+    if (options.prompt === 'slow') {
+      await gate;
+      if (options.signal?.aborted) firstSignalAborted = true;
+      return { text: 'slow-done', sessionId: 's1', stopReason: 'end_turn' };
+    }
+    return { text: `done:${options.prompt}`, sessionId: 's1', stopReason: 'end_turn' };
+  });
+  const pending = runner.runWorkerTurn(
+    workerInput(conversation, 'c-no-cancel', { modelPrompt: 'slow', timeoutMs: 1000, cancelOnTimeout: false }),
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  // 用户排队消息：超时也不能被 stopRun 清掉。
+  runner.enqueueSystemInput({
+    conversation,
+    conversationId: 'c-no-cancel',
+    bot: botCfg,
+    modelPrompt: 'queued-next',
+    displayText: 'queued-next',
+    origin: 'bot',
+    fromBotId: 'bot-b',
+  } as never);
+
+  const outcome = await pending;
+  assert.equal(outcome.status, 'timeout');
+  assert.equal(firstSignalAborted, false, '超时不得 abort 正在跑的 ACP 回合');
+  assert.equal(runner.hasActiveRun('c-no-cancel'), true, 'ACP 回合应继续跑');
+
+  releaseFirst();
+  for (let i = 0; i < 200 && runner.hasActiveRun('c-no-cancel'); i += 1) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(firstSignalAborted, false);
+  assert.deepEqual(prompts, ['slow', 'queued-next'], '排队消息未被丢弃，顺序执行');
+  assert.ok(entries.some((e) => e.kind === 'app.acp-reply' && e.data.text === 'slow-done'));
+  assert.ok(entries.some((e) => e.kind === 'app.acp-reply' && e.data.text === 'done:queued-next'));
+  runner.dispose();
+});
+
+test('runWorkerTurn: bot 副本上的 acpAgentId 决定本轮外部智能体（store 里的 Bot 没绑定也可跑）', async () => {
+  const { conversation } = fakeConversation();
+  let seenAgent = '';
+  const runner = makeRunner(
+    async (options) => {
+      seenAgent = String(options.agentId ?? '');
+      return { text: 'member-done', sessionId: 's', stopReason: 'end_turn' };
+    },
+    { id: 'bot-a', name: 'A' },
+  );
+  const outcome = await runner.runWorkerTurn(
+    workerInput(conversation, 'c-agent-override', { bot: { id: 'bot-a', name: 'A', acpAgentId: 'agent-member' } }),
+  );
+  assert.equal(outcome.status, 'completed');
+  assert.equal(outcome.text, 'member-done');
+  assert.equal(seenAgent, 'agent-member');
+  runner.dispose();
+});
+
+test('runWorkerTurn: Swarm ACP 成员不继承 owner Bot 的 acpModel/acpThinkingLevel', async () => {
+  const ownerBot = {
+    id: 'bot-a',
+    name: 'A',
+    acpAgentId: 'agent-owner',
+    acpModel: 'owner-model',
+    acpThinkingLevel: 'high',
+  };
+  const memberBotCopy = { ...ownerBot, acpAgentId: 'agent-member' };
+  const seen: Array<{ agentId?: string; model?: string; thinkingLevel?: string }> = [];
+  const runner = makeRunner(async (options) => {
+    seen.push({ agentId: options.agentId, model: options.model, thinkingLevel: options.thinkingLevel });
+    return { text: 'ok', sessionId: 's', stopReason: 'end_turn' };
+  }, ownerBot);
+
+  // 不同 agent 的成员：用成员行的 acpAgentId，且不带 owner 的模型/思考档。
+  const member = await runner.runWorkerTurn(
+    workerInput(fakeConversation().conversation, 'c-acp-member', { bot: memberBotCopy, sessionKind: 'swarm' }),
+  );
+  assert.equal(member.status, 'completed');
+  assert.deepEqual(seen[0], { agentId: 'agent-member', model: undefined, thinkingLevel: undefined });
+
+  // 同 agent 的 Swarm 成员会话同样不继承（模型由外部智能体自己决定）。
+  const sameAgent = await runner.runWorkerTurn(
+    workerInput(fakeConversation().conversation, 'c-acp-member-same', { bot: ownerBot, sessionKind: 'swarm' }),
+  );
+  assert.equal(sameAgent.status, 'completed');
+  assert.deepEqual(seen[1], { agentId: 'agent-owner', model: undefined, thinkingLevel: undefined });
+
+  // DM 会话（同一 owner Bot 自己说话）保持现行为：仍用 owner 的 acpModel/acpThinkingLevel。
+  const dm = await runner.runWorkerTurn(
+    workerInput(fakeConversation().conversation, 'c-acp-dm', { bot: ownerBot, sessionKind: 'dm' }),
+  );
+  assert.equal(dm.status, 'completed');
+  assert.deepEqual(seen[2], { agentId: 'agent-owner', model: 'owner-model', thinkingLevel: 'high' });
+  runner.dispose();
+});
+
+test('runWorkerTurn: 会话线程 cwd（Swarm worktree）优先于 Bot 工作区', async () => {
+  const { conversation } = fakeConversation();
+  const altCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-acp-turns-alt-'));
+  const seen: string[] = [];
+  const runner = makeRunner(
+    async (options) => {
+      seen.push(String(options.cwd ?? ''));
+      return { text: 'ok', sessionId: 's', stopReason: 'end_turn' };
+    },
+    undefined,
+    { cwd: altCwd },
+  );
+  try {
+    const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-thread-cwd'));
+    assert.equal(outcome.status, 'completed');
+    assert.equal(fs.realpathSync(seen[0]!), fs.realpathSync(altCwd));
+  } finally {
+    fs.rmSync(altCwd, { recursive: true, force: true });
+    runner.dispose();
+  }
 });
 
 test('drainLoop: 同一会话的并发输入按入队顺序串行执行，不重叠', async () => {
