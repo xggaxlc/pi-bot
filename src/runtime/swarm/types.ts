@@ -86,6 +86,8 @@ export interface CreateSwarmInput {
   maxBoardMessages?: number;
   maxAutoWakes?: number;
   deadlineMin?: number;
+  /** 为 true 时只写主对话锚点卡、不提交 kickoff 输入（工具 create 在模型当前回合执行，避免重复起协调者回合）。 */
+  skipKickoff?: boolean;
 }
 
 export interface AddSwarmMembersInput {
