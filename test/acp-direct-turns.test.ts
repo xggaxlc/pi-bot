@@ -38,6 +38,8 @@ function makeRunner(
     cwd?: string;
     model?: string;
     thinkingLevel?: string;
+    maxWallClockSec?: number;
+    onUpdate?: (ev: unknown) => void;
   }) => Promise<unknown>,
   bot: Record<string, unknown> | undefined = { id: 'bot-a', name: 'A', acpAgentId: 'agent-x' },
   threadDoc: Record<string, unknown> = {},
@@ -503,5 +505,91 @@ test('abort() 默认不清队列：当前回合中止后，排队消息仍继续
   await runner.abort(cid);
   for (let i = 0; i < 200 && runner.hasActiveRun(cid); i += 1) await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(prompts, ['first', 'second'], '默认 abort 不动队列，第二条继续跑');
+  runner.dispose();
+});
+
+test('runWorkerTurn 空闲超时：流事件持续续期，总耗时超过空闲窗口仍完成且不传 maxWallClockSec 硬上限', async () => {
+  const { conversation, entries } = fakeConversation();
+  let seenMaxWallClockSec: number | undefined;
+  let updates = 0;
+  const runner = makeRunner(async (options) => {
+    seenMaxWallClockSec = options.maxWallClockSec;
+    // 每 25ms 一条流事件，共 8 条（~200ms）；空闲窗口 90ms：不续期的话 ~90ms 就超时了。
+    for (let i = 0; i < 8; i += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+      options.onUpdate?.({ type: 'text', text: `chunk-${i}` });
+      updates += 1;
+    }
+    return { text: 'streamed-done', sessionId: 's', stopReason: 'end_turn' };
+  });
+  const started = Date.now();
+  const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-idle-renew', { timeoutMs: 90 }));
+  const elapsed = Date.now() - started;
+  assert.equal(outcome.status, 'completed');
+  assert.equal(outcome.text, 'streamed-done');
+  assert.equal(updates, 8);
+  assert.ok(elapsed > 90, `总耗时 ${elapsed}ms 应超过空闲窗口（活动持续续期）`);
+  assert.equal(seenMaxWallClockSec, undefined, '不再传 maxWallClockSec 硬上限（会截断活动续期）');
+  assert.ok(entries.some((e) => e.kind === 'app.acp-reply' && e.data.text === 'streamed-done'));
+  assert.equal(runner.hasActiveRun('c-idle-renew'), false);
+  runner.dispose();
+});
+
+test('runWorkerTurn 空闲超时：活动停止后从最后一次活动起算超时', async () => {
+  const { conversation } = fakeConversation();
+  let sawAbort = false;
+  let eventAt = 0;
+  const started = Date.now();
+  const runner = makeRunner(
+    (options) =>
+      new Promise((_resolve, reject) => {
+        options.signal?.addEventListener('abort', () => {
+          sawAbort = true;
+          reject(new AcpClientError('cancelled', 'cancelled'));
+        });
+        // 30ms 时来一条活动，之后保持静默。
+        setTimeout(() => {
+          eventAt = Date.now() - started;
+          options.onUpdate?.({ type: 'thinking', text: 'still here' });
+        }, 30);
+      }),
+  );
+  const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-idle-quiet', { timeoutMs: 100 }));
+  const total = Date.now() - started;
+  assert.equal(outcome.status, 'timeout');
+  assert.equal(sawAbort, true);
+  assert.ok(eventAt >= 15, `应收到活动事件（${eventAt}ms）`);
+  assert.ok(total - eventAt >= 85, `超时应从最后一次活动起算（总耗时 ${total}ms，活动在 ${eventAt}ms）`);
+  assert.ok(total < 800, `不应被拖得太久（总耗时 ${total}ms）`);
+  runner.dispose();
+});
+
+test('runWorkerTurn 空闲超时：cancelOnTimeout:true 超时中止当前回合并清空排队项', async () => {
+  const { conversation } = fakeConversation();
+  const prompts: string[] = [];
+  let sawAbort = false;
+  const runner = makeRunner((options) => {
+    prompts.push(options.prompt);
+    if (options.prompt === 'hung') {
+      return new Promise((_resolve, reject) => {
+        options.signal?.addEventListener('abort', () => {
+          sawAbort = true;
+          reject(new AcpClientError('cancelled', 'cancelled'));
+        });
+      });
+    }
+    return Promise.resolve({ text: options.prompt, sessionId: 's', stopReason: 'end_turn' });
+  });
+  const cid = 'c-idle-clear-queue';
+  const first = runner.runWorkerTurn(workerInput(conversation, cid, { modelPrompt: 'hung', timeoutMs: 80 }));
+  await new Promise((r) => setTimeout(r, 20));
+  const second = runner.runWorkerTurn(workerInput(conversation, cid, { modelPrompt: 'queued-wake', timeoutMs: 5000 }));
+  const [firstOutcome, secondOutcome] = await Promise.all([first, second]);
+  assert.equal(firstOutcome.status, 'timeout');
+  assert.equal(sawAbort, true, '超时必须中止当前 ACP 回合');
+  assert.equal(secondOutcome.status, 'cancelled', '排队中的第二条被 stopRun 清掉并结算 cancelled');
+  assert.deepEqual(prompts, ['hung'], '排队的第二条不得执行');
+  for (let i = 0; i < 100 && runner.hasActiveRun(cid); i += 1) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(runner.hasActiveRun(cid), false);
   runner.dispose();
 });

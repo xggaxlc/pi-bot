@@ -110,6 +110,11 @@ export interface ActiveDirectConversation {
   roundSettlement?: DirectTurnSettlement;
   currentAbort?: AbortController;
   cancelRequested: boolean;
+  /**
+   * 最近一次会话活动的时刻（ms）：每条 item 开始执行、每次 ACP 流事件（text / thinking / usage / tool_call /
+   * tool_call_update）都会刷新。调度看门狗据此把「墙钟超时」换成「空闲超时」：有活动就续期。
+   */
+  lastActivityAt?: number;
   partial: string;
   partialThinking: string;
   toolOrder: string[];
@@ -171,12 +176,13 @@ export interface AcpWorkerTurnInput {
   sessionKind: AcpBridgeSessionKind;
   taskId?: string;
   fromBotId?: string;
+  /** 空闲超时（ms）：连续无任何流活动 / 新条目达到该时长才判超时（有活动自动续期）。 */
   timeoutMs: number;
   signal?: AbortSignal;
   /**
-   * 超时（`timeoutMs`）到达时是否中断正在跑的 ACP 回合并清空排队（默认 `true`，保持既有行为）。
+   * 空闲超时到达时是否中断正在跑的 ACP 回合并清空排队（默认 `true`，保持既有行为）。
    * `false`：只结束本次等待并返回 `{ status: 'timeout' }`——不 `stopRun()`、不 abort 当前 ACP 回合、
-   * 不清队列（也不能给这一条加 `maxWallClockSec` 硬上限），用于「协调者会话即用户主对话」的场景。
+   * 不清队列，用于「协调者会话即用户主对话」的场景。
    */
   cancelOnTimeout?: boolean;
 }

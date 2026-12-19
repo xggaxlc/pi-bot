@@ -24,6 +24,7 @@ import { PATHS } from '../config.js';
 import { BrowserExtRelay } from './browser-ext-relay.js';
 import { FollowUpService, toFollowUpView } from './followups.js';
 import { SwarmService } from './swarm/index.js';
+import { createSwarmActivitySubscriber } from './swarm/activity.js';
 import type { SwarmAcpTurnInput, SwarmAcpTurnOutcome } from './swarm/turn-task.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 import { createLiveView, type LiveStateView, type ThreadEntry } from './live-view.js';
@@ -396,6 +397,10 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     harness: host.harness,
     threads: host.threads,
     runAcpTurn: runSwarmAcpTurn,
+    // 原生回合的空闲超时续期：会话有实时输出 / 工具调用 / 用量更新 / 新条目都算一次活动。
+    subscribeActivity: createSwarmActivitySubscriber((conversationId, listener) =>
+      conversations.subscribe(conversationId, listener),
+    ),
     // Swarm 成员中止（暂停 / 收口 / 终止成员 / stop_all）：连队列里尚未开跑的旧唤醒一起清掉，避免中止后又跑残留 wake。
     abortAcpConversation: (conversationId) => conversations.abortAcpIfActive(conversationId, { clearQueue: true }),
     subscribe: host.subscribe,

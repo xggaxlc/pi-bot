@@ -35,7 +35,9 @@ export const MAX_BOARD_BODY_CHARS = 8192;
 export const MAX_FALLBACK_BODY_CHARS = 2000;
 export const MAX_DELIVERY_MESSAGES = 20;
 export const MAX_DELIVERY_BYTES = 16 * 1024;
-export const SWARM_TURN_TIMEOUT_MS = 20 * 60_000;
+export const SWARM_IDLE_TIMEOUT_DEFAULT_MIN = 30;
+export const SWARM_MAX_IDLE_TIMEOUT_MIN = 1440;
+export const SWARM_TURN_IDLE_TIMEOUT_MS = SWARM_IDLE_TIMEOUT_DEFAULT_MIN * 60_000;
 export const MEMBER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,23}$/;
 export const RESERVED_MEMBER_NAMES = new Set(['all', 'coordinator', 'user', 'system']);
 
@@ -52,9 +54,13 @@ export interface SwarmTurnTaskCheckpoint {
   startedAt: number;
 }
 
+/** 订阅一个会话的活动信号（流式输出 / 工具调用 / 用量更新 / 新条目）：每次活动调 `onActivity`，返回取消订阅函数。 */
+export type SwarmActivitySubscriber = (conversationId: string, onActivity: () => void) => () => void;
+
 /**
  * ACP 回合钩子（由 platform-wiring 注入；形状与 turn-task.ts 的 `SwarmAcpTurnInput` / `SwarmAcpTurnOutcome` 一致）。
  * `sessionKind: 'dm'` 用于 ACP Bot 协调者回合（`cancelOnTimeout: false`，不得打断用户 DM）；`'swarm'` 用于 ACP 成员回合。
+ * `timeoutMs` 是空闲超时：连续无活动（无流式输出 / 工具调用 / 用量更新）达到该时长才判超时。
  */
 export interface SwarmAcpTurnHookInput {
   conversationId: string;
@@ -87,6 +93,8 @@ export interface SwarmServiceDeps {
   threads(): ThreadService;
   /** ACP 协调者 / ACP 成员回合（platform-wiring 注入）。 */
   runAcpTurn?: SwarmAcpTurnHook;
+  /** 原生回合的活动订阅（platform-wiring 注入；缺省时退化为无活动的墙钟超时）。 */
+  subscribeActivity?: SwarmActivitySubscriber;
   /** 中止正在运行的 ACP 回合（kill / close / pause / stop_all 用）。 */
   abortAcpConversation?: (conversationId: string) => void | Promise<void>;
   subscribe?(conversationId: string): unknown;

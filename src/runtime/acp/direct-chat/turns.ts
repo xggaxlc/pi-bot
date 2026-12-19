@@ -87,7 +87,7 @@ export function enqueueSystemInput(this: AcpDirectChatRunnerInternal, input: Acp
 
 export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome> {
     const submissionId = `acp-work-${crypto.randomUUID()}`;
-    const timeoutMs = Math.max(1000, Math.floor(input.timeoutMs));
+    const timeoutMs = Math.max(1, Math.floor(input.timeoutMs));
     const cancelOnTimeout = input.cancelOnTimeout !== false;
     // 调用方可能传「带 acpAgentId 的 bot 副本」（Swarm ACP 成员）：平台侧仍按 bot.id 归属，
     // 但这一轮选外部智能体用副本上的 acpAgentId。
@@ -102,9 +102,8 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
       fromBotId: input.fromBotId,
       settlement,
       ...(agentIdOverride ? { agentIdOverride } : {}),
-      // cancelOnTimeout:false 时不能给这条加硬墙钟上限：那会在 timeoutMs 处把仍在跑（或排队）的对话回合
-      // 杀掉，违背「超时只结束等待、不打断会话」。
-      ...(cancelOnTimeout ? { maxWallClockSec: Math.max(1, Math.ceil(timeoutMs / 1000)) + 1 } : {}),
+      // 空闲超时由下面的看门狗负责：有流活动 / 新条目就续期。不再给这条加 maxWallClockSec 硬上限——
+      // 那会在固定墙钟处把仍在流式输出的回合杀掉，让活动续期失效。
     };
 
     const active = this.enqueueTurn(
@@ -138,17 +137,33 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
       input.signal?.addEventListener('abort', onAbort, { once: true });
     }
 
-    // 超时只唤醒这次等待；`cancelOnTimeout:false` 时循环与当前回合不受影响。
+    // 空闲超时只唤醒这次等待（`cancelOnTimeout:false` 时循环与当前回合不受影响）。
+    // 看门狗循环：每次醒来比较 `active.lastActivityAt` 与本轮开始 / 上次活动，有活动就按剩余空闲时间重新武装，
+    // 连续空闲满 `timeoutMs` 才触发超时逻辑。`drainLoop` 每条 item 开跑与 projector 的每个流事件都会刷新它。
+    const turnStartedAt = Date.now();
+    let waitDone = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let wakeTimeoutWait!: () => void;
     const timeoutWait = new Promise<'timeout'>((resolve) => {
       wakeTimeoutWait = () => resolve('timeout');
     });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      if (cancelOnTimeout) stopRun();
-      wakeTimeoutWait();
-    }, timeoutMs);
-    timer.unref?.();
+    const armIdleWatchdog = () => {
+      if (waitDone || timedOut || externallyAborted) return;
+      const activityAt = Math.max(turnStartedAt, active.lastActivityAt ?? 0);
+      const remaining = timeoutMs - Math.max(0, Date.now() - activityAt);
+      if (remaining <= 0) {
+        timedOut = true;
+        if (cancelOnTimeout) stopRun();
+        wakeTimeoutWait();
+        return;
+      }
+      timer = setTimeout(() => {
+        timer = undefined;
+        armIdleWatchdog();
+      }, remaining);
+      timer.unref?.();
+    };
+    armIdleWatchdog();
 
     let itemResult: DirectTurnResult | undefined;
     try {
@@ -180,7 +195,8 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
         }
       }
     } finally {
-      clearTimeout(timer);
+      waitDone = true;
+      if (timer) clearTimeout(timer);
       input.signal?.removeEventListener('abort', onAbort);
     }
 
@@ -222,6 +238,7 @@ export async function drainLoop(this: AcpDirectChatRunnerInternal, conversationI
         currentItem = nextItem;
         run.currentItem = nextItem;
         run.cancelRequested = false;
+        run.lastActivityAt = Date.now();
         run.partial = '';
         run.partialThinking = '';
         run.toolOrder = [];

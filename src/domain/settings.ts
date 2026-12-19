@@ -54,6 +54,7 @@ export const SETTINGS: SettingSpec[] = [
   { key: 'swarm.maxAutoWakes', group: 'swarm', label: '无人工介入连续自动唤醒上限', hint: '成员之间连续自动 @ 唤醒达到该次数后自动暂停并弹决定卡；人工插话可重置计数（默认 80，范围 4–500）。', type: 'int', default: 80, overridable: true, min: 4, max: 500 },
   { key: 'swarm.maxBoardMessages', group: 'swarm', label: 'Swarm 消息板 Bot 发言上限', hint: '单个 Swarm 内成员与协调者累计在消息板发言的上限，超出后自动暂停等待拍板（默认 240，范围 10–2000）。', type: 'int', default: 240, overridable: true, min: 10, max: 2000 },
   { key: 'swarm.deadlineMin', group: 'swarm', label: 'Swarm 默认截止时长', hint: 'Swarm 从开启到自动暂停的最长持续时间（默认 180 分钟，范围 5–1440 分钟）。', type: 'int', unit: 'min', default: 180, overridable: true, min: 5, max: 1440 },
+  { key: 'swarm.idleTimeoutMin', group: 'swarm', label: '成员空闲超时', hint: 'Swarm 成员单轮唤醒后连续无活动（无输出、工具调用或新条目）达到该时长即判定超时并停止；期间有产出会自动续期（默认 30 分钟，范围 1–1440 分钟）。', type: 'int', unit: 'min', default: 30, overridable: true, min: 1, max: 1440 },
   // Wall-clock limit of one shell tool call (R-a, C5-3). `bash`/`remote_bash` never had a default, so a
   // busy-spinning script waited forever (P0#1). Overridable: a bot that runs long builds can ask
   // for more without changing the global value every other bot inherits.

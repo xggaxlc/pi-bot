@@ -54,6 +54,8 @@ export interface ProjectableDirectRun {
   contextTokens?: number;
   contextWindow?: number;
   flushTimer?: ReturnType<typeof setTimeout>;
+  /** 最近一次 ACP 流事件的时刻（ms）；空闲看门狗据此续期（见 `runWorkerTurn`）。 */
+  lastActivityAt?: number;
 }
 
 export interface AcpStreamProjectorDeps {
@@ -172,6 +174,8 @@ export class AcpStreamProjector {
     onFirstChunk?: () => void,
   ): void {
     if (!this.deps.isCurrentRun(conversationId, run)) return;
+    // 任何流事件（text / thinking / usage / tool_call / tool_call_update）都算活动：刷新空闲超时基准。
+    run.lastActivityAt = Date.now();
     if (ev.type === 'text') {
       onFirstChunk?.();
       run.partial += ev.text;

@@ -116,6 +116,7 @@ export class SwarmService {
       threads: () => deps.threads(),
       callbacks: this.router.callbacks,
       runAcpTurn: deps.runAcpTurn,
+      subscribeActivity: deps.subscribeActivity,
       now: deps.now,
       turnTimeoutMs: deps.turnTimeoutMs,
     });

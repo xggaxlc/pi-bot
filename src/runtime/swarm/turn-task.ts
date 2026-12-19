@@ -20,14 +20,15 @@ import { renderPrompt } from '../../prompts/render.js';
 import { neutralizeIdentityPrefixes } from '../../security/external-content.js';
 import { errorMessage } from '../errors.js';
 import { formatSwarmTaskId } from '../session-kind.js';
-import { readSessionAnswer, waitSubmissionBounded } from '../session-probe.js';
+import { readSessionAnswer, waitSubmissionIdleBounded } from '../session-probe.js';
 import { neutralizeBoardBody } from './mentions.js';
+import { resolveSwarmIdleTimeoutMs } from './member-spawn.js';
 import type { ThreadService } from '../threads.js';
 import {
   MAX_DELIVERY_BYTES,
   MAX_DELIVERY_MESSAGES,
   SWARM_TURN_TASK_NAME,
-  SWARM_TURN_TIMEOUT_MS,
+  type SwarmActivitySubscriber,
   type SwarmAcpTurnHook,
   type SwarmAcpTurnHookInput,
   type SwarmAcpTurnHookOutcome,
@@ -53,7 +54,10 @@ export interface SwarmTurnTaskDeps {
   threads(): ThreadService;
   callbacks: SwarmRouterCallbacks;
   runAcpTurn?: SwarmRunAcpTurn;
+  /** 原生回合的活动订阅（platform-wiring 接入；缺省时退化为无活动的墙钟超时）。 */
+  subscribeActivity?: SwarmActivitySubscriber;
   now?: () => number;
+  /** 测试覆盖：空闲超时 ms（不传则每轮按 `swarm.botId` 读设置 `swarm.idleTimeoutMin`）。 */
   turnTimeoutMs?: number;
 }
 
@@ -133,7 +137,6 @@ function formatBoardDelivery(
 
 export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
   const now = () => (deps.now ? deps.now() : Date.now());
-  const timeoutMs = Math.max(1_000, deps.turnTimeoutMs ?? SWARM_TURN_TIMEOUT_MS);
 
   return defineTask<SwarmTurnTaskInput, SwarmTurnTaskCheckpoint, { status: string }, object>({
     name: SWARM_TURN_TASK_NAME,
@@ -168,6 +171,8 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
         }
 
         const targetConversationId = isCoordinator ? swarm.coordinatorConversationId : member!.conversationId;
+        // 每轮实时读设置（按 swarm.botId 解析全局 + 单 Bot 覆写），改设置后下一轮生效；成员与服务端协调者共用。
+        const idleTimeoutMs = resolveSwarmIdleTimeoutMs(swarm.botId, deps.turnTimeoutMs);
         const afterSeq = isCoordinator
           ? Math.max(0, wake.fromSeq - 1, getCoordinatorLastDeliveredSeq(deps.db.db, swarmId))
           : member!.lastDeliveredSeq;
@@ -241,7 +246,6 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
               },
               bgCtx,
             );
-            const remainingMs = Math.max(1, timeoutMs - (now() - startedAt));
             const turnInput: SwarmAcpTurnInput = {
               conversationId: targetConversationId,
               botId: swarm.botId,
@@ -250,7 +254,8 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
               displayText: formatted.preview || 'Swarm 板面唤醒',
               sessionKind: isCoordinator ? 'dm' : 'swarm',
               ...(isCoordinator ? {} : { taskId: formatSwarmTaskId(swarm.id, memberName) }),
-              timeoutMs: remainingMs,
+              // 空闲超时：每次有输出 / 工具调用 / 用量更新都会续期，连续无活动满窗才判超时。
+              timeoutMs: idleTimeoutMs,
               // 协调者会话即用户的 DM：超时只结束等待，不能打断用户和 ACP Bot 的对话。
               cancelOnTimeout: !isCoordinator,
               ...(!isCoordinator && ctx.abortSignal ? { signal: ctx.abortSignal } : {}),
@@ -321,8 +326,16 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
               bgCtx,
             );
 
-            const remainingMs = Math.max(1, timeoutMs - (now() - startedAt));
-            const waited = await waitSubmissionBounded(submission, runtime, ctx, remainingMs);
+            const subscribeActivity = deps.subscribeActivity;
+            const waited = await waitSubmissionIdleBounded(submission, runtime, ctx, idleTimeoutMs, {
+              now,
+              ...(subscribeActivity
+                ? {
+                    subscribeActivity: (onActivity: () => void) =>
+                      subscribeActivity(targetConversationId, onActivity),
+                  }
+                : {}),
+            });
             const wakeCancelled =
               ctx.abortSignal?.aborted || getSwarmWakeRow(deps.db.db, wakeId)?.status === 'cancelled';
             if (wakeCancelled) {

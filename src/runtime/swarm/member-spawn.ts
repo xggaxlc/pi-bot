@@ -16,10 +16,12 @@ import {
   DEFAULT_MAX_BOARD_MESSAGES,
   DEFAULT_MAX_CONCURRENT,
   DEFAULT_MAX_MEMBERS,
+  SWARM_IDLE_TIMEOUT_DEFAULT_MIN,
   SWARM_MAX_AUTO_WAKES_CAP,
   SWARM_MAX_BOARD_MESSAGES_CAP,
   SWARM_MAX_CONCURRENT_CAP,
   SWARM_MAX_DEADLINE_MIN,
+  SWARM_MAX_IDLE_TIMEOUT_MIN,
   SWARM_MAX_MEMBERS_CAP,
   type CreateSwarmInput,
   type SwarmServiceDeps,
@@ -33,6 +35,24 @@ export function resolveSwarmBudgets(botId: string, input: Partial<CreateSwarmInp
   const maxAutoWakes = clampPositiveInt(input.maxAutoWakes, clampPositiveInt(s['swarm.maxAutoWakes'], DEFAULT_MAX_AUTO_WAKES, 4, SWARM_MAX_AUTO_WAKES_CAP), 4, SWARM_MAX_AUTO_WAKES_CAP);
   const deadlineMin = clampPositiveInt(input.deadlineMin, clampPositiveInt(s['swarm.deadlineMin'], DEFAULT_DEADLINE_MIN, 5, SWARM_MAX_DEADLINE_MIN), 5, SWARM_MAX_DEADLINE_MIN);
   return { maxMembers, maxConcurrent, maxBoardMessages, maxAutoWakes, deadlineMin };
+}
+
+/**
+ * Swarm 成员单轮的空闲超时（ms）：每次 wake 实时读 `swarm.idleTimeoutMin`（按 `swarm.botId` 解析全局 + 单 Bot 覆写），
+ * 改设置后下一轮生效；`overrideMs` 是测试覆盖，含义同样是空闲超时 ms。
+ */
+export function resolveSwarmIdleTimeoutMs(botId: string, overrideMs?: number): number {
+  if (typeof overrideMs === 'number' && Number.isFinite(overrideMs)) {
+    return Math.max(1, Math.floor(overrideMs));
+  }
+  const s = resolveSettings(botId).values;
+  const minutes = clampPositiveInt(
+    s['swarm.idleTimeoutMin'],
+    SWARM_IDLE_TIMEOUT_DEFAULT_MIN,
+    1,
+    SWARM_MAX_IDLE_TIMEOUT_MIN,
+  );
+  return minutes * 60_000;
 }
 
 const bgCtx: Context = BACKGROUND_CONTEXT;
