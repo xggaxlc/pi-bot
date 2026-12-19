@@ -42,7 +42,7 @@ const MEMBER_STATE_META: Record<SwarmMemberView['state'], MemberStateMeta> = {
   working: {
     pill: 'bg-sky-500/15 text-sky-800 border-sky-500/35 dark:bg-sky-500/20 dark:text-sky-200 dark:border-sky-400/40',
     dot: 'bg-sky-500 dark:bg-sky-400 motion-safe:animate-pulse',
-    card: 'border-sky-500/30 dark:border-sky-400/35 border-l-[3px] border-l-sky-500 dark:border-sky-400 bg-sky-500/[0.04] dark:bg-sky-500/[0.08]',
+    card: 'border-sky-500/30 dark:border-sky-400/35 border-l-[3px] border-l-sky-500 dark:border-l-sky-400 bg-sky-500/[0.04] dark:bg-sky-500/[0.08]',
     name: 'text-[var(--text-primary)]',
     Icon: Loader2,
     iconClass: 'motion-safe:animate-spin text-sky-700 dark:text-sky-300',
