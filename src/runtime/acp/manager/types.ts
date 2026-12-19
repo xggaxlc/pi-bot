@@ -35,6 +35,12 @@ export interface AcpRunPromptInput {
   thinkingLevel?: string;
   timeoutSec?: number;
   maxWallClockSec?: number;
+  /**
+   * Per-turn idle-watchdog window in ms. Unlike `timeoutSec` it is NOT clamped to `ACP_MAX_TIMEOUT_SEC` (1h),
+   * so callers with their own idle window (Swarm members/coordinators, settings 1–1440 min) can keep the
+   * manager watchdog as a fallback behind theirs. Wins over the agent's `timeoutSec`.
+   */
+  idleTimeoutMs?: number;
   systemPromptAppend?: string;
   mcpServers?: McpServer[];
   resolveMcpServers?: (init: InitializeResponse) => Promise<McpServer[]> | McpServer[];

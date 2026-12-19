@@ -26,6 +26,12 @@ import type {
 } from './types.js';
 import type { AcpDirectChatRunnerInternal } from './internal.js';
 
+/**
+ * runner 级空闲看门狗先于 manager 内部空闲看门狗触发的余量（ms）：manager 阈值设得比本轮空闲窗口大一点，
+ * 超时结算才走 runner 的 `timeout` 语义与统一文案；manager 仍是兜底（例如 runner 被挂住）。
+ */
+const IDLE_TIMEOUT_MANAGER_MARGIN_MS = 10_000;
+
 export async function sendMessage(
     this: AcpDirectChatRunnerInternal,
     input: AcpDirectSendInput,
@@ -87,7 +93,9 @@ export function enqueueSystemInput(this: AcpDirectChatRunnerInternal, input: Acp
 
 export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome> {
     const submissionId = `acp-work-${crypto.randomUUID()}`;
-    const timeoutMs = Math.max(1000, Math.floor(input.timeoutMs));
+    const idleTimeout = input.idleTimeout === true;
+    // 空闲模式允许很短的测试窗口（1ms 下限）；墙钟模式保持原来的 1000ms 下限。
+    const timeoutMs = Math.max(idleTimeout ? 1 : 1000, Math.floor(input.timeoutMs));
     const cancelOnTimeout = input.cancelOnTimeout !== false;
     // 调用方可能传「带 acpAgentId 的 bot 副本」（Swarm ACP 成员）：平台侧仍按 bot.id 归属，
     // 但这一轮选外部智能体用副本上的 acpAgentId。
@@ -102,9 +110,12 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
       fromBotId: input.fromBotId,
       settlement,
       ...(agentIdOverride ? { agentIdOverride } : {}),
-      // cancelOnTimeout:false 时不能给这条加硬墙钟上限：那会在 timeoutMs 处把仍在跑（或排队）的对话回合
-      // 杀掉，违背「超时只结束等待、不打断会话」。
-      ...(cancelOnTimeout ? { maxWallClockSec: Math.max(1, Math.ceil(timeoutMs / 1000)) + 1 } : {}),
+      // 空闲模式由下面的看门狗负责：有流活动 / 新条目就续期，所以不能给这条加 maxWallClockSec 硬上限
+      // （那会在固定墙钟处把仍在流式输出的回合杀掉，让活动续期失效）。墙钟模式保持原行为：
+      // cancelOnTimeout 时给 manager 一个略大于 timeoutMs 的硬上限（+1s 余量），确保到点也能中止。
+      ...(cancelOnTimeout && !idleTimeout ? { maxWallClockSec: Math.max(1, Math.ceil(timeoutMs / 1000)) + 1 } : {}),
+      // 空闲窗口透传给 executeOneTurn → manager，作为比 runner 看门狗更晚的兜底阈值。
+      ...(idleTimeout ? { idleTimeoutMs: timeoutMs } : {}),
     };
 
     const active = this.enqueueTurn(
@@ -138,17 +149,46 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
       input.signal?.addEventListener('abort', onAbort, { once: true });
     }
 
-    // 超时只唤醒这次等待；`cancelOnTimeout:false` 时循环与当前回合不受影响。
+    // 超时只唤醒这次等待（`cancelOnTimeout:false` 时循环与当前回合不受影响）。
+    let waitDone = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let wakeTimeoutWait!: () => void;
     const timeoutWait = new Promise<'timeout'>((resolve) => {
       wakeTimeoutWait = () => resolve('timeout');
     });
-    const timer = setTimeout(() => {
+    const fireTimeout = () => {
+      if (waitDone || timedOut || externallyAborted) return;
       timedOut = true;
       if (cancelOnTimeout) stopRun();
       wakeTimeoutWait();
-    }, timeoutMs);
-    timer.unref?.();
+    };
+    if (idleTimeout) {
+      // 空闲看门狗循环：每次醒来比较 `active.lastActivityAt` 与本轮开始 / 上次活动，有活动就按剩余空闲时间重新武装，
+      // 连续空闲满 `timeoutMs` 才触发超时逻辑。`drainLoop` 每条 item 开跑与 projector 的每个流事件都会刷新它。
+      const turnStartedAt = Date.now();
+      const armIdleWatchdog = () => {
+        if (waitDone || timedOut || externallyAborted) return;
+        const activityAt = Math.max(turnStartedAt, active.lastActivityAt ?? 0);
+        const remaining = timeoutMs - Math.max(0, Date.now() - activityAt);
+        if (remaining <= 0) {
+          fireTimeout();
+          return;
+        }
+        timer = setTimeout(() => {
+          timer = undefined;
+          armIdleWatchdog();
+        }, remaining);
+        timer.unref?.();
+      };
+      armIdleWatchdog();
+    } else {
+      // 墙钟模式（默认，assignment / subagent / routine 的剩余墙钟预算）：到点就超时，活动不续期。
+      timer = setTimeout(() => {
+        timer = undefined;
+        fireTimeout();
+      }, timeoutMs);
+      timer.unref?.();
+    }
 
     let itemResult: DirectTurnResult | undefined;
     try {
@@ -180,7 +220,8 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
         }
       }
     } finally {
-      clearTimeout(timer);
+      waitDone = true;
+      if (timer) clearTimeout(timer);
       input.signal?.removeEventListener('abort', onAbort);
     }
 
@@ -222,6 +263,7 @@ export async function drainLoop(this: AcpDirectChatRunnerInternal, conversationI
         currentItem = nextItem;
         run.currentItem = nextItem;
         run.cancelRequested = false;
+        run.lastActivityAt = Date.now();
         run.partial = '';
         run.partialThinking = '';
         run.toolOrder = [];
@@ -461,6 +503,10 @@ export async function executeOneTurn(
         model: bot.acpModel,
         thinkingLevel: bot.acpThinkingLevel,
         ...(item.maxWallClockSec ? { maxWallClockSec: item.maxWallClockSec } : {}),
+        // 空闲模式：把空闲窗口 + 余量交给 manager，避免 agent 配置的 10 分钟默认看门狗抢先以 failed 结算。
+        ...(item.idleTimeoutMs !== undefined
+          ? { idleTimeoutMs: item.idleTimeoutMs + IDLE_TIMEOUT_MANAGER_MARGIN_MS }
+          : {}),
         ...(!sessionIdToUse ? { systemPromptAppend: buildSystemPrompt() } : {}),
         ...(bridgeServers
           ? {

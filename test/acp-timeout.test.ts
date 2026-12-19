@@ -16,7 +16,9 @@ process.env.PI_BOT_DATA = dataDir;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { ACP_DEFAULT_TIMEOUT_SEC, ACP_MAX_TURN_WALL_CLOCK_SEC } = await import('../src/domain/acp-config.js');
-const { AcpClientError, AcpClientManager } = await import('../src/runtime/acp-manager.js');
+const { AcpClientError, AcpClientManager, resolvePromptIdleTimeoutMs } = await import(
+  '../src/runtime/acp-manager.js'
+);
 const { AcpPlatformBridge } = await import('../src/runtime/acp-platform-bridge.js');
 
 const fixturePath = path.resolve(
@@ -47,6 +49,54 @@ function writeAgentConfig(cfgPath: string, agentId = 'timeout-agent', timeoutSec
 test('ACP_MAX_TURN_WALL_CLOCK_SEC 默认给出 4 小时硬兜底上限', () => {
   assert.equal(ACP_DEFAULT_TIMEOUT_SEC, 600);
   assert.equal(ACP_MAX_TURN_WALL_CLOCK_SEC, 4 * 3600);
+});
+
+test('resolvePromptIdleTimeoutMs：显式 idleTimeoutMs 优先于 agent timeoutSec，且不被 1h 上限截断', () => {
+  assert.equal(resolvePromptIdleTimeoutMs(undefined, undefined, 600), 600_000);
+  // Swarm 默认 30 分钟 + 余量：不被 agent 配置的默认 600s 看门狗截断
+  assert.equal(resolvePromptIdleTimeoutMs(undefined, 30 * 60_000 + 10_000, 600), 1_810_000);
+  // 设置上限 1440 分钟 + 余量：不被 ACP_MAX_TIMEOUT_SEC（1h）截断
+  assert.ok(resolvePromptIdleTimeoutMs(undefined, 1440 * 60_000 + 10_000, 600) > 3600 * 1000);
+  // manager 级测试覆写的优先级最高
+  assert.equal(resolvePromptIdleTimeoutMs(120, 30 * 60_000, 600), 120);
+  // 非法值回退到 agent timeoutSec
+  assert.equal(resolvePromptIdleTimeoutMs(undefined, 0, 600), 600_000);
+  assert.equal(resolvePromptIdleTimeoutMs(undefined, Number.NaN, 600), 600_000);
+});
+
+test('runPrompt 的 idleTimeoutMs 覆盖 agent 配置的默认 600s 看门狗', async () => {
+  const cfgPath = path.join(testDir, 'acp-per-turn-idle.json');
+  writeAgentConfig(cfgPath); // timeoutSec = 600
+  const manager = new AcpClientManager({ probeTimeoutMs: 5000, maxTurnWallClockMs: 5000 });
+
+  try {
+    const warm = await manager.runPrompt({
+      agentId: 'timeout-agent',
+      prompt: 'warm-up',
+      cwd: workspaceDir,
+      customPath: cfgPath,
+    });
+    assert.ok(warm.text.includes('turn=1'));
+
+    await assert.rejects(
+      () =>
+        manager.runPrompt({
+          agentId: 'timeout-agent',
+          prompt: 'DELAY_MS:1500',
+          cwd: workspaceDir,
+          sessionId: warm.sessionId,
+          idleTimeoutMs: 150,
+          customPath: cfgPath,
+        }),
+      (err: unknown) =>
+        err instanceof AcpClientError &&
+        err.code === 'timeout' &&
+        err.message.includes('连续 150 毫秒无响应') &&
+        err.partial?.reason === 'idle',
+    );
+  } finally {
+    await manager.closeAll();
+  }
 });
 
 test('持续流式输出自动续期空闲超时，不中断长轮次且保留热会话', async () => {

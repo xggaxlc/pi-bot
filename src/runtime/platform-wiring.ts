@@ -24,6 +24,7 @@ import { PATHS } from '../config.js';
 import { BrowserExtRelay } from './browser-ext-relay.js';
 import { FollowUpService, toFollowUpView } from './followups.js';
 import { SwarmService } from './swarm/index.js';
+import { createSwarmActivitySubscriber } from './swarm/activity.js';
 import type { SwarmAcpTurnInput, SwarmAcpTurnOutcome } from './swarm/turn-task.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 import { createLiveView, type LiveStateView, type ThreadEntry } from './live-view.js';
@@ -384,6 +385,9 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
       ...(input.taskId ? { taskId: input.taskId } : {}),
       ...(input.fromBotId ? { fromBotId: input.fromBotId } : {}),
       timeoutMs: input.timeoutMs,
+      // Swarm 回合的 timeoutMs 是空闲超时（成员与 ACP 协调者都算，按场景而非 sessionKind 判）：有活动就续期。
+      // 其它 runAcpWorker 调用（assignment / subagent / routine）传的是剩余墙钟预算，保持默认墙钟语义。
+      idleTimeout: true,
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.cancelOnTimeout !== undefined ? { cancelOnTimeout: input.cancelOnTimeout } : {}),
     });
@@ -396,6 +400,10 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     harness: host.harness,
     threads: host.threads,
     runAcpTurn: runSwarmAcpTurn,
+    // 原生回合的空闲超时续期：会话有实时输出 / 工具调用 / 用量更新 / 新条目都算一次活动。
+    subscribeActivity: createSwarmActivitySubscriber((conversationId, listener) =>
+      conversations.subscribe(conversationId, listener),
+    ),
     // Swarm 成员中止（暂停 / 收口 / 终止成员 / stop_all）：连队列里尚未开跑的旧唤醒一起清掉，避免中止后又跑残留 wake。
     abortAcpConversation: (conversationId) => conversations.abortAcpIfActive(conversationId, { clearQueue: true }),
     subscribe: host.subscribe,

@@ -171,6 +171,8 @@ export const zhHansSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'spec.swarm.maxBoardMessages.hint': '单个 Swarm 内成员与协调者累计在消息板发言的上限，超出后自动暂停等待拍板（默认 240，范围 10–2000）。',
   'spec.swarm.deadlineMin.label': 'Swarm 默认截止时长',
   'spec.swarm.deadlineMin.hint': 'Swarm 从开启到自动暂停的最长持续时间（默认 180 分钟，范围 5–1440 分钟）。',
+  'spec.swarm.idleTimeoutMin.label': '成员空闲超时',
+  'spec.swarm.idleTimeoutMin.hint': 'Swarm 成员单轮唤醒后连续无活动（无输出、工具调用或新条目）达到该时长即判定超时并停止；期间有产出会自动续期（默认 30 分钟，范围 1–1440 分钟）。',
   'spec.tools.bashTimeoutSec.label': '命令默认超时时间（秒）',
   'spec.tools.bashTimeoutSec.hint': '执行本地或远程命令未单独指定超时时间时使用此默认值，超时将自动终止执行。',
   'spec.compaction.enabled.label': '自动压缩对话记录',

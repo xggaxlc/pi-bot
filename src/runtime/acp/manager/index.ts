@@ -33,6 +33,7 @@ export {
 } from '../probe-cache.js';
 
 export {
+  resolvePromptIdleTimeoutMs,
   resolvePromptTimeoutSec,
   resolveAcpRunWallClockSec,
 } from '../turn-watchdog.js';

@@ -132,7 +132,7 @@ test('EventBus emits swarm events matching botId filter', async () => {
   }
 });
 
-test('GET /api/settings exposes all 5 swarm.* specs under group swarm', async () => {
+test('GET /api/settings exposes all 6 swarm.* specs under group swarm', async () => {
   const res = await app.request('/api/settings');
   assert.equal(res.status, 200);
   const body = (await res.json()) as {
@@ -148,10 +148,12 @@ test('GET /api/settings exposes all 5 swarm.* specs under group swarm', async ()
       { key: 'swarm.maxAutoWakes', default: 80, overridable: true },
       { key: 'swarm.maxBoardMessages', default: 240, overridable: true },
       { key: 'swarm.deadlineMin', default: 180, overridable: true },
+      { key: 'swarm.idleTimeoutMin', default: 30, overridable: true },
     ],
   );
   assert.equal(body.values['swarm.maxMembers'], 32);
   assert.equal(body.values['swarm.maxConcurrent'], 6);
+  assert.equal(body.values['swarm.idleTimeoutMin'], 30);
 });
 
 test('Swarm P1 worktree creation, /changes endpoint, 409 dirty kill guard, and protected path rejection', async () => {

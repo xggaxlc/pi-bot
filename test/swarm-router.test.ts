@@ -884,11 +884,11 @@ test('A2: abortActiveWork snapshots working members before abortTask so conv.abo
   assert.equal(getSwarmMemberRow(sql, 'sw_a2', 'dev')?.state, 'stopped');
 });
 
-test('A3: turn-task timeout aborts conversation and computes remaining wait from checkpoint.startedAt', async () => {
+test('A3: turn-task idle timeout aborts conversation after a full idle window (does not subtract startedAt elapsed)', async () => {
   const { createSwarmTurnTask } = await import('../src/runtime/swarm/turn-task.js');
   const { appendSwarmMessageTx } = await import('../src/db/swarms.js');
   const startedAt = 1_700_002_200_000;
-  const nowMs = startedAt + 9_950;
+  let clockNow = startedAt + 9_950;
   seedSwarm('sw_a3', ['dev'], {}, startedAt);
   const m1 = appendSwarmMessageTx(sql, { swarmId: 'sw_a3', author: 'coordinator', kind: 'brief', mentions: ['dev'], body: 'slow', now: startedAt }).message;
   const { wake } = enqueueOrCoalesceSwarmWakeTx(sql, { id: 'wk_a3', swarmId: 'sw_a3', memberName: 'dev', fromSeq: 1, toSeq: m1.seq, now: startedAt });
@@ -915,7 +915,7 @@ test('A3: turn-task timeout aborts conversation and computes remaining wait from
     harness: () => slowHarness as any,
     threads: () => ({ ensureAgentChange: async () => false, refreshMemory: async () => {} }) as any,
     callbacks: { onWakeSettled: async () => {}, autoPostFallbackReply: async () => {}, publishEvent: () => {} },
-    now: () => nowMs,
+    now: () => clockNow,
     turnTimeoutMs: 10_000,
   });
   let terminal: any;
@@ -925,13 +925,14 @@ test('A3: turn-task timeout aborts conversation and computes remaining wait from
       commit: async (fn: any) => { terminal = fn(); },
       setTimer: (fn: () => void, ms: number) => {
         seenWaitMs = ms;
+        clockNow += ms;
         queueMicrotask(fn);
         return () => {};
       },
     } as any,
     { abortSignal: new AbortController().signal } as any,
   );
-  assert.equal(seenWaitMs, 50);
+  assert.equal(seenWaitMs, 10_000, '空闲超时不应扣除 startedAt 已耗掉的墙钟');
   assert.equal(convAborted, true);
   assert.equal(terminal.outcome.result.status, 'failed');
   assert.equal(getSwarmWakeRow(sql, wake.id)?.status, 'failed');
@@ -1073,6 +1074,7 @@ test('P1-A: coordinator timeout must not abort main conversation', async () => {
   const { wake } = enqueueOrCoalesceSwarmWakeTx(sql, { id: 'wk_p1a_coord', swarmId: 'sw_p1a_coord', memberName: 'coordinator', fromSeq: 1, toSeq: m1.seq, now: startedAt });
   markSwarmWakeRunning(sql, wake.id, startedAt);
 
+  let clockNow = startedAt + 9_950;
   let convAborted = false;
   const slowHarness = {
     async conversation() {
@@ -1092,7 +1094,7 @@ test('P1-A: coordinator timeout must not abort main conversation', async () => {
     harness: () => slowHarness as any,
     threads: () => ({ ensureAgentChange: async () => false, refreshMemory: async () => {} }) as any,
     callbacks: { onWakeSettled: async () => {}, autoPostFallbackReply: async () => {}, publishEvent: () => {} },
-    now: () => startedAt + 9_950,
+    now: () => clockNow,
     turnTimeoutMs: 10_000,
   });
   let terminal: any;
@@ -1100,7 +1102,7 @@ test('P1-A: coordinator timeout must not abort main conversation', async () => {
     { input: { swarmId: 'sw_p1a_coord', wakeId: wake.id, memberName: 'coordinator' }, state: { checkpoint: { phase: 'run', startedAt } } } as any,
     {
       commit: async (fn: any) => { terminal = fn(); },
-      setTimer: (fn: () => void) => { queueMicrotask(fn); return () => {}; },
+      setTimer: (fn: () => void, ms: number) => { clockNow += ms; queueMicrotask(fn); return () => {}; },
     } as any,
     { abortSignal: new AbortController().signal } as any,
   );

@@ -57,6 +57,104 @@ export async function waitSubmissionBounded(
   return { timedOut: true, settled };
 }
 
+/** 订阅会话活动：调用 `onActivity`，返回取消订阅函数。 */
+export type ActivitySubscription = (onActivity: () => void) => () => void;
+
+/**
+ * Wait for a submission to settle with an **idle** timeout: any activity signal pushes the deadline
+ * forward, and the wait only times out after `idleTimeoutMs` with no activity at all.
+ *
+ * Without `subscribeActivity` it degrades to a plain wait for `idleTimeoutMs` (same as
+ * `waitSubmissionBounded`). On timeout the submission is aborted exactly as before; if it settled
+ * meanwhile the settlement is returned instead. `ctx.abortSignal` ends the wait (and drops the
+ * activity subscription) immediately without aborting the submission — the caller handles the
+ * cancelled path.
+ */
+export async function waitSubmissionIdleBounded(
+  submission: WaitableSubmission,
+  runtime: { setTimer: (fn: () => void, ms: number) => () => void },
+  ctx: Context,
+  idleTimeoutMs: number,
+  options: { readonly now: () => number; readonly subscribeActivity?: ActivitySubscription },
+): Promise<{ timedOut: boolean; settled?: SettledSubmissionRecord }> {
+  const { now, subscribeActivity } = options;
+  const signal = ctx.abortSignal;
+  if (signal?.aborted) return { timedOut: false };
+
+  let settled: SettledSubmissionRecord | undefined;
+  let lastActivityAt = now();
+  let disarmTimer: (() => void) | undefined;
+  let unsubscribe: (() => void) | undefined;
+  let finished = false;
+
+  const outcome = await new Promise<{ timedOut: boolean; settled?: SettledSubmissionRecord }>((resolve) => {
+    const cleanup = () => {
+      if (disarmTimer) {
+        const disarm = disarmTimer;
+        disarmTimer = undefined;
+        disarm();
+      }
+      if (unsubscribe) {
+        const off = unsubscribe;
+        unsubscribe = undefined;
+        off();
+      }
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const finish = (timedOut: boolean) => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      resolve({ timedOut, settled });
+    };
+    const onAbort = () => finish(false);
+    const arm = () => {
+      if (finished) return;
+      const remaining = idleTimeoutMs - Math.max(0, now() - lastActivityAt);
+      if (remaining <= 0) {
+        finish(true);
+        return;
+      }
+      disarmTimer = runtime.setTimer(() => {
+        disarmTimer = undefined;
+        // 到点复查：期间有活动就按新的 lastActivityAt 重新武装，连续无活动满窗才判超时。
+        arm();
+      }, remaining);
+    };
+
+    if (subscribeActivity) {
+      try {
+        unsubscribe = subscribeActivity(() => {
+          lastActivityAt = now();
+        });
+      } catch (error) {
+        log.warn('subscribing swarm turn activity failed', error);
+      }
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) {
+      finish(false);
+      return;
+    }
+    arm();
+    submission
+      .wait(ctx)
+      .then((record) => {
+        settled = record;
+        finish(false);
+      })
+      .catch(() => finish(false));
+  });
+
+  if (!outcome.timedOut) return outcome;
+  const abortOutcome = await submission.abort(ctx);
+  if (abortOutcome === 'settled') {
+    settled = await submission.wait(ctx);
+    return { timedOut: false, settled };
+  }
+  return { timedOut: true, settled };
+}
+
 /**
  * 等工单这一提交结算；传了 `startedAt` 就按墙钟剩余算（下限 1ms），没传则等整窗。
  */
