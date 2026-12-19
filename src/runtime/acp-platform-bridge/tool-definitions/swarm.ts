@@ -40,7 +40,7 @@ export function buildSwarmToolDefinitions(): McpToolDef[] {
           },
           acpAgentId: {
             type: 'string',
-            description: 'add 可选：外部 ACP 智能体 id，如 antigravity/codex/codebuddy；与 model 互斥。',
+            description: 'add 可选：外部 ACP 智能体 id，如 antigravity/codex/codebuddy；与 model/thinkingLevel 互斥，v1 不支持 fork。',
           },
           n: {
             type: 'number',

@@ -242,6 +242,11 @@ test('ACP 协调者：超时只结算 wake failed，不中止会话（不调 con
   assert.equal(calls[0]!.cancelOnTimeout, false);
   assert.equal(getSwarmWakeRow(sql, 'wk_acp_coord_to')?.status, 'failed');
   assert.match(getSwarmWakeRow(sql, 'wk_acp_coord_to')?.error ?? '', /超时/);
+  assert.doesNotMatch(
+    getSwarmWakeRow(sql, 'wk_acp_coord_to')?.error ?? '',
+    /已停止/,
+    '协调者超时只结束等待，不中断 DM 会话，文案不得说已停止',
+  );
   assert.deepEqual(aborts, [], '协调者超时不得 abort 主对话');
 });
 

@@ -44,7 +44,7 @@ export function createSwarmPlugin(services: PluginServices) {
       role: opt(str({ description: 'add 可选：worker（默认）或 verifier。' })),
       model: opt(str({ description: 'add/model 可选：模型引用 provider/modelId 或唯一模型 id。' })),
       thinkingLevel: opt(str({ description: 'add/model 可选：off / minimal / low / medium / high / xhigh / max。' })),
-      acpAgentId: opt(str({ description: 'add 可选：外部 ACP 智能体 id，如 antigravity/codex/codebuddy；与 model 互斥。' })),
+      acpAgentId: opt(str({ description: 'add 可选：外部 ACP 智能体 id，如 antigravity/codex/codebuddy；与 model/thinkingLevel 互斥，v1 不支持 fork。' })),
       fork: opt(str({ description: 'add 可选：coordinator 或已有成员名，继承其会话上下文。' })),
       workspace: opt(str({ description: 'add 可选：inherit（默认）或 worktree（独立 git worktree 隔离，需启动时配置仓库路径）。' })),
       n: opt(num({ description: 'add 可选：批量创建同质分身数量（n>1 时生成 <name>-1..n；n=1 时直接用 <name>）。' })),

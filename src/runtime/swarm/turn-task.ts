@@ -265,7 +265,8 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
               settledError = '已中止';
             } else if (outcome.status === 'timeout') {
               settledStatus = 'failed';
-              settledError = '本轮执行超时，已停止。';
+              // 协调者 ACP 路径（cancelOnTimeout:false）只结束等待、不中断 DM；成员路径会真正停止回合。
+              settledError = isCoordinator ? '本轮等待超时（未中断会话）。' : '本轮执行超时，已停止。';
             } else if (outcome.status !== 'completed') {
               settledStatus = 'failed';
               settledError =
