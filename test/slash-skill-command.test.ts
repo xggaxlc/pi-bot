@@ -215,7 +215,10 @@ test('expandSkillCommand：展开私有优先技能、hidden 技能、同目录�
 
   // 1. 同名私有优先覆盖共享，去掉 frontmatter 并附带同目录文件列表与用户输入参数
   const expanded = expandSkillCommand(skills, '/skill:code-review 检查最近改动');
-  assert.match(expanded, /^<skill name="code-review" source="bot" location="/);
+  assert.match(
+    expanded,
+    /^<skill name="code-review" source="bot" location="[^"]+">\nThe user explicitly invoked this skill for this turn: follow these instructions\.\nReferences are relative to /,
+  );
   assert.ok(expanded.includes('Review every changed line carefully.'));
   assert.equal(expanded.includes('Should be shadowed by private.'), false);
   assert.equal(expanded.includes('description: 私有代码审查技能'), false);
