@@ -114,7 +114,6 @@ export async function runSwarmManagementTool(
       goal,
       title: typeof args.title === 'string' ? args.title : undefined,
       repoPath: typeof args.repoPath === 'string' ? args.repoPath : undefined,
-      envId: typeof args.envId === 'string' ? args.envId : undefined,
       skipKickoff: true,
     });
     if (!res.ok) {

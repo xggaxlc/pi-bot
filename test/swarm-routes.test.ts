@@ -161,7 +161,7 @@ test('Swarm P1 worktree creation, /changes endpoint, 409 dirty kill guard, and p
   const badRes = await app.request('/api/swarms', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ botId: botA.id, conversationId: dmA, goal: 'blocked', envId: 'local', repoPath: data }),
+    body: JSON.stringify({ botId: botA.id, conversationId: dmA, goal: 'blocked', repoPath: data }),
   });
   assert.equal(badRes.status, 400);
 
@@ -177,7 +177,7 @@ test('Swarm P1 worktree creation, /changes endpoint, 409 dirty kill guard, and p
     const createRes = await app.request('/api/swarms', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ botId: botA.id, conversationId: dmA, goal: 'worktree test', envId: 'local', repoPath: repo }),
+      body: JSON.stringify({ botId: botA.id, conversationId: dmA, goal: 'worktree test', repoPath: repo }),
     });
     assert.equal(createRes.status, 201);
     const created = (await createRes.json()) as { id: string; repoPath: string };
@@ -332,4 +332,29 @@ test('P2: fractional beforeSeq and limit below 1 do not floor to 0', async () =>
   assert.equal(msgBody.messages.some((m) => m.body === 'msg2'), true);
 
   await platform.swarms.closeSwarm({ swarmId: created.id, outcome: 'completed' });
+});
+
+test('POST /api/swarms ignores body.envId and derives env from coordinator bot/thread', async () => {
+  const localBot = platform.store.createBot({ name: 'SwarmRouteIgnoreEnv', model });
+  const localDm = String((await platform.ensureDmThread(localBot.id)).id);
+  const okRes = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: localBot.id, conversationId: localDm, goal: 'ignore body envId', envId: 'no-such-env' }),
+  });
+  assert.equal(okRes.status, 201);
+  const okBody = (await okRes.json()) as { id: string; envId: string };
+  assert.equal(okBody.envId, 'local');
+  await platform.swarms.closeSwarm({ swarmId: okBody.id, outcome: 'completed' });
+
+  const badDefaultBot = platform.store.createBot({ name: 'SwarmRouteBadDefaultEnv', model, defaultEnv: 'no-such-env' });
+  const badDefaultDm = String((await platform.ensureDmThread(badDefaultBot.id)).id);
+  const badRes = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: badDefaultBot.id, conversationId: badDefaultDm, goal: 'body local must not override', envId: 'local' }),
+  });
+  assert.equal(badRes.status, 400);
+  const badBody = (await badRes.json()) as { error?: string };
+  assert.match(badBody.error ?? '', /未知远程环境/);
 });

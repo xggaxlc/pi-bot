@@ -27,6 +27,7 @@ after(async () => {
 type ToolResult = { output: Array<{ type: string; text: string }>; isError?: boolean };
 type Tool = {
   name: string;
+  parameters?: { properties?: Record<string, unknown> };
   execute: (args: Record<string, unknown>, api: unknown, context: unknown) => Promise<ToolResult>;
 };
 
@@ -119,7 +120,12 @@ test('create 在 DM 下按默认预算创建 Swarm，并让 active 生效', asyn
   );
 });
 
-test('create 支持 title / repoPath / envId，且冲突时返回服务端 message', async () => {
+test('create 支持 title / repoPath，工具 schema 不再暴露 envId，且冲突时返回服务端 message', async () => {
+  const { buildSwarmToolDefinitions } = await import('../src/runtime/acp-platform-bridge/tool-definitions/swarm.js');
+  assert.equal(Object.hasOwn(swarmTool.parameters?.properties ?? {}, 'envId'), false, '原生 swarm 工具不应暴露 envId');
+  const bridgeSwarm = buildSwarmToolDefinitions().find((def) => def.name === 'swarm')!;
+  assert.equal(Object.hasOwn((bridgeSwarm.inputSchema as { properties?: Record<string, unknown> }).properties ?? {}, 'envId'), false, 'ACP bridge swarm 工具不应暴露 envId');
+
   const { dm } = await createBotDm('SwarmToolRepo');
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-swarm-plugin-repo-'));
   try {
@@ -129,7 +135,6 @@ test('create 支持 title / repoPath / envId，且冲突时返回服务端 messa
       goal: 'Work inside repo',
       title: 'Repo Room',
       repoPath: repo,
-      envId: 'local',
     });
     assert.equal(Boolean(res.isError), false, textOf(res));
     const active = platform.swarms.getActiveSwarm(dm);
@@ -216,9 +221,9 @@ test('会话文档 kind=dm 但不是该 Bot 的主对话时仍被 isBotDm 拒绝
   }
 });
 
-test('create 在只读远程环境时拒绝', async () => {
+test('create 在只读远程环境时拒绝（从 Bot defaultEnv / 会话 env 推导）', async () => {
   const { upsertEnvironment } = await import('../src/domain/environments.js');
-  const { dm } = await createBotDm('SwarmToolReadOnlyEnv');
+  const { AppThread } = await import('../src/domain/docs.js');
   upsertEnvironment({
     id: 'ro-env-tool',
     name: 'ReadOnlyToolEnv',
@@ -230,14 +235,25 @@ test('create 在只读远程环境时拒绝', async () => {
     enabled: true,
     readOnly: true,
   });
-  const res = await callSwarm(dm, { action: 'create', goal: 'readonly env should fail', envId: 'ro-env-tool' });
+  const roBot = platform.store.createBot({ name: 'SwarmToolReadOnlyEnv', model, defaultEnv: 'ro-env-tool' });
+  const roDm = String((await platform.ensureDmThread(roBot.id)).id);
+  const res = await callSwarm(roDm, { action: 'create', goal: 'readonly env should fail', envId: 'local' });
   assert.equal(res.isError, true);
   assert.match(textOf(res), /只读/);
   assert.match(textOf(res), /ReadOnlyToolEnv/);
-  assert.equal(platform.swarms.getActiveSwarm(dm), undefined, '只读环境拒绝后不应留下 active Swarm');
+  assert.equal(platform.swarms.getActiveSwarm(roDm), undefined, '只读环境拒绝后不应留下 active Swarm');
+
+  // 会话 env 优先于 Bot defaultEnv：设为 local 后允许创建，即使多传只读 envId 也会被忽略。
+  await platform.harnessInstance.commit(async (tx) => {
+    const doc = await tx.doc(AppThread, conversationIdOf(roDm));
+    doc.env = 'local';
+  }, ctx);
+  const allowed = await callSwarm(roDm, { action: 'create', goal: 'thread env local wins', envId: 'ro-env-tool' });
+  assert.equal(Boolean(allowed.isError), false, textOf(allowed));
+  assert.equal(platform.swarms.getActiveSwarm(roDm)?.envId, 'local');
 });
 
-test('create 在 ACP Bot 成功，在未知环境和空 goal 时拒绝', async () => {
+test('create 在 ACP Bot 成功，在未知环境和空 goal 时拒绝，且忽略多余 envId', async () => {
   const { dm } = await createBotDm('SwarmToolReject');
 
   const acpBot = platform.store.createBot({ name: 'SwarmToolAcp', model, acpAgentId: 'fake-acp' });
@@ -246,9 +262,12 @@ test('create 在 ACP Bot 成功，在未知环境和空 goal 时拒绝', async (
   assert.equal(Boolean(acp.isError), false, textOf(acp));
   assert.ok(platform.swarms.getActiveSwarm(acpDm), 'ACP Bot 主对话应能创建 Swarm');
 
-  const badEnv = await callSwarm(dm, { action: 'create', goal: 'bad env', envId: 'no-such-env' });
+  const unknownBot = platform.store.createBot({ name: 'SwarmToolUnknownEnv', model, defaultEnv: 'no-such-env' });
+  const unknownDm = String((await platform.ensureDmThread(unknownBot.id)).id);
+  const badEnv = await callSwarm(unknownDm, { action: 'create', goal: 'bad env', envId: 'local' });
   assert.equal(badEnv.isError, true);
   assert.match(textOf(badEnv), /未知远程环境/);
+  assert.equal(platform.swarms.getActiveSwarm(unknownDm), undefined, '未知环境拒绝后不应留下 active Swarm');
 
   for (const args of [{ action: 'create' }, { action: 'create', goal: '   ' }]) {
     const empty = await callSwarm(dm, args);
@@ -256,6 +275,23 @@ test('create 在 ACP Bot 成功，在未知环境和空 goal 时拒绝', async (
     assert.match(textOf(empty), /goal/);
   }
   assert.equal(platform.swarms.getActiveSwarm(dm), undefined, '拒绝时不应留下 active Swarm');
+
+  // 回归：工具和服务层即使收到遗留多传的 envId，也一律忽略并继承当前会话环境。
+  for (const extraEnvId of ['mac', 'ro-env-tool', 'no-such-env']) {
+    const { dm: igDm } = await createBotDm(`SwarmToolIgnore-${extraEnvId}`);
+    const ok = await callSwarm(igDm, { action: 'create', goal: `ignore ${extraEnvId}`, envId: extraEnvId });
+    assert.equal(Boolean(ok.isError), false, textOf(ok));
+    assert.equal(platform.swarms.getActiveSwarm(igDm)?.envId, 'local');
+  }
+  const { botId: svcBotId, dm: svcDm } = await createBotDm('SwarmSvcIgnoreEnv');
+  const svcRes = await platform.swarms.createSwarm({
+    botId: svcBotId,
+    conversationId: svcDm,
+    goal: 'service ignores legacy envId',
+    ...({ envId: 'no-such-env' } as Record<string, unknown>),
+  });
+  assert.equal(svcRes.ok, true, svcRes.ok ? '' : svcRes.message);
+  if (svcRes.ok) assert.equal(svcRes.swarm.envId, 'local');
 });
 
 test('A4: swarm write actions require platform.write approval while plain create/read/control pass', () => {
@@ -263,13 +299,15 @@ test('A4: swarm write actions require platform.write approval while plain create
   const capOf = (tool: string, args: Record<string, unknown>, remote?: unknown, cid?: string) =>
     createApprovals.capabilityOf(tool, args, '/tmp/ws', '/tmp/uploads', [], remote, cid);
 
-  const createRepo = capOf('swarm', { action: 'create', goal: 'g', repoPath: '/opt/repo', envId: 'dev-box' });
+  const createRepo = capOf('swarm', { action: 'create', goal: 'g', repoPath: '/opt/repo' }, { id: 'dev-box' });
   assert.equal(createRepo.capability, 'platform.write');
   assert.match(createRepo.reason, /dev-box/);
   assert.match(createRepo.reason, /\/opt\/repo/);
 
   assert.equal(capOf('swarm', { action: 'create', goal: 'plain' }).capability, undefined);
-  assert.equal(capOf('swarm', { action: 'add', name: 'w', brief: 'b', workspace: 'worktree', envId: 'dev-box', repoPath: '/opt/repo' }).capability, 'platform.write');
+  const addWorktree = capOf('swarm', { action: 'add', name: 'w', brief: 'b', workspace: 'worktree', repoPath: '/opt/repo' }, { id: 'dev-box' });
+  assert.equal(addWorktree.capability, 'platform.write');
+  assert.match(addWorktree.reason, /dev-box/);
   assert.equal(capOf('swarm', { action: 'add', name: 'w', brief: 'b', workspace: 'inherit' }).capability, undefined);
   assert.equal(capOf('swarm', { action: 'kill', name: 'w', force: true }).capability, 'platform.write');
   assert.equal(capOf('swarm', { action: 'kill', name: 'w' }).capability, undefined);

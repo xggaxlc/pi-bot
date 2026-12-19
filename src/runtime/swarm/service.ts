@@ -30,7 +30,7 @@ import type { ApprovalRequest } from '../../contracts/work.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import { AppThread } from '../../domain/docs.js';
 import { getEnvironment } from '../../domain/environments.js';
-import { LOCAL_ENV_ID, isLocalEnvId } from '../conversation-env.js';
+import { LOCAL_ENV_ID, isLocalEnvId, resolveConversationEnvId } from '../conversation-env.js';
 import type { WorkDecisionAnswer } from '../../domain/types.js';
 import { createLogger } from '../../log.js';
 import { renderPrompt } from '../../prompts/render.js';
@@ -58,7 +58,6 @@ import {
   guardAndRemoveMemberWorktree,
   inspectSwarmChanges,
   prepareMemberWorktree,
-  resolveEffectiveSwarmEnvId,
 } from './workspace-ops.js';
 import { assertWritableWorkspaceTarget } from './worktree.js';
 import { createSwarmTurnTask, type SwarmTurnTask } from './turn-task.js';
@@ -236,7 +235,7 @@ export class SwarmService {
     const { maxMembers, maxConcurrent, maxBoardMessages, maxAutoWakes, deadlineMin } = resolveSwarmBudgets(bot.id, input);
     const deadlineMs = deadlineMin * 60_000;
     const coordThreadDoc = await this.deps.harness().snapshot(AppThread, conversationIdOf(conversationId), bgCtx).catch(() => undefined);
-    const envId = resolveEffectiveSwarmEnvId(input.envId, coordThreadDoc?.env, bot.defaultEnv);
+    const envId = resolveConversationEnvId(coordThreadDoc?.env, bot.defaultEnv);
     if (!isLocalEnvId(envId)) {
       const envCfg = getEnvironment(envId);
       if (!envCfg) {
