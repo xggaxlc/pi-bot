@@ -25,9 +25,13 @@ export async function runAcpWorkerTurn(this: ConversationServiceInternal, input:
   return await this.acpDirect.runWorkerTurn(input);
 }
 
-export async function abortAcpIfActive(this: ConversationServiceInternal, conversationId: string): Promise<void> {
+export async function abortAcpIfActive(
+  this: ConversationServiceInternal,
+  conversationId: string,
+  options?: { clearQueue?: boolean },
+): Promise<void> {
   if (this.acpDirect.hasActiveRun(conversationId)) {
-    await this.acpDirect.abort(conversationId);
+    await this.acpDirect.abort(conversationId, options);
   }
 }
 

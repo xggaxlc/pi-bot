@@ -263,6 +263,11 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
             if (wakeCancelled) {
               settledStatus = 'cancelled';
               settledError = '已中止';
+            } else if (outcome.status === 'cancelled') {
+              // ACP 回合自己返回 cancelled（被外部中止，但 turn task 的 abort 信号未置位）：按 cancelled 结算，
+              // 不当作失败。
+              settledStatus = 'cancelled';
+              settledError = '已中止';
             } else if (outcome.status === 'timeout') {
               settledStatus = 'failed';
               // 协调者 ACP 路径（cancelOnTimeout:false）只结束等待、不中断 DM；成员路径会真正停止回合。

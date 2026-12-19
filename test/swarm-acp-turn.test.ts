@@ -548,3 +548,36 @@ test('urgent 消息对 working 的 ACP 成员不退化为原生 steer（不往�
   assert.equal(queued[0]!.urgent, true);
   assert.equal(listRunningSwarmWakes(sql, 'sw_acp_urgent').length, 0);
 });
+
+test('ACP 成员：回合返回 cancelled（wake 未被取消）时结算为 cancelled 而不是 failed', async () => {
+  const now = 1_700_101_000_000;
+  seedSwarm('sw_acp_mem_cancelled', ['dev'], { acpAgentId: 'fake-acp' }, now);
+  seedWake('sw_acp_mem_cancelled', 'dev', 'wk_acp_mem_cancelled', now);
+  const { harness } = makeConversationRecorder();
+  let fallbackCalled = false;
+  const task = createSwarmTurnTask({
+    db: botDb,
+    store: fakeStore({ 'bot-native': { id: 'bot-native', name: 'Native' } }),
+    harness: () => harness,
+    threads: () => ({ ensureAgentChange: async () => false, refreshMemory: async () => {} }) as any,
+    callbacks: {
+      ...baseCallbacks,
+      autoPostFallbackReply: async () => {
+        fallbackCalled = true;
+      },
+    },
+    runAcpTurn: async () => ({ status: 'cancelled', text: '' }),
+    now: () => now + 1,
+  });
+  const terminal = await runTurnTask(
+    task,
+    { swarmId: 'sw_acp_mem_cancelled', wakeId: 'wk_acp_mem_cancelled', memberName: 'dev' },
+    now,
+  );
+
+  assert.equal(terminal.outcome.result.status, 'cancelled');
+  assert.equal(getSwarmWakeRow(sql, 'wk_acp_mem_cancelled')?.status, 'cancelled');
+  assert.equal(getSwarmMemberRow(sql, 'sw_acp_mem_cancelled', 'dev')?.state, 'stopped');
+  assert.equal(getSwarmMemberRow(sql, 'sw_acp_mem_cancelled', 'dev')?.lastDeliveredSeq, 0);
+  assert.equal(fallbackCalled, false);
+});

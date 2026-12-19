@@ -5,6 +5,12 @@ import type { Harness } from '@earendil-works/pi-durable';
 import { PATHS } from '../../../config.js';
 import { createLogger } from '../../../log.js';
 import type { AcpBridgeSessionKind } from '../../acp-platform-bridge.js';
+import type {
+  ActiveDirectConversation,
+  DirectTurnResult,
+  DirectTurnSettlement,
+  PendingDirectMessage,
+} from './types.js';
 import { AppThread } from '../../../domain/docs.js';
 import { conversationIdOf } from '../../../domain/conversation-id.js';
 import {
@@ -41,6 +47,35 @@ export async function sessionKindOfThread(
   const thread = await harness().snapshot(AppThread, conversationIdOf(conversationId), ctx);
   const taskId = sessionTaskId(thread).trim();
   return { sessionKind: sessionKindOfTaskId(taskId), ...(taskId ? { taskId } : {}) };
+}
+
+/** 一条排队消息自己的结算（并发入队时每條各等各的，互不串结果）。 */
+export function createTurnSettlement(): DirectTurnSettlement {
+  let resolve!: (result: DirectTurnResult) => void;
+  const promise = new Promise<DirectTurnResult>((r) => {
+    resolve = r;
+  });
+  const settlement: DirectTurnSettlement = {
+    settled: false,
+    promise,
+    resolve: (result) => {
+      if (settlement.settled) return;
+      settlement.settled = true;
+      resolve(result);
+    },
+  };
+  return settlement;
+}
+
+export function settleTurnItem(item: PendingDirectMessage, result: DirectTurnResult): void {
+  item.settlement?.resolve(result);
+}
+
+/** 清空队列里的剩余消息并逐条结算为 cancelled（清队列的几个入口共用）。 */
+export function dropQueuedItemsAsCancelled(run: ActiveDirectConversation): PendingDirectMessage[] {
+  const dropped = run.queue.splice(0, run.queue.length);
+  for (const item of dropped) settleTurnItem(item, { ok: false, text: '', cancelled: true });
+  return dropped;
 }
 
 export function realpathOrResolved(target: string): string {

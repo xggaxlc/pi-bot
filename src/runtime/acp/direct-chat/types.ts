@@ -47,6 +47,30 @@ export interface AcpDeferredEntry {
   requestId?: string;
 }
 
+/** 单条排队消息跑完（成功 / 失败 / 取消 / 被清掉）后的结算结果。 */
+export interface DirectTurnResult {
+  ok: boolean;
+  text: string;
+  error?: string;
+  cancelled?: boolean;
+  routineCompletion?: RoutineCompletion;
+}
+
+/** 每条排队消息自己的一份结算，并发入队时各等各的，不再读共享的「最后一轮结果」。 */
+export interface DirectTurnSettlement {
+  readonly promise: Promise<DirectTurnResult>;
+  settled: boolean;
+  resolve(result: DirectTurnResult): void;
+}
+
+export interface AcpAbortOptions {
+  /**
+   * 为 true 时连排队中的消息一起清掉并结算为 cancelled（Swarm 成员中止：暂停 / 收口 / 终止成员后不应再跑队列里
+   * 残留的唤醒）。默认 false 保持 DM 现有语义：只中止当前回合，队列照旧。
+   */
+  clearQueue?: boolean;
+}
+
 export interface PendingDirectMessage {
   id: string;
   clientSubmissionId?: string;
@@ -67,6 +91,8 @@ export interface PendingDirectMessage {
    * `acpAgentId` 选外部智能体。不设时沿用 Bot 自身的 `acpAgentId`。
    */
   agentIdOverride?: string;
+  /** 每条消息独立的结算（`drainLoop` 处理完这一条时立即 settle；不传由 enqueueTurn 补一份）。 */
+  settlement?: DirectTurnSettlement;
 }
 
 export interface ActiveDirectConversation {
@@ -75,6 +101,13 @@ export interface ActiveDirectConversation {
   sessionKind: AcpBridgeSessionKind;
   taskId?: string;
   queue: PendingDirectMessage[];
+  /** 当前正在执行的那一条（队列操作定位用）。 */
+  currentItem?: PendingDirectMessage;
+  /**
+   * 任务 / 分身 / 定时执行会话里「一轮」的等待方结算：旧行为是一轮等整条队列跑完、以最后一条的结果收尾
+   * （插话 / 追加 / interrupt 都属于同一轮）；队列排空时由 drainLoop 结算。DM / Swarm 会话不设，每条消息各自结算。
+   */
+  roundSettlement?: DirectTurnSettlement;
   currentAbort?: AbortController;
   cancelRequested: boolean;
   partial: string;
@@ -84,7 +117,6 @@ export interface ActiveDirectConversation {
   contextTokens?: number;
   contextWindow?: number;
   routineCompletion?: RoutineCompletion;
-  lastTurnResult?: { ok: boolean; text: string; error?: string; cancelled?: boolean };
   flushTimer?: ReturnType<typeof setTimeout>;
   loopPromise?: Promise<void>;
   turnSettledResolvers: Array<() => void>;

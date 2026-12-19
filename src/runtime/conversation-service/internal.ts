@@ -198,7 +198,7 @@ export interface ConversationServiceInternal {
 
   runAcpWorkerTurn(input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome>;
 
-  abortAcpIfActive(conversationId: string): Promise<void>;
+  abortAcpIfActive(conversationId: string, options?: { clearQueue?: boolean }): Promise<void>;
 
   hasActiveAcpRun(conversationId: string): boolean;
 

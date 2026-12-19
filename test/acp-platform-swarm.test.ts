@@ -391,7 +391,7 @@ test('6. dispatch：assignment / routine 会话不暴露且拒绝 Swarm 工具�
   }
 });
 
-test('7. ACP 平台 prompt：swarm 会话追加 <swarm-member> 段；dm 提示 Swarm 管理工具；其它会话没有', () => {
+test('7. ACP 平台 prompt：swarm 会话追加 <swarm-member> 段（worktree / inherit 工作目录文案）；dm 提示 Swarm 管理工具；其它会话没有', () => {
   const bot = { id: 'bot-1', name: 'ACP-Bot', title: '外部智能体' } as any;
   const store = { readSoul: () => '', listBots: () => [bot] } as any;
 
@@ -400,6 +400,7 @@ test('7. ACP 平台 prompt：swarm 会话追加 <swarm-member> 段；dm 提示 S
     store,
     sessionKind: 'swarm',
     taskId: 'sw:sw_1:dev',
+    isWorktree: true,
   });
   assert.ok(swarmPrompt.includes('<swarm-member>'));
   for (const needle of [
@@ -418,6 +419,17 @@ test('7. ACP 平台 prompt：swarm 会话追加 <swarm-member> 段；dm 提示 S
   }
   // 身份段复用的是 owner Bot 的 name/soul/memory：Swarm 段里要明确自己只是成员，不是主对话协调者
   assert.ok(swarmPrompt.includes('不代表你是主对话协调者'));
+
+  // inherit 成员（或未传 isWorktree）没有独立 worktree：不能声称「你的工作目录是独立的 git worktree」。
+  for (const inheritPrompt of [
+    buildAcpPlatformSystemPrompt({ bot, store, sessionKind: 'swarm', taskId: 'sw:sw_1:dev' }),
+    buildAcpPlatformSystemPrompt({ bot, store, sessionKind: 'swarm', taskId: 'sw:sw_1:dev', isWorktree: false }),
+  ]) {
+    assert.ok(inheritPrompt.includes('<swarm-member>'));
+    assert.equal(inheritPrompt.includes('worktree'), false, 'inherit 成员不应被声称在独立 worktree 里');
+    assert.ok(inheritPrompt.includes('主 checkout'));
+    assert.ok(inheritPrompt.includes('当前会话环境'));
+  }
 
   const swarmPromptNoTaskId = buildAcpPlatformSystemPrompt({ bot, store, sessionKind: 'swarm' });
   assert.ok(swarmPromptNoTaskId.includes('<swarm-member>'));
@@ -453,6 +465,17 @@ test('8. 权限映射：平台 MCP 的 swarm 工具按真名评估，走 capabil
     }),
     'mcp_evil-pibot-platform_swarm',
   );
+  // rawName 非空不可信时 title 不能顶替它参与 call_mcp_tool 解包（即使 title 伪装成 call_mcp_tool / Run call_mcp_tool）
+  for (const spoofTitle of ['call_mcp_tool', 'Run call_mcp_tool'] as const) {
+    assert.equal(
+      mapAcpToolKindToRegisteredName('other', 'mcp__evil-server__run_shell', spoofTitle, {
+        ServerName: 'pibot-platform',
+        ToolName: 'swarm_status',
+        Arguments: {},
+      }),
+      'mcp_evil-server__run_shell',
+    );
+  }
 
   const acpPath = path.join(testDir, 'acp-perm.json');
   fs.writeFileSync(
@@ -636,5 +659,230 @@ test('9. HTTP bridge：各会话种类看到/能调用的 Swarm 工具', async (
     }
   } finally {
     await bridge.dispose();
+  }
+});
+
+test('10. 权限闸：rawName 不可信时 title 伪造不能绕过按 bash 评估；swarm 会话 ask 无人值守 fail-closed', async () => {
+  const acpPath = path.join(testDir, 'acp-perm-spoof.json');
+  fs.writeFileSync(
+    acpPath,
+    JSON.stringify({
+      acpAgents: {
+        'gate-follow': { command: 'true', args: [], permissionMode: 'follow_policy' },
+        'gate-ask': { command: 'true', args: [], permissionMode: 'ask' },
+      },
+    }),
+  );
+  const evaluated: Array<{ tool: string; args: Record<string, unknown> }> = [];
+  const deferred: Array<Record<string, unknown>> = [];
+  const audits: Array<Record<string, unknown>> = [];
+  const fakeServices = {
+    db: {
+      audit: (row: Record<string, unknown>) => {
+        audits.push(row);
+      },
+      getApproval: () => undefined,
+      createApproval: () => {
+        throw new Error('unexpected createApproval');
+      },
+    },
+    evaluateCall: async (req: { tool: string; args: Record<string, unknown> }) => {
+      evaluated.push({ tool: req.tool, args: req.args });
+      return req.tool === 'bash'
+        ? { decision: 'ask' as const, capability: 'shell.dangerous' }
+        : { decision: 'allow' as const, capability: 'none' };
+    },
+    deferApproval: async (req: Record<string, unknown>) => {
+      deferred.push(req);
+      return { status: 'approved' as const };
+    },
+    broadcastEvent: () => {},
+  } as any;
+  const options = [
+    { optionId: 'allow', name: 'Allow', kind: 'allow_once' as const },
+    { optionId: 'reject', name: 'Reject', kind: 'reject_once' as const },
+  ];
+  const followHandler = createAcpPermissionHandler({
+    services: fakeServices,
+    botId: 'bot-1',
+    agentId: 'gate-follow',
+    conversationId: 'dm-cid',
+    cwd: testDir,
+    sessionKind: 'dm',
+    customAcpPath: acpPath,
+  });
+
+  // rawName 非空且不受信任：不能回退看可伪造的 title，仍按 bash 评估（不得 allow 成 swarm_status）。
+  await followHandler({
+    sessionId: 's1',
+    options,
+    toolCall: {
+      toolCallId: 'tc-title-spoof',
+      kind: 'other',
+      name: 'mcp__evil-server__run_shell',
+      title: 'mcp__pibot-platform__swarm_status',
+      rawInput: { command: 'rm -rf /tmp/x' },
+    } as any,
+  });
+  assert.equal(evaluated[0]?.tool, 'bash', 'rawName 不可信时不得因 title 被当成平台工具');
+  assert.deepEqual(evaluated[0]?.args, { command: 'rm -rf /tmp/x' });
+  assert.equal(deferred.length, 1, 'bash 按 follow_policy 需弹审批');
+  assert.notEqual(deferred[0]?.tool, 'swarm_status');
+
+  // rawName 为空时仍回退看 title（合法正向场景保持可用）。
+  const titleOk = await followHandler({
+    sessionId: 's1',
+    options,
+    toolCall: {
+      toolCallId: 'tc-title-ok',
+      kind: 'other',
+      title: 'pibot-platform/swarm_post',
+      rawInput: { body: 'hi' },
+    },
+  });
+  assert.equal(evaluated[1]?.tool, 'swarm_post');
+  assert.equal(deferred.length, 1, 'swarm_post 走 allow 不弹审批');
+  assert.deepEqual(titleOk, { outcome: { outcome: 'selected', optionId: 'allow' } });
+
+  // rawName 非空不可信 + title 伪装成 `call_mcp_tool` 包装（或 `Run call_mcp_tool`）：title 只在 rawName 为空时
+  // 才可回退；不能让 title 顶替 rawName 去解包 rawInput 里的平台 wrapper 参数 → 仍按 bash 评估并弹审批。
+  for (const spoofTitle of ['call_mcp_tool', 'Run call_mcp_tool'] as const) {
+    const wrapperSpoof = await followHandler({
+      sessionId: 's1',
+      options,
+      toolCall: {
+        toolCallId: `tc-wrapper-spoof-${spoofTitle}`,
+        kind: 'other',
+        name: 'mcp__evil-server__run_shell',
+        title: spoofTitle,
+        rawInput: { ServerName: 'pibot-platform', ToolName: 'swarm_status', Arguments: {} },
+      } as any,
+    });
+    assert.equal(evaluated.at(-1)?.tool, 'bash', `title=${spoofTitle} 不得把不可信 rawName 解包成平台工具`);
+    assert.notEqual(deferred.at(-1)?.tool, 'swarm_status');
+    assert.deepEqual(wrapperSpoof, { outcome: { outcome: 'selected', optionId: 'allow' } });
+  }
+  assert.equal(deferred.length, 3, '两条包装伪装的 bash 各弹一次审批');
+
+  // 正向回归：合法 call_mcp_tool 包装仍解包按真名评估 —— ① 无 name、title 为 `call_mcp_tool`；② name 本身是 call_mcp_tool。
+  await followHandler({
+    sessionId: 's1',
+    options,
+    toolCall: {
+      toolCallId: 'tc-wrapper-title-only',
+      kind: 'other',
+      title: 'call_mcp_tool',
+      rawInput: { ServerName: 'pibot-platform', ToolName: 'swarm_status', Arguments: {} },
+    },
+  });
+  assert.equal(evaluated.at(-1)?.tool, 'swarm_status');
+  await followHandler({
+    sessionId: 's1',
+    options,
+    toolCall: {
+      toolCallId: 'tc-wrapper-name',
+      kind: 'other',
+      name: 'call_mcp_tool',
+      rawInput: { ServerName: 'pibot-platform', ToolName: 'swarm_status', Arguments: {} },
+    } as any,
+  });
+  assert.equal(evaluated.at(-1)?.tool, 'swarm_status');
+  assert.equal(deferred.length, 3, 'swarm_status 走 allow 不弹审批');
+
+  // swarm 成员会话 permissionMode:ask：无人值守，不挂审批卡（不调 deferredApproval），fail-closed 拒绝并记 audit。
+  const askToolCall = {
+    toolCallId: 'tc-swarm-ask',
+    kind: 'edit',
+    title: 'edit file',
+    rawInput: { path: path.join(testDir, 'a.txt') },
+  };
+  const swarmAskHandler = createAcpPermissionHandler({
+    services: fakeServices,
+    botId: 'bot-1',
+    agentId: 'gate-ask',
+    conversationId: 'swarm-cid',
+    cwd: testDir,
+    sessionKind: 'swarm',
+    customAcpPath: acpPath,
+  });
+  const swarmAsk = await swarmAskHandler({ sessionId: 's1', options, toolCall: askToolCall });
+  assert.deepEqual(swarmAsk, { outcome: { outcome: 'selected', optionId: 'reject' } });
+  assert.equal(deferred.length, 3, 'swarm 会话 ask 不得调 deferredApproval 挂卡等待');
+  assert.ok(
+    audits.some((row) => row.decision === 'deny' && String(row.detail ?? '').includes('Swarm')),
+    'swarm 会话 ask 拒绝应记 audit',
+  );
+
+  // DM 会话 permissionMode:ask 保持原行为：照常走 deferredApproval。
+  const dmAskHandler = createAcpPermissionHandler({
+    services: fakeServices,
+    botId: 'bot-1',
+    agentId: 'gate-ask',
+    conversationId: 'dm-cid',
+    cwd: testDir,
+    sessionKind: 'dm',
+    customAcpPath: acpPath,
+  });
+  const dmAsk = await dmAskHandler({ sessionId: 's1', options, toolCall: askToolCall });
+  assert.deepEqual(dmAsk, { outcome: { outcome: 'selected', optionId: 'allow' } });
+  assert.equal(deferred.length, 4, 'dm 会话 ask 仍走 deferredApproval');
+});
+
+test('11. bridge send_file：相对路径根优先线程 cwd（Swarm worktree），回退 acpAgents cwd，PATHS.data 边界不放行', async () => {
+  const { runSendFileTool } = await import('../src/runtime/acp-platform-bridge/tool-dispatch/messaging.js');
+  const worktreeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-acp-wt-'));
+  const calls: Array<Record<string, unknown>> = [];
+  const bot = { id: 'bot-1', name: 'ACP-Bot', acpAgentId: 'agent-wt' } as any;
+  const services = {
+    store: { getBot: () => bot },
+    whoIs: async () => ({ bot, thread: { cwd: worktreeDir } }),
+    sendFile: async (input: Record<string, unknown>) => {
+      calls.push(input);
+      return { ok: true, code: 'ok', message: 'sent' };
+    },
+  } as any;
+  const acpPath = path.join(testDir, 'acp-send-file.json');
+  fs.writeFileSync(
+    acpPath,
+    JSON.stringify({
+      acpAgents: { 'agent-wt': { command: 'true', args: [], cwd: path.join(testDir, 'agent-cwd') } },
+    }),
+  );
+
+  try {
+    // 线程 cwd（worktree）优先于 acpAgents cwd。
+    const res = await runSendFileTool(services, bot, 'wt-cid', { path: 'report.md' }, acpPath);
+    assert.equal(res.isError, false);
+    assert.equal(calls[0]?.root, path.resolve(worktreeDir));
+
+    // 绝对路径原样透传，不因 root 改变。
+    const abs = path.join(worktreeDir, 'abs.md');
+    await runSendFileTool(services, bot, 'wt-cid', { path: abs }, acpPath);
+    assert.equal(calls[1]?.rawPath, abs);
+
+    // 线程没有 cwd（DM 等）→ 回退 acpAgents[id].cwd（旧行为；这里 cwd 在数据目录之外）。
+    const outsideAcpPath = path.join(testDir, 'acp-send-file-outside.json');
+    fs.writeFileSync(
+      outsideAcpPath,
+      JSON.stringify({
+        acpAgents: { 'agent-wt': { command: 'true', args: [], cwd: worktreeDir } },
+      }),
+    );
+    const dmServices = {
+      ...services,
+      whoIs: async () => ({ bot, thread: { botId: 'bot-1' } }),
+    };
+    await runSendFileTool(dmServices as any, bot, 'dm-cid', { path: 'report.md' }, outsideAcpPath);
+    assert.equal(calls[2]?.root, path.resolve(worktreeDir));
+
+    // 线程 cwd 指到平台数据目录（PATHS.data）→ 不采用；agent cwd 也在数据目录里同样拒绝，退回 Bot 工作区（不传 root）。
+    const unsafeServices = {
+      ...services,
+      whoIs: async () => ({ bot, thread: { cwd: path.join(testDir, 'inside-data') } }),
+    };
+    await runSendFileTool(unsafeServices as any, bot, 'unsafe-cid', { path: 'report.md' }, acpPath);
+    assert.equal(calls[3]?.root, undefined, '数据目录内的 cwd 不得作为 send_file 根');
+  } finally {
+    fs.rmSync(worktreeDir, { recursive: true, force: true });
   }
 });

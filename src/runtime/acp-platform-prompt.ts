@@ -13,6 +13,11 @@ export interface AcpPlatformPromptInput {
   sessionKind: AcpBridgeSessionKind;
   taskId?: string;
   fromBotId?: string;
+  /**
+   * Swarm 成员是否在独立 git worktree 里工作（线程 `cwd` 指向 worktree）；inherit 成员没有独立工作目录，
+   * 不能声称「你的工作目录是独立的 git worktree」。不传按 inherit 处理。
+   */
+  isWorktree?: boolean;
 }
 
 export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): string {
@@ -108,9 +113,12 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
     const swarmIdentity = member
       ? `\`${member.memberName}\` 号成员，所属 Swarm \`${member.swarmId}\``
       : `成员（会话 ${taskId || 'sw:'}）`;
+    const workspaceLine = input.isWorktree
+      ? '- 你的工作目录是独立的 git worktree，只在这里改代码；不要修改主 checkout。'
+      : '- 你的工作目录以当前会话环境为准；不要修改其它成员或主 checkout 的目录。';
     const swarmLines = [
       `- 你是当前 Swarm 的${swarmIdentity}；上面身份段里的 Bot 名称/人设/记忆沿用所属 Bot，仅供平台身份归属，不代表你是主对话协调者。`,
-      '- 你的工作目录是独立的 git worktree，只在这里改代码；不要修改主 checkout。',
+      workspaceLine,
       '- 用 `swarm_post` 在共享消息板汇报进展或交卷：正文里用 `@coordinator` 或 `@成员名` 精确唤醒对应成员；交卷时写清 commit hash、改动清单与测试结论。',
       '- 用 `swarm_read` 按序号翻页读板面历史，用 `swarm_status` 查看 Swarm 目标、成员花名册与剩余预算。',
       '- 不要使用派单、开分身或给其他 Bot 发消息类工具（本会话未提供）；专注完成分配给你的子任务，预算与协调由 coordinator 掌握。',

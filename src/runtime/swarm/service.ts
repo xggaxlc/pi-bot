@@ -415,6 +415,7 @@ export class SwarmService {
 
     const acpRes = resolveMemberAcpAgent({
       acpAgentId: input.acpAgentId,
+      envId: swarm.envId,
       model: input.model,
       thinkingLevel: input.thinkingLevel,
       fork: input.fork,
