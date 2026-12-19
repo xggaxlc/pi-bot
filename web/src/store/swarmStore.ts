@@ -16,6 +16,7 @@ export interface SwarmState {
   details: Record<string, SwarmDetailView>;
   detailErrors: Record<string, string>;
   messagesBySwarm: Record<string, SwarmMessageView[]>;
+  loadedInitialBySwarm: Record<string, boolean>;
   hasOlderBySwarm: Record<string, boolean>;
   loadingOlderBySwarm: Record<string, boolean>;
   messagesErrors: Record<string, string>;
@@ -29,6 +30,7 @@ const initialState: SwarmState = {
   details: {},
   detailErrors: {},
   messagesBySwarm: {},
+  loadedInitialBySwarm: {},
   hasOlderBySwarm: {},
   loadingOlderBySwarm: {},
   messagesErrors: {},
@@ -92,17 +94,23 @@ function upsertSwarmInList(list: readonly SwarmView[], next: SwarmView): SwarmVi
 
 function mergeSwarmList(existing: readonly SwarmView[], incoming: readonly SwarmView[]): SwarmView[] {
   const byId = new Map(existing.map((item) => [item.id, item]));
+  const seen = new Set<string>();
   const result = incoming.map((item) => {
+    seen.add(item.id);
     const prev = byId.get(item.id);
     if (prev && prev.updatedAt > item.updatedAt) return prev;
     return item;
   });
+  for (const item of existing) {
+    if (!seen.has(item.id)) result.push(item);
+  }
   return result;
 }
 
 function upsertMember(members: readonly SwarmMemberView[], next: SwarmMemberView): SwarmMemberView[] {
   const idx = members.findIndex((item) => item.name === next.name);
   if (idx === -1) return [...members, next];
+  if (members[idx]!.updatedAt > next.updatedAt) return members as SwarmMemberView[];
   const copy = [...members];
   copy[idx] = next;
   return copy;
@@ -245,7 +253,7 @@ export async function fetchSwarmMessages(swarmId: string, afterSeq?: number): Pr
   const seq = nextReq(msgReqSeq, swarmId);
   const cached = state.messagesBySwarm[swarmId] ?? [];
   const maxCachedSeq = cached.length > 0 ? cached[cached.length - 1]!.seq : 0;
-  const initialTail = afterSeq === undefined && maxCachedSeq === 0;
+  const initialTail = afterSeq === undefined && state.loadedInitialBySwarm[swarmId] !== true;
   let cursor = afterSeq !== undefined ? afterSeq : maxCachedSeq;
 
   try {
@@ -262,6 +270,10 @@ export async function fetchSwarmMessages(swarmId: string, afterSeq?: number): Pr
           messagesBySwarm: {
             ...prev.messagesBySwarm,
             [swarmId]: mergeMessages(prev.messagesBySwarm[swarmId] ?? [], res.messages),
+          },
+          loadedInitialBySwarm: {
+            ...prev.loadedInitialBySwarm,
+            [swarmId]: true,
           },
           hasOlderBySwarm: {
             ...prev.hasOlderBySwarm,

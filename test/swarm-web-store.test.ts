@@ -233,3 +233,92 @@ test('transcript dialog source guards: reuses ToolExecutionCard, MessageRenderer
   assert.match(src, /cursor=/);
   assert.equal(src.includes("'—'"), false);
 });
+
+test('P1-B: posting during in-flight initial tail keeps tail load and sets hasOlderBySwarm', async () => {
+  const urls: string[] = [];
+  const resolvers: Array<(res: Response) => void> = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    urls.push(String(input));
+    return await new Promise<Response>((resolve) => {
+      resolvers.push(resolve);
+    });
+  }) as typeof fetch;
+
+  // Initial tail load is in flight.
+  const firstTail = swarmStore.fetchSwarmMessages('sw_p1b');
+  assert.match(urls[0]!, /tail=1/);
+
+  // User sends msg #241 before firstTail returns (matches SwarmBoardTab handleSend).
+  swarmStore.upsertSwarmMessage('sw_p1b', makeMsg('sw_p1b', 241));
+  const secondFetch = swarmStore.fetchSwarmMessages('sw_p1b');
+  // Must STILL request tail=1 (not incremental afterSeq=241), otherwise history/hasOlder is permanently lost.
+  assert.match(urls[1]!, /tail=1/);
+
+  // Resolve second request with tail 42..241, then stale first request with empty.
+  const tail200 = Array.from({ length: 200 }, (_, i) => makeMsg('sw_p1b', i + 42));
+  resolvers[1]!(jsonResponse({ messages: tail200 }));
+  await secondFetch;
+  resolvers[0]!(jsonResponse({ messages: [] }));
+  await firstTail;
+
+  assert.equal(swarmStore.getSwarmState().loadedInitialBySwarm.sw_p1b, true);
+  assert.equal(swarmStore.getSwarmState().hasOlderBySwarm.sw_p1b, true);
+  assert.equal(swarmStore.getSwarmState().messagesBySwarm.sw_p1b?.length, 200);
+  assert.equal(swarmStore.getSwarmState().messagesBySwarm.sw_p1b?.[0]?.seq, 42);
+  assert.equal(swarmStore.getSwarmState().messagesBySwarm.sw_p1b?.[199]?.seq, 241);
+
+  // Subsequent fetch now switches cleanly to incremental afterSeq=241.
+  const incFetch = swarmStore.fetchSwarmMessages('sw_p1b');
+  assert.match(urls[2]!, /afterSeq=241/);
+  resolvers[2]!(jsonResponse({ messages: [makeMsg('sw_p1b', 242)] }));
+  await incFetch;
+  assert.equal(swarmStore.getSwarmState().messagesBySwarm.sw_p1b?.length, 201);
+});
+
+test('P2: mergeSwarmList preserves existing swarms missing from incoming, upsertMember guards updatedAt', async () => {
+  const s1 = makeSwarm('sw_keep', 2000, 1);
+  const s2 = makeSwarm('sw_inc', 2000, 2);
+  const memberNew = {
+    swarmId: 'sw_keep',
+    name: 'dev',
+    botId: 'b1',
+    conversationId: 'c2',
+    role: 'worker' as const,
+    state: 'working' as const,
+    workspaceMode: 'inherit' as const,
+    workspacePath: '',
+    workspaceBranch: '',
+    baseCommit: '',
+    lastDeliveredSeq: 5,
+    lastReadSeq: 5,
+    wakeCount: 2,
+    error: '',
+    createdAt: 1000,
+    updatedAt: 3000,
+  };
+  const memberOld = { ...memberNew, state: 'stopped' as const, updatedAt: 1500 };
+
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('/api/swarms/sw_keep')) {
+      return jsonResponse({ ...s1, members: [memberNew] });
+    }
+    return jsonResponse({ swarms: [s2] });
+  }) as typeof fetch;
+
+  await swarmStore.fetchSwarmDetail('sw_keep');
+  await swarmStore.fetchSwarmsForConversation('c1');
+  const ids = (swarmStore.getSwarmState().byConversation.c1 ?? []).map((s) => s.id);
+  assert.deepEqual(ids, ['sw_inc', 'sw_keep']);
+
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw_keep',
+    kind: 'member',
+    swarm: { ...s1, updatedAt: 2500 },
+    member: memberOld,
+  });
+  assert.equal(swarmStore.getSwarmState().details.sw_keep?.members[0]?.state, 'working');
+  assert.equal(swarmStore.getSwarmState().details.sw_keep?.members[0]?.updatedAt, 3000);
+});

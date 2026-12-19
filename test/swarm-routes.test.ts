@@ -302,3 +302,30 @@ test('B1: GET /api/swarms/:id/messages supports tail=1 and beforeSeq for >200 me
 
   await platform.swarms.closeSwarm({ swarmId: created.id, outcome: 'completed' });
 });
+
+test('P2: fractional beforeSeq and limit below 1 do not floor to 0', async () => {
+  const bot = platform.store.createBot({ name: 'SwarmFracRouteBot', model: { provider: 'pi-test', modelId: 'test-catalog-levels' } });
+  const convId = String((await platform.ensureDmThread(bot.id)).id);
+  const res = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: bot.id, conversationId: convId, title: 'Frac', goal: 'g' }),
+  });
+  assert.equal(res.status, 201);
+  const created = (await res.json()) as { id: string };
+  await platform.swarms.postHumanMessage({ swarmId: created.id, body: 'msg1' });
+  await platform.swarms.postHumanMessage({ swarmId: created.id, body: 'msg2' });
+
+  const listRes = await app.request(`/api/swarms?conversationId=${convId}&limit=0.5`);
+  assert.equal(listRes.status, 200);
+  const listBody = (await listRes.json()) as { swarms: Array<{ id: string }> };
+  assert.equal(listBody.swarms.some((s) => s.id === created.id), true);
+
+  const msgRes = await app.request(`/api/swarms/${created.id}/messages?beforeSeq=0.5&limit=0.5`);
+  assert.equal(msgRes.status, 200);
+  const msgBody = (await msgRes.json()) as { messages: Array<{ seq: number; body: string }> };
+  assert.equal(msgBody.messages.some((m) => m.body === 'msg1'), true);
+  assert.equal(msgBody.messages.some((m) => m.body === 'msg2'), true);
+
+  await platform.swarms.closeSwarm({ swarmId: created.id, outcome: 'completed' });
+});
