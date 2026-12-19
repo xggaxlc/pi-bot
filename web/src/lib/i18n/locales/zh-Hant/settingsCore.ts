@@ -172,7 +172,7 @@ export const zhHantSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'spec.swarm.deadlineMin.label': 'Swarm 預設截止時長',
   'spec.swarm.deadlineMin.hint': 'Swarm 從開啟到自動暫停的最長持續時間（預設 180 分鐘，範圍 5–1440 分鐘）。',
   'spec.swarm.idleTimeoutMin.label': '成員空閒逾時',
-  'spec.swarm.idleTimeoutMin.hint': 'Swarm 成員單輪喚醒後連續無活動（無輸出、工具呼叫或新條目）達到該時長即判定逾時並停止；期間有產出會自動續期（預設 30 分鐘，範圍 1–1440 分鐘）。',
+  'spec.swarm.idleTimeoutMin.hint': 'Swarm 成員與協調者單輪喚醒後連續無活動（無輸出、工具呼叫或新條目）達到該時長即判定逾時；期間有產出會自動續期（預設 30 分鐘，範圍 1–1440 分鐘）。',
   'spec.tools.bashTimeoutSec.label': '命令預設逾時時間（秒）',
   'spec.tools.bashTimeoutSec.hint': '執行本機或遠端命令未單獨指定逾時時間時使用此預設值，逾時將自動終止執行。',
   'spec.compaction.enabled.label': '自動壓縮對話記錄',

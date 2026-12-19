@@ -1,3 +1,4 @@
+import { SWARM_IDLE_TIMEOUT_DEFAULT_MIN, SWARM_MAX_IDLE_TIMEOUT_MIN } from '../../domain/settings.js';
 import type { Conversation, Harness } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import type { ApprovalRequest } from '../../contracts/work.js';
@@ -35,8 +36,7 @@ export const MAX_BOARD_BODY_CHARS = 8192;
 export const MAX_FALLBACK_BODY_CHARS = 2000;
 export const MAX_DELIVERY_MESSAGES = 20;
 export const MAX_DELIVERY_BYTES = 16 * 1024;
-export const SWARM_IDLE_TIMEOUT_DEFAULT_MIN = 30;
-export const SWARM_MAX_IDLE_TIMEOUT_MIN = 1440;
+export { SWARM_IDLE_TIMEOUT_DEFAULT_MIN, SWARM_MAX_IDLE_TIMEOUT_MIN };
 export const SWARM_TURN_IDLE_TIMEOUT_MS = SWARM_IDLE_TIMEOUT_DEFAULT_MIN * 60_000;
 export const MEMBER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,23}$/;
 export const RESERVED_MEMBER_NAMES = new Set(['all', 'coordinator', 'user', 'system']);

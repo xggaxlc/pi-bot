@@ -211,9 +211,9 @@ export class SwarmRouter {
 
     for (const member of listSwarmMemberRows(this.deps.db.db, swarmId)) {
       if (exclude && member.name === exclude) continue;
+      // 无条件清成员 ACP 队列（abortAcpIfActive O(1)），兜住状态短暂不一致残留的排队 wake；不碰协调者 DM。
+      await this.abortAcpRun(member.conversationId);
       if (member.state !== 'killed' && (workingNames.has(member.name) || member.state === 'working')) {
-        // ACP 成员回合跑在 ACP direct-chat 队列里，原生 `conv.abort` 停不了它；先断 ACP 那一侧。
-        await this.abortAcpRun(member.conversationId);
         try {
           const conv = await harness.conversation(conversationIdOf(member.conversationId), bgCtx);
           await conv?.abort(bgCtx);

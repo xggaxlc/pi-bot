@@ -20,6 +20,7 @@ import {
 } from '../src/db/swarms.js';
 import { EventBus } from '../src/runtime/events.js';
 import { SwarmRouter } from '../src/runtime/swarm/router.js';
+import { closeSwarmControl } from '../src/runtime/swarm/service-controls.js';
 import { createSwarmTurnTask, type SwarmAcpTurnInput, type SwarmAcpTurnOutcome } from '../src/runtime/swarm/turn-task.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-swarm-acp-turn-'));
@@ -580,4 +581,50 @@ test('ACP 成员：回合返回 cancelled（wake 未被取消）时结算为 can
   assert.equal(getSwarmMemberRow(sql, 'sw_acp_mem_cancelled', 'dev')?.state, 'stopped');
   assert.equal(getSwarmMemberRow(sql, 'sw_acp_mem_cancelled', 'dev')?.lastDeliveredSeq, 0);
   assert.equal(fallbackCalled, false);
+});
+
+
+test('abortActiveWork / closeSwarmControl 对非 working 成员也无条件调 abortAcpRun（不碰协调者 DM）', async () => {
+  const now = 1_700_100_950_000;
+  const { coordinatorConversationId, memberConversations } = seedSwarm(
+    'sw_acp_abort_idle_member',
+    ['dev'],
+    { acpAgentId: 'fake-acp' },
+    now,
+  );
+  // 确保成员状态是 waiting（非 working），模拟状态与队列短暂不一致。
+  assert.notEqual(getSwarmMemberRow(sql, 'sw_acp_abort_idle_member', 'dev')?.state, 'working');
+
+  const { harness } = makeConversationRecorder();
+  const abortedAcp: string[] = [];
+  const router = new SwarmRouter(
+    {
+      db: botDb,
+      events: new EventBus(),
+      harness: () => harness,
+      now: () => now + 5,
+      abortAcpConversation: async (conversationId: string) => {
+        abortedAcp.push(conversationId);
+      },
+    },
+    async () => '88',
+  );
+
+  await router.abortActiveWork('sw_acp_abort_idle_member', now + 5);
+  assert.deepEqual(abortedAcp, [memberConversations.dev]);
+  assert.equal(abortedAcp.includes(coordinatorConversationId), false);
+
+  abortedAcp.length = 0;
+  const closed = await closeSwarmControl(
+    {
+      deps: { db: botDb, harness: () => harness } as any,
+      router: router as any,
+      monitor: { clearSwarm: () => {} } as any,
+      now: () => now + 6,
+    },
+    { swarmId: 'sw_acp_abort_idle_member', outcome: 'cancelled' },
+  );
+  assert.equal(closed.ok, true);
+  assert.deepEqual(abortedAcp, [memberConversations.dev]);
+  assert.equal(abortedAcp.includes(coordinatorConversationId), false);
 });

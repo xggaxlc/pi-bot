@@ -24,7 +24,15 @@ const {
   updateSwarmMemberStateRow,
 } = await import('../src/db/swarms.js');
 const { botDir } = await import('../src/config.js');
-const { getSpec, resolveSettings, writeBotOverrides, writeGlobalSettings } = await import('../src/domain/settings.js');
+const {
+  getSpec,
+  resolveSettings,
+  SWARM_IDLE_TIMEOUT_DEFAULT_MIN,
+  SWARM_MAX_IDLE_TIMEOUT_MIN,
+  writeBotOverrides,
+  writeGlobalSettings,
+} = await import('../src/domain/settings.js');
+const { SWARM_MAX_IDLE_TIMEOUT_MIN: SWARM_TYPES_MAX_IDLE_MIN } = await import('../src/runtime/swarm/types.js');
 const { resolveSwarmIdleTimeoutMs } = await import('../src/runtime/swarm/member-spawn.js');
 const { createSwarmTurnTask } = await import('../src/runtime/swarm/turn-task.js');
 const { createSwarmActivitySubscriber } = await import('../src/runtime/swarm/activity.js');
@@ -232,9 +240,11 @@ test('设置项 swarm.idleTimeoutMin：默认 30 分钟、范围 1–1440、可�
   assert.equal(spec!.label, '成员空闲超时');
   assert.equal(spec!.type, 'int');
   assert.equal(spec!.unit, 'min');
-  assert.equal(spec!.default, 30);
+  assert.equal(spec!.default, SWARM_IDLE_TIMEOUT_DEFAULT_MIN);
   assert.equal(spec!.min, 1);
-  assert.equal(spec!.max, 1440);
+  assert.equal(spec!.max, SWARM_MAX_IDLE_TIMEOUT_MIN);
+  assert.equal(SWARM_TYPES_MAX_IDLE_MIN, SWARM_MAX_IDLE_TIMEOUT_MIN);
+  assert.match(spec!.hint ?? '', /协调者/);
   assert.equal(spec!.overridable, true);
 
   seedBotFile('bot-idle-settings');
