@@ -1,23 +1,42 @@
 ---
 name: swarm
-description: Swarm 多成员编排工作流（仅主对话可用）：用户以 /skill 调用本技能或明确要求开启 Swarm 时先 create，再拆活分片、消息板沟通、模型继承与合拢验收收口。
+description: Swarm 多成员编排工作流（仅主对话可用，支持 ACP Bot 当协调者与 ACP 智能体当成员）：用户以 /skill 调用本技能或明确要求开启 Swarm 时先 create，再拆活分片、消息板沟通、模型继承与合拢验收收口。
 ---
 
 # Swarm 多成员编排工作流
 
-> **仅用于主对话的协调者。** 任务会话、分身会话、Swarm 成员会话（`sw:`）与定时任务执行会话都不能开启或管理 Swarm。
+> **仅用于主对话的协调者。** 任务会话、分身会话、Swarm 成员会话（`sw:`）与定时任务执行会话都不能开启或管理 Swarm；ACP 直连 Bot 在自己的主对话里同样是协调者。
 
 本指南用于主对话协调者把 Swarm 与多个命名分身组织得高效、有序、可控。
 
 ## 1. 开启方式（仅用户明确要求时）
 
 - 只在主对话中使用；`swarm` 管理工具仅主对话可用，任务 / 分身 / `sw:` / 定时会话拿不到工具，调用也会被拒。
-- 当用户用 `/skill:swarm <任务>` 或明确要求开启 Swarm 时，协调者先 `tool_search` 载入 `swarm`（以及 `swarm_post`、`swarm_read`），第一步调用 `swarm({ action: "create", goal })` 开启。
+- 当用户用 `/skill:swarm <任务>` 或明确要求开启 Swarm 时，协调者先备好 `swarm`（以及 `swarm_post`、`swarm_read`）工具——原生 Bot 用 `tool_search` 载入，ACP Bot 由平台 MCP 直接提供、无需 `tool_search`——第一步调用 `swarm({ action: "create", goal })` 开启。
 - **只有用户明确要求时才 `create`**，不能自作主张开 Swarm。
 - 若 `create` 返回冲突（当前主对话已有未结束的 Swarm），沿用现有的，不要重复创建。
 - 可选参数：用户提到仓库或环境时才传 `repoPath` / `envId`，没说就用默认（当前主对话环境 / Bot 默认环境，不绑仓库）；预算走「设置 → Swarm」的默认值，工具不暴露预算参数。
 
-## 2. 适用边界与三层分工
+## 2. ACP 两向用法
+
+**ACP Bot 当协调者**：绑定了外部 ACP 智能体的 Bot（`acpAgentId` 非空）也能在自己的主对话里开启并管理 Swarm，不再被拒。
+
+- 平台 MCP bridge 对主对话直接提供 `swarm` / `swarm_post` / `swarm_read` / `swarm_status`，**无需 `tool_search`**（原生 Bot 才需要）。
+- 用法与原生协调者一致：`create`、拆活、`add`、`overview`、`swarm_post`、`close` 照常；板面唤醒会作为会话输入送达。
+- `add` 默认产原生模型成员（该 Bot 没设默认模型时用全局默认模型，可用 `model` / `thinkingLevel` 显式指定）。
+
+**ACP 智能体当成员**：`add` 支持可选参数 `acpAgentId`（外部 ACP 智能体 id，如 `antigravity` / `codex` / `codebuddy`，以平台「设置 → ACP 智能体」里启用的为准；原生协调者可用 `acp_list` 查）。
+
+```js
+swarm({ action: "add", name: "antigravity-1", acpAgentId: "antigravity", brief: "……", workspace: "worktree" })
+```
+
+- 限制：`acpAgentId` 与 `model` / `thinkingLevel` 互斥（ACP 成员的模型由外部智能体自己决定）；v1 不支持对 ACP 成员 `fork`；`swarm({ action: "model", ... })` 对 ACP 成员会被拒绝。
+- ACP 成员照常支持 `workspace: "worktree"` 独立 worktree 隔离，通过 `swarm_post` / `swarm_read` / `swarm_status` 在共享消息板协作；没有 `assign_task` / `spawn_subagent` / `send_message` / `message_task` / `report_to_user` 等工具。
+- ACP 成员交卷同样在板面写清 commit hash / 改动 / 测试结论；若它没有发帖，平台会把本轮最终回复摘要代发给 `@coordinator`。
+- 成员卡只读展示 ACP 平台徽标（如 `ACP · agy`）。
+
+## 3. 适用边界与三层分工
 
 1. **单兵直做（`fast-coding`）**：1–3 个文件、边界集中、几轮内能改完验证。
 2. **私有分身（`spawn_subagent`）**：2–4 个独立子任务，不需要成员彼此同步进展或共享消息板。
@@ -25,7 +44,7 @@ description: Swarm 多成员编排工作流（仅主对话可用）：用户以 
 
 > **约束提醒**：Swarm 只能由用户在主对话显式发起（`/skill:swarm` 或明确要求），协调者才可 `create`，不能自作主张创建；成员会话（`sw:`）受隔离护栏约束，只能使用 `swarm_post` / `swarm_read` / `swarm_status` 在 Swarm 内协作，不得越界调用 `spawn_subagent` / `assign_task` / `send_message` / `message_task` / `report_to_user` 或修改定时任务（`routine_create` / `routine_update` / `routine_pause` / `routine_resume` / `routine_delete` / `routine_run_now` / `routine_cancel_run`；仅只读的 `routine_list` / `routine_history` 仍放行）。
 
-## 3. 拆活与大批量分片规范
+## 4. 拆活与大批量分片规范
 
 休眠态（`waiting`）成员零开销，真正占内存与模型并发限流的是**同时运行数（`maxConcurrent`）**，放心按工作量合理分片（默认上限可在「设置 → Swarm」调整）：
 
@@ -38,13 +57,14 @@ description: Swarm 多成员编排工作流（仅主对话可用）：用户以 
   - 成员需要继承主对话或前序调研成员的大量上下文时，传入 `fork: "coordinator"` 或 `fork: "<member>"`；
   - 复杂改动可单独拉一个 `role: "verifier"` 成员做只读代码审查与测试验证，与实现成员解耦。
 
-## 4. 模型与思考等级选择（必守）
+## 5. 模型与思考等级选择（必守）
 
+- 本节针对原生模型成员；ACP 智能体成员用 `acpAgentId` 指定，不接受 `model` / `thinkingLevel`，也不能用 `swarm({ action: "model", ... })` 切换模型。
 - **默认完全继承**：用户未指定模型或思考等级、且已知偏好中没有相关约定时，`swarm({ action: "add", ... })` 必须省略 `model` 与 `thinkingLevel`，让分身自动继承主 Bot 配置。
 - **指定前先查真实目录**：仅在用户明确要求时指定；先调用 `swarm({ action: "models" })` 核对真实的 `provider/modelId` 与可用思考等级，禁止凭记忆编造。
 - 成员处于 `waiting` / `stopped` 状态时，可按用户要求用 `swarm({ action: "model", name, model, thinkingLevel })` 切换模型。
 
-## 5. 消息板沟通与预算纪律
+## 6. 消息板沟通与预算纪律
 
 - **精确 `@成员名`，少用 `@all`**：派单、追问与返工只 `@` 相关成员；仅在需要全体同步重大方向变更时由协调者使用 `@all`。
 - **长日志与 diff 落文件**：不要把大段构建日志、测试输出或完整 diff 贴上消息板，写入临时文件后在板面上只贴路径与精炼摘要。
@@ -54,7 +74,7 @@ description: Swarm 多成员编排工作流（仅主对话可用）：用户以 
   - 成员方向跑偏或卡住时，及时用 `swarm_post` 加 `urgent: true` 插话纠偏，必要时 `pause` / `kill` 止损。
   - 若触发自动唤醒或发言上限暂停，等待用户插话或决定卡拍板后继续。
 
-## 6. 合拢验收与收口
+## 7. 合拢验收与收口
 
 当所有成员进入 `waiting` / `stopped` 并收到系统待命通知后，**协调者必须亲自做最终合拢验收**，不能直接转述“成员说完成了”：
 
