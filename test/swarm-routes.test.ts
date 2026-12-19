@@ -232,3 +232,28 @@ test('Swarm P1 worktree creation, /changes endpoint, 409 dirty kill guard, and p
     fs.rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test('F19: POST /api/swarms/:id/resume clamps extreme extendDeadlineMin instead of returning 500', async () => {
+  const { SWARM_MAX_DEADLINE_MIN } = await import('../src/runtime/swarm/types.js');
+  const bot = platform.store.createBot({ name: 'SwarmRouteClamp', model: { provider: 'pi-test', modelId: 'test-catalog-levels' } });
+  const dm = String((await platform.ensureDmThread(bot.id)).id);
+  const createdRes = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: bot.id, conversationId: dm, goal: 'clamp test' }),
+  });
+  assert.equal(createdRes.status, 201);
+  const created = (await createdRes.json()) as { id: string };
+  await app.request(`/api/swarms/${created.id}/pause`, { method: 'POST' });
+
+  const resumeRes = await app.request(`/api/swarms/${created.id}/resume`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ resetBudget: true, extendDeadlineMin: 1e300 }),
+  });
+  assert.equal(resumeRes.status, 200);
+  const body = (await resumeRes.json()) as { ok: boolean; swarm?: { deadlineAt?: number } };
+  assert.equal(body.ok, true);
+  assert.ok((body.swarm?.deadlineAt ?? 0) <= Date.now() + (SWARM_MAX_DEADLINE_MIN + 1) * 60_000);
+  await platform.swarms.closeSwarm({ swarmId: created.id, outcome: 'completed' });
+});

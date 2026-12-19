@@ -188,3 +188,63 @@ test('remoteApprovalScope and buildConversationEnv respect optional remoteCwd wi
   const overrideScope = remoteApprovalScope('dev-prot', undefined, '/srv/example-dev/.worktrees/wt-a');
   assert.equal(overrideScope?.cwd, '/srv/example-dev/.worktrees/wt-a');
 });
+
+test('F10/F12: symlink ancestor blocked, .worktrees symlink blocked, force outside boundary rejected, clean branch deleted', async () => {
+  // Symlinked ancestor pointing into PATHS.data for a non-existent child path must be blocked.
+  const linkDir = path.join(os.tmpdir(), `pi-bot-sym-${Date.now()}`);
+  fs.symlinkSync(PATHS.data, linkDir);
+  try {
+    const blocked = assertWritableWorkspaceTarget('local', path.join(linkDir, 'nonexistent-repo'));
+    assert.equal(blocked.ok, false);
+  } finally {
+    fs.rmSync(linkDir, { recursive: true, force: true });
+  }
+
+  const repo = initTempGitRepo();
+  const env = new NodeExecutionEnv({ cwd: repo });
+
+  // Invalid swarmId / memberName / leading-dash baseCommit rejected.
+  assert.equal((await createOrReuseMemberWorktree({ env, envId: 'local', repoPath: repo, swarmId: '../evil', memberName: 'a' })).ok, false);
+  assert.equal((await createOrReuseMemberWorktree({ env, envId: 'local', repoPath: repo, swarmId: 'sw_ok', memberName: '-bad' })).ok, false);
+  assert.equal((await createOrReuseMemberWorktree({ env, envId: 'local', repoPath: repo, swarmId: 'sw_ok', memberName: 'ok', baseCommit: '--exec=x' })).ok, false);
+
+  // Clean worktree with ahead === 0 removes both directory and branch on non-forced removal.
+  const cleanWt = await createOrReuseMemberWorktree({ env, envId: 'local', repoPath: repo, swarmId: 'sw_clean', memberName: 'tidy' });
+  assert.equal(cleanWt.ok, true);
+  if (!cleanWt.ok) return;
+  const cleanMember = {
+    name: 'tidy',
+    workspacePath: cleanWt.worktree.workspacePath,
+    workspaceBranch: cleanWt.worktree.workspaceBranch,
+    baseCommit: cleanWt.worktree.baseCommit,
+  };
+  const removedClean = await removeMemberWorktree({ env, envId: 'local', repoPath: repo, member: cleanMember, force: false });
+  assert.equal(removedClean.ok, true);
+  if (removedClean.ok) {
+    assert.equal(removedClean.removed, true);
+    assert.equal(removedClean.branchPreserved, false);
+  }
+  const branchCheck = execFileSync('git', ['branch', '--list', cleanMember.workspaceBranch], { cwd: repo, encoding: 'utf8' });
+  assert.equal(branchCheck.trim(), '');
+
+  // Force remove refuses a path outside <repo>/.worktrees/swarm-*.
+  const outsideDir = initTempGitRepo();
+  const refusedOutside = await removeMemberWorktree({
+    env,
+    envId: 'local',
+    repoPath: repo,
+    member: { name: 'evil', workspacePath: outsideDir, workspaceBranch: 'swarm/sw_x/evil', baseCommit: '' },
+    force: true,
+  });
+  assert.equal(refusedOutside.ok, false);
+  assert.equal(fs.existsSync(outsideDir), true);
+
+  // .worktrees symlink rejected.
+  const symRepo = initTempGitRepo();
+  const symEnv = new NodeExecutionEnv({ cwd: symRepo });
+  const symTarget = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-wt-sym-'));
+  reposToClean.push(symTarget);
+  fs.symlinkSync(symTarget, path.join(symRepo, '.worktrees'));
+  const refusedSym = await createOrReuseMemberWorktree({ env: symEnv, envId: 'local', repoPath: symRepo, swarmId: 'sw_sym', memberName: 'alpha' });
+  assert.equal(refusedSym.ok, false);
+});

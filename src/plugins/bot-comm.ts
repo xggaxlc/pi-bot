@@ -4,6 +4,7 @@ import { arr, bool, obj, opt, str } from '@earendil-works/pi-schema';
 import { AppThread } from '../domain/docs.js';
 import { conversationKey } from '../domain/conversation-id.js';
 import { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-env.js';
+import { SWARM_CANCEL_REFUSAL, isSwarmMemberSession } from '../runtime/session-kind.js';
 import { listBotSecrets } from '../domain/secrets.js';
 import type { PluginServices } from '../runtime/services.js';
 import { stopAllMessage } from '../runtime/work.js';
@@ -91,8 +92,12 @@ export function createBotCommPlugin(services: PluginServices) {
       taskId: str({ description: '任务 id。' }),
       reason: opt(str({ description: '可选，撤销的原因。' })),
     }),
-    execute: async (rawArgs, api, _ctx) => {
+    execute: async (rawArgs, api, ctx) => {
       const args = rawArgs as { taskId?: string; reason?: string };
+      const doc = typeof api?.snapshot === 'function' ? await api.snapshot(AppThread, api.conversationId, ctx) : undefined;
+      if (doc?.kind === 'task' && isSwarmMemberSession(doc)) {
+        return { output: [{ type: 'text' as const, text: SWARM_CANCEL_REFUSAL }], isError: true };
+      }
       const thread = await services.whoIs(conversationKey(api.conversationId));
       const result = await services.cancelTask({
         taskId: (args.taskId ?? '').trim(),
@@ -211,8 +216,12 @@ export function createBotCommPlugin(services: PluginServices) {
       runId: str({ description: '分身 id，spawn_subagent 返回的 sa… 那一串。' }),
       reason: opt(str({ description: '可选，停掉的原因。' })),
     }),
-    execute: async (rawArgs, api, _ctx) => {
+    execute: async (rawArgs, api, ctx) => {
       const args = rawArgs as { runId?: string; reason?: string };
+      const doc = typeof api?.snapshot === 'function' ? await api.snapshot(AppThread, api.conversationId, ctx) : undefined;
+      if (doc?.kind === 'task' && isSwarmMemberSession(doc)) {
+        return { output: [{ type: 'text' as const, text: SWARM_CANCEL_REFUSAL }], isError: true };
+      }
       const thread = await services.whoIs(conversationKey(api.conversationId));
       const result = await services.cancelSubagent({
         runId: (args.runId ?? '').trim(),

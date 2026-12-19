@@ -163,7 +163,7 @@ export const TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW: CapabilityView = {
   ]),
 };
 
-/** Swarm 成员会话的能力清单：屏蔽外部派单/分身/定时改动/管理入口，聚焦共享消息板协作。 */
+/** Swarm 成员会话的能力清单：屏蔽外部派单/分身/跟进/定时改动/平台与扩展管理入口，聚焦共享消息板协作。 */
 export const SWARM_MEMBER_CAPABILITY_VIEW: CapabilityView = {
   omit: new Set([
     'assign_task',
@@ -177,6 +177,9 @@ export const SWARM_MEMBER_CAPABILITY_VIEW: CapabilityView = {
     'request_secret',
     'report_to_user',
     'swarm',
+    'followup_set',
+    'followup_cancel',
+    'followup_list',
     'routine_create',
     'routine_update',
     'routine_pause',
@@ -184,6 +187,12 @@ export const SWARM_MEMBER_CAPABILITY_VIEW: CapabilityView = {
     'routine_delete',
     'routine_run_now',
     'routine_cancel_run',
+    'platform',
+    'ext_inspect',
+    'ext_save',
+    'ext_test',
+    'ext_apply',
+    'ext_manage',
   ]),
 };
 

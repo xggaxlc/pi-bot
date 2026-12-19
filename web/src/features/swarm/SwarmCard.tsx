@@ -76,7 +76,7 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
     setBusy(true);
     try {
       if (status === 'active') await pauseSwarm(swarmId);
-      else if (status === 'paused') await resumeSwarm(swarmId, { resetBudget: false });
+      else if (status === 'paused') await resumeSwarm(swarmId, { resetBudget: true });
     } finally {
       setBusy(false);
     }

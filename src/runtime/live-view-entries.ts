@@ -176,7 +176,10 @@ export function isHiddenInternalEntry(
   ) {
     return true;
   }
-  if (entry.kind === 'app.scheduled-report' && entry.data?.wake === true) {
+  if (
+    (entry.kind === 'app.scheduled-report' || entry.kind === 'app.swarm-kickoff') &&
+    entry.data?.wake === true
+  ) {
     return true;
   }
   return false;

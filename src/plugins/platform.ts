@@ -1,7 +1,9 @@
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { arr, bool, num, obj, opt, str } from '@earendil-works/pi-schema';
+import { AppThread } from '../domain/docs.js';
 import { renderPrompt } from '../prompts/render.js';
 import type { PluginServices } from '../runtime/services.js';
+import { SWARM_PLATFORM_REFUSAL, isSwarmMemberSession } from '../runtime/session-kind.js';
 import {
   handleBotsClone,
   handleBotsCreate,
@@ -84,7 +86,11 @@ export function createPlatformPlugin(services: PluginServices) {
       copyMemory: opt(bool({ description: 'bots.clone 时是否复制长期记忆，默认 false。' })),
       copySkills: opt(bool({ description: 'bots.clone 时是否复制私有技能，默认 false。' })),
     }),
-    execute: async (rawArgs, api): Promise<ToolExecutionResult<any>> => {
+    execute: async (rawArgs, api, ctx): Promise<ToolExecutionResult<any>> => {
+      const thread = typeof api?.snapshot === 'function' ? await api.snapshot(AppThread, api.conversationId, ctx) : undefined;
+      if (thread?.kind === 'task' && isSwarmMemberSession(thread)) {
+        return toolError(SWARM_PLATFORM_REFUSAL);
+      }
       const args = rawArgs as PlatformToolArgs;
       const action = (args.action ?? '').trim().toLowerCase();
       const handler = ACTION_HANDLERS[action];

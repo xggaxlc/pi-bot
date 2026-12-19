@@ -55,6 +55,8 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
       ? `${t('ws.approval.srcTask')}${approval.source.title ? ` · ${approval.source.title}` : ''}`
       : approval.source?.kind === 'routine'
       ? `${t('ws.approval.srcRoutine')}${approval.source.title ? ` · ${approval.source.title}` : ''}`
+      : approval.source?.kind === 'swarm'
+      ? `${t('ws.approval.srcSwarm')}${approval.source.title ? ` · ${approval.source.title}` : ''}`
       : null;
 
   return (

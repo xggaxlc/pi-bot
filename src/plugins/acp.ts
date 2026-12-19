@@ -163,7 +163,8 @@ async function runAcpBackground(input: AcpBackgroundRunInput): Promise<ToolExecu
   }
 
   const head = promptHeadOf(input.prompt).slice(0, 60);
-  const sessionKind = approvalSessionKindOf(input.thread);
+  const rawSessionKind = approvalSessionKindOf(input.thread);
+  const sessionKind = rawSessionKind === 'swarm' ? 'subagent' : rawSessionKind;
   const effectiveBotId = policy.threadBotId || input.botId;
   const bgRes = await startAcpJob({
     botId: effectiveBotId,
@@ -446,7 +447,7 @@ export function createAcpPlugin(services: PluginServices) {
         agentId,
         conversationId: convId,
         cwd: targetCwd,
-        sessionKind: approvalSessionKindOf(thread),
+        sessionKind: (() => { const k = approvalSessionKindOf(thread); return k === 'swarm' ? 'subagent' : k; })(),
         signal: ctx.abortSignal,
         onPolicyDeny: (displayTool) => api.output(`[权限] 安全策略拒绝：${displayTool}\n`),
       });

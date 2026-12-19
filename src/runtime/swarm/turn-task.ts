@@ -7,6 +7,7 @@ import {
   getSwarmRow,
   getSwarmWakeRow,
   hasMemberPostedSinceRow,
+  listSteeredSwarmSeqs,
   listSwarmMessageRows,
   settleSwarmWake,
   updateSwarmMemberStateRow,
@@ -128,15 +129,26 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
           limit: MAX_DELIVERY_MESSAGES + 1,
         });
         const truncated = rows.length > MAX_DELIVERY_MESSAGES;
-        const delivery = rows.slice(0, MAX_DELIVERY_MESSAGES);
+        const rawDelivery = rows.slice(0, MAX_DELIVERY_MESSAGES);
+        const steeredSeqs = isCoordinator
+          ? new Set<number>()
+          : listSteeredSwarmSeqs(deps.db.db, swarmId, memberName, afterSeq, wake.toSeq);
+        const delivery = steeredSeqs.size > 0
+          ? rawDelivery.filter((msg) => !steeredSeqs.has(msg.seq))
+          : rawDelivery;
 
         if (delivery.length === 0) {
-          settleSwarmWake(deps.db.db, wakeId, 'done', now());
+          const emptyAt = now();
+          settleSwarmWake(deps.db.db, wakeId, 'done', emptyAt);
           if (!isCoordinator) {
+            const advanceTo = rawDelivery.length > 0 ? rawDelivery[rawDelivery.length - 1]!.seq : 0;
+            if (advanceTo > 0) {
+              advanceSwarmMemberWatermarksRow(deps.db.db, swarmId, memberName, advanceTo, advanceTo, emptyAt);
+            }
             const next = updateSwarmMemberStateRow(deps.db.db, swarmId, memberName, {
               state: 'waiting',
               activeWakeId: '',
-              now: now(),
+              now: emptyAt,
             });
             if (next) deps.callbacks.publishEvent(swarmId, 'member', { member: next });
           }
@@ -219,7 +231,10 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
         const doneAt = now();
         settleSwarmWake(deps.db.db, wakeId, settledStatus, doneAt, settledError);
         if (!isCoordinator) {
-          advanceSwarmMemberWatermarksRow(deps.db.db, swarmId, memberName, toSeq, toSeq, doneAt);
+          // 仅在本轮成功送达（done）时推进水位；失败或取消保留原水位以便下次重投不丢消息。
+          if (settledStatus === 'done') {
+            advanceSwarmMemberWatermarksRow(deps.db.db, swarmId, memberName, toSeq, toSeq, doneAt);
+          }
           const fresh = getSwarmMemberRow(deps.db.db, swarmId, memberName);
           if (fresh && fresh.state !== 'killed') {
             const nextState = settledStatus === 'done' ? 'waiting' : 'stopped';

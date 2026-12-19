@@ -260,10 +260,14 @@ export function createSwarmPlugin(services: PluginServices) {
       author: opt(str({ description: '按作者名过滤。' })),
       mentionsMe: opt(bool({ description: 'true 时仅看提及 coordinator 的消息。' })),
     }),
-    execute: async (rawArgs, api) => {
+    execute: async (rawArgs, api, ctx) => {
       const swarms = services.swarms;
       if (!swarms) return { output: [{ type: 'text' as const, text: 'Swarm服务未启用。' }], isError: true };
       const conversationId = conversationKey(api.conversationId);
+      const thread = await api.snapshot(AppThread, api.conversationId, ctx);
+      if (thread?.kind !== 'dm') {
+        return { output: [{ type: 'text' as const, text: '当前会话不是主对话协调者。' }], isError: true };
+      }
       const active = swarms.getActiveSwarm(conversationId);
       if (!active) {
         return { output: [{ type: 'text' as const, text: '当前主对话没有进行中的Swarm。' }], isError: true };

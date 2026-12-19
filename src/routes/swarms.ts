@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import type { SwarmStatus } from '../contracts/swarm.js';
 import type { Platform } from '../runtime/platform.js';
+import { SWARM_MAX_DEADLINE_MIN } from '../runtime/swarm/types.js';
 import { parseJsonBody } from './http.js';
 
 const VALID_SWARM_STATUSES = new Set<SwarmStatus>(['active', 'paused', 'closing', 'completed', 'cancelled']);
@@ -127,10 +128,12 @@ export function registerSwarms(app: Hono, platform: Platform): void {
   app.post('/api/swarms/:id/resume', async (c) => {
     const id = c.req.param('id');
     const body = await parseJsonBody<{ resetBudget?: boolean; extendDeadlineMin?: number }>(c).catch(() => ({}));
+    const rawExtend = (body as { extendDeadlineMin?: unknown }).extendDeadlineMin;
     const extendDeadlineMs =
-      typeof (body as { extendDeadlineMin?: unknown }).extendDeadlineMin === 'number' &&
-      (body as { extendDeadlineMin: number }).extendDeadlineMin > 0
-        ? Math.floor((body as { extendDeadlineMin: number }).extendDeadlineMin) * 60_000
+      typeof rawExtend === 'number' && rawExtend > 0
+        ? (Number.isFinite(rawExtend)
+            ? Math.max(1, Math.min(SWARM_MAX_DEADLINE_MIN, Math.floor(rawExtend)))
+            : SWARM_MAX_DEADLINE_MIN) * 60_000
         : undefined;
     const res = await platform.swarms.resumeSwarm(id, {
       resetBudget: (body as { resetBudget?: unknown }).resetBudget === true,

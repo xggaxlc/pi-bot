@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import type { ApprovalRequest, BotConfig, ModelInfo } from '../../types';
-import { setSwarmApprovals, useSwarmSelector } from '../../store/swarmStore';
+import { fetchSwarmsForConversation, setSwarmApprovals, useSwarmSelector } from '../../store/swarmStore';
 import { SwarmKickoffModal } from './SwarmKickoffModal';
 import { SwarmDrawer } from './SwarmDrawer';
 
@@ -16,6 +16,10 @@ export const SwarmOverlay: React.FC<{
   useEffect(() => {
     setSwarmApprovals(approvals);
   }, [approvals]);
+
+  useEffect(() => {
+    if (conversationId) void fetchSwarmsForConversation(conversationId);
+  }, [conversationId]);
 
   return (
     <>

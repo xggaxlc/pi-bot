@@ -21,7 +21,10 @@ import {
   listRunningSwarmWakes,
   listSwarmIdsWithQueuedWakes,
   listSwarmMemberRows,
+  listSwarmMessageRows,
+  listWorkingSwarmMemberRows,
   markSwarmWakeRunning,
+  recordSteeredSwarmMessage,
   setSwarmWakeRuntimeTaskId,
   settleSwarmWake,
   toSwarmView,
@@ -53,6 +56,12 @@ function newWakeId(): string {
   return `wk_${Date.now().toString(36)}${randomBytes(3).toString('hex')}`;
 }
 
+function parseRuntimeTaskId(raw: string): TaskId | undefined {
+  const num = Number(raw);
+  if (!Number.isSafeInteger(num) || num <= 0) return undefined;
+  return num as TaskId;
+}
+
 function pauseReasonText(reason: string): string {
   switch (reason) {
     case 'auto_wake_limit':
@@ -74,13 +83,15 @@ export class SwarmRouter {
   private readonly pumping = new Set<string>();
   private readonly repump = new Set<string>();
   private readonly lastIdleNotifiedSeq = new Map<string, number>();
-  private readonly lastCoordinatorDeliveredSeq = new Map<string, number>();
   private stopping = false;
 
   readonly callbacks: SwarmRouterCallbacks;
 
   constructor(
-    private readonly deps: Pick<SwarmServiceDeps, 'db' | 'events' | 'harness' | 'now'>,
+    private readonly deps: Pick<
+      SwarmServiceDeps,
+      'db' | 'events' | 'harness' | 'now' | 'releaseApprovals' | 'cancelFollowUpsForConversation'
+    >,
     private readonly createTurnTask: (ownerConversationId: string, input: { swarmId: string; wakeId: string; memberName: string }) => Promise<string>,
   ) {
     this.callbacks = {
@@ -94,11 +105,8 @@ export class SwarmRouter {
     return this.deps.now ? this.deps.now() : Date.now();
   }
 
-  private coordinatorDeliveredSeq(swarmId: string): number {
-    return Math.max(
-      this.lastCoordinatorDeliveredSeq.get(swarmId) ?? 0,
-      getCoordinatorLastDeliveredSeq(this.deps.db.db, swarmId),
-    );
+  coordinatorDeliveredSeq(swarmId: string): number {
+    return getCoordinatorLastDeliveredSeq(this.deps.db.db, swarmId);
   }
 
   stop(): void {
@@ -129,6 +137,12 @@ export class SwarmRouter {
       if (!conversation) return;
       const workId = `swarm:${swarmId}`;
       const text = `${pauseReasonText(reason)} 请选择下一步：`;
+      const resumeLabel =
+        reason === 'board_limit'
+          ? '继续运行（重置发言计数与唤醒预算）'
+          : reason === 'deadline'
+            ? '续期并继续运行'
+            : '继续运行（重置唤醒预算）';
       const submission = await conversation.submit(
         {
           type: 'write',
@@ -139,7 +153,7 @@ export class SwarmRouter {
               kind: 'decision',
               text,
               options: [
-                { id: 'resume_reset', label: '继续运行（重置唤醒预算）', recommended: true },
+                { id: 'resume_reset', label: resumeLabel, recommended: true },
                 { id: 'stay_paused', label: '保持暂停，我去消息板插话' },
                 { id: 'close_swarm', label: '收口并结束Swarm' },
               ],
@@ -167,14 +181,58 @@ export class SwarmRouter {
     }
   }
 
-  async pauseWithDecisionCard(swarmId: string, reason: string): Promise<SwarmView | undefined> {
+  async abortActiveWork(swarmId: string, at: number, options?: { excludeMember?: string }): Promise<void> {
+    cancelQueuedSwarmWakesForSwarm(this.deps.db.db, swarmId, at);
+    const runningWakes = listRunningSwarmWakes(this.deps.db.db, swarmId);
+    const harness = this.deps.harness();
+    const exclude = options?.excludeMember;
+
+    for (const wake of runningWakes) {
+      if (exclude && wake.memberName === exclude) continue;
+      const taskId = parseRuntimeTaskId(wake.runtimeTaskId);
+      if (taskId !== undefined) {
+        try {
+          await harness.abortTask(taskId, bgCtx);
+        } catch (error) {
+          log.warn(`aborting swarm wake task ${wake.runtimeTaskId} failed`, error);
+        }
+      }
+      settleSwarmWake(this.deps.db.db, wake.id, 'cancelled', at, '已中止');
+    }
+
+    for (const member of listSwarmMemberRows(this.deps.db.db, swarmId)) {
+      if (exclude && member.name === exclude) continue;
+      if (member.state === 'working') {
+        try {
+          const conv = await harness.conversation(conversationIdOf(member.conversationId), bgCtx);
+          await conv?.abort(bgCtx);
+        } catch {
+          // best effort
+        }
+        const updated = updateSwarmMemberStateRow(this.deps.db.db, swarmId, member.name, {
+          state: 'stopped',
+          activeWakeId: '',
+          now: at,
+        });
+        if (updated) this.publishEvent(swarmId, 'member', { member: updated });
+      }
+      this.deps.releaseApprovals?.(member.conversationId);
+      await this.deps.cancelFollowUpsForConversation?.(member.conversationId).catch(() => {});
+    }
+  }
+
+  async pauseWithDecisionCard(
+    swarmId: string,
+    reason: string,
+    options?: { excludeMember?: string },
+  ): Promise<SwarmView | undefined> {
     const at = this.now();
     const swarm = getSwarmRow(this.deps.db.db, swarmId);
     if (!swarm) return undefined;
     if (swarm.status === 'completed' || swarm.status === 'cancelled') return this.viewOf(swarmId);
 
     updateSwarmStatusRow(this.deps.db.db, swarmId, { status: 'paused', pauseReason: reason, now: at });
-    cancelQueuedSwarmWakesForSwarm(this.deps.db.db, swarmId, at);
+    await this.abortActiveWork(swarmId, at, options);
 
     const { message } = appendSwarmMessageTx(this.deps.db.db, {
       swarmId,
@@ -252,24 +310,50 @@ export class SwarmRouter {
     });
     this.publishEvent(swarm.id, 'message', { message });
 
+    const shouldChargeWakeBudget =
+      Boolean(input.chargeAutoWakeBudget) || (!isHuman && !isSystem && !input.skipAutoWakeBudget);
+    const excludeMember = isWorkerAuthor ? input.author : undefined;
+    let hitWakeLimit = false;
+    let lastAutoWakes = updatedSwarm.autoWakeCount;
+
     if (blockedPeerWakes.length > 0) {
       const notice = `成员 ${input.author} 与 ${blockedPeerWakes.join('、')} 已连续互 @ ${PAIR_PING_PONG_LIMIT} 次，已拦截本次自动唤醒。请 @coordinator 确认是否继续。`;
-      const sys = appendSwarmMessageTx(this.deps.db.db, {
-        swarmId: swarm.id,
-        author: 'system',
-        kind: 'system',
-        mentions: ['coordinator'],
-        body: notice,
-        now: at,
+      const recentRows = listSwarmMessageRows(this.deps.db.db, swarm.id, {
+        afterSeq: Math.max(0, message.seq - 65),
+        upToSeq: Math.max(0, message.seq - 1),
+        limit: 64,
       });
-      this.publishEvent(swarm.id, 'message', { message: sys.message });
-      this.enqueueWakeInternal(swarm.id, 'coordinator', sys.message.seq, sys.message.seq, false, at);
+      let dupNotice = false;
+      for (let i = recentRows.length - 1; i >= 0; i -= 1) {
+        const m = recentRows[i]!;
+        if (m.author === 'coordinator' || m.author === 'user') break;
+        if (m.author === 'system' && m.body === notice) {
+          dupNotice = true;
+          break;
+        }
+      }
+      if (!dupNotice) {
+        const sys = appendSwarmMessageTx(this.deps.db.db, {
+          swarmId: swarm.id,
+          author: 'system',
+          kind: 'system',
+          mentions: ['coordinator'],
+          body: notice,
+          now: at,
+        });
+        this.publishEvent(swarm.id, 'message', { message: sys.message });
+        const { coalesced } = this.enqueueWakeInternal(swarm.id, 'coordinator', sys.message.seq, sys.message.seq, false, at);
+        if (!coalesced) {
+          lastAutoWakes = incrementSwarmAutoWakeCount(this.deps.db.db, swarm.id, 1, at);
+          if (lastAutoWakes >= updatedSwarm.maxAutoWakes) hitWakeLimit = true;
+        }
+      }
     }
 
     // 护栏 2：Bot 板面消息总数上限与截止时间（仅 Bot 发言计数）。
     if (!isHuman && !isSystem) {
       if (updatedSwarm.botMessageCount >= updatedSwarm.maxBoardMessages) {
-        await this.pauseWithDecisionCard(swarm.id, 'board_limit');
+        await this.pauseWithDecisionCard(swarm.id, 'board_limit', { excludeMember });
         return {
           ok: true,
           message: `消息已发出（#${message.seq}），但已触达 Bot 消息上限（${updatedSwarm.maxBoardMessages}），Swarm已暂停等待用户拍板。`,
@@ -280,7 +364,7 @@ export class SwarmRouter {
         };
       }
       if (updatedSwarm.deadlineAt !== undefined && at >= updatedSwarm.deadlineAt) {
-        await this.pauseWithDecisionCard(swarm.id, 'deadline');
+        await this.pauseWithDecisionCard(swarm.id, 'deadline', { excludeMember });
         return {
           ok: true,
           message: `消息已发出（#${message.seq}），但Swarm已到达截止时间，已暂停等待用户拍板。`,
@@ -292,8 +376,7 @@ export class SwarmRouter {
       }
     }
 
-    // 为被 @ 的目标入队（或合并已有 queued 唤醒）。
-    let hitWakeLimit = false;
+    // 为所有被 @ 的目标入队（或合并已有 queued 唤醒）并统一记账，不在循环中途 break 丢弃剩余目标。
     for (const target of allowedMentions) {
       const targetMember = target === 'coordinator' ? undefined : members.find((m) => m.name === target);
       if (target !== 'coordinator' && (!targetMember || targetMember.state === 'killed')) continue;
@@ -301,7 +384,20 @@ export class SwarmRouter {
       // 如果目标正在 working 且显式 urgent: true，直接尝试 steer 插话，不再额外占用并发槽位。
       if (target !== 'coordinator' && targetMember?.state === 'working' && input.urgent) {
         const steered = await this.tryUrgentSteer(swarm.id, targetMember.conversationId, target, message, at);
-        if (steered) continue;
+        if (steered) {
+          recordSteeredSwarmMessage(this.deps.db.db, {
+            id: newWakeId(),
+            swarmId: swarm.id,
+            memberName: target,
+            seq: message.seq,
+            now: at,
+          });
+          if (shouldChargeWakeBudget) {
+            lastAutoWakes = incrementSwarmAutoWakeCount(this.deps.db.db, swarm.id, 1, at);
+            if (lastAutoWakes >= updatedSwarm.maxAutoWakes) hitWakeLimit = true;
+          }
+          continue;
+        }
       }
 
       const fromSeq =
@@ -317,21 +413,20 @@ export class SwarmRouter {
         at,
       );
 
-      // 护栏 3：无人类介入连续自动唤醒上限（人类消息、系统提示、初始化 brief、合并唤醒不扣）。
-      if (!isHuman && !isSystem && !input.skipAutoWakeBudget && !coalesced) {
-        const nextAutoWakes = incrementSwarmAutoWakeCount(this.deps.db.db, swarm.id, 1, at);
-        if (nextAutoWakes >= updatedSwarm.maxAutoWakes) {
+      // 护栏 3：无人类介入连续自动唤醒上限（人类消息、系统提示、初始化 brief、合并唤醒不扣；switchModel wake 显式计入）。
+      if (shouldChargeWakeBudget && !coalesced) {
+        lastAutoWakes = incrementSwarmAutoWakeCount(this.deps.db.db, swarm.id, 1, at);
+        if (lastAutoWakes >= updatedSwarm.maxAutoWakes) {
           hitWakeLimit = true;
-          break;
         }
       }
     }
 
     if (hitWakeLimit) {
-      await this.pauseWithDecisionCard(swarm.id, 'auto_wake_limit');
+      await this.pauseWithDecisionCard(swarm.id, 'auto_wake_limit', { excludeMember });
       return {
         ok: true,
-        message: `消息已发出（#${message.seq}），但连续自动唤醒次数已达上限（${updatedSwarm.maxAutoWakes}），Swarm已暂停等待用户拍板。`,
+        message: `消息已发出（#${message.seq}），但连续自动唤醒次数已达上限（${lastAutoWakes}/${updatedSwarm.maxAutoWakes}），Swarm已暂停等待用户拍板。`,
         entry: message,
         paused: true,
         pauseReason: 'auto_wake_limit',
@@ -460,13 +555,7 @@ export class SwarmRouter {
           if (wake.memberName === 'coordinator') {
             if (coordinatorBusy) continue;
             if (hasRunningWakeForMember(this.deps.db.db, swarmId, 'coordinator')) continue;
-            const started = await this.dispatchWake(swarm.coordinatorConversationId, wake.id, swarmId, 'coordinator', wake.toSeq);
-            if (started) {
-              this.lastCoordinatorDeliveredSeq.set(
-                swarmId,
-                Math.max(this.lastCoordinatorDeliveredSeq.get(swarmId) ?? 0, wake.toSeq),
-              );
-            }
+            await this.dispatchWake(swarm.coordinatorConversationId, wake.id, swarmId, 'coordinator', wake.toSeq);
             continue;
           }
 
@@ -522,7 +611,19 @@ export class SwarmRouter {
 
     try {
       const taskId = await this.createTurnTask(ownerConversationId, { swarmId, wakeId, memberName });
-      setSwarmWakeRuntimeTaskId(this.deps.db.db, wakeId, String(taskId));
+      const attached = setSwarmWakeRuntimeTaskId(this.deps.db.db, wakeId, String(taskId));
+      if (!attached) {
+        // createTurnTask 期间 wake 已被暂停/终止：立即中止刚创建的运行时任务，防止幽灵运行。
+        const parsed = parseRuntimeTaskId(String(taskId));
+        if (parsed !== undefined) {
+          try {
+            await this.deps.harness().abortTask(parsed, bgCtx);
+          } catch (abortErr) {
+            log.warn(`aborting stale swarm wake task ${taskId} failed`, abortErr);
+          }
+        }
+        return false;
+      }
       return true;
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -598,13 +699,22 @@ export class SwarmRouter {
     await this.pump(swarmId);
   }
 
+  enqueueCoordinatorWakeIfIdle(swarmId: string, toSeq: number, at: number): boolean {
+    if (listQueuedSwarmWakes(this.deps.db.db, swarmId).length > 0) return false;
+    if (listRunningSwarmWakes(this.deps.db.db, swarmId).length > 0) return false;
+    const fromSeq = Math.max(1, this.coordinatorDeliveredSeq(swarmId) + 1);
+    this.enqueueWakeInternal(swarmId, 'coordinator', Math.min(fromSeq, toSeq), toSeq, false, at);
+    return true;
+  }
+
   async abortRuntimeTasksForMember(swarmId: string, memberName: string): Promise<void> {
     const running = listRunningSwarmWakes(this.deps.db.db, swarmId).filter((w) => w.memberName === memberName);
     const harness = this.deps.harness();
     for (const wake of running) {
-      if (wake.runtimeTaskId) {
+      const taskId = parseRuntimeTaskId(wake.runtimeTaskId);
+      if (taskId !== undefined) {
         try {
-          await harness.abortTask(Number(wake.runtimeTaskId) as TaskId, bgCtx);
+          await harness.abortTask(taskId, bgCtx);
         } catch (error) {
           log.warn(`aborting swarm wake task ${wake.runtimeTaskId} failed`, error);
         }
@@ -646,6 +756,19 @@ export class SwarmRouter {
             });
           }
         }
+      }
+
+      // 对账孤儿 working 成员：没有 running wake 支撑的 working 成员必须重置为 stopped，防止永久卡死。
+      for (const item of listWorkingSwarmMemberRows(this.deps.db.db)) {
+        if (hasRunningWakeForMember(this.deps.db.db, item.swarmId, item.name)) continue;
+        updateSwarmMemberStateRow(this.deps.db.db, item.swarmId, item.name, {
+          state: 'stopped',
+          activeWakeId: '',
+          error: '启动对账：未找到运行中的唤醒任务，已重置为 stopped',
+          now: at,
+        });
+        touchedSwarms.add(item.swarmId);
+        result.failed += 1;
       }
 
       for (const swarmId of touchedSwarms) {

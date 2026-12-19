@@ -22,7 +22,7 @@ import {
   type SwarmServiceDeps,
 } from './types.js';
 
-export function resolveSwarmBudgets(botId: string, input: CreateSwarmInput) {
+export function resolveSwarmBudgets(botId: string, input: Partial<CreateSwarmInput> = {}) {
   const s = resolveSettings(botId).values;
   const maxMembers = clampPositiveInt(input.maxMembers, clampPositiveInt(s['swarm.maxMembers'], DEFAULT_MAX_MEMBERS, 1, SWARM_MAX_MEMBERS_CAP), 1, SWARM_MAX_MEMBERS_CAP);
   const maxConcurrent = clampPositiveInt(input.maxConcurrent, clampPositiveInt(s['swarm.maxConcurrent'], DEFAULT_MAX_CONCURRENT, 1, SWARM_MAX_CONCURRENT_CAP), 1, Math.min(SWARM_MAX_CONCURRENT_CAP, maxMembers));

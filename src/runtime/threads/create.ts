@@ -43,8 +43,8 @@ export async function applyThread(
     doc.frozenAt = Date.now();
     if (init.model) doc.model = toThreadModelRef(init.model);
     if (init.thinkingLevel) doc.thinkingLevel = init.thinkingLevel;
-    if (init.env?.trim()) doc.env = init.env.trim();
-    if (init.cwd?.trim()) doc.cwd = init.cwd.trim();
+    doc.env = init.env?.trim() ?? '';
+    doc.cwd = init.cwd?.trim() ?? '';
 
     // Freeze the memory snapshot now: the system prompt stays stable for the whole conversation.
     const memory = await tx.doc(AppMemory, conversationId);
@@ -65,7 +65,14 @@ export async function applyThread(
     await configure(
       tx,
       conversationId,
-      this.agentChangeFor(bot, { ...init, depth }, facts, explicitModel ?? useFallback, init.thinkingLevel),
+      this.agentChangeFor(
+        bot,
+        { ...init, depth },
+        facts,
+        explicitModel ?? useFallback,
+        init.thinkingLevel,
+        init.cwd?.trim() || undefined,
+      ),
     );
     if (useFallback) {
       await tx.appendEntry(conversationId, {

@@ -134,18 +134,40 @@ export function countRecentPairwiseExchanges(
 ): number {
   const rows = cachedPrepare(
     db,
-    'SELECT author, mentions_json FROM swarm_messages WHERE swarm_id = ? ORDER BY seq DESC LIMIT 64',
-  ).all(swarmId) as { author: string; mentions_json: string }[];
+    'SELECT author, mentions_json, body FROM swarm_messages WHERE swarm_id = ? ORDER BY seq DESC LIMIT 64',
+  ).all(swarmId) as { author: string; mentions_json: string; body: string }[];
   let count = 0;
+  const escapedA = memberA.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escapedB = memberB.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const mentionARe = new RegExp(`@${escapedA}(?![a-z0-9_-])`, 'i');
+  const mentionBRe = new RegExp(`@${escapedB}(?![a-z0-9_-])`, 'i');
   for (const row of rows) {
     const author = row.author;
     if (author === 'coordinator' || author === 'user') break;
-    if (author === 'system') continue;
+    if (author === 'system') {
+      if (
+        row.body.includes('已连续互 @') &&
+        row.body.includes(memberA) &&
+        row.body.includes(memberB)
+      ) {
+        return Math.max(count, 64);
+      }
+      continue;
+    }
     const mentions = parseMentions(row.mentions_json);
     const isAB = author === memberA && mentions.includes(memberB);
     const isBA = author === memberB && mentions.includes(memberA);
     if (isAB || isBA) {
       count += 1;
+    } else if (
+      mentions.length === 0 &&
+      ((author === memberA && mentionBRe.test(row.body)) ||
+        (author === memberB && mentionARe.test(row.body)))
+    ) {
+      // 被拦截后落盘的同对 @ 消息（mentions 已被清空），继续往前查以保持熔断不破口。
+      continue;
+    } else {
+      break;
     }
   }
   return count;
@@ -263,8 +285,12 @@ export function markSwarmWakeRunning(db: DatabaseSync, wakeId: string, now: numb
   return Number(info.changes ?? 0) > 0;
 }
 
-export function setSwarmWakeRuntimeTaskId(db: DatabaseSync, wakeId: string, runtimeTaskId: string): void {
-  cachedPrepare(db, 'UPDATE swarm_wakes SET runtime_task_id = ? WHERE id = ?').run(runtimeTaskId, wakeId);
+export function setSwarmWakeRuntimeTaskId(db: DatabaseSync, wakeId: string, runtimeTaskId: string): boolean {
+  const info = cachedPrepare(
+    db,
+    "UPDATE swarm_wakes SET runtime_task_id = ? WHERE id = ? AND status = 'running'",
+  ).run(runtimeTaskId, wakeId);
+  return Number(info.changes ?? 0) > 0;
 }
 
 export function settleSwarmWake(
@@ -320,4 +346,44 @@ export function getCoordinatorLastDeliveredSeq(db: DatabaseSync, swarmId: string
      WHERE swarm_id = ? AND member_name = 'coordinator' AND status = 'done'`,
   ).get(swarmId) as { max_seq?: number } | undefined;
   return Number(row?.max_seq ?? 0);
+}
+
+export function recordSteeredSwarmMessage(
+  db: DatabaseSync,
+  input: { id: string; swarmId: string; memberName: string; seq: number; now: number },
+): void {
+  const requestId = `swarm:${input.swarmId}:${input.memberName}:steer:${input.seq}`;
+  cachedPrepare(
+    db,
+    `INSERT OR IGNORE INTO swarm_wakes (
+      id, swarm_id, member_name, from_seq, to_seq, urgent, status,
+      request_id, runtime_task_id, error, created_at, started_at, finished_at
+    ) VALUES (?, ?, ?, ?, ?, 1, 'done', ?, '', '', ?, ?, ?)`,
+  ).run(input.id, input.swarmId, input.memberName, input.seq, input.seq, requestId, input.now, input.now, input.now);
+}
+
+export function listSteeredSwarmSeqs(
+  db: DatabaseSync,
+  swarmId: string,
+  memberName: string,
+  afterSeq: number,
+  upToSeq: number,
+): Set<number> {
+  const prefix = `swarm:${swarmId}:${memberName}:steer:%`;
+  const rows = cachedPrepare(
+    db,
+    `SELECT from_seq FROM swarm_wakes
+     WHERE swarm_id = ? AND member_name = ? AND status = 'done' AND urgent = 1
+       AND from_seq = to_seq AND from_seq > ? AND from_seq <= ?
+       AND request_id LIKE ?`,
+  ).all(swarmId, memberName, afterSeq, upToSeq, prefix) as { from_seq: number }[];
+  return new Set(rows.map((r) => Number(r.from_seq)));
+}
+
+export function listWorkingSwarmMemberRows(db: DatabaseSync): Array<{ swarmId: string; name: string }> {
+  const rows = cachedPrepare(
+    db,
+    "SELECT swarm_id, name FROM swarm_members WHERE state = 'working'",
+  ).all() as { swarm_id: string; name: string }[];
+  return rows.map((r) => ({ swarmId: r.swarm_id, name: r.name }));
 }

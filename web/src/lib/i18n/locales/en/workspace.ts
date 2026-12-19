@@ -46,6 +46,7 @@ export const enWorkspace = {
   'ws.approval.srcSubagent': "Subagent",
   'ws.approval.srcTask': "Task",
   'ws.approval.srcRoutine': "Schedule",
+  'ws.approval.srcSwarm': "Swarm member",
   'ws.approval.requestExec': "requests to run",
   'ws.approval.pending': "Pending",
   'ws.approval.cmdLabel': "Command: ",

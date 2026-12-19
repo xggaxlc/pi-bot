@@ -39,7 +39,7 @@ export interface WorkDecisionsDeps {
   submitPriorityInput?(conversation: Conversation, draft: SubmissionDraft): Promise<void>;
   /** Swarm 协作房间状态与决定卡回调（workId = `swarm:<swarmId>`）。 */
   swarmStatusOf?(swarmId: string): TaskStatus | undefined;
-  onSwarmDecision?(swarmId: string, answer: WorkDecisionAnswer): Promise<void>;
+  onSwarmDecision?(swarmId: string, answer: WorkDecisionAnswer): Promise<{ ok: boolean; error?: string } | void>;
 }
 
 interface RawDecisionOption {
@@ -288,7 +288,7 @@ export class WorkDecisions {
     const isDm = row.workId.startsWith('dm:');
     const isSwarm = row.workId.startsWith('swarm:');
     const status = isDm ? undefined : this.workStatusOf(row.workId);
-    const deliverable = isDm || isSwarm || status === 'queued' || status === 'running';
+    const deliverable = isDm || status === 'queued' || status === 'running';
 
     const commitAndDeliver = async (): Promise<{ status: number; body: Record<string, unknown> }> => {
       const claimed = this.deps.db.answerWorkDecision(input.progressId, answer);
@@ -298,7 +298,15 @@ export class WorkDecisions {
       if (claimed.status === 'inserted' && deliverable) {
         if (isSwarm && this.deps.onSwarmDecision) {
           try {
-            await this.deps.onSwarmDecision(row.workId.slice('swarm:'.length), claimed.answer ?? answer);
+            const swarmRes = await this.deps.onSwarmDecision(row.workId.slice('swarm:'.length), claimed.answer ?? answer);
+            if (swarmRes && swarmRes.ok === false) {
+              try {
+                this.deps.db.clearWorkDecisionAnswer(input.progressId);
+              } catch (rollbackError) {
+                log.warn(`decision ${input.progressId} could not be rolled back`, rollbackError);
+              }
+              return { status: 409, body: { error: swarmRes.error || '操作未生效' } };
+            }
           } catch (error) {
             log.warn(`swarm decision ${input.progressId} handler failed`, error);
             try {

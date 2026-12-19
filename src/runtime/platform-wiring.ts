@@ -11,6 +11,7 @@ import type { MemoryService } from '../memory/service.js';
 import { MemoryService as MemoryServiceImpl } from '../memory/service.js';
 import type { MemoryStore } from '../memory/store.js';
 import { ActivityFeed } from './activity-feed.js';
+import { enrichApproval } from './approval-helpers.js';
 import { createApprovals, type ApprovalsController } from './approvals.js';
 import { CollabService } from './collab-service.js';
 import { CompactionGate } from './compaction-gate.js';
@@ -374,7 +375,10 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     listPendingApprovals: (conversationIds) => {
       if (conversationIds.length === 0) return [];
       const idSet = new Set(conversationIds);
-      return host.db.listApprovals('pending').filter((req) => idSet.has(req.conversationId));
+      return host.db
+        .listApprovals('pending')
+        .filter((req) => idSet.has(req.conversationId))
+        .map((req) => enrichApproval(host.db, req));
     },
     isBotDm: (botId, conversationId) => conversations.isBotDm(botId, conversationId),
     now: host.workClock,

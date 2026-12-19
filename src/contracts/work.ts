@@ -255,7 +255,7 @@ export interface WorkDecision {
 }
 
 export interface ApprovalSource {
-  kind: 'dm' | 'subagent' | 'assignment' | 'routine';
+  kind: 'dm' | 'subagent' | 'assignment' | 'routine' | 'swarm';
   id?: string;
   title?: string;
 }

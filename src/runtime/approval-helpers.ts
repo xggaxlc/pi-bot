@@ -7,7 +7,7 @@ import { expandToolPath, isPathInside, resolveCanonicalPath } from '../domain/pa
 import { ALWAYS_ASK, type BackgroundApprovalPolicy, type Capability } from '../domain/security.js';
 import { precheckPromote } from '../domain/skill-promote.js';
 import { isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
-import { isAssignmentSession, isRoutineWorkerSession, isSubagentSession } from './session-kind.js';
+import { isAssignmentSession, isRoutineWorkerSession, isSubagentSession, isSwarmMemberSession } from './session-kind.js';
 
 /**
  * What the security policy says about one tool call. `refused` is set when a read-only precheck or policy
@@ -16,10 +16,11 @@ import { isAssignmentSession, isRoutineWorkerSession, isSubagentSession } from '
  */
 export type Decision = { decision: 'allow' | 'ask' | 'deny'; capability: string; reason: string; refused?: string };
 
-export type ApprovalSessionKind = 'dm' | 'subagent' | 'assignment' | 'routine';
+export type ApprovalSessionKind = 'dm' | 'subagent' | 'assignment' | 'routine' | 'swarm';
 
 export function approvalSessionKindOf(thread?: { taskId?: string } | null): ApprovalSessionKind {
   if (isRoutineWorkerSession(thread)) return 'routine';
+  if (isSwarmMemberSession(thread)) return 'swarm';
   if (isSubagentSession(thread)) return 'subagent';
   if (isAssignmentSession(thread)) return 'assignment';
   return 'dm';
@@ -33,6 +34,8 @@ export function approvalSessionKindLabel(kind: ApprovalSessionKind): string {
       return '任务';
     case 'routine':
       return '定时任务';
+    case 'swarm':
+      return 'Swarm 成员';
     default:
       return '主对话';
   }
@@ -95,10 +98,25 @@ export function applyBackgroundApprovalPolicy(input: {
  * Derive human-readable origin metadata for an approval card so the UI can show whether it came from
  * a subagent, a cross-bot assignment, a routine run, or the main DM.
  */
+export type ApprovalSourceDb = Pick<
+  BotDb,
+  'subagentByConversation' | 'taskByConversation' | 'scheduledRunByWorkerConversation' | 'getScheduledTask'
+> &
+  Partial<Pick<BotDb, 'swarmMemberByConversation' | 'getSwarm'>>;
+
 export function resolveApprovalSource(
-  db: Pick<BotDb, 'subagentByConversation' | 'taskByConversation' | 'scheduledRunByWorkerConversation' | 'getScheduledTask'>,
+  db: ApprovalSourceDb,
   conversationId: string,
 ): ApprovalSource {
+  const swarmMember = db.swarmMemberByConversation?.(conversationId);
+  if (swarmMember) {
+    const swarmTitle = db.getSwarm?.(swarmMember.swarmId)?.title?.trim();
+    return {
+      kind: 'swarm',
+      id: `${swarmMember.swarmId}:${swarmMember.name}`,
+      title: swarmTitle ? `${swarmTitle} · ${swarmMember.name}` : swarmMember.name,
+    };
+  }
   const subagent = db.subagentByConversation(conversationId);
   if (subagent) {
     return {
@@ -128,7 +146,7 @@ export function resolveApprovalSource(
 }
 
 export function enrichApproval(
-  db: Pick<BotDb, 'subagentByConversation' | 'taskByConversation' | 'scheduledRunByWorkerConversation' | 'getScheduledTask'>,
+  db: ApprovalSourceDb,
   approval: ApprovalRequest,
 ): ApprovalRequest {
   if (approval.source) return approval;

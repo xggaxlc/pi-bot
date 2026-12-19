@@ -125,7 +125,8 @@ export async function guardAndRemoveMemberWorktree(params: {
     };
   }
   if (res.removed && res.branchPreserved) {
-    return { ok: true, note: `已移除 worktree，保留含未合并提交的分支 ${res.status.workspaceBranch}` };
+    const label = res.status.ahead > 0 ? '保留含未合并提交的分支' : '保留分支';
+    return { ok: true, note: `已移除 worktree，${label} ${res.status.workspaceBranch}` };
   }
   return { ok: true };
 }

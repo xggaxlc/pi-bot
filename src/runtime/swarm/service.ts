@@ -24,6 +24,7 @@ import {
   listSwarmMessageRows,
   listSwarmRows,
   resetSwarmAutoWakeCount,
+  resetSwarmBotMessageCount,
   toSwarmView,
   updateSwarmMemberModelRow,
   updateSwarmMemberStateRow,
@@ -33,6 +34,8 @@ import {
 import type { ApprovalRequest } from '../../contracts/work.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import { AppThread } from '../../domain/docs.js';
+import { getEnvironment } from '../../domain/environments.js';
+import { isLocalEnvId } from '../conversation-env.js';
 import type { WorkDecisionAnswer } from '../../domain/types.js';
 import { createLogger } from '../../log.js';
 import { renderPrompt } from '../../prompts/render.js';
@@ -43,6 +46,7 @@ import {
   resolveMemberModelAndThinking,
   resolveSwarmBudgets,
 } from './member-spawn.js';
+import { extractAndValidateMentions } from './mentions.js';
 import { SwarmStallMonitor } from './monitor.js';
 import { SwarmRouter } from './router.js';
 import {
@@ -54,9 +58,10 @@ import {
 import { assertWritableWorkspaceTarget } from './worktree.js';
 import { createSwarmTurnTask, type SwarmTurnTask } from './turn-task.js';
 import {
-  DEFAULT_DEADLINE_MS,
+  MAX_BOARD_BODY_CHARS,
   MEMBER_NAME_RE,
   RESERVED_MEMBER_NAMES,
+  SWARM_MAX_DEADLINE_MIN,
   type AddSwarmMembersInput,
   type CreateSwarmInput,
   type SwarmOverviewInput,
@@ -82,6 +87,8 @@ export class SwarmService {
         events: deps.events,
         harness: () => deps.harness(),
         now: deps.now,
+        releaseApprovals: deps.releaseApprovals,
+        cancelFollowUpsForConversation: deps.cancelFollowUpsForConversation,
       },
       async (ownerConversationId, input) => {
         const created = await deps.harness().commit(
@@ -198,7 +205,7 @@ export class SwarmService {
     if (!conversationId || !goal) {
       return { ok: false, code: 'bad_args', message: 'conversationId 和 goal 不能为空。' };
     }
-    if (this.deps.isBotDm && !(await this.deps.isBotDm(bot.id, conversationId))) {
+    if (!this.deps.isBotDm || !(await this.deps.isBotDm(bot.id, conversationId))) {
       return { ok: false, code: 'not_dm', message: '只能在 Bot 的主对话中开启Swarm。' };
     }
     const existing = getActiveSwarmByConversation(this.deps.db.db, conversationId);
@@ -217,6 +224,18 @@ export class SwarmService {
     const deadlineMs = deadlineMin * 60_000;
     const coordThreadDoc = await this.deps.harness().snapshot(AppThread, conversationIdOf(conversationId), bgCtx).catch(() => undefined);
     const envId = resolveEffectiveSwarmEnvId(input.envId, coordThreadDoc?.env, bot.defaultEnv);
+    if (!isLocalEnvId(envId)) {
+      const envCfg = getEnvironment(envId);
+      if (!envCfg) {
+        return { ok: false, code: 'bad_args', message: `未知远程环境「${envId}」。` };
+      }
+      if (envCfg.enabled === false) {
+        return { ok: false, code: 'bad_args', message: `远程环境「${envCfg.name}」（${envId}）已停用。` };
+      }
+      if (envCfg.readOnly === true) {
+        return { ok: false, code: 'bad_args', message: `远程环境「${envCfg.name}」（${envId}）已标记为只读，不能开启 Swarm。` };
+      }
+    }
     let repoPath = (input.repoPath ?? '').trim();
     if (repoPath) {
       const check = assertWritableWorkspaceTarget(envId, repoPath);
@@ -224,21 +243,33 @@ export class SwarmService {
       repoPath = check.normalizedPath;
     }
 
-    insertSwarm(this.deps.db.db, {
-      id,
-      botId: bot.id,
-      coordinatorConversationId: conversationId,
-      title,
-      goal,
-      envId,
-      repoPath,
-      maxMembers,
-      maxConcurrent,
-      maxBoardMessages,
-      maxAutoWakes,
-      deadlineAt: at + deadlineMs,
-      now: at,
-    });
+    try {
+      insertSwarm(this.deps.db.db, {
+        id,
+        botId: bot.id,
+        coordinatorConversationId: conversationId,
+        title,
+        goal,
+        envId,
+        repoPath,
+        maxMembers,
+        maxConcurrent,
+        maxBoardMessages,
+        maxAutoWakes,
+        deadlineAt: at + deadlineMs,
+        now: at,
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (/UNIQUE constraint failed|idx_swarms_active_dm/i.test(msg)) {
+        return {
+          ok: false,
+          code: 'conflict',
+          message: '当前主对话已有一个未结束的Swarm，请先收口或取消。',
+        };
+      }
+      throw error;
+    }
 
     const { message } = appendSwarmMessageTx(this.deps.db.db, {
       swarmId: id,
@@ -288,6 +319,10 @@ export class SwarmService {
             content: kickoff,
             whenBusy: 'followUp',
             requestId: `swarm:${id}:kickoff`,
+            entry: {
+              kind: 'app.swarm-kickoff',
+              data: { swarmId: id, wake: true, at } as unknown as JsonValue,
+            },
           },
           bgCtx,
         );
@@ -369,6 +404,15 @@ export class SwarmService {
 
     const role = input.role === 'verifier' ? 'verifier' : 'worker';
     const workspaceMode: SwarmWorkspaceMode = input.workspace === 'worktree' ? 'worktree' : 'inherit';
+    if (!isLocalEnvId(swarm.envId)) {
+      const envCfg = getEnvironment(swarm.envId);
+      if (!envCfg || envCfg.enabled === false) {
+        return { ok: false, message: `远程环境「${swarm.envId}」不存在或已停用。` };
+      }
+      if (envCfg.readOnly === true && workspaceMode === 'inherit') {
+        return { ok: false, message: `远程环境「${envCfg.name}」（${swarm.envId}）为只读环境，禁止添加可写 inherit 成员。` };
+      }
+    }
     const createdMembers: SwarmMemberView[] = [];
     const at = this.now();
 
@@ -389,37 +433,68 @@ export class SwarmService {
         baseCommit = wtRes.worktree.baseCommit;
       }
       const memberEnv = swarm.envId && swarm.envId !== 'local' ? swarm.envId : undefined;
-      const conversationId = await openMemberConversation({
-        deps: this.deps,
-        bot,
-        swarmId: swarm.id,
-        memberName,
-        title: `${memberName}（${role === 'verifier' ? '审查验证' : '执行分身'}）`,
-        model: modelRes.model,
-        thinkingLevel: modelRes.thinkingLevel,
-        env: memberEnv,
-        cwd: workspacePath || undefined,
-        forkSourceConversationId,
-      });
-      const member = insertSwarmMemberRow(this.deps.db.db, {
-        swarmId: swarm.id,
-        name: memberName,
-        botId: bot.id,
-        conversationId,
-        role,
-        state: 'waiting',
-        modelProvider: modelRes.model?.provider ?? '',
-        modelId: modelRes.model?.modelId ?? '',
-        thinkingLevel: modelRes.thinkingLevel ?? '',
-        forkedFrom: forkTarget,
-        workspaceMode,
-        workspacePath,
-        workspaceBranch,
-        baseCommit,
-        lastDeliveredSeq: swarm.boardSeq,
-        lastReadSeq: swarm.boardSeq,
-        now: at,
-      });
+      let member: SwarmMemberView;
+      try {
+        const conversationId = await openMemberConversation({
+          deps: this.deps,
+          bot,
+          swarmId: swarm.id,
+          memberName,
+          title: `${memberName}（${role === 'verifier' ? '审查验证' : '执行分身'}）`,
+          model: modelRes.model,
+          thinkingLevel: modelRes.thinkingLevel,
+          env: memberEnv,
+          cwd: workspacePath || undefined,
+          forkSourceConversationId,
+        });
+        member = insertSwarmMemberRow(this.deps.db.db, {
+          swarmId: swarm.id,
+          name: memberName,
+          botId: bot.id,
+          conversationId,
+          role,
+          state: 'waiting',
+          modelProvider: modelRes.model?.provider ?? '',
+          modelId: modelRes.model?.modelId ?? '',
+          thinkingLevel: modelRes.thinkingLevel ?? '',
+          forkedFrom: forkTarget,
+          workspaceMode,
+          workspacePath,
+          workspaceBranch,
+          baseCommit,
+          lastDeliveredSeq: swarm.boardSeq,
+          lastReadSeq: swarm.boardSeq,
+          now: at,
+        });
+      } catch (error) {
+        if (workspaceMode === 'worktree' && workspacePath) {
+          await guardAndRemoveMemberWorktree({
+            deps: this.deps,
+            swarm,
+            member: {
+              swarmId: swarm.id,
+              name: memberName,
+              botId: bot.id,
+              conversationId: '',
+              role,
+              state: 'waiting',
+              workspaceMode,
+              workspacePath,
+              workspaceBranch,
+              baseCommit,
+              lastDeliveredSeq: swarm.boardSeq,
+              lastReadSeq: swarm.boardSeq,
+              wakeCount: 0,
+              error: '',
+              createdAt: at,
+              updatedAt: at,
+            },
+          }).catch(() => {});
+        }
+        const msg = error instanceof Error ? error.message : String(error);
+        const createdNote = createdMembers.length > 0 ? `（此前已创建：${createdMembers.map((m) => m.name).join('、')}）` : '';
+        return { ok: false, message: `添加成员「${memberName}」失败：${msg}${createdNote}`, members: createdMembers };
+      }
       createdMembers.push(member);
       this.router.publishEvent(swarm.id, 'member', { member });
 
@@ -456,24 +531,49 @@ export class SwarmService {
     if (swarm.status === 'completed' || swarm.status === 'cancelled') {
       return { ok: false, message: 'Swarm已结束，无法继续插话。' };
     }
-    const at = this.now();
-    this.monitor.clearSwarm(swarm.id);
-    resetSwarmAutoWakeCount(this.deps.db.db, swarm.id, at);
-    if (input.autoResume && swarm.status === 'paused') {
-      updateSwarmStatusRow(this.deps.db.db, swarm.id, { status: 'active', pauseReason: '', now: at });
+    const trimmedBody = (input.body ?? '').trim();
+    if (!trimmedBody) return { ok: false, message: '消息内容不能为空。' };
+    const charLen = Array.from(trimmedBody).length;
+    if (charLen > MAX_BOARD_BODY_CHARS) {
+      return {
+        ok: false,
+        message: `消息超出 ${MAX_BOARD_BODY_CHARS} 字上限（当前 ${charLen} 字）。长日志或 diff 请写入文件，消息板只贴路径与摘要。`,
+      };
     }
-    const hasInlineMention = /(?:^|[\s,;:!?()[\]{}<>"'`，。！？；：（）【】])@[a-z0-9]/i.test(input.body);
+    const hasInlineMention = /(?:^|[\s,;:!?()[\]{}<>"'`，。！？；：（）【】])@[a-z0-9]/i.test(trimmedBody);
     const mentions =
       input.mentions && input.mentions.length > 0
         ? input.mentions
         : hasInlineMention
           ? undefined
           : ['coordinator'];
+    const members = listSwarmMemberRows(this.deps.db.db, swarm.id);
+    const mentionRes = extractAndValidateMentions({
+      body: trimmedBody,
+      explicitMentions: mentions,
+      author: 'user',
+      members,
+    });
+    if (!mentionRes.ok) return { ok: false, message: mentionRes.error };
+
+    const at = this.now();
+    this.monitor.clearSwarm(swarm.id);
+    resetSwarmAutoWakeCount(this.deps.db.db, swarm.id, at);
+    if (input.autoResume && swarm.status === 'paused') {
+      if (swarm.pauseReason === 'board_limit' || swarm.botMessageCount >= swarm.maxBoardMessages) {
+        resetSwarmBotMessageCount(this.deps.db.db, swarm.id, at);
+      }
+      if (swarm.deadlineAt !== undefined && at >= swarm.deadlineAt) {
+        const fallbackDeadlineMs = resolveSwarmBudgets(swarm.botId, {}).deadlineMin * 60_000;
+        extendSwarmDeadline(this.deps.db.db, swarm.id, at + fallbackDeadlineMs, at);
+      }
+      updateSwarmStatusRow(this.deps.db.db, swarm.id, { status: 'active', pauseReason: '', now: at });
+    }
     const result = await this.router.postMessage({
       swarmId: swarm.id,
       author: 'user',
       kind: 'user_note',
-      body: input.body,
+      body: trimmedBody,
       mentions,
       urgent: input.urgent,
       skipAutoWakeBudget: true,
@@ -521,7 +621,7 @@ export class SwarmService {
       kind: 'model_switch',
       mentions: input.wake ? [member.name] : [],
       body: `成员 ${member.name} 已切换模型为 ${label}${updated.thinkingLevel ? `（思考等级：${updated.thinkingLevel}）` : ''}。`,
-      skipAutoWakeBudget: true,
+      chargeAutoWakeBudget: Boolean(input.wake),
     });
 
     return { ok: true, message: `已将 ${member.name} 切换至 ${label}。`, member: updated };
@@ -559,12 +659,8 @@ export class SwarmService {
       return { ok: true, message: `成员「${member.name}」此前已被终止。`, member };
     }
 
-    const wtClean = await guardAndRemoveMemberWorktree({ deps: this.deps, swarm, member, force: input.force });
-    if (!wtClean.ok) {
-      return { ok: false, message: wtClean.message, member, blockedByChanges: wtClean.blockedByChanges, worktreeStatus: wtClean.worktreeStatus };
-    }
-
     const at = this.now();
+    // 先中止运行中任务与会话，避免成员边删边改造成 dirty 检查/worktree 删除竞态。
     cancelQueuedSwarmWakesForMember(this.deps.db.db, swarm.id, member.name, at);
     await this.router.abortRuntimeTasksForMember(swarm.id, member.name);
     this.deps.releaseApprovals?.(member.conversationId);
@@ -575,6 +671,30 @@ export class SwarmService {
       await conv?.abort(bgCtx);
     } catch (error) {
       log.warn(`aborting killed swarm member ${member.name} conversation failed`, error);
+    }
+
+    const wtClean = await guardAndRemoveMemberWorktree({ deps: this.deps, swarm, member, force: input.force });
+    if (!wtClean.ok) {
+      let stopped = member;
+      if (member.state === 'working') {
+        const next = updateSwarmMemberStateRow(this.deps.db.db, swarm.id, member.name, {
+          state: 'stopped',
+          activeWakeId: '',
+          error: wtClean.message,
+          now: at,
+        });
+        if (next) {
+          stopped = next;
+          this.router.publishEvent(swarm.id, 'member', { member: next });
+        }
+      }
+      return {
+        ok: false,
+        message: wtClean.message,
+        member: stopped,
+        blockedByChanges: wtClean.blockedByChanges,
+        worktreeStatus: wtClean.worktreeStatus,
+      };
     }
 
     const updated = updateSwarmMemberStateRow(this.deps.db.db, swarm.id, member.name, {
@@ -608,26 +728,7 @@ export class SwarmService {
     const at = this.now();
     this.monitor.clearSwarm(swarmId);
     updateSwarmStatusRow(this.deps.db.db, swarmId, { status: 'paused', pauseReason: reason, now: at });
-    cancelQueuedSwarmWakesForSwarm(this.deps.db.db, swarmId, at);
-    for (const member of listSwarmMemberRows(this.deps.db.db, swarmId)) {
-      await this.router.abortRuntimeTasksForMember(swarmId, member.name);
-      if (member.state === 'working') {
-        try {
-          const conv = await this.deps.harness().conversation(conversationIdOf(member.conversationId), bgCtx);
-          await conv?.abort(bgCtx);
-        } catch {
-          // best effort
-        }
-        const updated = updateSwarmMemberStateRow(this.deps.db.db, swarmId, member.name, {
-          state: 'stopped',
-          activeWakeId: '',
-          now: at,
-        });
-        if (updated) this.router.publishEvent(swarmId, 'member', { member: updated });
-      }
-      this.deps.releaseApprovals?.(member.conversationId);
-    }
-    await this.router.abortRuntimeTasksForMember(swarmId, 'coordinator');
+    await this.router.abortActiveWork(swarmId, at);
     const { message } = appendSwarmMessageTx(this.deps.db.db, {
       swarmId,
       author: 'system',
@@ -650,26 +751,52 @@ export class SwarmService {
       return { ok: false, message: 'Swarm已结束，无法恢复。' };
     }
     const at = this.now();
+    const hitBoardLimit = swarm.pauseReason === 'board_limit' || swarm.botMessageCount >= swarm.maxBoardMessages;
+    const hitWakeLimit = swarm.pauseReason === 'auto_wake_limit' || swarm.autoWakeCount >= swarm.maxAutoWakes;
+    if (!options.resetBudget) {
+      if (hitBoardLimit) {
+        return { ok: false, message: '消息板 Bot 发言次数已达上限，请传 resetBudget: true 重置预算后恢复。' };
+      }
+      if (hitWakeLimit) {
+        return { ok: false, message: '连续自动唤醒次数已达上限，请传 resetBudget: true 重置预算后恢复。' };
+      }
+    }
+
+    const resetParts: string[] = [];
     if (options.resetBudget) {
       resetSwarmAutoWakeCount(this.deps.db.db, swarmId, at);
+      resetParts.push('自动唤醒预算已重置');
+      if (hitBoardLimit) {
+        resetSwarmBotMessageCount(this.deps.db.db, swarmId, at);
+        resetParts.push('Bot 发言计数已重置');
+      }
     }
-    if (options.extendDeadlineMs && options.extendDeadlineMs > 0) {
-      extendSwarmDeadline(this.deps.db.db, swarmId, at + options.extendDeadlineMs, at);
+    if (typeof options.extendDeadlineMs === 'number' && options.extendDeadlineMs > 0) {
+      const clampedMs = Number.isFinite(options.extendDeadlineMs)
+        ? Math.max(60_000, Math.min(SWARM_MAX_DEADLINE_MIN * 60_000, Math.floor(options.extendDeadlineMs)))
+        : SWARM_MAX_DEADLINE_MIN * 60_000;
+      extendSwarmDeadline(this.deps.db.db, swarmId, at + clampedMs, at);
+      resetParts.push('截止时间已顺延');
     } else if (swarm.deadlineAt !== undefined && at >= swarm.deadlineAt) {
-      extendSwarmDeadline(this.deps.db.db, swarmId, at + DEFAULT_DEADLINE_MS, at);
+      const fallbackDeadlineMs = resolveSwarmBudgets(swarm.botId, {}).deadlineMin * 60_000;
+      extendSwarmDeadline(this.deps.db.db, swarmId, at + fallbackDeadlineMs, at);
+      resetParts.push('截止时间已续期');
     }
     this.monitor.clearSwarm(swarmId);
     updateSwarmStatusRow(this.deps.db.db, swarmId, { status: 'active', pauseReason: '', now: at });
+    const resumeBody = resetParts.length > 0 ? `Swarm已恢复运行，${resetParts.join('、')}。` : 'Swarm已恢复运行。';
     const { message } = appendSwarmMessageTx(this.deps.db.db, {
       swarmId,
       author: 'system',
       kind: 'system',
       mentions: [],
-      body: options.resetBudget ? 'Swarm已恢复运行，自动唤醒预算已重置。' : 'Swarm已恢复运行。',
+      body: resumeBody,
       now: at,
     });
     this.router.publishEvent(swarmId, 'message', { message });
-    void this.router.pump(swarmId);
+    // 暂停时会清掉 queued wake；若恢复后既无排队也无在跑唤醒，补排协调者唤醒避免静默卡死。
+    this.router.enqueueCoordinatorWakeIfIdle(swarmId, message.seq, at);
+    await this.router.pump(swarmId);
     return { ok: true, message: '已恢复Swarm。', swarm: this.router.viewOf(swarmId) };
   }
 
@@ -727,20 +854,21 @@ export class SwarmService {
     return { ok: true, message: `Swarm已${outcome === 'completed' ? '完成并收口' : '取消'}。`, swarm: this.router.viewOf(swarm.id) };
   }
 
-  async handleDecisionAnswer(swarmId: string, answer: WorkDecisionAnswer): Promise<void> {
+  async handleDecisionAnswer(swarmId: string, answer: WorkDecisionAnswer): Promise<{ ok: boolean; error?: string }> {
     if (answer.optionId === 'resume_reset') {
-      await this.resumeSwarm(swarmId, { resetBudget: true });
-      return;
+      const res = await this.resumeSwarm(swarmId, { resetBudget: true });
+      return res.ok ? { ok: true } : { ok: false, error: res.message };
     }
     if (answer.optionId === 'close_swarm') {
-      await this.closeSwarm({ swarmId, outcome: 'completed', summary: '用户通过决定卡结束Swarm' });
-      return;
+      const res = await this.closeSwarm({ swarmId, outcome: 'completed', summary: '用户通过决定卡结束Swarm' });
+      return res.ok ? { ok: true } : { ok: false, error: res.message };
     }
     if (answer.text?.trim()) {
-      await this.postHumanMessage({ swarmId, body: answer.text.trim(), autoResume: true });
-      return;
+      const res = await this.postHumanMessage({ swarmId, body: answer.text.trim(), autoResume: true });
+      return res.ok ? { ok: true } : { ok: false, error: res.message };
     }
     // stay_paused: 保持暂停，不额外操作。
+    return { ok: true };
   }
 
   previewStopAllForConversation(conversationId: string): SwarmPreviewStopAll | undefined {

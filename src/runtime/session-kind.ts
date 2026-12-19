@@ -2,7 +2,7 @@
  * 会话种类判别（D230 / D231 / D260）。
  *
  * 以 `thread.taskId` 为准：主对话没有 taskId；定时执行会话以 `sched:` 开头；分身以 `sa` 开头；
- * Swarm Swarm成员会话以 `sw:` 开头；其余带 taskId 的任务会话就是工单（任务）会话。
+ * Swarm 成员会话以 `sw:` 开头；其余带 taskId 的任务会话就是工单（任务）会话。
  */
 
 export const SWARM_TASK_PREFIX = 'sw:';
@@ -34,7 +34,7 @@ export function isSubagentSession(thread: { taskId?: string } | null | undefined
   return sessionTaskId(thread).startsWith('sa');
 }
 
-/** Swarm Swarm成员会话。 */
+/** Swarm 成员会话。 */
 export function isSwarmMemberSession(thread: { taskId?: string } | null | undefined): boolean {
   return sessionTaskId(thread).startsWith(SWARM_TASK_PREFIX);
 }
@@ -95,4 +95,8 @@ export const SWARM_ASSIGN_REFUSAL = `Swarm成员会话里不能派任务。${SWA
 export const SWARM_SEND_MESSAGE_REFUSAL = `Swarm成员会话里不能给其他 Bot 发消息。${SWARM_BOARD_HINT}`;
 export const SWARM_MESSAGE_TASK_REFUSAL = `Swarm成员会话里不能给其他任务补话。${SWARM_BOARD_HINT}`;
 export const SWARM_ROUTINE_REFUSAL = `Swarm成员会话里不能新建、修改、触发或删除定时任务。${SWARM_BOARD_HINT}`;
-export const SWARM_REPORT_TO_USER_REFUSAL = `Swarm成员会话里不用 report_to_user。${SWARM_BOARD_HINT}`;
+export const SWARM_REPORT_TO_USER_REFUSAL = `Swarm 成员会话里不用 report_to_user。${SWARM_BOARD_HINT}`;
+export const SWARM_FOLLOWUP_REFUSAL = `Swarm 成员会话不支持设置、取消或查看跟进提醒。${SWARM_BOARD_HINT}`;
+export const SWARM_CANCEL_REFUSAL = `Swarm 成员会话里不能取消外部任务或分身。${SWARM_BOARD_HINT}`;
+export const SWARM_PLATFORM_REFUSAL = `Swarm 成员会话里不能调用平台管理接口。${SWARM_BOARD_HINT}`;
+export const SWARM_EXT_REFUSAL = `Swarm 成员会话里不能检查或修改功能扩展。${SWARM_BOARD_HINT}`;

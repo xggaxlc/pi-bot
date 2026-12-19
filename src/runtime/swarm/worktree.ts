@@ -18,11 +18,55 @@ function normalizePosix(raw: string): string {
 
 function normalizeLocal(raw: string): string {
   const resolved = path.resolve(raw.trim());
-  try {
-    return fs.realpathSync(resolved);
-  } catch {
-    return resolved;
+  const tail: string[] = [];
+  let cursor = resolved;
+  while (true) {
+    try {
+      const real = fs.realpathSync(cursor);
+      return tail.length > 0 ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) return resolved;
+      tail.push(path.basename(cursor));
+      cursor = parent;
+    }
   }
+}
+
+const SAFE_ID_TOKEN_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const UNSAFE_GIT_REF_RE = /(?:^-|[\s~^:?*[\\]|\.\.|@\{|\.lock$|\.$|\/$|^\/)/;
+
+function isSafeIdToken(raw: string): boolean {
+  return SAFE_ID_TOKEN_RE.test(raw.trim());
+}
+
+function isSafeGitRefOrCommit(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 200) return false;
+  if (trimmed.includes('\0')) return false;
+  return !UNSAFE_GIT_REF_RE.test(trimmed);
+}
+
+function isLocalSymlink(targetPath: string): boolean {
+  try {
+    return fs.lstatSync(targetPath).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function isStrictSwarmWorktreeChild(targetRoot: string, workspacePath: string, isRemote: boolean): boolean {
+  const wtDir = joinWorkspacePath(targetRoot, isRemote, '.worktrees');
+  if (isRemote) {
+    const t = normalizePosix(workspacePath);
+    const parent = normalizePosix(path.posix.dirname(t));
+    const base = path.posix.basename(t);
+    return parent === normalizePosix(wtDir) && base.startsWith('swarm-');
+  }
+  const t = normalizeLocal(workspacePath);
+  const parent = normalizeLocal(path.dirname(t));
+  const base = path.basename(t);
+  return parent === normalizeLocal(wtDir) && base.startsWith('swarm-');
 }
 
 function isSameOrSubPath(target: string, root: string, posixMode: boolean): boolean {
@@ -197,6 +241,12 @@ export async function createOrReuseMemberWorktree(params: {
   memberName: string;
   baseCommit?: string;
 }): Promise<{ ok: true; worktree: MemberWorktreeCreated } | { ok: false; message: string }> {
+  if (!isSafeIdToken(params.swarmId)) {
+    return { ok: false, message: `非法的 swarmId：${params.swarmId}` };
+  }
+  if (!isSafeIdToken(params.memberName)) {
+    return { ok: false, message: `非法的成员名：${params.memberName}` };
+  }
   const isRemote = !isLocalEnvId(params.envId);
   const precheck = assertWritableWorkspaceTarget(params.envId, params.repoPath);
   if (!precheck.ok) return precheck;
@@ -211,6 +261,9 @@ export async function createOrReuseMemberWorktree(params: {
   if (!rootCheck.ok) return rootCheck;
 
   let baseCommit = (params.baseCommit ?? '').trim();
+  if (baseCommit && !isSafeGitRefOrCommit(baseCommit)) {
+    return { ok: false, message: `非法的 baseCommit：${baseCommit}` };
+  }
   if (!baseCommit) {
     const headRes = await runGitCommand(params.env, ['-C', repoRoot, 'rev-parse', 'HEAD']);
     if (headRes.exitCode !== 0 || !headRes.stdout.trim()) {
@@ -221,7 +274,25 @@ export async function createOrReuseMemberWorktree(params: {
   }
 
   const branch = `swarm/${params.swarmId}/${params.memberName}`;
+  const worktreesDir = joinWorkspacePath(repoRoot, isRemote, '.worktrees');
+  if (!isRemote && isLocalSymlink(worktreesDir)) {
+    return { ok: false, message: `仓库下的 .worktrees 不能是软链接：${worktreesDir}` };
+  }
+  if (isRemote) {
+    const symCheck = await params.env.exec(['test', '-L', worktreesDir], { timeout: GIT_TIMEOUT_SEC }, bgCtx);
+    if (symCheck.ok && symCheck.value.exitCode === 0) {
+      return { ok: false, message: `远程仓库下的 .worktrees 不能是软链接：${worktreesDir}` };
+    }
+  }
   const worktreePath = joinWorkspacePath(repoRoot, isRemote, '.worktrees', `swarm-${params.swarmId}-${params.memberName}`);
+  if (!isRemote && isLocalSymlink(worktreePath)) {
+    return { ok: false, message: `目标 worktree 路径不能是软链接：${worktreePath}` };
+  }
+  const wtCheck = assertWritableWorkspaceTarget(params.envId, worktreePath);
+  if (!wtCheck.ok) return wtCheck;
+  if (!isStrictSwarmWorktreeChild(rootCheck.normalizedPath, wtCheck.normalizedPath, isRemote)) {
+    return { ok: false, message: `目标 worktree 路径越出仓库 .worktrees/swarm-* 边界：${worktreePath}` };
+  }
 
   // 幂等检查：若 worktree 已登记在列表中，直接复用而非报错。
   const listRes = await runGitCommand(params.env, ['-C', repoRoot, 'worktree', 'list', '--porcelain']);
@@ -233,6 +304,10 @@ export async function createOrReuseMemberWorktree(params: {
     worktreePathsEqual(entry.path, worktreePath, isRemote),
   );
   if (existing) {
+    const existingCheck = assertWritableWorkspaceTarget(params.envId, existing.path);
+    if (!existingCheck.ok || !isStrictSwarmWorktreeChild(rootCheck.normalizedPath, existingCheck.normalizedPath, isRemote)) {
+      return { ok: false, message: `已存在的 worktree 路径越界，拒绝复用：${existing.path}` };
+    }
     return {
       ok: true,
       worktree: {
@@ -340,10 +415,14 @@ export async function removeMemberWorktree(params: {
   | { ok: true; status: SwarmMemberWorktreeStatus; removed: boolean; branchPreserved: boolean }
   | { ok: false; blockedByChanges: boolean; status: SwarmMemberWorktreeStatus; message: string }
 > {
+  const isRemote = !isLocalEnvId(params.envId);
   const status = await inspectMemberWorktree({ env: params.env, member: params.member });
   if (!status.exists) {
     if (params.repoPath.trim()) {
-      await runGitCommand(params.env, ['-C', params.repoPath.trim(), 'worktree', 'prune']).catch(() => {});
+      const pruneCheck = assertWritableWorkspaceTarget(params.envId, params.repoPath.trim());
+      if (pruneCheck.ok) {
+        await runGitCommand(params.env, ['-C', pruneCheck.normalizedPath, 'worktree', 'prune']).catch(() => {});
+      }
     }
     return { ok: true, status, removed: false, branchPreserved: status.ahead > 0 };
   }
@@ -372,7 +451,6 @@ export async function removeMemberWorktree(params: {
   if (!targetRoot) {
     const commonRes = await runGitCommand(params.env, ['-C', status.workspacePath, 'rev-parse', '--path-format=absolute', '--git-common-dir']);
     const commonDir = commonRes.exitCode === 0 ? commonRes.stdout.trim() : '';
-    const isRemote = !isLocalEnvId(params.envId);
     targetRoot = commonDir ? (isRemote ? path.posix.dirname(commonDir) : path.dirname(commonDir)) : '';
   }
   if (!targetRoot) {
@@ -382,10 +460,25 @@ export async function removeMemberWorktree(params: {
   if (!check.ok) {
     return { ok: false, blockedByChanges: false, status, message: check.message };
   }
+  const wtCheck = assertWritableWorkspaceTarget(params.envId, status.workspacePath);
+  if (!wtCheck.ok) {
+    return { ok: false, blockedByChanges: false, status, message: wtCheck.message };
+  }
+  if (!isRemote && isLocalSymlink(joinWorkspacePath(check.normalizedPath, false, '.worktrees'))) {
+    return { ok: false, blockedByChanges: false, status, message: `仓库下的 .worktrees 不能是软链接，拒绝移除：${status.workspacePath}` };
+  }
+  if (!isStrictSwarmWorktreeChild(check.normalizedPath, wtCheck.normalizedPath, isRemote)) {
+    return {
+      ok: false,
+      blockedByChanges: false,
+      status,
+      message: `拒绝移除越出 ${check.normalizedPath}/.worktrees/swarm-* 边界的路径：${status.workspacePath}`,
+    };
+  }
 
   const removeArgs = ['-C', check.normalizedPath, 'worktree', 'remove'];
   if (params.force) removeArgs.push('--force');
-  removeArgs.push(status.workspacePath);
+  removeArgs.push(wtCheck.normalizedPath);
   const removeRes = await runGitCommand(params.env, removeArgs);
   if (removeRes.exitCode !== 0) {
     const detail = (removeRes.error || removeRes.stderr || removeRes.stdout).trim();
@@ -396,5 +489,17 @@ export async function removeMemberWorktree(params: {
       message: `移除成员「${params.member.name}」的 worktree 失败：${detail}`,
     };
   }
-  return { ok: true, status, removed: true, branchPreserved: status.ahead > 0 };
+
+  let branchPreserved = true;
+  if (
+    !params.force &&
+    status.ahead === 0 &&
+    !status.dirty &&
+    status.workspaceBranch.startsWith('swarm/') &&
+    isSafeGitRefOrCommit(status.workspaceBranch)
+  ) {
+    const delRes = await runGitCommand(params.env, ['-C', check.normalizedPath, 'branch', '-d', status.workspaceBranch]);
+    if (delRes.exitCode === 0) branchPreserved = false;
+  }
+  return { ok: true, status, removed: true, branchPreserved };
 }

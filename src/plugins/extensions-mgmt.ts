@@ -1,8 +1,10 @@
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { arr, bool, map, num, obj, oneOf, opt, str, unknown } from '@earendil-works/pi-schema';
 import type { ExtensionScope } from '../contracts/extensions.js';
+import { AppThread } from '../domain/docs.js';
 import { renderPrompt } from '../prompts/render.js';
 import type { PluginServices } from '../runtime/services.js';
+import { SWARM_EXT_REFUSAL, isSwarmMemberSession } from '../runtime/session-kind.js';
 
 function textOk(data: unknown, summary?: string): ToolExecutionResult<any> {
   const body = JSON.stringify(data, null, 2);
@@ -77,7 +79,9 @@ export function createExtensionsMgmtPlugin(services: PluginServices) {
       file: opt(str({ description: '要读取的相对文件路径（如 manifest.json 或 index.mjs）。' })),
       includeLogs: opt(bool({ description: '查看扩展详情时是否附带最近运行日志，默认 false。' })),
     }),
-    execute: async (rawArgs) => {
+    execute: async (rawArgs, api, ctx) => {
+      const thread = typeof api?.snapshot === 'function' ? await api.snapshot(AppThread, api.conversationId, ctx) : undefined;
+      if (thread?.kind === 'task' && isSwarmMemberSession(thread)) return textError(SWARM_EXT_REFUSAL);
       try {
         const result = await getAuthoring().inspect({
           id: rawArgs.id,
@@ -107,7 +111,9 @@ export function createExtensionsMgmtPlugin(services: PluginServices) {
       cloneFrom: opt(str({ description: '可选：先从某个已安装扩展复制源码到草稿，再叠加 files 修改。' })),
       replaceAll: opt(bool({ description: '是否清空原有草稿再写入，默认 false（增量更新已有草稿）。' })),
     }),
-    execute: async (rawArgs) => {
+    execute: async (rawArgs, api, ctx) => {
+      const thread = typeof api?.snapshot === 'function' ? await api.snapshot(AppThread, api.conversationId, ctx) : undefined;
+      if (thread?.kind === 'task' && isSwarmMemberSession(thread)) return textError(SWARM_EXT_REFUSAL);
       try {
         const result = await getAuthoring().saveDraft({
           id: rawArgs.id,
@@ -162,7 +168,9 @@ export function createExtensionsMgmtPlugin(services: PluginServices) {
         }),
       ),
     }),
-    execute: async (rawArgs) => {
+    execute: async (rawArgs, api, ctx) => {
+      const thread = typeof api?.snapshot === 'function' ? await api.snapshot(AppThread, api.conversationId, ctx) : undefined;
+      if (thread?.kind === 'task' && isSwarmMemberSession(thread)) return textError(SWARM_EXT_REFUSAL);
       try {
         const result = await getAuthoring().testDraft({
           id: rawArgs.id,
@@ -197,7 +205,9 @@ export function createExtensionsMgmtPlugin(services: PluginServices) {
       config: opt(map(unknown(), { description: '发布后写入的配置项。' })),
       discardDraft: opt(bool({ description: '发布成功后是否清理草稿目录，默认 true。' })),
     }),
-    execute: async (rawArgs) => {
+    execute: async (rawArgs, api, ctx) => {
+      const thread = typeof api?.snapshot === 'function' ? await api.snapshot(AppThread, api.conversationId, ctx) : undefined;
+      if (thread?.kind === 'task' && isSwarmMemberSession(thread)) return textError(SWARM_EXT_REFUSAL);
       try {
         const authoring = getAuthoring();
         if (rawArgs.rollbackTo) {
@@ -234,7 +244,9 @@ export function createExtensionsMgmtPlugin(services: PluginServices) {
       config: opt(map(unknown(), { description: '要合并写入的扩展配置项。' })),
       uninstall: opt(bool({ description: '设为 true 时将扩展软删除移入回收站（保留 7 天）。' })),
     }),
-    execute: async (rawArgs) => {
+    execute: async (rawArgs, api, ctx) => {
+      const thread = typeof api?.snapshot === 'function' ? await api.snapshot(AppThread, api.conversationId, ctx) : undefined;
+      if (thread?.kind === 'task' && isSwarmMemberSession(thread)) return textError(SWARM_EXT_REFUSAL);
       try {
         const res = await getAuthoring().manage({
           id: rawArgs.id,

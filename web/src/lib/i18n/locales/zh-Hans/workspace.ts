@@ -46,6 +46,7 @@ export const zhHansWorkspace = {
   'ws.approval.srcSubagent': "分身",
   'ws.approval.srcTask': "任务",
   'ws.approval.srcRoutine': "定时",
+  'ws.approval.srcSwarm': "Swarm 成员",
   'ws.approval.requestExec': "申请执行",
   'ws.approval.pending': "待审批",
   'ws.approval.cmdLabel': "执行命令: ",

@@ -67,11 +67,11 @@ export function createSwarmsSchema(db: DatabaseSync): void {
       repo_path TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL CHECK (status IN ('active', 'paused', 'closing', 'completed', 'cancelled')),
       pause_reason TEXT NOT NULL DEFAULT '',
-      max_members INTEGER NOT NULL DEFAULT 6,
-      max_concurrent INTEGER NOT NULL DEFAULT 3,
-      max_board_messages INTEGER NOT NULL DEFAULT 80,
+      max_members INTEGER NOT NULL DEFAULT 32,
+      max_concurrent INTEGER NOT NULL DEFAULT 6,
+      max_board_messages INTEGER NOT NULL DEFAULT 240,
       bot_message_count INTEGER NOT NULL DEFAULT 0,
-      max_auto_wakes INTEGER NOT NULL DEFAULT 24,
+      max_auto_wakes INTEGER NOT NULL DEFAULT 80,
       auto_wake_count INTEGER NOT NULL DEFAULT 0,
       deadline_at INTEGER,
       board_seq INTEGER NOT NULL DEFAULT 0,
@@ -429,6 +429,10 @@ export function updateSwarmOverviewRow(
 
 export function resetSwarmAutoWakeCount(db: DatabaseSync, swarmId: string, now: number): void {
   cachedPrepare(db, 'UPDATE swarms SET auto_wake_count = 0, updated_at = ? WHERE id = ?').run(now, swarmId);
+}
+
+export function resetSwarmBotMessageCount(db: DatabaseSync, swarmId: string, now: number): void {
+  cachedPrepare(db, 'UPDATE swarms SET bot_message_count = 0, updated_at = ? WHERE id = ?').run(now, swarmId);
 }
 
 export function incrementSwarmAutoWakeCount(db: DatabaseSync, swarmId: string, delta: number, now: number): number {

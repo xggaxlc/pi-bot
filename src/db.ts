@@ -107,6 +107,12 @@ export class BotDb {
     for (const cid of swarmsRepo.listSwarmMemberConversationIds(this.db, botId)) ids.add(cid);
     return ids;
   }
+  swarmMemberByConversation(conversationId: string) {
+    return swarmsRepo.getSwarmMemberByConversationRow(this.db, conversationId);
+  }
+  getSwarm(id: string) {
+    return swarmsRepo.getSwarmRow(this.db, id);
+  }
 
   // -------------------------------------------------------------- approvals
   createApproval(approval: ApprovalRequest): ApprovalRequest { return approvalsRepo.createApproval(this.db, approval); }

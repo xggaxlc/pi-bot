@@ -110,6 +110,7 @@ export interface SwarmPostInput {
   replyToSeq?: number;
   urgent?: boolean;
   skipAutoWakeBudget?: boolean;
+  chargeAutoWakeBudget?: boolean;
   isAutoFallback?: boolean;
 }
 

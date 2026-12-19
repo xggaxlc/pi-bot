@@ -11,17 +11,15 @@ export const SwarmApprovalsChangesTab: React.FC<{
 }> = ({ swarm, liveApprovals, onDecideApproval }) => {
   const { t } = useI18n();
   const [changes, setChanges] = useState<SwarmMemberWorktreeStatus[]>([]);
-  const [serverApprovals, setServerApprovals] = useState<ApprovalRequest[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [decidingId, setDecidingId] = useState<string | null>(null);
 
   const memberNameByConv = new Map(swarm.members.map((m) => [m.conversationId, m.name]));
   const memberConvIds = new Set(swarm.members.map((m) => m.conversationId));
-  const pendingApprovals = liveApprovals.filter(
+  const displayedApprovals = liveApprovals.filter(
     (req) => req.status === 'pending' && memberConvIds.has(req.conversationId),
   );
-  const displayedApprovals = pendingApprovals.length > 0 ? pendingApprovals : serverApprovals;
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -29,7 +27,6 @@ export const SwarmApprovalsChangesTab: React.FC<{
     try {
       const res = await getSwarmChanges(swarm.id);
       setChanges(Array.isArray(res.changes) ? res.changes : []);
-      setServerApprovals(Array.isArray(res.approvals) ? res.approvals : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -47,7 +44,6 @@ export const SwarmApprovalsChangesTab: React.FC<{
     setError('');
     try {
       await onDecideApproval(id, decision);
-      setServerApprovals((prev) => prev.filter((item) => item.id !== id));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
