@@ -187,7 +187,11 @@ export async function openPlatformHarness(
         // Deliberately no try/catch from here on: an unknown / disabled machine, an unconfirmed host key or a dropped
         // SSH connection must fail the call where it happens. Wrapping it and answering `NodeExecutionEnv` would run
         // the command on this server while the model believes it ran on the other one (D169).
-        return buildConversationEnv(envId, target.cwd ?? process.cwd(), { pool: deps.environmentsPool });
+        const cwdOverride = typeof threadDoc?.cwd === 'string' && threadDoc.cwd.trim() ? threadDoc.cwd.trim() : undefined;
+        return buildConversationEnv(envId, cwdOverride ?? target.cwd ?? process.cwd(), {
+          pool: deps.environmentsPool,
+          remoteCwd: cwdOverride,
+        });
       },
       settings: () => ({
         toolExecution: 'parallel' as const,

@@ -189,8 +189,10 @@ export class ThreadService {
     model: ModelRef | undefined = bot.model ?? this.defaultModel(),
     /** 可选的会话级思考等级覆写（分身指定 thinkingLevel 时传进来）。 */
     thinkingLevel?: ThinkingLevel,
+    /** 可选的会话级工作目录覆写（如 Swarm worktree）。 */
+    cwdOverride?: string,
   ): AgentChange {
-    return agentChangeForImpl.call(this as unknown as ThreadServiceInternal, bot, thread, facts, model, thinkingLevel);
+    return agentChangeForImpl.call(this as unknown as ThreadServiceInternal, bot, thread, facts, model, thinkingLevel, cwdOverride);
   }
 
   instructionsFor(
@@ -281,6 +283,7 @@ export class ThreadService {
       const threadModel =
         doc?.model?.provider && doc.model.modelId ? toThreadModelRef(doc.model) : undefined;
       const threadThinking = doc?.thinkingLevel;
+      const threadCwd = typeof doc?.cwd === 'string' && doc.cwd.trim() ? doc.cwd.trim() : undefined;
       // G-8 备用模型（R-14 段 2）：只在**这个会话还没有助手消息**、而且主模型确实宕了（上一轮是可切的服务不可用类
       // 错误）时，把它换到备用模型上。换过就留在备用上，不因为后面的成功又改回主模型。
       // 没配（或目录里解析不到）备用模型的 Bot 走的是同一行代码，一个额外读都不做：反控 A 就是这条。
@@ -288,7 +291,7 @@ export class ThreadService {
       const choice = threadModel
         ? { model: threadModel, useFallback: false, switched: false }
         : await this.modelChoiceFor(bot, conversationId, current?.model);
-      const change = this.agentChangeFor(bot, identity, facts, choice.model, threadThinking);
+      const change = this.agentChangeFor(bot, identity, facts, choice.model, threadThinking, threadCwd);
       const nextExtensionNames = (Array.isArray(change.extensions) ? change.extensions : []).map((ext) => ext.name);
       const currentExtensionNames = Array.isArray(current?.extensions) ? current.extensions : [];
       const extensionsStale =

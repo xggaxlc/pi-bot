@@ -579,6 +579,25 @@ export class SwarmRouter {
     await this.pump(swarmId);
   }
 
+  async notifyCoordinatorStall(swarmId: string, body: string): Promise<void> {
+    if (this.stopping) return;
+    const swarm = getSwarmRow(this.deps.db.db, swarmId);
+    if (!swarm || swarm.status !== 'active') return;
+    const at = this.now();
+    const { message } = appendSwarmMessageTx(this.deps.db.db, {
+      swarmId,
+      author: 'system',
+      kind: 'system',
+      mentions: ['coordinator'],
+      body,
+      now: at,
+    });
+    this.publishEvent(swarmId, 'message', { message });
+    const fromSeq = Math.max(1, this.coordinatorDeliveredSeq(swarmId) + 1);
+    this.enqueueWakeInternal(swarmId, 'coordinator', Math.min(fromSeq, message.seq), message.seq, false, at);
+    await this.pump(swarmId);
+  }
+
   async abortRuntimeTasksForMember(swarmId: string, memberName: string): Promise<void> {
     const running = listRunningSwarmWakes(this.deps.db.db, swarmId).filter((w) => w.memberName === memberName);
     const harness = this.deps.harness();

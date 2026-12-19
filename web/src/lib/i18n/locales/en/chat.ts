@@ -166,6 +166,7 @@ export const enChat = {
   'chat.modals.resetPoint1': "· Current context will be cleared for a fresh conversation.",
   'chat.modals.resetPoint2': "· Previous messages remain saved under the current topic in the sidebar.",
   'chat.modals.resetPoint3': "· Memories are unaffected.",
+  'chat.modals.resetSwarmWarning': "This conversation has an active Swarm. Starting a new topic will pause it first.",
   'chat.modals.resetConfirm': "Start New Topic",
   'chat.modals.loadingStopAll': "Loading stop confirmation…",
   'chat.modals.loadingPrompt': "Loading dialog…",

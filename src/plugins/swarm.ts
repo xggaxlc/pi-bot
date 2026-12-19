@@ -16,6 +16,7 @@ function formatSwarmStatusText(detail: NonNullable<ReturnType<NonNullable<Plugin
     `Swarm：${detail.title}（\`${detail.id}\`）`,
     `状态：${detail.status}${detail.pauseReason ? `（${detail.pauseReason}）` : ''}`,
     `目标：${detail.goal}`,
+    ...(detail.repoPath ? [`工作区：env=${detail.envId || 'local'} · repo=${detail.repoPath}`] : []),
     `预算：成员 ${detail.memberCounts.total - detail.memberCounts.killed}/${detail.maxMembers} · 并发上限 ${detail.maxConcurrent} · Bot 消息 ${detail.botMessageCount}/${detail.maxBoardMessages} · 连续自动唤醒 ${detail.autoWakeCount}/${detail.maxAutoWakes} · 当前 seq=${detail.boardSeq}`,
   ];
   if (detail.members.length === 0) {
@@ -30,6 +31,7 @@ function formatSwarmStatusText(detail: NonNullable<ReturnType<NonNullable<Plugin
         `模型:${model}`,
         m.thinkingLevel ? `思考:${m.thinkingLevel}` : '',
         m.forkedFrom ? `fork:${m.forkedFrom}` : '',
+        m.workspaceMode === 'worktree' ? `worktree:${m.workspaceBranch || m.workspacePath}` : '',
         `已读#${m.lastReadSeq}`,
         `唤醒${m.wakeCount}次`,
       ]
@@ -78,10 +80,12 @@ export function createSwarmPlugin(services: PluginServices) {
       model: opt(str({ description: 'add/model 可选：模型引用 provider/modelId 或唯一模型 id。' })),
       thinkingLevel: opt(str({ description: 'add/model 可选：off / minimal / low / medium / high / xhigh / max。' })),
       fork: opt(str({ description: 'add 可选：coordinator 或已有成员名，继承其会话上下文。' })),
+      workspace: opt(str({ description: 'add 可选：inherit（默认）或 worktree（独立 git worktree 隔离，需启动时配置仓库路径）。' })),
       n: opt(num({ description: 'add 可选：批量创建同质分身数量（生成 <name>-1..n）。' })),
       tasks: opt(arr(str(), { description: 'add 可选：按分片任务列表创建 <name>-1..k。' })),
       wake: opt(bool({ description: 'model 可选：切换模型后是否立刻唤醒该成员。' })),
       reason: opt(str({ description: 'pause/kill 可选：原因说明。' })),
+      force: opt(bool({ description: 'kill 可选：若成员 worktree 存在未提交改动或未合并提交，是否强制终止并移除目录（默认 false）。' })),
       outcome: opt(str({ description: 'close 可选：completed（默认）或 cancelled。' })),
       summary: opt(str({ description: 'overview/close 可选：整体摘要或收口结论。' })),
       resetBudget: opt(bool({ description: 'resume 可选：是否重置连续自动唤醒计数。' })),
@@ -138,6 +142,7 @@ export function createSwarmPlugin(services: PluginServices) {
           model: typeof args.model === 'string' ? args.model : undefined,
           thinkingLevel: typeof args.thinkingLevel === 'string' ? args.thinkingLevel : undefined,
           fork: typeof args.fork === 'string' ? args.fork : undefined,
+          workspace: args.workspace === 'worktree' ? 'worktree' : 'inherit',
           n: typeof args.n === 'number' ? args.n : undefined,
           tasks: Array.isArray(args.tasks) ? args.tasks.map((item) => String(item)) : undefined,
         });
@@ -189,6 +194,7 @@ export function createSwarmPlugin(services: PluginServices) {
           swarmId: active.id,
           name: String(args.name ?? '').trim().toLowerCase(),
           reason: typeof args.reason === 'string' ? args.reason : undefined,
+          force: args.force === true,
         });
         return { output: [{ type: 'text' as const, text: res.message }], isError: !res.ok };
       }

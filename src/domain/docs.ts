@@ -57,6 +57,11 @@ export type ThreadDoc = {
    */
   env?: string;
   /**
+   * Optional per-thread working directory override (e.g. a Swarm member bound to an isolated git worktree).
+   * Version 1 stays version 1 (`undefined` = use the bot default cwd or remote environment cwd).
+   */
+  cwd?: string;
+  /**
    * Optional per-thread model override (e.g. a subagent started with `spawn_subagent({ model })`).
    * Version 1 stays version 1 for existing docs (`undefined` = inherit the bot's own model).
    */

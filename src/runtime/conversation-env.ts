@@ -35,7 +35,9 @@ export function isLocalEnvId(envId: string): boolean {
 
 export interface ConversationEnvDeps {
   /** The pool that hands out remote environments; the production value is `Platform.environmentsPool`. */
-  pool: { getRemoteExecutionEnv(config: RemoteEnvironmentConfig): ExecutionEnv };
+  pool: { getRemoteExecutionEnv(config: RemoteEnvironmentConfig, cwdOverride?: string): ExecutionEnv };
+  /** 仅在显式指定远程会话级 cwd（如 Swarm worktree）时透传，绝不用本机 bot 目录覆盖远端默认 cwd。 */
+  remoteCwd?: string;
   /**
    * How "this machine" is built. Production leaves it out (`NodeExecutionEnv`); tests replace it with a counting
    * wrapper, which is how "the local env was never touched" is measured instead of assumed.
@@ -53,7 +55,7 @@ export function buildConversationEnv(envId: string, cwd: string, deps: Conversat
   // `resolveRemoteEnvironment` is the same resolver `remote_bash` uses: unknown id or `enabled: false` throws there,
   // with the list of configured machines in the message. Deliberately outside any `catch`.
   const config = resolveRemoteEnvironment(envId);
-  return withHostKeyReport(deps.pool.getRemoteExecutionEnv(config), envId);
+  return withHostKeyReport(deps.pool.getRemoteExecutionEnv(config, deps.remoteCwd), envId);
 }
 
 export type HostKeyCode = 'host_key_unknown' | 'host_key_changed';

@@ -146,12 +146,14 @@ export interface RemoteApprovalScope {
 export function remoteApprovalScope(
   threadEnv: string | undefined,
   botDefaultEnv: string | undefined,
+  threadCwd?: string,
 ): RemoteApprovalScope | undefined {
   const envId = resolveConversationEnvId(threadEnv, botDefaultEnv);
   if (isLocalEnvId(envId)) return undefined;
+  const override = typeof threadCwd === 'string' && threadCwd.trim() ? threadCwd.trim() : undefined;
   // An id that names nothing keeps the tag but has no root: containment then reads as "outside", which asks the user
   // instead of approving against the wrong directory. The call itself fails in `buildConversationEnv` either way.
-  return { id: envId, cwd: getEnvironment(envId)?.cwd };
+  return { id: envId, cwd: override ?? getEnvironment(envId)?.cwd };
 }
 
 /** The read-only precheck of an `ALWAYS_ASK` tool; the error text when the call can only fail, else `undefined`. */

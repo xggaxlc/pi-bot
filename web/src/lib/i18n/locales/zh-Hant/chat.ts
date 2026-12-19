@@ -166,6 +166,7 @@ export const zhHantChat = {
   'chat.modals.resetPoint1': "· 目前上下文將被清空，Bot 將開始新的對話。",
   'chat.modals.resetPoint2': "· 歷史訊息仍儲存在目前話題中，可隨時在側欄檢視。",
   'chat.modals.resetPoint3': "· 記憶不受影響。",
+  'chat.modals.resetSwarmWarning': "目前對話有未結束的 Swarm，開啟新話題會先暫停該 Swarm。",
   'chat.modals.resetConfirm': "開啟新話題",
   'chat.modals.loadingStopAll': "正在載入停止確認…",
   'chat.modals.loadingPrompt': "正在載入提示…",

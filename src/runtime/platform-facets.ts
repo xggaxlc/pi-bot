@@ -294,7 +294,7 @@ export async function evaluatePlatformCall(
     riskClassifier: RiskClassifier;
     store: DomainStore;
     db: BotDb;
-    whoIs: (conversationId: string) => Promise<{ bot: BotConfig; thread?: { env?: string; taskId?: string } | undefined }>;
+    whoIs: (conversationId: string) => Promise<{ bot: BotConfig; thread?: { env?: string; cwd?: string; taskId?: string } | undefined }>;
   },
   input: EvaluationInput,
 ): Promise<Decision> {

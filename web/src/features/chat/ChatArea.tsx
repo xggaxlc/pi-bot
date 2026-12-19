@@ -15,6 +15,7 @@ import {
   ThreadEntry,
 } from '../../types';
 import { runExtensionCommand, type ScheduleDraftPayload, type TodoMutationAction } from '../../lib/api';
+import { useSwarmSelector } from '../../store/swarmStore';
 import {
   focusComposerAfterCommand,
   renderCommandPrompt,
@@ -280,6 +281,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     onScrollMaybeLoad();
   }, [handleScrollFollow, onScrollMaybeLoad]);
 
+  const hasActiveSwarmForReset = useSwarmSelector((s) => {
+    if (!conversationId) return false;
+    const list = s.byConversation[conversationId];
+    return Boolean(list?.some((sw) => sw.status === 'active' || sw.status === 'paused' || sw.status === 'closing'));
+  });
   const ctrl = useChatAreaController({
     activeBot,
     allBots,
@@ -1040,6 +1046,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         onCloseRunsDialog={() => setRunsDialogTarget(null)}
         onRunScheduleNow={onRunScheduleNow}
         confirmResetOpen={ctrl.confirmResetOpen}
+        resetHasActiveSwarm={hasActiveSwarmForReset}
         onConfirmResetOpenChange={ctrl.setConfirmResetOpen}
         resetError={ctrl.resetError}
         onClearResetError={() => ctrl.setResetError('')}

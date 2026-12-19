@@ -37,6 +37,10 @@ export interface RemoteEnvironmentConfig {
   identityFile?: string;
   cwd: string;
   enabled?: boolean;
+  /** 标记为只读环境时，Swarm 禁止在此创建 worktree。 */
+  readOnly?: boolean;
+  /** 受保护的绝对路径前缀列表，Swarm 禁止在这些路径或其子目录内创建 worktree。 */
+  protectedPaths?: string[];
   hostKey?: EnvironmentHostKeyRecord;
 }
 
@@ -50,6 +54,8 @@ export interface RemoteEnvironment {
   cwd: string;
   hasIdentityFile: boolean;
   enabled: boolean;
+  readOnly?: boolean;
+  protectedPaths?: string[];
   /** 人工核对并接受过的主机密钥记录（D138）；可靠性仍以服务端 known_hosts 为准 */
   hostKey?: EnvironmentHostKeyRecord;
 }
@@ -63,6 +69,8 @@ export interface RemoteEnvironmentInput {
   cwd: string;
   identityFile?: string;
   enabled?: boolean;
+  readOnly?: boolean;
+  protectedPaths?: string[];
 }
 
 export interface SshConfigHost {

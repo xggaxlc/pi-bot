@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import './helpers/hermetic-models.js';
@@ -149,4 +150,85 @@ test('GET /api/settings exposes all 5 swarm.* specs under group swarm', async ()
   );
   assert.equal(body.values['swarm.maxMembers'], 32);
   assert.equal(body.values['swarm.maxConcurrent'], 6);
+});
+
+test('Swarm P1 worktree creation, /changes endpoint, 409 dirty kill guard, and protected path rejection', async () => {
+  // Reject protected local data dir on creation.
+  const badRes = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: botA.id, conversationId: dmA, goal: 'blocked', envId: 'local', repoPath: data }),
+  });
+  assert.equal(badRes.status, 400);
+
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-sw-route-repo-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repo });
+    execFileSync('git', ['config', 'user.email', 't@example.com'], { cwd: repo });
+    execFileSync('git', ['config', 'user.name', 'T'], { cwd: repo });
+    fs.writeFileSync(path.join(repo, 'app.txt'), 'v1\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repo });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repo });
+
+    const createRes = await app.request('/api/swarms', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ botId: botA.id, conversationId: dmA, goal: 'worktree test', envId: 'local', repoPath: repo }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()) as { id: string; repoPath: string };
+    assert.ok(created.repoPath);
+
+    const added = await platform.swarms.addMembers({
+      swarmId: created.id,
+      name: 'coder',
+      brief: 'edit app.txt',
+      workspace: 'worktree',
+    });
+    assert.equal(added.ok, true, added.message);
+    const member = added.members![0]!;
+    assert.equal(member.workspaceMode, 'worktree');
+    assert.ok(fs.existsSync(member.workspacePath));
+
+    const memberWho = await platform.whoIs(member.conversationId);
+    assert.equal(memberWho.thread?.cwd, member.workspacePath);
+
+    // Boot reconcile must never remove worktree dirs.
+    await platform.swarms.reconcileOnBoot();
+    assert.equal(fs.existsSync(member.workspacePath), true);
+
+    // Uncommitted change shows up in /changes and blocks kill without force.
+    fs.writeFileSync(path.join(member.workspacePath, 'app.txt'), 'dirty\n', 'utf8');
+    const changesRes = await app.request(`/api/swarms/${created.id}/changes`);
+    assert.equal(changesRes.status, 200);
+    const changesBody = (await changesRes.json()) as {
+      changes: Array<{ memberName: string; dirty: boolean; dirtyFiles: string[] }>;
+      approvals: unknown[];
+    };
+    assert.equal(changesBody.changes.length, 1);
+    assert.equal(changesBody.changes[0]!.dirty, true);
+    assert.ok(changesBody.changes[0]!.dirtyFiles.some((f) => f.includes('app.txt')));
+
+    const blockedKill = await app.request(`/api/swarms/${created.id}/members/coder/kill`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(blockedKill.status, 409);
+    const blockedBody = (await blockedKill.json()) as { blockedByChanges?: boolean };
+    assert.equal(blockedBody.blockedByChanges, true);
+    assert.equal(fs.existsSync(member.workspacePath), true);
+
+    const forceKill = await app.request(`/api/swarms/${created.id}/members/coder/kill`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ force: true }),
+    });
+    assert.equal(forceKill.status, 200);
+    assert.equal(fs.existsSync(member.workspacePath), false);
+
+    await platform.swarms.closeSwarm({ swarmId: created.id, outcome: 'completed' });
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
 });

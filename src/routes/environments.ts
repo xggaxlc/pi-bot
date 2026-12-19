@@ -47,6 +47,8 @@ export function registerEnvironments(app: Hono, platform: Platform): void {
       cwd: env.cwd,
       hasIdentityFile: Boolean(env.identityFile),
       enabled: env.enabled !== false,
+      ...(env.readOnly === true ? { readOnly: true } : {}),
+      ...(env.protectedPaths?.length ? { protectedPaths: env.protectedPaths } : {}),
       // 人工核对过的指纹记录（D139）：只用于展示“已核对”与接受时间，可靠性仍以 known_hosts 为准。
       ...(env.hostKey ? { hostKey: env.hostKey } : {}),
     };

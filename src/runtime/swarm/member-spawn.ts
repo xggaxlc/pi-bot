@@ -3,10 +3,34 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { Conversation, EntryId } from '@earendil-works/pi-durable';
 import { conversationIdOf, conversationKey } from '../../domain/conversation-id.js';
 import { THINKING_LEVELS, type BotConfig, type ModelRef, type ThinkingLevel } from '../../domain/types.js';
+import { resolveSettings } from '../../domain/settings.js';
 import { formatSwarmTaskId } from '../session-kind.js';
 import { effectiveThinkingLevel } from '../thread-instructions.js';
 import type { ThreadSummary } from '../threads.js';
-import type { SwarmServiceDeps } from './types.js';
+import {
+  DEFAULT_DEADLINE_MIN,
+  DEFAULT_MAX_AUTO_WAKES,
+  DEFAULT_MAX_BOARD_MESSAGES,
+  DEFAULT_MAX_CONCURRENT,
+  DEFAULT_MAX_MEMBERS,
+  SWARM_MAX_AUTO_WAKES_CAP,
+  SWARM_MAX_BOARD_MESSAGES_CAP,
+  SWARM_MAX_CONCURRENT_CAP,
+  SWARM_MAX_DEADLINE_MIN,
+  SWARM_MAX_MEMBERS_CAP,
+  type CreateSwarmInput,
+  type SwarmServiceDeps,
+} from './types.js';
+
+export function resolveSwarmBudgets(botId: string, input: CreateSwarmInput) {
+  const s = resolveSettings(botId).values;
+  const maxMembers = clampPositiveInt(input.maxMembers, clampPositiveInt(s['swarm.maxMembers'], DEFAULT_MAX_MEMBERS, 1, SWARM_MAX_MEMBERS_CAP), 1, SWARM_MAX_MEMBERS_CAP);
+  const maxConcurrent = clampPositiveInt(input.maxConcurrent, clampPositiveInt(s['swarm.maxConcurrent'], DEFAULT_MAX_CONCURRENT, 1, SWARM_MAX_CONCURRENT_CAP), 1, Math.min(SWARM_MAX_CONCURRENT_CAP, maxMembers));
+  const maxBoardMessages = clampPositiveInt(input.maxBoardMessages, clampPositiveInt(s['swarm.maxBoardMessages'], DEFAULT_MAX_BOARD_MESSAGES, 10, SWARM_MAX_BOARD_MESSAGES_CAP), 10, SWARM_MAX_BOARD_MESSAGES_CAP);
+  const maxAutoWakes = clampPositiveInt(input.maxAutoWakes, clampPositiveInt(s['swarm.maxAutoWakes'], DEFAULT_MAX_AUTO_WAKES, 4, SWARM_MAX_AUTO_WAKES_CAP), 4, SWARM_MAX_AUTO_WAKES_CAP);
+  const deadlineMin = clampPositiveInt(input.deadlineMin, clampPositiveInt(s['swarm.deadlineMin'], DEFAULT_DEADLINE_MIN, 5, SWARM_MAX_DEADLINE_MIN), 5, SWARM_MAX_DEADLINE_MIN);
+  return { maxMembers, maxConcurrent, maxBoardMessages, maxAutoWakes, deadlineMin };
+}
 
 const bgCtx: Context = BACKGROUND_CONTEXT;
 
@@ -94,6 +118,8 @@ export async function openMemberConversation(params: {
   title: string;
   model?: ModelRef;
   thinkingLevel?: ThinkingLevel;
+  env?: string;
+  cwd?: string;
   forkSourceConversationId?: string;
 }): Promise<string> {
   const taskId = formatSwarmTaskId(params.swarmId, params.memberName);
@@ -119,6 +145,8 @@ export async function openMemberConversation(params: {
             depth: 1,
             model: params.model,
             thinkingLevel: params.thinkingLevel,
+            ...(params.env ? { env: params.env } : {}),
+            ...(params.cwd ? { cwd: params.cwd } : {}),
           });
         },
       },
@@ -140,6 +168,8 @@ export async function openMemberConversation(params: {
           depth: 1,
           model: params.model,
           thinkingLevel: params.thinkingLevel,
+          ...(params.env ? { env: params.env } : {}),
+          ...(params.cwd ? { cwd: params.cwd } : {}),
         });
       },
     },

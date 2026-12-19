@@ -163,6 +163,7 @@ export type {
   SwarmMemberRole,
   SwarmMemberState,
   SwarmMemberView,
+  SwarmMemberWorktreeStatus,
   SwarmMessageKind,
   SwarmMessageView,
   SwarmOverview,

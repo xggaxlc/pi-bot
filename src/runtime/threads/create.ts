@@ -43,6 +43,8 @@ export async function applyThread(
     doc.frozenAt = Date.now();
     if (init.model) doc.model = toThreadModelRef(init.model);
     if (init.thinkingLevel) doc.thinkingLevel = init.thinkingLevel;
+    if (init.env?.trim()) doc.env = init.env.trim();
+    if (init.cwd?.trim()) doc.cwd = init.cwd.trim();
 
     // Freeze the memory snapshot now: the system prompt stays stable for the whole conversation.
     const memory = await tx.doc(AppMemory, conversationId);

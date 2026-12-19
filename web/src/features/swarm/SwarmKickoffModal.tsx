@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronDown, ChevronRight, Network, X } from 'lucide-react';
-import type { BotConfig, BotSettingsPayload } from '../../types';
+import type { BotConfig, BotSettingsPayload, RemoteEnvironment } from '../../types';
 import { api } from '../../lib/api';
+import { listEnvironments } from '../../lib/api/environments-ssh';
 import { createSwarm } from '../../lib/api/swarms';
 import { closeSwarmKickoff, fetchSwarmDetail, fetchSwarmsForConversation, openSwarmDrawer } from '../../store/swarmStore';
 import { useSlice } from '../../store/useStore';
@@ -22,6 +23,9 @@ export const SwarmKickoffModal: React.FC<{
   const globalSettings = useSlice((s) => s.session.globalSettings);
   const [goal, setGoal] = useState('');
   const [title, setTitle] = useState('');
+  const [envId, setEnvId] = useState('local');
+  const [repoPath, setRepoPath] = useState('');
+  const [environments, setEnvironments] = useState<RemoteEnvironment[]>([]);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [maxMembers, setMaxMembers] = useState(32);
   const [maxConcurrent, setMaxConcurrent] = useState(6);
@@ -43,6 +47,12 @@ export const SwarmKickoffModal: React.FC<{
 
     if (!activeBot || isAcpBot) return;
     let cancelled = false;
+    setEnvId(activeBot.defaultEnv || 'local');
+    listEnvironments()
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) setEnvironments(list.filter((e) => e.enabled !== false));
+      })
+      .catch(() => {});
     api<BotSettingsPayload>(`/api/bots/${encodeURIComponent(activeBot.id)}/settings`, { cache: 'no-store' })
       .then((res) => {
         if (cancelled || !res?.values) return;
@@ -76,6 +86,8 @@ export const SwarmKickoffModal: React.FC<{
         conversationId,
         goal: trimmedGoal,
         title: title.trim() || undefined,
+        envId: envId || undefined,
+        repoPath: repoPath.trim() || undefined,
         maxMembers,
         maxConcurrent,
         maxAutoWakes,
@@ -86,6 +98,7 @@ export const SwarmKickoffModal: React.FC<{
       await fetchSwarmDetail(created.id);
       setGoal('');
       setTitle('');
+      setRepoPath('');
       closeSwarmKickoff();
       openSwarmDrawer(created.id);
     } catch (err) {
@@ -153,6 +166,38 @@ export const SwarmKickoffModal: React.FC<{
                   placeholder={t('swarm.kickoff.titlePlaceholder')}
                   className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)]"
                 />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-[140px_1fr] gap-2">
+                <div>
+                  <label className="block text-[11.5px] font-medium text-[var(--text-secondary)] mb-1">
+                    {t('swarm.kickoff.envLabel')}
+                  </label>
+                  <select
+                    value={envId}
+                    onChange={(e) => setEnvId(e.target.value)}
+                    className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)]"
+                  >
+                    <option value="local">{t('swarm.kickoff.envLocal')}</option>
+                    {environments.map((env) => (
+                      <option key={env.id} value={env.id}>
+                        {env.name}{env.readOnly ? ` (${t('swarm.kickoff.envReadOnly')})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11.5px] font-medium text-[var(--text-secondary)] mb-1">
+                    {t('swarm.kickoff.repoLabel')}
+                  </label>
+                  <input
+                    type="text"
+                    value={repoPath}
+                    onChange={(e) => setRepoPath(e.target.value)}
+                    placeholder={t('swarm.kickoff.repoPlaceholder')}
+                    className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[12px] font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)]"
+                  />
+                </div>
               </div>
 
               <div>

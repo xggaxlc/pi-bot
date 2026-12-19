@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { getSwarm, listSwarmMessages, listSwarms } from '../lib/api/swarms';
 import type {
+  ApprovalRequest,
   SwarmDetailView,
   SwarmEventPayload,
   SwarmMemberView,
@@ -13,6 +14,8 @@ export interface SwarmState {
   details: Record<string, SwarmDetailView>;
   messagesBySwarm: Record<string, SwarmMessageView[]>;
   activeDrawerSwarmId: string | null;
+  activeDrawerTab: 'board' | 'members' | 'changes';
+  approvals: ApprovalRequest[];
   kickoffOpen: boolean;
 }
 
@@ -21,6 +24,8 @@ const initialState: SwarmState = {
   details: {},
   messagesBySwarm: {},
   activeDrawerSwarmId: null,
+  activeDrawerTab: 'board',
+  approvals: [],
   kickoffOpen: false,
 };
 
@@ -82,8 +87,29 @@ export function closeSwarmKickoff(): void {
   setState((prev) => ({ ...prev, kickoffOpen: false }));
 }
 
-export function openSwarmDrawer(swarmId: string): void {
-  setState((prev) => ({ ...prev, activeDrawerSwarmId: swarmId }));
+export function setSwarmApprovals(approvals: ApprovalRequest[]): void {
+  setState((prev) => (prev.approvals === approvals ? prev : { ...prev, approvals }));
+}
+
+export function setSwarmDrawerTab(tab: 'board' | 'members' | 'changes'): void {
+  setState((prev) => (prev.activeDrawerTab === tab ? prev : { ...prev, activeDrawerTab: tab }));
+}
+
+export function countPendingApprovalsForSwarm(
+  detail: SwarmDetailView | undefined,
+  approvals: readonly ApprovalRequest[],
+): number {
+  if (!detail || approvals.length === 0) return 0;
+  const convIds = new Set(detail.members.map((m) => m.conversationId));
+  let count = 0;
+  for (const req of approvals) {
+    if (req.status === 'pending' && convIds.has(req.conversationId)) count += 1;
+  }
+  return count;
+}
+
+export function openSwarmDrawer(swarmId: string, tab: 'board' | 'members' | 'changes' = 'board'): void {
+  setState((prev) => ({ ...prev, activeDrawerSwarmId: swarmId, activeDrawerTab: tab }));
   void fetchSwarmDetail(swarmId);
   void fetchSwarmMessages(swarmId);
 }

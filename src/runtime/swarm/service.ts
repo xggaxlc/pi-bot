@@ -3,6 +3,7 @@ import type { JsonValue } from '@earendil-works/chord/json';
 import type {
   SwarmDetailView,
   SwarmMemberView,
+  SwarmMemberWorktreeStatus,
   SwarmMessageView,
   SwarmStatus,
   SwarmView,
@@ -29,8 +30,9 @@ import {
   updateSwarmOverviewRow,
   updateSwarmStatusRow,
 } from '../../db/swarms.js';
+import type { ApprovalRequest } from '../../contracts/work.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
-import { resolveSettings } from '../../domain/settings.js';
+import { AppThread } from '../../domain/docs.js';
 import type { WorkDecisionAnswer } from '../../domain/types.js';
 import { createLogger } from '../../log.js';
 import { renderPrompt } from '../../prompts/render.js';
@@ -39,23 +41,22 @@ import {
   newSwarmId,
   openMemberConversation,
   resolveMemberModelAndThinking,
+  resolveSwarmBudgets,
 } from './member-spawn.js';
+import { SwarmStallMonitor } from './monitor.js';
 import { SwarmRouter } from './router.js';
+import {
+  guardAndRemoveMemberWorktree,
+  inspectSwarmChanges,
+  prepareMemberWorktree,
+  resolveEffectiveSwarmEnvId,
+} from './workspace-ops.js';
+import { assertWritableWorkspaceTarget } from './worktree.js';
 import { createSwarmTurnTask, type SwarmTurnTask } from './turn-task.js';
 import {
-  DEFAULT_DEADLINE_MIN,
   DEFAULT_DEADLINE_MS,
-  DEFAULT_MAX_AUTO_WAKES,
-  DEFAULT_MAX_BOARD_MESSAGES,
-  DEFAULT_MAX_CONCURRENT,
-  DEFAULT_MAX_MEMBERS,
   MEMBER_NAME_RE,
   RESERVED_MEMBER_NAMES,
-  SWARM_MAX_AUTO_WAKES_CAP,
-  SWARM_MAX_BOARD_MESSAGES_CAP,
-  SWARM_MAX_CONCURRENT_CAP,
-  SWARM_MAX_DEADLINE_MIN,
-  SWARM_MAX_MEMBERS_CAP,
   type AddSwarmMembersInput,
   type CreateSwarmInput,
   type SwarmOverviewInput,
@@ -72,6 +73,7 @@ const bgCtx: Context = BACKGROUND_CONTEXT;
 export class SwarmService {
   readonly router: SwarmRouter;
   readonly turnTask: SwarmTurnTask;
+  readonly monitor: SwarmStallMonitor;
 
   constructor(private readonly deps: SwarmServiceDeps) {
     this.router = new SwarmRouter(
@@ -102,6 +104,14 @@ export class SwarmService {
       now: deps.now,
       turnTimeoutMs: deps.turnTimeoutMs,
     });
+    this.monitor = new SwarmStallMonitor({
+      db: deps.db,
+      listPendingApprovals: deps.listPendingApprovals,
+      notifyCoordinatorStall: (swarmId, body) => this.router.notifyCoordinatorStall(swarmId, body),
+      now: deps.now,
+      stallTimeoutMs: deps.stallTimeoutMs,
+      checkIntervalMs: deps.stallCheckIntervalMs,
+    });
   }
 
   private now(): number {
@@ -109,11 +119,22 @@ export class SwarmService {
   }
 
   stop(): void {
+    this.monitor.stop();
     this.router.stop();
   }
 
+  async checkStalls(): Promise<string[]> {
+    return await this.monitor.checkStalls();
+  }
+
   async reconcileOnBoot(): Promise<{ failed: number; resumed: number }> {
-    return await this.router.reconcileOnBoot();
+    const res = await this.router.reconcileOnBoot();
+    if (!this.deps.disableStallMonitor) this.monitor.start();
+    return res;
+  }
+
+  async getChanges(swarmId: string): Promise<{ changes: SwarmMemberWorktreeStatus[]; approvals: ApprovalRequest[] } | undefined> {
+    return await inspectSwarmChanges(this.deps, swarmId);
   }
 
   getSwarm(swarmId: string): SwarmDetailView | undefined {
@@ -192,53 +213,16 @@ export class SwarmService {
     const at = this.now();
     const id = newSwarmId();
     const title = (input.title ?? '').trim().slice(0, 60) || goal.split('\n')[0]!.trim().slice(0, 40) || 'Swarm';
-    const settings = resolveSettings(bot.id).values;
-    const settingMaxMembers = clampPositiveInt(
-      settings['swarm.maxMembers'],
-      DEFAULT_MAX_MEMBERS,
-      1,
-      SWARM_MAX_MEMBERS_CAP,
-    );
-    const settingMaxConcurrent = clampPositiveInt(
-      settings['swarm.maxConcurrent'],
-      DEFAULT_MAX_CONCURRENT,
-      1,
-      SWARM_MAX_CONCURRENT_CAP,
-    );
-    const settingMaxBoardMessages = clampPositiveInt(
-      settings['swarm.maxBoardMessages'],
-      DEFAULT_MAX_BOARD_MESSAGES,
-      10,
-      SWARM_MAX_BOARD_MESSAGES_CAP,
-    );
-    const settingMaxAutoWakes = clampPositiveInt(
-      settings['swarm.maxAutoWakes'],
-      DEFAULT_MAX_AUTO_WAKES,
-      4,
-      SWARM_MAX_AUTO_WAKES_CAP,
-    );
-    const settingDeadlineMin = clampPositiveInt(
-      settings['swarm.deadlineMin'],
-      DEFAULT_DEADLINE_MIN,
-      5,
-      SWARM_MAX_DEADLINE_MIN,
-    );
-    const maxMembers = clampPositiveInt(input.maxMembers, settingMaxMembers, 1, SWARM_MAX_MEMBERS_CAP);
-    const maxConcurrent = clampPositiveInt(
-      input.maxConcurrent,
-      settingMaxConcurrent,
-      1,
-      Math.min(SWARM_MAX_CONCURRENT_CAP, maxMembers),
-    );
-    const maxBoardMessages = clampPositiveInt(
-      input.maxBoardMessages,
-      settingMaxBoardMessages,
-      10,
-      SWARM_MAX_BOARD_MESSAGES_CAP,
-    );
-    const maxAutoWakes = clampPositiveInt(input.maxAutoWakes, settingMaxAutoWakes, 4, SWARM_MAX_AUTO_WAKES_CAP);
-    const deadlineMin = clampPositiveInt(input.deadlineMin, settingDeadlineMin, 5, SWARM_MAX_DEADLINE_MIN);
+    const { maxMembers, maxConcurrent, maxBoardMessages, maxAutoWakes, deadlineMin } = resolveSwarmBudgets(bot.id, input);
     const deadlineMs = deadlineMin * 60_000;
+    const coordThreadDoc = await this.deps.harness().snapshot(AppThread, conversationIdOf(conversationId), bgCtx).catch(() => undefined);
+    const envId = resolveEffectiveSwarmEnvId(input.envId, coordThreadDoc?.env, bot.defaultEnv);
+    let repoPath = (input.repoPath ?? '').trim();
+    if (repoPath) {
+      const check = assertWritableWorkspaceTarget(envId, repoPath);
+      if (!check.ok) return { ok: false, code: 'bad_args', message: check.message };
+      repoPath = check.normalizedPath;
+    }
 
     insertSwarm(this.deps.db.db, {
       id,
@@ -246,6 +230,8 @@ export class SwarmService {
       coordinatorConversationId: conversationId,
       title,
       goal,
+      envId,
+      repoPath,
       maxMembers,
       maxConcurrent,
       maxBoardMessages,
@@ -382,13 +368,27 @@ export class SwarmService {
     }
 
     const role = input.role === 'verifier' ? 'verifier' : 'worker';
-    const workspaceMode: SwarmWorkspaceMode = 'inherit';
+    const workspaceMode: SwarmWorkspaceMode = input.workspace === 'worktree' ? 'worktree' : 'inherit';
     const createdMembers: SwarmMemberView[] = [];
     const at = this.now();
 
     for (let idx = 0; idx < names.length; idx += 1) {
       const memberName = names[idx]!;
       const shardBrief = tasks && tasks.length > 0 ? `${brief}\n\n本分片负责：${tasks[idx]}` : brief;
+      let workspacePath = '';
+      let workspaceBranch = '';
+      let baseCommit = '';
+      if (workspaceMode === 'worktree') {
+        const wtRes = await prepareMemberWorktree({ deps: this.deps, swarm, memberName });
+        if (!wtRes.ok) {
+          const createdNote = createdMembers.length > 0 ? `（此前已创建：${createdMembers.map((m) => m.name).join('、')}）` : '';
+          return { ok: false, message: `${wtRes.message}${createdNote}`, members: createdMembers };
+        }
+        workspacePath = wtRes.worktree.workspacePath;
+        workspaceBranch = wtRes.worktree.workspaceBranch;
+        baseCommit = wtRes.worktree.baseCommit;
+      }
+      const memberEnv = swarm.envId && swarm.envId !== 'local' ? swarm.envId : undefined;
       const conversationId = await openMemberConversation({
         deps: this.deps,
         bot,
@@ -397,6 +397,8 @@ export class SwarmService {
         title: `${memberName}（${role === 'verifier' ? '审查验证' : '执行分身'}）`,
         model: modelRes.model,
         thinkingLevel: modelRes.thinkingLevel,
+        env: memberEnv,
+        cwd: workspacePath || undefined,
         forkSourceConversationId,
       });
       const member = insertSwarmMemberRow(this.deps.db.db, {
@@ -411,6 +413,9 @@ export class SwarmService {
         thinkingLevel: modelRes.thinkingLevel ?? '',
         forkedFrom: forkTarget,
         workspaceMode,
+        workspacePath,
+        workspaceBranch,
+        baseCommit,
         lastDeliveredSeq: swarm.boardSeq,
         lastReadSeq: swarm.boardSeq,
         now: at,
@@ -452,6 +457,7 @@ export class SwarmService {
       return { ok: false, message: 'Swarm已结束，无法继续插话。' };
     }
     const at = this.now();
+    this.monitor.clearSwarm(swarm.id);
     resetSwarmAutoWakeCount(this.deps.db.db, swarm.id, at);
     if (input.autoResume && swarm.status === 'paused') {
       updateSwarmStatusRow(this.deps.db.db, swarm.id, { status: 'active', pauseReason: '', now: at });
@@ -543,13 +549,19 @@ export class SwarmService {
     swarmId: string;
     name: string;
     reason?: string;
-  }): Promise<{ ok: boolean; message: string; member?: SwarmMemberView }> {
+    force?: boolean;
+  }): Promise<{ ok: boolean; message: string; member?: SwarmMemberView; blockedByChanges?: boolean; worktreeStatus?: SwarmMemberWorktreeStatus }> {
     const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
     if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
     const member = getSwarmMemberRow(this.deps.db.db, swarm.id, input.name);
     if (!member) return { ok: false, message: `成员「${input.name}」不存在。` };
     if (member.state === 'killed') {
       return { ok: true, message: `成员「${member.name}」此前已被终止。`, member };
+    }
+
+    const wtClean = await guardAndRemoveMemberWorktree({ deps: this.deps, swarm, member, force: input.force });
+    if (!wtClean.ok) {
+      return { ok: false, message: wtClean.message, member, blockedByChanges: wtClean.blockedByChanges, worktreeStatus: wtClean.worktreeStatus };
     }
 
     const at = this.now();
@@ -579,12 +591,12 @@ export class SwarmService {
       author: 'system',
       kind: 'system',
       mentions: [],
-      body: `成员 ${member.name} 已被终止${input.reason ? `（原因：${input.reason}）` : ''}。`,
+      body: `成员 ${member.name} 已被终止${input.reason ? `（原因：${input.reason}）` : ''}${wtClean.note ? `（${wtClean.note}）` : ''}。`,
       now: at,
     });
     this.router.publishEvent(swarm.id, 'message', { message });
     await this.router.onWakeSettled(swarm.id, member.name);
-    return { ok: true, message: `已终止成员「${member.name}」。`, member: updated };
+    return { ok: true, message: `已终止成员「${member.name}」${wtClean.note ? `（${wtClean.note}）` : ''}。`, member: updated };
   }
 
   async pauseSwarm(swarmId: string, reason = 'user_paused'): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
@@ -594,6 +606,7 @@ export class SwarmService {
       return { ok: false, message: 'Swarm已结束，无法暂停。' };
     }
     const at = this.now();
+    this.monitor.clearSwarm(swarmId);
     updateSwarmStatusRow(this.deps.db.db, swarmId, { status: 'paused', pauseReason: reason, now: at });
     cancelQueuedSwarmWakesForSwarm(this.deps.db.db, swarmId, at);
     for (const member of listSwarmMemberRows(this.deps.db.db, swarmId)) {
@@ -645,6 +658,7 @@ export class SwarmService {
     } else if (swarm.deadlineAt !== undefined && at >= swarm.deadlineAt) {
       extendSwarmDeadline(this.deps.db.db, swarmId, at + DEFAULT_DEADLINE_MS, at);
     }
+    this.monitor.clearSwarm(swarmId);
     updateSwarmStatusRow(this.deps.db.db, swarmId, { status: 'active', pauseReason: '', now: at });
     const { message } = appendSwarmMessageTx(this.deps.db.db, {
       swarmId,
@@ -693,6 +707,7 @@ export class SwarmService {
       }
     }
 
+    this.monitor.clearSwarm(swarm.id);
     updateSwarmStatusRow(this.deps.db.db, swarm.id, {
       status: outcome,
       pauseReason: '',

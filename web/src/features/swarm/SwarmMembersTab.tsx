@@ -26,6 +26,7 @@ export const SwarmMembersTab: React.FC<{
   const { t } = useI18n();
   const [busyMember, setBusyMember] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [forceKillMember, setForceKillMember] = useState<string | null>(null);
   const [viewingMember, setViewingMember] = useState<SwarmMemberView | null>(null);
   const [transcript, setTranscript] = useState<ThreadEntry[]>([]);
   const [loadingTranscript, setLoadingTranscript] = useState(false);
@@ -43,13 +44,16 @@ export const SwarmMembersTab: React.FC<{
     }
   };
 
-  const handleKill = async (member: SwarmMemberView) => {
+  const handleKill = async (member: SwarmMemberView, force = false) => {
     setBusyMember(member.name);
     setError('');
     try {
-      await killSwarmMember(swarm.id, member.name);
+      await killSwarmMember(swarm.id, member.name, undefined, force);
+      setForceKillMember(null);
       await fetchSwarmDetail(swarm.id);
     } catch (err) {
+      const body = (err as { body?: { blockedByChanges?: boolean } })?.body;
+      if (body?.blockedByChanges) setForceKillMember(member.name);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyMember(null);
@@ -75,7 +79,24 @@ export const SwarmMembersTab: React.FC<{
 
   return (
     <div className="flex flex-col h-full min-h-0 overflow-y-auto px-4 py-3 space-y-2.5">
-      {error && <p className="text-[11.5px] text-rose-600 dark:text-rose-400">{error}</p>}
+      {error && (
+        <div className="rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[11.5px] text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2 flex-wrap">
+          <span className="break-words">{error}</span>
+          {forceKillMember && (
+            <button
+              type="button"
+              disabled={busyMember === forceKillMember}
+              onClick={() => {
+                const target = swarm.members.find((m) => m.name === forceKillMember);
+                if (target) void handleKill(target, true);
+              }}
+              className="px-2 py-0.5 rounded-[var(--radius-sm)] bg-rose-600 text-white text-[11px] hover:opacity-90 cursor-pointer shrink-0"
+            >
+              {t('swarm.members.forceKill')}
+            </button>
+          )}
+        </div>
+      )}
       {swarm.members.length === 0 ? (
         <p className="text-[12px] text-[var(--text-muted)] text-center py-8">{t('swarm.members.empty')}</p>
       ) : (
@@ -98,6 +119,11 @@ export const SwarmMembersTab: React.FC<{
                   <span className="text-[11px] text-[var(--text-muted)]">{t(`swarm.memberState.${member.state}`)}</span>
                   {member.forkedFrom && (
                     <span className="text-[10.5px] text-[var(--text-muted)]">fork:{member.forkedFrom}</span>
+                  )}
+                  {member.workspaceMode === 'worktree' && member.workspaceBranch && (
+                    <span className="px-1.5 py-0.5 rounded bg-sky-500/12 text-sky-700 dark:text-sky-300 font-mono text-[10px] truncate max-w-[180px]" title={member.workspacePath}>
+                      {member.workspaceBranch}
+                    </span>
                   )}
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">

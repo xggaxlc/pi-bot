@@ -1,6 +1,8 @@
 import type {
   SwarmDetailView,
+  ApprovalRequest,
   SwarmMemberView,
+  SwarmMemberWorktreeStatus,
   SwarmMessageView,
   SwarmView,
 } from '../../types';
@@ -11,6 +13,8 @@ export interface CreateSwarmPayload {
   conversationId: string;
   title?: string;
   goal: string;
+  envId?: string;
+  repoPath?: string;
   maxMembers?: number;
   maxConcurrent?: number;
   maxBoardMessages?: number;
@@ -85,11 +89,21 @@ export function killSwarmMember(
   swarmId: string,
   name: string,
   reason?: string,
+  force?: boolean,
 ): Promise<{ ok: boolean; message: string; member?: SwarmMemberView }> {
   return api(`/api/swarms/${encodeURIComponent(swarmId)}/members/${encodeURIComponent(name)}/kill`, {
     method: 'POST',
-    body: reason ? { reason } : {},
+    body: {
+      ...(reason ? { reason } : {}),
+      ...(force ? { force: true } : {}),
+    },
   });
+}
+
+export function getSwarmChanges(
+  swarmId: string,
+): Promise<{ changes: SwarmMemberWorktreeStatus[]; approvals: ApprovalRequest[] }> {
+  return api(`/api/swarms/${encodeURIComponent(swarmId)}/changes`, { cache: 'no-store' });
 }
 
 export function switchSwarmMemberModel(

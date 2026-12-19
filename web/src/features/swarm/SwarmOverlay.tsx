@@ -1,6 +1,6 @@
-import React from 'react';
-import type { BotConfig, ModelInfo } from '../../types';
-import { useSwarmSelector } from '../../store/swarmStore';
+import React, { useEffect } from 'react';
+import type { ApprovalRequest, BotConfig, ModelInfo } from '../../types';
+import { setSwarmApprovals, useSwarmSelector } from '../../store/swarmStore';
 import { SwarmKickoffModal } from './SwarmKickoffModal';
 import { SwarmDrawer } from './SwarmDrawer';
 
@@ -8,13 +8,19 @@ export const SwarmOverlay: React.FC<{
   activeBot: BotConfig | null;
   conversationId: string | null;
   availableModels: ModelInfo[];
-}> = ({ activeBot, conversationId, availableModels }) => {
+  approvals: ApprovalRequest[];
+  onDecideApproval?: (id: string, decision: 'allow' | 'deny' | 'always') => Promise<void>;
+}> = ({ activeBot, conversationId, availableModels, approvals, onDecideApproval }) => {
   const kickoffOpen = useSwarmSelector((s) => s.kickoffOpen);
+
+  useEffect(() => {
+    setSwarmApprovals(approvals);
+  }, [approvals]);
 
   return (
     <>
       <SwarmKickoffModal open={kickoffOpen} activeBot={activeBot} conversationId={conversationId} />
-      <SwarmDrawer availableModels={availableModels} />
+      <SwarmDrawer availableModels={availableModels} approvals={approvals} onDecideApproval={onDecideApproval} />
     </>
   );
 };

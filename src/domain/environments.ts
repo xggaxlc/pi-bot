@@ -98,6 +98,23 @@ export function validateEnvironmentConfig(config: unknown): asserts config is Re
   if (c.enabled !== undefined && c.enabled !== null && typeof c.enabled !== 'boolean') {
     throw new Error('机器启用状态 (enabled) 必须是布尔值');
   }
+
+  // readOnly
+  if (c.readOnly !== undefined && c.readOnly !== null && typeof c.readOnly !== 'boolean') {
+    throw new Error('只读标记 (readOnly) 必须是布尔值');
+  }
+
+  // protectedPaths
+  if (c.protectedPaths !== undefined && c.protectedPaths !== null) {
+    if (!Array.isArray(c.protectedPaths)) {
+      throw new Error('受保护路径 (protectedPaths) 必须是字符串数组');
+    }
+    for (const p of c.protectedPaths) {
+      if (typeof p !== 'string' || !p.trim() || (!path.posix.isAbsolute(p.trim()) && !path.win32.isAbsolute(p.trim()))) {
+        throw new Error(`受保护路径必须是绝对路径: ${String(p)}`);
+      }
+    }
+  }
 }
 
 /**
@@ -241,9 +258,16 @@ export function loadEnvironments(): Record<string, RemoteEnvironmentConfig> {
   return result;
 }
 
+function normalizeProtectedPaths(raw: readonly string[] | undefined): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned = [...new Set(raw.map((p) => p.trim()).filter(Boolean))];
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 function normalizeEnvironment(item: unknown): RemoteEnvironmentConfig {
   validateEnvironmentConfig(item);
   const hostKey = normalizeHostKey(item.hostKey);
+  const protectedPaths = normalizeProtectedPaths(item.protectedPaths);
   return {
     id: item.id,
     name: item.name.trim(),
@@ -254,6 +278,8 @@ function normalizeEnvironment(item: unknown): RemoteEnvironmentConfig {
     cwd: item.cwd,
     identityFile: item.identityFile ? String(item.identityFile) : undefined,
     enabled: item.enabled !== false,
+    ...(item.readOnly === true ? { readOnly: true } : {}),
+    ...(protectedPaths ? { protectedPaths } : {}),
     ...(hostKey ? { hostKey } : {}),
   };
 }
@@ -299,6 +325,8 @@ export function upsertEnvironment(config: RemoteEnvironmentConfig): RemoteEnviro
     cwd: config.cwd,
     identityFile: config.identityFile ? String(config.identityFile) : undefined,
     enabled: config.enabled !== false,
+    ...(config.readOnly === true ? { readOnly: true } : {}),
+    ...(normalizeProtectedPaths(config.protectedPaths) ? { protectedPaths: normalizeProtectedPaths(config.protectedPaths) } : {}),
     // 指纹记录只由 `recordEnvironmentHostKey` 写：保存机器配置（PUT）不能把别人的核对结果改成“已核对”。
     ...(all[config.id]?.hostKey ? { hostKey: all[config.id].hostKey } : {}),
   };
