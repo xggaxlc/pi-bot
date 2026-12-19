@@ -37,7 +37,8 @@ interface MemberStateMeta {
 const STATE_ORDER: readonly SwarmMemberView['state'][] = ['working', 'stopped', 'waiting', 'killed'];
 
 // Align semantic status hues with web/src/ui/StatusBadge.tsx & DESIGN.md (working=sky, waiting=neutral, stopped=amber, killed=rose).
-// Use standard Tailwind v3 opacity stops (/10, /15, /20, /25, /30, /35, /40, /50) so every utility compiles.
+// Border/text/dot use standard Tailwind v3 opacity stops (/10, /15, /20, /25, /30, /35, /40, /50); the subtle card
+// tints additionally use arbitrary alpha values (bg-*/[0.03]…/[0.08]) which Tailwind v3 JIT compiles as-is.
 const MEMBER_STATE_META: Record<SwarmMemberView['state'], MemberStateMeta> = {
   working: {
     pill: 'bg-sky-500/15 text-sky-800 border-sky-500/35 dark:bg-sky-500/20 dark:text-sky-200 dark:border-sky-400/40',
@@ -72,6 +73,11 @@ const MEMBER_STATE_META: Record<SwarmMemberView['state'], MemberStateMeta> = {
     iconClass: 'text-rose-600 dark:text-rose-300',
   },
 };
+
+/** 已知 state 判定（自有键，不查原型链）。 */
+function isKnownMemberState(state: string): boolean {
+  return Object.prototype.hasOwnProperty.call(MEMBER_STATE_META, state);
+}
 
 /**
  * 成员卡读取的身份字段。`acpAgentId` 空串/缺省 = 原生模型成员；非空 = 外部 ACP 智能体成员。
@@ -128,7 +134,7 @@ export const SwarmMembersTab: React.FC<{
   swarm: SwarmDetailView;
   availableModels: ModelInfo[];
 }> = ({ swarm, availableModels }) => {
-  const { t } = useI18n();
+  const { t, tDynamic } = useI18n();
   const acpAgents = useSlice((state) => state.session.acpAgents);
   const [busyMember, setBusyMember] = useState<string | null>(null);
   const [error, setError] = useState('');
@@ -171,7 +177,10 @@ export const SwarmMembersTab: React.FC<{
     stopped: 0,
     killed: 0,
   };
-  for (const member of swarm.members) stateCounts[member.state] += 1;
+  for (const member of swarm.members) {
+    // 只统计已知状态：后端将来新增 / 字段错位时不把 `stateCounts[unknown]` 加出 NaN。
+    if (isKnownMemberState(member.state)) stateCounts[member.state] += 1;
+  }
 
   return (
     <div className="flex flex-col h-full min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-4 pt-2 sm:pt-2.5 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3 space-y-2">
@@ -219,9 +228,15 @@ export const SwarmMembersTab: React.FC<{
 
           <ul className="grid grid-cols-1 md:grid-cols-2 gap-1.5 sm:gap-2">
             {swarm.members.map((member) => {
-              const stateMeta = MEMBER_STATE_META[member.state];
+              // 未知 state（后端将来新增 / 字段错位）退回 `waiting` 的图标与外观，不因取 meta 为 undefined 整块崩。
+              const stateKnown = isKnownMemberState(member.state);
+              const stateMeta = stateKnown
+                ? MEMBER_STATE_META[member.state]
+                : MEMBER_STATE_META.waiting;
               const StateIcon = stateMeta.Icon;
-              const stateLabel = t(`swarm.memberState.${member.state}`);
+              const stateLabel = stateKnown
+                ? t(`swarm.memberState.${member.state}`)
+                : tDynamic(`swarm.memberState.${member.state}`, String(member.state));
               const acpDisplay = resolveMemberAcpDisplay(member, acpAgents);
               // ACP 成员的身份由外部智能体决定：不展示原生模型与思考档位徽标，只展示 ACP 徽标。
               const modelDisplay = acpDisplay ? null : resolveMemberModelDisplay(member, availableModels);
