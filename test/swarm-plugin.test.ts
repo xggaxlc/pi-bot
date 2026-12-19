@@ -237,14 +237,14 @@ test('create 在只读远程环境时拒绝', async () => {
   assert.equal(platform.swarms.getActiveSwarm(dm), undefined, '只读环境拒绝后不应留下 active Swarm');
 });
 
-test('create 在 ACP Bot、未知环境和空 goal 时全部拒绝', async () => {
+test('create 在 ACP Bot 成功，在未知环境和空 goal 时拒绝', async () => {
   const { dm } = await createBotDm('SwarmToolReject');
 
   const acpBot = platform.store.createBot({ name: 'SwarmToolAcp', model, acpAgentId: 'fake-acp' });
   const acpDm = String((await platform.ensureDmThread(acpBot.id)).id);
-  const acp = await callSwarm(acpDm, { action: 'create', goal: 'acp should fail' });
-  assert.equal(acp.isError, true);
-  assert.match(textOf(acp), /ACP/);
+  const acp = await callSwarm(acpDm, { action: 'create', goal: 'acp coordinator creates swarm' });
+  assert.equal(Boolean(acp.isError), false, textOf(acp));
+  assert.ok(platform.swarms.getActiveSwarm(acpDm), 'ACP Bot 主对话应能创建 Swarm');
 
   const badEnv = await callSwarm(dm, { action: 'create', goal: 'bad env', envId: 'no-such-env' });
   assert.equal(badEnv.isError, true);

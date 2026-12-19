@@ -42,8 +42,9 @@ const log = createLogger('db');
  * - 15: add \`background_jobs.pid_identity\` so boot cleanup can refuse signals to a reused PID.
  * - 16: add \`background_jobs.kind\` / \`acp_agent\` / \`acp_session_id\` for delegated ACP agent jobs.
  * - 17: add \`swarms\`, \`swarm_members\`, \`swarm_messages\`, and \`swarm_wakes\` tables for bounded native Swarm rooms.
+ * - 18: add \`swarm_members.acp_agent_id\` for external ACP agent members (empty = native model member).
  */
-export const BOT_DB_SCHEMA_VERSION = 17;
+export const BOT_DB_SCHEMA_VERSION = 18;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
@@ -107,6 +108,18 @@ function migrateBackgroundJobs(db: DatabaseSync): void {
   if (!cols.has('acp_session_id')) {
     db.exec("ALTER TABLE background_jobs ADD COLUMN acp_session_id TEXT NOT NULL DEFAULT ''");
     log.info('added background_jobs.acp_session_id');
+  }
+}
+
+function migrateSwarmMembers(db: DatabaseSync): void {
+  const cols = new Set(
+    (db.prepare('PRAGMA table_info(swarm_members)').all() as { name: string }[]).map((column) => column.name),
+  );
+  // v18：外部 ACP 智能体成员。旧行都是原生模型成员，所以默认空串就是它们的真实语义（不回填）；
+  // 回滚口径：revert 代码，**列留着不 DROP**（旧代码不读它，留着零影响）。
+  if (!cols.has('acp_agent_id')) {
+    db.exec("ALTER TABLE swarm_members ADD COLUMN acp_agent_id TEXT NOT NULL DEFAULT ''");
+    log.info('added swarm_members.acp_agent_id');
   }
 }
 
@@ -379,6 +392,7 @@ export function migrateBotDb(db: DatabaseSync): void {
   createUsageSchema(db);
   createReceiptOutboxSchema(db);
   createSwarmsSchema(db);
+  migrateSwarmMembers(db);
   // Stamped after every step above has run, so `/health` can tell an old file from an up-to-date one.
   db.exec(`PRAGMA user_version = ${BOT_DB_SCHEMA_VERSION}`);
 }
