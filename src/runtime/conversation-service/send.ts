@@ -259,7 +259,9 @@ export async function prepareUserInput(
   }
   // 当前时间放在**这条 user 消息的开头**，不进 system 前缀：写进历史后这一段就不再变，缓存只多一条消息；
   // 放进 system 则每分钟都换一次前缀，整段缓存全部失效。
-  const modelText = `${reply ? replyContext(reply) : ''}${buildUserModelText(expandedText)}`;
+  const modelText = `${reply ? replyContext(reply) : ''}${buildUserModelText(expandedText, undefined, {
+    preserveSkillTags: slashCommand?.kind === 'skill',
+  })}`;
   const built = modelContent(modelText, saved);
   const attachments: ThreadAttachment[] = saved.map((file) => ({
     name: file.name,

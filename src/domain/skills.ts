@@ -4,6 +4,7 @@ import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { botSkillsDir, PATHS } from '../config.js';
 import type { UserSlashCommand } from '../contracts/thread.js';
+import { neutralizeSkillTags } from '../security/external-content.js';
 import { isPathInside, realpathOf } from './path-normalize.js';
 
 /**
@@ -418,10 +419,6 @@ function escapeXmlAttr(value: string): string {
   return value.replace(/["'<>\r\n\t]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function neutralizeSkillTag(text: string): string {
-  return text.replace(/<(\/?)\s*skill\b/gi, (_match, slash: string) => `< ${slash}skill`);
-}
-
 /**
  * Expand `/skill:<name> [args]` to the skill's full content (and helper file listing) for model consumption,
  * returning both the expanded prompt text and structured command metadata when a valid skill matched.
@@ -443,7 +440,7 @@ export function expandSkillCommandWithMeta(
   const result = readSkill(skills, name);
   if (result.ok === false) return { expanded: text };
 
-  const body = neutralizeSkillTag(stripFrontmatter(result.text).trim());
+  const body = neutralizeSkillTags(stripFrontmatter(result.text).trim());
   const listing = skillFileListing(result.skill);
   const helperLines =
     listing.total > 0
@@ -466,7 +463,7 @@ export function expandSkillCommandWithMeta(
     '</skill>',
   ].join('\n');
   // `args` 是用户手打的内容，直接拼在块外会让 `<skill ...>` 在块外再开一个；与正文一样中和。
-  const expanded = args ? `${block}\n\n${neutralizeSkillTag(args)}` : block;
+  const expanded = args ? `${block}\n\n${neutralizeSkillTags(args)}` : block;
   return {
     expanded,
     slashCommand: {

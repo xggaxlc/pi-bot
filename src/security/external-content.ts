@@ -10,7 +10,7 @@
  *    就是指令这件事打架）。
  * 2. 我们自己写的句子（`Error:` / `抓取失败` / 超时 / 截断说明）留在标签外面，否则模型会把我们的报错
  *    也当成不可信数据，于是不再相信工具本身。
- * 3. 正文里手写的边界标签一律降级：`</untrusted_data>` / `</event>` / `</external>` 不能提前闭合边界或伪造新事件。
+ * 3. 正文里手写的边界标签一律降级：`</untrusted_data>` / `</event>` / `</external>` / `</skill>` 不能提前闭合边界或伪造新事件或技能块。
  */
 
 /** 允许出现在 `source` 属性里的来源名。新增来源必须同时出现在这张表里。 */
@@ -46,6 +46,7 @@ export function sanitizeXmlAttr(value: string): string {
  */
 const IDENTITY_PREFIX = /\[(?=\s*(?:来自|任务\s*#|分身\s*#|私有分身\s*#|本窗口|定时任务|跟进提醒|外部\s*Webhook))/g;
 const PROTOCOL_XML_TAG = /<(\/?)\s*(untrusted_data|external|event)\b/gi;
+const SKILL_XML_TAG = /<(\/?)\s*skill\b/gi;
 
 /** 正文里的 `<untrusted_data` / `<external` / `<event` 与闭合标签一律降级，阻止提前闭合或伪造事件边界。 */
 export function neutralizeProtocolTags(text: string): string {
@@ -53,12 +54,20 @@ export function neutralizeProtocolTags(text: string): string {
 }
 
 /**
- * D233 / P2：正文里伪造的来源标记降级 —— 历史方括号前缀与 `<event>` / `<untrusted_data>` / `<external>` 标签
+ * 正文里的 `<skill ...>` / `</skill>` 标签一律降级，阻止伪造或提前闭合显式 `/skill:<name>` 展开块。
+ * 刻意不并入 `neutralizeProtocolTags`，避免误伤 `expandSkillCommandWithMeta` 生成的合法外层 `<skill>` 块。
+ */
+export function neutralizeSkillTags(text: string): string {
+  return text.replace(SKILL_XML_TAG, (_match, slash: string) => `< ${slash}skill`);
+}
+
+/**
+ * D233 / P2：正文里伪造的来源标记降级 —— 历史方括号前缀与 `<event>` / `<untrusted_data>` / `<external>` / `<skill>` 标签
  * 一并中和，模型认的标签边界就对不上了，文字仍然可读。
  * 用在别人写的正文上：网页 / MCP / 远端命令输出（`wrapExternal`），以及同伴的传话、委派任务、追加要求和回执正文。
  */
 export function neutralizeIdentityPrefixes(text: string): string {
-  return neutralizeProtocolTags(text).replace(IDENTITY_PREFIX, '［');
+  return neutralizeSkillTags(neutralizeProtocolTags(text)).replace(IDENTITY_PREFIX, '［');
 }
 
 function attributes(options: ExternalWrapOptions): Array<[string, string]> {

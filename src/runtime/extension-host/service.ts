@@ -21,7 +21,7 @@ import {
 import { listBotSecrets, setBotSecretWithUndo } from '../../domain/secrets.js';
 import type { SecretMeta } from '../../contracts/secrets.js';
 import type { EventBus } from '../events.js';
-import { neutralizeProtocolTags } from '../../security/external-content.js';
+import { neutralizeProtocolTags, neutralizeSkillTags } from '../../security/external-content.js';
 import {
   DEFAULT_CALL_TIMEOUT_MS,
   DEFAULT_DAEMON_BACKOFF_MS,
@@ -325,8 +325,8 @@ export class ExtensionHostService {
       const reg = this.db.getRegistry(record.id);
       if (!reg || !isExtensionEnabledForBot(reg.enabled, reg.scope, botId)) continue;
       if (record.manifest.tools.some((t) => t.deferred !== false)) hasDeferred = true;
-      const safeName = neutralizeProtocolTags(record.manifest.name);
-      const safeDesc = neutralizeProtocolTags(record.manifest.description);
+      const safeName = neutralizeSkillTags(neutralizeProtocolTags(record.manifest.name));
+      const safeDesc = neutralizeSkillTags(neutralizeProtocolTags(record.manifest.description));
       summaries.push(`${safeName}（${record.manifest.id}：${safeDesc}）`);
     }
     if (summaries.length === 0) return '';
