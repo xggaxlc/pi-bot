@@ -30,6 +30,7 @@ import {
   updateSwarmStatusRow,
 } from '../../db/swarms.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
+import { resolveSettings } from '../../domain/settings.js';
 import type { WorkDecisionAnswer } from '../../domain/types.js';
 import { createLogger } from '../../log.js';
 import { renderPrompt } from '../../prompts/render.js';
@@ -42,6 +43,7 @@ import {
 import { SwarmRouter } from './router.js';
 import { createSwarmTurnTask, type SwarmTurnTask } from './turn-task.js';
 import {
+  DEFAULT_DEADLINE_MIN,
   DEFAULT_DEADLINE_MS,
   DEFAULT_MAX_AUTO_WAKES,
   DEFAULT_MAX_BOARD_MESSAGES,
@@ -49,6 +51,11 @@ import {
   DEFAULT_MAX_MEMBERS,
   MEMBER_NAME_RE,
   RESERVED_MEMBER_NAMES,
+  SWARM_MAX_AUTO_WAKES_CAP,
+  SWARM_MAX_BOARD_MESSAGES_CAP,
+  SWARM_MAX_CONCURRENT_CAP,
+  SWARM_MAX_DEADLINE_MIN,
+  SWARM_MAX_MEMBERS_CAP,
   type AddSwarmMembersInput,
   type CreateSwarmInput,
   type SwarmOverviewInput,
@@ -185,14 +192,53 @@ export class SwarmService {
     const at = this.now();
     const id = newSwarmId();
     const title = (input.title ?? '').trim().slice(0, 60) || goal.split('\n')[0]!.trim().slice(0, 40) || '协作房间';
-    const maxMembers = clampPositiveInt(input.maxMembers, DEFAULT_MAX_MEMBERS, 1, 16);
-    const maxConcurrent = clampPositiveInt(input.maxConcurrent, DEFAULT_MAX_CONCURRENT, 1, Math.min(8, maxMembers));
-    const maxBoardMessages = clampPositiveInt(input.maxBoardMessages, DEFAULT_MAX_BOARD_MESSAGES, 10, 500);
-    const maxAutoWakes = clampPositiveInt(input.maxAutoWakes, DEFAULT_MAX_AUTO_WAKES, 4, 200);
-    const deadlineMs =
-      input.deadlineMin !== undefined && Number.isFinite(input.deadlineMin) && input.deadlineMin > 0
-        ? Math.floor(input.deadlineMin) * 60_000
-        : DEFAULT_DEADLINE_MS;
+    const settings = resolveSettings(bot.id).values;
+    const settingMaxMembers = clampPositiveInt(
+      settings['swarm.maxMembers'],
+      DEFAULT_MAX_MEMBERS,
+      1,
+      SWARM_MAX_MEMBERS_CAP,
+    );
+    const settingMaxConcurrent = clampPositiveInt(
+      settings['swarm.maxConcurrent'],
+      DEFAULT_MAX_CONCURRENT,
+      1,
+      SWARM_MAX_CONCURRENT_CAP,
+    );
+    const settingMaxBoardMessages = clampPositiveInt(
+      settings['swarm.maxBoardMessages'],
+      DEFAULT_MAX_BOARD_MESSAGES,
+      10,
+      SWARM_MAX_BOARD_MESSAGES_CAP,
+    );
+    const settingMaxAutoWakes = clampPositiveInt(
+      settings['swarm.maxAutoWakes'],
+      DEFAULT_MAX_AUTO_WAKES,
+      4,
+      SWARM_MAX_AUTO_WAKES_CAP,
+    );
+    const settingDeadlineMin = clampPositiveInt(
+      settings['swarm.deadlineMin'],
+      DEFAULT_DEADLINE_MIN,
+      5,
+      SWARM_MAX_DEADLINE_MIN,
+    );
+    const maxMembers = clampPositiveInt(input.maxMembers, settingMaxMembers, 1, SWARM_MAX_MEMBERS_CAP);
+    const maxConcurrent = clampPositiveInt(
+      input.maxConcurrent,
+      settingMaxConcurrent,
+      1,
+      Math.min(SWARM_MAX_CONCURRENT_CAP, maxMembers),
+    );
+    const maxBoardMessages = clampPositiveInt(
+      input.maxBoardMessages,
+      settingMaxBoardMessages,
+      10,
+      SWARM_MAX_BOARD_MESSAGES_CAP,
+    );
+    const maxAutoWakes = clampPositiveInt(input.maxAutoWakes, settingMaxAutoWakes, 4, SWARM_MAX_AUTO_WAKES_CAP);
+    const deadlineMin = clampPositiveInt(input.deadlineMin, settingDeadlineMin, 5, SWARM_MAX_DEADLINE_MIN);
+    const deadlineMs = deadlineMin * 60_000;
 
     insertSwarm(this.deps.db.db, {
       id,
@@ -289,7 +335,7 @@ export class SwarmService {
     const tasks = Array.isArray(input.tasks)
       ? input.tasks.map((t) => String(t ?? '').trim()).filter(Boolean)
       : undefined;
-    const count = tasks && tasks.length > 0 ? tasks.length : clampPositiveInt(input.n, 1, 1, 16);
+    const count = tasks && tasks.length > 0 ? tasks.length : clampPositiveInt(input.n, 1, 1, swarm.maxMembers);
     const names: string[] =
       tasks && tasks.length > 0
         ? tasks.map((_, idx) => `${baseName}-${idx + 1}`)

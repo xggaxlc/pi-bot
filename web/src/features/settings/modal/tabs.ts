@@ -11,6 +11,7 @@ import {
   Globe,
   Info,
   LayoutTemplate,
+  Network,
   Puzzle,
   Server,
   ShieldAlert,
@@ -38,6 +39,7 @@ export const TABS: Array<{
   { id: 'browser', label: '浏览器', labelKey: 'settings.tab.browser', icon: Globe },
   { id: 'context', label: '上下文', labelKey: 'settings.tab.context', icon: Gauge },
   { id: 'limits', label: '运行限制', labelKey: 'settings.tab.limits', icon: Timer },
+  { id: 'swarm', label: '协作房间', labelKey: 'settings.tab.swarm', icon: Network },
   { id: 'schedule', label: '定时任务', labelKey: 'settings.tab.schedule', icon: CalendarClock },
   { id: 'security', label: '安全', labelKey: 'settings.tab.security', icon: ShieldAlert },
   { id: 'skills', label: '技能', labelKey: 'settings.tab.skills', icon: Sparkles },
@@ -51,7 +53,7 @@ export const TABS: Array<{
 export const TAB_GROUPS: Array<{ title: string; titleKey: MessageKey; tabIds: TabId[] }> = [
   { title: '外观与通用', titleKey: 'settings.group.appearance', tabIds: ['general', 'about'] },
   { title: '模型与算力', titleKey: 'settings.group.models', tabIds: ['providers', 'context', 'limits'] },
-  { title: '自动化与能力', titleKey: 'settings.group.automation', tabIds: ['schedule', 'skills', 'templates', 'mcp', 'acp', 'extensions', 'browser'] },
+  { title: '自动化与能力', titleKey: 'settings.group.automation', tabIds: ['schedule', 'swarm', 'skills', 'templates', 'mcp', 'acp', 'extensions', 'browser'] },
   { title: '环境与安全', titleKey: 'settings.group.env', tabIds: ['environments', 'security'] },
   { title: '数据管理', titleKey: 'settings.group.data', tabIds: ['data', 'usage', 'transfer'] },
 ];

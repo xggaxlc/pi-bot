@@ -25,6 +25,7 @@ const GROUP_TO_TAB: Record<string, TabId> = {
   providers: 'providers',
   context: 'context',
   limits: 'limits',
+  swarm: 'swarm',
   data: 'data',
   security: 'security',
   browser: 'browser',

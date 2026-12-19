@@ -16,6 +16,7 @@ const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { isSwarmMemberSession, isAssignmentSession, parseSwarmTaskId } = await import('../src/runtime/session-kind.js');
 const { AppThread } = await import('../src/domain/docs.js');
 const { neutralizeIdentityPrefixes } = await import('../src/security/external-content.js');
+const { writeBotOverrides, writeGlobalSettings } = await import('../src/domain/settings.js');
 
 const ctx = BACKGROUND_CONTEXT;
 
@@ -213,4 +214,72 @@ test('swarm lifecycle: create, conflict, add (n / tasks / model / fork), model s
   // Close via decision answer 'close_swarm'.
   await platform.swarms.handleDecisionAnswer(swarmId, { optionId: 'close_swarm', at: Date.now() });
   assert.equal(platform.swarms.getSwarm(swarmId)?.status, 'completed');
+});
+
+test('swarm defaults follow global/bot settings and support large n > 16 batches', async () => {
+  const bot2 = platform.store.createBot({ name: 'SwarmSettingsBot', model: primaryModel });
+  const dm2 = String((await platform.ensureDmThread(bot2.id)).id);
+
+  // Built-in defaults: 32 / 6 / 240 / 80.
+  const defRes = await platform.swarms.createSwarm({
+    botId: bot2.id,
+    conversationId: dm2,
+    goal: 'verify default settings and large batch',
+  });
+  assert.equal(defRes.ok, true);
+  if (!defRes.ok) return;
+  assert.equal(defRes.swarm.maxMembers, 32);
+  assert.equal(defRes.swarm.maxConcurrent, 6);
+  assert.equal(defRes.swarm.maxBoardMessages, 240);
+  assert.equal(defRes.swarm.maxAutoWakes, 80);
+
+  // Large batch n: 18 works (no longer capped at 16).
+  const batchRes = await platform.swarms.addMembers({
+    swarmId: defRes.swarm.id,
+    name: 'shard',
+    brief: 'Parallel shard',
+    n: 18,
+  });
+  assert.equal(batchRes.ok, true, batchRes.message);
+  assert.equal(platform.swarms.getSwarm(defRes.swarm.id)?.members.length, 18);
+  await platform.swarms.closeSwarm({ swarmId: defRes.swarm.id, outcome: 'completed' });
+
+  // Global settings override built-in defaults.
+  writeGlobalSettings({
+    'swarm.maxMembers': 48,
+    'swarm.maxConcurrent': 10,
+    'swarm.maxBoardMessages': 300,
+    'swarm.maxAutoWakes': 120,
+    'swarm.deadlineMin': 240,
+  });
+  const globalRes = await platform.swarms.createSwarm({
+    botId: bot2.id,
+    conversationId: dm2,
+    goal: 'verify global settings override',
+  });
+  assert.equal(globalRes.ok, true);
+  if (!globalRes.ok) return;
+  assert.equal(globalRes.swarm.maxMembers, 48);
+  assert.equal(globalRes.swarm.maxConcurrent, 10);
+  assert.equal(globalRes.swarm.maxBoardMessages, 300);
+  assert.equal(globalRes.swarm.maxAutoWakes, 120);
+  await platform.swarms.closeSwarm({ swarmId: globalRes.swarm.id, outcome: 'completed' });
+
+  // Per-bot overrides win over global settings.
+  writeBotOverrides(bot2.id, {
+    'swarm.maxMembers': 64,
+    'swarm.maxConcurrent': 12,
+  });
+  const botRes = await platform.swarms.createSwarm({
+    botId: bot2.id,
+    conversationId: dm2,
+    goal: 'verify bot override',
+  });
+  assert.equal(botRes.ok, true);
+  if (!botRes.ok) return;
+  assert.equal(botRes.swarm.maxMembers, 64);
+  assert.equal(botRes.swarm.maxConcurrent, 12);
+  assert.equal(botRes.swarm.maxBoardMessages, 300);
+  assert.equal(botRes.swarm.maxAutoWakes, 120);
+  await platform.swarms.closeSwarm({ swarmId: botRes.swarm.id, outcome: 'completed' });
 });

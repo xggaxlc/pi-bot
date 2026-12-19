@@ -58,7 +58,7 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
   const goal = live?.goal || anchor.goal;
   const counts = live?.memberCounts;
   const wakeUsed = live?.autoWakeCount ?? 0;
-  const wakeCap = live?.maxAutoWakes ?? 24;
+  const wakeCap = live?.maxAutoWakes ?? 80;
   const wakePct = wakeCap > 0 ? Math.min(100, Math.round((wakeUsed / wakeCap) * 100)) : 0;
 
   const togglePause = async () => {

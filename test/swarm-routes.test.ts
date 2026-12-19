@@ -128,3 +128,25 @@ test('EventBus emits swarm events matching botId filter', async () => {
     off();
   }
 });
+
+test('GET /api/settings exposes all 5 swarm.* specs under group swarm', async () => {
+  const res = await app.request('/api/settings');
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as {
+    schema: Array<{ key: string; group: string; default: number; overridable: boolean }>;
+    values: Record<string, number>;
+  };
+  const swarmSpecs = body.schema.filter((spec) => spec.group === 'swarm');
+  assert.deepEqual(
+    swarmSpecs.map((spec) => ({ key: spec.key, default: spec.default, overridable: spec.overridable })),
+    [
+      { key: 'swarm.maxMembers', default: 32, overridable: true },
+      { key: 'swarm.maxConcurrent', default: 6, overridable: true },
+      { key: 'swarm.maxAutoWakes', default: 80, overridable: true },
+      { key: 'swarm.maxBoardMessages', default: 240, overridable: true },
+      { key: 'swarm.deadlineMin', default: 180, overridable: true },
+    ],
+  );
+  assert.equal(body.values['swarm.maxMembers'], 32);
+  assert.equal(body.values['swarm.maxConcurrent'], 6);
+});

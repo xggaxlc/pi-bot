@@ -1,10 +1,17 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronDown, ChevronRight, Network, X } from 'lucide-react';
-import type { BotConfig } from '../../types';
+import type { BotConfig, BotSettingsPayload } from '../../types';
+import { api } from '../../lib/api';
 import { createSwarm } from '../../lib/api/swarms';
 import { closeSwarmKickoff, fetchSwarmDetail, fetchSwarmsForConversation, openSwarmDrawer } from '../../store/swarmStore';
+import { useSlice } from '../../store/useStore';
 import { useI18n } from '../../lib/i18n';
+
+function readPositiveSetting(values: Record<string, unknown>, key: string, fallback: number): number {
+  const num = Number(values[key]);
+  return Number.isFinite(num) && num > 0 ? Math.floor(num) : fallback;
+}
 
 export const SwarmKickoffModal: React.FC<{
   open: boolean;
@@ -12,16 +19,46 @@ export const SwarmKickoffModal: React.FC<{
   conversationId: string | null;
 }> = ({ open, activeBot, conversationId }) => {
   const { t } = useI18n();
+  const globalSettings = useSlice((s) => s.session.globalSettings);
   const [goal, setGoal] = useState('');
   const [title, setTitle] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [maxMembers, setMaxMembers] = useState(6);
-  const [maxConcurrent, setMaxConcurrent] = useState(3);
-  const [maxAutoWakes, setMaxAutoWakes] = useState(24);
+  const [maxMembers, setMaxMembers] = useState(32);
+  const [maxConcurrent, setMaxConcurrent] = useState(6);
+  const [maxAutoWakes, setMaxAutoWakes] = useState(80);
+  const [maxBoardMessages, setMaxBoardMessages] = useState(240);
+  const [deadlineMin, setDeadlineMin] = useState(180);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
   const isAcpBot = Boolean(activeBot?.acpAgentId?.trim());
+
+  useEffect(() => {
+    if (!open) return;
+    setMaxMembers(readPositiveSetting(globalSettings, 'swarm.maxMembers', 32));
+    setMaxConcurrent(readPositiveSetting(globalSettings, 'swarm.maxConcurrent', 6));
+    setMaxAutoWakes(readPositiveSetting(globalSettings, 'swarm.maxAutoWakes', 80));
+    setMaxBoardMessages(readPositiveSetting(globalSettings, 'swarm.maxBoardMessages', 240));
+    setDeadlineMin(readPositiveSetting(globalSettings, 'swarm.deadlineMin', 180));
+
+    if (!activeBot || isAcpBot) return;
+    let cancelled = false;
+    api<BotSettingsPayload>(`/api/bots/${encodeURIComponent(activeBot.id)}/settings`, { cache: 'no-store' })
+      .then((res) => {
+        if (cancelled || !res?.values) return;
+        setMaxMembers(readPositiveSetting(res.values, 'swarm.maxMembers', 32));
+        setMaxConcurrent(readPositiveSetting(res.values, 'swarm.maxConcurrent', 6));
+        setMaxAutoWakes(readPositiveSetting(res.values, 'swarm.maxAutoWakes', 80));
+        setMaxBoardMessages(readPositiveSetting(res.values, 'swarm.maxBoardMessages', 240));
+        setDeadlineMin(readPositiveSetting(res.values, 'swarm.deadlineMin', 180));
+      })
+      .catch(() => {
+        // 读取单 Bot 覆写失败时保持全局默认值
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, activeBot, isAcpBot, globalSettings]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,6 +79,8 @@ export const SwarmKickoffModal: React.FC<{
         maxMembers,
         maxConcurrent,
         maxAutoWakes,
+        maxBoardMessages,
+        deadlineMin,
       });
       await fetchSwarmsForConversation(conversationId);
       await fetchSwarmDetail(created.id);
@@ -126,15 +165,15 @@ export const SwarmKickoffModal: React.FC<{
                   <span>{t('swarm.kickoff.budgetToggle')}</span>
                 </button>
                 {showAdvanced && (
-                  <div className="mt-2 grid grid-cols-3 gap-2.5">
+                  <div className="mt-2 grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                     <label className="text-[11px] text-[var(--text-muted)]">
                       {t('swarm.kickoff.maxMembers')}
                       <input
                         type="number"
                         min={1}
-                        max={16}
+                        max={100}
                         value={maxMembers}
-                        onChange={(e) => setMaxMembers(Number(e.target.value) || 6)}
+                        onChange={(e) => setMaxMembers(Number(e.target.value) || 32)}
                         className="mt-1 w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[12px] text-[var(--text-primary)] tabular-nums"
                       />
                     </label>
@@ -143,9 +182,9 @@ export const SwarmKickoffModal: React.FC<{
                       <input
                         type="number"
                         min={1}
-                        max={8}
+                        max={24}
                         value={maxConcurrent}
-                        onChange={(e) => setMaxConcurrent(Number(e.target.value) || 3)}
+                        onChange={(e) => setMaxConcurrent(Number(e.target.value) || 6)}
                         className="mt-1 w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[12px] text-[var(--text-primary)] tabular-nums"
                       />
                     </label>
@@ -154,9 +193,31 @@ export const SwarmKickoffModal: React.FC<{
                       <input
                         type="number"
                         min={4}
-                        max={200}
+                        max={500}
                         value={maxAutoWakes}
-                        onChange={(e) => setMaxAutoWakes(Number(e.target.value) || 24)}
+                        onChange={(e) => setMaxAutoWakes(Number(e.target.value) || 80)}
+                        className="mt-1 w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[12px] text-[var(--text-primary)] tabular-nums"
+                      />
+                    </label>
+                    <label className="text-[11px] text-[var(--text-muted)]">
+                      {t('swarm.kickoff.maxBoardMessages')}
+                      <input
+                        type="number"
+                        min={10}
+                        max={2000}
+                        value={maxBoardMessages}
+                        onChange={(e) => setMaxBoardMessages(Number(e.target.value) || 240)}
+                        className="mt-1 w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[12px] text-[var(--text-primary)] tabular-nums"
+                      />
+                    </label>
+                    <label className="text-[11px] text-[var(--text-muted)]">
+                      {t('swarm.kickoff.deadlineMin')}
+                      <input
+                        type="number"
+                        min={5}
+                        max={1440}
+                        value={deadlineMin}
+                        onChange={(e) => setDeadlineMin(Number(e.target.value) || 180)}
                         className="mt-1 w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[12px] text-[var(--text-primary)] tabular-nums"
                       />
                     </label>

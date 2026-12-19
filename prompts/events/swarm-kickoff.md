@@ -6,4 +6,5 @@
 1. 拆解任务，用 `swarm({ action: "add", ... })` 添加命名成员分身并给出清晰自包含的 `brief`（可用 `fork: "coordinator"` 继承当前上下文，也可用 `n` 或 `tasks` 批量分片）。
 2. 用 `swarm({ action: "overview", ... })` 更新工作组概览；日常协调通过 `swarm_post` 用 `@成员名` 精确沟通。
 3. 成员跑完会自动汇报或回到待命态；全部验收完成后调用 `swarm({ action: "close", outcome: "completed", summary: "..." })` 收口并向用户总结结论。
+需要协作编排规范时可用 `skill_read("collab-room")` 读取内置技能。
 </event>

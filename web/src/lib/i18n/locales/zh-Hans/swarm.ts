@@ -34,6 +34,8 @@ export const zhHansSwarm = {
   'swarm.kickoff.maxMembers': '成员上限',
   'swarm.kickoff.maxConcurrent': '并发上限',
   'swarm.kickoff.maxAutoWakes': '自动唤醒上限',
+  'swarm.kickoff.maxBoardMessages': '消息板发言上限',
+  'swarm.kickoff.deadlineMin': '截止时长（分钟）',
   'swarm.kickoff.creating': '启动中…',
   'swarm.kickoff.start': '启动房间',
   'swarm.tabs.board': '消息板',

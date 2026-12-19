@@ -34,6 +34,8 @@ export const enSwarm = {
   'swarm.kickoff.maxMembers': 'Max members',
   'swarm.kickoff.maxConcurrent': 'Max concurrent',
   'swarm.kickoff.maxAutoWakes': 'Max auto-wakes',
+  'swarm.kickoff.maxBoardMessages': 'Max board msgs',
+  'swarm.kickoff.deadlineMin': 'Deadline (min)',
   'swarm.kickoff.creating': 'Starting…',
   'swarm.kickoff.start': 'Start room',
   'swarm.tabs.board': 'Board',

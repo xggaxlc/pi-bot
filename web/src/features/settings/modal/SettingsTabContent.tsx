@@ -6,6 +6,7 @@ import { TabSkeleton } from './TabSkeleton';
 import { GeneralTab } from './GeneralTab';
 import { ContextTab } from './ContextTab';
 import { LimitsTab } from './LimitsTab';
+import { SwarmTab } from './SwarmTab';
 import { DataTab } from './DataTab';
 import type { useSettingsForm } from './useSettingsForm';
 
@@ -186,6 +187,17 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
         codemodeScope={form.codemodeScope}
         pluginsDisabled={!form.pluginsLoaded}
         onCodemodeScopeChange={form.setCodemodeScope}
+      />
+    );
+  }
+  if (tab === 'swarm') {
+    return (
+      <SwarmTab
+        specs={form.swarmSpecs}
+        drafts={form.drafts}
+        sources={form.payload?.sources}
+        disabled={form.saving || form.loading}
+        onDraftChange={form.setDraft}
       />
     );
   }

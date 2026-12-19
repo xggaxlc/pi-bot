@@ -34,6 +34,8 @@ export const zhHantSwarm = {
   'swarm.kickoff.maxMembers': '成員上限',
   'swarm.kickoff.maxConcurrent': '並發上限',
   'swarm.kickoff.maxAutoWakes': '自動喚醒上限',
+  'swarm.kickoff.maxBoardMessages': '訊息板發言上限',
+  'swarm.kickoff.deadlineMin': '截止時長（分鐘）',
   'swarm.kickoff.creating': '啟動中…',
   'swarm.kickoff.start': '啟動房間',
   'swarm.tabs.board': '訊息板',

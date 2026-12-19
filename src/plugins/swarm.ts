@@ -254,7 +254,7 @@ export function createSwarmPlugin(services: PluginServices) {
       author: opt(str({ description: '按作者名过滤。' })),
       mentionsMe: opt(bool({ description: 'true 时仅看提及 coordinator 的消息。' })),
     }),
-    execute: async (rawArgs, api, ctx) => {
+    execute: async (rawArgs, api) => {
       const swarms = services.swarms;
       if (!swarms) return { output: [{ type: 'text' as const, text: '协作房间服务未启用。' }], isError: true };
       const conversationId = conversationKey(api.conversationId);

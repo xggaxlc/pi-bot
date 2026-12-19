@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../../lib/api';
 import { t } from '../../../lib/i18n';
-import { setBots as setGlobalBots } from '../../../app/appStore';
+import { setBots as setGlobalBots, setGlobalSettingsValues } from '../../../app/appStore';
 import type {
   BackupStatusPayload,
   BotConfig,
@@ -136,6 +136,7 @@ export function useSettingsForm({
     try {
       const data = await api<SettingsPayload>('/api/settings');
       setPayload(data);
+      setGlobalSettingsValues(data.values);
       // 服务端返回的就是已落盘值：作为即时保存失败回滚的基准；同时也把意向值收回这里，
       // 避免上一次打开残留的意向影响重新加载后的判重。
       savedValuesRef.current = { ...data.values };
@@ -314,6 +315,7 @@ export function useSettingsForm({
     [payload],
   );
   const limitSpecs = useMemo(() => (payload?.schema ?? []).filter((spec) => spec.group === 'limits'), [payload]);
+  const swarmSpecs = useMemo(() => (payload?.schema ?? []).filter((spec) => spec.group === 'swarm'), [payload]);
   const generalSpecs = useMemo(() => (payload?.schema ?? []).filter((spec) => spec.group === 'general'), [payload]);
   const dataSpecs = useMemo(() => (payload?.schema ?? []).filter((spec) => spec.group === 'data'), [payload]);
   const advancedContextSpecs = useMemo(
@@ -599,6 +601,7 @@ export function useSettingsForm({
     retentionConfirm,
     specByKey,
     limitSpecs,
+    swarmSpecs,
     generalSpecs,
     dataSpecs,
     advancedContextSpecs,

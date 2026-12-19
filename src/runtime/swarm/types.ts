@@ -16,11 +16,17 @@ import type { ThreadService } from '../threads.js';
 
 export const SWARM_TURN_TASK_NAME = 'app.swarm_turn';
 
-export const DEFAULT_MAX_MEMBERS = 6;
-export const DEFAULT_MAX_CONCURRENT = 3;
-export const DEFAULT_MAX_BOARD_MESSAGES = 80;
-export const DEFAULT_MAX_AUTO_WAKES = 24;
-export const DEFAULT_DEADLINE_MS = 2 * 60 * 60_000;
+export const DEFAULT_MAX_MEMBERS = 32;
+export const DEFAULT_MAX_CONCURRENT = 6;
+export const DEFAULT_MAX_BOARD_MESSAGES = 240;
+export const DEFAULT_MAX_AUTO_WAKES = 80;
+export const DEFAULT_DEADLINE_MIN = 180;
+export const DEFAULT_DEADLINE_MS = DEFAULT_DEADLINE_MIN * 60_000;
+export const SWARM_MAX_MEMBERS_CAP = 100;
+export const SWARM_MAX_CONCURRENT_CAP = 24;
+export const SWARM_MAX_BOARD_MESSAGES_CAP = 2000;
+export const SWARM_MAX_AUTO_WAKES_CAP = 500;
+export const SWARM_MAX_DEADLINE_MIN = 1440;
 export const PAIR_PING_PONG_LIMIT = 4;
 export const MAX_BOARD_BODY_CHARS = 8192;
 export const MAX_FALLBACK_BODY_CHARS = 2000;
