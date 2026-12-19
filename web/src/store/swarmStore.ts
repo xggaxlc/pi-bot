@@ -1,7 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { getSwarm, listSwarmMessages, listSwarms } from '../lib/api/swarms';
 import type {
-  ApprovalRequest,
   SwarmDetailView,
   SwarmEventPayload,
   SwarmMemberView,
@@ -11,7 +10,7 @@ import type {
 
 const PAGE_LIMIT = 200;
 
-export type SwarmDrawerTab = 'progress' | 'board' | 'members' | 'changes';
+export type SwarmDrawerTab = 'progress' | 'board' | 'members';
 
 export interface SwarmState {
   byConversation: Record<string, SwarmView[]>;
@@ -24,7 +23,6 @@ export interface SwarmState {
   messagesErrors: Record<string, string>;
   activeDrawerSwarmId: string | null;
   activeDrawerTab: SwarmDrawerTab;
-  approvals: ApprovalRequest[];
 }
 
 const initialState: SwarmState = {
@@ -38,7 +36,6 @@ const initialState: SwarmState = {
   messagesErrors: {},
   activeDrawerSwarmId: null,
   activeDrawerTab: 'progress',
-  approvals: [],
 };
 
 let state: SwarmState = initialState;
@@ -155,25 +152,8 @@ export function upsertSwarmMessage(swarmId: string, message: SwarmMessageView): 
   });
 }
 
-export function setSwarmApprovals(approvals: ApprovalRequest[]): void {
-  setState((prev) => (prev.approvals === approvals ? prev : { ...prev, approvals }));
-}
-
 export function setSwarmDrawerTab(tab: SwarmDrawerTab): void {
   setState((prev) => (prev.activeDrawerTab === tab ? prev : { ...prev, activeDrawerTab: tab }));
-}
-
-export function countPendingApprovalsForSwarm(
-  detail: SwarmDetailView | undefined,
-  approvals: readonly ApprovalRequest[],
-): number {
-  if (!detail || approvals.length === 0) return 0;
-  const convIds = new Set(detail.members.map((m) => m.conversationId));
-  let count = 0;
-  for (const req of approvals) {
-    if (req.status === 'pending' && convIds.has(req.conversationId)) count += 1;
-  }
-  return count;
 }
 
 export function openSwarmDrawer(swarmId: string, tab: SwarmDrawerTab = 'progress'): void {
