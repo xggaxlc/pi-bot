@@ -24,6 +24,7 @@ description: Swarm 多成员编排工作流（仅主对话可用，支持 ACP Bo
 - 平台 MCP bridge 对主对话直接提供 `swarm` / `swarm_post` / `swarm_read` / `swarm_status`，**无需 `tool_search`**（原生 Bot 才需要）。
 - 用法与原生协调者一致：`create`、拆活、`add`、`overview`、`swarm_post`、`close` 照常；板面唤醒会作为会话输入送达。
 - `add` 默认产原生模型成员（该 Bot 没设默认模型时用全局默认模型，可用 `model` / `thinkingLevel` 显式指定）。
+- `pause` / `close` / `stop_all` 不会中断正在执行的 ACP 协调者回合（按设计不打断用户主对话）：协调者随后可能仍会输出一次最终回复，此时再调板面或管理工具会收到 Swarm 已暂停 / 已结束的提示。需要彻底停止时用 `kill` / `close` 并等这一回合结束。
 
 **ACP 智能体当成员**：`add` 支持可选参数 `acpAgentId`（外部 ACP 智能体 id，如 `antigravity` / `codex` / `codebuddy`，以平台「设置 → ACP 智能体」里启用的为准；原生协调者可用 `acp_list` 查）。
 
@@ -31,7 +32,7 @@ description: Swarm 多成员编排工作流（仅主对话可用，支持 ACP Bo
 swarm({ action: "add", name: "antigravity-1", acpAgentId: "antigravity", brief: "……", workspace: "worktree" })
 ```
 
-- 限制：`acpAgentId` 与 `model` / `thinkingLevel` 互斥（ACP 成员的模型由外部智能体自己决定）；v1 不支持对 ACP 成员 `fork`；`swarm({ action: "model", ... })` 对 ACP 成员会被拒绝。
+- 限制：**ACP 成员 v1 只支持本机环境（local）的 Swarm**——远程环境（`envId` 非 local）里 `add acpAgentId` 会被拒绝，远程请用原生模型成员（`model`）；`acpAgentId` 与 `model` / `thinkingLevel` 互斥（ACP 成员的模型由外部智能体自己决定）；v1 不支持对 ACP 成员 `fork`；`swarm({ action: "model", ... })` 对 ACP 成员会被拒绝。
 - ACP 成员照常支持 `workspace: "worktree"` 独立 worktree 隔离，通过 `swarm_post` / `swarm_read` / `swarm_status` 在共享消息板协作；没有 `assign_task` / `spawn_subagent` / `send_message` / `message_task` / `report_to_user` 等工具。
 - ACP 成员交卷同样在板面写清 commit hash / 改动 / 测试结论；若它没有发帖，平台会把本轮最终回复摘要代发给 `@coordinator`。
 - 成员卡只读展示 ACP 平台徽标（如 `ACP · agy`）。

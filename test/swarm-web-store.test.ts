@@ -670,3 +670,78 @@ test('SwarmMembersTab renders compact grid with distinct state badges, summary c
     tree.unmount();
   }
 });
+
+test('SwarmMembersTab tolerates unknown member states: fallback card meta, no crash, summary counts only known states', async () => {
+  const { SwarmMembersTab } = await importWeb<{
+    SwarmMembersTab: (props: { swarm: Record<string, unknown>; availableModels: Record<string, unknown>[] }) => unknown;
+  }>('features/swarm/SwarmMembersTab');
+
+  const baseMember = {
+    swarmId: 'sw1',
+    botId: 'b1',
+    conversationId: 'c1',
+    role: 'worker',
+    workspaceMode: 'inherit',
+    workspacePath: '',
+    workspaceBranch: '',
+    baseCommit: '',
+    lastDeliveredSeq: 2,
+    lastReadSeq: 2,
+    wakeCount: 3,
+    error: '',
+    createdAt: 1000,
+    updatedAt: 1000,
+  };
+
+  const tree = renderElement(
+    h(SwarmMembersTab, {
+      swarm: {
+        ...makeSwarm('sw1'),
+        members: [
+          { ...baseMember, name: 'w1', state: 'working', role: 'worker' },
+          // 后端将来新增 / 字段错位的 state：不该让成员列表整块崩，也不该把汇总条加出 NaN。
+          { ...baseMember, name: 'w2', state: 'paused', role: 'worker' },
+          { ...baseMember, name: 'w3', state: 'waiting', role: 'verifier' },
+        ],
+      },
+      availableModels: [],
+    }),
+  );
+
+  try {
+    const cards = tree.root.findAll((node: any) => node.props?.['data-testid'] === 'swarm-member-card');
+    assert.equal(cards.length, 3);
+    assert.deepEqual(
+      cards.map((card: any) => card.props['data-state']),
+      ['working', 'paused', 'waiting'],
+    );
+
+    const unknownBadge = cards[1].findAll(
+      (node: any) => node.props?.['data-testid'] === 'swarm-member-state-badge',
+    )[0];
+    assert.equal(unknownBadge.props['data-state'], 'paused');
+    // 兜底图标仍在（不会因 meta 取空而抛 TypeError）。
+    assert.equal(unknownBadge.findAllByType('svg').length, 1);
+    assert.equal(
+      unknownBadge
+        .findAll((node: any) => typeof node.children?.[0] === 'string')
+        .flatMap((node: any) => node.children.filter((c: unknown) => typeof c === 'string'))
+        .join(''),
+      'paused',
+    );
+
+    const summary = tree.root.find((node: any) => node.props?.['data-testid'] === 'swarm-members-summary');
+    const chips = summary.findAll((node: any) => typeof node.props?.['data-state'] === 'string');
+    assert.deepEqual(
+      chips.map((chip: any) => chip.props['data-state']),
+      ['working', 'waiting'],
+    );
+    const summaryText = summary
+      .findAll((node: any) => typeof node.children?.[0] === 'string')
+      .flatMap((node: any) => node.children.filter((c: unknown) => typeof c === 'string'))
+      .join('');
+    assert.equal(summaryText.includes('NaN'), false, `汇总条出现 NaN：${summaryText}`);
+  } finally {
+    tree.unmount();
+  }
+});
