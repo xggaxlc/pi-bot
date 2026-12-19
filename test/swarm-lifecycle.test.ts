@@ -1010,3 +1010,72 @@ test('closeSwarm re-reads latest overview after awaits so concurrent updates are
     racingService.stop();
   }
 });
+
+test('#930 concurrent closeSwarm calls cannot overwrite each other across cleanup awaits', async () => {
+  const { SwarmService } = await import('../src/runtime/swarm/service.js');
+  const { getSwarmRow } = await import('../src/db/swarms.js');
+  const bot = platform.store.createBot({ name: 'SwarmCloseConcurrentBot', model: primaryModel });
+  const convId = String((await platform.ensureDmThread(bot.id)).id);
+  const created = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'CloseConcurrent',
+    goal: 'Only one close may win across awaits',
+    skipKickoff: true,
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  const added = await platform.swarms.addMembers({ swarmId: created.swarm.id, name: 'dev', brief: 'work' });
+  assert.equal(added.ok, true);
+
+  let releaseCleanup!: () => void;
+  let cleanupStarted!: () => void;
+  const cleanupEntered = new Promise<void>((resolve) => {
+    cleanupStarted = resolve;
+  });
+  const cleanupGate = new Promise<void>((resolve) => {
+    releaseCleanup = resolve;
+  });
+  const service = new SwarmService({
+    db: platform.db,
+    store: platform.store,
+    events: platform.events,
+    models: platform.models,
+    harness: () => platform.harnessInstance,
+    threads: () => platform.threadService,
+    disableStallMonitor: true,
+    stopBackgroundJobsForConversation: async () => {
+      cleanupStarted();
+      await cleanupGate;
+    },
+  });
+  try {
+    const firstPromise = service.closeSwarm({ swarmId: created.swarm.id, outcome: 'completed', summary: 'first' });
+    await cleanupEntered;
+    // Second close arrives while the first is suspended inside member cleanup.
+    const second = await service.closeSwarm({ swarmId: created.swarm.id, outcome: 'cancelled', summary: 'second' });
+    assert.equal(second.ok, false);
+    assert.match(second.message, /正在收口|此前已/);
+    releaseCleanup();
+    const first = await firstPromise;
+    assert.equal(first.ok, true);
+    assert.equal(first.swarm?.status, 'completed');
+    const row = getSwarmRow(platform.db.db, created.swarm.id);
+    assert.equal(row?.status, 'completed');
+    const closeMessages = platform.swarms
+      .listMessages(created.swarm.id, { limit: 200 })
+      .filter(
+        (m) =>
+          m.author === 'system' &&
+          (m.body.startsWith('Swarm已收口完成') || m.body.startsWith('Swarm已取消')),
+      );
+    assert.equal(closeMessages.length, 1);
+    assert.match(closeMessages[0]!.body, /收口完成：first/);
+    const third = await service.closeSwarm({ swarmId: created.swarm.id, outcome: 'cancelled' });
+    assert.equal(third.ok, false);
+    assert.match(third.message, /此前已/);
+  } finally {
+    releaseCleanup();
+    service.stop();
+  }
+});

@@ -390,3 +390,50 @@ test('GET/close swarm routes return normalized overview groups for closed and le
     ['pending', 'blocked'],
   );
 });
+
+test('#930 concurrent close requests only allow one terminal transition and one close message', async () => {
+  const bot = platform.store.createBot({ name: 'SwarmRouteCloseConcurrentBot', model });
+  const dm = String((await platform.ensureDmThread(bot.id)).id);
+  const createRes = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: bot.id, conversationId: dm, goal: 'concurrent close race' }),
+  });
+  assert.equal(createRes.status, 201);
+  const { id } = (await createRes.json()) as { id: string };
+
+  const closeReq = (outcome: 'completed' | 'cancelled') =>
+    app.request(`/api/swarms/${id}/close`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ outcome, summary: outcome }),
+    });
+
+  const [resA, resB] = await Promise.all([closeReq('completed'), closeReq('cancelled')]);
+  const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+  assert.deepEqual(statuses, [200, 400]);
+  const winner = resA.status === 200 ? resA : resB;
+  const loser = resA.status === 200 ? resB : resA;
+  const winnerBody = (await winner.json()) as { ok: boolean; swarm: { status: string } };
+  const loserBody = (await loser.json()) as { error?: string };
+  assert.equal(winnerBody.ok, true);
+  const finalStatus = winnerBody.swarm.status;
+  assert.ok(finalStatus === 'completed' || finalStatus === 'cancelled');
+  assert.match(loserBody.error ?? '', /Swarm/);
+
+  const detail = (await (await app.request(`/api/swarms/${id}`)).json()) as { status: string };
+  assert.equal(detail.status, finalStatus);
+
+  const messagesRes = await app.request(`/api/swarms/${id}/messages?limit=200`);
+  const messagesBody = (await messagesRes.json()) as { messages: Array<{ author: string; body: string }> };
+  const closeMessages = messagesBody.messages.filter(
+    (m) => m.author === 'system' && (m.body.startsWith('Swarm已收口完成') || m.body.startsWith('Swarm已取消')),
+  );
+  assert.equal(closeMessages.length, 1);
+  assert.equal(closeMessages[0]!.body.includes(finalStatus === 'completed' ? '收口完成' : '取消'), true);
+
+  const third = await closeReq(finalStatus === 'completed' ? 'cancelled' : 'completed');
+  assert.equal(third.status, 400);
+  const thirdBody = (await third.json()) as { error?: string };
+  assert.match(thirdBody.error ?? '', /此前已/);
+});
