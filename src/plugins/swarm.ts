@@ -133,6 +133,7 @@ export function createSwarmPlugin(services: PluginServices) {
           title: typeof args.title === 'string' ? args.title : undefined,
           repoPath: typeof args.repoPath === 'string' ? args.repoPath : undefined,
           envId: typeof args.envId === 'string' ? args.envId : undefined,
+          skipKickoff: true,
         });
         if (!res.ok) {
           return { output: [{ type: 'text' as const, text: res.message }], isError: true };
@@ -146,7 +147,7 @@ export function createSwarmPlugin(services: PluginServices) {
           `目标：${swarm.goal}`,
           `环境：${swarm.envId || 'local'}${swarm.repoPath ? ` · 仓库：${swarm.repoPath}` : ''}`,
           `预算：成员上限 ${swarm.maxMembers} · 并发上限 ${swarm.maxConcurrent} · Bot 消息上限 ${swarm.maxBoardMessages} · 连续自动唤醒上限 ${swarm.maxAutoWakes}${deadlineMin ? ` · 截止 ${deadlineMin} 分钟` : ''}`,
-          'Kickoff 已触发（主对话已写入 Swarm 锚点卡与 kickoff 事件）；请继续按 swarm 技能流程拆解任务、添加成员。',
+          '已写入主对话 Swarm 锚点卡；请继续按 swarm 技能流程拆解任务、添加成员。',
         ];
         return { output: [{ type: 'text' as const, text: lines.join('\n') }] };
       }
@@ -269,6 +270,9 @@ export function createSwarmPlugin(services: PluginServices) {
       if (thread?.kind !== 'dm') {
         return { output: [{ type: 'text' as const, text: '当前会话不是主对话协调者。' }], isError: true };
       }
+      if (!(await services.isBotDm(thread.botId, conversationId))) {
+        return { output: [{ type: 'text' as const, text: '当前会话不是主对话协调者。' }], isError: true };
+      }
       const active = swarms.getActiveSwarm(conversationId);
       if (!active) {
         return { output: [{ type: 'text' as const, text: '当前主对话没有进行中的Swarm。' }], isError: true };
@@ -303,6 +307,9 @@ export function createSwarmPlugin(services: PluginServices) {
       const conversationId = conversationKey(api.conversationId);
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
       if (thread?.kind !== 'dm') {
+        return { output: [{ type: 'text' as const, text: '当前会话不是主对话协调者。' }], isError: true };
+      }
+      if (!(await services.isBotDm(thread.botId, conversationId))) {
         return { output: [{ type: 'text' as const, text: '当前会话不是主对话协调者。' }], isError: true };
       }
       const active = swarms.getActiveSwarm(conversationId);

@@ -285,7 +285,7 @@ export class SwarmService {
     });
     this.router.publishEvent(id, 'message', { message });
 
-    // 在主对话写入 Swarm 锚点卡，并触发协调者首轮拆解。
+    // 在主对话写入 Swarm 锚点卡；非工具发起路径再提交 kickoff 输入触发协调者首轮拆解。
     try {
       try {
         await this.deps.threads().ensureAgentChange(conversationId);
@@ -306,30 +306,32 @@ export class SwarmService {
           },
           bgCtx,
         );
-        const kickoff = renderPrompt('events/swarm-kickoff', {
-          swarm: {
-            id,
-            title,
-            goal,
-            maxMembers: String(maxMembers),
-            maxConcurrent: String(maxConcurrent),
-            maxBoardMessages: String(maxBoardMessages),
-            maxAutoWakes: String(maxAutoWakes),
-          },
-        });
-        await conversation.submit(
-          {
-            type: 'input',
-            content: kickoff,
-            whenBusy: 'followUp',
-            requestId: `swarm:${id}:kickoff`,
-            entry: {
-              kind: 'app.swarm-kickoff',
-              data: { swarmId: id, wake: true, at } as unknown as JsonValue,
+        if (!input.skipKickoff) {
+          const kickoff = renderPrompt('events/swarm-kickoff', {
+            swarm: {
+              id,
+              title,
+              goal,
+              maxMembers: String(maxMembers),
+              maxConcurrent: String(maxConcurrent),
+              maxBoardMessages: String(maxBoardMessages),
+              maxAutoWakes: String(maxAutoWakes),
             },
-          },
-          bgCtx,
-        );
+          });
+          await conversation.submit(
+            {
+              type: 'input',
+              content: kickoff,
+              whenBusy: 'followUp',
+              requestId: `swarm:${id}:kickoff`,
+              entry: {
+                kind: 'app.swarm-kickoff',
+                data: { swarmId: id, wake: true, at } as unknown as JsonValue,
+              },
+            },
+            bgCtx,
+          );
+        }
       }
     } catch (error) {
       log.warn(`failed to write swarm card/kickoff for ${id}`, error);

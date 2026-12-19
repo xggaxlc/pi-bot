@@ -15,7 +15,7 @@ description: Swarm 多成员编排工作流（仅主对话 DM 可用）：用户
 - 当用户用 `/skill:swarm <任务>` 或明确要求开启 Swarm 时，协调者先 `tool_search` 载入 `swarm`（以及 `swarm_post`、`swarm_read`），第一步调用 `swarm({ action: "create", goal })` 开启。
 - **只有用户明确要求时才 `create`**，不能自作主张开 Swarm。
 - 若 `create` 返回冲突（当前主对话已有未结束的 Swarm），沿用现有的，不要重复创建。
-- 可选参数：用户提到仓库或环境时才传 `repoPath` / `envId`，没说就用默认（Bot 默认环境、不绑仓库）；预算走「设置 → Swarm」的默认值，工具不暴露预算参数。
+- 可选参数：用户提到仓库或环境时才传 `repoPath` / `envId`，没说就用默认（当前会话（DM）环境 / Bot 默认环境，不绑仓库）；预算走「设置 → Swarm」的默认值，工具不暴露预算参数。
 
 ## 2. 适用边界与三层分工
 

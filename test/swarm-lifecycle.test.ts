@@ -58,6 +58,55 @@ test('createSwarm rejects ACP bot and non-DM conversation', async () => {
   if (!nonDmRes.ok) assert.equal(nonDmRes.code, 'not_dm');
 });
 
+test('createSwarm skipKickoff writes anchor card without kickoff input; default keeps kickoff', async () => {
+  const skipBot = platform.store.createBot({ name: 'SwarmSkipKickoffBot', model: primaryModel });
+  const skipDm = String((await platform.ensureDmThread(skipBot.id)).id);
+  const createdSkip = await platform.swarms.createSwarm({
+    botId: skipBot.id,
+    conversationId: skipDm,
+    goal: 'tool create should not resubmit kickoff',
+    skipKickoff: true,
+  });
+  assert.equal(createdSkip.ok, true);
+  if (!createdSkip.ok) return;
+  const skipId = createdSkip.swarm.id;
+  const skipConv = await platform.harnessInstance.conversation(conversationIdOf(skipDm), ctx);
+  assert.ok(skipConv);
+  const skipEntries = await skipConv.entries({ order: 'ascending' }, 200, undefined, ctx);
+  assert.ok(
+    skipEntries.items.some(
+      (entry) => entry.kind === 'app.swarm-card' && (entry.data as { swarmId?: string } | undefined)?.swarmId === skipId,
+    ),
+    'skipKickoff 仍应写入主对话 Swarm 锚点卡',
+  );
+  assert.equal(
+    skipEntries.items.some((entry) => entry.kind === 'app.swarm-kickoff'),
+    false,
+    'skipKickoff 不应提交 kickoff 输入',
+  );
+
+  const defaultBot = platform.store.createBot({ name: 'SwarmDefaultKickoffBot', model: primaryModel });
+  const defaultDm = String((await platform.ensureDmThread(defaultBot.id)).id);
+  const createdDefault = await platform.swarms.createSwarm({
+    botId: defaultBot.id,
+    conversationId: defaultDm,
+    goal: 'default create still triggers kickoff',
+  });
+  assert.equal(createdDefault.ok, true);
+  if (!createdDefault.ok) return;
+  const defaultConv = await platform.harnessInstance.conversation(conversationIdOf(defaultDm), ctx);
+  assert.ok(defaultConv);
+  const defaultEntries = await defaultConv.entries({ order: 'ascending' }, 200, undefined, ctx);
+  assert.ok(
+    defaultEntries.items.some((entry) => entry.kind === 'app.swarm-card'),
+    '默认路径仍应写入主对话 Swarm 锚点卡',
+  );
+  assert.ok(
+    defaultEntries.items.some((entry) => entry.kind === 'app.swarm-kickoff'),
+    '默认路径仍应提交 kickoff 输入',
+  );
+});
+
 test('swarm lifecycle: create, conflict, add (n / tasks / model / fork), model switch, D260, StopAll, resetThread, close', async () => {
   const created = await platform.swarms.createSwarm({
     botId: nativeBot.id,

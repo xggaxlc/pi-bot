@@ -100,7 +100,23 @@ test('create 在 DM 下按默认预算创建 Swarm，并让 active 生效', asyn
   assert.match(text, /Ship feature alpha/);
   assert.match(text, /环境：local/);
   assert.match(text, /预算：成员上限 32 · 并发上限 6 · Bot 消息上限 240 · 连续自动唤醒上限 80/);
-  assert.match(text, /Kickoff 已触发/);
+  assert.match(text, /已写入主对话 Swarm 锚点卡/);
+  assert.doesNotMatch(text, /Kickoff 已触发/);
+
+  const conv = await platform.harnessInstance.conversation(conversationIdOf(dm), ctx);
+  assert.ok(conv);
+  const entries = await conv.entries({ order: 'ascending' }, 200, undefined, ctx);
+  assert.ok(
+    entries.items.some(
+      (entry) => entry.kind === 'app.swarm-card' && (entry.data as { swarmId?: string } | undefined)?.swarmId === active.id,
+    ),
+    '工具 create 仍应写入主对话 Swarm 锚点卡',
+  );
+  assert.equal(
+    entries.items.some((entry) => entry.kind === 'app.swarm-kickoff'),
+    false,
+    '工具 create 不应再提交 kickoff 输入',
+  );
 });
 
 test('create 支持 title / repoPath / envId，且冲突时返回服务端 message', async () => {
@@ -188,6 +204,37 @@ test('会话文档 kind=dm 但不是该 Bot 的主对话时仍被 isBotDm 拒绝
   assert.equal(res.isError, true);
   assert.match(textOf(res), /只能在主对话中使用/);
   assert.equal(platform.swarms.getActiveSwarm(dm), undefined, 'isBotDm 拒绝后不应创建 Swarm');
+
+  for (const [name, args] of [
+    ['swarm_post', { body: 'should reject non-bot-dm' }],
+    ['swarm_read', {}],
+  ] as const) {
+    const tool = guarded.tools.find((item) => item.name === name)!;
+    const out = await tool.execute(args, apiFor(dm), ctx);
+    assert.equal(out.isError, true, `${name} 应被 isBotDm 拒绝`);
+    assert.match(textOf(out), /当前会话不是主对话协调者/);
+  }
+});
+
+test('create 在只读远程环境时拒绝', async () => {
+  const { upsertEnvironment } = await import('../src/domain/environments.js');
+  const { dm } = await createBotDm('SwarmToolReadOnlyEnv');
+  upsertEnvironment({
+    id: 'ro-env-tool',
+    name: 'ReadOnlyToolEnv',
+    description: '',
+    host: '127.0.0.1',
+    port: 22,
+    user: 'ubuntu',
+    cwd: '/tmp',
+    enabled: true,
+    readOnly: true,
+  });
+  const res = await callSwarm(dm, { action: 'create', goal: 'readonly env should fail', envId: 'ro-env-tool' });
+  assert.equal(res.isError, true);
+  assert.match(textOf(res), /只读/);
+  assert.match(textOf(res), /ReadOnlyToolEnv/);
+  assert.equal(platform.swarms.getActiveSwarm(dm), undefined, '只读环境拒绝后不应留下 active Swarm');
 });
 
 test('create 在 ACP Bot、未知环境和空 goal 时全部拒绝', async () => {
