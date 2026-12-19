@@ -2,6 +2,7 @@ import { loadEnvironments } from '../domain/environments.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import { externalSourceDisplayName } from '../contracts/external-mcp.js';
+import { parseSwarmTaskId } from './session-kind.js';
 import { stripEntryMeta, type MemoryStore } from '../memory/store.js';
 import type { AcpBridgeSessionKind } from './acp-platform-bridge.js';
 
@@ -103,8 +104,13 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
   sections.push(`<platform-rules>\n${commonRules.join('\n')}\n</platform-rules>`);
 
   if (sessionKind === 'swarm') {
+    const member = parseSwarmTaskId(taskId);
+    const swarmIdentity = member
+      ? `\`${member.memberName}\` 号成员，所属 Swarm \`${member.swarmId}\``
+      : `成员（会话 ${taskId || 'sw:'}）`;
     const swarmLines = [
-      `- 你是当前 Swarm 的成员（${taskId || 'sw:'}），工作目录是独立的 git worktree；不要修改主 checkout。`,
+      `- 你是当前 Swarm 的${swarmIdentity}；上面身份段里的 Bot 名称/人设/记忆沿用所属 Bot，仅供平台身份归属，不代表你是主对话协调者。`,
+      '- 你的工作目录是独立的 git worktree，只在这里改代码；不要修改主 checkout。',
       '- 用 `swarm_post` 在共享消息板汇报进展或交卷：正文里用 `@coordinator` 或 `@成员名` 精确唤醒对应成员；交卷时写清 commit hash、改动清单与测试结论。',
       '- 用 `swarm_read` 按序号翻页读板面历史，用 `swarm_status` 查看 Swarm 目标、成员花名册与剩余预算。',
       '- 不要使用派单、开分身或给其他 Bot 发消息类工具（本会话未提供）；专注完成分配给你的子任务，预算与协调由 coordinator 掌握。',

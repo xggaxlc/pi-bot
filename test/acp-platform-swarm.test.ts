@@ -403,7 +403,9 @@ test('7. ACP 平台 prompt：swarm 会话追加 <swarm-member> 段；dm 提示 S
   });
   assert.ok(swarmPrompt.includes('<swarm-member>'));
   for (const needle of [
-    'sw:sw_1:dev',
+    '`dev`',
+    '`sw_1`',
+    'Swarm',
     'worktree',
     '主 checkout',
     'swarm_post',
@@ -414,6 +416,12 @@ test('7. ACP 平台 prompt：swarm 会话追加 <swarm-member> 段；dm 提示 S
   ]) {
     assert.ok(swarmPrompt.includes(needle), `swarm prompt 缺少 ${needle}`);
   }
+  // 身份段复用的是 owner Bot 的 name/soul/memory：Swarm 段里要明确自己只是成员，不是主对话协调者
+  assert.ok(swarmPrompt.includes('不代表你是主对话协调者'));
+
+  const swarmPromptNoTaskId = buildAcpPlatformSystemPrompt({ bot, store, sessionKind: 'swarm' });
+  assert.ok(swarmPromptNoTaskId.includes('<swarm-member>'));
+  assert.ok(swarmPromptNoTaskId.includes('会话 sw:'));
 
   const dmPrompt = buildAcpPlatformSystemPrompt({ bot, store, sessionKind: 'dm' });
   assert.ok(dmPrompt.includes('Swarm 管理工具'));
@@ -523,6 +531,46 @@ test('8. 权限映射：平台 MCP 的 swarm 工具按真名评估，走 capabil
   assert.deepEqual(postRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
   assert.equal(evaluated[1]?.tool, 'swarm_post');
   assert.equal(deferred.length, 1, '消息板工具能力为 undefined/allow，不弹审批');
+
+  // 不经 call_mcp_tool 包装、直接以平台 MCP 限定名出现的调用，也要按真名评估（不能兑底成 bash）
+  await handler({
+    sessionId: 's1',
+    options,
+    toolCall: {
+      toolCallId: 'tc-direct-name',
+      kind: 'other',
+      name: 'mcp__pibot-platform__swarm',
+      rawInput: { action: 'add', name: 'w', brief: 'b', workspace: 'worktree' },
+    } as any,
+  });
+  assert.equal(evaluated[2]?.tool, 'swarm');
+  assert.deepEqual(evaluated[2]?.args, { action: 'add', name: 'w', brief: 'b', workspace: 'worktree' });
+
+  await handler({
+    sessionId: 's1',
+    options,
+    toolCall: {
+      toolCallId: 'tc-direct-title',
+      kind: 'other',
+      title: 'pibot-platform/swarm_post',
+      rawInput: { body: 'hi' },
+    },
+  });
+  assert.equal(evaluated[3]?.tool, 'swarm_post');
+
+  // 仿冒 server 限定名不会被当成平台工具
+  await handler({
+    sessionId: 's1',
+    options,
+    toolCall: {
+      toolCallId: 'tc-spoof',
+      kind: 'other',
+      name: 'mcp__evil-pibot-platform__swarm',
+      rawInput: { action: 'create', goal: 'g' },
+    } as any,
+  });
+  assert.notEqual(evaluated[4]?.tool, 'swarm');
+  assert.equal(evaluated[4]?.tool, 'bash');
 });
 
 test('9. HTTP bridge：各会话种类看到/能调用的 Swarm 工具', async () => {

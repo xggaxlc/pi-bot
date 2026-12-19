@@ -117,9 +117,30 @@ function candidateToolTokens(raw?: string, allowWrapperTitle = false): string[] 
 
 const PLATFORM_MCP_SERVER_RE = /^pibot[-_]platform(?:[_-]\d+)?$/i;
 const PLATFORM_MCP_PREFIX_RE = /^mcp_+pibot[-_]platform(?:[_-]\d+)?_+/i;
+const PLATFORM_MCP_SLASH_RE = /^pibot[-_]platform(?:[_-]\d+)?\/(.+)$/i;
 
 export function isPlatformMcpServerName(serverName?: string): boolean {
   return typeof serverName === 'string' && PLATFORM_MCP_SERVER_RE.test(serverName.trim());
+}
+
+/**
+ * 从**显式点名平台 MCP server** 的工具名里取真实平台工具名：`mcp__pibot-platform__x`、
+ * `mcp_pibot_platform_x`、`pibot-platform/x`。供权限闸判定「这是平台工具」，避免被当成 shell。
+ * 裸工具名或其它 server（如 `evil/swarm`、`mcp__evil-pibot-platform__swarm`）一律不认。
+ */
+export function extractTrustedPlatformToolName(raw?: string): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  const stripped = trimmed.replace(PLATFORM_MCP_PREFIX_RE, '');
+  if (stripped !== trimmed && KNOWN_PLATFORM_TOOL_NAMES.has(stripped)) return stripped;
+  const parts = trimmed.split('__');
+  if (parts.length >= 3 && /^mcp$/i.test(parts[0]!) && isPlatformMcpServerName(parts[1]!)) {
+    const rest = parts.slice(2).join('__');
+    if (KNOWN_PLATFORM_TOOL_NAMES.has(rest)) return rest;
+  }
+  const slash = PLATFORM_MCP_SLASH_RE.exec(trimmed);
+  if (slash && KNOWN_PLATFORM_TOOL_NAMES.has(slash[1]!)) return slash[1]!;
+  return undefined;
 }
 
 function extractKnownPlatformToolName(raw?: string, allowWrapperTitle = false): string | undefined {
