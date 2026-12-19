@@ -165,6 +165,11 @@ test('B3/B4/B6 source guards: errors surfaced, no fake active/80 defaults, force
   assert.match(drawer, /setActionError/);
   assert.match(drawer, /detailError/);
   assert.match(drawer, /swarm\?\.boardSeq \?\? messages\.length/);
+  assert.match(drawer, /<ul className="max-h-36 sm:max-h-40 overflow-y-auto overscroll-contain/);
+  assert.match(drawer, /line-through text-\[var\(--text-muted\)\]/);
+  assert.match(drawer, /g\.note\?\.trim\(\)/);
+  assert.match(drawer, /overviewSummary/);
+  assert.equal(drawer.includes('flex-nowrap overflow-x-auto sm:flex-wrap gap-1.5'), false);
 
   const members = readWebSource('features/swarm/SwarmMembersTab.tsx');
   assert.match(members, /else setForceKillMember\(null\)/);

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Network, Pause, Play, X, XCircle } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Circle, Loader2, Network, Pause, Play, X, XCircle } from 'lucide-react';
 import type { ApprovalRequest, ModelInfo, SwarmMessageView } from '../../types';
 import { closeSwarm, pauseSwarm, resumeSwarm } from '../../lib/api/swarms';
 import { SegmentedControl } from '../../ui/SegmentedControl';
@@ -63,6 +63,22 @@ export const SwarmDrawer: React.FC<{
         return status;
     }
   };
+
+  const renderGroupStatusIcon = (status: string) => {
+    switch (status) {
+      case 'done':
+        return <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-px" aria-hidden="true" />;
+      case 'in_progress':
+        return <Loader2 className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 motion-safe:animate-spin shrink-0 mt-px" aria-hidden="true" />;
+      case 'blocked':
+        return <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0 mt-px" aria-hidden="true" />;
+      default:
+        return <Circle className="w-3.5 h-3.5 text-[var(--text-muted)] opacity-70 shrink-0 mt-px" aria-hidden="true" />;
+    }
+  };
+
+  const overviewSummary = swarm?.overview?.summary?.trim() ?? '';
+  const overviewGroups = swarm?.overview?.groups ?? [];
 
   const runAction = async (fn: () => Promise<unknown>, confirmText?: string) => {
     if (busy) return;
@@ -170,17 +186,66 @@ export const SwarmDrawer: React.FC<{
             </div>
           </div>
 
-          {swarm?.overview && swarm.overview.groups.length > 0 && (
-            <div className="flex flex-nowrap overflow-x-auto sm:flex-wrap gap-1.5 pt-0.5 sm:pt-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-              {swarm.overview.groups.map((g) => (
-                <span
-                  key={g.id}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] whitespace-nowrap shrink-0"
-                >
-                  <span className="font-medium text-[var(--text-primary)]">{g.title}</span>
-                  <span className="text-[var(--text-muted)]">· {groupStatusLabel(g.status)}</span>
-                </span>
-              ))}
+          {(overviewSummary || overviewGroups.length > 0) && (
+            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 space-y-1 min-w-0">
+              {overviewSummary && (
+                <p className="text-[11px] text-[var(--text-muted)] leading-snug line-clamp-2 break-words">
+                  {overviewSummary}
+                </p>
+              )}
+              {overviewGroups.length > 0 && (
+                <ul className="max-h-36 sm:max-h-40 overflow-y-auto overscroll-contain space-y-1 min-w-0">
+                  {overviewGroups.map((g) => {
+                    const isDone = g.status === 'done';
+                    const isInProgress = g.status === 'in_progress';
+                    const isBlocked = g.status === 'blocked';
+                    const showStatusBadge = isInProgress || isBlocked;
+                    const note = g.note?.trim() ?? '';
+                    const statusText = groupStatusLabel(g.status);
+                    return (
+                      <li key={g.id} className="flex items-start gap-2 min-w-0 text-[11px] leading-snug">
+                        {renderGroupStatusIcon(g.status)}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2 min-w-0">
+                            <span
+                              title={g.title}
+                              className={
+                                isDone
+                                  ? 'min-w-0 truncate line-through text-[var(--text-muted)]'
+                                  : isInProgress
+                                    ? 'min-w-0 truncate font-medium text-[var(--text-primary)]'
+                                    : isBlocked
+                                      ? 'min-w-0 truncate font-medium text-[var(--text-primary)]'
+                                      : 'min-w-0 truncate text-[var(--text-secondary)]'
+                              }
+                            >
+                              {g.title}
+                            </span>
+                            {showStatusBadge ? (
+                              <span
+                                className={
+                                  isBlocked
+                                    ? 'text-[10.5px] font-medium text-rose-600 dark:text-rose-400 whitespace-nowrap shrink-0'
+                                    : 'text-[10.5px] font-medium text-sky-700 dark:text-sky-300 whitespace-nowrap shrink-0'
+                                }
+                              >
+                                {statusText}
+                              </span>
+                            ) : (
+                              <span className="sr-only">{statusText}</span>
+                            )}
+                          </div>
+                          {note && (
+                            <p title={note} className="text-[10.5px] text-[var(--text-muted)] truncate">
+                              {note}
+                            </p>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </div>
           )}
 
