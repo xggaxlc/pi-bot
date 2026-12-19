@@ -12,8 +12,6 @@ import type {
 import {
   appendSwarmMessageTx,
   cancelQueuedSwarmWakesForMember,
-  cancelQueuedSwarmWakesForSwarm,
-  extendSwarmDeadline,
   getActiveSwarmByConversation,
   getSwarmMemberByConversationRow,
   getSwarmMemberRow,
@@ -23,13 +21,10 @@ import {
   listSwarmMemberRows,
   listSwarmMessageRows,
   listSwarmRows,
-  resetSwarmAutoWakeCount,
-  resetSwarmBotMessageCount,
   toSwarmView,
   updateSwarmMemberModelRow,
   updateSwarmMemberStateRow,
   updateSwarmOverviewRow,
-  updateSwarmStatusRow,
 } from '../../db/swarms.js';
 import type { ApprovalRequest } from '../../contracts/work.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
@@ -46,9 +41,16 @@ import {
   resolveMemberModelAndThinking,
   resolveSwarmBudgets,
 } from './member-spawn.js';
-import { extractAndValidateMentions } from './mentions.js';
 import { SwarmStallMonitor } from './monitor.js';
 import { SwarmRouter } from './router.js';
+import {
+  closeSwarmControl,
+  handleSwarmDecisionAnswerControl,
+  pauseSwarmControl,
+  postHumanSwarmMessage,
+  resumeSwarmControl,
+  type SwarmControlContext,
+} from './service-controls.js';
 import {
   guardAndRemoveMemberWorktree,
   inspectSwarmChanges,
@@ -58,10 +60,8 @@ import {
 import { assertWritableWorkspaceTarget } from './worktree.js';
 import { createSwarmTurnTask, type SwarmTurnTask } from './turn-task.js';
 import {
-  MAX_BOARD_BODY_CHARS,
   MEMBER_NAME_RE,
   RESERVED_MEMBER_NAMES,
-  SWARM_MAX_DEADLINE_MIN,
   type AddSwarmMembersInput,
   type CreateSwarmInput,
   type SwarmOverviewInput,
@@ -123,6 +123,10 @@ export class SwarmService {
 
   private now(): number {
     return this.deps.now ? this.deps.now() : Date.now();
+  }
+
+  private controlCtx(): SwarmControlContext {
+    return { deps: this.deps, router: this.router, monitor: this.monitor, now: () => this.now() };
   }
 
   stop(): void {
@@ -526,60 +530,7 @@ export class SwarmService {
     urgent?: boolean;
     autoResume?: boolean;
   }): Promise<SwarmPostResult> {
-    const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
-    if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
-    if (swarm.status === 'completed' || swarm.status === 'cancelled') {
-      return { ok: false, message: 'Swarm已结束，无法继续插话。' };
-    }
-    const trimmedBody = (input.body ?? '').trim();
-    if (!trimmedBody) return { ok: false, message: '消息内容不能为空。' };
-    const charLen = Array.from(trimmedBody).length;
-    if (charLen > MAX_BOARD_BODY_CHARS) {
-      return {
-        ok: false,
-        message: `消息超出 ${MAX_BOARD_BODY_CHARS} 字上限（当前 ${charLen} 字）。长日志或 diff 请写入文件，消息板只贴路径与摘要。`,
-      };
-    }
-    const hasInlineMention = /(?:^|[\s,;:!?()[\]{}<>"'`，。！？；：（）【】])@[a-z0-9]/i.test(trimmedBody);
-    const mentions =
-      input.mentions && input.mentions.length > 0
-        ? input.mentions
-        : hasInlineMention
-          ? undefined
-          : ['coordinator'];
-    const members = listSwarmMemberRows(this.deps.db.db, swarm.id);
-    const mentionRes = extractAndValidateMentions({
-      body: trimmedBody,
-      explicitMentions: mentions,
-      author: 'user',
-      members,
-    });
-    if (!mentionRes.ok) return { ok: false, message: mentionRes.error };
-
-    const at = this.now();
-    this.monitor.clearSwarm(swarm.id);
-    resetSwarmAutoWakeCount(this.deps.db.db, swarm.id, at);
-    if (input.autoResume && swarm.status === 'paused') {
-      if (swarm.pauseReason === 'board_limit' || swarm.botMessageCount >= swarm.maxBoardMessages) {
-        resetSwarmBotMessageCount(this.deps.db.db, swarm.id, at);
-      }
-      if (swarm.deadlineAt !== undefined && at >= swarm.deadlineAt) {
-        const fallbackDeadlineMs = resolveSwarmBudgets(swarm.botId, {}).deadlineMin * 60_000;
-        extendSwarmDeadline(this.deps.db.db, swarm.id, at + fallbackDeadlineMs, at);
-      }
-      updateSwarmStatusRow(this.deps.db.db, swarm.id, { status: 'active', pauseReason: '', now: at });
-    }
-    const result = await this.router.postMessage({
-      swarmId: swarm.id,
-      author: 'user',
-      kind: 'user_note',
-      body: trimmedBody,
-      mentions,
-      urgent: input.urgent,
-      skipAutoWakeBudget: true,
-    });
-    this.router.publishEvent(swarm.id, 'updated');
-    return result;
+    return await postHumanSwarmMessage(this.controlCtx(), input);
   }
 
   async switchMemberModel(
@@ -720,84 +671,14 @@ export class SwarmService {
   }
 
   async pauseSwarm(swarmId: string, reason = 'user_paused'): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
-    const swarm = getSwarmRow(this.deps.db.db, swarmId);
-    if (!swarm) return { ok: false, message: `Swarm ${swarmId} 不存在。` };
-    if (swarm.status === 'completed' || swarm.status === 'cancelled') {
-      return { ok: false, message: 'Swarm已结束，无法暂停。' };
-    }
-    const at = this.now();
-    this.monitor.clearSwarm(swarmId);
-    updateSwarmStatusRow(this.deps.db.db, swarmId, { status: 'paused', pauseReason: reason, now: at });
-    await this.router.abortActiveWork(swarmId, at);
-    const { message } = appendSwarmMessageTx(this.deps.db.db, {
-      swarmId,
-      author: 'system',
-      kind: 'system',
-      mentions: [],
-      body: 'Swarm已暂停。',
-      now: at,
-    });
-    this.router.publishEvent(swarmId, 'message', { message });
-    return { ok: true, message: '已暂停Swarm。', swarm: this.router.viewOf(swarmId) };
+    return await pauseSwarmControl(this.controlCtx(), swarmId, reason);
   }
 
   async resumeSwarm(
     swarmId: string,
     options: { resetBudget?: boolean; extendDeadlineMs?: number } = {},
   ): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
-    const swarm = getSwarmRow(this.deps.db.db, swarmId);
-    if (!swarm) return { ok: false, message: `Swarm ${swarmId} 不存在。` };
-    if (swarm.status === 'completed' || swarm.status === 'cancelled') {
-      return { ok: false, message: 'Swarm已结束，无法恢复。' };
-    }
-    const at = this.now();
-    const hitBoardLimit = swarm.pauseReason === 'board_limit' || swarm.botMessageCount >= swarm.maxBoardMessages;
-    const hitWakeLimit = swarm.pauseReason === 'auto_wake_limit' || swarm.autoWakeCount >= swarm.maxAutoWakes;
-    if (!options.resetBudget) {
-      if (hitBoardLimit) {
-        return { ok: false, message: '消息板 Bot 发言次数已达上限，请传 resetBudget: true 重置预算后恢复。' };
-      }
-      if (hitWakeLimit) {
-        return { ok: false, message: '连续自动唤醒次数已达上限，请传 resetBudget: true 重置预算后恢复。' };
-      }
-    }
-
-    const resetParts: string[] = [];
-    if (options.resetBudget) {
-      resetSwarmAutoWakeCount(this.deps.db.db, swarmId, at);
-      resetParts.push('自动唤醒预算已重置');
-      if (hitBoardLimit) {
-        resetSwarmBotMessageCount(this.deps.db.db, swarmId, at);
-        resetParts.push('Bot 发言计数已重置');
-      }
-    }
-    if (typeof options.extendDeadlineMs === 'number' && options.extendDeadlineMs > 0) {
-      const clampedMs = Number.isFinite(options.extendDeadlineMs)
-        ? Math.max(60_000, Math.min(SWARM_MAX_DEADLINE_MIN * 60_000, Math.floor(options.extendDeadlineMs)))
-        : SWARM_MAX_DEADLINE_MIN * 60_000;
-      extendSwarmDeadline(this.deps.db.db, swarmId, at + clampedMs, at);
-      resetParts.push('截止时间已顺延');
-    } else if (swarm.deadlineAt !== undefined && at >= swarm.deadlineAt) {
-      const fallbackDeadlineMs = resolveSwarmBudgets(swarm.botId, {}).deadlineMin * 60_000;
-      extendSwarmDeadline(this.deps.db.db, swarmId, at + fallbackDeadlineMs, at);
-      resetParts.push('截止时间已续期');
-    }
-    this.monitor.clearSwarm(swarmId);
-    updateSwarmStatusRow(this.deps.db.db, swarmId, { status: 'active', pauseReason: '', now: at });
-    const resumeBody = resetParts.length > 0 ? `Swarm已恢复运行，${resetParts.join('、')}。` : 'Swarm已恢复运行。';
-    const { message } = appendSwarmMessageTx(this.deps.db.db, {
-      swarmId,
-      author: 'system',
-      kind: 'system',
-      mentions: [],
-      body: resumeBody,
-      now: at,
-    });
-    this.router.publishEvent(swarmId, 'message', { message });
-    // 暂停时会清掉 queued wake；若恢复后既无排队也无在跑唤醒，补排协调者唤醒避免静默卡死。
-    this.router.enqueueCoordinatorWakeIfIdle(swarmId, message.seq, at);
-    await this.router.pump(swarmId);
-    return { ok: true, message: '已恢复Swarm。', swarm: this.router.viewOf(swarmId) };
+    return await resumeSwarmControl(this.controlCtx(), swarmId, options);
   }
 
   async closeSwarm(input: {
@@ -805,70 +686,11 @@ export class SwarmService {
     outcome?: 'completed' | 'cancelled';
     summary?: string;
   }): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
-    const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
-    if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
-    const outcome: 'completed' | 'cancelled' = input.outcome === 'cancelled' ? 'cancelled' : 'completed';
-    const at = this.now();
-    cancelQueuedSwarmWakesForSwarm(this.deps.db.db, swarm.id, at);
-    await this.router.abortRuntimeTasksForMember(swarm.id, 'coordinator');
-
-    for (const member of listSwarmMemberRows(this.deps.db.db, swarm.id)) {
-      await this.router.abortRuntimeTasksForMember(swarm.id, member.name);
-      this.deps.releaseApprovals?.(member.conversationId);
-      await this.deps.cancelFollowUpsForConversation?.(member.conversationId).catch(() => {});
-      await this.deps.stopBackgroundJobsForConversation?.(member.conversationId, 'Swarm已结束').catch(() => {});
-      if (member.state === 'working') {
-        updateSwarmMemberStateRow(this.deps.db.db, swarm.id, member.name, {
-          state: 'stopped',
-          activeWakeId: '',
-          now: at,
-        });
-      }
-      if (member.state === 'working') {
-        try {
-          const conv = await this.deps.harness().conversation(conversationIdOf(member.conversationId), bgCtx);
-          await conv?.abort(bgCtx);
-        } catch {
-          // best effort
-        }
-      }
-    }
-
-    this.monitor.clearSwarm(swarm.id);
-    updateSwarmStatusRow(this.deps.db.db, swarm.id, {
-      status: outcome,
-      pauseReason: '',
-      closedAt: at,
-      now: at,
-    });
-    const summaryText = (input.summary ?? '').trim();
-    const { message } = appendSwarmMessageTx(this.deps.db.db, {
-      swarmId: swarm.id,
-      author: 'system',
-      kind: 'system',
-      mentions: [],
-      body: `Swarm已${outcome === 'completed' ? '收口完成' : '取消'}${summaryText ? `：${summaryText}` : '。'}`,
-      now: at,
-    });
-    this.router.publishEvent(swarm.id, 'message', { message });
-    return { ok: true, message: `Swarm已${outcome === 'completed' ? '完成并收口' : '取消'}。`, swarm: this.router.viewOf(swarm.id) };
+    return await closeSwarmControl(this.controlCtx(), input);
   }
 
   async handleDecisionAnswer(swarmId: string, answer: WorkDecisionAnswer): Promise<{ ok: boolean; error?: string }> {
-    if (answer.optionId === 'resume_reset') {
-      const res = await this.resumeSwarm(swarmId, { resetBudget: true });
-      return res.ok ? { ok: true } : { ok: false, error: res.message };
-    }
-    if (answer.optionId === 'close_swarm') {
-      const res = await this.closeSwarm({ swarmId, outcome: 'completed', summary: '用户通过决定卡结束Swarm' });
-      return res.ok ? { ok: true } : { ok: false, error: res.message };
-    }
-    if (answer.text?.trim()) {
-      const res = await this.postHumanMessage({ swarmId, body: answer.text.trim(), autoResume: true });
-      return res.ok ? { ok: true } : { ok: false, error: res.message };
-    }
-    // stay_paused: 保持暂停，不额外操作。
-    return { ok: true };
+    return await handleSwarmDecisionAnswerControl(this.controlCtx(), swarmId, answer);
   }
 
   previewStopAllForConversation(conversationId: string): SwarmPreviewStopAll | undefined {

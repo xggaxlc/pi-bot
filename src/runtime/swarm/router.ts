@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
-import type { TaskId } from '@earendil-works/pi-durable';
 import type { SwarmMemberView, SwarmMessageKind, SwarmMessageView, SwarmView } from '../../contracts/swarm.js';
 import type { BotDb } from '../../db.js';
 import {
@@ -19,10 +18,8 @@ import {
   incrementSwarmAutoWakeCount,
   listQueuedSwarmWakes,
   listRunningSwarmWakes,
-  listSwarmIdsWithQueuedWakes,
   listSwarmMemberRows,
   listSwarmMessageRows,
-  listWorkingSwarmMemberRows,
   markSwarmWakeRunning,
   recordSteeredSwarmMessage,
   setSwarmWakeRuntimeTaskId,
@@ -32,16 +29,15 @@ import {
   updateSwarmStatusRow,
 } from '../../db/swarms.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
-import { LIVE_HARNESS_STATES } from '../../db/retention-trash.js';
 import { createLogger } from '../../log.js';
 import { neutralizeIdentityPrefixes } from '../../security/external-content.js';
 import { extractAndValidateMentions } from './mentions.js';
+import { parseRuntimeTaskId, reconcileSwarmOnBoot } from './router-reconcile.js';
 import {
   ALL_WORKERS_IDLE_TEXT,
   MAX_BOARD_BODY_CHARS,
   MAX_FALLBACK_BODY_CHARS,
   PAIR_PING_PONG_LIMIT,
-  SWARM_TURN_TASK_NAME,
   swarmViewEvent,
   type SwarmPostInput,
   type SwarmPostResult,
@@ -54,12 +50,6 @@ const bgCtx: Context = BACKGROUND_CONTEXT;
 
 function newWakeId(): string {
   return `wk_${Date.now().toString(36)}${randomBytes(3).toString('hex')}`;
-}
-
-function parseRuntimeTaskId(raw: string): TaskId | undefined {
-  const num = Number(raw);
-  if (!Number.isSafeInteger(num) || num <= 0) return undefined;
-  return num as TaskId;
 }
 
 function pauseReasonText(reason: string): string {
@@ -724,80 +714,17 @@ export class SwarmRouter {
   }
 
   async reconcileOnBoot(): Promise<{ failed: number; resumed: number }> {
-    const result = { failed: 0, resumed: 0 };
-    const harness = this.deps.harness();
-    if (!harness) return result;
-    try {
-      const inspection = await harness.inspect(bgCtx);
-      const inspected = new Map(inspection.tasks.map((task) => [String(task.record.id), task]));
-      const running = listRunningSwarmWakes(this.deps.db.db);
-      const touchedSwarms = new Set<string>();
-      const at = this.now();
-
-      for (const wake of running) {
-        const found = wake.runtimeTaskId ? inspected.get(wake.runtimeTaskId) : undefined;
-        const alive =
-          found &&
-          (LIVE_HARNESS_STATES as readonly string[]).includes(found.state.kind) &&
-          found.record.kind === SWARM_TURN_TASK_NAME;
-        if (alive) continue;
-
-        settleSwarmWake(this.deps.db.db, wake.id, 'failed', at, '启动对账：唤醒任务在运行时侧已不存在');
-        result.failed += 1;
-        touchedSwarms.add(wake.swarmId);
-        if (wake.memberName !== 'coordinator') {
-          const member = getSwarmMemberRow(this.deps.db.db, wake.swarmId, wake.memberName);
-          if (member && member.state === 'working') {
-            updateSwarmMemberStateRow(this.deps.db.db, wake.swarmId, wake.memberName, {
-              state: 'stopped',
-              activeWakeId: '',
-              error: '启动对账：进程重启导致该轮中断，可继续 @ 唤醒',
-              now: at,
-            });
-          }
-        }
-      }
-
-      // 对账孤儿 working 成员：没有 running wake 支撑的 working 成员必须重置为 stopped，防止永久卡死。
-      for (const item of listWorkingSwarmMemberRows(this.deps.db.db)) {
-        if (hasRunningWakeForMember(this.deps.db.db, item.swarmId, item.name)) continue;
-        updateSwarmMemberStateRow(this.deps.db.db, item.swarmId, item.name, {
-          state: 'stopped',
-          activeWakeId: '',
-          error: '启动对账：未找到运行中的唤醒任务，已重置为 stopped',
-          now: at,
-        });
-        touchedSwarms.add(item.swarmId);
-        result.failed += 1;
-      }
-
-      for (const swarmId of touchedSwarms) {
-        const swarm = getSwarmRow(this.deps.db.db, swarmId);
-        if (swarm && swarm.status === 'active') {
-          const { message } = appendSwarmMessageTx(this.deps.db.db, {
-            swarmId,
-            author: 'system',
-            kind: 'system',
-            mentions: ['coordinator'],
-            body: '服务重启对账完成：部分运行中分身已标记为 stopped，请检查消息板进展决定是否重新 @ 唤醒。',
-            now: at,
-          });
-          this.publishEvent(swarmId, 'message', { message });
-          this.enqueueWakeInternal(swarmId, 'coordinator', message.seq, message.seq, false, at);
-        }
-      }
-
-      for (const swarmId of listSwarmIdsWithQueuedWakes(this.deps.db.db)) {
-        const swarm = getSwarmRow(this.deps.db.db, swarmId);
-        if (swarm?.status === 'active') {
-          await this.pump(swarmId);
-          result.resumed += 1;
-        }
-      }
-    } catch (error) {
-      log.warn('swarm boot reconciliation failed', error);
-    }
-    return result;
+    return await reconcileSwarmOnBoot({
+      db: this.deps.db,
+      harness: () => this.deps.harness(),
+      now: () => this.now(),
+      bgCtx,
+      publishMessage: (swarmId, message) => this.publishEvent(swarmId, 'message', { message }),
+      enqueueCoordinatorWake: (swarmId, seq, at) => {
+        this.enqueueWakeInternal(swarmId, 'coordinator', seq, seq, false, at);
+      },
+      pump: (swarmId) => this.pump(swarmId),
+    });
   }
 }
 
