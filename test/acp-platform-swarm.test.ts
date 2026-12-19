@@ -1503,7 +1503,8 @@ test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysA
     assert.deepEqual(metaRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
     assert.equal(savedApprovals.length, metaBefore);
 
-    // 内层 swarm 写动作在 preset=open 下直接放行；在 preset=standard 下按 classifySwarmCapability 走 platform.write 审批且展示真实工具名与参数
+    // 移除 repoPath/worktree/force 分类后，swarm create / status 在 preset=open 与 preset=standard 下均直接放行；
+    // 需审批的平台工具解包改用 KNOWN_PLATFORM_TOOL_NAMES 中的 remote_bash（shell.dangerous）验证，确保展示真实工具名与参数且不含 DeferExecuteTool
     const swarmCreateCall = {
       toolCallId: 'tc-real-swarm-create',
       kind: 'other',
@@ -1511,13 +1512,22 @@ test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysA
       title: 'DeferExecuteTool',
       rawInput: { toolName: 'mcp__pibot-platform__swarm', params: { action: 'create', goal: 'g', repoPath: '/repo' } },
     } as any;
+    const remoteDangerousCall = {
+      toolCallId: 'tc-real-remote-dangerous',
+      kind: 'other',
+      name: 'DeferExecuteTool',
+      title: 'DeferExecuteTool',
+      rawInput: { toolName: 'mcp__pibot-platform__remote_bash', params: { machine: 'box', command: 'rm -rf /tmp/defer-test' } },
+    } as any;
     const beforeOpenWrite = savedApprovals.length;
-    const openWriteRes = await realFollow({ sessionId: 's-real', options, toolCall: swarmCreateCall });
+    const openSwarmRes = await realFollow({ sessionId: 's-real', options, toolCall: swarmCreateCall });
+    assert.deepEqual(openSwarmRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
+    const openWriteRes = await realFollow({ sessionId: 's-real', options, toolCall: remoteDangerousCall });
     assert.deepEqual(openWriteRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
     assert.equal(savedApprovals.length, beforeOpenWrite);
 
     saveSecurityPolicy({ preset: 'standard', backgroundApproval: 'auto_allow' });
-    // swarm 读动作在 standard 下同样直接放行
+    // swarm 读动作与 create（已移除 repoPath -> platform.write 分类）在 standard 下同样直接放行
     const beforeStdRead = savedApprovals.length;
     const stdReadRes = await realFollow({
       sessionId: 's-real',
@@ -1531,28 +1541,34 @@ test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysA
       } as any,
     });
     assert.deepEqual(stdReadRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
+    const stdSwarmCreateRes = await realFollow({
+      sessionId: 's-real',
+      options,
+      toolCall: { ...swarmCreateCall, toolCallId: 'tc-real-swarm-create-std' },
+    });
+    assert.deepEqual(stdSwarmCreateRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
     assert.equal(savedApprovals.length, beforeStdRead);
 
-    // swarm 写动作在 standard 下创建审批卡，tool/args/reason 不含 DeferExecuteTool
+    // remote_bash 危险命令在 standard 下创建审批卡，tool/args/reason 不含 DeferExecuteTool
     const beforeStdWrite = savedApprovals.length;
-    const stdWriteRes = await realFollow({ sessionId: 's-real', options, toolCall: swarmCreateCall });
+    const stdWriteRes = await realFollow({ sessionId: 's-real', options, toolCall: remoteDangerousCall });
     assert.equal(savedApprovals.length, beforeStdWrite + 1);
     const card = savedApprovals.at(-1)!;
-    assert.equal(card.tool, 'swarm');
-    assert.equal(card.capability, 'platform.write');
-    assert.deepEqual(card.args, { action: 'create', goal: 'g', repoPath: '/repo', acpAgent: 'codebuddy' });
+    assert.equal(card.tool, 'remote_bash');
+    assert.equal(card.capability, 'shell.dangerous');
+    assert.deepEqual(card.args, { machine: 'box', command: 'rm -rf /tmp/defer-test', acpAgent: 'codebuddy' });
     assert.equal(String(card.reason).includes('DeferExecuteTool'), false);
     assert.deepEqual(stdWriteRes, { outcome: { outcome: 'selected', optionId: 'reject' } });
 
-    // bot 级 rules['platform.write']==='allow' + alwaysAllow（且无 forcePrompt）直接放行，不再被误标成 DeferExecuteTool 强制弹窗
-    bot.security = { rules: { 'platform.write': 'allow' } };
+    // bot 级 rules['shell.dangerous']==='allow' + alwaysAllow（且无 forcePrompt）直接放行，不再被误标成 DeferExecuteTool 强制弹窗
+    bot.security = { rules: { 'shell.dangerous': 'allow' } };
     try {
-      realApprovals.alwaysAllow.add('bot-cb:platform.write');
+      realApprovals.alwaysAllow.add('bot-cb:shell.dangerous');
       const beforeAlways = savedApprovals.length;
       const alwaysRes = await realFollow({
         sessionId: 's-real',
         options,
-        toolCall: { ...swarmCreateCall, toolCallId: 'tc-real-swarm-always' },
+        toolCall: { ...remoteDangerousCall, toolCallId: 'tc-real-remote-always' },
       });
       assert.deepEqual(alwaysRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
       assert.equal(savedApprovals.length, beforeAlways);
@@ -1560,10 +1576,10 @@ test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysA
       const directDeferred = await realApprovals.deferApproval({
         conversationId: 'dm-cb-real',
         taskId: '',
-        tool: 'swarm',
-        capability: 'platform.write',
-        args: { action: 'create', goal: 'g', repoPath: '/repo', acpAgent: 'codebuddy' },
-        reason: '[acp:codebuddy] swarm',
+        tool: 'remote_bash',
+        capability: 'shell.dangerous',
+        args: { machine: 'box', command: 'rm -rf /tmp/defer-test', acpAgent: 'codebuddy' },
+        reason: '[acp:codebuddy] rm -rf /tmp/defer-test',
         forcePrompt: false,
       });
       assert.deepEqual(directDeferred, { status: 'approved' });
