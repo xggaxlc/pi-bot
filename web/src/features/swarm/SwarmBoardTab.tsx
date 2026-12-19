@@ -109,9 +109,9 @@ export const SwarmBoardTab: React.FC<{
               key={msg.seq}
               className={`rounded-[var(--radius-md)] border px-3 py-2 text-[12px] ${
                 msg.author === 'user'
-                  ? 'border-[var(--accent-brand)]/35 bg-[var(--accent-brand)]/5'
+                  ? 'border-[color-mix(in_srgb,var(--accent-brand)_35%,transparent)] bg-[color-mix(in_srgb,var(--accent-brand)_5%,transparent)]'
                   : msg.author === 'system'
-                    ? 'border-[var(--border-subtle)] bg-[var(--bg-hover)]/50'
+                    ? 'border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-hover)_50%,transparent)]'
                     : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
               }`}
             >
