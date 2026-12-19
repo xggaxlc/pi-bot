@@ -248,3 +248,86 @@ test('F10/F12: symlink ancestor blocked, .worktrees symlink blocked, force outsi
   const refusedSym = await createOrReuseMemberWorktree({ env: symEnv, envId: 'local', repoPath: symRepo, swarmId: 'sw_sym', memberName: 'alpha' });
   assert.equal(refusedSym.ok, false);
 });
+
+test('G7: remote worktree create and remove re-check .worktrees and target path symlinks', async () => {
+  upsertEnvironment({
+    id: 'remote-wt-g7',
+    name: 'RemoteWT',
+    description: '',
+    host: '127.0.0.1',
+    port: 22,
+    user: 'ubuntu',
+    cwd: '/srv/wt-repo',
+    enabled: true,
+    readOnly: false,
+  });
+
+  const makeRemoteEnv = (opts: {
+    symlinkPaths?: string[];
+    symlinkErrorPaths?: string[];
+  }) => {
+    const symlinkPaths = new Set(opts.symlinkPaths ?? []);
+    const symlinkErrorPaths = new Set(opts.symlinkErrorPaths ?? []);
+    const commands: string[][] = [];
+    const env = {
+      async exec(args: string[], opts?: { onOutput?: (text: string, ctx: unknown, info: { stream: string }) => void }) {
+        commands.push(args);
+        const emit = (text: string) => opts?.onOutput?.(text, undefined, { stream: 'stdout' });
+        if (args[0] === 'test' && args[1] === '-L') {
+          const target = args[2] ?? '';
+          if (symlinkErrorPaths.has(target)) {
+            return { ok: false, error: new Error('ssh probe failed') };
+          }
+          return {
+            ok: true,
+            value: { exitCode: symlinkPaths.has(target) ? 0 : 1 },
+          };
+        }
+        if (args[0] === 'git') {
+          if (args.includes('rev-parse') && args.includes('--show-toplevel')) {
+            emit('/srv/wt-repo\n');
+            return { ok: true, value: { exitCode: 0 } };
+          }
+          if (args.includes('rev-parse') && args.includes('HEAD')) {
+            emit('abc1234\n');
+            return { ok: true, value: { exitCode: 0 } };
+          }
+          if (args.includes('rev-list')) {
+            emit('0\n');
+            return { ok: true, value: { exitCode: 0 } };
+          }
+        }
+        return { ok: true, value: { exitCode: 0 } };
+      },
+    };
+    return { env: env as any, commands };
+  };
+
+  const wtDir = '/srv/wt-repo/.worktrees';
+  const wtPath = '/srv/wt-repo/.worktrees/swarm-sw_g7-alpha';
+  const member = { name: 'alpha', workspacePath: wtPath, workspaceBranch: 'swarm/sw_g7/alpha', baseCommit: 'abc1234' };
+
+  const dirSym = makeRemoteEnv({ symlinkPaths: [wtDir] });
+  const r1 = await removeMemberWorktree({ env: dirSym.env, envId: 'remote-wt-g7', repoPath: '/srv/wt-repo', member, force: true });
+  assert.equal(r1.ok, false);
+  assert.equal(dirSym.commands.some((c) => c.includes('worktree') && c.includes('remove')), false);
+
+  const targetSym = makeRemoteEnv({ symlinkPaths: [wtPath] });
+  const r2 = await removeMemberWorktree({ env: targetSym.env, envId: 'remote-wt-g7', repoPath: '/srv/wt-repo', member, force: true });
+  assert.equal(r2.ok, false);
+  assert.equal(targetSym.commands.some((c) => c.includes('worktree') && c.includes('remove')), false);
+
+  const probeErr = makeRemoteEnv({ symlinkErrorPaths: [wtPath] });
+  const r3 = await removeMemberWorktree({ env: probeErr.env, envId: 'remote-wt-g7', repoPath: '/srv/wt-repo', member, force: true });
+  assert.equal(r3.ok, false);
+  assert.equal(probeErr.commands.some((c) => c.includes('worktree') && c.includes('remove')), false);
+
+  const createTargetSym = makeRemoteEnv({ symlinkPaths: [wtPath] });
+  const c1 = await createOrReuseMemberWorktree({ env: createTargetSym.env, envId: 'remote-wt-g7', repoPath: '/srv/wt-repo', swarmId: 'sw_g7', memberName: 'alpha' });
+  assert.equal(c1.ok, false);
+
+  const clean = makeRemoteEnv({});
+  const r4 = await removeMemberWorktree({ env: clean.env, envId: 'remote-wt-g7', repoPath: '/srv/wt-repo', member, force: true });
+  assert.equal(r4.ok, true);
+  assert.equal(clean.commands.some((c) => c.includes('worktree') && c.includes('remove')), true);
+});

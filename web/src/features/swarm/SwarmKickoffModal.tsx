@@ -50,7 +50,11 @@ export const SwarmKickoffModal: React.FC<{
     setEnvId(activeBot.defaultEnv || 'local');
     listEnvironments()
       .then((list) => {
-        if (!cancelled && Array.isArray(list)) setEnvironments(list.filter((e) => e.enabled !== false));
+        if (!cancelled && Array.isArray(list)) {
+          const enabled = list.filter((e) => e.enabled !== false);
+          setEnvironments(enabled);
+          setEnvId((prev) => (enabled.find((e) => e.id === prev)?.readOnly ? 'local' : prev));
+        }
       })
       .catch(() => {});
     api<BotSettingsPayload>(`/api/bots/${encodeURIComponent(activeBot.id)}/settings`, { cache: 'no-store' })
@@ -180,7 +184,7 @@ export const SwarmKickoffModal: React.FC<{
                   >
                     <option value="local">{t('swarm.kickoff.envLocal')}</option>
                     {environments.map((env) => (
-                      <option key={env.id} value={env.id}>
+                      <option key={env.id} value={env.id} disabled={env.readOnly === true}>
                         {env.name}{env.readOnly ? ` (${t('swarm.kickoff.envReadOnly')})` : ''}
                       </option>
                     ))}

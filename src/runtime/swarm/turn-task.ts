@@ -3,6 +3,7 @@ import { defineTask, type Harness, type Task } from '@earendil-works/pi-durable'
 import type { BotDb } from '../../db.js';
 import {
   advanceSwarmMemberWatermarksRow,
+  getCoordinatorLastDeliveredSeq,
   getSwarmMemberRow,
   getSwarmRow,
   getSwarmWakeRow,
@@ -122,7 +123,9 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
         }
 
         const targetConversationId = isCoordinator ? swarm.coordinatorConversationId : member!.conversationId;
-        const afterSeq = isCoordinator ? Math.max(0, wake.fromSeq - 1) : member!.lastDeliveredSeq;
+        const afterSeq = isCoordinator
+          ? Math.max(0, wake.fromSeq - 1, getCoordinatorLastDeliveredSeq(deps.db.db, swarmId))
+          : member!.lastDeliveredSeq;
         const rows = listSwarmMessageRows(deps.db.db, swarmId, {
           afterSeq,
           upToSeq: wake.toSeq,
@@ -201,8 +204,15 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
             settledStatus = 'failed';
             settledError = '本轮执行超时，已停止。';
           } else if (waited.settled?.status === 'unanswered') {
-            settledStatus = 'failed';
-            settledError = '本轮未能完成（可能被中断或模型出错）。';
+            const wakeCancelled =
+              ctx.abortSignal?.aborted || getSwarmWakeRow(deps.db.db, wakeId)?.status === 'cancelled';
+            if (wakeCancelled) {
+              settledStatus = 'cancelled';
+              settledError = '已中止';
+            } else {
+              settledStatus = 'failed';
+              settledError = '本轮未能完成（可能被中断或模型出错）。';
+            }
           } else if (!isCoordinator) {
             // 零发帖兜底：分身正常完成却忘了调 swarm_post 时，服务端自动把本轮回复摘要代发给 @coordinator。
             const posted = hasMemberPostedSinceRow(deps.db.db, swarmId, memberName, startedAt);
@@ -241,7 +251,7 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
             const updated = updateSwarmMemberStateRow(deps.db.db, swarmId, memberName, {
               state: nextState,
               activeWakeId: '',
-              error: settledStatus === 'done' ? '' : settledError,
+              error: settledStatus === 'done' || settledStatus === 'cancelled' ? '' : settledError,
               now: doneAt,
             });
             if (updated) deps.callbacks.publishEvent(swarmId, 'member', { member: updated });

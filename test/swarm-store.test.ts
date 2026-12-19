@@ -313,3 +313,18 @@ test('extractAndValidateMentions enforces @all, @killed, unknown explicit, email
   });
   assert.deepEqual(proseAndEmail, { ok: true, mentions: ['qa', 'coordinator'] });
 });
+
+test('G5: insertSwarm fallback defaults match SQL defaults (32/6/240/80)', () => {
+  const row = insertSwarm(sql, {
+    id: 'sw_defaults',
+    botId: 'bot-def',
+    coordinatorConversationId: '505',
+    title: 'Defaults',
+    goal: 'Check default budgets',
+    now: 1_700_000_040_000,
+  });
+  assert.equal(row.maxMembers, 32);
+  assert.equal(row.maxConcurrent, 6);
+  assert.equal(row.maxBoardMessages, 240);
+  assert.equal(row.maxAutoWakes, 80);
+});

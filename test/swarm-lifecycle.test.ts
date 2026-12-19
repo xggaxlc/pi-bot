@@ -519,3 +519,166 @@ test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () =
     fs.rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test('G1/G2/G3/G8(F13)/G9: registry installs swarm-worker, local env preserved, tool pause/close safe, conflict caught, terminal guards enforced', async () => {
+  const { SWARM_WORKER_EXTENSION } = await import('../src/runtime/threads/extensions.js');
+  const { formatSwarmTaskId } = await import('../src/runtime/session-kind.js');
+  const { resolveConversationEnvId } = await import('../src/runtime/conversation-env.js');
+  const { upsertEnvironment } = await import('../src/domain/environments.js');
+  const { createSwarmPlugin } = await import('../src/plugins/swarm.js');
+  const { BotDb } = await import('../src/db.js');
+  const { SwarmService } = await import('../src/runtime/swarm/service.js');
+  const { enqueueOrCoalesceSwarmWakeTx, getSwarmWakeRow, listQueuedSwarmWakes, markSwarmWakeRunning } = await import('../src/db/swarms.js');
+
+  // G1: platform registry installs swarm-worker and resolves its 3 tools for a Swarm member session.
+  const registry = (platform as any).registry;
+  const snap = registry.snapshot();
+  const workerExt = snap.extension(SWARM_WORKER_EXTENSION);
+  assert.ok(workerExt, 'platform registry must install swarm-worker extension');
+  const memberExts = platform.threadService.extensionsForThread(nativeBot, {
+    kind: 'task',
+    taskId: formatSwarmTaskId('sw_g1', 'worker'),
+  });
+  assert.equal(memberExts.some((e) => e.name === SWARM_WORKER_EXTENSION), true);
+  assert.equal(memberExts.some((e) => e.name === 'swarm'), false);
+  const allToolNames = new Set<string>();
+  for (const ext of memberExts) {
+    const installed = snap.extension(ext.name);
+    if (!installed) continue;
+    for (const tool of installed.tools ?? []) allToolNames.add(tool.name);
+  }
+  assert.ok(workerExt.tools && workerExt.tools.length === 3);
+  for (const toolName of ['swarm_post', 'swarm_read', 'swarm_status']) {
+    assert.equal(allToolNames.has(toolName), true, `resolved member tools must include ${toolName}`);
+  }
+  assert.equal(allToolNames.has('swarm'), false, 'member session must not expose coordinator swarm tool');
+
+  // G3: explicit envId='local' overrides bot.defaultEnv remote environment on member thread doc.
+  upsertEnvironment({
+    id: 'remote-def-g3',
+    name: 'RemoteDefaultG3',
+    description: '',
+    host: '127.0.0.1',
+    port: 22,
+    user: 'ubuntu',
+    cwd: '/srv/default',
+    enabled: true,
+    readOnly: false,
+  });
+  const remoteBot = platform.store.createBot({
+    name: 'SwarmRemoteDef',
+    model: primaryModel,
+    defaultEnv: 'remote-def-g3',
+  });
+  const remoteDm = String((await platform.ensureDmThread(remoteBot.id)).id);
+  const localSwarmRes = await platform.swarms.createSwarm({
+    botId: remoteBot.id,
+    conversationId: remoteDm,
+    goal: 'explicit local beats remote default',
+    envId: 'local',
+  });
+  assert.equal(localSwarmRes.ok, true);
+  if (!localSwarmRes.ok) return;
+  const g3SwarmId = localSwarmRes.swarm.id;
+  const localAdd = await platform.swarms.addMembers({ swarmId: g3SwarmId, name: 'loc', brief: 'run locally' });
+  assert.equal(localAdd.ok, true, localAdd.message);
+  const locThread = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(localAdd.members![0]!.conversationId), ctx);
+  assert.equal(locThread?.env, 'local');
+  assert.equal(resolveConversationEnvId(locThread?.env, remoteBot.defaultEnv), 'local');
+
+  // G8 (F13): createSwarm conflict path both normally and when bypassing pre-check to hit UNIQUE constraint catch.
+  const normalConflict = await platform.swarms.createSwarm({
+    botId: remoteBot.id,
+    conversationId: remoteDm,
+    goal: 'duplicate swarm',
+  });
+  assert.equal(normalConflict.ok, false);
+  if (!normalConflict.ok) assert.equal(normalConflict.code, 'conflict');
+
+  const raceDb = new BotDb(path.join(data, 'f13-race.db'));
+  try {
+    const rawSql = raceDb.db;
+    const proxySql = new Proxy(rawSql, {
+      get(target, prop) {
+        if (prop === 'prepare') {
+          return (query: string) => {
+            if (query.includes("status IN ('active', 'paused', 'closing')")) {
+              return { get: () => undefined };
+            }
+            return target.prepare(query);
+          };
+        }
+        const val = Reflect.get(target, prop, target);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+    const fakeRaceService = new SwarmService({
+      db: { db: proxySql } as any,
+      store: platform.store,
+      events: platform.events,
+      harness: () => platform.harnessInstance,
+      threads: () => platform.threadService,
+      isBotDm: async () => true,
+    });
+    const firstRace = await fakeRaceService.createSwarm({ botId: remoteBot.id, conversationId: '999991', goal: 'first' });
+    assert.equal(firstRace.ok, true);
+    const secondRace = await fakeRaceService.createSwarm({ botId: remoteBot.id, conversationId: '999991', goal: 'second' });
+    assert.equal(secondRace.ok, false);
+    if (!secondRace.ok) assert.equal(secondRace.code, 'conflict');
+  } finally {
+    raceDb.close();
+  }
+
+  // G2: coordinator `swarm` tool pause/close does not cancel its own running wake.
+  const coordWake = enqueueOrCoalesceSwarmWakeTx(platform.db.db, {
+    id: 'wk_g2_tool_c',
+    swarmId: g3SwarmId,
+    memberName: 'coordinator',
+    fromSeq: 1,
+    toSeq: 1,
+    now: Date.now(),
+  }).wake;
+  markSwarmWakeRunning(platform.db.db, coordWake.id, Date.now());
+  const swarmExt = createSwarmPlugin((platform as any).services);
+  const swarmTool = swarmExt.tools!.find((t: any) => t.name === 'swarm')!;
+  const toolApi = {
+    conversationId: conversationIdOf(remoteDm),
+    snapshot: async (doc: unknown, id: unknown) => platform.harnessInstance.snapshot(doc as any, id as any, ctx),
+  };
+  const pauseOut = await (swarmTool as any).execute({ action: 'pause', reason: 'self pause' }, toolApi, ctx);
+  assert.equal(Boolean(pauseOut.isError), false);
+  assert.equal(getSwarmWakeRow(platform.db.db, coordWake.id)?.status, 'running');
+
+  // G9: paused swarm rejects switchMemberModel({ wake: true }).
+  const pausedWakeSwitch = await platform.swarms.switchMemberModel({
+    swarmId: g3SwarmId,
+    name: 'loc',
+    model: 'test-catalog-levels',
+    wake: true,
+  });
+  assert.equal(pausedWakeSwitch.ok, false);
+  assert.equal(listQueuedSwarmWakes(platform.db.db, g3SwarmId).length, 0);
+
+  const closeOut = await (swarmTool as any).execute({ action: 'close', outcome: 'completed', summary: 'done' }, toolApi, ctx);
+  assert.equal(Boolean(closeOut.isError), false);
+  assert.equal(getSwarmWakeRow(platform.db.db, coordWake.id)?.status, 'running');
+
+  // G9: completed swarm rejects switchMemberModel (with or without wake) and updateOverview.
+  const msgCountBefore = platform.swarms.listMessages(g3SwarmId).length;
+  const closedSwitch = await platform.swarms.switchMemberModel({
+    swarmId: g3SwarmId,
+    name: 'loc',
+    model: 'test-catalog-levels',
+    wake: true,
+  });
+  assert.equal(closedSwitch.ok, false);
+  const closedOverview = platform.swarms.updateOverview({
+    swarmId: g3SwarmId,
+    summary: 'should be blocked',
+    groups: [],
+  });
+  assert.equal(closedOverview.ok, false);
+  assert.equal(platform.swarms.listMessages(g3SwarmId).length, msgCountBefore);
+  assert.equal(listQueuedSwarmWakes(platform.db.db, g3SwarmId).length, 0);
+  assert.equal(platform.swarms.getSwarm(g3SwarmId)?.overview, undefined);
+});

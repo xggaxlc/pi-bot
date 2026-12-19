@@ -30,7 +30,7 @@ import type { ApprovalRequest } from '../../contracts/work.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import { AppThread } from '../../domain/docs.js';
 import { getEnvironment } from '../../domain/environments.js';
-import { isLocalEnvId } from '../conversation-env.js';
+import { LOCAL_ENV_ID, isLocalEnvId } from '../conversation-env.js';
 import type { WorkDecisionAnswer } from '../../domain/types.js';
 import { createLogger } from '../../log.js';
 import { renderPrompt } from '../../prompts/render.js';
@@ -436,7 +436,7 @@ export class SwarmService {
         workspaceBranch = wtRes.worktree.workspaceBranch;
         baseCommit = wtRes.worktree.baseCommit;
       }
-      const memberEnv = swarm.envId && swarm.envId !== 'local' ? swarm.envId : undefined;
+      const memberEnv = swarm.envId.trim() || LOCAL_ENV_ID;
       let member: SwarmMemberView;
       try {
         const conversationId = await openMemberConversation({
@@ -538,6 +538,12 @@ export class SwarmService {
   ): Promise<{ ok: boolean; message: string; member?: SwarmMemberView }> {
     const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
     if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
+    if (swarm.status === 'completed' || swarm.status === 'cancelled') {
+      return { ok: false, message: 'Swarm已结束，无法切换成员模型。' };
+    }
+    if (input.wake && swarm.status !== 'active') {
+      return { ok: false, message: `Swarm当前状态为 ${swarm.status}，暂不能在切换模型后立即唤醒成员。` };
+    }
     const member = getSwarmMemberRow(this.deps.db.db, swarm.id, input.name);
     if (!member) return { ok: false, message: `成员「${input.name}」不存在。` };
     if (member.state === 'working') {
@@ -581,6 +587,9 @@ export class SwarmService {
   updateOverview(input: SwarmOverviewInput): { ok: boolean; message: string; swarm?: SwarmView } {
     const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
     if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
+    if (swarm.status === 'completed' || swarm.status === 'cancelled') {
+      return { ok: false, message: 'Swarm已结束，无法更新概览。' };
+    }
     const at = this.now();
     updateSwarmOverviewRow(
       this.deps.db.db,
@@ -670,8 +679,12 @@ export class SwarmService {
     return { ok: true, message: `已终止成员「${member.name}」${wtClean.note ? `（${wtClean.note}）` : ''}。`, member: updated };
   }
 
-  async pauseSwarm(swarmId: string, reason = 'user_paused'): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
-    return await pauseSwarmControl(this.controlCtx(), swarmId, reason);
+  async pauseSwarm(
+    swarmId: string,
+    reason = 'user_paused',
+    options?: { excludeMember?: string },
+  ): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
+    return await pauseSwarmControl(this.controlCtx(), swarmId, reason, options);
   }
 
   async resumeSwarm(
@@ -685,6 +698,7 @@ export class SwarmService {
     swarmId: string;
     outcome?: 'completed' | 'cancelled';
     summary?: string;
+    excludeMember?: string;
   }): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
     return await closeSwarmControl(this.controlCtx(), input);
   }

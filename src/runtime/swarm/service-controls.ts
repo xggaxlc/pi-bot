@@ -103,6 +103,7 @@ export async function pauseSwarmControl(
   ctx: SwarmControlContext,
   swarmId: string,
   reason = 'user_paused',
+  options?: { excludeMember?: string },
 ): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
   const swarm = getSwarmRow(ctx.deps.db.db, swarmId);
   if (!swarm) return { ok: false, message: `Swarm ${swarmId} 不存在。` };
@@ -112,7 +113,7 @@ export async function pauseSwarmControl(
   const at = ctx.now();
   ctx.monitor.clearSwarm(swarmId);
   updateSwarmStatusRow(ctx.deps.db.db, swarmId, { status: 'paused', pauseReason: reason, now: at });
-  await ctx.router.abortActiveWork(swarmId, at);
+  await ctx.router.abortActiveWork(swarmId, at, options);
   const { message } = appendSwarmMessageTx(ctx.deps.db.db, {
     swarmId,
     author: 'system',
@@ -191,6 +192,7 @@ export async function closeSwarmControl(
     swarmId: string;
     outcome?: 'completed' | 'cancelled';
     summary?: string;
+    excludeMember?: string;
   },
 ): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
   const swarm = getSwarmRow(ctx.deps.db.db, input.swarmId);
@@ -198,9 +200,12 @@ export async function closeSwarmControl(
   const outcome: 'completed' | 'cancelled' = input.outcome === 'cancelled' ? 'cancelled' : 'completed';
   const at = ctx.now();
   cancelQueuedSwarmWakesForSwarm(ctx.deps.db.db, swarm.id, at);
-  await ctx.router.abortRuntimeTasksForMember(swarm.id, 'coordinator');
+  if (input.excludeMember !== 'coordinator') {
+    await ctx.router.abortRuntimeTasksForMember(swarm.id, 'coordinator');
+  }
 
   for (const member of listSwarmMemberRows(ctx.deps.db.db, swarm.id)) {
+    if (input.excludeMember && member.name === input.excludeMember) continue;
     await ctx.router.abortRuntimeTasksForMember(swarm.id, member.name);
     ctx.deps.releaseApprovals?.(member.conversationId);
     await ctx.deps.cancelFollowUpsForConversation?.(member.conversationId).catch(() => {});

@@ -182,7 +182,11 @@ export function createSwarmPlugin(services: PluginServices) {
         return { output: [{ type: 'text' as const, text: res.message }], isError: !res.ok };
       }
       if (action === 'pause') {
-        const res = await swarms.pauseSwarm(active.id, typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : 'coordinator_paused');
+        const res = await swarms.pauseSwarm(
+          active.id,
+          typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : 'coordinator_paused',
+          { excludeMember: 'coordinator' },
+        );
         return { output: [{ type: 'text' as const, text: res.message }], isError: !res.ok };
       }
       if (action === 'resume') {
@@ -203,6 +207,7 @@ export function createSwarmPlugin(services: PluginServices) {
           swarmId: active.id,
           outcome: args.outcome === 'cancelled' ? 'cancelled' : 'completed',
           summary: typeof args.summary === 'string' ? args.summary : undefined,
+          excludeMember: 'coordinator',
         });
         return { output: [{ type: 'text' as const, text: res.message }], isError: !res.ok };
       }

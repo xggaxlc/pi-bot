@@ -100,6 +100,7 @@ export function killSwarmMember(
   });
 }
 
+/** Note: `approvals` is kept for API compatibility; the UI now reads live approvals directly. */
 export function getSwarmChanges(
   swarmId: string,
 ): Promise<{ changes: SwarmMemberWorktreeStatus[]; approvals: ApprovalRequest[] }> {

@@ -131,6 +131,7 @@ export async function guardAndRemoveMemberWorktree(params: {
   return { ok: true };
 }
 
+/** Note: `approvals` is kept for API compatibility; the UI now reads live approvals directly. */
 export async function inspectSwarmChanges(
   deps: SwarmServiceDeps,
   swarmId: string,

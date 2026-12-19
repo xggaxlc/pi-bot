@@ -137,37 +137,40 @@ export function countRecentPairwiseExchanges(
     'SELECT author, mentions_json, body FROM swarm_messages WHERE swarm_id = ? ORDER BY seq DESC LIMIT 64',
   ).all(swarmId) as { author: string; mentions_json: string; body: string }[];
   let count = 0;
+  let broken = false;
   const escapedA = memberA.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const escapedB = memberB.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const mentionARe = new RegExp(`@${escapedA}(?![a-z0-9_-])`, 'i');
-  const mentionBRe = new RegExp(`@${escapedB}(?![a-z0-9_-])`, 'i');
+  const mentionARe = new RegExp(`(?<![a-z0-9_-])@${escapedA}(?![a-z0-9_-])`, 'i');
+  const mentionBRe = new RegExp(`(?<![a-z0-9_-])@${escapedB}(?![a-z0-9_-])`, 'i');
+  const tokenARe = new RegExp(`(?<![a-z0-9_-])${escapedA}(?![a-z0-9_-])`, 'i');
+  const tokenBRe = new RegExp(`(?<![a-z0-9_-])${escapedB}(?![a-z0-9_-])`, 'i');
   for (const row of rows) {
     const author = row.author;
     if (author === 'coordinator' || author === 'user') break;
     if (author === 'system') {
       if (
         row.body.includes('已连续互 @') &&
-        row.body.includes(memberA) &&
-        row.body.includes(memberB)
+        tokenARe.test(row.body) &&
+        tokenBRe.test(row.body)
       ) {
         return Math.max(count, 64);
       }
       continue;
     }
+    if (broken) continue;
     const mentions = parseMentions(row.mentions_json);
     const isAB = author === memberA && mentions.includes(memberB);
     const isBA = author === memberB && mentions.includes(memberA);
     if (isAB || isBA) {
       count += 1;
     } else if (
-      mentions.length === 0 &&
-      ((author === memberA && mentionBRe.test(row.body)) ||
-        (author === memberB && mentionARe.test(row.body)))
+      (author === memberA && mentionBRe.test(row.body)) ||
+      (author === memberB && mentionARe.test(row.body))
     ) {
-      // 被拦截后落盘的同对 @ 消息（mentions 已被清空），继续往前查以保持熔断不破口。
+      // 被拦截后落盘的同对 @ 消息（即使同时带了其他合法 mention），继续往前查以保持熔断不破口。
       continue;
     } else {
-      break;
+      broken = true;
     }
   }
   return count;

@@ -55,6 +55,35 @@ function isLocalSymlink(targetPath: string): boolean {
   }
 }
 
+async function checkSymlink(
+  env: ExecutionEnv,
+  targetPath: string,
+  isRemote: boolean,
+): Promise<{ ok: true; isSymlink: boolean } | { ok: false; message: string }> {
+  if (!isRemote) {
+    return { ok: true, isSymlink: isLocalSymlink(targetPath) };
+  }
+  let output = '';
+  const res = await env.exec(
+    ['test', '-L', targetPath],
+    {
+      timeout: GIT_TIMEOUT_SEC,
+      onOutput: (text) => {
+        if (output.length < 1024) output += text;
+      },
+    },
+    bgCtx,
+  );
+  if (!res.ok) {
+    const err = res.error instanceof Error ? res.error.message : String(res.error);
+    return { ok: false, message: `无法检查远程路径是否为软链接（${targetPath}）：${err}` };
+  }
+  if (res.value.exitCode === 0) return { ok: true, isSymlink: true };
+  if (res.value.exitCode === 1) return { ok: true, isSymlink: false };
+  const detail = output.trim();
+  return { ok: false, message: `检查远程路径软链接失败（${targetPath}，exit=${res.value.exitCode}）：${detail || '未知错误'}` };
+}
+
 function isStrictSwarmWorktreeChild(targetRoot: string, workspacePath: string, isRemote: boolean): boolean {
   const wtDir = joinWorkspacePath(targetRoot, isRemote, '.worktrees');
   if (isRemote) {
@@ -275,17 +304,15 @@ export async function createOrReuseMemberWorktree(params: {
 
   const branch = `swarm/${params.swarmId}/${params.memberName}`;
   const worktreesDir = joinWorkspacePath(repoRoot, isRemote, '.worktrees');
-  if (!isRemote && isLocalSymlink(worktreesDir)) {
-    return { ok: false, message: `仓库下的 .worktrees 不能是软链接：${worktreesDir}` };
-  }
-  if (isRemote) {
-    const symCheck = await params.env.exec(['test', '-L', worktreesDir], { timeout: GIT_TIMEOUT_SEC }, bgCtx);
-    if (symCheck.ok && symCheck.value.exitCode === 0) {
-      return { ok: false, message: `远程仓库下的 .worktrees 不能是软链接：${worktreesDir}` };
-    }
+  const wtDirSym = await checkSymlink(params.env, worktreesDir, isRemote);
+  if (!wtDirSym.ok) return wtDirSym;
+  if (wtDirSym.isSymlink) {
+    return { ok: false, message: `${isRemote ? '远程' : ''}仓库下的 .worktrees 不能是软链接：${worktreesDir}` };
   }
   const worktreePath = joinWorkspacePath(repoRoot, isRemote, '.worktrees', `swarm-${params.swarmId}-${params.memberName}`);
-  if (!isRemote && isLocalSymlink(worktreePath)) {
+  const wtSym = await checkSymlink(params.env, worktreePath, isRemote);
+  if (!wtSym.ok) return wtSym;
+  if (wtSym.isSymlink) {
     return { ok: false, message: `目标 worktree 路径不能是软链接：${worktreePath}` };
   }
   const wtCheck = assertWritableWorkspaceTarget(params.envId, worktreePath);
@@ -464,8 +491,30 @@ export async function removeMemberWorktree(params: {
   if (!wtCheck.ok) {
     return { ok: false, blockedByChanges: false, status, message: wtCheck.message };
   }
-  if (!isRemote && isLocalSymlink(joinWorkspacePath(check.normalizedPath, false, '.worktrees'))) {
-    return { ok: false, blockedByChanges: false, status, message: `仓库下的 .worktrees 不能是软链接，拒绝移除：${status.workspacePath}` };
+  const wtDirPath = joinWorkspacePath(check.normalizedPath, isRemote, '.worktrees');
+  const wtDirSym = await checkSymlink(params.env, wtDirPath, isRemote);
+  if (!wtDirSym.ok) {
+    return { ok: false, blockedByChanges: false, status, message: wtDirSym.message };
+  }
+  if (wtDirSym.isSymlink) {
+    return {
+      ok: false,
+      blockedByChanges: false,
+      status,
+      message: `${isRemote ? '远程' : ''}仓库下的 .worktrees 不能是软链接，拒绝移除：${status.workspacePath}`,
+    };
+  }
+  const wtTargetSym = await checkSymlink(params.env, wtCheck.normalizedPath, isRemote);
+  if (!wtTargetSym.ok) {
+    return { ok: false, blockedByChanges: false, status, message: wtTargetSym.message };
+  }
+  if (wtTargetSym.isSymlink) {
+    return {
+      ok: false,
+      blockedByChanges: false,
+      status,
+      message: `目标 worktree 路径不能是软链接，拒绝移除：${wtCheck.normalizedPath}`,
+    };
   }
   if (!isStrictSwarmWorktreeChild(check.normalizedPath, wtCheck.normalizedPath, isRemote)) {
     return {

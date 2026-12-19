@@ -302,7 +302,7 @@ export class SwarmRouter {
 
     const shouldChargeWakeBudget =
       Boolean(input.chargeAutoWakeBudget) || (!isHuman && !isSystem && !input.skipAutoWakeBudget);
-    const excludeMember = isWorkerAuthor ? input.author : undefined;
+    const excludeMember = !isHuman && !isSystem ? input.author : undefined;
     let hitWakeLimit = false;
     let lastAutoWakes = updatedSwarm.autoWakeCount;
 
