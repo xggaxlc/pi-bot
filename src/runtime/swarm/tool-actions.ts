@@ -28,7 +28,7 @@ export function formatSwarmStatusText(detail: SwarmDetailView): string {
     `Swarm：${detail.title}（\`${detail.id}\`）`,
     `状态：${detail.status}${detail.pauseReason ? `（${detail.pauseReason}）` : ''}`,
     `目标：${detail.goal}`,
-    ...(detail.repoPath ? [`工作区：env=${detail.envId || 'local'} · repo=${detail.repoPath}`] : []),
+    `环境：${detail.envId || 'local'}`,
     `预算：成员 ${detail.memberCounts.total - detail.memberCounts.killed}/${detail.maxMembers} · 并发上限 ${detail.maxConcurrent} · Bot 消息 ${detail.botMessageCount}/${detail.maxBoardMessages} · 连续自动唤醒 ${detail.autoWakeCount}/${detail.maxAutoWakes} · 当前 seq=${detail.boardSeq}`,
   ];
   if (detail.members.length === 0) {
@@ -43,7 +43,6 @@ export function formatSwarmStatusText(detail: SwarmDetailView): string {
         `模型:${model}`,
         m.thinkingLevel ? `思考:${m.thinkingLevel}` : '',
         m.forkedFrom ? `fork:${m.forkedFrom}` : '',
-        m.workspaceMode === 'worktree' ? `worktree:${m.workspaceBranch || m.workspacePath}` : '',
         `已读#${m.lastReadSeq}`,
         `唤醒${m.wakeCount}次`,
       ]
@@ -113,7 +112,6 @@ export async function runSwarmManagementTool(
       conversationId,
       goal,
       title: typeof args.title === 'string' ? args.title : undefined,
-      repoPath: typeof args.repoPath === 'string' ? args.repoPath : undefined,
       skipKickoff: true,
     });
     if (!res.ok) {
@@ -126,7 +124,7 @@ export async function runSwarmManagementTool(
     const lines = [
       `Swarm 已创建：${swarm.title}（\`${swarm.id}\`）`,
       `目标：${swarm.goal}`,
-      `环境：${swarm.envId || 'local'}${swarm.repoPath ? ` · 仓库：${swarm.repoPath}` : ''}`,
+      `环境：${swarm.envId || 'local'}`,
       `预算：成员上限 ${swarm.maxMembers} · 并发上限 ${swarm.maxConcurrent} · Bot 消息上限 ${swarm.maxBoardMessages} · 连续自动唤醒上限 ${swarm.maxAutoWakes}${deadlineMin ? ` · 截止 ${deadlineMin} 分钟` : ''}`,
       '已写入主对话 Swarm 锚点卡；请继续按 swarm 技能流程拆解任务、添加成员。',
     ];
@@ -156,7 +154,6 @@ export async function runSwarmManagementTool(
       thinkingLevel: typeof args.thinkingLevel === 'string' ? args.thinkingLevel : undefined,
       acpAgentId: typeof args.acpAgentId === 'string' ? args.acpAgentId : undefined,
       fork: typeof args.fork === 'string' ? args.fork : undefined,
-      workspace: args.workspace === 'worktree' ? 'worktree' : 'inherit',
       n: typeof args.n === 'number' ? args.n : undefined,
       tasks: Array.isArray(args.tasks) ? args.tasks.map((item) => String(item)) : undefined,
     });
@@ -216,7 +213,6 @@ export async function runSwarmManagementTool(
       swarmId: active.id,
       name: String(args.name ?? '').trim().toLowerCase(),
       reason: typeof args.reason === 'string' ? args.reason : undefined,
-      force: args.force === true,
     });
     return res.ok ? { text: res.message } : errorResult(res.message);
   }

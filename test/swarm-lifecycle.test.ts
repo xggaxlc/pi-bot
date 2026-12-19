@@ -350,7 +350,6 @@ test('swarm defaults follow global/bot settings and support large n > 16 batches
 });
 
 test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () => {
-  const { execFileSync } = await import('node:child_process');
   const { SWARM_MEMBER_CAPABILITY_VIEW } = await import('../src/runtime/capabilities.js');
   const { isHiddenInternalEntry } = await import('../src/runtime/live-view-entries.js');
   const { upsertEnvironment } = await import('../src/domain/environments.js');
@@ -383,26 +382,19 @@ test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () =
   const badRo = await platform.swarms.createSwarm({ botId: botRoEnv.id, conversationId: dmRoEnv, goal: 'ro env' });
   assert.equal(badRo.ok, false);
 
-  // F5: createSwarm with local git repo, add worktree worker, verify AgentDoc.cwd & refreshMemory, fork to inherit clears cwd.
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-sw-fix-repo-'));
-  try {
-    execFileSync('git', ['init'], { cwd: repo });
-    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
-    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo });
-    fs.writeFileSync(path.join(repo, 'README.md'), 'hi\n', 'utf8');
-    execFileSync('git', ['add', '.'], { cwd: repo });
-    execFileSync('git', ['commit', '-m', 'init'], { cwd: repo });
-
+  // F5: createSwarm ignores legacy repoPath, all members stay inherit without thread cwd.
+  {
     const created = await platform.swarms.createSwarm({
       botId: botFix.id,
       conversationId: dmFix,
       goal: 'verify fixes',
-      repoPath: repo,
+      ...({ repoPath: '/tmp/legacy-ignored-repo' } as Record<string, unknown>),
       maxBoardMessages: 10,
       maxAutoWakes: 4,
     });
     assert.equal(created.ok, true);
     if (!created.ok) return;
+    assert.equal(created.swarm.repoPath, '');
     const swarmId = created.swarm.id;
 
     // F13: direct UNIQUE collision handled cleanly if insertSwarm hits idx_swarms_active_dm.
@@ -420,17 +412,20 @@ test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () =
     const addedWt = await platform.swarms.addMembers({
       swarmId,
       name: 'wt',
-      brief: 'work in worktree',
-      workspace: 'worktree',
+      brief: 'work in shared dir',
+      ...({ workspace: 'worktree' } as Record<string, unknown>),
     });
     assert.equal(addedWt.ok, true, addedWt.message);
     const wtMember = addedWt.members![0]!;
-    const wtAgent = await platform.harnessInstance.snapshot(AgentDoc, conversationIdOf(wtMember.conversationId), ctx);
-    assert.equal(wtAgent?.cwd, wtMember.workspacePath);
+    assert.equal(wtMember.workspaceMode, 'inherit');
+    assert.equal(wtMember.workspacePath, '');
+    assert.equal(wtMember.workspaceBranch, '');
+    const wtThread = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(wtMember.conversationId), ctx);
+    assert.equal(wtThread?.cwd ?? '', '');
 
     await platform.threadService.refreshMemory(wtMember.conversationId);
     const wtAgentAfterRefresh = await platform.harnessInstance.snapshot(AgentDoc, conversationIdOf(wtMember.conversationId), ctx);
-    assert.equal(wtAgentAfterRefresh?.cwd, wtMember.workspacePath);
+    assert.ok(wtAgentAfterRefresh);
 
     // Seed an entry on wt member so fork works.
     const wtConv = await platform.harnessInstance.conversation(conversationIdOf(wtMember.conversationId), ctx);
@@ -440,15 +435,13 @@ test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () =
       swarmId,
       name: 'inh',
       brief: 'inherit mode',
-      workspace: 'inherit',
       fork: 'wt',
     });
     assert.equal(forkedInherit.ok, true, forkedInherit.message);
     const inhMember = forkedInherit.members![0]!;
+    assert.equal(inhMember.workspaceMode, 'inherit');
     const inhThread = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(inhMember.conversationId), ctx);
     assert.equal(inhThread?.cwd ?? '', '');
-    const inhAgent = await platform.harnessInstance.snapshot(AgentDoc, conversationIdOf(inhMember.conversationId), ctx);
-    assert.notEqual(inhAgent?.cwd, wtMember.workspacePath);
 
     // F2 + F18: tool guards refuse followup_*, cancel_task, cancel_subagent, platform, ext_inspect in sw: session.
     const fakeApi = {
@@ -531,17 +524,16 @@ test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () =
     });
     const changesRes = await platform.swarms.getChanges(swarmId);
     assert.ok(changesRes);
+    assert.deepEqual(changesRes!.changes, []);
     const enrichedAp = changesRes!.approvals.find((a) => a.conversationId === wtMember.conversationId);
     assert.equal(enrichedAp?.source?.kind, 'swarm');
     assert.equal(enrichedAp?.source?.id, `${swarmId}:wt`);
 
-    // F11: killMember on a working member with dirty worktree aborts it to 'stopped' before returning blockedByChanges.
-    fs.writeFileSync(path.join(wtMember.workspacePath, 'dirty.txt'), 'wip\n', 'utf8');
+    // F11: killMember on a working member aborts and marks it killed directly without force.
     platform.db.db.prepare("UPDATE swarm_members SET state = 'working' WHERE swarm_id = ? AND name = 'wt'").run(swarmId);
-    const killBlocked = await platform.swarms.killMember({ swarmId, name: 'wt' });
-    assert.equal(killBlocked.ok, false);
-    assert.equal(killBlocked.blockedByChanges, true);
-    assert.equal(platform.swarms.getSwarm(swarmId)!.members.find((m) => m.name === 'wt')?.state, 'stopped');
+    const killRes = await platform.swarms.killMember({ swarmId, name: 'wt' });
+    assert.equal(killRes.ok, true);
+    assert.equal(platform.swarms.getSwarm(swarmId)!.members.find((m) => m.name === 'wt')?.state, 'killed');
 
     // F9: decision card returns 409 on terminal swarm.
     const dmConv = await platform.harnessInstance.conversation(conversationIdOf(dmFix), ctx);
@@ -584,8 +576,6 @@ test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () =
     assert.equal(rbRes.status, 409);
     assert.equal(rbRes.body.error, 'budget exhausted');
     assert.equal(platform.db.getWorkDecision(rbId)?.answer, undefined);
-  } finally {
-    fs.rmSync(repo, { recursive: true, force: true });
   }
 });
 
@@ -808,5 +798,215 @@ test('P2: addMembers rejects fractional n below 1 at maxMembers cap, and updateO
   assert.equal(ov2.swarm?.overview?.summary, 'Keep me');
   assert.equal(ov2.swarm?.overview?.groups.length, 1);
 
-  await platform.swarms.closeSwarm({ swarmId: swId, outcome: 'completed' });
+  const closed = await platform.swarms.closeSwarm({ swarmId: swId, outcome: 'completed' });
+  assert.equal(closed.ok, true);
+  assert.equal(closed.swarm?.overview?.summary, 'Keep me');
+  assert.equal(closed.swarm?.overview?.groups.length, 1);
+  assert.equal(closed.swarm?.overview?.groups.filter((g) => g.status === 'done').length, 1);
+});
+
+test('closeSwarm normalizes overview.groups, emits updated event, and legacy terminal rows read normalized', async () => {
+  const { getSwarmRow, updateSwarmOverviewRow, updateSwarmStatusRow } = await import('../src/db/swarms.js');
+  const bot = platform.store.createBot({ name: 'SwarmOverviewCloseBot', model: primaryModel });
+  const convId = String((await platform.ensureDmThread(bot.id)).id);
+
+  // 1) completed: pending / in_progress / blocked all become done, persisted in DB, and SSE updated emitted.
+  const c1 = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'CloseCompleteOverview',
+    goal: 'Normalize on complete',
+    skipKickoff: true,
+  });
+  assert.equal(c1.ok, true);
+  if (!c1.ok) return;
+  const ov1 = platform.swarms.updateOverview({
+    swarmId: c1.swarm.id,
+    summary: 'Complete summary',
+    groups: [
+      { id: 'g1', title: 'Group 1', status: 'in_progress', members: ['dev'], note: 'coding' },
+      { id: 'g2', title: 'Group 2', status: 'pending', members: ['qa'], note: 'waiting' },
+      { id: 'g3', title: 'Group 3', status: 'blocked', note: 'env' },
+    ],
+  });
+  assert.equal(ov1.ok, true);
+
+  const events1: Array<{ kind: string; swarm: { status: string; overview?: { summary?: string; groups: Array<{ status: string }> } } }> = [];
+  const off1 = platform.events.subscribe((ev) => {
+    if (ev.type === 'swarm') {
+      const data = ev.data as { swarmId?: string; kind: string; swarm: { status: string; overview?: { summary?: string; groups: Array<{ status: string }> } } };
+      if (data.swarmId === c1.swarm.id) events1.push({ kind: data.kind, swarm: data.swarm });
+    }
+  });
+  let closed1;
+  try {
+    closed1 = await platform.swarms.closeSwarm({ swarmId: c1.swarm.id, outcome: 'completed' });
+  } finally {
+    off1();
+  }
+  assert.equal(closed1.ok, true);
+  assert.equal(closed1.swarm?.overview?.summary, 'Complete summary');
+  assert.equal(closed1.swarm?.overview?.updatedAt, closed1.swarm?.closedAt);
+  assert.deepEqual(closed1.swarm?.overview?.groups, [
+    { id: 'g1', title: 'Group 1', status: 'done', members: ['dev'], note: 'coding' },
+    { id: 'g2', title: 'Group 2', status: 'done', members: ['qa'], note: 'waiting' },
+    { id: 'g3', title: 'Group 3', status: 'done', note: 'env' },
+  ]);
+  const dbRow1 = getSwarmRow(platform.db.db, c1.swarm.id);
+  assert.ok(dbRow1?.overview?.groups.every((g) => g.status === 'done'));
+  assert.equal(dbRow1?.overview?.updatedAt, closed1.swarm?.closedAt);
+  const updatedEvent1 = events1.find((e) => e.kind === 'updated');
+  assert.ok(updatedEvent1);
+  assert.equal(updatedEvent1.swarm.status, 'completed');
+  assert.ok(updatedEvent1.swarm.overview?.groups.every((g) => g.status === 'done'));
+
+  // 2) cancelled: in_progress -> pending, blocked/pending/done preserved, summary preserved.
+  const c2 = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'CloseCancelOverview',
+    goal: 'Normalize on cancel',
+    skipKickoff: true,
+  });
+  assert.equal(c2.ok, true);
+  if (!c2.ok) return;
+  platform.swarms.updateOverview({
+    swarmId: c2.swarm.id,
+    summary: 'Cancel summary',
+    groups: [
+      { id: 'g1', title: 'In Progress', status: 'in_progress', members: ['dev'], note: 'half' },
+      { id: 'g2', title: 'Blocked', status: 'blocked', note: 'dep' },
+      { id: 'g3', title: 'Pending', status: 'pending' },
+      { id: 'g4', title: 'Done', status: 'done' },
+    ],
+  });
+  const events2: Array<{ kind: string; swarm: { status: string; overview?: { groups: Array<{ status: string }> } } }> = [];
+  const off2 = platform.events.subscribe((ev) => {
+    if (ev.type === 'swarm') {
+      const data = ev.data as { swarmId?: string; kind: string; swarm: { status: string; overview?: { groups: Array<{ status: string }> } } };
+      if (data.swarmId === c2.swarm.id) events2.push({ kind: data.kind, swarm: data.swarm });
+    }
+  });
+  let closed2;
+  try {
+    closed2 = await platform.swarms.closeSwarm({ swarmId: c2.swarm.id, outcome: 'cancelled' });
+  } finally {
+    off2();
+  }
+  assert.equal(closed2.ok, true);
+  assert.equal(closed2.swarm?.overview?.summary, 'Cancel summary');
+  assert.equal(closed2.swarm?.overview?.updatedAt, closed2.swarm?.closedAt);
+  assert.deepEqual(closed2.swarm?.overview?.groups, [
+    { id: 'g1', title: 'In Progress', status: 'pending', members: ['dev'], note: 'half' },
+    { id: 'g2', title: 'Blocked', status: 'blocked', note: 'dep' },
+    { id: 'g3', title: 'Pending', status: 'pending' },
+    { id: 'g4', title: 'Done', status: 'done' },
+  ]);
+  const dbRow2 = getSwarmRow(platform.db.db, c2.swarm.id);
+  assert.equal(dbRow2?.overview?.groups.some((g) => g.status === 'in_progress'), false);
+  const updatedEvent2 = events2.find((e) => e.kind === 'updated');
+  assert.ok(updatedEvent2);
+  assert.equal(updatedEvent2.swarm.status, 'cancelled');
+  assert.equal(updatedEvent2.swarm.overview?.groups.some((g) => g.status === 'in_progress'), false);
+
+  // 3) summary-only overview (empty groups) keeps summary and original updatedAt untouched.
+  const c3 = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'SummaryOnlyClose',
+    goal: 'Keep summary without groups',
+    skipKickoff: true,
+  });
+  assert.equal(c3.ok, true);
+  if (!c3.ok) return;
+  const ov3 = platform.swarms.updateOverview({ swarmId: c3.swarm.id, summary: 'Only summary' });
+  const ov3At = ov3.swarm?.overview?.updatedAt;
+  const closed3 = await platform.swarms.closeSwarm({ swarmId: c3.swarm.id, outcome: 'completed' });
+  assert.equal(closed3.ok, true);
+  assert.equal(closed3.swarm?.overview?.summary, 'Only summary');
+  assert.deepEqual(closed3.swarm?.overview?.groups, []);
+  assert.equal(closed3.swarm?.overview?.updatedAt, ov3At);
+
+  // 4) legacy un-normalized terminal rows read normalized via getSwarm and listSwarms.
+  const c4 = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'LegacyReadComplete',
+    goal: 'Read legacy completed row',
+    skipKickoff: true,
+  });
+  assert.equal(c4.ok, true);
+  if (!c4.ok) return;
+  updateSwarmOverviewRow(
+    platform.db.db,
+    c4.swarm.id,
+    { summary: 'Old', groups: [{ id: 'g1', title: 'Legacy G1', status: 'in_progress' }], updatedAt: 1000 },
+    1000,
+  );
+  updateSwarmStatusRow(platform.db.db, c4.swarm.id, { status: 'completed', closedAt: 2000, now: 2000 });
+  assert.equal(getSwarmRow(platform.db.db, c4.swarm.id)?.overview?.groups[0]?.status, 'in_progress');
+  assert.equal(platform.swarms.getSwarm(c4.swarm.id)?.overview?.groups[0]?.status, 'done');
+  assert.equal(platform.swarms.listSwarms({ conversationId: convId }).find((s) => s.id === c4.swarm.id)?.overview?.groups[0]?.status, 'done');
+});
+
+test('closeSwarm re-reads latest overview after awaits so concurrent updates are preserved and normalized', async () => {
+  const { SwarmService } = await import('../src/runtime/swarm/service.js');
+  const { getSwarmRow } = await import('../src/db/swarms.js');
+  const bot = platform.store.createBot({ name: 'SwarmCloseRaceBot', model: primaryModel });
+  const convId = String((await platform.ensureDmThread(bot.id)).id);
+  const created = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'CloseRace',
+    goal: 'Do not clobber concurrent overview updates',
+    skipKickoff: true,
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+
+  const added = await platform.swarms.addMembers({ swarmId: created.swarm.id, name: 'dev', brief: 'work' });
+  assert.equal(added.ok, true);
+  platform.swarms.updateOverview({
+    swarmId: created.swarm.id,
+    summary: 'Stale summary',
+    groups: [{ id: 'g1', title: 'Initial', status: 'in_progress', members: ['dev'] }],
+  });
+
+  const racingService = new SwarmService({
+    db: platform.db,
+    store: platform.store,
+    events: platform.events,
+    models: platform.models,
+    harness: () => platform.harnessInstance,
+    threads: () => platform.threadService,
+    disableStallMonitor: true,
+    stopBackgroundJobsForConversation: async () => {
+      // Simulate a concurrent overview update landing while closeSwarm awaits member cleanup.
+      platform.swarms.updateOverview({
+        swarmId: created.swarm.id,
+        summary: 'Concurrent summary',
+        groups: [
+          { id: 'g1', title: 'Initial', status: 'done', members: ['dev'] },
+          { id: 'g2', title: 'Followup', status: 'in_progress', members: ['dev'] },
+        ],
+      });
+    },
+  });
+  try {
+    const closed = await racingService.closeSwarm({ swarmId: created.swarm.id, outcome: 'completed' });
+    assert.equal(closed.ok, true);
+    assert.equal(closed.swarm?.overview?.summary, 'Concurrent summary');
+    assert.deepEqual(closed.swarm?.overview?.groups, [
+      { id: 'g1', title: 'Initial', status: 'done', members: ['dev'] },
+      { id: 'g2', title: 'Followup', status: 'done', members: ['dev'] },
+    ]);
+    const dbRow = getSwarmRow(platform.db.db, created.swarm.id);
+    assert.equal(dbRow?.overview?.summary, 'Concurrent summary');
+    assert.deepEqual(dbRow?.overview?.groups, [
+      { id: 'g1', title: 'Initial', status: 'done', members: ['dev'] },
+      { id: 'g2', title: 'Followup', status: 'done', members: ['dev'] },
+    ]);
+  } finally {
+    racingService.stop();
+  }
 });

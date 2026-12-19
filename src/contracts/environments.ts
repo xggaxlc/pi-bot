@@ -37,9 +37,9 @@ export interface RemoteEnvironmentConfig {
   identityFile?: string;
   cwd: string;
   enabled?: boolean;
-  /** 标记为只读环境时，Swarm 禁止在此创建 worktree。 */
+  /** 标记为只读环境时，Swarm 禁止在此开启或添加成员。 */
   readOnly?: boolean;
-  /** 受保护的绝对路径前缀列表，Swarm 禁止在这些路径或其子目录内创建 worktree。 */
+  /** 环境配置保留字段：受保护的绝对路径前缀列表（受管 worktree 移除后当前不参与 Swarm 校验）。 */
   protectedPaths?: string[];
   hostKey?: EnvironmentHostKeyRecord;
 }

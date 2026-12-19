@@ -4,7 +4,7 @@ import type { ApprovalRequest, ApprovalSource } from '../contracts/work.js';
 import type { BotDb } from '../db.js';
 import { getEnvironment } from '../domain/environments.js';
 import { expandToolPath, isPathInside, resolveCanonicalPath } from '../domain/path-normalize.js';
-import type { BackgroundApprovalPolicy, Capability } from '../domain/security.js';
+import type { BackgroundApprovalPolicy } from '../domain/security.js';
 import { precheckPromote } from '../domain/skill-promote.js';
 import { isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
 import { isAssignmentSession, isRoutineWorkerSession, isSubagentSession, isSwarmMemberSession } from './session-kind.js';
@@ -24,34 +24,6 @@ export function approvalSessionKindOf(thread?: { taskId?: string } | null): Appr
   if (isSubagentSession(thread)) return 'subagent';
   if (isAssignmentSession(thread)) return 'assignment';
   return 'dm';
-}
-
-/** 将 `swarm` 管理工具的写动作（绑定仓库/建 worktree/force kill）归入 `platform.write`，其余放行。 */
-export function classifySwarmCapability(
-  args: Record<string, unknown>,
-  activeSwarm?: { envId: string; repoPath: string },
-  remoteId?: string,
-): { capability: Capability | undefined; reason: string } {
-  const action = String(args.action ?? '').trim().toLowerCase();
-  const envId = String(args.envId ?? '').trim() || activeSwarm?.envId || remoteId || 'local';
-  const repoPath = String(args.repoPath ?? '').trim() || activeSwarm?.repoPath || '';
-  if (action === 'create' && String(args.repoPath ?? '').trim()) {
-    return {
-      capability: 'platform.write',
-      reason: `Swarm 绑定仓库操作：create（env=${envId}，repo=${String(args.repoPath).trim()}）`,
-    };
-  }
-  if (action === 'add' && String(args.workspace ?? '').trim().toLowerCase() === 'worktree') {
-    const target = String(args.name ?? '').trim();
-    const detail = [target ? `成员 ${target}` : '', `env=${envId}`, repoPath ? `repo=${repoPath}` : ''].filter(Boolean).join('，');
-    return { capability: 'platform.write', reason: `Swarm 创建 worktree：add（${detail}）` };
-  }
-  if (action === 'kill' && args.force === true) {
-    const target = String(args.name ?? '').trim();
-    const detail = [target ? `成员 ${target}` : '', `env=${envId}`, repoPath ? `repo=${repoPath}` : ''].filter(Boolean).join('，');
-    return { capability: 'platform.write', reason: `Swarm 强制终止并移除 worktree（--force）：kill（${detail}）` };
-  }
-  return { capability: undefined, reason: '' };
 }
 
 export function approvalSessionKindLabel(kind: ApprovalSessionKind): string {

@@ -35,12 +35,6 @@ function statusStripeColor(status: SwarmStatus): string {
   }
 }
 
-function formatRepoLabel(envId: string | undefined, repoPath: string): string {
-  const parts = repoPath.replace(/[\\/]+$/, '').split(/[\\/]/);
-  const base = parts[parts.length - 1] || repoPath;
-  return envId && envId !== 'local' ? `${envId}:${base}` : base;
-}
-
 function lookupSwarm(swarmId: string, byConversation: Record<string, SwarmView[]>, details: Record<string, SwarmView>): SwarmView | undefined {
   if (details[swarmId]) return details[swarmId];
   for (const list of Object.values(byConversation)) {
@@ -123,14 +117,6 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
                     <>
                       <span>·</span>
                       <span>{t('swarm.card.stopped', { count: counts.stopped })}</span>
-                    </>
-                  )}
-                  {live?.repoPath && (
-                    <>
-                      <span>·</span>
-                      <span className="font-mono text-[10.5px] truncate max-w-[200px]" title={`${live.envId || 'local'} · ${live.repoPath}`}>
-                        {formatRepoLabel(live.envId, live.repoPath)}
-                      </span>
                     </>
                   )}
                 </>

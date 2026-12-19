@@ -68,13 +68,9 @@ export function killSwarmMember(
   swarmId: string,
   name: string,
   reason?: string,
-  force?: boolean,
 ): Promise<{ ok: boolean; message: string; member?: SwarmMemberView }> {
   return api(`/api/swarms/${encodeURIComponent(swarmId)}/members/${encodeURIComponent(name)}/kill`, {
     method: 'POST',
-    body: {
-      ...(reason ? { reason } : {}),
-      ...(force ? { force: true } : {}),
-    },
+    body: reason ? { reason } : {},
   });
 }

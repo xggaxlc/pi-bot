@@ -154,14 +154,15 @@ test('B2/B5: stale GET never overwrites newer detail/SSE, openSwarmDrawer skips 
   assert.equal(swarmStore.getSwarmState().messagesBySwarm.sw2?.length, 1);
 });
 
-test('B3/B4/B6 source guards: errors surfaced, no fake active/80 defaults, forceKillMember cleared on non-409, visibilitychange wired', () => {
+test('B3/B4/B6 source guards: errors surfaced, no fake active/80 defaults, no repoPath/worktree/forceKill UI, visibilitychange wired', () => {
   const card = readWebSource('features/swarm/SwarmCard.tsx');
   assert.equal(card.includes("live?.status ?? 'active'"), false);
   assert.equal(card.includes('live?.maxAutoWakes ?? 80'), false);
   assert.equal(card.includes('swarm.card.wakeBudget'), false);
   assert.equal(card.includes('wakePct'), false);
   assert.match(card, /setActionError/);
-  assert.match(card, /formatRepoLabel/);
+  assert.equal(card.includes('formatRepoLabel'), false);
+  assert.equal(card.includes('repoPath'), false);
   assert.equal(card.includes('pendingApprovals'), false);
   assert.equal(card.includes('countPendingApprovalsForSwarm'), false);
 
@@ -191,10 +192,11 @@ test('B3/B4/B6 source guards: errors surfaced, no fake active/80 defaults, force
   assert.match(wakeRow, /openSwarmDrawer\(wake\.swarmId, 'board'\)/);
 
   const members = readWebSource('features/swarm/SwarmMembersTab.tsx');
-  assert.match(members, /else setForceKillMember\(null\)/);
+  assert.equal(members.includes('forceKillMember'), false);
+  assert.equal(members.includes('blockedByChanges'), false);
+  assert.equal(members.includes("workspaceMode === 'worktree'"), false);
   assert.match(members, /const isSwarmMutable = swarm\.status === 'active' \|\| swarm\.status === 'paused';/);
   assert.match(members, /const canKill = isSwarmMutable && member\.state !== 'killed';/);
-  assert.match(members, /\{isSwarmMutable && forceKillMember && \(/);
   assert.match(members, /\{canKill && \(/);
   assert.match(members, /resolveWorkModelLabel/);
   assert.match(members, /data-testid="swarm-member-model-badge"/);

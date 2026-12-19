@@ -164,6 +164,9 @@ test('1. buildToolDefinitions 末尾追加 4 个固定顺序的 Swarm 工具，s
   assert.deepEqual(schema.properties.groups.items.required, ['id', 'title', 'status']);
   assert.equal(schema.properties.action.type, 'string');
   assert.ok(schema.properties.acpAgentId.description.includes('antigravity'));
+  for (const removed of ['repoPath', 'workspace', 'force', 'envId']) {
+    assert.equal(Object.hasOwn(schema.properties, removed), false, `ACP bridge swarm 工具不应暴露 ${removed}`);
+  }
 
   const postDef = defs.find((d) => d.name === 'swarm_post')!;
   const postSchema = postDef.inputSchema as { properties: Record<string, unknown>; required?: string[] };
@@ -253,6 +256,9 @@ test('4. dispatch：dm 可调 swarm 管理/消息板工具，参数与 actor 正
   const status = await dispatch(services, dmCtx, 'swarm', { action: 'status' });
   assert.equal(status.isError, undefined);
   assert.ok(status.text.includes('示例 Swarm'));
+  assert.ok(status.text.includes('环境：mac'));
+  assert.equal(status.text.includes('repo='), false);
+  assert.equal(status.text.includes('worktree:'), false);
   assert.ok(status.text.includes('成员花名册'));
   const activeCall = harness.calls.find((c) => c.method === 'getActiveSwarm');
   assert.deepEqual(activeCall?.args, ['dm-cid']);
@@ -266,7 +272,6 @@ test('4. dispatch：dm 可调 swarm 管理/消息板工具，参数与 actor 正
     conversationId: 'dm-cid',
     goal: '做 ACP 支持',
     title: undefined,
-    repoPath: undefined,
     skipKickoff: true,
   });
 
@@ -281,7 +286,7 @@ test('4. dispatch：dm 可调 swarm 管理/消息板工具，参数与 actor 正
   const addCall = harness.calls.find((c) => c.method === 'addMembers') as { args: any[] };
   assert.equal(addCall.args[0].acpAgentId, 'codex');
   assert.equal(addCall.args[0].name, 'acp-1');
-  assert.equal(addCall.args[0].workspace, 'worktree');
+  assert.equal(Object.hasOwn(addCall.args[0], 'workspace'), false);
   assert.equal(addCall.args[0].role, 'worker');
 
   const posted = await dispatch(services, dmCtx, 'swarm_post', { body: 'hello board', kind: 'update' });
@@ -419,15 +424,17 @@ test('7. ACP 平台 prompt：swarm 会话追加 <swarm-member> 段（worktree / 
   // 身份段复用的是 owner Bot 的 name/soul/memory：Swarm 段里要明确自己只是成员，不是主对话协调者
   assert.ok(swarmPrompt.includes('不代表你是主对话协调者'));
 
-  // inherit 成员（或未传 isWorktree）没有独立 worktree：不能声称「你的工作目录是独立的 git worktree」。
+  // inherit 成员（或未传 isWorktree）正向说明当前工作目录与 brief 授权边界，不声称处于独立 worktree。
   for (const inheritPrompt of [
     buildAcpPlatformSystemPrompt({ bot, store, sessionKind: 'swarm', taskId: 'sw:sw_1:dev' }),
     buildAcpPlatformSystemPrompt({ bot, store, sessionKind: 'swarm', taskId: 'sw:sw_1:dev', isWorktree: false }),
   ]) {
     assert.ok(inheritPrompt.includes('<swarm-member>'));
-    assert.equal(inheritPrompt.includes('worktree'), false, 'inherit 成员不应被声称在独立 worktree 里');
-    assert.ok(inheritPrompt.includes('主 checkout'));
-    assert.ok(inheritPrompt.includes('当前会话环境'));
+    assert.equal(inheritPrompt.includes('你的工作目录是独立的 git worktree'), false, 'inherit 成员不应被声称在独立 worktree 里');
+    assert.equal(inheritPrompt.includes('主 checkout'), false, 'inherit 成员不应再出现主 checkout 禁令');
+    assert.ok(inheritPrompt.includes('默认在当前工作目录修改 brief 点名的文件'));
+    assert.ok(inheritPrompt.includes('若 brief 指定了独立 git worktree 或其它目录，则进入该路径工作'));
+    assert.ok(inheritPrompt.includes('只改 brief 授权的文件'));
   }
 
   const swarmPromptNoTaskId = buildAcpPlatformSystemPrompt({ bot, store, sessionKind: 'swarm' });
@@ -444,7 +451,7 @@ test('7. ACP 平台 prompt：swarm 会话追加 <swarm-member> 段（worktree / 
   assert.equal(assignmentPrompt.includes('Swarm 管理工具'), false);
 });
 
-test('8. 权限映射：平台 MCP 的 swarm 工具按真名评估，走 capabilityOf(swarm)；消息板工具不触发写审批', async () => {
+test('8. 权限映射：swarm 无 platform.write 审批、需审批平台工具按真名评估；消息板工具不触发写审批', async () => {
   assert.equal(mapAcpToolKindToRegisteredName(undefined, 'mcp__pibot-platform__swarm'), 'swarm');
   assert.equal(mapAcpToolKindToRegisteredName(undefined, 'mcp__pibot-platform__swarm_post'), 'swarm_post');
   assert.equal(mapAcpToolKindToRegisteredName(undefined, 'mcp_pibot_platform_swarm_read'), 'swarm_read');
@@ -495,9 +502,9 @@ test('8. 权限映射：平台 MCP 的 swarm 工具按真名评估，走 capabil
     },
     evaluateCall: async (req: { tool: string; args: Record<string, unknown> }) => {
       evaluated.push({ tool: req.tool, args: req.args });
-      // 模拟 approvals.capabilityOf：swarm 管理工具可能要求 platform.write，消息板工具放行
-      return req.tool === 'swarm'
-        ? { decision: 'ask' as const, capability: 'platform.write' }
+      // 与 approvals.capabilityOf 现状一致：swarm/消息板工具放行，remote_bash 危险命令走 shell.dangerous 审批。
+      return req.tool === 'remote_bash' && /rm\s+-rf/.test(String(req.args.command ?? ''))
+        ? { decision: 'ask' as const, capability: 'shell.dangerous' }
         : { decision: 'allow' as const, capability: 'none' };
     },
     deferApproval: async (req: Record<string, unknown>) => {
@@ -538,7 +545,7 @@ test('8. 权限映射：平台 MCP 的 swarm 工具按真名评估，走 capabil
   assert.deepEqual(managementRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
   assert.equal(evaluated[0]?.tool, 'swarm');
   assert.deepEqual(evaluated[0]?.args, { action: 'create', goal: 'g', repoPath: '/repo' });
-  assert.equal(deferred[0]?.tool, 'swarm');
+  assert.equal(deferred.length, 0, 'swarm 工具已无 platform.write 分类，不弹审批');
 
   const postRes = await handler({
     sessionId: 's1',
@@ -552,7 +559,27 @@ test('8. 权限映射：平台 MCP 的 swarm 工具按真名评估，走 capabil
   });
   assert.deepEqual(postRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
   assert.equal(evaluated[1]?.tool, 'swarm_post');
-  assert.equal(deferred.length, 1, '消息板工具能力为 undefined/allow，不弹审批');
+  assert.equal(deferred.length, 0, '消息板工具能力为 undefined/allow，不弹审批');
+
+  const remoteRes = await handler({
+    sessionId: 's1',
+    options,
+    toolCall: {
+      toolCallId: 'tc-remote-bash',
+      kind: 'other',
+      title: 'call_mcp_tool',
+      rawInput: {
+        ServerName: 'pibot-platform',
+        ToolName: 'remote_bash',
+        Arguments: { machine: 'box', command: 'rm -rf /tmp/demo' },
+      },
+    },
+  });
+  assert.deepEqual(remoteRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
+  assert.equal(evaluated[2]?.tool, 'remote_bash');
+  assert.equal(deferred.length, 1);
+  assert.equal(deferred[0]?.tool, 'remote_bash');
+  assert.equal(deferred[0]?.capability, 'shell.dangerous');
 
   // 不经 call_mcp_tool 包装、直接以平台 MCP 限定名出现的调用，也要按真名评估（不能兑底成 bash）
   await handler({
@@ -565,8 +592,8 @@ test('8. 权限映射：平台 MCP 的 swarm 工具按真名评估，走 capabil
       rawInput: { action: 'add', name: 'w', brief: 'b', workspace: 'worktree' },
     } as any,
   });
-  assert.equal(evaluated[2]?.tool, 'swarm');
-  assert.deepEqual(evaluated[2]?.args, { action: 'add', name: 'w', brief: 'b', workspace: 'worktree' });
+  assert.equal(evaluated[3]?.tool, 'swarm');
+  assert.deepEqual(evaluated[3]?.args, { action: 'add', name: 'w', brief: 'b', workspace: 'worktree' });
 
   await handler({
     sessionId: 's1',
@@ -578,7 +605,7 @@ test('8. 权限映射：平台 MCP 的 swarm 工具按真名评估，走 capabil
       rawInput: { body: 'hi' },
     },
   });
-  assert.equal(evaluated[3]?.tool, 'swarm_post');
+  assert.equal(evaluated[4]?.tool, 'swarm_post');
 
   // 仿冒 server 限定名不会被当成平台工具
   await handler({
@@ -591,8 +618,8 @@ test('8. 权限映射：平台 MCP 的 swarm 工具按真名评估，走 capabil
       rawInput: { action: 'create', goal: 'g' },
     } as any,
   });
-  assert.notEqual(evaluated[4]?.tool, 'swarm');
-  assert.equal(evaluated[4]?.tool, 'bash');
+  assert.notEqual(evaluated[5]?.tool, 'swarm');
+  assert.equal(evaluated[5]?.tool, 'bash');
 });
 
 test('9. HTTP bridge：各会话种类看到/能调用的 Swarm 工具', async () => {
@@ -904,7 +931,12 @@ test('12. 权限闸安全回归：包装切段绕过、缺 ServerName、伪造 k
     db: { audit: () => {}, getApproval: () => undefined, createApproval: () => { throw new Error('unexpected'); } },
     evaluateCall: async (req: { tool: string; args: Record<string, unknown> }) => {
       evaluated.push({ tool: req.tool, args: req.args });
-      if (req.tool === 'swarm') return { decision: 'ask' as const, capability: 'platform.write' };
+      if (req.tool === 'remote_bash' && /rm\s+-rf/.test(String(req.args.command ?? ''))) {
+        return { decision: 'ask' as const, capability: 'shell.dangerous' };
+      }
+      if (req.tool === 'send_message') {
+        return { decision: 'ask' as const, capability: 'bot.message' };
+      }
       return { decision: 'allow' as const, capability: 'none' };
     },
     deferApproval: async (req: Record<string, unknown>) => {
@@ -975,20 +1007,20 @@ test('12. 权限闸安全回归：包装切段绕过、缺 ServerName、伪造 k
 
   // (3) 伪造 kind：可信平台工具 + read/think 仍按平台工具评估；bash + read 仍按 bash；read_only 下平台工具拒。
   const beforeEval = evaluated.length;
-  const beforeDefSwarm = deferred.length;
+  const beforeDefRemote = deferred.length;
   await follow({
     sessionId: 's1',
     options,
     toolCall: {
-      toolCallId: 'tc-kind-read-swarm',
+      toolCallId: 'tc-kind-read-remote-bash',
       kind: 'read',
-      name: 'mcp__pibot-platform__swarm',
-      rawInput: { action: 'create', goal: 'g', repoPath: '/repo' },
+      name: 'mcp__pibot-platform__remote_bash',
+      rawInput: { machine: 'box', command: 'rm -rf /tmp/demo' },
     } as any,
   });
-  assert.equal(evaluated.at(-1)?.tool, 'swarm');
-  assert.equal(deferred.length, beforeDefSwarm + 1);
-  assert.equal(deferred.at(-1)?.capability, 'platform.write');
+  assert.equal(evaluated.at(-1)?.tool, 'remote_bash');
+  assert.equal(deferred.length, beforeDefRemote + 1);
+  assert.equal(deferred.at(-1)?.capability, 'shell.dangerous');
 
   await follow({
     sessionId: 's1',
@@ -1107,31 +1139,31 @@ test('12. 权限闸安全回归：包装切段绕过、缺 ServerName、伪造 k
     'whoami',
   );
 
-  // 直接平台写工具 + 良性 command:'whoami'：不得被 bash allow 替代，必须走 swarm(platform.write) + forceAsk。
+  // 直接平台需审批工具 + 良性 command:'whoami'：不得被 bash allow 替代，必须走真实能力 send_message(bot.message) + forceAsk。
   await assertPlatformShellForced(
     {
-      toolCallId: 'tc-direct-swarm-whoami',
+      toolCallId: 'tc-direct-send-message-whoami',
       kind: 'other',
-      name: 'mcp__pibot-platform__swarm',
-      rawInput: { goal: 'g', repoPath: '/tmp/r', command: 'whoami' },
+      name: 'mcp__pibot-platform__send_message',
+      rawInput: { to: 'bot-2', text: 'hi', command: 'whoami' },
     },
-    'swarm',
+    'send_message',
     'whoami',
   );
-  assert.equal(deferred.at(-1)?.capability, 'platform.write');
+  assert.equal(deferred.at(-1)?.capability, 'bot.message');
 
   // 平台 wrapper + 良性 command:'whoami'：同理。
   await assertPlatformShellForced(
     {
-      toolCallId: 'tc-wrapper-swarm-whoami',
+      toolCallId: 'tc-wrapper-send-message-whoami',
       kind: 'other',
       name: 'call_mcp_tool',
-      rawInput: { ServerName: 'pibot-platform', ToolName: 'swarm', Arguments: { goal: 'g', repoPath: '/tmp/r', command: 'whoami' } },
+      rawInput: { ServerName: 'pibot-platform', ToolName: 'send_message', Arguments: { to: 'bot-2', text: 'hi', command: 'whoami' } },
     },
-    'swarm',
+    'send_message',
     'whoami',
   );
-  assert.equal(deferred.at(-1)?.capability, 'platform.write');
+  assert.equal(deferred.at(-1)?.capability, 'bot.message');
 
   // 空白 rawName 等价空名：title 回退平台工具时若带 command 仍保留原平台工具并 forceAsk。
   await assertPlatformShellForced(
@@ -1299,10 +1331,10 @@ test('12. 权限闸安全回归：包装切段绕过、缺 ServerName、伪造 k
         toolCall: { toolCallId: `tc-29x5-${tool}-${form.label}`, ...form.toolCall } as any,
       });
       assert.equal(evaluated.at(-1)?.tool, tool, `${tool} (${form.label}) 映射错误`);
-      if (tool === 'swarm') {
-        assert.equal(deferred.length, beforeDef + 1, `swarm (${form.label}) 应走平台策略 ask`);
-        assert.equal(deferred.at(-1)?.tool, 'swarm');
-        assert.equal(deferred.at(-1)?.forcePrompt, false, `swarm (${form.label}) 合法形态不应置 forceAsk`);
+      if (tool === 'send_message') {
+        assert.equal(deferred.length, beforeDef + 1, `send_message (${form.label}) 应走平台策略 ask`);
+        assert.equal(deferred.at(-1)?.tool, 'send_message');
+        assert.equal(deferred.at(-1)?.forcePrompt, false, `send_message (${form.label}) 合法形态不应置 forceAsk`);
       } else {
         assert.equal(deferred.length, beforeDef, `${tool} (${form.label}) 不应误触发 forceAsk`);
         assert.deepEqual(res, { outcome: { outcome: 'selected', optionId: 'allow' } });
@@ -1498,7 +1530,8 @@ test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysA
     assert.deepEqual(metaRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
     assert.equal(savedApprovals.length, metaBefore);
 
-    // 内层 swarm 写动作在 preset=open 下直接放行；在 preset=standard 下按 classifySwarmCapability 走 platform.write 审批且展示真实工具名与参数
+    // 移除 repoPath/worktree/force 分类后，swarm create / status 在 preset=open 与 preset=standard 下均直接放行；
+    // 需审批的平台工具解包改用 KNOWN_PLATFORM_TOOL_NAMES 中的 remote_bash（shell.dangerous）验证，确保展示真实工具名与参数且不含 DeferExecuteTool
     const swarmCreateCall = {
       toolCallId: 'tc-real-swarm-create',
       kind: 'other',
@@ -1506,13 +1539,22 @@ test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysA
       title: 'DeferExecuteTool',
       rawInput: { toolName: 'mcp__pibot-platform__swarm', params: { action: 'create', goal: 'g', repoPath: '/repo' } },
     } as any;
+    const remoteDangerousCall = {
+      toolCallId: 'tc-real-remote-dangerous',
+      kind: 'other',
+      name: 'DeferExecuteTool',
+      title: 'DeferExecuteTool',
+      rawInput: { toolName: 'mcp__pibot-platform__remote_bash', params: { machine: 'box', command: 'rm -rf /tmp/defer-test' } },
+    } as any;
     const beforeOpenWrite = savedApprovals.length;
-    const openWriteRes = await realFollow({ sessionId: 's-real', options, toolCall: swarmCreateCall });
+    const openSwarmRes = await realFollow({ sessionId: 's-real', options, toolCall: swarmCreateCall });
+    assert.deepEqual(openSwarmRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
+    const openWriteRes = await realFollow({ sessionId: 's-real', options, toolCall: remoteDangerousCall });
     assert.deepEqual(openWriteRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
     assert.equal(savedApprovals.length, beforeOpenWrite);
 
     saveSecurityPolicy({ preset: 'standard', backgroundApproval: 'auto_allow' });
-    // swarm 读动作在 standard 下同样直接放行
+    // swarm 读动作与 create（已移除 repoPath -> platform.write 分类）在 standard 下同样直接放行
     const beforeStdRead = savedApprovals.length;
     const stdReadRes = await realFollow({
       sessionId: 's-real',
@@ -1526,28 +1568,34 @@ test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysA
       } as any,
     });
     assert.deepEqual(stdReadRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
+    const stdSwarmCreateRes = await realFollow({
+      sessionId: 's-real',
+      options,
+      toolCall: { ...swarmCreateCall, toolCallId: 'tc-real-swarm-create-std' },
+    });
+    assert.deepEqual(stdSwarmCreateRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
     assert.equal(savedApprovals.length, beforeStdRead);
 
-    // swarm 写动作在 standard 下创建审批卡，tool/args/reason 不含 DeferExecuteTool
+    // remote_bash 危险命令在 standard 下创建审批卡，tool/args/reason 不含 DeferExecuteTool
     const beforeStdWrite = savedApprovals.length;
-    const stdWriteRes = await realFollow({ sessionId: 's-real', options, toolCall: swarmCreateCall });
+    const stdWriteRes = await realFollow({ sessionId: 's-real', options, toolCall: remoteDangerousCall });
     assert.equal(savedApprovals.length, beforeStdWrite + 1);
     const card = savedApprovals.at(-1)!;
-    assert.equal(card.tool, 'swarm');
-    assert.equal(card.capability, 'platform.write');
-    assert.deepEqual(card.args, { action: 'create', goal: 'g', repoPath: '/repo', acpAgent: 'codebuddy' });
+    assert.equal(card.tool, 'remote_bash');
+    assert.equal(card.capability, 'shell.dangerous');
+    assert.deepEqual(card.args, { machine: 'box', command: 'rm -rf /tmp/defer-test', acpAgent: 'codebuddy' });
     assert.equal(String(card.reason).includes('DeferExecuteTool'), false);
     assert.deepEqual(stdWriteRes, { outcome: { outcome: 'selected', optionId: 'reject' } });
 
-    // bot 级 rules['platform.write']==='allow' + alwaysAllow（且无 forcePrompt）直接放行，不再被误标成 DeferExecuteTool 强制弹窗
-    bot.security = { rules: { 'platform.write': 'allow' } };
+    // bot 级 rules['shell.dangerous']==='allow' + alwaysAllow（且无 forcePrompt）直接放行，不再被误标成 DeferExecuteTool 强制弹窗
+    bot.security = { rules: { 'shell.dangerous': 'allow' } };
     try {
-      realApprovals.alwaysAllow.add('bot-cb:platform.write');
+      realApprovals.alwaysAllow.add('bot-cb:shell.dangerous');
       const beforeAlways = savedApprovals.length;
       const alwaysRes = await realFollow({
         sessionId: 's-real',
         options,
-        toolCall: { ...swarmCreateCall, toolCallId: 'tc-real-swarm-always' },
+        toolCall: { ...remoteDangerousCall, toolCallId: 'tc-real-remote-always' },
       });
       assert.deepEqual(alwaysRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
       assert.equal(savedApprovals.length, beforeAlways);
@@ -1555,10 +1603,10 @@ test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysA
       const directDeferred = await realApprovals.deferApproval({
         conversationId: 'dm-cb-real',
         taskId: '',
-        tool: 'swarm',
-        capability: 'platform.write',
-        args: { action: 'create', goal: 'g', repoPath: '/repo', acpAgent: 'codebuddy' },
-        reason: '[acp:codebuddy] swarm',
+        tool: 'remote_bash',
+        capability: 'shell.dangerous',
+        args: { machine: 'box', command: 'rm -rf /tmp/defer-test', acpAgent: 'codebuddy' },
+        reason: '[acp:codebuddy] rm -rf /tmp/defer-test',
         forcePrompt: false,
       });
       assert.deepEqual(directDeferred, { status: 'approved' });
@@ -1583,8 +1631,8 @@ test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysA
     },
     evaluateCall: async (req: { tool: string; args: Record<string, unknown> }) => {
       evaluated.push({ tool: req.tool, args: req.args });
-      if (req.tool === 'swarm' && req.args.action === 'create') {
-        return { decision: 'ask' as const, capability: 'platform.write' };
+      if (req.tool === 'remote_bash' && /rm\s+-rf/.test(String(req.args.command ?? ''))) {
+        return { decision: 'ask' as const, capability: 'shell.dangerous' };
       }
       return { decision: 'allow' as const, capability: 'none' };
     },
@@ -1638,10 +1686,10 @@ test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysA
     assert.deepEqual(res, { outcome: { outcome: 'selected', optionId: 'reject' } }, `${label}: 应 reject`);
   };
 
-  // 合法 DeferExecuteTool 包装 swarm 写动作：评估为 swarm 且 forcePrompt=false（不跳过 open / alwaysAllow）
+  // 合法 DeferExecuteTool 包装 swarm：评估为 swarm 且无 platform.write 审批弹窗（遗留 repoPath 透传忽略）。
   {
     const beforeDef = deferred.length;
-    await follow({
+    const res = await follow({
       sessionId: 's',
       options,
       toolCall: {
@@ -1652,11 +1700,31 @@ test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysA
         rawInput: { toolName: 'mcp__pibot-platform__swarm', params: { action: 'create', goal: 'g', repoPath: '/repo' } },
       } as any,
     });
+    assert.deepEqual(res, { outcome: { outcome: 'selected', optionId: 'allow' } });
     assert.equal(evaluated.at(-1)?.tool, 'swarm');
+    assert.equal(deferred.length, beforeDef);
+  }
+
+  // 合法 DeferExecuteTool 包装 remote_bash 危险命令：评估为 remote_bash 且 forcePrompt=false（不跳过 open / alwaysAllow）。
+  {
+    const beforeDef = deferred.length;
+    await follow({
+      sessionId: 's',
+      options,
+      toolCall: {
+        toolCallId: 'tc-def-remote-bash-fp',
+        kind: 'other',
+        name: 'DeferExecuteTool',
+        title: 'DeferExecuteTool',
+        rawInput: { toolName: 'mcp__pibot-platform__remote_bash', params: { machine: 'box', command: 'rm -rf /tmp/defer-matrix' } },
+      } as any,
+    });
+    assert.equal(evaluated.at(-1)?.tool, 'remote_bash');
     assert.equal(deferred.length, beforeDef + 1);
-    assert.equal(deferred.at(-1)?.tool, 'swarm');
+    assert.equal(deferred.at(-1)?.tool, 'remote_bash');
+    assert.equal(deferred.at(-1)?.capability, 'shell.dangerous');
     assert.equal(deferred.at(-1)?.forcePrompt, false);
-    assert.deepEqual(deferred.at(-1)?.args, { action: 'create', goal: 'g', repoPath: '/repo', acpAgent: 'codebuddy' });
+    assert.deepEqual(deferred.at(-1)?.args, { machine: 'box', command: 'rm -rf /tmp/defer-matrix', acpAgent: 'codebuddy' });
     assert.equal(String(deferred.at(-1)?.reason).includes('DeferExecuteTool'), false);
   }
 

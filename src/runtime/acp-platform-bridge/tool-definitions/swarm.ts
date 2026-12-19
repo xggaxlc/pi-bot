@@ -17,10 +17,6 @@ export function buildSwarmToolDefinitions(): McpToolDef[] {
           },
           goal: { type: 'string', description: 'create 必填：Swarm 总目标，写清要交付的内容与验收方式。' },
           title: { type: 'string', description: 'create 可选：Swarm 标题，默认取 goal 首行。' },
-          repoPath: {
-            type: 'string',
-            description: 'create 可选：绑定仓库的绝对路径（成员 worktree 隔离用）；省略则不绑仓库。',
-          },
           name: { type: 'string', description: '成员名（add/model/kill 使用）：小写字母/数字/-/_，1–24 位。' },
           brief: { type: 'string', description: 'add 必填：分身初始任务书，自包含并自动发到消息板 @成员。' },
           role: { type: 'string', description: 'add 可选：worker（默认）或 verifier。' },
@@ -30,10 +26,6 @@ export function buildSwarmToolDefinitions(): McpToolDef[] {
             description: 'add/model 可选：off / minimal / low / medium / high / xhigh / max。',
           },
           fork: { type: 'string', description: 'add 可选：coordinator 或已有成员名，继承其会话上下文。' },
-          workspace: {
-            type: 'string',
-            description: 'add 可选：inherit（默认）或 worktree（独立 git worktree 隔离，需启动时配置仓库路径）。',
-          },
           acpAgentId: {
             type: 'string',
             description: 'add 可选：外部 ACP 智能体 id，如 antigravity/codex/codebuddy；与 model/thinkingLevel 互斥，v1 不支持 fork。',
@@ -49,10 +41,6 @@ export function buildSwarmToolDefinitions(): McpToolDef[] {
           },
           wake: { type: 'boolean', description: 'model 可选：切换模型后是否立刻唤醒该成员。' },
           reason: { type: 'string', description: 'pause/kill 可选：原因说明。' },
-          force: {
-            type: 'boolean',
-            description: 'kill 可选：若成员 worktree 存在未提交改动或未合并提交，是否强制终止并移除目录（默认 false）。',
-          },
           outcome: { type: 'string', description: 'close 可选：completed（默认）或 cancelled。' },
           summary: { type: 'string', description: 'overview/close 可选：整体摘要或收口结论。' },
           resetBudget: {

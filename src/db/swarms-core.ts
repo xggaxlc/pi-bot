@@ -12,6 +12,7 @@ import type {
   SwarmWakeStatus,
   SwarmWorkspaceMode,
 } from '../contracts/swarm.js';
+import { normalizeSwarmOverviewForStatus } from '../contracts/swarm.js';
 import { cachedPrepare } from '../util/db.js';
 
 export interface SwarmRow {
@@ -297,8 +298,10 @@ export function memberCountsOf(members: readonly SwarmMemberView[]): SwarmMember
 }
 
 export function toSwarmView(row: SwarmRow, members: readonly SwarmMemberView[]): SwarmView {
+  const overview = normalizeSwarmOverviewForStatus(row.status, row.overview);
   return {
     ...row,
+    ...(overview ? { overview } : {}),
     memberCounts: memberCountsOf(members),
   };
 }

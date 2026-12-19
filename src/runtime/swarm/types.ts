@@ -1,8 +1,6 @@
 import { SWARM_IDLE_TIMEOUT_DEFAULT_MIN, SWARM_MAX_IDLE_TIMEOUT_MIN } from '../../domain/settings.js';
 import type { Conversation, Harness } from '@earendil-works/pi-durable';
-import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import type { ApprovalRequest } from '../../contracts/work.js';
-import type { EnvironmentsPool } from '../environments-pool.js';
 import type { BotDb } from '../../db.js';
 import type { DomainStore } from '../../domain/store.js';
 import type {
@@ -102,9 +100,7 @@ export interface SwarmServiceDeps {
   cancelFollowUpsForConversation?(conversationId: string): Promise<number>;
   stopBackgroundJobsForConversation?(conversationId: string, reason?: string): Promise<unknown>;
   isBotDm?(botId: string, conversationId: string): Promise<boolean>;
-  environmentsPool?: EnvironmentsPool;
   listPendingApprovals?(conversationIds: readonly string[]): ApprovalRequest[];
-  getExecutionEnv?(envId: string, cwd: string, remoteCwd?: string): ExecutionEnv;
   now?(): number;
   turnTimeoutMs?: number;
   stallTimeoutMs?: number;
@@ -117,7 +113,6 @@ export interface CreateSwarmInput {
   conversationId: string;
   goal: string;
   title?: string;
-  repoPath?: string;
   maxMembers?: number;
   maxConcurrent?: number;
   maxBoardMessages?: number;
@@ -139,7 +134,6 @@ export interface AddSwarmMembersInput {
   fork?: string;
   n?: number;
   tasks?: string[];
-  workspace?: 'inherit' | 'worktree';
 }
 
 export interface SwarmPostInput {
