@@ -1,5 +1,19 @@
 
 
+## v0.40.68 — 2026-12-19
+
+### 更新内容
+
+- Swarm 支持 ACP 智能体：ACP Bot 可在主对话用 `/skill:swarm` 担任协调者，`swarm add` 传 `acpAgentId` 可加入 ACP 智能体成员（当前仅支持本机环境，不可切换模型或 fork）；成员卡显示 ACP 徽标。Swarm 成员卡改为紧凑双列布局，并用 4 种状态徽标区分工作/等待/停止/终止。
+- 新增「成员与协调者空闲超时」设置（设置 → Swarm）：默认 30 分钟，可调 1–1440 分钟、支持按 Bot 覆写；Swarm 回合期间有输出、工具调用、新条目等活动会自动续期，连续无活动达到设定时长才判定超时；ACP 协调者超时只结束等待、不打断主对话。
+
+- fix(swarm): make member card model display read-only (#919)
+- feat(swarm): compact member cards and improve state badge differentiation (#920)
+- feat(swarm): support ACP bots as coordinators and ACP agents as members (#921)
+- fix(acp): Swarm 并发结算与权限闸等 8 条评审修复 (#922)
+- feat(swarm): 成员回合改为可配置空闲超时（默认 30 分钟） (#923)
+- fix(acp): 第三轮评审修复（权限闸硬化/空闲超时补全/边界） (#924)
+
 ## v0.40.67 — 2026-12-19
 
 ### 更新内容
