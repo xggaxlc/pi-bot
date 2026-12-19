@@ -212,6 +212,8 @@ test/subagent-model-thinking.test.ts
 test/subagent-progress-restart.test.ts
 test/subscription-coexist.test.ts
 test/subscription-heal-rebuild.test.ts
+test/swarm-acp-e2e.test.ts
+test/swarm-acp.test.ts
 test/swarm-lifecycle.test.ts
 test/swarm-plugin.test.ts
 test/swarm-routes.test.ts
