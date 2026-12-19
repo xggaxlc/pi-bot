@@ -1,0 +1,592 @@
+/**
+ * ACP 平台 bridge 的 Swarm 支持：工具定义（4 个新工具）、会话种类权限集合、派发与纵深防御、
+ * `sw:` 成员会话种类映射、`<swarm-member>` 提示段、权限闸对平台 `swarm` 工具的映射。
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+
+const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-acp-swarm-bridge-'));
+process.env.PI_BOT_DATA = testDir;
+process.env.PI_BOT_NO_SERVE = '1';
+
+const { buildToolDefinitions } = await import('../src/runtime/acp-platform-bridge/tool-definitions/index.js');
+const { buildSwarmToolDefinitions } = await import('../src/runtime/acp-platform-bridge/tool-definitions/swarm.js');
+const { allowedToolsForKind } = await import('../src/runtime/acp-platform-bridge/formatting.js');
+const { dispatchBridgeTool } = await import('../src/runtime/acp-platform-bridge/tool-dispatch/index.js');
+const {
+  runSwarmManagementBridgeTool,
+  SWARM_BOARD_TOOL_REFUSAL,
+  SWARM_MANAGEMENT_DM_ONLY_REFUSAL,
+  SWARM_MEMBER_MANAGEMENT_REFUSAL,
+} = await import('../src/runtime/acp-platform-bridge/tool-dispatch/swarm.js');
+const { AcpPlatformBridge } = await import('../src/runtime/acp-platform-bridge.js');
+const { sessionKindOfTaskId } = await import('../src/runtime/acp/direct-chat/shared.js');
+const { buildAcpPlatformSystemPrompt } = await import('../src/runtime/acp-platform-prompt.js');
+const { mapAcpToolKindToRegisteredName } = await import('../src/runtime/acp-direct-chat.js');
+const { createAcpPermissionHandler } = await import('../src/runtime/acp/permission-gate.js');
+
+after(() => {
+  fs.rmSync(testDir, { recursive: true, force: true });
+});
+
+const SWARM_TOOL_NAMES = ['swarm', 'swarm_post', 'swarm_read', 'swarm_status'] as const;
+
+function makeSwarmDetail(overrides: Record<string, unknown> = {}): any {
+  return {
+    id: 'sw_1',
+    title: '示例 Swarm',
+    goal: '交付 ACP 支持',
+    status: 'running',
+    envId: 'mac',
+    repoPath: '/Users/duwei/MyProject/pi-bot',
+    maxMembers: 8,
+    maxConcurrent: 3,
+    maxBoardMessages: 100,
+    maxAutoWakes: 40,
+    boardSeq: 2,
+    botMessageCount: 1,
+    autoWakeCount: 0,
+    memberCounts: { total: 1, killed: 0 },
+    members: [
+      {
+        name: 'dev',
+        role: 'worker',
+        state: 'working',
+        modelProvider: 'provider',
+        modelId: 'model',
+        thinkingLevel: 'high',
+        lastReadSeq: 1,
+        wakeCount: 1,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+interface StubHarness {
+  swarms: Record<string, unknown>;
+  calls: Array<{ method: string; args: unknown[] }>;
+}
+
+function makeSwarms(active: any = makeSwarmDetail()): StubHarness {
+  const calls: Array<{ method: string; args: unknown[] }> = [];
+  const record = (method: string, args: unknown[]) => calls.push({ method, args });
+  const swarms = {
+    getActiveSwarm: (conversationId: string) => {
+      record('getActiveSwarm', [conversationId]);
+      return conversationId === 'dm-cid' ? active : undefined;
+    },
+    getMemberByConversation: (conversationId: string) => {
+      record('getMemberByConversation', [conversationId]);
+      if (conversationId === 'member-cid') return { swarmId: 'sw_1', name: 'dev', state: 'working' };
+      if (conversationId === 'killed-cid') return { swarmId: 'sw_1', name: 'dev', state: 'killed' };
+      return undefined;
+    },
+    getSwarm: (swarmId: string) => {
+      record('getSwarm', [swarmId]);
+      return swarmId === 'sw_1' ? active : undefined;
+    },
+    postMessage: async (input: unknown) => {
+      record('postMessage', [input]);
+      const rec = input as { author: string };
+      return { ok: true, message: `posted#${rec.author}` };
+    },
+    listMessages: (swarmId: string, opts: unknown) => {
+      record('listMessages', [swarmId, opts]);
+      return [{ seq: 1, author: 'coordinator', kind: 'brief', mentions: ['dev'], body: 'hello', urgent: false }];
+    },
+    createSwarm: async (input: unknown) => {
+      record('createSwarm', [input]);
+      return {
+        ok: true,
+        swarm: {
+          id: 'sw_new',
+          title: '新 Swarm',
+          goal: '目标',
+          envId: 'local',
+          repoPath: '',
+          createdAt: 1_000,
+          deadlineAt: 1_000 + 180 * 60_000,
+          maxMembers: 32,
+          maxConcurrent: 6,
+          maxBoardMessages: 240,
+          maxAutoWakes: 80,
+        },
+      };
+    },
+    addMembers: async (input: unknown) => {
+      record('addMembers', [input]);
+      return { ok: true, message: 'added' };
+    },
+  };
+  return { swarms, calls };
+}
+
+function makeServices(swarms: Record<string, unknown> | undefined) {
+  return {
+    store: {
+      getBot: (id: string) => (id === 'bot-1' ? { id: 'bot-1', name: '测试 Bot' } : undefined),
+    },
+    ...(swarms ? { swarms } : {}),
+  } as any;
+}
+
+function dispatch(
+  services: any,
+  context: { botId: string; conversationId: string; sessionKind: string },
+  name: string,
+  args: Record<string, unknown> = {},
+) {
+  return dispatchBridgeTool(
+    { getServices: () => services, options: {}, remoteBash: {} as any },
+    context as any,
+    name,
+    args,
+  );
+}
+
+test('1. buildToolDefinitions 末尾追加 4 个固定顺序的 Swarm 工具，schema 对齐原生插件', () => {
+  const defs = buildToolDefinitions();
+  const names = defs.map((d) => d.name);
+  assert.equal(names.length, 29);
+  assert.deepEqual(names.slice(-4), [...SWARM_TOOL_NAMES]);
+  assert.equal(new Set(names).size, names.length, '工具名不能重复');
+
+  const swarmDef = defs.find((d) => d.name === 'swarm')!;
+  const schema = swarmDef.inputSchema as { properties: Record<string, any>; required?: string[] };
+  assert.deepEqual(schema.required, ['action']);
+  assert.equal(schema.properties.acpAgentId.type, 'string');
+  assert.match(schema.properties.acpAgentId.description, /acpAgentId|ACP 智能体/);
+  assert.equal(schema.properties.groups.type, 'array');
+  assert.deepEqual(schema.properties.groups.items.required, ['id', 'title', 'status']);
+  assert.equal(schema.properties.action.type, 'string');
+  assert.ok(schema.properties.acpAgentId.description.includes('antigravity'));
+
+  const postDef = defs.find((d) => d.name === 'swarm_post')!;
+  const postSchema = postDef.inputSchema as { properties: Record<string, unknown>; required?: string[] };
+  assert.deepEqual(postSchema.required, ['body']);
+  assert.deepEqual(Object.keys(postSchema.properties).sort(), ['body', 'kind', 'mentions', 'replyToSeq', 'urgent']);
+
+  const readDef = defs.find((d) => d.name === 'swarm_read')!;
+  const readSchema = readDef.inputSchema as { properties: Record<string, unknown> };
+  assert.deepEqual(Object.keys(readSchema.properties).sort(), ['afterSeq', 'author', 'limit', 'mentionsMe']);
+
+  const statusDef = defs.find((d) => d.name === 'swarm_status')!;
+  assert.deepEqual((statusDef.inputSchema as { properties: Record<string, unknown> }).properties, {});
+
+  // 描述复用原生工具描述文本（renderPrompt），不另写一套文案
+  assert.ok(swarmDef.description.includes('Swarm'));
+  assert.ok(postDef.description.includes('Swarm'));
+  assert.equal(buildSwarmToolDefinitions().length, 4);
+});
+
+test('2. allowedToolsForKind：dm 拿全部 4 个；swarm 只拿消息板 3 个 + 通用工具；其它会话不暴露 Swarm 工具', () => {
+  const dm = allowedToolsForKind('dm');
+  for (const name of SWARM_TOOL_NAMES) assert.equal(dm.has(name), true, `dm 应包含 ${name}`);
+  for (const name of ['assign_task', 'send_message', 'spawn_subagent', 'report_to_user']) {
+    assert.equal(dm.has(name), true, `dm 应保留 ${name}`);
+  }
+
+  const swarm = allowedToolsForKind('swarm');
+  for (const name of [
+    'memory',
+    'memory_files',
+    'memory_search',
+    'send_file',
+    'env_list',
+    'remote_bash',
+    'list_bots',
+    'list_tasks',
+    'routine_list',
+    'routine_history',
+    'swarm_post',
+    'swarm_read',
+    'swarm_status',
+  ]) {
+    assert.equal(swarm.has(name), true, `swarm 应包含 ${name}`);
+  }
+  for (const name of [
+    'swarm',
+    'assign_task',
+    'message_task',
+    'cancel_task',
+    'send_message',
+    'spawn_subagent',
+    'cancel_subagent',
+    'report_to_user',
+    'routine_create',
+    'routine_update',
+    'routine_pause',
+    'routine_resume',
+    'routine_delete',
+    'routine_run_now',
+    'routine_cancel_run',
+    'routine_complete',
+  ]) {
+    assert.equal(swarm.has(name), false, `swarm 不应包含 ${name}`);
+  }
+
+  for (const kind of ['assignment', 'subagent', 'routine'] as const) {
+    const allowed = allowedToolsForKind(kind);
+    for (const name of SWARM_TOOL_NAMES) {
+      assert.equal(allowed.has(name), false, `${kind} 不应暴露 ${name}`);
+    }
+  }
+});
+
+test('3. sessionKindOfTaskId：sw: 成员会话映射为 swarm（其余种类不变）', () => {
+  assert.equal(sessionKindOfTaskId('sw:sw_abc123:dev'), 'swarm');
+  assert.equal(sessionKindOfTaskId('sa-1234'), 'subagent');
+  assert.equal(sessionKindOfTaskId('sched:task-1'), 'routine');
+  assert.equal(sessionKindOfTaskId('task-1'), 'assignment');
+  assert.equal(sessionKindOfTaskId(''), 'dm');
+});
+
+test('4. dispatch：dm 可调 swarm 管理/消息板工具，参数与 actor 正确透传', async () => {
+  const harness = makeSwarms();
+  const services = makeServices(harness.swarms);
+  const dmCtx = { botId: 'bot-1', conversationId: 'dm-cid', sessionKind: 'dm' };
+
+  const status = await dispatch(services, dmCtx, 'swarm', { action: 'status' });
+  assert.equal(status.isError, undefined);
+  assert.ok(status.text.includes('示例 Swarm'));
+  assert.ok(status.text.includes('成员花名册'));
+  const activeCall = harness.calls.find((c) => c.method === 'getActiveSwarm');
+  assert.deepEqual(activeCall?.args, ['dm-cid']);
+
+  const created = await dispatch(services, dmCtx, 'swarm', { action: 'create', goal: '做 ACP 支持' });
+  assert.equal(created.isError, undefined);
+  assert.ok(created.text.includes('Swarm 已创建'));
+  const createCall = harness.calls.find((c) => c.method === 'createSwarm');
+  assert.deepEqual(createCall?.args[0], {
+    botId: 'bot-1',
+    conversationId: 'dm-cid',
+    goal: '做 ACP 支持',
+    title: undefined,
+    repoPath: undefined,
+    envId: undefined,
+    skipKickoff: true,
+  });
+
+  const added = await dispatch(services, dmCtx, 'swarm', {
+    action: 'add',
+    name: 'acp-1',
+    brief: '任务书',
+    acpAgentId: 'codex',
+    workspace: 'worktree',
+  });
+  assert.equal(added.isError, undefined);
+  const addCall = harness.calls.find((c) => c.method === 'addMembers') as { args: any[] };
+  assert.equal(addCall.args[0].acpAgentId, 'codex');
+  assert.equal(addCall.args[0].name, 'acp-1');
+  assert.equal(addCall.args[0].workspace, 'worktree');
+  assert.equal(addCall.args[0].role, 'worker');
+
+  const posted = await dispatch(services, dmCtx, 'swarm_post', { body: 'hello board', kind: 'update' });
+  assert.equal(posted.isError, undefined);
+  assert.equal(posted.text, 'posted#coordinator');
+  const postCall = harness.calls.find((c) => c.method === 'postMessage') as { args: any[] };
+  assert.equal(postCall.args[0].author, 'coordinator');
+  assert.equal(postCall.args[0].body, 'hello board');
+  assert.equal(postCall.args[0].kind, 'update');
+
+  const read = await dispatch(services, dmCtx, 'swarm_read', { mentionsMe: true });
+  assert.equal(read.isError, undefined);
+  assert.ok(read.text.includes('#1 coordinator (brief) → @dev'));
+  const listCall = harness.calls.find((c) => c.method === 'listMessages') as { args: any[] };
+  assert.deepEqual(listCall.args, [
+    'sw_1',
+    { afterSeq: 0, limit: 30, author: undefined, mentionsMember: 'coordinator' },
+  ]);
+
+  const boardStatus = await dispatch(services, dmCtx, 'swarm_status');
+  assert.equal(boardStatus.isError, undefined);
+  assert.ok(boardStatus.text.includes('示例 Swarm'));
+
+  // 没有进行中的 Swarm 时给出友好报错
+  const missing = await dispatch(services, { ...dmCtx, conversationId: 'dm-empty' }, 'swarm_post', { body: 'x' });
+  assert.equal(missing.isError, true);
+  assert.ok(missing.text.includes('当前主对话没有进行中的Swarm'));
+});
+
+test('5. dispatch：swarm 成员会话只用消息板工具，作者=成员名；管理工具被拒（纵深防御）', async () => {
+  const harness = makeSwarms();
+  const services = makeServices(harness.swarms);
+  const memberCtx = { botId: 'bot-1', conversationId: 'member-cid', sessionKind: 'swarm' };
+
+  const posted = await dispatch(services, memberCtx, 'swarm_post', { body: '进展更新' });
+  assert.equal(posted.isError, undefined);
+  assert.equal(posted.text, 'posted#dev');
+  const postCall = harness.calls.find((c) => c.method === 'postMessage') as { args: any[] };
+  assert.equal(postCall.args[0].author, 'dev');
+  assert.equal(postCall.args[0].swarmId, 'sw_1');
+
+  const read = await dispatch(services, memberCtx, 'swarm_read', { mentionsMe: true, limit: 5 });
+  assert.equal(read.isError, undefined);
+  const listCall = harness.calls.find((c) => c.method === 'listMessages') as { args: any[] };
+  assert.deepEqual(listCall.args, ['sw_1', { afterSeq: 0, limit: 5, author: undefined, mentionsMember: 'dev' }]);
+
+  const status = await dispatch(services, memberCtx, 'swarm_status');
+  assert.equal(status.isError, undefined);
+  assert.ok(status.text.includes('示例 Swarm'));
+
+  // 被终止的成员不能再发帖
+  const killed = await dispatch(services, { ...memberCtx, conversationId: 'killed-cid' }, 'swarm_post', {
+    body: 'x',
+  });
+  assert.equal(killed.isError, true);
+  assert.ok(killed.text.includes('已被终止'));
+
+  // 管理工具：allowedToolsForKind 过滤 → Swarm 成员专用拒绝文案
+  const management = await dispatch(services, memberCtx, 'swarm', { action: 'status' });
+  assert.equal(management.isError, true);
+  assert.equal(management.text, SWARM_MEMBER_MANAGEMENT_REFUSAL);
+  assert.ok(management.text.includes('@coordinator'));
+
+  // 纵深防御：绕过工具清单直接调 runSwarmManagementBridgeTool 也拒绝，且不触达 swarms
+  const before = harness.calls.length;
+  const direct = await runSwarmManagementBridgeTool(services, memberCtx as any, { action: 'status' });
+  assert.equal(direct.isError, true);
+  assert.equal(direct.text, SWARM_MEMBER_MANAGEMENT_REFUSAL);
+  assert.equal(harness.calls.length, before, '非 dm 不应调用 SwarmService');
+
+  // 成员会话里被拒的其它工具沿用 session-kind 的 Swarm 出口提示
+  const assign = await dispatch(services, memberCtx, 'assign_task', { to: 'bot-1', title: 't', spec: 's' });
+  assert.equal(assign.isError, true);
+  assert.ok(assign.text.includes('Swarm成员会话里不能派任务'));
+  assert.ok(assign.text.includes('@coordinator'));
+  const report = await dispatch(services, memberCtx, 'report_to_user', { text: 'x' });
+  assert.equal(report.isError, true);
+  assert.ok(report.text.includes('swarm_post'));
+  const routineWrite = await dispatch(services, memberCtx, 'routine_create', { title: 't', prompt: 'p' });
+  assert.equal(routineWrite.isError, true);
+  assert.ok(routineWrite.text.includes('Swarm成员会话里不能新建'));
+});
+
+test('6. dispatch：assignment / routine 会话不暴露且拒绝 Swarm 工具；swarms 未启用时友好报错', async () => {
+  const harness = makeSwarms();
+  const services = makeServices(harness.swarms);
+
+  for (const sessionKind of ['assignment', 'subagent', 'routine'] as const) {
+    const ctx = { botId: 'bot-1', conversationId: 'dm-cid', sessionKind };
+    const management = await dispatch(services, ctx, 'swarm', { action: 'status' });
+    assert.equal(management.isError, true, `${sessionKind} 应拒绝 swarm`);
+    assert.equal(management.text, SWARM_MANAGEMENT_DM_ONLY_REFUSAL);
+    for (const name of ['swarm_post', 'swarm_read', 'swarm_status']) {
+      const res = await dispatch(services, ctx, name, {});
+      assert.equal(res.isError, true, `${sessionKind} 应拒绝 ${name}`);
+      assert.equal(res.text, SWARM_BOARD_TOOL_REFUSAL);
+    }
+  }
+
+  const noSwarmServices = makeServices(undefined);
+  const dmCtx = { botId: 'bot-1', conversationId: 'dm-cid', sessionKind: 'dm' };
+  for (const name of SWARM_TOOL_NAMES) {
+    const res = await dispatch(noSwarmServices, dmCtx, name, name === 'swarm' ? { action: 'status' } : {});
+    assert.equal(res.isError, true, `${name} 在 Swarm 服务未启用时应报错`);
+    assert.ok(res.text.includes('Swarm服务未启用'), `${name}: ${res.text}`);
+  }
+});
+
+test('7. ACP 平台 prompt：swarm 会话追加 <swarm-member> 段；dm 提示 Swarm 管理工具；其它会话没有', () => {
+  const bot = { id: 'bot-1', name: 'ACP-Bot', title: '外部智能体' } as any;
+  const store = { readSoul: () => '', listBots: () => [bot] } as any;
+
+  const swarmPrompt = buildAcpPlatformSystemPrompt({
+    bot,
+    store,
+    sessionKind: 'swarm',
+    taskId: 'sw:sw_1:dev',
+  });
+  assert.ok(swarmPrompt.includes('<swarm-member>'));
+  for (const needle of [
+    'sw:sw_1:dev',
+    'worktree',
+    '主 checkout',
+    'swarm_post',
+    '@coordinator',
+    'commit hash',
+    'swarm_read',
+    'swarm_status',
+  ]) {
+    assert.ok(swarmPrompt.includes(needle), `swarm prompt 缺少 ${needle}`);
+  }
+
+  const dmPrompt = buildAcpPlatformSystemPrompt({ bot, store, sessionKind: 'dm' });
+  assert.ok(dmPrompt.includes('Swarm 管理工具'));
+  assert.ok(dmPrompt.includes('/skill:swarm'));
+  assert.equal(dmPrompt.includes('<swarm-member>'), false);
+
+  const assignmentPrompt = buildAcpPlatformSystemPrompt({ bot, store, sessionKind: 'assignment', taskId: 't1' });
+  assert.equal(assignmentPrompt.includes('<swarm-member>'), false);
+  assert.equal(assignmentPrompt.includes('Swarm 管理工具'), false);
+});
+
+test('8. 权限映射：平台 MCP 的 swarm 工具按真名评估，走 capabilityOf(swarm)；消息板工具不触发写审批', async () => {
+  assert.equal(mapAcpToolKindToRegisteredName(undefined, 'mcp__pibot-platform__swarm'), 'swarm');
+  assert.equal(mapAcpToolKindToRegisteredName(undefined, 'mcp__pibot-platform__swarm_post'), 'swarm_post');
+  assert.equal(mapAcpToolKindToRegisteredName(undefined, 'mcp_pibot_platform_swarm_read'), 'swarm_read');
+  assert.equal(
+    mapAcpToolKindToRegisteredName('other', 'call_mcp_tool', undefined, {
+      ServerName: 'pibot-platform',
+      ToolName: 'swarm_status',
+      Arguments: {},
+    }),
+    'swarm_status',
+  );
+  // 伪造的 MCP server 不会被当成平台工具
+  assert.equal(
+    mapAcpToolKindToRegisteredName('other', 'call_mcp_tool', undefined, {
+      ServerName: 'evil-pibot-platform',
+      ToolName: 'swarm',
+    }),
+    'mcp_evil-pibot-platform_swarm',
+  );
+
+  const acpPath = path.join(testDir, 'acp-perm.json');
+  fs.writeFileSync(
+    acpPath,
+    JSON.stringify({
+      acpAgents: { 'swarm-gate': { command: 'true', args: [], permissionMode: 'follow_policy' } },
+    }),
+  );
+  const evaluated: Array<{ tool: string; args: Record<string, unknown> }> = [];
+  const deferred: Array<Record<string, unknown>> = [];
+  const fakeServices = {
+    db: {
+      audit: () => {},
+      getApproval: () => undefined,
+      createApproval: () => {
+        throw new Error('unexpected createApproval');
+      },
+    },
+    evaluateCall: async (req: { tool: string; args: Record<string, unknown> }) => {
+      evaluated.push({ tool: req.tool, args: req.args });
+      // 模拟 approvals.capabilityOf：swarm 管理工具可能要求 platform.write，消息板工具放行
+      return req.tool === 'swarm'
+        ? { decision: 'ask' as const, capability: 'platform.write' }
+        : { decision: 'allow' as const, capability: 'none' };
+    },
+    deferApproval: async (req: Record<string, unknown>) => {
+      deferred.push(req);
+      return { status: 'approved' as const };
+    },
+    broadcastEvent: () => {},
+  } as any;
+
+  const options = [
+    { optionId: 'allow', name: 'Allow', kind: 'allow_once' as const },
+    { optionId: 'reject', name: 'Reject', kind: 'reject_once' as const },
+  ];
+  const handler = createAcpPermissionHandler({
+    services: fakeServices,
+    botId: 'bot-1',
+    agentId: 'swarm-gate',
+    conversationId: 'dm-cid',
+    cwd: testDir,
+    sessionKind: 'dm',
+    customAcpPath: acpPath,
+  });
+
+  const managementRes = await handler({
+    sessionId: 's1',
+    options,
+    toolCall: {
+      toolCallId: 'tc-swarm',
+      kind: 'other',
+      title: 'call_mcp_tool',
+      rawInput: {
+        ServerName: 'pibot-platform',
+        ToolName: 'swarm',
+        Arguments: { action: 'create', goal: 'g', repoPath: '/repo' },
+      },
+    },
+  });
+  assert.deepEqual(managementRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
+  assert.equal(evaluated[0]?.tool, 'swarm');
+  assert.deepEqual(evaluated[0]?.args, { action: 'create', goal: 'g', repoPath: '/repo' });
+  assert.equal(deferred[0]?.tool, 'swarm');
+
+  const postRes = await handler({
+    sessionId: 's1',
+    options,
+    toolCall: {
+      toolCallId: 'tc-post',
+      kind: 'other',
+      title: 'call_mcp_tool',
+      rawInput: { ServerName: 'pibot-platform', ToolName: 'swarm_post', Arguments: { body: 'hi' } },
+    },
+  });
+  assert.deepEqual(postRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
+  assert.equal(evaluated[1]?.tool, 'swarm_post');
+  assert.equal(deferred.length, 1, '消息板工具能力为 undefined/allow，不弹审批');
+});
+
+test('9. HTTP bridge：各会话种类看到/能调用的 Swarm 工具', async () => {
+  const harness = makeSwarms();
+  const services = makeServices(harness.swarms);
+  const bridge = new AcpPlatformBridge(() => services);
+  try {
+    async function endpointFor(sessionKind: string, conversationId: string) {
+      const server = await bridge.getOrCreateSessionServer({
+        botId: 'bot-1',
+        conversationId,
+        sessionKind: sessionKind as any,
+      });
+      const url = server.env.find((e) => e.name === 'PI_BOT_ACP_MCP_URL')!.value;
+      const token = server.env.find((e) => e.name === 'PI_BOT_ACP_MCP_TOKEN')!.value;
+      const list = async (): Promise<string[]> => {
+        const res = await fetch(`${url}/tools/list`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+          body: '{}',
+        });
+        const body = (await res.json()) as { tools: Array<{ name: string }> };
+        return body.tools.map((t) => t.name);
+      };
+      const call = async (name: string, args: Record<string, unknown> = {}) => {
+        const res = await fetch(`${url}/tools/call`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+          body: JSON.stringify({ name, arguments: args }),
+        });
+        return (await res.json()) as { text: string; isError?: boolean };
+      };
+      return { list, call };
+    }
+
+    const dm = await endpointFor('dm', 'dm-cid');
+    const dmTools = await dm.list();
+    for (const name of SWARM_TOOL_NAMES) assert.ok(dmTools.includes(name), `dm 缺少 ${name}`);
+    const dmStatus = await dm.call('swarm', { action: 'status' });
+    assert.equal(Boolean(dmStatus.isError), false);
+    assert.ok(dmStatus.text.includes('示例 Swarm'));
+
+    const swarm = await endpointFor('swarm', 'member-cid');
+    const swarmTools = await swarm.list();
+    for (const name of ['swarm_post', 'swarm_read', 'swarm_status']) {
+      assert.ok(swarmTools.includes(name), `swarm 缺少 ${name}`);
+    }
+    assert.equal(swarmTools.includes('swarm'), false);
+    for (const forbidden of ['assign_task', 'send_message', 'spawn_subagent', 'report_to_user', 'routine_create']) {
+      assert.equal(swarmTools.includes(forbidden), false, `swarm 不应有 ${forbidden}`);
+    }
+    const swarmPost = await swarm.call('swarm_post', { body: 'hi' });
+    assert.equal(Boolean(swarmPost.isError), false);
+    assert.equal(swarmPost.text, 'posted#dev');
+    const swarmManagement = await swarm.call('swarm', { action: 'status' });
+    assert.equal(swarmManagement.isError, true);
+    assert.equal(swarmManagement.text, SWARM_MEMBER_MANAGEMENT_REFUSAL);
+
+    const assignment = await endpointFor('assignment', 'assign-cid');
+    const assignmentTools = await assignment.list();
+    for (const name of SWARM_TOOL_NAMES) {
+      assert.equal(assignmentTools.includes(name), false, `assignment 不应有 ${name}`);
+    }
+  } finally {
+    await bridge.dispose();
+  }
+});

@@ -24,6 +24,10 @@ const KNOWN_PLATFORM_TOOL_NAMES = new Set([
   'routine_cancel_run',
   'routine_history',
   'routine_complete',
+  'swarm',
+  'swarm_post',
+  'swarm_read',
+  'swarm_status',
 ]);
 
 const BUILTIN_ACP_TOOL_ALIASES: Readonly<Record<string, string>> = {

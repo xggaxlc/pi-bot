@@ -7,6 +7,7 @@ import {
 } from './messaging.js';
 import { buildPlatformToolDefinitions } from './platform.js';
 import { buildRoutineToolDefinitions } from './routines.js';
+import { buildSwarmToolDefinitions } from './swarm.js';
 import {
   assignTaskToolDefinition,
   cancelSubagentToolDefinition,
@@ -16,7 +17,7 @@ import {
   spawnSubagentToolDefinition,
 } from './tasks.js';
 
-/** 按既有固定顺序拼装全部 25 个平台工具定义（顺序影响模型视图，禁止随意重排）。 */
+/** 按既有固定顺序拼装全部 29 个平台工具定义（顺序影响模型视图，禁止随意重排）。 */
 export function buildToolDefinitions(): McpToolDef[] {
   return [
     ...buildMemoryToolDefinitions(),
@@ -31,5 +32,6 @@ export function buildToolDefinitions(): McpToolDef[] {
     spawnSubagentToolDefinition(),
     cancelSubagentToolDefinition(),
     ...buildRoutineToolDefinitions(),
+    ...buildSwarmToolDefinitions(),
   ];
 }

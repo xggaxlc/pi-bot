@@ -43,6 +43,21 @@ const ROUTINE_ONLY_TOOL_NAMES = new Set([
   'routine_complete',
 ]);
 
+/** 主对话额外可用的 Swarm 管理与消息板工具；其他会话种类一律不暴露。 */
+const SWARM_DM_TOOL_NAMES = new Set([
+  'swarm',
+  'swarm_post',
+  'swarm_read',
+  'swarm_status',
+]);
+
+/** Swarm 成员会话：只拿共享消息板工具（成员不能派单 / 开分身 / 发消息 / 管 Swarm）。 */
+const SWARM_MEMBER_TOOL_NAMES = new Set([
+  'swarm_post',
+  'swarm_read',
+  'swarm_status',
+]);
+
 export const ROUTINE_WRITE_TOOL_NAMES = new Set([
   'routine_create',
   'routine_update',
@@ -57,6 +72,7 @@ export function allowedToolsForKind(sessionKind: AcpBridgeSessionKind): Readonly
   const allowed = new Set<string>(COMMON_TOOL_NAMES);
   if (sessionKind === 'dm') {
     for (const name of DM_ONLY_TOOL_NAMES) allowed.add(name);
+    for (const name of SWARM_DM_TOOL_NAMES) allowed.add(name);
     // 主对话保留 `report_to_user` 供 `kind: 'decision'` 挂决定卡；非 decision 会在服务端拒绝并引导直接输出回复。
     for (const name of WORKER_ONLY_TOOL_NAMES) allowed.add(name);
   }
@@ -65,6 +81,9 @@ export function allowedToolsForKind(sessionKind: AcpBridgeSessionKind): Readonly
   }
   if (sessionKind === 'routine') {
     for (const name of ROUTINE_ONLY_TOOL_NAMES) allowed.add(name);
+  }
+  if (sessionKind === 'swarm') {
+    for (const name of SWARM_MEMBER_TOOL_NAMES) allowed.add(name);
   }
   return allowed;
 }

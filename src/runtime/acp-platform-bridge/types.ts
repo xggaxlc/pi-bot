@@ -14,7 +14,7 @@ export interface AcpPlatformBridgeOptions {
 
 export const PIBOT_PLATFORM_MCP_SERVER_NAME = 'pibot-platform';
 
-export type AcpBridgeSessionKind = 'dm' | 'assignment' | 'subagent' | 'routine';
+export type AcpBridgeSessionKind = 'dm' | 'assignment' | 'subagent' | 'routine' | 'swarm';
 
 export interface AcpBridgeSessionContext {
   botId: string;

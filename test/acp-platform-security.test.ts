@@ -447,7 +447,18 @@ test('7. 工单会话里插话（含同轮并发）：模型拿不到 DM 工具'
   const reply1 = await waitForReply(threadId, 'MCP_TOOLS=[', '第一条');
   const tools1 = /MCP_TOOLS=\[([^\]]*)\]/.exec(String(reply1.text))?.[1]?.split(',') ?? [];
   assert.ok(tools1.includes('report_to_user'), `工单会话保留 report_to_user：${tools1.join(',')}`);
-  for (const forbidden of ['assign_task', 'spawn_subagent', 'send_message', 'message_task', 'cancel_task', 'routine_create']) {
+  for (const forbidden of [
+    'assign_task',
+    'spawn_subagent',
+    'send_message',
+    'message_task',
+    'cancel_task',
+    'routine_create',
+    'swarm',
+    'swarm_post',
+    'swarm_read',
+    'swarm_status',
+  ]) {
     assert.equal(tools1.includes(forbidden), false, `${forbidden} 不该出现在工单会话里`);
   }
 
