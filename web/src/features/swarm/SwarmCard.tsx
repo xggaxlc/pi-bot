@@ -87,24 +87,24 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
       <div className="relative w-full max-w-xl overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-sm">
         <div className={`absolute inset-y-0 left-0 w-1 ${statusStripeColor(status)}`} aria-hidden="true" />
         <div className="pl-4 pr-3.5 py-3">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="w-7 h-7 rounded-[var(--radius-sm)] bg-[var(--bg-hover)] flex items-center justify-center text-[var(--accent-brand)] shrink-0">
+          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 sm:gap-3">
+            <div className="flex items-start gap-2 min-w-0">
+              <div className="w-7 h-7 rounded-[var(--radius-sm)] bg-[var(--bg-hover)] flex items-center justify-center text-[var(--accent-brand)] shrink-0 mt-0.5 sm:mt-0">
                 <Network className="w-3.5 h-3.5" />
               </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">{title}</span>
-                  <span className={`px-1.5 py-0.5 text-[10.5px] font-medium rounded-full border shrink-0 ${statusBadgeClass(status)}`}>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap sm:flex-nowrap min-w-0">
+                  <span className="text-[13px] font-semibold text-[var(--text-primary)] break-words sm:truncate">{title}</span>
+                  <span className={`px-1.5 py-0.5 text-[10.5px] font-medium rounded-full border whitespace-nowrap shrink-0 ${statusBadgeClass(status)}`}>
                     {t(`swarm.status.${status}`)}
                   </span>
                   {pendingCount > 0 && (
                     <button
                       type="button"
                       onClick={() => openSwarmDrawer(swarmId, 'changes')}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium rounded-full border border-amber-500/30 bg-amber-500/12 text-amber-700 dark:text-amber-300 cursor-pointer shrink-0"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium rounded-full border border-amber-500/30 bg-amber-500/12 text-amber-700 dark:text-amber-300 whitespace-nowrap cursor-pointer shrink-0"
                     >
-                      <ShieldAlert className="w-3 h-3" />
+                      <ShieldAlert className="w-3 h-3 shrink-0" />
                       <span>{t('swarm.card.pendingApprovals', { count: pendingCount })}</span>
                     </button>
                   )}
@@ -117,10 +117,10 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
             <button
               type="button"
               onClick={() => openSwarmDrawer(swarmId)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] text-[11.5px] font-medium bg-[var(--accent-brand)] text-white hover:opacity-90 transition-opacity cursor-pointer shrink-0"
+              className="inline-flex items-center self-start sm:self-auto gap-1 min-h-7 px-2.5 py-1 rounded-[var(--radius-sm)] text-[11.5px] font-medium bg-[var(--accent-brand)] text-white hover:opacity-90 transition-opacity whitespace-nowrap cursor-pointer shrink-0"
             >
               <span>{t('swarm.card.open')}</span>
-              <ArrowUpRight className="w-3 h-3" />
+              <ArrowUpRight className="w-3 h-3 shrink-0" />
             </button>
           </div>
 
