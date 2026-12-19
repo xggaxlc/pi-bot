@@ -1,5 +1,18 @@
 
 
+## v0.40.69 — 2026-12-19
+
+### 更新内容
+
+- 简化 Swarm 协作：去掉创建时的环境选择与受管 worktree / 仓库绑定参数，所有成员统一继承协调者的工作目录；需要并行的文件隔离改由协调者在任务书里自行安排（文件不重叠直接共享工作区，重叠时各自开独立 git worktree，完成后统一合拢并清理 worktree、分支和临时文件）；Swarm skill 同步更新推荐协作流程与原生 / ACP 成员的工作目录说明。
+- Swarm 进度与收口一致：Swarm 完成或取消后，进度清单里的分组会自动收尾（完成后全部计为完成，取消后不再显示进行中），此前已结束的旧 Swarm 也会按同样规则显示。
+- 审批行为统一：`skill.promote` 与 `acp.delegate` 不再单独强制弹审批，改走普通能力策略（安全预设 open 自动放行，standard / strict 仍询问，显式拒绝仍拒绝）；修复 CodeBuddy 调用平台工具时被包装层导致审批误弹的问题。
+
+- fix(acp): 识别 CodeBuddy DeferExecuteTool 包装，修复权限闸误弹审批 (#925)
+- refactor(security): 去掉 skill.promote 与 acp.delegate 的强制审批特殊处理 (#926)
+- refactor(swarm): 去掉 swarm create 的 envId 参数，改为继承当前会话环境 (#927)
+- refactor(swarm): 去掉受管 worktree/repoPath/workspace 并同步收口 overview (#928)
+
 ## v0.40.68 — 2026-12-19
 
 ### 更新内容
