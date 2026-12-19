@@ -62,8 +62,8 @@ function parseKind(raw: unknown): SwarmMessageKind | undefined {
 }
 
 /**
- * 主对话侧 Swarm 协作管理扩展（所有工具 `deferred: true`，普通闲聊零额外请求体开销）。
- * `create` 仅在用户明确要求开启 Swarm（如 `/skill:swarm <任务>`）时由协调者调用。
+ * 主对话（DM）侧 Swarm 协作管理扩展（所有工具 `deferred: true`，普通闲聊零额外请求体开销）。
+ * 仅主对话协调者可用；`create` 仅在用户明确要求开启 Swarm（如 `/skill:swarm <任务>`）时调用。
  */
 export function createSwarmPlugin(services: PluginServices) {
   const swarmTool = defineTool({
@@ -113,6 +113,10 @@ export function createSwarmPlugin(services: PluginServices) {
       const conversationId = conversationKey(api.conversationId);
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
       if (thread?.kind !== 'dm') {
+        return { output: [{ type: 'text' as const, text: 'swarm 管理工具只能在主对话中使用。' }], isError: true };
+      }
+      // D260：会话文档 kind 之外再向平台确认这是该 Bot 真正的主对话（非工单 / 分身 / sw: / 定时会话）。
+      if (!(await services.isBotDm(thread.botId, conversationId))) {
         return { output: [{ type: 'text' as const, text: 'swarm 管理工具只能在主对话中使用。' }], isError: true };
       }
       const args = (rawArgs ?? {}) as Record<string, unknown>;

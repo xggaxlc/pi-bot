@@ -1,14 +1,17 @@
 ---
 name: swarm
-description: Swarm 多成员编排工作流：用户以 /skill 调用本技能或明确要求开启 Swarm 时先 create，再拆活分片、消息板沟通、模型继承与合拢验收收口。
+description: Swarm 多成员编排工作流（仅主对话 DM 可用）：用户以 /skill 调用本技能或明确要求开启 Swarm 时先 create，再拆活分片、消息板沟通、模型继承与合拢验收收口。
 ---
 
 # Swarm 多成员编排工作流
+
+> **仅用于主对话（DM）的协调者。** 任务会话、分身会话、Swarm 成员会话（`sw:`）与定时任务执行会话都不能开启或管理 Swarm。
 
 本指南用于主对话协调者把 Swarm 与多个命名分身组织得高效、有序、可控。
 
 ## 1. 开启方式（仅用户明确要求时）
 
+- 只在主对话（DM）中使用；`swarm` 管理工具仅主对话可用，任务 / 分身 / `sw:` / 定时会话拿不到工具，调用也会被拒。
 - 当用户用 `/skill:swarm <任务>` 或明确要求开启 Swarm 时，协调者先 `tool_search` 载入 `swarm`（以及 `swarm_post`、`swarm_read`），第一步调用 `swarm({ action: "create", goal })` 开启。
 - **只有用户明确要求时才 `create`**，不能自作主张开 Swarm。
 - 若 `create` 返回冲突（当前主对话已有未结束的 Swarm），沿用现有的，不要重复创建。
