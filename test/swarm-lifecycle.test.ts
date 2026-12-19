@@ -40,14 +40,18 @@ const acpBot = platform.store.createBot({
 });
 const acpDm = String((await platform.ensureDmThread(acpBot.id)).id);
 
-test('createSwarm rejects ACP bot and non-DM conversation', async () => {
+test('createSwarm allows ACP bot as coordinator and rejects non-DM conversation', async () => {
   const acpRes = await platform.swarms.createSwarm({
     botId: acpBot.id,
     conversationId: acpDm,
-    goal: 'should fail',
+    goal: 'acp coordinator should start a swarm',
+    skipKickoff: true,
   });
-  assert.equal(acpRes.ok, false);
-  if (!acpRes.ok) assert.equal(acpRes.code, 'acp_unsupported');
+  assert.equal(acpRes.ok, true, acpRes.ok ? '' : acpRes.message);
+  if (acpRes.ok) {
+    assert.equal(acpRes.swarm.botId, acpBot.id);
+    assert.equal(acpRes.swarm.status, 'active');
+  }
 
   const nonDmRes = await platform.swarms.createSwarm({
     botId: nativeBot.id,

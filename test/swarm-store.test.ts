@@ -31,8 +31,8 @@ after(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('BOT_DB_SCHEMA_VERSION bumped to 17 and swarms tables exist', () => {
-  assert.equal(BOT_DB_SCHEMA_VERSION, 17);
+test('BOT_DB_SCHEMA_VERSION bumped to 18 and swarms tables exist', () => {
+  assert.equal(BOT_DB_SCHEMA_VERSION, 18);
   const tables = sql
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'swarm%' ORDER BY name")
     .all() as { name: string }[];
@@ -364,7 +364,7 @@ test('A5: deleteSwarmsForBot cascades all 4 tables and respects createdBefore', 
   assert.ok(getSwarmRow(sql, 'sw_keep'));
 });
 
-test('P2: v16 -> v17 bot.db migration creates all 4 swarm tables idempotently', async () => {
+test('P2: v16 -> v18 bot.db migration creates all 4 swarm tables idempotently', async () => {
   const { DatabaseSync } = await import('node:sqlite');
   const { migrateBotDb } = await import('../src/db/schema.js');
   const migDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-sw-mig-'));
@@ -378,7 +378,7 @@ test('P2: v16 -> v17 bot.db migration creates all 4 swarm tables idempotently', 
     assert.equal(uv, BOT_DB_SCHEMA_VERSION);
     for (const table of ['swarms', 'swarm_members', 'swarm_messages', 'swarm_wakes']) {
       const hit = raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
-      assert.ok(hit, `table ${table} must exist after v16 -> v17 migration`);
+      assert.ok(hit, `table ${table} must exist after v16 -> v18 migration`);
     }
   } finally {
     raw.close();

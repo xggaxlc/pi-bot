@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { Conversation, EntryId } from '@earendil-works/pi-durable';
 import { conversationIdOf, conversationKey } from '../../domain/conversation-id.js';
+import { loadAcpConfig } from '../../domain/acp-config.js';
 import { THINKING_LEVELS, type BotConfig, type ModelRef, type ThinkingLevel } from '../../domain/types.js';
 import { resolveSettings } from '../../domain/settings.js';
 import { formatSwarmTaskId } from '../session-kind.js';
@@ -75,12 +76,49 @@ export function resolveNativeModel(
   return { ok: false, message: `模型「${raw}」不在已配置的可用模型目录中。可用：${preview || '（无）'}。` };
 }
 
+/**
+ * `addMembers` 的 `acpAgentId` 校验：trim 后非空才算 ACP 成员；与 `model` / `thinkingLevel` 互斥；
+ * v1 不允许 `fork` + ACP（没有可继承的原生会话）；智能体必须已在 acp.json 中配置且启用。
+ * 合法时返回 ACP 成员标记（`acpAgentId?: string`，原生成员时为 undefined），调用方跳过原生模型解析。
+ */
+export function resolveMemberAcpAgent(input: {
+  acpAgentId?: unknown;
+  model?: string;
+  thinkingLevel?: string;
+  fork?: string;
+}): { ok: true; acpAgentId?: string } | { ok: false; message: string } {
+  const acpAgentId = typeof input.acpAgentId === 'string' ? input.acpAgentId.trim() : '';
+  if (!acpAgentId) return { ok: true };
+  if ((input.model ?? '').trim() || (input.thinkingLevel ?? '').trim()) {
+    return { ok: false, message: 'acpAgentId 与 model / thinkingLevel 互斥：ACP 智能体成员的模型由外部智能体决定，不能同时指定。' };
+  }
+  if ((input.fork ?? '').trim()) {
+    return { ok: false, message: '暂不支持 fork ACP 智能体成员（acpAgentId 与 fork 互斥）。' };
+  }
+  const agents = loadAcpConfig().acpAgents ?? {};
+  const available = Object.entries(agents)
+    .filter(([, cfg]) => cfg.enabled !== false)
+    .map(([id]) => id);
+  const availableText = available.length > 0 ? available.join('、') : '（无）';
+  const entry = agents[acpAgentId];
+  if (!entry) {
+    return { ok: false, message: `未知的 ACP 智能体「${acpAgentId}」。可用：${availableText}。` };
+  }
+  if (entry.enabled === false) {
+    return { ok: false, message: `ACP 智能体「${acpAgentId}」已停用，请在「设置 → ACP 智能体」中启用后再添加。可用：${availableText}。` };
+  }
+  return { ok: true, acpAgentId };
+}
+
 export function resolveMemberModelAndThinking(
   models: SwarmServiceDeps['models'],
   bot: BotConfig,
   rawModel?: string,
   rawThinking?: string,
+  acpAgentId?: string,
 ): { ok: true; model?: ModelRef; thinkingLevel?: ThinkingLevel } | { ok: false; message: string } {
+  // ACP 智能体成员：模型与思考等级由外部智能体决定，跳过原生模型解析（字段留空）。
+  if (acpAgentId?.trim()) return { ok: true };
   const thinkingParsed = parseThinkingLevel(rawThinking);
   if (!thinkingParsed.ok) return thinkingParsed;
   const trimmedModel = (rawModel ?? '').trim();

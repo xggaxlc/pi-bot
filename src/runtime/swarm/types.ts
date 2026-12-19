@@ -97,6 +97,8 @@ export interface AddSwarmMembersInput {
   role?: SwarmMemberRole;
   model?: string;
   thinkingLevel?: string;
+  /** 外部 ACP 智能体 id（如 antigravity / codex / codebuddy）；与 model / thinkingLevel / fork 互斥。 */
+  acpAgentId?: string;
   fork?: string;
   n?: number;
   tasks?: string[];

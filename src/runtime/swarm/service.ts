@@ -38,6 +38,7 @@ import {
   clampPositiveInt,
   newSwarmId,
   openMemberConversation,
+  resolveMemberAcpAgent,
   resolveMemberModelAndThinking,
   resolveSwarmBudgets,
 } from './member-spawn.js';
@@ -197,16 +198,9 @@ export class SwarmService {
 
   async createSwarm(
     input: CreateSwarmInput,
-  ): Promise<{ ok: true; swarm: SwarmDetailView } | { ok: false; code: 'bad_args' | 'not_found' | 'acp_unsupported' | 'not_dm' | 'conflict'; message: string }> {
+  ): Promise<{ ok: true; swarm: SwarmDetailView } | { ok: false; code: 'bad_args' | 'not_found' | 'not_dm' | 'conflict'; message: string }> {
     const bot = this.deps.store.getBot(input.botId);
     if (!bot) return { ok: false, code: 'not_found', message: `未知 Bot「${input.botId}」。` };
-    if (bot.acpAgentId?.trim()) {
-      return {
-        ok: false,
-        code: 'acp_unsupported',
-        message: 'P0 阶段Swarm仅支持原生 Bot，暂不支持外部 ACP 智能体 Bot。',
-      };
-    }
     const conversationId = (input.conversationId ?? '').trim();
     const goal = (input.goal ?? '').trim();
     if (!conversationId || !goal) {
@@ -412,7 +406,14 @@ export class SwarmService {
       }
     }
 
-    const modelRes = resolveMemberModelAndThinking(this.deps.models, bot, input.model, input.thinkingLevel);
+    const acpRes = resolveMemberAcpAgent({
+      acpAgentId: input.acpAgentId,
+      model: input.model,
+      thinkingLevel: input.thinkingLevel,
+      fork: input.fork,
+    });
+    if (!acpRes.ok) return { ok: false, message: acpRes.message };
+    const modelRes = resolveMemberModelAndThinking(this.deps.models, bot, input.model, input.thinkingLevel, acpRes.acpAgentId);
     if (!modelRes.ok) return { ok: false, message: modelRes.message };
 
     let forkSourceConversationId: string | undefined;
@@ -482,6 +483,7 @@ export class SwarmService {
           modelProvider: modelRes.model?.provider ?? '',
           modelId: modelRes.model?.modelId ?? '',
           thinkingLevel: modelRes.thinkingLevel ?? '',
+          acpAgentId: acpRes.acpAgentId ?? '',
           forkedFrom: forkTarget,
           workspaceMode,
           workspacePath,
@@ -581,6 +583,9 @@ export class SwarmService {
     }
     const member = getSwarmMemberRow(this.deps.db.db, swarm.id, input.name);
     if (!member) return { ok: false, message: `成员「${input.name}」不存在。` };
+    if (member.acpAgentId) {
+      return { ok: false, message: `成员「${member.name}」是 ACP 智能体成员（${member.acpAgentId}），模型由外部智能体决定，不能切换。` };
+    }
     if (member.state === 'working') {
       return { ok: false, message: `成员「${member.name}」正在执行中，请等它进入 waiting/stopped 再切换模型。` };
     }

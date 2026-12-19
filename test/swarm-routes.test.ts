@@ -24,15 +24,16 @@ const acpBot = platform.store.createBot({ name: 'RouteAcp', model, acpAgentId: '
 const acpDm = String((await platform.ensureDmThread(acpBot.id)).id);
 
 test('HTTP /api/swarms CRUD, validation, human interjection, model patch, kill, and close', async () => {
-  // Reject ACP bot.
+  // ACP bot DM can also create a swarm (no longer rejected).
   const acpRes = await app.request('/api/swarms', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ botId: acpBot.id, conversationId: acpDm, goal: 'nope' }),
+    body: JSON.stringify({ botId: acpBot.id, conversationId: acpDm, goal: 'acp coordinator room' }),
   });
-  assert.equal(acpRes.status, 400);
-  const acpBody = (await acpRes.json()) as { code?: string };
-  assert.equal(acpBody.code, 'acp_unsupported');
+  assert.equal(acpRes.status, 201);
+  const acpBody = (await acpRes.json()) as { botId?: string; status?: string };
+  assert.equal(acpBody.botId, acpBot.id);
+  assert.equal(acpBody.status, 'active');
 
   // Create native swarm.
   const createdRes = await app.request('/api/swarms', {
