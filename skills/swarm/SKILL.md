@@ -32,7 +32,7 @@ description: Swarm 多成员编排工作流（仅主对话可用，支持 ACP Bo
 swarm({ action: "add", name: "antigravity-1", acpAgentId: "antigravity", brief: "……" })
 ```
 
-- 限制：**ACP 成员 v1 只支持本机环境（local）的 Swarm**——远程环境里 `add acpAgentId` 会被拒绝，远程请用原生模型成员（`model`）；`acpAgentId` 与 `model` / `thinkingLevel` 互斥（ACP 成员的模型由外部智能体自己决定）；v1 不支持对 ACP 成员 `fork`；`swarm({ action: "model", ... })` 对 ACP 成员会被拒绝。
+- 限制：**ACP 成员 v1 在本机（local）环境运行**；`acpAgentId` 与 `model` / `thinkingLevel` 互斥（ACP 成员的模型由外部智能体自己决定）；v1 不支持对 ACP 成员 `fork`；`swarm({ action: "model", ... })` 对 ACP 成员会被拒绝。
 - 工作目录：原生成员的工作目录＝所属 Bot 工作区；ACP 成员优先使用该智能体在设置里配置的 `cwd`，未配置时才回落到所属 Bot 工作区。
 - ACP 成员通过 `swarm_post` / `swarm_read` / `swarm_status` 在共享消息板协作；没有 `assign_task` / `spawn_subagent` / `send_message` / `message_task` / `report_to_user` 等工具。
 - ACP 成员交卷同样在板面写清 commit hash / 改动 / 测试结论；若它没有发帖，平台会把本轮最终回复摘要代发给 `@coordinator`。

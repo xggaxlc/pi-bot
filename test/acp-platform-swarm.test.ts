@@ -451,7 +451,7 @@ test('7. ACP 平台 prompt：swarm 会话追加 <swarm-member> 段（worktree / 
   assert.equal(assignmentPrompt.includes('Swarm 管理工具'), false);
 });
 
-test('8. 权限映射：平台 MCP 的 swarm 工具按真名评估，走 capabilityOf(swarm)；消息板工具不触发写审批', async () => {
+test('8. 权限映射：swarm 无 platform.write 审批、需审批平台工具按真名评估；消息板工具不触发写审批', async () => {
   assert.equal(mapAcpToolKindToRegisteredName(undefined, 'mcp__pibot-platform__swarm'), 'swarm');
   assert.equal(mapAcpToolKindToRegisteredName(undefined, 'mcp__pibot-platform__swarm_post'), 'swarm_post');
   assert.equal(mapAcpToolKindToRegisteredName(undefined, 'mcp_pibot_platform_swarm_read'), 'swarm_read');

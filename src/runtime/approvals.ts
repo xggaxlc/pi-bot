@@ -518,7 +518,7 @@ export function createApprovals(deps: ApprovalsDeps) {
       const { rules, dangerousPatterns } = effectiveRules(policy, bot.security);
       const root = threadCwd ?? this.store.resolveCwd(bot);
 
-      const { capability, reason } = this.capabilityOf(input.tool, input.args, root, botUploadsDir(bot.id), dangerousPatterns, remote, input.conversationId);
+      const { capability, reason } = this.capabilityOf(input.tool, input.args, root, botUploadsDir(bot.id), dangerousPatterns, remote);
       if (!capability) return { decision: 'allow', capability: 'none', reason: '' };
 
       const baseDecision: Decision = {
@@ -579,7 +579,6 @@ export function createApprovals(deps: ApprovalsDeps) {
       uploads: string,
       dangerousPatterns: string[],
       remote?: RemoteApprovalScope,
-      conversationId?: string,
     ): { capability: Capability | undefined; reason: string } {
       const pathArg = typeof args.path === 'string' ? args.path : undefined;
       const scopeRoot = remote === undefined ? root : remote.cwd ?? '';

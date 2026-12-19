@@ -342,8 +342,8 @@ test('create 在 ACP Bot 成功，在未知环境和空 goal 时拒绝，且忽�
 
 test('A4: swarm tool actions no longer classify removed repoPath/worktree/force branches as platform.write', () => {
   const { approvals: createApprovals } = (platform as unknown as { approvals: { capabilityOf: (...args: unknown[]) => { capability?: string; reason: string } } });
-  const capOf = (tool: string, args: Record<string, unknown>, remote?: unknown, cid?: string) =>
-    createApprovals.capabilityOf(tool, args, '/tmp/ws', '/tmp/uploads', [], remote, cid);
+  const capOf = (tool: string, args: Record<string, unknown>, remote?: unknown) =>
+    createApprovals.capabilityOf(tool, args, '/tmp/ws', '/tmp/uploads', [], remote);
 
   assert.equal(capOf('swarm', { action: 'create', goal: 'g', repoPath: '/opt/repo' }, { id: 'dev-box' }).capability, undefined);
   assert.equal(capOf('swarm', { action: 'create', goal: 'plain' }).capability, undefined);
