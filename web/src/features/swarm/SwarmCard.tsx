@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { Network, Pause, Play, ArrowUpRight, ShieldAlert } from 'lucide-react';
+import React, { useState } from 'react';
+import { Network, Pause, Play, ArrowUpRight } from 'lucide-react';
 import type { SwarmStatus, SwarmView, ThreadEntry } from '../../types';
 import { pauseSwarm, resumeSwarm } from '../../lib/api/swarms';
-import { countPendingApprovalsForSwarm, fetchSwarmDetail, openSwarmDrawer, useSwarmSelector } from '../../store/swarmStore';
+import { fetchSwarmDetail, openSwarmDrawer, useSwarmSelector } from '../../store/swarmStore';
 import { useI18n } from '../../lib/i18n';
 
 function statusBadgeClass(status: SwarmStatus): string {
@@ -55,18 +55,8 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
   const anchor = entry.swarmCard;
   const swarmId = anchor?.swarmId ?? '';
   const live = useSwarmSelector((s) => lookupSwarm(swarmId, s.byConversation, s.details));
-  const detail = useSwarmSelector((s) => (swarmId ? s.details[swarmId] : undefined));
-  const approvals = useSwarmSelector((s) => s.approvals);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
-  const botHasPending = Boolean(anchor && approvals.some((req) => req.status === 'pending' && req.botId === anchor.botId));
-  const pendingCount = countPendingApprovalsForSwarm(detail, approvals);
-
-  useEffect(() => {
-    if (swarmId && botHasPending && !detail) {
-      void fetchSwarmDetail(swarmId);
-    }
-  }, [swarmId, botHasPending, detail]);
 
   if (!anchor) return null;
 
@@ -106,16 +96,6 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
                   <span className={`px-1.5 py-0.5 text-[10.5px] font-medium rounded-full border whitespace-nowrap shrink-0 ${status ? statusBadgeClass(status) : 'bg-[var(--bg-hover)] text-[var(--text-muted)] border-[var(--border-subtle)]'}`}>
                     {status ? t(`swarm.status.${status}`) : t('swarm.card.initializing')}
                   </span>
-                  {pendingCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => openSwarmDrawer(swarmId, 'changes')}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium rounded-full border border-amber-500/30 bg-amber-500/12 text-amber-700 dark:text-amber-300 whitespace-nowrap cursor-pointer shrink-0"
-                    >
-                      <ShieldAlert className="w-3 h-3 shrink-0" />
-                      <span>{t('swarm.card.pendingApprovals', { count: pendingCount })}</span>
-                    </button>
-                  )}
                 </div>
                 {goal && (
                   <p className="text-[12px] text-[var(--text-secondary)] line-clamp-2 mt-0.5">{goal}</p>

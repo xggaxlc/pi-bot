@@ -1,11 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Network, Pause, Play, X, XCircle } from 'lucide-react';
-import type { ApprovalRequest, ModelInfo, SwarmMessageView } from '../../types';
+import type { ModelInfo, SwarmMessageView } from '../../types';
 import { closeSwarm, pauseSwarm, resumeSwarm } from '../../lib/api/swarms';
 import { SegmentedControl } from '../../ui/SegmentedControl';
 import {
   closeSwarmDrawer,
-  countPendingApprovalsForSwarm,
   fetchSwarmDetail,
   fetchSwarmMessages,
   refreshActiveSwarmDrawer,
@@ -13,7 +12,6 @@ import {
   useSwarmSelector,
   type SwarmDrawerTab,
 } from '../../store/swarmStore';
-import { SwarmApprovalsChangesTab } from './SwarmApprovalsChangesTab';
 import { SwarmBoardTab } from './SwarmBoardTab';
 import { SwarmMembersTab } from './SwarmMembersTab';
 import { SwarmProgressTab } from './SwarmProgressTab';
@@ -23,9 +21,7 @@ const EMPTY_MESSAGES: SwarmMessageView[] = [];
 
 export const SwarmDrawer: React.FC<{
   availableModels: ModelInfo[];
-  approvals: ApprovalRequest[];
-  onDecideApproval?: (id: string, decision: 'allow' | 'deny' | 'always') => Promise<void>;
-}> = ({ availableModels, approvals, onDecideApproval }) => {
+}> = ({ availableModels }) => {
   const { t } = useI18n();
   const swarmId = useSwarmSelector((s) => s.activeDrawerSwarmId);
   const tab = useSwarmSelector((s) => s.activeDrawerTab);
@@ -34,7 +30,6 @@ export const SwarmDrawer: React.FC<{
   const messages = useSwarmSelector((s) => (swarmId ? (s.messagesBySwarm[swarmId] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES));
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
-  const pendingCount = countPendingApprovalsForSwarm(swarm, approvals);
 
   useEffect(() => {
     setActionError('');
@@ -175,7 +170,6 @@ export const SwarmDrawer: React.FC<{
                 },
                 { value: 'board', label: `${t('swarm.tabs.board')} (${swarm?.boardSeq ?? messages.length})` },
                 { value: 'members', label: `${t('swarm.tabs.members')} (${swarm?.members.length ?? 0})` },
-                { value: 'changes', label: pendingCount > 0 ? `${t('swarm.tabs.changes')} (${pendingCount})` : t('swarm.tabs.changes') },
               ]}
             />
             {swarm && (
@@ -223,10 +217,8 @@ export const SwarmDrawer: React.FC<{
             <SwarmProgressTab swarm={swarm} />
           ) : tab === 'board' ? (
             <SwarmBoardTab swarm={swarm} messages={messages} />
-          ) : tab === 'members' ? (
-            <SwarmMembersTab swarm={swarm} availableModels={availableModels} />
           ) : (
-            <SwarmApprovalsChangesTab swarm={swarm} liveApprovals={approvals} onDecideApproval={onDecideApproval} />
+            <SwarmMembersTab swarm={swarm} availableModels={availableModels} />
           )}
         </div>
       </aside>

@@ -109,11 +109,6 @@ test('B2/B5: stale GET never overwrites newer detail/SSE, openSwarmDrawer skips 
   }) as typeof fetch;
 
   // Opening a new drawer does not trigger duplicate fetches (SwarmDrawer effect owns initial load).
-  swarmStore.openSwarmDrawer('sw_tab', 'changes');
-  assert.equal(swarmStore.getSwarmState().activeDrawerTab, 'changes');
-  assert.equal(requested.length, 0);
-  swarmStore.resetSwarmStoreForTest();
-
   swarmStore.openSwarmDrawer('sw2');
   assert.equal(requested.length, 0);
   assert.equal(swarmStore.getSwarmState().activeDrawerTab, 'progress');
@@ -166,6 +161,8 @@ test('B3/B4/B6 source guards: errors surfaced, no fake active/80 defaults, force
   assert.equal(card.includes('wakePct'), false);
   assert.match(card, /setActionError/);
   assert.match(card, /formatRepoLabel/);
+  assert.equal(card.includes('pendingApprovals'), false);
+  assert.equal(card.includes('countPendingApprovalsForSwarm'), false);
 
   const drawer = readWebSource('features/swarm/SwarmDrawer.tsx');
   assert.match(drawer, /visibilitychange/);
@@ -177,6 +174,8 @@ test('B3/B4/B6 source guards: errors surfaced, no fake active/80 defaults, force
   assert.match(drawer, /value: 'progress'/);
   assert.equal(drawer.includes('flex-nowrap overflow-x-auto sm:flex-wrap gap-1.5'), false);
   assert.equal(drawer.includes('overviewSummary'), false);
+  assert.equal(drawer.includes('SwarmApprovalsChangesTab'), false);
+  assert.equal(drawer.includes("value: 'changes'"), false);
 
   const progress = readWebSource('features/swarm/SwarmProgressTab.tsx');
   assert.match(progress, /overscroll-contain/);

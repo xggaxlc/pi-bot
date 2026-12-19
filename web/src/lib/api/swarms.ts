@@ -1,8 +1,6 @@
 import type {
   SwarmDetailView,
-  ApprovalRequest,
   SwarmMemberView,
-  SwarmMemberWorktreeStatus,
   SwarmMessageView,
   SwarmView,
 } from '../../types';
@@ -79,13 +77,6 @@ export function killSwarmMember(
       ...(force ? { force: true } : {}),
     },
   });
-}
-
-/** Note: `approvals` is kept for API compatibility; the UI now reads live approvals directly. */
-export function getSwarmChanges(
-  swarmId: string,
-): Promise<{ changes: SwarmMemberWorktreeStatus[]; approvals: ApprovalRequest[] }> {
-  return api(`/api/swarms/${encodeURIComponent(swarmId)}/changes`, { cache: 'no-store' });
 }
 
 export function switchSwarmMemberModel(
