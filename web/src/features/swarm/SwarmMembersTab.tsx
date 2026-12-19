@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
-import { MessageSquare, Skull, X } from 'lucide-react';
-import type { ModelInfo, SwarmDetailView, SwarmMemberView, ThreadEntry } from '../../types';
-import { api } from '../../lib/api';
+import { MessageSquare, Skull } from 'lucide-react';
+import type { ModelInfo, SwarmDetailView, SwarmMemberView } from '../../types';
 import { killSwarmMember, switchSwarmMemberModel } from '../../lib/api/swarms';
 import { fetchSwarmDetail } from '../../store/swarmStore';
 import { useI18n } from '../../lib/i18n';
+import { SwarmMemberTranscriptDialog } from './SwarmMemberTranscriptDialog';
 
 function stateDotClass(state: SwarmMemberView['state']): string {
   switch (state) {
@@ -28,8 +28,6 @@ export const SwarmMembersTab: React.FC<{
   const [error, setError] = useState('');
   const [forceKillMember, setForceKillMember] = useState<string | null>(null);
   const [viewingMember, setViewingMember] = useState<SwarmMemberView | null>(null);
-  const [transcript, setTranscript] = useState<ThreadEntry[]>([]);
-  const [loadingTranscript, setLoadingTranscript] = useState(false);
 
   const handleModelChange = async (member: SwarmMemberView, modelValue: string) => {
     setBusyMember(member.name);
@@ -47,17 +45,6 @@ export const SwarmMembersTab: React.FC<{
   const roleLabel = (role: string): string =>
     role === 'worker' || role === 'verifier' ? t(`swarm.role.${role}`) : role;
 
-  const transcriptRoleLabel = (role: string): string => {
-    switch (role) {
-      case 'user':
-      case 'assistant':
-      case 'tool':
-      case 'system':
-        return t(`swarm.transcriptRole.${role}`);
-      default:
-        return role;
-    }
-  };
 
   const handleKill = async (member: SwarmMemberView, force = false) => {
     if (!force && typeof window !== 'undefined' && typeof window.confirm === 'function') {
@@ -79,22 +66,6 @@ export const SwarmMembersTab: React.FC<{
     }
   };
 
-  const openTranscript = async (member: SwarmMemberView) => {
-    setViewingMember(member);
-    setLoadingTranscript(true);
-    setTranscript([]);
-    try {
-      const data = await api<{ entries?: ThreadEntry[] }>(
-        `/api/threads/${encodeURIComponent(member.conversationId)}/entries?limit=50`,
-        { cache: 'no-store' },
-      );
-      setTranscript(Array.isArray(data.entries) ? data.entries : []);
-    } catch {
-      setTranscript([]);
-    } finally {
-      setLoadingTranscript(false);
-    }
-  };
 
   return (
     <div className="flex flex-col h-full min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-4 pt-2.5 sm:pt-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3 space-y-2.5">
@@ -148,7 +119,7 @@ export const SwarmMembersTab: React.FC<{
                 <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap shrink-0">
                   <button
                     type="button"
-                    onClick={() => void openTranscript(member)}
+                    onClick={() => setViewingMember(member)}
                     className="inline-flex items-center gap-1 min-h-7 px-2.5 sm:px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] whitespace-nowrap cursor-pointer"
                   >
                     <MessageSquare className="w-3 h-3 shrink-0" />
@@ -201,39 +172,10 @@ export const SwarmMembersTab: React.FC<{
       )}
 
       {viewingMember && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-2.5 sm:p-4">
-          <div className="w-full max-w-2xl max-h-[85dvh] sm:max-h-[80vh] flex flex-col rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-xl">
-            <div className="flex items-center justify-between gap-2 px-3.5 sm:px-4 py-2.5 sm:py-3 border-b border-[var(--border-subtle)]">
-              <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate min-w-0">
-                {viewingMember.name} · {t('swarm.members.transcript')}
-              </span>
-              <button
-                type="button"
-                aria-label={t('chat.preview.close')}
-                onClick={() => setViewingMember(null)}
-                className="w-7 h-7 rounded-[var(--radius-sm)] flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-4 pt-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3 space-y-2 text-[12px]">
-              {loadingTranscript ? (
-                <p className="text-[var(--text-muted)]">{t('swarm.members.loadingTranscript')}</p>
-              ) : transcript.length === 0 ? (
-                <p className="text-[var(--text-muted)]">{t('swarm.members.emptyTranscript')}</p>
-              ) : (
-                transcript.map((item) => (
-                  <div key={item.id} className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
-                    <div className="text-[10.5px] text-[var(--text-muted)] mb-1">{transcriptRoleLabel(item.role)} #{item.seq}</div>
-                    <div className="whitespace-pre-wrap break-words text-[var(--text-primary)]">
-                      {item.text || item.error || '—'}
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
+        <SwarmMemberTranscriptDialog
+          member={viewingMember}
+          onClose={() => setViewingMember(null)}
+        />
       )}
     </div>
   );

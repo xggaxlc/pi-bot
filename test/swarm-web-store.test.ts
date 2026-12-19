@@ -173,3 +173,63 @@ test('B3/B4/B6 source guards: errors surfaced, no fake active/80 defaults, force
   const sysHandlers = readWebSource('app/events/systemHandlers.ts');
   assert.match(sysHandlers, /refreshActiveSwarmDrawer\(\)/);
 });
+
+test('transcript dialog helpers: ascending seq sort/dedupe and entry classification', async () => {
+  const { classifyTranscriptEntry, mergeTranscriptEntries, TRANSCRIPT_PAGE_LIMIT } = await importWeb<{
+    classifyTranscriptEntry: (entry: Record<string, unknown>) => string;
+    mergeTranscriptEntries: (
+      existing: readonly Record<string, unknown>[],
+      incoming: readonly Record<string, unknown>[],
+    ) => Array<{ id: string; seq: number; text: string }>;
+    TRANSCRIPT_PAGE_LIMIT: number;
+  }>('features/swarm/SwarmMemberTranscriptDialog');
+
+  assert.equal(TRANSCRIPT_PAGE_LIMIT, 100);
+
+  const merged = mergeTranscriptEntries(
+    [
+      { id: 'e3', seq: 3, text: 'old' },
+      { id: 'e1', seq: 1, text: 'first' },
+    ],
+    [
+      { id: 'e2', seq: 2, text: 'second' },
+      { id: 'e3', seq: 3, text: 'updated' },
+    ],
+  );
+  assert.deepEqual(merged.map((e) => e.seq), [1, 2, 3]);
+  assert.equal(merged[2]?.text, 'updated');
+
+  assert.equal(classifyTranscriptEntry({ role: 'tool', toolName: 'bash', text: '', textChars: 120 }), 'tool');
+  assert.equal(classifyTranscriptEntry({ role: 'tool', text: '' }), 'skip');
+  assert.equal(classifyTranscriptEntry({ role: 'divider', text: 'reset' }), 'skip');
+  assert.equal(classifyTranscriptEntry({ role: 'assistant', text: '**bold**' }), 'message');
+  assert.equal(classifyTranscriptEntry({ role: 'assistant', text: '', thinkingChars: 42 }), 'message');
+  assert.equal(classifyTranscriptEntry({ role: 'assistant', text: '' }), 'skip');
+  assert.equal(classifyTranscriptEntry({ role: 'user', text: 'hi' }), 'message');
+  assert.equal(classifyTranscriptEntry({ role: 'user', text: '', slashCommand: { raw: '/skill:demo' } }), 'message');
+  assert.equal(classifyTranscriptEntry({ role: 'bot-file', text: '', attachments: [{ kind: 'file', name: 'a.txt' }] }), 'message');
+  assert.equal(classifyTranscriptEntry({ role: 'swarm-wake', text: '', swarmWake: { swarmId: 'sw1', fromSeq: 1, toSeq: 2, count: 2, authors: ['a'], preview: '', at: 1 } }), 'swarm-wake');
+  assert.equal(classifyTranscriptEntry({ role: 'swarm-card', text: '', swarmCard: { swarmId: 'sw1', botId: 'b1', title: 'Room', goal: 'g', at: 1 } }), 'swarm-card');
+  assert.equal(classifyTranscriptEntry({ role: 'note', text: 'note text' }), 'summary');
+  assert.equal(classifyTranscriptEntry({ role: 'note', text: '' }), 'skip');
+  assert.equal(classifyTranscriptEntry({ role: 'task-card', text: '', taskId: 't1' }), 'summary');
+  assert.equal(classifyTranscriptEntry({ role: 'scheduled-report', text: '', title: 'Daily' }), 'summary');
+  assert.equal(classifyTranscriptEntry({ role: 'system', text: '' }), 'skip');
+});
+
+test('transcript dialog source guards: reuses ToolExecutionCard, MessageRenderer, Suspense, DialogShell, error+retry, load earlier', () => {
+  const src = readWebSource('features/swarm/SwarmMemberTranscriptDialog.tsx');
+  assert.match(src, /<ToolExecutionCard/);
+  assert.match(src, /toolArgsPreview=\{entry\.toolArgsPreview\}/);
+  assert.match(src, /textChars=\{entry\.textChars\}/);
+  assert.match(src, /status=\{entry\.failed \? 'error' : 'success'\}/);
+  assert.match(src, /<MessageRenderer/);
+  assert.match(src, /thinkingEntryId=\{entry\.id\}/);
+  assert.match(src, /<Suspense/);
+  assert.match(src, /<DialogShell/);
+  assert.match(src, /overscroll-contain/);
+  assert.match(src, /swarm.members.transcriptLoadError/);
+  assert.match(src, /swarm.action.retry/);
+  assert.match(src, /cursor=/);
+  assert.equal(src.includes("'—'"), false);
+});

@@ -69,6 +69,7 @@ export const zhHantSwarm = {
   'swarm.members.stats': '喚醒 {wakes} · 已讀 #{seq}',
   'swarm.members.loadingTranscript': '正在載入對話紀錄…',
   'swarm.members.emptyTranscript': '暫無訊息。',
+  'swarm.members.transcriptLoadError': '載入對話紀錄失敗：{error}',
   'swarm.members.forceKill': '強制終止並移除 worktree',
   'swarm.card.pendingApprovals': '{count} 待審批',
   'swarm.tabs.changes': '審批與變更',

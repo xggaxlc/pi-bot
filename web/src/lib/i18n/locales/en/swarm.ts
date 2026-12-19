@@ -69,6 +69,7 @@ export const enSwarm = {
   'swarm.members.stats': 'Wakes {wakes} · Read #{seq}',
   'swarm.members.loadingTranscript': 'Loading transcript…',
   'swarm.members.emptyTranscript': 'No messages yet.',
+  'swarm.members.transcriptLoadError': 'Failed to load transcript: {error}',
   'swarm.members.forceKill': 'Force terminate & remove worktree',
   'swarm.card.pendingApprovals': '{count} pending',
   'swarm.tabs.changes': 'Approvals & Changes',

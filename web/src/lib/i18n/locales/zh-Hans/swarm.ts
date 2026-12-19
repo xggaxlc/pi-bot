@@ -69,6 +69,7 @@ export const zhHansSwarm = {
   'swarm.members.stats': '唤醒 {wakes} · 已读 #{seq}',
   'swarm.members.loadingTranscript': '正在加载会话记录…',
   'swarm.members.emptyTranscript': '暂无消息。',
+  'swarm.members.transcriptLoadError': '加载会话记录失败：{error}',
   'swarm.members.forceKill': '强制终止并移除 worktree',
   'swarm.card.pendingApprovals': '{count} 待审批',
   'swarm.tabs.changes': '审批与变更',
