@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
-import { MessageSquare, Skull } from 'lucide-react';
-import type { ModelInfo, SwarmDetailView, SwarmMemberView } from '../../types';
-import { killSwarmMember, switchSwarmMemberModel } from '../../lib/api/swarms';
+import { Cpu, MessageSquare, Skull, Sparkles } from 'lucide-react';
+import type { ModelInfo, SwarmDetailView, SwarmMemberView, ThinkingLevel } from '../../types';
+import { killSwarmMember } from '../../lib/api/swarms';
+import { formatThinkingLabel, getThinkingLabel } from '../../lib/modelThinking';
 import { fetchSwarmDetail } from '../../store/swarmStore';
 import { useI18n } from '../../lib/i18n';
+import { resolveWorkModelLabel } from '../chat/handoff/handoffDescribe';
 import { SwarmMemberTranscriptDialog } from './SwarmMemberTranscriptDialog';
 
 function stateDotClass(state: SwarmMemberView['state']): string {
@@ -19,6 +21,20 @@ function stateDotClass(state: SwarmMemberView['state']): string {
   }
 }
 
+function resolveMemberModelDisplay(
+  member: Pick<SwarmMemberView, 'modelProvider' | 'modelId'>,
+  availableModels: readonly ModelInfo[],
+): { label: string; title: string } | null {
+  const provider = member.modelProvider?.trim() || '';
+  const modelId = member.modelId?.trim() || '';
+  if (!modelId) return null;
+  if (!provider) return { label: modelId, title: modelId };
+  return {
+    label: resolveWorkModelLabel({ provider, modelId }, availableModels),
+    title: `${provider}/${modelId}`,
+  };
+}
+
 export const SwarmMembersTab: React.FC<{
   swarm: SwarmDetailView;
   availableModels: ModelInfo[];
@@ -28,19 +44,6 @@ export const SwarmMembersTab: React.FC<{
   const [error, setError] = useState('');
   const [forceKillMember, setForceKillMember] = useState<string | null>(null);
   const [viewingMember, setViewingMember] = useState<SwarmMemberView | null>(null);
-
-  const handleModelChange = async (member: SwarmMemberView, modelValue: string) => {
-    setBusyMember(member.name);
-    setError('');
-    try {
-      await switchSwarmMemberModel(swarm.id, member.name, { model: modelValue });
-      await fetchSwarmDetail(swarm.id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyMember(null);
-    }
-  };
 
   const roleLabel = (role: string): string =>
     role === 'worker' || role === 'verifier' ? t(`swarm.role.${role}`) : role;
@@ -93,8 +96,8 @@ export const SwarmMembersTab: React.FC<{
         <p className="text-[12px] text-[var(--text-muted)] text-center py-8">{t('swarm.members.empty')}</p>
       ) : (
         swarm.members.map((member) => {
-          const currentModel = member.modelProvider && member.modelId ? `${member.modelProvider}/${member.modelId}` : '';
-          const canEdit = isSwarmMutable && (member.state === 'waiting' || member.state === 'stopped');
+          const modelDisplay = resolveMemberModelDisplay(member, availableModels);
+          const thinkingLevel = member.thinkingLevel?.trim() as ThinkingLevel | undefined;
           const canKill = isSwarmMutable && member.state !== 'killed';
           const isBusy = busyMember === member.name;
           return (
@@ -142,29 +145,28 @@ export const SwarmMembersTab: React.FC<{
                 </div>
               </div>
 
-              <div className="flex flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-2 text-[11px] text-[var(--text-muted)] min-w-0">
-                <div className="flex items-center gap-2 min-w-0 w-full sm:w-auto sm:max-w-full">
-                  <select
-                    value={currentModel}
-                    disabled={!canEdit || isBusy || availableModels.length === 0}
-                    onChange={(e) => void handleModelChange(member, e.target.value)}
-                    className="min-w-0 flex-1 max-w-full sm:flex-none sm:max-w-[360px] rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 sm:py-0.5 text-[11px] text-[var(--text-primary)] disabled:opacity-60"
+              <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 text-[11px] text-[var(--text-muted)] min-w-0">
+                {modelDisplay ? (
+                  <span
+                    data-testid="swarm-member-model-badge"
+                    title={modelDisplay.title}
+                    className="text-[var(--text-secondary)] inline-flex items-center gap-1 min-w-0 max-w-full"
                   >
-                    {!currentModel && <option value="">{t('swarm.members.defaultModel')}</option>}
-                    {availableModels.map((m) => {
-                      const val = `${m.provider}/${m.id}`;
-                      return (
-                        <option key={val} value={val}>
-                          {val}
-                        </option>
-                      );
-                    })}
-                  </select>
-                  {member.thinkingLevel && (
-                    <span className="whitespace-nowrap shrink-0">{t('swarm.members.thinking', { level: member.thinkingLevel })}</span>
-                  )}
-                </div>
-                <span className="tabular-nums whitespace-nowrap shrink-0">
+                    <Cpu className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+                    <span className="truncate">{modelDisplay.label}</span>
+                  </span>
+                ) : null}
+                {thinkingLevel ? (
+                  <span
+                    data-testid="swarm-member-thinking-badge"
+                    title={t('ws.collab.thinkingTitle', { level: getThinkingLabel(thinkingLevel) })}
+                    className="text-[var(--text-secondary)] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                  >
+                    <Sparkles className="w-3 h-3 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
+                    <span>{formatThinkingLabel(thinkingLevel)}</span>
+                  </span>
+                ) : null}
+                <span className="tabular-nums whitespace-nowrap shrink-0 ml-auto">
                   {t('swarm.members.stats', { wakes: member.wakeCount, seq: member.lastReadSeq })}
                 </span>
               </div>

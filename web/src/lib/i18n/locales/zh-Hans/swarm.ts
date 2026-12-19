@@ -67,8 +67,6 @@ export const zhHansSwarm = {
   'swarm.members.transcript': '会话记录',
   'swarm.members.kill': '终止',
   'swarm.members.forkedFrom': '继承自 {name}',
-  'swarm.members.thinking': '思考：{level}',
-  'swarm.members.defaultModel': '默认模型',
   'swarm.members.stats': '唤醒 {wakes} · 已读 #{seq}',
   'swarm.members.loadingTranscript': '正在加载会话记录…',
   'swarm.members.emptyTranscript': '暂无消息。',

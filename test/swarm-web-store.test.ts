@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
-import { importWeb, readWebSource } from './helpers/web.js';
+import { h, importWeb, readWebSource } from './helpers/web.js';
+import { renderElement } from './helpers/web-render.js';
 
 const swarmStore = await importWeb<typeof import('../web/src/store/swarmStore.js')>('store/swarmStore');
 
@@ -192,10 +193,24 @@ test('B3/B4/B6 source guards: errors surfaced, no fake active/80 defaults, force
   const members = readWebSource('features/swarm/SwarmMembersTab.tsx');
   assert.match(members, /else setForceKillMember\(null\)/);
   assert.match(members, /const isSwarmMutable = swarm\.status === 'active' \|\| swarm\.status === 'paused';/);
-  assert.match(members, /const canEdit = isSwarmMutable && \(member\.state === 'waiting' \|\| member\.state === 'stopped'\);/);
   assert.match(members, /const canKill = isSwarmMutable && member\.state !== 'killed';/);
   assert.match(members, /\{isSwarmMutable && forceKillMember && \(/);
   assert.match(members, /\{canKill && \(/);
+  assert.match(members, /resolveWorkModelLabel/);
+  assert.match(members, /data-testid="swarm-member-model-badge"/);
+  assert.match(members, /data-testid="swarm-member-thinking-badge"/);
+  assert.match(members, /formatThinkingLabel/);
+  assert.match(members, /getThinkingLabel/);
+  assert.match(members, /ws\.collab\.thinkingTitle/);
+  assert.equal(members.includes('<select'), false);
+  assert.equal(members.includes('switchSwarmMemberModel'), false);
+  assert.equal(members.includes('handleModelChange'), false);
+  assert.equal(members.includes('canEdit'), false);
+  assert.equal(members.includes('swarm.members.defaultModel'), false);
+  assert.equal(members.includes('swarm.members.thinking'), false);
+
+  const swarmApi = readWebSource('lib/api/swarms.ts');
+  assert.equal(swarmApi.includes('switchSwarmMemberModel'), false);
 
   const threadActions = readWebSource('app/useThreadActions.ts');
   assert.match(threadActions, /console\.error\(`审批操作失败:`, err\);\s*throw err;/);
@@ -431,4 +446,100 @@ test('transcript view layout: folds consecutive thinking/tools, folds trailing t
   assert.ok(g3);
   assert.equal(g2.toolCount, 1);
   assert.equal(g3.toolCount, 1);
+});
+
+test('SwarmMembersTab renders read-only model and thinking badges without a select element', async () => {
+  const { SwarmMembersTab } = await importWeb<{
+    SwarmMembersTab: (props: { swarm: Record<string, unknown>; availableModels: Record<string, unknown>[] }) => unknown;
+  }>('features/swarm/SwarmMembersTab');
+
+  const baseMember = {
+    swarmId: 'sw1',
+    botId: 'b1',
+    conversationId: 'c1',
+    role: 'worker',
+    state: 'waiting',
+    workspaceMode: 'inherit',
+    workspacePath: '',
+    workspaceBranch: '',
+    baseCommit: '',
+    lastDeliveredSeq: 2,
+    lastReadSeq: 2,
+    wakeCount: 3,
+    error: '',
+    createdAt: 1000,
+    updatedAt: 1000,
+  };
+
+  const tree = renderElement(
+    h(SwarmMembersTab, {
+      swarm: {
+        ...makeSwarm('sw1'),
+        members: [
+          {
+            ...baseMember,
+            name: 'alpha',
+            modelProvider: 'anthropic',
+            modelId: 'claude-sonnet-4-5',
+            thinkingLevel: 'xhigh',
+          },
+          {
+            ...baseMember,
+            name: 'beta',
+            modelProvider: 'openai',
+            modelId: 'unknown-model',
+            thinkingLevel: '   ',
+          },
+          {
+            ...baseMember,
+            name: 'gamma',
+            modelId: 'solo-model',
+          },
+          {
+            ...baseMember,
+            name: 'delta',
+          },
+        ],
+      },
+      availableModels: [
+        {
+          id: 'claude-sonnet-4-5',
+          name: 'Claude Sonnet 4.5',
+          provider: 'anthropic',
+          thinkingLevels: ['off', 'low', 'medium', 'high', 'xhigh'],
+          contextWindow: 200000,
+        },
+      ],
+    }),
+  );
+
+  try {
+    assert.equal(tree.root.findAllByType('select').length, 0);
+
+    const modelBadges = tree.root.findAll((node: any) => node.props?.['data-testid'] === 'swarm-member-model-badge');
+    assert.equal(modelBadges.length, 3);
+    assert.equal(modelBadges[0]?.props.title, 'anthropic/claude-sonnet-4-5');
+    assert.equal(modelBadges[1]?.props.title, 'openai/unknown-model');
+    assert.equal(modelBadges[2]?.props.title, 'solo-model');
+
+    const modelTexts = modelBadges.map((badge: any) =>
+      badge
+        .findAll((node: any) => typeof node.children?.[0] === 'string')
+        .flatMap((node: any) => node.children.filter((c: unknown) => typeof c === 'string'))
+        .join(''),
+    );
+    assert.deepEqual(modelTexts, ['Claude Sonnet 4.5', 'unknown-model', 'solo-model']);
+
+    const thinkingBadges = tree.root.findAll((node: any) => node.props?.['data-testid'] === 'swarm-member-thinking-badge');
+    assert.equal(thinkingBadges.length, 1);
+    assert.match(String(thinkingBadges[0]?.props.title), /XHigh/);
+    assert.equal(
+      thinkingBadges[0]
+        ?.findAll((node: any) => node.type === 'span')
+        .some((node: any) => node.children?.includes('XHigh')),
+      true,
+    );
+  } finally {
+    tree.unmount();
+  }
 });
