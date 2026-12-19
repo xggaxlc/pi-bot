@@ -177,6 +177,9 @@ test('延迟的那一档不在快照的请求体里（32 个），常驻的那�
     'ext_manage',
     'acp_list',
     'acp_run',
+    'swarm',
+    'swarm_post',
+    'swarm_read',
   ];
   const resident = [
     'tool_search',
@@ -198,6 +201,9 @@ test('延迟的那一档不在快照的请求体里（32 个），常驻的那�
     const { system, tools } = readSnapshot(scenario);
     const offered = new Set(tools);
     const cleanSystem = stripDeferredToolsIndex(system);
+    const indexSection = system.slice(system.indexOf('## 需要先 `tool_search` 才可用的工具'));
+    const endOfIndex = indexSection.indexOf('</capabilities>');
+    const deferredIndex = endOfIndex >= 0 ? indexSection.slice(0, endOfIndex) : indexSection;
     const omitted =
       scenario === 'routine'
         ? ROUTINE_SESSION_CAPABILITY_VIEW.omit
@@ -208,9 +214,9 @@ test('延迟的那一档不在快照的请求体里（32 个），常驻的那�
       assert.equal(offered.has(name), false, `${scenario}: ${name} 不该出现在请求体里`);
       assert.equal(mentions(cleanSystem, name), false, `${scenario}: ${name} 也不该在延迟索引之外被提示词点名`);
       if (omitted?.has(name)) {
-        assert.equal(mentions(system, name), false, `${scenario}: 被当前会话禁用的 ${name} 不该进延迟索引（D227/D231/D260）`);
+        assert.equal(mentions(deferredIndex, name), false, `${scenario}: 被当前会话禁用的 ${name} 不该进延迟索引（D227/D231/D260）`);
       } else {
-        assert.ok(mentions(system, name), `${scenario}: ${name} 必须在延迟工具索引中点名供模型发现（D241）`);
+        assert.ok(mentions(deferredIndex, name), `${scenario}: ${name} 必须在延迟工具索引中点名供模型发现（D241）`);
       }
     }
     for (const name of resident) {

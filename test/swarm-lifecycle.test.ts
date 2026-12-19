@@ -731,3 +731,36 @@ test('G1/G2/G3/G8(F13)/G9: registry installs swarm-worker, local env preserved, 
   assert.equal(listQueuedSwarmWakes(platform.db.db, g3SwarmId).length, 0);
   assert.equal(platform.swarms.getSwarm(g3SwarmId)?.overview, undefined);
 });
+
+test('P2: addMembers rejects fractional n below 1 at maxMembers cap, and updateOverview preserves summary when omitted', async () => {
+  const bot = platform.store.createBot({ name: 'SwarmP2CapBot', model: primaryModel });
+  const convId = String((await platform.ensureDmThread(bot.id)).id);
+  const created = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'CapTest',
+    goal: 'Test fractional n and overview summary fallback',
+    maxMembers: 1,
+    skipKickoff: true,
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  const swId = created.swarm.id;
+
+  const first = await platform.swarms.addMembers({ swarmId: swId, name: 'm1', brief: 'one' });
+  assert.equal(first.ok, true);
+  const frac = await platform.swarms.addMembers({ swarmId: swId, name: 'm2', brief: 'frac', n: 0.5 });
+  assert.equal(frac.ok, false);
+
+  const ov1 = platform.swarms.updateOverview({ swarmId: swId, summary: 'Keep me' });
+  assert.equal(ov1.ok, true);
+  const ov2 = platform.swarms.updateOverview({
+    swarmId: swId,
+    groups: [{ id: 'g1', title: 'Group 1', status: 'in_progress' }],
+  });
+  assert.equal(ov2.ok, true);
+  assert.equal(ov2.swarm?.overview?.summary, 'Keep me');
+  assert.equal(ov2.swarm?.overview?.groups.length, 1);
+
+  await platform.swarms.closeSwarm({ swarmId: swId, outcome: 'completed' });
+});

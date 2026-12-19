@@ -19,6 +19,7 @@ import { renderPrompt } from '../../prompts/render.js';
 import { neutralizeIdentityPrefixes } from '../../security/external-content.js';
 import { errorMessage } from '../errors.js';
 import { readSessionAnswer, waitSubmissionBounded } from '../session-probe.js';
+import { neutralizeBoardBody } from './mentions.js';
 import type { ThreadService } from '../threads.js';
 import {
   MAX_DELIVERY_BYTES,
@@ -61,7 +62,7 @@ function formatBoardDelivery(
       actuallyTruncated = true;
       break;
     }
-    const safeBody = neutralizeIdentityPrefixes(msg.body);
+    const safeBody = neutralizeBoardBody(msg.body, neutralizeIdentityPrefixes);
     const block = `[#${msg.seq} ${msg.author} (${msg.kind})]\n${safeBody}`;
     const blockBytes = Buffer.byteLength(block, 'utf8');
     if (lines.length > 0 && bytes + blockBytes > MAX_DELIVERY_BYTES) {
@@ -142,7 +143,7 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
 
         if (delivery.length === 0) {
           const emptyAt = now();
-          settleSwarmWake(deps.db.db, wakeId, 'done', emptyAt);
+          settleSwarmWake(deps.db.db, wakeId, 'done', emptyAt, '', isCoordinator ? afterSeq : undefined);
           if (!isCoordinator) {
             const advanceTo = rawDelivery.length > 0 ? rawDelivery[rawDelivery.length - 1]!.seq : 0;
             if (advanceTo > 0) {
@@ -199,32 +200,47 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
             bgCtx,
           );
 
-          const waited = await waitSubmissionBounded(submission, runtime, ctx, timeoutMs);
-          if (waited.timedOut) {
+          const remainingMs = Math.max(1, timeoutMs - (now() - startedAt));
+          const waited = await waitSubmissionBounded(submission, runtime, ctx, remainingMs);
+          const wakeCancelled =
+            ctx.abortSignal?.aborted || getSwarmWakeRow(deps.db.db, wakeId)?.status === 'cancelled';
+          if (wakeCancelled) {
+            settledStatus = 'cancelled';
+            settledError = '已中止';
+          } else if (waited.timedOut) {
             settledStatus = 'failed';
             settledError = '本轮执行超时，已停止。';
-          } else if (waited.settled?.status === 'unanswered') {
-            const wakeCancelled =
-              ctx.abortSignal?.aborted || getSwarmWakeRow(deps.db.db, wakeId)?.status === 'cancelled';
-            if (wakeCancelled) {
-              settledStatus = 'cancelled';
-              settledError = '已中止';
-            } else {
-              settledStatus = 'failed';
-              settledError = '本轮未能完成（可能被中断或模型出错）。';
+            // 协调者会话即主对话，超时不得 abort 整条会话，以免打断用户前台生成或排队消息。
+            if (!isCoordinator) {
+              try {
+                await conversation.abort(bgCtx);
+              } catch (abortError) {
+                log.warn(`aborting timed-out swarm turn ${swarmId}/${memberName} failed`, abortError);
+              }
             }
+          } else if (!waited.settled || waited.settled.status === 'unanswered') {
+            settledStatus = 'failed';
+            settledError = '本轮未能完成（可能被中断或模型出错）。';
           } else if (!isCoordinator) {
             // 零发帖兜底：分身正常完成却忘了调 swarm_post 时，服务端自动把本轮回复摘要代发给 @coordinator。
+            const isCancelledNow = () =>
+              Boolean(ctx.abortSignal?.aborted) || getSwarmWakeRow(deps.db.db, wakeId)?.status === 'cancelled';
             const posted = hasMemberPostedSinceRow(deps.db.db, swarmId, memberName, startedAt);
-            if (!posted) {
+            if (!posted && !isCancelledNow()) {
               const answer = await readSessionAnswer(
                 { conversationById: (id) => deps.harness().conversation(conversationIdOf(id), bgCtx) },
                 targetConversationId,
                 bgCtx,
               );
-              if (answer.trim()) {
+              if (isCancelledNow()) {
+                settledStatus = 'cancelled';
+                settledError = '已中止';
+              } else if (answer.trim()) {
                 await deps.callbacks.autoPostFallbackReply(swarmId, memberName, answer);
               }
+            } else if (isCancelledNow()) {
+              settledStatus = 'cancelled';
+              settledError = '已中止';
             }
           }
         } catch (error) {
@@ -239,7 +255,24 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
         }
 
         const doneAt = now();
-        settleSwarmWake(deps.db.db, wakeId, settledStatus, doneAt, settledError);
+        if (ctx.abortSignal?.aborted) {
+          // abort 时禁止零发帖兜底、推进水位、置 waiting 或触发 onWakeSettled，成员状态交由 abort hook 收尾。
+          settleSwarmWake(deps.db.db, wakeId, 'cancelled', doneAt, '已中止');
+          try {
+            await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx);
+          } catch {
+            // 真实调度器下已有 durable abort mark 时 commit 会抛错，交由 abort hook 收尾。
+          }
+          return;
+        }
+        settleSwarmWake(
+          deps.db.db,
+          wakeId,
+          settledStatus,
+          doneAt,
+          settledError,
+          settledStatus === 'done' ? toSeq : undefined,
+        );
         if (!isCoordinator) {
           // 仅在本轮成功送达（done）时推进水位；失败或取消保留原水位以便下次重投不丢消息。
           if (settledStatus === 'done') {

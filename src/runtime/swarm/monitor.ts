@@ -15,6 +15,7 @@ export const SWARM_STALL_CHECK_INTERVAL_MS = 60_000;
 
 export interface SwarmStallMonitorDeps {
   readonly db: BotDb;
+  readonly hasBot?: (botId: string) => boolean;
   readonly listPendingApprovals?: SwarmServiceDeps['listPendingApprovals'];
   readonly notifyCoordinatorStall: (swarmId: string, body: string) => Promise<void>;
   readonly now?: () => number;
@@ -67,7 +68,9 @@ export class SwarmStallMonitor {
     try {
       const at = this.now();
       const threshold = this.timeoutMs();
-      const activeSwarms = listSwarmRows(this.deps.db.db, { status: ['active'], limit: 100 });
+      const activeSwarms = listSwarmRows(this.deps.db.db, { status: ['active'], limit: 100 }).filter(
+        (swarm) => !this.deps.hasBot || this.deps.hasBot(swarm.botId),
+      );
       const activeIds = new Set(activeSwarms.map((s) => s.id));
       for (const id of this.lastNotifiedActivity.keys()) {
         if (!activeIds.has(id)) this.lastNotifiedActivity.delete(id);

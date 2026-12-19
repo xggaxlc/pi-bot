@@ -257,4 +257,5 @@ export class BotDb {
   markWebhookBatchFailed(batchId: string, error: string, processedAt: number): number { return webhooksRepo.markWebhookBatchFailed(this.db, batchId, error, processedAt); }
   markPendingWebhooksFailedForBot(botId: string, error: string, at: number): number { return webhooksRepo.markPendingWebhooksFailedForBot(this.db, botId, error, at); }
   deleteWebhooksForBot(botId: string, createdBefore?: number): number { return webhooksRepo.deleteWebhooksForBot(this.db, botId, createdBefore); }
+  deleteSwarmsForBot(botId: string, createdBefore?: number): number { return swarmsRepo.deleteSwarmsForBot(this.db, botId, createdBefore); }
 }

@@ -136,7 +136,7 @@ export interface SwarmSwitchModelInput {
 export interface SwarmOverviewInput {
   swarmId: string;
   summary?: string;
-  groups: SwarmOverview['groups'];
+  groups?: SwarmOverview['groups'];
 }
 
 export interface SwarmPreviewStopAll {

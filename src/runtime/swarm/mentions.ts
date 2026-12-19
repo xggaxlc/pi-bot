@@ -1,6 +1,38 @@
 import type { SwarmMemberView } from '../../contracts/swarm.js';
 
-const MENTION_TOKEN_RE = /(?:^|[\s,;:!?()[\]{}<>"'`，。！？；：（）【】])@([a-z0-9][a-z0-9_-]{0,23})/gi;
+const MENTION_TOKEN_RE = /(?<![a-z0-9._%+/=-])@([a-z0-9][a-z0-9_-]{0,23})/gi;
+export const HAS_INLINE_MENTION_RE = /(?<![a-z0-9._%+/=-])@[a-z0-9]/i;
+
+function stripCodeAndUrls(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/~~~[\s\S]*?~~~/g, ' ')
+    .replace(/`[^`\n]*`/g, ' ')
+    .replace(/https?:\/\/[^\s)>"'\]`]+/gi, ' ');
+}
+
+/** 中和板面消息正文中伪造的投递块头（跳过代码围栏与行内代码，避免破坏示例代码）。 */
+export function neutralizeBoardBody(text: string, neutralizeIdentity: (s: string) => string): string {
+  const safe = neutralizeIdentity(text);
+  const lines = safe.split('\n');
+  let fence: string | null = null;
+  return lines
+    .map((line) => {
+      const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+      if (fenceMatch) {
+        const marker = fenceMatch[1]![0]!;
+        if (!fence) fence = marker;
+        else if (fence === marker) fence = null;
+        return line;
+      }
+      if (fence) return line;
+      return line
+        .split(/(`[^`\n]*`)/g)
+        .map((seg, idx) => (idx % 2 === 1 ? seg : seg.replace(/\[(?=#\d+\s)/g, '［')))
+        .join('');
+    })
+    .join('\n');
+}
 
 export interface ExtractMentionsInput {
   body: string;
@@ -27,9 +59,10 @@ export function extractAndValidateMentions(input: ExtractMentionsInput): Extract
   const aliveWorkers = members.filter((m) => m.state !== 'killed').map((m) => m.name);
 
   const proseTokens = new Set<string>();
+  const scanBody = stripCodeAndUrls(body);
   MENTION_TOKEN_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = MENTION_TOKEN_RE.exec(body)) !== null) {
+  while ((match = MENTION_TOKEN_RE.exec(scanBody)) !== null) {
     const name = match[1]?.toLowerCase();
     if (name) proseTokens.add(name);
   }

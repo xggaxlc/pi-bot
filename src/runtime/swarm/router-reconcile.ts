@@ -4,6 +4,7 @@ import type { BotDb } from '../../db.js';
 import { LIVE_HARNESS_STATES } from '../../db/retention-trash.js';
 import {
   appendSwarmMessageTx,
+  cancelQueuedSwarmWakesForSwarm,
   getSwarmMemberRow,
   getSwarmRow,
   hasRunningWakeForMember,
@@ -30,6 +31,7 @@ export interface ReconcileSwarmHost {
   harness(): Harness;
   now(): number;
   bgCtx: Context;
+  hasBot?: (botId: string) => boolean;
   publishMessage(swarmId: string, message: SwarmMessageView): void;
   enqueueCoordinatorWake(swarmId: string, seq: number, at: number): void;
   pump(swarmId: string): Promise<void>;
@@ -58,9 +60,17 @@ export async function reconcileSwarmOnBoot(host: ReconcileSwarmHost): Promise<{ 
         found.record.kind === SWARM_TURN_TASK_NAME;
       if (alive) continue;
 
-      settleSwarmWake(host.db.db, wake.id, 'failed', at, '启动对账：唤醒任务在运行时侧已不存在');
+      const wakeSwarm = getSwarmRow(host.db.db, wake.swarmId);
+      const botAlive = Boolean(wakeSwarm) && (!host.hasBot || host.hasBot(wakeSwarm!.botId));
+      settleSwarmWake(
+        host.db.db,
+        wake.id,
+        botAlive ? 'failed' : 'cancelled',
+        at,
+        botAlive ? '启动对账：唤醒任务在运行时侧已不存在' : '启动对账：所属 Swarm 或 Bot 已不存在',
+      );
       result.failed += 1;
-      touchedSwarms.add(wake.swarmId);
+      if (botAlive) touchedSwarms.add(wake.swarmId);
       if (wake.memberName !== 'coordinator') {
         const member = getSwarmMemberRow(host.db.db, wake.swarmId, wake.memberName);
         if (member && member.state === 'working') {
@@ -83,13 +93,16 @@ export async function reconcileSwarmOnBoot(host: ReconcileSwarmHost): Promise<{ 
         error: '启动对账：未找到运行中的唤醒任务，已重置为 stopped',
         now: at,
       });
-      touchedSwarms.add(item.swarmId);
+      const orphanSwarm = getSwarmRow(host.db.db, item.swarmId);
+      if (orphanSwarm && (!host.hasBot || host.hasBot(orphanSwarm.botId))) {
+        touchedSwarms.add(item.swarmId);
+      }
       result.failed += 1;
     }
 
     for (const swarmId of touchedSwarms) {
       const swarm = getSwarmRow(host.db.db, swarmId);
-      if (swarm && swarm.status === 'active') {
+      if (swarm && swarm.status === 'active' && (!host.hasBot || host.hasBot(swarm.botId))) {
         const { message } = appendSwarmMessageTx(host.db.db, {
           swarmId,
           author: 'system',
@@ -105,7 +118,17 @@ export async function reconcileSwarmOnBoot(host: ReconcileSwarmHost): Promise<{ 
 
     for (const swarmId of listSwarmIdsWithQueuedWakes(host.db.db)) {
       const swarm = getSwarmRow(host.db.db, swarmId);
-      if (swarm?.status === 'active') {
+      if (
+        !swarm ||
+        (host.hasBot && !host.hasBot(swarm.botId)) ||
+        swarm.status === 'completed' ||
+        swarm.status === 'cancelled' ||
+        swarm.status === 'closing'
+      ) {
+        cancelQueuedSwarmWakesForSwarm(host.db.db, swarmId, at);
+        continue;
+      }
+      if (swarm.status === 'active') {
         await host.pump(swarmId);
         result.resumed += 1;
       }

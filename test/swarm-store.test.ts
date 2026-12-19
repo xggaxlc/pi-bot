@@ -328,3 +328,85 @@ test('G5: insertSwarm fallback defaults match SQL defaults (32/6/240/80)', () =>
   assert.equal(row.maxBoardMessages, 240);
   assert.equal(row.maxAutoWakes, 80);
 });
+
+test('P2: Chinese-adjacent @mention matches without matching email addresses', () => {
+  const members = [
+    { swarmId: 'sw_cn', name: 'dev', botId: 'b1', conversationId: 'c1', role: 'worker' as const, state: 'waiting' as const, workspaceMode: 'inherit' as const, workspacePath: '', workspaceBranch: '', baseCommit: '', lastDeliveredSeq: 0, lastReadSeq: 0, wakeCount: 0, error: '', createdAt: 0, updatedAt: 0 },
+  ];
+  const res = extractAndValidateMentions({
+    body: '请@dev看一下，不要误判first.last@example.com',
+    author: 'coordinator',
+    members,
+  });
+  assert.deepEqual(res, { ok: true, mentions: ['dev'] });
+});
+
+test('A5: deleteSwarmsForBot cascades all 4 tables and respects createdBefore', () => {
+  const t0 = 1_700_005_000_000;
+  insertSwarm(sql, { id: 'sw_del_old', botId: 'bot-del', coordinatorConversationId: '901', title: 'old', goal: 'g', now: t0 });
+  insertSwarmMemberRow(sql, { swarmId: 'sw_del_old', name: 'a', botId: 'bot-del', conversationId: '902', role: 'worker', now: t0 });
+  appendSwarmMessageTx(sql, { swarmId: 'sw_del_old', author: 'a', kind: 'update', mentions: [], body: 'hi', now: t0 });
+  enqueueOrCoalesceSwarmWakeTx(sql, { id: 'wk_del_old', swarmId: 'sw_del_old', memberName: 'a', fromSeq: 1, toSeq: 1, now: t0 });
+
+  insertSwarm(sql, { id: 'sw_del_new', botId: 'bot-del', coordinatorConversationId: '903', title: 'new', goal: 'g', now: t0 + 10_000 });
+  insertSwarm(sql, { id: 'sw_keep', botId: 'bot-keep', coordinatorConversationId: '904', title: 'keep', goal: 'g', now: t0 });
+
+  assert.equal(botDb.deleteSwarmsForBot('bot-del', t0 + 5_000), 1);
+  assert.equal(getSwarmRow(sql, 'sw_del_old'), undefined);
+  assert.equal((sql.prepare('SELECT COUNT(*) AS c FROM swarm_members WHERE swarm_id = ?').get('sw_del_old') as any).c, 0);
+  assert.equal((sql.prepare('SELECT COUNT(*) AS c FROM swarm_messages WHERE swarm_id = ?').get('sw_del_old') as any).c, 0);
+  assert.equal((sql.prepare('SELECT COUNT(*) AS c FROM swarm_wakes WHERE swarm_id = ?').get('sw_del_old') as any).c, 0);
+  assert.ok(getSwarmRow(sql, 'sw_del_new'));
+  assert.ok(getSwarmRow(sql, 'sw_keep'));
+
+  assert.equal(botDb.deleteSwarmsForBot('bot-del'), 1);
+  assert.equal(getSwarmRow(sql, 'sw_del_new'), undefined);
+  assert.ok(getSwarmRow(sql, 'sw_keep'));
+});
+
+test('P2: v16 -> v17 bot.db migration creates all 4 swarm tables idempotently', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { migrateBotDb } = await import('../src/db/schema.js');
+  const migDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-sw-mig-'));
+  const raw = new DatabaseSync(path.join(migDir, 'legacy.db'));
+  try {
+    migrateBotDb(raw);
+    raw.exec('DROP TABLE IF EXISTS swarm_wakes; DROP TABLE IF EXISTS swarm_messages; DROP TABLE IF EXISTS swarm_members; DROP TABLE IF EXISTS swarms; PRAGMA user_version = 16;');
+    migrateBotDb(raw);
+    migrateBotDb(raw);
+    const uv = (raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+    assert.equal(uv, BOT_DB_SCHEMA_VERSION);
+    for (const table of ['swarms', 'swarm_members', 'swarm_messages', 'swarm_wakes']) {
+      const hit = raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
+      assert.ok(hit, `table ${table} must exist after v16 -> v17 migration`);
+    }
+  } finally {
+    raw.close();
+    fs.rmSync(migDir, { recursive: true, force: true });
+  }
+});
+
+test('P2: mentions ignore URLs, assignments, inline code, and fenced code blocks', () => {
+  const members = [
+    { swarmId: 'sw_url', name: 'dev', botId: 'b1', conversationId: 'c1', role: 'worker' as const, state: 'waiting' as const, workspaceMode: 'inherit' as const, workspacePath: '', workspaceBranch: '', baseCommit: '', lastDeliveredSeq: 0, lastReadSeq: 0, wakeCount: 0, error: '', createdAt: 0, updatedAt: 0 },
+    { swarmId: 'sw_url', name: 'qa', botId: 'b1', conversationId: 'c2', role: 'verifier' as const, state: 'waiting' as const, workspaceMode: 'inherit' as const, workspacePath: '', workspaceBranch: '', baseCommit: '', lastDeliveredSeq: 0, lastReadSeq: 0, wakeCount: 0, error: '', createdAt: 0, updatedAt: 0 },
+  ];
+  const res = extractAndValidateMentions({
+    body: 'see https://x.com/@dev and x=@dev and `@dev` and\n```\n@dev\n```\nping @qa',
+    author: 'coordinator',
+    members,
+  });
+  assert.deepEqual(res, { ok: true, mentions: ['qa'] });
+});
+
+test('P2: deleteSwarmsForBot with createdBefore also cleans orphan members/messages/wakes', () => {
+  const t0 = 1_700_006_000_000;
+  sql.prepare(`INSERT INTO swarm_members (swarm_id, name, bot_id, conversation_id, role, state, workspace_mode, workspace_path, workspace_branch, base_commit, last_delivered_seq, last_read_seq, active_wake_id, wake_count, error, created_at, updated_at) VALUES (?, ?, ?, ?, 'worker', 'waiting', 'inherit', '', '', '', 0, 0, '', 0, '', ?, ?)`).run('sw_ghost', 'g1', 'bot-ghost', '991', t0, t0);
+  sql.prepare(`INSERT INTO swarm_messages (swarm_id, seq, author, kind, mentions_json, urgent, body, created_at) VALUES (?, 1, 'a', 'update', '[]', 0, 'orphan', ?)`).run('sw_ghost', t0);
+  sql.prepare(`INSERT INTO swarm_wakes (id, swarm_id, member_name, from_seq, to_seq, urgent, status, request_id, runtime_task_id, error, created_at) VALUES (?, ?, 'g1', 1, 1, 0, 'queued', 'r_ghost', '', '', ?)`).run('wk_ghost', 'sw_ghost', t0);
+
+  botDb.deleteSwarmsForBot('bot-ghost', t0 + 1000);
+  assert.equal((sql.prepare('SELECT COUNT(*) AS c FROM swarm_members WHERE swarm_id = ?').get('sw_ghost') as any).c, 0);
+  assert.equal((sql.prepare('SELECT COUNT(*) AS c FROM swarm_messages WHERE swarm_id = ?').get('sw_ghost') as any).c, 0);
+  assert.equal((sql.prepare('SELECT COUNT(*) AS c FROM swarm_wakes WHERE swarm_id = ?').get('sw_ghost') as any).c, 0);
+});

@@ -302,13 +302,26 @@ export function settleSwarmWake(
   status: 'done' | 'failed' | 'cancelled',
   now: number,
   error = '',
+  deliveredToSeq?: number,
 ): boolean {
-  const info = cachedPrepare(
-    db,
-    `UPDATE swarm_wakes
-     SET status = ?, error = ?, finished_at = ?
-     WHERE id = ? AND status IN ('queued', 'running')`,
-  ).run(status, error, now, wakeId);
+  const hasDelivered =
+    status === 'done' &&
+    typeof deliveredToSeq === 'number' &&
+    Number.isFinite(deliveredToSeq) &&
+    deliveredToSeq >= 0;
+  const info = hasDelivered
+    ? cachedPrepare(
+        db,
+        `UPDATE swarm_wakes
+         SET status = ?, error = ?, finished_at = ?, to_seq = ?
+         WHERE id = ? AND status IN ('queued', 'running')`,
+      ).run(status, error, now, Math.floor(deliveredToSeq), wakeId)
+    : cachedPrepare(
+        db,
+        `UPDATE swarm_wakes
+         SET status = ?, error = ?, finished_at = ?
+         WHERE id = ? AND status IN ('queued', 'running')`,
+      ).run(status, error, now, wakeId);
   return Number(info.changes ?? 0) > 0;
 }
 
