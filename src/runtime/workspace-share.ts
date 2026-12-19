@@ -29,7 +29,7 @@ import { isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
 import { AppThread } from '../domain/docs.js';
 import type { ThreadDoc } from '../domain/docs.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
-import { isAssignmentSession, isRoutineWorkerSession, isSubagentSession } from './session-kind.js';
+import { isAssignmentSession, isRoutineWorkerSession, isSubagentSession, isSwarmMemberSession } from './session-kind.js';
 
 const ctx: Context = BACKGROUND_CONTEXT;
 
@@ -79,6 +79,9 @@ export function workspaceShareSessionRefusal(thread: Pick<ThreadDoc, 'taskId' | 
   }
   if (isSubagentSession(thread)) {
     return `分身会话里不能发工作区卡片：它属于主对话，不属于这次执行。把路径和结论写在最后一条回复里。${tail}`;
+  }
+  if (isSwarmMemberSession(thread)) {
+    return `Swarm成员会话里不能发工作区卡片：它属于主对话。请用 swarm_post 把路径贴到共享消息板并 @coordinator。${tail}`;
   }
   if (isAssignmentSession(thread)) {
     return `任务会话里不能发工作区卡片：它属于主对话，不属于这次执行。把路径和结论写在最后一条回复里，要用户拍板或看进度用 report_to_user。${tail}`;

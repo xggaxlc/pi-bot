@@ -35,6 +35,8 @@ export interface StopAllDeps {
   /** Every running background job of the bot (any conversation), complete — the reverse scope's candidate set (#799). */
   listRunningBackgroundJobsForBot?(botId: string): readonly { conversationId: string }[];
   stopBackgroundJobsForConversation?(conversationId: string, reason?: string): Promise<StopAllBackgroundJob[]>;
+  previewSwarmForConversation?(conversationId: string): import('./swarm/types.js').SwarmPreviewStopAll | undefined;
+  stopSwarmsForConversation?(conversationId: string, reason?: string): Promise<number>;
 }
 
 export class StopAll {
@@ -77,6 +79,7 @@ export class StopAll {
       }
     }
     const bgJobs = [...bgMap.values()];
+    const swarm = this.deps.previewSwarmForConversation?.(conversationId);
     return {
       botId,
       conversationId,
@@ -85,6 +88,7 @@ export class StopAll {
         tasks: initiated.tasks.map(toStopAllTask),
         subagents: initiated.subagents.map(toStopAllSubagent),
         ...(bgJobs.length > 0 ? { backgroundJobs: bgJobs } : {}),
+        ...(swarm ? { swarm } : {}),
       },
       kept: initiated.kept,
       queuedUserMessages: await this.deps.conversations.queuedUserMessageCount(conversationId),
@@ -271,12 +275,14 @@ export class StopAll {
         }
       }
     }
+    const swarmPaused = (await this.deps.stopSwarmsForConversation?.(conversationId, 'stop_all')) ?? 0;
     const text = stopAllMessage({
       tasks: stoppedTaskRows.length,
       subagents: stoppedSubagentRows.length,
       turn,
       truncated,
       backgroundJobs: stoppedBackgroundJobs.length,
+      swarms: swarmPaused,
     });
     if (text) await this.deps.conversations.writeSystemNote(conversation, text);
 
@@ -289,6 +295,7 @@ export class StopAll {
         subagents: stoppedSubagentRows.map(toStopAllSubagent),
         routines: [],
         ...(stoppedBackgroundJobs.length > 0 ? { backgroundJobs: stoppedBackgroundJobs } : {}),
+        ...(swarmPaused > 0 ? { swarmPaused } : {}),
       },
       kept: final.kept,
       failed,

@@ -20,6 +20,7 @@ import { createDmDistillTask, createMemoryDistillTask } from '../memory/distill.
 import type { MemoryDb } from '../memory/db.js';
 import type { MemoryStore } from '../memory/store.js';
 import { ROUTINE_WORKER_EXTENSION } from './routine-outcome.js';
+import { SWARM_WORKER_EXTENSION } from './threads/extensions.js';
 import { PLUGIN_META } from '../plugins/index.js';
 import { buildConversationEnv, isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
 import { AppThread, type ThreadDoc } from '../domain/docs.js';
@@ -79,6 +80,9 @@ export function createPluginRegistry(extensions: Map<string, Extension>): Return
   // 所以默认选择里没有它；只有 `sched:` 会话的 `agentChangeFor` 把它加进去。
   const routineWorker = extensions.get(ROUTINE_WORKER_EXTENSION);
   if (routineWorker) registry.install(routineWorker);
+  // 不在 `PLUGIN_META` 里（不是可开关的插件）：只挂到 `sw:` Swarm 成员会话上。
+  const swarmWorker = extensions.get(SWARM_WORKER_EXTENSION);
+  if (swarmWorker) registry.install(swarmWorker);
   return registry;
 }
 
@@ -125,6 +129,14 @@ export function installTaskDefinitions(registry: ReturnType<typeof createRegistr
 export function installFollowUpTask(registry: ReturnType<typeof createRegistry>, task: unknown): void {
   const extension = {
     name: 'followup-tasks',
+    tasks: [task],
+  } as unknown as Extension;
+  registry.install(extension);
+}
+
+export function installSwarmTurnTask(registry: ReturnType<typeof createRegistry>, task: unknown): void {
+  const extension = {
+    name: 'swarm-tasks',
     tasks: [task],
   } as unknown as Extension;
   registry.install(extension);
@@ -179,7 +191,11 @@ export async function openPlatformHarness(
         // Deliberately no try/catch from here on: an unknown / disabled machine, an unconfirmed host key or a dropped
         // SSH connection must fail the call where it happens. Wrapping it and answering `NodeExecutionEnv` would run
         // the command on this server while the model believes it ran on the other one (D169).
-        return buildConversationEnv(envId, target.cwd ?? process.cwd(), { pool: deps.environmentsPool });
+        const cwdOverride = typeof threadDoc?.cwd === 'string' && threadDoc.cwd.trim() ? threadDoc.cwd.trim() : undefined;
+        return buildConversationEnv(envId, cwdOverride ?? target.cwd ?? process.cwd(), {
+          pool: deps.environmentsPool,
+          remoteCwd: cwdOverride,
+        });
       },
       settings: () => ({
         toolExecution: 'parallel' as const,

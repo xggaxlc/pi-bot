@@ -93,6 +93,7 @@ export interface ChatAreaModalsProps {
   onCloseRunsDialog: () => void;
   onRunScheduleNow?: (scheduleId: string) => Promise<void>;
   confirmResetOpen: boolean;
+  resetHasActiveSwarm?: boolean;
   onConfirmResetOpenChange: (open: boolean) => void;
   resetError: string;
   onClearResetError: () => void;
@@ -153,6 +154,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
   onCloseRunsDialog,
   onRunScheduleNow,
   confirmResetOpen,
+  resetHasActiveSwarm,
   onConfirmResetOpenChange,
   resetError,
   onClearResetError,
@@ -379,6 +381,11 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
             <span className="block text-[var(--text-secondary)]">{t('chat.modals.resetPoint1')}</span>
             <span className="block text-[var(--text-secondary)]">{t('chat.modals.resetPoint2')}</span>
             <span className="block">{t('chat.modals.resetPoint3')}</span>
+            {resetHasActiveSwarm && (
+              <span className="block mt-2 rounded-[var(--radius-sm)] border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11.5px] text-amber-800 dark:text-amber-200">
+                {t('chat.modals.resetSwarmWarning')}
+              </span>
+            )}
             {resetError && (
               <span role="alert" className="block mt-2 text-rose-600 dark:text-rose-400 break-words">
                 {resetError}

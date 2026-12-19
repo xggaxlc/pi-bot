@@ -91,9 +91,19 @@ function mentions(text: string, name: string): boolean {
   return new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`).test(text);
 }
 
+/**
+ * 剥除 `<skills>` 索引行首的技能 slug（如 `- swarm (builtin): `）：那里点的是供 `skill_read` 使用的技能名，
+ * 不是工具调用；技能描述正文及提示词其他区域仍完整接受延迟工具名扫描。
+ */
+function stripSkillCatalogSlugs(text: string): string {
+  return text.replace(/^- [a-z0-9-]+ \((?:builtin|bot|shared|agents)\): /gm, '- <skill>: ');
+}
+
 /** 剥除 D241 延迟工具索引块，只保留常规提示词文本，用于检查非索引区是否违规点名延迟工具。 */
 function stripDeferredToolsIndex(system: string): string {
-  return system.replace(/## 需要先 `tool_search` 才可用的工具[\s\S]*?(?=\n<\/capabilities>|\n## |\n平台所有合法能力|\n===|$)/, '');
+  return stripSkillCatalogSlugs(
+    system.replace(/## 需要先 `tool_search` 才可用的工具[\s\S]*?(?=\n<\/capabilities>|\n## |\n平台所有合法能力|\n===|$)/, ''),
+  );
 }
 
 /** 真注册表里的全部工具名。 */

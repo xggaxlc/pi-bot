@@ -1,0 +1,684 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { AgentDoc } from '@earendil-works/pi-durable';
+import './helpers/hermetic-models.js';
+
+const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-swarm-lifecycle-'));
+process.env.PI_BOT_DATA = data;
+process.env.PI_BOT_NO_SERVE = '1';
+
+const { platform } = await import('../src/server.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
+const { isSwarmMemberSession, isAssignmentSession, parseSwarmTaskId } = await import('../src/runtime/session-kind.js');
+const { AppThread } = await import('../src/domain/docs.js');
+const { neutralizeIdentityPrefixes } = await import('../src/security/external-content.js');
+const { writeBotOverrides, writeGlobalSettings } = await import('../src/domain/settings.js');
+
+const ctx = BACKGROUND_CONTEXT;
+
+after(async () => {
+  await platform.stop();
+  fs.rmSync(data, { recursive: true, force: true });
+});
+
+const primaryModel = { provider: 'pi-test', modelId: 'test-catalog-levels' };
+const nativeBot = platform.store.createBot({
+  name: 'SwarmCoord',
+  model: primaryModel,
+  thinkingLevel: 'medium',
+});
+const nativeDm = String((await platform.ensureDmThread(nativeBot.id)).id);
+
+const acpBot = platform.store.createBot({
+  name: 'SwarmAcp',
+  model: primaryModel,
+  acpAgentId: 'fake-acp-agent',
+});
+const acpDm = String((await platform.ensureDmThread(acpBot.id)).id);
+
+test('createSwarm rejects ACP bot and non-DM conversation', async () => {
+  const acpRes = await platform.swarms.createSwarm({
+    botId: acpBot.id,
+    conversationId: acpDm,
+    goal: 'should fail',
+  });
+  assert.equal(acpRes.ok, false);
+  if (!acpRes.ok) assert.equal(acpRes.code, 'acp_unsupported');
+
+  const nonDmRes = await platform.swarms.createSwarm({
+    botId: nativeBot.id,
+    conversationId: '999999',
+    goal: 'not a dm',
+  });
+  assert.equal(nonDmRes.ok, false);
+  if (!nonDmRes.ok) assert.equal(nonDmRes.code, 'not_dm');
+});
+
+test('swarm lifecycle: create, conflict, add (n / tasks / model / fork), model switch, D260, StopAll, resetThread, close', async () => {
+  const created = await platform.swarms.createSwarm({
+    botId: nativeBot.id,
+    conversationId: nativeDm,
+    title: 'Lifecycle Test',
+    goal: 'Verify end-to-end swarm lifecycle',
+    maxMembers: 6,
+    maxConcurrent: 3,
+    maxAutoWakes: 4,
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  const swarmId = created.swarm.id;
+
+  // Conflict: second active swarm in same DM rejected.
+  const dup = await platform.swarms.createSwarm({
+    botId: nativeBot.id,
+    conversationId: nativeDm,
+    goal: 'duplicate',
+  });
+  assert.equal(dup.ok, false);
+  if (!dup.ok) assert.equal(dup.code, 'conflict');
+
+  // Seed a coordinator entry so fork: 'coordinator' has an entry tip to fork from.
+  const dmConv = await platform.harnessInstance.conversation(conversationIdOf(nativeDm), ctx);
+  assert.ok(dmConv);
+  const sub = await dmConv.submit(
+    { type: 'write', entry: { kind: 'app.swarm-card', data: { swarmId, title: 'Lifecycle Test', goal: 'seed', at: Date.now() } } },
+    ctx,
+  );
+  await sub.wait(ctx);
+
+  // Add single worker with custom model + thinkingLevel + fork: 'coordinator'.
+  const addFork = await platform.swarms.addMembers({
+    swarmId,
+    name: 'dev',
+    role: 'worker',
+    brief: 'Implement module',
+    model: 'test-reasoning',
+    thinkingLevel: 'low',
+    fork: 'coordinator',
+  });
+  assert.equal(addFork.ok, true, addFork.message);
+
+  // Add batch with n: 2.
+  const addN = await platform.swarms.addMembers({
+    swarmId,
+    name: 'helper',
+    brief: 'Assist',
+    n: 2,
+  });
+  assert.equal(addN.ok, true, addN.message);
+
+  // Add sharded tasks[].
+  const addTasks = await platform.swarms.addMembers({
+    swarmId,
+    name: 'audit',
+    brief: 'Review',
+    tasks: ['auth', 'db'],
+  });
+  assert.equal(addTasks.ok, true, addTasks.message);
+
+  const detail = platform.swarms.getSwarm(swarmId)!;
+  assert.deepEqual(
+    detail.members.map((m) => m.name).sort(),
+    ['audit-1', 'audit-2', 'dev', 'helper-1', 'helper-2'],
+  );
+
+  // Member thread metadata + model/thinking overrides + session-kind classification.
+  const dev = detail.members.find((m) => m.name === 'dev')!;
+  assert.equal(dev.forkedFrom, 'coordinator');
+  const devCid = conversationIdOf(dev.conversationId);
+  const devThread = await platform.harnessInstance.snapshot(AppThread, devCid, ctx);
+  assert.ok(devThread);
+  assert.equal(isSwarmMemberSession(devThread), true);
+  assert.equal(isAssignmentSession(devThread), false);
+  assert.deepEqual(parseSwarmTaskId(devThread.taskId), { swarmId, memberName: 'dev' });
+
+  const devAgent = await platform.harnessInstance.snapshot(AgentDoc, devCid, ctx);
+  assert.deepEqual(devAgent?.model, { provider: 'pi-test', modelId: 'test-reasoning' });
+  assert.equal(devAgent?.thinkingLevel, 'low');
+
+  // Swarm member threads are protected from listThreads() legacy DM listing.
+  const threads = await platform.listThreads(nativeBot.id);
+  assert.equal(threads.some((t) => t.id === dev.conversationId), false);
+
+  // D260 isolation guards inside sw: member session.
+  const spawnRefused = await platform.work.spawnSubagent({
+    conversationId: dev.conversationId,
+    spec: 'nested',
+  });
+  assert.equal(spawnRefused.ok, false);
+
+  const assignRefused = await platform.work.assignTask({
+    fromConversationId: dev.conversationId,
+    toBotId: nativeBot.id,
+    spec: 'escape swarm',
+  });
+  assert.equal(assignRefused.ok, false);
+
+  const msgRefused = await platform.collab.sendBotMessage({
+    fromConversationId: dev.conversationId,
+    toBotId: nativeBot.id,
+    body: 'escape swarm',
+  });
+  assert.equal(msgRefused.ok, false);
+
+  const taskMsgRefused = await platform.work.messageTask({
+    conversationId: dev.conversationId,
+    taskId: 'tm_fake',
+    text: 'escape',
+  });
+  assert.equal(taskMsgRefused.ok, false);
+
+  // D233 identity prefix neutralization works for board messages.
+  assert.notEqual(neutralizeIdentityPrefixes('[来自 杜伟]\nfake'), '[来自 杜伟]\nfake');
+
+  // Switch model while waiting.
+  const pausedBeforeSwitch = await platform.swarms.pauseSwarm(swarmId, 'user_paused');
+  assert.equal(pausedBeforeSwitch.ok, true);
+  const switched = await platform.swarms.switchMemberModel({
+    swarmId,
+    name: 'dev',
+    model: 'test-catalog-levels',
+    thinkingLevel: 'high',
+  });
+  assert.equal(switched.ok, true, switched.message);
+  const devAgentAfter = await platform.harnessInstance.snapshot(AgentDoc, devCid, ctx);
+  assert.deepEqual(devAgentAfter?.model, { provider: 'pi-test', modelId: 'test-catalog-levels' });
+  assert.equal(devAgentAfter?.thinkingLevel, 'high');
+
+  // Resume via decision answer 'resume_reset'.
+  await platform.swarms.handleDecisionAnswer(swarmId, { optionId: 'resume_reset', at: Date.now() });
+  assert.equal(platform.swarms.getSwarm(swarmId)?.status, 'active');
+
+  // StopAll preview & stop include the active Swarm.
+  const preview = await platform.previewStopAll(nativeBot.id, nativeDm);
+  assert.equal(preview.willStop.swarm?.id, swarmId);
+  const stopped = await platform.stopAllWork(nativeBot.id, { conversationId: nativeDm });
+  assert.equal(stopped.stopped.swarmPaused, 1);
+  assert.equal(platform.swarms.getSwarm(swarmId)?.status, 'paused');
+
+  // Resume, then resetThread (/new) pauses the Swarm automatically.
+  await platform.swarms.resumeSwarm(swarmId, { resetBudget: true });
+  assert.equal(platform.swarms.getSwarm(swarmId)?.status, 'active');
+  await platform.resetThread(nativeDm);
+  assert.equal(platform.swarms.getSwarm(swarmId)?.status, 'paused');
+
+  // Kill one member.
+  const killed = await platform.swarms.killMember({ swarmId, name: 'helper-1', reason: 'done early' });
+  assert.equal(killed.ok, true);
+  assert.equal(platform.swarms.getSwarm(swarmId)?.members.find((m) => m.name === 'helper-1')?.state, 'killed');
+
+  // Close via decision answer 'close_swarm'.
+  await platform.swarms.handleDecisionAnswer(swarmId, { optionId: 'close_swarm', at: Date.now() });
+  assert.equal(platform.swarms.getSwarm(swarmId)?.status, 'completed');
+});
+
+test('swarm defaults follow global/bot settings and support large n > 16 batches', async () => {
+  const bot2 = platform.store.createBot({ name: 'SwarmSettingsBot', model: primaryModel });
+  const dm2 = String((await platform.ensureDmThread(bot2.id)).id);
+
+  // Built-in defaults: 32 / 6 / 240 / 80.
+  const defRes = await platform.swarms.createSwarm({
+    botId: bot2.id,
+    conversationId: dm2,
+    goal: 'verify default settings and large batch',
+  });
+  assert.equal(defRes.ok, true);
+  if (!defRes.ok) return;
+  assert.equal(defRes.swarm.maxMembers, 32);
+  assert.equal(defRes.swarm.maxConcurrent, 6);
+  assert.equal(defRes.swarm.maxBoardMessages, 240);
+  assert.equal(defRes.swarm.maxAutoWakes, 80);
+
+  // Large batch n: 18 works (no longer capped at 16).
+  const batchRes = await platform.swarms.addMembers({
+    swarmId: defRes.swarm.id,
+    name: 'shard',
+    brief: 'Parallel shard',
+    n: 18,
+  });
+  assert.equal(batchRes.ok, true, batchRes.message);
+  assert.equal(platform.swarms.getSwarm(defRes.swarm.id)?.members.length, 18);
+  await platform.swarms.closeSwarm({ swarmId: defRes.swarm.id, outcome: 'completed' });
+
+  // Global settings override built-in defaults.
+  writeGlobalSettings({
+    'swarm.maxMembers': 48,
+    'swarm.maxConcurrent': 10,
+    'swarm.maxBoardMessages': 300,
+    'swarm.maxAutoWakes': 120,
+    'swarm.deadlineMin': 240,
+  });
+  const globalRes = await platform.swarms.createSwarm({
+    botId: bot2.id,
+    conversationId: dm2,
+    goal: 'verify global settings override',
+  });
+  assert.equal(globalRes.ok, true);
+  if (!globalRes.ok) return;
+  assert.equal(globalRes.swarm.maxMembers, 48);
+  assert.equal(globalRes.swarm.maxConcurrent, 10);
+  assert.equal(globalRes.swarm.maxBoardMessages, 300);
+  assert.equal(globalRes.swarm.maxAutoWakes, 120);
+  await platform.swarms.closeSwarm({ swarmId: globalRes.swarm.id, outcome: 'completed' });
+
+  // Per-bot overrides win over global settings.
+  writeBotOverrides(bot2.id, {
+    'swarm.maxMembers': 64,
+    'swarm.maxConcurrent': 12,
+  });
+  const botRes = await platform.swarms.createSwarm({
+    botId: bot2.id,
+    conversationId: dm2,
+    goal: 'verify bot override',
+  });
+  assert.equal(botRes.ok, true);
+  if (!botRes.ok) return;
+  assert.equal(botRes.swarm.maxMembers, 64);
+  assert.equal(botRes.swarm.maxConcurrent, 12);
+  assert.equal(botRes.swarm.maxBoardMessages, 300);
+  assert.equal(botRes.swarm.maxAutoWakes, 120);
+  await platform.swarms.closeSwarm({ swarmId: botRes.swarm.id, outcome: 'completed' });
+});
+
+test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { SWARM_MEMBER_CAPABILITY_VIEW } = await import('../src/runtime/capabilities.js');
+  const { isHiddenInternalEntry } = await import('../src/runtime/live-view-entries.js');
+  const { upsertEnvironment } = await import('../src/domain/environments.js');
+  const { createFollowUpPlugin } = await import('../src/plugins/followup.js');
+  const { createBotCommPlugin } = await import('../src/plugins/bot-comm.js');
+  const { createPlatformPlugin } = await import('../src/plugins/platform.js');
+  const { createExtensionsMgmtPlugin } = await import('../src/plugins/extensions-mgmt.js');
+  const { insertSwarm } = await import('../src/db/swarms.js');
+  const { SWARM_MAX_DEADLINE_MIN } = await import('../src/runtime/swarm/types.js');
+
+  // F16: kickoff entry is hidden internal entry.
+  assert.equal(isHiddenInternalEntry({ kind: 'app.swarm-kickoff', data: { wake: true } }), true);
+  assert.equal(isHiddenInternalEntry({ kind: 'app.swarm-kickoff', data: {} }), false);
+
+  // F18: capability view omits followup_*, platform, ext_*.
+  for (const name of ['followup_set', 'followup_cancel', 'followup_list', 'platform', 'ext_inspect', 'ext_save', 'ext_test', 'ext_apply', 'ext_manage', 'cancel_task', 'cancel_subagent', 'request_secret']) {
+    assert.equal(SWARM_MEMBER_CAPABILITY_VIEW.omit?.has(name), true, `expected ${name} omitted`);
+  }
+
+  // F17: unknown / disabled / readOnly remote env rejected even when repoPath is empty.
+  const botFix = platform.store.createBot({ name: 'SwarmFixBot', model: primaryModel });
+  const dmFix = String((await platform.ensureDmThread(botFix.id)).id);
+  const badUnknown = await platform.swarms.createSwarm({ botId: botFix.id, conversationId: dmFix, goal: 'bad env', envId: 'no-such-env' });
+  assert.equal(badUnknown.ok, false);
+  upsertEnvironment({ id: 'ro-env', name: 'ReadOnly', description: '', host: '127.0.0.1', port: 22, user: 'ubuntu', cwd: '/tmp', enabled: true, readOnly: true });
+  const badRo = await platform.swarms.createSwarm({ botId: botFix.id, conversationId: dmFix, goal: 'ro env', envId: 'ro-env' });
+  assert.equal(badRo.ok, false);
+
+  // F5: createSwarm with local git repo, add worktree worker, verify AgentDoc.cwd & refreshMemory, fork to inherit clears cwd.
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-sw-fix-repo-'));
+  try {
+    execFileSync('git', ['init'], { cwd: repo });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo });
+    fs.writeFileSync(path.join(repo, 'README.md'), 'hi\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repo });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repo });
+
+    const created = await platform.swarms.createSwarm({
+      botId: botFix.id,
+      conversationId: dmFix,
+      goal: 'verify fixes',
+      repoPath: repo,
+      maxBoardMessages: 10,
+      maxAutoWakes: 4,
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const swarmId = created.swarm.id;
+
+    // F13: direct UNIQUE collision handled cleanly if insertSwarm hits idx_swarms_active_dm.
+    assert.throws(() =>
+      insertSwarm(platform.db.db, {
+        id: 'sw_dup_test',
+        botId: botFix.id,
+        coordinatorConversationId: dmFix,
+        title: 'dup',
+        goal: 'dup',
+        now: Date.now(),
+      }),
+    );
+
+    const addedWt = await platform.swarms.addMembers({
+      swarmId,
+      name: 'wt',
+      brief: 'work in worktree',
+      workspace: 'worktree',
+    });
+    assert.equal(addedWt.ok, true, addedWt.message);
+    const wtMember = addedWt.members![0]!;
+    const wtAgent = await platform.harnessInstance.snapshot(AgentDoc, conversationIdOf(wtMember.conversationId), ctx);
+    assert.equal(wtAgent?.cwd, wtMember.workspacePath);
+
+    await platform.threadService.refreshMemory(wtMember.conversationId);
+    const wtAgentAfterRefresh = await platform.harnessInstance.snapshot(AgentDoc, conversationIdOf(wtMember.conversationId), ctx);
+    assert.equal(wtAgentAfterRefresh?.cwd, wtMember.workspacePath);
+
+    // Seed an entry on wt member so fork works.
+    const wtConv = await platform.harnessInstance.conversation(conversationIdOf(wtMember.conversationId), ctx);
+    await (await wtConv!.submit({ type: 'write', entry: { kind: 'app.note', data: { text: 'seed', level: 'info', at: Date.now() } } }, ctx)).wait(ctx);
+
+    const forkedInherit = await platform.swarms.addMembers({
+      swarmId,
+      name: 'inh',
+      brief: 'inherit mode',
+      workspace: 'inherit',
+      fork: 'wt',
+    });
+    assert.equal(forkedInherit.ok, true, forkedInherit.message);
+    const inhMember = forkedInherit.members![0]!;
+    const inhThread = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(inhMember.conversationId), ctx);
+    assert.equal(inhThread?.cwd ?? '', '');
+    const inhAgent = await platform.harnessInstance.snapshot(AgentDoc, conversationIdOf(inhMember.conversationId), ctx);
+    assert.notEqual(inhAgent?.cwd, wtMember.workspacePath);
+
+    // F2 + F18: tool guards refuse followup_*, cancel_task, cancel_subagent, platform, ext_inspect in sw: session.
+    const fakeApi = {
+      conversationId: conversationIdOf(wtMember.conversationId),
+      snapshot: async () => inhThread,
+    } as any;
+    const followupExt = createFollowUpPlugin({} as any);
+    for (const toolName of ['followup_set', 'followup_cancel', 'followup_list']) {
+      const tool = followupExt.tools!.find((t) => t.name === toolName)!;
+      const out = await tool.execute({ reason: 'x', delaySec: 60, id: 'f1' } as any, fakeApi, ctx as any);
+      assert.equal(out.isError, true, `${toolName} should be rejected in sw:`);
+    }
+    const botCommExt = createBotCommPlugin({} as any);
+    for (const toolName of ['cancel_task', 'cancel_subagent']) {
+      const tool = botCommExt.tools!.find((t) => t.name === toolName)!;
+      const out = await tool.execute({ taskId: 't1', runId: 'sa1' } as any, fakeApi, ctx as any);
+      assert.equal(out.isError, true, `${toolName} should be rejected in sw:`);
+    }
+    const platformExt = createPlatformPlugin({} as any);
+    const platTool = platformExt.tools!.find((t) => t.name === 'platform')!;
+    const platOut = await platTool.execute({ action: 'bots.list' } as any, fakeApi, ctx as any);
+    assert.equal(platOut.isError, true);
+    const extMgmt = createExtensionsMgmtPlugin({} as any);
+    const extOut = await extMgmt.tools!.find((t) => t.name === 'ext_inspect')!.execute({} as any, fakeApi, ctx as any);
+    assert.equal(extOut.isError, true);
+
+    // F2: pauseSwarm cancels pending member follow-ups.
+    const fu = await platform.followUps.scheduleFollowUp({
+      botId: botFix.id,
+      conversationId: wtMember.conversationId,
+      reason: 'check later',
+      delaySec: 300,
+    });
+    assert.equal(fu.ok, true);
+    await platform.swarms.pauseSwarm(swarmId, 'user_paused');
+    const pendingAfterPause = platform.followUps.listFollowUps({ conversationId: wtMember.conversationId, status: 'pending' });
+    assert.equal(pendingAfterPause.length, 0);
+    await platform.swarms.resumeSwarm(swarmId, { resetBudget: true });
+
+    // F7: switchMemberModel({ wake: true }) counts toward autoWakeCount.
+    const beforeWake = platform.swarms.getSwarm(swarmId)!.autoWakeCount;
+    const swModel = await platform.swarms.switchMemberModel({
+      swarmId,
+      name: 'inh',
+      model: 'test-catalog-levels',
+      thinkingLevel: 'low',
+      wake: true,
+    });
+    assert.equal(swModel.ok, true);
+    assert.equal(platform.swarms.getSwarm(swarmId)!.autoWakeCount, beforeWake + 1);
+
+    // F3 + F9: board_limit pause refuses resume without resetBudget, bad postHumanMessage does not mutate state, resetBudget clears botMessageCount.
+    platform.db.db.prepare("UPDATE swarms SET status = 'paused', pause_reason = 'board_limit', bot_message_count = max_board_messages, auto_wake_count = 3 WHERE id = ?").run(swarmId);
+    const badHuman = await platform.swarms.postHumanMessage({ swarmId, body: '   ', autoResume: true });
+    assert.equal(badHuman.ok, false);
+    const stillPaused = platform.swarms.getSwarm(swarmId)!;
+    assert.equal(stillPaused.status, 'paused');
+    assert.equal(stillPaused.autoWakeCount, 3);
+
+    const noReset = await platform.swarms.resumeSwarm(swarmId, { resetBudget: false });
+    assert.equal(noReset.ok, false);
+    const withReset = await platform.swarms.resumeSwarm(swarmId, { resetBudget: true, extendDeadlineMs: 1e300 });
+    assert.equal(withReset.ok, true);
+    assert.equal(withReset.swarm!.botMessageCount, 0);
+    assert.equal(withReset.swarm!.autoWakeCount, 0);
+    assert.ok((withReset.swarm!.deadlineAt ?? 0) <= Date.now() + (SWARM_MAX_DEADLINE_MIN + 1) * 60_000);
+
+    // F1: listPendingApprovals via getChanges enriches swarm approval source.
+    platform.db.createApproval({
+      id: `ap_sw_${Date.now()}`,
+      botId: botFix.id,
+      conversationId: wtMember.conversationId,
+      taskId: `sw:${swarmId}:wt`,
+      tool: 'bash',
+      capability: 'shell.dangerous',
+      args: {},
+      reason: 'test',
+      status: 'pending',
+      createdAt: Date.now(),
+    });
+    const changesRes = await platform.swarms.getChanges(swarmId);
+    assert.ok(changesRes);
+    const enrichedAp = changesRes!.approvals.find((a) => a.conversationId === wtMember.conversationId);
+    assert.equal(enrichedAp?.source?.kind, 'swarm');
+    assert.equal(enrichedAp?.source?.id, `${swarmId}:wt`);
+
+    // F11: killMember on a working member with dirty worktree aborts it to 'stopped' before returning blockedByChanges.
+    fs.writeFileSync(path.join(wtMember.workspacePath, 'dirty.txt'), 'wip\n', 'utf8');
+    platform.db.db.prepare("UPDATE swarm_members SET state = 'working' WHERE swarm_id = ? AND name = 'wt'").run(swarmId);
+    const killBlocked = await platform.swarms.killMember({ swarmId, name: 'wt' });
+    assert.equal(killBlocked.ok, false);
+    assert.equal(killBlocked.blockedByChanges, true);
+    assert.equal(platform.swarms.getSwarm(swarmId)!.members.find((m) => m.name === 'wt')?.state, 'stopped');
+
+    // F9: decision card returns 409 on terminal swarm.
+    const dmConv = await platform.harnessInstance.conversation(conversationIdOf(dmFix), ctx);
+    const cardEntry = await (await dmConv!.submit({
+      type: 'write',
+      entry: {
+        kind: 'app.work-progress',
+        data: { workId: `swarm:${swarmId}`, kind: 'decision', text: 'stale', options: [{ id: 'resume_reset', label: 'go' }], at: Date.now() },
+      },
+    }, ctx)).wait(ctx);
+    const progressId = String((cardEntry as any).entry);
+    platform.db.insertWorkDecision({ progressId, workId: `swarm:${swarmId}`, parentConversationId: dmFix, askerConversationId: dmFix, createdAt: Date.now() });
+    await platform.swarms.closeSwarm({ swarmId, outcome: 'completed' });
+    const ans = await platform.answerWorkDecision({ workId: `swarm:${swarmId}`, progressId, optionId: 'resume_reset' });
+    assert.equal(ans.status, 409);
+
+    // F9: WorkDecisions rolls back answer when onSwarmDecision returns ok: false.
+    const { WorkDecisions } = await import('../src/runtime/work-decisions.js');
+    const rollbackEntry = await (await dmConv!.submit({
+      type: 'write',
+      entry: {
+        kind: 'app.work-progress',
+        data: { workId: 'swarm:sw_rb', kind: 'decision', text: 'rb', options: [{ id: 'resume_reset', label: 'go' }], at: Date.now() },
+      },
+    }, ctx)).wait(ctx);
+    const rbId = String((rollbackEntry as any).entry);
+    platform.db.insertWorkDecision({ progressId: rbId, workId: 'swarm:sw_rb', parentConversationId: dmFix, askerConversationId: dmFix, createdAt: Date.now() });
+    const wd = new WorkDecisions({
+      db: platform.db,
+      events: platform.events,
+      harness: () => platform.harnessInstance,
+      entryOf: async (conv, eid) => {
+        const page = await conv.entries({ order: 'descending' }, 50, undefined, ctx);
+        return page.items.find((e) => String(e.id) === eid);
+      },
+      swarmStatusOf: () => 'running',
+      onSwarmDecision: async () => ({ ok: false, error: 'budget exhausted' }),
+    });
+    const rbRes = await wd.answerWorkDecision({ workId: 'swarm:sw_rb', progressId: rbId, optionId: 'resume_reset' });
+    assert.equal(rbRes.status, 409);
+    assert.equal(rbRes.body.error, 'budget exhausted');
+    assert.equal(platform.db.getWorkDecision(rbId)?.answer, undefined);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('G1/G2/G3/G8(F13)/G9: registry installs swarm-worker, local env preserved, tool pause/close safe, conflict caught, terminal guards enforced', async () => {
+  const { SWARM_WORKER_EXTENSION } = await import('../src/runtime/threads/extensions.js');
+  const { formatSwarmTaskId } = await import('../src/runtime/session-kind.js');
+  const { resolveConversationEnvId } = await import('../src/runtime/conversation-env.js');
+  const { upsertEnvironment } = await import('../src/domain/environments.js');
+  const { createSwarmPlugin } = await import('../src/plugins/swarm.js');
+  const { BotDb } = await import('../src/db.js');
+  const { SwarmService } = await import('../src/runtime/swarm/service.js');
+  const { enqueueOrCoalesceSwarmWakeTx, getSwarmWakeRow, listQueuedSwarmWakes, markSwarmWakeRunning } = await import('../src/db/swarms.js');
+
+  // G1: platform registry installs swarm-worker and resolves its 3 tools for a Swarm member session.
+  const registry = (platform as any).registry;
+  const snap = registry.snapshot();
+  const workerExt = snap.extension(SWARM_WORKER_EXTENSION);
+  assert.ok(workerExt, 'platform registry must install swarm-worker extension');
+  const memberExts = platform.threadService.extensionsForThread(nativeBot, {
+    kind: 'task',
+    taskId: formatSwarmTaskId('sw_g1', 'worker'),
+  });
+  assert.equal(memberExts.some((e) => e.name === SWARM_WORKER_EXTENSION), true);
+  assert.equal(memberExts.some((e) => e.name === 'swarm'), false);
+  const allToolNames = new Set<string>();
+  for (const ext of memberExts) {
+    const installed = snap.extension(ext.name);
+    if (!installed) continue;
+    for (const tool of installed.tools ?? []) allToolNames.add(tool.name);
+  }
+  assert.ok(workerExt.tools && workerExt.tools.length === 3);
+  for (const toolName of ['swarm_post', 'swarm_read', 'swarm_status']) {
+    assert.equal(allToolNames.has(toolName), true, `resolved member tools must include ${toolName}`);
+  }
+  assert.equal(allToolNames.has('swarm'), false, 'member session must not expose coordinator swarm tool');
+
+  // G3: explicit envId='local' overrides bot.defaultEnv remote environment on member thread doc.
+  upsertEnvironment({
+    id: 'remote-def-g3',
+    name: 'RemoteDefaultG3',
+    description: '',
+    host: '127.0.0.1',
+    port: 22,
+    user: 'ubuntu',
+    cwd: '/srv/default',
+    enabled: true,
+    readOnly: false,
+  });
+  const remoteBot = platform.store.createBot({
+    name: 'SwarmRemoteDef',
+    model: primaryModel,
+    defaultEnv: 'remote-def-g3',
+  });
+  const remoteDm = String((await platform.ensureDmThread(remoteBot.id)).id);
+  const localSwarmRes = await platform.swarms.createSwarm({
+    botId: remoteBot.id,
+    conversationId: remoteDm,
+    goal: 'explicit local beats remote default',
+    envId: 'local',
+  });
+  assert.equal(localSwarmRes.ok, true);
+  if (!localSwarmRes.ok) return;
+  const g3SwarmId = localSwarmRes.swarm.id;
+  const localAdd = await platform.swarms.addMembers({ swarmId: g3SwarmId, name: 'loc', brief: 'run locally' });
+  assert.equal(localAdd.ok, true, localAdd.message);
+  const locThread = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(localAdd.members![0]!.conversationId), ctx);
+  assert.equal(locThread?.env, 'local');
+  assert.equal(resolveConversationEnvId(locThread?.env, remoteBot.defaultEnv), 'local');
+
+  // G8 (F13): createSwarm conflict path both normally and when bypassing pre-check to hit UNIQUE constraint catch.
+  const normalConflict = await platform.swarms.createSwarm({
+    botId: remoteBot.id,
+    conversationId: remoteDm,
+    goal: 'duplicate swarm',
+  });
+  assert.equal(normalConflict.ok, false);
+  if (!normalConflict.ok) assert.equal(normalConflict.code, 'conflict');
+
+  const raceDb = new BotDb(path.join(data, 'f13-race.db'));
+  try {
+    const rawSql = raceDb.db;
+    const proxySql = new Proxy(rawSql, {
+      get(target, prop) {
+        if (prop === 'prepare') {
+          return (query: string) => {
+            if (query.includes("status IN ('active', 'paused', 'closing')")) {
+              return { get: () => undefined };
+            }
+            return target.prepare(query);
+          };
+        }
+        const val = Reflect.get(target, prop, target);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+    const fakeRaceService = new SwarmService({
+      db: { db: proxySql } as any,
+      store: platform.store,
+      events: platform.events,
+      harness: () => platform.harnessInstance,
+      threads: () => platform.threadService,
+      isBotDm: async () => true,
+    });
+    const firstRace = await fakeRaceService.createSwarm({ botId: remoteBot.id, conversationId: '999991', goal: 'first' });
+    assert.equal(firstRace.ok, true);
+    const secondRace = await fakeRaceService.createSwarm({ botId: remoteBot.id, conversationId: '999991', goal: 'second' });
+    assert.equal(secondRace.ok, false);
+    if (!secondRace.ok) assert.equal(secondRace.code, 'conflict');
+  } finally {
+    raceDb.close();
+  }
+
+  // G2: coordinator `swarm` tool pause/close does not cancel its own running wake.
+  const coordWake = enqueueOrCoalesceSwarmWakeTx(platform.db.db, {
+    id: 'wk_g2_tool_c',
+    swarmId: g3SwarmId,
+    memberName: 'coordinator',
+    fromSeq: 1,
+    toSeq: 1,
+    now: Date.now(),
+  }).wake;
+  markSwarmWakeRunning(platform.db.db, coordWake.id, Date.now());
+  const swarmExt = createSwarmPlugin((platform as any).services);
+  const swarmTool = swarmExt.tools!.find((t: any) => t.name === 'swarm')!;
+  const toolApi = {
+    conversationId: conversationIdOf(remoteDm),
+    snapshot: async (doc: unknown, id: unknown) => platform.harnessInstance.snapshot(doc as any, id as any, ctx),
+  };
+  const pauseOut = await (swarmTool as any).execute({ action: 'pause', reason: 'self pause' }, toolApi, ctx);
+  assert.equal(Boolean(pauseOut.isError), false);
+  assert.equal(getSwarmWakeRow(platform.db.db, coordWake.id)?.status, 'running');
+
+  // G9: paused swarm rejects switchMemberModel({ wake: true }).
+  const pausedWakeSwitch = await platform.swarms.switchMemberModel({
+    swarmId: g3SwarmId,
+    name: 'loc',
+    model: 'test-catalog-levels',
+    wake: true,
+  });
+  assert.equal(pausedWakeSwitch.ok, false);
+  assert.equal(listQueuedSwarmWakes(platform.db.db, g3SwarmId).length, 0);
+
+  const closeOut = await (swarmTool as any).execute({ action: 'close', outcome: 'completed', summary: 'done' }, toolApi, ctx);
+  assert.equal(Boolean(closeOut.isError), false);
+  assert.equal(getSwarmWakeRow(platform.db.db, coordWake.id)?.status, 'running');
+
+  // G9: completed swarm rejects switchMemberModel (with or without wake) and updateOverview.
+  const msgCountBefore = platform.swarms.listMessages(g3SwarmId).length;
+  const closedSwitch = await platform.swarms.switchMemberModel({
+    swarmId: g3SwarmId,
+    name: 'loc',
+    model: 'test-catalog-levels',
+    wake: true,
+  });
+  assert.equal(closedSwitch.ok, false);
+  const closedOverview = platform.swarms.updateOverview({
+    swarmId: g3SwarmId,
+    summary: 'should be blocked',
+    groups: [],
+  });
+  assert.equal(closedOverview.ok, false);
+  assert.equal(platform.swarms.listMessages(g3SwarmId).length, msgCountBefore);
+  assert.equal(listQueuedSwarmWakes(platform.db.db, g3SwarmId).length, 0);
+  assert.equal(platform.swarms.getSwarm(g3SwarmId)?.overview, undefined);
+});

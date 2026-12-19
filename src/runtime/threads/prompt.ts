@@ -18,12 +18,13 @@ export function agentChangeFor(
   facts: PromptFacts = this.liveFacts(bot),
   model: ModelRef | undefined = bot.model ?? this.defaultModel(),
   thinkingLevel?: ThinkingLevel,
+  cwdOverride?: string,
 ): AgentChange {
     const extensions = this.extensionsForThread(bot, thread);
     // Resolve the working directory **once** and feed the same string to both the agent and its prompt (T-b, 08
     // §1.3): the cwd the tools run in and the "当前工作目录" line the model reads cannot disagree, because there is
     // only one lookup behind them. `workspace-rules` reads `input.agent.cwd`, so it follows the same value.
-    const cwd = this.store.resolveCwd(bot);
+    const cwd = (cwdOverride && cwdOverride.trim()) || this.store.resolveCwd(bot);
     return buildAgentChange({
       bot,
       thread,

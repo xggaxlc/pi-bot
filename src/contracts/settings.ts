@@ -4,7 +4,7 @@
  * `browser` 是给「设置 → 浏览器」页里的能力开关用的：那一页由 `BrowserCapabilityCard` 自己渲染
  * （与安全页一样，不走 schema 驱动的通用列表），group 只用来给这些键归类。
  */
-export type SettingsGroup = 'general' | 'context' | 'limits' | 'security' | 'data' | 'about' | 'providers' | 'browser';
+export type SettingsGroup = 'general' | 'context' | 'limits' | 'swarm' | 'security' | 'data' | 'about' | 'providers' | 'browser';
 
 export type SettingValue = number | boolean | string;
 

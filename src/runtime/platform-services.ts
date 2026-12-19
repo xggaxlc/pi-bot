@@ -24,6 +24,7 @@ import type { SecretRequests } from './secret-requests.js';
 import type { BackgroundJobService } from './background-jobs.js';
 import type { BrowserExtRelay } from './browser-ext-relay.js';
 import type { FollowUpService } from './followups.js';
+import type { SwarmService } from './swarm/service.js';
 import type { ApprovalInput, ApprovalWaitResult, DeferApprovalResult } from './approvals.js';
 import type { ExtensionAuthoringService } from './extension-authoring.js';
 import type { PluginServices } from './services.js';
@@ -107,6 +108,7 @@ export interface BuildPluginServicesDeps {
   readonly usagePost: UsagePost;
   readonly secretRequests: SecretRequests;
   readonly followUps: FollowUpService;
+  readonly swarms?: SwarmService;
   readonly backgroundJobs?: BackgroundJobService;
   readonly browserExt?: BrowserExtRelay;
   readonly deferApproval: (input: ApprovalInput) => Promise<DeferApprovalResult>;
@@ -150,6 +152,7 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     events: deps.events,
     environmentsPool: deps.environmentsPool,
     ...(deps.extensionAuthoring ? { extensionAuthoring: deps.extensionAuthoring } : {}),
+    ...(deps.swarms ? { swarms: deps.swarms } : {}),
     whoIs: (conversationId) => platform.whoIs(conversationId),
     botIdOf: (conversationId) => deps.threads().botIdOf(conversationId),
     // 收口返回值不给插件层用（`Promise<void>`）：闹钟 / 工单的收尾只关心「记过了」。

@@ -329,3 +329,88 @@ test('端到端 evaluateCall / deferApproval 与 ApprovalRequest.source 来源�
   });
   assert.equal(assignDenied.decision, 'deny');
 });
+
+test('F1: sw: Swarm member kind, label, 3-state backgroundApproval matrix, and resolveApprovalSource', () => {
+  assert.equal(approvalSessionKindOf({ taskId: 'sw:sw_abc:dev' }), 'swarm');
+  const askBash = { capability: 'shell.dangerous', decision: 'ask' as const, reason: 'dangerous cmd' };
+  const denyOutside = { capability: 'fs.write.outside', decision: 'deny' as const, reason: 'explicit deny' };
+  const askPromote = { capability: 'skill.promote', decision: 'ask' as const, reason: 'promote skill' };
+
+  const allowed = applyBackgroundApprovalPolicy({
+    decision: askBash,
+    sessionKind: 'swarm',
+    backgroundApproval: 'auto_allow',
+  });
+  assert.equal(allowed.decision.decision, 'allow');
+  assert.equal(allowed.autoAllowed, true);
+  assert.equal(
+    applyBackgroundApprovalPolicy({ decision: denyOutside, sessionKind: 'swarm', backgroundApproval: 'auto_allow' })
+      .decision.decision,
+    'deny',
+  );
+  assert.equal(
+    applyBackgroundApprovalPolicy({ decision: askPromote, sessionKind: 'swarm', backgroundApproval: 'auto_allow' })
+      .decision.decision,
+    'ask',
+  );
+  assert.equal(
+    applyBackgroundApprovalPolicy({ decision: askBash, sessionKind: 'swarm', backgroundApproval: 'ask' })
+      .decision.decision,
+    'ask',
+  );
+  assert.equal(
+    applyBackgroundApprovalPolicy({ decision: askBash, sessionKind: 'swarm', backgroundApproval: 'deny' })
+      .decision.decision,
+    'deny',
+  );
+});
+
+test('F1: resolveApprovalSource and enrichApproval attribute swarm member approvals', async () => {
+  const { resolveApprovalSource, enrichApproval, approvalSessionKindLabel } = await import(
+    '../src/runtime/approval-helpers.js'
+  );
+  assert.equal(approvalSessionKindLabel('swarm'), 'Swarm 成员');
+  const fakeDb = {
+    subagentByConversation: () => undefined,
+    taskByConversation: () => undefined,
+    scheduledRunByWorkerConversation: () => undefined,
+    getScheduledTask: () => undefined,
+    swarmMemberByConversation: (cid: string) =>
+      cid === 'conv_sw_m1'
+        ? {
+            swarmId: 'sw_1',
+            name: 'dev',
+            botId: 'b1',
+            conversationId: 'conv_sw_m1',
+            role: 'worker' as const,
+            state: 'working' as const,
+            workspaceMode: 'inherit' as const,
+            workspacePath: '',
+            workspaceBranch: '',
+            baseCommit: '',
+            lastDeliveredSeq: 0,
+            lastReadSeq: 0,
+            wakeCount: 0,
+            error: '',
+            createdAt: 0,
+            updatedAt: 0,
+          }
+        : undefined,
+    getSwarm: (id: string) => (id === 'sw_1' ? ({ title: 'PR Fix Room' } as any) : undefined),
+  };
+  const src = resolveApprovalSource(fakeDb, 'conv_sw_m1');
+  assert.deepEqual(src, { kind: 'swarm', id: 'sw_1:dev', title: 'PR Fix Room · dev' });
+  const enriched = enrichApproval(fakeDb, {
+    id: 'ap_sw_1',
+    botId: 'b1',
+    conversationId: 'conv_sw_m1',
+    taskId: 'sw:sw_1:dev',
+    tool: 'bash',
+    capability: 'shell.dangerous',
+    args: {},
+    reason: 'test',
+    status: 'pending',
+    createdAt: Date.now(),
+  });
+  assert.deepEqual(enriched.source, { kind: 'swarm', id: 'sw_1:dev', title: 'PR Fix Room · dev' });
+});

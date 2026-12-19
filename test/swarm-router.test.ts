@@ -1,0 +1,741 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+import { BotDb } from '../src/db.js';
+import {
+  enqueueOrCoalesceSwarmWakeTx,
+  getSwarmMemberRow,
+  getSwarmRow,
+  getSwarmWakeRow,
+  insertSwarm,
+  insertSwarmMemberRow,
+  listQueuedSwarmWakes,
+  listRunningSwarmWakes,
+  listSwarmMessageRows,
+  markSwarmWakeRunning,
+  settleSwarmWake,
+  updateSwarmMemberStateRow,
+} from '../src/db/swarms.js';
+import { EventBus } from '../src/runtime/events.js';
+import { SwarmRouter } from '../src/runtime/swarm/router.js';
+import { ALL_WORKERS_IDLE_TEXT, MAX_FALLBACK_BODY_CHARS, PAIR_PING_PONG_LIMIT } from '../src/runtime/swarm/types.js';
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-swarm-router-'));
+const botDb = new BotDb(path.join(dir, 'bot.db'));
+const sql = botDb.db;
+
+after(() => {
+  botDb.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+interface FakeSubmitCall {
+  conversationId: string;
+  input: Record<string, unknown>;
+}
+
+let nextEntryId = 1;
+let nextConversationId = 1000;
+
+function makeHarnessFixture(options: { inspectTasks?: Array<{ record: { id: number; kind: string }; state: { kind: string } }> } = {}) {
+  const submits: FakeSubmitCall[] = [];
+  const aborts: number[] = [];
+  const fakeHarness = {
+    async conversation(cid: unknown) {
+      const id = String(cid);
+      return {
+        async submit(input: Record<string, unknown>) {
+          submits.push({ conversationId: id, input });
+          const entry = nextEntryId++;
+          return {
+            async wait() {
+              return { entry };
+            },
+          };
+        },
+      };
+    },
+    async abortTask(taskId: number) {
+      aborts.push(taskId);
+    },
+    async inspect() {
+      return { tasks: options.inspectTasks ?? [] };
+    },
+  };
+  return { harness: fakeHarness as unknown as import('@earendil-works/pi-durable').Harness, submits, aborts };
+}
+
+function seedSwarm(
+  id: string,
+  memberNames: string[],
+  overrides: Partial<{ maxConcurrent: number; maxBoardMessages: number; maxAutoWakes: number; deadlineAt: number }> = {},
+  now = 1_700_000_000_000,
+) {
+  const coordCid = String(nextConversationId++);
+  insertSwarm(sql, {
+    id,
+    botId: 'bot-r',
+    coordinatorConversationId: coordCid,
+    title: id,
+    goal: `Goal for ${id}`,
+    maxMembers: 6,
+    maxConcurrent: overrides.maxConcurrent ?? 2,
+    maxBoardMessages: overrides.maxBoardMessages ?? 80,
+    maxAutoWakes: overrides.maxAutoWakes ?? 24,
+    deadlineAt: overrides.deadlineAt,
+    now,
+  });
+  return memberNames.map((name) => {
+    const memberCid = String(nextConversationId++);
+    insertSwarmMemberRow(sql, {
+      swarmId: id,
+      name,
+      botId: 'bot-r',
+      conversationId: memberCid,
+      role: 'worker',
+      workspaceMode: 'inherit',
+      now,
+    });
+    return memberCid;
+  });
+}
+
+test('max_concurrent limits running worker wakes and queues extras until settled', async () => {
+  let fakeNow = 1_700_000_100_000;
+  const events = new EventBus();
+  const { harness } = makeHarnessFixture();
+  const dispatched: Array<{ wakeId: string; memberName: string }> = [];
+  let seqTaskId = 100;
+
+  const router = new SwarmRouter(
+    { db: botDb, events, harness: () => harness, now: () => fakeNow },
+    async (_owner, input) => {
+      dispatched.push({ wakeId: input.wakeId, memberName: input.memberName });
+      return String(seqTaskId++);
+    },
+  );
+  seedSwarm('sw_conc', ['a', 'b', 'c'], { maxConcurrent: 2 }, fakeNow);
+
+  await router.postMessage({
+    swarmId: 'sw_conc',
+    author: 'user',
+    body: '@a @b @c start work',
+    skipAutoWakeBudget: true,
+  });
+  await router.pump('sw_conc');
+
+  assert.equal(dispatched.length, 2);
+  assert.equal(listRunningSwarmWakes(sql, 'sw_conc').length, 2);
+  assert.equal(listQueuedSwarmWakes(sql, 'sw_conc').length, 1);
+
+  // Settle first worker -> third worker is dispatched automatically.
+  const first = dispatched[0]!;
+  fakeNow += 100;
+  settleSwarmWake(sql, first.wakeId, 'done', fakeNow);
+  updateSwarmMemberStateRow(sql, 'sw_conc', first.memberName, { state: 'waiting', activeWakeId: '', now: fakeNow });
+  await router.onWakeSettled('sw_conc', first.memberName);
+
+  assert.equal(dispatched.length, 3);
+  assert.equal(listQueuedSwarmWakes(sql, 'sw_conc').length, 0);
+});
+
+test('working member coalesces non-urgent wakes and receives urgent steer immediately', async () => {
+  let fakeNow = 1_700_000_200_000;
+  const events = new EventBus();
+  const { harness, submits } = makeHarnessFixture();
+  const dispatched: string[] = [];
+
+  const router = new SwarmRouter(
+    { db: botDb, events, harness: () => harness, now: () => fakeNow },
+    async (_owner, input) => {
+      dispatched.push(input.memberName);
+      return '200';
+    },
+  );
+  const [devCid] = seedSwarm('sw_steer', ['dev'], { maxConcurrent: 2 }, fakeNow);
+  updateSwarmMemberStateRow(sql, 'sw_steer', 'dev', { state: 'working', now: fakeNow });
+
+  await router.postMessage({ swarmId: 'sw_steer', author: 'coordinator', body: '@dev first note', skipAutoWakeBudget: true });
+  await router.postMessage({ swarmId: 'sw_steer', author: 'coordinator', body: '@dev second note', skipAutoWakeBudget: true });
+  await router.pump('sw_steer');
+
+  assert.equal(dispatched.length, 0);
+  const queued = listQueuedSwarmWakes(sql, 'sw_steer');
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0]!.fromSeq, 1);
+  assert.equal(queued[0]!.toSeq, 2);
+
+  // Urgent message triggers steer directly on the working member conversation.
+  fakeNow += 50;
+  await router.postMessage({
+    swarmId: 'sw_steer',
+    author: 'coordinator',
+    body: '@dev urgent stop',
+    urgent: true,
+    skipAutoWakeBudget: true,
+  });
+  assert.equal(submits.length, 1);
+  assert.equal(submits[0]!.conversationId, devCid);
+  assert.equal(submits[0]!.input.whenBusy, 'steer');
+});
+
+test('autoPostFallbackReply clips body to 2000 chars and pings @coordinator', async () => {
+  const fakeNow = 1_700_000_300_000;
+  const events = new EventBus();
+  const { harness } = makeHarnessFixture();
+  const router = new SwarmRouter(
+    { db: botDb, events, harness: () => harness, now: () => fakeNow },
+    async () => '300',
+  );
+  seedSwarm('sw_fb', ['dev'], {}, fakeNow);
+
+  await router.autoPostFallbackReply('sw_fb', 'dev', 'x'.repeat(MAX_FALLBACK_BODY_CHARS + 500));
+  const msgs = listSwarmMessageRows(sql, 'sw_fb');
+  assert.equal(msgs.length, 1);
+  assert.equal(msgs[0]!.author, 'dev');
+  assert.deepEqual(msgs[0]!.mentions, ['coordinator']);
+  assert.match(msgs[0]!.body, /自动代发/);
+  assert.match(msgs[0]!.body, /正文已截断/);
+});
+
+test('onWakeSettled wakes coordinator once when all workers become idle', async () => {
+  let fakeNow = 1_700_000_400_000;
+  const events = new EventBus();
+  const { harness } = makeHarnessFixture();
+  const dispatched: string[] = [];
+
+  const router = new SwarmRouter(
+    { db: botDb, events, harness: () => harness, now: () => fakeNow },
+    async (_owner, input) => {
+      dispatched.push(input.memberName);
+      return '400';
+    },
+  );
+  seedSwarm('sw_idle', ['dev'], {}, fakeNow);
+  await router.postMessage({ swarmId: 'sw_idle', author: 'user', body: 'initial task', skipAutoWakeBudget: true });
+  await router.onWakeSettled('sw_idle', 'dev');
+  // Calling twice must not emit duplicate system idle notices.
+  await router.onWakeSettled('sw_idle', 'dev');
+
+  const sysMsgs = listSwarmMessageRows(sql, 'sw_idle').filter((m) => m.body === ALL_WORKERS_IDLE_TEXT);
+  assert.equal(sysMsgs.length, 1);
+  assert.deepEqual(dispatched, ['coordinator']);
+});
+
+test('pairwise ping-pong limit blocks peer wake and notifies coordinator', async () => {
+  let fakeNow = 1_700_000_500_000;
+  const events = new EventBus();
+  const { harness } = makeHarnessFixture();
+  const router = new SwarmRouter(
+    { db: botDb, events, harness: () => harness, now: () => fakeNow },
+    async () => '500',
+  );
+  seedSwarm('sw_pair', ['alice', 'bob'], { maxAutoWakes: 50 }, fakeNow);
+
+  for (let i = 0; i < PAIR_PING_PONG_LIMIT; i += 1) {
+    fakeNow += 10;
+    const from = i % 2 === 0 ? 'alice' : 'bob';
+    const to = i % 2 === 0 ? 'bob' : 'alice';
+    const res = await router.postMessage({ swarmId: 'sw_pair', author: from, body: `@${to} turn ${i}` });
+    assert.equal(res.ok, true);
+    assert.equal(res.blockedPeerWakes, undefined);
+  }
+
+  fakeNow += 10;
+  const blocked = await router.postMessage({ swarmId: 'sw_pair', author: 'alice', body: '@bob one too many' });
+  assert.equal(blocked.ok, true);
+  assert.deepEqual(blocked.blockedPeerWakes, ['bob']);
+  const sysMsgs = listSwarmMessageRows(sql, 'sw_pair').filter((m) => m.author === 'system');
+  assert.equal(sysMsgs.length, 1);
+  assert.deepEqual(sysMsgs[0]!.mentions, ['coordinator']);
+});
+
+test('max_auto_wakes breaker pauses swarm and writes a server decision card', async () => {
+  let fakeNow = 1_700_000_600_000;
+  const events = new EventBus();
+  const { harness, submits } = makeHarnessFixture();
+  const router = new SwarmRouter(
+    { db: botDb, events, harness: () => harness, now: () => fakeNow },
+    async () => '600',
+  );
+  seedSwarm('sw_budget', ['a', 'b'], { maxAutoWakes: 2 }, fakeNow);
+
+  const r1 = await router.postMessage({ swarmId: 'sw_budget', author: 'a', body: '@b step 1' });
+  assert.equal(r1.paused, undefined);
+
+  const r2 = await router.postMessage({ swarmId: 'sw_budget', author: 'b', body: '@a step 2' });
+  assert.equal(r2.paused, true);
+  assert.equal(r2.pauseReason, 'auto_wake_limit');
+  assert.equal(getSwarmRow(sql, 'sw_budget')?.status, 'paused');
+  assert.equal(listQueuedSwarmWakes(sql, 'sw_budget').length, 0);
+
+  // Server decision card written directly into coordinator DM.
+  const cardWrite = submits.find((s) => s.input.type === 'write');
+  assert.ok(cardWrite, 'expected decision card write submission');
+  const entry = cardWrite.input.entry as { kind: string; data: { workId: string; kind: string } };
+  assert.equal(entry.kind, 'app.work-progress');
+  assert.equal(entry.data.workId, 'swarm:sw_budget');
+  assert.equal(entry.data.kind, 'decision');
+});
+
+test('board_limit and injected deadline_at pause swarm cleanly', async () => {
+  let fakeNow = 1_700_000_700_000;
+  const events = new EventBus();
+  const { harness } = makeHarnessFixture();
+  const router = new SwarmRouter(
+    { db: botDb, events, harness: () => harness, now: () => fakeNow },
+    async () => '700',
+  );
+
+  seedSwarm('sw_board', ['a'], { maxBoardMessages: 1 }, fakeNow);
+  const resBoard = await router.postMessage({ swarmId: 'sw_board', author: 'a', body: 'first bot msg' });
+  assert.equal(resBoard.paused, true);
+  assert.equal(resBoard.pauseReason, 'board_limit');
+
+  seedSwarm('sw_dl', ['a'], { deadlineAt: fakeNow + 5000 }, fakeNow);
+  fakeNow += 5000; // advance injected clock past deadline
+  const resDl = await router.postMessage({ swarmId: 'sw_dl', author: 'a', body: 'after deadline' });
+  assert.equal(resDl.paused, true);
+  assert.equal(resDl.pauseReason, 'deadline');
+});
+
+test('reconcileOnBoot marks orphaned running wakes failed and resumes queued wakes', async () => {
+  let fakeNow = 1_700_000_800_000;
+  const events = new EventBus();
+  const { harness } = makeHarnessFixture({ inspectTasks: [] });
+  const dispatched: string[] = [];
+  const router = new SwarmRouter(
+    { db: botDb, events, harness: () => harness, now: () => fakeNow },
+    async (_owner, input) => {
+      dispatched.push(input.memberName);
+      return '801';
+    },
+  );
+  seedSwarm('sw_boot', ['orphan'], {}, fakeNow);
+  // Seed an orphan running wake directly (postMessage pumps synchronously).
+  const { wake } = enqueueOrCoalesceSwarmWakeTx(sql, {
+    id: 'wk_orphan_boot',
+    swarmId: 'sw_boot',
+    memberName: 'orphan',
+    fromSeq: 1,
+    toSeq: 1,
+    now: fakeNow,
+  });
+  markSwarmWakeRunning(sql, wake.id, fakeNow);
+  updateSwarmMemberStateRow(sql, 'sw_boot', 'orphan', { state: 'working', activeWakeId: wake.id, now: fakeNow });
+
+  const res = await router.reconcileOnBoot();
+  assert.ok(res.failed >= 1);
+  assert.equal(getSwarmWakeRow(sql, wake.id)?.status, 'failed');
+  assert.equal(getSwarmMemberRow(sql, 'sw_boot', 'orphan')?.state, 'stopped');
+  // Boot reconcile enqueues coordinator notice and pumps it.
+  assert.ok(dispatched.includes('coordinator'));
+});
+
+test('F3/F8: pauseWithDecisionCard aborts running peers, multi-mention does not break early, and coordinator wake resumes cleanly', async () => {
+  let fakeNow = 1_700_001_000_000;
+  const events = new EventBus();
+  const { harness, aborts } = makeHarnessFixture();
+  const router = new SwarmRouter(
+    { db: botDb, events, harness: () => harness, now: () => fakeNow },
+    async () => '901',
+  );
+  seedSwarm('sw_multi', ['a', 'b', 'c'], { maxAutoWakes: 2 }, fakeNow);
+
+  // Seed 'c' as working with a running wake so pauseWithDecisionCard must abort it.
+  const { wake: runningWake } = enqueueOrCoalesceSwarmWakeTx(sql, {
+    id: 'wk_c_run',
+    swarmId: 'sw_multi',
+    memberName: 'c',
+    fromSeq: 1,
+    toSeq: 1,
+    now: fakeNow,
+  });
+  markSwarmWakeRunning(sql, runningWake.id, fakeNow);
+  sql.prepare('UPDATE swarm_wakes SET runtime_task_id = ? WHERE id = ?').run('777', runningWake.id);
+  updateSwarmMemberStateRow(sql, 'sw_multi', 'c', { state: 'working', activeWakeId: runningWake.id, now: fakeNow });
+
+  // Single message mentioning 2 targets when maxAutoWakes = 2 must account both (no early break).
+  const res = await router.postMessage({ swarmId: 'sw_multi', author: 'coordinator', body: '@a @b do work' });
+  assert.equal(res.paused, true);
+  assert.equal(res.pauseReason, 'auto_wake_limit');
+  assert.equal(getSwarmRow(sql, 'sw_multi')?.autoWakeCount, 2);
+  assert.ok(aborts.includes(777), 'expected running peer wake 777 to be aborted on auto-pause');
+  assert.equal(getSwarmMemberRow(sql, 'sw_multi', 'c')?.state, 'stopped');
+
+  // F3: enqueueCoordinatorWakeIfIdle schedules coordinator wake when queue & running are empty.
+  const enqueued = router.enqueueCoordinatorWakeIfIdle('sw_multi', 2, fakeNow + 10);
+  assert.equal(enqueued, true);
+  assert.equal(listQueuedSwarmWakes(sql, 'sw_multi')[0]?.memberName, 'coordinator');
+});
+
+test('F6: urgent steer counts toward autoWakeCount and records steered seq to avoid redelivery', async () => {
+  const { listSteeredSwarmSeqs } = await import('../src/db/swarms.js');
+  let fakeNow = 1_700_001_100_000;
+  const events = new EventBus();
+  const { harness, submits } = makeHarnessFixture();
+  const router = new SwarmRouter(
+    { db: botDb, events, harness: () => harness, now: () => fakeNow },
+    async () => '902',
+  );
+  seedSwarm('sw_steer_f6', ['dev'], { maxAutoWakes: 5 }, fakeNow);
+  updateSwarmMemberStateRow(sql, 'sw_steer_f6', 'dev', { state: 'working', now: fakeNow });
+
+  const res = await router.postMessage({ swarmId: 'sw_steer_f6', author: 'coordinator', body: '@dev urgent ping', urgent: true });
+  assert.equal(res.ok, true);
+  assert.equal(submits.length, 1);
+  assert.equal(getSwarmRow(sql, 'sw_steer_f6')?.autoWakeCount, 1);
+  const steered = listSteeredSwarmSeqs(sql, 'sw_steer_f6', 'dev', 0, res.entry!.seq);
+  assert.equal(steered.has(res.entry!.seq), true);
+});
+
+test('F4/F6: turn-task preserves watermark on failed/cancelled and skips already-steered messages', async () => {
+  const { createSwarmTurnTask } = await import('../src/runtime/swarm/turn-task.js');
+  const { appendSwarmMessageTx, recordSteeredSwarmMessage } = await import('../src/db/swarms.js');
+  let fakeNow = 1_700_001_200_000;
+  const { harness } = makeHarnessFixture();
+  seedSwarm('sw_wm', ['dev'], { maxAutoWakes: 10 }, fakeNow);
+  const m1 = appendSwarmMessageTx(sql, { swarmId: 'sw_wm', author: 'coordinator', kind: 'brief', mentions: ['dev'], body: 'msg1', now: fakeNow }).message;
+  const { wake: wFail } = enqueueOrCoalesceSwarmWakeTx(sql, { id: 'wk_wm_fail', swarmId: 'sw_wm', memberName: 'dev', fromSeq: 1, toSeq: m1.seq, now: fakeNow });
+  markSwarmWakeRunning(sql, wFail.id, fakeNow);
+  updateSwarmMemberStateRow(sql, 'sw_wm', 'dev', { state: 'working', activeWakeId: wFail.id, now: fakeNow });
+
+  const failingHarness = {
+    async conversation() {
+      throw new Error('boom');
+    },
+  };
+  const taskFail = createSwarmTurnTask({
+    db: botDb,
+    harness: () => failingHarness as any,
+    threads: () => ({ ensureAgentChange: async () => false, refreshMemory: async () => {} }) as any,
+    callbacks: { onWakeSettled: async () => {}, autoPostFallbackReply: async () => {}, publishEvent: () => {} },
+    now: () => fakeNow,
+  });
+  let terminal: any;
+  await taskFail.definition.phases.run(
+    { input: { swarmId: 'sw_wm', wakeId: wFail.id, memberName: 'dev' }, state: { checkpoint: { phase: 'run', startedAt: fakeNow } } } as any,
+    { commit: async (fn: any) => { terminal = fn(); }, setTimer: () => () => {} } as any,
+    { abortSignal: new AbortController().signal } as any,
+  );
+  assert.equal(terminal.outcome.result.status, 'failed');
+  assert.equal(getSwarmMemberRow(sql, 'sw_wm', 'dev')?.lastDeliveredSeq, 0);
+
+  // Now mark msg1 as steered and enqueue msg2; next done turn should skip msg1 and advance watermark to msg2.
+  recordSteeredSwarmMessage(sql, { id: 'wk_wm_st', swarmId: 'sw_wm', memberName: 'dev', seq: m1.seq, now: fakeNow + 1 });
+  const m2 = appendSwarmMessageTx(sql, { swarmId: 'sw_wm', author: 'coordinator', kind: 'update', mentions: ['dev'], body: 'msg2', now: fakeNow + 2 }).message;
+  const { wake: wOk } = enqueueOrCoalesceSwarmWakeTx(sql, { id: 'wk_wm_ok', swarmId: 'sw_wm', memberName: 'dev', fromSeq: 1, toSeq: m2.seq, now: fakeNow + 2 });
+  markSwarmWakeRunning(sql, wOk.id, fakeNow + 2);
+  const deliveredBodies: string[] = [];
+  const okHarness = {
+    async conversation() {
+      return {
+        async submit(input: any) {
+          deliveredBodies.push(String(input.content ?? ''));
+          return { async wait() { return { status: 'answered', entry: 99 }; } };
+        },
+        async entries() { return { items: [] }; },
+      };
+    },
+  };
+  const taskOk = createSwarmTurnTask({
+    db: botDb,
+    harness: () => okHarness as any,
+    threads: () => ({ ensureAgentChange: async () => false, refreshMemory: async () => {} }) as any,
+    callbacks: { onWakeSettled: async () => {}, autoPostFallbackReply: async () => {}, publishEvent: () => {} },
+    now: () => fakeNow + 3,
+  });
+  await taskOk.definition.phases.run(
+    { input: { swarmId: 'sw_wm', wakeId: wOk.id, memberName: 'dev' }, state: { checkpoint: { phase: 'run', startedAt: fakeNow + 3 } } } as any,
+    { commit: async (fn: any) => { terminal = fn(); }, setTimer: () => () => {} } as any,
+    { abortSignal: new AbortController().signal } as any,
+  );
+  assert.equal(terminal.outcome.result.status, 'done');
+  assert.equal(deliveredBodies.length, 1);
+  assert.equal(deliveredBodies[0]!.includes('msg1'), false);
+  assert.equal(deliveredBodies[0]!.includes('msg2'), true);
+  assert.equal(getSwarmMemberRow(sql, 'sw_wm', 'dev')?.lastDeliveredSeq, m2.seq);
+  void harness;
+});
+
+test('F11: dispatchWake aborts task if wake cancelled during createTurnTask, and reconcileOnBoot resets orphan working member', async () => {
+  let fakeNow = 1_700_001_300_000;
+  const events = new EventBus();
+  const { harness, aborts } = makeHarnessFixture();
+  const router = new SwarmRouter(
+    { db: botDb, events, harness: () => harness, now: () => fakeNow },
+    async (_owner, input) => {
+      // Simulate pause/kill cancelling the wake before createTurnTask returns.
+      settleSwarmWake(sql, input.wakeId, 'cancelled', fakeNow + 1, 'cancelled mid-dispatch');
+      return '888';
+    },
+  );
+  seedSwarm('sw_race', ['dev', 'stuck'], {}, fakeNow);
+  await router.postMessage({ swarmId: 'sw_race', author: 'coordinator', body: '@dev hello' });
+  assert.ok(aborts.includes(888), 'stale runtime task 888 must be aborted');
+  assert.equal(getSwarmRow(sql, 'sw_race')?.status, 'active');
+
+  // Seed a member stuck in working with NO running wake at all.
+  updateSwarmMemberStateRow(sql, 'sw_race', 'stuck', { state: 'working', activeWakeId: 'wk_missing', now: fakeNow });
+  const recon = await router.reconcileOnBoot();
+  assert.ok(recon.failed >= 1);
+  assert.equal(getSwarmMemberRow(sql, 'sw_race', 'stuck')?.state, 'stopped');
+});
+
+test('F14: countRecentPairwiseExchanges breaks on intervening third member and dedups blocked notices', async () => {
+  const { countRecentPairwiseExchanges, appendSwarmMessageTx } = await import('../src/db/swarms.js');
+  let fakeNow = 1_700_001_400_000;
+  const events = new EventBus();
+  const { harness } = makeHarnessFixture();
+  const router = new SwarmRouter(
+    { db: botDb, events, harness: () => harness, now: () => fakeNow },
+    async () => '904',
+  );
+  seedSwarm('sw_p14', ['a', 'b', 'c'], { maxAutoWakes: 50 }, fakeNow);
+  appendSwarmMessageTx(sql, { swarmId: 'sw_p14', author: 'a', kind: 'update', mentions: ['b'], body: '1', now: fakeNow++ });
+  appendSwarmMessageTx(sql, { swarmId: 'sw_p14', author: 'b', kind: 'update', mentions: ['a'], body: '2', now: fakeNow++ });
+  appendSwarmMessageTx(sql, { swarmId: 'sw_p14', author: 'c', kind: 'update', mentions: ['a'], body: 'interject', now: fakeNow++ });
+  assert.equal(countRecentPairwiseExchanges(sql, 'sw_p14', 'a', 'b'), 0);
+
+  for (let i = 0; i < PAIR_PING_PONG_LIMIT; i += 1) {
+    await router.postMessage({ swarmId: 'sw_p14', author: i % 2 === 0 ? 'a' : 'b', body: `@${i % 2 === 0 ? 'b' : 'a'} ping ${i}` });
+  }
+  const wakesBefore = getSwarmRow(sql, 'sw_p14')!.autoWakeCount;
+  const blk1 = await router.postMessage({ swarmId: 'sw_p14', author: 'a', body: '@b blocked 1' });
+  assert.deepEqual(blk1.blockedPeerWakes, ['b']);
+  const wakesAfter1 = getSwarmRow(sql, 'sw_p14')!.autoWakeCount;
+  assert.equal(wakesAfter1, wakesBefore + 1);
+  // Consecutive duplicate notice is suppressed and does not charge another auto wake.
+  const blk2 = await router.postMessage({ swarmId: 'sw_p14', author: 'a', body: '@b blocked 2' });
+  assert.deepEqual(blk2.blockedPeerWakes, ['b']);
+  const blk3 = await router.postMessage({ swarmId: 'sw_p14', author: 'a', body: '@b blocked 3' });
+  assert.deepEqual(blk3.blockedPeerWakes, ['b']);
+  const sysNotices = listSwarmMessageRows(sql, 'sw_p14').filter((m) => m.author === 'system');
+  assert.equal(sysNotices.length, 1);
+});
+
+test('G2: coordinator posting at limit and tool-initiated pause/close do not abort coordinator running wake', async () => {
+  const { pauseSwarmControl, closeSwarmControl } = await import('../src/runtime/swarm/service-controls.js');
+  let fakeNow = 1_700_002_000_000;
+  const events = new EventBus();
+  const { harness, aborts } = makeHarnessFixture();
+  let nextTask = 1200;
+  const router = new SwarmRouter(
+    { db: botDb, events, harness: () => harness, now: () => fakeNow },
+    async () => String(nextTask++),
+  );
+  seedSwarm('sw_g2_limit', ['dev'], { maxBoardMessages: 1, maxAutoWakes: 10 }, fakeNow);
+
+  // Seed running wakes for both coordinator (task 1200) and dev (task 1201).
+  const coordWake = enqueueOrCoalesceSwarmWakeTx(sql, {
+    id: 'wk_g2_c',
+    swarmId: 'sw_g2_limit',
+    memberName: 'coordinator',
+    fromSeq: 1,
+    toSeq: 1,
+    now: fakeNow,
+  }).wake;
+  markSwarmWakeRunning(sql, coordWake.id, fakeNow);
+  sql.prepare('UPDATE swarm_wakes SET runtime_task_id = ? WHERE id = ?').run('1200', coordWake.id);
+
+  const devWake = enqueueOrCoalesceSwarmWakeTx(sql, {
+    id: 'wk_g2_d',
+    swarmId: 'sw_g2_limit',
+    memberName: 'dev',
+    fromSeq: 1,
+    toSeq: 1,
+    now: fakeNow,
+  }).wake;
+  markSwarmWakeRunning(sql, devWake.id, fakeNow);
+  sql.prepare('UPDATE swarm_wakes SET runtime_task_id = ? WHERE id = ?').run('1201', devWake.id);
+  updateSwarmMemberStateRow(sql, 'sw_g2_limit', 'dev', { state: 'working', activeWakeId: devWake.id, now: fakeNow });
+
+  const posted = await router.postMessage({ swarmId: 'sw_g2_limit', author: 'coordinator', body: 'hit board limit' });
+  assert.equal(posted.paused, true);
+  assert.equal(posted.pauseReason, 'board_limit');
+  assert.equal(aborts.includes(1200), false, 'coordinator wake must not self-abort on limit');
+  assert.equal(aborts.includes(1201), true, 'worker wake must still be aborted on limit');
+  assert.equal(getSwarmWakeRow(sql, coordWake.id)?.status, 'running');
+  assert.equal(getSwarmWakeRow(sql, devWake.id)?.status, 'cancelled');
+
+  // Tool pause with excludeMember: 'coordinator' keeps coordinator running wake; default pause aborts it.
+  const controlCtx = {
+    deps: { db: botDb, events, harness: () => harness, now: () => fakeNow } as any,
+    router,
+    monitor: { clearSwarm: () => {} } as any,
+    now: () => fakeNow,
+  };
+  await pauseSwarmControl(controlCtx, 'sw_g2_limit', 'coordinator_paused', { excludeMember: 'coordinator' });
+  assert.equal(aborts.includes(1200), false);
+  assert.equal(getSwarmWakeRow(sql, coordWake.id)?.status, 'running');
+
+  await closeSwarmControl(controlCtx, { swarmId: 'sw_g2_limit', outcome: 'completed', excludeMember: 'coordinator' });
+  assert.equal(aborts.includes(1200), false);
+  assert.equal(getSwarmWakeRow(sql, coordWake.id)?.status, 'running');
+
+  // Default pause/close (user/UI) still aborts coordinator running wake.
+  seedSwarm('sw_g2_user', ['dev'], {}, fakeNow);
+  const coordUserWake = enqueueOrCoalesceSwarmWakeTx(sql, {
+    id: 'wk_g2_u',
+    swarmId: 'sw_g2_user',
+    memberName: 'coordinator',
+    fromSeq: 1,
+    toSeq: 1,
+    now: fakeNow,
+  }).wake;
+  markSwarmWakeRunning(sql, coordUserWake.id, fakeNow);
+  sql.prepare('UPDATE swarm_wakes SET runtime_task_id = ? WHERE id = ?').run('1300', coordUserWake.id);
+  await pauseSwarmControl(controlCtx, 'sw_g2_user', 'user_paused');
+  assert.equal(aborts.includes(1300), true);
+  assert.equal(getSwarmWakeRow(sql, coordUserWake.id)?.status, 'cancelled');
+});
+
+test('G4: coordinator wake queued while busy does not redeliver already-delivered messages', async () => {
+  const { appendSwarmMessageTx } = await import('../src/db/swarms.js');
+  const { createSwarmTurnTask } = await import('../src/runtime/swarm/turn-task.js');
+  let fakeNow = 1_700_002_100_000;
+  seedSwarm('sw_g4', ['dev'], { maxAutoWakes: 50 }, fakeNow);
+
+  const msgs = [];
+  for (let i = 1; i <= 5; i += 1) {
+    msgs.push(appendSwarmMessageTx(sql, { swarmId: 'sw_g4', author: 'dev', kind: 'update', mentions: ['coordinator'], body: `early-${i}`, now: fakeNow++ }).message);
+  }
+  const w1 = enqueueOrCoalesceSwarmWakeTx(sql, {
+    id: 'wk_g4_1',
+    swarmId: 'sw_g4',
+    memberName: 'coordinator',
+    fromSeq: msgs[0]!.seq,
+    toSeq: msgs[4]!.seq,
+    now: fakeNow++,
+  }).wake;
+  markSwarmWakeRunning(sql, w1.id, fakeNow++);
+
+  // While w1 is running, message #6 arrives and queues w2 with stale fromSeq=1.
+  const m6 = appendSwarmMessageTx(sql, { swarmId: 'sw_g4', author: 'dev', kind: 'update', mentions: ['coordinator'], body: 'late-6', now: fakeNow++ }).message;
+  const events = new EventBus();
+  const { harness } = makeHarnessFixture();
+  const router = new SwarmRouter({ db: botDb, events, harness: () => harness, now: () => fakeNow }, async () => '1400');
+  await router.postMessage({ swarmId: 'sw_g4', author: 'dev', body: '@coordinator follow-up-7' });
+  const queuedW2 = listQueuedSwarmWakes(sql, 'sw_g4').find((w) => w.memberName === 'coordinator');
+  assert.ok(queuedW2);
+  assert.ok(queuedW2!.fromSeq <= m6.seq, 'w2 was queued before w1 finished');
+
+  // Now w1 finishes done (coordinator delivered watermark advances to seq 5).
+  settleSwarmWake(sql, w1.id, 'done', fakeNow++);
+  markSwarmWakeRunning(sql, queuedW2!.id, fakeNow++);
+
+  const deliveredBodies: string[] = [];
+  const fakeDeliverHarness = {
+    async conversation() {
+      return {
+        async submit(input: Record<string, unknown>) {
+          if (input.type === 'input') {
+            const parts = Array.isArray(input.content) ? input.content : [];
+            const text = parts.map((p: any) => (p && typeof p.text === 'string' ? p.text : '')).join('\n');
+            deliveredBodies.push(text || String(input.content ?? ''));
+          }
+          return { async wait() { return { status: 'answered', entry: 500 }; } };
+        },
+        async entries() { return { items: [] }; },
+      };
+    },
+  };
+  const task = createSwarmTurnTask({
+    db: botDb,
+    harness: () => fakeDeliverHarness as any,
+    threads: () => ({ ensureAgentChange: async () => false, refreshMemory: async () => {} }) as any,
+    callbacks: { onWakeSettled: async () => {}, autoPostFallbackReply: async () => {}, publishEvent: () => {} },
+    now: () => fakeNow++,
+  });
+  let terminal: any;
+  await task.definition.phases.run(
+    { input: { swarmId: 'sw_g4', wakeId: queuedW2!.id, memberName: 'coordinator' }, state: { checkpoint: { phase: 'run', startedAt: fakeNow } } } as any,
+    { commit: async (fn: any) => { terminal = fn(); }, setTimer: () => () => {} } as any,
+    { abortSignal: new AbortController().signal } as any,
+  );
+  assert.equal(terminal.outcome.result.status, 'done');
+  assert.equal(deliveredBodies.length, 1);
+  for (let i = 1; i <= 5; i += 1) {
+    assert.equal(deliveredBodies[0]!.includes(`early-${i}`), false, `must not redeliver early-${i}`);
+  }
+  assert.equal(deliveredBodies[0]!.includes('late-6'), true);
+  assert.equal(deliveredBodies[0]!.includes('follow-up-7'), true);
+});
+
+test('G6: blocked peer message carrying extra valid mention does not reset ping-pong streak', async () => {
+  const { countRecentPairwiseExchanges } = await import('../src/db/swarms.js');
+  let fakeNow = 1_700_002_200_000;
+  const events = new EventBus();
+  const { harness } = makeHarnessFixture();
+  const router = new SwarmRouter({ db: botDb, events, harness: () => harness, now: () => fakeNow }, async () => '1500');
+  seedSwarm('sw_g6', ['a', 'b', 'c'], { maxAutoWakes: 50 }, fakeNow);
+
+  for (let i = 0; i < PAIR_PING_PONG_LIMIT; i += 1) {
+    await router.postMessage({ swarmId: 'sw_g6', author: i % 2 === 0 ? 'a' : 'b', body: `@${i % 2 === 0 ? 'b' : 'a'} ping ${i}` });
+  }
+  // Extra legal mention (@coordinator) alongside blocked @b.
+  const mix1 = await router.postMessage({ swarmId: 'sw_g6', author: 'a', body: '@b @coordinator still looping' });
+  assert.deepEqual(mix1.blockedPeerWakes, ['b']);
+  assert.ok(countRecentPairwiseExchanges(sql, 'sw_g6', 'a', 'b') >= PAIR_PING_PONG_LIMIT);
+
+  // Explicit blocked mention without @b in body still stays blocked.
+  const mix2 = await router.postMessage({ swarmId: 'sw_g6', author: 'a', body: 'hi coord', mentions: ['b', 'coordinator'] });
+  assert.deepEqual(mix2.blockedPeerWakes, ['b']);
+  assert.ok(countRecentPairwiseExchanges(sql, 'sw_g6', 'a', 'b') >= PAIR_PING_PONG_LIMIT);
+
+  // Follow-up @b without @coordinator is still blocked, and a third worker cannot unbreak an active breaker.
+  await router.postMessage({ swarmId: 'sw_g6', author: 'c', body: 'noise from c' });
+  const stillBlocked = await router.postMessage({ swarmId: 'sw_g6', author: 'a', body: '@b again' });
+  assert.deepEqual(stillBlocked.blockedPeerWakes, ['b']);
+
+  // Only coordinator / user speech clears the breaker.
+  await router.postMessage({ swarmId: 'sw_g6', author: 'coordinator', body: 'reset breaker' });
+  assert.equal(countRecentPairwiseExchanges(sql, 'sw_g6', 'a', 'b'), 0);
+});
+
+test('G10: unanswered submission for cancelled wake does not record failure error on member', async () => {
+  const { appendSwarmMessageTx } = await import('../src/db/swarms.js');
+  const { createSwarmTurnTask } = await import('../src/runtime/swarm/turn-task.js');
+  let fakeNow = 1_700_002_300_000;
+  seedSwarm('sw_g10', ['dev'], {}, fakeNow);
+  const m1 = appendSwarmMessageTx(sql, { swarmId: 'sw_g10', author: 'coordinator', kind: 'brief', mentions: ['dev'], body: 'go', now: fakeNow++ }).message;
+  const wCancelled = enqueueOrCoalesceSwarmWakeTx(sql, {
+    id: 'wk_g10_c',
+    swarmId: 'sw_g10',
+    memberName: 'dev',
+    fromSeq: m1.seq,
+    toSeq: m1.seq,
+    now: fakeNow++,
+  }).wake;
+  markSwarmWakeRunning(sql, wCancelled.id, fakeNow++);
+  updateSwarmMemberStateRow(sql, 'sw_g10', 'dev', { state: 'working', activeWakeId: wCancelled.id, now: fakeNow++ });
+
+  const unansweredHarness = {
+    async conversation() {
+      return {
+        async submit() {
+          // Simulate pause cancelling the wake before submission settles unanswered.
+          settleSwarmWake(sql, wCancelled.id, 'cancelled', fakeNow++, '已中止');
+          return { async wait() { return { status: 'unanswered' }; } };
+        },
+      };
+    },
+  };
+  const task = createSwarmTurnTask({
+    db: botDb,
+    harness: () => unansweredHarness as any,
+    threads: () => ({ ensureAgentChange: async () => false, refreshMemory: async () => {} }) as any,
+    callbacks: { onWakeSettled: async () => {}, autoPostFallbackReply: async () => {}, publishEvent: () => {} },
+    now: () => fakeNow++,
+  });
+  let terminal: any;
+  await task.definition.phases.run(
+    { input: { swarmId: 'sw_g10', wakeId: wCancelled.id, memberName: 'dev' }, state: { checkpoint: { phase: 'run', startedAt: fakeNow } } } as any,
+    { commit: async (fn: any) => { terminal = fn(); }, setTimer: () => () => {} } as any,
+    { abortSignal: new AbortController().signal } as any,
+  );
+  assert.equal(terminal.outcome.result.status, 'cancelled');
+  assert.equal(getSwarmMemberRow(sql, 'sw_g10', 'dev')?.error, '');
+});

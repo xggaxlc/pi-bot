@@ -212,6 +212,9 @@ test/subagent-model-thinking.test.ts
 test/subagent-progress-restart.test.ts
 test/subscription-coexist.test.ts
 test/subscription-heal-rebuild.test.ts
+test/swarm-lifecycle.test.ts
+test/swarm-routes.test.ts
+test/swarm-worktree.test.ts
 test/task-card-context.test.ts
 test/task-depth.test.ts
 test/task-paging-boundaries.test.ts

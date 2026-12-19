@@ -8,3 +8,4 @@ export * from './api/editor';
 export * from './api/system-desktop';
 export * from './api/security-secrets';
 export * from './api/extensions';
+export * from './api/swarms';

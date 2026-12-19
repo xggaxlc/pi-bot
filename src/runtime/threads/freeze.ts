@@ -42,6 +42,7 @@ export async function refreshMemory(this: ThreadServiceInternal, conversationId:
       facts,
       threadModel ?? keepFallback,
       doc?.thinkingLevel,
+      doc?.cwd?.trim() || undefined,
     );
     await this.harness.commit(async (tx) => {
       await configure(tx, conversationIdOf(conversationId), agent);

@@ -1,0 +1,259 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import test, { after } from 'node:test';
+import './helpers/hermetic-models.js';
+
+const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-swarm-routes-'));
+process.env.PI_BOT_DATA = data;
+process.env.PI_BOT_NO_SERVE = '1';
+
+const { app, platform } = await import('../src/server.js');
+
+after(async () => {
+  await platform.stop();
+  fs.rmSync(data, { recursive: true, force: true });
+});
+
+const model = { provider: 'pi-test', modelId: 'test-catalog-levels' };
+const botA = platform.store.createBot({ name: 'RouteBotA', model });
+const dmA = String((await platform.ensureDmThread(botA.id)).id);
+const acpBot = platform.store.createBot({ name: 'RouteAcp', model, acpAgentId: 'fake-acp' });
+const acpDm = String((await platform.ensureDmThread(acpBot.id)).id);
+
+test('HTTP /api/swarms CRUD, validation, human interjection, model patch, kill, and close', async () => {
+  // Reject ACP bot.
+  const acpRes = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: acpBot.id, conversationId: acpDm, goal: 'nope' }),
+  });
+  assert.equal(acpRes.status, 400);
+  const acpBody = (await acpRes.json()) as { code?: string };
+  assert.equal(acpBody.code, 'acp_unsupported');
+
+  // Create native swarm.
+  const createdRes = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      botId: botA.id,
+      conversationId: dmA,
+      title: 'Routes Room',
+      goal: 'Exercise HTTP endpoints',
+      maxAutoWakes: 5,
+    }),
+  });
+  assert.equal(createdRes.status, 201);
+  const created = (await createdRes.json()) as { id: string; status: string };
+  assert.equal(created.status, 'active');
+
+  // Second active swarm in same DM -> 409.
+  const dupRes = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: botA.id, conversationId: dmA, goal: 'dup' }),
+  });
+  assert.equal(dupRes.status, 409);
+
+  // List & detail.
+  const listRes = await app.request(`/api/swarms?conversationId=${encodeURIComponent(dmA)}`);
+  assert.equal(listRes.status, 200);
+  const listBody = (await listRes.json()) as { swarms: Array<{ id: string }> };
+  assert.ok(listBody.swarms.some((s) => s.id === created.id));
+
+  const added = await platform.swarms.addMembers({ swarmId: created.id, name: 'worker', brief: 'do task' });
+  assert.equal(added.ok, true);
+
+  // Pause & human interjection with autoResume.
+  const pauseRes = await app.request(`/api/swarms/${created.id}/pause`, { method: 'POST' });
+  assert.equal(pauseRes.status, 200);
+  const msgRes = await app.request(`/api/swarms/${created.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ body: '@worker please proceed', autoResume: true }),
+  });
+  assert.equal(msgRes.status, 200);
+
+  const msgsRes = await app.request(`/api/swarms/${created.id}/messages?author=user`);
+  assert.equal(msgsRes.status, 200);
+  const msgsBody = (await msgsRes.json()) as { messages: Array<{ author: string; body: string }> };
+  assert.equal(msgsBody.messages.length, 1);
+  assert.equal(msgsBody.messages[0]!.author, 'user');
+
+  const detailAfter = (await (await app.request(`/api/swarms/${created.id}`)).json()) as { status: string };
+  assert.equal(detailAfter.status, 'active');
+
+  // Switch model while paused.
+  await app.request(`/api/swarms/${created.id}/pause`, { method: 'POST' });
+  const patchRes = await app.request(`/api/swarms/${created.id}/members/worker/model`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'test-reasoning', thinkingLevel: 'low' }),
+  });
+  assert.equal(patchRes.status, 200);
+
+  // Kill member & close.
+  const killRes = await app.request(`/api/swarms/${created.id}/members/worker/kill`, { method: 'POST' });
+  assert.equal(killRes.status, 200);
+  const closeRes = await app.request(`/api/swarms/${created.id}/close`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ outcome: 'cancelled', summary: 'done' }),
+  });
+  assert.equal(closeRes.status, 200);
+  const closed = (await (await app.request(`/api/swarms/${created.id}`)).json()) as { status: string };
+  assert.equal(closed.status, 'cancelled');
+});
+
+test('EventBus emits swarm events matching botId filter', async () => {
+  const received: Array<{ type: string; data: { botId?: string; swarmId?: string } }> = [];
+  const off = platform.events.subscribe((ev) => {
+    if (ev.type === 'swarm') {
+      received.push(ev as { type: string; data: { botId?: string; swarmId?: string } });
+    }
+  });
+  try {
+    const res = await app.request('/api/swarms', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ botId: botA.id, conversationId: dmA, goal: 'SSE event test' }),
+    });
+    assert.equal(res.status, 201);
+    const created = (await res.json()) as { id: string };
+    assert.ok(received.some((e) => e.data.swarmId === created.id && e.data.botId === botA.id));
+    await platform.swarms.closeSwarm({ swarmId: created.id, outcome: 'completed' });
+  } finally {
+    off();
+  }
+});
+
+test('GET /api/settings exposes all 5 swarm.* specs under group swarm', async () => {
+  const res = await app.request('/api/settings');
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as {
+    schema: Array<{ key: string; group: string; default: number; overridable: boolean }>;
+    values: Record<string, number>;
+  };
+  const swarmSpecs = body.schema.filter((spec) => spec.group === 'swarm');
+  assert.deepEqual(
+    swarmSpecs.map((spec) => ({ key: spec.key, default: spec.default, overridable: spec.overridable })),
+    [
+      { key: 'swarm.maxMembers', default: 32, overridable: true },
+      { key: 'swarm.maxConcurrent', default: 6, overridable: true },
+      { key: 'swarm.maxAutoWakes', default: 80, overridable: true },
+      { key: 'swarm.maxBoardMessages', default: 240, overridable: true },
+      { key: 'swarm.deadlineMin', default: 180, overridable: true },
+    ],
+  );
+  assert.equal(body.values['swarm.maxMembers'], 32);
+  assert.equal(body.values['swarm.maxConcurrent'], 6);
+});
+
+test('Swarm P1 worktree creation, /changes endpoint, 409 dirty kill guard, and protected path rejection', async () => {
+  // Reject protected local data dir on creation.
+  const badRes = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: botA.id, conversationId: dmA, goal: 'blocked', envId: 'local', repoPath: data }),
+  });
+  assert.equal(badRes.status, 400);
+
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-sw-route-repo-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repo });
+    execFileSync('git', ['config', 'user.email', 't@example.com'], { cwd: repo });
+    execFileSync('git', ['config', 'user.name', 'T'], { cwd: repo });
+    fs.writeFileSync(path.join(repo, 'app.txt'), 'v1\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repo });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repo });
+
+    const createRes = await app.request('/api/swarms', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ botId: botA.id, conversationId: dmA, goal: 'worktree test', envId: 'local', repoPath: repo }),
+    });
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()) as { id: string; repoPath: string };
+    assert.ok(created.repoPath);
+
+    const added = await platform.swarms.addMembers({
+      swarmId: created.id,
+      name: 'coder',
+      brief: 'edit app.txt',
+      workspace: 'worktree',
+    });
+    assert.equal(added.ok, true, added.message);
+    const member = added.members![0]!;
+    assert.equal(member.workspaceMode, 'worktree');
+    assert.ok(fs.existsSync(member.workspacePath));
+
+    const memberWho = await platform.whoIs(member.conversationId);
+    assert.equal(memberWho.thread?.cwd, member.workspacePath);
+
+    // Boot reconcile must never remove worktree dirs.
+    await platform.swarms.reconcileOnBoot();
+    assert.equal(fs.existsSync(member.workspacePath), true);
+
+    // Uncommitted change shows up in /changes and blocks kill without force.
+    fs.writeFileSync(path.join(member.workspacePath, 'app.txt'), 'dirty\n', 'utf8');
+    const changesRes = await app.request(`/api/swarms/${created.id}/changes`);
+    assert.equal(changesRes.status, 200);
+    const changesBody = (await changesRes.json()) as {
+      changes: Array<{ memberName: string; dirty: boolean; dirtyFiles: string[] }>;
+      approvals: unknown[];
+    };
+    assert.equal(changesBody.changes.length, 1);
+    assert.equal(changesBody.changes[0]!.dirty, true);
+    assert.ok(changesBody.changes[0]!.dirtyFiles.some((f) => f.includes('app.txt')));
+
+    const blockedKill = await app.request(`/api/swarms/${created.id}/members/coder/kill`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(blockedKill.status, 409);
+    const blockedBody = (await blockedKill.json()) as { blockedByChanges?: boolean };
+    assert.equal(blockedBody.blockedByChanges, true);
+    assert.equal(fs.existsSync(member.workspacePath), true);
+
+    const forceKill = await app.request(`/api/swarms/${created.id}/members/coder/kill`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ force: true }),
+    });
+    assert.equal(forceKill.status, 200);
+    assert.equal(fs.existsSync(member.workspacePath), false);
+
+    await platform.swarms.closeSwarm({ swarmId: created.id, outcome: 'completed' });
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('F19: POST /api/swarms/:id/resume clamps extreme extendDeadlineMin instead of returning 500', async () => {
+  const { SWARM_MAX_DEADLINE_MIN } = await import('../src/runtime/swarm/types.js');
+  const bot = platform.store.createBot({ name: 'SwarmRouteClamp', model: { provider: 'pi-test', modelId: 'test-catalog-levels' } });
+  const dm = String((await platform.ensureDmThread(bot.id)).id);
+  const createdRes = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: bot.id, conversationId: dm, goal: 'clamp test' }),
+  });
+  assert.equal(createdRes.status, 201);
+  const created = (await createdRes.json()) as { id: string };
+  await app.request(`/api/swarms/${created.id}/pause`, { method: 'POST' });
+
+  const resumeRes = await app.request(`/api/swarms/${created.id}/resume`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ resetBudget: true, extendDeadlineMin: 1e300 }),
+  });
+  assert.equal(resumeRes.status, 200);
+  const body = (await resumeRes.json()) as { ok: boolean; swarm?: { deadlineAt?: number } };
+  assert.equal(body.ok, true);
+  assert.ok((body.swarm?.deadlineAt ?? 0) <= Date.now() + (SWARM_MAX_DEADLINE_MIN + 1) * 60_000);
+  await platform.swarms.closeSwarm({ swarmId: created.id, outcome: 'completed' });
+});

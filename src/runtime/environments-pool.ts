@@ -101,12 +101,13 @@ export class EnvironmentsPool {
     return handle;
   }
 
-  getRemoteExecutionEnv(env: RemoteEnvironmentConfig): RemoteExecutionEnv {
+  getRemoteExecutionEnv(env: RemoteEnvironmentConfig, cwdOverride?: string): RemoteExecutionEnv {
     const handle = this.getOrCreateConnection(env);
+    const resolvedCwd = cwdOverride?.trim() || env.cwd;
     return new RemoteExecutionEnv({
       connection: handle.connection,
       id: `pi-env:${env.id}`,
-      cwd: env.cwd,
+      cwd: resolvedCwd,
     });
   }
 

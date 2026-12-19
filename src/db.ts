@@ -21,6 +21,7 @@ import * as secretRequestsRepo from './db/secret-requests.js';
 import * as followUpsRepo from './db/followups.js';
 import * as backgroundJobsRepo from './db/background-jobs.js';
 import * as webhooksRepo from './db/webhooks.js';
+import * as swarmsRepo from './db/swarms.js';
 import type { BackgroundJobRecord, BackgroundJobStatus } from './contracts/background-jobs.js';
 import type { FollowUpRecord, FollowUpStatus } from './contracts/followup.js';
 import type { WebhookEndpointRecord, WebhookEventRecord, WebhookEventStatus } from './contracts/webhooks.js';
@@ -96,8 +97,22 @@ export class BotDb {
   subagentByConversation(conversationId: string): SubagentRun | undefined { return workBoardRepo.subagentByConversation(this.db, conversationId); }
   subagentContinuedBy(id: string): SubagentRun | undefined { return workBoardRepo.subagentContinuedBy(this.db, id); }
   countRunningSubagents(botId: string): number { return workBoardRepo.countRunningSubagents(this.db, botId); }
-  referencedConversationIds(scheduledRunLimit = 5_000): Set<string> { return workBoardRepo.referencedConversationIds(this.db, scheduledRunLimit); }
-  ownWorkSessionConversationIds(botId: string): Set<string> { return workBoardRepo.ownWorkSessionConversationIds(this.db, botId); }
+  referencedConversationIds(scheduledRunLimit = 5_000): Set<string> {
+    const ids = workBoardRepo.referencedConversationIds(this.db, scheduledRunLimit);
+    for (const cid of swarmsRepo.listSwarmMemberConversationIds(this.db)) ids.add(cid);
+    return ids;
+  }
+  ownWorkSessionConversationIds(botId: string): Set<string> {
+    const ids = workBoardRepo.ownWorkSessionConversationIds(this.db, botId);
+    for (const cid of swarmsRepo.listSwarmMemberConversationIds(this.db, botId)) ids.add(cid);
+    return ids;
+  }
+  swarmMemberByConversation(conversationId: string) {
+    return swarmsRepo.getSwarmMemberByConversationRow(this.db, conversationId);
+  }
+  getSwarm(id: string) {
+    return swarmsRepo.getSwarmRow(this.db, id);
+  }
 
   // -------------------------------------------------------------- approvals
   createApproval(approval: ApprovalRequest): ApprovalRequest { return approvalsRepo.createApproval(this.db, approval); }

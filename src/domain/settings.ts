@@ -48,6 +48,12 @@ export const SETTINGS: SettingSpec[] = [
   { key: 'runtime.concurrency', group: 'limits', label: '单个 Bot 同时执行任务数', hint: '每个 Bot 最多同时处理的任务数量（全局默认 2，可在各 Bot 设置中单独调整）。', type: 'int', default: 2, overridable: true, min: 1, max: 16 },
   { key: 'runtime.maxDepth', group: 'limits', label: 'Bot 协作最大层级', hint: '限制 Bot 之间连续转交任务的最大层数，防止无限嵌套委派。', type: 'int', default: 3, overridable: false, min: 1, max: 10 },
   { key: 'runtime.maxBotMessageStreak', group: 'limits', label: 'Bot 连续传话最大次数', hint: '同一对 Bot 在 10 分钟窗口内、无真实用户新消息介入时最多连续传话的次数，防止来回客套陷入死循环（默认 4 次）。', type: 'int', default: 4, overridable: false, min: 1, max: 50 },
+  // Swarm 默认预算与上限；设为 overridable 便于单 Bot 按场景覆写。
+  { key: 'swarm.maxMembers', group: 'swarm', label: 'Swarm 默认成员上限', hint: '每个 Swarm 允许同时存活的最大分身数量（休眠成员零开销；默认 32，范围 1–100）。', type: 'int', default: 32, overridable: true, min: 1, max: 100 },
+  { key: 'swarm.maxConcurrent', group: 'swarm', label: 'Swarm 最大并发执行数', hint: '同一 Swarm 内最多同时运行的成员分身数，用于控制内存与模型并发限流（默认 6，范围 1–24）。', type: 'int', default: 6, overridable: true, min: 1, max: 24 },
+  { key: 'swarm.maxAutoWakes', group: 'swarm', label: '无人工介入连续自动唤醒上限', hint: '成员之间连续自动 @ 唤醒达到该次数后自动暂停并弹决定卡；人工插话可重置计数（默认 80，范围 4–500）。', type: 'int', default: 80, overridable: true, min: 4, max: 500 },
+  { key: 'swarm.maxBoardMessages', group: 'swarm', label: 'Swarm 消息板 Bot 发言上限', hint: '单个 Swarm 内成员与协调者累计在消息板发言的上限，超出后自动暂停等待拍板（默认 240，范围 10–2000）。', type: 'int', default: 240, overridable: true, min: 10, max: 2000 },
+  { key: 'swarm.deadlineMin', group: 'swarm', label: 'Swarm 默认截止时长', hint: 'Swarm 从开启到自动暂停的最长持续时间（默认 180 分钟，范围 5–1440 分钟）。', type: 'int', unit: 'min', default: 180, overridable: true, min: 5, max: 1440 },
   // Wall-clock limit of one shell tool call (R-a, C5-3). `bash`/`remote_bash` never had a default, so a
   // busy-spinning script waited forever (P0#1). Overridable: a bot that runs long builds can ask
   // for more without changing the global value every other bot inherits.

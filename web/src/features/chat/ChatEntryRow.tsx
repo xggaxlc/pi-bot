@@ -20,6 +20,8 @@ import { SecretRequestCard } from './SecretRequestCard';
 import { WorkspaceCard } from './WorkspaceCard';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { ExtCardRow } from '../extensions/ExtCardRow';
+import { SwarmCard } from '../swarm/SwarmCard';
+import { SwarmWakeRow } from '../swarm/SwarmWakeRow';
 import {
   botsContentKey,
   formatEntryTimestamp,
@@ -236,6 +238,24 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
         <WorkspaceCard entry={entry} />
       </ErrorBoundary>
     );
+  }
+
+  if (entry.role === 'swarm-card' && entry.swarmCard) {
+    return (
+      <ErrorBoundary
+        fallback={
+          <div className="my-1.5 pl-11 text-[11.5px] text-rose-600 dark:text-rose-400">
+            {t('swarm.card.error')}
+          </div>
+        }
+      >
+        <SwarmCard entry={entry} />
+      </ErrorBoundary>
+    );
+  }
+
+  if (entry.role === 'swarm-wake' && entry.swarmWake) {
+    return <SwarmWakeRow entry={entry} />;
   }
 
   if (entry.role === 'secret-request' && entry.secretRequest) {

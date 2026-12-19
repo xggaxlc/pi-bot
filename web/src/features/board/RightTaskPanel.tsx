@@ -12,6 +12,7 @@ import { FollowUpsSection } from '../inspector/FollowUpsSection';
 import { BackgroundJobsSection } from '../inspector/BackgroundJobsSection';
 import { SubagentsSection } from '../inspector/SubagentsSection';
 import { CollaborationsSection } from '../inspector/CollaborationsSection';
+import { SwarmSection } from '../swarm/SwarmSection';
 import { TopicsSection } from '../inspector/TopicsSection';
 import { CapabilitiesSection } from '../inspector/CapabilitiesSection';
 import {
@@ -239,6 +240,12 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             activeBot={activeBot}
             availableModels={availableModels}
             onSelectTask={onSelectTask}
+          />
+
+          {/* 3.1 Swarm */}
+          <SwarmSection
+            activeBot={activeBot}
+            conversationId={conversationId || liveState?.conversationId}
           />
 
           {/* 3.5 跟进提醒（仅在当前会话有待触发提醒时显示） */}

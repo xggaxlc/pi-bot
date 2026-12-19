@@ -10,6 +10,7 @@ import { enSettingsCore } from './settingsCore';
 import { enSettingsIntegrations } from './settingsIntegrations';
 import { enSettingsTransfer } from './settingsTransfer';
 import { enSettingsProviders } from './settingsProviders';
+import { enSwarm } from './swarm';
 
 export const enMessages = {
   ...enCommon,
@@ -24,6 +25,7 @@ export const enMessages = {
   ...enSettingsIntegrations,
   ...enSettingsTransfer,
   ...enSettingsProviders,
+  ...enSwarm,
 } as const;
 
 export type MessageKey = keyof typeof enMessages;

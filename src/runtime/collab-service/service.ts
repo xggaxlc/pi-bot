@@ -18,8 +18,11 @@ import { neutralizeIdentityPrefixes, sanitizeXmlAttr, wrapExternal } from '../..
 import {
   ASSIGNMENT_SEND_MESSAGE_REFUSAL,
   SUBAGENT_SEND_MESSAGE_REFUSAL,
+  SWARM_REPORT_TO_USER_REFUSAL,
+  SWARM_SEND_MESSAGE_REFUSAL,
   isAssignmentSession,
   isSubagentSession,
+  isSwarmMemberSession,
 } from '../session-kind.js';
 import type { StaleRunningReport } from '../stale-work.js';
 import type { ThreadService, ThreadSummary } from '../threads.js';
@@ -292,6 +295,9 @@ export class CollabService {
       if (isSubagentSession(thread)) {
         return { ok: false, message: SUBAGENT_SEND_MESSAGE_REFUSAL };
       }
+      if (isSwarmMemberSession(thread)) {
+        return { ok: false, message: SWARM_SEND_MESSAGE_REFUSAL };
+      }
     }
     const now = options.now ?? Date.now();
     const target = this.deps.store.getBot(input.toBotId);
@@ -501,6 +507,9 @@ export class CollabService {
       }
     }
     if (owner !== bot.id) return { ok: false, code: 'no_bot', message: NO_BOT_MESSAGE };
+    if (isSwarmMemberSession(sourceThread)) {
+      return { ok: false, code: 'bad_session', message: SWARM_REPORT_TO_USER_REFUSAL };
+    }
 
     // Where this call lands. Order: main session → subagent → work order → scheduled run → bad session.
     const dmId = conversationKey((await this.deps.threads.ensureDmThread(bot.id)).id);

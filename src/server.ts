@@ -46,6 +46,7 @@ import { registerSchedules } from './routes/schedules.js';
 import { registerSecrets } from './routes/secrets.js';
 import { registerSettings } from './routes/settings.js';
 import { registerSkills } from './routes/skills.js';
+import { registerSwarms } from './routes/swarms.js';
 import { registerSystemChangelog } from './routes/system-changelog.js';
 import { registerSystemUpgrade } from './routes/system-upgrade.js';
 import { registerSystemStaleWork } from './routes/system-stale.js';
@@ -390,6 +391,9 @@ registerWorkDecisions(app, platform);
 // ----------------------------------------------------------------- secrets
 registerSecrets(app, platform);
 
+// ------------------------------------------------------------------ swarms
+registerSwarms(app, platform);
+
 // ---------------------------------------------------------------- webhooks
 registerWebhooks(app, platform);
 
@@ -519,6 +523,7 @@ app.get('/api/events', async (c) => {
             event.type === 'ext_state' ||
             event.type === 'followup' ||
             event.type === 'bg_job' ||
+            event.type === 'swarm' ||
             event.type === 'memory'
           ) {
             pendingEvents.push({ type: event.type, data: projected });

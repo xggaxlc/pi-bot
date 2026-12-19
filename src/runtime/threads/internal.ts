@@ -64,6 +64,8 @@ export interface ThreadServiceInternal {
     model?: ModelRef,
     /** 可选的会话级思考等级覆写（分身指定 thinkingLevel 时传进来）。 */
     thinkingLevel?: ThinkingLevel,
+    /** 可选的会话级工作目录覆写（如 Swarm worktree）。 */
+    cwdOverride?: string,
   ): AgentChange;
   instructionsFor(
     bot: BotConfig,

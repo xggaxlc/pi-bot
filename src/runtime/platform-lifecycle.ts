@@ -12,6 +12,7 @@ import {
   createPluginRegistry,
   createTaskDefinitions,
   installFollowUpTask,
+  installSwarmTurnTask,
   installTaskDefinitions,
   openPlatformHarness,
   recoverFromStorageFailure,
@@ -60,6 +61,7 @@ export async function startPlatform(platform: Platform): Promise<void> {
     p.cardHold.task,
   ]);
   installFollowUpTask(p.registry, p.followUps.followUpTask);
+  installSwarmTurnTask(p.registry, p.swarms.turnTask);
 
   p.storage = await openNodeSqliteStorage(PATHS.runtimeDb);
   p.harness = await openPlatformHarness(
@@ -118,6 +120,7 @@ export async function startPlatform(platform: Platform): Promise<void> {
   await p.collab.reconcileSubagentRuns();
   await p.scheduler.reconcileScheduledTasks();
   await p.followUps.reconcileFollowUps();
+  await p.swarms.reconcileOnBoot();
   await p.backgroundJobs.deliverBootInterruptions();
   await p.applyRetention();
   p.scheduler.start();
@@ -154,6 +157,7 @@ export async function stopPlatform(platform: Platform): Promise<void> {
   p.environmentsPool.closeAll();
   p.scheduler.stop();
   p.followUps.stop();
+  p.swarms.stop();
   await p.webhooks.stop();
   p.workRuntime.stopClocks();
   p.uploads.stop();

@@ -1,0 +1,90 @@
+import type { SwarmMemberView } from '../../contracts/swarm.js';
+
+const MENTION_TOKEN_RE = /(?:^|[\s,;:!?()[\]{}<>"'`，。！？；：（）【】])@([a-z0-9][a-z0-9_-]{0,23})/gi;
+
+export interface ExtractMentionsInput {
+  body: string;
+  explicitMentions?: readonly string[];
+  author: string;
+  members: readonly SwarmMemberView[];
+}
+
+export type ExtractMentionsResult =
+  | { ok: true; mentions: string[] }
+  | { ok: false; error: string };
+
+/**
+ * 解析并校验消息板上的 `@mention`：
+ * - 正文内邮箱地址（如 `a@example.com`）因 `@` 前紧跟字母不命中；
+ * - `@all` 仅允许 `coordinator` 与 `user` 使用，防止成员群发风暴；
+ * - `@` 已 `killed` 成员直接拒绝并提示；
+ * - 显式传入的 `mentions` 中若包含未知名字则报错并列出花名册；正文里偶然出现的未知 `@词` 忽略；
+ * - 自动过滤对作者自身的 `@`。
+ */
+export function extractAndValidateMentions(input: ExtractMentionsInput): ExtractMentionsResult {
+  const { body, author, members } = input;
+  const byName = new Map(members.map((m) => [m.name.toLowerCase(), m]));
+  const aliveWorkers = members.filter((m) => m.state !== 'killed').map((m) => m.name);
+
+  const proseTokens = new Set<string>();
+  MENTION_TOKEN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = MENTION_TOKEN_RE.exec(body)) !== null) {
+    const name = match[1]?.toLowerCase();
+    if (name) proseTokens.add(name);
+  }
+
+  const explicitTokens = new Set<string>();
+  for (const raw of input.explicitMentions ?? []) {
+    const cleaned = String(raw ?? '').trim().replace(/^@+/, '').toLowerCase();
+    if (cleaned) explicitTokens.add(cleaned);
+  }
+
+  const allCandidates = new Set<string>([...proseTokens, ...explicitTokens]);
+  const resolved = new Set<string>();
+  const canBroadcast = author === 'coordinator' || author === 'user';
+
+  for (const token of allCandidates) {
+    if (token === 'all') {
+      if (!canBroadcast) {
+        return {
+          ok: false,
+          error: '只有协调者或用户可以使用 @all，请改为精确 @ 具体成员名或 @coordinator。',
+        };
+      }
+      for (const worker of aliveWorkers) {
+        if (worker !== author) resolved.add(worker);
+      }
+      continue;
+    }
+    if (token === 'coordinator') {
+      if (author !== 'coordinator') resolved.add('coordinator');
+      continue;
+    }
+    if (token === 'user' || token === 'system') {
+      continue;
+    }
+    const member = byName.get(token);
+    if (!member) {
+      if (explicitTokens.has(token)) {
+        const roster = ['coordinator', ...aliveWorkers].join('、');
+        return {
+          ok: false,
+          error: `未知成员「${token}」。当前可提及：${roster}。`,
+        };
+      }
+      continue;
+    }
+    if (member.state === 'killed') {
+      return {
+        ok: false,
+        error: `成员「${member.name}」已被终止，无法再唤醒或投递消息。`,
+      };
+    }
+    if (member.name !== author) {
+      resolved.add(member.name);
+    }
+  }
+
+  return { ok: true, mentions: [...resolved] };
+}

@@ -6,6 +6,7 @@ import type { ExtensionCardEventPayload, ExtensionStateEventPayload } from '../c
 import type { FollowUpEventPayload } from '../contracts/followup.js';
 import type { MemoryWriteNotice } from '../contracts/memory.js';
 import type { SecretRequestStatus } from '../contracts/secrets.js';
+import type { SwarmEventPayload } from '../contracts/swarm.js';
 import type {
   BoardTask,
   GlobalChange,
@@ -100,6 +101,8 @@ export type PlatformEvent =
   | { type: 'followup'; data: FollowUpEventPayload }
   /** Managed background shell jobs changed for a conversation. */
   | { type: 'bg_job'; data: BackgroundJobEventPayload }
+  /** Bounded Swarm collaboration room, member, or message updates. */
+  | { type: 'swarm'; data: SwarmEventPayload }
   /**
    * 记忆落盘成功（L1 条目 add/replace/remove/edit、主题文件增删、撤销各发一次；被拒绝的写不发）。
    *

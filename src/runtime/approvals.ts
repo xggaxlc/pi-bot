@@ -90,7 +90,7 @@ export interface ApprovalsDeps {
    * (thread docs + index). The document says which machine the call runs on (R-d) and whether it is a DM or
    * background session (`taskId`).
    */
-  whoIs(conversationId: string): Promise<{ bot: BotConfig; thread?: { env?: string; taskId?: string } | undefined }>;
+  whoIs(conversationId: string): Promise<{ bot: BotConfig; thread?: { env?: string; cwd?: string; taskId?: string } | undefined }>;
   /**
    * Risk level declared by a user extension tool (`ext__<extId>__<tool>`).
    * Returning `undefined` or anything other than `'read'` fails closed to `'extension.tool.write'`.
@@ -480,7 +480,8 @@ export function createApprovals(deps: ApprovalsDeps) {
       const sessionKind = approvalSessionKindOf(thread);
       const backgroundApproval = policy.backgroundApproval ?? 'auto_allow';
       // R-d：会话跑在哪台机器上，决定审批里的路径基准与 `[ssh:<id>]` 标记；本地会话这里是 `undefined`。
-      const remote = remoteApprovalScope(thread?.env, bot.defaultEnv);
+      const threadCwd = typeof thread?.cwd === 'string' && thread.cwd.trim() ? thread.cwd.trim() : undefined;
+      const remote = remoteApprovalScope(thread?.env, bot.defaultEnv, threadCwd);
 
       // 隔离凭据目录（`${PI_BOT_DATA}/secrets`）对任何文件工具永远不可访问，包括全局 open 模式与后台会话。
       if (
@@ -490,7 +491,7 @@ export function createApprovals(deps: ApprovalsDeps) {
           input.tool === 'send_file' ||
           (input.tool === 'acp_run' && typeof input.args.cwd === 'string' && input.args.cwd.trim() !== ''))
       ) {
-        const root = this.store.resolveCwd(bot);
+        const root = threadCwd ?? this.store.resolveCwd(bot);
         const rawPath =
           input.tool === 'acp_run'
             ? String(input.args.cwd)
@@ -520,7 +521,7 @@ export function createApprovals(deps: ApprovalsDeps) {
       }
 
       const { rules, dangerousPatterns } = effectiveRules(policy, bot.security);
-      const root = this.store.resolveCwd(bot);
+      const root = threadCwd ?? this.store.resolveCwd(bot);
 
       const { capability, reason } = this.capabilityOf(
         input.tool,

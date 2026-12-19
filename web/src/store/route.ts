@@ -31,6 +31,7 @@ export const SETTINGS_TABS = [
   'browser',
   'context',
   'limits',
+  'swarm',
   'schedule',
   'security',
   'skills',

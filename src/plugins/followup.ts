@@ -5,7 +5,7 @@ import { renderPrompt } from '../prompts/render.js';
 import { AppThread } from '../domain/docs.js';
 import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
-import { isRoutineWorkerSession, isSubagentSession } from '../runtime/session-kind.js';
+import { SWARM_FOLLOWUP_REFUSAL, isRoutineWorkerSession, isSubagentSession, isSwarmMemberSession } from '../runtime/session-kind.js';
 
 function formatTs(ts: number | null): string {
   if (!ts) return '—';
@@ -34,7 +34,10 @@ async function resolveFollowUpSession(
   api: Parameters<Parameters<typeof defineTool>[0]['execute']>[1],
   ctx: Parameters<Parameters<typeof defineTool>[0]['execute']>[2],
 ): Promise<{ ok: true; botId: string } | { ok: false; message: string }> {
-  const doc = await api.snapshot(AppThread, api.conversationId, ctx);
+  const doc = typeof api?.snapshot === 'function' ? await api.snapshot(AppThread, api.conversationId, ctx) : undefined;
+  if (doc?.kind === 'task' && isSwarmMemberSession(doc)) {
+    return { ok: false, message: SWARM_FOLLOWUP_REFUSAL };
+  }
   if (doc?.kind === 'task' && (isRoutineWorkerSession(doc) || isSubagentSession(doc))) {
     return { ok: false, message: '分身或定时任务会话不支持设置跟进提醒，请在主对话或任务会话中使用。' };
   }
@@ -120,9 +123,13 @@ export function createFollowUpPlugin(services: PluginServices) {
     parameters: obj({
       status: opt(str({ description: '可选过滤：pending / fired / cancelled / failed。' })),
     }),
-    execute: async (rawArgs, api, _ctx) => {
+    execute: async (rawArgs, api, ctx) => {
       const args = rawArgs as { status?: string };
       const conversationId = conversationKey(api.conversationId);
+      const doc = typeof api?.snapshot === 'function' ? await api.snapshot(AppThread, api.conversationId, ctx) : undefined;
+      if (doc?.kind === 'task' && isSwarmMemberSession(doc)) {
+        return { output: [{ type: 'text' as const, text: SWARM_FOLLOWUP_REFUSAL }], isError: true };
+      }
       const status: FollowUpStatus | undefined =
         args.status === 'pending' || args.status === 'fired' || args.status === 'cancelled' || args.status === 'failed'
           ? args.status

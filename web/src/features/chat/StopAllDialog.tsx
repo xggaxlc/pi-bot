@@ -37,6 +37,14 @@ interface StopAllBackgroundJobView {
   status: 'running' | 'cancelled';
 }
 
+interface StopAllSwarmView {
+  id: string;
+  title: string;
+  status: string;
+  workingMembers: number;
+  totalMembers: number;
+}
+
 interface StopAllPreviewView {
   botId: string;
   conversationId: string;
@@ -45,6 +53,7 @@ interface StopAllPreviewView {
     tasks: StopAllTaskView[];
     subagents: StopAllSubagentView[];
     backgroundJobs?: StopAllBackgroundJobView[];
+    swarm?: StopAllSwarmView;
   };
   kept: {
     routines: Array<{ id: string; runId: string; title: string; nextRunAt: number | null }>;
@@ -63,6 +72,7 @@ interface StopAllResultView {
     subagents: StopAllSubagentView[];
     routines: unknown[];
     backgroundJobs?: StopAllBackgroundJobView[];
+    swarmPaused?: number;
   };
   kept: StopAllPreviewView['kept'];
   failed: Array<{ id: string; kind: 'task' | 'subagent'; title: string; error: string }>;
@@ -127,6 +137,15 @@ function stopSentence(
   if (preview.willStop.subagents.length > 0) parts.push(translate('chat.stopAll.subagents', { count: preview.willStop.subagents.length }));
   const bgCount = preview.willStop.backgroundJobs?.length ?? 0;
   if (bgCount > 0) parts.push(translate('chat.stopAll.bgJobs', { count: bgCount }));
+  const swarm = preview.willStop.swarm;
+  if (swarm) {
+    parts.push(
+      translate('chat.stopAll.swarm', {
+        working: swarm.workingMembers,
+        total: swarm.totalMembers,
+      }),
+    );
+  }
   return translate('chat.stopAll.willStop', { list: parts.join(translate('chat.stopAll.listSep')) });
 }
 
@@ -210,8 +229,9 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
   const taskCount = preview?.willStop.tasks.length ?? 0;
   const subagentCount = preview?.willStop.subagents.length ?? 0;
   const bgJobCount = preview?.willStop.backgroundJobs?.length ?? 0;
+  const hasSwarm = Boolean(preview?.willStop.swarm);
   const nothingToStop =
-    Boolean(preview) && !preview!.turn && taskCount === 0 && subagentCount === 0 && bgJobCount === 0;
+    Boolean(preview) && !preview!.turn && taskCount === 0 && subagentCount === 0 && bgJobCount === 0 && !hasSwarm;
 
   if (!present) return null;
 
@@ -268,7 +288,7 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
             {result && result.failed.length > 0 && (
               <div className="mt-3 rounded-[var(--radius-sm)] border border-amber-500/25 bg-amber-500/10 px-2.5 py-2 text-amber-900 dark:text-amber-200">
                 <p className="font-medium">
-                  {t('chat.stopAll.partialFailed', { stopped: result.stopped.tasks.length + result.stopped.subagents.length + (result.stopped.backgroundJobs?.length ?? 0), failed: result.failed.length })}
+                  {t('chat.stopAll.partialFailed', { stopped: result.stopped.tasks.length + result.stopped.subagents.length + (result.stopped.backgroundJobs?.length ?? 0) + (result.stopped.swarmPaused ?? 0), failed: result.failed.length })}
                 </p>
                 <ul className="mt-1 space-y-0.5">
                   {result.failed.map((item) => (

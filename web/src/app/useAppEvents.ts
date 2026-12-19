@@ -33,6 +33,7 @@ import {
   handlePing,
   handleRead,
   handleSchedule,
+  handleSwarm,
 } from './events/systemHandlers';
 import { catchUpTranscript, refreshTranscript as runRefreshTranscript } from './events/transcriptSync';
 import { handleBgJob, handleEntries, handleFollowup, handleLive, handleSnapshot } from './events/transcriptHandlers';
@@ -345,6 +346,9 @@ export function useAppEvents({
       });
       es.addEventListener('memory', (event: MessageEvent) => {
         handleMemory(event, ctx, scope);
+      });
+      es.addEventListener('swarm', (event: MessageEvent) => {
+        handleSwarm(event, ctx, scope);
       });
       es.addEventListener('global', (event) => {
         handleGlobal(event, ctx, scope);

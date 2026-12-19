@@ -17,7 +17,15 @@ import { applyWorkStatus, markStarted } from '../work-status.js';
 import { withdrawAssignmentHandoff } from '../work-stop-all.js';
 import type { WorkTaskInput } from '../work-task.js';
 import { neutralizeIdentityPrefixes } from '../../security/external-content.js';
-import { ASSIGNMENT_MESSAGE_TASK_REFUSAL, SUBAGENT_MESSAGE_TASK_REFUSAL, isAssignmentSession, isRoutineWorkerSession, isSubagentSession } from '../session-kind.js';
+import {
+  ASSIGNMENT_MESSAGE_TASK_REFUSAL,
+  SUBAGENT_MESSAGE_TASK_REFUSAL,
+  SWARM_MESSAGE_TASK_REFUSAL,
+  isAssignmentSession,
+  isRoutineWorkerSession,
+  isSubagentSession,
+  isSwarmMemberSession,
+} from '../session-kind.js';
 import { log, ctx, positiveNumberSetting, submissionStatusOf } from './shared.js';
 import { ROUTINE_MESSAGE_TASK_REFUSAL, TERMINAL_TASK_STATUSES } from './types.js';
 import type { WorkServiceInternal } from './internal.js';
@@ -48,6 +56,9 @@ export async function messageTask(this: WorkServiceInternal, input: {
     }
     if (isSubagentSession(fromThread)) {
       return { ok: false, message: SUBAGENT_MESSAGE_TASK_REFUSAL };
+    }
+    if (isSwarmMemberSession(fromThread)) {
+      return { ok: false, message: SWARM_MESSAGE_TASK_REFUSAL };
     }
   }
   const task = this.deps.db.getTask(input.taskId);

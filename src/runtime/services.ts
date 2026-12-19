@@ -449,6 +449,9 @@ export interface PluginServices {
 
   // ------------------------------------------------------- feature extensions
   readonly extensionAuthoring?: ExtensionAuthoringService;
+
+  // ------------------------------------------------------- swarm collaboration rooms
+  readonly swarms?: import('./swarm/service.js').SwarmService;
 }
 
 /** Everything a thread needs at creation time. */

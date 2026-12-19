@@ -1,4 +1,5 @@
 import { reduceScheduleEvent } from '../../store/reducers';
+import { applySwarmEvent, fetchSwarmsForConversation } from '../../store/swarmStore';
 import { markSubagentRealtimeReady } from '../../lib/subagentsFetch';
 import { applyMemoryEvent, parseEventData } from '../appEventHelpers';
 import {
@@ -7,7 +8,7 @@ import {
   setBotStatuses,
   writeSchedules,
 } from '../appStore';
-import type { ScheduledTask } from '../../types';
+import type { ScheduledTask, SwarmEventPayload } from '../../types';
 import type { EventScope, SseCtx } from './types';
 
 export function handleOpen(_e: Event, ctx: SseCtx, scope: EventScope): void {
@@ -62,6 +63,13 @@ export function handleMemory(e: MessageEvent, ctx: SseCtx, scope: EventScope): v
         if (ctx.live.disposed || ctx.live.currentEs !== scope.es) return;
         ctx.touchActivity();
         applyMemoryEvent(e.data);
+      }
+
+export function handleSwarm(e: MessageEvent, ctx: SseCtx, scope: EventScope): void {
+        if (ctx.live.disposed || ctx.live.currentEs !== scope.es) return;
+        ctx.touchActivity();
+        const data = parseEventData<SwarmEventPayload>(e, 'swarm');
+        if (data) applySwarmEvent(data);
       }
 
 export function handleGlobal(_e: Event, ctx: SseCtx, scope: EventScope): void {
@@ -120,6 +128,7 @@ export function handleConnected(e: MessageEvent, ctx: SseCtx, scope: EventScope)
         void loadTasksAndApprovals();
         void refreshActiveSubagents();
         void refreshActiveCollaborations();
+        if (conversationId) void fetchSwarmsForConversation(conversationId);
         // `bootstrap` 不是看板状态，初始化窗口也不影响它（窗口丢的是 `task` / `approval` / `subagent`）：
         // 只有重连才需要重拉一遍。首连不算重连，别凭空多打一轮 `/api/bootstrap`。
         // 浏览器对同一条 EventSource URL 的自动重连：只补增量，不再整窗 refreshTranscript（D264）。

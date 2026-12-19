@@ -13,6 +13,8 @@ export interface ThreadInit {
   depth?: number;
   model?: ModelRef;
   thinkingLevel?: ThinkingLevel;
+  env?: string;
+  cwd?: string;
 }
 
 export interface ThreadSummary {
