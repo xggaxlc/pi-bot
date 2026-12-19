@@ -31,8 +31,12 @@ export function extensionsFor(this: ThreadServiceInternal, bot: BotConfig): Exte
   }
 
 /**
- * 某一只会话的扩展（D220）：Bot 的插件选择，`sched:` 会话（定时运行 / 检查）再加上 `routine-worker`
- * （`routine_complete`，结构化收尾）。别的会话没有它：DM / 工单 / 分身的请求体与快照一个字不变。
+ * 某一只会话的扩展（D220）：Bot 的插件选择。
+ *
+ * - 主对话（DM）：保留全部扩展（含 Swarm 协调者管理工具 `swarm`）；
+ * - `sched:` 会话（定时运行 / 检查）：去掉 `swarm`，再加上 `routine-worker`（`routine_complete`，结构化收尾）；
+ * - `sw:` Swarm 成员会话：去掉 `swarm`，只挂 `swarm-worker`（消息板协作三件套，无管理工具）；
+ * - 工单 / 分身等其他非 DM 会话：同样去掉 `swarm`，拿不到 Swarm 管理工具。
  */
 export function extensionsForThread(
   this: ThreadServiceInternal,
@@ -40,15 +44,16 @@ export function extensionsForThread(
   thread: { kind: ThreadKind; taskId?: string },
 ): Extension[] {
     const extensions = this.extensionsFor(bot);
-    if (thread.kind !== 'task') return extensions;
+    if (thread.kind === 'dm') return extensions;
+    const withoutSwarm = extensions.filter((ext) => ext.name !== 'swarm');
+    if (thread.kind !== 'task') return withoutSwarm;
     if (isRoutineWorkerSession(thread)) {
       const routineWorker = this.extensions.get(ROUTINE_WORKER_EXTENSION);
-      return routineWorker ? [...extensions, routineWorker] : extensions;
+      return routineWorker ? [...withoutSwarm, routineWorker] : withoutSwarm;
     }
     if (isSwarmMemberSession(thread)) {
       const swarmWorker = this.extensions.get(SWARM_WORKER_EXTENSION);
-      const filtered = extensions.filter((ext) => ext.name !== 'swarm');
-      return swarmWorker ? [...filtered, swarmWorker] : filtered;
+      return swarmWorker ? [...withoutSwarm, swarmWorker] : withoutSwarm;
     }
-    return extensions;
+    return withoutSwarm;
   }

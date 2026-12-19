@@ -1,21 +1,31 @@
 ---
 name: swarm
-description: Swarm 多成员编排工作流：涵盖大批量分片拆活、消息板沟通纪律、模型继承规范与合拢验收收口。仅用于用户开启 Swarm 后的主对话协调者。
+description: Swarm 多成员编排工作流（仅主对话 DM 可用）：用户以 /skill 调用本技能或明确要求开启 Swarm 时先 create，再拆活分片、消息板沟通、模型继承与合拢验收收口。
 ---
 
 # Swarm 多成员编排工作流
 
-本指南用于在**用户已经通过 `/swarm` 开启 Swarm** 后，把协调者与多个命名分身组织得高效、有序、可控。
+> **仅用于主对话（DM）的协调者。** 任务会话、分身会话、Swarm 成员会话（`sw:`）与定时任务执行会话都不能开启或管理 Swarm。
 
-## 1. 适用边界与三层分工
+本指南用于主对话协调者把 Swarm 与多个命名分身组织得高效、有序、可控。
+
+## 1. 开启方式（仅用户明确要求时）
+
+- 只在主对话（DM）中使用；`swarm` 管理工具仅主对话可用，任务 / 分身 / `sw:` / 定时会话拿不到工具，调用也会被拒。
+- 当用户用 `/skill:swarm <任务>` 或明确要求开启 Swarm 时，协调者先 `tool_search` 载入 `swarm`（以及 `swarm_post`、`swarm_read`），第一步调用 `swarm({ action: "create", goal })` 开启。
+- **只有用户明确要求时才 `create`**，不能自作主张开 Swarm。
+- 若 `create` 返回冲突（当前主对话已有未结束的 Swarm），沿用现有的，不要重复创建。
+- 可选参数：用户提到仓库或环境时才传 `repoPath` / `envId`，没说就用默认（Bot 默认环境、不绑仓库）；预算走「设置 → Swarm」的默认值，工具不暴露预算参数。
+
+## 2. 适用边界与三层分工
 
 1. **单兵直做（`fast-coding`）**：1–3 个文件、边界集中、几轮内能改完验证。
 2. **私有分身（`spawn_subagent`）**：2–4 个独立子任务，不需要成员彼此同步进展或共享消息板。
 3. **Swarm**：需要较大规模并行分片（批量模块重构、多角度审计、开发 + 多轮验证接力）、成员间通过 `@成员名` 精确协作并由共享消息板沉淀结论。
 
-> **约束提醒**：Swarm 只能由用户在主对话显式用 `/swarm` 发起，模型不能自行创建；成员会话（`sw:`）受隔离护栏约束，只能使用 `swarm_post` / `swarm_read` / `swarm_status` 在 Swarm 内协作，不得越界调用 `spawn_subagent` / `assign_task` / `send_message` / `message_task` / `report_to_user` / `routine_*`。
+> **约束提醒**：Swarm 只能由用户在主对话显式发起（`/skill:swarm` 或明确要求），协调者才可 `create`，不能自作主张创建；成员会话（`sw:`）受隔离护栏约束，只能使用 `swarm_post` / `swarm_read` / `swarm_status` 在 Swarm 内协作，不得越界调用 `spawn_subagent` / `assign_task` / `send_message` / `message_task` / `report_to_user` / `routine_*`。
 
-## 2. 拆活与大批量分片规范
+## 3. 拆活与大批量分片规范
 
 休眠态（`waiting`）成员零开销，真正占内存与模型并发限流的是**同时运行数（`maxConcurrent`）**，放心按工作量合理分片（默认上限可在「设置 → Swarm」调整）：
 
@@ -28,13 +38,13 @@ description: Swarm 多成员编排工作流：涵盖大批量分片拆活、消�
   - 成员需要继承主对话或前序调研成员的大量上下文时，传入 `fork: "coordinator"` 或 `fork: "<member>"`；
   - 复杂改动可单独拉一个 `role: "verifier"` 成员做只读代码审查与测试验证，与实现成员解耦。
 
-## 3. 模型与思考等级选择（必守）
+## 4. 模型与思考等级选择（必守）
 
 - **默认完全继承**：用户未指定模型或思考等级、且已知偏好中没有相关约定时，`swarm({ action: "add", ... })` 必须省略 `model` 与 `thinkingLevel`，让分身自动继承主 Bot 配置。
 - **指定前先查真实目录**：仅在用户明确要求时指定；先调用 `swarm({ action: "models" })` 核对真实的 `provider/modelId` 与可用思考等级，禁止凭记忆编造。
 - 成员处于 `waiting` / `stopped` 状态时，可按用户要求用 `swarm({ action: "model", name, model, thinkingLevel })` 切换模型。
 
-## 4. 消息板沟通与预算纪律
+## 5. 消息板沟通与预算纪律
 
 - **精确 `@成员名`，少用 `@all`**：派单、追问与返工只 `@` 相关成员；仅在需要全体同步重大方向变更时由协调者使用 `@all`。
 - **长日志与 diff 落文件**：不要把大段构建日志、测试输出或完整 diff 贴上消息板，写入临时文件后在板面上只贴路径与精炼摘要。
@@ -44,7 +54,7 @@ description: Swarm 多成员编排工作流：涵盖大批量分片拆活、消�
   - 成员方向跑偏或卡住时，及时用 `swarm_post` 加 `urgent: true` 插话纠偏，必要时 `pause` / `kill` 止损。
   - 若触发自动唤醒或发言上限暂停，等待用户插话或决定卡拍板后继续。
 
-## 5. 合拢验收与收口
+## 6. 合拢验收与收口
 
 当所有成员进入 `waiting` / `stopped` 并收到系统待命通知后，**协调者必须亲自做最终合拢验收**，不能直接转述“成员说完成了”：
 

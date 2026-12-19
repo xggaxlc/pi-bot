@@ -8,27 +8,6 @@ import type {
 } from '../../types';
 import { api } from './client';
 
-export interface CreateSwarmPayload {
-  botId: string;
-  conversationId: string;
-  title?: string;
-  goal: string;
-  envId?: string;
-  repoPath?: string;
-  maxMembers?: number;
-  maxConcurrent?: number;
-  maxBoardMessages?: number;
-  maxAutoWakes?: number;
-  deadlineMin?: number;
-}
-
-export function createSwarm(payload: CreateSwarmPayload): Promise<SwarmDetailView> {
-  return api<SwarmDetailView>('/api/swarms', {
-    method: 'POST',
-    body: payload,
-  });
-}
-
 export function listSwarms(params: { conversationId?: string; botId?: string; limit?: number } = {}): Promise<{ swarms: SwarmView[] }> {
   const query = new URLSearchParams();
   if (params.conversationId) query.set('conversationId', params.conversationId);

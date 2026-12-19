@@ -16,7 +16,6 @@ export interface SwarmState {
   activeDrawerSwarmId: string | null;
   activeDrawerTab: 'board' | 'members' | 'changes';
   approvals: ApprovalRequest[];
-  kickoffOpen: boolean;
 }
 
 const initialState: SwarmState = {
@@ -26,7 +25,6 @@ const initialState: SwarmState = {
   activeDrawerSwarmId: null,
   activeDrawerTab: 'board',
   approvals: [],
-  kickoffOpen: false,
 };
 
 let state: SwarmState = initialState;
@@ -77,14 +75,6 @@ function upsertMessage(messages: readonly SwarmMessageView[], next: SwarmMessage
   const merged = [...messages, next];
   merged.sort((a, b) => a.seq - b.seq);
   return merged;
-}
-
-export function openSwarmKickoff(): void {
-  setState((prev) => ({ ...prev, kickoffOpen: true }));
-}
-
-export function closeSwarmKickoff(): void {
-  setState((prev) => ({ ...prev, kickoffOpen: false }));
 }
 
 export function setSwarmApprovals(approvals: ApprovalRequest[]): void {
