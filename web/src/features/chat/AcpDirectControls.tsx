@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Bot, ChevronUp, Cpu, Loader2, RefreshCw } from 'lucide-react';
 import { ModelPickerPanel, type ModelPickerGroup, type ModelPickerItem } from '../../components/ModelPickerPanel';
+import { formatAcpPlatformLabel } from '../../lib/acpLabel';
 import { formatAcpModelMultiplier } from '../../lib/acpModelMeta';
 import {
   resolveThinkingValue,
@@ -36,7 +37,7 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
 
   const platformId = activeBot.acpAgentId?.trim() || '';
   const displayName = linkedAcpAgent?.name || platformId || 'ACP';
-  const compactPlatform = platformId || displayName;
+  const compactPlatform = formatAcpPlatformLabel(platformId) || displayName;
   const models = linkedAcpAgent?.models ?? [];
   const agentThinkingLevels = linkedAcpAgent?.thinkingLevels ?? [];
   const currentModel = activeBot.acpModel?.trim() ?? '';

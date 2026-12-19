@@ -40,6 +40,9 @@ const { getToolInputSummary } = await importWeb<{
 const { CreateBotModal } = await importWeb<{ CreateBotModal: any }>('components/CreateBotModal');
 const { AcpDirectControls } = await importWeb<{ AcpDirectControls: any }>('features/chat/ChatInputBar');
 const { SidebarBotRow } = await importWeb<{ SidebarBotRow: any }>('features/sidebar/SidebarBotRow');
+const { formatAcpPlatformLabel } = await importWeb<{
+  formatAcpPlatformLabel: (acpAgentId?: string | null) => string;
+}>('lib/acpLabel');
 const { formatAcpSidebarLabel } = await importWeb<{
   formatAcpSidebarLabel: (acpAgentId?: string | null) => string;
 }>('features/sidebar/sidebarHelpers');
@@ -609,8 +612,33 @@ test('Layer 2+3 前端交互: filterSlashMenuItems、getToolInputSummary 与 Cre
   assert.ok(directControlsHtml.includes('Google Antigravity'));
   assert.ok(directControlsHtml.includes('flex-nowrap'), 'ACP 底部控制条应保持单行不折行');
   assert.equal(directControlsHtml.includes('flex-wrap'), false, 'ACP 底部控制条不应折成两行');
-  assert.ok(directControlsHtml.includes('sm:hidden') && directControlsHtml.includes('>antigravity</span>'), '窄屏下应显示平台 ID（如 antigravity）');
-  assert.ok(directControlsHtml.includes('hidden sm:inline truncate'), '桌面端展示完整平台名称');
+  assert.ok(directControlsHtml.includes('sm:hidden max-w-[96px] truncate">agy</span>'), '窄屏下应将 antigravity 简写为 agy');
+  assert.equal(directControlsHtml.includes('>antigravity</span>'), false, '输入框平台短标签不再完整显示 antigravity');
+  assert.ok(directControlsHtml.includes('hidden sm:inline truncate">Google Antigravity</span>'), '桌面端展示完整平台名称');
+  assert.ok(
+    directControlsHtml.includes('aria-label="Google Antigravity（前往「设置 → ACP 智能体」管理外部智能体）"') &&
+      directControlsHtml.includes('title="Google Antigravity（前往「设置 → ACP 智能体」管理外部智能体）"'),
+    '按钮 aria-label 与 title 仍保留完整平台名称',
+  );
+
+  const unlinkedAgyControlsHtml = await renderUi(
+    h(AcpDirectControls, {
+      activeBot: {
+        id: 'bot-agy-raw',
+        name: '平台维护-Gemini',
+        acpAgentId: ' Antigravity ',
+      },
+      onUpdateBot: async () => {},
+      onOpenAcpSettings: noop,
+    }),
+  );
+  assert.ok(unlinkedAgyControlsHtml.includes('sm:hidden max-w-[96px] truncate">agy</span>'), '未关联状态时窄屏仍按别名显示 agy');
+  assert.ok(unlinkedAgyControlsHtml.includes('hidden sm:inline truncate">Antigravity</span>'), '未关联状态时桌面端保留原始平台 ID');
+  assert.ok(
+    unlinkedAgyControlsHtml.includes('aria-label="Antigravity（前往「设置 → ACP 智能体」管理外部智能体）"') &&
+      unlinkedAgyControlsHtml.includes('title="Antigravity（前往「设置 → ACP 智能体」管理外部智能体）"'),
+    '未关联状态时 aria-label 与 title 仍保留完整平台 ID',
+  );
 
   const codexControlsHtml = await renderUi(
     h(AcpDirectControls, {
@@ -936,6 +964,7 @@ test('AcpUsageQuota：格式化工具函数、三种状态渲染与 AcpTabView �
 });
 
 test('SidebarBotRow：ACP 平台标签移至名称下方副标题行，并将 antigravity 简写为小写 agy', async () => {
+  assert.equal(formatAcpSidebarLabel, formatAcpPlatformLabel, '侧栏与输入框应共用同一个 ACP 短名函数');
   assert.equal(formatAcpSidebarLabel('antigravity'), 'agy');
   assert.equal(formatAcpSidebarLabel(' Antigravity '), 'agy');
   assert.equal(formatAcpSidebarLabel('codex'), 'codex');
