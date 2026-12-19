@@ -1,8 +1,14 @@
-import React, { useMemo, useState } from 'react';
-import { Send } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, Send } from 'lucide-react';
 import type { SwarmDetailView, SwarmMessageView } from '../../types';
 import { postSwarmMessage } from '../../lib/api/swarms';
-import { fetchSwarmDetail, fetchSwarmMessages } from '../../store/swarmStore';
+import {
+  fetchSwarmDetail,
+  fetchSwarmMessages,
+  loadOlderSwarmMessages,
+  upsertSwarmMessage,
+  useSwarmSelector,
+} from '../../store/swarmStore';
 import { useI18n } from '../../lib/i18n';
 
 function highlightMentions(text: string): React.ReactNode {
@@ -28,6 +34,55 @@ export const SwarmBoardTab: React.FC<{
   const [autoResume, setAutoResume] = useState(true);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
+  const [showNewHint, setShowNewHint] = useState(false);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const nearBottomRef = useRef(true);
+  const prevLastSeqRef = useRef(0);
+  const hasOlder = useSwarmSelector((s) => s.hasOlderBySwarm[swarm.id] === true);
+  const loadingOlder = useSwarmSelector((s) => s.loadingOlderBySwarm[swarm.id] === true);
+  const messagesError = useSwarmSelector((s) => s.messagesErrors[swarm.id]);
+
+  const scrollToBottom = useCallback(() => {
+    const el = listRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    nearBottomRef.current = true;
+    setShowNewHint(false);
+  }, []);
+
+  useEffect(() => {
+    prevLastSeqRef.current = 0;
+    nearBottomRef.current = true;
+    setShowNewHint(false);
+  }, [swarm.id]);
+
+  const lastSeq = messages[messages.length - 1]?.seq ?? 0;
+  useEffect(() => {
+    const prevLast = prevLastSeqRef.current;
+    if (lastSeq === prevLast) return;
+    prevLastSeqRef.current = lastSeq;
+    if (prevLast === 0 || nearBottomRef.current) {
+      scrollToBottom();
+    } else if (lastSeq > prevLast) {
+      setShowNewHint(true);
+    }
+  }, [lastSeq, scrollToBottom]);
+
+  const msgKindLabel = (kind: string): string => {
+    switch (kind) {
+      case 'brief':
+      case 'update':
+      case 'question':
+      case 'handoff':
+      case 'verdict':
+      case 'user_note':
+      case 'system':
+      case 'model_switch':
+        return t(`swarm.msgKind.${kind}`);
+      default:
+        return kind;
+    }
+  };
 
   const authors = useMemo(() => {
     const names = new Set<string>(['coordinator', 'user']);
@@ -57,11 +112,13 @@ export const SwarmBoardTab: React.FC<{
     setSending(true);
     setError('');
     try {
-      await postSwarmMessage(swarm.id, {
+      const res = await postSwarmMessage(swarm.id, {
         body,
         autoResume: swarm.status === 'paused' ? autoResume : false,
       });
+      if (res.entry) upsertSwarmMessage(swarm.id, res.entry);
       setDraft('');
+      nearBottomRef.current = true;
       await Promise.all([fetchSwarmDetail(swarm.id), fetchSwarmMessages(swarm.id)]);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -100,7 +157,32 @@ export const SwarmBoardTab: React.FC<{
         ))}
       </div>
 
-      <div className={`flex-1 min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-4 pt-2.5 sm:pt-3 space-y-2 sm:space-y-2.5 ${canPost ? 'pb-2.5 sm:pb-3' : 'pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3'}`}>
+      <div className="relative flex-1 min-h-0">
+      <div
+        ref={listRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+          nearBottomRef.current = dist < 80;
+          if (nearBottomRef.current) setShowNewHint(false);
+        }}
+        className={`h-full overflow-y-auto overscroll-contain px-3.5 sm:px-4 pt-2.5 sm:pt-3 space-y-2 sm:space-y-2.5 ${canPost ? 'pb-2.5 sm:pb-3' : 'pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3'}`}
+      >
+        {messagesError && (
+          <p className="text-[11px] text-rose-600 dark:text-rose-400 break-words">{messagesError}</p>
+        )}
+        {hasOlder && (
+          <div className="flex justify-center">
+            <button
+              type="button"
+              disabled={loadingOlder}
+              onClick={() => void loadOlderSwarmMessages(swarm.id)}
+              className="px-2.5 py-1 rounded-full border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
+            >
+              {loadingOlder ? t('swarm.board.loadingOlder') : t('swarm.board.loadOlder')}
+            </button>
+          </div>
+        )}
         {filtered.length === 0 ? (
           <p className="text-[12px] text-[var(--text-muted)] text-center py-8">{t('swarm.board.empty')}</p>
         ) : (
@@ -119,10 +201,10 @@ export const SwarmBoardTab: React.FC<{
                 <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap">
                   <span className="font-mono text-[10.5px]">#{msg.seq}</span>
                   <span className="font-semibold text-[var(--text-primary)] break-all">{msg.author}</span>
-                  <span className="px-1.5 py-0.5 rounded bg-[var(--bg-hover)] text-[10px] whitespace-nowrap shrink-0">{msg.kind}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-[var(--bg-hover)] text-[10px] whitespace-nowrap shrink-0">{msgKindLabel(msg.kind)}</span>
                   {msg.urgent && (
                     <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-300 text-[10px] whitespace-nowrap shrink-0">
-                      urgent
+                      {t('swarm.board.urgent')}
                     </span>
                   )}
                   {msg.mentions.length > 0 && (
@@ -139,6 +221,17 @@ export const SwarmBoardTab: React.FC<{
             </div>
           ))
         )}
+      </div>
+      {showNewHint && (
+        <button
+          type="button"
+          onClick={scrollToBottom}
+          className="absolute bottom-3 left-1/2 -translate-x-1/2 inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[var(--accent-brand)] text-white text-[11px] shadow-md cursor-pointer"
+        >
+          <ArrowDown className="w-3 h-3" />
+          <span>{t('swarm.board.newMessages')}</span>
+        </button>
+      )}
       </div>
 
       {canPost && (

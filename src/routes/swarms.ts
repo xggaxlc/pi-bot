@@ -90,12 +90,17 @@ export function registerSwarms(app: Hono, platform: Platform): void {
     if (!swarm) return c.json({ error: 'Swarm不存在' }, 404);
     const rawAfter = Number(c.req.query('afterSeq'));
     const afterSeq = Number.isFinite(rawAfter) && rawAfter >= 0 ? Math.floor(rawAfter) : 0;
+    const rawBefore = c.req.query('beforeSeq');
+    const parsedBefore = rawBefore !== undefined && rawBefore !== '' ? Number(rawBefore) : Number.NaN;
+    const beforeSeq = Number.isFinite(parsedBefore) && parsedBefore > 0 ? Math.floor(parsedBefore) : undefined;
+    const tailParam = c.req.query('tail');
+    const tail = tailParam === '1' || tailParam === 'true';
     const rawLimit = Number(c.req.query('limit'));
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 100;
     const author = c.req.query('author')?.trim().toLowerCase() || undefined;
     const mentionsMember = c.req.query('mentions')?.trim().toLowerCase() || undefined;
     return c.json({
-      messages: platform.swarms.listMessages(id, { afterSeq, limit, author, mentionsMember }),
+      messages: platform.swarms.listMessages(id, { afterSeq, beforeSeq, tail, limit, author, mentionsMember }),
     });
   });
 

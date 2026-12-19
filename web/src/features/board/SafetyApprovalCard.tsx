@@ -19,13 +19,17 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
 }) => {
   const { t } = useI18n();
   const [deciding, setDeciding] = React.useState<string | null>(null);
+  const [decisionError, setDecisionError] = React.useState('');
 
   const canDecide = typeof onDecide === 'function';
   const handleDecision = async (decision: 'allow' | 'deny' | 'always') => {
     if (!onDecide) return;
     setDeciding(decision);
+    setDecisionError('');
     try {
       await onDecide(approval.id, decision);
+    } catch (err) {
+      setDecisionError(err instanceof Error ? err.message : String(err));
     } finally {
       setDeciding(null);
     }
@@ -169,6 +173,9 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
           <span>{deciding === 'deny' ? t('ws.approval.denying') : t('ws.approval.deny')}</span>
         </button>
       </div>
+      {decisionError && (
+        <p className="mt-1.5 text-[11px] text-rose-600 dark:text-rose-400 break-words">{decisionError}</p>
+      )}
     </div>
   );
 };

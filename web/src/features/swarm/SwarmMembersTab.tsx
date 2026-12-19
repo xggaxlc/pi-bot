@@ -44,7 +44,25 @@ export const SwarmMembersTab: React.FC<{
     }
   };
 
+  const roleLabel = (role: string): string =>
+    role === 'worker' || role === 'verifier' ? t(`swarm.role.${role}`) : role;
+
+  const transcriptRoleLabel = (role: string): string => {
+    switch (role) {
+      case 'user':
+      case 'assistant':
+      case 'tool':
+      case 'system':
+        return t(`swarm.transcriptRole.${role}`);
+      default:
+        return role;
+    }
+  };
+
   const handleKill = async (member: SwarmMemberView, force = false) => {
+    if (!force && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+      if (!window.confirm(t('swarm.confirm.kill', { name: member.name }))) return;
+    }
     setBusyMember(member.name);
     setError('');
     try {
@@ -54,6 +72,7 @@ export const SwarmMembersTab: React.FC<{
     } catch (err) {
       const body = (err as { body?: { blockedByChanges?: boolean } })?.body;
       if (body?.blockedByChanges) setForceKillMember(member.name);
+      else setForceKillMember(null);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyMember(null);
@@ -114,11 +133,11 @@ export const SwarmMembersTab: React.FC<{
                   <span className={`w-2 h-2 rounded-full shrink-0 ${stateDotClass(member.state)}`} />
                   <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate max-w-full">{member.name}</span>
                   <span className="px-1.5 py-0.5 rounded bg-[var(--bg-hover)] text-[10.5px] text-[var(--text-secondary)] whitespace-nowrap shrink-0">
-                    {member.role}
+                    {roleLabel(member.role)}
                   </span>
                   <span className="text-[11px] text-[var(--text-muted)] whitespace-nowrap shrink-0">{t(`swarm.memberState.${member.state}`)}</span>
                   {member.forkedFrom && (
-                    <span className="text-[10.5px] text-[var(--text-muted)] whitespace-nowrap shrink-0">fork:{member.forkedFrom}</span>
+                    <span className="text-[10.5px] text-[var(--text-muted)] whitespace-nowrap shrink-0">{t('swarm.members.forkedFrom', { name: member.forkedFrom })}</span>
                   )}
                   {member.workspaceMode === 'worktree' && member.workspaceBranch && (
                     <span className="px-1.5 py-0.5 rounded bg-sky-500/12 text-sky-700 dark:text-sky-300 font-mono text-[10px] truncate max-w-full sm:max-w-[180px]" title={member.workspacePath}>
@@ -168,7 +187,7 @@ export const SwarmMembersTab: React.FC<{
                     })}
                   </select>
                   {member.thinkingLevel && (
-                    <span className="whitespace-nowrap shrink-0">thinking:{member.thinkingLevel}</span>
+                    <span className="whitespace-nowrap shrink-0">{t('swarm.members.thinking', { level: member.thinkingLevel })}</span>
                   )}
                 </div>
                 <span className="tabular-nums whitespace-nowrap shrink-0">
@@ -205,7 +224,7 @@ export const SwarmMembersTab: React.FC<{
               ) : (
                 transcript.map((item) => (
                   <div key={item.id} className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
-                    <div className="text-[10.5px] text-[var(--text-muted)] mb-1">{item.role} #{item.seq}</div>
+                    <div className="text-[10.5px] text-[var(--text-muted)] mb-1">{transcriptRoleLabel(item.role)} #{item.seq}</div>
                     <div className="whitespace-pre-wrap break-words text-[var(--text-primary)]">
                       {item.text || item.error || '—'}
                     </div>

@@ -1,5 +1,5 @@
 import { reduceScheduleEvent } from '../../store/reducers';
-import { applySwarmEvent, fetchSwarmsForConversation } from '../../store/swarmStore';
+import { applySwarmEvent, fetchSwarmsForConversation, refreshActiveSwarmDrawer } from '../../store/swarmStore';
 import { markSubagentRealtimeReady } from '../../lib/subagentsFetch';
 import { applyMemoryEvent, parseEventData } from '../appEventHelpers';
 import {
@@ -129,6 +129,7 @@ export function handleConnected(e: MessageEvent, ctx: SseCtx, scope: EventScope)
         void refreshActiveSubagents();
         void refreshActiveCollaborations();
         if (conversationId) void fetchSwarmsForConversation(conversationId);
+        refreshActiveSwarmDrawer();
         // `bootstrap` 不是看板状态，初始化窗口也不影响它（窗口丢的是 `task` / `approval` / `subagent`）：
         // 只有重连才需要重拉一遍。首连不算重连，别凭空多打一轮 `/api/bootstrap`。
         // 浏览器对同一条 EventSource URL 的自动重连：只补增量，不再整窗 refreshTranscript（D264）。

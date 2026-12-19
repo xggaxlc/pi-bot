@@ -75,13 +75,25 @@ export function appendSwarmMessageTx(
 export function listSwarmMessageRows(
   db: DatabaseSync,
   swarmId: string,
-  options: { afterSeq?: number; upToSeq?: number; limit?: number; author?: string; mentionsMember?: string } = {},
+  options: {
+    afterSeq?: number;
+    beforeSeq?: number;
+    upToSeq?: number;
+    tail?: boolean;
+    limit?: number;
+    author?: string;
+    mentionsMember?: string;
+  } = {},
 ): SwarmMessageView[] {
   const clauses: string[] = ['swarm_id = ?'];
   const params: Array<string | number> = [swarmId];
   if (typeof options.afterSeq === 'number' && Number.isFinite(options.afterSeq)) {
     clauses.push('seq > ?');
     params.push(options.afterSeq);
+  }
+  if (typeof options.beforeSeq === 'number' && Number.isFinite(options.beforeSeq)) {
+    clauses.push('seq < ?');
+    params.push(options.beforeSeq);
   }
   if (typeof options.upToSeq === 'number' && Number.isFinite(options.upToSeq)) {
     clauses.push('seq <= ?');
@@ -91,15 +103,17 @@ export function listSwarmMessageRows(
     clauses.push('author = ?');
     params.push(options.author);
   }
+  const desc = options.tail === true || (typeof options.beforeSeq === 'number' && Number.isFinite(options.beforeSeq));
   const limit = Math.max(1, Math.min(200, options.limit ?? 50));
   const rawLimit = options.mentionsMember ? Math.min(400, limit * 4) : limit;
   const rows = db
-    .prepare(`SELECT * FROM swarm_messages WHERE ${clauses.join(' AND ')} ORDER BY seq ASC LIMIT ?`)
+    .prepare(`SELECT * FROM swarm_messages WHERE ${clauses.join(' AND ')} ORDER BY seq ${desc ? 'DESC' : 'ASC'} LIMIT ?`)
     .all(...params, rawLimit) as Record<string, unknown>[];
   const mapped = rows.map(mapMessageRow);
-  if (!options.mentionsMember) return mapped;
-  const target = options.mentionsMember;
-  return mapped.filter((msg) => msg.mentions.includes(target)).slice(0, limit);
+  const filtered = options.mentionsMember
+    ? mapped.filter((msg) => msg.mentions.includes(options.mentionsMember!)).slice(0, limit)
+    : mapped;
+  return desc ? filtered.reverse() : filtered;
 }
 
 export function getLastSwarmMessageRow(db: DatabaseSync, swarmId: string): SwarmMessageView | undefined {

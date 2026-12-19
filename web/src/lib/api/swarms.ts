@@ -23,10 +23,12 @@ export function getSwarm(swarmId: string): Promise<SwarmDetailView> {
 
 export function listSwarmMessages(
   swarmId: string,
-  params: { afterSeq?: number; limit?: number; author?: string; mentions?: string } = {},
+  params: { afterSeq?: number; beforeSeq?: number; tail?: boolean; limit?: number; author?: string; mentions?: string } = {},
 ): Promise<{ messages: SwarmMessageView[] }> {
   const query = new URLSearchParams();
   if (params.afterSeq !== undefined) query.set('afterSeq', String(params.afterSeq));
+  if (params.beforeSeq !== undefined) query.set('beforeSeq', String(params.beforeSeq));
+  if (params.tail) query.set('tail', '1');
   if (params.limit !== undefined) query.set('limit', String(params.limit));
   if (params.author) query.set('author', params.author);
   if (params.mentions) query.set('mentions', params.mentions);

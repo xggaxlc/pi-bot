@@ -422,6 +422,7 @@ export function useThreadActions(params: {
         void refreshTasksAndApprovals().catch(() => {});
       }
       console.error(`审批操作失败:`, err);
+      throw err;
     }
   }, []);
 
