@@ -54,7 +54,7 @@ export const enSettingsIntegrations = {
   'acp.subtitle': 'Connect official coding agents via Agent Client Protocol (e.g. Google Antigravity, OpenAI Codex, CodeBuddy Code) to delegate complex coding tasks.',
   'acp.refreshList': 'Refresh agent list',
   'acp.addAgent': 'Add agent',
-  'acp.trustWarning': 'Delegation runs with high trust: external agents execute as the current user with filesystem, shell, and network access outside pi-bot\'s sandbox. Whether approval is prompted follows your security policy (default presets require approval; open preset may auto-allow). Never pass secrets in prompts, and keep personal seats single-user.',
+  'acp.trustWarning': 'Delegation runs with high trust: external agents execute as the current user with filesystem, shell, and network access outside pi-bot\'s sandbox. Approval is normally required, and your security policy decides whether calls proceed (open preset, explicit bot allow rules, background auto_allow, auto mode, or "Always allow" may auto-allow). Never pass secrets in prompts, and keep personal seats single-user.',
   'acp.loading': 'Loading ACP agents…',
   'acp.emptyTitle': 'No external ACP agents added',
   'acp.emptyDesc': 'Add a preset below in one click and authorize to start, or click Add agent above for custom config.',

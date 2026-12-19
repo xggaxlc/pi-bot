@@ -300,128 +300,136 @@ test('acp_run 按普通能力 acp.delegate 走安全策略：strict/standard 为
   const conversation = await platform.ensureDmThread(bot.id);
   const conversationId = conversation.id;
 
-  saveSecurityPolicy({ preset: 'strict' });
-  const strict = await platform.evaluateCall({
-    conversationId,
-    taskId: 't-acp-delegate-strict',
-    tool: 'acp_run',
-    args: { agent: 'antigravity', prompt: '重构这个仓库' },
-  });
-  assert.equal(strict.capability, 'acp.delegate');
-  assert.equal(strict.decision, 'ask');
+  const prevPolicy = loadSecurityPolicy();
+  const originalBot = platform.store.getBot(bot.id)!;
+  try {
+    saveSecurityPolicy({ preset: 'strict' });
+    const strict = await platform.evaluateCall({
+      conversationId,
+      taskId: 't-acp-delegate-strict',
+      tool: 'acp_run',
+      args: { agent: 'antigravity', prompt: '重构这个仓库' },
+    });
+    assert.equal(strict.capability, 'acp.delegate');
+    assert.equal(strict.decision, 'ask');
 
-  saveSecurityPolicy({ preset: 'standard' });
-  const standard = await platform.evaluateCall({
-    conversationId,
-    taskId: 't-acp-delegate-standard',
-    tool: 'acp_run',
-    args: { agent: 'antigravity', prompt: '重构这个仓库' },
-  });
-  assert.equal(standard.capability, 'acp.delegate');
-  assert.equal(standard.decision, 'ask');
-  assert.ok(standard.reason.includes('[acp:antigravity]'));
+    saveSecurityPolicy({ preset: 'standard' });
+    const standard = await platform.evaluateCall({
+      conversationId,
+      taskId: 't-acp-delegate-standard',
+      tool: 'acp_run',
+      args: { agent: 'antigravity', prompt: '重构这个仓库' },
+    });
+    assert.equal(standard.capability, 'acp.delegate');
+    assert.equal(standard.decision, 'ask');
+    assert.ok(standard.reason.includes('[acp:antigravity]'));
 
-  // Bot 级 open 预设生效
-  platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: { preset: 'open' } });
-  const botOpen = await platform.evaluateCall({
-    conversationId,
-    taskId: 't-acp-delegate-bot-open',
-    tool: 'acp_run',
-    args: { agent: 'antigravity', prompt: '重构这个仓库' },
-  });
-  assert.equal(botOpen.decision, 'allow');
+    // Bot 级 open 预设生效
+    platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: { preset: 'open' } });
+    const botOpen = await platform.evaluateCall({
+      conversationId,
+      taskId: 't-acp-delegate-bot-open',
+      tool: 'acp_run',
+      args: { agent: 'antigravity', prompt: '重构这个仓库' },
+    });
+    assert.equal(botOpen.decision, 'allow');
 
-  // Bot 级显式 allow 规则在 standard 下生效
-  platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: { rules: { 'acp.delegate': 'allow' } } });
-  const botAllow = await platform.evaluateCall({
-    conversationId,
-    taskId: 't-acp-delegate-bot-allow',
-    tool: 'acp_run',
-    args: { agent: 'antigravity', prompt: '重构这个仓库' },
-  });
-  assert.equal(botAllow.decision, 'allow');
-  platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: undefined });
+    // Bot 级显式 allow 规则在 standard 下生效
+    platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: { rules: { 'acp.delegate': 'allow' } } });
+    const botAllow = await platform.evaluateCall({
+      conversationId,
+      taskId: 't-acp-delegate-bot-allow',
+      tool: 'acp_run',
+      args: { agent: 'antigravity', prompt: '重构这个仓库' },
+    });
+    assert.equal(botAllow.decision, 'allow');
+    platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: undefined });
 
-  // 全局 open 预设直接放行（evaluateCall 与 deferApproval）
-  saveSecurityPolicy({ preset: 'open' });
-  const open = await platform.evaluateCall({
-    conversationId,
-    taskId: 't-acp-delegate-open',
-    tool: 'acp_run',
-    args: { agent: 'antigravity', prompt: '重构这个仓库' },
-  });
-  assert.equal(open.capability, 'acp.delegate');
-  assert.equal(open.decision, 'allow');
-  const openDefer = await platform.approvals.deferApproval({
-    conversationId,
-    taskId: 't-acp-delegate-open-defer',
-    tool: 'acp_run',
-    capability: 'acp.delegate',
-    args: { agent: 'antigravity', prompt: '重构这个仓库' },
-    reason: 'open defer check',
-  });
-  assert.equal(openDefer.status, 'approved');
-  const openPromoteDefer = await platform.approvals.deferApproval({
-    conversationId,
-    taskId: 't-skill-promote-open-defer',
-    tool: 'skill_promote',
-    capability: 'skill.promote',
-    args: { name: 'demo' },
-    reason: 'open promote defer check',
-  });
-  assert.equal(openPromoteDefer.status, 'approved');
+    // 全局 open 预设直接放行（evaluateCall 与 deferApproval）
+    saveSecurityPolicy({ preset: 'open' });
+    const open = await platform.evaluateCall({
+      conversationId,
+      taskId: 't-acp-delegate-open',
+      tool: 'acp_run',
+      args: { agent: 'antigravity', prompt: '重构这个仓库' },
+    });
+    assert.equal(open.capability, 'acp.delegate');
+    assert.equal(open.decision, 'allow');
+    const openDefer = await platform.approvals.deferApproval({
+      conversationId,
+      taskId: 't-acp-delegate-open-defer',
+      tool: 'acp_run',
+      capability: 'acp.delegate',
+      args: { agent: 'antigravity', prompt: '重构这个仓库' },
+      reason: 'open defer check',
+    });
+    assert.equal(openDefer.status, 'approved');
+    const openPromoteDefer = await platform.approvals.deferApproval({
+      conversationId,
+      taskId: 't-skill-promote-open-defer',
+      tool: 'skill_promote',
+      capability: 'skill.promote',
+      args: { name: 'demo' },
+      reason: 'open promote defer check',
+    });
+    assert.equal(openPromoteDefer.status, 'approved');
 
-  // 显式 deny 在全局 open 下仍拒绝
-  platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: { rules: { 'acp.delegate': 'deny' } } });
-  const explicitDeny = await platform.evaluateCall({
-    conversationId,
-    taskId: 't-acp-delegate-deny',
-    tool: 'acp_run',
-    args: { agent: 'antigravity', prompt: '重构这个仓库' },
-  });
-  assert.equal(explicitDeny.decision, 'deny');
-  assert.equal(explicitDeny.capability, 'acp.delegate');
-  platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: undefined });
+    // 显式 deny 在全局 open 下仍拒绝
+    platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: { rules: { 'acp.delegate': 'deny' } } });
+    const explicitDeny = await platform.evaluateCall({
+      conversationId,
+      taskId: 't-acp-delegate-deny',
+      tool: 'acp_run',
+      args: { agent: 'antigravity', prompt: '重构这个仓库' },
+    });
+    assert.equal(explicitDeny.decision, 'deny');
+    assert.equal(explicitDeny.capability, 'acp.delegate');
+    platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: undefined });
 
-  // cwd 指向隔离凭据目录：open 下仍直接拒绝，不弹卡
-  const secretsCwd = await platform.evaluateCall({
-    conversationId,
-    taskId: 't-acp-delegate-secrets',
-    tool: 'acp_run',
-    args: { agent: 'antigravity', prompt: '看看密钥', cwd: PATHS.secrets },
-  });
-  assert.equal(secretsCwd.decision, 'deny');
-  assert.equal(secretsCwd.capability, 'acp.delegate');
+    // cwd 指向隔离凭据目录：open 下仍直接拒绝，不弹卡
+    const secretsCwd = await platform.evaluateCall({
+      conversationId,
+      taskId: 't-acp-delegate-secrets',
+      tool: 'acp_run',
+      args: { agent: 'antigravity', prompt: '看看密钥', cwd: PATHS.secrets },
+    });
+    assert.equal(secretsCwd.decision, 'deny');
+    assert.equal(secretsCwd.capability, 'acp.delegate');
 
-  // 「始终允许」对 acp.delegate 会持久化进 bot.yaml，下次不再弹审批
-  saveSecurityPolicy({ preset: 'standard' });
-  const deferred = await platform.approvals.deferApproval({
-    conversationId,
-    taskId: 't-acp-delegate-always',
-    tool: 'acp_run',
-    capability: 'acp.delegate',
-    args: { agent: 'antigravity', prompt: '首次审批' },
-    reason: 'first delegate',
-  });
-  assert.equal(deferred.status, 'deferred');
-  const outcome = await platform.approvals.decideApprovalWithStatus(deferred.approval!.id, 'always');
-  assert.equal(outcome.status, 200);
-  assert.equal(outcome.approval?.remember, true);
-  assert.equal(platform.store.getBot(bot.id)!.security?.rules?.['acp.delegate'], 'allow');
-  const afterAlways = await platform.evaluateCall({
-    conversationId,
-    taskId: 't-acp-delegate-after-always',
-    tool: 'acp_run',
-    args: { agent: 'antigravity', prompt: '第二次调用' },
-  });
-  assert.equal(afterAlways.decision, 'allow');
-  const afterAlwaysDefer = await platform.approvals.deferApproval({
-    conversationId,
-    taskId: 't-acp-delegate-after-always-defer',
-    tool: 'acp_run',
-    capability: 'acp.delegate',
-    args: { agent: 'antigravity', prompt: '第二次调用' },
-    reason: 'second delegate',
-  });
-  assert.equal(afterAlwaysDefer.status, 'approved');
+    // 「始终允许」对 acp.delegate 会持久化进 bot.yaml，下次不再弹审批
+    saveSecurityPolicy({ preset: 'standard' });
+    const deferred = await platform.approvals.deferApproval({
+      conversationId,
+      taskId: 't-acp-delegate-always',
+      tool: 'acp_run',
+      capability: 'acp.delegate',
+      args: { agent: 'antigravity', prompt: '首次审批' },
+      reason: 'first delegate',
+    });
+    assert.equal(deferred.status, 'deferred');
+    const outcome = await platform.approvals.decideApprovalWithStatus(deferred.approval!.id, 'always');
+    assert.equal(outcome.status, 200);
+    assert.equal(outcome.approval?.remember, true);
+    assert.equal(platform.store.getBot(bot.id)!.security?.rules?.['acp.delegate'], 'allow');
+    const afterAlways = await platform.evaluateCall({
+      conversationId,
+      taskId: 't-acp-delegate-after-always',
+      tool: 'acp_run',
+      args: { agent: 'antigravity', prompt: '第二次调用' },
+    });
+    assert.equal(afterAlways.decision, 'allow');
+    const afterAlwaysDefer = await platform.approvals.deferApproval({
+      conversationId,
+      taskId: 't-acp-delegate-after-always-defer',
+      tool: 'acp_run',
+      capability: 'acp.delegate',
+      args: { agent: 'antigravity', prompt: '第二次调用' },
+      reason: 'second delegate',
+    });
+    assert.equal(afterAlwaysDefer.status, 'approved');
+  } finally {
+    platform.approvals.alwaysAllow.delete(`${bot.id}:acp.delegate`);
+    platform.store.saveBot({ ...originalBot });
+    saveSecurityPolicy(prevPolicy);
+  }
 });

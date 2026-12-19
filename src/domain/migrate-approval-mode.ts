@@ -26,7 +26,8 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
  * legacy effective decisions as an explicit rules table instead.
  *
  * `globalPreset` is the policy in force when the migration runs. Under a global `open`, the legacy evaluator
- * short-circuited bot overrides uniformly (D79), so bot rules are not carried over in that branch.
+ * short-circuited bot overrides uniformly (D79), so legacy bot rules (including explicit `deny`) are not carried
+ * over in that branch; under other presets, `ask` becomes `allow` and explicit `deny` is preserved.
  */
 function materializeLegacyOffRules(
   globalPreset: SecurityPreset,
@@ -53,7 +54,8 @@ function materializeLegacyOffRules(
  * - 不含 `approvalMode` 键的 `bot.yaml` 一律跳过、绝不重写原文件；
  * - 含 `approvalMode` 时先备份原文件到 `<backupsRoot>/<botId>-bot.yaml`（已存在备份不覆盖）；
  * - `approvalMode === 'off'` 且尚未显式设置 `security.preset` 时，把当时的有效规则固化成显式
- *   `security.rules`：`ask` 改为 `allow`，显式 `deny` 保持不变（所有能力统一处理）；
+ *   `security.rules`（所有能力统一处理）：全局 `open` 下旧 Bot 规则整体不沿用（含显式 `deny`，与旧 D79 短路一致）；
+ *   其它预设下 `ask` 改为 `allow`，显式 `deny` 保持不变；
  * - 删除 `approvalMode` 字段并写回。
  */
 export function migrateLegacyApprovalMode(

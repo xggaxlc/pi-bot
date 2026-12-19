@@ -342,6 +342,7 @@ test('「始终允许」对 skill.promote 生效：写进 Bot 规则，下一次
     assert.equal(second.asked, false, '第二次不再弹审批');
     assert.equal(second.result?.isError, undefined, textOf(second.result));
   } finally {
+    platform.approvals.alwaysAllow.delete(`${author.id}:skill.promote`);
     platform.store.saveBot({ ...original });
   }
 });
