@@ -87,6 +87,11 @@ export interface PendingDirectMessage {
   images?: Array<{ data: string; mimeType: string }>;
   maxWallClockSec?: number;
   /**
+   * 空闲超时模式下的空闲窗口（ms）：由 `runWorkerTurn({ idleTimeout: true })` 写入，`executeOneTurn` 透传给
+   * manager 作为兜底阈值（比 runner 看门狗大一个余量，保证超时结算走 runner 的 timeout 语义）。
+   */
+  idleTimeoutMs?: number;
+  /**
    * Per-turn ACP agent override（Swarm ACP 成员）：平台侧仍按 Bot 归属，但这一轮用成员行上的
    * `acpAgentId` 选外部智能体。不设时沿用 Bot 自身的 `acpAgentId`。
    */
@@ -178,6 +183,12 @@ export interface AcpWorkerTurnInput {
   fromBotId?: string;
   /** 空闲超时（ms）：连续无任何流活动 / 新条目达到该时长才判超时（有活动自动续期）。 */
   timeoutMs: number;
+  /**
+   * 为 true 时 `timeoutMs` 是**空闲超时**（有活动就续期，Swarm 成员/协调者用）：看门狗循环按 `lastActivityAt`
+   * 重武装，且把空闲窗口同步给 manager 作为兜底。缺省 `false` 保持原墙钟语义（assignment / subagent / routine
+   * 的 worker turn 传的是剩余墙钟预算，不能被活动续期）。
+   */
+  idleTimeout?: boolean;
   signal?: AbortSignal;
   /**
    * 空闲超时到达时是否中断正在跑的 ACP 回合并清空排队（默认 `true`，保持既有行为）。

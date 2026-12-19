@@ -16,13 +16,13 @@ import {
   DEFAULT_MAX_BOARD_MESSAGES,
   DEFAULT_MAX_CONCURRENT,
   DEFAULT_MAX_MEMBERS,
-  SWARM_IDLE_TIMEOUT_DEFAULT_MIN,
   SWARM_MAX_AUTO_WAKES_CAP,
   SWARM_MAX_BOARD_MESSAGES_CAP,
   SWARM_MAX_CONCURRENT_CAP,
   SWARM_MAX_DEADLINE_MIN,
   SWARM_MAX_IDLE_TIMEOUT_MIN,
   SWARM_MAX_MEMBERS_CAP,
+  SWARM_TURN_IDLE_TIMEOUT_MS,
   type CreateSwarmInput,
   type SwarmServiceDeps,
 } from './types.js';
@@ -45,14 +45,9 @@ export function resolveSwarmIdleTimeoutMs(botId: string, overrideMs?: number): n
   if (typeof overrideMs === 'number' && Number.isFinite(overrideMs)) {
     return Math.max(1, Math.floor(overrideMs));
   }
-  const s = resolveSettings(botId).values;
-  const minutes = clampPositiveInt(
-    s['swarm.idleTimeoutMin'],
-    SWARM_IDLE_TIMEOUT_DEFAULT_MIN,
-    1,
-    SWARM_MAX_IDLE_TIMEOUT_MIN,
-  );
-  return minutes * 60_000;
+  const minutes = Number(resolveSettings(botId).values['swarm.idleTimeoutMin']);
+  if (!Number.isFinite(minutes) || minutes <= 0) return SWARM_TURN_IDLE_TIMEOUT_MS;
+  return Math.max(1, Math.min(SWARM_MAX_IDLE_TIMEOUT_MIN, Math.floor(minutes))) * 60_000;
 }
 
 const bgCtx: Context = BACKGROUND_CONTEXT;

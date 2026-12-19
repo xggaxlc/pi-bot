@@ -142,6 +142,23 @@ export function resolvePromptTimeoutSec(
 }
 
 /**
+ * Idle-watchdog window for one prompt turn (ms): per-turn `idleTimeoutMs` (not clamped by `ACP_MAX_TIMEOUT_SEC`,
+ * so a caller's 1–1440 min idle window can outlast the 1h `timeoutSec` cap) > manager-level test override >
+ * the agent's `timeoutSec` (default 600s).
+ */
+export function resolvePromptIdleTimeoutMs(
+  promptIdleTimeoutMs: number | undefined,
+  inputIdleTimeoutMs: number | undefined,
+  timeoutSec: number,
+): number {
+  if (promptIdleTimeoutMs !== undefined) return promptIdleTimeoutMs;
+  if (typeof inputIdleTimeoutMs === 'number' && Number.isFinite(inputIdleTimeoutMs) && inputIdleTimeoutMs > 0) {
+    return Math.max(1, Math.floor(inputIdleTimeoutMs));
+  }
+  return timeoutSec * 1000;
+}
+
+/**
  * Hard wall-clock ceiling for `acp_run`:
  * - When caller explicitly provides `maxDuration`, clamp to `1..ACP_MAX_TURN_WALL_CLOCK_SEC` (4h).
  * - Otherwise default to `ACP_RUN_DEFAULT_WALL_CLOCK_SEC` (1h), at least `idleTimeoutSec`,

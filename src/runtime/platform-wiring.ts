@@ -385,6 +385,9 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
       ...(input.taskId ? { taskId: input.taskId } : {}),
       ...(input.fromBotId ? { fromBotId: input.fromBotId } : {}),
       timeoutMs: input.timeoutMs,
+      // Swarm 回合的 timeoutMs 是空闲超时（成员与 ACP 协调者都算，按场景而非 sessionKind 判）：有活动就续期。
+      // 其它 runAcpWorker 调用（assignment / subagent / routine）传的是剩余墙钟预算，保持默认墙钟语义。
+      idleTimeout: true,
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.cancelOnTimeout !== undefined ? { cancelOnTimeout: input.cancelOnTimeout } : {}),
     });

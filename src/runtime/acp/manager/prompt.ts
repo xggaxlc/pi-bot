@@ -34,6 +34,7 @@ import {
 import {
   createTurnTimeoutWatchdog,
   formatTimeoutDuration,
+  resolvePromptIdleTimeoutMs,
   resolvePromptTimeoutSec,
   runWithTimeout,
 } from '../turn-watchdog.js';
@@ -543,7 +544,7 @@ export async function executePromptTurn(
     const streamUsageByMessage = new Map<string, AcpTurnTokenUsage>();
     let streamUsageSeq = 0;
 
-    const idleTimeoutMs = this.promptIdleTimeoutMs ?? timeoutSec * 1000;
+    const idleTimeoutMs = resolvePromptIdleTimeoutMs(this.promptIdleTimeoutMs, input.idleTimeoutMs, timeoutSec);
     const maxWallClockMs =
       input.maxWallClockSec !== undefined &&
       Number.isFinite(input.maxWallClockSec) &&
