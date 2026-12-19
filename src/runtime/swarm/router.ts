@@ -30,8 +30,9 @@ import {
 } from '../../db/swarms.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import { createLogger } from '../../log.js';
+import { renderPrompt } from '../../prompts/render.js';
 import { neutralizeIdentityPrefixes } from '../../security/external-content.js';
-import { extractAndValidateMentions } from './mentions.js';
+import { extractAndValidateMentions, neutralizeBoardBody } from './mentions.js';
 import { parseRuntimeTaskId, reconcileSwarmOnBoot } from './router-reconcile.js';
 import {
   ALL_WORKERS_IDLE_TEXT,
@@ -81,7 +82,7 @@ export class SwarmRouter {
     private readonly deps: Pick<
       SwarmServiceDeps,
       'db' | 'events' | 'harness' | 'now' | 'releaseApprovals' | 'cancelFollowUpsForConversation'
-    >,
+    > & { hasBot?: (botId: string) => boolean },
     private readonly createTurnTask: (ownerConversationId: string, input: { swarmId: string; wakeId: string; memberName: string }) => Promise<string>,
   ) {
     this.callbacks = {
@@ -174,6 +175,14 @@ export class SwarmRouter {
   async abortActiveWork(swarmId: string, at: number, options?: { excludeMember?: string }): Promise<void> {
     cancelQueuedSwarmWakesForSwarm(this.deps.db.db, swarmId, at);
     const runningWakes = listRunningSwarmWakes(this.deps.db.db, swarmId);
+    const membersSnapshot = listSwarmMemberRows(this.deps.db.db, swarmId);
+    // 在 await abortTask 之前快照 working 成员，防止 turn-task 提前改态导致漏掉 conv.abort。
+    const workingNames = new Set(
+      membersSnapshot.filter((m) => m.state === 'working').map((m) => m.name),
+    );
+    for (const wake of runningWakes) {
+      workingNames.add(wake.memberName);
+    }
     const harness = this.deps.harness();
     const exclude = options?.excludeMember;
 
@@ -192,19 +201,21 @@ export class SwarmRouter {
 
     for (const member of listSwarmMemberRows(this.deps.db.db, swarmId)) {
       if (exclude && member.name === exclude) continue;
-      if (member.state === 'working') {
+      if (member.state !== 'killed') {
         try {
           const conv = await harness.conversation(conversationIdOf(member.conversationId), bgCtx);
           await conv?.abort(bgCtx);
         } catch {
           // best effort
         }
-        const updated = updateSwarmMemberStateRow(this.deps.db.db, swarmId, member.name, {
-          state: 'stopped',
-          activeWakeId: '',
-          now: at,
-        });
-        if (updated) this.publishEvent(swarmId, 'member', { member: updated });
+        if (workingNames.has(member.name) || member.state === 'working') {
+          const updated = updateSwarmMemberStateRow(this.deps.db.db, swarmId, member.name, {
+            state: 'stopped',
+            activeWakeId: '',
+            now: at,
+          });
+          if (updated) this.publishEvent(swarmId, 'member', { member: updated });
+        }
       }
       this.deps.releaseApprovals?.(member.conversationId);
       await this.deps.cancelFollowUpsForConversation?.(member.conversationId).catch(() => {});
@@ -332,7 +343,15 @@ export class SwarmRouter {
           now: at,
         });
         this.publishEvent(swarm.id, 'message', { message: sys.message });
-        const { coalesced } = this.enqueueWakeInternal(swarm.id, 'coordinator', sys.message.seq, sys.message.seq, false, at);
+        const fromSeq = Math.max(1, this.coordinatorDeliveredSeq(swarm.id) + 1);
+        const { coalesced } = this.enqueueWakeInternal(
+          swarm.id,
+          'coordinator',
+          Math.min(fromSeq, sys.message.seq),
+          sys.message.seq,
+          false,
+          at,
+        );
         if (!coalesced) {
           lastAutoWakes = incrementSwarmAutoWakeCount(this.deps.db.db, swarm.id, 1, at);
           if (lastAutoWakes >= updatedSwarm.maxAutoWakes) hitWakeLimit = true;
@@ -425,7 +444,20 @@ export class SwarmRouter {
     }
 
     if (updatedSwarm.status === 'active') {
-      void this.pump(swarm.id);
+      if (updatedSwarm.deadlineAt !== undefined && at >= updatedSwarm.deadlineAt) {
+        await this.pauseWithDecisionCard(swarm.id, 'deadline', { excludeMember });
+        return {
+          ok: true,
+          message: `消息已发出（#${message.seq}），但Swarm已到达截止时间，已暂停等待用户拍板。`,
+          entry: message,
+          paused: true,
+          pauseReason: 'deadline',
+          ...(blockedPeerWakes.length > 0 ? { blockedPeerWakes } : {}),
+        };
+      }
+      void this.pump(swarm.id).catch((err) => {
+        log.warn(`swarm pump failed for ${swarm.id}`, err);
+      });
     }
 
     const suffix =
@@ -469,8 +501,14 @@ export class SwarmRouter {
     try {
       const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), bgCtx);
       if (!conversation) return false;
-      const safeBody = neutralizeIdentityPrefixes(message.body);
-      const content = `[紧急插话 #${message.seq} ${message.author}]\n${safeBody}`;
+      const safeBody = neutralizeBoardBody(message.body, neutralizeIdentityPrefixes);
+      const content = renderPrompt('events/swarm-board', {
+        swarm: {
+          id: swarmId,
+          member: memberName,
+          body: `[紧急插话 #${message.seq} ${message.author}]\n${safeBody}`,
+        },
+      });
       await conversation.submit(
         {
           type: 'input',
@@ -719,9 +757,11 @@ export class SwarmRouter {
       harness: () => this.deps.harness(),
       now: () => this.now(),
       bgCtx,
+      hasBot: this.deps.hasBot,
       publishMessage: (swarmId, message) => this.publishEvent(swarmId, 'message', { message }),
       enqueueCoordinatorWake: (swarmId, seq, at) => {
-        this.enqueueWakeInternal(swarmId, 'coordinator', seq, seq, false, at);
+        const fromSeq = Math.max(1, this.coordinatorDeliveredSeq(swarmId) + 1);
+        this.enqueueWakeInternal(swarmId, 'coordinator', Math.min(fromSeq, seq), seq, false, at);
       },
       pump: (swarmId) => this.pump(swarmId),
     });

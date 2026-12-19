@@ -257,3 +257,87 @@ test('create 在 ACP Bot、未知环境和空 goal 时全部拒绝', async () =>
   }
   assert.equal(platform.swarms.getActiveSwarm(dm), undefined, '拒绝时不应留下 active Swarm');
 });
+
+test('A4: swarm write actions require platform.write approval while plain create/read/control pass', () => {
+  const { approvals: createApprovals } = (platform as unknown as { approvals: { capabilityOf: (...args: unknown[]) => { capability?: string; reason: string } } });
+  const capOf = (tool: string, args: Record<string, unknown>, remote?: unknown, cid?: string) =>
+    createApprovals.capabilityOf(tool, args, '/tmp/ws', '/tmp/uploads', [], remote, cid);
+
+  const createRepo = capOf('swarm', { action: 'create', goal: 'g', repoPath: '/opt/repo', envId: 'dev-box' });
+  assert.equal(createRepo.capability, 'platform.write');
+  assert.match(createRepo.reason, /dev-box/);
+  assert.match(createRepo.reason, /\/opt\/repo/);
+
+  assert.equal(capOf('swarm', { action: 'create', goal: 'plain' }).capability, undefined);
+  assert.equal(capOf('swarm', { action: 'add', name: 'w', brief: 'b', workspace: 'worktree', envId: 'dev-box', repoPath: '/opt/repo' }).capability, 'platform.write');
+  assert.equal(capOf('swarm', { action: 'add', name: 'w', brief: 'b', workspace: 'inherit' }).capability, undefined);
+  assert.equal(capOf('swarm', { action: 'kill', name: 'w', force: true }).capability, 'platform.write');
+  assert.equal(capOf('swarm', { action: 'kill', name: 'w' }).capability, undefined);
+  assert.equal(capOf('swarm', { action: 'status' }).capability, undefined);
+  assert.equal(capOf('swarm', { action: 'close' }).capability, undefined);
+});
+
+test('P2: overview preserves groups when omitted, clips long fields, terminal guards close/kill, and goal/brief/maxMembers checks trigger early', async () => {
+  const { botId, dm } = await createBotDm('SwarmReviewP2');
+  const hugeGoal = 'x'.repeat(9000);
+  const badGoal = await callSwarm(dm, { action: 'create', goal: hugeGoal });
+  assert.equal(badGoal.isError, true);
+
+  const created = await callSwarm(dm, { action: 'create', goal: 'review p2 checks' });
+  assert.equal(Boolean(created.isError), false, textOf(created));
+  const active = platform.swarms.getActiveSwarm(dm)!;
+
+  const setOverview = await callSwarm(dm, {
+    action: 'overview',
+    summary: 's'.repeat(1200),
+    groups: [{ id: 'g'.repeat(80), title: 't'.repeat(150), status: 'in_progress', note: 'n'.repeat(700) }],
+  });
+  assert.equal(Boolean(setOverview.isError), false, textOf(setOverview));
+  const afterSet = platform.swarms.getSwarm(active.id)!;
+  assert.equal(afterSet.overview!.summary!.length, 1000);
+  assert.equal(afterSet.overview!.groups[0]!.id.length, 64);
+  assert.equal(afterSet.overview!.groups[0]!.title.length, 120);
+  assert.equal(afterSet.overview!.groups[0]!.note!.length, 500);
+
+  const summaryOnly = await callSwarm(dm, { action: 'overview', summary: 'updated summary' });
+  assert.equal(Boolean(summaryOnly.isError), false);
+  assert.equal(platform.swarms.getSwarm(active.id)!.overview!.groups.length, 1);
+
+  const tooMany = await platform.swarms.addMembers({ swarmId: active.id, name: 'm', brief: 'hi', n: 999 });
+  assert.equal(tooMany.ok, false);
+  assert.match(tooMany.message, /超出成员上限/);
+
+  const tooLongBrief = await platform.swarms.addMembers({ swarmId: active.id, name: 'm', brief: 'b'.repeat(8200) });
+  assert.equal(tooLongBrief.ok, false);
+  assert.match(tooLongBrief.message, /8192/);
+
+  // Worker 3 tools execute smoke check.
+  const { createSwarmWorkerPlugin } = await import('../src/plugins/swarm.js');
+  const added = await platform.swarms.addMembers({ swarmId: active.id, name: 'wk', brief: 'initial brief' });
+  assert.equal(added.ok, true, added.message);
+  const member = added.members![0]!;
+  const workerTools = (createSwarmWorkerPlugin(services as never) as unknown as { tools: Tool[] }).tools;
+  const wStatus = workerTools.find((t) => t.name === 'swarm_status')!;
+  const wPost = workerTools.find((t) => t.name === 'swarm_post')!;
+  const wRead = workerTools.find((t) => t.name === 'swarm_read')!;
+  assert.equal(Boolean((await wStatus.execute({}, apiFor(member.conversationId), ctx)).isError), false);
+  assert.equal(Boolean((await wPost.execute({ body: 'hello @coordinator', kind: 'brief' }, apiFor(member.conversationId), ctx)).isError), false);
+  const readRes = await wRead.execute({ afterSeq: 0, limit: 10 }, apiFor(member.conversationId), ctx);
+  assert.equal(Boolean(readRes.isError), false);
+  assert.match(textOf(readRes), /hello @coordinator/);
+
+  // Terminal guards on closeSwarm and killMember.
+  const closed1 = await platform.swarms.closeSwarm({ swarmId: active.id, outcome: 'completed' });
+  assert.equal(closed1.ok, true);
+  const closed2 = await platform.swarms.closeSwarm({ swarmId: active.id, outcome: 'completed' });
+  assert.equal(closed2.ok, false);
+  const killClosed = await platform.swarms.killMember({ swarmId: active.id, name: 'wk' });
+  assert.equal(killClosed.ok, false);
+
+  // stopSwarmsForBot cancels active swarms for a deleted bot.
+  const created2 = await callSwarm(dm, { action: 'create', goal: 'second swarm' });
+  assert.equal(Boolean(created2.isError), false);
+  const active2 = platform.swarms.getActiveSwarm(dm)!;
+  assert.equal(await platform.swarms.stopSwarmsForBot(botId), 1);
+  assert.equal(platform.swarms.getSwarm(active2.id)?.status, 'cancelled');
+});

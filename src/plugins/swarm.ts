@@ -86,14 +86,14 @@ export function createSwarmPlugin(services: PluginServices) {
       thinkingLevel: opt(str({ description: 'add/model 可选：off / minimal / low / medium / high / xhigh / max。' })),
       fork: opt(str({ description: 'add 可选：coordinator 或已有成员名，继承其会话上下文。' })),
       workspace: opt(str({ description: 'add 可选：inherit（默认）或 worktree（独立 git worktree 隔离，需启动时配置仓库路径）。' })),
-      n: opt(num({ description: 'add 可选：批量创建同质分身数量（生成 <name>-1..n）。' })),
+      n: opt(num({ description: 'add 可选：批量创建同质分身数量（n>1 时生成 <name>-1..n；n=1 时直接用 <name>）。' })),
       tasks: opt(arr(str(), { description: 'add 可选：按分片任务列表创建 <name>-1..k。' })),
       wake: opt(bool({ description: 'model 可选：切换模型后是否立刻唤醒该成员。' })),
       reason: opt(str({ description: 'pause/kill 可选：原因说明。' })),
       force: opt(bool({ description: 'kill 可选：若成员 worktree 存在未提交改动或未合并提交，是否强制终止并移除目录（默认 false）。' })),
       outcome: opt(str({ description: 'close 可选：completed（默认）或 cancelled。' })),
       summary: opt(str({ description: 'overview/close 可选：整体摘要或收口结论。' })),
-      resetBudget: opt(bool({ description: 'resume 可选：是否重置连续自动唤醒计数。' })),
+      resetBudget: opt(bool({ description: 'resume 可选：是否重置连续自动唤醒计数（触达 board_limit 时同步重置 Bot 发言计数）。' })),
       groups: opt(
         arr(
           obj({
@@ -103,7 +103,7 @@ export function createSwarmPlugin(services: PluginServices) {
             members: opt(arr(str(), { description: '所属成员名列表。' })),
             note: opt(str({ description: '分组说明。' })),
           }),
-          { description: 'overview 必填：结构化工作组列表。' },
+          { description: 'overview 可选：结构化工作组列表（省略时保留现有分组）。' },
         ),
       ),
     }),
@@ -192,25 +192,29 @@ export function createSwarmPlugin(services: PluginServices) {
         return { output: [{ type: 'text' as const, text: res.message }], isError: !res.ok };
       }
       if (action === 'overview') {
-        const rawGroups = Array.isArray(args.groups) ? args.groups : [];
-        const groups = rawGroups
-          .map((g) => {
-            const rec = (g ?? {}) as Record<string, unknown>;
-            const status = typeof rec.status === 'string' && GROUP_STATUSES.has(rec.status as SwarmOverviewGroupStatus)
-              ? (rec.status as SwarmOverviewGroupStatus)
-              : 'pending';
-            return {
-              id: String(rec.id ?? '').trim() || 'group',
-              title: String(rec.title ?? '').trim() || '未命名分组',
-              status,
-              ...(Array.isArray(rec.members) ? { members: rec.members.map((m) => String(m).trim()).filter(Boolean) } : {}),
-              ...(typeof rec.note === 'string' && rec.note.trim() ? { note: rec.note.trim() } : {}),
-            };
-          });
+        const clip = (raw: unknown, max: number): string => Array.from(String(raw ?? '').trim()).slice(0, max).join('');
+        const groups = Array.isArray(args.groups)
+          ? args.groups.slice(0, 12).map((g) => {
+              const rec = (g ?? {}) as Record<string, unknown>;
+              const status = typeof rec.status === 'string' && GROUP_STATUSES.has(rec.status as SwarmOverviewGroupStatus)
+                ? (rec.status as SwarmOverviewGroupStatus)
+                : 'pending';
+              const note = typeof rec.note === 'string' ? clip(rec.note, 500) : '';
+              return {
+                id: clip(rec.id, 64) || 'group',
+                title: clip(rec.title, 120) || '未命名分组',
+                status,
+                ...(Array.isArray(rec.members)
+                  ? { members: rec.members.slice(0, 32).map((m) => clip(m, 24)).filter(Boolean) }
+                  : {}),
+                ...(note ? { note } : {}),
+              };
+            })
+          : undefined;
         const res = swarms.updateOverview({
           swarmId: active.id,
-          summary: typeof args.summary === 'string' ? args.summary : undefined,
-          groups,
+          summary: typeof args.summary === 'string' ? clip(args.summary, 1000) : undefined,
+          ...(groups !== undefined ? { groups } : {}),
         });
         return { output: [{ type: 'text' as const, text: res.message }], isError: !res.ok };
       }
@@ -360,7 +364,7 @@ export function createSwarmWorkerPlugin(services: PluginServices) {
     parameters: obj({
       body: str({ description: '消息正文（最长 8192 字；长日志请落文件只贴路径和摘要）。' }),
       mentions: opt(arr(str(), { description: '要唤醒的成员名列表（如 coordinator 或其他成员名，禁止 @all）。' })),
-      kind: opt(str({ description: '消息类型：update / question / handoff / verdict。' })),
+      kind: opt(str({ description: '消息类型：brief / update / question / handoff / verdict。' })),
       replyToSeq: opt(num({ description: '回复的消息板序号。' })),
       urgent: opt(bool({ description: 'true 时对正在执行的成员尝试 steer 插话。' })),
     }),

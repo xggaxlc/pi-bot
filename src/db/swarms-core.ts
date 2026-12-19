@@ -453,6 +453,31 @@ export function extendSwarmDeadline(db: DatabaseSync, swarmId: string, deadlineA
   cachedPrepare(db, 'UPDATE swarms SET deadline_at = ?, updated_at = ? WHERE id = ?').run(deadlineAt, now, swarmId);
 }
 
+/** 删 Bot / 过期清理时级联移除该 Bot 的 Swarm 四张表记录（幂等，含孤儿成员行清理）。 */
+export function deleteSwarmsForBot(db: DatabaseSync, botId: string, createdBefore?: number): number {
+  return runInTx(db, () => {
+    const ids = (
+      createdBefore === undefined
+        ? cachedPrepare(db, 'SELECT id FROM swarms WHERE bot_id = ?').all(botId)
+        : cachedPrepare(db, 'SELECT id FROM swarms WHERE bot_id = ? AND created_at < ?').all(botId, createdBefore)
+    ) as { id: string }[];
+    const delWakes = cachedPrepare(db, 'DELETE FROM swarm_wakes WHERE swarm_id = ?');
+    const delMessages = cachedPrepare(db, 'DELETE FROM swarm_messages WHERE swarm_id = ?');
+    const delMembers = cachedPrepare(db, 'DELETE FROM swarm_members WHERE swarm_id = ?');
+    const delSwarm = cachedPrepare(db, 'DELETE FROM swarms WHERE id = ?');
+    for (const row of ids) {
+      delWakes.run(row.id);
+      delMessages.run(row.id);
+      delMembers.run(row.id);
+      delSwarm.run(row.id);
+    }
+    if (createdBefore === undefined) {
+      cachedPrepare(db, 'DELETE FROM swarm_members WHERE bot_id = ?').run(botId);
+    }
+    return ids.length;
+  });
+}
+
 // ----------------------------------------------------------------- members
 
 export interface InsertSwarmMemberInput {

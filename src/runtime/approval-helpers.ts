@@ -26,6 +26,34 @@ export function approvalSessionKindOf(thread?: { taskId?: string } | null): Appr
   return 'dm';
 }
 
+/** 将 `swarm` 管理工具的写动作（绑定仓库/建 worktree/force kill）归入 `platform.write`，其余放行。 */
+export function classifySwarmCapability(
+  args: Record<string, unknown>,
+  activeSwarm?: { envId: string; repoPath: string },
+  remoteId?: string,
+): { capability: Capability | undefined; reason: string } {
+  const action = String(args.action ?? '').trim().toLowerCase();
+  const envId = String(args.envId ?? '').trim() || activeSwarm?.envId || remoteId || 'local';
+  const repoPath = String(args.repoPath ?? '').trim() || activeSwarm?.repoPath || '';
+  if (action === 'create' && String(args.repoPath ?? '').trim()) {
+    return {
+      capability: 'platform.write',
+      reason: `Swarm 绑定仓库操作：create（env=${envId}，repo=${String(args.repoPath).trim()}）`,
+    };
+  }
+  if (action === 'add' && String(args.workspace ?? '').trim().toLowerCase() === 'worktree') {
+    const target = String(args.name ?? '').trim();
+    const detail = [target ? `成员 ${target}` : '', `env=${envId}`, repoPath ? `repo=${repoPath}` : ''].filter(Boolean).join('，');
+    return { capability: 'platform.write', reason: `Swarm 创建 worktree：add（${detail}）` };
+  }
+  if (action === 'kill' && args.force === true) {
+    const target = String(args.name ?? '').trim();
+    const detail = [target ? `成员 ${target}` : '', `env=${envId}`, repoPath ? `repo=${repoPath}` : ''].filter(Boolean).join('，');
+    return { capability: 'platform.write', reason: `Swarm 强制终止并移除 worktree（--force）：kill（${detail}）` };
+  }
+  return { capability: undefined, reason: '' };
+}
+
 export function approvalSessionKindLabel(kind: ApprovalSessionKind): string {
   switch (kind) {
     case 'subagent':
@@ -42,7 +70,7 @@ export function approvalSessionKindLabel(kind: ApprovalSessionKind): string {
 }
 
 /**
- * 后台会话（分身 / 工单 / 定时任务）审批策略（仅作用于非 `ALWAYS_ASK` 的 `'ask'` 决策，硬性 `'deny'` 永不放行）：
+ * 后台会话（分身 / 工单 / Swarm 成员 / 定时任务）审批策略（仅作用于非 `ALWAYS_ASK` 的 `'ask'` 决策，硬性 `'deny'` 永不放行；Swarm 成员复用该策略，默认 `auto_allow` 生效）：
  * - `auto_allow`（默认）：在策略 `deny` 边界内自动放行 `'ask'`，避免后台无人值守挂起或超时；
  * - `ask`：分身/任务保持 `'ask'` 并带来源弹窗；定时任务因无人值守，fail-fast 返回 `'deny'`；
  * - `deny`：后台会话一律自动拒绝需审批操作。

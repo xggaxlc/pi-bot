@@ -503,7 +503,10 @@ export class Platform {
     return res;
   }
   async messageSubagent(input: Parameters<CollabService['messageSubagent']>[0]) { return await this.collab.messageSubagent(input); }
-  async settleTasksOfDeletedBot(input: { botId: string; botName: string }): Promise<{ settled: number }> { return await this.collab.settleTasksOfDeletedBot(input); }
+  async settleTasksOfDeletedBot(input: { botId: string; botName: string }): Promise<{ settled: number }> {
+    await this.swarms.stopSwarmsForBot(input.botId, `Bot ${input.botName || input.botId} 已删除，Swarm 自动取消`);
+    return await this.collab.settleTasksOfDeletedBot(input);
+  }
   updateTaskProgress(taskId: string, progress: string): void { this.work.updateTaskProgress(taskId, progress); }
   async sendBotMessage(...args: Parameters<CollabService['sendBotMessage']>) { return await this.collab.sendBotMessage(...args); }
   async sendExternalBotMessage(...args: Parameters<CollabService['sendExternalBotMessage']>) { return await this.collab.sendExternalBotMessage(...args); }

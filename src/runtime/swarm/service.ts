@@ -60,6 +60,7 @@ import {
 import { assertWritableWorkspaceTarget } from './worktree.js';
 import { createSwarmTurnTask, type SwarmTurnTask } from './turn-task.js';
 import {
+  MAX_BOARD_BODY_CHARS,
   MEMBER_NAME_RE,
   RESERVED_MEMBER_NAMES,
   type AddSwarmMembersInput,
@@ -89,6 +90,7 @@ export class SwarmService {
         now: deps.now,
         releaseApprovals: deps.releaseApprovals,
         cancelFollowUpsForConversation: deps.cancelFollowUpsForConversation,
+        hasBot: (botId) => Boolean(deps.store.getBot(botId)),
       },
       async (ownerConversationId, input) => {
         const created = await deps.harness().commit(
@@ -113,6 +115,7 @@ export class SwarmService {
     });
     this.monitor = new SwarmStallMonitor({
       db: deps.db,
+      hasBot: (botId) => Boolean(deps.store.getBot(botId)),
       listPendingApprovals: deps.listPendingApprovals,
       notifyCoordinatorStall: (swarmId, body) => this.router.notifyCoordinatorStall(swarmId, body),
       now: deps.now,
@@ -208,6 +211,10 @@ export class SwarmService {
     const goal = (input.goal ?? '').trim();
     if (!conversationId || !goal) {
       return { ok: false, code: 'bad_args', message: 'conversationId 和 goal 不能为空。' };
+    }
+    const goalLen = Array.from(goal).length;
+    if (goalLen > MAX_BOARD_BODY_CHARS) {
+      return { ok: false, code: 'bad_args', message: `goal 超出 ${MAX_BOARD_BODY_CHARS} 字上限（当前 ${goalLen} 字）。` };
     }
     if (!this.deps.isBotDm || !(await this.deps.isBotDm(bot.id, conversationId))) {
       return { ok: false, code: 'not_dm', message: '只能在 Bot 的主对话中开启Swarm。' };
@@ -362,15 +369,30 @@ export class SwarmService {
     const tasks = Array.isArray(input.tasks)
       ? input.tasks.map((t) => String(t ?? '').trim()).filter(Boolean)
       : undefined;
-    const count = tasks && tasks.length > 0 ? tasks.length : clampPositiveInt(input.n, 1, 1, swarm.maxMembers);
+    const requestedCount =
+      tasks && tasks.length > 0
+        ? tasks.length
+        : typeof input.n === 'number' && Number.isFinite(input.n) && input.n > 0
+          ? Math.floor(input.n)
+          : clampPositiveInt(input.n, 1, 1, swarm.maxMembers);
+    const existingRows = listSwarmMemberRows(this.deps.db.db, swarm.id);
+    const existingAlive = existingRows.filter((m) => m.state !== 'killed');
+    if (existingAlive.length + requestedCount > swarm.maxMembers) {
+      return {
+        ok: false,
+        message: `超出成员上限 ${swarm.maxMembers}（当前存活 ${existingAlive.length}，本次添加 ${requestedCount}）。`,
+      };
+    }
+    const existingNames = new Set(existingRows.map((m) => m.name));
     const names: string[] =
       tasks && tasks.length > 0
         ? tasks.map((_, idx) => `${baseName}-${idx + 1}`)
-        : count > 1
-          ? Array.from({ length: count }, (_, idx) => `${baseName}-${idx + 1}`)
+        : requestedCount > 1
+          ? Array.from({ length: requestedCount }, (_, idx) => `${baseName}-${idx + 1}`)
           : [baseName];
 
-    for (const memberName of names) {
+    for (let idx = 0; idx < names.length; idx += 1) {
+      const memberName = names[idx]!;
       if (!MEMBER_NAME_RE.test(memberName)) {
         return {
           ok: false,
@@ -380,17 +402,17 @@ export class SwarmService {
       if (RESERVED_MEMBER_NAMES.has(memberName)) {
         return { ok: false, message: `成员名「${memberName}」为保留名，请换一个名称。` };
       }
-      if (getSwarmMemberRow(this.deps.db.db, swarm.id, memberName)) {
+      if (existingNames.has(memberName)) {
         return { ok: false, message: `成员「${memberName}」已存在，请换一个名称。` };
       }
-    }
-
-    const existingAlive = listSwarmMemberRows(this.deps.db.db, swarm.id).filter((m) => m.state !== 'killed');
-    if (existingAlive.length + names.length > swarm.maxMembers) {
-      return {
-        ok: false,
-        message: `超出成员上限 ${swarm.maxMembers}（当前存活 ${existingAlive.length}，本次添加 ${names.length}）。`,
-      };
+      const shardBrief = tasks && tasks.length > 0 ? `${brief}\n\n本分片负责：${tasks[idx]}` : brief;
+      const bodyLen = Array.from(`@${memberName} ${shardBrief}`).length;
+      if (bodyLen > MAX_BOARD_BODY_CHARS) {
+        return {
+          ok: false,
+          message: `成员「${memberName}」的初始 brief 超出 ${MAX_BOARD_BODY_CHARS} 字上限（当前 ${bodyLen} 字）。`,
+        };
+      }
     }
 
     const modelRes = resolveMemberModelAndThinking(this.deps.models, bot, input.model, input.thinkingLevel);
@@ -504,7 +526,7 @@ export class SwarmService {
       createdMembers.push(member);
       this.router.publishEvent(swarm.id, 'member', { member });
 
-      await this.router.postMessage({
+      const postRes = await this.router.postMessage({
         swarmId: swarm.id,
         author: 'coordinator',
         kind: 'brief',
@@ -512,6 +534,20 @@ export class SwarmService {
         body: `@${memberName} ${shardBrief}`,
         skipAutoWakeBudget: true,
       });
+      if (!postRes.ok) {
+        return {
+          ok: false,
+          message: `成员「${memberName}」已创建，但初始 brief 发布失败：${postRes.message}`,
+          members: createdMembers,
+        };
+      }
+      if (postRes.paused) {
+        return {
+          ok: true,
+          message: `已添加成员：${createdMembers.map((m) => m.name).join('、')}，但发布初始 brief 后触达限制（${postRes.pauseReason || 'paused'}），Swarm 已暂停。`,
+          members: createdMembers,
+        };
+      }
     }
 
     return {
@@ -597,8 +633,18 @@ export class SwarmService {
       this.deps.db.db,
       swarm.id,
       {
-        ...(input.summary?.trim() ? { summary: input.summary.trim() } : {}),
-        groups: Array.isArray(input.groups) ? input.groups.slice(0, 12) : [],
+        ...(input.summary?.trim() ? { summary: Array.from(input.summary.trim()).slice(0, 1000).join('') } : {}),
+        groups: Array.isArray(input.groups)
+          ? input.groups.slice(0, 12).map((g) => ({
+              id: Array.from(String(g.id ?? '').trim() || 'group').slice(0, 64).join(''),
+              title: Array.from(String(g.title ?? '').trim() || '未命名分组').slice(0, 120).join(''),
+              status: g.status,
+              ...(Array.isArray(g.members)
+                ? { members: g.members.slice(0, 32).map((m) => Array.from(String(m).trim()).slice(0, 24).join('')).filter(Boolean) }
+                : {}),
+              ...(g.note?.trim() ? { note: Array.from(g.note.trim()).slice(0, 500).join('') } : {}),
+            }))
+          : (swarm.overview?.groups ?? []),
         updatedAt: at,
       },
       at,
@@ -615,6 +661,9 @@ export class SwarmService {
   }): Promise<{ ok: boolean; message: string; member?: SwarmMemberView; blockedByChanges?: boolean; worktreeStatus?: SwarmMemberWorktreeStatus }> {
     const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
     if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
+    if (swarm.status === 'completed' || swarm.status === 'cancelled') {
+      return { ok: false, message: 'Swarm已结束，无法再终止成员。' };
+    }
     const member = getSwarmMemberRow(this.deps.db.db, swarm.id, input.name);
     if (!member) return { ok: false, message: `成员「${input.name}」不存在。` };
     if (member.state === 'killed') {
@@ -727,5 +776,24 @@ export class SwarmService {
     if (!swarm) return 0;
     await this.pauseSwarm(swarm.id, reason);
     return 1;
+  }
+
+  /** 删 Bot 时取消该 Bot 下所有未结束的 Swarm（中止协调者与成员唤醒/任务/后台作业）。 */
+  async stopSwarmsForBot(botId: string, summary = 'Bot 已删除，Swarm 自动取消'): Promise<number> {
+    let closed = 0;
+    while (true) {
+      const rows = listSwarmRows(this.deps.db.db, {
+        botId,
+        status: ['active', 'paused', 'closing'],
+        limit: 200,
+      });
+      if (rows.length === 0) break;
+      for (const row of rows) {
+        await this.closeSwarm({ swarmId: row.id, outcome: 'cancelled', summary });
+        closed += 1;
+      }
+      if (rows.length < 200) break;
+    }
+    return closed;
   }
 }

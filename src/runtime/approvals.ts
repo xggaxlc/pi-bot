@@ -18,6 +18,7 @@ import {
   applyBackgroundApprovalPolicy,
   approvalSessionKindLabel,
   approvalSessionKindOf,
+  classifySwarmCapability,
   enrichApproval,
   formatApprovalResumePrompt,
   isProtectedSecretsTarget,
@@ -96,6 +97,7 @@ export interface ApprovalsDeps {
    * Returning `undefined` or anything other than `'read'` fails closed to `'extension.tool.write'`.
    */
   extensionToolRisk?: (toolName: string) => 'read' | 'write' | undefined;
+  swarmInfo?: (conversationId: string) => { envId: string; repoPath: string } | undefined;
   /** D259：主对话审批卡 hold 期间，恢复 input 要插到队列最前再放开 drain。 */
   withCardHoldDelivery?(conversationId: string, fn: () => Promise<void>): Promise<void>;
   submitPriorityInput?(conversation: Conversation, draft: SubmissionDraft): Promise<void>;
@@ -523,14 +525,7 @@ export function createApprovals(deps: ApprovalsDeps) {
       const { rules, dangerousPatterns } = effectiveRules(policy, bot.security);
       const root = threadCwd ?? this.store.resolveCwd(bot);
 
-      const { capability, reason } = this.capabilityOf(
-        input.tool,
-        input.args,
-        root,
-        botUploadsDir(bot.id),
-        dangerousPatterns,
-        remote,
-      );
+      const { capability, reason } = this.capabilityOf(input.tool, input.args, root, botUploadsDir(bot.id), dangerousPatterns, remote, input.conversationId);
       if (!capability) return { decision: 'allow', capability: 'none', reason: '' };
       if (ALWAYS_ASK.has(capability)) {
         return settleAlwaysAsk(
@@ -586,6 +581,7 @@ export function createApprovals(deps: ApprovalsDeps) {
       uploads: string,
       dangerousPatterns: string[],
       remote?: RemoteApprovalScope,
+      conversationId?: string,
     ): { capability: Capability | undefined; reason: string } {
       const pathArg = typeof args.path === 'string' ? args.path : undefined;
       const scopeRoot = remote === undefined ? root : remote.cwd ?? '';
@@ -705,6 +701,7 @@ export function createApprovals(deps: ApprovalsDeps) {
         return { capability: undefined, reason: '' };
       }
 
+      if (tool === 'swarm') return classifySwarmCapability(args, conversationId ? deps.swarmInfo?.(conversationId) : undefined, remote?.id);
       if (tool === 'ext_test' || tool === 'ext_apply' || tool === 'ext_manage') {
         const targetId = String(args.id ?? args.extId ?? '').trim();
         return {

@@ -5,6 +5,7 @@ import {
   cancelQueuedSwarmWakesForSwarm,
   extendSwarmDeadline,
   getSwarmRow,
+  listRunningSwarmWakes,
   listSwarmMemberRows,
   resetSwarmAutoWakeCount,
   resetSwarmBotMessageCount,
@@ -14,7 +15,7 @@ import {
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import type { WorkDecisionAnswer } from '../../domain/types.js';
 import { resolveSwarmBudgets } from './member-spawn.js';
-import { extractAndValidateMentions } from './mentions.js';
+import { extractAndValidateMentions, HAS_INLINE_MENTION_RE } from './mentions.js';
 import type { SwarmStallMonitor } from './monitor.js';
 import type { SwarmRouter } from './router.js';
 import {
@@ -57,7 +58,7 @@ export async function postHumanSwarmMessage(
       message: `消息超出 ${MAX_BOARD_BODY_CHARS} 字上限（当前 ${charLen} 字）。长日志或 diff 请写入文件，消息板只贴路径与摘要。`,
     };
   }
-  const hasInlineMention = /(?:^|[\s,;:!?()[\]{}<>"'`，。！？；：（）【】])@[a-z0-9]/i.test(trimmedBody);
+  const hasInlineMention = HAS_INLINE_MENTION_RE.test(trimmedBody);
   const mentions =
     input.mentions && input.mentions.length > 0
       ? input.mentions
@@ -197,9 +198,23 @@ export async function closeSwarmControl(
 ): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
   const swarm = getSwarmRow(ctx.deps.db.db, input.swarmId);
   if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
+  if (swarm.status === 'completed' || swarm.status === 'cancelled') {
+    return {
+      ok: false,
+      message: `Swarm此前已${swarm.status === 'completed' ? '完成' : '取消'}，无法重复收口或取消。`,
+      swarm: ctx.router.viewOf(swarm.id),
+    };
+  }
   const outcome: 'completed' | 'cancelled' = input.outcome === 'cancelled' ? 'cancelled' : 'completed';
   const at = ctx.now();
   cancelQueuedSwarmWakesForSwarm(ctx.deps.db.db, swarm.id, at);
+  const membersSnapshot = listSwarmMemberRows(ctx.deps.db.db, swarm.id);
+  const workingNames = new Set(
+    membersSnapshot.filter((m) => m.state === 'working').map((m) => m.name),
+  );
+  for (const wake of listRunningSwarmWakes(ctx.deps.db.db, swarm.id)) {
+    workingNames.add(wake.memberName);
+  }
   if (input.excludeMember !== 'coordinator') {
     await ctx.router.abortRuntimeTasksForMember(swarm.id, 'coordinator');
   }
@@ -210,17 +225,19 @@ export async function closeSwarmControl(
     ctx.deps.releaseApprovals?.(member.conversationId);
     await ctx.deps.cancelFollowUpsForConversation?.(member.conversationId).catch(() => {});
     await ctx.deps.stopBackgroundJobsForConversation?.(member.conversationId, 'Swarm已结束').catch(() => {});
-    if (member.state === 'working') {
-      updateSwarmMemberStateRow(ctx.deps.db.db, swarm.id, member.name, {
-        state: 'stopped',
-        activeWakeId: '',
-        now: at,
-      });
+    if (member.state !== 'killed') {
       try {
         const conv = await ctx.deps.harness().conversation(conversationIdOf(member.conversationId), bgCtx);
         await conv?.abort(bgCtx);
       } catch {
         // best effort
+      }
+      if (workingNames.has(member.name) || member.state === 'working') {
+        updateSwarmMemberStateRow(ctx.deps.db.db, swarm.id, member.name, {
+          state: 'stopped',
+          activeWakeId: '',
+          now: at,
+        });
       }
     }
   }

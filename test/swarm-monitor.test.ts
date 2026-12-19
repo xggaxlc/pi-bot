@@ -111,3 +111,38 @@ test('SwarmStallMonitor alerts coordinator once per stall episode, ignores pause
     monitor.stop();
   });
 });
+
+test('A5: SwarmStallMonitor skips swarms whose bot no longer exists', async () => {
+  await withTempDb(async (db) => {
+    const clock = 2_000_000;
+    const notices: string[] = [];
+    insertSwarm(db.db, {
+      id: 'sw_orphan',
+      botId: 'deleted-bot',
+      coordinatorConversationId: '20',
+      title: 'Orphan',
+      goal: 'should skip',
+      now: clock,
+    });
+    insertSwarmMemberRow(db.db, {
+      swarmId: 'sw_orphan',
+      name: 'worker',
+      botId: 'deleted-bot',
+      conversationId: '21',
+      role: 'worker',
+      state: 'working',
+      now: clock,
+    });
+    const monitor = new SwarmStallMonitor({
+      db,
+      now: () => clock + 120_000,
+      stallTimeoutMs: 60_000,
+      checkIntervalMs: 60_000,
+      hasBot: (botId) => botId !== 'deleted-bot',
+      notifyCoordinatorStall: async (swarmId) => { notices.push(swarmId); },
+    });
+    assert.deepEqual(await monitor.checkStalls(), []);
+    assert.deepEqual(notices, []);
+    monitor.stop();
+  });
+});

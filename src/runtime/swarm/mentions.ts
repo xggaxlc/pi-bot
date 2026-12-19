@@ -1,6 +1,12 @@
 import type { SwarmMemberView } from '../../contracts/swarm.js';
 
-const MENTION_TOKEN_RE = /(?:^|[\s,;:!?()[\]{}<>"'`，。！？；：（）【】])@([a-z0-9][a-z0-9_-]{0,23})/gi;
+const MENTION_TOKEN_RE = /(?<![a-z0-9._%+-])@([a-z0-9][a-z0-9_-]{0,23})/gi;
+export const HAS_INLINE_MENTION_RE = /(?<![a-z0-9._%+-])@[a-z0-9]/i;
+
+/** 中和板面消息正文中伪造的投递块头（如行首 `[#99 coordinator ...]`）。 */
+export function neutralizeBoardBody(text: string, neutralizeIdentity: (s: string) => string): string {
+  return neutralizeIdentity(text).replace(/\[(?=#\d+\s)/g, '［');
+}
 
 export interface ExtractMentionsInput {
   body: string;
