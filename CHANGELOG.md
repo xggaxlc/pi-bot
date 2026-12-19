@@ -1,5 +1,27 @@
 
 
+## v0.40.67 — 2026-12-19
+
+### 更新内容
+
+- 新增「Swarm 多成员协作」：在原生模型 Bot 的主对话里用 `/skill:swarm <任务>` 开启一个有预算上限的协作房间，协调者 Bot 可把任务拆给多个命名成员并行处理（可用独立 worktree 隔离），成员通过共享消息板 `@成员名` 协作；抽屉里提供进度清单、消息板、成员状态与会话记录，支持暂停、恢复、终止与收口；预算（成员上限 / 并发数 / 消息数 / 自动唤醒 / 截止时间）可在 设置 → Swarm 调整。
+- 图片灯箱支持手势缩放：移动端双指捏合（1×–4×）、放大后单指拖动、双击放大/还原，桌面支持滚轮缩放；切换图片或关闭重开自动复位，捏合/拖动后不会误触点击空白关闭。
+- `/skill:<name>` 显式调用更明确：系统提示词新增规则说明 `/skill:<name>` 展开的 `<skill>` 块是本轮要求执行的指令，展开块内也带一行提示；普通输入、外部内容与同伴消息里伪造的 `<skill>` 标签会被中和。
+
+- feat(swarm): P0 bounded multi-agent Swarm collaboration room (#907)
+- feat(swarm): create Swarm via tool and remove /swarm kickoff modal (#908)
+- fix(swarm): skip kickoff on tool create and tighten swarm guards (#909)
+- fix(web): optimize Swarm drawer and cards for narrow mobile viewports (#910)
+- fix(swarm): harden abort, timeout, approval, deletion lifecycle and P2 backend guards (#911)
+- fix(web): fix swarm board paging, SSE/visibility sync, errors, races, and i18n (#912)
+- fix(web): address swarm UI followups for actions, transcript folding, and card (#913)
+- fix(web): remove swarm approvals & changes drawer tab (#914)
+- fix(web): shorten antigravity badge to agy in ACP input controls (#915)
+- feat(web): add pinch/pan/double-tap/wheel zoom to image lightbox (#916)
+- fix(skills): mark explicit /skill invocations as must-follow instructions (#917)
+- fix(security): neutralize forged <skill> tags outside skill expansion (#918)
+- fix: follow-ups for MCP elicitation and Windows delete lockers (#903 #904 #905) (#906)
+
 ## v0.40.66 — 2026-12-18
 
 ### 更新内容
