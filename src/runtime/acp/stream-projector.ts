@@ -1,6 +1,7 @@
 import type { LiveStateView, QueuedSubmission, ThreadAttachment } from '../../contracts/thread.js';
 import type { AcpPromptStreamEvent } from '../acp-manager.js';
 import { sanitizeLiveToolArgs } from '../live-view-entry-helpers.js';
+import { unwrapDeferExecuteToolInput } from './deferred-tool.js';
 import {
   mapAcpToolKindToRegisteredName,
   mergeTrackedToolInput,
@@ -108,7 +109,8 @@ export class AcpStreamProjector {
       .map((callId) => run.toolsById.get(callId))
       .filter((t): t is TrackedDirectTool => Boolean(t))
       .map((t) => {
-        const preview = sanitizeLiveToolArgs(t.inputObj);
+        const deferred = unwrapDeferExecuteToolInput(t.rawName, t.inputObj);
+        const preview = sanitizeLiveToolArgs(deferred ? deferred.params : t.inputObj);
         return {
           callId: t.callId,
           name: t.toolName,

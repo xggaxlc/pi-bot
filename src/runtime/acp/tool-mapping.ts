@@ -1,3 +1,8 @@
+import {
+  isDeferExecuteToolWrapper,
+  unwrapDeferExecuteToolInput,
+} from './deferred-tool.js';
+
 const KNOWN_PLATFORM_TOOL_NAMES = new Set([
   'memory',
   'memory_files',
@@ -235,12 +240,23 @@ function extractBuiltinOrMcpToolName(raw?: string, allowWrapperTitle = false): s
  * 将 ACP `ToolKind`、内置工具名或平台 MCP 工具名映射到已在 `TOOL_LABELS` 注册的中文工具名
  * （直聊外部智能体自身的步骤不再误兜底成 `acp_run`「委派外部智能体」）。
  */
-export function mapAcpToolKindToRegisteredName(
-  kind?: string,
-  name?: string,
-  title?: string,
-  rawInput?: unknown,
+function mapResolvedAcpToolKindToRegisteredName(
+  kind: string | undefined,
+  name: string | undefined,
+  title: string | undefined,
+  rawInput: unknown,
+  allowDeferredUnwrap: boolean,
 ): string {
+  if (allowDeferredUnwrap) {
+    const deferred = unwrapDeferExecuteToolInput(name, rawInput);
+    if (deferred) {
+      // 解包后丢弃外层 title/kind 且不再二次解包，避免外层 DeferExecuteTool 污染或伪装内层工具。
+      return mapResolvedAcpToolKindToRegisteredName(undefined, deferred.toolName, undefined, deferred.params, false);
+    }
+  }
+  if (isDeferExecuteToolWrapper(name)) {
+    return 'acp_step';
+  }
   // 与 permission-gate 同一原则：title 是模型可伪造的展示字段，只有 name 为空时才允许回退看 title。
   const titleHint = name?.trim() ? undefined : title;
   const unwrapped = unwrapMcpToolCallInput(name, titleHint, rawInput);
@@ -284,6 +300,15 @@ export function mapAcpToolKindToRegisteredName(
   }
 }
 
+export function mapAcpToolKindToRegisteredName(
+  kind?: string,
+  name?: string,
+  title?: string,
+  rawInput?: unknown,
+): string {
+  return mapResolvedAcpToolKindToRegisteredName(kind, name, title, rawInput, true);
+}
+
 export interface PreviewableToolInput {
   title: string;
   args?: string;
@@ -321,7 +346,7 @@ export function mergeTrackedToolInput(existing: PreviewableToolInput, rawInput: 
   const merged = serializePreviewArgs(rawInput, fallbackTitle);
   if (!merged.inputObj) return;
   const nextObj: Record<string, unknown> = { ...existing.inputObj, ...merged.inputObj };
-  for (const key of ['Arguments', 'arguments', 'args'] as const) {
+  for (const key of ['Arguments', 'arguments', 'args', 'params'] as const) {
     const prevNested = existing.inputObj?.[key];
     const nextNested = merged.inputObj[key];
     if (isPlainObject(prevNested) && isPlainObject(nextNested)) {
