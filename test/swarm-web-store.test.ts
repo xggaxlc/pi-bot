@@ -109,8 +109,16 @@ test('B2/B5: stale GET never overwrites newer detail/SSE, openSwarmDrawer skips 
   }) as typeof fetch;
 
   // Opening a new drawer does not trigger duplicate fetches (SwarmDrawer effect owns initial load).
+  swarmStore.openSwarmDrawer('sw_tab', 'changes');
+  assert.equal(swarmStore.getSwarmState().activeDrawerTab, 'changes');
+  assert.equal(requested.length, 0);
+  swarmStore.resetSwarmStoreForTest();
+
   swarmStore.openSwarmDrawer('sw2');
   assert.equal(requested.length, 0);
+  assert.equal(swarmStore.getSwarmState().activeDrawerTab, 'progress');
+  swarmStore.setSwarmDrawerTab('board');
+  assert.equal(swarmStore.getSwarmState().activeDrawerTab, 'board');
 
   // Two overlapping detail requests: second resolves newer, first resolves older afterwards -> must keep newer.
   const p1 = swarmStore.fetchSwarmDetail('sw2');
@@ -165,11 +173,22 @@ test('B3/B4/B6 source guards: errors surfaced, no fake active/80 defaults, force
   assert.match(drawer, /setActionError/);
   assert.match(drawer, /detailError/);
   assert.match(drawer, /swarm\?\.boardSeq \?\? messages\.length/);
-  assert.match(drawer, /<ul className="max-h-36 sm:max-h-40 overflow-y-auto overscroll-contain/);
-  assert.match(drawer, /line-through text-\[var\(--text-muted\)\]/);
-  assert.match(drawer, /g\.note\?\.trim\(\)/);
-  assert.match(drawer, /overviewSummary/);
+  assert.match(drawer, /<SwarmProgressTab swarm=\{swarm\} \/>/);
+  assert.match(drawer, /value: 'progress'/);
   assert.equal(drawer.includes('flex-nowrap overflow-x-auto sm:flex-wrap gap-1.5'), false);
+  assert.equal(drawer.includes('overviewSummary'), false);
+
+  const progress = readWebSource('features/swarm/SwarmProgressTab.tsx');
+  assert.match(progress, /overscroll-contain/);
+  assert.match(progress, /line-through text-\[var\(--text-muted\)\]/);
+  assert.match(progress, /g\.note\?\.trim\(\)/);
+  assert.match(progress, /overviewSummary/);
+  assert.match(progress, /swarm\.progress\.empty/);
+  assert.match(progress, /swarm\.progress\.openBoard/);
+  assert.equal(progress.includes('overflow-x-auto'), false);
+
+  const wakeRow = readWebSource('features/swarm/SwarmWakeRow.tsx');
+  assert.match(wakeRow, /openSwarmDrawer\(wake\.swarmId, 'board'\)/);
 
   const members = readWebSource('features/swarm/SwarmMembersTab.tsx');
   assert.match(members, /else setForceKillMember\(null\)/);

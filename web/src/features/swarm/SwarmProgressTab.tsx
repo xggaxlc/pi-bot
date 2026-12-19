@@ -1,0 +1,164 @@
+import React from 'react';
+import { AlertCircle, CheckCircle2, Circle, Loader2 } from 'lucide-react';
+import type { SwarmDetailView } from '../../types';
+import { setSwarmDrawerTab } from '../../store/swarmStore';
+import { useI18n } from '../../lib/i18n';
+
+function renderGroupStatusIcon(status: string) {
+  switch (status) {
+    case 'done':
+      return <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />;
+    case 'in_progress':
+      return <Loader2 className="w-4 h-4 text-sky-600 dark:text-sky-400 motion-safe:animate-spin shrink-0 mt-0.5" aria-hidden="true" />;
+    case 'blocked':
+      return <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />;
+    default:
+      return <Circle className="w-4 h-4 text-[var(--text-muted)] opacity-70 shrink-0 mt-0.5" aria-hidden="true" />;
+  }
+}
+
+export const SwarmProgressTab: React.FC<{
+  swarm: SwarmDetailView;
+}> = ({ swarm }) => {
+  const { t } = useI18n();
+  const overviewSummary = swarm.overview?.summary?.trim() ?? '';
+  const overviewGroups = swarm.overview?.groups ?? [];
+
+  const groupStatusLabel = (status: string): string => {
+    switch (status) {
+      case 'pending':
+      case 'in_progress':
+      case 'done':
+      case 'blocked':
+        return t(`swarm.groupStatus.${status}`);
+      default:
+        return status;
+    }
+  };
+
+  if (!overviewSummary && overviewGroups.length === 0) {
+    return (
+      <div className="flex flex-col h-full min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-4 pt-2.5 sm:pt-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3">
+        <div className="flex flex-col items-center justify-center gap-2.5 py-10 text-center">
+          <p className="text-[12px] text-[var(--text-muted)]">{t('swarm.progress.empty')}</p>
+          <button
+            type="button"
+            onClick={() => setSwarmDrawerTab('board')}
+            className="px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            {t('swarm.progress.openBoard')}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const totalCount = overviewGroups.length;
+  const doneCount = overviewGroups.filter((g) => g.status === 'done').length;
+  const inProgressCount = overviewGroups.filter((g) => g.status === 'in_progress').length;
+  const blockedCount = overviewGroups.filter((g) => g.status === 'blocked').length;
+  const pct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
+
+  return (
+    <div className="flex flex-col h-full min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-4 pt-2.5 sm:pt-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3 space-y-3">
+      {totalCount > 0 && (
+        <div className="space-y-1.5 min-w-0">
+          <div className="flex items-center justify-between gap-2 text-[11.5px] min-w-0 flex-wrap">
+            <span className="font-medium text-[var(--text-primary)] tabular-nums">
+              {t('swarm.progress.completedCount', { done: doneCount, total: totalCount })}
+            </span>
+            <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+              {inProgressCount > 0 && (
+                <span className="text-sky-700 dark:text-sky-300 tabular-nums">
+                  {t('swarm.groupStatus.in_progress')} {inProgressCount}
+                </span>
+              )}
+              {blockedCount > 0 && (
+                <span className="text-rose-600 dark:text-rose-400 tabular-nums">
+                  {t('swarm.groupStatus.blocked')} {blockedCount}
+                </span>
+              )}
+            </div>
+          </div>
+          <div className="h-1.5 w-full rounded-full bg-[var(--bg-hover)] overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all ${doneCount === totalCount ? 'bg-emerald-500' : 'bg-[var(--accent-brand)]'}`}
+              style={{ width: `${pct}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {overviewSummary && (
+        <p className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[12px] text-[var(--text-secondary)] leading-relaxed break-words">
+          {overviewSummary}
+        </p>
+      )}
+
+      {totalCount > 0 && (
+        <ul className="divide-y divide-[var(--border-subtle)] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] min-w-0">
+          {overviewGroups.map((g) => {
+            const isDone = g.status === 'done';
+            const isInProgress = g.status === 'in_progress';
+            const isBlocked = g.status === 'blocked';
+            const showStatusBadge = isInProgress || isBlocked;
+            const note = g.note?.trim() ?? '';
+            const members = Array.isArray(g.members) ? g.members.filter(Boolean) : [];
+            const statusText = groupStatusLabel(g.status);
+
+            return (
+              <li key={g.id} className="flex items-start gap-2.5 px-3 py-2.5 min-w-0">
+                {renderGroupStatusIcon(g.status)}
+                <div className="flex-1 min-w-0 space-y-1">
+                  <div className="flex items-start justify-between gap-2 min-w-0">
+                    <span
+                      className={
+                        isDone
+                          ? 'text-[12.5px] leading-snug min-w-0 break-words line-through text-[var(--text-muted)]'
+                          : isInProgress || isBlocked
+                            ? 'text-[12.5px] leading-snug min-w-0 break-words font-medium text-[var(--text-primary)]'
+                            : 'text-[12.5px] leading-snug min-w-0 break-words text-[var(--text-secondary)]'
+                      }
+                    >
+                      {g.title}
+                    </span>
+                    {showStatusBadge ? (
+                      <span
+                        className={
+                          isBlocked
+                            ? 'text-[10.5px] font-medium px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-rose-500/10 text-rose-600 dark:text-rose-400 whitespace-nowrap shrink-0'
+                            : 'text-[10.5px] font-medium px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-sky-500/10 text-sky-700 dark:text-sky-300 whitespace-nowrap shrink-0'
+                        }
+                      >
+                        {statusText}
+                      </span>
+                    ) : (
+                      <span className="sr-only">{statusText}</span>
+                    )}
+                  </div>
+                  {note && (
+                    <p className="text-[11.5px] text-[var(--text-muted)] leading-snug break-words">
+                      {note}
+                    </p>
+                  )}
+                  {members.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-0.5 min-w-0">
+                      {members.map((name) => (
+                        <span
+                          key={name}
+                          className="px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--bg-hover)] text-[10.5px] text-[var(--text-secondary)] break-all"
+                        >
+                          @{name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+};
