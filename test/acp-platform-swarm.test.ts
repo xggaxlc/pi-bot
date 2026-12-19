@@ -41,7 +41,7 @@ function makeSwarmDetail(overrides: Record<string, unknown> = {}): any {
     goal: '交付 ACP 支持',
     status: 'running',
     envId: 'mac',
-    repoPath: '/Users/duwei/MyProject/pi-bot',
+    repoPath: '/home/user/demo-repo',
     maxMembers: 8,
     maxConcurrent: 3,
     maxBoardMessages: 100,
