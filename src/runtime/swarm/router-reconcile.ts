@@ -118,7 +118,13 @@ export async function reconcileSwarmOnBoot(host: ReconcileSwarmHost): Promise<{ 
 
     for (const swarmId of listSwarmIdsWithQueuedWakes(host.db.db)) {
       const swarm = getSwarmRow(host.db.db, swarmId);
-      if (!swarm || (host.hasBot && !host.hasBot(swarm.botId))) {
+      if (
+        !swarm ||
+        (host.hasBot && !host.hasBot(swarm.botId)) ||
+        swarm.status === 'completed' ||
+        swarm.status === 'cancelled' ||
+        swarm.status === 'closing'
+      ) {
         cancelQueuedSwarmWakesForSwarm(host.db.db, swarmId, at);
         continue;
       }

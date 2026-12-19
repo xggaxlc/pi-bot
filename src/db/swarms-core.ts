@@ -473,7 +473,11 @@ export function deleteSwarmsForBot(db: DatabaseSync, botId: string, createdBefor
     }
     if (createdBefore === undefined) {
       cachedPrepare(db, 'DELETE FROM swarm_members WHERE bot_id = ?').run(botId);
+    } else {
+      cachedPrepare(db, 'DELETE FROM swarm_members WHERE bot_id = ? AND swarm_id NOT IN (SELECT id FROM swarms)').run(botId);
     }
+    cachedPrepare(db, 'DELETE FROM swarm_wakes WHERE swarm_id NOT IN (SELECT id FROM swarms)').run();
+    cachedPrepare(db, 'DELETE FROM swarm_messages WHERE swarm_id NOT IN (SELECT id FROM swarms)').run();
     return ids.length;
   });
 }

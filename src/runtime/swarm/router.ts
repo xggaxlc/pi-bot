@@ -201,21 +201,19 @@ export class SwarmRouter {
 
     for (const member of listSwarmMemberRows(this.deps.db.db, swarmId)) {
       if (exclude && member.name === exclude) continue;
-      if (member.state !== 'killed') {
+      if (member.state !== 'killed' && (workingNames.has(member.name) || member.state === 'working')) {
         try {
           const conv = await harness.conversation(conversationIdOf(member.conversationId), bgCtx);
           await conv?.abort(bgCtx);
         } catch {
           // best effort
         }
-        if (workingNames.has(member.name) || member.state === 'working') {
-          const updated = updateSwarmMemberStateRow(this.deps.db.db, swarmId, member.name, {
-            state: 'stopped',
-            activeWakeId: '',
-            now: at,
-          });
-          if (updated) this.publishEvent(swarmId, 'member', { member: updated });
-        }
+        const updated = updateSwarmMemberStateRow(this.deps.db.db, swarmId, member.name, {
+          state: 'stopped',
+          activeWakeId: '',
+          now: at,
+        });
+        if (updated) this.publishEvent(swarmId, 'member', { member: updated });
       }
       this.deps.releaseApprovals?.(member.conversationId);
       await this.deps.cancelFollowUpsForConversation?.(member.conversationId).catch(() => {});

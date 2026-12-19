@@ -369,12 +369,9 @@ export class SwarmService {
     const tasks = Array.isArray(input.tasks)
       ? input.tasks.map((t) => String(t ?? '').trim()).filter(Boolean)
       : undefined;
-    const requestedCount =
-      tasks && tasks.length > 0
-        ? tasks.length
-        : typeof input.n === 'number' && Number.isFinite(input.n) && input.n > 0
-          ? Math.floor(input.n)
-          : clampPositiveInt(input.n, 1, 1, swarm.maxMembers);
+    const requestedCount = tasks && tasks.length > 0 ? tasks.length
+      : typeof input.n === 'number' && Number.isFinite(input.n) && input.n > 0 ? Math.max(1, Math.floor(input.n))
+      : clampPositiveInt(input.n, 1, 1, swarm.maxMembers);
     const existingRows = listSwarmMemberRows(this.deps.db.db, swarm.id);
     const existingAlive = existingRows.filter((m) => m.state !== 'killed');
     if (existingAlive.length + requestedCount > swarm.maxMembers) {
@@ -629,11 +626,9 @@ export class SwarmService {
       return { ok: false, message: 'Swarm已结束，无法更新概览。' };
     }
     const at = this.now();
-    updateSwarmOverviewRow(
-      this.deps.db.db,
-      swarm.id,
-      {
-        ...(input.summary?.trim() ? { summary: Array.from(input.summary.trim()).slice(0, 1000).join('') } : {}),
+    const nextSummary = input.summary !== undefined ? Array.from(input.summary.trim()).slice(0, 1000).join('') : swarm.overview?.summary;
+    updateSwarmOverviewRow(this.deps.db.db, swarm.id, {
+      ...(nextSummary ? { summary: nextSummary } : {}),
         groups: Array.isArray(input.groups)
           ? input.groups.slice(0, 12).map((g) => ({
               id: Array.from(String(g.id ?? '').trim() || 'group').slice(0, 64).join(''),
@@ -646,9 +641,7 @@ export class SwarmService {
             }))
           : (swarm.overview?.groups ?? []),
         updatedAt: at,
-      },
-      at,
-    );
+    }, at);
     this.router.publishEvent(swarm.id, 'updated');
     return { ok: true, message: '已更新Swarm概览。', swarm: this.router.viewOf(swarm.id) };
   }

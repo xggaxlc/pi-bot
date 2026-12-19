@@ -1063,3 +1063,186 @@ test('P2: board header neutralization, urgent steer XML wrap, and expired deadli
   assert.match(dlRes.message, /截止时间/);
   assert.equal(dlRes.message.includes('已安排唤醒'), false);
 });
+
+test('P1-A: coordinator timeout must not abort main conversation', async () => {
+  const { createSwarmTurnTask } = await import('../src/runtime/swarm/turn-task.js');
+  const { appendSwarmMessageTx } = await import('../src/db/swarms.js');
+  const startedAt = 1_700_002_600_000;
+  seedSwarm('sw_p1a_coord', ['dev'], {}, startedAt);
+  const m1 = appendSwarmMessageTx(sql, { swarmId: 'sw_p1a_coord', author: 'dev', kind: 'update', mentions: ['coordinator'], body: 'done', now: startedAt }).message;
+  const { wake } = enqueueOrCoalesceSwarmWakeTx(sql, { id: 'wk_p1a_coord', swarmId: 'sw_p1a_coord', memberName: 'coordinator', fromSeq: 1, toSeq: m1.seq, now: startedAt });
+  markSwarmWakeRunning(sql, wake.id, startedAt);
+
+  let convAborted = false;
+  const slowHarness = {
+    async conversation() {
+      return {
+        async submit() {
+          return {
+            wait() { return new Promise(() => {}); },
+            async abort() { return 'aborted'; },
+          };
+        },
+        async abort() { convAborted = true; },
+      };
+    },
+  };
+  const task = createSwarmTurnTask({
+    db: botDb,
+    harness: () => slowHarness as any,
+    threads: () => ({ ensureAgentChange: async () => false, refreshMemory: async () => {} }) as any,
+    callbacks: { onWakeSettled: async () => {}, autoPostFallbackReply: async () => {}, publishEvent: () => {} },
+    now: () => startedAt + 9_950,
+    turnTimeoutMs: 10_000,
+  });
+  let terminal: any;
+  await task.definition.phases.run(
+    { input: { swarmId: 'sw_p1a_coord', wakeId: wake.id, memberName: 'coordinator' }, state: { checkpoint: { phase: 'run', startedAt } } } as any,
+    {
+      commit: async (fn: any) => { terminal = fn(); },
+      setTimer: (fn: () => void) => { queueMicrotask(fn); return () => {}; },
+    } as any,
+    { abortSignal: new AbortController().signal } as any,
+  );
+  assert.equal(convAborted, false, 'coordinator timeout must not abort the main DM conversation');
+  assert.equal(terminal.outcome.result.status, 'failed');
+  assert.equal(getSwarmWakeRow(sql, wake.id)?.status, 'failed');
+});
+
+test('P2: fallback re-checks wake cancellation and abort commit error is swallowed', async () => {
+  const { createSwarmTurnTask } = await import('../src/runtime/swarm/turn-task.js');
+  const { appendSwarmMessageTx } = await import('../src/db/swarms.js');
+  const fakeNow = 1_700_002_700_000;
+  seedSwarm('sw_p2_fb', ['dev'], {}, fakeNow);
+  const m1 = appendSwarmMessageTx(sql, { swarmId: 'sw_p2_fb', author: 'coordinator', kind: 'brief', mentions: ['dev'], body: 'work', now: fakeNow }).message;
+  const { wake } = enqueueOrCoalesceSwarmWakeTx(sql, { id: 'wk_p2_fb', swarmId: 'sw_p2_fb', memberName: 'dev', fromSeq: 1, toSeq: m1.seq, now: fakeNow });
+  markSwarmWakeRunning(sql, wake.id, fakeNow);
+  updateSwarmMemberStateRow(sql, 'sw_p2_fb', 'dev', { state: 'working', activeWakeId: wake.id, now: fakeNow });
+
+  let fallbackCalled = false;
+  const fbHarness = {
+    async conversation() {
+      return {
+        async submit() {
+          return {
+            async wait() { return { status: 'answered' }; },
+            async abort() { return 'aborted'; },
+          };
+        },
+        async entries() {
+          // Simulate abort arriving during readSessionAnswer.
+          setSwarmWakeStatusForTest(wake.id, 'cancelled');
+          return { items: [{ kind: 'pi.assistant', model: [{ role: 'assistant', content: 'late reply' }] }] };
+        },
+        async abort() {},
+      };
+    },
+  };
+  function setSwarmWakeStatusForTest(id: string, status: string) {
+    sql.prepare('UPDATE swarm_wakes SET status = ? WHERE id = ?').run(status, id);
+  }
+  const task = createSwarmTurnTask({
+    db: botDb,
+    harness: () => fbHarness as any,
+    threads: () => ({ ensureAgentChange: async () => false, refreshMemory: async () => {} }) as any,
+    callbacks: {
+      onWakeSettled: async () => {},
+      autoPostFallbackReply: async () => { fallbackCalled = true; },
+      publishEvent: () => {},
+    },
+    now: () => fakeNow,
+  });
+  await task.definition.phases.run(
+    { input: { swarmId: 'sw_p2_fb', wakeId: wake.id, memberName: 'dev' }, state: { checkpoint: { phase: 'run', startedAt: fakeNow } } } as any,
+    { commit: async () => {}, setTimer: () => () => {} } as any,
+    { abortSignal: new AbortController().signal } as any,
+  );
+  assert.equal(fallbackCalled, false);
+  assert.equal(getSwarmWakeRow(sql, wake.id)?.status, 'cancelled');
+  assert.equal(getSwarmMemberRow(sql, 'sw_p2_fb', 'dev')?.lastDeliveredSeq, 0);
+
+  // Abort branch swallows commit throwing under durable abort mark.
+  const { wake: wake2 } = enqueueOrCoalesceSwarmWakeTx(sql, { id: 'wk_p2_ab', swarmId: 'sw_p2_fb', memberName: 'dev', fromSeq: 1, toSeq: m1.seq, now: fakeNow + 1 });
+  markSwarmWakeRunning(sql, wake2.id, fakeNow + 1);
+  const abortCtrl = new AbortController();
+  const abHarness = {
+    async conversation() {
+      return {
+        async submit() {
+          return {
+            async wait() { abortCtrl.abort(); throw new Error('aborted'); },
+            async abort() { return 'aborted'; },
+          };
+        },
+        async abort() {},
+      };
+    },
+  };
+  const task2 = createSwarmTurnTask({
+    db: botDb,
+    harness: () => abHarness as any,
+    threads: () => ({ ensureAgentChange: async () => false, refreshMemory: async () => {} }) as any,
+    callbacks: { onWakeSettled: async () => {}, autoPostFallbackReply: async () => {}, publishEvent: () => {} },
+    now: () => fakeNow + 1,
+  });
+  await task2.definition.phases.run(
+    { input: { swarmId: 'sw_p2_fb', wakeId: wake2.id, memberName: 'dev' }, state: { checkpoint: { phase: 'run', startedAt: fakeNow + 1 } } } as any,
+    { commit: async () => { throw new Error('durable abort mark active'); }, setTimer: () => () => {} } as any,
+    { abortSignal: abortCtrl.signal } as any,
+  );
+  assert.equal(getSwarmWakeRow(sql, wake2.id)?.status, 'cancelled');
+});
+
+test('P2: abortActiveWork skips idle members, reconcile cancels terminal queued wakes, neutralizeBoardBody skips code', async () => {
+  const { neutralizeBoardBody } = await import('../src/runtime/swarm/mentions.js');
+  const { neutralizeIdentityPrefixes } = await import('../src/security/external-content.js');
+  const { reconcileSwarmOnBoot } = await import('../src/runtime/swarm/router-reconcile.js');
+  const { updateSwarmStatusRow } = await import('../src/db/swarms.js');
+  const fakeNow = 1_700_002_800_000;
+
+  // neutralizeBoardBody skips fenced code and inline code, neutralizes prose.
+  const body = 'hi [#12 user (note)]\n`[#34 inline]`\n```\n[#56 fenced]\n```\n[#78 after]';
+  const safe = neutralizeBoardBody(body, neutralizeIdentityPrefixes);
+  assert.equal(safe.includes('[#12 '), false);
+  assert.equal(safe.includes('[#78 '), false);
+  assert.equal(safe.includes('`[#34 inline]`'), true);
+  assert.equal(safe.includes('[#56 fenced]'), true);
+
+  // abortActiveWork only aborts working members, not waiting ones.
+  const [workCid, idleCid] = seedSwarm('sw_p2_idle', ['work', 'idle'], {}, fakeNow);
+  updateSwarmMemberStateRow(sql, 'sw_p2_idle', 'work', { state: 'working', now: fakeNow });
+  updateSwarmMemberStateRow(sql, 'sw_p2_idle', 'idle', { state: 'waiting', now: fakeNow });
+  const aborted: string[] = [];
+  const idleHarness = {
+    async conversation(cid: unknown) { return { async abort() { aborted.push(String(cid)); } }; },
+    async inspect() { return { tasks: [] }; },
+  };
+  const router = new SwarmRouter(
+    { db: botDb, events: new EventBus(), harness: () => idleHarness as any, now: () => fakeNow },
+    async () => '777',
+  );
+  await router.abortActiveWork('sw_p2_idle', fakeNow);
+  assert.deepEqual(aborted, [workCid]);
+  assert.equal(aborted.includes(idleCid), false);
+
+  // reconcileSwarmOnBoot cancels queued wakes for completed/cancelled/closing swarms, preserves paused.
+  for (const status of ['completed', 'cancelled', 'closing', 'paused'] as const) {
+    const id = `sw_rec_${status}`;
+    seedSwarm(id, ['dev'], {}, fakeNow);
+    enqueueOrCoalesceSwarmWakeTx(sql, { id: `wk_rec_${status}`, swarmId: id, memberName: 'dev', fromSeq: 1, toSeq: 1, now: fakeNow });
+    updateSwarmStatusRow(sql, id, { status, now: fakeNow });
+  }
+  await reconcileSwarmOnBoot({
+    db: botDb,
+    harness: () => idleHarness as any,
+    now: () => fakeNow + 10,
+    bgCtx: {} as any,
+    publishMessage: () => {},
+    enqueueCoordinatorWake: () => {},
+    pump: async () => {},
+  });
+  assert.equal(getSwarmWakeRow(sql, 'wk_rec_completed')?.status, 'cancelled');
+  assert.equal(getSwarmWakeRow(sql, 'wk_rec_cancelled')?.status, 'cancelled');
+  assert.equal(getSwarmWakeRow(sql, 'wk_rec_closing')?.status, 'cancelled');
+  assert.equal(getSwarmWakeRow(sql, 'wk_rec_paused')?.status, 'queued');
+});

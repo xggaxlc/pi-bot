@@ -225,20 +225,18 @@ export async function closeSwarmControl(
     ctx.deps.releaseApprovals?.(member.conversationId);
     await ctx.deps.cancelFollowUpsForConversation?.(member.conversationId).catch(() => {});
     await ctx.deps.stopBackgroundJobsForConversation?.(member.conversationId, 'Swarm已结束').catch(() => {});
-    if (member.state !== 'killed') {
+    if (member.state !== 'killed' && (workingNames.has(member.name) || member.state === 'working')) {
       try {
         const conv = await ctx.deps.harness().conversation(conversationIdOf(member.conversationId), bgCtx);
         await conv?.abort(bgCtx);
       } catch {
         // best effort
       }
-      if (workingNames.has(member.name) || member.state === 'working') {
-        updateSwarmMemberStateRow(ctx.deps.db.db, swarm.id, member.name, {
-          state: 'stopped',
-          activeWakeId: '',
-          now: at,
-        });
-      }
+      updateSwarmMemberStateRow(ctx.deps.db.db, swarm.id, member.name, {
+        state: 'stopped',
+        activeWakeId: '',
+        now: at,
+      });
     }
   }
 

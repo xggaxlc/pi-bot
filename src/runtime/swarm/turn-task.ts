@@ -210,26 +210,37 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
           } else if (waited.timedOut) {
             settledStatus = 'failed';
             settledError = '本轮执行超时，已停止。';
-            try {
-              await conversation.abort(bgCtx);
-            } catch (abortError) {
-              log.warn(`aborting timed-out swarm turn ${swarmId}/${memberName} failed`, abortError);
+            // 协调者会话即主对话，超时不得 abort 整条会话，以免打断用户前台生成或排队消息。
+            if (!isCoordinator) {
+              try {
+                await conversation.abort(bgCtx);
+              } catch (abortError) {
+                log.warn(`aborting timed-out swarm turn ${swarmId}/${memberName} failed`, abortError);
+              }
             }
           } else if (!waited.settled || waited.settled.status === 'unanswered') {
             settledStatus = 'failed';
             settledError = '本轮未能完成（可能被中断或模型出错）。';
           } else if (!isCoordinator) {
             // 零发帖兜底：分身正常完成却忘了调 swarm_post 时，服务端自动把本轮回复摘要代发给 @coordinator。
+            const isCancelledNow = () =>
+              Boolean(ctx.abortSignal?.aborted) || getSwarmWakeRow(deps.db.db, wakeId)?.status === 'cancelled';
             const posted = hasMemberPostedSinceRow(deps.db.db, swarmId, memberName, startedAt);
-            if (!posted) {
+            if (!posted && !isCancelledNow()) {
               const answer = await readSessionAnswer(
                 { conversationById: (id) => deps.harness().conversation(conversationIdOf(id), bgCtx) },
                 targetConversationId,
                 bgCtx,
               );
-              if (answer.trim()) {
+              if (isCancelledNow()) {
+                settledStatus = 'cancelled';
+                settledError = '已中止';
+              } else if (answer.trim()) {
                 await deps.callbacks.autoPostFallbackReply(swarmId, memberName, answer);
               }
+            } else if (isCancelledNow()) {
+              settledStatus = 'cancelled';
+              settledError = '已中止';
             }
           }
         } catch (error) {
@@ -247,7 +258,11 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
         if (ctx.abortSignal?.aborted) {
           // abort 时禁止零发帖兜底、推进水位、置 waiting 或触发 onWakeSettled，成员状态交由 abort hook 收尾。
           settleSwarmWake(deps.db.db, wakeId, 'cancelled', doneAt, '已中止');
-          await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx);
+          try {
+            await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx);
+          } catch {
+            // 真实调度器下已有 durable abort mark 时 commit 会抛错，交由 abort hook 收尾。
+          }
           return;
         }
         settleSwarmWake(
