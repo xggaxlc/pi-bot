@@ -370,13 +370,17 @@ test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () =
     assert.equal(SWARM_MEMBER_CAPABILITY_VIEW.omit?.has(name), true, `expected ${name} omitted`);
   }
 
-  // F17: unknown / disabled / readOnly remote env rejected even when repoPath is empty.
+  // F17: unknown / disabled / readOnly remote env rejected even when repoPath is empty (derived from bot defaultEnv / thread env).
   const botFix = platform.store.createBot({ name: 'SwarmFixBot', model: primaryModel });
   const dmFix = String((await platform.ensureDmThread(botFix.id)).id);
-  const badUnknown = await platform.swarms.createSwarm({ botId: botFix.id, conversationId: dmFix, goal: 'bad env', envId: 'no-such-env' });
+  const botUnknownEnv = platform.store.createBot({ name: 'SwarmUnknownEnvBot', model: primaryModel, defaultEnv: 'no-such-env' });
+  const dmUnknownEnv = String((await platform.ensureDmThread(botUnknownEnv.id)).id);
+  const badUnknown = await platform.swarms.createSwarm({ botId: botUnknownEnv.id, conversationId: dmUnknownEnv, goal: 'bad env' });
   assert.equal(badUnknown.ok, false);
   upsertEnvironment({ id: 'ro-env', name: 'ReadOnly', description: '', host: '127.0.0.1', port: 22, user: 'ubuntu', cwd: '/tmp', enabled: true, readOnly: true });
-  const badRo = await platform.swarms.createSwarm({ botId: botFix.id, conversationId: dmFix, goal: 'ro env', envId: 'ro-env' });
+  const botRoEnv = platform.store.createBot({ name: 'SwarmRoEnvBot', model: primaryModel, defaultEnv: 'ro-env' });
+  const dmRoEnv = String((await platform.ensureDmThread(botRoEnv.id)).id);
+  const badRo = await platform.swarms.createSwarm({ botId: botRoEnv.id, conversationId: dmRoEnv, goal: 'ro env' });
   assert.equal(badRo.ok, false);
 
   // F5: createSwarm with local git repo, add worktree worker, verify AgentDoc.cwd & refreshMemory, fork to inherit clears cwd.
@@ -618,7 +622,7 @@ test('G1/G2/G3/G8(F13)/G9: registry installs swarm-worker, local env preserved, 
   }
   assert.equal(allToolNames.has('swarm'), false, 'member session must not expose coordinator swarm tool');
 
-  // G3: explicit envId='local' overrides bot.defaultEnv remote environment on member thread doc.
+  // G3: swarm inherits coordinator env (thread.env ?? bot.defaultEnv ?? local); legacy explicit envId is ignored.
   upsertEnvironment({
     id: 'remote-def-g3',
     name: 'RemoteDefaultG3',
@@ -636,20 +640,46 @@ test('G1/G2/G3/G8(F13)/G9: registry installs swarm-worker, local env preserved, 
     defaultEnv: 'remote-def-g3',
   });
   const remoteDm = String((await platform.ensureDmThread(remoteBot.id)).id);
-  const localSwarmRes = await platform.swarms.createSwarm({
+  const remoteSwarmRes = await platform.swarms.createSwarm({
     botId: remoteBot.id,
     conversationId: remoteDm,
-    goal: 'explicit local beats remote default',
-    envId: 'local',
+    goal: 'inherits bot defaultEnv and ignores legacy envId',
+    ...({ envId: 'local' } as Record<string, unknown>),
   });
-  assert.equal(localSwarmRes.ok, true);
-  if (!localSwarmRes.ok) return;
-  const g3SwarmId = localSwarmRes.swarm.id;
-  const localAdd = await platform.swarms.addMembers({ swarmId: g3SwarmId, name: 'loc', brief: 'run locally' });
-  assert.equal(localAdd.ok, true, localAdd.message);
-  const locThread = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(localAdd.members![0]!.conversationId), ctx);
-  assert.equal(locThread?.env, 'local');
-  assert.equal(resolveConversationEnvId(locThread?.env, remoteBot.defaultEnv), 'local');
+  assert.equal(remoteSwarmRes.ok, true);
+  if (!remoteSwarmRes.ok) return;
+  assert.equal(remoteSwarmRes.swarm.envId, 'remote-def-g3');
+  const g3SwarmId = remoteSwarmRes.swarm.id;
+  const remoteAdd = await platform.swarms.addMembers({ swarmId: g3SwarmId, name: 'loc', brief: 'inherit remote default' });
+  assert.equal(remoteAdd.ok, true, remoteAdd.message);
+  const locThread = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(remoteAdd.members![0]!.conversationId), ctx);
+  assert.equal(locThread?.env, 'remote-def-g3');
+  assert.equal(resolveConversationEnvId(locThread?.env, remoteBot.defaultEnv), 'remote-def-g3');
+
+  // Coordinator thread env beats bot.defaultEnv and still ignores legacy explicit envId.
+  const threadLocalBot = platform.store.createBot({
+    name: 'SwarmThreadEnvWins',
+    model: primaryModel,
+    defaultEnv: 'remote-def-g3',
+  });
+  const threadLocalDm = String((await platform.ensureDmThread(threadLocalBot.id)).id);
+  await platform.harnessInstance.commit(async (tx) => {
+    const doc = await tx.doc(AppThread, conversationIdOf(threadLocalDm));
+    doc.env = 'local';
+  }, ctx);
+  const threadLocalRes = await platform.swarms.createSwarm({
+    botId: threadLocalBot.id,
+    conversationId: threadLocalDm,
+    goal: 'thread env beats bot defaultEnv',
+    ...({ envId: 'remote-def-g3' } as Record<string, unknown>),
+  });
+  assert.equal(threadLocalRes.ok, true);
+  if (!threadLocalRes.ok) return;
+  assert.equal(threadLocalRes.swarm.envId, 'local');
+  const threadLocalAdd = await platform.swarms.addMembers({ swarmId: threadLocalRes.swarm.id, name: 'loc2', brief: 'inherit thread local' });
+  assert.equal(threadLocalAdd.ok, true, threadLocalAdd.message);
+  const loc2Thread = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(threadLocalAdd.members![0]!.conversationId), ctx);
+  assert.equal(loc2Thread?.env, 'local');
 
   // G8 (F13): createSwarm conflict path both normally and when bypassing pre-check to hit UNIQUE constraint catch.
   const normalConflict = await platform.swarms.createSwarm({

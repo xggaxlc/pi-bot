@@ -21,10 +21,6 @@ export function buildSwarmToolDefinitions(): McpToolDef[] {
             type: 'string',
             description: 'create 可选：绑定仓库的绝对路径（成员 worktree 隔离用）；省略则不绑仓库。',
           },
-          envId: {
-            type: 'string',
-            description: 'create 可选：运行环境 id（local 或远程环境）；省略则用 Bot 默认环境。',
-          },
           name: { type: 'string', description: '成员名（add/model/kill 使用）：小写字母/数字/-/_，1–24 位。' },
           brief: { type: 'string', description: 'add 必填：分身初始任务书，自包含并自动发到消息板 @成员。' },
           role: { type: 'string', description: 'add 可选：worker（默认）或 verifier。' },

@@ -267,7 +267,6 @@ test('4. dispatch：dm 可调 swarm 管理/消息板工具，参数与 actor 正
     goal: '做 ACP 支持',
     title: undefined,
     repoPath: undefined,
-    envId: undefined,
     skipKickoff: true,
   });
 

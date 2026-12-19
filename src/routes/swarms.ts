@@ -13,7 +13,6 @@ export function registerSwarms(app: Hono, platform: Platform): void {
       conversationId?: string;
       title?: string;
       goal?: string;
-      envId?: string;
       repoPath?: string;
       maxMembers?: number;
       maxConcurrent?: number;
@@ -29,7 +28,6 @@ export function registerSwarms(app: Hono, platform: Platform): void {
       conversationId,
       title: typeof body.title === 'string' ? body.title : undefined,
       goal,
-      envId: typeof body.envId === 'string' ? body.envId : undefined,
       repoPath: typeof body.repoPath === 'string' ? body.repoPath : undefined,
       maxMembers: typeof body.maxMembers === 'number' ? body.maxMembers : undefined,
       maxConcurrent: typeof body.maxConcurrent === 'number' ? body.maxConcurrent : undefined,

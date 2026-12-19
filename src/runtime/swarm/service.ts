@@ -236,7 +236,7 @@ export class SwarmService {
     const { maxMembers, maxConcurrent, maxBoardMessages, maxAutoWakes, deadlineMin } = resolveSwarmBudgets(bot.id, input);
     const deadlineMs = deadlineMin * 60_000;
     const coordThreadDoc = await this.deps.harness().snapshot(AppThread, conversationIdOf(conversationId), bgCtx).catch(() => undefined);
-    const envId = resolveEffectiveSwarmEnvId(input.envId, coordThreadDoc?.env, bot.defaultEnv);
+    const envId = resolveEffectiveSwarmEnvId(coordThreadDoc?.env, bot.defaultEnv);
     if (!isLocalEnvId(envId)) {
       const envCfg = getEnvironment(envId);
       if (!envCfg) {

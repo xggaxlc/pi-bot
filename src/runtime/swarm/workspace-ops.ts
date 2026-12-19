@@ -14,12 +14,9 @@ import {
 } from './worktree.js';
 
 export function resolveEffectiveSwarmEnvId(
-  explicitEnvId: string | undefined,
   coordinatorThreadEnv: string | undefined,
   botDefaultEnv: string | undefined,
 ): string {
-  const explicit = (explicitEnvId ?? '').trim();
-  if (explicit) return explicit;
   return resolveConversationEnvId(coordinatorThreadEnv, botDefaultEnv);
 }
 

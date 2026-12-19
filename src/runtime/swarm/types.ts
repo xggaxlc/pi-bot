@@ -117,7 +117,6 @@ export interface CreateSwarmInput {
   conversationId: string;
   goal: string;
   title?: string;
-  envId?: string;
   repoPath?: string;
   maxMembers?: number;
   maxConcurrent?: number;

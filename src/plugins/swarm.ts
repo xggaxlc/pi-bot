@@ -38,7 +38,6 @@ export function createSwarmPlugin(services: PluginServices) {
       goal: opt(str({ description: 'create 必填：Swarm 总目标，写清要交付的内容与验收方式。' })),
       title: opt(str({ description: 'create 可选：Swarm 标题，默认取 goal 首行。' })),
       repoPath: opt(str({ description: 'create 可选：绑定仓库的绝对路径（成员 worktree 隔离用）；省略则不绑仓库。' })),
-      envId: opt(str({ description: 'create 可选：运行环境 id（local 或远程环境）；省略则用 Bot 默认环境。' })),
       name: opt(str({ description: '成员名（add/model/kill 使用）：小写字母/数字/-/_，1–24 位。' })),
       brief: opt(str({ description: 'add 必填：分身初始任务书，自包含并自动发到消息板 @成员。' })),
       role: opt(str({ description: 'add 可选：worker（默认）或 verifier。' })),

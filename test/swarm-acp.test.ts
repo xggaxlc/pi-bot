@@ -39,14 +39,13 @@ after(async () => {
 });
 
 async function newSwarm(name: string, envId?: string): Promise<{ botId: string; dm: string; swarmId: string }> {
-  const bot = platform.store.createBot({ name, model });
+  const bot = platform.store.createBot({ name, model, ...(envId ? { defaultEnv: envId } : {}) });
   const dm = String((await platform.ensureDmThread(bot.id)).id);
   const created = await platform.swarms.createSwarm({
     botId: bot.id,
     conversationId: dm,
     goal: `ACP swarm ${name}`,
     skipKickoff: true,
-    ...(envId ? { envId } : {}),
   });
   assert.equal(created.ok, true, created.ok ? '' : created.message);
   if (!created.ok) throw new Error(created.message);
