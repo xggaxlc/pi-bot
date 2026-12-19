@@ -386,6 +386,38 @@ test('P2: v16 -> v18 bot.db migration creates all 4 swarm tables idempotently', 
   }
 });
 
+test('v17 -> v18 bot.db migration adds swarm_members.acp_agent_id idempotently and keeps rows', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { migrateBotDb } = await import('../src/db/schema.js');
+  const migDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-sw-mig18-'));
+  const raw = new DatabaseSync(path.join(migDir, 'legacy.db'));
+  try {
+    migrateBotDb(raw);
+    // 回到 v17：去掉 v18 新增的列，并写入一个旧成员行。
+    raw.exec('ALTER TABLE swarm_members DROP COLUMN acp_agent_id');
+    raw.exec('PRAGMA user_version = 17');
+    raw.prepare(
+      `INSERT INTO swarm_members (swarm_id, name, bot_id, conversation_id, role, state, model_provider, model_id, thinking_level, forked_from, workspace_mode, workspace_path, workspace_branch, base_commit, last_delivered_seq, last_read_seq, active_wake_id, wake_count, error, created_at, updated_at)
+       VALUES ('sw_old', 'dev', 'bot-old', '9101', 'worker', 'waiting', 'p', 'm', 'high', '', 'inherit', '', '', '', 0, 0, '', 0, '', 1, 1)`,
+    ).run();
+
+    migrateBotDb(raw);
+    migrateBotDb(raw);
+    assert.equal((raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, BOT_DB_SCHEMA_VERSION);
+    const columns = (raw.prepare('PRAGMA table_info(swarm_members)').all() as { name: string }[]).map((c) => c.name);
+    assert.ok(columns.includes('acp_agent_id'), 'v17 -> v18 应补上 acp_agent_id 列');
+    const row = raw.prepare("SELECT acp_agent_id, model_id FROM swarm_members WHERE swarm_id = 'sw_old' AND name = 'dev'").get() as {
+      acp_agent_id: string;
+      model_id: string;
+    };
+    assert.equal(row.acp_agent_id, '', '旧行默认空串（原生成员）');
+    assert.equal(row.model_id, 'm', '旧行的原生模型字段保留');
+  } finally {
+    raw.close();
+    fs.rmSync(migDir, { recursive: true, force: true });
+  }
+});
+
 test('P2: mentions ignore URLs, assignments, inline code, and fenced code blocks', () => {
   const members = [
     { swarmId: 'sw_url', name: 'dev', botId: 'b1', conversationId: 'c1', role: 'worker' as const, state: 'waiting' as const, workspaceMode: 'inherit' as const, workspacePath: '', workspaceBranch: '', baseCommit: '', lastDeliveredSeq: 0, lastReadSeq: 0, wakeCount: 0, error: '', createdAt: 0, updatedAt: 0 },
