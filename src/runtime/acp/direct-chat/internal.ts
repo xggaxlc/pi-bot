@@ -17,6 +17,8 @@ import type { AcpStreamProjector } from '../stream-projector.js';
 import type {
   PendingDirectMessage,
   ActiveDirectConversation,
+  DirectTurnResult,
+  AcpAbortOptions,
   AcpDirectChatRunnerDeps,
   AcpDirectSendInput,
   AcpSystemInput,
@@ -104,16 +106,16 @@ export interface AcpDirectChatRunnerInternal {
     item: PendingDirectMessage,
   ): Promise<void>;
 
-  recordCancelledNote(run: ActiveDirectConversation): Promise<void>;
+  recordCancelledNote(run: ActiveDirectConversation): Promise<DirectTurnResult>;
 
   executeOneTurn(
     conversationId: string,
     run: ActiveDirectConversation,
     item: PendingDirectMessage,
     abortController: AbortController,
-  ): Promise<void>;
+  ): Promise<DirectTurnResult>;
 
-  abort(conversationId: string): Promise<void>;
+  abort(conversationId: string, options?: AcpAbortOptions): Promise<void>;
 
   resetSession(conversationId: string, bot: BotConfig): Promise<void>;
 

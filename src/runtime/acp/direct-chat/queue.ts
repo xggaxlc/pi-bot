@@ -23,6 +23,8 @@ import { replyContext } from '../../message-reply.js';
 import {
   log,
   sessionKindOfThread,
+  createTurnSettlement,
+  settleTurnItem,
 } from './shared.js';
 import type {
   PendingDirectMessage,
@@ -30,6 +32,11 @@ import type {
   AcpDirectSendInput,
 } from './types.js';
 import type { AcpDirectChatRunnerInternal } from './internal.js';
+
+/** 任务 / 分身 / 定时执行会话：一轮等整条队列跑完才结算（插话、追加、interrupt 都属于同一轮）。 */
+function sessionCarriesRound(kind: AcpBridgeSessionKind): boolean {
+  return kind === 'assignment' || kind === 'subagent' || kind === 'routine';
+}
 
 export function getLiveState(this: AcpDirectChatRunnerInternal, conversationId: string): LiveStateView | undefined {
     const run = this.runs.get(conversationId);
@@ -174,7 +181,8 @@ export function cancelQueueItem(this: AcpDirectChatRunnerInternal, conversationI
     if (!run) return false;
     const idx = run.queue.findIndex((item) => item.id === submissionId);
     if (idx < 0) return false;
-    run.queue.splice(idx, 1);
+    const [removed] = run.queue.splice(idx, 1);
+    settleTurnItem(removed!, { ok: false, text: '', cancelled: true });
     this.projector.emitNow(conversationId, run);
     return true;
   }
@@ -272,8 +280,23 @@ export function enqueueTurn(
     sessionKind: AcpBridgeSessionKind,
     taskId?: string,
   ): ActiveDirectConversation {
+    const callerOwnsSettlement = Boolean(item.settlement);
+    // 每条消息都带一份自己的结算（`runWorkerTurn` 提前建好自己那份；其它入口在这里补）。
+    if (!item.settlement) item.settlement = createTurnSettlement();
+
     const existing = this.runs.get(conversationId);
     if (existing) {
+      const carriesRound = sessionCarriesRound(existing.sessionKind);
+      if (
+        carriesRound &&
+        callerOwnsSettlement &&
+        (!existing.roundSettlement || existing.roundSettlement.settled)
+      ) {
+        // 任务 / 分身 / 定时执行会话里的 worker turn：本轮由整条队列跑完才结算（旧语义），结算对象改挂在
+        // active 上；这条消息自己也留一份结算（即时完成，没人等它）。插话 / 追加 / interrupt 仍属同一轮。
+        existing.roundSettlement = item.settlement;
+        item.settlement = createTurnSettlement();
+      }
       if (mode === 'interrupt') {
         existing.cancelRequested = true;
         existing.currentAbort?.abort();
@@ -285,12 +308,16 @@ export function enqueueTurn(
       return existing;
     }
 
+    const carriesRound = sessionCarriesRound(sessionKind);
+    const roundSettlement = carriesRound && callerOwnsSettlement ? item.settlement : undefined;
+    if (roundSettlement) item.settlement = createTurnSettlement();
     const active: ActiveDirectConversation = {
       botId: bot.id,
       conversation,
       sessionKind,
       ...(taskId ? { taskId } : {}),
       queue: [item],
+      ...(roundSettlement ? { roundSettlement } : {}),
       cancelRequested: false,
       partial: '',
       partialThinking: '',

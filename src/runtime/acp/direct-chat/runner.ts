@@ -21,6 +21,8 @@ import { AcpStreamProjector } from '../stream-projector.js';
 import type {
   PendingDirectMessage,
   ActiveDirectConversation,
+  DirectTurnResult,
+  AcpAbortOptions,
   AcpDirectChatRunnerDeps,
   AcpDirectSendInput,
   AcpSystemInput,
@@ -211,7 +213,7 @@ export class AcpDirectChatRunner {
     return writeDeferredEntryImpl.call(this as unknown as AcpDirectChatRunnerInternal, run, item);
   }
 
-  private async recordCancelledNote(run: ActiveDirectConversation): Promise<void> {
+  private async recordCancelledNote(run: ActiveDirectConversation): Promise<DirectTurnResult> {
     return recordCancelledNoteImpl.call(this as unknown as AcpDirectChatRunnerInternal, run);
   }
 
@@ -220,12 +222,12 @@ export class AcpDirectChatRunner {
     run: ActiveDirectConversation,
     item: PendingDirectMessage,
     abortController: AbortController,
-  ): Promise<void> {
+  ): Promise<DirectTurnResult> {
     return executeOneTurnImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId, run, item, abortController);
   }
 
-  async abort(conversationId: string): Promise<void> {
-    return abortImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId);
+  async abort(conversationId: string, options?: AcpAbortOptions): Promise<void> {
+    return abortImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId, options);
   }
 
   async resetSession(conversationId: string, bot: BotConfig): Promise<void> {

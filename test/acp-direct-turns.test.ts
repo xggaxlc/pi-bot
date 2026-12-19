@@ -242,32 +242,50 @@ test('runWorkerTurn: Swarm ACP 成员不继承 owner Bot 的 acpModel/acpThinkin
   };
   const memberBotCopy = { ...ownerBot, acpAgentId: 'agent-member' };
   const seen: Array<{ agentId?: string; model?: string; thinkingLevel?: string }> = [];
-  const runner = makeRunner(async (options) => {
+  const runPrompt = async (options: {
+    signal?: AbortSignal;
+    prompt: string;
+    agentId?: string;
+    cwd?: string;
+    model?: string;
+    thinkingLevel?: string;
+  }) => {
     seen.push({ agentId: options.agentId, model: options.model, thinkingLevel: options.thinkingLevel });
     return { text: 'ok', sessionId: 's', stopReason: 'end_turn' };
-  }, ownerBot);
+  };
+  // 每轮按线程文档重新定 sessionKind：Swarm 成员线程的 taskId 是 sw:（入参的 swarm 只是缓存）。
+  const swarmRunner = makeRunner(runPrompt, ownerBot, { taskId: 'sw:sw_1:dev' });
+  const dmRunner = makeRunner(runPrompt, ownerBot);
 
   // 不同 agent 的成员：用成员行的 acpAgentId，且不带 owner 的模型/思考档。
-  const member = await runner.runWorkerTurn(
+  const member = await swarmRunner.runWorkerTurn(
     workerInput(fakeConversation().conversation, 'c-acp-member', { bot: memberBotCopy, sessionKind: 'swarm' }),
   );
   assert.equal(member.status, 'completed');
   assert.deepEqual(seen[0], { agentId: 'agent-member', model: undefined, thinkingLevel: undefined });
 
   // 同 agent 的 Swarm 成员会话同样不继承（模型由外部智能体自己决定）。
-  const sameAgent = await runner.runWorkerTurn(
+  const sameAgent = await swarmRunner.runWorkerTurn(
     workerInput(fakeConversation().conversation, 'c-acp-member-same', { bot: ownerBot, sessionKind: 'swarm' }),
   );
   assert.equal(sameAgent.status, 'completed');
   assert.deepEqual(seen[1], { agentId: 'agent-owner', model: undefined, thinkingLevel: undefined });
 
   // DM 会话（同一 owner Bot 自己说话）保持现行为：仍用 owner 的 acpModel/acpThinkingLevel。
-  const dm = await runner.runWorkerTurn(
+  const dm = await dmRunner.runWorkerTurn(
     workerInput(fakeConversation().conversation, 'c-acp-dm', { bot: ownerBot, sessionKind: 'dm' }),
   );
   assert.equal(dm.status, 'completed');
   assert.deepEqual(seen[2], { agentId: 'agent-owner', model: 'owner-model', thinkingLevel: 'high' });
-  runner.dispose();
+
+  // 入队缓存是 dm、线程已经是 sw: → 仍按 swarm 处理，不继承 owner 的模型/思考档。
+  const staleCache = await swarmRunner.runWorkerTurn(
+    workerInput(fakeConversation().conversation, 'c-acp-stale-cache', { bot: ownerBot, sessionKind: 'dm' }),
+  );
+  assert.equal(staleCache.status, 'completed');
+  assert.deepEqual(seen[3], { agentId: 'agent-owner', model: undefined, thinkingLevel: undefined });
+  swarmRunner.dispose();
+  dmRunner.dispose();
 });
 
 test('runWorkerTurn: 会话线程 cwd（Swarm worktree）优先于 Bot 工作区', async () => {
@@ -338,5 +356,152 @@ test('drainLoop: 不同会话并发互不阻塞', async () => {
   releaseA();
   for (let i = 0; i < 200 && runner.hasActiveRun('c-a'); i += 1) await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(finished, ['fast', 'slow']);
+  runner.dispose();
+});
+
+test('并发入队：阻塞用户回合 + 失败 wake + 成功 user → wake 拿自己那条的 failed 结果', async () => {
+  const { conversation } = fakeConversation();
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((r) => (releaseFirst = r));
+  const prompts: string[] = [];
+  const runner = makeRunner(async (options) => {
+    prompts.push(options.prompt);
+    if (options.prompt === 'blocking-user') {
+      await firstGate;
+      return { text: 'blocking-user-done', sessionId: 's', stopReason: 'end_turn' };
+    }
+    if (options.prompt === 'failing-wake') {
+      // 用非 runtime 错误：runtime 失败会触发「换新会话重试」，与并发结算验证无关。
+      throw new Error('wake boom');
+    }
+    return { text: `done:${options.prompt}`, sessionId: 's', stopReason: 'end_turn' };
+  });
+  const cid = 'c-concurrent-fail';
+  runner.enqueueSystemInput({ conversation, conversationId: cid, bot: botCfg, modelPrompt: 'blocking-user', displayText: 'blocking-user', origin: 'user' } as never);
+  await new Promise((r) => setTimeout(r, 20));
+  const wake = runner.runWorkerTurn(workerInput(conversation, cid, { modelPrompt: 'failing-wake', timeoutMs: 10_000 }));
+  await new Promise((r) => setTimeout(r, 10));
+  runner.enqueueSystemInput({ conversation, conversationId: cid, bot: botCfg, modelPrompt: 'after-wake-user', displayText: 'after-wake-user', origin: 'user' } as never);
+  await new Promise((r) => setTimeout(r, 10));
+  releaseFirst();
+  const outcome = await wake;
+  assert.equal(outcome.status, 'failed', 'wake 必须拿到自己那条的 failed，不能拿后面 user 的 completed 结果');
+  assert.match(outcome.error ?? '', /wake boom/);
+  for (let i = 0; i < 200 && runner.hasActiveRun(cid); i += 1) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(prompts, ['blocking-user', 'failing-wake', 'after-wake-user']);
+  runner.dispose();
+});
+
+test('并发入队：wake 先完成、后面排着长跑用户回合 → worker 返回自己的结果不被拖住', async () => {
+  const { conversation } = fakeConversation();
+  let releaseWake!: () => void;
+  const wakeGate = new Promise<void>((r) => (releaseWake = r));
+  let releaseLong!: () => void;
+  const longGate = new Promise<void>((r) => (releaseLong = r));
+  const runner = makeRunner(async (options) => {
+    if (options.prompt === 'wake-first') {
+      await wakeGate;
+      return { text: 'wake-done', sessionId: 's', stopReason: 'end_turn' };
+    }
+    await longGate;
+    return { text: 'long-done', sessionId: 's', stopReason: 'end_turn' };
+  });
+  const cid = 'c-wake-first';
+  const wake = runner.runWorkerTurn(workerInput(conversation, cid, { modelPrompt: 'wake-first', timeoutMs: 10_000 }));
+  await new Promise((r) => setTimeout(r, 20));
+  runner.enqueueSystemInput({ conversation, conversationId: cid, bot: botCfg, modelPrompt: 'long-user', displayText: 'long-user', origin: 'user' } as never);
+  await new Promise((r) => setTimeout(r, 10));
+  releaseWake();
+  const outcome = await Promise.race([
+    wake,
+    new Promise<{ status: string }>((r) => setTimeout(() => r({ status: '__hung__' }), 1000)),
+  ]);
+  try {
+    assert.equal(outcome.status, 'completed');
+    assert.equal((outcome as { text?: string }).text, 'wake-done');
+    assert.equal(runner.hasActiveRun(cid), true, '长跑用户回合还在跑，worker 不应等它');
+  } finally {
+    releaseLong();
+    for (let i = 0; i < 200 && runner.hasActiveRun(cid); i += 1) await new Promise((r) => setTimeout(r, 10));
+    runner.dispose();
+  }
+});
+
+test('runWorkerTurn: cancelOnTimeout:false 超时且仍在排队 → 只摘掉这条陈旧 wake，不执行也不影响正在跑的回合', async () => {
+  const { conversation } = fakeConversation();
+  const ran: string[] = [];
+  let releaseLong!: () => void;
+  const longGate = new Promise<void>((r) => (releaseLong = r));
+  const runner = makeRunner(async (options) => {
+    ran.push(options.prompt);
+    if (options.prompt === 'long-user-turn') await longGate;
+    return { text: `done:${options.prompt}`, sessionId: 's', stopReason: 'end_turn' };
+  });
+  const cid = 'c-stale-wake';
+  runner.enqueueSystemInput({ conversation, conversationId: cid, bot: botCfg, modelPrompt: 'long-user-turn', displayText: 'long-user-turn', origin: 'user' } as never);
+  await new Promise((r) => setTimeout(r, 20));
+  const wake = runner.runWorkerTurn(workerInput(conversation, cid, { modelPrompt: 'stale-wake', timeoutMs: 1000, cancelOnTimeout: false }));
+  const outcome = await wake;
+  assert.equal(outcome.status, 'timeout');
+  assert.equal(runner.hasActiveRun(cid), true, '长用户回合不被打断');
+  releaseLong();
+  for (let i = 0; i < 200 && runner.hasActiveRun(cid); i += 1) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(ran, ['long-user-turn'], '超时的陈旧 wake 已摘除，释放后不得再跑');
+  assert.equal(runner.hasActiveRun(cid), false);
+  runner.dispose();
+});
+
+test('abortAcpIfActive(clearQueue:true)：清空排队项并结算 cancelled，后续消息不再执行', async () => {
+  const { abortAcpIfActive } = await import('../src/runtime/conversation-service/acp-delivery.js');
+  const { conversation } = fakeConversation();
+  const prompts: string[] = [];
+  let sawAbort = false;
+  const runner = makeRunner((options) => {
+    prompts.push(options.prompt);
+    if (options.prompt === 'first') {
+      return new Promise((_resolve, reject) => {
+        options.signal?.addEventListener('abort', () => {
+          sawAbort = true;
+          reject(new AcpClientError('cancelled', 'cancelled'));
+        });
+      });
+    }
+    return Promise.resolve({ text: options.prompt, sessionId: 's', stopReason: 'end_turn' });
+  });
+  const cid = 'c-abort-clear-queue';
+  const first = runner.runWorkerTurn(workerInput(conversation, cid, { modelPrompt: 'first', timeoutMs: 10_000 }));
+  await new Promise((r) => setTimeout(r, 20));
+  const second = runner.runWorkerTurn(workerInput(conversation, cid, { modelPrompt: 'second', timeoutMs: 10_000 }));
+  await new Promise((r) => setTimeout(r, 10));
+  await abortAcpIfActive.call({ acpDirect: runner } as never, cid, { clearQueue: true });
+  const [firstOutcome, secondOutcome] = await Promise.all([first, second]);
+  assert.equal(sawAbort, true);
+  assert.equal(firstOutcome.status, 'cancelled');
+  assert.equal(secondOutcome.status, 'cancelled', '排队的第二条应结算为 cancelled');
+  assert.deepEqual(prompts, ['first'], '队列里的 second 不得再执行');
+  assert.equal(runner.hasActiveRun(cid), false);
+  runner.dispose();
+});
+
+test('abort() 默认不清队列：当前回合中止后，排队消息仍继续执行（DM 现有语义）', async () => {
+  const { conversation } = fakeConversation();
+  const prompts: string[] = [];
+  const runner = makeRunner((options) => {
+    prompts.push(options.prompt);
+    if (options.prompt === 'first') {
+      return new Promise((_resolve, reject) => {
+        options.signal?.addEventListener('abort', () => reject(new AcpClientError('cancelled', 'cancelled')));
+      });
+    }
+    return Promise.resolve({ text: options.prompt, sessionId: 's', stopReason: 'end_turn' });
+  });
+  const cid = 'c-abort-keep-queue';
+  runner.enqueueSystemInput({ conversation, conversationId: cid, bot: botCfg, modelPrompt: 'first', displayText: 'first', origin: 'user' } as never);
+  await new Promise((r) => setTimeout(r, 20));
+  runner.enqueueSystemInput({ conversation, conversationId: cid, bot: botCfg, modelPrompt: 'second', displayText: 'second', origin: 'user' } as never);
+  await new Promise((r) => setTimeout(r, 10));
+  await runner.abort(cid);
+  for (let i = 0; i < 200 && runner.hasActiveRun(cid); i += 1) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(prompts, ['first', 'second'], '默认 abort 不动队列，第二条继续跑');
   runner.dispose();
 });

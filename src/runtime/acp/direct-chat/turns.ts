@@ -11,10 +11,14 @@ import {
   log,
   ctx,
   sessionKindOfThread,
+  createTurnSettlement,
+  settleTurnItem,
+  dropQueuedItemsAsCancelled,
 } from './shared.js';
 import type {
   PendingDirectMessage,
   ActiveDirectConversation,
+  DirectTurnResult,
   AcpDirectSendInput,
   AcpSystemInput,
   AcpWorkerTurnInput,
@@ -88,6 +92,7 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
     // 调用方可能传「带 acpAgentId 的 bot 副本」（Swarm ACP 成员）：平台侧仍按 bot.id 归属，
     // 但这一轮选外部智能体用副本上的 acpAgentId。
     const agentIdOverride = input.bot.acpAgentId?.trim();
+    const settlement = createTurnSettlement();
     const item: PendingDirectMessage = {
       id: submissionId,
       modelPrompt: input.modelPrompt,
@@ -95,6 +100,7 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
       displayText: input.displayText,
       origin: 'bot',
       fromBotId: input.fromBotId,
+      settlement,
       ...(agentIdOverride ? { agentIdOverride } : {}),
       // cancelOnTimeout:false 时不能给这条加硬墙钟上限：那会在 timeoutMs 处把仍在跑（或排队）的对话回合
       // 杀掉，违背「超时只结束等待、不打断会话」。
@@ -115,7 +121,8 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
     let externallyAborted = Boolean(input.signal?.aborted);
 
     const stopRun = () => {
-      active.queue.length = 0;
+      // 清空队列里其余的消息并逐条结算 cancelled（并发等待的 worker 不会挂住），再中止当前回合。
+      dropQueuedItemsAsCancelled(active);
       active.cancelRequested = true;
       active.currentAbort?.abort();
     };
@@ -131,10 +138,10 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
       input.signal?.addEventListener('abort', onAbort, { once: true });
     }
 
-    // 超时只唤醒这次等待；`cancelOnTimeout:false` 时循环与当前回合不受影响（队列、排队用户消息原样保留）。
+    // 超时只唤醒这次等待；`cancelOnTimeout:false` 时循环与当前回合不受影响。
     let wakeTimeoutWait!: () => void;
-    const timeoutWait = new Promise<void>((resolve) => {
-      wakeTimeoutWait = resolve;
+    const timeoutWait = new Promise<'timeout'>((resolve) => {
+      wakeTimeoutWait = () => resolve('timeout');
     });
     const timer = setTimeout(() => {
       timedOut = true;
@@ -143,9 +150,35 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
     }, timeoutMs);
     timer.unref?.();
 
+    let itemResult: DirectTurnResult | undefined;
     try {
-      if (cancelOnTimeout) await active.loopPromise;
-      else await Promise.race([active.loopPromise, timeoutWait]);
+      if (cancelOnTimeout) {
+        // 只等自己这一条的结果：成功 / 失败 / abort 后 `drainLoop` 都会立即 settle 它；
+        // 超时时 stopRun() 已中止当前回合（或把排队的这条结算为 cancelled）。
+        itemResult = await settlement.promise;
+      } else {
+        const winner = await Promise.race([
+          settlement.promise.then((result) => ({ kind: 'settled' as const, result })),
+          timeoutWait.then(() => ({ kind: 'timeout' as const })),
+        ]);
+        if (winner.kind === 'settled') {
+          itemResult = winner.result;
+        } else {
+          // 超时只结束等待：若这条还没出队开跑，按 submissionId 只摘掉它自己（不影响正在执行的回合，
+          // 其它用户消息不动），否则陈旧 wake 之后会被执行且水位不推进，造成重复投递。
+          // 已开跑的保持不中断（只返回 timeout）。
+          const idx = active.queue.findIndex((entry) => entry.id === item.id);
+          if (idx >= 0) {
+            const [removed] = active.queue.splice(idx, 1);
+            settleTurnItem(removed!, { ok: false, text: '', cancelled: true });
+            if (active.roundSettlement === settlement) {
+              active.roundSettlement = undefined;
+              settlement.resolve({ ok: false, text: '', cancelled: true });
+            }
+            this.projector.emitNow(input.conversationId, active);
+          }
+        }
+      }
     } finally {
       clearTimeout(timer);
       input.signal?.removeEventListener('abort', onAbort);
@@ -158,20 +191,20 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
         error: cancelOnTimeout ? '任务超时，已停止。' : '任务超时。',
       };
     }
-    if (externallyAborted || input.signal?.aborted || active.lastTurnResult?.cancelled) {
-      return { status: 'cancelled', text: active.lastTurnResult?.text ?? '' };
+    if (externallyAborted || input.signal?.aborted || itemResult?.cancelled) {
+      return { status: 'cancelled', text: itemResult?.text ?? '' };
     }
-    if (active.lastTurnResult?.ok) {
+    if (itemResult?.ok) {
       return {
         status: 'completed',
-        text: active.lastTurnResult.text,
-        ...(active.routineCompletion ? { routineCompletion: active.routineCompletion } : {}),
+        text: itemResult.text,
+        ...(itemResult.routineCompletion ? { routineCompletion: itemResult.routineCompletion } : {}),
       };
     }
     return {
       status: 'failed',
       text: '',
-      error: active.lastTurnResult?.error || 'ACP 任务执行失败',
+      error: itemResult?.error || 'ACP 任务执行失败',
     };
   }
 
@@ -181,9 +214,13 @@ export function resolveTurnWaiters(this: AcpDirectChatRunnerInternal, run: Activ
   }
 
 export async function drainLoop(this: AcpDirectChatRunnerInternal, conversationId: string, run: ActiveDirectConversation): Promise<void> {
+    let currentItem: PendingDirectMessage | undefined;
+    let lastItemResult: DirectTurnResult | undefined;
     try {
       while (run.queue.length > 0 && this.runs.get(conversationId) === run) {
         const nextItem = run.queue.shift()!;
+        currentItem = nextItem;
+        run.currentItem = nextItem;
         run.cancelRequested = false;
         run.partial = '';
         run.partialThinking = '';
@@ -194,22 +231,59 @@ export async function drainLoop(this: AcpDirectChatRunnerInternal, conversationI
         run.currentAbort = abortController;
         this.projector.emitNow(conversationId, run);
 
-        await this.writeDeferredEntry(run, nextItem);
-        if (run.cancelRequested || abortController.signal.aborted) {
-          await this.recordCancelledNote(run);
-          run.currentAbort = undefined;
-          this.resolveTurnWaiters(run);
-          continue;
+        let itemResult: DirectTurnResult;
+        try {
+          await this.writeDeferredEntry(run, nextItem);
+          if (run.cancelRequested || abortController.signal.aborted) {
+            itemResult = await this.recordCancelledNote(run);
+          } else {
+            itemResult = await this.executeOneTurn(conversationId, run, nextItem, abortController);
+          }
+        } catch (error) {
+          log.warn(`ACP direct turn error for ${conversationId}:`, error);
+          itemResult = {
+            ok: false,
+            text: '',
+            error: error instanceof Error ? error.message : String(error),
+          };
         }
-
-        await this.executeOneTurn(conversationId, run, nextItem, abortController);
-
+        settleTurnItem(nextItem, itemResult);
+        lastItemResult = itemResult;
+        currentItem = undefined;
+        run.currentItem = undefined;
         run.currentAbort = undefined;
         this.resolveTurnWaiters(run);
       }
     } catch (error) {
       log.warn(`ACP direct loop error for ${conversationId}:`, error);
+      if (currentItem) {
+        const failure = {
+          ok: false,
+          text: '',
+          error: error instanceof Error ? error.message : String(error),
+        };
+        settleTurnItem(currentItem, failure);
+        lastItemResult = failure;
+        currentItem = undefined;
+        run.currentItem = undefined;
+        run.currentAbort = undefined;
+      }
     } finally {
+      if (currentItem) {
+        const cancelled = { ok: false, text: '', cancelled: true };
+        settleTurnItem(currentItem, cancelled);
+        lastItemResult = cancelled;
+        run.currentItem = undefined;
+        run.currentAbort = undefined;
+      }
+      // 循环结束时（reset / 中止 / 异常）队列里剩下的消息不会有人跑：逐条结算 cancelled，避免并发等待方挂住。
+      dropQueuedItemsAsCancelled(run);
+      // 任务 / 分身 / 定时执行会话的一轮：整条队列跑完才结算（旧语义），以最后一条的结果收尾。
+      if (run.roundSettlement) {
+        const settlement = run.roundSettlement;
+        run.roundSettlement = undefined;
+        settlement.resolve(lastItemResult ?? { ok: false, text: '', cancelled: true });
+      }
       this.projector.clearFlushTimer(run);
       this.resolveTurnWaiters(run);
       if (this.runs.get(conversationId) === run) {
@@ -240,7 +314,7 @@ export async function writeDeferredEntry(
     );
   }
 
-export async function recordCancelledNote(this: AcpDirectChatRunnerInternal, run: ActiveDirectConversation): Promise<void> {
+export async function recordCancelledNote(this: AcpDirectChatRunnerInternal, run: ActiveDirectConversation): Promise<DirectTurnResult> {
     await run.conversation.submit(
       {
         type: 'write',
@@ -251,7 +325,7 @@ export async function recordCancelledNote(this: AcpDirectChatRunnerInternal, run
       },
       ctx,
     );
-    run.lastTurnResult = { ok: false, text: run.partial, cancelled: true };
+    return { ok: false, text: run.partial, cancelled: true };
   }
 
 export async function executeOneTurn(
@@ -260,14 +334,23 @@ export async function executeOneTurn(
     run: ActiveDirectConversation,
     item: PendingDirectMessage,
     abortController: AbortController,
-  ): Promise<void> {
+  ): Promise<DirectTurnResult> {
     const storedBot = this.deps.store.getBot(run.botId);
+    // 每一轮都按会话文档重新定身份：入队时记下的那个只是缓存（重启 / 系统投递可能过时），它决定了
+    // 这一轮能看到哪些工具。必须赶在构造 bot 副本（dropOwnerAcpPrefs）之前刷新：否则缓存还是 dm、
+    // 线程已经是 sw: 的成员会继承 owner 的 acpModel/acpThinkingLevel。
+    const session = await sessionKindOfThread(this.deps.harness, conversationId).catch((error) => {
+      log.warn(`reading session kind of ${conversationId} failed; using the queued one:`, error);
+      return { sessionKind: run.sessionKind, ...(run.taskId ? { taskId: run.taskId } : {}) };
+    });
+    run.sessionKind = session.sessionKind;
+    const turnTaskId = session.taskId ?? run.taskId;
     // 这一轮可以带一个 acpAgentId 覆写（Swarm ACP 成员传进来的 bot 副本）：平台侧 botId/记忆/会话归属
     // 仍用 store 里的 Bot，只有外部智能体用覆写值。ACP 成员的模型/思考档由外部智能体自己决定，
     // 不继承 owner Bot 的 acpModel/acpThinkingLevel（Swarm 成员会话一律不带，同 agent 也不带）。
     const overrideAgentId = item.agentIdOverride?.trim() || undefined;
     const dropOwnerAcpPrefs =
-      run.sessionKind === 'swarm' || (overrideAgentId !== undefined && overrideAgentId !== storedBot?.acpAgentId);
+      session.sessionKind === 'swarm' || (overrideAgentId !== undefined && overrideAgentId !== storedBot?.acpAgentId);
     const bot =
       storedBot && dropOwnerAcpPrefs
         ? {
@@ -289,18 +372,20 @@ export async function executeOneTurn(
         },
         ctx,
       );
-      return;
+      return { ok: false, text: '', error: '该智能体未绑定有效的外部 ACP 智能体' };
     }
 
     let cwd: string;
+    let threadCwd: string | undefined;
     try {
       // 会话线程的 `cwd`（如 Swarm 成员的独立 worktree）优先于智能体配置 / Bot 工作区；边界校验与配置 cwd 同一套。
       const threadDoc = await this.deps.harness()
         .snapshot(AppThread, conversationIdOf(conversationId), ctx)
         .catch(() => undefined);
-      const threadCwd = typeof threadDoc?.cwd === 'string' && threadDoc.cwd.trim() ? threadDoc.cwd.trim() : undefined;
+      threadCwd = typeof threadDoc?.cwd === 'string' && threadDoc.cwd.trim() ? threadDoc.cwd.trim() : undefined;
       cwd = this.resolveWorkingDir(bot, agentId, threadCwd);
     } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
       await run.conversation.submit(
         {
           type: 'write',
@@ -308,7 +393,7 @@ export async function executeOneTurn(
             kind: 'app.acp-reply',
             data: {
               text: '',
-              error: err instanceof Error ? err.message : String(err),
+              error: message,
               agentId,
               at: Date.now(),
             },
@@ -316,7 +401,7 @@ export async function executeOneTurn(
         },
         ctx,
       );
-      return;
+      return { ok: false, text: '', error: message };
     }
 
     const startedAt = Date.now();
@@ -325,13 +410,6 @@ export async function executeOneTurn(
       if (firstChunkAt === undefined) firstChunkAt = Date.now();
     };
     let storedSessionId = await this.readStoredSessionId(conversationId);
-    // 每一轮都按会话文档重新定身份：入队时那个值只是缓存，它决定了这一轮能看到哪些工具。
-    const session = await sessionKindOfThread(this.deps.harness, conversationId).catch((error) => {
-      log.warn(`reading session kind of ${conversationId} failed; using the queued one:`, error);
-      return { sessionKind: run.sessionKind, ...(run.taskId ? { taskId: run.taskId } : {}) };
-    });
-    run.sessionKind = session.sessionKind;
-    const turnTaskId = session.taskId ?? run.taskId;
     const services = this.deps.services?.();
     let bridgeServers: AcpBridgeSessionServers | undefined;
     if (this.bridge && services) {
@@ -369,6 +447,8 @@ export async function executeOneTurn(
         sessionKind: session.sessionKind,
         taskId: turnTaskId,
         fromBotId: item.fromBotId,
+        // 线程带显式 cwd（Swarm worktree 成员）才声称独立 worktree；inherit 成员没有。
+        isWorktree: Boolean(threadCwd),
       });
 
     const runWithSession = async (sessionIdToUse?: string) => {
@@ -502,7 +582,11 @@ export async function executeOneTurn(
         },
         ctx,
       );
-      run.lastTurnResult = { ok: true, text: finalText };
+      return {
+        ok: true,
+        text: finalText,
+        ...(run.routineCompletion ? { routineCompletion: run.routineCompletion } : {}),
+      };
     } catch (error) {
       const isCancelled =
         run.cancelRequested ||
@@ -533,11 +617,9 @@ export async function executeOneTurn(
             },
             ctx,
           );
-          run.lastTurnResult = { ok: false, text: run.partial, cancelled: true };
-        } else {
-          await this.recordCancelledNote(run);
+          return { ok: false, text: run.partial, cancelled: true };
         }
-        return;
+        return await this.recordCancelledNote(run);
       }
 
       const message = error instanceof Error ? error.message : String(error);
@@ -556,7 +638,7 @@ export async function executeOneTurn(
         },
         ctx,
       );
-      run.lastTurnResult = { ok: false, text: '', error: message };
+      return { ok: false, text: '', error: message };
     } finally {
       this.bridge?.clearTurnAbort(conversationId, abortController.signal);
     }

@@ -15,7 +15,8 @@ export async function runSendFileTool(
   args: Record<string, unknown>,
   acpConfigPath?: string,
 ): Promise<BridgeToolResult> {
-  const root = acpSendFileRoot(bot, acpConfigPath);
+  // 相对路径根优先级：线程显式 cwd（Swarm worktree 成员的 worktree）> `acpAgents[<id>].cwd` > Bot 工作区。
+  const root = (await threadSendFileRoot(services, conversationId)) ?? acpSendFileRoot(bot, acpConfigPath);
   const result = await services.sendFile({
     botId: bot.id,
     conversationId,
@@ -28,6 +29,23 @@ export async function runSendFileTool(
 }
 
 /**
+ * 线程显式 `cwd`（如 Swarm worktree 成员的独立 worktree）：ACP 进程的 cwd 就是它，刚写的 `report.md` 在那边。
+ * `services.whoIs` 返回的就是 AppThread 文档（含可选 `cwd`），读不到就退回 `acpSendFileRoot`。
+ */
+async function threadSendFileRoot(services: PluginServices, conversationId: string): Promise<string | undefined> {
+  try {
+    if (typeof services.whoIs !== 'function') return undefined;
+    const who = await services.whoIs(conversationId);
+    const thread = who?.thread as unknown as { cwd?: unknown } | undefined;
+    const raw = typeof thread?.cwd === 'string' ? thread.cwd.trim() : '';
+    return safeAcpRoot(raw, 'thread cwd');
+  } catch (err) {
+    log.warn(`resolving thread cwd for ${conversationId} failed; send_file falls back to ACP cwd`, err);
+    return undefined;
+  }
+}
+
+/**
  * `send_file` 相对路径的根（P2）：`acpAgents[<id>].cwd` 与智能体自己的 cwd 一致；没配就用工作区。
  *
  * 配到平台数据目录里就退回工作区：那里的 cwd 只可能是本 Bot 自己的工作区（direct-chat 那一层已经拦掉了别的），
@@ -37,12 +55,18 @@ function acpSendFileRoot(bot: BotConfig, acpConfigPath?: string): string | undef
   const agentId = bot.acpAgentId?.trim();
   if (!agentId) return undefined;
   const configured = loadAcpConfig(acpConfigPath).acpAgents?.[agentId]?.cwd?.trim();
-  if (!configured) return undefined;
-  const resolved = path.resolve(configured);
+  return safeAcpRoot(configured, 'agent cwd');
+}
+
+/** 同一个安全边界：落在平台数据目录（`PATHS.data`）里的根一律不采用。 */
+function safeAcpRoot(raw: string | undefined, label: string): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  const resolved = path.resolve(trimmed);
   const dataRoot = path.resolve(PATHS.data);
   const withSep = dataRoot.endsWith(path.sep) ? dataRoot : `${dataRoot}${path.sep}`;
   if (resolved === dataRoot || resolved.startsWith(withSep)) {
-    log.warn('ACP cwd points inside the platform data directory; send_file falls back to the bot workspace');
+    log.warn(`ACP ${label} points inside the platform data directory; send_file falls back to the bot workspace`);
     return undefined;
   }
   return resolved;
