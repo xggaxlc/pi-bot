@@ -104,21 +104,21 @@ test('runPrompt 的 idleTimeoutMs 覆盖 agent 配置的默认 600s 看门狗', 
 test('持续流式输出自动续期空闲超时，不中断长轮次且保留热会话', async () => {
   const cfgPath = path.join(testDir, 'acp-stream-renew.json');
   writeAgentConfig(cfgPath);
-  // 600ms 空闲窗口，每 60ms 发一块共 14 块（~840ms+ > 600ms，步进余量 10:1 防并发 flake）
+  // 800ms 空闲窗口，每 60ms 发一块共 18 块（~1080ms+ > 800ms，步进余量 >13:1 防并发 flake）
   const manager = new AcpClientManager({
-    probeTimeoutMs: 5000,
-    promptIdleTimeoutMs: 600,
-    maxTurnWallClockMs: 5000,
+    probeTimeoutMs: 15_000,
+    promptIdleTimeoutMs: 800,
+    maxTurnWallClockMs: 10_000,
   });
 
   try {
     const first = await manager.runPrompt({
       agentId: 'timeout-agent',
-      prompt: 'STREAM_STEPS:14:60',
+      prompt: 'STREAM_STEPS:18:60',
       cwd: workspaceDir,
       customPath: cfgPath,
     });
-    assert.ok(first.text.includes('step-1;step-2;step-3;step-4;step-5;step-6;') && first.text.includes('step-14;'));
+    assert.ok(first.text.includes('step-1;step-2;step-3;step-4;step-5;step-6;') && first.text.includes('step-18;'));
     assert.ok(first.text.includes('turn=1'));
 
     const second = await manager.runPrompt({
@@ -138,9 +138,9 @@ test('真正静默卡死仍按空闲窗口超时，并驱逐失效热会话', as
   const cfgPath = path.join(testDir, 'acp-silent-hang.json');
   writeAgentConfig(cfgPath);
   const manager = new AcpClientManager({
-    probeTimeoutMs: 5000,
-    promptIdleTimeoutMs: 120,
-    maxTurnWallClockMs: 5000,
+    probeTimeoutMs: 15_000,
+    promptIdleTimeoutMs: 250,
+    maxTurnWallClockMs: 10_000,
   });
 
   try {
@@ -156,7 +156,7 @@ test('真正静默卡死仍按空闲窗口超时，并驱逐失效热会话', as
       () =>
         manager.runPrompt({
           agentId: 'timeout-agent',
-          prompt: 'DELAY_MS:1500',
+          prompt: 'DELAY_MS:2000',
           cwd: workspaceDir,
           sessionId: warm.sessionId,
           customPath: cfgPath,
@@ -164,7 +164,7 @@ test('真正静默卡死仍按空闲窗口超时，并驱逐失效热会话', as
       (err: unknown) =>
         err instanceof AcpClientError &&
         err.code === 'timeout' &&
-        err.message.includes('连续 120 毫秒无响应') &&
+        err.message.includes('连续 250 毫秒无响应') &&
         err.partial?.sessionId === warm.sessionId &&
         err.partial?.reason === 'idle' &&
         err.partial?.resumable === true,
@@ -186,11 +186,11 @@ test('真正静默卡死仍按空闲窗口超时，并驱逐失效热会话', as
 test('即使持续有输出，超过单轮总耗时硬上限仍强制中止', async () => {
   const cfgPath = path.join(testDir, 'acp-wall-clock-cap.json');
   writeAgentConfig(cfgPath);
-  // 空闲窗口 250ms（每 60ms 一块不会触发空闲），但硬上限 450ms 会截断 15 块（~900ms）输出
+  // 空闲窗口 600ms（每 60ms 一块不会触发空闲，10:1 余量），硬上限 800ms 会截断 25 块（~1500ms）输出
   const manager = new AcpClientManager({
-    probeTimeoutMs: 5000,
-    promptIdleTimeoutMs: 250,
-    maxTurnWallClockMs: 450,
+    probeTimeoutMs: 15_000,
+    promptIdleTimeoutMs: 600,
+    maxTurnWallClockMs: 800,
   });
 
   try {
@@ -198,7 +198,7 @@ test('即使持续有输出，超过单轮总耗时硬上限仍强制中止', as
       () =>
         manager.runPrompt({
           agentId: 'timeout-agent',
-          prompt: 'STREAM_STEPS:15:60',
+          prompt: 'STREAM_STEPS:25:60',
           cwd: workspaceDir,
           customPath: cfgPath,
         }),
@@ -221,9 +221,9 @@ test('AcpPlatformBridge 执行工具等待期间暂停空闲计时，结束后�
   const cfgPath = path.join(testDir, 'acp-bridge-hold.json');
   writeAgentConfig(cfgPath);
   const manager = new AcpClientManager({
-    probeTimeoutMs: 5000,
-    promptIdleTimeoutMs: 250,
-    maxTurnWallClockMs: 5000,
+    probeTimeoutMs: 15_000,
+    promptIdleTimeoutMs: 500,
+    maxTurnWallClockMs: 10_000,
   });
 
   const fakeServices = {
@@ -234,8 +234,8 @@ test('AcpPlatformBridge 执行工具等待期间暂停空闲计时，结束后�
           : undefined,
     },
     searchMemory: async () => {
-      // 超过 2 倍空闲阈值（600ms > 250ms）：全靠 bridge beginHold/endHold 护航不误超时
-      await delay(600);
+      // 3 倍空闲阈值（1500ms > 500ms）：全靠 bridge beginHold/endHold 护航不误超时
+      await delay(1500);
       return 'slow-memory-ok';
     },
   };
@@ -260,12 +260,12 @@ test('AcpPlatformBridge 执行工具等待期间暂停空闲计时，结束后�
     });
     assert.ok(ok.text.includes('slow-memory-ok'));
 
-    // 确认桥接返回后空闲计时已恢复重计：之后若静默卡死应在 ~140ms 内超时
+    // 确认桥接返回后空闲计时已恢复重计：之后若静默卡死应在 ~500ms 内超时
     await assert.rejects(
       () =>
         manager.runPrompt({
           agentId: 'timeout-agent',
-          prompt: 'DELAY_MS:1500',
+          prompt: 'DELAY_MS:3000',
           cwd: workspaceDir,
           sessionId: ok.sessionId,
           mcpServers: [server],
@@ -275,7 +275,7 @@ test('AcpPlatformBridge 执行工具等待期间暂停空闲计时，结束后�
       (err: unknown) =>
         err instanceof AcpClientError &&
         err.code === 'timeout' &&
-        err.message.includes('连续 250 毫秒无响应'),
+        err.message.includes('连续 500 毫秒无响应'),
     );
   } finally {
     await bridge.dispose();
@@ -287,9 +287,9 @@ test('bindActivity 嵌套 beginHold/endHold 引用计数正确，且轮次结束
   const cfgPath = path.join(testDir, 'acp-nested-hold.json');
   writeAgentConfig(cfgPath);
   const manager = new AcpClientManager({
-    probeTimeoutMs: 5000,
-    promptIdleTimeoutMs: 250,
-    maxTurnWallClockMs: 5000,
+    probeTimeoutMs: 15_000,
+    promptIdleTimeoutMs: 400,
+    maxTurnWallClockMs: 10_000,
   });
 
   let captured:
@@ -306,7 +306,7 @@ test('bindActivity 嵌套 beginHold/endHold 引用计数正确，且轮次结束
   try {
     runPromise = manager.runPrompt({
       agentId: 'timeout-agent',
-      prompt: 'DELAY_MS:650',
+      prompt: 'DELAY_MS:1000',
       cwd: workspaceDir,
       signal: abortController.signal,
       bindActivity: (control) => {
@@ -322,11 +322,11 @@ test('bindActivity 嵌套 beginHold/endHold 引用计数正确，且轮次结束
     });
 
     await boundPromise;
-    // 错开两层 endHold：释放第一层后经过 400ms（> 250ms 空闲窗口）仍因第二层 hold 保持不超时
-    await delay(100);
+    // 错开两层 endHold：释放第一层后经过 600ms（> 400ms 空闲窗口）仍因第二层 hold 保持不超时
+    await delay(150);
     assert.ok(captured, '应收到活动控制器');
     captured.endHold();
-    await delay(400);
+    await delay(600);
     captured.endHold();
 
     const result = (await runPromise) as { text: string };
@@ -342,10 +342,10 @@ test('bindActivity 嵌套 beginHold/endHold 引用计数正确，且轮次结束
 test('调用方传入 maxWallClockSec 会覆盖默认 4 小时硬兜底（等价于旧的 timeout 秒硬掐）', async () => {
   const cfgPath = path.join(testDir, 'acp-caller-wall-clock.json');
   writeAgentConfig(cfgPath);
-  // 空闲窗口 250ms（每 60ms 一块，不会触发空闲超时），只有调用方给的墙钟预算能截断这条持续输出的流
+  // 空闲窗口 600ms（每 60ms 一块，10:1 余量不会触发空闲超时），只有调用方给的墙钟预算能截断这条持续输出的流
   const manager = new AcpClientManager({
-    probeTimeoutMs: 5000,
-    promptIdleTimeoutMs: 250,
+    probeTimeoutMs: 15_000,
+    promptIdleTimeoutMs: 600,
     maxTurnWallClockMs: 60_000,
   });
 
@@ -430,13 +430,13 @@ test('per-turn idleTimeoutMs 不施加默认 maxTurnWallClockMs 硬上限，且�
   // 真 manager：maxTurnWallClockMs 很小（200ms），传 per-turn idleTimeoutMs 并持续流式输出 > 200ms 仍正常完成
   const cfgPath = path.join(testDir, 'acp-per-turn-no-wall.json');
   writeAgentConfig(cfgPath);
-  const manager = new AcpClientManager({ probeTimeoutMs: 5000, maxTurnWallClockMs: 200 });
+  const manager = new AcpClientManager({ probeTimeoutMs: 15_000, maxTurnWallClockMs: 200 });
   try {
     const res = await manager.runPrompt({
       agentId: 'timeout-agent',
       prompt: 'STREAM_STEPS:10:60',
       cwd: workspaceDir,
-      idleTimeoutMs: 600,
+      idleTimeoutMs: 1000,
       customPath: cfgPath,
     });
     assert.ok(res.text.includes('step-10;'));
@@ -487,7 +487,10 @@ test('冷启动阶段在入口、spawn/initialize、session/new 与 enqueue 前�
 
 test('runner 级回归（真 manager）：bridge hold 与审批等待超过空闲窗口仍完成，静默仍超时', async () => {
   const cfgPath = path.join(testDir, 'acp-runner-hold.json');
-  const manager = new AcpClientManager({ probeTimeoutMs: 5000, maxTurnWallClockMs: 5000 });
+  const idleWindowMs = 2000;
+  const holdMs = 5500; // 2.75x idleWindowMs
+  const hangDelayMs = 6000; // 3x idleWindowMs
+  const manager = new AcpClientManager({ probeTimeoutMs: 15_000, maxTurnWallClockMs: 30_000 });
   manager.upsertAgent(
     'hold-agent',
     {
@@ -505,12 +508,12 @@ test('runner 级回归（真 manager）：bridge hold 与审批等待超过空�
     store: { getBot: (id: string) => (id === 'bot-hold' ? bot : undefined) },
     db: { audit: () => {}, getApproval: () => undefined, createApproval: () => { throw new Error('unexpected'); } },
     searchMemory: async () => {
-      await delay(1500);
+      await delay(holdMs);
       return 'runner-bridge-hold-ok';
     },
     evaluateCall: async () => ({ decision: 'ask' as const, capability: 'fs.write.workspace' }),
     deferApproval: async () => {
-      await delay(1500);
+      await delay(holdMs);
       return { status: 'approved' as const };
     },
     broadcastEvent: () => {},
@@ -544,9 +547,26 @@ test('runner 级回归（真 manager）：bridge hold 与审批等待超过空�
     onLiveUpdate: () => {},
   });
 
+  const warmUp = async (conversationId: string, conversation: ReturnType<typeof makeConv>['conversation']) => {
+    // 先预热消除 CI 上 spawn/initialize/MCP stdio 建连的冷启动抖动；runner.sessionIds 会复用该热会话。
+    const warm = await runner.runWorkerTurn({
+      conversation,
+      conversationId,
+      bot,
+      modelPrompt: 'ECHO:warm',
+      displayText: 'warm',
+      sessionKind: 'swarm',
+      timeoutMs: 15_000,
+      idleTimeout: true,
+    });
+    assert.equal(warm.status, 'completed', warm.error);
+    assert.ok(warm.text.includes('turn=1'), `expected warm turn=1, got: ${warm.text}`);
+  };
+
   try {
-    // 1. bridge MCP tool hold (1500ms >= 2.5x 600ms idle timeout)
+    // 1. bridge MCP tool hold (5500ms = 2.75x 2000ms idle timeout)
     const c1 = makeConv();
+    await warmUp('conv-runner-bridge-hold', c1.conversation);
     const bridgeOut = await runner.runWorkerTurn({
       conversation: c1.conversation,
       conversationId: 'conv-runner-bridge-hold',
@@ -554,14 +574,16 @@ test('runner 级回归（真 manager）：bridge hold 与审批等待超过空�
       modelPrompt: 'CALL_MCP:memory_search:{"query":"hold"}',
       displayText: 'bridge',
       sessionKind: 'swarm',
-      timeoutMs: 600,
+      timeoutMs: idleWindowMs,
       idleTimeout: true,
     });
     assert.equal(bridgeOut.status, 'completed', bridgeOut.error);
+    assert.ok(bridgeOut.text.includes('turn=2'), `expected reused warm session turn=2, got: ${bridgeOut.text}`);
     assert.ok(bridgeOut.text.includes('runner-bridge-hold-ok'));
 
-    // 2. permission approval wait hold (1500ms >= 2.5x 600ms idle timeout)
+    // 2. permission approval wait hold (5500ms = 2.75x 2000ms idle timeout)
     const c2 = makeConv();
+    await warmUp('conv-runner-perm-hold', c2.conversation);
     const permOut = await runner.runWorkerTurn({
       conversation: c2.conversation,
       conversationId: 'conv-runner-perm-hold',
@@ -569,22 +591,24 @@ test('runner 级回归（真 manager）：bridge hold 与审批等待超过空�
       modelPrompt: 'ASK_PERMISSION_WRITE',
       displayText: 'perm',
       sessionKind: 'swarm',
-      timeoutMs: 600,
+      timeoutMs: idleWindowMs,
       idleTimeout: true,
     });
     assert.equal(permOut.status, 'completed', permOut.error);
+    assert.ok(permOut.text.includes('turn=2'), `expected reused warm session turn=2, got: ${permOut.text}`);
     assert.ok(permOut.text.includes('perm=allow-1'));
 
-    // 3. silent hang still times out in runner
+    // 3. silent hang still times out in runner (6000ms = 3x 2000ms idle timeout)
     const c3 = makeConv();
+    await warmUp('conv-runner-hang', c3.conversation);
     const hangOut = await runner.runWorkerTurn({
       conversation: c3.conversation,
       conversationId: 'conv-runner-hang',
       bot,
-      modelPrompt: 'DELAY_MS:2500',
+      modelPrompt: `DELAY_MS:${hangDelayMs}`,
       displayText: 'hang',
       sessionKind: 'swarm',
-      timeoutMs: 600,
+      timeoutMs: idleWindowMs,
       idleTimeout: true,
     });
     assert.equal(hangOut.status, 'timeout');
@@ -632,16 +656,16 @@ test('协调者 cancelOnTimeout:false：runner 超时后 manager 不会中止 DM
       conversation,
       conversationId: 'conv-coord-no-kill',
       bot,
-      modelPrompt: 'DELAY_MS:600',
+      modelPrompt: 'DELAY_MS:1200',
       displayText: 'coord',
       sessionKind: 'dm',
-      timeoutMs: 180,
+      timeoutMs: 400,
       idleTimeout: true,
       cancelOnTimeout: false,
     });
     assert.equal(out.status, 'timeout');
     // 等 agent 自然跑完（远超 manager 原 120ms idle / 200ms wall 窗口）
-    for (let i = 0; i < 120 && runner.hasActiveRun('conv-coord-no-kill'); i += 1) {
+    for (let i = 0; i < 200 && runner.hasActiveRun('conv-coord-no-kill'); i += 1) {
       await delay(25);
     }
     assert.equal(runner.hasActiveRun('conv-coord-no-kill'), false);

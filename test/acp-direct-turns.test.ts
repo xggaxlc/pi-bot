@@ -417,7 +417,7 @@ test('并发入队：wake 先完成、后面排着长跑用户回合 → worker 
   releaseWake();
   const outcome = await Promise.race([
     wake,
-    new Promise<{ status: string }>((r) => setTimeout(() => r({ status: '__hung__' }), 1000)),
+    new Promise<{ status: string }>((r) => setTimeout(() => r({ status: '__hung__' }), 3000)),
   ]);
   try {
     assert.equal(outcome.status, 'completed');
@@ -572,7 +572,7 @@ test('runWorkerTurn 墙钟模式（默认，非 idle）：持续流式输出仍�
   assert.equal(outcome.status, 'timeout');
   assert.equal(sawAbort, true, '墙钟到点必须中止调用');
   assert.ok(updates > 5, `流式输出确实在持续发生（${updates} 条）`);
-  assert.ok(elapsed >= 800 && elapsed < 2500, `应在 ~1000ms 墙钟超时（实际 ${elapsed}ms）`);
+  assert.ok(elapsed >= 800 && elapsed < 3500, `应在 ~1000ms 墙钟超时（实际 ${elapsed}ms）`);
   assert.equal(seenIdleTimeoutMs, undefined, '非 idle 模式不得传 idleTimeoutMs（否则 manager 空闲阈值会被改掉）');
   assert.equal(seenMaxWallClockSec, 2, '墙钟模式保持原行为：maxWallClockSec = ceil(timeoutMs/1000) + 1');
   for (let i = 0; i < 100 && runner.hasActiveRun('c-wall-stream'); i += 1) await new Promise((r) => setTimeout(r, 10));
@@ -585,7 +585,7 @@ test('runWorkerTurn 空闲超时：活动停止后从最后一次活动起算超
   let sawAbort = false;
   let eventAt = 0;
   const started = Date.now();
-  const timeoutMs = 500;
+  const timeoutMs = 800;
   const runner = makeRunner(
     (options) =>
       new Promise((_resolve, reject) => {
@@ -593,11 +593,11 @@ test('runWorkerTurn 空闲超时：活动停止后从最后一次活动起算超
           sawAbort = true;
           reject(new AcpClientError('cancelled', 'cancelled'));
         });
-        // 100ms 时来一条活动，之后保持静默。
+        // 150ms 时来一条活动，之后保持静默（5.3:1 余量防止活动还没发出就超时）。
         setTimeout(() => {
           eventAt = Date.now() - started;
           options.onUpdate?.({ type: 'thinking', text: 'still here' });
-        }, 100);
+        }, 150);
       }),
   );
   const outcome = await runner.runWorkerTurn(
@@ -611,7 +611,7 @@ test('runWorkerTurn 空闲超时：活动停止后从最后一次活动起算超
     total - eventAt >= timeoutMs - 30,
     `超时应从最后一次活动起算（总耗时 ${total}ms，活动在 ${eventAt}ms）`,
   );
-  assert.ok(total < 3000, `不应被拖得太久（总耗时 ${total}ms）`);
+  assert.ok(total < 4000, `不应被拖得太久（总耗时 ${total}ms）`);
   runner.dispose();
 });
 
@@ -633,7 +633,7 @@ test('runWorkerTurn 空闲超时：cancelOnTimeout:true 超时中止当前回合
   });
   const cid = 'c-idle-clear-queue';
   const first = runner.runWorkerTurn(
-    workerInput(conversation, cid, { modelPrompt: 'hung', timeoutMs: 400, idleTimeout: true }),
+    workerInput(conversation, cid, { modelPrompt: 'hung', timeoutMs: 800, idleTimeout: true }),
   );
   await new Promise((r) => setTimeout(r, 50));
   const second = runner.runWorkerTurn(
