@@ -22,6 +22,7 @@ import { BackgroundJobService } from './background-jobs.js';
 import { PATHS } from '../config.js';
 import { BrowserExtRelay } from './browser-ext-relay.js';
 import { FollowUpService, toFollowUpView } from './followups.js';
+import { SwarmService } from './swarm/index.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 import { createLiveView, type LiveStateView, type ThreadEntry } from './live-view.js';
 import { createMigrations } from './migrations.js';
@@ -130,6 +131,7 @@ export interface PlatformCollaborators {
   readonly decisions: WorkDecisions;
   readonly secretRequests: SecretRequests;
   readonly followUps: FollowUpService;
+  readonly swarms: SwarmService;
   readonly backgroundJobs: BackgroundJobService;
   readonly browserExt: BrowserExtRelay;
   readonly webhooks: WebhookInboxService;
@@ -332,6 +334,12 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     entryOf: host.entryOf,
     withCardHoldDelivery: host.withCardHoldDelivery,
     submitPriorityInput: host.submitPriorityInput,
+    swarmStatusOf: (swarmId) => {
+      const s = swarms.getSwarm(swarmId);
+      if (!s) return undefined;
+      return s.status === 'completed' ? 'completed' : s.status === 'cancelled' ? 'cancelled' : 'running';
+    },
+    onSwarmDecision: (swarmId, answer) => swarms.handleDecisionAnswer(swarmId, answer),
   });
   secretRequests = new SecretRequests({
     db: host.db,
@@ -349,6 +357,21 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     subscribe: host.subscribe,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     onChanged: (payload) => host.events.publish({ type: 'followup', data: payload }),
+  });
+  const swarms = new SwarmService({
+    db: host.db,
+    store: host.store,
+    events: host.events,
+    models: host.models,
+    harness: host.harness,
+    threads: host.threads,
+    subscribe: host.subscribe,
+    releaseApprovals: host.releaseApprovals,
+    cancelFollowUpsForConversation: (conversationId) => followUps.cancelForConversation(conversationId),
+    stopBackgroundJobsForConversation: (conversationId, reason) =>
+      backgroundJobs.stopForConversation(conversationId, reason),
+    isBotDm: (botId, conversationId) => conversations.isBotDm(botId, conversationId),
+    now: host.workClock,
   });
   backgroundJobs = new BackgroundJobService({
     db: host.db,
@@ -559,6 +582,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     },
     stopBackgroundJobsForConversation: async (conversationId, reason) =>
       (await backgroundJobs.stopForConversation(conversationId, reason)).map(toCancelledStopAllBgJob),
+    previewSwarmForConversation: (conversationId) => swarms.previewStopAllForConversation(conversationId),
+    stopSwarmsForConversation: (conversationId, reason) => swarms.stopSwarmsForConversation(conversationId, reason),
   });
   const compaction = new CompactionGate({
     store: host.store,
@@ -594,6 +619,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     decisions,
     secretRequests,
     followUps,
+    swarms,
     backgroundJobs,
     browserExt,
     webhooks,

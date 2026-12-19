@@ -1,0 +1,158 @@
+import type { Conversation, Harness } from '@earendil-works/pi-durable';
+import type { BotDb } from '../../db.js';
+import type { DomainStore } from '../../domain/store.js';
+import type {
+  SwarmMemberRole,
+  SwarmMemberView,
+  SwarmMessageKind,
+  SwarmMessageView,
+  SwarmOverview,
+  SwarmStatus,
+  SwarmView,
+} from '../../contracts/swarm.js';
+import type { EventBus } from '../events.js';
+import type { ModelManager } from '../models.js';
+import type { ThreadService } from '../threads.js';
+
+export const SWARM_TURN_TASK_NAME = 'app.swarm_turn';
+
+export const DEFAULT_MAX_MEMBERS = 6;
+export const DEFAULT_MAX_CONCURRENT = 3;
+export const DEFAULT_MAX_BOARD_MESSAGES = 80;
+export const DEFAULT_MAX_AUTO_WAKES = 24;
+export const DEFAULT_DEADLINE_MS = 2 * 60 * 60_000;
+export const PAIR_PING_PONG_LIMIT = 4;
+export const MAX_BOARD_BODY_CHARS = 8192;
+export const MAX_FALLBACK_BODY_CHARS = 2000;
+export const MAX_DELIVERY_MESSAGES = 20;
+export const MAX_DELIVERY_BYTES = 16 * 1024;
+export const SWARM_TURN_TIMEOUT_MS = 20 * 60_000;
+export const MEMBER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,23}$/;
+export const RESERVED_MEMBER_NAMES = new Set(['all', 'coordinator', 'user', 'system']);
+
+export const ALL_WORKERS_IDLE_TEXT = '所有分身已进入待命态，请检查消息板进展并决定下一步或收口。';
+
+export interface SwarmTurnTaskInput {
+  swarmId: string;
+  wakeId: string;
+  memberName: string;
+}
+
+export interface SwarmTurnTaskCheckpoint {
+  phase: 'run';
+  startedAt: number;
+}
+
+export interface SwarmServiceDeps {
+  readonly db: BotDb;
+  readonly store: DomainStore;
+  readonly events: EventBus;
+  readonly models?: ModelManager;
+  harness(): Harness;
+  threads(): ThreadService;
+  subscribe?(conversationId: string): unknown;
+  releaseApprovals?(conversationId: string): void;
+  cancelFollowUpsForConversation?(conversationId: string): Promise<number>;
+  stopBackgroundJobsForConversation?(conversationId: string, reason?: string): Promise<unknown>;
+  isBotDm?(botId: string, conversationId: string): Promise<boolean>;
+  now?(): number;
+  turnTimeoutMs?: number;
+}
+
+export interface CreateSwarmInput {
+  botId: string;
+  conversationId: string;
+  goal: string;
+  title?: string;
+  maxMembers?: number;
+  maxConcurrent?: number;
+  maxBoardMessages?: number;
+  maxAutoWakes?: number;
+  deadlineMin?: number;
+}
+
+export interface AddSwarmMembersInput {
+  swarmId: string;
+  name: string;
+  brief: string;
+  role?: SwarmMemberRole;
+  model?: string;
+  thinkingLevel?: string;
+  fork?: string;
+  n?: number;
+  tasks?: string[];
+  workspace?: 'inherit';
+}
+
+export interface SwarmPostInput {
+  swarmId: string;
+  author: string;
+  body: string;
+  kind?: SwarmMessageKind;
+  mentions?: string[];
+  replyToSeq?: number;
+  urgent?: boolean;
+  skipAutoWakeBudget?: boolean;
+  isAutoFallback?: boolean;
+}
+
+export interface SwarmPostResult {
+  ok: boolean;
+  message: string;
+  entry?: SwarmMessageView;
+  paused?: boolean;
+  pauseReason?: string;
+  blockedPeerWakes?: string[];
+}
+
+export interface SwarmSwitchModelInput {
+  swarmId: string;
+  name: string;
+  model?: string;
+  thinkingLevel?: string;
+  wake?: boolean;
+}
+
+export interface SwarmOverviewInput {
+  swarmId: string;
+  summary?: string;
+  groups: SwarmOverview['groups'];
+}
+
+export interface SwarmPreviewStopAll {
+  id: string;
+  title: string;
+  status: SwarmStatus;
+  workingMembers: number;
+  totalMembers: number;
+}
+
+export interface SwarmRouterCallbacks {
+  onWakeSettled(swarmId: string, memberName: string): Promise<void>;
+  autoPostFallbackReply(swarmId: string, memberName: string, text: string): Promise<void>;
+  publishEvent(
+    swarmId: string,
+    kind: 'updated' | 'member' | 'message',
+    extra?: { member?: SwarmMemberView; message?: SwarmMessageView },
+  ): void;
+  submitUrgentSteer?(conversation: Conversation, content: string, requestId: string, entryData: Record<string, unknown>): Promise<void>;
+}
+
+export function swarmViewEvent(
+  kind: 'updated' | 'member' | 'message',
+  swarm: SwarmView,
+  extra?: { member?: SwarmMemberView; message?: SwarmMessageView },
+) {
+  return {
+    type: 'swarm' as const,
+    data: {
+      botId: swarm.botId,
+      conversationId: swarm.coordinatorConversationId,
+      swarmId: swarm.id,
+      kind,
+      swarm,
+      ...(extra?.member ? { member: extra.member } : {}),
+      ...(extra?.message ? { message: extra.message } : {}),
+    },
+  };
+}

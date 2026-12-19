@@ -1,0 +1,192 @@
+import React, { useState } from 'react';
+import { MessageSquare, Skull, X } from 'lucide-react';
+import type { ModelInfo, SwarmDetailView, SwarmMemberView, ThreadEntry } from '../../types';
+import { api } from '../../lib/api';
+import { killSwarmMember, switchSwarmMemberModel } from '../../lib/api/swarms';
+import { fetchSwarmDetail } from '../../store/swarmStore';
+import { useI18n } from '../../lib/i18n';
+
+function stateDotClass(state: SwarmMemberView['state']): string {
+  switch (state) {
+    case 'working':
+      return 'bg-emerald-500 animate-pulse';
+    case 'waiting':
+      return 'bg-sky-500';
+    case 'stopped':
+      return 'bg-amber-500';
+    case 'killed':
+      return 'bg-[var(--text-muted)]';
+  }
+}
+
+export const SwarmMembersTab: React.FC<{
+  swarm: SwarmDetailView;
+  availableModels: ModelInfo[];
+}> = ({ swarm, availableModels }) => {
+  const { t } = useI18n();
+  const [busyMember, setBusyMember] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [viewingMember, setViewingMember] = useState<SwarmMemberView | null>(null);
+  const [transcript, setTranscript] = useState<ThreadEntry[]>([]);
+  const [loadingTranscript, setLoadingTranscript] = useState(false);
+
+  const handleModelChange = async (member: SwarmMemberView, modelValue: string) => {
+    setBusyMember(member.name);
+    setError('');
+    try {
+      await switchSwarmMemberModel(swarm.id, member.name, { model: modelValue });
+      await fetchSwarmDetail(swarm.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyMember(null);
+    }
+  };
+
+  const handleKill = async (member: SwarmMemberView) => {
+    setBusyMember(member.name);
+    setError('');
+    try {
+      await killSwarmMember(swarm.id, member.name);
+      await fetchSwarmDetail(swarm.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyMember(null);
+    }
+  };
+
+  const openTranscript = async (member: SwarmMemberView) => {
+    setViewingMember(member);
+    setLoadingTranscript(true);
+    setTranscript([]);
+    try {
+      const data = await api<{ entries?: ThreadEntry[] }>(
+        `/api/threads/${encodeURIComponent(member.conversationId)}/entries?limit=50`,
+        { cache: 'no-store' },
+      );
+      setTranscript(Array.isArray(data.entries) ? data.entries : []);
+    } catch {
+      setTranscript([]);
+    } finally {
+      setLoadingTranscript(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col h-full min-h-0 overflow-y-auto px-4 py-3 space-y-2.5">
+      {error && <p className="text-[11.5px] text-rose-600 dark:text-rose-400">{error}</p>}
+      {swarm.members.length === 0 ? (
+        <p className="text-[12px] text-[var(--text-muted)] text-center py-8">{t('swarm.members.empty')}</p>
+      ) : (
+        swarm.members.map((member) => {
+          const currentModel = member.modelProvider && member.modelId ? `${member.modelProvider}/${member.modelId}` : '';
+          const canEdit = member.state === 'waiting' || member.state === 'stopped';
+          const isBusy = busyMember === member.name;
+          return (
+            <div
+              key={member.name}
+              className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${stateDotClass(member.state)}`} />
+                  <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">{member.name}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-[var(--bg-hover)] text-[10.5px] text-[var(--text-secondary)]">
+                    {member.role}
+                  </span>
+                  <span className="text-[11px] text-[var(--text-muted)]">{t(`swarm.memberState.${member.state}`)}</span>
+                  {member.forkedFrom && (
+                    <span className="text-[10.5px] text-[var(--text-muted)]">fork:{member.forkedFrom}</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void openTranscript(member)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    <MessageSquare className="w-3 h-3" />
+                    <span>{t('swarm.members.transcript')}</span>
+                  </button>
+                  {member.state !== 'killed' && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleKill(member)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-rose-500/25 text-[11px] text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer disabled:opacity-50"
+                    >
+                      <Skull className="w-3 h-3" />
+                      <span>{t('swarm.members.kill')}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                <div className="flex items-center gap-2">
+                  <select
+                    value={currentModel}
+                    disabled={!canEdit || isBusy || availableModels.length === 0}
+                    onChange={(e) => void handleModelChange(member, e.target.value)}
+                    className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] disabled:opacity-60"
+                  >
+                    {!currentModel && <option value="">{t('swarm.members.defaultModel')}</option>}
+                    {availableModels.map((m) => {
+                      const val = `${m.provider}/${m.id}`;
+                      return (
+                        <option key={val} value={val}>
+                          {val}
+                        </option>
+                      );
+                    })}
+                  </select>
+                  {member.thinkingLevel && <span>thinking:{member.thinkingLevel}</span>}
+                </div>
+                <span className="tabular-nums">
+                  {t('swarm.members.stats', { wakes: member.wakeCount, seq: member.lastReadSeq })}
+                </span>
+              </div>
+              {member.error && <p className="text-[11px] text-rose-600 dark:text-rose-400 break-words">{member.error}</p>}
+            </div>
+          );
+        })
+      )}
+
+      {viewingMember && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-4">
+          <div className="w-full max-w-2xl max-h-[80vh] flex flex-col rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-xl">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border-subtle)]">
+              <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+                {viewingMember.name} · {t('swarm.members.transcript')}
+              </span>
+              <button
+                type="button"
+                onClick={() => setViewingMember(null)}
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2 text-[12px]">
+              {loadingTranscript ? (
+                <p className="text-[var(--text-muted)]">{t('swarm.members.loadingTranscript')}</p>
+              ) : transcript.length === 0 ? (
+                <p className="text-[var(--text-muted)]">{t('swarm.members.emptyTranscript')}</p>
+              ) : (
+                transcript.map((item) => (
+                  <div key={item.id} className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
+                    <div className="text-[10.5px] text-[var(--text-muted)] mb-1">{item.role} #{item.seq}</div>
+                    <div className="whitespace-pre-wrap break-words text-[var(--text-primary)]">
+                      {item.text || item.error || '—'}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

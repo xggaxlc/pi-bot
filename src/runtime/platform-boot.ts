@@ -130,6 +130,14 @@ export function installFollowUpTask(registry: ReturnType<typeof createRegistry>,
   registry.install(extension);
 }
 
+export function installSwarmTurnTask(registry: ReturnType<typeof createRegistry>, task: unknown): void {
+  const extension = {
+    name: 'swarm-tasks',
+    tasks: [task],
+  } as unknown as Extension;
+  registry.install(extension);
+}
+
 /**
  * The conversation's `app.thread` document, or `undefined` when the read itself fails.
  *

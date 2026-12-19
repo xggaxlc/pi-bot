@@ -9,11 +9,12 @@ import { renderPrompt } from '../prompts/render.js';
 import {
   DM_SESSION_CAPABILITY_VIEW,
   ROUTINE_SESSION_CAPABILITY_VIEW,
+  SWARM_MEMBER_CAPABILITY_VIEW,
   TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW,
   renderCapabilityPrompt,
   rigidBehaviorGuidelines,
 } from './capabilities.js';
-import { isRoutineWorkerSession, isSubagentSession, isTaskOrSubagentSession } from './session-kind.js';
+import { isRoutineWorkerSession, isSubagentSession, isSwarmMemberSession, isTaskOrSubagentSession } from './session-kind.js';
 
 /**
  * The prompt facts whose **sources change while the process runs** (P-c / T-j, D168): the peer list, configured
@@ -144,6 +145,8 @@ export function buildThreadInstructions(params: {
     const threadVars = { thread: { taskId: thread.taskId ?? '?', title: thread.title, depth: thread.depth } };
     if (isRoutineWorkerSession(thread)) {
       roleParts.push(renderPrompt('thread/routine', threadVars));
+    } else if (isSwarmMemberSession(thread)) {
+      roleParts.push(renderPrompt('thread/swarm-member', threadVars));
     } else if (isSubagentSession(thread)) {
       roleParts.push(renderPrompt('thread/subagent', threadVars));
     } else {
@@ -155,16 +158,19 @@ export function buildThreadInstructions(params: {
   if (roleParts.length > 0) blocks.push(wrapXml('thread-role', roleParts));
 
   const routineSession = thread.kind === 'task' && isRoutineWorkerSession(thread);
+  const swarmMemberSession = thread.kind === 'task' && isSwarmMemberSession(thread);
   const taskOrSubagentSession = thread.kind === 'task' && isTaskOrSubagentSession(thread);
   const capabilityPrompt = renderCapabilityPrompt(
     extensions,
     routineSession
       ? ROUTINE_SESSION_CAPABILITY_VIEW
-      : taskOrSubagentSession
-        ? TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW
-        : thread.kind === 'dm'
-          ? DM_SESSION_CAPABILITY_VIEW
-          : undefined,
+      : swarmMemberSession
+        ? SWARM_MEMBER_CAPABILITY_VIEW
+        : taskOrSubagentSession
+          ? TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW
+          : thread.kind === 'dm'
+            ? DM_SESSION_CAPABILITY_VIEW
+            : undefined,
   );
   const capabilityParts: string[] = [];
   if (capabilityPrompt) capabilityParts.push(capabilityPrompt);

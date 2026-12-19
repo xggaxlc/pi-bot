@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef } from 'react';
-import { Clock, OctagonX, RotateCcw, Settings2 } from 'lucide-react';
+import { Clock, Network, OctagonX, RotateCcw, Settings2 } from 'lucide-react';
+import { openSwarmKickoff } from '../../../store/swarmStore';
 import type { AcpAgentStatus, SendMode, SkillEntry } from '../../../types';
 import { writeDraft } from '../../../lib/drafts';
 import {
@@ -116,6 +117,13 @@ export function useComposerSlash(params: {
         run: onSlashSettings,
       });
     }
+    items.push({
+      command: '/swarm',
+      label: t('chat.slash.cmd.swarmLabel'),
+      description: t('chat.slash.cmd.swarmDesc'),
+      icon: <Network className="w-3.5 h-3.5" />,
+      run: openSwarmKickoff,
+    });
     return items;
   }, [onSlashNewTopic, onSlashStopAll, onSlashSchedule, onSlashSettings, t]);
 

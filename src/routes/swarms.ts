@@ -1,0 +1,166 @@
+import type { Hono } from 'hono';
+import type { SwarmStatus } from '../contracts/swarm.js';
+import type { Platform } from '../runtime/platform.js';
+import { parseJsonBody } from './http.js';
+
+const VALID_SWARM_STATUSES = new Set<SwarmStatus>(['active', 'paused', 'closing', 'completed', 'cancelled']);
+
+export function registerSwarms(app: Hono, platform: Platform): void {
+  app.post('/api/swarms', async (c) => {
+    const body = await parseJsonBody<{
+      botId?: string;
+      conversationId?: string;
+      title?: string;
+      goal?: string;
+      maxMembers?: number;
+      maxConcurrent?: number;
+      maxBoardMessages?: number;
+      maxAutoWakes?: number;
+      deadlineMin?: number;
+    }>(c);
+    const botId = String(body.botId ?? '').trim();
+    const conversationId = String(body.conversationId ?? '').trim();
+    const goal = String(body.goal ?? '').trim();
+    const result = await platform.swarms.createSwarm({
+      botId,
+      conversationId,
+      title: typeof body.title === 'string' ? body.title : undefined,
+      goal,
+      maxMembers: typeof body.maxMembers === 'number' ? body.maxMembers : undefined,
+      maxConcurrent: typeof body.maxConcurrent === 'number' ? body.maxConcurrent : undefined,
+      maxBoardMessages: typeof body.maxBoardMessages === 'number' ? body.maxBoardMessages : undefined,
+      maxAutoWakes: typeof body.maxAutoWakes === 'number' ? body.maxAutoWakes : undefined,
+      deadlineMin: typeof body.deadlineMin === 'number' ? body.deadlineMin : undefined,
+    });
+    if (!result.ok) {
+      const status =
+        result.code === 'conflict'
+          ? 409
+          : result.code === 'not_found'
+            ? 404
+            : 400;
+      return c.json({ error: result.message, code: result.code }, status);
+    }
+    return c.json(result.swarm, 201);
+  });
+
+  app.get('/api/swarms', (c) => {
+    const conversationId = c.req.query('conversationId')?.trim() || undefined;
+    const botId = c.req.query('botId')?.trim() || undefined;
+    const rawStatus = c.req.query('status')?.trim();
+    const status = rawStatus
+      ? rawStatus
+          .split(',')
+          .map((s) => s.trim() as SwarmStatus)
+          .filter((s) => VALID_SWARM_STATUSES.has(s))
+      : undefined;
+    const rawLimit = Number(c.req.query('limit'));
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50;
+    return c.json({
+      swarms: platform.swarms.listSwarms({
+        ...(conversationId ? { conversationId } : {}),
+        ...(botId ? { botId } : {}),
+        ...(status && status.length > 0 ? { status } : {}),
+        limit,
+      }),
+    });
+  });
+
+  app.get('/api/swarms/:id', (c) => {
+    const swarm = platform.swarms.getSwarm(c.req.param('id'));
+    if (!swarm) return c.json({ error: '协作房间不存在' }, 404);
+    return c.json(swarm);
+  });
+
+  app.get('/api/swarms/:id/messages', (c) => {
+    const id = c.req.param('id');
+    const swarm = platform.swarms.getSwarm(id);
+    if (!swarm) return c.json({ error: '协作房间不存在' }, 404);
+    const rawAfter = Number(c.req.query('afterSeq'));
+    const afterSeq = Number.isFinite(rawAfter) && rawAfter >= 0 ? Math.floor(rawAfter) : 0;
+    const rawLimit = Number(c.req.query('limit'));
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 100;
+    const author = c.req.query('author')?.trim().toLowerCase() || undefined;
+    const mentionsMember = c.req.query('mentions')?.trim().toLowerCase() || undefined;
+    return c.json({
+      messages: platform.swarms.listMessages(id, { afterSeq, limit, author, mentionsMember }),
+    });
+  });
+
+  app.post('/api/swarms/:id/messages', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseJsonBody<{
+      body?: string;
+      mentions?: string[];
+      urgent?: boolean;
+      autoResume?: boolean;
+    }>(c);
+    const res = await platform.swarms.postHumanMessage({
+      swarmId: id,
+      body: String(body.body ?? ''),
+      mentions: Array.isArray(body.mentions) ? body.mentions.map((item) => String(item)) : undefined,
+      urgent: body.urgent === true,
+      autoResume: body.autoResume === true,
+    });
+    if (!res.ok) return c.json({ error: res.message }, 400);
+    return c.json(res);
+  });
+
+  app.post('/api/swarms/:id/pause', async (c) => {
+    const id = c.req.param('id');
+    const res = await platform.swarms.pauseSwarm(id, 'user_paused');
+    if (!res.ok) return c.json({ error: res.message }, 400);
+    return c.json(res);
+  });
+
+  app.post('/api/swarms/:id/resume', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseJsonBody<{ resetBudget?: boolean; extendDeadlineMin?: number }>(c).catch(() => ({}));
+    const extendDeadlineMs =
+      typeof (body as { extendDeadlineMin?: unknown }).extendDeadlineMin === 'number' &&
+      (body as { extendDeadlineMin: number }).extendDeadlineMin > 0
+        ? Math.floor((body as { extendDeadlineMin: number }).extendDeadlineMin) * 60_000
+        : undefined;
+    const res = await platform.swarms.resumeSwarm(id, {
+      resetBudget: (body as { resetBudget?: unknown }).resetBudget === true,
+      ...(extendDeadlineMs ? { extendDeadlineMs } : {}),
+    });
+    if (!res.ok) return c.json({ error: res.message }, 400);
+    return c.json(res);
+  });
+
+  app.post('/api/swarms/:id/close', async (c) => {
+    const id = c.req.param('id');
+    const body = await parseJsonBody<{ outcome?: string; summary?: string }>(c).catch(() => ({}));
+    const outcome = (body as { outcome?: unknown }).outcome === 'cancelled' ? 'cancelled' : 'completed';
+    const summary = typeof (body as { summary?: unknown }).summary === 'string' ? (body as { summary: string }).summary : undefined;
+    const res = await platform.swarms.closeSwarm({ swarmId: id, outcome, summary });
+    if (!res.ok) return c.json({ error: res.message }, 400);
+    return c.json(res);
+  });
+
+  app.post('/api/swarms/:id/members/:name/kill', async (c) => {
+    const id = c.req.param('id');
+    const name = c.req.param('name').trim().toLowerCase();
+    const body = await parseJsonBody<{ reason?: string }>(c).catch(() => ({}));
+    const reason = typeof (body as { reason?: unknown }).reason === 'string' ? (body as { reason: string }).reason : undefined;
+    const res = await platform.swarms.killMember({ swarmId: id, name, reason });
+    if (!res.ok) return c.json({ error: res.message }, 400);
+    return c.json(res);
+  });
+
+  app.patch('/api/swarms/:id/members/:name/model', async (c) => {
+    const id = c.req.param('id');
+    const name = c.req.param('name').trim().toLowerCase();
+    const body = await parseJsonBody<{ model?: string; thinkingLevel?: string; wake?: boolean }>(c);
+    const res = await platform.swarms.switchMemberModel({
+      swarmId: id,
+      name,
+      model: typeof body.model === 'string' ? body.model : undefined,
+      thinkingLevel: typeof body.thinkingLevel === 'string' ? body.thinkingLevel : undefined,
+      wake: body.wake === true,
+    });
+    if (!res.ok) return c.json({ error: res.message }, 400);
+    return c.json(res);
+  });
+}

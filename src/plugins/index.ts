@@ -32,6 +32,7 @@ import { codemodeMcpNamespaces, createMcpPlugin } from './mcp.js';
 import { createAcpPlugin } from './acp.js';
 import { createCodemodePlugin } from './codemode.js';
 import { createRoutineWorkerPlugin } from './routine-worker.js';
+import { createSwarmPlugin, createSwarmWorkerPlugin } from './swarm.js';
 import { createFollowUpPlugin } from './followup.js';
 import { createBackgroundJobsPlugin } from './background-jobs.js';
 import { createExtensionsMgmtPlugin } from './extensions-mgmt.js';
@@ -78,6 +79,7 @@ export const PLUGIN_META: PluginMeta[] = [
   { id: 'todo' },
   { id: 'skills' },
   { id: 'bot-comm' },
+  { id: 'swarm', alwaysOn: true },
   { id: 'schedule', alwaysOn: true },
   { id: 'followup', alwaysOn: true },
   { id: 'background-jobs', alwaysOn: true },
@@ -324,6 +326,7 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   add(createTodoPlugin());
   add(createSkillsPlugin(services));
   add(createBotCommPlugin(services));
+  add(createSwarmPlugin(services));
   add(createSchedulePlugin(services));
   add(createFollowUpPlugin(services));
   add(createBackgroundJobsPlugin(services));
@@ -336,6 +339,8 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   add(createFitImagesExtension(sharpImageProcessor));
   // D220：不在 `PLUGIN_META`（不是可开关的插件），只挂到 `sched:` 会话上（`threads.ts` 的 `agentChangeFor`）。
   add(createRoutineWorkerPlugin());
+  // 不在 `PLUGIN_META`：只挂到 `sw:` Swarm 成员会话上。
+  add(createSwarmWorkerPlugin(services));
 
   return extensions;
 }

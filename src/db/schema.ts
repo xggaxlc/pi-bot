@@ -4,6 +4,7 @@ import { createWorkItemTrashSchema } from './retention-trash.js';
 import { createThreadIndexSchema } from '../db/thread-index.js';
 import { createDmTopicsSchema } from './dm-topics-index.js';
 import { createUsageSchema } from './usage-ledger.js';
+import { createSwarmsSchema } from './swarms.js';
 import { createReceiptOutboxSchema } from '../runtime/receipt-outbox-store.js';
 
 const log = createLogger('db');
@@ -40,8 +41,9 @@ const log = createLogger('db');
  * - 14: add \`acp_usage_cursor\` table for per-ACP-session cumulative token baseline tracking.
  * - 15: add \`background_jobs.pid_identity\` so boot cleanup can refuse signals to a reused PID.
  * - 16: add \`background_jobs.kind\` / \`acp_agent\` / \`acp_session_id\` for delegated ACP agent jobs.
+ * - 17: add \`swarms\`, \`swarm_members\`, \`swarm_messages\`, and \`swarm_wakes\` tables for bounded native Swarm rooms.
  */
-export const BOT_DB_SCHEMA_VERSION = 16;
+export const BOT_DB_SCHEMA_VERSION = 17;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
@@ -376,6 +378,7 @@ export function migrateBotDb(db: DatabaseSync): void {
   // 旧代码不读这两张表，`IF NOT EXISTS` 让每次 open 都是 no-op。
   createUsageSchema(db);
   createReceiptOutboxSchema(db);
+  createSwarmsSchema(db);
   // Stamped after every step above has run, so `/health` can tell an old file from an up-to-date one.
   db.exec(`PRAGMA user_version = ${BOT_DB_SCHEMA_VERSION}`);
 }

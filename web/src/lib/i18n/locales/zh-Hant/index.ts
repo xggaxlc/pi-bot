@@ -11,6 +11,7 @@ import { zhHantSettingsCore } from './settingsCore';
 import { zhHantSettingsIntegrations } from './settingsIntegrations';
 import { zhHantSettingsTransfer } from './settingsTransfer';
 import { zhHantSettingsProviders } from './settingsProviders';
+import { zhHantSwarm } from './swarm';
 
 export const zhHantMessages: Record<MessageKey, string> = {
   ...zhHantCommon,
@@ -25,4 +26,5 @@ export const zhHantMessages: Record<MessageKey, string> = {
   ...zhHantSettingsIntegrations,
   ...zhHantSettingsTransfer,
   ...zhHantSettingsProviders,
+  ...zhHantSwarm,
 };

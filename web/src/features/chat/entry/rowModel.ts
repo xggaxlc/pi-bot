@@ -503,6 +503,8 @@ export function shouldRenderChatEntry(
   entry: ThreadEntry,
   options: { showThinking?: boolean } = {},
 ): boolean {
+  if (entry.role === 'swarm-card' && entry.swarmCard) return true;
+  if (entry.role === 'swarm-wake' && entry.swarmWake) return true;
   const isUser = entry.role === 'user';
   const isAssistantError = !isUser && Boolean(entry.error);
   // 只有空白的正文不算正文（D220）：定时叫醒后主对话什么都没说时，不能留下一个空气泡。用户自己发的空白照旧。

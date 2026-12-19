@@ -1,4 +1,5 @@
 import { McpElicitationModal } from '../components/McpElicitationModal';
+import { SwarmOverlay } from '../features/swarm/SwarmOverlay';
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import { Sidebar } from '../features/sidebar/Sidebar';
@@ -561,6 +562,7 @@ export default function App() {
           </div>
         ) : null}
         <McpElicitationModal />
+        <SwarmOverlay activeBot={activeBot} conversationId={conversationId} availableModels={availableModels} />
       </div>
     </TooltipProvider>
   );

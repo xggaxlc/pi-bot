@@ -1,0 +1,263 @@
+import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
+import { defineTask, type Harness, type Task } from '@earendil-works/pi-durable';
+import type { BotDb } from '../../db.js';
+import {
+  advanceSwarmMemberWatermarksRow,
+  getSwarmMemberRow,
+  getSwarmRow,
+  getSwarmWakeRow,
+  hasMemberPostedSinceRow,
+  listSwarmMessageRows,
+  settleSwarmWake,
+  updateSwarmMemberStateRow,
+} from '../../db/swarms.js';
+import { conversationIdOf } from '../../domain/conversation-id.js';
+import { createLogger } from '../../log.js';
+import { renderPrompt } from '../../prompts/render.js';
+import { neutralizeIdentityPrefixes } from '../../security/external-content.js';
+import { errorMessage } from '../errors.js';
+import { readSessionAnswer, waitSubmissionBounded } from '../session-probe.js';
+import type { ThreadService } from '../threads.js';
+import {
+  MAX_DELIVERY_BYTES,
+  MAX_DELIVERY_MESSAGES,
+  SWARM_TURN_TASK_NAME,
+  SWARM_TURN_TIMEOUT_MS,
+  type SwarmRouterCallbacks,
+  type SwarmTurnTaskCheckpoint,
+  type SwarmTurnTaskInput,
+} from './types.js';
+
+const log = createLogger('swarm');
+const bgCtx: Context = BACKGROUND_CONTEXT;
+
+export type SwarmTurnTask = Task<SwarmTurnTaskInput, SwarmTurnTaskCheckpoint, { status: string }, object>;
+
+export interface SwarmTurnTaskDeps {
+  readonly db: BotDb;
+  harness(): Harness;
+  threads(): ThreadService;
+  callbacks: SwarmRouterCallbacks;
+  now?: () => number;
+  turnTimeoutMs?: number;
+}
+
+function formatBoardDelivery(
+  swarmId: string,
+  memberName: string,
+  messages: ReadonlyArray<{ seq: number; author: string; kind: string; body: string }>,
+  truncated: boolean,
+): { content: string; deliveredToSeq: number; authors: string[]; preview: string } {
+  const lines: string[] = [];
+  let bytes = 0;
+  let deliveredToSeq = 0;
+  const authorSet = new Set<string>();
+  let actuallyTruncated = truncated;
+
+  for (const msg of messages) {
+    if (lines.length >= MAX_DELIVERY_MESSAGES) {
+      actuallyTruncated = true;
+      break;
+    }
+    const safeBody = neutralizeIdentityPrefixes(msg.body);
+    const block = `[#${msg.seq} ${msg.author} (${msg.kind})]\n${safeBody}`;
+    const blockBytes = Buffer.byteLength(block, 'utf8');
+    if (lines.length > 0 && bytes + blockBytes > MAX_DELIVERY_BYTES) {
+      actuallyTruncated = true;
+      break;
+    }
+    lines.push(block);
+    bytes += blockBytes;
+    deliveredToSeq = Math.max(deliveredToSeq, msg.seq);
+    authorSet.add(msg.author);
+  }
+
+  if (actuallyTruncated) {
+    lines.push(`\n（还有更多未读板面消息，请调用 swarm_read({ afterSeq: ${deliveredToSeq} }) 按需翻页查看。）`);
+  }
+
+  const content = renderPrompt('events/swarm-board', {
+    swarm: { id: swarmId, member: memberName, body: lines.join('\n\n') },
+  });
+  const firstBody = messages[0]?.body.replace(/\s+/g, ' ').trim() ?? '';
+  const preview = firstBody.length > 120 ? `${firstBody.slice(0, 120)}…` : firstBody;
+  return { content, deliveredToSeq, authors: [...authorSet], preview };
+}
+
+export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
+  const now = () => (deps.now ? deps.now() : Date.now());
+  const timeoutMs = Math.max(1_000, deps.turnTimeoutMs ?? SWARM_TURN_TIMEOUT_MS);
+
+  return defineTask<SwarmTurnTaskInput, SwarmTurnTaskCheckpoint, { status: string }, object>({
+    name: SWARM_TURN_TASK_NAME,
+    version: 1,
+    initial: () => ({ phase: 'run', startedAt: now() }),
+    phases: {
+      run: async (subject, runtime, ctx) => {
+        const { swarmId, wakeId, memberName } = subject.input;
+        const startedAt = subject.state.checkpoint.startedAt || now();
+
+        const wake = getSwarmWakeRow(deps.db.db, wakeId);
+        const swarm = getSwarmRow(deps.db.db, swarmId);
+        const isCoordinator = memberName === 'coordinator';
+        const member = isCoordinator ? undefined : getSwarmMemberRow(deps.db.db, swarmId, memberName);
+
+        if (!wake || wake.status === 'cancelled' || wake.status === 'done' || wake.status === 'failed') {
+          await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: { status: 'skipped' } } }), ctx);
+          return;
+        }
+        if (!swarm || swarm.status !== 'active' || (!isCoordinator && (!member || member.state === 'killed'))) {
+          settleSwarmWake(deps.db.db, wakeId, 'cancelled', now(), '协作房间已暂停/结束或成员已终止');
+          if (!isCoordinator && member && member.state === 'working') {
+            const next = updateSwarmMemberStateRow(deps.db.db, swarmId, memberName, {
+              state: 'stopped',
+              activeWakeId: '',
+              now: now(),
+            });
+            if (next) deps.callbacks.publishEvent(swarmId, 'member', { member: next });
+          }
+          await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: { status: 'cancelled' } } }), ctx);
+          return;
+        }
+
+        const targetConversationId = isCoordinator ? swarm.coordinatorConversationId : member!.conversationId;
+        const afterSeq = isCoordinator ? Math.max(0, wake.fromSeq - 1) : member!.lastDeliveredSeq;
+        const rows = listSwarmMessageRows(deps.db.db, swarmId, {
+          afterSeq,
+          upToSeq: wake.toSeq,
+          limit: MAX_DELIVERY_MESSAGES + 1,
+        });
+        const truncated = rows.length > MAX_DELIVERY_MESSAGES;
+        const delivery = rows.slice(0, MAX_DELIVERY_MESSAGES);
+
+        if (delivery.length === 0) {
+          settleSwarmWake(deps.db.db, wakeId, 'done', now());
+          if (!isCoordinator) {
+            const next = updateSwarmMemberStateRow(deps.db.db, swarmId, memberName, {
+              state: 'waiting',
+              activeWakeId: '',
+              now: now(),
+            });
+            if (next) deps.callbacks.publishEvent(swarmId, 'member', { member: next });
+          }
+          await deps.callbacks.onWakeSettled(swarmId, memberName);
+          await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: { status: 'empty' } } }), ctx);
+          return;
+        }
+
+        const formatted = formatBoardDelivery(swarmId, memberName, delivery, truncated);
+        const fromSeq = delivery[0]!.seq;
+        const toSeq = formatted.deliveredToSeq || delivery[delivery.length - 1]!.seq;
+
+        let settledStatus: 'done' | 'failed' | 'cancelled' = 'done';
+        let settledError = '';
+
+        try {
+          try {
+            await deps.threads().ensureAgentChange(targetConversationId);
+            await deps.threads().refreshMemory(targetConversationId);
+          } catch (prepError) {
+            log.warn(`swarm turn prep failed for ${swarmId}/${memberName}`, prepError);
+          }
+          const conversation = await deps.harness().conversation(conversationIdOf(targetConversationId), bgCtx);
+          if (!conversation) throw new Error(`会话丢失: ${targetConversationId}`);
+
+          const submission = await conversation.submit(
+            {
+              type: 'input',
+              content: formatted.content,
+              whenBusy: wake.urgent ? 'steer' : 'followUp',
+              requestId: wake.requestId,
+              entry: {
+                kind: 'app.swarm-wake',
+                data: {
+                  swarmId,
+                  fromSeq,
+                  toSeq,
+                  count: delivery.filter((m) => m.seq <= toSeq).length,
+                  authors: formatted.authors,
+                  preview: formatted.preview,
+                  at: now(),
+                },
+              },
+            },
+            bgCtx,
+          );
+
+          const waited = await waitSubmissionBounded(submission, runtime, ctx, timeoutMs);
+          if (waited.timedOut) {
+            settledStatus = 'failed';
+            settledError = '本轮执行超时，已停止。';
+          } else if (waited.settled?.status === 'unanswered') {
+            settledStatus = 'failed';
+            settledError = '本轮未能完成（可能被中断或模型出错）。';
+          } else if (!isCoordinator) {
+            // 零发帖兜底：分身正常完成却忘了调 swarm_post 时，服务端自动把本轮回复摘要代发给 @coordinator。
+            const posted = hasMemberPostedSinceRow(deps.db.db, swarmId, memberName, startedAt);
+            if (!posted) {
+              const answer = await readSessionAnswer(
+                { conversationById: (id) => deps.harness().conversation(conversationIdOf(id), bgCtx) },
+                targetConversationId,
+                bgCtx,
+              );
+              if (answer.trim()) {
+                await deps.callbacks.autoPostFallbackReply(swarmId, memberName, answer);
+              }
+            }
+          }
+        } catch (error) {
+          if (ctx.abortSignal?.aborted) {
+            settledStatus = 'cancelled';
+            settledError = '已取消';
+          } else {
+            settledStatus = 'failed';
+            settledError = errorMessage(error);
+            log.warn(`swarm turn failed for ${swarmId}/${memberName}`, error);
+          }
+        }
+
+        const doneAt = now();
+        settleSwarmWake(deps.db.db, wakeId, settledStatus, doneAt, settledError);
+        if (!isCoordinator) {
+          advanceSwarmMemberWatermarksRow(deps.db.db, swarmId, memberName, toSeq, toSeq, doneAt);
+          const fresh = getSwarmMemberRow(deps.db.db, swarmId, memberName);
+          if (fresh && fresh.state !== 'killed') {
+            const nextState = settledStatus === 'done' ? 'waiting' : 'stopped';
+            const updated = updateSwarmMemberStateRow(deps.db.db, swarmId, memberName, {
+              state: nextState,
+              activeWakeId: '',
+              error: settledStatus === 'done' ? '' : settledError,
+              now: doneAt,
+            });
+            if (updated) deps.callbacks.publishEvent(swarmId, 'member', { member: updated });
+          }
+        } else {
+          deps.callbacks.publishEvent(swarmId, 'updated');
+        }
+
+        await deps.callbacks.onWakeSettled(swarmId, memberName);
+        await runtime.commit(
+          () => ({ status: 'terminal', outcome: { status: 'completed', result: { status: settledStatus } } }),
+          ctx,
+        );
+      },
+    },
+    abort: async (subject, runtime, ctx) => {
+      const { swarmId, wakeId, memberName } = subject.input;
+      const at = now();
+      settleSwarmWake(deps.db.db, wakeId, 'cancelled', at, '已中止');
+      if (memberName !== 'coordinator') {
+        const fresh = getSwarmMemberRow(deps.db.db, swarmId, memberName);
+        if (fresh && fresh.state === 'working') {
+          const updated = updateSwarmMemberStateRow(deps.db.db, swarmId, memberName, {
+            state: 'stopped',
+            activeWakeId: '',
+            now: at,
+          });
+          if (updated) deps.callbacks.publishEvent(swarmId, 'member', { member: updated });
+        }
+      }
+      await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx);
+    },
+  });
+}

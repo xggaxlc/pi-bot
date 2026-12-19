@@ -2,8 +2,23 @@
  * 会话种类判别（D230 / D231 / D260）。
  *
  * 以 `thread.taskId` 为准：主对话没有 taskId；定时执行会话以 `sched:` 开头；分身以 `sa` 开头；
- * 其余带 taskId 的任务会话就是工单（任务）会话。
+ * Swarm 协作房间成员会话以 `sw:` 开头；其余带 taskId 的任务会话就是工单（任务）会话。
  */
+
+export const SWARM_TASK_PREFIX = 'sw:';
+
+export function formatSwarmTaskId(swarmId: string, memberName: string): string {
+  return `${SWARM_TASK_PREFIX}${swarmId}:${memberName}`;
+}
+
+export function parseSwarmTaskId(taskId: string | null | undefined): { swarmId: string; memberName: string } | undefined {
+  const raw = (taskId ?? '').trim();
+  if (!raw.startsWith(SWARM_TASK_PREFIX)) return undefined;
+  const rest = raw.slice(SWARM_TASK_PREFIX.length);
+  const sep = rest.indexOf(':');
+  if (sep <= 0 || sep >= rest.length - 1) return undefined;
+  return { swarmId: rest.slice(0, sep), memberName: rest.slice(sep + 1) };
+}
 
 export function sessionTaskId(thread: { taskId?: string } | null | undefined): string {
   return thread?.taskId ?? '';
@@ -19,10 +34,15 @@ export function isSubagentSession(thread: { taskId?: string } | null | undefined
   return sessionTaskId(thread).startsWith('sa');
 }
 
-/** 工单（任务）会话：有 taskId，但不是分身、也不是定时执行会话。 */
+/** Swarm 协作房间成员会话。 */
+export function isSwarmMemberSession(thread: { taskId?: string } | null | undefined): boolean {
+  return sessionTaskId(thread).startsWith(SWARM_TASK_PREFIX);
+}
+
+/** 工单（任务）会话：有 taskId，但不是分身、不是定时执行会话、也不是 Swarm 成员会话。 */
 export function isAssignmentSession(thread: { taskId?: string } | null | undefined): boolean {
   const id = sessionTaskId(thread);
-  return id !== '' && !id.startsWith('sched:') && !id.startsWith('sa');
+  return id !== '' && !id.startsWith('sched:') && !id.startsWith('sa') && !id.startsWith(SWARM_TASK_PREFIX);
 }
 
 /** 工单会话或分身会话：D260 禁止在这里派单、开分身、给其他 Bot / 任务传话。 */
@@ -66,3 +86,13 @@ export const SUBAGENT_SEND_MESSAGE_REFUSAL =
 /** `message_task` from a subagent session (D260). */
 export const SUBAGENT_MESSAGE_TASK_REFUSAL =
   `分身会话里不能给其他任务补话。把结论写在最后一条回复里即可。${REPORT_TO_USER_HINT}`;
+
+/** Swarm 成员会话的对外出口提示：统一走共享消息板 `@coordinator` 或具体成员名。 */
+const SWARM_BOARD_HINT = '请在协作房间内用 swarm_post 发消息并 @coordinator 汇报或请求协调。';
+
+export const SWARM_SPAWN_REFUSAL = `协作房间成员会话里不能再开分身。${SWARM_BOARD_HINT}`;
+export const SWARM_ASSIGN_REFUSAL = `协作房间成员会话里不能派任务。${SWARM_BOARD_HINT}`;
+export const SWARM_SEND_MESSAGE_REFUSAL = `协作房间成员会话里不能给其他 Bot 发消息。${SWARM_BOARD_HINT}`;
+export const SWARM_MESSAGE_TASK_REFUSAL = `协作房间成员会话里不能给其他任务补话。${SWARM_BOARD_HINT}`;
+export const SWARM_ROUTINE_REFUSAL = `协作房间成员会话里不能新建、修改、触发或删除定时任务。${SWARM_BOARD_HINT}`;
+export const SWARM_REPORT_TO_USER_REFUSAL = `协作房间成员会话里不用 report_to_user。${SWARM_BOARD_HINT}`;

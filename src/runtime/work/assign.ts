@@ -10,7 +10,15 @@ import { configuredInt } from '../work-reconcile.js';
 import { markStarted } from '../work-status.js';
 import type { WorkTaskInput } from '../work-task.js';
 import { taskCardModelMessage } from '../task-card-context.js';
-import { ASSIGNMENT_ASSIGN_REFUSAL, SUBAGENT_ASSIGN_REFUSAL, isAssignmentSession, isRoutineWorkerSession, isSubagentSession } from '../session-kind.js';
+import {
+  ASSIGNMENT_ASSIGN_REFUSAL,
+  SUBAGENT_ASSIGN_REFUSAL,
+  SWARM_ASSIGN_REFUSAL,
+  isAssignmentSession,
+  isRoutineWorkerSession,
+  isSubagentSession,
+  isSwarmMemberSession,
+} from '../session-kind.js';
 import { log, ctx, positiveNumberSetting } from './shared.js';
 import { ROUTINE_ASSIGN_REFUSAL, TERMINAL_TASK_STATUSES } from './types.js';
 import type { WorkServiceInternal } from './internal.js';
@@ -229,6 +237,9 @@ export async function assignTask(this: WorkServiceInternal, input: {
   }
   if (isSubagentSession(fromThread)) {
     return { ok: false, message: SUBAGENT_ASSIGN_REFUSAL };
+  }
+  if (isSwarmMemberSession(fromThread)) {
+    return { ok: false, message: SWARM_ASSIGN_REFUSAL };
   }
   const target = this.deps.store.getBot(input.toBotId);
   if (!target) {

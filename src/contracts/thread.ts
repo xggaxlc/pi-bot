@@ -4,6 +4,7 @@ import type { EntryTelemetry, ExtCardView } from './extensions.js';
 import type { FollowUpView } from './followup.js';
 import type { ScheduledDelivery } from './schedule.js';
 import type { SecretRequestView } from './secrets.js';
+import type { SwarmCardEntryData, SwarmWakeEntryData } from './swarm.js';
 import type { WorkspaceShareView } from './workspace-share.js';
 import type {
   WorkDecisionAnswer,
@@ -107,6 +108,8 @@ export interface ThreadEntry {
     | 'secret-request'
     | 'ext-card'
     | 'workspace-card'
+    | 'swarm-card'
+    | 'swarm-wake'
     | 'process-summary';
   text: string;
   /** `user` 气泡：从消息开头剥离的斜杠快捷指令，UI 渲染为独立徽章、不再把原始命令露在气泡正文里。 */
@@ -264,6 +267,10 @@ export interface ThreadEntry {
    * part of it: the frontend asks `GET /api/editor/target?path=…&envId=…` for it.
    */
   workspace?: WorkspaceShareView;
+  /** `swarm-card` only: anchor card rendered in the coordinator DM when a Swarm room is created. */
+  swarmCard?: SwarmCardEntryData;
+  /** `swarm-wake` only: compact collapsible summary of incremental Swarm board messages delivered to a session. */
+  swarmWake?: SwarmWakeEntryData;
   /** `assistant` only: read-only per-message runtime telemetry for declarative footer extensions. */
   telemetry?: EntryTelemetry;
   /**

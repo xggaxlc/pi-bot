@@ -11,6 +11,7 @@ import {
   isAssignmentSession,
   isRoutineWorkerSession,
   isSubagentSession,
+  isSwarmMemberSession,
   sessionTaskId,
 } from '../../session-kind.js';
 
@@ -27,6 +28,7 @@ export function sessionKindOfTaskId(taskId: string): AcpBridgeSessionKind {
   const probe = { taskId };
   if (isRoutineWorkerSession(probe)) return 'routine';
   if (isSubagentSession(probe)) return 'subagent';
+  if (isSwarmMemberSession(probe)) return 'subagent';
   if (isAssignmentSession(probe)) return 'assignment';
   return 'dm';
 }

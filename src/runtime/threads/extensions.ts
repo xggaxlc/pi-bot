@@ -5,8 +5,10 @@ import { resolvePluginIds } from '../../domain/plugins.js';
 import type { BotConfig, ThreadKind } from '../../domain/types.js';
 import { FIT_IMAGES_EXTENSION } from '../../plugins/fit-images.js';
 import { ROUTINE_WORKER_EXTENSION } from '../routine-outcome.js';
-import { isRoutineWorkerSession } from '../session-kind.js';
+import { isRoutineWorkerSession, isSwarmMemberSession } from '../session-kind.js';
 import type { ThreadServiceInternal } from './internal.js';
+
+export const SWARM_WORKER_EXTENSION = 'swarm-worker';
 
 /**
  * Plugins for this bot, resolved through global → bot, plus enabled user feature extensions.
@@ -38,7 +40,15 @@ export function extensionsForThread(
   thread: { kind: ThreadKind; taskId?: string },
 ): Extension[] {
     const extensions = this.extensionsFor(bot);
-    if (thread.kind !== 'task' || !isRoutineWorkerSession(thread)) return extensions;
-    const routineWorker = this.extensions.get(ROUTINE_WORKER_EXTENSION);
-    return routineWorker ? [...extensions, routineWorker] : extensions;
+    if (thread.kind !== 'task') return extensions;
+    if (isRoutineWorkerSession(thread)) {
+      const routineWorker = this.extensions.get(ROUTINE_WORKER_EXTENSION);
+      return routineWorker ? [...extensions, routineWorker] : extensions;
+    }
+    if (isSwarmMemberSession(thread)) {
+      const swarmWorker = this.extensions.get(SWARM_WORKER_EXTENSION);
+      const filtered = extensions.filter((ext) => ext.name !== 'swarm');
+      return swarmWorker ? [...filtered, swarmWorker] : filtered;
+    }
+    return extensions;
   }

@@ -37,6 +37,9 @@ export interface WorkDecisionsDeps {
   /** D259：主对话卡片 hold 期间，答案要插到队列最前再放开 drain。 */
   withCardHoldDelivery?(conversationId: string, fn: () => Promise<void>): Promise<void>;
   submitPriorityInput?(conversation: Conversation, draft: SubmissionDraft): Promise<void>;
+  /** Swarm 协作房间状态与决定卡回调（workId = `swarm:<swarmId>`）。 */
+  swarmStatusOf?(swarmId: string): TaskStatus | undefined;
+  onSwarmDecision?(swarmId: string, answer: WorkDecisionAnswer): Promise<void>;
 }
 
 interface RawDecisionOption {
@@ -123,6 +126,7 @@ export class WorkDecisions {
   /** The work's board status: a work order id or a private subagent id. `dm:<id>` has no row. */
   workStatusOf(workId: string): TaskStatus | undefined {
     if (!workId || workId.startsWith('dm:')) return undefined;
+    if (workId.startsWith('swarm:')) return this.deps.swarmStatusOf?.(workId.slice('swarm:'.length));
     return this.deps.db.getTask(workId)?.status ?? this.deps.db.getSubagent(workId)?.status;
   }
 
@@ -282,8 +286,9 @@ export class WorkDecisions {
 
     const answer: WorkDecisionAnswer = { ...candidateAnswer, at: now };
     const isDm = row.workId.startsWith('dm:');
+    const isSwarm = row.workId.startsWith('swarm:');
     const status = isDm ? undefined : this.workStatusOf(row.workId);
-    const deliverable = isDm || status === 'queued' || status === 'running';
+    const deliverable = isDm || isSwarm || status === 'queued' || status === 'running';
 
     const commitAndDeliver = async (): Promise<{ status: number; body: Record<string, unknown> }> => {
       const claimed = this.deps.db.answerWorkDecision(input.progressId, answer);
@@ -291,7 +296,19 @@ export class WorkDecisions {
       if (claimed.status === 'other') return { status: 409, body: { error: '已经回答过', answer: claimed.answer } };
 
       if (claimed.status === 'inserted' && deliverable) {
-        try {
+        if (isSwarm && this.deps.onSwarmDecision) {
+          try {
+            await this.deps.onSwarmDecision(row.workId.slice('swarm:'.length), claimed.answer ?? answer);
+          } catch (error) {
+            log.warn(`swarm decision ${input.progressId} handler failed`, error);
+            try {
+              this.deps.db.clearWorkDecisionAnswer(input.progressId);
+            } catch (rollbackError) {
+              log.warn(`decision ${input.progressId} could not be rolled back`, rollbackError);
+            }
+            return { status: 500, body: { error: '没送出' } };
+          }
+        } else try {
           const asker = await this.deps.harness().conversation(conversationIdOf(row.askerConversationId), ctx);
           if (!asker) throw new Error(`asker conversation ${row.askerConversationId} is gone`);
           const draft = {

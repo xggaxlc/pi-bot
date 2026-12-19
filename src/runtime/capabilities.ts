@@ -130,6 +130,10 @@ export const ROUTINE_SESSION_CAPABILITY_VIEW: CapabilityView = {
     'ext_test',
     'ext_apply',
     'ext_manage',
+    'swarm',
+    'swarm_post',
+    'swarm_read',
+    'swarm_status',
   ]),
   summaries: { routine_list: renderPrompt('kernel/capabilities-routine-list') },
 };
@@ -145,7 +149,42 @@ export const ROUTINE_SESSION_CAPABILITY_VIEW: CapabilityView = {
  * 仍保留 `report_to_user`、只读的 `list_tasks` / `get_task` / `list_bots`、取消类、`send_file`、`request_secret`。
  */
 export const TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW: CapabilityView = {
-  omit: new Set(['spawn_subagent', 'assign_task', 'send_message', 'message_task', 'stop_all_work', 'share_workspace']),
+  omit: new Set([
+    'spawn_subagent',
+    'assign_task',
+    'send_message',
+    'message_task',
+    'stop_all_work',
+    'share_workspace',
+    'swarm',
+    'swarm_post',
+    'swarm_read',
+    'swarm_status',
+  ]),
+};
+
+/** Swarm 成员会话的能力清单：屏蔽外部派单/分身/定时改动/管理入口，聚焦共享消息板协作。 */
+export const SWARM_MEMBER_CAPABILITY_VIEW: CapabilityView = {
+  omit: new Set([
+    'assign_task',
+    'message_task',
+    'cancel_task',
+    'spawn_subagent',
+    'cancel_subagent',
+    'send_message',
+    'stop_all_work',
+    'share_workspace',
+    'request_secret',
+    'report_to_user',
+    'swarm',
+    'routine_create',
+    'routine_update',
+    'routine_pause',
+    'routine_resume',
+    'routine_delete',
+    'routine_run_now',
+    'routine_cancel_run',
+  ]),
 };
 
 /**

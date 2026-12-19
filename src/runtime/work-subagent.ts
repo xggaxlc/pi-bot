@@ -25,9 +25,11 @@ import { submissionStatusOf } from './work/shared.js';
 import {
   ASSIGNMENT_SPAWN_REFUSAL,
   SUBAGENT_SPAWN_REFUSAL,
+  SWARM_SPAWN_REFUSAL,
   isAssignmentSession,
   isRoutineWorkerSession,
   isSubagentSession,
+  isSwarmMemberSession,
 } from './session-kind.js';
 
 const log = createLogger('work');
@@ -531,6 +533,9 @@ export async function spawnSubagentRun(
   }
   if (isSubagentSession({ taskId })) {
     return { ok: false, message: SUBAGENT_SPAWN_REFUSAL };
+  }
+  if (isSwarmMemberSession({ taskId })) {
+    return { ok: false, message: SWARM_SPAWN_REFUSAL };
   }
 
   const settings = resolveSettings(bot.id).values;

@@ -36,6 +36,7 @@ import { ExtensionAuthoringService } from './extension-authoring.js';
 import type { BackgroundJobService } from './background-jobs.js';
 import type { BrowserExtRelay } from './browser-ext-relay.js';
 import type { FollowUpService } from './followups.js';
+import type { SwarmService } from './swarm/index.js';
 import { CardHoldService } from './card-hold.js';
 import { conversationIdOf, entryIdOf } from '../domain/conversation-id.js';
 import type { LiveStateView, PromptPreviewView, ThreadEntry, ThreadListener, createLiveView } from './live-view.js';
@@ -123,6 +124,7 @@ export class Platform {
   readonly approvals: ApprovalsController;
   readonly webhooks: WebhookInboxService;
   readonly followUps: FollowUpService;
+  readonly swarms: SwarmService;
   readonly backgroundJobs: BackgroundJobService;
   readonly browserExt: BrowserExtRelay;
   private readonly cardHold: CardHoldService;
@@ -255,6 +257,7 @@ export class Platform {
     this.decisions = c.decisions;
     this.secretRequests = c.secretRequests;
     this.followUps = c.followUps;
+    this.swarms = c.swarms;
     this.backgroundJobs = c.backgroundJobs;
     this.browserExt = c.browserExt;
     this.webhooks = c.webhooks;
@@ -321,6 +324,7 @@ export class Platform {
       usagePost: this.usagePost,
       secretRequests: this.secretRequests,
       followUps: this.followUps,
+      swarms: this.swarms,
       backgroundJobs: this.backgroundJobs,
       browserExt: this.browserExt,
       deferApproval: (input) => this.approvals.deferApproval(input),
@@ -364,6 +368,7 @@ export class Platform {
   async refreshMemory(conversationId: string): Promise<void> { await this.threads.refreshMemory(conversationId); }
   async resetThread(conversationId: string, handoff?: string): Promise<void> {
     const botId = this.threads?.botIdOf(conversationId);
+    await this.swarms.stopSwarmsForConversation(conversationId, 'topic_reset');
     await this.conversations.resetThread(conversationId, handoff);
     if (botId) this.collab.resetBotMessageStreak(botId);
   }

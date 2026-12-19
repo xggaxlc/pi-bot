@@ -310,6 +310,46 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
   }
   // Structured hand-offs: the model reads the `pi.user` message of the same entry, the UI reads
   // these fields instead of guessing the peer from the text (see toThreadEntry in web).
+  if (record.kind === 'app.swarm-card') {
+    const data = (record.data ?? {}) as { swarmId?: unknown; botId?: unknown; title?: unknown; goal?: unknown; at?: unknown };
+    const swarmId = typeof data.swarmId === 'string' ? data.swarmId.trim() : '';
+    if (!swarmId) return undefined;
+    const title = typeof data.title === 'string' ? data.title : '';
+    const goal = typeof data.goal === 'string' ? data.goal : '';
+    const botId = typeof data.botId === 'string' ? data.botId : '';
+    const at = typeof data.at === 'number' ? data.at : base.ts;
+    return {
+      ...base,
+      role: 'swarm-card',
+      text: title || goal,
+      swarmCard: { swarmId, botId, title, goal, at },
+    };
+  }
+  if (record.kind === 'app.swarm-wake') {
+    const data = (record.data ?? {}) as {
+      swarmId?: unknown;
+      fromSeq?: unknown;
+      toSeq?: unknown;
+      count?: unknown;
+      authors?: unknown;
+      preview?: unknown;
+      at?: unknown;
+    };
+    const swarmId = typeof data.swarmId === 'string' ? data.swarmId.trim() : '';
+    if (!swarmId) return undefined;
+    const fromSeq = typeof data.fromSeq === 'number' ? data.fromSeq : 0;
+    const toSeq = typeof data.toSeq === 'number' ? data.toSeq : fromSeq;
+    const count = typeof data.count === 'number' ? data.count : 0;
+    const authors = Array.isArray(data.authors) ? data.authors.filter((item): item is string => typeof item === 'string') : [];
+    const preview = typeof data.preview === 'string' ? data.preview : '';
+    const at = typeof data.at === 'number' ? data.at : base.ts;
+    return {
+      ...base,
+      role: 'swarm-wake',
+      text: preview,
+      swarmWake: { swarmId, fromSeq, toSeq, count, authors, preview, at },
+    };
+  }
   if (record.kind === 'app.workspace-share') {
     // `share_workspace`（V-1）：工作区卡片。和 `app.bot-file` 一样是只显示的 write（无 `model`），所以必须在
     // 「没有 model 就没什么可渲染」那道门之前读 `data`。没有路径的条目画不出卡片，直接不显示（不留空白框）。

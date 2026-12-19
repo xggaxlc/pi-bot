@@ -69,13 +69,26 @@ export interface StopAllBackgroundJob {
   status: 'running' | 'cancelled';
 }
 
+export interface StopAllSwarm {
+  id: string;
+  title: string;
+  status: string;
+  workingMembers: number;
+  totalMembers: number;
+}
+
 /** `GET /api/bots/:id/stop-all/preview` — what the confirm dialog lists. */
 export interface StopAllPreview {
   botId: string;
   conversationId: string;
   /** The dm's `live.running`: the current answer would be stopped too. */
   turn: boolean;
-  willStop: { tasks: StopAllTask[]; subagents: StopAllSubagent[]; backgroundJobs?: StopAllBackgroundJob[] };
+  willStop: {
+    tasks: StopAllTask[];
+    subagents: StopAllSubagent[];
+    backgroundJobs?: StopAllBackgroundJob[];
+    swarm?: StopAllSwarm;
+  };
   kept: StopAllKept;
   /** Only queued `app.chat` user messages; hand-offs, replies and `message_task` are not counted. */
   queuedUserMessages: number;
@@ -114,6 +127,7 @@ export interface StopAllResult {
     /** Always empty: C1-1 = B — 全部停止 never stops scheduled runs. Kept so the shape stays stable. */
     routines: StopAllRoutine[];
     backgroundJobs?: StopAllBackgroundJob[];
+    swarmPaused?: number;
   };
   kept: StopAllKept;
   failed: StopAllFailure[];
@@ -179,16 +193,21 @@ export function stopAllMessage(input: {
   turn: boolean;
   truncated: boolean;
   backgroundJobs?: number;
+  swarms?: number;
 }): string {
   const bg = input.backgroundJobs ?? 0;
+  const swarms = input.swarms ?? 0;
   const tail = input.truncated ? '还有未列出的工作，停完请再点一次。' : '';
-  if (input.tasks > 0 || input.subagents > 0 || bg > 0) {
+  if (input.tasks > 0 || input.subagents > 0 || bg > 0 || swarms > 0) {
     const parts: string[] = [];
     if (input.tasks > 0 || input.subagents > 0) {
       parts.push(`${input.tasks} 个任务、${input.subagents} 个分身`);
     }
     if (bg > 0) {
       parts.push(`${bg} 个后台命令`);
+    }
+    if (swarms > 0) {
+      parts.push(`${swarms} 个协作房间`);
     }
     return `已停止：${parts.join('、')}。定时任务没有停。${tail}`;
   }
