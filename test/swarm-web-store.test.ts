@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
 import { h, importWeb, readWebSource } from './helpers/web.js';
-import { renderElement } from './helpers/web-render.js';
+import { renderElement, renderer } from './helpers/web-render.js';
 
 const swarmStore = await importWeb<typeof import('../web/src/store/swarmStore.js')>('store/swarmStore');
 
@@ -538,6 +538,133 @@ test('SwarmMembersTab renders read-only model and thinking badges without a sele
         ?.findAll((node: any) => node.type === 'span')
         .some((node: any) => node.children?.includes('XHigh')),
       true,
+    );
+  } finally {
+    tree.unmount();
+  }
+});
+
+test('SwarmMembersTab renders compact grid with distinct state badges, summary counts, and expandable error', async () => {
+  const { SwarmMembersTab } = await importWeb<{
+    SwarmMembersTab: (props: { swarm: Record<string, unknown>; availableModels: Record<string, unknown>[] }) => unknown;
+  }>('features/swarm/SwarmMembersTab');
+
+  const baseMember = {
+    swarmId: 'sw1',
+    botId: 'b1',
+    conversationId: 'c1',
+    role: 'worker',
+    workspaceMode: 'inherit',
+    workspacePath: '',
+    workspaceBranch: '',
+    baseCommit: '',
+    lastDeliveredSeq: 2,
+    lastReadSeq: 2,
+    wakeCount: 3,
+    error: '',
+    createdAt: 1000,
+    updatedAt: 1000,
+  };
+
+  const longError = 'Wake failed: ';
+  const fullError = longError + 'detail segment '.repeat(12);
+
+  const tree = renderElement(
+    h(SwarmMembersTab, {
+      swarm: {
+        ...makeSwarm('sw1'),
+        members: [
+          { ...baseMember, name: 'w1', state: 'working', role: 'worker' },
+          { ...baseMember, name: 'w2', state: 'waiting', role: 'verifier' },
+          { ...baseMember, name: 'w3', state: 'stopped', role: 'worker', error: fullError },
+          { ...baseMember, name: 'w4', state: 'killed', role: 'worker' },
+          { ...baseMember, name: 'w5', state: 'working', role: 'worker' },
+        ],
+      },
+      availableModels: [],
+    }),
+  );
+
+  try {
+    const grids = tree.root.findAllByType('ul');
+    assert.equal(grids.length, 1);
+    assert.match(String(grids[0]?.props.className), /grid-cols-1/);
+    assert.match(String(grids[0]?.props.className), /md:grid-cols-2/);
+
+    const summary = tree.root.find((node: any) => node.props?.['data-testid'] === 'swarm-members-summary');
+    const summaryChips = summary.findAll((node: any) => typeof node.props?.['data-state'] === 'string');
+    assert.deepEqual(
+      summaryChips.map((chip: any) => chip.props['data-state']),
+      ['working', 'stopped', 'waiting', 'killed'],
+    );
+    const chipTexts = summaryChips.map((chip: any) =>
+      chip
+        .findAll((node: any) => typeof node.children?.[0] === 'string')
+        .flatMap((node: any) => node.children.filter((c: unknown) => typeof c === 'string'))
+        .join(''),
+    );
+    assert.match(chipTexts[0]!, /2$/);
+    assert.match(chipTexts[1]!, /1$/);
+    assert.match(chipTexts[2]!, /1$/);
+    assert.match(chipTexts[3]!, /1$/);
+
+    const cards = tree.root.findAll((node: any) => node.props?.['data-testid'] === 'swarm-member-card');
+    assert.equal(cards.length, 5);
+    assert.deepEqual(
+      cards.map((card: any) => card.props['data-state']),
+      ['working', 'waiting', 'stopped', 'killed', 'working'],
+    );
+
+    const stateBadges = tree.root.findAll((node: any) => node.props?.['data-testid'] === 'swarm-member-state-badge');
+    assert.equal(stateBadges.length, 5);
+    const badgeClassesByState = new Map<string, string>();
+    for (const badge of stateBadges) {
+      badgeClassesByState.set(badge.props['data-state'], String(badge.props.className));
+      assert.equal(badge.findAllByType('svg').length, 1);
+    }
+    assert.equal(badgeClassesByState.size, 4);
+    assert.equal(new Set(badgeClassesByState.values()).size, 4);
+    assert.match(badgeClassesByState.get('working')!, /sky-/);
+    assert.ok(badgeClassesByState.get('waiting')!.includes('bg-[var(--bg-surface-2)]'));
+    assert.match(badgeClassesByState.get('stopped')!, /amber-/);
+    assert.match(badgeClassesByState.get('killed')!, /rose-/);
+
+    const workingIcon = stateBadges[0]?.findByType('svg');
+    assert.match(String(workingIcon?.props.className), /animate-spin/);
+
+    const killedCard = cards[3];
+    assert.match(String(killedCard?.props.className), /border-dashed/);
+    assert.equal(
+      killedCard?.findAll((node: any) => node.type === 'span' && String(node.props?.className ?? '').includes('line-through')).length,
+      1,
+    );
+    const killedButtons = killedCard?.findAllByType('button') ?? [];
+    assert.equal(killedButtons.length, 1);
+    assert.ok(killedButtons[0]?.props['aria-label']);
+    assert.ok(killedButtons[0]?.props.title);
+
+    const workingButtons = cards[0]?.findAllByType('button') ?? [];
+    assert.equal(workingButtons.length, 2);
+    for (const btn of workingButtons) {
+      assert.ok(btn.props['aria-label']);
+      assert.ok(btn.props.title);
+    }
+
+    const errorBtn = tree.root.find((node: any) => node.props?.['data-testid'] === 'swarm-member-error');
+    assert.equal(errorBtn.props['aria-expanded'], false);
+    assert.equal(errorBtn.props.title, fullError);
+    assert.match(
+      String(errorBtn.findAllByType('span')[0]?.props.className),
+      /truncate/,
+    );
+
+    renderer.act(() => {
+      errorBtn.props.onClick();
+    });
+    assert.equal(errorBtn.props['aria-expanded'], true);
+    assert.match(
+      String(errorBtn.findAllByType('span')[0]?.props.className),
+      /break-words/,
     );
   } finally {
     tree.unmount();
