@@ -34,11 +34,12 @@ import {
 import {
   createTurnTimeoutWatchdog,
   formatTimeoutDuration,
-  resolvePromptIdleTimeoutMs,
   resolvePromptTimeoutSec,
+  resolveTurnWatchdogBounds,
   runWithTimeout,
 } from '../turn-watchdog.js';
 import { log } from './shared.js';
+import type { AcpClientManagerInternal } from './internal.js';
 import type {
   AcpRunPromptInput,
   AcpRunPromptResult,
@@ -132,7 +133,6 @@ function aggregateAcpTurnTokenUsage(
     totalTokens,
   };
 }
-import type { AcpClientManagerInternal } from './internal.js';
 
 export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPromptInput): Promise<AcpRunPromptResult> {
     const file = loadAcpConfig(input.customPath);
@@ -146,7 +146,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
 
     const cwd = resolveWorkingDir(input.cwd || config.cwd);
     const timeoutSec = resolvePromptTimeoutSec(input.timeoutSec, config.timeoutSec);
-
+    input.onActivity?.();
     const existingWarm = input.sessionId
       ? this.pool.get(this.pool.warmKey(input.agentId, input.sessionId, input.sessionScope))
       : undefined;
@@ -199,6 +199,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
     let knownSessionId: string | undefined;
     let knownSupportsLoadSession = false;
     try {
+      input.onActivity?.();
       const supportsCloseSession = Boolean(spawned.init.agentCapabilities?.sessionCapabilities?.close);
       const supportsLoadSession = Boolean(spawned.init.agentCapabilities?.loadSession);
       knownSupportsLoadSession = supportsLoadSession;
@@ -236,6 +237,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
         sessionId = input.sessionId;
         knownSessionId = sessionId;
         input.onSessionId?.(sessionId);
+        input.onActivity?.();
         parsed = parseConfigOptions(loaded?.configOptions);
         if (parsed.modelConfigId === undefined && parsed.thinkingConfigId === undefined) {
           // `session/load` 的 `configOptions` 在协议上是可选的：CLI 不回它时，我们既不知道配置项 id，也不知道
@@ -271,6 +273,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
         sessionId = created.sessionId;
         knownSessionId = sessionId;
         input.onSessionId?.(sessionId);
+        input.onActivity?.();
         parsed = parseConfigOptions(created.configOptions);
       }
 
@@ -318,7 +321,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
 
       // Cap the number of live external CLIs before this one starts a turn.
       await this.pool.enforceWarmSessionLimit(key);
-
+      input.onActivity?.();
       return await this.pool.enqueue(entry, () =>
         this.executePromptTurn(entry, config, input, timeoutSec),
       );
@@ -544,20 +547,17 @@ export async function executePromptTurn(
     const streamUsageByMessage = new Map<string, AcpTurnTokenUsage>();
     let streamUsageSeq = 0;
 
-    const idleTimeoutMs = resolvePromptIdleTimeoutMs(this.promptIdleTimeoutMs, input.idleTimeoutMs, timeoutSec);
-    const maxWallClockMs =
-      input.maxWallClockSec !== undefined &&
-      Number.isFinite(input.maxWallClockSec) &&
-      input.maxWallClockSec > 0
-        ? Math.max(1000, Math.floor(input.maxWallClockSec) * 1000)
-        : Math.max(idleTimeoutMs, this.maxTurnWallClockMs);
-    const effectiveIdleTimeoutMs = Math.min(idleTimeoutMs, maxWallClockMs);
+    const { effectiveIdleTimeoutMs, maxWallClockMs } = resolveTurnWatchdogBounds({
+      promptIdleTimeoutMs: this.promptIdleTimeoutMs, inputIdleTimeoutMs: input.idleTimeoutMs, timeoutSec,
+      maxWallClockSec: input.maxWallClockSec, disableIdleWatchdog: input.disableIdleWatchdog, maxTurnWallClockMs: this.maxTurnWallClockMs,
+    });
     const watchdog = createTurnTimeoutWatchdog(effectiveIdleTimeoutMs, maxWallClockMs);
     const unbindActivity = input.bindActivity?.(watchdog);
 
     entry.permissionMode = config.permissionMode ?? 'follow_policy';
     entry.activeActivity = () => {
       watchdog.touch();
+      input.onActivity?.();
     };
     entry.activePermissionHandler = input.onPermissionRequest
       ? async (params) => {
@@ -572,6 +572,7 @@ export async function executePromptTurn(
     entry.activeListener = (notification: SessionNotification) => {
       if (notification.sessionId !== entry.sessionId) return;
       watchdog.touch();
+      input.onActivity?.();
       const update = notification.update;
       if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
         textChunks.push(update.content.text);
@@ -694,6 +695,7 @@ export async function executePromptTurn(
         }
       }
 
+      input.onActivity?.();
       const response = await entry.connection.agent.request(
         AGENT_METHODS.session_prompt,
         {
@@ -733,8 +735,8 @@ export async function executePromptTurn(
         await this.pool.evictWarmSession(entry.key);
         const message =
           timedOutReason === 'wall_clock'
-            ? `ACP 智能体 "${input.agentId}" 单轮总耗时超过上限（${formatTimeoutDuration(maxWallClockMs)}），已强制中止`
-            : `ACP 智能体 "${input.agentId}" 连续 ${formatTimeoutDuration(effectiveIdleTimeoutMs)}无响应，已超时中止`;
+            ? `ACP 智能体 "${input.agentId}" 单轮总耗时超过上限（${formatTimeoutDuration(maxWallClockMs ?? 0)}），已强制中止`
+            : `ACP 智能体 "${input.agentId}" 连续 ${formatTimeoutDuration(effectiveIdleTimeoutMs ?? 0)}无响应，已超时中止`;
         throw new AcpClientError('timeout', message, {
           cause: error,
           partial: {

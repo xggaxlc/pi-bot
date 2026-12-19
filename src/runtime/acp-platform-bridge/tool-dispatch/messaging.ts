@@ -3,6 +3,8 @@ import { PATHS } from '../../../config.js';
 import { loadAcpConfig } from '../../../domain/acp-config.js';
 import type { BotConfig } from '../../../domain/types.js';
 import { createLogger } from '../../../log.js';
+import { resolveCanonicalPath } from '../../../domain/path-normalize.js';
+import { isEqualOrChild } from '../../acp/direct-chat/shared.js';
 import type { PluginServices } from '../../services.js';
 import type { BridgeToolResult } from '../types.js';
 
@@ -58,14 +60,20 @@ function acpSendFileRoot(bot: BotConfig, acpConfigPath?: string): string | undef
   return safeAcpRoot(configured, 'agent cwd');
 }
 
-/** 同一个安全边界：落在平台数据目录（`PATHS.data`）里的根一律不采用。 */
+/** 同一个安全边界：落在平台数据目录（`PATHS.data`，含软链真实路径与平台大小写变体）里的根一律不采用。 */
 function safeAcpRoot(raw: string | undefined, label: string): string | undefined {
   const trimmed = raw?.trim();
   if (!trimmed) return undefined;
   const resolved = path.resolve(trimmed);
-  const dataRoot = path.resolve(PATHS.data);
-  const withSep = dataRoot.endsWith(path.sep) ? dataRoot : `${dataRoot}${path.sep}`;
-  if (resolved === dataRoot || resolved.startsWith(withSep)) {
+  const canonicalCandidate = resolveCanonicalPath(trimmed);
+  const rawDataRoot = path.resolve(PATHS.data);
+  const canonicalDataRoot = resolveCanonicalPath(PATHS.data);
+  if (
+    isEqualOrChild(resolved, rawDataRoot) ||
+    isEqualOrChild(resolved, canonicalDataRoot) ||
+    isEqualOrChild(canonicalCandidate, rawDataRoot) ||
+    isEqualOrChild(canonicalCandidate, canonicalDataRoot)
+  ) {
     log.warn(`ACP ${label} points inside the platform data directory; send_file falls back to the bot workspace`);
     return undefined;
   }

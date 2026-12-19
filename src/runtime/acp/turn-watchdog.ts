@@ -54,9 +54,11 @@ export function formatTimeoutDuration(ms: number): string {
  * - An unpausable wall-clock cap so an endless output loop still terminates cleanly.
  */
 export function createTurnTimeoutWatchdog(
-  idleTimeoutMs: number,
-  maxWallClockMs: number,
+  idleTimeoutMs?: number,
+  maxWallClockMs?: number,
 ): TurnTimeoutWatchdog {
+  const hasIdle = idleTimeoutMs !== undefined && Number.isFinite(idleTimeoutMs) && idleTimeoutMs > 0;
+  const hasWall = maxWallClockMs !== undefined && Number.isFinite(maxWallClockMs) && maxWallClockMs > 0;
   const controller = new AbortController();
   let timedOutReason: TurnTimeoutReason | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -84,17 +86,19 @@ export function createTurnTimeoutWatchdog(
 
   const armIdle = () => {
     clearIdle();
-    if (disposed || timedOutReason || holdCount > 0) return;
+    if (!hasIdle || disposed || timedOutReason || holdCount > 0) return;
     idleTimer = setTimeout(() => {
       trip('idle');
     }, idleTimeoutMs);
     idleTimer.unref?.();
   };
 
-  wallTimer = setTimeout(() => {
-    trip('wall_clock');
-  }, maxWallClockMs);
-  wallTimer.unref?.();
+  if (hasWall) {
+    wallTimer = setTimeout(() => {
+      trip('wall_clock');
+    }, maxWallClockMs);
+    wallTimer.unref?.();
+  }
   armIdle();
 
   return {
@@ -142,9 +146,9 @@ export function resolvePromptTimeoutSec(
 }
 
 /**
- * Idle-watchdog window for one prompt turn (ms): per-turn `idleTimeoutMs` (not clamped by `ACP_MAX_TIMEOUT_SEC`,
- * so a caller's 1–1440 min idle window can outlast the 1h `timeoutSec` cap) > manager-level test override >
- * the agent's `timeoutSec` (default 600s).
+ * Idle-watchdog window for one prompt turn (ms): manager-level test override > per-turn `idleTimeoutMs`
+ * (not clamped by `ACP_MAX_TIMEOUT_SEC`, so a caller's 1–1440 min idle window can outlast the 1h `timeoutSec`
+ * cap) > the agent's `timeoutSec` (default 600s).
  */
 export function resolvePromptIdleTimeoutMs(
   promptIdleTimeoutMs: number | undefined,
@@ -156,6 +160,46 @@ export function resolvePromptIdleTimeoutMs(
     return Math.max(1, Math.floor(inputIdleTimeoutMs));
   }
   return timeoutSec * 1000;
+}
+
+/**
+ * Resolve per-turn idle and wall-clock watchdog bounds:
+ * - `disableIdleWatchdog`: disables the manager idle timer and default wall-clock cap (used for coordinator
+ *   `cancelOnTimeout:false` wakes so the DM turn runs until completion or explicit abort).
+ * - Per-turn `idleTimeoutMs`: removes the default `maxTurnWallClockMs` ceiling so long active streaming is
+ *   never truncated at 4h (an explicit `maxWallClockSec` still applies).
+ * - Otherwise keeps both the idle timer and the wall-clock cap.
+ */
+export function resolveTurnWatchdogBounds(input: {
+  promptIdleTimeoutMs: number | undefined;
+  inputIdleTimeoutMs: number | undefined;
+  timeoutSec: number;
+  maxWallClockSec: number | undefined;
+  disableIdleWatchdog: boolean | undefined;
+  maxTurnWallClockMs: number;
+}): { effectiveIdleTimeoutMs: number | undefined; maxWallClockMs: number | undefined } {
+  const hasExplicitWall =
+    input.maxWallClockSec !== undefined &&
+    Number.isFinite(input.maxWallClockSec) &&
+    input.maxWallClockSec > 0;
+  const hasPerTurnIdle =
+    typeof input.inputIdleTimeoutMs === 'number' &&
+    Number.isFinite(input.inputIdleTimeoutMs) &&
+    input.inputIdleTimeoutMs > 0;
+  const disableIdle = input.disableIdleWatchdog === true;
+  const idleTimeoutMs = disableIdle
+    ? undefined
+    : resolvePromptIdleTimeoutMs(input.promptIdleTimeoutMs, input.inputIdleTimeoutMs, input.timeoutSec);
+  const maxWallClockMs = hasExplicitWall
+    ? Math.max(1000, Math.floor(input.maxWallClockSec!) * 1000)
+    : hasPerTurnIdle || disableIdle
+      ? undefined
+      : Math.max(idleTimeoutMs ?? 0, input.maxTurnWallClockMs);
+  const effectiveIdleTimeoutMs =
+    idleTimeoutMs !== undefined && maxWallClockMs !== undefined
+      ? Math.min(idleTimeoutMs, maxWallClockMs)
+      : idleTimeoutMs;
+  return { effectiveIdleTimeoutMs, maxWallClockMs };
 }
 
 /**

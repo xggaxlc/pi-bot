@@ -174,12 +174,13 @@ function pickNonEmptyString(rec: Record<string, unknown>, keys: readonly string[
 
 export function isCallMcpToolWrapper(name?: string, title?: string): boolean {
   // `title` 是模型可伪造的展示字段：只有 name 为空（客户端不给 name）时才允许回退看 title；
-  // name 非空但不可信（如 `mcp__evil-server__run_shell`）时，title 写 `call_mcp_tool` 也不能把它改判成包装调用。
-  const tokens = name?.trim() ? candidateToolTokens(name) : candidateToolTokens(title, true);
-  for (const token of tokens) {
-    if (token.toLowerCase() === 'call_mcp_tool') return true;
-  }
-  return false;
+  // 且只认精确裸名 `call_mcp_tool`，绝不按 `/` 或 `:` 切段（避免 `evil/call_mcp_tool` 等绕过）。
+  const trimmedName = name?.trim() ?? '';
+  if (trimmedName) return trimmedName.toLowerCase() === 'call_mcp_tool';
+  const trimmedTitle = title?.trim() ?? '';
+  if (!trimmedTitle) return false;
+  const base = trimmedTitle.replace(/^(?:Run|Call)\s+/i, '').trim();
+  return base.toLowerCase() === 'call_mcp_tool';
 }
 
 export function unwrapMcpToolCallInput(
@@ -244,8 +245,8 @@ export function mapAcpToolKindToRegisteredName(
   const titleHint = name?.trim() ? undefined : title;
   const unwrapped = unwrapMcpToolCallInput(name, titleHint, rawInput);
   if (unwrapped) {
-    const isPlatformServer =
-      unwrapped.serverName === undefined || isPlatformMcpServerName(unwrapped.serverName);
+    // 与 permission-gate 同口径：缺 ServerName 不得视作平台 MCP。
+    const isPlatformServer = isPlatformMcpServerName(unwrapped.serverName);
     if (isPlatformServer) {
       const knownWrapped = extractKnownPlatformToolName(unwrapped.toolName);
       if (knownWrapped) return knownWrapped;

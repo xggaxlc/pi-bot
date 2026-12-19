@@ -1109,6 +1109,9 @@ test('P1-A: coordinator timeout must not abort main conversation', async () => {
   assert.equal(convAborted, false, 'coordinator timeout must not abort the main DM conversation');
   assert.equal(terminal.outcome.result.status, 'failed');
   assert.equal(getSwarmWakeRow(sql, wake.id)?.status, 'failed');
+  assert.match(getSwarmWakeRow(sql, wake.id)?.error ?? '', /本轮等待超时/);
+  assert.match(getSwarmWakeRow(sql, wake.id)?.error ?? '', /未中断会话/);
+  assert.doesNotMatch(getSwarmWakeRow(sql, wake.id)?.error ?? '', /已停止/);
 });
 
 test('P2: fallback re-checks wake cancellation and abort commit error is swallowed', async () => {

@@ -225,9 +225,9 @@ export async function closeSwarmControl(
     ctx.deps.releaseApprovals?.(member.conversationId);
     await ctx.deps.cancelFollowUpsForConversation?.(member.conversationId).catch(() => {});
     await ctx.deps.stopBackgroundJobsForConversation?.(member.conversationId, 'Swarm已结束').catch(() => {});
+    // 无条件清成员 ACP 队列（abortAcpIfActive O(1)），兜住状态短暂不一致残留的排队 wake；不碰协调者 DM。
+    await ctx.router.abortAcpRun(member.conversationId);
     if (member.state !== 'killed' && (workingNames.has(member.name) || member.state === 'working')) {
-      // ACP 成员回合跑在 ACP direct-chat 队列里，先断 ACP 那一侧（原生会话为空操作）。
-      await ctx.router.abortAcpRun(member.conversationId);
       try {
         const conv = await ctx.deps.harness().conversation(conversationIdOf(member.conversationId), bgCtx);
         await conv?.abort(bgCtx);

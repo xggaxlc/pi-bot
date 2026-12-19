@@ -343,7 +343,8 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
               settledError = '已中止';
             } else if (waited.timedOut) {
               settledStatus = 'failed';
-              settledError = '本轮执行超时，已停止。';
+              // waitSubmissionIdleBounded 超时仅 abort 本条 wake submission，不 abort 整个 DM 会话。
+              settledError = isCoordinator ? '本轮等待超时（已取消本条唤醒，未中断会话）。' : '本轮执行超时，已停止。';
               // 协调者会话即主对话，超时不得 abort 整条会话，以免打断用户前台生成或排队消息。
               if (!isCoordinator) {
                 try {
