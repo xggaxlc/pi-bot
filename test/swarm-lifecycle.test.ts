@@ -622,7 +622,7 @@ test('G1/G2/G3/G8(F13)/G9: registry installs swarm-worker, local env preserved, 
   }
   assert.equal(allToolNames.has('swarm'), false, 'member session must not expose coordinator swarm tool');
 
-  // G3: swarm inherits coordinator env (thread.env ?? bot.defaultEnv ?? local); legacy explicit envId is ignored.
+  // G3: swarm uses platform resolveConversationEnvId(thread.env, bot.defaultEnv); legacy explicit envId is ignored.
   upsertEnvironment({
     id: 'remote-def-g3',
     name: 'RemoteDefaultG3',

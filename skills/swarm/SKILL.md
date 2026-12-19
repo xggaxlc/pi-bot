@@ -15,7 +15,7 @@ description: Swarm 多成员编排工作流（仅主对话可用，支持 ACP Bo
 - 当用户用 `/skill:swarm <任务>` 或明确要求开启 Swarm 时，协调者先备好 `swarm`（以及 `swarm_post`、`swarm_read`）工具——原生 Bot 用 `tool_search` 载入，ACP Bot 由平台 MCP 直接提供、无需 `tool_search`——第一步调用 `swarm({ action: "create", goal })` 开启。
 - **只有用户明确要求时才 `create`**，不能自作主张开 Swarm。
 - 若 `create` 返回冲突（当前主对话已有未结束的 Swarm），沿用现有的，不要重复创建。
-- 可选参数：用户提到仓库时才传 `repoPath`，没说就不绑仓库；运行环境自动继承当前主对话（会话 env ?? Bot 默认环境 ?? `local`），工具不提供 `envId`；预算走「设置 → Swarm」的默认值，工具不暴露预算参数。
+- 可选参数：用户提到仓库时才传 `repoPath`，没说就不绑仓库；预算走「设置 → Swarm」的默认值，工具不暴露预算参数。
 
 ## 2. ACP 两向用法
 
@@ -32,7 +32,7 @@ description: Swarm 多成员编排工作流（仅主对话可用，支持 ACP Bo
 swarm({ action: "add", name: "antigravity-1", acpAgentId: "antigravity", brief: "……", workspace: "worktree" })
 ```
 
-- 限制：**ACP 成员 v1 只支持本机环境（local）的 Swarm**；Swarm 环境继承当前主对话环境，协调者主对话在远程环境时 `add acpAgentId` 会被拒绝，需在 local 主对话开 Swarm 或改用原生模型成员（`model`）；`acpAgentId` 与 `model` / `thinkingLevel` 互斥（ACP 成员的模型由外部智能体自己决定）；v1 不支持对 ACP 成员 `fork`；`swarm({ action: "model", ... })` 对 ACP 成员会被拒绝。
+- 限制：**ACP 成员 v1 只支持本机环境（local）的 Swarm**——远程环境里 `add acpAgentId` 会被拒绝，远程请用原生模型成员（`model`）；`acpAgentId` 与 `model` / `thinkingLevel` 互斥（ACP 成员的模型由外部智能体自己决定）；v1 不支持对 ACP 成员 `fork`；`swarm({ action: "model", ... })` 对 ACP 成员会被拒绝。
 - ACP 成员照常支持 `workspace: "worktree"` 独立 worktree 隔离，通过 `swarm_post` / `swarm_read` / `swarm_status` 在共享消息板协作；没有 `assign_task` / `spawn_subagent` / `send_message` / `message_task` / `report_to_user` 等工具。
 - ACP 成员交卷同样在板面写清 commit hash / 改动 / 测试结论；若它没有发帖，平台会把本轮最终回复摘要代发给 `@coordinator`。
 - 成员卡只读展示 ACP 平台徽标（如 `ACP · agy`）。

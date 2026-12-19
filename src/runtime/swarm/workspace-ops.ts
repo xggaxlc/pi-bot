@@ -3,7 +3,7 @@ import type { ApprovalRequest } from '../../contracts/work.js';
 import type { SwarmMemberView, SwarmMemberWorktreeStatus } from '../../contracts/swarm.js';
 import type { SwarmRow } from '../../db/swarms.js';
 import { getSwarmRow, listSwarmMemberRows } from '../../db/swarms.js';
-import { buildConversationEnv, isLocalEnvId, resolveConversationEnvId } from '../conversation-env.js';
+import { buildConversationEnv, isLocalEnvId } from '../conversation-env.js';
 import type { SwarmServiceDeps } from './types.js';
 import {
   assertWritableWorkspaceTarget,
@@ -12,13 +12,6 @@ import {
   removeMemberWorktree,
   type MemberWorktreeCreated,
 } from './worktree.js';
-
-export function resolveEffectiveSwarmEnvId(
-  coordinatorThreadEnv: string | undefined,
-  botDefaultEnv: string | undefined,
-): string {
-  return resolveConversationEnvId(coordinatorThreadEnv, botDefaultEnv);
-}
 
 export function resolveSwarmExecutionEnv(
   deps: SwarmServiceDeps,
