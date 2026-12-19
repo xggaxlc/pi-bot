@@ -237,7 +237,7 @@ test('设置项 swarm.idleTimeoutMin：默认 30 分钟、范围 1–1440、可�
   const spec = getSpec('swarm.idleTimeoutMin');
   assert.ok(spec, 'swarm.idleTimeoutMin 必须注册');
   assert.equal(spec!.group, 'swarm');
-  assert.equal(spec!.label, '成员空闲超时');
+  assert.equal(spec!.label, '成员与协调者空闲超时');
   assert.equal(spec!.type, 'int');
   assert.equal(spec!.unit, 'min');
   assert.equal(spec!.default, SWARM_IDLE_TIMEOUT_DEFAULT_MIN);
