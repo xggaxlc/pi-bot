@@ -26,16 +26,6 @@ export const CAPABILITIES: Capability[] = [
   'extension.tool.write',
 ];
 
-/**
- * Capabilities that are never allowed silently (D219): no preset — `open` included — no bot override, no bot-level
- * 「不审批」 and no 「始终允许」 turns them into `allow`; at best they `ask`, every time. An explicit `deny` (a bot
- * override rule) still refuses without an approval card — the exception is "never silently allowed", not
- * "never forbidden". Narrow exceptions to "open lets everything through": `skill.promote` writes the
- * instance-shared skills root that every bot reads, and `acp.delegate` hands a whole task to an external CLI that
- * runs as this same user — outside the platform's fs/shell sandbox — so delegating is never a silent side effect.
- */
-export const ALWAYS_ASK: ReadonlySet<Capability> = new Set<Capability>(['skill.promote', 'acp.delegate']);
-
 /** The three presets from the architecture review. */
 export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decision>> = {
   strict: {
@@ -83,9 +73,8 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     'bot.message': 'allow',
     'memory.write.user': 'allow',
     'platform.write': 'allow',
-    // D219: the capabilities `open` does not let through silently.
-    'acp.delegate': 'ask',
-    'skill.promote': 'ask',
+    'acp.delegate': 'allow',
+    'skill.promote': 'allow',
     'extension.manage': 'allow',
     'extension.tool.read': 'allow',
     'extension.tool.write': 'allow',
@@ -155,8 +144,7 @@ export function saveSecurityPolicy(policy: SecurityPolicy): void {
 /**
  * Global policy, then the bot's override.
  * Both loosening (e.g. global `standard` + bot `open`) and tightening (e.g. global `open` + bot `strict` /
- * explicit `deny` rules) take effect uniformly. `ALWAYS_ASK` capabilities (`skill.promote`, `acp.delegate`) still
- * never become `allow` silently (D219): an `allow` is forced back to `ask`, while an explicit `deny` stays `deny`.
+ * explicit `deny` rules) take effect uniformly across all capabilities.
  */
 export function effectiveRules(
   policy: SecurityPolicy,
@@ -164,18 +152,12 @@ export function effectiveRules(
 ): { preset: SecurityPreset; rules: Record<Capability, Decision>; dangerousPatterns: string[] } {
   const preset = override?.preset ?? policy.preset;
   const baseRules = { ...SECURITY_PRESETS[preset] };
-  const rules = forceAlwaysAsk(override?.rules ? { ...baseRules, ...override.rules } : baseRules);
+  const rules = override?.rules ? { ...baseRules, ...override.rules } : baseRules;
   return {
     preset,
     rules,
     dangerousPatterns: PROBLEMATIC,
   };
-}
-
-/** D219: an `ALWAYS_ASK` capability is never `allow` — an `allow` from a preset or an override becomes `ask`. `deny` stays `deny`. */
-function forceAlwaysAsk(rules: Record<Capability, Decision>): Record<Capability, Decision> {
-  for (const capability of ALWAYS_ASK) if (rules[capability] === 'allow') rules[capability] = 'ask';
-  return rules;
 }
 
 const VALID_PRESETS = new Set<SecurityPreset>(['strict', 'standard', 'open']);

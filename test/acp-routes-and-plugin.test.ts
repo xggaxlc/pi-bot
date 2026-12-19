@@ -290,8 +290,8 @@ test('ACP 插件工具 (acp_list / acp_run)、外包边界、secrets 防护与�
   assert.equal(fileOut.isError, true);
   assert.ok(fileOut.output[0].text.includes('不是目录'));
 
-  // Security gate classifies acp_run as its own `acp.delegate` capability, blocks secrets cwd even under open preset,
-  // and always asks: an external CLI runs as this user and bypasses the platform's fs/shell sandbox.
+  // Security gate classifies acp_run as its own `acp.delegate` capability, follows normal presets/overrides
+  // (ask in standard/strict, allow in open), and still blocks secrets cwd even under open preset.
   const prevPolicy = loadSecurityPolicy();
   try {
     saveSecurityPolicy({ ...prevPolicy, preset: 'standard' });
@@ -305,15 +305,15 @@ test('ACP 插件工具 (acp_list / acp_run)、外包边界、secrets 防护与�
     assert.equal(evalNormal.decision, 'ask');
     assert.ok(evalNormal.reason.includes('[acp:fake-coder]'));
 
-    // Bot-level `open` cannot turn `acp.delegate` into a silent allow either.
+    // Bot-level `open` allows `acp.delegate` just like normal capabilities.
     platform.store.saveBot({ ...platform.store.getBot('acp-tester')!, security: { preset: 'open' } });
-    const evalApprovalOff = await platform.evaluateCall({
+    const evalBotOpen = await platform.evaluateCall({
       conversationId: dm.id,
       taskId: 't-acp-3',
       tool: 'acp_run',
       args: { agent: 'fake-coder', prompt: 'refactor app' },
     });
-    assert.equal(evalApprovalOff.decision, 'ask');
+    assert.equal(evalBotOpen.decision, 'allow');
     platform.store.saveBot({ ...platform.store.getBot('acp-tester')!, security: undefined });
 
     saveSecurityPolicy({ ...prevPolicy, preset: 'open' });
@@ -324,7 +324,18 @@ test('ACP 插件工具 (acp_list / acp_run)、外包边界、secrets 防护与�
       args: { agent: 'fake-coder', prompt: 'refactor app' },
     });
     assert.equal(evalOpen.capability, 'acp.delegate');
-    assert.equal(evalOpen.decision, 'ask', 'open 预设也必须审批委派');
+    assert.equal(evalOpen.decision, 'allow', 'open 预设下允许委派');
+
+    // Explicit bot deny still blocks under global open.
+    platform.store.saveBot({ ...platform.store.getBot('acp-tester')!, security: { rules: { 'acp.delegate': 'deny' } } });
+    const evalBotDeny = await platform.evaluateCall({
+      conversationId: dm.id,
+      taskId: 't-acp-5',
+      tool: 'acp_run',
+      args: { agent: 'fake-coder', prompt: 'refactor app' },
+    });
+    assert.equal(evalBotDeny.decision, 'deny');
+    platform.store.saveBot({ ...platform.store.getBot('acp-tester')!, security: undefined });
 
     const evalSecret = await platform.evaluateCall({
       conversationId: dm.id,
@@ -335,6 +346,7 @@ test('ACP 插件工具 (acp_list / acp_run)、外包边界、secrets 防护与�
     assert.equal(evalSecret.decision, 'deny');
     assert.equal(evalSecret.capability, 'acp.delegate');
   } finally {
+    platform.store.saveBot({ ...platform.store.getBot('acp-tester')!, security: undefined });
     saveSecurityPolicy(prevPolicy);
   }
 });

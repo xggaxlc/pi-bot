@@ -1,7 +1,6 @@
 import type { Message } from '@earendil-works/pi-ai';
 import type { SecurityPreset } from '../contracts/settings.js';
 import {
-  ALWAYS_ASK,
   PROBLEMATIC,
   analyzeShellRisk,
   normalizeShellForRisk,
@@ -262,7 +261,7 @@ export function createModelRiskClassifier(
 
 /**
  * Layers structured rule risk analysis and optional `security.autoMode` LLM evaluation on top of
- * deterministic `SECURITY_PRESETS` base decisions without mutating presets or `ALWAYS_ASK`.
+ * deterministic `SECURITY_PRESETS` base decisions without mutating presets.
  */
 export class RiskClassifier {
   private readonly autoClassifier?: AsyncRiskClassifier;
@@ -280,12 +279,8 @@ export class RiskClassifier {
       cwd: input.cwd,
     });
 
-    // Respect `open`, explicit `deny`, and `ALWAYS_ASK` invariants.
-    if (
-      input.preset === 'open' ||
-      input.base.decision === 'deny' ||
-      ALWAYS_ASK.has(input.base.capability as never)
-    ) {
+    // Respect `open` and explicit `deny` invariants.
+    if (input.preset === 'open' || input.base.decision === 'deny') {
       return { decision: input.base, source: 'base', analysis };
     }
 

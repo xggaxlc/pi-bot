@@ -4,7 +4,7 @@ import { PATHS } from '../config.js';
 import type { Capability, Decision, SecurityPreset } from '../contracts/settings.js';
 import { createLogger } from '../log.js';
 import { readYaml, writeYaml } from '../util/files.js';
-import { ALWAYS_ASK, CAPABILITIES, SECURITY_PRESETS, loadSecurityPolicy } from './security.js';
+import { CAPABILITIES, SECURITY_PRESETS, loadSecurityPolicy } from './security.js';
 
 const log = createLogger('migrate-approval-mode');
 
@@ -21,25 +21,20 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * `approvalMode: 'off'` modified the resolved rules: an `ask` became `allow`, an explicit `deny` stayed `deny`.
- * D219's `ALWAYS_ASK` capabilities were settled before that modifier, so they stayed `ask` (or `deny` when denied).
  *
  * Mapping the flag to `preset: 'open'` turns every `deny` into `allow` — silent privilege expansion. Materialize the
  * legacy effective decisions as an explicit rules table instead.
  *
  * `globalPreset` is the policy in force when the migration runs. Under a global `open`, the legacy evaluator
- * short-circuited bot overrides except an explicit `deny` on an `ALWAYS_ASK` capability (D79), so only those
- * overrides carry over here.
+ * short-circuited bot overrides uniformly (D79), so legacy bot rules (including explicit `deny`) are not carried
+ * over in that branch; under other presets, `ask` becomes `allow` and explicit `deny` is preserved.
  */
 function materializeLegacyOffRules(
   globalPreset: SecurityPreset,
   existingRules: Record<string, unknown> | undefined,
 ): Record<Capability, Decision> {
   const base: Record<Capability, Decision> = { ...SECURITY_PRESETS[globalPreset] };
-  if (globalPreset === 'open') {
-    for (const capability of ALWAYS_ASK) {
-      if (existingRules?.[capability] === 'deny') base[capability] = 'deny';
-    }
-  } else if (existingRules) {
+  if (globalPreset !== 'open' && existingRules) {
     for (const capability of CAPABILITIES) {
       const decision = existingRules[capability];
       if (decision === 'allow' || decision === 'ask' || decision === 'deny') base[capability] = decision;
@@ -49,12 +44,7 @@ function materializeLegacyOffRules(
   const rules = {} as Record<Capability, Decision>;
   for (const capability of CAPABILITIES) {
     const decision = base[capability];
-    if (ALWAYS_ASK.has(capability)) {
-      // D219: the old "no prompt" flag can never silence promote / delegate.
-      rules[capability] = decision === 'allow' ? 'ask' : decision;
-    } else {
-      rules[capability] = decision === 'ask' ? 'allow' : decision;
-    }
+    rules[capability] = decision === 'ask' ? 'allow' : decision;
   }
   return rules;
 }
@@ -64,7 +54,8 @@ function materializeLegacyOffRules(
  * - 不含 `approvalMode` 键的 `bot.yaml` 一律跳过、绝不重写原文件；
  * - 含 `approvalMode` 时先备份原文件到 `<backupsRoot>/<botId>-bot.yaml`（已存在备份不覆盖）；
  * - `approvalMode === 'off'` 且尚未显式设置 `security.preset` 时，把当时的有效规则固化成显式
- *   `security.rules`：`ask` 改为 `allow`，显式 `deny` 与 `ALWAYS_ASK` 能力保持不变；
+ *   `security.rules`（所有能力统一处理）：全局 `open` 下旧 Bot 规则整体不沿用（含显式 `deny`，与旧 D79 短路一致）；
+ *   其它预设下 `ask` 改为 `allow`，显式 `deny` 保持不变；
  * - 删除 `approvalMode` 字段并写回。
  */
 export function migrateLegacyApprovalMode(

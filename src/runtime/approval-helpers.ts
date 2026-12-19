@@ -4,7 +4,7 @@ import type { ApprovalRequest, ApprovalSource } from '../contracts/work.js';
 import type { BotDb } from '../db.js';
 import { getEnvironment } from '../domain/environments.js';
 import { expandToolPath, isPathInside, resolveCanonicalPath } from '../domain/path-normalize.js';
-import { ALWAYS_ASK, type BackgroundApprovalPolicy, type Capability } from '../domain/security.js';
+import type { BackgroundApprovalPolicy, Capability } from '../domain/security.js';
 import { precheckPromote } from '../domain/skill-promote.js';
 import { isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
 import { isAssignmentSession, isRoutineWorkerSession, isSubagentSession, isSwarmMemberSession } from './session-kind.js';
@@ -70,7 +70,7 @@ export function approvalSessionKindLabel(kind: ApprovalSessionKind): string {
 }
 
 /**
- * 后台会话（分身 / 工单 / Swarm 成员 / 定时任务）审批策略（仅作用于非 `ALWAYS_ASK` 的 `'ask'` 决策，硬性 `'deny'` 永不放行；Swarm 成员复用该策略，默认 `auto_allow` 生效）：
+ * 后台会话（分身 / 工单 / Swarm 成员 / 定时任务）审批策略（作用于所有 `'ask'` 决策，硬性 `'deny'` 永不放行；Swarm 成员复用该策略，默认 `auto_allow` 生效）：
  * - `auto_allow`（默认）：在策略 `deny` 边界内自动放行 `'ask'`，避免后台无人值守挂起或超时；
  * - `ask`：分身/任务保持 `'ask'` 并带来源弹窗；定时任务因无人值守，fail-fast 返回 `'deny'`；
  * - `deny`：后台会话一律自动拒绝需审批操作。
@@ -84,7 +84,6 @@ export function applyBackgroundApprovalPolicy(input: {
     return { decision: input.decision };
   }
   const { decision, sessionKind, backgroundApproval } = input;
-  const isAlwaysAsk = ALWAYS_ASK.has(decision.capability as Capability);
   if (sessionKind === 'routine') {
     const refused = `定时任务无人值守，无法等待人工审批（${decision.capability}）。`;
     return {
@@ -97,9 +96,6 @@ export function applyBackgroundApprovalPolicy(input: {
     };
   }
   if (backgroundApproval === 'auto_allow') {
-    if (isAlwaysAsk) {
-      return { decision };
-    }
     return {
       decision: {
         ...decision,
@@ -202,49 +198,18 @@ export function remoteApprovalScope(
   return { id: envId, cwd: override ?? getEnvironment(envId)?.cwd };
 }
 
-/** The read-only precheck of an `ALWAYS_ASK` tool; the error text when the call can only fail, else `undefined`. */
-export function precheckAlwaysAsk(botId: string, tool: string, args: Record<string, unknown>): string | undefined {
-  if (tool !== 'skill_promote') return undefined;
+/**
+ * Optional read-only precheck before raising an `ask` approval card for `skill_promote`: returns the error text
+ * when the call can only fail (bad name, missing private skill, symlink, duplicate without `overwrite`, …), so the
+ * user is not prompted to approve a doomed call.
+ */
+export function precheckSkillPromote(botId: string, args: Record<string, unknown>): string | undefined {
   const checked = precheckPromote({
     botId,
     name: typeof args.name === 'string' ? args.name : '',
     overwrite: args.overwrite === true,
   });
   return checked.ok === false ? checked.message : undefined;
-}
-
-/**
- * D219: the verdict for an `ALWAYS_ASK` capability, which `effectiveRules` already made `ask` or (explicit) `deny`.
- * An explicit `deny` refuses without a card. Before an `ask`, the call's read-only precheck runs, so a call that could
- * only fail (bad name, no such private skill, symlink, same-named shared skill without `overwrite`, …) is refused
- * now instead of after the user clicked 「批准」.
- */
-export function settleAlwaysAsk(
-  db: Pick<BotDb, 'audit'>,
-  botId: string,
-  input: { conversationId: string; taskId: string; tool: string; args: Record<string, unknown> },
-  capability: Capability,
-  reason: string,
-  ruled: 'allow' | 'ask' | 'deny',
-  sessionKind: ApprovalSessionKind = 'dm',
-): Decision {
-  const row = { botId, conversationId: input.conversationId, taskId: input.taskId, tool: input.tool, capability };
-  if (ruled === 'deny') {
-    db.audit({ ...row, decision: 'deny', detail: reason });
-    return { decision: 'deny', capability, reason: reason || capability };
-  }
-  if (sessionKind === 'routine') {
-    const refused = `定时任务无人值守，无法等待人工审批（${capability}）。`;
-    db.audit({ ...row, decision: 'deny', detail: refused });
-    return { decision: 'deny', capability, reason: refused, refused };
-  }
-  const refused = precheckAlwaysAsk(botId, input.tool, input.args);
-  if (refused) {
-    db.audit({ ...row, decision: 'deny', detail: `预检未通过（未弹审批）：${refused}` });
-    return { decision: 'deny', capability, reason: refused, refused };
-  }
-  db.audit({ ...row, decision: 'ask', detail: reason });
-  return { decision: 'ask', capability, reason: reason || capability };
 }
 
 export function formatApprovalResumePrompt(batch: ApprovalRequest[]): string {

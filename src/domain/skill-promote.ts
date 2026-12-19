@@ -9,12 +9,12 @@ import { agentsSkillsDir, SKILL_FILE_MAX_BYTES, SKILL_FILE_MAX_SEGMENTS } from '
  * `skill_promote` (K-e / D219): copy one of this bot's private skills into the instance-shared root
  * `{data-dir}/skills`, which every bot on this instance reads (below its own private skills, above `~/.agents/skills`).
  *
- * Two steps (D219):
- *   - `precheckPromote` — read-only, runs **before** the approval card (from `evaluateCall`): an invalid name, a
- *     skill missing from the private root, a symlink, a limit, or a same-named shared skill without `overwrite`
- *     fails here, so the user is never asked to approve a call that would only be refused. It writes nothing.
- *   - `promotePrivateSkill` — runs only **after** the user approved (`skill.promote` is never silently allowed). It
- *     repeats every check (the disk may have changed while the card was open), then backs up and writes.
+ * Two steps:
+ *   - `precheckPromote` — read-only, optionally runs before the approval card when `skill.promote` resolves to `ask`:
+ *     an invalid name, a skill missing from the private root, a symlink, a limit, or a same-named shared skill without
+ *     `overwrite` fails here, so the user is not asked to approve a call that would only be refused. It writes nothing.
+ *   - `promotePrivateSkill` — runs when execution is authorized (policy `allow`, background `auto_allow`, or user
+ *     approval). It repeats every check (the disk may have changed while the card was open), then backs up and writes.
  *
  * Rules, all from D219:
  *   - Copy, never move: the private directory stays exactly as it was. This bot keeps preferring its private copy.
@@ -93,7 +93,7 @@ type Checked =
   | Failure;
 
 /**
- * The read-only part of a promote, run before the approval card (D219). Reads the private skill and `lstat`s the
+ * The read-only part of a promote, run before the approval card when `skill.promote` resolves to `ask`. Reads the private skill and `lstat`s the
  * shared root / target; never creates, moves or removes anything. `ok: true` means "worth asking the user".
  */
 export function precheckPromote(input: SkillPromoteInput & { botId: string }): { ok: true } | Failure {

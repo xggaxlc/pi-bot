@@ -6,7 +6,7 @@
  * 再回来验证 `bot.db` / `GET /api/threads/:cid/bg-jobs` / 日志接口 / `bg_job` SSE 事件 / 完成投递 entry。
  *
  * 四个关键事实（设计这份用例时踩出来的）：
- *  1. `acp.delegate` 在 `ALWAYS_ASK` 里：模型第一次调用 `acp_run` 必然先挂审批卡。主对话用例走真实路径
+ *  1. 默认 `standard` 预设下 `acp.delegate` 为 `ask`：模型第一次调用 `acp_run` 会先挂审批卡。主对话用例走真实路径
  *     `GET /api/approvals?status=pending` → `POST /api/approvals/:id/decide`，不是绕过工具层。
  *  2. 审批通过后，被批的那次调用会被直接执行；随后模型会收到一条「用户已批准…请直接再次调用」的恢复提示。
  *     脚本化模型对这条提示只回文本，否则同一次委派会开出第二个 job（第一次写成脚本时就踩到了）。

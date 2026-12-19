@@ -15,7 +15,7 @@ import { isPathInside, realpathOf } from './path-normalize.js';
  * Exactly four sources, fixed and not configurable, in priority order (an earlier root wins a name clash; D219
  * extended with repo `builtin`):
  *   bot     `{data-dir}/bots/<botId>/skills` — this bot's own; only `skill_save` writes here
- *   shared  `{data-dir}/skills`              — instance-shared; only `skill_promote` (approved) or the user writes here
+ *   shared  `{data-dir}/skills`              — instance-shared; only `skill_promote` (gated by security policy) or the user writes here
  *   agents  `~/.agents/skills`               — the standard user-level location; read-only, pi-bot never writes it
  *   builtin `<repo>/skills`                  — repo-shipped shared skills visible to every bot; read-only
  */

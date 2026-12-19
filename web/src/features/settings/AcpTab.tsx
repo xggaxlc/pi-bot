@@ -162,7 +162,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
 
     {/*
       信任模型：ACP 委派不是沙箱。外部 CLI 以当前用户身份跑，读写与联网都绕过平台的 fs/shell 与凭据隔离，所以在入口
-      就把话说清楚；真正的门是每次委派都要用户审批（`acp.delegate` 永远 ask）。
+      就把话说清楚；默认通常需要审批，是否放行由安全策略决定（open 预设、Bot 显式允许、后台 auto_allow、自动模式或「始终允许」等可能自动放行）。
     */}
     <div className="p-2.5 rounded-[var(--radius-md)] bg-amber-50 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/50 flex items-start gap-2 text-amber-800 dark:text-amber-300 text-[11px] leading-relaxed">
       <Shield className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
