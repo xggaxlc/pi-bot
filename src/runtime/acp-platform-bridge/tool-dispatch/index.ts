@@ -10,7 +10,10 @@ import {
   SUBAGENT_SPAWN_REFUSAL,
   SWARM_ASSIGN_REFUSAL,
   SWARM_CANCEL_REFUSAL,
+  SWARM_EXT_REFUSAL,
+  SWARM_FOLLOWUP_REFUSAL,
   SWARM_MESSAGE_TASK_REFUSAL,
+  SWARM_PLATFORM_REFUSAL,
   SWARM_REPORT_TO_USER_REFUSAL,
   SWARM_ROUTINE_REFUSAL,
   SWARM_SEND_MESSAGE_REFUSAL,
@@ -67,6 +70,12 @@ const ROUTINE_SEND_MESSAGE_REFUSAL_TEXT =
 const ROUTINE_SPAWN_REFUSAL_TEXT =
   '定时任务的执行会话里不能开分身。执行类的活在这一轮做完能做的；做不完的、要修的，写进 routine_complete 的 summary（notify: true）交给主对话。';
 const NON_ROUTINE_COMPLETE_REFUSAL = 'routine_complete 只能在定时任务的执行会话里用。';
+
+/** 原生跟进提醒工具（`src/plugins/followup.ts`）：Swarm 成员会话拿到与原生会话同一条拒绝文案。 */
+const FOLLOWUP_TOOL_NAMES = new Set(['followup_set', 'followup_cancel', 'followup_list']);
+
+/** 功能扩展管理工具（`src/plugins/extensions-mgmt.ts` 的 5 个）：同上。 */
+const EXT_MANAGEMENT_TOOL_NAMES = new Set(['ext_inspect', 'ext_save', 'ext_test', 'ext_apply', 'ext_manage']);
 
 function refuseDisallowedTool(sessionKind: AcpBridgeSessionKind, toolName: string): BridgeToolResult {
   if (toolName === 'assign_task') {
@@ -153,6 +162,11 @@ function refuseDisallowedTool(sessionKind: AcpBridgeSessionKind, toolName: strin
   }
   if (toolName === 'swarm_post' || toolName === 'swarm_read' || toolName === 'swarm_status') {
     return { text: SWARM_BOARD_TOOL_REFUSAL, isError: true };
+  }
+  if (sessionKind === 'swarm') {
+    if (FOLLOWUP_TOOL_NAMES.has(toolName)) return { text: SWARM_FOLLOWUP_REFUSAL, isError: true };
+    if (toolName === 'platform') return { text: SWARM_PLATFORM_REFUSAL, isError: true };
+    if (EXT_MANAGEMENT_TOOL_NAMES.has(toolName)) return { text: SWARM_EXT_REFUSAL, isError: true };
   }
   return {
     text: `Error: 当前会话（${sessionKind}）不支持调用工具 ${toolName}`,
