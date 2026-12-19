@@ -74,11 +74,6 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
   const title = live?.title || anchor.title || t('swarm.title');
   const goal = live?.goal || anchor.goal;
   const counts = live?.memberCounts;
-  const wakeUsed = live?.autoWakeCount;
-  const wakeCap = live?.maxAutoWakes;
-  const wakePct = wakeUsed !== undefined && wakeCap !== undefined && wakeCap > 0
-    ? Math.min(100, Math.round((wakeUsed / wakeCap) * 100))
-    : 0;
 
   const togglePause = async () => {
     if (busy || !swarmId || !status) return;
@@ -178,18 +173,6 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
             </div>
           </div>
 
-          <div className="mt-2">
-            <div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)] mb-1">
-              <span>{t('swarm.card.wakeBudget')}</span>
-              <span className="tabular-nums">{wakeUsed !== undefined && wakeCap !== undefined ? `${wakeUsed}/${wakeCap}` : '—'}</span>
-            </div>
-            <div className="h-1 w-full rounded-full bg-[var(--bg-hover)] overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all ${wakePct >= 85 ? 'bg-amber-500' : 'bg-[var(--accent-brand)]'}`}
-                style={{ width: `${wakePct}%` }}
-              />
-            </div>
-          </div>
           {actionError && <p className="mt-1.5 text-[11px] text-rose-600 dark:text-rose-400 break-words">{actionError}</p>}
         </div>
       </div>

@@ -12,13 +12,19 @@ import {
 import type { SwarmMemberView, ThreadEntry } from '../../types';
 import { api } from '../../lib/api';
 import { formatRunClock } from '../../lib/scheduleRunsView';
-import { getToolLabel } from '../../lib/processGroup';
+import {
+  alignSendFileEntries,
+  buildFoldedProcessLayout,
+  getToolLabel,
+  type ProcessGroupLayout,
+} from '../../lib/processGroup';
 import { getToolInputSummary } from '../../lib/toolDisplay';
 import { describeMessageBody } from '../../lib/taskExecutionView';
 import { useI18n } from '../../lib/i18n';
 import { DialogShell } from '../../ui/DialogShell';
 import { AttachmentList } from '../chat/AttachmentList';
 import { MessageRenderer } from '../chat/MessageRenderer';
+import { ProcessStepGroup } from '../chat/ProcessStepGroup';
 import { ToolExecutionCard } from '../chat/ToolExecutionCard';
 
 export const TRANSCRIPT_PAGE_LIMIT = 100;
@@ -109,6 +115,36 @@ export function classifyTranscriptEntry(entry: ThreadEntry): TranscriptRowKind {
   return hasText || Boolean(entry.toolName) ? 'summary' : 'skip';
 }
 
+export interface TranscriptView {
+  visibleEntries: ThreadEntry[];
+  processLayout: ProcessGroupLayout & { thinkingFolded: Set<number> };
+}
+
+/**
+ * Filter hidden entries and fold consecutive thinking/tool steps into ProcessStepGroups,
+ * matching buildRunTranscriptView / TopicHistoryDialog while keeping swarm-specific rows
+ * (swarm-wake, swarm-card, scheduled-report, slash-only user entries) in exact seq order
+ * so process groups never merge across wake boundaries.
+ */
+export function buildTranscriptView(
+  entries: readonly ThreadEntry[],
+  fallbackConversationId?: string,
+): TranscriptView {
+  const kept = entries
+    .filter((entry) => classifyTranscriptEntry(entry) !== 'skip')
+    .map((entry) =>
+      fallbackConversationId && !entry.conversationId
+        ? { ...entry, conversationId: fallbackConversationId }
+        : entry,
+    );
+  const visibleEntries = alignSendFileEntries(kept);
+  const processLayout = buildFoldedProcessLayout(visibleEntries, {
+    showThinking: true,
+    showTools: true,
+  });
+  return { visibleEntries, processLayout };
+}
+
 const TranscriptScrollSync: React.FC<{
   entries: readonly ThreadEntry[];
   onCommit: () => void;
@@ -157,7 +193,7 @@ export const SwarmMemberTranscriptDialog: React.FC<{
   member: SwarmMemberView;
   onClose: () => void;
 }> = ({ member, onClose }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -270,12 +306,9 @@ export const SwarmMemberTranscriptDialog: React.FC<{
     }
   }, []);
 
-  const visibleRows = useMemo(
-    () =>
-      entries
-        .map((entry) => ({ entry, kind: classifyTranscriptEntry(entry) }))
-        .filter((row): row is { entry: ThreadEntry; kind: Exclude<TranscriptRowKind, 'skip'> } => row.kind !== 'skip'),
-    [entries],
+  const { visibleEntries, processLayout } = useMemo(
+    () => buildTranscriptView(entries, conversationId),
+    [entries, conversationId, locale],
   );
 
   return (
@@ -315,7 +348,7 @@ export const SwarmMemberTranscriptDialog: React.FC<{
               <span>{t('swarm.action.retry')}</span>
             </button>
           </div>
-        ) : visibleRows.length === 0 ? (
+        ) : visibleEntries.length === 0 ? (
           <p className="py-6 text-center text-[var(--text-muted)]">{t('swarm.members.emptyTranscript')}</p>
         ) : (
           <>
@@ -355,7 +388,17 @@ export const SwarmMemberTranscriptDialog: React.FC<{
               }
             >
               <div className="space-y-2 min-w-0">
-                {visibleRows.map(({ entry, kind }) => {
+                {visibleEntries.map((entry, index) => {
+                  if (processLayout.hidden.has(index)) return null;
+
+                  const processGroup = processLayout.anchors.get(index);
+                  if (processGroup) {
+                    return <ProcessStepGroup key={processGroup.id} group={processGroup} flush />;
+                  }
+
+                  const kind = classifyTranscriptEntry(entry);
+                  if (kind === 'skip') return null;
+
                   const key = entryKey(entry);
                   const entryConvId = entry.conversationId || conversationId;
                   const clock = formatRunClock(entry.ts);
@@ -434,7 +477,8 @@ export const SwarmMemberTranscriptDialog: React.FC<{
                   }
 
                   const isUser = entry.role === 'user';
-                  const body = isUser ? null : describeMessageBody(entry, { showThinking: true });
+                  const showEntryThinking = !isUser && !processLayout.thinkingFolded.has(index);
+                  const body = isUser ? null : describeMessageBody(entry, { showThinking: showEntryThinking });
                   const messageError = !isUser ? (entry.error ?? '').trim() : '';
                   const attachments = entry.attachments ?? [];
                   const slashRaw = isUser ? entry.slashCommand?.raw?.trim() : '';
@@ -496,7 +540,7 @@ export const SwarmMemberTranscriptDialog: React.FC<{
                               thinkingEntryId={entry.id}
                               thinkingConversationId={entryConvId}
                               thinkingDurationMs={entry.telemetry?.thinkingDurationMs}
-                              showThinking={true}
+                              showThinking={showEntryThinking}
                             />
                           )}
                         </div>

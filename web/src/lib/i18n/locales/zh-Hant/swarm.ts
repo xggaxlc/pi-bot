@@ -41,7 +41,6 @@ export const zhHantSwarm = {
   'swarm.card.waiting': '{count} 待命',
   'swarm.card.stopped': '{count} 已停止',
   'swarm.card.initializing': '初始化中…',
-  'swarm.card.wakeBudget': '自動喚醒預算',
   'swarm.card.error': 'Swarm 卡片渲染失敗。',
   'swarm.wake.label': '板面同步（{count} 則，#{from}–#{to}）',
   'swarm.tabs.board': '訊息板',

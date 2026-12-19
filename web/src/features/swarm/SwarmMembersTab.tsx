@@ -67,12 +67,14 @@ export const SwarmMembersTab: React.FC<{
   };
 
 
+  const isSwarmMutable = swarm.status === 'active' || swarm.status === 'paused';
+
   return (
     <div className="flex flex-col h-full min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-4 pt-2.5 sm:pt-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3 space-y-2.5">
       {error && (
         <div className="rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[11.5px] text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2 flex-wrap">
           <span className="break-words">{error}</span>
-          {forceKillMember && (
+          {isSwarmMutable && forceKillMember && (
             <button
               type="button"
               disabled={busyMember === forceKillMember}
@@ -92,7 +94,8 @@ export const SwarmMembersTab: React.FC<{
       ) : (
         swarm.members.map((member) => {
           const currentModel = member.modelProvider && member.modelId ? `${member.modelProvider}/${member.modelId}` : '';
-          const canEdit = member.state === 'waiting' || member.state === 'stopped';
+          const canEdit = isSwarmMutable && (member.state === 'waiting' || member.state === 'stopped');
+          const canKill = isSwarmMutable && member.state !== 'killed';
           const isBusy = busyMember === member.name;
           return (
             <div
@@ -125,7 +128,7 @@ export const SwarmMembersTab: React.FC<{
                     <MessageSquare className="w-3 h-3 shrink-0" />
                     <span>{t('swarm.members.transcript')}</span>
                   </button>
-                  {member.state !== 'killed' && (
+                  {canKill && (
                     <button
                       type="button"
                       disabled={isBusy}

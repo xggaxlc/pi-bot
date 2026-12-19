@@ -41,7 +41,6 @@ export const enSwarm = {
   'swarm.card.waiting': '{count} waiting',
   'swarm.card.stopped': '{count} stopped',
   'swarm.card.initializing': 'Initializing…',
-  'swarm.card.wakeBudget': 'Auto-wake budget',
   'swarm.card.error': 'Failed to render Swarm card.',
   'swarm.wake.label': 'Board update ({count} msgs, #{from}–#{to})',
   'swarm.tabs.board': 'Board',

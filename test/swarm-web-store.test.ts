@@ -154,6 +154,8 @@ test('B3/B4/B6 source guards: errors surfaced, no fake active/80 defaults, force
   const card = readWebSource('features/swarm/SwarmCard.tsx');
   assert.equal(card.includes("live?.status ?? 'active'"), false);
   assert.equal(card.includes('live?.maxAutoWakes ?? 80'), false);
+  assert.equal(card.includes('swarm.card.wakeBudget'), false);
+  assert.equal(card.includes('wakePct'), false);
   assert.match(card, /setActionError/);
   assert.match(card, /formatRepoLabel/);
 
@@ -166,6 +168,11 @@ test('B3/B4/B6 source guards: errors surfaced, no fake active/80 defaults, force
 
   const members = readWebSource('features/swarm/SwarmMembersTab.tsx');
   assert.match(members, /else setForceKillMember\(null\)/);
+  assert.match(members, /const isSwarmMutable = swarm\.status === 'active' \|\| swarm\.status === 'paused';/);
+  assert.match(members, /const canEdit = isSwarmMutable && \(member\.state === 'waiting' \|\| member\.state === 'stopped'\);/);
+  assert.match(members, /const canKill = isSwarmMutable && member\.state !== 'killed';/);
+  assert.match(members, /\{isSwarmMutable && forceKillMember && \(/);
+  assert.match(members, /\{canKill && \(/);
 
   const threadActions = readWebSource('app/useThreadActions.ts');
   assert.match(threadActions, /console\.error\(`审批操作失败:`, err\);\s*throw err;/);
@@ -219,6 +226,12 @@ test('transcript dialog helpers: ascending seq sort/dedupe and entry classificat
 
 test('transcript dialog source guards: reuses ToolExecutionCard, MessageRenderer, Suspense, DialogShell, error+retry, load earlier', () => {
   const src = readWebSource('features/swarm/SwarmMemberTranscriptDialog.tsx');
+  assert.match(src, /<ProcessStepGroup key=\{processGroup\.id\} group=\{processGroup\} flush \/>/);
+  assert.match(src, /buildFoldedProcessLayout\(/);
+  assert.match(src, /alignSendFileEntries\(/);
+  assert.match(src, /processLayout\.hidden\.has\(index\)/);
+  assert.match(src, /processLayout\.thinkingFolded\.has\(index\)/);
+  assert.match(src, /\[entries, conversationId, locale\]/);
   assert.match(src, /<ToolExecutionCard/);
   assert.match(src, /toolArgsPreview=\{entry\.toolArgsPreview\}/);
   assert.match(src, /textChars=\{entry\.textChars\}/);
@@ -321,4 +334,78 @@ test('P2: mergeSwarmList preserves existing swarms missing from incoming, upsert
   });
   assert.equal(swarmStore.getSwarmState().details.sw_keep?.members[0]?.state, 'working');
   assert.equal(swarmStore.getSwarmState().details.sw_keep?.members[0]?.updatedAt, 3000);
+});
+
+test('transcript view layout: folds consecutive thinking/tools, folds trailing thinking, and preserves swarm rows in seq order', async () => {
+  const { buildTranscriptView } = await importWeb<{
+    buildTranscriptView: (
+      entries: readonly Record<string, unknown>[],
+      fallbackConversationId?: string,
+    ) => {
+      visibleEntries: Array<Record<string, unknown>>;
+      processLayout: {
+        anchors: Map<number, { thinkingCount: number; toolCount: number; items: Array<{ conversationId?: string }> }>;
+        hidden: Set<number>;
+        thinkingFolded: Set<number>;
+      };
+    };
+  }>('features/swarm/SwarmMemberTranscriptDialog');
+
+  const view = buildTranscriptView(
+    [
+      { id: 'd0', seq: 0, role: 'divider', text: 'reset' },
+      { id: 't_empty', seq: 1, role: 'tool', text: '' },
+      { id: 'a_empty', seq: 2, role: 'assistant', text: '' },
+      { id: 'a_think', seq: 3, role: 'assistant', text: '', thinkingChars: 40 },
+      { id: 't1', seq: 4, role: 'tool', toolName: 'bash', text: 'ok' },
+      { id: 't2', seq: 5, role: 'tool', toolName: 'read_file', text: 'done', conversationId: 'conv_explicit' },
+      { id: 'a_reply', seq: 6, role: 'assistant', text: 'Finished step 1', thinkingChars: 18 },
+      {
+        id: 'wake1',
+        seq: 7,
+        role: 'swarm-wake',
+        text: '',
+        swarmWake: { swarmId: 'sw1', fromSeq: 1, toSeq: 2, count: 2, authors: ['lead'], preview: '', at: 10 },
+      },
+      { id: 't3', seq: 8, role: 'tool', toolName: 'bash', text: 'step 2' },
+      {
+        id: 'card1',
+        seq: 9,
+        role: 'swarm-card',
+        text: '',
+        swarmCard: { swarmId: 'sw1', botId: 'b1', title: 'Room', goal: 'g', at: 11 },
+      },
+      { id: 't4', seq: 10, role: 'tool', toolName: 'bash', text: 'step 3' },
+    ],
+    'conv_member',
+  );
+
+  // divider and empty placeholders skipped; swarm-wake and swarm-card kept in exact seq order
+  assert.deepEqual(
+    view.visibleEntries.map((e) => e.id),
+    ['a_think', 't1', 't2', 'a_reply', 'wake1', 't3', 'card1', 't4'],
+  );
+
+  // fallbackConversationId applied only when missing
+  assert.equal(view.visibleEntries[0]?.conversationId, 'conv_member');
+  assert.equal(view.visibleEntries[2]?.conversationId, 'conv_explicit');
+
+  // first burst [a_think, t1, t2] folded into index 0, plus trailing thinking from a_reply (index 3)
+  const g1 = view.processLayout.anchors.get(0);
+  assert.ok(g1);
+  assert.equal(g1.thinkingCount, 2);
+  assert.equal(g1.toolCount, 2);
+  assert.equal(g1.items[0]?.conversationId, 'conv_member');
+  assert.equal(g1.items[2]?.conversationId, 'conv_explicit');
+  assert.equal(view.processLayout.hidden.has(1), true);
+  assert.equal(view.processLayout.hidden.has(2), true);
+  assert.equal(view.processLayout.thinkingFolded.has(3), true);
+
+  // swarm-wake (index 4) and swarm-card (index 6) split t3 (index 5) and t4 (index 7)
+  const g2 = view.processLayout.anchors.get(5);
+  const g3 = view.processLayout.anchors.get(7);
+  assert.ok(g2);
+  assert.ok(g3);
+  assert.equal(g2.toolCount, 1);
+  assert.equal(g3.toolCount, 1);
 });
