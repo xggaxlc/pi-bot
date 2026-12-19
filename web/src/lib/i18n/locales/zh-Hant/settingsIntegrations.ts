@@ -56,7 +56,7 @@ export const zhHantSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'acp.subtitle': '透過 Agent Client Protocol 掛載官方編碼智能體（如 Google Antigravity、OpenAI Codex、CodeBuddy Code），Bot 可將複雜編碼任務整體委派給它執行。',
   'acp.refreshList': '重新整理智能體列表',
   'acp.addAgent': '新增智能體',
-  'acp.trustWarning': '委派屬於高信任操作：外部智能體會以目前使用者身分在本機執行，可讀寫檔案、執行命令與存取網路，不受平台沙箱與憑證隔離保護；每次委派都需要你審批。請勿將金鑰、權杖或私密資料寫入委派內容；個人授權（如 Antigravity）僅供單一使用者使用，請勿多人共用或轉作通用模型代理。',
+  'acp.trustWarning': '委派屬於高信任操作：外部智能體會以目前使用者身分在本機執行，可讀寫檔案、執行命令與存取網路，不受平台沙箱與憑證隔離保護；是否需要你審批由安全策略決定（預設規則需要審批，open 預設可自動放行）。請勿將金鑰、權杖或私密資料寫入委派內容；個人授權（如 Antigravity）僅供單一使用者使用，請勿多人共用或轉作通用模型代理。',
   'acp.loading': '讀取外部 ACP 智能體設定…',
   'acp.emptyTitle': '尚未接入外部 ACP 智能體',
   'acp.emptyDesc': '點擊下方官方預設即可一鍵接入，接入後依提示點「授權登入」即可使用；也可點右上角自訂設定。',

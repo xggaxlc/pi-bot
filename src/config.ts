@@ -45,7 +45,7 @@ export const PATHS = {
   templates: path.join(DATA_DIR, 'templates'),
   /**
    * Instance-shared skills (D219): every bot on this instance sees them, below its own private skills and above
-   * `~/.agents/skills`. Only `skill_promote` (after an approval) or the user by hand writes here.
+   * `~/.agents/skills`. Only `skill_promote` (gated by the `skill.promote` security policy) or the user by hand writes here.
    */
   skills: path.join(DATA_DIR, 'skills'),
   /**

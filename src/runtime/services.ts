@@ -280,7 +280,7 @@ export interface PluginServices {
   saveSkill(input: SkillSaveInput & { botId: string; conversationId?: string }): SkillSaveResult;
   /**
    * Copy one of this bot's private skills into the instance-shared root (D219) and log one `skill_events` row
-   * (op `promote`). Called only after the `skill.promote` approval; the private copy is never touched.
+   * (op `promote`). Authorized via the `skill.promote` security policy; the private copy is never touched.
    */
   promoteSkill(input: SkillPromoteInput & { botId: string; conversationId?: string }): SkillPromoteResult;
 

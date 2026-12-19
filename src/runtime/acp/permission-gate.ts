@@ -649,7 +649,7 @@ export function createAcpPermissionHandler(
       return selectAllowPermissionOutcome(options, false);
     }
     // 注意：与 routine 不同，Swarm 成员在 follow_policy 下复用 backgroundApproval 策略（默认 auto_allow），
-    // backgroundApproval='ask' 或 ALWAYS_ASK 仍会 defer 审批卡；仅当智能体自身权限模式显式为 ask 时在此 fail-closed。
+    // backgroundApproval='ask' 仍会 defer 审批卡；仅当智能体自身权限模式显式为 ask 时在此 fail-closed。
     if (mode === 'ask' && (input.sessionKind === 'routine' || input.sessionKind === 'swarm')) {
       input.services.db.audit({
         botId: input.botId,

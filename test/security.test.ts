@@ -86,10 +86,9 @@ test('effectiveRules derives correct rules for each preset and respects bot over
   assert.equal(res3.rules['fs.write.outside'], 'allow');
   assert.equal(res3.rules['fs.read.outside'], 'allow');
   assert.equal(res3.rules['network'], 'allow');
-  // All capabilities in open mode are allow — except the ALWAYS_ASK ones (`skill.promote`, `acp.delegate`, D219).
+  // All capabilities in open mode are allow (including `skill.promote` and `acp.delegate`).
   for (const cap of Object.keys(res3.rules)) {
-    const alwaysAsk = cap === 'skill.promote' || cap === 'acp.delegate';
-    assert.equal(res3.rules[cap as keyof typeof res3.rules], alwaysAsk ? 'ask' : 'allow');
+    assert.equal(res3.rules[cap as keyof typeof res3.rules], 'allow');
   }
 });
 
@@ -175,13 +174,12 @@ test('dangerous commands are flagged and evaluated under strict, standard, and o
 });
 
 test('global open allows unconfigured bots while per-bot security can tighten under global open (D279)', async () => {
-  // 1. Global open without bot override allows non-ALWAYS_ASK capabilities
+  // 1. Global open without bot override allows all capabilities
   const openPolicy = { preset: 'open' as const };
   const openDefault = effectiveRules(openPolicy);
   assert.equal(openDefault.preset, 'open');
   for (const cap of CAPABILITIES) {
-    const expected = cap === 'skill.promote' || cap === 'acp.delegate' ? 'ask' : 'allow';
-    assert.equal(openDefault.rules[cap], expected, `Capability ${cap} must be ${expected} under unconfigured open`);
+    assert.equal(openDefault.rules[cap], 'allow', `Capability ${cap} must be allow under unconfigured open`);
   }
 
   // 2. Tightening under global open: strict preset and explicit rules both take effect
@@ -225,7 +223,7 @@ test('global open allows unconfigured bots while per-bot security can tighten un
 
   saveSecurityPolicy({ preset: 'open' });
 
-  // Unconfigured bot follows global open (non-ALWAYS_ASK capabilities allowed)
+  // Unconfigured bot follows global open (all capabilities allowed)
   const openDangerous = await platform.evaluateCall({
     conversationId: openConversation.id,
     taskId: 't-open-default-dangerous',
@@ -297,10 +295,20 @@ test('global open allows unconfigured bots while per-bot security can tighten un
   saveSecurityPolicy({ preset: 'standard', backgroundApproval: 'auto_allow' });
 });
 
-test('acp_run 是独立能力 acp.delegate：任何预设都要审批，secrets cwd 直接拒绝', async () => {
+test('acp_run 按普通能力 acp.delegate 走安全策略：strict/standard 为 ask，open/覆盖 allow/始终允许放行，deny 与 secrets cwd 拒绝', async () => {
   const bot = platform.store.createBot({ name: 'AcpDelegateBot' });
   const conversation = await platform.ensureDmThread(bot.id);
   const conversationId = conversation.id;
+
+  saveSecurityPolicy({ preset: 'strict' });
+  const strict = await platform.evaluateCall({
+    conversationId,
+    taskId: 't-acp-delegate-strict',
+    tool: 'acp_run',
+    args: { agent: 'antigravity', prompt: '重构这个仓库' },
+  });
+  assert.equal(strict.capability, 'acp.delegate');
+  assert.equal(strict.decision, 'ask');
 
   saveSecurityPolicy({ preset: 'standard' });
   const standard = await platform.evaluateCall({
@@ -313,18 +321,28 @@ test('acp_run 是独立能力 acp.delegate：任何预设都要审批，secrets 
   assert.equal(standard.decision, 'ask');
   assert.ok(standard.reason.includes('[acp:antigravity]'));
 
-  // Bot 级 open 也不能把 acp.delegate 变成静默放行
+  // Bot 级 open 预设生效
   platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: { preset: 'open' } });
-  const approvalOff = await platform.evaluateCall({
+  const botOpen = await platform.evaluateCall({
     conversationId,
-    taskId: 't-acp-delegate-off',
+    taskId: 't-acp-delegate-bot-open',
     tool: 'acp_run',
     args: { agent: 'antigravity', prompt: '重构这个仓库' },
   });
-  assert.equal(approvalOff.decision, 'ask');
+  assert.equal(botOpen.decision, 'allow');
+
+  // Bot 级显式 allow 规则在 standard 下生效
+  platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: { rules: { 'acp.delegate': 'allow' } } });
+  const botAllow = await platform.evaluateCall({
+    conversationId,
+    taskId: 't-acp-delegate-bot-allow',
+    tool: 'acp_run',
+    args: { agent: 'antigravity', prompt: '重构这个仓库' },
+  });
+  assert.equal(botAllow.decision, 'allow');
   platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: undefined });
 
-  // 全局 open 预设同样要审批
+  // 全局 open 预设直接放行（evaluateCall 与 deferApproval）
   saveSecurityPolicy({ preset: 'open' });
   const open = await platform.evaluateCall({
     conversationId,
@@ -333,9 +351,39 @@ test('acp_run 是独立能力 acp.delegate：任何预设都要审批，secrets 
     args: { agent: 'antigravity', prompt: '重构这个仓库' },
   });
   assert.equal(open.capability, 'acp.delegate');
-  assert.equal(open.decision, 'ask');
+  assert.equal(open.decision, 'allow');
+  const openDefer = await platform.approvals.deferApproval({
+    conversationId,
+    taskId: 't-acp-delegate-open-defer',
+    tool: 'acp_run',
+    capability: 'acp.delegate',
+    args: { agent: 'antigravity', prompt: '重构这个仓库' },
+    reason: 'open defer check',
+  });
+  assert.equal(openDefer.status, 'approved');
+  const openPromoteDefer = await platform.approvals.deferApproval({
+    conversationId,
+    taskId: 't-skill-promote-open-defer',
+    tool: 'skill_promote',
+    capability: 'skill.promote',
+    args: { name: 'demo' },
+    reason: 'open promote defer check',
+  });
+  assert.equal(openPromoteDefer.status, 'approved');
 
-  // cwd 指向隔离凭据目录：直接拒绝，不弹卡
+  // 显式 deny 在全局 open 下仍拒绝
+  platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: { rules: { 'acp.delegate': 'deny' } } });
+  const explicitDeny = await platform.evaluateCall({
+    conversationId,
+    taskId: 't-acp-delegate-deny',
+    tool: 'acp_run',
+    args: { agent: 'antigravity', prompt: '重构这个仓库' },
+  });
+  assert.equal(explicitDeny.decision, 'deny');
+  assert.equal(explicitDeny.capability, 'acp.delegate');
+  platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: undefined });
+
+  // cwd 指向隔离凭据目录：open 下仍直接拒绝，不弹卡
   const secretsCwd = await platform.evaluateCall({
     conversationId,
     taskId: 't-acp-delegate-secrets',
@@ -345,5 +393,35 @@ test('acp_run 是独立能力 acp.delegate：任何预设都要审批，secrets 
   assert.equal(secretsCwd.decision, 'deny');
   assert.equal(secretsCwd.capability, 'acp.delegate');
 
+  // 「始终允许」对 acp.delegate 会持久化进 bot.yaml，下次不再弹审批
   saveSecurityPolicy({ preset: 'standard' });
+  const deferred = await platform.approvals.deferApproval({
+    conversationId,
+    taskId: 't-acp-delegate-always',
+    tool: 'acp_run',
+    capability: 'acp.delegate',
+    args: { agent: 'antigravity', prompt: '首次审批' },
+    reason: 'first delegate',
+  });
+  assert.equal(deferred.status, 'deferred');
+  const outcome = await platform.approvals.decideApprovalWithStatus(deferred.approval!.id, 'always');
+  assert.equal(outcome.status, 200);
+  assert.equal(outcome.approval?.remember, true);
+  assert.equal(platform.store.getBot(bot.id)!.security?.rules?.['acp.delegate'], 'allow');
+  const afterAlways = await platform.evaluateCall({
+    conversationId,
+    taskId: 't-acp-delegate-after-always',
+    tool: 'acp_run',
+    args: { agent: 'antigravity', prompt: '第二次调用' },
+  });
+  assert.equal(afterAlways.decision, 'allow');
+  const afterAlwaysDefer = await platform.approvals.deferApproval({
+    conversationId,
+    taskId: 't-acp-delegate-after-always-defer',
+    tool: 'acp_run',
+    capability: 'acp.delegate',
+    args: { agent: 'antigravity', prompt: '第二次调用' },
+    reason: 'second delegate',
+  });
+  assert.equal(afterAlwaysDefer.status, 'approved');
 });

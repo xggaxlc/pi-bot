@@ -199,40 +199,46 @@ test('approvalMode: off turns ask into allow, never touching an explicit deny', 
   }
 });
 
-test('approvalMode: off never silences D219: skill.promote and acp.delegate stay ask', () => {
+test('approvalMode: off treats skill.promote and acp.delegate like normal capabilities', () => {
   for (const preset of ['strict', 'standard', 'open'] as const) {
     const f = fixture();
     try {
-      // Even an explicit allow in the old bot config must not survive: D219 settles these before the off modifier.
       f.write(
         'off-bot',
         'id: off-bot\nname: OffBot\napprovalMode: off\nsecurity:\n  rules:\n    skill.promote: allow\n    acp.delegate: allow\n',
       );
       migrateLegacyApprovalMode(f.botsDir, f.backupsDir, preset);
       const security = f.security('off-bot') as { rules?: Record<string, string> };
-      assert.equal(
-        security.rules?.['skill.promote'],
-        'ask',
-        `skill.promote must be persisted as ask (never allow) under ${preset}`,
-      );
-      assert.equal(
-        security.rules?.['acp.delegate'],
-        'ask',
-        `acp.delegate must be persisted as ask (never allow) under ${preset}`,
-      );
+      assert.equal(security.rules?.['skill.promote'], 'allow', `skill.promote must be persisted as allow under ${preset}`);
+      assert.equal(security.rules?.['acp.delegate'], 'allow', `acp.delegate must be persisted as allow under ${preset}`);
       const rules = effectiveFor(preset, security);
-      assert.equal(rules['skill.promote'], 'ask', `skill.promote must stay ask under ${preset}`);
-      assert.equal(rules['acp.delegate'], 'ask', `acp.delegate must stay ask under ${preset}`);
+      assert.equal(rules['skill.promote'], 'allow', `skill.promote must resolve to allow under ${preset}`);
+      assert.equal(rules['acp.delegate'], 'allow', `acp.delegate must resolve to allow under ${preset}`);
+    } finally {
+      fs.rmSync(f.root, { recursive: true, force: true });
+    }
+  }
+  for (const preset of ['strict', 'standard'] as const) {
+    const f = fixture();
+    try {
+      f.write(
+        'off-deny',
+        'id: off-deny\nname: OffDeny\napprovalMode: off\nsecurity:\n  rules:\n    skill.promote: deny\n    acp.delegate: deny\n',
+      );
+      migrateLegacyApprovalMode(f.botsDir, f.backupsDir, preset);
+      const rules = effectiveFor(preset, f.security('off-deny'));
+      assert.equal(rules['skill.promote'], 'deny');
+      assert.equal(rules['acp.delegate'], 'deny');
     } finally {
       fs.rmSync(f.root, { recursive: true, force: true });
     }
   }
 });
 
-test('approvalMode: off under a global open follows the legacy open short-circuit', () => {
+test('approvalMode: off under a global open follows the legacy open short-circuit uniformly', () => {
   const f = fixture();
   try {
-    // D79: under a global `open` the bot override was ignored except an explicit deny on an ALWAYS_ASK capability.
+    // D79: under a global `open` the legacy evaluator short-circuited bot overrides uniformly.
     f.write(
       'off-bot',
       'id: off-bot\nname: OffBot\napprovalMode: off\nsecurity:\n  rules:\n    fs.write.outside: deny\n    acp.delegate: deny\n',
@@ -240,8 +246,8 @@ test('approvalMode: off under a global open follows the legacy open short-circui
     migrateLegacyApprovalMode(f.botsDir, f.backupsDir, 'open');
     const rules = effectiveFor('open', f.security('off-bot'));
     assert.equal(rules['fs.write.outside'], 'allow', 'under global open the old override was short-circuited');
-    assert.equal(rules['acp.delegate'], 'deny', 'the D79 exception: an explicit deny on ALWAYS_ASK still held');
-    assert.equal(rules['skill.promote'], 'ask');
+    assert.equal(rules['acp.delegate'], 'allow', 'acp.delegate follows the same short-circuit as normal capabilities');
+    assert.equal(rules['skill.promote'], 'allow');
     assert.equal(rules['shell.dangerous'], 'allow');
   } finally {
     fs.rmSync(f.root, { recursive: true, force: true });

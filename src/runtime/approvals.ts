@@ -7,7 +7,7 @@ import { obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { botUploadsDir } from '../config.js';
 import type { ApprovalRequest, BotDb } from '../db.js';
 import { expandToolPath, isInside, isolatedShellHome, normalizeToolPath, realpathOf } from '../domain/path-normalize.js';
-import { ALWAYS_ASK, CAPABILITIES, effectiveRules, isDangerousCommand, loadSecurityPolicy } from '../domain/security.js';
+import { CAPABILITIES, effectiveRules, isDangerousCommand, loadSecurityPolicy } from '../domain/security.js';
 import type { Capability } from '../domain/security.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
@@ -24,7 +24,7 @@ import {
   isProtectedSecretsTarget,
   remoteApprovalScope,
   resolveApprovalSource,
-  settleAlwaysAsk,
+  precheckSkillPromote,
   type Decision,
   type RemoteApprovalScope,
 } from './approval-helpers.js';
@@ -133,14 +133,13 @@ export function createApprovals(deps: ApprovalsDeps) {
 
     async deferApproval(input: ApprovalInput): Promise<DeferApprovalResult> {
       const policy = loadSecurityPolicy();
-      const alwaysAsk = ALWAYS_ASK.has(input.capability as Capability);
       const { bot, thread } = await this.whoIs(input.conversationId);
       const { preset: effectivePreset, rules } = effectiveRules(policy, bot.security);
       const sessionKind = approvalSessionKindOf(thread);
       const backgroundApproval = policy.backgroundApproval ?? 'auto_allow';
       const cap = input.capability as Capability;
 
-      if (!alwaysAsk && !input.forcePrompt) {
+      if (!input.forcePrompt) {
         if (effectivePreset === 'open' && rules[cap] !== 'ask' && rules[cap] !== 'deny') {
           return { status: 'approved' };
         }
@@ -283,10 +282,7 @@ export function createApprovals(deps: ApprovalsDeps) {
       const existing = this.db.getApproval(id);
       if (!existing) return { status: 404, error: '审批不存在' };
 
-      // D219: 「始终允许」 on an `ALWAYS_ASK` capability counts as this one approval only — nothing is remembered,
-      // in memory or in `bot.yaml`, so the next promote asks again.
-      const alwaysAsk = ALWAYS_ASK.has(existing.capability as Capability);
-      const remember = decision === 'always' && !alwaysAsk;
+      const remember = decision === 'always';
       const targetStatus: 'allowed' | 'denied' = decision === 'deny' ? 'denied' : 'allowed';
 
       if (existing.status !== 'pending') {
@@ -464,7 +460,6 @@ export function createApprovals(deps: ApprovalsDeps) {
     /** "始终允许" is a bot rule, so it survives a restart and applies to every chat of this bot. */
     rememberAllow(botId: string, capability: string): void {
       if (!CAPABILITIES.includes(capability as Capability)) return;
-      if (ALWAYS_ASK.has(capability as Capability)) return; // D219: never a standing rule
       const bot = this.store.getBot(botId);
       if (!bot) return;
       const rules = { ...bot.security?.rules, [capability]: 'allow' as const };
@@ -527,17 +522,6 @@ export function createApprovals(deps: ApprovalsDeps) {
 
       const { capability, reason } = this.capabilityOf(input.tool, input.args, root, botUploadsDir(bot.id), dangerousPatterns, remote, input.conversationId);
       if (!capability) return { decision: 'allow', capability: 'none', reason: '' };
-      if (ALWAYS_ASK.has(capability)) {
-        return settleAlwaysAsk(
-          this.db,
-          bot.id,
-          input,
-          capability,
-          reason,
-          rules[capability] ?? 'ask',
-          sessionKind,
-        );
-      }
 
       const baseDecision: Decision = {
         decision: rules[capability] ?? 'ask',
@@ -549,6 +533,22 @@ export function createApprovals(deps: ApprovalsDeps) {
         sessionKind,
         backgroundApproval,
       });
+
+      if (adjusted.decision.decision === 'ask' && input.tool === 'skill_promote') {
+        const refused = precheckSkillPromote(bot.id, input.args);
+        if (refused) {
+          this.db.audit({
+            botId: bot.id,
+            conversationId: input.conversationId,
+            taskId: input.taskId,
+            tool: input.tool,
+            capability,
+            decision: 'deny',
+            detail: `预检未通过（未弹审批）：${refused}`,
+          });
+          return { decision: 'deny', capability, reason: refused, refused };
+        }
+      }
 
       if (adjusted.autoAllowed) {
         this.db.audit({

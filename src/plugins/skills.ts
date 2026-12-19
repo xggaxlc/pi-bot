@@ -208,12 +208,11 @@ export function createSkillsPlugin(services: PluginServices) {
   });
 
   /**
-   * `skill_promote` (K-e / D219): copy one private skill into the instance-shared root `{data-dir}/skills`. The
-   * security plugin never lets it through silently (`skill.promote` is `ALWAYS_ASK`: not `open`, a bot override,
-   * 「不审批」 or 「始终允许」 makes it `allow`). Before the card, a read-only precheck refuses a call that could only
-   * fail (bad name, no such private skill, symlink, same name without `overwrite`); an explicit bot `deny` refuses
-   * without a card. So `execute` is reached only after an approval — and that is where the backup and the write
-   * happen (the checks run again there). Deferred: found through `tool_search`, not in every request.
+   * `skill_promote` (K-e): copy one private skill into the instance-shared root `{data-dir}/skills`. Governed by
+   * the normal `skill.promote` security policy (`ask` in `strict`/`standard`, `allow` in `open`; bot overrides,
+   * `backgroundApproval`, and 「始终允许」 apply uniformly). When it resolves to `ask`, a read-only precheck refuses
+   * calls that could only fail before raising a card; `execute` repeats every check before backing up and writing.
+   * Deferred: found through `tool_search`, not in every request.
    */
   const skillPromote = defineTool({
     name: 'skill_promote',

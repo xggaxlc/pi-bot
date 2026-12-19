@@ -9,7 +9,7 @@ const TEST_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-risk-test-')
 process.env.PI_BOT_TEST = '1';
 process.env.PI_BOT_DATA = TEST_DATA_DIR;
 
-const { ALWAYS_ASK, PROBLEMATIC, SECURITY_PRESETS, analyzeShellRisk, isDangerousCommand } = await import(
+const { PROBLEMATIC, SECURITY_PRESETS, analyzeShellRisk, isDangerousCommand } = await import(
   '../src/domain/security.js'
 );
 const { RiskClassifier, analyzeToolCallRisk } = await import('../src/runtime/risk-classifier.js');
@@ -94,10 +94,10 @@ test('analyzeToolCallRisk flags sensitive credential targets and SSRF metadata U
   );
 });
 
-test('RiskClassifier enforces presets, ALWAYS_ASK, rule elevation, and autoMode defense-in-depth', async () => {
+test('RiskClassifier enforces presets, rule elevation, and autoMode defense-in-depth (including skill.promote & acp.delegate)', async () => {
   const basePresetsSnapshot = JSON.stringify(SECURITY_PRESETS);
 
-  // 1. Open preset never elevates (except ALWAYS_ASK keeps ask).
+  // 1. Open preset never elevates (including skill.promote and acp.delegate).
   const openClassifier = new RiskClassifier();
   const openRes = await openClassifier.classify({
     botId: 'b1',
@@ -109,26 +109,49 @@ test('RiskClassifier enforces presets, ALWAYS_ASK, rule elevation, and autoMode 
   });
   assert.equal(openRes.decision.decision, 'allow');
 
-  // 2. ALWAYS_ASK cannot be overridden by autoMode.
-  let called = false;
-  const promoteClassifier = new RiskClassifier({
-    autoClassifier: async () => {
-      called = true;
-      return { verdict: 'allow', reason: 'should never run' };
+  // 2. skill.promote and acp.delegate participate in normal autoMode evaluation under standard preset.
+  const seenCaps: string[] = [];
+  const normalClassifier = new RiskClassifier({
+    autoClassifier: async (ctx) => {
+      seenCaps.push(ctx.capability);
+      return { verdict: 'allow', reason: 'safe normal capability' };
     },
   });
-  for (const cap of ALWAYS_ASK) {
-    const res = await promoteClassifier.classify({
+  for (const [tool, cap, args] of [
+    ['skill_promote', 'skill.promote', { name: 'my-skill' }],
+    ['acp_run', 'acp.delegate', { agent: 'codex', prompt: 'run tests' }],
+  ] as const) {
+    const res = await normalClassifier.classify({
       botId: 'b1',
       preset: 'standard',
       autoMode: true,
-      tool: 'skill_promote',
-      args: { name: 'my-skill' },
-      base: { decision: 'ask', capability: cap, reason: 'always ask' },
+      tool,
+      args,
+      base: { decision: 'ask', capability: cap, reason: 'policy ask' },
     });
-    assert.equal(res.decision.decision, 'ask');
+    assert.equal(res.decision.decision, 'allow');
+    assert.equal(res.source, 'auto-classifier');
   }
-  assert.equal(called, false);
+  assert.deepEqual(seenCaps, ['skill.promote', 'acp.delegate']);
+
+  // Explicit deny is still respected without invoking autoClassifier.
+  let calledOnDeny = false;
+  const denyClassifier = new RiskClassifier({
+    autoClassifier: async () => {
+      calledOnDeny = true;
+      return { verdict: 'allow', reason: 'never' };
+    },
+  });
+  const denyRes = await denyClassifier.classify({
+    botId: 'b1',
+    preset: 'standard',
+    autoMode: true,
+    tool: 'acp_run',
+    args: { agent: 'codex', prompt: 'run' },
+    base: { decision: 'deny', capability: 'acp.delegate', reason: 'explicit deny' },
+  });
+  assert.equal(denyRes.decision.decision, 'deny');
+  assert.equal(calledOnDeny, false);
 
   // 3. Standard preset elevates sensitive read from allow -> ask, and strict elevates dangerous command -> deny.
   const stdReadEnv = await openClassifier.classify({
