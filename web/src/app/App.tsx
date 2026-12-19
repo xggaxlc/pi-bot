@@ -562,7 +562,7 @@ export default function App() {
           </div>
         ) : null}
         <McpElicitationModal />
-        <SwarmOverlay activeBot={activeBot} conversationId={conversationId} availableModels={availableModels} approvals={approvals} onDecideApproval={threadActions.handleDecideApproval} />
+        <SwarmOverlay conversationId={conversationId} availableModels={availableModels} approvals={approvals} onDecideApproval={threadActions.handleDecideApproval} />
       </div>
     </TooltipProvider>
   );

@@ -148,8 +148,6 @@ export const enChat = {
   'chat.slash.cmd.schedulesDesc': "View and manage automated scheduled tasks",
   'chat.slash.cmd.settingsLabel': "Settings",
   'chat.slash.cmd.settingsDesc': "Configure model providers & preferences",
-  'chat.slash.cmd.swarmLabel': "Swarm",
-  'chat.slash.cmd.swarmDesc': "Start a bounded multi-agent Swarm in this chat",
   'chat.modals.loadingWork': "Loading task details…",
   'chat.modals.loadingTopic': "Loading topic…",
   'chat.modals.loadingMessage': "Loading message…",

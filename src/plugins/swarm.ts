@@ -63,7 +63,7 @@ function parseKind(raw: unknown): SwarmMessageKind | undefined {
 
 /**
  * 主对话侧 Swarm 协作管理扩展（所有工具 `deferred: true`，普通闲聊零额外请求体开销）。
- * 不提供 `create` action：必须由用户在前端 `/swarm` 显式创建。
+ * `create` 仅在用户明确要求开启 Swarm（如 `/skill:swarm <任务>`）时由协调者调用。
  */
 export function createSwarmPlugin(services: PluginServices) {
   const swarmTool = defineTool({
@@ -72,8 +72,13 @@ export function createSwarmPlugin(services: PluginServices) {
     description: renderPrompt('tools/swarm'),
     parameters: obj({
       action: str({
-        description: '操作类型：status / models / add / model / overview / pause / resume / kill / close（不含 create）。',
+        description:
+          '操作类型：create / status / models / add / model / overview / pause / resume / kill / close（create 仅在用户明确要求开启 Swarm 时使用）。',
       }),
+      goal: opt(str({ description: 'create 必填：Swarm 总目标，写清要交付的内容与验收方式。' })),
+      title: opt(str({ description: 'create 可选：Swarm 标题，默认取 goal 首行。' })),
+      repoPath: opt(str({ description: 'create 可选：绑定仓库的绝对路径（成员 worktree 隔离用）；省略则不绑仓库。' })),
+      envId: opt(str({ description: 'create 可选：运行环境 id（local 或远程环境）；省略则用 Bot 默认环境。' })),
       name: opt(str({ description: '成员名（add/model/kill 使用）：小写字母/数字/-/_，1–24 位。' })),
       brief: opt(str({ description: 'add 必填：分身初始任务书，自包含并自动发到消息板 @成员。' })),
       role: opt(str({ description: 'add 可选：worker（默认）或 verifier。' })),
@@ -113,10 +118,33 @@ export function createSwarmPlugin(services: PluginServices) {
       const args = (rawArgs ?? {}) as Record<string, unknown>;
       const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : '';
       if (action === 'create') {
-        return {
-          output: [{ type: 'text' as const, text: '不支持由模型直接创建Swarm；请让用户在主对话使用 /swarm 开启。' }],
-          isError: true,
-        };
+        const goal = typeof args.goal === 'string' ? args.goal.trim() : '';
+        if (!goal) {
+          return { output: [{ type: 'text' as const, text: 'create 需要非空的 goal（Swarm 总目标）。' }], isError: true };
+        }
+        const res = await swarms.createSwarm({
+          botId: thread.botId,
+          conversationId,
+          goal,
+          title: typeof args.title === 'string' ? args.title : undefined,
+          repoPath: typeof args.repoPath === 'string' ? args.repoPath : undefined,
+          envId: typeof args.envId === 'string' ? args.envId : undefined,
+        });
+        if (!res.ok) {
+          return { output: [{ type: 'text' as const, text: res.message }], isError: true };
+        }
+        const { swarm } = res;
+        const deadlineMin = swarm.deadlineAt
+          ? Math.max(1, Math.round((swarm.deadlineAt - swarm.createdAt) / 60_000))
+          : 0;
+        const lines = [
+          `Swarm 已创建：${swarm.title}（\`${swarm.id}\`）`,
+          `目标：${swarm.goal}`,
+          `环境：${swarm.envId || 'local'}${swarm.repoPath ? ` · 仓库：${swarm.repoPath}` : ''}`,
+          `预算：成员上限 ${swarm.maxMembers} · 并发上限 ${swarm.maxConcurrent} · Bot 消息上限 ${swarm.maxBoardMessages} · 连续自动唤醒上限 ${swarm.maxAutoWakes}${deadlineMin ? ` · 截止 ${deadlineMin} 分钟` : ''}`,
+          'Kickoff 已触发（主对话已写入 Swarm 锚点卡与 kickoff 事件）；请继续按 swarm 技能流程拆解任务、添加成员。',
+        ];
+        return { output: [{ type: 'text' as const, text: lines.join('\n') }] };
       }
       if (action === 'models') {
         const res = swarms.listAvailableModels(thread.botId);
@@ -125,7 +153,7 @@ export function createSwarmPlugin(services: PluginServices) {
       const active = swarms.getActiveSwarm(conversationId);
       if (!active) {
         return {
-          output: [{ type: 'text' as const, text: '当前主对话没有进行中的Swarm。请提示用户通过 /swarm 开启。' }],
+          output: [{ type: 'text' as const, text: '当前主对话没有进行中的Swarm。如需开启，用 swarm({ action: "create", goal })；用户也可以用 /skill:swarm <任务> 发起。' }],
           isError: true,
         };
       }
@@ -212,7 +240,7 @@ export function createSwarmPlugin(services: PluginServices) {
         return { output: [{ type: 'text' as const, text: res.message }], isError: !res.ok };
       }
       return {
-        output: [{ type: 'text' as const, text: `未知 action「${action}」：可选 status / models / add / model / overview / pause / resume / kill / close。` }],
+        output: [{ type: 'text' as const, text: `未知 action「${action}」：可选 create / status / models / add / model / overview / pause / resume / kill / close。` }],
         isError: true,
       };
     },

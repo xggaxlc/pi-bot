@@ -148,8 +148,6 @@ export const zhHantChat = {
   'chat.slash.cmd.schedulesDesc': "檢視並管理自動化定時任務",
   'chat.slash.cmd.settingsLabel': "設定",
   'chat.slash.cmd.settingsDesc': "設定模型供應商與偏好設定",
-  'chat.slash.cmd.swarmLabel': "Swarm",
-  'chat.slash.cmd.swarmDesc': "在目前對話發起多成員 Swarm",
   'chat.modals.loadingWork': "正在載入工作詳情…",
   'chat.modals.loadingTopic': "正在載入話題…",
   'chat.modals.loadingMessage': "正在載入訊息…",
