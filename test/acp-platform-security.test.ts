@@ -24,6 +24,14 @@ process.env.PI_BOT_NO_SERVE = '1';
 const { app, platform } = await import('../src/server.js');
 const { closeAllAcpClients } = await import('../src/runtime/acp-manager.js');
 const { AcpPlatformBridge } = await import('../src/runtime/acp-platform-bridge.js');
+const { dispatchBridgeTool } = await import('../src/runtime/acp-platform-bridge/tool-dispatch/index.js');
+const {
+  SWARM_CANCEL_REFUSAL,
+  SWARM_EXT_REFUSAL,
+  SWARM_FOLLOWUP_REFUSAL,
+  SWARM_PLATFORM_REFUSAL,
+  SWARM_REPORT_TO_USER_REFUSAL,
+} = await import('../src/runtime/session-kind.js');
 const { saveEnvironments } = await import('../src/domain/environments.js');
 const { executeRemoteBash, createRemoteOutputCapture, REMOTE_OUTPUT_MAX_BYTES } = await import(
   '../src/plugins/remote-tools.js'
@@ -511,4 +519,65 @@ test('10. 重置会话：桥 token 立刻失效（reset 走的就是 revokeConve
   const reset = await apiJson('POST', `/api/threads/${encodeURIComponent(conversationId)}/reset`, {});
   assert.equal(reset.status, 200, JSON.stringify(reset.data));
   assert.equal((await listTools(endpoint)).status, 401, '重置之后旧 token 不能再用来调工具');
+});
+
+test('11. Swarm 成员会话调 followup / platform / ext 工具：用对应的 Swarm 拒绝文案；其它会话种类不回归', async () => {
+  // 桥不向任何会话暴露这三类原生工具（不在 allowedToolsForKind 里），但 /tools/call 能直接点名——
+  // 拒绝文案必须落到 session-kind 里与原生会话一致的那三条具体文案，而不是泛化的「不支持调用工具」。
+  const bot = { id: 'bot-1', name: '安全-文案' };
+  const stubServices = { store: { getBot: (id: string) => (id === bot.id ? bot : undefined) } };
+  const deps = {
+    getServices: () => stubServices as never,
+    options: {},
+    remoteBash: {} as never,
+  };
+  const swarmCtx = { botId: bot.id, conversationId: 'cid-copy', sessionKind: 'swarm' as const };
+
+  for (const name of ['followup_set', 'followup_cancel', 'followup_list']) {
+    const res = await dispatchBridgeTool(deps, swarmCtx, name, {});
+    assert.equal(res.isError, true, `${name} 应被拒`);
+    assert.equal(res.text, SWARM_FOLLOWUP_REFUSAL, `${name} 应拿到跟进提醒的 Swarm 拒绝文案`);
+    assert.ok(res.text.includes('@coordinator'), `${name}: ${res.text}`);
+  }
+  const platformRes = await dispatchBridgeTool(deps, swarmCtx, 'platform', { action: 'bots.list' });
+  assert.equal(platformRes.isError, true);
+  assert.equal(platformRes.text, SWARM_PLATFORM_REFUSAL, 'platform 应拿到平台管理接口的 Swarm 拒绝文案');
+  for (const name of ['ext_inspect', 'ext_save', 'ext_test', 'ext_apply', 'ext_manage']) {
+    const res = await dispatchBridgeTool(deps, swarmCtx, name, {});
+    assert.equal(res.isError, true, `${name} 应被拒`);
+    assert.equal(res.text, SWARM_EXT_REFUSAL, `${name} 应拿到功能扩展的 Swarm 拒绝文案`);
+    assert.ok(res.text.includes('@coordinator'), `${name}: ${res.text}`);
+  }
+
+  // 既有的 Swarm 文案不受影响（防止新分支把旧分支遮掉）。
+  assert.equal(
+    (await dispatchBridgeTool(deps, swarmCtx, 'report_to_user', { text: 'x' })).text,
+    SWARM_REPORT_TO_USER_REFUSAL,
+  );
+  assert.equal((await dispatchBridgeTool(deps, swarmCtx, 'cancel_task', { id: 't1' })).text, SWARM_CANCEL_REFUSAL);
+
+  // 其它会话种类不回归：仍是泛化拒绝文本，不会误用 Swarm 文案。
+  const managedTools = [
+    'followup_set',
+    'followup_cancel',
+    'followup_list',
+    'platform',
+    'ext_inspect',
+    'ext_save',
+    'ext_test',
+    'ext_apply',
+    'ext_manage',
+  ];
+  for (const sessionKind of ['dm', 'assignment', 'subagent', 'routine'] as const) {
+    for (const name of managedTools) {
+      const res = await dispatchBridgeTool(
+        deps,
+        { botId: bot.id, conversationId: 'cid-copy', sessionKind },
+        name,
+        {},
+      );
+      assert.equal(res.isError, true, `${sessionKind}/${name} 应被拒`);
+      assert.equal(res.text, `Error: 当前会话（${sessionKind}）不支持调用工具 ${name}`);
+    }
+  }
 });

@@ -6,6 +6,7 @@ import { loadAcpConfig } from '../../domain/acp-config.js';
 import type { SwarmMemberRole, SwarmMemberView, SwarmWorkspaceMode } from '../../contracts/swarm.js';
 import { THINKING_LEVELS, type BotConfig, type ModelRef, type ThinkingLevel } from '../../domain/types.js';
 import { resolveSettings } from '../../domain/settings.js';
+import { isLocalEnvId } from '../conversation-env.js';
 import { formatSwarmTaskId } from '../session-kind.js';
 import { effectiveThinkingLevel } from '../thread-instructions.js';
 import type { ThreadSummary } from '../threads.js';
@@ -79,17 +80,29 @@ export function resolveNativeModel(
 
 /**
  * `addMembers` 的 `acpAgentId` 校验：trim 后非空才算 ACP 成员；与 `model` / `thinkingLevel` 互斥；
- * v1 不允许 `fork` + ACP（没有可继承的原生会话）；智能体必须已在 acp.json 中配置且启用。
+ * v1 不允许 `fork` + ACP（没有可继承的原生会话）；外部智能体只在本机跑，只支持本机环境（local）的 Swarm；
+ * 智能体必须是 acp.json 里的**自有**键且启用（`toString` / `constructor` 之类原型链键不算）。
  * 合法时返回 ACP 成员标记（`acpAgentId?: string`，原生成员时为 undefined），调用方跳过原生模型解析。
  */
 export function resolveMemberAcpAgent(input: {
   acpAgentId?: unknown;
+  envId?: string;
   model?: string;
   thinkingLevel?: string;
   fork?: string;
 }): { ok: true; acpAgentId?: string } | { ok: false; message: string } {
   const acpAgentId = typeof input.acpAgentId === 'string' ? input.acpAgentId.trim() : '';
   if (!acpAgentId) return { ok: true };
+  const envId = (input.envId ?? '').trim();
+  // ACP 引擎（src/runtime/acp/**）没有 env 概念：远程 Swarm 里 inherit 会改本机工作区、worktree 拿到本机不存在的路径。
+  if (!isLocalEnvId(envId)) {
+    return {
+      ok: false,
+      message:
+        `ACP 智能体成员只支持本机环境（local）的 Swarm：当前 Swarm 在远程环境「${envId}」上，外部智能体只会在本机运行。` +
+        '远程环境请改用原生模型成员（传 model 指定模型）。',
+    };
+  }
   if ((input.model ?? '').trim() || (input.thinkingLevel ?? '').trim()) {
     return { ok: false, message: 'acpAgentId 与 model / thinkingLevel 互斥：ACP 智能体成员的模型由外部智能体决定，不能同时指定。' };
   }
@@ -101,7 +114,8 @@ export function resolveMemberAcpAgent(input: {
     .filter(([, cfg]) => cfg.enabled !== false)
     .map(([id]) => id);
   const availableText = available.length > 0 ? available.join('、') : '（无）';
-  const entry = agents[acpAgentId];
+  // 只看自有键：`agents[acpAgentId]` 会让 `toString` / `constructor` 等原型链键取到 Object.prototype 上的函数。
+  const entry = Object.hasOwn(agents, acpAgentId) ? agents[acpAgentId] : undefined;
   if (!entry) {
     return { ok: false, message: `未知的 ACP 智能体「${acpAgentId}」。可用：${availableText}。` };
   }

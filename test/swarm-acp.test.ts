@@ -13,6 +13,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
 const { saveAcpConfig } = await import('../src/domain/acp-config.js');
+const { saveEnvironments } = await import('../src/domain/environments.js');
 const { AppThread } = await import('../src/domain/docs.js');
 const { createSwarmPlugin } = await import('../src/plugins/swarm.js');
 const {
@@ -37,7 +38,7 @@ after(async () => {
   fs.rmSync(data, { recursive: true, force: true });
 });
 
-async function newSwarm(name: string): Promise<{ botId: string; dm: string; swarmId: string }> {
+async function newSwarm(name: string, envId?: string): Promise<{ botId: string; dm: string; swarmId: string }> {
   const bot = platform.store.createBot({ name, model });
   const dm = String((await platform.ensureDmThread(bot.id)).id);
   const created = await platform.swarms.createSwarm({
@@ -45,6 +46,7 @@ async function newSwarm(name: string): Promise<{ botId: string; dm: string; swar
     conversationId: dm,
     goal: `ACP swarm ${name}`,
     skipKickoff: true,
+    ...(envId ? { envId } : {}),
   });
   assert.equal(created.ok, true, created.ok ? '' : created.message);
   if (!created.ok) throw new Error(created.message);
@@ -92,6 +94,64 @@ test('addMembers(acpAgentId): 互斥 / fork / 未知 / 停用 校验', async () 
   assert.match(disabled.message, /停用/);
 
   assert.equal(platform.swarms.getSwarm(swarmId)!.members.length, 0, '校验失败不应留下成员行');
+});
+
+test('addMembers(acpAgentId): 原型链键（toString / constructor / valueOf / hasOwnProperty）按未知智能体拒绝、不落行', async () => {
+  const { swarmId } = await newSwarm('AcpProtoKeys');
+  for (const key of ['toString', 'constructor', 'valueOf', 'hasOwnProperty']) {
+    const res = await platform.swarms.addMembers({
+      swarmId, name: `p-${key.toLowerCase()}`, brief: 'b', acpAgentId: key,
+    });
+    assert.equal(res.ok, false, `${key} 不能被当成合法 ACP 智能体`);
+    assert.match(res.message, new RegExp(`未知的 ACP 智能体「${key}」`));
+    assert.match(res.message, /fake-acp-agent/, '错误里应列出可用 id');
+  }
+  assert.equal(platform.swarms.getSwarm(swarmId)!.members.length, 0, '原型链键不应落成员行');
+});
+
+test('addMembers(acpAgentId): 远程环境 Swarm 拒绝 ACP 成员（不落行、不建会话），workspace 两种模式与批量都一样', async () => {
+  saveEnvironments({
+    'mock-swarm-remote': {
+      id: 'mock-swarm-remote',
+      name: '模拟远端',
+      description: 'Mock SSH host',
+      host: '127.0.0.1',
+      port: 2222,
+      user: 'tester',
+      cwd: '/srv/app',
+      enabled: true,
+    },
+  });
+  const { swarmId } = await newSwarm('AcpRemoteEnv', 'mock-swarm-remote');
+  assert.equal(platform.swarms.getSwarm(swarmId)!.envId, 'mock-swarm-remote', 'Swarm 确实建在远程环境上');
+
+  for (const workspace of ['inherit', 'worktree'] as const) {
+    const rejected = await platform.swarms.addMembers({
+      swarmId, name: `acp-${workspace}`, brief: 'do acp work', acpAgentId: 'fake-acp-agent', workspace,
+    });
+    assert.equal(rejected.ok, false, `远程环境 + ${workspace} 不应接受 ACP 成员`);
+    assert.match(rejected.message, /只支持本机环境（local）/);
+    assert.match(rejected.message, /mock-swarm-remote/);
+    assert.match(rejected.message, /model/);
+  }
+
+  // 批量（n / tasks）：整批拒绝，不会先建出前几个成员。
+  const byCount = await platform.swarms.addMembers({
+    swarmId, name: 'acp-count', brief: 'b', acpAgentId: 'fake-acp-agent', n: 2,
+  });
+  assert.equal(byCount.ok, false);
+  assert.match(byCount.message, /只支持本机环境（local）/);
+  const byTasks = await platform.swarms.addMembers({
+    swarmId, name: 'acp-shard', brief: 'b', acpAgentId: 'fake-acp-agent', tasks: ['a', 'b'],
+  });
+  assert.equal(byTasks.ok, false);
+  assert.match(byTasks.message, /只支持本机环境（local）/);
+
+  assert.equal(platform.swarms.getSwarm(swarmId)!.members.length, 0, '远程环境拒绝后不应留下成员行');
+  const memberThreads = platform.db.db
+    .prepare('SELECT COUNT(*) AS n FROM thread_index WHERE task_id LIKE ?')
+    .get(`sw:${swarmId}:%`) as { n: number };
+  assert.equal(memberThreads.n, 0, '被拒的 ACP 成员不应建出成员会话');
 });
 
 test('addMembers(acpAgentId): 合法添加落空模型字段、保存 acpAgentId、会话不传 model/thinkingLevel', async () => {
