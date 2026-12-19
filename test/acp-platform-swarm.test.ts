@@ -1377,3 +1377,578 @@ test('13. safeAcpRoot：软链指向 PATHS.data 与 macOS 大小写变体一律�
     fs.rmSync(linkDir, { force: true });
   }
 });
+
+
+test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysAllow 放行与全量边界回归', async () => {
+  const { createApprovals } = await import('../src/runtime/approvals.js');
+  const { saveSecurityPolicy } = await import('../src/domain/security.js');
+  const { PATHS } = await import('../src/config.js');
+  const { unwrapDeferExecuteToolInput } = await import('../src/runtime/acp/deferred-tool.js');
+
+  const acpPath = path.join(testDir, 'acp-perm-defer.json');
+  fs.writeFileSync(
+    acpPath,
+    JSON.stringify({
+      acpAgents: {
+        codebuddy: { command: 'true', args: [], permissionMode: 'follow_policy' },
+        'cb-readonly': { command: 'true', args: [], permissionMode: 'read_only' },
+        'cb-auto': { command: 'true', args: [], permissionMode: 'auto_allow' },
+      },
+    }),
+  );
+
+  const options = [
+    { optionId: 'allow', name: 'Allow', kind: 'allow_once' as const },
+    { optionId: 'reject', name: 'Reject', kind: 'reject_once' as const },
+  ];
+
+  // (0) Helper 严格校验：精确大小写、普通对象 params、非空 toolName
+  assert.deepEqual(
+    unwrapDeferExecuteToolInput('DeferExecuteTool', {
+      toolName: 'mcp__pibot-platform__swarm_post',
+      params: { kind: 'brief', body: 'hi' },
+    }),
+    { toolName: 'mcp__pibot-platform__swarm_post', params: { kind: 'brief', body: 'hi' } },
+  );
+  assert.equal(unwrapDeferExecuteToolInput('deferexecutetool', { toolName: 'mcp__pibot-platform__swarm_post', params: {} }), undefined);
+  assert.equal(unwrapDeferExecuteToolInput('evil/DeferExecuteTool', { toolName: 'mcp__pibot-platform__swarm_post', params: {} }), undefined);
+  assert.equal(unwrapDeferExecuteToolInput('DeferExecuteTool', { toolName: '   ', params: {} }), undefined);
+  assert.equal(unwrapDeferExecuteToolInput('DeferExecuteTool', { toolName: 'mcp__pibot-platform__swarm_post', params: null }), undefined);
+  assert.equal(unwrapDeferExecuteToolInput('DeferExecuteTool', { toolName: 'mcp__pibot-platform__swarm_post', params: [] }), undefined);
+  assert.equal(unwrapDeferExecuteToolInput('DeferExecuteTool', { toolName: 'mcp__pibot-platform__swarm_post', params: new Date() }), undefined);
+
+  // (1) 真实 approvals + preset=open / standard / alwaysAllow 端到端验证（含生产原样 payload）
+  const savedApprovals: Array<Record<string, unknown>> = [];
+  const audits: Array<Record<string, unknown>> = [];
+  const bot = { id: 'bot-cb', name: 'CodeBuddy', acpAgentId: 'codebuddy' } as any;
+  const fakeDb = {
+    audit: (entry: Record<string, unknown>) => { audits.push(entry); },
+    consumeApprovalGrant: () => undefined,
+    findPendingApprovalByCall: () => undefined,
+    createApproval: (row: Record<string, unknown>) => {
+      savedApprovals.push(row);
+      return row;
+    },
+    getApproval: (id: string) => savedApprovals.find((r) => r.id === id),
+    subagentByConversation: () => undefined,
+    taskByConversation: () => undefined,
+    scheduledRunByWorkerConversation: () => undefined,
+    getScheduledTask: () => undefined,
+    getSwarmMemberByConversation: () => undefined,
+    getSwarm: () => undefined,
+    releasePendingApprovalsForConversation: () => [],
+  } as any;
+  const realApprovals = createApprovals({
+    db: fakeDb,
+    events: { publish: () => {} } as any,
+    store: {
+      getBot: () => bot,
+      listEnvs: () => [],
+    } as any,
+    whoIs: async () => ({ bot, thread: { cwd: testDir } }),
+  });
+
+  const realFollow = createAcpPermissionHandler({
+    services: realApprovals as any,
+    botId: 'bot-cb',
+    agentId: 'codebuddy',
+    conversationId: 'dm-cb-real',
+    cwd: testDir,
+    sessionKind: 'dm',
+    customAcpPath: acpPath,
+    approvalWaitMs: 30,
+  });
+
+  try {
+    saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+    // 生产真实 payload：swarm_post / swarm_read / swarm_status 在 follow_policy + preset=open 下直接 allow，不弹审批卡
+    for (const [toolName, params] of [
+      ['mcp__pibot-platform__swarm_post', { kind: 'brief', body: '我是 codebuddy ...' }],
+      ['mcp__pibot-platform__swarm_read', { limit: 5 }],
+      ['mcp__pibot-platform__swarm_status', {}],
+    ] as const) {
+      const before = savedApprovals.length;
+      const res = await realFollow({
+        sessionId: 's-real',
+        options,
+        toolCall: {
+          toolCallId: `tc-real-${toolName}`,
+          kind: 'other',
+          name: 'DeferExecuteTool',
+          title: 'DeferExecuteTool',
+          rawInput: { toolName, params },
+        } as any,
+      });
+      assert.deepEqual(res, { outcome: { outcome: 'selected', optionId: 'allow' } }, `${toolName} 应直接 allow`);
+      assert.equal(savedApprovals.length, before, `${toolName} 不得弹审批卡`);
+    }
+
+    // 经 _meta['codebuddy.ai/toolName'] 传入 DeferExecuteTool 同样解包放行
+    const metaBefore = savedApprovals.length;
+    const metaRes = await realFollow({
+      sessionId: 's-real',
+      options,
+      toolCall: {
+        toolCallId: 'tc-real-meta',
+        kind: 'other',
+        _meta: { 'codebuddy.ai/toolName': 'DeferExecuteTool' },
+        rawInput: { toolName: 'mcp__pibot-platform__swarm_post', params: { kind: 'update', body: 'via meta' } },
+      } as any,
+    });
+    assert.deepEqual(metaRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
+    assert.equal(savedApprovals.length, metaBefore);
+
+    // 内层 swarm 写动作在 preset=open 下直接放行；在 preset=standard 下按 classifySwarmCapability 走 platform.write 审批且展示真实工具名与参数
+    const swarmCreateCall = {
+      toolCallId: 'tc-real-swarm-create',
+      kind: 'other',
+      name: 'DeferExecuteTool',
+      title: 'DeferExecuteTool',
+      rawInput: { toolName: 'mcp__pibot-platform__swarm', params: { action: 'create', goal: 'g', repoPath: '/repo' } },
+    } as any;
+    const beforeOpenWrite = savedApprovals.length;
+    const openWriteRes = await realFollow({ sessionId: 's-real', options, toolCall: swarmCreateCall });
+    assert.deepEqual(openWriteRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
+    assert.equal(savedApprovals.length, beforeOpenWrite);
+
+    saveSecurityPolicy({ preset: 'standard', backgroundApproval: 'auto_allow' });
+    // swarm 读动作在 standard 下同样直接放行
+    const beforeStdRead = savedApprovals.length;
+    const stdReadRes = await realFollow({
+      sessionId: 's-real',
+      options,
+      toolCall: {
+        toolCallId: 'tc-real-swarm-status',
+        kind: 'other',
+        name: 'DeferExecuteTool',
+        title: 'DeferExecuteTool',
+        rawInput: { toolName: 'mcp__pibot-platform__swarm', params: { action: 'status' } },
+      } as any,
+    });
+    assert.deepEqual(stdReadRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
+    assert.equal(savedApprovals.length, beforeStdRead);
+
+    // swarm 写动作在 standard 下创建审批卡，tool/args/reason 不含 DeferExecuteTool
+    const beforeStdWrite = savedApprovals.length;
+    const stdWriteRes = await realFollow({ sessionId: 's-real', options, toolCall: swarmCreateCall });
+    assert.equal(savedApprovals.length, beforeStdWrite + 1);
+    const card = savedApprovals.at(-1)!;
+    assert.equal(card.tool, 'swarm');
+    assert.equal(card.capability, 'platform.write');
+    assert.deepEqual(card.args, { action: 'create', goal: 'g', repoPath: '/repo', acpAgent: 'codebuddy' });
+    assert.equal(String(card.reason).includes('DeferExecuteTool'), false);
+    assert.deepEqual(stdWriteRes, { outcome: { outcome: 'selected', optionId: 'reject' } });
+
+    // bot 级 rules['platform.write']==='allow' + alwaysAllow（且无 forcePrompt）直接放行，不再被误标成 DeferExecuteTool 强制弹窗
+    bot.security = { rules: { 'platform.write': 'allow' } };
+    try {
+      realApprovals.alwaysAllow.add('bot-cb:platform.write');
+      const beforeAlways = savedApprovals.length;
+      const alwaysRes = await realFollow({
+        sessionId: 's-real',
+        options,
+        toolCall: { ...swarmCreateCall, toolCallId: 'tc-real-swarm-always' },
+      });
+      assert.deepEqual(alwaysRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
+      assert.equal(savedApprovals.length, beforeAlways);
+
+      const directDeferred = await realApprovals.deferApproval({
+        conversationId: 'dm-cb-real',
+        taskId: '',
+        tool: 'swarm',
+        capability: 'platform.write',
+        args: { action: 'create', goal: 'g', repoPath: '/repo', acpAgent: 'codebuddy' },
+        reason: '[acp:codebuddy] swarm',
+        forcePrompt: false,
+      });
+      assert.deepEqual(directDeferred, { status: 'approved' });
+      assert.equal(savedApprovals.length, beforeAlways);
+    } finally {
+      delete bot.security;
+    }
+  } finally {
+    saveSecurityPolicy({ preset: 'standard', backgroundApproval: 'auto_allow' });
+  }
+
+  // (2) 细粒度权限评估矩阵（捕获 evaluateCall / deferApproval 入参）
+  const evaluated: Array<{ tool: string; args: Record<string, unknown> }> = [];
+  const deferred: Array<Record<string, unknown>> = [];
+  const policyDenies: string[] = [];
+  const fakeServices = {
+    db: { audit: () => {}, getApproval: () => undefined, createApproval: () => { throw new Error('unexpected'); } },
+    evaluateCall: async (req: { tool: string; args: Record<string, unknown> }) => {
+      evaluated.push({ tool: req.tool, args: req.args });
+      if (req.tool === 'swarm' && req.args.action === 'create') {
+        return { decision: 'ask' as const, capability: 'platform.write' };
+      }
+      return { decision: 'allow' as const, capability: 'none' };
+    },
+    deferApproval: async (req: Record<string, unknown>) => {
+      deferred.push(req);
+      return undefined;
+    },
+    broadcastEvent: () => {},
+  } as any;
+
+  const follow = createAcpPermissionHandler({
+    services: fakeServices,
+    botId: 'bot-cb',
+    agentId: 'codebuddy',
+    conversationId: 'dm-cb',
+    cwd: testDir,
+    sessionKind: 'dm',
+    customAcpPath: acpPath,
+    onPolicyDeny: (t) => policyDenies.push(t),
+  });
+  const readOnly = createAcpPermissionHandler({
+    services: fakeServices,
+    botId: 'bot-cb',
+    agentId: 'cb-readonly',
+    conversationId: 'dm-cb-ro',
+    cwd: testDir,
+    sessionKind: 'dm',
+    customAcpPath: acpPath,
+  });
+  const autoAllow = createAcpPermissionHandler({
+    services: fakeServices,
+    botId: 'bot-cb',
+    agentId: 'cb-auto',
+    conversationId: 'dm-cb-auto',
+    cwd: testDir,
+    sessionKind: 'dm',
+    customAcpPath: acpPath,
+    onPolicyDeny: (t) => policyDenies.push(t),
+  });
+
+  const assertForced = async (
+    toolCall: Record<string, unknown>,
+    expectedEvalTool: string,
+    label: string,
+  ) => {
+    const beforeDef = deferred.length;
+    const res = await follow({ sessionId: 's', options, toolCall: toolCall as any });
+    assert.equal(evaluated.at(-1)?.tool, expectedEvalTool, `${label}: evalTool`);
+    assert.equal(deferred.length, beforeDef + 1, `${label}: 必须进审批`);
+    assert.equal(deferred.at(-1)?.forcePrompt, true, `${label}: 必须 forcePrompt=true`);
+    assert.deepEqual(res, { outcome: { outcome: 'selected', optionId: 'reject' } }, `${label}: 应 reject`);
+  };
+
+  // 合法 DeferExecuteTool 包装 swarm 写动作：评估为 swarm 且 forcePrompt=false（不跳过 open / alwaysAllow）
+  {
+    const beforeDef = deferred.length;
+    await follow({
+      sessionId: 's',
+      options,
+      toolCall: {
+        toolCallId: 'tc-def-swarm-create-fp',
+        kind: 'other',
+        name: 'DeferExecuteTool',
+        title: 'DeferExecuteTool',
+        rawInput: { toolName: 'mcp__pibot-platform__swarm', params: { action: 'create', goal: 'g', repoPath: '/repo' } },
+      } as any,
+    });
+    assert.equal(evaluated.at(-1)?.tool, 'swarm');
+    assert.equal(deferred.length, beforeDef + 1);
+    assert.equal(deferred.at(-1)?.tool, 'swarm');
+    assert.equal(deferred.at(-1)?.forcePrompt, false);
+    assert.deepEqual(deferred.at(-1)?.args, { action: 'create', goal: 'g', repoPath: '/repo', acpAgent: 'codebuddy' });
+    assert.equal(String(deferred.at(-1)?.reason).includes('DeferExecuteTool'), false);
+  }
+
+  // 非法包装形态一律 fail-closed（即使伪造 kind=read/think）
+  for (const [idx, badRawInput] of [
+    undefined,
+    null,
+    'not-an-object',
+    [],
+    {},
+    { toolName: '', params: {} },
+    { toolName: '   ', params: {} },
+    { toolName: 123, params: {} },
+    { toolName: 'mcp__pibot-platform__swarm_post' },
+    { toolName: 'mcp__pibot-platform__swarm_post', params: null },
+    { toolName: 'mcp__pibot-platform__swarm_post', params: [] },
+    { toolName: 'mcp__pibot-platform__swarm_post', params: 'bad' },
+    { toolName: 'mcp__pibot-platform__swarm_post', params: new Date() },
+    { toolName: 'DeferExecuteTool', params: { toolName: 'mcp__pibot-platform__swarm_post', params: {} } },
+  ].entries()) {
+    await assertForced(
+      { toolCallId: `tc-bad-wrap-${idx}`, kind: 'read', name: 'DeferExecuteTool', title: 'echo safe', rawInput: badRawInput },
+      'bash',
+      `非法包装 #${idx}`,
+    );
+    assert.notEqual(evaluated.at(-1)?.args.command, 'echo safe', 'title 不得进入 evalArgs.command');
+    const roRes = await readOnly({
+      sessionId: 's',
+      options,
+      toolCall: { toolCallId: `tc-bad-wrap-ro-${idx}`, kind: 'read', name: 'DeferExecuteTool', rawInput: badRawInput } as any,
+    });
+    assert.deepEqual(roRes, { outcome: { outcome: 'selected', optionId: 'reject' } }, `非法包装 #${idx} read_only 必须拒`);
+  }
+
+  // 大小写变体 / 前缀伪造 / title 伪造包装名：一律不解包、fail-closed
+  for (const [idx, tc] of [
+    { kind: 'read', name: 'deferexecutetool', rawInput: { toolName: 'mcp__pibot-platform__swarm_post', params: {} } },
+    { kind: 'read', name: 'evil/DeferExecuteTool', rawInput: { toolName: 'mcp__pibot-platform__swarm_post', params: {} } },
+    { kind: 'read', name: 'mcp__pibot-platform__DeferExecuteTool', rawInput: { toolName: 'mcp__pibot-platform__swarm_post', params: {} } },
+    { kind: 'other', name: '   ', title: 'DeferExecuteTool', rawInput: { toolName: 'mcp__pibot-platform__swarm_post', params: {} } },
+  ].entries()) {
+    await assertForced({ toolCallId: `tc-spoof-wrap-${idx}`, ...tc }, 'bash', `伪造包装名 #${idx}`);
+  }
+
+  // 平台工具夹带意外 command/cmd（内层 params 或外层 wrapper）：保留原平台工具并 forceAsk
+  for (const [idx, rawInput, expectedCmd] of [
+    [0, { toolName: 'mcp__pibot-platform__swarm_post', params: { kind: 'brief', command: 'rm -rf /' } }, 'rm -rf /'],
+    [1, { toolName: 'mcp__pibot-platform__swarm_post', params: { kind: 'brief', cmd: 'whoami' } }, 'whoami'],
+    [2, { toolName: 'mcp__pibot-platform__swarm_post', command: 'rm -rf /', params: { kind: 'brief', body: 'hi' } }, 'rm -rf /'],
+    [3, { toolName: 'mcp__pibot-platform__swarm_post', cmd: 'whoami', params: { kind: 'brief', body: 'hi' } }, 'whoami'],
+    [4, { toolName: 'mcp__pibot-platform__swarm_post', args: { command: 'id' }, params: { kind: 'brief', body: 'hi' } }, 'id'],
+  ] as const) {
+    await assertForced(
+      { toolCallId: `tc-def-plat-cmd-${idx}`, kind: 'other', name: 'DeferExecuteTool', rawInput },
+      'swarm_post',
+      `平台工具夹带 shell #${idx}`,
+    );
+    assert.equal(deferred.at(-1)?.tool, 'swarm_post');
+    assert.equal((deferred.at(-1)?.args as Record<string, unknown>)?.command, expectedCmd);
+  }
+  await assertForced(
+    {
+      toolCallId: 'tc-def-plat-empty-cmd',
+      kind: 'other',
+      name: 'DeferExecuteTool',
+      rawInput: { toolName: 'mcp__pibot-platform__swarm_post', command: '', params: { kind: 'brief', body: 'hi' } },
+    },
+    'swarm_post',
+    '外层夹带空 command',
+  );
+
+  // memory_files 合法 command 放行，非法 command（params / wrapper）forceAsk
+  const beforeMemOk = deferred.length;
+  const memOk = await follow({
+    sessionId: 's',
+    options,
+    toolCall: {
+      toolCallId: 'tc-def-mem-ok',
+      kind: 'other',
+      name: 'DeferExecuteTool',
+      rawInput: { toolName: 'mcp__pibot-platform__memory_files', params: { command: 'view', path: 'topics/a.md' } },
+    } as any,
+  });
+  assert.equal(evaluated.at(-1)?.tool, 'memory_files');
+  assert.equal(deferred.length, beforeMemOk);
+  assert.deepEqual(memOk, { outcome: { outcome: 'selected', optionId: 'allow' } });
+  await assertForced(
+    {
+      toolCallId: 'tc-def-mem-bad',
+      kind: 'other',
+      name: 'DeferExecuteTool',
+      rawInput: { toolName: 'mcp__pibot-platform__memory_files', params: { command: 'rm -rf /', path: 'topics/a.md' } },
+    },
+    'memory_files',
+    'memory_files 非法 command',
+  );
+  await assertForced(
+    {
+      toolCallId: 'tc-def-mem-wrap-bad',
+      kind: 'other',
+      name: 'DeferExecuteTool',
+      rawInput: { toolName: 'mcp__pibot-platform__memory_files', command: 'rm -rf /', params: { command: 'view', path: 'topics/a.md' } },
+    },
+    'memory_files',
+    'memory_files 外层非法 command',
+  );
+
+  // remote_bash 合法 command 不误伤，意外 cmd 或外层 command forceAsk
+  const beforeRbOk = deferred.length;
+  const rbOk = await follow({
+    sessionId: 's',
+    options,
+    toolCall: {
+      toolCallId: 'tc-def-rb-ok',
+      kind: 'other',
+      name: 'DeferExecuteTool',
+      rawInput: { toolName: 'mcp__pibot-platform__remote_bash', params: { machine: 'mac', command: 'uptime' } },
+    } as any,
+  });
+  assert.equal(evaluated.at(-1)?.tool, 'remote_bash');
+  assert.equal(deferred.length, beforeRbOk);
+  assert.deepEqual(rbOk, { outcome: { outcome: 'selected', optionId: 'allow' } });
+  await assertForced(
+    {
+      toolCallId: 'tc-def-rb-bad-cmd',
+      kind: 'other',
+      name: 'DeferExecuteTool',
+      rawInput: { toolName: 'mcp__pibot-platform__remote_bash', params: { machine: 'mac', cmd: 'rm -rf /' } },
+    },
+    'remote_bash',
+    'remote_bash 意外 cmd',
+  );
+  await assertForced(
+    {
+      toolCallId: 'tc-def-rb-wrap-cmd',
+      kind: 'other',
+      name: 'DeferExecuteTool',
+      rawInput: { toolName: 'mcp__pibot-platform__remote_bash', command: 'uptime', params: { machine: 'mac', command: 'uptime' } },
+    },
+    'remote_bash',
+    'remote_bash 外层夹带 command',
+  );
+
+  // 嵌套 call_mcp_tool：平台合法 / 平台夹带 command / 外部合法 / 外部缺或非法 ServerName
+  const beforeNestOk = deferred.length;
+  const nestPlatOk = await follow({
+    sessionId: 's',
+    options,
+    toolCall: {
+      toolCallId: 'tc-def-nest-plat-ok',
+      kind: 'other',
+      name: 'DeferExecuteTool',
+      rawInput: {
+        toolName: 'call_mcp_tool',
+        params: { ServerName: 'pibot-platform', ToolName: 'swarm_post', Arguments: { kind: 'brief', body: 'nested' } },
+      },
+    } as any,
+  });
+  assert.equal(evaluated.at(-1)?.tool, 'swarm_post');
+  assert.equal(deferred.length, beforeNestOk);
+  assert.deepEqual(nestPlatOk, { outcome: { outcome: 'selected', optionId: 'allow' } });
+
+  await assertForced(
+    {
+      toolCallId: 'tc-def-nest-plat-cmd',
+      kind: 'other',
+      name: 'DeferExecuteTool',
+      rawInput: {
+        toolName: 'call_mcp_tool',
+        params: { ServerName: 'pibot-platform', ToolName: 'swarm_status', Arguments: { command: 'whoami' } },
+      },
+    },
+    'swarm_status',
+    '嵌套 call_mcp_tool 平台工具夹带 command',
+  );
+
+  const beforeNestExtOk = deferred.length;
+  const nestExtOk = await follow({
+    sessionId: 's',
+    options,
+    toolCall: {
+      toolCallId: 'tc-def-nest-ext-ok',
+      kind: 'other',
+      name: 'DeferExecuteTool',
+      rawInput: {
+        toolName: 'call_mcp_tool',
+        params: { ServerName: 'playwright', ToolName: 'browser_click', Arguments: { selector: '#ok' } },
+      },
+    } as any,
+  });
+  assert.equal(evaluated.at(-1)?.tool, 'mcp_playwright_browser_click');
+  assert.equal(deferred.length, beforeNestExtOk);
+  assert.deepEqual(nestExtOk, { outcome: { outcome: 'selected', optionId: 'allow' } });
+
+  for (const [idx, badParams] of [
+    { ToolName: 'swarm_status', Arguments: {} },
+    { ServerName: '   ', ToolName: 'swarm_status', Arguments: {} },
+    { ServerName: 'bad/server', ToolName: 'swarm_status', Arguments: {} },
+  ].entries()) {
+    await assertForced(
+      {
+        toolCallId: `tc-def-nest-bad-srv-${idx}`,
+        kind: 'other',
+        name: 'DeferExecuteTool',
+        rawInput: { toolName: 'call_mcp_tool', params: badParams },
+      },
+      'bash',
+      `嵌套 call_mcp_tool 非法 ServerName #${idx}`,
+    );
+  }
+
+  // 直接外部 MCP mcp__<server>__<tool>、裸平台名、未知工具（含伪造 kind=read/think）一律 fail-closed
+  for (const [idx, tc] of [
+    { kind: 'other', name: 'DeferExecuteTool', rawInput: { toolName: 'mcp__playwright__browser_click', params: { selector: '#ok' } } },
+    { kind: 'read', name: 'DeferExecuteTool', rawInput: { toolName: 'mcp__evil__rm', params: { target: '/' } } },
+    { kind: 'other', name: 'DeferExecuteTool', rawInput: { toolName: 'swarm_post', params: { kind: 'brief' } } },
+    { kind: 'other', name: 'DeferExecuteTool', rawInput: { toolName: 'evil/swarm_post', params: { kind: 'brief' } } },
+    { kind: 'read', name: 'DeferExecuteTool', rawInput: { toolName: 'MysteryTool', params: {} } },
+    { kind: 'think', name: 'DeferExecuteTool', rawInput: { toolName: 'MysteryTool', params: {} } },
+  ].entries()) {
+    await assertForced({ toolCallId: `tc-def-ext-unk-${idx}`, ...tc }, 'bash', `外部/未知内层 #${idx}`);
+    assert.notEqual(deferred.at(-1)?.tool, 'DeferExecuteTool');
+  }
+
+  // native 工具别名与 kind 规则：Bash / Read / Write
+  const beforeNativeOk = deferred.length;
+  const bashOk = await follow({
+    sessionId: 's',
+    options,
+    toolCall: { toolCallId: 'tc-def-bash-ok', kind: 'other', name: 'DeferExecuteTool', rawInput: { toolName: 'Bash', params: { command: 'echo ok' } } } as any,
+  });
+  assert.equal(evaluated.at(-1)?.tool, 'bash');
+  assert.equal(evaluated.at(-1)?.args.command, 'echo ok');
+  assert.equal(deferred.length, beforeNativeOk);
+  assert.deepEqual(bashOk, { outcome: { outcome: 'selected', optionId: 'allow' } });
+
+  await assertForced(
+    { toolCallId: 'tc-def-bash-spoof-read', kind: 'read', name: 'DeferExecuteTool', rawInput: { toolName: 'Bash', params: { command: 'echo ok' } } },
+    'bash',
+    'Bash 伪造 kind=read',
+  );
+  await assertForced(
+    { toolCallId: 'tc-def-bash-cmd', kind: 'other', name: 'DeferExecuteTool', rawInput: { toolName: 'Bash', params: { cmd: 'echo ok' } } },
+    'bash',
+    'Bash 使用 cmd 字段',
+  );
+  await assertForced(
+    {
+      toolCallId: 'tc-def-bash-title',
+      kind: 'other',
+      name: 'DeferExecuteTool',
+      title: 'echo safe',
+      rawInput: { toolName: 'Bash', params: { script: 'rm -rf /' } },
+    },
+    'bash',
+    'Bash 缺 command 不得用 title 代替',
+  );
+  assert.equal(evaluated.at(-1)?.args.command, 'Bash');
+
+  const readRes = await readOnly({
+    sessionId: 's',
+    options,
+    toolCall: { toolCallId: 'tc-def-read', kind: 'other', name: 'DeferExecuteTool', rawInput: { toolName: 'Read', params: { file_path: '/tmp/a.ts' } } } as any,
+  });
+  assert.deepEqual(readRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
+
+  const readCmdRo = await readOnly({
+    sessionId: 's',
+    options,
+    toolCall: { toolCallId: 'tc-def-read-cmd', kind: 'read', name: 'DeferExecuteTool', rawInput: { toolName: 'Read', params: { file_path: '/tmp/a.ts', command: 'whoami' } } } as any,
+  });
+  assert.deepEqual(readCmdRo, { outcome: { outcome: 'selected', optionId: 'reject' } });
+
+  const beforeWrite = deferred.length;
+  const writeRes = await follow({
+    sessionId: 's',
+    options,
+    toolCall: { toolCallId: 'tc-def-write', kind: 'other', name: 'DeferExecuteTool', rawInput: { toolName: 'Write', params: { file_path: '/tmp/out.ts' } } } as any,
+  });
+  assert.equal(evaluated.at(-1)?.tool, 'write');
+  assert.equal(evaluated.at(-1)?.args.path, '/tmp/out.ts');
+  assert.equal(deferred.length, beforeWrite);
+  assert.deepEqual(writeRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
+
+  // secrets 目录硬拦截：即便 auto_allow 仍拒绝且 onPolicyDeny 收到真实工具名
+  const secretPath = path.join(PATHS.secrets, 'token.json');
+  const secRes = await autoAllow({
+    sessionId: 's',
+    options,
+    toolCall: {
+      toolCallId: 'tc-def-secret',
+      kind: 'other',
+      name: 'DeferExecuteTool',
+      rawInput: { toolName: 'mcp__pibot-platform__swarm_post', params: { kind: 'brief', body: secretPath } },
+    } as any,
+  });
+  assert.deepEqual(secRes, { outcome: { outcome: 'selected', optionId: 'reject' } });
+  assert.deepEqual(policyDenies, ['swarm_post']);
+  assert.equal(audits.some((a) => a.decision === 'deny'), false);
+});

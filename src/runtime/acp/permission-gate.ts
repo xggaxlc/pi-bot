@@ -8,6 +8,10 @@ import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 import { isProtectedSecretsTarget } from '../approval-helpers.js';
 import type { PluginServices } from '../services.js';
 import {
+  unwrapDeferExecuteToolInput,
+  type UnwrappedDeferExecuteToolCall,
+} from './deferred-tool.js';
+import {
   extractAcpToolMetaName,
   selectAllowPermissionOutcome,
   selectPermissionOutcome,
@@ -268,9 +272,23 @@ function hasUnexpectedPlatformShellField(
   return outer.hasCommandKey || outer.hasCmdKey || outer.hasNonStringShellValue;
 }
 
+function mergeShellFieldScans(primary: ShellFieldScan, extra: ShellFieldScan): ShellFieldScan {
+  const commands = [...primary.commands, ...extra.commands];
+  return {
+    command: commands.length > 0 ? commands[commands.length - 1]! : '',
+    commands,
+    hasCommandKey: primary.hasCommandKey || extra.hasCommandKey,
+    hasCmdKey: primary.hasCmdKey || extra.hasCmdKey,
+    hasNestedShellKey: primary.hasNestedShellKey || extra.hasNestedShellKey,
+    hasNonStringShellValue: primary.hasNonStringShellValue || extra.hasNonStringShellValue,
+    suspicious: primary.suspicious || extra.suspicious || new Set(commands).size > 1,
+  };
+}
+
 function isSpoofableNonBuiltinName(rawName: string): boolean {
   if (!rawName) return false;
-  return /^mcp_+/i.test(rawName) || rawName.toLowerCase().includes('call_mcp_tool');
+  const lower = rawName.toLowerCase();
+  return /^mcp_+/i.test(rawName) || lower.includes('call_mcp_tool') || lower.includes('deferexecutetool');
 }
 
 interface MappedToolCall {
@@ -288,6 +306,8 @@ interface PermissionToolInfo {
   title: string;
   titleHint: string | undefined;
   rawInput: Record<string, unknown> | undefined;
+  unwrappedDeferred: UnwrappedDeferExecuteToolCall | undefined;
+  hasWrapperShellAnomaly: boolean;
   unwrappedMcp: UnwrappedMcpToolCall | undefined;
   directPlatformTool: string | undefined;
   trustedPlatformTool: string | undefined;
@@ -336,11 +356,14 @@ function resolvePermissionToolInfo(toolCall: RequestPermissionRequest['toolCall'
     typeof (toolCall as { name?: unknown } | undefined)?.name === 'string'
       ? String((toolCall as { name?: unknown }).name).trim()
       : '';
-  const rawName =
+  const outerRawName =
     topName || extractAcpToolMetaName((toolCall as { _meta?: unknown } | undefined)?._meta) || '';
-  // title 是模型可伪造的展示字段：只有 rawName 为空（含纯空白）时才允许回退看 title。
-  const titleHint = rawName ? undefined : title;
-  const rawInput = asRecord(toolCall?.rawInput);
+  const outerRawInput = asRecord(toolCall?.rawInput);
+  const unwrappedDeferred = unwrapDeferExecuteToolInput(outerRawName, outerRawInput);
+  const rawName = unwrappedDeferred ? unwrappedDeferred.toolName : outerRawName;
+  const rawInput = unwrappedDeferred ? unwrappedDeferred.params : outerRawInput;
+  // title 是模型可伪造的展示字段：只有原始 rawName 为空（含纯空白）时才允许回退看 title；DeferExecuteTool 解包后绝不看外层 title。
+  const titleHint = outerRawName || unwrappedDeferred ? undefined : title;
   const isWrapperCall = isCallMcpToolWrapper(rawName, titleHint);
   const unwrappedMcp = unwrapMcpToolCallInput(rawName, titleHint, rawInput);
   // 有些客户端不经 `call_mcp_tool` 包装，直接把平台 MCP 工具名（`mcp__pibot-platform__x`、`pibot-platform/x`）
@@ -351,7 +374,13 @@ function resolvePermissionToolInfo(toolCall: RequestPermissionRequest['toolCall'
   const isTrustedOrWrapper = isWrapperCall || Boolean(directPlatformTool);
   const inferredKind = inferToolKindFromName(rawName || titleHint || '');
 
-  const outerShell = scanShellFields(rawInput);
+  const wrapperShell = unwrappedDeferred ? scanShellFields(outerRawInput) : undefined;
+  const hasWrapperShellAnomaly = Boolean(
+    wrapperShell &&
+      (wrapperShell.hasCommandKey || wrapperShell.hasCmdKey || wrapperShell.hasNestedShellKey || wrapperShell.hasNonStringShellValue),
+  );
+  const baseOuterShell = scanShellFields(rawInput);
+  const outerShell = wrapperShell ? mergeShellFieldScans(baseOuterShell, wrapperShell) : baseOuterShell;
   const innerShell = unwrappedMcp ? scanShellFields(unwrappedMcp.arguments) : undefined;
   const wrappedMappedTool = unwrappedMcp
     ? mapAcpToolKindToRegisteredName(undefined, rawName, titleHint, rawInput)
@@ -366,10 +395,11 @@ function resolvePermissionToolInfo(toolCall: RequestPermissionRequest['toolCall'
       : directPlatformTool;
   const effectiveArgs = unwrappedMcp?.arguments ?? rawInput;
   const unexpectedPlatformShell = trustedPlatformTool
-    ? hasUnexpectedPlatformShellField(trustedPlatformTool, outerShell, innerShell, effectiveArgs)
+    ? hasWrapperShellAnomaly || hasUnexpectedPlatformShellField(trustedPlatformTool, outerShell, innerShell, effectiveArgs)
     : false;
   const hasNonPlatformShellSignal =
-    !trustedPlatformTool && (outerShell.hasCommandKey || outerShell.hasCmdKey || outerShell.hasNonStringShellValue);
+    !trustedPlatformTool &&
+    (hasWrapperShellAnomaly || outerShell.hasCommandKey || outerShell.hasCmdKey || outerShell.hasNonStringShellValue);
 
   let effectiveKind = '';
   if (unexpectedPlatformShell || hasNonPlatformShellSignal) {
@@ -387,7 +417,7 @@ function resolvePermissionToolInfo(toolCall: RequestPermissionRequest['toolCall'
       effectiveKind = inferredRank >= claimedRank ? inferredKind : rawKind;
     }
   } else if (rawKind && rawKind !== 'other') {
-    effectiveKind = isSpoofableNonBuiltinName(rawName) ? '' : rawKind;
+    effectiveKind = unwrappedDeferred || isSpoofableNonBuiltinName(rawName) ? '' : rawKind;
   }
 
   // kind='think' 免 evaluateCall 直放仅限普通非平台/非包装/无 shell 信号且工具名本身是计划类或无工具名的场景。
@@ -396,7 +426,7 @@ function resolvePermissionToolInfo(toolCall: RequestPermissionRequest['toolCall'
     !isTrustedOrWrapper &&
     !unexpectedPlatformShell &&
     !hasNonPlatformShellSignal &&
-    (inferredKind === 'think' || !rawName);
+    (inferredKind === 'think' || (!rawName && !unwrappedDeferred));
 
   return {
     rawName,
@@ -404,6 +434,8 @@ function resolvePermissionToolInfo(toolCall: RequestPermissionRequest['toolCall'
     title,
     titleHint,
     rawInput,
+    unwrappedDeferred,
+    hasWrapperShellAnomaly,
     unwrappedMcp,
     directPlatformTool,
     trustedPlatformTool,
@@ -431,6 +463,8 @@ function mapAcpPermissionToolCall(
     title,
     titleHint,
     rawInput,
+    unwrappedDeferred,
+    hasWrapperShellAnomaly,
     unwrappedMcp,
     directPlatformTool,
     trustedPlatformTool,
@@ -454,6 +488,7 @@ function mapAcpPermissionToolCall(
   const hasShellAnomaly = outerShell.suspicious || Boolean(innerShell?.suspicious);
   const isCleanNativeExecute =
     !isTrustedOrWrapper &&
+    !hasWrapperShellAnomaly &&
     !isSpoofableNonBuiltinName(rawName) &&
     Boolean(realShellCommand) &&
     !outerShell.hasCmdKey &&
@@ -541,7 +576,7 @@ function mapAcpPermissionToolCall(
     ...(realShellCommand ? { command: realShellCommand } : {}),
     ...(primaryPath ? { path: primaryPath } : {}),
     ...(url ? { url } : {}),
-    ...(title && !unwrappedMcp ? { title } : {}),
+    ...(title && !unwrappedMcp && !unwrappedDeferred ? { title } : {}),
     acpAgent: agentId,
   };
 
@@ -550,7 +585,8 @@ function mapAcpPermissionToolCall(
       ? `${unwrappedMcp.serverName}/${unwrappedMcp.toolName}`
       : unwrappedMcp.toolName
     : '';
-  const summaryTarget = evalCommand || primaryPath || url || mcpTarget || title || rawName || kind || '工具调用';
+  const summaryTarget =
+    evalCommand || primaryPath || url || mcpTarget || (unwrappedDeferred ? displayTool : '') || title || rawName || kind || '工具调用';
   const displayReason = `[acp:${agentId}] ${summaryTarget}`.slice(0, 200);
 
   return {
