@@ -514,12 +514,12 @@ test('runWorkerTurn 空闲超时：流事件持续续期，总耗时超过空闲
   let seenMaxWallClockSec: number | undefined;
   let seenIdleTimeoutMs: number | undefined;
   let updates = 0;
-  const timeoutMs = 200;
+  const timeoutMs = 500;
   const runner = makeRunner(async (options) => {
     seenMaxWallClockSec = options.maxWallClockSec;
     seenIdleTimeoutMs = options.idleTimeoutMs;
-    // 每 60ms 一条流事件，共 8 条（~480ms）；空闲窗口 200ms：不续期的话 ~200ms 就超时了。
-    for (let i = 0; i < 8; i += 1) {
+    // 每 60ms 一条流事件，共 14 条（~840ms）；空闲窗口 500ms（步进余量 >8:1）。
+    for (let i = 0; i < 14; i += 1) {
       await new Promise((r) => setTimeout(r, 60));
       options.onUpdate?.({ type: 'text', text: `chunk-${i}` });
       updates += 1;
@@ -533,7 +533,7 @@ test('runWorkerTurn 空闲超时：流事件持续续期，总耗时超过空闲
   const elapsed = Date.now() - started;
   assert.equal(outcome.status, 'completed');
   assert.equal(outcome.text, 'streamed-done');
-  assert.equal(updates, 8);
+  assert.equal(updates, 14);
   assert.ok(elapsed > timeoutMs, `总耗时 ${elapsed}ms 应超过空闲窗口（活动持续续期）`);
   assert.equal(seenMaxWallClockSec, undefined, '不再传 maxWallClockSec 硬上限（会截断活动续期）');
   assert.ok(
@@ -585,7 +585,7 @@ test('runWorkerTurn 空闲超时：活动停止后从最后一次活动起算超
   let sawAbort = false;
   let eventAt = 0;
   const started = Date.now();
-  const timeoutMs = 250;
+  const timeoutMs = 500;
   const runner = makeRunner(
     (options) =>
       new Promise((_resolve, reject) => {
@@ -593,11 +593,11 @@ test('runWorkerTurn 空闲超时：活动停止后从最后一次活动起算超
           sawAbort = true;
           reject(new AcpClientError('cancelled', 'cancelled'));
         });
-        // 70ms 时来一条活动，之后保持静默。
+        // 100ms 时来一条活动，之后保持静默。
         setTimeout(() => {
           eventAt = Date.now() - started;
           options.onUpdate?.({ type: 'thinking', text: 'still here' });
-        }, 70);
+        }, 100);
       }),
   );
   const outcome = await runner.runWorkerTurn(
@@ -611,7 +611,7 @@ test('runWorkerTurn 空闲超时：活动停止后从最后一次活动起算超
     total - eventAt >= timeoutMs - 30,
     `超时应从最后一次活动起算（总耗时 ${total}ms，活动在 ${eventAt}ms）`,
   );
-  assert.ok(total < 2000, `不应被拖得太久（总耗时 ${total}ms）`);
+  assert.ok(total < 3000, `不应被拖得太久（总耗时 ${total}ms）`);
   runner.dispose();
 });
 
@@ -633,7 +633,7 @@ test('runWorkerTurn 空闲超时：cancelOnTimeout:true 超时中止当前回合
   });
   const cid = 'c-idle-clear-queue';
   const first = runner.runWorkerTurn(
-    workerInput(conversation, cid, { modelPrompt: 'hung', timeoutMs: 200, idleTimeout: true }),
+    workerInput(conversation, cid, { modelPrompt: 'hung', timeoutMs: 400, idleTimeout: true }),
   );
   await new Promise((r) => setTimeout(r, 50));
   const second = runner.runWorkerTurn(
@@ -646,5 +646,103 @@ test('runWorkerTurn 空闲超时：cancelOnTimeout:true 超时中止当前回合
   assert.deepEqual(prompts, ['hung'], '排队的第二条不得执行');
   for (let i = 0; i < 100 && runner.hasActiveRun(cid); i += 1) await new Promise((r) => setTimeout(r, 10));
   assert.equal(runner.hasActiveRun(cid), false);
+  runner.dispose();
+});
+
+
+test('runWorkerTurn 排队中的后续 worker 以更短 timeoutMs 超时时，不得误杀正在跑的前一条或清队列', async () => {
+  const { conversation } = fakeConversation();
+  const prompts: string[] = [];
+  let w1Aborted = false;
+  let releaseW1!: () => void;
+  const w1Gate = new Promise<void>((r) => { releaseW1 = r; });
+  const runner = makeRunner(async (options) => {
+    prompts.push(options.prompt);
+    if (options.prompt === 'w1') {
+      options.signal?.addEventListener('abort', () => { w1Aborted = true; });
+      await w1Gate;
+      return { text: 'w1-ok', sessionId: 's', stopReason: 'end_turn' };
+    }
+    return { text: `${options.prompt}-ok`, sessionId: 's', stopReason: 'end_turn' };
+  });
+  const cid = 'c-queued-shorter-timeout';
+  const w1 = runner.runWorkerTurn(workerInput(conversation, cid, { modelPrompt: 'w1', timeoutMs: 5000, idleTimeout: true }));
+  await new Promise((r) => setTimeout(r, 40));
+  const w2 = runner.runWorkerTurn(workerInput(conversation, cid, { modelPrompt: 'w2-short', timeoutMs: 150, idleTimeout: true }));
+  const w3 = runner.runWorkerTurn(workerInput(conversation, cid, { modelPrompt: 'w3-keep', timeoutMs: 5000, idleTimeout: true }));
+
+  const w2Outcome = await w2;
+  assert.equal(w2Outcome.status, 'timeout');
+  assert.equal(w1Aborted, false, '排队的 w2 超时绝不能 abort 正在跑的 w1');
+  releaseW1();
+  const [w1Outcome, w3Outcome] = await Promise.all([w1, w3]);
+  assert.equal(w1Outcome.status, 'completed');
+  assert.equal(w1Outcome.text, 'w1-ok');
+  assert.equal(w3Outcome.status, 'completed');
+  assert.equal(w3Outcome.text, 'w3-keep-ok');
+  assert.deepEqual(prompts, ['w1', 'w3-keep']);
+  runner.dispose();
+});
+
+test('runWorkerTurn timeoutMs 非法（NaN/Infinity）回退安全默认且不触发 TimeoutNaNWarning', async () => {
+  const { conversation } = fakeConversation();
+  const warnings: string[] = [];
+  const onWarning = (w: Error) => warnings.push(`${w.name}: ${w.message}`);
+  process.on('warning', onWarning);
+  const runner = makeRunner(async () => {
+    await new Promise((r) => setTimeout(r, 40));
+    return { text: 'ok', sessionId: 's', stopReason: 'end_turn' };
+  });
+  try {
+    const r1 = await runner.runWorkerTurn(workerInput(conversation, 'c-nan-wall', { timeoutMs: Number.NaN }));
+    const r2 = await runner.runWorkerTurn(workerInput(conversation, 'c-nan-idle', { timeoutMs: Number.NaN, idleTimeout: true }));
+    const r3 = await runner.runWorkerTurn(workerInput(conversation, 'c-inf-idle', { timeoutMs: Number.POSITIVE_INFINITY, idleTimeout: true }));
+    assert.equal(r1.status, 'completed');
+    assert.equal(r2.status, 'completed');
+    assert.equal(r3.status, 'completed');
+    assert.equal(warnings.some((w) => w.includes('TimeoutNaNWarning')), false, warnings.join('\n'));
+  } finally {
+    process.off('warning', onWarning);
+    runner.dispose();
+  }
+});
+
+test('assignment 会话并发两个 worker：都等整轮排空并统一按 lastItemResult 结算', async () => {
+  const { conversation } = fakeConversation();
+  let w1FinishedAt = 0;
+  let w2FinishedAt = 0;
+  let w1SettledAt = 0;
+  let w2SettledAt = 0;
+  let releaseW1!: () => void;
+  const w1Gate = new Promise<void>((r) => { releaseW1 = r; });
+  const runner = makeRunner(
+    async (options) => {
+      if (options.prompt === 'first') {
+        await w1Gate;
+        w1FinishedAt = Date.now();
+        return { text: 'res-first', sessionId: 's', stopReason: 'end_turn' };
+      }
+      await new Promise((r) => setTimeout(r, 80));
+      w2FinishedAt = Date.now();
+      return { text: 'res-second', sessionId: 's', stopReason: 'end_turn' };
+    },
+    undefined,
+    { taskId: 'assign-1' },
+  );
+  const w1 = runner
+    .runWorkerTurn(workerInput(conversation, 'c-assign-round', { sessionKind: 'assignment', taskId: 'assign-1', modelPrompt: 'first', timeoutMs: 5000 }))
+    .then((r) => { w1SettledAt = Date.now(); return r; });
+  await new Promise((r) => setTimeout(r, 30));
+  const w2 = runner
+    .runWorkerTurn(workerInput(conversation, 'c-assign-round', { sessionKind: 'assignment', taskId: 'assign-1', modelPrompt: 'second', timeoutMs: 5000 }))
+    .then((r) => { w2SettledAt = Date.now(); return r; });
+  releaseW1();
+  const [r1, r2] = await Promise.all([w1, w2]);
+  assert.equal(r1.status, 'completed');
+  assert.equal(r2.status, 'completed');
+  assert.equal(r1.text, 'res-second');
+  assert.equal(r2.text, 'res-second');
+  assert.ok(w1SettledAt >= w2FinishedAt, `w1 应等到 tail（${w2FinishedAt}）完成才结算（实际 ${w1SettledAt}）`);
+  assert.ok(w2SettledAt >= w1FinishedAt);
   runner.dispose();
 });

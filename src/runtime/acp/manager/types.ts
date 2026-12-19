@@ -41,12 +41,19 @@ export interface AcpRunPromptInput {
    * manager watchdog as a fallback behind theirs. Wins over the agent's `timeoutSec`.
    */
   idleTimeoutMs?: number;
+  /**
+   * Disable the manager's per-turn idle watchdog and default wall-clock ceiling (explicit `maxWallClockSec`
+   * still applies). Used for coordinator `cancelOnTimeout:false` wakes so the DM turn is not killed 10s later.
+   */
+  disableIdleWatchdog?: boolean;
   systemPromptAppend?: string;
   mcpServers?: McpServer[];
   resolveMcpServers?: (init: InitializeResponse) => Promise<McpServer[]> | McpServer[];
   images?: Array<{ data: string; mimeType: string }>;
   onProgress?: (chunk: string) => void;
   onUpdate?: (event: AcpPromptStreamEvent) => void;
+  /** Fired on session ready, prompt dispatch, permission request, and any session notification (including non-stream events). */
+  onActivity?: () => void;
   onPermissionRequest?: (params: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
   bindActivity?: (control: AcpTurnActivityControl) => (() => void) | void;
   signal?: AbortSignal;

@@ -287,14 +287,10 @@ export function enqueueTurn(
     const existing = this.runs.get(conversationId);
     if (existing) {
       const carriesRound = sessionCarriesRound(existing.sessionKind);
-      if (
-        carriesRound &&
-        callerOwnsSettlement &&
-        (!existing.roundSettlement || existing.roundSettlement.settled)
-      ) {
-        // 任务 / 分身 / 定时执行会话里的 worker turn：本轮由整条队列跑完才结算（旧语义），结算对象改挂在
-        // active 上；这条消息自己也留一份结算（即时完成，没人等它）。插话 / 追加 / interrupt 仍属同一轮。
-        existing.roundSettlement = item.settlement;
+      if (carriesRound && callerOwnsSettlement) {
+        // 任务 / 分身 / 定时执行会话里的 worker turn：同一轮的所有并发等待方都在队列排空时统一按
+        // lastItemResult 结算；这条消息自己留一份空结算（即时完成，没人等它）。
+        existing.roundSettlements.push(item.settlement);
         item.settlement = createTurnSettlement();
       }
       if (mode === 'interrupt') {
@@ -317,7 +313,9 @@ export function enqueueTurn(
       sessionKind,
       ...(taskId ? { taskId } : {}),
       queue: [item],
-      ...(roundSettlement ? { roundSettlement } : {}),
+      roundSettlements: roundSettlement ? [roundSettlement] : [],
+      holdCount: 0,
+      idleWatchdogWakers: new Set(),
       cancelRequested: false,
       partial: '',
       partialThinking: '',

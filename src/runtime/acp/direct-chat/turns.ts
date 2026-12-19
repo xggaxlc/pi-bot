@@ -31,6 +31,30 @@ import type { AcpDirectChatRunnerInternal } from './internal.js';
  * 超时结算才走 runner 的 `timeout` 语义与统一文案；manager 仍是兜底（例如 runner 被挂住）。
  */
 const IDLE_TIMEOUT_MANAGER_MARGIN_MS = 10_000;
+const DEFAULT_WORKER_IDLE_TIMEOUT_MS = 30 * 60_000;
+
+function notifyIdleWatchdogs(run: ActiveDirectConversation): void {
+  for (const wake of run.idleWatchdogWakers) wake();
+}
+
+function touchRunActivity(run: ActiveDirectConversation): void {
+  run.lastActivityAt = Date.now();
+  if (run.holdCount === 0) notifyIdleWatchdogs(run);
+}
+
+function beginRunHold(run: ActiveDirectConversation): void {
+  run.holdCount += 1;
+  notifyIdleWatchdogs(run);
+}
+
+function endRunHold(run: ActiveDirectConversation): void {
+  if (run.holdCount <= 0) return;
+  run.holdCount -= 1;
+  if (run.holdCount === 0) {
+    run.lastActivityAt = Date.now();
+    notifyIdleWatchdogs(run);
+  }
+}
 
 export async function sendMessage(
     this: AcpDirectChatRunnerInternal,
@@ -94,8 +118,12 @@ export function enqueueSystemInput(this: AcpDirectChatRunnerInternal, input: Acp
 export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome> {
     const submissionId = `acp-work-${crypto.randomUUID()}`;
     const idleTimeout = input.idleTimeout === true;
-    // 空闲模式允许很短的测试窗口（1ms 下限）；墙钟模式保持原来的 1000ms 下限。
-    const timeoutMs = Math.max(idleTimeout ? 1 : 1000, Math.floor(input.timeoutMs));
+    // 非法/非有限值回退安全默认，避免 setTimeout(NaN) 触发 TimeoutNaNWarning 并 1ms 空转。
+    const timeoutMs = Number.isFinite(input.timeoutMs)
+      ? Math.max(idleTimeout ? 1 : 1000, Math.floor(input.timeoutMs))
+      : idleTimeout
+        ? DEFAULT_WORKER_IDLE_TIMEOUT_MS
+        : 1000;
     const cancelOnTimeout = input.cancelOnTimeout !== false;
     // 调用方可能传「带 acpAgentId 的 bot 副本」（Swarm ACP 成员）：平台侧仍按 bot.id 归属，
     // 但这一轮选外部智能体用副本上的 acpAgentId。
@@ -114,8 +142,13 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
       // （那会在固定墙钟处把仍在流式输出的回合杀掉，让活动续期失效）。墙钟模式保持原行为：
       // cancelOnTimeout 时给 manager 一个略大于 timeoutMs 的硬上限（+1s 余量），确保到点也能中止。
       ...(cancelOnTimeout && !idleTimeout ? { maxWallClockSec: Math.max(1, Math.ceil(timeoutMs / 1000)) + 1 } : {}),
-      // 空闲窗口透传给 executeOneTurn → manager，作为比 runner 看门狗更晚的兜底阈值。
-      ...(idleTimeout ? { idleTimeoutMs: timeoutMs } : {}),
+      // 协调者 cancelOnTimeout:false 时禁掉 manager 空闲兜底（避免 runner 超时 10s 后被强杀）；
+      // 其余空闲模式把窗口透传给 executeOneTurn → manager 作为比 runner 更晚的兜底。
+      ...(idleTimeout && !cancelOnTimeout
+        ? { disableIdleWatchdog: true }
+        : idleTimeout
+          ? { idleTimeoutMs: timeoutMs }
+          : {}),
     };
 
     const active = this.enqueueTurn(
@@ -156,18 +189,43 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
     const timeoutWait = new Promise<'timeout'>((resolve) => {
       wakeTimeoutWait = () => resolve('timeout');
     });
+    const removeOwnQueuedItem = () => {
+      const idx = active.queue.findIndex((entry) => entry.id === item.id);
+      if (idx >= 0) {
+        const [removed] = active.queue.splice(idx, 1);
+        settleTurnItem(removed!, { ok: false, text: '', cancelled: true });
+        const roundIdx = active.roundSettlements.indexOf(settlement);
+        if (roundIdx >= 0) {
+          active.roundSettlements.splice(roundIdx, 1);
+          settlement.resolve({ ok: false, text: '', cancelled: true });
+        }
+        this.projector.emitNow(input.conversationId, active);
+      }
+    };
     const fireTimeout = () => {
       if (waitDone || timedOut || externallyAborted) return;
       timedOut = true;
-      if (cancelOnTimeout) stopRun();
+      if (cancelOnTimeout) {
+        // 排队中且还没轮到自己时只摘除自身，绝不 stopRun() 误杀正在跑的前一条与其余队列。
+        if (active.currentItem?.id === item.id) stopRun();
+        else removeOwnQueuedItem();
+      }
       wakeTimeoutWait();
     };
+    let armIdleWatchdog: (() => void) | undefined;
+    const clearTimer = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    };
     if (idleTimeout) {
-      // 空闲看门狗循环：每次醒来比较 `active.lastActivityAt` 与本轮开始 / 上次活动，有活动就按剩余空闲时间重新武装，
-      // 连续空闲满 `timeoutMs` 才触发超时逻辑。`drainLoop` 每条 item 开跑与 projector 的每个流事件都会刷新它。
+      // 空闲看门狗循环：hold 期间暂停，endHold/活动/通知刷新 lastActivityAt 并重新武装；
+      // 连续空闲满 `timeoutMs` 才触发超时逻辑。
       const turnStartedAt = Date.now();
-      const armIdleWatchdog = () => {
-        if (waitDone || timedOut || externallyAborted) return;
+      armIdleWatchdog = () => {
+        clearTimer();
+        if (waitDone || timedOut || externallyAborted || active.holdCount > 0) return;
         const activityAt = Math.max(turnStartedAt, active.lastActivityAt ?? 0);
         const remaining = timeoutMs - Math.max(0, Date.now() - activityAt);
         if (remaining <= 0) {
@@ -176,10 +234,11 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
         }
         timer = setTimeout(() => {
           timer = undefined;
-          armIdleWatchdog();
+          armIdleWatchdog?.();
         }, remaining);
         timer.unref?.();
       };
+      active.idleWatchdogWakers.add(armIdleWatchdog);
       armIdleWatchdog();
     } else {
       // 墙钟模式（默认，assignment / subagent / routine 的剩余墙钟预算）：到点就超时，活动不续期。
@@ -194,7 +253,7 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
     try {
       if (cancelOnTimeout) {
         // 只等自己这一条的结果：成功 / 失败 / abort 后 `drainLoop` 都会立即 settle 它；
-        // 超时时 stopRun() 已中止当前回合（或把排队的这条结算为 cancelled）。
+        // 超时时正在跑的已被 stopRun() 中止，仍在排队的已被摘除并结算 cancelled。
         itemResult = await settlement.promise;
       } else {
         const winner = await Promise.race([
@@ -207,21 +266,13 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
           // 超时只结束等待：若这条还没出队开跑，按 submissionId 只摘掉它自己（不影响正在执行的回合，
           // 其它用户消息不动），否则陈旧 wake 之后会被执行且水位不推进，造成重复投递。
           // 已开跑的保持不中断（只返回 timeout）。
-          const idx = active.queue.findIndex((entry) => entry.id === item.id);
-          if (idx >= 0) {
-            const [removed] = active.queue.splice(idx, 1);
-            settleTurnItem(removed!, { ok: false, text: '', cancelled: true });
-            if (active.roundSettlement === settlement) {
-              active.roundSettlement = undefined;
-              settlement.resolve({ ok: false, text: '', cancelled: true });
-            }
-            this.projector.emitNow(input.conversationId, active);
-          }
+          removeOwnQueuedItem();
         }
       }
     } finally {
       waitDone = true;
-      if (timer) clearTimeout(timer);
+      if (armIdleWatchdog) active.idleWatchdogWakers.delete(armIdleWatchdog);
+      clearTimer();
       input.signal?.removeEventListener('abort', onAbort);
     }
 
@@ -321,10 +372,10 @@ export async function drainLoop(this: AcpDirectChatRunnerInternal, conversationI
       // 循环结束时（reset / 中止 / 异常）队列里剩下的消息不会有人跑：逐条结算 cancelled，避免并发等待方挂住。
       dropQueuedItemsAsCancelled(run);
       // 任务 / 分身 / 定时执行会话的一轮：整条队列跑完才结算（旧语义），以最后一条的结果收尾。
-      if (run.roundSettlement) {
-        const settlement = run.roundSettlement;
-        run.roundSettlement = undefined;
-        settlement.resolve(lastItemResult ?? { ok: false, text: '', cancelled: true });
+      if (run.roundSettlements.length > 0) {
+        const settlements = run.roundSettlements.splice(0, run.roundSettlements.length);
+        const outcome = lastItemResult ?? { ok: false, text: '', cancelled: true };
+        for (const settlement of settlements) settlement.resolve(outcome);
       }
       this.projector.clearFlushTimer(run);
       this.resolveTurnWaiters(run);
@@ -468,7 +519,7 @@ export async function executeOneTurn(
       }
     }
 
-    const permissionHandler = services
+    const rawPermissionHandler = services
       ? createAcpPermissionHandler({
           services,
           botId: bot.id,
@@ -479,6 +530,16 @@ export async function executeOneTurn(
           customAcpPath: this.deps.customAcpPath,
           signal: abortController.signal,
         })
+      : undefined;
+    const permissionHandler = rawPermissionHandler
+      ? async (params: Parameters<typeof rawPermissionHandler>[0]) => {
+          beginRunHold(run);
+          try {
+            return await rawPermissionHandler(params);
+          } finally {
+            endRunHold(run);
+          }
+        }
       : undefined;
 
     const buildSystemPrompt = () =>
@@ -503,10 +564,12 @@ export async function executeOneTurn(
         model: bot.acpModel,
         thinkingLevel: bot.acpThinkingLevel,
         ...(item.maxWallClockSec ? { maxWallClockSec: item.maxWallClockSec } : {}),
-        // 空闲模式：把空闲窗口 + 余量交给 manager，避免 agent 配置的 10 分钟默认看门狗抢先以 failed 结算。
-        ...(item.idleTimeoutMs !== undefined
-          ? { idleTimeoutMs: item.idleTimeoutMs + IDLE_TIMEOUT_MANAGER_MARGIN_MS }
-          : {}),
+        // 协调者 cancelOnTimeout:false 禁用 manager 空闲兜底；其余空闲模式加余量保证 runner 先判超时。
+        ...(item.disableIdleWatchdog
+          ? { disableIdleWatchdog: true }
+          : item.idleTimeoutMs !== undefined
+            ? { idleTimeoutMs: item.idleTimeoutMs + IDLE_TIMEOUT_MANAGER_MARGIN_MS }
+            : {}),
         ...(!sessionIdToUse ? { systemPromptAppend: buildSystemPrompt() } : {}),
         ...(bridgeServers
           ? {
@@ -516,9 +579,38 @@ export async function executeOneTurn(
             }
           : {}),
         ...(permissionHandler ? { onPermissionRequest: permissionHandler } : {}),
-        ...(this.bridge
-          ? { bindActivity: (control) => this.bridge!.trackTurnActivity(conversationId, control) }
-          : {}),
+        bindActivity: (control) => {
+          let localHolds = 0;
+          const wrapped = {
+            touch: () => {
+              touchRunActivity(run);
+              control.touch();
+            },
+            beginHold: () => {
+              localHolds += 1;
+              beginRunHold(run);
+              control.beginHold();
+            },
+            endHold: () => {
+              if (localHolds > 0) {
+                localHolds -= 1;
+                endRunHold(run);
+              }
+              control.endHold();
+            },
+          };
+          const unbindBridge = this.bridge?.trackTurnActivity(conversationId, wrapped);
+          return () => {
+            unbindBridge?.();
+            while (localHolds > 0) {
+              localHolds -= 1;
+              endRunHold(run);
+            }
+          };
+        },
+        onActivity: () => {
+          touchRunActivity(run);
+        },
         ...(item.images && item.images.length > 0 ? { images: item.images } : {}),
         signal: abortController.signal,
         customPath: this.deps.customAcpPath,

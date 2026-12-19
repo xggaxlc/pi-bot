@@ -92,6 +92,11 @@ export interface PendingDirectMessage {
    */
   idleTimeoutMs?: number;
   /**
+   * 空闲模式 + `cancelOnTimeout:false`（协调者唤醒）：禁用 manager 的空闲兜底看门狗，避免 runner 返回
+   * 超时后 10 秒又被 manager 中止 DM 回合。
+   */
+  disableIdleWatchdog?: boolean;
+  /**
    * Per-turn ACP agent override（Swarm ACP 成员）：平台侧仍按 Bot 归属，但这一轮用成员行上的
    * `acpAgentId` 选外部智能体。不设时沿用 Bot 自身的 `acpAgentId`。
    */
@@ -112,7 +117,7 @@ export interface ActiveDirectConversation {
    * 任务 / 分身 / 定时执行会话里「一轮」的等待方结算：旧行为是一轮等整条队列跑完、以最后一条的结果收尾
    * （插话 / 追加 / interrupt 都属于同一轮）；队列排空时由 drainLoop 结算。DM / Swarm 会话不设，每条消息各自结算。
    */
-  roundSettlement?: DirectTurnSettlement;
+  roundSettlements: DirectTurnSettlement[];
   currentAbort?: AbortController;
   cancelRequested: boolean;
   /**
@@ -120,6 +125,10 @@ export interface ActiveDirectConversation {
    * tool_call_update）都会刷新。调度看门狗据此把「墙钟超时」换成「空闲超时」：有活动就续期。
    */
   lastActivityAt?: number;
+  /** runner 层 hold 计数（bridge MCP 工具调用 / 权限审批等待期间 >0，暂停 runner 空闲计时器）。 */
+  holdCount: number;
+  /** hold 状态变化或 manager 回调活动时唤醒当前挂起的空闲看门狗。 */
+  idleWatchdogWakers: Set<() => void>;
   partial: string;
   partialThinking: string;
   toolOrder: string[];
