@@ -1,0 +1,289 @@
+/**
+ * Swarm 工具动作共享模块：DM 侧原生插件（`src/plugins/swarm.ts`）与 ACP 平台 bridge 复用同一份
+ * execute 逻辑与输出文案。**鉴权不在这里**：调用方（DM 插件 / bridge）先完成会话种类与归属校验，
+ * 再把 `actor`（botId + conversationId）交给这里。
+ *
+ * `runSwarmPostTool` / `runSwarmReadTool` / `runSwarmStatusTool` 会按 `actor.conversationId` 自动判别上下文：
+ * - 成员会话（`swarms.getMemberByConversation` 命中）：作者=成员名，`mentionsMe` 指该成员；
+ * - DM 会话：走 `getActiveSwarm(conversationId)`，作者=`coordinator`。
+ */
+import type { SwarmDetailView, SwarmMessageKind, SwarmOverviewGroupStatus } from '../../contracts/swarm.js';
+import type { SwarmService } from './service.js';
+
+export interface SwarmToolActor {
+  botId: string;
+  conversationId: string;
+}
+
+export interface SwarmToolResult {
+  text: string;
+  isError?: boolean;
+}
+
+const BOARD_KINDS = new Set<SwarmMessageKind>(['brief', 'update', 'question', 'handoff', 'verdict']);
+const GROUP_STATUSES = new Set<SwarmOverviewGroupStatus>(['pending', 'in_progress', 'done', 'blocked']);
+
+export function formatSwarmStatusText(detail: SwarmDetailView): string {
+  const lines = [
+    `Swarm：${detail.title}（\`${detail.id}\`）`,
+    `状态：${detail.status}${detail.pauseReason ? `（${detail.pauseReason}）` : ''}`,
+    `目标：${detail.goal}`,
+    ...(detail.repoPath ? [`工作区：env=${detail.envId || 'local'} · repo=${detail.repoPath}`] : []),
+    `预算：成员 ${detail.memberCounts.total - detail.memberCounts.killed}/${detail.maxMembers} · 并发上限 ${detail.maxConcurrent} · Bot 消息 ${detail.botMessageCount}/${detail.maxBoardMessages} · 连续自动唤醒 ${detail.autoWakeCount}/${detail.maxAutoWakes} · 当前 seq=${detail.boardSeq}`,
+  ];
+  if (detail.members.length === 0) {
+    lines.push('成员：（暂无成员分身）');
+  } else {
+    lines.push('成员花名册：');
+    for (const m of detail.members) {
+      const model = m.acpAgentId ? `ACP:${m.acpAgentId}` : m.modelId ? `${m.modelProvider ? `${m.modelProvider}/` : ''}${m.modelId}` : '默认';
+      const extra = [
+        m.role,
+        m.state,
+        `模型:${model}`,
+        m.thinkingLevel ? `思考:${m.thinkingLevel}` : '',
+        m.forkedFrom ? `fork:${m.forkedFrom}` : '',
+        m.workspaceMode === 'worktree' ? `worktree:${m.workspaceBranch || m.workspacePath}` : '',
+        `已读#${m.lastReadSeq}`,
+        `唤醒${m.wakeCount}次`,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      lines.push(`- ${m.name} [${extra}]${m.error ? `（错误：${m.error}）` : ''}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+export function formatMessagesText(
+  messages: ReadonlyArray<{ seq: number; author: string; kind: string; mentions: string[]; body: string; urgent: boolean }>,
+): string {
+  if (messages.length === 0) return '没有符合条件的消息板记录。';
+  return messages
+    .map((msg) => {
+      const mentionSuffix = msg.mentions.length > 0 ? ` → @${msg.mentions.join(' @')}` : '';
+      const urgentTag = msg.urgent ? ' [urgent]' : '';
+      return `#${msg.seq} ${msg.author} (${msg.kind})${urgentTag}${mentionSuffix}\n${msg.body}`;
+    })
+    .join('\n\n---\n\n');
+}
+
+export function parseKind(raw: unknown): SwarmMessageKind | undefined {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  return BOARD_KINDS.has(s as SwarmMessageKind) ? (s as SwarmMessageKind) : undefined;
+}
+
+function postBodyOf(args: Record<string, unknown>) {
+  return {
+    body: String(args.body ?? ''),
+    kind: parseKind(args.kind),
+    mentions: Array.isArray(args.mentions) ? args.mentions.map((m) => String(m)) : undefined,
+    replyToSeq: typeof args.replyToSeq === 'number' ? args.replyToSeq : undefined,
+    urgent: args.urgent === true,
+  };
+}
+
+function readOptionsOf(args: Record<string, unknown>, mentionsMember?: string) {
+  return {
+    afterSeq: typeof args.afterSeq === 'number' ? args.afterSeq : 0,
+    limit: typeof args.limit === 'number' ? Math.max(1, Math.min(100, Math.floor(args.limit))) : 30,
+    author: typeof args.author === 'string' && args.author.trim() ? args.author.trim().toLowerCase() : undefined,
+    mentionsMember,
+  };
+}
+
+function errorResult(text: string): SwarmToolResult {
+  return { text, isError: true };
+}
+
+export async function runSwarmManagementTool(
+  swarms: SwarmService,
+  actor: SwarmToolActor,
+  args: Record<string, unknown>,
+): Promise<SwarmToolResult> {
+  const { botId, conversationId } = actor;
+  const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : '';
+  if (action === 'create') {
+    const goal = typeof args.goal === 'string' ? args.goal.trim() : '';
+    if (!goal) {
+      return errorResult('create 需要非空的 goal（Swarm 总目标）。');
+    }
+    const res = await swarms.createSwarm({
+      botId,
+      conversationId,
+      goal,
+      title: typeof args.title === 'string' ? args.title : undefined,
+      repoPath: typeof args.repoPath === 'string' ? args.repoPath : undefined,
+      envId: typeof args.envId === 'string' ? args.envId : undefined,
+      skipKickoff: true,
+    });
+    if (!res.ok) {
+      return errorResult(res.message);
+    }
+    const { swarm } = res;
+    const deadlineMin = swarm.deadlineAt
+      ? Math.max(1, Math.round((swarm.deadlineAt - swarm.createdAt) / 60_000))
+      : 0;
+    const lines = [
+      `Swarm 已创建：${swarm.title}（\`${swarm.id}\`）`,
+      `目标：${swarm.goal}`,
+      `环境：${swarm.envId || 'local'}${swarm.repoPath ? ` · 仓库：${swarm.repoPath}` : ''}`,
+      `预算：成员上限 ${swarm.maxMembers} · 并发上限 ${swarm.maxConcurrent} · Bot 消息上限 ${swarm.maxBoardMessages} · 连续自动唤醒上限 ${swarm.maxAutoWakes}${deadlineMin ? ` · 截止 ${deadlineMin} 分钟` : ''}`,
+      '已写入主对话 Swarm 锚点卡；请继续按 swarm 技能流程拆解任务、添加成员。',
+    ];
+    return { text: lines.join('\n') };
+  }
+  if (action === 'models') {
+    const res = swarms.listAvailableModels(botId);
+    return res.ok ? { text: res.text } : errorResult(res.message);
+  }
+  const active = swarms.getActiveSwarm(conversationId);
+  if (!active) {
+    return errorResult(
+      '当前主对话没有进行中的Swarm。如需开启，用 swarm({ action: "create", goal })；用户也可以用 /skill:swarm <任务> 发起。',
+    );
+  }
+
+  if (action === 'status') {
+    return { text: formatSwarmStatusText(active) };
+  }
+  if (action === 'add') {
+    const res = await swarms.addMembers({
+      swarmId: active.id,
+      name: String(args.name ?? ''),
+      brief: String(args.brief ?? ''),
+      role: args.role === 'verifier' ? 'verifier' : 'worker',
+      model: typeof args.model === 'string' ? args.model : undefined,
+      thinkingLevel: typeof args.thinkingLevel === 'string' ? args.thinkingLevel : undefined,
+      acpAgentId: typeof args.acpAgentId === 'string' ? args.acpAgentId : undefined,
+      fork: typeof args.fork === 'string' ? args.fork : undefined,
+      workspace: args.workspace === 'worktree' ? 'worktree' : 'inherit',
+      n: typeof args.n === 'number' ? args.n : undefined,
+      tasks: Array.isArray(args.tasks) ? args.tasks.map((item) => String(item)) : undefined,
+    });
+    return res.ok ? { text: res.message } : errorResult(res.message);
+  }
+  if (action === 'model') {
+    const res = await swarms.switchMemberModel({
+      swarmId: active.id,
+      name: String(args.name ?? '').trim().toLowerCase(),
+      model: typeof args.model === 'string' ? args.model : undefined,
+      thinkingLevel: typeof args.thinkingLevel === 'string' ? args.thinkingLevel : undefined,
+      wake: args.wake === true,
+    });
+    return res.ok ? { text: res.message } : errorResult(res.message);
+  }
+  if (action === 'overview') {
+    const clip = (raw: unknown, max: number): string => Array.from(String(raw ?? '').trim()).slice(0, max).join('');
+    const groups = Array.isArray(args.groups)
+      ? args.groups.slice(0, 12).map((g) => {
+          const rec = (g ?? {}) as Record<string, unknown>;
+          const status = typeof rec.status === 'string' && GROUP_STATUSES.has(rec.status as SwarmOverviewGroupStatus)
+            ? (rec.status as SwarmOverviewGroupStatus)
+            : 'pending';
+          const note = typeof rec.note === 'string' ? clip(rec.note, 500) : '';
+          return {
+            id: clip(rec.id, 64) || 'group',
+            title: clip(rec.title, 120) || '未命名分组',
+            status,
+            ...(Array.isArray(rec.members)
+              ? { members: rec.members.slice(0, 32).map((m) => clip(m, 24)).filter(Boolean) }
+              : {}),
+            ...(note ? { note } : {}),
+          };
+        })
+      : undefined;
+    const res = swarms.updateOverview({
+      swarmId: active.id,
+      summary: typeof args.summary === 'string' ? clip(args.summary, 1000) : undefined,
+      ...(groups !== undefined ? { groups } : {}),
+    });
+    return res.ok ? { text: res.message } : errorResult(res.message);
+  }
+  if (action === 'pause') {
+    const res = await swarms.pauseSwarm(
+      active.id,
+      typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : 'coordinator_paused',
+      { excludeMember: 'coordinator' },
+    );
+    return res.ok ? { text: res.message } : errorResult(res.message);
+  }
+  if (action === 'resume') {
+    const res = await swarms.resumeSwarm(active.id, { resetBudget: args.resetBudget === true });
+    return res.ok ? { text: res.message } : errorResult(res.message);
+  }
+  if (action === 'kill') {
+    const res = await swarms.killMember({
+      swarmId: active.id,
+      name: String(args.name ?? '').trim().toLowerCase(),
+      reason: typeof args.reason === 'string' ? args.reason : undefined,
+      force: args.force === true,
+    });
+    return res.ok ? { text: res.message } : errorResult(res.message);
+  }
+  if (action === 'close') {
+    const res = await swarms.closeSwarm({
+      swarmId: active.id,
+      outcome: args.outcome === 'cancelled' ? 'cancelled' : 'completed',
+      summary: typeof args.summary === 'string' ? args.summary : undefined,
+      excludeMember: 'coordinator',
+    });
+    return res.ok ? { text: res.message } : errorResult(res.message);
+  }
+  return errorResult(`未知 action「${action}」：可选 create / status / models / add / model / overview / pause / resume / kill / close。`);
+}
+
+export async function runSwarmPostTool(
+  swarms: SwarmService,
+  actor: SwarmToolActor,
+  args: Record<string, unknown>,
+): Promise<SwarmToolResult> {
+  const member = swarms.getMemberByConversation(actor.conversationId);
+  if (member) {
+    const detail = swarms.getSwarm(member.swarmId);
+    if (!detail) return errorResult('所属Swarm不存在。');
+    if (member.state === 'killed') return errorResult('当前成员已被终止，不能继续操作Swarm。');
+    const res = await swarms.postMessage({ swarmId: member.swarmId, author: member.name, ...postBodyOf(args) });
+    return res.ok ? { text: res.message } : errorResult(res.message);
+  }
+  const active = swarms.getActiveSwarm(actor.conversationId);
+  if (!active) return errorResult('当前主对话没有进行中的Swarm。');
+  const res = await swarms.postMessage({ swarmId: active.id, author: 'coordinator', ...postBodyOf(args) });
+  return res.ok ? { text: res.message } : errorResult(res.message);
+}
+
+export async function runSwarmReadTool(
+  swarms: SwarmService,
+  actor: SwarmToolActor,
+  args: Record<string, unknown>,
+): Promise<SwarmToolResult> {
+  const member = swarms.getMemberByConversation(actor.conversationId);
+  if (member) {
+    const detail = swarms.getSwarm(member.swarmId);
+    if (!detail) return errorResult('所属Swarm不存在。');
+    if (member.state === 'killed') return errorResult('当前成员已被终止，不能继续操作Swarm。');
+    const mentionsMember = args.mentionsMe === true ? member.name : undefined;
+    return { text: formatMessagesText(swarms.listMessages(member.swarmId, readOptionsOf(args, mentionsMember))) };
+  }
+  const active = swarms.getActiveSwarm(actor.conversationId);
+  if (!active) return errorResult('当前主对话没有进行中的Swarm。');
+  const mentionsMember = args.mentionsMe === true ? 'coordinator' : undefined;
+  return { text: formatMessagesText(swarms.listMessages(active.id, readOptionsOf(args, mentionsMember))) };
+}
+
+export async function runSwarmStatusTool(
+  swarms: SwarmService,
+  actor: SwarmToolActor,
+  _args: Record<string, unknown>,
+): Promise<SwarmToolResult> {
+  const member = swarms.getMemberByConversation(actor.conversationId);
+  if (member) {
+    const detail = swarms.getSwarm(member.swarmId);
+    if (!detail) return errorResult('所属Swarm不存在。');
+    if (member.state === 'killed') return errorResult('当前成员已被终止，不能继续操作Swarm。');
+    return { text: formatSwarmStatusText(detail) };
+  }
+  const active = swarms.getActiveSwarm(actor.conversationId);
+  if (!active) return errorResult('当前主对话没有进行中的Swarm。');
+  return { text: formatSwarmStatusText(active) };
+}

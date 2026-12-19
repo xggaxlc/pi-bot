@@ -62,6 +62,11 @@ export interface PendingDirectMessage {
   attachments?: ThreadAttachment[];
   images?: Array<{ data: string; mimeType: string }>;
   maxWallClockSec?: number;
+  /**
+   * Per-turn ACP agent override（Swarm ACP 成员）：平台侧仍按 Bot 归属，但这一轮用成员行上的
+   * `acpAgentId` 选外部智能体。不设时沿用 Bot 自身的 `acpAgentId`。
+   */
+  agentIdOverride?: string;
 }
 
 export interface ActiveDirectConversation {
@@ -132,10 +137,16 @@ export interface AcpWorkerTurnInput {
   modelPrompt: string;
   displayText: string;
   sessionKind: AcpBridgeSessionKind;
-  taskId: string;
+  taskId?: string;
   fromBotId?: string;
   timeoutMs: number;
   signal?: AbortSignal;
+  /**
+   * 超时（`timeoutMs`）到达时是否中断正在跑的 ACP 回合并清空排队（默认 `true`，保持既有行为）。
+   * `false`：只结束本次等待并返回 `{ status: 'timeout' }`——不 `stopRun()`、不 abort 当前 ACP 回合、
+   * 不清队列（也不能给这一条加 `maxWallClockSec` 硬上限），用于「协调者会话即用户主对话」的场景。
+   */
+  cancelOnTimeout?: boolean;
 }
 
 export interface AcpWorkerTurnOutcome {

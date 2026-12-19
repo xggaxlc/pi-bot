@@ -102,8 +102,8 @@ export class AcpDirectChatRunner {
    * 都能把平台的配置、会话库和别的 Bot 的记忆摊给外部进程。这里按目录前缀判（含真身，符号链接绕不过去），
    * 不存在 / 不是目录也直接报错，不做「悄悄换成工作区」的降级。
    */
-  private resolveWorkingDir(bot: BotConfig, agentId: string): string {
-    return resolveWorkingDirImpl.call(this as unknown as AcpDirectChatRunnerInternal, bot, agentId);
+  private resolveWorkingDir(bot: BotConfig, agentId: string, cwdOverride?: string): string {
+    return resolveWorkingDirImpl.call(this as unknown as AcpDirectChatRunnerInternal, bot, agentId, cwdOverride);
   }
 
   private async readStoredSessionId(conversationId: string): Promise<string | undefined> {

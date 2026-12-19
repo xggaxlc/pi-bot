@@ -56,6 +56,8 @@ export interface SwarmMemberView {
   modelProvider?: string;
   modelId?: string;
   thinkingLevel?: string;
+  /** 非空 = 该成员是外部 ACP 智能体成员（如 antigravity / codex / codebuddy）；空/缺省 = 原生模型成员。 */
+  acpAgentId?: string;
   forkedFrom?: string;
   workspaceMode: SwarmWorkspaceMode;
   workspacePath: string;

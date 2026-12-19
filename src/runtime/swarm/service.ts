@@ -35,11 +35,14 @@ import type { WorkDecisionAnswer } from '../../domain/types.js';
 import { createLogger } from '../../log.js';
 import { renderPrompt } from '../../prompts/render.js';
 import {
+  acpCoordinatorKickoffError,
   clampPositiveInt,
   newSwarmId,
   openMemberConversation,
+  resolveMemberAcpAgent,
   resolveMemberModelAndThinking,
   resolveSwarmBudgets,
+  swarmMemberCleanupTarget,
 } from './member-spawn.js';
 import { SwarmStallMonitor } from './monitor.js';
 import { SwarmRouter } from './router.js';
@@ -90,6 +93,7 @@ export class SwarmService {
         now: deps.now,
         releaseApprovals: deps.releaseApprovals,
         cancelFollowUpsForConversation: deps.cancelFollowUpsForConversation,
+        abortAcpConversation: deps.abortAcpConversation,
         hasBot: (botId) => Boolean(deps.store.getBot(botId)),
       },
       async (ownerConversationId, input) => {
@@ -107,9 +111,11 @@ export class SwarmService {
     );
     this.turnTask = createSwarmTurnTask({
       db: deps.db,
+      store: deps.store,
       harness: () => deps.harness(),
       threads: () => deps.threads(),
       callbacks: this.router.callbacks,
+      runAcpTurn: deps.runAcpTurn,
       now: deps.now,
       turnTimeoutMs: deps.turnTimeoutMs,
     });
@@ -197,16 +203,11 @@ export class SwarmService {
 
   async createSwarm(
     input: CreateSwarmInput,
-  ): Promise<{ ok: true; swarm: SwarmDetailView } | { ok: false; code: 'bad_args' | 'not_found' | 'acp_unsupported' | 'not_dm' | 'conflict'; message: string }> {
+  ): Promise<{ ok: true; swarm: SwarmDetailView } | { ok: false; code: 'bad_args' | 'not_found' | 'not_dm' | 'conflict'; message: string }> {
     const bot = this.deps.store.getBot(input.botId);
     if (!bot) return { ok: false, code: 'not_found', message: `未知 Bot「${input.botId}」。` };
-    if (bot.acpAgentId?.trim()) {
-      return {
-        ok: false,
-        code: 'acp_unsupported',
-        message: 'P0 阶段Swarm仅支持原生 Bot，暂不支持外部 ACP 智能体 Bot。',
-      };
-    }
+    const acpKickoffError = acpCoordinatorKickoffError(bot, input.skipKickoff);
+    if (acpKickoffError) return { ok: false, code: 'bad_args', message: acpKickoffError };
     const conversationId = (input.conversationId ?? '').trim();
     const goal = (input.goal ?? '').trim();
     if (!conversationId || !goal) {
@@ -412,7 +413,14 @@ export class SwarmService {
       }
     }
 
-    const modelRes = resolveMemberModelAndThinking(this.deps.models, bot, input.model, input.thinkingLevel);
+    const acpRes = resolveMemberAcpAgent({
+      acpAgentId: input.acpAgentId,
+      model: input.model,
+      thinkingLevel: input.thinkingLevel,
+      fork: input.fork,
+    });
+    if (!acpRes.ok) return { ok: false, message: acpRes.message };
+    const modelRes = resolveMemberModelAndThinking(this.deps.models, bot, input.model, input.thinkingLevel, acpRes.acpAgentId);
     if (!modelRes.ok) return { ok: false, message: modelRes.message };
 
     let forkSourceConversationId: string | undefined;
@@ -482,6 +490,7 @@ export class SwarmService {
           modelProvider: modelRes.model?.provider ?? '',
           modelId: modelRes.model?.modelId ?? '',
           thinkingLevel: modelRes.thinkingLevel ?? '',
+          acpAgentId: acpRes.acpAgentId ?? '',
           forkedFrom: forkTarget,
           workspaceMode,
           workspacePath,
@@ -496,24 +505,10 @@ export class SwarmService {
           await guardAndRemoveMemberWorktree({
             deps: this.deps,
             swarm,
-            member: {
-              swarmId: swarm.id,
-              name: memberName,
-              botId: bot.id,
-              conversationId: '',
-              role,
-              state: 'waiting',
-              workspaceMode,
-              workspacePath,
-              workspaceBranch,
-              baseCommit,
-              lastDeliveredSeq: swarm.boardSeq,
-              lastReadSeq: swarm.boardSeq,
-              wakeCount: 0,
-              error: '',
-              createdAt: at,
-              updatedAt: at,
-            },
+            member: swarmMemberCleanupTarget({
+              swarmId: swarm.id, name: memberName, botId: bot.id, role, workspaceMode,
+              workspacePath, workspaceBranch, baseCommit, boardSeq: swarm.boardSeq, now: at,
+            }),
           }).catch(() => {});
         }
         const msg = error instanceof Error ? error.message : String(error);
@@ -581,6 +576,9 @@ export class SwarmService {
     }
     const member = getSwarmMemberRow(this.deps.db.db, swarm.id, input.name);
     if (!member) return { ok: false, message: `成员「${input.name}」不存在。` };
+    if (member.acpAgentId) {
+      return { ok: false, message: `成员「${member.name}」是 ACP 智能体成员（${member.acpAgentId}），模型由外部智能体决定，不能切换。` };
+    }
     if (member.state === 'working') {
       return { ok: false, message: `成员「${member.name}」正在执行中，请等它进入 waiting/stopped 再切换模型。` };
     }
@@ -670,6 +668,7 @@ export class SwarmService {
     this.deps.releaseApprovals?.(member.conversationId);
     await this.deps.cancelFollowUpsForConversation?.(member.conversationId).catch(() => {});
     await this.deps.stopBackgroundJobsForConversation?.(member.conversationId, input.reason || '成员已终止').catch(() => {});
+    await this.router.abortAcpRun(member.conversationId);
     try {
       const conv = await this.deps.harness().conversation(conversationIdOf(member.conversationId), bgCtx);
       await conv?.abort(bgCtx);
