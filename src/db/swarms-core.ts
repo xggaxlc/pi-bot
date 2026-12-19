@@ -397,16 +397,20 @@ export function updateSwarmStatusRow(
   db: DatabaseSync,
   swarmId: string,
   patch: { status: SwarmStatus; pauseReason?: string; closedAt?: number | null; now: number },
+  options?: { fromStatuses?: readonly SwarmStatus[] },
 ): SwarmRow | undefined {
   const isTerminal = patch.status === 'completed' || patch.status === 'cancelled';
-  cachedPrepare(
+  const fromStatuses = options?.fromStatuses;
+  if (fromStatuses && fromStatuses.length === 0) return undefined;
+  const statusGuard = fromStatuses ? ` AND status IN (${fromStatuses.map(() => '?').join(', ')})` : '';
+  const res = cachedPrepare(
     db,
     `UPDATE swarms
      SET status = ?,
          pause_reason = ?,
          updated_at = ?,
          closed_at = CASE WHEN ? THEN COALESCE(?, ?) ELSE NULL END
-     WHERE id = ?`,
+     WHERE id = ?${statusGuard}`,
   ).run(
     patch.status,
     patch.pauseReason ?? '',
@@ -415,7 +419,9 @@ export function updateSwarmStatusRow(
     patch.closedAt ?? null,
     patch.now,
     swarmId,
+    ...(fromStatuses ?? []),
   );
+  if (fromStatuses && Number(res.changes ?? 0) === 0) return undefined;
   return getSwarmRow(db, swarmId);
 }
 

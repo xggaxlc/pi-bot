@@ -152,6 +152,8 @@ export interface McpElicitationRequest {
   _meta?: Record<string, unknown>;
   createdAt: number;
   expiresAt: number;
+  /** Server clock at snapshot time (set by listPending); lets clients compare expiresAt without trusting browser time. */
+  serverNow?: number;
 }
 
 export interface McpElicitationDecisionInput {

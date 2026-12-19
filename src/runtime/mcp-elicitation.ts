@@ -257,9 +257,11 @@ export class McpElicitationManager {
   private readonly pending = new Map<string, PendingElicitation>();
   private events?: EventBus;
   private readonly timeoutMs: number;
+  private readonly now: () => number;
 
-  constructor(timeoutMs = MCP_ELICITATION_TIMEOUT_MS) {
+  constructor(timeoutMs = MCP_ELICITATION_TIMEOUT_MS, now: () => number = () => Date.now()) {
     this.timeoutMs = timeoutMs;
+    this.now = now;
   }
 
   setEventBus(events?: EventBus): void {
@@ -267,7 +269,8 @@ export class McpElicitationManager {
   }
 
   listPending(): McpElicitationRequest[] {
-    return Array.from(this.pending.values()).map((item) => item.request);
+    const serverNow = this.now();
+    return Array.from(this.pending.values()).map((item) => ({ ...item.request, serverNow }));
   }
 
   async handleCreate(
@@ -301,7 +304,7 @@ export class McpElicitationManager {
     const message = typeof raw.message === 'string' ? raw.message : '';
     const requestedSchema = normalizeRequestedSchema(raw.requestedSchema);
     const meta = isPlainObject(raw._meta) ? raw._meta : undefined;
-    const now = Date.now();
+    const now = this.now();
     const id = randomUUID();
 
     const request: McpElicitationRequest = {
