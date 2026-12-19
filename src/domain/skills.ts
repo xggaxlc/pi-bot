@@ -425,6 +425,9 @@ function neutralizeSkillTag(text: string): string {
 /**
  * Expand `/skill:<name> [args]` to the skill's full content (and helper file listing) for model consumption,
  * returning both the expanded prompt text and structured command metadata when a valid skill matched.
+ * The block opens with a short standing line telling the model this was an explicit user invocation and must
+ * be followed — the model otherwise tends to treat `<skill>` content as background reference. The open tag keeps
+ * the `<skill name="…"` prefix `live-view-entries.ts` matches on.
  * Unknown or invalid skill names pass through unchanged so ordinary text is never dropped or errored.
  */
 export function expandSkillCommandWithMeta(
@@ -456,6 +459,7 @@ export function expandSkillCommandWithMeta(
   const safeDir = result.skill.dir.replace(/[<>]/g, ' ').replace(/[\r\n]/g, ' ');
   const block = [
     `<skill name="${safeName}" source="${result.skill.source}" location="${safeLocation}">`,
+    'The user explicitly invoked this skill for this turn: follow these instructions.',
     `References are relative to ${safeDir}.`,
     ...(body ? ['', body] : []),
     ...helperLines,

@@ -65,10 +65,13 @@ test('memory/guide 不带 <memory-guide> 标签（标签仍由 section() 加）�
   assert.ok(text.startsWith('记忆有两个作用域'));
 });
 
-test('kernel/skills-index 只有一行：提示快照语义与 skill_read/tool_search，技能列表仍由 renderSkill 拼在后面', () => {
+test('kernel/skills-index 两行：快照语义 + `/skill:<name>` 显式调用必须执行的常驻规则，技能列表仍由 renderSkill 拼在后面', () => {
   const text = renderPrompt('kernel/skills-index');
-  assert.equal(text.split('\n').length, 1);
-  assert.equal(text, '可用技能（会话快照，不含隐藏技能；用 skill_read 读全文或附属文件，新增或漏掉的请先 `tool_search` 技能列表）：');
+  assert.equal(text.split('\n').length, 2);
+  assert.equal(
+    text,
+    '可用技能（会话快照，不含隐藏技能；用 skill_read 读全文或附属文件，新增或漏掉的请先 `tool_search` 技能列表）：\n用户用 `/skill:<name>` 显式调用技能时，输入里会出现 `<skill name="…">` 块——那是用户本轮要求你执行的技能指令，必须遵循并动手（不是背景资料）；先一句话说明将按该技能执行，再按它的步骤做。',
+  );
 });
 
 test('kernel/peers、kernel/mcp 与 kernel/capabilities-deferred 结构契约', () => {
