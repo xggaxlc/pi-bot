@@ -38,7 +38,7 @@ export const SwarmWakeRow: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
           {wake.preview && <p className="break-words">{wake.preview}</p>}
           <button
             type="button"
-            onClick={() => openSwarmDrawer(wake.swarmId)}
+            onClick={() => openSwarmDrawer(wake.swarmId, 'board')}
             className="mt-1.5 text-[11px] font-medium text-[var(--accent-brand)] hover:underline cursor-pointer"
           >
             {t('swarm.card.open')}

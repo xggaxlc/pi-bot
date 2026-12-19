@@ -11,6 +11,8 @@ import type {
 
 const PAGE_LIMIT = 200;
 
+export type SwarmDrawerTab = 'progress' | 'board' | 'members' | 'changes';
+
 export interface SwarmState {
   byConversation: Record<string, SwarmView[]>;
   details: Record<string, SwarmDetailView>;
@@ -21,7 +23,7 @@ export interface SwarmState {
   loadingOlderBySwarm: Record<string, boolean>;
   messagesErrors: Record<string, string>;
   activeDrawerSwarmId: string | null;
-  activeDrawerTab: 'board' | 'members' | 'changes';
+  activeDrawerTab: SwarmDrawerTab;
   approvals: ApprovalRequest[];
 }
 
@@ -35,7 +37,7 @@ const initialState: SwarmState = {
   loadingOlderBySwarm: {},
   messagesErrors: {},
   activeDrawerSwarmId: null,
-  activeDrawerTab: 'board',
+  activeDrawerTab: 'progress',
   approvals: [],
 };
 
@@ -157,7 +159,7 @@ export function setSwarmApprovals(approvals: ApprovalRequest[]): void {
   setState((prev) => (prev.approvals === approvals ? prev : { ...prev, approvals }));
 }
 
-export function setSwarmDrawerTab(tab: 'board' | 'members' | 'changes'): void {
+export function setSwarmDrawerTab(tab: SwarmDrawerTab): void {
   setState((prev) => (prev.activeDrawerTab === tab ? prev : { ...prev, activeDrawerTab: tab }));
 }
 
@@ -174,7 +176,7 @@ export function countPendingApprovalsForSwarm(
   return count;
 }
 
-export function openSwarmDrawer(swarmId: string, tab: 'board' | 'members' | 'changes' = 'board'): void {
+export function openSwarmDrawer(swarmId: string, tab: SwarmDrawerTab = 'progress'): void {
   // SwarmDrawer's effect([swarmId]) performs the single initial fetch to avoid duplicate requests.
   const sameOpen = state.activeDrawerSwarmId === swarmId;
   setState((prev) => ({ ...prev, activeDrawerSwarmId: swarmId, activeDrawerTab: tab }));

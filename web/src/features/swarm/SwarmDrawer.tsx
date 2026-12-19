@@ -11,10 +11,12 @@ import {
   refreshActiveSwarmDrawer,
   setSwarmDrawerTab,
   useSwarmSelector,
+  type SwarmDrawerTab,
 } from '../../store/swarmStore';
 import { SwarmApprovalsChangesTab } from './SwarmApprovalsChangesTab';
 import { SwarmBoardTab } from './SwarmBoardTab';
 import { SwarmMembersTab } from './SwarmMembersTab';
+import { SwarmProgressTab } from './SwarmProgressTab';
 import { useI18n } from '../../lib/i18n';
 
 const EMPTY_MESSAGES: SwarmMessageView[] = [];
@@ -52,17 +54,8 @@ export const SwarmDrawer: React.FC<{
 
   if (!swarmId) return null;
 
-  const groupStatusLabel = (status: string): string => {
-    switch (status) {
-      case 'pending':
-      case 'in_progress':
-      case 'done':
-      case 'blocked':
-        return t(`swarm.groupStatus.${status}`);
-      default:
-        return status;
-    }
-  };
+  const overviewGroups = swarm?.overview?.groups ?? [];
+  const overviewDoneCount = overviewGroups.filter((g) => g.status === 'done').length;
 
   const runAction = async (fn: () => Promise<unknown>, confirmText?: string) => {
     if (busy) return;
@@ -170,26 +163,16 @@ export const SwarmDrawer: React.FC<{
             </div>
           </div>
 
-          {swarm?.overview && swarm.overview.groups.length > 0 && (
-            <div className="flex flex-nowrap overflow-x-auto sm:flex-wrap gap-1.5 pt-0.5 sm:pt-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-              {swarm.overview.groups.map((g) => (
-                <span
-                  key={g.id}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] whitespace-nowrap shrink-0"
-                >
-                  <span className="font-medium text-[var(--text-primary)]">{g.title}</span>
-                  <span className="text-[var(--text-muted)]">· {groupStatusLabel(g.status)}</span>
-                </span>
-              ))}
-            </div>
-          )}
-
           <div className="flex flex-col items-stretch gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-2 pt-0.5 sm:pt-1">
-            <SegmentedControl<'board' | 'members' | 'changes'>
+            <SegmentedControl<SwarmDrawerTab>
               value={tab}
               onChange={setSwarmDrawerTab}
               className="w-full max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:w-auto sm:overflow-visible max-sm:[&>button]:flex-1 max-sm:[&>button]:px-1.5 max-sm:[&>button]:text-[11.5px] max-sm:[&>button]:focus-visible:outline-offset-[-2px]"
               options={[
+                {
+                  value: 'progress',
+                  label: overviewGroups.length > 0 ? `${t('swarm.tabs.progress')} (${overviewDoneCount}/${overviewGroups.length})` : t('swarm.tabs.progress'),
+                },
                 { value: 'board', label: `${t('swarm.tabs.board')} (${swarm?.boardSeq ?? messages.length})` },
                 { value: 'members', label: `${t('swarm.tabs.members')} (${swarm?.members.length ?? 0})` },
                 { value: 'changes', label: pendingCount > 0 ? `${t('swarm.tabs.changes')} (${pendingCount})` : t('swarm.tabs.changes') },
@@ -236,6 +219,8 @@ export const SwarmDrawer: React.FC<{
             ) : (
               <div className="p-6 text-[12px] text-[var(--text-muted)]">{t('swarm.drawer.loading')}</div>
             )
+          ) : tab === 'progress' ? (
+            <SwarmProgressTab swarm={swarm} />
           ) : tab === 'board' ? (
             <SwarmBoardTab swarm={swarm} messages={messages} />
           ) : tab === 'members' ? (
