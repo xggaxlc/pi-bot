@@ -411,3 +411,53 @@ test('AcpDirectControls 渲染模型积分倍率标签（0x 免费 / 0.29x）', 
     restoreDom();
   }
 });
+
+test('AcpDirectControls: antigravity 移动端标签简写为 agy，分组标题与 labelTitle 仍保留完整名', async () => {
+  const restoreDom = installMinimalDom();
+  let tree: any;
+  try {
+    const agyAgent = {
+      ...CODEX_AGENT,
+      id: 'antigravity',
+      name: 'Google Antigravity',
+      command: 'agy',
+      args: ['acp'],
+      models: [{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }],
+    };
+
+    await renderer.act(async () => {
+      tree = renderer.create(
+        h(AcpDirectControls, {
+          activeBot: {
+            id: 'bot-agy',
+            name: '平台维护-Gemini',
+            acpAgentId: 'antigravity',
+          },
+          linkedAcpAgent: agyAgent,
+          onUpdateBot: async () => {},
+        }),
+      );
+    });
+
+    const mobileBadge = tree.root.findByProps({ className: 'sm:hidden max-w-[96px] truncate' });
+    assert.equal(textOf(mobileBadge), 'agy');
+    const desktopBadge = tree.root.findByProps({ className: 'hidden sm:inline truncate' });
+    assert.equal(textOf(desktopBadge), 'Google Antigravity');
+
+    const trigger = tree.root.findByProps({ 'aria-label': '选择 ACP 模型与思考深度' });
+    await renderer.act(async () => {
+      trigger.props.onClick({ preventDefault() {} });
+    });
+
+    const groupLabel = tree.root.findByProps({ 'data-dropdown-label': '1' });
+    assert.equal(textOf(groupLabel), 'Google Antigravity');
+    assert.equal(groupLabel.props.title, 'antigravity');
+  } finally {
+    if (tree) {
+      await renderer.act(async () => {
+        tree.unmount();
+      });
+    }
+    restoreDom();
+  }
+});
