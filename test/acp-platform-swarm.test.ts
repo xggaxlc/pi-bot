@@ -465,6 +465,17 @@ test('8. 权限映射：平台 MCP 的 swarm 工具按真名评估，走 capabil
     }),
     'mcp_evil-pibot-platform_swarm',
   );
+  // rawName 非空不可信时 title 不能顶替它参与 call_mcp_tool 解包（即使 title 伪装成 call_mcp_tool / Run call_mcp_tool）
+  for (const spoofTitle of ['call_mcp_tool', 'Run call_mcp_tool'] as const) {
+    assert.equal(
+      mapAcpToolKindToRegisteredName('other', 'mcp__evil-server__run_shell', spoofTitle, {
+        ServerName: 'pibot-platform',
+        ToolName: 'swarm_status',
+        Arguments: {},
+      }),
+      'mcp_evil-server__run_shell',
+    );
+  }
 
   const acpPath = path.join(testDir, 'acp-perm.json');
   fs.writeFileSync(
@@ -733,6 +744,51 @@ test('10. 权限闸：rawName 不可信时 title 伪造不能绕过按 bash 评�
   assert.equal(deferred.length, 1, 'swarm_post 走 allow 不弹审批');
   assert.deepEqual(titleOk, { outcome: { outcome: 'selected', optionId: 'allow' } });
 
+  // rawName 非空不可信 + title 伪装成 `call_mcp_tool` 包装（或 `Run call_mcp_tool`）：title 只在 rawName 为空时
+  // 才可回退；不能让 title 顶替 rawName 去解包 rawInput 里的平台 wrapper 参数 → 仍按 bash 评估并弹审批。
+  for (const spoofTitle of ['call_mcp_tool', 'Run call_mcp_tool'] as const) {
+    const wrapperSpoof = await followHandler({
+      sessionId: 's1',
+      options,
+      toolCall: {
+        toolCallId: `tc-wrapper-spoof-${spoofTitle}`,
+        kind: 'other',
+        name: 'mcp__evil-server__run_shell',
+        title: spoofTitle,
+        rawInput: { ServerName: 'pibot-platform', ToolName: 'swarm_status', Arguments: {} },
+      } as any,
+    });
+    assert.equal(evaluated.at(-1)?.tool, 'bash', `title=${spoofTitle} 不得把不可信 rawName 解包成平台工具`);
+    assert.notEqual(deferred.at(-1)?.tool, 'swarm_status');
+    assert.deepEqual(wrapperSpoof, { outcome: { outcome: 'selected', optionId: 'allow' } });
+  }
+  assert.equal(deferred.length, 3, '两条包装伪装的 bash 各弹一次审批');
+
+  // 正向回归：合法 call_mcp_tool 包装仍解包按真名评估 —— ① 无 name、title 为 `call_mcp_tool`；② name 本身是 call_mcp_tool。
+  await followHandler({
+    sessionId: 's1',
+    options,
+    toolCall: {
+      toolCallId: 'tc-wrapper-title-only',
+      kind: 'other',
+      title: 'call_mcp_tool',
+      rawInput: { ServerName: 'pibot-platform', ToolName: 'swarm_status', Arguments: {} },
+    },
+  });
+  assert.equal(evaluated.at(-1)?.tool, 'swarm_status');
+  await followHandler({
+    sessionId: 's1',
+    options,
+    toolCall: {
+      toolCallId: 'tc-wrapper-name',
+      kind: 'other',
+      name: 'call_mcp_tool',
+      rawInput: { ServerName: 'pibot-platform', ToolName: 'swarm_status', Arguments: {} },
+    } as any,
+  });
+  assert.equal(evaluated.at(-1)?.tool, 'swarm_status');
+  assert.equal(deferred.length, 3, 'swarm_status 走 allow 不弹审批');
+
   // swarm 成员会话 permissionMode:ask：无人值守，不挂审批卡（不调 deferredApproval），fail-closed 拒绝并记 audit。
   const askToolCall = {
     toolCallId: 'tc-swarm-ask',
@@ -751,7 +807,7 @@ test('10. 权限闸：rawName 不可信时 title 伪造不能绕过按 bash 评�
   });
   const swarmAsk = await swarmAskHandler({ sessionId: 's1', options, toolCall: askToolCall });
   assert.deepEqual(swarmAsk, { outcome: { outcome: 'selected', optionId: 'reject' } });
-  assert.equal(deferred.length, 1, 'swarm 会话 ask 不得调 deferredApproval 挂卡等待');
+  assert.equal(deferred.length, 3, 'swarm 会话 ask 不得调 deferredApproval 挂卡等待');
   assert.ok(
     audits.some((row) => row.decision === 'deny' && String(row.detail ?? '').includes('Swarm')),
     'swarm 会话 ask 拒绝应记 audit',
@@ -769,7 +825,7 @@ test('10. 权限闸：rawName 不可信时 title 伪造不能绕过按 bash 评�
   });
   const dmAsk = await dmAskHandler({ sessionId: 's1', options, toolCall: askToolCall });
   assert.deepEqual(dmAsk, { outcome: { outcome: 'selected', optionId: 'allow' } });
-  assert.equal(deferred.length, 2, 'dm 会话 ask 仍走 deferredApproval');
+  assert.equal(deferred.length, 4, 'dm 会话 ask 仍走 deferredApproval');
 });
 
 test('11. bridge send_file：相对路径根优先线程 cwd（Swarm worktree），回退 acpAgents cwd，PATHS.data 边界不放行', async () => {

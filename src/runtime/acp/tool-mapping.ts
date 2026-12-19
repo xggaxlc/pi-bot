@@ -173,10 +173,10 @@ function pickNonEmptyString(rec: Record<string, unknown>, keys: readonly string[
 }
 
 export function isCallMcpToolWrapper(name?: string, title?: string): boolean {
-  for (const token of candidateToolTokens(name)) {
-    if (token.toLowerCase() === 'call_mcp_tool') return true;
-  }
-  for (const token of candidateToolTokens(title, true)) {
+  // `title` 是模型可伪造的展示字段：只有 name 为空（客户端不给 name）时才允许回退看 title；
+  // name 非空但不可信（如 `mcp__evil-server__run_shell`）时，title 写 `call_mcp_tool` 也不能把它改判成包装调用。
+  const tokens = name?.trim() ? candidateToolTokens(name) : candidateToolTokens(title, true);
+  for (const token of tokens) {
     if (token.toLowerCase() === 'call_mcp_tool') return true;
   }
   return false;
@@ -240,7 +240,9 @@ export function mapAcpToolKindToRegisteredName(
   title?: string,
   rawInput?: unknown,
 ): string {
-  const unwrapped = unwrapMcpToolCallInput(name, title, rawInput);
+  // 与 permission-gate 同一原则：title 是模型可伪造的展示字段，只有 name 为空时才允许回退看 title。
+  const titleHint = name?.trim() ? undefined : title;
+  const unwrapped = unwrapMcpToolCallInput(name, titleHint, rawInput);
   if (unwrapped) {
     const isPlatformServer =
       unwrapped.serverName === undefined || isPlatformMcpServerName(unwrapped.serverName);
@@ -250,11 +252,11 @@ export function mapAcpToolKindToRegisteredName(
     }
     return formatExternalMcpToolName(unwrapped.serverName, unwrapped.toolName);
   }
-  const known = extractKnownPlatformToolName(name) ?? extractKnownPlatformToolName(title, true);
+  const known = extractKnownPlatformToolName(name) ?? extractKnownPlatformToolName(titleHint, true);
   if (known) return known;
-  const builtin = extractBuiltinOrMcpToolName(name) ?? extractBuiltinOrMcpToolName(title, true);
+  const builtin = extractBuiltinOrMcpToolName(name) ?? extractBuiltinOrMcpToolName(titleHint, true);
   if (builtin) return builtin;
-  if (isCallMcpToolWrapper(name, title)) {
+  if (isCallMcpToolWrapper(name, titleHint)) {
     return 'mcp_call';
   }
   switch (kind) {
