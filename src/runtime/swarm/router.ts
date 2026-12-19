@@ -34,6 +34,7 @@ import { renderPrompt } from '../../prompts/render.js';
 import { neutralizeIdentityPrefixes } from '../../security/external-content.js';
 import { extractAndValidateMentions, neutralizeBoardBody } from './mentions.js';
 import { parseRuntimeTaskId, reconcileSwarmOnBoot } from './router-reconcile.js';
+import { acpAgentIdOfMember } from './turn-task.js';
 import {
   ALL_WORKERS_IDLE_TEXT,
   MAX_BOARD_BODY_CHARS,
@@ -82,7 +83,11 @@ export class SwarmRouter {
     private readonly deps: Pick<
       SwarmServiceDeps,
       'db' | 'events' | 'harness' | 'now' | 'releaseApprovals' | 'cancelFollowUpsForConversation'
-    > & { hasBot?: (botId: string) => boolean },
+    > & {
+      hasBot?: (botId: string) => boolean;
+      /** 中断会话上正在跑的 ACP 回合（原生会话无操作）；由 platform-wiring 注入。 */
+      abortAcpConversation?: (conversationId: string) => Promise<void>;
+    },
     private readonly createTurnTask: (ownerConversationId: string, input: { swarmId: string; wakeId: string; memberName: string }) => Promise<string>,
   ) {
     this.callbacks = {
@@ -172,6 +177,15 @@ export class SwarmRouter {
     }
   }
 
+  /** 中断会话上的 ACP 回合（如果正在跑）。原生会话下为空操作，不抛错。 */
+  async abortAcpRun(conversationId: string): Promise<void> {
+    try {
+      await this.deps.abortAcpConversation?.(conversationId);
+    } catch (error) {
+      log.warn(`aborting ACP run of swarm conversation ${conversationId} failed`, error);
+    }
+  }
+
   async abortActiveWork(swarmId: string, at: number, options?: { excludeMember?: string }): Promise<void> {
     cancelQueuedSwarmWakesForSwarm(this.deps.db.db, swarmId, at);
     const runningWakes = listRunningSwarmWakes(this.deps.db.db, swarmId);
@@ -202,6 +216,8 @@ export class SwarmRouter {
     for (const member of listSwarmMemberRows(this.deps.db.db, swarmId)) {
       if (exclude && member.name === exclude) continue;
       if (member.state !== 'killed' && (workingNames.has(member.name) || member.state === 'working')) {
+        // ACP 成员回合跑在 ACP direct-chat 队列里，原生 `conv.abort` 停不了它；先断 ACP 那一侧。
+        await this.abortAcpRun(member.conversationId);
         try {
           const conv = await harness.conversation(conversationIdOf(member.conversationId), bgCtx);
           await conv?.abort(bgCtx);
@@ -389,7 +405,13 @@ export class SwarmRouter {
       if (target !== 'coordinator' && (!targetMember || targetMember.state === 'killed')) continue;
 
       // 如果目标正在 working 且显式 urgent: true，直接尝试 steer 插话，不再额外占用并发槽位。
-      if (target !== 'coordinator' && targetMember?.state === 'working' && input.urgent) {
+      // ACP 成员的会话不走原生 submit（会由原生 runner 跑）：ACP v1 没有 steer，退化为排队唤醒。
+      if (
+        target !== 'coordinator' &&
+        targetMember?.state === 'working' &&
+        input.urgent &&
+        acpAgentIdOfMember(targetMember) === ''
+      ) {
         const steered = await this.tryUrgentSteer(swarm.id, targetMember.conversationId, target, message, at);
         if (steered) {
           recordSteeredSwarmMessage(this.deps.db.db, {
