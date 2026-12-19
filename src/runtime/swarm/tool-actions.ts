@@ -36,7 +36,7 @@ export function formatSwarmStatusText(detail: SwarmDetailView): string {
   } else {
     lines.push('成员花名册：');
     for (const m of detail.members) {
-      const model = m.modelId ? `${m.modelProvider ? `${m.modelProvider}/` : ''}${m.modelId}` : '默认';
+      const model = m.acpAgentId ? `ACP:${m.acpAgentId}` : m.modelId ? `${m.modelProvider ? `${m.modelProvider}/` : ''}${m.modelId}` : '默认';
       const extra = [
         m.role,
         m.state,

@@ -24,16 +24,17 @@ const acpBot = platform.store.createBot({ name: 'RouteAcp', model, acpAgentId: '
 const acpDm = String((await platform.ensureDmThread(acpBot.id)).id);
 
 test('HTTP /api/swarms CRUD, validation, human interjection, model patch, kill, and close', async () => {
-  // ACP bot DM can also create a swarm (no longer rejected).
+  // ACP bot 的 HTTP create 没有 skipKickoff（ACP DM 不消费原生 input queue）→ 明确拒绝并要求走主对话工具。
   const acpRes = await app.request('/api/swarms', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ botId: acpBot.id, conversationId: acpDm, goal: 'acp coordinator room' }),
   });
-  assert.equal(acpRes.status, 201);
-  const acpBody = (await acpRes.json()) as { botId?: string; status?: string };
-  assert.equal(acpBody.botId, acpBot.id);
-  assert.equal(acpBody.status, 'active');
+  assert.equal(acpRes.status, 400);
+  const acpBody = (await acpRes.json()) as { error?: string; code?: string };
+  assert.equal(acpBody.code, 'bad_args');
+  assert.match(acpBody.error ?? '', /\/skill:swarm|swarm 工具/);
+  assert.equal(platform.swarms.getActiveSwarm(acpDm), undefined, '拒绝后不应创建 ACP 协调者 Swarm');
 
   // Create native swarm.
   const createdRes = await app.request('/api/swarms', {

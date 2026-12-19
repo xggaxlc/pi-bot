@@ -3,6 +3,7 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { Conversation, EntryId } from '@earendil-works/pi-durable';
 import { conversationIdOf, conversationKey } from '../../domain/conversation-id.js';
 import { loadAcpConfig } from '../../domain/acp-config.js';
+import type { SwarmMemberRole, SwarmMemberView, SwarmWorkspaceMode } from '../../contracts/swarm.js';
 import { THINKING_LEVELS, type BotConfig, type ModelRef, type ThinkingLevel } from '../../domain/types.js';
 import { resolveSettings } from '../../domain/settings.js';
 import { formatSwarmTaskId } from '../session-kind.js';
@@ -108,6 +109,49 @@ export function resolveMemberAcpAgent(input: {
     return { ok: false, message: `ACP 智能体「${acpAgentId}」已停用，请在「设置 → ACP 智能体」中启用后再添加。可用：${availableText}。` };
   }
   return { ok: true, acpAgentId };
+}
+
+/**
+ * 非工具路径（HTTP / API）给 ACP Bot 开 Swarm 时没有原生协调者回合可跑：ACP DM 不消费 durable input queue，
+ * 直接 `conversation.submit({type:'input'})` 会绕过 ACP 队列。要求走主对话工具/快捷指令路径
+ * （工具 create 传 `skipKickoff: true`，由 ACP 协调者自己接管）。
+ */
+export function acpCoordinatorKickoffError(bot: BotConfig, skipKickoff?: boolean): string | undefined {
+  if (!bot.acpAgentId?.trim() || skipKickoff) return undefined;
+  return 'ACP Bot 的 Swarm 请在主对话用 /skill:swarm 或 swarm 工具创建（ACP 协调者不走原生 kickoff）。';
+}
+
+/** `addMembers` 建会话/落库失败时传给 `guardAndRemoveMemberWorktree` 的最小成员视图（复用行字段默认值）。 */
+export function swarmMemberCleanupTarget(input: {
+  swarmId: string;
+  name: string;
+  botId: string;
+  role: SwarmMemberRole;
+  workspaceMode: SwarmWorkspaceMode;
+  workspacePath: string;
+  workspaceBranch: string;
+  baseCommit: string;
+  boardSeq: number;
+  now: number;
+}): SwarmMemberView {
+  return {
+    swarmId: input.swarmId,
+    name: input.name,
+    botId: input.botId,
+    conversationId: '',
+    role: input.role,
+    state: 'waiting',
+    workspaceMode: input.workspaceMode,
+    workspacePath: input.workspacePath,
+    workspaceBranch: input.workspaceBranch,
+    baseCommit: input.baseCommit,
+    lastDeliveredSeq: input.boardSeq,
+    lastReadSeq: input.boardSeq,
+    wakeCount: 0,
+    error: '',
+    createdAt: input.now,
+    updatedAt: input.now,
+  };
 }
 
 export function resolveMemberModelAndThinking(

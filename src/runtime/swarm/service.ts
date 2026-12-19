@@ -35,12 +35,14 @@ import type { WorkDecisionAnswer } from '../../domain/types.js';
 import { createLogger } from '../../log.js';
 import { renderPrompt } from '../../prompts/render.js';
 import {
+  acpCoordinatorKickoffError,
   clampPositiveInt,
   newSwarmId,
   openMemberConversation,
   resolveMemberAcpAgent,
   resolveMemberModelAndThinking,
   resolveSwarmBudgets,
+  swarmMemberCleanupTarget,
 } from './member-spawn.js';
 import { SwarmStallMonitor } from './monitor.js';
 import { SwarmRouter } from './router.js';
@@ -201,6 +203,8 @@ export class SwarmService {
   ): Promise<{ ok: true; swarm: SwarmDetailView } | { ok: false; code: 'bad_args' | 'not_found' | 'not_dm' | 'conflict'; message: string }> {
     const bot = this.deps.store.getBot(input.botId);
     if (!bot) return { ok: false, code: 'not_found', message: `未知 Bot「${input.botId}」。` };
+    const acpKickoffError = acpCoordinatorKickoffError(bot, input.skipKickoff);
+    if (acpKickoffError) return { ok: false, code: 'bad_args', message: acpKickoffError };
     const conversationId = (input.conversationId ?? '').trim();
     const goal = (input.goal ?? '').trim();
     if (!conversationId || !goal) {
@@ -498,24 +502,10 @@ export class SwarmService {
           await guardAndRemoveMemberWorktree({
             deps: this.deps,
             swarm,
-            member: {
-              swarmId: swarm.id,
-              name: memberName,
-              botId: bot.id,
-              conversationId: '',
-              role,
-              state: 'waiting',
-              workspaceMode,
-              workspacePath,
-              workspaceBranch,
-              baseCommit,
-              lastDeliveredSeq: swarm.boardSeq,
-              lastReadSeq: swarm.boardSeq,
-              wakeCount: 0,
-              error: '',
-              createdAt: at,
-              updatedAt: at,
-            },
+            member: swarmMemberCleanupTarget({
+              swarmId: swarm.id, name: memberName, botId: bot.id, role, workspaceMode,
+              workspacePath, workspaceBranch, baseCommit, boardSeq: swarm.boardSeq, now: at,
+            }),
           }).catch(() => {});
         }
         const msg = error instanceof Error ? error.message : String(error);
