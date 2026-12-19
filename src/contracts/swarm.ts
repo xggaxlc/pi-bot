@@ -134,18 +134,6 @@ export interface SwarmWakeEntryData {
   at: number;
 }
 
-export interface SwarmMemberWorktreeStatus {
-  memberName: string;
-  workspacePath: string;
-  workspaceBranch: string;
-  baseCommit: string;
-  exists: boolean;
-  dirty: boolean;
-  dirtyFiles: string[];
-  ahead: number;
-  error?: string;
-}
-
 export interface SwarmEventPayload {
   botId: string;
   conversationId: string;

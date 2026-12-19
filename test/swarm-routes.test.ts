@@ -189,7 +189,7 @@ test('Swarm routes ignore legacy repoPath/workspace/force and return empty chang
   const killRes = await app.request(`/api/swarms/${created.id}/members/coder/kill`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({}),
+    body: JSON.stringify({ force: true }),
   });
   assert.equal(killRes.status, 200);
   assert.equal(platform.swarms.getSwarm(created.id)!.members.find((m) => m.name === 'coder')?.state, 'killed');

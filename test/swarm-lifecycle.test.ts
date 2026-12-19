@@ -948,3 +948,65 @@ test('closeSwarm normalizes overview.groups, emits updated event, and legacy ter
   assert.equal(platform.swarms.getSwarm(c4.swarm.id)?.overview?.groups[0]?.status, 'done');
   assert.equal(platform.swarms.listSwarms({ conversationId: convId }).find((s) => s.id === c4.swarm.id)?.overview?.groups[0]?.status, 'done');
 });
+
+test('closeSwarm re-reads latest overview after awaits so concurrent updates are preserved and normalized', async () => {
+  const { SwarmService } = await import('../src/runtime/swarm/service.js');
+  const { getSwarmRow } = await import('../src/db/swarms.js');
+  const bot = platform.store.createBot({ name: 'SwarmCloseRaceBot', model: primaryModel });
+  const convId = String((await platform.ensureDmThread(bot.id)).id);
+  const created = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'CloseRace',
+    goal: 'Do not clobber concurrent overview updates',
+    skipKickoff: true,
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+
+  const added = await platform.swarms.addMembers({ swarmId: created.swarm.id, name: 'dev', brief: 'work' });
+  assert.equal(added.ok, true);
+  platform.swarms.updateOverview({
+    swarmId: created.swarm.id,
+    summary: 'Stale summary',
+    groups: [{ id: 'g1', title: 'Initial', status: 'in_progress', members: ['dev'] }],
+  });
+
+  const racingService = new SwarmService({
+    db: platform.db,
+    store: platform.store,
+    events: platform.events,
+    models: platform.models,
+    harness: () => platform.harnessInstance,
+    threads: () => platform.threadService,
+    disableStallMonitor: true,
+    stopBackgroundJobsForConversation: async () => {
+      // Simulate a concurrent overview update landing while closeSwarm awaits member cleanup.
+      platform.swarms.updateOverview({
+        swarmId: created.swarm.id,
+        summary: 'Concurrent summary',
+        groups: [
+          { id: 'g1', title: 'Initial', status: 'done', members: ['dev'] },
+          { id: 'g2', title: 'Followup', status: 'in_progress', members: ['dev'] },
+        ],
+      });
+    },
+  });
+  try {
+    const closed = await racingService.closeSwarm({ swarmId: created.swarm.id, outcome: 'completed' });
+    assert.equal(closed.ok, true);
+    assert.equal(closed.swarm?.overview?.summary, 'Concurrent summary');
+    assert.deepEqual(closed.swarm?.overview?.groups, [
+      { id: 'g1', title: 'Initial', status: 'done', members: ['dev'] },
+      { id: 'g2', title: 'Followup', status: 'done', members: ['dev'] },
+    ]);
+    const dbRow = getSwarmRow(platform.db.db, created.swarm.id);
+    assert.equal(dbRow?.overview?.summary, 'Concurrent summary');
+    assert.deepEqual(dbRow?.overview?.groups, [
+      { id: 'g1', title: 'Initial', status: 'done', members: ['dev'] },
+      { id: 'g2', title: 'Followup', status: 'done', members: ['dev'] },
+    ]);
+  } finally {
+    racingService.stop();
+  }
+});

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { validateToolArguments } from '@earendil-works/pi-ai';
 import './helpers/hermetic-models.js';
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-swarm-plugin-'));
@@ -26,7 +27,7 @@ after(async () => {
 type ToolResult = { output: Array<{ type: string; text: string }>; isError?: boolean };
 type Tool = {
   name: string;
-  parameters?: { properties?: Record<string, unknown> };
+  parameters?: { properties?: Record<string, unknown>; additionalProperties?: unknown };
   execute: (args: Record<string, unknown>, api: unknown, context: unknown) => Promise<ToolResult>;
 };
 
@@ -41,8 +42,14 @@ const apiFor = (conversationId: string) => ({
     platform.harnessInstance.snapshot(doc as never, id as never, context as never),
 });
 
+const validateSwarmArgs = (args: Record<string, unknown>): Record<string, unknown> =>
+  validateToolArguments(
+    swarmTool as never,
+    { type: 'toolCall', id: 'tc-swarm-test', name: 'swarm', arguments: args } as never,
+  ) as Record<string, unknown>;
+
 const callSwarm = (conversationId: string, args: Record<string, unknown>): Promise<ToolResult> =>
-  swarmTool.execute(args, apiFor(conversationId), ctx);
+  swarmTool.execute(validateSwarmArgs(args), apiFor(conversationId), ctx);
 
 const textOf = (result: ToolResult): string => result.output.map((item) => item.text).join('\n');
 
@@ -128,6 +135,12 @@ test('工具 schema 不暴露 envId/repoPath/workspace/force，遗留参数忽�
     assert.equal(Object.hasOwn(nativeProps, key), false, `原生 swarm 工具不应暴露 ${key}`);
     assert.equal(Object.hasOwn(bridgeProps, key), false, `ACP bridge swarm 工具不应暴露 ${key}`);
   }
+  assert.notEqual(swarmTool.parameters?.additionalProperties, false, '原生 swarm schema 需开放以忽略遗留参数');
+
+  // 合法参数仍能通过真实校验链；缺必填或已知字段类型错误仍会被 validateToolArguments 拒绝。
+  assert.doesNotThrow(() => validateSwarmArgs({ action: 'status' }));
+  assert.throws(() => validateSwarmArgs({}), /action/i);
+  assert.throws(() => validateSwarmArgs({ action: 'add', name: 'w', brief: 'b', n: 'bad' }), /n/i);
 
   const { dm } = await createBotDm('SwarmToolRepo');
   const res = await callSwarm(dm, {
@@ -135,6 +148,9 @@ test('工具 schema 不暴露 envId/repoPath/workspace/force，遗留参数忽�
     goal: 'Work without managed worktree',
     title: 'Shared Room',
     repoPath: '/tmp/legacy-ignored-repo',
+    workspace: 'worktree',
+    force: true,
+    envId: 'no-such-env',
   });
   assert.equal(Boolean(res.isError), false, textOf(res));
   const active = platform.swarms.getActiveSwarm(dm);
@@ -149,6 +165,9 @@ test('工具 schema 不暴露 envId/repoPath/workspace/force，遗留参数忽�
     name: 'worker-a',
     brief: 'shared workspace',
     workspace: 'worktree',
+    repoPath: '/tmp/legacy-ignored-repo',
+    force: true,
+    envId: 'no-such-env',
   });
   assert.equal(Boolean(addRes.isError), false, textOf(addRes));
   const detail = platform.swarms.getActiveSwarm(dm)!;
@@ -163,7 +182,14 @@ test('工具 schema 不暴露 envId/repoPath/workspace/force，遗留参数忽�
   assert.doesNotMatch(textOf(statusRes), /worktree:/);
   assert.doesNotMatch(textOf(statusRes), /repo=/);
 
-  const killRes = await callSwarm(dm, { action: 'kill', name: 'worker-a', force: true });
+  const killRes = await callSwarm(dm, {
+    action: 'kill',
+    name: 'worker-a',
+    force: true,
+    repoPath: '/tmp/legacy-ignored-repo',
+    workspace: 'worktree',
+    envId: 'no-such-env',
+  });
   assert.equal(Boolean(killRes.isError), false, textOf(killRes));
   assert.equal(platform.swarms.getActiveSwarm(dm)!.members.find((m) => m.name === 'worker-a')?.state, 'killed');
 

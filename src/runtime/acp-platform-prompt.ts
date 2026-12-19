@@ -14,8 +14,8 @@ export interface AcpPlatformPromptInput {
   taskId?: string;
   fromBotId?: string;
   /**
-   * Swarm 成员是否在独立 git worktree 里工作（线程 `cwd` 指向 worktree）；inherit 成员没有独立工作目录，
-   * 不能声称「你的工作目录是独立的 git worktree」。不传按 inherit 处理。
+   * 旧数据中的 Swarm 成员是否在独立 git worktree 里工作（线程 `cwd` 指向 worktree）；
+   * 默认 inherit 成员不设置独立工作目录，不能声称「你的工作目录是独立的 git worktree」。不传按 inherit 处理。
    */
   isWorktree?: boolean;
 }
@@ -115,7 +115,7 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
       : `成员（会话 ${taskId || 'sw:'}）`;
     const workspaceLine = input.isWorktree
       ? '- 你的工作目录是独立的 git worktree，只在这里改代码；不要修改主 checkout。'
-      : '- 你的工作目录以当前会话环境为准；不要修改其它成员或主 checkout 的目录。';
+      : '- 默认在当前工作目录修改 brief 点名的文件；若 brief 指定了独立 git worktree 或其它目录，则进入该路径工作；只改 brief 授权的文件。';
     const swarmLines = [
       `- 你是当前 Swarm 的${swarmIdentity}；上面身份段里的 Bot 名称/人设/记忆沿用所属 Bot，仅供平台身份归属，不代表你是主对话协调者。`,
       workspaceLine,

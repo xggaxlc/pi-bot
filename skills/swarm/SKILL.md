@@ -33,7 +33,8 @@ swarm({ action: "add", name: "antigravity-1", acpAgentId: "antigravity", brief: 
 ```
 
 - 限制：**ACP 成员 v1 只支持本机环境（local）的 Swarm**——远程环境里 `add acpAgentId` 会被拒绝，远程请用原生模型成员（`model`）；`acpAgentId` 与 `model` / `thinkingLevel` 互斥（ACP 成员的模型由外部智能体自己决定）；v1 不支持对 ACP 成员 `fork`；`swarm({ action: "model", ... })` 对 ACP 成员会被拒绝。
-- ACP 成员与原生模型成员一样共用会话工作目录，通过 `swarm_post` / `swarm_read` / `swarm_status` 在共享消息板协作；没有 `assign_task` / `spawn_subagent` / `send_message` / `message_task` / `report_to_user` 等工具。
+- 工作目录：原生成员的工作目录＝所属 Bot 工作区；ACP 成员优先使用该智能体在设置里配置的 `cwd`，未配置时才回落到所属 Bot 工作区。
+- ACP 成员通过 `swarm_post` / `swarm_read` / `swarm_status` 在共享消息板协作；没有 `assign_task` / `spawn_subagent` / `send_message` / `message_task` / `report_to_user` 等工具。
 - ACP 成员交卷同样在板面写清 commit hash / 改动 / 测试结论；若它没有发帖，平台会把本轮最终回复摘要代发给 `@coordinator`。
 - 成员卡只读展示 ACP 平台徽标（如 `ACP · agy`）。
 
@@ -51,8 +52,9 @@ swarm({ action: "add", name: "antigravity-1", acpAgentId: "antigravity", brief: 
 
 - **先定契约再并行**：多个成员会依赖同一份类型、接口或数据结构时，先由协调者在主对话定稿，再并行派发实现分身。
 - **按文件/模块拆活**：协调者先按文件或模块边界拆活，尽量让成员负责的文件互不重叠；每个 `brief` 写清**允许修改的文件**、**禁止改动的文件**、**工作目录/分支**与**可客观验证的完成判据**。
-- **文件不重叠**：成员直接在共享工作区干活即可，不需要额外开 worktree。
-- **文件会重叠**：给这些成员各自开独立 `git worktree` + 分支工作——协调者在 `brief` 里写明 worktree 路径与分支，或让成员按 `brief` 自行创建；成员只在自己的 worktree 内改动，不碰共享工作区。
+- **工作目录差异**：原生成员工作目录＝所属 Bot 工作区；ACP 成员优先使用该智能体在设置里配置的 `cwd`，未配置时才回落到 Bot 工作区。
+- **文件不重叠**：成员直接在当前工作目录按 `brief` 改指定文件，不需要额外开 worktree；要让原生与 ACP 成员改同一棵树时，`brief` 里务必写清**绝对路径**，避免 ACP 默认 `cwd` 不同改到另一棵树。
+- **文件会重叠**：协调者给这些成员各自开独立 `git worktree` + 分支，`brief` 写明绝对路径与分支，成员只在该 worktree 内改动。
 - **善用批量分片**：
   - 同质多份独立对象用 `tasks` 列表（自动生成 `<name>-1..k` 并把对应分片写进各自 `brief`）；
   - 相同指令的多个平行分身用 `n`（自动生成 `<name>-1..n`）。
@@ -85,6 +87,6 @@ swarm({ action: "add", name: "antigravity-1", acpAgentId: "antigravity", brief: 
 
 1. 把所有成员的改动合到一个地方（目标分支/主工作区），逐一审查合并，检查接口、导出、类型与边界是否一致；
 2. 统一跑最终验证（静态检查与集成/专项测试，如 `npm run typecheck` / `npm run check:fast` / 相关单测）；
-3. 移除临时 worktree（可复用已有的 `git worktree remove` 流程）、删除已合并的临时分支，并清理残留临时文件；
+3. 移除临时 worktree（`git worktree remove <path>`）、删除已合并的临时分支（`git branch -d <branch>`），并清理残留临时文件；
 4. 更新最终 `overview`，调用 `swarm({ action: "close", outcome: "completed", summary: "..." })` 收口；若中途放弃则用 `outcome: "cancelled"`；
 5. 向用户简洁汇总交付内容、改动文件与实际跑过的验证结果。

@@ -407,7 +407,6 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     cancelFollowUpsForConversation: (conversationId) => followUps.cancelForConversation(conversationId),
     stopBackgroundJobsForConversation: (conversationId, reason) =>
       backgroundJobs.stopForConversation(conversationId, reason),
-    environmentsPool: host.environmentsPool,
     listPendingApprovals: (conversationIds) => {
       if (conversationIds.length === 0) return [];
       const idSet = new Set(conversationIds);

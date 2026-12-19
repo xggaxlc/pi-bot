@@ -30,6 +30,7 @@ export function createSwarmPlugin(services: PluginServices) {
     name: 'swarm',
     deferred: true,
     description: renderPrompt('tools/swarm'),
+    // `open: true`：允许遗留参数（envId / repoPath / workspace / force）通过参数校验并被忽略，合法字段仍照常校验类型。
     parameters: obj({
       action: str({
         description:
@@ -63,7 +64,7 @@ export function createSwarmPlugin(services: PluginServices) {
           { description: 'overview 可选：结构化工作组列表（省略时保留现有分组）。' },
         ),
       ),
-    }),
+    }, { open: true }),
     execute: async (rawArgs, api, ctx) => {
       const swarms = services.swarms;
       if (!swarms) return { output: [{ type: 'text' as const, text: 'Swarm服务未启用。' }], isError: true };

@@ -4,7 +4,7 @@ import type { ApprovalRequest, ApprovalSource } from '../contracts/work.js';
 import type { BotDb } from '../db.js';
 import { getEnvironment } from '../domain/environments.js';
 import { expandToolPath, isPathInside, resolveCanonicalPath } from '../domain/path-normalize.js';
-import type { BackgroundApprovalPolicy, Capability } from '../domain/security.js';
+import type { BackgroundApprovalPolicy } from '../domain/security.js';
 import { precheckPromote } from '../domain/skill-promote.js';
 import { isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
 import { isAssignmentSession, isRoutineWorkerSession, isSubagentSession, isSwarmMemberSession } from './session-kind.js';
@@ -24,11 +24,6 @@ export function approvalSessionKindOf(thread?: { taskId?: string } | null): Appr
   if (isSubagentSession(thread)) return 'subagent';
   if (isAssignmentSession(thread)) return 'assignment';
   return 'dm';
-}
-
-/** `swarm` 管理工具已无受管仓库/worktree/force 写分支，管理与消息板动作默认放行。 */
-export function classifySwarmCapability(): { capability: Capability | undefined; reason: string } {
-  return { capability: undefined, reason: '' };
 }
 
 export function approvalSessionKindLabel(kind: ApprovalSessionKind): string {

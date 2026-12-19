@@ -18,7 +18,6 @@ import {
   applyBackgroundApprovalPolicy,
   approvalSessionKindLabel,
   approvalSessionKindOf,
-  classifySwarmCapability,
   enrichApproval,
   formatApprovalResumePrompt,
   isProtectedSecretsTarget,
@@ -700,7 +699,6 @@ export function createApprovals(deps: ApprovalsDeps) {
         return { capability: undefined, reason: '' };
       }
 
-      if (tool === 'swarm') return classifySwarmCapability();
       if (tool === 'ext_test' || tool === 'ext_apply' || tool === 'ext_manage') {
         const targetId = String(args.id ?? args.extId ?? '').trim();
         return {

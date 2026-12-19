@@ -250,7 +250,9 @@ export async function closeSwarmControl(
     closedAt: at,
     now: at,
   });
-  const normalizedOverview = normalizeSwarmOverviewForStatus(outcome, swarm.overview);
+  // 状态置为终态后 updateOverview 会拒绝后续写入；此时重读最新行，避免旧快照覆盖并发概览更新。
+  const latestSwarm = getSwarmRow(ctx.deps.db.db, swarm.id);
+  const normalizedOverview = normalizeSwarmOverviewForStatus(outcome, latestSwarm?.overview);
   if (normalizedOverview && normalizedOverview.groups.length > 0) {
     updateSwarmOverviewRow(
       ctx.deps.db.db,
