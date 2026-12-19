@@ -263,10 +263,19 @@ export async function executeOneTurn(
   ): Promise<void> {
     const storedBot = this.deps.store.getBot(run.botId);
     // 这一轮可以带一个 acpAgentId 覆写（Swarm ACP 成员传进来的 bot 副本）：平台侧 botId/记忆/会话归属
-    // 仍用 store 里的 Bot，只有外部智能体用覆写值。
+    // 仍用 store 里的 Bot，只有外部智能体用覆写值。ACP 成员的模型/思考档由外部智能体自己决定，
+    // 不继承 owner Bot 的 acpModel/acpThinkingLevel（Swarm 成员会话一律不带，同 agent 也不带）。
+    const overrideAgentId = item.agentIdOverride?.trim() || undefined;
+    const dropOwnerAcpPrefs =
+      run.sessionKind === 'swarm' || (overrideAgentId !== undefined && overrideAgentId !== storedBot?.acpAgentId);
     const bot =
-      storedBot && item.agentIdOverride && item.agentIdOverride !== storedBot.acpAgentId
-        ? { ...storedBot, acpAgentId: item.agentIdOverride }
+      storedBot && dropOwnerAcpPrefs
+        ? {
+            ...storedBot,
+            ...(overrideAgentId ? { acpAgentId: overrideAgentId } : {}),
+            acpModel: undefined,
+            acpThinkingLevel: undefined,
+          }
         : storedBot;
     const agentId = bot?.acpAgentId?.trim();
     if (!bot || !agentId) {

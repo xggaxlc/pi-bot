@@ -31,7 +31,14 @@ const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-acp-turns-ws-'))
 after(() => fs.rmSync(workspace, { recursive: true, force: true }));
 
 function makeRunner(
-  runPrompt: (options: { signal?: AbortSignal; prompt: string; agentId?: string; cwd?: string }) => Promise<unknown>,
+  runPrompt: (options: {
+    signal?: AbortSignal;
+    prompt: string;
+    agentId?: string;
+    cwd?: string;
+    model?: string;
+    thinkingLevel?: string;
+  }) => Promise<unknown>,
   bot: Record<string, unknown> | undefined = { id: 'bot-a', name: 'A', acpAgentId: 'agent-x' },
   threadDoc: Record<string, unknown> = {},
 ) {
@@ -222,6 +229,44 @@ test('runWorkerTurn: bot 副本上的 acpAgentId 决定本轮外部智能体（s
   assert.equal(outcome.status, 'completed');
   assert.equal(outcome.text, 'member-done');
   assert.equal(seenAgent, 'agent-member');
+  runner.dispose();
+});
+
+test('runWorkerTurn: Swarm ACP 成员不继承 owner Bot 的 acpModel/acpThinkingLevel', async () => {
+  const ownerBot = {
+    id: 'bot-a',
+    name: 'A',
+    acpAgentId: 'agent-owner',
+    acpModel: 'owner-model',
+    acpThinkingLevel: 'high',
+  };
+  const memberBotCopy = { ...ownerBot, acpAgentId: 'agent-member' };
+  const seen: Array<{ agentId?: string; model?: string; thinkingLevel?: string }> = [];
+  const runner = makeRunner(async (options) => {
+    seen.push({ agentId: options.agentId, model: options.model, thinkingLevel: options.thinkingLevel });
+    return { text: 'ok', sessionId: 's', stopReason: 'end_turn' };
+  }, ownerBot);
+
+  // 不同 agent 的成员：用成员行的 acpAgentId，且不带 owner 的模型/思考档。
+  const member = await runner.runWorkerTurn(
+    workerInput(fakeConversation().conversation, 'c-acp-member', { bot: memberBotCopy, sessionKind: 'swarm' }),
+  );
+  assert.equal(member.status, 'completed');
+  assert.deepEqual(seen[0], { agentId: 'agent-member', model: undefined, thinkingLevel: undefined });
+
+  // 同 agent 的 Swarm 成员会话同样不继承（模型由外部智能体自己决定）。
+  const sameAgent = await runner.runWorkerTurn(
+    workerInput(fakeConversation().conversation, 'c-acp-member-same', { bot: ownerBot, sessionKind: 'swarm' }),
+  );
+  assert.equal(sameAgent.status, 'completed');
+  assert.deepEqual(seen[1], { agentId: 'agent-owner', model: undefined, thinkingLevel: undefined });
+
+  // DM 会话（同一 owner Bot 自己说话）保持现行为：仍用 owner 的 acpModel/acpThinkingLevel。
+  const dm = await runner.runWorkerTurn(
+    workerInput(fakeConversation().conversation, 'c-acp-dm', { bot: ownerBot, sessionKind: 'dm' }),
+  );
+  assert.equal(dm.status, 'completed');
+  assert.deepEqual(seen[2], { agentId: 'agent-owner', model: 'owner-model', thinkingLevel: 'high' });
   runner.dispose();
 });
 
