@@ -798,5 +798,153 @@ test('P2: addMembers rejects fractional n below 1 at maxMembers cap, and updateO
   assert.equal(ov2.swarm?.overview?.summary, 'Keep me');
   assert.equal(ov2.swarm?.overview?.groups.length, 1);
 
-  await platform.swarms.closeSwarm({ swarmId: swId, outcome: 'completed' });
+  const closed = await platform.swarms.closeSwarm({ swarmId: swId, outcome: 'completed' });
+  assert.equal(closed.ok, true);
+  assert.equal(closed.swarm?.overview?.summary, 'Keep me');
+  assert.equal(closed.swarm?.overview?.groups.length, 1);
+  assert.equal(closed.swarm?.overview?.groups.filter((g) => g.status === 'done').length, 1);
+});
+
+test('closeSwarm normalizes overview.groups, emits updated event, and legacy terminal rows read normalized', async () => {
+  const { getSwarmRow, updateSwarmOverviewRow, updateSwarmStatusRow } = await import('../src/db/swarms.js');
+  const bot = platform.store.createBot({ name: 'SwarmOverviewCloseBot', model: primaryModel });
+  const convId = String((await platform.ensureDmThread(bot.id)).id);
+
+  // 1) completed: pending / in_progress / blocked all become done, persisted in DB, and SSE updated emitted.
+  const c1 = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'CloseCompleteOverview',
+    goal: 'Normalize on complete',
+    skipKickoff: true,
+  });
+  assert.equal(c1.ok, true);
+  if (!c1.ok) return;
+  const ov1 = platform.swarms.updateOverview({
+    swarmId: c1.swarm.id,
+    summary: 'Complete summary',
+    groups: [
+      { id: 'g1', title: 'Group 1', status: 'in_progress', members: ['dev'], note: 'coding' },
+      { id: 'g2', title: 'Group 2', status: 'pending', members: ['qa'], note: 'waiting' },
+      { id: 'g3', title: 'Group 3', status: 'blocked', note: 'env' },
+    ],
+  });
+  assert.equal(ov1.ok, true);
+
+  const events1: Array<{ kind: string; swarm: { status: string; overview?: { summary?: string; groups: Array<{ status: string }> } } }> = [];
+  const off1 = platform.events.subscribe((ev) => {
+    if (ev.type === 'swarm') {
+      const data = ev.data as { swarmId?: string; kind: string; swarm: { status: string; overview?: { summary?: string; groups: Array<{ status: string }> } } };
+      if (data.swarmId === c1.swarm.id) events1.push({ kind: data.kind, swarm: data.swarm });
+    }
+  });
+  let closed1;
+  try {
+    closed1 = await platform.swarms.closeSwarm({ swarmId: c1.swarm.id, outcome: 'completed' });
+  } finally {
+    off1();
+  }
+  assert.equal(closed1.ok, true);
+  assert.equal(closed1.swarm?.overview?.summary, 'Complete summary');
+  assert.equal(closed1.swarm?.overview?.updatedAt, closed1.swarm?.closedAt);
+  assert.deepEqual(closed1.swarm?.overview?.groups, [
+    { id: 'g1', title: 'Group 1', status: 'done', members: ['dev'], note: 'coding' },
+    { id: 'g2', title: 'Group 2', status: 'done', members: ['qa'], note: 'waiting' },
+    { id: 'g3', title: 'Group 3', status: 'done', note: 'env' },
+  ]);
+  const dbRow1 = getSwarmRow(platform.db.db, c1.swarm.id);
+  assert.ok(dbRow1?.overview?.groups.every((g) => g.status === 'done'));
+  assert.equal(dbRow1?.overview?.updatedAt, closed1.swarm?.closedAt);
+  const updatedEvent1 = events1.find((e) => e.kind === 'updated');
+  assert.ok(updatedEvent1);
+  assert.equal(updatedEvent1.swarm.status, 'completed');
+  assert.ok(updatedEvent1.swarm.overview?.groups.every((g) => g.status === 'done'));
+
+  // 2) cancelled: in_progress -> pending, blocked/pending/done preserved, summary preserved.
+  const c2 = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'CloseCancelOverview',
+    goal: 'Normalize on cancel',
+    skipKickoff: true,
+  });
+  assert.equal(c2.ok, true);
+  if (!c2.ok) return;
+  platform.swarms.updateOverview({
+    swarmId: c2.swarm.id,
+    summary: 'Cancel summary',
+    groups: [
+      { id: 'g1', title: 'In Progress', status: 'in_progress', members: ['dev'], note: 'half' },
+      { id: 'g2', title: 'Blocked', status: 'blocked', note: 'dep' },
+      { id: 'g3', title: 'Pending', status: 'pending' },
+      { id: 'g4', title: 'Done', status: 'done' },
+    ],
+  });
+  const events2: Array<{ kind: string; swarm: { status: string; overview?: { groups: Array<{ status: string }> } } }> = [];
+  const off2 = platform.events.subscribe((ev) => {
+    if (ev.type === 'swarm') {
+      const data = ev.data as { swarmId?: string; kind: string; swarm: { status: string; overview?: { groups: Array<{ status: string }> } } };
+      if (data.swarmId === c2.swarm.id) events2.push({ kind: data.kind, swarm: data.swarm });
+    }
+  });
+  let closed2;
+  try {
+    closed2 = await platform.swarms.closeSwarm({ swarmId: c2.swarm.id, outcome: 'cancelled' });
+  } finally {
+    off2();
+  }
+  assert.equal(closed2.ok, true);
+  assert.equal(closed2.swarm?.overview?.summary, 'Cancel summary');
+  assert.equal(closed2.swarm?.overview?.updatedAt, closed2.swarm?.closedAt);
+  assert.deepEqual(closed2.swarm?.overview?.groups, [
+    { id: 'g1', title: 'In Progress', status: 'pending', members: ['dev'], note: 'half' },
+    { id: 'g2', title: 'Blocked', status: 'blocked', note: 'dep' },
+    { id: 'g3', title: 'Pending', status: 'pending' },
+    { id: 'g4', title: 'Done', status: 'done' },
+  ]);
+  const dbRow2 = getSwarmRow(platform.db.db, c2.swarm.id);
+  assert.equal(dbRow2?.overview?.groups.some((g) => g.status === 'in_progress'), false);
+  const updatedEvent2 = events2.find((e) => e.kind === 'updated');
+  assert.ok(updatedEvent2);
+  assert.equal(updatedEvent2.swarm.status, 'cancelled');
+  assert.equal(updatedEvent2.swarm.overview?.groups.some((g) => g.status === 'in_progress'), false);
+
+  // 3) summary-only overview (empty groups) keeps summary and original updatedAt untouched.
+  const c3 = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'SummaryOnlyClose',
+    goal: 'Keep summary without groups',
+    skipKickoff: true,
+  });
+  assert.equal(c3.ok, true);
+  if (!c3.ok) return;
+  const ov3 = platform.swarms.updateOverview({ swarmId: c3.swarm.id, summary: 'Only summary' });
+  const ov3At = ov3.swarm?.overview?.updatedAt;
+  const closed3 = await platform.swarms.closeSwarm({ swarmId: c3.swarm.id, outcome: 'completed' });
+  assert.equal(closed3.ok, true);
+  assert.equal(closed3.swarm?.overview?.summary, 'Only summary');
+  assert.deepEqual(closed3.swarm?.overview?.groups, []);
+  assert.equal(closed3.swarm?.overview?.updatedAt, ov3At);
+
+  // 4) legacy un-normalized terminal rows read normalized via getSwarm and listSwarms.
+  const c4 = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'LegacyReadComplete',
+    goal: 'Read legacy completed row',
+    skipKickoff: true,
+  });
+  assert.equal(c4.ok, true);
+  if (!c4.ok) return;
+  updateSwarmOverviewRow(
+    platform.db.db,
+    c4.swarm.id,
+    { summary: 'Old', groups: [{ id: 'g1', title: 'Legacy G1', status: 'in_progress' }], updatedAt: 1000 },
+    1000,
+  );
+  updateSwarmStatusRow(platform.db.db, c4.swarm.id, { status: 'completed', closedAt: 2000, now: 2000 });
+  assert.equal(getSwarmRow(platform.db.db, c4.swarm.id)?.overview?.groups[0]?.status, 'in_progress');
+  assert.equal(platform.swarms.getSwarm(c4.swarm.id)?.overview?.groups[0]?.status, 'done');
+  assert.equal(platform.swarms.listSwarms({ conversationId: convId }).find((s) => s.id === c4.swarm.id)?.overview?.groups[0]?.status, 'done');
 });

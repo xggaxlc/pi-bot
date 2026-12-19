@@ -155,3 +155,30 @@ export interface SwarmEventPayload {
   member?: SwarmMemberView;
   message?: SwarmMessageView;
 }
+
+/**
+ * 按 Swarm 终态归一化 `overview.groups`（纯函数，不修改入参；非终态或无分组时原样返回）：
+ * - `completed`：所有非 `done` 分组（`pending` / `in_progress` / `blocked` / 其它历史值）置为 `done`。
+ * - `cancelled`：仅将 `in_progress` 退回 `pending`（保留 `blocked` / `pending` / `done`）。
+ */
+export function normalizeSwarmOverviewForStatus(
+  status: SwarmStatus,
+  overview: SwarmOverview | undefined,
+): SwarmOverview | undefined {
+  if (!overview || !Array.isArray(overview.groups) || overview.groups.length === 0) return overview;
+  if (status !== 'completed' && status !== 'cancelled') return overview;
+  let changed = false;
+  const groups = overview.groups.map((group) => {
+    if (status === 'completed') {
+      if (group.status === 'done') return group;
+      changed = true;
+      return { ...group, status: 'done' as const };
+    }
+    if (group.status === 'in_progress') {
+      changed = true;
+      return { ...group, status: 'pending' as const };
+    }
+    return group;
+  });
+  return changed ? { ...overview, groups } : overview;
+}

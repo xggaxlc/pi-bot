@@ -3,6 +3,7 @@ export { SwarmRouter } from './router.js';
 export { SwarmStallMonitor, SWARM_STALL_TIMEOUT_MS, SWARM_STALL_CHECK_INTERVAL_MS } from './monitor.js';
 export { createSwarmTurnTask } from './turn-task.js';
 export { extractAndValidateMentions } from './mentions.js';
+export { normalizeSwarmOverviewForStatus } from '../../contracts/swarm.js';
 export {
   SWARM_TURN_TASK_NAME,
   DEFAULT_MAX_MEMBERS,

@@ -318,3 +318,75 @@ test('POST /api/swarms ignores body.envId and derives env from coordinator bot/t
   const badBody = (await badRes.json()) as { error?: string };
   assert.match(badBody.error ?? '', /未知远程环境/);
 });
+
+test('GET/close swarm routes return normalized overview groups for closed and legacy terminal rows', async () => {
+  const { updateSwarmOverviewRow, updateSwarmStatusRow } = await import('../src/db/swarms.js');
+  const routeBot = platform.store.createBot({ name: 'SwarmRouteOverviewBot', model });
+  const routeDm = String((await platform.ensureDmThread(routeBot.id)).id);
+
+  // Close route writes and returns normalized done 1/1.
+  const create1 = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: routeBot.id, conversationId: routeDm, goal: 'normalize on route close' }),
+  });
+  assert.equal(create1.status, 201);
+  const sw1 = (await create1.json()) as { id: string };
+  platform.swarms.updateOverview({
+    swarmId: sw1.id,
+    summary: 'Route summary',
+    groups: [{ id: 'g1', title: 'Only Group', status: 'in_progress' }],
+  });
+  const closeRes = await app.request(`/api/swarms/${sw1.id}/close`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ outcome: 'completed' }),
+  });
+  assert.equal(closeRes.status, 200);
+  const closeBody = (await closeRes.json()) as {
+    swarm: { status: string; overview?: { summary?: string; groups: Array<{ status: string }> } };
+  };
+  assert.equal(closeBody.swarm.status, 'completed');
+  assert.equal(closeBody.swarm.overview?.summary, 'Route summary');
+  assert.equal(closeBody.swarm.overview?.groups.filter((g) => g.status === 'done').length, 1);
+  assert.equal(closeBody.swarm.overview?.groups.length, 1);
+
+  const detail1 = (await (await app.request(`/api/swarms/${sw1.id}`)).json()) as {
+    overview?: { groups: Array<{ status: string }> };
+  };
+  assert.equal(detail1.overview?.groups[0]?.status, 'done');
+
+  // Legacy un-normalized cancelled row fetched through HTTP detail & list routes.
+  const create2 = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: routeBot.id, conversationId: routeDm, goal: 'legacy cancelled route' }),
+  });
+  assert.equal(create2.status, 201);
+  const sw2 = (await create2.json()) as { id: string };
+  updateSwarmOverviewRow(
+    platform.db.db,
+    sw2.id,
+    {
+      summary: 'Legacy cancel',
+      groups: [
+        { id: 'g1', title: 'Run', status: 'in_progress' },
+        { id: 'g2', title: 'Blk', status: 'blocked' },
+      ],
+      updatedAt: 500,
+    },
+    500,
+  );
+  updateSwarmStatusRow(platform.db.db, sw2.id, { status: 'cancelled', closedAt: 600, now: 600 });
+  const detail2 = (await (await app.request(`/api/swarms/${sw2.id}`)).json()) as {
+    overview?: { groups: Array<{ id: string; status: string }> };
+  };
+  assert.deepEqual(detail2.overview?.groups.map((g) => g.status), ['pending', 'blocked']);
+  const list2 = (await (await app.request(`/api/swarms?conversationId=${routeDm}`)).json()) as {
+    swarms: Array<{ id: string; overview?: { groups: Array<{ status: string }> } }>;
+  };
+  assert.deepEqual(
+    list2.swarms.find((s) => s.id === sw2.id)?.overview?.groups.map((g) => g.status),
+    ['pending', 'blocked'],
+  );
+});

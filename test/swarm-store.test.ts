@@ -18,8 +18,11 @@ import {
   listSwarmMemberRows,
   markSwarmWakeRunning,
   settleSwarmWake,
+  toSwarmView,
+  updateSwarmOverviewRow,
   updateSwarmStatusRow,
 } from '../src/db/swarms.js';
+import { normalizeSwarmOverviewForStatus } from '../src/contracts/swarm.js';
 import { extractAndValidateMentions } from '../src/runtime/swarm/mentions.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-swarm-store-'));
@@ -441,4 +444,89 @@ test('P2: deleteSwarmsForBot with createdBefore also cleans orphan members/messa
   assert.equal((sql.prepare('SELECT COUNT(*) AS c FROM swarm_members WHERE swarm_id = ?').get('sw_ghost') as any).c, 0);
   assert.equal((sql.prepare('SELECT COUNT(*) AS c FROM swarm_messages WHERE swarm_id = ?').get('sw_ghost') as any).c, 0);
   assert.equal((sql.prepare('SELECT COUNT(*) AS c FROM swarm_wakes WHERE swarm_id = ?').get('sw_ghost') as any).c, 0);
+});
+
+test('normalizeSwarmOverviewForStatus and toSwarmView normalize terminal overviews without masking raw DB rows', () => {
+  assert.equal(normalizeSwarmOverviewForStatus('completed', undefined), undefined);
+  const emptyOverview = { summary: 'Only summary', groups: [], updatedAt: 100 };
+  assert.equal(normalizeSwarmOverviewForStatus('completed', emptyOverview), emptyOverview);
+  assert.equal(normalizeSwarmOverviewForStatus('cancelled', emptyOverview), emptyOverview);
+
+  const rawOverview = {
+    summary: 'Phase 1',
+    groups: [
+      { id: 'g-pending', title: 'Pending', status: 'pending' as const, members: ['dev'], note: 'wait' },
+      { id: 'g-running', title: 'Running', status: 'in_progress' as const, members: ['dev', 'qa'], note: 'working' },
+      { id: 'g-blocked', title: 'Blocked', status: 'blocked' as const, note: 'needs input' },
+      { id: 'g-done', title: 'Done', status: 'done' as const },
+      { id: 'g-legacy', title: 'Legacy', status: 'unknown_legacy' as 'pending' },
+    ],
+    updatedAt: 200,
+  };
+  const snapshot = structuredClone(rawOverview);
+
+  for (const activeStatus of ['active', 'paused', 'closing'] as const) {
+    assert.equal(normalizeSwarmOverviewForStatus(activeStatus, rawOverview), rawOverview);
+  }
+
+  const completed = normalizeSwarmOverviewForStatus('completed', rawOverview);
+  assert.ok(completed);
+  assert.equal(completed.summary, 'Phase 1');
+  assert.equal(completed.updatedAt, 200);
+  assert.deepEqual(completed.groups, [
+    { id: 'g-pending', title: 'Pending', status: 'done', members: ['dev'], note: 'wait' },
+    { id: 'g-running', title: 'Running', status: 'done', members: ['dev', 'qa'], note: 'working' },
+    { id: 'g-blocked', title: 'Blocked', status: 'done', note: 'needs input' },
+    { id: 'g-done', title: 'Done', status: 'done' },
+    { id: 'g-legacy', title: 'Legacy', status: 'done' },
+  ]);
+  // Already normalized overview keeps the same reference.
+  assert.equal(normalizeSwarmOverviewForStatus('completed', completed), completed);
+
+  const cancelled = normalizeSwarmOverviewForStatus('cancelled', rawOverview);
+  assert.ok(cancelled);
+  assert.equal(cancelled.summary, 'Phase 1');
+  assert.equal(cancelled.updatedAt, 200);
+  assert.deepEqual(cancelled.groups, [
+    { id: 'g-pending', title: 'Pending', status: 'pending', members: ['dev'], note: 'wait' },
+    { id: 'g-running', title: 'Running', status: 'pending', members: ['dev', 'qa'], note: 'working' },
+    { id: 'g-blocked', title: 'Blocked', status: 'blocked', note: 'needs input' },
+    { id: 'g-done', title: 'Done', status: 'done' },
+    { id: 'g-legacy', title: 'Legacy', status: 'unknown_legacy' },
+  ]);
+  assert.deepEqual(rawOverview, snapshot);
+
+  // Legacy terminal DB rows: raw getSwarmRow keeps stored JSON, while toSwarmView returns normalized groups.
+  const t0 = 1_700_007_000_000;
+  insertSwarm(sql, {
+    id: 'sw_legacy_done',
+    botId: 'bot-a',
+    coordinatorConversationId: 'legacy-dm-done',
+    title: 'LegacyDone',
+    goal: 'Read normalization',
+    now: t0,
+  });
+  updateSwarmOverviewRow(sql, 'sw_legacy_done', rawOverview, t0 + 1);
+  assert.equal(toSwarmView(getSwarmRow(sql, 'sw_legacy_done')!, []).overview?.groups[1]?.status, 'in_progress');
+  updateSwarmStatusRow(sql, 'sw_legacy_done', { status: 'completed', closedAt: t0 + 2, now: t0 + 2 });
+  assert.equal(getSwarmRow(sql, 'sw_legacy_done')!.overview?.groups[1]?.status, 'in_progress');
+  const doneView = toSwarmView(getSwarmRow(sql, 'sw_legacy_done')!, []);
+  assert.equal(doneView.overview?.summary, 'Phase 1');
+  assert.ok(doneView.overview?.groups.every((g) => g.status === 'done'));
+
+  insertSwarm(sql, {
+    id: 'sw_legacy_cancel',
+    botId: 'bot-a',
+    coordinatorConversationId: 'legacy-dm-cancel',
+    title: 'LegacyCancel',
+    goal: 'Cancel read normalization',
+    now: t0 + 10,
+  });
+  updateSwarmOverviewRow(sql, 'sw_legacy_cancel', rawOverview, t0 + 11);
+  updateSwarmStatusRow(sql, 'sw_legacy_cancel', { status: 'cancelled', closedAt: t0 + 12, now: t0 + 12 });
+  assert.equal(getSwarmRow(sql, 'sw_legacy_cancel')!.overview?.groups[1]?.status, 'in_progress');
+  const cancelView = toSwarmView(getSwarmRow(sql, 'sw_legacy_cancel')!, []);
+  assert.equal(cancelView.overview?.groups.some((g) => g.status === 'in_progress'), false);
+  assert.equal(cancelView.overview?.groups[1]?.status, 'pending');
+  assert.equal(cancelView.overview?.groups[2]?.status, 'blocked');
 });

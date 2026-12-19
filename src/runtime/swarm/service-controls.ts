@@ -1,5 +1,5 @@
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
-import type { SwarmView } from '../../contracts/swarm.js';
+import { normalizeSwarmOverviewForStatus, type SwarmView } from '../../contracts/swarm.js';
 import {
   appendSwarmMessageTx,
   cancelQueuedSwarmWakesForSwarm,
@@ -10,6 +10,7 @@ import {
   resetSwarmAutoWakeCount,
   resetSwarmBotMessageCount,
   updateSwarmMemberStateRow,
+  updateSwarmOverviewRow,
   updateSwarmStatusRow,
 } from '../../db/swarms.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
@@ -249,6 +250,18 @@ export async function closeSwarmControl(
     closedAt: at,
     now: at,
   });
+  const normalizedOverview = normalizeSwarmOverviewForStatus(outcome, swarm.overview);
+  if (normalizedOverview && normalizedOverview.groups.length > 0) {
+    updateSwarmOverviewRow(
+      ctx.deps.db.db,
+      swarm.id,
+      {
+        ...normalizedOverview,
+        updatedAt: at,
+      },
+      at,
+    );
+  }
   const summaryText = (input.summary ?? '').trim();
   const { message } = appendSwarmMessageTx(ctx.deps.db.db, {
     swarmId: swarm.id,
@@ -259,6 +272,7 @@ export async function closeSwarmControl(
     now: at,
   });
   ctx.router.publishEvent(swarm.id, 'message', { message });
+  ctx.router.publishEvent(swarm.id, 'updated');
   return { ok: true, message: `Swarm已${outcome === 'completed' ? '完成并收口' : '取消'}。`, swarm: ctx.router.viewOf(swarm.id) };
 }
 
