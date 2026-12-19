@@ -357,8 +357,8 @@ export class ConversationService {
     return runAcpWorkerTurnImpl.call(this as unknown as ConversationServiceInternal, input);
   }
 
-  async abortAcpIfActive(conversationId: string): Promise<void> {
-    return abortAcpIfActiveImpl.call(this as unknown as ConversationServiceInternal, conversationId);
+  async abortAcpIfActive(conversationId: string, options?: { clearQueue?: boolean }): Promise<void> {
+    return abortAcpIfActiveImpl.call(this as unknown as ConversationServiceInternal, conversationId, options);
   }
 
   hasActiveAcpRun(conversationId: string): boolean {

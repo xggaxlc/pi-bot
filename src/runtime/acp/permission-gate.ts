@@ -224,10 +224,13 @@ function mapAcpPermissionToolCall(
   const rawInput = asRecord(toolCall?.rawInput);
   const unwrappedMcp = unwrapMcpToolCallInput(rawName, title, rawInput);
   // 有些客户端不经 `call_mcp_tool` 包装，直接把平台 MCP 工具名（`mcp__pibot-platform__x`、`pibot-platform/x`）
-  // 放在 name / title 里；不识别就会兜底成 bash，误判成 shell 审批。
+  // 放在 name 里；也有客户端把 name 留空、把工具名放在 title 里。title 是模型可伪造的展示字段：
+  // 只有 rawName 为空时才回退看 title；rawName 非空但不可信（如 `mcp__evil-server__run_shell`）时必须继续按
+  // 原兜底（bash 等）评估，绝不能因为 title 写了平台工具名就放行。
   const directPlatformTool = unwrappedMcp
     ? undefined
-    : extractTrustedPlatformToolName(rawName) ?? extractTrustedPlatformToolName(title);
+    : extractTrustedPlatformToolName(rawName) ??
+      (rawName ? undefined : extractTrustedPlatformToolName(title));
   const effectiveArgRec = unwrappedMcp?.arguments ?? rawInput;
   const paths = extractPaths(cwd, rawInput, toolCall?.locations);
   const primaryPath = paths[0];
@@ -405,7 +408,7 @@ export function createAcpPermissionHandler(
     if (mode === 'follow_policy' && verdict.decision === 'allow') {
       return selectAllowPermissionOutcome(options, false);
     }
-    if (mode === 'ask' && input.sessionKind === 'routine') {
+    if (mode === 'ask' && (input.sessionKind === 'routine' || input.sessionKind === 'swarm')) {
       input.services.db.audit({
         botId: input.botId,
         conversationId: input.conversationId,
@@ -413,7 +416,10 @@ export function createAcpPermissionHandler(
         tool: mapped.displayTool,
         capability: verdict.capability,
         decision: 'deny',
-        detail: '定时任务无人值守，无法等待 ACP 权限审批。',
+        detail:
+          input.sessionKind === 'routine'
+            ? '定时任务无人值守，无法等待 ACP 权限审批。'
+            : 'Swarm 成员会话无人值守，无法等待 ACP 权限审批。',
       });
       return selectRejectPermissionOutcome(options);
     }

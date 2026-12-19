@@ -11,7 +11,9 @@ import {
   isProtectedSecretsCwd,
   isDirectory,
   dataRoot,
+  dropQueuedItemsAsCancelled,
 } from './shared.js';
+import type { AcpAbortOptions } from './types.js';
 import type { AcpDirectChatRunnerInternal } from './internal.js';
 
 export function resolveWorkingDir(
@@ -69,9 +71,14 @@ export async function persistSessionId(this: AcpDirectChatRunnerInternal, conver
     }, ctx);
   }
 
-export async function abort(this: AcpDirectChatRunnerInternal, conversationId: string): Promise<void> {
+export async function abort(this: AcpDirectChatRunnerInternal, conversationId: string, options?: AcpAbortOptions): Promise<void> {
     const run = this.runs.get(conversationId);
     if (!run) return;
+    if (options?.clearQueue) {
+      // Swarm 成员中止：队列里残留的唤醒（尚未开跑）同步摘掉并结算 cancelled，不再继续执行。
+      dropQueuedItemsAsCancelled(run);
+      this.projector.emitNow(conversationId, run);
+    }
     run.cancelRequested = true;
     run.currentAbort?.abort();
     await new Promise<void>((resolve) => {
@@ -92,7 +99,7 @@ export async function abort(this: AcpDirectChatRunnerInternal, conversationId: s
 export async function resetSession(this: AcpDirectChatRunnerInternal, conversationId: string, bot: BotConfig): Promise<void> {
     const run = this.runs.get(conversationId);
     if (run) {
-      run.queue.length = 0;
+      dropQueuedItemsAsCancelled(run);
       await this.abort(conversationId);
       await run.loopPromise?.catch(() => {});
     }
@@ -110,7 +117,7 @@ export async function abortAll(this: AcpDirectChatRunnerInternal): Promise<void>
     for (const id of ids) {
       const run = this.runs.get(id);
       if (run) {
-        run.queue.length = 0;
+        dropQueuedItemsAsCancelled(run);
       }
     }
     await Promise.all(ids.map((id) => this.abort(id)));
