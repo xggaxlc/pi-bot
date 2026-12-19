@@ -146,14 +146,13 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
 
     const cwd = resolveWorkingDir(input.cwd || config.cwd);
     const timeoutSec = resolvePromptTimeoutSec(input.timeoutSec, config.timeoutSec);
-
+    input.onActivity?.();
     const existingWarm = input.sessionId
       ? this.pool.get(this.pool.warmKey(input.agentId, input.sessionId, input.sessionScope))
       : undefined;
 
     if (existingWarm && this.pool.isReusable(existingWarm, cwd)) {
       input.onSessionId?.(input.sessionId!);
-      input.onActivity?.();
       return await this.pool.enqueue(existingWarm, () =>
         this.executePromptTurn(existingWarm, config, input, timeoutSec),
       );
@@ -200,6 +199,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
     let knownSessionId: string | undefined;
     let knownSupportsLoadSession = false;
     try {
+      input.onActivity?.();
       const supportsCloseSession = Boolean(spawned.init.agentCapabilities?.sessionCapabilities?.close);
       const supportsLoadSession = Boolean(spawned.init.agentCapabilities?.loadSession);
       knownSupportsLoadSession = supportsLoadSession;
@@ -321,7 +321,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
 
       // Cap the number of live external CLIs before this one starts a turn.
       await this.pool.enforceWarmSessionLimit(key);
-
+      input.onActivity?.();
       return await this.pool.enqueue(entry, () =>
         this.executePromptTurn(entry, config, input, timeoutSec),
       );

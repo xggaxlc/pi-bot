@@ -356,7 +356,7 @@ test('5. background:true 时权限 ask 自动拒绝并审计（不建 approval�
   const params = {
     sessionId: 's1',
     options,
-    toolCall: { toolCallId: 'c1', kind: 'execute', title: 'npm test' },
+    toolCall: { toolCallId: 'c1', kind: 'execute', title: 'npm test', rawInput: { command: 'npm test' } },
   } as never;
 
   const makeHandler = (background: boolean) =>

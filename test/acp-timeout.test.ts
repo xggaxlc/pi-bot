@@ -445,6 +445,46 @@ test('per-turn idleTimeoutMs 不施加默认 maxTurnWallClockMs 硬上限，且�
   }
 });
 
+test('冷启动阶段在入口、spawn/initialize、session/new 与 enqueue 前均触发 onActivity', async () => {
+  const cfgPath = path.join(testDir, 'acp-cold-activity.json');
+  const manager = new AcpClientManager({ probeTimeoutMs: 5000 });
+  manager.upsertAgent(
+    'cold-agent',
+    {
+      name: 'Cold Agent',
+      command: process.execPath,
+      args: [fixturePath],
+      cwd: workspaceDir,
+      permissionMode: 'follow_policy',
+      timeoutSec: 60,
+    },
+    cfgPath,
+  );
+  const events: string[] = [];
+  try {
+    const res = await manager.runPrompt({
+      agentId: 'cold-agent',
+      prompt: 'ECHO:ok',
+      cwd: workspaceDir,
+      customPath: cfgPath,
+      onActivity: () => events.push('activity'),
+      onSessionId: () => events.push('session'),
+      onUpdate: (ev) => {
+        if (ev.type === 'text') events.push('text');
+      },
+    });
+    assert.ok(res.text.includes('ok'));
+    const sessionIdx = events.indexOf('session');
+    const firstTextIdx = events.indexOf('text');
+    assert.ok(sessionIdx >= 2, `spawn/initialize 前后应已触发至少 2 次 onActivity，实际: ${JSON.stringify(events)}`);
+    assert.ok(firstTextIdx > sessionIdx, `应先完成建会话再产出正文，实际: ${JSON.stringify(events)}`);
+    const beforeTextActivities = events.slice(0, firstTextIdx).filter((e) => e === 'activity').length;
+    assert.ok(beforeTextActivities >= 4, `冷启动至下发 prompt 应至少触发 4 次 onActivity，实际 ${beforeTextActivities}: ${JSON.stringify(events)}`);
+  } finally {
+    await manager.closeAll();
+  }
+});
+
 test('runner 级回归（真 manager）：bridge hold 与审批等待超过空闲窗口仍完成，静默仍超时', async () => {
   const cfgPath = path.join(testDir, 'acp-runner-hold.json');
   const manager = new AcpClientManager({ probeTimeoutMs: 5000, maxTurnWallClockMs: 5000 });
@@ -465,12 +505,12 @@ test('runner 级回归（真 manager）：bridge hold 与审批等待超过空�
     store: { getBot: (id: string) => (id === 'bot-hold' ? bot : undefined) },
     db: { audit: () => {}, getApproval: () => undefined, createApproval: () => { throw new Error('unexpected'); } },
     searchMemory: async () => {
-      await delay(550);
+      await delay(1500);
       return 'runner-bridge-hold-ok';
     },
     evaluateCall: async () => ({ decision: 'ask' as const, capability: 'fs.write.workspace' }),
     deferApproval: async () => {
-      await delay(550);
+      await delay(1500);
       return { status: 'approved' as const };
     },
     broadcastEvent: () => {},
@@ -505,7 +545,7 @@ test('runner 级回归（真 manager）：bridge hold 与审批等待超过空�
   });
 
   try {
-    // 1. bridge MCP tool hold (550ms > 250ms idle timeout)
+    // 1. bridge MCP tool hold (1500ms >= 2.5x 600ms idle timeout)
     const c1 = makeConv();
     const bridgeOut = await runner.runWorkerTurn({
       conversation: c1.conversation,
@@ -514,13 +554,13 @@ test('runner 级回归（真 manager）：bridge hold 与审批等待超过空�
       modelPrompt: 'CALL_MCP:memory_search:{"query":"hold"}',
       displayText: 'bridge',
       sessionKind: 'swarm',
-      timeoutMs: 250,
+      timeoutMs: 600,
       idleTimeout: true,
     });
     assert.equal(bridgeOut.status, 'completed', bridgeOut.error);
     assert.ok(bridgeOut.text.includes('runner-bridge-hold-ok'));
 
-    // 2. permission approval wait hold (550ms > 250ms idle timeout)
+    // 2. permission approval wait hold (1500ms >= 2.5x 600ms idle timeout)
     const c2 = makeConv();
     const permOut = await runner.runWorkerTurn({
       conversation: c2.conversation,
@@ -529,7 +569,7 @@ test('runner 级回归（真 manager）：bridge hold 与审批等待超过空�
       modelPrompt: 'ASK_PERMISSION_WRITE',
       displayText: 'perm',
       sessionKind: 'swarm',
-      timeoutMs: 250,
+      timeoutMs: 600,
       idleTimeout: true,
     });
     assert.equal(permOut.status, 'completed', permOut.error);
@@ -541,10 +581,10 @@ test('runner 级回归（真 manager）：bridge hold 与审批等待超过空�
       conversation: c3.conversation,
       conversationId: 'conv-runner-hang',
       bot,
-      modelPrompt: 'DELAY_MS:1500',
+      modelPrompt: 'DELAY_MS:2500',
       displayText: 'hang',
       sessionKind: 'swarm',
-      timeoutMs: 200,
+      timeoutMs: 600,
       idleTimeout: true,
     });
     assert.equal(hangOut.status, 'timeout');

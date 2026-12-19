@@ -247,7 +247,14 @@ function hasUnexpectedPlatformShellField(
   }
   if (platformTool === 'memory_files') {
     const nestedInsideArgs = inner ? inner.hasNestedShellKey : outer.hasNestedShellKey;
-    if (outer.hasCmdKey || outer.suspicious || nestedInsideArgs) return true;
+    if (
+      outer.hasCmdKey ||
+      outer.suspicious ||
+      nestedInsideArgs ||
+      outer.commands.some((cmd) => !MEMORY_FILES_COMMANDS.has(cmd.toLowerCase()))
+    ) {
+      return true;
+    }
     if (effectiveArgs && Object.prototype.hasOwnProperty.call(effectiveArgs, 'command')) {
       const cmdVal = effectiveArgs.command;
       if (cmdVal !== undefined && cmdVal !== null) {
@@ -277,11 +284,13 @@ interface MappedToolCall {
 
 interface PermissionToolInfo {
   rawName: string;
+  rawKind: string;
   title: string;
   titleHint: string | undefined;
   rawInput: Record<string, unknown> | undefined;
   unwrappedMcp: UnwrappedMcpToolCall | undefined;
   directPlatformTool: string | undefined;
+  trustedPlatformTool: string | undefined;
   isTrustedOrWrapper: boolean;
   inferredKind: string;
   effectiveKind: string;
@@ -289,6 +298,7 @@ interface PermissionToolInfo {
   outerShell: ShellFieldScan;
   innerShell: ShellFieldScan | undefined;
   unexpectedPlatformShell: boolean;
+  hasNonPlatformShellSignal: boolean;
 }
 
 function inferToolKindFromName(rawName: string): string {
@@ -390,11 +400,13 @@ function resolvePermissionToolInfo(toolCall: RequestPermissionRequest['toolCall'
 
   return {
     rawName,
+    rawKind,
     title,
     titleHint,
     rawInput,
     unwrappedMcp,
     directPlatformTool,
+    trustedPlatformTool,
     isTrustedOrWrapper,
     inferredKind,
     effectiveKind,
@@ -402,6 +414,7 @@ function resolvePermissionToolInfo(toolCall: RequestPermissionRequest['toolCall'
     outerShell,
     innerShell,
     unexpectedPlatformShell,
+    hasNonPlatformShellSignal,
   };
 }
 
@@ -414,43 +427,69 @@ function mapAcpPermissionToolCall(
   const toolCall = params.toolCall;
   const {
     rawName,
+    rawKind,
     title,
     titleHint,
     rawInput,
     unwrappedMcp,
     directPlatformTool,
+    trustedPlatformTool,
+    isTrustedOrWrapper,
+    inferredKind,
     effectiveKind: kind,
     outerShell,
     innerShell,
     unexpectedPlatformShell,
+    hasNonPlatformShellSignal,
   } = info;
   const effectiveArgRec = unwrappedMcp?.arguments ?? rawInput;
   const paths = extractPaths(cwd, rawInput, toolCall?.locations);
   const primaryPath = paths[0];
-  // rawName 非空时 title 绝不能成为 evalArgs.command，避免模型用良性 title 掩盖真实 Arguments.command。
-  const extractedCommand =
-    (innerShell?.command || outerShell.command) ||
-    (!rawName && kind === 'execute' ? title : '');
+  const realShellCommand = innerShell?.command || outerShell.command;
+  // rawName 非空时 title 绝不能成为 evalArgs.command；即使 rawName 为空，title 回退也仅作策略识别，必须 forceAsk。
+  const titleFallbackCommand = !realShellCommand && !rawName && kind === 'execute' ? title : '';
+  const evalCommand = realShellCommand || titleFallbackCommand;
   const url = pickString(effectiveArgRec, ['url', 'uri']) || pickString(rawInput, ['url', 'uri']);
   const safeFallbackCommand = rawName || unwrappedMcp?.toolName || title || 'acp-tool';
+  const hasShellAnomaly = outerShell.suspicious || Boolean(innerShell?.suspicious);
+  const isCleanNativeExecute =
+    !isTrustedOrWrapper &&
+    !isSpoofableNonBuiltinName(rawName) &&
+    Boolean(realShellCommand) &&
+    !outerShell.hasCmdKey &&
+    !outerShell.hasNestedShellKey &&
+    !hasShellAnomaly &&
+    ((inferredKind === 'execute' && (!rawKind || rawKind === 'other' || rawKind === 'execute')) ||
+      (!rawName && !inferredKind && rawKind === 'execute'));
 
   let evalTool = 'bash';
-  let evalArgs: Record<string, unknown> = { command: extractedCommand || safeFallbackCommand };
-  let forceAsk = !extractedCommand || outerShell.suspicious || Boolean(innerShell?.suspicious);
+  let evalArgs: Record<string, unknown> = { command: evalCommand || safeFallbackCommand };
+  let forceAsk = true;
   let displayTool = unwrappedMcp
     ? mapAcpToolKindToRegisteredName(undefined, rawName, titleHint, rawInput)
     : directPlatformTool ?? (rawName || kind || 'acp_tool');
 
-  if (unexpectedPlatformShell) {
+  if (trustedPlatformTool && unexpectedPlatformShell) {
+    // 平台工具夹带额外 command/cmd 时不得降级为 bash allow（会绕过 platform.write 审批）：保留原工具评估并强制审批。
+    evalTool = trustedPlatformTool;
+    evalArgs = unwrappedMcp?.arguments ?? rawInput ?? {};
+    displayTool = trustedPlatformTool;
+    forceAsk = true;
+  } else if (
+    unwrappedMcp &&
+    !trustedPlatformTool &&
+    (!unwrappedMcp.serverName || !VALID_EXTERNAL_MCP_SERVER_RE.test(unwrappedMcp.serverName))
+  ) {
+    // 缺或非法 ServerName 一律 fail-closed 按 bash 评估并无条件强制审批（不被 shell 信号分支遮蔽）。
     evalTool = 'bash';
-    evalArgs = { command: extractedCommand || safeFallbackCommand };
+    evalArgs = { command: evalCommand || rawName || unwrappedMcp.toolName || 'acp-mcp-invalid-server' };
     displayTool = 'bash';
-    forceAsk = !extractedCommand || outerShell.suspicious || Boolean(innerShell?.suspicious);
-  } else if (kind === 'execute') {
+    forceAsk = true;
+  } else if (hasNonPlatformShellSignal || kind === 'execute') {
     evalTool = 'bash';
-    evalArgs = { command: extractedCommand || (rawName ? rawName : 'acp-execute') };
+    evalArgs = { command: evalCommand || (rawName ? rawName : 'acp-execute') };
     displayTool = 'bash';
-    forceAsk = !extractedCommand || outerShell.suspicious || Boolean(innerShell?.suspicious);
+    forceAsk = !isCleanNativeExecute;
   } else if (kind === 'fetch') {
     evalTool = 'web_fetch';
     evalArgs = { url: url || title };
@@ -471,25 +510,11 @@ function mapAcpPermissionToolCall(
       displayTool = `acp_${kind}`;
     }
   } else if (unwrappedMcp) {
-    const serverName = unwrappedMcp.serverName;
-    const isTrustedPlatformServer =
-      isPlatformMcpServerName(serverName) &&
-      !displayTool.startsWith('mcp_') &&
-      displayTool !== 'acp_step';
-    if (isTrustedPlatformServer) {
-      evalTool = displayTool;
+    if (trustedPlatformTool) {
+      evalTool = trustedPlatformTool;
       evalArgs = unwrappedMcp.arguments ?? {};
+      displayTool = trustedPlatformTool;
       forceAsk = false;
-    } else if (!serverName || !VALID_EXTERNAL_MCP_SERVER_RE.test(serverName)) {
-      // 缺或非法 ServerName 一律 fail-closed 按 bash 评估，禁止落 mcp_call/network 自动放行。
-      evalTool = 'bash';
-      evalArgs = { command: extractedCommand || rawName || unwrappedMcp.toolName || 'acp-mcp-invalid-server' };
-      displayTool = 'bash';
-      forceAsk = true;
-    } else if (extractedCommand) {
-      evalTool = 'bash';
-      evalArgs = { command: extractedCommand };
-      forceAsk = outerShell.suspicious || Boolean(innerShell?.suspicious);
     } else {
       evalTool = displayTool.startsWith('mcp_') ? displayTool : 'mcp_call';
       evalArgs = {
@@ -513,7 +538,7 @@ function mapAcpPermissionToolCall(
     : { ...rawInput };
   const displayArgs: Record<string, unknown> = {
     ...baseDisplayArgs,
-    ...(extractedCommand ? { command: extractedCommand } : {}),
+    ...(realShellCommand ? { command: realShellCommand } : {}),
     ...(primaryPath ? { path: primaryPath } : {}),
     ...(url ? { url } : {}),
     ...(title && !unwrappedMcp ? { title } : {}),
@@ -525,7 +550,7 @@ function mapAcpPermissionToolCall(
       ? `${unwrappedMcp.serverName}/${unwrappedMcp.toolName}`
       : unwrappedMcp.toolName
     : '';
-  const summaryTarget = extractedCommand || primaryPath || url || mcpTarget || title || rawName || kind || '工具调用';
+  const summaryTarget = evalCommand || primaryPath || url || mcpTarget || title || rawName || kind || '工具调用';
   const displayReason = `[acp:${agentId}] ${summaryTarget}`.slice(0, 200);
 
   return {

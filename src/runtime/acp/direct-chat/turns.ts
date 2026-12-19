@@ -555,6 +555,7 @@ export async function executeOneTurn(
       });
 
     const runWithSession = async (sessionIdToUse?: string) => {
+      touchRunActivity(run);
       return await this.manager.runPrompt({
         agentId,
         prompt: item.modelPrompt,

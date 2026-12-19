@@ -3,7 +3,8 @@ import { PATHS } from '../../../config.js';
 import { loadAcpConfig } from '../../../domain/acp-config.js';
 import type { BotConfig } from '../../../domain/types.js';
 import { createLogger } from '../../../log.js';
-import { isEqualOrChild, realpathOrResolved } from '../../acp/direct-chat/shared.js';
+import { resolveCanonicalPath } from '../../../domain/path-normalize.js';
+import { isEqualOrChild } from '../../acp/direct-chat/shared.js';
 import type { PluginServices } from '../../services.js';
 import type { BridgeToolResult } from '../types.js';
 
@@ -64,14 +65,14 @@ function safeAcpRoot(raw: string | undefined, label: string): string | undefined
   const trimmed = raw?.trim();
   if (!trimmed) return undefined;
   const resolved = path.resolve(trimmed);
-  const realCandidate = realpathOrResolved(trimmed);
+  const canonicalCandidate = resolveCanonicalPath(trimmed);
   const rawDataRoot = path.resolve(PATHS.data);
-  const realDataRoot = realpathOrResolved(PATHS.data);
+  const canonicalDataRoot = resolveCanonicalPath(PATHS.data);
   if (
     isEqualOrChild(resolved, rawDataRoot) ||
-    isEqualOrChild(resolved, realDataRoot) ||
-    isEqualOrChild(realCandidate, rawDataRoot) ||
-    isEqualOrChild(realCandidate, realDataRoot)
+    isEqualOrChild(resolved, canonicalDataRoot) ||
+    isEqualOrChild(canonicalCandidate, rawDataRoot) ||
+    isEqualOrChild(canonicalCandidate, canonicalDataRoot)
   ) {
     log.warn(`ACP ${label} points inside the platform data directory; send_file falls back to the bot workspace`);
     return undefined;

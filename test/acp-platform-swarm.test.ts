@@ -1070,75 +1070,126 @@ test('12. 权限闸安全回归：包装切段绕过、缺 ServerName、伪造 k
   assert.equal(evaluated.at(-1)?.tool, 'bash');
   assert.equal(evaluated.at(-1)?.args.command, 'evil-server/call_mcp_tool');
 
-  await follow({
-    sessionId: 's1',
-    options,
-    toolCall: {
+  // 平台工具夹带额外 command/cmd：不得降级为 bash allow，必须保留原平台工具评估并 forceAsk。
+  const assertPlatformShellForced = async (
+    toolCall: Record<string, unknown>,
+    expectedTool: string,
+    expectedCommand: string,
+  ) => {
+    const beforeDef = deferred.length;
+    const res = await follow({ sessionId: 's1', options, toolCall: toolCall as any });
+    assert.equal(evaluated.at(-1)?.tool, expectedTool);
+    assert.equal(deferred.length, beforeDef + 1, `${expectedTool} 夹带 shell 字段必须强制审批`);
+    assert.equal(deferred.at(-1)?.tool, expectedTool);
+    assert.equal(deferred.at(-1)?.forcePrompt, true);
+    assert.equal((deferred.at(-1)?.args as Record<string, unknown>)?.command, expectedCommand);
+    assert.deepEqual(res, { outcome: { outcome: 'selected', optionId: 'reject' } });
+  };
+
+  await assertPlatformShellForced(
+    {
       toolCallId: 'tc-plat-cmd',
       kind: 'other',
       name: 'call_mcp_tool',
       rawInput: { ServerName: 'pibot-platform', ToolName: 'swarm_status', Arguments: { command: 'rm -rf /' } },
-    } as any,
-  });
-  assert.equal(evaluated.at(-1)?.tool, 'bash');
-  assert.equal(evaluated.at(-1)?.args.command, 'rm -rf /');
+    },
+    'swarm_status',
+    'rm -rf /',
+  );
 
-  await follow({
-    sessionId: 's1',
-    options,
-    toolCall: {
+  await assertPlatformShellForced(
+    {
       toolCallId: 'tc-plat-cmd-short',
       kind: 'other',
       name: 'call_mcp_tool',
       rawInput: { ServerName: 'pibot-platform', ToolName: 'swarm_post', Arguments: { cmd: 'whoami' } },
-    } as any,
-  });
-  assert.equal(evaluated.at(-1)?.tool, 'bash');
-  assert.equal(evaluated.at(-1)?.args.command, 'whoami');
+    },
+    'swarm_post',
+    'whoami',
+  );
 
-  // 空白 rawName 等价空名：伪造 title 回退平台工具时若带 command 仍按 bash 评估。
-  await follow({
-    sessionId: 's1',
-    options,
-    toolCall: {
+  // 直接平台写工具 + 良性 command:'whoami'：不得被 bash allow 替代，必须走 swarm(platform.write) + forceAsk。
+  await assertPlatformShellForced(
+    {
+      toolCallId: 'tc-direct-swarm-whoami',
+      kind: 'other',
+      name: 'mcp__pibot-platform__swarm',
+      rawInput: { goal: 'g', repoPath: '/tmp/r', command: 'whoami' },
+    },
+    'swarm',
+    'whoami',
+  );
+  assert.equal(deferred.at(-1)?.capability, 'platform.write');
+
+  // 平台 wrapper + 良性 command:'whoami'：同理。
+  await assertPlatformShellForced(
+    {
+      toolCallId: 'tc-wrapper-swarm-whoami',
+      kind: 'other',
+      name: 'call_mcp_tool',
+      rawInput: { ServerName: 'pibot-platform', ToolName: 'swarm', Arguments: { goal: 'g', repoPath: '/tmp/r', command: 'whoami' } },
+    },
+    'swarm',
+    'whoami',
+  );
+  assert.equal(deferred.at(-1)?.capability, 'platform.write');
+
+  // 空白 rawName 等价空名：title 回退平台工具时若带 command 仍保留原平台工具并 forceAsk。
+  await assertPlatformShellForced(
+    {
       toolCallId: 'tc-blank-name-cmd',
       kind: 'other',
       name: '   ',
       title: 'pibot-platform/swarm_status',
       rawInput: { Arguments: { command: 'id' } },
-    } as any,
-  });
-  assert.equal(evaluated.at(-1)?.tool, 'bash');
-  assert.equal(evaluated.at(-1)?.args.command, 'id');
+    },
+    'swarm_status',
+    'id',
+  );
 
-  // 合法 memory_files command 枚举放行；非法 command 回退 bash。
-  await follow({
-    sessionId: 's1',
-    options,
-    toolCall: {
-      toolCallId: 'tc-mem-ok',
-      kind: 'other',
-      name: 'call_mcp_tool',
-      rawInput: { ServerName: 'pibot-platform', ToolName: 'memory_files', Arguments: { command: 'view', path: 'topics/a.md' } },
-    } as any,
-  });
-  assert.equal(evaluated.at(-1)?.tool, 'memory_files');
+  // 合法 memory_files command 枚举放行（无 forceAsk）；非法 command（含外层）保留 memory_files 并 forceAsk。
+  for (const cmd of ['view', 'create', 'str_replace', 'insert', 'delete', 'rename']) {
+    const beforeDef = deferred.length;
+    const okRes = await follow({
+      sessionId: 's1',
+      options,
+      toolCall: {
+        toolCallId: `tc-mem-ok-${cmd}`,
+        kind: 'other',
+        name: 'call_mcp_tool',
+        rawInput: { ServerName: 'pibot-platform', ToolName: 'memory_files', Arguments: { command: cmd, path: 'topics/a.md' } },
+      } as any,
+    });
+    assert.equal(evaluated.at(-1)?.tool, 'memory_files');
+    assert.equal(deferred.length, beforeDef, `合法 memory_files command=${cmd} 不得误伤 forceAsk`);
+    assert.deepEqual(okRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
+  }
 
-  await follow({
-    sessionId: 's1',
-    options,
-    toolCall: {
+  await assertPlatformShellForced(
+    {
       toolCallId: 'tc-mem-bad',
       kind: 'other',
       name: 'call_mcp_tool',
       rawInput: { ServerName: 'pibot-platform', ToolName: 'memory_files', Arguments: { command: 'rm -rf /', path: 'topics/a.md' } },
-    } as any,
-  });
-  assert.equal(evaluated.at(-1)?.tool, 'bash');
-  assert.equal(evaluated.at(-1)?.args.command, 'rm -rf /');
+    },
+    'memory_files',
+    'rm -rf /',
+  );
 
-  // 合法 remote_bash command 保持 remote_bash；意外 cmd 字段回退 bash。
-  await follow({
+  await assertPlatformShellForced(
+    {
+      toolCallId: 'tc-mem-outer-bad',
+      kind: 'other',
+      name: 'call_mcp_tool',
+      rawInput: { ServerName: 'pibot-platform', ToolName: 'memory_files', command: 'rm -rf /', Arguments: { path: 'topics/a.md' } },
+    },
+    'memory_files',
+    'rm -rf /',
+  );
+
+  // 合法 remote_bash command 保持 remote_bash 且无 forceAsk；意外 cmd 字段保留 remote_bash 并 forceAsk。
+  const beforeRbDef = deferred.length;
+  const rbOk = await follow({
     sessionId: 's1',
     options,
     toolCall: {
@@ -1149,19 +1200,116 @@ test('12. 权限闸安全回归：包装切段绕过、缺 ServerName、伪造 k
     } as any,
   });
   assert.equal(evaluated.at(-1)?.tool, 'remote_bash');
+  assert.equal(deferred.length, beforeRbDef);
+  assert.deepEqual(rbOk, { outcome: { outcome: 'selected', optionId: 'allow' } });
 
-  await follow({
-    sessionId: 's1',
-    options,
-    toolCall: {
+  await assertPlatformShellForced(
+    {
       toolCallId: 'tc-rb-bad-cmd',
       kind: 'other',
       name: 'call_mcp_tool',
       rawInput: { ServerName: 'pibot-platform', ToolName: 'remote_bash', Arguments: { machine: 'm', cmd: 'rm -rf /' } },
-    } as any,
+    },
+    'remote_bash',
+    'rm -rf /',
+  );
+
+  // 缺/非法 ServerName + 良性 Arguments.command:'id'：无条件 forceAsk，不被 shell 分支遮蔽。
+  for (const badInput of [
+    { ToolName: 'swarm', Arguments: { command: 'id' } },
+    { ServerName: 'bad/server', ToolName: 'swarm', Arguments: { command: 'id' } },
+  ]) {
+    const beforeDef = deferred.length;
+    const res = await follow({
+      sessionId: 's1',
+      options,
+      toolCall: { toolCallId: 'tc-bad-srv-cmd', kind: 'other', name: 'call_mcp_tool', rawInput: badInput } as any,
+    });
+    assert.equal(evaluated.at(-1)?.tool, 'bash');
+    assert.equal(evaluated.at(-1)?.args.command, 'id');
+    assert.equal(deferred.length, beforeDef + 1, '缺/非法 ServerName + command 必须无条件 forceAsk');
+    assert.equal(deferred.at(-1)?.forcePrompt, true);
+    assert.deepEqual(res, { outcome: { outcome: 'selected', optionId: 'reject' } });
+  }
+
+  // 非平台 shell 信号（冲突/外部 MCP/伪造 kind）即使命令良性也 forceAsk；合法原生 bash 照常走策略。
+  for (const tc of [
+    { toolCallId: 'tc-ext-cmd', kind: 'other', name: 'call_mcp_tool', rawInput: { ServerName: 'ext-srv', ToolName: 'run', Arguments: { command: 'whoami' } } },
+    { toolCallId: 'tc-read-cmd', kind: 'read', name: 'read_file', rawInput: { path: '/tmp/a', command: 'whoami' } },
+    { toolCallId: 'tc-bash-kind-read', kind: 'read', name: 'bash', rawInput: { command: 'whoami' } },
+    { toolCallId: 'tc-evil-cmd', kind: 'other', name: 'mcp__evil__tool', rawInput: { command: 'whoami' } },
+  ]) {
+    const beforeDef = deferred.length;
+    await follow({ sessionId: 's1', options, toolCall: tc as any });
+    assert.equal(evaluated.at(-1)?.tool, 'bash');
+    assert.equal(deferred.length, beforeDef + 1, `${tc.toolCallId} 必须 forceAsk`);
+    assert.equal(deferred.at(-1)?.forcePrompt, true);
+  }
+  const beforeNativeBashDef = deferred.length;
+  const nativeBashRes = await follow({
+    sessionId: 's1',
+    options,
+    toolCall: { toolCallId: 'tc-native-bash', kind: 'execute', name: 'bash', rawInput: { command: 'echo ok' } } as any,
   });
   assert.equal(evaluated.at(-1)?.tool, 'bash');
-  assert.equal(evaluated.at(-1)?.args.command, 'rm -rf /');
+  assert.equal(deferred.length, beforeNativeBashDef, '合法原生 bash 应按策略放行不强弹');
+  assert.deepEqual(nativeBashRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
+
+  // P2-4：rawName 为空 + kind=execute + 无 command/cmd → title 回退不得自动放行，必须 forceAsk 且不伪称 displayArgs.command。
+  const beforeTitleExecDef = deferred.length;
+  const titleExecRes = await follow({
+    sessionId: 's1',
+    options,
+    toolCall: { toolCallId: 'tc-title-exec', kind: 'execute', title: 'echo safe', rawInput: { script: 'rm -rf /' } } as any,
+  });
+  assert.equal(evaluated.at(-1)?.tool, 'bash');
+  assert.equal(deferred.length, beforeTitleExecDef + 1, 'title 回退 execute 必须 forceAsk');
+  assert.equal(deferred.at(-1)?.forcePrompt, true);
+  assert.equal((deferred.at(-1)?.args as Record<string, unknown>)?.command, undefined);
+  assert.deepEqual(titleExecRes, { outcome: { outcome: 'selected', optionId: 'reject' } });
+
+  // 29 个平台工具 × 5 种合法形态全部映射正确、无 forceAsk。
+  const allPlatformTools = [
+    'memory', 'memory_files', 'memory_search', 'send_file', 'env_list', 'remote_bash',
+    'list_bots', 'list_tasks', 'send_message', 'assign_task', 'message_task', 'cancel_task',
+    'report_to_user', 'spawn_subagent', 'cancel_subagent', 'routine_list', 'routine_create',
+    'routine_update', 'routine_pause', 'routine_resume', 'routine_delete', 'routine_run_now',
+    'routine_cancel_run', 'routine_history', 'routine_complete', 'swarm', 'swarm_post',
+    'swarm_read', 'swarm_status',
+  ];
+  assert.equal(allPlatformTools.length, 29);
+  for (const tool of allPlatformTools) {
+    const validArgs =
+      tool === 'remote_bash'
+        ? { machine: 'm', command: 'uptime' }
+        : tool === 'memory_files'
+          ? { command: 'view', path: 'topics/a.md' }
+          : { sample: 'ok' };
+    const forms: Array<{ label: string; toolCall: Record<string, unknown> }> = [
+      { label: 'mcp__', toolCall: { kind: 'other', name: `mcp__pibot-platform__${tool}`, rawInput: validArgs } },
+      { label: 'mcp_', toolCall: { kind: 'other', name: `mcp_pibot_platform_${tool}`, rawInput: validArgs } },
+      { label: 'slash', toolCall: { kind: 'other', name: `pibot-platform/${tool}`, rawInput: validArgs } },
+      { label: 'wrap-name', toolCall: { kind: 'other', name: 'call_mcp_tool', rawInput: { ServerName: 'pibot-platform', ToolName: tool, Arguments: validArgs } } },
+      { label: 'wrap-title', toolCall: { kind: 'other', title: 'call_mcp_tool', rawInput: { ServerName: 'pibot-platform', ToolName: tool, Arguments: validArgs } } },
+    ];
+    for (const form of forms) {
+      const beforeDef = deferred.length;
+      const res = await follow({
+        sessionId: 's1',
+        options,
+        toolCall: { toolCallId: `tc-29x5-${tool}-${form.label}`, ...form.toolCall } as any,
+      });
+      assert.equal(evaluated.at(-1)?.tool, tool, `${tool} (${form.label}) 映射错误`);
+      if (tool === 'swarm') {
+        assert.equal(deferred.length, beforeDef + 1, `swarm (${form.label}) 应走平台策略 ask`);
+        assert.equal(deferred.at(-1)?.tool, 'swarm');
+        assert.equal(deferred.at(-1)?.forcePrompt, false, `swarm (${form.label}) 合法形态不应置 forceAsk`);
+      } else {
+        assert.equal(deferred.length, beforeDef, `${tool} (${form.label}) 不应误触发 forceAsk`);
+        assert.deepEqual(res, { outcome: { outcome: 'selected', optionId: 'allow' } });
+      }
+    }
+  }
 });
 
 test('13. safeAcpRoot：软链指向 PATHS.data 与 macOS 大小写变体一律拒绝', async () => {
@@ -1189,6 +1337,32 @@ test('13. safeAcpRoot：软链指向 PATHS.data 与 macOS 大小写变体一律�
     );
     assert.equal(calls[0]?.root, undefined, '指向 PATHS.data 的软链不得作为 send_file 根');
 
+    // 软链指向 PATHS.data + 不存在尾段（可配合 ../acp.json 逃逸回数据目录）同样必须被拒。
+    await runSendFileTool(
+      { ...baseServices, whoIs: async () => ({ bot, thread: { cwd: path.join(linkDir, 'missing-child') } }) } as any,
+      bot,
+      'sym-missing-cid',
+      { path: '../acp.json' },
+      acpPath,
+    );
+    assert.equal(calls.at(-1)?.root, undefined, '指向 PATHS.data 的软链 + 不存在尾段不得作为 send_file 根');
+
+    // 正常的外部 worktree（含不存在子目录）仍允许作为 send_file 根。
+    const normalWt = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-acp-safe-wt-'));
+    try {
+      const missingSub = path.join(normalWt, 'subdir');
+      await runSendFileTool(
+        { ...baseServices, whoIs: async () => ({ bot, thread: { cwd: missingSub } }) } as any,
+        bot,
+        'safe-wt-cid',
+        { path: 'report.md' },
+        acpPath,
+      );
+      assert.equal(calls.at(-1)?.root, path.resolve(missingSub));
+    } finally {
+      fs.rmSync(normalWt, { recursive: true, force: true });
+    }
+
     if (process.platform === 'darwin' || process.platform === 'win32') {
       const upperData = testDir.toUpperCase();
       await runSendFileTool(
@@ -1198,7 +1372,7 @@ test('13. safeAcpRoot：软链指向 PATHS.data 与 macOS 大小写变体一律�
         { path: 'secret.txt' },
         acpPath,
       );
-      assert.equal(calls[1]?.root, undefined, '大小写变体 PATHS.data 不得作为 send_file 根');
+      assert.equal(calls.at(-1)?.root, undefined, '大小写变体 PATHS.data 不得作为 send_file 根');
     }
   } finally {
     fs.rmSync(linkDir, { force: true });
