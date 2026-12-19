@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
-import { Cpu, MessageSquare, Skull, Sparkles } from 'lucide-react';
-import type { ModelInfo, SwarmDetailView, SwarmMemberView, ThinkingLevel } from '../../types';
+import { Bot, Cpu, MessageSquare, Skull, Sparkles } from 'lucide-react';
+import type { AcpAgentStatus, ModelInfo, SwarmDetailView, SwarmMemberView, ThinkingLevel } from '../../types';
 import { killSwarmMember } from '../../lib/api/swarms';
+import { formatAcpPlatformLabel } from '../../lib/acpLabel';
 import { formatThinkingLabel, getThinkingLabel } from '../../lib/modelThinking';
 import { fetchSwarmDetail } from '../../store/swarmStore';
+import { useSlice } from '../../store/useStore';
 import { useI18n } from '../../lib/i18n';
 import { resolveWorkModelLabel } from '../chat/handoff/handoffDescribe';
 import { SwarmMemberTranscriptDialog } from './SwarmMemberTranscriptDialog';
@@ -19,6 +21,43 @@ function stateDotClass(state: SwarmMemberView['state']): string {
     case 'killed':
       return 'bg-[var(--text-muted)]';
   }
+}
+
+/**
+ * 成员卡读取的身份字段。`acpAgentId` 空串/缺省 = 原生模型成员；非空 = 外部 ACP 智能体成员。
+ */
+export type SwarmMemberIdentity = Pick<
+  SwarmMemberView,
+  'modelProvider' | 'modelId' | 'thinkingLevel' | 'acpAgentId'
+>;
+
+export interface MemberAcpDisplay {
+  agentId: string;
+  shortLabel: string;
+  displayName: string;
+}
+
+/** 规范化的 ACP 智能体 id（空串 = 原生模型成员）。 */
+export function resolveMemberAcpAgentId(member: SwarmMemberIdentity): string {
+  return member.acpAgentId?.trim() ?? '';
+}
+
+/**
+ * ACP 成员徽标展示：短标签走 `formatAcpPlatformLabel`（`antigravity` → `agy`，未知 id 原样返回），
+ * 全名优先用已加载的 ACP 智能体配置里的展示名，取不到（含未知 id）就退回原始 id。
+ */
+export function resolveMemberAcpDisplay(
+  member: SwarmMemberIdentity,
+  acpAgents: readonly Pick<AcpAgentStatus, 'id' | 'name'>[],
+): MemberAcpDisplay | null {
+  const agentId = resolveMemberAcpAgentId(member);
+  if (!agentId) return null;
+  const matched = acpAgents.find((agent) => agent.id === agentId);
+  return {
+    agentId,
+    shortLabel: formatAcpPlatformLabel(agentId) || agentId,
+    displayName: matched?.name?.trim() || agentId,
+  };
 }
 
 function resolveMemberModelDisplay(
@@ -40,6 +79,7 @@ export const SwarmMembersTab: React.FC<{
   availableModels: ModelInfo[];
 }> = ({ swarm, availableModels }) => {
   const { t } = useI18n();
+  const acpAgents = useSlice((state) => state.session.acpAgents);
   const [busyMember, setBusyMember] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [forceKillMember, setForceKillMember] = useState<string | null>(null);
@@ -96,8 +136,10 @@ export const SwarmMembersTab: React.FC<{
         <p className="text-[12px] text-[var(--text-muted)] text-center py-8">{t('swarm.members.empty')}</p>
       ) : (
         swarm.members.map((member) => {
-          const modelDisplay = resolveMemberModelDisplay(member, availableModels);
-          const thinkingLevel = member.thinkingLevel?.trim() as ThinkingLevel | undefined;
+          const acpDisplay = resolveMemberAcpDisplay(member, acpAgents);
+          // ACP 成员的身份由外部智能体决定：不展示原生模型与思考档位徽标，只展示 ACP 徽标。
+          const modelDisplay = acpDisplay ? null : resolveMemberModelDisplay(member, availableModels);
+          const thinkingLevel = acpDisplay ? undefined : (member.thinkingLevel?.trim() as ThinkingLevel | undefined);
           const canKill = isSwarmMutable && member.state !== 'killed';
           const isBusy = busyMember === member.name;
           return (
@@ -146,6 +188,17 @@ export const SwarmMembersTab: React.FC<{
               </div>
 
               <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 text-[11px] text-[var(--text-muted)] min-w-0">
+                {acpDisplay ? (
+                  <span
+                    data-testid="swarm-member-acp-badge"
+                    title={t('swarm.members.acpAgentTitle', { name: acpDisplay.displayName })}
+                    aria-label={t('swarm.members.acpAgentTitle', { name: acpDisplay.displayName })}
+                    className="text-[var(--text-secondary)] inline-flex items-center gap-1 whitespace-nowrap shrink-0 min-w-0 max-w-full"
+                  >
+                    <Bot className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+                    <span className="truncate">{t('swarm.members.acpAgent', { agent: acpDisplay.shortLabel })}</span>
+                  </span>
+                ) : null}
                 {modelDisplay ? (
                   <span
                     data-testid="swarm-member-model-badge"
