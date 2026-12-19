@@ -23,7 +23,6 @@ import { BackgroundJobService } from './background-jobs.js';
 import { PATHS } from '../config.js';
 import { BrowserExtRelay } from './browser-ext-relay.js';
 import { FollowUpService, toFollowUpView } from './followups.js';
-import type { AcpBridgeSessionKind } from './acp-platform-bridge.js';
 import { SwarmService } from './swarm/index.js';
 import type { SwarmAcpTurnInput, SwarmAcpTurnOutcome } from './swarm/turn-task.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
@@ -381,7 +380,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
       bot: { ...bot, acpAgentId },
       modelPrompt: input.modelPrompt,
       displayText: input.displayText,
-      sessionKind: input.sessionKind as AcpBridgeSessionKind,
+      sessionKind: input.sessionKind,
       ...(input.taskId ? { taskId: input.taskId } : {}),
       ...(input.fromBotId ? { fromBotId: input.fromBotId } : {}),
       timeoutMs: input.timeoutMs,
