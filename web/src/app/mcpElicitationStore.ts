@@ -34,6 +34,16 @@ export function discardMcpElicitationSnapshot(snapshotId: number): void {
   snapshotArrivals.delete(snapshotId);
 }
 
+function snapshotServerNow(snapshot: readonly McpElicitationRequest[]): number | undefined {
+  let serverNow: number | undefined;
+  for (const item of snapshot) {
+    if (item && typeof item.serverNow === 'number' && Number.isFinite(item.serverNow)) {
+      serverNow = serverNow === undefined ? item.serverNow : Math.max(serverNow, item.serverNow);
+    }
+  }
+  return serverNow;
+}
+
 export function mergeMcpElicitationSnapshot(
   snapshot: McpElicitationRequest[],
   snapshotId: number,
@@ -41,19 +51,22 @@ export function mergeMcpElicitationSnapshot(
   const safeSnapshot = Array.isArray(snapshot) ? snapshot : [];
   const arrivedDuringSnapshot = snapshotArrivals.get(snapshotId);
   snapshotArrivals.delete(snapshotId);
-  const now = Date.now();
+  // Expiry comparisons must use the server clock carried by the snapshot; browser clocks can be
+  // minutes off and would hide requests the server is still waiting on. Without a server clock
+  // (legacy response) trust snapshot membership and SSE resolution instead of guessing with Date.now().
+  const serverNow = snapshotServerNow(safeSnapshot);
   const byId = new Map<string, McpElicitationRequest>();
 
   for (const item of safeSnapshot) {
     if (!item || typeof item.id !== 'string') continue;
     if (resolvedIds.has(item.id)) continue;
-    if (typeof item.expiresAt === 'number' && item.expiresAt <= now) continue;
+    if (serverNow !== undefined && typeof item.expiresAt === 'number' && item.expiresAt <= serverNow) continue;
     byId.set(item.id, item);
   }
 
   for (const existing of elicitations) {
     if (resolvedIds.has(existing.id)) continue;
-    if (typeof existing.expiresAt === 'number' && existing.expiresAt <= now) continue;
+    if (serverNow !== undefined && typeof existing.expiresAt === 'number' && existing.expiresAt <= serverNow) continue;
     if (byId.has(existing.id)) continue;
     // Keep requests that arrived over SSE while this snapshot was in flight. Anything absent
     // from the snapshot with no arrival during the fetch was already resolved elsewhere.

@@ -37,6 +37,7 @@ const {
   beginMcpElicitationSnapshot,
   discardMcpElicitationSnapshot,
   mergeMcpElicitationSnapshot,
+  removeMcpElicitation,
   setMcpElicitations,
   upsertMcpElicitation,
   useMcpElicitations,
@@ -44,6 +45,7 @@ const {
   beginMcpElicitationSnapshot: () => number;
   discardMcpElicitationSnapshot: (snapshotId: number) => void;
   mergeMcpElicitationSnapshot: (snapshot: Array<Record<string, unknown>>, snapshotId: number) => void;
+  removeMcpElicitation: (id: string) => void;
   setMcpElicitations: (next: Array<Record<string, unknown>>) => void;
   upsertMcpElicitation: (item: Record<string, unknown>) => void;
   useMcpElicitations: () => Array<Record<string, unknown>>;
@@ -404,9 +406,10 @@ test('HTTP routes GET /api/mcp/elicitations and POST /api/mcp/elicitations/:id/d
 
   const listRes = await app.request('/api/mcp/elicitations');
   assert.equal(listRes.status, 200);
-  const listBody = (await listRes.json()) as Array<{ id: string; serverName: string }>;
+  const listBody = (await listRes.json()) as Array<{ id: string; serverName: string; serverNow?: number }>;
   assert.equal(listBody.length, 1);
   assert.equal(listBody[0].serverName, 'http-srv');
+  assert.equal(typeof listBody[0].serverNow, 'number');
 
   const decideRes = await app.request(`/api/mcp/elicitations/${listBody[0].id}/decide`, {
     method: 'POST',
@@ -1773,6 +1776,75 @@ test('#904 overlapping snapshots scope arrivals to the fetch that observed them'
   const afterDiscard = await renderUi(h(Probe));
   assert.equal(afterDiscard.includes('elicit-904-abandoned'), false);
   setMcpElicitations([]);
+});
+
+test('#931 reconnect snapshot trusts server clock when browser clock leads and removes resolved requests', async () => {
+  const base = 1_700_000_000_000;
+  let serverNow = base - 15_000;
+  const manager = new McpElicitationManager(30_000, () => serverNow);
+  const originalDateNow = Date.now;
+  const Probe = () => {
+    const items = useMcpElicitations();
+    return h('div', null, items.map((item) => item.id).join(','));
+  };
+  try {
+    // Created 15s ago on the server clock, 15s remaining (expiresAt = base + 15s).
+    const pendingPromise = manager.handleCreate('drive', { message: 'Confirm on server clock' });
+    serverNow = base;
+    const pendingSnapshot = manager.listPending();
+    assert.equal(pendingSnapshot.length, 1);
+    const request = pendingSnapshot[0]!;
+    assert.equal(request.expiresAt, base + 15_000);
+    assert.equal(request.serverNow, base);
+
+    // Browser clock is 30s ahead: expiresAt <= browser Date.now(), but the server still waits on it.
+    Date.now = () => base + 30_000;
+    setMcpElicitations([]);
+    mergeMcpElicitationSnapshot(pendingSnapshot, beginMcpElicitationSnapshot());
+    const shown = await renderUi(h(Probe));
+    assert.ok(shown.includes(request.id), 'server-pending request must survive browser clock skew');
+
+    // The server still accepts the answer, and the resolved event removes the modal item.
+    assert.deepEqual(manager.decide(request.id, { action: 'accept' }), { ok: true, action: 'accept' });
+    assert.deepEqual(await pendingPromise, { action: 'accept', content: {} });
+    removeMcpElicitation(request.id);
+    const afterAccept = await renderUi(h(Probe));
+    assert.equal(afterAccept.includes(request.id), false);
+
+    // Cancelled on the server side is absent from a fresh snapshot and disappears on reconnect.
+    serverNow = base + 1_000;
+    const cancelledPromise = manager.handleCreate('drive', { message: 'Cancel on server' });
+    const cancelledSnapshot = manager.listPending();
+    const cancelled = cancelledSnapshot.find((item) => item.message === 'Cancel on server')!;
+    mergeMcpElicitationSnapshot(cancelledSnapshot, beginMcpElicitationSnapshot());
+    const cancelledShown = await renderUi(h(Probe));
+    assert.ok(cancelledShown.includes(cancelled.id));
+    assert.deepEqual(manager.decide(cancelled.id, { action: 'cancel' }), { ok: true, action: 'cancel' });
+    assert.deepEqual(await cancelledPromise, { action: 'cancel' });
+    Date.now = () => base + 30_000;
+    mergeMcpElicitationSnapshot(manager.listPending(), beginMcpElicitationSnapshot());
+    const afterCancel = await renderUi(h(Probe));
+    assert.equal(afterCancel.includes(cancelled.id), false);
+
+    // Restoring normal browser/server clocks keeps snapshot merge and acceptance working.
+    serverNow = base + 2_000;
+    Date.now = () => serverNow;
+    const normalPromise = manager.handleCreate('drive', { message: 'Normal clocks' });
+    const normalSnapshot = manager.listPending();
+    const normal = normalSnapshot.find((item) => item.message === 'Normal clocks')!;
+    mergeMcpElicitationSnapshot(normalSnapshot, beginMcpElicitationSnapshot());
+    const normalShown = await renderUi(h(Probe));
+    assert.ok(normalShown.includes(normal.id));
+    assert.deepEqual(manager.decide(normal.id, { action: 'accept' }), { ok: true, action: 'accept' });
+    assert.deepEqual(await normalPromise, { action: 'accept', content: {} });
+    removeMcpElicitation(normal.id);
+    const afterNormal = await renderUi(h(Probe));
+    assert.equal(afterNormal.includes(normal.id), false);
+  } finally {
+    Date.now = originalDateNow;
+    manager.clearAll();
+    setMcpElicitations([]);
+  }
 });
 
 test('#894 multi-select enum schema normalization, validation, manager result, and HTTP decide array content', async () => {
