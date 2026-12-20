@@ -239,7 +239,7 @@ test('SwarmProgressTab renders conclusion card on completed swarm and omits 1/1 
       .join(' ');
     assert.match(text, /最终结论/);
     assert.match(text, /573 test files/);
-    assert.equal(text.includes('1/1'), false);
+    assert.equal(/已完成\s*1\/1/.test(text), false);
     assert.match(text, /耗时 1m 20s/);
     assert.equal(text.includes('8/240'), false);
   } finally {

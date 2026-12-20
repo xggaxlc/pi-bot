@@ -197,9 +197,14 @@ export const SwarmMemberTranscriptDialog: React.FC<{
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [error, setError] = useState('');
+  const [refreshError, setRefreshError] = useState('');
   const [loadEarlierError, setLoadEarlierError] = useState('');
+  const memberVersionRef = useRef(`${member.state}|${member.wakeCount}|${member.lastReadSeq}|${member.updatedAt}`);
+  const refreshTimerRef = useRef<number | null>(null);
+  const hasLoadedRef = useRef(false);
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const requestIdRef = useRef(0);
@@ -232,9 +237,12 @@ export const SwarmMemberTranscriptDialog: React.FC<{
     const reqId = ++requestIdRef.current;
     shouldScrollBottomRef.current = true;
     pendingPrependRef.current = null;
+    hasLoadedRef.current = false;
     setLoading(true);
+    setRefreshing(false);
     setLoadingEarlier(false);
     setError('');
+    setRefreshError('');
     setLoadEarlierError('');
     setEntries([]);
     setNextCursor(null);
@@ -247,6 +255,7 @@ export const SwarmMemberTranscriptDialog: React.FC<{
       const incoming = Array.isArray(data.entries) ? data.entries : [];
       setEntries(mergeTranscriptEntries([], incoming));
       setNextCursor(typeof data.nextCursor === 'string' && data.nextCursor ? data.nextCursor : null);
+      hasLoadedRef.current = true;
     } catch (err) {
       if (requestIdRef.current !== reqId) return;
       setEntries([]);
@@ -256,6 +265,39 @@ export const SwarmMemberTranscriptDialog: React.FC<{
       if (requestIdRef.current === reqId) setLoading(false);
     }
   }, [conversationId]);
+
+  const refreshLatest = useCallback(async () => {
+    if (!hasLoadedRef.current) {
+      await loadInitial();
+      return;
+    }
+    const reqId = ++requestIdRef.current;
+    const el = listRef.current;
+    if (el) {
+      const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+      shouldScrollBottomRef.current = dist < 80;
+    }
+    setRefreshing(true);
+    setRefreshError('');
+    try {
+      const data = await api<TranscriptPageResponse>(
+        `/api/threads/${encodeURIComponent(conversationId)}/entries?limit=${TRANSCRIPT_PAGE_LIMIT}`,
+        { cache: 'no-store' },
+      );
+      if (requestIdRef.current !== reqId) return;
+      const incoming = Array.isArray(data.entries) ? data.entries : [];
+      setEntries((prev) => mergeTranscriptEntries(prev, incoming));
+      setError('');
+      setNextCursor((prevCursor) =>
+        prevCursor !== null ? prevCursor : (typeof data.nextCursor === 'string' && data.nextCursor ? data.nextCursor : null),
+      );
+    } catch (err) {
+      if (requestIdRef.current !== reqId) return;
+      setRefreshError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (requestIdRef.current === reqId) setRefreshing(false);
+    }
+  }, [conversationId, loadInitial]);
 
   const loadEarlier = useCallback(async () => {
     if (!nextCursor || loading || loadingEarlier) return;
@@ -288,8 +330,24 @@ export const SwarmMemberTranscriptDialog: React.FC<{
     void loadInitial();
     return () => {
       requestIdRef.current += 1;
+      if (refreshTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
     };
   }, [loadInitial]);
+
+  const memberVersion = `${member.state}|${member.wakeCount}|${member.lastReadSeq}|${member.updatedAt}`;
+  useEffect(() => {
+    if (memberVersion === memberVersionRef.current) return;
+    memberVersionRef.current = memberVersion;
+    if (!hasLoadedRef.current || typeof window === 'undefined') return;
+    if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null;
+      void refreshLatest();
+    }, 600);
+  }, [memberVersion, refreshLatest]);
 
   const handleTranscriptCommit = useCallback(() => {
     const el = listRef.current;
@@ -327,6 +385,43 @@ export const SwarmMemberTranscriptDialog: React.FC<{
           </span>
         </div>
       }
+      subheader={
+        <div
+          data-testid="swarm-transcript-toolbar"
+          className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 sm:px-4 py-1.5 text-[11px] text-[var(--text-muted)]"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)] font-medium whitespace-nowrap">
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  member.state === 'working'
+                    ? 'bg-sky-500 motion-safe:animate-pulse'
+                    : member.state === 'stopped'
+                      ? 'bg-amber-500'
+                      : member.state === 'killed'
+                        ? 'bg-rose-500'
+                        : 'bg-[var(--text-muted)]'
+                }`}
+                aria-hidden="true"
+              />
+              <span>{t(`swarm.memberState.${member.state}`)}</span>
+            </span>
+            {member.state === 'working' && (
+              <span className="truncate">{t('swarm.members.transcriptLiveHint')}</span>
+            )}
+          </div>
+          <button
+            type="button"
+            data-testid="swarm-transcript-refresh"
+            disabled={loading || refreshing}
+            onClick={() => void refreshLatest()}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RefreshCw className={`w-3 h-3 shrink-0 ${refreshing ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
+            <span>{t('swarm.members.refreshTranscript')}</span>
+          </button>
+        </div>
+      }
       maxWidthClassName="max-w-2xl"
       contentClassName={DIALOG_CONTENT_CLASS}
       headerClassName="px-3.5 sm:px-4 py-2.5 sm:py-3"
@@ -336,6 +431,18 @@ export const SwarmMemberTranscriptDialog: React.FC<{
         ref={listRef}
         className="h-full min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain px-3.5 sm:px-4 pt-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3 space-y-2 text-[12px]"
       >
+        {refreshError && (
+          <div className="rounded-[var(--radius-sm)] border border-rose-500/25 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
+            <span className="break-words">{t('swarm.members.transcriptLoadError', { error: refreshError })}</span>
+            <button
+              type="button"
+              onClick={() => void refreshLatest()}
+              className="underline shrink-0 cursor-pointer"
+            >
+              {t('swarm.action.retry')}
+            </button>
+          </div>
+        )}
         {loading ? (
           <p className="py-6 text-center text-[var(--text-muted)]">{t('swarm.members.loadingTranscript')}</p>
         ) : error ? (

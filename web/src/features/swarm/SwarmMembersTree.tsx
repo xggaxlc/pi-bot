@@ -19,6 +19,7 @@ import type { AcpAgentStatus, ModelInfo, SwarmMemberView, SwarmStatus } from '..
 import { useI18n } from '../../lib/i18n';
 import { formatAcpPlatformLabel } from '../../lib/acpLabel';
 import { resolveWorkModelLabel } from '../chat/handoff/handoffDescribe';
+import { SwarmMemberModelPicker } from './SwarmMemberModelPicker';
 import {
   avatarInitials,
   isKnownSwarmMemberState,
@@ -102,6 +103,7 @@ export const SwarmMembersTree: React.FC<{
   canKillMembers: boolean;
   onViewTranscript: (member: SwarmMemberView) => void;
   onKillMember: (member: SwarmMemberView) => void;
+  onSelectModel?: (memberName: string, modelRef: string) => Promise<void>;
 }> = ({
   swarmStatus,
   roots,
@@ -114,6 +116,7 @@ export const SwarmMembersTree: React.FC<{
   canKillMembers,
   onViewTranscript,
   onKillMember,
+  onSelectModel,
 }) => {
   const { t, tDynamic } = useI18n();
   const terminal = isSwarmTerminal(swarmStatus);
@@ -263,6 +266,14 @@ export const SwarmMembersTree: React.FC<{
                 <span className="truncate">{modelLabel}</span>
               </span>
             ) : null}
+            {!acpId && canKill && onSelectModel && availableModels.length > 0 && (
+              <SwarmMemberModelPicker
+                member={member}
+                availableModels={availableModels}
+                disabled={isBusy}
+                onSelectModel={onSelectModel}
+              />
+            )}
             {hasChildren && (
               <span className="tabular-nums whitespace-nowrap shrink-0">
                 {t('swarm.members.childrenCount', { count: node.descendantCount })}

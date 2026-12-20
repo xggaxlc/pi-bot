@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Network, Pause, Play, X, XCircle } from 'lucide-react';
 import type { ModelInfo, SwarmMessageView, SwarmStatus } from '../../types';
 import { closeSwarm, pauseSwarm, resumeSwarm } from '../../lib/api/swarms';
+import { DialogShell } from '../../ui/DialogShell';
 import { SegmentedControl } from '../../ui/SegmentedControl';
 import {
   closeSwarmDrawer,
@@ -15,7 +16,7 @@ import {
 import { SwarmBoardTab } from './SwarmBoardTab';
 import { SwarmMembersTab } from './SwarmMembersTab';
 import { SwarmProgressTab } from './SwarmProgressTab';
-import { isSwarmTerminal } from './swarmDisplay';
+import { isSwarmTerminal, resolvePauseReasonKey } from './swarmDisplay';
 import { useI18n } from '../../lib/i18n';
 
 const EMPTY_MESSAGES: SwarmMessageView[] = [];
@@ -47,10 +48,21 @@ export const SwarmDrawer: React.FC<{
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
   const [goalExpanded, setGoalExpanded] = useState(false);
+  const [closeOutcome, setCloseOutcome] = useState<'completed' | 'cancelled' | null>(null);
+  const [closeSummary, setCloseSummary] = useState('');
+  const [closeError, setCloseError] = useState('');
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const asideRef = useRef<HTMLElement | null>(null);
+  const desktopCloseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const mobileCloseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     setActionError('');
     setGoalExpanded(false);
+    setCloseOutcome(null);
+    setCloseSummary('');
+    setCloseError('');
     if (!swarmId) return;
     void fetchSwarmDetail(swarmId);
     void fetchSwarmMessages(swarmId);
@@ -65,6 +77,70 @@ export const SwarmDrawer: React.FC<{
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [swarmId]);
 
+  useEffect(() => {
+    if (!swarmId || typeof document === 'undefined') return;
+    prevFocusRef.current = typeof HTMLElement !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusTimer = typeof window !== 'undefined'
+      ? window.setTimeout(() => {
+          const candidates = [desktopCloseBtnRef.current, mobileCloseBtnRef.current].filter(
+            (el): el is HTMLButtonElement => Boolean(el),
+          );
+          const visibleBtn = candidates.find((el) => typeof el.getClientRects === 'function' && el.getClientRects().length > 0);
+          if (visibleBtn) visibleBtn.focus();
+          else asideRef.current?.focus();
+        }, 0)
+      : null;
+
+    const getFocusable = (): HTMLElement[] => {
+      const root = asideRef.current;
+      if (!root) return [];
+      const selector = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+      return [...root.querySelectorAll<HTMLElement>(selector)].filter((el) => {
+        if (el.getAttribute('aria-hidden') === 'true') return false;
+        const rects = typeof el.getClientRects === 'function' ? el.getClientRects() : [];
+        return rects.length > 0;
+      });
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const drawerEl = dialogRef.current;
+      if (!drawerEl) return;
+      const allDialogs = document.querySelectorAll('[role="dialog"]');
+      if (allDialogs.length > 0 && allDialogs[allDialogs.length - 1] !== drawerEl) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeSwarmDrawer();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const focusable = getFocusable();
+        if (focusable.length === 0) return;
+        const first = focusable[0]!;
+        const last = focusable[focusable.length - 1]!;
+        const active = document.activeElement as HTMLElement | null;
+        if (!active || !asideRef.current?.contains(active)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        } else if (e.shiftKey && active === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && active === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      if (focusTimer !== null && typeof window !== 'undefined') window.clearTimeout(focusTimer);
+      document.removeEventListener('keydown', onKeyDown);
+      prevFocusRef.current?.focus?.();
+      prevFocusRef.current = null;
+    };
+  }, [swarmId]);
+
   if (!swarmId) return null;
 
   const terminal = isSwarmTerminal(swarm?.status);
@@ -73,28 +149,62 @@ export const SwarmDrawer: React.FC<{
     Boolean(swarm) &&
     ((swarm!.maxAutoWakes > 0 && swarm!.autoWakeCount / swarm!.maxAutoWakes >= 0.75) ||
       (swarm!.maxBoardMessages > 0 && swarm!.botMessageCount / swarm!.maxBoardMessages >= 0.75));
+  const wakesLeft = swarm ? Math.max(0, swarm.maxAutoWakes - swarm.autoWakeCount) : 0;
+  const msgsLeft = swarm ? Math.max(0, swarm.maxBoardMessages - swarm.botMessageCount) : 0;
+  const pauseReasonKey = resolvePauseReasonKey(swarm?.pauseReason);
+  const pauseReasonText =
+    swarm?.status === 'paused'
+      ? pauseReasonKey
+        ? t(`swarm.pauseReason.${pauseReasonKey}`)
+        : swarm.pauseReason?.trim() || ''
+      : '';
+  const closeSummaryLen = Array.from(closeSummary).length;
 
-  const runAction = async (fn: () => Promise<unknown>, confirmText?: string) => {
-    if (busy) return;
+  const runAction = async (fn: () => Promise<unknown>, confirmText?: string): Promise<boolean> => {
+    if (busy) return false;
     if (confirmText && typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(confirmText)) {
-      return;
+      return false;
     }
     setBusy(true);
     setActionError('');
     try {
       await fn();
       await Promise.all([fetchSwarmDetail(swarmId), fetchSwarmMessages(swarmId)]);
+      return true;
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmClose = async () => {
+    if (!swarm || !closeOutcome || busy) return;
+    const trimmed = closeSummary.trim();
+    const clipped = trimmed ? Array.from(trimmed).slice(0, 1000).join('') : '';
+    setBusy(true);
+    setCloseError('');
+    setActionError('');
+    try {
+      await closeSwarm(swarm.id, {
+        outcome: closeOutcome,
+        ...(clipped ? { summary: clipped } : {}),
+      });
+      await Promise.all([fetchSwarmDetail(swarmId), fetchSwarmMessages(swarmId)]);
+      setCloseOutcome(null);
+      setCloseSummary('');
+    } catch (err) {
+      setCloseError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={t('swarm.title')}>
+    <div ref={dialogRef} className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={t('swarm.title')}>
       <div className="absolute inset-0 bg-black/40 backdrop-blur-[1px]" onClick={closeSwarmDrawer} aria-hidden="true" />
-      <aside className="relative z-10 h-[100dvh] w-full sm:h-full sm:w-[min(760px,94vw)] flex flex-col overscroll-contain bg-[var(--bg-elevated)] text-[var(--text-primary)] sm:border-l sm:border-[var(--border-subtle)] shadow-2xl">
+      <aside ref={asideRef} tabIndex={-1} className="relative z-10 h-[100dvh] w-full sm:h-full sm:w-[min(760px,94vw)] flex flex-col overscroll-contain bg-[var(--bg-elevated)] text-[var(--text-primary)] sm:border-l sm:border-[var(--border-subtle)] shadow-2xl focus:outline-none">
         <div className="px-3.5 sm:px-4 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] sm:pt-3 pb-2.5 sm:pb-3 border-b border-[var(--border-subtle)] shrink-0 space-y-2">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
             <div className="flex items-start justify-between gap-2 min-w-0">
@@ -110,6 +220,15 @@ export const SwarmDrawer: React.FC<{
                         {swarm.status === 'completed' && <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />}
                         {swarm.status === 'cancelled' && <XCircle className="w-3 h-3 shrink-0" aria-hidden="true" />}
                         <span>{t(`swarm.status.${swarm.status}`)}</span>
+                      </span>
+                    )}
+                    {pauseReasonText && (
+                      <span
+                        data-testid="swarm-pause-reason"
+                        className="text-[10.5px] font-medium text-amber-700 dark:text-amber-300 truncate min-w-0"
+                        title={pauseReasonText}
+                      >
+                        {pauseReasonText}
                       </span>
                     )}
                   </div>
@@ -137,8 +256,9 @@ export const SwarmDrawer: React.FC<{
                 </div>
               </div>
               <button
+                ref={mobileCloseBtnRef}
                 type="button"
-                aria-label={t('chat.preview.close')}
+                aria-label={t('swarm.drawer.close')}
                 onClick={closeSwarmDrawer}
                 className="sm:hidden w-8 h-8 -mr-1 -mt-0.5 rounded-[var(--radius-sm)] flex items-center justify-center text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
               >
@@ -173,8 +293,13 @@ export const SwarmDrawer: React.FC<{
                 <>
                   <button
                     type="button"
+                    data-testid="swarm-action-complete"
                     disabled={busy}
-                    onClick={() => void runAction(() => closeSwarm(swarm.id, { outcome: 'completed' }), t('swarm.confirm.complete'))}
+                    onClick={() => {
+                      setCloseError('');
+                      setCloseSummary('');
+                      setCloseOutcome('completed');
+                    }}
                     className="inline-flex items-center gap-1 min-h-7 px-2.5 sm:px-2 py-1 rounded-[var(--radius-sm)] border border-emerald-500/30 text-[11.5px] text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
@@ -182,8 +307,13 @@ export const SwarmDrawer: React.FC<{
                   </button>
                   <button
                     type="button"
+                    data-testid="swarm-action-cancel"
                     disabled={busy}
-                    onClick={() => void runAction(() => closeSwarm(swarm.id, { outcome: 'cancelled' }), t('swarm.confirm.cancel'))}
+                    onClick={() => {
+                      setCloseError('');
+                      setCloseSummary('');
+                      setCloseOutcome('cancelled');
+                    }}
                     className="inline-flex items-center gap-1 min-h-7 px-2.5 sm:px-2 py-1 rounded-[var(--radius-sm)] border border-rose-500/25 text-[11.5px] text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <XCircle className="w-3.5 h-3.5 shrink-0" />
@@ -192,8 +322,9 @@ export const SwarmDrawer: React.FC<{
                 </>
               )}
               <button
+                ref={desktopCloseBtnRef}
                 type="button"
-                aria-label={t('chat.preview.close')}
+                aria-label={t('swarm.drawer.close')}
                 onClick={closeSwarmDrawer}
                 className="hidden sm:flex w-7 h-7 rounded-[var(--radius-sm)] items-center justify-center text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
               >
@@ -215,14 +346,23 @@ export const SwarmDrawer: React.FC<{
             />
             {swarm && !terminal && (
               <span
+                data-testid="swarm-drawer-budget"
+                title={t('swarm.drawer.budgetTitle', {
+                  wakes: swarm.autoWakeCount,
+                  maxWakes: swarm.maxAutoWakes,
+                  wakesLeft,
+                  msgs: swarm.botMessageCount,
+                  maxMsgs: swarm.maxBoardMessages,
+                  msgsLeft,
+                })}
                 className={`text-[11px] tabular-nums sm:text-right ${
                   nearBudget ? 'text-amber-700 dark:text-amber-300 font-medium' : 'text-[var(--text-muted)]'
                 }`}
               >
                 {t('swarm.drawer.budget', {
-                  wakes: swarm.autoWakeCount,
+                  wakesLeft,
                   maxWakes: swarm.maxAutoWakes,
-                  msgs: swarm.botMessageCount,
+                  msgsLeft,
                   maxMsgs: swarm.maxBoardMessages,
                 })}
               </span>
@@ -233,7 +373,7 @@ export const SwarmDrawer: React.FC<{
         {actionError && (
           <div className="mx-3.5 sm:mx-4 mt-2 rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-3 py-1.5 text-[11.5px] text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
             <span className="break-words">{actionError}</span>
-            <button type="button" onClick={() => setActionError('')} className="shrink-0 cursor-pointer" aria-label={t('chat.preview.close')}>
+            <button type="button" onClick={() => setActionError('')} className="shrink-0 cursor-pointer" aria-label={t('swarm.drawer.dismissError')}>
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -267,6 +407,68 @@ export const SwarmDrawer: React.FC<{
           )}
         </div>
       </aside>
+      {swarm && closeOutcome && (
+        <DialogShell
+          open
+          onOpenChange={(open) => {
+            if (!open && !busy) {
+              setCloseOutcome(null);
+              setCloseError('');
+            }
+          }}
+          title={t(closeOutcome === 'completed' ? 'swarm.closeDialog.completeTitle' : 'swarm.closeDialog.cancelTitle')}
+          description={t(closeOutcome === 'completed' ? 'swarm.confirm.complete' : 'swarm.confirm.cancel')}
+          maxWidthClassName="max-w-md"
+          footer={
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setCloseOutcome(null);
+                  setCloseError('');
+                }}
+                className="px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
+              >
+                {t('swarm.closeDialog.cancelBtn')}
+              </button>
+              <button
+                type="button"
+                data-testid="swarm-close-confirm"
+                disabled={busy}
+                onClick={() => void handleConfirmClose()}
+                className={`px-3 py-1.5 rounded-[var(--radius-sm)] text-[12px] font-medium text-white disabled:opacity-50 cursor-pointer ${
+                  closeOutcome === 'completed'
+                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    : 'bg-rose-600 hover:bg-rose-700'
+                }`}
+              >
+                {t(closeOutcome === 'completed' ? 'swarm.closeDialog.confirmComplete' : 'swarm.closeDialog.confirmCancel')}
+              </button>
+            </>
+          }
+        >
+          <div className="space-y-2">
+            <label htmlFor="swarm-close-summary" className="block text-[12px] font-medium text-[var(--text-secondary)]">
+              {t('swarm.closeDialog.summaryLabel')}
+            </label>
+            <textarea
+              id="swarm-close-summary"
+              data-testid="swarm-close-summary-input"
+              rows={3}
+              maxLength={1000}
+              value={closeSummary}
+              onChange={(e) => setCloseSummary(e.target.value)}
+              placeholder={t('swarm.closeDialog.summaryPlaceholder')}
+              className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)] resize-none"
+            />
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+              <span className="text-rose-600 dark:text-rose-400 break-words">{closeError}</span>
+              <span className="tabular-nums shrink-0">{closeSummaryLen}/1000</span>
+            </div>
+          </div>
+        </DialogShell>
+      )}
     </div>
   );
 };
