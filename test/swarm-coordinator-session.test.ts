@@ -153,6 +153,7 @@ interface TurnOptions {
   signal?: AbortSignal;
   now?: number;
   notifyFailure?: (...args: any[]) => Promise<void>;
+  runAcpTurn?: (input: any) => Promise<{ status: 'completed' | 'failed' | 'timeout' | 'cancelled'; text: string; error?: string }>;
 }
 
 async function runTurn(opts: TurnOptions): Promise<{
@@ -198,6 +199,7 @@ async function runTurn(opts: TurnOptions): Promise<{
         else if (routerNotify) await routerNotify(...(args as [string, string, string]));
       },
     },
+    ...(opts.runAcpTurn ? { runAcpTurn: opts.runAcpTurn } : {}),
     now: () => now,
     turnTimeoutMs: 60_000,
   } as never);
@@ -756,6 +758,7 @@ test('DM 结构化通知：收口/工作会话暂停写入 swarmNotice，text �
     assert.equal(typeof closed!.swarmNotice.at, 'number');
 
     const raw = (await entriesOf(dm)).find((e) => e.kind === 'app.note' && e.data?.swarmNotice?.event === 'closed');
+    assert.equal(raw.data.level, 'info', '正常收口 completed 通知 level 应为 info');
     const projected = format(raw);
     assert.equal(projected?.role, 'note');
     assert.equal(projected?.text, raw.data.text);
@@ -783,6 +786,10 @@ test('DM 结构化通知：收口/工作会话暂停写入 swarmNotice，text �
     assert.equal(closed!.swarmNotice.outcome, 'cancelled');
     assert.equal(closed!.swarmNotice.summary, 'stopped');
     assert.equal(closed!.swarmNotice.hasWorkSession, false);
+    const rawCancelled = (await entriesOf(dm)).find(
+      (e) => e.kind === 'app.note' && e.data?.swarmNotice?.event === 'closed' && e.data?.swarmNotice?.outcome === 'cancelled',
+    );
+    assert.equal(rawCancelled.data.level, 'warn', '取消/停止通知 level 保持 warn');
   }
 
   // 工作会话激活的 pause 写 paused 通知；DM 里 pause 不写。
@@ -902,7 +909,7 @@ test('协调者失败 DM 通知去重：同一故障周期最多 1 条，wake do
       wakeId: `wk_cancel_${cancelled.swarmId}`,
       memberName: 'coordinator',
       signal: controller.signal,
-      behavior: 'answered',
+      behavior: 'ok',
     });
     assert.equal(getSwarmRow(platform.db.db, cancelled.swarmId)?.status, 'active');
     assert.equal(cr.terminal.outcome.status, 'aborted');
@@ -977,4 +984,335 @@ test('协调者工作会话插件守卫：swarm-coordinator 插件接受 swc: �
   const dmStatusOnWork = await dmSwarm.execute({ action: 'status' }, apiFor(workCid), ctx);
   assert.equal(Boolean(dmStatusOnWork.isError), false, dmStatusOnWork.output.map((i: any) => i.text).join('\n'));
   void botId;
+});
+
+test('原生→ACP 切换：Phase 1 ACP 协调者始终回退 DM（即使已建过工作会话），swc: 不映射为 dm', async () => {
+  const { botId, dm, swarmId } = await createSwarm('NativeToAcp');
+  const workCid = await platform.swarms.ensureCoordinatorWorkConversation(swarmId);
+  assert.notEqual(workCid, dm);
+  assert.equal(getSwarmRow(platform.db.db, swarmId)?.coordinatorWorkConversationId, workCid);
+
+  platform.store.saveBot({ ...platform.store.getBot(botId)!, acpAgentId: 'fake-acp' });
+  assert.equal(await platform.swarms.ensureCoordinatorWorkConversation(swarmId), dm, 'ensure 对 ACP Bot 返回 DM');
+  assert.equal(getSwarmRow(platform.db.db, swarmId)?.coordinatorWorkConversationId, workCid, '旧列保留但不使用');
+
+  const { wakeId } = seedWake(swarmId, 'coordinator', `wk_switch_${swarmId}`, 'after switching to acp');
+  const calls: any[] = [];
+  const { terminal, writes } = await runTurn({
+    swarmId,
+    wakeId,
+    memberName: 'coordinator',
+    runAcpTurn: async (input) => {
+      calls.push(input);
+      return { status: 'completed', text: 'coordinator acp done' };
+    },
+  });
+  assert.equal(terminal.outcome.result.status, 'done');
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0]!.conversationId, dm, 'ACP 回合投回 DM，不投进旧 workCid');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].conversationId, dm);
+  assert.equal(calls[0].sessionKind, 'dm');
+  assert.equal(calls[0].cancelOnTimeout, false);
+  assert.equal(calls[0].signal, undefined);
+  assert.equal(calls[0].taskId, undefined);
+  assert.equal(calls[0].acpAgentId, 'fake-acp');
+});
+
+test('暂停/收口中止协调者工作会话回合并停后台作业；协调者工具内自暂停不自断', async () => {
+  const aborted: string[] = [];
+  const acpAborted: string[] = [];
+  const stoppedJobs: Array<{ conversationId: string; reason?: string }> = [];
+  const fakeHarness = {
+    async conversation(cid: unknown) {
+      return {
+        async abort() {
+          aborted.push(String(cid));
+        },
+        async submit() {
+          return { async wait() { return { entry: 1 }; } };
+        },
+      };
+    },
+  };
+  const svc = new SwarmService({
+    db: platform.db,
+    store: platform.store,
+    events: platform.events,
+    models: platform.models,
+    harness: () => fakeHarness as never,
+    threads: () => platform.threads,
+    isBotDm: (id, cid) => platform.isBotDm(id, cid),
+    abortAcpConversation: async (cid) => {
+      acpAborted.push(cid);
+    },
+    stopBackgroundJobsForConversation: async (cid, reason) => {
+      stoppedJobs.push({ conversationId: cid, ...(reason ? { reason } : {}) });
+    },
+    disableStallMonitor: true,
+  });
+
+  // 1) 用户暂停：中止工作会话回合（native conv.abort + ACP abort）+ 不碰 DM。
+  {
+    const { dm, swarmId } = await createSwarm('AbortPause');
+    const workCid = await platform.swarms.ensureCoordinatorWorkConversation(swarmId);
+    aborted.length = 0;
+    acpAborted.length = 0;
+    stoppedJobs.length = 0;
+    const paused = await svc.pauseSwarm(swarmId, 'user_paused');
+    assert.equal(paused.ok, true);
+    assert.equal(paused.changed, true);
+    assert.ok(aborted.includes(workCid), 'pause 应中止协调者工作会话回合');
+    assert.ok(acpAborted.includes(workCid), 'pause 应清协调者工作会话 ACP 回合');
+    assert.equal(aborted.includes(dm), false, 'pause 不碰用户主对话');
+    assert.equal(acpAborted.includes(dm), false);
+  }
+
+  // 2) 协调者工具内自暂停（excludeMember: 'coordinator'）：不中止工作会话。
+  {
+    const { botId, swarmId } = await createSwarm('AbortSelfPause');
+    const workCid = await platform.swarms.ensureCoordinatorWorkConversation(swarmId);
+    aborted.length = 0;
+    acpAborted.length = 0;
+    stoppedJobs.length = 0;
+    const res = await runSwarmManagementTool(
+      svc,
+      { botId, conversationId: workCid, fromCoordinatorSession: true },
+      { action: 'pause', reason: 'self pause' },
+    );
+    assert.equal(Boolean(res.isError), false, res.text);
+    assert.equal(aborted.includes(workCid), false, '协调者自暂停不自杀工作会话');
+    assert.equal(acpAborted.includes(workCid), false);
+  }
+
+  // 3) 收口：中止工作会话回合 + 停工作会话后台作业。
+  {
+    const { swarmId } = await createSwarm('AbortClose');
+    const workCid = await platform.swarms.ensureCoordinatorWorkConversation(swarmId);
+    aborted.length = 0;
+    acpAborted.length = 0;
+    stoppedJobs.length = 0;
+    const closed = await svc.closeSwarm({ swarmId, outcome: 'completed', summary: 'done' });
+    assert.equal(closed.ok, true);
+    assert.ok(aborted.includes(workCid), 'close 应中止协调者工作会话回合');
+    assert.ok(acpAborted.includes(workCid), 'close 应清协调者工作会话 ACP 回合');
+    assert.ok(
+      stoppedJobs.some((job) => job.conversationId === workCid && job.reason === 'Swarm已结束'),
+      'close 应停协调者工作会话后台作业',
+    );
+  }
+  svc.stop();
+});
+
+test('协调者决定卡生命周期：终态/收口拒绝挂卡、DM 文本不误关、closing 不可答、终态广播 decision_resolved', async () => {
+  // 1) DM 普通文字消息不得静默关闭 swcoord: 决定卡。
+  {
+    const { botId, dm, swarmId } = await createSwarm('DecisionDmText', noModel);
+    const workCid = await platform.swarms.ensureCoordinatorWorkConversation(swarmId);
+    const card = await platform.reportToUser({
+      fromBotId: botId,
+      conversationId: workCid,
+      text: 'dm text should not close',
+      kind: 'decision',
+      options: [{ label: 'A' }, { label: 'B' }],
+    });
+    assert.equal(card.ok, true, card.message);
+    assert.equal(platform.closeDecisionsAnsweredByText(dm), 0, 'DM 普通文字不得关闭协调者决定卡');
+    assert.equal(platform.decisionOf(card.progressId!)?.closedReason, undefined);
+    assert.equal(platform.db.getWorkDecision(card.progressId!)?.storedClosedReason, undefined);
+    await platform.swarms.closeSwarm({ swarmId, outcome: 'completed' });
+  }
+
+  // 2) 终态拒绝再挂卡；收口后广播 swcoord/swarm 仍 open 决定卡的 decision_resolved。
+  {
+    const { botId, dm, swarmId } = await createSwarm('DecisionTerminal', noModel);
+    const workCid = await platform.swarms.ensureCoordinatorWorkConversation(swarmId);
+    const card = await platform.reportToUser({
+      fromBotId: botId,
+      conversationId: workCid,
+      text: 'terminal card',
+      kind: 'decision',
+      options: [{ label: 'A' }, { label: 'B' }],
+    });
+    assert.equal(card.ok, true, card.message);
+    const swarmProgressId = `prog_terminal_swarm_${swarmId}`;
+    platform.db.insertWorkDecision({
+      progressId: swarmProgressId,
+      workId: `swarm:${swarmId}`,
+      parentConversationId: dm,
+      askerConversationId: dm,
+      createdAt: Date.now(),
+    });
+    const events: Array<{ workId?: string; progressId?: string; closedReason?: string; conversationId?: string }> = [];
+    const off = platform.events.subscribe((ev) => {
+      if (ev.type === 'decision_resolved') events.push(ev.data as (typeof events)[number]);
+    });
+    let closedRes;
+    try {
+      closedRes = await platform.swarms.closeSwarm({ swarmId, outcome: 'completed', summary: 'done' });
+    } finally {
+      off();
+    }
+    assert.equal(closedRes.ok, true);
+    assert.ok(
+      events.some(
+        (e) =>
+          e.progressId === card.progressId &&
+          e.closedReason === 'completed' &&
+          e.workId === `swcoord:${swarmId}` &&
+          e.conversationId === dm,
+      ),
+      '终态广播 swcoord 决定卡 completed',
+    );
+    assert.ok(
+      events.some(
+        (e) =>
+          e.progressId === swarmProgressId && e.closedReason === 'completed' && e.workId === `swarm:${swarmId}`,
+      ),
+      '终态广播 swarm 自动暂停卡 completed',
+    );
+
+    const progressBefore = (await entriesOf(dm)).filter((e) => e.kind === 'app.work-progress').length;
+    const rejected = await platform.reportToUser({
+      fromBotId: botId,
+      conversationId: workCid,
+      text: 'too late',
+      kind: 'decision',
+      options: [{ label: 'A' }, { label: 'B' }],
+    });
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.code, 'bad_session');
+    assert.match(rejected.message, /已结束|收口/);
+    const progressAfter = (await entriesOf(dm)).filter((e) => e.kind === 'app.work-progress').length;
+    assert.equal(progressAfter, progressBefore, '终态不得再写决定卡');
+  }
+
+  // 3) closing 不可答、拒绝挂卡；cancelled 终态广播 stopped。
+  {
+    const { botId, swarmId } = await createSwarm('DecisionClosing', noModel);
+    const workCid = await platform.swarms.ensureCoordinatorWorkConversation(swarmId);
+    const workId = `${SWARM_COORDINATOR_DECISION_WORK_PREFIX}${swarmId}`;
+    const card = await platform.reportToUser({
+      fromBotId: botId,
+      conversationId: workCid,
+      text: 'closing card',
+      kind: 'decision',
+      options: [{ label: 'A' }, { label: 'B' }],
+    });
+    assert.equal(card.ok, true, card.message);
+    platform.db.db.prepare("UPDATE swarms SET status = 'closing' WHERE id = ?").run(swarmId);
+    assert.equal(platform.decisionOf(card.progressId!)?.closedReason, 'stopped', 'closing 不映射为可作答 running');
+    const answer = await postDecision(workId, card.progressId!, { optionId: 'o1' });
+    assert.equal(answer.status, 409);
+    assert.equal(((await answer.json()) as any).closedReason, 'stopped');
+    const rejected = await platform.reportToUser({
+      fromBotId: botId,
+      conversationId: workCid,
+      text: 'during closing',
+      kind: 'decision',
+      options: [{ label: 'A' }, { label: 'B' }],
+    });
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.code, 'bad_session');
+
+    const cancelledEvents: Array<{ progressId?: string; closedReason?: string; workId?: string }> = [];
+    const off = platform.events.subscribe((ev) => {
+      if (ev.type === 'decision_resolved') cancelledEvents.push(ev.data as any);
+    });
+    let closedRes;
+    try {
+      closedRes = await platform.swarms.closeSwarm({ swarmId, outcome: 'cancelled' });
+    } finally {
+      off();
+    }
+    assert.equal(closedRes.ok, true);
+    assert.ok(
+      cancelledEvents.some(
+        (e) => e.progressId === card.progressId && e.closedReason === 'stopped' && e.workId === workId,
+      ),
+      'cancelled 终态广播 stopped',
+    );
+  }
+});
+
+test('协调者暂停并发只发一条 DM 通知；pause reason 空白折叠与裁剪', async () => {
+  {
+    const { botId, dm, swarmId } = await createSwarm('PauseRace');
+    const workCid = await platform.swarms.ensureCoordinatorWorkConversation(swarmId);
+    const results = await Promise.all([
+      runSwarmManagementTool(
+        platform.swarms,
+        { botId, conversationId: workCid, fromCoordinatorSession: true },
+        { action: 'pause', reason: '  race   reason  ' },
+      ),
+      runSwarmManagementTool(
+        platform.swarms,
+        { botId, conversationId: workCid, fromCoordinatorSession: true },
+        { action: 'pause', reason: '  race   reason  ' },
+      ),
+    ]);
+    for (const result of results) assert.equal(Boolean(result.isError), false, result.text);
+    const notes = (await notesOf(dm)).filter((n) => n.swarmNotice?.event === 'paused');
+    assert.equal(notes.length, 1, '并发暂停只发一条 DM 通知');
+    assert.equal(notes[0]!.swarmNotice.pauseReason, 'race reason');
+    assert.equal(platform.swarms.getSwarm(swarmId)!.pauseReason, 'race reason');
+    const again = await platform.swarms.pauseSwarm(swarmId, 'other');
+    assert.equal(again.ok, true);
+    assert.equal(again.changed, false, '幂等暂停不报告跃迁');
+  }
+
+  {
+    const { botId, dm, swarmId } = await createSwarm('PauseClip');
+    const workCid = await platform.swarms.ensureCoordinatorWorkConversation(swarmId);
+    const longReason = `  line1\n\n  line2   ${'x'.repeat(400)}  `;
+    const clipped = await runSwarmManagementTool(
+      platform.swarms,
+      { botId, conversationId: workCid, fromCoordinatorSession: true },
+      { action: 'pause', reason: longReason },
+    );
+    assert.equal(Boolean(clipped.isError), false, clipped.text);
+    const reason = platform.swarms.getSwarm(swarmId)!.pauseReason;
+    assert.ok(reason.startsWith('line1 line2 '), reason);
+    assert.doesNotMatch(reason, /\n/);
+    assert.ok(Array.from(reason).length <= 301, '裁剪为 300 字符 + 省略号');
+    const pausedNote = (await notesOf(dm)).find((n) => n.swarmNotice?.event === 'paused');
+    assert.equal(pausedNote?.swarmNotice.pauseReason, reason);
+  }
+});
+
+test('协调者运行摘要：queued/cancelled wake 不掩盖最近 failed', async () => {
+  const { swarmId } = await createSwarm('WakeSummary');
+  await platform.swarms.ensureCoordinatorWorkConversation(swarmId);
+  seedWake(swarmId, 'coordinator', `wk_sum_fail_${swarmId}`, 'fail board');
+  const failed = await runTurn({
+    swarmId,
+    wakeId: `wk_sum_fail_${swarmId}`,
+    memberName: 'coordinator',
+    behavior: 'unanswered',
+  });
+  assert.equal(failed.terminal.outcome.result.status, 'failed');
+  assert.equal(platform.swarms.getSwarm(swarmId)!.coordinatorStatus, 'failed');
+
+  const now = Date.now() + 1000;
+  const msg = appendSwarmMessageTx(platform.db.db, {
+    swarmId,
+    author: 'user',
+    kind: 'user_note',
+    mentions: ['coordinator'],
+    body: 'queued after failure',
+    now,
+  }).message;
+  const queuedWakeId = `wk_sum_queued_${swarmId}`;
+  enqueueOrCoalesceSwarmWakeTx(platform.db.db, {
+    id: queuedWakeId,
+    swarmId,
+    memberName: 'coordinator',
+    fromSeq: msg.seq,
+    toSeq: msg.seq,
+    now,
+  });
+  assert.equal(platform.swarms.getSwarm(swarmId)!.coordinatorStatus, 'failed', 'queued wake 不掩盖 failed');
+
+  settleSwarmWake(platform.db.db, queuedWakeId, 'cancelled', now + 1000, 'cancelled');
+  assert.equal(platform.swarms.getSwarm(swarmId)!.coordinatorStatus, 'failed', 'cancelled wake 不掩盖 failed');
 });

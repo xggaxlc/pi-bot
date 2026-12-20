@@ -281,14 +281,18 @@ export async function runSwarmManagementTool(
     return res.ok ? { text: res.message } : errorResult(res.message);
   }
   if (action === 'pause') {
-    const rawReason = typeof args.reason === 'string' ? args.reason.trim() : '';
-    const res = await swarms.pauseSwarm(active.id, rawReason || 'coordinator_paused', { excludeMember: 'coordinator' });
+    const rawReason = typeof args.reason === 'string' ? args.reason.replace(/\s+/g, ' ').trim() : '';
+    const reasonChars = Array.from(rawReason);
+    const pauseReason = reasonChars.length > 300 ? `${reasonChars.slice(0, 300).join('')}…` : rawReason;
+    const res = await swarms.pauseSwarm(active.id, pauseReason || 'coordinator_paused', {
+      excludeMember: 'coordinator',
+    });
     if (!res.ok) return errorResult(res.message);
-    if (actor.fromCoordinatorSession && active.status !== 'paused') {
-      const text = `Swarm「${active.title}」已由协调者暂停${rawReason ? `：${rawReason}` : ''}。可在 Swarm 面板恢复或收口，或直接在这里告诉我。`;
+    if (actor.fromCoordinatorSession && res.changed) {
+      const text = `Swarm「${active.title}」已由协调者暂停${pauseReason ? `：${pauseReason}` : ''}。可在 Swarm 面板恢复或收口，或直接在这里告诉我。`;
       await swarms.notifyUserDm(active.id, text, {
         event: 'paused',
-        ...(rawReason ? { pauseReason: rawReason } : {}),
+        ...(pauseReason ? { pauseReason } : {}),
       });
     }
     return { text: res.message };

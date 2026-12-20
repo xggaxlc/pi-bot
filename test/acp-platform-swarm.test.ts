@@ -261,8 +261,9 @@ test('2. allowedToolsForKind：dm 拿全部 4 个；swarm 拿受控 swarm + 消�
   }
 });
 
-test('3. sessionKindOfTaskId：sw: 成员会话映射为 swarm（其余种类不变）', () => {
+test('3. sessionKindOfTaskId：sw: 成员会话与 swc: 协调者工作会话映射为 swarm（其余种类不变）', () => {
   assert.equal(sessionKindOfTaskId('sw:sw_abc123:dev'), 'swarm');
+  assert.equal(sessionKindOfTaskId('swc:sw_abc123'), 'swarm');
   assert.equal(sessionKindOfTaskId('sa-1234'), 'subagent');
   assert.equal(sessionKindOfTaskId('sched:task-1'), 'routine');
   assert.equal(sessionKindOfTaskId('task-1'), 'assignment');

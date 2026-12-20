@@ -341,7 +341,9 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     swarmStatusOf: (swarmId) => {
       const s = swarms.getSwarm(swarmId);
       if (!s) return undefined;
-      return s.status === 'completed' ? 'completed' : s.status === 'cancelled' ? 'cancelled' : 'running';
+      if (s.status === 'completed') return 'completed';
+      if (s.status === 'cancelled' || s.status === 'closing') return 'cancelled';
+      return 'running';
     },
     onSwarmDecision: (swarmId, answer) => swarms.handleDecisionAnswer(swarmId, answer),
   });
@@ -455,7 +457,9 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     listThreads: (botId) => conversations.listThreads(botId),
     swarmByWorkConversation: (conversationId) => {
       const row = host.db.swarmByWorkConversation(conversationId);
-      return row ? { id: row.id, coordinatorConversationId: row.coordinatorConversationId } : undefined;
+      return row
+        ? { id: row.id, coordinatorConversationId: row.coordinatorConversationId, status: row.status }
+        : undefined;
     },
     releaseApprovals: host.releaseApprovals,
     isInterruptingQueue: (conversationId) => conversations.isInterruptingQueue(conversationId),

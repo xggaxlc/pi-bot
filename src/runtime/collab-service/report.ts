@@ -67,6 +67,8 @@ const NO_WORK_MESSAGE = '当前会话没有对应的工作，进展没有写出�
 const BAD_SESSION_MESSAGE = '这个会话不能向用户报进展。这次没有写出。';
 const SWARM_COORDINATOR_DECISION_GONE_MESSAGE =
   '当前协调者工作会话所属的 Swarm 不存在或已失效，决定卡没有写出。';
+const SWARM_COORDINATOR_DECISION_CLOSED_MESSAGE =
+  '当前 Swarm 已结束或正在收口，不能再挂决定卡。决定卡没有写出。';
 const DM_NON_DECISION_MESSAGE =
   '主对话里可以直接回复用户，不需要用 report_to_user 报进展或结果；只有需要单选、多选或分步提问让用户拍板时才传 kind: "decision"。这次没有写出。';
 const ROUTINE_DECISION_MESSAGE = '定时任务里不能向用户要决定。把需要拍板的事写进 routine_complete 的 summary（notify: true），交给主对话。这次没有写出。';
@@ -290,6 +292,7 @@ export {
   NO_WORK_MESSAGE,
   ROUTINE_DECISION_MESSAGE,
   ROUTINE_REPORT_MESSAGE,
+  SWARM_COORDINATOR_DECISION_CLOSED_MESSAGE,
   SWARM_COORDINATOR_DECISION_GONE_MESSAGE,
   checkReport,
 };

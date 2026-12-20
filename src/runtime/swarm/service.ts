@@ -744,7 +744,7 @@ export class SwarmService {
     swarmId: string,
     reason = 'user_paused',
     options?: { excludeMember?: string },
-  ): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
+  ): Promise<{ ok: boolean; message: string; swarm?: SwarmView; changed?: boolean }> {
     return await pauseSwarmControl(this.controlCtx(), swarmId, reason, options);
   }
 

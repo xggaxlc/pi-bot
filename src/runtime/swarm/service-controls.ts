@@ -14,7 +14,8 @@ import {
   updateSwarmOverviewRow,
   updateSwarmStatusRow,
 } from '../../db/swarms.js';
-import type { WorkDecisionAnswer } from '../../domain/types.js';
+import type { WorkDecisionAnswer, WorkDecisionClosedReason } from '../../domain/types.js';
+import { SWARM_COORDINATOR_DECISION_WORK_PREFIX } from '../collab-service/report.js';
 import { createLogger } from '../../log.js';
 import { resolveSwarmBudgets } from './member-spawn.js';
 import { collectDescendantNames } from './member-tree.js';
@@ -48,6 +49,33 @@ function closeOpenSwarmDecisionCards(ctx: SwarmControlContext, swarmId: string):
     }
   } catch (error) {
     log.warn(`closing open decision cards for ${swarmId} failed`, error);
+  }
+}
+
+/** 终态后对仍 open 的协调者决定卡（`swcoord:`）与自动暂停卡（`swarm:`）广播关闭事件（不写库，投影按终态现算）。 */
+function broadcastTerminalSwarmDecisions(
+  ctx: SwarmControlContext,
+  swarmId: string,
+  outcome: 'completed' | 'cancelled',
+): void {
+  const closedReason: WorkDecisionClosedReason = outcome === 'completed' ? 'completed' : 'stopped';
+  const workIds = [`${SWARM_COORDINATOR_DECISION_WORK_PREFIX}${swarmId}`, `swarm:${swarmId}`];
+  for (const workId of workIds) {
+    try {
+      for (const row of ctx.deps.db.listOpenWorkDecisions(workId)) {
+        ctx.deps.events.publish({
+          type: 'decision_resolved',
+          data: {
+            conversationId: row.parentConversationId,
+            workId: row.workId,
+            progressId: row.progressId,
+            closedReason,
+          },
+        });
+      }
+    } catch (error) {
+      log.warn(`broadcasting closed decision cards for ${workId} failed`, error);
+    }
   }
 }
 
@@ -241,7 +269,7 @@ export async function pauseSwarmControl(
   swarmId: string,
   reason = 'user_paused',
   options?: { excludeMember?: string },
-): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
+): Promise<{ ok: boolean; message: string; swarm?: SwarmView; changed?: boolean }> {
   let runtimePlan: SwarmRuntimeAbortPlan | undefined;
   const result = await withSwarmMutationLock(ctx.deps.db.db, swarmId, async () => {
     const swarm = getSwarmRow(ctx.deps.db.db, swarmId);
@@ -254,7 +282,7 @@ export async function pauseSwarmControl(
     }
     if (swarm.status === 'paused') {
       // 幂等：已是 paused 不再写系统消息/重置预算/发中止计划。
-      return { ok: true, message: 'Swarm已处于暂停状态。', swarm: ctx.router.viewOf(swarmId) };
+      return { ok: true, message: 'Swarm已处于暂停状态。', swarm: ctx.router.viewOf(swarmId), changed: false };
     }
     const at = ctx.now();
     ctx.monitor.clearSwarm(swarmId);
@@ -269,7 +297,7 @@ export async function pauseSwarmControl(
       now: at,
     });
     ctx.router.publishEvent(swarmId, 'message', { message });
-    return { ok: true, message: '已暂停Swarm。', swarm: ctx.router.viewOf(swarmId) };
+    return { ok: true, message: '已暂停Swarm。', swarm: ctx.router.viewOf(swarmId), changed: true };
   });
   if (runtimePlan) await ctx.router.executeRuntimeAbortPlan(runtimePlan);
   return result;
@@ -444,6 +472,10 @@ export async function closeSwarmControl(
     if (workConversationId) {
       ctx.deps.releaseApprovals?.(workConversationId);
       await ctx.deps.cancelFollowUpsForConversation?.(workConversationId).catch(() => {});
+      await ctx.deps.stopBackgroundJobsForConversation?.(workConversationId, 'Swarm已结束').catch(() => {});
+      if (input.excludeMember !== 'coordinator') {
+        plan.members.push({ conversationId: workConversationId, abortConversation: true });
+      }
     }
 
     ctx.monitor.clearSwarm(swarm.id);
@@ -497,6 +529,8 @@ export async function closeSwarmControl(
     });
     ctx.router.publishEvent(swarm.id, 'message', { message });
     ctx.router.publishEvent(swarm.id, 'updated');
+    resetCoordinatorFailureNotice(swarm.id);
+    broadcastTerminalSwarmDecisions(ctx, swarm.id, outcome);
     if (input.notifyDm !== false) {
       const title = latestSwarm?.title ?? swarm.title;
       const summaryNote = clippedCloseSummary ? `：${clippedCloseSummary}` : '';

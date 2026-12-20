@@ -215,6 +215,7 @@ export async function writeSwarmUserNote(
     const conversation = await deps.harness().conversation(conversationIdOf(conversationId), bgCtx);
     if (!conversation) return;
     const swarmNotice = notice ? { ...notice, at: notice.at ?? at } : undefined;
+    const level = notice?.event === 'closed' && notice.outcome === 'completed' ? 'info' : 'warn';
     await conversation.submit(
       {
         type: 'write',
@@ -222,7 +223,7 @@ export async function writeSwarmUserNote(
           kind: 'app.note',
           data: {
             text,
-            level: 'warn',
+            level,
             at,
             ...(swarmNotice ? { swarmNotice } : {}),
           },

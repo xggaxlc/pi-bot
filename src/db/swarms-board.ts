@@ -394,7 +394,7 @@ export function getSwarmCoordinatorWakeSummary(
   const latest = cachedPrepare(
     db,
     `SELECT status, error FROM swarm_wakes
-     WHERE swarm_id = ? AND member_name = 'coordinator'
+     WHERE swarm_id = ? AND member_name = 'coordinator' AND status IN ('done', 'failed')
      ORDER BY created_at DESC, rowid DESC LIMIT 1`,
   ).get(swarmId) as { status?: string; error?: string } | undefined;
   const countRow = cachedPrepare(

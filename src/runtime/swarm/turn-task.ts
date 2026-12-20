@@ -171,8 +171,15 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
           return;
         }
 
+        // Phase 1：ACP Bot 的协调者始终走主对话（即使此前原生模式建过工作会话）。
+        const acpAgentId = isCoordinator
+          ? (deps.store?.getBot(swarm.botId)?.acpAgentId ?? '').trim()
+          : acpAgentIdOfMember(member);
+        const isAcpTurn = acpAgentId !== '';
         const targetConversationId = isCoordinator
-          ? swarm.coordinatorWorkConversationId || swarm.coordinatorConversationId
+          ? isAcpTurn
+            ? swarm.coordinatorConversationId
+            : swarm.coordinatorWorkConversationId || swarm.coordinatorConversationId
           : member!.conversationId;
         const dedicatedCoordinator = isCoordinator && targetConversationId !== swarm.coordinatorConversationId;
         const wakeToSeq = wake.toSeq;
@@ -220,7 +227,6 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
               deps.callbacks.enqueueContinuationWake?.(swarmId, memberName, advanceTo + 1, wakeToSeq, emptyAt);
             }
           }
-          if (settledEmpty && isCoordinator) resetCoordinatorFailureNotice(swarmId);
           await deps.callbacks.onWakeSettled(swarmId, memberName);
           await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: { status: 'empty' } } }), ctx);
           return;
@@ -237,12 +243,6 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
           authors: formatted.authors,
           preview: formatted.preview,
         };
-
-        // ACP 分支：协调者为 ACP Bot（swarm.botId 绑定了外部智能体）或成员行带 acpAgentId。
-        const acpAgentId = isCoordinator
-          ? (deps.store?.getBot(swarm.botId)?.acpAgentId ?? '').trim()
-          : acpAgentIdOfMember(member);
-        const isAcpTurn = acpAgentId !== '';
 
         let settledStatus: 'done' | 'failed' | 'cancelled' = 'done';
         let settledError = '';

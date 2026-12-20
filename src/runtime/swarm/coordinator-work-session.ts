@@ -66,10 +66,11 @@ export class CoordinatorWorkSession {
     if (!swarm) return '';
     const dmConversationId = swarm.coordinatorConversationId;
     if (swarm.status === 'completed' || swarm.status === 'cancelled') return dmConversationId;
-    if (swarm.coordinatorWorkConversationId) return swarm.coordinatorWorkConversationId;
     const bot = this.deps.store.getBot(swarm.botId);
     if (!bot) return dmConversationId;
+    // Phase 1 对 ACP Bot 始终回退主对话：即使此前原生模式已建过 `swc:`，也不能把 ACP 回合投进工作会话。
     if ((bot.acpAgentId ?? '').trim()) return dmConversationId;
+    if (swarm.coordinatorWorkConversationId) return swarm.coordinatorWorkConversationId;
     try {
       const dmThreadDoc = await this.deps
         .harness()

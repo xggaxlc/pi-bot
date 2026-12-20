@@ -4,6 +4,7 @@ import type { JsonValue } from '@earendil-works/chord/json';
 import { InboxDoc, LiveDoc } from '@earendil-works/pi-durable';
 import type { Conversation, Harness, SubmissionId } from '@earendil-works/pi-durable';
 import type { BotDb, TaskQuery } from '../../db.js';
+import type { SwarmStatus } from '../../contracts/swarm.js';
 import { conversationIdOf, conversationKey } from '../../domain/conversation-id.js';
 import { AppThread } from '../../domain/docs.js';
 import type { ThreadDoc } from '../../domain/docs.js';
@@ -41,6 +42,7 @@ import {
   PROGRESS_WINDOW_MS,
   ROUTINE_DECISION_MESSAGE,
   ROUTINE_REPORT_MESSAGE,
+  SWARM_COORDINATOR_DECISION_CLOSED_MESSAGE,
   SWARM_COORDINATOR_DECISION_GONE_MESSAGE,
   SWARM_COORDINATOR_DECISION_WORK_PREFIX,
   checkReport,
@@ -73,7 +75,7 @@ export interface CollabServiceDeps {
   /** 按协调者工作会话反查所属 Swarm（`report_to_user(kind:'decision')` 挂到用户主对话用）。 */
   swarmByWorkConversation?: (
     conversationId: string,
-  ) => { id: string; coordinatorConversationId: string } | undefined;
+  ) => { id: string; coordinatorConversationId: string; status?: SwarmStatus } | undefined;
   releaseApprovals: (conversationId: string) => void;
   isInterruptingQueue?: (conversationId: string) => boolean;
   hasActiveAcpRun?: (conversationId: string) => boolean;
@@ -531,6 +533,9 @@ export class CollabService {
       const swarm = this.deps.swarmByWorkConversation?.(source);
       if (!swarm?.coordinatorConversationId?.trim()) {
         return { ok: false, code: 'no_work', message: SWARM_COORDINATOR_DECISION_GONE_MESSAGE };
+      }
+      if (swarm.status === 'completed' || swarm.status === 'cancelled' || swarm.status === 'closing') {
+        return { ok: false, code: 'bad_session', message: SWARM_COORDINATOR_DECISION_CLOSED_MESSAGE };
       }
       target = swarm.coordinatorConversationId;
       workId = `${SWARM_COORDINATOR_DECISION_WORK_PREFIX}${swarm.id}`;

@@ -197,6 +197,20 @@ export function closeOpenWorkDecisions(db: DatabaseSync, workId: string): Closed
   }));
 }
 
+/** List still-open, unanswered decision cards of one work item without closing them (for terminal status broadcasts). */
+export function listOpenWorkDecisions(db: DatabaseSync, workId: string): ClosedWorkDecision[] {
+  const rows = cachedPrepare(
+    db,
+    `SELECT progress_id, work_id, parent_conversation_id FROM work_decisions
+       WHERE work_id = ? AND answered_at IS NULL AND closed_reason = ''`,
+  ).all(workId) as unknown as Array<{ progress_id: unknown; work_id: unknown; parent_conversation_id: unknown }>;
+  return rows.map((row) => ({
+    progressId: String(row.progress_id),
+    workId: String(row.work_id),
+    parentConversationId: String(row.parent_conversation_id),
+  }));
+}
+
 export interface ClosedByTextDecision {
   progressId: string;
   workId: string;
@@ -217,6 +231,7 @@ export function closeOpenDecisionsAnsweredByText(db: DatabaseSync, parentConvers
     db,
     `UPDATE work_decisions SET closed_reason = 'answered_by_text'
        WHERE parent_conversation_id = ? AND answered_at IS NULL AND closed_reason = ''
+         AND work_id NOT LIKE 'swcoord:%'
        RETURNING progress_id, work_id`,
   ).all(parentConversationId) as unknown as Array<{ progress_id: unknown; work_id: unknown }>;
   return rows.map((row) => ({ progressId: String(row.progress_id), workId: String(row.work_id) }));

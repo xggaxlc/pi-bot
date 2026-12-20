@@ -75,6 +75,10 @@ export async function prepareSwarmAbortActiveWork(
   if (workConversationId) {
     hooks.releaseApprovals?.(workConversationId);
     await hooks.cancelFollowUpsForConversation?.(workConversationId).catch(() => {});
+    // 真正中止工作会话里正在跑的回合（含 swcoord 决定卡回答直接唤醒的回合）；协调者工具内自暂停保持豁免。
+    if (exclude !== 'coordinator') {
+      plan.members.push({ conversationId: workConversationId, abortConversation: true });
+    }
   }
 
   for (const wake of runningWakes) {
