@@ -9,9 +9,10 @@ import {
   StickyNote,
   Wrench,
 } from 'lucide-react';
-import type { SwarmMemberView, ThreadEntry } from '../../types';
+import type { SwarmMemberView, SwarmView, ThreadEntry } from '../../types';
 import { api } from '../../lib/api';
-import { formatRunClock } from '../../lib/scheduleRunsView';
+import { formatTranscriptClock } from './swarmDisplay';
+import { TranscriptWakeRow } from './TranscriptWakeRow';
 import {
   alignSendFileEntries,
   buildFoldedProcessLayout,
@@ -189,10 +190,39 @@ function buildSummaryContent(
   return { icon: StickyNote, text: text || error || title };
 }
 
-export const SwarmMemberTranscriptDialog: React.FC<{
+export interface SwarmTranscriptMemberProps {
   member: SwarmMemberView;
   onClose: () => void;
-}> = ({ member, onClose }) => {
+  onJumpToBoardSeq?: (seq: number) => void;
+}
+
+export interface SwarmTranscriptCustomProps {
+  member?: undefined;
+  conversationId: string;
+  title: string;
+  subtitle?: string;
+  variant?: 'member' | 'coordinator';
+  coordinatorStatus?: SwarmView['coordinatorStatus'];
+  wakeCount?: number;
+  lastDeliveredSeq?: number;
+  onJumpToBoardSeq?: (seq: number) => void;
+  onClose: () => void;
+}
+
+export type SwarmMemberTranscriptDialogProps = SwarmTranscriptMemberProps | SwarmTranscriptCustomProps;
+
+export const SwarmMemberTranscriptDialog: React.FC<SwarmMemberTranscriptDialogProps> = (props) => {
+  const { onClose, onJumpToBoardSeq } = props;
+  const member = props.member;
+  const isCoordinator = !member && props.variant === 'coordinator';
+  const conversationId = member ? member.conversationId : props.conversationId;
+  const coordinatorStatus = !member ? props.coordinatorStatus : undefined;
+  const coordinatorWakeCount = !member ? props.wakeCount : undefined;
+  const coordinatorLastDeliveredSeq = !member ? props.lastDeliveredSeq : undefined;
+  const memberVersion = member
+    ? `${member.state}|${member.wakeCount}|${member.lastReadSeq}|${member.updatedAt}`
+    : `${coordinatorStatus ?? ''}|${coordinatorWakeCount ?? ''}|${coordinatorLastDeliveredSeq ?? ''}`;
+
   const { t, locale } = useI18n();
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -202,7 +232,7 @@ export const SwarmMemberTranscriptDialog: React.FC<{
   const [error, setError] = useState('');
   const [refreshError, setRefreshError] = useState('');
   const [loadEarlierError, setLoadEarlierError] = useState('');
-  const memberVersionRef = useRef(`${member.state}|${member.wakeCount}|${member.lastReadSeq}|${member.updatedAt}`);
+  const memberVersionRef = useRef(memberVersion);
   const refreshTimerRef = useRef<number | null>(null);
   const hasLoadedRef = useRef(false);
 
@@ -211,17 +241,23 @@ export const SwarmMemberTranscriptDialog: React.FC<{
   const shouldScrollBottomRef = useRef(true);
   const pendingPrependRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
 
-  const conversationId = member.conversationId;
-
   const transcriptRoleLabel = useCallback(
     (entry: ThreadEntry): string => {
       switch (entry.role) {
         case 'user':
-          return t('swarm.transcriptRole.user');
+          return isCoordinator
+            ? t('swarm.coordinator.transcriptRoleSystemInput')
+            : t('swarm.transcriptRole.user');
         case 'assistant':
-          return t('swarm.transcriptRole.assistant');
+          return isCoordinator
+            ? t('swarm.coordinator.transcriptRoleAssistant')
+            : t('swarm.transcriptRole.assistant');
         case 'bot-file':
-          return `${t('swarm.transcriptRole.assistant')}${t('ws.sched.fileTag')}`;
+          return `${
+            isCoordinator
+              ? t('swarm.coordinator.transcriptRoleAssistant')
+              : t('swarm.transcriptRole.assistant')
+          }${t('ws.sched.fileTag')}`;
         case 'tool':
           return t('swarm.transcriptRole.tool');
         case 'system':
@@ -230,7 +266,7 @@ export const SwarmMemberTranscriptDialog: React.FC<{
           return entry.role;
       }
     },
-    [t],
+    [isCoordinator, t],
   );
 
   const loadInitial = useCallback(async () => {
@@ -337,7 +373,6 @@ export const SwarmMemberTranscriptDialog: React.FC<{
     };
   }, [loadInitial]);
 
-  const memberVersion = `${member.state}|${member.wakeCount}|${member.lastReadSeq}|${member.updatedAt}`;
   useEffect(() => {
     if (memberVersion === memberVersionRef.current) return;
     memberVersionRef.current = memberVersion;
@@ -378,36 +413,96 @@ export const SwarmMemberTranscriptDialog: React.FC<{
       title={
         <div className="min-w-0">
           <span className="block truncate">
-            {member.name} · {t('swarm.members.transcript')}
+            {member ? `${member.name} · ${t('swarm.members.transcript')}` : props.title}
           </span>
           <span className="block text-[11px] font-normal text-[var(--text-muted)] tabular-nums truncate">
-            {t('swarm.members.stats', { wakes: member.wakeCount, seq: member.lastReadSeq })}
+            {member
+              ? t('swarm.members.stats', { wakes: member.wakeCount, seq: member.lastReadSeq })
+              : props.subtitle ??
+                (() => {
+                  if (!isCoordinator) return t('swarm.coordinator.readOnly');
+                  const parts = [t('swarm.coordinator.workSession')];
+                  const hasWakes = typeof coordinatorWakeCount === 'number' && Number.isFinite(coordinatorWakeCount);
+                  const hasDelivered =
+                    typeof coordinatorLastDeliveredSeq === 'number' && Number.isFinite(coordinatorLastDeliveredSeq);
+                  if (hasWakes && hasDelivered) {
+                    parts.push(
+                      t('swarm.coordinator.stats', {
+                        wakes: coordinatorWakeCount,
+                        seq: coordinatorLastDeliveredSeq,
+                      }),
+                    );
+                  } else if (hasWakes) {
+                    parts.push(t('swarm.coordinator.statsWakes', { wakes: coordinatorWakeCount }));
+                  } else if (hasDelivered) {
+                    parts.push(t('swarm.coordinator.statsDelivered', { seq: coordinatorLastDeliveredSeq }));
+                  } else {
+                    parts.push(t('swarm.coordinator.readOnly'));
+                  }
+                  return parts.join(' · ');
+                })()}
           </span>
         </div>
       }
       subheader={
         <div
           data-testid="swarm-transcript-toolbar"
-          className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 sm:px-4 py-1.5 text-[11px] text-[var(--text-muted)]"
+          className={`flex gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 sm:px-4 py-1.5 text-[11px] text-[var(--text-muted)] ${
+            isCoordinator ? 'flex-col sm:flex-row sm:items-center sm:justify-between' : 'items-center justify-between'
+          }`}
         >
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)] font-medium whitespace-nowrap">
-              <span
-                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                  member.state === 'working'
-                    ? 'bg-sky-500 motion-safe:animate-pulse'
-                    : member.state === 'stopped'
-                      ? 'bg-amber-500'
-                      : member.state === 'killed'
-                        ? 'bg-rose-500'
-                        : 'bg-[var(--text-muted)]'
-                }`}
-                aria-hidden="true"
-              />
-              <span>{t(`swarm.memberState.${member.state}`)}</span>
-            </span>
-            {member.state === 'working' && (
-              <span className="truncate">{t('swarm.members.transcriptLiveHint')}</span>
+          <div className={`flex gap-x-2 gap-y-1 min-w-0 ${isCoordinator ? 'items-start sm:items-center flex-wrap' : 'items-center'}`}>
+            {member ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)] font-medium whitespace-nowrap">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      member.state === 'working'
+                        ? 'bg-sky-500 motion-safe:animate-pulse'
+                        : member.state === 'stopped'
+                          ? 'bg-amber-500'
+                          : member.state === 'killed'
+                            ? 'bg-rose-500'
+                            : 'bg-[var(--text-muted)]'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>{t(`swarm.memberState.${member.state}`)}</span>
+                </span>
+                {member.state === 'working' && (
+                  <span className="truncate">{t('swarm.members.transcriptLiveHint')}</span>
+                )}
+              </>
+            ) : (
+              <>
+                {coordinatorStatus && (
+                  <span
+                    data-testid="swarm-transcript-coordinator-status"
+                    className={`inline-flex items-center gap-1.5 font-medium whitespace-nowrap shrink-0 ${
+                      coordinatorStatus === 'failed'
+                        ? 'text-rose-700 dark:text-rose-300'
+                        : 'text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        coordinatorStatus === 'working'
+                          ? 'bg-sky-500 motion-safe:animate-pulse'
+                          : coordinatorStatus === 'failed'
+                            ? 'bg-rose-500'
+                            : 'bg-[var(--text-muted)]'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>{t(`swarm.coordinator.status.${coordinatorStatus}`)}</span>
+                  </span>
+                )}
+                {isCoordinator && (
+                  <span data-testid="swarm-transcript-rule" className="leading-snug break-words">
+                    {t('swarm.coordinator.transcriptRule')}
+                  </span>
+                )}
+              </>
             )}
           </div>
           <button
@@ -415,7 +510,9 @@ export const SwarmMemberTranscriptDialog: React.FC<{
             data-testid="swarm-transcript-refresh"
             disabled={loading || refreshing}
             onClick={() => void refreshLatest()}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer ${
+              isCoordinator ? 'self-end sm:self-auto' : ''
+            }`}
           >
             <RefreshCw className={`w-3 h-3 shrink-0 ${refreshing ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
             <span>{t('swarm.members.refreshTranscript')}</span>
@@ -461,7 +558,9 @@ export const SwarmMemberTranscriptDialog: React.FC<{
             </button>
           </div>
         ) : visibleEntries.length === 0 ? (
-          <p className="py-6 text-center text-[var(--text-muted)]">{t('swarm.members.emptyTranscript')}</p>
+          <p className="py-6 text-center text-[var(--text-muted)]">
+            {t(isCoordinator ? 'swarm.coordinator.emptyTranscript' : 'swarm.members.emptyTranscript')}
+          </p>
         ) : (
           <>
             {(nextCursor || loadEarlierError) && (
@@ -513,7 +612,7 @@ export const SwarmMemberTranscriptDialog: React.FC<{
 
                   const key = entryKey(entry);
                   const entryConvId = entry.conversationId || conversationId;
-                  const clock = formatRunClock(entry.ts);
+                  const clock = formatTranscriptClock(entry.ts);
 
                   if (kind === 'tool') {
                     return (
@@ -536,23 +635,13 @@ export const SwarmMemberTranscriptDialog: React.FC<{
                   }
 
                   if (kind === 'swarm-wake') {
-                    const wake = entry.swarmWake;
-                    const wakeText = wake
-                      ? t('swarm.wake.label', {
-                          count: wake.count || 1,
-                          from: wake.fromSeq,
-                          to: wake.toSeq,
-                        }) + (wake.authors.length > 0 ? ` (${wake.authors.join(', ')})` : '')
-                      : (entry.text ?? '').trim();
                     return (
-                      <div
+                      <TranscriptWakeRow
                         key={key}
-                        className="flex min-w-0 items-center gap-1.5 px-2.5 py-1 text-[11px] text-[var(--text-muted)]"
-                      >
-                        <Network className="w-3 h-3 shrink-0 opacity-75" />
-                        <span className="min-w-0 flex-1 truncate">{wakeText}</span>
-                        {clock && <span className="text-[10px] tabular-nums shrink-0">{clock}</span>}
-                      </div>
+                        entry={entry}
+                        clock={clock}
+                        onJumpToBoardSeq={onJumpToBoardSeq}
+                      />
                     );
                   }
 
@@ -600,9 +689,11 @@ export const SwarmMemberTranscriptDialog: React.FC<{
                     <div
                       key={key}
                       className={
-                        isUser
+                        isUser && !isCoordinator
                           ? 'rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--accent-brand)_28%,transparent)] bg-[color-mix(in_srgb,var(--accent-brand)_6%,transparent)] px-3 py-2 space-y-1.5 min-w-0'
-                          : 'rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 space-y-1.5 min-w-0'
+                          : isUser
+                            ? 'rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-hover)_50%,transparent)] px-3 py-2 space-y-1.5 min-w-0'
+                            : 'rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 space-y-1.5 min-w-0'
                       }
                     >
                       <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)] min-w-0">

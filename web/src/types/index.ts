@@ -165,6 +165,8 @@ export type {
   SwarmMemberView,
   SwarmMessageKind,
   SwarmMessageView,
+  SwarmNoticeEntryData,
+  SwarmNoticeEvent,
   SwarmOverview,
   SwarmOverviewGroup,
   SwarmOverviewGroupStatus,

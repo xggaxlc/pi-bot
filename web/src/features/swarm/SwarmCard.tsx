@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Network, Pause, Play, ArrowUpRight } from 'lucide-react';
+import { AlertTriangle, Network, Pause, Play, ArrowUpRight } from 'lucide-react';
 import type { SwarmStatus, SwarmView, ThreadEntry } from '../../types';
 import { pauseSwarm, resumeSwarm } from '../../lib/api/swarms';
 import { fetchSwarmDetail, openSwarmDrawer, useSwarmSelector } from '../../store/swarmStore';
@@ -142,6 +142,20 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
               )}
             </div>
           </div>
+
+          {live?.coordinatorStatus === 'failed' && (
+            <div
+              data-testid="swarm-card-coordinator-error"
+              className="mt-1.5 flex items-start gap-1.5 rounded-[var(--radius-sm)] border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-800 dark:text-amber-200"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+              <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+                {live.coordinatorLastError?.trim()
+                  ? t('swarm.coordinator.lastError', { error: live.coordinatorLastError.trim() })
+                  : t('swarm.coordinator.status.failed')}
+              </span>
+            </div>
+          )}
 
           {actionError && <p className="mt-1.5 text-[11px] text-rose-600 dark:text-rose-400 break-words">{actionError}</p>}
         </div>

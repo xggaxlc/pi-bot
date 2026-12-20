@@ -14,6 +14,7 @@ import {
   type SwarmDrawerTab,
 } from '../../store/swarmStore';
 import { SwarmBoardTab } from './SwarmBoardTab';
+import { SwarmCoordinatorTranscriptHost } from './SwarmCoordinatorTranscriptHost';
 import { SwarmMembersTab } from './SwarmMembersTab';
 import { SwarmProgressTab } from './SwarmProgressTab';
 import { isSwarmTerminal, resolvePauseReasonKey } from './swarmDisplay';
@@ -469,6 +470,7 @@ export const SwarmDrawer: React.FC<{
           </div>
         </DialogShell>
       )}
+      <SwarmCoordinatorTranscriptHost />
     </div>
   );
 };

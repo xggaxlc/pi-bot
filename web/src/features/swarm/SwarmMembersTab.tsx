@@ -30,12 +30,13 @@ import type {
 import { killSwarmMember, patchSwarmMemberModel } from '../../lib/api/swarms';
 import { formatAcpPlatformLabel } from '../../lib/acpLabel';
 import { formatThinkingLabel, getThinkingLabel } from '../../lib/modelThinking';
-import { fetchSwarmDetail, useSwarmSelector } from '../../store/swarmStore';
+import { fetchSwarmDetail, openCoordinatorTranscript, useSwarmSelector } from '../../store/swarmStore';
 import { useSlice } from '../../store/useStore';
 import { useI18n } from '../../lib/i18n';
 import { resolveWorkModelLabel } from '../chat/handoff/handoffDescribe';
 import { SwarmMemberModelPicker } from './SwarmMemberModelPicker';
 import { SwarmMemberTranscriptDialog } from './SwarmMemberTranscriptDialog';
+import { SwarmCoordinatorStrip } from './SwarmCoordinatorStrip';
 import { SwarmMembersTree } from './SwarmMembersTree';
 import {
   ACTIVE_MEMBER_GROUP_ORDER,
@@ -540,7 +541,14 @@ export const SwarmMembersTab: React.FC<{
       )}
 
       {swarm.members.length === 0 ? (
-        <p className="text-[12px] text-[var(--text-muted)] text-center py-8">{t('swarm.members.empty')}</p>
+        <div className="space-y-3">
+          <SwarmCoordinatorStrip
+            coordinator={swarm}
+            variant="strip"
+            onOpenTranscript={() => openCoordinatorTranscript(swarm.id)}
+          />
+          <p className="text-[12px] text-[var(--text-muted)] text-center py-8">{t('swarm.members.empty')}</p>
+        </div>
       ) : (
         <div className="space-y-3">
           {hasHierarchy && (
@@ -597,8 +605,17 @@ export const SwarmMembersTab: React.FC<{
               onViewTranscript={(m) => setViewingMemberName(m.name)}
               onKillMember={(m) => void handleKill(m)}
               onSelectModel={isSwarmMutable && availableModels.length > 0 ? handleSelectMemberModel : undefined}
+              coordinator={swarm}
+              onOpenCoordinatorTranscript={() => openCoordinatorTranscript(swarm.id)}
             />
-          ) : groupedSections.map((section) => {
+          ) : (
+            <div className="space-y-3">
+              <SwarmCoordinatorStrip
+                coordinator={swarm}
+                variant="strip"
+                onOpenTranscript={() => openCoordinatorTranscript(swarm.id)}
+              />
+              {groupedSections.map((section) => {
             const isKilledGroup = section.key === 'killed' || section.key === 'killed_terminal';
             const expanded = !isKilledGroup || showKilled;
             return (
@@ -639,12 +656,11 @@ export const SwarmMembersTab: React.FC<{
               </section>
             );
           })}
-          {(effectiveViewMode === 'grouped' || hasOlder) && (
-            <div className="flex items-center flex-wrap justify-between gap-x-3 gap-y-0.5 text-[10.5px] text-[var(--text-muted)] px-0.5 pt-0.5">
-              {effectiveViewMode === 'grouped' ? <span>{t('swarm.members.coordinatorNote')}</span> : <span />}
-              {hasOlder && (
-                <span data-testid="swarm-members-loaded-hint">{t('swarm.members.loadedMessagesHint')}</span>
-              )}
+            </div>
+          )}
+          {hasOlder && (
+            <div className="flex items-center flex-wrap justify-end gap-x-3 gap-y-0.5 text-[10.5px] text-[var(--text-muted)] px-0.5 pt-0.5">
+              <span data-testid="swarm-members-loaded-hint">{t('swarm.members.loadedMessagesHint')}</span>
             </div>
           )}
         </div>

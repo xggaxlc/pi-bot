@@ -138,6 +138,8 @@ export function workStageKind(entry: ThreadEntry): WorkStageKind | undefined {
       if (entry.direction === 'reply') return 'reply';
       return entry.handoff === true ? 'dispatch' : undefined;
     case 'note':
+      // Swarm 结构化通知（暂停/收口/协调者失败）独立成条，不折进工单卡片。
+      if (entry.swarmNotice) return undefined;
       // `report_to_user` 的进展 / 平台的「已取消」通知。注意：DM 里的 `app.note` 没有 `byTaskId`
       // （写它的是不带任务作用域的 write，实测），所以它正常不会出现在卡里；只有工单会话里那份带 id。
       return 'progress';

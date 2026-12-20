@@ -21,6 +21,7 @@ import { WorkspaceCard } from './WorkspaceCard';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { ExtCardRow } from '../extensions/ExtCardRow';
 import { SwarmCard } from '../swarm/SwarmCard';
+import { SwarmNoticeRow } from '../swarm/SwarmNoticeRow';
 import { SwarmWakeRow } from '../swarm/SwarmWakeRow';
 import {
   botsContentKey,
@@ -329,6 +330,13 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   }
 
   if (entry.role === 'note') {
+    if (entry.swarmNotice) {
+      return (
+        <ErrorBoundary fallback={<SystemNoteRow entry={entry} />}>
+          <SwarmNoticeRow entry={entry} />
+        </ErrorBoundary>
+      );
+    }
     if (collapsedIntoPrev) return null;
     return <SystemNoteRow entry={entry} />;
   }
