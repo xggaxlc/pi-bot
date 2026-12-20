@@ -284,6 +284,9 @@ export class ThreadService {
         doc?.model?.provider && doc.model.modelId ? toThreadModelRef(doc.model) : undefined;
       const threadThinking = doc?.thinkingLevel;
       const threadCwd = typeof doc?.cwd === 'string' && doc.cwd.trim() ? doc.cwd.trim() : undefined;
+      if (typeof doc?.parentName === 'string') {
+        (identity as { parentName?: string }).parentName = doc.parentName.trim().toLowerCase();
+      }
       // G-8 备用模型（R-14 段 2）：只在**这个会话还没有助手消息**、而且主模型确实宕了（上一轮是可切的服务不可用类
       // 错误）时，把它换到备用模型上。换过就留在备用上，不因为后面的成功又改回主模型。
       // 没配（或目录里解析不到）备用模型的 Bot 走的是同一行代码，一个额外读都不做：反控 A 就是这条。

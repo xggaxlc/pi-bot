@@ -87,8 +87,8 @@ export const SUBAGENT_SEND_MESSAGE_REFUSAL =
 export const SUBAGENT_MESSAGE_TASK_REFUSAL =
   `分身会话里不能给其他任务补话。把结论写在最后一条回复里即可。${REPORT_TO_USER_HINT}`;
 
-/** Swarm 成员会话的对外出口提示：统一走共享消息板 `@coordinator` 或具体成员名。 */
-const SWARM_BOARD_HINT = '请在Swarm内用 swarm_post 发消息并 @coordinator 汇报或请求协调。';
+/** Swarm 成员会话的对外出口提示：统一走共享消息板向直属上级（顶层成员向 `@coordinator`）或具体成员名发消息。 */
+const SWARM_BOARD_HINT = '请在Swarm内用 swarm_post 发消息，向直属上级汇报或请求协调（顶层成员用 @coordinator；不确定直属上级时先调 swarm_status 查看）。';
 
 export const SWARM_SPAWN_REFUSAL = `Swarm成员会话里不能再开分身。${SWARM_BOARD_HINT}`;
 export const SWARM_ASSIGN_REFUSAL = `Swarm成员会话里不能派任务。${SWARM_BOARD_HINT}`;

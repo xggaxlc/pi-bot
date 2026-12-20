@@ -1251,3 +1251,173 @@ test('P2: abortActiveWork skips idle members, reconcile cancels terminal queued 
   assert.equal(getSwarmWakeRow(sql, 'wk_rec_closing')?.status, 'cancelled');
   assert.equal(getSwarmWakeRow(sql, 'wk_rec_paused')?.status, 'queued');
 });
+
+test('direct parent-child exchanges are exempt from pairwise ping-pong limit while sibling peers still trip', async () => {
+  let fakeNow = 1_700_005_000_000;
+  const events = new EventBus();
+  const { harness } = makeHarnessFixture();
+  const router = new SwarmRouter(
+    { db: botDb, events, harness: () => harness, now: () => fakeNow },
+    async () => '900',
+  );
+  insertSwarm(sql, {
+    id: 'sw_parent_child_pair',
+    botId: 'bot-a',
+    coordinatorConversationId: 'dm-pc',
+    title: 'Parent Child Pair',
+    goal: 'exempt direct parent-child',
+    envId: 'local',
+    repoPath: '',
+    maxMembers: 8,
+    maxConcurrent: 4,
+    maxBoardMessages: 100,
+    maxAutoWakes: 50,
+    maxDepth: 2,
+    maxChildrenPerMember: 4,
+    deadlineAt: fakeNow + 3600_000,
+    now: fakeNow,
+  });
+  for (const [name, parentName, depth] of [
+    ['lead-a', '', 1],
+    ['sub-a1', 'lead-a', 2],
+    ['sub-a2', 'lead-a', 2],
+  ] as const) {
+    insertSwarmMemberRow(sql, {
+      swarmId: 'sw_parent_child_pair',
+      name,
+      botId: 'bot-a',
+      conversationId: `conv-pc-${name}`,
+      role: 'worker',
+      state: 'waiting',
+      modelProvider: '',
+      modelId: '',
+      thinkingLevel: '',
+      acpAgentId: '',
+      forkedFrom: '',
+      parentName,
+      depth,
+      workspaceMode: 'inherit',
+      workspacePath: '',
+      workspaceBranch: '',
+      baseCommit: '',
+      lastDeliveredSeq: 0,
+      lastReadSeq: 0,
+      now: fakeNow,
+    });
+  }
+
+  // Child <-> parent exchanges beyond PAIR_PING_PONG_LIMIT (including fallback replies) must never trip.
+  for (let i = 0; i < PAIR_PING_PONG_LIMIT + 3; i += 1) {
+    fakeNow += 10;
+    if (i % 2 === 0) {
+      await router.autoPostFallbackReply('sw_parent_child_pair', 'sub-a1', `report ${i}`);
+    } else {
+      const res = await router.postMessage({
+        swarmId: 'sw_parent_child_pair',
+        author: 'lead-a',
+        body: `@sub-a1 follow-up ${i}`,
+      });
+      assert.equal(res.ok, true);
+      assert.equal(res.blockedPeerWakes, undefined);
+    }
+  }
+  const sysAfterParentChild = listSwarmMessageRows(sql, 'sw_parent_child_pair').filter((m) => m.author === 'system');
+  assert.equal(sysAfterParentChild.length, 0, '直接父子多轮汇报不应触发互 @ 熔断');
+
+  // Sibling peers (sub-a1 <-> sub-a2) are NOT direct parent-child and must still trip at PAIR_PING_PONG_LIMIT.
+  for (let i = 0; i < PAIR_PING_PONG_LIMIT; i += 1) {
+    fakeNow += 10;
+    const from = i % 2 === 0 ? 'sub-a1' : 'sub-a2';
+    const to = i % 2 === 0 ? 'sub-a2' : 'sub-a1';
+    const res = await router.postMessage({ swarmId: 'sw_parent_child_pair', author: from, body: `@${to} peer ${i}` });
+    assert.equal(res.ok, true);
+    assert.equal(res.blockedPeerWakes, undefined);
+  }
+  fakeNow += 10;
+  const blockedPeer = await router.postMessage({
+    swarmId: 'sw_parent_child_pair',
+    author: 'sub-a1',
+    body: '@sub-a2 one too many',
+  });
+  assert.equal(blockedPeer.ok, true);
+  assert.deepEqual(blockedPeer.blockedPeerWakes, ['sub-a2']);
+  const sysAfterPeer = listSwarmMessageRows(sql, 'sw_parent_child_pair').filter((m) => m.author === 'system');
+  assert.equal(sysAfterPeer.length, 1);
+  assert.deepEqual(sysAfterPeer[0]!.mentions, ['coordinator']);
+});
+
+test('autoPostFallbackReply skips killed authors and tolerates killed/missing parents by routing to nearest live ancestor or coordinator', async () => {
+  const fakeNow = 1_700_006_000_000;
+  const events = new EventBus();
+  const { harness } = makeHarnessFixture();
+  const router = new SwarmRouter(
+    { db: botDb, events, harness: () => harness, now: () => fakeNow },
+    async () => '950',
+  );
+  insertSwarm(sql, {
+    id: 'sw_orphan_fallback',
+    botId: 'bot-a',
+    coordinatorConversationId: 'dm-orphan',
+    title: 'Orphan Fallback',
+    goal: 'fallback with killed parent',
+    envId: 'local',
+    repoPath: '',
+    maxMembers: 10,
+    maxConcurrent: 4,
+    maxBoardMessages: 100,
+    maxAutoWakes: 50,
+    maxDepth: 3,
+    maxChildrenPerMember: 4,
+    deadlineAt: fakeNow + 3600_000,
+    now: fakeNow,
+  });
+  for (const [name, parentName, depth, state] of [
+    ['dead-parent', '', 1, 'killed'],
+    ['orphan-child', 'dead-parent', 2, 'waiting'],
+    ['root-lead', '', 1, 'waiting'],
+    ['dead-mid', 'root-lead', 2, 'killed'],
+    ['leaf-child', 'dead-mid', 3, 'waiting'],
+  ] as const) {
+    insertSwarmMemberRow(sql, {
+      swarmId: 'sw_orphan_fallback',
+      name,
+      botId: 'bot-a',
+      conversationId: `conv-orphan-${name}`,
+      role: 'worker',
+      state,
+      modelProvider: '',
+      modelId: '',
+      thinkingLevel: '',
+      acpAgentId: '',
+      forkedFrom: '',
+      parentName,
+      depth,
+      workspaceMode: 'inherit',
+      workspacePath: '',
+      workspaceBranch: '',
+      baseCommit: '',
+      lastDeliveredSeq: 0,
+      lastReadSeq: 0,
+      now: fakeNow,
+    });
+  }
+
+  await router.autoPostFallbackReply('sw_orphan_fallback', 'orphan-child', 'orphan result');
+  const orphanMsg = listSwarmMessageRows(sql, 'sw_orphan_fallback').find((m) => m.author === 'orphan-child');
+  assert.ok(orphanMsg, 'killed parent fallback should still be posted');
+  assert.deepEqual(orphanMsg!.mentions, ['coordinator']);
+  assert.match(orphanMsg!.body, /^@coordinator \[自动代发\]/);
+
+  await router.autoPostFallbackReply('sw_orphan_fallback', 'leaf-child', 'leaf result');
+  const leafMsg = listSwarmMessageRows(sql, 'sw_orphan_fallback').find((m) => m.author === 'leaf-child');
+  assert.ok(leafMsg, 'orphan with live grandparent should route to nearest live ancestor');
+  assert.deepEqual(leafMsg!.mentions, ['root-lead']);
+  assert.match(leafMsg!.body, /^@root-lead \[自动代发\]/);
+
+  await router.autoPostFallbackReply('sw_orphan_fallback', 'dead-mid', 'should be dropped');
+  assert.equal(
+    listSwarmMessageRows(sql, 'sw_orphan_fallback').some((m) => m.author === 'dead-mid'),
+    false,
+    'killed member must not post fallback replies',
+  );
+});

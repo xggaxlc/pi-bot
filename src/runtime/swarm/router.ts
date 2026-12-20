@@ -32,7 +32,7 @@ import { conversationIdOf } from '../../domain/conversation-id.js';
 import { createLogger } from '../../log.js';
 import { renderPrompt } from '../../prompts/render.js';
 import { neutralizeIdentityPrefixes } from '../../security/external-content.js';
-import { extractAndValidateMentions, neutralizeBoardBody } from './mentions.js';
+import { extractAndValidateMentions, fallbackRecipientOf, isDirectParentChildExchange, neutralizeBoardBody } from './mentions.js';
 import { parseRuntimeTaskId, reconcileSwarmOnBoot } from './router-reconcile.js';
 import { acpAgentIdOfMember } from './turn-task.js';
 import {
@@ -291,12 +291,16 @@ export class SwarmRouter {
     });
     if (!mentionRes.ok) return { ok: false, message: mentionRes.error };
 
-    // 护栏 1：两个非协调者分身之间连续互 @ 上限（PAIR_PING_PONG_LIMIT = 4）。
+    // 护栏 1：两个非协调者分身之间连续互 @ 上限（PAIR_PING_PONG_LIMIT = 4）；直接父子汇报链路豁免，仍受全局预算保护。
     const isWorkerAuthor = !isHuman && !isSystem && input.author !== 'coordinator';
     const blockedPeerWakes: string[] = [];
     const allowedMentions: string[] = [];
     for (const target of mentionRes.mentions) {
-      if (isWorkerAuthor && target !== 'coordinator') {
+      if (
+        isWorkerAuthor &&
+        target !== 'coordinator' &&
+        !isDirectParentChildExchange(members, input.author, target)
+      ) {
         const streak = countRecentPairwiseExchanges(this.deps.db.db, swarm.id, input.author, target);
         if (streak >= PAIR_PING_PONG_LIMIT) {
           blockedPeerWakes.push(target);
@@ -556,13 +560,16 @@ export class SwarmRouter {
   async autoPostFallbackReply(swarmId: string, memberName: string, rawText: string): Promise<void> {
     const trimmed = rawText.trim();
     if (!trimmed) return;
+    const members = listSwarmMemberRows(this.deps.db.db, swarmId);
+    const member = members.find((m) => m.name === memberName);
+    if (member?.state === 'killed') return;
     const points = Array.from(trimmed);
     const clipped =
       points.length > MAX_FALLBACK_BODY_CHARS
         ? `${points.slice(0, MAX_FALLBACK_BODY_CHARS).join('')}…\n（正文已截断，完整内容请查看该分身会话。）`
         : trimmed;
-    const member = getSwarmMemberRow(this.deps.db.db, swarmId, memberName);
-    const recipient = member?.parentName?.trim() || 'coordinator';
+    // 直属上级已终止或缺失（旧数据孤儿）时向上找最近存活祖先，找不到则回退 coordinator，避免 @killed 整个代发被拒。
+    const recipient = fallbackRecipientOf(members, member);
     const body = `@${recipient} [自动代发] 分身 ${memberName} 本轮结束未主动发帖，以下是最终回复摘要：\n\n${clipped}`;
     await this.postMessage({
       swarmId,

@@ -54,6 +54,7 @@ interface BridgeToken {
 export class AcpPlatformBridge {
   private readonly stdioScriptPath = fileURLToPath(new URL('../acp-mcp-stdio.mjs', import.meta.url));
   private readonly allTools = buildToolDefinitions();
+  private readonly swarmMemberTools = buildToolDefinitions('swarm');
   private readonly sessionsByConversation = new Map<string, BridgeSession>();
   private readonly tokensByValue = new Map<string, BridgeToken>();
   /** 正在进行的那一轮的中止信号：等审批时跟着一起收（否则用户点了停止，卡片还挂着等到超时）。 */
@@ -204,7 +205,8 @@ export class AcpPlatformBridge {
 
   private listToolsForContext(context: AcpBridgeSessionContext): McpToolDef[] {
     const allowed = allowedToolsForKind(context.sessionKind);
-    return this.allTools
+    const source = context.sessionKind === 'swarm' ? this.swarmMemberTools : this.allTools;
+    return source
       .filter((tool) => allowed.has(tool.name))
       .map((tool) => ({
         ...tool,

@@ -200,7 +200,7 @@ test('工具 schema 不暴露 envId/repoPath/workspace/force，遗留参数忽�
   assert.match(textOf(conflict), /已有一个未结束的Swarm/);
 });
 
-test('任务 / 分身 / sw: 成员 / 定时会话拿不到 swarm 管理工具且 create 被拒', async () => {
+test('工单 / 分身 / 定时会话拿不到 swarm 管理工具；sw: 成员只挂受控 swarm-worker，主对话管理入口仍被拒', async () => {
   const { botId, dm } = await createBotDm('SwarmToolNonDm');
   const dmTools = toolNamesFor(botId, { kind: 'dm' });
   assert.equal(dmTools.has('swarm'), true, '主对话应当拿到 swarm 管理工具');
@@ -424,4 +424,65 @@ test('P2: overview preserves groups when omitted, clips long fields, terminal gu
   const active2 = platform.swarms.getActiveSwarm(dm)!;
   assert.equal(await platform.swarms.stopSwarmsForBot(botId), 1);
   assert.equal(platform.swarms.getSwarm(active2.id)?.status, 'cancelled');
+});
+
+test('swarm-worker 原生插件：受限 add/kill 端到端，越权 kill 与伪造 fork 被服务端拒绝', async () => {
+  const { botId, dm } = await createBotDm('SwarmWorkerE2E');
+  const created = await platform.swarms.createSwarm({
+    botId,
+    conversationId: dm,
+    title: 'Worker E2E',
+    goal: 'Verify native worker plugin tree operations',
+    maxDepth: 2,
+    maxChildrenPerMember: 2,
+    maxMembers: 6,
+    skipKickoff: true,
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  const swId = created.swarm.id;
+  const lead = (await platform.swarms.addMembers({ swarmId: swId, name: 'lead', brief: 'lead task' })).members![0]!;
+  const peer = (await platform.swarms.addMembers({ swarmId: swId, name: 'peer', brief: 'peer task' })).members![0]!;
+
+  const { createSwarmWorkerPlugin } = await import('../src/plugins/swarm.js');
+  const workerTools = (createSwarmWorkerPlugin(services as never) as unknown as { tools: Tool[] }).tools;
+  const scoped = workerTools.find((t) => t.name === 'swarm')!;
+  assert.equal(Object.hasOwn(scoped.parameters?.properties ?? {}, 'fork'), false);
+  const callWorker = (conversationId: string, args: Record<string, unknown>) =>
+    scoped.execute(args, apiFor(conversationId), ctx);
+
+  const added = await callWorker(lead.conversationId, { action: 'add', name: 'sub-1', brief: 'child task' });
+  assert.equal(Boolean(added.isError), false, textOf(added));
+  const child = platform.swarms.getSwarm(swId)!.members.find((m) => m.name === 'sub-1')!;
+  assert.equal(child.parentName, 'lead');
+  assert.equal(child.depth, 2);
+
+  const killPeer = await callWorker(lead.conversationId, { action: 'kill', name: peer.name });
+  assert.equal(killPeer.isError, true);
+  assert.match(textOf(killPeer), /无权终止/);
+
+  const forgedFork = await callWorker(lead.conversationId, {
+    action: 'add',
+    name: 'evil',
+    brief: 'forge fork',
+    fork: 'coordinator',
+  });
+  assert.equal(forgedFork.isError, true);
+  assert.match(textOf(forgedFork), /coordinator/);
+
+  const globalAction = await callWorker(lead.conversationId, { action: 'close' });
+  assert.equal(globalAction.isError, true);
+  assert.match(textOf(globalAction), /仅允许调用 add/);
+
+  const killOwn = await callWorker(lead.conversationId, { action: 'kill', name: 'sub-1', reason: 'done' });
+  assert.equal(Boolean(killOwn.isError), false, textOf(killOwn));
+  assert.equal(platform.swarms.getSwarm(swId)!.members.find((m) => m.name === 'sub-1')?.state, 'killed');
+
+  // Re-adding after kill and killing the new child works cleanly.
+  const second = await callWorker(lead.conversationId, { action: 'add', name: 'sub-2', brief: 'second child' });
+  assert.equal(Boolean(second.isError), false, textOf(second));
+  const cascade = await callWorker(lead.conversationId, { action: 'kill', name: 'sub-2' });
+  assert.equal(Boolean(cascade.isError), false, textOf(cascade));
+  assert.equal(platform.swarms.getSwarm(swId)!.members.find((m) => m.name === 'sub-2')?.state, 'killed');
+  await platform.swarms.closeSwarm({ swarmId: swId, outcome: 'completed' });
 });

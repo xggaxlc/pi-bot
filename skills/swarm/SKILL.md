@@ -64,7 +64,7 @@ swarm({ action: "add", name: "antigravity-1", acpAgentId: "antigravity", brief: 
   - 下级成员完成后默认向**父成员**（`@<parentName>`）汇报，不要越级吵醒 `@coordinator`；父成员负责审查、合拢自己子树改动并清理临时 worktree/文件后再向上级汇报。
   - `kill` 某个父成员会**级联终止**它名下的全部存活下级，避免留下孤儿节点消耗预算；成员只能 `kill` 自己子树，无权动兄弟或上级。
 - **按需使用 `fork` 与 `verifier`**：
-  - 成员需要继承主对话或前序调研成员的大量上下文时，传入 `fork: "coordinator"` 或 `fork: "<member>"`；
+  - 协调者需要让新成员继承主对话或前序成员上下文时，传入 `fork: "coordinator"` 或 `fork: "<member>"`；成员会话只能 `fork` 自己或自己子树内的存活成员，无权 `fork` coordinator、兄弟或已终止成员；
   - 复杂改动可单独拉一个 `role: "verifier"` 成员做只读代码审查与测试验证，与实现成员解耦。
 
 ## 5. 模型与思考等级选择（必守）

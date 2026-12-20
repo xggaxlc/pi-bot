@@ -20,6 +20,7 @@ import { pathToFileURL } from 'node:url';
 
 import { h, importWeb, preloadMarkdownRuntime, readWebSource, webRoot } from './helpers/web.js';
 import { listWebSources } from './helpers/web-ast.js';
+import { SETTINGS } from '../src/domain/settings.js';
 import { installMinimalDom } from './helpers/web-render.js';
 
 const requireFromWeb = createRequire(path.join(webRoot, 'package.json'));
@@ -153,6 +154,35 @@ test('源码里每个静态 t(\'key\') 都能在三种目录里查到', () => {
     }
   }
   assert.deepEqual([...new Set(missing)], [], '缺 key 时页面会直接显示 key 本身');
+});
+
+test('SETTINGS 中走 SettingControl 的 spec.<key>.label / hint 在三种语言目录里齐全', () => {
+  const missing: string[] = [];
+  // group === 'browser' 的开关由 browserCapability.ts 从契约文案独立渲染，不走 tDynamic('spec.*')。
+  for (const spec of SETTINGS.filter((item) => item.group !== 'browser')) {
+    const labelKey = `spec.${spec.key}.label`;
+    for (const locale of ['en', 'zh-Hans', 'zh-Hant']) {
+      if (!i18n.LOCALE_MESSAGES[locale]?.[labelKey]?.trim()) {
+        missing.push(`${locale} 缺 ${labelKey}`);
+      }
+      if (spec.hint) {
+        const hintKey = `spec.${spec.key}.hint`;
+        if (!i18n.LOCALE_MESSAGES[locale]?.[hintKey]?.trim()) {
+          missing.push(`${locale} 缺 ${hintKey}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(missing, [], 'SETTINGS 缺三语译文时 SettingControl 会回退中文');
+  // 确保 PR #934 调整过的默认预算文案与 SETTINGS.default 一致，避免提示与真实默认值漂移。
+  for (const key of ['swarm.maxDepth', 'swarm.maxChildrenPerMember', 'swarm.maxMembers', 'swarm.maxConcurrent', 'swarm.maxAutoWakes', 'swarm.maxBoardMessages']) {
+    const spec = SETTINGS.find((item) => item.key === key)!;
+    const expectedNum = String(spec.default);
+    for (const locale of ['en', 'zh-Hans', 'zh-Hant']) {
+      const hint = i18n.LOCALE_MESSAGES[locale]?.[`spec.${key}.hint`] ?? '';
+      assert.ok(hint.includes(expectedNum), `${locale} 的 spec.${key}.hint 应包含默认值 ${expectedNum}，实际：${hint}`);
+    }
+  }
 });
 
 test('切语言后「当前使用」分组标题按调用时的语言重取，不缓存模块加载时译文', () => {

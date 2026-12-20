@@ -56,7 +56,6 @@ import {
   runSwarmStatusBridgeTool,
   SWARM_BOARD_TOOL_REFUSAL,
   SWARM_MANAGEMENT_DM_ONLY_REFUSAL,
-  SWARM_MEMBER_MANAGEMENT_REFUSAL,
 } from './swarm.js';
 
 const ROUTINE_WORKER_REFUSAL =
@@ -154,11 +153,7 @@ function refuseDisallowedTool(sessionKind: AcpBridgeSessionKind, toolName: strin
     return { text: SWARM_CANCEL_REFUSAL, isError: true };
   }
   if (toolName === 'swarm') {
-    return {
-      text:
-        sessionKind === 'swarm' ? SWARM_MEMBER_MANAGEMENT_REFUSAL : SWARM_MANAGEMENT_DM_ONLY_REFUSAL,
-      isError: true,
-    };
+    return { text: SWARM_MANAGEMENT_DM_ONLY_REFUSAL, isError: true };
   }
   if (toolName === 'swarm_post' || toolName === 'swarm_read' || toolName === 'swarm_status') {
     return { text: SWARM_BOARD_TOOL_REFUSAL, isError: true };

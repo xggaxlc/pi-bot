@@ -13,9 +13,6 @@ const SWARM_DISABLED_TEXT = 'Swarm服务未启用。';
 
 /** 管理工具仅主对话可用（`allowedToolsForKind` 之外的第二道闸）。 */
 export const SWARM_MANAGEMENT_DM_ONLY_REFUSAL = 'swarm 管理工具只能在主对话中使用。';
-/** Swarm 成员会话调管理工具时的出口提示（与 `session-kind.ts` 的 SWARM_*_REFUSAL 同一措辞）。 */
-export const SWARM_MEMBER_MANAGEMENT_REFUSAL =
-  'Swarm成员会话里不能管理Swarm。请在Swarm内用 swarm_post 发消息并 @coordinator 汇报或请求协调。';
 /** 消息板工具只在主对话与 Swarm 成员会话开放。 */
 export const SWARM_BOARD_TOOL_REFUSAL =
   'Swarm 共享消息板工具（swarm_post / swarm_read / swarm_status）只能在主对话或 Swarm 成员会话里使用。';

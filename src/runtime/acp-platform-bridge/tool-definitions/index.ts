@@ -1,4 +1,4 @@
-import type { McpToolDef } from '../types.js';
+import type { AcpBridgeSessionKind, McpToolDef } from '../types.js';
 import { buildMemoryToolDefinitions } from './memory.js';
 import {
   reportToUserToolDefinition,
@@ -18,7 +18,7 @@ import {
 } from './tasks.js';
 
 /** 按既有固定顺序拼装全部 29 个平台工具定义（顺序影响模型视图，禁止随意重排）。 */
-export function buildToolDefinitions(): McpToolDef[] {
+export function buildToolDefinitions(sessionKind: AcpBridgeSessionKind = 'dm'): McpToolDef[] {
   return [
     ...buildMemoryToolDefinitions(),
     sendFileToolDefinition(),
@@ -32,6 +32,6 @@ export function buildToolDefinitions(): McpToolDef[] {
     spawnSubagentToolDefinition(),
     cancelSubagentToolDefinition(),
     ...buildRoutineToolDefinitions(),
-    ...buildSwarmToolDefinitions(),
+    ...buildSwarmToolDefinitions(sessionKind),
   ];
 }

@@ -163,8 +163,11 @@ export const TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW: CapabilityView = {
   ]),
 };
 
-/** Swarm 成员会话的能力清单：屏蔽外部派单/分身/跟进/定时改动/平台与扩展管理入口，聚焦共享消息板协作。 */
+/** Swarm 成员会话的能力清单：屏蔽外部派单/分身/跟进/定时改动/平台与扩展管理入口，聚焦共享消息板与受控子树协作。 */
 export const SWARM_MEMBER_CAPABILITY_VIEW: CapabilityView = {
+  summaries: {
+    swarm: '成员受限子集：仅允许 status/models/add（按层级分裂下级）/kill（仅自己子树），全局控制归协调者',
+  },
   omit: new Set([
     'assign_task',
     'message_task',
@@ -176,7 +179,6 @@ export const SWARM_MEMBER_CAPABILITY_VIEW: CapabilityView = {
     'share_workspace',
     'request_secret',
     'report_to_user',
-    'swarm',
     'followup_set',
     'followup_cancel',
     'followup_list',

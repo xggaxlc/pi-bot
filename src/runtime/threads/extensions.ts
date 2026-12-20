@@ -35,7 +35,7 @@ export function extensionsFor(this: ThreadServiceInternal, bot: BotConfig): Exte
  *
  * - 主对话（DM）：保留全部扩展（含 Swarm 协调者管理工具 `swarm`）；
  * - `sched:` 会话（定时运行 / 检查）：去掉 `swarm`，再加上 `routine-worker`（`routine_complete`，结构化收尾）；
- * - `sw:` Swarm 成员会话：去掉 `swarm`，只挂 `swarm-worker`（消息板协作三件套，无管理工具）；
+ * - `sw:` Swarm 成员会话：去掉主对话版 `swarm`，只挂 `swarm-worker`（受控 `swarm` 的 status/models/add/kill + 消息板三件套）；
  * - 工单 / 分身等其他非 DM 会话：同样去掉 `swarm`，拿不到 Swarm 管理工具。
  */
 export function extensionsForThread(

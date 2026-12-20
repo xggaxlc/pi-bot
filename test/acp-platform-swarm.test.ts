@@ -183,9 +183,24 @@ test('1. buildToolDefinitions 末尾追加 4 个固定顺序的 Swarm 工具，s
   assert.ok(swarmDef.description.includes('Swarm'));
   assert.ok(postDef.description.includes('Swarm'));
   assert.equal(buildSwarmToolDefinitions().length, 4);
+
+  // 成员会话的 swarm 定义最小化：只暴露 status/models/add/kill 相关参数，不泄露主对话全局控制。
+  const memberDefs = buildToolDefinitions('swarm');
+  assert.deepEqual(memberDefs.map((d) => d.name).slice(-4), [...SWARM_TOOL_NAMES]);
+  const memberSwarmDef = memberDefs.find((d) => d.name === 'swarm')!;
+  const memberSchema = memberSwarmDef.inputSchema as { properties: Record<string, any>; required?: string[] };
+  assert.deepEqual(memberSchema.required, ['action']);
+  assert.match(memberSchema.properties.action.description, /status \/ models \/ add/);
+  assert.match(memberSchema.properties.action.description, /kill/);
+  assert.equal(memberSchema.properties.action.description.includes('create'), false);
+  for (const removed of ['goal', 'title', 'wake', 'outcome', 'summary', 'resetBudget', 'groups']) {
+    assert.equal(Object.hasOwn(memberSchema.properties, removed), false, `ACP 成员 swarm 定义不应暴露 ${removed}`);
+  }
+  assert.match(memberSchema.properties.fork.description, /仅可 fork 自己或自己子树内的存活成员/);
+  assert.equal(buildSwarmToolDefinitions('swarm').length, 4);
 });
 
-test('2. allowedToolsForKind：dm 拿全部 4 个；swarm 只拿消息板 3 个 + 通用工具；其它会话不暴露 Swarm 工具', () => {
+test('2. allowedToolsForKind：dm 拿全部 4 个；swarm 拿受控 swarm + 消息板 3 个 + 通用工具；其它会话不暴露 Swarm 工具', () => {
   const dm = allowedToolsForKind('dm');
   for (const name of SWARM_TOOL_NAMES) assert.equal(dm.has(name), true, `dm 应包含 ${name}`);
   for (const name of ['assign_task', 'send_message', 'spawn_subagent', 'report_to_user']) {
@@ -315,7 +330,7 @@ test('4. dispatch：dm 可调 swarm 管理/消息板工具，参数与 actor 正
   assert.ok(missing.text.includes('当前主对话没有进行中的Swarm'));
 });
 
-test('5. dispatch：swarm 成员会话只用消息板工具，作者=成员名；管理工具被拒（纵深防御）', async () => {
+test('5. dispatch：swarm 成员会话可用消息板工具与受控 swarm 工具，作者=成员名；全局控制与其它会话管理被拒（纵深防御）', async () => {
   const harness = makeSwarms();
   const services = makeServices(harness.swarms);
   const memberCtx = { botId: 'bot-1', conversationId: 'member-cid', sessionKind: 'swarm' };
@@ -420,6 +435,7 @@ test('7. ACP 平台 prompt：swarm 会话追加 <swarm-member> 段（worktree / 
     'worktree',
     '主 checkout',
     'swarm_post',
+    'swarm_status',
     '@coordinator',
     'commit hash',
     'swarm_read',
@@ -442,6 +458,14 @@ test('7. ACP 平台 prompt：swarm 会话追加 <swarm-member> 段（worktree / 
     assert.ok(inheritPrompt.includes('若 brief 指定了独立 git worktree 或其它目录，则进入该路径工作'));
     assert.ok(inheritPrompt.includes('只改 brief 授权的文件'));
   }
+
+  assert.ok(swarmPrompt.includes('不确定直属上级时先调 `swarm_status`'));
+  const childPrompt = buildAcpPlatformSystemPrompt({ bot, store, sessionKind: 'swarm', taskId: 'sw:sw_1:sub-1', parentName: 'lead-a' });
+  assert.ok(childPrompt.includes('直属上级是 `@lead-a`'));
+  assert.equal(childPrompt.includes('@coordinator'), false, '已知父成员的子成员提示不应鼓励 @coordinator');
+  const topLevelPrompt = buildAcpPlatformSystemPrompt({ bot, store, sessionKind: 'swarm', taskId: 'sw:sw_1:lead-a', parentName: '' });
+  assert.ok(topLevelPrompt.includes('顶层成员'));
+  assert.ok(topLevelPrompt.includes('`@coordinator`'));
 
   const swarmPromptNoTaskId = buildAcpPlatformSystemPrompt({ bot, store, sessionKind: 'swarm' });
   assert.ok(swarmPromptNoTaskId.includes('<swarm-member>'));
@@ -641,15 +665,20 @@ test('9. HTTP bridge：各会话种类看到/能调用的 Swarm 工具', async (
       });
       const url = server.env.find((e) => e.name === 'PI_BOT_ACP_MCP_URL')!.value;
       const token = server.env.find((e) => e.name === 'PI_BOT_ACP_MCP_TOKEN')!.value;
-      const list = async (): Promise<string[]> => {
+      const listRaw = async (): Promise<
+        Array<{ name: string; description?: string; inputSchema?: { properties?: Record<string, unknown> } }>
+      > => {
         const res = await fetch(`${url}/tools/list`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
           body: '{}',
         });
-        const body = (await res.json()) as { tools: Array<{ name: string }> };
-        return body.tools.map((t) => t.name);
+        const body = (await res.json()) as {
+          tools: Array<{ name: string; description?: string; inputSchema?: { properties?: Record<string, unknown> } }>;
+        };
+        return body.tools;
       };
+      const list = async (): Promise<string[]> => (await listRaw()).map((t) => t.name);
       const call = async (name: string, args: Record<string, unknown> = {}) => {
         const res = await fetch(`${url}/tools/call`, {
           method: 'POST',
@@ -658,12 +687,14 @@ test('9. HTTP bridge：各会话种类看到/能调用的 Swarm 工具', async (
         });
         return (await res.json()) as { text: string; isError?: boolean };
       };
-      return { list, call };
+      return { list, listRaw, call };
     }
 
     const dm = await endpointFor('dm', 'dm-cid');
     const dmTools = await dm.list();
     for (const name of SWARM_TOOL_NAMES) assert.ok(dmTools.includes(name), `dm 缺少 ${name}`);
+    const dmSwarmProps = (await dm.listRaw()).find((t) => t.name === 'swarm')?.inputSchema?.properties ?? {};
+    assert.ok(Object.hasOwn(dmSwarmProps, 'groups'), 'dm 的 swarm 定义应保留主对话管理参数');
     const dmStatus = await dm.call('swarm', { action: 'status' });
     assert.equal(Boolean(dmStatus.isError), false);
     assert.ok(dmStatus.text.includes('示例 Swarm'));
@@ -676,6 +707,18 @@ test('9. HTTP bridge：各会话种类看到/能调用的 Swarm 工具', async (
     for (const forbidden of ['assign_task', 'send_message', 'spawn_subagent', 'report_to_user', 'routine_create']) {
       assert.equal(swarmTools.includes(forbidden), false, `swarm 不应有 ${forbidden}`);
     }
+    const swarmRaw = await swarm.listRaw();
+    const memberSwarmDef = swarmRaw.find((t) => t.name === 'swarm');
+    assert.ok(memberSwarmDef, 'swarm 会话应暴露受控 swarm 工具');
+    assert.equal(
+      memberSwarmDef!.description,
+      buildSwarmToolDefinitions('swarm').find((t) => t.name === 'swarm')!.description,
+    );
+    const memberSwarmProps = memberSwarmDef!.inputSchema?.properties ?? {};
+    for (const hidden of ['goal', 'title', 'wake', 'outcome', 'summary', 'resetBudget', 'groups']) {
+      assert.equal(Object.hasOwn(memberSwarmProps, hidden), false, `swarm 成员会话不应暴露 ${hidden}`);
+    }
+    assert.ok(Object.keys(memberSwarmProps).includes('fork'));
     const swarmPost = await swarm.call('swarm_post', { body: 'hi' });
     assert.equal(Boolean(swarmPost.isError), false);
     assert.equal(swarmPost.text, 'posted#dev');
@@ -2082,4 +2125,129 @@ test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysA
   assert.equal(fakeAudits.at(-1)?.capability, 'fs.read.outside');
   assert.equal(fakeAudits.at(-1)?.tool, 'acp:cb-auto');
   assert.equal(String(fakeAudits.at(-1)?.detail).includes('token.json'), false);
+});
+
+test('15. ACP bridge dispatch：成员 swarm add 伪造 fork coordinator/兄弟/已终止来源均被真实 SwarmService 拒绝', async () => {
+  const { BotDb } = await import('../src/db.js');
+  const { insertSwarm, insertSwarmMemberRow } = await import('../src/db/swarms.js');
+  const { SwarmService } = await import('../src/runtime/swarm/service.js');
+  const { EventBus } = await import('../src/runtime/events.js');
+  const dbPath = path.join(testDir, 'acp-fork-guard.db');
+  const botDb = new BotDb(dbPath);
+  const now = Date.now();
+  insertSwarm(botDb.db, {
+    id: 'sw_fork',
+    botId: 'bot-1',
+    coordinatorConversationId: 'coord-conv',
+    title: 'Fork Guard ACP',
+    goal: 'verify fork ACL',
+    envId: 'local',
+    repoPath: '',
+    maxMembers: 10,
+    maxConcurrent: 4,
+    maxBoardMessages: 100,
+    maxAutoWakes: 50,
+    maxDepth: 2,
+    maxChildrenPerMember: 4,
+    deadlineAt: now + 60_000,
+    now,
+  });
+  insertSwarmMemberRow(botDb.db, {
+    swarmId: 'sw_fork',
+    name: 'lead-a',
+    botId: 'bot-1',
+    conversationId: 'lead-a-conv',
+    role: 'worker',
+    state: 'waiting',
+    modelProvider: '',
+    modelId: '',
+    thinkingLevel: '',
+    acpAgentId: 'codex',
+    forkedFrom: '',
+    parentName: '',
+    depth: 1,
+    workspaceMode: 'inherit',
+    workspacePath: '',
+    workspaceBranch: '',
+    baseCommit: '',
+    lastDeliveredSeq: 0,
+    lastReadSeq: 0,
+    now,
+  });
+  insertSwarmMemberRow(botDb.db, {
+    swarmId: 'sw_fork',
+    name: 'peer-b',
+    botId: 'bot-1',
+    conversationId: 'peer-b-conv',
+    role: 'worker',
+    state: 'waiting',
+    modelProvider: '',
+    modelId: '',
+    thinkingLevel: '',
+    acpAgentId: 'codex',
+    forkedFrom: '',
+    parentName: '',
+    depth: 1,
+    workspaceMode: 'inherit',
+    workspacePath: '',
+    workspaceBranch: '',
+    baseCommit: '',
+    lastDeliveredSeq: 0,
+    lastReadSeq: 0,
+    now,
+  });
+  insertSwarmMemberRow(botDb.db, {
+    swarmId: 'sw_fork',
+    name: 'dead-child',
+    botId: 'bot-1',
+    conversationId: 'dead-child-conv',
+    role: 'worker',
+    state: 'killed',
+    modelProvider: '',
+    modelId: '',
+    thinkingLevel: '',
+    acpAgentId: 'codex',
+    forkedFrom: '',
+    parentName: 'lead-a',
+    depth: 2,
+    workspaceMode: 'inherit',
+    workspacePath: '',
+    workspaceBranch: '',
+    baseCommit: '',
+    lastDeliveredSeq: 0,
+    lastReadSeq: 0,
+    now,
+  });
+  const realSwarms = new SwarmService({
+    db: botDb,
+    store: { getBot: (id: string) => (id === 'bot-1' ? { id: 'bot-1', name: 'ACP', model: undefined } : undefined) } as any,
+    events: new EventBus(),
+    harness: () => {
+      throw new Error('should not open conversation for rejected fork');
+    },
+    threads: () => {
+      throw new Error('should not touch threads for rejected fork');
+    },
+    disableStallMonitor: true,
+  });
+  const services = makeServices(realSwarms as any);
+  const memberCtx = { botId: 'bot-1', conversationId: 'lead-a-conv', sessionKind: 'swarm' as const };
+  try {
+    const rCoord = await dispatch(services, memberCtx, 'swarm', { action: 'add', name: 'x1', brief: 'b', fork: 'coordinator' });
+    assert.equal(rCoord.isError, true);
+    assert.match(rCoord.text, /coordinator/);
+
+    const rPeer = await dispatch(services, memberCtx, 'swarm', { action: 'add', name: 'x2', brief: 'b', fork: 'peer-b' });
+    assert.equal(rPeer.isError, true);
+    assert.match(rPeer.text, /仅允许 fork 自己或自己子树/);
+
+    const rDead = await dispatch(services, memberCtx, 'swarm', { action: 'add', name: 'x3', brief: 'b', fork: 'dead-child' });
+    assert.equal(rDead.isError, true);
+    assert.match(rDead.text, /已被终止/);
+
+    assert.equal(realSwarms.getSwarm('sw_fork')!.members.length, 3);
+  } finally {
+    realSwarms.stop();
+    botDb.close();
+  }
 });

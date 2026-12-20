@@ -38,6 +38,7 @@ export async function refreshMemory(this: ThreadServiceInternal, conversationId:
         title: thread.title ?? bot.name,
         depth: thread.depth ?? 0,
         taskId: thread.taskId,
+        ...(typeof doc?.parentName === 'string' ? { parentName: doc.parentName.trim().toLowerCase() } : {}),
       },
       facts,
       threadModel ?? keepFallback,

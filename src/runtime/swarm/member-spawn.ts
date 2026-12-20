@@ -203,6 +203,7 @@ export async function openMemberConversation(params: {
   thinkingLevel?: ThinkingLevel;
   env?: string;
   depth?: number;
+  parentName?: string;
   forkSourceConversationId?: string;
 }): Promise<string> {
   const taskId = formatSwarmTaskId(params.swarmId, params.memberName);
@@ -226,6 +227,7 @@ export async function openMemberConversation(params: {
             taskId,
             title: params.title,
             depth: params.depth ?? 1,
+            ...(params.parentName !== undefined ? { parentName: params.parentName } : {}),
             model: params.model,
             thinkingLevel: params.thinkingLevel,
             ...(params.env ? { env: params.env } : {}),
@@ -248,6 +250,7 @@ export async function openMemberConversation(params: {
           taskId,
           title: params.title,
           depth: params.depth ?? 1,
+          ...(params.parentName !== undefined ? { parentName: params.parentName } : {}),
           model: params.model,
           thinkingLevel: params.thinkingLevel,
           ...(params.env ? { env: params.env } : {}),

@@ -1331,9 +1331,526 @@ test('swarm hierarchy: scoped L1->L2 spawn, maxDepth & maxChildrenPerMember caps
   const cascade = await platform.swarms.killMember({ swarmId: swId, name: 'lead-a', reason: 'stop branch' });
   assert.equal(cascade.ok, true);
   assert.deepEqual(cascade.killedDescendants, ['sub-a1']);
+  assert.match(cascade.message, /同时级联终止下级：sub-a1/);
+  const cascadeMsg = platform.swarms
+    .listMessages(swId)
+    .filter((m) => m.author === 'system' && m.body.includes('成员 lead-a 已被终止'))
+    .at(-1);
+  assert.ok(cascadeMsg);
+  assert.match(cascadeMsg!.body, /同时级联终止下级：sub-a1/);
+  assert.match(cascadeMsg!.body, /原因：stop branch/);
   const finalMembers = platform.swarms.getSwarm(swId)!.members;
   assert.equal(finalMembers.find((m) => m.name === 'lead-a')?.state, 'killed');
   assert.equal(finalMembers.find((m) => m.name === 'sub-a1')?.state, 'killed');
   assert.notEqual(finalMembers.find((m) => m.name === 'peer-b')?.state, 'killed');
+  await platform.swarms.closeSwarm({ swarmId: swId, outcome: 'completed' });
+});
+
+test('swarm concurrency: parallel addMembers respects maxChildrenPerMember and maxMembers under async delay', async () => {
+  const { SwarmService } = await import('../src/runtime/swarm/service.js');
+  const bot = platform.store.createBot({ name: 'SwarmRaceAddBot', model: primaryModel });
+  const convId = String((await platform.ensureDmThread(bot.id)).id);
+  const realHarness = platform.harnessInstance;
+  let gate: Promise<void> | null = null;
+  let openCalls = 0;
+  const delayedHarness = new Proxy(realHarness, {
+    get(target, prop, receiver) {
+      if (prop === 'createConversation') {
+        return async (...args: unknown[]) => {
+          openCalls += 1;
+          if (gate) await gate;
+          else await new Promise((resolve) => setTimeout(resolve, 15));
+          return await (target.createConversation as (...a: unknown[]) => Promise<unknown>)(...args);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const svc = new SwarmService({
+    db: platform.db,
+    store: platform.store,
+    events: platform.events,
+    models: platform.models,
+    harness: () => delayedHarness,
+    threads: () => platform.threads,
+    isBotDm: (botId, cid) => platform.isBotDm(botId, cid),
+    disableStallMonitor: true,
+  });
+
+  try {
+    const created = await svc.createSwarm({
+      botId: bot.id,
+      conversationId: convId,
+      title: 'Concurrency Room',
+      goal: 'Enforce limits under concurrent add',
+      maxDepth: 2,
+      maxChildrenPerMember: 2,
+      maxMembers: 4,
+      skipKickoff: true,
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const swId = created.swarm.id;
+
+    const lead = await svc.addMembers({ swarmId: swId, name: 'lead', brief: 'lead task' });
+    assert.equal(lead.ok, true);
+
+    // 4 concurrent child adds under maxChildrenPerMember=2 must admit at most 2.
+    const childResults = await Promise.all([
+      svc.addMembers({ swarmId: swId, parentName: 'lead', name: 'c1', brief: 'b1' }),
+      svc.addMembers({ swarmId: swId, parentName: 'lead', name: 'c2', brief: 'b2' }),
+      svc.addMembers({ swarmId: swId, parentName: 'lead', name: 'c3', brief: 'b3' }),
+      svc.addMembers({ swarmId: swId, parentName: 'lead', name: 'c4', brief: 'b4' }),
+    ]);
+    assert.equal(childResults.filter((r) => r.ok).length, 2);
+    const afterChildren = svc.getSwarm(swId)!.members.filter((m) => m.state !== 'killed');
+    assert.equal(afterChildren.filter((m) => m.parentName === 'lead').length, 2);
+    assert.equal(afterChildren.length, 3);
+
+    // 3 concurrent top-level adds with only 1 remaining slot (maxMembers=4) must admit at most 1.
+    const topResults = await Promise.all([
+      svc.addMembers({ swarmId: swId, name: 't1', brief: 'tb1' }),
+      svc.addMembers({ swarmId: swId, name: 't2', brief: 'tb2' }),
+      svc.addMembers({ swarmId: swId, name: 't3', brief: 'tb3' }),
+    ]);
+    assert.equal(topResults.filter((r) => r.ok).length, 1);
+    assert.equal(svc.getSwarm(swId)!.members.filter((m) => m.state !== 'killed').length, 4);
+
+    // Re-check after await: if swarm transitions to paused/completed during openMemberConversation, no row is inserted.
+    const bot2 = platform.store.createBot({ name: 'SwarmRacePauseBot', model: primaryModel });
+    const convId2 = String((await platform.ensureDmThread(bot2.id)).id);
+    const created2 = await svc.createSwarm({
+      botId: bot2.id,
+      conversationId: convId2,
+      title: 'Pause While Adding',
+      goal: 'Reject late insert after external pause',
+      maxDepth: 2,
+      maxMembers: 6,
+      skipKickoff: true,
+    });
+    assert.equal(created2.ok, true);
+    if (!created2.ok) return;
+    const swId2 = created2.swarm.id;
+    const { updateSwarmStatusRow } = await import('../src/db/swarms.js');
+    let releaseGate!: () => void;
+    gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+    const beforeOpens = openCalls;
+    const pausedAddPromise = svc.addMembers({ swarmId: swId2, name: 'late', brief: 'should not land' });
+    while (openCalls === beforeOpens) await Promise.resolve();
+    updateSwarmStatusRow(platform.db.db, swId2, { status: 'paused', pauseReason: 'external_pause', now: Date.now() });
+    releaseGate();
+    gate = null;
+    const pausedAdd = await pausedAddPromise;
+    assert.equal(pausedAdd.ok, false);
+    assert.equal(svc.getSwarm(swId2)!.members.length, 0);
+
+    // Adding to already paused or closed swarm must fail with no new rows.
+    const addWhilePaused = await svc.addMembers({ swarmId: swId2, name: 'nope', brief: 'paused' });
+    assert.equal(addWhilePaused.ok, false);
+    await svc.closeSwarm({ swarmId: swId2, outcome: 'completed' });
+    const addWhileClosed = await svc.addMembers({ swarmId: swId2, name: 'nope2', brief: 'closed' });
+    assert.equal(addWhileClosed.ok, false);
+    assert.equal(svc.getSwarm(swId2)!.members.length, 0);
+
+    await svc.closeSwarm({ swarmId: swId, outcome: 'completed' });
+  } finally {
+    svc.stop();
+  }
+});
+
+test('swarm concurrency: killMember racing with child addMembers never leaves live orphans', async () => {
+  const { SwarmService } = await import('../src/runtime/swarm/service.js');
+  const bot = platform.store.createBot({ name: 'SwarmRaceKillBot', model: primaryModel });
+  const convId = String((await platform.ensureDmThread(bot.id)).id);
+  const realHarness = platform.harnessInstance;
+  let releaseCreate!: () => void;
+  let createEntered = false;
+  let createGate: Promise<void> | null = null;
+  const delayedHarness = new Proxy(realHarness, {
+    get(target, prop, receiver) {
+      if (prop === 'createConversation') {
+        return async (...args: unknown[]) => {
+          createEntered = true;
+          if (createGate) await createGate;
+          return await (target.createConversation as (...a: unknown[]) => Promise<unknown>)(...args);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const svc = new SwarmService({
+    db: platform.db,
+    store: platform.store,
+    events: platform.events,
+    models: platform.models,
+    harness: () => delayedHarness,
+    threads: () => platform.threads,
+    isBotDm: (botId, cid) => platform.isBotDm(botId, cid),
+    disableStallMonitor: true,
+  });
+
+  try {
+    const created = await svc.createSwarm({
+      botId: bot.id,
+      conversationId: convId,
+      title: 'Kill vs Add',
+      goal: 'No orphan children after parent kill',
+      maxDepth: 2,
+      maxChildrenPerMember: 4,
+      maxMembers: 8,
+      skipKickoff: true,
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const swId = created.swarm.id;
+
+    // Case 1: add acquires lock first, pauses inside openMemberConversation, kill arrives concurrently.
+    // Kill waits for lock, then cascades to the newly inserted child — zero live orphans.
+    const parentRes = await svc.addMembers({ swarmId: swId, name: 'parent-a', brief: 'root a' });
+    assert.equal(parentRes.ok, true);
+    createEntered = false;
+    createGate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+    const addPromise = svc.addMembers({ swarmId: swId, parentName: 'parent-a', name: 'child-a', brief: 'child' });
+    while (!createEntered) await Promise.resolve();
+    const killPromise = svc.killMember({ swarmId: swId, name: 'parent-a', reason: 'abort branch' });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    releaseCreate();
+    createGate = null;
+    const [addRes, killRes] = await Promise.all([addPromise, killPromise]);
+    assert.equal(killRes.ok, true);
+    assert.equal(addRes.ok, true);
+    assert.deepEqual(killRes.killedDescendants, ['child-a']);
+    const membersAfter1 = svc.getSwarm(swId)!.members;
+    assert.equal(membersAfter1.find((m) => m.name === 'parent-a')?.state, 'killed');
+    assert.equal(membersAfter1.find((m) => m.name === 'child-a')?.state, 'killed');
+
+    // Case 2: kill acquires lock first, add arrives while kill is running -> add sees parent killed and refuses.
+    const parentRes2 = await svc.addMembers({ swarmId: swId, name: 'parent-b', brief: 'root b' });
+    assert.equal(parentRes2.ok, true);
+    const killB = svc.killMember({ swarmId: swId, name: 'parent-b', reason: 'kill first' });
+    const addB = svc.addMembers({ swarmId: swId, parentName: 'parent-b', name: 'child-b', brief: 'late child' });
+    const [killResB, addResB] = await Promise.all([killB, addB]);
+    assert.equal(killResB.ok, true);
+    assert.equal(addResB.ok, false);
+    assert.match(addResB.message, /已被终止/);
+    assert.equal(svc.getSwarm(swId)!.members.find((m) => m.name === 'child-b'), undefined);
+
+    // Case 3: external direct parent kill during openMemberConversation -> post-await recheck refuses insert.
+    const parentRes3 = await svc.addMembers({ swarmId: swId, name: 'parent-c', brief: 'root c' });
+    assert.equal(parentRes3.ok, true);
+    const { updateSwarmMemberStateRow } = await import('../src/db/swarms.js');
+    createEntered = false;
+    createGate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+    const addCPromise = svc.addMembers({ swarmId: swId, parentName: 'parent-c', name: 'child-c', brief: 'orphan check' });
+    while (!createEntered) await Promise.resolve();
+    updateSwarmMemberStateRow(platform.db.db, swId, 'parent-c', {
+      state: 'killed',
+      activeWakeId: '',
+      killedAt: Date.now(),
+      now: Date.now(),
+    });
+    releaseCreate();
+    createGate = null;
+    const addCRes = await addCPromise;
+    assert.equal(addCRes.ok, false);
+    assert.equal(svc.getSwarm(swId)!.members.find((m) => m.name === 'child-c'), undefined);
+
+    await svc.closeSwarm({ swarmId: swId, outcome: 'completed' });
+  } finally {
+    svc.stop();
+  }
+});
+
+test('kill member cancels queued/running wakes, trims reason, and preserves sibling wakes', async () => {
+  const {
+    enqueueOrCoalesceSwarmWakeTx,
+    getSwarmWakeRow,
+    listQueuedSwarmWakes,
+    markSwarmWakeRunning,
+    updateSwarmMemberStateRow,
+  } = await import('../src/db/swarms.js');
+  const bot = platform.store.createBot({ name: 'SwarmKillWakeBot', model: primaryModel });
+  const convId = String((await platform.ensureDmThread(bot.id)).id);
+  const created = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'Kill Wake Settle',
+    goal: 'Settle running and queued wakes when killing a child',
+    maxDepth: 2,
+    maxChildrenPerMember: 4,
+    maxMembers: 8,
+    skipKickoff: true,
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  const swId = created.swarm.id;
+  const parent = (await platform.swarms.addMembers({ swarmId: swId, name: 'parent-a', brief: 'parent task' })).members![0]!;
+  const childA = (
+    await platform.swarms.addMembers({ swarmId: swId, parentName: 'parent-a', name: 'child-a', brief: 'child a' })
+  ).members![0]!;
+  const childB = (
+    await platform.swarms.addMembers({ swarmId: swId, parentName: 'parent-a', name: 'child-b', brief: 'child b' })
+  ).members![0]!;
+  assert.equal(parent.state, 'waiting');
+  assert.equal(childA.depth, 2);
+  assert.equal(childB.depth, 2);
+
+  const now = Date.now();
+  enqueueOrCoalesceSwarmWakeTx(platform.db.db, {
+    id: 'wk_kill_running',
+    swarmId: swId,
+    memberName: 'child-a',
+    fromSeq: 1,
+    toSeq: 1,
+    urgent: true,
+    now,
+  });
+  assert.equal(markSwarmWakeRunning(platform.db.db, 'wk_kill_running', now), true);
+  enqueueOrCoalesceSwarmWakeTx(platform.db.db, {
+    id: 'wk_kill_queued',
+    swarmId: swId,
+    memberName: 'child-a',
+    fromSeq: 2,
+    toSeq: 2,
+    urgent: false,
+    now,
+  });
+  enqueueOrCoalesceSwarmWakeTx(platform.db.db, {
+    id: 'wk_sibling_queued',
+    swarmId: swId,
+    memberName: 'child-b',
+    fromSeq: 1,
+    toSeq: 1,
+    urgent: false,
+    now,
+  });
+  updateSwarmMemberStateRow(platform.db.db, swId, 'child-a', {
+    state: 'working',
+    activeWakeId: 'wk_kill_running',
+    now,
+  });
+
+  const killRes = await platform.swarms.killMember({ swarmId: swId, name: 'child-a', reason: '  stop child  ' });
+  assert.equal(killRes.ok, true, killRes.message);
+  assert.equal(killRes.member?.state, 'killed');
+  assert.equal(killRes.member?.error, 'stop child');
+  assert.deepEqual(killRes.killedDescendants, []);
+  assert.equal(getSwarmWakeRow(platform.db.db, 'wk_kill_running')?.status, 'cancelled');
+  assert.equal(getSwarmWakeRow(platform.db.db, 'wk_kill_queued')?.status, 'cancelled');
+  assert.equal(getSwarmWakeRow(platform.db.db, 'wk_sibling_queued')?.status, 'queued');
+  assert.equal(listQueuedSwarmWakes(platform.db.db, swId).some((w) => w.memberName === 'child-a'), false);
+
+  const updated = platform.swarms.getSwarm(swId)!.members;
+  assert.equal(updated.find((m) => m.name === 'child-a')?.state, 'killed');
+  assert.notEqual(updated.find((m) => m.name === 'parent-a')?.state, 'killed');
+  assert.notEqual(updated.find((m) => m.name === 'child-b')?.state, 'killed');
+  const sysMsg = platform.swarms
+    .listMessages(swId)
+    .filter((m) => m.author === 'system' && m.body.includes('成员 child-a 已被终止'))
+    .at(-1);
+  assert.ok(sysMsg);
+  assert.match(sysMsg!.body, /原因：stop child/);
+  assert.equal(sysMsg!.body.includes('  stop child'), false, '系统消息里的原因应 trim');
+
+  await platform.swarms.closeSwarm({ swarmId: swId, outcome: 'completed' });
+});
+
+test('swarm member fork restriction (native tool & service) and parentName prompt injection', async () => {
+  const { createSwarmWorkerPlugin } = await import('../src/plugins/swarm.js');
+  const { runSwarmMemberManagementTool } = await import('../src/runtime/swarm/tool-actions.js');
+  const { buildThreadInstructions } = await import('../src/runtime/thread-instructions.js');
+  const bot = platform.store.createBot({ name: 'SwarmForkGuardBot', model: primaryModel });
+  const convId = String((await platform.ensureDmThread(bot.id)).id);
+  const coordConv = await platform.harnessInstance.conversation(conversationIdOf(convId), ctx);
+  await coordConv!.submit({ type: 'write', entry: { kind: 'app.note', data: { text: 'secret dm', at: Date.now() } } }, ctx);
+
+  // Worker swarm tool schema must not expose fork.
+  const workerExt = createSwarmWorkerPlugin({ swarms: platform.swarms } as never) as unknown as {
+    tools: Array<{ name: string; parameters?: { properties?: Record<string, unknown> } }>;
+  };
+  const workerSwarmTool = workerExt.tools.find((t) => t.name === 'swarm')!;
+  assert.equal(Object.hasOwn(workerSwarmTool.parameters?.properties ?? {}, 'fork'), false);
+
+  const created = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'Fork Guard',
+    goal: 'Block unauthorized member forks',
+    maxDepth: 2,
+    maxChildrenPerMember: 4,
+    maxMembers: 10,
+    skipKickoff: true,
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  const swId = created.swarm.id;
+
+  const leadA = (await platform.swarms.addMembers({ swarmId: swId, name: 'lead-a', brief: 'branch a' })).members![0]!;
+  const peerB = (await platform.swarms.addMembers({ swarmId: swId, name: 'peer-b', brief: 'branch b' })).members![0]!;
+  const subKilled = (
+    await platform.swarms.addMembers({ swarmId: swId, parentName: 'lead-a', name: 'sub-dead', brief: 'temp' })
+  ).members![0]!;
+  await platform.swarms.killMember({ swarmId: swId, name: subKilled.name, reason: 'done' });
+
+  // Forged fork arguments via native member tool path must be rejected server-side.
+  const forkCoord = await runSwarmMemberManagementTool(
+    platform.swarms,
+    { botId: bot.id, conversationId: leadA.conversationId },
+    { action: 'add', name: 'evil-1', brief: 'steal dm', fork: 'coordinator' },
+  );
+  assert.equal(forkCoord.isError, true);
+  assert.match(forkCoord.text, /coordinator/);
+
+  const forkSibling = await runSwarmMemberManagementTool(
+    platform.swarms,
+    { botId: bot.id, conversationId: leadA.conversationId },
+    { action: 'add', name: 'evil-2', brief: 'steal peer', fork: peerB.name },
+  );
+  assert.equal(forkSibling.isError, true);
+  assert.match(forkSibling.text, /仅允许 fork 自己或自己子树/);
+
+  const forkDead = await runSwarmMemberManagementTool(
+    platform.swarms,
+    { botId: bot.id, conversationId: leadA.conversationId },
+    { action: 'add', name: 'evil-3', brief: 'fork killed', fork: subKilled.name },
+  );
+  assert.equal(forkDead.isError, true);
+  assert.match(forkDead.text, /已被终止/);
+
+  // Native swarmWorker plugin end-to-end: scoped add/kill work through the real plugin execution path.
+  const workerTool = workerSwarmTool as unknown as {
+    execute: (
+      args: Record<string, unknown>,
+      api: { conversationId: unknown; snapshot: (doc: unknown, id: unknown, context: unknown) => Promise<unknown> },
+      context: unknown,
+    ) => Promise<{ output: Array<{ type: string; text: string }>; isError?: boolean }>;
+  };
+  const workerApi = (cid: string) => ({
+    conversationId: conversationIdOf(cid),
+    snapshot: (doc: unknown, id: unknown, context: unknown) =>
+      platform.harnessInstance.snapshot(doc as never, id as never, context as never),
+  });
+  const workerAdd = await workerTool.execute(
+    { action: 'add', name: 'worker-child', brief: 'child from native worker' },
+    workerApi(leadA.conversationId),
+    ctx,
+  );
+  assert.equal(Boolean(workerAdd.isError), false, workerAdd.output.map((o) => o.text).join('\n'));
+  const workerChild = platform.swarms.getSwarm(swId)!.members.find((m) => m.name === 'worker-child')!;
+  assert.equal(workerChild.parentName, 'lead-a');
+  assert.equal(workerChild.depth, 2);
+  const workerKillOwn = await workerTool.execute(
+    { action: 'kill', name: 'worker-child', reason: 'done' },
+    workerApi(leadA.conversationId),
+    ctx,
+  );
+  assert.equal(Boolean(workerKillOwn.isError), false, workerKillOwn.output.map((o) => o.text).join('\n'));
+  assert.equal(platform.swarms.getSwarm(swId)!.members.find((m) => m.name === 'worker-child')?.state, 'killed');
+  const workerKillPeer = await workerTool.execute(
+    { action: 'kill', name: peerB.name },
+    workerApi(leadA.conversationId),
+    ctx,
+  );
+  assert.equal(workerKillPeer.isError, true);
+  assert.match(workerKillPeer.output.map((o) => o.text).join('\n'), /无权终止/);
+  const workerForkCoord = await workerTool.execute(
+    { action: 'add', name: 'evil-worker', brief: 'steal dm', fork: 'coordinator' },
+    workerApi(leadA.conversationId),
+    ctx,
+  );
+  assert.equal(workerForkCoord.isError, true);
+  assert.match(workerForkCoord.output.map((o) => o.text).join('\n'), /coordinator/);
+
+  // ACP bridge end-to-end with the real SwarmService: restricted add/kill and forged fork rejection.
+  const { dispatchBridgeTool } = await import('../src/runtime/acp-platform-bridge/tool-dispatch/index.js');
+  const bridgeServices = (platform as unknown as { services: Record<string, unknown> }).services;
+  const bridgeDeps = { getServices: () => bridgeServices as never, options: {}, remoteBash: {} as never };
+  const memberCtx = { botId: bot.id, conversationId: leadA.conversationId, sessionKind: 'swarm' as const };
+  const acpAdd = await dispatchBridgeTool(bridgeDeps, memberCtx, 'swarm', {
+    action: 'add',
+    name: 'acp-child',
+    brief: 'child from acp',
+  });
+  assert.equal(Boolean(acpAdd.isError), false, acpAdd.text);
+  const acpChild = platform.swarms.getSwarm(swId)!.members.find((m) => m.name === 'acp-child')!;
+  assert.equal(acpChild.parentName, 'lead-a');
+  assert.equal(acpChild.depth, 2);
+  const acpKillOwn = await dispatchBridgeTool(bridgeDeps, memberCtx, 'swarm', {
+    action: 'kill',
+    name: 'acp-child',
+    reason: 'done',
+  });
+  assert.equal(Boolean(acpKillOwn.isError), false, acpKillOwn.text);
+  assert.equal(platform.swarms.getSwarm(swId)!.members.find((m) => m.name === 'acp-child')?.state, 'killed');
+  const acpKillPeer = await dispatchBridgeTool(bridgeDeps, memberCtx, 'swarm', { action: 'kill', name: peerB.name });
+  assert.equal(acpKillPeer.isError, true);
+  assert.match(acpKillPeer.text, /无权终止/);
+  const acpForkCoord = await dispatchBridgeTool(bridgeDeps, memberCtx, 'swarm', {
+    action: 'add',
+    name: 'acp-evil',
+    brief: 'steal dm',
+    fork: 'coordinator',
+  });
+  assert.equal(acpForkCoord.isError, true);
+  assert.match(acpForkCoord.text, /coordinator/);
+
+  // Capability prompt lists the restricted swarm tool for member sessions instead of omitting/marketing DM actions.
+  const { SWARM_MEMBER_CAPABILITY_VIEW } = await import('../src/runtime/capabilities.js');
+  assert.equal(SWARM_MEMBER_CAPABILITY_VIEW.omit?.has('swarm'), false);
+  assert.ok(SWARM_MEMBER_CAPABILITY_VIEW.summaries?.swarm?.includes('仅允许 status/models/add'));
+  const memberInstructions = String(
+    platform.threadService.agentChangeFor(platform.store.getBot(bot.id)!, {
+      kind: 'task',
+      taskId: `sw:${swId}:lead-a`,
+      title: 'lead-a',
+      depth: 1,
+      parentName: '',
+    }).instructions,
+  );
+  assert.match(memberInstructions, /- Swarm：swarm（成员受限子集：仅允许 status\/models\/add/);
+
+  // Verify AppThread.parentName persisted and thread/swarm-member renders exact parent vs top-level vs unknown.
+  const leadDoc = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(leadA.conversationId), ctx);
+  const subDoc = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(subKilled.conversationId), ctx);
+  assert.equal(leadDoc?.parentName, '');
+  assert.equal(subDoc?.parentName, 'lead-a');
+
+  const childPrompt = buildThreadInstructions({
+    bot,
+    thread: { kind: 'task', title: 'sub', depth: 2, taskId: `sw:${swId}:sub-1`, parentName: 'lead-a' },
+    extensions: [],
+    cwd: process.cwd(),
+    facts: { peers: '', remote: '' },
+  });
+  assert.ok(childPrompt.includes('`@lead-a`'));
+  assert.equal(childPrompt.includes('不确定直属上级'), false);
+
+  const topPrompt = buildThreadInstructions({
+    bot,
+    thread: { kind: 'task', title: 'lead', depth: 1, taskId: `sw:${swId}:lead-a`, parentName: '' },
+    extensions: [],
+    cwd: process.cwd(),
+    facts: { peers: '', remote: '' },
+  });
+  assert.ok(topPrompt.includes('顶层成员'));
+  assert.ok(topPrompt.includes('`@coordinator`'));
+
+  const unknownPrompt = buildThreadInstructions({
+    bot,
+    thread: { kind: 'task', title: 'legacy', depth: 1, taskId: `sw:${swId}:legacy` },
+    extensions: [],
+    cwd: process.cwd(),
+    facts: { peers: '', remote: '' },
+  });
+  assert.ok(unknownPrompt.includes('swarm_status'));
+
   await platform.swarms.closeSwarm({ swarmId: swId, outcome: 'completed' });
 });
