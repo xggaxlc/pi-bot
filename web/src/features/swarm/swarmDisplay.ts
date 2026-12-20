@@ -55,7 +55,7 @@ export function memberStopReasonKey(
   if (member.state !== 'stopped') return null;
   const err = (member.error ?? '').trim();
   if (err) {
-    return /超时|timeout|timed?\s*out/i.test(err) ? 'timeout' : 'error';
+    return /(?:超时|\b(?:timeout|timed?\s*out)\b)/i.test(err) ? 'timeout' : 'error';
   }
   if (swarmStatus === 'paused') return 'paused';
   return 'aborted';

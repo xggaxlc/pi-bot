@@ -128,6 +128,8 @@ test('swarmDisplay helpers: member grouping and stop reason semantics', () => {
   assert.equal(display.memberStopReasonKey({ state: 'stopped', error: 'Request timeout' }, 'active'), 'timeout');
   assert.equal(display.memberStopReasonKey({ state: 'stopped', error: 'Turn timed out after 120s' }, 'active'), 'timeout');
   assert.equal(display.memberStopReasonKey({ state: 'stopped', error: 'time out waiting for reply' }, 'active'), 'timeout');
+  assert.equal(display.memberStopReasonKey({ state: 'stopped', error: 'Runtime out of memory' }, 'active'), 'error');
+  assert.equal(display.memberStopReasonKey({ state: 'stopped', error: 'mytimeout' }, 'active'), 'error');
   assert.equal(display.memberStopReasonKey({ state: 'stopped', error: 'boom' }, 'active'), 'error');
   assert.equal(display.memberStopReasonKey({ state: 'stopped', error: '' }, 'paused'), 'paused');
   assert.equal(display.memberStopReasonKey({ state: 'stopped', error: '' }, 'active'), 'aborted');
@@ -1051,5 +1053,219 @@ test('SwarmProgressTab handles slightly future createdAt by falling back to curr
     Date.now = realNow;
     globalThis.setTimeout = realSetTimeout;
     globalThis.clearTimeout = realClearTimeout;
+  }
+});
+
+test('SwarmBoardTab CollapsibleMessageBody toggles inert attribute when collapsed and expanded', async () => {
+  const { SwarmBoardTab } = await importWeb<{
+    SwarmBoardTab: (props: { swarm: Record<string, unknown>; messages: Record<string, unknown>[] }) => unknown;
+  }>('features/swarm/SwarmBoardTab');
+
+  const collapsibleNodes: Array<{
+    attrs: Map<string, string>;
+    setCalls: Array<[string, string]>;
+    removeCalls: string[];
+  }> = [];
+
+  const createNodeMock = (element: any) => {
+    if (element?.type === 'div' && element.props?.['data-collapsed'] === 'true') {
+      const node = {
+        attrs: new Map<string, string>(),
+        setCalls: [] as Array<[string, string]>,
+        removeCalls: [] as string[],
+        setAttribute(name: string, value: string) {
+          node.attrs.set(name, value);
+          node.setCalls.push([name, value]);
+        },
+        removeAttribute(name: string) {
+          node.attrs.delete(name);
+          node.removeCalls.push(name);
+        },
+        hasAttribute(name: string) {
+          return node.attrs.has(name);
+        },
+        getAttribute(name: string) {
+          return node.attrs.get(name) ?? null;
+        },
+      };
+      collapsibleNodes.push(node);
+      return node;
+    }
+    return null;
+  };
+
+  const swarm = {
+    id: 'sw-inert',
+    botId: 'b1',
+    coordinatorConversationId: 'c1',
+    title: 'Inert demo',
+    goal: 'Verify collapsible inert',
+    envId: 'local',
+    repoPath: '',
+    status: 'active',
+    pauseReason: '',
+    maxMembers: 8,
+    maxConcurrent: 4,
+    maxBoardMessages: 240,
+    botMessageCount: 1,
+    maxAutoWakes: 80,
+    autoWakeCount: 0,
+    boardSeq: 1,
+    createdAt: 1000,
+    updatedAt: 2000,
+    memberCounts: { total: 0, working: 0, waiting: 0, stopped: 0, killed: 0 },
+    members: [],
+  };
+  const longBody = Array.from({ length: 16 }, (_, i) => `Line ${i + 1}: long message body`).join('\n');
+  const messages = [
+    {
+      swarmId: 'sw-inert',
+      seq: 1,
+      author: 'coordinator',
+      kind: 'update',
+      mentions: [],
+      urgent: false,
+      body: longBody,
+      createdAt: 2000,
+    },
+  ];
+
+  let tree: any;
+  try {
+    await renderer.act(async () => {
+      tree = (renderer as any).create(h(SwarmBoardTab, { swarm, messages }), { createNodeMock });
+    });
+    assert.equal(collapsibleNodes.length, 1, 'should capture the collapsed message body DOM ref');
+    const bodyNode = collapsibleNodes[0]!;
+    assert.equal(bodyNode.attrs.has('inert'), true, 'collapsed body should have inert attribute');
+    assert.equal(bodyNode.attrs.get('inert'), '');
+
+    const expandBtn = tree.root.find((n: any) => n.type === 'button' && n.props?.['aria-expanded'] === false);
+    await renderer.act(async () => {
+      expandBtn.props.onClick();
+    });
+    assert.equal(bodyNode.attrs.has('inert'), false, 'expanded body should remove inert attribute');
+    assert.ok(bodyNode.removeCalls.includes('inert'));
+
+    const collapseBtn = tree.root.find((n: any) => n.type === 'button' && n.props?.['aria-expanded'] === true);
+    await renderer.act(async () => {
+      collapseBtn.props.onClick();
+    });
+    assert.equal(bodyNode.attrs.has('inert'), true, 're-collapsed body should set inert attribute again');
+  } finally {
+    if (tree) await renderer.act(async () => tree.unmount());
+  }
+});
+
+test('SwarmBoardTab locate jump with hasOlder=true loads older messages, shows loading hint, then continue-loading hint', async () => {
+  const swarmStore = await importWeb<{
+    resetSwarmStoreForTest: () => void;
+    fetchSwarmMessages: (swarmId: string) => Promise<void>;
+  }>('store/swarmStore');
+  const { SwarmBoardTab } = await importWeb<{
+    SwarmBoardTab: (props: { swarm: Record<string, unknown>; messages: Record<string, unknown>[] }) => unknown;
+  }>('features/swarm/SwarmBoardTab');
+
+  const textOfNode = (node: any): string =>
+    node
+      .findAll((n: any) => Array.isArray(n.children))
+      .flatMap((n: any) => n.children.filter((c: unknown) => typeof c === 'string'))
+      .join('')
+      .trim();
+
+  const makePage = (startSeq: number, count: number, extraLast?: Record<string, unknown>) =>
+    Array.from({ length: count }, (_, i) => {
+      const seq = startSeq + i;
+      return {
+        swarmId: 'sw-locate-older',
+        seq,
+        author: 'coordinator',
+        kind: 'update',
+        mentions: [],
+        urgent: false,
+        body: `msg ${seq}`,
+        createdAt: 1000 + seq,
+        ...(i === count - 1 ? extraLast : undefined),
+      };
+    });
+
+  const initialMessages = makePage(300, 200, { replyToSeq: 50 });
+  const olderMessages = makePage(100, 200);
+  const swarm = {
+    id: 'sw-locate-older',
+    botId: 'b1',
+    coordinatorConversationId: 'c1',
+    title: 'Locate older',
+    goal: 'Verify hasOlder locate flow',
+    envId: 'local',
+    repoPath: '',
+    status: 'active',
+    pauseReason: '',
+    maxMembers: 8,
+    maxConcurrent: 4,
+    maxBoardMessages: 240,
+    botMessageCount: 1,
+    maxAutoWakes: 80,
+    autoWakeCount: 0,
+    boardSeq: 499,
+    createdAt: 1000,
+    updatedAt: 2000,
+    memberCounts: { total: 0, working: 0, waiting: 0, stopped: 0, killed: 0 },
+    members: [],
+  };
+
+  swarmStore.resetSwarmStoreForTest();
+  const prevFetch = globalThis.fetch;
+  let tree: any;
+
+  try {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ messages: initialMessages }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+    await swarmStore.fetchSwarmMessages('sw-locate-older');
+
+    const requestedUrls: string[] = [];
+    let resolveOlder!: (res: Response) => void;
+    globalThis.fetch = (async (input: any) => {
+      requestedUrls.push(String(input));
+      return new Promise<Response>((resolve) => {
+        resolveOlder = resolve;
+      });
+    }) as typeof fetch;
+
+    await renderer.act(async () => {
+      tree = renderer.create(h(SwarmBoardTab, { swarm, messages: initialMessages }));
+    });
+
+    const msg499 = tree.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 499);
+    const jumpTo50 = msg499.find((n: any) => n.props?.['data-testid'] === 'swarm-reply-jump');
+    await renderer.act(async () => {
+      jumpTo50.props.onClick();
+    });
+
+    assert.equal(requestedUrls.length, 1, 'should automatically trigger loadOlderSwarmMessages');
+    assert.match(requestedUrls[0]!, /beforeSeq=300/);
+    const loadingHint = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-board-locate-hint');
+    assert.equal(textOfNode(loadingHint), '正在加载更早消息以定位 #50…');
+
+    await renderer.act(async () => {
+      resolveOlder(
+        new Response(JSON.stringify({ messages: olderMessages }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      await Promise.resolve();
+      tree.update(h(SwarmBoardTab, { swarm, messages: [...olderMessages, ...initialMessages] }));
+    });
+
+    const needOlderHint = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-board-locate-hint');
+    assert.equal(textOfNode(needOlderHint), '消息 #50 尚未加载，请点击“加载更早消息”继续查找。');
+  } finally {
+    if (tree) await renderer.act(async () => tree.unmount());
+    globalThis.fetch = prevFetch;
+    swarmStore.resetSwarmStoreForTest();
   }
 });

@@ -86,7 +86,7 @@ export const SwarmBoardTab: React.FC<{
   const [viewMode, setViewMode] = useState<BoardViewMode>('chat');
   const [expandedSeqs, setExpandedSeqs] = useState<Record<number, boolean>>({});
   const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
-  const [locateRequest, setLocateRequest] = useState<{ seq: number; nonce: number; triedLoadOlder: boolean } | null>(null);
+  const [locateRequest, setLocateRequest] = useState<{ seq: number; triedLoadOlder: boolean } | null>(null);
   const [locateHint, setLocateHint] = useState('');
   const [draft, setDraft] = useState('');
   const [autoResume, setAutoResume] = useState(true);
@@ -97,7 +97,6 @@ export const SwarmBoardTab: React.FC<{
   const nearBottomRef = useRef(true);
   const prevLastSeqRef = useRef(0);
   const highlightTimerRef = useRef<number | null>(null);
-  const locateNonceRef = useRef(0);
   const prevSwarmIdRef = useRef(swarm.id);
   const hasOlder = useSwarmSelector((s) => s.hasOlderBySwarm[swarm.id] === true);
   const loadingOlder = useSwarmSelector((s) => s.loadingOlderBySwarm[swarm.id] === true);
@@ -126,11 +125,10 @@ export const SwarmBoardTab: React.FC<{
   }, []);
 
   const handleLocateInChat = useCallback((seq: number) => {
-    locateNonceRef.current += 1;
     setLocateHint('');
     setViewMode('chat');
     setFilterMode('all');
-    setLocateRequest({ seq, nonce: locateNonceRef.current, triedLoadOlder: false });
+    setLocateRequest({ seq, triedLoadOlder: false });
   }, []);
 
   useEffect(() => {
