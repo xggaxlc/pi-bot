@@ -8,7 +8,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { SwarmView, ThreadEntry } from '../../types';
-import { closeSwarm, resumeSwarm } from '../../lib/api/swarms';
+import { closeSwarm, resumeSwarm, retrySwarmCoordinator } from '../../lib/api/swarms';
 import {
   fetchSwarmDetail,
   openCoordinatorTranscript,
@@ -94,12 +94,34 @@ export const SwarmNoticeRow: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
     icon = <AlertTriangle className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5" aria-hidden="true" />;
     heading = t('swarm.notice.coordinatorFailed', { title });
     detailText = notice.summary?.trim() || fallbackText;
+  } else if (notice.event === 'stalled') {
+    stripeClass = 'bg-amber-500';
+    surfaceClass = 'border-amber-500/35 bg-amber-500/10';
+    icon = <AlertTriangle className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5" aria-hidden="true" />;
+    heading = t('swarm.notice.stalled', { title });
+    detailText = notice.summary?.trim() || fallbackText;
   } else {
     return <SystemNoteRow entry={entry} />;
   }
 
   const collapsible = notice.event === 'closed' && isLongSummary(detailText);
   const canInlinePauseControls = notice.event === 'paused' && live?.status === 'paused';
+  const canRetryCoordinator =
+    (notice.event === 'coordinator_failed' || notice.event === 'stalled') && live?.status === 'active';
+
+  const handleRetryCoordinator = async () => {
+    if (busy) return;
+    setBusy(true);
+    setActionError('');
+    try {
+      await retrySwarmCoordinator(notice.swarmId);
+      await fetchSwarmDetail(notice.swarmId);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleResume = async () => {
     if (busy) return;
@@ -181,36 +203,38 @@ export const SwarmNoticeRow: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
           </div>
 
           <div className="flex items-center flex-wrap gap-1.5 pl-[22px]">
-            {notice.event === 'coordinator_failed' ? (
-              hasWorkSession ? (
-                <>
+            {notice.event === 'coordinator_failed' || notice.event === 'stalled' ? (
+              <>
+                {canRetryCoordinator && (
+                  <button
+                    type="button"
+                    data-testid="swarm-notice-retry-btn"
+                    disabled={busy}
+                    onClick={() => void handleRetryCoordinator()}
+                    className={primaryBtnClass}
+                  >
+                    {t('swarm.action.retryCoordinator')}
+                  </button>
+                )}
+                {hasWorkSession && (
                   <button
                     type="button"
                     data-testid="swarm-notice-transcript-btn"
                     onClick={() => openCoordinatorTranscript(notice.swarmId)}
-                    className={primaryBtnClass}
+                    className={canRetryCoordinator ? secondaryBtnClass : primaryBtnClass}
                   >
                     {t('swarm.coordinator.openTranscriptShort')}
                   </button>
-                  <button
-                    type="button"
-                    data-testid="swarm-notice-open-btn"
-                    onClick={() => openSwarmDrawer(notice.swarmId, 'progress')}
-                    className={secondaryBtnClass}
-                  >
-                    {t('swarm.notice.viewSwarm')}
-                  </button>
-                </>
-              ) : (
+                )}
                 <button
                   type="button"
                   data-testid="swarm-notice-open-btn"
                   onClick={() => openSwarmDrawer(notice.swarmId, 'progress')}
-                  className={primaryBtnClass}
+                  className={canRetryCoordinator || hasWorkSession ? secondaryBtnClass : primaryBtnClass}
                 >
                   {t('swarm.notice.viewSwarm')}
                 </button>
-              )
+              </>
             ) : (
               <>
                 <button

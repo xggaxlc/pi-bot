@@ -2,6 +2,7 @@ import { SWARM_IDLE_TIMEOUT_DEFAULT_MIN, SWARM_MAX_IDLE_TIMEOUT_MIN } from '../.
 import type { Conversation, Harness } from '@earendil-works/pi-durable';
 import type { ApprovalRequest } from '../../contracts/work.js';
 import type { BotDb } from '../../db.js';
+import type { BotConfig } from '../../domain/types.js';
 import type { DomainStore } from '../../domain/store.js';
 import type {
   SwarmMemberRole,
@@ -115,6 +116,14 @@ export interface SwarmServiceDeps {
   subscribeActivity?: SwarmActivitySubscriber;
   /** 中止正在运行的 ACP 回合（kill / close / pause / stop_all 用）。 */
   abortAcpConversation?: (conversationId: string) => void | Promise<void>;
+  /** ACP Bot 主对话回执投递（收口 / 二级停滞升级唤醒主对话用）。 */
+  deliverAcpReceipt?: (input: {
+    conversation: Conversation;
+    conversationId: string;
+    bot: BotConfig;
+    modelPrompt: string;
+    displayText: string;
+  }) => void | Promise<void>;
   subscribe?(conversationId: string): unknown;
   releaseApprovals?(conversationId: string): void;
   cancelFollowUpsForConversation?(conversationId: string): Promise<number>;

@@ -4,6 +4,7 @@ import {
   cancelQueuedSwarmWakesForMember,
   extendSwarmDeadline,
   getSwarmRow,
+  hasRunningWakeForMember,
   listSwarmMemberRows,
   resetSwarmAutoWakeCount,
   resetSwarmBotMessageCount,
@@ -22,7 +23,7 @@ import {
   type SwarmControlContext,
 } from './mutation-lock.js';
 import type { SwarmRuntimeAbortPlan } from './router.js';
-import { pauseReasonText, resetCoordinatorFailureNotice, writeSwarmUserNote } from './router-notices.js';
+import { pauseReasonText, resetCoordinatorFailureNotice } from './router-notices.js';
 import { closeSwarmControl, stopSwarmsForBotControl } from './service-close.js';
 import {
   MAX_BOARD_BODY_CHARS,
@@ -280,6 +281,43 @@ export async function resumeSwarmControl(
   if (!result.ok) return result;
   // pump 可能触发 deadline 分支 pauseWithDecisionCard → abortActiveWork，必须在释放变更锁之后执行。
   await ctx.router.pump(swarmId);
+  return { ...result, swarm: ctx.router.viewOf(swarmId) };
+}
+
+export async function retryCoordinatorWakeControl(
+  ctx: SwarmControlContext,
+  swarmId: string,
+): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
+  const deferredRuntime: Array<() => Promise<void>> = [];
+  const result = await withDeferredSwarmRuntime(deferredRuntime, async () =>
+    await withSwarmMutationLock(ctx.deps.db.db, swarmId, async () => {
+      const swarm = getSwarmRow(ctx.deps.db.db, swarmId);
+      if (!swarm) return { ok: false, message: `Swarm ${swarmId} 不存在。` };
+      if (swarm.status !== 'active') {
+        return { ok: false, message: '仅运行中的 Swarm 可重试唤醒协调者。', swarm: ctx.router.viewOf(swarmId) };
+      }
+      if (hasRunningWakeForMember(ctx.deps.db.db, swarmId, 'coordinator')) {
+        return { ok: true, message: '协调者正在运行中。', swarm: ctx.router.viewOf(swarmId) };
+      }
+      ctx.monitor.clearSwarm(swarmId);
+      resetCoordinatorFailureNotice(swarmId);
+      const posted = await ctx.router.postMessage(
+        {
+          swarmId,
+          author: 'system',
+          kind: 'system',
+          mentions: ['coordinator'],
+          body: '用户触发重试唤醒协调者。',
+          skipAutoWakeBudget: true,
+        },
+        { deferredRuntime },
+      );
+      ctx.router.publishEvent(swarmId, 'updated');
+      if (!posted.ok) return { ok: false, message: posted.message, swarm: ctx.router.viewOf(swarmId) };
+      return { ok: true, message: '已重新唤醒协调者。' };
+    }),
+  );
+  if (!result.ok) return result;
   return { ...result, swarm: ctx.router.viewOf(swarmId) };
 }
 

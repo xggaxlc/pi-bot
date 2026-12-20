@@ -1568,3 +1568,51 @@ test('SwarmBoardTab does not run stale locateRequest against the new swarm when 
     swarmStore.resetSwarmStoreForTest();
   }
 });
+
+test('SwarmBoardTab waits silently when loadedInitial is false and messages is empty during pendingBoardLocate', async () => {
+  const { SwarmBoardTab } = await importWeb<{ SwarmBoardTab: any }>('features/swarm/SwarmBoardTab');
+  const swarmStore = await importWeb<{
+    resetSwarmStoreForTest: () => void;
+    openSwarmBoardAtSeq: (swarmId: string, seq: number) => void;
+  }>('store/swarmStore');
+  swarmStore.resetSwarmStoreForTest();
+  let tree: any;
+  try {
+    swarmStore.openSwarmBoardAtSeq('sw-loading', 42);
+    await renderer.act(async () => {
+      tree = renderer.create(
+        h(SwarmBoardTab, {
+          swarm: {
+            id: 'sw-loading',
+            botId: 'bot-1',
+            coordinatorConversationId: 'dm-1',
+            title: 'Loading',
+            goal: 'wait for initial fetch',
+            envId: 'local',
+            status: 'active',
+            pauseReason: '',
+            maxMembers: 8,
+            maxConcurrent: 4,
+            maxBoardMessages: 100,
+            botMessageCount: 0,
+            maxAutoWakes: 40,
+            autoWakeCount: 0,
+            boardSeq: 0,
+            memberCounts: { total: 0, working: 0, waiting: 0, stopped: 0, killed: 0 },
+            members: [],
+            createdAt: 1,
+            updatedAt: 1,
+          },
+          messages: [],
+        }),
+      );
+    });
+    assert.equal(
+      tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-board-locate-hint').length,
+      0,
+    );
+  } finally {
+    if (tree) await renderer.act(async () => tree.unmount());
+    swarmStore.resetSwarmStoreForTest();
+  }
+});

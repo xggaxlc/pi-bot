@@ -44,4 +44,4 @@ description: Swarm 多成员编排工作流：仅在用户主对话明确要求�
   1. 合拢所有成员改动到目标分支/工作区，审查接口、导出、类型与边界一致性；
   2. 统一运行最终验证（如 `npm run typecheck` / `npm run check:fast` / 相关专项测试）；
   3. 清理手动创建的临时 worktree（`git worktree remove`）、已合并临时分支与残留临时文件；
-  4. 更新最终 `overview`，调用 `swarm({ action: "close", outcome: "completed", summary: "..." })` 收口（中途放弃用 `outcome: "cancelled"`），在 `summary` 写明交付内容、改动文件与实际跑过的验证结果。
+  4. 更新最终 `overview`，调用 `swarm({ action: "close", outcome: "completed", summary: "..." })` 收口（中途放弃用 `outcome: "cancelled"`），在 `summary` 写明交付内容、改动文件与实际跑过的验证结果；独立工作会话收口后平台会向主对话投递回执，唤醒主 Bot 为用户总结。

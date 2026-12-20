@@ -43,7 +43,9 @@ export const SwarmCoordinatorStrip: React.FC<{
   coordinator: SwarmCoordinatorMeta;
   variant: 'strip' | 'tree-root';
   onOpenTranscript: () => void;
-}> = ({ coordinator, variant, onOpenTranscript }) => {
+  onRetry?: () => void;
+  retrying?: boolean;
+}> = ({ coordinator, variant, onOpenTranscript, onRetry, retrying }) => {
   const { t } = useI18n();
   const hasWorkSession = Boolean(coordinator.coordinatorWorkConversationId?.trim());
   const rawStatus = coordinator.coordinatorStatus;
@@ -117,6 +119,17 @@ export const SwarmCoordinatorStrip: React.FC<{
           >
             {statsText}
           </span>
+        )}
+        {coordinator.status === 'active' && isFailed && onRetry && (
+          <button
+            type="button"
+            data-testid="swarm-coordinator-retry-btn"
+            disabled={retrying}
+            onClick={onRetry}
+            className="inline-flex items-center gap-1 min-h-7 sm:min-h-6 px-2 sm:px-1.5 rounded-[var(--radius-sm)] border border-rose-500/35 bg-rose-500/10 text-[10.5px] font-medium text-rose-700 dark:text-rose-200 hover:bg-rose-500/20 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            <span>{t('swarm.action.retryCoordinator')}</span>
+          </button>
         )}
         {hasWorkSession && (
           <button

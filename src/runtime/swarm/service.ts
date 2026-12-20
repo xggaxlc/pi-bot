@@ -40,6 +40,7 @@ import {
   resolveSwarmBudgets,
 } from './member-spawn.js';
 import { SwarmActivityTracker } from './activity.js';
+import { escalateSwarmStallToDm } from './dm-receipt.js';
 import { SwarmStallMonitor } from './monitor.js';
 import { CoordinatorWorkSession } from './coordinator-work-session.js';
 import { formatActiveDmSwarmNote, formatMemberBriefBody } from './coordinator-kickoff.js';
@@ -53,6 +54,7 @@ import {
   pauseSwarmControl,
   postHumanSwarmMessage,
   resumeSwarmControl,
+  retryCoordinatorWakeControl,
   stopSwarmsForBotControl,
   withDeferredSwarmRuntime,
   withSwarmMutationLock,
@@ -138,6 +140,11 @@ export class SwarmService {
         await this.router.pauseWithDecisionCard(swarmId, 'deadline');
       },
       notifyCoordinatorStall: (swarmId, body) => this.router.notifyCoordinatorStall(swarmId, body),
+      escalateStallToDm: async (swarmId, summary, activityAt) => {
+        const row = getSwarmRow(deps.db.db, swarmId);
+        if (!row || row.status !== 'active') return;
+        await escalateSwarmStallToDm({ deps, swarm: row, summary, activityAt, at: this.now() });
+      },
       now: deps.now,
       stallTimeoutMs: deps.stallTimeoutMs,
       checkIntervalMs: deps.stallCheckIntervalMs,
@@ -735,14 +742,12 @@ export class SwarmService {
     return await resumeSwarmControl(this.controlCtx(), swarmId, options);
   }
 
-  async closeSwarm(input: {
-    swarmId: string;
-    outcome?: 'completed' | 'cancelled';
-    summary?: string;
-    excludeMember?: string;
-    waitForLock?: boolean;
-  }): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
+  async closeSwarm(input: Parameters<typeof closeSwarmControl>[1]): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
     return await closeSwarmControl(this.controlCtx(), input);
+  }
+
+  async retryCoordinatorWake(swarmId: string): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
+    return await retryCoordinatorWakeControl(this.controlCtx(), swarmId);
   }
 
   async handleDecisionAnswer(swarmId: string, answer: WorkDecisionAnswer): Promise<{ ok: boolean; error?: string }> {

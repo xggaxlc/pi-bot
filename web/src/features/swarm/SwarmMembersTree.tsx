@@ -107,6 +107,8 @@ export const SwarmMembersTree: React.FC<{
   onSelectModel?: (memberName: string, modelRef: string) => Promise<void>;
   coordinator?: SwarmCoordinatorMeta;
   onOpenCoordinatorTranscript?: () => void;
+  onRetryCoordinator?: () => void;
+  retryingCoordinator?: boolean;
 }> = ({
   swarmStatus,
   roots,
@@ -122,6 +124,8 @@ export const SwarmMembersTree: React.FC<{
   onSelectModel,
   coordinator,
   onOpenCoordinatorTranscript,
+  onRetryCoordinator,
+  retryingCoordinator,
 }) => {
   const { t, tDynamic } = useI18n();
   const terminal = isSwarmTerminal(swarmStatus);
@@ -314,6 +318,8 @@ export const SwarmMembersTree: React.FC<{
           coordinator={coordinator.status ? coordinator : { ...coordinator, status: swarmStatus }}
           variant="tree-root"
           onOpenTranscript={onOpenCoordinatorTranscript}
+          onRetry={onRetryCoordinator}
+          retrying={retryingCoordinator}
         />
       ) : (
         <div className="flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-[12px] font-semibold text-[var(--text-primary)]">

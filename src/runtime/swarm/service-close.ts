@@ -1,4 +1,4 @@
-import { normalizeSwarmOverviewForStatus, type SwarmView } from '../../contracts/swarm.js';
+import { normalizeSwarmOverviewForStatus, sanitizeSwarmInlineText, type SwarmView } from '../../contracts/swarm.js';
 import {
   appendSwarmMessageTx,
   cancelQueuedSwarmWakesForSwarm,
@@ -19,7 +19,8 @@ import {
   type SwarmControlContext,
 } from './mutation-lock.js';
 import type { SwarmRuntimeAbortPlan } from './router.js';
-import { resetCoordinatorFailureNotice, writeSwarmUserNote } from './router-notices.js';
+import { deliverSwarmDmNotice } from './dm-receipt.js';
+import { resetCoordinatorFailureNotice } from './router-notices.js';
 
 const log = createLogger('swarm');
 const activeClosingSwarms = new WeakMap<object, Set<string>>();
@@ -62,6 +63,8 @@ export async function closeSwarmControl(
     waitForLock?: boolean;
     /** 批量删 Bot 等场景传 false，避免向即将删除的 DM 写收口通知。 */
     notifyDm?: boolean;
+    /** 独立工作会话收口时是否投递回执唤醒主 Bot 做总结；默认 true（手动 UI/主对话收口仍不唤醒）。 */
+    wakeDm?: boolean;
   },
 ): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
   let runtimePlan: SwarmRuntimeAbortPlan | undefined;
@@ -162,6 +165,7 @@ export async function closeSwarmControl(
     return {
       ready: true as const,
       swarmId: swarm.id,
+      botId: swarm.botId,
       title: swarm.title,
       coordinatorConversationId: swarm.coordinatorConversationId,
       workConversationId,
@@ -175,6 +179,7 @@ export async function closeSwarmControl(
     | {
         ready: true;
         swarmId: string;
+        botId: string;
         title: string;
         coordinatorConversationId: string;
         workConversationId: string;
@@ -209,6 +214,7 @@ export async function closeSwarmControl(
     message: string;
     swarm?: SwarmView;
     dmNotice?: {
+      botId: string;
       dmConversationId: string;
       title: string;
       clippedCloseSummary: string;
@@ -283,6 +289,7 @@ export async function closeSwarmControl(
       dmNotice:
         input.notifyDm !== false
           ? {
+              botId: latestSwarm?.botId ?? phase1Locked.botId,
               dmConversationId: latestSwarm?.coordinatorConversationId ?? phase1Locked.coordinatorConversationId,
               title: latestSwarm?.title ?? phase1Locked.title,
               clippedCloseSummary,
@@ -299,14 +306,31 @@ export async function closeSwarmControl(
   }
   if (!finalizedRes.ok) return finalizedRes;
   if (finalizedRes.dmNotice) {
-    const { dmConversationId, title, clippedCloseSummary, hasWorkSession } = finalizedRes.dmNotice;
+    const { botId, dmConversationId, title, clippedCloseSummary, hasWorkSession } = finalizedRes.dmNotice;
+    const safeTitle = sanitizeSwarmInlineText(title, 200) || phase1Locked.swarmId;
     const summaryNote = clippedCloseSummary ? `：${clippedCloseSummary}` : '';
-    await writeSwarmUserNote(
-      ctx.deps,
+    const shouldWakeDm =
+      Boolean(phase1Locked.workConversationId) && (input.wakeDm ?? input.excludeMember === 'coordinator');
+    const wakePrompt = shouldWakeDm
+      ? [
+          `<event kind="swarm_closed" swarm="${phase1Locked.swarmId}" outcome="${phase1Locked.outcome}">`,
+          `Swarm「${safeTitle}」已${phase1Locked.outcome === 'completed' ? '收口完成' : '取消'}。`,
+          clippedCloseSummary
+            ? `收口摘要：\n${clippedCloseSummary}`
+            : '（无额外收口摘要，可按需调用 swarm({ action: "status" }) 查看）',
+          '请基于以上结论向用户做简洁清晰的中文汇报，并同步更新你当前对话的待办状态（如有）。',
+          '</event>',
+        ].join('\n')
+      : undefined;
+    await deliverSwarmDmNotice({
+      deps: ctx.deps,
+      botId,
       dmConversationId,
-      `Swarm「${title}」已${phase1Locked.outcome === 'completed' ? '收口完成' : '取消'}${summaryNote}（详情见 Swarm 面板 / 协调者会话记录）`,
-      phase1Locked.at,
-      {
+      text: `Swarm「${title}」已${phase1Locked.outcome === 'completed' ? '收口完成' : '取消'}${summaryNote}（详情见 Swarm 面板 / 协调者会话记录）`,
+      at: phase1Locked.at,
+      requestId: `swarm:${phase1Locked.swarmId}:closed-notice`,
+      ...(wakePrompt ? { wakePrompt } : {}),
+      swarmNotice: {
         swarmId: phase1Locked.swarmId,
         event: 'closed',
         outcome: phase1Locked.outcome,
@@ -314,7 +338,7 @@ export async function closeSwarmControl(
         hasWorkSession,
         at: phase1Locked.at,
       },
-    );
+    });
   }
   return { ok: true, message: finalizedRes.message, swarm: finalizedRes.swarm };
 }

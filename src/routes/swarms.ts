@@ -156,6 +156,14 @@ export function registerSwarms(app: Hono, platform: Platform): void {
     return c.json(res);
   });
 
+  app.post('/api/swarms/:id/coordinator/retry', async (c) => {
+    const id = c.req.param('id');
+    if (!platform.swarms.getSwarm(id)) return c.json({ error: 'Swarm不存在' }, 404);
+    const res = await platform.swarms.retryCoordinatorWake(id);
+    if (!res.ok) return c.json({ error: res.message }, 400);
+    return c.json(res);
+  });
+
   app.post('/api/swarms/:id/members/:name/kill', async (c) => {
     const id = c.req.param('id');
     const name = c.req.param('name').trim().toLowerCase();

@@ -530,3 +530,59 @@ test('Commit 3: POST /api/swarms persists workDir and POST /api/threads/:id/rese
   const next = (await nextRes.json()) as { id: string; workDir?: string };
   assert.equal(next.workDir, platform.store.resolveCwd(bot).trim());
 });
+
+test('Followup Commit 2: POST /api/swarms/:id/coordinator/retry handles 404, active idle, active running, and non-active 400', async () => {
+  const { enqueueOrCoalesceSwarmWakeTx, markSwarmWakeRunning } = await import('../src/db/swarms.js');
+  const notFound = await app.request('/api/swarms/sw_missing/coordinator/retry', { method: 'POST' });
+  assert.equal(notFound.status, 404);
+
+  const bot = platform.store.createBot({ name: 'SwarmRetryRoute', model: { provider: 'pi-test', modelId: 'test-catalog-levels' } });
+  const dm = String((await platform.ensureDmThread(bot.id)).id);
+  const createdRes = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: bot.id, conversationId: dm, goal: 'retry coordinator' }),
+  });
+  assert.equal(createdRes.status, 201);
+  const created = (await createdRes.json()) as { id: string };
+
+  // Paused -> 400
+  await app.request(`/api/swarms/${created.id}/pause`, { method: 'POST' });
+  const pausedRetry = await app.request(`/api/swarms/${created.id}/coordinator/retry`, { method: 'POST' });
+  assert.equal(pausedRetry.status, 400);
+
+  // Resume to active -> settle any wake started by resume so coordinator is idle, then retry.
+  await app.request(`/api/swarms/${created.id}/resume`, { method: 'POST' });
+  const { listRunningSwarmWakes, settleSwarmWake } = await import('../src/db/swarms.js');
+  for (const w of listRunningSwarmWakes(platform.db.db, created.id)) {
+    settleSwarmWake(platform.db.db, w.id, 'failed', Date.now(), 'simulated failure');
+  }
+  const activeRetry = await app.request(`/api/swarms/${created.id}/coordinator/retry`, { method: 'POST' });
+  assert.equal(activeRetry.status, 200);
+  const activeBody = (await activeRetry.json()) as { ok: boolean; message: string };
+  assert.equal(activeBody.ok, true);
+  assert.match(activeBody.message, /已重新唤醒/);
+  const msgs = platform.swarms.listMessages(created.id, { limit: 20 });
+  assert.ok(msgs.some((m) => m.author === 'system' && m.body.includes('用户触发重试唤醒协调者')));
+
+  // Already running -> idempotent 200
+  const runningWakeId = `wk_retry_busy_${created.id}`;
+  enqueueOrCoalesceSwarmWakeTx(platform.db.db, {
+    id: runningWakeId,
+    swarmId: created.id,
+    memberName: 'coordinator',
+    fromSeq: 1,
+    toSeq: 1,
+    now: Date.now(),
+  });
+  markSwarmWakeRunning(platform.db.db, runningWakeId, Date.now());
+  const busyRetry = await app.request(`/api/swarms/${created.id}/coordinator/retry`, { method: 'POST' });
+  assert.equal(busyRetry.status, 200);
+  const busyBody = (await busyRetry.json()) as { ok: boolean; message: string };
+  assert.equal(busyBody.ok, true);
+  assert.match(busyBody.message, /运行中/);
+
+  await platform.swarms.closeSwarm({ swarmId: created.id, outcome: 'completed' });
+  const closedRetry = await app.request(`/api/swarms/${created.id}/coordinator/retry`, { method: 'POST' });
+  assert.equal(closedRetry.status, 400);
+});

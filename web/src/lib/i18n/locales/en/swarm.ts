@@ -204,6 +204,8 @@ export const enSwarm = {
   'swarm.notice.closedCancelled': 'Swarm "{title}" cancelled',
   'swarm.notice.closedDefault': 'Swarm "{title}" closed',
   'swarm.notice.coordinatorFailed': 'Swarm "{title}" coordinator wake failed',
+  'swarm.notice.stalled': 'Swarm "{title}" appears stalled',
+  'swarm.action.retryCoordinator': 'Retry wake',
   'swarm.notice.viewConclusion': 'View summary',
   'swarm.notice.viewSwarm': 'View Swarm',
   'swarm.notice.closeAction': 'Close',
