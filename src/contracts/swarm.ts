@@ -34,6 +34,8 @@ export interface SwarmOverviewGroup {
 
 export interface SwarmOverview {
   summary?: string;
+  /** 收口时记录的最终结论（仅在 closeSwarm 传入 summary 时写入；不覆盖运行中 overview.summary）。 */
+  closeSummary?: string;
   groups: SwarmOverviewGroup[];
   updatedAt: number;
 }

@@ -109,17 +109,21 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
             <div className="flex items-center gap-2 flex-wrap">
               {counts ? (
-                <>
-                  <span>{t('swarm.card.working', { count: counts.working })}</span>
-                  <span>·</span>
-                  <span>{t('swarm.card.waiting', { count: counts.waiting })}</span>
-                  {counts.stopped > 0 && (
-                    <>
-                      <span>·</span>
-                      <span>{t('swarm.card.stopped', { count: counts.stopped })}</span>
-                    </>
-                  )}
-                </>
+                status === 'completed' || status === 'cancelled' ? (
+                  <span>{t('swarm.card.memberTotal', { count: counts.total })}</span>
+                ) : (
+                  <>
+                    <span>{t('swarm.card.working', { count: counts.working })}</span>
+                    <span>·</span>
+                    <span>{t('swarm.card.waiting', { count: counts.waiting })}</span>
+                    {counts.stopped > 0 && (
+                      <>
+                        <span>·</span>
+                        <span>{t('swarm.card.stopped', { count: counts.stopped })}</span>
+                      </>
+                    )}
+                  </>
+                )
               ) : (
                 <span>{t('swarm.card.initializing')}</span>
               )}

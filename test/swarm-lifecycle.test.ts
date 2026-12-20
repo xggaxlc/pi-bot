@@ -765,7 +765,8 @@ test('G1/G2/G3/G8(F13)/G9: registry installs swarm-worker, local env preserved, 
   assert.equal(closedOverview.ok, false);
   assert.equal(platform.swarms.listMessages(g3SwarmId).length, msgCountBefore);
   assert.equal(listQueuedSwarmWakes(platform.db.db, g3SwarmId).length, 0);
-  assert.equal(platform.swarms.getSwarm(g3SwarmId)?.overview, undefined);
+  assert.equal(platform.swarms.getSwarm(g3SwarmId)?.overview?.summary, undefined);
+  assert.equal(platform.swarms.getSwarm(g3SwarmId)?.overview?.closeSummary, 'done');
 });
 
 test('P2: addMembers rejects fractional n below 1 at maxMembers cap, and updateOverview preserves summary when omitted', async () => {
@@ -1078,4 +1079,56 @@ test('#930 concurrent closeSwarm calls cannot overwrite each other across cleanu
     releaseCleanup();
     service.stop();
   }
+});
+
+test('closeSwarm persists closeSummary into overview with and without prior overview', async () => {
+  const { getSwarmRow } = await import('../src/db/swarms.js');
+  const bot = platform.store.createBot({ name: 'SwarmCloseSummaryBot', model: primaryModel });
+  const convId = String((await platform.ensureDmThread(bot.id)).id);
+
+  // Case A: prior overview exists -> preserve overview.summary and record closeSummary.
+  const first = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'CloseSummaryA',
+    goal: 'Keep initial overview summary and persist final close summary',
+    skipKickoff: true,
+  });
+  assert.equal(first.ok, true);
+  if (!first.ok) return;
+  platform.swarms.updateOverview({
+    swarmId: first.swarm.id,
+    summary: 'Initial kickoff summary',
+    groups: [{ id: 'g1', title: 'Phase 1', status: 'in_progress' }],
+  });
+  const closedA = await platform.swarms.closeSwarm({
+    swarmId: first.swarm.id,
+    outcome: 'completed',
+    summary: 'Final measured conclusion: 573 tests.',
+  });
+  assert.equal(closedA.ok, true);
+  const rowA = getSwarmRow(platform.db.db, first.swarm.id);
+  assert.equal(rowA?.overview?.summary, 'Initial kickoff summary');
+  assert.equal(rowA?.overview?.closeSummary, 'Final measured conclusion: 573 tests.');
+  assert.equal(rowA?.overview?.groups[0]?.status, 'done');
+
+  // Case B: no prior overview -> still creates overview JSON carrying closeSummary.
+  const second = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'CloseSummaryB',
+    goal: 'Close summary without prior overview',
+    skipKickoff: true,
+  });
+  assert.equal(second.ok, true);
+  if (!second.ok) return;
+  const closedB = await platform.swarms.closeSwarm({
+    swarmId: second.swarm.id,
+    outcome: 'cancelled',
+    summary: 'Cancelled by user request.',
+  });
+  assert.equal(closedB.ok, true);
+  const rowB = getSwarmRow(platform.db.db, second.swarm.id);
+  assert.equal(rowB?.overview?.closeSummary, 'Cancelled by user request.');
+  assert.deepEqual(rowB?.overview?.groups, []);
 });

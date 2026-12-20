@@ -1,0 +1,284 @@
+import type {
+  SwarmDetailView,
+  SwarmMemberView,
+  SwarmMessageKind,
+  SwarmMessageView,
+  SwarmStatus,
+} from '../../types';
+
+export type MemberDisplayGroupKey =
+  | 'working'
+  | 'stopped'
+  | 'waiting'
+  | 'unknown'
+  | 'killed'
+  | 'failed_terminal'
+  | 'ended'
+  | 'killed_terminal';
+
+export type MemberStopReasonKey = 'timeout' | 'error' | 'paused' | 'aborted';
+
+export const KEY_MESSAGE_KINDS: ReadonlySet<SwarmMessageKind> = new Set<SwarmMessageKind>([
+  'brief',
+  'question',
+  'handoff',
+  'verdict',
+  'user_note',
+]);
+
+const AUTO_FALLBACK_RE =
+  /^(?:@coordinator\s+)?\[自动代发\]\s*分身\s+\S+\s+本轮结束未主动发帖，以下是最终回复摘要：\s*/;
+
+const CLOSE_SYSTEM_RE = /^Swarm已(收口完成|取消)(?:：([\s\S]+)|。)?$/;
+
+const AVATAR_TONES = [
+  'bg-indigo-500/15 text-indigo-700 dark:bg-indigo-400/20 dark:text-indigo-200',
+  'bg-emerald-500/15 text-emerald-700 dark:bg-emerald-400/20 dark:text-emerald-200',
+  'bg-sky-500/15 text-sky-700 dark:bg-sky-400/20 dark:text-sky-200',
+  'bg-amber-500/15 text-amber-800 dark:bg-amber-400/20 dark:text-amber-200',
+  'bg-violet-500/15 text-violet-700 dark:bg-violet-400/20 dark:text-violet-200',
+  'bg-teal-500/15 text-teal-700 dark:bg-teal-400/20 dark:text-teal-200',
+] as const;
+
+export function isSwarmTerminal(status: SwarmStatus | undefined): boolean {
+  return status === 'completed' || status === 'cancelled';
+}
+
+export function isKnownSwarmMemberState(state: string): state is SwarmMemberView['state'] {
+  return state === 'working' || state === 'waiting' || state === 'stopped' || state === 'killed';
+}
+
+export function memberStopReasonKey(
+  member: Pick<SwarmMemberView, 'state' | 'error'>,
+  swarmStatus: SwarmStatus,
+): MemberStopReasonKey | null {
+  if (member.state !== 'stopped') return null;
+  const err = (member.error ?? '').trim();
+  if (err) {
+    return /超时|timeout/i.test(err) ? 'timeout' : 'error';
+  }
+  if (swarmStatus === 'paused') return 'paused';
+  return 'aborted';
+}
+
+export function resolveMemberDisplayGroup(
+  member: Pick<SwarmMemberView, 'state' | 'error'>,
+  swarmStatus: SwarmStatus,
+): MemberDisplayGroupKey {
+  if (isSwarmTerminal(swarmStatus)) {
+    if (member.state === 'killed') return 'killed_terminal';
+    if ((member.error ?? '').trim()) return 'failed_terminal';
+    return 'ended';
+  }
+  if (member.state === 'working') return 'working';
+  if (member.state === 'stopped') return 'stopped';
+  if (member.state === 'waiting') return 'waiting';
+  if (member.state === 'killed') return 'killed';
+  return 'unknown';
+}
+
+export const ACTIVE_MEMBER_GROUP_ORDER: readonly MemberDisplayGroupKey[] = [
+  'working',
+  'stopped',
+  'waiting',
+  'unknown',
+  'killed',
+];
+
+export const TERMINAL_MEMBER_GROUP_ORDER: readonly MemberDisplayGroupKey[] = [
+  'failed_terminal',
+  'ended',
+  'killed_terminal',
+];
+
+export interface ParsedBoardBody {
+  isAutoFallback: boolean;
+  cleanBody: string;
+}
+
+export function parseAutoFallbackBody(body: string): ParsedBoardBody {
+  const match = AUTO_FALLBACK_RE.exec(body);
+  if (!match) return { isAutoFallback: false, cleanBody: body };
+  return {
+    isAutoFallback: true,
+    cleanBody: body.slice(match[0].length).trim() || body,
+  };
+}
+
+export interface CloseSystemInfo {
+  outcome: 'completed' | 'cancelled';
+  summary: string;
+}
+
+export function parseCloseSystemMessage(
+  msg: Pick<SwarmMessageView, 'author' | 'kind' | 'body'>,
+): CloseSystemInfo | null {
+  if (msg.author !== 'system' || msg.kind !== 'system') return null;
+  const match = CLOSE_SYSTEM_RE.exec(msg.body.trim());
+  if (!match) return null;
+  return {
+    outcome: match[1] === '取消' ? 'cancelled' : 'completed',
+    summary: (match[2] ?? '').trim(),
+  };
+}
+
+export function extractCloseSummary(
+  swarm: Pick<SwarmDetailView, 'status' | 'overview'>,
+  messages: readonly SwarmMessageView[],
+): string {
+  const stored = swarm.overview?.closeSummary?.trim();
+  if (stored) return stored;
+  if (!isSwarmTerminal(swarm.status)) return '';
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const info = parseCloseSystemMessage(messages[i]!);
+    if (info && info.summary) return info.summary;
+  }
+  return '';
+}
+
+export function pickAvatarTone(name: string): string {
+  if (name === 'coordinator') {
+    return 'bg-[color-mix(in_srgb,var(--accent-brand)_18%,transparent)] text-[var(--accent-brand)]';
+  }
+  if (name === 'user') {
+    return 'bg-[var(--accent-brand)] text-white';
+  }
+  let hash = 0;
+  for (let i = 0; i < name.length; i += 1) {
+    hash = (hash * 31 + name.charCodeAt(i)) | 0;
+  }
+  return AVATAR_TONES[Math.abs(hash) % AVATAR_TONES.length]!;
+}
+
+export function avatarInitials(name: string): string {
+  const clean = name.trim();
+  if (!clean) return '?';
+  if (clean === 'coordinator') return 'CO';
+  if (clean === 'user') return 'ME';
+  const parts = clean.split(/[-_\s]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0]![0] ?? ''}${parts[1]![0] ?? ''}`.toUpperCase();
+  }
+  return clean.slice(0, 2).toUpperCase();
+}
+
+export function formatShortClock(ts: number): string {
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const d = new Date(ts);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function formatSwarmDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const totalSec = Math.floor(ms / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+}
+
+export interface MemberActivityStats {
+  messageCount: number;
+  lastActiveAt?: number;
+}
+
+export function buildMemberActivityMap(
+  messages: readonly SwarmMessageView[],
+): Map<string, MemberActivityStats> {
+  const map = new Map<string, MemberActivityStats>();
+  for (const msg of messages) {
+    if (msg.author === 'system' || msg.author === 'user') continue;
+    const prev = map.get(msg.author);
+    if (!prev) {
+      map.set(msg.author, { messageCount: 1, lastActiveAt: msg.createdAt });
+    } else {
+      prev.messageCount += 1;
+      if (msg.createdAt > (prev.lastActiveAt ?? 0)) {
+        prev.lastActiveAt = msg.createdAt;
+      }
+    }
+  }
+  return map;
+}
+
+export function stripMarkdownPreview(raw: string, maxLen = 88): string {
+  const stripped = raw
+    .replace(/```[\s\S]*?```/g, ' [code] ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^[-*]\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const chars = Array.from(stripped);
+  if (chars.length <= maxLen) return stripped;
+  return `${chars.slice(0, maxLen).join('')}…`;
+}
+
+export function isLongMessageBody(body: string): boolean {
+  if (Array.from(body).length > 420) return true;
+  let lines = 1;
+  for (let i = 0; i < body.length; i += 1) {
+    if (body.charCodeAt(i) === 10) {
+      lines += 1;
+      if (lines > 9) return true;
+    }
+  }
+  return false;
+}
+
+export interface SwarmFlowStep {
+  seq: number;
+  author: string;
+  targets: string[];
+  kind: SwarmMessageKind;
+  isAutoFallback: boolean;
+  isSystem: boolean;
+  closeInfo: CloseSystemInfo | null;
+  urgent: boolean;
+  replyToSeq?: number;
+  preview: string;
+  cleanBody: string;
+  createdAt: number;
+}
+
+export function buildFlowSteps(messages: readonly SwarmMessageView[]): SwarmFlowStep[] {
+  return messages.map((msg) => {
+    const isSystem = msg.author === 'system' || msg.kind === 'system' || msg.kind === 'model_switch';
+    const closeInfo = parseCloseSystemMessage(msg);
+    const parsed = isSystem ? { isAutoFallback: false, cleanBody: msg.body } : parseAutoFallbackBody(msg.body);
+    return {
+      seq: msg.seq,
+      author: msg.author,
+      targets: msg.mentions,
+      kind: msg.kind,
+      isAutoFallback: parsed.isAutoFallback,
+      isSystem,
+      closeInfo,
+      urgent: msg.urgent,
+      replyToSeq: msg.replyToSeq,
+      preview: stripMarkdownPreview(parsed.cleanBody, 80),
+      cleanBody: parsed.cleanBody,
+      createdAt: msg.createdAt,
+    };
+  });
+}
+
+export function isKeyBoardMessage(msg: SwarmMessageView): boolean {
+  if (KEY_MESSAGE_KINDS.has(msg.kind)) return true;
+  if (msg.urgent) return true;
+  return Boolean(parseCloseSystemMessage(msg));
+}
+
+export function isOverviewSummaryRedundant(summary: string, goal: string): boolean {
+  const norm = (s: string) => s.replace(/\s+/g, '').trim();
+  const a = norm(summary);
+  const b = norm(goal);
+  if (!a || !b) return false;
+  return a === b || (a.length >= 20 && b.includes(a)) || (b.length >= 20 && a.includes(b));
+}

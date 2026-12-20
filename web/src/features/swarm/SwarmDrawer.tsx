@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Network, Pause, Play, X, XCircle } from 'lucide-react';
-import type { ModelInfo, SwarmMessageView } from '../../types';
+import type { ModelInfo, SwarmMessageView, SwarmStatus } from '../../types';
 import { closeSwarm, pauseSwarm, resumeSwarm } from '../../lib/api/swarms';
 import { SegmentedControl } from '../../ui/SegmentedControl';
 import {
@@ -15,9 +15,25 @@ import {
 import { SwarmBoardTab } from './SwarmBoardTab';
 import { SwarmMembersTab } from './SwarmMembersTab';
 import { SwarmProgressTab } from './SwarmProgressTab';
+import { isSwarmTerminal } from './swarmDisplay';
 import { useI18n } from '../../lib/i18n';
 
 const EMPTY_MESSAGES: SwarmMessageView[] = [];
+
+function drawerStatusBadgeClass(status: SwarmStatus): string {
+  switch (status) {
+    case 'active':
+      return 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25';
+    case 'paused':
+      return 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25';
+    case 'closing':
+      return 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25';
+    case 'completed':
+      return 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25';
+    case 'cancelled':
+      return 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/20';
+  }
+}
 
 export const SwarmDrawer: React.FC<{
   availableModels: ModelInfo[];
@@ -30,9 +46,11 @@ export const SwarmDrawer: React.FC<{
   const messages = useSwarmSelector((s) => (swarmId ? (s.messagesBySwarm[swarmId] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES));
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
+  const [goalExpanded, setGoalExpanded] = useState(false);
 
   useEffect(() => {
     setActionError('');
+    setGoalExpanded(false);
     if (!swarmId) return;
     void fetchSwarmDetail(swarmId);
     void fetchSwarmMessages(swarmId);
@@ -49,8 +67,12 @@ export const SwarmDrawer: React.FC<{
 
   if (!swarmId) return null;
 
-  const overviewGroups = swarm?.overview?.groups ?? [];
-  const overviewDoneCount = overviewGroups.filter((g) => g.status === 'done').length;
+  const terminal = isSwarmTerminal(swarm?.status);
+  const isGoalLong = Boolean(swarm?.goal && Array.from(swarm.goal).length > 72);
+  const nearBudget =
+    Boolean(swarm) &&
+    ((swarm!.maxAutoWakes > 0 && swarm!.autoWakeCount / swarm!.maxAutoWakes >= 0.75) ||
+      (swarm!.maxBoardMessages > 0 && swarm!.botMessageCount / swarm!.maxBoardMessages >= 0.75));
 
   const runAction = async (fn: () => Promise<unknown>, confirmText?: string) => {
     if (busy) return;
@@ -82,13 +104,34 @@ export const SwarmDrawer: React.FC<{
                   <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap sm:flex-nowrap min-w-0">
                     <h2 className="text-[14px] font-semibold leading-snug break-words sm:truncate">{swarm?.title ?? t('swarm.title')}</h2>
                     {swarm && (
-                      <span className="px-1.5 py-0.5 rounded-full text-[10.5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] whitespace-nowrap shrink-0">
-                        {t(`swarm.status.${swarm.status}`)}
+                      <span
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10.5px] font-medium border whitespace-nowrap shrink-0 ${drawerStatusBadgeClass(swarm.status)}`}
+                      >
+                        {swarm.status === 'completed' && <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                        {swarm.status === 'cancelled' && <XCircle className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                        <span>{t(`swarm.status.${swarm.status}`)}</span>
                       </span>
                     )}
                   </div>
                   {swarm?.goal && (
-                    <p className="text-[11.5px] text-[var(--text-muted)] line-clamp-2 sm:line-clamp-none sm:truncate mt-0.5">{swarm.goal}</p>
+                    <div className="mt-0.5">
+                      <p
+                        className={`text-[11.5px] text-[var(--text-muted)] leading-snug break-words ${
+                          goalExpanded ? '' : 'line-clamp-2 sm:line-clamp-1'
+                        }`}
+                      >
+                        {swarm.goal}
+                      </p>
+                      {isGoalLong && (
+                        <button
+                          type="button"
+                          onClick={() => setGoalExpanded((prev) => !prev)}
+                          className="text-[10.5px] text-[var(--accent-brand)] hover:opacity-80 cursor-pointer mt-0.5"
+                        >
+                          {t(goalExpanded ? 'swarm.drawer.collapseGoal' : 'swarm.drawer.expandGoal')}
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>
@@ -164,16 +207,17 @@ export const SwarmDrawer: React.FC<{
               onChange={setSwarmDrawerTab}
               className="w-full max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:w-auto sm:overflow-visible max-sm:[&>button]:flex-1 max-sm:[&>button]:px-1.5 max-sm:[&>button]:text-[11.5px] max-sm:[&>button]:focus-visible:outline-offset-[-2px]"
               options={[
-                {
-                  value: 'progress',
-                  label: overviewGroups.length > 0 ? `${t('swarm.tabs.progress')} (${overviewDoneCount}/${overviewGroups.length})` : t('swarm.tabs.progress'),
-                },
+                { value: 'progress', label: t('swarm.tabs.progress') },
                 { value: 'board', label: `${t('swarm.tabs.board')} (${swarm?.boardSeq ?? messages.length})` },
                 { value: 'members', label: `${t('swarm.tabs.members')} (${swarm?.members.length ?? 0})` },
               ]}
             />
-            {swarm && (
-              <span className="text-[11px] text-[var(--text-muted)] tabular-nums sm:text-right">
+            {swarm && !terminal && (
+              <span
+                className={`text-[11px] tabular-nums sm:text-right ${
+                  nearBudget ? 'text-amber-700 dark:text-amber-300 font-medium' : 'text-[var(--text-muted)]'
+                }`}
+              >
                 {t('swarm.drawer.budget', {
                   wakes: swarm.autoWakeCount,
                   maxWakes: swarm.maxAutoWakes,
@@ -214,11 +258,11 @@ export const SwarmDrawer: React.FC<{
               <div className="p-6 text-[12px] text-[var(--text-muted)]">{t('swarm.drawer.loading')}</div>
             )
           ) : tab === 'progress' ? (
-            <SwarmProgressTab swarm={swarm} />
+            <SwarmProgressTab swarm={swarm} messages={messages} />
           ) : tab === 'board' ? (
             <SwarmBoardTab swarm={swarm} messages={messages} />
           ) : (
-            <SwarmMembersTab swarm={swarm} availableModels={availableModels} />
+            <SwarmMembersTab swarm={swarm} availableModels={availableModels} messages={messages} />
           )}
         </div>
       </aside>

@@ -318,9 +318,14 @@ export const SwarmMemberTranscriptDialog: React.FC<{
         if (!open) onClose();
       }}
       title={
-        <span className="block truncate">
-          {member.name} · {t('swarm.members.transcript')}
-        </span>
+        <div className="min-w-0">
+          <span className="block truncate">
+            {member.name} · {t('swarm.members.transcript')}
+          </span>
+          <span className="block text-[11px] font-normal text-[var(--text-muted)] tabular-nums truncate">
+            {t('swarm.members.stats', { wakes: member.wakeCount, seq: member.lastReadSeq })}
+          </span>
+        </div>
       }
       maxWidthClassName="max-w-2xl"
       contentClassName={DIALOG_CONTENT_CLASS}

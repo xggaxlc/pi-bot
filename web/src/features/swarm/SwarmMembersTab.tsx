@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   Ban,
   Bot,
+  CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   CirclePause,
   Clock,
@@ -14,7 +16,14 @@ import {
   Sparkles,
   type LucideIcon,
 } from 'lucide-react';
-import type { AcpAgentStatus, ModelInfo, SwarmDetailView, SwarmMemberView, ThinkingLevel } from '../../types';
+import type {
+  AcpAgentStatus,
+  ModelInfo,
+  SwarmDetailView,
+  SwarmMemberView,
+  SwarmMessageView,
+  ThinkingLevel,
+} from '../../types';
 import { killSwarmMember } from '../../lib/api/swarms';
 import { formatAcpPlatformLabel } from '../../lib/acpLabel';
 import { formatThinkingLabel, getThinkingLabel } from '../../lib/modelThinking';
@@ -23,8 +32,21 @@ import { useSlice } from '../../store/useStore';
 import { useI18n } from '../../lib/i18n';
 import { resolveWorkModelLabel } from '../chat/handoff/handoffDescribe';
 import { SwarmMemberTranscriptDialog } from './SwarmMemberTranscriptDialog';
+import {
+  ACTIVE_MEMBER_GROUP_ORDER,
+  TERMINAL_MEMBER_GROUP_ORDER,
+  avatarInitials,
+  buildMemberActivityMap,
+  formatShortClock,
+  isKnownSwarmMemberState,
+  isSwarmTerminal,
+  memberStopReasonKey,
+  pickAvatarTone,
+  resolveMemberDisplayGroup,
+  type MemberDisplayGroupKey,
+} from './swarmDisplay';
 
-interface MemberStateMeta {
+interface MemberVisualMeta {
   pill: string;
   dot: string;
   card: string;
@@ -33,12 +55,9 @@ interface MemberStateMeta {
   iconClass: string;
 }
 
-const STATE_ORDER: readonly SwarmMemberView['state'][] = ['working', 'stopped', 'waiting', 'killed'];
+const EMPTY_MESSAGES: SwarmMessageView[] = [];
 
-// Align semantic status hues with web/src/ui/StatusBadge.tsx & DESIGN.md (working=sky, waiting=neutral, stopped=amber, killed=rose).
-// Border/text/dot use standard Tailwind v3 opacity stops (/10, /15, /20, /25, /30, /35, /40, /50); the subtle card
-// tints additionally use arbitrary alpha values (bg-*/[0.03]…/[0.08]) which Tailwind v3 JIT compiles as-is.
-const MEMBER_STATE_META: Record<SwarmMemberView['state'], MemberStateMeta> = {
+const MEMBER_STATE_META: Record<SwarmMemberView['state'], MemberVisualMeta> = {
   working: {
     pill: 'bg-sky-500/15 text-sky-800 border-sky-500/35 dark:bg-sky-500/20 dark:text-sky-200 dark:border-sky-400/40',
     dot: 'bg-sky-500 dark:bg-sky-400 motion-safe:animate-pulse',
@@ -73,10 +92,25 @@ const MEMBER_STATE_META: Record<SwarmMemberView['state'], MemberStateMeta> = {
   },
 };
 
-/** 已知 state 判定（自有键，不查原型链）。 */
-function isKnownMemberState(state: string): boolean {
-  return Object.prototype.hasOwnProperty.call(MEMBER_STATE_META, state);
-}
+const TERMINAL_ENDED_META: MemberVisualMeta = {
+  pill: 'bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border-[var(--border-subtle)]',
+  dot: 'bg-emerald-500/80 dark:bg-emerald-400/80',
+  card: 'border-[var(--border-subtle)] bg-[var(--bg-surface)]',
+  name: 'text-[var(--text-primary)]',
+  Icon: CheckCircle2,
+  iconClass: 'text-emerald-600/80 dark:text-emerald-400/80',
+};
+
+const GROUP_DOT_CLASS: Record<MemberDisplayGroupKey, string> = {
+  working: 'bg-sky-500 dark:bg-sky-400 motion-safe:animate-pulse',
+  stopped: 'bg-amber-500 dark:bg-amber-400',
+  waiting: 'bg-[var(--text-muted)]',
+  unknown: 'bg-[var(--text-muted)]',
+  killed: 'bg-rose-500/80 dark:bg-rose-400/80',
+  failed_terminal: 'bg-rose-500 dark:bg-rose-400',
+  ended: 'bg-emerald-500/80 dark:bg-emerald-400/80',
+  killed_terminal: 'bg-rose-500/70 dark:bg-rose-400/70',
+};
 
 /**
  * 成员卡读取的身份字段。`acpAgentId` 空串/缺省 = 原生模型成员；非空 = 外部 ACP 智能体成员。
@@ -132,13 +166,18 @@ function resolveMemberModelDisplay(
 export const SwarmMembersTab: React.FC<{
   swarm: SwarmDetailView;
   availableModels: ModelInfo[];
-}> = ({ swarm, availableModels }) => {
+  messages?: SwarmMessageView[];
+}> = ({ swarm, availableModels, messages = EMPTY_MESSAGES }) => {
   const { t, tDynamic } = useI18n();
   const acpAgents = useSlice((state) => state.session.acpAgents);
   const [busyMember, setBusyMember] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [viewingMember, setViewingMember] = useState<SwarmMemberView | null>(null);
   const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>({});
+  const [showKilled, setShowKilled] = useState(false);
+
+  const terminal = isSwarmTerminal(swarm.status);
+  const isSwarmMutable = swarm.status === 'active' || swarm.status === 'paused';
 
   const roleLabel = (role: string): string =>
     role === 'worker' || role === 'verifier' ? t(`swarm.role.${role}`) : role;
@@ -163,189 +202,251 @@ export const SwarmMembersTab: React.FC<{
     }
   };
 
-  const isSwarmMutable = swarm.status === 'active' || swarm.status === 'paused';
+  const activityByMember = useMemo(() => buildMemberActivityMap(messages), [messages]);
 
-  const stateCounts: Record<SwarmMemberView['state'], number> = {
-    working: 0,
-    waiting: 0,
-    stopped: 0,
-    killed: 0,
+  const groupedSections = useMemo(() => {
+    const order = terminal ? TERMINAL_MEMBER_GROUP_ORDER : ACTIVE_MEMBER_GROUP_ORDER;
+    const buckets = new Map<MemberDisplayGroupKey, SwarmMemberView[]>();
+    for (const member of swarm.members) {
+      const groupKey = resolveMemberDisplayGroup(member, swarm.status);
+      const list = buckets.get(groupKey);
+      if (list) list.push(member);
+      else buckets.set(groupKey, [member]);
+    }
+    return order
+      .map((key) => ({ key, members: buckets.get(key) ?? [] }))
+      .filter((section) => section.members.length > 0);
+  }, [swarm.members, swarm.status, terminal]);
+
+  const renderMemberCard = (member: SwarmMemberView) => {
+    const stateKnown = isKnownSwarmMemberState(member.state);
+    const hasError = Boolean((member.error ?? '').trim());
+    const stopReason = memberStopReasonKey(member, swarm.status);
+
+    let stateMeta: MemberVisualMeta;
+    let stateLabel: string;
+    if (terminal) {
+      if (member.state === 'killed') {
+        stateMeta = MEMBER_STATE_META.killed;
+        stateLabel = t('swarm.memberState.killed');
+      } else if (hasError) {
+        stateMeta = MEMBER_STATE_META.stopped;
+        stateLabel = t('swarm.memberGroup.failed_terminal');
+      } else {
+        stateMeta = TERMINAL_ENDED_META;
+        stateLabel = t('swarm.memberGroup.ended');
+      }
+    } else {
+      stateMeta = stateKnown ? MEMBER_STATE_META[member.state] : MEMBER_STATE_META.waiting;
+      if (member.state === 'stopped' && stopReason) {
+        stateLabel = t(`swarm.stopReason.${stopReason}`);
+      } else {
+        stateLabel = stateKnown
+          ? t(`swarm.memberState.${member.state}`)
+          : tDynamic(`swarm.memberState.${member.state}`, String(member.state));
+      }
+    }
+
+    const StateIcon = stateMeta.Icon;
+    const acpDisplay = resolveMemberAcpDisplay(member, acpAgents);
+    // ACP 成员的身份由外部智能体决定：不展示原生模型与思考档位徽标，只展示 ACP 徽标。
+    const modelDisplay = acpDisplay ? null : resolveMemberModelDisplay(member, availableModels);
+    const thinkingLevel = acpDisplay ? undefined : (member.thinkingLevel?.trim() as ThinkingLevel | undefined);
+    const canKill = isSwarmMutable && member.state !== 'killed';
+    const isBusy = busyMember === member.name;
+    const isErrorExpanded = Boolean(expandedErrors[member.name]);
+    const activity = activityByMember.get(member.name);
+    const activityText =
+      activity && activity.messageCount > 0
+        ? activity.lastActiveAt
+          ? t('swarm.members.activity', {
+              count: activity.messageCount,
+              time: formatShortClock(activity.lastActiveAt),
+            })
+          : t('swarm.members.activityCount', { count: activity.messageCount })
+        : t('swarm.members.noActivity');
+
+    return (
+      <li
+        key={member.name}
+        data-testid="swarm-member-card"
+        data-state={member.state}
+        className={`rounded-[var(--radius-md)] border px-2.5 py-2 space-y-1.5 min-w-0 ${stateMeta.card}`}
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <div
+            aria-hidden="true"
+            className={`w-6 h-6 rounded-full flex items-center justify-center text-[9.5px] font-semibold shrink-0 ${pickAvatarTone(member.name)}`}
+          >
+            {avatarInitials(member.name)}
+          </div>
+          <span
+            className={`text-[12.5px] font-semibold leading-tight truncate min-w-0 ${stateMeta.name}`}
+            title={member.name}
+          >
+            {member.name}
+          </span>
+          <span
+            data-testid="swarm-member-state-badge"
+            data-state={member.state}
+            className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none whitespace-nowrap shrink-0 ${stateMeta.pill}`}
+          >
+            <StateIcon className={`w-2.5 h-2.5 shrink-0 ${stateMeta.iconClass}`} aria-hidden={true} />
+            <span>{stateLabel}</span>
+          </span>
+          <span className="px-1 py-0.5 rounded-[var(--radius-xs)] bg-[var(--bg-hover)] text-[10px] leading-none text-[var(--text-secondary)] whitespace-nowrap shrink-0">
+            {roleLabel(member.role)}
+          </span>
+          <div className="flex items-center gap-1 shrink-0 ml-auto">
+            <button
+              type="button"
+              onClick={() => setViewingMember(member)}
+              aria-label={t('swarm.members.transcript')}
+              title={t('swarm.members.transcript')}
+              className="inline-flex items-center gap-1 min-h-7 sm:min-h-6 px-2 sm:px-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap cursor-pointer"
+            >
+              <MessageSquare className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>{t('swarm.members.recordBtn')}</span>
+            </button>
+            {canKill && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handleKill(member)}
+                aria-label={t('swarm.members.kill')}
+                title={t('swarm.members.kill')}
+                className="inline-flex items-center justify-center w-7 h-7 sm:w-6 sm:h-6 rounded-[var(--radius-sm)] border border-rose-500/25 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer disabled:opacity-50"
+              >
+                <Skull className="w-3 h-3 shrink-0" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 pl-[30px] text-[10.5px] leading-snug text-[var(--text-muted)] min-w-0">
+          {acpDisplay ? (
+            <span
+              data-testid="swarm-member-acp-badge"
+              title={t('swarm.members.acpAgentTitle', { name: acpDisplay.displayName })}
+              aria-label={t('swarm.members.acpAgentTitle', { name: acpDisplay.displayName })}
+              className="text-[var(--text-secondary)] inline-flex items-center gap-1 whitespace-nowrap shrink-0 min-w-0 max-w-[160px]"
+            >
+              <Bot className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+              <span className="truncate">{t('swarm.members.acpAgent', { agent: acpDisplay.shortLabel })}</span>
+            </span>
+          ) : null}
+          {modelDisplay ? (
+            <span
+              data-testid="swarm-member-model-badge"
+              title={modelDisplay.title}
+              className="text-[var(--text-secondary)] inline-flex items-center gap-1 min-w-0 max-w-[160px]"
+            >
+              <Cpu className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+              <span className="truncate">{modelDisplay.label}</span>
+            </span>
+          ) : null}
+          {thinkingLevel ? (
+            <span
+              data-testid="swarm-member-thinking-badge"
+              title={t('ws.collab.thinkingTitle', { level: getThinkingLabel(thinkingLevel) })}
+              className="text-[var(--text-secondary)] inline-flex items-center gap-0.5 whitespace-nowrap shrink-0"
+            >
+              <Sparkles className="w-2.5 h-2.5 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
+              <span>{formatThinkingLabel(thinkingLevel)}</span>
+            </span>
+          ) : null}
+          {member.forkedFrom && (
+            <span
+              className="text-[10px] text-[var(--text-muted)] truncate max-w-[120px]"
+              title={t('swarm.members.forkedFrom', { name: member.forkedFrom })}
+            >
+              {t('swarm.members.forkedFrom', { name: member.forkedFrom })}
+            </span>
+          )}
+          <span className="tabular-nums whitespace-nowrap shrink-0 ml-auto">{activityText}</span>
+        </div>
+
+        {member.error && (
+          <button
+            type="button"
+            data-testid="swarm-member-error"
+            aria-expanded={isErrorExpanded}
+            onClick={() => toggleErrorExpanded(member.name)}
+            title={member.error}
+            className="w-full flex items-start gap-1 pl-[30px] text-left text-[10.5px] leading-snug text-rose-600 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300 cursor-pointer min-w-0"
+          >
+            <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" aria-hidden="true" />
+            <span className={isErrorExpanded ? 'break-words flex-1 min-w-0' : 'truncate flex-1 min-w-0'}>
+              {member.error}
+            </span>
+            {isErrorExpanded ? (
+              <ChevronUp className="w-3 h-3 shrink-0 mt-0.5 opacity-70" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="w-3 h-3 shrink-0 mt-0.5 opacity-70" aria-hidden="true" />
+            )}
+          </button>
+        )}
+      </li>
+    );
   };
-  for (const member of swarm.members) {
-    // 只统计已知状态：后端将来新增 / 字段错位时不把 `stateCounts[unknown]` 加出 NaN。
-    if (isKnownMemberState(member.state)) stateCounts[member.state] += 1;
-  }
 
   return (
-    <div className="flex flex-col h-full min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-4 pt-2 sm:pt-2.5 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3 space-y-2">
+    <div className="flex flex-col h-full min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-4 pt-2.5 sm:pt-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3 space-y-3">
       {error && (
         <div className="rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[11.5px] text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2 flex-wrap">
           <span className="break-words">{error}</span>
         </div>
       )}
+
       {swarm.members.length === 0 ? (
         <p className="text-[12px] text-[var(--text-muted)] text-center py-8">{t('swarm.members.empty')}</p>
       ) : (
-        <>
-          <div
-            data-testid="swarm-members-summary"
-            className="flex items-center flex-wrap gap-1.5 text-[10.5px] text-[var(--text-muted)]"
-          >
-            {STATE_ORDER.filter((state) => stateCounts[state] > 0).map((state) => {
-              const meta = MEMBER_STATE_META[state];
-              return (
-                <span
-                  key={state}
-                  data-state={state}
-                  className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 leading-none tabular-nums ${meta.pill}`}
-                >
-                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${meta.dot}`} aria-hidden="true" />
-                  <span>{t(`swarm.memberState.${state}`)}</span>
-                  <span className="font-semibold">{stateCounts[state]}</span>
-                </span>
-              );
-            })}
-          </div>
-
-          <ul className="grid grid-cols-1 md:grid-cols-2 gap-1.5 sm:gap-2">
-            {swarm.members.map((member) => {
-              // 未知 state（后端将来新增 / 字段错位）退回 `waiting` 的图标与外观，不因取 meta 为 undefined 整块崩。
-              const stateKnown = isKnownMemberState(member.state);
-              const stateMeta = stateKnown
-                ? MEMBER_STATE_META[member.state]
-                : MEMBER_STATE_META.waiting;
-              const StateIcon = stateMeta.Icon;
-              const stateLabel = stateKnown
-                ? t(`swarm.memberState.${member.state}`)
-                : tDynamic(`swarm.memberState.${member.state}`, String(member.state));
-              const acpDisplay = resolveMemberAcpDisplay(member, acpAgents);
-              // ACP 成员的身份由外部智能体决定：不展示原生模型与思考档位徽标，只展示 ACP 徽标。
-              const modelDisplay = acpDisplay ? null : resolveMemberModelDisplay(member, availableModels);
-              const thinkingLevel = acpDisplay ? undefined : (member.thinkingLevel?.trim() as ThinkingLevel | undefined);
-              const canKill = isSwarmMutable && member.state !== 'killed';
-              const isBusy = busyMember === member.name;
-              const isErrorExpanded = Boolean(expandedErrors[member.name]);
-
-              return (
-                <li
-                  key={member.name}
-                  data-testid="swarm-member-card"
-                  data-state={member.state}
-                  className={`rounded-[var(--radius-md)] border px-2.5 py-1.5 space-y-1 min-w-0 ${stateMeta.card}`}
-                >
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span
-                      className={`text-[12.5px] font-semibold leading-tight truncate min-w-0 ${stateMeta.name}`}
-                      title={member.name}
-                    >
-                      {member.name}
-                    </span>
-                    <span
-                      data-testid="swarm-member-state-badge"
-                      data-state={member.state}
-                      className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none whitespace-nowrap shrink-0 ${stateMeta.pill}`}
-                    >
-                      <StateIcon className={`w-2.5 h-2.5 shrink-0 ${stateMeta.iconClass}`} aria-hidden={true} />
-                      <span>{stateLabel}</span>
-                    </span>
-                    <span className="px-1 py-0.5 rounded-[var(--radius-xs)] bg-[var(--bg-hover)] text-[10px] leading-none text-[var(--text-secondary)] whitespace-nowrap shrink-0">
-                      {roleLabel(member.role)}
-                    </span>
-                    <div className="flex items-center gap-1 shrink-0 ml-auto">
-                      <button
-                        type="button"
-                        onClick={() => setViewingMember(member)}
-                        aria-label={t('swarm.members.transcript')}
-                        title={t('swarm.members.transcript')}
-                        className="inline-flex items-center justify-center w-7 h-7 sm:w-6 sm:h-6 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-                      >
-                        <MessageSquare className="w-3 h-3 shrink-0" aria-hidden="true" />
-                      </button>
-                      {canKill && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleKill(member)}
-                          aria-label={t('swarm.members.kill')}
-                          title={t('swarm.members.kill')}
-                          className="inline-flex items-center justify-center w-7 h-7 sm:w-6 sm:h-6 rounded-[var(--radius-sm)] border border-rose-500/25 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer disabled:opacity-50"
-                        >
-                          <Skull className="w-3 h-3 shrink-0" aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[10.5px] leading-snug text-[var(--text-muted)] min-w-0">
-                    {acpDisplay ? (
-                      <span
-                        data-testid="swarm-member-acp-badge"
-                        title={t('swarm.members.acpAgentTitle', { name: acpDisplay.displayName })}
-                        aria-label={t('swarm.members.acpAgentTitle', { name: acpDisplay.displayName })}
-                        className="text-[var(--text-secondary)] inline-flex items-center gap-1 whitespace-nowrap shrink-0 min-w-0 max-w-[160px]"
-                      >
-                        <Bot className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
-                        <span className="truncate">{t('swarm.members.acpAgent', { agent: acpDisplay.shortLabel })}</span>
-                      </span>
-                    ) : null}
-                    {modelDisplay ? (
-                      <span
-                        data-testid="swarm-member-model-badge"
-                        title={modelDisplay.title}
-                        className="text-[var(--text-secondary)] inline-flex items-center gap-1 min-w-0 max-w-[160px]"
-                      >
-                        <Cpu className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
-                        <span className="truncate">{modelDisplay.label}</span>
-                      </span>
-                    ) : null}
-                    {thinkingLevel ? (
-                      <span
-                        data-testid="swarm-member-thinking-badge"
-                        title={t('ws.collab.thinkingTitle', { level: getThinkingLabel(thinkingLevel) })}
-                        className="text-[var(--text-secondary)] inline-flex items-center gap-0.5 whitespace-nowrap shrink-0"
-                      >
-                        <Sparkles className="w-2.5 h-2.5 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
-                        <span>{formatThinkingLabel(thinkingLevel)}</span>
-                      </span>
-                    ) : null}
-                    {member.forkedFrom && (
-                      <span
-                        className="text-[10px] text-[var(--text-muted)] truncate max-w-[120px]"
-                        title={t('swarm.members.forkedFrom', { name: member.forkedFrom })}
-                      >
-                        {t('swarm.members.forkedFrom', { name: member.forkedFrom })}
-                      </span>
+        <div className="space-y-3">
+          {groupedSections.map((section) => {
+            const isKilledGroup = section.key === 'killed' || section.key === 'killed_terminal';
+            const expanded = !isKilledGroup || showKilled;
+            return (
+              <section
+                key={section.key}
+                data-testid="swarm-member-group"
+                data-group={section.key}
+                className="space-y-1.5"
+              >
+                {isKilledGroup ? (
+                  <button
+                    type="button"
+                    aria-expanded={expanded}
+                    onClick={() => setShowKilled((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer tabular-nums"
+                  >
+                    {expanded ? (
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     )}
-                    <span className="tabular-nums whitespace-nowrap shrink-0 ml-auto">
-                      {t('swarm.members.stats', { wakes: member.wakeCount, seq: member.lastReadSeq })}
-                    </span>
+                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${GROUP_DOT_CLASS[section.key]}`} aria-hidden="true" />
+                    <span>{t(`swarm.memberGroup.${section.key}`)}</span>
+                    <span className="text-[var(--text-muted)]">{section.members.length}</span>
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)] tabular-nums px-0.5">
+                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${GROUP_DOT_CLASS[section.key]}`} aria-hidden="true" />
+                    <span>{t(`swarm.memberGroup.${section.key}`)}</span>
+                    <span className="text-[var(--text-muted)]">{section.members.length}</span>
                   </div>
-
-                  {member.error && (
-                    <button
-                      type="button"
-                      data-testid="swarm-member-error"
-                      aria-expanded={isErrorExpanded}
-                      onClick={() => toggleErrorExpanded(member.name)}
-                      title={member.error}
-                      className="w-full flex items-start gap-1 text-left text-[10.5px] leading-snug text-rose-600 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300 cursor-pointer min-w-0"
-                    >
-                      <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" aria-hidden="true" />
-                      <span className={isErrorExpanded ? 'break-words flex-1 min-w-0' : 'truncate flex-1 min-w-0'}>
-                        {member.error}
-                      </span>
-                      {isErrorExpanded ? (
-                        <ChevronUp className="w-3 h-3 shrink-0 mt-0.5 opacity-70" aria-hidden="true" />
-                      ) : (
-                        <ChevronDown className="w-3 h-3 shrink-0 mt-0.5 opacity-70" aria-hidden="true" />
-                      )}
-                    </button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </>
+                )}
+                {expanded && (
+                  <ul className="grid grid-cols-1 md:grid-cols-2 gap-1.5 sm:gap-2">
+                    {section.members.map(renderMemberCard)}
+                  </ul>
+                )}
+              </section>
+            );
+          })}
+          <p className="text-[10.5px] text-[var(--text-muted)] px-0.5 pt-0.5">
+            {t('swarm.members.coordinatorNote')}
+          </p>
+        </div>
       )}
 
       {viewingMember && (
