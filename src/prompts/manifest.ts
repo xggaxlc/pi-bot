@@ -180,6 +180,7 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/acp_run',
   // Swarm 有界协作房间（原生 Bot + 同 Bot 命名分身）
   'thread/swarm-member',
+  'thread/swarm-coordinator',
   'events/swarm-board',
   'events/swarm-kickoff',
   'tools/swarm',

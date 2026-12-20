@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { SwarmMemberView, SwarmMessageKind, SwarmMessageView, SwarmView } from '../../contracts/swarm.js';
 import type { BotDb } from '../../db.js';
@@ -10,6 +9,7 @@ import {
   getCoordinatorLastDeliveredSeq,
   getLastSwarmMessageRow,
   getSwarmMemberRow,
+  getSwarmCoordinatorWakeSummary,
   getSwarmRow,
   hasQueuedWakeForMember,
   hasRunningWakeForMember,
@@ -37,6 +37,7 @@ import {
   neutralizeSwarmBoardBody,
 } from './mentions.js';
 import { parseRuntimeTaskId, reconcileSwarmOnBoot } from './router-reconcile.js';
+import { newWakeId, resolveCoordinatorTarget } from './router-utils.js';
 import {
   enqueueContinuationWake,
   notifyWakeFailure,
@@ -69,10 +70,6 @@ import {
 const log = createLogger('swarm');
 const bgCtx: Context = BACKGROUND_CONTEXT;
 
-function newWakeId(): string {
-  return `wk_${Date.now().toString(36)}${randomBytes(3).toString('hex')}`;
-}
-
 export class SwarmRouter {
   private readonly pumping = new Set<string>();
   private readonly repump = new Set<string>();
@@ -85,7 +82,7 @@ export class SwarmRouter {
     private readonly deps: Pick<
       SwarmServiceDeps,
       'db' | 'events' | 'harness' | 'now' | 'releaseApprovals' | 'cancelFollowUpsForConversation' | 'abortAcpConversation'
-    > & { hasBot?: (botId: string) => boolean },
+    > & { hasBot?: (botId: string) => boolean; coordinatorTarget?: (swarmId: string) => Promise<string> },
     private readonly createTurnTask: (ownerConversationId: string, input: { swarmId: string; wakeId: string; memberName: string }) => Promise<string>,
   ) {
     this.callbacks = {
@@ -94,7 +91,8 @@ export class SwarmRouter {
       publishEvent: (swarmId, kind, extra) => this.publishEvent(swarmId, kind, extra),
       enqueueContinuationWake: (swarmId, memberName, fromSeq, toSeq, at) =>
         enqueueContinuationWake(this.noticeHost(), swarmId, memberName, fromSeq, toSeq, at),
-      notifyWakeFailure: (swarmId, memberName, error) => notifyWakeFailure(this.noticeHost(), swarmId, memberName, error),
+      notifyWakeFailure: (swarmId, memberName, error, options) =>
+        notifyWakeFailure(this.noticeHost(), swarmId, memberName, error, options),
     };
   }
 
@@ -106,6 +104,7 @@ export class SwarmRouter {
       coordinatorDeliveredSeq: (swarmId) => this.coordinatorDeliveredSeq(swarmId),
       enqueueWake: (swarmId, memberName, fromSeq, toSeq, urgent, at) =>
         this.enqueueWakeInternal(swarmId, memberName, fromSeq, toSeq, urgent, at),
+      harness: () => this.deps.harness(),
     };
   }
 
@@ -125,7 +124,7 @@ export class SwarmRouter {
     const row = getSwarmRow(this.deps.db.db, swarmId);
     if (!row) return undefined;
     const members = listSwarmMemberRows(this.deps.db.db, swarmId);
-    return toSwarmView(row, members);
+    return toSwarmView(row, members, getSwarmCoordinatorWakeSummary(this.deps.db.db, swarmId));
   }
 
   publishEvent(
@@ -612,7 +611,8 @@ export class SwarmRouter {
           if (wake.memberName === 'coordinator') {
             if (coordinatorBusy) continue;
             if (hasRunningWakeForMember(this.deps.db.db, swarmId, 'coordinator')) continue;
-            await this.dispatchWake(swarm.coordinatorConversationId, wake.id, swarmId, 'coordinator', wake.toSeq);
+            const target = await resolveCoordinatorTarget(this.deps.coordinatorTarget, swarmId, swarm.coordinatorConversationId);
+            await this.dispatchWake(target, wake.id, swarmId, 'coordinator', wake.toSeq);
             continue;
           }
 

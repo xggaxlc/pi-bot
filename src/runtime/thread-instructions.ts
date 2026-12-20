@@ -9,12 +9,19 @@ import { renderPrompt } from '../prompts/render.js';
 import {
   DM_SESSION_CAPABILITY_VIEW,
   ROUTINE_SESSION_CAPABILITY_VIEW,
+  SWARM_COORDINATOR_CAPABILITY_VIEW,
   SWARM_MEMBER_CAPABILITY_VIEW,
   TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW,
   renderCapabilityPrompt,
   rigidBehaviorGuidelines,
 } from './capabilities.js';
-import { isRoutineWorkerSession, isSubagentSession, isSwarmMemberSession, isTaskOrSubagentSession } from './session-kind.js';
+import {
+  isRoutineWorkerSession,
+  isSubagentSession,
+  isSwarmCoordinatorSession,
+  isSwarmMemberSession,
+  isTaskOrSubagentSession,
+} from './session-kind.js';
 
 /**
  * The prompt facts whose **sources change while the process runs** (P-c / T-j, D168): the peer list, configured
@@ -158,6 +165,8 @@ export function buildThreadInstructions(params: {
           },
         }),
       );
+    } else if (isSwarmCoordinatorSession(thread)) {
+      roleParts.push(renderPrompt('thread/swarm-coordinator', threadVars));
     } else if (isSubagentSession(thread)) {
       roleParts.push(renderPrompt('thread/subagent', threadVars));
     } else {
@@ -170,6 +179,7 @@ export function buildThreadInstructions(params: {
 
   const routineSession = thread.kind === 'task' && isRoutineWorkerSession(thread);
   const swarmMemberSession = thread.kind === 'task' && isSwarmMemberSession(thread);
+  const swarmCoordinatorSession = thread.kind === 'task' && isSwarmCoordinatorSession(thread);
   const taskOrSubagentSession = thread.kind === 'task' && isTaskOrSubagentSession(thread);
   const capabilityPrompt = renderCapabilityPrompt(
     extensions,
@@ -177,11 +187,13 @@ export function buildThreadInstructions(params: {
       ? ROUTINE_SESSION_CAPABILITY_VIEW
       : swarmMemberSession
         ? SWARM_MEMBER_CAPABILITY_VIEW
-        : taskOrSubagentSession
-          ? TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW
-          : thread.kind === 'dm'
-            ? DM_SESSION_CAPABILITY_VIEW
-            : undefined,
+        : swarmCoordinatorSession
+          ? SWARM_COORDINATOR_CAPABILITY_VIEW
+          : taskOrSubagentSession
+            ? TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW
+            : thread.kind === 'dm'
+              ? DM_SESSION_CAPABILITY_VIEW
+              : undefined,
   );
   const capabilityParts: string[] = [];
   if (capabilityPrompt) capabilityParts.push(capabilityPrompt);

@@ -252,6 +252,64 @@ test('工单 / 分身 / 定时会话拿不到 swarm 管理工具；sw: 成员只
   assert.ok(platform.swarms.getActiveSwarm(dm), '主对话 create 后应当有 active Swarm');
 });
 
+test('swc: 协调者工作会话拿到常驻 swarm-coordinator 工具；create 被拒；守卫只接受协调者会话', async () => {
+  const { createSwarmCoordinatorPlugin } = await import('../src/plugins/swarm.js');
+  const { formatSwarmCoordinatorTaskId } = await import('../src/runtime/session-kind.js');
+  const { botId, dm } = await createBotDm('SwarmToolCoordinator');
+  const created = await callSwarm(dm, { action: 'create', goal: 'coordinator work session tools', skipKickoff: true });
+  assert.equal(Boolean(created.isError), false, textOf(created));
+  const active = platform.swarms.getActiveSwarm(dm);
+  assert.ok(active);
+  const workCid = await platform.swarms.ensureCoordinatorWorkConversation(active!.id);
+  assert.notEqual(workCid, dm);
+
+  const names = toolNamesFor(botId, { kind: 'task', taskId: formatSwarmCoordinatorTaskId(active!.id) });
+  for (const toolName of ['swarm', 'swarm_post', 'swarm_read']) {
+    assert.equal(names.has(toolName), true, `协调者工作会话应拿到 ${toolName}`);
+  }
+  const exts = platform.threadService.extensionsForThread(platform.store.getBot(botId)!, {
+    kind: 'task',
+    taskId: formatSwarmCoordinatorTaskId(active!.id),
+  });
+  assert.equal(exts.some((e) => e.name === 'swarm-coordinator'), true);
+  assert.equal(exts.some((e) => e.name === 'swarm'), false);
+
+  const coordinatorTools = (createSwarmCoordinatorPlugin(services as never) as unknown as { tools: Tool[] }).tools;
+  for (const tool of coordinatorTools) {
+    assert.notEqual((tool as any).deferred, true, `${tool.name} 应为常驻（非 deferred）`);
+  }
+  const coordSwarm = coordinatorTools.find((tool) => tool.name === 'swarm')!;
+  const coordPost = coordinatorTools.find((tool) => tool.name === 'swarm_post')!;
+  const coordRead = coordinatorTools.find((tool) => tool.name === 'swarm_read')!;
+  const realApi = (conversationId: string) => ({
+    conversationId: conversationIdOf(conversationId),
+    snapshot: (doc: unknown, id: unknown, context: unknown) =>
+      platform.harnessInstance.snapshot(doc as never, id as never, context as never),
+  });
+
+  const refusedCreate = await coordSwarm.execute({ action: 'create', goal: 'nested from work' }, realApi(workCid), ctx);
+  assert.equal(refusedCreate.isError, true);
+  assert.match(textOf(refusedCreate), /create 只能在用户主对话中发起/);
+  assert.equal(platform.swarms.listSwarms({ botId }).length, 1, '工作会话 create 被拒后不应新建 Swarm');
+
+  const statusRes = await coordSwarm.execute({ action: 'status' }, realApi(workCid), ctx);
+  assert.equal(Boolean(statusRes.isError), false, textOf(statusRes));
+  const posted = await coordPost.execute({ body: 'coordinator plugin post' }, realApi(workCid), ctx);
+  assert.equal(Boolean(posted.isError), false, textOf(posted));
+  const readRes = await coordRead.execute({ limit: 10 }, realApi(workCid), ctx);
+  assert.equal(Boolean(readRes.isError), false, textOf(readRes));
+  assert.match(textOf(readRes), /coordinator plugin post/);
+
+  const refusedDm = await coordSwarm.execute({ action: 'status' }, realApi(dm), ctx);
+  assert.equal(refusedDm.isError, true);
+  assert.match(textOf(refusedDm), /这个工具只能在 Swarm 协调者会话里调用/);
+
+  const dmTools = (createSwarmPlugin(services as never) as unknown as { tools: Tool[] }).tools;
+  const dmSwarmOnly = dmTools.find((tool) => tool.name === 'swarm')!;
+  const dmFallbackOnWork = await dmSwarmOnly.execute({ action: 'status' }, realApi(workCid), ctx);
+  assert.equal(Boolean(dmFallbackOnWork.isError), false, textOf(dmFallbackOnWork));
+});
+
 test('会话文档 kind=dm 但不是该 Bot 的主对话时仍被 isBotDm 拒绝', async () => {
   const { dm } = await createBotDm('SwarmToolNotBotDm');
   const guarded = createSwarmPlugin({

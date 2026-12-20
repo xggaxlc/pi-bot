@@ -4,6 +4,7 @@ import type { WorkDecisionAnswer, WorkDecisionClosedReason } from '../domain/typ
 import { conversationKey } from '../domain/conversation-id.js';
 import type { EntryTelemetry, ExtCardView } from '../contracts/extensions.js';
 import type { SecretRequestView } from '../contracts/secrets.js';
+import type { SwarmNoticeEntryData } from '../contracts/swarm.js';
 import {
   normalizeStoredUserSlashCommand,
   parseExplicitUserSlashCommand,
@@ -260,6 +261,28 @@ function resolveUserDisplay(
   return { text: cleaned };
 }
 
+function parseSwarmNotice(raw: unknown): SwarmNoticeEntryData | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const o = raw as Record<string, unknown>;
+  const swarmId = typeof o.swarmId === 'string' ? o.swarmId.trim() : '';
+  const event = o.event;
+  if (!swarmId || (event !== 'paused' && event !== 'closed' && event !== 'coordinator_failed')) return undefined;
+  const outcome = o.outcome === 'completed' || o.outcome === 'cancelled' ? o.outcome : undefined;
+  const pauseReason = typeof o.pauseReason === 'string' && o.pauseReason.trim() ? o.pauseReason : undefined;
+  const summary = typeof o.summary === 'string' && o.summary.trim() ? o.summary : undefined;
+  const hasWorkSession = typeof o.hasWorkSession === 'boolean' ? o.hasWorkSession : undefined;
+  const at = typeof o.at === 'number' && Number.isFinite(o.at) && o.at > 0 ? o.at : undefined;
+  return {
+    swarmId,
+    event,
+    ...(outcome ? { outcome } : {}),
+    ...(pauseReason ? { pauseReason } : {}),
+    ...(summary ? { summary } : {}),
+    ...(hasWorkSession !== undefined ? { hasWorkSession } : {}),
+    ...(at !== undefined ? { at } : {}),
+  };
+}
+
 export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDeps): ThreadEntry | undefined {
   const id = String(record.id);
   const base = {
@@ -291,8 +314,10 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
     return undefined;
   }
   if (record.kind === 'app.note') {
-    const data = (record.data ?? {}) as { text?: string };
-    return { ...base, role: 'note', text: data.text ?? '' };
+    const data = (record.data ?? {}) as { text?: unknown; swarmNotice?: unknown };
+    const text = typeof data.text === 'string' ? data.text : '';
+    const swarmNotice = parseSwarmNotice(data.swarmNotice);
+    return { ...base, role: 'note', text, ...(swarmNotice ? { swarmNotice } : {}) };
   }
   if (record.kind === 'app.work-progress') {
     // `report_to_user` (C1-d / D148): a display-only progress entry, written into the conversation the user is

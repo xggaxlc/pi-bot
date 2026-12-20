@@ -1,5 +1,4 @@
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
-import type { JsonValue } from '@earendil-works/chord/json';
 import type {
   SwarmDetailView,
   SwarmMemberView,
@@ -10,6 +9,8 @@ import type {
 import {
   appendSwarmMessageTx,
   getActiveSwarmByConversation,
+  getSwarmByWorkConversation,
+  getSwarmCoordinatorWakeSummary,
   getSwarmMemberByConversationRow,
   getSwarmMemberRow,
   getSwarmRow,
@@ -29,7 +30,6 @@ import { getEnvironment } from '../../domain/environments.js';
 import { LOCAL_ENV_ID, isLocalEnvId, resolveConversationEnvId } from '../conversation-env.js';
 import type { WorkDecisionAnswer } from '../../domain/types.js';
 import { createLogger } from '../../log.js';
-import { renderPrompt } from '../../prompts/render.js';
 import {
   acpCoordinatorKickoffError,
   clampPositiveInt,
@@ -40,12 +40,13 @@ import {
   resolveSwarmBudgets,
 } from './member-spawn.js';
 import { SwarmStallMonitor } from './monitor.js';
+import { CoordinatorWorkSession } from './coordinator-work-session.js';
+import { writeSwarmCardAndKickoff } from './create-swarm-io.js';
+import { collectDescendantNames, inspectMemberInsertState } from './member-tree.js';
 import { SwarmRouter } from './router.js';
 import {
   closeSwarmControl,
-  collectDescendantNames,
   handleSwarmDecisionAnswerControl,
-  inspectMemberInsertState,
   killMemberControl,
   pauseSwarmControl,
   postHumanSwarmMessage,
@@ -79,8 +80,10 @@ export class SwarmService {
   readonly router: SwarmRouter;
   readonly turnTask: SwarmTurnTask;
   readonly monitor: SwarmStallMonitor;
+  private readonly coordinatorWork: CoordinatorWorkSession;
 
   constructor(private readonly deps: SwarmServiceDeps) {
+    this.coordinatorWork = new CoordinatorWorkSession(deps);
     this.router = new SwarmRouter(
       {
         db: deps.db,
@@ -91,6 +94,7 @@ export class SwarmService {
         cancelFollowUpsForConversation: deps.cancelFollowUpsForConversation,
         abortAcpConversation: deps.abortAcpConversation,
         hasBot: (botId) => Boolean(deps.store.getBot(botId)),
+        coordinatorTarget: (swarmId) => this.coordinatorWork.ensure(swarmId),
       },
       async (ownerConversationId, input) => {
         const created = await deps.harness().commit(
@@ -154,8 +158,9 @@ export class SwarmService {
     const swarm = getSwarmRow(this.deps.db.db, swarmId);
     if (!swarm) return undefined;
     const members = listSwarmMemberRows(this.deps.db.db, swarmId);
-    const memberConversationIds = members.map((m) => m.conversationId);
-    const approvals = this.deps.listPendingApprovals ? this.deps.listPendingApprovals(memberConversationIds) : [];
+    const conversationIds = members.map((m) => m.conversationId);
+    if (swarm.coordinatorWorkConversationId) conversationIds.push(swarm.coordinatorWorkConversationId);
+    const approvals = this.deps.listPendingApprovals ? this.deps.listPendingApprovals(conversationIds) : [];
     return { changes: [], approvals };
   }
 
@@ -163,7 +168,7 @@ export class SwarmService {
     const row = getSwarmRow(this.deps.db.db, swarmId);
     if (!row) return undefined;
     const members = listSwarmMemberRows(this.deps.db.db, swarmId);
-    return { ...toSwarmView(row, members), members };
+    return { ...toSwarmView(row, members, getSwarmCoordinatorWakeSummary(this.deps.db.db, swarmId)), members };
   }
 
   getActiveSwarm(conversationId: string): SwarmDetailView | undefined {
@@ -171,10 +176,29 @@ export class SwarmService {
     return row ? this.getSwarm(row.id) : undefined;
   }
 
+  getSwarmByWorkConversation(conversationId: string): SwarmDetailView | undefined {
+    const row = getSwarmByWorkConversation(this.deps.db.db, conversationId);
+    return row ? this.getSwarm(row.id) : undefined;
+  }
+
+  /** 往用户主对话写一条仅显示的 app.note（收口/暂停/协调者失败通知）；失败只 warn。 */
+  async notifyUserDm(
+    swarmId: string,
+    text: string,
+    notice?: Parameters<CoordinatorWorkSession['notifyUserDm']>[2],
+  ): Promise<void> {
+    await this.coordinatorWork.notifyUserDm(swarmId, text, notice);
+  }
+
+  /** 懒创建协调者独立工作会话（单飞 + CAS；失败/Phase 1 ACP 回退主对话）。 */
+  ensureCoordinatorWorkConversation(swarmId: string): Promise<string> {
+    return this.coordinatorWork.ensure(swarmId);
+  }
+
   listSwarms(filter: { conversationId?: string; botId?: string; status?: SwarmStatus[]; limit?: number } = {}): SwarmView[] {
     return listSwarmRows(this.deps.db.db, filter).map((row) => {
       const members = listSwarmMemberRows(this.deps.db.db, row.id);
-      return toSwarmView(row, members);
+      return toSwarmView(row, members, getSwarmCoordinatorWakeSummary(this.deps.db.db, row.id));
     });
   }
 
@@ -290,59 +314,17 @@ export class SwarmService {
     });
     this.router.publishEvent(id, 'message', { message });
 
-    // 在主对话写入 Swarm 锚点卡；非工具发起路径再提交 kickoff 输入触发协调者首轮拆解。
-    try {
-      try {
-        await this.deps.threads().ensureAgentChange(conversationId);
-      } catch (prepError) {
-        log.warn(`swarm kickoff ensureAgentChange failed for ${id}`, prepError);
-      }
-      this.deps.subscribe?.(conversationId);
-      const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), bgCtx);
-      if (conversation) {
-        await conversation.submit(
-          {
-            type: 'write',
-            requestId: `swarm:${id}:card`,
-            entry: {
-              kind: 'app.swarm-card',
-              data: { swarmId: id, botId: bot.id, title, goal, at } as unknown as JsonValue,
-            },
-          },
-          bgCtx,
-        );
-        if (!input.skipKickoff) {
-          const kickoff = renderPrompt('events/swarm-kickoff', {
-            swarm: {
-              id,
-              title,
-              goal,
-              maxMembers: String(maxMembers),
-              maxConcurrent: String(maxConcurrent),
-              maxBoardMessages: String(maxBoardMessages),
-              maxAutoWakes: String(maxAutoWakes),
-              maxDepth: String(maxDepth),
-              maxChildrenPerMember: String(maxChildrenPerMember),
-            },
-          });
-          await conversation.submit(
-            {
-              type: 'input',
-              content: kickoff,
-              whenBusy: 'followUp',
-              requestId: `swarm:${id}:kickoff`,
-              entry: {
-                kind: 'app.swarm-kickoff',
-                data: { swarmId: id, wake: true, at } as unknown as JsonValue,
-              },
-            },
-            bgCtx,
-          );
-        }
-      }
-    } catch (error) {
-      log.warn(`failed to write swarm card/kickoff for ${id}`, error);
-    }
+    await writeSwarmCardAndKickoff({
+      deps: this.deps,
+      bot,
+      id,
+      conversationId,
+      title,
+      goal,
+      at,
+      skipKickoff: input.skipKickoff,
+      budgets: { maxMembers, maxConcurrent, maxBoardMessages, maxAutoWakes, maxDepth, maxChildrenPerMember },
+    });
 
     const detail = this.getSwarm(id)!;
     this.router.publishEvent(id, 'updated');
@@ -478,7 +460,22 @@ export class SwarmService {
         }
         forkSourceConversationId = src.conversationId;
       } else if (forkTarget === 'coordinator') {
-        forkSourceConversationId = swarm.coordinatorConversationId;
+        let sourceConversationId = swarm.coordinatorWorkConversationId || swarm.coordinatorConversationId;
+        if (swarm.coordinatorWorkConversationId) {
+          // 工作会话尚无条目（极端窗口）时回退主对话，避免 fork 一个空会话失败。
+          try {
+            const sourceConversation = await this.deps
+              .harness()
+              .conversation(conversationIdOf(swarm.coordinatorWorkConversationId), bgCtx);
+            const page = sourceConversation
+              ? await sourceConversation.entries({ order: 'descending' }, 1, undefined, bgCtx)
+              : undefined;
+            if (!page || page.items.length === 0) sourceConversationId = swarm.coordinatorConversationId;
+          } catch {
+            sourceConversationId = swarm.coordinatorConversationId;
+          }
+        }
+        forkSourceConversationId = sourceConversationId;
       } else {
         const src = getSwarmMemberRow(this.deps.db.db, swarm.id, forkTarget);
         if (!src) return { ok: false, message: `fork 来源「${forkTarget}」不存在。` };

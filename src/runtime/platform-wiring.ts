@@ -337,6 +337,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     entryOf: host.entryOf,
     withCardHoldDelivery: host.withCardHoldDelivery,
     submitPriorityInput: host.submitPriorityInput,
+    // `swarm:<id>`（自动暂停卡）与 `swcoord:<id>`（协调者决定卡）共用同一 Swarm 状态投影。
     swarmStatusOf: (swarmId) => {
       const s = swarms.getSwarm(swarmId);
       if (!s) return undefined;
@@ -452,6 +453,10 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     },
     whoIs: (conversationId) => conversations.whoIs(conversationId),
     listThreads: (botId) => conversations.listThreads(botId),
+    swarmByWorkConversation: (conversationId) => {
+      const row = host.db.swarmByWorkConversation(conversationId);
+      return row ? { id: row.id, coordinatorConversationId: row.coordinatorConversationId } : undefined;
+    },
     releaseApprovals: host.releaseApprovals,
     isInterruptingQueue: (conversationId) => conversations.isInterruptingQueue(conversationId),
     hasActiveAcpRun: (conversationId) => conversations.hasActiveAcpRun(conversationId),

@@ -5,6 +5,7 @@ import type { SwarmMemberView } from '../../contracts/swarm.js';
 import {
   cancelQueuedSwarmWakesForSwarm,
   getSwarmMemberRow,
+  getSwarmRow,
   listRunningSwarmWakes,
   listSwarmMemberRows,
   settleSwarmWake,
@@ -68,6 +69,13 @@ export async function prepareSwarmAbortActiveWork(
   }
   const exclude = options?.excludeMember;
   const plan: SwarmRuntimeAbortPlan = { runtimeTaskIds: [], members: [] };
+
+  // 协调者工作会话（`swc:`）与成员一样在中止/暂停时释放挂起的待审批与待跟进，避免永远悬挂。
+  const workConversationId = getSwarmRow(db, swarmId)?.coordinatorWorkConversationId.trim() ?? '';
+  if (workConversationId) {
+    hooks.releaseApprovals?.(workConversationId);
+    await hooks.cancelFollowUpsForConversation?.(workConversationId).catch(() => {});
+  }
 
   for (const wake of runningWakes) {
     if (exclude && wake.memberName === exclude) continue;

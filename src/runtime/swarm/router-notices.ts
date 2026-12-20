@@ -1,7 +1,7 @@
 import type { JsonValue } from '@earendil-works/chord/json';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { Harness } from '@earendil-works/pi-durable';
-import type { SwarmMemberView, SwarmMessageView } from '../../contracts/swarm.js';
+import type { SwarmMemberView, SwarmMessageView, SwarmNoticeEntryData } from '../../contracts/swarm.js';
 import type { BotDb } from '../../db.js';
 import {
   appendSwarmMessageTx,
@@ -44,6 +44,15 @@ export interface SwarmNoticeHost {
   ): void;
   coordinatorDeliveredSeq(swarmId: string): number;
   enqueueWake(swarmId: string, memberName: string, fromSeq: number, toSeq: number, urgent: boolean, at: number): void;
+  /** 写 DM app.note 通知所需的 harness（缺省时跳过 DM 通知，仅写板面）。 */
+  harness?: () => Harness;
+}
+
+const coordinatorFailureNotified = new Set<string>();
+
+/** 重置协调者失败通知去重周期（协调者 wake 结算 done 或 resume 后调用；进程内状态，重启可接受）。 */
+export function resetCoordinatorFailureNotice(swarmId: string): void {
+  coordinatorFailureNotified.delete(swarmId);
 }
 
 /** 截断投递结算后为同一成员/协调者续排覆盖剩余区间的 wake（不额外扣 autoWake 预算）。 */
@@ -71,6 +80,7 @@ export async function notifyWakeFailure(
   swarmId: string,
   memberName: string,
   rawError: string,
+  options?: { dedicatedCoordinator?: boolean },
 ): Promise<void> {
   const swarm = getSwarmRow(host.db.db, swarmId);
   if (!swarm || swarm.status !== 'active') return;
@@ -85,6 +95,21 @@ export async function notifyWakeFailure(
   let mentions: string[] = [];
   if (memberName === 'coordinator') {
     body = `协调者本轮唤醒失败：${summary}。板面已记录，下次唤醒时可查看；请稍后重试或向用户说明。`;
+    const dedicated =
+      options?.dedicatedCoordinator ?? swarm.coordinatorWorkConversationId.trim() !== '';
+    const dmConversationId = swarm.coordinatorConversationId.trim();
+    // 仅已迁到独立工作会话的协调者才在 DM 写 app.note；同一故障周期最多 1 条，直到 wake done 或 resume 重置。
+    if (dedicated && dmConversationId && host.harness && !coordinatorFailureNotified.has(swarmId)) {
+      coordinatorFailureNotified.add(swarmId);
+      const title = swarm.title.trim() || swarmId;
+      await writeSwarmUserNote(
+        { harness: host.harness },
+        dmConversationId,
+        `Swarm「${title}」协调者本轮唤醒失败：${summary}（${swarmId}）`,
+        at,
+        { swarmId, event: 'coordinator_failed', summary, hasWorkSession: true, at },
+      );
+    }
   } else {
     const members = listSwarmMemberRows(host.db.db, swarmId);
     const member = members.find((m) => m.name === memberName);
@@ -175,5 +200,37 @@ export async function writePauseDecisionCard(
     }
   } catch (error) {
     log.warn(`writing swarm pause decision card failed for ${swarmId}`, error);
+  }
+}
+
+/** 往用户主对话写一条仅显示的 `app.note` 通知（收口/暂停/协调者失败等），失败只记录不影响主流程。 */
+export async function writeSwarmUserNote(
+  deps: { harness: () => Harness },
+  conversationId: string,
+  text: string,
+  at: number,
+  notice?: SwarmNoticeEntryData,
+): Promise<void> {
+  try {
+    const conversation = await deps.harness().conversation(conversationIdOf(conversationId), bgCtx);
+    if (!conversation) return;
+    const swarmNotice = notice ? { ...notice, at: notice.at ?? at } : undefined;
+    await conversation.submit(
+      {
+        type: 'write',
+        entry: {
+          kind: 'app.note',
+          data: {
+            text,
+            level: 'warn',
+            at,
+            ...(swarmNotice ? { swarmNotice } : {}),
+          },
+        },
+      },
+      bgCtx,
+    );
+  } catch (error) {
+    log.warn(`writing swarm user note for ${conversationId} failed`, error);
   }
 }

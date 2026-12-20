@@ -118,6 +118,12 @@ function formatAcpTimeoutText(agentId: string, error: AcpClientError): string {
   return blocks.join('\n\n');
 }
 
+/** Phase 1：ACP bridge 的 sessionKind 还没加 swarm_coordinator（Phase 2），协调者工作会话按 swarm（非主对话后台会话）处理。 */
+function acpBridgeApprovalSessionKindOf(thread?: { taskId?: string } | null) {
+  const kind = approvalSessionKindOf(thread);
+  return kind === 'swarm_coordinator' ? 'swarm' : kind;
+}
+
 /** First line of the prompt, whitespace collapsed — the only piece of it that ever reaches the DB / UI. */
 function promptHeadOf(prompt: string): string {
   const firstLine = prompt.split(/\r?\n/, 1)[0] ?? '';
@@ -165,7 +171,7 @@ async function runAcpBackground(input: AcpBackgroundRunInput): Promise<ToolExecu
   }
 
   const head = promptHeadOf(input.prompt).slice(0, 60);
-  const sessionKind = approvalSessionKindOf(input.thread);
+  const sessionKind = acpBridgeApprovalSessionKindOf(input.thread);
   const effectiveBotId = policy.threadBotId || input.botId;
   const bgRes = await startAcpJob({
     botId: effectiveBotId,
@@ -457,7 +463,7 @@ export function createAcpPlugin(services: PluginServices) {
         agentId,
         conversationId: convId,
         cwd: targetCwd,
-        sessionKind: approvalSessionKindOf(thread),
+        sessionKind: acpBridgeApprovalSessionKindOf(thread),
         signal: ctx.abortSignal,
         onPolicyDeny: (displayTool) => api.output(`[权限] 安全策略拒绝：${displayTool}\n`),
       });

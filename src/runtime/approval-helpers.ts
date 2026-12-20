@@ -7,7 +7,13 @@ import { expandToolPath, isPathInside, resolveCanonicalPath } from '../domain/pa
 import type { BackgroundApprovalPolicy } from '../domain/security.js';
 import { precheckPromote } from '../domain/skill-promote.js';
 import { isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
-import { isAssignmentSession, isRoutineWorkerSession, isSubagentSession, isSwarmMemberSession } from './session-kind.js';
+import {
+  isAssignmentSession,
+  isRoutineWorkerSession,
+  isSubagentSession,
+  isSwarmCoordinatorSession,
+  isSwarmMemberSession,
+} from './session-kind.js';
 
 /**
  * What the security policy says about one tool call. `refused` is set when a read-only precheck or policy
@@ -16,11 +22,12 @@ import { isAssignmentSession, isRoutineWorkerSession, isSubagentSession, isSwarm
  */
 export type Decision = { decision: 'allow' | 'ask' | 'deny'; capability: string; reason: string; refused?: string };
 
-export type ApprovalSessionKind = 'dm' | 'subagent' | 'assignment' | 'routine' | 'swarm';
+export type ApprovalSessionKind = 'dm' | 'subagent' | 'assignment' | 'routine' | 'swarm' | 'swarm_coordinator';
 
 export function approvalSessionKindOf(thread?: { taskId?: string } | null): ApprovalSessionKind {
   if (isRoutineWorkerSession(thread)) return 'routine';
   if (isSwarmMemberSession(thread)) return 'swarm';
+  if (isSwarmCoordinatorSession(thread)) return 'swarm_coordinator';
   if (isSubagentSession(thread)) return 'subagent';
   if (isAssignmentSession(thread)) return 'assignment';
   return 'dm';
@@ -36,6 +43,8 @@ export function approvalSessionKindLabel(kind: ApprovalSessionKind): string {
       return '定时任务';
     case 'swarm':
       return 'Swarm 成员';
+    case 'swarm_coordinator':
+      return 'Swarm 协调者';
     default:
       return '主对话';
   }
@@ -98,7 +107,7 @@ export type ApprovalSourceDb = Pick<
   BotDb,
   'subagentByConversation' | 'taskByConversation' | 'scheduledRunByWorkerConversation' | 'getScheduledTask'
 > &
-  Partial<Pick<BotDb, 'swarmMemberByConversation' | 'getSwarm'>>;
+  Partial<Pick<BotDb, 'swarmMemberByConversation' | 'swarmByWorkConversation' | 'getSwarm'>>;
 
 export function resolveApprovalSource(
   db: ApprovalSourceDb,
@@ -111,6 +120,15 @@ export function resolveApprovalSource(
       kind: 'swarm',
       id: `${swarmMember.swarmId}:${swarmMember.name}`,
       title: swarmTitle ? `${swarmTitle} · ${swarmMember.name}` : swarmMember.name,
+    };
+  }
+  const workSwarm = db.swarmByWorkConversation?.(conversationId);
+  if (workSwarm) {
+    const swarmTitle = workSwarm.title?.trim();
+    return {
+      kind: 'swarm',
+      id: `${workSwarm.id}:coordinator`,
+      title: swarmTitle ? `${swarmTitle} · 协调者` : '协调者',
     };
   }
   const subagent = db.subagentByConversation(conversationId);

@@ -4,7 +4,7 @@ import { AppThread } from '../domain/docs.js';
 import { conversationKey } from '../domain/conversation-id.js';
 import { renderPrompt } from '../prompts/render.js';
 import type { PluginServices } from '../runtime/services.js';
-import { isSwarmMemberSession, parseSwarmTaskId } from '../runtime/session-kind.js';
+import { isSwarmCoordinatorSession, isSwarmMemberSession, parseSwarmTaskId } from '../runtime/session-kind.js';
 import {
   formatSwarmStatusText,
   parseKind,
@@ -14,21 +14,78 @@ import {
   runSwarmReadTool,
   type SwarmToolResult,
 } from '../runtime/swarm/tool-actions.js';
-import { SWARM_WORKER_EXTENSION } from '../runtime/threads/extensions.js';
+import { SWARM_COORDINATOR_EXTENSION, SWARM_WORKER_EXTENSION } from '../runtime/threads/extensions.js';
 
 const toToolResult = (res: SwarmToolResult) => ({
   output: [{ type: 'text' as const, text: res.text }],
   isError: res.isError === true,
 });
 
+type ToolExecuteArgs = Parameters<NonNullable<Parameters<typeof defineTool>[0]['execute']>>;
+type SwarmToolApi = ToolExecuteArgs[1];
+type SwarmToolCtx = ToolExecuteArgs[2];
+
+export interface SwarmPluginOptions {
+  /** true = 常驻工具（deferred 不设），用于协调者工作会话避免压缩清掉延迟工具。 */
+  resident?: boolean;
+  /** true = 仅接受 Swarm 协调者工作会话（`swc:`），工具守卫给出专用错误。 */
+  onlyCoordinatorSession?: boolean;
+}
+
+interface SwarmToolAccess {
+  swarms: NonNullable<PluginServices['swarms']>;
+  botId: string;
+  conversationId: string;
+  fromCoordinatorSession: boolean;
+}
+
+const COORDINATOR_ONLY_REFUSAL = '这个工具只能在 Swarm 协调者会话里调用。';
+
 /**
- * 主对话（DM）侧 Swarm 协作管理扩展（所有工具 `deferred: true`，普通闲聊零额外请求体开销）。
- * 仅主对话协调者可用；`create` 仅在用户明确要求开启 Swarm（如 `/skill:swarm <任务>`）时调用。
+ * Swarm 协作扩展：主对话（DM）与协调者工作会话（`swc:`）共用同一套工具与 execute 逻辑。
+ * - 默认（主对话插件）：`deferred: true`，普通闲聊零额外请求体开销；
+ * - 协调者插件：`resident: true`（swarm 三件套常驻非 deferred）+ `onlyCoordinatorSession: true`；
+ * - `create` 仅在用户主对话允许（由 `runSwarmManagementTool` 按 `fromCoordinatorSession` 拒绝）。
  */
-export function createSwarmPlugin(services: PluginServices) {
+export function createSwarmPlugin(services: PluginServices, options: SwarmPluginOptions = {}) {
+  const deferred = options.resident !== true;
+  const coordinatorOnly = options.onlyCoordinatorSession === true;
+
+  const authorize = async (
+    api: SwarmToolApi,
+    ctx: SwarmToolCtx,
+    deniedMessage: string,
+  ): Promise<SwarmToolAccess | { error: string }> => {
+    const swarms = services.swarms;
+    if (!swarms) return { error: 'Swarm服务未启用。' };
+    const conversationId = conversationKey(api.conversationId);
+    const thread = await api.snapshot(AppThread, api.conversationId, ctx);
+    if (coordinatorOnly) {
+      if (!thread || thread.kind !== 'task' || !isSwarmCoordinatorSession(thread)) {
+        return { error: COORDINATOR_ONLY_REFUSAL };
+      }
+      const swarm = swarms.getSwarmByWorkConversation?.(conversationId);
+      if (!swarm || swarm.botId !== thread.botId) return { error: COORDINATOR_ONLY_REFUSAL };
+      return { swarms, botId: thread.botId, conversationId, fromCoordinatorSession: true };
+    }
+    const coordinatorWork = Boolean(
+      thread &&
+        thread.kind === 'task' &&
+        isSwarmCoordinatorSession(thread) &&
+        swarms.getSwarmByWorkConversation?.(conversationId)?.botId === thread.botId,
+    );
+    if (thread?.kind === 'dm' && (await services.isBotDm(thread.botId, conversationId))) {
+      return { swarms, botId: thread.botId, conversationId, fromCoordinatorSession: false };
+    }
+    if (coordinatorWork) {
+      return { swarms, botId: thread!.botId, conversationId, fromCoordinatorSession: true };
+    }
+    return { error: deniedMessage };
+  };
+
   const swarmTool = defineTool({
     name: 'swarm',
-    deferred: true,
+    ...(deferred ? { deferred: true as const } : {}),
     description: renderPrompt('tools/swarm'),
     // `open: true`：允许遗留参数（envId / repoPath / workspace / force）通过参数校验并被忽略，合法字段仍照常校验类型。
     parameters: obj({
@@ -66,25 +123,28 @@ export function createSwarmPlugin(services: PluginServices) {
       ),
     }, { open: true }),
     execute: async (rawArgs, api, ctx) => {
-      const swarms = services.swarms;
-      if (!swarms) return { output: [{ type: 'text' as const, text: 'Swarm服务未启用。' }], isError: true };
-      const conversationId = conversationKey(api.conversationId);
-      const thread = await api.snapshot(AppThread, api.conversationId, ctx);
-      if (thread?.kind !== 'dm') {
-        return { output: [{ type: 'text' as const, text: 'swarm 管理工具只能在主对话中使用。' }], isError: true };
-      }
-      // D260：会话文档 kind 之外再向平台确认这是该 Bot 真正的主对话（非工单 / 分身 / sw: / 定时会话）。
-      if (!(await services.isBotDm(thread.botId, conversationId))) {
-        return { output: [{ type: 'text' as const, text: 'swarm 管理工具只能在主对话中使用。' }], isError: true };
+      const access = await authorize(api, ctx, 'swarm 管理工具只能在主对话中使用。');
+      if ('error' in access) {
+        return { output: [{ type: 'text' as const, text: access.error }], isError: true };
       }
       const args = (rawArgs ?? {}) as Record<string, unknown>;
-      return toToolResult(await runSwarmManagementTool(swarms, { botId: thread.botId, conversationId }, args));
+      return toToolResult(
+        await runSwarmManagementTool(
+          access.swarms,
+          {
+            botId: access.botId,
+            conversationId: access.conversationId,
+            ...(access.fromCoordinatorSession ? { fromCoordinatorSession: true } : {}),
+          },
+          args,
+        ),
+      );
     },
   });
 
   const swarmPost = defineTool({
     name: 'swarm_post',
-    deferred: true,
+    ...(deferred ? { deferred: true as const } : {}),
     description: renderPrompt('tools/swarm_post'),
     parameters: obj({
       body: str({ description: '消息正文（最长 8192 字；长日志请落文件只贴路径和摘要）。' }),
@@ -94,24 +154,28 @@ export function createSwarmPlugin(services: PluginServices) {
       urgent: opt(bool({ description: 'true 时对正在执行的成员尝试 steer 插话。' })),
     }),
     execute: async (rawArgs, api, ctx) => {
-      const swarms = services.swarms;
-      if (!swarms) return { output: [{ type: 'text' as const, text: 'Swarm服务未启用。' }], isError: true };
-      const conversationId = conversationKey(api.conversationId);
-      const thread = await api.snapshot(AppThread, api.conversationId, ctx);
-      if (thread?.kind !== 'dm') {
-        return { output: [{ type: 'text' as const, text: '当前会话不是主对话协调者。' }], isError: true };
-      }
-      if (!(await services.isBotDm(thread.botId, conversationId))) {
-        return { output: [{ type: 'text' as const, text: '当前会话不是主对话协调者。' }], isError: true };
+      const access = await authorize(api, ctx, '当前会话不是主对话协调者。');
+      if ('error' in access) {
+        return { output: [{ type: 'text' as const, text: access.error }], isError: true };
       }
       const args = (rawArgs ?? {}) as Record<string, unknown>;
-      return toToolResult(await runSwarmPostTool(swarms, { botId: thread.botId, conversationId }, args));
+      return toToolResult(
+        await runSwarmPostTool(
+          access.swarms,
+          {
+            botId: access.botId,
+            conversationId: access.conversationId,
+            ...(access.fromCoordinatorSession ? { fromCoordinatorSession: true } : {}),
+          },
+          args,
+        ),
+      );
     },
   });
 
   const swarmRead = defineTool({
     name: 'swarm_read',
-    deferred: true,
+    ...(deferred ? { deferred: true as const } : {}),
     description: renderPrompt('tools/swarm_read'),
     parameters: obj({
       afterSeq: opt(num({ description: '只读取大于该序号的消息；显式传入时从该序号之后增量正序返回。' })),
@@ -122,25 +186,34 @@ export function createSwarmPlugin(services: PluginServices) {
       mentionsMe: opt(bool({ description: 'true 时仅看提及 coordinator 的消息。' })),
     }),
     execute: async (rawArgs, api, ctx) => {
-      const swarms = services.swarms;
-      if (!swarms) return { output: [{ type: 'text' as const, text: 'Swarm服务未启用。' }], isError: true };
-      const conversationId = conversationKey(api.conversationId);
-      const thread = await api.snapshot(AppThread, api.conversationId, ctx);
-      if (thread?.kind !== 'dm') {
-        return { output: [{ type: 'text' as const, text: '当前会话不是主对话协调者。' }], isError: true };
-      }
-      if (!(await services.isBotDm(thread.botId, conversationId))) {
-        return { output: [{ type: 'text' as const, text: '当前会话不是主对话协调者。' }], isError: true };
+      const access = await authorize(api, ctx, '当前会话不是主对话协调者。');
+      if ('error' in access) {
+        return { output: [{ type: 'text' as const, text: access.error }], isError: true };
       }
       const args = (rawArgs ?? {}) as Record<string, unknown>;
-      return toToolResult(await runSwarmReadTool(swarms, { botId: thread.botId, conversationId }, args));
+      return toToolResult(
+        await runSwarmReadTool(
+          access.swarms,
+          {
+            botId: access.botId,
+            conversationId: access.conversationId,
+            ...(access.fromCoordinatorSession ? { fromCoordinatorSession: true } : {}),
+          },
+          args,
+        ),
+      );
     },
   });
 
   return defineExtension({
-    name: 'swarm',
+    name: coordinatorOnly ? SWARM_COORDINATOR_EXTENSION : 'swarm',
     tools: [swarmTool, swarmPost, swarmRead],
   });
+}
+
+/** Swarm 协调者独立工作会话（`swc:`）专用扩展：swarm 三件套常驻（非 deferred）。 */
+export function createSwarmCoordinatorPlugin(services: PluginServices) {
+  return createSwarmPlugin(services, { resident: true, onlyCoordinatorSession: true });
 }
 
 /**

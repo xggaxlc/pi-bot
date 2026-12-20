@@ -32,7 +32,7 @@ import { codemodeMcpNamespaces, createMcpPlugin } from './mcp.js';
 import { createAcpPlugin } from './acp.js';
 import { createCodemodePlugin } from './codemode.js';
 import { createRoutineWorkerPlugin } from './routine-worker.js';
-import { createSwarmPlugin, createSwarmWorkerPlugin } from './swarm.js';
+import { createSwarmCoordinatorPlugin, createSwarmPlugin, createSwarmWorkerPlugin } from './swarm.js';
 import { createFollowUpPlugin } from './followup.js';
 import { createBackgroundJobsPlugin } from './background-jobs.js';
 import { createExtensionsMgmtPlugin } from './extensions-mgmt.js';
@@ -341,6 +341,8 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   add(createRoutineWorkerPlugin());
   // 不在 `PLUGIN_META`：只挂到 `sw:` Swarm 成员会话上。
   add(createSwarmWorkerPlugin(services));
+  // 不在 `PLUGIN_META`：只挂到 `swc:` Swarm 协调者独立工作会话上（常驻 swarm 三件套）。
+  add(createSwarmCoordinatorPlugin(services));
 
   return extensions;
 }

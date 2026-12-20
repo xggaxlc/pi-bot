@@ -5,10 +5,11 @@ import { resolvePluginIds } from '../../domain/plugins.js';
 import type { BotConfig, ThreadKind } from '../../domain/types.js';
 import { FIT_IMAGES_EXTENSION } from '../../plugins/fit-images.js';
 import { ROUTINE_WORKER_EXTENSION } from '../routine-outcome.js';
-import { isRoutineWorkerSession, isSwarmMemberSession } from '../session-kind.js';
+import { isRoutineWorkerSession, isSwarmCoordinatorSession, isSwarmMemberSession } from '../session-kind.js';
 import type { ThreadServiceInternal } from './internal.js';
 
 export const SWARM_WORKER_EXTENSION = 'swarm-worker';
+export const SWARM_COORDINATOR_EXTENSION = 'swarm-coordinator';
 
 /**
  * Plugins for this bot, resolved through global → bot, plus enabled user feature extensions.
@@ -36,6 +37,7 @@ export function extensionsFor(this: ThreadServiceInternal, bot: BotConfig): Exte
  * - 主对话（DM）：保留全部扩展（含 Swarm 协调者管理工具 `swarm`）；
  * - `sched:` 会话（定时运行 / 检查）：去掉 `swarm`，再加上 `routine-worker`（`routine_complete`，结构化收尾）；
  * - `sw:` Swarm 成员会话：去掉主对话版 `swarm`，只挂 `swarm-worker`（受控 `swarm` 的 status/models/add/kill + 消息板三件套）；
+ * - `swc:` Swarm 协调者工作会话：去掉主对话版 `swarm`，挂 `swarm-coordinator`（完整协调者能力，swarm 三件套常驻非 deferred）；
  * - 工单 / 分身等其他非 DM 会话：同样去掉 `swarm`，拿不到 Swarm 管理工具。
  */
 export function extensionsForThread(
@@ -54,6 +56,10 @@ export function extensionsForThread(
     if (isSwarmMemberSession(thread)) {
       const swarmWorker = this.extensions.get(SWARM_WORKER_EXTENSION);
       return swarmWorker ? [...withoutSwarm, swarmWorker] : withoutSwarm;
+    }
+    if (isSwarmCoordinatorSession(thread)) {
+      const swarmCoordinator = this.extensions.get(SWARM_COORDINATOR_EXTENSION);
+      return swarmCoordinator ? [...withoutSwarm, swarmCoordinator] : withoutSwarm;
     }
     return withoutSwarm;
   }

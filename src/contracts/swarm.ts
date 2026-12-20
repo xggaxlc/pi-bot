@@ -95,6 +95,13 @@ export interface SwarmView {
   id: string;
   botId: string;
   coordinatorConversationId: string;
+  /** 协调者独立工作会话（非空才输出；空 = 尚未启用/回退主对话）。 */
+  coordinatorWorkConversationId?: string;
+  /** 协调者运行摘要（由 swarm_wakes 派生；旧数据/无唤醒时可缺省）。 */
+  coordinatorStatus?: 'idle' | 'working' | 'failed';
+  coordinatorLastError?: string;
+  coordinatorWakeCount?: number;
+  coordinatorLastDeliveredSeq?: number;
   title: string;
   goal: string;
   envId: string;
@@ -142,6 +149,19 @@ export interface SwarmWakeEntryData {
   authors: string[];
   preview: string;
   at: number;
+}
+
+export type SwarmNoticeEvent = 'paused' | 'closed' | 'coordinator_failed';
+
+/** `app.note` entry 的 `data.swarmNotice` 形状：主对话里的 Swarm 关键节点通知（收口/暂停/协调者失败）。 */
+export interface SwarmNoticeEntryData {
+  swarmId: string;
+  event: SwarmNoticeEvent;
+  outcome?: 'completed' | 'cancelled';
+  pauseReason?: string;
+  summary?: string;
+  hasWorkSession?: boolean;
+  at?: number;
 }
 
 export interface SwarmEventPayload {

@@ -4,7 +4,7 @@ import type { EntryTelemetry, ExtCardView } from './extensions.js';
 import type { FollowUpView } from './followup.js';
 import type { ScheduledDelivery } from './schedule.js';
 import type { SecretRequestView } from './secrets.js';
-import type { SwarmCardEntryData, SwarmWakeEntryData } from './swarm.js';
+import type { SwarmCardEntryData, SwarmNoticeEntryData, SwarmWakeEntryData } from './swarm.js';
 import type { WorkspaceShareView } from './workspace-share.js';
 import type {
   WorkDecisionAnswer,
@@ -271,6 +271,8 @@ export interface ThreadEntry {
   swarmCard?: SwarmCardEntryData;
   /** `swarm-wake` only: compact collapsible summary of incremental Swarm board messages delivered to a session. */
   swarmWake?: SwarmWakeEntryData;
+  /** `note` only: structured Swarm notice payload (close / coordinator pause / coordinator failure). */
+  swarmNotice?: SwarmNoticeEntryData;
   /** `assistant` only: read-only per-message runtime telemetry for declarative footer extensions. */
   telemetry?: EntryTelemetry;
   /**

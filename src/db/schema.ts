@@ -44,8 +44,9 @@ const log = createLogger('db');
  * - 17: add \`swarms\`, \`swarm_members\`, \`swarm_messages\`, and \`swarm_wakes\` tables for bounded native Swarm rooms.
  * - 18: add \`swarm_members.acp_agent_id\` for external ACP agent members (empty = native model member).
  * - 19: add `swarms.max_depth` / `swarms.max_children_per_member` and `swarm_members.parent_name` / `swarm_members.depth` for configurable worker hierarchy.
+ * - 20: add `swarms.coordinator_work_conversation_id` (coordinator independent work conversation) and its index.
  */
-export const BOT_DB_SCHEMA_VERSION = 19;
+export const BOT_DB_SCHEMA_VERSION = 20;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
@@ -142,6 +143,21 @@ function migrateSwarmMembers(db: DatabaseSync): void {
     db.exec('ALTER TABLE swarms ADD COLUMN max_children_per_member INTEGER NOT NULL DEFAULT 6');
     log.info('added swarms.max_children_per_member');
   }
+}
+
+
+function migrateSwarmCoordinatorConversation(db: DatabaseSync): void {
+  const cols = new Set(
+    (db.prepare('PRAGMA table_info(swarms)').all() as { name: string }[]).map((column) => column.name),
+  );
+  // v20：协调者独立工作会话。旧行空串 = 旧行为（仍在主对话投递），下一轮唤醒时懒创建；回滚只 revert 代码，列留着不 DROP。
+  if (!cols.has('coordinator_work_conversation_id')) {
+    db.exec("ALTER TABLE swarms ADD COLUMN coordinator_work_conversation_id TEXT NOT NULL DEFAULT ''");
+    log.info('added swarms.coordinator_work_conversation_id');
+  }
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS idx_swarms_work_conv ON swarms(coordinator_work_conversation_id)',
+  );
 }
 
 function migrateDeferredApprovals(db: DatabaseSync): void {
@@ -414,6 +430,7 @@ export function migrateBotDb(db: DatabaseSync): void {
   createReceiptOutboxSchema(db);
   createSwarmsSchema(db);
   migrateSwarmMembers(db);
+  migrateSwarmCoordinatorConversation(db);
   // Stamped after every step above has run, so `/health` can tell an old file from an up-to-date one.
   db.exec(`PRAGMA user_version = ${BOT_DB_SCHEMA_VERSION}`);
 }

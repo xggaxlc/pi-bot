@@ -7,13 +7,15 @@
  * - 成员会话（`swarms.getMemberByConversation` 命中）：作者=成员名，`mentionsMe` 指该成员；
  * - DM 会话：走 `getActiveSwarm(conversationId)`，作者=`coordinator`。
  */
-import type { SwarmDetailView, SwarmMessageKind, SwarmOverviewGroupStatus } from '../../contracts/swarm.js';
+import type { SwarmDetailView, SwarmMemberView, SwarmMessageKind, SwarmOverviewGroupStatus } from '../../contracts/swarm.js';
 import { neutralizeSwarmBoardBody } from './mentions.js';
 import type { SwarmService } from './service.js';
 
 export interface SwarmToolActor {
   botId: string;
   conversationId: string;
+  /** 调用来自协调者独立工作会话（`swc:`）：禁止 create，错误文案按工作会话口径。 */
+  fromCoordinatorSession?: boolean;
 }
 
 export interface SwarmToolResult {
@@ -138,6 +140,42 @@ function errorResult(text: string): SwarmToolResult {
   return { text, isError: true };
 }
 
+export type SwarmToolContext =
+  | { kind: 'member'; member: SwarmMemberView }
+  | { kind: 'coordinator'; swarm: SwarmDetailView }
+  | { kind: 'coordinator_closed'; swarm: SwarmDetailView }
+  | { kind: 'none' };
+
+/** 按会话反查 Swarm 工具上下文：成员 → 进行中协调者/工作会话 → 已结束协调者工作会话 → none。 */
+export function resolveSwarmToolContext(swarms: SwarmService, conversationId: string): SwarmToolContext {
+  const member = swarms.getMemberByConversation(conversationId);
+  if (member) return { kind: 'member', member };
+  const active = swarms.getActiveSwarm(conversationId);
+  if (active) return { kind: 'coordinator', swarm: active };
+  const closed =
+    typeof swarms.getSwarmByWorkConversation === 'function'
+      ? swarms.getSwarmByWorkConversation(conversationId)
+      : undefined;
+  if (closed) return { kind: 'coordinator_closed', swarm: closed };
+  return { kind: 'none' };
+}
+
+function noActiveSwarmResult(swarms: SwarmService, actor: SwarmToolActor, withCreateHint: boolean): SwarmToolResult {
+  const context = resolveSwarmToolContext(swarms, actor.conversationId);
+  if (context.kind === 'coordinator_closed' || actor.fromCoordinatorSession) {
+    if (context.kind === 'coordinator_closed') {
+      const label = context.swarm.status === 'cancelled' ? '取消' : '收口';
+      return errorResult(`Swarm「${context.swarm.title}」已${label}，无法再操作。`);
+    }
+    return errorResult('当前会话所属的 Swarm 未在进行中（可能已收口或取消）。');
+  }
+  return errorResult(
+    withCreateHint
+      ? '当前主对话没有进行中的Swarm。如需开启，用 swarm({ action: "create", goal })；用户也可以用 /skill:swarm <任务> 发起。'
+      : '当前主对话没有进行中的Swarm。',
+  );
+}
+
 export async function runSwarmManagementTool(
   swarms: SwarmService,
   actor: SwarmToolActor,
@@ -146,6 +184,11 @@ export async function runSwarmManagementTool(
   const { botId, conversationId } = actor;
   const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : '';
   if (action === 'create') {
+    if (actor.fromCoordinatorSession) {
+      return errorResult(
+        'create 只能在用户主对话中发起；本会话请用 status / add / model / overview / pause / resume / kill / close。',
+      );
+    }
     const goal = typeof args.goal === 'string' ? args.goal.trim() : '';
     if (!goal) {
       return errorResult('create 需要非空的 goal（Swarm 总目标）。');
@@ -179,9 +222,7 @@ export async function runSwarmManagementTool(
   }
   const active = swarms.getActiveSwarm(conversationId);
   if (!active) {
-    return errorResult(
-      '当前主对话没有进行中的Swarm。如需开启，用 swarm({ action: "create", goal })；用户也可以用 /skill:swarm <任务> 发起。',
-    );
+    return noActiveSwarmResult(swarms, actor, true);
   }
 
   if (action === 'status') {
@@ -240,12 +281,17 @@ export async function runSwarmManagementTool(
     return res.ok ? { text: res.message } : errorResult(res.message);
   }
   if (action === 'pause') {
-    const res = await swarms.pauseSwarm(
-      active.id,
-      typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : 'coordinator_paused',
-      { excludeMember: 'coordinator' },
-    );
-    return res.ok ? { text: res.message } : errorResult(res.message);
+    const rawReason = typeof args.reason === 'string' ? args.reason.trim() : '';
+    const res = await swarms.pauseSwarm(active.id, rawReason || 'coordinator_paused', { excludeMember: 'coordinator' });
+    if (!res.ok) return errorResult(res.message);
+    if (actor.fromCoordinatorSession && active.status !== 'paused') {
+      const text = `Swarm「${active.title}」已由协调者暂停${rawReason ? `：${rawReason}` : ''}。可在 Swarm 面板恢复或收口，或直接在这里告诉我。`;
+      await swarms.notifyUserDm(active.id, text, {
+        event: 'paused',
+        ...(rawReason ? { pauseReason: rawReason } : {}),
+      });
+    }
+    return { text: res.message };
   }
   if (action === 'resume') {
     const res = await swarms.resumeSwarm(active.id, { resetBudget: args.resetBudget === true });
@@ -339,7 +385,7 @@ export async function runSwarmPostTool(
     return res.ok ? { text: res.message } : errorResult(res.message);
   }
   const active = swarms.getActiveSwarm(actor.conversationId);
-  if (!active) return errorResult('当前主对话没有进行中的Swarm。');
+  if (!active) return noActiveSwarmResult(swarms, actor, false);
   const res = await swarms.postMessage({ swarmId: active.id, author: 'coordinator', ...postBodyOf(args) });
   return res.ok ? { text: res.message } : errorResult(res.message);
 }
@@ -358,7 +404,7 @@ export async function runSwarmReadTool(
     return { text: formatMessagesText(swarms.listMessages(member.swarmId, readOptionsOf(args, mentionsMember))) };
   }
   const active = swarms.getActiveSwarm(actor.conversationId);
-  if (!active) return errorResult('当前主对话没有进行中的Swarm。');
+  if (!active) return noActiveSwarmResult(swarms, actor, false);
   const mentionsMember = args.mentionsMe === true ? 'coordinator' : undefined;
   return { text: formatMessagesText(swarms.listMessages(active.id, readOptionsOf(args, mentionsMember))) };
 }
@@ -376,6 +422,6 @@ export async function runSwarmStatusTool(
     return { text: formatSwarmStatusText(detail) };
   }
   const active = swarms.getActiveSwarm(actor.conversationId);
-  if (!active) return errorResult('当前主对话没有进行中的Swarm。');
+  if (!active) return noActiveSwarmResult(swarms, actor, false);
   return { text: formatSwarmStatusText(active) };
 }
