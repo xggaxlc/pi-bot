@@ -9,9 +9,14 @@ import {
 } from '../../../lib/slashCommands';
 import { useI18n } from '../../../lib/i18n';
 
+export interface SlashActionContext {
+  consume: () => void;
+}
+
 export interface SlashActionItem extends SlashActionSpec {
   icon: React.ReactNode;
-  run: () => void;
+  deferClear?: boolean;
+  run: (ctx: SlashActionContext) => void;
 }
 
 export interface SlashCommandMenuProps {

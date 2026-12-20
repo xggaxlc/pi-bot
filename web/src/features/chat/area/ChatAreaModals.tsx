@@ -104,6 +104,7 @@ export interface ChatAreaModalsProps {
   onConfirmReset: () => Promise<void>;
   stopAllOpen: boolean;
   onStopAllOpenChange: (open: boolean) => void;
+  onStopAllStopped?: () => void;
   queueEditIdlePrompt?: {
     open: boolean;
     previewText: string;
@@ -168,6 +169,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
   onConfirmReset,
   stopAllOpen,
   onStopAllOpenChange,
+  onStopAllStopped,
   queueEditIdlePrompt = null,
   onQueueEditIdleOpenChange,
   onQueueEditIdleKeep,
@@ -447,6 +449,7 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
             <StopAllDialog
               open={stopAllPresence.visible}
               onOpenChange={onStopAllOpenChange}
+              onStopped={onStopAllStopped}
               botId={retainedStopAll!.bot.id}
               botName={retainedStopAll!.bot.name}
               botNameById={(id) => botById(id)?.name}

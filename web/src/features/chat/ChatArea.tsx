@@ -697,8 +697,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           onOpenMobileMenu={onOpenMobileMenu}
           onOpenCommandPalette={onOpenCommandPalette}
           onOpenSchedulesInspector={openSchedulesInspector}
-          onOpenStopAll={() => ctrl.setStopAllOpen(true)}
-          onOpenConfirmReset={() => ctrl.setConfirmResetOpen(true)}
+          onOpenStopAll={() => ctrl.openStopAll()}
+          onOpenConfirmReset={() => ctrl.openConfirmReset()}
           onToggleDesktop={() => updateDesktopOpen(!desktopOpenRaw)}
           onToggleRightPanel={() => updateRightPanelOpen(!rightPanelOpenRaw)}
         />
@@ -924,8 +924,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 onOpenProviders={onOpenProviders}
                 onOpenAcpSettings={onOpenSettings ? () => onOpenSettings('acp') : undefined}
                 onBeforeSend={scroll.snapToBottomForSend}
-                onSlashNewTopic={activeBot ? () => ctrl.setConfirmResetOpen(true) : undefined}
-                onSlashStopAll={activeBot && ctrl.stoppableCount > 0 ? () => ctrl.setStopAllOpen(true) : undefined}
+                onSlashNewTopic={activeBot ? ({ consume }) => ctrl.openConfirmReset(consume) : undefined}
+                onSlashStopAll={activeBot && ctrl.stoppableCount > 0 ? ({ consume }) => ctrl.openStopAll(consume) : undefined}
                 onSlashSchedule={activeBot ? openSchedulesInspector : undefined}
                 onSlashSettings={onOpenSettings ? () => onOpenSettings('general') : onOpenProviders}
                 extensionCommands={extensionCommands}
@@ -1045,13 +1045,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         resetCanCancelSwarm={ctrl.canCancelSwarmForReset}
         resetSwarmAction={ctrl.resetSwarmAction}
         onResetSwarmActionChange={ctrl.setResetSwarmAction}
-        onConfirmResetOpenChange={ctrl.setConfirmResetOpen}
+        onConfirmResetOpenChange={ctrl.handleConfirmResetOpenChange}
         resetError={ctrl.resetError}
         onClearResetError={() => ctrl.setResetError('')}
         resetting={ctrl.resetting}
         onConfirmReset={ctrl.handleConfirmReset}
         stopAllOpen={ctrl.stopAllOpen}
-        onStopAllOpenChange={ctrl.setStopAllOpen}
+        onStopAllOpenChange={ctrl.handleStopAllOpenChange} onStopAllStopped={ctrl.handleStopAllStopped}
         queueEditIdlePrompt={
           activeEditSession && queueEditIdleOpen
             ? {

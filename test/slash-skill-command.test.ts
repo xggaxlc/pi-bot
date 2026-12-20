@@ -986,3 +986,303 @@ test('extractSlashQuery / applySlashInsert / composeSlashSubmit：支持在已�
   const textSrc = readWebSource('features/chat/composer/useComposerText.ts');
   assert.ok(textSrc.includes('pendingSelectionRef'), 'useComposerText 应在受控更新提交后同步落位光标');
 });
+
+test('#953: useComposerSlash + SlashCommandMenu preserve draft on /new cancel, strip trigger on confirm, and protect other builtin actions', async () => {
+  const { createRequire } = await import('node:module');
+  const { webRoot } = await import('./helpers/web.js');
+  const { installMinimalDom, renderElement, renderer } = await import('./helpers/web-render.js');
+  const { useComposerSlash } = await importWeb<
+    typeof import('../web/src/features/chat/composer/useComposerSlash.js')
+  >('features/chat/composer/useComposerSlash');
+
+  const requireFromWeb = createRequire(path.join(webRoot, 'package.json'));
+  const React = requireFromWeb('react') as typeof import('react');
+
+  const restoreDom = installMinimalDom();
+  const storageMap = new Map<string, string>();
+  const mockLocalStorage = {
+    getItem: (key: string) => storageMap.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      storageMap.set(key, value);
+    },
+    removeItem: (key: string) => {
+      storageMap.delete(key);
+    },
+    clear: () => {
+      storageMap.clear();
+    },
+    key: (idx: number) => [...storageMap.keys()][idx] ?? null,
+    get length() {
+      return storageMap.size;
+    },
+  };
+  (globalThis.window as any).localStorage = mockLocalStorage;
+
+  const draftKey = 'bot-953';
+  const storageKey = `pibot:draft:${draftKey}`;
+
+  function mountHarness(initialText: string, initialCursor: number) {
+    storageMap.clear();
+    if (initialText) storageMap.set(storageKey, initialText);
+
+    const events = {
+      submits: [] as Array<{ mode?: string; text?: string }>,
+      newTopicCtx: null as { consume?: () => void } | null,
+      newTopicCalls: 0,
+      stopAllCtx: null as { consume?: () => void } | null,
+      stopAllCalls: 0,
+      scheduleCalls: 0,
+      settingsCalls: 0,
+      resetHeightCalls: 0,
+      adjustHeightCalls: 0,
+    };
+    let latest: {
+      text: string;
+      slashCursor: number;
+      slashOpen: boolean;
+      slashActionItems: any[];
+      executeSlashAction: (action: any, options?: { standalone?: boolean }) => void;
+      handleMenuKeyDown: (e: any) => boolean;
+      setTextExternal: (next: string) => void;
+    } | null = null;
+
+    const Harness = () => {
+      const [text, setText] = React.useState(initialText);
+      const [slashCursor, setSlashCursor] = React.useState(initialCursor);
+      const [slashDismissed, setSlashDismissed] = React.useState(false);
+      const [slashIndex, setSlashIndex] = React.useState(0);
+      const textRef = React.useRef(initialText);
+      const slashCursorRef = React.useRef(initialCursor);
+      const pendingSelectionRef = React.useRef<number | null>(null);
+      const textareaRef = React.useRef<HTMLTextAreaElement>(null);
+      const submitRef = React.useRef((mode?: string, overrideText?: string) => {
+        events.submits.push({ mode, text: overrideText });
+      });
+      textRef.current = text;
+      slashCursorRef.current = slashCursor;
+
+      const slash = useComposerSlash({
+        text,
+        setText: (next: any) => {
+          setText((prev: string) => {
+            const value = typeof next === 'function' ? next(prev) : next;
+            textRef.current = value;
+            return value;
+          });
+        },
+        textRef,
+        slashCursor,
+        setSlashCursor: (next: any) => {
+          setSlashCursor((prev: number) => {
+            const value = typeof next === 'function' ? next(prev) : next;
+            slashCursorRef.current = value;
+            return value;
+          });
+        },
+        slashCursorRef,
+        pendingSelectionRef,
+        draftKey,
+        textareaRef,
+        adjustHeight: () => {
+          events.adjustHeightCalls += 1;
+        },
+        resetHeight: () => {
+          events.resetHeightCalls += 1;
+        },
+        slashDismissed,
+        setSlashDismissed,
+        slashIndex,
+        setSlashIndex,
+        onSlashNewTopic: (ctx?: { consume?: () => void }) => {
+          events.newTopicCalls += 1;
+          events.newTopicCtx = ctx ?? null;
+        },
+        onSlashStopAll: (ctx?: { consume?: () => void }) => {
+          events.stopAllCalls += 1;
+          events.stopAllCtx = ctx ?? null;
+        },
+        onSlashSchedule: () => {
+          events.scheduleCalls += 1;
+        },
+        onSlashSettings: () => {
+          events.settingsCalls += 1;
+        },
+        extensionCommands: [],
+        acpAgents: [],
+        slashSkills: [],
+        slashSkillsLoading: false,
+        running: false,
+        submitRef,
+      });
+
+      latest = {
+        text,
+        slashCursor,
+        slashOpen: slash.slashOpen,
+        slashActionItems: slash.slashActionItems,
+        executeSlashAction: slash.executeSlashAction,
+        handleMenuKeyDown: slash.handleMenuKeyDown,
+        setTextExternal: (next: string) => {
+          textRef.current = next;
+          setText(next);
+        },
+      };
+      return h('div', null, slash.slashMenu);
+    };
+
+    const tree = renderElement(h(Harness));
+    const clickOption = async (cmd: string) => {
+      const options = tree.root.findAll((node: any) => node.type === 'button' && node.props?.role === 'option');
+      const target = options.find((btn: any) =>
+        btn
+          .findAll((child: any) => typeof child === 'object' && child !== null)
+          .some((child: any) => Array.isArray(child.children) && child.children.includes(cmd)),
+      );
+      assert.ok(target, `expected slash menu option ${cmd} to be rendered`);
+      await renderer.act(() => {
+        target.props.onClick();
+      });
+    };
+
+    return {
+      tree,
+      events,
+      clickOption,
+      getLatest: () => latest!,
+      getDraft: () => storageMap.get(storageKey) ?? '',
+    };
+  }
+
+  try {
+    // 1. /new before existing draft: picking /new and cancelling MUST preserve input & draft without sending.
+    {
+      const m = mountHarness('/ne 原有正文', 3);
+      try {
+        assert.equal(m.getLatest().slashOpen, true);
+        await m.clickOption('/new');
+        assert.equal(m.events.newTopicCalls, 1);
+        assert.equal(m.events.submits.length, 0, 'picking /new must not send draft');
+        assert.ok(
+          m.getLatest().text.includes('原有正文'),
+          `input must retain original body before confirm/after cancel, got: ${JSON.stringify(m.getLatest().text)}`,
+        );
+        assert.ok(
+          m.getDraft().includes('原有正文'),
+          `draft in localStorage must retain original body before confirm/after cancel, got: ${JSON.stringify(m.getDraft())}`,
+        );
+        assert.equal(m.getLatest().slashOpen, false, 'slash menu should dismiss after picking /new');
+
+        // Simulate Cancel: discard consume callback; draft remains intact and editable.
+        m.events.newTopicCtx = null;
+        assert.ok(m.getLatest().text.includes('原有正文'));
+        assert.ok(m.getDraft().includes('原有正文'));
+        assert.equal(m.events.submits.length, 0);
+      } finally {
+        m.tree.unmount();
+      }
+    }
+
+    // 2. /new before existing draft: confirming strips trigger token and preserves remaining body.
+    {
+      const m = mountHarness('/ne 原有正文', 3);
+      try {
+        await m.clickOption('/new');
+        assert.equal(m.events.newTopicCalls, 1);
+        assert.ok(m.events.newTopicCtx?.consume, 'onSlashNewTopic should receive consume callback');
+        await renderer.act(() => {
+          m.events.newTopicCtx!.consume!();
+        });
+        assert.equal(m.getLatest().text, '原有正文');
+        assert.equal(m.getDraft(), '原有正文');
+        assert.equal(m.events.submits.length, 0);
+      } finally {
+        m.tree.unmount();
+      }
+    }
+
+    // 3. Standalone /new: cancel keeps '/new', confirm clears composer & draft.
+    {
+      const m = mountHarness('/new', 4);
+      try {
+        await m.clickOption('/new');
+        assert.equal(m.getLatest().text, '/new');
+        assert.equal(m.getDraft(), '/new');
+        await renderer.act(() => {
+          m.events.newTopicCtx!.consume!();
+        });
+        assert.equal(m.getLatest().text, '');
+        assert.equal(m.getDraft(), '');
+      } finally {
+        m.tree.unmount();
+      }
+    }
+
+    // 4. Stale consume callback after user edited text must NOT clobber newer text.
+    {
+      const m = mountHarness('/ne 原有正文', 3);
+      try {
+        await m.clickOption('/new');
+        const staleConsume = m.events.newTopicCtx!.consume!;
+        await renderer.act(() => {
+          m.getLatest().setTextExternal('新的编辑内容');
+        });
+        await renderer.act(() => {
+          staleConsume();
+        });
+        assert.equal(m.getLatest().text, '新的编辑内容');
+      } finally {
+        m.tree.unmount();
+      }
+    }
+
+    // 5. /stop (confirm-gated), /schedule, and /settings must never wipe trailing draft body.
+    {
+      const mStop = mountHarness('/st 原有正文', 3);
+      try {
+        await mStop.clickOption('/stop');
+        assert.equal(mStop.events.stopAllCalls, 1);
+        assert.ok(mStop.getLatest().text.includes('原有正文'));
+        assert.ok(mStop.getDraft().includes('原有正文'));
+        await renderer.act(() => {
+          mStop.events.stopAllCtx!.consume!();
+        });
+        assert.equal(mStop.getLatest().text, '原有正文');
+        assert.equal(mStop.getDraft(), '原有正文');
+      } finally {
+        mStop.tree.unmount();
+      }
+
+      const mSched = mountHarness('/sc 原有正文', 3);
+      try {
+        await mSched.clickOption('/schedule');
+        assert.equal(mSched.events.scheduleCalls, 1);
+        assert.equal(mSched.getLatest().text, '原有正文');
+        assert.equal(mSched.getDraft(), '原有正文');
+      } finally {
+        mSched.tree.unmount();
+      }
+
+      const mSettings = mountHarness('/se 原有正文', 3);
+      try {
+        await mSettings.clickOption('/settings');
+        assert.equal(mSettings.events.settingsCalls, 1);
+        assert.equal(mSettings.getLatest().text, '原有正文');
+        assert.equal(mSettings.getDraft(), '原有正文');
+      } finally {
+        mSettings.tree.unmount();
+      }
+
+      const mStandaloneSettings = mountHarness('/settings', 9);
+      try {
+        await mStandaloneSettings.clickOption('/settings');
+        assert.equal(mStandaloneSettings.events.settingsCalls, 1);
+        assert.equal(mStandaloneSettings.getLatest().text, '');
+        assert.equal(mStandaloneSettings.getDraft(), '');
+      } finally {
+        mStandaloneSettings.tree.unmount();
+      }
+    }
+  } finally {
+    restoreDom();
+  }
+});

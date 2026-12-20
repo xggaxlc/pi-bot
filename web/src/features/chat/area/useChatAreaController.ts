@@ -93,6 +93,39 @@ export function useChatAreaController({
   });
   const [stopAllOpen, setStopAllOpen] = useState(false);
   const [openTopic, setOpenTopic] = useState<Topic | null>(null);
+  const pendingSlashNewTopicRef = useRef<(() => void) | null>(null);
+  const pendingSlashStopAllRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    pendingSlashNewTopicRef.current = null;
+    pendingSlashStopAllRef.current = null;
+  }, [activeBot?.id]);
+
+  const openConfirmReset = useCallback((consume?: () => void) => {
+    pendingSlashNewTopicRef.current = consume ?? null;
+    setConfirmResetOpen(true);
+  }, []);
+
+  const handleConfirmResetOpenChange = useCallback((open: boolean) => {
+    if (!open) pendingSlashNewTopicRef.current = null;
+    setConfirmResetOpen(open);
+  }, []);
+
+  const openStopAll = useCallback((consume?: () => void) => {
+    pendingSlashStopAllRef.current = consume ?? null;
+    setStopAllOpen(true);
+  }, []);
+
+  const handleStopAllOpenChange = useCallback((open: boolean) => {
+    if (!open) pendingSlashStopAllRef.current = null;
+    setStopAllOpen(open);
+  }, []);
+
+  const handleStopAllStopped = useCallback(() => {
+    const consume = pendingSlashStopAllRef.current;
+    pendingSlashStopAllRef.current = null;
+    consume?.();
+  }, []);
 
   const openTopicNextId = resolveNextTopicId(openTopic, topicsPanel?.topics);
 
@@ -153,6 +186,9 @@ export function useChatAreaController({
     setResetError('');
     try {
       await onResetThread(canCancelSwarmForReset && resetSwarmAction === 'cancel' ? { swarmAction: 'cancel' } : undefined);
+      const consume = pendingSlashNewTopicRef.current;
+      pendingSlashNewTopicRef.current = null;
+      consume?.();
     } catch (err) {
       setResetError(translate('chat.controller.resetFailed', { error: err instanceof Error ? err.message : String(err) }));
       throw err;
@@ -181,6 +217,7 @@ export function useChatAreaController({
   useEffect(() => {
     if (openResetSeq > lastResetSeqRef.current && activeBot) {
       setResetSwarmAction('pause');
+      pendingSlashNewTopicRef.current = null;
       setConfirmResetOpen(true);
     }
     lastResetSeqRef.current = openResetSeq;
@@ -189,6 +226,7 @@ export function useChatAreaController({
   const lastStopAllSeqRef = useRef(openStopAllSeq);
   useEffect(() => {
     if (openStopAllSeq > lastStopAllSeqRef.current && activeBot && stoppableCount > 0) {
+      pendingSlashStopAllRef.current = null;
       setStopAllOpen(true);
     }
     lastStopAllSeqRef.current = openStopAllSeq;
@@ -306,6 +344,8 @@ export function useChatAreaController({
     dismissedCompactionError,
     confirmResetOpen,
     setConfirmResetOpen,
+    openConfirmReset,
+    handleConfirmResetOpenChange,
     hasActiveSwarmForReset,
     canCancelSwarmForReset,
     resetSwarmAction,
@@ -315,6 +355,9 @@ export function useChatAreaController({
     setResetError,
     stopAllOpen,
     setStopAllOpen,
+    openStopAll,
+    handleStopAllOpenChange,
+    handleStopAllStopped,
     openTopic,
     setOpenTopic,
     openTopicNextId,
