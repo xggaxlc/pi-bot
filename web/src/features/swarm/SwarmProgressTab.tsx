@@ -7,6 +7,7 @@ import { useI18n } from '../../lib/i18n';
 import { subscribeElapsedMinuteTick } from '../../lib/liveClock';
 import {
   extractCloseSummary,
+  formatRemainingDuration,
   formatShortClock,
   formatSwarmDuration,
   isKeyBoardMessage,
@@ -14,6 +15,7 @@ import {
   isSwarmTerminal,
   parseAutoFallbackBody,
   parseCloseSystemMessage,
+  resolvePauseReasonKey,
   stripMarkdownPreview,
 } from './swarmDisplay';
 
@@ -104,6 +106,26 @@ export const SwarmProgressTab: React.FC<{
     swarm.maxBoardMessages > 0 && swarm.botMessageCount / swarm.maxBoardMessages >= 0.75;
   const nearWakeLimit =
     swarm.maxAutoWakes > 0 && swarm.autoWakeCount / swarm.maxAutoWakes >= 0.75;
+  const botMsgsLeft = Math.max(0, swarm.maxBoardMessages - swarm.botMessageCount);
+  const pauseReasonKey = resolvePauseReasonKey(swarm.pauseReason);
+  const pauseReasonLabel =
+    swarm.status === 'paused'
+      ? pauseReasonKey
+        ? t(`swarm.pauseReason.${pauseReasonKey}`)
+        : swarm.pauseReason?.trim() || ''
+      : '';
+  const hasDeadline =
+    !terminal && typeof swarm.deadlineAt === 'number' && Number.isFinite(swarm.deadlineAt) && swarm.deadlineAt > 0;
+  const deadlineRemainingMs = hasDeadline ? swarm.deadlineAt! - nowTick : 0;
+  const deadlineExpired = hasDeadline && deadlineRemainingMs <= 0;
+  const deadlineText = hasDeadline
+    ? deadlineExpired
+      ? t('swarm.progress.metricDeadlineExpired', { time: formatShortClock(swarm.deadlineAt!, nowTick) })
+      : t('swarm.progress.metricDeadline', {
+          time: formatShortClock(swarm.deadlineAt!, nowTick),
+          remaining: formatRemainingDuration(deadlineRemainingMs),
+        })
+    : '';
 
   const recentHighlights = useMemo(() => {
     const picked: SwarmMessageView[] = [];
@@ -199,7 +221,9 @@ export const SwarmProgressTab: React.FC<{
             </div>
             <p className="text-[12.5px] text-[var(--text-primary)] leading-snug">
               {swarm.status === 'paused'
-                ? t('swarm.progress.livePaused')
+                ? pauseReasonLabel
+                  ? t('swarm.progress.livePausedWithReason', { reason: pauseReasonLabel })
+                  : t('swarm.progress.livePaused')
                 : swarm.status === 'closing'
                   ? t('swarm.progress.liveClosing')
                   : swarm.members.length === 0
@@ -254,10 +278,21 @@ export const SwarmProgressTab: React.FC<{
             <span>·</span>
             <span className={nearBotMsgLimit || nearWakeLimit ? 'text-amber-700 dark:text-amber-300 font-medium' : undefined}>
               {t('swarm.progress.metricBotMsgsQuota', {
-                count: swarm.botMessageCount,
+                left: botMsgsLeft,
                 max: swarm.maxBoardMessages,
               })}
             </span>
+            {deadlineText && (
+              <>
+                <span>·</span>
+                <span
+                  data-testid="swarm-progress-deadline"
+                  className={deadlineExpired ? 'text-amber-700 dark:text-amber-300 font-medium' : undefined}
+                >
+                  {deadlineText}
+                </span>
+              </>
+            )}
           </>
         )}
       </div>
