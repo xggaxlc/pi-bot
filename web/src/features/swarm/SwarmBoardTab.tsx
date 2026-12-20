@@ -140,7 +140,12 @@ export const SwarmBoardTab: React.FC<{
   }, []);
 
   useEffect(() => {
-    if (!pendingBoardLocate || pendingBoardLocate.swarmId !== swarm.id || !loadedInitial) return;
+    if (!pendingBoardLocate) return;
+    if (pendingBoardLocate.swarmId !== swarm.id) {
+      clearPendingBoardLocate();
+      return;
+    }
+    if (!loadedInitial) return;
     handleLocateInChat(pendingBoardLocate.seq);
     clearPendingBoardLocate();
   }, [pendingBoardLocate, swarm.id, loadedInitial, handleLocateInChat]);

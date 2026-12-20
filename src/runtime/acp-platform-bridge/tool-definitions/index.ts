@@ -28,7 +28,7 @@ export function buildToolDefinitions(sessionKind: AcpBridgeSessionKind = 'dm'): 
     assignTaskToolDefinition(),
     messageTaskToolDefinition(),
     cancelTaskToolDefinition(),
-    reportToUserToolDefinition(),
+    reportToUserToolDefinition(sessionKind),
     spawnSubagentToolDefinition(),
     cancelSubagentToolDefinition(),
     ...buildRoutineToolDefinitions(),

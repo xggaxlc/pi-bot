@@ -152,7 +152,7 @@
 </guidelines>
 </instructions>
 
-=== tools（26 个，紧凑 JSON 14086 字符；下面是格式化后的同一份）===
+=== tools（26 个，紧凑 JSON 14098 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -849,7 +849,7 @@
     "type": "function",
     "function": {
       "name": "report_to_user",
-      "description": "主对话只用于挂决定卡（kind: 'decision'，单选/多选/分步提问）；任务或分身会话中可报进展/阻塞/结果或挂决定卡（text 最多 500 字）。",
+      "description": "主对话与 Swarm 协调者工作会话仅限挂决定卡（kind:'decision'，其它会拒）；任务/分身可报进展/阻塞/结果或挂决定卡（text 最多 500 字）。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -859,7 +859,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "progress（任务/分身默认）/ result / decision（主对话只用此项）/ blocked / plan_change。"
+            "description": "progress（任务/分身默认）/ result / decision（主对话与协调者工作会话只用此项）/ blocked / plan_change。"
           },
           "options": {
             "type": "array",

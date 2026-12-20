@@ -107,7 +107,7 @@ export async function notifyWakeFailure(
         dmConversationId,
         `Swarm「${title}」协调者本轮唤醒失败：${summary}（${swarmId}）`,
         at,
-        { swarmId, event: 'coordinator_failed', summary, hasWorkSession: true, at },
+        { swarmId, event: 'coordinator_failed', summary, hasWorkSession: Boolean(swarm.coordinatorWorkConversationId.trim()), at },
       );
     }
   } else {

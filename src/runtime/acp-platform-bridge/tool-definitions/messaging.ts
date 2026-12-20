@@ -1,5 +1,5 @@
 import { renderPrompt } from '../../../prompts/render.js';
-import type { McpToolDef } from '../types.js';
+import type { AcpBridgeSessionKind, McpToolDef } from '../types.js';
 
 export function sendFileToolDefinition(): McpToolDef {
   return {
@@ -35,15 +35,23 @@ export function sendMessageToolDefinition(): McpToolDef {
   };
 }
 
-export function reportToUserToolDefinition(): McpToolDef {
+export function reportToUserToolDefinition(sessionKind: AcpBridgeSessionKind = 'dm'): McpToolDef {
+  const coordinator = sessionKind === 'swarm_coordinator';
   return {
     name: 'report_to_user',
-    description: renderPrompt('tools/report_to_user').trim(),
+    description: coordinator
+      ? "Swarm 协调者工作会话仅用于挂决定卡到用户主对话（kind: 'decision'，单选/多选/分步提问）；其它 kind 会被拒，不要报进度/结果/阻塞（改用 swarm_post）。text 最多 500 字。"
+      : renderPrompt('tools/report_to_user').trim(),
     inputSchema: {
       type: 'object',
       properties: {
         text: { type: 'string', description: '进展概要或决定卡问题概要，最多 500 字（长背景先发在普通回复里）。' },
-        kind: { type: 'string', description: 'progress（任务/分身默认）/ result / decision（主对话只用此项）/ blocked / plan_change。' },
+        kind: {
+          type: 'string',
+          description: coordinator
+            ? "仅允许 'decision'（挂决定卡到用户主对话）；其它值会被拒绝。"
+            : 'progress（任务/分身默认）/ result / decision（主对话与协调者工作会话只用此项）/ blocked / plan_change。',
+        },
         options: {
           type: 'array',
           description: 'decision 用的 2-4 个选项 { label, description?, recommended? }',

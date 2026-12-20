@@ -205,6 +205,24 @@ test('1. buildToolDefinitions 末尾追加 4 个固定顺序的 Swarm 工具，s
   }
   assert.match(memberSchema.properties.fork.description, /仅可 fork 自己或自己子树内的存活成员/);
   assert.equal(buildSwarmToolDefinitions('swarm').length, 4);
+
+  const coordDefs = buildToolDefinitions('swarm_coordinator');
+  const dmDefs = buildToolDefinitions('dm');
+  const coordSwarmTool = coordDefs.find((t) => t.name === 'swarm')!;
+  const dmSwarmTool = dmDefs.find((t) => t.name === 'swarm')!;
+  const coordActionDesc = (coordSwarmTool.inputSchema as any).properties.action.description as string;
+  const dmActionDesc = (dmSwarmTool.inputSchema as any).properties.action.description as string;
+  assert.match(coordActionDesc, /工作会话不能 create/);
+  assert.equal(coordActionDesc.includes('create /'), false);
+  assert.match(dmActionDesc, /create \//);
+
+  const coordReportTool = coordDefs.find((t) => t.name === 'report_to_user')!;
+  const dmReportTool = dmDefs.find((t) => t.name === 'report_to_user')!;
+  assert.match(coordReportTool.description, /仅用于挂决定卡/);
+  assert.match(coordReportTool.description, /不要报进度\/结果\/阻塞/);
+  assert.match((coordReportTool.inputSchema as any).properties.kind.description, /仅允许 'decision'/);
+  assert.match(dmReportTool.description, /主对话与 Swarm 协调者工作会话仅限挂决定卡/);
+  assert.match((dmReportTool.inputSchema as any).properties.kind.description, /主对话与协调者工作会话只用此项/);
 });
 
 test('2. allowedToolsForKind：dm 与 swarm_coordinator 拿全部 4 个 + report_to_user；swarm 拿受控 swarm + 消息板 3 个 + 通用工具；其它会话不暴露 Swarm 工具', () => {

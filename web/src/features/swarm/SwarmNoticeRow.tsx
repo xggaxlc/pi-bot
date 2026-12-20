@@ -16,6 +16,7 @@ import {
   useSwarmSelector,
 } from '../../store/swarmStore';
 import { useI18n } from '../../lib/i18n';
+import { SystemNoteRow } from '../chat/entry/StructuredEntryRows';
 import { formatShortClock, resolvePauseReasonKey } from './swarmDisplay';
 
 const SUMMARY_COLLAPSE_CHARS = 240;
@@ -52,7 +53,7 @@ export const SwarmNoticeRow: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
   if (!notice) return null;
 
   const title = live?.title || t('swarm.title');
-  const hasWorkSession = Boolean(notice.hasWorkSession || live?.coordinatorWorkConversationId?.trim());
+  const hasWorkSession = live ? Boolean(live.coordinatorWorkConversationId?.trim()) : Boolean(notice.hasWorkSession);
   const clock = formatShortClock(notice.at ?? entry.ts);
   const fallbackText = (entry.text ?? '').trim();
 
@@ -87,12 +88,14 @@ export const SwarmNoticeRow: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
       heading = t('swarm.notice.closedDefault', { title });
     }
     detailText = notice.summary?.trim() || fallbackText;
-  } else {
+  } else if (notice.event === 'coordinator_failed') {
     stripeClass = 'bg-amber-500';
     surfaceClass = 'border-amber-500/35 bg-amber-500/10';
     icon = <AlertTriangle className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5" aria-hidden="true" />;
     heading = t('swarm.notice.coordinatorFailed', { title });
     detailText = notice.summary?.trim() || fallbackText;
+  } else {
+    return <SystemNoteRow entry={entry} />;
   }
 
   const collapsible = notice.event === 'closed' && isLongSummary(detailText);

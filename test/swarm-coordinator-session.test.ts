@@ -356,6 +356,79 @@ test('旧数据无工作会话回退 DM；ensure 失败回退 DM；工作会话�
     assert.notEqual(nextWorkCid, dm);
     assert.notEqual(nextWorkCid, oldWorkCid);
   }
+
+  // 4) 工作会话丢失自愈触发真实 notifyWakeFailure 时，DM coordinator_failed 通知 hasWorkSession 必须为 false；
+  //    而工作会话仍在时必须为 true。
+  {
+    const { notifyWakeFailure, resetCoordinatorFailureNotice } = await import('../src/runtime/swarm/router-notices.js');
+    const makeNoteHarness = (notes: Array<Record<string, unknown>>) => ({
+      async conversation() {
+        return {
+          async submit(draft: any) {
+            if (draft?.type === 'write' && draft.entry?.kind === 'app.note') {
+              notes.push(draft.entry.data);
+            }
+            return { async wait() { return { entry: 1 }; } };
+          },
+        };
+      },
+    });
+
+    const { swarmId: lostId } = await createSwarm('LostNoticeHasWork');
+    const lostWorkCid = await platform.swarms.ensureCoordinatorWorkConversation(lostId);
+    const { wakeId: lostWakeId } = seedWake(lostId, 'coordinator', `wk_lost_notice_${lostId}`, 'lost notice');
+    const lostNotes: Array<Record<string, unknown>> = [];
+    const { terminal } = await runTurn({
+      swarmId: lostId,
+      wakeId: lostWakeId,
+      memberName: 'coordinator',
+      missingConversations: [lostWorkCid],
+      notifyFailure: async (sid, member, message, options) => {
+        resetCoordinatorFailureNotice(sid);
+        await notifyWakeFailure(
+          {
+            db: platform.db,
+            now: () => Date.now(),
+            publishEvent: () => {},
+            coordinatorDeliveredSeq: () => 0,
+            enqueueWake: () => {},
+            harness: () => makeNoteHarness(lostNotes) as never,
+          },
+          sid,
+          member,
+          message,
+          options,
+        );
+      },
+    });
+    assert.equal(terminal.outcome.result.status, 'failed');
+    assert.equal(getSwarmRow(platform.db.db, lostId)?.coordinatorWorkConversationId, '');
+    assert.equal(lostNotes.length, 1);
+    assert.equal((lostNotes[0]!.swarmNotice as any)?.event, 'coordinator_failed');
+    assert.equal((lostNotes[0]!.swarmNotice as any)?.hasWorkSession, false);
+
+    const { swarmId: liveId } = await createSwarm('LiveNoticeHasWork');
+    await platform.swarms.ensureCoordinatorWorkConversation(liveId);
+    const liveNotes: Array<Record<string, unknown>> = [];
+    resetCoordinatorFailureNotice(liveId);
+    await notifyWakeFailure(
+      {
+        db: platform.db,
+        now: () => Date.now(),
+        publishEvent: () => {},
+        coordinatorDeliveredSeq: () => 0,
+        enqueueWake: () => {},
+        harness: () => makeNoteHarness(liveNotes) as never,
+      },
+      liveId,
+      'coordinator',
+      'transient error',
+      { dedicatedCoordinator: true },
+    );
+    assert.equal(liveNotes.length, 1);
+    assert.equal((liveNotes[0]!.swarmNotice as any)?.event, 'coordinator_failed');
+    assert.equal((liveNotes[0]!.swarmNotice as any)?.hasWorkSession, true);
+  }
 });
 
 test('水位跨回退/切工作会话连续：旧 DM 已投 seq1 后，工作会话只投增量 seq2', async () => {
@@ -1053,7 +1126,7 @@ test('暂停/收口中止协调者工作会话回合并停后台作业；协调�
     disableStallMonitor: true,
   });
 
-  // 1) 用户暂停：中止工作会话回合（native conv.abort + ACP abort）+ 不碰 DM。
+  // 1) 用户暂停：中止工作会话回合（native conv.abort + ACP abort）+ 停工作会话后台作业 + 不碰 DM。
   {
     const { dm, swarmId } = await createSwarm('AbortPause');
     const workCid = await platform.swarms.ensureCoordinatorWorkConversation(swarmId);
@@ -1065,11 +1138,16 @@ test('暂停/收口中止协调者工作会话回合并停后台作业；协调�
     assert.equal(paused.changed, true);
     assert.ok(aborted.includes(workCid), 'pause 应中止协调者工作会话回合');
     assert.ok(acpAborted.includes(workCid), 'pause 应清协调者工作会话 ACP 回合');
+    assert.ok(
+      stoppedJobs.some((job) => job.conversationId === workCid && job.reason === 'Swarm已暂停'),
+      'pause 应停协调者工作会话后台作业',
+    );
     assert.equal(aborted.includes(dm), false, 'pause 不碰用户主对话');
     assert.equal(acpAborted.includes(dm), false);
+    assert.equal(stoppedJobs.some((job) => job.conversationId === dm), false, 'pause 不停用户主对话后台作业');
   }
 
-  // 2) 协调者工具内自暂停（excludeMember: 'coordinator'）：不中止工作会话。
+  // 2) 协调者工具内自暂停（excludeMember: 'coordinator'）：不中止工作会话、不停工作会话后台作业。
   {
     const { botId, swarmId } = await createSwarm('AbortSelfPause');
     const workCid = await platform.swarms.ensureCoordinatorWorkConversation(swarmId);
@@ -1084,6 +1162,7 @@ test('暂停/收口中止协调者工作会话回合并停后台作业；协调�
     assert.equal(Boolean(res.isError), false, res.text);
     assert.equal(aborted.includes(workCid), false, '协调者自暂停不自杀工作会话');
     assert.equal(acpAborted.includes(workCid), false);
+    assert.equal(stoppedJobs.some((job) => job.conversationId === workCid), false, '协调者自暂停不停工作会话后台作业');
   }
 
   // 3) 收口：中止工作会话回合 + 停工作会话后台作业。
