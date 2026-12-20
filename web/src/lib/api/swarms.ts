@@ -1,18 +1,22 @@
 import type {
   SwarmDetailView,
+  SwarmListResponse,
   SwarmMemberView,
   SwarmMessageView,
   SwarmView,
 } from '../../types';
 import { api } from './client';
 
-export function listSwarms(params: { conversationId?: string; botId?: string; limit?: number } = {}): Promise<{ swarms: SwarmView[] }> {
+export function listSwarms(
+  params: { conversationId?: string; botId?: string; cursor?: string; limit?: number } = {},
+): Promise<SwarmListResponse> {
   const query = new URLSearchParams();
   if (params.conversationId) query.set('conversationId', params.conversationId);
   if (params.botId) query.set('botId', params.botId);
+  if (params.cursor) query.set('cursor', params.cursor);
   if (params.limit) query.set('limit', String(params.limit));
   const qs = query.toString();
-  return api<{ swarms: SwarmView[] }>(`/api/swarms${qs ? `?${qs}` : ''}`, { cache: 'no-store' });
+  return api<SwarmListResponse>(`/api/swarms${qs ? `?${qs}` : ''}`, { cache: 'no-store' });
 }
 
 export function getSwarm(swarmId: string): Promise<SwarmDetailView> {

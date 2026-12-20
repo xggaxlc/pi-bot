@@ -126,6 +126,18 @@ export interface SwarmDetailView extends SwarmView {
   members: SwarmMemberView[];
 }
 
+export interface SwarmListCounts {
+  total: number;
+  active: number;
+  archived: number;
+}
+
+export interface SwarmListResponse {
+  swarms: SwarmView[];
+  nextCursor: string | null;
+  counts: SwarmListCounts;
+}
+
 /** `app.swarm-card` entry 的 `data` 形状：主对话里的 Swarm 锚点卡片。 */
 export interface SwarmCardEntryData {
   swarmId: string;

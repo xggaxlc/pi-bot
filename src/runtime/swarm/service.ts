@@ -1,6 +1,7 @@
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type {
   SwarmDetailView,
+  SwarmListResponse,
   SwarmMemberView,
   SwarmMessageView,
   SwarmOverviewGroupStatus,
@@ -19,10 +20,10 @@ import {
   insertSwarmMemberRow,
   listSwarmMemberRows,
   listSwarmMessageRows,
-  listSwarmRows,
   toSwarmView,
   updateSwarmMemberModelRow,
   updateSwarmOverviewRow,
+  type SwarmListFilter,
 } from '../../db/swarms.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import { AppThread } from '../../domain/docs.js';
@@ -50,6 +51,8 @@ import { SwarmRouter } from './router.js';
 import {
   closeSwarmControl,
   handleSwarmDecisionAnswerControl,
+  listSwarmsPagedView,
+  listSwarmsView,
   killMemberControl,
   pauseSwarmControl,
   postHumanSwarmMessage,
@@ -205,11 +208,12 @@ export class SwarmService {
     return this.coordinatorWork.ensure(swarmId);
   }
 
-  listSwarms(filter: { conversationId?: string; botId?: string; status?: SwarmStatus[]; limit?: number } = {}): SwarmView[] {
-    return listSwarmRows(this.deps.db.db, filter).map((row) => {
-      const members = listSwarmMemberRows(this.deps.db.db, row.id);
-      return toSwarmView(row, members, getSwarmCoordinatorWakeSummary(this.deps.db.db, row.id));
-    });
+  listSwarms(filter: SwarmListFilter = {}): SwarmView[] {
+    return listSwarmsView(this.controlCtx(), filter);
+  }
+
+  listSwarmsPaged(filter: SwarmListFilter = {}): SwarmListResponse {
+    return listSwarmsPagedView(this.controlCtx(), filter);
   }
 
   listMessages(

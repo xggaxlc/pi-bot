@@ -218,5 +218,5 @@ export const zhHantSwarm = {
   'swarm.section.idleCount': '閒置 · {count} 筆歷史 Swarm',
   'swarm.section.activeBadge': '{count} 進行中',
   'swarm.section.empty': '目前沒有進行中的 Swarm',
-  'swarm.section.historyToggle': '歷史 Swarm（{count}）',
+  'swarm.section.historyLabel': '檢視歷史 Swarm',
 } as const;

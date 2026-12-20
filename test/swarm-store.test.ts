@@ -13,9 +13,12 @@ import {
   getCoordinatorLastDeliveredSeq,
   getSwarmRow,
   insertSwarm,
+  countSwarmRows,
   insertSwarmMemberRow,
   listSwarmMemberConversationIds,
   listSwarmMemberRows,
+  listSwarmRows,
+  listSwarmRowsPaged,
   markSwarmWakeRunning,
   settleSwarmWake,
   toSwarmView,
@@ -23,6 +26,7 @@ import {
   updateSwarmStatusRow,
 } from '../src/db/swarms.js';
 import { normalizeSwarmOverviewForStatus } from '../src/contracts/swarm.js';
+import { decodeWorkCursor } from '../src/db/work-items-read.js';
 import { extractAndValidateMentions } from '../src/runtime/swarm/mentions.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-swarm-store-'));
@@ -703,4 +707,103 @@ test('Commit 1: wake summary excludes queued/steer rows and toSwarmView masks no
     assert.equal(maskedView.coordinatorStatus, 'idle', `${status} must mask coordinatorStatus to idle`);
     assert.equal(maskedView.coordinatorLastError, undefined, `${status} must omit coordinatorLastError`);
   }
+});
+
+test('listSwarmRows and listSwarmRowsPaged paginate stably with created_at DESC, id DESC tie-break', () => {
+  const convId = 'conv-page-test';
+  const botId = 'bot-page-test';
+  const expectedIds: string[] = [];
+
+  // Insert 65 terminal swarms across tied timestamps (5 rows share each createdAt).
+  for (let i = 0; i < 65; i += 1) {
+    const id = `sw_pg_${String(i).padStart(3, '0')}`;
+    const createdAt = 1_800_000_000_000 + Math.floor(i / 5) * 1000;
+    insertSwarm(sql, {
+      id,
+      botId,
+      coordinatorConversationId: convId,
+      title: `Room ${i}`,
+      goal: 'Pagination test',
+      now: createdAt,
+    });
+    updateSwarmStatusRow(sql, id, {
+      status: i % 2 === 0 ? 'completed' : 'cancelled',
+      closedAt: createdAt + 10,
+      now: createdAt + 10,
+    });
+    expectedIds.push(id);
+  }
+  // Insert 1 active swarm sharing the newest timestamp tie group.
+  const newestTs = 1_800_000_000_000 + Math.floor(64 / 5) * 1000;
+  insertSwarm(sql, {
+    id: 'sw_pg_z_active',
+    botId,
+    coordinatorConversationId: convId,
+    title: 'Active Room',
+    goal: 'Active tie-break',
+    now: newestTs,
+  });
+  expectedIds.push('sw_pg_z_active');
+
+  // Expected order: created_at DESC, id DESC.
+  const rowsAll = listSwarmRows(sql, { conversationId: convId, limit: 200 });
+  assert.equal(rowsAll.length, 66);
+  const expectedOrder = [...rowsAll]
+    .sort((a, b) => (b.createdAt !== a.createdAt ? b.createdAt - a.createdAt : a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+    .map((r) => r.id);
+  assert.deepEqual(
+    rowsAll.map((r) => r.id),
+    expectedOrder,
+  );
+  assert.equal(rowsAll[0]!.id, 'sw_pg_z_active');
+
+  // Counts cover the whole scope (ignoring status/cursor/limit).
+  assert.deepEqual(countSwarmRows(sql, { conversationId: convId }), {
+    total: 66,
+    active: 1,
+    archived: 65,
+  });
+
+  // Walk pages of 20 using nextCursor: no duplicates, no gaps, exact order.
+  const seen: string[] = [];
+  let cursor = undefined;
+  let pages = 0;
+  while (true) {
+    const page = listSwarmRowsPaged(sql, { conversationId: convId, cursor, limit: 20 });
+    pages += 1;
+    assert.deepEqual(page.counts, { total: 66, active: 1, archived: 65 });
+    seen.push(...page.rows.map((r) => r.id));
+    if (!page.nextCursor) break;
+    const decoded = decodeWorkCursor(page.nextCursor);
+    assert.ok(decoded, 'nextCursor must decode cleanly');
+    cursor = decoded;
+    assert.ok(pages < 10, 'pagination must terminate');
+  }
+  assert.equal(pages, 4);
+  assert.deepEqual(seen, expectedOrder);
+  assert.equal(new Set(seen).size, 66);
+
+  // Filtered by terminal status: counts still reflect scope, rows only include completed/cancelled.
+  const termPage1 = listSwarmRowsPaged(sql, {
+    conversationId: convId,
+    status: ['completed', 'cancelled'],
+    limit: 50,
+  });
+  assert.equal(termPage1.rows.length, 50);
+  assert.ok(termPage1.nextCursor);
+  assert.ok(termPage1.rows.every((r) => r.status === 'completed' || r.status === 'cancelled'));
+  assert.deepEqual(termPage1.counts, { total: 66, active: 1, archived: 65 });
+
+  const termPage2 = listSwarmRowsPaged(sql, {
+    conversationId: convId,
+    status: ['completed', 'cancelled'],
+    cursor: decodeWorkCursor(termPage1.nextCursor!),
+    limit: 50,
+  });
+  assert.equal(termPage2.rows.length, 15);
+  assert.equal(termPage2.nextCursor, null);
+  assert.deepEqual(
+    [...termPage1.rows, ...termPage2.rows].map((r) => r.id),
+    expectedOrder.filter((id) => id !== 'sw_pg_z_active'),
+  );
 });

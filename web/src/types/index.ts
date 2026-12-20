@@ -159,6 +159,8 @@ export type {
   SwarmCardEntryData,
   SwarmDetailView,
   SwarmEventPayload,
+  SwarmListCounts,
+  SwarmListResponse,
   SwarmMemberCounts,
   SwarmMemberRole,
   SwarmMemberState,

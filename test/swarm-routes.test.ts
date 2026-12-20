@@ -632,3 +632,84 @@ test('Followup Commit 2: POST /api/swarms/:id/coordinator/retry handles 404, act
   const closedRetry = await app.request(`/api/swarms/${created.id}/coordinator/retry`, { method: 'POST' });
   assert.equal(closedRetry.status, 400);
 });
+
+test('GET /api/swarms supports cursor pagination, counts, and rejects invalid cursor with 400', async () => {
+  const { insertSwarm, updateSwarmStatusRow } = await import('../src/db/swarms.js');
+  const bot = platform.store.createBot({ name: 'SwarmPageRouteBot', model });
+  const dm = String((await platform.ensureDmThread(bot.id)).id);
+
+  // Seed 55 archived + 1 active swarm with tied timestamps to verify cursor stability.
+  for (let i = 0; i < 55; i += 1) {
+    const id = `sw_rt_pg_${String(i).padStart(3, '0')}`;
+    const ts = 1_850_000_000_000 + Math.floor(i / 4) * 1000;
+    insertSwarm(platform.db.db, {
+      id,
+      botId: bot.id,
+      coordinatorConversationId: dm,
+      title: `Archived ${i}`,
+      goal: 'route pagination',
+      now: ts,
+    });
+    updateSwarmStatusRow(platform.db.db, id, { status: 'completed', closedAt: ts + 5, now: ts + 5 });
+  }
+  insertSwarm(platform.db.db, {
+    id: 'sw_rt_pg_active',
+    botId: bot.id,
+    coordinatorConversationId: dm,
+    title: 'Current Active',
+    goal: 'route pagination active',
+    now: 1_850_000_050_000,
+  });
+
+  // Invalid cursor values return 400 invalid_cursor.
+  for (const bad of ['not-valid-cursor', Buffer.from('{}').toString('base64url'), Buffer.from('{"c":1.5,"i":"x"}').toString('base64url'), Buffer.from('{"c":100,"i":""}').toString('base64url')]) {
+    const badRes = await app.request(`/api/swarms?conversationId=${encodeURIComponent(dm)}&cursor=${encodeURIComponent(bad)}`);
+    assert.equal(badRes.status, 400, `expected 400 for bad cursor ${bad}`);
+    const badBody = (await badRes.json()) as { code?: string };
+    assert.equal(badBody.code, 'invalid_cursor');
+  }
+
+  // Empty cursor query param is ignored like tasks route.
+  const page1Res = await app.request(`/api/swarms?conversationId=${encodeURIComponent(dm)}&limit=50&cursor=`);
+  assert.equal(page1Res.status, 200);
+  const page1 = (await page1Res.json()) as {
+    swarms: Array<{ id: string; status: string }>;
+    nextCursor: string | null;
+    counts: { total: number; active: number; archived: number };
+  };
+  assert.equal(page1.swarms.length, 50);
+  assert.equal(page1.swarms[0]!.id, 'sw_rt_pg_active');
+  assert.ok(page1.nextCursor);
+  assert.deepEqual(page1.counts, { total: 56, active: 1, archived: 55 });
+
+  // Page 2 returns remaining 6 rows and nextCursor=null.
+  const page2Res = await app.request(
+    `/api/swarms?conversationId=${encodeURIComponent(dm)}&limit=50&cursor=${encodeURIComponent(page1.nextCursor!)}`,
+  );
+  assert.equal(page2Res.status, 200);
+  const page2 = (await page2Res.json()) as {
+    swarms: Array<{ id: string; status: string }>;
+    nextCursor: string | null;
+    counts: { total: number; active: number; archived: number };
+  };
+  assert.equal(page2.swarms.length, 6);
+  assert.equal(page2.nextCursor, null);
+  assert.deepEqual(page2.counts, { total: 56, active: 1, archived: 55 });
+
+  const combinedIds = [...page1.swarms, ...page2.swarms].map((s) => s.id);
+  assert.equal(combinedIds.length, 56);
+  assert.equal(new Set(combinedIds).size, 56);
+
+  // Status filter works together with cursor pagination while counts remain scope-wide.
+  const termRes = await app.request(`/api/swarms?conversationId=${encodeURIComponent(dm)}&status=completed,cancelled&limit=20`);
+  assert.equal(termRes.status, 200);
+  const term = (await termRes.json()) as {
+    swarms: Array<{ id: string; status: string }>;
+    nextCursor: string | null;
+    counts: { total: number; active: number; archived: number };
+  };
+  assert.equal(term.swarms.length, 20);
+  assert.ok(term.nextCursor);
+  assert.ok(term.swarms.every((s) => s.status === 'completed' || s.status === 'cancelled'));
+  assert.deepEqual(term.counts, { total: 56, active: 1, archived: 55 });
+});

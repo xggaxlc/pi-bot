@@ -14,7 +14,7 @@ export interface WorkHistoryArchiveProps<T> {
   loadingMore: boolean;
   loadMoreError: string | null;
   onLoadMore: () => void;
-  testIdPrefix: 'subagent' | 'collab';
+  testIdPrefix: 'subagent' | 'collab' | 'swarm';
 }
 
 export function WorkHistoryArchive<T>({
@@ -40,6 +40,8 @@ export function WorkHistoryArchive<T>({
     <div className="pt-1.5 border-t border-[var(--border-subtle)]">
       <button
         type="button"
+        data-testid={`${testIdPrefix}-history-toggle`}
+        aria-expanded={open}
         onClick={onToggle}
         className="flex items-center justify-between w-full text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] py-0.5 transition-colors cursor-pointer select-none"
       >
@@ -55,7 +57,10 @@ export function WorkHistoryArchive<T>({
       </button>
 
       {open && (
-        <div className="mt-2 space-y-2 max-h-64 overflow-y-auto pr-1 animate-in fade-in duration-150">
+        <div
+          data-testid={`${testIdPrefix}-history-list`}
+          className="mt-2 space-y-2 max-h-64 overflow-y-auto pr-1 animate-in fade-in duration-150"
+        >
           {items.map((item) => renderCard(item))}
 
           {loadMoreError && (

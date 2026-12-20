@@ -1400,7 +1400,7 @@ test('SwarmSection uses collapsible InspectorSection, keeps terminal swarms in h
     assert.ok(textOfNode(singleHeader).includes('Alpha 参与的 Swarm 协作'));
     assert.ok(textOfNode(singleHeader).includes('0 / 1'));
     const singleToggle = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-history-toggle');
-    assert.equal(textOfNode(singleToggle), '历史 Swarm（1）');
+    assert.equal(textOfNode(singleToggle), '查看历史 Swarm(1 条)');
 
     // 2. Multiple terminal swarms (completed + cancelled): all in history, none promoted to primary
     swarmStore.applySwarmEvent({
@@ -1419,7 +1419,7 @@ test('SwarmSection uses collapsible InspectorSection, keeps terminal swarms in h
     assert.ok(textOfNode(anonHeader).includes('0 / 2'));
     const termToggle = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-history-toggle');
     assert.equal(termToggle.props['aria-expanded'], false);
-    assert.equal(textOfNode(termToggle), '历史 Swarm（2）');
+    assert.equal(textOfNode(termToggle), '查看历史 Swarm(2 条)');
     assert.equal(tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-history-list').length, 0);
 
     await renderer.act(async () => {
@@ -1494,7 +1494,7 @@ test('SwarmSection uses collapsible InspectorSection, keeps terminal swarms in h
       );
       assert.equal(
         textOfNode(tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-history-toggle')),
-        '历史 Swarm（2）',
+        '查看历史 Swarm(2 条)',
       );
       assert.ok(textOfNode(getHeaderButton(tree.root)).includes(status === 'active' ? '1 进行中' : label));
 
@@ -1778,6 +1778,155 @@ test('SwarmBoardTab waits silently when loadedInitial is false during pendingBoa
   } finally {
     if (tree) await renderer.act(async () => tree.unmount());
     globalThis.fetch = prevFetch;
+    swarmStore.resetSwarmStoreForTest();
+  }
+});
+
+test('SwarmSection uses WorkHistoryArchive for paginated history with load-more, error retry, and all-loaded states', async () => {
+  const i18n = await importWeb<{ setLocalePreference: (pref: string) => void }>('lib/i18n');
+  const swarmStore = await importWeb<{
+    resetSwarmStoreForTest: () => void;
+    fetchSwarmsForConversation: (conversationId: string) => Promise<void>;
+    getSwarmState: () => Record<string, any>;
+  }>('store/swarmStore');
+  const { SwarmSection } = await importWeb<{
+    SwarmSection: (props: { activeBot: { name: string } | null; conversationId?: string | null }) => unknown;
+  }>('features/swarm/SwarmSection');
+
+  const mk = (id: string, title: string, status: string, createdAt: number, convId = 'c-page') => ({
+    id,
+    botId: 'b1',
+    coordinatorConversationId: convId,
+    title,
+    goal: 'g',
+    envId: 'local',
+    status,
+    pauseReason: '',
+    maxMembers: 8,
+    maxConcurrent: 4,
+    maxBoardMessages: 240,
+    botMessageCount: 0,
+    maxAutoWakes: 80,
+    autoWakeCount: 0,
+    boardSeq: 0,
+    createdAt,
+    updatedAt: createdAt,
+    memberCounts: { total: 0, working: 0, waiting: 0, stopped: 0, killed: 0 },
+  });
+
+  const storage = new Map<string, string>();
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevFetch = globalThis.fetch;
+  (globalThis as Record<string, unknown>).window = {
+    localStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storage.set(key, String(value));
+      },
+    },
+    matchMedia: () => ({ matches: true }),
+  };
+  i18n.setLocalePreference('zh-Hans');
+  swarmStore.resetSwarmStoreForTest();
+
+  const textOfNode = (node: any): string =>
+    node == null
+      ? ''
+      : typeof node === 'string' || typeof node === 'number'
+        ? String(node)
+        : (node.children ?? []).map((c: any) => textOfNode(c)).join('');
+
+  // 1 active + 55 archived = 56 total. Page 1 returns active + 49 archived (50 rows).
+  const active = mk('sw-act', 'Live Swarm', 'active', 2000);
+  const archivedAll = Array.from({ length: 55 }, (_, i) =>
+    mk(`sw-a-${String(i).padStart(2, '0')}`, `Archived ${i}`, 'completed', 1999 - i),
+  );
+  const page1 = [active, ...archivedAll.slice(0, 49)];
+  const page2 = archivedAll.slice(49);
+
+  const requestedUrls: string[] = [];
+  let failNextPage2 = true;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    requestedUrls.push(url);
+    if (!url.includes('cursor=')) {
+      return new Response(
+        JSON.stringify({
+          swarms: page1,
+          nextCursor: 'cur-page-2',
+          counts: { total: 56, active: 1, archived: 55 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (failNextPage2) {
+      failNextPage2 = false;
+      return new Response(JSON.stringify({ error: '后端暂不可用' }), {
+        status: 500,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(
+      JSON.stringify({
+        swarms: page2,
+        nextCursor: null,
+        counts: { total: 56, active: 1, archived: 55 },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  let tree: any;
+  try {
+    await swarmStore.fetchSwarmsForConversation('c-page');
+    assert.match(requestedUrls[0]!, /limit=50/);
+
+    await renderer.act(async () => {
+      tree = renderer.create(h(SwarmSection, { activeBot: { name: 'Alpha' }, conversationId: 'c-page' }));
+    });
+    const toggle = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-history-toggle');
+    assert.equal(textOfNode(toggle), '查看历史 Swarm(55 条)');
+    assert.equal(toggle.props['aria-expanded'], false);
+
+    // Expand history archive -> shows 49 loaded items and remaining 6.
+    await renderer.act(async () => {
+      toggle.props.onClick();
+    });
+    assert.equal(tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-history-list').length, 1);
+    assert.equal(tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-history-item').length, 49);
+    const loadMoreBtn = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-load-more');
+    assert.equal(textOfNode(loadMoreBtn), '加载更早记录（还有 6 条）');
+
+    // First click fails -> displays error and retry label while keeping cursor.
+    await renderer.act(async () => {
+      loadMoreBtn.props.onClick();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    assert.match(requestedUrls[1]!, /cursor=cur-page-2/);
+    const errNode = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-load-more-error');
+    assert.ok(textOfNode(errNode).includes('加载失败：'));
+    const retryBtn = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-load-more');
+    assert.equal(textOfNode(retryBtn), '重试加载更多（还有 6 条）');
+
+    // Retry succeeds -> merges remaining 6 items (55 total) and shows all-loaded footer.
+    await renderer.act(async () => {
+      retryBtn.props.onClick();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    assert.match(requestedUrls[2]!, /cursor=cur-page-2/);
+    assert.equal(tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-history-item').length, 55);
+    assert.equal(tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-load-more').length, 0);
+    assert.equal(tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-load-more-error').length, 0);
+    const allLoaded = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-history-all-loaded');
+    assert.equal(textOfNode(allLoaded), '已显示全部 55 条历史记录');
+  } finally {
+    if (tree) await renderer.act(async () => tree.unmount());
+    globalThis.fetch = prevFetch;
+    if (prevWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+    }
     swarmStore.resetSwarmStoreForTest();
   }
 });

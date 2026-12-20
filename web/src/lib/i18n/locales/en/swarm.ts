@@ -218,5 +218,5 @@ export const enSwarm = {
   'swarm.section.idleCount': 'Idle · {count} past Swarms',
   'swarm.section.activeBadge': '{count} active',
   'swarm.section.empty': 'No active Swarms',
-  'swarm.section.historyToggle': 'Past Swarms ({count})',
+  'swarm.section.historyLabel': 'View past Swarms',
 } as const;

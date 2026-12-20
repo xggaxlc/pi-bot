@@ -1,19 +1,35 @@
 import { useSyncExternalStore } from 'react';
 import { getSwarm, listSwarmMessages, listSwarms } from '../lib/api/swarms';
-import type {
-  SwarmDetailView,
-  SwarmEventPayload,
-  SwarmMemberView,
-  SwarmMessageView,
-  SwarmView,
+import {
+  WORK_HISTORY_PAGE_SIZE,
+  type SwarmDetailView,
+  type SwarmEventPayload,
+  type SwarmListCounts,
+  type SwarmMemberView,
+  type SwarmMessageView,
+  type SwarmStatus,
+  type SwarmView,
 } from '../types';
 
 const PAGE_LIMIT = 200;
 
 export type SwarmDrawerTab = 'progress' | 'board' | 'members';
 
+export interface SwarmListPagination {
+  counts: SwarmListCounts;
+  nextCursor: string | null;
+  hasMorePagesLoaded: boolean;
+  loadingMore: boolean;
+  loadMoreError: string | null;
+}
+
+export function isActiveSwarmStatus(status: SwarmStatus): boolean {
+  return status === 'active' || status === 'paused' || status === 'closing';
+}
+
 export interface SwarmState {
   byConversation: Record<string, SwarmView[]>;
+  paginationByConversation: Record<string, SwarmListPagination>;
   details: Record<string, SwarmDetailView>;
   detailErrors: Record<string, string>;
   messagesBySwarm: Record<string, SwarmMessageView[]>;
@@ -29,6 +45,7 @@ export interface SwarmState {
 
 const initialState: SwarmState = {
   byConversation: {},
+  paginationByConversation: {},
   details: {},
   detailErrors: {},
   messagesBySwarm: {},
@@ -45,6 +62,7 @@ const initialState: SwarmState = {
 let state: SwarmState = initialState;
 const listeners = new Set<() => void>();
 const convReqSeq = new Map<string, number>();
+const convLoadMoreSeq = new Map<string, number>();
 const detailReqSeq = new Map<string, number>();
 const msgReqSeq = new Map<string, number>();
 
@@ -69,6 +87,7 @@ export function getSwarmState(): SwarmState {
 export function resetSwarmStoreForTest(): void {
   state = initialState;
   convReqSeq.clear();
+  convLoadMoreSeq.clear();
   detailReqSeq.clear();
   msgReqSeq.clear();
 }
@@ -86,28 +105,134 @@ export function useSwarmSelector<T>(selector: (s: SwarmState) => T): T {
   );
 }
 
-function upsertSwarmInList(list: readonly SwarmView[], next: SwarmView): SwarmView[] {
-  const idx = list.findIndex((item) => item.id === next.id);
-  if (idx === -1) return [next, ...list];
-  if (list[idx]!.updatedAt > next.updatedAt) return [...list];
-  const copy = [...list];
-  copy[idx] = next;
-  return copy;
+function countLoadedSwarms(list: readonly SwarmView[]): SwarmListCounts {
+  let active = 0;
+  for (const item of list) {
+    if (isActiveSwarmStatus(item.status)) active += 1;
+  }
+  return { total: list.length, active, archived: list.length - active };
 }
 
-function mergeSwarmList(existing: readonly SwarmView[], incoming: readonly SwarmView[]): SwarmView[] {
+function compareSwarmDesc(a: Pick<SwarmView, 'createdAt' | 'id'>, b: Pick<SwarmView, 'createdAt' | 'id'>): number {
+  if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
+  if (a.id === b.id) return 0;
+  return a.id < b.id ? 1 : -1;
+}
+
+function upsertSwarmWithPagination(
+  prev: SwarmState,
+  convId: string,
+  next: SwarmView,
+): { byConversation: Record<string, SwarmView[]>; paginationByConversation: Record<string, SwarmListPagination> } {
+  const list = prev.byConversation[convId] ?? [];
+  const meta = prev.paginationByConversation[convId];
+  const idx = list.findIndex((item) => item.id === next.id);
+  if (idx !== -1) {
+    const existing = list[idx]!;
+    if (existing.updatedAt > next.updatedAt) {
+      return { byConversation: prev.byConversation, paginationByConversation: prev.paginationByConversation };
+    }
+    const copy = [...list];
+    copy[idx] = next;
+    let nextPagination = prev.paginationByConversation;
+    if (meta && isActiveSwarmStatus(existing.status) !== isActiveSwarmStatus(next.status)) {
+      const nowActive = isActiveSwarmStatus(next.status);
+      const active = Math.max(0, meta.counts.active + (nowActive ? 1 : -1));
+      const archived = Math.max(0, meta.counts.archived + (nowActive ? -1 : 1));
+      nextPagination = {
+        ...prev.paginationByConversation,
+        [convId]: {
+          ...meta,
+          counts: { total: Math.max(active + archived, meta.counts.total), active, archived },
+        },
+      };
+    }
+    return {
+      byConversation: { ...prev.byConversation, [convId]: copy },
+      paginationByConversation: nextPagination,
+    };
+  }
+
+  const nowActive = isActiveSwarmStatus(next.status);
+  if (meta && !nowActive && meta.nextCursor !== null) {
+    let oldestArchived: SwarmView | undefined;
+    for (const row of list) {
+      if (isActiveSwarmStatus(row.status)) continue;
+      if (!oldestArchived || compareSwarmDesc(row, oldestArchived) > 0) {
+        oldestArchived = row;
+      }
+    }
+    if (oldestArchived && compareSwarmDesc(next, oldestArchived) > 0) {
+      return { byConversation: prev.byConversation, paginationByConversation: prev.paginationByConversation };
+    }
+  }
+
+  const nextByConv = { ...prev.byConversation, [convId]: [next, ...list] };
+  if (!meta) {
+    return { byConversation: nextByConv, paginationByConversation: prev.paginationByConversation };
+  }
+  const active = meta.counts.active + (nowActive ? 1 : 0);
+  const archived = meta.counts.archived + (nowActive ? 0 : 1);
+  return {
+    byConversation: nextByConv,
+    paginationByConversation: {
+      ...prev.paginationByConversation,
+      [convId]: {
+        ...meta,
+        counts: { total: meta.counts.total + 1, active, archived },
+      },
+    },
+  };
+}
+
+function mergeSwarmList(
+  existing: readonly SwarmView[],
+  incoming: readonly SwarmView[],
+  append = false,
+): { merged: SwarmView[]; activeDelta: number; archivedDelta: number } {
   const byId = new Map(existing.map((item) => [item.id, item]));
+  const incomingById = new Map(incoming.map((item) => [item.id, item]));
+  let activeDelta = 0;
+  let archivedDelta = 0;
+
+  const pickRow = (prev: SwarmView | undefined, item: SwarmView): SwarmView => {
+    if (prev && prev.updatedAt > item.updatedAt) {
+      const prevActive = isActiveSwarmStatus(prev.status);
+      const itemActive = isActiveSwarmStatus(item.status);
+      if (prevActive !== itemActive) {
+        activeDelta += prevActive ? 1 : -1;
+        archivedDelta += prevActive ? -1 : 1;
+      }
+      return prev;
+    }
+    return item;
+  };
+
+  if (append) {
+    const seen = new Set<string>();
+    const result = existing.map((prev) => {
+      seen.add(prev.id);
+      const item = incomingById.get(prev.id);
+      return item ? pickRow(prev, item) : prev;
+    });
+    for (const item of incoming) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        result.push(item);
+      }
+    }
+    return { merged: result, activeDelta, archivedDelta };
+  }
+
   const seen = new Set<string>();
   const result = incoming.map((item) => {
     seen.add(item.id);
-    const prev = byId.get(item.id);
-    if (prev && prev.updatedAt > item.updatedAt) return prev;
-    return item;
+    return pickRow(byId.get(item.id), item);
   });
   for (const item of existing) {
     if (!seen.has(item.id)) result.push(item);
   }
-  return result;
+  return { merged: result, activeDelta, archivedDelta };
 }
 
 function upsertMember(members: readonly SwarmMemberView[], next: SwarmMemberView): SwarmMemberView[] {
@@ -246,18 +371,147 @@ export function refreshActiveSwarmDrawer(): void {
 export async function fetchSwarmsForConversation(conversationId: string): Promise<void> {
   if (!conversationId) return;
   const seq = nextReq(convReqSeq, conversationId);
+  const preIds = new Set((state.byConversation[conversationId] ?? []).map((item) => item.id));
   try {
-    const res = await listSwarms({ conversationId, limit: 20 });
+    const res = await listSwarms({ conversationId, limit: WORK_HISTORY_PAGE_SIZE });
     if (convReqSeq.get(conversationId) !== seq) return;
-    setState((prev) => ({
-      ...prev,
-      byConversation: {
-        ...prev.byConversation,
-        [conversationId]: mergeSwarmList(prev.byConversation[conversationId] ?? [], res.swarms),
-      },
-    }));
+    setState((prev) => {
+      const existing = prev.byConversation[conversationId] ?? [];
+      const existingMeta = prev.paginationByConversation[conversationId];
+      const { merged, activeDelta: overlapActiveDelta, archivedDelta: overlapArchivedDelta } = mergeSwarmList(
+        existing,
+        res.swarms,
+        false,
+      );
+      const incomingIds = new Set(res.swarms.map((item) => item.id));
+      let activeDelta = overlapActiveDelta;
+      let archivedDelta = overlapArchivedDelta;
+      let totalDelta = 0;
+      for (const row of existing) {
+        if (!preIds.has(row.id) && !incomingIds.has(row.id)) {
+          totalDelta += 1;
+          if (isActiveSwarmStatus(row.status)) activeDelta += 1;
+          else archivedDelta += 1;
+        }
+      }
+      const counts = res.counts
+        ? (() => {
+            const active = Math.max(0, res.counts.active + activeDelta);
+            const archived = Math.max(0, res.counts.archived + archivedDelta);
+            return { total: Math.max(active + archived, res.counts.total + totalDelta), active, archived };
+          })()
+        : countLoadedSwarms(merged);
+      const keepExtraPages = existingMeta?.hasMorePagesLoaded === true || existingMeta?.loadingMore === true;
+      const nextCursor = keepExtraPages ? existingMeta!.nextCursor : (res.nextCursor ?? null);
+      return {
+        ...prev,
+        byConversation: {
+          ...prev.byConversation,
+          [conversationId]: merged,
+        },
+        paginationByConversation: {
+          ...prev.paginationByConversation,
+          [conversationId]: {
+            counts,
+            nextCursor,
+            hasMorePagesLoaded: existingMeta?.hasMorePagesLoaded === true,
+            loadingMore: existingMeta?.loadingMore === true,
+            loadMoreError: existingMeta?.loadMoreError ?? null,
+          },
+        },
+      };
+    });
   } catch {
     // non-fatal background refresh
+  }
+}
+
+export async function loadMoreSwarmsForConversation(conversationId: string): Promise<void> {
+  if (!conversationId) return;
+  const meta = state.paginationByConversation[conversationId];
+  if (!meta || !meta.nextCursor || meta.loadingMore) return;
+  const cursor = meta.nextCursor;
+  const seq = nextReq(convLoadMoreSeq, conversationId);
+  const preIds = new Set((state.byConversation[conversationId] ?? []).map((item) => item.id));
+  setState((prev) => {
+    const current = prev.paginationByConversation[conversationId];
+    if (!current) return prev;
+    return {
+      ...prev,
+      paginationByConversation: {
+        ...prev.paginationByConversation,
+        [conversationId]: {
+          ...current,
+          loadingMore: true,
+          loadMoreError: null,
+        },
+      },
+    };
+  });
+  try {
+    const res = await listSwarms({ conversationId, cursor, limit: WORK_HISTORY_PAGE_SIZE });
+    if (convLoadMoreSeq.get(conversationId) !== seq) return;
+    setState((prev) => {
+      const existing = prev.byConversation[conversationId] ?? [];
+      const { merged, activeDelta: overlapActiveDelta, archivedDelta: overlapArchivedDelta } = mergeSwarmList(
+        existing,
+        res.swarms,
+        true,
+      );
+      const incomingIds = new Set(res.swarms.map((item) => item.id));
+      let activeDelta = overlapActiveDelta;
+      let archivedDelta = overlapArchivedDelta;
+      let totalDelta = 0;
+      for (const row of existing) {
+        if (!preIds.has(row.id) && !incomingIds.has(row.id)) {
+          totalDelta += 1;
+          if (isActiveSwarmStatus(row.status)) activeDelta += 1;
+          else archivedDelta += 1;
+        }
+      }
+      const counts = res.counts
+        ? (() => {
+            const active = Math.max(0, res.counts.active + activeDelta);
+            const archived = Math.max(0, res.counts.archived + archivedDelta);
+            return { total: Math.max(active + archived, res.counts.total + totalDelta), active, archived };
+          })()
+        : countLoadedSwarms(merged);
+      return {
+        ...prev,
+        byConversation: {
+          ...prev.byConversation,
+          [conversationId]: merged,
+        },
+        paginationByConversation: {
+          ...prev.paginationByConversation,
+          [conversationId]: {
+            counts,
+            nextCursor: res.nextCursor ?? null,
+            hasMorePagesLoaded: true,
+            loadingMore: false,
+            loadMoreError: null,
+          },
+        },
+      };
+    });
+  } catch (err) {
+    if (convLoadMoreSeq.get(conversationId) !== seq) return;
+    const msg = err instanceof Error ? err.message : String(err);
+    setState((prev) => {
+      const current = prev.paginationByConversation[conversationId];
+      if (!current) return prev;
+      return {
+        ...prev,
+        paginationByConversation: {
+          ...prev.paginationByConversation,
+          [conversationId]: {
+            ...current,
+            loadingMore: false,
+            loadMoreError: msg,
+          },
+        },
+      };
+    });
   }
 }
 
@@ -270,7 +524,7 @@ export async function fetchSwarmDetail(swarmId: string): Promise<SwarmDetailView
     setState((prev) => {
       const existing = prev.details[swarmId];
       const nextDetail = existing && existing.updatedAt > detail.updatedAt ? existing : detail;
-      const convList = prev.byConversation[nextDetail.coordinatorConversationId] ?? [];
+      const nextConvState = upsertSwarmWithPagination(prev, nextDetail.coordinatorConversationId, nextDetail);
       const nextErrors = prev.detailErrors[swarmId]
         ? Object.fromEntries(Object.entries(prev.detailErrors).filter(([k]) => k !== swarmId))
         : prev.detailErrors;
@@ -278,10 +532,7 @@ export async function fetchSwarmDetail(swarmId: string): Promise<SwarmDetailView
         ...prev,
         details: { ...prev.details, [swarmId]: nextDetail },
         detailErrors: nextErrors,
-        byConversation: {
-          ...prev.byConversation,
-          [nextDetail.coordinatorConversationId]: upsertSwarmInList(convList, nextDetail),
-        },
+        ...nextConvState,
       };
     });
     return detail;
@@ -411,11 +662,7 @@ export function applySwarmEvent(payload: SwarmEventPayload): void {
   if (!payload || !payload.swarm || !payload.swarmId) return;
   setState((prev) => {
     const convId = payload.conversationId || payload.swarm.coordinatorConversationId;
-    const convList = prev.byConversation[convId] ?? [];
-    const nextByConv = {
-      ...prev.byConversation,
-      [convId]: upsertSwarmInList(convList, payload.swarm),
-    };
+    const nextConvState = upsertSwarmWithPagination(prev, convId, payload.swarm);
     const existingDetail = prev.details[payload.swarmId];
     let nextDetails = prev.details;
     if (existingDetail && existingDetail.updatedAt <= payload.swarm.updatedAt) {
@@ -442,7 +689,7 @@ export function applySwarmEvent(payload: SwarmEventPayload): void {
     }
     return {
       ...prev,
-      byConversation: nextByConv,
+      ...nextConvState,
       details: nextDetails,
       messagesBySwarm: nextMessages,
     };
