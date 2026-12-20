@@ -4,8 +4,8 @@ import type { SwarmRow } from '../../db/swarms.js';
 /** 为成员初始 brief 附带 Swarm 的 workDir 锚点（仅当 workDir 非空且 brief 未提及目录时前置）。 */
 export function formatMemberBriefBody(memberName: string, shardBrief: string, workDir?: string): string {
   const dir = (workDir ?? '').trim();
-  const hasDir = dir !== '' && !shardBrief.includes(dir) && !/工作目录[：:]/.test(shardBrief);
-  const body = hasDir ? `工作目录：${dir}\n\n${shardBrief}` : shardBrief;
+  const shouldPrependDir = dir !== '' && !shardBrief.includes(dir) && !/工作目录[：:]/.test(shardBrief);
+  const body = shouldPrependDir ? `工作目录：${dir}\n\n${shardBrief}` : shardBrief;
   return `@${memberName} ${body}`;
 }
 

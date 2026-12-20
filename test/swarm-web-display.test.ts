@@ -1463,3 +1463,108 @@ test('SwarmProgressTab shows subtle workDir chip with tooltip only when workDir 
   const withoutDirHtml = await renderUi(h(SwarmProgressTab, { swarm: { ...base, workDir: '' }, messages: [] }));
   assert.equal(withoutDirHtml.includes('swarm-progress-workdir'), false);
 });
+
+test('SwarmBoardTab does not run stale locateRequest against the new swarm when swarm.id changes mid-locate', async () => {
+  const swarmStore = await importWeb<{
+    resetSwarmStoreForTest: () => void;
+    fetchSwarmMessages: (swarmId: string) => Promise<void>;
+  }>('store/swarmStore');
+  const { SwarmBoardTab } = await importWeb<{
+    SwarmBoardTab: (props: { swarm: Record<string, unknown>; messages: Record<string, unknown>[] }) => unknown;
+  }>('features/swarm/SwarmBoardTab');
+
+  const mkSwarm = (id: string) => ({
+    id,
+    botId: 'b1',
+    coordinatorConversationId: 'c1',
+    title: id,
+    goal: 'g',
+    envId: 'local',
+    status: 'active',
+    pauseReason: '',
+    maxMembers: 8,
+    maxConcurrent: 4,
+    maxBoardMessages: 240,
+    botMessageCount: 0,
+    maxAutoWakes: 80,
+    autoWakeCount: 0,
+    boardSeq: 200,
+    createdAt: 1000,
+    updatedAt: 2000,
+    memberCounts: { total: 0, working: 0, waiting: 0, stopped: 0, killed: 0 },
+    members: [],
+  });
+
+  const makeMsg = (swarmId: string, seq: number, replyToSeq?: number) => ({
+    swarmId,
+    seq,
+    author: 'coordinator',
+    kind: 'update',
+    mentions: [],
+    urgent: false,
+    body: `msg ${seq}`,
+    createdAt: 1000 + seq,
+    ...(replyToSeq !== undefined ? { replyToSeq } : undefined),
+  });
+
+  const msgsA = Array.from({ length: 200 }, (_, i) => makeMsg('sw-a', 100 + i, i === 199 ? 50 : undefined));
+  const msgsB = [makeMsg('sw-b', 50), makeMsg('sw-b', 51)];
+  const prevFetch = globalThis.fetch;
+  const requestedUrls: string[] = [];
+  let tree: any;
+
+  try {
+    swarmStore.resetSwarmStoreForTest();
+    globalThis.fetch = (async (input: any) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes('/sw-a/messages') && url.includes('tail=1')) {
+        return new Response(JSON.stringify({ messages: msgsA }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('/sw-b/messages') && url.includes('tail=1')) {
+        return new Response(JSON.stringify({ messages: msgsB }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      // Keep older fetch for sw-a pending.
+      return new Promise<Response>(() => {});
+    }) as typeof fetch;
+
+    await swarmStore.fetchSwarmMessages('sw-a');
+    await swarmStore.fetchSwarmMessages('sw-b');
+    requestedUrls.length = 0;
+
+    await renderer.act(async () => {
+      tree = renderer.create(h(SwarmBoardTab, { swarm: mkSwarm('sw-a'), messages: msgsA }));
+    });
+
+    const msg299 = tree.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 299);
+    const jump50 = msg299.find((n: any) => n.props?.['data-testid'] === 'swarm-reply-jump');
+    await renderer.act(async () => {
+      jump50.props.onClick();
+    });
+    assert.equal(requestedUrls.some((u) => u.includes('/sw-a/messages')), true);
+    requestedUrls.length = 0;
+
+    // Switch to sw-b (which happens to contain seq 50) while sw-a's locateRequest is still active.
+    await renderer.act(async () => {
+      tree.update(h(SwarmBoardTab, { swarm: mkSwarm('sw-b'), messages: msgsB }));
+    });
+
+    assert.equal(requestedUrls.some((u) => u.includes('/sw-b/messages')), false);
+    assert.equal(
+      tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-board-locate-hint').length,
+      0,
+    );
+    const msg50InB = tree.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 50);
+    assert.equal(String(msg50InB.props.className).includes('ring-2'), false);
+  } finally {
+    if (tree) await renderer.act(async () => tree.unmount());
+    globalThis.fetch = prevFetch;
+    swarmStore.resetSwarmStoreForTest();
+  }
+});

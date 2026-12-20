@@ -27,9 +27,10 @@ export function resolveSwarmEnvAndWorkDir(input: {
       return { ok: false, message: `远程环境「${envCfg.name}」（${envId}）已标记为只读，不能开启 Swarm。` };
     }
   }
-  const explicit = (input.explicitWorkDir ?? '').trim();
+  const explicit = (input.explicitWorkDir ?? '').replace(/[\r\n\0]+/g, ' ').trim();
+  const safeExplicit = Array.from(explicit).slice(0, 512).join('').trim();
   const workDir =
-    explicit || (isLocalEnvId(envId) && typeof store.resolveCwd === 'function' ? store.resolveCwd(bot).trim() : '');
+    safeExplicit || (isLocalEnvId(envId) && typeof store.resolveCwd === 'function' ? store.resolveCwd(bot).trim() : '');
   return { ok: true, workDir };
 }
 

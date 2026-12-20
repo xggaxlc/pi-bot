@@ -92,6 +92,7 @@ export const SwarmBoardTab: React.FC<{
   const [expandedSeqs, setExpandedSeqs] = useState<Record<number, boolean>>({});
   const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
   const [locateRequest, setLocateRequest] = useState<{
+    swarmId: string;
     seq: number;
     pagesLoaded: number;
     lastMinSeq?: number;
@@ -142,56 +143,8 @@ export const SwarmBoardTab: React.FC<{
     setLocateHint('');
     setViewMode('chat');
     setFilterMode('all');
-    setLocateRequest({ seq, pagesLoaded: 0 });
-  }, []);
-
-  useEffect(() => {
-    if (!pendingBoardLocate) return;
-    if (pendingBoardLocate.swarmId !== swarm.id) {
-      clearPendingBoardLocate();
-      return;
-    }
-    if (!loadedInitial) return;
-    handleLocateInChat(pendingBoardLocate.seq);
-    clearPendingBoardLocate();
-  }, [pendingBoardLocate, swarm.id, loadedInitial, handleLocateInChat]);
-
-  useEffect(() => {
-    if (!locateRequest || viewMode !== 'chat' || filterMode !== 'all') return;
-    const found = messages.some((m) => m.seq === locateRequest.seq);
-    if (found) {
-      setLocateRequest(null);
-      setLocateHint('');
-      highlightMessage(locateRequest.seq);
-      return;
-    }
-    if (hasOlder && locateRequest.pagesLoaded < MAX_LOCATE_AUTO_PAGES) {
-      if (loadingOlder) return;
-      const currentMinSeq = messages[0]?.seq;
-      if (
-        locateRequest.pagesLoaded > 0 &&
-        (currentMinSeq === undefined ||
-          (locateRequest.lastMinSeq !== undefined && currentMinSeq >= locateRequest.lastMinSeq))
-      ) {
-        setLocateRequest(null);
-        setLocateHint(t('swarm.board.locateNeedOlder', { seq: locateRequest.seq }));
-        return;
-      }
-      setLocateHint(t('swarm.board.locateLoadingOlder', { seq: locateRequest.seq }));
-      setLocateRequest({
-        seq: locateRequest.seq,
-        pagesLoaded: locateRequest.pagesLoaded + 1,
-        lastMinSeq: currentMinSeq,
-      });
-      void loadOlderSwarmMessages(swarm.id);
-      return;
-    }
-    if (loadingOlder) return;
-    setLocateRequest(null);
-    setLocateHint(
-      t(hasOlder ? 'swarm.board.locateNeedOlder' : 'swarm.board.locateNotLoaded', { seq: locateRequest.seq }),
-    );
-  }, [locateRequest, viewMode, filterMode, messages, hasOlder, loadingOlder, swarm.id, highlightMessage, t]);
+    setLocateRequest({ swarmId: swarm.id, seq, pagesLoaded: 0 });
+  }, [swarm.id]);
 
   useEffect(() => {
     if (prevSwarmIdRef.current !== swarm.id) {
@@ -213,6 +166,55 @@ export const SwarmBoardTab: React.FC<{
       }
     };
   }, [swarm.id]);
+
+  useEffect(() => {
+    if (!pendingBoardLocate) return;
+    if (pendingBoardLocate.swarmId !== swarm.id) {
+      clearPendingBoardLocate();
+      return;
+    }
+    if (!loadedInitial) return;
+    handleLocateInChat(pendingBoardLocate.seq);
+    clearPendingBoardLocate();
+  }, [pendingBoardLocate, swarm.id, loadedInitial, handleLocateInChat]);
+
+  useEffect(() => {
+    if (!locateRequest || locateRequest.swarmId !== swarm.id || viewMode !== 'chat' || filterMode !== 'all') return;
+    const found = messages.some((m) => m.seq === locateRequest.seq);
+    if (found) {
+      setLocateRequest(null);
+      setLocateHint('');
+      highlightMessage(locateRequest.seq);
+      return;
+    }
+    if (hasOlder && locateRequest.pagesLoaded < MAX_LOCATE_AUTO_PAGES) {
+      if (loadingOlder) return;
+      const currentMinSeq = messages[0]?.seq;
+      if (
+        locateRequest.pagesLoaded > 0 &&
+        (currentMinSeq === undefined ||
+          (locateRequest.lastMinSeq !== undefined && currentMinSeq >= locateRequest.lastMinSeq))
+      ) {
+        setLocateRequest(null);
+        setLocateHint(t('swarm.board.locateNeedOlder', { seq: locateRequest.seq }));
+        return;
+      }
+      setLocateHint(t('swarm.board.locateLoadingOlder', { seq: locateRequest.seq }));
+      setLocateRequest({
+        swarmId: locateRequest.swarmId,
+        seq: locateRequest.seq,
+        pagesLoaded: locateRequest.pagesLoaded + 1,
+        lastMinSeq: currentMinSeq,
+      });
+      void loadOlderSwarmMessages(swarm.id);
+      return;
+    }
+    if (loadingOlder) return;
+    setLocateRequest(null);
+    setLocateHint(
+      t(hasOlder ? 'swarm.board.locateNeedOlder' : 'swarm.board.locateNotLoaded', { seq: locateRequest.seq }),
+    );
+  }, [locateRequest, viewMode, filterMode, messages, hasOlder, loadingOlder, swarm.id, highlightMessage, t]);
 
   const lastSeq = messages[messages.length - 1]?.seq ?? 0;
   useEffect(() => {
