@@ -20,7 +20,6 @@ const {
   runSwarmManagementBridgeTool,
   SWARM_BOARD_TOOL_REFUSAL,
   SWARM_MANAGEMENT_DM_ONLY_REFUSAL,
-  SWARM_MEMBER_MANAGEMENT_REFUSAL,
 } = await import('../src/runtime/acp-platform-bridge/tool-dispatch/swarm.js');
 const { AcpPlatformBridge } = await import('../src/runtime/acp-platform-bridge.js');
 const { sessionKindOfTaskId } = await import('../src/runtime/acp/direct-chat/shared.js');

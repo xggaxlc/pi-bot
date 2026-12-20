@@ -165,8 +165,7 @@ export function createSwarmWorkerPlugin(services: PluginServices) {
 
   const swarmScoped = defineTool({
     name: 'swarm',
-    description:
-      'Swarm 成员受控管理工具：仅支持 status / models / add（在未达最大层级时分裂下级并共用预算）/ kill（仅限自己拉起的下级）。全局控制归主对话协调者。',
+    description: renderPrompt('tools/swarm'),
     parameters: obj({
       action: str({ description: '操作类型：status / models / add / kill。' }),
       name: opt(str({ description: '成员名（add / kill 使用）：小写字母/数字/-/_，1–24 位。' })),
