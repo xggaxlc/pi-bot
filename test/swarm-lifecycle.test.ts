@@ -2347,3 +2347,65 @@ test('Commit 1: overview guards, stopSwarmsForConversation count, fork killed/AC
   });
   assert.equal(await cws.ensure('sw_ro_env'), roDm);
 });
+
+test('Commit 3: workDir propagates into addMembers brief without duplication and DM anti-split-brain note gates on active dedicated coordinator', async () => {
+  const { setSwarmCoordinatorWorkConversation } = await import('../src/db/swarms.js');
+  const { formatMemberBriefBody } = await import('../src/runtime/swarm/coordinator-kickoff.js');
+  const bot = platform.store.createBot({ name: 'SwarmCommit3WorkDirBot', model: primaryModel });
+  const dm = String((await platform.ensureDmThread(bot.id)).id);
+
+  // No active swarm -> empty DM note.
+  assert.equal(platform.swarms.activeDmAntiSplitBrainNote(dm), '');
+
+  const created = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: dm,
+    goal: 'verify workDir and anti-split-brain note',
+    workDir: '/tmp/shared-anchor',
+    skipKickoff: true,
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  const swId = created.swarm.id;
+  assert.equal(created.swarm.workDir, '/tmp/shared-anchor');
+
+  // Active swarm without coordinatorWorkConversationId yet -> still empty note.
+  assert.equal(platform.swarms.activeDmAntiSplitBrainNote(dm), '');
+
+  // Once dedicated coordinator session exists -> 2-line note appears.
+  setSwarmCoordinatorWorkConversation(platform.db.db, swId, `swc:${swId}`, Date.now());
+  const note = platform.swarms.activeDmAntiSplitBrainNote(dm);
+  assert.match(note, /\[Swarm 运行中\]/);
+  assert.match(note, /swarm_post/);
+  assert.equal(note.split('\n').length, 2);
+
+  // ConversationService actually prepends the note into model input for active dedicated-coordinator DM (and omits when absent).
+  const preparedWithNote = await (platform.conversations as any).prepareUserInput(
+    bot.id,
+    'check progress',
+    [],
+    undefined,
+    [],
+    { extraPrefix: note },
+  );
+  const textWithNote = typeof preparedWithNote.content === 'string'
+    ? preparedWithNote.content
+    : JSON.stringify(preparedWithNote.content);
+  assert.match(textWithNote, /\[Swarm 运行中\]/);
+  const preparedPlain = await (platform.conversations as any).prepareUserInput(bot.id, 'check progress', []);
+  const textPlain = typeof preparedPlain.content === 'string'
+    ? preparedPlain.content
+    : JSON.stringify(preparedPlain.content);
+  assert.doesNotMatch(textPlain, /\[Swarm 运行中\]/);
+
+  // addMembers prepends workDir when absent, does not duplicate when already in brief.
+  const m1 = await platform.swarms.addMembers({ swarmId: swId, name: 'dev-a', brief: 'implement feature' });
+  assert.equal(m1.ok, true, m1.message);
+  const msg1 = platform.swarms.listMessages(swId, { limit: 20 }).find((m) => m.author === 'coordinator' && m.mentions.includes('dev-a'));
+  assert.ok(msg1?.body.includes('工作目录：/tmp/shared-anchor'));
+  assert.equal(formatMemberBriefBody('dev-b', 'work in /tmp/shared-anchor directly', '/tmp/shared-anchor'), '@dev-b work in /tmp/shared-anchor directly');
+
+  // Paused / closed swarm clears the note.
+  await platform.swarms.pauseSwarm(swId, 'user_paused');
+  assert.equal(platform.swarms.activeDmAntiSplitBrainNote(dm), '');
+});

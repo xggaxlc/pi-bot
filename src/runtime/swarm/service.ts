@@ -42,7 +42,8 @@ import {
 import { SwarmActivityTracker } from './activity.js';
 import { SwarmStallMonitor } from './monitor.js';
 import { CoordinatorWorkSession } from './coordinator-work-session.js';
-import { writeSwarmCardAndKickoff } from './create-swarm-io.js';
+import { formatActiveDmSwarmNote, formatMemberBriefBody } from './coordinator-kickoff.js';
+import { resolveSwarmEnvAndWorkDir, writeSwarmCardAndKickoff } from './create-swarm-io.js';
 import { inspectMemberInsertState, validateMemberForkSource } from './member-tree.js';
 import { SwarmRouter } from './router.js';
 import {
@@ -262,18 +263,9 @@ export class SwarmService {
     const deadlineMs = deadlineMin * 60_000;
     const coordThreadDoc = await this.deps.harness().snapshot(AppThread, conversationIdOf(conversationId), bgCtx).catch(() => undefined);
     const envId = resolveConversationEnvId(coordThreadDoc?.env, bot.defaultEnv);
-    if (!isLocalEnvId(envId)) {
-      const envCfg = getEnvironment(envId);
-      if (!envCfg) {
-        return { ok: false, code: 'bad_args', message: `未知远程环境「${envId}」。` };
-      }
-      if (envCfg.enabled === false) {
-        return { ok: false, code: 'bad_args', message: `远程环境「${envCfg.name}」（${envId}）已停用。` };
-      }
-      if (envCfg.readOnly === true) {
-        return { ok: false, code: 'bad_args', message: `远程环境「${envCfg.name}」（${envId}）已标记为只读，不能开启 Swarm。` };
-      }
-    }
+    const envRes = resolveSwarmEnvAndWorkDir({ envId, explicitWorkDir: input.workDir, bot, store: this.deps.store });
+    if (!envRes.ok) return { ok: false, code: 'bad_args', message: envRes.message };
+    const { workDir } = envRes;
     try {
       insertSwarm(this.deps.db.db, {
         id,
@@ -282,6 +274,7 @@ export class SwarmService {
         title,
         goal,
         envId,
+        workDir,
         maxMembers,
         maxConcurrent,
         maxBoardMessages,
@@ -418,7 +411,7 @@ export class SwarmService {
         return { ok: false, message: `成员「${memberName}」已存在，请换一个名称。` };
       }
       const shardBrief = tasks && tasks.length > 0 ? `${brief}\n\n本分片负责：${tasks[idx]}` : brief;
-      const bodyLen = Array.from(`@${memberName} ${shardBrief}`).length;
+      const bodyLen = Array.from(formatMemberBriefBody(memberName, shardBrief, swarm.workDir)).length;
       if (bodyLen > MAX_BOARD_BODY_CHARS) {
         return {
           ok: false,
@@ -561,7 +554,7 @@ export class SwarmService {
           author: parentName || 'coordinator',
           kind: 'brief',
           mentions: [memberName],
-          body: `@${memberName} ${shardBrief}`,
+          body: formatMemberBriefBody(memberName, shardBrief, swarm.workDir),
           skipAutoWakeBudget: true,
           ignoreProseMentions: true,
         },
@@ -767,11 +760,25 @@ export class SwarmService {
     };
   }
 
+  activeDmAntiSplitBrainNote(conversationId: string): string {
+    return formatActiveDmSwarmNote(getActiveSwarmByConversation(this.deps.db.db, conversationId), conversationId);
+  }
+
   async stopSwarmsForConversation(conversationId: string, reason = 'stop_all'): Promise<number> {
     const swarm = getActiveSwarmByConversation(this.deps.db.db, conversationId);
     if (!swarm) return 0;
     const res = await this.pauseSwarm(swarm.id, reason);
     return res.ok && res.changed ? 1 : 0;
+  }
+
+  async cancelActiveSwarmForConversation(
+    conversationId: string,
+    summary = '主对话重置，已取消当前 Swarm',
+  ): Promise<number> {
+    const swarm = getActiveSwarmByConversation(this.deps.db.db, conversationId);
+    if (!swarm) return 0;
+    const res = await this.closeSwarm({ swarmId: swarm.id, outcome: 'cancelled', summary, waitForLock: true });
+    return res.ok ? 1 : 0;
   }
 
   /** 删 Bot 时取消该 Bot 下所有未结束的 Swarm（中止协调者与成员唤醒/任务/后台作业）。 */

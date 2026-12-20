@@ -366,9 +366,17 @@ export class Platform {
   }
   async archiveThread(conversationId: string, archived: boolean): Promise<void> { return await this.conversations.archiveThread(conversationId, archived); }
   async refreshMemory(conversationId: string): Promise<void> { await this.threads.refreshMemory(conversationId); }
-  async resetThread(conversationId: string, handoff?: string): Promise<void> {
+  async resetThread(
+    conversationId: string,
+    handoff?: string,
+    options?: { swarmAction?: 'pause' | 'cancel' },
+  ): Promise<void> {
     const botId = this.threads?.botIdOf(conversationId);
-    await this.swarms.stopSwarmsForConversation(conversationId, 'topic_reset');
+    if (options?.swarmAction === 'cancel') {
+      await this.swarms.cancelActiveSwarmForConversation(conversationId, '主对话重置，已取消当前 Swarm');
+    } else {
+      await this.swarms.stopSwarmsForConversation(conversationId, 'topic_reset');
+    }
     await this.conversations.resetThread(conversationId, handoff);
     if (botId) this.collab.resetBotMessageStreak(botId);
   }

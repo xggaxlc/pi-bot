@@ -37,6 +37,7 @@ export function formatSwarmStatusText(detail: SwarmDetailView): string {
     `状态：${detail.status}${detail.pauseReason ? `（${detail.pauseReason}）` : ''}`,
     `目标：${detail.goal}`,
     `环境：${detail.envId || 'local'}`,
+    ...(detail.workDir ? [`工作目录：${detail.workDir}`] : []),
     `预算：成员 ${detail.memberCounts.total - detail.memberCounts.killed}/${detail.maxMembers} · 并发上限 ${detail.maxConcurrent} · 层级上限 ${detail.maxDepth ?? 2} · 单成员下级上限 ${detail.maxChildrenPerMember ?? 6} · Bot 消息 ${detail.botMessageCount}/${detail.maxBoardMessages} · 连续自动唤醒 ${detail.autoWakeCount}/${detail.maxAutoWakes} · 当前 seq=${detail.boardSeq}`,
   ];
   if (detail.members.length === 0) {
@@ -203,6 +204,7 @@ export async function runSwarmManagementTool(
       conversationId,
       goal,
       title: typeof args.title === 'string' ? args.title : undefined,
+      ...(typeof args.workDir === 'string' ? { workDir: args.workDir } : {}),
       skipKickoff: true,
     });
     if (!res.ok) {
@@ -216,6 +218,7 @@ export async function runSwarmManagementTool(
       `Swarm 已创建：${swarm.title}（\`${swarm.id}\`）`,
       `目标：${swarm.goal}`,
       `环境：${swarm.envId || 'local'}`,
+      ...(swarm.workDir ? [`工作目录：${swarm.workDir}`] : []),
       `预算：成员上限 ${swarm.maxMembers} · 并发上限 ${swarm.maxConcurrent} · 层级上限 ${swarm.maxDepth ?? 2} · 单成员下级上限 ${swarm.maxChildrenPerMember ?? 6} · Bot 消息上限 ${swarm.maxBoardMessages} · 连续自动唤醒上限 ${swarm.maxAutoWakes}${deadlineMin ? ` · 截止 ${deadlineMin} 分钟` : ''}`,
       '已写入主对话 Swarm 锚点卡；请继续按 swarm 技能流程拆解任务、添加成员。需要协作编排规范时可 skill_read("swarm")。',
     ];

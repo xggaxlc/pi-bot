@@ -209,4 +209,5 @@ export const zhHantSwarm = {
   'swarm.notice.closeAction': '收口',
   'swarm.notice.expandSummary': '展開摘要',
   'swarm.notice.collapseSummary': '收起摘要',
+  'swarm.section.historyToggle': '歷史 Swarm（{count}）',
 } as const;

@@ -100,13 +100,19 @@ export async function sendUserMessage(this: ConversationServiceInternal, input: 
       // drops anything still queued, so those items are put back behind the new message.
       // A tool waiting on approval never goes idle, so those prompts are declined as abort starts.
       const clientSubmissionId = normalizeClientSubmissionId(input.clientSubmissionId);
+      const activeSwarmNote = this.deps.activeSwarmDmNote?.(conversationId) || '';
       const prepared = await this.prepareUserInput(
         input.botId,
         input.text,
         input.files ?? [],
         reply,
         input.stagedUploads ?? [],
-        { skipModelExpansion: isAcpDirect, existingAttachments: input.existingAttachments, clientSubmissionId },
+        {
+          skipModelExpansion: isAcpDirect,
+          existingAttachments: input.existingAttachments,
+          clientSubmissionId,
+          ...(activeSwarmNote ? { extraPrefix: activeSwarmNote } : {}),
+        },
       );
 
       if (isAcpDirect && bot) {
@@ -191,7 +197,8 @@ export function buildAcpDirectSendInput(
     prepared.savedPaths.length > 0
       ? `\n\n附件本地路径：\n${prepared.savedPaths.map((filePath) => `- ${filePath}`).join('\n')}`
       : '';
-  const modelPrompt = `${reply ? replyContext(reply) : ''}${text.trim()}${attachmentsNote}`;
+  const activeSwarmNote = this.deps.activeSwarmDmNote?.(conversationId) || '';
+  const modelPrompt = `${activeSwarmNote ? `${activeSwarmNote}\n\n` : ''}${reply ? replyContext(reply) : ''}${text.trim()}${attachmentsNote}`;
   return {
     conversation,
     conversationId,
@@ -213,7 +220,12 @@ export async function prepareUserInput(
   files: IncomingFile[],
   reply?: MessageReply,
   stagedUploads: readonly string[] = [],
-  options: { skipModelExpansion?: boolean; existingAttachments?: readonly ExistingAttachmentRef[]; clientSubmissionId?: string } = {},
+  options: {
+    skipModelExpansion?: boolean;
+    existingAttachments?: readonly ExistingAttachmentRef[];
+    clientSubmissionId?: string;
+    extraPrefix?: string;
+  } = {},
 ): Promise<{
   content: UserContent;
   entry: JsonValue;
@@ -259,7 +271,7 @@ export async function prepareUserInput(
   }
   // 当前时间放在**这条 user 消息的开头**，不进 system 前缀：写进历史后这一段就不再变，缓存只多一条消息；
   // 放进 system 则每分钟都换一次前缀，整段缓存全部失效。
-  const modelText = `${reply ? replyContext(reply) : ''}${buildUserModelText(expandedText, undefined, {
+  const modelText = `${options.extraPrefix ? `${options.extraPrefix}\n\n` : ''}${reply ? replyContext(reply) : ''}${buildUserModelText(expandedText, undefined, {
     preserveSkillTags: slashCommand?.kind === 'skill',
   })}`;
   const built = modelContent(modelText, saved);

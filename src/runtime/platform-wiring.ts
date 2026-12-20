@@ -323,6 +323,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
       syncWorkSessionMeta(conversationId, { contextTokens }),
     onConversationAgentConfig: (conversationId, config) => syncWorkSessionMeta(conversationId, config),
     onAcpTurnUsage: (report) => recordAcpTurnUsage({ db: host.db }, report),
+    activeSwarmDmNote: (conversationId) => swarms?.activeDmAntiSplitBrainNote(conversationId) ?? '',
   });
   activityFeed = new ActivityFeed({
     db: host.db,

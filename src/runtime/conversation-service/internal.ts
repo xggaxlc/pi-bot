@@ -142,7 +142,12 @@ export interface ConversationServiceInternal {
     files: IncomingFile[],
     reply?: MessageReply,
     stagedUploads?: readonly string[],
-    options?: { skipModelExpansion?: boolean; existingAttachments?: readonly ExistingAttachmentRef[]; clientSubmissionId?: string },
+    options?: {
+      skipModelExpansion?: boolean;
+      existingAttachments?: readonly ExistingAttachmentRef[];
+      clientSubmissionId?: string;
+      extraPrefix?: string;
+    },
   ): Promise<{
       content: UserContent;
       entry: JsonValue;

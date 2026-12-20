@@ -16,7 +16,11 @@ export function registerThreadLifecycle(app: Hono, platform: Platform): void {
   app.post('/api/threads/:conversationId/reset', async (c) => {
     const body = await parseJsonBody(c, resetThreadSchema, { fallback: {} });
     try {
-      await platform.resetThread(c.req.param('conversationId'), body.handoff);
+      await platform.resetThread(
+        c.req.param('conversationId'),
+        body.handoff,
+        body.swarmAction ? { swarmAction: body.swarmAction } : undefined,
+      );
       return c.json({ ok: true });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);

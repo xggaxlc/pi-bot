@@ -13,6 +13,7 @@ export const archiveThreadSchema = obj({
 
 export const resetThreadSchema = obj({
   handoff: opt(str()),
+  swarmAction: opt(oneOf(['pause', 'cancel'] as const)),
 });
 
 const existingAttachmentSchema = obj({

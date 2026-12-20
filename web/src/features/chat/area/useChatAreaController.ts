@@ -17,12 +17,14 @@ import { subagentAsTask } from '../handoff/handoffDescribe';
 import { openWork } from '../../../store/state';
 import { stoppableCount as countStoppableWork } from '../../../lib/stoppableCount';
 import { resolveNextTopicId } from '../../../lib/topicBoundary';
+import { useSwarmSelector } from '../../../store/swarmStore';
 import type { TopicsPanelData } from '../../sidebar/TopicList';
 import { t as translate } from '../../../lib/i18n';
 
 export interface UseChatAreaControllerParams {
   activeBot: BotConfig | null;
   allBots: BotConfig[];
+  conversationId?: string | null;
   entries: ThreadEntry[];
   liveState: LiveStateView | null;
   tasks: BoardTask[];
@@ -36,7 +38,7 @@ export interface UseChatAreaControllerParams {
     stagedUploads?: string[],
     existingAttachments?: ThreadAttachment[],
   ) => Promise<void>;
-  onResetThread: () => Promise<void>;
+  onResetThread: (options?: { swarmAction?: 'pause' | 'cancel' }) => Promise<void>;
   onAbortThread?: () => Promise<void>;
   snapToBottomForSend: () => void;
   detailScheduleId?: string | null;
@@ -53,6 +55,7 @@ export interface UseChatAreaControllerParams {
 export function useChatAreaController({
   activeBot,
   allBots,
+  conversationId = null,
   entries,
   liveState,
   tasks,
@@ -75,8 +78,19 @@ export function useChatAreaController({
   const [previewCompaction, setPreviewCompaction] = useState<ThreadEntry | null>(null);
   const [dismissedCompactionError, setDismissedCompactionError] = useState<string | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [resetSwarmAction, setResetSwarmAction] = useState<'pause' | 'cancel'>('pause');
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState('');
+  const hasActiveSwarmForReset = useSwarmSelector((s) => {
+    if (!conversationId) return false;
+    const list = s.byConversation[conversationId];
+    return Boolean(list?.some((sw) => sw.status === 'active' || sw.status === 'paused' || sw.status === 'closing'));
+  });
+  const canCancelSwarmForReset = useSwarmSelector((s) => {
+    if (!conversationId) return false;
+    const list = s.byConversation[conversationId];
+    return Boolean(list?.some((sw) => sw.status === 'active' || sw.status === 'paused'));
+  });
   const [stopAllOpen, setStopAllOpen] = useState(false);
   const [openTopic, setOpenTopic] = useState<Topic | null>(null);
 
@@ -138,14 +152,14 @@ export function useChatAreaController({
     setResetting(true);
     setResetError('');
     try {
-      await onResetThread();
+      await onResetThread(canCancelSwarmForReset && resetSwarmAction === 'cancel' ? { swarmAction: 'cancel' } : undefined);
     } catch (err) {
       setResetError(translate('chat.controller.resetFailed', { error: err instanceof Error ? err.message : String(err) }));
       throw err;
     } finally {
       setResetting(false);
     }
-  }, [onResetThread, resetting]);
+  }, [canCancelSwarmForReset, onResetThread, resetSwarmAction, resetting]);
 
   const botById = useCallback((id?: string) => (id ? allBots.find((b) => b.id === id) : undefined), [allBots]);
 
@@ -166,6 +180,7 @@ export function useChatAreaController({
   const lastResetSeqRef = useRef(openResetSeq);
   useEffect(() => {
     if (openResetSeq > lastResetSeqRef.current && activeBot) {
+      setResetSwarmAction('pause');
       setConfirmResetOpen(true);
     }
     lastResetSeqRef.current = openResetSeq;
@@ -291,6 +306,10 @@ export function useChatAreaController({
     dismissedCompactionError,
     confirmResetOpen,
     setConfirmResetOpen,
+    hasActiveSwarmForReset,
+    canCancelSwarmForReset,
+    resetSwarmAction,
+    setResetSwarmAction,
     resetting,
     resetError,
     setResetError,
