@@ -1,1 +1,1 @@
-仅在主对话管理 Swarm：用户明确要求时 create；查状态/模型、加分身或 ACP 智能体（acpAgentId，不可设模型/fork）、切模型、概览、暂停恢复、终止或收口。
+管理 Swarm：主对话全权管理（create 须用户要求）；成员限 status/models/add（按层级分裂）/kill（仅子树）。

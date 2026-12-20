@@ -205,6 +205,7 @@ test('2. allowedToolsForKind：dm 拿全部 4 个；swarm 只拿消息板 3 个 
     'list_tasks',
     'routine_list',
     'routine_history',
+    'swarm',
     'swarm_post',
     'swarm_read',
     'swarm_status',
@@ -212,7 +213,6 @@ test('2. allowedToolsForKind：dm 拿全部 4 个；swarm 只拿消息板 3 个 
     assert.equal(swarm.has(name), true, `swarm 应包含 ${name}`);
   }
   for (const name of [
-    'swarm',
     'assign_task',
     'message_task',
     'cancel_task',
@@ -344,18 +344,25 @@ test('5. dispatch：swarm 成员会话只用消息板工具，作者=成员名�
   assert.equal(killed.isError, true);
   assert.ok(killed.text.includes('已被终止'));
 
-  // 管理工具：allowedToolsForKind 过滤 → Swarm 成员专用拒绝文案
-  const management = await dispatch(services, memberCtx, 'swarm', { action: 'status' });
-  assert.equal(management.isError, true);
-  assert.equal(management.text, SWARM_MEMBER_MANAGEMENT_REFUSAL);
-  assert.ok(management.text.includes('@coordinator'));
+  // Swarm 成员拿受控 swarm 工具：只读 status 放行，全局控制 create/close/overview/pause 拒绝
+  const memberStatus = await dispatch(services, memberCtx, 'swarm', { action: 'status' });
+  assert.equal(Boolean(memberStatus.isError), false);
+  const memberCreate = await dispatch(services, memberCtx, 'swarm', { action: 'create', goal: 'nope' });
+  assert.equal(memberCreate.isError, true);
+  assert.ok(memberCreate.text.includes('仅允许调用 add'));
+  const directCreate = await runSwarmManagementBridgeTool(services, memberCtx as any, { action: 'close' });
+  assert.equal(directCreate.isError, true);
+  assert.ok(directCreate.text.includes('仅允许调用 add'));
 
-  // 纵深防御：绕过工具清单直接调 runSwarmManagementBridgeTool 也拒绝，且不触达 swarms
+  // 纵深防御：assignment / routine 等非 dm 非 swarm 会话直接调 runSwarmManagementBridgeTool 仍拒绝，且不触达 swarms
   const before = harness.calls.length;
-  const direct = await runSwarmManagementBridgeTool(services, memberCtx as any, { action: 'status' });
-  assert.equal(direct.isError, true);
-  assert.equal(direct.text, SWARM_MEMBER_MANAGEMENT_REFUSAL);
-  assert.equal(harness.calls.length, before, '非 dm 不应调用 SwarmService');
+  const directAssign = await runSwarmManagementBridgeTool(
+    services,
+    { botId: 'bot-1', conversationId: 'assign-cid', sessionKind: 'assignment' } as any,
+    { action: 'status' },
+  );
+  assert.equal(directAssign.isError, true);
+  assert.equal(harness.calls.length, before, '非 dm/swarm 不应调用 SwarmService');
 
   // 成员会话里被拒的其它工具沿用 session-kind 的 Swarm 出口提示
   const assign = await dispatch(services, memberCtx, 'assign_task', { to: 'bot-1', title: 't', spec: 's' });
@@ -664,19 +671,20 @@ test('9. HTTP bridge：各会话种类看到/能调用的 Swarm 工具', async (
 
     const swarm = await endpointFor('swarm', 'member-cid');
     const swarmTools = await swarm.list();
-    for (const name of ['swarm_post', 'swarm_read', 'swarm_status']) {
+    for (const name of ['swarm', 'swarm_post', 'swarm_read', 'swarm_status']) {
       assert.ok(swarmTools.includes(name), `swarm 缺少 ${name}`);
     }
-    assert.equal(swarmTools.includes('swarm'), false);
     for (const forbidden of ['assign_task', 'send_message', 'spawn_subagent', 'report_to_user', 'routine_create']) {
       assert.equal(swarmTools.includes(forbidden), false, `swarm 不应有 ${forbidden}`);
     }
     const swarmPost = await swarm.call('swarm_post', { body: 'hi' });
     assert.equal(Boolean(swarmPost.isError), false);
     assert.equal(swarmPost.text, 'posted#dev');
-    const swarmManagement = await swarm.call('swarm', { action: 'status' });
-    assert.equal(swarmManagement.isError, true);
-    assert.equal(swarmManagement.text, SWARM_MEMBER_MANAGEMENT_REFUSAL);
+    const swarmStatus = await swarm.call('swarm', { action: 'status' });
+    assert.equal(Boolean(swarmStatus.isError), false);
+    const swarmClose = await swarm.call('swarm', { action: 'close' });
+    assert.equal(swarmClose.isError, true);
+    assert.ok(swarmClose.text.includes('仅允许调用 add'));
 
     const assignment = await endpointFor('assignment', 'assign-cid');
     const assignmentTools = await assignment.list();

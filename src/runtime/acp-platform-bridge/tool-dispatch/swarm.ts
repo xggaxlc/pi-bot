@@ -1,6 +1,7 @@
 import type { PluginServices } from '../../services.js';
 import {
   runSwarmManagementTool,
+  runSwarmMemberManagementTool,
   runSwarmPostTool,
   runSwarmReadTool,
   runSwarmStatusTool,
@@ -30,17 +31,14 @@ export async function runSwarmManagementBridgeTool(
 ): Promise<BridgeToolResult> {
   const swarms = services.swarms;
   if (!swarms) return { text: SWARM_DISABLED_TEXT, isError: true };
-  // 纵深防御：非主对话一律拒绝管理工具，不依赖工具清单过滤。
-  if (context.sessionKind !== 'dm') {
-    return {
-      text:
-        context.sessionKind === 'swarm'
-          ? SWARM_MEMBER_MANAGEMENT_REFUSAL
-          : SWARM_MANAGEMENT_DM_ONLY_REFUSAL,
-      isError: true,
-    };
+  // 纵深防御：主对话拥有完整管理权，Swarm 成员仅限受控子树操作，其它会话一律拒绝。
+  if (context.sessionKind === 'dm') {
+    return await runSwarmManagementTool(swarms, actorOf(context), args);
   }
-  return await runSwarmManagementTool(swarms, actorOf(context), args);
+  if (context.sessionKind === 'swarm') {
+    return await runSwarmMemberManagementTool(swarms, actorOf(context), args);
+  }
+  return { text: SWARM_MANAGEMENT_DM_ONLY_REFUSAL, isError: true };
 }
 
 function boardActorOrRefusal(

@@ -285,7 +285,7 @@ test('swarm defaults follow global/bot settings and support large n > 16 batches
   const bot2 = platform.store.createBot({ name: 'SwarmSettingsBot', model: primaryModel });
   const dm2 = String((await platform.ensureDmThread(bot2.id)).id);
 
-  // Built-in defaults: 32 / 6 / 240 / 80.
+  // Built-in defaults: 48 / 8 / 400 / 160 / 2 / 6.
   const defRes = await platform.swarms.createSwarm({
     botId: bot2.id,
     conversationId: dm2,
@@ -293,10 +293,12 @@ test('swarm defaults follow global/bot settings and support large n > 16 batches
   });
   assert.equal(defRes.ok, true);
   if (!defRes.ok) return;
-  assert.equal(defRes.swarm.maxMembers, 32);
-  assert.equal(defRes.swarm.maxConcurrent, 6);
-  assert.equal(defRes.swarm.maxBoardMessages, 240);
-  assert.equal(defRes.swarm.maxAutoWakes, 80);
+  assert.equal(defRes.swarm.maxMembers, 48);
+  assert.equal(defRes.swarm.maxConcurrent, 8);
+  assert.equal(defRes.swarm.maxBoardMessages, 400);
+  assert.equal(defRes.swarm.maxAutoWakes, 160);
+  assert.equal(defRes.swarm.maxDepth, 2);
+  assert.equal(defRes.swarm.maxChildrenPerMember, 6);
 
   // Large batch n: 18 works (no longer capped at 16).
   const batchRes = await platform.swarms.addMembers({
@@ -311,10 +313,12 @@ test('swarm defaults follow global/bot settings and support large n > 16 batches
 
   // Global settings override built-in defaults.
   writeGlobalSettings({
-    'swarm.maxMembers': 48,
+    'swarm.maxMembers': 60,
     'swarm.maxConcurrent': 10,
-    'swarm.maxBoardMessages': 300,
-    'swarm.maxAutoWakes': 120,
+    'swarm.maxBoardMessages': 500,
+    'swarm.maxAutoWakes': 200,
+    'swarm.maxDepth': 3,
+    'swarm.maxChildrenPerMember': 8,
     'swarm.deadlineMin': 240,
   });
   const globalRes = await platform.swarms.createSwarm({
@@ -324,10 +328,12 @@ test('swarm defaults follow global/bot settings and support large n > 16 batches
   });
   assert.equal(globalRes.ok, true);
   if (!globalRes.ok) return;
-  assert.equal(globalRes.swarm.maxMembers, 48);
+  assert.equal(globalRes.swarm.maxMembers, 60);
   assert.equal(globalRes.swarm.maxConcurrent, 10);
-  assert.equal(globalRes.swarm.maxBoardMessages, 300);
-  assert.equal(globalRes.swarm.maxAutoWakes, 120);
+  assert.equal(globalRes.swarm.maxBoardMessages, 500);
+  assert.equal(globalRes.swarm.maxAutoWakes, 200);
+  assert.equal(globalRes.swarm.maxDepth, 3);
+  assert.equal(globalRes.swarm.maxChildrenPerMember, 8);
   await platform.swarms.closeSwarm({ swarmId: globalRes.swarm.id, outcome: 'completed' });
 
   // Per-bot overrides win over global settings.
@@ -344,8 +350,10 @@ test('swarm defaults follow global/bot settings and support large n > 16 batches
   if (!botRes.ok) return;
   assert.equal(botRes.swarm.maxMembers, 64);
   assert.equal(botRes.swarm.maxConcurrent, 12);
-  assert.equal(botRes.swarm.maxBoardMessages, 300);
-  assert.equal(botRes.swarm.maxAutoWakes, 120);
+  assert.equal(botRes.swarm.maxBoardMessages, 500);
+  assert.equal(botRes.swarm.maxAutoWakes, 200);
+  assert.equal(botRes.swarm.maxDepth, 3);
+  assert.equal(botRes.swarm.maxChildrenPerMember, 8);
   await platform.swarms.closeSwarm({ swarmId: botRes.swarm.id, outcome: 'completed' });
 });
 
@@ -606,11 +614,10 @@ test('G1/G2/G3/G8(F13)/G9: registry installs swarm-worker, local env preserved, 
     if (!installed) continue;
     for (const tool of installed.tools ?? []) allToolNames.add(tool.name);
   }
-  assert.ok(workerExt.tools && workerExt.tools.length === 3);
-  for (const toolName of ['swarm_post', 'swarm_read', 'swarm_status']) {
+  assert.ok(workerExt.tools && workerExt.tools.length === 4);
+  for (const toolName of ['swarm', 'swarm_post', 'swarm_read', 'swarm_status']) {
     assert.equal(allToolNames.has(toolName), true, `resolved member tools must include ${toolName}`);
   }
-  assert.equal(allToolNames.has('swarm'), false, 'member session must not expose coordinator swarm tool');
 
   // G3: swarm uses platform resolveConversationEnvId(thread.env, bot.defaultEnv); legacy explicit envId is ignored.
   upsertEnvironment({
@@ -1218,4 +1225,115 @@ test('closeSwarm persists closeSummary into overview with and without prior over
   const rowF = getSwarmRow(platform.db.db, sixth.swarm.id);
   assert.equal(rowF?.overview?.summary, 'Existing summary');
   assert.equal(rowF?.overview?.closeSummary, undefined);
+});
+
+test('swarm hierarchy: scoped L1->L2 spawn, maxDepth & maxChildrenPerMember caps, parent-aware brief/fallback, subtree kill, cascade kill', async () => {
+  const { runSwarmMemberManagementTool } = await import('../src/runtime/swarm/tool-actions.js');
+  const bot = platform.store.createBot({ name: 'SwarmHierarchyBot', model: primaryModel });
+  const convId = String((await platform.ensureDmThread(bot.id)).id);
+  const created = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'Hierarchy',
+    goal: 'Test 2-level worker splitting',
+    maxDepth: 2,
+    maxChildrenPerMember: 2,
+    maxMembers: 10,
+    skipKickoff: true,
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  const swId = created.swarm.id;
+
+  const l1a = await platform.swarms.addMembers({ swarmId: swId, name: 'lead-a', brief: 'Own area A' });
+  const l1b = await platform.swarms.addMembers({ swarmId: swId, name: 'peer-b', brief: 'Own area B' });
+  assert.equal(l1a.ok && l1b.ok, true);
+  const leadA = l1a.members![0]!;
+  const peerB = l1b.members![0]!;
+  assert.equal(leadA.depth, 1);
+  assert.equal(leadA.parentName, '');
+
+  const spawn1 = await runSwarmMemberManagementTool(
+    platform.swarms,
+    { botId: bot.id, conversationId: leadA.conversationId },
+    { action: 'add', name: 'sub-a1', brief: 'Check sub A1' },
+  );
+  assert.equal(Boolean(spawn1.isError), false, spawn1.text);
+  const spawn2 = await runSwarmMemberManagementTool(
+    platform.swarms,
+    { botId: bot.id, conversationId: leadA.conversationId },
+    { action: 'add', name: 'sub-a2', brief: 'Check sub A2' },
+  );
+  assert.equal(Boolean(spawn2.isError), false, spawn2.text);
+
+  const subA1 = platform.swarms.getSwarm(swId)!.members.find((m) => m.name === 'sub-a1')!;
+  assert.equal(subA1.parentName, 'lead-a');
+  assert.equal(subA1.depth, 2);
+
+  const briefMsg = platform.swarms
+    .listMessages(swId)
+    .find((m) => m.kind === 'brief' && m.mentions.includes('sub-a1'));
+  assert.equal(briefMsg?.author, 'lead-a');
+
+  await platform.swarms.router.autoPostFallbackReply(swId, 'sub-a1', 'Sub A1 result.');
+  const fallbackMsg = platform.swarms
+    .listMessages(swId)
+    .find((m) => m.author === 'sub-a1' && m.body.includes('[自动代发]'));
+  assert.ok(fallbackMsg);
+  assert.deepEqual(fallbackMsg!.mentions, ['lead-a']);
+  assert.match(fallbackMsg!.body, /^@lead-a \[自动代发\]/);
+
+  const spawn3 = await runSwarmMemberManagementTool(
+    platform.swarms,
+    { botId: bot.id, conversationId: leadA.conversationId },
+    { action: 'add', name: 'sub-a3', brief: 'Over per-member cap' },
+  );
+  assert.equal(spawn3.isError, true);
+  assert.match(spawn3.text, /单成员下级上限/);
+
+  const spawnL3 = await runSwarmMemberManagementTool(
+    platform.swarms,
+    { botId: bot.id, conversationId: subA1.conversationId },
+    { action: 'add', name: 'sub-l3', brief: 'Too deep' },
+  );
+  assert.equal(spawnL3.isError, true);
+  assert.match(spawnL3.text, /最大分裂层级/);
+
+  for (const forbidden of [
+    { action: 'pause' },
+    { action: 'close' },
+    { action: 'overview', summary: 'hack' },
+    { action: 'create', goal: 'nested' },
+  ]) {
+    const r = await runSwarmMemberManagementTool(
+      platform.swarms,
+      { botId: bot.id, conversationId: leadA.conversationId },
+      forbidden,
+    );
+    assert.equal(r.isError, true);
+  }
+  const killSibling = await runSwarmMemberManagementTool(
+    platform.swarms,
+    { botId: bot.id, conversationId: leadA.conversationId },
+    { action: 'kill', name: peerB.name },
+  );
+  assert.equal(killSibling.isError, true);
+  assert.match(killSibling.text, /无权终止/);
+
+  const killOwn = await runSwarmMemberManagementTool(
+    platform.swarms,
+    { botId: bot.id, conversationId: leadA.conversationId },
+    { action: 'kill', name: 'sub-a2', reason: 'no longer needed' },
+  );
+  assert.equal(Boolean(killOwn.isError), false, killOwn.text);
+  assert.equal(platform.swarms.getSwarm(swId)!.members.find((m) => m.name === 'sub-a2')?.state, 'killed');
+
+  const cascade = await platform.swarms.killMember({ swarmId: swId, name: 'lead-a', reason: 'stop branch' });
+  assert.equal(cascade.ok, true);
+  assert.deepEqual(cascade.killedDescendants, ['sub-a1']);
+  const finalMembers = platform.swarms.getSwarm(swId)!.members;
+  assert.equal(finalMembers.find((m) => m.name === 'lead-a')?.state, 'killed');
+  assert.equal(finalMembers.find((m) => m.name === 'sub-a1')?.state, 'killed');
+  assert.notEqual(finalMembers.find((m) => m.name === 'peer-b')?.state, 'killed');
+  await platform.swarms.closeSwarm({ swarmId: swId, outcome: 'completed' });
 });

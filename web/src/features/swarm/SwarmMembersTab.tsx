@@ -9,7 +9,10 @@ import {
   ChevronUp,
   CirclePause,
   Clock,
+  CornerDownRight,
   Cpu,
+  GitFork,
+  Layers,
   Loader2,
   MessageSquare,
   Skull,
@@ -32,12 +35,17 @@ import { useSlice } from '../../store/useStore';
 import { useI18n } from '../../lib/i18n';
 import { resolveWorkModelLabel } from '../chat/handoff/handoffDescribe';
 import { SwarmMemberTranscriptDialog } from './SwarmMemberTranscriptDialog';
+import { SwarmMembersTree } from './SwarmMembersTree';
 import {
   ACTIVE_MEMBER_GROUP_ORDER,
   TERMINAL_MEMBER_GROUP_ORDER,
+  ancestorMemberNames,
   avatarInitials,
   buildMemberActivityMap,
+  buildMemberTree,
+  countAliveDescendants,
   formatShortClock,
+  hasMemberHierarchy,
   isKnownSwarmMemberState,
   isSwarmTerminal,
   memberStopReasonKey,
@@ -170,7 +178,12 @@ export const SwarmMembersTab: React.FC<{
   const [viewingMember, setViewingMember] = useState<SwarmMemberView | null>(null);
   const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>({});
   const [showKilled, setShowKilled] = useState(false);
+  const [viewMode, setViewMode] = useState<'grouped' | 'tree'>('grouped');
+  const [expandedTreeNodes, setExpandedTreeNodes] = useState<Record<string, boolean>>({});
+  const [highlightedMember, setHighlightedMember] = useState<string | null>(null);
 
+  const hasHierarchy = useMemo(() => hasMemberHierarchy(swarm.members), [swarm.members]);
+  const effectiveViewMode = hasHierarchy ? viewMode : 'grouped';
   const terminal = isSwarmTerminal(swarm.status);
   const isSwarmMutable = swarm.status === 'active' || swarm.status === 'paused';
 
@@ -182,8 +195,13 @@ export const SwarmMembersTab: React.FC<{
   };
 
   const handleKill = async (member: SwarmMemberView) => {
+    const aliveSubCount = countAliveDescendants(swarm.members, member.name);
+    const confirmText =
+      aliveSubCount > 0
+        ? t('swarm.confirm.killCascade', { name: member.name, count: aliveSubCount })
+        : t('swarm.confirm.kill', { name: member.name });
     if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
-      if (!window.confirm(t('swarm.confirm.kill', { name: member.name }))) return;
+      if (!window.confirm(confirmText)) return;
     }
     setBusyMember(member.name);
     setError('');
@@ -198,6 +216,38 @@ export const SwarmMembersTab: React.FC<{
   };
 
   const activityByMember = useMemo(() => buildMemberActivityMap(messages), [messages]);
+  const treeRoots = useMemo(
+    () => (hasHierarchy ? buildMemberTree(swarm.members, swarm.status) : []),
+    [hasHierarchy, swarm.members, swarm.status],
+  );
+
+  const jumpToMemberInTree = (memberName: string) => {
+    const ancestors = ancestorMemberNames(swarm.members, memberName);
+    setExpandedTreeNodes((prev) => {
+      const next = { ...prev };
+      for (const name of ancestors) next[name] = true;
+      return next;
+    });
+    setHighlightedMember(memberName);
+    setViewMode('tree');
+  };
+
+  const toggleTreeNode = (memberName: string) => {
+    const findNode = (nodes: typeof treeRoots): (typeof treeRoots)[number] | undefined => {
+      for (const n of nodes) {
+        if (n.member.name === memberName) return n;
+        const hit = findNode(n.children);
+        if (hit) return hit;
+      }
+      return undefined;
+    };
+    const node = findNode(treeRoots);
+    const defaultExpanded = node ? node.workingDescendantCount > 0 || node.attentionDescendantCount > 0 : true;
+    setExpandedTreeNodes((prev) => {
+      const current = Object.prototype.hasOwnProperty.call(prev, memberName) ? Boolean(prev[memberName]) : defaultExpanded;
+      return { ...prev, [memberName]: !current };
+    });
+  };
 
   const groupedSections = useMemo(() => {
     const order = terminal ? TERMINAL_MEMBER_GROUP_ORDER : ACTIVE_MEMBER_GROUP_ORDER;
@@ -353,6 +403,18 @@ export const SwarmMembersTab: React.FC<{
               <span>{formatThinkingLabel(thinkingLevel)}</span>
             </span>
           ) : null}
+          {member.parentName?.trim() && (
+            <button
+              type="button"
+              data-testid="swarm-member-parent-link"
+              onClick={() => jumpToMemberInTree(member.name)}
+              className="inline-flex items-center gap-0.5 text-[10px] text-[var(--accent-brand)] hover:opacity-80 cursor-pointer truncate max-w-[140px]"
+              title={t('swarm.members.parentLink', { name: member.parentName })}
+            >
+              <CornerDownRight className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{member.parentName}</span>
+            </button>
+          )}
           {member.forkedFrom && (
             <span
               className="text-[10px] text-[var(--text-muted)] truncate max-w-[120px]"
@@ -400,7 +462,58 @@ export const SwarmMembersTab: React.FC<{
         <p className="text-[12px] text-[var(--text-muted)] text-center py-8">{t('swarm.members.empty')}</p>
       ) : (
         <div className="space-y-3">
-          {groupedSections.map((section) => {
+          {hasHierarchy && (
+            <div className="flex items-center justify-end">
+              <div
+                className="inline-flex items-center rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 shrink-0"
+                role="group"
+              >
+                <button
+                  type="button"
+                  data-testid="swarm-members-view-grouped"
+                  aria-pressed={effectiveViewMode === 'grouped'}
+                  onClick={() => setViewMode('grouped')}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                    effectiveViewMode === 'grouped'
+                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)] border border-transparent'
+                  }`}
+                >
+                  <Layers className="w-3 h-3" aria-hidden="true" />
+                  <span>{t('swarm.members.viewGrouped')}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="swarm-members-view-tree"
+                  aria-pressed={effectiveViewMode === 'tree'}
+                  onClick={() => setViewMode('tree')}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                    effectiveViewMode === 'tree'
+                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)] border border-transparent'
+                  }`}
+                >
+                  <GitFork className="w-3 h-3" aria-hidden="true" />
+                  <span>{t('swarm.members.viewTree')}</span>
+                </button>
+              </div>
+            </div>
+          )}
+          {effectiveViewMode === 'tree' ? (
+            <SwarmMembersTree
+              swarmStatus={swarm.status}
+              roots={treeRoots}
+              acpAgents={acpAgents}
+              availableModels={availableModels}
+              expandedNodes={expandedTreeNodes}
+              onToggleNode={toggleTreeNode}
+              highlightedMember={highlightedMember}
+              busyMember={busyMember}
+              canKillMembers={isSwarmMutable}
+              onViewTranscript={setViewingMember}
+              onKillMember={(m) => void handleKill(m)}
+            />
+          ) : groupedSections.map((section) => {
             const isKilledGroup = section.key === 'killed' || section.key === 'killed_terminal';
             const expanded = !isKilledGroup || showKilled;
             return (
@@ -441,12 +554,14 @@ export const SwarmMembersTab: React.FC<{
               </section>
             );
           })}
-          <div className="flex items-center flex-wrap justify-between gap-x-3 gap-y-0.5 text-[10.5px] text-[var(--text-muted)] px-0.5 pt-0.5">
-            <span>{t('swarm.members.coordinatorNote')}</span>
-            {hasOlder && (
-              <span data-testid="swarm-members-loaded-hint">{t('swarm.members.loadedMessagesHint')}</span>
-            )}
-          </div>
+          {(effectiveViewMode === 'grouped' || hasOlder) && (
+            <div className="flex items-center flex-wrap justify-between gap-x-3 gap-y-0.5 text-[10.5px] text-[var(--text-muted)] px-0.5 pt-0.5">
+              {effectiveViewMode === 'grouped' ? <span>{t('swarm.members.coordinatorNote')}</span> : <span />}
+              {hasOlder && (
+                <span data-testid="swarm-members-loaded-hint">{t('swarm.members.loadedMessagesHint')}</span>
+              )}
+            </div>
+          )}
         </div>
       )}
 

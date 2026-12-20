@@ -10,6 +10,7 @@ import {
   formatSwarmStatusText,
   parseKind,
   runSwarmManagementTool,
+  runSwarmMemberManagementTool,
   runSwarmPostTool,
   runSwarmReadTool,
   type SwarmToolResult,
@@ -148,7 +149,7 @@ export function createSwarmWorkerPlugin(services: PluginServices) {
   const resolveIdentity = async (
     api: Parameters<NonNullable<Parameters<typeof defineTool>[0]['execute']>>[1],
     ctx: Parameters<NonNullable<Parameters<typeof defineTool>[0]['execute']>>[2],
-  ): Promise<{ swarmId: string; memberName: string } | { error: string }> => {
+  ): Promise<{ swarmId: string; memberName: string; botId: string; conversationId: string } | { error: string }> => {
     const thread = await api.snapshot(AppThread, api.conversationId, ctx);
     if (!thread || thread.kind !== 'task' || !isSwarmMemberSession(thread)) {
       return { error: '这个工具只能在Swarm成员会话里调用。' };
@@ -159,8 +160,36 @@ export function createSwarmWorkerPlugin(services: PluginServices) {
     if (!detail) return { error: '所属Swarm不存在。' };
     const member = detail.members.find((m) => m.name === parsed.memberName);
     if (!member || member.state === 'killed') return { error: '当前成员已被终止，不能继续操作Swarm。' };
-    return parsed;
+    return { ...parsed, botId: thread.botId, conversationId: conversationKey(api.conversationId) };
   };
+
+  const swarmScoped = defineTool({
+    name: 'swarm',
+    description:
+      'Swarm 成员受控管理工具：仅支持 status / models / add（在未达最大层级时分裂下级并共用预算）/ kill（仅限自己拉起的下级）。全局控制归主对话协调者。',
+    parameters: obj({
+      action: str({ description: '操作类型：status / models / add / kill。' }),
+      name: opt(str({ description: '成员名（add / kill 使用）：小写字母/数字/-/_，1–24 位。' })),
+      role: opt(str({ description: 'add 可选：worker（默认）或 verifier。' })),
+      brief: opt(str({ description: 'add 必填：下级成员初始任务书，自包含并自动 @下级成员。' })),
+      model: opt(str({ description: 'add 可选：原生模型 provider/modelId 或唯一模型 id。' })),
+      thinkingLevel: opt(str({ description: 'add 可选：off / minimal / low / medium / high / xhigh / max。' })),
+      acpAgentId: opt(str({ description: 'add 可选：外部 ACP 智能体 id（与 model / thinkingLevel / fork 互斥）。' })),
+      fork: opt(str({ description: 'add 可选：继承上下文的成员名或 coordinator。' })),
+      n: opt(num({ description: 'add 可选：批量创建同质分身数量。' })),
+      tasks: opt(arr(str(), { description: 'add 可选：按分片任务列表创建 <name>-1..k。' })),
+      reason: opt(str({ description: 'kill 可选：终止原因。' })),
+    }, { open: true }),
+    execute: async (rawArgs, api, ctx) => {
+      if (!services.swarms) return { output: [{ type: 'text' as const, text: 'Swarm服务未启用。' }], isError: true };
+      const id = await resolveIdentity(api, ctx);
+      if ('error' in id) return { output: [{ type: 'text' as const, text: id.error }], isError: true };
+      const args = (rawArgs ?? {}) as Record<string, unknown>;
+      return toToolResult(
+        await runSwarmMemberManagementTool(services.swarms, { botId: id.botId, conversationId: id.conversationId }, args),
+      );
+    },
+  });
 
   const swarmPost = defineTool({
     name: 'swarm_post',
@@ -230,6 +259,6 @@ export function createSwarmWorkerPlugin(services: PluginServices) {
 
   return defineExtension({
     name: SWARM_WORKER_EXTENSION,
-    tools: [swarmPost, swarmRead, swarmStatus],
+    tools: [swarmScoped, swarmPost, swarmRead, swarmStatus],
   });
 }

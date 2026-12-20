@@ -34,8 +34,8 @@ after(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('BOT_DB_SCHEMA_VERSION bumped to 18 and swarms tables exist', () => {
-  assert.equal(BOT_DB_SCHEMA_VERSION, 18);
+test('BOT_DB_SCHEMA_VERSION bumped to 19 and swarms tables exist', () => {
+  assert.equal(BOT_DB_SCHEMA_VERSION, 19);
   const tables = sql
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'swarm%' ORDER BY name")
     .all() as { name: string }[];
@@ -317,7 +317,7 @@ test('extractAndValidateMentions enforces @all, @killed, unknown explicit, email
   assert.deepEqual(proseAndEmail, { ok: true, mentions: ['qa', 'coordinator'] });
 });
 
-test('G5: insertSwarm fallback defaults match SQL defaults (32/6/240/80)', () => {
+test('G5: insertSwarm fallback defaults match SQL defaults (48/8/400/160/2/6)', () => {
   const row = insertSwarm(sql, {
     id: 'sw_defaults',
     botId: 'bot-def',
@@ -326,10 +326,12 @@ test('G5: insertSwarm fallback defaults match SQL defaults (32/6/240/80)', () =>
     goal: 'Check default budgets',
     now: 1_700_000_040_000,
   });
-  assert.equal(row.maxMembers, 32);
-  assert.equal(row.maxConcurrent, 6);
-  assert.equal(row.maxBoardMessages, 240);
-  assert.equal(row.maxAutoWakes, 80);
+  assert.equal(row.maxMembers, 48);
+  assert.equal(row.maxConcurrent, 8);
+  assert.equal(row.maxBoardMessages, 400);
+  assert.equal(row.maxAutoWakes, 160);
+  assert.equal(row.maxDepth, 2);
+  assert.equal(row.maxChildrenPerMember, 6);
 });
 
 test('P2: Chinese-adjacent @mention matches without matching email addresses', () => {
@@ -529,4 +531,46 @@ test('normalizeSwarmOverviewForStatus and toSwarmView normalize terminal overvie
   assert.equal(cancelView.overview?.groups.some((g) => g.status === 'in_progress'), false);
   assert.equal(cancelView.overview?.groups[1]?.status, 'pending');
   assert.equal(cancelView.overview?.groups[2]?.status, 'blocked');
+});
+
+test('v18 -> v19 bot.db migration adds hierarchy columns idempotently and preserves rows', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { migrateBotDb } = await import('../src/db/schema.js');
+  const migDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-sw-mig19-'));
+  const raw = new DatabaseSync(path.join(migDir, 'legacy.db'));
+  try {
+    migrateBotDb(raw);
+    raw.exec('ALTER TABLE swarms DROP COLUMN max_depth');
+    raw.exec('ALTER TABLE swarms DROP COLUMN max_children_per_member');
+    raw.exec('ALTER TABLE swarm_members DROP COLUMN parent_name');
+    raw.exec('ALTER TABLE swarm_members DROP COLUMN depth');
+    raw.exec('PRAGMA user_version = 18');
+    raw.prepare(
+      `INSERT INTO swarms (id, bot_id, coordinator_conversation_id, title, goal, status, created_at, updated_at)
+       VALUES ('sw_v18', 'bot-old', '9200', 'Old', 'Goal', 'active', 1, 1)`,
+    ).run();
+    raw.prepare(
+      `INSERT INTO swarm_members (swarm_id, name, bot_id, conversation_id, role, state, acp_agent_id, created_at, updated_at)
+       VALUES ('sw_v18', 'dev', 'bot-old', '9201', 'worker', 'waiting', '', 1, 1)`,
+    ).run();
+
+    migrateBotDb(raw);
+    migrateBotDb(raw);
+    assert.equal((raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, BOT_DB_SCHEMA_VERSION);
+    const sw = raw.prepare("SELECT max_depth, max_children_per_member FROM swarms WHERE id = 'sw_v18'").get() as {
+      max_depth: number;
+      max_children_per_member: number;
+    };
+    assert.equal(sw.max_depth, 2);
+    assert.equal(sw.max_children_per_member, 6);
+    const mem = raw.prepare("SELECT parent_name, depth FROM swarm_members WHERE swarm_id = 'sw_v18' AND name = 'dev'").get() as {
+      parent_name: string;
+      depth: number;
+    };
+    assert.equal(mem.parent_name, '');
+    assert.equal(mem.depth, 1);
+  } finally {
+    raw.close();
+    fs.rmSync(migDir, { recursive: true, force: true });
+  }
 });

@@ -1,7 +1,8 @@
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
-import { normalizeSwarmOverviewForStatus, type SwarmView } from '../../contracts/swarm.js';
+import { normalizeSwarmOverviewForStatus, type SwarmMemberView, type SwarmView } from '../../contracts/swarm.js';
 import {
   appendSwarmMessageTx,
+  cancelQueuedSwarmWakesForMember,
   cancelQueuedSwarmWakesForSwarm,
   extendSwarmDeadline,
   getSwarmRow,
@@ -27,6 +28,34 @@ import {
 } from './types.js';
 
 const bgCtx: Context = BACKGROUND_CONTEXT;
+
+/** Cycle-safe BFS returning all descendants of `rootName` (top-down order). */
+export function collectDescendantNames(
+  members: readonly Pick<SwarmMemberView, 'name' | 'parentName'>[],
+  rootName: string,
+): string[] {
+  const childrenByParent = new Map<string, string[]>();
+  for (const m of members) {
+    const parent = (m.parentName ?? '').trim().toLowerCase();
+    if (!parent) continue;
+    const list = childrenByParent.get(parent);
+    if (list) list.push(m.name);
+    else childrenByParent.set(parent, [m.name]);
+  }
+  const visited = new Set<string>([rootName]);
+  const out: string[] = [];
+  const queue = [rootName];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const child of childrenByParent.get(current) ?? []) {
+      if (visited.has(child)) continue;
+      visited.add(child);
+      out.push(child);
+      queue.push(child);
+    }
+  }
+  return out;
+}
 
 const activeCloseLocks = new WeakMap<object, Set<string>>();
 
@@ -347,4 +376,93 @@ export async function handleSwarmDecisionAnswerControl(
   }
   // stay_paused: 保持暂停，不额外操作。
   return { ok: true };
+}
+
+export async function killMemberControl(
+  ctx: SwarmControlContext,
+  input: {
+    swarmId: string;
+    name: string;
+    reason?: string;
+    actorName?: string;
+  },
+): Promise<{ ok: boolean; message: string; member?: SwarmMemberView; killedDescendants?: string[] }> {
+  const swarm = getSwarmRow(ctx.deps.db.db, input.swarmId);
+  if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
+  if (swarm.status === 'completed' || swarm.status === 'cancelled') {
+    return { ok: false, message: 'Swarm已结束，无法再终止成员。' };
+  }
+  const allMembers = listSwarmMemberRows(ctx.deps.db.db, swarm.id);
+  const member = allMembers.find((m) => m.name === input.name);
+  if (!member) return { ok: false, message: `成员「${input.name}」不存在。` };
+  const actorName = (input.actorName ?? '').trim().toLowerCase();
+  if (actorName && actorName !== 'coordinator') {
+    const ownDescendants = new Set(collectDescendantNames(allMembers, actorName));
+    if (!ownDescendants.has(member.name)) {
+      return {
+        ok: false,
+        message: `无权终止成员「${member.name}」：成员只能终止自己拉起的下级成员。`,
+      };
+    }
+  }
+  if (member.state === 'killed') {
+    return { ok: true, message: `成员「${member.name}」此前已被终止。`, member, killedDescendants: [] };
+  }
+
+  const at = ctx.now();
+  const descendantNames = collectDescendantNames(allMembers, member.name);
+  const aliveDescendants = descendantNames
+    .map((name) => allMembers.find((m) => m.name === name))
+    .filter((m): m is SwarmMemberView => Boolean(m && m.state !== 'killed'));
+  // 自底向上中止与标记 killed，避免父级先死而下级继续消耗预算。
+  const stopOrder = [...aliveDescendants.reverse(), member];
+  const cascadedNames: string[] = [];
+  let targetUpdated: SwarmMemberView = member;
+
+  for (const target of stopOrder) {
+    const isRoot = target.name === member.name;
+    const targetReason = isRoot
+      ? (input.reason ?? '').trim()
+      : `父成员 ${member.name} 已终止（级联终止）`;
+    cancelQueuedSwarmWakesForMember(ctx.deps.db.db, swarm.id, target.name, at);
+    await ctx.router.abortRuntimeTasksForMember(swarm.id, target.name);
+    ctx.deps.releaseApprovals?.(target.conversationId);
+    await ctx.deps.cancelFollowUpsForConversation?.(target.conversationId).catch(() => {});
+    await ctx.deps.stopBackgroundJobsForConversation?.(target.conversationId, targetReason || '成员已终止').catch(() => {});
+    await ctx.router.abortAcpRun(target.conversationId);
+    try {
+      const conv = await ctx.deps.harness().conversation(conversationIdOf(target.conversationId), bgCtx);
+      await conv?.abort(bgCtx);
+    } catch {
+      // best effort
+    }
+    const updated = updateSwarmMemberStateRow(ctx.deps.db.db, swarm.id, target.name, {
+      state: 'killed',
+      activeWakeId: '',
+      error: targetReason,
+      killedAt: at,
+      now: at,
+    })!;
+    ctx.router.publishEvent(swarm.id, 'member', { member: updated });
+    if (isRoot) targetUpdated = updated;
+    else cascadedNames.push(target.name);
+  }
+
+  const cascadeNote = cascadedNames.length > 0 ? `（同时级联终止下级：${cascadedNames.join('、')}）` : '';
+  const { message } = appendSwarmMessageTx(ctx.deps.db.db, {
+    swarmId: swarm.id,
+    author: 'system',
+    kind: 'system',
+    mentions: [],
+    body: `成员 ${member.name} 已被终止${cascadeNote}${input.reason ? `（原因：${input.reason}）` : ''}。`,
+    now: at,
+  });
+  ctx.router.publishEvent(swarm.id, 'message', { message });
+  await ctx.router.onWakeSettled(swarm.id, member.name);
+  return {
+    ok: true,
+    message: `已终止成员「${member.name}」${cascadeNote}。`,
+    member: targetUpdated,
+    killedDescendants: cascadedNames,
+  };
 }

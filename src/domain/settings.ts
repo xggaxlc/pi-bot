@@ -52,10 +52,12 @@ export const SETTINGS: SettingSpec[] = [
   { key: 'runtime.maxDepth', group: 'limits', label: 'Bot 协作最大层级', hint: '限制 Bot 之间连续转交任务的最大层数，防止无限嵌套委派。', type: 'int', default: 3, overridable: false, min: 1, max: 10 },
   { key: 'runtime.maxBotMessageStreak', group: 'limits', label: 'Bot 连续传话最大次数', hint: '同一对 Bot 在 10 分钟窗口内、无真实用户新消息介入时最多连续传话的次数，防止来回客套陷入死循环（默认 4 次）。', type: 'int', default: 4, overridable: false, min: 1, max: 50 },
   // Swarm 默认预算与上限；设为 overridable 便于单 Bot 按场景覆写。
-  { key: 'swarm.maxMembers', group: 'swarm', label: 'Swarm 默认成员上限', hint: '每个 Swarm 允许同时存活的最大分身数量（休眠成员零开销；默认 32，范围 1–100）。', type: 'int', default: 32, overridable: true, min: 1, max: 100 },
-  { key: 'swarm.maxConcurrent', group: 'swarm', label: 'Swarm 最大并发执行数', hint: '同一 Swarm 内最多同时运行的成员分身数，用于控制内存与模型并发限流（默认 6，范围 1–24）。', type: 'int', default: 6, overridable: true, min: 1, max: 24 },
-  { key: 'swarm.maxAutoWakes', group: 'swarm', label: '无人工介入连续自动唤醒上限', hint: '成员之间连续自动 @ 唤醒达到该次数后自动暂停并弹决定卡；人工插话可重置计数（默认 80，范围 4–500）。', type: 'int', default: 80, overridable: true, min: 4, max: 500 },
-  { key: 'swarm.maxBoardMessages', group: 'swarm', label: 'Swarm 消息板 Bot 发言上限', hint: '单个 Swarm 内成员与协调者累计在消息板发言的上限，超出后自动暂停等待拍板（默认 240，范围 10–2000）。', type: 'int', default: 240, overridable: true, min: 10, max: 2000 },
+  { key: 'swarm.maxDepth', group: 'swarm', label: 'Swarm 最大分裂层级', hint: '允许的成员嵌套深度：1 = 仅协调者 → worker，2 = 协调者 → worker → 二级 worker（默认 2，范围 1–4）。', type: 'int', default: 2, overridable: true, min: 1, max: 4 },
+  { key: 'swarm.maxChildrenPerMember', group: 'swarm', label: '单个成员最多下级数', hint: '单个 worker 允许直接拉起的存活下级数量上限，防止单个成员吃光房间名额（默认 6，范围 1–32）。', type: 'int', default: 6, overridable: true, min: 1, max: 32 },
+  { key: 'swarm.maxMembers', group: 'swarm', label: 'Swarm 默认成员上限', hint: '每个 Swarm 允许同时存活的最大分身数量（休眠成员零开销；默认 48，范围 1–100）。', type: 'int', default: 48, overridable: true, min: 1, max: 100 },
+  { key: 'swarm.maxConcurrent', group: 'swarm', label: 'Swarm 最大并发执行数', hint: '同一 Swarm 内最多同时运行的成员分身数，用于控制内存与模型并发限流（默认 8，范围 1–24）。', type: 'int', default: 8, overridable: true, min: 1, max: 24 },
+  { key: 'swarm.maxAutoWakes', group: 'swarm', label: '无人工介入连续自动唤醒上限', hint: '成员之间连续自动 @ 唤醒达到该次数后自动暂停并弹决定卡；人工插话可重置计数（默认 160，范围 4–500）。', type: 'int', default: 160, overridable: true, min: 4, max: 500 },
+  { key: 'swarm.maxBoardMessages', group: 'swarm', label: 'Swarm 消息板 Bot 发言上限', hint: '单个 Swarm 内成员与协调者累计在消息板发言的上限，超出后自动暂停等待拍板（默认 400，范围 10–2000）。', type: 'int', default: 400, overridable: true, min: 10, max: 2000 },
   { key: 'swarm.deadlineMin', group: 'swarm', label: 'Swarm 默认截止时长', hint: 'Swarm 从开启到自动暂停的最长持续时间（默认 180 分钟，范围 5–1440 分钟）。', type: 'int', unit: 'min', default: 180, overridable: true, min: 5, max: 1440 },
   { key: 'swarm.idleTimeoutMin', group: 'swarm', label: '成员与协调者空闲超时', hint: 'Swarm 成员与协调者单轮唤醒后连续无活动（无输出、工具调用或新条目）达到该时长即判定超时；期间有产出会自动续期（默认 30 分钟，范围 1–1440 分钟）。', type: 'int', unit: 'min', default: SWARM_IDLE_TIMEOUT_DEFAULT_MIN, overridable: true, min: 1, max: SWARM_MAX_IDLE_TIMEOUT_MIN },
   // Wall-clock limit of one shell tool call (R-a, C5-3). `bash`/`remote_bash` never had a default, so a

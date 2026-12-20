@@ -43,8 +43,9 @@ const log = createLogger('db');
  * - 16: add \`background_jobs.kind\` / \`acp_agent\` / \`acp_session_id\` for delegated ACP agent jobs.
  * - 17: add \`swarms\`, \`swarm_members\`, \`swarm_messages\`, and \`swarm_wakes\` tables for bounded native Swarm rooms.
  * - 18: add \`swarm_members.acp_agent_id\` for external ACP agent members (empty = native model member).
+ * - 19: add `swarms.max_depth` / `swarms.max_children_per_member` and `swarm_members.parent_name` / `swarm_members.depth` for configurable worker hierarchy.
  */
-export const BOT_DB_SCHEMA_VERSION = 18;
+export const BOT_DB_SCHEMA_VERSION = 19;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
@@ -120,6 +121,26 @@ function migrateSwarmMembers(db: DatabaseSync): void {
   if (!cols.has('acp_agent_id')) {
     db.exec("ALTER TABLE swarm_members ADD COLUMN acp_agent_id TEXT NOT NULL DEFAULT ''");
     log.info('added swarm_members.acp_agent_id');
+  }
+  // v19：Swarm 成员可配置层级分裂。旧行都是协调者直属的顶层成员（parent_name = '', depth = 1）。
+  if (!cols.has('parent_name')) {
+    db.exec("ALTER TABLE swarm_members ADD COLUMN parent_name TEXT NOT NULL DEFAULT ''");
+    log.info('added swarm_members.parent_name');
+  }
+  if (!cols.has('depth')) {
+    db.exec('ALTER TABLE swarm_members ADD COLUMN depth INTEGER NOT NULL DEFAULT 1');
+    log.info('added swarm_members.depth');
+  }
+  const swarmCols = new Set(
+    (db.prepare('PRAGMA table_info(swarms)').all() as { name: string }[]).map((column) => column.name),
+  );
+  if (!swarmCols.has('max_depth')) {
+    db.exec('ALTER TABLE swarms ADD COLUMN max_depth INTEGER NOT NULL DEFAULT 2');
+    log.info('added swarms.max_depth');
+  }
+  if (!swarmCols.has('max_children_per_member')) {
+    db.exec('ALTER TABLE swarms ADD COLUMN max_children_per_member INTEGER NOT NULL DEFAULT 6');
+    log.info('added swarms.max_children_per_member');
   }
 }
 

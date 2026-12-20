@@ -131,7 +131,7 @@ test('EventBus emits swarm events matching botId filter', async () => {
   }
 });
 
-test('GET /api/settings exposes all 6 swarm.* specs under group swarm', async () => {
+test('GET /api/settings exposes all 8 swarm.* specs under group swarm', async () => {
   const res = await app.request('/api/settings');
   assert.equal(res.status, 200);
   const body = (await res.json()) as {
@@ -142,16 +142,22 @@ test('GET /api/settings exposes all 6 swarm.* specs under group swarm', async ()
   assert.deepEqual(
     swarmSpecs.map((spec) => ({ key: spec.key, default: spec.default, overridable: spec.overridable })),
     [
-      { key: 'swarm.maxMembers', default: 32, overridable: true },
-      { key: 'swarm.maxConcurrent', default: 6, overridable: true },
-      { key: 'swarm.maxAutoWakes', default: 80, overridable: true },
-      { key: 'swarm.maxBoardMessages', default: 240, overridable: true },
+      { key: 'swarm.maxDepth', default: 2, overridable: true },
+      { key: 'swarm.maxChildrenPerMember', default: 6, overridable: true },
+      { key: 'swarm.maxMembers', default: 48, overridable: true },
+      { key: 'swarm.maxConcurrent', default: 8, overridable: true },
+      { key: 'swarm.maxAutoWakes', default: 160, overridable: true },
+      { key: 'swarm.maxBoardMessages', default: 400, overridable: true },
       { key: 'swarm.deadlineMin', default: 180, overridable: true },
       { key: 'swarm.idleTimeoutMin', default: 30, overridable: true },
     ],
   );
-  assert.equal(body.values['swarm.maxMembers'], 32);
-  assert.equal(body.values['swarm.maxConcurrent'], 6);
+  assert.equal(body.values['swarm.maxDepth'], 2);
+  assert.equal(body.values['swarm.maxChildrenPerMember'], 6);
+  assert.equal(body.values['swarm.maxMembers'], 48);
+  assert.equal(body.values['swarm.maxConcurrent'], 8);
+  assert.equal(body.values['swarm.maxAutoWakes'], 160);
+  assert.equal(body.values['swarm.maxBoardMessages'], 400);
   assert.equal(body.values['swarm.idleTimeoutMin'], 30);
 });
 

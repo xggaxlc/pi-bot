@@ -95,10 +95,12 @@ test('create 在 DM 下按默认预算创建 Swarm，并让 active 生效', asyn
   assert.equal(active.goal, 'Ship feature alpha  \nwith tests');
   assert.equal(active.envId, 'local');
   assert.equal(active.repoPath, '');
-  assert.equal(active.maxMembers, 32);
-  assert.equal(active.maxConcurrent, 6);
-  assert.equal(active.maxBoardMessages, 240);
-  assert.equal(active.maxAutoWakes, 80);
+  assert.equal(active.maxMembers, 48);
+  assert.equal(active.maxConcurrent, 8);
+  assert.equal(active.maxBoardMessages, 400);
+  assert.equal(active.maxAutoWakes, 160);
+  assert.equal(active.maxDepth, 2);
+  assert.equal(active.maxChildrenPerMember, 6);
   assert.ok(active.deadlineAt, '默认预算应当带截止时间');
   assert.equal(active.deadlineAt! - active.createdAt, 180 * 60_000);
 
@@ -106,7 +108,7 @@ test('create 在 DM 下按默认预算创建 Swarm，并让 active 生效', asyn
   assert.match(text, new RegExp(active.id));
   assert.match(text, /Ship feature alpha/);
   assert.match(text, /环境：local/);
-  assert.match(text, /预算：成员上限 32 · 并发上限 6 · Bot 消息上限 240 · 连续自动唤醒上限 80/);
+  assert.match(text, /预算：成员上限 48 · 并发上限 8 · 层级上限 2 · 单成员下级上限 6 · Bot 消息上限 400 · 连续自动唤醒上限 160/);
   assert.match(text, /已写入主对话 Swarm 锚点卡/);
   assert.doesNotMatch(text, /Kickoff 已触发/);
 
@@ -216,12 +218,16 @@ test('任务 / 分身 / sw: 成员 / 定时会话拿不到 swarm 管理工具且
     {
       label: 'Swarm 成员会话',
       taskId: formatSwarmTaskId('sw_tool', 'worker'),
-      memberTools: ['swarm_post', 'swarm_read', 'swarm_status'],
+      memberTools: ['swarm', 'swarm_post', 'swarm_read', 'swarm_status'],
     },
   ];
   for (const scenario of scenarios) {
     const names = toolNamesFor(botId, { kind: 'task', taskId: scenario.taskId });
-    assert.equal(names.has('swarm'), false, `${scenario.label}不能拿到 swarm 管理工具`);
+    if (scenario.memberTools) {
+      assert.equal(names.has('swarm'), true, `${scenario.label}应拿到受控 swarm 工具`);
+    } else {
+      assert.equal(names.has('swarm'), false, `${scenario.label}不能拿到 swarm 管理工具`);
+    }
     if (scenario.memberTools) {
       for (const workerTool of scenario.memberTools) {
         assert.equal(names.has(workerTool), true, `${scenario.label}应当保留成员协作工具 ${workerTool}`);

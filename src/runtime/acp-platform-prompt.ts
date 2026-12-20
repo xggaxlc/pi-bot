@@ -119,9 +119,9 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
     const swarmLines = [
       `- 你是当前 Swarm 的${swarmIdentity}；上面身份段里的 Bot 名称/人设/记忆沿用所属 Bot，仅供平台身份归属，不代表你是主对话协调者。`,
       workspaceLine,
-      '- 用 `swarm_post` 在共享消息板汇报进展或交卷：正文里用 `@coordinator` 或 `@成员名` 精确唤醒对应成员；交卷时写清 commit hash、改动清单与测试结论。',
-      '- 用 `swarm_read` 按序号翻页读板面历史，用 `swarm_status` 查看 Swarm 目标、成员花名册与剩余预算。',
-      '- 不要使用派单、开分身或给其他 Bot 发消息类工具（本会话未提供）；专注完成分配给你的子任务，预算与协调由 coordinator 掌握。',
+      '- 用 `swarm_post` 在共享消息板汇报进展或交卷：正文里用 `@父成员名`（顶层成员用 `@coordinator`）或 `@成员名` 精确唤醒对应成员；交卷时写清 commit hash、改动清单与测试结论。',
+      '- 用 `swarm_read` 按序号翻页读板面历史，用 `swarm_status` 查看 Swarm 目标、层级预算、成员花名册与剩余预算。',
+      '- 如子任务独立且未达最大层级，可用受控 `swarm` 工具（仅 `add` / `kill` 自己子树 / `status` / `models`）分裂下级成员并负责合拢验收；不要为了拆而拆。禁止使用派单、`spawn_subagent` 或给其他 Bot 发消息类工具，全局控制归 coordinator。',
     ];
     sections.push(`<swarm-member>\n${swarmLines.join('\n')}\n</swarm-member>`);
   }

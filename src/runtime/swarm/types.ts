@@ -18,16 +18,20 @@ import type { ThreadService } from '../threads.js';
 
 export const SWARM_TURN_TASK_NAME = 'app.swarm_turn';
 
-export const DEFAULT_MAX_MEMBERS = 32;
-export const DEFAULT_MAX_CONCURRENT = 6;
-export const DEFAULT_MAX_BOARD_MESSAGES = 240;
-export const DEFAULT_MAX_AUTO_WAKES = 80;
+export const DEFAULT_MAX_MEMBERS = 48;
+export const DEFAULT_MAX_CONCURRENT = 8;
+export const DEFAULT_MAX_BOARD_MESSAGES = 400;
+export const DEFAULT_MAX_AUTO_WAKES = 160;
+export const DEFAULT_MAX_DEPTH = 2;
+export const DEFAULT_MAX_CHILDREN_PER_MEMBER = 6;
 export const DEFAULT_DEADLINE_MIN = 180;
 export const DEFAULT_DEADLINE_MS = DEFAULT_DEADLINE_MIN * 60_000;
 export const SWARM_MAX_MEMBERS_CAP = 100;
 export const SWARM_MAX_CONCURRENT_CAP = 24;
 export const SWARM_MAX_BOARD_MESSAGES_CAP = 2000;
 export const SWARM_MAX_AUTO_WAKES_CAP = 500;
+export const SWARM_MAX_DEPTH_CAP = 4;
+export const SWARM_MAX_CHILDREN_PER_MEMBER_CAP = 32;
 export const SWARM_MAX_DEADLINE_MIN = 1440;
 export const PAIR_PING_PONG_LIMIT = 4;
 export const MAX_BOARD_BODY_CHARS = 8192;
@@ -117,6 +121,8 @@ export interface CreateSwarmInput {
   maxConcurrent?: number;
   maxBoardMessages?: number;
   maxAutoWakes?: number;
+  maxDepth?: number;
+  maxChildrenPerMember?: number;
   deadlineMin?: number;
   /** 为 true 时只写主对话锚点卡、不提交 kickoff 输入（工具 create 在模型当前回合执行，避免重复起协调者回合）。 */
   skipKickoff?: boolean;
@@ -132,6 +138,8 @@ export interface AddSwarmMembersInput {
   /** 外部 ACP 智能体 id（如 antigravity / codex / codebuddy）；与 model / thinkingLevel / fork 互斥。 */
   acpAgentId?: string;
   fork?: string;
+  /** 拉起该成员的父成员名（空串 = 协调者直属）。由服务端鉴权填充，不直接信任工具入参。 */
+  parentName?: string;
   n?: number;
   tasks?: string[];
 }

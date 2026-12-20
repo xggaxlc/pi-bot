@@ -561,12 +561,14 @@ export class SwarmRouter {
       points.length > MAX_FALLBACK_BODY_CHARS
         ? `${points.slice(0, MAX_FALLBACK_BODY_CHARS).join('')}…\n（正文已截断，完整内容请查看该分身会话。）`
         : trimmed;
-    const body = `@coordinator [自动代发] 分身 ${memberName} 本轮结束未主动发帖，以下是最终回复摘要：\n\n${clipped}`;
+    const member = getSwarmMemberRow(this.deps.db.db, swarmId, memberName);
+    const recipient = member?.parentName?.trim() || 'coordinator';
+    const body = `@${recipient} [自动代发] 分身 ${memberName} 本轮结束未主动发帖，以下是最终回复摘要：\n\n${clipped}`;
     await this.postMessage({
       swarmId,
       author: memberName,
       kind: 'update',
-      mentions: ['coordinator'],
+      mentions: [recipient],
       body,
       isAutoFallback: true,
     });
