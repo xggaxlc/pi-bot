@@ -76,7 +76,7 @@ function makeSwarms(active: any = makeSwarmDetail()): StubHarness {
   const swarms = {
     getActiveSwarm: (conversationId: string) => {
       record('getActiveSwarm', [conversationId]);
-      return conversationId === 'dm-cid' ? active : undefined;
+      return conversationId === 'dm-cid' || conversationId === 'swc-cid' ? active : undefined;
     },
     getMemberByConversation: (conversationId: string) => {
       record('getMemberByConversation', [conversationId]);
@@ -207,12 +207,15 @@ test('1. buildToolDefinitions 末尾追加 4 个固定顺序的 Swarm 工具，s
   assert.equal(buildSwarmToolDefinitions('swarm').length, 4);
 });
 
-test('2. allowedToolsForKind：dm 拿全部 4 个；swarm 拿受控 swarm + 消息板 3 个 + 通用工具；其它会话不暴露 Swarm 工具', () => {
+test('2. allowedToolsForKind：dm 与 swarm_coordinator 拿全部 4 个 + report_to_user；swarm 拿受控 swarm + 消息板 3 个 + 通用工具；其它会话不暴露 Swarm 工具', () => {
   const dm = allowedToolsForKind('dm');
   for (const name of SWARM_TOOL_NAMES) assert.equal(dm.has(name), true, `dm 应包含 ${name}`);
   for (const name of ['assign_task', 'send_message', 'spawn_subagent', 'report_to_user']) {
     assert.equal(dm.has(name), true, `dm 应保留 ${name}`);
   }
+  const coord = allowedToolsForKind('swarm_coordinator');
+  assert.deepEqual([...coord].sort(), [...dm].sort(), 'swarm_coordinator 工具集合应与 dm 一致（含 report_to_user）');
+  assert.equal(coord.has('routine_complete'), false);
 
   const swarm = allowedToolsForKind('swarm');
   for (const name of [
@@ -261,9 +264,9 @@ test('2. allowedToolsForKind：dm 拿全部 4 个；swarm 拿受控 swarm + 消�
   }
 });
 
-test('3. sessionKindOfTaskId：sw: 成员会话与 swc: 协调者工作会话映射为 swarm（其余种类不变）', () => {
+test('3. sessionKindOfTaskId：sw: 映射 swarm，swc: 映射 swarm_coordinator（其余种类不变）', () => {
   assert.equal(sessionKindOfTaskId('sw:sw_abc123:dev'), 'swarm');
-  assert.equal(sessionKindOfTaskId('swc:sw_abc123'), 'swarm');
+  assert.equal(sessionKindOfTaskId('swc:sw_abc123'), 'swarm_coordinator');
   assert.equal(sessionKindOfTaskId('sa-1234'), 'subagent');
   assert.equal(sessionKindOfTaskId('sched:task-1'), 'routine');
   assert.equal(sessionKindOfTaskId('task-1'), 'assignment');
@@ -497,8 +500,42 @@ test('7. ACP 平台 prompt：swarm 会话追加 <swarm-member> 段（worktree / 
   assert.ok(dmPrompt.includes('/skill:swarm'));
   assert.equal(dmPrompt.includes('<swarm-member>'), false);
 
+  const coordPrompt = buildAcpPlatformSystemPrompt({
+    bot,
+    store,
+    sessionKind: 'swarm_coordinator',
+    taskId: 'swc:sw_1',
+    threadTitle: 'Swarm 协调者：Alpha',
+  });
+  assert.ok(coordPrompt.includes('<swarm-coordinator>'));
+  assert.equal(coordPrompt.includes('<swarm-member>'), false);
+  assert.equal(coordPrompt.includes('Swarm「Swarm 协调者：'), false, '应去掉重复标题前缀');
+  for (const needle of [
+    'Swarm「Alpha」',
+    '`sw_1`',
+    '`swc:sw_1`',
+    'swarm_post',
+    'swarm_read',
+    'swarm_status',
+    'swarm',
+    '普通正文回复只留在本会话，用户看不到',
+    '默认自己决策',
+    'report_to_user',
+    'decision',
+    'app.work-answer',
+    'pause',
+    'close',
+    'create',
+  ]) {
+    assert.ok(coordPrompt.includes(needle), `swarm_coordinator prompt 缺少 ${needle}`);
+  }
+  const coordPromptBare = buildAcpPlatformSystemPrompt({ bot, store, sessionKind: 'swarm_coordinator' });
+  assert.ok(coordPromptBare.includes('<swarm-coordinator>'));
+  assert.ok(coordPromptBare.includes('当前 Swarm（会话 swc:）'));
+
   const assignmentPrompt = buildAcpPlatformSystemPrompt({ bot, store, sessionKind: 'assignment', taskId: 't1' });
   assert.equal(assignmentPrompt.includes('<swarm-member>'), false);
+  assert.equal(assignmentPrompt.includes('<swarm-coordinator>'), false);
   assert.equal(assignmentPrompt.includes('Swarm 管理工具'), false);
 });
 
@@ -908,6 +945,38 @@ test('10. 权限闸：rawName 不可信时 title 伪造不能绕过按 bash 评�
   assert.ok(
     audits.some((row) => row.decision === 'deny' && String(row.detail ?? '').includes('权限模式为 ask')),
     'swarm 会话 ask 拒绝应记 audit 并准确说明权限模式为 ask',
+  );
+
+  // swarm_coordinator 协调者工作会话 permissionMode:ask：同样 fail-closed，且审计文案与成员区分（P2-4）。
+  const coordAskHandler = createAcpPermissionHandler({
+    services: fakeServices,
+    botId: 'bot-1',
+    agentId: 'gate-ask',
+    conversationId: 'swc-cid',
+    cwd: testDir,
+    sessionKind: 'swarm_coordinator',
+    customAcpPath: acpPath,
+  });
+  const coordAsk = await coordAskHandler({ sessionId: 's1', options, toolCall: askToolCall });
+  assert.deepEqual(coordAsk, { outcome: { outcome: 'selected', optionId: 'reject' } });
+  assert.equal(deferred.length, 3, 'swarm_coordinator 会话 ask 不得调 deferredApproval 挂卡等待');
+  assert.ok(
+    audits.some(
+      (row) =>
+        row.conversationId === 'swc-cid' &&
+        row.decision === 'deny' &&
+        row.detail === 'Swarm 协调者会话权限模式为 ask，无法等待 ACP 权限审批。',
+    ),
+    'swarm_coordinator 会话 ask 拒绝应记独立审计文案',
+  );
+  assert.ok(
+    audits.some(
+      (row) =>
+        row.conversationId === 'swarm-cid' &&
+        row.decision === 'deny' &&
+        row.detail === 'Swarm 成员会话权限模式为 ask，无法等待 ACP 权限审批。',
+    ),
+    'swarm 成员会话 ask 拒绝文案应保持为成员',
   );
 
   // DM 会话 permissionMode:ask 保持原行为：照常走 deferredApproval。
@@ -2271,4 +2340,63 @@ test('15. ACP bridge dispatch：成员 swarm add 伪造 fork coordinator/兄弟/
     realSwarms.stop();
     botDb.close();
   }
+});
+
+
+test('16. dispatch：swarm_coordinator 可用管理工具与消息板工具（create 被拒）、report_to_user 透传、越界工具不落 assignment 文案', async () => {
+  const harness = makeSwarms();
+  const reportCalls: Array<Record<string, unknown>> = [];
+  const services = {
+    ...makeServices(harness.swarms),
+    reportToUser: async (input: Record<string, unknown>) => {
+      reportCalls.push(input);
+      if (input.kind !== 'decision') {
+        return { ok: false, code: 'bad_session', message: '协调者工作会话里 report_to_user 只用于 kind: "decision" 挂决定卡。' };
+      }
+      return { ok: true, code: 'written', message: '已挂决定卡。' };
+    },
+  };
+  const coordCtx = { botId: 'bot-1', conversationId: 'swc-cid', sessionKind: 'swarm_coordinator' as const };
+
+  const statusRes = await dispatch(services, coordCtx, 'swarm', { action: 'status' });
+  assert.equal(Boolean(statusRes.isError), false, statusRes.text);
+  const createRes = await dispatch(services, coordCtx, 'swarm', { action: 'create', goal: 'should fail' });
+  assert.equal(createRes.isError, true);
+  assert.match(createRes.text, /create 只能在用户主对话中发起/);
+
+  for (const [name, args] of [
+    ['swarm_post', { body: 'coord post' }],
+    ['swarm_read', { limit: 10 }],
+    ['swarm_status', {}],
+  ] as const) {
+    const res = await dispatch(services, coordCtx, name, args);
+    assert.equal(Boolean(res.isError), false, `${name}: ${res.text}`);
+  }
+
+  const decisionRes = await dispatch(services, coordCtx, 'report_to_user', {
+    kind: 'decision',
+    text: '选方案 A 还是 B？',
+    options: [{ label: 'A' }, { label: 'B' }],
+  });
+  assert.equal(Boolean(decisionRes.isError), false, decisionRes.text);
+  assert.equal(reportCalls.length, 1);
+  assert.equal(reportCalls[0]!.conversationId, 'swc-cid');
+  assert.equal(reportCalls[0]!.kind, 'decision');
+
+  const progressRes = await dispatch(services, coordCtx, 'report_to_user', { kind: 'progress', text: '进度' });
+  assert.equal(progressRes.isError, true);
+  assert.match(progressRes.text, /decision/);
+
+  // 越界工具走协调者专用拒绝，不落入 ASSIGNMENT_* / routine_complete 例外文案正确保留。
+  const unknownRes = await dispatch(services, coordCtx, 'request_secret', {});
+  assert.equal(unknownRes.isError, true);
+  assert.match(unknownRes.text, /协调者工作会话不支持调用工具 request_secret/);
+  const routineCompleteRes = await dispatch(services, coordCtx, 'routine_complete', { notify: false, summary: 'x' });
+  assert.equal(routineCompleteRes.isError, true);
+  assert.match(routineCompleteRes.text, /routine_complete 只能在定时任务的执行会话里用/);
+
+  // runSwarmManagementBridgeTool 第二道闸同样接受 swarm_coordinator 且拒绝 create。
+  const directCreate = await runSwarmManagementBridgeTool(services, coordCtx, { action: 'create', goal: 'x' });
+  assert.equal(directCreate.isError, true);
+  assert.match(directCreate.text, /create 只能在用户主对话中发起/);
 });

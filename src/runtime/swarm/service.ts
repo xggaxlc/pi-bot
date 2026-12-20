@@ -190,7 +190,7 @@ export class SwarmService {
     await this.coordinatorWork.notifyUserDm(swarmId, text, notice);
   }
 
-  /** 懒创建协调者独立工作会话（单飞 + CAS；失败/Phase 1 ACP 回退主对话）。 */
+  /** 懒创建协调者独立工作会话（单飞 + CAS；失败回退主对话）。 */
   ensureCoordinatorWorkConversation(swarmId: string): Promise<string> {
     return this.coordinatorWork.ensure(swarmId);
   }

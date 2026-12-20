@@ -287,6 +287,14 @@ test('runWorkerTurn: Swarm ACP 成员不继承 owner Bot 的 acpModel/acpThinkin
   );
   assert.equal(staleCache.status, 'completed');
   assert.deepEqual(seen[3], { agentId: 'agent-owner', model: undefined, thinkingLevel: undefined });
+  // swarm_coordinator 协调者工作会话继承 Bot 自身的 acpModel/acpThinkingLevel（不落入 dropOwnerAcpPrefs）。
+  const coordRunner = makeRunner(runPrompt, ownerBot, { taskId: 'swc:sw_1', title: 'Swarm 协调者：Alpha' });
+  const coord = await coordRunner.runWorkerTurn(
+    workerInput(fakeConversation().conversation, 'c-acp-coord', { bot: ownerBot, sessionKind: 'swarm_coordinator' }),
+  );
+  assert.equal(coord.status, 'completed');
+  assert.deepEqual(seen[4], { agentId: 'agent-owner', model: 'owner-model', thinkingLevel: 'high' });
+  coordRunner.dispose();
   swarmRunner.dispose();
   dmRunner.dispose();
 });

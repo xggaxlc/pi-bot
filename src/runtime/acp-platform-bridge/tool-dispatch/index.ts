@@ -77,6 +77,18 @@ const FOLLOWUP_TOOL_NAMES = new Set(['followup_set', 'followup_cancel', 'followu
 const EXT_MANAGEMENT_TOOL_NAMES = new Set(['ext_inspect', 'ext_save', 'ext_test', 'ext_apply', 'ext_manage']);
 
 function refuseDisallowedTool(sessionKind: AcpBridgeSessionKind, toolName: string): BridgeToolResult {
+  if (toolName === 'routine_complete') {
+    return {
+      text: NON_ROUTINE_COMPLETE_REFUSAL,
+      isError: true,
+    };
+  }
+  if (sessionKind === 'swarm_coordinator') {
+    return {
+      text: `Error: 协调者工作会话不支持调用工具 ${toolName}。`,
+      isError: true,
+    };
+  }
   if (toolName === 'assign_task') {
     return {
       text:
@@ -137,12 +149,6 @@ function refuseDisallowedTool(sessionKind: AcpBridgeSessionKind, toolName: strin
           : sessionKind === 'routine'
             ? ROUTINE_WORKER_REFUSAL
             : '当前会话不能修改或触发定时任务，请在主对话中操作。',
-      isError: true,
-    };
-  }
-  if (toolName === 'routine_complete') {
-    return {
-      text: NON_ROUTINE_COMPLETE_REFUSAL,
       isError: true,
     };
   }

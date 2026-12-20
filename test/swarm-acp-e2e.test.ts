@@ -91,7 +91,8 @@ test('e2e ACP 成员：协调者发板面消息触发成员 wake → ACP 回合�
   assert.equal(getSwarmWakeRow(platform.db.db, w1Wakes()[0]!.id)?.status, 'done');
 });
 
-test('e2e ACP 协调者：成员板面消息触发协调者 wake → ACP 协调者回合跑通并调 swarm_post', async () => {
+test('e2e ACP 协调者：走独立工作会话（app.swarm-wake 不进 DM），swarm_post/decision 决定卡可用，非 decision 与 create 被拒', async () => {
+  const { conversationIdOf } = await import('../src/domain/conversation-id.js');
   const acpBot = platform.store.createBot({ name: 'E2eAcpCoord', model, acpAgentId: 'fake-acp-agent' });
   const dm = String((await platform.ensureDmThread(acpBot.id)).id);
   const created = await platform.swarms.createSwarm({
@@ -106,10 +107,16 @@ test('e2e ACP 协调者：成员板面消息触发协调者 wake → ACP 协调�
   // 加一个原生成员用于占位（不会 wake）：用它作为发帖作者 @coordinator。
   const added = await platform.swarms.addMembers({ swarmId, name: 'probe', brief: 'native probe' });
   assert.equal(added.ok, true, added.message);
+  const body = [
+    'CALL_MCP:swarm_post:{"body":"ACP 协调者回帖成功"}',
+    'CALL_MCP:report_to_user:{"kind":"decision","text":"是否发布 v2？","options":[{"label":"发布"},{"label":"暂缓"}]}',
+    'CALL_MCP:report_to_user:{"kind":"progress","text":"不应写入主对话的进度"}',
+    'CALL_MCP:swarm:{"action":"create","goal":"should be refused"}',
+  ].join('\n');
   const post = await platform.swarms.postMessage({
     swarmId,
     author: 'probe',
-    body: 'CALL_MCP:swarm_post:{"body":"ACP 协调者回帖成功"}',
+    body,
     mentions: ['coordinator'],
   });
   assert.equal(post.ok, true, post.message);
@@ -125,11 +132,38 @@ test('e2e ACP 协调者：成员板面消息触发协调者 wake → ACP 协调�
   );
   assert.ok(fromCoord);
   for (const row of coordWakes()) assert.equal(row.status, 'done', `wake ${row.id} error: ${row.error}`);
-  // 协调者会话里应有 app.swarm-wake entry
-  const conv = await platform.harnessInstance.conversation(
-    (await import('../src/domain/conversation-id.js')).conversationIdOf(dm),
-    ctx,
+
+  // 工作会话已懒创建，app.swarm-wake 落在工作会话而不是 DM。
+  const workCid = platform.swarms.getSwarm(swarmId)!.coordinatorWorkConversationId ?? '';
+  assert.ok(workCid, 'ACP 协调者应懒建 coordinatorWorkConversationId');
+  assert.notEqual(workCid, dm);
+  const workConv = await platform.harnessInstance.conversation(conversationIdOf(workCid), ctx);
+  const workEntries = await workConv!.entries({ order: 'ascending' }, 200, undefined, ctx);
+  assert.ok(workEntries.items.some((e: any) => e.kind === 'app.swarm-wake'), '工作会话里应有 app.swarm-wake');
+
+  // 协调者 reply 回显里验证非 decision report_to_user 与 create 都被拒绝。
+  const replyText = workEntries.items
+    .filter((e: any) => e.kind === 'app.acp-reply')
+    .map((e: any) => String(e.data?.text ?? ''))
+    .join('\n');
+  assert.match(replyText, /MCP_RESULT\[swarm\]=.*"isError":true/);
+  assert.match(replyText, /create 只能在用户主对话中发起/);
+  assert.match(replyText, /MCP_RESULT\[report_to_user\]=.*"isError":true/);
+  assert.match(replyText, /只用于 kind: \\"decision\\"/);
+
+  // DM 里没有 app.swarm-wake、没有 progress 卡片，但有 swcoord:<swarmId> 的 decision 决定卡。
+  const dmConv = await platform.harnessInstance.conversation(conversationIdOf(dm), ctx);
+  const dmEntries = await dmConv!.entries({ order: 'ascending' }, 200, undefined, ctx);
+  assert.equal(dmEntries.items.some((e: any) => e.kind === 'app.swarm-wake'), false, 'DM 不应再收到 app.swarm-wake');
+  const progressEntries = dmEntries.items.filter((e: any) => e.kind === 'app.work-progress');
+  assert.equal(
+    progressEntries.some((e: any) => e.data?.kind === 'progress' && String(e.data?.text ?? '').includes('不应写入')),
+    false,
+    '非 decision report_to_user 不应落入 DM',
   );
-  const entries = await conv!.entries({ order: 'ascending' }, 200, undefined, ctx);
-  assert.ok(entries.items.some((e: any) => e.kind === 'app.swarm-wake'));
+  const decisionEntry = progressEntries.find(
+    (e: any) => e.data?.kind === 'decision' && e.data?.workId === `swcoord:${swarmId}`,
+  );
+  assert.ok(decisionEntry, `DM 应挂出 swcoord:${swarmId} 决定卡`);
+  assert.equal(platform.swarms.listSwarms({ botId: acpBot.id }).length, 1, 'create 被拒后不应新增第二个 Swarm');
 });

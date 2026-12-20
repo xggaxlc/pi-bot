@@ -2,7 +2,7 @@ import { loadEnvironments } from '../domain/environments.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import { externalSourceDisplayName } from '../contracts/external-mcp.js';
-import { parseSwarmTaskId } from './session-kind.js';
+import { parseSwarmCoordinatorTaskId, parseSwarmTaskId } from './session-kind.js';
 import { stripEntryMeta, type MemoryStore } from '../memory/store.js';
 import type { AcpBridgeSessionKind } from './acp-platform-bridge.js';
 
@@ -22,6 +22,8 @@ export interface AcpPlatformPromptInput {
    * Swarm 成员的直属上级名：非空 = 具体父成员；`''` = 顶层成员直属 coordinator；`undefined` = 未知（提示先查 swarm_status）。
    */
   parentName?: string;
+  /** 会话标题（协调者工作会话用于带上可得的 Swarm 名称）。 */
+  threadTitle?: string;
 }
 
 export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): string {
@@ -92,6 +94,12 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
       '- 需要管理定时任务时，可调用 `routine_list`、`routine_create`、`routine_update`、`routine_pause`、`routine_resume`、`routine_delete`、`routine_run_now`、`routine_cancel_run`、`routine_history`。',
       '- 可用 Swarm 管理工具（`swarm` / `swarm_post` / `swarm_read` / `swarm_status`）：用户用 `/skill:swarm` 或显式要求时才建 Swarm；开启后可在主对话里管理成员、看状态并在共享消息板发言。',
     );
+  } else if (sessionKind === 'swarm_coordinator') {
+    commonRules.push(
+      `- 当前是 Swarm 协调者独立工作会话（${taskId || 'swc:'}），不是用户主对话；普通答复只留在本会话，用户看不到。`,
+      '- 自动循环处理共享消息板唤醒；管理本 Swarm 请使用 `swarm` / `swarm_post` / `swarm_read` / `swarm_status`（本会话不能 `create`）。',
+      '- 默认自己决策，不要用 `report_to_user` 报进度；只有确实需要用户拍板时才调用 `report_to_user(kind: "decision")`，其它 kind 会被拒绝。',
+    );
   } else if (sessionKind === 'assignment') {
     commonRules.push(
       `- 当前是独立任务执行会话（任务 #${taskId || 'unknown'}${fromBotId ? `，由 ${externalSourceDisplayName(fromBotId)} 委派` : ''}）。`,
@@ -111,6 +119,29 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
   }
 
   sections.push(`<platform-rules>\n${commonRules.join('\n')}\n</platform-rules>`);
+
+  if (sessionKind === 'swarm_coordinator') {
+    const coord = parseSwarmCoordinatorTaskId(taskId);
+    const rawTitle = input.threadTitle?.trim() || '';
+    const swarmTitle = rawTitle.replace(/^Swarm\s*协调者[：:]\s*/, '').trim() || rawTitle;
+    const identity = swarmTitle && coord
+      ? `Swarm「${swarmTitle}」（\`${coord.swarmId}\`）`
+      : coord
+        ? `Swarm \`${coord.swarmId}\``
+        : swarmTitle
+          ? `Swarm「${swarmTitle}」`
+          : `当前 Swarm（会话 ${taskId || 'swc:'}）`;
+    const coordLines = [
+      `- 你是 Bot 在${identity}的协调者工作会话（会话标记 \`${taskId || 'swc:'}\`）。同一个你在用户主对话里与用户交互，两边共享同一个 Swarm 与消息板：你在这里只处理 Swarm 的板面循环，普通正文回复只留在本会话，用户看不到。`,
+      '- 每次自动唤醒的消息来自共享消息板（`<event kind="swarm_board" …>`），每条形如 `[#seq author (kind)]` 的块；按需用 `swarm_read` 翻页或回看（默认读最近的消息，也可传 `afterSeq` / `beforeSeq` / `limit`）。',
+      '- 推进协作请调用 `swarm_post` 更新消息板：`@成员名` 唤醒成员，`@all` 少用；查看状态用 `swarm_status`；管理 Swarm 用 `swarm`（`status` / `models` / `add` / `model` / `overview` / `pause` / `resume` / `kill` / `close`）。',
+      '- 默认自己决策：常规取舍、实现细节、拆活、重试、终止成员等由你直接决定，不要为小事求用户拍板，也不要用 `report_to_user` 报进度。只有涉及用户偏好、外部影响、凭据或重大方向时，才调用 `report_to_user(kind: "decision", text, options/questions)` 在用户主对话挂决定卡；用户回答会作为 `app.work-answer` 回到本会话，按答案继续，不要再问一遍。',
+      '- 主动暂停（仅限非决策原因的止损或待人工处理）用 `swarm({ action: "pause", reason })`，平台会在用户主对话留通知；收尾或完成时调用 `swarm({ action: "close", summary })`，收口结论会以通知出现在用户主对话。',
+      '- 本会话不能 `create`（已有进行中的 Swarm）；`report_to_user` 只允许 `kind: "decision"`，其它 kind 会被拒绝。不要用 `assign_task` / `spawn_subagent` 处理本 Swarm 的分片：用 `swarm({ action: "add", ... })` 拉成员，受消息板可见与预算约束。',
+      '- 长日志、大段 diff 或代码请写入文件，消息板上只贴路径与摘要。',
+    ];
+    sections.push(`<swarm-coordinator>\n${coordLines.join('\n')}\n</swarm-coordinator>`);
+  }
 
   if (sessionKind === 'swarm') {
     const member = parseSwarmTaskId(taskId);

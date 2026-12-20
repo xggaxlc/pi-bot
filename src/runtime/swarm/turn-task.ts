@@ -19,7 +19,7 @@ import type { DomainStore } from '../../domain/store.js';
 import { createLogger } from '../../log.js';
 import { renderPrompt } from '../../prompts/render.js';
 import { errorMessage } from '../errors.js';
-import { formatSwarmTaskId } from '../session-kind.js';
+import { formatSwarmCoordinatorTaskId, formatSwarmTaskId } from '../session-kind.js';
 import { readSessionAnswer, waitSubmissionIdleBounded } from '../session-probe.js';
 import { neutralizeSwarmBoardBody } from './mentions.js';
 import { resolveSwarmIdleTimeoutMs } from './member-spawn.js';
@@ -171,15 +171,12 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
           return;
         }
 
-        // Phase 1：ACP Bot 的协调者始终走主对话（即使此前原生模式建过工作会话）。
         const acpAgentId = isCoordinator
           ? (deps.store?.getBot(swarm.botId)?.acpAgentId ?? '').trim()
           : acpAgentIdOfMember(member);
         const isAcpTurn = acpAgentId !== '';
         const targetConversationId = isCoordinator
-          ? isAcpTurn
-            ? swarm.coordinatorConversationId
-            : swarm.coordinatorWorkConversationId || swarm.coordinatorConversationId
+          ? swarm.coordinatorWorkConversationId || swarm.coordinatorConversationId
           : member!.conversationId;
         const dedicatedCoordinator = isCoordinator && targetConversationId !== swarm.coordinatorConversationId;
         const wakeToSeq = wake.toSeq;
@@ -252,70 +249,86 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
             const runAcpTurn = deps.runAcpTurn;
             if (!runAcpTurn) throw new Error('Swarm ACP 回合运行器未配置');
             const conversation = await deps.harness().conversation(conversationIdOf(targetConversationId), bgCtx);
-            if (!conversation) throw new Error(`会话丢失: ${targetConversationId}`);
-            // 同原生路径，把本轮板面增量作为 app.swarm-wake 落进会话（UI 的唤醒摘要用）。
-            await conversation.submit(
-              {
-                type: 'write',
-                requestId: wake.requestId,
-                entry: { kind: 'app.swarm-wake', data: { ...wakeEntryData, at: now() } },
-              },
-              bgCtx,
-            );
-            const turnInput: SwarmAcpTurnInput = {
-              conversationId: targetConversationId,
-              botId: swarm.botId,
-              acpAgentId,
-              modelPrompt: formatted.content,
-              displayText: formatted.preview || 'Swarm 板面唤醒',
-              sessionKind: isCoordinator ? 'dm' : 'swarm',
-              ...(isCoordinator ? {} : { taskId: formatSwarmTaskId(swarm.id, memberName) }),
-              // 空闲超时：每次有输出 / 工具调用 / 用量更新都会续期，连续无活动满窗才判超时。
-              timeoutMs: idleTimeoutMs,
-              // 协调者会话即用户的 DM：超时只结束等待，不能打断用户和 ACP Bot 的对话。
-              cancelOnTimeout: !isCoordinator,
-              ...(!isCoordinator && ctx.abortSignal ? { signal: ctx.abortSignal } : {}),
-            };
-            const outcome = isCoordinator
-              ? await awaitAcpTurnWithAbort(runAcpTurn(turnInput), ctx.abortSignal)
-              : await runAcpTurn(turnInput);
-            const wakeCancelled =
-              Boolean(ctx.abortSignal?.aborted) || getSwarmWakeRow(deps.db.db, wakeId)?.status === 'cancelled';
-            if (wakeCancelled) {
-              settledStatus = 'cancelled';
-              settledError = '已中止';
-            } else if (outcome.status === 'cancelled') {
-              // ACP 回合自己返回 cancelled（被外部中止，但 turn task 的 abort 信号未置位）：按 cancelled 结算，
-              // 不当作失败。
-              settledStatus = 'cancelled';
-              settledError = '已中止';
-            } else if (outcome.status === 'timeout') {
-              settledStatus = 'failed';
-              // 协调者 ACP 路径（cancelOnTimeout:false）只结束等待、不中断 DM；成员路径会真正停止回合。
-              settledError = isCoordinator ? '本轮等待超时（未中断会话）。' : '本轮执行超时，已停止。';
-            } else if (outcome.status !== 'completed') {
-              settledStatus = 'failed';
-              settledError =
-                outcome.status === 'failed' && outcome.error
-                  ? outcome.error
-                  : '本轮未能完成（可能被中断或模型出错）。';
-              log.warn(`swarm ACP turn failed for ${swarmId}/${memberName}`, outcome.error ?? outcome.status);
-            } else if (!isCoordinator) {
-              // 零发帖兜底：ACP 成员正常完成却忘了调 swarm_post 时，用本轮最终文本代发给 @coordinator。
-              const isCancelledNow = () =>
+            if (!conversation) {
+              if (dedicatedCoordinator) {
+                // 工作会话丢失自愈：清列回退主对话/下轮重建，结算 failed 而不是永久失败循环。
+                clearSwarmCoordinatorWorkConversation(deps.db.db, swarmId, targetConversationId, now());
+                settledStatus = 'failed';
+                settledError = '协调者工作会话丢失';
+                log.warn(`coordinator work conversation lost for ${swarmId}: ${targetConversationId}; cleared for retry`);
+              } else {
+                throw new Error(`会话丢失: ${targetConversationId}`);
+              }
+            } else {
+              // 同原生路径，把本轮板面增量作为 app.swarm-wake 落进会话（UI 的唤醒摘要用）。
+              await conversation.submit(
+                {
+                  type: 'write',
+                  requestId: wake.requestId,
+                  entry: { kind: 'app.swarm-wake', data: { ...wakeEntryData, at: now() } },
+                },
+                bgCtx,
+              );
+              const useDmCoordinator = isCoordinator && !dedicatedCoordinator;
+              const turnInput: SwarmAcpTurnInput = {
+                conversationId: targetConversationId,
+                botId: swarm.botId,
+                acpAgentId,
+                modelPrompt: formatted.content,
+                displayText: formatted.preview || 'Swarm 板面唤醒',
+                sessionKind: isCoordinator ? (dedicatedCoordinator ? 'swarm_coordinator' : 'dm') : 'swarm',
+                ...(isCoordinator
+                  ? dedicatedCoordinator
+                    ? { taskId: formatSwarmCoordinatorTaskId(swarm.id) }
+                    : {}
+                  : { taskId: formatSwarmTaskId(swarm.id, memberName) }),
+                // 空闲超时：每次有输出 / 工具调用 / 用量更新都会续期，连续无活动满窗才判超时。
+                timeoutMs: idleTimeoutMs,
+                // 回退主对话的协调者超时只结束等待，不能打断用户和 ACP Bot 的对话；独立工作会话/成员可真停。
+                cancelOnTimeout: !useDmCoordinator,
+                ...(!useDmCoordinator && ctx.abortSignal ? { signal: ctx.abortSignal } : {}),
+              };
+              const outcome = useDmCoordinator
+                ? await awaitAcpTurnWithAbort(runAcpTurn(turnInput), ctx.abortSignal)
+                : await runAcpTurn(turnInput);
+              const wakeCancelled =
                 Boolean(ctx.abortSignal?.aborted) || getSwarmWakeRow(deps.db.db, wakeId)?.status === 'cancelled';
-              const posted = hasMemberPostedSinceRow(deps.db.db, swarmId, memberName, startedAt);
-              if (!posted && !isCancelledNow()) {
-                const answer = outcome.text;
-                if (isCancelledNow()) {
-                  settledStatus = 'cancelled';
-                  settledError = '已中止';
-                } else if (answer.trim()) {
-                  await deps.callbacks.autoPostFallbackReply(swarmId, memberName, answer);
-                }
-              } else if (isCancelledNow()) {
+              if (wakeCancelled) {
                 settledStatus = 'cancelled';
                 settledError = '已中止';
+              } else if (outcome.status === 'cancelled') {
+                // ACP 回合自己返回 cancelled（被外部中止，但 turn task 的 abort 信号未置位）：按 cancelled 结算，
+                // 不当作失败。
+                settledStatus = 'cancelled';
+                settledError = '已中止';
+              } else if (outcome.status === 'timeout') {
+                settledStatus = 'failed';
+                // 回退主对话的协调者（cancelOnTimeout:false）只结束等待、不中断 DM；独立工作会话/成员会真正停止回合。
+                settledError = useDmCoordinator ? '本轮等待超时（未中断会话）。' : '本轮执行超时，已停止。';
+              } else if (outcome.status !== 'completed') {
+                settledStatus = 'failed';
+                settledError =
+                  outcome.status === 'failed' && outcome.error
+                    ? outcome.error
+                    : '本轮未能完成（可能被中断或模型出错）。';
+                log.warn(`swarm ACP turn failed for ${swarmId}/${memberName}`, outcome.error ?? outcome.status);
+              } else if (!isCoordinator) {
+                // 零发帖兜底：ACP 成员正常完成却忘了调 swarm_post 时，用本轮最终文本代发给 @coordinator。
+                const isCancelledNow = () =>
+                  Boolean(ctx.abortSignal?.aborted) || getSwarmWakeRow(deps.db.db, wakeId)?.status === 'cancelled';
+                const posted = hasMemberPostedSinceRow(deps.db.db, swarmId, memberName, startedAt);
+                if (!posted && !isCancelledNow()) {
+                  const answer = outcome.text;
+                  if (isCancelledNow()) {
+                    settledStatus = 'cancelled';
+                    settledError = '已中止';
+                  } else if (answer.trim()) {
+                    await deps.callbacks.autoPostFallbackReply(swarmId, memberName, answer);
+                  }
+                } else if (isCancelledNow()) {
+                  settledStatus = 'cancelled';
+                  settledError = '已中止';
+                }
               }
             }
           } else {

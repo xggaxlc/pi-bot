@@ -28,7 +28,7 @@ export const ABORT_WAIT_TIMEOUT_MS = 5000;
 
 /**
  * 会话种类以**会话文档**为准（D230 / D231 / D260）：`thread.taskId` 是 `sched:` → 定时执行会话，`sa` → 分身，
- * 其他非空 → 工单会话，空 → 主对话。入队时记下的那个只是缓存，每轮开跑前重新看一次——重启后残留的
+ * `sw:` → Swarm 成员，`swc:` → Swarm 协调者工作会话，其他非空 → 工单会话，空 → 主对话。入队时记下的那个只是缓存，每轮开跑前重新看一次——重启后残留的
  * `running` 行、或者从别的入口（系统投递）塞进来的消息，都不会把工单 / 分身会话提权成主对话。
  */
 export function sessionKindOfTaskId(taskId: string): AcpBridgeSessionKind {
@@ -36,8 +36,7 @@ export function sessionKindOfTaskId(taskId: string): AcpBridgeSessionKind {
   if (isRoutineWorkerSession(probe)) return 'routine';
   if (isSubagentSession(probe)) return 'subagent';
   if (isSwarmMemberSession(probe)) return 'swarm';
-  // Phase 1 保守处理：`swc:` 协调者工作会话绝不 fall through 成 'dm'（避免 ACP 侧提权为 DM bridge 工具）。
-  if (isSwarmCoordinatorSession(probe)) return 'swarm';
+  if (isSwarmCoordinatorSession(probe)) return 'swarm_coordinator';
   if (isAssignmentSession(probe)) return 'assignment';
   return 'dm';
 }
