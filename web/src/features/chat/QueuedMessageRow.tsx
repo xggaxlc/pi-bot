@@ -6,6 +6,7 @@ import { Hint } from '../../components/Tooltip';
 import { queuedRowLead } from '../../lib/botMessageKind';
 import { isExternalMcpSourceId } from '../../lib/externalSource';
 import { useI18n } from '../../lib/i18n';
+import { decideEnterKeyAction, isTouchDevice } from './composer/inputPolicy';
 
 export interface QueuedMessageRowProps {
   item: QueuedSubmission;
@@ -118,10 +119,20 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== 'Enter' || e.shiftKey) return;
+    if (e.key !== 'Enter') return;
+    const action = decideEnterKeyAction({
+      isTouch: isTouchDevice(),
+      shiftKey: e.shiftKey,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      isComposing: Boolean(e.nativeEvent?.isComposing),
+      keyCode: e.keyCode,
+    });
+    if (action === 'newline') return;
     e.preventDefault();
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    void handleSave();
+    if (action === 'send') {
+      void handleSave();
+    }
   };
 
   if (isEditing) {

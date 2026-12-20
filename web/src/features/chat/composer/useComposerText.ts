@@ -27,6 +27,11 @@ export function useComposerText(params: {
   resetHeight: () => void;
   adjustHeight: () => void;
   handleChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => void;
+  handleSelect: (e: React.SyntheticEvent<HTMLTextAreaElement>) => void;
+  slashCursor: number;
+  setSlashCursor: React.Dispatch<React.SetStateAction<number>>;
+  slashCursorRef: React.MutableRefObject<number>;
+  pendingSelectionRef: React.MutableRefObject<number | null>;
   slashDismissed: boolean;
   setSlashDismissed: React.Dispatch<React.SetStateAction<boolean>>;
   slashIndex: number;
@@ -35,12 +40,16 @@ export function useComposerText(params: {
   const { draftKey, inputRef, composerHandleRef } = params;
 
   const [text, setText] = useState(() => readDraft(draftKey));
+  const [slashCursor, setSlashCursor] = useState(text.length);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [slashIndex, setSlashIndex] = useState(0);
   // 记住当前 `text` 属于哪个 Bot。ChatInputBar 不会随 Bot 切换卸载，所以草稿必须显式换手。
   const currentKeyRef = useRef<string | undefined>(draftKey);
   const textRef = useRef(text);
   textRef.current = text;
+  const slashCursorRef = useRef(slashCursor);
+  slashCursorRef.current = slashCursor;
+  const pendingSelectionRef = useRef<number | null>(null);
   // 切换草稿 / 首次挂载后要按内容重算一次高度（长草稿不能显示成单行，空草稿不能撑高）。
   const measureAfterSwapRef = useRef(true);
   const localTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -85,18 +94,33 @@ export function useComposerText(params: {
     const restored = readDraft(draftKey);
     // 无 activeBot 时打的字没有 key 可存：切到有 Bot 的输入框时别把它吞掉（新 Bot 无草稿才沿用）。
     const previousHadStorage = draftStorageKey(previous) !== null;
+    const nextText = !previousHadStorage && restored === '' ? pending : restored;
     measureAfterSwapRef.current = true;
+    pendingSelectionRef.current = null;
+    slashCursorRef.current = nextText.length;
+    setSlashCursor(nextText.length);
     setSlashDismissed(false);
     setSlashIndex(0);
-    setText(!previousHadStorage && restored === '' ? pending : restored);
+    setText(nextText);
   }, [draftKey]);
 
   // 只在「换过草稿 / 首挂载」时同步量一次高度；平常按键走 adjustHeight 的 rAF 合并，这里直接返回。
+  // 插入斜杠命令后也在提交完成时同步落位光标，避免被受控 textarea 弹回末尾。
   useLayoutEffect(() => {
-    if (!measureAfterSwapRef.current) return;
-    measureAfterSwapRef.current = false;
-    measureHeightNow();
-  }, [text]);
+    if (measureAfterSwapRef.current) {
+      measureAfterSwapRef.current = false;
+      measureHeightNow();
+    }
+    const pendingPos = pendingSelectionRef.current;
+    if (pendingPos !== null) {
+      pendingSelectionRef.current = null;
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(pendingPos, pendingPos);
+      }
+    }
+  }, [text, textareaRef]);
 
   const adjustHeight = () => {
     if (frameRef.current !== null) return;
@@ -116,6 +140,9 @@ export function useComposerText(params: {
       getText: () => textRef.current,
       setText: (nextValue: string, options?: { focus?: boolean }) => {
         textRef.current = nextValue;
+        pendingSelectionRef.current = null;
+        slashCursorRef.current = nextValue.length;
+        setSlashCursor(nextValue.length);
         measureAfterSwapRef.current = true;
         setText(nextValue);
         setSlashDismissed(true);
@@ -138,13 +165,27 @@ export function useComposerText(params: {
 
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const value = e.target.value;
+    const nextCursor =
+      typeof e.target.selectionStart === 'number' ? e.target.selectionStart : value.length;
     textRef.current = value;
+    slashCursorRef.current = nextCursor;
+    pendingSelectionRef.current = null;
     setText(value);
+    setSlashCursor(nextCursor);
     setSlashDismissed(false);
     setSlashIndex(0);
     // 边打边存：草稿要能扛住刷新，不能只在切 Bot 时才落盘。
     writeDraft(draftKey, value);
     adjustHeight();
+  };
+
+  const handleSelect = (e: React.SyntheticEvent<HTMLTextAreaElement>) => {
+    if (pendingSelectionRef.current !== null) return;
+    const pos = e.currentTarget.selectionStart;
+    if (typeof pos === 'number' && pos !== slashCursorRef.current) {
+      slashCursorRef.current = pos;
+      setSlashCursor(pos);
+    }
   };
 
   return {
@@ -156,6 +197,11 @@ export function useComposerText(params: {
     resetHeight,
     adjustHeight,
     handleChange,
+    handleSelect,
+    slashCursor,
+    setSlashCursor,
+    slashCursorRef,
+    pendingSelectionRef,
     slashDismissed,
     setSlashDismissed,
     slashIndex,
@@ -167,12 +213,26 @@ export function useComposerPrefill(params: {
   prefillRequest: { seq: number; text: string } | null;
   textRef: React.MutableRefObject<string>;
   setText: React.Dispatch<React.SetStateAction<string>>;
+  slashCursorRef?: React.MutableRefObject<number>;
+  setSlashCursor?: React.Dispatch<React.SetStateAction<number>>;
+  pendingSelectionRef?: React.MutableRefObject<number | null>;
   setSlashDismissed: React.Dispatch<React.SetStateAction<boolean>>;
   setSlashIndex: React.Dispatch<React.SetStateAction<number>>;
   currentKeyRef: React.MutableRefObject<string | undefined>;
   textareaRef: React.RefObject<HTMLTextAreaElement>;
 }): void {
-  const { prefillRequest, textRef, setText, setSlashDismissed, setSlashIndex, currentKeyRef, textareaRef } = params;
+  const {
+    prefillRequest,
+    textRef,
+    setText,
+    slashCursorRef,
+    setSlashCursor,
+    pendingSelectionRef,
+    setSlashDismissed,
+    setSlashIndex,
+    currentKeyRef,
+    textareaRef,
+  } = params;
   const lastPrefillSeqRef = useRef(0);
   const prefillFrameRef = useRef<number | null>(null);
   useEffect(() => {
@@ -180,6 +240,9 @@ export function useComposerPrefill(params: {
     lastPrefillSeqRef.current = prefillRequest.seq;
     const nextValue = prefillRequest.text;
     textRef.current = nextValue;
+    if (slashCursorRef) slashCursorRef.current = nextValue.length;
+    if (pendingSelectionRef) pendingSelectionRef.current = null;
+    setSlashCursor?.(nextValue.length);
     setText(nextValue);
     setSlashDismissed(true);
     setSlashIndex(0);
