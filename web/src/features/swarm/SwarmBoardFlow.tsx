@@ -133,7 +133,7 @@ export const SwarmBoardFlow: React.FC<{
                 type="button"
                 onClick={() => setExpandedSeq(isExpanded ? null : step.seq)}
                 aria-expanded={isExpanded}
-                className="w-full text-left rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]/60 px-2.5 py-2 transition-colors cursor-pointer"
+                className="w-full text-left rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[color-mix(in_srgb,var(--bg-hover)_60%,transparent)] px-2.5 py-2 transition-colors cursor-pointer"
               >
                 <div className="flex items-center flex-wrap gap-1.5 text-[11.5px] min-w-0">
                   <span className="font-semibold text-[var(--text-primary)] break-all">
@@ -171,7 +171,7 @@ export const SwarmBoardFlow: React.FC<{
                   <Suspense fallback={<div className="whitespace-pre-wrap">{step.cleanBody}</div>}>
                     <InlineMarkdown text={step.cleanBody} />
                   </Suspense>
-                  <div className="flex justify-end pt-0.5 border-t border-[var(--border-subtle)]/70">
+                  <div className="flex justify-end pt-0.5 border-t border-[color-mix(in_srgb,var(--border-subtle)_70%,transparent)]">
                     <button
                       type="button"
                       onClick={() => onLocateInChat(step.seq)}

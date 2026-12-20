@@ -359,12 +359,12 @@ export const SwarmBoardTab: React.FC<{
                     data-swarm-msg-seq={msg.seq}
                     className="flex items-center gap-2 py-0.5 text-[10.5px] text-[var(--text-muted)]"
                   >
-                    <span className="flex-1 h-px bg-[var(--border-subtle)]/80" />
+                    <span className="flex-1 h-px bg-[color-mix(in_srgb,var(--border-subtle)_80%,transparent)]" />
                     <span className="max-w-[78%] text-center leading-snug [overflow-wrap:anywhere]">
                       {stripMarkdownPreview(msg.body, 140)}
                       {clock ? ` · ${clock}` : ''}
                     </span>
-                    <span className="flex-1 h-px bg-[var(--border-subtle)]/80" />
+                    <span className="flex-1 h-px bg-[color-mix(in_srgb,var(--border-subtle)_80%,transparent)]" />
                   </div>
                 );
               }
@@ -383,13 +383,13 @@ export const SwarmBoardTab: React.FC<{
                   <div
                     key={msg.seq}
                     data-swarm-msg-seq={msg.seq}
-                    className={`flex flex-col items-end gap-1 ${isHighlighted ? 'rounded-xl ring-2 ring-[var(--accent-brand)]/40 p-1 -m-1' : ''}`}
+                    className={`flex flex-col items-end gap-1 ${isHighlighted ? 'rounded-[var(--radius-xl)] ring-2 ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] p-1 -m-1' : ''}`}
                   >
                     <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)] px-1">
                       <span>{t('swarm.board.user')}</span>
                       {clock && <span className="tabular-nums">{clock}</span>}
                     </div>
-                    <div className="max-w-[88%] rounded-2xl rounded-tr-sm border border-[color-mix(in_srgb,var(--accent-brand)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent-brand)_9%,transparent)] px-3 py-2 text-[12.5px] leading-relaxed text-[var(--text-primary)] [overflow-wrap:anywhere]">
+                    <div className="max-w-[88%] rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] border border-[color-mix(in_srgb,var(--accent-brand)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent-brand)_9%,transparent)] px-3 py-2 text-[12.5px] leading-relaxed text-[var(--text-primary)] [overflow-wrap:anywhere]">
                       <Suspense fallback={<div className="whitespace-pre-wrap">{parsed.cleanBody}</div>}>
                         <InlineMarkdown text={parsed.cleanBody} />
                       </Suspense>
@@ -402,7 +402,7 @@ export const SwarmBoardTab: React.FC<{
                 <div
                   key={msg.seq}
                   data-swarm-msg-seq={msg.seq}
-                  className={`flex items-start gap-2 min-w-0 ${isHighlighted ? 'rounded-xl ring-2 ring-[var(--accent-brand)]/40 p-1 -m-1' : ''}`}
+                  className={`flex items-start gap-2 min-w-0 ${isHighlighted ? 'rounded-[var(--radius-xl)] ring-2 ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] p-1 -m-1' : ''}`}
                 >
                   <div
                     aria-hidden="true"
@@ -432,13 +432,13 @@ export const SwarmBoardTab: React.FC<{
                     </div>
 
                     <div
-                      className={`relative rounded-2xl rounded-tl-sm border px-3 py-2 text-[12.5px] leading-relaxed text-[var(--text-primary)] [overflow-wrap:anywhere] ${bubbleToneClass(msg, msg.urgent)}`}
+                      className={`relative rounded-[var(--radius-xl)] rounded-tl-[var(--radius-xs)] border px-3 py-2 text-[12.5px] leading-relaxed text-[var(--text-primary)] [overflow-wrap:anywhere] ${bubbleToneClass(msg, msg.urgent)}`}
                     >
                       {replyTarget && (
                         <button
                           type="button"
                           onClick={() => highlightMessage(replyTarget.seq)}
-                          className="mb-1.5 w-full flex items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--bg-hover)]/70 px-2 py-1 text-left text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer min-w-0"
+                          className="mb-1.5 w-full flex items-center gap-1 rounded-[var(--radius-sm)] bg-[color-mix(in_srgb,var(--bg-hover)_70%,transparent)] px-2 py-1 text-left text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer min-w-0"
                         >
                           <CornerDownRight className="w-3 h-3 shrink-0" aria-hidden="true" />
                           <span className="truncate">

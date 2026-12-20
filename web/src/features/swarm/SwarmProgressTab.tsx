@@ -373,7 +373,7 @@ export const SwarmProgressTab: React.FC<{
                   <button
                     type="button"
                     onClick={() => setSwarmDrawerTab('board')}
-                    className="w-full text-left px-3 py-2 flex items-start gap-2 hover:bg-[var(--bg-hover)]/60 transition-colors cursor-pointer min-w-0"
+                    className="w-full text-left px-3 py-2 flex items-start gap-2 hover:bg-[color-mix(in_srgb,var(--bg-hover)_60%,transparent)] transition-colors cursor-pointer min-w-0"
                   >
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-1.5 text-[11px] min-w-0">
