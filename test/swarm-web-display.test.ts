@@ -1930,3 +1930,269 @@ test('SwarmSection uses WorkHistoryArchive for paginated history with load-more,
     swarmStore.resetSwarmStoreForTest();
   }
 });
+
+test('SwarmSection and SwarmCard render upgraded metadata, summaries, deadlines, and absolute timestamps', async () => {
+  const swarmStore = await importWeb<{
+    resetSwarmStoreForTest: () => void;
+    applySwarmEvent: (payload: Record<string, unknown>) => void;
+  }>('store/swarmStore');
+  const { SwarmSection } = await importWeb<{
+    SwarmSection: (props: { activeBot: { name: string } | null; conversationId?: string | null }) => unknown;
+  }>('features/swarm/SwarmSection');
+  const { SwarmCard } = await importWeb<{
+    SwarmCard: (props: { entry: Record<string, unknown> }) => unknown;
+  }>('features/swarm/SwarmCard');
+  const { formatTime } = await importWeb<{
+    formatTime: (ts?: number) => string;
+  }>('features/chat/handoff/handoffDescribe');
+
+  const today = new Date();
+  today.setHours(10, 15, 0, 0);
+  const createdToday = today.getTime();
+  const updatedLaterToday = createdToday + 2 * 60 * 60 * 1000;
+  const deadlineLaterToday = createdToday + 5 * 60 * 60 * 1000;
+
+  const yesterday = new Date(today.getTime() - 24 * 60 * 60 * 1000);
+  const closedYesterday = yesterday.getTime() + 60 * 60 * 1000;
+  const prevDay = new Date(today.getTime() - 2 * 24 * 60 * 60 * 1000);
+  const updatedPrevDay = prevDay.getTime() + 30 * 60 * 1000;
+
+  const textOfNode = (node: any): string =>
+    node == null
+      ? ''
+      : typeof node === 'string' || typeof node === 'number'
+        ? String(node)
+        : (node.children ?? []).map((c: any) => textOfNode(c)).join('');
+
+  const mk = (overrides: Record<string, unknown>) => ({
+    id: 'sw-default',
+    botId: 'b1',
+    coordinatorConversationId: 'c-detail',
+    title: 'Default Swarm',
+    goal: 'Default goal',
+    envId: 'local',
+    status: 'active',
+    pauseReason: '',
+    maxMembers: 8,
+    maxConcurrent: 4,
+    maxBoardMessages: 240,
+    botMessageCount: 0,
+    maxAutoWakes: 80,
+    autoWakeCount: 3,
+    boardSeq: 0,
+    createdAt: createdToday,
+    updatedAt: updatedLaterToday,
+    memberCounts: { total: 4, working: 2, waiting: 1, stopped: 0, killed: 0 },
+    ...overrides,
+  });
+
+  const storage = new Map<string, string>();
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  (globalThis as Record<string, unknown>).window = {
+    localStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storage.set(key, String(value));
+      },
+    },
+    matchMedia: () => ({ matches: true }),
+  };
+
+  i18n.setLocalePreference('zh-Hans');
+  swarmStore.resetSwarmStoreForTest();
+
+  let tree: any;
+  let cardTree: any;
+  try {
+    // Active primary with stopped > 0 and deadline; second active with blank goal and no stopped/deadline.
+    const activePrimary = mk({
+      id: 'sw-act-1',
+      title: 'A very long active swarm title that wraps cleanly across two lines instead of truncating',
+      goal: 'Coordinate implementation and verification',
+      status: 'active',
+      autoWakeCount: 5,
+      maxAutoWakes: 60,
+      updatedAt: updatedLaterToday + 1000,
+      deadlineAt: deadlineLaterToday,
+      memberCounts: { total: 5, working: 2, waiting: 1, stopped: 1, killed: 1 },
+    });
+    const activeSecondary = mk({
+      id: 'sw-act-2',
+      title: 'Secondary Active',
+      createdAt: createdToday - 60_000,
+      goal: '   ',
+      status: 'paused',
+      autoWakeCount: 1,
+      maxAutoWakes: 20,
+      memberCounts: { total: 2, working: 0, waiting: 2, stopped: 0, killed: 0 },
+    });
+    // Terminal with closeSummary taking precedence over goal and explicit closedAt.
+    const doneWithSummary = mk({
+      id: 'sw-done-summary',
+      title: 'Done With Summary',
+      goal: 'Original goal should yield to closeSummary',
+      status: 'completed',
+      autoWakeCount: 12,
+      maxAutoWakes: 80,
+      createdAt: updatedPrevDay - 3600_000,
+      updatedAt: updatedPrevDay,
+      closedAt: closedYesterday,
+      overview: { summary: 's', closeSummary: 'Shipped PR and verified all checks', groups: [] },
+      memberCounts: { total: 4, working: 0, waiting: 0, stopped: 0, killed: 0 },
+    });
+    // Terminal without closeSummary falls back to goal and updatedAt when closedAt is missing.
+    const doneGoalFallback = mk({
+      id: 'sw-done-goal',
+      title: 'Done Goal Fallback',
+      goal: 'Fallback goal visible',
+      status: 'cancelled',
+      autoWakeCount: 7,
+      maxAutoWakes: 40,
+      createdAt: updatedPrevDay - 7200_000,
+      updatedAt: updatedPrevDay,
+      overview: { summary: 's', closeSummary: '   ', groups: [] },
+      memberCounts: { total: 3, working: 0, waiting: 0, stopped: 0, killed: 0 },
+    });
+    // Terminal with neither closeSummary nor goal omits summary node; uses createdAt if updatedAt missing.
+    const doneNoSummary = mk({
+      id: 'sw-done-empty',
+      title: 'Done Empty Summary',
+      goal: '',
+      status: 'completed',
+      createdAt: updatedPrevDay - 10_800_000,
+      updatedAt: 0,
+      memberCounts: { total: 2, working: 0, waiting: 0, stopped: 0, killed: 0 },
+    });
+
+    for (const s of [activeSecondary, activePrimary, doneWithSummary, doneGoalFallback, doneNoSummary]) {
+      swarmStore.applySwarmEvent({
+        botId: 'b1',
+        conversationId: 'c-detail',
+        swarmId: s.id,
+        kind: 'updated',
+        swarm: s,
+      });
+    }
+
+    await renderer.act(async () => {
+      tree = renderer.create(h(SwarmSection, { activeBot: { name: 'Alpha' }, conversationId: 'c-detail' }));
+    });
+
+    const primaryNode = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-section-primary');
+    assert.equal(primaryNode.props['data-swarm-id'], 'sw-act-1');
+    assert.ok(String(primaryNode.props.className).includes('bg-[var(--bg-surface)]'));
+    const primaryTitle = primaryNode.find((n: any) => typeof n.props?.className === 'string' && n.props.className.includes('line-clamp-2') && n.type === 'span');
+    assert.equal(textOfNode(primaryTitle), activePrimary.title);
+    assert.equal(String(primaryTitle.props.className).includes('truncate'), false);
+    assert.equal(textOfNode(primaryNode.find((n: any) => n.props?.['data-testid'] === 'swarm-card-summary')), 'Coordinate implementation and verification');
+    const primaryMeta = textOfNode(primaryNode.find((n: any) => n.props?.['data-testid'] === 'swarm-card-meta'));
+    assert.ok(primaryMeta.includes('2 工作中'));
+    assert.ok(primaryMeta.includes('1 待命'));
+    assert.ok(primaryMeta.includes('1 已停止'));
+    assert.ok(primaryMeta.includes('唤醒 5/60'));
+    assert.ok(primaryMeta.includes(`截止 ${formatTime(deadlineLaterToday)}`));
+    const primaryTime = textOfNode(primaryNode.find((n: any) => n.props?.['data-testid'] === 'swarm-card-time'));
+    assert.equal(primaryTime, formatTime(createdToday));
+    assert.notEqual(primaryTime, formatTime(updatedLaterToday));
+    assert.equal(primaryTime.includes('刚刚'), false);
+    assert.ok(textOfNode(primaryNode).includes('查看详情'));
+
+    const secondaryNode = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-section-active');
+    assert.equal(secondaryNode.props['data-swarm-id'], 'sw-act-2');
+    assert.equal(secondaryNode.findAll((n: any) => n.props?.['data-testid'] === 'swarm-card-summary').length, 0);
+    assert.equal(secondaryNode.findAll((n: any) => n.props?.['data-testid'] === 'swarm-card-deadline').length, 0);
+    const secondaryMeta = textOfNode(secondaryNode.find((n: any) => n.props?.['data-testid'] === 'swarm-card-meta'));
+    assert.equal(secondaryMeta.includes('已停止'), false);
+    assert.ok(secondaryMeta.includes('唤醒 1/20'));
+
+    // Expand history and assert archive styling, summaries, memberTotal, and timestamp fallbacks.
+    await renderer.act(async () => {
+      tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-history-toggle').props.onClick();
+    });
+    const histItems = tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-history-item');
+    assert.equal(histItems.length, 3);
+    const byId = (id: string) => histItems.find((n: any) => n.props['data-swarm-id'] === id);
+
+    const histSummaryNode = byId('sw-done-summary');
+    assert.ok(String(histSummaryNode.props.className).includes('bg-transparent'));
+    assert.equal(textOfNode(histSummaryNode.find((n: any) => n.props?.['data-testid'] === 'swarm-card-summary')), 'Shipped PR and verified all checks');
+    const histSummaryMeta = textOfNode(histSummaryNode.find((n: any) => n.props?.['data-testid'] === 'swarm-card-meta'));
+    assert.ok(histSummaryMeta.includes('4 名成员'));
+    assert.equal(histSummaryMeta.includes('工作中'), false);
+    assert.ok(histSummaryMeta.includes('唤醒 12/80'));
+    assert.equal(textOfNode(histSummaryNode.find((n: any) => n.props?.['data-testid'] === 'swarm-history-card-time')), formatTime(closedYesterday));
+    assert.ok(textOfNode(histSummaryNode).includes('查看详情'));
+
+    const histGoalNode = byId('sw-done-goal');
+    assert.equal(textOfNode(histGoalNode.find((n: any) => n.props?.['data-testid'] === 'swarm-card-summary')), 'Fallback goal visible');
+    assert.equal(textOfNode(histGoalNode.find((n: any) => n.props?.['data-testid'] === 'swarm-history-card-time')), formatTime(updatedPrevDay));
+
+    const histEmptyNode = byId('sw-done-empty');
+    assert.equal(histEmptyNode.findAll((n: any) => n.props?.['data-testid'] === 'swarm-card-summary').length, 0);
+    assert.equal(textOfNode(histEmptyNode.find((n: any) => n.props?.['data-testid'] === 'swarm-history-card-time')), formatTime(updatedPrevDay - 10_800_000));
+
+    // Verify zh-Hant and en translations for the new card labels.
+    i18n.setLocalePreference('zh-Hant');
+    await renderer.act(async () => {
+      tree.update(h(SwarmSection, { activeBot: { name: 'Alpha' }, conversationId: 'c-detail' }));
+    });
+    const zhHantPrimary = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-section-primary');
+    assert.ok(textOfNode(zhHantPrimary).includes('喚醒 5/60'));
+    assert.ok(textOfNode(zhHantPrimary).includes(`截止 ${formatTime(deadlineLaterToday)}`));
+    assert.ok(textOfNode(zhHantPrimary).includes('檢視詳情'));
+
+    i18n.setLocalePreference('en');
+    await renderer.act(async () => {
+      tree.update(h(SwarmSection, { activeBot: { name: 'Alpha' }, conversationId: 'c-detail' }));
+    });
+    const enPrimary = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-section-primary');
+    assert.ok(textOfNode(enPrimary).includes('Wakes 5/60'));
+    assert.ok(textOfNode(enPrimary).includes(`Due ${formatTime(deadlineLaterToday)}`));
+    assert.ok(textOfNode(enPrimary).includes('View details'));
+
+    // Main chat SwarmCard timestamps: initializing (anchor.at), active (createdAt), terminal (closedAt ?? updatedAt ?? createdAt).
+    i18n.setLocalePreference('zh-Hans');
+    const makeEntry = (swarmId: string, at: number) => ({
+      id: `e-${swarmId}`,
+      conversationId: 'c-detail',
+      kind: 'app.swarm-card',
+      role: 'swarm-card',
+      text: '',
+      ts: at,
+      seq: 1,
+      swarmCard: { swarmId, botId: 'b1', title: 'Card', goal: 'Goal', at },
+    });
+
+    await renderer.act(async () => {
+      cardTree = renderer.create(h(SwarmCard, { entry: makeEntry('sw-unloaded', createdToday) }));
+    });
+    assert.equal(textOfNode(cardTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-card-time')), formatTime(createdToday));
+
+    await renderer.act(async () => {
+      cardTree.update(h(SwarmCard, { entry: makeEntry('sw-act-1', updatedPrevDay) }));
+    });
+    assert.equal(textOfNode(cardTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-card-time')), formatTime(createdToday));
+    assert.ok(textOfNode(cardTree.root).includes('暂停'));
+    assert.ok(textOfNode(cardTree.root).includes('打开 Swarm'));
+
+    await renderer.act(async () => {
+      cardTree.update(h(SwarmCard, { entry: makeEntry('sw-done-summary', createdToday) }));
+    });
+    assert.equal(textOfNode(cardTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-card-time')), formatTime(closedYesterday));
+
+    await renderer.act(async () => {
+      cardTree.update(h(SwarmCard, { entry: makeEntry('sw-done-goal', createdToday) }));
+    });
+    assert.equal(textOfNode(cardTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-card-time')), formatTime(updatedPrevDay));
+  } finally {
+    if (cardTree) await renderer.act(async () => cardTree.unmount());
+    if (tree) await renderer.act(async () => tree.unmount());
+    i18n.setLocalePreference('zh-Hans');
+    if (prevWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+    swarmStore.resetSwarmStoreForTest();
+  }
+});

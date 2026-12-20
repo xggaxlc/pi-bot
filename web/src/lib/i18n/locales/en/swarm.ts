@@ -54,6 +54,8 @@ export const enSwarm = {
   'swarm.card.waiting': '{count} standby',
   'swarm.card.stopped': '{count} stopped',
   'swarm.card.memberTotal': '{count} members',
+  'swarm.card.autoWake': 'Wakes {count}/{max}',
+  'swarm.card.deadline': 'Due {time}',
   'swarm.card.initializing': 'Initializing…',
   'swarm.card.error': 'Failed to render Swarm card.',
   'swarm.wake.label': 'Board update ({count} msgs, #{from}–#{to})',
@@ -219,4 +221,5 @@ export const enSwarm = {
   'swarm.section.activeBadge': '{count} active',
   'swarm.section.empty': 'No active Swarms',
   'swarm.section.historyLabel': 'View past Swarms',
+  'swarm.section.viewDetail': 'View details',
 } as const;
