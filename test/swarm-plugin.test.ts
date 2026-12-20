@@ -281,6 +281,9 @@ test('swc: 协调者工作会话拿到常驻 swarm-coordinator 工具；create �
   const coordSwarm = coordinatorTools.find((tool) => tool.name === 'swarm')!;
   const coordPost = coordinatorTools.find((tool) => tool.name === 'swarm_post')!;
   const coordRead = coordinatorTools.find((tool) => tool.name === 'swarm_read')!;
+  const coordActionDesc = ((coordSwarm as any).parameters?.properties?.action?.description ?? '') as string;
+  assert.match(coordActionDesc, /工作会话不能 create/);
+  assert.equal(coordActionDesc.includes('create /'), false);
   const realApi = (conversationId: string) => ({
     conversationId: conversationIdOf(conversationId),
     snapshot: (doc: unknown, id: unknown, context: unknown) =>
@@ -306,6 +309,8 @@ test('swc: 协调者工作会话拿到常驻 swarm-coordinator 工具；create �
 
   const dmTools = (createSwarmPlugin(services as never) as unknown as { tools: Tool[] }).tools;
   const dmSwarmOnly = dmTools.find((tool) => tool.name === 'swarm')!;
+  const dmActionDesc = ((dmSwarmOnly as any).parameters?.properties?.action?.description ?? '') as string;
+  assert.match(dmActionDesc, /create \//);
   const dmFallbackOnWork = await dmSwarmOnly.execute({ action: 'status' }, realApi(workCid), ctx);
   assert.equal(Boolean(dmFallbackOnWork.isError), false, textOf(dmFallbackOnWork));
 });

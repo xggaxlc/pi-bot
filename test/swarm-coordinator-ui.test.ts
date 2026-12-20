@@ -244,16 +244,16 @@ test('SwarmCoordinatorStrip and SwarmMembersTab distinguish work session vs main
   // Legacy swarm without work session shows main chat label and no transcript button
   const legacyHtml = await renderUi(h(SwarmMembersTab, { swarm: makeSwarm({}), availableModels: [] }));
   assert.ok(legacyHtml.includes('协调者：当前主对话'));
-  assert.ok(legacyHtml.includes('在当前主对话'));
+  assert.ok(legacyHtml.includes('未启用独立工作会话'));
   assert.equal(legacyHtml.includes('未分离'), false);
   assert.equal(legacyHtml.includes('swarm-coordinator-transcript-btn'), false);
 
   i18n.setLocalePreference('zh-Hant');
   const legacyHantHtml = await renderUi(h(SwarmMembersTab, { swarm: makeSwarm({}), availableModels: [] }));
-  assert.ok(legacyHantHtml.includes('在目前主對話'));
+  assert.ok(legacyHantHtml.includes('未啟用獨立工作會話'));
   i18n.setLocalePreference('en');
   const legacyEnHtml = await renderUi(h(SwarmMembersTab, { swarm: makeSwarm({}), availableModels: [] }));
-  assert.ok(legacyEnHtml.includes('In main chat'));
+  assert.ok(legacyEnHtml.includes('No dedicated work session'));
   i18n.setLocalePreference('zh-Hans');
   assert.equal(legacyHtml.includes('swarm-coordinator-status'), false);
 

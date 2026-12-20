@@ -1994,3 +1994,130 @@ test('P1-H: pauseWithDecisionCard CAS prevents duplicate pause messages/cards an
   assert.equal(listSwarmMessageRows(sql, 'sw_pause_done').length, 0);
   assert.equal(submits.length, beforeSubmits);
 });
+
+test('P2-1/P2-2: auto-pause (board_limit / auto_wake_limit / pump deadline) stops work session and alive member background jobs with coordinator exemption', async () => {
+  const { setSwarmCoordinatorWorkConversation } = await import('../src/db/swarms.js');
+  const fakeNow = 1_700_007_000_000;
+
+  const failWorkCid = String(nextConversationId++);
+  const makeStopTrackingFixture = () => {
+    const eventsOrder: string[] = [];
+    const stopped: Array<{ cid: string; reason?: string }> = [];
+    const abortedCids: string[] = [];
+    const base = makeHarnessFixture();
+    const origConv = base.harness.conversation.bind(base.harness);
+    const wrappedHarness = {
+      ...base.harness,
+      async conversation(cid: unknown) {
+        const id = String(cid);
+        const conv = await origConv(cid);
+        return {
+          ...conv,
+          async abort() {
+            eventsOrder.push(`abort:${id}`);
+            abortedCids.push(id);
+          },
+        };
+      },
+    } as unknown as import('@earendil-works/pi-durable').Harness;
+    const router = new SwarmRouter(
+      {
+        db: botDb,
+        events: new EventBus(),
+        harness: () => wrappedHarness,
+        now: () => fakeNow,
+        stopBackgroundJobsForConversation: async (cid, reason) => {
+          eventsOrder.push(`stopBg:${cid}`);
+          stopped.push({ cid, reason });
+          if (reason && cid === failWorkCid) throw new Error('simulated auto-pause bg failure');
+        },
+      },
+      async () => '999',
+    );
+    return { router, eventsOrder, stopped, abortedCids };
+  };
+
+  // (a) board_limit triggered by member 'a': stops work session + peer 'b', skips triggering 'a' and killed 'dead'.
+  {
+    const { router, eventsOrder, stopped, abortedCids } = makeStopTrackingFixture();
+    const [aCid, bCid, deadCid] = seedSwarm('sw_ap_board', ['a', 'b', 'dead'], { maxBoardMessages: 1 }, fakeNow);
+    const workCid = String(nextConversationId++);
+    setSwarmCoordinatorWorkConversation(sql, 'sw_ap_board', workCid, fakeNow);
+    updateSwarmMemberStateRow(sql, 'sw_ap_board', 'dead', { state: 'killed', now: fakeNow });
+
+    const res = await router.postMessage({ swarmId: 'sw_ap_board', author: 'a', body: 'msg 1 hits board_limit' });
+    assert.equal(res.paused, true);
+    assert.equal(res.pauseReason, 'board_limit');
+    assert.ok(abortedCids.includes(workCid));
+    assert.ok(eventsOrder.indexOf(`abort:${workCid}`) < eventsOrder.indexOf(`stopBg:${workCid}`));
+    assert.deepEqual(
+      stopped.map((s) => [s.cid, s.reason]),
+      [
+        [workCid, 'Swarm已暂停'],
+        [bCid, 'Swarm已暂停'],
+      ],
+    );
+    assert.equal(stopped.some((s) => s.cid === aCid || s.cid === deadCid), false);
+  }
+
+  // (b) auto_wake_limit triggered by coordinator: exempts work session bg jobs, still stops alive members.
+  {
+    const { router, stopped, abortedCids } = makeStopTrackingFixture();
+    const [aCid, bCid] = seedSwarm('sw_ap_coord_self', ['a', 'b'], { maxAutoWakes: 1 }, fakeNow);
+    const workCid = String(nextConversationId++);
+    setSwarmCoordinatorWorkConversation(sql, 'sw_ap_coord_self', workCid, fakeNow);
+
+    const res = await router.postMessage({ swarmId: 'sw_ap_coord_self', author: 'coordinator', body: '@a @b go' });
+    assert.equal(res.paused, true);
+    assert.equal(res.pauseReason, 'auto_wake_limit');
+    assert.equal(abortedCids.includes(workCid), false, 'coordinator-triggered auto-pause exempts work session abort');
+    assert.equal(stopped.some((s) => s.cid === workCid), false, 'coordinator-triggered auto-pause exempts work session bg jobs');
+    assert.deepEqual(
+      stopped.map((s) => [s.cid, s.reason]),
+      [
+        [aCid, 'Swarm已暂停'],
+        [bCid, 'Swarm已暂停'],
+      ],
+    );
+  }
+
+  // (c) deadline triggered via pump (router.ts:601): stops work session + alive members, skips killed.
+  {
+    const { router, stopped, abortedCids } = makeStopTrackingFixture();
+    const [aCid, deadCid] = seedSwarm('sw_ap_deadline', ['a', 'dead'], { deadlineAt: fakeNow - 1 }, fakeNow);
+    const workCid = String(nextConversationId++);
+    setSwarmCoordinatorWorkConversation(sql, 'sw_ap_deadline', workCid, fakeNow);
+    updateSwarmMemberStateRow(sql, 'sw_ap_deadline', 'dead', { state: 'killed', now: fakeNow });
+
+    await router.pump('sw_ap_deadline');
+    assert.equal(getSwarmRow(sql, 'sw_ap_deadline')?.status, 'paused');
+    assert.equal(getSwarmRow(sql, 'sw_ap_deadline')?.pauseReason, 'deadline');
+    assert.ok(abortedCids.includes(workCid));
+    assert.deepEqual(
+      stopped.map((s) => [s.cid, s.reason]),
+      [
+        [workCid, 'Swarm已暂停'],
+        [aCid, 'Swarm已暂停'],
+      ],
+    );
+    assert.equal(stopped.some((s) => s.cid === deadCid), false);
+  }
+
+  // (d) stopBackgroundJobsForConversation reject does not abort pausing or skip subsequent targets.
+  {
+    const { router, stopped } = makeStopTrackingFixture();
+    const [, bCid] = seedSwarm('sw_ap_reject', ['a', 'b'], { maxAutoWakes: 1 }, fakeNow);
+    // reuse failWorkCid defined above
+    setSwarmCoordinatorWorkConversation(sql, 'sw_ap_reject', failWorkCid, fakeNow);
+
+    const res = await router.postMessage({ swarmId: 'sw_ap_reject', author: 'a', body: '@b wake' });
+    assert.equal(res.paused, true);
+    assert.deepEqual(
+      stopped.map((s) => [s.cid, s.reason]),
+      [
+        [failWorkCid, 'Swarm已暂停'],
+        [bCid, 'Swarm已暂停'],
+      ],
+    );
+  }
+});

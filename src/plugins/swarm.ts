@@ -6,6 +6,8 @@ import { renderPrompt } from '../prompts/render.js';
 import type { PluginServices } from '../runtime/services.js';
 import { isSwarmCoordinatorSession, isSwarmMemberSession, parseSwarmTaskId } from '../runtime/session-kind.js';
 import {
+  SWARM_ACTION_DESCRIPTION_COORDINATOR,
+  SWARM_ACTION_DESCRIPTION_DM,
   formatSwarmStatusText,
   parseKind,
   runSwarmManagementTool,
@@ -90,8 +92,9 @@ export function createSwarmPlugin(services: PluginServices, options: SwarmPlugin
     // `open: true`：允许遗留参数（envId / repoPath / workspace / force）通过参数校验并被忽略，合法字段仍照常校验类型。
     parameters: obj({
       action: str({
-        description:
-          '操作类型：create / status / models / add / model / overview / pause / resume / kill / close（create 仅在用户明确要求开启 Swarm 时使用）。',
+        description: coordinatorOnly
+          ? SWARM_ACTION_DESCRIPTION_COORDINATOR
+          : SWARM_ACTION_DESCRIPTION_DM,
       }),
       goal: opt(str({ description: 'create 必填：Swarm 总目标，写清要交付的内容与验收方式。' })),
       title: opt(str({ description: 'create 可选：Swarm 标题，默认取 goal 首行。' })),

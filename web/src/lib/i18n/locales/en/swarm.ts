@@ -175,7 +175,7 @@ export const enSwarm = {
   'swarm.coordinator.noteWorkSession': 'Coordinator: work session',
   'swarm.coordinator.rootWorkSession': 'Coordinator · work session',
   'swarm.coordinator.notMemberCount': 'Not counted as member',
-  'swarm.coordinator.noWorkSessionHint': 'In main chat',
+  'swarm.coordinator.noWorkSessionHint': 'No dedicated work session',
   'swarm.coordinator.status.idle': 'Idle',
   'swarm.coordinator.status.working': 'Working',
   'swarm.coordinator.status.failed': 'Coordinator failed',

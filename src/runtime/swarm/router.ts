@@ -81,7 +81,7 @@ export class SwarmRouter {
   constructor(
     private readonly deps: Pick<
       SwarmServiceDeps,
-      'db' | 'events' | 'harness' | 'now' | 'releaseApprovals' | 'cancelFollowUpsForConversation' | 'abortAcpConversation'
+      'db' | 'events' | 'harness' | 'now' | 'releaseApprovals' | 'cancelFollowUpsForConversation' | 'stopBackgroundJobsForConversation' | 'abortAcpConversation'
     > & { hasBot?: (botId: string) => boolean; coordinatorTarget?: (swarmId: string) => Promise<string> },
     private readonly createTurnTask: (ownerConversationId: string, input: { swarmId: string; wakeId: string; memberName: string }) => Promise<string>,
   ) {
@@ -146,11 +146,7 @@ export class SwarmRouter {
     }
   }
 
-  async prepareAbortActiveWork(
-    swarmId: string,
-    at: number,
-    options?: { excludeMember?: string },
-  ): Promise<SwarmRuntimeAbortPlan> {
+  async prepareAbortActiveWork(swarmId: string, at: number, options?: { excludeMember?: string; backgroundJobStopReason?: string }): Promise<SwarmRuntimeAbortPlan> {
     return await prepareSwarmAbortActiveWork(this.deps.db.db, swarmId, at, options, {
       releaseApprovals: this.deps.releaseApprovals,
       cancelFollowUpsForConversation: this.deps.cancelFollowUpsForConversation,
@@ -163,6 +159,7 @@ export class SwarmRouter {
       db: this.deps.db.db,
       harness: () => this.deps.harness(),
       abortAcpRun: (conversationId) => this.abortAcpRun(conversationId),
+      stopBackgroundJobsForConversation: this.deps.stopBackgroundJobsForConversation,
       onMemberStopped: (swarmId, member) => this.publishEvent(swarmId, 'member', { member }),
     });
   }
@@ -196,7 +193,7 @@ export class SwarmRouter {
       { fromStatuses: ['active'] },
     );
     if (!paused) return this.viewOf(swarmId);
-    const abortPlan = await this.prepareAbortActiveWork(swarmId, at, options);
+    const abortPlan = await this.prepareAbortActiveWork(swarmId, at, { ...options, backgroundJobStopReason: 'Swarm已暂停' });
     const isStillPaused = () => getSwarmRow(this.deps.db.db, swarmId)?.status === 'paused';
     const appendPauseMessage = () => {
       if (!isStillPaused()) return;
