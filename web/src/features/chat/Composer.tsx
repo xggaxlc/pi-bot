@@ -143,6 +143,11 @@ export const Composer: React.FC<ComposerProps> = ({
     resetHeight,
     adjustHeight,
     handleChange,
+    handleSelect,
+    slashCursor,
+    setSlashCursor,
+    slashCursorRef,
+    pendingSelectionRef,
     slashDismissed,
     setSlashDismissed,
     slashIndex,
@@ -161,6 +166,10 @@ export const Composer: React.FC<ComposerProps> = ({
     text,
     setText,
     textRef,
+    slashCursor,
+    setSlashCursor,
+    slashCursorRef,
+    pendingSelectionRef,
     draftKey,
     textareaRef,
     adjustHeight,
@@ -212,6 +221,9 @@ export const Composer: React.FC<ComposerProps> = ({
       if (clearDecision.shouldClearInput) {
         setText('');
         textRef.current = '';
+        slashCursorRef.current = 0;
+        pendingSelectionRef.current = null;
+        setSlashCursor(0);
         resetHeight();
       }
       try {
@@ -226,6 +238,9 @@ export const Composer: React.FC<ComposerProps> = ({
         if (restoreDecision.shouldRestore && restoreDecision.textToRestore !== undefined) {
           setText(restoreDecision.textToRestore);
           textRef.current = restoreDecision.textToRestore;
+          slashCursorRef.current = restoreDecision.textToRestore.length;
+          pendingSelectionRef.current = null;
+          setSlashCursor(restoreDecision.textToRestore.length);
           writeDraft(submittedKey, restoreDecision.textToRestore);
           adjustHeight();
         }
@@ -257,6 +272,9 @@ export const Composer: React.FC<ComposerProps> = ({
     if (clearDecision.shouldClearInput) {
       setText('');
       textRef.current = '';
+      slashCursorRef.current = 0;
+      pendingSelectionRef.current = null;
+      setSlashCursor(0);
       resetHeight();
     }
 
@@ -273,6 +291,9 @@ export const Composer: React.FC<ComposerProps> = ({
       if (restoreDecision.shouldRestore && restoreDecision.textToRestore !== undefined) {
         setText(restoreDecision.textToRestore);
         textRef.current = restoreDecision.textToRestore;
+        slashCursorRef.current = restoreDecision.textToRestore.length;
+        pendingSelectionRef.current = null;
+        setSlashCursor(restoreDecision.textToRestore.length);
         writeDraft(submittedKey, restoreDecision.textToRestore);
         adjustHeight();
       }
@@ -327,6 +348,9 @@ export const Composer: React.FC<ComposerProps> = ({
     prefillRequest,
     textRef,
     setText,
+    slashCursorRef,
+    setSlashCursor,
+    pendingSelectionRef,
     setSlashDismissed,
     setSlashIndex,
     currentKeyRef,
@@ -399,6 +423,7 @@ export const Composer: React.FC<ComposerProps> = ({
             rows={1}
             value={text}
             onChange={handleChange}
+            onSelect={handleSelect}
             onPaste={handlePaste}
             onKeyDown={handleKeyDown}
             placeholder={placeholder}

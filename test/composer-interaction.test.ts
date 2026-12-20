@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { importWeb } from './helpers/web.js';
+import { importWeb, readWebSource } from './helpers/web.js';
 
 const {
   isTouchDevice,
@@ -247,5 +247,33 @@ test('getComposerActionState: tri-state button state machine decoupling', () => 
     getComposerActionState(true, true),
     'running-with-content',
     'Bot running with content is State C (running-with-content)',
+  );
+});
+
+test('handoff console / queued message edit share decideEnterKeyAction; swarm board leaves plain Enter for newline', () => {
+  const handoffSrc = readWebSource('features/chat/handoff/use-bot-handoff/hook.ts');
+  assert.ok(
+    handoffSrc.includes('decideEnterKeyAction({') && handoffSrc.includes('isTouch: isTouchDevice()'),
+    '分身/任务控制台输入框应与主对话共用 decideEnterKeyAction + isTouchDevice 策略',
+  );
+  assert.ok(
+    handoffSrc.indexOf("if (action === 'newline') return;") < handoffSrc.indexOf('e.preventDefault();', handoffSrc.indexOf('decideEnterKeyAction({')),
+    '分身/任务控制台应在移动端换行分支先返回，不阻止默认换行',
+  );
+
+  const queuedSrc = readWebSource('features/chat/QueuedMessageRow.tsx');
+  assert.ok(
+    queuedSrc.includes('decideEnterKeyAction({') && queuedSrc.includes('isTouch: isTouchDevice()'),
+    '排队消息编辑框应与主对话共用 decideEnterKeyAction + isTouchDevice 策略',
+  );
+  assert.ok(
+    queuedSrc.indexOf("if (action === 'newline') return;") < queuedSrc.indexOf('e.preventDefault();', queuedSrc.indexOf('decideEnterKeyAction({')),
+    '排队消息编辑框应在换行分支先返回，且不先拦截 IME 选词',
+  );
+
+  const swarmSrc = readWebSource('features/swarm/SwarmBoardComposer.tsx');
+  assert.ok(
+    swarmSrc.includes("e.key === 'Enter' && (e.metaKey || e.ctrlKey)"),
+    'Swarm 消息板应仅在 Ctrl/Cmd+Enter 时发送，保留普通 Enter 换行',
   );
 });

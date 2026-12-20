@@ -72,11 +72,59 @@ export function activeSkillsFromCatalog(catalog: SkillCatalog | null | undefined
 
 /**
  * 判断输入文本是否处于斜杠命令查询态；出现换行、空格或第二个 `/` 时退出命令补全。
+ * 传入 `cursor` 时只检查光标之前的片段，支持先输入正文再把光标移到开头补输 `/`。
  */
-export function extractSlashQuery(text: string): string | null {
-  if (!text.startsWith('/') || text.includes('\n') || text.includes(' ')) return null;
-  if (text.indexOf('/', 1) !== -1) return null;
-  return text.toLowerCase();
+export function extractSlashQuery(text: string, cursor?: number): string | null {
+  const candidate =
+    typeof cursor === 'number'
+      ? text.slice(0, Math.max(0, Math.min(cursor, text.length)))
+      : text;
+  if (!candidate.startsWith('/') || candidate.includes('\n') || candidate.includes(' ')) return null;
+  if (candidate.indexOf('/', 1) !== -1) return null;
+  return candidate.toLowerCase();
+}
+
+/**
+ * 将斜杠命令前缀替换光标前的查询片段 `[0, cursor)`，保留光标后已有正文。
+ */
+export function applySlashInsert(params: {
+  text: string;
+  cursor?: number;
+  insert: string;
+  trailingSpace?: boolean;
+}): { text: string; cursor: number } {
+  const { text, insert, trailingSpace = false } = params;
+  const end =
+    typeof params.cursor === 'number'
+      ? Math.max(0, Math.min(params.cursor, text.length))
+      : text.length;
+  const suffix = text.slice(end);
+  const needsSpace =
+    trailingSpace &&
+    (suffix.length === 0 || (suffix[0] !== ' ' && suffix[0] !== '\n'));
+  const head = needsSpace ? `${insert} ` : insert;
+  const nextCursor =
+    trailingSpace && suffix.length > 0 && suffix[0] === ' '
+      ? head.length + 1
+      : head.length;
+  return { text: `${head}${suffix}`, cursor: nextCursor };
+}
+
+/**
+ * 在菜单里按 Enter 直接提交某条指令时，保留光标后已有的正文参数。
+ */
+export function composeSlashSubmit(params: {
+  text: string;
+  cursor?: number;
+  command: string;
+}): string {
+  const { text, command } = params;
+  const end =
+    typeof params.cursor === 'number'
+      ? Math.max(0, Math.min(params.cursor, text.length))
+      : text.length;
+  const remaining = text.slice(end).trimStart();
+  return remaining ? `${command} ${remaining}` : command;
 }
 
 /**
