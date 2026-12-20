@@ -18,6 +18,31 @@ export type MemberDisplayGroupKey =
 
 export type MemberStopReasonKey = 'timeout' | 'error' | 'paused' | 'aborted';
 
+export type SwarmPauseReasonKey =
+  | 'board_limit'
+  | 'auto_wake_limit'
+  | 'deadline'
+  | 'user_paused'
+  | 'coordinator_paused'
+  | 'stop_all'
+  | 'topic_reset';
+
+export function resolvePauseReasonKey(reason: string | undefined): SwarmPauseReasonKey | null {
+  const clean = (reason ?? '').trim();
+  switch (clean) {
+    case 'board_limit':
+    case 'auto_wake_limit':
+    case 'deadline':
+    case 'user_paused':
+    case 'coordinator_paused':
+    case 'stop_all':
+    case 'topic_reset':
+      return clean;
+    default:
+      return null;
+  }
+}
+
 const KEY_MESSAGE_KINDS: ReadonlySet<SwarmMessageKind> = new Set<SwarmMessageKind>([
   'brief',
   'question',
@@ -174,12 +199,62 @@ export function avatarInitials(name: string): string {
   return clean.slice(0, 2).toUpperCase();
 }
 
-export function formatShortClock(ts: number): string {
+export function formatShortClock(ts: number, nowMs: number = Date.now()): string {
   if (!Number.isFinite(ts) || ts <= 0) return '';
   const d = new Date(ts);
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
+  if (Number.isFinite(nowMs)) {
+    const now = new Date(nowMs);
+    const isToday =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    if (!isToday) {
+      return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
+    }
+  }
   return `${hh}:${mm}`;
+}
+
+export function formatRemainingDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  const totalMin = Math.ceil(ms / 60_000);
+  if (totalMin < 60) return `${totalMin}m`;
+  const hours = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+}
+
+export function insertMentionAtCursor(
+  draft: string,
+  name: string,
+  selectionStart: number,
+  selectionEnd: number,
+): { nextDraft: string; cursor: number; inserted: boolean } {
+  const cleanName = name.trim();
+  if (!cleanName) return { nextDraft: draft, cursor: selectionEnd, inserted: false };
+  const escaped = cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const existingRe = new RegExp(`(?<![a-z0-9._%+/=-])@${escaped}(?=$|[^a-z0-9_-])`, 'i');
+  if (existingRe.test(draft)) {
+    return { nextDraft: draft, cursor: selectionEnd, inserted: false };
+  }
+  const start = Math.max(0, Math.min(draft.length, selectionStart));
+  const end = Math.max(start, Math.min(draft.length, selectionEnd));
+  const before = draft.slice(0, start);
+  const after = draft.slice(end);
+  const needLeadingSpace = before.length > 0 && !/\s$/.test(before);
+  const needTrailingSpace = after.length === 0 || !/^\s/.test(after);
+  const token = `${needLeadingSpace ? ' ' : ''}@${cleanName}${needTrailingSpace ? ' ' : ''}`;
+  return {
+    nextDraft: `${before}${token}${after}`,
+    cursor: before.length + token.length,
+    inserted: true,
+  };
+}
+
+export function hasInlineMention(text: string): boolean {
+  return /(?<![a-z0-9._%+/=-])@[a-z0-9]/i.test(text);
 }
 
 export function formatSwarmDuration(ms: number): string {

@@ -1,5 +1,5 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, CheckCircle2, CornerDownRight, GitBranch, MessageSquare, Send, X, XCircle } from 'lucide-react';
+import { ArrowDown, CheckCircle2, CornerDownRight, GitBranch, MessageSquare, X, XCircle } from 'lucide-react';
 import type { SwarmDetailView, SwarmMessageView } from '../../types';
 import { InlineMarkdown } from '../../components/InlineMarkdown';
 import { postSwarmMessage } from '../../lib/api/swarms';
@@ -11,6 +11,7 @@ import {
   useSwarmSelector,
 } from '../../store/swarmStore';
 import { useI18n } from '../../lib/i18n';
+import { SwarmBoardComposer } from './SwarmBoardComposer';
 import { SwarmBoardFlow } from './SwarmBoardFlow';
 import {
   avatarInitials,
@@ -89,9 +90,11 @@ export const SwarmBoardTab: React.FC<{
   const [locateRequest, setLocateRequest] = useState<{ seq: number; triedLoadOlder: boolean } | null>(null);
   const [locateHint, setLocateHint] = useState('');
   const [draft, setDraft] = useState('');
+  const [urgent, setUrgent] = useState(false);
   const [autoResume, setAutoResume] = useState(true);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
+  const [dismissedMessagesError, setDismissedMessagesError] = useState<string | null>(null);
   const [showNewHint, setShowNewHint] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
   const nearBottomRef = useRef(true);
@@ -165,6 +168,8 @@ export const SwarmBoardTab: React.FC<{
       setHighlightedSeq(null);
       setLocateRequest(null);
       setLocateHint('');
+      setUrgent(false);
+      setDismissedMessagesError(null);
     }
     return () => {
       if (highlightTimerRef.current !== null && typeof window !== 'undefined') {
@@ -250,13 +255,16 @@ export const SwarmBoardTab: React.FC<{
 
   const flowSteps = useMemo(() => buildFlowSteps(filtered), [filtered]);
   const canPost = swarm.status === 'active' || swarm.status === 'paused';
+  const aliveMembers = useMemo(
+    () => swarm.members.filter((m) => m.state !== 'killed'),
+    [swarm.members],
+  );
+  const visibleMessagesError =
+    messagesError && dismissedMessagesError !== messagesError ? messagesError : '';
 
-  const insertMention = (name: string) => {
-    setDraft((prev) => {
-      const prefix = prev && !prev.endsWith(' ') ? `${prev} ` : prev;
-      return `${prefix}@${name} `;
-    });
-  };
+  useEffect(() => {
+    if (!messagesError) setDismissedMessagesError(null);
+  }, [messagesError]);
 
   const handleSend = async () => {
     if (!canPost || sending) return;
@@ -267,10 +275,12 @@ export const SwarmBoardTab: React.FC<{
     try {
       const res = await postSwarmMessage(swarm.id, {
         body,
+        ...(urgent ? { urgent: true } : {}),
         autoResume: swarm.status === 'paused' ? autoResume : false,
       });
       if (res.entry) upsertSwarmMessage(swarm.id, res.entry);
       setDraft('');
+      setUrgent(false);
       nearBottomRef.current = true;
       await Promise.all([fetchSwarmDetail(swarm.id), fetchSwarmMessages(swarm.id)]);
     } catch (err) {
@@ -368,8 +378,33 @@ export const SwarmBoardTab: React.FC<{
             viewMode === 'chat' ? 'space-y-3' : 'space-y-2'
           } ${canPost ? 'pb-2.5 sm:pb-3' : 'pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3'}`}
         >
-          {messagesError && (
-            <p className="text-[11px] text-rose-600 dark:text-rose-400 break-words">{messagesError}</p>
+          {visibleMessagesError && (
+            <div
+              role="alert"
+              data-testid="swarm-board-messages-error"
+              className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-rose-500/25 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-700 dark:text-rose-300"
+            >
+              <span className="flex-1 min-w-0 break-words">{visibleMessagesError}</span>
+              <button
+                type="button"
+                data-testid="swarm-board-messages-retry"
+                onClick={() => {
+                  setDismissedMessagesError(null);
+                  void fetchSwarmMessages(swarm.id);
+                }}
+                className="shrink-0 px-2 py-0.5 rounded-[var(--radius-xs)] border border-rose-500/30 text-[10.5px] font-medium hover:bg-rose-500/10 cursor-pointer"
+              >
+                {t('swarm.action.retry')}
+              </button>
+              <button
+                type="button"
+                aria-label={t('swarm.board.dismissError')}
+                onClick={() => setDismissedMessagesError(visibleMessagesError)}
+                className="shrink-0 text-rose-600 dark:text-rose-400 hover:opacity-80 cursor-pointer"
+              >
+                <X className="w-3 h-3" aria-hidden="true" />
+              </button>
+            </div>
           )}
           {locateHint && (
             <div
@@ -653,59 +688,19 @@ export const SwarmBoardTab: React.FC<{
       </div>
 
       {canPost && (
-        <div className="border-t border-[var(--border-subtle)] px-3.5 sm:px-4 pt-2 sm:pt-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3 bg-[var(--bg-surface)] shrink-0">
-          <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto sm:flex-wrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden mb-1.5 sm:mb-2">
-            <span className="text-[10.5px] text-[var(--text-muted)] whitespace-nowrap shrink-0">{t('swarm.board.quickMention')}</span>
-            {['coordinator', 'all', ...swarm.members.filter((m) => m.state !== 'killed').map((m) => m.name)].map((name) => (
-              <button
-                key={name}
-                type="button"
-                onClick={() => insertMention(name)}
-                className="min-h-6 px-2 sm:px-1.5 py-1 sm:py-0.5 rounded bg-[var(--bg-hover)] hover:bg-[var(--border-subtle)] text-[10.5px] text-[var(--text-secondary)] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-offset-[-2px]"
-              >
-                @{name}
-              </button>
-            ))}
-          </div>
-          <div className="flex items-end gap-2">
-            <textarea
-              rows={2}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                  e.preventDefault();
-                  void handleSend();
-                }
-              }}
-              placeholder={t('swarm.board.inputPlaceholder')}
-              className="flex-1 min-w-0 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[13px] sm:text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)] resize-none"
-            />
-            <button
-              type="button"
-              disabled={sending || !draft.trim()}
-              onClick={() => void handleSend()}
-              className="inline-flex items-center gap-1 min-h-9 px-3 py-2 rounded-[var(--radius-md)] bg-[var(--accent-brand)] text-white text-[12px] font-medium hover:opacity-90 disabled:opacity-50 whitespace-nowrap cursor-pointer shrink-0"
-            >
-              <Send className="w-3.5 h-3.5 shrink-0" />
-              <span>{t('swarm.board.send')}</span>
-            </button>
-          </div>
-          <div className="mt-1.5 flex items-center justify-between flex-wrap gap-x-3 gap-y-1 text-[11px] text-[var(--text-muted)]">
-            <span>{t('swarm.board.resetHint')}</span>
-            {swarm.status === 'paused' && (
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={autoResume}
-                  onChange={(e) => setAutoResume(e.target.checked)}
-                />
-                <span>{t('swarm.board.autoResume')}</span>
-              </label>
-            )}
-          </div>
-          {error && <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">{error}</p>}
-        </div>
+        <SwarmBoardComposer
+          swarmStatus={swarm.status}
+          aliveMembers={aliveMembers}
+          draft={draft}
+          onDraftChange={setDraft}
+          urgent={urgent}
+          onUrgentChange={setUrgent}
+          autoResume={autoResume}
+          onAutoResumeChange={setAutoResume}
+          sending={sending}
+          error={error}
+          onSend={() => void handleSend()}
+        />
       )}
     </div>
   );
