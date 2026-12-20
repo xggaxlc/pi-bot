@@ -6,7 +6,7 @@ import { loadAcpConfig } from '../../domain/acp-config.js';
 import { THINKING_LEVELS, type BotConfig, type ModelRef, type ThinkingLevel } from '../../domain/types.js';
 import { resolveSettings } from '../../domain/settings.js';
 import { isLocalEnvId } from '../conversation-env.js';
-import { formatSwarmTaskId } from '../session-kind.js';
+import { formatSwarmCoordinatorTaskId, formatSwarmTaskId } from '../session-kind.js';
 import { effectiveThinkingLevel } from '../thread-instructions.js';
 import type { ThreadSummary } from '../threads.js';
 import {
@@ -253,6 +253,37 @@ export async function openMemberConversation(params: {
           ...(params.parentName !== undefined ? { parentName: params.parentName } : {}),
           model: params.model,
           thinkingLevel: params.thinkingLevel,
+          ...(params.env ? { env: params.env } : {}),
+        });
+      },
+    },
+    bgCtx,
+  );
+  if (written) threads.recordThread(written);
+  return conversationKey(created.id);
+}
+
+/** 打开 Swarm 协调者的独立工作会话（`kind: 'task'`、`taskId: 'swc:<swarmId>'`，不设 model/thinkingLevel 继承 Bot 默认值）。 */
+export async function openSwarmCoordinatorConversation(params: {
+  deps: Pick<SwarmServiceDeps, 'harness' | 'threads'>;
+  bot: BotConfig;
+  swarm: { id: string; title: string };
+  env?: string;
+}): Promise<string> {
+  const taskId = formatSwarmCoordinatorTaskId(params.swarm.id);
+  const threads = params.deps.threads();
+  const harness = params.deps.harness();
+  let written: ThreadSummary | undefined;
+  const created = await harness.createConversation(
+    {
+      ownership: { kind: 'ownerless' },
+      init: async (tx, id) => {
+        written = await threads.applyThread(tx, id, {
+          botId: params.bot.id,
+          kind: 'task',
+          taskId,
+          title: `Swarm 协调者：${params.swarm.title}`,
+          depth: 0,
           ...(params.env ? { env: params.env } : {}),
         });
       },

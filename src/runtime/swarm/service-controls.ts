@@ -1,4 +1,3 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { normalizeSwarmOverviewForStatus, type SwarmMemberView, type SwarmView } from '../../contracts/swarm.js';
 import {
   appendSwarmMessageTx,
@@ -15,15 +14,16 @@ import {
   updateSwarmOverviewRow,
   updateSwarmStatusRow,
 } from '../../db/swarms.js';
-import type { WorkDecisionAnswer } from '../../domain/types.js';
+import type { WorkDecisionAnswer, WorkDecisionClosedReason } from '../../domain/types.js';
+import { SWARM_COORDINATOR_DECISION_WORK_PREFIX } from '../collab-service/report.js';
 import { createLogger } from '../../log.js';
 import { resolveSwarmBudgets } from './member-spawn.js';
+import { collectDescendantNames } from './member-tree.js';
 import { extractAndValidateMentions, HAS_INLINE_MENTION_RE } from './mentions.js';
 import type { SwarmStallMonitor } from './monitor.js';
 import type { SwarmRouter, SwarmRuntimeAbortPlan } from './router.js';
+import { resetCoordinatorFailureNotice, writeSwarmUserNote } from './router-notices.js';
 import {
-  DEFAULT_MAX_CHILDREN_PER_MEMBER,
-  DEFAULT_MAX_DEPTH,
   MAX_BOARD_BODY_CHARS,
   SWARM_MAX_DEADLINE_MIN,
   type SwarmPostResult,
@@ -52,33 +52,31 @@ function closeOpenSwarmDecisionCards(ctx: SwarmControlContext, swarmId: string):
   }
 }
 
-/** Cycle-safe BFS returning all descendants of `rootName` (top-down order). */
-export function collectDescendantNames(
-  members: readonly Pick<SwarmMemberView, 'name' | 'parentName'>[],
-  rootName: string,
-): string[] {
-  const childrenByParent = new Map<string, string[]>();
-  for (const m of members) {
-    const parent = (m.parentName ?? '').trim().toLowerCase();
-    if (!parent) continue;
-    const list = childrenByParent.get(parent);
-    if (list) list.push(m.name);
-    else childrenByParent.set(parent, [m.name]);
-  }
-  const root = rootName.trim().toLowerCase();
-  const visited = new Set<string>([root]);
-  const out: string[] = [];
-  const queue = [root];
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    for (const child of childrenByParent.get(current) ?? []) {
-      if (visited.has(child)) continue;
-      visited.add(child);
-      out.push(child);
-      queue.push(child);
+/** 终态后对仍 open 的协调者决定卡（`swcoord:`）与自动暂停卡（`swarm:`）广播关闭事件（不写库，投影按终态现算）。 */
+function broadcastTerminalSwarmDecisions(
+  ctx: SwarmControlContext,
+  swarmId: string,
+  outcome: 'completed' | 'cancelled',
+): void {
+  const closedReason: WorkDecisionClosedReason = outcome === 'completed' ? 'completed' : 'stopped';
+  const workIds = [`${SWARM_COORDINATOR_DECISION_WORK_PREFIX}${swarmId}`, `swarm:${swarmId}`];
+  for (const workId of workIds) {
+    try {
+      for (const row of ctx.deps.db.listOpenWorkDecisions(workId)) {
+        ctx.deps.events.publish({
+          type: 'decision_resolved',
+          data: {
+            conversationId: row.parentConversationId,
+            workId: row.workId,
+            progressId: row.progressId,
+            closedReason,
+          },
+        });
+      }
+    } catch (error) {
+      log.warn(`broadcasting closed decision cards for ${workId} failed`, error);
     }
   }
-  return out;
 }
 
 const swarmMutationQueues = new WeakMap<object, Map<string, Promise<void>>>();
@@ -271,7 +269,7 @@ export async function pauseSwarmControl(
   swarmId: string,
   reason = 'user_paused',
   options?: { excludeMember?: string },
-): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
+): Promise<{ ok: boolean; message: string; swarm?: SwarmView; changed?: boolean }> {
   let runtimePlan: SwarmRuntimeAbortPlan | undefined;
   const result = await withSwarmMutationLock(ctx.deps.db.db, swarmId, async () => {
     const swarm = getSwarmRow(ctx.deps.db.db, swarmId);
@@ -284,7 +282,7 @@ export async function pauseSwarmControl(
     }
     if (swarm.status === 'paused') {
       // 幂等：已是 paused 不再写系统消息/重置预算/发中止计划。
-      return { ok: true, message: 'Swarm已处于暂停状态。', swarm: ctx.router.viewOf(swarmId) };
+      return { ok: true, message: 'Swarm已处于暂停状态。', swarm: ctx.router.viewOf(swarmId), changed: false };
     }
     const at = ctx.now();
     ctx.monitor.clearSwarm(swarmId);
@@ -299,7 +297,7 @@ export async function pauseSwarmControl(
       now: at,
     });
     ctx.router.publishEvent(swarmId, 'message', { message });
-    return { ok: true, message: '已暂停Swarm。', swarm: ctx.router.viewOf(swarmId) };
+    return { ok: true, message: '已暂停Swarm。', swarm: ctx.router.viewOf(swarmId), changed: true };
   });
   if (runtimePlan) await ctx.router.executeRuntimeAbortPlan(runtimePlan);
   return result;
@@ -321,6 +319,7 @@ export async function resumeSwarmControl(
     }
     if (swarm.status === 'active') {
       // 幂等：已是 active 不再写系统消息、不重置预算/计数、不扩展截止时间；顺带关闭残留 open 决定卡。
+      resetCoordinatorFailureNotice(swarmId);
       closeOpenSwarmDecisionCards(ctx, swarmId);
       return { ok: true as const, message: 'Swarm正在运行中。' };
     }
@@ -367,6 +366,7 @@ export async function resumeSwarmControl(
       body: resumeBody,
       now: at,
     });
+    resetCoordinatorFailureNotice(swarmId);
     ctx.router.publishEvent(swarmId, 'message', { message });
     // 暂停时会清掉 queued wake；若恢复后既无排队也无在跑唤醒，补排协调者唤醒避免静默卡死。
     ctx.router.enqueueCoordinatorWakeIfIdle(swarmId, message.seq, at);
@@ -391,6 +391,8 @@ export async function closeSwarmControl(
     excludeMember?: string;
     /** 删 Bot 等必须收口的路径使用：等待持锁的成员变更结束，而不是立即返回 busy。 */
     waitForLock?: boolean;
+    /** 默认写用户主对话 `app.note` 收口通知；删 Bot 等批量收口传 false。 */
+    notifyDm?: boolean;
   },
 ): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
   let runtimePlan: SwarmRuntimeAbortPlan | undefined;
@@ -466,6 +468,16 @@ export async function closeSwarmControl(
       }
     }
 
+    const workConversationId = swarm.coordinatorWorkConversationId.trim();
+    if (workConversationId) {
+      ctx.deps.releaseApprovals?.(workConversationId);
+      await ctx.deps.cancelFollowUpsForConversation?.(workConversationId).catch(() => {});
+      await ctx.deps.stopBackgroundJobsForConversation?.(workConversationId, 'Swarm已结束').catch(() => {});
+      if (input.excludeMember !== 'coordinator') {
+        plan.members.push({ conversationId: workConversationId, abortConversation: true });
+      }
+    }
+
     ctx.monitor.clearSwarm(swarm.id);
     // CAS 只允许非终态进入终态：即使绕过进程内锁（多进程/旧数据）也不能覆盖已落地的终态或写第二条收口消息。
     const finalized = updateSwarmStatusRow(
@@ -517,6 +529,26 @@ export async function closeSwarmControl(
     });
     ctx.router.publishEvent(swarm.id, 'message', { message });
     ctx.router.publishEvent(swarm.id, 'updated');
+    resetCoordinatorFailureNotice(swarm.id);
+    broadcastTerminalSwarmDecisions(ctx, swarm.id, outcome);
+    if (input.notifyDm !== false) {
+      const title = latestSwarm?.title ?? swarm.title;
+      const summaryNote = clippedCloseSummary ? `：${clippedCloseSummary}` : '';
+      await writeSwarmUserNote(
+        ctx.deps,
+        latestSwarm?.coordinatorConversationId ?? swarm.coordinatorConversationId,
+        `Swarm「${title}」已${outcome === 'completed' ? '收口完成' : '取消'}${summaryNote}（详情见 Swarm 面板 / 协调者会话记录）`,
+        at,
+        {
+          swarmId: swarm.id,
+          event: 'closed',
+          outcome,
+          ...(clippedCloseSummary ? { summary: clippedCloseSummary } : {}),
+          hasWorkSession: Boolean(workConversationId || latestSwarm?.coordinatorWorkConversationId?.trim()),
+          at,
+        },
+      );
+    }
     return { ok: true, message: `Swarm已${outcome === 'completed' ? '完成并收口' : '取消'}。`, swarm: ctx.router.viewOf(swarm.id) };
   };
   let locked: { ok: boolean; message: string; swarm?: SwarmView } | undefined;
@@ -556,7 +588,13 @@ export async function stopSwarmsForBotControl(
       if (attempted.has(row.id)) continue;
       attempted.add(row.id);
       // 删 Bot 必须收口：等待持锁的 add/kill/pause 结束（而非 try-lock busy 直接放弃），只有成功才计数。
-      const res = await closeSwarmControl(ctx, { swarmId: row.id, outcome: 'cancelled', summary, waitForLock: true });
+      const res = await closeSwarmControl(ctx, {
+        swarmId: row.id,
+        outcome: 'cancelled',
+        summary,
+        waitForLock: true,
+        notifyDm: false,
+      });
       if (res.ok) {
         closed += 1;
         progressed = true;
@@ -708,81 +746,4 @@ export async function killMemberControl(
   }
   if (settleWakeAfterLock) await settleWakeAfterLock();
   return result;
-}
-
-/** Re-read swarm state, parent liveness, hierarchy/room budgets and fork source before/after every addMembers await. */
-export function inspectMemberInsertState(input: {
-  db: DatabaseSync;
-  swarmId: string;
-  memberName: string;
-  parentName: string;
-  forkTarget: string;
-  createdMembers: readonly SwarmMemberView[];
-}): { ok: true; childDepth: number; boardSeq: number } | { ok: false; message: string } {
-  const { db, swarmId, memberName, parentName, forkTarget, createdMembers } = input;
-  const current = getSwarmRow(db, swarmId);
-  const createdNote = createdMembers.length > 0 ? `（此前已创建：${createdMembers.map((m) => m.name).join('、')}）` : '';
-  if (!current || current.status !== 'active') {
-    const statusLabel = current?.status ?? 'missing';
-    const resumeHint = current?.status === 'paused' ? '请先恢复运行（resume）后再添加成员。' : '';
-    return {
-      ok: false,
-      message: `Swarm当前状态为 ${statusLabel}，已取消写入成员「${memberName}」${createdNote}。${resumeHint}`,
-    };
-  }
-  const rows = listSwarmMemberRows(db, swarmId);
-  const alive = rows.filter((m) => m.state !== 'killed');
-  let insertDepth = 1;
-  if (parentName) {
-    const parent = rows.find((m) => m.name === parentName);
-    if (!parent || parent.state === 'killed') {
-      return {
-        ok: false,
-        message: `父成员「${parentName}」不存在或已被终止，已取消写入下级成员「${memberName}」。`,
-      };
-    }
-    const maxDepth = current.maxDepth ?? DEFAULT_MAX_DEPTH;
-    const maxChildren = current.maxChildrenPerMember ?? DEFAULT_MAX_CHILDREN_PER_MEMBER;
-    const parentDepth = Math.max(1, parent.depth ?? 1);
-    insertDepth = parentDepth + 1;
-    if (insertDepth > maxDepth) {
-      return {
-        ok: false,
-        message: `已达 Swarm 最大分裂层级 ${maxDepth}（当前成员「${parent.name}」位于第 ${parentDepth} 层，已取消写入「${memberName}」）。`,
-      };
-    }
-    const directChildren = alive.filter(
-      (m) => (m.parentName ?? '').trim().toLowerCase() === parent.name,
-    ).length;
-    if (directChildren >= maxChildren) {
-      return {
-        ok: false,
-        message: `超出单成员下级上限 ${maxChildren}（当前「${parent.name}」已有 ${directChildren} 个存活下级，已取消写入「${memberName}」）。`,
-      };
-    }
-    if (forkTarget) {
-      const src = rows.find((m) => m.name === forkTarget);
-      if (!src) return { ok: false, message: `fork 来源「${forkTarget}」不存在。` };
-      if (src.state === 'killed') {
-        return { ok: false, message: `fork 来源「${forkTarget}」已被终止，不能继承其会话上下文。` };
-      }
-      const allowedForkSources = new Set([parentName, ...collectDescendantNames(rows, parentName)]);
-      if (!allowedForkSources.has(forkTarget)) {
-        return {
-          ok: false,
-          message: `无权 fork 成员「${forkTarget}」：成员仅允许 fork 自己或自己子树内的存活成员。`,
-        };
-      }
-    }
-  }
-  if (alive.length >= current.maxMembers) {
-    return {
-      ok: false,
-      message: `超出成员上限 ${current.maxMembers}（当前存活 ${alive.length}，已取消写入「${memberName}」）。`,
-    };
-  }
-  if (rows.some((m) => m.name === memberName)) {
-    return { ok: false, message: `成员「${memberName}」已存在，已取消重复写入。` };
-  }
-  return { ok: true, childDepth: insertDepth, boardSeq: current.boardSeq };
 }

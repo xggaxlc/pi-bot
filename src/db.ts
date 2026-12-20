@@ -100,15 +100,20 @@ export class BotDb {
   referencedConversationIds(scheduledRunLimit = 5_000): Set<string> {
     const ids = workBoardRepo.referencedConversationIds(this.db, scheduledRunLimit);
     for (const cid of swarmsRepo.listSwarmMemberConversationIds(this.db)) ids.add(cid);
+    for (const cid of swarmsRepo.listSwarmCoordinatorConversationIds(this.db)) ids.add(cid);
     return ids;
   }
   ownWorkSessionConversationIds(botId: string): Set<string> {
     const ids = workBoardRepo.ownWorkSessionConversationIds(this.db, botId);
     for (const cid of swarmsRepo.listSwarmMemberConversationIds(this.db, botId)) ids.add(cid);
+    for (const cid of swarmsRepo.listSwarmCoordinatorConversationIds(this.db, botId)) ids.add(cid);
     return ids;
   }
   swarmMemberByConversation(conversationId: string) {
     return swarmsRepo.getSwarmMemberByConversationRow(this.db, conversationId);
+  }
+  swarmByWorkConversation(conversationId: string) {
+    return swarmsRepo.getSwarmByWorkConversation(this.db, conversationId);
   }
   getSwarm(id: string) {
     return swarmsRepo.getSwarmRow(this.db, id);
@@ -197,6 +202,7 @@ export class BotDb {
   supersedeWorkDecisions(workId: string, keepProgressId: string): number { return decisionsRepo.supersedeWorkDecisions(this.db, workId, keepProgressId); }
   closeOpenDecisionsAnsweredByText(parentConversationId: string): ClosedByTextDecision[] { return decisionsRepo.closeOpenDecisionsAnsweredByText(this.db, parentConversationId); }
   closeOpenWorkDecisions(workId: string): ClosedWorkDecision[] { return decisionsRepo.closeOpenWorkDecisions(this.db, workId); }
+  listOpenWorkDecisions(workId: string): ClosedWorkDecision[] { return decisionsRepo.listOpenWorkDecisions(this.db, workId); }
   hasOpenDmDecisionOnConversation(parentConversationId: string, after = -1): boolean { return decisionsRepo.hasOpenDmDecisionOnConversation(this.db, parentConversationId, after); }
   answerWorkDecision(progressId: string, answer: WorkDecisionAnswerInput): AnswerWorkDecisionResult | undefined { return decisionsRepo.answerWorkDecision(this.db, progressId, answer); }
   clearWorkDecisionAnswer(progressId: string): void { decisionsRepo.clearWorkDecisionAnswer(this.db, progressId); }

@@ -215,6 +215,7 @@ test/subscription-coexist.test.ts
 test/subscription-heal-rebuild.test.ts
 test/swarm-acp-e2e.test.ts
 test/swarm-acp.test.ts
+test/swarm-coordinator-session.test.ts
 test/swarm-idle-timeout.test.ts
 test/swarm-lifecycle.test.ts
 test/swarm-plugin.test.ts

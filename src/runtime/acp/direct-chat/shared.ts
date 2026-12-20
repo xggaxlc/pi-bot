@@ -17,6 +17,7 @@ import {
   isAssignmentSession,
   isRoutineWorkerSession,
   isSubagentSession,
+  isSwarmCoordinatorSession,
   isSwarmMemberSession,
   sessionTaskId,
 } from '../../session-kind.js';
@@ -35,6 +36,8 @@ export function sessionKindOfTaskId(taskId: string): AcpBridgeSessionKind {
   if (isRoutineWorkerSession(probe)) return 'routine';
   if (isSubagentSession(probe)) return 'subagent';
   if (isSwarmMemberSession(probe)) return 'swarm';
+  // Phase 1 保守处理：`swc:` 协调者工作会话绝不 fall through 成 'dm'（避免 ACP 侧提权为 DM bridge 工具）。
+  if (isSwarmCoordinatorSession(probe)) return 'swarm';
   if (isAssignmentSession(probe)) return 'assignment';
   return 'dm';
 }

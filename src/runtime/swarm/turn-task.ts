@@ -3,6 +3,7 @@ import { defineTask, type Harness, type Task } from '@earendil-works/pi-durable'
 import type { BotDb } from '../../db.js';
 import {
   advanceSwarmMemberWatermarksRow,
+  clearSwarmCoordinatorWorkConversation,
   getCoordinatorLastDeliveredSeq,
   getSwarmMemberRow,
   getSwarmRow,
@@ -22,6 +23,7 @@ import { formatSwarmTaskId } from '../session-kind.js';
 import { readSessionAnswer, waitSubmissionIdleBounded } from '../session-probe.js';
 import { neutralizeSwarmBoardBody } from './mentions.js';
 import { resolveSwarmIdleTimeoutMs } from './member-spawn.js';
+import { resetCoordinatorFailureNotice } from './router-notices.js';
 import type { ThreadService } from '../threads.js';
 import {
   MAX_DELIVERY_BYTES,
@@ -169,7 +171,17 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
           return;
         }
 
-        const targetConversationId = isCoordinator ? swarm.coordinatorConversationId : member!.conversationId;
+        // Phase 1：ACP Bot 的协调者始终走主对话（即使此前原生模式建过工作会话）。
+        const acpAgentId = isCoordinator
+          ? (deps.store?.getBot(swarm.botId)?.acpAgentId ?? '').trim()
+          : acpAgentIdOfMember(member);
+        const isAcpTurn = acpAgentId !== '';
+        const targetConversationId = isCoordinator
+          ? isAcpTurn
+            ? swarm.coordinatorConversationId
+            : swarm.coordinatorWorkConversationId || swarm.coordinatorConversationId
+          : member!.conversationId;
+        const dedicatedCoordinator = isCoordinator && targetConversationId !== swarm.coordinatorConversationId;
         const wakeToSeq = wake.toSeq;
         // 每轮实时读设置（按 swarm.botId 解析全局 + 单 Bot 覆写），改设置后下一轮生效；成员与服务端协调者共用。
         const idleTimeoutMs = resolveSwarmIdleTimeoutMs(swarm.botId, deps.turnTimeoutMs);
@@ -231,12 +243,6 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
           authors: formatted.authors,
           preview: formatted.preview,
         };
-
-        // ACP 分支：协调者为 ACP Bot（swarm.botId 绑定了外部智能体）或成员行带 acpAgentId。
-        const acpAgentId = isCoordinator
-          ? (deps.store?.getBot(swarm.botId)?.acpAgentId ?? '').trim()
-          : acpAgentIdOfMember(member);
-        const isAcpTurn = acpAgentId !== '';
 
         let settledStatus: 'done' | 'failed' | 'cancelled' = 'done';
         let settledError = '';
@@ -320,72 +326,84 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
               log.warn(`swarm turn prep failed for ${swarmId}/${memberName}`, prepError);
             }
             const conversation = await deps.harness().conversation(conversationIdOf(targetConversationId), bgCtx);
-            if (!conversation) throw new Error(`会话丢失: ${targetConversationId}`);
-
-            const submission = await conversation.submit(
-              {
-                type: 'input',
-                content: formatted.content,
-                whenBusy: wake.urgent ? 'steer' : 'followUp',
-                requestId: wake.requestId,
-                entry: {
-                  kind: 'app.swarm-wake',
-                  data: { ...wakeEntryData, at: now() },
-                },
-              },
-              bgCtx,
-            );
-
-            const subscribeActivity = deps.subscribeActivity;
-            const waited = await waitSubmissionIdleBounded(submission, runtime, ctx, idleTimeoutMs, {
-              now,
-              ...(subscribeActivity
-                ? {
-                    subscribeActivity: (onActivity: () => void) =>
-                      subscribeActivity(targetConversationId, onActivity),
-                  }
-                : {}),
-            });
-            const wakeCancelled =
-              ctx.abortSignal?.aborted || getSwarmWakeRow(deps.db.db, wakeId)?.status === 'cancelled';
-            if (wakeCancelled) {
-              settledStatus = 'cancelled';
-              settledError = '已中止';
-            } else if (waited.timedOut) {
-              settledStatus = 'failed';
-              // waitSubmissionIdleBounded 超时仅 abort 本条 wake submission，不 abort 整个 DM 会话。
-              settledError = isCoordinator ? '本轮等待超时（已取消本条唤醒，未中断会话）。' : '本轮执行超时，已停止。';
-              // 协调者会话即主对话，超时不得 abort 整条会话，以免打断用户前台生成或排队消息。
-              if (!isCoordinator) {
-                try {
-                  await conversation.abort(bgCtx);
-                } catch (abortError) {
-                  log.warn(`aborting timed-out swarm turn ${swarmId}/${memberName} failed`, abortError);
-                }
+            if (!conversation) {
+              if (dedicatedCoordinator) {
+                // 工作会话丢失自愈：清列回退主对话/下轮重建，结算 failed 而不是永久失败循环。
+                clearSwarmCoordinatorWorkConversation(deps.db.db, swarmId, targetConversationId, now());
+                settledStatus = 'failed';
+                settledError = '协调者工作会话丢失';
+                log.warn(`coordinator work conversation lost for ${swarmId}: ${targetConversationId}; cleared for retry`);
+              } else {
+                throw new Error(`会话丢失: ${targetConversationId}`);
               }
-            } else if (!waited.settled || waited.settled.status === 'unanswered') {
-              settledStatus = 'failed';
-              settledError = '本轮未能完成（可能被中断或模型出错）。';
-            } else if (!isCoordinator) {
-              // 零发帖兜底：分身正常完成却忘了调 swarm_post 时，服务端自动把本轮回复摘要代发给 @coordinator。
-              const isCancelledNow = () =>
-                Boolean(ctx.abortSignal?.aborted) || getSwarmWakeRow(deps.db.db, wakeId)?.status === 'cancelled';
-              const posted = hasMemberPostedSinceRow(deps.db.db, swarmId, memberName, startedAt);
-              if (!posted && !isCancelledNow()) {
-                const answer = await readSessionAnswer(
-                  { conversationById: (id) => deps.harness().conversation(conversationIdOf(id), bgCtx) },
-                  targetConversationId,
-                  bgCtx,
-                );
-                if (isCancelledNow()) {
-                  settledStatus = 'cancelled';
-                  settledError = '已中止';
-                } else if (answer.trim()) {
-                  await deps.callbacks.autoPostFallbackReply(swarmId, memberName, answer);
-                }
-              } else if (isCancelledNow()) {
+            } else {
+              const submission = await conversation.submit(
+                {
+                  type: 'input',
+                  content: formatted.content,
+                  whenBusy: wake.urgent ? 'steer' : 'followUp',
+                  requestId: wake.requestId,
+                  entry: {
+                    kind: 'app.swarm-wake',
+                    data: { ...wakeEntryData, at: now() },
+                  },
+                },
+                bgCtx,
+              );
+
+              const subscribeActivity = deps.subscribeActivity;
+              const waited = await waitSubmissionIdleBounded(submission, runtime, ctx, idleTimeoutMs, {
+                now,
+                ...(subscribeActivity
+                  ? {
+                      subscribeActivity: (onActivity: () => void) =>
+                        subscribeActivity(targetConversationId, onActivity),
+                    }
+                  : {}),
+              });
+              const wakeCancelled =
+                ctx.abortSignal?.aborted || getSwarmWakeRow(deps.db.db, wakeId)?.status === 'cancelled';
+              if (wakeCancelled) {
                 settledStatus = 'cancelled';
                 settledError = '已中止';
+              } else if (waited.timedOut) {
+                settledStatus = 'failed';
+                // 主对话协调者超时仅 abort 本条 wake submission，不能打断用户会话；独立工作会话/成员可 abort 自己的回合。
+                settledError =
+                  isCoordinator && !dedicatedCoordinator
+                    ? '本轮等待超时（已取消本条唤醒，未中断会话）。'
+                    : '本轮执行超时，已停止。';
+                if (!isCoordinator || dedicatedCoordinator) {
+                  try {
+                    await conversation.abort(bgCtx);
+                  } catch (abortError) {
+                    log.warn(`aborting timed-out swarm turn ${swarmId}/${memberName} failed`, abortError);
+                  }
+                }
+              } else if (!waited.settled || waited.settled.status === 'unanswered') {
+                settledStatus = 'failed';
+                settledError = '本轮未能完成（可能被中断或模型出错）。';
+              } else if (!isCoordinator) {
+                // 零发帖兜底：分身正常完成却忘了调 swarm_post 时，服务端自动把本轮回复摘要代发给 @coordinator。
+                const isCancelledNow = () =>
+                  Boolean(ctx.abortSignal?.aborted) || getSwarmWakeRow(deps.db.db, wakeId)?.status === 'cancelled';
+                const posted = hasMemberPostedSinceRow(deps.db.db, swarmId, memberName, startedAt);
+                if (!posted && !isCancelledNow()) {
+                  const answer = await readSessionAnswer(
+                    { conversationById: (id) => deps.harness().conversation(conversationIdOf(id), bgCtx) },
+                    targetConversationId,
+                    bgCtx,
+                  );
+                  if (isCancelledNow()) {
+                    settledStatus = 'cancelled';
+                    settledError = '已中止';
+                  } else if (answer.trim()) {
+                    await deps.callbacks.autoPostFallbackReply(swarmId, memberName, answer);
+                  }
+                } else if (isCancelledNow()) {
+                  settledStatus = 'cancelled';
+                  settledError = '已中止';
+                }
               }
             }
           }
@@ -439,8 +457,11 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
           deps.callbacks.publishEvent(swarmId, 'updated');
         }
 
+        if (settledOk && isCoordinator && settledStatus === 'done') {
+          resetCoordinatorFailureNotice(swarmId);
+        }
         if (settledOk && settledStatus === 'failed') {
-          await deps.callbacks.notifyWakeFailure?.(swarmId, memberName, settledError);
+          await deps.callbacks.notifyWakeFailure?.(swarmId, memberName, settledError, { dedicatedCoordinator });
         }
         if (settledOk && settledStatus === 'done' && toSeq < wakeToSeq) {
           deps.callbacks.enqueueContinuationWake?.(swarmId, memberName, toSeq + 1, wakeToSeq, doneAt);

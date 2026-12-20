@@ -4,6 +4,7 @@ import type { JsonValue } from '@earendil-works/chord/json';
 import { InboxDoc, LiveDoc } from '@earendil-works/pi-durable';
 import type { Conversation, Harness, SubmissionId } from '@earendil-works/pi-durable';
 import type { BotDb, TaskQuery } from '../../db.js';
+import type { SwarmStatus } from '../../contracts/swarm.js';
 import { conversationIdOf, conversationKey } from '../../domain/conversation-id.js';
 import { AppThread } from '../../domain/docs.js';
 import type { ThreadDoc } from '../../domain/docs.js';
@@ -18,10 +19,12 @@ import { neutralizeIdentityPrefixes, sanitizeXmlAttr, wrapExternal } from '../..
 import {
   ASSIGNMENT_SEND_MESSAGE_REFUSAL,
   SUBAGENT_SEND_MESSAGE_REFUSAL,
+  SWARM_COORDINATOR_REPORT_TO_USER_REFUSAL,
   SWARM_REPORT_TO_USER_REFUSAL,
   SWARM_SEND_MESSAGE_REFUSAL,
   isAssignmentSession,
   isSubagentSession,
+  isSwarmCoordinatorSession,
   isSwarmMemberSession,
 } from '../session-kind.js';
 import type { StaleRunningReport } from '../stale-work.js';
@@ -39,6 +42,9 @@ import {
   PROGRESS_WINDOW_MS,
   ROUTINE_DECISION_MESSAGE,
   ROUTINE_REPORT_MESSAGE,
+  SWARM_COORDINATOR_DECISION_CLOSED_MESSAGE,
+  SWARM_COORDINATOR_DECISION_GONE_MESSAGE,
+  SWARM_COORDINATOR_DECISION_WORK_PREFIX,
   checkReport,
 } from './report.js';
 import type { ReportToUserInput, ReportToUserResult } from './report.js';
@@ -66,6 +72,10 @@ export interface CollabServiceDeps {
   get threads(): ThreadService;
   whoIs: (conversationId: string) => Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }>;
   listThreads: (botId?: string) => Promise<ThreadSummary[]>;
+  /** 按协调者工作会话反查所属 Swarm（`report_to_user(kind:'decision')` 挂到用户主对话用）。 */
+  swarmByWorkConversation?: (
+    conversationId: string,
+  ) => { id: string; coordinatorConversationId: string; status?: SwarmStatus } | undefined;
   releaseApprovals: (conversationId: string) => void;
   isInterruptingQueue?: (conversationId: string) => boolean;
   hasActiveAcpRun?: (conversationId: string) => boolean;
@@ -511,12 +521,26 @@ export class CollabService {
       return { ok: false, code: 'bad_session', message: SWARM_REPORT_TO_USER_REFUSAL };
     }
 
-    // Where this call lands. Order: main session → subagent → work order → scheduled run → bad session.
+    // Where this call lands. Order: coordinator work session → main session → subagent → work order → scheduled run → bad session.
     const dmId = conversationKey((await this.deps.threads.ensureDmThread(bot.id)).id);
     let target = '';
     let workId: string | undefined;
-    let where: 'dm' | 'parent' | 'routine' = 'dm';
-    if (source === dmId) {
+    let where: 'dm' | 'parent' | 'routine' | 'coordinator' = 'dm';
+    if (isSwarmCoordinatorSession(sourceThread)) {
+      if (checked.kind !== 'decision') {
+        return { ok: false, code: 'bad_session', message: SWARM_COORDINATOR_REPORT_TO_USER_REFUSAL };
+      }
+      const swarm = this.deps.swarmByWorkConversation?.(source);
+      if (!swarm?.coordinatorConversationId?.trim()) {
+        return { ok: false, code: 'no_work', message: SWARM_COORDINATOR_DECISION_GONE_MESSAGE };
+      }
+      if (swarm.status === 'completed' || swarm.status === 'cancelled' || swarm.status === 'closing') {
+        return { ok: false, code: 'bad_session', message: SWARM_COORDINATOR_DECISION_CLOSED_MESSAGE };
+      }
+      target = swarm.coordinatorConversationId;
+      workId = `${SWARM_COORDINATOR_DECISION_WORK_PREFIX}${swarm.id}`;
+      where = 'coordinator';
+    } else if (source === dmId) {
       target = dmId;
       where = 'dm';
       if (checked.kind === 'decision') workId = `dm:${dmId}`;
@@ -625,14 +649,16 @@ export class CollabService {
       checked.kind === 'decision'
         ? where === 'dm'
           ? `已在这条聊天挂出决定卡（${detail}）。卡片已直接向用户展示，不要再重复说明或补发消息，请直接结束本轮等待用户选择。${suffix}`
-          : `已在上一级会话挂出决定卡（${detail}）。用户回答会送到这个会话，不要在正文里再问一遍。${suffix}`
+          : where === 'coordinator'
+            ? `已在用户主对话挂出决定卡（${detail}）。用户回答会送到本会话，不要在正文里再问一遍，请直接结束本轮等待用户选择。${suffix}`
+            : `已在上一级会话挂出决定卡（${detail}）。用户回答会送到这个会话，不要在正文里再问一遍。${suffix}`
         : `已写到上一级会话的工作卡，没有直接出现在用户的聊天里。${suffix}`;
     return {
       ok: true,
       code: 'written',
       message,
       progressId,
-      ...(checked.kind === 'decision' && where === 'dm' ? { terminate: true } : {}),
+      ...(checked.kind === 'decision' && (where === 'dm' || where === 'coordinator') ? { terminate: true } : {}),
     };
   }
 

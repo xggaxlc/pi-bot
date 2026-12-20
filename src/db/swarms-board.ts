@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { SwarmMessageKind, SwarmMessageView } from '../contracts/swarm.js';
 import { cachedPrepare } from '../util/db.js';
 import {
+  type SwarmCoordinatorWakeSummary,
   type SwarmRow,
   type SwarmWakeRow,
   getSwarmRow,
@@ -379,6 +380,34 @@ export function getCoordinatorLastDeliveredSeq(db: DatabaseSync, swarmId: string
      WHERE swarm_id = ? AND member_name = 'coordinator' AND status = 'done'`,
   ).get(swarmId) as { max_seq?: number } | undefined;
   return Number(row?.max_seq ?? 0);
+}
+
+/** 协调者运行摘要（仅从 swarm_wakes 派生，供 SwarmView/UI 展示）。 */
+export function getSwarmCoordinatorWakeSummary(
+  db: DatabaseSync,
+  swarmId: string,
+): SwarmCoordinatorWakeSummary {
+  const running = cachedPrepare(
+    db,
+    "SELECT 1 AS hit FROM swarm_wakes WHERE swarm_id = ? AND member_name = 'coordinator' AND status = 'running' LIMIT 1",
+  ).get(swarmId) as { hit?: number } | undefined;
+  const latest = cachedPrepare(
+    db,
+    `SELECT status, error FROM swarm_wakes
+     WHERE swarm_id = ? AND member_name = 'coordinator' AND status IN ('done', 'failed')
+     ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+  ).get(swarmId) as { status?: string; error?: string } | undefined;
+  const countRow = cachedPrepare(
+    db,
+    "SELECT COUNT(*) AS cnt FROM swarm_wakes WHERE swarm_id = ? AND member_name = 'coordinator'",
+  ).get(swarmId) as { cnt?: number } | undefined;
+  const latestFailed = latest?.status === 'failed';
+  return {
+    status: running ? 'working' : latestFailed ? 'failed' : 'idle',
+    lastError: latestFailed ? String(latest?.error ?? '') : '',
+    wakeCount: Number(countRow?.cnt ?? 0),
+    lastDeliveredSeq: getCoordinatorLastDeliveredSeq(db, swarmId),
+  };
 }
 
 export function recordSteeredSwarmMessage(

@@ -20,7 +20,7 @@ import { createDmDistillTask, createMemoryDistillTask } from '../memory/distill.
 import type { MemoryDb } from '../memory/db.js';
 import type { MemoryStore } from '../memory/store.js';
 import { ROUTINE_WORKER_EXTENSION } from './routine-outcome.js';
-import { SWARM_WORKER_EXTENSION } from './threads/extensions.js';
+import { SWARM_COORDINATOR_EXTENSION, SWARM_WORKER_EXTENSION } from './threads/extensions.js';
 import { PLUGIN_META } from '../plugins/index.js';
 import { buildConversationEnv, isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
 import { AppThread, type ThreadDoc } from '../domain/docs.js';
@@ -83,6 +83,9 @@ export function createPluginRegistry(extensions: Map<string, Extension>): Return
   // 不在 `PLUGIN_META` 里（不是可开关的插件）：只挂到 `sw:` Swarm 成员会话上。
   const swarmWorker = extensions.get(SWARM_WORKER_EXTENSION);
   if (swarmWorker) registry.install(swarmWorker);
+  // 不在 `PLUGIN_META` 里（不是可开关的插件）：只挂到 `swc:` Swarm 协调者工作会话上。
+  const swarmCoordinator = extensions.get(SWARM_COORDINATOR_EXTENSION);
+  if (swarmCoordinator) registry.install(swarmCoordinator);
   return registry;
 }
 

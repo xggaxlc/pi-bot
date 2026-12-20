@@ -19,6 +19,7 @@ export interface SwarmRow {
   id: string;
   botId: string;
   coordinatorConversationId: string;
+  coordinatorWorkConversationId: string;
   title: string;
   goal: string;
   envId: string;
@@ -64,6 +65,7 @@ export function createSwarmsSchema(db: DatabaseSync): void {
       id TEXT PRIMARY KEY,
       bot_id TEXT NOT NULL,
       coordinator_conversation_id TEXT NOT NULL,
+      coordinator_work_conversation_id TEXT NOT NULL DEFAULT '',
       title TEXT NOT NULL,
       goal TEXT NOT NULL,
       env_id TEXT NOT NULL DEFAULT 'local',
@@ -201,6 +203,7 @@ function mapSwarmRow(row: Record<string, unknown>): SwarmRow {
     id: String(row.id),
     botId: String(row.bot_id),
     coordinatorConversationId: String(row.coordinator_conversation_id),
+    coordinatorWorkConversationId: String(row.coordinator_work_conversation_id ?? ''),
     title: String(row.title),
     goal: String(row.goal),
     envId: String(row.env_id ?? 'local'),
@@ -307,11 +310,32 @@ export function memberCountsOf(members: readonly SwarmMemberView[]): SwarmMember
   return counts;
 }
 
-export function toSwarmView(row: SwarmRow, members: readonly SwarmMemberView[]): SwarmView {
+export interface SwarmCoordinatorWakeSummary {
+  status: 'idle' | 'working' | 'failed';
+  lastError: string;
+  wakeCount: number;
+  lastDeliveredSeq: number;
+}
+
+export function toSwarmView(
+  row: SwarmRow,
+  members: readonly SwarmMemberView[],
+  coordinator?: SwarmCoordinatorWakeSummary,
+): SwarmView {
   const overview = normalizeSwarmOverviewForStatus(row.status, row.overview);
+  const { coordinatorWorkConversationId, ...rest } = row;
   return {
-    ...row,
+    ...rest,
     ...(overview ? { overview } : {}),
+    ...(coordinatorWorkConversationId ? { coordinatorWorkConversationId } : {}),
+    ...(coordinator
+      ? {
+          coordinatorStatus: coordinator.status,
+          ...(coordinator.lastError ? { coordinatorLastError: coordinator.lastError } : {}),
+          coordinatorWakeCount: coordinator.wakeCount,
+          coordinatorLastDeliveredSeq: coordinator.lastDeliveredSeq,
+        }
+      : {}),
     memberCounts: memberCountsOf(members),
   };
 }
@@ -375,10 +399,67 @@ export function getActiveSwarmByConversation(db: DatabaseSync, conversationId: s
   const row = cachedPrepare(
     db,
     `SELECT * FROM swarms
-     WHERE coordinator_conversation_id = ? AND status IN ('active', 'paused', 'closing')
+     WHERE (coordinator_conversation_id = ? OR coordinator_work_conversation_id = ?)
+       AND status IN ('active', 'paused', 'closing')
      LIMIT 1`,
+  ).get(conversationId, conversationId) as Record<string, unknown> | undefined;
+  return row ? mapSwarmRow(row) : undefined;
+}
+
+/** 按协调者工作会话反查所属 Swarm（不筛状态：终态也返回，供工具报错与来源标注）。 */
+export function getSwarmByWorkConversation(db: DatabaseSync, conversationId: string): SwarmRow | undefined {
+  if (!conversationId) return undefined;
+  const row = cachedPrepare(
+    db,
+    'SELECT * FROM swarms WHERE coordinator_work_conversation_id = ? LIMIT 1',
   ).get(conversationId) as Record<string, unknown> | undefined;
   return row ? mapSwarmRow(row) : undefined;
+}
+
+/** CAS 写入协调者工作会话（仅当列仍为空）；返回是否写入成功。 */
+export function setSwarmCoordinatorWorkConversation(
+  db: DatabaseSync,
+  swarmId: string,
+  conversationId: string,
+  now: number = Date.now(),
+): boolean {
+  if (!conversationId) return false;
+  const info = cachedPrepare(
+    db,
+    `UPDATE swarms
+     SET coordinator_work_conversation_id = ?, updated_at = ?
+     WHERE id = ? AND coordinator_work_conversation_id = ''`,
+  ).run(conversationId, now, swarmId);
+  return Number(info.changes ?? 0) > 0;
+}
+
+/** 工作会话丢失自愈：仅当列仍指向该会话时清空，回到主对话兜底。 */
+export function clearSwarmCoordinatorWorkConversation(
+  db: DatabaseSync,
+  swarmId: string,
+  conversationId: string,
+  now: number = Date.now(),
+): boolean {
+  const info = cachedPrepare(
+    db,
+    `UPDATE swarms
+     SET coordinator_work_conversation_id = '', updated_at = ?
+     WHERE id = ? AND coordinator_work_conversation_id = ?`,
+  ).run(now, swarmId, conversationId);
+  return Number(info.changes ?? 0) > 0;
+}
+
+export function listSwarmCoordinatorConversationIds(db: DatabaseSync, botId?: string): string[] {
+  const rows = botId
+    ? (cachedPrepare(
+        db,
+        "SELECT coordinator_work_conversation_id FROM swarms WHERE bot_id = ? AND coordinator_work_conversation_id != ''",
+      ).all(botId) as { coordinator_work_conversation_id: string }[])
+    : (cachedPrepare(
+        db,
+        "SELECT coordinator_work_conversation_id FROM swarms WHERE coordinator_work_conversation_id != ''",
+      ).all() as { coordinator_work_conversation_id: string }[]);
+  return rows.map((row) => row.coordinator_work_conversation_id).filter(Boolean);
 }
 
 export function listSwarmRows(

@@ -6,9 +6,23 @@
  */
 
 export const SWARM_TASK_PREFIX = 'sw:';
+export const SWARM_COORDINATOR_TASK_PREFIX = 'swc:';
 
 export function formatSwarmTaskId(swarmId: string, memberName: string): string {
   return `${SWARM_TASK_PREFIX}${swarmId}:${memberName}`;
+}
+
+export function formatSwarmCoordinatorTaskId(swarmId: string): string {
+  return `${SWARM_COORDINATOR_TASK_PREFIX}${swarmId}`;
+}
+
+export function parseSwarmCoordinatorTaskId(
+  taskId: string | null | undefined,
+): { swarmId: string } | undefined {
+  const raw = (taskId ?? '').trim();
+  if (!raw.startsWith(SWARM_COORDINATOR_TASK_PREFIX)) return undefined;
+  const swarmId = raw.slice(SWARM_COORDINATOR_TASK_PREFIX.length).trim();
+  return swarmId ? { swarmId } : undefined;
 }
 
 export function parseSwarmTaskId(taskId: string | null | undefined): { swarmId: string; memberName: string } | undefined {
@@ -39,10 +53,21 @@ export function isSwarmMemberSession(thread: { taskId?: string } | null | undefi
   return sessionTaskId(thread).startsWith(SWARM_TASK_PREFIX);
 }
 
+/** Swarm 协调者独立工作会话（`swc:<swarmId>`）。 */
+export function isSwarmCoordinatorSession(thread: { taskId?: string } | null | undefined): boolean {
+  return sessionTaskId(thread).startsWith(SWARM_COORDINATOR_TASK_PREFIX);
+}
+
 /** 工单（任务）会话：有 taskId，但不是分身、不是定时执行会话、也不是 Swarm 成员会话。 */
 export function isAssignmentSession(thread: { taskId?: string } | null | undefined): boolean {
   const id = sessionTaskId(thread);
-  return id !== '' && !id.startsWith('sched:') && !id.startsWith('sa') && !id.startsWith(SWARM_TASK_PREFIX);
+  return (
+    id !== '' &&
+    !id.startsWith('sched:') &&
+    !id.startsWith('sa') &&
+    !id.startsWith(SWARM_TASK_PREFIX) &&
+    !id.startsWith(SWARM_COORDINATOR_TASK_PREFIX)
+  );
 }
 
 /** 工单会话或分身会话：D260 禁止在这里派单、开分身、给其他 Bot / 任务传话。 */
@@ -96,6 +121,8 @@ export const SWARM_SEND_MESSAGE_REFUSAL = `Swarm成员会话里不能给其他 B
 export const SWARM_MESSAGE_TASK_REFUSAL = `Swarm成员会话里不能给其他任务补话。${SWARM_BOARD_HINT}`;
 export const SWARM_ROUTINE_REFUSAL = `Swarm成员会话里不能新建、修改、触发或删除定时任务。${SWARM_BOARD_HINT}`;
 export const SWARM_REPORT_TO_USER_REFUSAL = `Swarm 成员会话里不用 report_to_user。${SWARM_BOARD_HINT}`;
+export const SWARM_COORDINATOR_REPORT_TO_USER_REFUSAL =
+  '协调者工作会话里 report_to_user 只用于 kind: "decision" 挂决定卡；进度和结果用 swarm_post 更新消息板，收尾用 swarm({action:"close"})，主动暂停用 swarm({action:"pause"})。';
 export const SWARM_FOLLOWUP_REFUSAL = `Swarm 成员会话不支持设置、取消或查看跟进提醒。${SWARM_BOARD_HINT}`;
 export const SWARM_CANCEL_REFUSAL = `Swarm 成员会话里不能取消外部任务或分身。${SWARM_BOARD_HINT}`;
 export const SWARM_PLATFORM_REFUSAL = `Swarm 成员会话里不能调用平台管理接口。${SWARM_BOARD_HINT}`;

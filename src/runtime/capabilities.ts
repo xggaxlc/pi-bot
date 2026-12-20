@@ -163,6 +163,19 @@ export const TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW: CapabilityView = {
   ]),
 };
 
+/**
+ * Swarm 协调者工作会话（`swc:`）的能力清单：与主对话同权限面的完整协调者能力，
+ * 只去掉在非主对话会话里代码上必被拒的 3 个工具（request_secret / share_workspace / stop_all_work）。
+ * `report_to_user` 保留，但仅 `kind: 'decision'` 可挂决定卡（其它 kind 由 collab-service 明确拒绝）。
+ */
+export const SWARM_COORDINATOR_CAPABILITY_VIEW: CapabilityView = {
+  summaries: {
+    swarm: 'Swarm 协调者：管理当前 Swarm（status / models / add / model / overview / pause / resume / kill / close），本会话自动处理消息板唤醒',
+    report_to_user: '仅用于向用户发起交互决定卡（kind: "decision"）',
+  },
+  omit: new Set(['request_secret', 'share_workspace', 'stop_all_work']),
+};
+
 /** Swarm 成员会话的能力清单：屏蔽外部派单/分身/跟进/定时改动/平台与扩展管理入口，聚焦共享消息板与受控子树协作。 */
 export const SWARM_MEMBER_CAPABILITY_VIEW: CapabilityView = {
   summaries: {

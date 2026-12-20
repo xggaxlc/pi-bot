@@ -21,6 +21,7 @@ import type {
 } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { codePoints } from './collab-service.js';
+import { SWARM_COORDINATOR_DECISION_WORK_PREFIX } from './collab-service/report.js';
 import type { EventBus } from './events.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 
@@ -37,7 +38,7 @@ export interface WorkDecisionsDeps {
   /** D259：主对话卡片 hold 期间，答案要插到队列最前再放开 drain。 */
   withCardHoldDelivery?(conversationId: string, fn: () => Promise<void>): Promise<void>;
   submitPriorityInput?(conversation: Conversation, draft: SubmissionDraft): Promise<void>;
-  /** Swarm 协作房间状态与决定卡回调（workId = `swarm:<swarmId>`）。 */
+  /** Swarm 协作房间状态与决定卡回调（自动暂停卡 `workId = swarm:<swarmId>`，协调者决定卡 `workId = swcoord:<swarmId>`）。 */
   swarmStatusOf?(swarmId: string): TaskStatus | undefined;
   onSwarmDecision?(swarmId: string, answer: WorkDecisionAnswer): Promise<{ ok: boolean; error?: string } | void>;
 }
@@ -123,10 +124,13 @@ function validateDecisionChoice(
 export class WorkDecisions {
   constructor(private readonly deps: WorkDecisionsDeps) {}
 
-  /** The work's board status: a work order id or a private subagent id. `dm:<id>` has no row. */
+  /** The work's board status: a work order id, a private subagent id, or a Swarm decision work id. `dm:<id>` has no row. */
   workStatusOf(workId: string): TaskStatus | undefined {
     if (!workId || workId.startsWith('dm:')) return undefined;
     if (workId.startsWith('swarm:')) return this.deps.swarmStatusOf?.(workId.slice('swarm:'.length));
+    if (workId.startsWith(SWARM_COORDINATOR_DECISION_WORK_PREFIX)) {
+      return this.deps.swarmStatusOf?.(workId.slice(SWARM_COORDINATOR_DECISION_WORK_PREFIX.length));
+    }
     return this.deps.db.getTask(workId)?.status ?? this.deps.db.getSubagent(workId)?.status;
   }
 
@@ -286,6 +290,7 @@ export class WorkDecisions {
 
     const answer: WorkDecisionAnswer = { ...candidateAnswer, at: now };
     const isDm = row.workId.startsWith('dm:');
+    // 只有自动暂停卡（`swarm:`）走 onSwarmDecision；协调者决定卡（`swcoord:`）走通用 app.work-answer 投递回工作会话。
     const isSwarm = row.workId.startsWith('swarm:');
     const status = isDm ? undefined : this.workStatusOf(row.workId);
     const deliverable = isDm || status === 'queued' || status === 'running';

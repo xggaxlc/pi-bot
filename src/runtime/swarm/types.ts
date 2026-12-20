@@ -213,7 +213,12 @@ export interface SwarmRouterCallbacks {
   /** 截断投递结算后为同一成员/协调者续排覆盖剩余区间的 wake（不额外扣 autoWake 预算）。 */
   enqueueContinuationWake?(swarmId: string, memberName: string, fromSeq: number, toSeq: number, at: number): void;
   /** 成员/协调者 wake 结算失败或超时时写 system 板面消息并通知上级（不自唤醒循环）。 */
-  notifyWakeFailure?(swarmId: string, memberName: string, error: string): Promise<void>;
+  notifyWakeFailure?(
+    swarmId: string,
+    memberName: string,
+    error: string,
+    options?: { dedicatedCoordinator?: boolean },
+  ): Promise<void>;
   submitUrgentSteer?(conversation: Conversation, content: string, requestId: string, entryData: Record<string, unknown>): Promise<void>;
 }
 

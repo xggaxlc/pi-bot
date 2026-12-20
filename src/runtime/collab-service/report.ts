@@ -45,6 +45,8 @@ export interface ReportToUserResult {
 
 /** 进展限频窗口（D148）：`progress` / `plan_change` 共用一个桶，刚好 60 秒允许写。 */
 export const PROGRESS_WINDOW_MS = 60_000;
+/** 协调者工作会话通过 `report_to_user(kind:'decision')` 挂出的决定卡 workId 前缀（与自动暂停卡的 `swarm:` 隔离）。 */
+export const SWARM_COORDINATOR_DECISION_WORK_PREFIX = 'swcoord:';
 /** 同一对 Bot 连续调用 `send_message` 的统计时间窗（10 分钟无新传话则自动清零）。 */
 export const BOT_MESSAGE_STREAK_WINDOW_MS = 10 * 60_000;
 /** 同一对 Bot 在无真实用户新消息介入时允许连续传话的次数上限（例如 A→B→A→B 最多 4 次，第 5 次熔断拦截）。 */
@@ -63,6 +65,10 @@ const NO_BOT_MESSAGE = '无法确定当前 Bot。这次没有写出。';
 const NO_PARENT_MESSAGE = '上一级会话已经不在了，进展没有写出。';
 const NO_WORK_MESSAGE = '当前会话没有对应的工作，进展没有写出。';
 const BAD_SESSION_MESSAGE = '这个会话不能向用户报进展。这次没有写出。';
+const SWARM_COORDINATOR_DECISION_GONE_MESSAGE =
+  '当前协调者工作会话所属的 Swarm 不存在或已失效，决定卡没有写出。';
+const SWARM_COORDINATOR_DECISION_CLOSED_MESSAGE =
+  '当前 Swarm 已结束或正在收口，不能再挂决定卡。决定卡没有写出。';
 const DM_NON_DECISION_MESSAGE =
   '主对话里可以直接回复用户，不需要用 report_to_user 报进展或结果；只有需要单选、多选或分步提问让用户拍板时才传 kind: "decision"。这次没有写出。';
 const ROUTINE_DECISION_MESSAGE = '定时任务里不能向用户要决定。把需要拍板的事写进 routine_complete 的 summary（notify: true），交给主对话。这次没有写出。';
@@ -286,5 +292,7 @@ export {
   NO_WORK_MESSAGE,
   ROUTINE_DECISION_MESSAGE,
   ROUTINE_REPORT_MESSAGE,
+  SWARM_COORDINATOR_DECISION_CLOSED_MESSAGE,
+  SWARM_COORDINATOR_DECISION_GONE_MESSAGE,
   checkReport,
 };
