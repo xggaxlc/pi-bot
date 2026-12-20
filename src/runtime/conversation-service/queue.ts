@@ -214,13 +214,18 @@ export async function reinsertQueueItem(this: ConversationServiceInternal, input
       await this.deps.models.assertSubscriptionAvailable((await conversation.agent(ctx)).model);
     }
 
+    const activeSwarmNote = this.deps.activeSwarmDmNote?.(input.conversationId) || '';
     const prepared = await this.prepareUserInput(
       botId,
       input.text,
       [],
       reply,
       input.stagedUploads ?? [],
-      { skipModelExpansion: isAcpDirect, existingAttachments: input.existingAttachments },
+      {
+        skipModelExpansion: isAcpDirect,
+        existingAttachments: input.existingAttachments,
+        extraPrefix: activeSwarmNote,
+      },
     );
 
     if (isAcpDirect) {

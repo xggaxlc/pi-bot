@@ -4,6 +4,7 @@ import { AppSkills, AppThread } from '../domain/docs.js';
 import { SKILL_FILE_MAX_BYTES, SKILL_FILE_MAX_SEGMENTS } from '../domain/skills.js';
 import type { SkillFileListing } from '../domain/skills.js';
 import { SKILL_SAVE_HINT, renderSkillLine } from '../domain/skills-index.js';
+import { SWARM_SKILL_PROMOTE_REFUSAL, isSwarmBackgroundSession } from '../runtime/session-kind.js';
 import type { PluginServices } from '../runtime/services.js';
 import { renderPrompt } from '../prompts/render.js';
 
@@ -225,6 +226,9 @@ export function createSkillsPlugin(services: PluginServices) {
     execute: async (rawArgs, api, ctx): Promise<ToolExecutionResult> => {
       const args = rawArgs as { name?: string; overwrite?: boolean };
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
+      if (thread?.kind === 'task' && isSwarmBackgroundSession(thread)) {
+        return { output: [{ type: 'text' as const, text: SWARM_SKILL_PROMOTE_REFUSAL }], isError: true };
+      }
       if (!thread?.botId) return { output: [{ type: 'text' as const, text: 'Error: 无法确定当前 Bot' }], isError: true };
       const result = services.promoteSkill({
         botId: thread.botId,

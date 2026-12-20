@@ -173,7 +173,7 @@ export const SwarmBoardTab: React.FC<{
       clearPendingBoardLocate();
       return;
     }
-    if (!loadedInitial) return;
+    if (!loadedInitial && messages.length === 0) return;
     handleLocateInChat(pendingBoardLocate.seq);
     clearPendingBoardLocate();
   }, [pendingBoardLocate, swarm.id, loadedInitial, handleLocateInChat]);
@@ -187,6 +187,7 @@ export const SwarmBoardTab: React.FC<{
       highlightMessage(locateRequest.seq);
       return;
     }
+    if (!loadedInitial && messages.length === 0) return;
     if (hasOlder && locateRequest.pagesLoaded < MAX_LOCATE_AUTO_PAGES) {
       if (loadingOlder) return;
       const currentMinSeq = messages[0]?.seq;
@@ -214,7 +215,7 @@ export const SwarmBoardTab: React.FC<{
     setLocateHint(
       t(hasOlder ? 'swarm.board.locateNeedOlder' : 'swarm.board.locateNotLoaded', { seq: locateRequest.seq }),
     );
-  }, [locateRequest, viewMode, filterMode, messages, hasOlder, loadingOlder, swarm.id, highlightMessage, t]);
+  }, [locateRequest, loadedInitial, viewMode, filterMode, messages, hasOlder, loadingOlder, swarm.id, highlightMessage, t]);
 
   const lastSeq = messages[messages.length - 1]?.seq ?? 0;
   useEffect(() => {

@@ -11,7 +11,7 @@ import type {
   SwarmView,
   SwarmWakeStatus,
 } from '../contracts/swarm.js';
-import { normalizeSwarmOverviewForStatus } from '../contracts/swarm.js';
+import { normalizeSwarmOverviewForStatus, sanitizeSwarmWorkDir } from '../contracts/swarm.js';
 import { cachedPrepare } from '../util/db.js';
 
 export interface SwarmRow {
@@ -206,7 +206,7 @@ function mapSwarmRow(row: Record<string, unknown>): SwarmRow {
     title: String(row.title),
     goal: String(row.goal),
     envId: String(row.env_id ?? 'local'),
-    workDir: String(row.repo_path ?? '').trim(),
+    workDir: sanitizeSwarmWorkDir(typeof row.repo_path === 'string' ? row.repo_path : ''),
     status: String(row.status) as SwarmStatus,
     pauseReason: String(row.pause_reason ?? ''),
     maxMembers: Number(row.max_members ?? 48),

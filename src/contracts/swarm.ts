@@ -159,7 +159,7 @@ export interface SwarmNoticeEntryData {
   at?: number;
 }
 
-export interface SwarmEventPayload {
+export type SwarmEventPayload = {
   botId: string;
   conversationId: string;
   swarmId: string;
@@ -167,6 +167,19 @@ export interface SwarmEventPayload {
   swarm: SwarmView;
   member?: SwarmMemberView;
   message?: SwarmMessageView;
+};
+
+/** 净化单行内联 Swarm 文本（去 CR/LF/NUL/Unicode 行分隔符并限长），防提示词或摘要注入换行。 */
+export function sanitizeSwarmInlineText(raw: string | undefined, maxChars = 200): string {
+  const cleaned = (raw ?? '').replace(/[\r\n\0\u2028\u2029]+/g, ' ').trim();
+  if (!cleaned) return '';
+  const chars = Array.from(cleaned);
+  return (chars.length > maxChars ? chars.slice(0, maxChars).join('') : cleaned).trim();
+}
+
+/** 净化 Swarm 工作目录锚点（读写两端共用）：去除换行与控制分隔符并限长 512 字符。 */
+export function sanitizeSwarmWorkDir(raw: string | undefined): string {
+  return sanitizeSwarmInlineText(raw, 512);
 }
 
 /**

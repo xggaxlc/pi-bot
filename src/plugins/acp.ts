@@ -21,7 +21,12 @@ import {
 } from '../runtime/acp-manager.js';
 import { createAcpPermissionHandler } from '../runtime/acp/permission-gate.js';
 import { approvalSessionKindOf } from '../runtime/approval-helpers.js';
-import { SWARM_ACP_REFUSAL, isSwarmMemberSession } from '../runtime/session-kind.js';
+import {
+  SWARM_ACP_REFUSAL,
+  SWARM_COORDINATOR_ACP_REFUSAL,
+  isSwarmCoordinatorSession,
+  isSwarmMemberSession,
+} from '../runtime/session-kind.js';
 import { conversationKey } from '../domain/conversation-id.js';
 import { AppThread } from '../domain/docs.js';
 import type { PluginServices } from '../runtime/services.js';
@@ -356,6 +361,12 @@ export function createAcpPlugin(services: PluginServices) {
       if (guardThread?.kind === 'task' && isSwarmMemberSession(guardThread)) {
         return {
           output: [{ type: 'text' as const, text: SWARM_ACP_REFUSAL }],
+          isError: true,
+        };
+      }
+      if (guardThread?.kind === 'task' && isSwarmCoordinatorSession(guardThread)) {
+        return {
+          output: [{ type: 'text' as const, text: SWARM_COORDINATOR_ACP_REFUSAL }],
           isError: true,
         };
       }

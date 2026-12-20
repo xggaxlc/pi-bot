@@ -237,10 +237,21 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
         }
 
         const formatted = formatBoardDelivery(swarmId, memberName, delivery, truncated);
-        const modelContent =
-          dedicatedCoordinator && coordinatorPrevDelivered === 0
-            ? `${formatCoordinatorKickoffContext(swarm, listSwarmMemberRows(deps.db.db, swarmId))}\n\n${formatted.content}`
-            : formatted.content;
+        let needsCoordinatorKickoff = dedicatedCoordinator && coordinatorPrevDelivered === 0;
+        if (dedicatedCoordinator && !needsCoordinatorKickoff) {
+          try {
+            const existingConv = await deps.harness().conversation(conversationIdOf(targetConversationId), bgCtx);
+            const page = existingConv
+              ? await existingConv.entries({ order: 'descending' }, 1, undefined, bgCtx)
+              : undefined;
+            if (page && page.items.length === 0) needsCoordinatorKickoff = true;
+          } catch {
+            // 读取历史失败时不阻断唤醒投递。
+          }
+        }
+        const modelContent = needsCoordinatorKickoff
+          ? `${formatCoordinatorKickoffContext(swarm, listSwarmMemberRows(deps.db.db, swarmId))}\n\n${formatted.content}`
+          : formatted.content;
         const fromSeq = delivery[0]!.seq;
         const toSeq = formatted.deliveredToSeq || delivery[delivery.length - 1]!.seq;
         // 尾部若紧跟已 urgent steer 的消息，推进水位跳过这些消息，避免为全 steer 尾部再排空 continuation wake。
@@ -308,9 +319,18 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
                 cancelOnTimeout: !useDmCoordinator,
                 ...(!useDmCoordinator && ctx.abortSignal ? { signal: ctx.abortSignal } : {}),
               };
-              const outcome = useDmCoordinator
-                ? await awaitAcpTurnWithAbort(runAcpTurn(turnInput), ctx.abortSignal)
-                : await runAcpTurn(turnInput);
+              // 订阅 ACP 会话实时事件，使长 ACP 回合也向 SwarmActivityTracker 喂活跃度，避免 15–30 分钟误报停滞。
+              const stopAcpActivity = deps.subscribeActivity
+                ? deps.subscribeActivity(targetConversationId, () => {})
+                : undefined;
+              let outcome: Awaited<ReturnType<typeof runAcpTurn>>;
+              try {
+                outcome = useDmCoordinator
+                  ? await awaitAcpTurnWithAbort(runAcpTurn(turnInput), ctx.abortSignal)
+                  : await runAcpTurn(turnInput);
+              } finally {
+                stopAcpActivity?.();
+              }
               const wakeCancelled =
                 Boolean(ctx.abortSignal?.aborted) || getSwarmWakeRow(deps.db.db, wakeId)?.status === 'cancelled';
               if (wakeCancelled) {

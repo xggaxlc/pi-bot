@@ -1506,4 +1506,90 @@ test('协调者运行摘要：queued/cancelled wake 不掩盖最近 failed', asy
 
   settleSwarmWake(platform.db.db, queuedWakeId, 'cancelled', now + 1000, 'cancelled');
   assert.equal(platform.swarms.getSwarm(swarmId)!.coordinatorStatus, 'failed', 'cancelled wake 不掩盖 failed');
+  assert.equal(
+    platform.swarms.getSwarm(swarmId)!.coordinatorWakeCount,
+    1,
+    'queued -> cancelled (never started) wake must not increment coordinatorWakeCount',
+  );
+});
+
+test('P1-1: 5 newly blocked coordinator tool families + skill_promote refused in swc:/sw: and omitted from capability/ACP lists', async () => {
+  const { allowedToolsForKind } = await import('../src/runtime/acp-platform-bridge/formatting.js');
+  const { createPlatformPlugin } = await import('../src/plugins/platform.js');
+  const { createExtensionsMgmtPlugin } = await import('../src/plugins/extensions-mgmt.js');
+  const { createAcpPlugin } = await import('../src/plugins/acp.js');
+  const { createFollowUpPlugin } = await import('../src/plugins/followup.js');
+  const { createSkillsPlugin } = await import('../src/plugins/skills.js');
+  const {
+    SWARM_COORDINATOR_ACP_REFUSAL,
+    SWARM_COORDINATOR_EXT_REFUSAL,
+    SWARM_COORDINATOR_FOLLOWUP_REFUSAL,
+    SWARM_COORDINATOR_PLATFORM_REFUSAL,
+    SWARM_SKILL_PROMOTE_REFUSAL,
+  } = await import('../src/runtime/session-kind.js');
+
+  const { botId, swarmId } = await createSwarm('P1Guards');
+  const workCid = await platform.swarms.ensureCoordinatorWorkConversation(swarmId);
+  const added = await platform.swarms.addMembers({ swarmId, name: 'w1', brief: 'check skill_promote' });
+  assert.equal(added.ok, true, added.message);
+  const memberCid = added.members![0]!.conversationId;
+
+  // 1) Every blocked tool is omitted from SWARM_COORDINATOR_CAPABILITY_VIEW and ACP allowedToolsForKind.
+  const acpAllowed = allowedToolsForKind('swarm_coordinator');
+  for (const name of SWARM_COORDINATOR_BLOCKED_TOOLS) {
+    assert.equal(SWARM_COORDINATOR_CAPABILITY_VIEW.omit?.has(name), true, `${name} must be omitted from capability view`);
+    assert.equal(acpAllowed.has(name), false, `${name} must be omitted from ACP swarm_coordinator allowlist`);
+  }
+
+  // 2) Runtime guards reject the 5 newly blocked families in swc: (and skill_promote in both sw: & swc:).
+  const apiFor = (cid: string) => ({
+    conversationId: cid,
+    snapshot: async (_doc: unknown, id: string) => {
+      if (id === workCid) return { kind: 'task', botId, taskId: `swc:${swarmId}` };
+      if (id === memberCid) return { kind: 'task', botId, taskId: `sw:${swarmId}:w1` };
+      return undefined;
+    },
+  });
+  const fakeServices = {
+    getExtensionAuthoring: () => { throw new Error('must not be reached'); },
+    promoteSkill: () => { throw new Error('must not be reached'); },
+    whoIs: async () => ({ bot: { id: botId } }),
+  } as any;
+
+  const platformTool = createPlatformPlugin(fakeServices).tools!.find((t: any) => t.name === 'platform')!;
+  const pRes = await platformTool.execute({ action: 'bots.list' }, apiFor(workCid) as any, {} as any);
+  assert.equal(pRes.isError, true);
+  assert.equal((pRes.output[0] as any).text, SWARM_COORDINATOR_PLATFORM_REFUSAL);
+
+  const extTools = createExtensionsMgmtPlugin(fakeServices).tools!;
+  for (const name of ['ext_inspect', 'ext_save', 'ext_test', 'ext_apply', 'ext_manage']) {
+    const tool = extTools.find((t: any) => t.name === name)!;
+    const res = await tool.execute({ id: 'demo' }, apiFor(workCid) as any, {} as any);
+    assert.equal(res.isError, true, `${name} must be blocked in swc:`);
+    assert.equal((res.output[0] as any).text, SWARM_COORDINATOR_EXT_REFUSAL);
+  }
+
+  const acpRunTool = createAcpPlugin(fakeServices).tools!.find((t: any) => t.name === 'acp_run')!;
+  const acpRes = await acpRunTool.execute({ agent: 'codex', prompt: 'hi' }, apiFor(workCid) as any, {} as any);
+  assert.equal(acpRes.isError, true);
+  assert.equal((acpRes.output[0] as any).text, SWARM_COORDINATOR_ACP_REFUSAL);
+
+  const followTools = createFollowUpPlugin(fakeServices).tools!;
+  for (const [name, args] of [
+    ['followup_set', { reason: 'later', delaySec: 60 }],
+    ['followup_cancel', { id: 'fu_1' }],
+    ['followup_list', {}],
+  ] as const) {
+    const tool = followTools.find((t: any) => t.name === name)!;
+    const res = await tool.execute(args as any, apiFor(workCid) as any, {} as any);
+    assert.equal(res.isError, true, `${name} must be blocked in swc:`);
+    assert.equal((res.output[0] as any).text, SWARM_COORDINATOR_FOLLOWUP_REFUSAL);
+  }
+
+  const skillPromoteTool = createSkillsPlugin(fakeServices).tools!.find((t: any) => t.name === 'skill_promote')!;
+  for (const cid of [workCid, memberCid]) {
+    const res = await skillPromoteTool.execute({ name: 'demo' }, apiFor(cid) as any, {} as any);
+    assert.equal(res.isError, true, `skill_promote must be blocked in ${cid}`);
+    assert.equal((res.output[0] as any).text, SWARM_SKILL_PROMOTE_REFUSAL);
+  }
 });

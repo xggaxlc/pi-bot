@@ -3,7 +3,12 @@ import { arr, bool, num, obj, opt, str } from '@earendil-works/pi-schema';
 import { AppThread } from '../domain/docs.js';
 import { renderPrompt } from '../prompts/render.js';
 import type { PluginServices } from '../runtime/services.js';
-import { SWARM_PLATFORM_REFUSAL, isSwarmMemberSession } from '../runtime/session-kind.js';
+import {
+  SWARM_PLATFORM_REFUSAL,
+  SWARM_COORDINATOR_PLATFORM_REFUSAL,
+  isSwarmCoordinatorSession,
+  isSwarmMemberSession,
+} from '../runtime/session-kind.js';
 import {
   handleBotsClone,
   handleBotsCreate,
@@ -90,6 +95,9 @@ export function createPlatformPlugin(services: PluginServices) {
       const thread = typeof api?.snapshot === 'function' ? await api.snapshot(AppThread, api.conversationId, ctx) : undefined;
       if (thread?.kind === 'task' && isSwarmMemberSession(thread)) {
         return toolError(SWARM_PLATFORM_REFUSAL);
+      }
+      if (thread?.kind === 'task' && isSwarmCoordinatorSession(thread)) {
+        return toolError(SWARM_COORDINATOR_PLATFORM_REFUSAL);
       }
       const args = rawArgs as PlatformToolArgs;
       const action = (args.action ?? '').trim().toLowerCase();

@@ -1,5 +1,6 @@
 import type { JsonValue } from '@earendil-works/chord/json';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
+import { sanitizeSwarmWorkDir } from '../../contracts/swarm.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import { getEnvironment } from '../../domain/environments.js';
 import type { BotConfig } from '../../domain/types.js';
@@ -27,8 +28,7 @@ export function resolveSwarmEnvAndWorkDir(input: {
       return { ok: false, message: `远程环境「${envCfg.name}」（${envId}）已标记为只读，不能开启 Swarm。` };
     }
   }
-  const explicit = (input.explicitWorkDir ?? '').replace(/[\r\n\0]+/g, ' ').trim();
-  const safeExplicit = Array.from(explicit).slice(0, 512).join('').trim();
+  const safeExplicit = sanitizeSwarmWorkDir(input.explicitWorkDir);
   const workDir =
     safeExplicit || (isLocalEnvId(envId) && typeof store.resolveCwd === 'function' ? store.resolveCwd(bot).trim() : '');
   return { ok: true, workDir };

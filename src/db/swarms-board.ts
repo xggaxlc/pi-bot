@@ -185,8 +185,9 @@ export function countRecentPairwiseExchanges(
   swarmId: string,
   memberA: string,
   memberB: string,
+  prefetchedRows?: readonly SwarmGuardMessageRow[],
 ): number {
-  const rows = listRecentSwarmGuardRows(db, swarmId, 64);
+  const rows = prefetchedRows ?? listRecentSwarmGuardRows(db, swarmId, 64);
   let count = 0;
   let broken = false;
   const aLower = memberA.trim().toLowerCase();
@@ -456,6 +457,7 @@ export function getSwarmCoordinatorWakeSummary(
     `SELECT COUNT(*) AS cnt FROM swarm_wakes
      WHERE swarm_id = ? AND member_name = 'coordinator'
        AND status IN ('running', 'done', 'failed', 'cancelled')
+       AND started_at IS NOT NULL
        AND request_id NOT LIKE '%:steer:%'`,
   ).get(swarmId) as { cnt?: number } | undefined;
   const latestFailed = latest?.status === 'failed';

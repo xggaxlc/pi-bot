@@ -1609,7 +1609,7 @@ test('P1: pause/kill/close release per-swarm lock before awaiting conversation.a
       assert.equal(res.ok, true);
       assert.equal(platform.swarms.getSwarm(swarmId)?.status, 'completed');
       assert.equal(addRes.ok, false);
-      assert.match(addRes.message, /completed/);
+      assert.match(addRes.message, /收口|completed/);
       assert.equal(platform.swarms.getSwarm(swarmId)?.members.some((m) => m.name === 'late'), false);
       assert.ok(aborted.length >= 1, 'closeSwarmControl should still call conv.abort after lock release');
     } finally {
