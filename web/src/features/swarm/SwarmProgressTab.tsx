@@ -1,8 +1,8 @@
-import React, { Suspense, useMemo } from 'react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import { AlertCircle, CheckCircle2, Circle, Loader2, PauseCircle, Radio, XCircle } from 'lucide-react';
 import type { SwarmDetailView, SwarmMessageView } from '../../types';
 import { InlineMarkdown } from '../../components/InlineMarkdown';
-import { setSwarmDrawerTab } from '../../store/swarmStore';
+import { setSwarmDrawerTab, useSwarmSelector } from '../../store/swarmStore';
 import { useI18n } from '../../lib/i18n';
 import {
   extractCloseSummary,
@@ -36,12 +36,21 @@ export const SwarmProgressTab: React.FC<{
   messages?: SwarmMessageView[];
 }> = ({ swarm, messages = EMPTY_MESSAGES }) => {
   const { t } = useI18n();
+  const hasOlder = useSwarmSelector((s) => s.hasOlderBySwarm[swarm.id] === true);
   const terminal = isSwarmTerminal(swarm.status);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  useEffect(() => {
+    if (terminal || typeof window === 'undefined') return;
+    const timer = window.setInterval(() => setNowTick(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, [terminal]);
   const overviewSummary = swarm.overview?.summary?.trim() ?? '';
   const overviewGroups = swarm.overview?.groups ?? [];
-  const showOverviewSummary =
-    Boolean(overviewSummary) && !isOverviewSummaryRedundant(overviewSummary, swarm.goal);
   const closeSummary = useMemo(() => extractCloseSummary(swarm, messages), [swarm, messages]);
+  const showOverviewSummary =
+    Boolean(overviewSummary) &&
+    !isOverviewSummaryRedundant(overviewSummary, swarm.goal) &&
+    !(terminal && closeSummary && isOverviewSummaryRedundant(overviewSummary, closeSummary));
 
   const groupStatusLabel = (status: string): string => {
     switch (status) {
@@ -78,12 +87,12 @@ export const SwarmProgressTab: React.FC<{
   };
 
   const errorMembersCount = swarm.members.filter(
-    (m) => m.state !== 'killed' && m.state === 'stopped' && Boolean(m.error?.trim()),
+    (m) => m.state === 'stopped' && Boolean(m.error?.trim()),
   ).length;
   const durationMs =
     swarm.closedAt && swarm.createdAt
       ? Math.max(0, swarm.closedAt - swarm.createdAt)
-      : Math.max(0, Math.max(swarm.updatedAt, Date.now()) - swarm.createdAt);
+      : Math.max(0, Math.max(swarm.updatedAt, nowTick) - swarm.createdAt);
   const durationText = formatSwarmDuration(durationMs);
 
   const nearBotMsgLimit =
@@ -354,8 +363,15 @@ export const SwarmProgressTab: React.FC<{
       {recentHighlights.length > 0 && (
         <section className="space-y-1.5 min-w-0">
           <div className="flex items-center justify-between gap-2 px-0.5">
-            <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-              {t('swarm.progress.recentTitle')}
+            <span className="inline-flex items-baseline gap-1.5 min-w-0 flex-wrap">
+              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                {t('swarm.progress.recentTitle')}
+              </span>
+              {hasOlder && (
+                <span data-testid="swarm-progress-loaded-hint" className="text-[10.5px] text-[var(--text-muted)]">
+                  {t('swarm.progress.loadedMessagesHint')}
+                </span>
+              )}
             </span>
             <button
               type="button"
@@ -385,7 +401,7 @@ export const SwarmProgressTab: React.FC<{
                         </span>
                       </div>
                       <p className="mt-0.5 text-[11.5px] text-[var(--text-muted)] truncate">
-                        {stripMarkdownPreview(parsed.cleanBody, 72)}
+                        {stripMarkdownPreview(parsed.cleanBody, 72) || (parsed.isAutoFallback ? t('swarm.board.autoSummary') : '')}
                       </p>
                     </div>
                     <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums shrink-0 pt-0.5">

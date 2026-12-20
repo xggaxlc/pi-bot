@@ -23,11 +23,11 @@ const EMPTY_MESSAGES: SwarmMessageView[] = [];
 function drawerStatusBadgeClass(status: SwarmStatus): string {
   switch (status) {
     case 'active':
-      return 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25';
+      return 'bg-emerald-500/[0.12] text-emerald-700 dark:text-emerald-300 border-emerald-500/25';
     case 'paused':
-      return 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25';
+      return 'bg-amber-500/[0.12] text-amber-700 dark:text-amber-300 border-amber-500/25';
     case 'closing':
-      return 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25';
+      return 'bg-sky-500/[0.12] text-sky-700 dark:text-sky-300 border-sky-500/25';
     case 'completed':
       return 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25';
     case 'cancelled':
@@ -125,6 +125,7 @@ export const SwarmDrawer: React.FC<{
                       {isGoalLong && (
                         <button
                           type="button"
+                          aria-expanded={goalExpanded}
                           onClick={() => setGoalExpanded((prev) => !prev)}
                           className="text-[10.5px] text-[var(--accent-brand)] hover:opacity-80 cursor-pointer mt-0.5"
                         >

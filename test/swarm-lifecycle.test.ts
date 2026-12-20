@@ -1131,4 +1131,91 @@ test('closeSwarm persists closeSummary into overview with and without prior over
   const rowB = getSwarmRow(platform.db.db, second.swarm.id);
   assert.equal(rowB?.overview?.closeSummary, 'Cancelled by user request.');
   assert.deepEqual(rowB?.overview?.groups, []);
+
+  // Case C: exactly 1000 code points (multibyte emoji) -> stored verbatim without ellipsis.
+  const exactSummary = '🎉'.repeat(1000);
+  const third = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'CloseSummaryExact1000',
+    goal: 'Verify exact 1000 code points do not truncate',
+    skipKickoff: true,
+  });
+  assert.equal(third.ok, true);
+  if (!third.ok) return;
+  const closedC = await platform.swarms.closeSwarm({
+    swarmId: third.swarm.id,
+    outcome: 'completed',
+    summary: exactSummary,
+  });
+  assert.equal(closedC.ok, true);
+  const rowC = getSwarmRow(platform.db.db, third.swarm.id);
+  assert.equal(rowC?.overview?.closeSummary, exactSummary);
+  assert.equal(rowC?.overview?.closeSummary?.endsWith('…'), false);
+
+  // Case D: 1005 code points crossing boundary with surrogate-pair emoji -> truncated to 1000 + '…' without lone surrogates.
+  const overSummary = '甲'.repeat(999) + '🚀'.repeat(6);
+  const fourth = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'CloseSummaryTruncate',
+    goal: 'Verify >1000 code points truncate safely with ellipsis',
+    skipKickoff: true,
+  });
+  assert.equal(fourth.ok, true);
+  if (!fourth.ok) return;
+  const closedD = await platform.swarms.closeSwarm({
+    swarmId: fourth.swarm.id,
+    outcome: 'completed',
+    summary: overSummary,
+  });
+  assert.equal(closedD.ok, true);
+  const rowD = getSwarmRow(platform.db.db, fourth.swarm.id);
+  assert.equal(rowD?.overview?.closeSummary, Array.from(overSummary).slice(0, 1000).join('') + '…');
+  assert.equal(Array.from(rowD?.overview?.closeSummary ?? '').length, 1001);
+  assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(rowD?.overview?.closeSummary ?? ''), false);
+
+  // Case E: whitespace-only summary without prior overview -> does not create overview.
+  const fifth = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'CloseSummaryEmptyNoOverview',
+    goal: 'Verify empty summary does not create overview',
+    skipKickoff: true,
+  });
+  assert.equal(fifth.ok, true);
+  if (!fifth.ok) return;
+  const closedE = await platform.swarms.closeSwarm({
+    swarmId: fifth.swarm.id,
+    outcome: 'completed',
+    summary: '   ',
+  });
+  assert.equal(closedE.ok, true);
+  const rowE = getSwarmRow(platform.db.db, fifth.swarm.id);
+  assert.equal(rowE?.overview, undefined);
+
+  // Case F: whitespace-only summary with prior overview -> preserves summary, does not set closeSummary.
+  const sixth = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: convId,
+    title: 'CloseSummaryEmptyWithOverview',
+    goal: 'Verify empty summary does not overwrite overview',
+    skipKickoff: true,
+  });
+  assert.equal(sixth.ok, true);
+  if (!sixth.ok) return;
+  platform.swarms.updateOverview({
+    swarmId: sixth.swarm.id,
+    summary: 'Existing summary',
+    groups: [{ id: 'g1', title: 'Phase 1', status: 'in_progress' }],
+  });
+  const closedF = await platform.swarms.closeSwarm({
+    swarmId: sixth.swarm.id,
+    outcome: 'completed',
+    summary: '   ',
+  });
+  assert.equal(closedF.ok, true);
+  const rowF = getSwarmRow(platform.db.db, sixth.swarm.id);
+  assert.equal(rowF?.overview?.summary, 'Existing summary');
+  assert.equal(rowF?.overview?.closeSummary, undefined);
 });

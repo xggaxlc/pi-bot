@@ -18,7 +18,7 @@ export type MemberDisplayGroupKey =
 
 export type MemberStopReasonKey = 'timeout' | 'error' | 'paused' | 'aborted';
 
-export const KEY_MESSAGE_KINDS: ReadonlySet<SwarmMessageKind> = new Set<SwarmMessageKind>([
+const KEY_MESSAGE_KINDS: ReadonlySet<SwarmMessageKind> = new Set<SwarmMessageKind>([
   'brief',
   'question',
   'handoff',
@@ -55,7 +55,7 @@ export function memberStopReasonKey(
   if (member.state !== 'stopped') return null;
   const err = (member.error ?? '').trim();
   if (err) {
-    return /超时|timeout/i.test(err) ? 'timeout' : 'error';
+    return /超时|timeout|timed?\s*out/i.test(err) ? 'timeout' : 'error';
   }
   if (swarmStatus === 'paused') return 'paused';
   return 'aborted';
@@ -101,8 +101,17 @@ export function parseAutoFallbackBody(body: string): ParsedBoardBody {
   if (!match) return { isAutoFallback: false, cleanBody: body };
   return {
     isAutoFallback: true,
-    cleanBody: body.slice(match[0].length).trim() || body,
+    cleanBody: body.slice(match[0].length).trim(),
   };
+}
+
+export function visibleBoardMentions(
+  msg: Pick<SwarmMessageView, 'mentions'>,
+  parsed: Pick<ParsedBoardBody, 'isAutoFallback'>,
+): string[] {
+  return parsed.isAutoFallback
+    ? msg.mentions.filter((name) => name !== 'coordinator')
+    : msg.mentions;
 }
 
 export interface CloseSystemInfo {
@@ -123,7 +132,7 @@ export function parseCloseSystemMessage(
 }
 
 export function extractCloseSummary(
-  swarm: Pick<SwarmDetailView, 'status' | 'overview'>,
+  swarm: Pick<SwarmDetailView, 'status' | 'overview'> & { goal?: string },
   messages: readonly SwarmMessageView[],
 ): string {
   const stored = swarm.overview?.closeSummary?.trim();
@@ -133,7 +142,10 @@ export function extractCloseSummary(
     const info = parseCloseSystemMessage(messages[i]!);
     if (info && info.summary) return info.summary;
   }
-  return '';
+  const overviewSummary = swarm.overview?.summary?.trim() ?? '';
+  if (!overviewSummary) return '';
+  if (swarm.goal && isOverviewSummaryRedundant(overviewSummary, swarm.goal)) return '';
+  return overviewSummary;
 }
 
 export function pickAvatarTone(name: string): string {
@@ -255,7 +267,7 @@ export function buildFlowSteps(messages: readonly SwarmMessageView[]): SwarmFlow
     return {
       seq: msg.seq,
       author: msg.author,
-      targets: msg.mentions,
+      targets: visibleBoardMentions(msg, parsed),
       kind: msg.kind,
       isAutoFallback: parsed.isAutoFallback,
       isSystem,

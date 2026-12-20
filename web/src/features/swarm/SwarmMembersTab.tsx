@@ -27,7 +27,7 @@ import type {
 import { killSwarmMember } from '../../lib/api/swarms';
 import { formatAcpPlatformLabel } from '../../lib/acpLabel';
 import { formatThinkingLabel, getThinkingLabel } from '../../lib/modelThinking';
-import { fetchSwarmDetail } from '../../store/swarmStore';
+import { fetchSwarmDetail, useSwarmSelector } from '../../store/swarmStore';
 import { useSlice } from '../../store/useStore';
 import { useI18n } from '../../lib/i18n';
 import { resolveWorkModelLabel } from '../chat/handoff/handoffDescribe';
@@ -48,7 +48,6 @@ import {
 
 interface MemberVisualMeta {
   pill: string;
-  dot: string;
   card: string;
   name: string;
   Icon: LucideIcon;
@@ -60,7 +59,6 @@ const EMPTY_MESSAGES: SwarmMessageView[] = [];
 const MEMBER_STATE_META: Record<SwarmMemberView['state'], MemberVisualMeta> = {
   working: {
     pill: 'bg-sky-500/15 text-sky-800 border-sky-500/35 dark:bg-sky-500/20 dark:text-sky-200 dark:border-sky-400/40',
-    dot: 'bg-sky-500 dark:bg-sky-400 motion-safe:animate-pulse',
     card: 'border-sky-500/30 dark:border-sky-400/35 border-l-[3px] border-l-sky-500 dark:border-l-sky-400 bg-sky-500/[0.04] dark:bg-sky-500/[0.08]',
     name: 'text-[var(--text-primary)]',
     Icon: Loader2,
@@ -68,7 +66,6 @@ const MEMBER_STATE_META: Record<SwarmMemberView['state'], MemberVisualMeta> = {
   },
   waiting: {
     pill: 'bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border-[var(--border-subtle)]',
-    dot: 'bg-[var(--text-muted)]',
     card: 'border-[var(--border-subtle)] border-l-[3px] border-l-[var(--border-strong)] bg-[var(--bg-surface)]',
     name: 'text-[var(--text-primary)]',
     Icon: Clock,
@@ -76,7 +73,6 @@ const MEMBER_STATE_META: Record<SwarmMemberView['state'], MemberVisualMeta> = {
   },
   stopped: {
     pill: 'bg-amber-500/15 text-amber-800 border-amber-500/35 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-400/40',
-    dot: 'bg-amber-500 dark:bg-amber-400',
     card: 'border-amber-500/30 dark:border-amber-400/30 border-l-[3px] border-l-amber-500 dark:border-l-amber-400 bg-amber-500/[0.03] dark:bg-amber-500/[0.06]',
     name: 'text-[var(--text-primary)]',
     Icon: CirclePause,
@@ -84,7 +80,6 @@ const MEMBER_STATE_META: Record<SwarmMemberView['state'], MemberVisualMeta> = {
   },
   killed: {
     pill: 'bg-rose-500/10 text-rose-700 border-rose-500/25 dark:bg-rose-500/15 dark:text-rose-200 dark:border-rose-400/30',
-    dot: 'bg-rose-500 dark:bg-rose-400',
     card: 'border-dashed [border-left-style:solid] border-[var(--border-subtle)] border-l-[3px] border-l-rose-500/50 dark:border-l-rose-400/50 bg-[color-mix(in_srgb,var(--bg-surface-2)_55%,transparent)] opacity-75',
     name: 'text-[var(--text-muted)] line-through',
     Icon: Ban,
@@ -94,7 +89,6 @@ const MEMBER_STATE_META: Record<SwarmMemberView['state'], MemberVisualMeta> = {
 
 const TERMINAL_ENDED_META: MemberVisualMeta = {
   pill: 'bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border-[var(--border-subtle)]',
-  dot: 'bg-emerald-500/80 dark:bg-emerald-400/80',
   card: 'border-[var(--border-subtle)] bg-[var(--bg-surface)]',
   name: 'text-[var(--text-primary)]',
   Icon: CheckCircle2,
@@ -170,6 +164,7 @@ export const SwarmMembersTab: React.FC<{
 }> = ({ swarm, availableModels, messages = EMPTY_MESSAGES }) => {
   const { t, tDynamic } = useI18n();
   const acpAgents = useSlice((state) => state.session.acpAgents);
+  const hasOlder = useSwarmSelector((state) => state.hasOlderBySwarm[swarm.id] === true);
   const [busyMember, setBusyMember] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [viewingMember, setViewingMember] = useState<SwarmMemberView | null>(null);
@@ -281,21 +276,10 @@ export const SwarmMembersTab: React.FC<{
             {avatarInitials(member.name)}
           </div>
           <span
-            className={`text-[12.5px] font-semibold leading-tight truncate min-w-0 ${stateMeta.name}`}
+            className={`flex-1 text-[12.5px] font-semibold leading-tight truncate min-w-0 ${stateMeta.name}`}
             title={member.name}
           >
             {member.name}
-          </span>
-          <span
-            data-testid="swarm-member-state-badge"
-            data-state={member.state}
-            className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none whitespace-nowrap shrink-0 ${stateMeta.pill}`}
-          >
-            <StateIcon className={`w-2.5 h-2.5 shrink-0 ${stateMeta.iconClass}`} aria-hidden={true} />
-            <span>{stateLabel}</span>
-          </span>
-          <span className="px-1 py-0.5 rounded-[var(--radius-xs)] bg-[var(--bg-hover)] text-[10px] leading-none text-[var(--text-secondary)] whitespace-nowrap shrink-0">
-            {roleLabel(member.role)}
           </span>
           <div className="flex items-center gap-1 shrink-0 ml-auto">
             <button
@@ -321,6 +305,20 @@ export const SwarmMembersTab: React.FC<{
               </button>
             )}
           </div>
+        </div>
+
+        <div className="flex items-center flex-wrap gap-1.5 pl-[30px] min-w-0">
+          <span
+            data-testid="swarm-member-state-badge"
+            data-state={member.state}
+            className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none whitespace-nowrap shrink-0 ${stateMeta.pill}`}
+          >
+            <StateIcon className={`w-2.5 h-2.5 shrink-0 ${stateMeta.iconClass}`} aria-hidden={true} />
+            <span>{stateLabel}</span>
+          </span>
+          <span className="px-1 py-0.5 rounded-[var(--radius-xs)] bg-[var(--bg-hover)] text-[10px] leading-none text-[var(--text-secondary)] whitespace-nowrap shrink-0">
+            {roleLabel(member.role)}
+          </span>
         </div>
 
         <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 pl-[30px] text-[10.5px] leading-snug text-[var(--text-muted)] min-w-0">
@@ -443,9 +441,12 @@ export const SwarmMembersTab: React.FC<{
               </section>
             );
           })}
-          <p className="text-[10.5px] text-[var(--text-muted)] px-0.5 pt-0.5">
-            {t('swarm.members.coordinatorNote')}
-          </p>
+          <div className="flex items-center flex-wrap justify-between gap-x-3 gap-y-0.5 text-[10.5px] text-[var(--text-muted)] px-0.5 pt-0.5">
+            <span>{t('swarm.members.coordinatorNote')}</span>
+            {hasOlder && (
+              <span data-testid="swarm-members-loaded-hint">{t('swarm.members.loadedMessagesHint')}</span>
+            )}
+          </div>
         </div>
       )}
 

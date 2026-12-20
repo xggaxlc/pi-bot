@@ -15,13 +15,13 @@ function flowKindBadgeClass(kind: SwarmMessageKind, urgent: boolean): string {
     return 'bg-amber-500/15 text-amber-800 border-amber-500/30 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-400/35';
   }
   if (kind === 'brief') {
-    return 'bg-indigo-500/12 text-indigo-700 border-indigo-500/25 dark:bg-indigo-500/20 dark:text-indigo-200 dark:border-indigo-400/30';
+    return 'bg-indigo-500/[0.12] text-indigo-700 border-indigo-500/25 dark:bg-indigo-500/20 dark:text-indigo-200 dark:border-indigo-400/30';
   }
   if (kind === 'verdict') {
-    return 'bg-emerald-500/12 text-emerald-700 border-emerald-500/25 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-400/30';
+    return 'bg-emerald-500/[0.12] text-emerald-700 border-emerald-500/25 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-400/30';
   }
   if (kind === 'handoff') {
-    return 'bg-sky-500/12 text-sky-700 border-sky-500/25 dark:bg-sky-500/20 dark:text-sky-200 dark:border-sky-400/30';
+    return 'bg-sky-500/[0.12] text-sky-700 border-sky-500/25 dark:bg-sky-500/20 dark:text-sky-200 dark:border-sky-400/30';
   }
   return 'bg-[var(--bg-hover)] text-[var(--text-secondary)] border-[var(--border-subtle)]';
 }
@@ -39,10 +39,11 @@ function flowDotClass(step: SwarmFlowStep): string {
 export const SwarmBoardFlow: React.FC<{
   swarm: SwarmDetailView;
   steps: SwarmFlowStep[];
+  hasAnyMessages: boolean;
   authorLabel: (name: string) => string;
   msgKindLabel: (kind: string) => string;
   onLocateInChat: (seq: number) => void;
-}> = ({ swarm, steps, authorLabel, msgKindLabel, onLocateInChat }) => {
+}> = ({ swarm, steps, hasAnyMessages, authorLabel, msgKindLabel, onLocateInChat }) => {
   const { t } = useI18n();
   const [expandedSeq, setExpandedSeq] = useState<number | null>(null);
   const terminal = isSwarmTerminal(swarm.status);
@@ -50,7 +51,11 @@ export const SwarmBoardFlow: React.FC<{
     swarm.closedAt && swarm.createdAt ? Math.max(0, swarm.closedAt - swarm.createdAt) : Math.max(0, swarm.updatedAt - swarm.createdAt);
 
   if (steps.length === 0) {
-    return <p className="text-[12px] text-[var(--text-muted)] text-center py-8">{t('swarm.board.emptyFiltered')}</p>;
+    return (
+      <p className="text-[12px] text-[var(--text-muted)] text-center py-8">
+        {t(hasAnyMessages ? 'swarm.board.emptyFiltered' : 'swarm.board.empty')}
+      </p>
+    );
   }
 
   return (
@@ -168,9 +173,13 @@ export const SwarmBoardFlow: React.FC<{
 
               {isExpanded && (
                 <div className="mt-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-2 space-y-2 text-[12px] text-[var(--text-primary)] leading-relaxed [overflow-wrap:anywhere]">
-                  <Suspense fallback={<div className="whitespace-pre-wrap">{step.cleanBody}</div>}>
-                    <InlineMarkdown text={step.cleanBody} />
-                  </Suspense>
+                  {step.cleanBody ? (
+                    <Suspense fallback={<div className="whitespace-pre-wrap">{step.cleanBody}</div>}>
+                      <InlineMarkdown text={step.cleanBody} />
+                    </Suspense>
+                  ) : step.isAutoFallback ? (
+                    <div className="text-[11.5px] text-[var(--text-muted)] italic">{t('swarm.board.autoSummary')}</div>
+                  ) : null}
                   <div className="flex justify-end pt-0.5 border-t border-[color-mix(in_srgb,var(--border-subtle)_70%,transparent)]">
                     <button
                       type="button"

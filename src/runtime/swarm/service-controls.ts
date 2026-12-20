@@ -296,7 +296,9 @@ export async function closeSwarmControl(
     // 状态置为终态后 updateOverview 会拒绝后续写入；此时重读最新行，避免旧快照覆盖并发概览更新。
     const latestSwarm = getSwarmRow(ctx.deps.db.db, swarm.id);
     const summaryText = (input.summary ?? '').trim();
-    const clippedCloseSummary = summaryText ? Array.from(summaryText).slice(0, 1000).join('') : '';
+    const summaryChars = Array.from(summaryText);
+    const clippedCloseSummary =
+      summaryChars.length > 1000 ? `${summaryChars.slice(0, 1000).join('')}…` : summaryText;
     const normalizedOverview = normalizeSwarmOverviewForStatus(outcome, latestSwarm?.overview);
     if ((normalizedOverview && normalizedOverview.groups.length > 0) || clippedCloseSummary) {
       updateSwarmOverviewRow(

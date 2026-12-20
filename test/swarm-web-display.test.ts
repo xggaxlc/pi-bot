@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
-import { h, importWeb } from './helpers/web.js';
+import { pathToFileURL } from 'node:url';
+import { h, importWeb, webRoot, webSrcRoot } from './helpers/web.js';
 import { renderElement, renderer } from './helpers/web-render.js';
 
 const i18n = await importWeb<{ setLocalePreference: (pref: string) => string }>('lib/i18n');
@@ -33,6 +37,12 @@ test('swarmDisplay helpers: close summary fallback, auto fallback cleanup, durat
     isAutoFallback: false,
     cleanBody: '正常消息正文',
   });
+  assert.deepEqual(
+    display.parseAutoFallbackBody(
+      '@coordinator [自动代发] 分身 agy 本轮结束未主动发帖，以下是最终回复摘要：   ',
+    ),
+    { isAutoFallback: true, cleanBody: '' },
+  );
 
   assert.deepEqual(
     display.parseCloseSystemMessage({
@@ -56,6 +66,34 @@ test('swarmDisplay helpers: close summary fallback, auto fallback cleanup, durat
     ),
     '来自系统消息的结论。',
   );
+  assert.equal(
+    display.extractCloseSummary(
+      { status: 'cancelled', overview: { summary: 'kickoff', groups: [], updatedAt: 1 } },
+      [{ author: 'system', kind: 'system', body: 'Swarm已取消：需求已变更。' }],
+    ),
+    '需求已变更。',
+  );
+  assert.equal(
+    display.extractCloseSummary(
+      { status: 'completed', goal: 'Original goal', overview: { summary: 'Manual final summary', groups: [], updatedAt: 1 } },
+      [{ author: 'system', kind: 'system', body: 'Swarm已收口完成。' }],
+    ),
+    'Manual final summary',
+  );
+  assert.equal(
+    display.extractCloseSummary(
+      { status: 'completed', goal: 'Original goal', overview: { summary: 'Original goal', groups: [], updatedAt: 1 } },
+      [{ author: 'system', kind: 'system', body: 'Swarm已收口完成。' }],
+    ),
+    '',
+  );
+  assert.equal(
+    display.extractCloseSummary(
+      { status: 'active', goal: 'Original goal', overview: { summary: 'Live summary', groups: [], updatedAt: 1 } },
+      [],
+    ),
+    '',
+  );
 
   assert.equal(display.formatSwarmDuration(42_000), '42s');
   assert.equal(display.formatSwarmDuration(80_000), '1m 20s');
@@ -70,6 +108,10 @@ test('swarmDisplay helpers: close summary fallback, auto fallback cleanup, durat
   );
   assert.equal(display.isLongMessageBody('a\n'.repeat(11)), true);
   assert.equal(display.isLongMessageBody('short'), false);
+  assert.equal(display.isLongMessageBody('a'.repeat(420)), false);
+  assert.equal(display.isLongMessageBody('a'.repeat(421)), true);
+  assert.equal(display.isLongMessageBody('🚀'.repeat(420)), false);
+  assert.equal(display.isLongMessageBody('🚀'.repeat(421)), true);
 });
 
 test('swarmDisplay helpers: member grouping and stop reason semantics', () => {
@@ -83,6 +125,9 @@ test('swarmDisplay helpers: member grouping and stop reason semantics', () => {
   assert.equal(display.resolveMemberDisplayGroup({ state: 'killed', error: '' }, 'completed'), 'killed_terminal');
 
   assert.equal(display.memberStopReasonKey({ state: 'stopped', error: '本轮执行超时，已停止。' }, 'active'), 'timeout');
+  assert.equal(display.memberStopReasonKey({ state: 'stopped', error: 'Request timeout' }, 'active'), 'timeout');
+  assert.equal(display.memberStopReasonKey({ state: 'stopped', error: 'Turn timed out after 120s' }, 'active'), 'timeout');
+  assert.equal(display.memberStopReasonKey({ state: 'stopped', error: 'time out waiting for reply' }, 'active'), 'timeout');
   assert.equal(display.memberStopReasonKey({ state: 'stopped', error: 'boom' }, 'active'), 'error');
   assert.equal(display.memberStopReasonKey({ state: 'stopped', error: '' }, 'paused'), 'paused');
   assert.equal(display.memberStopReasonKey({ state: 'stopped', error: '' }, 'active'), 'aborted');
@@ -104,15 +149,17 @@ test('swarmDisplay helpers: member grouping and stop reason semantics', () => {
       seq: 2,
       author: 'agy',
       kind: 'update',
-      mentions: ['coordinator'],
+      mentions: ['coordinator', 'cb'],
       urgent: false,
       body: '@coordinator [自动代发] 分身 agy 本轮结束未主动发帖，以下是最终回复摘要：\n\n完成。',
       createdAt: 2000,
     },
   ]);
   assert.equal(steps[0]!.preview, 'start');
+  assert.deepEqual(steps[0]!.targets, ['agy']);
   assert.equal(steps[1]!.isAutoFallback, true);
   assert.equal(steps[1]!.preview, '完成。');
+  assert.deepEqual(steps[1]!.targets, ['cb']);
 });
 
 test('SwarmProgressTab renders conclusion card on completed swarm and omits 1/1 progress bar', () => {
@@ -307,6 +354,473 @@ test('SwarmBoardTab hides empty user filter, strips auto-fallback prefix, and to
     assert.match(allText(), /573 tests verified/);
   } finally {
     tree.unmount();
+  }
+});
+
+test('SwarmBoardTab: reply preview sanitizes auto-fallback, non-all filter resets on jump, highlights system/close, chips & flow empty state', async () => {
+  const { SwarmBoardTab } = await importWeb<{
+    SwarmBoardTab: (props: { swarm: Record<string, unknown>; messages: Record<string, unknown>[] }) => unknown;
+  }>('features/swarm/SwarmBoardTab');
+  const { SwarmBoardFlow } = await importWeb<{
+    SwarmBoardFlow: (props: Record<string, unknown>) => unknown;
+  }>('features/swarm/SwarmBoardFlow');
+
+  const swarm = {
+    id: 'sw-p2',
+    botId: 'b1',
+    coordinatorConversationId: 'c1',
+    title: 'P2 Demo',
+    goal: 'Verify reply & filter UX',
+    envId: 'local',
+    repoPath: '',
+    status: 'completed',
+    pauseReason: '',
+    maxMembers: 8,
+    maxConcurrent: 4,
+    maxBoardMessages: 240,
+    botMessageCount: 3,
+    maxAutoWakes: 80,
+    autoWakeCount: 2,
+    boardSeq: 6,
+    createdAt: 1000,
+    updatedAt: 81_000,
+    closedAt: 81_000,
+    memberCounts: { total: 2, working: 0, waiting: 2, stopped: 0, killed: 0 },
+    members: [
+      {
+        swarmId: 'sw-p2',
+        name: 'agy',
+        botId: 'b1',
+        conversationId: 'c2',
+        role: 'worker',
+        state: 'waiting',
+        workspaceMode: 'inherit',
+        workspacePath: '',
+        workspaceBranch: '',
+        baseCommit: '',
+        lastDeliveredSeq: 1,
+        lastReadSeq: 1,
+        wakeCount: 1,
+        error: '',
+        createdAt: 1000,
+        updatedAt: 2000,
+      },
+      {
+        swarmId: 'sw-p2',
+        name: 'silent-worker',
+        botId: 'b1',
+        conversationId: 'c3',
+        role: 'verifier',
+        state: 'waiting',
+        workspaceMode: 'inherit',
+        workspacePath: '',
+        workspaceBranch: '',
+        baseCommit: '',
+        lastDeliveredSeq: 0,
+        lastReadSeq: 0,
+        wakeCount: 0,
+        error: '',
+        createdAt: 1000,
+        updatedAt: 2000,
+      },
+    ],
+  };
+
+  const longSysBody = '系统目标：' + '长'.repeat(160);
+  const longRegularBody = '正文'.repeat(230);
+  const messages = [
+    {
+      swarmId: 'sw-p2',
+      seq: 1,
+      author: 'system',
+      kind: 'system',
+      mentions: [],
+      urgent: false,
+      body: longSysBody,
+      createdAt: 1000,
+    },
+    {
+      swarmId: 'sw-p2',
+      seq: 2,
+      author: 'agy',
+      kind: 'update',
+      mentions: ['coordinator'],
+      urgent: false,
+      body: '@coordinator [自动代发] 分身 agy 本轮结束未主动发帖，以下是最终回复摘要：\n\nClean summary line.',
+      createdAt: 2000,
+    },
+    {
+      swarmId: 'sw-p2',
+      seq: 3,
+      author: 'coordinator',
+      kind: 'verdict',
+      mentions: ['agy'],
+      urgent: false,
+      replyToSeq: 2,
+      body: 'Verified result.',
+      createdAt: 3000,
+    },
+    {
+      swarmId: 'sw-p2',
+      seq: 4,
+      author: 'agy',
+      kind: 'update',
+      mentions: ['coordinator'],
+      urgent: false,
+      body: '@coordinator [自动代发] 分身 agy 本轮结束未主动发帖，以下是最终回复摘要：   ',
+      createdAt: 3500,
+    },
+    {
+      swarmId: 'sw-p2',
+      seq: 5,
+      author: 'coordinator',
+      kind: 'update',
+      mentions: [],
+      urgent: false,
+      replyToSeq: 4,
+      body: longRegularBody,
+      createdAt: 4000,
+    },
+    {
+      swarmId: 'sw-p2',
+      seq: 6,
+      author: 'coordinator',
+      kind: 'update',
+      mentions: [],
+      urgent: false,
+      replyToSeq: 99,
+      body: 'Missing reply target test.',
+      createdAt: 5000,
+    },
+    {
+      swarmId: 'sw-p2',
+      seq: 7,
+      author: 'system',
+      kind: 'system',
+      mentions: [],
+      urgent: false,
+      body: 'Swarm已收口完成：All done.',
+      createdAt: 6000,
+    },
+  ];
+
+  const tree = renderElement(h(SwarmBoardTab, { swarm, messages }));
+  try {
+    const allText = () =>
+      tree.root
+        .findAll((node: any) => typeof node.children?.[0] === 'string')
+        .flatMap((node: any) => node.children.filter((c: unknown) => typeof c === 'string'))
+        .join(' ');
+
+    // No raw auto-fallback marker anywhere (including reply previews and empty auto-fallback body).
+    assert.equal(allText().includes('[自动代发]'), false);
+    assert.match(allText(), /回复 agy：Clean summary line\./);
+    assert.match(allText(), /回复 agy：自动汇总/);
+
+    // Author chips include coordinator + unposted member; hide user when absent; carry aria-pressed.
+    const filterButtons = tree.root.findAll((node: any) => node.type === 'button' && node.props?.['aria-pressed'] !== undefined && !String(node.props?.['data-testid'] ?? '').startsWith('swarm-board-view-'));
+    const filterLabels = filterButtons.map((b: any) => allButtonText(b));
+    assert.deepEqual(filterLabels, ['全部', '关键节点', '协调者', 'agy', 'silent-worker']);
+    assert.equal(filterButtons[0]!.props['aria-pressed'], true);
+
+    // Long system message has title and expandable button with aria-expanded.
+    const sysNode = tree.root.find((node: any) => node.props?.['data-swarm-msg-seq'] === 1);
+    const sysBtn = sysNode.findByType('button');
+    assert.equal(sysBtn.props.title, longSysBody);
+    assert.equal(sysBtn.props['aria-expanded'], false);
+    renderer.act(() => {
+      sysBtn.props.onClick();
+    });
+    assert.match(allText(), new RegExp(longSysBody));
+    const sysExpandedBtn = tree.root.find((node: any) => node.props?.['data-swarm-msg-seq'] === 1).findByType('button');
+    assert.equal(sysExpandedBtn.props['aria-expanded'], true);
+    assert.equal(sysExpandedBtn.props.title, longSysBody);
+
+    // Long regular message is collapsed with data-collapsed="true" and aria-expanded toggle.
+    const msg5 = tree.root.find((node: any) => node.props?.['data-swarm-msg-seq'] === 5);
+    assert.equal(msg5.find((n: any) => n.props?.['data-collapsed'] === 'true') !== undefined, true);
+    const expandBtn = msg5.findAllByType('button').find((b: any) => allButtonText(b).includes('展开全文'));
+    assert.equal(expandBtn?.props['aria-expanded'], false);
+
+    // Clicking reply jump while filtered to "key" resets filterMode to "all" and highlights target seq=2.
+    const keyBtn = filterButtons.find((b: any) => allButtonText(b) === '关键节点')!;
+    renderer.act(() => {
+      keyBtn.props.onClick();
+    });
+    assert.equal(keyBtn.props['aria-pressed'], true);
+    assert.equal(tree.root.findAll((n: any) => n.props?.['data-swarm-msg-seq'] === 2).length, 0);
+
+    const msg3 = tree.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 3);
+    const jumpTo2 = msg3.find((n: any) => n.props?.['data-testid'] === 'swarm-reply-jump');
+    renderer.act(() => {
+      jumpTo2.props.onClick();
+    });
+    const refreshedFilterBtns = tree.root.findAll((node: any) => node.type === 'button' && node.props?.['aria-pressed'] !== undefined && !String(node.props?.['data-testid'] ?? '').startsWith('swarm-board-view-'));
+    assert.equal(refreshedFilterBtns[0]!.props['aria-pressed'], true);
+    const msg2Highlighted = tree.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 2);
+    assert.match(String(msg2Highlighted.props.className), /ring-2/);
+
+    // Jump to system divider (seq=1) and close conclusion card (seq=7) apply highlight ring too.
+    const treeSysClose = renderElement(
+      h(SwarmBoardTab, {
+        swarm,
+        messages: [
+          ...messages,
+          { swarmId: 'sw-p2', seq: 8, author: 'coordinator', kind: 'update', mentions: [], urgent: false, replyToSeq: 1, body: 'Ref sys', createdAt: 7000 },
+          { swarmId: 'sw-p2', seq: 9, author: 'coordinator', kind: 'update', mentions: [], urgent: false, replyToSeq: 7, body: 'Ref close', createdAt: 8000 },
+        ],
+      }),
+    );
+    try {
+      const refSys = treeSysClose.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 8).find((n: any) => n.props?.['data-testid'] === 'swarm-reply-jump');
+      renderer.act(() => { refSys.props.onClick(); });
+      assert.match(String(treeSysClose.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 1).props.className), /ring-2/);
+
+      const refClose = treeSysClose.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 9).find((n: any) => n.props?.['data-testid'] === 'swarm-reply-jump');
+      renderer.act(() => { refClose.props.onClick(); });
+      assert.match(String(treeSysClose.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 7).props.className), /ring-2/);
+    } finally {
+      treeSysClose.unmount();
+    }
+
+    // Active filter chip does not vanish even if that author disappears from loaded messages; user chip shows when user posts.
+    const rawTreeUser = renderer.create(
+      h(SwarmBoardTab, {
+        swarm,
+        messages: [
+          ...messages,
+          { swarmId: 'sw-p2', seq: 10, author: 'user', kind: 'user_note', mentions: ['coordinator'], urgent: false, body: 'Hi team', createdAt: 9000 },
+        ],
+      }),
+    );
+    try {
+      const userFilterBtn = rawTreeUser.root.findAll((node: any) => node.type === 'button' && allButtonText(node) === '我');
+      assert.equal(userFilterBtn.length, 1);
+      assert.equal(userFilterBtn[0]!.props['aria-pressed'], false);
+      renderer.act(() => {
+        userFilterBtn[0]!.props.onClick();
+      });
+      assert.equal(
+        rawTreeUser.root.findAll((node: any) => node.type === 'button' && allButtonText(node) === '我')[0]!.props['aria-pressed'],
+        true,
+      );
+      renderer.act(() => {
+        rawTreeUser.update(h(SwarmBoardTab, { swarm, messages }));
+      });
+      const persistedUserChip = rawTreeUser.root.findAll((node: any) => node.type === 'button' && allButtonText(node) === '我');
+      assert.equal(persistedUserChip.length, 1);
+      assert.equal(persistedUserChip[0]!.props['aria-pressed'], true);
+    } finally {
+      renderer.act(() => rawTreeUser.unmount());
+    }
+
+    // Clicking unloaded replyToSeq=99 shows locate hint when hasOlder is false.
+    const msg6 = tree.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 6);
+    const jumpTo99 = msg6.find((n: any) => n.props?.['data-testid'] === 'swarm-reply-jump');
+    renderer.act(() => {
+      jumpTo99.props.onClick();
+    });
+    const hint = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-board-locate-hint');
+    assert.match(allButtonText(hint), /#99/);
+
+    // Flow empty state distinguishes empty board vs empty filtered results.
+    const flowEmpty = renderElement(
+      h(SwarmBoardFlow, {
+        swarm,
+        steps: [],
+        hasAnyMessages: false,
+        authorLabel: (n: string) => n,
+        msgKindLabel: (k: string) => k,
+        onLocateInChat: () => {},
+      }),
+    );
+    const flowFiltered = renderElement(
+      h(SwarmBoardFlow, {
+        swarm,
+        steps: [],
+        hasAnyMessages: true,
+        authorLabel: (n: string) => n,
+        msgKindLabel: (k: string) => k,
+        onLocateInChat: () => {},
+      }),
+    );
+    try {
+      const textOf = (tr: any) =>
+        tr.root
+          .findAll((n: any) => typeof n.children?.[0] === 'string')
+          .flatMap((n: any) => n.children.filter((c: unknown) => typeof c === 'string'))
+          .join(' ');
+      assert.match(textOf(flowEmpty), /消息板暂无消息/);
+      assert.match(textOf(flowFiltered), /当前筛选下暂无消息/);
+    } finally {
+      flowEmpty.unmount();
+      flowFiltered.unmount();
+    }
+  } finally {
+    tree.unmount();
+  }
+});
+
+test('SwarmProgressTab manual close falls back to overview.summary without duplicating it; shows loaded-messages hint', async () => {
+  const swarmStore = await importWeb<{
+    resetSwarmStoreForTest: () => void;
+    fetchSwarmMessages: (swarmId: string) => Promise<void>;
+  }>('store/swarmStore');
+  const { SwarmMembersTab } = await importWeb<{
+    SwarmMembersTab: (props: { swarm: Record<string, unknown>; availableModels: Record<string, unknown>[]; messages?: Record<string, unknown>[] }) => unknown;
+  }>('features/swarm/SwarmMembersTab');
+
+  swarmStore.resetSwarmStoreForTest();
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        messages: Array.from({ length: 200 }, (_, i) => ({
+          swarmId: 'sw-fallback',
+          seq: i + 10,
+          author: 'coordinator',
+          kind: 'update',
+          mentions: [],
+          urgent: false,
+          body: 'm',
+          createdAt: 1000 + i,
+        })),
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )) as typeof fetch;
+
+  try {
+    await swarmStore.fetchSwarmMessages('sw-fallback');
+    const swarm = {
+      id: 'sw-fallback',
+      botId: 'b1',
+      coordinatorConversationId: 'c1',
+      title: 'Fallback',
+      goal: 'Ship release',
+      envId: 'local',
+      repoPath: '',
+      status: 'completed',
+      pauseReason: '',
+      maxMembers: 8,
+      maxConcurrent: 4,
+      maxBoardMessages: 240,
+      botMessageCount: 1,
+      maxAutoWakes: 80,
+      autoWakeCount: 1,
+      boardSeq: 209,
+      createdAt: 1000,
+      updatedAt: 5000,
+      closedAt: 5000,
+      overview: {
+        summary: 'All checks passed before manual close.',
+        groups: [],
+        updatedAt: 4000,
+      },
+      memberCounts: { total: 1, working: 0, waiting: 1, stopped: 0, killed: 0 },
+      members: [
+        {
+          swarmId: 'sw-fallback',
+          name: 'very-long-worker-name',
+          botId: 'b1',
+          conversationId: 'c2',
+          role: 'worker',
+          state: 'waiting',
+          workspaceMode: 'inherit',
+          workspacePath: '',
+          workspaceBranch: '',
+          baseCommit: '',
+          lastDeliveredSeq: 1,
+          lastReadSeq: 1,
+          wakeCount: 1,
+          error: '',
+          createdAt: 1000,
+          updatedAt: 2000,
+        },
+      ],
+    };
+
+    const progressTree = renderElement(
+      h(SwarmProgressTab, {
+        swarm,
+        messages: [
+          { swarmId: 'sw-fallback', seq: 1, author: 'coordinator', kind: 'verdict', mentions: [], urgent: false, body: 'done', createdAt: 2000 },
+          { swarmId: 'sw-fallback', seq: 2, author: 'system', kind: 'system', mentions: [], urgent: false, body: 'Swarm已收口完成。', createdAt: 5000 },
+        ],
+      }),
+    );
+    const membersTree = renderElement(
+      h(SwarmMembersTab, { swarm, availableModels: [], messages: [] }),
+    );
+    try {
+      const progressText = progressTree.root
+        .findAll((n: any) => typeof n.children?.[0] === 'string')
+        .flatMap((n: any) => n.children.filter((c: unknown) => typeof c === 'string'))
+        .join(' ');
+      assert.equal(progressText.split('All checks passed before manual close.').length - 1, 1);
+      assert.equal(progressText.includes('未填写收口结论'), false);
+      assert.ok(progressTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-progress-loaded-hint'));
+
+      assert.ok(membersTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-members-loaded-hint'));
+      const card = membersTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-member-card');
+      const nameSpan = card.findAllByType('span').find((s: any) => s.props.title === 'very-long-worker-name');
+      assert.match(String(nameSpan?.props.className), /flex-1/);
+    } finally {
+      progressTree.unmount();
+      membersTree.unmount();
+    }
+  } finally {
+    globalThis.fetch = prevFetch;
+    swarmStore.resetSwarmStoreForTest();
+  }
+});
+
+test('swarm web components use only valid Tailwind opacity modifiers and compile cleanly with tailwind.config.js', async () => {
+  const swarmDir = path.join(webSrcRoot, 'features', 'swarm');
+  const files = fs.readdirSync(swarmDir).filter((f) => /\.(ts|tsx)$/.test(f)).map((f) => path.join(swarmDir, f));
+  const validOpacities = new Set([0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100]);
+  const opacityRe = /\b(?:bg|text|border|ring|divide|outline|from|via|to|fill|stroke|shadow|placeholder|decoration|accent|caret)(?:-[a-z0-9[\]()_:-]+)?\/(\d{1,3})\b/g;
+  const legacyVarRe = /[a-z-]+-\[[^[\]]*var\(--[^)]*\)\]\/\d/g;
+  const offenders: string[] = [];
+
+  for (const file of files) {
+    const lines = fs.readFileSync(file, 'utf8').split('\n');
+    lines.forEach((line, idx) => {
+      for (const m of line.matchAll(opacityRe)) {
+        if (!validOpacities.has(Number(m[1]))) {
+          offenders.push(`${path.relative(webRoot, file)}:${idx + 1} invalid opacity ${m[0]}`);
+        }
+      }
+      for (const m of line.matchAll(legacyVarRe)) {
+        offenders.push(`${path.relative(webRoot, file)}:${idx + 1} legacy var opacity ${m[0]}`);
+      }
+    });
+  }
+  assert.deepEqual(offenders, []);
+
+  const requireWeb = createRequire(path.join(webRoot, 'package.json'));
+  const postcss = requireWeb('postcss');
+  const tailwindcss = requireWeb('tailwindcss');
+  const configMod = await import(pathToFileURL(path.join(webRoot, 'tailwind.config.js')).href);
+  const baseConfig = configMod.default ?? configMod;
+  const result = await postcss([
+    tailwindcss({
+      ...baseConfig,
+      content: [path.join(swarmDir, '**/*.{ts,tsx}')],
+    }),
+  ]).process('@tailwind utilities;', { from: undefined });
+  const css = result.css as string;
+
+  for (const selectorFragment of [
+    'bg-emerald-500\\/\\[0\\.12\\]',
+    'bg-amber-500\\/\\[0\\.12\\]',
+    'bg-sky-500\\/\\[0\\.12\\]',
+    'bg-indigo-500\\/\\[0\\.12\\]',
+    'color-mix(in srgb,var(--accent-brand) 40%,transparent)',
+    'color-mix(in srgb,var(--accent-brand) 18%,transparent)',
+    'color-mix(in srgb,var(--bg-hover) 70%,transparent)',
+    'color-mix(in srgb,var(--bg-surface) 80%,transparent)',
+  ]) {
+    assert.ok(css.includes(selectorFragment), `Expected compiled Tailwind CSS to include: ${selectorFragment}`);
   }
 });
 
