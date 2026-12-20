@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Ban,
@@ -27,13 +27,14 @@ import type {
   SwarmMessageView,
   ThinkingLevel,
 } from '../../types';
-import { killSwarmMember } from '../../lib/api/swarms';
+import { killSwarmMember, patchSwarmMemberModel } from '../../lib/api/swarms';
 import { formatAcpPlatformLabel } from '../../lib/acpLabel';
 import { formatThinkingLabel, getThinkingLabel } from '../../lib/modelThinking';
 import { fetchSwarmDetail, useSwarmSelector } from '../../store/swarmStore';
 import { useSlice } from '../../store/useStore';
 import { useI18n } from '../../lib/i18n';
 import { resolveWorkModelLabel } from '../chat/handoff/handoffDescribe';
+import { SwarmMemberModelPicker } from './SwarmMemberModelPicker';
 import { SwarmMemberTranscriptDialog } from './SwarmMemberTranscriptDialog';
 import { SwarmMembersTree } from './SwarmMembersTree';
 import {
@@ -175,12 +176,39 @@ export const SwarmMembersTab: React.FC<{
   const hasOlder = useSwarmSelector((state) => state.hasOlderBySwarm[swarm.id] === true);
   const [busyMember, setBusyMember] = useState<string | null>(null);
   const [error, setError] = useState('');
-  const [viewingMember, setViewingMember] = useState<SwarmMemberView | null>(null);
+  const [viewingMemberName, setViewingMemberName] = useState<string | null>(null);
   const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>({});
   const [showKilled, setShowKilled] = useState(false);
   const [viewMode, setViewMode] = useState<'grouped' | 'tree'>('grouped');
   const [expandedTreeNodes, setExpandedTreeNodes] = useState<Record<string, boolean>>({});
   const [highlightedMember, setHighlightedMember] = useState<string | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+
+  const viewingMember = useMemo(
+    () => (viewingMemberName ? swarm.members.find((m) => m.name === viewingMemberName) ?? null : null),
+    [swarm.members, viewingMemberName],
+  );
+
+  useEffect(() => {
+    setHighlightedMember(null);
+    setViewingMemberName(null);
+    if (highlightTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+    return () => {
+      if (highlightTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+      if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, [swarm.id]);
 
   const hasHierarchy = useMemo(() => hasMemberHierarchy(swarm.members), [swarm.members]);
   const effectiveViewMode = hasHierarchy ? viewMode : 'grouped';
@@ -192,6 +220,20 @@ export const SwarmMembersTab: React.FC<{
 
   const toggleErrorExpanded = (memberName: string) => {
     setExpandedErrors((prev) => ({ ...prev, [memberName]: !prev[memberName] }));
+  };
+
+  const handleSelectMemberModel = async (memberName: string, modelRef: string) => {
+    if (!isSwarmMutable) return;
+    setBusyMember(memberName);
+    setError('');
+    try {
+      await patchSwarmMemberModel(swarm.id, memberName, { model: modelRef });
+      await fetchSwarmDetail(swarm.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyMember(null);
+    }
   };
 
   const handleKill = async (member: SwarmMemberView) => {
@@ -230,6 +272,35 @@ export const SwarmMembersTab: React.FC<{
     });
     setHighlightedMember(memberName);
     setViewMode('tree');
+    if (highlightTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    if (typeof window !== 'undefined') {
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedMember(null);
+        highlightTimerRef.current = null;
+      }, 2000);
+    }
+    const scrollToTarget = () => {
+      scrollRafRef.current = null;
+      const root = containerRef.current ?? (typeof document !== 'undefined' ? document : null);
+      if (!root || typeof root.querySelectorAll !== 'function') return;
+      const nodes = root.querySelectorAll<HTMLElement>('[data-member]');
+      for (const el of nodes) {
+        if (el.getAttribute('data-member') === memberName && typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          break;
+        }
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+      scrollRafRef.current = requestAnimationFrame(scrollToTarget);
+    } else if (typeof window !== 'undefined') {
+      window.setTimeout(scrollToTarget, 0);
+    }
   };
 
   const toggleTreeNode = (memberName: string) => {
@@ -298,6 +369,8 @@ export const SwarmMembersTab: React.FC<{
     const modelDisplay = acpDisplay ? null : resolveMemberModelDisplay(member, availableModels);
     const thinkingLevel = acpDisplay ? undefined : (member.thinkingLevel?.trim() as ThinkingLevel | undefined);
     const canKill = isSwarmMutable && member.state !== 'killed';
+    const canSwitchModel =
+      isSwarmMutable && !acpDisplay && member.state !== 'killed' && availableModels.length > 0;
     const isBusy = busyMember === member.name;
     const isErrorExpanded = Boolean(expandedErrors[member.name]);
     const activity = activityByMember.get(member.name);
@@ -334,7 +407,7 @@ export const SwarmMembersTab: React.FC<{
           <div className="flex items-center gap-1 shrink-0 ml-auto">
             <button
               type="button"
-              onClick={() => setViewingMember(member)}
+              onClick={() => setViewingMemberName(member.name)}
               aria-label={t('swarm.members.transcript')}
               title={t('swarm.members.transcript')}
               className="inline-flex items-center gap-1 min-h-7 sm:min-h-6 px-2 sm:px-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] whitespace-nowrap cursor-pointer"
@@ -393,6 +466,14 @@ export const SwarmMembersTab: React.FC<{
               <span className="truncate">{modelDisplay.label}</span>
             </span>
           ) : null}
+          {canSwitchModel && (
+            <SwarmMemberModelPicker
+              member={member}
+              availableModels={availableModels}
+              disabled={isBusy}
+              onSelectModel={handleSelectMemberModel}
+            />
+          )}
           {thinkingLevel ? (
             <span
               data-testid="swarm-member-thinking-badge"
@@ -451,7 +532,7 @@ export const SwarmMembersTab: React.FC<{
   };
 
   return (
-    <div className="flex flex-col h-full min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-4 pt-2.5 sm:pt-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3 space-y-3">
+    <div ref={containerRef} className="flex flex-col h-full min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-4 pt-2.5 sm:pt-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3 space-y-3">
       {error && (
         <div className="rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[11.5px] text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2 flex-wrap">
           <span className="break-words">{error}</span>
@@ -472,7 +553,10 @@ export const SwarmMembersTab: React.FC<{
                   type="button"
                   data-testid="swarm-members-view-grouped"
                   aria-pressed={effectiveViewMode === 'grouped'}
-                  onClick={() => setViewMode('grouped')}
+                  onClick={() => {
+                    setHighlightedMember(null);
+                    setViewMode('grouped');
+                  }}
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
                     effectiveViewMode === 'grouped'
                       ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
@@ -510,8 +594,9 @@ export const SwarmMembersTab: React.FC<{
               highlightedMember={highlightedMember}
               busyMember={busyMember}
               canKillMembers={isSwarmMutable}
-              onViewTranscript={setViewingMember}
+              onViewTranscript={(m) => setViewingMemberName(m.name)}
               onKillMember={(m) => void handleKill(m)}
+              onSelectModel={isSwarmMutable && availableModels.length > 0 ? handleSelectMemberModel : undefined}
             />
           ) : groupedSections.map((section) => {
             const isKilledGroup = section.key === 'killed' || section.key === 'killed_terminal';
@@ -568,7 +653,7 @@ export const SwarmMembersTab: React.FC<{
       {viewingMember && (
         <SwarmMemberTranscriptDialog
           member={viewingMember}
-          onClose={() => setViewingMember(null)}
+          onClose={() => setViewingMemberName(null)}
         />
       )}
     </div>
