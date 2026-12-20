@@ -22,7 +22,7 @@ import { usePresence } from '../../lib/usePresence';
 import { ComposerActionButtons, NoModelGuideCard } from './composer/ComposerActionButtons';
 import { decideEnterKeyAction, isTouchDevice } from './composer/inputPolicy';
 import { useComposerPrefill, useComposerText, type ComposerHandle } from './composer/useComposerText';
-import { useComposerSlash } from './composer/useComposerSlash';
+import { useComposerSlash, type SlashActionContext } from './composer/useComposerSlash';
 import { useI18n } from '../../lib/i18n';
 
 export { decideEnterKeyAction, getComposerActionState, isTouchDevice } from './composer/inputPolicy';
@@ -67,8 +67,8 @@ interface ComposerProps {
   /** 引导卡上的按钮：打开设置的「模型厂商」页。未传则不渲染按钮，卡片仍是可读的。 */
   onOpenProviders?: () => void;
   /** 斜杠快捷命令回调（不传则对应命令不拦截普通发送）。 */
-  onSlashNewTopic?: () => void;
-  onSlashStopAll?: () => void;
+  onSlashNewTopic?: (ctx: SlashActionContext) => void;
+  onSlashStopAll?: (ctx: SlashActionContext) => void;
   onSlashSchedule?: () => void;
   onSlashSettings?: () => void;
   /** 当前 Bot 可用的技能列表（用于 `/skill:<name>` 自动补全）。 */
@@ -199,7 +199,7 @@ export const Composer: React.FC<ComposerProps> = ({
       const lower = trimmed.toLowerCase();
       const matchedAction = slashActionItems.find((item) => item.command === lower);
       if (matchedAction) {
-        executeSlashAction(matchedAction);
+        executeSlashAction(matchedAction, { standalone: true });
         return;
       }
     }

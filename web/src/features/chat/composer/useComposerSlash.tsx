@@ -11,8 +11,16 @@ import {
   type SlashMenuItem,
 } from '../../../lib/slashCommands';
 import type { ResolvedExtensionCommand } from '../../../lib/extensionCommands';
-import { SlashCommandMenu, type SlashActionItem } from './SlashCommandMenu';
+import { SlashCommandMenu, type SlashActionContext, type SlashActionItem } from './SlashCommandMenu';
 import { useI18n } from '../../../lib/i18n';
+
+export type { SlashActionContext };
+
+function stripLeadingSlashTrigger(text: string, cursor: number): string {
+  const end = Math.max(0, Math.min(cursor, text.length));
+  const remaining = text.slice(end).replace(/^[ \n]/, '');
+  return remaining.trim().length === 0 ? '' : remaining;
+}
 
 export function useComposerSlash(params: {
   text: string;
@@ -30,8 +38,8 @@ export function useComposerSlash(params: {
   setSlashDismissed: React.Dispatch<React.SetStateAction<boolean>>;
   slashIndex: number;
   setSlashIndex: React.Dispatch<React.SetStateAction<number>>;
-  onSlashNewTopic?: () => void;
-  onSlashStopAll?: () => void;
+  onSlashNewTopic?: (ctx: SlashActionContext) => void;
+  onSlashStopAll?: (ctx: SlashActionContext) => void;
   onSlashSchedule?: () => void;
   onSlashSettings?: () => void;
   extensionCommands: readonly ResolvedExtensionCommand[];
@@ -45,7 +53,7 @@ export function useComposerSlash(params: {
   >;
 }): {
   slashActionItems: SlashActionItem[];
-  executeSlashAction: (action: SlashActionItem) => void;
+  executeSlashAction: (action: SlashActionItem, options?: { standalone?: boolean }) => void;
   slashOpen: boolean;
   slashSkillEmpty: boolean;
   slashListboxId: string;
@@ -96,6 +104,7 @@ export function useComposerSlash(params: {
         label: t('chat.slash.cmd.newLabel'),
         description: t('chat.slash.cmd.newDesc'),
         icon: <RotateCcw className="w-3.5 h-3.5" />,
+        deferClear: true,
         run: onSlashNewTopic,
       });
     }
@@ -105,6 +114,7 @@ export function useComposerSlash(params: {
         label: t('chat.slash.cmd.stopLabel'),
         description: t('chat.slash.cmd.stopDesc'),
         icon: <OctagonX className="w-3.5 h-3.5" />,
+        deferClear: true,
         run: onSlashStopAll,
       });
     }
@@ -157,6 +167,8 @@ export function useComposerSlash(params: {
   const slashOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   slashOptionRefs.current.length = filteredSlashItems.length;
   const wasSlashVisibleRef = useRef(false);
+  const draftKeyRef = useRef(draftKey);
+  draftKeyRef.current = draftKey;
 
   useEffect(() => {
     if (slashMenuVisible && !wasSlashVisibleRef.current) {
@@ -219,17 +231,41 @@ export function useComposerSlash(params: {
     }
   };
 
-  const executeSlashAction = (action: SlashActionItem) => {
-    writeDraft(draftKey, '');
-    setText('');
-    textRef.current = '';
+  const applyConsumedTrigger = (
+    expectedKey: string | undefined,
+    expectedText: string,
+    triggerEnd: number,
+    standalone: boolean,
+  ) => {
+    if (draftKeyRef.current !== expectedKey || textRef.current !== expectedText) return;
+    const nextValue = standalone ? '' : stripLeadingSlashTrigger(expectedText, triggerEnd);
+    writeDraft(expectedKey, nextValue);
+    textRef.current = nextValue;
     if (slashCursorRef) slashCursorRef.current = 0;
-    if (pendingSelectionRef) pendingSelectionRef.current = null;
+    if (pendingSelectionRef) pendingSelectionRef.current = nextValue ? 0 : null;
+    setText(nextValue);
     setSlashCursor?.(0);
-    setSlashDismissed(false);
+    setSlashDismissed(nextValue.length > 0);
     setSlashIndex(0);
-    resetHeight();
-    action.run();
+    if (nextValue) adjustHeight();
+    else resetHeight();
+  };
+
+  const executeSlashAction = (action: SlashActionItem, options?: { standalone?: boolean }) => {
+    const standalone = options?.standalone === true;
+    const expectedKey = draftKeyRef.current;
+    const expectedText = textRef.current;
+    const triggerEnd = currentCursor();
+    const consume = () => applyConsumedTrigger(expectedKey, expectedText, triggerEnd, standalone);
+    // 二次确认类动作（/new、/stop）不在打开弹窗前清空输入/草稿，交由确认成功后的 consume 仅移除触发词。
+    if (action.deferClear) {
+      setSlashDismissed(true);
+      setSlashIndex(0);
+      action.run({ consume });
+      return;
+    }
+    consume();
+    action.run({ consume });
   };
 
   const pickSlashItem = (item: SlashMenuItem<SlashActionItem>, trigger: 'enter' | 'tab' | 'click') => {

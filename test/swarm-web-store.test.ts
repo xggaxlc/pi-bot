@@ -964,3 +964,303 @@ test('swarmStore pagination: uses limit=50, preserves loaded cursor on refresh, 
     archived: 4,
   });
 });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeTerminalSwarm(id: string, createdAt: number, updatedAt = createdAt) {
+  return {
+    ...makeSwarm(id, updatedAt, 1),
+    status: 'completed' as const,
+    createdAt,
+  };
+}
+
+test('#952: overlapping background page-1 refresh and loadMore must keep counts at 55 without double counting', async () => {
+  const all55 = Array.from({ length: 55 }, (_, i) => {
+    const idx = i + 1;
+    const id = `sw_${String(idx).padStart(2, '0')}`;
+    return makeTerminalSwarm(id, (56 - idx) * 1000);
+  });
+  const page1 = all55.slice(0, 50);
+  const page2 = all55.slice(50);
+  const refreshDeferred = deferred<Response>();
+  let call = 0;
+
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    call += 1;
+    if (call === 1) {
+      return jsonResponse({
+        swarms: page1,
+        nextCursor: 'cursor-50',
+        counts: { total: 55, active: 0, archived: 55 },
+      });
+    }
+    if (url.includes('cursor=cursor-50')) {
+      return jsonResponse({
+        swarms: page2,
+        nextCursor: null,
+        counts: { total: 55, active: 0, archived: 55 },
+      });
+    }
+    // Delayed background page-1 refresh: response already reflects 50/55 before loadMore commits.
+    return refreshDeferred.promise;
+  }) as typeof fetch;
+
+  await swarmStore.fetchSwarmsForConversation('c1');
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 50);
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 55,
+    active: 0,
+    archived: 55,
+  });
+
+  const refreshPromise = swarmStore.fetchSwarmsForConversation('c1');
+  await swarmStore.loadMoreSwarmsForConversation('c1');
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 55);
+  assert.equal(swarmStore.getSwarmState().paginationByConversation.c1?.nextCursor, null);
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 55,
+    active: 0,
+    archived: 55,
+  });
+
+  refreshDeferred.resolve(
+    jsonResponse({
+      swarms: page1,
+      nextCursor: 'cursor-50',
+      counts: { total: 55, active: 0, archived: 55 },
+    }),
+  );
+  await refreshPromise;
+
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 55);
+  assert.equal(swarmStore.getSwarmState().paginationByConversation.c1?.nextCursor, null);
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 55,
+    active: 0,
+    archived: 55,
+  });
+});
+
+test('#952: in-flight page-1 refresh adds delta only for SSE inserts absent from response, never for loadMore rows', async () => {
+  const all55 = Array.from({ length: 55 }, (_, i) => {
+    const idx = i + 1;
+    const id = `sw_${String(idx).padStart(2, '0')}`;
+    return makeTerminalSwarm(id, (56 - idx) * 1000);
+  });
+  const page1 = all55.slice(0, 50);
+  const page2 = all55.slice(50);
+  const sw56 = { ...makeSwarm('sw_56', 60_000, 1), status: 'active' as const, createdAt: 60_000 };
+
+  // Subcase A: page-1 refresh does NOT contain sw_56, loadMore lands page2, SSE inserts sw_56 -> 56/1/55 (not 61).
+  const refreshA = deferred<Response>();
+  let call = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    call += 1;
+    if (call === 1) {
+      return jsonResponse({ swarms: page1, nextCursor: 'cursor-50', counts: { total: 55, active: 0, archived: 55 } });
+    }
+    if (url.includes('cursor=cursor-50')) {
+      return jsonResponse({ swarms: page2, nextCursor: null, counts: { total: 55, active: 0, archived: 55 } });
+    }
+    return refreshA.promise;
+  }) as typeof fetch;
+
+  await swarmStore.fetchSwarmsForConversation('c1');
+  const refreshAPromise = swarmStore.fetchSwarmsForConversation('c1');
+  await swarmStore.loadMoreSwarmsForConversation('c1');
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw_56',
+    kind: 'updated',
+    swarm: sw56,
+  });
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 56,
+    active: 1,
+    archived: 55,
+  });
+  refreshA.resolve(
+    jsonResponse({ swarms: page1, nextCursor: 'cursor-50', counts: { total: 55, active: 0, archived: 55 } }),
+  );
+  await refreshAPromise;
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 56);
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 56,
+    active: 1,
+    archived: 55,
+  });
+
+  // Subcase B: page-1 refresh ALREADY contains sw_56 -> must NOT double-count to 57.
+  swarmStore.resetSwarmStoreForTest();
+  const refreshB = deferred<Response>();
+  let callB = 0;
+  globalThis.fetch = (async () => {
+    callB += 1;
+    if (callB === 1) {
+      return jsonResponse({ swarms: page1, nextCursor: 'cursor-50', counts: { total: 55, active: 0, archived: 55 } });
+    }
+    return refreshB.promise;
+  }) as typeof fetch;
+
+  await swarmStore.fetchSwarmsForConversation('c1');
+  const refreshBPromise = swarmStore.fetchSwarmsForConversation('c1');
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw_56',
+    kind: 'updated',
+    swarm: sw56,
+  });
+  refreshB.resolve(
+    jsonResponse({
+      swarms: [sw56, ...page1.slice(0, 49)],
+      nextCursor: 'cursor-49',
+      counts: { total: 56, active: 1, archived: 55 },
+    }),
+  );
+  await refreshBPromise;
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 56,
+    active: 1,
+    archived: 55,
+  });
+});
+
+test('#952: reversed completion order and SSE mutations during loadMore never drift counts', async () => {
+  const all55 = Array.from({ length: 55 }, (_, i) => {
+    const idx = i + 1;
+    const id = `sw_${String(idx).padStart(2, '0')}`;
+    return makeTerminalSwarm(id, (56 - idx) * 1000);
+  });
+  const page1 = all55.slice(0, 50);
+  const page2 = all55.slice(50);
+  const sw56 = { ...makeSwarm('sw_56', 60_000, 1), status: 'active' as const, createdAt: 60_000 };
+
+  // Subcase A: loadMore starts first and returns stale 55; page-1 refresh commits first with sw_56 (56/1/55); loadMore commits last.
+  const lmA = deferred<Response>();
+  let callA = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    callA += 1;
+    if (callA === 1) {
+      return jsonResponse({ swarms: page1, nextCursor: 'cursor-50', counts: { total: 55, active: 0, archived: 55 } });
+    }
+    if (url.includes('cursor=cursor-50')) {
+      return lmA.promise;
+    }
+    return jsonResponse({
+      swarms: [sw56, ...page1.slice(0, 49)],
+      nextCursor: 'cursor-49',
+      counts: { total: 56, active: 1, archived: 55 },
+    });
+  }) as typeof fetch;
+
+  await swarmStore.fetchSwarmsForConversation('c1');
+  const lmAPromise = swarmStore.loadMoreSwarmsForConversation('c1');
+  await swarmStore.fetchSwarmsForConversation('c1');
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 56,
+    active: 1,
+    archived: 55,
+  });
+  lmA.resolve(
+    jsonResponse({ swarms: page2, nextCursor: null, counts: { total: 55, active: 0, archived: 55 } }),
+  );
+  await lmAPromise;
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 56);
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 56,
+    active: 1,
+    archived: 55,
+  });
+
+  // Subcase B: SSE inserts sw_56 during loadMore, and server loadMore response ALREADY includes sw_56 in counts -> must stay 56 (not 57).
+  swarmStore.resetSwarmStoreForTest();
+  const lmB = deferred<Response>();
+  let callB = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    callB += 1;
+    if (callB === 1) {
+      return jsonResponse({ swarms: page1, nextCursor: 'cursor-50', counts: { total: 55, active: 0, archived: 55 } });
+    }
+    if (url.includes('cursor=cursor-50')) {
+      return lmB.promise;
+    }
+    return jsonResponse({ swarms: page1, nextCursor: 'cursor-50', counts: { total: 55, active: 0, archived: 55 } });
+  }) as typeof fetch;
+
+  await swarmStore.fetchSwarmsForConversation('c1');
+  const lmBPromise = swarmStore.loadMoreSwarmsForConversation('c1');
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw_56',
+    kind: 'updated',
+    swarm: sw56,
+  });
+  lmB.resolve(
+    jsonResponse({ swarms: page2, nextCursor: null, counts: { total: 56, active: 1, archived: 55 } }),
+  );
+  await lmBPromise;
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 56,
+    active: 1,
+    archived: 55,
+  });
+
+  // Subcase C: SSE transitions sw_01 active -> completed during loadMore, which returns stale counts (55/1/54).
+  swarmStore.resetSwarmStoreForTest();
+  const page1WithActive = [
+    { ...makeSwarm('sw_01', 55_000, 1), status: 'active' as const, createdAt: 55_000 },
+    ...page1.slice(1),
+  ];
+  const lmC = deferred<Response>();
+  let callC = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    callC += 1;
+    if (callC === 1) {
+      return jsonResponse({
+        swarms: page1WithActive,
+        nextCursor: 'cursor-50',
+        counts: { total: 55, active: 1, archived: 54 },
+      });
+    }
+    if (url.includes('cursor=cursor-50')) {
+      return lmC.promise;
+    }
+    return jsonResponse({ swarms: page1WithActive, nextCursor: 'cursor-50', counts: { total: 55, active: 1, archived: 54 } });
+  }) as typeof fetch;
+
+  await swarmStore.fetchSwarmsForConversation('c1');
+  const lmCPromise = swarmStore.loadMoreSwarmsForConversation('c1');
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw_01',
+    kind: 'updated',
+    swarm: { ...page1WithActive[0]!, status: 'completed', updatedAt: 70_000 },
+  });
+  lmC.resolve(
+    jsonResponse({ swarms: page2, nextCursor: null, counts: { total: 55, active: 1, archived: 54 } }),
+  );
+  await lmCPromise;
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 55,
+    active: 0,
+    archived: 55,
+  });
+});

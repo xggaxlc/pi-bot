@@ -21,6 +21,7 @@ import type { LightboxImage } from '../dialogs/ImageLightbox';
 import { sendErrorMessage } from '../../lib/sendError';
 import { AcpDirectControls } from './AcpDirectControls';
 import { useSlashSkills } from './useSlashSkills';
+import type { SlashActionContext } from './composer/useComposerSlash';
 import { useStagedAttachments } from './useStagedAttachments';
 import { useI18n } from '../../lib/i18n';
 
@@ -62,8 +63,8 @@ export interface ChatInputBarProps {
   /** 打开设置的「ACP 智能体」页。 */
   onOpenAcpSettings?: () => void;
   /** 斜杠快捷命令回调 */
-  onSlashNewTopic?: () => void;
-  onSlashStopAll?: () => void;
+  onSlashNewTopic?: (ctx: SlashActionContext) => void;
+  onSlashStopAll?: (ctx: SlashActionContext) => void;
   onSlashSchedule?: () => void;
   onSlashSettings?: () => void;
   /** 当前智能体已启用扩展声明的斜杠命令 */
