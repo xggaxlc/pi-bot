@@ -227,7 +227,7 @@ export class SwarmService {
       return {
         ok: false,
         code: 'conflict',
-        message: `当前主对话已有一个未结束的Swarm「${existing.title}」（${existing.id}），请先收口或取消。`,
+        message: `已有未结束 Swarm「${existing.title}」（${existing.id}），直接继续用 status/add/swarm_post 即可，无需新建。`,
       };
     }
 
@@ -274,7 +274,7 @@ export class SwarmService {
         return {
           ok: false,
           code: 'conflict',
-          message: '当前主对话已有一个未结束的Swarm，请先收口或取消。',
+          message: '已有未结束 Swarm，直接继续用 status/add/swarm_post 即可，无需新建。',
         };
       }
       throw error;
@@ -357,8 +357,14 @@ export class SwarmService {
       withSwarmMutationLock(this.deps.db.db, input.swarmId, async () => {
     const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
     if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
+    if (swarm.status === 'closing') {
+      return { ok: false, message: 'Swarm正在收口中，无法添加成员。' };
+    }
     if (swarm.status !== 'active') {
-      return { ok: false, message: `Swarm当前状态为 ${swarm.status}，无法添加成员。` };
+      return {
+        ok: false,
+        message: `Swarm当前状态为 ${swarm.status}，无法添加成员。${swarm.status === 'paused' ? '请先恢复运行（resume）后再添加成员。' : ''}`,
+      };
     }
     const bot = this.deps.store.getBot(swarm.botId);
     if (!bot) return { ok: false, message: `所属 Bot「${swarm.botId}」不存在。` };
@@ -643,8 +649,14 @@ export class SwarmService {
     if (swarm.status === 'completed' || swarm.status === 'cancelled') {
       return { ok: false, message: 'Swarm已结束，无法切换成员模型。' };
     }
+    if (swarm.status === 'closing') {
+      return { ok: false, message: 'Swarm正在收口中，无法切换成员模型。' };
+    }
     if (input.wake && swarm.status !== 'active') {
-      return { ok: false, message: `Swarm当前状态为 ${swarm.status}，暂不能在切换模型后立即唤醒成员。` };
+      return {
+        ok: false,
+        message: `Swarm当前状态为 ${swarm.status}，暂不能在切换模型后立即唤醒成员。${swarm.status === 'paused' ? '请先恢复运行（resume）后再切换并唤醒。' : ''}`,
+      };
     }
     const member = getSwarmMemberRow(this.deps.db.db, swarm.id, input.name);
     if (!member) return { ok: false, message: `成员「${input.name}」不存在。` };

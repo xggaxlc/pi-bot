@@ -103,17 +103,20 @@ export function listSwarmMessageRows(
     clauses.push('author = ?');
     params.push(options.author);
   }
+  if (options.mentionsMember) {
+    // SQL 侧过滤（而不是先 LIMIT limit×4 再在内存里过滤）：大量消息后仍能命中 mentionsMe。
+    clauses.push(
+      "json_valid(mentions_json) AND EXISTS (SELECT 1 FROM json_each(mentions_json) AS mj WHERE mj.value = ?)",
+    );
+    params.push(options.mentionsMember);
+  }
   const desc = options.tail === true || (typeof options.beforeSeq === 'number' && Number.isFinite(options.beforeSeq));
   const limit = Math.max(1, Math.min(200, options.limit ?? 50));
-  const rawLimit = options.mentionsMember ? Math.min(400, limit * 4) : limit;
   const rows = db
     .prepare(`SELECT * FROM swarm_messages WHERE ${clauses.join(' AND ')} ORDER BY seq ${desc ? 'DESC' : 'ASC'} LIMIT ?`)
-    .all(...params, rawLimit) as Record<string, unknown>[];
+    .all(...params, limit) as Record<string, unknown>[];
   const mapped = rows.map(mapMessageRow);
-  const filtered = options.mentionsMember
-    ? mapped.filter((msg) => msg.mentions.includes(options.mentionsMember!)).slice(0, limit)
-    : mapped;
-  return desc ? filtered.reverse() : filtered;
+  return desc ? mapped.reverse() : mapped;
 }
 
 export function getLastSwarmMessageRow(db: DatabaseSync, swarmId: string): SwarmMessageView | undefined {

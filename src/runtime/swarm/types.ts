@@ -44,6 +44,20 @@ export const MEMBER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,23}$/;
 export const RESERVED_MEMBER_NAMES = new Set(['all', 'coordinator', 'user', 'system']);
 
 export const ALL_WORKERS_IDLE_TEXT = '所有分身已进入待命态，请检查消息板进展并决定下一步或收口。';
+export const ALL_WORKERS_IDLE_PREFIX = '所有分身已进入待命态';
+
+/** 全员待命通知；有 stopped / 失败成员时附上名单与错误摘要。 */
+export function allWorkersIdleText(stopped: ReadonlyArray<{ name: string; error: string }>): string {
+  if (stopped.length === 0) return ALL_WORKERS_IDLE_TEXT;
+  const summary = stopped
+    .map((m) => {
+      const chars = Array.from(m.error.trim());
+      const clipped = chars.length > 120 ? `${chars.slice(0, 120).join('')}…` : chars.join('');
+      return `${m.name}${clipped ? `（${clipped}）` : ''}`;
+    })
+    .join('；');
+  return `${ALL_WORKERS_IDLE_PREFIX}（注意：有成员未正常完成或已停止：${summary}），请检查消息板进展并决定下一步或收口。`;
+}
 
 export interface SwarmTurnTaskInput {
   swarmId: string;
@@ -196,6 +210,10 @@ export interface SwarmRouterCallbacks {
     kind: 'updated' | 'member' | 'message',
     extra?: { member?: SwarmMemberView; message?: SwarmMessageView },
   ): void;
+  /** 截断投递结算后为同一成员/协调者续排覆盖剩余区间的 wake（不额外扣 autoWake 预算）。 */
+  enqueueContinuationWake?(swarmId: string, memberName: string, fromSeq: number, toSeq: number, at: number): void;
+  /** 成员/协调者 wake 结算失败或超时时写 system 板面消息并通知上级（不自唤醒循环）。 */
+  notifyWakeFailure?(swarmId: string, memberName: string, error: string): Promise<void>;
   submitUrgentSteer?(conversation: Conversation, content: string, requestId: string, entryData: Record<string, unknown>): Promise<void>;
 }
 

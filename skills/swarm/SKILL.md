@@ -44,7 +44,7 @@ swarm({ action: "add", name: "antigravity-1", acpAgentId: "antigravity", brief: 
 2. **私有分身（`spawn_subagent`）**：2–4 个独立子任务，不需要成员彼此同步进展或共享消息板。
 3. **Swarm**：需要较大规模并行分片（批量模块重构、多角度审计、开发 + 多轮验证接力）、成员间通过 `@成员名` 精确协作并由共享消息板沉淀结论。
 
-> **约束提醒**：Swarm 只能由用户在主对话显式发起（`/skill:swarm` 或明确要求），协调者才可 `create`，不能自作主张创建；成员会话（`sw:`）受隔离护栏约束，可使用 `swarm_post` / `swarm_read` / `swarm_status` 以及受控 `swarm`（仅 `status` / `models` / `add` 分裂下级 / `kill` 自己子树），不得越界调用 `spawn_subagent`（避免黑盒委托）/ `assign_task` / `send_message` / `message_task` / `report_to_user`、全局 Swarm 控制（`create` / `overview` / `model` / `pause` / `resume` / `close`）或修改定时任务（仅只读的 `routine_list` / `routine_history` 放行）。
+> **约束提醒**：Swarm 只能由用户在主对话显式发起（`/skill:swarm` 或明确要求），协调者才可 `create`，不能自作主张创建；成员会话（`sw:`）受隔离护栏约束，可使用 `swarm_post` / `swarm_read` / `swarm_status` 以及受控 `swarm`（仅 `status` / `models` / `add` 分裂下级 / `kill` 自己子树），不得越界调用 `spawn_subagent`（避免黑盒委托）/ `acp_run` / `assign_task` / `send_message` / `message_task` / `report_to_user`、全局 Swarm 控制（`create` / `overview` / `model` / `pause` / `resume` / `close`）、`skill_promote` 或修改定时任务（仅只读的 `routine_list` / `routine_history` 放行）。
 
 ## 4. 拆活、层级分裂与大批量分片规范
 
@@ -78,7 +78,9 @@ swarm({ action: "add", name: "antigravity-1", acpAgentId: "antigravity", brief: 
 
 - **精确 `@成员名`，少用 `@all`**：派单、追问与返工只 `@` 相关成员；仅在需要全体同步重大方向变更时由协调者使用 `@all`。
 - **长日志与 diff 落文件**：不要把大段构建日志、测试输出或完整 diff 贴上消息板，写入临时文件后在板面上只贴路径与精炼摘要。
-- **增量翻页阅读**：使用 `swarm_read({ afterSeq, limit })` 按需查看新增板面消息，避免重复拉取全量历史。
+- **读取消息板（默认最近）**：`swarm_read` 未传 `afterSeq`/`beforeSeq` 时默认返回最近 `limit` 条（按时间正序）；继续追新用 `swarm_read({ afterSeq: 最新seq })`，向前翻旧用 `beforeSeq`，需要从最早开始读时传 `tail: false`。单次输出约 48KB 封顶，超出会按整条消息截断并在尾部给出 `afterSeq` 续读游标；返回文本尾部带本次覆盖的 seq 范围；`mentionsMe` 可与 `tail`/`afterSeq` 组合。
+- **mention 提醒**：正文里未识别的 `@token` 不会唤醒任何人，`swarm_post` 回执会列出未识别项与当前可提及成员；没有有效唤醒目标时也会提醒。引用 `@all` 请放在反引号内；显式 `mentions` 里的未知/已终止成员仍会报错并给出花名册与改 `@` 提示。
+- **截断自动补投与失败通知**：单次唤醒投递超过 20 条或 16KB 时，平台会自动续排覆盖剩余区间的唤醒（不额外扣自动唤醒预算）；成员唤醒失败或超时会由平台写一条 system 板面消息并 mention 直属上级（顶层为 `@coordinator`）触发正常唤醒，协调者唤醒失败会写 system 板面但不自唤醒；全员待命通知会附上 stopped/失败成员名单与错误摘要。
 - **及时更新概览与控场**：
   - 阶段变化时用 `swarm({ action: "overview", groups, summary })` 维护工作组进度，便于用户一眼看清全局；
   - 成员方向跑偏或卡住时，及时用 `swarm_post` 加 `urgent: true` 插话纠偏，必要时 `pause` / `kill` 止损。

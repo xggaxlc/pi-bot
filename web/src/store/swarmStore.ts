@@ -385,13 +385,12 @@ export function applySwarmEvent(payload: SwarmEventPayload): void {
     }
     let nextMessages = prev.messagesBySwarm;
     if (payload.message) {
-      const existingMsgs = prev.messagesBySwarm[payload.swarmId];
-      if (existingMsgs) {
-        nextMessages = {
-          ...prev.messagesBySwarm,
-          [payload.swarmId]: upsertMessage(existingMsgs, payload.message),
-        };
-      }
+      // 首屏 tail 尚未返回时也要写入（从空数组开始）；随后 tail merge 会按 seq 去重合并。
+      const existingMsgs = prev.messagesBySwarm[payload.swarmId] ?? [];
+      nextMessages = {
+        ...prev.messagesBySwarm,
+        [payload.swarmId]: upsertMessage(existingMsgs, payload.message),
+      };
     }
     return {
       ...prev,

@@ -195,6 +195,10 @@ export const SWARM_MEMBER_CAPABILITY_VIEW: CapabilityView = {
     'ext_test',
     'ext_apply',
     'ext_manage',
+    // 外部智能体黑盒委派（以用户身份运行、不在 Swarm 面板记账）与全实例共享技能库写入都不允许成员调用；
+    // 只读的 `acp_list` 保留。
+    'acp_run',
+    'skill_promote',
   ]),
 };
 
