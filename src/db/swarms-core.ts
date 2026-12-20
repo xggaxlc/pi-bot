@@ -310,6 +310,8 @@ export interface SwarmCoordinatorWakeSummary {
   lastError: string;
   wakeCount: number;
   lastDeliveredSeq: number;
+  /** Latest terminal wake id when status === 'failed' (internal dedupe anchor; omitted from SwarmView). */
+  latestFailedWakeId?: string;
 }
 
 export function toSwarmView(

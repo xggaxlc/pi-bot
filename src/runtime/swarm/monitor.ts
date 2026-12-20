@@ -1,3 +1,4 @@
+import { sanitizeSwarmInlineText } from '../../contracts/swarm.js';
 import type { BotDb } from '../../db.js';
 import {
   getLastSwarmMessageRow,
@@ -21,7 +22,7 @@ export interface SwarmStallMonitorDeps {
   readonly getLastLiveActivityAt?: (conversationIds: string[]) => number;
   readonly onDeadlineReached?: (swarmId: string) => Promise<void>;
   readonly notifyCoordinatorStall: (swarmId: string, body: string) => Promise<void>;
-  readonly escalateStallToDm?: (swarmId: string, summary: string, activityAt: number) => Promise<void>;
+  readonly escalateStallToDm?: (swarmId: string, summary: string, activityAt: number, episodeKey?: string) => Promise<void>;
   readonly now?: () => number;
   readonly stallTimeoutMs?: number;
   readonly checkIntervalMs?: number;
@@ -32,6 +33,7 @@ interface StallEpisodeState {
   tier: 1 | 2;
   firstNotifiedAt: number;
   lastNotifiedAt: number;
+  lastBoardSeq: number;
 }
 
 /**
@@ -111,49 +113,39 @@ export class SwarmStallMonitor {
           ? this.deps.getLastLiveActivityAt(trackedConversationIds)
           : 0;
         const lastActivityAt = Math.max(swarm.updatedAt, lastMsg?.createdAt ?? 0, latestWakeStart, liveActivityAt);
-        const realProgressActivityAt = lastMsgIsStallNotice
-          ? Math.max(latestWakeStart, liveActivityAt)
-          : lastActivityAt;
+        const lastBoardSeq = lastMsg?.seq ?? 0;
+        const coordSummary = getSwarmCoordinatorWakeSummary(this.deps.db.db, swarm.id);
+        const episodeKeyFor = (anchorAt: number): string => {
+          if (lastMsgIsStallNotice && lastMsg) return `msg:${lastMsg.seq}`;
+          if (coordSummary.status === 'failed' && coordSummary.latestFailedWakeId) {
+            return `coord-fail:${coordSummary.latestFailedWakeId}`;
+          }
+          return `at:${anchorAt}`;
+        };
 
         const existing = this.stallState.get(swarm.id);
         if (existing) {
-          // 自己发的一级停滞通知也会推进 lastMsg.createdAt / updatedAt：仅把非停滞消息或新唤醒/实时活动视为真实进展。
-          const madeRealProgress = lastMsgIsStallNotice
-            ? realProgressActivityAt > existing.lastNotifiedAt
-            : lastActivityAt > existing.activityAt;
-          if (madeRealProgress) {
+          // 仅把非停滞提醒的新板面消息、新唤醒或实时活动视为真实进展；忽略 overview 等非板面 updated_at 变更。
+          const hasNewBoardMsg = Boolean(lastMsg && !lastMsgIsStallNotice && lastMsg.seq > existing.lastBoardSeq);
+          const hasNewWakeOrLive = Math.max(latestWakeStart, liveActivityAt) > existing.lastNotifiedAt;
+          if (hasNewBoardMsg || hasNewWakeOrLive) {
             this.stallState.delete(swarm.id);
           } else {
             if (existing.tier === 2) continue;
             if (!this.deps.escalateStallToDm) continue;
             if (at - existing.firstNotifiedAt < threshold) continue;
             const summary = this.buildStallSummary(swarm.id, members, trackedConversationIds, at, existing.activityAt, true);
-            this.stallState.set(swarm.id, { ...existing, tier: 2, lastNotifiedAt: at });
-            await this.deps.escalateStallToDm(swarm.id, summary, existing.activityAt);
+            this.stallState.set(swarm.id, { ...existing, tier: 2, lastNotifiedAt: at, lastBoardSeq });
+            await this.deps.escalateStallToDm(swarm.id, summary, existing.activityAt, episodeKeyFor(existing.activityAt));
             notified.push(swarm.id);
             continue;
           }
         }
 
-        const coordSummary = getSwarmCoordinatorWakeSummary(this.deps.db.db, swarm.id);
         if (at - lastActivityAt < threshold) continue;
 
-        if (coordSummary.status === 'failed' && this.deps.escalateStallToDm) {
-          const summary = this.buildStallSummary(swarm.id, members, trackedConversationIds, at, lastActivityAt, true, coordSummary.lastError);
-          this.stallState.set(swarm.id, { activityAt: lastActivityAt, tier: 2, firstNotifiedAt: at, lastNotifiedAt: at });
-          await this.deps.escalateStallToDm(swarm.id, summary, lastActivityAt);
-          notified.push(swarm.id);
-          continue;
-        }
-
         if (lastMsgIsStallNotice) {
-          // 进程重启后内存中无 tier 1 状态但板面末尾已是停滞提醒：补记 tier 1，再静默满阈值即升级到主对话。
-          this.stallState.set(swarm.id, {
-            activityAt: lastActivityAt,
-            tier: 1,
-            firstNotifiedAt: lastMsg!.createdAt,
-            lastNotifiedAt: Math.max(lastMsg!.createdAt, realProgressActivityAt),
-          });
+          // 进程重启后内存中无 tier 1 状态但板面末尾已是停滞提醒：复用同一板面 seq 作为稳定去重键升级到主对话。
           if (this.deps.escalateStallToDm) {
             const summary = this.buildStallSummary(swarm.id, members, trackedConversationIds, at, lastActivityAt, true);
             this.stallState.set(swarm.id, {
@@ -161,15 +153,32 @@ export class SwarmStallMonitor {
               tier: 2,
               firstNotifiedAt: lastMsg!.createdAt,
               lastNotifiedAt: at,
+              lastBoardSeq,
             });
-            await this.deps.escalateStallToDm(swarm.id, summary, lastActivityAt);
+            await this.deps.escalateStallToDm(swarm.id, summary, lastActivityAt, episodeKeyFor(lastActivityAt));
             notified.push(swarm.id);
+          } else {
+            this.stallState.set(swarm.id, {
+              activityAt: lastActivityAt,
+              tier: 1,
+              firstNotifiedAt: lastMsg!.createdAt,
+              lastNotifiedAt: Math.max(lastMsg!.createdAt, latestWakeStart, liveActivityAt),
+              lastBoardSeq,
+            });
           }
           continue;
         }
 
+        if (coordSummary.status === 'failed' && this.deps.escalateStallToDm) {
+          const summary = this.buildStallSummary(swarm.id, members, trackedConversationIds, at, lastActivityAt, true, coordSummary.lastError);
+          this.stallState.set(swarm.id, { activityAt: lastActivityAt, tier: 2, firstNotifiedAt: at, lastNotifiedAt: at, lastBoardSeq });
+          await this.deps.escalateStallToDm(swarm.id, summary, lastActivityAt, episodeKeyFor(lastActivityAt));
+          notified.push(swarm.id);
+          continue;
+        }
+
         const body = this.buildStallSummary(swarm.id, members, trackedConversationIds, at, lastActivityAt, false);
-        this.stallState.set(swarm.id, { activityAt: lastActivityAt, tier: 1, firstNotifiedAt: at, lastNotifiedAt: at });
+        this.stallState.set(swarm.id, { activityAt: lastActivityAt, tier: 1, firstNotifiedAt: at, lastNotifiedAt: at, lastBoardSeq });
         await this.deps.notifyCoordinatorStall(swarm.id, body);
         notified.push(swarm.id);
       }
@@ -196,8 +205,9 @@ export class SwarmStallMonitor {
       : [];
     const mins = Math.max(1, Math.floor((at - sinceAt) / 60_000));
     const details: string[] = [];
-    if (coordinatorError?.trim()) {
-      details.push(`协调者最近唤醒失败：${coordinatorError.trim()}`);
+    const safeCoordinatorError = sanitizeSwarmInlineText(coordinatorError, 200);
+    if (safeCoordinatorError) {
+      details.push(`协调者最近唤醒失败：${safeCoordinatorError}`);
     }
     if (pendingApprovals.length > 0) {
       details.push(`有 ${pendingApprovals.length} 条成员待审批请求尚未处理`);

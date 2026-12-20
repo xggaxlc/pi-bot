@@ -4,6 +4,7 @@ import {
   cancelQueuedSwarmWakesForMember,
   extendSwarmDeadline,
   getSwarmRow,
+  hasQueuedWakeForMember,
   hasRunningWakeForMember,
   listSwarmMemberRows,
   resetSwarmAutoWakeCount,
@@ -296,8 +297,24 @@ export async function retryCoordinatorWakeControl(
       if (swarm.status !== 'active') {
         return { ok: false, message: '仅运行中的 Swarm 可重试唤醒协调者。', swarm: ctx.router.viewOf(swarmId) };
       }
+      const at = ctx.now();
+      if (swarm.deadlineAt !== undefined && at >= swarm.deadlineAt) {
+        return {
+          ok: false,
+          message: 'Swarm 已到达截止时间，请先续期或恢复后再重试唤醒协调者。',
+          swarm: ctx.router.viewOf(swarmId),
+        };
+      }
       if (hasRunningWakeForMember(ctx.deps.db.db, swarmId, 'coordinator')) {
         return { ok: true, message: '协调者正在运行中。', swarm: ctx.router.viewOf(swarmId) };
+      }
+      if (hasQueuedWakeForMember(ctx.deps.db.db, swarmId, 'coordinator')) {
+        deferredRuntime.push(async () => {
+          void ctx.router.pump(swarmId).catch((err) => {
+            log.warn(`swarm pump failed for ${swarmId}`, err);
+          });
+        });
+        return { ok: true, message: '协调者唤醒已在排队中。', swarm: ctx.router.viewOf(swarmId) };
       }
       ctx.monitor.clearSwarm(swarmId);
       resetCoordinatorFailureNotice(swarmId);
@@ -313,7 +330,9 @@ export async function retryCoordinatorWakeControl(
         { deferredRuntime },
       );
       ctx.router.publishEvent(swarmId, 'updated');
-      if (!posted.ok) return { ok: false, message: posted.message, swarm: ctx.router.viewOf(swarmId) };
+      if (!posted.ok || posted.paused) {
+        return { ok: false, message: posted.message, swarm: ctx.router.viewOf(swarmId) };
+      }
       return { ok: true, message: '已重新唤醒协调者。' };
     }),
   );

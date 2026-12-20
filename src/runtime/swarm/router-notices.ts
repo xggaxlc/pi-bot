@@ -1,7 +1,7 @@
 import type { JsonValue } from '@earendil-works/chord/json';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { Harness } from '@earendil-works/pi-durable';
-import type { SwarmMemberView, SwarmMessageView, SwarmNoticeEntryData } from '../../contracts/swarm.js';
+import { sanitizeSwarmInlineText, type SwarmMemberView, type SwarmMessageView, type SwarmNoticeEntryData } from '../../contracts/swarm.js';
 import type { BotDb } from '../../db.js';
 import {
   appendSwarmMessageTx,
@@ -95,7 +95,7 @@ export async function notifyWakeFailure(
     return chars.length > max ? `${chars.slice(0, max).join('')}…` : chars.join('');
   };
   const fallback = '本轮未能完成（可能被中断或模型出错）';
-  const summary = clip(rawError || fallback, 200);
+  const summary = clip(sanitizeSwarmInlineText(rawError || fallback, 400), 200);
   let body: string;
   let mentions: string[] = [];
   if (memberName === 'coordinator') {
@@ -106,7 +106,7 @@ export async function notifyWakeFailure(
     // 仅已迁到独立工作会话的协调者才在 DM 写 app.note；同一故障周期最多 1 条，直到 wake done 或 resume 重置。
     if (dedicated && dmConversationId && host.harness && !coordinatorFailureNotified.has(swarmId)) {
       coordinatorFailureNotified.add(swarmId);
-      const title = swarm.title.trim() || swarmId;
+      const title = sanitizeSwarmInlineText(swarm.title, 200) || swarmId;
       await writeSwarmUserNote(
         { harness: host.harness },
         dmConversationId,

@@ -551,19 +551,65 @@ test('Followup Commit 2: POST /api/swarms/:id/coordinator/retry handles 404, act
   const pausedRetry = await app.request(`/api/swarms/${created.id}/coordinator/retry`, { method: 'POST' });
   assert.equal(pausedRetry.status, 400);
 
-  // Resume to active -> settle any wake started by resume so coordinator is idle, then retry.
+  // Resume to active -> settle any queued/running wake started by resume so coordinator is idle, then retry.
   await app.request(`/api/swarms/${created.id}/resume`, { method: 'POST' });
-  const { listRunningSwarmWakes, settleSwarmWake } = await import('../src/db/swarms.js');
-  for (const w of listRunningSwarmWakes(platform.db.db, created.id)) {
+  const { listQueuedSwarmWakes, listRunningSwarmWakes, settleSwarmWake, getSwarmRow } = await import('../src/db/swarms.js');
+  for (const w of [...listQueuedSwarmWakes(platform.db.db, created.id), ...listRunningSwarmWakes(platform.db.db, created.id)]) {
     settleSwarmWake(platform.db.db, w.id, 'failed', Date.now(), 'simulated failure');
   }
+  const wakeCountBefore = (platform.db.db.prepare("SELECT COUNT(*) AS cnt FROM swarm_wakes WHERE swarm_id = ? AND member_name = 'coordinator'").get(created.id) as { cnt: number }).cnt;
+  const autoWakeBefore = getSwarmRow(platform.db.db, created.id)!.autoWakeCount;
   const activeRetry = await app.request(`/api/swarms/${created.id}/coordinator/retry`, { method: 'POST' });
   assert.equal(activeRetry.status, 200);
   const activeBody = (await activeRetry.json()) as { ok: boolean; message: string };
   assert.equal(activeBody.ok, true);
   assert.match(activeBody.message, /已重新唤醒/);
   const msgs = platform.swarms.listMessages(created.id, { limit: 20 });
-  assert.ok(msgs.some((m) => m.author === 'system' && m.body.includes('用户触发重试唤醒协调者')));
+  assert.equal(msgs.filter((m) => m.author === 'system' && m.body.includes('用户触发重试唤醒协调者')).length, 1);
+  // T2: verify coordinator wake row was actually enqueued and autoWakeCount was NOT charged.
+  const wakeCountAfter = (platform.db.db.prepare("SELECT COUNT(*) AS cnt FROM swarm_wakes WHERE swarm_id = ? AND member_name = 'coordinator'").get(created.id) as { cnt: number }).cnt;
+  assert.equal(wakeCountAfter, wakeCountBefore + 1, 'retry must enqueue a real coordinator wake row');
+  assert.equal(getSwarmRow(platform.db.db, created.id)!.autoWakeCount, autoWakeBefore, 'manual retry must not charge autoWakeCount');
+
+  // B3: queued wake -> idempotent 200 without writing a duplicate system message.
+  for (const w of [...listQueuedSwarmWakes(platform.db.db, created.id), ...listRunningSwarmWakes(platform.db.db, created.id)]) {
+    settleSwarmWake(platform.db.db, w.id, 'failed', Date.now(), 'clear for queued check');
+  }
+  enqueueOrCoalesceSwarmWakeTx(platform.db.db, {
+    id: `wk_retry_queued_${created.id}`,
+    swarmId: created.id,
+    memberName: 'coordinator',
+    fromSeq: 1,
+    toSeq: 1,
+    now: Date.now(),
+  });
+  const queuedRetry = await app.request(`/api/swarms/${created.id}/coordinator/retry`, { method: 'POST' });
+  assert.equal(queuedRetry.status, 200);
+  const queuedBody = (await queuedRetry.json()) as { ok: boolean; message: string };
+  assert.equal(queuedBody.ok, true);
+  assert.match(queuedBody.message, /排队中/);
+  const msgsAfterQueued = platform.swarms.listMessages(created.id, { limit: 20 });
+  assert.equal(
+    msgsAfterQueued.filter((m) => m.author === 'system' && m.body.includes('用户触发重试唤醒协调者')).length,
+    1,
+    'queued retry must not append a duplicate system message',
+  );
+  settleSwarmWake(platform.db.db, `wk_retry_queued_${created.id}`, 'cancelled', Date.now(), 'done queued check');
+
+  // B2/V4: deadline already passed -> 400 refused without appending a retry message.
+  const pastDeadline = Date.now() - 60_000;
+  platform.db.db.prepare('UPDATE swarms SET deadline_at = ? WHERE id = ?').run(pastDeadline, created.id);
+  const expiredRetry = await app.request(`/api/swarms/${created.id}/coordinator/retry`, { method: 'POST' });
+  assert.equal(expiredRetry.status, 400);
+  const expiredBody = (await expiredRetry.json()) as { error: string };
+  assert.match(expiredBody.error, /截止时间/);
+  const msgsAfterExpired = platform.swarms.listMessages(created.id, { limit: 20 });
+  assert.equal(
+    msgsAfterExpired.filter((m) => m.author === 'system' && m.body.includes('用户触发重试唤醒协调者')).length,
+    1,
+    'expired deadline retry must not append a retry system message',
+  );
+  platform.db.db.prepare('UPDATE swarms SET deadline_at = ? WHERE id = ?').run(Date.now() + 600_000, created.id);
 
   // Already running -> idempotent 200
   const runningWakeId = `wk_retry_busy_${created.id}`;

@@ -2,7 +2,8 @@ import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, Circle, Folder, Loader2, PauseCircle, Radio, XCircle } from 'lucide-react';
 import type { SwarmDetailView, SwarmMessageView } from '../../types';
 import { InlineMarkdown } from '../../components/InlineMarkdown';
-import { openCoordinatorTranscript, setSwarmDrawerTab, useSwarmSelector } from '../../store/swarmStore';
+import { retrySwarmCoordinator } from '../../lib/api/swarms';
+import { fetchSwarmDetail, openCoordinatorTranscript, setSwarmDrawerTab, useSwarmSelector } from '../../store/swarmStore';
 import { useI18n } from '../../lib/i18n';
 import { subscribeElapsedMinuteTick } from '../../lib/liveClock';
 import {
@@ -42,6 +43,8 @@ export const SwarmProgressTab: React.FC<{
   const hasOlder = useSwarmSelector((s) => s.hasOlderBySwarm[swarm.id] === true);
   const terminal = isSwarmTerminal(swarm.status);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [retryingCoordinator, setRetryingCoordinator] = useState(false);
+  const [retryErrorState, setRetryErrorState] = useState<{ swarmId: string; message: string } | null>(null);
   useEffect(() => {
     if (terminal) return;
     const now = Date.now();
@@ -104,6 +107,21 @@ export const SwarmProgressTab: React.FC<{
       : rawCoordinatorStatus;
   const coordinatorFailed = coordinatorStatus === 'failed';
   const coordinatorLastError = coordinatorFailed ? (swarm.coordinatorLastError?.trim() ?? '') : '';
+  const canRetryCoordinator = swarm.status === 'active' && coordinatorFailed;
+  const retryError = retryErrorState && retryErrorState.swarmId === swarm.id ? retryErrorState.message : '';
+  const handleRetryCoordinator = async () => {
+    if (retryingCoordinator) return;
+    setRetryingCoordinator(true);
+    setRetryErrorState(null);
+    try {
+      await retrySwarmCoordinator(swarm.id);
+      await fetchSwarmDetail(swarm.id);
+    } catch (err) {
+      setRetryErrorState({ swarmId: swarm.id, message: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setRetryingCoordinator(false);
+    }
+  };
   const hasCoordWakes =
     typeof swarm.coordinatorWakeCount === 'number' && Number.isFinite(swarm.coordinatorWakeCount);
   const hasCoordDelivered =
@@ -331,8 +349,19 @@ export const SwarmProgressTab: React.FC<{
                 {coordinatorStatsText && <span className="tabular-nums">{coordinatorStatsText}</span>}
               </div>
             )}
-            {(errorMembersCount > 0 || swarm.memberCounts.stopped > 0 || hasCoordinatorWorkSession) && (
+            {(canRetryCoordinator || errorMembersCount > 0 || swarm.memberCounts.stopped > 0 || hasCoordinatorWorkSession) && (
               <div className="flex items-center flex-wrap gap-x-3 gap-y-1">
+                {canRetryCoordinator && (
+                  <button
+                    type="button"
+                    data-testid="swarm-progress-coordinator-retry-btn"
+                    disabled={retryingCoordinator}
+                    onClick={() => void handleRetryCoordinator()}
+                    className="inline-flex items-center px-1.5 py-0.5 rounded-[var(--radius-sm)] border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-[11px] font-medium text-amber-800 dark:text-amber-200 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    {t('swarm.action.retryCoordinator')}
+                  </button>
+                )}
                 {(errorMembersCount > 0 || swarm.memberCounts.stopped > 0) && (
                   <button
                     type="button"
@@ -353,6 +382,14 @@ export const SwarmProgressTab: React.FC<{
                   </button>
                 )}
               </div>
+            )}
+            {retryError && (
+              <p
+                data-testid="swarm-progress-coordinator-retry-error"
+                className="text-[11px] text-rose-600 dark:text-rose-400 break-words"
+              >
+                {retryError}
+              </p>
             )}
           </div>
         </section>

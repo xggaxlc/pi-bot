@@ -171,7 +171,7 @@ export type SwarmEventPayload = {
 
 /** 净化单行内联 Swarm 文本（去 CR/LF/NUL/Unicode 行分隔符并限长），防提示词或摘要注入换行。 */
 export function sanitizeSwarmInlineText(raw: string | undefined, maxChars = 200): string {
-  const cleaned = (raw ?? '').replace(/[\r\n\0\u2028\u2029]+/g, ' ').trim();
+  const cleaned = (raw ?? '').replace(/[\r\n\v\f\0\u0085\u2028\u2029]+/g, ' ').trim();
   if (!cleaned) return '';
   const chars = Array.from(cleaned);
   return (chars.length > maxChars ? chars.slice(0, maxChars).join('') : cleaned).trim();

@@ -140,10 +140,10 @@ export class SwarmService {
         await this.router.pauseWithDecisionCard(swarmId, 'deadline');
       },
       notifyCoordinatorStall: (swarmId, body) => this.router.notifyCoordinatorStall(swarmId, body),
-      escalateStallToDm: async (swarmId, summary, activityAt) => {
+      escalateStallToDm: async (swarmId, summary, activityAt, episodeKey) => {
         const row = getSwarmRow(deps.db.db, swarmId);
         if (!row || row.status !== 'active') return;
-        await escalateSwarmStallToDm({ deps, swarm: row, summary, activityAt, at: this.now() });
+        await escalateSwarmStallToDm({ deps, swarm: row, summary, activityAt, episodeKey, at: this.now() });
       },
       now: deps.now,
       stallTimeoutMs: deps.stallTimeoutMs,

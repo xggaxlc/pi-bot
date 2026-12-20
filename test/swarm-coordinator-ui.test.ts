@@ -1309,5 +1309,182 @@ test('Followup Commit 2: stalled notice, coordinator_failed/stalled retry button
   } finally {
     stripTree.unmount();
   }
+
+  // T3 + C6: negative cases for SwarmNoticeRow, SwarmCard, SwarmCoordinatorStrip, and C7 SwarmProgressTab.
+  const activeIdleSwarm = makeSwarm({
+    id: 'sw-retry-idle',
+    status: 'active',
+    coordinatorWorkConversationId: 'swc:sw-retry-idle',
+    coordinatorStatus: 'idle',
+  });
+  const pausedFailedSwarm = makeSwarm({
+    id: 'sw-retry-paused',
+    status: 'paused',
+    coordinatorWorkConversationId: 'swc:sw-retry-paused',
+    coordinatorStatus: 'failed',
+    coordinatorLastError: 'old error',
+  });
+  let failRetry400 = false;
+  const t3Urls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes('/coordinator/retry') && init?.method === 'POST') {
+      t3Urls.push(url);
+      if (failRetry400) {
+        return new Response(JSON.stringify({ error: 'deadline reached' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, message: 'ok', swarm: activeFailedSwarm }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url.includes('sw-retry-idle')) return new Response(JSON.stringify(activeIdleSwarm), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (url.includes('sw-retry-paused')) return new Response(JSON.stringify(pausedFailedSwarm), { status: 200, headers: { 'content-type': 'application/json' } });
+    return new Response(JSON.stringify(activeFailedSwarm), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+
+  await swarmStore.fetchSwarmDetail('sw-retry-idle');
+  await swarmStore.fetchSwarmDetail('sw-retry-paused');
+
+  // C6: coordinator_failed hides retry when coordinator recovered (idle) or swarm is paused.
+  const recoveredNotice = renderElement(
+    h(SwarmNoticeRow, {
+      entry: {
+        id: '93',
+        seq: 93,
+        role: 'note',
+        text: 'old fail',
+        ts: Date.now(),
+        swarmNotice: { swarmId: 'sw-retry-idle', event: 'coordinator_failed', summary: 'old fail', hasWorkSession: true },
+      },
+    }),
+  );
+  try {
+    assert.equal(recoveredNotice.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-notice-retry-btn').length, 0);
+  } finally {
+    recoveredNotice.unmount();
+  }
+
+  const pausedNotice = renderElement(
+    h(SwarmNoticeRow, {
+      entry: {
+        id: '94',
+        seq: 94,
+        role: 'note',
+        text: 'stalled',
+        ts: Date.now(),
+        swarmNotice: { swarmId: 'sw-retry-paused', event: 'stalled', summary: 'stalled', hasWorkSession: true },
+      },
+    }),
+  );
+  try {
+    assert.equal(pausedNotice.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-notice-retry-btn').length, 0);
+  } finally {
+    pausedNotice.unmount();
+  }
+
+  // C6 + T3: coordinator_failed 400 keeps button enabled and shows error; subsequent 200 disables button.
+  failRetry400 = true;
+  const failNotice = renderElement(
+    h(SwarmNoticeRow, {
+      entry: {
+        id: '95',
+        seq: 95,
+        role: 'note',
+        text: 'fail',
+        ts: Date.now(),
+        swarmNotice: { swarmId: 'sw-retry-ui', event: 'coordinator_failed', summary: 'timeout', hasWorkSession: true },
+      },
+    }),
+  );
+  try {
+    const btn1 = failNotice.root.find((n: any) => n.props?.['data-testid'] === 'swarm-notice-retry-btn');
+    await renderer.act(async () => {
+      btn1.props.onClick();
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    assert.ok(failNotice.json().includes('deadline reached'));
+    assert.equal(failNotice.root.find((n: any) => n.props?.['data-testid'] === 'swarm-notice-retry-btn').props.disabled, false);
+
+    failRetry400 = false;
+    await renderer.act(async () => {
+      failNotice.root.find((n: any) => n.props?.['data-testid'] === 'swarm-notice-retry-btn').props.onClick();
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    assert.equal(
+      failNotice.root.find((n: any) => n.props?.['data-testid'] === 'swarm-notice-retry-btn').props.disabled,
+      true,
+      'notice retry button must stay disabled after success',
+    );
+  } finally {
+    failNotice.unmount();
+  }
+
+  // T3: SwarmCard hides retry when paused/idle and displays error on 400.
+  const pausedCard = renderElement(
+    h(SwarmCard, {
+      entry: { id: '96', seq: 96, role: 'swarm-card', text: '', ts: Date.now(), swarmCard: { swarmId: 'sw-retry-paused', botId: 'bot-1', title: 'P', goal: 'p', at: Date.now() } },
+    }),
+  );
+  try {
+    assert.equal(pausedCard.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-card-retry-coordinator-btn').length, 0);
+  } finally {
+    pausedCard.unmount();
+  }
+  failRetry400 = true;
+  const errCard = renderElement(
+    h(SwarmCard, {
+      entry: { id: '97', seq: 97, role: 'swarm-card', text: '', ts: Date.now(), swarmCard: { swarmId: 'sw-retry-ui', botId: 'bot-1', title: 'R', goal: 'r', at: Date.now() } },
+    }),
+  );
+  try {
+    await renderer.act(async () => {
+      errCard.root.find((n: any) => n.props?.['data-testid'] === 'swarm-card-retry-coordinator-btn').props.onClick();
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    assert.ok(errCard.json().includes('deadline reached'));
+  } finally {
+    errCard.unmount();
+  }
+
+  // T3: SwarmCoordinatorStrip hides retry when paused, idle, or onRetry omitted.
+  for (const props of [
+    { coordinator: pausedFailedSwarm, variant: 'strip', onOpenTranscript: () => {}, onRetry: () => {} },
+    { coordinator: activeIdleSwarm, variant: 'strip', onOpenTranscript: () => {}, onRetry: () => {} },
+    { coordinator: activeFailedSwarm, variant: 'strip', onOpenTranscript: () => {} },
+  ]) {
+    const negStrip = renderElement(h(SwarmCoordinatorStrip, props));
+    try {
+      assert.equal(negStrip.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-coordinator-retry-btn').length, 0);
+    } finally {
+      negStrip.unmount();
+    }
+  }
+
+  // C7: SwarmProgressTab shows retry button on active + failed, surfaces 400 error, hides when paused or idle.
+  failRetry400 = true;
+  const progressFailed = renderElement(h(SwarmProgressTab, { swarm: activeFailedSwarm, messages: [] }));
+  try {
+    const pBtn = progressFailed.root.find((n: any) => n.props?.['data-testid'] === 'swarm-progress-coordinator-retry-btn');
+    await renderer.act(async () => {
+      pBtn.props.onClick();
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    assert.ok(t3Urls.length >= 3);
+    assert.ok(progressFailed.json().includes('deadline reached'));
+  } finally {
+    progressFailed.unmount();
+  }
+  for (const negSwarm of [pausedFailedSwarm, activeIdleSwarm]) {
+    const negProgress = renderElement(h(SwarmProgressTab, { swarm: negSwarm, messages: [] }));
+    try {
+      assert.equal(negProgress.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-progress-coordinator-retry-btn').length, 0);
+    } finally {
+      negProgress.unmount();
+    }
+  }
   swarmStore.resetSwarmStoreForTest();
 });

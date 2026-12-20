@@ -907,3 +907,43 @@ test('前端（N7）：队列非空但 running=false 时不弹空闲询问框；
   await platform.abortThread(dmKey).catch(() => undefined);
   await waitForThread(dmKey, (d) => !d?.live?.running, 30_000);
 });
+
+test('PR946 review T4: reinsertQueueItem prepends active Swarm anti-split-brain extraPrefix', async () => {
+  const { setSwarmCoordinatorWorkConversation } = await import('../src/db/swarms.js');
+  const { conversationIdOf } = await import('../src/domain/conversation-id.js');
+  const created = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: dmKey,
+    title: 'QueuePrefixSwarm',
+    goal: 'test reinsertQueueItem extraPrefix',
+    skipKickoff: true,
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) throw new Error(created.message);
+  setSwarmCoordinatorWorkConversation(platform.db.db, created.swarm.id, `swc:${created.swarm.id}`, Date.now());
+  try {
+    await fakeRunning();
+    const res = await platform.reinsertQueueItem({
+      conversationId: dmKey,
+      text: 'mid-flight user steer',
+      mode: 'followUp',
+      onlyIfBusy: true,
+    });
+    assert.equal(res.state, 'queued');
+    const inbox = await platform.harnessInstance.snapshot(
+      InboxDoc,
+      conversationIdOf(dmKey),
+      BACKGROUND_CONTEXT,
+    );
+    const items = (inbox?.items ?? []) as Array<{ content?: unknown }>;
+    const serialized = JSON.stringify(items);
+    assert.ok(serialized.includes('[Swarm 运行中]'), 'reinserted prompt must include active Swarm extraPrefix');
+    assert.ok(serialized.includes('QueuePrefixSwarm'));
+    assert.ok(serialized.includes('mid-flight user steer'));
+  } finally {
+    await clearRunning();
+    await platform.swarms.closeSwarm({ swarmId: created.swarm.id, outcome: 'cancelled', notifyDm: false });
+    await platform.abortThread(dmKey).catch(() => undefined);
+    await waitForThread(dmKey, (d) => !d?.live?.running, 30_000);
+  }
+});

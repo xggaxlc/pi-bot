@@ -76,6 +76,11 @@ export type ThreadDoc = {
    * undefined = legacy / unknown, prompt tells the member to check swarm_status). Version 1 stays version 1.
    */
   parentName?: string;
+  /**
+   * Whether the dedicated Swarm coordinator cold-start kickoff context was successfully delivered
+   * to this conversation (`true` only after a wake settles `done`). Version 1 stays version 1.
+   */
+  swarmKickoffDelivered?: boolean;
 };
 
 export const AppThread = defineDoc<ThreadDoc>({
