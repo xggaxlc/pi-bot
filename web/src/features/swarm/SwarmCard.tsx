@@ -143,7 +143,7 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
             </div>
           </div>
 
-          {live?.coordinatorStatus === 'failed' && (
+          {live?.status === 'active' && live.coordinatorStatus === 'failed' && (
             <div
               data-testid="swarm-card-coordinator-error"
               className="mt-1.5 flex items-start gap-1.5 rounded-[var(--radius-sm)] border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-800 dark:text-amber-200"

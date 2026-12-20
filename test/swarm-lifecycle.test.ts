@@ -990,15 +990,22 @@ test('closeSwarm re-reads latest overview after awaits so concurrent updates are
     threads: () => platform.threadService,
     disableStallMonitor: true,
     stopBackgroundJobsForConversation: async () => {
-      // Simulate a concurrent overview update landing while closeSwarm awaits member cleanup.
-      platform.swarms.updateOverview({
-        swarmId: created.swarm.id,
-        summary: 'Concurrent summary',
-        groups: [
-          { id: 'g1', title: 'Initial', status: 'done', members: ['dev'] },
-          { id: 'g2', title: 'Followup', status: 'in_progress', members: ['dev'] },
-        ],
-      });
+      // Simulate a concurrent overview write already in DB while closeSwarm awaits member cleanup.
+      const { updateSwarmOverviewRow } = await import('../src/db/swarms.js');
+      const now = Date.now();
+      updateSwarmOverviewRow(
+        platform.db.db,
+        created.swarm.id,
+        {
+          summary: 'Concurrent summary',
+          groups: [
+            { id: 'g1', title: 'Initial', status: 'done', members: ['dev'] },
+            { id: 'g2', title: 'Followup', status: 'in_progress', members: ['dev'] },
+          ],
+          updatedAt: now,
+        },
+        now,
+      );
     },
   });
   try {
@@ -2213,4 +2220,133 @@ test('P1-D: closeSwarm enters closing during cleanup and rejects late post/add/p
   const finalClose = await platform.swarms.closeSwarm({ swarmId: c2.swarm.id, outcome: 'cancelled' });
   assert.equal(finalClose.ok, true);
   assert.equal(finalClose.swarm?.status, 'cancelled');
+});
+
+test('Commit 1: overview guards, stopSwarmsForConversation count, fork killed/ACP rejection, and CoordinatorWorkSession env handling', async () => {
+  const { updateSwarmStatusRow } = await import('../src/db/swarms.js');
+  const { CoordinatorWorkSession } = await import('../src/runtime/swarm/coordinator-work-session.js');
+  const { saveEnvironments } = await import('../src/domain/environments.js');
+  const { AppThread } = await import('../src/domain/docs.js');
+  const { conversationIdOf } = await import('../src/domain/conversation-id.js');
+
+  const bot = platform.store.createBot({ name: 'SwarmCommit1Bot', model: primaryModel });
+  const dm = String((await platform.ensureDmThread(bot.id)).id);
+  const created = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: dm,
+    goal: 'commit 1 lifecycle checks',
+    skipKickoff: true,
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  const swId = created.swarm.id;
+
+  // Brief prose containing @all / @killed / @ghost must not fail or cross-wake.
+  const devRes = await platform.swarms.addMembers({
+    swarmId: swId,
+    name: 'dev',
+    brief: 'please ignore @all @ghost in prose',
+  });
+  assert.equal(devRes.ok, true, devRes.message);
+  await platform.swarms.killMember({ swarmId: swId, name: 'dev', reason: 'done' });
+  const afterKill = await platform.swarms.addMembers({
+    swarmId: swId,
+    name: 'dev2',
+    brief: 'do not wake @dev or @all',
+  });
+  assert.equal(afterKill.ok, true, afterKill.message);
+  // Coordinator fork of killed member must fail.
+  const forkKilled = await platform.swarms.addMembers({
+    swarmId: swId,
+    name: 'dev3',
+    brief: 'fork killed',
+    fork: 'dev',
+  });
+  assert.equal(forkKilled.ok, false);
+  assert.match(forkKilled.message, /已被终止/);
+
+  // Coordinator fork of ACP member must fail.
+  const { insertSwarmMemberRow } = await import('../src/db/swarms.js');
+  insertSwarmMemberRow(platform.db.db, {
+    swarmId: swId,
+    name: 'acpdev',
+    botId: bot.id,
+    conversationId: `sw:${swId}:acpdev`,
+    role: 'worker',
+    state: 'waiting',
+    acpAgentId: 'codex',
+    now: Date.now(),
+  });
+  const forkAcp = await platform.swarms.addMembers({
+    swarmId: swId,
+    name: 'dev4',
+    brief: 'fork acp',
+    fork: 'acpdev',
+  });
+  assert.equal(forkAcp.ok, false);
+  assert.match(forkAcp.message, /ACP/);
+
+  // updateOverview rejects invalid group status and closing status.
+  const badStatus = platform.swarms.updateOverview({
+    swarmId: swId,
+    groups: [{ id: 'g1', title: 'Bad', status: 'bogus' as any }],
+  });
+  assert.equal(badStatus.ok, false);
+  assert.match(badStatus.message, /无效的分组状态/);
+
+  updateSwarmStatusRow(platform.db.db, swId, { status: 'closing', now: Date.now() });
+  const closingOv = platform.swarms.updateOverview({ swarmId: swId, summary: 'late' });
+  assert.equal(closingOv.ok, false);
+  assert.match(closingOv.message, /收口/);
+
+  // stopSwarmsForConversation returns 1 on pause and 0 when already paused.
+  updateSwarmStatusRow(platform.db.db, swId, { status: 'active', now: Date.now() });
+  assert.equal(await platform.swarms.stopSwarmsForConversation(dm, 'stop_all'), 1);
+  assert.equal(await platform.swarms.stopSwarmsForConversation(dm, 'stop_all'), 0);
+
+  // CoordinatorWorkSession prefers swarm.envId over live DM env, and falls back to DM on missing/disabled/read-only remote env.
+  saveEnvironments([
+    { id: 'env-ro', name: 'ReadOnly', host: '127.0.0.1', port: 22, username: 'u', authType: 'agent', enabled: true, readOnly: true },
+  ] as any);
+  const coordBot = platform.store.createBot({ name: 'SwarmCoordEnvBot', model: primaryModel });
+  const coordDm = String((await platform.ensureDmThread(coordBot.id)).id);
+  const envSwarm = await platform.swarms.createSwarm({
+    botId: coordBot.id,
+    conversationId: coordDm,
+    goal: 'env pinning check',
+    skipKickoff: true,
+  });
+  assert.equal(envSwarm.ok, true);
+  if (!envSwarm.ok) return;
+  // Mutate DM doc env after swarm creation — CoordinatorWorkSession must still use swarm.envId ('local').
+  await platform.harnessInstance.commit(async (tx) => {
+    const doc = await tx.doc(AppThread, conversationIdOf(coordDm));
+    doc.env = 'env-missing';
+  }, ctx);
+  const openedCid = await platform.swarms.ensureCoordinatorWorkConversation(envSwarm.swarm.id);
+  assert.notEqual(openedCid, coordDm, 'must use swarm.envId (local), not mutated live DM env');
+  const openedDoc = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(openedCid), ctx);
+  assert.equal(openedDoc?.env, 'local');
+
+  // Non-local missing/read-only swarm.envId falls back gracefully to DM without throwing.
+  const roBot = platform.store.createBot({ name: 'SwarmCoordRoBot', model: primaryModel });
+  const roDm = String((await platform.ensureDmThread(roBot.id)).id);
+  const { insertSwarm } = await import('../src/db/swarms.js');
+  insertSwarm(platform.db.db, {
+    id: 'sw_ro_env',
+    botId: roBot.id,
+    coordinatorConversationId: roDm,
+    title: 'RoEnv',
+    goal: 'fallback to dm',
+    envId: 'env-ro',
+    now: Date.now(),
+  });
+  const cws = new CoordinatorWorkSession({
+    db: platform.db,
+    store: platform.store,
+    events: platform.events,
+    harness: () => platform.harnessInstance,
+    threads: () => platform.threadService,
+  });
+  assert.equal(await cws.ensure('sw_ro_env'), roDm);
 });

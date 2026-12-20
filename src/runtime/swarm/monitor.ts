@@ -17,6 +17,8 @@ export interface SwarmStallMonitorDeps {
   readonly db: BotDb;
   readonly hasBot?: (botId: string) => boolean;
   readonly listPendingApprovals?: SwarmServiceDeps['listPendingApprovals'];
+  readonly getLastLiveActivityAt?: (conversationIds: string[]) => number;
+  readonly onDeadlineReached?: (swarmId: string) => Promise<void>;
   readonly notifyCoordinatorStall: (swarmId: string, body: string) => Promise<void>;
   readonly now?: () => number;
   readonly stallTimeoutMs?: number;
@@ -77,8 +79,12 @@ export class SwarmStallMonitor {
       }
 
       for (const swarm of activeSwarms) {
+        if (swarm.deadlineAt !== undefined && at >= swarm.deadlineAt && this.deps.onDeadlineReached) {
+          this.lastNotifiedActivity.delete(swarm.id);
+          await this.deps.onDeadlineReached(swarm.id);
+          continue;
+        }
         const members = listSwarmMemberRows(this.deps.db.db, swarm.id).filter((m) => m.state !== 'killed');
-        if (members.length === 0) continue;
         const lastMsg = getLastSwarmMessageRow(this.deps.db.db, swarm.id);
         if (lastMsg?.author === 'system' && lastMsg.body.startsWith('停滞巡检提醒：')) continue;
         const runningWakes = listRunningSwarmWakes(this.deps.db.db, swarm.id);
@@ -86,20 +92,28 @@ export class SwarmStallMonitor {
           (max, w) => Math.max(max, w.startedAt ?? w.createdAt ?? 0),
           0,
         );
-        const lastActivityAt = Math.max(swarm.updatedAt, lastMsg?.createdAt ?? 0, latestWakeStart);
+        const trackedConversationIds = members.map((m) => m.conversationId);
+        const workConversationId = swarm.coordinatorWorkConversationId.trim();
+        if (workConversationId) trackedConversationIds.push(workConversationId);
+        const liveActivityAt = this.deps.getLastLiveActivityAt
+          ? this.deps.getLastLiveActivityAt(trackedConversationIds)
+          : 0;
+        const lastActivityAt = Math.max(swarm.updatedAt, lastMsg?.createdAt ?? 0, latestWakeStart, liveActivityAt);
         if (at - lastActivityAt < threshold) continue;
         if (this.lastNotifiedActivity.get(swarm.id) === lastActivityAt) continue;
 
         const workingMembers = members.filter((m) => m.state === 'working').map((m) => m.name);
         const pendingApprovals = this.deps.listPendingApprovals
-          ? this.deps.listPendingApprovals(members.map((m) => m.conversationId))
+          ? this.deps.listPendingApprovals(trackedConversationIds)
           : [];
         const mins = Math.max(1, Math.floor((at - lastActivityAt) / 60_000));
         const details: string[] = [];
         if (pendingApprovals.length > 0) {
           details.push(`有 ${pendingApprovals.length} 条成员待审批请求尚未处理`);
         }
-        if (workingMembers.length > 0) {
+        if (members.length === 0) {
+          details.push('当前无存活成员但 Swarm 尚未收口');
+        } else if (workingMembers.length > 0) {
           details.push(`成员仍在执行中：${workingMembers.join('、')}`);
         } else {
           details.push('当前无运行中成员但 Swarm 尚未收口');

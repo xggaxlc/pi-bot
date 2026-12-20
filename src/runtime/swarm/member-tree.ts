@@ -32,6 +32,35 @@ export function collectDescendantNames(
   return out;
 }
 
+/** 校验成员 fork 来源（协调者与成员共用）：拒绝不存在、已终止、ACP 成员，以及成员越权跨子树 fork。 */
+export function validateMemberForkSource(
+  rows: readonly SwarmMemberView[],
+  parentName: string,
+  forkTarget: string,
+): { ok: true; source: SwarmMemberView } | { ok: false; message: string } {
+  if (parentName && forkTarget === 'coordinator') {
+    return { ok: false, message: '成员无权 fork 主对话协调者（coordinator）的会话上下文。' };
+  }
+  const src = rows.find((m) => m.name === forkTarget);
+  if (!src) return { ok: false, message: `fork 来源「${forkTarget}」不存在。` };
+  if (parentName) {
+    const allowedForkSources = new Set([parentName, ...collectDescendantNames(rows, parentName)]);
+    if (!allowedForkSources.has(forkTarget)) {
+      return {
+        ok: false,
+        message: `无权 fork 成员「${forkTarget}」：成员仅允许 fork 自己或自己子树内的存活成员。`,
+      };
+    }
+  }
+  if (src.state === 'killed') {
+    return { ok: false, message: `fork 来源「${forkTarget}」已被终止，不能继承其会话上下文。` };
+  }
+  if (src.acpAgentId?.trim()) {
+    return { ok: false, message: `fork 来源「${forkTarget}」是 ACP 智能体成员，没有可继承的原生会话上下文。` };
+  }
+  return { ok: true, source: src };
+}
+
 /** Re-read swarm state, parent liveness, hierarchy/room budgets and fork source before/after every addMembers await. */
 export function inspectMemberInsertState(input: {
   db: DatabaseSync;
@@ -82,20 +111,10 @@ export function inspectMemberInsertState(input: {
         message: `超出单成员下级上限 ${maxChildren}（当前「${parent.name}」已有 ${directChildren} 个存活下级，已取消写入「${memberName}」）。`,
       };
     }
-    if (forkTarget) {
-      const src = rows.find((m) => m.name === forkTarget);
-      if (!src) return { ok: false, message: `fork 来源「${forkTarget}」不存在。` };
-      if (src.state === 'killed') {
-        return { ok: false, message: `fork 来源「${forkTarget}」已被终止，不能继承其会话上下文。` };
-      }
-      const allowedForkSources = new Set([parentName, ...collectDescendantNames(rows, parentName)]);
-      if (!allowedForkSources.has(forkTarget)) {
-        return {
-          ok: false,
-          message: `无权 fork 成员「${forkTarget}」：成员仅允许 fork 自己或自己子树内的存活成员。`,
-        };
-      }
-    }
+  }
+  if (forkTarget && forkTarget !== 'coordinator') {
+    const forkCheck = validateMemberForkSource(rows, parentName, forkTarget);
+    if (!forkCheck.ok) return forkCheck;
   }
   if (alive.length >= current.maxMembers) {
     return {

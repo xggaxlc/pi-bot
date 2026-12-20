@@ -22,7 +22,7 @@ import { collectDescendantNames } from './member-tree.js';
 import { extractAndValidateMentions, HAS_INLINE_MENTION_RE } from './mentions.js';
 import type { SwarmStallMonitor } from './monitor.js';
 import type { SwarmRouter, SwarmRuntimeAbortPlan } from './router.js';
-import { resetCoordinatorFailureNotice, writeSwarmUserNote } from './router-notices.js';
+import { pauseReasonText, resetCoordinatorFailureNotice, writeSwarmUserNote } from './router-notices.js';
 import {
   MAX_BOARD_BODY_CHARS,
   SWARM_MAX_DEADLINE_MIN,
@@ -50,6 +50,12 @@ function closeOpenSwarmDecisionCards(ctx: SwarmControlContext, swarmId: string):
   } catch (error) {
     log.warn(`closing open decision cards for ${swarmId} failed`, error);
   }
+}
+
+/** 恢复成功后统一起效：重置协调者失败通知去重并关闭遗留决定卡。 */
+function finalizeSwarmResume(ctx: SwarmControlContext, swarmId: string): void {
+  resetCoordinatorFailureNotice(swarmId);
+  closeOpenSwarmDecisionCards(ctx, swarmId);
 }
 
 /** 终态后对仍 open 的协调者决定卡（`swcoord:`）与自动暂停卡（`swarm:`）广播关闭事件（不写库，投影按终态现算）。 */
@@ -242,7 +248,7 @@ export async function postHumanSwarmMessage(
           extendSwarmDeadline(ctx.deps.db.db, freshSwarm.id, at + fallbackDeadlineMs, at);
         }
         updateSwarmStatusRow(ctx.deps.db.db, freshSwarm.id, { status: 'active', pauseReason: '', now: at });
-        closeOpenSwarmDecisionCards(ctx, freshSwarm.id);
+        finalizeSwarmResume(ctx, freshSwarm.id);
       }
       const result = await ctx.router.postMessage(
         {
@@ -296,7 +302,7 @@ export async function pauseSwarmControl(
       author: 'system',
       kind: 'system',
       mentions: [],
-      body: 'Swarm已暂停。',
+      body: pauseReasonText(reason),
       now: at,
     });
     ctx.router.publishEvent(swarmId, 'message', { message });
@@ -322,8 +328,7 @@ export async function resumeSwarmControl(
     }
     if (swarm.status === 'active') {
       // 幂等：已是 active 不再写系统消息、不重置预算/计数、不扩展截止时间；顺带关闭残留 open 决定卡。
-      resetCoordinatorFailureNotice(swarmId);
-      closeOpenSwarmDecisionCards(ctx, swarmId);
+      finalizeSwarmResume(ctx, swarmId);
       return { ok: true as const, message: 'Swarm正在运行中。' };
     }
     const at = ctx.now();
@@ -369,11 +374,10 @@ export async function resumeSwarmControl(
       body: resumeBody,
       now: at,
     });
-    resetCoordinatorFailureNotice(swarmId);
     ctx.router.publishEvent(swarmId, 'message', { message });
     // 暂停时会清掉 queued wake；若恢复后既无排队也无在跑唤醒，补排协调者唤醒避免静默卡死。
     ctx.router.enqueueCoordinatorWakeIfIdle(swarmId, message.seq, at);
-    closeOpenSwarmDecisionCards(ctx, swarmId);
+    finalizeSwarmResume(ctx, swarmId);
     return {
       ok: true as const,
       message: resetParts.length > 0 ? `已恢复Swarm（${resetParts.join('、')}）。` : '已恢复Swarm。',
@@ -627,7 +631,14 @@ export async function handleSwarmDecisionAnswerControl(
     return res.ok ? { ok: true } : { ok: false, error: res.message };
   }
   if (answer.optionId === 'close_swarm') {
-    const res = await closeSwarmControl(ctx, { swarmId, outcome: 'completed', summary: '用户通过决定卡结束Swarm' });
+    const swarm = getSwarmRow(ctx.deps.db.db, swarmId);
+    const outcome =
+      swarm?.pauseReason === 'auto_wake_limit' ||
+      swarm?.pauseReason === 'board_limit' ||
+      swarm?.pauseReason === 'deadline'
+        ? 'cancelled'
+        : 'completed';
+    const res = await closeSwarmControl(ctx, { swarmId, outcome, summary: '用户通过决定卡结束Swarm' });
     return res.ok ? { ok: true } : { ok: false, error: res.message };
   }
   if (answer.text?.trim()) {

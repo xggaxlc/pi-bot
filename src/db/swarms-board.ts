@@ -298,12 +298,22 @@ export function hasQueuedWakeForMember(db: DatabaseSync, swarmId: string, member
   return row?.hit === 1;
 }
 
+function touchSwarmUpdatedAtForCoordinatorWake(db: DatabaseSync, wakeId: string, now: number): void {
+  cachedPrepare(
+    db,
+    `UPDATE swarms SET updated_at = MAX(updated_at, ?)
+     WHERE id = (SELECT swarm_id FROM swarm_wakes WHERE id = ? AND member_name = 'coordinator')`,
+  ).run(now, wakeId);
+}
+
 export function markSwarmWakeRunning(db: DatabaseSync, wakeId: string, now: number): boolean {
   const info = cachedPrepare(
     db,
     "UPDATE swarm_wakes SET status = 'running', started_at = ? WHERE id = ? AND status = 'queued'",
   ).run(now, wakeId);
-  return Number(info.changes ?? 0) > 0;
+  const changed = Number(info.changes ?? 0) > 0;
+  if (changed) touchSwarmUpdatedAtForCoordinatorWake(db, wakeId, now);
+  return changed;
 }
 
 export function setSwarmWakeRuntimeTaskId(db: DatabaseSync, wakeId: string, runtimeTaskId: string): boolean {
@@ -340,7 +350,9 @@ export function settleSwarmWake(
          SET status = ?, error = ?, finished_at = ?
          WHERE id = ? AND status IN ('queued', 'running')`,
       ).run(status, error, now, wakeId);
-  return Number(info.changes ?? 0) > 0;
+  const changed = Number(info.changes ?? 0) > 0;
+  if (changed) touchSwarmUpdatedAtForCoordinatorWake(db, wakeId, now);
+  return changed;
 }
 
 export function cancelQueuedSwarmWakesForSwarm(db: DatabaseSync, swarmId: string, now: number): number {
@@ -395,11 +407,15 @@ export function getSwarmCoordinatorWakeSummary(
     db,
     `SELECT status, error FROM swarm_wakes
      WHERE swarm_id = ? AND member_name = 'coordinator' AND status IN ('done', 'failed')
+       AND request_id NOT LIKE '%:steer:%'
      ORDER BY created_at DESC, rowid DESC LIMIT 1`,
   ).get(swarmId) as { status?: string; error?: string } | undefined;
   const countRow = cachedPrepare(
     db,
-    "SELECT COUNT(*) AS cnt FROM swarm_wakes WHERE swarm_id = ? AND member_name = 'coordinator'",
+    `SELECT COUNT(*) AS cnt FROM swarm_wakes
+     WHERE swarm_id = ? AND member_name = 'coordinator'
+       AND status IN ('running', 'done', 'failed', 'cancelled')
+       AND request_id NOT LIKE '%:steer:%'`,
   ).get(swarmId) as { cnt?: number } | undefined;
   const latestFailed = latest?.status === 'failed';
   return {

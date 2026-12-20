@@ -29,8 +29,11 @@ export function pauseReasonText(reason: string): string {
       return '已随「全部停止」暂停Swarm。';
     case 'topic_reset':
       return '主对话重置前已自动暂停Swarm。';
-    default:
+    case 'user_paused':
+    case '':
       return 'Swarm已暂停。';
+    default:
+      return `Swarm已暂停：${reason}`;
   }
 }
 

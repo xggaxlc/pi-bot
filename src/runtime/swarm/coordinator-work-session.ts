@@ -3,7 +3,8 @@ import type { SwarmNoticeEntryData } from '../../contracts/swarm.js';
 import { getSwarmRow, setSwarmCoordinatorWorkConversation } from '../../db/swarms.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import { AppThread } from '../../domain/docs.js';
-import { resolveConversationEnvId } from '../conversation-env.js';
+import { getEnvironment } from '../../domain/environments.js';
+import { LOCAL_ENV_ID, isLocalEnvId, resolveConversationEnvId } from '../conversation-env.js';
 import { createLogger } from '../../log.js';
 import { openSwarmCoordinatorConversation } from './member-spawn.js';
 import { writeSwarmUserNote } from './router-notices.js';
@@ -69,11 +70,23 @@ export class CoordinatorWorkSession {
     if (!bot) return dmConversationId;
     if (swarm.coordinatorWorkConversationId) return swarm.coordinatorWorkConversationId;
     try {
-      const dmThreadDoc = await this.deps
-        .harness()
-        .snapshot(AppThread, conversationIdOf(dmConversationId), bgCtx)
-        .catch(() => undefined);
-      const env = resolveConversationEnvId(dmThreadDoc?.env, bot.defaultEnv);
+      let env = swarm.envId.trim();
+      if (!env) {
+        const dmThreadDoc = await this.deps
+          .harness()
+          .snapshot(AppThread, conversationIdOf(dmConversationId), bgCtx)
+          .catch(() => undefined);
+        env = resolveConversationEnvId(dmThreadDoc?.env, bot.defaultEnv) || LOCAL_ENV_ID;
+      }
+      if (!isLocalEnvId(env)) {
+        const envCfg = getEnvironment(env);
+        if (!envCfg || envCfg.enabled === false || envCfg.readOnly === true) {
+          log.warn(
+            `coordinator work session env "${env}" for swarm ${swarmId} is missing, disabled, or read-only; falling back to main chat`,
+          );
+          return dmConversationId;
+        }
+      }
       const createdConversationId = await openSwarmCoordinatorConversation({
         deps: this.deps,
         bot,

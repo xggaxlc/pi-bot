@@ -106,7 +106,7 @@ export const SwarmNoticeRow: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
     setBusy(true);
     setActionError('');
     try {
-      await resumeSwarm(notice.swarmId, { resetBudget: false });
+      await resumeSwarm(notice.swarmId, { resetBudget: true });
       await fetchSwarmDetail(notice.swarmId);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));

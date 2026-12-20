@@ -101,7 +101,7 @@ export function formatMessagesText(
     notes.push(`更早消息用 swarm_read({ beforeSeq: ${firstKeptSeq} })`);
   }
   if (droppedAtSeq !== undefined) {
-    notes.push(`输出已达约 48KB 上限，继续读取请调用 swarm_read({ afterSeq: ${droppedAtSeq} })`);
+    notes.push(`输出已达约 48KB 上限，继续读取请调用 swarm_read({ afterSeq: ${lastKeptSeq} })`);
   }
   text += `\n\n（${notes.join('；')}）`;
   return text;

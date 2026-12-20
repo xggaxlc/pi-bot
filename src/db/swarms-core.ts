@@ -324,14 +324,15 @@ export function toSwarmView(
 ): SwarmView {
   const overview = normalizeSwarmOverviewForStatus(row.status, row.overview);
   const { coordinatorWorkConversationId, ...rest } = row;
+  const isActive = row.status === 'active';
   return {
     ...rest,
     ...(overview ? { overview } : {}),
     ...(coordinatorWorkConversationId ? { coordinatorWorkConversationId } : {}),
     ...(coordinator
       ? {
-          coordinatorStatus: coordinator.status,
-          ...(coordinator.lastError ? { coordinatorLastError: coordinator.lastError } : {}),
+          coordinatorStatus: isActive ? coordinator.status : 'idle',
+          ...(isActive && coordinator.lastError ? { coordinatorLastError: coordinator.lastError } : {}),
           coordinatorWakeCount: coordinator.wakeCount,
           coordinatorLastDeliveredSeq: coordinator.lastDeliveredSeq,
         }

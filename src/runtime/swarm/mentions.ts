@@ -70,6 +70,8 @@ export interface ExtractMentionsInput {
   explicitMentions?: readonly string[];
   author: string;
   members: readonly SwarmMemberView[];
+  /** 为 true 时跳过正文 `@token` 扫描，仅路由 `explicitMentions`。 */
+  ignoreProseMentions?: boolean;
 }
 
 export type ExtractMentionsResult =
@@ -90,12 +92,14 @@ export function extractAndValidateMentions(input: ExtractMentionsInput): Extract
   const aliveWorkers = members.filter((m) => m.state !== 'killed').map((m) => m.name);
 
   const proseTokens = new Set<string>();
-  const scanBody = stripCodeAndUrls(body);
-  MENTION_TOKEN_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = MENTION_TOKEN_RE.exec(scanBody)) !== null) {
-    const name = match[1]?.toLowerCase();
-    if (name) proseTokens.add(name);
+  if (!input.ignoreProseMentions) {
+    const scanBody = stripCodeAndUrls(body);
+    MENTION_TOKEN_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = MENTION_TOKEN_RE.exec(scanBody)) !== null) {
+      const name = match[1]?.toLowerCase();
+      if (name) proseTokens.add(name);
+    }
   }
 
   const explicitTokens = new Set<string>();

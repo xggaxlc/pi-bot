@@ -311,7 +311,7 @@ export const SwarmMembersTree: React.FC<{
     <div data-testid="swarm-members-tree" className="space-y-1.5 min-w-0">
       {coordinator && onOpenCoordinatorTranscript ? (
         <SwarmCoordinatorStrip
-          coordinator={coordinator}
+          coordinator={coordinator.status ? coordinator : { ...coordinator, status: swarmStatus }}
           variant="tree-root"
           onOpenTranscript={onOpenCoordinatorTranscript}
         />
