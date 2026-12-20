@@ -21,7 +21,9 @@ import {
 } from '../runtime/acp-manager.js';
 import { createAcpPermissionHandler } from '../runtime/acp/permission-gate.js';
 import { approvalSessionKindOf } from '../runtime/approval-helpers.js';
+import { SWARM_ACP_REFUSAL, isSwarmMemberSession } from '../runtime/session-kind.js';
 import { conversationKey } from '../domain/conversation-id.js';
+import { AppThread } from '../domain/docs.js';
 import type { PluginServices } from '../runtime/services.js';
 import { wrapExternal } from '../security/external-content.js';
 import { formatBackgroundStartWakeHint, resolveBackgroundSessionPolicy } from './background-session.js';
@@ -348,6 +350,15 @@ export function createAcpPlugin(services: PluginServices) {
       waitSec: opt(num({ description: '可选，先同步等待秒数（1-300），隐含后台模式；未完则自动转后台' })),
     }),
     execute: async (rawArgs, api, ctx): Promise<ToolExecutionResult> => {
+      // 原生 Swarm 成员会话不允许借 acp_run 做黑盒委派（能力清单 omit 之外的第二道闸）。
+      const guardThread =
+        typeof api?.snapshot === 'function' ? await api.snapshot(AppThread, api.conversationId, ctx) : undefined;
+      if (guardThread?.kind === 'task' && isSwarmMemberSession(guardThread)) {
+        return {
+          output: [{ type: 'text' as const, text: SWARM_ACP_REFUSAL }],
+          isError: true,
+        };
+      }
       const args = rawArgs as {
         agent: string;
         prompt: string;

@@ -174,7 +174,14 @@ test('1. buildToolDefinitions 末尾追加 4 个固定顺序的 Swarm 工具，s
 
   const readDef = defs.find((d) => d.name === 'swarm_read')!;
   const readSchema = readDef.inputSchema as { properties: Record<string, unknown> };
-  assert.deepEqual(Object.keys(readSchema.properties).sort(), ['afterSeq', 'author', 'limit', 'mentionsMe']);
+  assert.deepEqual(Object.keys(readSchema.properties).sort(), [
+    'afterSeq',
+    'author',
+    'beforeSeq',
+    'limit',
+    'mentionsMe',
+    'tail',
+  ]);
 
   const statusDef = defs.find((d) => d.name === 'swarm_status')!;
   assert.deepEqual((statusDef.inputSchema as { properties: Record<string, unknown> }).properties, {});
@@ -317,7 +324,20 @@ test('4. dispatch：dm 可调 swarm 管理/消息板工具，参数与 actor 正
   const listCall = harness.calls.find((c) => c.method === 'listMessages') as { args: any[] };
   assert.deepEqual(listCall.args, [
     'sw_1',
-    { afterSeq: 0, limit: 30, author: undefined, mentionsMember: 'coordinator' },
+    { afterSeq: 0, tail: true, limit: 30, author: undefined, mentionsMember: 'coordinator' },
+  ]);
+  // 显式 afterSeq 保持增量正序（不传 tail）；tail:false 才从最早开始读。
+  await dispatch(services, dmCtx, 'swarm_read', { afterSeq: 7, limit: 10 });
+  const afterCall = harness.calls.filter((c) => c.method === 'listMessages').at(-1) as { args: any[] };
+  assert.deepEqual(afterCall.args, [
+    'sw_1',
+    { afterSeq: 7, limit: 10, author: undefined, mentionsMember: undefined },
+  ]);
+  await dispatch(services, dmCtx, 'swarm_read', { tail: false, limit: 10 });
+  const headCall = harness.calls.filter((c) => c.method === 'listMessages').at(-1) as { args: any[] };
+  assert.deepEqual(headCall.args, [
+    'sw_1',
+    { afterSeq: 0, limit: 10, author: undefined, mentionsMember: undefined },
   ]);
 
   const boardStatus = await dispatch(services, dmCtx, 'swarm_status');
@@ -345,7 +365,7 @@ test('5. dispatch：swarm 成员会话可用消息板工具与受控 swarm 工�
   const read = await dispatch(services, memberCtx, 'swarm_read', { mentionsMe: true, limit: 5 });
   assert.equal(read.isError, undefined);
   const listCall = harness.calls.find((c) => c.method === 'listMessages') as { args: any[] };
-  assert.deepEqual(listCall.args, ['sw_1', { afterSeq: 0, limit: 5, author: undefined, mentionsMember: 'dev' }]);
+  assert.deepEqual(listCall.args, ['sw_1', { afterSeq: 0, tail: true, limit: 5, author: undefined, mentionsMember: 'dev' }]);
 
   const status = await dispatch(services, memberCtx, 'swarm_status');
   assert.equal(status.isError, undefined);

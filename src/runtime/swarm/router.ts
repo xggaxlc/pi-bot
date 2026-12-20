@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
-import type { JsonValue } from '@earendil-works/chord/json';
 import type { SwarmMemberView, SwarmMessageKind, SwarmMessageView, SwarmView } from '../../contracts/swarm.js';
 import type { BotDb } from '../../db.js';
 import {
@@ -30,9 +29,21 @@ import {
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import { createLogger } from '../../log.js';
 import { renderPrompt } from '../../prompts/render.js';
-import { neutralizeIdentityPrefixes } from '../../security/external-content.js';
-import { extractAndValidateMentions, fallbackRecipientOf, isDirectParentChildExchange, neutralizeBoardBody } from './mentions.js';
+import {
+  extractAndValidateMentions,
+  fallbackRecipientOf,
+  findUnresolvedMentionTokens,
+  isDirectParentChildExchange,
+  neutralizeSwarmBoardBody,
+} from './mentions.js';
 import { parseRuntimeTaskId, reconcileSwarmOnBoot } from './router-reconcile.js';
+import {
+  enqueueContinuationWake,
+  notifyWakeFailure,
+  pauseReasonText,
+  writePauseDecisionCard,
+  type SwarmNoticeHost,
+} from './router-notices.js';
 import {
   collectRunningSwarmWakeAborts,
   executeSwarmRuntimeAbortPlan,
@@ -43,10 +54,11 @@ import {
 export type { SwarmPostMessageOptions, SwarmRuntimeAbortPlan } from './runtime-abort.js';
 import { acpAgentIdOfMember } from './turn-task.js';
 import {
-  ALL_WORKERS_IDLE_TEXT,
+  ALL_WORKERS_IDLE_PREFIX,
   MAX_BOARD_BODY_CHARS,
   MAX_FALLBACK_BODY_CHARS,
   PAIR_PING_PONG_LIMIT,
+  allWorkersIdleText,
   swarmViewEvent,
   type SwarmPostInput,
   type SwarmPostResult,
@@ -59,23 +71,6 @@ const bgCtx: Context = BACKGROUND_CONTEXT;
 
 function newWakeId(): string {
   return `wk_${Date.now().toString(36)}${randomBytes(3).toString('hex')}`;
-}
-
-function pauseReasonText(reason: string): string {
-  switch (reason) {
-    case 'auto_wake_limit':
-      return '连续自动唤醒次数已达上限，Swarm已自动暂停。';
-    case 'board_limit':
-      return '消息板 Bot 发言次数已达上限，Swarm已自动暂停。';
-    case 'deadline':
-      return 'Swarm已到达截止时间，已自动暂停。';
-    case 'stop_all':
-      return '已随「全部停止」暂停Swarm。';
-    case 'topic_reset':
-      return '主对话重置前已自动暂停Swarm。';
-    default:
-      return 'Swarm已暂停。';
-  }
 }
 
 export class SwarmRouter {
@@ -97,6 +92,20 @@ export class SwarmRouter {
       onWakeSettled: (swarmId, memberName) => this.onWakeSettled(swarmId, memberName),
       autoPostFallbackReply: (swarmId, memberName, text) => this.autoPostFallbackReply(swarmId, memberName, text),
       publishEvent: (swarmId, kind, extra) => this.publishEvent(swarmId, kind, extra),
+      enqueueContinuationWake: (swarmId, memberName, fromSeq, toSeq, at) =>
+        enqueueContinuationWake(this.noticeHost(), swarmId, memberName, fromSeq, toSeq, at),
+      notifyWakeFailure: (swarmId, memberName, error) => notifyWakeFailure(this.noticeHost(), swarmId, memberName, error),
+    };
+  }
+
+  private noticeHost(): SwarmNoticeHost {
+    return {
+      db: this.deps.db,
+      now: () => this.now(),
+      publishEvent: (swarmId, kind, extra) => this.publishEvent(swarmId, kind, extra),
+      coordinatorDeliveredSeq: (swarmId) => this.coordinatorDeliveredSeq(swarmId),
+      enqueueWake: (swarmId, memberName, fromSeq, toSeq, urgent, at) =>
+        this.enqueueWakeInternal(swarmId, memberName, fromSeq, toSeq, urgent, at),
     };
   }
 
@@ -127,57 +136,6 @@ export class SwarmRouter {
     const view = this.viewOf(swarmId);
     if (!view) return;
     this.deps.events.publish(swarmViewEvent(kind, view, extra));
-  }
-
-  private async writePauseDecisionCard(swarmId: string, conversationId: string, reason: string, at: number): Promise<void> {
-    try {
-      const harness = this.deps.harness();
-      const conversation = await harness.conversation(conversationIdOf(conversationId), bgCtx);
-      if (!conversation) return;
-      const workId = `swarm:${swarmId}`;
-      const text = `${pauseReasonText(reason)} 请选择下一步：`;
-      const resumeLabel =
-        reason === 'board_limit'
-          ? '继续运行（重置发言计数与唤醒预算）'
-          : reason === 'deadline'
-            ? '续期并继续运行'
-            : '继续运行（重置唤醒预算）';
-      const submission = await conversation.submit(
-        {
-          type: 'write',
-          entry: {
-            kind: 'app.work-progress',
-            data: {
-              workId,
-              kind: 'decision',
-              text,
-              options: [
-                { id: 'resume_reset', label: resumeLabel, recommended: true },
-                { id: 'stay_paused', label: '保持暂停，我去消息板插话' },
-                { id: 'close_swarm', label: '收口并结束Swarm' },
-              ],
-              allowCustom: true,
-              at,
-            } as unknown as JsonValue,
-          },
-        },
-        bgCtx,
-      );
-      const settled = (await submission.wait(bgCtx)) as { entry?: unknown };
-      const progressId = settled.entry === undefined || settled.entry === null ? '' : String(settled.entry);
-      if (progressId) {
-        this.deps.db.insertWorkDecision({
-          progressId,
-          workId,
-          parentConversationId: conversationId,
-          askerConversationId: conversationId,
-          createdAt: at,
-        });
-        this.deps.db.supersedeWorkDecisions(workId, progressId);
-      }
-    } catch (error) {
-      log.warn(`writing swarm pause decision card failed for ${swarmId}`, error);
-    }
   }
 
   /** 中断会话上的 ACP 回合（如果正在跑）。原生会话下为空操作，不抛错。 */
@@ -230,9 +188,19 @@ export class SwarmRouter {
     if (!swarm) return undefined;
     if (swarm.status === 'completed' || swarm.status === 'cancelled') return this.viewOf(swarmId);
 
-    updateSwarmStatusRow(this.deps.db.db, swarmId, { status: 'paused', pauseReason: reason, now: at });
+    // CAS 只允许 active → paused：并发的 pauseWithDecisionCard 只有一个成功，不覆盖 pauseReason、不重复写消息/决定卡；
+    // 已 paused / closing / 终态直接返回当前视图。
+    const paused = updateSwarmStatusRow(
+      this.deps.db.db,
+      swarmId,
+      { status: 'paused', pauseReason: reason, now: at },
+      { fromStatuses: ['active'] },
+    );
+    if (!paused) return this.viewOf(swarmId);
     const abortPlan = await this.prepareAbortActiveWork(swarmId, at, options);
+    const isStillPaused = () => getSwarmRow(this.deps.db.db, swarmId)?.status === 'paused';
     const appendPauseMessage = () => {
+      if (!isStillPaused()) return;
       const { message } = appendSwarmMessageTx(this.deps.db.db, {
         swarmId,
         author: 'system',
@@ -247,13 +215,23 @@ export class SwarmRouter {
       appendPauseMessage();
       deferredRuntime.push(async () => {
         await this.executeRuntimeAbortPlan(abortPlan);
-        await this.writePauseDecisionCard(swarmId, swarm.coordinatorConversationId, reason, at);
+        if (isStillPaused()) {
+          await writePauseDecisionCard(
+            { db: this.deps.db, harness: () => this.deps.harness() },
+            swarmId, paused.coordinatorConversationId, reason, at,
+          );
+        }
       });
       return this.viewOf(swarmId);
     }
     await this.executeRuntimeAbortPlan(abortPlan);
     appendPauseMessage();
-    await this.writePauseDecisionCard(swarmId, swarm.coordinatorConversationId, reason, at);
+    if (isStillPaused()) {
+      await writePauseDecisionCard(
+        { db: this.deps.db, harness: () => this.deps.harness() },
+        swarmId, paused.coordinatorConversationId, reason, at,
+      );
+    }
     return this.viewOf(swarmId);
   }
 
@@ -264,8 +242,14 @@ export class SwarmRouter {
 
     const isHuman = input.author === 'user';
     const isSystem = input.author === 'system';
+    if (swarm.status === 'closing') {
+      return { ok: false, message: 'Swarm正在收口中，暂时不能发消息。' };
+    }
     if (!isHuman && !isSystem && swarm.status !== 'active') {
-      return { ok: false, message: `Swarm当前状态为 ${swarm.status}，暂时不能发消息。` };
+      return {
+        ok: false,
+        message: `Swarm当前状态为 ${swarm.status}，暂时不能发消息。${swarm.status === 'paused' ? '请先恢复运行（resume）后再发消息。' : ''}`,
+      };
     }
     if (isHuman && (swarm.status === 'completed' || swarm.status === 'cancelled')) {
       return { ok: false, message: 'Swarm已结束，无法继续插话。' };
@@ -492,9 +476,21 @@ export class SwarmRouter {
       blockedPeerWakes.length > 0
         ? `；因连续互 @ 上限已拦截对 ${blockedPeerWakes.join('、')} 的唤醒并通知 @coordinator`
         : '';
+    const unresolvedTokens = findUnresolvedMentionTokens({ body, author: input.author, members });
+    let unresolvedHint = '';
+    if (unresolvedTokens.length > 0) {
+      const roster = ['coordinator', ...members.filter((m) => m.state !== 'killed').map((m) => m.name)]
+        .filter((name, idx, arr) => arr.indexOf(name) === idx)
+        .join('、');
+      unresolvedHint = ` 正文中 ${unresolvedTokens.map((token) => `@${token}`).join('、')} 未识别（不会唤醒成员）；当前可提及：${roster || '（暂无）'}。`;
+    }
+    const noWakeHint =
+      allowedMentions.length === 0 && blockedPeerWakes.length === 0
+        ? ' 本条不会唤醒任何成员，请 @ 上级或具体成员。'
+        : '';
     return {
       ok: true,
-      message: `已发布消息 #${message.seq}${allowedMentions.length > 0 ? `（已安排唤醒：${allowedMentions.join('、')}）` : ''}${suffix}。`,
+      message: `已发布消息 #${message.seq}${allowedMentions.length > 0 ? `（已安排唤醒：${allowedMentions.join('、')}）` : ''}${suffix}。${unresolvedHint}${noWakeHint}`,
       entry: message,
       ...(blockedPeerWakes.length > 0 ? { blockedPeerWakes } : {}),
     };
@@ -529,7 +525,7 @@ export class SwarmRouter {
     try {
       const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), bgCtx);
       if (!conversation) return false;
-      const safeBody = neutralizeBoardBody(message.body, neutralizeIdentityPrefixes);
+      const safeBody = neutralizeSwarmBoardBody(message.body);
       const content = renderPrompt('events/swarm-board', {
         swarm: {
           id: swarmId,
@@ -723,15 +719,18 @@ export class SwarmRouter {
     const lastNotified = this.lastIdleNotifiedSeq.get(swarmId) ?? 0;
     if (swarm.boardSeq <= lastNotified) return;
     const lastMsg = getLastSwarmMessageRow(this.deps.db.db, swarmId);
-    if (lastMsg?.author === 'system' && lastMsg.body === ALL_WORKERS_IDLE_TEXT) return;
+    if (lastMsg?.author === 'system' && lastMsg.body.startsWith(ALL_WORKERS_IDLE_PREFIX)) return;
 
     const at = this.now();
+    const stopped = alive
+      .filter((m) => m.state === 'stopped')
+      .map((m) => ({ name: m.name, error: m.error }));
     const { message } = appendSwarmMessageTx(this.deps.db.db, {
       swarmId,
       author: 'system',
       kind: 'system',
       mentions: ['coordinator'],
-      body: ALL_WORKERS_IDLE_TEXT,
+      body: allWorkersIdleText(stopped),
       now: at,
     });
     this.lastIdleNotifiedSeq.set(swarmId, message.seq);

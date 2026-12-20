@@ -574,3 +574,86 @@ test('v18 -> v19 bot.db migration adds hierarchy columns idempotently and preser
     fs.rmSync(migDir, { recursive: true, force: true });
   }
 });
+
+test('P1-B: listSwarmMessageRows filters mentionsMember in SQL beyond the old 120-row window', async () => {
+  const { listSwarmMessageRows } = await import('../src/db/swarms.js');
+  const now = 1_700_009_000_000;
+  insertSwarm(sql, {
+    id: 'sw_mentions_win',
+    botId: 'bot-mw',
+    coordinatorConversationId: '99101',
+    title: 'MentionsWindow',
+    goal: 'Search all messages',
+    maxMembers: 6,
+    maxConcurrent: 3,
+    maxBoardMessages: 500,
+    maxAutoWakes: 24,
+    now,
+  });
+  for (let i = 1; i <= 180; i += 1) {
+    appendSwarmMessageTx(sql, {
+      swarmId: 'sw_mentions_win',
+      author: i === 170 ? 'dev' : 'qa',
+      kind: 'update',
+      mentions: i === 170 ? ['coordinator'] : i === 40 ? ['coordinator'] : [],
+      body: `m${i}`,
+      now: now + i,
+    });
+  }
+  const latest = listSwarmMessageRows(sql, 'sw_mentions_win', {
+    mentionsMember: 'coordinator',
+    tail: true,
+    limit: 1,
+  });
+  assert.deepEqual(latest.map((m) => m.seq), [170], 'tail mentionsMe returns latest match, not first window');
+  const after = listSwarmMessageRows(sql, 'sw_mentions_win', {
+    afterSeq: 100,
+    mentionsMember: 'coordinator',
+    limit: 5,
+  });
+  assert.deepEqual(after.map((m) => m.seq), [170], 'afterSeq mentionsMe scans forward in SQL');
+  const latestFive = listSwarmMessageRows(sql, 'sw_mentions_win', {
+    mentionsMember: 'coordinator',
+    tail: true,
+    limit: 5,
+  });
+  assert.deepEqual(latestFive.map((m) => m.seq), [40, 170], 'tail returns recent mentions ascending');
+  const before = listSwarmMessageRows(sql, 'sw_mentions_win', {
+    beforeSeq: 170,
+    mentionsMember: 'coordinator',
+    limit: 5,
+  });
+  assert.deepEqual(before.map((m) => m.seq), [40], 'beforeSeq+mentionsMe returns earlier match ascending');
+});
+
+test('P1-F: unresolved mention scanning skips code/URLs/self and explicit errors include roster + fix hints', async () => {
+  const { findUnresolvedMentionTokens } = await import('../src/runtime/swarm/mentions.js');
+  const members = [
+    { swarmId: 'sw_u', name: 'dev', botId: 'b1', conversationId: 'c1', role: 'worker' as const, state: 'waiting' as const, workspaceMode: 'inherit' as const, workspacePath: '', workspaceBranch: '', baseCommit: '', lastDeliveredSeq: 0, lastReadSeq: 0, wakeCount: 0, error: '', createdAt: 0, updatedAt: 0 },
+    { swarmId: 'sw_u', name: 'gone', botId: 'b1', conversationId: 'c2', role: 'worker' as const, state: 'killed' as const, workspaceMode: 'inherit' as const, workspacePath: '', workspaceBranch: '', baseCommit: '', lastDeliveredSeq: 0, lastReadSeq: 0, wakeCount: 0, error: '', createdAt: 0, updatedAt: 0 },
+  ];
+  assert.deepEqual(
+    findUnresolvedMentionTokens({
+      body: 'ping @ghost @all @user @system @dev @coordinator `@inline` https://x.com/@urlping\n```\n@fenced\n```',
+      author: 'dev',
+      members,
+    }),
+    ['ghost'],
+  );
+  const unknown = extractAndValidateMentions({ body: 'hi', explicitMentions: ['nobody'], author: 'coordinator', members });
+  assert.equal(unknown.ok, false);
+  if (!unknown.ok) {
+    assert.match(unknown.error, /当前可提及：coordinator、dev/);
+    assert.match(unknown.error, /@成员名/);
+  }
+  const killed = extractAndValidateMentions({ body: 'hi', explicitMentions: ['gone'], author: 'coordinator', members });
+  assert.equal(killed.ok, false);
+  if (!killed.ok) {
+    assert.match(killed.error, /已被终止/);
+    assert.match(killed.error, /当前可提及：coordinator、dev/);
+    assert.match(killed.error, /@成员名/);
+  }
+  const allDenied = extractAndValidateMentions({ body: '@all hi', author: 'dev', members });
+  assert.equal(allDenied.ok, false);
+  if (!allDenied.ok) assert.match(allDenied.error, /引用 @all 请放在反引号内/);
+});

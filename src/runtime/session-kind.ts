@@ -100,3 +100,4 @@ export const SWARM_FOLLOWUP_REFUSAL = `Swarm 成员会话不支持设置、取�
 export const SWARM_CANCEL_REFUSAL = `Swarm 成员会话里不能取消外部任务或分身。${SWARM_BOARD_HINT}`;
 export const SWARM_PLATFORM_REFUSAL = `Swarm 成员会话里不能调用平台管理接口。${SWARM_BOARD_HINT}`;
 export const SWARM_EXT_REFUSAL = `Swarm 成员会话里不能检查或修改功能扩展。${SWARM_BOARD_HINT}`;
+export const SWARM_ACP_REFUSAL = `Swarm 成员会话里不能调用外部 ACP 智能体做黑盒委派。${SWARM_BOARD_HINT}`;

@@ -17,11 +17,10 @@ import { conversationIdOf } from '../../domain/conversation-id.js';
 import type { DomainStore } from '../../domain/store.js';
 import { createLogger } from '../../log.js';
 import { renderPrompt } from '../../prompts/render.js';
-import { neutralizeIdentityPrefixes } from '../../security/external-content.js';
 import { errorMessage } from '../errors.js';
 import { formatSwarmTaskId } from '../session-kind.js';
 import { readSessionAnswer, waitSubmissionIdleBounded } from '../session-probe.js';
-import { neutralizeBoardBody } from './mentions.js';
+import { neutralizeSwarmBoardBody } from './mentions.js';
 import { resolveSwarmIdleTimeoutMs } from './member-spawn.js';
 import type { ThreadService } from '../threads.js';
 import {
@@ -110,7 +109,7 @@ function formatBoardDelivery(
       actuallyTruncated = true;
       break;
     }
-    const safeBody = neutralizeBoardBody(msg.body, neutralizeIdentityPrefixes);
+    const safeBody = neutralizeSwarmBoardBody(msg.body);
     const block = `[#${msg.seq} ${msg.author} (${msg.kind})]\n${safeBody}`;
     const blockBytes = Buffer.byteLength(block, 'utf8');
     if (lines.length > 0 && bytes + blockBytes > MAX_DELIVERY_BYTES) {
@@ -171,6 +170,7 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
         }
 
         const targetConversationId = isCoordinator ? swarm.coordinatorConversationId : member!.conversationId;
+        const wakeToSeq = wake.toSeq;
         // 每轮实时读设置（按 swarm.botId 解析全局 + 单 Bot 覆写），改设置后下一轮生效；成员与服务端协调者共用。
         const idleTimeoutMs = resolveSwarmIdleTimeoutMs(swarm.botId, deps.turnTimeoutMs);
         const afterSeq = isCoordinator
@@ -192,7 +192,14 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
 
         if (delivery.length === 0) {
           const emptyAt = now();
-          settleSwarmWake(deps.db.db, wakeId, 'done', emptyAt, '', isCoordinator ? afterSeq : undefined);
+          const settledEmpty = settleSwarmWake(
+            deps.db.db,
+            wakeId,
+            'done',
+            emptyAt,
+            '',
+            isCoordinator ? afterSeq : undefined,
+          );
           if (!isCoordinator) {
             const advanceTo = rawDelivery.length > 0 ? rawDelivery[rawDelivery.length - 1]!.seq : 0;
             if (advanceTo > 0) {
@@ -204,6 +211,9 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
               now: emptyAt,
             });
             if (next) deps.callbacks.publishEvent(swarmId, 'member', { member: next });
+            if (settledEmpty && advanceTo > 0 && advanceTo < wakeToSeq) {
+              deps.callbacks.enqueueContinuationWake?.(swarmId, memberName, advanceTo + 1, wakeToSeq, emptyAt);
+            }
           }
           await deps.callbacks.onWakeSettled(swarmId, memberName);
           await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: { status: 'empty' } } }), ctx);
@@ -401,7 +411,7 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
           }
           return;
         }
-        settleSwarmWake(
+        const settledOk = settleSwarmWake(
           deps.db.db,
           wakeId,
           settledStatus,
@@ -427,6 +437,13 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
           }
         } else {
           deps.callbacks.publishEvent(swarmId, 'updated');
+        }
+
+        if (settledOk && settledStatus === 'failed') {
+          await deps.callbacks.notifyWakeFailure?.(swarmId, memberName, settledError);
+        }
+        if (settledOk && settledStatus === 'done' && toSeq < wakeToSeq) {
+          deps.callbacks.enqueueContinuationWake?.(swarmId, memberName, toSeq + 1, wakeToSeq, doneAt);
         }
 
         await deps.callbacks.onWakeSettled(swarmId, memberName);

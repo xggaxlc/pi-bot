@@ -111,7 +111,7 @@ export const zhHansSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'settings.limits.codemodeGlobal': '全局开启',
   'settings.limits.codemodeSelected': '仅指定 Bot 开启',
   'settings.swarm.title': 'Swarm',
-  'settings.swarm.desc': '配置新建 Swarm 的默认成员上限、并发执行数与自动唤醒预算。处于待命态的成员零开销。',
+  'settings.swarm.desc': '配置新建 Swarm 的默认分裂层级与单成员下级上限、成员上限、并发执行数、消息板 Bot 发言上限、自动唤醒预算、截止时长与成员空闲超时；各项均可按全局或单个 Bot 覆写，处于待命态的成员零开销。',
   'settings.swarm.empty': '暂无可用的 Swarm 设置项。',
 
   'settings.data.storageTitle': '附件存储',

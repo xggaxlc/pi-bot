@@ -851,3 +851,36 @@ test('SwarmMembersTab tolerates unknown member states: fallback card meta, no cr
     tree.unmount();
   }
 });
+
+test('G: SSE message frame before initial tail load is kept and tail merge dedupes', async () => {
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw_sse_first',
+    kind: 'message',
+    swarm: makeSwarm('sw_sse_first', 2000, 3),
+    message: makeMsg('sw_sse_first', 3),
+  });
+  assert.deepEqual(
+    swarmStore.getSwarmState().messagesBySwarm.sw_sse_first?.map((m) => m.seq),
+    [3],
+    'message frame before messages were loaded must still be stored',
+  );
+
+  let requested = '';
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    requested = String(input);
+    return jsonResponse({
+      messages: [makeMsg('sw_sse_first', 1), makeMsg('sw_sse_first', 2), makeMsg('sw_sse_first', 3)],
+    });
+  }) as typeof fetch;
+
+  await swarmStore.fetchSwarmMessages('sw_sse_first');
+  assert.match(requested, /tail=1/);
+  assert.deepEqual(
+    swarmStore.getSwarmState().messagesBySwarm.sw_sse_first?.map((m) => m.seq),
+    [1, 2, 3],
+    'tail merge should fill earlier messages and not duplicate seq 3',
+  );
+  assert.equal(swarmStore.getSwarmState().loadedInitialBySwarm.sw_sse_first, true);
+});

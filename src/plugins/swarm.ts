@@ -6,7 +6,6 @@ import { renderPrompt } from '../prompts/render.js';
 import type { PluginServices } from '../runtime/services.js';
 import { isSwarmMemberSession, parseSwarmTaskId } from '../runtime/session-kind.js';
 import {
-  formatMessagesText,
   formatSwarmStatusText,
   parseKind,
   runSwarmManagementTool,
@@ -115,8 +114,10 @@ export function createSwarmPlugin(services: PluginServices) {
     deferred: true,
     description: renderPrompt('tools/swarm_read'),
     parameters: obj({
-      afterSeq: opt(num({ description: '只读取大于该序号的消息，默认 0。' })),
-      limit: opt(num({ description: '返回条数上限（1–100，默认 30）。' })),
+      afterSeq: opt(num({ description: '只读取大于该序号的消息；显式传入时从该序号之后增量正序返回。' })),
+      beforeSeq: opt(num({ description: '只读取小于该序号的消息（配合 limit 向前翻页）。' })),
+      tail: opt(bool({ description: '默认 true：未传 afterSeq/beforeSeq 时返回最近 limit 条（正序）；传 false 则从最早开始正序读取。' })),
+      limit: opt(num({ description: '返回条数上限（1–100，默认 30；输出约 48KB 封顶，超出会给出 afterSeq 续读游标）。' })),
       author: opt(str({ description: '按作者名过滤。' })),
       mentionsMe: opt(bool({ description: 'true 时仅看提及 coordinator 的消息。' })),
     }),
@@ -222,8 +223,10 @@ export function createSwarmWorkerPlugin(services: PluginServices) {
     name: 'swarm_read',
     description: renderPrompt('tools/swarm_read'),
     parameters: obj({
-      afterSeq: opt(num({ description: '只读取大于该序号的消息，默认 0。' })),
-      limit: opt(num({ description: '返回条数上限（1–100，默认 30）。' })),
+      afterSeq: opt(num({ description: '只读取大于该序号的消息；显式传入时从该序号之后增量正序返回。' })),
+      beforeSeq: opt(num({ description: '只读取小于该序号的消息（配合 limit 向前翻页）。' })),
+      tail: opt(bool({ description: '默认 true：未传 afterSeq/beforeSeq 时返回最近 limit 条（正序）；传 false 则从最早开始正序读取。' })),
+      limit: opt(num({ description: '返回条数上限（1–100，默认 30；输出约 48KB 封顶，超出会给出 afterSeq 续读游标）。' })),
       author: opt(str({ description: '按作者名过滤。' })),
       mentionsMe: opt(bool({ description: 'true 时仅看提及自己的消息。' })),
     }),
@@ -232,13 +235,9 @@ export function createSwarmWorkerPlugin(services: PluginServices) {
       const id = await resolveIdentity(api, ctx);
       if ('error' in id) return { output: [{ type: 'text' as const, text: id.error }], isError: true };
       const args = (rawArgs ?? {}) as Record<string, unknown>;
-      const messages = services.swarms.listMessages(id.swarmId, {
-        afterSeq: typeof args.afterSeq === 'number' ? args.afterSeq : 0,
-        limit: typeof args.limit === 'number' ? Math.max(1, Math.min(100, Math.floor(args.limit))) : 30,
-        author: typeof args.author === 'string' && args.author.trim() ? args.author.trim().toLowerCase() : undefined,
-        mentionsMember: args.mentionsMe === true ? id.memberName : undefined,
-      });
-      return { output: [{ type: 'text' as const, text: formatMessagesText(messages) }] };
+      return toToolResult(
+        await runSwarmReadTool(services.swarms, { botId: id.botId, conversationId: id.conversationId }, args),
+      );
     },
   });
 

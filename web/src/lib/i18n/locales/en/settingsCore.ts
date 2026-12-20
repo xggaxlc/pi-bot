@@ -109,7 +109,7 @@ export const enSettingsCore = {
   'settings.limits.codemodeGlobal': 'Enabled globally',
   'settings.limits.codemodeSelected': 'Selected Bots only',
   'settings.swarm.title': 'Swarm',
-  'settings.swarm.desc': 'Default member caps, concurrency, and auto-wake budgets for new Swarms. Waiting members consume zero resources.',
+  'settings.swarm.desc': 'Defaults for new Swarms: nesting depth, children per member, member cap, concurrency, board message cap, auto-wake budget, deadline, and member idle timeout. Every item can be overridden globally or per Bot; waiting members consume zero resources.',
   'settings.swarm.empty': 'No Swarm settings available.',
 
   'settings.data.storageTitle': 'Attachment Storage',

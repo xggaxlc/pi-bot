@@ -110,6 +110,7 @@ test('create 在 DM 下按默认预算创建 Swarm，并让 active 生效', asyn
   assert.match(text, /环境：local/);
   assert.match(text, /预算：成员上限 48 · 并发上限 8 · 层级上限 2 · 单成员下级上限 6 · Bot 消息上限 400 · 连续自动唤醒上限 160/);
   assert.match(text, /已写入主对话 Swarm 锚点卡/);
+  assert.match(text, /skill_read\("swarm"\)/);
   assert.doesNotMatch(text, /Kickoff 已触发/);
 
   const conv = await platform.harnessInstance.conversation(conversationIdOf(dm), ctx);
@@ -197,7 +198,8 @@ test('工具 schema 不暴露 envId/repoPath/workspace/force，遗留参数忽�
 
   const conflict = await callSwarm(dm, { action: 'create', goal: 'duplicate' });
   assert.equal(conflict.isError, true);
-  assert.match(textOf(conflict), /已有一个未结束的Swarm/);
+  assert.match(textOf(conflict), /已有未结束 Swarm/);
+  assert.match(textOf(conflict), /直接继续用 status\/add\/swarm_post 即可，无需新建/);
 });
 
 test('工单 / 分身 / 定时会话拿不到 swarm 管理工具；sw: 成员只挂受控 swarm-worker，主对话管理入口仍被拒', async () => {

@@ -140,8 +140,16 @@ export function buildSwarmToolDefinitions(sessionKind: AcpBridgeSessionKind = 'd
       inputSchema: {
         type: 'object',
         properties: {
-          afterSeq: { type: 'number', description: '只读取大于该序号的消息，默认 0。' },
-          limit: { type: 'number', description: '返回条数上限（1–100，默认 30）。' },
+          afterSeq: { type: 'number', description: '只读取大于该序号的消息；显式传入时从该序号之后增量正序返回。' },
+          beforeSeq: { type: 'number', description: '只读取小于该序号的消息（配合 limit 向前翻页）。' },
+          tail: {
+            type: 'boolean',
+            description: '默认 true：未传 afterSeq/beforeSeq 时返回最近 limit 条（正序）；传 false 则从最早开始正序读取。',
+          },
+          limit: {
+            type: 'number',
+            description: '返回条数上限（1–100，默认 30；输出约 48KB 封顶，超出会给出 afterSeq 续读游标）。',
+          },
           author: { type: 'string', description: '按作者名过滤。' },
           mentionsMe: { type: 'boolean', description: 'true 时仅看提及自己的消息。' },
         },
