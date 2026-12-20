@@ -211,5 +211,12 @@ export const enSwarm = {
   'swarm.notice.closeAction': 'Close',
   'swarm.notice.expandSummary': 'Expand summary',
   'swarm.notice.collapseSummary': 'Collapse summary',
+  'swarm.section.subtitleWithBot': 'Swarm collaborations with {name}',
+  'swarm.section.subtitleAnon': 'Multi-agent Swarm collaborations',
+  'swarm.section.activeSummary': '{status}: {title}{more}',
+  'swarm.section.moreActive': ' +{count} more',
+  'swarm.section.idleCount': 'Idle · {count} past Swarms',
+  'swarm.section.activeBadge': '{count} active',
+  'swarm.section.empty': 'No active Swarms',
   'swarm.section.historyToggle': 'Past Swarms ({count})',
 } as const;

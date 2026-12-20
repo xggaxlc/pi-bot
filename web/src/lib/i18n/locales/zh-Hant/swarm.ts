@@ -211,5 +211,12 @@ export const zhHantSwarm = {
   'swarm.notice.closeAction': '收口',
   'swarm.notice.expandSummary': '展開摘要',
   'swarm.notice.collapseSummary': '收起摘要',
+  'swarm.section.subtitleWithBot': '{name} 參與的 Swarm 協作',
+  'swarm.section.subtitleAnon': '多智能體 Swarm 協作',
+  'swarm.section.activeSummary': '{status}：{title}{more}',
+  'swarm.section.moreActive': ' 等 {count} 項',
+  'swarm.section.idleCount': '閒置 · {count} 筆歷史 Swarm',
+  'swarm.section.activeBadge': '{count} 進行中',
+  'swarm.section.empty': '目前沒有進行中的 Swarm',
   'swarm.section.historyToggle': '歷史 Swarm（{count}）',
 } as const;
