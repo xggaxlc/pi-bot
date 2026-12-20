@@ -101,11 +101,11 @@ export async function deliverSwarmDmNotice(input: DeliverSwarmDmNoticeInput): Pr
         bgCtx,
       );
     } catch (wakeError) {
-      log.warn(`waking DM for swarm ${swarmNotice.swarmId} (${swarmNotice.event}) failed; falling back to write-only note`, wakeError);
+      log.warn(`waking main chat for swarm ${swarmNotice.swarmId} (${swarmNotice.event}) failed; falling back to write-only note`, wakeError);
       await writeOnly();
     }
   } catch (error) {
-    log.warn(`delivering swarm ${swarmNotice.event} notice to DM ${trimmedDm} failed`, error);
+    log.warn(`delivering swarm ${swarmNotice.event} notice to main chat ${trimmedDm} failed`, error);
   }
 }
 
