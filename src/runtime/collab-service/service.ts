@@ -20,6 +20,7 @@ import {
   ASSIGNMENT_SEND_MESSAGE_REFUSAL,
   SUBAGENT_SEND_MESSAGE_REFUSAL,
   SWARM_COORDINATOR_REPORT_TO_USER_REFUSAL,
+  SWARM_COORDINATOR_SEND_MESSAGE_REFUSAL,
   SWARM_REPORT_TO_USER_REFUSAL,
   SWARM_SEND_MESSAGE_REFUSAL,
   isAssignmentSession,
@@ -307,6 +308,9 @@ export class CollabService {
       }
       if (isSwarmMemberSession(thread)) {
         return { ok: false, message: SWARM_SEND_MESSAGE_REFUSAL };
+      }
+      if (isSwarmCoordinatorSession(thread)) {
+        return { ok: false, message: SWARM_COORDINATOR_SEND_MESSAGE_REFUSAL };
       }
     }
     const now = options.now ?? Date.now();

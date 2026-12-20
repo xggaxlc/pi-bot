@@ -26,7 +26,14 @@ const {
   updateSwarmMemberStateRow,
 } = await import('../src/db/swarms.js');
 const {
+  SWARM_COORDINATOR_ASSIGN_REFUSAL,
+  SWARM_COORDINATOR_BLOCKED_TOOLS,
+  SWARM_COORDINATOR_CANCEL_REFUSAL,
+  SWARM_COORDINATOR_MESSAGE_TASK_REFUSAL,
   SWARM_COORDINATOR_REPORT_TO_USER_REFUSAL,
+  SWARM_COORDINATOR_ROUTINE_REFUSAL,
+  SWARM_COORDINATOR_SEND_MESSAGE_REFUSAL,
+  SWARM_COORDINATOR_SPAWN_REFUSAL,
   formatSwarmCoordinatorTaskId,
   isAssignmentSession,
   isSwarmCoordinatorSession,
@@ -511,17 +518,56 @@ test('工具反查与拒绝点：工作会话 status/post/read 成功、create �
   assert.equal(defaultKind.message, SWARM_COORDINATOR_REPORT_TO_USER_REFUSAL);
   assert.equal((await entriesOf(dm)).some((e) => e.kind === 'app.work-progress'), false, '非 decision 不写卡片');
 
-  // D260：工作会话里 send_message 不再按任务会话拒绝（未知 bot 才是失败原因）。
+  // 协调者工作会话禁止 send_message / assign_task / message_task / spawn_subagent / cancel_* / routine 写入工具。
   const sent = await platform.collab.sendBotMessage({
     fromBotId: botId,
     toBotId: 'no-such-bot-id',
-    text: 'probe d260',
+    text: 'probe blocked',
     mode: 'followUp',
     fromConversationId: workCid,
   });
   assert.equal(sent.ok, false);
-  assert.match(sent.message, /未知 Bot/);
-  assert.doesNotMatch(sent.message, /任务会话/);
+  assert.equal(sent.message, SWARM_COORDINATOR_SEND_MESSAGE_REFUSAL);
+  const assigned = await platform.work.assignTask({
+    fromConversationId: workCid,
+    toBotId: botId,
+    title: 't',
+    spec: 's',
+  });
+  assert.equal(assigned.ok, false);
+  assert.equal(assigned.message, SWARM_COORDINATOR_ASSIGN_REFUSAL);
+  const messaged = await platform.work.messageTask({
+    fromBotId: botId,
+    fromConversationId: workCid,
+    taskId: 't_fake',
+    text: 'hi',
+  });
+  assert.equal(messaged.ok, false);
+  assert.equal(messaged.message, SWARM_COORDINATOR_MESSAGE_TASK_REFUSAL);
+  const spawned = await platform.work.spawnSubagent({
+    conversationId: workCid,
+    spec: 'sub',
+  });
+  assert.equal(spawned.ok, false);
+  assert.equal(spawned.message, SWARM_COORDINATOR_SPAWN_REFUSAL);
+  const { createBotCommPlugin } = await import('../src/plugins/bot-comm.js');
+  const { createSchedulePlugin } = await import('../src/plugins/schedule.js');
+  const workDocSnap = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(workCid), ctx);
+  const coordApi = { conversationId: conversationIdOf(workCid), snapshot: async () => workDocSnap } as any;
+  const botCommExt = createBotCommPlugin({ whoIs: (cid: string) => platform.whoIs(cid) } as any);
+  for (const name of ['cancel_task', 'cancel_subagent'] as const) {
+    const tool = botCommExt.tools!.find((t) => t.name === name)!;
+    const out = await tool.execute({ taskId: 't1', runId: 'sa1' } as any, coordApi, ctx as any);
+    assert.equal(out.isError, true, name);
+    assert.equal((out.output[0] as any).text, SWARM_COORDINATOR_CANCEL_REFUSAL);
+  }
+  const schedExt = createSchedulePlugin({} as any);
+  for (const name of ['routine_create', 'routine_update', 'routine_pause', 'routine_resume', 'routine_delete', 'routine_run_now', 'routine_cancel_run'] as const) {
+    const tool = schedExt.tools!.find((t) => t.name === name)!;
+    const out = await tool.execute({ id: 'r1', title: 't', prompt: 'p' } as any, coordApi, ctx as any);
+    assert.equal(out.isError, true, name);
+    assert.equal((out.output[0] as any).text, SWARM_COORDINATOR_ROUTINE_REFUSAL);
+  }
 
   // 已收口工作会话给出明确错误。
   const closed = await platform.swarms.closeSwarm({ swarmId, outcome: 'completed' });
@@ -671,12 +717,11 @@ test('扩展/能力/提示/审批分类：swc: 常驻工具、能力清单、协
     assert.notEqual((tool as any).deferred, true, `${(tool as any).name} 必须常驻（非 deferred）`);
   }
 
-  assert.deepEqual([...SWARM_COORDINATOR_CAPABILITY_VIEW.omit ?? []].sort(), [
-    'request_secret',
-    'share_workspace',
-    'stop_all_work',
-  ]);
-  for (const kept of ['report_to_user', 'spawn_subagent', 'assign_task', 'send_message', 'swarm_read']) {
+  assert.deepEqual(
+    [...(SWARM_COORDINATOR_CAPABILITY_VIEW.omit ?? [])].sort(),
+    [...SWARM_COORDINATOR_BLOCKED_TOOLS].sort(),
+  );
+  for (const kept of ['report_to_user', 'swarm', 'swarm_post', 'swarm_read', 'routine_list', 'routine_history']) {
     assert.equal(SWARM_COORDINATOR_CAPABILITY_VIEW.omit?.has(kept), false);
   }
 
@@ -695,7 +740,7 @@ test('扩展/能力/提示/审批分类：swc: 常驻工具、能力清单、协
   assert.match(instructions, /report_to_user（仅用于向用户发起交互决定卡/);
   assert.match(instructions, /默认自己决策/);
   assert.match(instructions, /app\.work-answer/);
-  assert.match(instructions, /pause` 不再用于求用户拍板/);
+  assert.match(instructions, /pause` 仅用于非决策原因的止损或待人工处理/);
 
   const dmInstructions = buildThreadInstructions({
     bot: botConfig,
@@ -750,7 +795,7 @@ test('启动清理保护与全部停止范围：referencedConversationIds / ownW
   void bot;
 });
 
-test('审批：getChanges 并入工作会话，pause/close 释放工作会话待审批与待跟进', async () => {
+test('审批：listPendingApprovals 并入工作会话，pause/close 释放工作会话待审批与待跟进', async () => {
   const { botId, swarmId, dm } = await createSwarm('Approvals');
   const workCid = await platform.swarms.ensureCoordinatorWorkConversation(swarmId);
   const approvalId = `ap_coord_${Date.now()}_${nameSeq++}`;
@@ -766,10 +811,8 @@ test('审批：getChanges 并入工作会话，pause/close 释放工作会话待
     status: 'pending',
     createdAt: Date.now(),
   });
-  const changes = await platform.swarms.getChanges(swarmId);
-  assert.ok(changes);
-  const pending = changes!.approvals.find((a: any) => a.id === approvalId);
-  assert.ok(pending, '工作会话待审批应并入 getChanges');
+  const pending = platform.approvals.listApprovals('pending').find((a: any) => a.id === approvalId);
+  assert.ok(pending, '工作会话待审批应被 listApprovals 富化返回');
   assert.equal(pending!.source?.kind, 'swarm');
   assert.equal(pending!.source?.id, `${swarmId}:coordinator`);
 
@@ -785,8 +828,8 @@ test('审批：getChanges 并入工作会话，pause/close 释放工作会话待
   assert.equal(paused.ok, true);
   assert.notEqual(platform.db.getApproval(approvalId)?.status, 'pending');
   assert.equal(platform.followUps.listFollowUps({ conversationId: workCid, status: 'pending' }).length, 0);
-  const afterPause = await platform.swarms.getChanges(swarmId);
-  assert.equal(afterPause?.approvals.some((a: any) => a.id === approvalId), false);
+  const afterPause = platform.approvals.listApprovals('pending');
+  assert.equal(afterPause.some((a: any) => a.id === approvalId), false);
 
   // close 也释放待审批（另一 Swarm）。
   const s2 = await createSwarm('ApprovalsClose');
@@ -1004,7 +1047,6 @@ test('协调者失败 DM 通知去重：同一故障周期最多 1 条，wake do
       botId: memberCase.botId,
       conversationId: memberCid,
       role: 'worker',
-      workspaceMode: 'inherit',
       now: Date.now(),
     });
     seedWake(memberCase.swarmId, 'worker1', `wk_member_fail_${memberCase.swarmId}`, 'member fail');
@@ -1144,7 +1186,6 @@ test('暂停/收口中止协调者工作会话回合并停后台作业（含存�
       botId,
       conversationId: aliveCid,
       role: 'worker',
-      workspaceMode: 'inherit',
       now: Date.now(),
     });
     insertSwarmMemberRow(platform.db.db, {
@@ -1153,7 +1194,6 @@ test('暂停/收口中止协调者工作会话回合并停后台作业（含存�
       botId,
       conversationId: killedCid,
       role: 'worker',
-      workspaceMode: 'inherit',
       now: Date.now(),
     });
     updateSwarmMemberStateRow(platform.db.db, swarmId, 'dead', { state: 'killed', now: Date.now() });
@@ -1210,7 +1250,6 @@ test('暂停/收口中止协调者工作会话回合并停后台作业（含存�
       botId,
       conversationId: aliveCid,
       role: 'worker',
-      workspaceMode: 'inherit',
       now: Date.now(),
     });
     eventsOrder.length = 0;

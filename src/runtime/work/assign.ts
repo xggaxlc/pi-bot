@@ -14,9 +14,11 @@ import {
   ASSIGNMENT_ASSIGN_REFUSAL,
   SUBAGENT_ASSIGN_REFUSAL,
   SWARM_ASSIGN_REFUSAL,
+  SWARM_COORDINATOR_ASSIGN_REFUSAL,
   isAssignmentSession,
   isRoutineWorkerSession,
   isSubagentSession,
+  isSwarmCoordinatorSession,
   isSwarmMemberSession,
 } from '../session-kind.js';
 import { log, ctx, positiveNumberSetting } from './shared.js';
@@ -240,6 +242,9 @@ export async function assignTask(this: WorkServiceInternal, input: {
   }
   if (isSwarmMemberSession(fromThread)) {
     return { ok: false, message: SWARM_ASSIGN_REFUSAL };
+  }
+  if (isSwarmCoordinatorSession(fromThread)) {
+    return { ok: false, message: SWARM_COORDINATOR_ASSIGN_REFUSAL };
   }
   const target = this.deps.store.getBot(input.toBotId);
   if (!target) {

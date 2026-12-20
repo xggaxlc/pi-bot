@@ -403,7 +403,7 @@ test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () =
     });
     assert.equal(created.ok, true);
     if (!created.ok) return;
-    assert.equal(created.swarm.repoPath, '');
+    assert.equal('repoPath' in created.swarm, false);
     const swarmId = created.swarm.id;
 
     // F13: direct UNIQUE collision handled cleanly if insertSwarm hits idx_swarms_active_dm.
@@ -426,9 +426,10 @@ test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () =
     });
     assert.equal(addedWt.ok, true, addedWt.message);
     const wtMember = addedWt.members![0]!;
-    assert.equal(wtMember.workspaceMode, 'inherit');
-    assert.equal(wtMember.workspacePath, '');
-    assert.equal(wtMember.workspaceBranch, '');
+    assert.equal('workspaceMode' in wtMember, false);
+    assert.equal('workspacePath' in wtMember, false);
+    assert.equal('workspaceBranch' in wtMember, false);
+    assert.equal('baseCommit' in wtMember, false);
     const wtThread = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(wtMember.conversationId), ctx);
     assert.equal(wtThread?.cwd ?? '', '');
 
@@ -448,7 +449,7 @@ test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () =
     });
     assert.equal(forkedInherit.ok, true, forkedInherit.message);
     const inhMember = forkedInherit.members![0]!;
-    assert.equal(inhMember.workspaceMode, 'inherit');
+    assert.equal('workspaceMode' in inhMember, false);
     const inhThread = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(inhMember.conversationId), ctx);
     assert.equal(inhThread?.cwd ?? '', '');
 
@@ -518,7 +519,7 @@ test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () =
     assert.equal(withReset.swarm!.autoWakeCount, 0);
     assert.ok((withReset.swarm!.deadlineAt ?? 0) <= Date.now() + (SWARM_MAX_DEADLINE_MIN + 1) * 60_000);
 
-    // F1: listPendingApprovals via getChanges enriches swarm approval source.
+    // F1: listPendingApprovals enriches swarm approval source.
     platform.db.createApproval({
       id: `ap_sw_${Date.now()}`,
       botId: botFix.id,
@@ -531,10 +532,7 @@ test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () =
       status: 'pending',
       createdAt: Date.now(),
     });
-    const changesRes = await platform.swarms.getChanges(swarmId);
-    assert.ok(changesRes);
-    assert.deepEqual(changesRes!.changes, []);
-    const enrichedAp = changesRes!.approvals.find((a) => a.conversationId === wtMember.conversationId);
+    const enrichedAp = platform.approvals.listApprovals('pending').find((a) => a.conversationId === wtMember.conversationId);
     assert.equal(enrichedAp?.source?.kind, 'swarm');
     assert.equal(enrichedAp?.source?.id, `${swarmId}:wt`);
 
@@ -1508,7 +1506,6 @@ test('P1: pause/kill/close release per-swarm lock before awaiting conversation.a
       conversationId: String(900_000_000 + seq),
       role: 'worker',
       state: 'working',
-      workspaceMode: 'inherit',
       now: Date.now(),
     });
     return created.swarm.id;

@@ -188,7 +188,6 @@ test('wake coalescing, coordinator delivered watermark, and member conversation 
     botId: 'bot-w',
     conversationId: '304',
     role: 'worker',
-    workspaceMode: 'inherit',
     now,
   });
   assert.deepEqual(listSwarmMemberConversationIds(sql, 'bot-w'), ['304']);
@@ -252,7 +251,6 @@ test('extractAndValidateMentions enforces @all, @killed, unknown explicit, email
     botId: 'bot-m',
     conversationId: '405',
     role: 'worker',
-    workspaceMode: 'inherit',
     now,
   });
   insertSwarmMemberRow(sql, {
@@ -261,7 +259,6 @@ test('extractAndValidateMentions enforces @all, @killed, unknown explicit, email
     botId: 'bot-m',
     conversationId: '406',
     role: 'verifier',
-    workspaceMode: 'inherit',
     now,
   });
   insertSwarmMemberRow(sql, {
@@ -271,7 +268,6 @@ test('extractAndValidateMentions enforces @all, @killed, unknown explicit, email
     conversationId: '407',
     role: 'worker',
     state: 'killed',
-    workspaceMode: 'inherit',
     now,
   });
   const members = listSwarmMemberRows(sql, 'sw_mentions');
@@ -336,7 +332,7 @@ test('G5: insertSwarm fallback defaults match SQL defaults (48/8/400/160/2/6)', 
 
 test('P2: Chinese-adjacent @mention matches without matching email addresses', () => {
   const members = [
-    { swarmId: 'sw_cn', name: 'dev', botId: 'b1', conversationId: 'c1', role: 'worker' as const, state: 'waiting' as const, workspaceMode: 'inherit' as const, workspacePath: '', workspaceBranch: '', baseCommit: '', lastDeliveredSeq: 0, lastReadSeq: 0, wakeCount: 0, error: '', createdAt: 0, updatedAt: 0 },
+    { swarmId: 'sw_cn', name: 'dev', botId: 'b1', conversationId: 'c1', role: 'worker' as const, state: 'waiting' as const, lastDeliveredSeq: 0, lastReadSeq: 0, wakeCount: 0, error: '', createdAt: 0, updatedAt: 0 },
   ];
   const res = extractAndValidateMentions({
     body: '请@dev看一下，不要误判first.last@example.com',
@@ -425,8 +421,8 @@ test('v17 -> v18 bot.db migration adds swarm_members.acp_agent_id idempotently a
 
 test('P2: mentions ignore URLs, assignments, inline code, and fenced code blocks', () => {
   const members = [
-    { swarmId: 'sw_url', name: 'dev', botId: 'b1', conversationId: 'c1', role: 'worker' as const, state: 'waiting' as const, workspaceMode: 'inherit' as const, workspacePath: '', workspaceBranch: '', baseCommit: '', lastDeliveredSeq: 0, lastReadSeq: 0, wakeCount: 0, error: '', createdAt: 0, updatedAt: 0 },
-    { swarmId: 'sw_url', name: 'qa', botId: 'b1', conversationId: 'c2', role: 'verifier' as const, state: 'waiting' as const, workspaceMode: 'inherit' as const, workspacePath: '', workspaceBranch: '', baseCommit: '', lastDeliveredSeq: 0, lastReadSeq: 0, wakeCount: 0, error: '', createdAt: 0, updatedAt: 0 },
+    { swarmId: 'sw_url', name: 'dev', botId: 'b1', conversationId: 'c1', role: 'worker' as const, state: 'waiting' as const, lastDeliveredSeq: 0, lastReadSeq: 0, wakeCount: 0, error: '', createdAt: 0, updatedAt: 0 },
+    { swarmId: 'sw_url', name: 'qa', botId: 'b1', conversationId: 'c2', role: 'verifier' as const, state: 'waiting' as const, lastDeliveredSeq: 0, lastReadSeq: 0, wakeCount: 0, error: '', createdAt: 0, updatedAt: 0 },
   ];
   const res = extractAndValidateMentions({
     body: 'see https://x.com/@dev and x=@dev and `@dev` and\n```\n@dev\n```\nping @qa',
@@ -629,8 +625,8 @@ test('P1-B: listSwarmMessageRows filters mentionsMember in SQL beyond the old 12
 test('P1-F: unresolved mention scanning skips code/URLs/self and explicit errors include roster + fix hints', async () => {
   const { findUnresolvedMentionTokens } = await import('../src/runtime/swarm/mentions.js');
   const members = [
-    { swarmId: 'sw_u', name: 'dev', botId: 'b1', conversationId: 'c1', role: 'worker' as const, state: 'waiting' as const, workspaceMode: 'inherit' as const, workspacePath: '', workspaceBranch: '', baseCommit: '', lastDeliveredSeq: 0, lastReadSeq: 0, wakeCount: 0, error: '', createdAt: 0, updatedAt: 0 },
-    { swarmId: 'sw_u', name: 'gone', botId: 'b1', conversationId: 'c2', role: 'worker' as const, state: 'killed' as const, workspaceMode: 'inherit' as const, workspacePath: '', workspaceBranch: '', baseCommit: '', lastDeliveredSeq: 0, lastReadSeq: 0, wakeCount: 0, error: '', createdAt: 0, updatedAt: 0 },
+    { swarmId: 'sw_u', name: 'dev', botId: 'b1', conversationId: 'c1', role: 'worker' as const, state: 'waiting' as const, lastDeliveredSeq: 0, lastReadSeq: 0, wakeCount: 0, error: '', createdAt: 0, updatedAt: 0 },
+    { swarmId: 'sw_u', name: 'gone', botId: 'b1', conversationId: 'c2', role: 'worker' as const, state: 'killed' as const, lastDeliveredSeq: 0, lastReadSeq: 0, wakeCount: 0, error: '', createdAt: 0, updatedAt: 0 },
   ];
   assert.deepEqual(
     findUnresolvedMentionTokens({

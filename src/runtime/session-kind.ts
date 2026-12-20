@@ -123,6 +123,35 @@ export const SWARM_ROUTINE_REFUSAL = `Swarm成员会话里不能新建、修改�
 export const SWARM_REPORT_TO_USER_REFUSAL = `Swarm 成员会话里不用 report_to_user。${SWARM_BOARD_HINT}`;
 export const SWARM_COORDINATOR_REPORT_TO_USER_REFUSAL =
   '协调者工作会话里 report_to_user 只用于 kind: "decision" 挂决定卡；进度和结果用 swarm_post 更新消息板，收尾用 swarm({action:"close"})，主动暂停用 swarm({action:"pause"})。';
+export const SWARM_COORDINATOR_BLOCKED_TOOLS: ReadonlySet<string> = new Set([
+  'spawn_subagent',
+  'cancel_subagent',
+  'assign_task',
+  'message_task',
+  'cancel_task',
+  'send_message',
+  'routine_create',
+  'routine_update',
+  'routine_pause',
+  'routine_resume',
+  'routine_delete',
+  'routine_run_now',
+  'routine_cancel_run',
+  'request_secret',
+  'share_workspace',
+  'stop_all_work',
+]);
+
+const SWARM_COORDINATOR_TOOL_HINT =
+  'Swarm 协调者工作会话请通过 swarm({ action: "add" }) 拆活，或用 swarm_post / swarm 协调当前 Swarm。';
+
+export const SWARM_COORDINATOR_SPAWN_REFUSAL = `Swarm 协调者工作会话里不能开分身（spawn_subagent）。${SWARM_COORDINATOR_TOOL_HINT}`;
+export const SWARM_COORDINATOR_ASSIGN_REFUSAL = `Swarm 协调者工作会话里不能派任务（assign_task）。${SWARM_COORDINATOR_TOOL_HINT}`;
+export const SWARM_COORDINATOR_SEND_MESSAGE_REFUSAL = `Swarm 协调者工作会话里不能给其他 Bot 发消息（send_message）。${SWARM_COORDINATOR_TOOL_HINT}`;
+export const SWARM_COORDINATOR_MESSAGE_TASK_REFUSAL = `Swarm 协调者工作会话里不能给其他任务补话（message_task）。${SWARM_COORDINATOR_TOOL_HINT}`;
+export const SWARM_COORDINATOR_CANCEL_REFUSAL = `Swarm 协调者工作会话里不能取消外部任务或分身。${SWARM_COORDINATOR_TOOL_HINT}`;
+export const SWARM_COORDINATOR_ROUTINE_REFUSAL = `Swarm 协调者工作会话里不能新建、修改、触发或删除定时任务。${SWARM_COORDINATOR_TOOL_HINT}`;
+
 export const SWARM_FOLLOWUP_REFUSAL = `Swarm 成员会话不支持设置、取消或查看跟进提醒。${SWARM_BOARD_HINT}`;
 export const SWARM_CANCEL_REFUSAL = `Swarm 成员会话里不能取消外部任务或分身。${SWARM_BOARD_HINT}`;
 export const SWARM_PLATFORM_REFUSAL = `Swarm 成员会话里不能调用平台管理接口。${SWARM_BOARD_HINT}`;

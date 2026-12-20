@@ -94,7 +94,7 @@ test('create 在 DM 下按默认预算创建 Swarm，并让 active 生效', asyn
   assert.equal(active.title, 'Ship feature alpha', '未传 title 时默认取 goal 首行');
   assert.equal(active.goal, 'Ship feature alpha  \nwith tests');
   assert.equal(active.envId, 'local');
-  assert.equal(active.repoPath, '');
+  assert.equal('repoPath' in active, false);
   assert.equal(active.maxMembers, 48);
   assert.equal(active.maxConcurrent, 8);
   assert.equal(active.maxBoardMessages, 400);
@@ -160,7 +160,7 @@ test('工具 schema 不暴露 envId/repoPath/workspace/force，遗留参数忽�
   assert.ok(active);
   assert.equal(active.title, 'Shared Room');
   assert.equal(active.envId, 'local');
-  assert.equal(active.repoPath, '');
+  assert.equal('repoPath' in active, false);
   assert.doesNotMatch(textOf(res), /仓库：/);
 
   const addRes = await callSwarm(dm, {
@@ -175,9 +175,10 @@ test('工具 schema 不暴露 envId/repoPath/workspace/force，遗留参数忽�
   assert.equal(Boolean(addRes.isError), false, textOf(addRes));
   const detail = platform.swarms.getActiveSwarm(dm)!;
   const member = detail.members.find((m) => m.name === 'worker-a')!;
-  assert.equal(member.workspaceMode, 'inherit');
-  assert.equal(member.workspacePath, '');
-  assert.equal(member.workspaceBranch, '');
+  assert.equal('workspaceMode' in member, false);
+  assert.equal('workspacePath' in member, false);
+  assert.equal('workspaceBranch' in member, false);
+  assert.equal('baseCommit' in member, false);
 
   const statusRes = await callSwarm(dm, { action: 'status' });
   assert.equal(Boolean(statusRes.isError), false, textOf(statusRes));

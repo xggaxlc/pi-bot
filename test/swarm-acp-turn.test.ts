@@ -71,7 +71,6 @@ function seedSwarm(
       botId,
       conversationId,
       role: 'worker',
-      workspaceMode: 'inherit',
       ...(options.acpAgentId ? { acpAgentId: options.acpAgentId } : {}),
       now,
     });

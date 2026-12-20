@@ -3,7 +3,6 @@ import type { SwarmMemberView, SwarmMessageKind, SwarmMessageView, SwarmView } f
 import type { BotDb } from '../../db.js';
 import {
   appendSwarmMessageTx,
-  countRecentPairwiseExchanges,
   countRunningWorkerWakes,
   enqueueOrCoalesceSwarmWakeTx,
   getCoordinatorLastDeliveredSeq,
@@ -17,7 +16,6 @@ import {
   listQueuedSwarmWakes,
   listRunningSwarmWakes,
   listSwarmMemberRows,
-  listSwarmMessageRows,
   markSwarmWakeRunning,
   recordSteeredSwarmMessage,
   setSwarmWakeRuntimeTaskId,
@@ -33,9 +31,9 @@ import {
   extractAndValidateMentions,
   fallbackRecipientOf,
   findUnresolvedMentionTokens,
-  isDirectParentChildExchange,
   neutralizeSwarmBoardBody,
 } from './mentions.js';
+import { evaluateSwarmLoopBreaker, hasRecentLoopGuardNotice } from './loop-breaker.js';
 import { parseRuntimeTaskId, reconcileSwarmOnBoot } from './router-reconcile.js';
 import { newWakeId, resolveCoordinatorTarget } from './router-utils.js';
 import {
@@ -58,7 +56,6 @@ import {
   ALL_WORKERS_IDLE_PREFIX,
   MAX_BOARD_BODY_CHARS,
   MAX_FALLBACK_BODY_CHARS,
-  PAIR_PING_PONG_LIMIT,
   allWorkersIdleText,
   swarmViewEvent,
   type SwarmPostInput,
@@ -271,24 +268,14 @@ export class SwarmRouter {
     });
     if (!mentionRes.ok) return { ok: false, message: mentionRes.error };
 
-    // 护栏 1：两个非协调者分身之间连续互 @ 上限（PAIR_PING_PONG_LIMIT = 4）；直接父子汇报链路豁免，仍受全局预算保护。
-    const isWorkerAuthor = !isHuman && !isSystem && input.author !== 'coordinator';
-    const blockedPeerWakes: string[] = [];
-    const allowedMentions: string[] = [];
-    for (const target of mentionRes.mentions) {
-      if (
-        isWorkerAuthor &&
-        target !== 'coordinator' &&
-        !isDirectParentChildExchange(members, input.author, target)
-      ) {
-        const streak = countRecentPairwiseExchanges(this.deps.db.db, swarm.id, input.author, target);
-        if (streak >= PAIR_PING_PONG_LIMIT) {
-          blockedPeerWakes.push(target);
-          continue;
-        }
-      }
-      allowedMentions.push(target);
-    }
+    // 护栏 1：树感知互 @ 熔断（平级 pair 4、直属父子 10、非父子循环窗口 8）。
+    const { allowedMentions, blockedPeerWakes, notices: loopNotices } = evaluateSwarmLoopBreaker({
+      db: this.deps.db.db,
+      swarmId: swarm.id,
+      author: input.author,
+      mentions: mentionRes.mentions,
+      members,
+    });
 
     const kind: SwarmMessageKind =
       input.kind ?? (isHuman ? 'user_note' : isSystem ? 'system' : input.author === 'coordinator' ? 'update' : 'update');
@@ -311,45 +298,29 @@ export class SwarmRouter {
     let hitWakeLimit = false;
     let lastAutoWakes = updatedSwarm.autoWakeCount;
 
-    if (blockedPeerWakes.length > 0) {
-      const notice = `成员 ${input.author} 与 ${blockedPeerWakes.join('、')} 已连续互 @ ${PAIR_PING_PONG_LIMIT} 次，已拦截本次自动唤醒。请 @coordinator 确认是否继续。`;
-      const recentRows = listSwarmMessageRows(this.deps.db.db, swarm.id, {
-        afterSeq: Math.max(0, message.seq - 65),
-        upToSeq: Math.max(0, message.seq - 1),
-        limit: 64,
+    for (const notice of loopNotices) {
+      if (hasRecentLoopGuardNotice(this.deps.db.db, swarm.id, message.seq, notice)) continue;
+      const sys = appendSwarmMessageTx(this.deps.db.db, {
+        swarmId: swarm.id,
+        author: 'system',
+        kind: 'system',
+        mentions: ['coordinator'],
+        body: notice,
+        now: at,
       });
-      let dupNotice = false;
-      for (let i = recentRows.length - 1; i >= 0; i -= 1) {
-        const m = recentRows[i]!;
-        if (m.author === 'coordinator' || m.author === 'user') break;
-        if (m.author === 'system' && m.body === notice) {
-          dupNotice = true;
-          break;
-        }
-      }
-      if (!dupNotice) {
-        const sys = appendSwarmMessageTx(this.deps.db.db, {
-          swarmId: swarm.id,
-          author: 'system',
-          kind: 'system',
-          mentions: ['coordinator'],
-          body: notice,
-          now: at,
-        });
-        this.publishEvent(swarm.id, 'message', { message: sys.message });
-        const fromSeq = Math.max(1, this.coordinatorDeliveredSeq(swarm.id) + 1);
-        const { coalesced } = this.enqueueWakeInternal(
-          swarm.id,
-          'coordinator',
-          Math.min(fromSeq, sys.message.seq),
-          sys.message.seq,
-          false,
-          at,
-        );
-        if (!coalesced) {
-          lastAutoWakes = incrementSwarmAutoWakeCount(this.deps.db.db, swarm.id, 1, at);
-          if (lastAutoWakes >= updatedSwarm.maxAutoWakes) hitWakeLimit = true;
-        }
+      this.publishEvent(swarm.id, 'message', { message: sys.message });
+      const fromSeq = Math.max(1, this.coordinatorDeliveredSeq(swarm.id) + 1);
+      const { coalesced } = this.enqueueWakeInternal(
+        swarm.id,
+        'coordinator',
+        Math.min(fromSeq, sys.message.seq),
+        sys.message.seq,
+        false,
+        at,
+      );
+      if (!coalesced) {
+        lastAutoWakes = incrementSwarmAutoWakeCount(this.deps.db.db, swarm.id, 1, at);
+        if (lastAutoWakes >= updatedSwarm.maxAutoWakes) hitWakeLimit = true;
       }
     }
 

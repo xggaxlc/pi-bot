@@ -90,7 +90,6 @@ function seedSwarm(
       botId,
       conversationId,
       role: 'worker',
-      workspaceMode: 'inherit',
       now,
     });
   }

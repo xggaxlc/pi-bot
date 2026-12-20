@@ -10,6 +10,12 @@ import {
   SUBAGENT_SPAWN_REFUSAL,
   SWARM_ASSIGN_REFUSAL,
   SWARM_CANCEL_REFUSAL,
+  SWARM_COORDINATOR_ASSIGN_REFUSAL,
+  SWARM_COORDINATOR_CANCEL_REFUSAL,
+  SWARM_COORDINATOR_MESSAGE_TASK_REFUSAL,
+  SWARM_COORDINATOR_ROUTINE_REFUSAL,
+  SWARM_COORDINATOR_SEND_MESSAGE_REFUSAL,
+  SWARM_COORDINATOR_SPAWN_REFUSAL,
   SWARM_EXT_REFUSAL,
   SWARM_FOLLOWUP_REFUSAL,
   SWARM_MESSAGE_TASK_REFUSAL,
@@ -84,6 +90,16 @@ function refuseDisallowedTool(sessionKind: AcpBridgeSessionKind, toolName: strin
     };
   }
   if (sessionKind === 'swarm_coordinator') {
+    if (toolName === 'assign_task') return { text: SWARM_COORDINATOR_ASSIGN_REFUSAL, isError: true };
+    if (toolName === 'message_task') return { text: SWARM_COORDINATOR_MESSAGE_TASK_REFUSAL, isError: true };
+    if (toolName === 'send_message') return { text: SWARM_COORDINATOR_SEND_MESSAGE_REFUSAL, isError: true };
+    if (toolName === 'spawn_subagent') return { text: SWARM_COORDINATOR_SPAWN_REFUSAL, isError: true };
+    if (toolName === 'cancel_task' || toolName === 'cancel_subagent') {
+      return { text: SWARM_COORDINATOR_CANCEL_REFUSAL, isError: true };
+    }
+    if (ROUTINE_WRITE_TOOL_NAMES.has(toolName)) {
+      return { text: SWARM_COORDINATOR_ROUTINE_REFUSAL, isError: true };
+    }
     return {
       text: `Error: 协调者工作会话不支持调用工具 ${toolName}。`,
       isError: true,
