@@ -3,6 +3,8 @@ import { Clock, OctagonX, RotateCcw, Settings2 } from 'lucide-react';
 import type { AcpAgentStatus, SendMode, SkillEntry } from '../../../types';
 import { writeDraft } from '../../../lib/drafts';
 import {
+  applySlashInsert,
+  composeSlashSubmit,
   extractSlashQuery,
   filterSlashMenuItems,
   isSkillSlashQuery,
@@ -16,6 +18,10 @@ export function useComposerSlash(params: {
   text: string;
   setText: React.Dispatch<React.SetStateAction<string>>;
   textRef: React.MutableRefObject<string>;
+  slashCursor?: number;
+  setSlashCursor?: React.Dispatch<React.SetStateAction<number>>;
+  slashCursorRef?: React.MutableRefObject<number>;
+  pendingSelectionRef?: React.MutableRefObject<number | null>;
   draftKey: string | undefined;
   textareaRef: React.RefObject<HTMLTextAreaElement>;
   adjustHeight: () => void;
@@ -57,6 +63,10 @@ export function useComposerSlash(params: {
     text,
     setText,
     textRef,
+    slashCursor,
+    setSlashCursor,
+    slashCursorRef,
+    pendingSelectionRef,
     draftKey,
     textareaRef,
     adjustHeight,
@@ -119,7 +129,7 @@ export function useComposerSlash(params: {
     return items;
   }, [onSlashNewTopic, onSlashStopAll, onSlashSchedule, onSlashSettings, t]);
 
-  const slashQuery = useMemo(() => extractSlashQuery(text), [text]);
+  const slashQuery = useMemo(() => extractSlashQuery(text, slashCursor), [text, slashCursor]);
 
   const filteredSlashItems = useMemo(
     () =>
@@ -160,19 +170,51 @@ export function useComposerSlash(params: {
     slashOptionRefs.current[activeSlashIndex]?.scrollIntoView?.({ block: 'nearest' });
   }, [slashOpen, activeSlashIndex]);
 
-  const insertSlashText = (nextValue: string, dismissMenu = false) => {
-    textRef.current = nextValue;
-    setText(nextValue);
+  const currentCursor = (): number => {
+    const el = textareaRef.current;
+    if (
+      el &&
+      typeof document !== 'undefined' &&
+      document.activeElement === el &&
+      typeof el.selectionStart === 'number'
+    ) {
+      return el.selectionStart;
+    }
+    if (typeof slashCursorRef?.current === 'number') {
+      return slashCursorRef.current;
+    }
+    if (typeof slashCursor === 'number') {
+      return slashCursor;
+    }
+    return textRef.current.length;
+  };
+
+  const insertSlashText = (
+    prefix: string,
+    options: { dismissMenu?: boolean; trailingSpace?: boolean } = {},
+  ) => {
+    const { dismissMenu = false, trailingSpace = false } = options;
+    const result = applySlashInsert({
+      text: textRef.current,
+      cursor: currentCursor(),
+      insert: prefix,
+      trailingSpace,
+    });
+    textRef.current = result.text;
+    if (slashCursorRef) slashCursorRef.current = result.cursor;
+    if (pendingSelectionRef) pendingSelectionRef.current = result.cursor;
+    setText(result.text);
+    setSlashCursor?.(result.cursor);
     setSlashDismissed(dismissMenu);
     setSlashIndex(0);
-    writeDraft(draftKey, nextValue);
+    writeDraft(draftKey, result.text);
     adjustHeight();
-    if (typeof requestAnimationFrame === 'function') {
+    if (!pendingSelectionRef && typeof requestAnimationFrame === 'function') {
       requestAnimationFrame(() => {
         const el = textareaRef.current;
         if (!el) return;
         el.focus();
-        el.setSelectionRange(nextValue.length, nextValue.length);
+        el.setSelectionRange(result.cursor, result.cursor);
       });
     }
   };
@@ -181,6 +223,9 @@ export function useComposerSlash(params: {
     writeDraft(draftKey, '');
     setText('');
     textRef.current = '';
+    if (slashCursorRef) slashCursorRef.current = 0;
+    if (pendingSelectionRef) pendingSelectionRef.current = null;
+    setSlashCursor?.(0);
     setSlashDismissed(false);
     setSlashIndex(0);
     resetHeight();
@@ -197,30 +242,40 @@ export function useComposerSlash(params: {
       return;
     }
     if (item.kind === 'acp-agent') {
-      insertSlashText(`${item.command} `, true);
+      insertSlashText(item.command, { dismissMenu: true, trailingSpace: true });
       return;
     }
     if (item.kind === 'ext-command') {
       if (trigger === 'tab' || item.extCommand.takesArgs) {
-        insertSlashText(`${item.command} `, true);
+        insertSlashText(item.command, { dismissMenu: true, trailingSpace: true });
         return;
       }
       if (trigger === 'enter' || (item.extCommand.actionId && !item.extCommand.promptTemplate)) {
+        const outbound = composeSlashSubmit({
+          text: textRef.current,
+          cursor: currentCursor(),
+          command: item.command,
+        });
         setSlashDismissed(false);
         setSlashIndex(0);
-        void submitRef.current(running ? 'followUp' : undefined, item.command);
+        void submitRef.current(running ? 'followUp' : undefined, outbound);
         return;
       }
-      insertSlashText(`${item.command} `, true);
+      insertSlashText(item.command, { dismissMenu: true, trailingSpace: true });
       return;
     }
     if (trigger === 'enter') {
+      const outbound = composeSlashSubmit({
+        text: textRef.current,
+        cursor: currentCursor(),
+        command: item.command,
+      });
       setSlashDismissed(false);
       setSlashIndex(0);
-      void submitRef.current(running ? 'followUp' : undefined, item.command);
+      void submitRef.current(running ? 'followUp' : undefined, outbound);
       return;
     }
-    insertSlashText(`${item.command} `);
+    insertSlashText(item.command, { trailingSpace: true });
   };
 
   const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): boolean => {

@@ -11,6 +11,7 @@ import type {
 } from '../../../../types';
 import { api, cancelThreadFollowUp } from '../../../../lib/api';
 import { resolveExecutionTarget } from '../../../../lib/taskExecutionView';
+import { decideEnterKeyAction, isTouchDevice } from '../../composer/inputPolicy';
 import {
   type HandoffTask,
   isSubagentId,
@@ -642,11 +643,20 @@ export function useBotHandoff(open: boolean, task: HandoffTask | null) {
     }
   };
 
-  // 键盘快捷键响应：Enter 发送，Shift+Enter 换行
+  // 键盘快捷键响应：与主对话框共用策略（移动端 Enter 换行，桌面端 Enter 发送 / Shift+Enter 换行）
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      if (e.nativeEvent?.isComposing || e.keyCode === 229) return;
-      e.preventDefault();
+    if (e.key !== 'Enter') return;
+    const action = decideEnterKeyAction({
+      isTouch: isTouchDevice(),
+      shiftKey: e.shiftKey,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      isComposing: Boolean(e.nativeEvent?.isComposing),
+      keyCode: e.keyCode,
+    });
+    if (action === 'newline') return;
+    e.preventDefault();
+    if (action === 'send') {
       void handleSendInstruction();
     }
   };

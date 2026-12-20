@@ -76,10 +76,14 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
     // 「复制全文」复制的是一条**能直接重新提交**的输入：指令 + 正文。带正文的分支以前只复制正文，前缀丢了（#639）。
     const copyText = userCopyText(entry);
     const slashBadge = slashCommand ? (
-      <div
+      <span
         data-user-slash-command={slashCommand.kind}
         title={slashCommand.kind === 'acp' ? t('chat.row.extDelegatePrefix') + slashCommand.raw : t('chat.row.skillPrefix') + slashCommand.raw}
-        className="inline-flex items-center gap-1.5 max-w-[min(85%,600px)] rounded-full border border-[var(--border-user-bubble,var(--border-subtle))] bg-[var(--bg-surface-2)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)] select-none"
+        className={
+          displayText
+            ? 'inline-flex items-center gap-1 max-w-full align-middle mr-1.5 rounded-full border border-[color-mix(in_srgb,var(--accent-brand)_28%,transparent)] bg-[color-mix(in_srgb,var(--accent-brand)_12%,transparent)] px-2 py-px text-[12px] font-medium leading-[1.35] text-[var(--text-user-bubble,var(--text-primary))] select-none'
+            : 'inline-flex items-center gap-1.5 max-w-[min(85%,600px)] rounded-full border border-[var(--border-user-bubble,var(--border-subtle))] bg-[var(--bg-surface-2)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)] select-none'
+        }
       >
         {slashCommand.kind === 'acp' ? (
           <Bot className="w-3 h-3 shrink-0 text-[var(--accent-brand)]" aria-hidden="true" />
@@ -87,7 +91,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
           <Sparkles className="w-3 h-3 shrink-0 text-[var(--accent-brand)]" aria-hidden="true" />
         )}
         <span className="truncate">{slashCommand.label || slashCommand.name}</span>
-      </div>
+      </span>
     ) : null;
 
     return (
@@ -126,52 +130,48 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
               <MessageCopyButton text={copyText} isBot={false} />
             </div>
           </div>
-        ) : (
-          <>
-            {slashBadge}
-            {displayText ? (
-              <div className="relative flex flex-col items-end max-w-[min(85%,600px)]">
-                <div className="relative min-w-0 max-w-full rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs overflow-hidden">
-                  <div
-                    className={
-                      isCollapsed
-                        ? 'px-4 pt-2.5 pb-8 max-h-[168px] overflow-hidden whitespace-pre-wrap text-[14px] leading-[1.6] break-words font-sans select-text'
-                        : 'px-4 py-2.5 whitespace-pre-wrap text-[14px] leading-[1.6] break-words font-sans select-text'
-                    }
-                  >
-                    {displayText}
-                  </div>
-                  {collapsible && (
-                    <div
-                      className={
-                        isCollapsed
-                          ? 'absolute inset-x-0 bottom-0 flex items-end justify-start px-4 pt-10 pb-2 bg-gradient-to-t from-[var(--bg-user-bubble)] via-[color-mix(in_srgb,var(--bg-user-bubble)_95%,transparent)] to-transparent'
-                          : 'flex items-center justify-start px-4 pb-2 pt-0.5'
-                      }
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setUserExpanded((prev) => !prev)}
-                        aria-expanded={userExpanded}
-                        className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
-                      >
-                        <span>{userExpanded ? t('chat.row.collapse') : t('chat.row.expand')}</span>
-                        <ChevronDown
-                          className={`w-3.5 h-3.5 transition-transform duration-150 ${
-                            userExpanded ? 'rotate-180' : 'rotate-0'
-                          }`}
-                        />
-                      </button>
-                    </div>
-                  )}
-                </div>
-                <div className="msg-actions-float-user msg-actions-reveal transition-opacity">
-                  <MessageCopyButton text={copyText} isBot={false} />
-                </div>
+        ) : displayText ? (
+          <div className="relative flex flex-col items-end max-w-[min(85%,600px)]">
+            <div className="relative min-w-0 max-w-full rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs overflow-hidden">
+              <div
+                className={
+                  isCollapsed
+                    ? 'px-4 pt-2.5 pb-8 max-h-[168px] overflow-hidden whitespace-pre-wrap text-[14px] leading-[1.6] break-words font-sans select-text'
+                    : 'px-4 py-2.5 whitespace-pre-wrap text-[14px] leading-[1.6] break-words font-sans select-text'
+                }
+              >
+                {slashBadge}
+                {displayText}
               </div>
-            ) : null}
-          </>
-        )}
+              {collapsible && (
+                <div
+                  className={
+                    isCollapsed
+                      ? 'absolute inset-x-0 bottom-0 flex items-end justify-start px-4 pt-10 pb-2 bg-gradient-to-t from-[var(--bg-user-bubble)] via-[color-mix(in_srgb,var(--bg-user-bubble)_95%,transparent)] to-transparent'
+                      : 'flex items-center justify-start px-4 pb-2 pt-0.5'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => setUserExpanded((prev) => !prev)}
+                    aria-expanded={userExpanded}
+                    className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
+                  >
+                    <span>{userExpanded ? t('chat.row.collapse') : t('chat.row.expand')}</span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                        userExpanded ? 'rotate-180' : 'rotate-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
+            </div>
+            <div className="msg-actions-float-user msg-actions-reveal transition-opacity">
+              <MessageCopyButton text={copyText} isBot={false} />
+            </div>
+          </div>
+        ) : null}
       </div>
     );
   }

@@ -36,13 +36,17 @@ const { QueuedMessageRow } = await importWeb<{ QueuedMessageRow: any }>('feature
 
 const {
   activeSkillsFromCatalog,
+  applySlashInsert,
+  composeSlashSubmit,
   extractSlashQuery,
   filterSlashMenuItems,
   isSkillSlashQuery,
   skillSourceLabel,
 } = await importWeb<{
   activeSkillsFromCatalog: (catalog: any) => any[];
-  extractSlashQuery: (text: string) => string | null;
+  applySlashInsert: (params: { text: string; cursor?: number; insert: string; trailingSpace?: boolean }) => { text: string; cursor: number };
+  composeSlashSubmit: (params: { text: string; cursor?: number; command: string }) => string;
+  extractSlashQuery: (text: string, cursor?: number) => string | null;
   filterSlashMenuItems: (params: any) => any[];
   isSkillSlashQuery: (query: string | null) => boolean;
   skillSourceLabel: (source: string) => string;
@@ -847,6 +851,12 @@ test('MessageBubbleRow / QueuedMessageRow：将 slashCommand 渲染为结构化�
   assert.ok(html.includes('data-user-slash-command="skill"'));
   assert.ok(html.includes('>gemini-frontend-design<'));
   assert.ok(html.includes('你帮我给这套主题出一个新设计的方案'));
+  // 有正文时徽章须内联渲染在用户气泡内部、正文之前，而不是单独占一行浮在气泡上方
+  const bubbleIdx = html.indexOf('bg-[var(--bg-user-bubble)]');
+  const badgeIdx = html.indexOf('data-user-slash-command="skill"');
+  const bodyIdx = html.indexOf('你帮我给这套主题出一个新设计的方案');
+  assert.ok(bubbleIdx !== -1 && badgeIdx > bubbleIdx && badgeIdx < bodyIdx, '徽章应内联在用户气泡内且位于正文之前');
+  assert.ok(html.includes('<span data-user-slash-command="skill"'), '内联徽章应使用 span 而非块级 div');
   // 仅 tooltip title 保留原指令，正文中不再直接出现 `/skill:gemini-frontend-design`
   assert.equal(html.includes('>/skill:gemini-frontend-design'), false);
   assert.equal(html.includes('title="调用技能：/skill:gemini-frontend-design"'), true);
@@ -912,4 +922,67 @@ test('MessageBubbleRow / QueuedMessageRow：将 slashCommand 渲染为结构化�
   assert.ok(queueHtml.includes('>Claude Code<'));
   assert.ok(queueHtml.includes('>修复报错<'));
   assert.equal(queueHtml.includes('/claude-code'), false);
+});
+
+test('extractSlashQuery / applySlashInsert / composeSlashSubmit：支持在已有正文前补输斜杠并保留正文', () => {
+  // 光标位于正文前刚输入的 / 后：即使后面已有空格、换行或路径斜杠，也照常弹出命令面板
+  assert.equal(extractSlashQuery('/帮我review 一下', 1), '/');
+  assert.equal(extractSlashQuery('/s帮我review 一下', 2), '/s');
+  assert.equal(extractSlashQuery('/sk帮我review 一下', 3), '/sk');
+  assert.equal(extractSlashQuery('/skill:code 帮我review', 11), '/skill:code');
+  assert.equal(extractSlashQuery('/请帮我检查 /home/user/foo', 1), '/');
+  assert.equal(extractSlashQuery('/s\n第二行', 2), '/s');
+  // 光标不在开头命令片段内时退出补全
+  assert.equal(extractSlashQuery('/skill:code-review 帮我review', 24), null);
+  assert.equal(extractSlashQuery('/帮我review', 0), null);
+  assert.equal(extractSlashQuery('/a/b', 4), null);
+  // 不传 cursor 时保持旧语义
+  assert.equal(extractSlashQuery('/skill:code'), '/skill:code');
+  assert.equal(extractSlashQuery('/skill:code '), null);
+
+  // 插入前缀或命令时保留光标后的正文
+  assert.deepEqual(
+    applySlashInsert({ text: '/帮我review', cursor: 1, insert: '/skill:', trailingSpace: false }),
+    { text: '/skill:帮我review', cursor: 7 },
+  );
+  assert.deepEqual(
+    applySlashInsert({ text: '/skill:code帮我review', cursor: 11, insert: '/skill:code-review', trailingSpace: true }),
+    { text: '/skill:code-review 帮我review', cursor: 19 },
+  );
+  assert.deepEqual(
+    applySlashInsert({ text: '/skill:code 帮我review', cursor: 11, insert: '/skill:code-review', trailingSpace: true }),
+    { text: '/skill:code-review 帮我review', cursor: 19 },
+  );
+  assert.deepEqual(
+    applySlashInsert({ text: '/skill:code\n帮我review', cursor: 11, insert: '/skill:code-review', trailingSpace: true }),
+    { text: '/skill:code-review\n帮我review', cursor: 18 },
+  );
+  assert.deepEqual(
+    applySlashInsert({ text: '/skill:code', cursor: 11, insert: '/skill:code-review', trailingSpace: true }),
+    { text: '/skill:code-review ', cursor: 19 },
+  );
+
+  // Enter 直接提交时保留光标后正文
+  assert.equal(
+    composeSlashSubmit({ text: '/skill:code 帮我review', cursor: 11, command: '/skill:code-review' }),
+    '/skill:code-review 帮我review',
+  );
+  assert.equal(
+    composeSlashSubmit({ text: '/skill:帮我review', cursor: 7, command: '/skill:code-review' }),
+    '/skill:code-review 帮我review',
+  );
+  assert.equal(
+    composeSlashSubmit({ text: '/skill:code', cursor: 11, command: '/skill:code-review' }),
+    '/skill:code-review',
+  );
+
+  // 接线防回退：Composer 同步 selectionStart，useComposerSlash 使用光标态查询与插入
+  const composerSrc = readWebSource('features/chat/Composer.tsx');
+  assert.ok(composerSrc.includes('onSelect={handleSelect}'), 'Composer 应监听光标移动以更新 slashCursor');
+  const slashSrc = readWebSource('features/chat/composer/useComposerSlash.tsx');
+  assert.ok(slashSrc.includes('extractSlashQuery(text, slashCursor)'), 'useComposerSlash 应传入光标位置查询斜杠命令');
+  assert.ok(slashSrc.includes('applySlashInsert('), 'useComposerSlash 应使用 applySlashInsert 保留光标后正文');
+  assert.ok(slashSrc.includes('composeSlashSubmit('), 'useComposerSlash 应在 Enter 提交时保留光标后正文');
+  const textSrc = readWebSource('features/chat/composer/useComposerText.ts');
+  assert.ok(textSrc.includes('pendingSelectionRef'), 'useComposerText 应在受控更新提交后同步落位光标');
 });
