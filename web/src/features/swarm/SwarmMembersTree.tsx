@@ -16,6 +16,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { AcpAgentStatus, ModelInfo, SwarmMemberView, SwarmStatus } from '../../types';
+import { SwarmCoordinatorStrip, type SwarmCoordinatorMeta } from './SwarmCoordinatorStrip';
 import { useI18n } from '../../lib/i18n';
 import { formatAcpPlatformLabel } from '../../lib/acpLabel';
 import { resolveWorkModelLabel } from '../chat/handoff/handoffDescribe';
@@ -104,6 +105,8 @@ export const SwarmMembersTree: React.FC<{
   onViewTranscript: (member: SwarmMemberView) => void;
   onKillMember: (member: SwarmMemberView) => void;
   onSelectModel?: (memberName: string, modelRef: string) => Promise<void>;
+  coordinator?: SwarmCoordinatorMeta;
+  onOpenCoordinatorTranscript?: () => void;
 }> = ({
   swarmStatus,
   roots,
@@ -117,6 +120,8 @@ export const SwarmMembersTree: React.FC<{
   onViewTranscript,
   onKillMember,
   onSelectModel,
+  coordinator,
+  onOpenCoordinatorTranscript,
 }) => {
   const { t, tDynamic } = useI18n();
   const terminal = isSwarmTerminal(swarmStatus);
@@ -304,10 +309,18 @@ export const SwarmMembersTree: React.FC<{
 
   return (
     <div data-testid="swarm-members-tree" className="space-y-1.5 min-w-0">
-      <div className="flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-[12px] font-semibold text-[var(--text-primary)]">
-        <Network className="w-3.5 h-3.5 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
-        <span className="truncate">{t('swarm.members.rootCoordinator')}</span>
-      </div>
+      {coordinator && onOpenCoordinatorTranscript ? (
+        <SwarmCoordinatorStrip
+          coordinator={coordinator}
+          variant="tree-root"
+          onOpenTranscript={onOpenCoordinatorTranscript}
+        />
+      ) : (
+        <div className="flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-[12px] font-semibold text-[var(--text-primary)]">
+          <Network className="w-3.5 h-3.5 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
+          <span className="truncate">{t('swarm.members.rootCoordinator')}</span>
+        </div>
+      )}
       <ul className="ml-3 border-l border-[var(--border-subtle)] space-y-1.5 pt-0.5">
         {roots.map(renderNode)}
       </ul>

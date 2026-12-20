@@ -22,7 +22,8 @@ export function isDispatchToolEntry(entry: ThreadEntry | undefined): boolean {
  * keeps its own banner. Collapsing on `prev` alone used to swallow the second card.
  */
 export function collapsesIntoDispatchCard(entry: ThreadEntry, prev: ThreadEntry | undefined): boolean {
-  return entry.role === 'note' && isDispatchToolEntry(prev);
+  // Structured Swarm notices (paused / closed / coordinator_failed) must never be swallowed by a preceding dispatch tool result.
+  return entry.role === 'note' && !entry.swarmNotice && isDispatchToolEntry(prev);
 }
 
 /**

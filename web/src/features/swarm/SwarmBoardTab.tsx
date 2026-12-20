@@ -4,9 +4,11 @@ import type { SwarmDetailView, SwarmMessageView } from '../../types';
 import { InlineMarkdown } from '../../components/InlineMarkdown';
 import { postSwarmMessage } from '../../lib/api/swarms';
 import {
+  clearPendingBoardLocate,
   fetchSwarmDetail,
   fetchSwarmMessages,
   loadOlderSwarmMessages,
+  openCoordinatorTranscript,
   upsertSwarmMessage,
   useSwarmSelector,
 } from '../../store/swarmStore';
@@ -127,12 +129,21 @@ export const SwarmBoardTab: React.FC<{
     }
   }, []);
 
+  const pendingBoardLocate = useSwarmSelector((s) => s.pendingBoardLocate);
+  const loadedInitial = useSwarmSelector((s) => s.loadedInitialBySwarm[swarm.id] === true);
+
   const handleLocateInChat = useCallback((seq: number) => {
     setLocateHint('');
     setViewMode('chat');
     setFilterMode('all');
     setLocateRequest({ seq, triedLoadOlder: false });
   }, []);
+
+  useEffect(() => {
+    if (!pendingBoardLocate || pendingBoardLocate.swarmId !== swarm.id || !loadedInitial) return;
+    handleLocateInChat(pendingBoardLocate.seq);
+    clearPendingBoardLocate();
+  }, [pendingBoardLocate, swarm.id, loadedInitial, handleLocateInChat]);
 
   useEffect(() => {
     if (!locateRequest || viewMode !== 'chat' || filterMode !== 'all') return;
@@ -603,9 +614,21 @@ export const SwarmBoardTab: React.FC<{
                   </div>
                   <div className="flex-1 min-w-0 space-y-1">
                     <div className="flex items-center flex-wrap gap-1.5 text-[11px] text-[var(--text-muted)] leading-none">
-                      <span className="font-semibold text-[var(--text-primary)] break-all">
-                        {authorLabel(msg.author)}
-                      </span>
+                      {msg.author === 'coordinator' && swarm.coordinatorWorkConversationId?.trim() ? (
+                        <button
+                          type="button"
+                          data-testid="swarm-board-coordinator-link"
+                          onClick={() => openCoordinatorTranscript(swarm.id)}
+                          title={t('swarm.coordinator.openTranscript')}
+                          className="font-semibold text-[var(--text-primary)] hover:text-[var(--accent-brand)] hover:underline break-all cursor-pointer"
+                        >
+                          {authorLabel(msg.author)}
+                        </button>
+                      ) : (
+                        <span className="font-semibold text-[var(--text-primary)] break-all">
+                          {authorLabel(msg.author)}
+                        </span>
+                      )}
                       <span className="px-1.5 py-0.5 rounded bg-[var(--bg-hover)] text-[10px] text-[var(--text-secondary)] whitespace-nowrap shrink-0">
                         {parsed.isAutoFallback ? t('swarm.board.autoSummary') : msgKindLabel(msg.kind)}
                       </span>
@@ -691,6 +714,7 @@ export const SwarmBoardTab: React.FC<{
         <SwarmBoardComposer
           swarmStatus={swarm.status}
           aliveMembers={aliveMembers}
+          noMentionTitle={swarm.coordinatorWorkConversationId?.trim() ? t('swarm.coordinator.noMentionWorkSessionTitle') : undefined}
           draft={draft}
           onDraftChange={setDraft}
           urgent={urgent}

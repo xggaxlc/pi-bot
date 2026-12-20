@@ -217,6 +217,26 @@ export function formatShortClock(ts: number, nowMs: number = Date.now()): string
   return `${hh}:${mm}`;
 }
 
+/** Transcript clock with seconds and cross-day `M/D ` prefix (empty string on invalid timestamps). */
+export function formatTranscriptClock(ts: number, nowMs: number = Date.now()): string {
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const d = new Date(ts);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  if (Number.isFinite(nowMs)) {
+    const now = new Date(nowMs);
+    const isToday =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    if (!isToday) {
+      return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}:${ss}`;
+    }
+  }
+  return `${hh}:${mm}:${ss}`;
+}
+
 export function formatRemainingDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return '';
   const totalMin = Math.ceil(ms / 60_000);

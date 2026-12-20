@@ -16,6 +16,7 @@ export const SwarmBoardComposer: React.FC<{
   sending: boolean;
   error: string;
   onSend: () => void;
+  noMentionTitle?: string;
 }> = ({
   swarmStatus,
   aliveMembers,
@@ -28,6 +29,7 @@ export const SwarmBoardComposer: React.FC<{
   sending,
   error,
   onSend,
+  noMentionTitle,
 }) => {
   const { t } = useI18n();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -111,7 +113,11 @@ export const SwarmBoardComposer: React.FC<{
         <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 min-w-0">
           <span>{t('swarm.board.resetHint')}</span>
           {showNoMentionHint && (
-            <span data-testid="swarm-board-no-mention-hint" className="text-amber-700 dark:text-amber-300">
+            <span
+              data-testid="swarm-board-no-mention-hint"
+              title={noMentionTitle}
+              className="text-amber-700 dark:text-amber-300"
+            >
               · {t('swarm.board.noMentionHint')}
             </span>
           )}
