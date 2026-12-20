@@ -175,7 +175,7 @@ export const zhHansSwarm = {
   'swarm.coordinator.noteWorkSession': '协调者：独立工作会话',
   'swarm.coordinator.rootWorkSession': '协调者 · 独立工作会话',
   'swarm.coordinator.notMemberCount': '不计入成员数',
-  'swarm.coordinator.noWorkSessionHint': '在当前主对话',
+  'swarm.coordinator.noWorkSessionHint': '未启用独立工作会话',
   'swarm.coordinator.status.idle': '待命',
   'swarm.coordinator.status.working': '工作中',
   'swarm.coordinator.status.failed': '协调者失败',

@@ -27,6 +27,10 @@ export interface SwarmRuntimeAbortPlan {
     logAbortError?: boolean;
     restoreStopped?: { swarmId: string; memberName: string; at: number; publish: boolean };
   }>;
+  backgroundJobStops?: Array<{
+    conversationId: string;
+    reason: string;
+  }>;
 }
 
 export interface SwarmPostMessageOptions {
@@ -54,7 +58,7 @@ export async function prepareSwarmAbortActiveWork(
   db: DatabaseSync,
   swarmId: string,
   at: number,
-  options: { excludeMember?: string } | undefined,
+  options: { excludeMember?: string; backgroundJobStopReason?: string } | undefined,
   hooks: SwarmAbortPrepareHooks,
 ): Promise<SwarmRuntimeAbortPlan> {
   cancelQueuedSwarmWakesForSwarm(db, swarmId, at);
@@ -68,7 +72,12 @@ export async function prepareSwarmAbortActiveWork(
     workingNames.add(wake.memberName);
   }
   const exclude = options?.excludeMember;
-  const plan: SwarmRuntimeAbortPlan = { runtimeTaskIds: [], members: [] };
+  const bgReason = options?.backgroundJobStopReason;
+  const plan: SwarmRuntimeAbortPlan = {
+    runtimeTaskIds: [],
+    members: [],
+    ...(bgReason ? { backgroundJobStops: [] } : {}),
+  };
 
   // 协调者工作会话（`swc:`）与成员一样在中止/暂停时释放挂起的待审批与待跟进，避免永远悬挂。
   const workConversationId = getSwarmRow(db, swarmId)?.coordinatorWorkConversationId.trim() ?? '';
@@ -78,6 +87,7 @@ export async function prepareSwarmAbortActiveWork(
     // 真正中止工作会话里正在跑的回合（含 swcoord 决定卡回答直接唤醒的回合）；协调者工具内自暂停保持豁免。
     if (exclude !== 'coordinator') {
       plan.members.push({ conversationId: workConversationId, abortConversation: true });
+      if (bgReason) plan.backgroundJobStops?.push({ conversationId: workConversationId, reason: bgReason });
     }
   }
 
@@ -99,6 +109,9 @@ export async function prepareSwarmAbortActiveWork(
         ? { restoreStopped: { swarmId, memberName: member.name, at, publish: true } }
         : {}),
     });
+    if (bgReason && member.state !== 'killed') {
+      plan.backgroundJobStops?.push({ conversationId: member.conversationId, reason: bgReason });
+    }
     if (abortConversation) {
       const updated = updateSwarmMemberStateRow(db, swarmId, member.name, {
         state: 'stopped',
@@ -134,6 +147,7 @@ export interface SwarmAbortExecuteHost {
   db: DatabaseSync;
   harness(): Harness;
   abortAcpRun(conversationId: string): Promise<void>;
+  stopBackgroundJobsForConversation?(conversationId: string, reason?: string): Promise<unknown>;
   onMemberStopped?(swarmId: string, member: SwarmMemberView): void;
 }
 
@@ -175,6 +189,14 @@ export async function executeSwarmRuntimeAbortPlan(
         });
         if (updated && restore.publish) host.onMemberStopped?.(restore.swarmId, updated);
       }
+    }
+  }
+  // 先中止活跃回合再停后台作业，避免等待作业退出期间回合又拉起新作业；且全部在锁外执行，失败只记 warn。
+  for (const bg of plan.backgroundJobStops ?? []) {
+    try {
+      await host.stopBackgroundJobsForConversation?.(bg.conversationId, bg.reason);
+    } catch (error) {
+      log.warn(`stopping background jobs for swarm conversation ${bg.conversationId} failed`, error);
     }
   }
 }

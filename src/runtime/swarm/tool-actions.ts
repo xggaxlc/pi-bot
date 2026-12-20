@@ -23,6 +23,11 @@ export interface SwarmToolResult {
   isError?: boolean;
 }
 
+export const SWARM_ACTION_DESCRIPTION_DM =
+  '操作类型：create / status / models / add / model / overview / pause / resume / kill / close（create 仅在用户明确要求开启 Swarm 时使用）。';
+export const SWARM_ACTION_DESCRIPTION_COORDINATOR =
+  '操作类型：status / models / add / model / overview / pause / resume / kill / close（工作会话不能 create）。';
+
 const BOARD_KINDS = new Set<SwarmMessageKind>(['brief', 'update', 'question', 'handoff', 'verdict']);
 const GROUP_STATUSES = new Set<SwarmOverviewGroupStatus>(['pending', 'in_progress', 'done', 'blocked']);
 

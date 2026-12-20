@@ -1093,15 +1093,19 @@ test('原生→ACP 切换：Phase 2 ACP 协调者继续使用独立工作会话�
   assert.equal(calls[0].acpAgentId, 'fake-acp');
 });
 
-test('暂停/收口中止协调者工作会话回合并停后台作业；协调者工具内自暂停不自断', async () => {
+test('暂停/收口中止协调者工作会话回合并停后台作业（含存活成员、锁外执行与失败容错）；协调者工具内自暂停豁免自身', async () => {
+  const eventsOrder: string[] = [];
   const aborted: string[] = [];
   const acpAborted: string[] = [];
   const stoppedJobs: Array<{ conversationId: string; reason?: string }> = [];
+  let onStopBg: ((cid: string) => Promise<void>) | undefined;
   const fakeHarness = {
     async conversation(cid: unknown) {
+      const id = String(cid);
       return {
         async abort() {
-          aborted.push(String(cid));
+          eventsOrder.push(`abort:${id}`);
+          aborted.push(id);
         },
         async submit() {
           return { async wait() { return { entry: 1 }; } };
@@ -1121,36 +1125,95 @@ test('暂停/收口中止协调者工作会话回合并停后台作业；协调�
       acpAborted.push(cid);
     },
     stopBackgroundJobsForConversation: async (cid, reason) => {
+      eventsOrder.push(`stopBg:${cid}`);
       stoppedJobs.push({ conversationId: cid, ...(reason ? { reason } : {}) });
+      await onStopBg?.(cid);
     },
     disableStallMonitor: true,
   });
 
-  // 1) 用户暂停：中止工作会话回合（native conv.abort + ACP abort）+ 停工作会话后台作业 + 不碰 DM。
+  // 1) 用户暂停：中止工作会话回合（native conv.abort + ACP abort）+ 锁外先中止再停工作会话及存活成员后台作业 + 跳过 killed 与 DM。
   {
-    const { dm, swarmId } = await createSwarm('AbortPause');
+    const { botId, dm, swarmId } = await createSwarm('AbortPause');
     const workCid = await platform.swarms.ensureCoordinatorWorkConversation(swarmId);
+    const aliveCid = `sw:${swarmId}:alive`;
+    const killedCid = `sw:${swarmId}:killed`;
+    insertSwarmMemberRow(platform.db.db, {
+      swarmId,
+      name: 'alive',
+      botId,
+      conversationId: aliveCid,
+      role: 'worker',
+      workspaceMode: 'inherit',
+      now: Date.now(),
+    });
+    insertSwarmMemberRow(platform.db.db, {
+      swarmId,
+      name: 'dead',
+      botId,
+      conversationId: killedCid,
+      role: 'worker',
+      workspaceMode: 'inherit',
+      now: Date.now(),
+    });
+    updateSwarmMemberStateRow(platform.db.db, swarmId, 'dead', { state: 'killed', now: Date.now() });
+    eventsOrder.length = 0;
     aborted.length = 0;
     acpAborted.length = 0;
     stoppedJobs.length = 0;
+    let nestedPauseChanged: boolean | undefined;
+    let sawLockFree = false;
+    onStopBg = async (cid) => {
+      if (cid === workCid && !sawLockFree) {
+        sawLockFree = true;
+        // 若停后台作业仍在变更锁内，这里会永久死锁。
+        const nested = await svc.pauseSwarm(swarmId, 'nested');
+        nestedPauseChanged = nested.changed;
+      }
+      if (cid === aliveCid) {
+        throw new Error('simulated bg stop failure');
+      }
+    };
     const paused = await svc.pauseSwarm(swarmId, 'user_paused');
+    onStopBg = undefined;
     assert.equal(paused.ok, true);
     assert.equal(paused.changed, true);
+    assert.equal(sawLockFree, true);
+    assert.equal(nestedPauseChanged, false, '停后台作业必须在 Swarm 变更锁之外执行');
     assert.ok(aborted.includes(workCid), 'pause 应中止协调者工作会话回合');
     assert.ok(acpAborted.includes(workCid), 'pause 应清协调者工作会话 ACP 回合');
+    const abortIdx = eventsOrder.indexOf(`abort:${workCid}`);
+    const stopIdx = eventsOrder.indexOf(`stopBg:${workCid}`);
+    assert.ok(abortIdx >= 0 && stopIdx > abortIdx, 'pause 应先中止回合再停后台作业');
     assert.ok(
       stoppedJobs.some((job) => job.conversationId === workCid && job.reason === 'Swarm已暂停'),
       'pause 应停协调者工作会话后台作业',
     );
+    assert.ok(
+      stoppedJobs.some((job) => job.conversationId === aliveCid && job.reason === 'Swarm已暂停'),
+      'pause 应停存活成员后台作业',
+    );
+    assert.equal(stoppedJobs.some((job) => job.conversationId === killedCid), false, 'pause 跳过已终止成员');
     assert.equal(aborted.includes(dm), false, 'pause 不碰用户主对话');
     assert.equal(acpAborted.includes(dm), false);
     assert.equal(stoppedJobs.some((job) => job.conversationId === dm), false, 'pause 不停用户主对话后台作业');
   }
 
-  // 2) 协调者工具内自暂停（excludeMember: 'coordinator'）：不中止工作会话、不停工作会话后台作业。
+  // 2) 协调者工具内自暂停（excludeMember: 'coordinator'）：不中止工作会话、不停工作会话后台作业，但仍停存活成员后台作业。
   {
     const { botId, swarmId } = await createSwarm('AbortSelfPause');
     const workCid = await platform.swarms.ensureCoordinatorWorkConversation(swarmId);
+    const aliveCid = `sw:${swarmId}:self-alive`;
+    insertSwarmMemberRow(platform.db.db, {
+      swarmId,
+      name: 'alive',
+      botId,
+      conversationId: aliveCid,
+      role: 'worker',
+      workspaceMode: 'inherit',
+      now: Date.now(),
+    });
+    eventsOrder.length = 0;
     aborted.length = 0;
     acpAborted.length = 0;
     stoppedJobs.length = 0;
@@ -1163,16 +1226,25 @@ test('暂停/收口中止协调者工作会话回合并停后台作业；协调�
     assert.equal(aborted.includes(workCid), false, '协调者自暂停不自杀工作会话');
     assert.equal(acpAborted.includes(workCid), false);
     assert.equal(stoppedJobs.some((job) => job.conversationId === workCid), false, '协调者自暂停不停工作会话后台作业');
+    assert.ok(
+      stoppedJobs.some((job) => job.conversationId === aliveCid && job.reason === 'Swarm已暂停'),
+      '协调者自暂停仍应停存活成员后台作业',
+    );
   }
 
-  // 3) 收口：中止工作会话回合 + 停工作会话后台作业。
+  // 3) 收口：中止工作会话回合 + 停工作会话后台作业（reject 仅记日志不影响收口成功）。
   {
     const { swarmId } = await createSwarm('AbortClose');
     const workCid = await platform.swarms.ensureCoordinatorWorkConversation(swarmId);
+    eventsOrder.length = 0;
     aborted.length = 0;
     acpAborted.length = 0;
     stoppedJobs.length = 0;
+    onStopBg = async () => {
+      throw new Error('simulated close bg stop failure');
+    };
     const closed = await svc.closeSwarm({ swarmId, outcome: 'completed', summary: 'done' });
+    onStopBg = undefined;
     assert.equal(closed.ok, true);
     assert.ok(aborted.includes(workCid), 'close 应中止协调者工作会话回合');
     assert.ok(acpAborted.includes(workCid), 'close 应清协调者工作会话 ACP 回合');

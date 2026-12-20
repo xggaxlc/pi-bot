@@ -287,11 +287,10 @@ export async function pauseSwarmControl(
     const at = ctx.now();
     ctx.monitor.clearSwarm(swarmId);
     updateSwarmStatusRow(ctx.deps.db.db, swarmId, { status: 'paused', pauseReason: reason, now: at });
-    runtimePlan = await ctx.router.prepareAbortActiveWork(swarmId, at, options);
-    const workConversationId = swarm.coordinatorWorkConversationId.trim();
-    if (workConversationId && options?.excludeMember !== 'coordinator') {
-      await ctx.deps.stopBackgroundJobsForConversation?.(workConversationId, 'Swarm已暂停').catch(() => {});
-    }
+    runtimePlan = await ctx.router.prepareAbortActiveWork(swarmId, at, {
+      ...options,
+      backgroundJobStopReason: 'Swarm已暂停',
+    });
     const { message } = appendSwarmMessageTx(ctx.deps.db.db, {
       swarmId,
       author: 'system',
@@ -453,7 +452,9 @@ export async function closeSwarmControl(
       plan.runtimeTaskIds.push(...ctx.router.collectRunningWakeAbortsForMember(swarm.id, member.name, at));
       ctx.deps.releaseApprovals?.(member.conversationId);
       await ctx.deps.cancelFollowUpsForConversation?.(member.conversationId).catch(() => {});
-      await ctx.deps.stopBackgroundJobsForConversation?.(member.conversationId, 'Swarm已结束').catch(() => {});
+      await ctx.deps.stopBackgroundJobsForConversation?.(member.conversationId, 'Swarm已结束').catch((error) => {
+        log.warn(`stopping background jobs for swarm member ${member.conversationId} during close failed`, error);
+      });
       const abortConversation =
         member.state !== 'killed' && (workingNames.has(member.name) || member.state === 'working');
       plan.members.push({
@@ -476,7 +477,9 @@ export async function closeSwarmControl(
     if (workConversationId) {
       ctx.deps.releaseApprovals?.(workConversationId);
       await ctx.deps.cancelFollowUpsForConversation?.(workConversationId).catch(() => {});
-      await ctx.deps.stopBackgroundJobsForConversation?.(workConversationId, 'Swarm已结束').catch(() => {});
+      await ctx.deps.stopBackgroundJobsForConversation?.(workConversationId, 'Swarm已结束').catch((error) => {
+        log.warn(`stopping background jobs for coordinator work session ${workConversationId} during close failed`, error);
+      });
       if (input.excludeMember !== 'coordinator') {
         plan.members.push({ conversationId: workConversationId, abortConversation: true });
       }

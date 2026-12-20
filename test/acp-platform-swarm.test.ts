@@ -225,6 +225,62 @@ test('1. buildToolDefinitions 末尾追加 4 个固定顺序的 Swarm 工具，s
   assert.match((dmReportTool.inputSchema as any).properties.kind.description, /主对话与协调者工作会话只用此项/);
 });
 
+test('1b. AcpPlatformBridge tools/list：按 sessionKind 下发 dm / swarm_coordinator / swarm 工具定义', async () => {
+  const bridge = new AcpPlatformBridge(() => undefined);
+  const fetchMcpTools = async (
+    context: { botId: string; conversationId: string; sessionKind: 'dm' | 'swarm_coordinator' | 'swarm' },
+  ) => {
+    const servers = await bridge.getOrCreateSessionServers(context);
+    const mcpRes = await fetch(servers.http.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...Object.fromEntries(servers.http.headers.map((h) => [h.name, h.value])),
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+    assert.equal(mcpRes.status, 200);
+    const mcpBody = (await mcpRes.json()) as { result: { tools: Array<{ name: string; description: string; inputSchema: any }> } };
+    const httpListUrl = servers.http.url.replace(/\/mcp$/, '/tools/list');
+    const httpRes = await fetch(httpListUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...Object.fromEntries(servers.http.headers.map((h) => [h.name, h.value])),
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(httpRes.status, 200);
+    const httpBody = (await httpRes.json()) as { tools: Array<{ name: string; description: string; inputSchema: any }> };
+    assert.deepEqual(mcpBody.result.tools, httpBody.tools);
+    return mcpBody.result.tools;
+  };
+  try {
+    const coordTools = await fetchMcpTools({ botId: 'bot-1', conversationId: 'swc-list-1', sessionKind: 'swarm_coordinator' });
+    const coordSwarm = coordTools.find((t) => t.name === 'swarm')!;
+    const coordReport = coordTools.find((t) => t.name === 'report_to_user')!;
+    assert.ok(coordSwarm && coordReport);
+    assert.match(coordSwarm.inputSchema.properties.action.description, /工作会话不能 create/);
+    assert.equal(coordSwarm.inputSchema.properties.action.description.includes('create /'), false);
+    assert.match(coordReport.description, /仅用于挂决定卡/);
+    assert.match(coordReport.description, /不要报进度\/结果\/阻塞/);
+    assert.match(coordReport.inputSchema.properties.kind.description, /仅允许 'decision'/);
+
+    const dmTools = await fetchMcpTools({ botId: 'bot-1', conversationId: 'dm-list-1', sessionKind: 'dm' });
+    const dmSwarm = dmTools.find((t) => t.name === 'swarm')!;
+    const dmReport = dmTools.find((t) => t.name === 'report_to_user')!;
+    assert.match(dmSwarm.inputSchema.properties.action.description, /create \//);
+    assert.match(dmReport.description, /主对话与 Swarm 协调者工作会话仅限挂决定卡/);
+
+    const memberTools = await fetchMcpTools({ botId: 'bot-1', conversationId: 'sw-list-1', sessionKind: 'swarm' });
+    assert.equal(memberTools.some((t) => t.name === 'report_to_user'), false);
+    const memberSwarm = memberTools.find((t) => t.name === 'swarm')!;
+    assert.equal(memberSwarm.inputSchema.properties.action.description.includes('create'), false);
+  } finally {
+    await bridge.dispose();
+  }
+});
+
 test('2. allowedToolsForKind：dm 与 swarm_coordinator 拿全部 4 个 + report_to_user；swarm 拿受控 swarm + 消息板 3 个 + 通用工具；其它会话不暴露 Swarm 工具', () => {
   const dm = allowedToolsForKind('dm');
   for (const name of SWARM_TOOL_NAMES) assert.equal(dm.has(name), true, `dm 应包含 ${name}`);

@@ -92,6 +92,7 @@ export class SwarmService {
         now: deps.now,
         releaseApprovals: deps.releaseApprovals,
         cancelFollowUpsForConversation: deps.cancelFollowUpsForConversation,
+        stopBackgroundJobsForConversation: deps.stopBackgroundJobsForConversation,
         abortAcpConversation: deps.abortAcpConversation,
         hasBot: (botId) => Boolean(deps.store.getBot(botId)),
         coordinatorTarget: (swarmId) => this.coordinatorWork.ensure(swarmId),
