@@ -13,12 +13,16 @@ import type { BotDb } from '../db.js';
 import { sameDecisionAnswer } from '../db/decisions.js';
 import type { ClosedByTextDecision } from '../db/decisions.js';
 import type {
+  BotConfig,
   TaskStatus,
   WorkDecision,
   WorkDecisionAnswer,
   WorkDecisionClosedReason,
   WorkDecisionQuestionAnswer,
 } from '../domain/types.js';
+import type { ThreadDoc } from '../domain/docs.js';
+import type { AcpBridgeSessionKind } from './acp-platform-bridge.js';
+import { sessionKindOfTaskId } from './acp/direct-chat/shared.js';
 import { createLogger } from '../log.js';
 import { codePoints } from './collab-service.js';
 import { SWARM_COORDINATOR_DECISION_WORK_PREFIX } from './collab-service/report.js';
@@ -38,6 +42,18 @@ export interface WorkDecisionsDeps {
   /** D259：主对话卡片 hold 期间，答案要插到队列最前再放开 drain。 */
   withCardHoldDelivery?(conversationId: string, fn: () => Promise<void>): Promise<void>;
   submitPriorityInput?(conversation: Conversation, draft: SubmissionDraft): Promise<void>;
+  /** 判定提问会话所属 Bot / 线程；ACP 会话不消费 durable input，需要显式唤醒入口。 */
+  whoIs?(conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }>;
+  /** ACP direct 会话的决定卡答案：走 ACP 队列（仍带 `app.work-answer` 证据）唤醒工作会话。 */
+  deliverAcpWorkAnswer?(input: {
+    conversation: Conversation;
+    conversationId: string;
+    bot: BotConfig;
+    modelPrompt: string;
+    displayText: string;
+    sessionKind: AcpBridgeSessionKind;
+    deferredEntry: { kind: string; data: JsonValue };
+  }): Promise<void> | void;
   /** Swarm 协作房间状态与决定卡回调（自动暂停卡 `workId = swarm:<swarmId>`，协调者决定卡 `workId = swcoord:<swarmId>`）。 */
   swarmStatusOf?(swarmId: string): TaskStatus | undefined;
   onSwarmDecision?(swarmId: string, answer: WorkDecisionAnswer): Promise<{ ok: boolean; error?: string } | void>;
@@ -324,23 +340,40 @@ export class WorkDecisions {
         } else try {
           const asker = await this.deps.harness().conversation(conversationIdOf(row.askerConversationId), ctx);
           if (!asker) throw new Error(`asker conversation ${row.askerConversationId} is gone`);
-          const draft = {
-            type: 'input' as const,
-            requestId: `decision:${input.progressId}`,
-            whenBusy: 'followUp' as const,
-            content: deliveryContent,
-            entry: {
-              kind: 'app.work-answer',
-              data: {
-                progressId: input.progressId,
-                workId: row.workId,
-                ...candidateAnswer,
-                at: now,
-              } as unknown as JsonValue,
-            },
-          };
-          if (this.deps.submitPriorityInput) await this.deps.submitPriorityInput(asker, draft);
-          else await asker.submit(draft, ctx);
+          const entryData = {
+            progressId: input.progressId,
+            workId: row.workId,
+            ...candidateAnswer,
+            at: now,
+          } as unknown as JsonValue;
+          const askerInfo =
+            this.deps.whoIs && this.deps.deliverAcpWorkAnswer
+              ? await this.deps.whoIs(row.askerConversationId)
+              : undefined;
+          if (askerInfo && askerInfo.bot.acpAgentId?.trim() && this.deps.deliverAcpWorkAnswer) {
+            await this.deps.deliverAcpWorkAnswer({
+              conversation: asker,
+              conversationId: row.askerConversationId,
+              bot: askerInfo.bot,
+              modelPrompt: deliveryContent,
+              displayText: deliveryContent,
+              sessionKind: sessionKindOfTaskId(askerInfo.thread?.taskId ?? ''),
+              deferredEntry: { kind: 'app.work-answer', data: entryData },
+            });
+          } else {
+            const draft = {
+              type: 'input' as const,
+              requestId: `decision:${input.progressId}`,
+              whenBusy: 'followUp' as const,
+              content: deliveryContent,
+              entry: {
+                kind: 'app.work-answer',
+                data: entryData,
+              },
+            };
+            if (this.deps.submitPriorityInput) await this.deps.submitPriorityInput(asker, draft);
+            else await asker.submit(draft, ctx);
+          }
         } catch (error) {
           // Nothing was delivered, so reset the answer columns and keep the card row for retries. A retry reuses
           // the same request id, so it cannot deliver twice; sqlite and pi-durable are deliberately not in one tx.

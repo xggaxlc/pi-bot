@@ -663,9 +663,12 @@ export function createAcpPermissionHandler(
     if (mode === 'follow_policy' && verdict.decision === 'allow' && !mapped.forceAsk) {
       return selectAllowPermissionOutcome(options, false);
     }
-    // 注意：与 routine 不同，Swarm 成员在 follow_policy 下复用 backgroundApproval 策略（默认 auto_allow），
+    // 注意：与 routine 不同，Swarm 成员/协调者工作会话在 follow_policy 下复用 backgroundApproval 策略（默认 auto_allow），
     // backgroundApproval='ask' 仍会 defer 审批卡；仅当智能体自身权限模式显式为 ask 时在此 fail-closed。
-    if (mode === 'ask' && (input.sessionKind === 'routine' || input.sessionKind === 'swarm')) {
+    if (
+      mode === 'ask' &&
+      (input.sessionKind === 'routine' || input.sessionKind === 'swarm' || input.sessionKind === 'swarm_coordinator')
+    ) {
       input.services.db.audit({
         botId: input.botId,
         conversationId: input.conversationId,
@@ -676,7 +679,9 @@ export function createAcpPermissionHandler(
         detail:
           input.sessionKind === 'routine'
             ? '定时任务无人值守，无法等待 ACP 权限审批。'
-            : 'Swarm 成员会话权限模式为 ask，无法等待 ACP 权限审批。',
+            : input.sessionKind === 'swarm_coordinator'
+              ? 'Swarm 协调者会话权限模式为 ask，无法等待 ACP 权限审批。'
+              : 'Swarm 成员会话权限模式为 ask，无法等待 ACP 权限审批。',
       });
       return selectRejectPermissionOutcome(options);
     }

@@ -15,6 +15,7 @@ import {
   listQueuedSwarmWakes,
   listRunningSwarmWakes,
   markSwarmWakeRunning,
+  setSwarmCoordinatorWorkConversation,
   setSwarmWakeRuntimeTaskId,
   updateSwarmMemberStateRow,
 } from '../src/db/swarms.js';
@@ -627,4 +628,149 @@ test('abortActiveWork / closeSwarmControl 对非 working 成员也无条件调 a
   assert.equal(closed.ok, true);
   assert.deepEqual(abortedAcp, [memberConversations.dev]);
   assert.equal(abortedAcp.includes(coordinatorConversationId), false);
+});
+
+
+test('ACP 独立协调者工作会话：传 sessionKind swarm_coordinator / taskId swc: / cancelOnTimeout:true / signal，不走零发帖兜底', async () => {
+  const now = 1_700_101_000_000;
+  const { coordinatorConversationId } = seedSwarm('sw_acp_coord_work', ['dev'], { botId: 'bot-acp' }, now);
+  const workCid = '9901';
+  setSwarmCoordinatorWorkConversation(sql, 'sw_acp_coord_work', workCid, now);
+  seedWake('sw_acp_coord_work', 'coordinator', 'wk_acp_coord_work_1', now);
+  const { harness, writes, aborts } = makeConversationRecorder();
+  const calls: SwarmAcpTurnInput[] = [];
+  const fallbacks: unknown[] = [];
+  const controller = new AbortController();
+  const task = createSwarmTurnTask({
+    db: botDb,
+    store: fakeStore({ 'bot-acp': { id: 'bot-acp', name: 'ACP 协调', acpAgentId: 'fake-acp' } }),
+    harness: () => harness,
+    threads: () => ({ ensureAgentChange: async () => false, refreshMemory: async () => {} }) as any,
+    callbacks: {
+      ...baseCallbacks,
+      autoPostFallbackReply: async (...args) => {
+        fallbacks.push(args);
+      },
+    },
+    runAcpTurn: async (input) => {
+      calls.push(input);
+      return { status: 'completed', text: 'internal coordinator reply' };
+    },
+    now: () => now + 1,
+  });
+  const terminal = await runTurnTask(
+    task,
+    { swarmId: 'sw_acp_coord_work', wakeId: 'wk_acp_coord_work_1', memberName: 'coordinator' },
+    now,
+    controller.signal,
+  );
+  assert.equal(terminal.outcome.result.status, 'done');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.conversationId, workCid);
+  assert.notEqual(calls[0]!.conversationId, coordinatorConversationId);
+  assert.equal(calls[0]!.sessionKind, 'swarm_coordinator');
+  assert.equal(calls[0]!.taskId, 'swc:sw_acp_coord_work');
+  assert.equal(calls[0]!.cancelOnTimeout, true);
+  assert.equal(calls[0]!.signal, controller.signal);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0]!.conversationId, workCid);
+  assert.equal((writes[0]!.input.entry as { kind: string }).kind, 'app.swarm-wake');
+  assert.equal(fallbacks.length, 0, '协调者不走成员零发帖兜底');
+  assert.deepEqual(aborts, []);
+});
+
+test('ACP 独立协调者工作会话：超时文案标记已停止；abort 时信号真正传到 ACP 回合', async () => {
+  const now = 1_700_101_100_000;
+  seedSwarm('sw_acp_coord_work_to', ['dev'], { botId: 'bot-acp' }, now);
+  setSwarmCoordinatorWorkConversation(sql, 'sw_acp_coord_work_to', '9902', now);
+  seedWake('sw_acp_coord_work_to', 'coordinator', 'wk_acp_coord_work_to', now);
+  const { harness } = makeConversationRecorder();
+  const toTask = createSwarmTurnTask({
+    db: botDb,
+    store: fakeStore({ 'bot-acp': { id: 'bot-acp', name: 'ACP 协调', acpAgentId: 'fake-acp' } }),
+    harness: () => harness,
+    threads: () => ({ ensureAgentChange: async () => false, refreshMemory: async () => {} }) as any,
+    callbacks: baseCallbacks,
+    runAcpTurn: async () => ({ status: 'timeout', text: '', error: '超时' }),
+    now: () => now + 1,
+  });
+  const toTerminal = await runTurnTask(
+    toTask,
+    { swarmId: 'sw_acp_coord_work_to', wakeId: 'wk_acp_coord_work_to', memberName: 'coordinator' },
+    now,
+  );
+  assert.equal(toTerminal.outcome.result.status, 'failed');
+  assert.equal(getSwarmWakeRow(sql, 'wk_acp_coord_work_to')?.error, '本轮执行超时，已停止。');
+
+  seedSwarm('sw_acp_coord_work_ab', ['dev'], { botId: 'bot-acp' }, now);
+  setSwarmCoordinatorWorkConversation(sql, 'sw_acp_coord_work_ab', '9903', now);
+  seedWake('sw_acp_coord_work_ab', 'coordinator', 'wk_acp_coord_work_ab', now);
+  const controller = new AbortController();
+  let seenSignalAborted = false;
+  const abortTask = createSwarmTurnTask({
+    db: botDb,
+    store: fakeStore({ 'bot-acp': { id: 'bot-acp', name: 'ACP 协调', acpAgentId: 'fake-acp' } }),
+    harness: () => harness,
+    threads: () => ({ ensureAgentChange: async () => false, refreshMemory: async () => {} }) as any,
+    callbacks: baseCallbacks,
+    runAcpTurn: (input) =>
+      new Promise<SwarmAcpTurnOutcome>((resolve) => {
+        assert.ok(input.signal, '独立协调者工作会话必须收到 abort signal');
+        input.signal.addEventListener('abort', () => {
+          seenSignalAborted = true;
+          resolve({ status: 'cancelled', text: '' });
+        }, { once: true });
+      }),
+    now: () => now + 1,
+  });
+  const pending = runTurnTask(
+    abortTask,
+    { swarmId: 'sw_acp_coord_work_ab', wakeId: 'wk_acp_coord_work_ab', memberName: 'coordinator' },
+    now,
+    controller.signal,
+  );
+  await new Promise((r) => setTimeout(r, 10));
+  controller.abort();
+  const abTerminal = await pending;
+  assert.equal(abTerminal.outcome.status, 'aborted');
+  assert.equal(seenSignalAborted, true);
+  assert.equal(getSwarmWakeRow(sql, 'wk_acp_coord_work_ab')?.status, 'cancelled');
+});
+
+test('ACP 独立协调者工作会话丢失自愈：清列、结算 failed 并带 dedicatedCoordinator 通知', async () => {
+  const now = 1_700_101_200_000;
+  seedSwarm('sw_acp_coord_lost', ['dev'], { botId: 'bot-acp' }, now);
+  setSwarmCoordinatorWorkConversation(sql, 'sw_acp_coord_lost', '9904', now);
+  seedWake('sw_acp_coord_lost', 'coordinator', 'wk_acp_coord_lost', now);
+  const failures: Array<{ message: string; options: unknown }> = [];
+  const missingHarness = {
+    async conversation() {
+      return undefined;
+    },
+  } as unknown as import('@earendil-works/pi-durable').Harness;
+  const task = createSwarmTurnTask({
+    db: botDb,
+    store: fakeStore({ 'bot-acp': { id: 'bot-acp', name: 'ACP 协调', acpAgentId: 'fake-acp' } }),
+    harness: () => missingHarness,
+    threads: () => ({ ensureAgentChange: async () => false, refreshMemory: async () => {} }) as any,
+    callbacks: {
+      ...baseCallbacks,
+      notifyWakeFailure: async (_swarmId, _member, message, options) => {
+        failures.push({ message, options });
+      },
+    },
+    runAcpTurn: async () => {
+      throw new Error('should not invoke runAcpTurn when work session missing');
+    },
+    now: () => now + 1,
+  });
+  const terminal = await runTurnTask(
+    task,
+    { swarmId: 'sw_acp_coord_lost', wakeId: 'wk_acp_coord_lost', memberName: 'coordinator' },
+    now,
+  );
+  assert.equal(terminal.outcome.result.status, 'failed');
+  assert.equal(getSwarmRow(sql, 'sw_acp_coord_lost')?.coordinatorWorkConversationId, '');
+  assert.equal(getSwarmWakeRow(sql, 'wk_acp_coord_lost')?.error, '协调者工作会话丢失');
+  assert.deepEqual(failures, [{ message: '协调者工作会话丢失', options: { dedicatedCoordinator: true } }]);
 });

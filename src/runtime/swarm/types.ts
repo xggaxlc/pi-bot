@@ -75,7 +75,7 @@ export type SwarmActivitySubscriber = (conversationId: string, onActivity: () =>
 
 /**
  * ACP 回合钩子（由 platform-wiring 注入；形状与 turn-task.ts 的 `SwarmAcpTurnInput` / `SwarmAcpTurnOutcome` 一致）。
- * `sessionKind: 'dm'` 用于 ACP Bot 协调者回合（`cancelOnTimeout: false`，不得打断用户 DM）；`'swarm'` 用于 ACP 成员回合。
+ * `sessionKind: 'swarm_coordinator'` 用于 ACP 协调者独立工作会话，`'dm'` 用于回退主对话的旧 Swarm 协调者（`cancelOnTimeout: false`，不得打断用户 DM），`'swarm'` 用于 ACP 成员回合。
  * `timeoutMs` 是空闲超时：连续无活动（无流式输出 / 工具调用 / 用量更新）达到该时长才判超时。
  */
 export interface SwarmAcpTurnHookInput {
@@ -84,7 +84,7 @@ export interface SwarmAcpTurnHookInput {
   acpAgentId: string;
   modelPrompt: string;
   displayText: string;
-  sessionKind: 'dm' | 'swarm';
+  sessionKind: 'dm' | 'swarm' | 'swarm_coordinator';
   taskId?: string;
   timeoutMs: number;
   signal?: AbortSignal;

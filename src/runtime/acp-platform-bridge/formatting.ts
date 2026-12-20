@@ -34,7 +34,7 @@ const DM_ONLY_TOOL_NAMES = new Set([
   'routine_cancel_run',
 ]);
 
-/** 任务 / 分身会话唯一的对外出口（D260）；主对话仅用于 kind: 'decision' 挂决定卡。 */
+/** 任务 / 分身会话唯一的对外出口（D260）；主对话与协调者工作会话仅用于 kind: 'decision' 挂决定卡。 */
 const WORKER_ONLY_TOOL_NAMES = new Set([
   'report_to_user',
 ]);
@@ -43,7 +43,7 @@ const ROUTINE_ONLY_TOOL_NAMES = new Set([
   'routine_complete',
 ]);
 
-/** 主对话额外可用的 Swarm 管理与消息板工具；其他会话种类一律不暴露。 */
+/** 主对话与协调者工作会话可用的 Swarm 管理与消息板工具；成员会话走 SWARM_MEMBER_TOOL_NAMES，其余会话不暴露。 */
 const SWARM_DM_TOOL_NAMES = new Set([
   'swarm',
   'swarm_post',
@@ -71,10 +71,10 @@ export const ROUTINE_WRITE_TOOL_NAMES = new Set([
 
 export function allowedToolsForKind(sessionKind: AcpBridgeSessionKind): ReadonlySet<string> {
   const allowed = new Set<string>(COMMON_TOOL_NAMES);
-  if (sessionKind === 'dm') {
+  if (sessionKind === 'dm' || sessionKind === 'swarm_coordinator') {
     for (const name of DM_ONLY_TOOL_NAMES) allowed.add(name);
     for (const name of SWARM_DM_TOOL_NAMES) allowed.add(name);
-    // 主对话保留 `report_to_user` 供 `kind: 'decision'` 挂决定卡；非 decision 会在服务端拒绝并引导直接输出回复。
+    // 主对话与协调者工作会话保留 `report_to_user` 供 `kind: 'decision'` 挂决定卡；非 decision 会在服务端拒绝。
     for (const name of WORKER_ONLY_TOOL_NAMES) allowed.add(name);
   }
   if (sessionKind === 'assignment' || sessionKind === 'subagent') {

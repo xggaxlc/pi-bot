@@ -337,6 +337,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     entryOf: host.entryOf,
     withCardHoldDelivery: host.withCardHoldDelivery,
     submitPriorityInput: host.submitPriorityInput,
+    whoIs: host.whoIs,
+    deliverAcpWorkAnswer: (input) => conversations.deliverAcpWorkAnswer(input),
     // `swarm:<id>`（自动暂停卡）与 `swcoord:<id>`（协调者决定卡）共用同一 Swarm 状态投影。
     swarmStatusOf: (swarmId) => {
       const s = swarms.getSwarm(swarmId);

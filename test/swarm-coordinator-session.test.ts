@@ -313,20 +313,21 @@ test('旧数据无工作会话回退 DM；ensure 失败回退 DM；工作会话�
     assert.equal(getSwarmRow(platform.db.db, id)?.coordinatorWorkConversationId, '');
   }
 
-  // 2b) Phase 1 ACP Bot 保持 DM 回退。
+  // 2b) Phase 2 ACP Bot 同样懒建并使用独立协调者工作会话。
   {
     const acpBot = platform.store.createBot({ name: `CoordAcp-${nameSeq++}`, model, acpAgentId: 'fake-acp' });
     const acpDm = String((await platform.ensureDmThread(acpBot.id)).id);
     const created = await platform.swarms.createSwarm({
       botId: acpBot.id,
       conversationId: acpDm,
-      goal: 'phase1 acp coordinator stays dm',
+      goal: 'phase2 acp coordinator uses work session',
       skipKickoff: true,
     });
     assert.equal(created.ok, true);
     if (created.ok) {
-      assert.equal(await platform.swarms.ensureCoordinatorWorkConversation(created.swarm.id), acpDm);
-      assert.equal(getSwarmRow(platform.db.db, created.swarm.id)?.coordinatorWorkConversationId, '');
+      const workCid = await platform.swarms.ensureCoordinatorWorkConversation(created.swarm.id);
+      assert.notEqual(workCid, acpDm);
+      assert.equal(getSwarmRow(platform.db.db, created.swarm.id)?.coordinatorWorkConversationId, workCid);
     }
   }
 
@@ -986,15 +987,15 @@ test('协调者工作会话插件守卫：swarm-coordinator 插件接受 swc: �
   void botId;
 });
 
-test('原生→ACP 切换：Phase 1 ACP 协调者始终回退 DM（即使已建过工作会话），swc: 不映射为 dm', async () => {
+test('原生→ACP 切换：Phase 2 ACP 协调者继续使用独立工作会话（sessionKind swarm_coordinator）', async () => {
   const { botId, dm, swarmId } = await createSwarm('NativeToAcp');
   const workCid = await platform.swarms.ensureCoordinatorWorkConversation(swarmId);
   assert.notEqual(workCid, dm);
   assert.equal(getSwarmRow(platform.db.db, swarmId)?.coordinatorWorkConversationId, workCid);
 
   platform.store.saveBot({ ...platform.store.getBot(botId)!, acpAgentId: 'fake-acp' });
-  assert.equal(await platform.swarms.ensureCoordinatorWorkConversation(swarmId), dm, 'ensure 对 ACP Bot 返回 DM');
-  assert.equal(getSwarmRow(platform.db.db, swarmId)?.coordinatorWorkConversationId, workCid, '旧列保留但不使用');
+  assert.equal(await platform.swarms.ensureCoordinatorWorkConversation(swarmId), workCid, 'ACP Bot 继续使用工作会话');
+  assert.equal(getSwarmRow(platform.db.db, swarmId)?.coordinatorWorkConversationId, workCid);
 
   const { wakeId } = seedWake(swarmId, 'coordinator', `wk_switch_${swarmId}`, 'after switching to acp');
   const calls: any[] = [];
@@ -1009,13 +1010,13 @@ test('原生→ACP 切换：Phase 1 ACP 协调者始终回退 DM（即使已建�
   });
   assert.equal(terminal.outcome.result.status, 'done');
   assert.equal(writes.length, 1);
-  assert.equal(writes[0]!.conversationId, dm, 'ACP 回合投回 DM，不投进旧 workCid');
+  assert.equal(writes[0]!.conversationId, workCid, 'ACP 回合继续投进 workCid');
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].conversationId, dm);
-  assert.equal(calls[0].sessionKind, 'dm');
-  assert.equal(calls[0].cancelOnTimeout, false);
-  assert.equal(calls[0].signal, undefined);
-  assert.equal(calls[0].taskId, undefined);
+  assert.equal(calls[0].conversationId, workCid);
+  assert.equal(calls[0].sessionKind, 'swarm_coordinator');
+  assert.equal(calls[0].cancelOnTimeout, true);
+  assert.ok(calls[0].signal instanceof AbortSignal, '独立工作会话应透传 abort signal');
+  assert.equal(calls[0].taskId, `swc:${swarmId}`);
   assert.equal(calls[0].acpAgentId, 'fake-acp');
 });
 

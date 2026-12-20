@@ -471,6 +471,7 @@ export async function executeOneTurn(
     let cwd: string;
     let threadCwd: string | undefined;
     let threadParentName: string | undefined;
+    let threadTitle: string | undefined;
     try {
       // 会话线程的 `cwd`（如 Swarm 成员的独立 worktree）优先于智能体配置 / Bot 工作区；边界校验与配置 cwd 同一套。
       const threadDoc = await this.deps.harness()
@@ -479,6 +480,7 @@ export async function executeOneTurn(
       threadCwd = typeof threadDoc?.cwd === 'string' && threadDoc.cwd.trim() ? threadDoc.cwd.trim() : undefined;
       threadParentName =
         typeof threadDoc?.parentName === 'string' ? threadDoc.parentName.trim().toLowerCase() : undefined;
+      threadTitle = typeof threadDoc?.title === 'string' && threadDoc.title.trim() ? threadDoc.title.trim() : undefined;
       cwd = this.resolveWorkingDir(bot, agentId, threadCwd);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -556,6 +558,7 @@ export async function executeOneTurn(
         // 线程带显式 cwd（Swarm worktree 成员）才声称独立 worktree；inherit 成员没有。
         isWorktree: Boolean(threadCwd),
         ...(threadParentName !== undefined ? { parentName: threadParentName } : {}),
+        ...(threadTitle ? { threadTitle } : {}),
       });
 
     const runWithSession = async (sessionIdToUse?: string) => {

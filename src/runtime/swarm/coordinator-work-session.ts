@@ -58,8 +58,7 @@ export class CoordinatorWorkSession {
   }
 
   /**
-   * 懒创建协调者独立工作会话（单飞 + CAS）。任何失败/不支持都回退主对话，绝不让协调者唤醒停摆。
-   * Phase 1 对 ACP 直连 Bot 直接回退主对话（Phase 2 再开 `swarm_coordinator`）。
+   * 懒创建协调者独立工作会话（单飞 + CAS）。任何失败都回退主对话，绝不让协调者唤醒停摆。
    */
   private async open(swarmId: string): Promise<string> {
     const swarm = getSwarmRow(this.deps.db.db, swarmId);
@@ -68,8 +67,6 @@ export class CoordinatorWorkSession {
     if (swarm.status === 'completed' || swarm.status === 'cancelled') return dmConversationId;
     const bot = this.deps.store.getBot(swarm.botId);
     if (!bot) return dmConversationId;
-    // Phase 1 对 ACP Bot 始终回退主对话：即使此前原生模式已建过 `swc:`，也不能把 ACP 回合投进工作会话。
-    if ((bot.acpAgentId ?? '').trim()) return dmConversationId;
     if (swarm.coordinatorWorkConversationId) return swarm.coordinatorWorkConversationId;
     try {
       const dmThreadDoc = await this.deps
