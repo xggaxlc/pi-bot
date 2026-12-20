@@ -27,7 +27,7 @@ const KEY_MESSAGE_KINDS: ReadonlySet<SwarmMessageKind> = new Set<SwarmMessageKin
 ]);
 
 const AUTO_FALLBACK_RE =
-  /^(?:@coordinator\s+)?\[自动代发\]\s*分身\s+\S+\s+本轮结束未主动发帖，以下是最终回复摘要：\s*/;
+  /^(?:@[a-z0-9][a-z0-9_-]{0,23}\s+)?\[自动代发\]\s*分身\s+\S+\s+本轮结束未主动发帖，以下是最终回复摘要：\s*/i;
 
 const CLOSE_SYSTEM_RE = /^Swarm已(收口完成|取消)(?:：([\s\S]+)|。)?$/;
 
@@ -293,4 +293,144 @@ export function isOverviewSummaryRedundant(summary: string, goal: string): boole
   const b = norm(goal);
   if (!a || !b) return false;
   return a === b || (a.length >= 20 && b.includes(a)) || (b.length >= 20 && a.includes(b));
+}
+
+export interface MemberTreeNode {
+  member: SwarmMemberView;
+  children: MemberTreeNode[];
+  orphanParent?: string;
+  descendantCount: number;
+  aliveDescendantCount: number;
+  workingDescendantCount: number;
+  attentionDescendantCount: number;
+}
+
+export function hasMemberHierarchy(
+  members: readonly Pick<SwarmMemberView, 'parentName' | 'depth'>[],
+): boolean {
+  return members.some((m) => Boolean(m.parentName?.trim()) || (m.depth ?? 1) > 1);
+}
+
+export function countAliveDescendants(
+  members: readonly Pick<SwarmMemberView, 'name' | 'parentName' | 'state'>[],
+  rootName: string,
+): number {
+  const root = rootName.trim().toLowerCase();
+  const childrenByParent = new Map<string, typeof members[number][]>();
+  for (const m of members) {
+    const parent = (m.parentName ?? '').trim().toLowerCase();
+    if (!parent) continue;
+    const list = childrenByParent.get(parent);
+    if (list) list.push(m);
+    else childrenByParent.set(parent, [m]);
+  }
+  const visited = new Set<string>([root]);
+  const queue = [root];
+  let count = 0;
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const child of childrenByParent.get(current) ?? []) {
+      const key = child.name.trim().toLowerCase();
+      if (visited.has(key)) continue;
+      visited.add(key);
+      if (child.state !== 'killed') count += 1;
+      queue.push(key);
+    }
+  }
+  return count;
+}
+
+export function ancestorMemberNames(
+  members: readonly Pick<SwarmMemberView, 'name' | 'parentName'>[],
+  targetName: string,
+): string[] {
+  const byName = new Map<string, Pick<SwarmMemberView, 'name' | 'parentName'>>();
+  for (const m of members) byName.set(m.name.trim().toLowerCase(), m);
+  const visited = new Set<string>([targetName.trim().toLowerCase()]);
+  const out: string[] = [];
+  let cursor = byName.get(targetName.trim().toLowerCase())?.parentName?.trim().toLowerCase() ?? '';
+  while (cursor && !visited.has(cursor)) {
+    const parent = byName.get(cursor);
+    if (!parent) break;
+    visited.add(cursor);
+    out.push(parent.name);
+    cursor = parent.parentName?.trim().toLowerCase() ?? '';
+  }
+  return out;
+}
+
+export function buildMemberTree(
+  members: readonly SwarmMemberView[],
+  swarmStatus: SwarmStatus,
+): MemberTreeNode[] {
+  const order = isSwarmTerminal(swarmStatus) ? TERMINAL_MEMBER_GROUP_ORDER : ACTIVE_MEMBER_GROUP_ORDER;
+  const rank = (m: SwarmMemberView): number => order.indexOf(resolveMemberDisplayGroup(m, swarmStatus));
+  const byName = new Map<string, SwarmMemberView>();
+  for (const m of members) byName.set(m.name.trim().toLowerCase(), m);
+
+  const childrenMap = new Map<string, SwarmMemberView[]>();
+  const roots: Array<{ member: SwarmMemberView; orphanParent?: string }> = [];
+
+  for (const m of members) {
+    const parentKey = (m.parentName ?? '').trim().toLowerCase();
+    if (!parentKey) {
+      roots.push({ member: m });
+      continue;
+    }
+    if (parentKey === m.name.trim().toLowerCase() || !byName.has(parentKey)) {
+      roots.push({ member: m, orphanParent: m.parentName?.trim() || parentKey });
+      continue;
+    }
+    const list = childrenMap.get(parentKey);
+    if (list) list.push(m);
+    else childrenMap.set(parentKey, [m]);
+  }
+
+  const visited = new Set<string>();
+  const buildNode = (member: SwarmMemberView, orphanParent?: string): MemberTreeNode => {
+    const key = member.name.trim().toLowerCase();
+    visited.add(key);
+    const rawChildren = [...(childrenMap.get(key) ?? [])].sort(
+      (a, b) => rank(a) - rank(b) || a.createdAt - b.createdAt,
+    );
+    const children: MemberTreeNode[] = [];
+    let descendantCount = 0;
+    let aliveDescendantCount = 0;
+    let workingDescendantCount = 0;
+    let attentionDescendantCount = 0;
+
+    for (const child of rawChildren) {
+      const childKey = child.name.trim().toLowerCase();
+      if (visited.has(childKey)) continue;
+      const node = buildNode(child);
+      children.push(node);
+      descendantCount += 1 + node.descendantCount;
+      aliveDescendantCount += (child.state !== 'killed' ? 1 : 0) + node.aliveDescendantCount;
+      const childGroup = resolveMemberDisplayGroup(child, swarmStatus);
+      workingDescendantCount += (childGroup === 'working' ? 1 : 0) + node.workingDescendantCount;
+      attentionDescendantCount +=
+        (childGroup === 'stopped' || childGroup === 'failed_terminal' ? 1 : 0) + node.attentionDescendantCount;
+    }
+
+    return {
+      member,
+      children,
+      ...(orphanParent ? { orphanParent } : {}),
+      descendantCount,
+      aliveDescendantCount,
+      workingDescendantCount,
+      attentionDescendantCount,
+    };
+  };
+
+  roots.sort((a, b) => rank(a.member) - rank(b.member) || a.member.createdAt - b.member.createdAt);
+  const result = roots.map(({ member, orphanParent }) => buildNode(member, orphanParent));
+
+  // Cycle fallback: guarantee no member is ever dropped if corrupt DB links form a loop.
+  for (const m of members) {
+    if (!visited.has(m.name.trim().toLowerCase())) {
+      result.push(buildNode(m, m.parentName?.trim() || undefined));
+    }
+  }
+  return result;
 }

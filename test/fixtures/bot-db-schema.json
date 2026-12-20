@@ -1,5 +1,5 @@
 {
-  "version": 18,
+  "version": 19,
   "history": {
     "1": "84e17be5383ff2a41f7b017049055b3468dc0afa7ce0c1be17e7c9e23486fba3",
     "2": "81c177e47c1832b12e00a8eff0855832923f46d40d4f309e8972d862664cb39e",
@@ -18,7 +18,8 @@
     "15": "acd384809f1683b355cf6a8946acaa201394937a851545e204f3d86c19e80e21",
     "16": "83090ac6c1af56209467a6179d1a0ff669258ed4cadb181e645cb47ad3882249",
     "17": "4cb43d98a755adfc07f48799cb999ad9c8c8319d1828a5a03998cf1d7f0d3ce2",
-    "18": "895c487e38324edcff996a118d32a8a14d33ca792b31be2889db4242cbb9e21f"
+    "18": "895c487e38324edcff996a118d32a8a14d33ca792b31be2889db4242cbb9e21f",
+    "19": "ad447fb8be490f5a3a0fff473b6645d91aa884e815209574b86148916f2569a4"
   },
   "shape": [
     {
@@ -1403,6 +1404,13 @@
           "pk": 0
         },
         {
+          "name": "depth",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
           "name": "error",
           "type": "TEXT",
           "notnull": 1,
@@ -1457,6 +1465,13 @@
           "notnull": 1,
           "dflt": null,
           "pk": 2
+        },
+        {
+          "name": "parent_name",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
         },
         {
           "name": "role",
@@ -1841,7 +1856,21 @@
           "pk": 0
         },
         {
+          "name": "max_children_per_member",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
           "name": "max_concurrent",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "max_depth",
           "type": "INTEGER",
           "notnull": 1,
           "dflt": null,

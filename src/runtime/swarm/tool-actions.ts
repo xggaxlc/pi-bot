@@ -29,7 +29,7 @@ export function formatSwarmStatusText(detail: SwarmDetailView): string {
     `状态：${detail.status}${detail.pauseReason ? `（${detail.pauseReason}）` : ''}`,
     `目标：${detail.goal}`,
     `环境：${detail.envId || 'local'}`,
-    `预算：成员 ${detail.memberCounts.total - detail.memberCounts.killed}/${detail.maxMembers} · 并发上限 ${detail.maxConcurrent} · Bot 消息 ${detail.botMessageCount}/${detail.maxBoardMessages} · 连续自动唤醒 ${detail.autoWakeCount}/${detail.maxAutoWakes} · 当前 seq=${detail.boardSeq}`,
+    `预算：成员 ${detail.memberCounts.total - detail.memberCounts.killed}/${detail.maxMembers} · 并发上限 ${detail.maxConcurrent} · 层级上限 ${detail.maxDepth ?? 2} · 单成员下级上限 ${detail.maxChildrenPerMember ?? 6} · Bot 消息 ${detail.botMessageCount}/${detail.maxBoardMessages} · 连续自动唤醒 ${detail.autoWakeCount}/${detail.maxAutoWakes} · 当前 seq=${detail.boardSeq}`,
   ];
   if (detail.members.length === 0) {
     lines.push('成员：（暂无成员分身）');
@@ -38,6 +38,8 @@ export function formatSwarmStatusText(detail: SwarmDetailView): string {
     for (const m of detail.members) {
       const model = m.acpAgentId ? `ACP:${m.acpAgentId}` : m.modelId ? `${m.modelProvider ? `${m.modelProvider}/` : ''}${m.modelId}` : '默认';
       const extra = [
+        `L${m.depth ?? 1}`,
+        m.parentName ? `父:${m.parentName}` : '',
         m.role,
         m.state,
         `模型:${model}`,
@@ -125,7 +127,7 @@ export async function runSwarmManagementTool(
       `Swarm 已创建：${swarm.title}（\`${swarm.id}\`）`,
       `目标：${swarm.goal}`,
       `环境：${swarm.envId || 'local'}`,
-      `预算：成员上限 ${swarm.maxMembers} · 并发上限 ${swarm.maxConcurrent} · Bot 消息上限 ${swarm.maxBoardMessages} · 连续自动唤醒上限 ${swarm.maxAutoWakes}${deadlineMin ? ` · 截止 ${deadlineMin} 分钟` : ''}`,
+      `预算：成员上限 ${swarm.maxMembers} · 并发上限 ${swarm.maxConcurrent} · 层级上限 ${swarm.maxDepth ?? 2} · 单成员下级上限 ${swarm.maxChildrenPerMember ?? 6} · Bot 消息上限 ${swarm.maxBoardMessages} · 连续自动唤醒上限 ${swarm.maxAutoWakes}${deadlineMin ? ` · 截止 ${deadlineMin} 分钟` : ''}`,
       '已写入主对话 Swarm 锚点卡；请继续按 swarm 技能流程拆解任务、添加成员。',
     ];
     return { text: lines.join('\n') };
@@ -226,6 +228,60 @@ export async function runSwarmManagementTool(
     return res.ok ? { text: res.message } : errorResult(res.message);
   }
   return errorResult(`未知 action「${action}」：可选 create / status / models / add / model / overview / pause / resume / kill / close。`);
+}
+
+/**
+ * Swarm 成员会话（`sw:`）的受控 `swarm` 工具动作：
+ * 仅允许 `status` / `models` / `add`（分裂下级，服务端强制写入 parentName=自己）/ `kill`（仅限自己子树）。
+ * 全局控制（create / pause / resume / close / overview / model）仍仅归主对话协调者。
+ */
+export async function runSwarmMemberManagementTool(
+  swarms: SwarmService,
+  actor: SwarmToolActor,
+  args: Record<string, unknown>,
+): Promise<SwarmToolResult> {
+  const member = swarms.getMemberByConversation(actor.conversationId);
+  if (!member) return errorResult('当前会话不是Swarm成员会话。');
+  const detail = swarms.getSwarm(member.swarmId);
+  if (!detail) return errorResult('所属Swarm不存在。');
+  if (member.state === 'killed') return errorResult('当前成员已被终止，不能继续操作Swarm。');
+
+  const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : '';
+  if (action === 'status') {
+    return { text: formatSwarmStatusText(detail) };
+  }
+  if (action === 'models') {
+    const res = swarms.listAvailableModels(actor.botId);
+    return res.ok ? { text: res.text } : errorResult(res.message);
+  }
+  if (action === 'add') {
+    const res = await swarms.addMembers({
+      swarmId: member.swarmId,
+      parentName: member.name,
+      name: String(args.name ?? ''),
+      brief: String(args.brief ?? ''),
+      role: args.role === 'verifier' ? 'verifier' : 'worker',
+      model: typeof args.model === 'string' ? args.model : undefined,
+      thinkingLevel: typeof args.thinkingLevel === 'string' ? args.thinkingLevel : undefined,
+      acpAgentId: typeof args.acpAgentId === 'string' ? args.acpAgentId : undefined,
+      fork: typeof args.fork === 'string' ? args.fork : undefined,
+      n: typeof args.n === 'number' ? args.n : undefined,
+      tasks: Array.isArray(args.tasks) ? args.tasks.map((item) => String(item)) : undefined,
+    });
+    return res.ok ? { text: res.message } : errorResult(res.message);
+  }
+  if (action === 'kill') {
+    const res = await swarms.killMember({
+      swarmId: member.swarmId,
+      name: String(args.name ?? '').trim().toLowerCase(),
+      reason: typeof args.reason === 'string' ? args.reason : undefined,
+      actorName: member.name,
+    });
+    return res.ok ? { text: res.message } : errorResult(res.message);
+  }
+  return errorResult(
+    'Swarm 成员仅允许调用 add（分裂下级）/ kill（终止自己下级）/ status / models；create、overview、model、pause、resume、close 仅归主对话协调者。',
+  );
 }
 
 export async function runSwarmPostTool(

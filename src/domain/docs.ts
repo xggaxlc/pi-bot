@@ -71,6 +71,11 @@ export type ThreadDoc = {
    * Version 1 stays version 1 for existing docs (`undefined` = inherit the bot's own thinking level).
    */
   thinkingLevel?: ThinkingLevel;
+  /**
+   * Optional direct parent member name for Swarm member sessions ('' = top-level member reporting to coordinator;
+   * undefined = legacy / unknown, prompt tells the member to check swarm_status). Version 1 stays version 1.
+   */
+  parentName?: string;
 };
 
 export const AppThread = defineDoc<ThreadDoc>({

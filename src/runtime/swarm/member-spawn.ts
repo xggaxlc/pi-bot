@@ -13,12 +13,16 @@ import {
   DEFAULT_DEADLINE_MIN,
   DEFAULT_MAX_AUTO_WAKES,
   DEFAULT_MAX_BOARD_MESSAGES,
+  DEFAULT_MAX_CHILDREN_PER_MEMBER,
   DEFAULT_MAX_CONCURRENT,
+  DEFAULT_MAX_DEPTH,
   DEFAULT_MAX_MEMBERS,
   SWARM_MAX_AUTO_WAKES_CAP,
   SWARM_MAX_BOARD_MESSAGES_CAP,
+  SWARM_MAX_CHILDREN_PER_MEMBER_CAP,
   SWARM_MAX_CONCURRENT_CAP,
   SWARM_MAX_DEADLINE_MIN,
+  SWARM_MAX_DEPTH_CAP,
   SWARM_MAX_IDLE_TIMEOUT_MIN,
   SWARM_MAX_MEMBERS_CAP,
   SWARM_TURN_IDLE_TIMEOUT_MS,
@@ -32,8 +36,10 @@ export function resolveSwarmBudgets(botId: string, input: Partial<CreateSwarmInp
   const maxConcurrent = clampPositiveInt(input.maxConcurrent, clampPositiveInt(s['swarm.maxConcurrent'], DEFAULT_MAX_CONCURRENT, 1, SWARM_MAX_CONCURRENT_CAP), 1, Math.min(SWARM_MAX_CONCURRENT_CAP, maxMembers));
   const maxBoardMessages = clampPositiveInt(input.maxBoardMessages, clampPositiveInt(s['swarm.maxBoardMessages'], DEFAULT_MAX_BOARD_MESSAGES, 10, SWARM_MAX_BOARD_MESSAGES_CAP), 10, SWARM_MAX_BOARD_MESSAGES_CAP);
   const maxAutoWakes = clampPositiveInt(input.maxAutoWakes, clampPositiveInt(s['swarm.maxAutoWakes'], DEFAULT_MAX_AUTO_WAKES, 4, SWARM_MAX_AUTO_WAKES_CAP), 4, SWARM_MAX_AUTO_WAKES_CAP);
+  const maxDepth = clampPositiveInt(input.maxDepth, clampPositiveInt(s['swarm.maxDepth'], DEFAULT_MAX_DEPTH, 1, SWARM_MAX_DEPTH_CAP), 1, SWARM_MAX_DEPTH_CAP);
+  const maxChildrenPerMember = clampPositiveInt(input.maxChildrenPerMember, clampPositiveInt(s['swarm.maxChildrenPerMember'], DEFAULT_MAX_CHILDREN_PER_MEMBER, 1, SWARM_MAX_CHILDREN_PER_MEMBER_CAP), 1, Math.min(SWARM_MAX_CHILDREN_PER_MEMBER_CAP, maxMembers));
   const deadlineMin = clampPositiveInt(input.deadlineMin, clampPositiveInt(s['swarm.deadlineMin'], DEFAULT_DEADLINE_MIN, 5, SWARM_MAX_DEADLINE_MIN), 5, SWARM_MAX_DEADLINE_MIN);
-  return { maxMembers, maxConcurrent, maxBoardMessages, maxAutoWakes, deadlineMin };
+  return { maxMembers, maxConcurrent, maxBoardMessages, maxAutoWakes, maxDepth, maxChildrenPerMember, deadlineMin };
 }
 
 /**
@@ -196,6 +202,8 @@ export async function openMemberConversation(params: {
   model?: ModelRef;
   thinkingLevel?: ThinkingLevel;
   env?: string;
+  depth?: number;
+  parentName?: string;
   forkSourceConversationId?: string;
 }): Promise<string> {
   const taskId = formatSwarmTaskId(params.swarmId, params.memberName);
@@ -218,7 +226,8 @@ export async function openMemberConversation(params: {
             kind: 'task',
             taskId,
             title: params.title,
-            depth: 1,
+            depth: params.depth ?? 1,
+            ...(params.parentName !== undefined ? { parentName: params.parentName } : {}),
             model: params.model,
             thinkingLevel: params.thinkingLevel,
             ...(params.env ? { env: params.env } : {}),
@@ -240,7 +249,8 @@ export async function openMemberConversation(params: {
           kind: 'task',
           taskId,
           title: params.title,
-          depth: 1,
+          depth: params.depth ?? 1,
+          ...(params.parentName !== undefined ? { parentName: params.parentName } : {}),
           model: params.model,
           thinkingLevel: params.thinkingLevel,
           ...(params.env ? { env: params.env } : {}),

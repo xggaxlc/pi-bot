@@ -51,8 +51,9 @@ const SWARM_DM_TOOL_NAMES = new Set([
   'swarm_status',
 ]);
 
-/** Swarm 成员会话：只拿共享消息板工具（成员不能派单 / 开分身 / 发消息 / 管 Swarm）。 */
+/** Swarm 成员会话：拿共享消息板工具 + 受控 swarm 工具（仅限 add 分裂下级 / kill 自己子树 / status / models）。 */
 const SWARM_MEMBER_TOOL_NAMES = new Set([
+  'swarm',
   'swarm_post',
   'swarm_read',
   'swarm_status',

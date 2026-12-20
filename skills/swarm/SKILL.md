@@ -1,17 +1,17 @@
 ---
 name: swarm
-description: Swarm 多成员编排工作流（仅主对话可用，支持 ACP Bot 当协调者与 ACP 智能体当成员）：用户以 /skill 调用本技能或明确要求开启 Swarm 时先 create，再拆活分片、消息板沟通、模型继承与合拢验收收口。
+description: Swarm 多成员编排工作流（支持可配置层级分裂与 ACP 双向协作）：用户以 /skill 调用本技能或明确要求开启 Swarm 时先 create，再拆活分片、按需受控分裂下级、消息板沟通、模型继承与合拢验收收口。
 ---
 
 # Swarm 多成员编排工作流
 
-> **仅用于主对话的协调者。** 任务会话、分身会话、Swarm 成员会话（`sw:`）与定时任务执行会话都不能开启或管理 Swarm；ACP 直连 Bot 在自己的主对话里同样是协调者。
+> **主对话协调者负责开启与全局控制。** 任务会话、分身会话与定时任务执行会话不能使用 Swarm；Swarm 成员会话（`sw:`）不能 `create` / `pause` / `resume` / `close` / `overview` / `model`，但可以在未达 `swarm.maxDepth` 层级上限时受控调用 `swarm({ action: "add" })` 分裂下级并 `kill` 自己子树。ACP 直连 Bot 在自己的主对话里同样是协调者。
 
 本指南用于主对话协调者把 Swarm 与多个命名分身组织得高效、有序、可控。
 
 ## 1. 开启方式（仅用户明确要求时）
 
-- 只在主对话中使用；`swarm` 管理工具仅主对话可用，任务 / 分身 / `sw:` / 定时会话拿不到工具，调用也会被拒。
+- `create` / 全局控制仅主对话可用；任务 / 分身 / 定时会话拿不到 Swarm 工具；`sw:` 成员会话仅拿到受控 `swarm`（`add` / `kill` 自己子树 / `status` / `models`）与消息板工具。
 - 当用户用 `/skill:swarm <任务>` 或明确要求开启 Swarm 时，协调者先备好 `swarm`（以及 `swarm_post`、`swarm_read`）工具——原生 Bot 用 `tool_search` 载入，ACP Bot 由平台 MCP 直接提供、无需 `tool_search`——第一步调用 `swarm({ action: "create", goal })` 开启。
 - **只有用户明确要求时才 `create`**，不能自作主张开 Swarm。
 - 若 `create` 返回冲突（当前主对话已有未结束的 Swarm），沿用现有的，不要重复创建。
@@ -34,8 +34,8 @@ swarm({ action: "add", name: "antigravity-1", acpAgentId: "antigravity", brief: 
 
 - 限制：**ACP 成员 v1 在本机（local）环境运行**；`acpAgentId` 与 `model` / `thinkingLevel` 互斥（ACP 成员的模型由外部智能体自己决定）；v1 不支持对 ACP 成员 `fork`；`swarm({ action: "model", ... })` 对 ACP 成员会被拒绝。
 - 工作目录：原生成员的工作目录＝所属 Bot 工作区；ACP 成员优先使用该智能体在设置里配置的 `cwd`，未配置时才回落到所属 Bot 工作区。
-- ACP 成员通过 `swarm_post` / `swarm_read` / `swarm_status` 在共享消息板协作；没有 `assign_task` / `spawn_subagent` / `send_message` / `message_task` / `report_to_user` 等工具。
-- ACP 成员交卷同样在板面写清 commit hash / 改动 / 测试结论；若它没有发帖，平台会把本轮最终回复摘要代发给 `@coordinator`。
+- ACP 成员通过 `swarm_post` / `swarm_read` / `swarm_status` 及受控 `swarm`（`add` / `kill` 自己子树 / `status` / `models`）协作；没有 `assign_task` / `spawn_subagent` / `send_message` / `message_task` / `report_to_user` 等工具。
+- ACP 成员交卷同样在板面写清 commit hash / 改动 / 测试结论；若它没有发帖，平台会把本轮最终回复摘要代发给它的直属上级（无父成员时发给 `@coordinator`）。
 - 成员卡只读展示 ACP 平台徽标（如 `ACP · agy`）。
 
 ## 3. 适用边界与三层分工
@@ -44,9 +44,9 @@ swarm({ action: "add", name: "antigravity-1", acpAgentId: "antigravity", brief: 
 2. **私有分身（`spawn_subagent`）**：2–4 个独立子任务，不需要成员彼此同步进展或共享消息板。
 3. **Swarm**：需要较大规模并行分片（批量模块重构、多角度审计、开发 + 多轮验证接力）、成员间通过 `@成员名` 精确协作并由共享消息板沉淀结论。
 
-> **约束提醒**：Swarm 只能由用户在主对话显式发起（`/skill:swarm` 或明确要求），协调者才可 `create`，不能自作主张创建；成员会话（`sw:`）受隔离护栏约束，只能使用 `swarm_post` / `swarm_read` / `swarm_status` 在 Swarm 内协作，不得越界调用 `spawn_subagent` / `assign_task` / `send_message` / `message_task` / `report_to_user` 或修改定时任务（`routine_create` / `routine_update` / `routine_pause` / `routine_resume` / `routine_delete` / `routine_run_now` / `routine_cancel_run`；仅只读的 `routine_list` / `routine_history` 仍放行）。
+> **约束提醒**：Swarm 只能由用户在主对话显式发起（`/skill:swarm` 或明确要求），协调者才可 `create`，不能自作主张创建；成员会话（`sw:`）受隔离护栏约束，可使用 `swarm_post` / `swarm_read` / `swarm_status` 以及受控 `swarm`（仅 `status` / `models` / `add` 分裂下级 / `kill` 自己子树），不得越界调用 `spawn_subagent`（避免黑盒委托）/ `assign_task` / `send_message` / `message_task` / `report_to_user`、全局 Swarm 控制（`create` / `overview` / `model` / `pause` / `resume` / `close`）或修改定时任务（仅只读的 `routine_list` / `routine_history` 放行）。
 
-## 4. 拆活与大批量分片规范
+## 4. 拆活、层级分裂与大批量分片规范
 
 休眠态（`waiting`）成员零开销，真正占内存与模型并发限流的是**同时运行数（`maxConcurrent`）**，放心按工作量合理分片（默认上限可在「设置 → Swarm」调整）：
 
@@ -58,8 +58,13 @@ swarm({ action: "add", name: "antigravity-1", acpAgentId: "antigravity", brief: 
 - **善用批量分片**：
   - 同质多份独立对象用 `tasks` 列表（自动生成 `<name>-1..k` 并把对应分片写进各自 `brief`）；
   - 相同指令的多个平行分身用 `n`（自动生成 `<name>-1..n`）。
+- **层级分裂纪律（默认 `maxDepth=2`：`协调者 → worker → worker2`，单成员最多 `6` 个存活下级）**：
+  - 只有当单个 worker 接到的子任务边界清晰、还能拆成 ≥ 2 块独立并发工作，且串行明显慢或会撑爆上下文时，才允许调用 `swarm({ action: "add", ... })` 分裂下级；1–2 个小文件直接自己做完，不要为了拆而拆。
+  - 下级成员共用房间总预算（默认 `maxMembers=48` / `maxConcurrent=8` / `maxAutoWakes=160` / `maxBoardMessages=400`），可在「设置 → Swarm」按全局或单 Bot 调整。
+  - 下级成员完成后默认向**父成员**（`@<parentName>`）汇报，不要越级吵醒 `@coordinator`；父成员负责审查、合拢自己子树改动并清理临时 worktree/文件后再向上级汇报。
+  - `kill` 某个父成员会**级联终止**它名下的全部存活下级，避免留下孤儿节点消耗预算；成员只能 `kill` 自己子树，无权动兄弟或上级。
 - **按需使用 `fork` 与 `verifier`**：
-  - 成员需要继承主对话或前序调研成员的大量上下文时，传入 `fork: "coordinator"` 或 `fork: "<member>"`；
+  - 协调者需要让新成员继承主对话或前序成员上下文时，传入 `fork: "coordinator"` 或 `fork: "<member>"`；成员会话只能 `fork` 自己或自己子树内的存活成员，无权 `fork` coordinator、兄弟或已终止成员；
   - 复杂改动可单独拉一个 `role: "verifier"` 成员做只读代码审查与测试验证，与实现成员解耦。
 
 ## 5. 模型与思考等级选择（必守）

@@ -61,6 +61,10 @@ export interface SwarmMemberView {
   /** 非空 = 该成员是外部 ACP 智能体成员（如 antigravity / codex / codebuddy）；空/缺省 = 原生模型成员。 */
   acpAgentId?: string;
   forkedFrom?: string;
+  /** 拉起该成员的父成员名（空串 = 由主对话协调者拉起）。 */
+  parentName?: string;
+  /** 成员层级：1 = 顶层 worker（协调者直属），2 = 二级 worker，以此类推。 */
+  depth?: number;
   workspaceMode: SwarmWorkspaceMode;
   workspacePath: string;
   workspaceBranch: string;
@@ -103,6 +107,10 @@ export interface SwarmView {
   botMessageCount: number;
   maxAutoWakes: number;
   autoWakeCount: number;
+  /** 最大成员分裂层级：1 = 仅协调者 → worker，2 = 协调者 → worker → worker2。 */
+  maxDepth?: number;
+  /** 单个成员最多直接拉起的存活下级数量。 */
+  maxChildrenPerMember?: number;
   deadlineAt?: number;
   boardSeq: number;
   overview?: SwarmOverview;

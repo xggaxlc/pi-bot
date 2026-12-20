@@ -36,6 +36,7 @@ export interface ThreadInstructionContext {
   title: string;
   depth: number;
   taskId?: string;
+  parentName?: string;
 }
 
 /** 提示词里描述「本机」时用真实平台，不要写死某个 OS：pi-bot 在 macOS / Linux 上都跑。 */
@@ -146,7 +147,17 @@ export function buildThreadInstructions(params: {
     if (isRoutineWorkerSession(thread)) {
       roleParts.push(renderPrompt('thread/routine', threadVars));
     } else if (isSwarmMemberSession(thread)) {
-      roleParts.push(renderPrompt('thread/swarm-member', threadVars));
+      const parentName = thread.parentName?.trim().toLowerCase() ?? '';
+      roleParts.push(
+        renderPrompt('thread/swarm-member', {
+          thread: {
+            ...threadVars.thread,
+            parentName,
+            isTopLevel: thread.parentName !== undefined && parentName === '',
+            unknownParent: thread.parentName === undefined,
+          },
+        }),
+      );
     } else if (isSubagentSession(thread)) {
       roleParts.push(renderPrompt('thread/subagent', threadVars));
     } else {

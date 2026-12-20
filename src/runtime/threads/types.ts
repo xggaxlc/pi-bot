@@ -15,6 +15,7 @@ export interface ThreadInit {
   thinkingLevel?: ThinkingLevel;
   env?: string;
   cwd?: string;
+  parentName?: string;
 }
 
 export interface ThreadSummary {

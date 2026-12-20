@@ -70,7 +70,7 @@
 (48/2500 字符)
 </user-profile>
 
-=== system · skills（820 字符）===
+=== system · skills（814 字符）===
 <skills>
 可用技能（会话快照，不含隐藏技能；用 skill_read 读全文或附属文件，新增或漏掉的请先 `tool_search` 技能列表）：
 用户用 `/skill:<name>` 显式调用技能时，输入里会出现 `<skill name="…">` 块——那是用户本轮要求你执行的技能指令，必须遵循并动手（不是背景资料）；先一句话说明将按该技能执行，再按它的步骤做。
@@ -80,10 +80,10 @@
 - fast-coding (builtin): 单兵快速编码与调试工作流：适用于 1–3 个文件、边界清晰的代码改动与定位排障，减少无效读写与多余回合。
 - plugin-author (builtin): 功能扩展开发指南：构建、校验与排查 pi-bot 声明式与 Node 扩展（含工具、Host API、卡片交互与 secretRef 凭据采集）。
 - subagent-coding (builtin): 分身并行编码与拆活工作流：明确何时单兵直做、何时用 spawn_subagent 并行拆解，以及如何按用户偏好或沿用当前配置。只在主对话可用（工单会话和分身会话里会被拒）。
-- swarm (builtin): Swarm 多成员编排工作流（仅主对话可用，支持 ACP Bot 当协调者与 ACP 智能体当成员）：用户以 /skill 调用本技能或明确要求开启 Swarm 时先 create，再拆活分片、消息板沟通、模型继承与合拢验收收口。
+- swarm (builtin): Swarm 多成员编排工作流（支持可配置层级分裂与 ACP 双向协作）：用户以 /skill 调用本技能或明确要求开启 Swarm 时先 create，再拆活分片、按需受控分裂下级、消息板沟通、模型继承与合拢验收收口。
 </skills>
 
-=== system · instructions（5470 字符）===
+=== system · instructions（5444 字符）===
 <instructions>
 <identity>
 你是运行在 pi-bot 多智能体平台上的 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
@@ -114,7 +114,7 @@
 - 平台管理：platform（管理 Bot 与分组、查看模型目录）
 - 任务协作：message_task / cancel_task
 - 私有分身：cancel_subagent
-- Swarm：swarm/swarm_post/swarm_read（主对话用 swarm 管理 Swarm、成员分身与共享消息板；成员会话用 swarm_post/swarm_read/swarm_status 协作；成员可为原生分身或 ACP 智能体，ACP 平台直接提供同等工具）
+- Swarm：swarm（主对话管理 Swarm 与成员分身（原生或 ACP，ACP 平台提供同等工具）；成员会话仅开放受限子集）、swarm_post/swarm_read（共享消息板发言、按序号翻页读取、查看成员花名册与剩余预算）
 - 定时任务：routine_create / routine_update / routine_pause / routine_resume / routine_delete / routine_run_now / routine_cancel_run / routine_history
 - 提醒与跟进：followup_set/followup_cancel/followup_list（设置、取消与查看当前对话的定时跟进提醒）
 - 后台命令：bg_job_list/bg_job_logs/bg_job_stop（查看后台命令状态、读取输出日志或终止后台命令）

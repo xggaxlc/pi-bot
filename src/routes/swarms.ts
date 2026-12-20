@@ -17,6 +17,8 @@ export function registerSwarms(app: Hono, platform: Platform): void {
       maxConcurrent?: number;
       maxBoardMessages?: number;
       maxAutoWakes?: number;
+      maxDepth?: number;
+      maxChildrenPerMember?: number;
       deadlineMin?: number;
     }>(c);
     const botId = String(body.botId ?? '').trim();
@@ -31,6 +33,8 @@ export function registerSwarms(app: Hono, platform: Platform): void {
       maxConcurrent: typeof body.maxConcurrent === 'number' ? body.maxConcurrent : undefined,
       maxBoardMessages: typeof body.maxBoardMessages === 'number' ? body.maxBoardMessages : undefined,
       maxAutoWakes: typeof body.maxAutoWakes === 'number' ? body.maxAutoWakes : undefined,
+      maxDepth: typeof body.maxDepth === 'number' ? body.maxDepth : undefined,
+      maxChildrenPerMember: typeof body.maxChildrenPerMember === 'number' ? body.maxChildrenPerMember : undefined,
       deadlineMin: typeof body.deadlineMin === 'number' ? body.deadlineMin : undefined,
     });
     if (!result.ok) {

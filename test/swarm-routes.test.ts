@@ -131,7 +131,7 @@ test('EventBus emits swarm events matching botId filter', async () => {
   }
 });
 
-test('GET /api/settings exposes all 6 swarm.* specs under group swarm', async () => {
+test('GET /api/settings exposes all 8 swarm.* specs under group swarm', async () => {
   const res = await app.request('/api/settings');
   assert.equal(res.status, 200);
   const body = (await res.json()) as {
@@ -142,16 +142,22 @@ test('GET /api/settings exposes all 6 swarm.* specs under group swarm', async ()
   assert.deepEqual(
     swarmSpecs.map((spec) => ({ key: spec.key, default: spec.default, overridable: spec.overridable })),
     [
-      { key: 'swarm.maxMembers', default: 32, overridable: true },
-      { key: 'swarm.maxConcurrent', default: 6, overridable: true },
-      { key: 'swarm.maxAutoWakes', default: 80, overridable: true },
-      { key: 'swarm.maxBoardMessages', default: 240, overridable: true },
+      { key: 'swarm.maxDepth', default: 2, overridable: true },
+      { key: 'swarm.maxChildrenPerMember', default: 6, overridable: true },
+      { key: 'swarm.maxMembers', default: 48, overridable: true },
+      { key: 'swarm.maxConcurrent', default: 8, overridable: true },
+      { key: 'swarm.maxAutoWakes', default: 160, overridable: true },
+      { key: 'swarm.maxBoardMessages', default: 400, overridable: true },
       { key: 'swarm.deadlineMin', default: 180, overridable: true },
       { key: 'swarm.idleTimeoutMin', default: 30, overridable: true },
     ],
   );
-  assert.equal(body.values['swarm.maxMembers'], 32);
-  assert.equal(body.values['swarm.maxConcurrent'], 6);
+  assert.equal(body.values['swarm.maxDepth'], 2);
+  assert.equal(body.values['swarm.maxChildrenPerMember'], 6);
+  assert.equal(body.values['swarm.maxMembers'], 48);
+  assert.equal(body.values['swarm.maxConcurrent'], 8);
+  assert.equal(body.values['swarm.maxAutoWakes'], 160);
+  assert.equal(body.values['swarm.maxBoardMessages'], 400);
   assert.equal(body.values['swarm.idleTimeoutMin'], 30);
 });
 
@@ -436,4 +442,48 @@ test('#930 concurrent close requests only allow one terminal transition and one 
   assert.equal(third.status, 400);
   const thirdBody = (await third.json()) as { error?: string };
   assert.match(thirdBody.error ?? '', /此前已/);
+});
+
+test('POST /api/swarms forwards numeric maxDepth and maxChildrenPerMember and falls back on non-numeric values', async () => {
+  const bot1 = platform.store.createBot({ name: 'SwarmRouteHierarchyBot1', model });
+  const dm1 = String((await platform.ensureDmThread(bot1.id)).id);
+  const res1 = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      botId: bot1.id,
+      conversationId: dm1,
+      goal: 'forward hierarchy budgets',
+      maxDepth: 3,
+      maxChildrenPerMember: 4,
+    }),
+  });
+  assert.equal(res1.status, 201);
+  const created1 = (await res1.json()) as { id: string; maxDepth: number; maxChildrenPerMember: number };
+  assert.equal(created1.maxDepth, 3);
+  assert.equal(created1.maxChildrenPerMember, 4);
+  const detail1 = (await (await app.request(`/api/swarms/${created1.id}`)).json()) as {
+    maxDepth: number;
+    maxChildrenPerMember: number;
+  };
+  assert.equal(detail1.maxDepth, 3);
+  assert.equal(detail1.maxChildrenPerMember, 4);
+
+  const bot2 = platform.store.createBot({ name: 'SwarmRouteHierarchyBot2', model });
+  const dm2 = String((await platform.ensureDmThread(bot2.id)).id);
+  const res2 = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      botId: bot2.id,
+      conversationId: dm2,
+      goal: 'ignore non-numeric hierarchy budgets',
+      maxDepth: '4',
+      maxChildrenPerMember: '12',
+    }),
+  });
+  assert.equal(res2.status, 201);
+  const created2 = (await res2.json()) as { maxDepth: number; maxChildrenPerMember: number };
+  assert.equal(created2.maxDepth, 2);
+  assert.equal(created2.maxChildrenPerMember, 6);
 });

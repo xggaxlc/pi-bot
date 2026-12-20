@@ -121,3 +121,37 @@ export function extractAndValidateMentions(input: ExtractMentionsInput): Extract
 
   return { ok: true, mentions: [...resolved] };
 }
+
+/** Whether two members are in a direct parent-child relationship (either direction). */
+export function isDirectParentChildExchange(
+  members: readonly SwarmMemberView[],
+  authorName: string,
+  targetName: string,
+): boolean {
+  const author = authorName.trim().toLowerCase();
+  const target = targetName.trim().toLowerCase();
+  const authorMember = members.find((m) => m.name === author);
+  const targetMember = members.find((m) => m.name === target);
+  return (
+    (authorMember?.parentName ?? '').trim().toLowerCase() === target ||
+    (targetMember?.parentName ?? '').trim().toLowerCase() === author
+  );
+}
+
+/** Nearest live ancestor for fallback replies; missing/killed parent chains fall back to coordinator. */
+export function fallbackRecipientOf(
+  members: readonly SwarmMemberView[],
+  member: SwarmMemberView | undefined,
+): string {
+  const byName = new Map(members.map((m) => [m.name, m]));
+  const seen = new Set<string>();
+  let cursor = (member?.parentName ?? '').trim().toLowerCase();
+  while (cursor && !seen.has(cursor)) {
+    seen.add(cursor);
+    const parent = byName.get(cursor);
+    if (!parent) break;
+    if (parent.state !== 'killed') return parent.name;
+    cursor = (parent.parentName ?? '').trim().toLowerCase();
+  }
+  return 'coordinator';
+}

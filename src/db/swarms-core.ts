@@ -31,6 +31,8 @@ export interface SwarmRow {
   botMessageCount: number;
   maxAutoWakes: number;
   autoWakeCount: number;
+  maxDepth: number;
+  maxChildrenPerMember: number;
   deadlineAt?: number;
   boardSeq: number;
   overview?: SwarmOverview;
@@ -68,12 +70,14 @@ export function createSwarmsSchema(db: DatabaseSync): void {
       repo_path TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL CHECK (status IN ('active', 'paused', 'closing', 'completed', 'cancelled')),
       pause_reason TEXT NOT NULL DEFAULT '',
-      max_members INTEGER NOT NULL DEFAULT 32,
-      max_concurrent INTEGER NOT NULL DEFAULT 6,
-      max_board_messages INTEGER NOT NULL DEFAULT 240,
+      max_members INTEGER NOT NULL DEFAULT 48,
+      max_concurrent INTEGER NOT NULL DEFAULT 8,
+      max_board_messages INTEGER NOT NULL DEFAULT 400,
       bot_message_count INTEGER NOT NULL DEFAULT 0,
-      max_auto_wakes INTEGER NOT NULL DEFAULT 80,
+      max_auto_wakes INTEGER NOT NULL DEFAULT 160,
       auto_wake_count INTEGER NOT NULL DEFAULT 0,
+      max_depth INTEGER NOT NULL DEFAULT 2,
+      max_children_per_member INTEGER NOT NULL DEFAULT 6,
       deadline_at INTEGER,
       board_seq INTEGER NOT NULL DEFAULT 0,
       overview_json TEXT NOT NULL DEFAULT '',
@@ -98,6 +102,8 @@ export function createSwarmsSchema(db: DatabaseSync): void {
       thinking_level TEXT NOT NULL DEFAULT '',
       acp_agent_id TEXT NOT NULL DEFAULT '',
       forked_from TEXT NOT NULL DEFAULT '',
+      parent_name TEXT NOT NULL DEFAULT '',
+      depth INTEGER NOT NULL DEFAULT 1,
       workspace_mode TEXT NOT NULL DEFAULT 'inherit' CHECK (workspace_mode IN ('inherit', 'worktree')),
       workspace_path TEXT NOT NULL DEFAULT '',
       workspace_branch TEXT NOT NULL DEFAULT '',
@@ -201,12 +207,14 @@ function mapSwarmRow(row: Record<string, unknown>): SwarmRow {
     repoPath: String(row.repo_path ?? ''),
     status: String(row.status) as SwarmStatus,
     pauseReason: String(row.pause_reason ?? ''),
-    maxMembers: Number(row.max_members ?? 32),
-    maxConcurrent: Number(row.max_concurrent ?? 6),
-    maxBoardMessages: Number(row.max_board_messages ?? 240),
+    maxMembers: Number(row.max_members ?? 48),
+    maxConcurrent: Number(row.max_concurrent ?? 8),
+    maxBoardMessages: Number(row.max_board_messages ?? 400),
     botMessageCount: Number(row.bot_message_count ?? 0),
-    maxAutoWakes: Number(row.max_auto_wakes ?? 80),
+    maxAutoWakes: Number(row.max_auto_wakes ?? 160),
     autoWakeCount: Number(row.auto_wake_count ?? 0),
+    maxDepth: Number(row.max_depth ?? 2),
+    maxChildrenPerMember: Number(row.max_children_per_member ?? 6),
     ...(deadlineAt !== undefined ? { deadlineAt } : {}),
     boardSeq: Number(row.board_seq ?? 0),
     ...(overview ? { overview } : {}),
@@ -236,6 +244,8 @@ function mapMemberRow(row: Record<string, unknown>): SwarmMemberView {
     ...(thinkingLevel ? { thinkingLevel } : {}),
     ...(acpAgentId ? { acpAgentId } : {}),
     ...(forkedFrom ? { forkedFrom } : {}),
+    parentName: String(row.parent_name ?? '').trim(),
+    depth: Math.max(1, Number(row.depth ?? 1) || 1),
     workspaceMode: String(row.workspace_mode ?? 'inherit') as SwarmWorkspaceMode,
     workspacePath: String(row.workspace_path ?? ''),
     workspaceBranch: String(row.workspace_branch ?? ''),
@@ -320,6 +330,8 @@ export interface InsertSwarmInput {
   maxConcurrent?: number;
   maxBoardMessages?: number;
   maxAutoWakes?: number;
+  maxDepth?: number;
+  maxChildrenPerMember?: number;
   deadlineAt?: number | null;
   now: number;
 }
@@ -330,9 +342,9 @@ export function insertSwarm(db: DatabaseSync, input: InsertSwarmInput): SwarmRow
     `INSERT INTO swarms (
       id, bot_id, coordinator_conversation_id, title, goal, env_id, repo_path,
       status, pause_reason, max_members, max_concurrent, max_board_messages,
-      bot_message_count, max_auto_wakes, auto_wake_count, deadline_at, board_seq,
-      overview_json, created_at, updated_at, closed_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', '', ?, ?, ?, 0, ?, 0, ?, 0, '', ?, ?, NULL)`,
+      bot_message_count, max_auto_wakes, auto_wake_count, max_depth, max_children_per_member,
+      deadline_at, board_seq, overview_json, created_at, updated_at, closed_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', '', ?, ?, ?, 0, ?, 0, ?, ?, ?, 0, '', ?, ?, NULL)`,
   ).run(
     input.id,
     input.botId,
@@ -341,10 +353,12 @@ export function insertSwarm(db: DatabaseSync, input: InsertSwarmInput): SwarmRow
     input.goal,
     input.envId ?? 'local',
     input.repoPath ?? '',
-    input.maxMembers ?? 32,
-    input.maxConcurrent ?? 6,
-    input.maxBoardMessages ?? 240,
-    input.maxAutoWakes ?? 80,
+    input.maxMembers ?? 48,
+    input.maxConcurrent ?? 8,
+    input.maxBoardMessages ?? 400,
+    input.maxAutoWakes ?? 160,
+    input.maxDepth ?? 2,
+    input.maxChildrenPerMember ?? 6,
     input.deadlineAt ?? null,
     input.now,
     input.now,
@@ -508,6 +522,8 @@ export interface InsertSwarmMemberInput {
   thinkingLevel?: string;
   acpAgentId?: string;
   forkedFrom?: string;
+  parentName?: string;
+  depth?: number;
   workspaceMode?: SwarmWorkspaceMode;
   workspacePath?: string;
   workspaceBranch?: string;
@@ -522,11 +538,11 @@ export function insertSwarmMemberRow(db: DatabaseSync, input: InsertSwarmMemberI
     db,
     `INSERT INTO swarm_members (
       swarm_id, name, bot_id, conversation_id, role, state,
-      model_provider, model_id, thinking_level, acp_agent_id, forked_from,
+      model_provider, model_id, thinking_level, acp_agent_id, forked_from, parent_name, depth,
       workspace_mode, workspace_path, workspace_branch, base_commit,
       last_delivered_seq, last_read_seq, active_wake_id, wake_count,
       error, created_at, updated_at, killed_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, '', ?, ?, NULL)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, '', ?, ?, NULL)`,
   ).run(
     input.swarmId,
     input.name,
@@ -539,6 +555,8 @@ export function insertSwarmMemberRow(db: DatabaseSync, input: InsertSwarmMemberI
     input.thinkingLevel ?? '',
     input.acpAgentId ?? '',
     input.forkedFrom ?? '',
+    input.parentName ?? '',
+    Math.max(1, Math.floor(input.depth ?? 1)),
     input.workspaceMode ?? 'inherit',
     input.workspacePath ?? '',
     input.workspaceBranch ?? '',
