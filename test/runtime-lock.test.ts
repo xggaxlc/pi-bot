@@ -35,9 +35,17 @@ test('replaces a stale file whose pid is gone', async () => {
   // A pid that cannot be running: kill(pid, 0) throws ESRCH, so the lock is taken without waiting.
   fs.writeFileSync(file, '999999', 'utf8');
 
-  const started = Date.now();
-  const lock = await acquireRuntimeLock({ file, waitMs: 5_000, pollMs: 10 });
-  assert.ok(Date.now() - started < 1_000, 'a stale lock must not make the start wait');
+  const sleepCalls: number[] = [];
+  const lock = await acquireRuntimeLock({
+    file,
+    waitMs: 5_000,
+    pollMs: 10,
+    now: () => 1_000,
+    sleep: async (ms) => {
+      sleepCalls.push(ms);
+    },
+  });
+  assert.equal(sleepCalls.length, 0, 'a stale lock must not make the start wait');
   assert.equal(fs.readFileSync(file, 'utf8'), String(process.pid));
   lock.release();
 });
@@ -47,20 +55,27 @@ test('waits while the owner is alive, then takes over when the wait runs out', a
   // This process is alive, so the lock cannot be taken: the starting process has to wait for the deadline.
   fs.writeFileSync(file, String(process.pid), 'utf8');
 
+  let current = 1_000;
   const waits: number[] = [];
-  const started = Date.now();
+  const sleepCalls: number[] = [];
   const lock = await acquireRuntimeLock({
     file,
     waitMs: 120,
     pollMs: 20,
+    now: () => current,
+    sleep: async (ms) => {
+      sleepCalls.push(ms);
+      current += ms;
+    },
     onWait: (owner, waitedMs) => {
       assert.equal(owner, process.pid);
       waits.push(waitedMs);
     },
   });
 
-  assert.ok(Date.now() - started >= 100, 'the start must wait for a live owner');
-  assert.ok(waits.length >= 2, `expected repeated wait callbacks, got ${waits.length}`);
+  assert.equal(current - 1_000, 120, 'the start must wait for a live owner until the deadline');
+  assert.deepEqual(waits, [0, 20, 40, 60, 80, 100]);
+  assert.deepEqual(sleepCalls, [20, 20, 20, 20, 20, 20]);
   assert.equal(fs.readFileSync(file, 'utf8'), String(process.pid));
   lock.release();
 });
@@ -86,11 +101,19 @@ test('isStorageFailure recognises the pi-durable session failure', () => {
 
 test('the self-restart guard only reports restarts inside its window', () => {
   const file = tempFile();
-  assert.equal(recentSelfRestart(file), false);
+  let t = 10_000;
+  const now = () => t;
+  assert.equal(recentSelfRestart(file, 5_000, now), false);
 
-  markSelfRestart(file);
-  assert.equal(recentSelfRestart(file), true);
-  assert.equal(recentSelfRestart(file, 0), false, 'a zero window never counts as recent');
+  markSelfRestart(file, now);
+  assert.equal(recentSelfRestart(file, 5_000, now), true);
+
+  t = 11_000;
+  assert.equal(recentSelfRestart(file, 5_000, now), true);
+
+  t = 15_000;
+  assert.equal(recentSelfRestart(file, 5_000, now), false, 'exact window boundary must be expired');
+  assert.equal(recentSelfRestart(file, 0, () => 10_000), false, 'a zero window never counts as recent');
 });
 
 test('the service stamps its own pid on Windows only (review §2-8)', () => {

@@ -25,6 +25,10 @@ export interface RuntimeLockOptions {
   pollMs?: number;
   /** Called every `pollMs` while a live owner holds the lock, so a slow start is visible in the log. */
   onWait?: (owner: number, waitedMs: number) => void;
+  /** Clock source for wait deadlines (injectable for deterministic tests). Defaults to `Date.now`. */
+  now?: () => number;
+  /** Sleep function between polls (injectable for deterministic tests). Defaults to `setTimeout`. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export interface RuntimeLock {
@@ -101,8 +105,15 @@ function sleep(ms: number): Promise<void> {
  * session-failure path as the second line of defence.
  */
 export async function acquireRuntimeLock(options: RuntimeLockOptions): Promise<RuntimeLock> {
-  const { file, waitMs = DEFAULT_WAIT_MS, pollMs = DEFAULT_POLL_MS, onWait } = options;
-  const started = Date.now();
+  const {
+    file,
+    waitMs = DEFAULT_WAIT_MS,
+    pollMs = DEFAULT_POLL_MS,
+    onWait,
+    now = Date.now,
+    sleep: sleepFn = sleep,
+  } = options;
+  const started = now();
   const deadline = started + waitMs;
 
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -128,9 +139,10 @@ export async function acquireRuntimeLock(options: RuntimeLockOptions): Promise<R
     }
 
     // The owner is alive. It may be a shutdown that is still draining, or a live instance we must not overlap.
-    if (Date.now() >= deadline) break;
-    onWait?.(owner, Date.now() - started);
-    await sleep(pollMs);
+    const current = now();
+    if (current >= deadline) break;
+    onWait?.(owner, current - started);
+    await sleepFn(pollMs);
   }
 
   let released = false;
@@ -162,19 +174,19 @@ export function isStorageFailure(error: unknown): boolean {
  * Whether this process already restarted itself inside `windowMs`. The guard turns a data problem that fails
  * on every start into one failed start instead of a restart storm.
  */
-export function recentSelfRestart(file: string, windowMs = 3 * 60_000): boolean {
+export function recentSelfRestart(file: string, windowMs = 3 * 60_000, now: () => number = Date.now): boolean {
   try {
     const at = Number.parseInt(fs.readFileSync(file, 'utf8').trim(), 10);
-    return Number.isSafeInteger(at) && Date.now() - at < windowMs;
+    return Number.isSafeInteger(at) && now() - at < windowMs;
   } catch {
     return false;
   }
 }
 
 /** Record the self-restart so the next start sees it in `recentSelfRestart`. */
-export function markSelfRestart(file: string): void {
+export function markSelfRestart(file: string, now: () => number = Date.now): void {
   try {
-    fs.writeFileSync(file, String(Date.now()), 'utf8');
+    fs.writeFileSync(file, String(now()), 'utf8');
   } catch {
     // The guard is best effort: failing to write it only weakens loop protection, it must not block the exit.
   }
