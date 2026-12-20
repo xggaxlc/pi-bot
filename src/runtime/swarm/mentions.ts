@@ -1,4 +1,5 @@
 import type { SwarmMemberView } from '../../contracts/swarm.js';
+import { neutralizeIdentityPrefixes } from '../../security/external-content.js';
 
 const MENTION_TOKEN_RE = /(?<![a-z0-9._%+/=-])@([a-z0-9][a-z0-9_-]{0,23})/gi;
 export const HAS_INLINE_MENTION_RE = /(?<![a-z0-9._%+/=-])@[a-z0-9]/i;
@@ -32,6 +33,36 @@ export function neutralizeBoardBody(text: string, neutralizeIdentity: (s: string
         .join('');
     })
     .join('\n');
+}
+
+/** 投递与读回共用的板面正文中和：身份前缀 + 伪造 `[#N ...]` 块头（不破坏代码块）。 */
+export function neutralizeSwarmBoardBody(text: string): string {
+  return neutralizeBoardBody(text, neutralizeIdentityPrefixes);
+}
+
+/** 正文里出现但解析不到存活成员的 `@token`（排除 all/user/system/自己，跳过代码块与 URL）。 */
+export function findUnresolvedMentionTokens(input: {
+  body: string;
+  author: string;
+  members: readonly SwarmMemberView[];
+}): string[] {
+  const aliveNames = new Set(
+    input.members.filter((m) => m.state !== 'killed').map((m) => m.name.toLowerCase()),
+  );
+  const author = input.author.trim().toLowerCase();
+  const unresolved = new Set<string>();
+  const scanBody = stripCodeAndUrls(input.body);
+  MENTION_TOKEN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = MENTION_TOKEN_RE.exec(scanBody)) !== null) {
+    const name = match[1]?.toLowerCase();
+    if (!name) continue;
+    if (name === author || name === 'all' || name === 'user' || name === 'system' || name === 'coordinator') {
+      continue;
+    }
+    if (!aliveNames.has(name)) unresolved.add(name);
+  }
+  return [...unresolved];
 }
 
 export interface ExtractMentionsInput {
@@ -82,7 +113,7 @@ export function extractAndValidateMentions(input: ExtractMentionsInput): Extract
       if (!canBroadcast) {
         return {
           ok: false,
-          error: '只有协调者或用户可以使用 @all，请改为精确 @ 具体成员名或 @coordinator。',
+          error: '只有协调者或用户可以使用 @all，请改为精确 @ 具体成员名或 @coordinator；引用 @all 请放在反引号内。',
         };
       }
       for (const worker of aliveWorkers) {
@@ -103,15 +134,16 @@ export function extractAndValidateMentions(input: ExtractMentionsInput): Extract
         const roster = ['coordinator', ...aliveWorkers].join('、');
         return {
           ok: false,
-          error: `未知成员「${token}」。当前可提及：${roster}。`,
+          error: `未知成员「${token}」。当前可提及：${roster}。请改用花名册中的 @成员名 或修正 mentions。`,
         };
       }
       continue;
     }
     if (member.state === 'killed') {
+      const roster = ['coordinator', ...aliveWorkers].join('、');
       return {
         ok: false,
-        error: `成员「${member.name}」已被终止，无法再唤醒或投递消息。`,
+        error: `成员「${member.name}」已被终止，无法再唤醒或投递消息。当前可提及：${roster}；请改用 @成员名 或修正 mentions。`,
       };
     }
     if (member.name !== author) {

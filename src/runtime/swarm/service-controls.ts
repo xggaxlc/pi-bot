@@ -32,6 +32,26 @@ import {
 
 const log = createLogger('swarm');
 
+/** 恢复成功后关闭 `swarm:<id>` 上仍 open 的决定卡（避免旧卡再次点击重置预算/空唤醒）。 */
+function closeOpenSwarmDecisionCards(ctx: SwarmControlContext, swarmId: string): void {
+  try {
+    const closed = ctx.deps.db.closeOpenWorkDecisions(`swarm:${swarmId}`);
+    for (const row of closed) {
+      ctx.deps.events.publish({
+        type: 'decision_resolved',
+        data: {
+          conversationId: row.parentConversationId,
+          workId: row.workId,
+          progressId: row.progressId,
+          closedReason: 'superseded',
+        },
+      });
+    }
+  } catch (error) {
+    log.warn(`closing open decision cards for ${swarmId} failed`, error);
+  }
+}
+
 /** Cycle-safe BFS returning all descendants of `rootName` (top-down order). */
 export function collectDescendantNames(
   members: readonly Pick<SwarmMemberView, 'name' | 'parentName'>[],
@@ -161,6 +181,9 @@ export async function postHumanSwarmMessage(
 ): Promise<SwarmPostResult> {
   const swarm = getSwarmRow(ctx.deps.db.db, input.swarmId);
   if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
+  if (swarm.status === 'closing') {
+    return { ok: false, message: 'Swarm正在收口中，无法继续插话。' };
+  }
   if (swarm.status === 'completed' || swarm.status === 'cancelled') {
     return { ok: false, message: 'Swarm已结束，无法继续插话。' };
   }
@@ -194,6 +217,9 @@ export async function postHumanSwarmMessage(
     return await withSwarmMutationLock(ctx.deps.db.db, swarm.id, async () => {
       const freshSwarm = getSwarmRow(ctx.deps.db.db, input.swarmId);
       if (!freshSwarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
+      if (freshSwarm.status === 'closing') {
+        return { ok: false, message: 'Swarm正在收口中，无法继续插话。' };
+      }
       if (freshSwarm.status === 'completed' || freshSwarm.status === 'cancelled') {
         return { ok: false, message: 'Swarm已结束，无法继续插话。' };
       }
@@ -218,6 +244,7 @@ export async function postHumanSwarmMessage(
           extendSwarmDeadline(ctx.deps.db.db, freshSwarm.id, at + fallbackDeadlineMs, at);
         }
         updateSwarmStatusRow(ctx.deps.db.db, freshSwarm.id, { status: 'active', pauseReason: '', now: at });
+        closeOpenSwarmDecisionCards(ctx, freshSwarm.id);
       }
       const result = await ctx.router.postMessage(
         {
@@ -252,6 +279,13 @@ export async function pauseSwarmControl(
     if (swarm.status === 'completed' || swarm.status === 'cancelled') {
       return { ok: false, message: 'Swarm已结束，无法暂停。' };
     }
+    if (swarm.status === 'closing') {
+      return { ok: false, message: 'Swarm正在收口中，无法暂停。' };
+    }
+    if (swarm.status === 'paused') {
+      // 幂等：已是 paused 不再写系统消息/重置预算/发中止计划。
+      return { ok: true, message: 'Swarm已处于暂停状态。', swarm: ctx.router.viewOf(swarmId) };
+    }
     const at = ctx.now();
     ctx.monitor.clearSwarm(swarmId);
     updateSwarmStatusRow(ctx.deps.db.db, swarmId, { status: 'paused', pauseReason: reason, now: at });
@@ -281,6 +315,14 @@ export async function resumeSwarmControl(
     if (!swarm) return { ok: false as const, message: `Swarm ${swarmId} 不存在。` };
     if (swarm.status === 'completed' || swarm.status === 'cancelled') {
       return { ok: false as const, message: 'Swarm已结束，无法恢复。' };
+    }
+    if (swarm.status === 'closing') {
+      return { ok: false as const, message: 'Swarm正在收口中，无法恢复。' };
+    }
+    if (swarm.status === 'active') {
+      // 幂等：已是 active 不再写系统消息、不重置预算/计数、不扩展截止时间；顺带关闭残留 open 决定卡。
+      closeOpenSwarmDecisionCards(ctx, swarmId);
+      return { ok: true as const, message: 'Swarm正在运行中。' };
     }
     const at = ctx.now();
     const hitBoardLimit = swarm.pauseReason === 'board_limit' || swarm.botMessageCount >= swarm.maxBoardMessages;
@@ -328,7 +370,11 @@ export async function resumeSwarmControl(
     ctx.router.publishEvent(swarmId, 'message', { message });
     // 暂停时会清掉 queued wake；若恢复后既无排队也无在跑唤醒，补排协调者唤醒避免静默卡死。
     ctx.router.enqueueCoordinatorWakeIfIdle(swarmId, message.seq, at);
-    return { ok: true as const, message: '已恢复Swarm。' };
+    closeOpenSwarmDecisionCards(ctx, swarmId);
+    return {
+      ok: true as const,
+      message: resetParts.length > 0 ? `已恢复Swarm（${resetParts.join('、')}）。` : '已恢复Swarm。',
+    };
   });
   if (!result.ok) return result;
   // pump 可能触发 deadline 分支 pauseWithDecisionCard → abortActiveWork，必须在释放变更锁之后执行。
@@ -360,6 +406,28 @@ export async function closeSwarmControl(
     }
     const outcome: 'completed' | 'cancelled' = input.outcome === 'cancelled' ? 'cancelled' : 'completed';
     const at = ctx.now();
+    // 两阶段收口：先 CAS 到 closing，清理期间状态闸/路由/pump 立即拒绝新发帖、加成员与派发；
+    // 清理完成后再 CAS closing → 目标终态。残留 closing 由启动对账收口。
+    if (swarm.status !== 'closing') {
+      const claimed = updateSwarmStatusRow(
+        ctx.deps.db.db,
+        swarm.id,
+        { status: 'closing', pauseReason: '', now: at },
+        { fromStatuses: ['active', 'paused'] },
+      );
+      if (!claimed) {
+        const latest = getSwarmRow(ctx.deps.db.db, swarm.id);
+        if (!latest) return { ok: false, message: `Swarm ${swarm.id} 不存在。` };
+        if (latest.status === 'completed' || latest.status === 'cancelled') {
+          return {
+            ok: false,
+            message: `Swarm此前已${latest.status === 'completed' ? '完成' : '取消'}，无法重复收口或取消。`,
+            swarm: ctx.router.viewOf(swarm.id),
+          };
+        }
+        return { ok: false, message: 'Swarm正在收口中，请稍候。', swarm: ctx.router.viewOf(swarm.id) };
+      }
+    }
     cancelQueuedSwarmWakesForSwarm(ctx.deps.db.db, swarm.id, at);
     const membersSnapshot = listSwarmMemberRows(ctx.deps.db.db, swarm.id);
     const workingNames = new Set(
@@ -409,7 +477,7 @@ export async function closeSwarmControl(
         closedAt: at,
         now: at,
       },
-      { fromStatuses: ['active', 'paused', 'closing'] },
+      { fromStatuses: ['closing'] },
     );
     if (!finalized) {
       const latest = getSwarmRow(ctx.deps.db.db, swarm.id);
@@ -551,6 +619,9 @@ export async function killMemberControl(
       if (swarm.status === 'completed' || swarm.status === 'cancelled') {
         return { ok: false, message: 'Swarm已结束，无法再终止成员。' };
       }
+      if (swarm.status === 'closing') {
+        return { ok: false, message: 'Swarm正在收口中，无法再终止成员。' };
+      }
       const allMembers = listSwarmMemberRows(ctx.deps.db.db, swarm.id);
       const member = allMembers.find((m) => m.name === input.name);
       if (!member) return { ok: false, message: `成员「${input.name}」不存在。` };
@@ -653,9 +724,10 @@ export function inspectMemberInsertState(input: {
   const createdNote = createdMembers.length > 0 ? `（此前已创建：${createdMembers.map((m) => m.name).join('、')}）` : '';
   if (!current || current.status !== 'active') {
     const statusLabel = current?.status ?? 'missing';
+    const resumeHint = current?.status === 'paused' ? '请先恢复运行（resume）后再添加成员。' : '';
     return {
       ok: false,
-      message: `Swarm当前状态为 ${statusLabel}，已取消写入成员「${memberName}」${createdNote}`,
+      message: `Swarm当前状态为 ${statusLabel}，已取消写入成员「${memberName}」${createdNote}。${resumeHint}`,
     };
   }
   const rows = listSwarmMemberRows(db, swarmId);

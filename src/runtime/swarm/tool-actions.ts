@@ -8,6 +8,7 @@
  * - DM 会话：走 `getActiveSwarm(conversationId)`，作者=`coordinator`。
  */
 import type { SwarmDetailView, SwarmMessageKind, SwarmOverviewGroupStatus } from '../../contracts/swarm.js';
+import { neutralizeSwarmBoardBody } from './mentions.js';
 import type { SwarmService } from './service.js';
 
 export interface SwarmToolActor {
@@ -56,17 +57,47 @@ export function formatSwarmStatusText(detail: SwarmDetailView): string {
   return lines.join('\n');
 }
 
+/** `swarm_read` 单次输出上限（约 48KB）：按整条消息累加，超出整条截断并给出 afterSeq 续读游标。 */
+export const MAX_READ_BYTES = 48 * 1024;
+
 export function formatMessagesText(
   messages: ReadonlyArray<{ seq: number; author: string; kind: string; mentions: string[]; body: string; urgent: boolean }>,
 ): string {
   if (messages.length === 0) return '没有符合条件的消息板记录。';
-  return messages
-    .map((msg) => {
-      const mentionSuffix = msg.mentions.length > 0 ? ` → @${msg.mentions.join(' @')}` : '';
-      const urgentTag = msg.urgent ? ' [urgent]' : '';
-      return `#${msg.seq} ${msg.author} (${msg.kind})${urgentTag}${mentionSuffix}\n${msg.body}`;
-    })
-    .join('\n\n---\n\n');
+  const blocks = messages.map((msg) => {
+    const mentionSuffix = msg.mentions.length > 0 ? ` → @${msg.mentions.join(' @')}` : '';
+    const urgentTag = msg.urgent ? ' [urgent]' : '';
+    const safeBody = neutralizeSwarmBoardBody(msg.body);
+    return `#${msg.seq} ${msg.author} (${msg.kind})${urgentTag}${mentionSuffix}\n${safeBody}`;
+  });
+  const separator = '\n\n---\n\n';
+  const separatorBytes = Buffer.byteLength(separator, 'utf8');
+  const kept: string[] = [];
+  let bytes = 0;
+  let droppedAtSeq: number | undefined;
+  for (let idx = 0; idx < blocks.length; idx += 1) {
+    const block = blocks[idx]!;
+    const blockBytes = Buffer.byteLength(block, 'utf8');
+    const extra = kept.length > 0 ? separatorBytes + blockBytes : blockBytes;
+    if (kept.length > 0 && bytes + extra > MAX_READ_BYTES) {
+      droppedAtSeq = messages[idx]!.seq;
+      break;
+    }
+    kept.push(block);
+    bytes += extra;
+  }
+  const firstKeptSeq = messages[0]!.seq;
+  const lastKeptSeq = messages[kept.length - 1]!.seq;
+  let text = kept.join(separator);
+  const notes = [`本次返回 #${firstKeptSeq}–#${lastKeptSeq}（共 ${kept.length} 条）`];
+  if (firstKeptSeq > 1) {
+    notes.push(`更早消息用 swarm_read({ beforeSeq: ${firstKeptSeq} })`);
+  }
+  if (droppedAtSeq !== undefined) {
+    notes.push(`输出已达约 48KB 上限，继续读取请调用 swarm_read({ afterSeq: ${droppedAtSeq} })`);
+  }
+  text += `\n\n（${notes.join('；')}）`;
+  return text;
 }
 
 export function parseKind(raw: unknown): SwarmMessageKind | undefined {
@@ -85,8 +116,18 @@ function postBodyOf(args: Record<string, unknown>) {
 }
 
 function readOptionsOf(args: Record<string, unknown>, mentionsMember?: string) {
+  const afterSeq =
+    typeof args.afterSeq === 'number' && Number.isFinite(args.afterSeq) ? Math.max(0, Math.floor(args.afterSeq)) : undefined;
+  const beforeSeq =
+    typeof args.beforeSeq === 'number' && Number.isFinite(args.beforeSeq) && args.beforeSeq >= 1
+      ? Math.floor(args.beforeSeq)
+      : undefined;
+  const explicitRange = afterSeq !== undefined || beforeSeq !== undefined;
+  const tail = args.tail === true || (args.tail !== false && !explicitRange);
   return {
-    afterSeq: typeof args.afterSeq === 'number' ? args.afterSeq : 0,
+    afterSeq: afterSeq ?? 0,
+    ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+    ...(tail ? { tail: true } : {}),
     limit: typeof args.limit === 'number' ? Math.max(1, Math.min(100, Math.floor(args.limit))) : 30,
     author: typeof args.author === 'string' && args.author.trim() ? args.author.trim().toLowerCase() : undefined,
     mentionsMember,
@@ -128,7 +169,7 @@ export async function runSwarmManagementTool(
       `目标：${swarm.goal}`,
       `环境：${swarm.envId || 'local'}`,
       `预算：成员上限 ${swarm.maxMembers} · 并发上限 ${swarm.maxConcurrent} · 层级上限 ${swarm.maxDepth ?? 2} · 单成员下级上限 ${swarm.maxChildrenPerMember ?? 6} · Bot 消息上限 ${swarm.maxBoardMessages} · 连续自动唤醒上限 ${swarm.maxAutoWakes}${deadlineMin ? ` · 截止 ${deadlineMin} 分钟` : ''}`,
-      '已写入主对话 Swarm 锚点卡；请继续按 swarm 技能流程拆解任务、添加成员。',
+      '已写入主对话 Swarm 锚点卡；请继续按 swarm 技能流程拆解任务、添加成员。需要协作编排规范时可 skill_read("swarm")。',
     ];
     return { text: lines.join('\n') };
   }

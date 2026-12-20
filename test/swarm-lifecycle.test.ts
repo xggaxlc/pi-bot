@@ -372,10 +372,11 @@ test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () =
   assert.equal(isHiddenInternalEntry({ kind: 'app.swarm-kickoff', data: { wake: true } }), true);
   assert.equal(isHiddenInternalEntry({ kind: 'app.swarm-kickoff', data: {} }), false);
 
-  // F18: capability view omits followup_*, platform, ext_*.
-  for (const name of ['followup_set', 'followup_cancel', 'followup_list', 'platform', 'ext_inspect', 'ext_save', 'ext_test', 'ext_apply', 'ext_manage', 'cancel_task', 'cancel_subagent', 'request_secret']) {
+  // F18: capability view omits followup_*, platform, ext_*, acp_run, skill_promote (acp_list stays read-only allowed).
+  for (const name of ['followup_set', 'followup_cancel', 'followup_list', 'platform', 'ext_inspect', 'ext_save', 'ext_test', 'ext_apply', 'ext_manage', 'cancel_task', 'cancel_subagent', 'request_secret', 'acp_run', 'skill_promote']) {
     assert.equal(SWARM_MEMBER_CAPABILITY_VIEW.omit?.has(name), true, `expected ${name} omitted`);
   }
+  assert.equal(SWARM_MEMBER_CAPABILITY_VIEW.omit?.has('acp_list'), false, 'acp_list（只读）保留');
 
   // F17: unknown / disabled / readOnly remote env rejected even when repoPath is empty (derived from bot defaultEnv / thread env).
   const botFix = platform.store.createBot({ name: 'SwarmFixBot', model: primaryModel });
@@ -2010,4 +2011,206 @@ test('swarm member fork restriction (native tool & service) and parentName promp
   assert.ok(unknownPrompt.includes('swarm_status'));
 
   await platform.swarms.closeSwarm({ swarmId: swId, outcome: 'completed' });
+});
+
+test('P1-H/I: pause/resume idempotent, resume closes open decision cards and reports resetParts; paused errors hint resume', async () => {
+  const bot = platform.store.createBot({ name: 'SwarmIdemBot', model: primaryModel });
+  const dm = String((await platform.ensureDmThread(bot.id)).id);
+  const created = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: dm,
+    goal: 'idempotent pause/resume',
+    skipKickoff: true,
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  const swarmId = created.swarm.id;
+  const added = await platform.swarms.addMembers({ swarmId, name: 'dev', brief: 'work' });
+  assert.equal(added.ok, true);
+
+  const firstPause = await platform.swarms.pauseSwarm(swarmId, 'custom_reason');
+  assert.equal(firstPause.ok, true);
+  const systemCountAfterPause = platform.swarms
+    .listMessages(swarmId, { limit: 100 })
+    .filter((m) => m.author === 'system').length;
+  platform.db.db.prepare('UPDATE swarms SET auto_wake_count = 5, bot_message_count = 3 WHERE id = ?').run(swarmId);
+  const secondPause = await platform.swarms.pauseSwarm(swarmId, 'other_reason');
+  assert.equal(secondPause.ok, true);
+  const pausedRow = platform.swarms.getSwarm(swarmId)!;
+  assert.equal(pausedRow.status, 'paused');
+  assert.equal(pausedRow.pauseReason, 'custom_reason', 'repeated pause must not overwrite pauseReason');
+  assert.equal(pausedRow.autoWakeCount, 5, 'repeated pause must not reset counters');
+  assert.equal(pausedRow.botMessageCount, 3);
+  assert.equal(
+    platform.swarms.listMessages(swarmId, { limit: 100 }).filter((m) => m.author === 'system').length,
+    systemCountAfterPause,
+    'repeated pause must not append another system message',
+  );
+
+  const addPaused = await platform.swarms.addMembers({ swarmId, name: 'late', brief: 'x' });
+  assert.equal(addPaused.ok, false);
+  assert.match(addPaused.message, /恢复运行（resume）/);
+  const postPaused = await platform.swarms.postMessage({ swarmId, author: 'dev', body: 'blocked' });
+  assert.equal(postPaused.ok, false);
+  assert.match(postPaused.message, /恢复运行（resume）/);
+
+  const progressId = 'prog_swarm_idem_1';
+  platform.db.insertWorkDecision({
+    progressId,
+    workId: `swarm:${swarmId}`,
+    parentConversationId: dm,
+    askerConversationId: dm,
+    createdAt: Date.now(),
+  });
+  const resolvedEvents: Array<Record<string, unknown>> = [];
+  const off = platform.events.subscribe((ev) => {
+    if (ev.type === 'decision_resolved') resolvedEvents.push(ev.data as Record<string, unknown>);
+  });
+  let resumed;
+  try {
+    resumed = await platform.swarms.resumeSwarm(swarmId, { resetBudget: true, extendDeadlineMs: 60_000 });
+  } finally {
+    off();
+  }
+  assert.equal(resumed.ok, true);
+  assert.match(resumed.message, /自动唤醒预算已重置/);
+  assert.match(resumed.message, /截止时间已顺延/);
+  assert.equal(resumed.swarm?.status, 'active');
+  assert.equal(resumed.swarm?.autoWakeCount, 0);
+  assert.equal(platform.db.getWorkDecision(progressId)?.storedClosedReason, 'superseded');
+  assert.ok(resolvedEvents.some((e) => e.progressId === progressId && e.closedReason === 'superseded'));
+
+  platform.db.db.prepare('UPDATE swarms SET auto_wake_count = 7 WHERE id = ?').run(swarmId);
+  const systemBeforeActiveResume = platform.swarms
+    .listMessages(swarmId, { limit: 100 })
+    .filter((m) => m.author === 'system').length;
+  const activeResume = await platform.swarms.resumeSwarm(swarmId, { resetBudget: true });
+  assert.equal(activeResume.ok, true);
+  assert.equal(platform.swarms.getSwarm(swarmId)?.autoWakeCount, 7, 'resume on active must not reset budget');
+  assert.equal(
+    platform.swarms.listMessages(swarmId, { limit: 100 }).filter((m) => m.author === 'system').length,
+    systemBeforeActiveResume,
+    'resume on active must not append another system message',
+  );
+
+  await platform.swarms.pauseSwarm(swarmId, 'user_paused');
+  const progressId2 = 'prog_swarm_idem_2';
+  platform.db.insertWorkDecision({
+    progressId: progressId2,
+    workId: `swarm:${swarmId}`,
+    parentConversationId: dm,
+    askerConversationId: dm,
+    createdAt: Date.now(),
+  });
+  const humanRes = await platform.swarms.postHumanMessage({ swarmId, body: 'continue please', autoResume: true });
+  assert.equal(humanRes.ok, true);
+  assert.equal(platform.swarms.getSwarm(swarmId)?.status, 'active');
+  assert.equal(platform.db.getWorkDecision(progressId2)?.storedClosedReason, 'superseded');
+  await platform.swarms.closeSwarm({ swarmId, outcome: 'completed' });
+});
+
+test('P1-D: closeSwarm enters closing during cleanup and rejects late post/add/pause/resume; stale closing is rejected', async () => {
+  const { SwarmService } = await import('../src/runtime/swarm/service.js');
+  const { updateSwarmStatusRow } = await import('../src/db/swarms.js');
+  const bot = platform.store.createBot({ name: 'SwarmClosingBot', model: primaryModel });
+  const dm = String((await platform.ensureDmThread(bot.id)).id);
+  const created = await platform.swarms.createSwarm({
+    botId: bot.id,
+    conversationId: dm,
+    goal: 'closing gate',
+    skipKickoff: true,
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  const swarmId = created.swarm.id;
+  const added = await platform.swarms.addMembers({ swarmId, name: 'dev', brief: 'work' });
+  assert.equal(added.ok, true);
+
+  let release!: () => void;
+  let entered!: () => void;
+  const enteredP = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const service = new SwarmService({
+    db: platform.db,
+    store: platform.store,
+    events: platform.events,
+    models: platform.models,
+    harness: () => platform.harnessInstance,
+    threads: () => platform.threadService,
+    disableStallMonitor: true,
+    stopBackgroundJobsForConversation: async () => {
+      entered();
+      await gate;
+    },
+  });
+  try {
+    const closeP = service.closeSwarm({ swarmId, outcome: 'completed', summary: 'closing gate' });
+    await enteredP;
+    assert.equal(platform.swarms.getSwarm(swarmId)?.status, 'closing');
+    const latePost = await service.postMessage({
+      swarmId,
+      author: 'dev',
+      body: 'late',
+      mentions: ['coordinator'],
+    });
+    assert.equal(latePost.ok, false);
+    assert.match(latePost.message, /收口/);
+    const lateHuman = await platform.swarms.postHumanMessage({ swarmId, body: 'late human' });
+    assert.equal(lateHuman.ok, false);
+    assert.match(lateHuman.message, /收口/);
+    const addP = service.addMembers({ swarmId, name: 'late', brief: 'x' });
+    const pauseP = service.pauseSwarm(swarmId, 'user_paused');
+    const resumeP = service.resumeSwarm(swarmId);
+    release();
+    const [closed, addRes, pauseRes, resumeRes] = await Promise.all([closeP, addP, pauseP, resumeP]);
+    assert.equal(closed.ok, true);
+    assert.equal(closed.swarm?.status, 'completed');
+    assert.equal(addRes.ok, false);
+    assert.match(addRes.message, /收口|状态/);
+    assert.equal(pauseRes.ok, false);
+    assert.match(pauseRes.message, /结束|收口/);
+    assert.equal(resumeRes.ok, false);
+    assert.match(resumeRes.message, /结束|收口/);
+    const closeMsgs = platform.swarms
+      .listMessages(swarmId, { limit: 100 })
+      .filter((m) => m.author === 'system' && m.body.startsWith('Swarm已收口完成'));
+    assert.equal(closeMsgs.length, 1);
+  } finally {
+    release();
+    service.stop();
+  }
+
+  const bot2 = platform.store.createBot({ name: 'SwarmStaleClosingBot', model: primaryModel });
+  const dm2 = String((await platform.ensureDmThread(bot2.id)).id);
+  const c2 = await platform.swarms.createSwarm({
+    botId: bot2.id,
+    conversationId: dm2,
+    goal: 'stale closing',
+    skipKickoff: true,
+  });
+  assert.equal(c2.ok, true);
+  if (!c2.ok) return;
+  updateSwarmStatusRow(platform.db.db, c2.swarm.id, { status: 'closing', now: Date.now() });
+  const sp = await platform.swarms.postMessage({ swarmId: c2.swarm.id, author: 'coordinator', body: 'late' });
+  assert.equal(sp.ok, false);
+  assert.match(sp.message, /收口/);
+  const sh = await platform.swarms.postHumanMessage({ swarmId: c2.swarm.id, body: 'late' });
+  assert.equal(sh.ok, false);
+  assert.match(sh.message, /收口/);
+  const sa = await platform.swarms.addMembers({ swarmId: c2.swarm.id, name: 'dev', brief: 'x' });
+  assert.equal(sa.ok, false);
+  assert.match(sa.message, /收口/);
+  const spause = await platform.swarms.pauseSwarm(c2.swarm.id, 'user_paused');
+  assert.equal(spause.ok, false);
+  assert.match(spause.message, /收口/);
+  const sresume = await platform.swarms.resumeSwarm(c2.swarm.id);
+  assert.equal(sresume.ok, false);
+  assert.match(sresume.message, /收口/);
+  const finalClose = await platform.swarms.closeSwarm({ swarmId: c2.swarm.id, outcome: 'cancelled' });
+  assert.equal(finalClose.ok, true);
+  assert.equal(finalClose.swarm?.status, 'cancelled');
 });

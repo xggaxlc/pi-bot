@@ -173,6 +173,30 @@ export function supersedeWorkDecisions(db: DatabaseSync, workId: string, keepPro
   return Number(result.changes ?? 0);
 }
 
+export interface ClosedWorkDecision {
+  progressId: string;
+  workId: string;
+  parentConversationId: string;
+}
+
+/**
+ * Close every still-open, unanswered decision card of one work item (e.g. swarm resume): mark them
+ * `superseded` and return the rows so callers can broadcast `decision_resolved`.
+ */
+export function closeOpenWorkDecisions(db: DatabaseSync, workId: string): ClosedWorkDecision[] {
+  const rows = cachedPrepare(
+    db,
+    `UPDATE work_decisions SET closed_reason = 'superseded'
+       WHERE work_id = ? AND answered_at IS NULL AND closed_reason = ''
+       RETURNING progress_id, work_id, parent_conversation_id`,
+  ).all(workId) as unknown as Array<{ progress_id: unknown; work_id: unknown; parent_conversation_id: unknown }>;
+  return rows.map((row) => ({
+    progressId: String(row.progress_id),
+    workId: String(row.work_id),
+    parentConversationId: String(row.parent_conversation_id),
+  }));
+}
+
 export interface ClosedByTextDecision {
   progressId: string;
   workId: string;

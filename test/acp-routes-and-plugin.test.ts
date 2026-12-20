@@ -235,6 +235,20 @@ test('ACP 插件工具 (acp_list / acp_run)、外包边界、secrets 防护与�
   );
   assert.ok(listOut.output[0].text.includes('fake-coder'));
 
+  // Swarm member sessions cannot use acp_run for black-box delegation (second gate besides capability omit).
+  const swarmRefused = await acpRunTool.execute(
+    { agent: 'fake-coder', prompt: 'escape swarm' },
+    {
+      conversationId: conversationIdOf(dm.id),
+      output: () => {},
+      snapshot: async () => ({ kind: 'task', taskId: 'sw:sw_1:dev' }),
+    },
+    BACKGROUND_CONTEXT,
+  );
+  assert.equal(swarmRefused.isError, true);
+  assert.match(swarmRefused.output[0].text, /Swarm 成员会话里不能调用外部 ACP 智能体/);
+  assert.ok(swarmRefused.output[0].text.includes('swarm_post'));
+
   // Run with injection payload -> wrapped in <untrusted_data source="acp_run"> and neutralized
   const streamed: string[] = [];
   const runOut = await acpRunTool.execute(

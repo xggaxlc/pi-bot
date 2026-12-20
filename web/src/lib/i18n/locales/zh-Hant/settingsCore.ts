@@ -111,7 +111,7 @@ export const zhHantSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'settings.limits.codemodeGlobal': '全域開啟',
   'settings.limits.codemodeSelected': '僅指定 Bot 開啟',
   'settings.swarm.title': 'Swarm',
-  'settings.swarm.desc': '設定新建 Swarm 的預設成員上限、並發執行數與自動喚醒預算。處於待命態的成員零開銷。',
+  'settings.swarm.desc': '設定新建 Swarm 的預設分裂層級與單成員下級上限、成員上限、並發執行數、訊息板 Bot 發言上限、自動喚醒預算、截止時長與成員閒置逾時；各項皆可按全域或單個 Bot 覆寫，處於待命態的成員零開銷。',
   'settings.swarm.empty': '暫無可用的 Swarm 設定項。',
 
   'settings.data.storageTitle': '附件儲存',

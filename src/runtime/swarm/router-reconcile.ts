@@ -10,13 +10,17 @@ import {
   hasRunningWakeForMember,
   listRunningSwarmWakes,
   listSwarmIdsWithQueuedWakes,
+  listSwarmMemberRows,
+  listSwarmRows,
   listWorkingSwarmMemberRows,
   settleSwarmWake,
   updateSwarmMemberStateRow,
+  updateSwarmOverviewRow,
+  updateSwarmStatusRow,
 } from '../../db/swarms.js';
 import { createLogger } from '../../log.js';
 import { SWARM_TURN_TASK_NAME } from './types.js';
-import type { SwarmMessageView } from '../../contracts/swarm.js';
+import { normalizeSwarmOverviewForStatus, type SwarmMessageView } from '../../contracts/swarm.js';
 
 const log = createLogger('swarm');
 
@@ -48,10 +52,48 @@ export async function reconcileSwarmOnBoot(host: ReconcileSwarmHost): Promise<{ 
   try {
     const inspection = await harness.inspect(host.bgCtx);
     const inspected = new Map(inspection.tasks.map((task) => [String(task.record.id), task]));
-    const running = listRunningSwarmWakes(host.db.db);
     const touchedSwarms = new Set<string>();
     const at = host.now();
 
+    // 先收口残留 closing（两阶段收口中途异常/进程崩溃）：恢复为 cancelled、释放唯一活跃索引并写板面通知。
+    for (const closing of listSwarmRows(host.db.db, { status: ['closing'], limit: 200 })) {
+      cancelQueuedSwarmWakesForSwarm(host.db.db, closing.id, at);
+      for (const wake of listRunningSwarmWakes(host.db.db, closing.id)) {
+        settleSwarmWake(host.db.db, wake.id, 'cancelled', at, '启动对账：收口过程被中断');
+      }
+      for (const member of listSwarmMemberRows(host.db.db, closing.id)) {
+        if (member.state === 'working') {
+          updateSwarmMemberStateRow(host.db.db, closing.id, member.name, {
+            state: 'stopped',
+            activeWakeId: '',
+            error: '启动对账：Swarm 收口过程被中断',
+            now: at,
+          });
+        }
+      }
+      const finalized = updateSwarmStatusRow(
+        host.db.db,
+        closing.id,
+        { status: 'cancelled', pauseReason: '', closedAt: at, now: at },
+        { fromStatuses: ['closing'] },
+      );
+      if (!finalized) continue;
+      const normalizedOverview = normalizeSwarmOverviewForStatus('cancelled', finalized.overview);
+      if (normalizedOverview && normalizedOverview.groups.length > 0) {
+        updateSwarmOverviewRow(host.db.db, closing.id, { ...normalizedOverview, updatedAt: at }, at);
+      }
+      const { message } = appendSwarmMessageTx(host.db.db, {
+        swarmId: closing.id,
+        author: 'system',
+        kind: 'system',
+        mentions: [],
+        body: '服务重启对账：Swarm 收口中途中止，已自动收口为取消。请检查消息板与成员状态，必要时重新开启 Swarm。',
+        now: at,
+      });
+      host.publishMessage(closing.id, message);
+    }
+
+    const running = listRunningSwarmWakes(host.db.db);
     for (const wake of running) {
       const found = wake.runtimeTaskId ? inspected.get(wake.runtimeTaskId) : undefined;
       const alive =
