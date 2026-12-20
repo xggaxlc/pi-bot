@@ -288,6 +288,10 @@ export async function pauseSwarmControl(
     ctx.monitor.clearSwarm(swarmId);
     updateSwarmStatusRow(ctx.deps.db.db, swarmId, { status: 'paused', pauseReason: reason, now: at });
     runtimePlan = await ctx.router.prepareAbortActiveWork(swarmId, at, options);
+    const workConversationId = swarm.coordinatorWorkConversationId.trim();
+    if (workConversationId && options?.excludeMember !== 'coordinator') {
+      await ctx.deps.stopBackgroundJobsForConversation?.(workConversationId, 'Swarm已暂停').catch(() => {});
+    }
     const { message } = appendSwarmMessageTx(ctx.deps.db.db, {
       swarmId,
       author: 'system',

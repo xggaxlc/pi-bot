@@ -4,6 +4,7 @@ import type { AcpBridgeSessionKind, McpToolDef } from '../types.js';
 /** Swarm 管理与共享消息板工具（参数 schema 与原生 `src/plugins/swarm.ts` 对齐）。 */
 export function buildSwarmToolDefinitions(sessionKind: AcpBridgeSessionKind = 'dm'): McpToolDef[] {
   const member = sessionKind === 'swarm';
+  const coordinator = sessionKind === 'swarm_coordinator';
   const swarmTool: McpToolDef = member
     ? {
         name: 'swarm',
@@ -54,8 +55,9 @@ export function buildSwarmToolDefinitions(sessionKind: AcpBridgeSessionKind = 'd
           properties: {
             action: {
               type: 'string',
-              description:
-                '操作类型：create / status / models / add / model / overview / pause / resume / kill / close（create 仅在用户明确要求开启 Swarm 时使用）。',
+              description: coordinator
+                ? '操作类型：status / models / add / model / overview / pause / resume / kill / close（工作会话不能 create）。'
+                : '操作类型：create / status / models / add / model / overview / pause / resume / kill / close（create 仅在用户明确要求开启 Swarm 时使用）。',
             },
             goal: { type: 'string', description: 'create 必填：Swarm 总目标，写清要交付的内容与验收方式。' },
             title: { type: 'string', description: 'create 可选：Swarm 标题，默认取 goal 首行。' },

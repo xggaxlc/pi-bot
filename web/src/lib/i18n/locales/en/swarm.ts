@@ -172,7 +172,6 @@ export const enSwarm = {
   'swarm.members.refreshTranscript': 'Refresh',
   'swarm.members.transcriptLiveHint': 'Auto-updates while running',
   'swarm.coordinator.workSession': 'Work session',
-  'swarm.coordinator.mainChat': 'Main chat',
   'swarm.coordinator.noteWorkSession': 'Coordinator: work session',
   'swarm.coordinator.rootWorkSession': 'Coordinator · work session',
   'swarm.coordinator.notMemberCount': 'Not counted as member',

@@ -415,7 +415,7 @@ export function createBotCommPlugin(services: PluginServices) {
     description: renderPrompt('tools/report_to_user'),
     parameters: obj({
       text: str({ description: '进展概要或决定卡问题概要，最多 500 字（长背景先发在普通回复里）。' }),
-      kind: opt(str({ description: 'progress（任务/分身默认）/ result / decision（主对话只用此项）/ blocked / plan_change。' })),
+      kind: opt(str({ description: 'progress（任务/分身默认）/ result / decision（主对话与协调者工作会话只用此项）/ blocked / plan_change。' })),
       options: opt(
         arr(
           obj({

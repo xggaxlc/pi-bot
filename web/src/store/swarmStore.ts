@@ -181,7 +181,14 @@ export function setSwarmDrawerTab(tab: SwarmDrawerTab): void {
 export function openSwarmDrawer(swarmId: string, tab: SwarmDrawerTab = 'progress'): void {
   // SwarmDrawer's effect([swarmId]) performs the single initial fetch to avoid duplicate requests.
   const sameOpen = state.activeDrawerSwarmId === swarmId;
-  setState((prev) => ({ ...prev, activeDrawerSwarmId: swarmId, activeDrawerTab: tab }));
+  setState((prev) => ({
+    ...prev,
+    activeDrawerSwarmId: swarmId,
+    activeDrawerTab: tab,
+    ...(prev.pendingBoardLocate && prev.pendingBoardLocate.swarmId !== swarmId
+      ? { pendingBoardLocate: null }
+      : {}),
+  }));
   if (sameOpen) {
     void fetchSwarmDetail(swarmId);
     void fetchSwarmMessages(swarmId);

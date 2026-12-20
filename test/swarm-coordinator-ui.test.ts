@@ -16,6 +16,7 @@ const swarmStore = await importWeb<{
   closeCoordinatorTranscript: () => void;
   openSwarmBoardAtSeq: (swarmId: string, seq: number) => void;
   clearPendingBoardLocate: () => void;
+  fetchSwarmDetail: (swarmId: string) => Promise<unknown>;
   applySwarmEvent: (payload: Record<string, unknown>) => void;
 }>('store/swarmStore');
 const { collapsesIntoDispatchCard } = await importWeb<{
@@ -51,6 +52,9 @@ const { SwarmBoardTab } = await importWeb<{
 const { SwarmMemberTranscriptDialog } = await importWeb<{
   SwarmMemberTranscriptDialog: (props: Record<string, unknown>) => unknown;
 }>('features/swarm/SwarmMemberTranscriptDialog');
+const { SwarmCoordinatorTranscriptHost } = await importWeb<{
+  SwarmCoordinatorTranscriptHost: () => unknown;
+}>('features/swarm/SwarmCoordinatorTranscriptHost');
 const { ChatEntryRow } = await importWeb<{
   ChatEntryRow: (props: Record<string, unknown>) => unknown;
 }>('features/chat/ChatEntryRow');
@@ -240,7 +244,17 @@ test('SwarmCoordinatorStrip and SwarmMembersTab distinguish work session vs main
   // Legacy swarm without work session shows main chat label and no transcript button
   const legacyHtml = await renderUi(h(SwarmMembersTab, { swarm: makeSwarm({}), availableModels: [] }));
   assert.ok(legacyHtml.includes('协调者：当前主对话'));
+  assert.ok(legacyHtml.includes('在当前主对话'));
+  assert.equal(legacyHtml.includes('未分离'), false);
   assert.equal(legacyHtml.includes('swarm-coordinator-transcript-btn'), false);
+
+  i18n.setLocalePreference('zh-Hant');
+  const legacyHantHtml = await renderUi(h(SwarmMembersTab, { swarm: makeSwarm({}), availableModels: [] }));
+  assert.ok(legacyHantHtml.includes('在目前主對話'));
+  i18n.setLocalePreference('en');
+  const legacyEnHtml = await renderUi(h(SwarmMembersTab, { swarm: makeSwarm({}), availableModels: [] }));
+  assert.ok(legacyEnHtml.includes('In main chat'));
+  i18n.setLocalePreference('zh-Hans');
   assert.equal(legacyHtml.includes('swarm-coordinator-status'), false);
 
   // Tree root switches label and includes transcript button when work session exists
@@ -798,3 +812,205 @@ test('WorkProgressEntryRow renders swcoord decision card without misleading task
   }
 });
 
+
+test('SwarmNoticeRow prefers live hasWorkSession, falls back unknown events to SystemNoteRow, and confirms inline close', async () => {
+  const calls: Array<{ url: string; body?: string }> = [];
+  const baseEntry = {
+    id: '30',
+    conversationId: 'dm-1',
+    kind: 'app.note',
+    role: 'note',
+    text: 'fallback text',
+    ts: 1_700_000_000_000,
+    seq: 30,
+  };
+
+  // 1) Cold history (no live swarm) falls back to notice.hasWorkSession = true
+  const coldHtml = await renderUi(
+    h(SwarmNoticeRow, {
+      entry: {
+        ...baseEntry,
+        swarmNotice: { swarmId: 'sw-cold', event: 'coordinator_failed', summary: 'lost', hasWorkSession: true },
+      },
+    }),
+  );
+  assert.ok(coldHtml.includes('swarm-notice-transcript-btn'));
+
+  // 2) Live swarm loaded WITHOUT coordinatorWorkConversationId overrides stale notice.hasWorkSession = true
+  const clearedSwarm = makeSwarm({ id: 'sw-cleared', coordinatorWorkConversationId: '' });
+  mockFetchSwarm(clearedSwarm);
+  await swarmStore.fetchSwarmDetail('sw-cleared');
+  const liveOverridesTree = renderElement(
+    h(SwarmNoticeRow, {
+      entry: {
+        ...baseEntry,
+        swarmNotice: { swarmId: 'sw-cleared', event: 'coordinator_failed', summary: 'lost', hasWorkSession: true },
+      },
+    }),
+  );
+  try {
+    assert.equal(liveOverridesTree.json().includes('swarm-notice-transcript-btn'), false);
+    assert.ok(liveOverridesTree.json().includes('swarm-notice-open-btn'));
+  } finally {
+    liveOverridesTree.unmount();
+  }
+
+  // 3) Unknown event falls back to SystemNoteRow instead of coordinator_failed styling
+  const unknownHtml = await renderUi(
+    h(SwarmNoticeRow, {
+      entry: {
+        ...baseEntry,
+        text: '未来通知类型',
+        swarmNotice: { swarmId: 'sw-coord', event: 'future_event' as any, summary: 'x' },
+      },
+    }),
+  );
+  assert.ok(unknownHtml.includes('data-thread-note=""'));
+  assert.ok(unknownHtml.includes('未来通知类型'));
+  assert.equal(unknownHtml.includes('协调者唤醒失败'), false);
+
+  // 4) Inline close confirmation: cancel -> no close call; confirm cancel -> cancelled; confirm complete -> completed
+  const pausedSwarm = makeSwarm({ id: 'sw-inline-close', status: 'paused', pauseReason: 'coordinator_paused' });
+  mockFetchSwarm(pausedSwarm, (url, init) => {
+    calls.push({ url, body: init?.body ? String(init.body) : undefined });
+  });
+  swarmStore.applySwarmEvent({
+    botId: 'bot-1',
+    conversationId: 'dm-1',
+    swarmId: 'sw-inline-close',
+    kind: 'updated',
+    swarm: pausedSwarm,
+  });
+  const pausedEntry = {
+    ...baseEntry,
+    swarmNotice: { swarmId: 'sw-inline-close', event: 'paused', pauseReason: 'coordinator_paused' },
+  };
+
+  const tree1 = renderElement(h(SwarmNoticeRow, { entry: pausedEntry }));
+  try {
+    await renderer.act(async () => {
+      tree1.root.find((n: any) => n.props?.['data-testid'] === 'swarm-notice-close-btn').props.onClick();
+    });
+    const cancelBtn = tree1.root.find((n: any) => n.type === 'button' && nodeText(n) === '返回');
+    await renderer.act(async () => {
+      cancelBtn.props.onClick();
+    });
+    assert.equal(calls.some((c) => c.url.includes('/close')), false, '取消二次确认不应调 close');
+
+    await renderer.act(async () => {
+      tree1.root.find((n: any) => n.props?.['data-testid'] === 'swarm-notice-close-btn').props.onClick();
+    });
+    await renderer.act(async () => {
+      tree1.root.find((n: any) => n.props?.['data-testid'] === 'swarm-notice-confirm-cancel').props.onClick();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    const cancelClose = calls.find((c) => c.url.includes('/api/swarms/sw-inline-close/close'));
+    assert.ok(cancelClose);
+    assert.deepEqual(JSON.parse(cancelClose!.body!), { outcome: 'cancelled' });
+  } finally {
+    tree1.unmount();
+  }
+
+  calls.length = 0;
+  const tree2 = renderElement(h(SwarmNoticeRow, { entry: pausedEntry }));
+  try {
+    await renderer.act(async () => {
+      tree2.root.find((n: any) => n.props?.['data-testid'] === 'swarm-notice-close-btn').props.onClick();
+    });
+    await renderer.act(async () => {
+      tree2.root.find((n: any) => n.props?.['data-testid'] === 'swarm-notice-confirm-complete').props.onClick();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    const completeClose = calls.find((c) => c.url.includes('/api/swarms/sw-inline-close/close'));
+    assert.ok(completeClose);
+    assert.deepEqual(JSON.parse(completeClose!.body!), { outcome: 'completed' });
+  } finally {
+    tree2.unmount();
+  }
+});
+
+test('SwarmCoordinatorTranscriptHost renders unavailable, error with retry, and loading states', async () => {
+  installSsrDialogPortal();
+  await importWeb('ui/DialogShell');
+  const { createNodeMock, restore } = installDialogStubs();
+  try {
+    // 1) Unavailable: detail loaded without coordinatorWorkConversationId
+    mockFetchSwarm(makeSwarm({ id: 'sw-no-work', coordinatorWorkConversationId: '' }));
+    await swarmStore.fetchSwarmDetail('sw-no-work');
+    swarmStore.openCoordinatorTranscript('sw-no-work');
+    const unavailableTree = renderElement(h(SwarmCoordinatorTranscriptHost), { createNodeMock });
+    try {
+      assert.ok(unavailableTree.json().includes('该 Swarm 未启用协调者独立工作会话'));
+    } finally {
+      unavailableTree.unmount();
+    }
+
+    // 2) Detail error with retry triggers fetch
+    let detailCalls = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/swarms/sw-err')) {
+        detailCalls += 1;
+        return new Response(JSON.stringify({ error: 'boom 500' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+    swarmStore.resetSwarmStoreForTest();
+    swarmStore.openCoordinatorTranscript('sw-err');
+    await new Promise((r) => setTimeout(r, 15));
+    const errTree = renderElement(h(SwarmCoordinatorTranscriptHost), { createNodeMock });
+    try {
+      assert.ok(errTree.json().includes('boom 500'));
+      const beforeRetry = detailCalls;
+      const retryBtn = errTree.root.find((n: any) => n.type === 'button' && nodeText(n).includes('重试'));
+      await renderer.act(async () => {
+        retryBtn.props.onClick();
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      assert.equal(detailCalls, beforeRetry + 1);
+    } finally {
+      errTree.unmount();
+    }
+
+    // 3) Loading: fetch pending, no detail, no error
+    globalThis.fetch = (() => new Promise<Response>(() => {})) as typeof fetch;
+    swarmStore.resetSwarmStoreForTest();
+    swarmStore.openCoordinatorTranscript('sw-loading');
+    const loadingTree = renderElement(h(SwarmCoordinatorTranscriptHost), { createNodeMock });
+    try {
+      assert.ok(loadingTree.json().includes('正在加载协调者信息'));
+    } finally {
+      loadingTree.unmount();
+    }
+  } finally {
+    restore();
+  }
+});
+
+test('pendingBoardLocate clears across swarms in both openSwarmDrawer and SwarmBoardTab effect', async () => {
+  mockFetchSwarm(makeSwarm({ id: 'sw-a' }));
+  swarmStore.openSwarmBoardAtSeq('sw-a', 42);
+  assert.deepEqual(swarmStore.getSwarmState().pendingBoardLocate, { swarmId: 'sw-a', seq: 42 });
+
+  // openSwarmDrawer to a different swarm clears stale pendingBoardLocate
+  swarmStore.openSwarmDrawer('sw-b', 'progress');
+  assert.equal(swarmStore.getSwarmState().pendingBoardLocate, null);
+
+  // SwarmBoardTab effect also actively clears mismatched pendingBoardLocate
+  swarmStore.openSwarmBoardAtSeq('sw-other', 9);
+  assert.deepEqual(swarmStore.getSwarmState().pendingBoardLocate, { swarmId: 'sw-other', seq: 9 });
+  const boardTree = renderElement(
+    h(SwarmBoardTab, { swarm: makeSwarm({ id: 'sw-coord' }), messages: [] }),
+  );
+  try {
+    await renderer.act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    assert.equal(swarmStore.getSwarmState().pendingBoardLocate, null);
+  } finally {
+    boardTree.unmount();
+  }
+});
